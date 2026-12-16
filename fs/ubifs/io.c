@@ -706,6 +706,21 @@ int ubifs_bg_wbufs_sync(struct ubifs_info *c)
 
 out_timers:
 	/* Cancel all timers to prevent repeated errors */
+	ubifs_cancel_wbuf_timers(c);
+	return err;
+}
+
+/**
+ * ubifs_cancel_wbuf_timers - cancel write-buffer timers for all journal heads.
+ * @c: UBIFS file-system description object
+ */
+void ubifs_cancel_wbuf_timers(struct ubifs_info *c)
+{
+	int i;
+
+	if (!c->jheads)
+		return;
+
 	for (i = 0; i < c->jhead_cnt; i++) {
 		struct ubifs_wbuf *wbuf = &c->jheads[i].wbuf;
 
@@ -713,7 +728,6 @@ out_timers:
 		cancel_wbuf_timer_nolock(wbuf);
 		mutex_unlock(&wbuf->io_mutex);
 	}
-	return err;
 }
 
 /**

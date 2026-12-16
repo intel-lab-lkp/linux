@@ -1317,19 +1317,6 @@ static int mount_ubifs(struct ubifs_info *c)
 	if (err)
 		goto out_cbuf;
 
-	sprintf(c->bgt_name, BGT_NAME_PATTERN, c->vi.ubi_num, c->vi.vol_id);
-	if (!c->ro_mount) {
-		/* Create background thread */
-		c->bgt = kthread_run(ubifs_bg_thread, c, "%s", c->bgt_name);
-		if (IS_ERR(c->bgt)) {
-			err = PTR_ERR(c->bgt);
-			c->bgt = NULL;
-			ubifs_err(c, "cannot spawn \"%s\", error %d",
-				  c->bgt_name, err);
-			goto out_wbufs;
-		}
-	}
-
 	err = ubifs_read_master(c);
 	if (err)
 		goto out_master;
@@ -1402,6 +1389,19 @@ static int mount_ubifs(struct ubifs_info *c)
 	err = ubifs_mount_orphans(c, c->need_recovery, c->ro_mount);
 	if (err)
 		goto out_orphans;
+
+	sprintf(c->bgt_name, BGT_NAME_PATTERN, c->vi.ubi_num, c->vi.vol_id);
+	if (!c->ro_mount) {
+		/* Create background thread */
+		c->bgt = kthread_run(ubifs_bg_thread, c, "%s", c->bgt_name);
+		if (IS_ERR(c->bgt)) {
+			err = PTR_ERR(c->bgt);
+			c->bgt = NULL;
+			ubifs_err(c, "cannot spawn \"%s\", error %d",
+				  c->bgt_name, err);
+			goto out_orphans;
+		}
+	}
 
 	if (!c->ro_mount) {
 		int lnum;
@@ -1570,6 +1570,11 @@ out_infos:
 	list_del(&c->infos_list);
 	spin_unlock(&ubifs_infos_lock);
 out_orphans:
+	ubifs_cancel_wbuf_timers(c);
+	if (c->bgt) {
+		kthread_stop(c->bgt);
+		c->bgt = NULL;
+	}
 	free_orphans(c);
 out_journal:
 	destroy_journal(c);
@@ -1578,9 +1583,6 @@ out_lpt:
 out_master:
 	kfree(c->mst_node);
 	kfree(c->rcvrd_mst_node);
-	if (c->bgt)
-		kthread_stop(c->bgt);
-out_wbufs:
 	free_wbufs(c);
 out_cbuf:
 	kfree(c->cbuf);
@@ -1618,6 +1620,7 @@ static void ubifs_umount(struct ubifs_info *c)
 	list_del(&c->infos_list);
 	spin_unlock(&ubifs_infos_lock);
 
+	ubifs_cancel_wbuf_timers(c);
 	if (c->bgt)
 		kthread_stop(c->bgt);
 
@@ -1801,12 +1804,13 @@ static int ubifs_remount_rw(struct ubifs_info *c)
 
 out:
 	c->ro_mount = 1;
-	vfree(c->orph_buf);
-	c->orph_buf = NULL;
+	ubifs_cancel_wbuf_timers(c);
 	if (c->bgt) {
 		kthread_stop(c->bgt);
 		c->bgt = NULL;
 	}
+	vfree(c->orph_buf);
+	c->orph_buf = NULL;
 	kfree(c->write_reserve_buf);
 	c->write_reserve_buf = NULL;
 	vfree(c->ileb_buf);
@@ -1896,6 +1900,7 @@ static void ubifs_put_super(struct super_block *sb)
 		 * First of all kill the background thread to make sure it does
 		 * not interfere with un-mounting and freeing resources.
 		 */
+		ubifs_cancel_wbuf_timers(c);
 		if (c->bgt) {
 			kthread_stop(c->bgt);
 			c->bgt = NULL;
@@ -1932,10 +1937,6 @@ static void ubifs_put_super(struct super_block *sb)
 				 */
 				ubifs_err(c, "failed to write master node, error %d",
 					  err);
-		} else {
-			for (i = 0; i < c->jhead_cnt; i++)
-				/* Make sure write-buffer timers are canceled */
-				hrtimer_cancel(&c->jheads[i].wbuf.timer);
 		}
 	}
 
