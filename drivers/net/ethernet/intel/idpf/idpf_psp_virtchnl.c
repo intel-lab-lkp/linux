@@ -360,6 +360,7 @@ static u32 idpf_psp_keys_deleted(struct idpf_adapter *adapter, u32 deleted)
 	sub = min_t(u32, deleted, max(atomic_read(&psp->keys_lost), 0));
 	atomic_sub(sub, &psp->keys_lost);
 	atomic_add(sub, &psp->keys_removed);
+	atomic_sub(sub, &psp->sadb_used);
 
 	return sub;
 }
@@ -404,6 +405,7 @@ static void idpf_psp_delete_done(struct idpf_adapter *adapter,
 	struct idpf_psp_tx_key *key, *tmp;
 
 	atomic_add(removed, &adapter->psp.keys_removed);
+	atomic_sub(removed, &adapter->psp.sadb_used);
 	idpf_psp_delete_settled(adapter, lost, timed_out);
 	if (lost)
 		net_warn_ratelimited("%s: %u SA indexes couldn't be deleted\n",
@@ -661,6 +663,8 @@ static void idpf_psp_insert_late(struct idpf_adapter *adapter,
 			continue;
 
 		atomic_inc(&adapter->psp.insert_late);
+		/* The SA index is used until it is deleted */
+		atomic_inc(&adapter->psp.sadb_used);
 		key = idpf_psp_tx_key_alloc();
 		if (!key) {
 			atomic_inc(&adapter->psp.keys_lost);
