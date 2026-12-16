@@ -680,13 +680,21 @@ static struct sock *__udp6_lib_err_encap(struct net *net,
 	}
 
 out:
+	/* __udp6_lib_err_encap_no_sk() runs the FOU/GUE error handler, which
+	 * dispatches to the inner protocol's err_handler. Those handlers are
+	 * otherwise reached with ip_hdr() on the received ICMPv6 packet. Only
+	 * the encap_err_lookup() callbacks above need the network header on
+	 * the quoted packet, so put it back before the dispatch; the transport
+	 * header is restored afterwards.
+	 */
+	skb_set_network_header(skb, network_offset);
+
 	if (!sk) {
 		sk = ERR_PTR(__udp6_lib_err_encap_no_sk(skb, opt, type, code,
 							offset, info));
 	}
 
 	skb_set_transport_header(skb, transport_offset);
-	skb_set_network_header(skb, network_offset);
 
 	return sk;
 }
