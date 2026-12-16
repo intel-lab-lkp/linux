@@ -383,9 +383,9 @@ void __init swiotlb_update_mem_attributes(void)
 	}
 }
 
-static void swiotlb_init_io_tlb_pool(struct io_tlb_pool *mem, phys_addr_t start,
-		void *vaddr, unsigned long nslabs, bool late_alloc,
-		unsigned int nareas)
+static void swiotlb_init_io_tlb_pool(struct io_tlb_pool *mem,
+		phys_addr_t start, void *vaddr, unsigned long nslabs,
+		bool late_alloc, unsigned int nareas, bool cc_shared)
 {
 	unsigned long bytes = nslabs << IO_TLB_SHIFT, i;
 
@@ -410,7 +410,10 @@ static void swiotlb_init_io_tlb_pool(struct io_tlb_pool *mem, phys_addr_t start,
 		mem->slots[i].pad_slots = 0;
 	}
 
-	memset(vaddr, 0, bytes);
+	/* Shared pools are zeroed when transitioned to shared memory. */
+	if (!cc_shared)
+		memset(vaddr, 0, bytes);
+
 	mem->vaddr = vaddr;
 	return;
 }
@@ -526,7 +529,8 @@ void __init swiotlb_init_remap(bool addressing_limit, unsigned int flags,
 		return;
 	}
 
-	swiotlb_init_io_tlb_pool(mem, __pa(tlb), tlb, nslabs, false, nareas);
+	swiotlb_init_io_tlb_pool(mem, __pa(tlb), tlb, nslabs, false, nareas,
+				 cc_platform_has(CC_ATTR_MEM_ENCRYPT));
 	add_mem_pool(&io_tlb_default_mem, mem);
 
 	if (flags & SWIOTLB_VERBOSE)
@@ -648,7 +652,7 @@ retry:
 		goto error_slots;
 
 	swiotlb_init_io_tlb_pool(mem, virt_to_phys(vstart), vstart, nslabs, true,
-				 nareas);
+				 nareas, io_tlb_default_mem.cc_shared);
 	add_mem_pool(&io_tlb_default_mem, mem);
 
 	swiotlb_print_info();
@@ -915,7 +919,7 @@ static struct io_tlb_pool *swiotlb_alloc_pool(struct device *dev,
 		goto error_slots;
 
 	swiotlb_init_io_tlb_pool(pool, page_to_phys(tlb), tlb_vaddr, nslabs,
-				 true, nareas);
+				 true, nareas, mem->cc_shared);
 	return pool;
 
 error_slots:
@@ -2111,7 +2115,7 @@ static int rmem_swiotlb_device_init(struct reserved_mem *rmem,
 		}
 
 		swiotlb_init_io_tlb_pool(pool, rmem->base, phys_to_virt(rmem->base),
-					 nslabs, false, nareas);
+					 nslabs, false, nareas, mem->cc_shared);
 		mem->force_bounce = true;
 		mem->for_alloc = true;
 #ifdef CONFIG_SWIOTLB_DYNAMIC
