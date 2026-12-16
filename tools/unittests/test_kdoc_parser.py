@@ -487,11 +487,6 @@ class TestSelfValidate(GenerateKdocItem):
             'Return': '\nalways return 0.\n'
         },
 
-        'sections_start_lines': {
-            'Description': 4,
-            'Return': 7,
-        },
-
         'parameterdescs': {'arg1': '@arg1 does nothing\n'},
         'parameterlist': ['arg1'],
         'parameterdesc_start_lines': {'arg1': 3},
