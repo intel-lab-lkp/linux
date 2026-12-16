@@ -41,6 +41,7 @@
 
 struct drm_pagemap_shrinker;
 struct intel_display;
+struct xe_dep_scheduler;
 struct intel_dg_nvm_dev;
 struct xe_cpu_bind;
 struct xe_ggtt;
@@ -364,6 +365,21 @@ struct xe_device {
 			 * @mem.defrag.lock.
 			 */
 			unsigned int suspended;
+			/**
+			 * @mem.defrag.iova_sched: Dependency scheduler used to
+			 * run the post-copy IOVA finalize job for defrag moves
+			 * of IOVA-mapped BOs. The job tears down the temporary
+			 * copy-step IOVA mapping and links the new backing into
+			 * the (transferred) reservation once the GPU copy that
+			 * its dependencies gate has completed.
+			 */
+			struct xe_dep_scheduler *iova_sched;
+			/**
+			 * @mem.defrag.iova_wq: Ordered workqueue private to
+			 * @mem.defrag.iova_sched, so it can be drained of
+			 * finished jobs before the scheduler is torn down.
+			 */
+			struct workqueue_struct *iova_wq;
 		} defrag;
 	} mem;
 
