@@ -1654,12 +1654,20 @@ static inline bool should_zap_folio(struct zap_details *details,
 	return !folio_test_anon(folio);
 }
 
-static inline bool zap_drop_markers(struct zap_details *details)
+static inline bool zap_drop_guard(struct zap_details *details)
 {
 	if (!details)
 		return false;
 
-	return details->zap_flags & ZAP_FLAG_DROP_MARKER;
+	return details->zap_flags & ZAP_FLAG_DROP_GUARD;
+}
+
+static inline bool zap_drop_uffd_wp(struct zap_details *details)
+{
+	if (!details)
+		return false;
+
+	return details->zap_flags & ZAP_FLAG_DROP_UFFD_WP;
 }
 
 /**
@@ -1741,7 +1749,7 @@ zap_install_uffd_wp_if_needed(struct vm_area_struct *vma,
 			      unsigned long addr, pte_t *pte, int nr,
 			      struct zap_details *details, pte_t pteval)
 {
-	if (zap_drop_markers(details))
+	if (zap_drop_uffd_wp(details))
 		return false;
 
 	return cond_install_uffd_wp_ptes(vma, addr, pte, pteval, nr);
@@ -1890,15 +1898,14 @@ static inline int zap_nonpresent_ptes(struct mmu_gather *tlb,
 		 * For anon: always drop the marker; for file: only
 		 * drop the marker if explicitly requested.
 		 */
-		if (!vma_is_anonymous(vma) && !zap_drop_markers(details))
+		if (!vma_is_anonymous(vma) && !zap_drop_uffd_wp(details))
 			return 1;
 	} else if (softleaf_is_guard_marker(entry)) {
 		/*
 		 * Ordinary zapping should not remove guard PTE
-		 * markers. Only do so if we should remove PTE markers
-		 * in general.
+		 * markers. Only do so if explicitly requested.
 		 */
-		if (!zap_drop_markers(details))
+		if (!zap_drop_guard(details))
 			return 1;
 	} else if (softleaf_is_hwpoison(entry) ||
 		   softleaf_is_poison_marker(entry)) {
@@ -4600,18 +4607,7 @@ static inline void unmap_mapping_range_tree(struct address_space *mapping,
 	}
 }
 
-/**
- * unmap_mapping_folio() - Unmap single folio from processes.
- * @folio: The locked folio to be unmapped.
- *
- * Unmap this folio from any userspace process which still has it mmaped.
- * Typically, for efficiency, the range of nearby pages has already been
- * unmapped by unmap_mapping_pages() or unmap_mapping_range().  But once
- * truncation or invalidation holds the lock on a folio, it may find that
- * the page has been remapped again: and then uses unmap_mapping_folio()
- * to unmap it finally.
- */
-void unmap_mapping_folio(struct folio *folio)
+static void __unmap_mapping_folio(struct folio *folio, zap_flags_t zap_flags)
 {
 	struct address_space *mapping = folio->mapping;
 	struct zap_details details = { };
@@ -4625,13 +4621,41 @@ void unmap_mapping_folio(struct folio *folio)
 
 	details.skip_cows = true;
 	details.single_folio = folio;
-	details.zap_flags = ZAP_FLAG_DROP_MARKER;
+	details.zap_flags = zap_flags;
 
 	i_mmap_lock_read(mapping);
 	if (unlikely(mapping_mapped(mapping)))
 		unmap_mapping_range_tree(mapping, first_index,
 					 last_index, &details);
 	i_mmap_unlock_read(mapping);
+}
+
+/**
+ * unmap_mapping_folio() - Unmap single folio from processes.
+ * @folio: The locked folio to be unmapped.
+ *
+ * Unmap this folio from any userspace process which still has it mmaped.
+ * Typically, for efficiency, the range of nearby pages has already been
+ * unmapped by unmap_mapping_pages() or unmap_mapping_range(). But once
+ * invalidation holds the lock on a folio, it may find that the page has been
+ * remapped again: and then uses unmap_mapping_folio() to unmap it finally.
+ * Truncation uses unmap_mapping_folio_for_truncate() instead.
+ */
+void unmap_mapping_folio(struct folio *folio)
+{
+	__unmap_mapping_folio(folio, 0);
+}
+
+/**
+ * unmap_mapping_folio_for_truncate() - Unmap single folio for truncation.
+ * @folio: The locked folio to be unmapped.
+ *
+ * Like unmap_mapping_folio(), but also drops the uffd-wp information for the
+ * range of the folio, as truncation removes the folio from the file.
+ */
+void unmap_mapping_folio_for_truncate(struct folio *folio)
+{
+	__unmap_mapping_folio(folio, ZAP_FLAG_DROP_UFFD_WP);
 }
 
 /**

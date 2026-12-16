@@ -154,7 +154,7 @@ EXPORT_SYMBOL_GPL(folio_invalidate);
 void truncate_cleanup_folio(struct folio *folio)
 {
 	if (folio_mapped(folio))
-		unmap_mapping_folio(folio);
+		unmap_mapping_folio_for_truncate(folio);
 
 	if (folio_needs_release(folio))
 		folio_invalidate(folio, 0, folio_size(folio));

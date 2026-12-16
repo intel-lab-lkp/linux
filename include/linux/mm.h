@@ -3407,14 +3407,20 @@ struct zap_details {
 };
 
 /*
- * Whether to drop the pte markers, for example, the uffd-wp information for
- * file-backed memory.  This should only be specified when we will completely
- * drop the page in the mm, either by truncation or unmapping of the vma.  By
- * default, the flag is not set.
+ * Whether to drop the uffd-wp information for file-backed memory. This should
+ * only be specified when we will completely drop the page in the mm, either by
+ * truncation or unmapping of the vma. By default, the flag is not set.
  */
-#define  ZAP_FLAG_DROP_MARKER        ((__force zap_flags_t) BIT(0))
+#define  ZAP_FLAG_DROP_UFFD_WP       ((__force zap_flags_t) BIT(0))
 /* Set in unmap_vmas() to indicate a final unmap call.  Only used by hugetlb */
 #define  ZAP_FLAG_UNMAP              ((__force zap_flags_t) BIT(1))
+/*
+ * Whether to drop guard markers. This should only be specified when unmapping
+ * the vma. By default, the flag is not set.
+ */
+#define  ZAP_FLAG_DROP_GUARD         ((__force zap_flags_t) BIT(2))
+/* Whether to drop all pte markers, for example, when unmapping the vma. */
+#define  ZAP_FLAG_DROP_MARKER        (ZAP_FLAG_DROP_UFFD_WP | ZAP_FLAG_DROP_GUARD)
 
 #ifdef CONFIG_MMU
 extern bool can_do_mlock(void);
