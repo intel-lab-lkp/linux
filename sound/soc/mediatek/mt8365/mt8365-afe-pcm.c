@@ -2208,7 +2208,9 @@ static int mt8365_afe_pcm_dev_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
-	pm_runtime_get_sync(&pdev->dev);
+	ret = pm_runtime_resume_and_get(&pdev->dev);
+	if (ret)
+		return ret;
 	afe->reg_back_up_list = mt8365_afe_backup_list;
 	afe->reg_back_up_list_num = ARRAY_SIZE(mt8365_afe_backup_list);
 	afe->runtime_resume = mt8365_afe_runtime_resume;
@@ -2228,6 +2230,8 @@ static int mt8365_afe_pcm_dev_probe(struct platform_device *pdev)
 					      afe->num_dai_drivers);
 	if (ret) {
 		dev_warn(dev, "err_platform\n");
+		mt8365_afe_disable_top_cg(afe, MT8365_TOP_CG_AFE);
+		pm_runtime_put_sync_suspend(&pdev->dev);
 		return ret;
 	}
 
