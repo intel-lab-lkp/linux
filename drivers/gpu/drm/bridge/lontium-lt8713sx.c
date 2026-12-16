@@ -110,16 +110,22 @@ static int lt8713sx_prepare_firmware_data(struct lt8713sx *lt8713sx)
 
 	dev_dbg(lt8713sx->dev, "Firmware size: %zu bytes\n", lt8713sx->fw->size);
 
+	if (lt8713sx->fw->size < SZ_64K) {
+		dev_err(lt8713sx->dev, "Firmware size too small\n");
+		ret = -EINVAL;
+		goto err_release;
+	}
+
 	if (lt8713sx->fw->size > SZ_256K - 1) {
 		dev_err(lt8713sx->dev, "Firmware size exceeds 256KB limit\n");
-		release_firmware(lt8713sx->fw);
-		return -EINVAL;
+		ret = -EINVAL;
+		goto err_release;
 	}
 
 	lt8713sx->fw_buffer = kvmalloc(SZ_256K, GFP_KERNEL);
 	if (!lt8713sx->fw_buffer) {
-		release_firmware(lt8713sx->fw);
-		return -ENOMEM;
+		ret = -ENOMEM;
+		goto err_release;
 	}
 
 	memset(lt8713sx->fw_buffer, 0xff, SZ_256K);
@@ -149,6 +155,11 @@ static int lt8713sx_prepare_firmware_data(struct lt8713sx *lt8713sx)
 			i, lt8713sx->bank_crc_value[i]);
 	}
 	return 0;
+
+err_release:
+	release_firmware(lt8713sx->fw);
+	lt8713sx->fw = NULL;
+	return ret;
 }
 
 static void lt8713sx_config_parameters(struct lt8713sx *lt8713sx)
