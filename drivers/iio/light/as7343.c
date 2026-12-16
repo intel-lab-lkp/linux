@@ -12,7 +12,7 @@
  *   https://look.ams-osram.com/m/5f2d27fff9a874d2/original/AS7343-14-Channel-Multi-Spectral-Sensor.pdf
  *
  * TODO:
- *   - Support for configurable gain and integration time
+ *   - Support for configurable integration time
  *   - Interrupt support
  *   - Add support for reading the VIS channel
  *   - Flicker detection
@@ -26,6 +26,7 @@
 #include <linux/dev_printk.h>
 #include <linux/err.h>
 #include <linux/i2c.h>
+#include <linux/log2.h>
 #include <linux/minmax.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
@@ -120,6 +121,10 @@
 	{							\
 		.type = IIO_INTENSITY,				\
 		.info_mask_separate = BIT(IIO_CHAN_INFO_RAW),	\
+		.info_mask_shared_by_type =			\
+			BIT(IIO_CHAN_INFO_HARDWAREGAIN),	\
+		.info_mask_shared_by_type_available =		\
+			BIT(IIO_CHAN_INFO_HARDWAREGAIN),	\
 		.address = AS7343_DATA_##_chan##_REG,		\
 		.indexed = 1,					\
 		.channel = AS7343_CHAN_IDX_##_chan,		\
@@ -158,9 +163,47 @@ static int as7343_astep_x2780ns(unsigned int n, __le16 *astep)
 	return 0;
 }
 
+struct as7343_gain_entry {
+	int val;
+	int val2;
+};
+
+static const struct as7343_gain_entry as7343_gain_table[] = {
+	[AS7343_CFG1_AGAIN_X0_5]  = {.val = 0,		.val2 = 500000},
+	[AS7343_CFG1_AGAIN_X1]    = {.val = 1,		.val2 = 0},
+	[AS7343_CFG1_AGAIN_X2]    = {.val = 2,		.val2 = 0},
+	[AS7343_CFG1_AGAIN_X4]    = {.val = 4,		.val2 = 0},
+	[AS7343_CFG1_AGAIN_X8]    = {.val = 8,		.val2 = 0},
+	[AS7343_CFG1_AGAIN_X16]   = {.val = 16,		.val2 = 0},
+	[AS7343_CFG1_AGAIN_X32]   = {.val = 32,		.val2 = 0},
+	[AS7343_CFG1_AGAIN_X64]   = {.val = 64,		.val2 = 0},
+	[AS7343_CFG1_AGAIN_X128]  = {.val = 128,	.val2 = 0},
+	[AS7343_CFG1_AGAIN_X256]  = {.val = 256,	.val2 = 0},
+	[AS7343_CFG1_AGAIN_X512]  = {.val = 512,	.val2 = 0},
+	[AS7343_CFG1_AGAIN_X1024] = {.val = 1024,	.val2 = 0},
+	[AS7343_CFG1_AGAIN_X2048] = {.val = 2048,	.val2 = 0},
+};
+
+/*
+ * Gain is calculated as 2^(AGAIN - 1).
+ * AGAIN must be between 0 and 12, inclusive. Note this implies that when AGAIN
+ * is 0, gain is 2^(0-1) = 0.5, as shown by the table above.
+ */
+static int as7343_gain(u8 again, int *val, int *val2)
+{
+	if (again >= ARRAY_SIZE(as7343_gain_table))
+		return -EINVAL;
+
+	const struct as7343_gain_entry *entry = &as7343_gain_table[again];
+	*val = entry->val;
+	*val2 = entry->val2;
+	return 0;
+}
+
 struct as7343_data {
 	struct regmap *regmap;
-	/* Ensures reads don't stomp on each other */
+	u8 cfg1;
+	/* Ensures reads and writes don't stomp on each other */
 	struct mutex mutex;
 };
 
@@ -208,9 +251,87 @@ static int as7343_read_raw(struct iio_dev *indio_dev,
 		return IIO_VAL_INT;
 	}
 
+	case IIO_CHAN_INFO_HARDWAREGAIN: {
+		ret = as7343_gain(FIELD_GET(AS7343_CFG1_AGAIN, data->cfg1),
+				  val, val2);
+		if (ret)
+			return ret;
+
+		return IIO_VAL_INT_PLUS_MICRO;
+	}
+
 	default:
 		return -EINVAL;
 	}
+}
+
+static int as7343_write_config(struct as7343_data *data, struct regmap *map,
+			       int val, int val2, long mask)
+{
+	switch (mask) {
+	case IIO_CHAN_INFO_HARDWAREGAIN: {
+		const struct as7343_gain_entry *entry;
+		u8 reg_val;
+
+		if (val < 0 || (val != 0 && !is_power_of_2(val)))
+			return -EINVAL;
+
+		/*
+		 * Gain is calculated as 2^(AGAIN - 1).
+		 * Therefore AGAIN is log2(gain) + 1.
+		 */
+		if (val == 0)
+			reg_val = AS7343_CFG1_AGAIN_X0_5;
+		else
+			reg_val = ilog2(val) + 1;
+		if (reg_val >= ARRAY_SIZE(as7343_gain_table))
+			return -EINVAL;
+
+		entry = &as7343_gain_table[reg_val];
+		if (entry->val != val || entry->val2 != val2)
+			return -EINVAL;
+
+		data->cfg1 &= ~AS7343_CFG1_AGAIN;
+		data->cfg1 |= FIELD_PREP(AS7343_CFG1_AGAIN, reg_val);
+		return regmap_update_bits(map,
+					  AS7343_CFG1_REG, AS7343_CFG1_AGAIN,
+					  data->cfg1);
+	}
+
+	default:
+		return -EINVAL;
+	}
+}
+
+static int as7343_write_raw(struct iio_dev *indio_dev,
+			    struct iio_chan_spec const *chan,
+			    int val, int val2, long mask)
+{
+	struct as7343_data *data = iio_priv(indio_dev);
+	struct regmap *map = data->regmap;
+	struct device *dev = regmap_get_device(map);
+	int write_ret;
+	int ret;
+
+	PM_RUNTIME_ACQUIRE_AUTOSUSPEND(dev, pm);
+	ret = PM_RUNTIME_ACQUIRE_ERR(&pm);
+	if (ret)
+		return ret;
+
+	guard(mutex)(&data->mutex);
+
+	// Must enter IDLE state before configuration.
+	ret = regmap_clear_bits(map, AS7343_ENABLE_REG, AS7343_ENABLE_SP_EN);
+	if (ret)
+		return ret;
+
+	write_ret = as7343_write_config(data, map, val, val2, mask);
+
+	ret = regmap_set_bits(map, AS7343_ENABLE_REG, AS7343_ENABLE_SP_EN);
+	if (ret)
+		return ret;
+
+	return write_ret;
 }
 
 /*
@@ -260,9 +381,44 @@ static int as7343_read_label(struct iio_dev *indio_dev,
 	return sysfs_emit(label, "%s\n", as7343_channel_labels[channel]);
 }
 
+static const int as7343_gain_avail[] = {
+	0, 500000,	/* 0.5x */
+	1, 0,		/* 1x */
+	2, 0,		/* 2x */
+	4, 0,		/* 4x */
+	8, 0,		/* 8x */
+	16, 0,		/* 16x */
+	32, 0,		/* 32x */
+	64, 0,		/* 64x */
+	128, 0,		/* 128x */
+	256, 0,		/* 256x */
+	512, 0,		/* 512x */
+	1024, 0,	/* 1024x */
+	2048, 0,	/* 2048x */
+};
+
+static int as7343_read_avail(struct iio_dev *indio_dev,
+			     struct iio_chan_spec const *chan,
+			     const int **vals, int *type, int *length,
+			     long mask)
+{
+	switch (mask) {
+	case IIO_CHAN_INFO_HARDWAREGAIN:
+		*length = ARRAY_SIZE(as7343_gain_avail);
+		*vals = as7343_gain_avail;
+		*type = IIO_VAL_INT_PLUS_MICRO;
+		return IIO_AVAIL_LIST;
+
+	default:
+		return -EINVAL;
+	}
+}
+
 static const struct iio_info as7343_info = {
 	.read_raw = as7343_read_raw,
 	.read_label = as7343_read_label,
+	.read_avail = as7343_read_avail,
+	.write_raw = as7343_write_raw,
 };
 
 static const struct regmap_range as7343_volatile_ranges[] = {
@@ -356,9 +512,9 @@ static int as7343_setup_device(struct device *dev, struct as7343_data *data)
 	if (ret)
 		return ret;
 
+	data->cfg1 = FIELD_PREP(AS7343_CFG1_AGAIN, AS7343_CFG1_AGAIN_X64);
 	return regmap_update_bits(map, AS7343_CFG1_REG, AS7343_CFG1_AGAIN,
-				  FIELD_PREP(AS7343_CFG1_AGAIN,
-					     AS7343_CFG1_AGAIN_X64));
+				  data->cfg1);
 }
 
 static int as7343_suspend(struct device *dev)
