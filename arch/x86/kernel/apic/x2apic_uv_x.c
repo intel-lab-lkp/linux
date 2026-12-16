@@ -1617,7 +1617,6 @@ static void __init uv_system_init_hub(void)
 	pr_info("UV: Found %d hubs, %d nodes, %d CPUs\n", uv_num_possible_blades(), num_possible_nodes(), num_possible_cpus());
 
 	uv_bios_get_sn_info(0, &uv_type, &sn_partition_id, &sn_coherency_id, &sn_region_size, &system_serial_number);
-	hub_info.coherency_domain_number = sn_coherency_id;
 	uv_rtc_init();
 
 	/*

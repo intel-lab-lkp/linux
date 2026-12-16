@@ -146,7 +146,6 @@ struct uv_hub_info_s {
 	unsigned long		lowmem_remap_base;
 	unsigned short		pnode;
 	unsigned short		pnode_mask;
-	unsigned short		coherency_domain_number;
 	unsigned short		numa_blade_id;
 	unsigned short		nr_possible_cpus;
 	unsigned short		*node_to_socket;
