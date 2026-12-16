@@ -176,9 +176,7 @@ int tpm2_policy_verify(const struct tpm2_key_context *ctx)
 	unsigned int i;
 	int rc;
 
-	if (ctx->pub_len < auth_policy_offset || ctx->priv_len < sizeof(u16) ||
-	    get_unaligned_be16(ctx->pub) != ctx->pub_len - sizeof(u16) ||
-	    get_unaligned_be16(ctx->priv) != ctx->priv_len - sizeof(u16))
+	if (ctx->pub_len < auth_policy_offset)
 		return -EINVAL;
 
 	policy->hash_alg = get_unaligned_be16(ctx->pub + 2 * sizeof(u16));
