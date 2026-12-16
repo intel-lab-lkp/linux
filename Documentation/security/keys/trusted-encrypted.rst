@@ -595,6 +595,81 @@ RSA primaries (``rsaParent``) or import keys (``secret``).
 ``pubkey`` and ``privkey`` contain the complete marshalled ``TPM2B_PUBLIC``
 and ``TPM2B_PRIVATE``, respectively, including each two-byte size field.
 
+Embedded policies
+~~~~~~~~~~~~~~~~~
+
+A TPMKey with a ``policy`` needs no userspace session. The kernel checks
+the policy digest against the public area before contacting the TPM. It
+uses the object's name algorithm (SHA-1, SHA-256, SHA-384 or SHA-512),
+independently of the PCR banks.
+
+The blob may contain up to 2048 bytes and 24 commands across ``policy``
+and all ``authPolicy`` entries. Do not pass ``policyhandle=`` or use
+``keyctl update`` with an embedded policy.
+
+Each command in ``policy`` has this form::
+
+    TPMPolicy ::= SEQUENCE {
+        commandCode	[0] EXPLICIT INTEGER
+        commandPolicy	[1] EXPLICIT OCTET STRING
+    }
+
+``commandPolicy`` omits the TPM header and session handle. The following
+examples use ``||`` for concatenation::
+
+    PolicyPCR           PCR selection || digest without size
+    PolicyAuthValue     no parameters
+    PolicyCommandCode   command code (4 bytes)
+    PolicyLocality      locality (1 byte)
+    PolicyCounterTimer  operand without size || offset (2 bytes) || op (2 bytes)
+    PolicyOR            TPML_DIGEST (2 to 8 digests)
+    PolicyAuthorize     TPM2B_PUBLIC || TPM2B_DIGEST || TPMT_SIGNATURE
+
+``PolicyPCR`` also accepts TPM wire order: a sized digest followed by the
+PCR selection. For ``PolicyAuthValue``, pass the object's authorization
+with ``blobauth=``. The kernel always uses HMAC authorization in this case.
+Bus protection also encrypts the unseal response. ``PolicyPassword`` requires
+an external session supplied with ``policyhandle=``.
+
+Alternative boot states
+~~~~~~~~~~~~~~~~~~~~~~~
+
+To allow alternative paths, start ``policy`` with ``PolicyOR`` or
+``PolicyAuthorize``. Put the common commands after this first command
+and the alternatives in ``authPolicy`` as a sequence of entries::
+
+    TPMAuthPolicy ::= SEQUENCE {
+        name    [0] EXPLICIT UTF8String OPTIONAL
+        policy  [1] EXPLICIT SEQUENCE OF TPMPolicy
+    }
+
+Use ``PolicyOR`` for states known at sealing time. For example, allow
+either of two PCR assertions, then require the same authorization value::
+
+    policy:        PolicyOR (digest 0, digest 1), PolicyAuthValue
+    authPolicy[0]: PolicyPCR (SHA-256 PCR 7)
+    authPolicy[1]: PolicyPCR (SHA-256 PCR 5)
+
+Each digest must match one nonempty entry in list order. Entries may use
+``PolicyPCR`` and ``PolicyCounterTimer``. After a match the kernel sends
+``PolicyOR`` and runs the common suffix (here, ``PolicyAuthValue``).
+
+Use ``PolicyAuthorize`` to approve a new image without resealing the key::
+
+    policy:        PolicyAuthorize (key, ref, TPM_ALG_NULL)
+    authPolicy[0]: PolicyPCR (image A), PolicyAuthorize (key, ref, sigA)
+    authPolicy[1]: PolicyPCR (image B), PolicyAuthorize (key, ref, sigB)
+
+Each entry must end with the same signing key and ``policyRef`` as the
+main policy. Before that, it may use ``PolicyPCR``, ``PolicyCounterTimer``
+and ``PolicyCommandCode``. Sign ``policyDigest || policyRef`` without the
+size fields, using RSASSA, RSA-PSS or ECDSA and the signing key's name
+algorithm. Removing an entry does not revoke a signed policy.
+
+For both forms, the kernel tries entries in file order. It restarts the
+session on a PCR, counter/timer or signature mismatch and runs the common
+suffix only after the TPM authorizes an entry.
+
 DCP Blob Format
 ---------------
 
