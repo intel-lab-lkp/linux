@@ -2,7 +2,7 @@
 /*
  * This file supports the /sys/firmware/sgi_uv topology tree on HPE UV.
  *
- *  Copyright (c) 2020 Hewlett Packard Enterprise.  All Rights Reserved.
+ *  Copyright (c) 2020,2026 Hewlett Packard Enterprise.  All Rights Reserved.
  *  Copyright (c) Justin Ernst
  */
 

@@ -4,7 +4,8 @@
  * License.  See the file "COPYING" in the main directory of this archive
  * for more details.
  *
- * Copyright (C) 2020 Hewlett Packard Enterprise Development LP. All rights reserved.
+ * Copyright (C) 2020,2026 Hewlett Packard Enterprise Development LP.
+ * All rights reserved.
  */
 
 #ifndef _ASM_UV_GEO_H
