@@ -2162,6 +2162,23 @@ static inline bool folio_mapped(const struct folio *folio)
 	return folio_mapcount(folio) >= 1;
 }
 
+/**
+ * folio_maybe_mapped - Might this folio be mapped into userspace?
+ * @folio: The folio.
+ *
+ * Non-rmappable pages do not track mapcount, so return true conservatively
+ * for them (excluding hugetlb folios, which still track mapcount).
+ *
+ * Return: True if any page in this folio is or might be mapped by user
+ * page tables.
+ */
+static inline bool folio_maybe_mapped(const struct folio *folio)
+{
+	if (!folio_test_rmappable(folio) && !folio_test_hugetlb(folio))
+		return true;
+	return folio_mapped(folio);
+}
+
 static inline struct page *virt_to_head_page(const void *x)
 {
 	struct page *page = virt_to_page(x);
