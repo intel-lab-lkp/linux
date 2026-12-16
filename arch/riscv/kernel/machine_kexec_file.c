@@ -203,11 +203,11 @@ int arch_kexec_apply_relocations_add(struct purgatory_info *pi,
 				 ENCODE_UJTYPE_IMM(val - addr);
 			break;
 		case R_RISCV_RVC_BRANCH:
-			*(u32 *)loc = CLEAN_IMM(CBTYPE, *(u32 *)loc) |
+			*(u16 *)loc = CLEAN_IMM(CBTYPE, *(u16 *)loc) |
 				 ENCODE_CBTYPE_IMM(val - addr);
 			break;
 		case R_RISCV_RVC_JUMP:
-			*(u32 *)loc = CLEAN_IMM(CJTYPE, *(u32 *)loc) |
+			*(u16 *)loc = CLEAN_IMM(CJTYPE, *(u16 *)loc) |
 				 ENCODE_CJTYPE_IMM(val - addr);
 			break;
 		case R_RISCV_ADD16:
