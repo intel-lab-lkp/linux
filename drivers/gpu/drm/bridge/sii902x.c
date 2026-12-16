@@ -192,6 +192,14 @@ struct sii902x {
 		struct platform_device *pdev;
 		struct clk *mclk;
 		u32 i2s_fifo_sequence[4];
+		/* Stream configuration, rewritten on system resume */
+		bool active;
+		u8 config_byte2;
+		u8 i2s_config;
+		u8 config_byte3;
+		u8 strm_hdr[SII902X_TPI_I2S_STRM_HDR_SIZE];
+		u8 infoframe[HDMI_INFOFRAME_SIZE(AUDIO)];
+		int infoframe_len;
 	} audio;
 };
 
@@ -659,6 +667,9 @@ static int sii902x_mute(struct sii902x *sii902x, bool mute)
 
 	dev_dbg(dev, "%s: %s\n", __func__, mute ? "Muted" : "Unmuted");
 
+	sii902x->audio.config_byte2 &= ~SII902X_TPI_AUDIO_MUTE_ENABLE;
+	sii902x->audio.config_byte2 |= val;
+
 	return regmap_update_bits(sii902x->regmap,
 				  SII902X_TPI_AUDIO_CONFIG_BYTE2_REG,
 				  SII902X_TPI_AUDIO_MUTE_ENABLE, val);
@@ -786,15 +797,60 @@ static int sii902x_audio_get_config(struct device *dev,
 	return 0;
 }
 
+static int sii902x_audio_write_config(struct sii902x *sii902x)
+{
+	struct sii902x_audio *audio = &sii902x->audio;
+	int i, ret;
+
+	ret = regmap_write(sii902x->regmap, SII902X_TPI_AUDIO_CONFIG_BYTE2_REG,
+			   audio->config_byte2);
+	if (ret)
+		return ret;
+
+	ret = regmap_write(sii902x->regmap, SII902X_TPI_I2S_INPUT_CONFIG_REG,
+			   audio->i2s_config);
+	if (ret)
+		return ret;
+
+	for (i = 0; i < ARRAY_SIZE(audio->i2s_fifo_sequence) &&
+	     audio->i2s_fifo_sequence[i]; i++) {
+		ret = regmap_write(sii902x->regmap,
+				   SII902X_TPI_I2S_ENABLE_MAPPING_REG,
+				   audio->i2s_fifo_sequence[i]);
+		if (ret)
+			return ret;
+	}
+
+	ret = regmap_write(sii902x->regmap, SII902X_TPI_AUDIO_CONFIG_BYTE3_REG,
+			   audio->config_byte3);
+	if (ret)
+		return ret;
+
+	ret = regmap_bulk_write(sii902x->regmap, SII902X_TPI_I2S_STRM_HDR_BASE,
+				audio->strm_hdr, sizeof(audio->strm_hdr));
+	if (ret)
+		return ret;
+
+	if (audio->infoframe_len > 0) {
+		ret = regmap_bulk_write(sii902x->regmap,
+					SII902X_TPI_MISC_INFOFRAME_BASE,
+					audio->infoframe,
+					audio->infoframe_len);
+		if (ret)
+			return ret;
+	}
+
+	return sii902x_audio_decode_l0(sii902x);
+}
+
 static int sii902x_audio_hw_params(struct device *dev, void *data,
 				   struct hdmi_codec_daifmt *daifmt,
 				   struct hdmi_codec_params *params)
 {
 	struct sii902x *sii902x = dev_get_drvdata(dev);
 	u8 i2s_config_reg, config_byte2_reg, config_byte3_reg;
-	u8 infoframe_buf[HDMI_INFOFRAME_SIZE(AUDIO)];
 	unsigned long mclk_rate;
-	int i, ret;
+	int ret;
 
 	ret = sii902x_audio_get_config(dev, daifmt, params, &i2s_config_reg,
 				       &config_byte2_reg, &config_byte3_reg);
@@ -818,56 +874,28 @@ static int sii902x_audio_hw_params(struct device *dev, void *data,
 
 	mutex_lock(&sii902x->mutex);
 
-	ret = regmap_write(sii902x->regmap,
-			   SII902X_TPI_AUDIO_CONFIG_BYTE2_REG,
-			   config_byte2_reg);
-	if (ret < 0)
-		goto out;
-
-	ret = regmap_write(sii902x->regmap, SII902X_TPI_I2S_INPUT_CONFIG_REG,
-			   i2s_config_reg);
-	if (ret)
-		goto out;
-
-	for (i = 0; i < ARRAY_SIZE(sii902x->audio.i2s_fifo_sequence) &&
-		    sii902x->audio.i2s_fifo_sequence[i]; i++)
-		regmap_write(sii902x->regmap,
-			     SII902X_TPI_I2S_ENABLE_MAPPING_REG,
-			     sii902x->audio.i2s_fifo_sequence[i]);
-
-	ret = regmap_write(sii902x->regmap, SII902X_TPI_AUDIO_CONFIG_BYTE3_REG,
-			   config_byte3_reg);
-	if (ret)
-		goto out;
-
-	ret = regmap_bulk_write(sii902x->regmap, SII902X_TPI_I2S_STRM_HDR_BASE,
-				params->iec.status,
-				min((size_t) SII902X_TPI_I2S_STRM_HDR_SIZE,
-				    sizeof(params->iec.status)));
-	if (ret)
-		goto out;
-
-	ret = hdmi_audio_infoframe_pack(&params->cea, infoframe_buf,
-					sizeof(infoframe_buf));
+	ret = hdmi_audio_infoframe_pack(&params->cea, sii902x->audio.infoframe,
+					sizeof(sii902x->audio.infoframe));
 	if (ret < 0) {
 		dev_err(dev, "%s: Failed to pack audio infoframe: %d\n",
 			__func__, ret);
 		goto out;
 	}
 
-	ret = regmap_bulk_write(sii902x->regmap,
-				SII902X_TPI_MISC_INFOFRAME_BASE,
-				infoframe_buf,
-				min(ret, SII902X_TPI_MISC_INFOFRAME_SIZE));
-	if (ret)
-		goto out;
+	sii902x->audio.infoframe_len = min(ret, SII902X_TPI_MISC_INFOFRAME_SIZE);
+	sii902x->audio.config_byte2 = config_byte2_reg;
+	sii902x->audio.i2s_config = i2s_config_reg;
+	sii902x->audio.config_byte3 = config_byte3_reg;
+	memcpy(sii902x->audio.strm_hdr, params->iec.status,
+	       sizeof(sii902x->audio.strm_hdr));
 
-	ret = sii902x_audio_decode_l0(sii902x);
+	ret = sii902x_audio_write_config(sii902x);
 	if (ret)
 		goto out;
 
 	dev_dbg(dev, "%s: hdmi audio enabled\n", __func__);
 out:
+	sii902x->audio.active = !ret;
 	mutex_unlock(&sii902x->mutex);
 
 	if (ret) {
@@ -885,6 +913,7 @@ static void sii902x_audio_shutdown(struct device *dev, void *data)
 
 	mutex_lock(&sii902x->mutex);
 
+	sii902x->audio.active = false;
 	regmap_write(sii902x->regmap, SII902X_TPI_AUDIO_CONFIG_BYTE2_REG,
 		     SII902X_TPI_AUDIO_INTERFACE_DISABLE);
 
@@ -1166,18 +1195,21 @@ static int sii902x_hdmi_audio_prepare(struct drm_bridge *bridge,
 
 	mutex_lock(&sii902x->mutex);
 
-	regmap_write(sii902x->regmap, SII902X_TPI_AUDIO_CONFIG_BYTE2_REG,
-		     config_byte2_reg);
-	regmap_write(sii902x->regmap, SII902X_TPI_I2S_INPUT_CONFIG_REG,
-		     i2s_config_reg);
-	regmap_write(sii902x->regmap, SII902X_TPI_AUDIO_CONFIG_BYTE3_REG,
-		     config_byte3_reg);
-	regmap_bulk_write(sii902x->regmap, SII902X_TPI_I2S_STRM_HDR_BASE,
-			  hparms->iec.status,
-			  min((size_t)SII902X_TPI_I2S_STRM_HDR_SIZE,
-			      sizeof(hparms->iec.status)));
+	sii902x->audio.config_byte2 = config_byte2_reg;
+	sii902x->audio.i2s_config = i2s_config_reg;
+	sii902x->audio.config_byte3 = config_byte3_reg;
+	memcpy(sii902x->audio.strm_hdr, hparms->iec.status,
+	       sizeof(sii902x->audio.strm_hdr));
+	/* The HDMI connector helpers write the audio infoframe */
+	sii902x->audio.infoframe_len = 0;
+
+	ret = sii902x_audio_write_config(sii902x);
+	sii902x->audio.active = !ret;
 
 	mutex_unlock(&sii902x->mutex);
+
+	if (ret)
+		return ret;
 
 	return drm_atomic_helper_connector_hdmi_update_audio_infoframe(connector,
 								       &hparms->cea);
@@ -1189,6 +1221,7 @@ static void sii902x_hdmi_audio_shutdown(struct drm_bridge *bridge,
 	struct sii902x *sii902x = bridge_to_sii902x(bridge);
 
 	mutex_lock(&sii902x->mutex);
+	sii902x->audio.active = false;
 	regmap_write(sii902x->regmap, SII902X_TPI_AUDIO_CONFIG_BYTE2_REG,
 		     SII902X_TPI_AUDIO_INTERFACE_DISABLE);
 	mutex_unlock(&sii902x->mutex);
@@ -1582,6 +1615,11 @@ static int sii902x_suspend(struct device *dev)
 	if (sii902x->i2c->irq > 0)
 		disable_irq(sii902x->i2c->irq);
 
+	mutex_lock(&sii902x->mutex);
+	if (sii902x->audio.active)
+		clk_disable_unprepare(sii902x->audio.mclk);
+	mutex_unlock(&sii902x->mutex);
+
 	return 0;
 }
 
@@ -1594,8 +1632,25 @@ static int sii902x_resume(struct device *dev)
 	mutex_lock(&sii902x->mutex);
 	sii902x_reset(sii902x);
 	ret = sii902x_enable_tpi(sii902x);
-	if (ret)
+	if (ret) {
 		dev_err(dev, "failed to restore TPI mode: %d\n", ret);
+		goto out;
+	}
+
+	if (sii902x->audio.active) {
+		ret = clk_prepare_enable(sii902x->audio.mclk);
+		if (ret) {
+			sii902x->audio.active = false;
+			dev_err(dev, "failed to enable mclk: %d\n", ret);
+			goto out;
+		}
+
+		ret = sii902x_audio_write_config(sii902x);
+		if (ret)
+			dev_err(dev, "failed to restore audio: %d\n", ret);
+	}
+
+out:
 	mutex_unlock(&sii902x->mutex);
 
 	if (sii902x->i2c->irq > 0)
