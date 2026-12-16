@@ -391,6 +391,19 @@ static __maybe_unused const bool class_##_name##_is_conditional = _is_cond
 	__DEFINE_CLASS_IS_CONDITIONAL(_name, true); \
 	__DEFINE_GUARD_LOCK_PTR(_name, _T)
 
+/*
+ * For pointer classes which encode acquisition failure as ERR_PTR(). A NULL
+ * instance denotes successful acquisition of an optional resource, not -EBUSY.
+ */
+#define DEFINE_CLASS_IS_NULLABLE_COND_GUARD(_name)			\
+	__DEFINE_CLASS_IS_CONDITIONAL(_name, true);			\
+	static __always_inline void *					\
+	class_##_name##_lock_ptr(class_##_name##_t *_T)			\
+	{ return IS_ERR(*_T) ? NULL : (*_T ?: (void *)1); }			\
+	static __always_inline int					\
+	class_##_name##_lock_err(class_##_name##_t *_T)			\
+	{ return PTR_ERR_OR_ZERO(*_T); }
+
 #define DEFINE_GUARD(_name, _type, _lock, _unlock) \
 	static __always_inline __nonnull_args(1) _type class_##_name##_constructor(_type _T); \
 	DEFINE_CLASS(_name, _type, _unlock, ({ _lock; _T; }), _type _T); \
