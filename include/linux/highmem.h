@@ -361,12 +361,12 @@ static inline bool tag_clear_highpages(struct page *page, int numpages,
  * If we pass in a head page, we can zero up to the size of the compound page.
  */
 #ifdef CONFIG_HIGHMEM
-void zero_user_segments(struct page *page, unsigned start1, unsigned end1,
-		unsigned start2, unsigned end2);
+void zero_user_segments(struct page *page, size_t start1, size_t end1,
+		size_t start2, size_t end2);
 #else
 static inline void zero_user_segments(struct page *page,
-		unsigned start1, unsigned end1,
-		unsigned start2, unsigned end2)
+		size_t start1, size_t end1,
+		size_t start2, size_t end2)
 {
 	void *kaddr = kmap_local_page(page);
 	unsigned int i;

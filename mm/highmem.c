@@ -401,8 +401,8 @@ void kunmap_high(const struct page *page)
 }
 EXPORT_SYMBOL(kunmap_high);
 
-void zero_user_segments(struct page *page, unsigned start1, unsigned end1,
-		unsigned start2, unsigned end2)
+void zero_user_segments(struct page *page, size_t start1, size_t end1,
+		size_t start2, size_t end2)
 {
 	unsigned int i;
 
@@ -420,7 +420,7 @@ void zero_user_segments(struct page *page, unsigned start1, unsigned end1,
 			start1 -= PAGE_SIZE;
 			end1 -= PAGE_SIZE;
 		} else {
-			unsigned this_end = min_t(unsigned, end1, PAGE_SIZE);
+			const size_t this_end = min_t(size_t, end1, PAGE_SIZE);
 
 			if (end1 > start1) {
 				kaddr = kmap_local_page(page + i);
@@ -434,7 +434,7 @@ void zero_user_segments(struct page *page, unsigned start1, unsigned end1,
 			start2 -= PAGE_SIZE;
 			end2 -= PAGE_SIZE;
 		} else {
-			unsigned this_end = min_t(unsigned, end2, PAGE_SIZE);
+			const size_t this_end = min_t(size_t, end2, PAGE_SIZE);
 
 			if (end2 > start2) {
 				if (!kaddr)
