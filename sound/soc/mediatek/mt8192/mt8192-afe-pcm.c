@@ -2306,14 +2306,8 @@ static int mt8192_afe_pcm_dev_probe(struct platform_device *pdev)
 
 static void mt8192_afe_pcm_dev_remove(struct platform_device *pdev)
 {
-	struct mtk_base_afe *afe = platform_get_drvdata(pdev);
-
-	pm_runtime_disable(&pdev->dev);
 	if (!pm_runtime_status_suspended(&pdev->dev))
 		mt8192_afe_runtime_suspend(&pdev->dev);
-
-	/* disable afe clock */
-	mt8192_afe_disable_clock(afe);
 }
 
 static const struct of_device_id mt8192_afe_pcm_dt_match[] = {
