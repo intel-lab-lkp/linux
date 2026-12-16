@@ -321,6 +321,29 @@ is available at the cryptsetup project's wiki page
 
   https://gitlab.com/cryptsetup/cryptsetup/wikis/DMVerity
 
+Workqueue tuning
+================
+
+dm-verity verifies hash blocks in a dedicated workqueue named
+``kverityd-<device>-<id>``, where ``<device>`` is the dm device name (for
+example ``dm-0``) and ``<id>`` is a system-wide ID allocated at target
+creation that distinguishes multiple dm-verity targets.  The workqueue is
+created with ``WQ_SYSFS``, so when ``CONFIG_SYSFS`` is enabled the standard
+workqueue attributes are available under ``/sys/bus/workqueue/devices/``::
+
+  # echo 64 > /sys/bus/workqueue/devices/kverityd-dm-0-1/max_active
+  # cat /sys/bus/workqueue/devices/kverityd-dm-0-1/max_active
+  64
+
+``max_active`` bounds the number of in-flight verification work items per
+CPU.  Under heavy concurrent read bursts, verification workers blocked on
+dm-bufio reads or locks can otherwise make the workqueue spawn many worker
+threads.  Lowering ``max_active`` limits that concurrency at the cost of
+less parallelism; raising it allows more outstanding verifications.
+
+The attributes are the standard workqueue ones; see
+Documentation/core-api/workqueue.rst for their semantics.
+
 Status
 ======
 1. V (for Valid) is returned if every check performed so far was valid.
