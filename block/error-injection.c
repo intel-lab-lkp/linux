@@ -123,21 +123,39 @@ bool __blk_error_inject(struct bio *bio)
 	struct blk_error_inject *inj;
 	blk_status_t status = BLK_STS_OK;
 	unsigned int delay_us = 0;
+	sector_t start = bio->bi_iter.bi_sector;
+	sector_t end = bio_end_sector(bio);
+	bool check_range = true;
+
+	/*
+	 * Zone management operations are always 0-sized, but act on the zone
+	 * starting at bi_sector, so match them on that single sector.
+	 * ZONE_RESET_ALL acts on the entire device and thus matches any range.
+	 *
+	 * This can't be generalized to all 0-sized bios: an empty WRITE is a
+	 * pure REQ_PREFLUSH, and a WRITE rule must not trigger for flushes.
+	 * To make that work we'd first have to use REQ_OP_FLUSH for pure
+	 * flushes at the bio level like we already do in blk-mq.
+	 */
+	switch (bio_op(bio)) {
+	case REQ_OP_ZONE_RESET_ALL:
+		check_range = false;
+		break;
+	case REQ_OP_ZONE_RESET:
+	case REQ_OP_ZONE_OPEN:
+	case REQ_OP_ZONE_CLOSE:
+	case REQ_OP_ZONE_FINISH:
+		end = start + 1;
+		break;
+	default:
+		break;
+	}
 
 	rcu_read_lock();
 	list_for_each_entry_rcu(inj, &disk->error_injection_list, entry) {
 		if (bio_op(bio) != inj->op)
 			continue;
-		/*
-		 * This never matches 0-sized bios like empty WRITEs with
-		 * REQ_PREFLUSH or ZONE_RESET_ALL.  While adding a special case
-		 * for them would be trivial, that means any WRITE rule would
-		 * trigger for flushes.  So before we can make this work
-		 * properly, we'll need to start using REQ_OP_FLUSH for pure
-		 * flushes at the bio level like we already do in blk-mq.
-		 */
-		if (bio->bi_iter.bi_sector > inj->end ||
-		    bio_end_sector(bio) <= inj->start)
+		if (check_range && (start > inj->end || end <= inj->start))
 			continue;
 		if (inj->chance > 1 && (get_random_u32() % inj->chance) != 0)
 			continue;
