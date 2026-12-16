@@ -254,16 +254,27 @@ static bool auto_mode_match(struct ib_qp *qp, struct rdma_counter *counter,
 	return match;
 }
 
-static int __rdma_counter_unbind_qp(struct ib_qp *qp, u32 port)
+static int __rdma_counter_unbind_qp(struct ib_qp *qp,
+				    struct rdma_counter *counter, u32 port)
 {
-	struct rdma_counter *counter = qp->counter;
 	int ret;
 
 	if (!qp->device->ops.counter_unbind_qp)
 		return -EOPNOTSUPP;
 
 	mutex_lock(&counter->lock);
+	/*
+	 * Concurrent unbind requests can both observe the binding before
+	 * either clears it. Only the request that still owns it may run
+	 * the driver unbind and drop the reference.
+	 */
+	if (qp->counter != counter) {
+		ret = -EINVAL;
+		goto out;
+	}
+
 	ret = qp->device->ops.counter_unbind_qp(qp, port);
+out:
 	mutex_unlock(&counter->lock);
 
 	return ret;
@@ -384,7 +395,7 @@ int rdma_counter_unbind_qp(struct ib_qp *qp, u32 port, bool force)
 	if (!counter)
 		return -EINVAL;
 
-	ret = __rdma_counter_unbind_qp(qp, port);
+	ret = __rdma_counter_unbind_qp(qp, counter, port);
 	if (ret && !force)
 		return ret;
 
@@ -601,6 +612,7 @@ int rdma_counter_unbind_qpn(struct ib_device *dev, u32 port,
 			    u32 qp_num, u32 counter_id)
 {
 	struct rdma_port_counter *port_counter;
+	struct rdma_counter *counter;
 	struct ib_qp *qp;
 	int ret;
 
@@ -616,15 +628,25 @@ int rdma_counter_unbind_qpn(struct ib_device *dev, u32 port,
 		goto out;
 	}
 
-	port_counter = &dev->port_data[port].port_counter;
-	if (!qp->counter || qp->counter->id != counter_id ||
-	    port_counter->mode.mode != RDMA_COUNTER_MODE_MANUAL) {
+	counter = rdma_get_counter_by_id(dev, counter_id);
+	if (!counter) {
 		ret = -EINVAL;
 		goto out;
 	}
 
-	ret = rdma_counter_unbind_qp(qp, port, false);
+	port_counter = &dev->port_data[port].port_counter;
+	if (qp->counter != counter ||
+	    port_counter->mode.mode != RDMA_COUNTER_MODE_MANUAL) {
+		ret = -EINVAL;
+		goto out_counter;
+	}
 
+	ret = __rdma_counter_unbind_qp(qp, counter, port);
+	if (!ret)
+		kref_put(&counter->kref, counter_release);
+
+out_counter:
+	kref_put(&counter->kref, counter_release);
 out:
 	rdma_restrack_put(&qp->res);
 	return ret;
