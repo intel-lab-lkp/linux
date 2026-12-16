@@ -52,6 +52,7 @@ struct virtio_fs_vq {
 	struct work_struct done_work;
 	struct list_head queued_reqs;
 	struct list_head end_reqs;	/* End these requests */
+	struct fuse_forget_link *deferred_forgets; /* Left to dispatch_work */
 	struct work_struct dispatch_work;
 	struct fuse_dev *fud;
 	bool connected;
@@ -609,6 +610,22 @@ static void virtio_fs_request_dispatch_work(struct work_struct *work)
 	}
 }
 
+static void virtio_fs_init_forget(struct virtio_fs_forget *forget,
+				  struct fuse_forget_link *link, u64 unique)
+{
+	struct virtio_fs_forget_req *req = &forget->req;
+
+	req->ih = (struct fuse_in_header){
+		.opcode = FUSE_FORGET,
+		.nodeid = link->forget_one.nodeid,
+		.unique = unique,
+		.len = sizeof(*req),
+	};
+	req->arg = (struct fuse_forget_in){
+		.nlookup = link->forget_one.nlookup,
+	};
+}
+
 /*
  * Returns 1 if queue is full and sender should wait a bit before sending
  * next request, 0 otherwise.
@@ -673,9 +690,27 @@ out:
 static void virtio_fs_hiprio_dispatch_work(struct work_struct *work)
 {
 	struct virtio_fs_forget *forget;
+	struct fuse_forget_link *link, *next;
 	struct virtio_fs_vq *fsvq = container_of(work, struct virtio_fs_vq,
 						 dispatch_work);
 	pr_debug("virtio-fs: worker %s called.\n", __func__);
+
+	spin_lock(&fsvq->lock);
+	link = fsvq->deferred_forgets;
+	fsvq->deferred_forgets = NULL;
+	spin_unlock(&fsvq->lock);
+
+	for (; link; link = next) {
+		next = link->next;
+		forget = kmalloc_obj(*forget, GFP_NOFS | __GFP_NOFAIL);
+		virtio_fs_init_forget(forget, link,
+				      fuse_get_unique(&fsvq->fud->chan->iq));
+		kfree(link);
+		spin_lock(&fsvq->lock);
+		list_add_tail(&forget->list, &fsvq->queued_reqs);
+		spin_unlock(&fsvq->lock);
+	}
+
 	while (1) {
 		spin_lock(&fsvq->lock);
 		forget = list_first_entry_or_null(&fsvq->queued_reqs,
@@ -1299,25 +1334,26 @@ static struct virtio_driver virtio_fs_driver = {
 static void virtio_fs_send_forget(struct fuse_iqueue *fiq, struct fuse_forget_link *link)
 {
 	struct virtio_fs_forget *forget;
-	struct virtio_fs_forget_req *req;
 	struct virtio_fs *fs = fiq->priv;
 	struct virtio_fs_vq *fsvq = &fs->vqs[VQ_HIPRIO];
-	u64 unique = fuse_get_unique(fiq);
 
-	/* Allocate a buffer for the request */
-	forget = kmalloc_obj(*forget, GFP_NOFS | __GFP_NOFAIL);
-	req = &forget->req;
+	forget = kmalloc_obj(*forget, GFP_NOFS | __GFP_NOWARN);
+	if (!forget) {
+		spin_lock(&fsvq->lock);
+		if (!fsvq->connected) {
+			spin_unlock(&fsvq->lock);
+			kfree(link);
+			return;
+		}
+		link->next = fsvq->deferred_forgets;
+		fsvq->deferred_forgets = link;
+		inc_in_flight_req(fsvq);
+		schedule_work(&fsvq->dispatch_work);
+		spin_unlock(&fsvq->lock);
+		return;
+	}
 
-	req->ih = (struct fuse_in_header){
-		.opcode = FUSE_FORGET,
-		.nodeid = link->forget_one.nodeid,
-		.unique = unique,
-		.len = sizeof(*req),
-	};
-	req->arg = (struct fuse_forget_in){
-		.nlookup = link->forget_one.nlookup,
-	};
-
+	virtio_fs_init_forget(forget, link, fuse_get_unique(fiq));
 	send_forget_request(fsvq, forget, false);
 	kfree(link);
 }
