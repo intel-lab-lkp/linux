@@ -877,6 +877,14 @@ int sdca_asoc_q78_put_volsw(struct snd_kcontrol *kcontrol,
 	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
 	int ret;
 
+	if (mc->platform_max) {
+		if (ucontrol->value.integer.value[0] > mc->platform_max)
+			return -EINVAL;
+		if (snd_soc_volsw_is_stereo(mc) &&
+		    ucontrol->value.integer.value[1] > mc->platform_max)
+			return -EINVAL;
+	}
+
 	ret = q78_write(component, mc, mc->reg, ucontrol->value.integer.value[0]);
 	if (ret < 0)
 		return ret;
