@@ -53,9 +53,13 @@ static void erofs_fileio_rq_submit(struct erofs_fileio_rq *rq)
 	rq->iocb.ki_pos = rq->bio.bi_iter.bi_sector << SECTOR_SHIFT;
 	rq->iocb.ki_ioprio = get_current_ioprio();
 	rq->iocb.ki_complete = erofs_fileio_ki_complete;
-	if (test_opt(&EROFS_SB(rq->sb)->opt, DIRECT_IO) &&
-	    rq->iocb.ki_filp->f_mode & FMODE_CAN_ODIRECT)
-		rq->iocb.ki_flags = IOCB_DIRECT;
+	if (test_opt(&EROFS_SB(rq->sb)->opt, DIRECT_IO)) {
+		/* Request dropbehind for buffered fallback where supported. */
+		if (rq->iocb.ki_filp->f_op->fop_flags & FOP_DONTCACHE)
+			rq->iocb.ki_flags |= IOCB_DONTCACHE;
+		if (rq->iocb.ki_filp->f_mode & FMODE_CAN_ODIRECT)
+			rq->iocb.ki_flags |= IOCB_DIRECT;
+	}
 	iov_iter_bvec(&iter, ITER_DEST, rq->bvecs, rq->bio.bi_vcnt,
 		      rq->bio.bi_iter.bi_size);
 	scoped_with_creds(rq->iocb.ki_filp->f_cred)
