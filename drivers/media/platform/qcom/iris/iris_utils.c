@@ -78,7 +78,14 @@ int iris_wait_for_session_response(struct iris_inst *inst, bool is_flush)
 	ret = wait_for_completion_timeout(done, msecs_to_jiffies(HW_RESPONSE_TIMEOUT_VALUE));
 	mutex_lock(&inst->lock);
 	if (!ret) {
+		struct iris_core *core = inst->core;
+
 		iris_inst_change_state(inst, IRIS_INST_ERROR);
+		if (core->state == IRIS_CORE_INIT) {
+			dev_err(core->dev, "firmware not responding, restarting it\n");
+			core->state = IRIS_CORE_ERROR;
+			schedule_delayed_work(&core->sys_error_handler, msecs_to_jiffies(10));
+		}
 		return -ETIMEDOUT;
 	}
 
