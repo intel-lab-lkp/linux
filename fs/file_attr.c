@@ -7,6 +7,7 @@
 #include <linux/export.h>
 #include <linux/syscalls.h>
 #include <linux/namei.h>
+#include <linux/ofd_seals.h>
 
 #include "internal.h"
 
@@ -334,6 +335,8 @@ int ioctl_setflags(struct file *file, unsigned int __user *argp)
 	unsigned int flags;
 	int err;
 
+	if (file_sealed(file, F_OFD_SEAL_META))
+		return -EPERM;
 	err = get_user(flags, argp);
 	if (!err) {
 		err = mnt_want_write_file(file);
@@ -365,6 +368,8 @@ int ioctl_fssetxattr(struct file *file, void __user *argp)
 	struct file_kattr fa = {};
 	int err;
 
+	if (file_sealed(file, F_OFD_SEAL_META))
+		return -EPERM;
 	err = copy_fsxattr_from_user(&fa, argp);
 	if (!err) {
 		err = mnt_want_write_file(file);
@@ -468,6 +473,8 @@ SYSCALL_DEFINE5(file_setattr, int, dfd, const char __user *, filename,
 		CLASS(fd, f)(dfd);
 		if (fd_empty(f))
 			return -EBADF;
+		if (file_sealed(fd_file(f), F_OFD_SEAL_META))
+			return -EPERM;
 
 		filepath = fd_file(f)->f_path;
 		path_get(&filepath);

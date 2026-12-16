@@ -23,6 +23,7 @@
 #include <linux/vmalloc.h>
 #include <linux/posix_acl_xattr.h>
 #include <linux/rhashtable.h>
+#include <linux/ofd_seals.h>
 
 #include <linux/uaccess.h>
 
@@ -701,8 +702,11 @@ static int do_setxattr(const struct mnt_idmap *idmap, struct dentry *dentry,
 
 int file_setxattr(struct file *f, struct kernel_xattr_ctx *ctx)
 {
-	int error = mnt_want_write_file(f);
+	int error;
 
+	if (file_sealed(f, F_OFD_SEAL_META))
+		return -EPERM;
+	error = mnt_want_write_file(f);
 	if (!error) {
 		audit_file(f);
 		error = do_setxattr(file_mnt_idmap(f), f->f_path.dentry, ctx);
@@ -1114,8 +1118,11 @@ removexattr(const struct mnt_idmap *idmap, struct dentry *d, const char *name)
 
 static int file_removexattr(struct file *f, struct xattr_name *kname)
 {
-	int error = mnt_want_write_file(f);
+	int error;
 
+	if (file_sealed(f, F_OFD_SEAL_META))
+		return -EPERM;
+	error = mnt_want_write_file(f);
 	if (!error) {
 		audit_file(f);
 		error = removexattr(file_mnt_idmap(f),

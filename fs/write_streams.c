@@ -7,6 +7,7 @@
 #include <linux/file.h>
 #include <linux/fs.h>
 #include <linux/mount.h>
+#include <linux/ofd_seals.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
 #include <linux/write_streams.h>
@@ -236,6 +237,8 @@ static int ioctl_write_stream_set(struct file *file,
 	if (!S_ISREG(inode->i_mode))
 		return -EINVAL;
 	if (IS_IMMUTABLE(inode))
+		return -EPERM;
+	if (file_sealed(file, F_OFD_SEAL_META))
 		return -EPERM;
 	if (!inode_owner_or_capable(file_mnt_idmap(file), inode))
 		return -EPERM;
