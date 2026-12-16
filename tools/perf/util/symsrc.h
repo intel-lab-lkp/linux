@@ -18,6 +18,8 @@ struct symsrc {
 	enum dso_binary_type type;
 	/* Found through the chroot fallback of dso__load(). */
 	bool		     chroot;
+	/* Opened while entered into another mount namespace via setns(). */
+	bool		     entered_ns;
 
 #ifdef HAVE_LIBELF_SUPPORT
 	Elf		     *elf;

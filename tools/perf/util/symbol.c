@@ -2600,6 +2600,8 @@ int dso__load(struct dso *dso, struct map *map)
 	}
 
 	dso__set_adjust_symbols(dso, false);
+	dso__set_symtab_foreign_ns(dso, false);
+	dso__set_symtab_needs_ns(dso, false);
 
 	perfmap = is_perf_pid_map_name(map_path);
 	if (perfmap) {
@@ -2648,6 +2650,7 @@ int dso__load(struct dso *dso, struct map *map)
 		bool is_reg;
 		bool nsenter;
 		bool chroot = false;
+		bool entered_ns = false;
 		int bfdrc = -1;
 		int sirc = -1;
 
@@ -2666,8 +2669,10 @@ int dso__load(struct dso *dso, struct map *map)
 			continue;
 
 		nsenter = dso_binary_type__needs_ns(symtab_type);
-		if (nsenter)
+		if (nsenter) {
 			nsinfo__mountns_enter(dso__nsinfo(dso), &nsc);
+			entered_ns = nscookie__entered(&nsc);
+		}
 
 		if (symtab_type == DSO_BINARY_TYPE__DEBUGLINK &&
 		    dso__read_binary_type_filename(dso, symtab_type,
@@ -2700,6 +2705,8 @@ int dso__load(struct dso *dso, struct map *map)
 
 		if (bfdrc > 0) {
 			dso__set_symtab_type(dso, symtab_type);
+			dso__set_symtab_foreign_ns(dso, chroot || entered_ns);
+			dso__set_symtab_needs_ns(dso, dso_binary_type__needs_ns(symtab_type));
 			ret = 1;
 			goto out_destroy;
 		}
@@ -2707,6 +2714,7 @@ int dso__load(struct dso *dso, struct map *map)
 		if (!is_reg || sirc < 0)
 			continue;
 		ss->chroot = chroot;
+		ss->entered_ns = entered_ns;
 
 		if (!syms_ss && symsrc__has_symtab(ss)) {
 			syms_ss = ss;
@@ -2741,10 +2749,17 @@ int dso__load(struct dso *dso, struct map *map)
 	if (!runtime_ss && syms_ss)
 		runtime_ss = syms_ss;
 
-	if (syms_ss)
+	if (syms_ss) {
+		dso__set_symtab_foreign_ns(dso, syms_ss->chroot || syms_ss->entered_ns ||
+					   (runtime_ss &&
+					    (runtime_ss->chroot || runtime_ss->entered_ns)));
+		dso__set_symtab_needs_ns(dso, dso_binary_type__needs_ns(syms_ss->type) ||
+					 (runtime_ss &&
+					  dso_binary_type__needs_ns(runtime_ss->type)));
 		ret = dso__load_sym(dso, map, syms_ss, runtime_ss, kmod);
-	else
+	} else {
 		ret = -1;
+	}
 
 	if (ret > 0) {
 		int nr_plt;

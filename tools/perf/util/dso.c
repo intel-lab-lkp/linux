@@ -17,6 +17,7 @@
 #include <sys/types.h>
 #include <unistd.h>
 
+#include "annotate.h"
 #include "annotate-data.h"
 #include "auxtrace.h"
 #include "compress.h"
@@ -2003,13 +2004,16 @@ struct dso *dso__new(const char *name)
 	return dso__new_id(name, NULL);
 }
 
-void dso__delete(struct dso *dso)
+static void __dso__delete(struct dso *dso, bool close_data, bool unannotated)
 {
 	if (dso__dsos(dso))
 		pr_err("DSO %s is still in rbtree when being deleted!\n", dso__long_name(dso));
 
 	/* free inlines first, as they reference symbols */
-	inlines__tree_delete(&RC_CHK_ACCESS(dso)->inlined_nodes);
+	if (unannotated)
+		inlines__tree_delete_unannotated(&RC_CHK_ACCESS(dso)->inlined_nodes);
+	else
+		inlines__tree_delete(&RC_CHK_ACCESS(dso)->inlined_nodes);
 	srcline__tree_delete(&RC_CHK_ACCESS(dso)->srclines);
 	symbols__exit(&RC_CHK_ACCESS(dso)->symbols);
 	annotated_data_type__tree_delete(dso__data_types(dso));
@@ -2025,7 +2029,8 @@ void dso__delete(struct dso *dso)
 		RC_CHK_ACCESS(dso)->long_name_allocated = false;
 	}
 
-	dso__data_close(dso);
+	if (close_data)
+		dso__data_close(dso);
 	auxtrace_cache__free(RC_CHK_ACCESS(dso)->auxtrace_cache);
 	dso_cache__free(dso);
 	exit_rwsem(dso__cache_lock(dso));
@@ -2036,6 +2041,306 @@ void dso__delete(struct dso *dso)
 	nsinfo__zput(RC_CHK_ACCESS(dso)->nsinfo);
 	mutex_destroy(dso__lock(dso));
 	RC_CHK_FREE(dso);
+}
+
+void dso__delete(struct dso *dso)
+{
+	__dso__delete(dso, /*close_data=*/true, /*unannotated=*/false);
+}
+
+bool dso__can_shrink_symbols(const struct dso *dso)
+{
+	const char *name;
+
+	if (!dso || !dso__loaded(dso))
+		return false;
+
+	if (dso__kernel(dso) || dso__is_kmod(dso))
+		return false;
+
+	if (dso__is_vdso(dso))
+		return false;
+
+	switch (dso__binary_type(dso)) {
+	case DSO_BINARY_TYPE__KALLSYMS:
+	case DSO_BINARY_TYPE__GUEST_KALLSYMS:
+	case DSO_BINARY_TYPE__VMLINUX:
+	case DSO_BINARY_TYPE__GUEST_VMLINUX:
+	case DSO_BINARY_TYPE__KCORE:
+	case DSO_BINARY_TYPE__GUEST_KCORE:
+	case DSO_BINARY_TYPE__BPF_PROG_INFO:
+	case DSO_BINARY_TYPE__BPF_IMAGE:
+	case DSO_BINARY_TYPE__OOL:
+	case DSO_BINARY_TYPE__JAVA_JIT:
+	case DSO_BINARY_TYPE__GUEST_KMODULE:
+	case DSO_BINARY_TYPE__GUEST_KMODULE_COMP:
+	case DSO_BINARY_TYPE__SYSTEM_PATH_KMODULE:
+	case DSO_BINARY_TYPE__SYSTEM_PATH_KMODULE_COMP:
+		return false;
+	case DSO_BINARY_TYPE__DEBUGLINK:
+	case DSO_BINARY_TYPE__BUILD_ID_CACHE:
+	case DSO_BINARY_TYPE__BUILD_ID_CACHE_DEBUGINFO:
+	case DSO_BINARY_TYPE__FEDORA_DEBUGINFO:
+	case DSO_BINARY_TYPE__UBUNTU_DEBUGINFO:
+	case DSO_BINARY_TYPE__MIXEDUP_UBUNTU_DEBUGINFO:
+	case DSO_BINARY_TYPE__BUILDID_DEBUGINFO:
+	case DSO_BINARY_TYPE__GNU_DEBUGDATA:
+	case DSO_BINARY_TYPE__SYSTEM_PATH_DSO:
+	case DSO_BINARY_TYPE__OPENEMBEDDED_DEBUGINFO:
+	case DSO_BINARY_TYPE__NOT_FOUND:
+	default:
+		break;
+	}
+
+	switch (dso__symtab_type(dso)) {
+	case DSO_BINARY_TYPE__KALLSYMS:
+	case DSO_BINARY_TYPE__GUEST_KALLSYMS:
+	case DSO_BINARY_TYPE__VMLINUX:
+	case DSO_BINARY_TYPE__GUEST_VMLINUX:
+	case DSO_BINARY_TYPE__KCORE:
+	case DSO_BINARY_TYPE__GUEST_KCORE:
+	case DSO_BINARY_TYPE__BPF_PROG_INFO:
+	case DSO_BINARY_TYPE__BPF_IMAGE:
+	case DSO_BINARY_TYPE__OOL:
+	case DSO_BINARY_TYPE__JAVA_JIT:
+	case DSO_BINARY_TYPE__GUEST_KMODULE:
+	case DSO_BINARY_TYPE__GUEST_KMODULE_COMP:
+	case DSO_BINARY_TYPE__SYSTEM_PATH_KMODULE:
+	case DSO_BINARY_TYPE__SYSTEM_PATH_KMODULE_COMP:
+	case DSO_BINARY_TYPE__NOT_FOUND:
+		return false;
+	case DSO_BINARY_TYPE__DEBUGLINK:
+	case DSO_BINARY_TYPE__BUILD_ID_CACHE:
+	case DSO_BINARY_TYPE__BUILD_ID_CACHE_DEBUGINFO:
+	case DSO_BINARY_TYPE__FEDORA_DEBUGINFO:
+	case DSO_BINARY_TYPE__UBUNTU_DEBUGINFO:
+	case DSO_BINARY_TYPE__MIXEDUP_UBUNTU_DEBUGINFO:
+	case DSO_BINARY_TYPE__BUILDID_DEBUGINFO:
+	case DSO_BINARY_TYPE__GNU_DEBUGDATA:
+	case DSO_BINARY_TYPE__SYSTEM_PATH_DSO:
+	case DSO_BINARY_TYPE__OPENEMBEDDED_DEBUGINFO:
+	default:
+		break;
+	}
+
+	/*
+	 * A DSO opened via another process's mount namespace or chroot
+	 * fallback cannot be reloaded once that process exits unless its
+	 * symbol table is in the build-id cache.
+	 */
+	if (dso__symtab_foreign_ns(dso))
+		return false;
+
+	if (dso_binary_type__needs_ns(dso__symtab_type(dso)) ||
+	    dso__symtab_needs_ns(dso)) {
+		const struct nsinfo *nsi = dso__nsinfo_const(dso);
+
+		if (nsi && nsinfo__try_may_enter_mntns(nsi))
+			return false;
+	}
+
+	name = dso__long_name(dso);
+	if (!name || name[0] == '[' || !strncmp(name, "//", 2) ||
+	    is_perf_pid_map_name(name) || strstr(name, " (deleted)") != NULL)
+		return false;
+
+	return true;
+}
+
+static bool dso__has_annotated_inlines(struct dso *dso)
+{
+	return inline_nodes__any_annotated(dso__inlined_nodes(dso));
+}
+
+static void dso__delete_inlines_and_srclines(void *ctx)
+{
+	struct dso *dso = ctx;
+
+	/* Free inlines before symbols, as inline frames reference symbols. */
+	inlines__tree_delete_unannotated(dso__inlined_nodes(dso));
+	srcline__tree_delete(dso__srclines(dso));
+}
+
+void dso_shrink_batch__drain(struct dso_shrink_batch *batch)
+{
+	for (unsigned int i = 0; i < batch->nr_a2l; i++)
+		dso__free_a2l_handle(batch->a2l[i]);
+	for (unsigned int i = 0; i < batch->nr_a2l_libbfd; i++)
+		dso__free_a2l_libbfd_handle(batch->a2l_libbfd[i]);
+	for (unsigned int i = 0; i < batch->nr_libdw; i++)
+		dso__free_libdw_handle(batch->libdw[i]);
+	while (batch->evicted) {
+		struct dso *dso = batch->evicted;
+
+		batch->evicted = RC_CHK_ACCESS(dso)->evict_next;
+		RC_CHK_ACCESS(dso)->evict_next = NULL;
+		if (refcount_dec_and_test(&RC_CHK_ACCESS(dso)->refcnt))
+			__dso__delete(dso, /*close_data=*/false, /*unannotated=*/true);
+		else
+			RC_CHK_PUT(dso);
+	}
+	batch->nr_a2l = 0;
+	batch->nr_a2l_libbfd = 0;
+	batch->nr_libdw = 0;
+	batch->deferred_full = false;
+}
+
+/*
+ * Reclaim cached data, debuginfo handles, and auxiliary symbol buffers from
+ * @dso without blocking on dso__data_open_lock, dso__lock(@dso),
+ * dso__cache_lock(@dso), annotations_lock(), or symbols->lock. Full symbol
+ * table deletion only occurs when @dsos_write_locked is true (caller holds
+ * the owning dsos->lock for write) and @dso has refcount == 1.
+ *
+ * Returns the number of heap-backed caches/buffers reclaimed (closing a cached
+ * file descriptor alone is not counted so callers only retry when heap memory
+ * was freed).
+ */
+size_t dso__shrink_defer(struct dso *dso, struct dso_shrink_batch *batch,
+			 bool dsos_write_locked)
+{
+	size_t freed = 0;
+
+	if (!dso)
+		return 0;
+
+	if (mutex_trylock(&dso__data_open_lock)) {
+		if (dso__data(dso)->fd >= 0)
+			close_dso(dso);
+		mutex_unlock(&dso__data_open_lock);
+	}
+
+	if (!mutex_trylock(dso__lock(dso)))
+		return freed;
+
+	if (!dso__kernel(dso) && dso__binary_type(dso) != DSO_BINARY_TYPE__OOL &&
+	    down_write_trylock(dso__cache_lock(dso))) {
+		if (!RB_EMPTY_ROOT(&dso__data(dso)->cache)) {
+			__dso_cache__free(dso);
+			freed++;
+		}
+		up_write(dso__cache_lock(dso));
+	}
+	if (dso__a2l(dso)) {
+		if (batch->nr_a2l < DSO_SHRINK_BATCH_HANDLES) {
+			batch->a2l[batch->nr_a2l++] = dso__a2l(dso);
+			dso__set_a2l(dso, NULL);
+			freed++;
+		} else {
+			batch->deferred_full = true;
+		}
+	}
+#ifdef HAVE_LIBBFD_SUPPORT
+	if (dso__a2l_libbfd(dso)) {
+		if (batch->nr_a2l_libbfd < DSO_SHRINK_BATCH_HANDLES) {
+			batch->a2l_libbfd[batch->nr_a2l_libbfd++] = dso__a2l_libbfd(dso);
+			dso__set_a2l_libbfd(dso, NULL);
+			freed++;
+		} else {
+			batch->deferred_full = true;
+		}
+	}
+#endif
+#ifdef HAVE_LIBDW_SUPPORT
+	if (dso__libdw(dso)) {
+		if (batch->nr_libdw < DSO_SHRINK_BATCH_HANDLES) {
+			batch->libdw[batch->nr_libdw++] = dso__libdw(dso);
+			dso__set_libdw(dso, NULL);
+			freed++;
+		} else {
+			batch->deferred_full = true;
+		}
+	}
+#endif
+
+	if (dsos_write_locked && dso__dsos(dso) && refcount_read(dso__refcnt(dso)) == 1) {
+		/*
+		 * Pair with the release decrement in dso__put() before reading
+		 * fields written without dso__lock(dso) (such as inlined_nodes).
+		 */
+		atomic_thread_fence(memory_order_acquire);
+		if (dso__can_shrink_symbols(dso) &&
+		    !symbols__try_is_empty(dso__symbols(dso)) &&
+		    !dso__has_annotated_inlines(dso) &&
+		    symbols__try_delete_unannotated(dso__symbols(dso),
+						    dso__delete_inlines_and_srclines, dso)) {
+			dso__set_lazy_names(dso, DSO_LAZY_NAMES__NONE);
+			dso__set_symtab_type(dso, DSO_BINARY_TYPE__NOT_FOUND);
+			dso__set_symtab_foreign_ns(dso, false);
+			dso__set_symtab_needs_ns(dso, false);
+			dso__free_symsrc_filename(dso);
+#ifdef HAVE_LIBUNWIND_SUPPORT
+			dso__data(dso)->debug_frame_offset = 0;
+#endif
+			atomic_store_explicit(&RC_CHK_ACCESS(dso)->loaded, false,
+					      memory_order_release);
+			freed++;
+		} else {
+			freed += symbols__shrink(dso__symbols(dso));
+		}
+	} else {
+		freed += symbols__shrink(dso__symbols(dso));
+	}
+
+	mutex_unlock(dso__lock(dso));
+	return freed;
+}
+
+size_t dso__shrink(struct dso *dso)
+{
+	struct dso_shrink_batch batch = {};
+	size_t freed = dso__shrink_defer(dso, &batch, /*dsos_write_locked=*/false);
+
+	dso_shrink_batch__drain(&batch);
+	return freed;
+}
+
+/*
+ * Try to detach an unreferenced @dso from its owning struct dsos (whose write
+ * lock must be held by the caller) without blocking on any lock, queuing it
+ * into @batch for deletion after releasing dsos->lock.
+ */
+bool dso__try_evict_defer(struct dso *dso, struct dso_shrink_batch *batch)
+{
+	bool can_evict = false;
+
+	/*
+	 * Caller holds the owning dsos write lock, so once refcnt == 1 no
+	 * other thread holds or can acquire a reference to @dso. Check the
+	 * refcount first with an acquire fence (pairing with dso__put())
+	 * before reading non-atomic bitfields or taking any locks.
+	 */
+	if (!dso || refcount_read(dso__refcnt(dso)) != 1)
+		return false;
+
+	atomic_thread_fence(memory_order_acquire);
+
+	if (dso__header_build_id(dso) ||
+	    dso__hit(dso) ||
+	    dso__kernel(dso) ||
+	    dso__is_vdso(dso))
+		return false;
+
+	if (!mutex_trylock(dso__lock(dso)))
+		return false;
+	can_evict = symbols__try_is_empty(dso__symbols(dso)) &&
+		    !dso__has_annotated_inlines(dso);
+	mutex_unlock(dso__lock(dso));
+	if (!can_evict)
+		return false;
+
+	if (!mutex_trylock(&dso__data_open_lock))
+		return false;
+	can_evict = dso__data(dso)->fd < 0 &&
+		    list_empty(&dso__data(dso)->open_entry);
+	mutex_unlock(&dso__data_open_lock);
+	if (!can_evict)
+		return false;
+
+	dso__set_dsos(dso, NULL);
+	RC_CHK_ACCESS(dso)->evict_next = batch->evicted;
+	batch->evicted = dso;
+	return true;
 }
 
 struct dso *dso__get(struct dso *dso)

@@ -260,6 +260,8 @@ int symsrc__init(struct symsrc *ss, struct dso *dso, const char *name,
 
 	ss->fd = fd;
 	ss->type = type;
+	ss->chroot = false;
+	ss->entered_ns = false;
 
 	return 0;
 out_close:

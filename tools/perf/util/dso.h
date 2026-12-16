@@ -393,6 +393,10 @@ DECLARE_RC_STRUCT(dso) {
 	/* Under the DSO lock. */
 	enum dso_lazy_names lazy_names;
 	u8		 rel;
+	bool		 symtab_foreign_ns;
+	bool		 symtab_needs_ns;
+	/* Under the owning dsos write lock during deferred eviction. */
+	struct dso	*evict_next;
 	char		 name[];
 };
 
@@ -660,6 +664,26 @@ static inline void dso__set_lazy_names(struct dso *dso, enum dso_lazy_names lazy
 	RC_CHK_ACCESS(dso)->lazy_names = lazy_names;
 }
 
+static inline bool dso__symtab_foreign_ns(const struct dso *dso)
+{
+	return RC_CHK_ACCESS(dso)->symtab_foreign_ns;
+}
+
+static inline void dso__set_symtab_foreign_ns(struct dso *dso, bool val)
+{
+	RC_CHK_ACCESS(dso)->symtab_foreign_ns = val;
+}
+
+static inline bool dso__symtab_needs_ns(const struct dso *dso)
+{
+	return RC_CHK_ACCESS(dso)->symtab_needs_ns;
+}
+
+static inline void dso__set_symtab_needs_ns(struct dso *dso, bool val)
+{
+	RC_CHK_ACCESS(dso)->symtab_needs_ns = val;
+}
+
 static inline struct mutex *dso__lock(struct dso *dso)
 	__returns_ctx_lock(&RC_CHK_ACCESS(dso)->lock)
 {
@@ -851,6 +875,57 @@ static inline bool dso__has_symbols(const struct dso *dso)
 	up_read(&symbols->lock);
 	return res;
 }
+
+static inline refcount_t *dso__refcnt(struct dso *dso)
+{
+	return &RC_CHK_ACCESS(dso)->refcnt;
+}
+
+bool dso__can_shrink_symbols(const struct dso *dso);
+#define DSO_SHRINK_BATCH_HANDLES 16
+
+/*
+ * Stack-allocated batch used by dsos__shrink() and dso__shrink() to defer
+ * blocking handle teardown (addr2line waitpid(), libbfd/libdw cleanup) and
+ * evicted DSO deletion until after dsos->lock and dso__lock() are released,
+ * without allocating heap memory under OOM. Evicted DSOs are linked
+ * intrusively via dso->evict_next with no capacity cap; deferred_full is set
+ * only when a handle array reaches DSO_SHRINK_BATCH_HANDLES.
+ */
+struct dso_shrink_batch {
+	struct dso	*evicted;
+	void		*a2l[DSO_SHRINK_BATCH_HANDLES];
+	void		*a2l_libbfd[DSO_SHRINK_BATCH_HANDLES];
+	void		*libdw[DSO_SHRINK_BATCH_HANDLES];
+	unsigned int	 nr_a2l;
+	unsigned int	 nr_a2l_libbfd;
+	unsigned int	 nr_libdw;
+	bool		 deferred_full;
+};
+
+void dso_shrink_batch__drain(struct dso_shrink_batch *batch);
+/*
+ * Shrink cached data, debuginfo handles, and auxiliary symbol buffers from
+ * @dso without blocking on locks. Full symbol-table deletion only runs when
+ * @dsos_write_locked is true (caller holds the owning dsos->lock for write)
+ * and @dso has refcnt == 1. Blocking teardowns are queued into @batch for
+ * dso_shrink_batch__drain() after releasing locks.
+ */
+size_t dso__shrink_defer(struct dso *dso, struct dso_shrink_batch *batch,
+			 bool dsos_write_locked);
+/*
+ * Try to detach an unreferenced @dso from its owning struct dsos (whose write
+ * lock must be held by the caller) and queue it into @batch for deletion after
+ * releasing dsos->lock.
+ */
+bool dso__try_evict_defer(struct dso *dso, struct dso_shrink_batch *batch);
+/*
+ * Standalone non-blocking shrink of @dso (does not perform refcnt == 1 full
+ * symbol deletion because dsos->lock is not held; use dsos__shrink() for full
+ * eviction). Frees any detached debuginfo/addr2line handles after unlocking
+ * dso__lock(@dso).
+ */
+size_t dso__shrink(struct dso *dso);
 
 char *dso__filename_with_chroot(const struct dso *dso, const char *filename);
 
