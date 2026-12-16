@@ -1671,10 +1671,20 @@ static void pt_event_start(struct perf_event *event, int mode)
 	}
 
 	/*
+	 * Starting the event is not NMI-safe, so clear handle_nmi to make a
+	 * PMI or a throttle do nothing until pt_config_enable(). handle_nmi
+	 * is not always clear at this point, for example if the event is
+	 * already running.
+	 */
+	WRITE_ONCE(pt->handle_nmi, 0);
+	barrier();
+
+	/*
 	 * Re-start subsequent to a call to pt_event_stop() without the
 	 * PERF_EF_UPDATE flag. Absence of PERF_HES_UPTODATE indicates that
-	 * perf_aux_output_begin() has already been called. This path can
-	 * come about only in snapshot/overwrite mode - see pt_event_stop().
+	 * perf_aux_output_begin() has already been called. This path comes
+	 * about in snapshot/overwrite mode - see pt_event_stop() - or if the
+	 * event is running when it is unthrottled.
 	 */
 	if (!(hwc->state & PERF_HES_UPTODATE)) {
 		hwc->state &= ~PERF_HES_STOPPED;
@@ -1715,6 +1725,14 @@ static void pt_event_stop(struct perf_event *event, int mode)
 			pt_config_stop(event);
 		return;
 	}
+
+	/*
+	 * Do nothing if throttling (no PERF_EF_UPDATE) and handle_nmi is clear,
+	 * because then either the event is already stopped, or this is an NMI
+	 * that has interrupted starting or stopping the event.
+	 */
+	if (!(mode & PERF_EF_UPDATE) && !READ_ONCE(pt->handle_nmi))
+		return;
 
 	/*
 	 * Protect against the PMI racing with disabling wrmsr,
