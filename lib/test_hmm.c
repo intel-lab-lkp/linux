@@ -218,7 +218,8 @@ static void dmirror_device_evict_chunk(struct dmirror_chunk *chunk)
 			dpage = folio_page(folio_alloc(GFP_HIGHUSER_MOVABLE,
 					      order), 0);
 		} else {
-			dpage = alloc_page(GFP_HIGHUSER_MOVABLE | __GFP_NOFAIL);
+			dpage = folio_page(folio_alloc(GFP_HIGHUSER_MOVABLE | __GFP_NOFAIL,
+					      0), 0);
 			order = 0;
 		}
 
