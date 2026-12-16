@@ -2674,6 +2674,15 @@
 	pinctrl-names = "default";
 };
 
+&tscss {
+	clocks = <&segcc SE_GCC_TSCSS_AHB_CLK>,
+		 <&segcc SE_GCC_TSCSS_CNTR_CLK>,
+		 <&segcc SE_GCC_TSCSS_ETU_CLK>;
+	clock-names = "ahb", "cntr", "etu";
+	assigned-clocks = <&segcc SE_GCC_TSCSS_CNTR_CLK>;
+	assigned-clock-rates = <250000000>;
+};
+
 &uart3 {
 	clocks = <&segcc SE_GCC_QUPV3_WRAP0_S3_CLK>;
 	clock-names = "se";

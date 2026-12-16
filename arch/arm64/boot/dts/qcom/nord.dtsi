@@ -2161,6 +2161,16 @@
 			};
 		};
 
+		tscss: ptp@1c80000 {
+			compatible = "qcom,nord-tscss";
+			reg = <0x0 0x01c80000 0x0 0x2000>,
+			      <0x0 0x01ca0000 0x0 0x20000>,
+			      <0x0 0x01c87000 0x0 0x1000>;
+			reg-names = "tsc", "etu", "timer";
+
+			status = "disabled";
+		};
+
 		ufs_mem_hc: ufshc@1d44000 {
 			compatible = "qcom,nord-ufshc",
 				     "qcom,ufshc",
