@@ -153,18 +153,14 @@ smb_send_kvec(struct TCP_Server_Info *server, struct msghdr *smb_msg,
 
 	*sent = 0;
 
-	if (server->noblocksnd)
-		smb_msg->msg_flags = MSG_DONTWAIT + MSG_NOSIGNAL;
-	else
-		smb_msg->msg_flags = MSG_NOSIGNAL;
+	smb_msg->msg_flags = MSG_NOSIGNAL;
 
 	while (msg_data_left(smb_msg)) {
 		/*
-		 * If blocking send, we try 3 times, since each can block
-		 * for 5 seconds. For nonblocking  we have to try more
-		 * but wait increasing amounts of time allowing time for
-		 * socket to clear.  The overall time we wait in either
-		 * case to send on the socket is about 15 seconds.
+		 * The send blocks until there's room in the socket or
+		 * sk_sndtimeo (5 seconds) passed, we try 3 times, so the
+		 * overall time we wait to send on the socket is about 15
+		 * seconds. A shutdown of the socket wakes it up.
 		 * Similarly we wait for 15 seconds for a response from
 		 * the server in SendReceive[2] for the server to send
 		 * a response back for most types of requests (except
@@ -194,13 +190,11 @@ smb_send_kvec(struct TCP_Server_Info *server, struct msghdr *smb_msg,
 
 		if (rc == -EAGAIN) {
 			retries++;
-			if (retries >= 14 ||
-			    (!server->noblocksnd && (retries > 2))) {
+			if (retries > 2) {
 				cifs_server_dbg(VFS, "sends on sock %p stuck for 15 seconds\n",
 					 ssocket);
 				return -EAGAIN;
 			}
-			msleep(1 << retries);
 			continue;
 		}
 

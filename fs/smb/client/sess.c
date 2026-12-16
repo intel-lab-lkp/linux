@@ -568,7 +568,6 @@ cifs_ses_add_channel(struct cifs_ses *ses,
 	ctx->vals = ses->server->vals;
 	ctx->ops = ses->server->ops;
 
-	ctx->noblocksnd = ses->server->noblocksnd;
 	ctx->noautotune = ses->server->noautotune;
 	ctx->sockopt_tcp_nodelay = ses->server->tcp_nodelay;
 	ctx->echo_interval = ses->server->echo_interval / HZ;

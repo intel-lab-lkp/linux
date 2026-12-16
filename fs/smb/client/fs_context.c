@@ -78,7 +78,6 @@ const struct fs_parameter_spec smb3_fs_parameters[] = {
 	fsparam_flag_no("forceuid", Opt_forceuid),
 	fsparam_flag_no("multichannel", Opt_multichannel),
 	fsparam_flag_no("forcegid", Opt_forcegid),
-	fsparam_flag("noblocksend", Opt_noblocksend),
 	fsparam_flag("noautotune", Opt_noautotune),
 	fsparam_flag_no("lease", Opt_lease),
 	fsparam_flag_no("hard", Opt_hard),
@@ -196,6 +195,8 @@ const struct fs_parameter_spec smb3_fs_parameters[] = {
 	fsparam_flag("noatime", Opt_ignore),
 	fsparam_flag("relatime", Opt_ignore),
 	fsparam_flag("_netdev", Opt_ignore),
+	/* sends always block, bounded by the send timeout of the socket */
+	fsparam_flag("noblocksend", Opt_ignore),
 	fsparam_flag_no("suid", Opt_ignore),
 	fsparam_flag_no("exec", Opt_ignore),
 	fsparam_flag_no("dev", Opt_ignore),
@@ -1365,9 +1366,6 @@ static int smb3_fs_context_parse_param(struct fs_context *fc,
 			ctx->sfu_emul = 0;
 		else
 			ctx->sfu_emul = 1;
-		break;
-	case Opt_noblocksend:
-		ctx->noblocksnd = 1;
 		break;
 	case Opt_noautotune:
 		ctx->noautotune = 1;

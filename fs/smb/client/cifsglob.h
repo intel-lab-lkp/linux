@@ -703,7 +703,6 @@ struct TCP_Server_Info {
 	spinlock_t mid_queue_lock;  /* protect mid queue */
 	spinlock_t mid_counter_lock;
 	struct list_head pending_mid_q;
-	bool noblocksnd;		/* use blocking sendmsg */
 	bool noautotune;		/* do not autotune send buf sizes */
 	bool nosharesock;
 	bool tcp_nodelay;

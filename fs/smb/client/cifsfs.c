@@ -902,8 +902,6 @@ cifs_show_options(struct seq_file *s, struct dentry *root)
 		seq_puts(s, ",tcpnodelay");
 	if (tcon->ses->server->noautotune)
 		seq_puts(s, ",noautotune");
-	if (tcon->ses->server->noblocksnd)
-		seq_puts(s, ",noblocksend");
 	if (tcon->ses->server->nosharesock)
 		seq_puts(s, ",nosharesock");
 

@@ -1845,7 +1845,6 @@ cifs_get_tcp_session(struct smb3_fs_context *ctx,
 	tcp_ses->sign = ctx->sign;
 	tcp_ses->conn_id = atomic_inc_return(&tcpSesNextId);
 	tcp_ses->noblockcnt = ctx->rootfs;
-	tcp_ses->noblocksnd = ctx->noblocksnd || ctx->rootfs;
 	tcp_ses->noautotune = ctx->noautotune;
 	tcp_ses->tcp_nodelay = ctx->sockopt_tcp_nodelay;
 	tcp_ses->rdma = ctx->rdma;
@@ -3256,21 +3255,22 @@ smb_recv_kvec(struct TCP_Server_Info *server, struct msghdr *msg, size_t *recv)
 {
 	int rc = 0;
 	int retries = 0;
-	int msg_flags = server->noblocksnd ? MSG_DONTWAIT : 0;
 
 	*recv = 0;
 
 	while (msg_data_left(msg)) {
-		rc = sock_recvmsg(server->ssocket, msg, msg_flags);
+		/*
+		 * The receive blocks until data arrives or sk_rcvtimeo
+		 * (7 seconds) passed, we try 3 times.
+		 */
+		rc = sock_recvmsg(server->ssocket, msg, 0);
 		if (rc == -EAGAIN) {
 			retries++;
-			if (retries >= 14 ||
-			    (!server->noblocksnd && (retries > 2))) {
-				cifs_server_dbg(VFS, "sends on sock %p stuck for 15 seconds\n",
+			if (retries > 2) {
+				cifs_server_dbg(VFS, "receives on sock %p stuck for 21 seconds\n",
 						server->ssocket);
 				return -EAGAIN;
 			}
-			msleep(1 << retries);
 			continue;
 		}
 
