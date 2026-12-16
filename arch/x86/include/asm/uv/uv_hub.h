@@ -373,20 +373,6 @@ union uvh_apicid {
 #define for_each_possible_blade(bid)		\
 	for ((bid) = 0; (bid) < uv_num_possible_blades(); (bid)++)
 
-/*
- * Macros for converting between kernel virtual addresses, socket local physical
- * addresses, and UV global physical addresses.
- *	Note: use the standard __pa() & __va() macros for converting
- *	      between socket virtual and socket physical addresses.
- */
-
-/* global bits offset - number of local address bits in gpa for this UV arch */
-static inline unsigned int uv_gpa_shift(void)
-{
-	return uv_hub_info->gpa_shift;
-}
-#define	_uv_gpa_shift
-
 /* Find node that has the address range that contains global address  */
 static inline struct uv_gam_range_s *uv_gam_range(unsigned long pa)
 {
@@ -421,13 +407,6 @@ static inline unsigned long uv_soc_phys_ram_to_nasid(unsigned long paddr)
 {
 	return uv_gam_range(paddr)->nasid;
 }
-#define	_uv_soc_phys_ram_to_nasid
-
-/* socket virtual --> UV global NASID (UV4+) */
-static inline unsigned long uv_gpa_nasid(void *v)
-{
-	return uv_soc_phys_ram_to_nasid(__pa(v));
-}
 
 /* socket phys RAM --> UV global physical address */
 static inline unsigned long uv_soc_phys_ram_to_gpa(unsigned long paddr)
@@ -454,13 +433,6 @@ static inline unsigned long uv_soc_phys_ram_to_gpa(unsigned long paddr)
 static inline unsigned long uv_gpa(void *v)
 {
 	return uv_soc_phys_ram_to_gpa(__pa(v));
-}
-
-/* Top two bits indicate the requested address is in MMR space.  */
-static inline int
-uv_gpa_in_mmr_space(unsigned long gpa)
-{
-	return (gpa >> 62) == 0x3UL;
 }
 
 /* UV global physical address --> socket phys RAM */
@@ -492,12 +464,6 @@ static inline unsigned long uv_gpa_to_gnode(unsigned long gpa)
 	return uv_gam_range(gpa)->nasid >> uv_hub_info->nasid_shift;
 }
 
-/* gpa -> pnode */
-static inline int uv_gpa_to_pnode(unsigned long gpa)
-{
-	return uv_gpa_to_gnode(gpa) & uv_hub_info->pnode_mask;
-}
-
 /* gpa -> node offset */
 static inline unsigned long uv_gpa_to_offset(unsigned long gpa)
 {
@@ -525,26 +491,6 @@ static inline int uv_pnode_to_socket(int pnode)
 	unsigned short *p2s = uv_hub_info->pnode_to_socket;
 
 	return p2s ? p2s[pnode - uv_hub_info->min_pnode] : pnode;
-}
-
-/* pnode, offset --> socket virtual */
-static inline void *uv_pnode_offset_to_vaddr(int pnode, unsigned long offset)
-{
-	unsigned int m_val = uv_hub_info->m_val;
-	unsigned long base;
-	unsigned short sockid;
-
-	if (m_val)
-		return __va(((unsigned long)pnode << m_val) | offset);
-
-	sockid = uv_pnode_to_socket(pnode);
-
-	/* limit address of previous socket is our base, except node 0 is 0 */
-	if (sockid == 0)
-		return __va((unsigned long)offset);
-
-	base = (unsigned long)(uv_hub_info->gr_table[sockid - 1].limit);
-	return __va(base << UV_GAM_RANGE_SHFT | offset);
 }
 
 /* Extract/Convert a PNODE from an APICID (full apicid, not processor subset) */
