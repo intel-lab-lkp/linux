@@ -1,0 +1,26 @@
+What:		/sys/bus/i2c/devices/<bus>-0076/fn_lock
+Date:		December 2026
+KernelVersion:	7.5
+Contact:	Rahul Pon <theflyingrahul@gmail.com>
+Description:
+		(RO) The function-key lock of the HP OmniBook 5 16:
+
+			* 1 -> F1..F12 act as function keys, and their media
+			  functions need Fn
+			* 0 -> F1..F12 act as media keys (HP's "action keys
+			  mode"), and the function keys need Fn
+
+		Left Shift+Fn switches it inside the embedded controller;
+		the attribute is notified when it does.
+
+What:		/sys/bus/i2c/devices/<bus>-0076/kbd_backlight_timeout
+Date:		December 2026
+KernelVersion:	7.5
+Contact:	Rahul Pon <theflyingrahul@gmail.com>
+Description:
+		(RW) How long the keyboard backlight of the HP OmniBook 5 16
+		stays on after the last key press, as the embedded controller
+		applies it: "30s", "3min" or "always". The backlight key (F5)
+		still switches between off and the two levels. The attribute
+		is notified on the EC's keyboard backlight events, so a change
+		made from the keyboard can be shown.
