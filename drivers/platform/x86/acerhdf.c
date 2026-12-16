@@ -37,7 +37,7 @@
  */
 #undef START_IN_KERNEL_MODE
 
-#define DRV_VER "1.0.2"
+#define DRV_VER "1.0.3"
 
 /*
  * According to the Atom N270 datasheet,
@@ -728,18 +728,19 @@ MODULE_AUTHOR("Peter Kaestle");
 MODULE_DESCRIPTION("Aspire One temperature and fan driver");
 MODULE_ALIAS("dmi:*:*Acer*:pnAOA*:");
 MODULE_ALIAS("dmi:*:*Acer*:pnAO751h*:");
+MODULE_ALIAS("dmi:*:*Acer*:pnLT-10Q:*");
 MODULE_ALIAS("dmi:*:*Acer*:pnAspire*1410*:");
 MODULE_ALIAS("dmi:*:*Acer*:pnAspire*1810*:");
-MODULE_ALIAS("dmi:*:*Acer*:pnAspire*5755G:");
-MODULE_ALIAS("dmi:*:*Acer*:pnAspire*1825PTZ:");
+MODULE_ALIAS("dmi:*:*Acer*:pnAspire*5755G:*");
+MODULE_ALIAS("dmi:*:*Acer*:pnAspire*1825PTZ:*");
 MODULE_ALIAS("dmi:*:*Acer*:pnAO521*:");
 MODULE_ALIAS("dmi:*:*Acer*:pnAO531*:");
-MODULE_ALIAS("dmi:*:*Acer*:pnAspire*5739G:");
-MODULE_ALIAS("dmi:*:*Acer*:pnAspire*One*753:");
-MODULE_ALIAS("dmi:*:*Acer*:pnAspire*5315:");
-MODULE_ALIAS("dmi:*:*Acer*:TravelMate*7730G:");
-MODULE_ALIAS("dmi:*:*Acer*:pnAspire*7551:");
-MODULE_ALIAS("dmi:*:*Acer*:TM8573T:");
+MODULE_ALIAS("dmi:*:*Acer*:pnAspire*5739G:*");
+MODULE_ALIAS("dmi:*:*Acer*:pnAspire*One*753:*");
+MODULE_ALIAS("dmi:*:*Acer*:pnAspire*5315:*");
+MODULE_ALIAS("dmi:*:*Acer*:pnTravelMate*7730G:*");
+MODULE_ALIAS("dmi:*:*Acer*:pnAspire*7551:*");
+MODULE_ALIAS("dmi:*:*Acer*:pnTM8573T:*");
 MODULE_ALIAS("dmi:*:*Gateway*:pnAOA*:");
 MODULE_ALIAS("dmi:*:*Gateway*:pnLT31*:");
 MODULE_ALIAS("dmi:*:*Packard*Bell*:pnAOA*:");
