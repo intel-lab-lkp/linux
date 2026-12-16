@@ -84,6 +84,56 @@ static inline bool unwind_user_link_register(struct pt_regs *regs,
 #define unwind_user_link_register unwind_user_link_register
 #endif
 
+#ifndef unwind_user_init_regs
+/**
+ * unwind_user_init_regs() - Default initialization of the register state
+ * @state: Unwind state to populate.
+ * @regs: User-mode register state.
+ *
+ * Populate @state->sp, @state->fp, and, if the architecture has a link
+ * register, @state->ra from @regs, and set @state->sp_valid and
+ * @state->ra_valid accordingly.
+ *
+ * An architecture that defines ARCH_UNWIND_USER_REGS to provide more than the
+ * default registers must override this to populate all of them and to set
+ * @state->regs_valid.
+ */
+static inline void unwind_user_init_regs(struct unwind_user_state *state,
+					 struct pt_regs *regs)
+{
+#ifdef CONFIG_UNWIND_USER
+	state->sp = user_stack_pointer(regs);
+	state->sp_valid = true;
+	state->fp = unwind_user_frame_pointer(regs);
+	state->ra_valid = unwind_user_link_register(regs, &state->ra);
+#endif
+}
+
+#define unwind_user_init_regs unwind_user_init_regs
+#endif
+
+#ifndef unwind_user_get_reg
+/**
+ * unwind_user_get_reg() - Default stub for architectures without register rules
+ * @state: Current user unwind state.
+ * @val: Output register value.
+ * @regnum: DWARF register number.
+ *
+ * Used to resolve register rules in a frame whose register state is valid
+ * (@state->regs_valid), e.g. on s390 where GPRs may be saved in FPRs in leaf
+ * functions.
+ *
+ * Return: -EINVAL on architectures that do not support register rules.
+ */
+static inline int unwind_user_get_reg(struct unwind_user_state *state,
+				      unsigned long *val, unsigned int regnum)
+{
+	return -EINVAL;
+}
+
+#define unwind_user_get_reg unwind_user_get_reg
+#endif
+
 #ifndef unwind_user_strip_pac
 /**
  * unwind_user_strip_pac() - Default no-op PAC stripping helper
