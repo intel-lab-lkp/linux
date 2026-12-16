@@ -173,15 +173,16 @@ ice_xsk_pool_enable(struct ice_vsi *vsi, struct xsk_buff_pool *pool, u16 qid)
 int
 ice_realloc_rx_xdp_bufs(struct ice_rx_ring *rx_ring, bool pool_present)
 {
+	struct xdp_buff **xdp_buf = NULL;
+
 	if (pool_present) {
-		rx_ring->xdp_buf = kzalloc_objs(*rx_ring->xdp_buf,
-						rx_ring->count);
-		if (!rx_ring->xdp_buf)
+		xdp_buf = kzalloc_objs(*xdp_buf, rx_ring->count);
+		if (!xdp_buf)
 			return -ENOMEM;
-	} else {
-		kfree(rx_ring->xdp_buf);
-		rx_ring->xdp_buf = NULL;
 	}
+
+	kfree(rx_ring->xdp_buf);
+	rx_ring->xdp_buf = xdp_buf;
 
 	return 0;
 }
