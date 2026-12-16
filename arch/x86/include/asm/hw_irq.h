@@ -38,7 +38,6 @@ enum irq_alloc_type {
 	X86_IRQ_ALLOC_TYPE_PCI_MSIX,
 	X86_IRQ_ALLOC_TYPE_DMAR,
 	X86_IRQ_ALLOC_TYPE_AMDVI,
-	X86_IRQ_ALLOC_TYPE_UV,
 };
 
 struct ioapic_alloc_info {
@@ -47,14 +46,6 @@ struct ioapic_alloc_info {
 	u32		is_level	: 1;
 	u32		active_low	: 1;
 	u32		valid		: 1;
-};
-
-struct uv_alloc_info {
-	int		limit;
-	int		blade;
-	unsigned long	offset;
-	char		*name;
-
 };
 
 /**
@@ -68,7 +59,6 @@ struct uv_alloc_info {
  * @data:	Allocation specific data
  *
  * @ioapic:	IOAPIC specific allocation data
- * @uv:		UV specific allocation data
 */
 struct irq_alloc_info {
 	enum irq_alloc_type	type;
@@ -79,10 +69,7 @@ struct irq_alloc_info {
 	struct msi_desc		*desc;
 	void			*data;
 
-	union {
-		struct ioapic_alloc_info	ioapic;
-		struct uv_alloc_info		uv;
-	};
+	struct ioapic_alloc_info	ioapic;
 };
 
 struct irq_cfg {
