@@ -499,14 +499,11 @@ intel_vrr_compute_config(struct intel_crtc_state *crtc_state,
 		intel_vrr_is_in_range(connector, drm_mode_vrefresh(adjusted_mode));
 
 	/*
-	 * Allow fixed refresh rate with VRR Timing Generator.
-	 * For now set the vrr.in_range to 0, to allow fixed_rr but skip actual
-	 * VRR and LRR.
-	 * #TODO For actual VRR with joiner, we need to figure out how to
-	 * correctly sequence transcoder level stuff vs. pipe level stuff
-	 * in the commit.
+	 * Allow VRR with joiner only where the VRR timing generator is always
+	 * enabled. Elsewhere allow just fixed refresh rate with the VRR timing
+	 * generator, skipping actual VRR and LRR.
 	 */
-	if (crtc_state->joiner_pipes)
+	if (crtc_state->joiner_pipes && !intel_vrr_always_use_vrr_tg(display))
 		crtc_state->vrr.in_range = false;
 
 	vmin = intel_vrr_compute_vmin(crtc_state);
