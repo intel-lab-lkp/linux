@@ -2079,6 +2079,13 @@ int offline_pages(unsigned long start_pfn, unsigned long nr_pages,
 				goto failed_removal_isolated;
 			}
 
+			/* shutdown may be waiting for device locks. */
+			if (system_state > SYSTEM_RUNNING) {
+				ret = -EBUSY;
+				reason = "system shutdown";
+				goto failed_removal_isolated;
+			}
+
 			cond_resched();
 
 			ret = scan_movable_pages(pfn, end_pfn, &pfn);
