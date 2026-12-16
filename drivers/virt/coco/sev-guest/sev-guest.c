@@ -7,6 +7,7 @@
  * Author: Brijesh Singh <brijesh.singh@amd.com>
  */
 
+#include <linux/cc_shared.h>
 #include <linux/module.h>
 #include <linux/kernel.h>
 #include <linux/types.h>
@@ -14,7 +15,6 @@
 #include <linux/io.h>
 #include <linux/platform_device.h>
 #include <linux/miscdevice.h>
-#include <linux/set_memory.h>
 #include <linux/fs.h>
 #include <linux/tsm.h>
 #include <linux/psp-sev.h>
@@ -175,7 +175,6 @@ static int get_ext_report(struct snp_guest_dev *snp_dev, struct snp_guest_reques
 	struct snp_guest_req req = {};
 	int ret, npages = 0, resp_len;
 	sockptr_t certs_address;
-	u64 pfn;
 
 	if (sockptr_is_null(io->req_data) || sockptr_is_null(io->resp_data))
 		return -EINVAL;
@@ -210,18 +209,10 @@ static int get_ext_report(struct snp_guest_dev *snp_dev, struct snp_guest_reques
 	 * zeros to indicate that certificate data was not provided.
 	 */
 	npages = report_req->certs_len >> PAGE_SHIFT;
-	req.certs_data = alloc_pages_exact(npages << PAGE_SHIFT,
-					   GFP_KERNEL_ACCOUNT | __GFP_ZERO);
+	req.certs_data = alloc_cc_shared(GFP_KERNEL_ACCOUNT,
+					 report_req->certs_len);
 	if (!req.certs_data)
 		return -ENOMEM;
-
-	pfn = PHYS_PFN(virt_to_phys(req.certs_data));
-	ret = set_memory_decrypted((unsigned long)req.certs_data, npages);
-	if (ret) {
-		pr_err("failed to mark page shared, ret=%d\n", ret);
-		snp_leak_pages(pfn, npages);
-		return -EFAULT;
-	}
 
 cmd:
 	/*
@@ -272,14 +263,8 @@ cmd:
 e_free:
 	kfree(report_resp);
 e_free_data:
-	if (npages) {
-		if (set_memory_encrypted((unsigned long)req.certs_data, npages)) {
-			WARN_ONCE(ret, "failed to restore encryption mask (leak it)\n");
-			snp_leak_pages(pfn, npages);
-		} else {
-			free_pages_exact(req.certs_data, npages << PAGE_SHIFT);
-		}
-	}
+	free_cc_shared(req.certs_data);
+
 	return ret;
 }
 
