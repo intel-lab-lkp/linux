@@ -253,12 +253,6 @@ static int m41t80_rtc_set_time(struct device *dev, struct rtc_time *in_tm)
 		buf[M41T80_REG_WDAY] |= (val & 0xf0);
 	}
 
-	err = i2c_smbus_write_i2c_block_data(client, M41T80_REG_SSEC,
-					     sizeof(buf), buf);
-	if (err < 0) {
-		dev_dbg(&client->dev, "Unable to write to date registers\n");
-		return err;
-	}
 	if (flags & M41T80_FLAGS_OF) {
 		/* OF cannot be immediately reset: oscillator has to be restarted. */
 		dev_warn(&client->dev, "OF bit is still set, kickstarting clock.\n");
@@ -289,6 +283,11 @@ static int m41t80_rtc_set_time(struct device *dev, struct rtc_time *in_tm)
 			return err;
 		}
 	}
+
+	err = i2c_smbus_write_i2c_block_data(client, M41T80_REG_SSEC,
+					     sizeof(buf), buf);
+	if (err < 0)
+		dev_dbg(&client->dev, "Unable to write to date registers\n");
 
 	return err;
 }
