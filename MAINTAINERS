@@ -26259,6 +26259,7 @@ L:	sophgo@lists.linux.dev
 W:	https://github.com/sophgo/linux/wiki
 T:	git https://github.com/sophgo/linux.git
 S:	Maintained
+F:	drivers/clocksource/timer-sg2042.c
 N:	sophgo
 K:	sophgo
 
