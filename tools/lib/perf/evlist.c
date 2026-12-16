@@ -36,14 +36,15 @@ void perf_evlist__init(struct perf_evlist *evlist)
 static void __perf_evlist__propagate_maps(struct perf_evlist *evlist,
 					  struct perf_evsel *evsel)
 {
+	if (perf_cpu_map__is_empty(evsel->pmu_cpus)) {
+		/*
+		 * Assume the unset PMU cpus were for a system-wide
+		 * event, like a software or tracepoint.
+		 */
+		perf_cpu_map__put(evsel->pmu_cpus);
+		evsel->pmu_cpus = perf_cpu_map__new_online_cpus();
+	}
 	if (perf_cpu_map__is_empty(evsel->cpus)) {
-		if (perf_cpu_map__is_empty(evsel->pmu_cpus)) {
-			/*
-			 * Assume the unset PMU cpus were for a system-wide
-			 * event, like a software or tracepoint.
-			 */
-			evsel->pmu_cpus = perf_cpu_map__new_online_cpus();
-		}
 		if (evlist->has_user_cpus && !evsel->system_wide) {
 			/*
 			 * Use the user CPUs unless the evsel is set to be
