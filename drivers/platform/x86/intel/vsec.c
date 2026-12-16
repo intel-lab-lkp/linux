@@ -117,6 +117,37 @@ static const struct resource *intel_vsec_mem_bar(struct pci_dev *pdev,
 	return pci_resource_n(pdev, bar);
 }
 
+/**
+ * intel_vsec_check_bar_resource() - Check a resource lies within a PCI BAR
+ * @intel_vsec_dev: vsec device the resource was derived from
+ * @bar:            index of the BAR the device places @res in
+ * @res:            resource to check
+ *
+ * Discovery table locations and the tables they reference are read from the
+ * device, so ranges built from them must be checked against the BAR they
+ * claim to live in before being mapped. For a resource in the same BAR as
+ * the discovery tables, pass @intel_vsec_dev->tbir as @bar.
+ *
+ * Return: 0 if @res is within BAR @bar or the device's tables are not BAR
+ * relative, -EINVAL if @bar is not a valid memory BAR or @res is outside it.
+ */
+int intel_vsec_check_bar_resource(struct intel_vsec_device *intel_vsec_dev,
+				  unsigned int bar, const struct resource *res)
+{
+	const struct resource *bar_res;
+
+	/* Only set for tables intel_vsec_add_dev() validated against a BAR */
+	if (!intel_vsec_dev->bar_relative)
+		return 0;
+
+	bar_res = intel_vsec_mem_bar(to_pci_dev(intel_vsec_dev->dev), bar);
+	if (!bar_res || !resource_contains(bar_res, res))
+		return -EINVAL;
+
+	return 0;
+}
+EXPORT_SYMBOL_NS_GPL(intel_vsec_check_bar_resource, "INTEL_VSEC");
+
 /*
  * For DVSEC/VSEC discovery the table location is read from device config
  * space. If the tables are BAR relative, check that they name a valid memory
@@ -374,6 +405,8 @@ static int intel_vsec_add_dev(struct device *dev, struct intel_vsec_header *head
 		return -ENOMEM;
 
 	intel_vsec_dev->num_resources = header->num_entries;
+	intel_vsec_dev->tbir = header->tbir;
+	intel_vsec_dev->bar_relative = !!bar_res;
 	res = intel_vsec_dev->resource;
 
 	/*
