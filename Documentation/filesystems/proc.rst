@@ -525,6 +525,11 @@ average number of mappings per page in this larger allocation might be used
 as an approximation for the number of mappings of a page. The PSS calculation
 will be imprecise in this case.
 
+Pages that are not tracked by reverse mapping (e.g., vDSO or certain
+driver-allocated pages mapped into userspace) do not maintain a mapcount.
+Such pages are accounted as "private" and contribute their full size to PSS
+even when mapped multiple times.
+
 "Referenced" indicates the amount of memory currently marked as referenced or
 accessed.
 
@@ -722,7 +727,9 @@ size, in KB, that is backing the mapping up.
 Note that some kernel configurations do not track the precise number of times
 a page part of a larger allocation (e.g., THP) is mapped. In these
 configurations, "mapmax" might correspond to the average number of mappings
-per page in such a larger allocation instead.
+per page in such a larger allocation instead. Pages that are not tracked by
+reverse mapping (e.g., vDSO or certain driver-allocated pages mapped into
+userspace) do not maintain a mapcount and are not reflected in "mapmax".
 
 1.2 Kernel data
 ---------------
@@ -1191,7 +1198,9 @@ Mapped
               files which have been mmapped, such as libraries. Note that some
               kernel configurations might consider all pages part of a larger
               allocation (e.g., THP) as "mapped", as soon as a single page is
-              mapped.
+              mapped. Pages that are not tracked by reverse mapping (e.g.,
+              vDSO or certain driver-allocated pages mapped into userspace)
+              are not included.
 Shmem
               Total memory used by shared memory (shmem) and tmpfs
 KReclaimable
