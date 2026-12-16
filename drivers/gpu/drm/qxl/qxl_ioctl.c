@@ -23,8 +23,10 @@
  *          Alon Levy
  */
 
+#include <linux/overflow.h>
 #include <linux/pci.h>
 #include <linux/uaccess.h>
+#include <linux/unaligned.h>
 
 #include <drm/drm_print.h>
 
@@ -73,7 +75,7 @@ int qxl_map_ioctl(struct drm_device *dev, void *data, struct drm_file *file_priv
 struct qxl_reloc_info {
 	int type;
 	struct qxl_bo *dst_bo;
-	uint32_t dst_offset;
+	u64 dst_offset;
 	struct qxl_bo *src_bo;
 	int src_offset;
 };
@@ -83,19 +85,24 @@ struct qxl_reloc_info {
  * are on vram).
  * *(dst + dst_off) = qxl_bo_physical_address(src, src_off)
  */
-static void
+static int
 apply_reloc(struct qxl_device *qdev, struct qxl_reloc_info *info)
 {
 	void *reloc_page;
 
 	reloc_page = qxl_bo_kmap_atomic_page(qdev, info->dst_bo, info->dst_offset & PAGE_MASK);
-	*(uint64_t *)(reloc_page + (info->dst_offset & ~PAGE_MASK)) = qxl_bo_physical_address(qdev,
-											      info->src_bo,
-											      info->src_offset);
+	if (!reloc_page)
+		return -ENOMEM;
+
+	put_unaligned(qxl_bo_physical_address(qdev, info->src_bo,
+					      info->src_offset),
+		      (u64 *)(reloc_page +
+			      (info->dst_offset & ~PAGE_MASK)));
 	qxl_bo_kunmap_atomic_page(qdev, info->dst_bo, reloc_page);
+	return 0;
 }
 
-static void
+static int
 apply_surf_reloc(struct qxl_device *qdev, struct qxl_reloc_info *info)
 {
 	uint32_t id = 0;
@@ -105,8 +112,13 @@ apply_surf_reloc(struct qxl_device *qdev, struct qxl_reloc_info *info)
 		id = info->src_bo->surface_id;
 
 	reloc_page = qxl_bo_kmap_atomic_page(qdev, info->dst_bo, info->dst_offset & PAGE_MASK);
-	*(uint32_t *)(reloc_page + (info->dst_offset & ~PAGE_MASK)) = id;
+	if (!reloc_page)
+		return -ENOMEM;
+
+	put_unaligned(id, (u32 *)(reloc_page +
+				  (info->dst_offset & ~PAGE_MASK)));
 	qxl_bo_kunmap_atomic_page(qdev, info->dst_bo, reloc_page);
+	return 0;
 }
 
 /* return holding the reference to this object */
@@ -183,6 +195,11 @@ static int qxl_process_single_command(struct qxl_device *qdev,
 
 	/* TODO copy slow path code from i915 */
 	fb_cmd = qxl_bo_kmap_atomic_page(qdev, cmd_bo, (release->release_offset & PAGE_MASK));
+	if (!fb_cmd) {
+		ret = -ENOMEM;
+		goto out_free_release;
+	}
+
 	unwritten = copy_from_user_inatomic_nontemporal
 		(fb_cmd + sizeof(union qxl_release_info) + (release->release_offset & ~PAGE_MASK),
 		 u64_to_user_ptr(cmd->command), cmd->command_size);
@@ -204,6 +221,9 @@ static int qxl_process_single_command(struct qxl_device *qdev,
 	for (i = 0; i < cmd->relocs_num; ++i) {
 		struct drm_qxl_reloc reloc;
 		struct drm_qxl_reloc __user *u = u64_to_user_ptr(cmd->relocs);
+		u32 reloc_size;
+		u64 cmd_size = sizeof(union qxl_release_info) +
+			       (u64)cmd->command_size;
 
 		if (copy_from_user(&reloc, u + i, sizeof(reloc))) {
 			ret = -EFAULT;
@@ -219,6 +239,8 @@ static int qxl_process_single_command(struct qxl_device *qdev,
 			goto out_free_bos;
 		}
 		reloc_info[i].type = reloc.reloc_type;
+		reloc_size = reloc.reloc_type == QXL_RELOC_TYPE_BO ?
+			     sizeof(u64) : sizeof(u32);
 
 		if (reloc.dst_handle) {
 			ret = qxlhw_handle_to_bo(file_priv, reloc.dst_handle, release,
@@ -228,7 +250,27 @@ static int qxl_process_single_command(struct qxl_device *qdev,
 			reloc_info[i].dst_offset = reloc.dst_offset;
 		} else {
 			reloc_info[i].dst_bo = cmd_bo;
-			reloc_info[i].dst_offset = reloc.dst_offset + release->release_offset;
+			if (reloc.dst_offset < sizeof(union qxl_release_info) ||
+			    reloc.dst_offset > cmd_size ||
+			    reloc_size > cmd_size - reloc.dst_offset ||
+			    check_add_overflow(reloc.dst_offset,
+					       (u64)release->release_offset,
+					       &reloc_info[i].dst_offset)) {
+				DRM_DEBUG("reloc dst offset out of bounds\n");
+				ret = -EINVAL;
+				goto out_free_bos;
+			}
+		}
+
+		if (reloc_info[i].dst_offset >
+			    reloc_info[i].dst_bo->tbo.base.size ||
+		    reloc_size > reloc_info[i].dst_bo->tbo.base.size -
+				 reloc_info[i].dst_offset ||
+		    offset_in_page(reloc_info[i].dst_offset) >
+			    PAGE_SIZE - reloc_size) {
+			DRM_DEBUG("reloc dst offset out of bounds\n");
+			ret = -EINVAL;
+			goto out_free_bos;
 		}
 
 		/* reserve and validate the reloc dst bo */
@@ -251,14 +293,19 @@ static int qxl_process_single_command(struct qxl_device *qdev,
 
 	for (i = 0; i < cmd->relocs_num; ++i) {
 		if (reloc_info[i].type == QXL_RELOC_TYPE_BO)
-			apply_reloc(qdev, &reloc_info[i]);
+			ret = apply_reloc(qdev, &reloc_info[i]);
 		else if (reloc_info[i].type == QXL_RELOC_TYPE_SURF)
-			apply_surf_reloc(qdev, &reloc_info[i]);
+			ret = apply_surf_reloc(qdev, &reloc_info[i]);
+		if (ret)
+			goto out_backoff;
 	}
 
 	qxl_release_fence_buffer_objects(release);
 	ret = qxl_push_command_ring_release(qdev, release, cmd->type, true);
+	goto out_free_bos;
 
+out_backoff:
+	qxl_release_backoff_reserve_list(release);
 out_free_bos:
 out_free_release:
 	if (ret)
