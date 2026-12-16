@@ -510,6 +510,16 @@ int iris_vdec_start_cmd(struct iris_inst *inst)
 		vb2_clear_last_buffer_dequeued(dst_vq);
 		clear_sub_state = IRIS_INST_SUB_DRC | IRIS_INST_SUB_DRC_LAST;
 
+		if (inst->flush_responses_pending) {
+			ret = iris_wait_for_session_response(inst, true);
+			if (ret)
+				return ret;
+		}
+
+		ret = iris_queue_dequeued_internal_buffers(inst, BUF_DPB);
+		if (ret)
+			return ret;
+
 		if (inst->sub_state & IRIS_INST_SUB_INPUT_PAUSE) {
 			ret = hfi_ops->session_resume_drc(inst,
 							  V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE);
