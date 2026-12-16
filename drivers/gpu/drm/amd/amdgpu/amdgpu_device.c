@@ -4367,7 +4367,7 @@ void amdgpu_device_fini_hw(struct amdgpu_device *adev)
 	if (adev->mman.initialized)
 		drain_workqueue(adev->mman.bdev.wq);
 
-	adev->shutdown = true;
+	WRITE_ONCE(adev->shutdown, true);
 
 	unregister_pm_notifier(&adev->pm_nb);
 
@@ -4375,8 +4375,10 @@ void amdgpu_device_fini_hw(struct amdgpu_device *adev)
 	 * to avoid preemption on IB test
 	 */
 	if (amdgpu_sriov_vf(adev)) {
-		amdgpu_virt_request_full_gpu(adev, false);
+		cancel_work_sync(&adev->virt.req_bad_pages_work);
+		cancel_work_sync(&adev->virt.handle_bad_pages_work);
 		amdgpu_virt_xchg_stop_work(adev);
+		amdgpu_virt_request_full_gpu(adev, false);
 	}
 
 	amdgpu_device_set_pg_state(adev, AMD_PG_STATE_UNGATE);
@@ -4414,6 +4416,12 @@ void amdgpu_device_fini_hw(struct amdgpu_device *adev)
 	amdgpu_device_ip_fini_early(adev);
 
 	amdgpu_irq_fini_hw(adev);
+
+	if (amdgpu_sriov_vf(adev)) {
+		cancel_work_sync(&adev->virt.req_bad_pages_work);
+		cancel_work_sync(&adev->virt.handle_bad_pages_work);
+		amdgpu_virt_xchg_stop_work(adev);
+	}
 
 	if (adev->mman.initialized)
 		ttm_device_clear_dma_mappings(&adev->mman.bdev);
