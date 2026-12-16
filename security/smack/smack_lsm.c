@@ -144,10 +144,11 @@ smk_bu_tsk_to_obj(struct task_struct *tsk, const struct task_smack *tsp,
 		rc = 0;
 
 	smk_bu_mode(mode, acc);
+	strscpy_pad(comm, tsk->comm);
 
 	pr_info("Smack %s: (%s %s %s) %s %s\n", smk_bu_mess[rc],
 		smk_of_task(tsp)->smk_known, oskp->smk_known,
-		acc, get_task_comm(comm, tsk), note);
+		acc, comm, note);
 	return 0;
 #else
 	return rc;
