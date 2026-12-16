@@ -7,6 +7,7 @@
  */
 
 #include <linux/module.h>
+#include <linux/delay.h>
 #include <linux/kernel.h>
 #include <linux/device.h>
 #include <linux/slab.h>
@@ -16,6 +17,7 @@
 #include <asm/uv/uv.h>
 #include <asm/uv/uv_hub.h>
 #include <asm/uv/uv_geo.h>
+#include <asm/uv/uv_mmrs.h>
 
 #define INVALID_CNODE -1
 #define	SOCK_EMPTY	((unsigned short)~0)
@@ -23,9 +25,11 @@
 struct kobject *sgi_uv_kobj;
 static struct kset *uv_pcibus_kset;
 static struct kset *uv_hubs_kset;
+static struct kset *uv_dashboards_kset;
 static struct uv_bios_hub_info *hub_buf;
 static struct uv_bios_port_info **port_buf;
 static struct uv_hub **uv_hubs;
+static struct uv_dashboard **uv_dashboards;
 static struct uv_pci_top_obj **uv_pci_objs;
 static int num_pci_lines;
 static int num_cnodes;
@@ -33,6 +37,10 @@ static int *prev_obj_to_cnode;
 static int uv_bios_obj_cnt;
 static signed short uv_master_nasid = -1;
 static void *uv_biosheap;
+
+/* Dashboard stats collection controls */
+static int latency_stats_enabled;
+static int min_latency_stats_enabled;
 
 static const char *uv_type_string(void)
 {
@@ -456,6 +464,340 @@ static void uv_ports_exit(void)
 	kfree(port_buf);
 }
 
+struct uv_dashboard {
+	struct kobject kobj;
+	int nasid;
+	void *data;
+	struct mutex mutex;
+	bool warn_unresponsive;
+};
+#define to_uv_dashboard(kobj_ptr) container_of(kobj_ptr, struct uv_dashboard, kobj)
+
+#define DASHBOARD_SIZE (	\
+	is_uv2_hub() ? 0x1800 : \
+	is_uv3_hub() ? 0x1800 : \
+	is_uv4_hub() ? 0x1800 : \
+	/*is_uv5_hub()*/ 0x3AA0)
+
+static inline int get_pnode_of_db(struct uv_dashboard *db)
+{
+	return UV_NASID_TO_PNODE(db->nasid);
+}
+
+/*
+ * Sets the dashboard target memory buffer address.
+ */
+static void set_dashboard_target(struct uv_dashboard *db)
+{
+	unsigned long mmr_offset;
+	unsigned long mmr_value;
+
+	if (db->nasid < 0)
+		return;
+	/*
+	 * Sets the MMR value to the combination of the node id and offset.
+	 * Newer UV revisions take the socket physical address relative to
+	 * the partition base address rather than the node offset.
+	 */
+	mmr_offset = UVH_LB_BAU_DASHBOARD_TARGET;
+	mmr_value   = uv_gpa_to_gnode(uv_gpa(db->data));
+	mmr_value <<= UVH_LB_BAU_DASHBOARD_TARGET_NODE_ID_SHFT;
+	if (is_uv3_hub() || is_uv2_hub()) {
+		mmr_value |= (uv_gpa_to_offset(uv_gpa(db->data)) &
+				UVH_LB_BAU_DASHBOARD_TARGET_OFFSET_MASK);
+	} else  {
+		mmr_value |= (uv_gpa_to_soc_phys_ram(uv_gpa(db->data)) &
+				UVH_LB_BAU_DASHBOARD_TARGET_OFFSET_MASK);
+	}
+	uv_write_global_mmr64(get_pnode_of_db(db), mmr_offset, mmr_value);
+}
+
+/*
+ * The two functions set_dump_in_progress and is_dump_in_progress are used to
+ * determine when a dump of the dashboard is complete. We use the last byte
+ * of the dashboard since it is not actually used -- its value will be zero
+ * every dump. Therefore, we set it to a nonzero value and expect it to be
+ * zero when the dump completes.
+ */
+static void set_dump_in_progress(struct uv_dashboard *db)
+{
+	unsigned char *status;
+
+	status = db->data + DASHBOARD_SIZE - sizeof(unsigned char);
+	*status = 0xff;
+}
+
+static int is_dump_in_progress(struct uv_dashboard *db)
+{
+	unsigned char *status;
+
+	status = db->data + DASHBOARD_SIZE - sizeof(unsigned char);
+	return (*status == 0xff);
+}
+
+static int dump_dashboard(struct uv_dashboard *db)
+{
+	unsigned long mmr_offset;
+	unsigned long mmr_value;
+	int i = 0;
+	int ret = 0;
+
+	if (db->nasid < 0)
+		return -ENXIO;
+	set_dashboard_target(db);
+	set_dump_in_progress(db);
+
+	/* Force a dump for each dashboard unit, including latency stats */
+	mmr_offset = UVH_LB_BAU_DASHBOARD_INTERVAL;
+
+	/* Enable Dashboard */
+	if (is_uv(UVX)) {
+		mmr_value =
+			UVXH_LB_BAU_DASHBOARD_INTERVAL_UNIT_1_ENABLE_MASK |
+			UVXH_LB_BAU_DASHBOARD_INTERVAL_UNIT_2_ENABLE_MASK |
+			UVXH_LB_BAU_DASHBOARD_INTERVAL_UNIT_3_ENABLE_MASK;
+		if (latency_stats_enabled)
+			mmr_value |= UVXH_LB_BAU_DASHBOARD_INTERVAL_LATENCY_STATISTICS_ENABLE_MASK;
+		if (min_latency_stats_enabled)
+			mmr_value |= UVXH_LB_BAU_DASHBOARD_INTERVAL_MIN_LATENCY_ENABLE_MASK;
+	} else {
+		mmr_value = UVYH_LB_BAU_DASHBOARD_INTERVAL_ENABLE_DASHBOARD_MASK;
+	}
+	uv_write_global_mmr64(get_pnode_of_db(db), mmr_offset, mmr_value);
+
+	/* Trigger dump */
+	uv_write_global_mmr64(get_pnode_of_db(db), mmr_offset, mmr_value
+		| UVH_LB_BAU_DASHBOARD_INTERVAL_FORCE_DUMP_TO_MEMORY_MASK);
+
+	/* Wait until the dump is complete */
+	do {
+		udelay(10);
+		i += 10;
+		if (i >= (1 * 1000000)) {
+			if (db->warn_unresponsive) {
+				pr_crit("uv_sysfs: WARNING: NASID %d dashboard is unresponsive.\n",
+					db->nasid);
+				db->warn_unresponsive = false;
+			}
+			ret = -EIO;
+			break;
+		}
+	} while (is_dump_in_progress(db));
+
+	/*
+	 * Disable and re-enable the Dashboard to reset the interval timer
+	 */
+	if (is_uv4_hub()) {
+		uv_write_global_mmr64(get_pnode_of_db(db), mmr_offset, 0);
+		uv_write_global_mmr64(get_pnode_of_db(db), mmr_offset, mmr_value);
+	}
+	return ret;
+}
+
+static size_t uv_dashboard_bin_attr_size(struct kobject *kobj,
+				   const struct bin_attribute *attr,
+				   int i)
+{
+	struct uv_dashboard *db = to_uv_dashboard(kobj);
+
+	if (db->nasid < 0)
+		return 0;
+	return DASHBOARD_SIZE;
+}
+
+static ssize_t dashboard_read(struct file *filep, struct kobject *kobj,
+		       const struct bin_attribute *bin_attr,
+		       char *buf, loff_t off, size_t count)
+{
+	struct uv_dashboard *db = to_uv_dashboard(kobj);
+	ssize_t ret;
+
+	if (db->nasid < 0)
+		return -EIO;
+
+	ret = 0;
+	mutex_lock(&db->mutex);
+
+	if (off == 0)
+		ret = dump_dashboard(db);
+
+	if (ret == 0)
+		ret =  memory_read_from_buffer(buf, count, &off,
+					       db->data, DASHBOARD_SIZE);
+
+	mutex_unlock(&db->mutex);
+
+	return ret;
+}
+
+struct dashboard_sysfs_entry {
+	struct attribute attr;
+	ssize_t (*show)(struct uv_dashboard *db, char *buf);
+	ssize_t (*store)(struct uv_dashboard *db, const char *buf, size_t sz);
+};
+
+static const struct bin_attribute bin_attr_dashboard =
+	__BIN_ATTR(dashboard, 0444, dashboard_read, NULL, 0);
+
+static const struct bin_attribute *const uv_dashboard_bin_attrs[] = {
+	&bin_attr_dashboard,
+	NULL,
+};
+
+static const struct attribute_group uv_dashboard_group = {
+	.bin_attrs = uv_dashboard_bin_attrs,
+	.bin_size = uv_dashboard_bin_attr_size,
+};
+
+static const struct attribute_group *uv_dashboard_groups[] = {
+	&uv_dashboard_group,
+	NULL,
+};
+
+static void dashboard_release(struct kobject *kobj)
+{
+	struct uv_dashboard *db = to_uv_dashboard(kobj);
+
+	/* Disable  dashboard. */
+	if (db->nasid >= 0)
+		uv_write_global_mmr64(get_pnode_of_db(db),
+				      UVH_LB_BAU_DASHBOARD_INTERVAL, 0);
+	kfree(db->data);
+
+	kfree(db);
+}
+
+static ssize_t dashboard_type_show(struct kobject *kobj, struct attribute *attr,
+			       char *buf)
+{
+	struct uv_dashboard *db = to_uv_dashboard(kobj);
+	struct dashboard_sysfs_entry *entry;
+
+	entry = container_of(attr, struct dashboard_sysfs_entry, attr);
+
+	if (!entry->show)
+		return -EIO;
+
+	return entry->show(db, buf);
+}
+
+static const struct sysfs_ops dashboard_sysfs_ops = {
+	.show = dashboard_type_show,
+};
+
+static const struct kobj_type dashboard_attr_type = {
+	.release	= dashboard_release,
+	.sysfs_ops	= &dashboard_sysfs_ops,
+	.default_groups	= uv_dashboard_groups,
+};
+
+static struct uv_dashboard *create_dashboard(int nasid)
+{
+	struct uv_dashboard *db;
+
+	db = kzalloc_obj(*db);
+	if (db == NULL)
+		return NULL;
+
+	db->nasid = nasid;
+	mutex_init(&db->mutex);
+	db->warn_unresponsive = true;
+
+	db->data = kzalloc(DASHBOARD_SIZE, GFP_KERNEL);
+	if (db->data == NULL) {
+		kfree(db);
+		return NULL;
+	}
+
+	/* Disable interrupts on current pnode */
+	uv_write_global_mmr64(get_pnode_of_db(db),
+			      UVH_BAU_DASHBOARD_INT_CONFIG,
+			      UVH_BAU_DASHBOARD_INT_CONFIG_M_MASK);
+
+	/* Set interval register to known-valid state. */
+	uv_write_global_mmr64(get_pnode_of_db(db),
+			      UVH_LB_BAU_DASHBOARD_INTERVAL, 0);
+
+	/* UV5 dashboards require a "throwaway" dump after each reboot */
+	if (is_uv5_hub()) {
+		set_dashboard_target(db);
+		uv_write_global_mmr64(get_pnode_of_db(db), UVH_LB_BAU_DASHBOARD_INTERVAL,
+				      UVYH_LB_BAU_DASHBOARD_INTERVAL_ENABLE_DASHBOARD_MASK);
+		uv_write_global_mmr64(get_pnode_of_db(db), UVH_LB_BAU_DASHBOARD_INTERVAL,
+				      UVYH_LB_BAU_DASHBOARD_INTERVAL_ENABLE_DASHBOARD_MASK
+				      | UVH_LB_BAU_DASHBOARD_INTERVAL_FORCE_DUMP_TO_MEMORY_MASK);
+		uv_write_global_mmr64(get_pnode_of_db(db), UVH_LB_BAU_DASHBOARD_INTERVAL,
+				      0);
+	}
+	return db;
+}
+
+static int uv_dashboards_init(void)
+{
+	int ret = 0;
+	int i;
+
+	if (is_uv(UVX)) {
+		latency_stats_enabled = 1;
+		if (is_uv4_hub())
+			min_latency_stats_enabled = 1;
+	}
+
+	uv_dashboards_kset = kset_create_and_add("dashboards", NULL, sgi_uv_kobj);
+	if (!uv_dashboards_kset)
+		return -ENOMEM;
+
+	uv_dashboards = kzalloc_objs(*uv_dashboards, uv_bios_obj_cnt);
+	if (!uv_dashboards) {
+		ret = -ENOMEM;
+		goto err_dashboards_array;
+	}
+
+	for (i = 0; i < uv_bios_obj_cnt; i++) {
+		int cnode = get_obj_to_cnode(uv_hubs[i]->hub_info->id);
+		int nasid = ordinal_to_nasid(cnode);
+
+		if (nasid >= 0) {
+			uv_dashboards[i] = create_dashboard(nasid);
+			if (!uv_dashboards[i]) {
+				i--;
+				ret = -ENOMEM;
+				goto err_dashboard;
+			}
+
+			uv_dashboards[i]->kobj.kset = uv_dashboards_kset;
+
+			ret = kobject_init_and_add(&uv_dashboards[i]->kobj, &dashboard_attr_type,
+						   NULL, "%u", nasid);
+			if (ret)
+				goto err_dashboard;
+			kobject_uevent(&uv_dashboards[i]->kobj, KOBJ_ADD);
+		}
+	}
+	return 0;
+
+err_dashboard:
+	for (; i >= 0; i--)
+		if (uv_dashboards[i])
+			kobject_put(&uv_dashboards[i]->kobj);
+	kfree(uv_dashboards);
+err_dashboards_array:
+	kset_unregister(uv_dashboards_kset);
+	return ret;
+}
+
+static void uv_dashboards_exit(void)
+{
+	int i;
+
+	for (i = 0; i < uv_bios_obj_cnt; i++)
+		if (uv_dashboards[i])
+			kobject_put(&uv_dashboards[i]->kobj);
+	kfree(uv_dashboards);
+	kset_unregister(uv_dashboards_kset);
+}
+
+
 struct uv_pci_top_obj {
 	struct kobject kobj;
 	char *type;
@@ -766,6 +1108,58 @@ static ssize_t uv_hubless_show(struct kobject *kobj,
 	return sysfs_emit(buf, "0x%x\n", uv_get_hubless_system());
 }
 
+static ssize_t uv_db_latency_stats_show(struct kobject *kobj,
+			struct kobj_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%d\n", latency_stats_enabled);
+}
+
+static ssize_t uv_db_latency_stats_store(struct kobject *kobj,
+			struct kobj_attribute *attr, const char *buf, size_t count)
+{
+	int ret, val;
+
+	ret = kstrtoint(buf, 10, &val);
+	if (ret < 0)
+		return ret;
+	if (val == 0) {
+		latency_stats_enabled = val;
+		return count;
+	}
+	// can only be enabled on UVX
+	if ((val == 1) && (is_uv(UVX))) {
+		latency_stats_enabled = val;
+		return count;
+	}
+	return -EINVAL;
+}
+
+static ssize_t uv_db_min_latency_stats_show(struct kobject *kobj,
+			struct kobj_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%d\n", min_latency_stats_enabled);
+}
+
+static ssize_t uv_db_min_latency_stats_store(struct kobject *kobj,
+			struct kobj_attribute *attr, const char *buf, size_t count)
+{
+	int ret, val;
+
+	ret = kstrtoint(buf, 10, &val);
+	if (ret < 0)
+		return ret;
+	if (val == 0) {
+		min_latency_stats_enabled = val;
+		return count;
+	}
+	// can only be enabled on UVX > uv2
+	if ((val == 1) && (is_uv(UVX)) && (!is_uv(UV2))) {
+		min_latency_stats_enabled = val;
+		return count;
+	}
+	return -EINVAL;
+}
+
 static struct kobj_attribute partition_id_attr =
 	__ATTR(partition_id, 0444, partition_id_show, NULL);
 static struct kobj_attribute coherence_id_attr =
@@ -778,6 +1172,11 @@ static struct kobj_attribute uv_hub_type_attr =
 	__ATTR(hub_type, 0444, uv_hub_type_show, NULL);
 static struct kobj_attribute uv_hubless_attr =
 	__ATTR(hubless, 0444, uv_hubless_show, NULL);
+static struct kobj_attribute uv_db_latency_stats_attr =
+	__ATTR(db_latency_stats, 0644, uv_db_latency_stats_show, uv_db_latency_stats_store);
+static struct kobj_attribute uv_db_min_latency_stats_attr =
+	__ATTR(db_min_latency_stats, 0644, uv_db_min_latency_stats_show,
+	       uv_db_min_latency_stats_store);
 
 static struct attribute *base_attrs[] = {
 	&partition_id_attr.attr,
@@ -785,6 +1184,8 @@ static struct attribute *base_attrs[] = {
 	&uv_type_attr.attr,
 	&uv_archtype_attr.attr,
 	&uv_hub_type_attr.attr,
+	&uv_db_latency_stats_attr.attr,
+	&uv_db_min_latency_stats_attr.attr,
 	NULL,
 };
 
@@ -891,8 +1292,14 @@ static int __init uv_sysfs_init(void)
 	if (ret)
 		goto err_pci_init;
 
+	ret = uv_dashboards_init();
+	if (ret)
+		goto err_dashboards_init;
+
 	return 0;
 
+err_dashboards_init:
+	pci_topology_exit();
 err_pci_init:
 	uv_ports_exit();
 err_ports_init:
@@ -920,6 +1327,7 @@ static void __exit uv_sysfs_exit(void)
 		return;
 	}
 
+	uv_dashboards_exit();
 	pci_topology_exit();
 	uv_ports_exit();
 	uv_hubs_exit();

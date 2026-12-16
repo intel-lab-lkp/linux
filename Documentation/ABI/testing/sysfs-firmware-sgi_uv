@@ -157,3 +157,44 @@ Description:
 
 		The iio_stack entry contains a value describing the IIO stack
 		number that the corresponding PCI bus object is connected to.
+
+What:		/sys/firmware/sgi_uv/
+Date:		December 2026
+Contact:	Steve Wahl <steve.wahl@hpe.com>
+Description:
+		Additions to the sgi_uv sysfs attributes to provide
+		access to UV hardware dashboard statistics counters.
+
+		In the /sys/firmware/sgi_uv directory, two read-write
+		attributes are added:
+
+			db_latency_stats
+			db_min_latency_stats
+
+		These attributes control flags passed to the dashboard
+		counters hardware that change the counters'
+		behavior. They can be disabled by writing "0". They
+		can be enabled by writing a "1", but only on versions
+		of the hardware that have support for the given flag.
+
+		db_latency_stats is supported on UV2 through
+		UV4a. When enabled it replaces the uppermost portion
+		of the event counters with latency statistics.
+
+		db_min_latency_stats is supported on UV3 through
+		UV4a. When enabled, the dashboard latency statistics
+		will also include a minimum latency sample value along
+		with the maximum latency sample value.
+
+		The directory /sys/firmware/sgi_uv/dashboards is added.
+
+		This dashboards directory contains a number of
+		objects, one for each NASID for which dashboard
+		information is available.  Each object is named by the
+		NASID number.
+
+		Each NASID object directory contains a single,
+		read-only file 'dashboard', which contains binary blob
+		of counter information as read directly from the
+		hardware.  This blob can be interpreted by the program
+		"hubstats" from HPE's "sdstats" package.
