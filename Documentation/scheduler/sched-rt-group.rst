@@ -102,19 +102,25 @@ The system wide settings are configured under the /proc virtual file system:
   * sched_rt_period_us takes values from 1 to INT_MAX.
   * sched_rt_runtime_us takes values from -1 to sched_rt_period_us.
   * A run time of -1 specifies runtime == period, ie. no limit.
-  * sched_rt_runtime_us/sched_rt_period_us > 0.05 inorder to preserve
-    bandwidth for fair dl_server. For accurate value check average of
-    runtime/period in /sys/kernel/debug/sched/fair_server/cpuX/
 
 
 2.2 Default behaviour
 ---------------------
 
-The default values for sched_rt_period_us (1000000 or 1s) and
-sched_rt_runtime_us (950000 or 0.95s).  This gives 0.05s to be used by
-SCHED_OTHER (non-RT tasks). These defaults were chosen so that a run-away
-real-time tasks will not lock up the machine but leave a little time to recover
-it.  By setting runtime to -1 you'd get the old behaviour back.
+The default values for both sched_rt_period_us and sched_rt_runtime_us is
+1000000 (1s). Also note that the RT-throttling mechanism is implemented via
+deadline servers that allow scheduling of fair (SCHED_OTHER non-real-time) tasks
+even when the CPU is entirely taken by real-time (SCHED_FIFO/SCHED_RR) tasks.
+This because deadline servers have the highest priority, therefore they can
+preempt real-time tasks and prevent starvation of fair tasks. These deadline
+servers are called fair_servers. They are enabled by default, one fair_server
+running per each CPU, with period of 1s and runtime of 50ms, meaning that fair
+tasks can use at least 5% of CPU bandwidth. These defaults were chosen so that a
+run-away real-time tasks will not lock up the machine but leave a little time to
+recover it. You can disable the RT-throttling by setting sched_rt_runtime to -1.
+Runtime and period of fair_servers can be checked and changed in
+/sys/kernel/debug/sched/fair_server/cpuX/. See also
+Documentation/scheduler/sched-deadline.rst for more details.
 
 By default all bandwidth is assigned to the root group and new groups get the
 period from /proc/sys/kernel/sched_rt_period_us and a run time of 0. If you

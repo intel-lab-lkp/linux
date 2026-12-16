@@ -648,8 +648,10 @@ Deadline Task Scheduling
 4.3 Default behavior
 ---------------------
 
- The default value for SCHED_DEADLINE bandwidth is to have rt_runtime equal to
- 950000. With rt_period equal to 1000000, by default, it means that -deadline
+ The default value for SCHED_DEADLINE bandwidth is to have both rt_runtime and
+ rt_period equal to 1000000 (1s). Also, note that the RT-throttling mechanism is
+ implemented via fair_servers that by default reserve 5% of CPU to run fair
+ tasks (see Documentation/scheduler/sched-rt-group.rst). Therefore -deadline
  tasks can use at most 95%, multiplied by the number of CPUs that compose the
  root_domain, for each root_domain.
  This means that non -deadline tasks will receive at least 5% of the CPU time,
