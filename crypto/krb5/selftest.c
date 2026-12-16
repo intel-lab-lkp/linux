@@ -138,8 +138,8 @@ static int krb5_test_one_prf(const struct krb5_prf_test *test)
 
 	ret = krb5->profile->calc_PRF(krb5, &key, &octet, &result, GFP_KERNEL);
 	if (ret < 0) {
-		CHECK(1);
 		pr_warn("PRF calculation failed %d\n", ret);
+		CHECK(1);
 		goto out;
 	}
 
@@ -190,8 +190,8 @@ static int krb5_test_key(const struct krb5_enctype *krb5,
 	}
 
 	if (ret < 0) {
-		CHECK(1);
 		pr_warn("Key derivation failed %d\n", ret);
+		CHECK(1);
 		goto out;
 	}
 
@@ -307,13 +307,13 @@ static int krb5_test_one_enc(const struct krb5_enc_test *test, void *buf)
 	ret = crypto_krb5_encrypt(krb5, ci, sg, 1, message_len,
 				  data_offset, data_len, true);
 	if (ret < 0) {
-		CHECK(1);
 		pr_warn("Encryption failed %d\n", ret);
+		CHECK(1);
 		goto out;
 	}
 	if (ret != message_len) {
-		CHECK(1);
 		pr_warn("Encrypted message wrong size %x != %zx\n", ret, message_len);
+		CHECK(1);
 		goto out;
 	}
 
@@ -332,8 +332,8 @@ static int krb5_test_one_enc(const struct krb5_enc_test *test, void *buf)
 	data_len = message_len;
 	ret = crypto_krb5_decrypt(krb5, ci, sg, 1, &data_offset, &data_len);
 	if (ret < 0) {
-		CHECK(1);
 		pr_warn("Decryption failed %d\n", ret);
+		CHECK(1);
 		goto out;
 	}
 
@@ -433,8 +433,8 @@ static int krb5_test_one_mic(const struct krb5_mic_test *test, void *buf)
 	ret = crypto_krb5_get_mic(krb5, ci, NULL, sg, 1, 1024,
 				  krb5->cksum_len, plain.len);
 	if (ret < 0) {
-		CHECK(1);
 		pr_warn("Get MIC failed %d\n", ret);
+		CHECK(1);
 		goto out;
 	}
 	len = ret;
@@ -457,8 +457,8 @@ static int krb5_test_one_mic(const struct krb5_mic_test *test, void *buf)
 	offset = 0;
 	ret = crypto_krb5_verify_mic(krb5, ci, NULL, sg, 1, &offset, &len);
 	if (ret < 0) {
-		CHECK(1);
 		pr_warn("Verify MIC failed %d\n", ret);
+		CHECK(1);
 		goto out;
 	}
 
