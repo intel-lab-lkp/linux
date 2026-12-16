@@ -60,18 +60,22 @@ static int of_iommu_configure_dev_id(struct device_node *master_np,
 static int of_iommu_configure_dev(struct device_node *master_np,
 				  struct device *dev)
 {
+	struct of_phandle_iterator it;
 	struct of_phandle_args iommu_spec;
-	int err = -ENODEV, idx = 0;
+	int err = -ENODEV, rc;
 
-	while (!of_parse_phandle_with_args(master_np, "iommus",
-					   "#iommu-cells",
-					   idx, &iommu_spec)) {
+	of_for_each_phandle(&it, rc, master_np, "iommus", "#iommu-cells", -1) {
+		if (!it.phandle)
+			break;
+
+		iommu_spec.args_count = of_phandle_iterator_args(&it, iommu_spec.args,
+								 MAX_PHANDLE_ARGS);
+		iommu_spec.np = it.node;
 		err = of_iommu_xlate(dev, &iommu_spec);
-		of_node_put(iommu_spec.np);
-		idx++;
 		if (err)
 			break;
 	}
+	of_node_put(it.node);
 
 	return err;
 }
