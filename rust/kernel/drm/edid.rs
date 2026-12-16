@@ -34,6 +34,17 @@ impl Edid {
         NonNull::new(ptr.cast_mut()).map(Self)
     }
 
+    /// Returns the raw pointer to the inner `struct drm_edid`, giving up
+    /// ownership of the EDID.
+    ///
+    /// The caller is responsible for freeing the returned EDID, e.g. via
+    /// `drm_edid_free()`.
+    pub(crate) fn into_raw(self) -> *const bindings::drm_edid {
+        let ptr = self.0.as_ptr();
+        core::mem::forget(self);
+        ptr
+    }
+
     /// Read EDID using the given I2C adapter.
     ///
     /// The EDID may be overridden using debugfs override_edid or firmware EDID,
