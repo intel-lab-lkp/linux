@@ -19,6 +19,7 @@
 #include <linux/userfaultfd_k.h>
 #include <linux/mmu_notifier.h>
 #include <linux/hugetlb.h>
+#include <linux/ksm.h>
 #include <linux/list.h>
 #include <linux/sched/mm.h>
 #include <linux/mm_inline.h>
@@ -1454,6 +1455,10 @@ static int move_zeropage_pte(struct mm_struct *mm,
 	if (!vma_may_populate_pgtable(dst_vma)) {
 		double_pt_unlock(dst_ptl, src_ptl);
 		return -EFAULT;
+	}
+	if (is_ksm_zero_pte(orig_src_pte)) {
+		double_pt_unlock(dst_ptl, src_ptl);
+		return -EBUSY;
 	}
 
 	zero_pte = pte_mkspecial(pfn_pte(zero_pfn(dst_addr),
