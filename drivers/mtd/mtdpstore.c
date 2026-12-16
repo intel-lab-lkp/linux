@@ -471,18 +471,19 @@ static int mtdpstore_flush_removed_do(struct mtdpstore_context *cxt,
 
 	/* 3rd. write back */
 	while (size) {
-		unsigned int zonesize = cxt->info.kmsg_size;
+		unsigned int zonesize = min_t(unsigned int, cxt->info.kmsg_size, size);
 
 		/* there is valid data on block, write back */
 		if (mtdpstore_is_used(cxt, off)) {
-			ret = mtd_write(mtd, off, zonesize, &retlen, buf);
+			ret = mtd_write(mtd, off, zonesize, &retlen,
+					buf + (mtd->erasesize - size));
 			if (ret)
 				dev_err(&mtd->dev, "write failure at %lld (%zu of %u written), err %d\n",
 						off, retlen, zonesize, ret);
 		}
 
 		off += zonesize;
-		size -= min_t(unsigned int, zonesize, size);
+		size -= zonesize;
 	}
 
 free:
