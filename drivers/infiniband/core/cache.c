@@ -83,6 +83,7 @@ struct roce_gid_ndev_storage {
 
 struct ib_gid_table_entry {
 	struct kref			kref;
+	struct ib_gid_table		*table;
 	struct work_struct		del_work;
 	struct ib_gid_attr		attr;
 	void				*context;
@@ -96,6 +97,7 @@ struct ib_gid_table_entry {
 };
 
 struct ib_gid_table {
+	struct kref			kref;
 	int				sz;
 	/* In RoCE, adding a GID to the table requires:
 	 * (a) Find if this GID is already exists.
@@ -233,14 +235,18 @@ static void put_gid_ndev(struct rcu_head *head)
 	kfree(storage);
 }
 
+static void free_gid_table(struct kref *kref)
+{
+	struct ib_gid_table *table =
+			container_of(kref, struct ib_gid_table, kref);
+
+	mutex_destroy(&table->lock);
+	kfree(table);
+}
+
 static void free_gid_entry_locked(struct ib_gid_table_entry *entry)
 {
-	struct ib_device *device = entry->attr.device;
-	u32 port_num = entry->attr.port_num;
-	struct ib_gid_table *table = rdma_gid_table(device, port_num);
-
-	dev_dbg(&device->dev, "%s port=%u index=%u gid %pI6\n", __func__,
-		port_num, entry->attr.index, entry->attr.gid.raw);
+	struct ib_gid_table *table = entry->table;
 
 	write_lock_irq(&table->rwlock);
 
@@ -264,8 +270,14 @@ static void free_gid_entry(struct kref *kref)
 {
 	struct ib_gid_table_entry *entry =
 			container_of(kref, struct ib_gid_table_entry, kref);
+	struct ib_gid_table *table = entry->table;
 
 	free_gid_entry_locked(entry);
+	/*
+	 * del_gid() only runs while the device owns the table, so dropping
+	 * the entry reference here cannot be the last table reference.
+	 */
+	kref_put(&table->kref, free_gid_table);
 }
 
 /**
@@ -280,17 +292,17 @@ static void free_gid_work(struct work_struct *work)
 {
 	struct ib_gid_table_entry *entry =
 		container_of(work, struct ib_gid_table_entry, del_work);
-	struct ib_device *device = entry->attr.device;
-	u32 port_num = entry->attr.port_num;
-	struct ib_gid_table *table = rdma_gid_table(device, port_num);
+	struct ib_gid_table *table = entry->table;
 
 	mutex_lock(&table->lock);
 	free_gid_entry_locked(entry);
 	mutex_unlock(&table->lock);
+	/* the table may be freed here, after its lock is released */
+	kref_put(&table->kref, free_gid_table);
 }
 
 static struct ib_gid_table_entry *
-alloc_gid_entry(const struct ib_gid_attr *attr)
+alloc_gid_entry(struct ib_gid_table *table, const struct ib_gid_attr *attr)
 {
 	struct ib_gid_table_entry *entry;
 	struct net_device *ndev;
@@ -311,6 +323,8 @@ alloc_gid_entry(const struct ib_gid_attr *attr)
 	}
 	kref_init(&entry->kref);
 	memcpy(&entry->attr, attr, sizeof(*attr));
+	entry->table = table;
+	kref_get(&table->kref);
 	INIT_WORK(&entry->del_work, free_gid_work);
 	entry->state = GID_TABLE_ENTRY_INVALID;
 	return entry;
@@ -442,7 +456,7 @@ static int add_modify_gid(struct ib_gid_table *table,
 	if (rdma_is_zero_gid(&attr->gid))
 		return 0;
 
-	entry = alloc_gid_entry(attr);
+	entry = alloc_gid_entry(table, attr);
 	if (!entry)
 		return -ENOMEM;
 
@@ -775,6 +789,7 @@ static struct ib_gid_table *alloc_gid_table(int sz)
 		return NULL;
 
 	table->sz = sz;
+	kref_init(&table->kref);
 
 	mutex_init(&table->lock);
 	rwlock_init(&table->rwlock);
@@ -789,6 +804,7 @@ static void release_gid_table(struct ib_device *device,
 	if (!table)
 		return;
 
+	mutex_lock(&table->lock);
 	for (i = 0; i < table->sz; i++) {
 		if (is_gid_entry_free(table->data_vec[i]))
 			continue;
@@ -798,9 +814,9 @@ static void release_gid_table(struct ib_device *device,
 			  dev_name(&device->dev), i,
 			  kref_read(&table->data_vec[i]->kref));
 	}
+	mutex_unlock(&table->lock);
 
-	mutex_destroy(&table->lock);
-	kfree(table);
+	kref_put(&table->kref, free_gid_table);
 }
 
 static void cleanup_gid_table_port(struct ib_device *ib_dev, u32 port,
