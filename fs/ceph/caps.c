@@ -1597,7 +1597,8 @@ static void __prep_cap(struct cap_msg_args *arg, struct ceph_inode_info *ci,
 	if ((ci->i_ceph_flags & CEPH_I_FLUSH_FORCE) != 0 && !__ceph_is_any_revoking(ci))
 		clear_bit(CEPH_I_FLUSH_FORCE_BIT, &ci->i_ceph_flags);
 
-	arg->session = cap->session;
+	/* __send_cap() may wait for another sender; put in __send_cap() */
+	arg->session = ceph_get_mds_session(cap->session);
 	arg->ino = ceph_vino(inode).ino;
 	arg->cid = cap->cap_id;
 	arg->follows = flushing ? ci->i_head_snapc->seq : 0;
@@ -1696,6 +1697,7 @@ static inline int cap_msg_size(struct cap_msg_args *arg)
  */
 static void __send_cap(struct cap_msg_args *arg, struct ceph_inode_info *ci)
 {
+	struct ceph_cap *cap;
 	struct ceph_msg *msg;
 	struct inode *inode = &ci->netfs.inode;
 	struct ceph_client *cl = ceph_inode_to_client(inode);
@@ -1713,11 +1715,40 @@ static void __send_cap(struct cap_msg_args *arg, struct ceph_inode_info *ci)
 		spin_unlock(&ci->i_ceph_lock);
 		ceph_buffer_put(arg->old_xattr_buf);
 		ceph_buffer_put(arg->xattr_buf);
+		ceph_put_mds_session(arg->session);
 		return;
 	}
 
+	/*
+	 * __prep_cap() records the 'wanted' mask it sends in mds_wanted
+	 * under i_ceph_lock, but the message is queued after the lock is
+	 * dropped.  Another task can prepare and queue a newer message for
+	 * this cap in between, e.g. a reopen asking for Fw or the response
+	 * to a revoke, and the MDS takes the 'wanted' of the last message
+	 * whose issue_seq matches.  An older message lowering 'wanted' would
+	 * then override the newer one, the MDS stops issuing the caps we
+	 * wait for, and we think it knows we want them.
+	 *
+	 * Queue the cap messages of an inode one at a time and send the
+	 * 'wanted' of the latest __prep_cap(), so the last message queued
+	 * always carries it.  If the cap is gone, send what was prepared,
+	 * as before.  Only 'wanted' needs this: the MDS checks the other
+	 * fields against its own seq and revoke history.  Nothing that can
+	 * wait for a cap message may be called with the bit held.
+	 */
+	wait_on_bit_lock(&ci->i_ceph_flags, CEPH_I_SENDING_CAPS_BIT,
+			 TASK_UNINTERRUPTIBLE);
+	spin_lock(&ci->i_ceph_lock);
+	cap = __get_cap_for_mds(ci, arg->session->s_mds);
+	if (cap && cap->cap_id == arg->cid)
+		arg->wanted = cap->mds_wanted;
+	spin_unlock(&ci->i_ceph_lock);
+
 	encode_cap_msg(msg, arg);
 	ceph_con_send(&arg->session->s_con, msg);
+	clear_and_wake_up_bit(CEPH_I_SENDING_CAPS_BIT, &ci->i_ceph_flags);
+
+	ceph_put_mds_session(arg->session);
 	ceph_buffer_put(arg->old_xattr_buf);
 	ceph_buffer_put(arg->xattr_buf);
 	if (arg->wake)
