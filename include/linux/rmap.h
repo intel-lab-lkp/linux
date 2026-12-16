@@ -272,8 +272,8 @@ out:
 #define folio_sub_large_mapcount folio_sub_return_large_mapcount
 #else /* !CONFIG_MM_ID */
 /*
- * See __folio_rmap_sanity_checks(), we might map large folios even without
- * CONFIG_TRANSPARENT_HUGEPAGE. We'll keep that working for now.
+ * We might map large folios even without CONFIG_TRANSPARENT_HUGEPAGE.
+ * We'll keep that working for now.
  */
 static inline void folio_set_large_mapcount(struct folio *folio, int mapcount,
 		struct vm_area_struct *vma)
@@ -337,18 +337,12 @@ static __always_inline void __folio_rmap_sanity_checks(const struct folio *folio
 	/* When (un)mapping zeropages, we should never touch ref+mapcount. */
 	VM_WARN_ON_FOLIO(is_zero_folio(folio), folio);
 
-	/*
-	 * TODO: we get driver-allocated folios that have nothing to do with
-	 * the rmap using vm_insert_page(); therefore, we cannot assume that
-	 * folio_test_rmappable() holds for large folios. We should
-	 * handle any desired mapcount+stats accounting for these folios in
-	 * VM_MIXEDMAP VMAs separately, and then sanity-check here that
-	 * we really only get rmappable folios.
-	 */
-
+	VM_WARN_ON_FOLIO(!folio_test_rmappable(folio), folio);
 	VM_WARN_ON_ONCE(nr_pages <= 0);
 	VM_WARN_ON_FOLIO(page_folio(page) != folio, folio);
+	VM_WARN_ON_FOLIO(!PageFolio(page), folio);
 	VM_WARN_ON_FOLIO(page_folio(page + nr_pages - 1) != folio, folio);
+	VM_WARN_ON_FOLIO(!PageFolio(page + nr_pages - 1), folio);
 
 	switch (level) {
 	case PGTABLE_LEVEL_PTE:
