@@ -535,6 +535,7 @@ static int ext4_getfsmap_datadev(struct super_block *sb,
 	ext4_grpblk_t first_cluster;
 	ext4_grpblk_t last_cluster;
 	struct ext4_fsmap irec;
+	struct ext4_fsmap *p;
 	int error = 0;
 
 	bofs = le32_to_cpu(sbi->s_es->s_first_data_block);
@@ -614,6 +615,22 @@ static int ext4_getfsmap_datadev(struct super_block *sb,
 	/* Do we have a retained free extent? */
 	if (info->gfi_lastfree.fmr_owner) {
 		error = ext4_getfsmap_helper(sb, info, &info->gfi_lastfree);
+		if (error)
+			goto err;
+	}
+
+	/*
+	 * Report remaining fixed metadata in the range. The callbacks above
+	 * process only metadata in front of a free extent or overlapping used
+	 * blocks at the beginning of a block group.
+	 */
+	list_for_each_entry(p, &info->gfi_meta_list, fmr_list) {
+		if (p->fmr_physical > end_fsb)
+			break;
+		/* Already reported or before the start of the range? */
+		if (ext4_fsmap_next_pblk(p) <= info->gfi_next_fsblk)
+			continue;
+		error = ext4_getfsmap_helper(sb, info, p);
 		if (error)
 			goto err;
 	}
