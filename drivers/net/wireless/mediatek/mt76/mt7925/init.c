@@ -10,6 +10,7 @@
 #include "regd.h"
 #include "mac.h"
 #include "mcu.h"
+#include "vendor_cmd.h"
 
 static ssize_t mt7925_thermal_temp_show(struct device *dev,
 					struct device_attribute *attr,
@@ -354,6 +355,7 @@ int mt7925_register_device(struct mt792x_dev *dev)
 		return ret;
 
 	hw->wiphy->max_sched_scan_ie_len = MT76_CONNAC_SCAN_IE_LEN;
+	mt7925_init_vendor_cmd(hw->wiphy);
 
 	hw->wiphy->reg_notifier = mt7925_regd_notifier;
 	dev->mphy.sband_2g.sband.ht_cap.cap |=

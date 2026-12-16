@@ -783,9 +783,15 @@ struct mt76_rx_status {
 	s8 chain_signal[IEEE80211_MAX_CHAINS];
 };
 
+/* must match SAR_LIMIT_CMD_ENTRY_SIZE in firmware: 1(2G) + 4(5G) + 6(6G) */
+#define MT76_SAR_BAND_GRP_NUM	11
+#define MT76_SAR_ANT_NUM	2
+
 struct mt76_freq_range_power {
 	const struct cfg80211_sar_freq_ranges *range;
 	s8 power;
+	s8 power_ant[MT76_SAR_ANT_NUM]; /* per-antenna SAR limits; [0]=WF0, [1]=WF1 */
+	bool has_per_ant; /* set: all antennas in power_ant are valid */
 };
 
 struct mt76_testmode_ops {

@@ -2179,14 +2179,18 @@ int mt7925_set_tx_sar_pwr(struct ieee80211_hw *hw,
 			  const struct cfg80211_sar_specs *sar)
 {
 	struct mt76_phy *mphy = hw->priv;
+	int err = 0;
 
 	if (sar) {
-		int err = mt76_init_sar_power(hw, sar);
-
+		err = mt76_init_sar_power(hw, sar);
 		if (err)
 			return err;
 	}
 	mt792x_init_acpi_sar_power(mt792x_hw_phy(hw), !sar);
+
+	err = mt7925_mcu_send_ant_sar(mphy);
+	if (err < 0)
+		return err;
 
 	return mt7925_mcu_set_rate_txpower(mphy);
 }

@@ -568,6 +568,26 @@ struct bss_rlm_tlv {
 					 sizeof(struct tlv))
 
 #define MT_CONNAC3_SKU_POWER_LIMIT      449
+
+#define MT7925_TXPWR_LIMIT_ANT_SAR	1
+#define MT7925_ANT_SAR_TAG	0x1
+
+struct mt7925_ant_sar_tlv {
+	u8 rsv[4];
+	__le16 tag;
+	__le16 len;
+	u8 ver;
+	u8 pad0;
+	__le16 rsv1;
+	u8 n_chan;
+	u8 band;
+	u8 rsv2;
+	u8 limit_type;
+	u8 alpha2[4];
+	s8 sar_limit[MT76_SAR_ANT_NUM][MT76_SAR_BAND_GRP_NUM];
+	u8 rsv3[2];
+} __packed;
+
 struct mt7925_sku_tlv {
 	u8 channel;
 	s8 pwr_limit[MT_CONNAC3_SKU_POWER_LIMIT];
@@ -766,6 +786,7 @@ int mt7925_mcu_set_eht_pp(struct mt76_phy *phy, struct mt76_vif_link *mvif,
 			  struct ieee80211_bss_conf *link_conf,
 			  struct ieee80211_chanctx_conf *ctx);
 int mt7925_mcu_set_rate_txpower(struct mt76_phy *phy);
+int mt7925_mcu_send_ant_sar(struct mt76_phy *phy);
 int mt7925_mcu_update_arp_filter(struct mt76_dev *dev,
 				 struct ieee80211_bss_conf *link_conf);
 int

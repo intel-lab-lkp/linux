@@ -1,0 +1,34 @@
+/* SPDX-License-Identifier: BSD-3-Clause-Clear */
+/* Copyright (C) 2026 MediaTek Inc. */
+
+#ifndef __MT7925_VENDOR_CMD_H
+#define __MT7925_VENDOR_CMD_H
+
+#define MTK_OUI		0x0000000e	/* IEEE OUI for MediaTek Inc. */
+
+enum mt7925_vendor_subcmd {
+	MTK_VENDOR_SUBCMD_ANT_SAR = 0x01,
+};
+
+enum mt7925_vendor_attr_ant_sar {
+	MT7925_VENDOR_ATTR_ANT_SAR_UNSPEC = 0,
+
+	MT7925_VENDOR_ATTR_ANT_SAR_ENTRY,	/* NLA_NESTED, one per antenna */
+
+	NUM_MT7925_VENDOR_ATTR_ANT_SAR,
+	MAX_MT7925_VENDOR_ATTR_ANT_SAR = NUM_MT7925_VENDOR_ATTR_ANT_SAR - 1,
+};
+
+enum mt7925_vendor_attr_ant_sar_entry {
+	MT7925_VENDOR_ATTR_ANT_SAR_ENTRY_UNSPEC = 0,
+
+	MT7925_VENDOR_ATTR_ANT_SAR_ENTRY_ANT_IDX,	/* NLA_U8: 0=WF0, 1=WF1 */
+	MT7925_VENDOR_ATTR_ANT_SAR_ENTRY_LIMITS,	/* NLA_BINARY: s8[MT76_SAR_BAND_GRP_NUM] */
+
+	NUM_MT7925_VENDOR_ATTR_ANT_SAR_ENTRY,
+	MAX_MT7925_VENDOR_ATTR_ANT_SAR_ENTRY = NUM_MT7925_VENDOR_ATTR_ANT_SAR_ENTRY - 1,
+};
+
+void mt7925_init_vendor_cmd(struct wiphy *wiphy);
+
+#endif /* __MT7925_VENDOR_CMD_H */

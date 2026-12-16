@@ -4245,6 +4245,69 @@ out:
 	return err;
 }
 
+/*
+ * mt7925_mcu_send_ant_sar - send per-antenna SAR limits to firmware (type=1)
+ *
+ * Callers must send this before the SKU table (mt7925_mcu_set_rate_txpower).
+ * If no frp entry has has_per_ant set the function returns 0 immediately and
+ * the existing SKU path is unchanged.
+ *
+ * frp index -> firmware band group mapping (matches mt76_sar_freq_ranges[]):
+ *   [0]      2G  -> grp 0
+ *   [1..4]   5G  -> grp 1..4
+ *   [5..10]  6G  -> grp 5..10
+ */
+int mt7925_mcu_send_ant_sar(struct mt76_phy *phy)
+{
+	const struct cfg80211_sar_capa *capa = phy->hw->wiphy->sar_capa;
+	struct mt76_dev *dev = phy->dev;
+	struct mt7925_ant_sar_tlv req = {};
+	bool has_data = false;
+	int i, ant;
+
+	/* only MT7928 needs per-antenna limits */
+	if (!is_mt7928(dev))
+		return 0;
+
+	if (!capa || !phy->frp)
+		return 0;
+
+	for (i = 0; i < capa->num_freq_ranges; i++) {
+		if (phy->frp[i].range && phy->frp[i].has_per_ant) {
+			has_data = true;
+			break;
+		}
+	}
+	if (!has_data)
+		return 0;
+
+	memset(req.sar_limit, 127, sizeof(req.sar_limit));
+
+	req.tag = cpu_to_le16(MT7925_ANT_SAR_TAG);
+	/* TLV len covers tag..end; the leading rsv[4] is not part of it. */
+	req.len = cpu_to_le16(sizeof(req) - sizeof(req.rsv));
+	req.limit_type = MT7925_TXPWR_LIMIT_ANT_SAR;
+	BUILD_BUG_ON(sizeof(dev->alpha2) > sizeof(req.alpha2));
+	memcpy(req.alpha2, dev->alpha2, sizeof(dev->alpha2));
+
+	/* frp[i] maps 1:1 to firmware band group i; copy directly.
+	 * Unset groups keep the 127 (no limit) from memset above.
+	 */
+	for (i = 0; i < capa->num_freq_ranges && i < MT76_SAR_BAND_GRP_NUM; i++) {
+		if (!phy->frp[i].range || !phy->frp[i].has_per_ant)
+			continue;
+
+		/* has_per_ant guarantees every antenna in power_ant is valid
+		 * (the vendor cmd rejects partial updates), so copy them all.
+		 */
+		for (ant = 0; ant < MT76_SAR_ANT_NUM; ant++)
+			req.sar_limit[ant][i] = phy->frp[i].power_ant[ant];
+	}
+
+	return mt76_mcu_send_msg(dev, MCU_UNI_CMD(SET_POWER_LIMIT),
+				 &req, sizeof(req), true);
+}
+
 int mt7925_mcu_set_rate_txpower(struct mt76_phy *phy)
 {
 	struct mt76_dev *mdev = phy->dev;
