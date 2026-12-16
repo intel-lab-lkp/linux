@@ -1092,7 +1092,7 @@ static void autoconfig(struct uart_8250_port *up)
 	 */
 	uart_port_lock_irqsave(port, &flags);
 
-	up->capabilities = 0;
+	up->capabilities &= UART_CAP_DRIVER_MASK;
 	up->bugs = 0;
 
 	if (!(port->flags & UPF_BUGGY_UART)) {
@@ -1190,7 +1190,8 @@ static void autoconfig(struct uart_8250_port *up)
 
 	port->fifosize = uart_config[up->port.type].fifo_size;
 	old_capabilities = up->capabilities;
-	up->capabilities = uart_config[port->type].flags;
+	up->capabilities = uart_config[port->type].flags |
+			   (up->capabilities & UART_CAP_DRIVER_MASK);
 	up->tx_loadsz = uart_config[port->type].tx_loadsz;
 
 	if (port->type != PORT_UNKNOWN) {
@@ -2306,8 +2307,8 @@ int serial8250_do_startup(struct uart_port *port)
 		port->fifosize = uart_config[port->type].fifo_size;
 	if (!up->tx_loadsz)
 		up->tx_loadsz = uart_config[port->type].tx_loadsz;
-	if (!up->capabilities)
-		up->capabilities = uart_config[port->type].flags;
+	if (!(up->capabilities & ~UART_CAP_DRIVER_MASK))
+		up->capabilities |= uart_config[port->type].flags;
 	up->mcr = 0;
 
 	if (port->iotype != up->cur_iotype)
@@ -3208,8 +3209,8 @@ void serial8250_set_defaults(struct uart_8250_port *up)
 			up->port.fifosize = uart_config[type].fifo_size;
 		if (!up->tx_loadsz)
 			up->tx_loadsz = uart_config[type].tx_loadsz;
-		if (!up->capabilities)
-			up->capabilities = uart_config[type].flags;
+		if (!(up->capabilities & ~UART_CAP_DRIVER_MASK))
+			up->capabilities |= uart_config[type].flags;
 	}
 
 	set_io_from_upio(port);
