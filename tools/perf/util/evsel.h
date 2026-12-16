@@ -207,6 +207,7 @@ struct evsel {
 		struct {
 			struct xyarray *start_times;
 			struct xyarray *accumulated_times;
+			bool synced_disabled;
 		} process_time;
 		/* Snapshot captured on disable for memory tool events. */
 		struct {
