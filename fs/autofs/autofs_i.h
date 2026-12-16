@@ -24,6 +24,7 @@
 #include <linux/spinlock.h>
 #include <linux/list.h>
 #include <linux/file.h>
+#include <linux/ofd_seals.h>
 #include <linux/magic.h>
 #include <linux/fs_context.h>
 #include <linux/fs_parser.h>
@@ -229,6 +230,9 @@ static inline int autofs_check_pipe(struct file *pipe)
 		return -EINVAL;
 	if (!S_ISFIFO(file_inode(pipe)->i_mode))
 		return -EINVAL;
+	/* autofs_set_packet_pipe_flags() turns on O_DIRECT */
+	if (file_sealed(pipe, F_OFD_SEAL_FLAGS) && !(pipe->f_flags & O_DIRECT))
+		return -EPERM;
 	return 0;
 }
 

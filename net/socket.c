@@ -90,6 +90,7 @@
 #include <linux/nospec.h>
 #include <linux/indirect_call_wrapper.h>
 #include <linux/io_uring/net.h>
+#include <linux/ofd_seals.h>
 
 #include <linux/uaccess.h>
 #include <asm/unistd.h>
@@ -1384,6 +1385,9 @@ static long sock_ioctl(struct file *file, unsigned cmd, unsigned long arg)
 		switch (cmd) {
 		case FIOSETOWN:
 		case SIOCSPGRP:
+			err = -EPERM;
+			if (file_sealed(file, F_OFD_SEAL_FLAGS))
+				break;
 			err = -EFAULT;
 			if (get_user(pid, (int __user *)argp))
 				break;

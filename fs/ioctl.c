@@ -23,6 +23,7 @@
 #include <linux/mount.h>
 #include <linux/fscrypt.h>
 #include <linux/fileattr.h>
+#include <linux/ofd_seals.h>
 
 #include "internal.h"
 
@@ -374,11 +375,13 @@ static int ioctl_fioasync(unsigned int fd, struct file *filp,
 
 	/* Did FASYNC state change ? */
 	if ((flag ^ filp->f_flags) & FASYNC) {
-		if (filp->f_op->fasync)
+		if (!filp->f_op->fasync)
+			error = -ENOTTY;
+		else if (file_sealed(filp, F_OFD_SEAL_FLAGS))
+			error = -EPERM;
+		else
 			/* fasync() adjusts filp->f_flags */
 			error = filp->f_op->fasync(fd, filp, on);
-		else
-			error = -ENOTTY;
 	}
 	return error < 0 ? error : 0;
 }
