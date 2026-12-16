@@ -266,17 +266,17 @@ unsigned long __thp_vma_allowable_orders(struct vm_area_struct *vma,
 
 static struct folio *alloc_huge_zero_folio(void)
 {
-	struct folio *zero_folio;
+	struct page *zero_page;
 
-	zero_folio = folio_alloc((GFP_TRANSHUGE | __GFP_ZERO | __GFP_ZEROTAGS) &
-				 ~__GFP_MOVABLE,
-			HPAGE_PMD_ORDER);
-	if (!zero_folio) {
+	/* zero folio is not rmappable */
+	zero_page = alloc_pages((GFP_TRANSHUGE | __GFP_ZERO | __GFP_ZEROTAGS) &
+					~__GFP_MOVABLE,
+				HPAGE_PMD_ORDER);
+	if (!zero_page) {
 		count_vm_event(THP_ZERO_PAGE_ALLOC_FAILED);
 		return NULL;
 	}
-	folio_clear_large_rmappable(zero_folio); /* Explicitly not rmappable. */
-	return zero_folio;
+	return page_folio(zero_page);
 }
 
 #ifdef CONFIG_PERSISTENT_HUGE_ZERO_FOLIO
