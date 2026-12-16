@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 #include <string.h>
+#include <perf/cpumap.h>
 #include "../../../util/evlist.h"
 #include "../../../util/evsel.h"
 #include "topdown.h"
@@ -82,26 +83,65 @@ int arch_evlist__cmp(const struct evsel *lhs, const struct evsel *rhs)
 	return lhs->core.idx - rhs->core.idx;
 }
 
+/**
+ * evsel__matches_slots() - Check if a slots event can lead a topdown metric.
+ * @slots: Candidate topdown slots event.
+ * @metric: Topdown metric event requiring a slots leader.
+ *
+ * Return: %true if @slots and @metric belong to the same PMU and have equal
+ *         CPU maps, %false otherwise.
+ */
+static bool evsel__matches_slots(const struct evsel *slots,
+				 const struct evsel *metric)
+{
+	if (evsel__find_pmu(slots) != evsel__find_pmu(metric))
+		return false;
+
+	return perf_cpu_map__equal(slots->core.cpus, metric->core.cpus);
+}
+
+/**
+ * arch_evlist__add_required_events() - Insert missing x86 topdown slots events.
+ * @list: List of parsed &struct evsel entries to inspect and augment.
+ *
+ * On Intel CPUs with perf metrics, every topdown metric group must be led by a
+ * slots event on the same PMU and CPU map. Insert a slots event for each
+ * distinct (PMU, CPU map) combination that has topdown metric events without a
+ * matching slots event.
+ *
+ * Return: %0 on success, or %-ENOMEM if allocating a slots event fails.
+ */
 int arch_evlist__add_required_events(struct list_head *list)
 {
-	struct evsel *pos, *metric_event = NULL;
+	struct evsel *pos, *slots;
 	int idx = 0;
 
 	if (!topdown_sys_has_perf_metrics())
 		return 0;
 
-	list_for_each_entry(pos, list, core.node) {
-		if (arch_is_topdown_slots(pos)) {
-			/* Slots event already present, nothing to do. */
-			return 0;
-		}
-		if (metric_event == NULL && arch_is_topdown_metrics(pos))
-			metric_event = pos;
+	list_for_each_entry(pos, list, core.node)
 		idx++;
+
+	list_for_each_entry(pos, list, core.node) {
+		bool has_slots = false;
+		int ret;
+
+		if (!arch_is_topdown_metrics(pos))
+			continue;
+
+		list_for_each_entry(slots, list, core.node) {
+			if (arch_is_topdown_slots(slots) &&
+			    evsel__matches_slots(slots, pos)) {
+				has_slots = true;
+				break;
+			}
+		}
+		if (has_slots)
+			continue;
+
+		ret = topdown_insert_slots_event(list, ++idx, pos);
+		if (ret)
+			return ret;
 	}
-	if (metric_event == NULL) {
-		/* No topdown metric events, nothing to do. */
-		return 0;
-	}
-	return topdown_insert_slots_event(list, idx + 1, metric_event);
+	return 0;
 }
