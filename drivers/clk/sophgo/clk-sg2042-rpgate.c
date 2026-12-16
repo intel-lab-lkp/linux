@@ -187,8 +187,6 @@ static const struct sg2042_rpgate_clock sg2042_gate_rp[] = {
 		       CLK_IS_CRITICAL, R_MP15_CONTROL_REG, 0),
 };
 
-static DEFINE_SPINLOCK(sg2042_clk_lock);
-
 static int sg2042_clk_register_rpgates(struct device *dev,
 				       struct sg2042_clk_data *clk_data,
 				       const struct sg2042_rpgate_clock gate_clks[],
@@ -208,7 +206,7 @@ static int sg2042_clk_register_rpgates(struct device *dev,
 			 clk_data->iobase + gate->offset_enable,
 			 gate->bit_idx,
 			 0,
-			 &sg2042_clk_lock);
+			 &clk_data->lock);
 		if (IS_ERR(hw)) {
 			pr_err("failed to register clock %s\n", gate->hw.init->name);
 			ret = PTR_ERR(hw);
@@ -236,6 +234,7 @@ static int sg2042_init_clkdata(struct platform_device *pdev,
 	if (WARN_ON(IS_ERR(clk_data->iobase)))
 		return PTR_ERR(clk_data->iobase);
 
+	spin_lock_init(&clk_data->lock);
 	clk_data->onecell_data.num = num_clks;
 
 	*pp_clk_data = clk_data;

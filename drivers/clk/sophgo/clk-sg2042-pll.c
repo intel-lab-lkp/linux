@@ -459,8 +459,6 @@ static const struct sg2042_pll_clock sg2042_pll_clks[] = {
 	SG2042_PLL_FW_RO(DPLL1_CLK, "dpll1_clock", "cgi_dpll1", R_DPLL1_CONTROL, 5),
 };
 
-static DEFINE_SPINLOCK(sg2042_clk_lock);
-
 static int sg2042_clk_register_plls(struct device *dev,
 				    struct sg2042_clk_data *clk_data,
 				    const struct sg2042_pll_clock pll_clks[],
@@ -481,7 +479,7 @@ static int sg2042_clk_register_plls(struct device *dev,
 		pll->hw.init = &init;
 		/* assign these for ops usage during registration */
 		pll->base = clk_data->iobase;
-		pll->lock = &sg2042_clk_lock;
+		pll->lock = &clk_data->lock;
 
 		hw = &pll->hw;
 		ret = devm_clk_hw_register(dev, hw);
@@ -511,6 +509,7 @@ static int sg2042_init_clkdata(struct platform_device *pdev,
 	if (WARN_ON(IS_ERR(clk_data->iobase)))
 		return PTR_ERR(clk_data->iobase);
 
+	spin_lock_init(&clk_data->lock);
 	clk_data->onecell_data.num = num_clks;
 
 	*pp_clk_data = clk_data;
