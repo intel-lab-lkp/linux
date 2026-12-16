@@ -51,6 +51,11 @@ struct hi6220_stub_clk {
 	struct mbox_chan *mbox;
 };
 
+static void hi6220_stub_clk_mbox_release(void *data)
+{
+	mbox_free_channel(data);
+}
+
 struct hi6220_mbox_msg {
 	unsigned char type;
 	unsigned char cmd;
@@ -197,7 +202,6 @@ static int hi6220_stub_clk_probe(struct platform_device *pdev)
 	struct device *dev = &pdev->dev;
 	struct clk_init_data init = {};
 	struct hi6220_stub_clk *stub_clk;
-	struct clk *clk;
 	struct device_node *np = pdev->dev.of_node;
 	int ret;
 
@@ -230,16 +234,22 @@ static int hi6220_stub_clk_probe(struct platform_device *pdev)
 		return PTR_ERR(stub_clk->mbox);
 	}
 
+	ret = devm_add_action_or_reset(dev, hi6220_stub_clk_mbox_release,
+					stub_clk->mbox);
+	if (ret)
+		return ret;
+
 	init.name = "acpu0";
 	init.ops = &hi6220_stub_clk_ops;
 	init.num_parents = 0;
 	init.flags = 0;
 
-	clk = devm_clk_register(dev, &stub_clk->hw);
-	if (IS_ERR(clk))
-		return PTR_ERR(clk);
+	ret = devm_clk_hw_register(dev, &stub_clk->hw);
+	if (ret)
+		return ret;
 
-	ret = of_clk_add_provider(np, of_clk_src_simple_get, clk);
+	ret = devm_of_clk_add_hw_provider(dev, of_clk_hw_simple_get,
+					  &stub_clk->hw);
 	if (ret) {
 		dev_err(dev, "failed to register OF clock provider\n");
 		return ret;
