@@ -61,6 +61,12 @@ unsigned int snd_soc_dai_get_bclk_ratio(struct snd_soc_dai *dai);
 void snd_soc_dai_active_update(struct snd_soc_dai *dai, int stream, int action);
 
 /*
+ * In soc-dapm
+ */
+void snd_soc_dapm_codec_stream_event(struct snd_soc_pcm_runtime *rtd,
+				     int stream, int event);
+
+/*
  * In soc-component
  */
 struct device_node *snd_soc_component_to_node(struct snd_soc_component *component);
