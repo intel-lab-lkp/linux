@@ -1482,6 +1482,20 @@ static int __parse_events_add_numeric(struct parse_events_state *parse_state,
 	return ret;
 }
 
+/**
+ * parse_events_error__splice() - Move buffered parse errors into @dst or free them.
+ * @dst: Destination error list, or %NULL to discard @src.
+ * @src: Source error list to transfer or clean up.
+ */
+static void parse_events_error__splice(struct parse_events_error *dst,
+				       struct parse_events_error *src)
+{
+	if (dst)
+		list_splice_init(&src->list, &dst->list);
+	else
+		parse_events_error__exit(src);
+}
+
 int parse_events_add_numeric(struct parse_events_state *parse_state,
 			     struct list_head *list,
 			     u32 type, u64 config,
@@ -1494,6 +1508,12 @@ int parse_events_add_numeric(struct parse_events_state *parse_state,
 	/* Wildcards on numeric values are only supported by core PMUs. */
 	if (wildcard && perf_pmus__supports_extended_type()) {
 		struct evsel *first_wildcard_match = NULL;
+		struct parse_events_error *orig_err = parse_state->error;
+		struct parse_events_error tmp_err;
+		int ok = 0, last_ret = 0;
+
+		parse_events_error__init(&tmp_err);
+		parse_state->error = &tmp_err;
 		while ((pmu = perf_pmus__scan_core(pmu)) != NULL) {
 			int ret;
 
@@ -1505,14 +1525,29 @@ int parse_events_add_numeric(struct parse_events_state *parse_state,
 							 type, pmu->type,
 							 config, head_config,
 							 first_wildcard_match);
-			if (ret)
+			if (ret == -ENOMEM) {
+				parse_state->error = orig_err;
+				parse_events_error__exit(&tmp_err);
 				return ret;
+			}
+			if (ret) {
+				last_ret = ret;
+				continue;
+			}
+			ok++;
 			if (first_wildcard_match == NULL)
 				first_wildcard_match =
 					container_of(list->prev, struct evsel, core.node);
 		}
-		if (found_supported)
-			return 0;
+		parse_state->error = orig_err;
+		if (ok || !last_ret) {
+			parse_events_error__exit(&tmp_err);
+			if (found_supported)
+				return 0;
+		} else {
+			parse_events_error__splice(orig_err, &tmp_err);
+			return last_ret;
+		}
 	}
 	return __parse_events_add_numeric(parse_state, list, perf_pmus__find_by_type(type),
 					type, /*extended_type=*/0, config, head_config,
@@ -1712,39 +1747,54 @@ int parse_events_multi_pmu_add(struct parse_events_state *parse_state,
 
 	INIT_LIST_HEAD(list);
 
-	while ((pmu = perf_pmus__scan_for_event(pmu, event_name)) != NULL) {
+	{
+		struct parse_events_error *orig_err = parse_state->error;
+		struct parse_events_error tmp_err;
 
-		if (parse_events__filter_pmu(parse_state, pmu))
-			continue;
+		parse_events_error__init(&tmp_err);
+		parse_state->error = &tmp_err;
 
-		if (!perf_pmu__have_event(pmu, event_name))
-			continue;
+		while ((pmu = perf_pmus__scan_for_event(pmu, event_name)) != NULL) {
 
-		if (!parse_events_add_pmu(parse_state, list, pmu,
-					  &parsed_terms, first_wildcard_match)) {
-			struct strbuf sb;
+			if (parse_events__filter_pmu(parse_state, pmu))
+				continue;
 
-			strbuf_init(&sb, /*hint=*/ 0);
-			parse_events_terms__to_strbuf(&parsed_terms, &sb);
-			pr_debug("%s -> %s/%s/\n", event_name, pmu->name, sb.buf);
-			strbuf_release(&sb);
-			ok++;
+			if (!perf_pmu__have_event(pmu, event_name))
+				continue;
+
+			if (!parse_events_add_pmu(parse_state, list, pmu,
+						  &parsed_terms, first_wildcard_match)) {
+				struct strbuf sb;
+
+				strbuf_init(&sb, /*hint=*/ 0);
+				parse_events_terms__to_strbuf(&parsed_terms, &sb);
+				pr_debug("%s -> %s/%s/\n", event_name, pmu->name, sb.buf);
+				strbuf_release(&sb);
+				ok++;
+			}
+			if (first_wildcard_match == NULL && !list_empty(list))
+				first_wildcard_match =
+					container_of(list->prev, struct evsel, core.node);
 		}
-		if (first_wildcard_match == NULL && !list_empty(list))
-			first_wildcard_match = container_of(list->prev, struct evsel, core.node);
-	}
 
-	if (parse_state->fake_pmu) {
-		if (!parse_events_add_pmu(parse_state, list, perf_pmus__fake_pmu(), &parsed_terms,
-					  first_wildcard_match)) {
-			struct strbuf sb;
+		if (parse_state->fake_pmu) {
+			if (!parse_events_add_pmu(parse_state, list, perf_pmus__fake_pmu(),
+						  &parsed_terms, first_wildcard_match)) {
+				struct strbuf sb;
 
-			strbuf_init(&sb, /*hint=*/ 0);
-			parse_events_terms__to_strbuf(&parsed_terms, &sb);
-			pr_debug("%s -> fake/%s/\n", event_name, sb.buf);
-			strbuf_release(&sb);
-			ok++;
+				strbuf_init(&sb, /*hint=*/ 0);
+				parse_events_terms__to_strbuf(&parsed_terms, &sb);
+				pr_debug("%s -> fake/%s/\n", event_name, sb.buf);
+				strbuf_release(&sb);
+				ok++;
+			}
 		}
+
+		parse_state->error = orig_err;
+		if (ok)
+			parse_events_error__exit(&tmp_err);
+		else
+			parse_events_error__splice(orig_err, &tmp_err);
 	}
 
 out_err:
@@ -1768,24 +1818,34 @@ int parse_events_multi_pmu_add_or_add_pmu(struct parse_events_state *parse_state
 	int ok = 0;
 	char *help;
 	struct evsel *first_wildcard_match = NULL;
+	struct parse_events_error *orig_err = parse_state->error;
+	struct parse_events_error tmp_err;
 
 	*listp = malloc(sizeof(**listp));
 	if (!*listp)
 		return -ENOMEM;
 
 	INIT_LIST_HEAD(*listp);
+	parse_events_error__init(&tmp_err);
+	parse_state->error = &tmp_err;
 
 	/* Attempt to add to list assuming event_or_pmu is a PMU name. */
 	pmu = perf_pmus__find(event_or_pmu);
 	if (pmu && !parse_events_add_pmu(parse_state, *listp, pmu, const_parsed_terms,
-					 first_wildcard_match))
+					 first_wildcard_match)) {
+		parse_state->error = orig_err;
+		parse_events_error__exit(&tmp_err);
 		return 0;
+	}
 
 	if (parse_state->fake_pmu) {
 		if (!parse_events_add_pmu(parse_state, *listp, perf_pmus__fake_pmu(),
 					  const_parsed_terms,
-					  first_wildcard_match))
+					  first_wildcard_match)) {
+			parse_state->error = orig_err;
+			parse_events_error__exit(&tmp_err);
 			return 0;
+		}
 	}
 
 	pmu = NULL;
@@ -1806,14 +1866,23 @@ int parse_events_multi_pmu_add_or_add_pmu(struct parse_events_state *parse_state
 				container_of((*listp)->prev, struct evsel, core.node);
 		}
 	}
-	if (ok)
+	if (ok) {
+		parse_state->error = orig_err;
+		parse_events_error__exit(&tmp_err);
 		return 0;
+	}
 
 	/* Failure to add, assume event_or_pmu is an event name. */
 	zfree(listp);
 	if (!parse_events_multi_pmu_add(parse_state, event_or_pmu,
-					const_parsed_terms, listp, loc))
+					const_parsed_terms, listp, loc)) {
+		parse_state->error = orig_err;
+		parse_events_error__exit(&tmp_err);
 		return 0;
+	}
+
+	parse_state->error = orig_err;
+	parse_events_error__splice(orig_err, &tmp_err);
 
 	if (asprintf(&help, "Unable to find PMU or event on a PMU of '%s'", event_or_pmu) < 0)
 		help = NULL;
