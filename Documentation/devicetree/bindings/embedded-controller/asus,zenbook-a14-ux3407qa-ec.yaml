@@ -1,0 +1,53 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/embedded-controller/asus,zenbook-a14-ux3407qa-ec.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: ASUS Zenbook A14 (UX3407QA)-class Embedded Controller
+
+maintainers:
+  - Alexandru Marc Serdeliuc <serdeliuk@yahoo.com>
+
+description:
+  The Qualcomm Snapdragon X1 series-based ASUS Zenbook A14 (and similar
+  machines) come with a custom EC firmware. Unlike the Snapdragon X2 based
+  machines, it has no interface derived from the Qualcomm reference ("Hamoa
+  CRD EC") implementation. Everything goes through the custom ASUS interface.
+
+properties:
+  compatible:
+    enum:
+      - asus,zenbook-a14-ux3407qa-ec
+
+  reg:
+    const: 0x5b
+
+  interrupts:
+    maxItems: 1
+
+  "#thermal-sensor-cells":
+    const: 1
+
+  wakeup-source: true
+
+required:
+  - compatible
+  - reg
+
+additionalProperties: false
+
+examples:
+  - |
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        embedded-controller@5b {
+            compatible = "asus,zenbook-a14-ux3407qa-ec";
+            reg = <0x5b>;
+
+            #thermal-sensor-cells = <1>;
+        };
+    };
+...
