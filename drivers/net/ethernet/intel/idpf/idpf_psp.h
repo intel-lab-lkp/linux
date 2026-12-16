@@ -46,6 +46,9 @@ static inline bool idpf_psp_idx_valid(u32 idx)
 	return idx <= IDPF_PSP_IDX_MAX;
 }
 
+void idpf_psp_queue_delete(struct idpf_adapter *adapter,
+			   struct idpf_psp_tx_key *key);
+
 #else /* !CONFIG_INET_PSP */
 
 static inline void idpf_psp_init(struct idpf_adapter *adapter) { }

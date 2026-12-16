@@ -16,5 +16,6 @@ int idpf_send_allocate_psp_key(struct idpf_adapter *adapter,
 int idpf_psp_rotation_request(struct idpf_adapter *adapter, u32 *cp_gen);
 int idpf_send_get_psp_stats(struct idpf_adapter *adapter,
 			    struct virtchnl2_psp_global_stats_response *stats);
+bool idpf_send_delete_psp_keys(struct idpf_adapter *adapter);
 
 #endif /* !_IDPF_PSP_VIRTCHNL_H_ */

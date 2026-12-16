@@ -340,12 +340,230 @@ release_rx:
 }
 
 /**
+ * idpf_psp_keys_deleted - Count SA indexes counted as lost as deleted
+ * @adapter: Driver specific private structure
+ * @deleted: number of SA indexes the CP deleted
+ *
+ * Called with del_lock held, which serializes it with the reset of the
+ * counters by idpf_psp_init().
+ *
+ * Return: number of SA indexes counted as deleted, at most the ones counted
+ * as lost.
+ */
+static u32 idpf_psp_keys_deleted(struct idpf_adapter *adapter, u32 deleted)
+{
+	struct idpf_adapter_psp *psp = &adapter->psp;
+	u32 sub;
+
+	lockdep_assert_held(&psp->del_lock);
+
+	sub = min_t(u32, deleted, max(atomic_read(&psp->keys_lost), 0));
+	atomic_sub(sub, &psp->keys_lost);
+	atomic_add(sub, &psp->keys_removed);
+
+	return sub;
+}
+
+/**
+ * idpf_psp_delete_settled - End a deletion request
+ * @adapter: Driver specific private structure
+ * @lost: number of SA indexes of the request that couldn't be deleted
+ * @timed_out: the request timed out
+ *
+ * The SA indexes reported deleted by the late replies received while the
+ * request was in flight can only be the ones of the request if it timed out:
+ * count them once its SA indexes are counted as lost. Otherwise its own reply
+ * was received, those late replies were stray and are discarded.
+ */
+static void idpf_psp_delete_settled(struct idpf_adapter *adapter, u32 lost,
+				    bool timed_out)
+{
+	struct idpf_adapter_psp *psp = &adapter->psp;
+
+	spin_lock_bh(&psp->del_lock);
+	atomic_add(lost, &psp->keys_lost);
+	psp->del_in_flight = false;
+	if (timed_out)
+		idpf_psp_keys_deleted(adapter, psp->del_late);
+	psp->del_late = 0;
+	spin_unlock_bh(&psp->del_lock);
+}
+
+/**
+ * idpf_psp_delete_done - Release the TX keys of a deletion request
+ * @adapter: Driver specific private structure
+ * @batch: TX keys of the request
+ * @removed: number of SA indexes the CP deleted
+ * @lost: number of SA indexes that couldn't be deleted
+ * @timed_out: the request timed out
+ */
+static void idpf_psp_delete_done(struct idpf_adapter *adapter,
+				 struct list_head *batch, u32 removed,
+				 u32 lost, bool timed_out)
+{
+	struct idpf_psp_tx_key *key, *tmp;
+
+	atomic_add(removed, &adapter->psp.keys_removed);
+	idpf_psp_delete_settled(adapter, lost, timed_out);
+	if (lost)
+		net_warn_ratelimited("%s: %u SA indexes couldn't be deleted\n",
+				     __func__, lost);
+
+	list_for_each_entry_safe(key, tmp, batch, del_node) {
+		list_del_init(&key->del_node);
+		idpf_psp_tx_key_put(key);
+	}
+}
+
+/**
+ * idpf_send_delete_psp_keys - Delete queued SA indexes from the SADB
+ * @adapter: Driver specific private structure
+ *
+ * Send one synchronous VIRTCHNL2_OP_PSP_DELETE_KEYS request for the SA indexes
+ * queued by idpf_psp_queue_delete():
+ * - the CP fails the request if any SA index is invalid: the SA indexes of a
+ *   failed request are retried once each, in a request of their own;
+ * - the CP stops the deletion at the first hardware or config queue error:
+ *   the SA indexes it didn't delete stay in use and are counted as lost;
+ * - a request that timed out is not sent again, as the CP may have processed
+ *   it and its SA indexes may be in use by new keys: they are counted as lost,
+ *   a late reply moves the deleted ones to removed, see
+ *   idpf_psp_recv_late_reply(). A late reply received while the request is in
+ *   flight may be its own, once it timed out: it is counted once the request
+ *   settled, see idpf_psp_delete_settled();
+ * - a request that couldn't be sent is retried the next time the PSP work runs.
+ *
+ * Return: true if SA indexes are still queued for deletion, false otherwise.
+ */
+bool idpf_send_delete_psp_keys(struct idpf_adapter *adapter)
+{
+	struct libie_ctlq_xn_send_params xn_params = {
+		.chnl_opcode	= VIRTCHNL2_OP_PSP_DELETE_KEYS,
+		.timeout_ms	= IDPF_VC_XN_DEFAULT_TIMEOUT_MSEC,
+	};
+	const struct virtchnl2_psp_delete_keys_response *del_resp;
+	struct virtchnl2_psp_delete_keys_request *del_req;
+	struct idpf_adapter_psp *psp = &adapter->psp;
+	struct idpf_psp_tx_key *key, *tmp;
+	u32 i, removed, num_keys = 0;
+	bool single = false, more;
+	LIST_HEAD(batch);
+	size_t buf_size;
+	int err;
+
+	BUILD_BUG_ON(struct_size_t(struct virtchnl2_psp_delete_keys_request,
+				   sa_indexes, IDPF_PSP_DELETE_KEYS_MAX) >
+		     LIBIE_CTLQ_MAX_BUF_LEN);
+
+	spin_lock_bh(&psp->del_lock);
+	list_for_each_entry_safe(key, tmp, &psp->del_list, del_node) {
+		/* SA indexes of a failed request are deleted on their own */
+		if (num_keys == IDPF_PSP_DELETE_KEYS_MAX ||
+		    (num_keys && key->del_single))
+			break;
+
+		list_move_tail(&key->del_node, &batch);
+		num_keys++;
+		if (key->del_single) {
+			single = true;
+			break;
+		}
+	}
+	more = !list_empty(&psp->del_list);
+	spin_unlock_bh(&psp->del_lock);
+
+	if (!num_keys)
+		return false;
+
+	buf_size = struct_size(del_req, sa_indexes, num_keys);
+	del_req = kzalloc(buf_size, GFP_KERNEL);
+	if (!del_req) {
+		err = -ENOMEM;
+		goto requeue;
+	}
+
+	del_req->vport_id = cpu_to_le32(READ_ONCE(psp->vport_id));
+	del_req->num_sa_indexes = cpu_to_le32(num_keys);
+	/* del_req->domain stays zeroed: VIRTCHNL2_PSP_DOMAIN_NONE */
+	i = 0;
+	list_for_each_entry(key, &batch, del_node)
+		del_req->sa_indexes[i++] = cpu_to_le32(key->hw_idx);
+
+	spin_lock_bh(&psp->del_lock);
+	psp->del_in_flight = true;
+	spin_unlock_bh(&psp->del_lock);
+	err = idpf_send_mb_msg_kfree(adapter, &xn_params, del_req, buf_size);
+	switch (err) {
+	case 0:
+		/* The reply has the number of deleted SA indexes, a reply
+		 * without it counts all SA indexes as deleted
+		 */
+		del_resp = xn_params.recv_mem.iov_base;
+		removed = num_keys;
+		if (xn_params.recv_mem.iov_len >= sizeof(*del_resp))
+			removed = min(num_keys,
+				      le32_to_cpu(del_resp->num_sa_indexes_deleted));
+		else
+			net_warn_ratelimited("%s: short reply %zu\n", __func__,
+					     xn_params.recv_mem.iov_len);
+		libie_ctlq_release_rx_buf(&xn_params.recv_mem);
+
+		idpf_psp_delete_done(adapter, &batch, removed,
+				     num_keys - removed, false);
+		return more;
+	case -EBADMSG:
+		/* The CP failed the request, e.g. because of an invalid SA
+		 * index: retry each SA index on its own, once. On purpose,
+		 * the SA index of a request of one is sent once more as well,
+		 * in case the failure was transient.
+		 */
+		if (single)
+			break;
+
+		idpf_psp_delete_settled(adapter, 0, false);
+		list_for_each_entry(key, &batch, del_node)
+			key->del_single = true;
+		atomic_add(num_keys, &psp->del_retries);
+		spin_lock_bh(&psp->del_lock);
+		list_splice(&batch, &psp->del_list);
+		spin_unlock_bh(&psp->del_lock);
+
+		return true;
+	case -ETIMEDOUT:
+		break;
+	default:
+		idpf_psp_delete_settled(adapter, 0, false);
+		goto requeue;
+	}
+
+	/* The request timed out, or failed again on its own */
+	idpf_psp_delete_done(adapter, &batch, 0, num_keys, err == -ETIMEDOUT);
+
+	return more;
+
+requeue:
+	/* The request wasn't sent, e.g. no mailbox transaction was free. A
+	 * reset flushes the queue.
+	 */
+	spin_lock_bh(&psp->del_lock);
+	list_splice(&batch, &psp->del_list);
+	spin_unlock_bh(&psp->del_lock);
+	net_warn_ratelimited("%s: request not sent: %d\n", __func__, err);
+
+	return false;
+}
+
+/**
  * idpf_psp_recv_late_reply - Handle a late reply to a PSP request
  * @adapter: Driver specific private structure
  * @ctlq_msg: reply, its receive buffer is released by the caller
  *
  * libie passes the replies to requests that timed out to idpf_recv_event_msg().
- * The RX key of an allocation reply is wiped.
+ * The RX key of an allocation reply is wiped. The SA indexes deleted by a
+ * deletion reply were counted as lost, see idpf_send_delete_psp_keys(): they
+ * are counted as removed. The ones beyond the SA indexes counted as lost may
+ * be the ones of the deletion request in flight: they are counted once it
+ * settled.
  * A key rotation reply is logged: the request failed, see
  * idpf_psp_key_rotate(), so a rotation applied late is handled as one that
  * the CP did on its own.
@@ -355,6 +573,9 @@ void idpf_psp_recv_late_reply(struct idpf_adapter *adapter,
 {
 	const struct kvec *buff = &ctlq_msg->recv_mem;
 	const struct virtchnl2_psp_rotate_keygen_response *rot_resp;
+	const struct virtchnl2_psp_delete_keys_response *del_resp;
+	struct idpf_adapter_psp *psp = &adapter->psp;
+	u32 deleted;
 
 	switch (ctlq_msg->chnl_opcode) {
 	case VIRTCHNL2_OP_PSP_ALLOCATE_KEYS:
@@ -368,6 +589,23 @@ void idpf_psp_recv_late_reply(struct idpf_adapter *adapter,
 		else if (rot_resp && buff->iov_len >= sizeof(*rot_resp))
 			net_warn_ratelimited("PSP key rotation applied after timeout, master key generation %u\n",
 					     le32_to_cpu(rot_resp->master_key_generation_id));
+		break;
+	case VIRTCHNL2_OP_PSP_DELETE_KEYS:
+		del_resp = buff->iov_base;
+		if (!idpf_is_psp_ena(adapter) || ctlq_msg->chnl_retval ||
+		    !del_resp || buff->iov_len < sizeof(*del_resp))
+			break;
+
+		deleted = min_t(u32, le32_to_cpu(del_resp->num_sa_indexes_deleted),
+				IDPF_PSP_DELETE_KEYS_MAX);
+
+		spin_lock_bh(&psp->del_lock);
+		deleted -= idpf_psp_keys_deleted(adapter, deleted);
+		/* The rest may be the SA indexes of the request in flight */
+		if (psp->del_in_flight)
+			psp->del_late = min_t(u64, (u64)psp->del_late + deleted,
+					      U32_MAX);
+		spin_unlock_bh(&psp->del_lock);
 		break;
 	default:
 		break;
