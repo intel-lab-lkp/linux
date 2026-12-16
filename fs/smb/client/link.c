@@ -319,7 +319,7 @@ int smb2_query_mf_symlink(const unsigned int xid,
 	struct kvec read_iov[2], close_iov;
 	struct cifsFileInfo *cfile = NULL;
 	struct smb2_read_rsp *read_rsp;
-	struct TCP_Server_Info *server;
+	struct TCP_Server_Info *server __free(cifs_put_channel) = NULL;
 	int retries = 0, cur_sleep = 0;
 	struct cifs_io_parms io_parms;
 	struct smb2_read_req *req;
@@ -342,7 +342,7 @@ again:
 	num_rqst	= 0;
 	req		= NULL;
 	oplock		= SMB2_OPLOCK_LEVEL_NONE;
-	server		= cifs_pick_channel(tcon->ses);
+	cifs_repick_channel(&server, tcon->ses);
 
 	if (smb3_encryption_required(tcon))
 		flags |= CIFS_TRANSFORM_REQ;
