@@ -92,6 +92,13 @@ struct delegation {
 };
 
 /*
+ * Add/Get the seals of an open file, see
+ * Documentation/userspace-api/ofd-seals.rst.
+ */
+#define F_OFD_ADD_SEALS		(F_LINUX_SPECIFIC_BASE + 17)
+#define F_OFD_GET_SEALS		(F_LINUX_SPECIFIC_BASE + 18)
+
+/*
  * Types of directory notifications that may be requested.
  */
 #define DN_ACCESS	0x00000001	/* File accessed */
