@@ -2,6 +2,8 @@
 #include "debug.h"
 #include "dsos.h"
 #include "dso.h"
+#include "machine.h"
+#include "session.h"
 #include "util.h"
 #include "vdso.h"
 #include <errno.h>
@@ -318,7 +320,9 @@ static void dso__set_basename(struct dso *dso)
 	dso__set_short_name(dso, base, allocated);
 }
 
-static struct dso *__dsos__addnew_id(struct dsos *dsos, const char *name, const struct dso_id *id)
+static struct dso *__dsos__addnew_id(struct dsos *dsos, const char *name,
+				     const struct dso_id *id,
+				     struct dso **failed_dso)
 	__must_hold(&dsos->lock)
 {
 	struct dso *dso = dso__new_id(name, id);
@@ -330,12 +334,22 @@ static struct dso *__dsos__addnew_id(struct dsos *dsos, const char *name, const 
 		 * the array isn't sorted.
 		 */
 		dso__set_basename(dso);
-		__dsos__add(dsos, dso);
+		if (__dsos__add(dsos, dso) < 0) {
+			/*
+			 * Defer dso__put() until after releasing dsos->lock so
+			 * dso__delete() -> dso__data_close() does not acquire
+			 * dso__data_open_lock under dsos->lock.
+			 */
+			*failed_dso = dso;
+			return NULL;
+		}
 	}
 	return dso;
 }
 
-static struct dso *__dsos__findnew_id(struct dsos *dsos, const char *name, const struct dso_id *id)
+static struct dso *__dsos__findnew_id(struct dsos *dsos, const char *name,
+				      const struct dso_id *id,
+				      struct dso **failed_dso)
 	__must_hold(&dsos->lock)
 {
 	struct dso *dso = __dsos__find_id(dsos, name, id, false, /*write_locked=*/true);
@@ -343,7 +357,7 @@ static struct dso *__dsos__findnew_id(struct dsos *dsos, const char *name, const
 	if (dso)
 		__dso__improve_id(dso, id);
 
-	return dso ? dso : __dsos__addnew_id(dsos, name, id);
+	return dso ? dso : __dsos__addnew_id(dsos, name, id, failed_dso);
 }
 
 /* Copy the build ID of dso, size 0 if it has none, with dsos->lock held. */
@@ -380,10 +394,26 @@ struct dso *dsos__findnew_id_build_id(struct dsos *dsos, const char *name,
 	up_read(&dsos->lock);
 	dso__put(dso);
 
-	down_write(&dsos->lock);
-	dso = __dsos__findnew_id(dsos, name, id);
-	dso__copy_build_id(dso, bid);
-	up_write(&dsos->lock);
+	{
+		struct perf_session *session =
+			dsos->machine ? machine__session(dsos->machine) : NULL;
+		unsigned long shrink_gen = perf_session__shrink_gen(session);
+		struct dso *failed_dso = NULL;
+
+		down_write(&dsos->lock);
+		dso = __dsos__findnew_id(dsos, name, id, &failed_dso);
+		dso__copy_build_id(dso, bid);
+		up_write(&dsos->lock);
+		dso__put(failed_dso);
+		if (!dso && perf_session__try_shrink_since(session, shrink_gen)) {
+			failed_dso = NULL;
+			down_write(&dsos->lock);
+			dso = __dsos__findnew_id(dsos, name, id, &failed_dso);
+			dso__copy_build_id(dso, bid);
+			up_write(&dsos->lock);
+			dso__put(failed_dso);
+		}
+	}
 	return dso;
 }
 

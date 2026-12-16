@@ -25,6 +25,7 @@
 #include "mem-info.h"
 #include "namespaces.h"
 #include "path.h"
+#include "session.h"
 #include "srcline.h"
 #include "symbol.h"
 #include "synthetic-events.h"
@@ -582,22 +583,22 @@ out_err:
  * Caller must eventually drop thread->refcnt returned with a successful
  * lookup/new thread inserted.
  */
-static struct thread *__machine__findnew_thread(struct machine *machine,
-						pid_t pid,
-						pid_t tid,
-						bool create)
+struct thread *machine__find_thread(struct machine *machine, pid_t pid,
+				    pid_t tid)
 {
 	struct thread *th = threads__find(&machine->threads, tid);
-	bool created;
 
-	if (th) {
+	if (th)
 		machine__update_thread_pid(machine, th, pid);
-		return th;
-	}
-	if (!create)
-		return NULL;
+	return th;
+}
 
-	th = threads__findnew(&machine->threads, pid, tid, &created);
+static struct thread *__machine__create_thread(struct machine *machine,
+					       pid_t pid, pid_t tid)
+{
+	bool created;
+	struct thread *th = threads__findnew(&machine->threads, pid, tid, &created);
+
 	if (created) {
 		/*
 		 * We have to initialize maps separately after rb tree is
@@ -622,13 +623,20 @@ static struct thread *__machine__findnew_thread(struct machine *machine,
 
 struct thread *machine__findnew_thread(struct machine *machine, pid_t pid, pid_t tid)
 {
-	return __machine__findnew_thread(machine, pid, tid, /*create=*/true);
-}
+	struct thread *th = machine__find_thread(machine, pid, tid);
+	struct perf_session *session;
+	unsigned long shrink_gen;
 
-struct thread *machine__find_thread(struct machine *machine, pid_t pid,
-				    pid_t tid)
-{
-	return __machine__findnew_thread(machine, pid, tid, /*create=*/false);
+	if (th)
+		return th;
+
+	session = machine__session(machine);
+	shrink_gen = perf_session__shrink_gen(session);
+	th = __machine__create_thread(machine, pid, tid);
+	if (!th && perf_session__try_shrink_since(session, shrink_gen))
+		th = __machine__create_thread(machine, pid, tid);
+
+	return th;
 }
 
 /*
