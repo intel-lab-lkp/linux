@@ -232,6 +232,8 @@ static void msc313_qspi_window_read(struct msc313_qspi *qspi,
 
 	writew(func, qspi->base + QSPI_FUNC);
 	writew(mode, qspi->base + QSPI_MODE_SEL);
+	/* The window is another region: the setup must land first */
+	readw(qspi->base + QSPI_MODE_SEL);
 
 	memcpy_fromio(op->data.buf.in, qspi->window + op->addr.val,
 		      op->data.nbytes);
