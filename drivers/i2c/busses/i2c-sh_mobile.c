@@ -449,8 +449,17 @@ static void sh_mobile_i2c_cleanup_dma(struct sh_mobile_i2c_data *pd, bool termin
 				? pd->dma_rx : pd->dma_tx;
 
 	/* only allowed from thread context! */
-	if (terminate)
-		dmaengine_terminate_sync(chan);
+	if (terminate) {
+		unsigned long flags;
+		bool stop_after_dma;
+
+		spin_lock_irqsave(&pd->lock, flags);
+		stop_after_dma = pd->stop_after_dma;
+		spin_unlock_irqrestore(&pd->lock, flags);
+
+		if (!stop_after_dma)
+			dmaengine_terminate_sync(chan);
+	}
 
 	dma_unmap_single(chan->device->dev, sg_dma_address(&pd->sg),
 			 pd->msg->len, pd->dma_direction);
@@ -461,12 +470,13 @@ static void sh_mobile_i2c_cleanup_dma(struct sh_mobile_i2c_data *pd, bool termin
 static void sh_mobile_i2c_dma_callback(void *data)
 {
 	struct sh_mobile_i2c_data *pd = data;
+	unsigned long flags;
 
-	sh_mobile_i2c_cleanup_dma(pd, false);
+	spin_lock_irqsave(&pd->lock, flags);
 	pd->pos = pd->msg->len;
 	pd->stop_after_dma = true;
-
 	iic_set_clr(pd, ICIC, 0, ICIC_TDMAE | ICIC_RDMAE);
+	spin_unlock_irqrestore(&pd->lock, flags);
 }
 
 static struct dma_chan *sh_mobile_i2c_request_dma_chan(struct device *dev,
@@ -682,24 +692,24 @@ static int sh_mobile_xfer(struct sh_mobile_i2c_data *pd,
 			time_left = wait_event_timeout(pd->wait,
 					pd->sr & (ICSR_TACK | SW_DONE),
 					pd->adap.timeout);
-
-			/* 'stop_after_dma' tells if DMA xfer was complete */
-			i2c_put_dma_safe_msg_buf(pd->dma_buf, pd->msg,
-						 pd->stop_after_dma);
 		}
 
-		if (!time_left) {
-			if (pd->dma_direction != DMA_NONE)
-				sh_mobile_i2c_cleanup_dma(pd, true);
-
+		if (!time_left)
 			err = -ETIMEDOUT;
-			break;
-		}
-
-		if (pd->send_stop)
+		else if (pd->send_stop)
 			err = poll_busy(pd);
 		else
 			err = poll_dte(pd);
+
+		if (!pd->atomic_xfer) {
+			if (pd->dma_direction != DMA_NONE)
+				sh_mobile_i2c_cleanup_dma(pd, true);
+
+			/* 'stop_after_dma' tells if DMA xfer was complete */
+			i2c_put_dma_safe_msg_buf(pd->dma_buf, pd->msg,
+						 pd->stop_after_dma && !err);
+		}
+
 		if (err < 0)
 			break;
 	}
