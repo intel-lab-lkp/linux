@@ -1060,6 +1060,11 @@ static int nfsd_nl_parse_one_export(struct cache_detail *cd,
 		/* flags */
 		if (tb[NFSD_A_SVC_EXPORT_FLAGS])
 			exp.ex_flags = nla_get_u32(tb[NFSD_A_SVC_EXPORT_FLAGS]);
+		if (!tb[NFSD_A_SVC_EXPORT_ANON_UID] ||
+		    !tb[NFSD_A_SVC_EXPORT_ANON_GID]) {
+			err = -EINVAL;
+			goto out_path;
+		}
 
 		/* anon uid */
 		if (tb[NFSD_A_SVC_EXPORT_ANON_UID]) {
