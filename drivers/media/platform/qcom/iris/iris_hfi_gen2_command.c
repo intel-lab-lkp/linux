@@ -846,6 +846,15 @@ fail_free_packet:
 	return ret;
 }
 
+void iris_hfi_gen2_free_retired_dpbs(struct iris_inst *inst)
+{
+	struct iris_inst_hfi_gen2 *inst_hfi_gen2 = to_iris_inst_hfi_gen2(inst);
+	struct iris_buffer *buf, *next;
+
+	list_for_each_entry_safe(buf, next, &inst_hfi_gen2->retired_dpbs, list)
+		iris_destroy_internal_buffer(inst, buf);
+}
+
 static int iris_hfi_gen2_session_close(struct iris_inst *inst)
 {
 	struct iris_inst_hfi_gen2 *inst_hfi_gen2 = to_iris_inst_hfi_gen2(inst);
@@ -870,6 +879,8 @@ static int iris_hfi_gen2_session_close(struct iris_inst *inst)
 
 	kfree(inst_hfi_gen2->packet);
 	inst_hfi_gen2->packet = NULL;
+
+	iris_hfi_gen2_free_retired_dpbs(inst);
 
 	return ret;
 }
@@ -1155,7 +1166,12 @@ static int iris_hfi_gen2_session_stop(struct iris_inst *inst, u32 plane)
 	if (ret)
 		return ret;
 
-	return iris_wait_for_session_response(inst, false);
+	ret = iris_wait_for_session_response(inst, false);
+
+	if (!ret && V4L2_TYPE_IS_OUTPUT(plane))
+		iris_hfi_gen2_free_retired_dpbs(inst);
+
+	return ret;
 }
 
 static int iris_hfi_gen2_session_pause(struct iris_inst *inst, u32 plane)
@@ -1385,6 +1401,7 @@ static struct iris_inst *iris_hfi_gen2_get_instance(void)
 		return NULL;
 
 	out->inst.hfi_session_ops = &iris_hfi_gen2_session_ops;
+	INIT_LIST_HEAD(&out->retired_dpbs);
 	out->inst.defer_capture_setup = true;
 
 	return &out->inst;
