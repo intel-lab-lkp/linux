@@ -664,7 +664,8 @@ nvmet_pci_epf_alloc_iod(struct nvmet_pci_epf_queue *sq)
 	iod->req.port = ctrl->port;
 	iod->ctrl = ctrl;
 	iod->sq = sq;
-	iod->cq = &ctrl->cq[sq->qid];
+	iod->cq = container_of(sq->nvme_sq.cq, struct nvmet_pci_epf_queue,
+			       nvme_cq);
 	INIT_LIST_HEAD(&iod->link);
 	iod->dma_dir = DMA_NONE;
 	INIT_WORK(&iod->work, nvmet_pci_epf_exec_iod_work);
