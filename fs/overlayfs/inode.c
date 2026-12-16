@@ -554,11 +554,15 @@ int ovl_set_acl(const struct mnt_idmap *idmap, struct dentry *dentry,
 	int err;
 	struct inode *inode = d_inode(dentry);
 	struct dentry *workdir = ovl_workdir(dentry);
-	struct inode *realinode = ovl_inode_real(inode);
+	struct inode *upperinode = ovl_inode_upper(inode);
 
 	if (!IS_POSIXACL(d_inode(workdir)))
 		return -EOPNOTSUPP;
-	if (!realinode->i_op->set_acl)
+	/*
+	 * ACL changes are applied to the upper inode, so a lower inode
+	 * without ->set_acl() (e.g. erofs) must not fail the operation.
+	 */
+	if (upperinode && !upperinode->i_op->set_acl)
 		return -EOPNOTSUPP;
 	if (type == ACL_TYPE_DEFAULT && !S_ISDIR(inode->i_mode))
 		return acl ? -EACCES : 0;
