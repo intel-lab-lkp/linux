@@ -27,7 +27,6 @@ struct panel_info {
 	struct drm_panel panel;
 	struct mipi_dsi_device *dsi[2];
 	const struct panel_desc *desc;
-	enum drm_panel_orientation orientation;
 
 	struct gpio_desc *reset_gpio;
 	struct regulator *vddio;
@@ -222,19 +221,11 @@ static int nt36850_get_modes(struct drm_panel *panel,
 	return drm_connector_helper_get_modes_fixed(connector, pinfo->desc->mode);
 }
 
-static enum drm_panel_orientation nt36850_get_orientation(struct drm_panel *panel)
-{
-	struct panel_info *pinfo = to_panel_info(panel);
-
-	return pinfo->orientation;
-}
-
 static const struct drm_panel_funcs nt36850_panel_funcs = {
 	.disable = nt36850_disable,
 	.prepare = nt36850_prepare,
 	.unprepare = nt36850_unprepare,
 	.get_modes = nt36850_get_modes,
-	.get_orientation = nt36850_get_orientation,
 };
 
 static int nt36850_probe(struct mipi_dsi_device *dsi)
@@ -297,12 +288,6 @@ static int nt36850_probe(struct mipi_dsi_device *dsi)
 
 	pinfo->dsi[0] = dsi;
 	mipi_dsi_set_drvdata(dsi, pinfo);
-
-	ret = drm_of_get_panel_orientation(dev->of_node, &pinfo->orientation);
-	if (ret < 0) {
-		dev_err(dev, "%pOF: failed to get orientation %d\n", dev->of_node, ret);
-		return ret;
-	}
 
 	pinfo->panel.prepare_prev_first = true;
 
