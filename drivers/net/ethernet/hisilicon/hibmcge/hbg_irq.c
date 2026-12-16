@@ -35,6 +35,13 @@ static void hbg_irq_handle_rx_buf_val(struct hbg_priv *priv,
 	hbg_hw_irq_enable(priv, irq_info->mask, true);
 }
 
+static void hbg_irq_handle_rx_drop(struct hbg_priv *priv,
+				   const struct hbg_irq_info *irq_info)
+{
+	hbg_irq_handle_rx(priv, irq_info);
+	hbg_hw_irq_enable(priv, irq_info->mask, true);
+}
+
 #define HBG_IRQ_I(name, handle) \
 	{#name, HBG_INT_MSK_##name##_B, false, false, false, handle}
 #define HBG_ERR_IRQ_I(name, need_print, need_reset) \
@@ -56,7 +63,7 @@ static const struct hbg_irq_info hbg_irqs[] = {
 	HBG_ERR_IRQ_I(REL_BUF_ERR, true, false),
 	HBG_ERR_IRQ_I(TXCFG_AVL, false, false),
 	HBG_ERR_IRQ_I(TX_DROP, false, false),
-	HBG_ERR_IRQ_I(RX_DROP, false, false),
+	HBG_IRQ_I(RX_DROP, hbg_irq_handle_rx_drop),
 	HBG_ERR_IRQ_I(RX_AHB_ERR, true, false),
 	HBG_ERR_IRQ_I(MAC_FIFO_ERR, true, true),
 	HBG_ERR_IRQ_I(RBREQ_ERR, true, true),
