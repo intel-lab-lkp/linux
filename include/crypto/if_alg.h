@@ -283,5 +283,20 @@ int af_alg_get_rsgl(struct sock *sk, struct msghdr *msg, int flags,
 	(CRYPTO_ALG_ASYNC | CRYPTO_ALG_ALLOCATES_MEMORY | \
 	 CRYPTO_ALG_KERN_DRIVER_ONLY)
 
+#define AF_ALG_RESTRICT_DEFAULT 1
+
+#ifdef CONFIG_SYSCTL
+extern int af_alg_restrict;
+
+static inline int af_alg_get_restrict(void)
+{
+	return READ_ONCE(af_alg_restrict);
+}
+#else
+static inline int af_alg_get_restrict(void)
+{
+	return AF_ALG_RESTRICT_DEFAULT;
+}
+#endif
 
 #endif	/* _CRYPTO_IF_ALG_H */

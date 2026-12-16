@@ -23,27 +23,10 @@
 #include <linux/sched/signal.h>
 #include <linux/security.h>
 #include <linux/string.h>
-#include <linux/sysctl.h>
 #include <linux/user_namespace.h>
 #include <keys/user-type.h>
 #include <keys/trusted-type.h>
 #include <keys/encrypted-type.h>
-
-static int af_alg_restrict = 1;
-
-static const struct ctl_table af_alg_table[] = {
-	{
-		.procname       = "af_alg_restrict",
-		.data           = &af_alg_restrict,
-		.maxlen         = sizeof(int),
-		.mode           = 0644,
-		.proc_handler   = proc_dointvec_minmax,
-		.extra1		= SYSCTL_ZERO,
-		.extra2		= SYSCTL_TWO,
-	},
-};
-
-static struct ctl_table_header *af_alg_header;
 
 struct alg_type_list {
 	const struct af_alg_type *type;
@@ -138,7 +121,7 @@ static bool af_alg_capable(void)
 int af_alg_check_restriction(const char *name,
 			     const struct af_alg_allowlist_entry allowlist[])
 {
-	int level = READ_ONCE(af_alg_restrict);
+	int level = af_alg_get_restrict();
 
 	if (level == 0)
 		return 0;
@@ -562,7 +545,7 @@ static int alg_create(struct net *net, struct socket *sock, int protocol,
 	struct sock *sk;
 	int err;
 
-	if (READ_ONCE(af_alg_restrict) == 2)
+	if (af_alg_get_restrict() == 2)
 		return -EAFNOSUPPORT;
 
 	if (sock->type != SOCK_SEQPACKET)
@@ -1284,11 +1267,9 @@ static int __init af_alg_init(void)
 {
 	int err;
 
-	af_alg_header = register_sysctl("crypto", af_alg_table);
-
 	err = proto_register(&alg_proto, 0);
 	if (err)
-		goto out_unregister_sysctl;
+		return err;
 
 	err = sock_register(&alg_family);
 	if (err)
@@ -1298,8 +1279,6 @@ static int __init af_alg_init(void)
 
 out_unregister_proto:
 	proto_unregister(&alg_proto);
-out_unregister_sysctl:
-	unregister_sysctl_table(af_alg_header);
 	return err;
 }
 
@@ -1307,7 +1286,6 @@ static void __exit af_alg_exit(void)
 {
 	sock_unregister(PF_ALG);
 	proto_unregister(&alg_proto);
-	unregister_sysctl_table(af_alg_header);
 }
 
 module_init(af_alg_init);
