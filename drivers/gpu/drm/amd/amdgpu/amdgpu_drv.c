@@ -42,6 +42,7 @@
 
 #include "amdgpu.h"
 #include "amdgpu_amdkfd.h"
+#include "amdgpu_dev_coredump.h"
 #include "amdgpu_dma_buf.h"
 #include "amdgpu_drv.h"
 #include "amdgpu_fdinfo.h"
@@ -3297,6 +3298,10 @@ static int __init amdgpu_init(void)
 	if (r)
 		return r;
 
+	r = amdgpu_coredump_module_init();
+	if (r)
+		goto error_fini_sync;
+
 	amdgpu_register_atpx_handler();
 	amdgpu_acpi_detect();
 
@@ -3323,6 +3328,8 @@ error_fini_kfd:
 error_release_acpi:
 	amdgpu_acpi_release();
 	amdgpu_unregister_atpx_handler();
+	amdgpu_coredump_module_fini();
+error_fini_sync:
 	amdgpu_sync_fini();
 	return r;
 }
@@ -3339,6 +3346,7 @@ static void __exit amdgpu_exit(void)
 	 */
 	amdgpu_amdkfd_fini();
 	pci_unregister_driver(&amdgpu_kms_pci_driver);
+	amdgpu_coredump_module_fini();
 	amdgpu_acpi_release();
 	amdgpu_unregister_atpx_handler();
 	amdgpu_sync_fini();

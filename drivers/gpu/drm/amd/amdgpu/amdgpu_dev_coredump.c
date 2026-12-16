@@ -48,9 +48,19 @@ void amdgpu_coredump_fini(struct amdgpu_device *adev)
 void amdgpu_coredump_suspend(struct amdgpu_device *adev)
 {
 }
+int amdgpu_coredump_module_init(void)
+{
+	return 0;
+}
+void amdgpu_coredump_module_fini(void)
+{
+}
 #else
 
 #define AMDGPU_CORE_DUMP_SIZE_MAX (256 * 1024 * 1024)
+
+/* Unloading the module waits for the workers; device teardown doesn't. */
+static struct workqueue_struct *amdgpu_coredump_wq;
 
 const char *hw_ip_names[MAX_HWIP] = {
 	[GC_HWIP]		= "GC",
@@ -252,6 +262,13 @@ static bool amdgpu_devcoredump_can_read_vram(struct amdgpu_device *adev)
 	       !amdgpu_ras_is_err_state(adev, AMDGPU_RAS_BLOCK__ANY);
 }
 
+/* @adev is being suspended, or its hardware has been torn down. */
+static bool amdgpu_devcoredump_vram_blocked(struct amdgpu_device *adev)
+{
+	lockdep_assert_held(&adev->coredump_vram_lock);
+	return READ_ONCE(adev->in_suspend) || adev->coredump_hw_fini;
+}
+
 static void
 amdgpu_devcoredump_print_ibs(struct drm_printer *p,
 			     struct amdgpu_coredump_info *coredump,
@@ -400,7 +417,7 @@ amdgpu_devcoredump_print_ibs(struct drm_printer *p,
 				 */
 				u64 len = min_t(u64, cursor.size, SZ_4K);
 
-				if (READ_ONCE(bo_adev->in_suspend)) {
+				if (amdgpu_devcoredump_vram_blocked(bo_adev)) {
 					aborted = true;
 					break;
 				}
@@ -658,7 +675,7 @@ static void amdgpu_devcoredump_deferred_work(struct work_struct *work)
 	 */
 	coredump = xchg(&adev->coredump, NULL);
 	if (!coredump)
-		return;
+		goto put;
 
 	/* Do a one-time preparation of the coredump output because
 	 * repeatingly calling drm_coredump_printer is very slow.
@@ -668,7 +685,7 @@ static void amdgpu_devcoredump_deferred_work(struct work_struct *work)
 	coredump->formatted = kvzalloc(coredump->formatted_size, GFP_KERNEL);
 	if (!coredump->formatted) {
 		amdgpu_devcoredump_free(coredump);
-		return;
+		goto put;
 	}
 
 	amdgpu_devcoredump_format(coredump->formatted, coredump->formatted_size, coredump);
@@ -678,6 +695,10 @@ static void amdgpu_devcoredump_deferred_work(struct work_struct *work)
 	 */
 	dev_coredumpm(coredump->adev->dev, THIS_MODULE, coredump, 0, GFP_NOWAIT,
 		      amdgpu_devcoredump_read, amdgpu_devcoredump_free);
+
+put:
+	/* This can free adev, and this work item with it. */
+	drm_dev_put(adev_to_drm(adev));
 }
 
 void amdgpu_coredump(struct amdgpu_device *adev, bool skip_vram_check,
@@ -803,14 +824,22 @@ exit:
  */
 void amdgpu_coredump_queue(struct amdgpu_device *adev)
 {
+	struct drm_device *dev = adev_to_drm(adev);
 	int idx;
 
 	/* Once unplugged, amdgpu_coredump_fini() frees it instead. */
-	if (!drm_dev_enter(adev_to_drm(adev), &idx))
+	if (!drm_dev_enter(dev, &idx))
 		return;
 
-	if (READ_ONCE(adev->coredump))
-		queue_work(system_dfl_wq, &adev->coredump_work);
+	/*
+	 * Nothing waits for the worker at teardown, so keep adev alive until it
+	 * is done.
+	 */
+	if (READ_ONCE(adev->coredump)) {
+		drm_dev_get(dev);
+		if (!queue_work(amdgpu_coredump_wq, &adev->coredump_work))
+			drm_dev_put(dev);
+	}
 
 	drm_dev_exit(idx);
 }
@@ -826,17 +855,19 @@ void amdgpu_coredump_fini(struct amdgpu_device *adev)
 	struct amdgpu_coredump_info *coredump;
 
 	/*
-	 * Finish deferred coredump formatting before HW/IP teardown. On
-	 * removal the device is unplugged by now, so the worker can't be
-	 * queued again.
+	 * Don't flush the worker: it waits for reservations whose holders can
+	 * wait for a reset that needs the device lock held here. It holds a
+	 * device reference, and stops reading VRAM once coredump_hw_fini is
+	 * set.
 	 */
-	flush_work(&adev->coredump_work);
+	mutex_lock(&adev->coredump_vram_lock);
+	adev->coredump_hw_fini = true;
+	mutex_unlock(&adev->coredump_vram_lock);
 
-	/*
-	 * A coredump captured during a reset that is still running is never
-	 * queued. Don't format it here, as the worker would read the GPU in
-	 * the middle of that reset.
-	 */
+	/* A queued worker frees the coredump itself. */
+	if (work_pending(&adev->coredump_work))
+		return;
+
 	coredump = xchg(&adev->coredump, NULL);
 	if (coredump)
 		amdgpu_devcoredump_free(coredump);
@@ -855,5 +886,17 @@ void amdgpu_coredump_suspend(struct amdgpu_device *adev)
 {
 	mutex_lock(&adev->coredump_vram_lock);
 	mutex_unlock(&adev->coredump_vram_lock);
+}
+
+int amdgpu_coredump_module_init(void)
+{
+	amdgpu_coredump_wq = alloc_workqueue("amdgpu-coredump", WQ_UNBOUND, 0);
+	return amdgpu_coredump_wq ? 0 : -ENOMEM;
+}
+
+/* Wait for the coredump workers before the module text goes away. */
+void amdgpu_coredump_module_fini(void)
+{
+	destroy_workqueue(amdgpu_coredump_wq);
 }
 #endif

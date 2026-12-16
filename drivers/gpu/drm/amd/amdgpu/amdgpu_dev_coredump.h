@@ -74,4 +74,6 @@ void amdgpu_coredump_queue(struct amdgpu_device *adev);
 void amdgpu_coredump_init(struct amdgpu_device *adev);
 void amdgpu_coredump_fini(struct amdgpu_device *adev);
 void amdgpu_coredump_suspend(struct amdgpu_device *adev);
+int amdgpu_coredump_module_init(void);
+void amdgpu_coredump_module_fini(void);
 #endif

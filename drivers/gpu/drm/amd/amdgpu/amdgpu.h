@@ -941,6 +941,8 @@ struct amdgpu_device {
 	struct work_struct		coredump_work;
 	/* Held by the coredump worker while it reads this device's VRAM. */
 	struct mutex			coredump_vram_lock;
+	/* Set under coredump_vram_lock once the hardware is torn down. */
+	bool				coredump_hw_fini;
 #endif
 
 	struct mutex			benchmark_mutex;
