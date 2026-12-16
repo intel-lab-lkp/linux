@@ -121,7 +121,7 @@ static int serial_pxa_probe(struct platform_device *pdev)
 
 	ret = uart_read_port_properties(&uart.port);
 	if (ret)
-		return ret;
+		goto err_clk;
 
 	uart.port.iotype = UPIO_MEM32;
 	uart.port.regshift = 2;
