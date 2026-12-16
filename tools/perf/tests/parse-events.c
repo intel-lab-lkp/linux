@@ -914,6 +914,39 @@ static int test__checkterms_simple(struct parse_events_terms *terms)
 	return TEST_OK;
 }
 
+static int test__checkterms_topology(struct parse_events_terms *terms)
+{
+	static const struct {
+		enum parse_events__term_type type_term;
+		enum parse_events__term_val_type type_val;
+		u64 num;
+		const char *str;
+	} expected[] = {
+		{ PARSE_EVENTS__TERM_TYPE_CPU, PARSE_EVENTS__TERM_TYPE_NUM, 0, NULL },
+		{ PARSE_EVENTS__TERM_TYPE_CORE, PARSE_EVENTS__TERM_TYPE_NUM, 1, NULL },
+		{ PARSE_EVENTS__TERM_TYPE_CLUSTER, PARSE_EVENTS__TERM_TYPE_NUM, 2, NULL },
+		{ PARSE_EVENTS__TERM_TYPE_DIE, PARSE_EVENTS__TERM_TYPE_NUM, 3, NULL },
+		{ PARSE_EVENTS__TERM_TYPE_SOCKET, PARSE_EVENTS__TERM_TYPE_NUM, 4, NULL },
+		{ PARSE_EVENTS__TERM_TYPE_NODE, PARSE_EVENTS__TERM_TYPE_NUM, 5, NULL },
+		{ PARSE_EVENTS__TERM_TYPE_SOCKET, PARSE_EVENTS__TERM_TYPE_STR, 0, "0-1" },
+	};
+	struct parse_events_term *term;
+	size_t i = 0;
+
+	list_for_each_entry(term, &terms->terms, list) {
+		TEST_ASSERT_VAL("too many terms", i < ARRAY_SIZE(expected));
+		TEST_ASSERT_VAL("wrong type term", term->type_term == expected[i].type_term);
+		TEST_ASSERT_VAL("wrong type val", term->type_val == expected[i].type_val);
+		if (expected[i].type_val == PARSE_EVENTS__TERM_TYPE_NUM)
+			TEST_ASSERT_VAL("wrong num val", term->val.num == expected[i].num);
+		else
+			TEST_ASSERT_VAL("wrong str val", !strcmp(term->val.str, expected[i].str));
+		i++;
+	}
+	TEST_ASSERT_VAL("too few terms", i == ARRAY_SIZE(expected));
+	return TEST_OK;
+}
+
 static int test__group1(struct evlist *evlist)
 {
 	struct evsel *evsel = NULL, *leader;
@@ -2552,6 +2585,10 @@ static const struct terms_test test__terms[] = {
 		.str   = "config=10,config1,config2=3,config3=4,config4=5,umask=1,read,r0xead",
 		.check = test__checkterms_simple,
 	},
+	[1] = {
+		.str   = "cpu=0,core=1,cluster=2,die=3,socket=4,node=5,socket=0-1",
+		.check = test__checkterms_topology,
+	},
 };
 
 static int test_event(const struct evlist_test *e)
@@ -3151,6 +3188,309 @@ out:
 	return ret;
 }
 
+/**
+ * test__topology_modifiers() - Verify parsing and filtering of topology terms.
+ * @test: Test suite descriptor (unused).
+ * @subtest: Subtest index (unused).
+ *
+ * Return: %TEST_OK on success, %TEST_SKIP if no online core PMU CPUs exist,
+ *         or %TEST_FAIL on mismatch.
+ */
+static int test__topology_modifiers(struct test_suite *test __maybe_unused,
+				    int subtest __maybe_unused)
+{
+	struct perf_pmu *core_pmu = perf_pmus__find_core_pmu();
+	struct perf_cpu_map *online = NULL, *pmu_cpus = NULL;
+	struct perf_cpu cpu0, cpu;
+	struct evlist *evlist = NULL;
+	struct evsel *evsel;
+	char buf[512];
+	int socket_id, die_id, cluster_id, core_id, node_id;
+	int other_core_id = -1;
+	unsigned int idx;
+	int ret = TEST_FAIL;
+
+	if (!core_pmu)
+		return TEST_SKIP;
+
+	online = cpu_map__online();
+	pmu_cpus = perf_cpu_map__is_empty(core_pmu->cpus)
+		   ? perf_cpu_map__get(online)
+		   : perf_cpu_map__intersect(core_pmu->cpus, online);
+	if (perf_cpu_map__is_empty(pmu_cpus)) {
+		perf_cpu_map__put(pmu_cpus);
+		perf_cpu_map__put(online);
+		return TEST_SKIP;
+	}
+
+	cpu0 = perf_cpu_map__cpu(pmu_cpus, 0);
+
+	socket_id = cpu__get_socket_id(cpu0);
+	die_id = cpu__get_die_id(cpu0);
+	if (die_id < 0)
+		die_id = 0;
+	cluster_id = cpu__get_cluster_id(cpu0);
+	if (cluster_id < 0)
+		cluster_id = 0;
+	core_id = cpu__get_core_id(cpu0);
+	node_id = cpu__get_node(cpu0);
+
+	/* Find a second distinct core_id on the PMU, if available. */
+	if (core_id >= 0) {
+		perf_cpu_map__for_each_cpu_skip_any(cpu, idx, pmu_cpus) {
+			int c = cpu__get_core_id(cpu);
+
+			if (c >= 0 && c != core_id) {
+				other_core_id = c;
+				break;
+			}
+		}
+	}
+
+	/* 1. socket=<N> filters CPUs to matching socket. */
+	if (socket_id >= 0) {
+		snprintf(buf, sizeof(buf), "%s/cycles,socket=%d/", core_pmu->name, socket_id);
+		if (parse_to_evlist(buf, /*fake_pmu=*/false, &evlist)) {
+			pr_debug("Failed to parse '%s'\n", buf);
+			goto out;
+		}
+		evsel = evlist__first(evlist);
+		if (perf_cpu_map__is_empty(evsel->core.cpus) ||
+		    !perf_cpu_map__has(evsel->core.cpus, cpu0)) {
+			pr_debug("cpu0 missing from socket '%s'\n", buf);
+			goto out;
+		}
+		perf_cpu_map__for_each_cpu_skip_any(cpu, idx, evsel->core.cpus) {
+			if (cpu__get_socket_id(cpu) != socket_id) {
+				pr_debug("CPU %d has socket %d, expected %d\n",
+					 cpu.cpu, cpu__get_socket_id(cpu), socket_id);
+				goto out;
+			}
+		}
+		evlist__put(evlist);
+		evlist = NULL;
+
+		/* Range syntax socket=<N>-<N+1>. */
+		snprintf(buf, sizeof(buf), "%s/cycles,socket=%d-%d/",
+			 core_pmu->name, socket_id, socket_id + 1);
+		if (parse_to_evlist(buf, /*fake_pmu=*/false, &evlist)) {
+			pr_debug("Failed to parse range '%s'\n", buf);
+			goto out;
+		}
+		evsel = evlist__first(evlist);
+		if (!perf_cpu_map__has(evsel->core.cpus, cpu0)) {
+			pr_debug("cpu0 missing from socket range '%s'\n", buf);
+			goto out;
+		}
+		evlist__put(evlist);
+		evlist = NULL;
+
+		/* Combining cpu= and socket= intersects them. */
+		snprintf(buf, sizeof(buf), "%s/cycles,cpu=%d,socket=%d/",
+			 core_pmu->name, cpu0.cpu, socket_id);
+		if (parse_to_evlist(buf, /*fake_pmu=*/false, &evlist)) {
+			pr_debug("Failed to parse '%s'\n", buf);
+			goto out;
+		}
+		evsel = evlist__first(evlist);
+		if (perf_cpu_map__nr(evsel->core.cpus) != 1 ||
+		    perf_cpu_map__cpu(evsel->core.cpus, 0).cpu != cpu0.cpu) {
+			pr_debug("Expected single cpu0 for '%s'\n", buf);
+			goto out;
+		}
+		evlist__put(evlist);
+		evlist = NULL;
+
+		/* 2. die=<N> and cluster=<N>. */
+		snprintf(buf, sizeof(buf), "%s/cycles,die=%d,cluster=%d/",
+			 core_pmu->name, die_id, cluster_id);
+		if (parse_to_evlist(buf, /*fake_pmu=*/false, &evlist)) {
+			pr_debug("Failed to parse '%s'\n", buf);
+			goto out;
+		}
+		evsel = evlist__first(evlist);
+		if (!perf_cpu_map__has(evsel->core.cpus, cpu0)) {
+			pr_debug("cpu0 missing from die/cluster '%s'\n", buf);
+			goto out;
+		}
+		evlist__put(evlist);
+		evlist = NULL;
+	}
+
+	/* 3. core=<N> (intersection with socket=<N> and repeated union). */
+	if (core_id >= 0 && socket_id >= 0) {
+		snprintf(buf, sizeof(buf), "%s/cycles,socket=%d,core=%d/",
+			 core_pmu->name, socket_id, core_id);
+		if (parse_to_evlist(buf, /*fake_pmu=*/false, &evlist)) {
+			pr_debug("Failed to parse '%s'\n", buf);
+			goto out;
+		}
+		evsel = evlist__first(evlist);
+		if (!perf_cpu_map__has(evsel->core.cpus, cpu0)) {
+			pr_debug("cpu0 missing from socket+core '%s'\n", buf);
+			goto out;
+		}
+		perf_cpu_map__for_each_cpu_skip_any(cpu, idx, evsel->core.cpus) {
+			if (cpu__get_socket_id(cpu) != socket_id ||
+			    cpu__get_core_id(cpu) != core_id) {
+				pr_debug("CPU %d didn't match socket=%d core=%d\n",
+					 cpu.cpu, socket_id, core_id);
+				goto out;
+			}
+		}
+		evlist__put(evlist);
+		evlist = NULL;
+	}
+
+	if (core_id >= 0 && other_core_id >= 0) {
+		bool saw_core0 = false, saw_core1 = false;
+
+		snprintf(buf, sizeof(buf), "%s/cycles,core=%d,core=%d/",
+			 core_pmu->name, core_id, other_core_id);
+		if (parse_to_evlist(buf, /*fake_pmu=*/false, &evlist)) {
+			pr_debug("Failed to parse repeated core '%s'\n", buf);
+			goto out;
+		}
+		evsel = evlist__first(evlist);
+		perf_cpu_map__for_each_cpu_skip_any(cpu, idx, evsel->core.cpus) {
+			int c = cpu__get_core_id(cpu);
+
+			if (c == core_id)
+				saw_core0 = true;
+			else if (c == other_core_id)
+				saw_core1 = true;
+			else {
+				pr_debug("Unexpected core %d for '%s'\n", c, buf);
+				goto out;
+			}
+		}
+		if (!saw_core0 || !saw_core1) {
+			pr_debug("Repeated core union missing expected core for '%s'\n", buf);
+			goto out;
+		}
+		evlist__put(evlist);
+		evlist = NULL;
+	}
+
+	/* 4. node=<N> and legacy cache event 'node' is not shadowed. */
+	snprintf(buf, sizeof(buf), "%s/node/", core_pmu->name);
+	if (parse_to_evlist(buf, /*fake_pmu=*/false, &evlist)) {
+		pr_debug("Failed to parse legacy event '%s'\n", buf);
+		goto out;
+	}
+	evsel = evlist__first(evlist);
+	if (evsel->core.attr.type != PERF_TYPE_HW_CACHE) {
+		pr_debug("Wrong type %u for legacy node event\n", evsel->core.attr.type);
+		goto out;
+	}
+	evlist__put(evlist);
+	evlist = NULL;
+
+	snprintf(buf, sizeof(buf), "%s/event=node/", core_pmu->name);
+	if (parse_to_evlist(buf, /*fake_pmu=*/false, &evlist)) {
+		pr_debug("Failed to parse legacy event '%s'\n", buf);
+		goto out;
+	}
+	evlist__put(evlist);
+	evlist = NULL;
+
+	if (node_id >= 0) {
+		snprintf(buf, sizeof(buf), "%s/node,node=%d/", core_pmu->name, node_id);
+		if (parse_to_evlist(buf, /*fake_pmu=*/false, &evlist)) {
+			pr_debug("Failed to parse '%s'\n", buf);
+			goto out;
+		}
+		evsel = evlist__first(evlist);
+		if (evsel->core.attr.type != PERF_TYPE_HW_CACHE ||
+		    !perf_cpu_map__has(evsel->core.cpus, cpu0)) {
+			pr_debug("Unexpected result for '%s'\n", buf);
+			goto out;
+		}
+		perf_cpu_map__for_each_cpu_skip_any(cpu, idx, evsel->core.cpus) {
+			if (cpu__get_node(cpu) != node_id) {
+				pr_debug("CPU %d has node %d, expected %d\n",
+					 cpu.cpu, cpu__get_node(cpu), node_id);
+				goto out;
+			}
+		}
+		evlist__put(evlist);
+		evlist = NULL;
+	}
+
+	/* 5. Nonexistent socket/core/node rejected when !fake_pmu. */
+	snprintf(buf, sizeof(buf), "%s/cycles,socket=99999/", core_pmu->name);
+	if (!parse_to_evlist(buf, /*fake_pmu=*/false, &evlist)) {
+		pr_debug("Expected failure for '%s'\n", buf);
+		goto out;
+	}
+	snprintf(buf, sizeof(buf), "%s/cycles,socket=bad/", core_pmu->name);
+	if (!parse_to_evlist(buf, /*fake_pmu=*/false, &evlist)) {
+		pr_debug("Expected failure for '%s'\n", buf);
+		goto out;
+	}
+	snprintf(buf, sizeof(buf), "%s/cycles,socket=2-1/", core_pmu->name);
+	if (!parse_to_evlist(buf, /*fake_pmu=*/false, &evlist)) {
+		pr_debug("Expected failure for '%s'\n", buf);
+		goto out;
+	}
+	snprintf(buf, sizeof(buf), "%s/cycles,socket/", core_pmu->name);
+	if (!parse_to_evlist(buf, /*fake_pmu=*/false, &evlist)) {
+		pr_debug("Expected failure for valueless '%s'\n", buf);
+		goto out;
+	}
+
+	/* 6. fake_pmu accepts valid numeric topology IDs even if nonexistent on host. */
+	if (parse_to_evlist("fake_uncore/config=1,socket=99999/", /*fake_pmu=*/true, &evlist)) {
+		pr_debug("Expected fake_pmu success for nonexistent socket\n");
+		goto out;
+	}
+	evsel = evlist__first(evlist);
+	if (perf_cpu_map__is_empty(evsel->core.cpus)) {
+		pr_debug("Expected non-empty cpus with fake_pmu\n");
+		goto out;
+	}
+	evlist__put(evlist);
+	evlist = NULL;
+
+	if (!parse_to_evlist("fake_uncore/config=1,socket=bad/", /*fake_pmu=*/true, &evlist)) {
+		pr_debug("Expected fake_pmu failure for invalid socket syntax\n");
+		goto out;
+	}
+
+	/* 7. Distinct core= modifiers split grouped events across cores. */
+	if (core_id >= 0 && other_core_id >= 0) {
+		struct evsel *e0, *e1;
+
+		snprintf(buf, sizeof(buf), "{%s/cycles,core=%d/,%s/instructions,core=%d/}",
+			 core_pmu->name, core_id, core_pmu->name, other_core_id);
+		if (parse_to_evlist(buf, /*fake_pmu=*/false, &evlist)) {
+			pr_debug("Failed to parse mixed-core group '%s'\n", buf);
+			goto out;
+		}
+		if (evlist__nr_entries(evlist) != 2 || evlist__nr_groups(evlist) != 0) {
+			pr_debug("Expected 2 ungrouped events for '%s'\n", buf);
+			goto out;
+		}
+		e0 = evlist__first(evlist);
+		e1 = evsel__next(e0);
+		if (!evsel__is_group_leader(e0) || e0->core.nr_members != 1 ||
+		    !evsel__is_group_leader(e1) || e1->core.nr_members != 1 ||
+		    perf_cpu_map__equal(e0->core.cpus, e1->core.cpus)) {
+			pr_debug("Distinct core groups did not split cleanly for '%s'\n", buf);
+			goto out;
+		}
+		evlist__put(evlist);
+		evlist = NULL;
+	}
+
+	ret = TEST_OK;
+out:
+	evlist__put(evlist);
+	perf_cpu_map__put(pmu_cpus);
+	perf_cpu_map__put(online);
+	return ret;
+}
+
 static struct test_case tests__parse_events[] = {
 	TEST_CASE_REASON("Test event parsing",
 			 events2,
@@ -3166,6 +3506,7 @@ static struct test_case tests__parse_events[] = {
 	TEST_CASE("Parsing of aliased events", pmu_events_alias2),
 	TEST_CASE("Parsing of terms (event modifiers)", terms2),
 	TEST_CASE("Group splitting for differing event CPUs", group_cpu_splitting),
+	TEST_CASE("Parsing of topology modifiers", topology_modifiers),
 	{	.name = NULL, }
 };
 
