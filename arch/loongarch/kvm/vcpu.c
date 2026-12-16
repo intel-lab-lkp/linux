@@ -155,6 +155,7 @@ static void kvm_update_stolen_time(struct kvm_vcpu *vcpu)
 	u64 steal;
 	gpa_t gpa;
 	struct kvm_memslots *slots;
+	struct kvm_memory_slot *memslot;
 	struct kvm_steal_time __user *st;
 	struct gfn_to_hva_cache *ghc;
 
@@ -164,15 +165,24 @@ static void kvm_update_stolen_time(struct kvm_vcpu *vcpu)
 		return;
 
 	gpa &= KVM_STEAL_PHYS_MASK;
+	/*
+	 * Disable preemption while updating and snapshotting @ghc so that
+	 * kvm_sched_out() -> kvm_vcpu_set_pv_preempted() cannot observe a
+	 * partially updated cache or invalidate it before we read its fields.
+	 */
+	preempt_disable();
 	slots = kvm_memslots(vcpu->kvm);
 	if (slots->generation != ghc->generation || gpa != ghc->gpa) {
 		if (kvm_gfn_to_hva_cache_init(vcpu->kvm, ghc, gpa, sizeof(*st))) {
 			ghc->gpa = INVALID_GPA;
+			preempt_enable();
 			return;
 		}
 	}
-
 	st = (struct kvm_steal_time __user *)ghc->hva;
+	memslot = ghc->memslot;
+	preempt_enable();
+
 	if (kvm_guest_has_pv_feature(vcpu, KVM_FEATURE_PREEMPT)) {
 		unsafe_put_user(0, &st->preempted, out);
 		vcpu->arch.st.preempted = 0;
@@ -195,7 +205,7 @@ static void kvm_update_stolen_time(struct kvm_vcpu *vcpu)
 	version += 1;
 	unsafe_put_user(version, &st->version, out);
 out:
-	mark_page_dirty_in_slot(vcpu->kvm, ghc->memslot, gpa_to_gfn(ghc->gpa));
+	mark_page_dirty_in_slot(vcpu->kvm, memslot, gpa_to_gfn(gpa));
 }
 
 /*
