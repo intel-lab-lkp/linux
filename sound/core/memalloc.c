@@ -430,7 +430,10 @@ static void *snd_dma_iram_alloc(struct snd_dma_buffer *dmab, size_t size)
 	void *p;
 
 	if (dev->of_node) {
-		pool = of_gen_pool_get(dev->of_node, "iram", 0);
+		/* "sram" is the generic property, "iram" the older one */
+		pool = of_gen_pool_get(dev->of_node, "sram", 0);
+		if (!pool)
+			pool = of_gen_pool_get(dev->of_node, "iram", 0);
 		/* Assign the pool into private_data field */
 		dmab->private_data = pool;
 
