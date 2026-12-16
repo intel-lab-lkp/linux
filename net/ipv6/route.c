@@ -3882,7 +3882,6 @@ static int ip6_route_info_create_nh(struct fib6_info *rt,
 				    struct netlink_ext_ack *extack)
 {
 	struct net *net = cfg->fc_nlinfo.nl_net;
-	struct fib6_nh *fib6_nh;
 	int err;
 
 	if (cfg->fc_nh_id) {
@@ -3908,7 +3907,6 @@ static int ip6_route_info_create_nh(struct fib6_info *rt,
 		}
 
 		rt->nh = nh;
-		fib6_nh = nexthop_fib6_nh(rt->nh);
 
 		rcu_read_unlock();
 	} else {
@@ -3917,8 +3915,6 @@ static int ip6_route_info_create_nh(struct fib6_info *rt,
 		err = fib6_nh_init(net, rt->fib6_nh, cfg, gfp_flags, extack);
 		if (err)
 			goto out_release;
-
-		fib6_nh = rt->fib6_nh;
 
 		/* We cannot add true routes via loopback here, they would
 		 * result in kernel looping; promote them to reject routes
@@ -3930,9 +3926,20 @@ static int ip6_route_info_create_nh(struct fib6_info *rt,
 	}
 
 	if (!ipv6_addr_any(&cfg->fc_prefsrc)) {
-		struct net_device *dev = fib6_nh->fib_nh_dev;
+		struct fib6_nh *fib6_nh;
+		bool ok;
 
-		if (!ipv6_chk_addr(net, &cfg->fc_prefsrc, dev, 0)) {
+		/* Without RTNL, the nexthop can be replaced at any time:
+		 * nexthop_fib6_nh() may return NULL, and the old nh_info
+		 * is freed after an RCU grace period.
+		 */
+		rcu_read_lock();
+		fib6_nh = rt->nh ? nexthop_fib6_nh(rt->nh) : rt->fib6_nh;
+		ok = fib6_nh &&
+		     ipv6_chk_addr(net, &cfg->fc_prefsrc, fib6_nh->fib_nh_dev, 0);
+		rcu_read_unlock();
+
+		if (!ok) {
 			NL_SET_ERR_MSG(extack, "Invalid source address");
 			err = -EINVAL;
 			goto out_release;
