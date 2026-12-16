@@ -5416,6 +5416,21 @@ free_pages:
 }
 
 
+/*
+ * The worker runs independently of cifsd, which can exit and drop its
+ * server reference meanwhile, so receive_encrypted_read() takes one for
+ * the worker, which is dropped after smb2_decrypt_offload() freed dw.
+ */
+static void smb2_decrypt_offload_work(struct work_struct *work)
+{
+	struct smb2_decrypt_work *dw = container_of(work,
+				struct smb2_decrypt_work, decrypt);
+	struct TCP_Server_Info *server = dw->server;
+
+	smb2_decrypt_offload(work);
+	cifs_tcp_server_put(server);
+}
+
 static int
 receive_encrypted_read(struct TCP_Server_Info *server, struct mid_q_entry **mid,
 		       int *num_mids)
@@ -5431,7 +5446,7 @@ receive_encrypted_read(struct TCP_Server_Info *server, struct mid_q_entry **mid,
 	dw = kzalloc_obj(struct smb2_decrypt_work);
 	if (!dw)
 		return -ENOMEM;
-	INIT_WORK(&dw->decrypt, smb2_decrypt_offload);
+	INIT_WORK(&dw->decrypt, smb2_decrypt_offload_work);
 	dw->server = server;
 
 	*num_mids = 1;
@@ -5491,6 +5506,8 @@ receive_encrypted_read(struct TCP_Server_Info *server, struct mid_q_entry **mid,
 		dw->buf = server->smallbuf;
 		server->smallbuf = (char *)cifs_small_buf_get();
 
+		/* dropped by smb2_decrypt_offload_work() */
+		cifs_tcp_server_get(server);
 		queue_work(decrypt_wq, &dw->decrypt);
 		*num_mids = 0; /* worker thread takes care of finding mid */
 		return -1;
