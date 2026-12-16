@@ -475,6 +475,9 @@ static int do_faccessat(int dfd, const char __user *filename, int mode, int flag
 	if (mode & ~S_IRWXO)	/* where's F_OK, X_OK, W_OK, R_OK? */
 		return -EINVAL;
 
+	if (mode == 0)		/* F_OK */
+		lookup_flags |= LOOKUP_INSPECT;
+
 	if (flags & ~(AT_EACCESS | AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH))
 		return -EINVAL;
 

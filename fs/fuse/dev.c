@@ -16,6 +16,7 @@
 #include <linux/miscdevice.h>
 #include <linux/pagemap.h>
 #include <linux/file.h>
+#include <linux/ofd_seals.h>
 #include <linux/slab.h>
 #include <linux/pipe_fs_i.h>
 #include <linux/swap.h>
@@ -2180,6 +2181,10 @@ static long fuse_dev_ioctl_clone(struct file *file, __u32 __user *argp)
 	 */
 	if (fd_file(f)->f_op != file->f_op)
 		return -EINVAL;
+
+	/* The clone would be a second open file of the same connection. */
+	if (file_sealed(fd_file(f), F_OFD_SEAL_REOPEN))
+		return -EPERM;
 
 	fud = fuse_get_dev(fd_file(f));
 	if (IS_ERR(fud))

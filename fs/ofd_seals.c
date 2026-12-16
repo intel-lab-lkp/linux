@@ -11,15 +11,23 @@
 
 #include <linux/capability.h>
 #include <linux/cred.h>
+#include <linux/dcache.h>
 #include <linux/fs.h>
 #include <linux/ofd_seals.h>
 #include <linux/spinlock.h>
 #include <linux/user_namespace.h>
 
-/* The seals that this kind of file takes. */
+#define OFD_SEALS_FILE		F_OFD_SEAL_REOPEN
+
+/*
+ * The seals that this kind of file takes.  A directory takes none, because
+ * openat(fd, ".") gives a new open file that would not have them.
+ */
 static unsigned int ofd_seals_known(const struct file *file)
 {
-	return 0;
+	if (d_is_dir(file->f_path.dentry))
+		return 0;
+	return OFD_SEALS_FILE;
 }
 
 /* pipe_clear_nowait() changes f_mode without f_lock. */
@@ -46,6 +54,13 @@ int file_add_seals(struct file *file, unsigned int seals)
 
 	if (seals & ~known)
 		return -EINVAL;
+
+	/*
+	 * Opening the file again gives an open file without seals, so the other
+	 * seals need F_OFD_SEAL_REOPEN.
+	 */
+	if (seals)
+		seals |= F_OFD_SEAL_REOPEN & known;
 
 	guard(spinlock)(&file->f_lock);
 	WRITE_ONCE(file->f_seals, file->f_seals | seals);

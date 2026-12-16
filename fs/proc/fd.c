@@ -191,6 +191,7 @@ static int proc_fd_link(struct dentry *dentry, struct path *path,
 	if (fd_file) {
 		*path = fd_file->f_path;
 		path_get(&fd_file->f_path);
+		nd_lands_on_file(fd_file);
 		ret = 0;
 		fput(fd_file);
 	}

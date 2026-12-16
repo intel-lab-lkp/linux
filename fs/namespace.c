@@ -30,6 +30,7 @@
 #include <linux/sched/task.h>
 #include <uapi/linux/mount.h>
 #include <linux/fs_context.h>
+#include <linux/ofd_seals.h>
 #include <linux/shmem_fs.h>
 #include <linux/mnt_idmapping.h>
 #include <linux/pidfs.h>
@@ -4978,6 +4979,9 @@ SYSCALL_DEFINE5(move_mount,
 		CLASS(fd_raw, f_from)(from_dfd);
 		if (fd_empty(f_from))
 			return -EBADF;
+		/* Once it is attached, the file could be opened again by name. */
+		if (file_sealed(fd_file(f_from), F_OFD_SEAL_REOPEN))
+			return -EPERM;
 
 		return vfs_move_mount(&fd_file(f_from)->f_path, &to_path, mflags);
 	}
