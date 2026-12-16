@@ -128,6 +128,7 @@ static int luo_flb_file_preserve_one(struct liveupdate_flb *flb)
 		} else {
 			refcount_inc(&private->outgoing.count);
 		}
+		atomic_long_inc(&private->outgoing.files);
 	}
 
 	return 0;
@@ -153,6 +154,14 @@ void liveupdate_flb_put_outgoing(struct liveupdate_flb *flb)
 			module_put(flb->ops->owner);
 		}
 	}
+}
+
+static void luo_flb_file_unpreserve_one(struct liveupdate_flb *flb)
+{
+	struct luo_flb_private *private = luo_flb_get_private(flb);
+
+	atomic_long_dec(&private->outgoing.files);
+	liveupdate_flb_put_outgoing(flb);
 }
 
 static int luo_flb_retrieve_one(struct liveupdate_flb *flb)
@@ -268,7 +277,7 @@ int luo_flb_file_preserve(struct liveupdate_file_handler *fh)
 
 exit_err:
 	list_for_each_entry_continue_reverse(iter, flb_list, list)
-		liveupdate_flb_put_outgoing(iter->flb);
+		luo_flb_file_unpreserve_one(iter->flb);
 	up_read(&luo_register_rwlock);
 
 	return err;
@@ -293,7 +302,7 @@ void luo_flb_file_unpreserve(struct liveupdate_file_handler *fh)
 
 	guard(rwsem_read)(&luo_register_rwlock);
 	list_for_each_entry_reverse(iter, flb_list, list)
-		liveupdate_flb_put_outgoing(iter->flb);
+		luo_flb_file_unpreserve_one(iter->flb);
 }
 
 /**
@@ -593,12 +602,13 @@ void __init luo_flb_setup_incoming(u64 flbs_pa)
  *
  * This function is called from the reboot path. It iterates through all
  * registered File-Lifecycle-Bound (FLB) objects. For each FLB that has been
- * preserved (i.e., its reference count is greater than zero), it writes its
+ * preserved (i.e., at least one preserved file depends on it), it writes its
  * metadata into the memory region designated for Kexec Handover.
  *
  * The serialized data includes the FLB's compatibility string, its opaque
- * data handle, and the final reference count. This allows the new kernel to
- * find the appropriate handler and reconstruct the FLB's state.
+ * data handle, and the number of preserved files depending on it. This allows
+ * the new kernel to find the appropriate handler and reconstruct the FLB's
+ * state.
  *
  * Context: Called from liveupdate_reboot() just before kho_finalize().
  */
@@ -611,13 +621,13 @@ void luo_flb_serialize(void)
 	guard(rwsem_read)(&luo_register_rwlock);
 	list_private_for_each_entry(gflb, &luo_flb_global.list, private.list) {
 		struct luo_flb_private *private = luo_flb_get_private(gflb);
-		long count = refcount_read(&private->outgoing.count);
+		long files = atomic_long_read(&private->outgoing.files);
 
-		if (count > 0) {
+		if (files > 0) {
 			strscpy(fh->ser[i].name, gflb->compatible,
 				sizeof(fh->ser[i].name));
 			fh->ser[i].data = private->outgoing.data;
-			fh->ser[i].count = count;
+			fh->ser[i].count = files;
 			i++;
 		}
 	}

@@ -164,9 +164,13 @@ struct liveupdate_flb_ops {
 
 /*
  * struct luo_flb_private_state - Private FLB state structures.
- * @count:     The number of preserved files currently depending on this FLB.
+ * @count:     The number of preserved files currently depending on this FLB,
+ *             plus the references taken with liveupdate_flb_get_incoming() or
+ *             liveupdate_flb_get_outgoing().
  *             This is used to trigger the preserve/unpreserve/finish ops on the
  *             first/last file.
+ * @files:     The number of preserved files depending on this FLB. This is the
+ *             count passed to the next kernel.
  * @data:      The opaque u64 handle returned by .preserve() or passed to
  *             .retrieve().
  * @obj:       The live kernel object returned by .preserve() or .retrieve().
@@ -179,6 +183,7 @@ struct liveupdate_flb_ops {
  */
 struct luo_flb_private_state {
 	refcount_t count;
+	atomic_long_t files;
 	u64 data;
 	void *obj;
 	struct mutex lock;
