@@ -86,10 +86,14 @@ static int setup_cmdline(struct kimage *image, struct boot_params *params,
 			len += sprintf(cmdline_ptr + len,
 					"dmcryptkeys=0x%lx ", image->dm_crypt_keys_addr);
 	}
-	memcpy(cmdline_ptr + len, cmdline, cmdline_len);
-	cmdline_len += len;
+	if (cmdline_len) {
+		memcpy(cmdline_ptr + len, cmdline, cmdline_len);
+		len += cmdline_len;
+	}
 
-	cmdline_ptr[cmdline_len - 1] = '\0';
+	/* Terminate the line, replacing the trailing space of a lone prefix. */
+	if (len)
+		cmdline_ptr[len - 1] = '\0';
 
 	kexec_dprintk("Final command line is: %s\n", cmdline_ptr);
 	cmdline_ptr_phys = bootparams_load_addr + cmdline_offset;
