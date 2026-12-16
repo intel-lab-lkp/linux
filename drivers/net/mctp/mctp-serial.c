@@ -353,6 +353,7 @@ static void mctp_serial_push(struct mctp_serial *dev, u8 c)
 {
 	switch (dev->rxstate) {
 	case STATE_IDLE:
+		dev->rxpos = 0;
 		dev->rxstate = STATE_HEADER;
 		fallthrough;
 	case STATE_HEADER:
