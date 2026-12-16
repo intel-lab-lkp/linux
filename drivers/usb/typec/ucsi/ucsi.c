@@ -37,6 +37,28 @@
  */
 #define UCSI_SWAP_TIMEOUT_MS	5000
 
+/*
+ * Some firmware reports fewer connectors in GET_CAPABILITY than it raises
+ * Connector Change events for, and repeats such an event until the status of
+ * that connector has been read. Read it without registering the connector,
+ * acknowledging only the command completion.
+ */
+static void ucsi_bogus_connector_change(struct ucsi *ucsi, u8 num)
+{
+	dev_warn_once(ucsi->dev,
+		      FW_BUG "connector change on connector %u, but only %u reported\n",
+		      num, ucsi->cap.num_connectors);
+
+	if (!(ucsi->ntfy & UCSI_ENABLE_NTFY_CONNECTOR_CHANGE))
+		return;
+
+	if (test_and_set_bit(EVENT_PENDING, &ucsi->flags))
+		return;
+
+	ucsi->bogus_connector = num;
+	schedule_work(&ucsi->bogus_work);
+}
+
 void ucsi_notify_common(struct ucsi *ucsi, u32 cci)
 {
 	/* Ignore bogus data in CCI if busy indicator is set. */
@@ -48,8 +70,7 @@ void ucsi_notify_common(struct ucsi *ucsi, u32 cci)
 		    UCSI_CCI_CONNECTOR(cci) <= ucsi->cap.num_connectors)
 			ucsi_connector_change(ucsi, UCSI_CCI_CONNECTOR(cci));
 		else
-			dev_err(ucsi->dev, "bogus connector number in CCI: %lu\n",
-				UCSI_CCI_CONNECTOR(cci));
+			ucsi_bogus_connector_change(ucsi, UCSI_CCI_CONNECTOR(cci));
 	}
 
 	if (cci & UCSI_CCI_ACK_COMPLETE &&
@@ -264,6 +285,21 @@ static int ucsi_send_command_common(struct ucsi *ucsi, u64 cmd,
 
 	mutex_unlock(&ucsi->ppm_lock);
 	return ret;
+}
+
+static void ucsi_handle_bogus_connector_change(struct work_struct *work)
+{
+	struct ucsi *ucsi = container_of(work, struct ucsi, bogus_work);
+	u64 command = UCSI_GET_CONNECTOR_STATUS |
+		      UCSI_CONNECTOR_NUMBER(ucsi->bogus_connector);
+	int ret;
+
+	ret = ucsi_send_command_common(ucsi, command, NULL, 0, NULL, 0, false);
+	clear_bit(EVENT_PENDING, &ucsi->flags);
+	if (ret < 0)
+		dev_err_ratelimited(ucsi->dev,
+				    "con%u: GET_CONNECTOR_STATUS failed (%d)\n",
+				    ucsi->bogus_connector, ret);
 }
 
 int ucsi_send_command(struct ucsi *ucsi, u64 command,
@@ -2250,6 +2286,7 @@ int ucsi_suspend(struct ucsi *ucsi)
 	 * EC is stopped for suspend; state is re-read on resume.
 	 */
 	cancel_delayed_work_sync(&ucsi->work);
+	cancel_work_sync(&ucsi->bogus_work);
 	cancel_delayed_work_sync(&ucsi->resume_work);
 
 	if (!ucsi->connector)
@@ -2392,6 +2429,7 @@ struct ucsi *ucsi_create(struct device *dev, const struct ucsi_operations *ops)
 
 	INIT_DELAYED_WORK(&ucsi->resume_work, ucsi_resume_work);
 	INIT_DELAYED_WORK(&ucsi->work, ucsi_init_work);
+	INIT_WORK(&ucsi->bogus_work, ucsi_handle_bogus_connector_change);
 	mutex_init(&ucsi->ppm_lock);
 	init_completion(&ucsi->complete);
 	ucsi->dev = dev;
@@ -2468,6 +2506,8 @@ void ucsi_unregister(struct ucsi *ucsi)
 
 	/* Disable notifications */
 	ucsi->ops->async_control(ucsi, cmd);
+
+	cancel_work_sync(&ucsi->bogus_work);
 
 	if (!ucsi->connector)
 		return;

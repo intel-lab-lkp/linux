@@ -506,6 +506,10 @@ struct ucsi {
 #define ACK_PENDING	2
 	struct completion complete;
 
+	/* Connector Change event for a connector GET_CAPABILITY does not report */
+	struct work_struct bogus_work;
+	u8 bogus_connector;
+
 	unsigned long quirks;
 #define UCSI_NO_PARTNER_PDOS	BIT(0)	/* Don't read partner's PDOs */
 #define UCSI_DELAY_DEVICE_PDOS	BIT(1)	/* Reading PDOs fails until the parter is in PD mode */
