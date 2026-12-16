@@ -15,6 +15,7 @@ properties:
       - const: qcom,sa8255p-geni-spi
       - items:
           - enum:
+              - qcom,sa7255p-geni-spi
               - qcom,sa8787p-geni-spi
               - qcom,sa8797p-geni-spi
           - const: qcom,sa8255p-geni-spi
