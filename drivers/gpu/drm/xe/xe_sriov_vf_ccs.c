@@ -273,21 +273,6 @@ int xe_sriov_vf_ccs_register_context(struct xe_device *xe)
 }
 
 /*
- * Whether GuC requires CCS copy BBs for VF migration.
- * @xe: the &xe_device instance.
- *
- * Only selected platforms require VF KMD to maintain CCS copy BBs and linked LRCAs.
- *
- * Return: true if VF driver must participate in the CCS migration, false otherwise.
- */
-static bool vf_migration_ccs_bb_needed(struct xe_device *xe)
-{
-	xe_assert(xe, IS_SRIOV_VF(xe));
-
-	return !IS_DGFX(xe) && xe_device_has_flat_ccs(xe);
-}
-
-/*
  * Check for disable migration due to no CCS BBs support in GuC FW.
  * @xe: the &xe_device instance.
  *
@@ -345,7 +330,7 @@ int xe_sriov_vf_ccs_init(struct xe_device *xe)
 	xe_assert(xe, IS_SRIOV_VF(xe));
 
 	if (!xe_sriov_vf_migration_supported(xe) ||
-	    !vf_migration_ccs_bb_needed(xe) ||
+	    !xe_sriov_vf_ccs_needed(xe) ||
 	    !vf_migration_ccs_bb_support_check(xe))
 		return 0;
 
