@@ -515,6 +515,22 @@ out_unlock:
 	return ret;
 }
 
+static void serial_flush_buffer(struct tty_struct *tty)
+{
+	struct usb_serial_port *port = tty->driver_data;
+	struct usb_serial *serial = port->serial;
+	struct tty_port *tport = &port->port;
+
+	if (!serial->type->flush_buffer)
+		return;
+
+	guard(mutex)(&tport->mutex);
+	guard(mutex)(&serial->disc_mutex);
+	if (tty_port_initialized(tport) && !tty_io_error(tty) &&
+	    !serial->disconnected)
+		serial->type->flush_buffer(tty);
+}
+
 static int serial_ioctl(struct tty_struct *tty,
 					unsigned int cmd, unsigned long arg)
 {
@@ -1371,6 +1387,7 @@ static const struct tty_operations serial_ops = {
 	.start =		serial_start,
 	.break_ctl =		serial_break,
 	.chars_in_buffer =	serial_chars_in_buffer,
+	.flush_buffer =		serial_flush_buffer,
 	.wait_until_sent =	serial_wait_until_sent,
 	.tiocmget =		serial_tiocmget,
 	.tiocmset =		serial_tiocmset,
