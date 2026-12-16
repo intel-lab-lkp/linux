@@ -492,7 +492,9 @@ bool unwind_next_frame(struct unwind_state *state)
 		return false;
 
 	/* Don't let modules unload while we're reading their ORC data. */
-	guard(rcu)();
+	guard(rcu_notrace)();
+	RCU_LOCKDEP_WARN(!rcu_is_watching(),
+			 "rcu_read_lock() used illegally while idle");
 
 	/* End-of-stack check for user tasks: */
 	if (state->regs && user_mode(state->regs))
