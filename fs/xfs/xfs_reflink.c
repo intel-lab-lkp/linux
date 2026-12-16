@@ -126,13 +126,34 @@
  */
 
 /*
+ * Release the cached cursor and AGF buffer.  The caller owns cache->tp and
+ * cancels it once the walk is done.
+ */
+void
+xfs_reflink_shared_cache_done(
+	struct xfs_reflink_shared_cache *cache,
+	int			error)
+{
+	if (cache->cur) {
+		xfs_btree_del_cursor(cache->cur, error);
+		cache->cur = NULL;
+	}
+	if (cache->agf_bp) {
+		xfs_trans_brelse(cache->tp, cache->agf_bp);
+		cache->agf_bp = NULL;
+	}
+	cache->pag = NULL;
+	cache->nr_queries = 0;
+}
+
+/*
  * Given a file mapping for the data device, find the lowest-numbered run of
  * shared blocks within that mapping and return it in shared_offset/shared_len.
  * The offset is relative to the start of irec.
  *
- * If find_end_of_shared is true, return the longest contiguous extent of shared
- * blocks.  If there are no shared extents, shared_offset and shared_len will be
- * set to 0;
+ * If find_end_of_shared is true, return the longest contiguous extent of
+ * shared blocks.  If there are no shared extents, shared_offset and
+ * shared_len will be set to 0;
  */
 static int
 xfs_reflink_find_shared(
@@ -141,7 +162,8 @@ xfs_reflink_find_shared(
 	const struct xfs_bmbt_irec *irec,
 	xfs_extlen_t		*shared_offset,
 	xfs_extlen_t		*shared_len,
-	bool			find_end_of_shared)
+	bool			find_end_of_shared,
+	struct xfs_reflink_shared_cache *cache)
 {
 	struct xfs_buf		*agbp;
 	struct xfs_perag	*pag;
@@ -152,15 +174,37 @@ xfs_reflink_find_shared(
 	pag = xfs_perag_get(mp, XFS_FSB_TO_AGNO(mp, irec->br_startblock));
 	orig_bno = XFS_FSB_TO_AGBNO(mp, irec->br_startblock);
 
-	error = xfs_alloc_read_agf(pag, tp, 0, &agbp);
-	if (error)
-		goto out;
+	if (cache) {
+		/* Reuse the cached cursor while the extent stays in this AG. */
+		if (cache->pag != pag) {
+			xfs_reflink_shared_cache_done(cache, 0);
+			error = xfs_alloc_read_agf(pag, cache->tp, 0, &agbp);
+			if (error)
+				goto out;
+			cache->cur = xfs_refcountbt_init_cursor(mp, cache->tp,
+					agbp, pag);
+			cache->agf_bp = agbp;
+			cache->pag = pag;
+		}
 
-	cur = xfs_refcountbt_init_cursor(mp, tp, agbp, pag);
-	error = xfs_refcount_find_shared(cur, orig_bno, irec->br_blockcount,
-			&found_bno, shared_len, find_end_of_shared);
-	xfs_btree_del_cursor(cur, error);
-	xfs_trans_brelse(tp, agbp);
+		error = xfs_refcount_find_shared(cache->cur, orig_bno,
+				irec->br_blockcount, &found_bno, shared_len,
+				find_end_of_shared);
+		if (error)
+			xfs_reflink_shared_cache_done(cache, error);
+		else if (++cache->nr_queries >= XFS_REFLINK_SHARED_BATCH)
+			xfs_reflink_shared_cache_done(cache, 0);
+	} else {
+		error = xfs_alloc_read_agf(pag, tp, 0, &agbp);
+		if (error)
+			goto out;
+		cur = xfs_refcountbt_init_cursor(mp, tp, agbp, pag);
+		error = xfs_refcount_find_shared(cur, orig_bno,
+				irec->br_blockcount, &found_bno,
+				shared_len, find_end_of_shared);
+		xfs_btree_del_cursor(cur, error);
+		xfs_trans_brelse(tp, agbp);
+	}
 
 	if (!error && *shared_len)
 		*shared_offset = found_bno - orig_bno;
@@ -226,11 +270,12 @@ xfs_reflink_find_rtshared(
  * start of the shared extent.  If there are no shared regions that
  * overlap, just return the original extent.
  */
-int
-xfs_reflink_trim_around_shared(
+static int
+__xfs_reflink_trim_around_shared(
 	struct xfs_inode	*ip,
 	struct xfs_bmbt_irec	*irec,
-	bool			*shared)
+	bool			*shared,
+	struct xfs_reflink_shared_cache *cache)
 {
 	struct xfs_mount	*mp = ip->i_mount;
 	xfs_extlen_t		shared_offset, shared_len;
@@ -244,12 +289,14 @@ xfs_reflink_trim_around_shared(
 
 	trace_xfs_reflink_trim_around_shared(ip, irec);
 
-	if (XFS_IS_REALTIME_INODE(ip))
+	if (XFS_IS_REALTIME_INODE(ip)) {
+		/* The RT refcount walk has no cache: one query per extent. */
 		error = xfs_reflink_find_rtshared(mp, NULL, irec,
 				&shared_offset, &shared_len, true);
+	}
 	else
 		error = xfs_reflink_find_shared(mp, NULL, irec,
-				&shared_offset, &shared_len, true);
+				&shared_offset, &shared_len, true, cache);
 	if (error)
 		return error;
 
@@ -276,6 +323,25 @@ xfs_reflink_trim_around_shared(
 		*shared = false;
 	}
 	return 0;
+}
+
+int
+xfs_reflink_trim_around_shared(
+	struct xfs_inode	*ip,
+	struct xfs_bmbt_irec	*irec,
+	bool			*shared)
+{
+	return __xfs_reflink_trim_around_shared(ip, irec, shared, NULL);
+}
+
+int
+xfs_reflink_trim_around_shared_cached(
+	struct xfs_inode	*ip,
+	struct xfs_bmbt_irec	*irec,
+	bool			*shared,
+	struct xfs_reflink_shared_cache *cache)
+{
+	return __xfs_reflink_trim_around_shared(ip, irec, shared, cache);
 }
 
 int
@@ -1803,7 +1869,8 @@ xfs_reflink_inode_has_shared_extents(
 					&shared_offset, &shared_len, false);
 		else
 			error = xfs_reflink_find_shared(mp, tp, &got,
-					&shared_offset, &shared_len, false);
+					&shared_offset, &shared_len,
+					false, NULL);
 		if (error)
 			return error;
 

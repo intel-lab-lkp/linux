@@ -6,6 +6,7 @@
 #ifndef __XFS_REFLINK_H
 #define __XFS_REFLINK_H 1
 
+
 /*
  * Check whether it is safe to free COW fork blocks from an inode. It is unsafe
  * to do so when an inode has dirty cache or I/O in-flight, even if no shared
@@ -25,8 +26,30 @@ xfs_can_free_cowblocks(struct xfs_inode *ip)
 	return true;
 }
 
+/* Release the cached AGF/cursor after this many extents to bound lock hold. */
+#define XFS_REFLINK_SHARED_BATCH	128
+
+/* Cached refcount btree cursor for repeated shared-extent queries. */
+struct xfs_reflink_shared_cache {
+	struct xfs_btree_cur	*cur;		/* cached cursor */
+	/*
+	 * AGF buffer and AG.  agf_bp is the reference this cache owns (the
+	 * cursor only points at it); pag is borrowed from the cursor, which
+	 * holds the group reference, so it needs no reference of its own.
+	 */
+	struct xfs_buf		*agf_bp;
+	struct xfs_perag	*pag;
+	struct xfs_trans	*tp;		/* empty trans, caller-owned */
+	unsigned int		nr_queries;	/* queries since last release */
+};
+
+void xfs_reflink_shared_cache_done(struct xfs_reflink_shared_cache *cache,
+		int error);
 int xfs_reflink_trim_around_shared(struct xfs_inode *ip,
 		struct xfs_bmbt_irec *irec, bool *shared);
+int xfs_reflink_trim_around_shared_cached(struct xfs_inode *ip,
+		struct xfs_bmbt_irec *irec, bool *shared,
+		struct xfs_reflink_shared_cache *cache);
 int xfs_bmap_trim_cow(struct xfs_inode *ip, struct xfs_bmbt_irec *imap,
 		bool *shared);
 
