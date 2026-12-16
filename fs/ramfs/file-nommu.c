@@ -61,7 +61,7 @@ const struct inode_operations ramfs_file_inode_operations = {
  */
 int ramfs_nommu_expand_for_mapping(struct inode *inode, size_t newsize)
 {
-	unsigned long npages, xpages, loop;
+	unsigned long npages, loop;
 	struct page *pages;
 	unsigned order;
 	void *data;
@@ -84,19 +84,10 @@ int ramfs_nommu_expand_for_mapping(struct inode *inode, size_t newsize)
 
 	/* allocate enough contiguous pages to be able to satisfy the
 	 * request */
-	pages = alloc_pages(gfp, order);
+	npages = (newsize + PAGE_SIZE - 1) >> PAGE_SHIFT;
+	pages = alloc_folio_pages_exact(npages, gfp);
 	if (!pages)
 		return -ENOMEM;
-
-	/* split the high-order page into an array of single pages */
-	xpages = 1UL << order;
-	npages = (newsize + PAGE_SIZE - 1) >> PAGE_SHIFT;
-
-	split_page(pages, order);
-
-	/* trim off any pages we don't actually require */
-	for (loop = npages; loop < xpages; loop++)
-		__free_page(pages + loop);
 
 	/* clear the memory we allocated */
 	newsize = PAGE_SIZE * npages;
