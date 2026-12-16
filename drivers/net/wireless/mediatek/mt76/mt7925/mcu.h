@@ -584,6 +584,9 @@ struct mt7925_ant_sar_tlv {
 	u8 rsv2;
 	u8 limit_type;
 	u8 alpha2[4];
+	/* FW DWORD_3: must stay to keep sar_limit at payload offset 16 */
+	u8 lg_mode_en;
+	u8 pad1[3];
 	s8 sar_limit[MT76_SAR_ANT_NUM][MT76_SAR_BAND_GRP_NUM];
 	u8 rsv3[2];
 } __packed;
