@@ -450,6 +450,7 @@ static int c3_mipi_adap_enable_streams(struct v4l2_subdev *sd,
 	adap->src_pad = media_pad_remote_pad_unique(sink_pad);
 	if (IS_ERR(adap->src_pad)) {
 		dev_dbg(adap->dev, "Failed to get source pad for MIPI adap\n");
+		adap->src_pad = NULL;
 		return -EPIPE;
 	}
 
