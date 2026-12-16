@@ -320,7 +320,7 @@ SEC("tp_btf/task_newtask")
 __failure __msg("access beyond the end of member comm")
 int BPF_PROG(task_access_comm1, struct task_struct *task, u64 clone_flags)
 {
-	bpf_strncmp(task->comm, 17, "foo");
+	bpf_strncmp(task->comm, TASK_COMM_EXT_LEN + 1, "foo");
 	return 0;
 }
 
@@ -328,7 +328,7 @@ SEC("tp_btf/task_newtask")
 __failure __msg("access beyond the end of member comm")
 int BPF_PROG(task_access_comm2, struct task_struct *task, u64 clone_flags)
 {
-	bpf_strncmp(task->comm + 1, 16, "foo");
+	bpf_strncmp(task->comm + 1, TASK_COMM_EXT_LEN, "foo");
 	return 0;
 }
 

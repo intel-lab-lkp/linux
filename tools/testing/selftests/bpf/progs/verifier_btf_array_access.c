@@ -348,7 +348,7 @@ int kernel_btf_array_in_bounds(void *ctx)
 	return val;
 }
 
-/* task->comm[i], i in [0, 31]: max offset runs past comm. */
+/* task->comm[i], i in [64, 127]: min offset runs past comm. */
 SEC("syscall")
 __failure
 __msg("invalid variable offset access into struct task_struct")
@@ -363,7 +363,8 @@ int kernel_btf_array_out_of_bounds(void *ctx)
 	r1 = %[task];						\
 	r1 += %[off];						\
 	r2 = %[i];						\
-	r2 &= 31;						\
+	r2 &= 63;						\
+	r2 += 64;						\
 	r1 += r2;						\
 	%[val] = *(u8 *)(r1 + 0);				\
 "	: [val] "=r"(val)
