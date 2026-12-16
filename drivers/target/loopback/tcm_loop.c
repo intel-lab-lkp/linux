@@ -93,6 +93,7 @@ static const struct bus_type tcm_loop_lld_bus = {
 static struct device_driver tcm_loop_driverfs = {
 	.name			= "tcm_loop",
 	.bus			= &tcm_loop_lld_bus,
+	.suppress_bind_attrs	= true,
 };
 /*
  * Used with root_device_register() in tcm_loop_alloc_core_bus() below
@@ -344,6 +345,7 @@ static void tcm_loop_driver_remove(struct device *dev)
 	sh = tl_hba->sh;
 
 	if (sh) {
+		tl_hba->sh = NULL;
 		scsi_remove_host(sh);
 		scsi_host_put(sh);
 	}
