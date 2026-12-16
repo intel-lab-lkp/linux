@@ -2504,7 +2504,12 @@ static int ideapad_psy_ext_set_prop(struct power_supply *psy, const struct power
 {
 	struct ideapad_private *priv = ext_data;
 
-	return ideapad_set_charge_types(priv, val->intval);
+	switch (psp) {
+	case POWER_SUPPLY_PROP_CHARGE_TYPES:
+		return ideapad_set_charge_types(priv, val->intval);
+	default:
+		return -EINVAL;
+	}
 }
 
 static int ideapad_get_charge_types(struct ideapad_private *priv, unsigned long result,
@@ -2540,14 +2545,19 @@ static int ideapad_psy_ext_get_prop(struct power_supply *psy, const struct power
 	unsigned long result;
 	int err;
 
-	scoped_guard(mutex, &priv->gbmd_sbmc_mutex) {
-		err = eval_gbmd(priv->adev->handle, &result);
-		if (err)
-			return err;
-	}
+	switch (psp) {
+	case POWER_SUPPLY_PROP_CHARGE_TYPES:
+		scoped_guard(mutex, &priv->gbmd_sbmc_mutex) {
+			err = eval_gbmd(priv->adev->handle, &result);
+			if (err)
+				return err;
+		}
 
-	return ideapad_get_charge_types(priv, result,
-					(enum power_supply_charge_type *)&val->intval);
+		return ideapad_get_charge_types(priv, result,
+						(enum power_supply_charge_type *)&val->intval);
+	default:
+		return -EINVAL;
+	}
 }
 
 static int ideapad_psy_prop_is_writeable(struct power_supply *psy,
@@ -2555,7 +2565,12 @@ static int ideapad_psy_prop_is_writeable(struct power_supply *psy,
 					 void *data,
 					 enum power_supply_property psp)
 {
-	return true;
+	switch (psp) {
+	case POWER_SUPPLY_PROP_CHARGE_TYPES:
+		return true;
+	default:
+		return false;
+	}
 }
 
 static const enum power_supply_property ideapad_power_supply_props[] = {
