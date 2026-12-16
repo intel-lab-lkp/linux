@@ -27,11 +27,15 @@ struct amdxdna_mem {
 	u64				dma_addr;
 	size_t				size;
 	struct list_head		umap_list;
+	bool				faultable;
 	/*
-	 * True, if the pages of the user mappings have to be faulted in before
-	 * the device accesses them. A mapping which mmap() populated upfront,
-	 * which is a VM_PFNMAP one, must not be faulted in: hmm_range_fault()
-	 * rejects such a VMA.
+	 * True, if a user mapping of the BO may have to be faulted in: it has
+	 * never been faulted, or an MMU notifier invalidated it since it was,
+	 * or a fault of it is still in progress. Only ever set for a faultable
+	 * BO. This is what gates a submission, see amdxdna_gem_umap_stale().
+	 * Protected by the gpusvm notifier lock, see
+	 * amdxdna_gem_umap_populate() for the clearing side. Marked on both
+	 * sides, as amdxdna_gem_umap_populate() also reads it locklessly.
 	 */
 	bool				map_invalid;
 	/*
@@ -47,6 +51,12 @@ struct amdxdna_gem_obj {
 	u8				type;
 	bool				pinned;
 	struct mutex			lock; /* Protects: pinned, mem.kva, open_ref */
+	/*
+	 * Serializes amdxdna_gem_umap_populate(), so that the pages of a
+	 * mapping are flushed before anything can observe the fault which
+	 * made them present.
+	 */
+	struct mutex			fault_lock;
 	struct amdxdna_mem		mem;
 	int				open_ref;
 	struct work_struct		hmm_unreg_work;

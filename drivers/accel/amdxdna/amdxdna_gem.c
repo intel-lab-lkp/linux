@@ -14,7 +14,10 @@
 #include <linux/dma-direct.h>
 #include <linux/dma-resv.h>
 #include <linux/iosys-map.h>
+#include <linux/mm.h>
 #include <linux/pagemap.h>
+#include <linux/sched/mm.h>
+#include <linux/sched/signal.h>
 #include <linux/swap.h>
 #include <linux/vmalloc.h>
 
@@ -165,9 +168,19 @@ void amdxdna_gem_heap_free(struct amdxdna_client *client, struct amdxdna_gem_obj
 	mutex_unlock(&client->mm_lock);
 }
 
+/*
+ * Undo amdxdna_gem_create_obj(), for the callers which do not own the memory
+ * of the BO and cannot call amdxdna_gem_destroy_obj().
+ */
+static void amdxdna_gem_fini_obj(struct amdxdna_gem_obj *abo)
+{
+	mutex_destroy(&abo->fault_lock);
+	mutex_destroy(&abo->lock);
+}
+
 void amdxdna_gem_destroy_obj(struct amdxdna_gem_obj *abo)
 {
-	mutex_destroy(&abo->lock);
+	amdxdna_gem_fini_obj(abo);
 	kfree(abo);
 }
 
@@ -244,6 +257,8 @@ static bool amdxdna_hmm_invalidate(struct mmu_interval_notifier *mni,
 
 	down_write(&xdna->gpusvm.notifier_lock);
 	mmu_interval_set_seq(mni, cur_seq);
+	if (abo->mem.faultable)
+		WRITE_ONCE(abo->mem.map_invalid, true);
 	/*
 	 * Flag the mapping as gone before the wait below, so that a submission
 	 * racing with the unmap does not try to fault it in again.
@@ -293,13 +308,72 @@ static bool amdxdna_umap_stale(struct drm_gpusvm *gpusvm,
 			       struct amdxdna_umap *mapp)
 {
 	/*
-	 * The pages of a BO whose mappings mmap() populated upfront are never
-	 * faulted in. Neither are the ones of a mapping which is gone: device
+	 * The pages of a mapping which is gone are never faulted in: device
 	 * accesses through it are rejected by the IOMMU, so there is nothing
 	 * to fault in for it.
 	 */
-	return mapp->abo->mem.map_invalid && !mapp->pages.flags.unmapped &&
+	return !mapp->pages.flags.unmapped &&
 		drm_gpusvm_pages_read_retry(gpusvm, &mapp->pages, &mapp->notifier);
+}
+
+#define AMDXDNA_FLUSH_NPAGES	512
+
+/*
+ * amdxdna_umap_flush() - Flush the CPU caches over the pages of a mapping
+ *
+ * What this covers is the content the fault itself produced, which the kernel
+ * wrote on behalf of the application: a zero page, the copy of a COW break, a
+ * page read back from the page cache. The application cannot flush those, they
+ * do not exist until the fault. What it writes into the buffer afterwards is
+ * its own to flush, and it needs nothing from the driver to do so: the memory
+ * is its own and CLFLUSH is available to it. A BO is therefore not flushed
+ * again on every submission, only when a fault made new pages present.
+ *
+ * Return: 0 on success, negative error code on failure.
+ */
+static int amdxdna_umap_flush(struct amdxdna_umap *mapp)
+{
+	struct mm_struct *mm = mapp->notifier.mm;
+	unsigned long addr = mapp->start;
+	struct page **pages;
+	int ret = 0;
+
+	pages = kvmalloc_objs(*pages, AMDXDNA_FLUSH_NPAGES);
+	if (!pages)
+		return -ENOMEM;
+
+	/*
+	 * Nothing can reach the mapping once the address space is gone, the
+	 * notifier has either run or is about to.
+	 */
+	if (!mmget_not_zero(mm))
+		goto free_pages;
+
+	while (addr < mapp->end) {
+		unsigned long npages = min((mapp->end - addr) >> PAGE_SHIFT,
+					   (unsigned long)AMDXDNA_FLUSH_NPAGES);
+		long got;
+
+		mmap_read_lock(mm);
+		got = get_user_pages_remote(mm, addr, npages, 0, pages, NULL);
+		mmap_read_unlock(mm);
+		if (got <= 0) {
+			ret = got ? got : -EFAULT;
+			break;
+		}
+
+		drm_clflush_pages(pages, got);
+		release_pages(pages, got);
+
+		addr += (unsigned long)got << PAGE_SHIFT;
+		cond_resched();
+	}
+
+	mmput(mm);
+free_pages:
+	kvfree(pages);
+
+	return ret;
 }
 
 static void amdxdna_hmm_unregister(struct amdxdna_gem_obj *abo,
@@ -362,8 +436,8 @@ static void amdxdna_hmm_unreg_work(struct work_struct *work)
 	amdxdna_hmm_unreg_umaps(abo, false);
 }
 
-/**
- * amdxdna_gem_umap_populate() - Fault in the invalidated user mappings of a BO
+/*
+ * amdxdna_umap_fault_locked() - Fault in the invalidated user mappings of a BO
  * @abo: The BO.
  * @deadline: Jiffies after which to give up.
  *
@@ -373,17 +447,19 @@ static void amdxdna_hmm_unreg_work(struct work_struct *work)
  * must check amdxdna_gem_umap_stale() under the notifier lock before using
  * the mappings and retry if it fails.
  *
- * Two hardware contexts may fault the same mapping at the same time. That is
- * left unserialized: with &drm_gpusvm_ctx.no_dma_map the only state recorded
- * for a mapping is its notifier sequence, and the loser of such a race can
- * only store an older sequence, which makes amdxdna_gem_umap_stale() report
- * stale and the caller fault again.
+ * Two hardware contexts may fault the same mapping at the same time, so this
+ * runs with &amdxdna_gem_obj.fault_lock held, taken across both the fault and
+ * the flush of a mapping. The fault publishes the notifier sequence of a
+ * mapping before its pages are flushed, so a second context would otherwise
+ * find the mapping no longer stale and submit against pages which have not
+ * reached memory yet. The lock also keeps it from repeating work the first
+ * context is already doing.
  *
  * Return: 0 on success, -ETIME if @deadline passed, negative error code on
  * other failures.
  */
-int amdxdna_gem_umap_populate(struct amdxdna_gem_obj *abo,
-			      unsigned long deadline)
+static int amdxdna_umap_fault_locked(struct amdxdna_gem_obj *abo,
+				     unsigned long deadline)
 {
 	struct amdxdna_dev *xdna = to_xdna_dev(to_gobj(abo)->dev);
 	struct drm_gpusvm *gpusvm = &xdna->gpusvm;
@@ -396,12 +472,16 @@ int amdxdna_gem_umap_populate(struct amdxdna_gem_obj *abo,
 
 		found = false;
 		drm_gpusvm_notifier_lock(gpusvm);
-		list_for_each_entry(mapp, &abo->mem.umap_list, node) {
-			if (amdxdna_umap_stale(gpusvm, mapp) &&
-			    kref_get_unless_zero(&mapp->refcnt)) {
-				found = true;
-				break;
+		if (READ_ONCE(abo->mem.map_invalid)) {
+			list_for_each_entry(mapp, &abo->mem.umap_list, node) {
+				if (amdxdna_umap_stale(gpusvm, mapp) &&
+				    kref_get_unless_zero(&mapp->refcnt)) {
+					found = true;
+					break;
+				}
 			}
+			if (!found)
+				WRITE_ONCE(abo->mem.map_invalid, false);
 		}
 		drm_gpusvm_notifier_unlock(gpusvm);
 		if (!found)
@@ -422,11 +502,39 @@ int amdxdna_gem_umap_populate(struct amdxdna_gem_obj *abo,
 			drm_gpusvm_notifier_unlock(gpusvm);
 			if (unmapped)
 				ret = 0;
+		} else if (!ret && xdna->dev_info->need_flush) {
+			ret = amdxdna_umap_flush(mapp);
+			if (ret) {
+				drm_gpusvm_notifier_lock(gpusvm);
+				mapp->pages.notifier_seq = LONG_MAX;
+				drm_gpusvm_notifier_unlock(gpusvm);
+
+				if (!fatal_signal_pending(current))
+					ret = 0;
+			}
 		}
 		amdxdna_umap_put(mapp);
 		if (ret)
 			return ret == -EBUSY ? -ETIME : ret;
 	}
+}
+
+int amdxdna_gem_umap_populate(struct amdxdna_gem_obj *abo,
+			      unsigned long deadline)
+{
+	int ret;
+
+	if (!READ_ONCE(abo->mem.map_invalid))
+		return 0;
+
+	ret = mutex_lock_interruptible(&abo->fault_lock);
+	if (ret)
+		return ret;
+
+	ret = amdxdna_umap_fault_locked(abo, deadline);
+	mutex_unlock(&abo->fault_lock);
+
+	return ret;
 }
 
 /**
@@ -436,21 +544,28 @@ int amdxdna_gem_umap_populate(struct amdxdna_gem_obj *abo,
  * Must be called with the notifier lock held, which must be kept held until
  * the fences of the jobs using @abo are published in its reservation object.
  *
+ * What is reported is &amdxdna_mem.map_invalid, not the notifier sequences of
+ * the individual mappings. A fault publishes the sequence of a mapping before
+ * the flush of its pages runs, so a submission which found @abo valid before
+ * an invalidation, and therefore never entered amdxdna_gem_umap_populate() for
+ * the fault another context is running, would find the mapping no longer stale
+ * and arm its job against pages which have not reached memory yet. map_invalid
+ * covers the fault and the flush both, see amdxdna_gem_umap_populate().
+ *
  * Return: True if amdxdna_gem_umap_populate() must be called for @abo.
  */
 bool amdxdna_gem_umap_stale(struct amdxdna_gem_obj *abo)
 {
 	struct amdxdna_dev *xdna = to_xdna_dev(to_gobj(abo)->dev);
-	struct amdxdna_umap *mapp;
 
 	lockdep_assert_held(&xdna->gpusvm.notifier_lock);
 
-	list_for_each_entry(mapp, &abo->mem.umap_list, node) {
-		if (amdxdna_umap_stale(&xdna->gpusvm, mapp))
-			return true;
-	}
-
-	return false;
+	/*
+	 * Everything which makes a mapping stale sets map_invalid under the
+	 * notifier lock: the notifier bumping the sequence of a mapping, and
+	 * amdxdna_hmm_register() adding one which was never faulted.
+	 */
+	return READ_ONCE(abo->mem.map_invalid);
 }
 
 int amdxdna_hmm_register(struct amdxdna_gem_obj *abo, struct vm_area_struct *vma,
@@ -519,6 +634,9 @@ int amdxdna_hmm_register(struct amdxdna_gem_obj *abo, struct vm_area_struct *vma
 	if (list_empty(&abo->mem.umap_list))
 		abo->mem.uva = addr;
 	list_add_tail(&mapp->node, &abo->mem.umap_list);
+
+	if (abo->mem.faultable)
+		WRITE_ONCE(abo->mem.map_invalid, true);
 	up_write(&xdna->gpusvm.notifier_lock);
 
 	return 0;
@@ -536,6 +654,7 @@ amdxdna_gem_create_obj(struct drm_device *dev, size_t size)
 	abo->pinned = false;
 	abo->assigned_hwctx = AMDXDNA_INVALID_CTX_HANDLE;
 	mutex_init(&abo->lock);
+	mutex_init(&abo->fault_lock);
 
 	abo->mem.dma_addr = AMDXDNA_INVALID_ADDR;
 	abo->mem.uva = AMDXDNA_INVALID_ADDR;
@@ -574,7 +693,8 @@ void amdxdna_mark_map_invalid(struct amdxdna_gem_obj *abo)
 	struct amdxdna_dev *xdna = to_xdna_dev(to_gobj(abo)->dev);
 
 	down_write(&xdna->gpusvm.notifier_lock);
-	abo->mem.map_invalid = true;
+	abo->mem.faultable = true;
+	WRITE_ONCE(abo->mem.map_invalid, true);
 	up_write(&xdna->gpusvm.notifier_lock);
 }
 
@@ -824,7 +944,7 @@ static void amdxdna_gem_obj_free(struct drm_gem_object *gobj)
 
 	amdxdna_dma_unmap_bo(xdna, abo);
 	amdxdna_gem_vunmap(abo);
-	mutex_destroy(&abo->lock);
+	amdxdna_gem_fini_obj(abo);
 
 	if (is_import_bo(abo))
 		amdxdna_imported_obj_free(abo);
