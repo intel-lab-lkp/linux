@@ -24,6 +24,9 @@ expected by intel-ucode-defs.h.
 Usage:
     ./{script} /path/to/microcode/files > /path/to/intel-ucode-defs.h
 
+Directories are searched recursively for files named like microcode
+images (06-4f-01), so the top of the repository can be passed as is.
+
 Typically, someone at Intel would see a new public release, wait for at
 least three months to ensure the update is stable, run this script to
 refresh the intel-ucode-defs.h file, and send a patch upstream to update
@@ -36,6 +39,8 @@ justification.
 SIG_RE = re.compile(r'sig (0x[0-9a-fA-F]+)')
 PFM_RE = re.compile(r'pf_mask (0x[0-9a-fA-F]+)')
 REV_RE = re.compile(r'rev (0x[0-9a-fA-F]+)')
+# Debian and Ubuntu name early-only images ff-mm-ss.initramfs
+UCODE_NAME_RE = re.compile(r'[0-9a-f]{2}-[0-9a-f]{2}-[0-9a-f]{2}(\.initramfs)?')
 
 # Functions to extract family, model, and stepping
 def bits(val, bottom, top):
@@ -73,6 +78,16 @@ class Ucode:
         return "{ .flags = X86_CPU_ID_FLAG_ENTRY_VALID, .vendor = X86_VENDOR_INTEL, .family = 0x%x, .model = 0x%02x, .steppings = 0x%04x, .platform_mask = 0x%02x, .driver_data = 0x%x }," % \
                 (self.family, self.model, self.steppings, self.platforms, self.rev)
 
+def find_ucode_files(paths):
+    files = []
+    for path in paths:
+        if not os.path.isdir(path):
+            files.append(path)
+            continue
+        for root, _, names in os.walk(path, onerror=sys.exit):
+            files += [os.path.join(root, n) for n in names if UCODE_NAME_RE.fullmatch(n)]
+    return files
+
 def main():
     parser = argparse.ArgumentParser(description=DESCRIPTION,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -86,7 +101,7 @@ def main():
         print("Error: iucode-tool not found, please install it", file=sys.stderr)
         sys.exit(1)
 
-    cmd = [iucode_tool, '--list-all'] + args.ucode_files
+    cmd = [iucode_tool, '--list-all'] + find_ucode_files(args.ucode_files)
 
     result = subprocess.run(cmd, capture_output=True, text=True)
     if result.returncode != 0:
