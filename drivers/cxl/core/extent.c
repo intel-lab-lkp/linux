@@ -156,6 +156,7 @@ static int cxl_validate_extent(struct cxl_memdev_state *mds,
 	u64 start_dpa = le64_to_cpu(extent->start_dpa);
 	u64 length = le64_to_cpu(extent->length);
 	struct cxl_memdev *cxlmd = mds->cxlds.cxlmd;
+	struct device *dev = mds->cxlds.dev;
 	struct cxl_endpoint_decoder *cxled;
 	struct cxl_region *cxlr;
 	struct range ext_range = (struct range) {
@@ -164,9 +165,10 @@ static int cxl_validate_extent(struct cxl_memdev_state *mds,
 	};
 	u64 hpa;
 	struct range ed_range;
+	uuid_t uuid;
 
 	if (!length || start_dpa + length - 1 < start_dpa) {
-		dev_err_ratelimited(mds->cxlds.dev,
+		dev_err_ratelimited(dev,
 				    "DC extent DPA %#llx length %#llx (%pU): invalid length (firmware bug)\n",
 				    start_dpa, length, extent->uuid);
 		return -EINVAL;
@@ -196,6 +198,22 @@ static int cxl_validate_extent(struct cxl_memdev_state *mds,
 		dev_err_ratelimited(&cxled->cxld.dev,
 				    "DC extent DPA %pra (%pU) is not fully in ED %pra\n",
 				    &ext_range, extent->uuid, &ed_range);
+		return -ENXIO;
+	}
+
+	/* The decoder's partition says what its extents carry (Table 8-230) */
+	import_uuid(&uuid, extent->uuid);
+	if (mds->cxlds.part[cxled->part].shareable) {
+		if (uuid_is_null(&uuid)) {
+			dev_err_ratelimited(dev,
+					    "DC extent DPA %pra: shareable-partition extent has null tag (firmware bug)\n",
+					    &ext_range);
+			return -ENXIO;
+		}
+	} else if (le16_to_cpu(extent->shared_extn_seq)) {
+		dev_err_ratelimited(dev,
+				    "DC extent DPA %pra (%pU): non-shareable partition but shared_extn_seq=%u (firmware bug)\n",
+				    &ext_range, &uuid, le16_to_cpu(extent->shared_extn_seq));
 		return -ENXIO;
 	}
 
