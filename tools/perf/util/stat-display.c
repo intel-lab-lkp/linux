@@ -792,6 +792,90 @@ static bool evlist__has_hybrid_pmus(struct evlist *evlist)
 	return false;
 }
 
+/**
+ * cpu_map_matches_aggr_id() - Check whether any CPU in @cpus maps to @id.
+ * @config: Perf stat configuration providing the aggregation callback.
+ * @cpus: CPU map to inspect.
+ * @id: Target aggregation ID.
+ *
+ * Return: %true if at least one CPU in @cpus maps to @id, %false otherwise.
+ */
+static bool cpu_map_matches_aggr_id(struct perf_stat_config *config,
+				    const struct perf_cpu_map *cpus,
+				    const struct aggr_cpu_id *id)
+{
+	struct perf_cpu cpu;
+	unsigned int idx;
+
+	perf_cpu_map__for_each_cpu(cpu, idx, cpus) {
+		struct aggr_cpu_id own_id = config->aggr_get_id(config, cpu);
+
+		if (aggr_cpu_id__equal(id, &own_id))
+			return true;
+	}
+	return false;
+}
+
+/**
+ * evsel_merges_aliases() - Check if @evsel merges wildcard aliases in stat output.
+ * @config: Perf stat configuration providing aggregation and hybrid-merge settings.
+ * @evsel: Event to inspect.
+ *
+ * Mirrors evsel__merge_stats() and print_counter_aggrdata(): in aggregated
+ * modes, non-core events and hybrid core events under --hybrid-merge fold
+ * wildcard aliases whose @first_wildcard_match points to @evsel.
+ *
+ * Return: %true if @evsel merges wildcard aliases, %false otherwise.
+ */
+static bool evsel_merges_aliases(const struct perf_stat_config *config,
+				 const struct evsel *evsel)
+{
+	if (config->aggr_mode == AGGR_NONE || !evsel->evlist)
+		return false;
+	if (!evsel->pmu || !evsel->pmu->is_core)
+		return true;
+	return config->hybrid_merge && evsel__is_hybrid(evsel);
+}
+
+/**
+ * evsel_or_alias_matches_aggr_id() - Check if @evsel or a merged alias matches @id.
+ * @config: Perf stat configuration providing the aggregation mode and callback.
+ * @evsel: Event to check.
+ * @id: Target aggregation ID.
+ *
+ * In addition to checking @evsel directly, checks any merged uncore or hybrid
+ * wildcard aliases whose @first_wildcard_match points to @evsel when aggregating.
+ *
+ * Return: %true if @evsel or one of its merged aliases maps to @id,
+ *         %false otherwise.
+ */
+static bool evsel_or_alias_matches_aggr_id(struct perf_stat_config *config,
+					   const struct evsel *evsel,
+					   const struct aggr_cpu_id *id)
+{
+	struct evsel *alias;
+
+	if (cpu_map_matches_aggr_id(config, evsel->core.cpus, id))
+		return true;
+
+	if (!evsel_merges_aliases(config, evsel))
+		return false;
+
+	/*
+	 * A merged uncore or hybrid counter also counts on the CPUs of the
+	 * other PMU instances merged into it, for example on another socket
+	 * or core type.
+	 */
+	evlist__for_each_entry(evsel->evlist, alias) {
+		if (alias->first_wildcard_match != evsel)
+			continue;
+
+		if (cpu_map_matches_aggr_id(config, alias->core.cpus, id))
+			return true;
+	}
+	return false;
+}
+
 static void printout(struct perf_stat_config *config, struct outstate *os,
 		     double uval, u64 run, u64 ena, double noise, int aggr_idx)
 {
@@ -820,9 +904,11 @@ static void printout(struct perf_stat_config *config, struct outstate *os,
 	if (run == 0 || ena == 0 || counter->counts->scaled == -1) {
 		ok = false;
 
-		if (counter->supported) {
+		if (counter->supported && !config->print_free_counters_hint) {
 			if (!evlist__has_hybrid_pmus(counter->evlist) &&
-			    counter->pmu && counter->pmu->is_core)
+			    counter->pmu && counter->pmu->is_core &&
+			    (!config->aggr_get_id ||
+			     cpu_map_matches_aggr_id(config, counter->core.cpus, &os->id)))
 				config->print_free_counters_hint = 1;
 		}
 	}
@@ -875,7 +961,7 @@ static void printout(struct perf_stat_config *config, struct outstate *os,
 }
 
 /**
- * should_skip_zero_count() - Check if the event should print 0 values.
+ * should_skip_zero_counter() - Check if the event should print 0 values.
  * @config: The perf stat configuration (including aggregation mode).
  * @counter: The evsel with its associated cpumap.
  * @id: The aggregation id that is being queried.
@@ -894,10 +980,6 @@ static bool should_skip_zero_counter(struct perf_stat_config *config,
 				     struct evsel *counter,
 				     const struct aggr_cpu_id *id)
 {
-	struct evsel *alias;
-	struct perf_cpu cpu;
-	unsigned int idx;
-
 	/*
 	 * Skip unsupported default events when not verbose. (default events
 	 * are all marked 'skippable').
@@ -936,37 +1018,12 @@ static bool should_skip_zero_counter(struct perf_stat_config *config,
 
 		return !aggr_cpu_id__equal(id, &own_id);
 	}
-	/*
-	 * Skip value 0 when the counter's cpumask doesn't match the given aggr
-	 * id.
-	 */
-
-	perf_cpu_map__for_each_cpu(cpu, idx, counter->core.cpus) {
-		struct aggr_cpu_id own_id = config->aggr_get_id(config, cpu);
-
-		if (aggr_cpu_id__equal(id, &own_id))
-			return false;
-	}
-
-	if (config->aggr_mode == AGGR_NONE || !counter->pmu || counter->pmu->is_core)
-		return true;
 
 	/*
-	 * A merged uncore counter also counts on the CPUs of the other PMU
-	 * instances merged into it, for example on another socket.
+	 * Skip value 0 when the counter's cpumask (or any merged alias)
+	 * doesn't match the given aggr id.
 	 */
-	evlist__for_each_entry(counter->evlist, alias) {
-		if (alias->first_wildcard_match != counter)
-			continue;
-
-		perf_cpu_map__for_each_cpu(cpu, idx, alias->core.cpus) {
-			struct aggr_cpu_id own_id = config->aggr_get_id(config, cpu);
-
-			if (aggr_cpu_id__equal(id, &own_id))
-				return false;
-		}
-	}
-	return true;
+	return !evsel_or_alias_matches_aggr_id(config, counter, id);
 }
 
 static void print_counter_aggrdata(struct perf_stat_config *config,
