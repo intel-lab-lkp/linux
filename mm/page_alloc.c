@@ -2938,14 +2938,11 @@ static bool free_frozen_page_commit(struct zone *zone,
 		clear_bit(ZONE_BELOW_HIGH, &zone->flags);
 
 		/*
-		 * Assume that memory pressure on this node is gone and may be
-		 * in a reclaimable state. If a memory fallback node exists,
-		 * direct reclaim may not have been triggered, causing a
-		 * 'hopeless node' to stay in that state for a while.  Let
-		 * kswapd work again by resetting kswapd_failures.
+		 * Assume that memory pressure is gone and this node may be in
+		 * a reclaimable state. Let kswapd start the next time we fall
+		 * below the low wmark by resetting kswapd_failures.
 		 */
-		if (kswapd_test_hopeless(pgdat) &&
-		    num_node_state(N_MEMORY) > 1)
+		if (kswapd_test_hopeless(pgdat))
 			kswapd_clear_hopeless(pgdat, KSWAPD_CLEAR_HOPELESS_PCP);
 	}
 	return ret;
