@@ -4572,10 +4572,42 @@ retry:
 		}
 		new_cap = ceph_get_cap(mdsc, NULL);
 	} else {
-		WARN_ON(1);
+		int err = PTR_ERR(tsession);
+
 		tsession = NULL;
+		/*
+		 * The stopped rank's old session is still being cleaned up:
+		 * keep the cap, the target's IMPORT replaces it, once its
+		 * session is opened by that cleanup.
+		 */
+		if (err == -EAGAIN) {
+			doutc(cl, "%p %llx.%llx cap export to mds%d deferred\n",
+			      inode, ceph_vinop(inode), target);
+			goto out;
+		}
+		/*
+		 * A target the mdsmap doesn't know (yet), or unmounting:
+		 * drop the cap.
+		 */
+		if (err != -ESHUTDOWN)
+			pr_warn_ratelimited_client(cl,
+				"%p %llx.%llx can't open session to mds%d for cap export: %d\n",
+				inode, ceph_vinop(inode), target, err);
 		target = -1;
 		mutex_lock(&session->s_mutex);
+	}
+	/*
+	 * s_mutex was dropped: if the connection was closed for a
+	 * reconnect meanwhile, that reconnect reported the cap as it was.
+	 */
+	if (ceph_mdsc_msg_stale(session)) {
+		mutex_unlock(&session->s_mutex);
+		if (tsession) {
+			mutex_unlock(&tsession->s_mutex);
+			ceph_put_mds_session(tsession);
+			tsession = NULL;
+		}
+		goto out;
 	}
 	goto retry;
 
@@ -4587,6 +4619,7 @@ out_unlock:
 		mutex_unlock(&tsession->s_mutex);
 		ceph_put_mds_session(tsession);
 	}
+out:
 	if (new_cap)
 		ceph_put_cap(mdsc, new_cap);
 }
@@ -4871,6 +4904,17 @@ void ceph_handle_caps(struct ceph_mds_session *session,
 			       seq, issue_seq, mseq);
 
 	mutex_lock(&session->s_mutex);
+
+	/*
+	 * The connection was closed for a reconnect since: that reconnect,
+	 * built under s_mutex, has reported the caps without this; drop it
+	 * like the rest of the old connection's messages.
+	 */
+	if (ceph_mdsc_msg_stale(session)) {
+		doutc(cl, " mds%d %s from a closed connection, dropped\n",
+		      session->s_mds, ceph_cap_op_name(op));
+		goto done;
+	}
 
 	if (!inode) {
 		doutc(cl, " i don't have ino %llx\n", vino.ino);

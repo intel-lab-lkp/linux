@@ -1608,6 +1608,15 @@ bool ceph_inc_mds_stopping_blocker(struct ceph_mds_client *mdsc,
 				   struct ceph_mds_session *session)
 {
 	mutex_lock(&session->s_mutex);
+	/*
+	 * A message from the old daemon's connection, closed for a reconnect
+	 * while we waited for s_mutex: the reconnect restarted the sequence
+	 * and reported the state without it.  Drop it.
+	 */
+	if (ceph_mdsc_msg_stale(session)) {
+		mutex_unlock(&session->s_mutex);
+		return false;
+	}
 	inc_session_sequence(session);
 	mutex_unlock(&session->s_mutex);
 
@@ -1678,7 +1687,7 @@ static void ceph_kill_sb(struct super_block *s)
 	}
 
 	spin_lock(&mdsc->stopping_lock);
-	mdsc->stopping = CEPH_MDSC_STOPPING_FLUSHING;
+	WRITE_ONCE(mdsc->stopping, CEPH_MDSC_STOPPING_FLUSHING);
 	wait = !!atomic_read(&mdsc->stopping_blockers);
 	spin_unlock(&mdsc->stopping_lock);
 
@@ -1692,7 +1701,7 @@ static void ceph_kill_sb(struct super_block *s)
 			pr_warn_client(cl, "umount was killed, %ld\n", timeleft);
 	}
 
-	mdsc->stopping = CEPH_MDSC_STOPPING_FLUSHED;
+	WRITE_ONCE(mdsc->stopping, CEPH_MDSC_STOPPING_FLUSHED);
 	kill_anon_super(s);
 
 	fsc->client->extra_mon_dispatch = NULL;
