@@ -697,7 +697,8 @@ int thread__memcpy(struct thread *thread, struct machine *machine,
 	if (is64bit)
 		*is64bit = dso__is_64_bit(dso);
 
-	ret = dso__data_read_offset(dso, machine, offset, buf, len);
+	ret = dso__data_read_offset(dso, machine, dso__find_binary_type(dso),
+				    offset, buf, len);
 	addr_location__exit(&al);
 
 	return ret;

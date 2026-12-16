@@ -285,12 +285,14 @@ static struct perf_event_attr *dlfilter__attr(void *ctx)
 
 static __s32 code_read(__u64 ip, struct map *map, struct machine *machine, void *buf, __u32 len)
 {
+	struct dso *dso = map__dso(map);
 	u64 offset = map__map_ip(map, ip);
 
 	if (ip + len >= map__end(map))
 		len = map__end(map) - ip;
 
-	return dso__data_read_offset(map__dso(map), machine, offset, buf, len);
+	return dso__data_read_offset(dso, machine, dso__find_binary_type(dso),
+				     offset, buf, len);
 }
 
 static __s32 dlfilter__object_code(void *ctx, __u64 ip, void *buf, __u32 len)
