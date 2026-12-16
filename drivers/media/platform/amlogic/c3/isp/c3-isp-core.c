@@ -320,6 +320,8 @@ static int c3_isp_core_enable_streams(struct v4l2_subdev *sd,
 	if (IS_ERR(core->src_pad)) {
 		dev_dbg(core->isp->dev,
 			"Failed to get source pad for ISP core\n");
+		core->src_pad = NULL;
+		c3_isp_core_disable(core->isp);
 		return -EPIPE;
 	}
 
