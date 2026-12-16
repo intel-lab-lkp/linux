@@ -7521,6 +7521,10 @@ intel_atomic_commit_type(struct intel_atomic_state *state,
 	if (new_crtc_state->do_async_flip)
 		return INTEL_COMMIT_MMIO;
 
+	/* TODO order the joined pipes' DSBs so that the primary pushes last */
+	if (new_crtc_state->joiner_pipes && new_crtc_state->vrr.enable)
+		return INTEL_COMMIT_MMIO;
+
 	/* TODO handle VRR with flip queue */
 	if (intel_flipq_supported(display) &&
 	    !new_crtc_state->vrr.enable &&
