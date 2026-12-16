@@ -586,6 +586,41 @@ static unsigned int nf_nat_sdp_session(struct sk_buff *skb, unsigned int protoff
 	return mangle_content_len(skb, protoff, dataoff, dptr, datalen);
 }
 
+/* An identical expectation of another master or class can be shared if it
+ * forwards to the same endpoint.
+ */
+static bool nf_nat_sdp_can_share(const struct nf_conn *ct,
+				 const struct nf_conntrack_expect *exp)
+{
+	const struct nf_conntrack_expect *i;
+
+	i = __nf_ct_expect_find(nf_ct_net(ct), nf_ct_zone(ct), &exp->tuple);
+
+	return !i || (nf_inet_addr_cmp(&i->saved_addr, &exp->saved_addr) &&
+		      i->saved_proto.all == exp->saved_proto.all);
+}
+
+static int nf_nat_sdp_share_pair(const struct nf_conn *ct,
+				 struct nf_conntrack_expect *pair[])
+{
+	int i, ret;
+
+	if (!nf_nat_sdp_can_share(ct, pair[0]) ||
+	    !nf_nat_sdp_can_share(ct, pair[1]))
+		return -EBUSY;
+
+	for (i = 0; i < 2; i++) {
+		ret = nf_ct_expect_related(pair[i], NF_CT_EXP_F_SKIP_MASTER);
+		if (ret < 0 && ret != -EALREADY) {
+			if (i == 1)
+				nf_ct_unexpect_related(pair[0]);
+			return -EINVAL;
+		}
+	}
+
+	return 0;
+}
+
 /* So, this packet has hit the connection tracking matching code.
    Mangle it, and change the expectation to match the new version. */
 static unsigned int nf_nat_sdp_media(struct sk_buff *skb, unsigned int protoff,
@@ -598,6 +633,7 @@ static unsigned int nf_nat_sdp_media(struct sk_buff *skb, unsigned int protoff,
 				     union nf_inet_addr *rtp_addr)
 {
 	struct nf_conntrack_expect *rtp_pair[2] = { rtp_exp, rtcp_exp };
+	unsigned int attempts_left = 128;
 	enum ip_conntrack_info ctinfo;
 	struct nf_conn *ct = nf_ct_get(skb, &ctinfo);
 	enum ip_conntrack_dir dir = CTINFO2DIR(ctinfo);
@@ -632,11 +668,11 @@ static unsigned int nf_nat_sdp_media(struct sk_buff *skb, unsigned int protoff,
 
 		ret = nf_ct_expect_related_pair(rtp_pair,
 						NF_CT_EXP_F_SKIP_MASTER);
+		if (ret == -EALREADY)
+			ret = nf_nat_sdp_share_pair(ct, rtp_pair);
 		if (ret == 0)
 			break;
-		else if (ret == -EBUSY)
-			continue;
-		else if (ret < 0) {
+		if (ret != -EBUSY || --attempts_left == 0) {
 			port = 0;
 			break;
 		}
