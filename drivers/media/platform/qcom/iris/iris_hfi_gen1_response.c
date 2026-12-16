@@ -183,6 +183,9 @@ static void iris_hfi_gen1_event_seq_changed(struct iris_inst *inst,
 
 	inst->first_ipsc_received = true;
 
+	if (inst->drc_crop_only || inst->drc_crop_stopped || inst->nr_pending)
+		iris_vdec_cancel_crop(inst);
+
 	ret = iris_inst_sub_state_change_drc(inst);
 	if (ret)
 		return;
@@ -206,6 +209,9 @@ static void iris_hfi_gen1_event_seq_changed(struct iris_inst *inst,
 	}
 
 	iris_hfi_gen1_read_changed_params(inst, pkt);
+
+	inst->frame_width = inst->fmt_src->fmt.pix_mp.width;
+	inst->frame_height = inst->fmt_src->fmt.pix_mp.height;
 
 	if (inst->state != IRIS_INST_ERROR && !(inst->sub_state & IRIS_INST_SUB_FIRST_IPSC)) {
 		reinit_completion(&inst->flush_completion);
@@ -399,6 +405,36 @@ error:
 	dev_err(inst->core->dev, "error in etb done\n");
 }
 
+/*
+ * The firmware doesn't report a VP9 inter-frame resize that fits in the
+ * current buffers, and it can't be flushed while it keeps decoding.  The new
+ * frames are laid out like the old ones, so only the visible area changes.
+ */
+static bool iris_hfi_gen1_crop_changed(struct iris_inst *inst, u32 width, u32 height)
+{
+	if (inst->codec != V4L2_PIX_FMT_VP9 || !width || !height ||
+	    inst->state != IRIS_INST_STREAMING ||
+	    inst->sub_state & (IRIS_INST_SUB_DRC | IRIS_INST_SUB_DRAIN))
+		return false;
+
+	if (!inst->frame_width) {
+		inst->frame_width = width;
+		inst->frame_height = height;
+		return false;
+	}
+
+	if ((width == inst->frame_width && height == inst->frame_height) ||
+	    !iris_vdec_crop_fits(inst, width, height))
+		return false;
+
+	if (iris_inst_change_sub_state(inst, 0, IRIS_INST_SUB_DRC | IRIS_INST_SUB_DRC_LAST))
+		return false;
+
+	iris_vdec_crop_start(inst, width, height);
+
+	return true;
+}
+
 static void iris_hfi_gen1_session_ftb_done(struct iris_inst *inst, void *packet)
 {
 	struct hfi_msg_session_fbd_uncompressed_plane0_pkt *uncom_pkt = packet;
@@ -555,6 +591,17 @@ static void iris_hfi_gen1_session_ftb_done(struct iris_inst *inst, void *packet)
 		flags |= V4L2_BUF_FLAG_ERROR;
 
 	buf->flags |= flags;
+
+	if (inst->domain == DECODER && buf->type == BUF_OUTPUT &&
+	    !(buf->flags & V4L2_BUF_FLAG_LAST) && filled_len &&
+	    (inst->drc_crop_only || inst->nr_pending ||
+	     iris_hfi_gen1_crop_changed(inst, uncom_pkt->frame_width,
+					uncom_pkt->frame_height)) &&
+	    iris_vdec_hold_frame(inst, buf, uncom_pkt->frame_width, uncom_pkt->frame_height))
+		return;
+
+	if (inst->drc_crop_only && buf->flags & V4L2_BUF_FLAG_LAST)
+		inst->crop_last = &buf->vb2;
 
 	iris_vb2_buffer_done(inst, buf);
 

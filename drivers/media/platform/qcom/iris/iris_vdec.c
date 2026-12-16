@@ -366,6 +366,214 @@ void iris_vdec_src_change(struct iris_inst *inst)
 	v4l2_event_queue_fh(&inst->fh, &event);
 }
 
+bool iris_vdec_crop_fits(struct iris_inst *inst, u32 width, u32 height)
+{
+	struct v4l2_pix_format_mplane *pixmp_op = &inst->fmt_dst->fmt.pix_mp;
+
+	return width <= pixmp_op->width && height <= pixmp_op->height;
+}
+
+void iris_vdec_cancel_crop(struct iris_inst *inst)
+{
+	iris_vdec_free_pending(inst);
+	inst->crop_last = NULL;
+	inst->drc_crop_only = false;
+	inst->drc_crop_stopped = false;
+	iris_inst_change_sub_state(inst, IRIS_INST_SUB_DRC | IRIS_INST_SUB_DRC_LAST, 0);
+}
+
+void iris_vdec_crop_start(struct iris_inst *inst, u32 width, u32 height)
+{
+	struct v4l2_pix_format_mplane *pixmp_ip = &inst->fmt_src->fmt.pix_mp;
+
+	inst->frame_width = width;
+	inst->frame_height = height;
+	pixmp_ip->width = width;
+	pixmp_ip->height = height;
+	inst->crop.left = 0;
+	inst->crop.top = 0;
+	inst->crop.width = width;
+	inst->crop.height = height;
+	inst->drc_crop_only = true;
+	inst->last_buffer_dequeued = false;
+	iris_vdec_src_change(inst);
+}
+
+static bool iris_vdec_copy_frame(struct iris_buffer *buf, struct iris_pending_frame *f)
+{
+	void *vaddr = vb2_plane_vaddr(&buf->vb2.vb2_buf, 0);
+
+	if (!vaddr || !buf->data_size)
+		return false;
+
+	f->data = kvmalloc(buf->data_size, GFP_KERNEL);
+	if (!f->data)
+		return false;
+
+	memcpy(f->data, vaddr + buf->data_offset, buf->data_size);
+	f->size = buf->data_size;
+	f->timestamp = buf->timestamp;
+	f->flags = buf->flags & ~V4L2_BUF_FLAG_LAST;
+	f->buf = NULL;
+
+	return true;
+}
+
+static struct iris_buffer *iris_vdec_first_deferred(struct iris_inst *inst)
+{
+	struct v4l2_m2m_buffer *mb;
+
+	v4l2_m2m_for_each_dst_buf(inst->m2m_ctx, mb) {
+		struct iris_buffer *b = to_iris_buffer(&mb->vb);
+
+		if (b->attr & BUF_ATTR_DEFERRED)
+			return b;
+	}
+
+	return NULL;
+}
+
+/*
+ * Holding the frame in the last capture buffer the client has given us would
+ * leave no buffer to signal LAST with, so keep a copy and return it empty.
+ */
+bool iris_vdec_hold_frame(struct iris_inst *inst, struct iris_buffer *buf, u32 width, u32 height)
+{
+	struct iris_pending_frame *f;
+	struct v4l2_m2m_buffer *mb;
+	bool last_free = true;
+
+	if (inst->nr_pending >= ARRAY_SIZE(inst->pending))
+		return false;
+
+	f = &inst->pending[inst->nr_pending];
+	f->width = width;
+	f->height = height;
+
+	if (inst->drc_crop_only) {
+		v4l2_m2m_for_each_dst_buf(inst->m2m_ctx, mb) {
+			struct iris_buffer *b = to_iris_buffer(&mb->vb);
+
+			if (b != buf && b->attr & (BUF_ATTR_QUEUED | BUF_ATTR_DEFERRED)) {
+				last_free = false;
+				break;
+			}
+		}
+	} else {
+		last_free = false;
+	}
+
+	if (last_free && iris_vdec_copy_frame(buf, f)) {
+		inst->nr_pending++;
+		buf->data_size = 0;
+		buf->flags |= V4L2_BUF_FLAG_LAST;
+		return false;
+	}
+
+	f->buf = buf;
+	f->data = NULL;
+	inst->nr_pending++;
+
+	return true;
+}
+
+void iris_vdec_save_pending(struct iris_inst *inst)
+{
+	u32 i, n = 0;
+
+	for (i = 0; i < inst->nr_pending; i++) {
+		struct iris_pending_frame *f = &inst->pending[i];
+
+		if (f->buf && !iris_vdec_copy_frame(f->buf, f))
+			continue;
+		inst->pending[n++] = *f;
+	}
+	inst->nr_pending = n;
+}
+
+void iris_vdec_free_pending(struct iris_inst *inst)
+{
+	u32 i;
+
+	for (i = 0; i < inst->nr_pending; i++) {
+		struct iris_pending_frame *f = &inst->pending[i];
+
+		if (f->buf) {
+			f->buf->flags |= V4L2_BUF_FLAG_ERROR;
+			iris_vb2_buffer_done(inst, f->buf);
+		}
+		kvfree(f->data);
+	}
+	inst->nr_pending = 0;
+}
+
+static void iris_vdec_return_last(struct iris_inst *inst, struct iris_buffer *buf)
+{
+	struct vb2_v4l2_buffer *vbuf = &buf->vb2;
+
+	buf->attr &= ~BUF_ATTR_DEFERRED;
+	v4l2_m2m_dst_buf_remove_by_buf(inst->m2m_ctx, vbuf);
+	vbuf->flags |= V4L2_BUF_FLAG_LAST;
+	vbuf->sequence = inst->sequence_cap++;
+	vbuf->field = V4L2_FIELD_NONE;
+	vb2_set_plane_payload(&vbuf->vb2_buf, 0, 0);
+	inst->crop_last = vbuf;
+	inst->last_buffer_dequeued = true;
+	v4l2_m2m_buf_done(vbuf, VB2_BUF_STATE_DONE);
+}
+
+int iris_vdec_release_pending(struct iris_inst *inst)
+{
+	struct iris_buffer *dst;
+	int ret;
+
+	while (inst->nr_pending) {
+		struct iris_pending_frame *f = &inst->pending[0];
+
+		if ((f->width != inst->frame_width || f->height != inst->frame_height) &&
+		    iris_vdec_crop_fits(inst, f->width, f->height)) {
+			ret = iris_inst_change_sub_state(inst, 0, IRIS_INST_SUB_DRC |
+							 IRIS_INST_SUB_DRC_LAST);
+			if (ret)
+				return ret;
+			iris_vdec_crop_start(inst, f->width, f->height);
+			dst = iris_vdec_first_deferred(inst);
+			if (dst)
+				iris_vdec_return_last(inst, dst);
+			return 0;
+		}
+
+		if (f->buf) {
+			iris_vb2_buffer_done(inst, f->buf);
+		} else {
+			void *vaddr;
+
+			dst = iris_vdec_first_deferred(inst);
+			if (!dst || vb2_plane_size(&dst->vb2.vb2_buf, 0) < f->size)
+				return 0;
+
+			vaddr = vb2_plane_vaddr(&dst->vb2.vb2_buf, 0);
+			if (!vaddr)
+				return 0;
+
+			memcpy(vaddr, f->data, f->size);
+			kvfree(f->data);
+			dst->data_offset = 0;
+			dst->data_size = f->size;
+			dst->timestamp = f->timestamp;
+			dst->flags = f->flags;
+			dst->attr &= ~BUF_ATTR_DEFERRED;
+			iris_vb2_buffer_done(inst, dst);
+		}
+
+		inst->nr_pending--;
+		memmove(&inst->pending[0], &inst->pending[1],
+			inst->nr_pending * sizeof(inst->pending[0]));
+	}
+
+	return iris_queue_deferred_buffers(inst, BUF_OUTPUT);
+}
+
 int iris_vdec_streamon_input(struct iris_inst *inst)
 {
 	int ret;
@@ -401,6 +609,19 @@ int iris_vdec_streamon_output(struct iris_inst *inst)
 {
 	const struct iris_hfi_session_ops *hfi_ops = inst->hfi_session_ops;
 	int ret;
+
+	if (inst->drc_crop_stopped) {
+		inst->drc_crop_stopped = false;
+		ret = iris_inst_state_change_streamon(inst, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
+		if (ret)
+			return ret;
+		inst->last_buffer_dequeued = false;
+		ret = iris_inst_change_sub_state(inst, IRIS_INST_SUB_DRC | IRIS_INST_SUB_DRC_LAST |
+						 IRIS_INST_SUB_OUTPUT_PAUSE, 0);
+		if (ret)
+			return ret;
+		return iris_vdec_release_pending(inst);
+	}
 
 	ret = hfi_ops->session_set_config_params(inst, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
 	if (ret)
@@ -453,9 +674,15 @@ int iris_vdec_qbuf(struct iris_inst *inst, struct vb2_v4l2_buffer *vbuf)
 
 	q = v4l2_m2m_get_vq(inst->m2m_ctx, vb2->type);
 	if (!vb2_is_streaming(q) ||
-	    (buf->type == BUF_OUTPUT && inst->capture_setup_pending)) {
+	    (buf->type == BUF_OUTPUT &&
+	     (inst->capture_setup_pending || inst->drc_crop_only))) {
 		buf->attr |= BUF_ATTR_DEFERRED;
 		return 0;
+	}
+
+	if (buf->type == BUF_OUTPUT && inst->nr_pending) {
+		buf->attr |= BUF_ATTR_DEFERRED;
+		return iris_vdec_release_pending(inst);
 	}
 
 	if (buf->type == BUF_INPUT) {
@@ -513,6 +740,23 @@ int iris_vdec_start_cmd(struct iris_inst *inst)
 	    inst->sub_state & IRIS_INST_SUB_DRC_LAST) {
 		vb2_clear_last_buffer_dequeued(dst_vq);
 		clear_sub_state = IRIS_INST_SUB_DRC | IRIS_INST_SUB_DRC_LAST;
+
+		if (inst->drc_crop_only) {
+			inst->drc_crop_only = false;
+			inst->last_buffer_dequeued = false;
+			if (inst->crop_last &&
+			    inst->crop_last->vb2_buf.state == VB2_BUF_STATE_DONE) {
+				inst->crop_last->flags &= ~V4L2_BUF_FLAG_LAST;
+				inst->crop_last->flags |= V4L2_BUF_FLAG_ERROR;
+			}
+			inst->crop_last = NULL;
+
+			ret = iris_inst_change_sub_state(inst, clear_sub_state, 0);
+			if (ret)
+				return ret;
+
+			return iris_vdec_release_pending(inst);
+		}
 
 		if (inst->flush_responses_pending) {
 			ret = iris_wait_for_session_response(inst, true);

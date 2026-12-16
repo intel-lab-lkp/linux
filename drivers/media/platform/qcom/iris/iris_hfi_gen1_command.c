@@ -3,9 +3,13 @@
  * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
+#include <media/v4l2-mem2mem.h>
+
+#include "iris_buffer.h"
 #include "iris_hfi_gen1.h"
 #include "iris_hfi_gen1_defines.h"
 #include "iris_instance.h"
+#include "iris_vdec.h"
 #include "iris_vpu_buffer.h"
 
 static u32 iris_hfi_gen1_buf_type_from_driver(enum iris_buffer_type buffer_type)
@@ -190,6 +194,7 @@ static int iris_hfi_gen1_session_stop(struct iris_inst *inst, u32 plane)
 {
 	struct hfi_session_flush_pkt flush_pkt;
 	struct hfi_session_pkt pkt;
+	bool crop_cancel = false;
 	u32 flush_type = 0;
 	int ret = 0;
 
@@ -199,6 +204,31 @@ static int iris_hfi_gen1_session_stop(struct iris_inst *inst, u32 plane)
 				flush_type = HFI_FLUSH_ALL;
 			else if (V4L2_TYPE_IS_CAPTURE(plane))
 				flush_type = HFI_FLUSH_OUTPUT;
+
+			if (V4L2_TYPE_IS_CAPTURE(plane) && inst->drc_crop_only) {
+				struct v4l2_m2m_buffer *mb;
+				u32 fw_owned = 0;
+
+				v4l2_m2m_for_each_dst_buf(inst->m2m_ctx, mb)
+					if (to_iris_buffer(&mb->vb)->attr & BUF_ATTR_QUEUED)
+						fw_owned++;
+
+				inst->crop_last = NULL;
+				inst->drc_crop_only = false;
+				if (!fw_owned) {
+					iris_vdec_save_pending(inst);
+					inst->drc_crop_stopped = true;
+					return 0;
+				}
+			}
+
+			crop_cancel = inst->drc_crop_only;
+			iris_vdec_free_pending(inst);
+			inst->crop_last = NULL;
+			inst->drc_crop_only = false;
+			inst->drc_crop_stopped = false;
+			inst->frame_width = 0;
+			inst->frame_height = 0;
 
 			reinit_completion(&inst->flush_completion);
 
@@ -211,6 +241,13 @@ static int iris_hfi_gen1_session_stop(struct iris_inst *inst, u32 plane)
 			if (!ret) {
 				inst->flush_responses_pending++;
 				ret = iris_wait_for_session_response(inst, true);
+			}
+
+			if (crop_cancel) {
+				iris_inst_change_sub_state(inst, IRIS_INST_SUB_DRC |
+							   IRIS_INST_SUB_DRC_LAST, 0);
+				if (V4L2_TYPE_IS_OUTPUT(plane))
+					iris_queue_deferred_buffers(inst, BUF_OUTPUT);
 			}
 		} else if (inst->sub_state & IRIS_INST_SUB_LOAD_RESOURCES) {
 			reinit_completion(&inst->flush_completion);

@@ -50,6 +50,13 @@ struct iris_hfi_session_ops;
  * @first_ipsc_received: the first sequence change event has been received
  * @capture_setup_pending: capture is streaming, but not set up in the firmware yet
  * @drc_sufficient: the last resolution change fits in the current buffers
+ * @drc_crop_only: a resolution change that only moved the visible area is pending
+ * @drc_crop_stopped: capture was stopped during a visible-area-only change without a flush
+ * @frame_width: picture width the firmware reported with the last decoded frame
+ * @frame_height: picture height the firmware reported with the last decoded frame
+ * @crop_last: empty LAST buffer returned for a visible-area-only resolution change
+ * @nr_pending: number of decoded frames waiting for the client to restart decoding
+ * @pending: decoded frames, in decode order, waiting for the client to restart decoding
  * @max_input_data_size: max size of input data
  * @power: structure of power info
  * @icc_data: structure of interconnect data
@@ -103,6 +110,21 @@ struct iris_inst {
 	bool				first_ipsc_received;
 	bool				capture_setup_pending;
 	bool				drc_sufficient;
+	bool				drc_crop_only;
+	bool				drc_crop_stopped;
+	u32				frame_width;
+	u32				frame_height;
+	struct vb2_v4l2_buffer		*crop_last;
+	u32				nr_pending;
+	struct iris_pending_frame {
+		struct iris_buffer	*buf;
+		void			*data;
+		u32			size;
+		u64			timestamp;
+		u32			flags;
+		u32			width;
+		u32			height;
+	}				pending[VIDEO_MAX_FRAME];
 	size_t				max_input_data_size;
 	struct iris_inst_power		power;
 	struct icc_vote_data		icc_data;
