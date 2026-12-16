@@ -150,7 +150,7 @@ struct uv_hub_info_s {
 
 /* CPU specific info with a pointer to the hub common info struct */
 struct uv_cpu_info_s {
-	void			*p_uv_hub_info;
+	struct uv_hub_info_s	*p_uv_hub_info;
 	unsigned char		blade_cpu_id;
 	void			*reserved;
 };
@@ -160,15 +160,15 @@ DECLARE_PER_CPU(struct uv_cpu_info_s, __uv_cpu_info);
 #define uv_cpu_info_per(cpu)	(&per_cpu(__uv_cpu_info, cpu))
 
 /* Node specific hub common info struct */
-extern void **__uv_hub_info_list;
+extern struct uv_hub_info_s **__uv_hub_info_list;
 static inline struct uv_hub_info_s *uv_hub_info_list(int node)
 {
-	return (struct uv_hub_info_s *)__uv_hub_info_list[node];
+	return __uv_hub_info_list[node];
 }
 
 static inline struct uv_hub_info_s *_uv_hub_info(void)
 {
-	return (struct uv_hub_info_s *)uv_cpu_info->p_uv_hub_info;
+	return uv_cpu_info->p_uv_hub_info;
 }
 #define	uv_hub_info	_uv_hub_info()
 

@@ -485,7 +485,7 @@ static int is_uv_hubless(int uvtype)
 	return (uv_hubless_system & uvtype);
 }
 
-void **__uv_hub_info_list;
+struct uv_hub_info_s **__uv_hub_info_list;
 EXPORT_SYMBOL_GPL(__uv_hub_info_list);
 
 DEFINE_PER_CPU(struct uv_cpu_info_s, __uv_cpu_info);
