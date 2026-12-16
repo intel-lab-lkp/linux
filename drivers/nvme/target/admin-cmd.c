@@ -649,6 +649,11 @@ static void nvmet_execute_get_log_page(struct nvmet_req *req)
 {
 	if (!nvmet_check_transfer_len(req, nvmet_get_log_page_len(req->cmd)))
 		return;
+	if (nvmet_get_log_page_offset(req->cmd)) {
+		req->error_loc = offsetof(struct nvme_get_log_page_command, lpo);
+		nvmet_req_complete(req, NVME_SC_INVALID_FIELD | NVME_STATUS_DNR);
+		return;
+	}
 
 	switch (req->cmd->get_log_page.lid) {
 	case NVME_LOG_SUPPORTED:
@@ -754,7 +759,7 @@ static void nvmet_execute_identify_ctrl(struct nvmet_req *req)
 
 	/* first slot is read-only, only one slot supported */
 	id->frmw = (1 << 0) | (1 << 1);
-	id->lpa = (1 << 0) | (1 << 1) | (1 << 2);
+	id->lpa = (1 << 0) | (1 << 1);
 	id->elpe = NVMET_ERROR_LOG_SLOTS - 1;
 	id->npss = 0;
 
