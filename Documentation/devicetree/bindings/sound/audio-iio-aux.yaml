@@ -46,6 +46,34 @@ properties:
                minimum (resp maximum) sound control value correspond to the
                minimum (resp maximum) IIO channel raw value.
 
+  gain-ranges:
+    $ref: /schemas/types.yaml#/definitions/int32-matrix
+    description: |
+      Gain mapping shared by all IIO channels. Each range contains the first
+      and last points as pairs of signed IIO raw values and gains in 0.01 dB.
+      The gain varies linearly in dB between the endpoints, with one control
+      value per raw value. Endpoints may be given in either order; ranges are
+      exposed in increasing gain order.
+
+      Ranges may be contiguous or have holes between them. The first and last
+      points of a range may be identical, in which case the range contains a
+      single point.
+
+      Gain ranges must not overlap. The endpoints must be within every
+      channel's raw limits. When reading a raw value covered by multiple
+      ranges, the first range in increasing gain order is used.
+      The first raw value in this property is used as the initial value for
+      each channel. When this property is present, snd-control-invert-range
+      must not enable inversion on any channel, since the gain mapping
+      already specifies the direction.
+    minItems: 1
+    items:
+      items:
+        - description: IIO raw value of the first point
+        - description: Gain in 0.01 dB of the first point
+        - description: IIO raw value of the last point
+        - description: Gain in 0.01 dB of the last point
+
 required:
   - compatible
   - io-channels
@@ -61,4 +89,11 @@ examples:
         io-channel-names = "CH0", "CH1", "CH2", "CH3";
         /* Invert CH1 and CH2 */
         snd-control-invert-range = <0 1 1 0>;
+    };
+  - |
+    iio-aux {
+        compatible = "audio-iio-aux";
+        io-channels = <&iio 0>, <&iio 1>;
+        io-channel-names = "CH0", "CH1";
+        gain-ranges = <0 (-600) 3 0>, <7 600 4 300>;
     };
