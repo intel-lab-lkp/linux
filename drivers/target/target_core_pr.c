@@ -2994,6 +2994,14 @@ core_scsi3_emulate_pro_preempt(struct se_cmd *cmd, int type, int scope, u64 res_
 
 				pr_reg_nacl = pr_reg->pr_reg_nacl;
 				pr_res_mapped_lun = pr_reg->pr_res_mapped_lun;
+				/*
+				 * Do the implicit release before the holder's
+				 * registration is freed, so dev_pr_res_holder
+				 * never points to freed memory.
+				 */
+				if (pr_reg == dev->dev_pr_res_holder)
+					__core_scsi3_complete_pro_release(dev, pr_reg_nacl,
+									  pr_reg, 0, 0);
 				__core_scsi3_free_registration(dev, pr_reg,
 					(preempt_type == PREEMPT_AND_ABORT) ? &preempt_and_abort_list :
 						NULL, 0);
