@@ -200,10 +200,17 @@ static inline int io_cqring_wait_schedule(struct io_ring_ctx *ctx,
 		return 1;
 	if (unlikely(task_work_pending(current)))
 		return 1;
-	if (unlikely(task_sigpending(current)))
-		return -EINTR;
 	if (unlikely(io_should_wake(iowq)))
 		return 0;
+
+	/*
+	 * Only resume NAPI when we're really going to sleep. That can run
+	 * softirqs and queue task_work without a wakeup, so go around again.
+	 */
+	if (io_napi_resume_irqs_wait(ctx, iowq))
+		return 1;
+	if (unlikely(task_sigpending(current)))
+		return -EINTR;
 
 	return __io_cqring_wait_schedule(ctx, iowq, ext_arg, start_time);
 }
@@ -215,14 +222,19 @@ static noinline int __io_cqring_wait(struct io_ring_ctx *ctx, int min_events,
 	struct ext_arg ext_arg = { .argsz = argsz };
 	struct io_rings *rings = ctx->rings;
 	struct io_wait_queue iowq;
+	unsigned int events;
 	ktime_t start_time;
 	int ret, nr_wait;
 
 	ret = io_get_ext_arg(ctx, flags, argp, &ext_arg);
 	if (unlikely(ret))
 		return ret;
-	if (READ_ONCE(rings->cq.tail) - READ_ONCE(rings->cq.head) >= min_events)
+	events = READ_ONCE(rings->cq.tail) - READ_ONCE(rings->cq.head);
+	if (events >= min_events) {
+		if (events)
+			io_napi_suspend_irqs(ctx);
 		return 0;
+	}
 
 	init_waitqueue_func_entry(&iowq.wq, io_wake_function);
 	iowq.wq.private = current;
@@ -334,7 +346,10 @@ static noinline int __io_cqring_wait(struct io_ring_ctx *ctx, int min_events,
 		finish_wait(&ctx->cq_wait, &iowq.wq);
 	restore_saved_sigmask_unless(ret == -EINTR);
 
-	return READ_ONCE(rings->cq.head) == READ_ONCE(rings->cq.tail) ? ret : 0;
+	if (READ_ONCE(rings->cq.head) == READ_ONCE(rings->cq.tail))
+		return ret;
+	io_napi_suspend_irqs(ctx);
+	return 0;
 }
 
 /*
@@ -349,6 +364,7 @@ int io_cqring_wait(struct io_ring_ctx *ctx, unsigned int min_events, u32 flags,
 		   const void __user *argp, size_t argsz, bool tw_ran)
 {
 	struct io_rings *rings;
+	unsigned int events;
 
 	min_events = min(min_events, ctx->cq_entries);
 
@@ -368,8 +384,12 @@ int io_cqring_wait(struct io_ring_ctx *ctx, unsigned int min_events, u32 flags,
 
 	/* Common for submit-and-wait: don't set up wait state if we're done */
 	rings = ctx->rings;
-	if (READ_ONCE(rings->cq.tail) - READ_ONCE(rings->cq.head) >= min_events)
+	events = READ_ONCE(rings->cq.tail) - READ_ONCE(rings->cq.head);
+	if (events >= min_events) {
+		if (events)
+			io_napi_suspend_irqs(ctx);
 		return 0;
+	}
 
 	return __io_cqring_wait(ctx, min_events, flags, argp, argsz);
 }
