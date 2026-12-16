@@ -996,6 +996,13 @@ int pciehp_reset_slot(struct hotplug_slot *hotplug_slot, bool probe)
 
 	rc = pci_bridge_secondary_bus_reset(ctrl->pcie->port);
 
+	/*
+	 * The reset may have restored a stale Slot Control state (e.g. saved
+	 * while hotplug interrupts were disabled during runtime suspend).
+	 * Re-apply the current notification enables, like pciehp_resume().
+	 */
+	pcie_enable_notification(ctrl);
+
 	pci_hp_unignore_link_change(pdev);
 
 	up_write(&ctrl->reset_lock);
