@@ -132,35 +132,79 @@ static inline void rwsem_boost_track_trylock(struct rw_semaphore *sem)
  * another task can acquire or free @sem, scheduler inspection no
  * longer finds it.  Unlike tracking, ignore rwsem_boost_key and
  * irqs_disabled() so no slot outlives its lock; an acquire that was
- * not tracked can only end tracking early (losing boost).
+ * not tracked can only end tracking early (losing boost).  Unlock
+ * paths drop the boost themselves after the wakeup when a slot was
+ * cleared; rwsem_boost_untrack() does both for handoff callers.
  *
- * Return true if a tracked slot was cleared.
+ * Return the cleared slot index, or -1 if @sem was not tracked.
  */
-static inline bool __rwsem_boost_untrack(struct rw_semaphore *sem)
+static inline int __rwsem_boost_untrack(struct rw_semaphore *sem)
 {
 	struct rwsem_sched_boost *b;
 	u8 nr;
 	int i;
 
 	if (!static_branch_likely(&rwsem_boost_used_key))
-		return false;
+		return -1;
 
 	b = &current->rwsem_boost;
 	nr = b->nr_held;
 	if (nr == 0)
-		return false;
+		return -1;
 	/* IRQ/softirq unlocks pair with untracked trylocks. */
 	if (unlikely(!in_task()))
-		return false;
+		return -1;
 
 	for (i = 0; i < RWSEM_SCHED_BOOST_SLOTS; i++) {
 		if (b->held[i] == sem) {
 			WRITE_ONCE(b->held[i], NULL);
 			WRITE_ONCE(b->nr_held, nr - 1);
-			return true;
+			return i;
 		}
 	}
-	return false;
+	return -1;
+}
+
+static inline void rwsem_boost_maybe_drop_slot(int slot)
+{
+	struct rwsem_sched_boost *b;
+	u8 bslot;
+
+	if (slot < 0)
+		return;
+	if (!static_branch_likely(&rwsem_boost_used_key))
+		return;
+	b = &current->rwsem_boost;
+	if (likely(READ_ONCE(b->prio) == MAX_PRIO))
+		return;
+	/*
+	 * Skip unrelated inner unlocks while the boosting slot still
+	 * holds its rwsem, avoiding a bounce on the outer sem->count.
+	 */
+	bslot = READ_ONCE(b->boost_slot);
+	if (bslot < RWSEM_SCHED_BOOST_SLOTS && bslot != slot &&
+	    b->held[bslot])
+		return;
+	if (likely(in_task()))
+		rwsem_boost_drop();
+}
+
+static inline void rwsem_boost_maybe_drop_sem(struct rw_semaphore *sem)
+{
+	struct rwsem_sched_boost *b;
+	u8 bslot;
+
+	if (!static_branch_likely(&rwsem_boost_used_key))
+		return;
+	b = &current->rwsem_boost;
+	if (likely(READ_ONCE(b->prio) == MAX_PRIO))
+		return;
+	bslot = READ_ONCE(b->boost_slot);
+	if (bslot < RWSEM_SCHED_BOOST_SLOTS && b->held[bslot] != sem &&
+	    b->held[bslot])
+		return;
+	if (likely(in_task()))
+		rwsem_boost_drop();
 }
 
 /**
@@ -182,13 +226,16 @@ EXPORT_SYMBOL_GPL(rwsem_boost_track_owned);
  * @sem: rwsem that current holds
  *
  * Internal helper for rwsem_disown_read() and down_read_non_owner().
- * Task context only.
+ * Drops any boost that @sem gave current.  Task context only.
  */
 void rwsem_boost_untrack(struct rw_semaphore *sem)
 {
+	int slot;
+
 	preempt_disable();
-	__rwsem_boost_untrack(sem);
+	slot = __rwsem_boost_untrack(sem);
 	preempt_enable();
+	rwsem_boost_maybe_drop_slot(slot);
 }
 EXPORT_SYMBOL_GPL(rwsem_boost_untrack);
 #else
@@ -200,9 +247,17 @@ static inline void rwsem_boost_track_trylock(struct rw_semaphore *sem)
 {
 }
 
-static inline bool __rwsem_boost_untrack(struct rw_semaphore *sem)
+static inline int __rwsem_boost_untrack(struct rw_semaphore *sem)
 {
-	return false;
+	return -1;
+}
+
+static inline void rwsem_boost_maybe_drop_slot(int slot)
+{
+}
+
+static inline void rwsem_boost_maybe_drop_sem(struct rw_semaphore *sem)
+{
 }
 #endif
 
@@ -565,7 +620,8 @@ struct rwsem_waiter *next_waiter(const struct rw_semaphore *sem,
 /*
  * Sample current's priority for boost decisions before taking
  * wait_lock, so recalc never chases w->task.  SCHED_IDLE ranks below
- * nice 19 unless PI-boosted into RT, and nice -20 caps it to protect
+ * nice 19 unless PI-boosted into RT, a transitive rwsem boost counts
+ * without changing current->prio, and nice -20 caps it to protect
  * RT/DL.
  */
 static inline void rwsem_waiter_init_prio(struct rwsem_waiter *waiter)
@@ -579,6 +635,7 @@ static inline void rwsem_waiter_init_prio(struct rwsem_waiter *waiter)
 	prio = READ_ONCE(current->prio);
 	if (READ_ONCE(current->policy) == SCHED_IDLE && prio >= MAX_RT_PRIO)
 		prio = MAX_PRIO;
+	prio = min_t(int, prio, READ_ONCE(current->rwsem_boost.prio));
 	waiter->boost_prio = max_t(int, prio, MAX_RT_PRIO);
 }
 
@@ -1402,12 +1459,16 @@ rwsem_down_read_slowpath(struct rw_semaphore *sem, long count, unsigned int stat
 	long adjustment = -RWSEM_READER_BIAS;
 	long rcnt = (count >> RWSEM_READER_SHIFT);
 	struct rwsem_waiter waiter, *first;
+	int slot;
 	DEFINE_WAKE_Q(wake_q);
 
 	/*
+	 * Sample waiter priority before tracking @sem, so a tick cannot
+	 * boost current from @sem's own wait queue and poison it.
 	 * Track @sem before queueing, as rwsem_mark_wake() grants the
 	 * lock to queued readers before they run; out_nolock untracks.
 	 */
+	rwsem_waiter_init_prio(&waiter);
 	rwsem_boost_track(sem);
 
 	/*
@@ -1446,7 +1507,6 @@ queue:
 	waiter.type = RWSEM_WAITING_FOR_READ;
 	waiter.timeout = jiffies + RWSEM_WAIT_TIMEOUT;
 	waiter.handoff_set = false;
-	rwsem_waiter_init_prio(&waiter);
 
 	raw_spin_lock_irq(&sem->wait_lock);
 	first = sem->first_waiter;
@@ -1517,9 +1577,11 @@ queue:
 
 out_nolock:
 	/* Under wait_lock: drop the slot before @sem may be freed. */
-	__rwsem_boost_untrack(sem);
+	slot = __rwsem_boost_untrack(sem);
 	rwsem_del_wake_waiter(sem, &waiter, &wake_q);
 	__set_current_state(TASK_RUNNING);
+	/* Undo any boost that the signal wakeup took from the slot. */
+	rwsem_boost_maybe_drop_slot(slot);
 	lockevent_inc(rwsem_rlock_fail);
 	trace_contention_end(sem, -EINTR);
 	return ERR_PTR(-EINTR);
@@ -1782,13 +1844,14 @@ static inline int __down_write_trylock(struct rw_semaphore *sem)
  */
 static inline void __up_read(struct rw_semaphore *sem)
 {
+	int slot;
 	long tmp;
 
 	DEBUG_RWSEMS_WARN_ON(sem->magic != sem, sem);
 	DEBUG_RWSEMS_WARN_ON(!is_rwsem_reader_owned(sem), sem);
 
 	preempt_disable();
-	__rwsem_boost_untrack(sem);
+	slot = __rwsem_boost_untrack(sem);
 	rwsem_clear_reader_owned(sem);
 	tmp = atomic_long_add_return_release(-RWSEM_READER_BIAS, &sem->count);
 	DEBUG_RWSEMS_WARN_ON(tmp < 0, sem);
@@ -1800,6 +1863,9 @@ static inline void __up_read(struct rw_semaphore *sem)
 		rwsem_wake(sem);
 	}
 	preempt_enable();
+
+	/* Drop any boost after the wakeup, with preemption enabled. */
+	rwsem_boost_maybe_drop_slot(slot);
 }
 
 /*
@@ -1807,6 +1873,7 @@ static inline void __up_read(struct rw_semaphore *sem)
  */
 static inline void __up_write(struct rw_semaphore *sem)
 {
+	int slot;
 	long tmp;
 
 	DEBUG_RWSEMS_WARN_ON(sem->magic != sem, sem);
@@ -1818,7 +1885,7 @@ static inline void __up_write(struct rw_semaphore *sem)
 			    !rwsem_test_oflags(sem, RWSEM_NONSPINNABLE), sem);
 
 	preempt_disable();
-	__rwsem_boost_untrack(sem);
+	slot = __rwsem_boost_untrack(sem);
 	rwsem_clear_owner(sem);
 	tmp = atomic_long_fetch_add_release(-RWSEM_WRITER_LOCKED, &sem->count);
 	if (unlikely(tmp & RWSEM_FLAG_WAITERS)) {
@@ -1826,6 +1893,7 @@ static inline void __up_write(struct rw_semaphore *sem)
 		rwsem_wake(sem);
 	}
 	preempt_enable();
+	rwsem_boost_maybe_drop_slot(slot);
 }
 
 /*
@@ -1852,6 +1920,7 @@ static inline void __downgrade_write(struct rw_semaphore *sem)
 		rwsem_downgrade_wake(sem);
 	}
 	preempt_enable();
+	rwsem_boost_maybe_drop_sem(sem);
 }
 
 #else /* !CONFIG_PREEMPT_RT */

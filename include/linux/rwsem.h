@@ -375,6 +375,7 @@ DECLARE_STATIC_KEY_TRUE(rwsem_boost_used_key);
 void rwsem_boost_track_owned(struct rw_semaphore *sem);
 void rwsem_boost_untrack(struct rw_semaphore *sem);
 bool rwsem_boost_set(bool enable);
+void rwsem_boost_drop(void);
 #else
 static inline void rwsem_boost_track_owned(struct rw_semaphore *sem)
 {

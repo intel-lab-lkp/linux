@@ -8199,6 +8199,151 @@ static inline void update_curr_eevdf(struct cfs_rq *cfs_rq)
 	update_curr(cfs_rq_of(cfs_rq->curr));
 }
 
+#ifdef CONFIG_RWSEM_SCHED_BOOST
+/*
+ * Recompute fair task @p's load weight from its held rwsems without
+ * touching p->prio, so rt_mutex PI and syscall priorities stay
+ * orthogonal.  Callers hold @rq->lock with @p attached to cfs_rq->avg
+ * and not running elsewhere (see struct rwsem_sched_boost).
+ */
+static bool rwsem_boost_reweight_fair(struct rq *rq, struct task_struct *p)
+{
+	struct sched_entity *se = &p->se;
+	struct cfs_rq *cfs_rq = cfs_rq_of(se);
+	struct load_weight lw;
+	u8 best_slot;
+	int new_boost;
+
+	lockdep_assert_rq_held(rq);
+
+	new_boost = rwsem_boost_calc_prio(p, &best_slot);
+	if (new_boost == p->rwsem_boost.prio) {
+		if (best_slot != p->rwsem_boost.boost_slot)
+			WRITE_ONCE(p->rwsem_boost.boost_slot, best_slot);
+		return false;
+	}
+
+	/* Sync @se and its cfs_rq PELT before reweight_entity(). */
+	update_load_avg(cfs_rq, se, UPDATE_TG);
+	WRITE_ONCE(p->rwsem_boost.prio, new_boost);
+	WRITE_ONCE(p->rwsem_boost.boost_slot, best_slot);
+	calc_load_weight(p, &lw);
+
+	if (se->on_rq)
+		update_curr_fair(rq);
+	reweight_entity(cfs_rq, se, lw.weight);
+	se->load.inv_weight = lw.inv_weight;
+
+	if (se->on_rq) {
+		struct sched_entity *gse = se;
+		struct cfs_rq *gcfs_rq;
+		unsigned long weight = NICE_0_LOAD;
+		bool has_parent = IS_ENABLED(CONFIG_FAIR_GROUP_SCHED) &&
+				  parent_entity(se);
+
+		for_each_sched_entity(gse, gcfs_rq) {
+			if (has_parent) {
+				update_load_avg(gcfs_rq, gse, UPDATE_TG);
+				update_cfs_group(gse);
+			}
+			weight = __calc_prop_weight(gcfs_rq, gse, weight);
+		}
+		reweight_eevdf(&rq->cfs, se, weight, true);
+	}
+	return true;
+}
+
+/*
+ * Clear @p's rwsem boost when it leaves fair_sched_class, so unlocking
+ * outside CFS never leaves a stale weight behind.  This runs before
+ * detach_task_cfs_rq(), so handle PELT like detach_entity_cfs_rq().
+ */
+static void rwsem_boost_clear_fair(struct rq *rq, struct task_struct *p)
+{
+	struct sched_entity *se = &p->se;
+
+	lockdep_assert_rq_held(rq);
+
+	if (!rwsem_boost_active(p))
+		return;
+
+	/*
+	 * Wakeup still pending: no cfs_rq holds this load yet, but
+	 * rescale se->avg.load_avg to the restored weight so a later
+	 * attach_entity_load_avg() does not inflate load_sum.
+	 */
+	if (se->avg.last_update_time == 0) {
+		WRITE_ONCE(p->rwsem_boost.prio, MAX_PRIO);
+		WRITE_ONCE(p->rwsem_boost.boost_slot, RWSEM_SCHED_BOOST_SLOTS);
+		set_load_weight(p, false);
+		se->avg.load_avg = div_u64(se_weight(se) * se->avg.load_sum,
+					   get_pelt_divider(&se->avg));
+		return;
+	}
+	/* Sync @se and its cfs_rq PELT before reweight_entity(). */
+	update_load_avg(cfs_rq_of(se), se, 0);
+	WRITE_ONCE(p->rwsem_boost.prio, MAX_PRIO);
+	WRITE_ONCE(p->rwsem_boost.boost_slot, RWSEM_SCHED_BOOST_SLOTS);
+	set_load_weight(p, true);
+}
+
+/*
+ * Cancel @curr's slice protection and resched it.  Not lazy: a boost
+ * change, like a priority change in prio_changed_fair(), should not
+ * wait for the next tick.
+ */
+static void rwsem_boost_resched_fair(struct rq *rq, struct task_struct *curr)
+{
+	cancel_protect_slice(&curr->se);
+	resched_curr(rq);
+}
+
+/* True if running @p lost weight and another eligible fair task beats it. */
+static inline bool rwsem_boost_should_resched_fair(struct rq *rq,
+						   struct task_struct *p,
+						   int old_prio)
+{
+	struct sched_entity *best;
+
+	if (rwsem_boost_effective_prio(p) <= old_prio)
+		return false;
+	if (!task_current_donor(rq, p))
+		return false;
+	if (rq->cfs.h_nr_runnable <= 1)
+		return false;
+
+	/* Dequeue any eligible sched_delayed sleepers like wakeup_preempt. */
+	do {
+		best = pick_next_entity(rq, false);
+	} while (unlikely(!best) && rq->cfs.h_nr_runnable > 1);
+	return best && best != &p->se;
+}
+
+/*
+ * Refresh running @p's boost.  Return true if it lost the boost while
+ * other fair tasks wait, so the caller should reschedule.
+ */
+static bool rwsem_boost_refresh_curr_fair(struct rq *rq,
+					  struct task_struct *p)
+{
+	int old_prio = rwsem_boost_effective_prio(p);
+
+	if (!rwsem_boost_reweight_fair(rq, p))
+		return false;
+	return rwsem_boost_should_resched_fair(rq, p, old_prio);
+}
+
+/* Refresh @p's boost weight after rwsem unlock or downgrade_write(). */
+void rwsem_boost_drop_fair(struct rq *rq, struct task_struct *p)
+{
+	if (rwsem_boost_refresh_curr_fair(rq, p))
+		rwsem_boost_resched_fair(rq, p);
+}
+#else
+static inline void rwsem_boost_clear_fair(struct rq *rq,
+					  struct task_struct *p) { }
+#endif
+
 /*
  * The enqueue_task method is called before nr_running is
  * increased. Here we update the fair scheduling stats and
@@ -15538,6 +15683,7 @@ static void switching_from_fair(struct rq *rq, struct task_struct *p)
 
 static void switched_from_fair(struct rq *rq, struct task_struct *p)
 {
+	rwsem_boost_clear_fair(rq, p);
 	detach_task_cfs_rq(p);
 }
 
