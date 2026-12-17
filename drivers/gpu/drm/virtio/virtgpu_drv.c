@@ -104,6 +104,8 @@ static int virtio_gpu_probe(struct virtio_device *vdev)
 	if (ret)
 		goto err_free;
 
+	drm_dev_set_type(dev, DRM_DEV_TYPE_VIRTUAL);
+
 	ret = drm_dev_register(dev, 0);
 	if (ret)
 		goto err_deinit;
