@@ -12,5 +12,7 @@ void klp_start_transition(void);
 void klp_try_complete_transition(void);
 void klp_reverse_transition(void);
 void klp_force_transition(void);
+bool klp_resched_pause(void);
+void klp_resched_resume(void);
 
 #endif /* _LIVEPATCH_TRANSITION_H */

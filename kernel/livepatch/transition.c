@@ -34,7 +34,18 @@ static unsigned int klp_signals_cnt;
 
 DEFINE_STATIC_KEY_FALSE(klp_sched_try_switch_key);
 
-#define klp_resched_enable() static_branch_enable(&klp_sched_try_switch_key)
+static void klp_resched_enable(void)
+{
+	/*
+	 * Ensure prior updates to patch/object/func metadata and klp_ops are
+	 * visible before lockless readers observe klp_sched_try_switch_key
+	 * enabled (under !CONFIG_JUMP_LABEL, static_branch_enable() is an
+	 * unordered atomic_set()). Pairs with smp_rmb() in
+	 * __klp_sched_try_switch().
+	 */
+	smp_wmb();
+	static_branch_enable(&klp_sched_try_switch_key);
+}
 #define klp_resched_disable() static_branch_disable(&klp_sched_try_switch_key)
 
 /*
@@ -72,6 +83,32 @@ static void klp_sync(struct work_struct *work)
 static void klp_synchronize_transition(void)
 {
 	schedule_on_each_cpu(klp_sync);
+}
+
+/*
+ * Pause lockless __klp_sched_try_switch() readers while mutating klp_ops or
+ * patched object state under klp_mutex during an active transition.
+ *
+ * Returns true if switching was active and has been paused.
+ */
+bool klp_resched_pause(void)
+{
+	lockdep_assert_held(&klp_mutex);
+
+	if (!static_key_enabled(&klp_sched_try_switch_key))
+		return false;
+
+	klp_resched_disable();
+	klp_synchronize_transition();
+	return true;
+}
+
+void klp_resched_resume(void)
+{
+	lockdep_assert_held(&klp_mutex);
+
+	if (klp_transition_patch)
+		klp_resched_enable();
 }
 
 /*
@@ -382,10 +419,11 @@ void __klp_sched_try_switch(void)
 		return;
 
 	/*
-	 * Enforce the order of the TIF_PATCH_PENDING read above and the
-	 * klp_target_state read in klp_try_switch_task().  The corresponding
-	 * write barriers are in klp_init_transition() and
-	 * klp_reverse_transition().
+	 * Enforce the order of the klp_sched_try_switch_key and
+	 * TIF_PATCH_PENDING reads above and the klp_target_state,
+	 * klp_transition_patch, and klp_ops reads in klp_try_switch_task().
+	 * The corresponding write barriers are in klp_init_transition(),
+	 * klp_reverse_transition(), and klp_resched_enable().
 	 */
 	smp_rmb();
 

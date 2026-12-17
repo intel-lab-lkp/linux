@@ -1252,6 +1252,7 @@ static void klp_cleanup_module_patches_limited(struct module *mod,
 {
 	struct klp_patch *patch;
 	struct klp_object *obj;
+	bool paused = false;
 
 	klp_for_each_patch(patch) {
 		if (patch == limit)
@@ -1260,6 +1261,9 @@ static void klp_cleanup_module_patches_limited(struct module *mod,
 		klp_for_each_object(patch, obj) {
 			if (!klp_is_module(obj) || strcmp(obj->name, mod->name))
 				continue;
+
+			if (!paused)
+				paused = klp_resched_pause();
 
 			if (patch != klp_transition_patch)
 				klp_pre_unpatch_callback(obj);
@@ -1274,6 +1278,9 @@ static void klp_cleanup_module_patches_limited(struct module *mod,
 			break;
 		}
 	}
+
+	if (paused)
+		klp_resched_resume();
 }
 
 int klp_module_coming(struct module *mod)
@@ -1281,6 +1288,7 @@ int klp_module_coming(struct module *mod)
 	int ret;
 	struct klp_patch *patch;
 	struct klp_object *obj;
+	bool paused = false;
 
 	if (WARN_ON(mod->state != MODULE_STATE_COMING))
 		return -EINVAL;
@@ -1302,6 +1310,9 @@ int klp_module_coming(struct module *mod)
 		klp_for_each_object(patch, obj) {
 			if (!klp_is_module(obj) || strcmp(obj->name, mod->name))
 				continue;
+
+			if (!paused)
+				paused = klp_resched_pause();
 
 			obj->mod = mod;
 
@@ -1338,6 +1349,8 @@ int klp_module_coming(struct module *mod)
 		}
 	}
 
+	if (paused)
+		klp_resched_resume();
 	mutex_unlock(&klp_mutex);
 
 	return 0;
@@ -1352,6 +1365,8 @@ err:
 	mod->klp_alive = false;
 	obj->mod = NULL;
 	klp_cleanup_module_patches_limited(mod, patch);
+	if (paused)
+		klp_resched_resume();
 	mutex_unlock(&klp_mutex);
 
 	return ret;
