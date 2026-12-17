@@ -22,6 +22,20 @@ struct cxl_cram_vendor_ops;
 struct cram_trim_range;
 struct memory_dev_type;
 
+/*
+ * Region write policy, chosen at node registration.
+ *
+ *   WRITE_CONTROLLED controlled writes only; CPU-writable placements
+ *                    are refused and trims release no wralloc credits.
+ *   WRITEABLE        controlled and CPU-writable placements both land;
+ *                    a per-pfn bitmap attributes trimmed wralloc pages,
+ *                    and the wralloc credit rate is selectable.
+ */
+enum cram_provision {
+	CRAM_PROV_WRITE_CONTROLLED = 0,
+	CRAM_PROV_WRITEABLE = 1,
+};
+
 /* Per-device CRAM driver context. */
 struct cxl_cram_ctx {
 	struct cxl_region	*cxlr;
@@ -49,6 +63,18 @@ struct cxl_cram_ctx {
 	struct mem_credit_pool	credits;
 	/* demotion client management */
 	struct mem_credit_client demotion_client;
+	/* CPU-writable placements hold wralloc credits until trim */
+	struct mem_credit_client wralloc_client;
+	enum cram_provision	provision;
+	enum mem_credit_consumption_rate wralloc_rate;
+
+	/*
+	 * WRITEABLE only: per-pfn marks for pages that landed through the
+	 * wralloc reservation, so trims release only those credits.
+	 */
+	unsigned long		*wralloc_bm;
+	unsigned long		wralloc_pfn_base;
+	unsigned long		wralloc_pfn_cnt;
 
 	/* trim sweep (node.c) */
 	struct workqueue_struct	*trim_wq;
@@ -77,7 +103,8 @@ const struct cxl_cram_vendor_ops *cxl_cram_vendor_lookup(u16 vendor_id,
 /* Helper to make sure that cram is attached after vendor registration */
 void cxl_cram_attach_pending(void);
 
-int cxl_cram_node_register(struct cxl_cram_ctx *ctx);
+int cxl_cram_node_register(struct cxl_cram_ctx *ctx,
+			   enum cram_provision provision);
 int cxl_cram_node_unregister(struct cxl_cram_ctx *ctx);
 void cxl_cram_memory_types_release(void);
 

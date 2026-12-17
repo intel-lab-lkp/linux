@@ -27,6 +27,48 @@
 
 static struct auxiliary_driver cxl_cram_driver;
 
+/*
+ * Node provisioning policy, selected at bind and handed to
+ * cxl_cram_node_register().  Default write-controlled: only controlled
+ * (demotion) writes land on the node; CPU-writable placements are steered
+ * to DRAM.  Set provision = 1 for writeable regions, which allow both
+ * controlled and CPU-writable placements.
+ */
+static unsigned int provision = CRAM_PROV_WRITE_CONTROLLED;
+module_param(provision, uint, 0444);
+MODULE_PARM_DESC(provision,
+		 "node provisioning: 0=write-controlled (default), 1=writeable");
+
+static enum cram_provision cram_provision_mode(void)
+{
+	if (provision > CRAM_PROV_WRITEABLE) {
+		pr_warn_once("cxl_cram: invalid provision=%u, using write-controlled\n",
+			     provision);
+		return CRAM_PROV_WRITE_CONTROLLED;
+	}
+	return (enum cram_provision)provision;
+}
+
+/*
+ * WRITEABLE credit rate: THIN charges one credit per page, THICK charges
+ * the device's compression ratio.  THICK is the conservative default.
+ */
+static unsigned int wralloc_rate = MEM_CREDIT_THICK;
+module_param(wralloc_rate, uint, 0444);
+MODULE_PARM_DESC(wralloc_rate,
+		 "wralloc credit rate: 1=thin, 2=thick (default)");
+
+static enum mem_credit_consumption_rate cram_wralloc_rate(void)
+{
+	if (wralloc_rate != MEM_CREDIT_THIN &&
+	    wralloc_rate != MEM_CREDIT_THICK) {
+		pr_warn_once("cxl_cram: invalid wralloc_rate=%u, using thick\n",
+			     wralloc_rate);
+		return MEM_CREDIT_THICK;
+	}
+	return (enum mem_credit_consumption_rate)wralloc_rate;
+}
+
 void cxl_cram_attach_pending(void)
 {
 	int rc = driver_attach(&cxl_cram_driver.driver);
@@ -49,6 +91,16 @@ static u64 cxl_cram_query_capacity(void *private)
 static const struct mem_credit_ops cxl_cram_credit_ops = {
 	.query_free_credits = cxl_cram_query_capacity,
 };
+
+/* THICK reservation cost per page: the configured compression ratio. */
+static unsigned long cram_thick_cost(struct cxl_cram_ctx *ctx)
+{
+	u64 ratio = 0;
+
+	if (ctx->vops->query_zratio_configured)
+		ratio = ctx->vops->query_zratio_configured(ctx->vendor_data);
+	return max_t(u64, ratio, 1);
+}
 
 static int cxl_cram_probe(struct auxiliary_device *auxdev,
 			  const struct auxiliary_device_id *id)
@@ -119,12 +171,15 @@ static int cxl_cram_probe(struct auxiliary_device *auxdev,
 		goto err_vendor;
 	}
 
-	mem_credit_pool_init(&ctx->credits, MEM_CREDIT_THIN, 1,
-			     &cxl_cram_credit_ops, ctx);
+	ctx->wralloc_rate = cram_wralloc_rate();
+	mem_credit_pool_init(&ctx->credits, MEM_CREDIT_THIN,
+			     cram_thick_cost(ctx), &cxl_cram_credit_ops, ctx);
 	mem_credit_client_register(&ctx->credits, &ctx->demotion_client,
 				   MEM_CREDIT_UNLIMITED);
+	mem_credit_client_register(&ctx->credits, &ctx->wralloc_client,
+				   MEM_CREDIT_UNLIMITED);
 
-	rc = cxl_cram_node_register(ctx);
+	rc = cxl_cram_node_register(ctx, cram_provision_mode());
 	if (rc) {
 		dev_err(&auxdev->dev, "node registration failed: %d\n", rc);
 		goto err_credit;
@@ -137,6 +192,7 @@ static int cxl_cram_probe(struct auxiliary_device *auxdev,
 	return 0;
 
 err_credit:
+	mem_credit_client_unregister(&ctx->wralloc_client);
 	mem_credit_client_unregister(&ctx->demotion_client);
 	mem_credit_close(&ctx->credits);
 	mem_credit_pool_destroy(&ctx->credits);

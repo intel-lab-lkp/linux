@@ -8,6 +8,7 @@
 #include <linux/module.h>
 #include <linux/list.h>
 #include <linux/slab.h>
+#include <linux/bitmap.h>
 #include <linux/delay.h>
 #include <linux/jiffies.h>
 #include <linux/mutex.h>
@@ -70,6 +71,156 @@ static void cram_np_placement_done(struct node_private *np,
 	/* Need to cover the admitted batch, not just the pages that landed */
 	(void)nr_succeeded;
 	mem_credit_end(&ctx->demotion_client, MEM_CREDIT_THIN, nr_granted);
+}
+
+static unsigned long cram_wralloc_page_cost(struct cxl_cram_ctx *ctx)
+{
+	if (ctx->wralloc_rate == MEM_CREDIT_THIN)
+		return 1;
+	return max_t(unsigned long, READ_ONCE(ctx->credits.st.thick_cost), 1);
+}
+
+/*
+ * Reserve the worst case for a CPU-writable placement.  All-or-nothing
+ * so the caller can steer a refusal to DRAM; the grant stays in held
+ * until a trim returns the backing.
+ */
+static unsigned long cram_np_wralloc_reserve(struct node_private *np,
+					     unsigned int order)
+{
+	struct cxl_cram_ctx *ctx =
+		container_of(np, struct cxl_cram_ctx, np);
+	unsigned long nr_pages = 1UL << order;
+	unsigned long per = cram_wralloc_page_cost(ctx);
+	unsigned long charge;
+	long spendable;
+	long granted;
+
+	/* Write-controlled regions admit only controlled (demotion) writes. */
+	if (ctx->provision == CRAM_PROV_WRITE_CONTROLLED)
+		return 0;
+
+	if (nr_pages > ULONG_MAX / per)
+		return 0;
+	charge = nr_pages * per;
+	if (charge > LONG_MAX)
+		return 0;
+
+	spendable = atomic_long_read(&ctx->credits.st.credits) -
+		    (long)READ_ONCE(ctx->credits.st.floor);
+	if (spendable < (long)charge)
+		return 0;
+
+	granted = mem_credit_begin(&ctx->wralloc_client, ctx->wralloc_rate,
+				   nr_pages);
+	if (granted != (long)nr_pages) {
+		if (granted > 0)
+			mem_credit_end(&ctx->wralloc_client, ctx->wralloc_rate,
+				       granted);
+		return 0;
+	}
+
+	return granted;
+}
+
+/*
+ * WRITEABLE only: mark the pages a wralloc reservation landed on.  Runs
+ * in the allocation path under RCU; bitmap_set() is non-sleeping.
+ */
+static void cram_np_wralloc_commit(struct node_private *np, unsigned int order,
+				   struct page *page)
+{
+	struct cxl_cram_ctx *ctx =
+		container_of(np, struct cxl_cram_ctx, np);
+	unsigned long pfn = page_to_pfn(page);
+	unsigned long cnt = 1UL << order;
+
+	if (!ctx->wralloc_bm)
+		return;
+	if (pfn < ctx->wralloc_pfn_base ||
+	    pfn + cnt > ctx->wralloc_pfn_base + ctx->wralloc_pfn_cnt) {
+		WARN_ONCE(1,
+			  "cxl_cram: node %d wralloc pfn %#lx+%lu outside map\n",
+			  ctx->nid, pfn, cnt);
+		return;
+	}
+	bitmap_set(ctx->wralloc_bm, pfn - ctx->wralloc_pfn_base, cnt);
+}
+
+/*
+ * A granted reservation never landed: return the booking instead of
+ * pinning it until some unrelated trim.
+ */
+static void cram_np_wralloc_abort(struct node_private *np, unsigned int order)
+{
+	struct cxl_cram_ctx *ctx =
+		container_of(np, struct cxl_cram_ctx, np);
+
+	mem_credit_end(&ctx->wralloc_client, ctx->wralloc_rate, 1UL << order);
+}
+
+/*
+ * Retire held wralloc reservations for trimmed pages at the selected
+ * wralloc rate, capped at what the client still holds so a mixed
+ * wralloc/demotion trim cannot over-retire and trip mem_credit_end().
+ */
+static void cram_wralloc_release_pages(struct cxl_cram_ctx *ctx,
+				       unsigned long nr_reserved_pages)
+{
+	unsigned long per = cram_wralloc_page_cost(ctx);
+	unsigned long release;
+	long held;
+
+	if (!nr_reserved_pages)
+		return;
+	held = atomic_long_read(&ctx->wralloc_client.st.held);
+	if (held <= 0)
+		return;
+	release = min_t(unsigned long, nr_reserved_pages,
+			(unsigned long)held / per);
+	if (release)
+		mem_credit_end(&ctx->wralloc_client, ctx->wralloc_rate,
+			       release);
+}
+
+/*
+ * Release wralloc credits for trimmed pages.  WRITE_CONTROLLED trims no
+ * wralloc pages; WRITEABLE uses the per-pfn bitmap to release only pages
+ * that came through a wralloc reservation.  cram_wralloc_release_pages()
+ * caps the release at held.
+ */
+static void cram_wralloc_release_blocks(struct cxl_cram_ctx *ctx,
+					const struct node_free_block *blocks,
+					unsigned int n)
+{
+	unsigned long pages = 0;
+	unsigned int i;
+
+	if (ctx->provision == CRAM_PROV_WRITE_CONTROLLED)
+		return;
+
+	for (i = 0; i < n; i++) {
+		unsigned long cnt = 1UL << blocks[i].order;
+
+		if (ctx->wralloc_bm) {
+			unsigned long pfn = page_to_pfn(blocks[i].page);
+			unsigned long idx;
+
+			if (pfn < ctx->wralloc_pfn_base ||
+			    pfn + cnt >
+			    ctx->wralloc_pfn_base + ctx->wralloc_pfn_cnt)
+				continue;
+			idx = pfn - ctx->wralloc_pfn_base;
+			while (cnt--) {
+				if (test_and_clear_bit(idx, ctx->wralloc_bm))
+					pages++;
+				idx++;
+			}
+		}
+	}
+
+	if (pages)
+		cram_wralloc_release_pages(ctx, pages);
 }
 
 /*
@@ -232,6 +383,7 @@ static int cram_report_pages(struct page_reporting_dev_info *prdev,
 		return rc;
 	}
 	atomic_long_add(collected, &ctx->trim_ok);
+	cram_wralloc_release_blocks(ctx, blocks, n);
 	mem_credit_replenish(&ctx->credits);
 	return 0;
 }
@@ -290,6 +442,8 @@ static void cxl_cram_sweep_fn(struct work_struct *work)
 			dev_info(ctx->cxlds->dev,
 				 "node %d trim quarantine lifted (rd %u == wr %u)\n",
 				 ctx->nid, rd, wr);
+			cram_wralloc_release_blocks(ctx, ctx->sweep_blocks,
+						    ctx->held_blocks);
 			cxl_cram_release_held(ctx);
 			mem_credit_replenish(&ctx->credits);
 			did_work = true;
@@ -334,6 +488,8 @@ static void cxl_cram_sweep_fn(struct work_struct *work)
 				} else {
 					atomic_long_add(collected,
 							&ctx->trim_ok);
+					cram_wralloc_release_blocks(ctx,
+								    ctx->sweep_blocks, n);
 					mem_credit_replenish(&ctx->credits);
 					did_work = true;
 				}
@@ -381,13 +537,15 @@ static bool cxl_cram_drain_demotion(struct cxl_cram_ctx *ctx)
 /**
  * cxl_cram_node_register() - hotplug the region as a private NUMA node
  * @ctx: device context
+ * @provision: WRITE_CONTROLLED/WRITEABLE placement policy
  *
  * Binds the node to a CRAM memory type, registers the node owner and
  * hotplugs the region online-movable.
  *
  * Return: 0 on success, -errno otherwise.
  */
-int cxl_cram_node_register(struct cxl_cram_ctx *ctx)
+int cxl_cram_node_register(struct cxl_cram_ctx *ctx,
+			   enum cram_provision provision)
 {
 	struct memory_dev_type *mtype;
 	int adist, rc;
@@ -395,6 +553,8 @@ int cxl_cram_node_register(struct cxl_cram_ctx *ctx)
 	/* Pin the core for the node's lifetime. */
 	if (!try_module_get(THIS_MODULE))
 		return -ENODEV;
+
+	ctx->provision = provision;
 
 	adist = CRAM_DEFAULT_ADISTANCE;
 	mt_calc_adistance(ctx->nid, &adist);
@@ -406,10 +566,39 @@ int cxl_cram_node_register(struct cxl_cram_ctx *ctx)
 	init_node_memory_type(ctx->nid, mtype);
 	ctx->mtype = mtype;
 
+	/*
+	 * WRITEABLE needs per-pfn provenance to tell wralloc pages from
+	 * demotion pages at trim time.  Allocate before hotplug.
+	 */
+	if (provision == CRAM_PROV_WRITEABLE) {
+		ctx->wralloc_pfn_base = PHYS_PFN(ctx->range.start);
+		ctx->wralloc_pfn_cnt = range_len(&ctx->range) >> PAGE_SHIFT;
+		ctx->wralloc_bm = bitmap_zalloc(ctx->wralloc_pfn_cnt,
+						GFP_KERNEL | __GFP_NOWARN);
+		if (!ctx->wralloc_bm) {
+			rc = -ENOMEM;
+			goto err_memtype;
+		}
+	}
+
+	/*
+	 * The node service set.  WRITEABLE regions allow both controlled
+	 * and CPU-writable placements; WRITE_CONTROLLED regions refuse
+	 * CPU-writable placements outright.
+	 */
 	ctx->np.owner = ctx;
 	ctx->np.caps = CRAM_NP_CAPS;
 	ctx->np.allow_placement = cram_np_allow_placement;
 	ctx->np.placement_done = cram_np_placement_done;
+	ctx->np.wralloc_reserve = cram_np_wralloc_reserve;
+	switch (provision) {
+	case CRAM_PROV_WRITEABLE:
+		ctx->np.wralloc_commit = cram_np_wralloc_commit;
+		ctx->np.wralloc_abort = cram_np_wralloc_abort;
+		break;
+	case CRAM_PROV_WRITE_CONTROLLED:
+		break;
+	}
 
 	/*
 	 * Trim resources are allocated before the node is hotplugged so a
@@ -502,6 +691,9 @@ err_arrays:
 	ctx->sweep_blocks = NULL;
 	kfree(ctx->sweep_ranges);
 	ctx->sweep_ranges = NULL;
+err_memtype:
+	bitmap_free(ctx->wralloc_bm);
+	ctx->wralloc_bm = NULL;
 	clear_node_memory_type(ctx->nid, mtype);
 err_module:
 	module_put(THIS_MODULE);
@@ -519,6 +711,7 @@ err_module:
  */
 int cxl_cram_node_unregister(struct cxl_cram_ctx *ctx)
 {
+	long held;
 	int rc;
 
 	/*
@@ -563,6 +756,21 @@ int cxl_cram_node_unregister(struct cxl_cram_ctx *ctx)
 	 */
 	if (!cxl_cram_drain_demotion(ctx))
 		return -EBUSY;
+
+	/*
+	 * The node is offline, so no wralloc grant can still be in flight.
+	 * Retire whatever held entries remain before detaching the client;
+	 * they only kept the gate closed for allocations that can no longer
+	 * target this node.
+	 */
+	held = atomic_long_read(&ctx->wralloc_client.st.held);
+	if (held > 0) {
+		unsigned long per = cram_wralloc_page_cost(ctx);
+
+		mem_credit_end(&ctx->wralloc_client, ctx->wralloc_rate,
+			       (unsigned long)held / per);
+	}
+	mem_credit_client_unregister(&ctx->wralloc_client);
 	mem_credit_client_unregister(&ctx->demotion_client);
 
 	if (ctx->trim_wq) {
@@ -575,6 +783,8 @@ int cxl_cram_node_unregister(struct cxl_cram_ctx *ctx)
 	ctx->sweep_blocks = NULL;
 	kfree(ctx->sweep_ranges);
 	ctx->sweep_ranges = NULL;
+	bitmap_free(ctx->wralloc_bm);
+	ctx->wralloc_bm = NULL;
 
 	kswapd_stop(ctx->nid);
 	clear_node_memory_type(ctx->nid, ctx->mtype);
