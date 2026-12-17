@@ -1326,16 +1326,16 @@ static void dso_cache__free(struct dso *dso)
 	up_write(&dso__data(dso)->lock);
 }
 
-static struct dso_cache *__dso_cache__find(struct dso *dso,
-					   struct dso_data_entry *entry,
-					   u64 offset)
+static struct dso_cache *
+__dso_cache__find_locked(struct dso *dso __maybe_unused,
+			 struct dso_data_entry *entry, u64 offset)
+	__must_hold_shared(&dso__data(dso)->lock)
 {
 	const struct rb_root *root = &entry->cache;
 	struct rb_node * const *p = &root->rb_node;
 	const struct rb_node *parent = NULL;
 	struct dso_cache *cache;
 
-	down_read(&dso__data(dso)->lock);
 	while (*p != NULL) {
 		u64 end;
 
@@ -1348,10 +1348,19 @@ static struct dso_cache *__dso_cache__find(struct dso *dso,
 		else if (offset >= end)
 			p = &(*p)->rb_right;
 		else
-			goto out;
+			return cache;
 	}
-	cache = NULL;
-out:
+	return NULL;
+}
+
+static struct dso_cache *__dso_cache__find(struct dso *dso,
+					   struct dso_data_entry *entry,
+					   u64 offset)
+{
+	struct dso_cache *cache;
+
+	down_read(&dso__data(dso)->lock);
+	cache = __dso_cache__find_locked(dso, entry, offset);
 	up_read(&dso__data(dso)->lock);
 	return cache;
 }
@@ -1525,8 +1534,9 @@ static ssize_t cached_io(struct dso *dso, struct machine *machine,
 		ssize_t ret;
 
 		ret = dso_cache_io(dso, machine, entry, offset, p, size, out);
+		/* Keep the data already copied from earlier pages. */
 		if (ret < 0)
-			return ret;
+			return r ? r : ret;
 
 		/* Reached EOF, return what we have. */
 		if (!ret)
@@ -1677,18 +1687,69 @@ static ssize_t data_read_write_offset(struct dso *dso, struct machine *machine,
 	struct dso_data_entry *entry;
 	u64 fsize;
 
+	if (size < 0)
+		return -1;
+
 	if (dso__data_status(dso, type) == DSO_DATA_STATUS_ERROR)
 		return -1;
+
+	if (out && size) {
+		struct dso_cache *cache;
+		ssize_t r = 0, ret;
+
+		down_read(&dso__data(dso)->lock);
+		entry = dso_data__find_entry(dso, type);
+		if (entry && entry->file_size) {
+			if (offset > entry->file_size || offset + size < offset) {
+				up_read(&dso__data(dso)->lock);
+				return -1;
+			}
+			if ((u64)size > entry->file_size - offset)
+				size = entry->file_size - offset;
+			while (size) {
+				cache = __dso_cache__find_locked(dso, entry,
+								 offset);
+				if (!cache)
+					break;
+				ret = dso_cache__memcpy(cache, offset, data,
+							size, true);
+				if (!ret) {
+					up_read(&dso__data(dso)->lock);
+					return r;
+				}
+				if (WARN_ON_ONCE(ret > size)) {
+					up_read(&dso__data(dso)->lock);
+					return -1;
+				}
+				r += ret;
+				data += ret;
+				offset += ret;
+				size -= ret;
+			}
+			up_read(&dso__data(dso)->lock);
+			if (!size)
+				return r;
+			ret = cached_io(dso, machine, entry, offset, data, size,
+					true);
+			/* Keep the cached data if a later page fails. */
+			if (ret < 0)
+				return r ? r : ret;
+			return r + ret;
+		}
+		up_read(&dso__data(dso)->lock);
+	}
 
 	if (__dso__data_file_size(dso, machine, type, &entry, &fsize))
 		return -1;
 
 	/* Check the offset sanity. */
-	if (offset > fsize)
+	if (offset > fsize || offset + size < offset)
 		return -1;
 
-	if (offset + size < offset)
-		return -1;
+	if ((u64)size > fsize - offset)
+		size = fsize - offset;
+	if (!size)
+		return 0;
 
 	return cached_io(dso, machine, entry, offset, data, size, out);
 }
