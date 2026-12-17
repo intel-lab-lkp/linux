@@ -24,6 +24,8 @@ struct pglist_data;
 /* POLICY bits share caps; CAPs grow from the low end, POLICYs from here. */
 /* anon base pages map read-only; a write must COW-promote off-node */
 #define NODE_PRIVATE_POLICY_WRITE_FENCE	(1UL << (BITS_PER_LONG - 1))
+/* the owner gates capacity, not the free list: pin zone watermarks to zero */
+#define NODE_PRIVATE_POLICY_CREDIT_CAPACITY	(1UL << (BITS_PER_LONG - 2))
 
 /**
  * struct node_private - Per-node container for N_MEMORY_PRIVATE nodes
@@ -337,6 +339,21 @@ static inline bool node_write_fenced(int nid)
 	return ret;
 }
 
+/* Check if the driver controls this node's capacity, not its free pages. */
+static inline bool node_pins_watermark(int nid)
+{
+	struct node_private *np;
+	bool ret;
+
+	if (!node_state(nid, N_MEMORY_PRIVATE))
+		return false;
+	rcu_read_lock();
+	np = rcu_dereference(NODE_DATA(nid)->node_private);
+	ret = np && (np->caps & NODE_PRIVATE_POLICY_CREDIT_CAPACITY);
+	rcu_read_unlock();
+	return ret;
+}
+
 #else /* !CONFIG_NUMA */
 
 static inline bool folio_is_private_node(struct folio *folio)
@@ -410,6 +427,11 @@ static inline bool node_allows_ltpin(int nid)
 }
 
 static inline bool node_write_fenced(int nid)
+{
+	return false;
+}
+
+static inline bool node_pins_watermark(int nid)
 {
 	return false;
 }
