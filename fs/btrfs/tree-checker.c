@@ -1326,6 +1326,17 @@ static int check_inode_item(struct extent_buffer *leaf,
 			return -EUCLEAN;
 		}
 	}
+
+	if (unlikely((S_ISCHR(mode) || S_ISBLK(mode) || S_ISFIFO(mode) || S_ISSOCK(mode)) &&
+		     (btrfs_inode_size(leaf, iitem) != 0 ||
+		      btrfs_inode_nbytes(leaf, iitem) != 0))) {
+		inode_item_err(leaf, slot,
+"invalid inode size and nbytes: size %llu nbytes %llu expect 0 for char/blk/fifo/sock files",
+			       btrfs_inode_size(leaf, iitem),
+			       btrfs_inode_nbytes(leaf, iitem));
+		return -EUCLEAN;
+	}
+
 	if (unlikely(S_ISDIR(mode) && btrfs_inode_nlink(leaf, iitem) > 1)) {
 		inode_item_err(leaf, slot,
 		       "invalid nlink: has %u expect no more than 1 for dir",
