@@ -621,13 +621,7 @@ u64 kvm_get_vtcr(u64 mmfr0, u64 mmfr1, u32 phys_shift)
 
 	vtcr |= FIELD_PREP(VTCR_EL2_PS, kvm_get_parange(mmfr0));
 	vtcr |= FIELD_PREP(VTCR_EL2_T0SZ, (UL(64) - phys_shift));
-	/*
-	 * Use a minimum 2 level page table to prevent splitting
-	 * host PMD huge pages at stage2.
-	 */
 	lvls = stage2_pgtable_levels(phys_shift);
-	if (lvls < 2)
-		lvls = 2;
 
 	/*
 	 * When LPA2 is enabled, the HW supports an extra level of translation

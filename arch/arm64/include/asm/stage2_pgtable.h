@@ -8,6 +8,7 @@
 #ifndef __ARM64_S2_PGTABLE_H_
 #define __ARM64_S2_PGTABLE_H_
 
+#include <linux/minmax.h>
 #include <linux/pgtable.h>
 
 /*
@@ -19,8 +20,11 @@
  * IPA_SHIFT at stage2 expected by the hardware can be calculated using
  * the same logic used for the (non-collapsible) stage1 page tables but for
  * (IPA_SHIFT - 4).
+ *
+ * Use a minimum 2 level page table to prevent splitting host PMD huge pages
+ * at stage2.
  */
-#define stage2_pgtable_levels(ipa)	ARM64_HW_PGTABLE_LEVELS((ipa) - 4)
+#define stage2_pgtable_levels(ipa)	max(ARM64_HW_PGTABLE_LEVELS((ipa) - 4), 2)
 #define kvm_stage2_levels(mmu)		VTCR_EL2_LVLS((mmu)->vtcr)
 
 /*
