@@ -6746,6 +6746,63 @@ nfsd_break_deleg_cb(struct file_lease *fl)
 }
 
 /**
+ * nfsd4_recall_own_deleg_times - recall a client's own timestamp delegation
+ * @clp: the client sending a plain SETATTR of time_access or time_modify
+ * @inode: the file whose times the SETATTR sets
+ *
+ * A plain time set, by the holder of a timestamp delegation (e.g. root
+ * running touch -d), can move a time back or forward. The holder takes
+ * the new time into its own copy only once it processes the reply, so its
+ * times from a CB_GETATTR answered before that, or from a SETATTR of
+ * delegated times sent before it, are older. Vetting against the
+ * grant-time values can accept them, and they would undo the set.
+ *
+ * The holder's own SETATTR doesn't break its lease, so recall the
+ * delegation here, as a conflicting access would. The caller returns
+ * NFS4ERR_DELAY, and the holder retries the set once it has returned the
+ * delegation. Its DELEGRETURN applies its times before the set, and once
+ * the delegation is unhashed, no holder time is applied. The caller must
+ * first check that the set is permitted, so that a request that would
+ * fail recalls nothing.
+ *
+ * Return: true if @clp holds a timestamp delegation on @inode, which is
+ * now being recalled.
+ */
+bool nfsd4_recall_own_deleg_times(struct nfs4_client *clp, struct inode *inode)
+{
+	struct file_lock_context *ctx = locks_inode_context(inode);
+	struct nfs4_delegation *dp;
+	struct file_lease *fl;
+	bool found = false;
+
+	/* As break_lease() does, don't take flc_lock for no lease */
+	if (!clp || !ctx || list_empty_careful(&ctx->flc_lease))
+		return false;
+	spin_lock(&ctx->flc_lock);
+	for_each_file_lock(fl, &ctx->flc_lease) {
+		if (fl->fl_lmops != &nfsd_lease_mng_ops)
+			continue;
+		dp = fl->c.flc_owner;
+		if (dp->dl_stid.sc_client != clp ||
+		    !deleg_attrs_deleg(dp->dl_type))
+			continue;
+		/*
+		 * As __break_lease() does, under flc_lock. Once a recall has
+		 * been sent, dl_time is set and the laundromat revokes the
+		 * delegation if it isn't returned, so a retried SETATTR
+		 * needn't send another. Until then, as when the backchannel
+		 * was down, a retry sends it again.
+		 */
+		if (!READ_ONCE(dp->dl_time))
+			nfsd_break_deleg_cb(fl);
+		found = true;
+		break;
+	}
+	spin_unlock(&ctx->flc_lock);
+	return found;
+}
+
+/**
  * nfsd_breaker_owns_lease - Check if lease conflict was resolved
  * @fl: Lock state to check
  *

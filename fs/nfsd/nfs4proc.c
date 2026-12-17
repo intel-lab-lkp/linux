@@ -1429,6 +1429,27 @@ nfsd4_deleg_set_times(struct svc_rqst *rqstp, struct svc_fh *fhp,
 	return nfserrno(host_err);
 }
 
+/*
+ * Would nfsd_setattr() let the caller set the times in @valid? The same
+ * checks, made before a time set recalls the caller's own delegation, so
+ * that a set that will fail doesn't recall it.
+ */
+static bool nfsd4_may_set_times(struct svc_rqst *rqstp, struct svc_fh *fhp,
+				unsigned int valid)
+{
+	int accmode = NFSD_MAY_SATTR | NFSD_MAY_OWNER_OVERRIDE;
+
+	/* An explicit time takes ownership, as setattr_prepare() checks */
+	if (valid & (ATTR_ATIME_SET | ATTR_MTIME_SET)) {
+		if (!inode_owner_or_capable(&nop_mnt_idmap,
+					    d_inode(fhp->fh_dentry)))
+			return false;
+	} else {
+		accmode |= NFSD_MAY_WRITE;
+	}
+	return fh_verify(rqstp, fhp, 0, accmode) == nfs_ok;
+}
+
 static __be32
 nfsd4_setattr(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 	      union nfsd4_op_u *u)
@@ -1517,6 +1538,21 @@ nfsd4_setattr(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 		}
 
 		inode = cstate->current_fh.fh_dentry->d_inode;
+		/*
+		 * A holder's copies of its delegated times stay stale until
+		 * it takes this reply, so have it return the delegation
+		 * before setting them. Not when the request also sets
+		 * delegated times: they need the delegation, so a retry
+		 * after the return could never succeed.
+		 */
+		if (!deleg_bits &&
+		    (setattr->sa_iattr.ia_valid & (ATTR_ATIME | ATTR_MTIME)) &&
+		    nfsd4_may_set_times(rqstp, &cstate->current_fh,
+					setattr->sa_iattr.ia_valid) &&
+		    nfsd4_recall_own_deleg_times(cstate->clp, inode)) {
+			status = nfserr_jukebox;
+			goto out;
+		}
 		status = nfsd4_acl_to_attr(S_ISDIR(inode->i_mode) ? NF4DIR : NF4REG,
 					   setattr->sa_acl, &attrs);
 		if (status)

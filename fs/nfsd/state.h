@@ -387,6 +387,7 @@ static inline bool deleg_attrs_deleg(u32 dl_type)
 
 bool nfsd4_vet_deleg_time(struct timespec64 *cb, const struct timespec64 *orig,
 			  const struct timespec64 *now);
+bool nfsd4_recall_own_deleg_times(struct nfs4_client *clp, struct inode *inode);
 
 #define cb_to_delegation(cb) \
 	container_of(cb, struct nfs4_delegation, dl_recall)
