@@ -1067,10 +1067,13 @@ static int hidg_set_alt(struct usb_function *f, unsigned intf, unsigned alt)
 		}
 		hidg->in_ep->driver_data = hidg;
 
-		req_in = hidg_alloc_ep_req(hidg->in_ep, hidg->report_length);
-		if (!req_in) {
-			status = -ENOMEM;
-			goto disable_ep_in;
+		if (!hidg->req) {
+			req_in = hidg_alloc_ep_req(hidg->in_ep,
+						   hidg->report_length);
+			if (!req_in) {
+				status = -ENOMEM;
+				goto disable_ep_in;
+			}
 		}
 	}
 
@@ -1119,7 +1122,7 @@ static int hidg_set_alt(struct usb_function *f, unsigned intf, unsigned alt)
 	hidg->disabled = false;
 	spin_unlock_irqrestore(&hidg->read_spinlock, flags);
 
-	if (hidg->in_ep != NULL) {
+	if (req_in) {
 		spin_lock_irqsave(&hidg->write_spinlock, flags);
 		hidg->req = req_in;
 		hidg->write_pending = 0;
