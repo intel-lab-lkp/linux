@@ -520,8 +520,8 @@ test_producer()
 
 	ensure_file "$producer_dir/producer_state" "exist" "600"
 	ensure_write_succ "$producer_dir/producer_state" "on" "valid input"
-	ensure_write_succ "$producer_dir/producer_state" "submit" "valid input"
-	ensure_write_succ "$producer_dir/producer_state" "off" "valid input"
+	ensure_write_fail "$producer_dir/producer_state" "submit" \
+		"empty range"
 	ensure_write_fail "$producer_dir/producer_state" "foo" "invalid input"
 
 	ensure_file "$producer_dir/addr_start" "exist" "600"
@@ -533,6 +533,16 @@ test_producer()
 	ensure_write_succ "$producer_dir/addr_end" 123 "valid input"
 	ensure_write_fail "$producer_dir/addr_end" foo "uinvalid input"
 	ensure_write_fail "$producer_dir/addr_end" "1.23" "uinvalid input"
+
+	ensure_write_fail "$producer_dir/producer_state" "submit" \
+		"empty range"
+	ensure_write_succ "$producer_dir/addr_end" 122 "valid input"
+	ensure_write_fail "$producer_dir/producer_state" "submit" \
+		"inverted range"
+	ensure_write_succ "$producer_dir/addr_end" 456 "valid input"
+	ensure_write_succ "$producer_dir/producer_state" "submit" \
+		"valid input"
+	ensure_write_succ "$producer_dir/producer_state" "off" "valid input"
 }
 
 test_producers()
