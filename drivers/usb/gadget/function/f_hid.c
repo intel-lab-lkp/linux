@@ -1121,6 +1121,13 @@ static int hidg_set_alt(struct usb_function *f, unsigned intf, unsigned alt)
 
 	if (hidg->in_ep != NULL) {
 		spin_lock_irqsave(&hidg->write_spinlock, flags);
+		/*
+		 * A repeated SET_INTERFACE reaches us without hidg_disable()
+		 * in between, so the request from the previous call is still
+		 * here. Free it unless a writer owns it, like hidg_disable().
+		 */
+		if (hidg->req && !hidg->write_pending)
+			free_ep_req(hidg->in_ep, hidg->req);
 		hidg->req = req_in;
 		hidg->write_pending = 0;
 		spin_unlock_irqrestore(&hidg->write_spinlock, flags);
