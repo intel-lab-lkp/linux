@@ -205,6 +205,8 @@ void klp_update_patch_state(struct task_struct *task)
 static int klp_check_stack_func(struct klp_func *func, unsigned long *entries,
 				unsigned int nr_entries)
 {
+	unsigned long old_addr = (unsigned long)func->old_func;
+	unsigned long old_size = func->old_size;
 	unsigned long func_addr, func_size, address;
 	struct klp_ops *ops;
 	int i;
@@ -225,8 +227,8 @@ static int klp_check_stack_func(struct klp_func *func, unsigned long *entries,
 
 		if (list_is_singular(&ops->func_stack)) {
 			/* original function */
-			func_addr = (unsigned long)func->old_func;
-			func_size = func->old_size;
+			func_addr = old_addr;
+			func_size = old_size;
 		} else {
 			/* previously patched function */
 			struct klp_func *prev;
@@ -241,6 +243,16 @@ static int klp_check_stack_func(struct klp_func *func, unsigned long *entries,
 		address = entries[i];
 
 		if (address >= func_addr && address < func_addr + func_size)
+			return -EAGAIN;
+
+		/*
+		 * A task preempted inside klp_ftrace_handler() or ftrace_caller
+		 * before the return address slot is updated still has
+		 * func->old_func on its stack even after
+		 * ftrace_regs_set_instruction_pointer() redirected it to
+		 * func->new_func (or prev->new_func).
+		 */
+		if (address >= old_addr && address < old_addr + old_size)
 			return -EAGAIN;
 	}
 
