@@ -511,7 +511,7 @@ static int peak_usb_start(struct peak_usb_device *dev)
 			break;
 		}
 
-		buf = kmalloc(dev->adapter->tx_buffer_size, GFP_KERNEL);
+		buf = kzalloc(dev->adapter->tx_buffer_size, GFP_KERNEL);
 		if (!buf) {
 			usb_free_urb(urb);
 			err = -ENOMEM;
@@ -733,7 +733,7 @@ static int peak_usb_restart(struct peak_usb_device *dev)
 		return -ENOMEM;
 
 	/* also allocate enough space for the commands to send */
-	buf = kmalloc(PCAN_USB_MAX_CMD_LEN, GFP_ATOMIC);
+	buf = kzalloc(PCAN_USB_MAX_CMD_LEN, GFP_ATOMIC);
 	if (!buf) {
 		usb_free_urb(urb);
 		return -ENOMEM;
