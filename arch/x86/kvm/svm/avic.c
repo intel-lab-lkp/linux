@@ -176,12 +176,19 @@ static void avic_activate_vmcb(struct vcpu_svm *svm)
 	struct vmcb *vmcb = svm->vmcb01.ptr;
 	struct kvm_vcpu *vcpu = &svm->vcpu;
 
-	vmcb->control.int_ctl &= ~(AVIC_ENABLE_MASK | X2APIC_MODE_MASK);
+	/*
+	 * Clear any stale VINTR state before enabling AVIC; hardware ignores
+	 * V_IRQ et al. while AVIC is active, and avic_deactivate_vmcb() relies
+	 * on INTERCEPT_VINTR being clear when no IRQ window is armed.
+	 */
+	vmcb->control.int_ctl &= ~(AVIC_ENABLE_MASK | X2APIC_MODE_MASK |
+				   V_IRQ_INJECTION_BITS_MASK);
 	vmcb->control.avic_physical_id &= ~AVIC_PHYSICAL_MAX_INDEX_MASK;
 	vmcb->control.avic_physical_id |= avic_get_max_physical_id(vcpu);
 	vmcb->control.int_ctl |= AVIC_ENABLE_MASK;
 
 	svm_clr_intercept(svm, INTERCEPT_CR8_WRITE);
+	svm_clr_intercept(svm, INTERCEPT_VINTR);
 
 	/*
 	 * Flush the TLB when enabling (x2)AVIC and when transitioning between
@@ -235,6 +242,15 @@ static void avic_deactivate_vmcb(struct vcpu_svm *svm)
 	struct vmcb *vmcb = svm->vmcb01.ptr;
 
 	vmcb->control.int_ctl &= ~(AVIC_ENABLE_MASK | X2APIC_MODE_MASK);
+
+	/*
+	 * AMD hardware may write V_IRQ=1 back to vmcb01 on #VMEXIT while AVIC
+	 * is enabled.  Clear any stale VINTR state when no KVM interrupt window
+	 * is armed on vmcb01.
+	 */
+	if (!vmcb_is_intercept(&vmcb->control, INTERCEPT_VINTR))
+		vmcb->control.int_ctl &= ~V_IRQ_INJECTION_BITS_MASK;
+
 	vmcb->control.avic_physical_id &= ~AVIC_PHYSICAL_MAX_INDEX_MASK;
 
 	if (!is_sev_es_guest(&svm->vcpu))
