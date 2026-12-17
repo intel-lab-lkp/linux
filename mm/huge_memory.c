@@ -5024,6 +5024,9 @@ static int split_huge_pages_pid(int pid, unsigned long vaddr_start,
 			mapping = folio->mapping;
 			target_order = max(new_order,
 					   mapping_min_folio_order(mapping));
+		} else if (new_order == 1) {
+			/* order-1 is not supported for anonymous THP. */
+			goto next;
 		}
 
 		if (target_order >= folio_order(folio))
