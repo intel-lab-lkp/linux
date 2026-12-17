@@ -88,6 +88,10 @@ static struct klp_func *klp_find_func(struct klp_object *obj,
 	struct klp_func *func;
 
 	klp_for_each_func(obj, func) {
+		/* It doesn't stand in for a function that is patched. */
+		if (func->stack_only)
+			continue;
+
 		/*
 		 * Besides identical old_sympos, also consider old_sympos
 		 * of 0 and 1 are identical.
@@ -577,6 +581,17 @@ static struct klp_func *klp_alloc_func_nop(struct klp_func *old_func,
 	return func;
 }
 
+static bool klp_is_object_stack_only(struct klp_object *old_obj)
+{
+	struct klp_func *old_func;
+
+	klp_for_each_func(old_obj, old_func)
+		if (!old_func->stack_only)
+			return false;
+
+	return true;
+}
+
 static int klp_add_object_nops(struct klp_patch *patch,
 			       struct klp_object *old_obj)
 {
@@ -586,12 +601,23 @@ static int klp_add_object_nops(struct klp_patch *patch,
 	obj = klp_find_object(patch, old_obj);
 
 	if (!obj) {
+		/*
+		 * Do not create nop klp_object for old_obj which contains
+		 * stack_only functions only.
+		 */
+		if (klp_is_object_stack_only(old_obj))
+			return 0;
+
 		obj = klp_alloc_object_dynamic(old_obj->name, patch);
 		if (!obj)
 			return -ENOMEM;
 	}
 
 	klp_for_each_func(old_obj, old_func) {
+		/* Nothing is patched, so there is nothing to revert. */
+		if (old_func->stack_only)
+			continue;
+
 		func = klp_find_func(obj, old_func);
 		if (func)
 			continue;
@@ -805,19 +831,44 @@ void klp_free_replaced_patches_async(struct klp_patch *new_patch)
 
 static int klp_init_func(struct klp_object *obj, struct klp_func *func)
 {
-	/*
-	 * NOPs get the address later. The patched module must be loaded,
-	 * see klp_init_object_loaded().
-	 */
-	if (!func->new_func && !func->nop)
-		return -EINVAL;
+	if (func->stack_only) {
+		/* Either of them may be missing, but not both. */
+		if (!func->old_name && !func->new_func)
+			return -EINVAL;
+	} else {
+		/*
+		 * NOPs get the address later. The patched module must be
+		 * loaded, see klp_init_object_loaded().
+		 */
+		if (!func->new_func && !func->nop)
+			return -EINVAL;
+	}
 
-	if (strlen(func->old_name) >= KSYM_NAME_LEN)
+	if (func->old_name && strlen(func->old_name) >= KSYM_NAME_LEN)
 		return -EINVAL;
 
 	INIT_LIST_HEAD(&func->stack_node);
 	func->patched = false;
 	func->transition = false;
+
+	if (func->stack_only) {
+		/*
+		 * The new code is in the live patch module, so look up its
+		 * size now.  The stack check of another live patch may look
+		 * for it before the patched object is loaded, see
+		 * klp_init_enabled_stack_only(), so it must not change later.
+		 */
+		if (func->new_func &&
+		    !kallsyms_lookup_size_offset((unsigned long)func->new_func,
+						 &func->new_size, NULL)) {
+			pr_err("kallsyms size lookup failed for stack_only new code in '%s'\n",
+			       klp_is_module(obj) ? obj->name : "vmlinux");
+			return -ENOENT;
+		}
+
+		/* Nothing is patched, and there may be no name to show. */
+		return 0;
+	}
 
 	/* The format for the sysfs directory is <function,sympos> where sympos
 	 * is the nth occurrence of this symbol in kallsyms for the patched
@@ -885,19 +936,26 @@ static int klp_init_object_loaded(struct klp_patch *patch,
 	}
 
 	klp_for_each_func(obj, func) {
-		ret = klp_find_object_symbol(obj->name, func->old_name,
-					     func->old_sympos,
-					     (unsigned long *)&func->old_func);
-		if (ret)
-			return ret;
+		/* A stack_only function may have no old code to look for. */
+		if (func->old_name) {
+			ret = klp_find_object_symbol(obj->name, func->old_name,
+						     func->old_sympos,
+						     (unsigned long *)&func->old_func);
+			if (ret)
+				return ret;
 
-		ret = kallsyms_lookup_size_offset((unsigned long)func->old_func,
-						  &func->old_size, NULL);
-		if (!ret) {
-			pr_err("kallsyms size lookup failed for '%s'\n",
-			       func->old_name);
-			return -ENOENT;
+			ret = kallsyms_lookup_size_offset((unsigned long)func->old_func,
+							  &func->old_size, NULL);
+			if (!ret) {
+				pr_err("kallsyms size lookup failed for '%s'\n",
+				       func->old_name);
+				return -ENOENT;
+			}
 		}
+
+		/* klp_init_func() looked up the new code of stack_only ones. */
+		if (func->stack_only)
+			continue;
 
 		if (func->nop)
 			func->new_func = func->old_func;
@@ -1015,6 +1073,7 @@ static int klp_init_patch(struct klp_patch *patch)
 static int __klp_disable_patch(struct klp_patch *patch)
 {
 	struct klp_object *obj;
+	int ret;
 
 	if (WARN_ON(!patch->enabled))
 		return -EINVAL;
@@ -1022,7 +1081,9 @@ static int __klp_disable_patch(struct klp_patch *patch)
 	if (klp_transition_patch)
 		return -EBUSY;
 
-	klp_init_transition(patch, KLP_TRANSITION_UNPATCHED);
+	ret = klp_init_transition(patch, KLP_TRANSITION_UNPATCHED);
+	if (ret)
+		return ret;
 
 	klp_for_each_object(patch, obj)
 		if (obj->patched)
@@ -1057,7 +1118,11 @@ static int __klp_enable_patch(struct klp_patch *patch)
 
 	pr_notice("enabling patch '%s'\n", patch->mod->name);
 
-	klp_init_transition(patch, KLP_TRANSITION_PATCHED);
+	ret = klp_init_transition(patch, KLP_TRANSITION_PATCHED);
+	if (ret) {
+		pr_warn("failed to enable patch '%s'\n", patch->mod->name);
+		return ret;
+	}
 
 	/*
 	 * Enforce the order of the func->transition writes in
@@ -1111,7 +1176,8 @@ static int klp_check_patch(struct klp_patch *patch)
 		if (!obj->funcs)
 			return -EINVAL;
 		klp_for_each_func_static(obj, func) {
-			if (!func->old_name)
+			/* A stack_only function may have only new code. */
+			if (!func->old_name && !func->stack_only)
 				return -EINVAL;
 		}
 	}
