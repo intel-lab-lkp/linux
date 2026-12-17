@@ -938,7 +938,7 @@ static int build_gso_packet_into_tun(const FIXTURE_VARIANT(tun_vnet_udptnl) *
 	int tunnel_type = variant->tunnel_type;
 	int payload_len = variant->data_size;
 	int gso_size = variant->gso_size;
-	uint8_t *outer_udph, *cur = buf;
+	uint8_t *outer_udph, *inner_udph, *cur = buf;
 	void *sip, *dip, *smac, *dmac;
 	bool is_tap = variant->is_tap;
 
@@ -983,10 +983,19 @@ static int build_gso_packet_into_tun(const FIXTURE_VARIANT(tun_vnet_udptnl) *
 	else
 		cur += build_ipv6_header(cur, IPPROTO_UDP, 0, pktlen, dip, sip);
 
+	inner_udph = cur;
 	cur += build_udp_packet(cur, UDP_DST_PORT, UDP_SRC_PORT, payload_len,
 				inner_family, false);
 
 	build_udp_packet_csum(outer_udph, outer_family, false);
+
+	/* The virtio header asks for the inner checksum
+	 * (VIRTIO_NET_HDR_F_NEEDS_CSUM): the field then holds the sum of
+	 * the pseudo-header, which whoever completes the checksum starts
+	 * from.  The outer checksum above was taken over the completed
+	 * inner one, as local checksum offload would have it.
+	 */
+	build_udp_packet_csum(inner_udph, inner_family, true);
 
 	return cur - buf;
 }

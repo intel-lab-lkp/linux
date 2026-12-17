@@ -334,9 +334,16 @@ static inline void build_udp_packet_csum(uint8_t *buf, int family,
 	sum = add_csum(buf - 2 * ipalen, 2 * ipalen);
 	sum += htons(IPPROTO_UDP) + udph->len;
 
-	if (!csum_off)
-		sum += add_csum(buf, udph->len);
+	if (csum_off) {
+		/* Left for the kernel to complete: the field holds the sum
+		 * of the pseudo-header, not its complement.
+		 */
+		udph->check = ~finish_ip_csum(sum);
+		return;
+	}
 
+	udph->check = 0;
+	sum += add_csum(buf, ntohs(udph->len));
 	udph->check = finish_ip_csum(sum);
 }
 
