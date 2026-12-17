@@ -923,11 +923,9 @@ void ath_offchannel_next(struct ath_softc *sc)
 		sc->sched.wait_switch = false;
 		spin_unlock_bh(&sc->chan_lock);
 
+		sc->offchannel.state = ATH_OFFCHANNEL_IDLE;
 		ath_chanctx_switch(sc, ath_chanctx_get_oper_chan(sc, false),
 				   NULL);
-		sc->offchannel.state = ATH_OFFCHANNEL_IDLE;
-		if (sc->ps_idle)
-			ath_cancel_work(sc);
 	}
 }
 
@@ -1198,10 +1196,10 @@ static void ath_offchannel_channel_change(struct ath_softc *sc)
 		ath_scan_channel_start(sc);
 		break;
 	case ATH_OFFCHANNEL_IDLE:
-		if (!sc->offchannel.scan_req)
-			return;
-
-		ath_scan_complete(sc, false);
+		if (sc->offchannel.scan_req)
+			ath_scan_complete(sc, false);
+		else if (sc->ps_idle)
+			ath_cancel_work(sc);
 		break;
 	case ATH_OFFCHANNEL_ROC_START:
 		if (sc->cur_chan != &sc->offchannel.chan)
