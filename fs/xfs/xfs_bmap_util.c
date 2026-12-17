@@ -147,13 +147,18 @@ xfs_getbmap_report_one(
 	struct getbmapx		*bmv,
 	struct kgetbmap		*out,
 	int64_t			bmv_end,
-	struct xfs_bmbt_irec	*got)
+	struct xfs_bmbt_irec	*got,
+	struct xfs_reflink_shared_cache *cache)
 {
 	struct kgetbmap		*p = out + bmv->bmv_entries;
 	bool			shared = false;
 	int			error;
 
-	error = xfs_reflink_trim_around_shared(ip, got, &shared);
+	if (cache)
+		error = xfs_reflink_trim_around_shared_cached(ip, got,
+				&shared, cache);
+	else
+		error = xfs_reflink_trim_around_shared(ip, got, &shared);
 	if (error)
 		return error;
 
@@ -260,6 +265,8 @@ xfs_getbmap(
 	struct xfs_bmbt_irec	got, rec;
 	xfs_filblks_t		len;
 	struct xfs_iext_cursor	icur;
+	struct xfs_reflink_shared_cache cache = {};
+	bool			use_cache = false;
 
 	if (bmv->bmv_iflags & ~BMV_IF_VALID)
 		return -EINVAL;
@@ -329,6 +336,18 @@ xfs_getbmap(
 		else
 			max_len = XFS_ISIZE(ip);
 
+		/*
+		 * Allocate the empty transaction before taking ILOCK: the
+		 * transaction alloc is GFP_KERNEL without __GFP_NOLOCKDEP,
+		 * unlike the btree cursor alloc, and would otherwise record
+		 * an ILOCK -> fs_reclaim dependency under lockdep.  Only a
+		 * multi-entry walk of a reflinked non-realtime data fork uses
+		 * the cache, so skip the transaction otherwise.
+		 */
+		if (xfs_has_reflink(mp) && xfs_is_reflink_inode(ip) &&
+		    !XFS_IS_REALTIME_INODE(ip) && bmv->bmv_count > 2)
+			cache.tp = xfs_trans_alloc_empty(mp);
+
 		lock = xfs_ilock_data_map_shared(ip);
 		break;
 	}
@@ -346,6 +365,14 @@ xfs_getbmap(
 		error = -EINVAL;
 		goto out_unlock_ilock;
 	}
+
+	/*
+	 * The cache is set up only for a multi-entry data-fork walk of a
+	 * reflinked inode (cache.tp != NULL).  A single extent can still
+	 * report many shared/unshared boundaries, so gate on the number of
+	 * entries the caller can hold, not the extent count.
+	 */
+	use_cache = (whichfork == XFS_DATA_FORK && cache.tp != NULL);
 
 	if (bmv->bmv_length == -1) {
 		max_len = XFS_FSB_TO_BB(mp, XFS_B_TO_FSB(mp, max_len));
@@ -395,7 +422,7 @@ xfs_getbmap(
 		rec = got;
 		do {
 			error = xfs_getbmap_report_one(ip, bmv, out, bmv_end,
-					&rec);
+					&rec, use_cache ? &cache : NULL);
 			if (error || xfs_getbmap_full(bmv))
 				goto out_unlock_ilock;
 		} while (xfs_getbmap_next_rec(&rec, bno));
@@ -423,6 +450,7 @@ out_unlock_ilock:
 	xfs_iunlock(ip, lock);
 out_unlock_iolock:
 	xfs_iunlock(ip, XFS_IOLOCK_SHARED);
+	xfs_reflink_shared_cache_destroy(&cache, error);
 	return error;
 }
 
