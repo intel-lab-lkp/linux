@@ -18,6 +18,7 @@
 #include <asm/barrier.h>
 #include <asm/cpufeature.h>
 #include <linux/kvm_host.h>
+#include <linux/pm_runtime.h>
 #include <linux/vmalloc.h>
 
 #include "coresight-self-hosted-trace.h"
@@ -1593,6 +1594,12 @@ static int arm_trbe_device_probe(struct platform_device *pdev)
 
 	dev_set_drvdata(dev, drvdata);
 	drvdata->pdev = pdev;
+
+	/* Enable runtime PM as required by coresight_get_ref() */
+	ret = devm_pm_runtime_set_active_enabled(dev);
+	if (ret)
+		return ret;
+
 	ret = arm_trbe_probe_irq(pdev, drvdata);
 	if (ret)
 		return ret;
