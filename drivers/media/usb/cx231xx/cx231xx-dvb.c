@@ -1140,15 +1140,21 @@ out_free:
 
 static int dvb_fini(struct cx231xx *dev)
 {
+	struct cx231xx_dvb *dvb;
+
 	if (!dev->board.has_dvb) {
 		/* This device does not support the extension */
 		return 0;
 	}
 
-	if (dev->dvb) {
-		unregister_dvb(dev->dvb);
-		kfree(dev->dvb);
+	scoped_guard(mutex, &dev->lock) {
+		dvb = dev->dvb;
 		dev->dvb = NULL;
+	}
+
+	if (dvb) {
+		unregister_dvb(dvb);
+		kfree(dvb);
 	}
 
 	return 0;

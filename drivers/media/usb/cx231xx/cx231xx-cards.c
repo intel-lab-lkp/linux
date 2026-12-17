@@ -1939,6 +1939,7 @@ err_if:
 static void cx231xx_usb_disconnect(struct usb_interface *interface)
 {
 	struct cx231xx *dev;
+	int users;
 
 	dev = usb_get_intfdata(interface);
 	usb_set_intfdata(interface, NULL);
@@ -1976,11 +1977,13 @@ static void cx231xx_usb_disconnect(struct usb_interface *interface)
 	} else {
 	}
 
-	cx231xx_close_extension(dev);
+	users = dev->users;
 
 	mutex_unlock(&dev->lock);
 
-	if (!dev->users)
+	cx231xx_close_extension(dev);
+
+	if (!users)
 		cx231xx_release_resources(dev);
 }
 
