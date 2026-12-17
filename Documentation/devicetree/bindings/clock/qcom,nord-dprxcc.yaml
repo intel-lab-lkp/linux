@@ -4,14 +4,14 @@
 $id: http://devicetree.org/schemas/clock/qcom,nord-dprxcc.yaml#
 $schema: http://devicetree.org/meta-schemas/core.yaml#
 
-title: Qualcomm DPRX Clock & Reset Controller on Nord
+title: Qualcomm DPRX Clock & Reset Controller on Nord and Seca SoCs
 
 maintainers:
   - Taniya Das <taniya.das@oss.qualcomm.com>
 
 description: |
   Qualcomm dprx clock control module provides the clocks, and resets
-  domains on Nord.
+  domains on Nord and Seca SoCs.
 
   See also:
     include/dt-bindings/clock/qcom,nord-dprxcc.h
@@ -21,6 +21,7 @@ properties:
     enum:
       - qcom,nord-dprxcc0
       - qcom,nord-dprxcc1
+      - qcom,seca-dprxcc0
 
   clocks:
     items:
