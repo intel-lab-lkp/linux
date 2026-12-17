@@ -1678,6 +1678,7 @@ static enum hrtimer_restart iptfs_drop_timer(struct hrtimer *me)
 	struct sk_buff *skb, *next;
 	struct list_head list;
 	struct xfrm_iptfs_data *xtfs;
+	struct net_device *dev;
 	struct xfrm_state *x;
 	u32 count;
 
@@ -1704,8 +1705,10 @@ static enum hrtimer_restart iptfs_drop_timer(struct hrtimer *me)
 
 	if (count) {
 		list_for_each_entry_safe(skb, next, &list, list) {
+			dev = skb->dev;
 			skb_list_del_init(skb);
 			iptfs_input_ordered(x, skb);
+			dev_put(dev);
 		}
 	}
 
@@ -1726,6 +1729,7 @@ static int iptfs_input(struct xfrm_state *x, struct sk_buff *skb)
 {
 	struct list_head freelist, list;
 	struct xfrm_iptfs_data *xtfs = x->mode_data;
+	struct net_device *dev;
 	struct sk_buff *next;
 
 	/* Fast path for no reorder window. */
@@ -1740,18 +1744,28 @@ static int iptfs_input(struct xfrm_state *x, struct sk_buff *skb)
 	INIT_LIST_HEAD(&list);
 	INIT_LIST_HEAD(&freelist);
 
+	/* A packet saved in the window can be processed after its device is
+	 * unregistered, so hold the device until the packet is processed or
+	 * freed.
+	 */
+	dev_hold(skb->dev);
+
 	spin_lock(&xtfs->drop_lock);
 	iptfs_input_reorder(xtfs, skb, &list, &freelist);
 	spin_unlock(&xtfs->drop_lock);
 
 	list_for_each_entry_safe(skb, next, &list, list) {
+		dev = skb->dev;
 		skb_list_del_init(skb);
 		iptfs_input_ordered(x, skb);
+		dev_put(dev);
 	}
 
 	list_for_each_entry_safe(skb, next, &freelist, list) {
+		dev = skb->dev;
 		skb_list_del_init(skb);
 		kfree_skb(skb);
+		dev_put(dev);
 	}
 done:
 	/* We always have dealt with the input SKB, either we are re-using it,
@@ -2734,6 +2748,7 @@ static void iptfs_destroy_state(struct xfrm_state *x)
 	struct xfrm_iptfs_data *xtfs = x->mode_data;
 	struct sk_buff_head list;
 	struct skb_wseq *s, *se;
+	struct net_device *dev;
 	struct sk_buff *skb;
 
 	if (!xtfs)
@@ -2755,8 +2770,11 @@ static void iptfs_destroy_state(struct xfrm_state *x)
 		kfree_skb(xtfs->ra_newskb);
 
 	for (s = xtfs->w_saved, se = s + xtfs->w_savedlen; s < se; s++) {
-		if (s->skb)
+		if (s->skb) {
+			dev = s->skb->dev;
 			kfree_skb(s->skb);
+			dev_put(dev);
+		}
 	}
 
 	kfree_sensitive(xtfs->w_saved);
