@@ -2623,6 +2623,8 @@
 
 #define PCI_VENDOR_ID_HXT		0x1dbf
 
+#define PCI_VENDOR_ID_PENSANDO		0x1dd8
+
 #define PCI_VENDOR_ID_TEKRAM		0x1de1
 #define PCI_DEVICE_ID_TEKRAM_DC290	0xdc29
 

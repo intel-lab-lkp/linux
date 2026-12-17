@@ -20,7 +20,6 @@ VFIO_PCI_CORE_DEFINE_CALLBACKS(pds_vfio, struct pds_vfio_pci_device,
 			       vfio_coredev)
 
 #define PDS_VFIO_DRV_DESCRIPTION	"AMD/Pensando VFIO Device Driver"
-#define PCI_VENDOR_ID_PENSANDO		0x1dd8
 
 static void pds_vfio_recovery(struct pds_vfio_pci_device *pds_vfio)
 {
