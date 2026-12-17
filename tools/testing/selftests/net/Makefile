@@ -240,6 +240,7 @@ YNL_GENS := \
 	rt-link \
 	rt-neigh \
 	rt-route \
+	tc \
 # end of YNL_GENS
 
 include ynl.mk

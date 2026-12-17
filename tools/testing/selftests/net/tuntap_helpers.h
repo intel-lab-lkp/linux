@@ -20,6 +20,7 @@
 #include "rt-addr-user.h"
 #include "rt-neigh-user.h"
 #include "rt-link-user.h"
+#include "tc-user.h"
 
 #define GENEVE_HLEN 8
 #define PKT_DATA 0xCB
@@ -210,6 +211,115 @@ static inline int ip_link_del(const char *dev)
 
 	ret = rt_link_dellink(ys, req);
 	rt_link_dellink_req_free(req);
+err_req_alloc:
+	ynl_sock_destroy(ys);
+	return ret;
+}
+
+static inline int tc_qdisc_add(const char *dev, const char *kind,
+			       __u32 parent, __u32 handle)
+{
+	struct tc_newqdisc_req *req;
+	struct ynl_sock *ys;
+	int ret = -1;
+
+	ys = ynl_sock_create(&ynl_tc_family, NULL);
+	if (!ys)
+		return -1;
+
+	req = tc_newqdisc_req_alloc();
+	if (!req)
+		goto err_req_alloc;
+
+	tc_newqdisc_req_set_nlflags(req, NLM_F_REQUEST | NLM_F_CREATE |
+					 NLM_F_EXCL);
+	req->_hdr.tcm_ifindex = if_nametoindex(dev);
+	req->_hdr.tcm_parent = parent;
+	req->_hdr.tcm_handle = handle;
+	tc_newqdisc_req_set_kind(req, kind);
+
+	ret = tc_newqdisc(ys, req);
+	tc_newqdisc_req_free(req);
+err_req_alloc:
+	ynl_sock_destroy(ys);
+	return ret;
+}
+
+static inline int tc_qdisc_del(const char *dev, __u32 parent, __u32 handle)
+{
+	struct tc_delqdisc_req *req;
+	struct ynl_sock *ys;
+	int ret = -1;
+
+	ys = ynl_sock_create(&ynl_tc_family, NULL);
+	if (!ys)
+		return -1;
+
+	req = tc_delqdisc_req_alloc();
+	if (!req)
+		goto err_req_alloc;
+
+	tc_delqdisc_req_set_nlflags(req, NLM_F_REQUEST);
+	req->_hdr.tcm_ifindex = if_nametoindex(dev);
+	req->_hdr.tcm_parent = parent;
+	req->_hdr.tcm_handle = handle;
+
+	ret = tc_delqdisc(ys, req);
+	tc_delqdisc_req_free(req);
+err_req_alloc:
+	ynl_sock_destroy(ys);
+	return ret;
+}
+
+/* Drop, at the egress hook of @dev, every frame that has the 16 bits
+ * @val at @off bytes from its network header.  @off is a multiple of 4,
+ * and @dev has a clsact qdisc.
+ */
+static inline int tc_egress_drop_u16(const char *dev, int off, __u16 val)
+{
+	char buf[sizeof(struct tc_u32_sel) + sizeof(struct tc_u32_key)] = { 0 };
+	struct tc_gact gact = { .action = TC_ACT_SHOT };
+	struct tc_u32_sel *sel = (void *)buf;
+	struct tc_newtfilter_req *req;
+	struct tc_act_attrs *acts;
+	struct ynl_sock *ys;
+	int ret = -1;
+
+	ys = ynl_sock_create(&ynl_tc_family, NULL);
+	if (!ys)
+		return -1;
+
+	req = tc_newtfilter_req_alloc();
+	if (!req)
+		goto err_req_alloc;
+
+	/* The request numbers the actions from 0 and the kernel reads them
+	 * from 1: the first one is left empty.
+	 */
+	acts = calloc(2, sizeof(*acts));
+	if (!acts)
+		goto err_acts_alloc;
+	tc_act_attrs_set_kind(&acts[1], "gact");
+	tc_act_attrs_set_options_gact_parms(&acts[1], &gact, sizeof(gact));
+
+	sel->flags = TC_U32_TERMINAL;
+	sel->nkeys = 1;
+	sel->keys[0].mask = htonl(0xffff0000);
+	sel->keys[0].val = htonl((__u32)val << 16);
+	sel->keys[0].off = off;
+
+	tc_newtfilter_req_set_nlflags(req, NLM_F_REQUEST | NLM_F_CREATE |
+					   NLM_F_EXCL);
+	req->_hdr.tcm_ifindex = if_nametoindex(dev);
+	req->_hdr.tcm_parent = TC_H_MAKE(TC_H_CLSACT, TC_H_MIN_EGRESS);
+	req->_hdr.tcm_info = TC_H_MAKE(1 << 16, htons(ETH_P_ALL));
+	tc_newtfilter_req_set_kind(req, "u32");
+	tc_newtfilter_req_set_options_u32_sel(req, buf, sizeof(buf));
+	__tc_newtfilter_req_set_options_u32_act(req, acts, 2);
+
+	ret = tc_newtfilter(ys, req);
+err_acts_alloc:
+	tc_newtfilter_req_free(req);
 err_req_alloc:
 	ynl_sock_destroy(ys);
 	return ret;
