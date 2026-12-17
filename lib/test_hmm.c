@@ -246,6 +246,7 @@ static int dmirror_fops_release(struct inode *inode, struct file *filp)
 
 	mmu_interval_notifier_remove(&dmirror->notifier);
 
+	mutex_lock(&mdevice->migration_lock);
 	mutex_lock(&mdevice->devmem_lock);
 	if (mdevice->devmem_chunks) {
 		for (i = 0; i < mdevice->devmem_count; i++) {
@@ -256,6 +257,7 @@ static int dmirror_fops_release(struct inode *inode, struct file *filp)
 		}
 	}
 	mutex_unlock(&mdevice->devmem_lock);
+	mutex_unlock(&mdevice->migration_lock);
 
 	xa_destroy(&dmirror->pt);
 	kfree(dmirror);
