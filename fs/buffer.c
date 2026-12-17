@@ -2295,7 +2295,11 @@ int block_read_full_folio(struct folio *folio, get_block_t *get_block)
 	size_t blocksize;
 	int fully_mapped = 1;
 	bool page_error = false;
+	struct fsverity_info *vi = NULL;
 	loff_t limit = i_size_read(inode);
+
+	if (folio->index < DIV_ROUND_UP(inode->i_size, PAGE_SIZE))
+		vi = fsverity_get_info(inode);
 
 	/* This is needed for ext4. */
 	if (IS_ENABLED(CONFIG_FS_VERITY) && IS_VERITY(inode))
@@ -2325,8 +2329,15 @@ int block_read_full_folio(struct folio *folio, get_block_t *get_block)
 			if (!buffer_mapped(bh)) {
 				folio_zero_range(folio, bh_offset(bh),
 						blocksize);
-				if (!err)
-					set_buffer_uptodate(bh);
+				if (!err) {
+					/* Hole buffers skip bh_end_async_read(). */
+					if (vi &&
+					    !fsverity_verify_blocks(vi, folio, blocksize,
+								    bh_offset(bh)))
+						page_error = true;
+					else
+						set_buffer_uptodate(bh);
+				}
 				continue;
 			}
 			/*

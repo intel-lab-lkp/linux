@@ -252,11 +252,16 @@ static int ext4_mpage_readpages(struct inode *inode, struct fsverity_info *vi,
 			}
 		}
 		if (first_hole != blocks_per_folio) {
-			folio_zero_segment(folio, first_hole << blkbits,
-					  folio_size(folio));
+			size_t hole_offset = first_hole << blkbits;
+			size_t hole_len = folio_size(folio) - hole_offset;
+
+			folio_zero_segment(folio, hole_offset, folio_size(folio));
+			/* Verify holes too; the bio below only covers mapped blocks. */
+			if (vi &&
+			    !fsverity_verify_blocks(vi, folio, hole_len,
+						   hole_offset))
+				goto set_error_page;
 			if (first_hole == 0) {
-				if (vi && !fsverity_verify_folio(vi, folio))
-					goto set_error_page;
 				folio_end_read(folio, true);
 				continue;
 			}
