@@ -14357,10 +14357,84 @@ void ath12k_mac_op_set_rekey_data(struct ieee80211_hw *hw,
 }
 EXPORT_SYMBOL(ath12k_mac_op_set_rekey_data);
 
+/* The DT node of a device can limit it to the frequencies its front end
+ * serves, with ieee80211-freq-limit. wiphy_read_of_freq_limits() is not
+ * used for that: it reads the node of the wiphy's device and limits every
+ * band of the wiphy, and a wiphy can hold the radios of several devices.
+ */
+static bool ath12k_mac_of_freq_limit_chan(struct ath12k_base *ab,
+					  u32 center_freq)
+{
+	const struct ieee80211_freq_range *limit;
+	u32 start = MHZ_TO_KHZ(center_freq - ATH12K_HALF_20MHZ_BW);
+	u32 end = MHZ_TO_KHZ(center_freq + ATH12K_HALF_20MHZ_BW);
+	int i;
+
+	if (!ab->n_of_freq_limits)
+		return true;
+
+	/* As in cfg80211: the 20 MHz channel has to fit in one range */
+	for (i = 0; i < ab->n_of_freq_limits; i++) {
+		limit = &ab->of_freq_limits[i];
+
+		if (start >= limit->start_freq_khz &&
+		    end <= limit->end_freq_khz)
+			return true;
+	}
+
+	return false;
+}
+
+/* Narrow freq_low..freq_high (MHz) to the channels in it that the limit
+ * leaves usable, by the rule of ath12k_mac_of_freq_limit_chan(): from the
+ * lower edge of the lowest to the upper edge of the highest. Returns
+ * false if there is no such channel.
+ */
+static bool ath12k_mac_of_freq_limit_range(struct ath12k_base *ab,
+					   u32 *freq_low, u32 *freq_high)
+{
+	static const struct {
+		const struct ieee80211_channel *chans;
+		int n_chans;
+	} tables[] = {
+		{ ath12k_2ghz_channels, ARRAY_SIZE(ath12k_2ghz_channels) },
+		{ ath12k_5ghz_channels, ARRAY_SIZE(ath12k_5ghz_channels) },
+		{ ath12k_6ghz_channels, ARRAY_SIZE(ath12k_6ghz_channels) },
+	};
+	u32 low = U32_MAX, high = 0, freq;
+	int i, j;
+
+	if (!ab->n_of_freq_limits)
+		return true;
+
+	for (i = 0; i < ARRAY_SIZE(tables); i++) {
+		for (j = 0; j < tables[i].n_chans; j++) {
+			freq = tables[i].chans[j].center_freq;
+			if (freq < *freq_low || freq > *freq_high ||
+			    !ath12k_mac_of_freq_limit_chan(ab, freq))
+				continue;
+
+			low = min(low, freq - ATH12K_HALF_20MHZ_BW);
+			high = max(high, freq + ATH12K_HALF_20MHZ_BW);
+		}
+	}
+
+	if (!high)
+		return false;
+
+	*freq_low = low;
+	*freq_high = high;
+
+	return true;
+}
+
 void ath12k_mac_update_freq_range(struct ath12k *ar,
 				  u32 freq_low, u32 freq_high)
 {
 	if (!(freq_low && freq_high))
+		return;
+
+	if (!ath12k_mac_of_freq_limit_range(ar->ab, &freq_low, &freq_high))
 		return;
 
 	if (ar->freq_range.start_freq || ar->freq_range.end_freq) {
@@ -14384,6 +14458,12 @@ static void ath12k_mac_update_ch_list(struct ath12k *ar,
 				      u32 freq_low, u32 freq_high)
 {
 	int i;
+
+	for (i = 0; i < band->n_channels; i++) {
+		if (!ath12k_mac_of_freq_limit_chan(ar->ab,
+						   band->channels[i].center_freq))
+			band->channels[i].flags |= IEEE80211_CHAN_DISABLED;
+	}
 
 	if (!(freq_low && freq_high))
 		return;
@@ -14411,10 +14491,23 @@ static u32 ath12k_get_phy_id(struct ath12k *ar, u32 band)
 	return 0;
 }
 
+static bool ath12k_mac_band_usable(const struct ieee80211_supported_band *band)
+{
+	int i;
+
+	for (i = 0; i < band->n_channels; i++) {
+		if (!(band->channels[i].flags & IEEE80211_CHAN_DISABLED))
+			return true;
+	}
+
+	return false;
+}
+
 static int ath12k_mac_update_band(struct ath12k *ar,
-				  struct ieee80211_supported_band *orig_band,
+				  struct ieee80211_supported_band **wiphy_band,
 				  struct ieee80211_supported_band *new_band)
 {
+	struct ieee80211_supported_band *orig_band = *wiphy_band;
 	int i;
 
 	if (!orig_band || !new_band)
@@ -14422,6 +14515,17 @@ static int ath12k_mac_update_band(struct ath12k *ar,
 
 	if (orig_band->band != new_band->band)
 		return -EINVAL;
+
+	/* The band of the wiphy carries the HT, VHT and iftype data of the
+	 * radio that set it up. If the ieee80211-freq-limit of that radio's
+	 * device left it no channel in the band, the radio that has one
+	 * sets up the band instead.
+	 */
+	if (!ath12k_mac_band_usable(orig_band) &&
+	    ath12k_mac_band_usable(new_band)) {
+		*wiphy_band = new_band;
+		return 0;
+	}
 
 	for (i = 0; i < new_band->n_channels; i++) {
 		if (new_band->channels[i].flags & IEEE80211_CHAN_DISABLED)
@@ -14510,7 +14614,7 @@ static int ath12k_mac_setup_channels_rates(struct ath12k *ar,
 			bands[NL80211_BAND_2GHZ] = band;
 		} else {
 			/* Split mac in same band under same wiphy */
-			ret = ath12k_mac_update_band(ar, bands[NL80211_BAND_2GHZ], band);
+			ret = ath12k_mac_update_band(ar, &bands[NL80211_BAND_2GHZ], band);
 			if (ret) {
 				kfree(channels);
 				band->channels = NULL;
@@ -14558,7 +14662,7 @@ static int ath12k_mac_setup_channels_rates(struct ath12k *ar,
 			} else {
 				/* Split mac in same band under same wiphy */
 				ret = ath12k_mac_update_band(ar,
-							     bands[NL80211_BAND_6GHZ],
+							     &bands[NL80211_BAND_6GHZ],
 							     band);
 				if (ret) {
 					kfree(ar->mac.sbands[NL80211_BAND_2GHZ].channels);
@@ -14616,7 +14720,7 @@ static int ath12k_mac_setup_channels_rates(struct ath12k *ar,
 			} else {
 				/* Split mac in same band under same wiphy */
 				ret = ath12k_mac_update_band(ar,
-							     bands[NL80211_BAND_5GHZ],
+							     &bands[NL80211_BAND_5GHZ],
 							     band);
 				if (ret) {
 					kfree(ar->mac.sbands[NL80211_BAND_2GHZ].channels);

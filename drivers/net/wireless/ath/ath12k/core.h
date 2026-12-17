@@ -1178,6 +1178,13 @@ struct ath12k_base {
 	struct ath12k_reg_freq reg_freq_2ghz;
 	struct ath12k_reg_freq reg_freq_5ghz;
 	struct ath12k_reg_freq reg_freq_6ghz;
+
+	/* The ranges of the ieee80211-freq-limit property of the device's
+	 * DT node, if it has one
+	 */
+	struct ieee80211_freq_range *of_freq_limits;
+	int n_of_freq_limits;
+
 	const struct ath12k_mem_profile_based_param *profile_param;
 	enum ath12k_qmi_mem_mode target_mem_mode;
 
