@@ -434,7 +434,7 @@ static int emc1403_set_hyst(struct thermal_data *data, long val)
 	long limit;
 
 	if (data->chip == emc1428)
-		val = clamp_val(val, -128000, 127000);
+		val = clamp_val(val, -255000, 127000);
 	else
 		val = clamp_val(val, 0, 255000);
 
@@ -477,7 +477,7 @@ static int emc1403_set_temp(struct thermal_data *data, int channel,
 		else
 			val = clamp_val(val, 0, 255000);
 		regval = DIV_ROUND_CLOSEST(val, 1000);
-		ret = regmap_write(data->regmap, regh, regval);
+		ret = regmap_write(data->regmap, regh, regval & 0xff);
 	}
 	return ret;
 }
