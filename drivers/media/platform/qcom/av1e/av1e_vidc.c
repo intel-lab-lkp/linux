@@ -59,6 +59,9 @@
 /* Upper bound for a user supplied CAPTURE sizeimage */
 #define AV1E_MAX_BITS_SIZE		SZ_32M
 
+/* OUTPUT buffer flags handed to the CAPTURE buffer with the same timestamp */
+#define AV1E_TS_META_FLAGS		(V4L2_BUF_FLAG_TIMECODE | V4L2_BUF_FLAG_TSTAMP_SRC_MASK)
+
 /* Frames queued to the FW per session */
 #define AV1E_MAX_INFLIGHT		8
 
@@ -74,6 +77,17 @@ struct av1e_buf {
 	struct list_head list;
 	u32 daddr;
 	u32 tag;
+};
+
+/*
+ * OUTPUT buffer metadata the FW does not carry, matched on the timestamp.
+ * @tag is the frame tag, 0 once the slot is used.
+ */
+struct av1e_ts_meta {
+	u64 ts;
+	u32 tag;
+	u32 flags;
+	struct v4l2_timecode tc;
 };
 
 /*
@@ -98,6 +112,8 @@ struct av1e_buf {
  * @last_pending: drain completed with no CAPTURE buffer for FLAG_LAST.
  * @closing: release in progress, no new job is started.
  *	The IRQ thread must not queue @work either.
+ * @ts_meta: flags and timecode of the last submitted OUTPUT buffers,
+ *	@ts_meta_idx is the next slot.
  */
 struct av1e_inst {
 	struct v4l2_fh fh;
@@ -141,6 +157,8 @@ struct av1e_inst {
 	bool last_pending;
 	bool error;
 	bool closing;
+	struct av1e_ts_meta ts_meta[VIDEO_MAX_FRAME];
+	u32 ts_meta_idx;
 };
 
 static struct av1e_inst *av1e_fh_to_inst(struct v4l2_fh *fh)
@@ -450,6 +468,39 @@ static u32 av1e_finish_bitstream(struct av1e_inst *inst, struct vb2_v4l2_buffer 
 	return len;
 }
 
+/*
+ * The FW may reorder frames, so look the OUTPUT buffer up by its timestamp.
+ * Timestamps need not be unique: the slot with the frame tag as well wins,
+ * else the oldest unused one with the timestamp. Called with buf_lock held.
+ */
+static void av1e_copy_ts_meta(struct av1e_inst *inst, struct vb2_v4l2_buffer *vbuf, u64 ts,
+			      u32 tag)
+{
+	struct av1e_ts_meta *meta, *best = NULL;
+	u32 i;
+
+	vbuf->flags &= ~AV1E_TS_META_FLAGS;
+	memset(&vbuf->timecode, 0, sizeof(vbuf->timecode));
+
+	for (i = 0; i < ARRAY_SIZE(inst->ts_meta); i++) {
+		meta = &inst->ts_meta[i];
+		if (!meta->tag || meta->ts != ts)
+			continue;
+		if (meta->tag == tag) {
+			best = meta;
+			break;
+		}
+		if (!best || (s32)(meta->tag - best->tag) < 0)
+			best = meta;
+	}
+
+	if (best) {
+		vbuf->flags |= best->flags;
+		vbuf->timecode = best->tc;
+		best->tag = 0;
+	}
+}
+
 static void av1e_frame_done(struct av1e_session *sess,
 			    const struct av1e_hfi_cmd_encode_frame_done *done, bool error)
 {
@@ -474,6 +525,8 @@ static void av1e_frame_done(struct av1e_session *sess,
 		if (dst) {
 			list_del_init(&dst->list);
 			inst->num_dst_inflight--;
+			av1e_copy_ts_meta(inst, &dst->m2m.vb,
+					  ((u64)done->pts_hi << 32) | done->pts_lo, done->tag);
 		}
 	}
 
@@ -665,6 +718,7 @@ static void av1e_device_run(void *priv)
 	struct av1e_enc_frame frame = { };
 	struct av1e_dyn_props dyn;
 	struct av1e_buf *src, *dst;
+	struct av1e_ts_meta *meta;
 	unsigned long flags;
 	bool queue_work;
 	int ret;
@@ -701,6 +755,11 @@ static void av1e_device_run(void *priv)
 		inst->drain_left--;
 	dyn = inst->dyn;
 	memset(&inst->dyn, 0, sizeof(inst->dyn));
+	meta = &inst->ts_meta[inst->ts_meta_idx++ % ARRAY_SIZE(inst->ts_meta)];
+	meta->ts = src_vb->vb2_buf.timestamp;
+	meta->tag = src->tag;
+	meta->flags = src_vb->flags & AV1E_TS_META_FLAGS;
+	meta->tc = src_vb->timecode;
 	spin_unlock_irqrestore(&inst->buf_lock, flags);
 
 	/* Linear NV12 in one buffer: input[1] = Y, input[3] = UV, metadata 0 */
@@ -1026,6 +1085,8 @@ static int av1e_start_streaming(struct vb2_queue *q, unsigned int count)
 	inst->last_pending = false;
 	inst->tag = 0;
 	memset(&inst->dyn, 0, sizeof(inst->dyn));
+	memset(inst->ts_meta, 0, sizeof(inst->ts_meta));
+	inst->ts_meta_idx = 0;
 	spin_unlock_irqrestore(&inst->buf_lock, flags);
 
 	av1e_grab_ctrls(inst, true);
