@@ -22878,6 +22878,15 @@ S:	Maintained
 F:	Documentation/devicetree/bindings/net/qca,qca7000.yaml
 F:	drivers/net/ethernet/qualcomm/qca*
 
+QUALCOMM AV1E VIDEO ENCODER DRIVER
+M:	Dipayaan Roy <dipayaan.roy@oss.qualcomm.com>
+M:	Vikash Garodia <vikash.garodia@oss.qualcomm.com>
+L:	linux-media@vger.kernel.org
+L:	linux-arm-msm@vger.kernel.org
+S:	Supported
+F:	Documentation/devicetree/bindings/media/qcom,glymur-av1e.yaml
+F:	drivers/media/platform/qcom/av1e/
+
 QUALCOMM BAM-DMUX WWAN NETWORK DRIVER
 M:	Stephan Gerhold <stephan@gerhold.net>
 L:	netdev@vger.kernel.org
