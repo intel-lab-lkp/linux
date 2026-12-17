@@ -595,7 +595,8 @@ soc_v1_0_mode2_perform_reset(struct amdgpu_reset_control *reset_ctl,
 		return -EINVAL;
 
 	list_for_each_entry(tmp_adev, reset_device_list, reset_list) {
-		mutex_lock(&tmp_adev->reset_cntl->reset_lock);
+		mutex_lock_nest_lock(&tmp_adev->reset_cntl->reset_lock,
+				     &adev->reset_domain->sem);
 		tmp_adev->reset_cntl->active_reset = AMD_RESET_METHOD_MODE2;
 	}
 
@@ -760,6 +761,7 @@ int soc_v1_0_reset_init(struct amdgpu_device *adev)
 	reset_ctl->active_reset = AMD_RESET_METHOD_NONE;
 	reset_ctl->get_reset_handler = soc_v1_0_get_reset_handler;
 
+	mutex_init(&reset_ctl->reset_lock);
 	INIT_WORK(&reset_ctl->reset_work, reset_ctl->async_reset);
 	/* Only mode2 is handled through reset control now */
 	reset_ctl->reset_handlers = &soc_v1_0_rst_handlers;

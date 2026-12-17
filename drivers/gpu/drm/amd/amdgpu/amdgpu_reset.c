@@ -110,7 +110,8 @@ static int amdgpu_reset_xgmi_reset_on_init_perform_reset(
 	dev_dbg(adev->dev, "xgmi roi - hw reset\n");
 
 	list_for_each_entry(tmp_adev, reset_device_list, reset_list) {
-		mutex_lock(&tmp_adev->reset_cntl->reset_lock);
+		mutex_lock_nest_lock(&tmp_adev->reset_cntl->reset_lock,
+				     &adev->reset_domain->sem);
 		tmp_adev->reset_cntl->active_reset =
 			amdgpu_asic_reset_method(adev);
 	}
