@@ -730,12 +730,14 @@ static inline bool intel_pt_jmp_16(struct intel_pt_insn *intel_pt_insn)
 #define PTWRITE_MAGIC		"\x0f\x0bperf,ptwrite  "
 #define PTWRITE_MAGIC_LEN	16
 
-static bool intel_pt_emulated_ptwrite(struct dso *dso, struct machine *machine, u64 offset)
+static bool intel_pt_emulated_ptwrite(struct dso *dso, struct machine *machine,
+				      enum dso_binary_type type, u64 offset)
 {
 	unsigned char buf[PTWRITE_MAGIC_LEN];
 	ssize_t len;
 
-	len = dso__data_read_offset(dso, machine, offset, buf, PTWRITE_MAGIC_LEN);
+	len = dso__data_read_offset(dso, machine, type,
+				    offset, buf, PTWRITE_MAGIC_LEN);
 	if (len == PTWRITE_MAGIC_LEN && !memcmp(buf, PTWRITE_MAGIC, PTWRITE_MAGIC_LEN)) {
 		intel_pt_log("Emulated ptwrite signature found\n");
 		return true;
@@ -810,6 +812,7 @@ static int intel_pt_walk_next_insn(struct intel_pt_insn *intel_pt_insn,
 
 	while (1) {
 		struct dso *dso;
+		enum dso_binary_type type;
 
 		if (!thread__find_map(thread, cpumode, *ip, &al) || !map__dso(al.map)) {
 			if (al.map)
@@ -856,10 +859,11 @@ static int intel_pt_walk_next_insn(struct intel_pt_insn *intel_pt_insn,
 		/* Load maps to ensure dso->is_64_bit has been updated */
 		map__load(al.map);
 
+		type = dso__find_binary_type(dso);
 		x86_64 = dso__is_64_bit(dso);
 
 		while (1) {
-			len = dso__data_read_offset(dso, machine,
+			len = dso__data_read_offset(dso, machine, type,
 						    offset, buf,
 						    INTEL_PT_INSN_BUF_SZ);
 			if (len <= 0) {
@@ -888,7 +892,8 @@ static int intel_pt_walk_next_insn(struct intel_pt_insn *intel_pt_insn,
 					goto out;
 				/* Check for emulated ptwrite */
 				offs = offset + intel_pt_insn->length;
-				eptw = intel_pt_emulated_ptwrite(dso, machine, offs);
+				eptw = intel_pt_emulated_ptwrite(dso, machine,
+								 type, offs);
 				intel_pt_insn->emulated_ptwrite = eptw;
 				goto out;
 			}

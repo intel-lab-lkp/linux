@@ -964,6 +964,7 @@ int dso__data_set_file_size(struct dso *dso, enum dso_binary_type type, u64 size
 off_t dso__data_size(struct dso *dso, struct machine *machine,
 		     enum dso_binary_type type);
 ssize_t dso__data_read_offset(struct dso *dso, struct machine *machine,
+			      enum dso_binary_type type,
 			      u64 offset, u8 *data, ssize_t size);
 uint16_t dso__read_e_machine_endian(struct dso *optional_dso, int fd, uint32_t *e_flags,
 				    bool *is_big_endian);

@@ -1004,7 +1004,8 @@ static int run_mountns_and_chroot_tests(void)
 	dso__set_binary_type(dso, DSO_BINARY_TYPE__SYSTEM_PATH_DSO);
 	dso__set_bintype_searched(dso);
 #endif
-	if (dso__data_read_offset(dso, &machine, 0, magic, sizeof(magic)) != sizeof(magic) ||
+	if (dso__data_read_offset(dso, &machine, dso__find_binary_type(dso),
+				  0, magic, sizeof(magic)) != sizeof(magic) ||
 	    memcmp(magic, "\x7f" "ELF", 4) != 0) {
 		pr_debug("failed to read ELF header from binary inside mountns\n");
 		dso__data_close(dso);
