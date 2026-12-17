@@ -19,7 +19,7 @@
 
 #include <drm/drm_print.h>
 
-#define ROGUE_FW_HEAP_META_SHIFT 25 /* 32 MB */
+#define PVR_FW_HEAP_META_SHIFT 25 /* 32 MB */
 
 #define POLL_TIMEOUT_USEC 1000000
 
@@ -502,7 +502,7 @@ pvr_meta_fw_process(struct pvr_device *pvr_dev, const u8 *fw,
 static int
 pvr_meta_init(struct pvr_device *pvr_dev)
 {
-	pvr_fw_heap_info_init(pvr_dev, ROGUE_FW_HEAP_META_SHIFT, 0);
+	pvr_fw_heap_info_init(pvr_dev, PVR_FW_HEAP_META_SHIFT, 0);
 
 	pvr_dev->kernel_vm_ctx = pvr_vm_create_context(pvr_dev, false);
 	if (IS_ERR(pvr_dev->kernel_vm_ctx))
