@@ -170,6 +170,11 @@
 #define AV1E_VCORE_VCE_CTL_STATUS			0x5024
 #define AV1E_VCORE_VCE_CTL_ERR_WARNING			0x5028
 
+/* VCORE AXI bus control, through FIO too: a write forces termination, status 0 is idle */
+#define AV1E_VCORE_BUS_CTRL				0x6208
+#define AV1E_VCORE_BUS_CTRL_FORCE_TERM			0x808080ff
+#define AV1E_VCORE_BUS_STATUS				0x620c
+
 /* Commands, written to AV1E_CMD_COMMON_COMMAND */
 #define AV1E_HWIO_INIT_VPU_CMD				0x0001
 #define AV1E_HWIO_WAKEUP_VPU_CMD			0x0002
@@ -178,5 +183,6 @@
 
 #define AV1E_REG_READ_SLEEP_US				10
 #define AV1E_REG_READ_MAX_TRIES				2000
+#define AV1E_REG_READ_010_TRIES				10
 
 #endif

@@ -150,6 +150,53 @@ static int av1e_vpu_wait_fio_ready(struct av1e_core *core)
 				  AV1E_REG_READ_SLEEP_US, AV1E_REG_POLL_TIMEOUT_US);
 }
 
+/*
+ * Request to stop initiation of new AXI traffic and acknowledge abort of any
+ * ongoing AXI traffic.
+ */
+static int av1e_vpu_stop_axi_traffic(struct av1e_core *core)
+{
+	u32 fio_data, count = 0;
+	int ret;
+
+	writel(AV1E_VCORE_BUS_CTRL_FORCE_TERM,
+	       av1e_reg(core, AV1E_CONTROL_REG_VPU_FIO_DATA));
+	writel(AV1E_CONTROL_REG_VPU_FIO_ADDR_RW_FLAG_BMSK |
+	       (AV1E_VCORE_BUS_CTRL & AV1E_CONTROL_REG_VPU_FIO_ADDR_FIO_ADDR_BMSK),
+	       av1e_reg(core, AV1E_CONTROL_REG_VPU_FIO_ADDR));
+
+	ret = av1e_vpu_wait_fio_ready(core);
+	if (ret) {
+		dev_err(core->dev, "failed to force termination of current AXI traffic\n");
+		return ret;
+	}
+
+	while (true) {
+		writel(AV1E_VCORE_BUS_STATUS &
+		       AV1E_CONTROL_REG_VPU_FIO_ADDR_FIO_ADDR_BMSK,
+		       av1e_reg(core, AV1E_CONTROL_REG_VPU_FIO_ADDR));
+		ret = av1e_vpu_wait_fio_ready(core);
+		if (ret) {
+			dev_err(core->dev, "read access of indirect FIO failed\n");
+			return ret;
+		}
+
+		fio_data = readl(av1e_reg(core, AV1E_CONTROL_REG_VPU_FIO_DATA));
+		if (!fio_data)
+			break;
+
+		if (count >= AV1E_REG_READ_010_TRIES) {
+			/* Not fatal, the PAS shutdown and the ARES pulse reset the core */
+			dev_warn(core->dev, "AXI transactions did not stop (0x%x)\n", fio_data);
+			break;
+		}
+		usleep_range(AV1E_REG_READ_SLEEP_US, AV1E_REG_READ_SLEEP_US * 2);
+		count++;
+	}
+
+	return 0;
+}
+
 void av1e_vpu_host_int_req(struct av1e_core *core)
 {
 	writel(0x1, av1e_reg(core, AV1E_CONTROL_REG_VPU_HOST_INT_REQ));
@@ -298,6 +345,15 @@ int av1e_vpu_deinit_vpu(struct av1e_core *core)
 	av1e_vpu_int_mask(core);
 
 	return av1e_vpu_soft_reset(core);
+}
+
+/* Abort the VPU on hang/error */
+int av1e_vpu_abort_vpu(struct av1e_core *core)
+{
+	/* A failure to stop AXI traffic is only logged */
+	av1e_vpu_stop_axi_traffic(core);
+
+	return av1e_vpu_deinit_vpu(core);
 }
 
 int av1e_vpu_get_vpu_info(struct av1e_core *core)

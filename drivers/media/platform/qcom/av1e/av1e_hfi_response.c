@@ -35,6 +35,7 @@
 static int av1e_hfi_process_sys_init_resp(struct av1e_core *core, struct av1e_hfi_pkt *pkt,
 					  u32 read_len)
 {
+	struct av1e_codec_caps caps;
 	int ret;
 
 	switch (pkt->packet.type) {
@@ -59,9 +60,16 @@ static int av1e_hfi_process_sys_init_resp(struct av1e_core *core, struct av1e_hf
 	case AV1E_HWL_STATE_INTF_VER:
 		if (pkt->packet.type != HFI_PROP_CODEC_CAPS)
 			break;
-		ret = av1e_hfi_process_prop_caps_resp(core, pkt, read_len, &core->caps);
+		ret = av1e_hfi_process_prop_caps_resp(core, pkt, read_len, &caps);
 		if (ret)
 			return ret;
+		/*
+		 * Open instances read the caps without a lock, a boot after a
+		 * reset keeps the ones of the first boot. The firmware image is
+		 * the same, so are its caps.
+		 */
+		if (!core->caps.codec)
+			core->caps = caps;
 		core->hwl_state = AV1E_HWL_STATE_CODEC_CAPS;
 		return 0;
 	case AV1E_HWL_STATE_CODEC_CAPS:
@@ -219,6 +227,9 @@ irqreturn_t av1e_hfi_isr_handler(int irq, void *data)
 	if (test_and_clear_bit(AV1E_IRQ_EVT_EXCEPTION, &core->irq_events)) {
 		av1e_vpu_handle_sfr(core);
 		av1e_hfi_process_dbg_queue(core);
+		/* Does not take core->lock, which is held around disable_irq() */
+		av1e_core_fatal(core, "FW exception");
+		return IRQ_HANDLED;
 	}
 
 	if (test_and_clear_bit(AV1E_IRQ_EVT_CMD_DONE, &core->irq_events)) {

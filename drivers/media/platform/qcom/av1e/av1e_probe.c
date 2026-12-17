@@ -20,6 +20,7 @@
 #include "av1e_core.h"
 #include "av1e_firmware.h"
 #include "av1e_hfi_response.h"
+#include "av1e_session.h"
 #include "av1e_vidc.h"
 
 static int av1e_init_icc(struct av1e_core *core)
@@ -217,7 +218,9 @@ static void av1e_remove(struct platform_device *pdev)
 	/* No new open or ioctl, files already open only get to close */
 	video_unregister_device(core->vdev_enc);
 
+	/* Stop the FW and fail what is left, the core waits for the last close */
 	av1e_core_deinit(core);
+	av1e_session_error_all(core);
 
 	v4l2_device_unregister(&core->v4l2_dev);
 
@@ -248,6 +251,7 @@ static int av1e_probe(struct platform_device *pdev)
 	INIT_LIST_HEAD(&core->dead_bufs);
 	ida_init(&core->sess_ida);
 	init_waitqueue_head(&core->fence_wq);
+	av1e_core_init_recovery(core);
 
 	ret = av1e_map_registers(pdev, core);
 	if (ret)

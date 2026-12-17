@@ -175,6 +175,7 @@ int av1e_session_drain(struct av1e_session *sess);
 
 void av1e_session_process_msg_pkt(struct av1e_core *core, struct av1e_hfi_pkt *pkt);
 void av1e_session_process_fence(struct av1e_core *core);
+void av1e_session_error_all(struct av1e_core *core);
 void av1e_session_free_dead_bufs(struct av1e_core *core);
 
 #endif

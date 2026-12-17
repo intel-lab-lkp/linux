@@ -152,8 +152,101 @@ static void av1e_core_set_irq(struct av1e_core *core, bool on)
 }
 
 /*
+ * Undo av1e_core_init(). DEINIT_VPU is skipped when the FW is hung, the PAS
+ * shutdown and the ARES pulse at power off reset the core either way.
+ */
+static void av1e_core_teardown(struct av1e_core *core, bool fw_alive)
+{
+	int ret;
+
+	av1e_core_set_irq(core, false);
+
+	if (fw_alive) {
+		av1e_core_vpu_deinit(core);
+	} else {
+		ret = av1e_fw_unload(core);
+		if (ret)
+			dev_err(core->dev, "PIL unload failed %d\n", ret);
+	}
+
+	av1e_core_power_off(core);
+
+	/* The core is in reset, nothing writes to these anymore */
+	av1e_session_free_dead_bufs(core);
+
+	av1e_hfi_queues_deallocate(core);
+
+	core->hwl_state = AV1E_HWL_STATE_UNINIT;
+	WRITE_ONCE(core->state, AV1E_CORE_DEINIT);
+}
+
+/*
+ * Reset a failed core: log what the FW left in the DbgQ, abort the VPU, shut
+ * the PAS down and pulse ARES. Sessions are already failed; their buffers are
+ * freed now or at their stop, and the next av1e_core_init() cold boots the
+ * core.
+ * The registers are dumped first, under @lock nothing powers the core off
+ * meanwhile.
+ */
+static void av1e_core_reset(struct av1e_core *core)
+{
+	lockdep_assert_held(&core->lock);
+
+	if (!core->reset_count ||
+	    time_after(jiffies, core->reset_window + msecs_to_jiffies(AV1E_RESET_WINDOW_MS))) {
+		core->reset_window = jiffies;
+		core->reset_count = 0;
+	}
+	if (++core->reset_count > AV1E_MAX_RESETS && !core->gave_up) {
+		dev_err(core->dev, "%u resets within %u ms, leaving the core off\n",
+			core->reset_count, AV1E_RESET_WINDOW_MS);
+		core->gave_up = true;
+	}
+
+	dev_info(core->dev, "resetting the core\n");
+
+	av1e_core_set_irq(core, false);
+	if (core->powered) {
+		av1e_vpu_dump_status(core);
+		av1e_hfi_process_dbg_queue(core);
+		if (av1e_vpu_abort_vpu(core))
+			dev_err(core->dev, "VPU abort failed\n");
+	}
+
+	av1e_core_teardown(core, false);
+}
+
+/*
+ * Reset a failed core now. Until then its FW may still write to the buffers
+ * of the failed sessions, so a session stop calls this before they are handed
+ * back. Not under @lock.
+ */
+void av1e_core_reset_failed(struct av1e_core *core)
+{
+	mutex_lock(&core->lock);
+	if (!core->removed && core->state == AV1E_CORE_ERROR)
+		av1e_core_reset(core);
+	mutex_unlock(&core->lock);
+}
+
+/* Reset a failed core right away, so that the next open finds it off */
+static void av1e_core_reset_work(struct work_struct *work)
+{
+	av1e_core_reset_failed(container_of(work, struct av1e_core, reset_work));
+}
+
+void av1e_core_init_recovery(struct av1e_core *core)
+{
+	INIT_WORK(&core->reset_work, av1e_core_reset_work);
+}
+
+/*
  * Boot the core on first open. Resources and the TZ PAS context are set up
  * at probe.
+ *
+ * A core in AV1E_CORE_ERROR that av1e_core_reset_work() did not get to yet is
+ * reset here, then cold booted. Sessions of the failed boot may still be
+ * open, they only get to stop.
  */
 int av1e_core_init(struct av1e_core *core)
 {
@@ -175,6 +268,13 @@ int av1e_core_init(struct av1e_core *core)
 		ret = -ENODEV;
 		goto exit;
 	} else if (core->state == AV1E_CORE_INIT) {
+		goto exit;
+	} else if (core->state == AV1E_CORE_ERROR) {
+		av1e_core_reset(core);
+	}
+
+	if (core->gave_up) {
+		ret = -EIO;
 		goto exit;
 	}
 
@@ -199,10 +299,12 @@ int av1e_core_init(struct av1e_core *core)
 
 	release_firmware(fw);
 
+	/* Before the interrupt, so that av1e_core_fatal() takes an early exception */
+	WRITE_ONCE(core->boot_id, core->boot_id + 1);
+	WRITE_ONCE(core->state, AV1E_CORE_INIT);
+
 	/* SysInit is polled, the interrupt is only needed from here on */
 	av1e_core_set_irq(core, true);
-	WRITE_ONCE(core->boot_id, core->boot_id + 1);
-	core->state = AV1E_CORE_INIT;
 
 	dev_info(core->dev, "AV1E core initialised, HFI host 0x%x engine 0x%x\n",
 		 core->intf_ver.host_intf_ver, core->intf_ver.engine_intf_ver);
@@ -225,19 +327,44 @@ exit:
 /*
  * Only called at remove. Instances may still be open, they only get to
  * close.
+ * They see the core leave AV1E_CORE_INIT and stop without touching the
+ * hardware.
  */
 void av1e_core_deinit(struct av1e_core *core)
 {
+	enum av1e_core_state state;
+
 	mutex_lock(&core->lock);
 	core->removed = true;
-	if (core->state != AV1E_CORE_DEINIT) {
-		av1e_core_set_irq(core, false);
-		av1e_core_vpu_deinit(core);
-		av1e_core_power_off(core);
-		/* The core is in reset, nothing writes to these anymore */
-		av1e_session_free_dead_bufs(core);
-		av1e_hfi_queues_deallocate(core);
-		core->state = AV1E_CORE_DEINIT;
-	}
+	/*
+	 * Claimed from INIT with the interrupt off, a later av1e_core_fatal()
+	 * does nothing. A failed core is reset as av1e_core_reset_work() would.
+	 */
+	av1e_core_set_irq(core, false);
+	state = cmpxchg(&core->state, AV1E_CORE_INIT, AV1E_CORE_DEINIT);
+	if (state == AV1E_CORE_ERROR)
+		av1e_core_reset(core);
+	else if (state == AV1E_CORE_INIT)
+		av1e_core_teardown(core, true);
 	mutex_unlock(&core->lock);
+
+	/* A reset queued meanwhile sees @removed and does nothing */
+	cancel_work_sync(&core->reset_work);
+}
+
+/*
+ * The FW crashed or stopped answering. Move the core to AV1E_CORE_ERROR once,
+ * fail every running session and queue the reset. Called from process
+ * context, a work item or the IRQ thread, with or without core->lock, so it
+ * must not take it.
+ */
+void av1e_core_fatal(struct av1e_core *core, const char *reason)
+{
+	if (cmpxchg(&core->state, AV1E_CORE_INIT, AV1E_CORE_ERROR) != AV1E_CORE_INIT)
+		return;
+
+	dev_err(core->dev, "fatal: %s, fence %u/%u\n", reason,
+		READ_ONCE(core->completed_fence_id), READ_ONCE(core->last_fence_id));
+	av1e_session_error_all(core);
+	queue_work(system_freezable_wq, &core->reset_work);
 }

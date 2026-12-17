@@ -13,6 +13,7 @@
 #include <linux/reset.h>
 #include <linux/spinlock.h>
 #include <linux/wait.h>
+#include <linux/workqueue.h>
 #include <media/v4l2-device.h>
 
 #include "av1e_hfi_defines.h"
@@ -28,6 +29,13 @@ struct v4l2_m2m_dev;
 /* Size of the HFI scratch buffers */
 #define AV1E_HFI_SCRATCH_SIZE			4096
 
+/*
+ * More resets than AV1E_MAX_RESETS within AV1E_RESET_WINDOW_MS leave the core
+ * off until the next probe.
+ */
+#define AV1E_MAX_RESETS				5
+#define AV1E_RESET_WINDOW_MS			60000
+
 /* Bits of av1e_core.irq_events */
 #define AV1E_IRQ_EVT_CMD_DONE			0
 #define AV1E_IRQ_EVT_EXCEPTION			1
@@ -36,6 +44,7 @@ struct v4l2_m2m_dev;
 enum av1e_core_state {
 	AV1E_CORE_DEINIT,
 	AV1E_CORE_INIT,
+	AV1E_CORE_ERROR,
 };
 
 /* SysInit progress, drives av1e_hfi_process_sys_init_resp() */
@@ -183,6 +192,8 @@ struct av1e_soc_data {
  * @lock: serialises core init/deinit.
  *	CmdQ writes are made under it too.
  * @state: written under @lock.
+ *	av1e_core_fatal() is the exception, it only moves AV1E_CORE_INIT to
+ *	AV1E_CORE_ERROR.
  * @boot_id: counts the cold boots, under @lock. A session started on an
  *	earlier boot is gone from the FW.
  * @removed: the platform device is gone, under @lock. The core itself lives
@@ -208,6 +219,10 @@ struct av1e_soc_data {
  * @fence_wq: woken whenever @completed_fence_id moves.
  * @dead_bufs: buffers of sessions stopped while the FW had failed, it may
  *	still write to them. Freed once the core is reset, under @lock.
+ * @reset_work: resets a core in AV1E_CORE_ERROR, queued by av1e_core_fatal().
+ * @reset_window/@reset_count: resets in the current AV1E_RESET_WINDOW_MS,
+ *	under @lock.
+ * @gave_up: too many resets, the core is left off until the next probe.
  */
 struct av1e_core {
 	struct device *dev;
@@ -251,9 +266,16 @@ struct av1e_core {
 	wait_queue_head_t fence_wq;
 	struct list_head dead_bufs;
 	u32 boot_id;
+	struct work_struct reset_work;
+	unsigned long reset_window;
+	u32 reset_count;
+	bool gave_up;
 };
 
 int av1e_core_init(struct av1e_core *core);
 void av1e_core_deinit(struct av1e_core *core);
+void av1e_core_fatal(struct av1e_core *core, const char *reason);
+void av1e_core_reset_failed(struct av1e_core *core);
+void av1e_core_init_recovery(struct av1e_core *core);
 
 #endif

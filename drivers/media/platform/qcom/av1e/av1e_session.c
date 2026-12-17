@@ -816,6 +816,14 @@ int av1e_session_stop(struct av1e_session *sess)
 	}
 
 	/*
+	 * The FW of a failed core may still be encoding, into buffers the
+	 * caller hands back to user space next. Stop it first.
+	 */
+	if (READ_ONCE(core->state) == AV1E_CORE_ERROR &&
+	    READ_ONCE(core->boot_id) == sess->boot_id)
+		av1e_core_reset_failed(core);
+
+	/*
 	 * Unless the FW closed the session or the core was reset since it
 	 * started, it may still write to the buffers. Keep them until the core
 	 * is reset rather than risk a stray write into reused memory.
@@ -931,6 +939,23 @@ static void av1e_session_error(struct av1e_session *sess)
 	spin_lock(&sess->core->sess_lock);
 	av1e_session_error_locked(sess);
 	spin_unlock(&sess->core->sess_lock);
+}
+
+/*
+ * Fail every session on a FW failure and at remove. A session that is not
+ * started has nothing in the FW, it starts again on the next boot.
+ */
+void av1e_session_error_all(struct av1e_core *core)
+{
+	struct av1e_session *sess;
+
+	spin_lock(&core->sess_lock);
+	list_for_each_entry(sess, &core->sessions, list)
+		if (sess->state != AV1E_SESS_INACTIVE && sess->state != AV1E_SESS_CREATED)
+			av1e_session_error_locked(sess);
+	spin_unlock(&core->sess_lock);
+
+	wake_up_all(&core->fence_wq);
 }
 
 /*
