@@ -985,6 +985,9 @@ void xgene_enet_mdio_remove(struct xgene_enet_pdata *pdata)
 	if (ndev->phydev)
 		phy_disconnect(ndev->phydev);
 
+	if (!pdata->mdio_bus)
+		return;
+
 	mdiobus_unregister(pdata->mdio_bus);
 	mdiobus_free(pdata->mdio_bus);
 	pdata->mdio_bus = NULL;
