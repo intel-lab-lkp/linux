@@ -44,6 +44,8 @@
 #define RTC_FR_MASK		0xF0000
 #define RTC_FR_MAX_TICKS	16
 #define RTC_PPB			1000000000
+/* A retained max_tick may differ from the nominal one by up to 1% */
+#define RTC_CALIB_TOLERANCE_DIV	100
 
 struct xlnx_rtc_dev {
 	struct rtc_device	*rtc;
@@ -273,6 +275,23 @@ static irqreturn_t xlnx_rtc_interrupt(int irq, void *id)
 	return IRQ_HANDLED;
 }
 
+/*
+ * The calibration register is kept across reboots and, with a battery, across
+ * power cycles, so a value set through set_offset survives. Without a battery
+ * it can come up with an arbitrary value instead of the reset value 0. Keep a
+ * retained value only if its max_tick is close to the nominal value.
+ */
+static bool xlnx_rtc_calib_valid(struct xlnx_rtc_dev *xrtcdev, u32 calibval)
+{
+	int max_tick = calibval & RTC_TICK_MASK;
+	int freq = xrtcdev->freq;
+
+	if (calibval & ~RTC_CALIB_MASK)
+		return false;
+
+	return abs(max_tick - freq) <= freq / RTC_CALIB_TOLERANCE_DIV;
+}
+
 static int xlnx_rtc_probe(struct platform_device *pdev)
 {
 	struct xlnx_rtc_dev *xrtcdev;
@@ -280,6 +299,7 @@ static int xlnx_rtc_probe(struct platform_device *pdev)
 	u32 pending_alrm_irq;
 	u32 current_time;
 	u32 alarm_time;
+	u32 calibval;
 	int ret;
 
 	xrtcdev = devm_kzalloc(&pdev->dev, sizeof(*xrtcdev), GFP_KERNEL);
@@ -352,9 +372,14 @@ static int xlnx_rtc_probe(struct platform_device *pdev)
 		return -EINVAL;
 	}
 
-	ret = readl(xrtcdev->reg_base + RTC_CALIB_RD);
-	if (!ret)
+	calibval = readl(xrtcdev->reg_base + RTC_CALIB_RD);
+	if (!xlnx_rtc_calib_valid(xrtcdev, calibval)) {
+		if (calibval)
+			dev_warn(&pdev->dev,
+				 "Invalid calibration 0x%x, setting 0x%x\n",
+				 calibval, xrtcdev->freq);
 		writel(xrtcdev->freq, (xrtcdev->reg_base + RTC_CALIB_WR));
+	}
 
 	xlnx_init_rtc(xrtcdev);
 
