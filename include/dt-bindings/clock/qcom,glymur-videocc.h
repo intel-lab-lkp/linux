@@ -42,4 +42,5 @@
 #define VIDEO_CC_MVS1_FREERUN_CLK_ARES				5
 #define VIDEO_CC_XO_CLK_ARES					6
 #define VIDEO_CC_MVS1_BCR					7
+#define VIDEO_CC_MVS0C_CLK_ARES					8
 #endif
