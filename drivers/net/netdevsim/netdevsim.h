@@ -113,6 +113,13 @@ struct nsim_ethtool {
 	struct ethtool_fecparam fec;
 };
 
+/* One producer/consumer pair per queue, sized from tx_pending. */
+struct nsim_tx_ring {
+	u32 size;
+	u32 prod;
+	u32 cons;
+};
+
 struct nsim_rq {
 	struct napi_struct napi;
 	struct sk_buff_head skb_queue;
@@ -177,12 +184,22 @@ struct netdevsim {
 
 	struct notifier_block nb;
 	struct netdev_net_notifier nn;
+
+	/* The modelled transmit ring and its knobs (see netdev.c).
+	 */
+	struct dentry *tx_complete_dfs;
+	struct nsim_tx_ring *tx_ring;
+	struct dentry *tx_busy_dfs;
+	struct dentry *tx_hold_dfs;
+	u32 tx_busy;
+	u32 tx_hold;
 };
 
 struct netdevsim *nsim_create(struct nsim_dev *nsim_dev,
 			      struct nsim_dev_port *nsim_dev_port,
 			      u8 perm_addr[ETH_ALEN]);
 void nsim_destroy(struct netdevsim *ns);
+void nsim_tx_wake_ready(struct netdevsim *ns);
 bool netdev_is_nsim(struct net_device *dev);
 
 void nsim_ethtool_init(struct netdevsim *ns);

@@ -84,11 +84,54 @@ static int nsim_set_ringparam(struct net_device *dev,
 			      struct netlink_ext_ack *extack)
 {
 	struct netdevsim *ns = netdev_priv(dev);
+	u32 tx_pending = ring->tx_pending;
+	struct nsim_tx_ring *tx_ring;
+	struct nsim_tx_ring *old;
+	unsigned int i;
 
 	ns->ethtool.ring.rx_pending = ring->rx_pending;
 	ns->ethtool.ring.rx_jumbo_pending = ring->rx_jumbo_pending;
 	ns->ethtool.ring.rx_mini_pending = ring->rx_mini_pending;
-	ns->ethtool.ring.tx_pending = ring->tx_pending;
+
+	/* The netlink set path pre-fills the request, so an -G that touches
+	 * only the receive side arrives with the current tx value; keep the
+	 * slot counts for it.
+	 */
+	if (tx_pending == ns->ethtool.ring.tx_pending)
+		return 0;
+
+	/* A resize discards the outstanding slot count only: the frames were
+	 * forwarded or freed in nsim_start_xmit(), and the wake lets the qdisc
+	 * dequeue what it still holds.
+	 */
+	tx_ring = NULL;
+	if (tx_pending) {
+		tx_ring = kvcalloc(dev->num_tx_queues, sizeof(*tx_ring),
+				   GFP_KERNEL);
+		if (!tx_ring)
+			return -ENOMEM;
+		for (i = 0; i < dev->num_tx_queues; i++)
+			tx_ring[i].size = tx_pending;
+	}
+
+	if (netif_running(dev))
+		netif_tx_disable(dev);
+
+	/* Publish under the locks the readers take; the peer poll reads under
+	 * RCU alone, so the grace period before kvfree() is part of the same
+	 * promise.
+	 */
+	old = ns->tx_ring;
+	netif_tx_lock_bh(dev);
+	ns->tx_ring = tx_ring;
+	netif_tx_unlock_bh(dev);
+	synchronize_net();
+	kvfree(old);
+
+	if (netif_running(dev))
+		nsim_tx_wake_ready(ns);
+
+	ns->ethtool.ring.tx_pending = tx_pending;
 	return 0;
 }
 
@@ -292,6 +335,9 @@ static void nsim_ethtool_ring_init(struct netdevsim *ns)
 	ns->ethtool.ring.rx_max_pending = 4096;
 	ns->ethtool.ring.rx_jumbo_max_pending = 4096;
 	ns->ethtool.ring.rx_mini_max_pending = 4096;
+	/* tx_pending keeps its long-standing readout; it sizes the modelled
+	 * ring, and slots are only held while the tx_hold knob is set.
+	 */
 	ns->ethtool.ring.tx_pending = 512;
 	ns->ethtool.ring.tx_max_pending = 4096;
 }
