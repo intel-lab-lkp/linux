@@ -140,6 +140,16 @@ static int av1e_vpu_soft_reset(struct av1e_core *core)
 	return ret;
 }
 
+/* Poll the FIO READY bit */
+static int av1e_vpu_wait_fio_ready(struct av1e_core *core)
+{
+	u32 val;
+
+	return readl_poll_timeout(av1e_reg(core, AV1E_CONTROL_REG_VPU_FIO_ADDR), val,
+				  FIELD_GET(AV1E_CONTROL_REG_VPU_FIO_ADDR_READY_BMSK, val),
+				  AV1E_REG_READ_SLEEP_US, AV1E_REG_POLL_TIMEOUT_US);
+}
+
 void av1e_vpu_host_int_req(struct av1e_core *core)
 {
 	writel(0x1, av1e_reg(core, AV1E_CONTROL_REG_VPU_HOST_INT_REQ));
@@ -328,6 +338,105 @@ int av1e_vpu_get_vpu_info(struct av1e_core *core)
 		 info->conf_feature, info->conf_date, info->conf_revision, info->conf_type);
 
 	return 0;
+}
+
+/* Print n words, n a multiple of 8, eight to a line */
+static void av1e_vpu_dump_words(struct av1e_core *core, const char *name,
+				const u32 *v, u32 n)
+{
+	u32 i;
+
+	for (i = 0; i < n; i += 8)
+		dev_err(core->dev, "%s %02x: %08x %08x %08x %08x %08x %08x %08x %08x\n",
+			name, i, v[i], v[i + 1], v[i + 2], v[i + 3],
+			v[i + 4], v[i + 5], v[i + 6], v[i + 7]);
+}
+
+/*
+ * Read a VCPU register through the processor debug window. The VCPU is not
+ * halted for it.
+ */
+static u32 av1e_vpu_read_pdbg(struct av1e_core *core, u32 idx)
+{
+	writel(AV1E_CONTROL_REG_VPU_PDBG_IDX_READ_BMSK |
+	       FIELD_PREP(AV1E_CONTROL_REG_VPU_PDBG_IDX_IDX_BMSK, idx),
+	       av1e_reg(core, AV1E_CONTROL_REG_VPU_PDBG_IDX));
+
+	return readl(av1e_reg(core, AV1E_CONTROL_REG_VPU_PDBG_RDATA));
+}
+
+/*
+ * The host control block (it holds the current PC and LR at 0x4 and 0x8),
+ * then the VCPU GPRs and control registers from the processor debug window.
+ */
+static void av1e_vpu_dump_vcpu(struct av1e_core *core)
+{
+	u32 regs[64], i;
+
+	for (i = 0; i < ARRAY_SIZE(regs); i++)
+		regs[i] = readl(av1e_reg(core, AV1E_WRAPPER_TOP_PS_AV1E_BASE + i * 4));
+	av1e_vpu_dump_words(core, "host ctrl", regs, ARRAY_SIZE(regs));
+
+	for (i = 0; i < AV1E_PDBG_NUM_GPRS; i++)
+		regs[i] = av1e_vpu_read_pdbg(core, i);
+	av1e_vpu_dump_words(core, "VCPU GPR", regs, AV1E_PDBG_NUM_GPRS);
+
+	dev_err(core->dev,
+		"VCPU CR0 %08x CR1 %08x ML %08x MH %08x LR %08x PC %08x SR %08x SSP %08x\n",
+		av1e_vpu_read_pdbg(core, AV1E_PDBG_CR0), av1e_vpu_read_pdbg(core, AV1E_PDBG_CR1),
+		av1e_vpu_read_pdbg(core, AV1E_PDBG_ML), av1e_vpu_read_pdbg(core, AV1E_PDBG_MH),
+		av1e_vpu_read_pdbg(core, AV1E_PDBG_LR), av1e_vpu_read_pdbg(core, AV1E_PDBG_PC),
+		av1e_vpu_read_pdbg(core, AV1E_PDBG_SR), av1e_vpu_read_pdbg(core, AV1E_PDBG_SSP));
+}
+
+/*
+ * Indirect read of a VCORE register through the FIO window.
+ */
+static int av1e_vpu_read_fio_data(struct av1e_core *core, u32 addr, u32 *data)
+{
+	int ret;
+
+	/* RW_FLAG clear for a read, FIO takes the VCORE-local offset */
+	writel(addr & AV1E_CONTROL_REG_VPU_FIO_ADDR_FIO_ADDR_BMSK,
+	       av1e_reg(core, AV1E_CONTROL_REG_VPU_FIO_ADDR));
+
+	ret = av1e_vpu_wait_fio_ready(core);
+	if (ret)
+		return ret;
+
+	*data = readl(av1e_reg(core, AV1E_CONTROL_REG_VPU_FIO_DATA));
+
+	return 0;
+}
+
+/* VCORE entropy and VCE status, the raw register values are printed */
+static void av1e_vpu_dump_vcore(struct av1e_core *core)
+{
+	static const u32 addrs[] = {
+		AV1E_VCORE_ENTROPY_DBG_INFO_0,
+		AV1E_VCORE_ENTROPY_DBG_INFO_1,
+		AV1E_VCORE_VCE_CTL_STATUS,
+		AV1E_VCORE_VCE_CTL_ERR_WARNING,
+	};
+	u32 data[ARRAY_SIZE(addrs)], i;
+
+	/* A hung FIO bridge times out every read, give up at the first one */
+	for (i = 0; i < ARRAY_SIZE(addrs); i++) {
+		if (av1e_vpu_read_fio_data(core, addrs[i], &data[i])) {
+			dev_err(core->dev, "FIO read of 0x%x timed out\n", addrs[i]);
+			return;
+		}
+	}
+
+	dev_err(core->dev, "VCORE ENTROPY_DBG_INFO %08x %08x VCE_CTL_STATUS %08x ERR_WARNING %08x\n",
+		data[0], data[1], data[2], data[3]);
+}
+
+/* Dump the VCPU and VCORE state on a boot failure or a firmware fatal error */
+void av1e_vpu_dump_status(struct av1e_core *core)
+{
+	av1e_vpu_dump_vcpu(core);
+	av1e_vpu_dump_vcore(core);
 }
 
 /*

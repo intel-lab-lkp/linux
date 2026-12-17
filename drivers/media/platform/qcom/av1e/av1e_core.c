@@ -33,6 +33,7 @@ static int av1e_core_vpu_init(struct av1e_core *core, const struct firmware *fw)
 	ret = av1e_vpu_init_vpu(core);
 	if (ret) {
 		dev_err(core->dev, "INIT_VPU failed %d\n", ret);
+		av1e_vpu_dump_status(core);
 		/* The VPU interrupts are already enabled */
 		goto err_deinit_vpu;
 	}
@@ -40,6 +41,7 @@ static int av1e_core_vpu_init(struct av1e_core *core, const struct firmware *fw)
 	ret = av1e_vpu_get_vpu_info(core);
 	if (ret) {
 		dev_err(core->dev, "GET_VPU_INFO failed %d\n", ret);
+		av1e_vpu_dump_status(core);
 		goto err_deinit_vpu;
 	}
 
