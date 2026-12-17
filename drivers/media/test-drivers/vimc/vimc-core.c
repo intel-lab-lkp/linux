@@ -256,8 +256,6 @@ static int vimc_add_subdevs(struct vimc_device *vimc)
 			dev_err(vimc->mdev.dev, "adding entity %s failed (%d)\n",
 				vimc->pipe_cfg->ents[i].name, err);
 			vimc->ent_devs[i] = NULL;
-			vimc_unregister_subdevs(vimc);
-			vimc_release_subdevs(vimc);
 			return err;
 		}
 	}
@@ -296,7 +294,7 @@ static int vimc_register_devices(struct vimc_device *vimc)
 	/* Invoke entity config hooks to initialize and register subdevs */
 	ret = vimc_add_subdevs(vimc);
 	if (ret)
-		goto err_free_ent_devs;
+		goto err_rm_subdevs;
 
 	/* Initialize links */
 	ret = vimc_create_links(vimc);
@@ -326,9 +324,16 @@ err_mdev_unregister:
 	media_device_unregister(&vimc->mdev);
 err_rm_subdevs:
 	vimc_unregister_subdevs(vimc);
+	/*
+	 * The subdevs are embedded in the entities. Take them off the
+	 * v4l2_dev list before the entities are freed.
+	 */
+	v4l2_device_unregister(&vimc->v4l2_dev);
 	vimc_release_subdevs(vimc);
-err_free_ent_devs:
 	kfree(vimc->ent_devs);
+
+	return ret;
+
 err_v4l2_unregister:
 	v4l2_device_unregister(&vimc->v4l2_dev);
 
