@@ -17,6 +17,8 @@
 #include <linux/mutex.h>
 #include <linux/notifier.h>
 #include <linux/platform_device.h>
+#include <linux/platform_profile.h>
+#include <linux/pm.h>
 #include <linux/power_supply.h>
 #include <linux/sysfs.h>
 #include <linux/wmi.h>
@@ -44,6 +46,8 @@ enum {
 	MICMUTE_LED_SET			= 0x00000b04, /* \SMLS */
 	KBD_BACKLIGHT_GET		= 0x00000602, /* \GLIV */
 	KBD_BACKLIGHT_SET		= 0x00000702, /* \SLIV */
+	POWER_MODE_GET			= 0x00000e04, /* \GTUB */
+	POWER_MODE_SET			= 0x00000f04, /* \STUB */
 };
 
 /* The EC stores the keyboard backlight level doubled: off/low/high = 0/2/4. */
@@ -72,6 +76,12 @@ struct huawei_wmi_debug {
 	u64 arg;
 };
 
+enum hwmi_profile_state {
+	HWMI_PROFILE_SYNCED,		/* Suppress duplicate events. */
+	HWMI_PROFILE_STALE,		/* Read the firmware before using the cache. */
+	HWMI_PROFILE_NOTIFY_PENDING,	/* Valid cache, but other listeners need an update. */
+};
+
 struct huawei_wmi {
 	struct wmi_device *wdev;
 	bool battery_available;
@@ -84,12 +94,19 @@ struct huawei_wmi {
 	struct device *dev;
 
 	struct mutex wmi_lock;
+	struct device *profile_dev;
+	enum platform_profile_option cached_profile;
+	enum hwmi_profile_state profile_state;
 };
 
 /* The existing platform device owns the system-wide userspace paths. */
 static struct platform_device *huawei_pdev;
 
 static BLOCKING_NOTIFIER_HEAD(huawei_wmi_keycode_chain);
+
+/* Pins the method driver's profile state while a hotkey is being handled. */
+static DEFINE_MUTEX(huawei_profile_event_lock);
+static struct huawei_wmi *huawei_profile_owner;
 
 static const struct key_entry huawei_wmi_keymap[] = {
 	{ KE_KEY,    0x281, { KEY_BRIGHTNESSDOWN } },
@@ -224,6 +241,199 @@ static int huawei_wmi_cmd(struct huawei_wmi *huawei, u64 arg, u8 *buf, size_t bu
 	}
 
 	return -ENODEV;
+}
+
+/* Native firmware profiles: no RAPL writes and no periodic enforcement. */
+
+enum {
+	HWMI_MODE_SMART		= 0,
+	HWMI_MODE_PERFORMANCE	= 1,
+	HWMI_MODE_HUNTER	= 3,
+};
+
+static int huawei_wmi_read_profile(struct huawei_wmi *huawei, enum platform_profile_option *profile)
+{
+	u8 state;
+	int len;
+
+	len = huawei_wmi_cmd(huawei, POWER_MODE_GET, &state, sizeof(state));
+	if (len < 0)
+		return len;
+	if (!len)
+		return -ENODATA;
+
+	switch (state) {
+	case HWMI_MODE_SMART:
+		*profile = PLATFORM_PROFILE_BALANCED;
+		return 0;
+	case HWMI_MODE_PERFORMANCE:
+	case HWMI_MODE_HUNTER:
+		/* DRA-XX can report HUNTER. Never request it through STUB. */
+		*profile = PLATFORM_PROFILE_PERFORMANCE;
+		return 0;
+	default:
+		return -ENODATA;
+	}
+}
+
+static int huawei_wmi_profile_get(struct device *dev, enum platform_profile_option *profile)
+{
+	struct huawei_wmi *huawei = dev_get_drvdata(dev);
+	int err;
+
+	guard(mutex)(&huawei->wmi_lock);
+	if (huawei->profile_state == HWMI_PROFILE_STALE) {
+		err = huawei_wmi_read_profile(huawei, &huawei->cached_profile);
+		if (err)
+			return err;
+		huawei->profile_state = HWMI_PROFILE_NOTIFY_PENDING;
+	}
+
+	*profile = huawei->cached_profile;
+	return 0;
+}
+
+static int huawei_wmi_profile_set(struct device *dev,
+				  enum platform_profile_option profile)
+{
+	struct huawei_wmi *huawei = dev_get_drvdata(dev);
+	union hwmi_arg arg = { .cmd = POWER_MODE_SET };
+	int err = 0;
+
+	switch (profile) {
+	case PLATFORM_PROFILE_BALANCED:
+		arg.args[2] = HWMI_MODE_SMART;
+		break;
+	case PLATFORM_PROFILE_PERFORMANCE:
+		arg.args[2] = HWMI_MODE_PERFORMANCE;
+		break;
+	default:
+		return -EOPNOTSUPP;
+	}
+
+	scoped_guard(mutex, &huawei->wmi_lock) {
+		/*
+		 * CREF-XX rejects even redundant writes on battery. Check
+		 * apparent duplicates and any request made with a stale cache.
+		 */
+		if (huawei->profile_state == HWMI_PROFILE_STALE ||
+		    profile == huawei->cached_profile) {
+			err = huawei_wmi_read_profile(huawei, &huawei->cached_profile);
+			if (err)
+				return err;
+			/* Keep the new sample even if STUB fails. */
+			huawei->profile_state = HWMI_PROFILE_NOTIFY_PENDING;
+		}
+
+		if (profile != huawei->cached_profile)
+			err = huawei_wmi_cmd(huawei, arg.cmd, NULL, 0);
+
+		/* The core notifies on success, including a no-op. */
+		if (!err) {
+			huawei->cached_profile = profile;
+			huawei->profile_state = HWMI_PROFILE_SYNCED;
+		}
+	}
+
+	if (err == -ENODEV && power_supply_is_system_supplied() == 0)
+		return -EBUSY;
+
+	return err;
+}
+
+static bool huawei_wmi_has_profile_method(char *path)
+{
+	acpi_object_type type;
+	acpi_handle handle;
+
+	return ACPI_SUCCESS(acpi_get_handle(NULL, path, &handle)) &&
+	       ACPI_SUCCESS(acpi_get_type(handle, &type)) &&
+	       type == ACPI_TYPE_METHOD;
+}
+
+static int huawei_wmi_profile_probe(void *drvdata, unsigned long *choices)
+{
+	struct huawei_wmi *huawei = drvdata;
+
+	set_bit(PLATFORM_PROFILE_BALANCED, choices);
+	set_bit(PLATFORM_PROFILE_PERFORMANCE, choices);
+
+	guard(mutex)(&huawei->wmi_lock);
+	return huawei_wmi_read_profile(huawei, &huawei->cached_profile);
+}
+
+static const struct platform_profile_ops huawei_profile_ops = {
+	.probe = huawei_wmi_profile_probe,
+	.profile_get = huawei_wmi_profile_get,
+	.profile_set = huawei_wmi_profile_set,
+};
+
+/*
+ * Only suppress a repeated mode when listeners have already been notified.
+ * A sysfs read or a failed write may have refreshed the cache privately.
+ * Return false if no profile has been sampled yet. Otherwise the event
+ * is handled, even if the read fails or the mode stays the same.
+ */
+static bool huawei_wmi_profile_sync(struct huawei_wmi *huawei)
+{
+	enum platform_profile_option profile;
+	struct device *dev;
+	int err;
+
+	scoped_guard(mutex, &huawei->wmi_lock) {
+		if (huawei->cached_profile == PLATFORM_PROFILE_LAST)
+			return false;
+		err = huawei_wmi_read_profile(huawei, &profile);
+		if (err) {
+			dev_warn_ratelimited(huawei->dev,
+					     "Cannot read firmware profile: %d\n", err);
+			if (huawei->profile_state == HWMI_PROFILE_STALE)
+				return true;
+			huawei->profile_state = HWMI_PROFILE_STALE;
+		} else {
+			if (huawei->profile_state == HWMI_PROFILE_SYNCED &&
+			    profile == huawei->cached_profile)
+				return true;
+			huawei->cached_profile = profile;
+			huawei->profile_state = HWMI_PROFILE_SYNCED;
+		}
+		dev = huawei->profile_dev;
+	}
+	if (dev)
+		platform_profile_notify(dev);
+	return true;
+}
+
+static void huawei_wmi_profile_setup(struct huawei_wmi *huawei)
+{
+	struct device *dev;
+
+	if (!huawei_wmi_has_profile_method("\\GTUB") ||
+	    !huawei_wmi_has_profile_method("\\STUB"))
+		return;
+
+	dev = platform_profile_register(huawei->dev, "huawei-wmi", huawei,
+					&huawei_profile_ops);
+	if (IS_ERR(dev)) {
+		scoped_guard(mutex, &huawei->wmi_lock)
+			huawei->cached_profile = PLATFORM_PROFILE_LAST;
+		dev_warn(huawei->dev, "Native platform profiles unavailable: %pe\n", dev);
+		return;
+	}
+	scoped_guard(mutex, &huawei->wmi_lock)
+		huawei->profile_dev = dev;
+	/* Publish changes captured between the initial sample and registration. */
+	platform_profile_notify(dev);
+}
+
+/* Call after detaching the method device from the hotkey handler. */
+static void huawei_wmi_profile_exit(struct huawei_wmi *huawei)
+{
+	if (!huawei->profile_dev)
+		return;
+	platform_profile_remove(huawei->profile_dev);
+	huawei->profile_dev = NULL;
+	huawei->cached_profile = PLATFORM_PROFILE_LAST;
 }
 
 /* LEDs */
@@ -997,6 +1207,14 @@ static void huawei_wmi_input_notify(struct wmi_device *wdev, const struct wmi_bu
 		code = keycode.code;
 	}
 
+	/* A delayed mode event may describe an earlier switch. */
+	if (code == 0x2a0 || code == 0x2a1 || code == 0x2a5 || code == 0x2a6) {
+		guard(mutex)(&huawei_profile_event_lock);
+
+		if (huawei_profile_owner && huawei_wmi_profile_sync(huawei_profile_owner))
+			return;
+	}
+
 	key = sparse_keymap_entry_from_scancode(idev, code);
 	if (!key) {
 		dev_info(&idev->dev, "Unknown key pressed, code: 0x%04x\n", code);
@@ -1071,6 +1289,7 @@ static int huawei_wmi_method_probe(struct wmi_device *wdev, const void *context)
 	huawei->wdev = wdev;
 	huawei->dev = dev;
 	mutex_init(&huawei->wmi_lock);
+	huawei->cached_profile = PLATFORM_PROFILE_LAST;
 
 	dev_set_drvdata(&wdev->dev, huawei);
 	platform_set_drvdata(huawei_pdev, huawei);
@@ -1079,6 +1298,9 @@ static int huawei_wmi_method_probe(struct wmi_device *wdev, const void *context)
 	huawei_wmi_fn_lock_setup(dev);
 	huawei_wmi_battery_setup(dev);
 	huawei_wmi_debugfs_setup(dev);
+	scoped_guard(mutex, &huawei_profile_event_lock)
+		huawei_profile_owner = huawei;
+	huawei_wmi_profile_setup(huawei);
 	return 0;
 }
 
@@ -1086,11 +1308,23 @@ static void huawei_wmi_method_remove(struct wmi_device *wdev)
 {
 	struct huawei_wmi *huawei = dev_get_drvdata(&wdev->dev);
 
+	scoped_guard(mutex, &huawei_profile_event_lock)
+		huawei_profile_owner = NULL;
+	huawei_wmi_profile_exit(huawei);
 	huawei_wmi_debugfs_exit(huawei->dev);
 	huawei_wmi_battery_exit(huawei->dev);
 	huawei_wmi_fn_lock_exit(huawei->dev);
 	platform_set_drvdata(huawei_pdev, NULL);
 }
+
+/* CREM-WXX9 can leave Turbo during s2idle without a WMI event. */
+static int huawei_wmi_resume(struct device *dev)
+{
+	huawei_wmi_profile_sync(dev_get_drvdata(dev));
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(huawei_wmi_pm, NULL, huawei_wmi_resume);
 
 static const struct wmi_device_id huawei_wmi_method_ids[] = {
 	{ HWMI_METHOD_GUID },
@@ -1100,6 +1334,7 @@ MODULE_DEVICE_TABLE(wmi, huawei_wmi_method_ids);
 
 static struct wmi_driver huawei_wmi_method_driver = {
 	.driver.name = "huawei-wmi-method",
+	.driver.pm = pm_sleep_ptr(&huawei_wmi_pm),
 	.id_table = huawei_wmi_method_ids,
 	.probe = huawei_wmi_method_probe,
 	.remove = huawei_wmi_method_remove,
@@ -1120,6 +1355,7 @@ static int huawei_wmi_probe(struct platform_device *pdev)
 	if (err)
 		goto err_unregister_keyblock;
 
+	/* Receive profile changes from the time the method driver takes its first sample. */
 	err = wmi_driver_register(&huawei_wmi_method_driver);
 	if (err)
 		goto err_unregister_events;
