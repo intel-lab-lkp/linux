@@ -523,12 +523,15 @@ void dso__set_module_info(struct dso *dso, struct kmod_path *m,
 	dso__set_short_name(dso, strdup(m->name), true);
 }
 
+#define DSO_DATA_EMFILE_MAX_RETRIES	3
+
 /**
  * struct dso_data_entry - Per-binary-type file descriptor and data cache state
  * @node: List node linking this entry into &struct dso_data.entries
  * @cache: RB-tree root of cached data blocks (&struct dso_cache) for @type
  * @type: Binary type of the backing file (e.g., executable, debuginfo, symtab)
  * @fd: Open file descriptor for @type, or -1 if closed
+ * @emfile_retries: Consecutive -EMFILE open retry count for @type
  * @file_size: Cached size in bytes of the backing file for @type, or 0 if unset
  *
  * Protected by &struct dso_data.lock.
@@ -538,6 +541,7 @@ struct dso_data_entry {
 	struct rb_root		cache;
 	enum dso_binary_type	type;
 	int			fd;
+	u8			emfile_retries;
 	u64			file_size;
 };
 
@@ -611,9 +615,10 @@ static void close_first_dso(void);
 
 static int do_open(char *name) __must_hold(&dso__data_open_lock)
 {
+	int err = 0;
+
 	do {
 		int fd = open(name, O_RDONLY|O_CLOEXEC);
-		int err;
 
 		if (fd >= 0)
 			return fd;
@@ -626,7 +631,7 @@ static int do_open(char *name) __must_hold(&dso__data_open_lock)
 		close_first_dso();
 	} while (1);
 
-	return -1;
+	return err ? -err : -EINVAL;
 }
 
 char *dso__filename_with_chroot(const struct dso *dso, const char *filename)
@@ -762,6 +767,7 @@ static int __open_dso(struct dso *dso, struct machine *machine,
 
 	mutex_lock(dso__lock(dso));
 
+	errno = 0;
 	name = dso__get_filename(dso, machine ? machine->root_dir : "", &decomp,
 				 type);
 	if (name) {
@@ -1130,19 +1136,31 @@ static void dso_data__set_status(struct dso *dso, enum dso_binary_type type,
 	}
 }
 
-static void try_to_open_dso(struct dso *dso, struct machine *machine,
-			    struct dso_data_entry *entry)
+static int try_to_open_dso(struct dso *dso, struct machine *machine,
+			   struct dso_data_entry *entry)
 	__must_hold(&dso__data_open_lock)
 {
 	int fd;
+	enum dso_data_status status;
 
 	if (entry->fd >= 0)
-		return;
+		return 0;
 
 	fd = open_dso(dso, machine, entry);
-	dso_data__set_status(dso, entry->type,
-			     fd >= 0 ? DSO_DATA_STATUS_OK :
-				       DSO_DATA_STATUS_ERROR);
+	if (fd >= 0) {
+		entry->emfile_retries = 0;
+		status = DSO_DATA_STATUS_OK;
+	} else if (fd == -EMFILE &&
+		   entry->emfile_retries < DSO_DATA_EMFILE_MAX_RETRIES) {
+		entry->emfile_retries++;
+		status = DSO_DATA_STATUS_UNKNOWN;
+	} else {
+		status = DSO_DATA_STATUS_ERROR;
+	}
+
+	dso_data__set_status(dso, entry->type, status);
+
+	return fd >= 0 ? 0 : fd;
 }
 
 bool dso__data_is_open(struct dso *dso, enum dso_binary_type type)
@@ -1434,13 +1452,9 @@ static ssize_t file_read(struct dso *dso, struct machine *machine,
 	 * entry->fd might be closed if other thread opened another
 	 * file (dso) due to open file limit (RLIMIT_NOFILE).
 	 */
-	try_to_open_dso(dso, machine, entry);
-
-	if (entry->fd < 0) {
-		dso_data__set_status(dso, entry->type, DSO_DATA_STATUS_ERROR);
-		ret = entry->fd;
+	ret = try_to_open_dso(dso, machine, entry);
+	if (ret < 0)
 		goto out;
-	}
 
 	ret = pread(entry->fd, data, DSO__DATA_CACHE_SIZE, offset);
 out:
@@ -1587,13 +1601,9 @@ static int file_size(struct dso *dso, struct machine *machine,
 	 * entry->fd might be closed if other thread opened another
 	 * file (dso) due to open file limit (RLIMIT_NOFILE).
 	 */
-	try_to_open_dso(dso, machine, entry);
-
-	if (entry->fd < 0) {
-		dso_data__set_status(dso, type, DSO_DATA_STATUS_ERROR);
-		ret = entry->fd;
+	ret = try_to_open_dso(dso, machine, entry);
+	if (ret < 0)
 		goto out;
-	}
 
 	if (fstat(entry->fd, &st) < 0) {
 		ret = -errno;
