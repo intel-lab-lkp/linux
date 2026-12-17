@@ -14,5 +14,6 @@ void av1e_fw_deinit(struct av1e_core *core);
 int av1e_fw_request(struct av1e_core *core, const struct firmware **fw);
 int av1e_fw_load(struct av1e_core *core, const struct firmware *fw);
 int av1e_fw_unload(struct av1e_core *core);
+int av1e_fw_warmboot(struct av1e_core *core);
 
 #endif

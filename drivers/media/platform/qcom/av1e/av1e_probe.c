@@ -14,6 +14,7 @@
 #include <linux/platform_device.h>
 #include <linux/pm_domain.h>
 #include <linux/pm_opp.h>
+#include <linux/pm_runtime.h>
 #include <linux/reset.h>
 #include <media/v4l2-mem2mem.h>
 
@@ -221,6 +222,12 @@ static void av1e_remove(struct platform_device *pdev)
 	/* Stop the FW and fail what is left, the core waits for the last close */
 	av1e_core_deinit(core);
 	av1e_session_error_all(core);
+	av1e_session_put_pm_refs(core);
+
+	/* The core is off, drop MMCX/MXC before devres detaches them */
+	pm_runtime_disable(core->dev);
+	pm_runtime_set_suspended(core->dev);
+	pm_runtime_dont_use_autosuspend(core->dev);
 
 	v4l2_device_unregister(&core->v4l2_dev);
 
@@ -301,15 +308,26 @@ static int av1e_probe(struct platform_device *pdev)
 		goto err_free;
 	}
 
+	/*
+	 * Adding the firmware child resumes its parent, so do it while runtime
+	 * PM is still disabled.
+	 */
 	ret = av1e_fw_init(core);
 	if (ret)
 		goto err_free;
 
+	/* The PM callbacks run as soon as runtime PM is enabled */
 	platform_set_drvdata(pdev, core);
+
+	/* MMCX/MXC follow the device, the callbacks collapse the idle core */
+	pm_runtime_set_autosuspend_delay(dev, AV1E_AUTOSUSPEND_DELAY_MS);
+	pm_runtime_use_autosuspend(dev);
+	/* Not devm, remove disables it once the sessions dropped their references */
+	pm_runtime_enable(dev);
 
 	ret = v4l2_device_register(dev, &core->v4l2_dev);
 	if (ret)
-		goto err_fw_deinit;
+		goto err_pm_disable;
 
 	core->m2m_dev = v4l2_m2m_init(&av1e_m2m_ops);
 	if (IS_ERR(core->m2m_dev)) {
@@ -335,7 +353,9 @@ err_m2m_release:
 	v4l2_m2m_release(core->m2m_dev);
 err_v4l2_unreg:
 	v4l2_device_unregister(&core->v4l2_dev);
-err_fw_deinit:
+err_pm_disable:
+	pm_runtime_disable(dev);
+	pm_runtime_dont_use_autosuspend(dev);
 	av1e_fw_deinit(core);
 err_free:
 	ida_destroy(&core->sess_ida);
@@ -344,6 +364,42 @@ err_free:
 
 	return ret;
 }
+
+static int av1e_pm_suspend(struct device *dev)
+{
+	return av1e_core_runtime_suspend(dev_get_drvdata(dev));
+}
+
+static int av1e_pm_resume(struct device *dev)
+{
+	return av1e_core_runtime_resume(dev_get_drvdata(dev));
+}
+
+static int av1e_pm_sys_suspend(struct device *dev)
+{
+	return av1e_core_system_suspend(dev_get_drvdata(dev));
+}
+
+static int av1e_pm_sys_resume(struct device *dev)
+{
+	return av1e_core_system_resume(dev_get_drvdata(dev));
+}
+
+static int av1e_pm_sys_restore(struct device *dev)
+{
+	return av1e_core_system_restore(dev_get_drvdata(dev));
+}
+
+/* As SYSTEM_SLEEP_PM_OPS(), with a restore of its own */
+static const struct dev_pm_ops av1e_pm_ops = {
+	.suspend = pm_sleep_ptr(av1e_pm_sys_suspend),
+	.resume = pm_sleep_ptr(av1e_pm_sys_resume),
+	.freeze = pm_sleep_ptr(av1e_pm_sys_suspend),
+	.thaw = pm_sleep_ptr(av1e_pm_sys_resume),
+	.poweroff = pm_sleep_ptr(av1e_pm_sys_suspend),
+	.restore = pm_sleep_ptr(av1e_pm_sys_restore),
+	RUNTIME_PM_OPS(av1e_pm_suspend, av1e_pm_resume, NULL)
+};
 
 static const struct av1e_soc_data glymur_soc = {
 	.fw_name = "qcom/vpu/qcav1e8480.mbn",
@@ -367,6 +423,7 @@ static struct platform_driver qcom_av1e_driver = {
 	.driver = {
 		.name = "qcom-av1e",
 		.of_match_table = av1e_dt_match,
+		.pm = pm_ptr(&av1e_pm_ops),
 	},
 };
 

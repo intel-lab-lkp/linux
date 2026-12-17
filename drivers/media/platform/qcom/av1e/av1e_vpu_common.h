@@ -54,10 +54,12 @@ int av1e_vpu_init_vpu(struct av1e_core *core);
 int av1e_vpu_deinit_vpu(struct av1e_core *core);
 int av1e_vpu_abort_vpu(struct av1e_core *core);
 int av1e_vpu_get_vpu_info(struct av1e_core *core);
+int av1e_vpu_wakeup_vpu(struct av1e_core *core);
+int av1e_vpu_sleep_vpu(struct av1e_core *core);
 u32 av1e_vpu_process_interrupt(struct av1e_core *core);
 void av1e_vpu_handle_sfr(struct av1e_core *core);
 void av1e_vpu_dump_status(struct av1e_core *core);
 int av1e_vpu_power_on(struct av1e_core *core);
-void av1e_vpu_power_off(struct av1e_core *core);
+void av1e_vpu_power_off(struct av1e_core *core, bool reset);
 
 #endif

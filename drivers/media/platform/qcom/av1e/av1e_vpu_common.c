@@ -62,6 +62,19 @@ static bool av1e_vpu_is_cmd_succeeded(struct av1e_core *core, u32 *fail_reason)
 	return true;
 }
 
+static bool av1e_vpu_is_vpu_idle(struct av1e_core *core)
+{
+	u32 val;
+
+	val = readl(av1e_reg(core, AV1E_CONTROL_REG_VPU_BUSY_STATUS));
+	if (val & AV1E_CONTROL_REG_VPU_BUSY_STATUS_BMSK) {
+		dev_err(core->dev, "VPU not idle (0x%x)\n", val);
+		return false;
+	}
+
+	return true;
+}
+
 static void av1e_vpu_int_enable(struct av1e_core *core)
 {
 	u32 val;
@@ -396,6 +409,63 @@ int av1e_vpu_get_vpu_info(struct av1e_core *core)
 	return 0;
 }
 
+int av1e_vpu_wakeup_vpu(struct av1e_core *core)
+{
+	/* Reprogram the TOP wrapper, its state after the collapse is not relied on */
+	av1e_vpu_init_top_regs(core);
+	av1e_vpu_int_clear(core);
+	av1e_vpu_int_unmask(core);
+
+	av1e_vpu_int_enable(core);
+	av1e_vpu_set_qtable_sfr_base(core);
+
+	if (!av1e_vpu_is_vcpu_cmd_status_free(core)) {
+		dev_err(core->dev, "VCPU not free to send WAKEUP_VPU cmd\n");
+		return -EBUSY;
+	}
+
+	writel(0x1, av1e_reg(core, AV1E_CONTROL_REG_VCPU_CMD_BUSY_STATUS));
+	writel(AV1E_HWIO_WAKEUP_VPU_CMD, av1e_reg(core, AV1E_CMD_COMMON_COMMAND));
+	writel(0x0, av1e_reg(core, AV1E_CONTROL_REG_VPU_REMAP_CTRL));
+	writel(0x1, av1e_reg(core, AV1E_CONTROL_REG_VPU_REMAP_CORE_START));
+	av1e_vpu_host_int_req(core);
+
+	return av1e_vpu_wait_cmd_done(core, "WAKEUP_VPU");
+}
+
+/*
+ * Prepare and send the SLEEP_VPU command, then soft reset so the block can be
+ * power collapsed.
+ */
+int av1e_vpu_sleep_vpu(struct av1e_core *core)
+{
+	int ret;
+
+	av1e_vpu_int_clear(core);
+	av1e_vpu_int_disable(core);
+	av1e_vpu_int_mask(core);
+
+	if (!av1e_vpu_is_vcpu_cmd_status_free(core)) {
+		dev_err(core->dev, "VCPU not free to send SLEEP_VPU cmd\n");
+		return -EBUSY;
+	}
+
+	writel(0x1, av1e_reg(core, AV1E_CONTROL_REG_VCPU_CMD_BUSY_STATUS));
+	writel(AV1E_HWIO_SLEEP_VPU_CMD, av1e_reg(core, AV1E_CMD_COMMON_COMMAND));
+	av1e_vpu_host_int_req(core);
+
+	ret = av1e_vpu_wait_cmd_done(core, "SLEEP_VPU");
+	if (ret)
+		return ret;
+
+	if (!av1e_vpu_is_vpu_idle(core)) {
+		dev_err(core->dev, "VPU not halted, cannot be power collapsed\n");
+		return -EBUSY;
+	}
+
+	return av1e_vpu_soft_reset(core);
+}
+
 /*
  * Read interrupt status, clear the interrupt if raised. Called from the hard
  * IRQ handler. Exceptions return AV1E_VPU_IRQ_EXCEPTION so that the SFR is
@@ -599,8 +669,12 @@ err_unvote_icc:
 /*
  * The ARES resets are pulsed with the clocks off so the next cold boot starts
  * clean.
+ *
+ * Without @reset, for a power collapse (runtime suspend), the block stays out
+ * of reset: only the clocks and the GDSC are switched around SLEEP_VPU and the
+ * warm boot.
  */
-void av1e_vpu_power_off(struct av1e_core *core)
+void av1e_vpu_power_off(struct av1e_core *core, bool reset)
 {
 	int ret;
 
@@ -608,9 +682,11 @@ void av1e_vpu_power_off(struct av1e_core *core)
 
 	av1e_disable_power_domains(core);
 
-	ret = av1e_reset_controller(core);
-	if (ret)
-		dev_err(core->dev, "reset on power off failed %d\n", ret);
+	if (reset) {
+		ret = av1e_reset_controller(core);
+		if (ret)
+			dev_err(core->dev, "reset on power off failed %d\n", ret);
+	}
 
 	av1e_unset_icc_bw(core);
 }

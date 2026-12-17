@@ -8,6 +8,7 @@
  *
  * The image is loaded with qcom_mdt_pas_load() and authenticated with
  * qcom_pas_prepare_and_auth_reset(); qcom_pas_shutdown() unloads it.
+ * qcom_pas_set_remote_state() resumes the core after a power collapse.
  *
  * When Linux runs at EL2 it owns the SMMU, and the carveout has to be mapped
  * for the firmware stream (DT "video-firmware" child, its own SID) before TZ
@@ -29,6 +30,9 @@
 
 /* Glymur TZ PAS ID */
 #define AV1E_PAS_ID				42
+
+/* TZ_SUBSYS_STATE_RESUME, argument of TZ_SUBSYS_SET_STATE */
+#define AV1E_TZ_SUBSYS_STATE_RESUME		1
 
 /*
  * Register the "video-firmware" child and give the firmware SID a paging
@@ -209,6 +213,19 @@ int av1e_fw_unload(struct av1e_core *core)
 
 	if (core->fw_iommu_domain)
 		iommu_unmap(core->fw_iommu_domain, 0, ctx->mem_size);
+
+	return ret;
+}
+
+/* Resume the core through TZ (TZ_SUBSYS_STATE_RESUME) on power collapse exit */
+int av1e_fw_warmboot(struct av1e_core *core)
+{
+	int ret;
+
+	ret = qcom_pas_set_remote_state(AV1E_TZ_SUBSYS_STATE_RESUME,
+					core->pas_ctx->pas_id);
+	if (ret)
+		dev_err(core->dev, "warmboot failed %d\n", ret);
 
 	return ret;
 }

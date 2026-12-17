@@ -191,6 +191,8 @@ struct av1e_soc_data {
  * @pas_ctx: TZ PAS context for the firmware image
  * @lock: serialises core init/deinit.
  *	CmdQ writes are made under it too.
+ *	So are the runtime PM callbacks, runtime PM references are taken
+ *	before it.
  * @state: written under @lock.
  *	av1e_core_fatal() is the exception, it only moves AV1E_CORE_INIT to
  *	AV1E_CORE_ERROR.
@@ -200,6 +202,9 @@ struct av1e_soc_data {
  *	until the last file is closed (@v4l2_dev release), but the hardware
  *	must not be touched again.
  * @powered: av1e_vpu_power_on() is in effect, under @lock.
+ *	The device can be runtime active with the block off (cold boot not
+ *	done yet, or the core failed and was collapsed), so this is tracked
+ *	apart from runtime PM.
  * @irq_on: core->irq is enabled, under @lock.
  * @hwl_state: SysInit progress.
  * @irq_events: AV1E_IRQ_EVT_* bits set by the hard IRQ handler and consumed
@@ -279,6 +284,11 @@ int av1e_core_init(struct av1e_core *core);
 void av1e_core_deinit(struct av1e_core *core);
 void av1e_core_fatal(struct av1e_core *core, const char *reason);
 void av1e_core_reset_failed(struct av1e_core *core);
+int av1e_core_runtime_suspend(struct av1e_core *core);
+int av1e_core_runtime_resume(struct av1e_core *core);
+int av1e_core_system_suspend(struct av1e_core *core);
+int av1e_core_system_resume(struct av1e_core *core);
+int av1e_core_system_restore(struct av1e_core *core);
 void av1e_core_init_recovery(struct av1e_core *core);
 void av1e_core_kick_hang_check(struct av1e_core *core, bool progress);
 

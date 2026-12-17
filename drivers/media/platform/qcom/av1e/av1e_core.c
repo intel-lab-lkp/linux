@@ -8,10 +8,14 @@
  *
  * av1e_core_init() is called on first open and brings the core up,
  * av1e_core_deinit() undoes it at remove.
+ *
+ * In between, runtime PM collapses the idle core and warm boots it again.
  */
 
 #include <linux/firmware.h>
 #include <linux/interrupt.h>
+#include <linux/pm_runtime.h>
+#include <media/v4l2-mem2mem.h>
 
 #include "av1e_core.h"
 #include "av1e_firmware.h"
@@ -130,13 +134,13 @@ static int av1e_core_power_on(struct av1e_core *core)
 	return ret;
 }
 
-static void av1e_core_power_off(struct av1e_core *core)
+static void av1e_core_power_off(struct av1e_core *core, bool reset)
 {
 	if (!core->powered)
 		return;
 
 	WRITE_ONCE(core->powered, false);
-	av1e_vpu_power_off(core);
+	av1e_vpu_power_off(core, reset);
 }
 
 static void av1e_core_set_irq(struct av1e_core *core, bool on)
@@ -154,6 +158,7 @@ static void av1e_core_set_irq(struct av1e_core *core, bool on)
 /*
  * Undo av1e_core_init(). DEINIT_VPU is skipped when the FW is hung, the PAS
  * shutdown and the ARES pulse at power off reset the core either way.
+ * Called with a runtime PM reference held.
  */
 static void av1e_core_teardown(struct av1e_core *core, bool fw_alive)
 {
@@ -166,12 +171,17 @@ static void av1e_core_teardown(struct av1e_core *core, bool fw_alive)
 	if (fw_alive) {
 		av1e_core_vpu_deinit(core);
 	} else {
+		/* A failed core may have been collapsed, shut the PAS down powered */
+		ret = av1e_core_power_on(core);
+		if (ret)
+			dev_err(core->dev, "power on for PIL unload failed %d\n", ret);
+
 		ret = av1e_fw_unload(core);
 		if (ret)
 			dev_err(core->dev, "PIL unload failed %d\n", ret);
 	}
 
-	av1e_core_power_off(core);
+	av1e_core_power_off(core, true);
 
 	/* The core is in reset, nothing writes to these anymore */
 	av1e_session_free_dead_bufs(core);
@@ -225,10 +235,19 @@ static void av1e_core_reset(struct av1e_core *core)
  */
 void av1e_core_reset_failed(struct av1e_core *core)
 {
+	/*
+	 * Fails after system suspend, the core is in reset then and
+	 * av1e_core_init() resets it
+	 */
+	if (pm_runtime_resume_and_get(core->dev))
+		return;
+
 	mutex_lock(&core->lock);
 	if (!core->removed && core->state == AV1E_CORE_ERROR)
 		av1e_core_reset(core);
 	mutex_unlock(&core->lock);
+
+	pm_runtime_put_autosuspend(core->dev);
 }
 
 /* Reset a failed core right away, so that the next open finds it off */
@@ -298,12 +317,18 @@ void av1e_core_init_recovery(struct av1e_core *core)
  * A core in AV1E_CORE_ERROR that av1e_core_reset_work() did not get to yet is
  * reset here, then cold booted. Sessions of the failed boot may still be
  * open, they only get to stop.
+ *
+ * The runtime PM reference is taken before @lock, the PM callbacks take it.
  */
 int av1e_core_init(struct av1e_core *core)
 {
 	const struct firmware *fw = NULL;
 	int ret;
 
+	if (READ_ONCE(core->removed))
+		return -ENODEV;
+
+	/* No power for a booted core, a collapsed one wakes at its next session start */
 	if (READ_ONCE(core->state) == AV1E_CORE_INIT)
 		return 0;
 
@@ -314,11 +339,18 @@ int av1e_core_init(struct av1e_core *core)
 		return ret;
 	}
 
+	ret = pm_runtime_resume_and_get(core->dev);
+	if (ret) {
+		release_firmware(fw);
+		return ret;
+	}
+
 	mutex_lock(&core->lock);
 	if (core->removed) {
 		ret = -ENODEV;
 		goto exit;
 	} else if (core->state == AV1E_CORE_INIT) {
+		ret = 0;
 		goto exit;
 	} else if (core->state == AV1E_CORE_ERROR) {
 		av1e_core_reset(core);
@@ -361,16 +393,18 @@ int av1e_core_init(struct av1e_core *core)
 		 core->intf_ver.host_intf_ver, core->intf_ver.engine_intf_ver);
 
 	mutex_unlock(&core->lock);
+	pm_runtime_put_autosuspend(core->dev);
 
 	return 0;
 
 err_power_off:
-	av1e_core_power_off(core);
+	av1e_core_power_off(core, true);
 err_queue_deallocate:
 	av1e_hfi_queues_deallocate(core);
 exit:
 	release_firmware(fw);
 	mutex_unlock(&core->lock);
+	pm_runtime_put_autosuspend(core->dev);
 
 	return ret;
 }
@@ -380,28 +414,37 @@ exit:
  * close.
  * They see the core leave AV1E_CORE_INIT and stop without touching the
  * hardware.
+ * The core is off afterwards, remove then disables runtime PM.
  */
 void av1e_core_deinit(struct av1e_core *core)
 {
 	enum av1e_core_state state;
+	int ret;
+
+	/* Warm boot a collapsed core so that DEINIT_VPU can be sent */
+	ret = pm_runtime_resume_and_get(core->dev);
 
 	mutex_lock(&core->lock);
 	core->removed = true;
 	/*
 	 * Claimed from INIT with the interrupt off, a later av1e_core_fatal()
 	 * does nothing. A failed core is reset as av1e_core_reset_work() would.
+	 * So is a collapsed one that did not wake up.
 	 */
 	av1e_core_set_irq(core, false);
 	cancel_delayed_work_sync(&core->hang_work);
 	state = cmpxchg(&core->state, AV1E_CORE_INIT, AV1E_CORE_DEINIT);
-	if (state == AV1E_CORE_ERROR)
-		av1e_core_reset(core);
-	else if (state == AV1E_CORE_INIT)
+	if (state == AV1E_CORE_INIT && !ret)
 		av1e_core_teardown(core, true);
+	else if (state != AV1E_CORE_DEINIT)
+		av1e_core_reset(core);
 	mutex_unlock(&core->lock);
 
 	/* A reset queued meanwhile sees @removed and does nothing */
 	cancel_work_sync(&core->reset_work);
+
+	if (!ret)
+		pm_runtime_put_noidle(core->dev);
 }
 
 /*
@@ -419,4 +462,176 @@ void av1e_core_fatal(struct av1e_core *core, const char *reason)
 		READ_ONCE(core->completed_fence_id), READ_ONCE(core->last_fence_id));
 	av1e_session_error_all(core);
 	queue_work(system_freezable_wq, &core->reset_work);
+}
+
+/*
+ * The FW does not take WAKEUP_VPU after a SLEEP_VPU with a session started.
+ * End the started sessions instead: their buffers are returned with an error
+ * and the core is shut down cold, the next open boots it again. Not a FW
+ * failure, so no register dump and no count towards the reset limit.
+ */
+static void av1e_core_end_sessions(struct av1e_core *core)
+{
+	struct av1e_session *sess;
+	u32 started = 0;
+
+	lockdep_assert_held(&core->lock);
+
+	spin_lock(&core->sess_lock);
+	list_for_each_entry(sess, &core->sessions, list)
+		started += sess->pm_ref;
+	spin_unlock(&core->sess_lock);
+
+	/* Claimed from INIT, a later av1e_core_fatal() does nothing */
+	if (!started || cmpxchg(&core->state, AV1E_CORE_INIT, AV1E_CORE_ERROR) != AV1E_CORE_INIT)
+		return;
+
+	dev_info(core->dev, "ending %u streaming session(s) for system sleep\n", started);
+	av1e_session_error_all(core);
+
+	av1e_core_set_irq(core, false);
+	if (core->powered && av1e_vpu_abort_vpu(core))
+		dev_err(core->dev, "VPU abort failed\n");
+	av1e_core_teardown(core, false);
+}
+
+/*
+ * System suspend: stop new submissions and let the FW finish the last one. An
+ * idle core is then collapsed as runtime PM does, one with a started session
+ * is shut down cold and its sessions fail with -EIO. A FW that does not finish
+ * is failed, the core is then powered off cold.
+ * The ioctls and the work items are frozen by now, only the m2m job queues
+ * frames. v4l2_m2m_suspend() waits for the job that runs.
+ */
+int av1e_core_system_suspend(struct av1e_core *core)
+{
+	int ret;
+
+	v4l2_m2m_suspend(core->m2m_dev);
+
+	if (!wait_event_timeout(core->fence_wq, av1e_core_fw_idle(core),
+				msecs_to_jiffies(AV1E_SESS_TIMEOUT_MS)))
+		av1e_core_fatal(core, "submission pending at suspend");
+
+	/* The started sessions hold a runtime PM reference, the core is on */
+	mutex_lock(&core->lock);
+	av1e_core_end_sessions(core);
+	mutex_unlock(&core->lock);
+
+	/* pm_runtime_force_suspend() re-enables runtime PM itself on failure */
+	ret = pm_runtime_force_suspend(core->dev);
+	if (ret)
+		v4l2_m2m_resume(core->m2m_dev);
+
+	return ret;
+}
+
+/*
+ * System resume: a collapsed core is warm booted at its next session start, a
+ * core that was shut down at its next open.
+ */
+int av1e_core_system_resume(struct av1e_core *core)
+{
+	int ret;
+
+	ret = pm_runtime_force_resume(core->dev);
+	v4l2_m2m_resume(core->m2m_dev);
+
+	return ret;
+}
+
+/*
+ * Restore from hibernation: the SoC was off, the FW and its TZ state are gone.
+ * A booted core is failed with its sessions, the reset and the next
+ * av1e_core_init() then boot it cold.
+ */
+int av1e_core_system_restore(struct av1e_core *core)
+{
+	if (READ_ONCE(core->state) == AV1E_CORE_INIT)
+		av1e_core_fatal(core, "restored from hibernation");
+
+	return av1e_core_system_resume(core);
+}
+
+/*
+ * Collapse an idle core: SLEEP_VPU, then clocks and GDSC off without the ARES
+ * pulse. The FW image, the HFI queues and the sync buffer stay in DDR, so the
+ * fence and sync ids carry on after the warm boot. A core that is not running
+ * is powered off as at teardown, a failed one is reset now: the reset work is
+ * frozen at system suspend.
+ * At runtime no session is started then, at system suspend
+ * av1e_core_system_suspend() has ended the started ones.
+ */
+int av1e_core_runtime_suspend(struct av1e_core *core)
+{
+	int ret = 0;
+
+	mutex_lock(&core->lock);
+
+	if (core->state == AV1E_CORE_INIT && core->powered) {
+		av1e_core_set_irq(core, false);
+
+		ret = av1e_vpu_sleep_vpu(core);
+		if (!ret) {
+			av1e_core_power_off(core, false);
+			goto unlock;
+		}
+
+		/* Retrying a FW that does not sleep would keep the core on for good */
+		av1e_core_fatal(core, "SLEEP_VPU failed");
+		ret = 0;
+	}
+
+	if (core->state == AV1E_CORE_ERROR) {
+		av1e_core_reset(core);
+	} else {
+		av1e_core_set_irq(core, false);
+		av1e_core_power_off(core, true);
+	}
+
+unlock:
+	mutex_unlock(&core->lock);
+
+	return ret;
+}
+
+/*
+ * Warm boot a collapsed core: power on, TZ resume, WAKEUP_VPU. On failure the
+ * core is failed and reset, and 0 is returned so that the device stays
+ * usable; the next av1e_core_init() cold boots it.
+ * A cold boot is done by av1e_core_init() itself.
+ */
+int av1e_core_runtime_resume(struct av1e_core *core)
+{
+	int ret = 0;
+
+	mutex_lock(&core->lock);
+
+	if (core->removed) {
+		ret = -ENODEV;
+		goto unlock;
+	}
+
+	if (core->state != AV1E_CORE_INIT || core->powered)
+		goto unlock;
+
+	ret = av1e_core_power_on(core);
+	if (!ret)
+		ret = av1e_fw_warmboot(core);
+	if (!ret)
+		ret = av1e_vpu_wakeup_vpu(core);
+	if (ret) {
+		dev_err(core->dev, "power collapse exit failed %d\n", ret);
+		av1e_core_fatal(core, "warm boot failed");
+		av1e_core_reset(core);
+		ret = 0;
+		goto unlock;
+	}
+
+	av1e_core_set_irq(core, true);
+
+unlock:
+	mutex_unlock(&core->lock);
+
+	return ret;
 }

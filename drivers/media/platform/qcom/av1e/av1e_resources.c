@@ -77,6 +77,9 @@ static int av1e_opp_set_rate(struct device *dev, unsigned long freq)
  * MMCX/MXC are linked to the device (PD_FLAG_DEV_LINK_ON) and on while it is
  * active, the OPP votes their level. The AV1ECC core GDSC is switched by
  * hand.
+ *
+ * The runtime PM core resumes MMCX/MXC before av1e_core_runtime_resume() and
+ * drops them after av1e_core_runtime_suspend().
  */
 int av1e_enable_power_domains(struct av1e_core *core)
 {

@@ -25,6 +25,7 @@
 #include <linux/dma-mapping.h>
 #include <linux/interrupt.h>
 #include <linux/minmax.h>
+#include <linux/pm_runtime.h>
 #include <linux/slab.h>
 #include <linux/string.h>
 
@@ -129,6 +130,7 @@ static int av1e_session_wait_fence(struct av1e_session *sess, u32 fence_id)
  * Wrap @fn in start/close fences and ring the doorbell. The sync table has
  * max_dma_queue_entries + 1 entries, at most max_dma_queue_entries
  * submissions are outstanding.
+ * Only for a started session, which holds the runtime PM reference.
  */
 static int av1e_session_submit(struct av1e_session *sess, av1e_session_cmd_fn fn,
 			       const void *arg)
@@ -746,6 +748,51 @@ static bool av1e_session_state_left(struct av1e_session *sess, enum av1e_session
 	return av1e_session_get_state(sess) != state || !av1e_session_alive(sess);
 }
 
+/*
+ * The FW holds frames and answers a DRAIN long after the doorbell, so the
+ * runtime PM reference covers the started session, not each submission.
+ * Warm boots a collapsed core. Not under core->lock, the PM callbacks take it.
+ * Once remove has dropped the session references, none is taken anymore.
+ */
+static int av1e_session_pm_get(struct av1e_session *sess)
+{
+	struct av1e_core *core = sess->core;
+	bool removed;
+	int ret;
+
+	ret = pm_runtime_resume_and_get(core->dev);
+	if (ret)
+		return ret;
+
+	spin_lock(&core->sess_lock);
+	removed = READ_ONCE(core->removed);
+	if (!removed)
+		sess->pm_ref = true;
+	spin_unlock(&core->sess_lock);
+
+	if (removed) {
+		pm_runtime_put_noidle(core->dev);
+		return -ENODEV;
+	}
+
+	return 0;
+}
+
+/* Not under core->lock */
+static void av1e_session_pm_put(struct av1e_session *sess)
+{
+	struct av1e_core *core = sess->core;
+	bool held;
+
+	spin_lock(&core->sess_lock);
+	held = sess->pm_ref;
+	sess->pm_ref = false;
+	spin_unlock(&core->sess_lock);
+
+	if (held)
+		pm_runtime_put_autosuspend(core->dev);
+}
+
 int av1e_session_start(struct av1e_session *sess)
 {
 	struct av1e_core *core = sess->core;
@@ -763,9 +810,15 @@ int av1e_session_start(struct av1e_session *sess)
 	if (ret)
 		return ret;
 
-	ret = av1e_session_alloc_buffers(sess);
+	ret = av1e_session_pm_get(sess);
 	if (ret)
 		return ret;
+
+	ret = av1e_session_alloc_buffers(sess);
+	if (ret) {
+		av1e_session_pm_put(sess);
+		return ret;
+	}
 
 	/* Before submitting, the OPEN response moves the session on */
 	sess->boot_id = READ_ONCE(core->boot_id);
@@ -877,6 +930,8 @@ int av1e_session_stop(struct av1e_session *sess)
 	mutex_unlock(&core->lock);
 
 	av1e_session_set_state(sess, AV1E_SESS_CREATED);
+	/* Last, the FW is done with the session or the core was reset */
+	av1e_session_pm_put(sess);
 
 	return ret;
 }
@@ -981,6 +1036,26 @@ static void av1e_session_error(struct av1e_session *sess)
 	spin_lock(&sess->core->sess_lock);
 	av1e_session_error_locked(sess);
 	spin_unlock(&sess->core->sess_lock);
+}
+
+/*
+ * At remove, after av1e_core_deinit(): drop the runtime PM references of the
+ * started sessions, their stop then puts none.
+ */
+void av1e_session_put_pm_refs(struct av1e_core *core)
+{
+	struct av1e_session *sess;
+	u32 refs = 0;
+
+	spin_lock(&core->sess_lock);
+	list_for_each_entry(sess, &core->sessions, list) {
+		refs += sess->pm_ref;
+		sess->pm_ref = false;
+	}
+	spin_unlock(&core->sess_lock);
+
+	while (refs--)
+		pm_runtime_put_noidle(core->dev);
 }
 
 /*

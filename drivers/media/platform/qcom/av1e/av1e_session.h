@@ -20,6 +20,8 @@ struct av1e_session;
 #define AV1E_MAX_SESSIONS			31
 
 #define AV1E_SESS_TIMEOUT_MS			2000
+/* Longer than a HW response, so that idle means idle */
+#define AV1E_AUTOSUSPEND_DELAY_MS		(AV1E_SESS_TIMEOUT_MS + 500)
 
 enum av1e_session_state {
 	AV1E_SESS_INACTIVE,
@@ -143,6 +145,8 @@ struct av1e_session_ops {
  *	does not know the session, nor its fences.
  * @drain_work: fails the core when a drain does not complete, restarted by
  *	every frame the FW returns meanwhile.
+ * @pm_ref: the session holds a runtime PM reference, from its start until
+ *	it is stopped. Under core->sess_lock.
  */
 struct av1e_session {
 	struct av1e_core *core;
@@ -162,6 +166,7 @@ struct av1e_session {
 	u32 last_fence_id;
 	u32 boot_id;
 	struct delayed_work drain_work;
+	bool pm_ref;
 };
 
 void av1e_session_init(struct av1e_core *core, struct av1e_session *sess,
@@ -180,6 +185,7 @@ int av1e_session_drain(struct av1e_session *sess);
 void av1e_session_process_msg_pkt(struct av1e_core *core, struct av1e_hfi_pkt *pkt);
 void av1e_session_process_fence(struct av1e_core *core);
 void av1e_session_error_all(struct av1e_core *core);
+void av1e_session_put_pm_refs(struct av1e_core *core);
 void av1e_session_free_dead_bufs(struct av1e_core *core);
 
 #endif

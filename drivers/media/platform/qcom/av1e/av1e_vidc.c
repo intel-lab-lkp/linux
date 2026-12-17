@@ -282,8 +282,9 @@ static void av1e_queue_work(struct av1e_inst *inst)
 	unsigned long flags;
 
 	spin_lock_irqsave(&inst->buf_lock, flags);
+	/* Freezable, a drain is not sent while the system suspends */
 	if (!inst->closing)
-		schedule_work(&inst->work);
+		queue_work(system_freezable_wq, &inst->work);
 	spin_unlock_irqrestore(&inst->buf_lock, flags);
 }
 
