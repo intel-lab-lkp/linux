@@ -2067,9 +2067,9 @@ no_page:
 			if (!folio)
 				continue;
 
-			/* Init accessed so avoid atomic mark_page_accessed later */
+			/* Init accessed so folio_mark_accessed() is not needed later */
 			if (fgp_flags & FGP_ACCESSED)
-				__folio_set_referenced(folio);
+				folio_inc_lru_refs_fast(folio);
 			if (fgp_flags & FGP_DONTCACHE)
 				__folio_set_dropbehind(folio);
 
