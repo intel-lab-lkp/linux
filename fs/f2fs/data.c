@@ -2321,6 +2321,17 @@ int f2fs_fiemap(struct inode *inode, struct fiemap_extent_info *fieinfo,
 
 	start_blk = F2FS_BYTES_TO_BLK(sbi, start);
 	last_blk = F2FS_BYTES_TO_BLK(sbi, start + len - 1);
+
+	/* A compressed cluster can only be mapped from its first block. */
+	if (f2fs_compressed_file(inode) &&
+	    !IS_ALIGNED(start_blk, cluster_size)) {
+		ret = f2fs_is_compressed_cluster(inode, start_blk);
+		if (ret < 0)
+			goto out;
+		if (ret)
+			start_blk = round_down(start_blk, cluster_size);
+	}
+
 	blk_len = last_blk - start_blk + 1;
 	max_len = F2FS_BYTES_TO_BLK(sbi, maxbytes) - start_blk;
 
@@ -2368,6 +2379,10 @@ next:
 		compr_appended = true;
 		goto skip_fill;
 	}
+
+	/* Skip extents of the first cluster that end before the range. */
+	if (size && logical + size <= start)
+		size = 0;
 
 	if (size) {
 		flags |= FIEMAP_EXTENT_MERGED;
