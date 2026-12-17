@@ -1931,7 +1931,8 @@ static void rc_free_rx_device(struct rc_dev *dev)
 	if (dev->input_dev)
 		input_unregister_device(dev->input_dev);
 
-	ir_free_table(&dev->rc_map);
+	if (dev->driver_type != RC_DRIVER_IR_RAW_TX)
+		ir_free_table(&dev->rc_map);
 }
 
 int rc_register_device(struct rc_dev *dev)
