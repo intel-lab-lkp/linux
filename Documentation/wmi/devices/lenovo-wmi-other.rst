@@ -48,6 +48,9 @@ The following HWMON attributes are implemented:
 
 Due to the internal RPM divisor, the current/target RPMs are rounded down to
 its nearest multiple. The divisor itself is not necessary to be a power of two.
+When fanX_min is 0 and the target value is below fanX_div, the target value is
+written without rounding. In this case, writing a non-auto slow RPM stops the
+fan. Setting relax_fan_constraint bypasses the rounding completely.
 
 LENOVO_CAPABILITY_DATA_01
 -------------------------
@@ -102,6 +105,9 @@ cooling fans.
 The following HWMON attributes are implemented:
  - fanX_max: maximum RPM
  - fanX_min: minimum RPM
+
+When relax_fan_constraint is not set, the firmware-reported maximum is rounded
+down to fanX_div, and minimum is rounded up.
 
 WMI interface description
 =========================

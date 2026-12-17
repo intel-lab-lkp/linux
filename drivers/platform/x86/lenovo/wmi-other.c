@@ -40,6 +40,8 @@
 #include <linux/kdev_t.h>
 #include <linux/kobject.h>
 #include <linux/limits.h>
+#include <linux/math.h>
+#include <linux/minmax.h>
 #include <linux/module.h>
 #include <linux/platform_profile.h>
 #include <linux/power_supply.h>
@@ -96,6 +98,8 @@ enum lwmi_feature_id_psu {
 #define LWMI_FAN_ID(x) ((x) + LWMI_FAN_ID_BASE)
 
 #define LWMI_FAN_DIV 100
+#define LWMI_FAN_RPM_MAX (U8_MAX * LWMI_FAN_DIV) /* 25500 */
+#define LWMI_FAN_RPM_AUTO 0
 
 #define LWMI_CHARGE_BEHAVIOR_DISCHARGE	0x00
 #define LWMI_CHARGE_BEHAVIOR_AUTO	0x01
@@ -347,6 +351,29 @@ static umode_t lwmi_om_hwmon_is_visible(const void *drvdata, enum hwmon_sensor_t
 }
 
 /**
+ * lwmi_om_fan_get_constraint() - Get fan RPM constraint for tuning
+ * @priv: Driver private data structure
+ * @channel: Fan channel index (0-based)
+ * @min_rpm: Pointer to store minimum RPM
+ * @max_rpm: Pointer to store maximum RPM
+ */
+static inline void lwmi_om_fan_get_constraint(struct lwmi_om_priv *priv, int channel,
+					      u32 *min_rpm, u32 *max_rpm)
+{
+	if (relax_fan_constraint) {
+		*min_rpm = LWMI_FAN_RPM_AUTO + 1;
+		*max_rpm = LWMI_FAN_RPM_MAX;
+	} else {
+		/*
+		 * If Fan Test Data permits stopping the fan, writing any RPM
+		 * value that is too slow does the job.
+		 */
+		*min_rpm = max(priv->fan_info[channel].min_rpm, LWMI_FAN_RPM_AUTO + 1);
+		*max_rpm = priv->fan_info[channel].max_rpm;
+	}
+}
+
+/**
  * lwmi_om_hwmon_read() - Read HWMON sensor data
  * @dev: Device pointer
  * @type: Sensor type
@@ -420,19 +447,12 @@ static int lwmi_om_hwmon_write(struct device *dev, enum hwmon_sensor_types type,
 	u32 raw, min_rpm, max_rpm;
 	int err;
 
+	lwmi_om_fan_get_constraint(priv, channel, &min_rpm, &max_rpm);
+
 	if (type == hwmon_fan) {
 		switch (attr) {
 		case hwmon_fan_target:
-			if (relax_fan_constraint) {
-				min_rpm = 1;
-				max_rpm = U16_MAX;
-			} else {
-				min_rpm = priv->fan_info[channel].min_rpm;
-				max_rpm = priv->fan_info[channel].max_rpm;
-			}
-
-			/* 0 means "auto". */
-			if (val != 0 && (val < min_rpm || val > max_rpm))
+			if (val != LWMI_FAN_RPM_AUTO && (val < min_rpm || val > max_rpm))
 				return -EINVAL;
 
 			/*
@@ -442,14 +462,14 @@ static int lwmi_om_hwmon_write(struct device *dev, enum hwmon_sensor_types type,
 			 * Round down the written value to the nearest multiple of fanY_div
 			 * to prevent mismatch between the effective value and last_target.
 			 *
-			 * For relax_fan_constraint, skip this conversion as setting a
-			 * sub-fanY_div value is necessary to completely stop the fan on
-			 * some devices.
+			 * Skip the conversion for relax_fan_constraint and for values below
+			 * fanY_div: 0 means "auto", so rounding a too-slow value down to 0
+			 * would switch the fan to automatic control instead of stopping it.
 			 */
-			if (!relax_fan_constraint)
-				raw = val / LWMI_FAN_DIV * LWMI_FAN_DIV;
-			else
+			if (relax_fan_constraint || val == LWMI_FAN_RPM_AUTO || val < LWMI_FAN_DIV)
 				raw = val;
+			else
+				raw = rounddown(val, LWMI_FAN_DIV);
 
 			err = lwmi_om_fan_get_set(priv, channel, &raw, true);
 			if (err)
@@ -584,7 +604,7 @@ static void lwmi_om_fan_info_init(struct lwmi_om_priv *priv)
 			 * suspend/resume callbacks. This behavior has not been tested on S3-
 			 * capable devices, but I doubt if such devices even have this interface.
 			 */
-			.last_target = 0,
+			.last_target = LWMI_FAN_RPM_AUTO,
 			.min_rpm = -ENODATA,
 			.max_rpm = -ENODATA,
 		};
@@ -623,6 +643,7 @@ static void lwmi_om_fan_info_collect_cd_fan(struct device *dev, struct cd_list *
 {
 	struct lwmi_om_priv *priv = dev_get_drvdata(dev);
 	struct capdata_fan capdata_fan;
+	u32 min_rpm, max_rpm;
 	int i, err;
 
 	dev_dbg(dev, "Collecting fan info from capdata_fan\n");
@@ -635,8 +656,39 @@ static void lwmi_om_fan_info_collect_cd_fan(struct device *dev, struct cd_list *
 		if (err)
 			continue;
 
-		priv->fan_info[i].min_rpm = capdata_fan.min_rpm;
-		priv->fan_info[i].max_rpm = capdata_fan.max_rpm;
+		/*
+		 * While we want to prevent bogus constraint from being reported
+		 * to userspace even in relaxed mode, we can provide the raw
+		 * constraint values as no rounding will be performed when
+		 * setting target RPM.
+		 */
+		if (relax_fan_constraint) {
+			min_rpm = capdata_fan.min_rpm;
+			max_rpm = capdata_fan.max_rpm;
+		} else {
+			min_rpm = roundup(capdata_fan.min_rpm, LWMI_FAN_DIV);
+			max_rpm = rounddown(capdata_fan.max_rpm, LWMI_FAN_DIV);
+		}
+
+		/* roundup() may wrap, so check the raw constraint first. */
+		if (capdata_fan.max_rpm > LWMI_FAN_RPM_MAX ||
+		    capdata_fan.min_rpm >= capdata_fan.max_rpm || min_rpm >= max_rpm) {
+			dev_warn(dev,
+				 "Ignoring bogus RPM constraint for fan%d: [%u, %u] => [%u, %u]\n",
+				 LWMI_FAN_ID(i), capdata_fan.min_rpm, capdata_fan.max_rpm,
+				 min_rpm, max_rpm);
+			continue;
+		}
+
+		if (min_rpm != capdata_fan.min_rpm || max_rpm != capdata_fan.max_rpm) {
+			dev_info(dev,
+				 "Fixing up RPM constraint for fan%d: [%u, %u] => [%u, %u]\n",
+				 LWMI_FAN_ID(i), capdata_fan.min_rpm, capdata_fan.max_rpm,
+				 min_rpm, max_rpm);
+		}
+
+		priv->fan_info[i].min_rpm = min_rpm;
+		priv->fan_info[i].max_rpm = max_rpm;
 	}
 
 out:
