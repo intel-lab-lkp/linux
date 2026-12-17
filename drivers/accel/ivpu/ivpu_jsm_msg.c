@@ -89,6 +89,8 @@ const char *ivpu_jsm_msg_type_to_str(enum vpu_ipc_msg_type type)
 	IVPU_CASE_TO_STR(VPU_JSM_MSG_FREQ_CONFIG);
 	IVPU_CASE_TO_STR(VPU_JSM_MSG_FREQ_CONFIG_RSP);
 	IVPU_CASE_TO_STR(VPU_JSM_MSG_RESERVED_111E);
+	default:
+		break;
 	}
 	#undef IVPU_CASE_TO_STR
 

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * Copyright (c) 2020-2025, Intel Corporation.
+ * Copyright (c) 2020-2026, Intel Corporation.
  */
 
 /**
@@ -23,7 +23,7 @@
 /*
  * Minor version changes when API backward compatibility is preserved.
  */
-#define VPU_JSM_API_VER_MINOR 34
+#define VPU_JSM_API_VER_MINOR 41
 
 /*
  * API header changed (field names, documentation, formatting) but API itself has not been changed
@@ -165,12 +165,18 @@ enum {
 #define VPU_TRACE_ENTITY_NAME_MAX_LEN 32
 
 /*
- * Max length (including trailing NULL char) of a dyndbg command.
+ * Max length of a command payload.
  *
- * NOTE: 96 is used so that the size of 'struct vpu_ipc_msg' in the JSM API is
- * 128 bytes (multiple of 64 bytes, the cache line size).
+ * Note: The payload size is limited to 96 bytes to ensure that the entire IPC
+ * message including the 32 byte header (struct vpu_ipc_msg) fits into two cache
+ * lines (128 bytes).
  */
-#define VPU_DYNDBG_CMD_MAX_LEN 96
+#define VPU_JSM_MSG_MAX_PAYLOAD_SIZE 96
+
+/*
+ * Max length (including trailing NULL char) of a dyndbg command.
+ */
+#define VPU_DYNDBG_CMD_MAX_LEN VPU_JSM_MSG_MAX_PAYLOAD_SIZE
 
 /*
  * For HWS command queue scheduling, we can prioritise command queues inside the
@@ -615,6 +621,10 @@ enum vpu_ipc_msg_type {
 	 */
 	VPU_JSM_MSG_FREQ_CONFIG = 0x111f,
 	/**
+	 * Reserved command for future extensions.
+	 */
+	VPU_JSM_MSG_EXT_0 = 0x1120,
+	/**
 	 * Dump VPU state. To be used for debug purposes only.
 	 * This command has no payload.
 	 * NOTE: Please introduce new ASYNC commands before this one.
@@ -647,6 +657,10 @@ enum vpu_ipc_msg_type {
 	 * @see vpu_ipc_msg_payload_native_fence_signalled
 	 */
 	VPU_JSM_MSG_NATIVE_FENCE_SIGNALLED = 0x2101,
+	/**
+	 * Reserved command for future extensions.
+	 */
+	VPU_JSM_MSG_EXT_1 = 0x2102,
 
 	/* IPC Device -> Host, Async command completion */
 	VPU_JSM_MSG_ASYNC_CMD_DONE = 0x2200,
@@ -781,6 +795,10 @@ enum vpu_ipc_msg_type {
 	 * @see vpu_ipc_msg_payload_freq_config
 	 */
 	VPU_JSM_MSG_FREQ_CONFIG_RSP = 0x221f,
+	/**
+	 * Reserved response for future extensions.
+	 */
+	VPU_JSM_MSG_EXT_0_RSP = 0x2220,
 	/**
 	 * Response to state dump control command.
 	 * This command has no payload.
@@ -1563,7 +1581,13 @@ struct vpu_jsm_metric_group_descriptor {
 	u32 name_string_size;
 	/** Counter description string size, @see name_string_size */
 	u32 description_string_size;
-	u64 reserved_0;
+	/**
+	 * Mask of sampling types supported by this group.
+	 * Encoding follows Level Zero API sampling type definition
+	 * with BIT(0) for event based and BIT(1) for time based sampling.
+	 */
+	u32 sampling_type;
+	u32 reserved_0;
 	/**
 	 * Right after this structure, the VPU writes name and description of
 	 * the metric group.
@@ -1724,6 +1748,7 @@ union vpu_ipc_msg_payload {
 	struct vpu_ipc_msg_payload_pwr_d0i3_enter pwr_d0i3_enter;
 	struct vpu_ipc_msg_payload_pwr_dct_control pwr_dct_control;
 	struct vpu_ipc_msg_payload_freq_config freq_config;
+	u8 data[VPU_JSM_MSG_MAX_PAYLOAD_SIZE];
 };
 
 /**
