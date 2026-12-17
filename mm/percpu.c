@@ -1301,6 +1301,53 @@ static void pcpu_init_md_blocks(struct pcpu_chunk *chunk)
 		pcpu_init_md_block(md_block, PCPU_BITMAP_BLOCK_BITS);
 }
 
+#ifdef NEED_PCPUOBJ_EXT
+static inline bool need_pcpuobj_ext(void)
+{
+	if (IS_ENABLED(CONFIG_MEM_ALLOC_PROFILING))
+		return true;
+	if (!mem_cgroup_kmem_disabled())
+		return true;
+	return false;
+}
+
+static inline void init_pcpuobj_ext(struct pcpu_chunk *chunk)
+{
+	chunk->obj_exts = NULL;
+}
+
+static inline bool alloc_pcpuobj_ext(struct pcpu_chunk *chunk, gfp_t gfp)
+{
+	chunk->obj_exts =
+		pcpu_mem_zalloc(pcpu_chunk_map_bits(chunk) *
+				sizeof(struct pcpuobj_ext), gfp);
+
+	return chunk->obj_exts;
+}
+
+static inline void free_pcpuobj_ext(struct pcpu_chunk *chunk)
+{
+	pcpu_mem_free(chunk->obj_exts);
+}
+
+#else /* NEED_PCPUOBJ_EXT */
+
+static inline bool need_pcpuobj_ext(void)
+{
+	return false;
+}
+
+static inline void init_pcpuobj_ext(struct pcpu_chunk *chunk) {}
+
+static inline bool alloc_pcpuobj_ext(struct pcpu_chunk *chunk, gfp_t gfp)
+{
+	return false;
+}
+
+static inline void free_pcpuobj_ext(struct pcpu_chunk *chunk) {}
+
+#endif /* NEED_PCPUOBJ_EXT */
+
 /**
  * pcpu_alloc_first_chunk - creates chunks that serve the first chunk
  * @tmp_addr: the start of the region served
@@ -1351,10 +1398,8 @@ static struct pcpu_chunk * __init pcpu_alloc_first_chunk(unsigned long tmp_addr,
 
 	alloc_size = pcpu_chunk_nr_blocks(chunk) * sizeof(chunk->md_blocks[0]);
 	chunk->md_blocks = memblock_alloc_or_panic(alloc_size, SMP_CACHE_BYTES);
-#ifdef NEED_PCPUOBJ_EXT
 	/* first chunk is free to use */
-	chunk->obj_exts = NULL;
-#endif
+	init_pcpuobj_ext(chunk);
 	pcpu_init_md_blocks(chunk);
 
 	/* manage populated page bitmap */
@@ -1422,15 +1467,8 @@ static struct pcpu_chunk *pcpu_alloc_chunk(gfp_t gfp)
 	if (!chunk->md_blocks)
 		goto md_blocks_fail;
 
-#ifdef NEED_PCPUOBJ_EXT
-	if (need_pcpuobj_ext()) {
-		chunk->obj_exts =
-			pcpu_mem_zalloc(pcpu_chunk_map_bits(chunk) *
-					sizeof(struct pcpuobj_ext), gfp);
-		if (!chunk->obj_exts)
-			goto objcg_fail;
-	}
-#endif
+	if (need_pcpuobj_ext() && !alloc_pcpuobj_ext(chunk, gfp))
+		goto objcg_fail;
 
 	pcpu_init_md_blocks(chunk);
 
@@ -1439,10 +1477,8 @@ static struct pcpu_chunk *pcpu_alloc_chunk(gfp_t gfp)
 
 	return chunk;
 
-#ifdef NEED_PCPUOBJ_EXT
 objcg_fail:
 	pcpu_mem_free(chunk->md_blocks);
-#endif
 md_blocks_fail:
 	pcpu_mem_free(chunk->bound_map);
 bound_map_fail:
@@ -1457,9 +1493,7 @@ static void pcpu_free_chunk(struct pcpu_chunk *chunk)
 {
 	if (!chunk)
 		return;
-#ifdef NEED_PCPUOBJ_EXT
-	pcpu_mem_free(chunk->obj_exts);
-#endif
+	free_pcpuobj_ext(chunk);
 	pcpu_mem_free(chunk->md_blocks);
 	pcpu_mem_free(chunk->bound_map);
 	pcpu_mem_free(chunk->alloc_map);

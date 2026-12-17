@@ -87,15 +87,6 @@ struct pcpu_chunk {
 	unsigned long		populated[];	/* populated bitmap */
 };
 
-static inline bool need_pcpuobj_ext(void)
-{
-	if (IS_ENABLED(CONFIG_MEM_ALLOC_PROFILING))
-		return true;
-	if (!mem_cgroup_kmem_disabled())
-		return true;
-	return false;
-}
-
 extern spinlock_t pcpu_lock;
 
 extern struct list_head *pcpu_chunk_lists;
