@@ -1514,6 +1514,11 @@ static int parse_assignment(struct trace_array *tr,
 			goto out;
 		}
 	} else if (str_has_prefix(str, "name=")) {
+		pr_warn("Named histogram triggers are no longer supported\n");
+		pr_warn("  If you actually use them for real work,\n");
+		pr_warn("  report it to linux-trace-kernel@vger.kernel.org\n");
+		ret = -EOPNOTSUPP;
+		goto out;
 		attrs->name = kstrdup(str, GFP_KERNEL);
 		if (!attrs->name) {
 			ret = -ENOMEM;
