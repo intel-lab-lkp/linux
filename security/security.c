@@ -30,6 +30,7 @@
 #include <linux/overflow.h>
 #include <linux/perf_event.h>
 #include <linux/fs.h>
+#include <linux/mman.h>
 #include <net/flow.h>
 #include <net/sock.h>
 
@@ -741,7 +742,8 @@ int security_settime64(const struct timespec64 *ts, const struct timezone *tz)
  * Check permissions for allocating a new virtual mapping.  If all LSMs return
  * a positive value, __vm_enough_memory() will be called with cap_sys_admin
  * set. If at least one LSM returns 0 or negative, __vm_enough_memory() will be
- * called with cap_sys_admin cleared.
+ * called with cap_sys_admin cleared.  The LSMs are only consulted with
+ * OVERCOMMIT_NEVER, the only mode that uses cap_sys_admin.
  *
  * Return: Returns 0 if permission is granted by the LSM infrastructure to the
  *         caller.
@@ -751,6 +753,14 @@ int security_vm_enough_memory_mm(struct mm_struct *mm, long pages)
 	struct lsm_static_call *scall;
 	int cap_sys_admin = 1;
 	int rc;
+
+	/*
+	 * This runs for every page charged to a NORESERVE shmem file.  Withhold
+	 * the admin reserve in case the mode changes to OVERCOMMIT_NEVER
+	 * meanwhile.
+	 */
+	if (READ_ONCE(sysctl_overcommit_memory) != OVERCOMMIT_NEVER)
+		return __vm_enough_memory(mm, pages, 0);
 
 	/*
 	 * The module will respond with 0 if it thinks the __vm_enough_memory()
