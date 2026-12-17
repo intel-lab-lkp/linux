@@ -96,7 +96,8 @@ static bool fuse_block_alloc(struct fuse_chan *fch, bool for_background)
 		return true;
 
 	return (for_background && fch->blocked) ||
-	       (fch->io_uring && fch->connected && !fuse_uring_ready(fch));
+	       (READ_ONCE(fch->io_uring) && fch->connected &&
+		!fuse_uring_ready(fch));
 }
 
 static void fuse_drop_waiting(struct fuse_chan *fch)

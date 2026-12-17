@@ -1365,13 +1365,15 @@ static int fuse_uring_do_register(struct fuse_ring_ent *ent,
 	struct fuse_iqueue *fiq = &fch->iq;
 
 	spin_lock(&fch->lock);
-	/* abort teardown path is running or has run */
-	if (!fch->connected) {
+	/* abort teardown path is running or has run, or io-uring was disabled */
+	if (!fch->connected || !fch->io_uring) {
+		int err = !fch->connected ? -ECONNABORTED : -EOPNOTSUPP;
+
 		spin_unlock(&fch->lock);
 		if (atomic_dec_and_test(&ring->queue_refs))
 			wake_up_all(&ring->stop_waitq);
 		kfree(ent);
-		return -ECONNABORTED;
+		return err;
 	}
 	spin_unlock(&fch->lock);
 
@@ -1386,9 +1388,18 @@ static int fuse_uring_do_register(struct fuse_ring_ent *ent,
 		bool ready = is_ring_ready(ring, queue->qid);
 
 		if (ready) {
-			WRITE_ONCE(fiq->ops, &fuse_io_uring_ops);
-			smp_store_release(&ring->ready, true);
-			wake_up_all(&fch->blocked_waitq);
+			bool wake = false;
+
+			spin_lock(&fch->lock);
+			if (fch->connected && fch->io_uring && !ring->ready) {
+				WRITE_ONCE(fiq->ops, &fuse_io_uring_ops);
+				/* Pairs with smp_load_acquire() in fuse_uring_ready() */
+				smp_store_release(&ring->ready, true);
+				wake = true;
+			}
+			spin_unlock(&fch->lock);
+			if (wake)
+				wake_up_all(&fch->blocked_waitq);
 		}
 	}
 	return 0;
@@ -1679,15 +1690,12 @@ int fuse_uring_cmd(struct io_uring_cmd *cmd, unsigned int issue_flags)
 	if (!fch->connected)
 		return -ENOTCONN;
 
-	/* Once a connection has io-uring enabled on it, it can't be disabled */
-	if (!enable_uring && !fch->io_uring) {
-		pr_info_ratelimited("fuse-io-uring is disabled by module parameter\n");
-		return -EOPNOTSUPP;
-	}
-
-	if (!fch->io_uring) {
-		pr_info_ratelimited(
-			"fuse-io-uring not enabled on this connection\n");
+	/* Disabling enable_uring at runtime does not disable an enabled channel */
+	if (!READ_ONCE(fch->io_uring)) {
+		if (!enable_uring)
+			pr_info_ratelimited("fuse-io-uring is disabled by module parameter\n");
+		else
+			pr_info_ratelimited("fuse-io-uring not enabled on this connection\n");
 		return -EOPNOTSUPP;
 	}
 
@@ -1695,10 +1703,18 @@ int fuse_uring_cmd(struct io_uring_cmd *cmd, unsigned int issue_flags)
 	case FUSE_IO_URING_CMD_REGISTER:
 		err = fuse_uring_register(cmd, issue_flags, fch);
 		if (err) {
+			bool wake = false;
+
 			pr_info_once("FUSE_IO_URING_CMD_REGISTER failed err=%d\n",
 				     err);
-			fch->io_uring = 0;
-			wake_up_all(&fch->blocked_waitq);
+			spin_lock(&fch->lock);
+			if (fch->io_uring && !fuse_uring_ready(fch)) {
+				WRITE_ONCE(fch->io_uring, 0);
+				wake = true;
+			}
+			spin_unlock(&fch->lock);
+			if (wake)
+				wake_up_all(&fch->blocked_waitq);
 			return err;
 		}
 		break;

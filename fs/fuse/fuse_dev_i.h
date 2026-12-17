@@ -194,8 +194,10 @@ struct fuse_chan {
 	/** Lock protecting:
 	    - devices
 	    - connected
+	    - io_uring (post-INIT fallback/activation)
 	    - ring
 	    - ring->queues[qid]
+	    - ring->ready
 	 */
 	spinlock_t lock;
 
