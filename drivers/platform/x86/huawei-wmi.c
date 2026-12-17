@@ -59,10 +59,10 @@ union hwmi_arg {
 };
 
 struct quirk_entry {
-	bool battery_reset;
-	bool ec_micmute;
-	bool report_brightness;
-	bool kbd_backlight;
+	bool battery_reset:1;
+	bool ec_micmute:1;
+	bool report_brightness:1;
+	bool kbd_backlight:1;
 };
 
 static struct quirk_entry *quirks;
