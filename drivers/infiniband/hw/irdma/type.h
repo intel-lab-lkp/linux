@@ -722,9 +722,9 @@ struct irdma_sc_dev {
 	u16 hmc_fn_id;
 	u16 vf_id;
 	bool privileged:1;
-	bool vchnl_up:1;
 	bool ceq_valid:1;
 	bool is_pf:1;
+	bool vchnl_up;
 	u8 protocol_used;
 	struct mutex vchnl_mutex; /* mutex to synchronize RDMA virtual channel messages */
 	u8 pci_rev;

@@ -258,7 +258,7 @@ struct irdma_gen_ops {
 };
 
 struct irdma_pci_f {
-	bool reset:1;
+	bool reset;
 	bool rsrc_created:1;
 	bool msix_shared:1;
 	bool hwqp1_rsvd:1;
