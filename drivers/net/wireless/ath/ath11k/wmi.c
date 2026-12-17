@@ -5337,12 +5337,11 @@ static int ath11k_pull_reg_chan_list_update_ev(struct ath11k_base *ab,
 	reg_info->ctry_code = chan_list_event_hdr->country_id;
 	reg_info->reg_dmn_pair = chan_list_event_hdr->domain_code;
 
-	ath11k_dbg(ab, ATH11K_DBG_WMI,
-		   "status_code %s",
-		   ath11k_cc_status_to_str(reg_info->status_code));
-
 	reg_info->status_code =
 		ath11k_wmi_cc_setting_code_to_reg(chan_list_event_hdr->status_code);
+
+	ath11k_dbg(ab, ATH11K_DBG_WMI, "status_code %s",
+		   ath11k_cc_status_to_str(reg_info->status_code));
 
 	reg_info->is_ext_reg_event = false;
 
@@ -5581,12 +5580,11 @@ static int ath11k_pull_reg_chan_list_ext_update_ev(struct ath11k_base *ab,
 	reg_info->ctry_code = ev->country_id;
 	reg_info->reg_dmn_pair = ev->domain_code;
 
-	ath11k_dbg(ab, ATH11K_DBG_WMI,
-		   "status_code %s",
-		   ath11k_cc_status_to_str(reg_info->status_code));
-
 	reg_info->status_code =
 		ath11k_wmi_cc_setting_code_to_reg(ev->status_code);
+
+	ath11k_dbg(ab, ATH11K_DBG_WMI, "status_code %s",
+		   ath11k_cc_status_to_str(reg_info->status_code));
 
 	reg_info->is_ext_reg_event = true;
 
