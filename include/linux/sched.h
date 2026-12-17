@@ -842,6 +842,7 @@ struct task_ipi_mask { };
  * @nr_held:	number of non-NULL entries in @held
  * @prio:	fair priority lent by waiters on @held, MAX_PRIO if none
  * @boost_slot:	@held slot that set @prio, or RWSEM_SCHED_BOOST_SLOTS
+ * @rq_node:	entry on rq->cfs.rwsem_holders, protected by rq->lock
  * @held:	rw_semaphores held, one slot per tracked acquisition
  *
  * Only the task itself writes @nr_held and @held, so the lock
@@ -850,13 +851,16 @@ struct task_ipi_mask { };
  * before the rwsem is released or the wait is abandoned, so a
  * non-NULL slot always names an rwsem the task holds or waits for.
  *
- * @prio and @boost_slot are written under rq->lock; the task itself
- * also reads them locklessly.
+ * Other tasks read @held only under the task's rq->lock while it is
+ * not running, so none of those rwsems can be released or freed
+ * meanwhile.  @prio and @boost_slot are written under rq->lock; the
+ * task itself also reads them locklessly.
  */
 struct rwsem_sched_boost {
 	u8				nr_held;
 	u8				prio;
 	u8				boost_slot;
+	struct list_head		rq_node;
 	struct rw_semaphore		*held[RWSEM_SCHED_BOOST_SLOTS];
 } ____cacheline_aligned;
 #endif

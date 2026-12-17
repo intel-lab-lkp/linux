@@ -138,6 +138,7 @@ struct task_struct init_task __aligned(L1_CACHE_BYTES) = {
 	.rwsem_boost	= {
 		.prio		= MAX_PRIO,
 		.boost_slot	= RWSEM_SCHED_BOOST_SLOTS,
+		.rq_node	= LIST_HEAD_INIT(init_task.rwsem_boost.rq_node),
 	},
 #endif
 #ifdef CONFIG_SMP

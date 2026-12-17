@@ -1571,6 +1571,7 @@ static inline void rwsem_boost_fork(struct task_struct *p)
 	memset(&p->rwsem_boost, 0, sizeof(p->rwsem_boost));
 	p->rwsem_boost.prio = MAX_PRIO;
 	p->rwsem_boost.boost_slot = RWSEM_SCHED_BOOST_SLOTS;
+	INIT_LIST_HEAD(&p->rwsem_boost.rq_node);
 
 	/*
 	 * dup_task_struct() copied current->se.load without rq->lock;

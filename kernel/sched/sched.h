@@ -715,6 +715,14 @@ struct cfs_rq {
 	 * CFS load tracking
 	 */
 	struct sched_entity	*h_curr;
+#ifdef CONFIG_RWSEM_SCHED_BOOST
+	/*
+	 * Queued fair tasks holding rwsems on the root cfs_rq (rq->cfs),
+	 * protected by rq->lock.  Fits in the alignment hole before @avg
+	 * so it shares the tasks_timeline/curr cacheline at zero size cost.
+	 */
+	struct list_head	rwsem_holders;
+#endif
 	struct sched_avg	avg;
 #ifndef CONFIG_64BIT
 	u64			last_update_time_copy;
