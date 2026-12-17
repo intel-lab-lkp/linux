@@ -49,6 +49,8 @@ enum {
 /* The EC stores the keyboard backlight level doubled: off/low/high = 0/2/4. */
 #define KBD_BACKLIGHT_MAX		2
 #define KBD_BACKLIGHT_STEP		2
+/* Some models return the level in percent instead: off/low/high = 0/50/100. */
+#define KBD_BACKLIGHT_PERCENT_STEP	50
 /* Level byte in the \GLIV result (KBLL) and in the \SLIV argument (SOCP) */
 #define KBD_BACKLIGHT_GET_LEVEL_OFFSET	2
 #define KBD_BACKLIGHT_SET_LEVEL_OFFSET	2
@@ -63,6 +65,7 @@ struct quirk_entry {
 	bool ec_micmute:1;
 	bool report_brightness:1;
 	bool kbd_backlight:1;
+	bool kbd_backlight_percent:1;
 };
 
 static struct quirk_entry *quirks;
@@ -144,6 +147,11 @@ static struct quirk_entry quirk_kbd_backlight = {
 	.kbd_backlight = true,
 };
 
+static struct quirk_entry quirk_matebook_16s = {
+	.kbd_backlight = true,
+	.kbd_backlight_percent = true,
+};
+
 static const struct dmi_system_id huawei_quirks[] = {
 	{
 		.callback = dmi_matched,
@@ -171,6 +179,15 @@ static const struct dmi_system_id huawei_quirks[] = {
 			DMI_MATCH(DMI_PRODUCT_NAME, "MACHC-WAX9"),
 		},
 		.driver_data = &quirk_kbd_backlight
+	},
+	{
+		.callback = dmi_matched,
+		.ident = "Huawei MateBook 16s",
+		.matches = {
+			DMI_EXACT_MATCH(DMI_SYS_VENDOR, "HUAWEI"),
+			DMI_EXACT_MATCH(DMI_PRODUCT_NAME, "CREF-XX"),
+		},
+		.driver_data = &quirk_matebook_16s,
 	},
 	{  }
 };
@@ -357,6 +374,9 @@ static enum led_brightness huawei_wmi_kbd_backlight_get(struct led_classdev *led
 
 	if (huawei_wmi_cmd(KBD_BACKLIGHT_GET, ret, sizeof(ret)))
 		return 0;
+
+	if (quirks && quirks->kbd_backlight_percent)
+		return ret[KBD_BACKLIGHT_GET_LEVEL_OFFSET] / KBD_BACKLIGHT_PERCENT_STEP;
 
 	return ret[KBD_BACKLIGHT_GET_LEVEL_OFFSET] / KBD_BACKLIGHT_STEP;
 }
