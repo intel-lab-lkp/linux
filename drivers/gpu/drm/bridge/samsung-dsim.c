@@ -1989,12 +1989,16 @@ static int samsung_dsim_host_detach(struct mipi_dsi_host *host,
 	struct samsung_dsim *dsi = host_to_dsi(host);
 	const struct samsung_dsim_plat_data *pdata = dsi->plat_data;
 
+	/*
+	 * The TE interrupt handler may use objects owned by the DRM device,
+	 * which can be torn down by the detach hook. Stop it first.
+	 */
+	samsung_dsim_unregister_te_irq(dsi);
+
 	if (pdata->host_ops && pdata->host_ops->detach)
 		pdata->host_ops->detach(dsi, device);
 
 	drm_bridge_clear_and_put(&dsi->bridge.next_bridge);
-
-	samsung_dsim_unregister_te_irq(dsi);
 
 	drm_bridge_remove(&dsi->bridge);
 
