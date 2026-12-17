@@ -31,6 +31,7 @@ struct q6afe_dai_data {
 	struct q6afe_port *port[AFE_PORT_MAX];
 	struct q6afe_port_config port_config[AFE_PORT_MAX];
 	bool is_port_started[AFE_PORT_MAX];
+	bool dp_state_unknown;
 	struct q6afe_dai_priv_data priv[AFE_PORT_MAX];
 };
 
@@ -384,6 +385,21 @@ static void q6afe_dai_shutdown(struct snd_pcm_substream *substream,
 
 }
 
+static int q6afe_dai_port_start(struct snd_soc_dai *dai)
+{
+	struct q6afe_dai_data *dai_data = dev_get_drvdata(dai->dev);
+	int rc;
+
+	rc = q6afe_port_start(dai_data->port[dai->id]);
+	if (rc < 0) {
+		dev_err(dai->dev, "fail to start AFE port %x\n", dai->id);
+		return rc;
+	}
+	dai_data->is_port_started[dai->id] = true;
+
+	return 0;
+}
+
 static int q6afe_dai_prepare(struct snd_pcm_substream *substream,
 		struct snd_soc_dai *dai)
 {
@@ -404,6 +420,11 @@ static int q6afe_dai_prepare(struct snd_pcm_substream *substream,
 	case DISPLAY_PORT_RX:
 		q6afe_hdmi_port_prepare(dai_data->port[dai->id],
 					&dai_data->port_config[dai->id].hdmi);
+		/* The DP codec enables its audio clock later in .prepare(). */
+		if (dai->id == DISPLAY_PORT_RX) {
+			dai_data->is_port_started[dai->id] = false;
+			return 0;
+		}
 		break;
 	case SLIMBUS_0_RX ... SLIMBUS_6_TX:
 		q6afe_slim_port_prepare(dai_data->port[dai->id],
@@ -438,12 +459,48 @@ static int q6afe_dai_prepare(struct snd_pcm_substream *substream,
 		return -EINVAL;
 	}
 
-	rc = q6afe_port_start(dai_data->port[dai->id]);
-	if (rc < 0) {
-		dev_err(dai->dev, "fail to start AFE port %x\n", dai->id);
+	return q6afe_dai_port_start(dai);
+}
+
+static int q6hdmi_trigger(struct snd_pcm_substream *substream, int cmd,
+			  struct snd_soc_dai *dai)
+{
+	struct q6afe_dai_data *dai_data = dev_get_drvdata(dai->dev);
+	int rc;
+
+	if (dai->id != DISPLAY_PORT_RX || dai_data->is_port_started[dai->id])
+		return 0;
+
+	switch (cmd) {
+	case SNDRV_PCM_TRIGGER_START:
+	case SNDRV_PCM_TRIGGER_RESUME:
+	case SNDRV_PCM_TRIGGER_PAUSE_RELEASE:
+		/*
+		 * A timed-out command may have completed on the DSP.
+		 * Try STOP first, but let START determine the result.
+		 */
+		if (dai_data->dp_state_unknown)
+			q6afe_port_stop(dai_data->port[dai->id]);
+
+		rc = q6afe_dai_port_start(dai);
+		dai_data->dp_state_unknown = rc < 0;
 		return rc;
 	}
-	dai_data->is_port_started[dai->id] = true;
+
+	return 0;
+}
+
+/* Stop the port before codec shutdown turns off the DP audio clock. */
+static int q6hdmi_hw_free(struct snd_pcm_substream *substream,
+			  struct snd_soc_dai *dai)
+{
+	struct q6afe_dai_data *dai_data = dev_get_drvdata(dai->dev);
+
+	if (dai->id != DISPLAY_PORT_RX || !dai_data->is_port_started[dai->id])
+		return 0;
+
+	dai_data->dp_state_unknown = q6afe_port_stop(dai_data->port[dai->id]) < 0;
+	dai_data->is_port_started[dai->id] = false;
 
 	return 0;
 }
@@ -730,7 +787,9 @@ static const struct snd_soc_dai_ops q6hdmi_ops = {
 	.probe			= msm_dai_q6_dai_probe,
 	.remove			= msm_dai_q6_dai_remove,
 	.prepare		= q6afe_dai_prepare,
+	.trigger		= q6hdmi_trigger,
 	.hw_params		= q6hdmi_hw_params,
+	.hw_free		= q6hdmi_hw_free,
 	.shutdown		= q6afe_dai_shutdown,
 };
 
