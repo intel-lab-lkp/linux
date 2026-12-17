@@ -400,15 +400,14 @@ static void huawei_wmi_kbd_backlight_setup(struct device *dev)
  * returns the charge mode, a parameter of unknown meaning and the two
  * thresholds in bytes 1 to 4, and \SBCM takes them in bytes 2 to 5.
  *
- * On the MateBook 16 (CREM-WXX9), the EC only enforces the end threshold
- * from \GBTT in charge modes 1 to 3, and 0/0 means no limit. \GBTT also
- * returns thresholds set through \SBCM, but not the other way round.
- * \SBTT 0/0 switches the EC to mode 4 ("smart charge"), which ignores the
- * thresholds, and a later \SBTT write does not always switch it back, so
- * write through \SBCM in mode 1 instead.
+ * On the MateBook 16 (CREM-WXX9), \SBTT 0/0 switches the EC to charge mode
+ * 4 ("smart charge"), which ignores the thresholds, and a later \SBTT write
+ * does not always switch it back, so write through \SBCM in mode 1 instead.
+ * \GBTT also returns thresholds set through \SBCM, so keep reading them from
+ * there. Don't use the mode for reading: the MateBook 16s (CREF-XX) reports
+ * mode 4 while the EC enforces the thresholds set through \SBTT.
  */
 #define HWMI_CHARGE_MODE_THRESHOLDS	1
-#define HWMI_CHARGE_MODE_PRESET_LAST	3
 
 struct hwmi_charge_mode {
 	u8 mode;
@@ -450,8 +449,9 @@ static int huawei_wmi_charge_mode_set(int start, int end)
 	if (err)
 		return err;
 
-	if (start == 0 && end == 100)
-		end = 0;
+	/* 0/0 keeps the old limit on the MateBook 16s, so write an end of 100. */
+	if (!end)
+		end = 100;
 
 	arg.values.mode = HWMI_CHARGE_MODE_THRESHOLDS;
 	arg.values.start = start;
@@ -465,24 +465,6 @@ static int huawei_wmi_battery_get(int *start, int *end)
 	u8 ret[HWMI_BUF_SIZE];
 	int err, i, s, e;
 
-	if (huawei_wmi->charge_mode_available) {
-		struct hwmi_charge_mode values;
-
-		err = huawei_wmi_charge_mode_get(&values);
-		if (err)
-			return err;
-
-		/* The thresholds are not used in the other charge modes. */
-		if (values.mode < HWMI_CHARGE_MODE_THRESHOLDS ||
-		    values.mode > HWMI_CHARGE_MODE_PRESET_LAST) {
-			if (start)
-				*start = 0;
-			if (end)
-				*end = 100;
-			return 0;
-		}
-	}
-
 	err = huawei_wmi_cmd(BATTERY_THRESH_GET, ret, sizeof(ret));
 	if (err)
 		return err;
@@ -494,7 +476,7 @@ static int huawei_wmi_battery_get(int *start, int *end)
 		e = ret[i];
 	} while (i > 2 && !ret[i--]);
 
-	/* A 0/0 pair means that charging is not limited. */
+	/* 0/0 is returned when no limit has been set. */
 	if (huawei_wmi->charge_mode_available && !s && !e)
 		e = 100;
 
