@@ -12,6 +12,7 @@ try_modprobe() {
 }
 
 try_modprobe netdevsim
+try_modprobe psp_tunnel
 try_modprobe act_bpf
 try_modprobe act_connmark
 try_modprobe act_csum
@@ -24,6 +25,7 @@ try_modprobe act_mpls
 try_modprobe act_nat
 try_modprobe act_pedit
 try_modprobe act_police
+try_modprobe act_psp
 try_modprobe act_sample
 try_modprobe act_simple
 try_modprobe act_skbedit
