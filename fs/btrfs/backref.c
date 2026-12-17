@@ -1811,6 +1811,16 @@ struct btrfs_backref_share_check_ctx *btrfs_alloc_backref_share_check_ctx(void)
 	return ctx;
 }
 
+/*
+ * Forget the sharedness of the data extents checked so far. It's only valid
+ * as long as the caller holds the inode lock.
+ */
+void btrfs_reset_prev_extents_cache(struct btrfs_backref_share_check_ctx *ctx)
+{
+	memset(ctx->prev_extents_cache, 0, sizeof(ctx->prev_extents_cache));
+	ctx->prev_extents_cache_slot = 0;
+}
+
 void btrfs_free_backref_share_ctx(struct btrfs_backref_share_check_ctx *ctx)
 {
 	if (!ctx)

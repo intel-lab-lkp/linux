@@ -630,6 +630,34 @@ static int fiemap_find_last_extent_offset(struct btrfs_inode *inode,
 	return 0;
 }
 
+static void btrfs_fiemap_release(void *private)
+{
+	btrfs_free_backref_share_ctx(private);
+}
+
+/*
+ * Keep the backref sharedness context across all calls of a fiemap request.
+ * The VFS frees it after the last call.
+ */
+static struct btrfs_backref_share_check_ctx *
+fiemap_backref_ctx(struct fiemap_extent_info *fieinfo)
+{
+	struct btrfs_backref_share_check_ctx *ctx = fieinfo->fi_private;
+
+	if (ctx) {
+		/* The inode lock was dropped since the last call. */
+		btrfs_reset_prev_extents_cache(ctx);
+		return ctx;
+	}
+
+	ctx = btrfs_alloc_backref_share_check_ctx();
+	if (ctx) {
+		fieinfo->fi_private = ctx;
+		fieinfo->fi_release = btrfs_fiemap_release;
+	}
+	return ctx;
+}
+
 static int extent_fiemap(struct btrfs_inode *inode,
 			 struct fiemap_extent_info *fieinfo,
 			 u64 start, u64 len)
@@ -651,7 +679,7 @@ static int extent_fiemap(struct btrfs_inode *inode,
 	cache.entries_size = PAGE_SIZE / sizeof(struct btrfs_fiemap_entry);
 	cache.entries = kmalloc_objs(struct btrfs_fiemap_entry,
 				     cache.entries_size);
-	backref_ctx = btrfs_alloc_backref_share_check_ctx();
+	backref_ctx = fiemap_backref_ctx(fieinfo);
 	path = btrfs_alloc_path();
 	if (!cache.entries || !backref_ctx || !path) {
 		ret = -ENOMEM;
@@ -885,7 +913,6 @@ out_unlock:
 out:
 	btrfs_free_extent_state(delalloc_cached_state);
 	kfree(cache.entries);
-	btrfs_free_backref_share_ctx(backref_ctx);
 	return ret;
 }
 
