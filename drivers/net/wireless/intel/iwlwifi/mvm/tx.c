@@ -827,7 +827,13 @@ int iwl_mvm_tx_skb_non_sta(struct iwl_mvm *mvm, struct sk_buff *skb)
 							   &mvmvif->deflink,
 							   &info, skb);
 		} else if (info.control.vif->type == NL80211_IFTYPE_MONITOR) {
-			queue = mvm->snif_queue;
+			/*
+			 * pairs with smp_store_release() in
+			 * iwl_mvm_mld_add_snif_sta()
+			 */
+			queue = smp_load_acquire(&mvm->snif_queue);
+			if (queue == IWL_MVM_INVALID_QUEUE)
+				return -1;
 			sta_id = mvm->snif_sta.sta_id;
 		}
 	}

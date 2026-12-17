@@ -263,13 +263,23 @@ int iwl_mvm_mld_add_snif_sta(struct iwl_mvm *mvm, struct ieee80211_vif *vif,
 	struct iwl_mvm_vif *mvmvif = iwl_mvm_vif_from_mac80211(vif);
 	struct iwl_mvm_vif_link_info *mvm_link =
 		mvmvif->link[link_conf->link_id];
+	u16 queue = IWL_MVM_INVALID_QUEUE;
+	int ret;
 
 	lockdep_assert_held(&mvm->mutex);
 
-	return iwl_mvm_mld_add_int_sta(mvm, &mvm->snif_sta, &mvm->snif_queue,
-				       vif->type, STATION_TYPE_BCAST_MGMT,
-				       mvm_link->fw_link_id, NULL,
-				       IWL_MAX_TID_COUNT, NULL);
+	ret = iwl_mvm_mld_add_int_sta(mvm, &mvm->snif_sta, &queue,
+				      vif->type, STATION_TYPE_BCAST_MGMT,
+				      mvm_link->fw_link_id, NULL,
+				      IWL_MAX_TID_COUNT, NULL);
+	if (ret) {
+		WRITE_ONCE(mvm->snif_queue, IWL_MVM_INVALID_QUEUE);
+		return ret;
+	}
+
+	/* pairs with smp_load_acquire() in iwl_mvm_tx_skb_non_sta() */
+	smp_store_release(&mvm->snif_queue, queue);
+	return 0;
 }
 
 int iwl_mvm_mld_add_aux_sta(struct iwl_mvm *mvm, u32 lmac_id)
@@ -290,6 +300,9 @@ static int iwl_mvm_mld_disable_txq(struct iwl_mvm *mvm, u32 sta_mask,
 {
 	int queue = *queueptr;
 	int ret = 0;
+
+	if (WARN_ON_ONCE(queue == IWL_MVM_INVALID_QUEUE))
+		return -EINVAL;
 
 	if (tid == IWL_MAX_TID_COUNT)
 		tid = IWL_MGMT_TID;
@@ -391,10 +404,17 @@ int iwl_mvm_mld_rm_mcast_sta(struct iwl_mvm *mvm, struct ieee80211_vif *vif,
 
 int iwl_mvm_mld_rm_snif_sta(struct iwl_mvm *mvm, struct ieee80211_vif *vif)
 {
+	u16 queue;
+
 	lockdep_assert_held(&mvm->mutex);
 
-	return iwl_mvm_mld_rm_int_sta(mvm, &mvm->snif_sta, false,
-				      IWL_MAX_TID_COUNT, &mvm->snif_queue);
+	queue = mvm->snif_queue;
+	WRITE_ONCE(mvm->snif_queue, IWL_MVM_INVALID_QUEUE);
+	if (queue != IWL_MVM_INVALID_QUEUE)
+		synchronize_net();
+
+	return iwl_mvm_mld_rm_int_sta(mvm, &mvm->snif_sta, true,
+				      IWL_MAX_TID_COUNT, &queue);
 }
 
 int iwl_mvm_mld_rm_aux_sta(struct iwl_mvm *mvm)
