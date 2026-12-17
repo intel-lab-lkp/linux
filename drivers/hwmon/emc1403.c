@@ -679,6 +679,11 @@ static int emc1403_probe(struct i2c_client *client)
 	if (IS_ERR(data->regmap))
 		return PTR_ERR(data->regmap);
 
+	/* Ensure sensor is not in standby mode */
+	ret = regmap_clear_bits(data->regmap, 0x03, BIT(6));
+	if (ret < 0)
+		return ret;
+
 	hwmon_dev = devm_hwmon_device_register_with_info(&client->dev,
 							 client->name, data,
 							 &emc1403_chip_info,
