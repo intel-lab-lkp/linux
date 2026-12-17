@@ -123,6 +123,7 @@ int amdgpu_evf_mgr_rearm(struct amdgpu_eviction_fence_mgr *evf_mgr,
 			 struct drm_exec *exec)
 {
 	struct amdgpu_eviction_fence *ev_fence;
+	struct dma_fence *old;
 	struct drm_gem_object *obj;
 
 	/* Create and initialize a new eviction fence */
@@ -138,8 +139,8 @@ int amdgpu_evf_mgr_rearm(struct amdgpu_eviction_fence_mgr *evf_mgr,
 			 atomic_inc_return(&evf_mgr->ev_fence_seq));
 
 	/* Remember it for newly added BOs */
-	dma_fence_put(evf_mgr->ev_fence);
-	evf_mgr->ev_fence = &ev_fence->base;
+	old = rcu_replace_pointer(evf_mgr->ev_fence, &ev_fence->base, true);
+	dma_fence_put(old);
 
 	/* And add it to all existing BOs */
 	drm_exec_for_each_locked_object(exec, obj) {
