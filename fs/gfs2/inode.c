@@ -18,6 +18,7 @@
 #include <linux/iomap.h>
 #include <linux/security.h>
 #include <linux/fiemap.h>
+#include <linux/sched/signal.h>
 #include <linux/uaccess.h>
 
 #include "gfs2.h"
@@ -716,8 +717,10 @@ static int gfs2_create_inode(struct inode *dir, struct dentry *dentry,
 	int error, dealloc_error;
 	u32 aflags = 0;
 	unsigned blocks = 1;
+	unsigned long deadline = 0;
 	struct gfs2_diradd da = { .bh = NULL, .save_loc = 1, };
 	bool xattr_initialized = false;
+	bool retried = false;
 
 	if (!name->len || name->len > GFS2_FNAMESIZE)
 		return -ENAMETOOLONG;
@@ -840,20 +843,53 @@ static int gfs2_create_inode(struct inode *dir, struct dentry *dentry,
 	error = gfs2_glock_get(sdp, ip->i_no_addr, &gfs2_inode_glops, CREATE, &gl);
 	if (error)
 		goto fail_dealloc_inode;
-	rcu_assign_pointer(ip->i_gl, gl);
 
 	error = gfs2_glock_get(sdp, ip->i_no_addr, &gfs2_iopen_glops, CREATE, &io_gl);
 	if (error)
 		goto fail_dealloc_inode;
 	gfs2_cancel_delete_work(io_gl);
-	io_gl->gl_no_formal_ino = ip->i_no_formal_ino;
 
-retry:
-	error = insert_inode_locked4(inode, ip->i_no_addr, iget_test, &ip->i_no_addr);
-	if (error == -EBUSY)
-		goto retry;
+	for (;;) {
+		bool timed_out = retried && time_after_eq(jiffies, deadline);
+		struct inode *old;
+
+		error = insert_inode_locked4(inode, ip->i_no_addr, iget_test,
+					     &ip->i_no_addr);
+		if (error != -EBUSY)
+			break;
+
+		old = ilookup5(sdp->sd_vfs, ip->i_no_addr, iget_test,
+			       &ip->i_no_addr);
+		if (old) {
+			bool live = old->i_nlink != 0;
+
+			if (live)
+				gfs2_consist_inode(GFS2_I(old));
+			iput(old);
+			if (live) {
+				error = -EIO;
+				gfs2_glock_put(io_gl);
+				ip->i_no_addr = 0;
+				goto fail_free_inode;
+			}
+		}
+		if (fatal_signal_pending(current)) {
+			error = -EINTR;
+			break;
+		}
+		if (timed_out)
+			break;
+		if (!retried) {
+			retried = true;
+			deadline = jiffies + 5 * HZ;
+			cond_resched();
+		} else {
+			schedule_timeout_killable(1);
+		}
+	}
 	if (error)
 		goto fail_gunlock2;
+	io_gl->gl_no_formal_ino = ip->i_no_formal_ino;
 
 	error = gfs2_glock_nq_init(io_gl, LM_ST_SHARED, GL_EXACT | GL_NOPID,
 				   &ip->i_iopen_gh);
@@ -869,6 +905,7 @@ retry:
 	if (error)
 		goto fail_gunlock3;
 
+	rcu_assign_pointer(ip->i_gl, gl);
 	if (blocks > 1) {
 		gfs2_init_xattr(ip);
 		xattr_initialized = true;
