@@ -828,6 +828,9 @@ static int ext2_iomap_begin(struct inode *inode, loff_t offset, loff_t length,
 		 */
 		if (!create && (flags & IOMAP_WRITE) && (flags & IOMAP_DIRECT))
 			return -ENOTBLK;
+		/* Stop at a hole past EOF instead of walking it block by block. */
+		if ((flags & IOMAP_REPORT) && offset >= i_size_read(inode))
+			return -ENOENT;
 		iomap->type = IOMAP_HOLE;
 		iomap->addr = IOMAP_NULL_ADDR;
 		iomap->length = 1 << blkbits;
@@ -867,19 +870,8 @@ int ext2_fiemap(struct inode *inode, struct fiemap_extent_info *fieinfo,
 		u64 start, u64 len)
 {
 	int ret;
-	loff_t i_size;
 
 	inode_lock(inode);
-	i_size = i_size_read(inode);
-	/*
-	 * iomap_fiemap() returns EINVAL for 0 length. Make sure we don't trim
-	 * length to 0 but still trim the range as much as possible since
-	 * ext2_get_blocks() iterates unmapped space block by block which is
-	 * slow.
-	 */
-	if (i_size == 0)
-		i_size = 1;
-	len = min_t(u64, len, i_size);
 	ret = iomap_fiemap(inode, fieinfo, start, len, ext2_iomap_next);
 	inode_unlock(inode);
 
