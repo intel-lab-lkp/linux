@@ -263,7 +263,8 @@ config CLK_NORD_DISPCC
 	default m if ARCH_QCOM
 	help
 	  Support for the display clock controllers on Qualcomm Technologies, Inc
-	  Nord devices. There are two display clock controllers on Nord SoC.
+	  Nord and Seca devices. There are two display clock controllers on each
+	  of the Nord and Seca SoCs.
 	  Say Y if you want to support display devices and functionality such as
 	  splash screen.
 

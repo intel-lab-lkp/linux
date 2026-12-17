@@ -1981,6 +1981,7 @@ static const struct qcom_cc_desc disp_cc_0_nord_desc = {
 
 static const struct of_device_id disp_cc_0_nord_match_table[] = {
 	{ .compatible = "qcom,nord-dispcc0" },
+	{ .compatible = "qcom,seca-dispcc0" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, disp_cc_0_nord_match_table);
