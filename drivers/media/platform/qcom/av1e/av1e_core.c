@@ -10,8 +10,27 @@
  * av1e_core_deinit() undoes it at remove.
  */
 
+#include <linux/firmware.h>
+
 #include "av1e_core.h"
+#include "av1e_firmware.h"
 #include "av1e_vpu_common.h"
+
+static int av1e_core_vpu_init(struct av1e_core *core, const struct firmware *fw)
+{
+	av1e_vpu_init_top_regs(core);
+
+	return av1e_fw_load(core, fw);
+}
+
+static void av1e_core_vpu_deinit(struct av1e_core *core)
+{
+	int ret;
+
+	ret = av1e_fw_unload(core);
+	if (ret)
+		dev_err(core->dev, "PIL unload failed %d\n", ret);
+}
 
 static int av1e_core_power_on(struct av1e_core *core)
 {
@@ -42,7 +61,18 @@ static void av1e_core_power_off(struct av1e_core *core)
  */
 int av1e_core_init(struct av1e_core *core)
 {
-	int ret = 0;
+	const struct firmware *fw = NULL;
+	int ret;
+
+	if (READ_ONCE(core->state) == AV1E_CORE_INIT)
+		return 0;
+
+	/* Not under @lock, a missing image can take the loader timeout */
+	ret = av1e_fw_request(core, &fw);
+	if (ret) {
+		dev_err(core->dev, "firmware request failed %d\n", ret);
+		return ret;
+	}
 
 	mutex_lock(&core->lock);
 	if (core->removed) {
@@ -56,10 +86,22 @@ int av1e_core_init(struct av1e_core *core)
 	if (ret)
 		goto exit;
 
-	av1e_vpu_init_top_regs(core);
+	ret = av1e_core_vpu_init(core, fw);
+	if (ret)
+		goto err_power_off;
+
+	release_firmware(fw);
 
 	core->state = AV1E_CORE_INIT;
+
+	mutex_unlock(&core->lock);
+
+	return 0;
+
+err_power_off:
+	av1e_core_power_off(core);
 exit:
+	release_firmware(fw);
 	mutex_unlock(&core->lock);
 
 	return ret;
@@ -74,6 +116,7 @@ void av1e_core_deinit(struct av1e_core *core)
 	mutex_lock(&core->lock);
 	core->removed = true;
 	if (core->state != AV1E_CORE_DEINIT) {
+		av1e_core_vpu_deinit(core);
 		av1e_core_power_off(core);
 		core->state = AV1E_CORE_DEINIT;
 	}

@@ -6,18 +6,23 @@
 /*
  * Firmware handling through TZ PAS.
  *
+ * The image is loaded with qcom_mdt_pas_load() and authenticated with
+ * qcom_pas_prepare_and_auth_reset(); qcom_pas_shutdown() unloads it.
+ *
  * When Linux runs at EL2 it owns the SMMU, and the carveout has to be mapped
  * for the firmware stream (DT "video-firmware" child, its own SID) before TZ
  * releases the core from reset, as qcom_q6v5_pas does for remoteprocs.
  */
 
 #include <linux/dma-mapping.h>
+#include <linux/firmware.h>
 #include <linux/firmware/qcom/qcom_pas.h>
 #include <linux/iommu.h>
 #include <linux/of.h>
 #include <linux/of_device.h>
 #include <linux/of_reserved_mem.h>
 #include <linux/platform_device.h>
+#include <linux/soc/qcom/mdt_loader.h>
 
 #include "av1e_core.h"
 #include "av1e_firmware.h"
@@ -116,4 +121,94 @@ void av1e_fw_deinit(struct av1e_core *core)
 	platform_device_unregister(to_platform_device(core->fw_dev));
 	core->fw_dev = NULL;
 	core->fw_iommu_domain = NULL;
+}
+
+static const char *av1e_fw_name(struct av1e_core *core)
+{
+	const char *fw_name;
+
+	if (of_property_read_string_index(core->dev->of_node, "firmware-name", 0, &fw_name))
+		fw_name = core->soc->fw_name;
+
+	return fw_name;
+}
+
+/*
+ * The image is requested with the per-SoC name, overridable with the DT
+ * "firmware-name" property. Called before the block is powered so a missing
+ * image costs no rail vote.
+ */
+int av1e_fw_request(struct av1e_core *core, const struct firmware **fw)
+{
+	return request_firmware(fw, av1e_fw_name(core), core->dev);
+}
+
+static int av1e_load_fw_to_memory(struct av1e_core *core, const struct firmware *firmware)
+{
+	struct qcom_pas_context *ctx = core->pas_ctx;
+	ssize_t fw_size;
+	int ret;
+
+	fw_size = qcom_mdt_get_size(firmware);
+	if (fw_size < 0 || ctx->mem_size < (size_t)fw_size)
+		return -EINVAL;
+
+	ret = qcom_mdt_pas_load(ctx, firmware, av1e_fw_name(core), NULL);
+	qcom_pas_metadata_release(ctx);
+	/* TZ may have taken the image before the load failed */
+	if (ret)
+		qcom_pas_shutdown(ctx->pas_id);
+
+	return ret;
+}
+
+/* Load and authenticate the image, then take the core out of reset */
+int av1e_fw_load(struct av1e_core *core, const struct firmware *fw)
+{
+	struct qcom_pas_context *ctx = core->pas_ctx;
+	int ret;
+
+	ret = av1e_load_fw_to_memory(core, fw);
+	if (ret) {
+		dev_err(core->dev, "firmware download failed %d\n", ret);
+		return ret;
+	}
+
+	if (core->fw_iommu_domain) {
+		ret = iommu_map(core->fw_iommu_domain, 0, ctx->mem_phys, ctx->mem_size,
+				IOMMU_READ | IOMMU_WRITE, GFP_KERNEL);
+		if (ret) {
+			dev_err(core->dev, "firmware IOMMU map failed %d\n", ret);
+			goto err_shutdown;
+		}
+	}
+
+	ret = qcom_pas_prepare_and_auth_reset(ctx);
+	if (ret) {
+		dev_err(core->dev, "auth and reset failed: %d\n", ret);
+		goto err_unmap;
+	}
+
+	return 0;
+
+err_unmap:
+	if (core->fw_iommu_domain)
+		iommu_unmap(core->fw_iommu_domain, 0, ctx->mem_size);
+err_shutdown:
+	qcom_pas_shutdown(ctx->pas_id);
+
+	return ret;
+}
+
+int av1e_fw_unload(struct av1e_core *core)
+{
+	struct qcom_pas_context *ctx = core->pas_ctx;
+	int ret;
+
+	ret = qcom_pas_shutdown(ctx->pas_id);
+
+	if (core->fw_iommu_domain)
+		iommu_unmap(core->fw_iommu_domain, 0, ctx->mem_size);
+
+	return ret;
 }

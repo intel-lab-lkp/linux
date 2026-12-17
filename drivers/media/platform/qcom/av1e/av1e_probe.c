@@ -303,6 +303,7 @@ err_free:
 }
 
 static const struct av1e_soc_data glymur_soc = {
+	.fw_name = "qcom/vpu/qcav1e8480.mbn",
 	.max_core_clk = 600000000,
 	/* 5800000000 bytes/s */
 	.ddr_max_kbps = 5800000,
@@ -328,4 +329,5 @@ static struct platform_driver qcom_av1e_driver = {
 
 module_platform_driver(qcom_av1e_driver);
 MODULE_DESCRIPTION("Qualcomm AV1 encoder driver");
+MODULE_FIRMWARE("qcom/vpu/qcav1e8480.mbn");
 MODULE_LICENSE("GPL");

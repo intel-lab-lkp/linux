@@ -44,10 +44,12 @@ enum av1e_icc_path {
 /*
  * struct av1e_soc_data - per-SoC data, from the DT match
  *
+ * @fw_name: firmware image, unless DT has "firmware-name"
  * @max_core_clk: core clock at the top OPP
  * @ddr_max_kbps: peak DDR bandwidth vote
  */
 struct av1e_soc_data {
+	const char *fw_name;
 	unsigned long max_core_clk;
 	u32 ddr_max_kbps;
 };
