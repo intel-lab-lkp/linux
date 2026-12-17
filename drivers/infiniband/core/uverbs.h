@@ -407,5 +407,77 @@ static inline void ib_uverbs_comp_dev(struct ib_uverbs_device *dev)
 	complete(&dev->comp);
 }
 
+/* the semantics fields, ordering bits and usage flags uverbs knows of */
+#define QP_SEMANTICS_MASK_ALL	((IB_UVERBS_QP_SEMANTICS_MASK_USAGE << 1) - 1)
+#define QP_ORDER_ALL		((IB_UVERBS_QP_ORDER_RQ_COMP << 1) - 1)
+#define QP_USAGE_IMM_MODES	(IB_UVERBS_QP_USAGE_IMM_DATA_RQ |	\
+				 IB_UVERBS_QP_USAGE_IMM_DATA_NO_RQ)
+#define QP_USAGE_ALL		QP_USAGE_IMM_MODES
+
+/* the ordering bits each data-ordering size limits */
+#define QP_ORDER_RAW_SIZED	(IB_UVERBS_QP_ORDER_RDMA_RAW |	\
+				 IB_UVERBS_QP_ORDER_RAW)
+#define QP_ORDER_WAR_SIZED	(IB_UVERBS_QP_ORDER_RDMA_WAR |	\
+				 IB_UVERBS_QP_ORDER_WAR)
+#define QP_ORDER_WAW_SIZED	(IB_UVERBS_QP_ORDER_RDMA_WAW |	\
+				 IB_UVERBS_QP_ORDER_WAW)
+
+/* a plain ordering bit and the RDMA_ and ATOMIC_ bits it covers */
+static inline u32 qp_order_expand(u32 order)
+{
+	if (order & IB_UVERBS_QP_ORDER_RAR)
+		order |= IB_UVERBS_QP_ORDER_RDMA_RAR |
+			 IB_UVERBS_QP_ORDER_ATOMIC_RAR;
+	if (order & IB_UVERBS_QP_ORDER_RAW)
+		order |= IB_UVERBS_QP_ORDER_RDMA_RAW |
+			 IB_UVERBS_QP_ORDER_ATOMIC_RAW;
+	if (order & IB_UVERBS_QP_ORDER_WAR)
+		order |= IB_UVERBS_QP_ORDER_RDMA_WAR |
+			 IB_UVERBS_QP_ORDER_ATOMIC_WAR;
+	if (order & IB_UVERBS_QP_ORDER_WAW)
+		order |= IB_UVERBS_QP_ORDER_RDMA_WAW |
+			 IB_UVERBS_QP_ORDER_ATOMIC_WAW;
+
+	return order;
+}
+
+/* A driver's QP semantics as uverbs reports them: the fields comp_mask
+ * selects, and the bits and flags uverbs knows of. A plain ordering bit
+ * covers its RDMA_ and ATOMIC_ bits, the sizes limit all but ATOMIC_,
+ * and a pair whose data-ordering size is 0 is not ordered.
+ */
+static inline void qp_semantics_reported(struct ib_qp_semantics *sem)
+{
+	struct ib_qp_semantics r = {
+		.comp_mask = sem->comp_mask & QP_SEMANTICS_MASK_ALL,
+	};
+
+	if (r.comp_mask & IB_UVERBS_QP_SEMANTICS_MASK_MSG_ORDER)
+		r.msg_order = sem->msg_order & QP_ORDER_ALL;
+	if (r.comp_mask & IB_UVERBS_QP_SEMANTICS_MASK_RAW)
+		r.max_rdma_raw_size = sem->max_rdma_raw_size;
+	if (r.comp_mask & IB_UVERBS_QP_SEMANTICS_MASK_WAR)
+		r.max_rdma_war_size = sem->max_rdma_war_size;
+	if (r.comp_mask & IB_UVERBS_QP_SEMANTICS_MASK_WAW)
+		r.max_rdma_waw_size = sem->max_rdma_waw_size;
+	if (r.comp_mask & IB_UVERBS_QP_SEMANTICS_MASK_PDU)
+		r.max_pdu = sem->max_pdu;
+	if (r.comp_mask & IB_UVERBS_QP_SEMANTICS_MASK_USAGE)
+		r.usage_flags = sem->usage_flags & QP_USAGE_ALL;
+	if (r.comp_mask & IB_UVERBS_QP_SEMANTICS_MASK_IMM)
+		r.imm_data_size = sem->imm_data_size;
+
+	r.msg_order = qp_order_expand(r.msg_order);
+
+	if (!r.max_rdma_raw_size)
+		r.msg_order &= ~QP_ORDER_RAW_SIZED;
+	if (!r.max_rdma_war_size)
+		r.msg_order &= ~QP_ORDER_WAR_SIZED;
+	if (!r.max_rdma_waw_size)
+		r.msg_order &= ~QP_ORDER_WAW_SIZED;
+
+	*sem = r;
+}
+
 
 #endif /* UVERBS_H */
