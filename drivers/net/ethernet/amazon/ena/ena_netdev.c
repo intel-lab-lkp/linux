@@ -962,6 +962,24 @@ static struct sk_buff *ena_rx_skb(struct ena_ring *rx_ring,
 	void *buf_addr;
 	int buf_offset;
 	u16 buf_len;
+	u32 i;
+
+	for (i = 0; i < descs; i++) {
+		rx_info = &rx_ring->rx_buffer_info[ena_bufs[i].req_id];
+
+		if (likely(ena_bufs[i].len <= rx_info->ena_buf.len))
+			continue;
+
+		adapter = rx_ring->adapter;
+		netif_err(adapter, rx_err, rx_ring->netdev,
+			  "Invalid RX buffer length %u > %u. qid %u req_id %u\n",
+			  ena_bufs[i].len, rx_info->ena_buf.len,
+			  rx_ring->qid, ena_bufs[i].req_id);
+		ena_increase_stat(&rx_ring->rx_stats.bad_length, 1,
+				  &rx_ring->syncp);
+		ena_reset_device(adapter, ENA_REGS_RESET_RX_DESCRIPTOR_MALFORMED);
+		return NULL;
+	}
 
 	len = ena_bufs[buf].len;
 	req_id = ena_bufs[buf].req_id;

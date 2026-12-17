@@ -208,6 +208,7 @@ struct ena_stats_rx {
 	u64 dma_mapping_err;
 	u64 bad_desc_num;
 	u64 bad_req_id;
+	u64 bad_length;
 	u64 empty_rx_ring;
 	u64 csum_unchecked;
 	u64 xdp_aborted;
