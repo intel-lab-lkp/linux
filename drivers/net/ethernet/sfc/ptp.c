@@ -231,8 +231,6 @@ struct efx_ptp_rxfilter {
  * @workwq: Work queue for processing pending PTP operations
  * @work: Work task
  * @cleanup_work: Work task for periodic cleanup
- * @reset_required: A serious error has occurred and the PTP task needs to be
- *                  reset (disable, enable).
  * @rxfilters_mcast: Receive filters for multicast PTP packets
  * @rxfilters_ucast: Receive filters for unicast PTP packets
  * @config: Current timestamp configuration
@@ -299,7 +297,6 @@ struct efx_ptp_data {
 	struct workqueue_struct *workwq;
 	struct work_struct work;
 	struct delayed_work cleanup_work;
-	bool reset_required;
 	struct list_head rxfilters_mcast;
 	struct list_head rxfilters_ucast;
 	struct kernel_hwtstamp_config config;
@@ -1451,8 +1448,6 @@ static int efx_ptp_start(struct efx_nic *efx)
 	struct efx_ptp_data *ptp = efx->ptp_data;
 	int rc;
 
-	ptp->reset_required = false;
-
 	rc = efx_ptp_insert_multicast_filters(efx);
 	if (rc)
 		return rc;
@@ -1520,12 +1515,6 @@ static void efx_ptp_worker(struct work_struct *work)
 	struct efx_nic *efx = ptp_data->efx;
 	struct sk_buff *skb;
 	struct sk_buff_head tempq;
-
-	if (ptp_data->reset_required) {
-		efx_ptp_stop(efx);
-		efx_ptp_start(efx);
-		return;
-	}
 
 	__skb_queue_head_init(&tempq);
 	efx_ptp_process_events(efx, &tempq);
@@ -1951,28 +1940,6 @@ int efx_ptp_get_ts_config(struct efx_nic *efx,
 	return 0;
 }
 
-static void ptp_event_failure(struct efx_nic *efx, int expected_frag_len)
-{
-	struct efx_ptp_data *ptp = efx->ptp_data;
-
-	netif_err(efx, hw, efx->net_dev,
-		"PTP unexpected event length: got %d expected %d\n",
-		ptp->evt_frag_idx, expected_frag_len);
-	ptp->reset_required = true;
-	queue_work(ptp->workwq, &ptp->work);
-}
-
-static void ptp_event_fault(struct efx_nic *efx, struct efx_ptp_data *ptp)
-{
-	int code = EFX_QWORD_FIELD(ptp->evt_frags[0], MCDI_EVENT_DATA);
-	if (ptp->evt_frag_idx != 1) {
-		ptp_event_failure(efx, 1);
-		return;
-	}
-
-	netif_err(efx, hw, efx->net_dev, "PTP error %d\n", code);
-}
-
 static void ptp_event_pps(struct efx_nic *efx, struct efx_ptp_data *ptp)
 {
 	if (READ_ONCE(ptp->nic_ts_enabled))
@@ -2008,9 +1975,6 @@ void efx_ptp_event(struct efx_nic *efx, efx_qword_t *ev)
 	if (!MCDI_EVENT_FIELD(*ev, CONT)) {
 		/* Process resulting event */
 		switch (code) {
-		case MCDI_EVENT_CODE_PTP_FAULT:
-			ptp_event_fault(efx, ptp);
-			break;
 		case MCDI_EVENT_CODE_PTP_PPS:
 			ptp_event_pps(efx, ptp);
 			break;
