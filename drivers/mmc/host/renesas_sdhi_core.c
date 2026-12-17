@@ -783,7 +783,7 @@ static bool renesas_sdhi_manual_correction(struct tmio_mmc_host *host, bool use_
 		if (bad_taps & BIT(new_tap % priv->tap_num))
 			return test_bit(error_tap % priv->tap_num, priv->smpcmp);
 	} else {
-		if (!priv->card_is_sdio &&
+		if (priv->card_is_sdio &&
 		    !(val & SH_MOBILE_SDHI_SCC_RVSREQ_RVSERR)) {
 			u32 smpcmp = sd_scc_read32(host, priv, SH_MOBILE_SDHI_SCC_SMPCMP);
 
