@@ -1030,13 +1030,13 @@ static void __fib6_drop_pcpu_from(struct fib6_nh *fib6_nh,
 
 		ppcpu_rt = per_cpu_ptr(fib6_nh->rt6i_pcpu, cpu);
 
-		/* Paired with xchg() in rt6_get_pcpu_route() */
+		/* Paired with try_cmpxchg() in rt6_get_pcpu_route() */
 		pcpu_rt = READ_ONCE(*ppcpu_rt);
 
 		/* only dropping the 'from' reference if the cached route
-		 * is using 'match'. The cached pcpu_rt->from only changes
-		 * from a fib6_info to NULL (ip6_dst_destroy); it can never
-		 * change from one fib6_info reference to another
+		 * is using 'match'. The cached pcpu_rt->from is only ever
+		 * cleared; it can never change from one fib6_info reference
+		 * to another
 		 */
 		if (pcpu_rt && rcu_access_pointer(pcpu_rt->from) == match) {
 			struct fib6_info *from;
