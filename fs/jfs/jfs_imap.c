@@ -310,12 +310,16 @@ int diRead(struct inode *ip)
 	/* determine the iag number for this inode (number) */
 	iagno = INOTOIAG(ip->i_ino);
 
-	/* read the iag */
+	/*
+	 * read the iag.  Hold the imap lock until we are done with both
+	 * the inode map and the block map, since jfs_mount_rw() can
+	 * replace them on remount.
+	 */
 	IREAD_LOCK(ipimap, RDWRLOCK_IMAP);
 	imap = JFS_IP(ipimap)->i_imap;
 	rc = diIAGRead(imap, iagno, &mp);
-	IREAD_UNLOCK(ipimap);
 	if (rc) {
+		IREAD_UNLOCK(ipimap);
 		jfs_err("diRead: diIAGRead returned %d", rc);
 		return (rc);
 	}
@@ -329,6 +333,7 @@ int diRead(struct inode *ip)
 	if ((lengthPXD(&iagp->inoext[extno]) != imap->im_nbperiext) ||
 	    (addressPXD(&iagp->inoext[extno]) == 0)) {
 		release_metapage(mp);
+		IREAD_UNLOCK(ipimap);
 		return -ESTALE;
 	}
 
@@ -342,6 +347,7 @@ int diRead(struct inode *ip)
 	agno = BLKTOAG(agstart, JFS_SBI(ip->i_sb));
 
 	release_metapage(mp);
+	IREAD_UNLOCK(ipimap);
 	if (agno >= MAXAG || agno < 0)
 		return -EIO;
 

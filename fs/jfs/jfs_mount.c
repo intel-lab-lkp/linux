@@ -229,26 +229,45 @@ int jfs_mount_rw(struct super_block *sb, int remount)
 	 * them.
 	 */
 	if (remount) {
+		struct inomap *old_imap;
+		struct bmap *old_bmap;
+
 		if (chkSuper(sb) || (sbi->state != FM_CLEAN))
 			return -EINVAL;
 
 		truncate_inode_pages(sbi->ipimap->i_mapping, 0);
 		truncate_inode_pages(sbi->ipbmap->i_mapping, 0);
 
+		/*
+		 * diRead() can run concurrently from lookup and uses both
+		 * maps under the imap read lock.  Read the new maps before
+		 * dropping the old ones and swap them under the write lock,
+		 * so that readers never see a NULL or freed map.  If reading
+		 * either new map fails, keep the old ones.
+		 */
 		IWRITE_LOCK(sbi->ipimap, RDWRLOCK_IMAP);
-		diUnmount(sbi->ipimap, 1);
-		if ((rc = diMount(sbi->ipimap))) {
+		old_imap = JFS_IP(sbi->ipimap)->i_imap;
+		old_bmap = sbi->bmap;
+
+		rc = diMount(sbi->ipimap);
+		if (rc) {
 			IWRITE_UNLOCK(sbi->ipimap);
 			jfs_err("jfs_mount_rw: diMount failed!");
 			return rc;
 		}
-		IWRITE_UNLOCK(sbi->ipimap);
 
-		dbUnmount(sbi->ipbmap, 1);
-		if ((rc = dbMount(sbi->ipbmap))) {
+		rc = dbMount(sbi->ipbmap);
+		if (rc) {
+			kfree(JFS_IP(sbi->ipimap)->i_imap);
+			JFS_IP(sbi->ipimap)->i_imap = old_imap;
+			IWRITE_UNLOCK(sbi->ipimap);
 			jfs_err("jfs_mount_rw: dbMount failed!");
 			return rc;
 		}
+		IWRITE_UNLOCK(sbi->ipimap);
+
+		kfree(old_imap);
+		kfree(old_bmap);
 	}
 
 	/*
