@@ -7067,10 +7067,18 @@ nfsd4_verify_setuid_write(struct nfsd4_open *open, struct nfsd_file *nf)
 /*
  * Timestamp delegation was introduced in RFC7862. Runtime switch for disabling
  * this feature is /sys/kernel/debug/nfsd/delegated_timestamps.
+ *
+ * The holder's times are the file's only if the holder's WRITEs don't stamp
+ * the server's: FMODE_NOCMTIME on the delegation's file keeps them from
+ * doing so, on filesystems that honor it. Elsewhere the client gets a plain
+ * delegation.
  */
-static bool nfsd4_want_deleg_timestamps(const struct nfsd4_open *open)
+static bool nfsd4_want_deleg_timestamps(const struct nfsd4_open *open,
+					const struct nfs4_file *fp)
 {
 	if (!nfsd_delegts_enabled)
+		return false;
+	if (!exportfs_honors_nocmtime(fp->fi_inode->i_sb->s_export_op))
 		return false;
 	return open->op_deleg_want & OPEN4_SHARE_ACCESS_WANT_DELEG_TIMESTAMPS;
 }
@@ -7126,7 +7134,7 @@ nfs4_set_delegation(struct nfsd4_open *open,
 		    struct svc_fh *currentfh, u32 *held_type,
 		    u64 *grant_change)
 {
-	bool deleg_ts = nfsd4_want_deleg_timestamps(open);
+	bool deleg_ts = nfsd4_want_deleg_timestamps(open, stp->st_stid.sc_file);
 	struct nfs4_client *clp = stp->st_stid.sc_client;
 	struct nfsd_net *nn = net_generic(clp->net, nfsd_net_id);
 	struct nfs4_file *fp = stp->st_stid.sc_file;
@@ -7413,7 +7421,7 @@ nfs4_open_delegation(struct svc_rqst *rqstp, struct nfsd4_open *open,
 {
 	struct nfsd4_compoundres *resp = rqstp->rq_resp;
 	struct nfs4_openowner *oo = openowner(stp->st_stateowner);
-	bool deleg_ts = nfsd4_want_deleg_timestamps(open);
+	bool deleg_ts = nfsd4_want_deleg_timestamps(open, stp->st_stid.sc_file);
 	struct nfs4_client *clp = stp->st_stid.sc_client;
 	struct svc_fh *parent = NULL;
 	struct nfs4_delegation *dp;

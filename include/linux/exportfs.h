@@ -294,6 +294,7 @@ struct export_operations {
 						*/
 #define EXPORT_OP_FLUSH_ON_CLOSE	(0x20) /* fs flushes file data on close */
 #define EXPORT_OP_NOLOCKS		(0x40) /* no file locking support */
+#define EXPORT_OP_HONOR_NOCMTIME	(0x80) /* writes honor FMODE_NOCMTIME */
 	unsigned long	flags;
 
 #ifdef CONFIG_EXPORTFS_BLOCK_OPS
@@ -311,6 +312,19 @@ static inline bool
 exportfs_cannot_lock(const struct export_operations *export_ops)
 {
 	return export_ops->flags & EXPORT_OP_NOLOCKS;
+}
+
+/**
+ * exportfs_honors_nocmtime() - check if writes honor FMODE_NOCMTIME
+ * @export_ops:	the nfs export operations to check
+ *
+ * Returns true if a write through a file with FMODE_NOCMTIME set leaves
+ * the inode's mtime and ctime alone.
+ */
+static inline bool
+exportfs_honors_nocmtime(const struct export_operations *export_ops)
+{
+	return export_ops->flags & EXPORT_OP_HONOR_NOCMTIME;
 }
 
 extern int exportfs_encode_inode_fh(struct inode *inode, struct fid *fid,

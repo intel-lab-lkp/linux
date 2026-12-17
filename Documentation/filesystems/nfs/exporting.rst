@@ -207,6 +207,20 @@ following flags are defined:
     way should set EXPORT_OP_FLUSH_ON_CLOSE so that NFSD knows to skip
     waiting for writeback when closing such files.
 
+  EXPORT_OP_HONOR_NOCMTIME - Writes honor FMODE_NOCMTIME
+    NFSD grants an NFSv4 client a delegation of a file's timestamps
+    (RFC 9754) only on filesystems that set this flag. While the client
+    holds it, the client sets the file's mtime and ctime, and NFSD sets
+    FMODE_NOCMTIME on the file it writes through, so that its writes do
+    not stamp the server's time over the client's. A filesystem should
+    set this flag only if writes through such a file leave mtime and
+    ctime alone: if it stamps them itself (as remote filesystems' servers
+    do) or writes through a different file (as stacking filesystems do),
+    a local process sees the file's times jump and then go back when the
+    delegation is returned. Changes to the file's size that the
+    filesystem stamps regardless, such as by truncate(2), are not
+    covered.
+
 Signed Filehandles
 ------------------
 

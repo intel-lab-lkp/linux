@@ -243,6 +243,7 @@ const struct export_operations xfs_export_operations = {
 	.fh_to_parent		= xfs_fs_fh_to_parent,
 	.get_parent		= xfs_fs_get_parent,
 	.commit_metadata	= xfs_fs_nfs_commit_metadata,
+	.flags			= EXPORT_OP_HONOR_NOCMTIME,
 #ifdef CONFIG_EXPORTFS_BLOCK_OPS
 	.block_ops		= &xfs_export_block_ops,
 #endif
