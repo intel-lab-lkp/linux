@@ -926,12 +926,16 @@ static int xgene_mdiobus_register(struct xgene_enet_pdata *pdata,
 	ret = device_property_read_u32(dev, "phy-channel", &phy_addr);
 	if (ret)
 		ret = device_property_read_u32(dev, "phy-addr", &phy_addr);
-	if (ret)
+	if (ret) {
+		mdiobus_unregister(mdio);
 		return -EINVAL;
+	}
 
 	phy = xgene_enet_phy_register(mdio, phy_addr);
-	if (!phy)
+	if (!phy) {
+		mdiobus_unregister(mdio);
 		return -EIO;
+	}
 
 	return ret;
 }
