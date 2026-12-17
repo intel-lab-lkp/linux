@@ -207,6 +207,7 @@ static u16 ice_get_ptype(const union ice_32b_rx_flex_desc *rx_desc)
  * @rx_ring: Rx descriptor ring packet is being transacted on
  * @rx_desc: pointer to the EOP Rx descriptor
  * @skb: pointer to current skb being populated
+ * @hwts: True if Rx hardware timestamp should be captured
  *
  * This function checks the ring, descriptor, and packet information in
  * order to populate the hash, checksum, VLAN, protocol, and
@@ -215,7 +216,7 @@ static u16 ice_get_ptype(const union ice_32b_rx_flex_desc *rx_desc)
 void
 ice_process_skb_fields(struct ice_rx_ring *rx_ring,
 		       union ice_32b_rx_flex_desc *rx_desc,
-		       struct sk_buff *skb)
+		       struct sk_buff *skb, bool hwts)
 {
 	u16 ptype = ice_get_ptype(rx_desc);
 	u16 vlan_tci;
@@ -242,7 +243,7 @@ ice_process_skb_fields(struct ice_rx_ring *rx_ring,
 	if (rx_ring->vlan_proto && ice_get_vlan_tci(rx_desc, &vlan_tci))
 		__vlan_hwaccel_put_tag(skb, rx_ring->vlan_proto, vlan_tci);
 
-	if (rx_ring->ptp_rx)
+	if (hwts)
 		ice_ptp_rx_hwts_to_skb(rx_ring, rx_desc, skb);
 }
 
@@ -511,6 +512,9 @@ static int ice_xdp_rx_hw_ts(const struct xdp_md *ctx, u64 *ts_ns)
 	struct ice_rx_ring *rx_ring;
 
 	rx_ring = libeth_xdp_buff_to_rq(xdp_ext, typeof(*rx_ring), xdp_rxq);
+
+	if (!ice_is_ptp_cached_time_valid(rx_ring->pkt_ctx.phc))
+		return -ENODATA;
 
 	*ts_ns = ice_ptp_get_rx_hwts(xdp_ext->desc,
 				     &rx_ring->pkt_ctx);

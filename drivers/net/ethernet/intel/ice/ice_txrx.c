@@ -954,6 +954,7 @@ static int ice_clean_rx_irq(struct ice_rx_ring *rx_ring, int budget)
 	u32 cnt = rx_ring->count;
 	u32 xdp_xmit = 0;
 	bool failure;
+	bool hwts;
 
 	libeth_xdp_init_buff(xdp, &rx_ring->xdp, &rx_ring->xdp_rxq);
 
@@ -962,6 +963,9 @@ static int ice_clean_rx_irq(struct ice_rx_ring *rx_ring, int budget)
 		xdp_ring = rx_ring->xdp_ring;
 		cached_ntu = xdp_ring->next_to_use;
 	}
+
+	hwts = rx_ring->ptp_rx &&
+		ice_is_ptp_cached_time_valid(rx_ring->pkt_ctx.phc);
 
 	/* start the loop to process Rx packets bounded by 'budget' */
 	while (likely(total_rx_pkts < (unsigned int)budget)) {
@@ -1057,7 +1061,7 @@ construct_skb:
 		xdp->data = NULL;
 
 		/* populate checksum, VLAN, and protocol */
-		ice_process_skb_fields(rx_ring, rx_desc, skb);
+		ice_process_skb_fields(rx_ring, rx_desc, skb, hwts);
 
 		ice_trace(clean_rx_irq_indicate, rx_ring, rx_desc, skb);
 		/* send completed skb up the stack */
