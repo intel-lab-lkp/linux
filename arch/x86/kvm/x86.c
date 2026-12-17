@@ -1455,7 +1455,12 @@ static bool kvm_snapshot_has_tsc(struct system_time_snapshot *snap,
 		return true;
 	}
 
-	if (snap->hw_csid == CSID_X86_TSC && snap->hw_cycles) {
+	/*
+	 * kvm-clock also reports a TSC value, but doesn't guarantee that the
+	 * TSC is stable.  Reject it to match gtod_is_based_on_tsc().
+	 */
+	if (snap->cs_id != CSID_X86_KVM_CLK &&
+	    snap->hw_csid == CSID_X86_TSC && snap->hw_cycles) {
 		*tsc_timestamp = snap->hw_cycles;
 		return true;
 	}
