@@ -957,6 +957,9 @@ long kvm_arch_vcpu_ioctl(struct file *filp, unsigned int ioctl,
 		r = -EFAULT;
 		if (copy_from_user(&cap, argp, sizeof(cap)))
 			break;
+		r = -EPERM;
+		if (!kvm_enable_cap_allowed(vcpu->kvm, cap.cap))
+			break;
 		r = kvm_vcpu_ioctl_enable_cap(vcpu, &cap);
 		break;
 	}

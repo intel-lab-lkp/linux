@@ -3753,6 +3753,9 @@ long kvm_arch_vcpu_ioctl(struct file *filp,
 		r = -EFAULT;
 		if (copy_from_user(&cap, argp, sizeof(cap)))
 			goto out;
+		r = -EPERM;
+		if (!kvm_enable_cap_allowed(vcpu->kvm, cap.cap))
+			goto out;
 		r = kvm_vcpu_ioctl_enable_cap(vcpu, &cap);
 		break;
 	}

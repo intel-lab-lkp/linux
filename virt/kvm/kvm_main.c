@@ -1139,6 +1139,8 @@ static struct kvm *kvm_create_vm(unsigned long type, const char *fdname)
 	KVM_MMU_LOCK_INIT(kvm);
 	mmgrab(current->mm);
 	kvm->mm = current->mm;
+	/* Allow all capabilities by default */
+	bitmap_fill(kvm->enable_cap_allowlist, KVM_ENABLE_CAP_ALLOWLIST_BITS);
 	kvm_eventfd_init(kvm);
 	mutex_init(&kvm->lock);
 	mutex_init(&kvm->irq_lock);
@@ -4987,6 +4989,24 @@ static int kvm_ioctl_create_device(struct kvm *kvm,
 	return 0;
 }
 
+/**
+ * kvm_enable_cap_allowed - whether @cap may be enabled on @kvm
+ * @kvm:	the VM
+ * @cap:	the KVM_CAP_* number
+ *
+ * Check if enabling a capability is allowed according to the
+ * enable_cap_allowlist bitmap. This bitmap is modifiable via
+ * KVM_CAP_LOCK_ENABLE_CAP.
+ */
+bool kvm_enable_cap_allowed(struct kvm *kvm, u64 cap)
+{
+	/* Outside the allowlist's range, so outside what the ABI can permit. */
+	if (cap >= KVM_ENABLE_CAP_ALLOWLIST_BITS)
+		return false;
+
+	return test_bit(cap, kvm->enable_cap_allowlist);
+}
+
 static int kvm_vm_ioctl_check_extension_generic(struct kvm *kvm, long arg)
 {
 	switch (arg) {
@@ -5006,6 +5026,7 @@ static int kvm_vm_ioctl_check_extension_generic(struct kvm *kvm, long arg)
 	case KVM_CAP_CHECK_EXTENSION_VM:
 	case KVM_CAP_ENABLE_CAP_VM:
 	case KVM_CAP_HALT_POLL:
+	case KVM_CAP_LOCK_ENABLE_CAP:
 		return 1;
 #ifndef __KVM_NO_MMIO
 	case KVM_CAP_COALESCED_MMIO:
@@ -5216,6 +5237,30 @@ static int kvm_vm_ioctl_enable_cap_generic(struct kvm *kvm,
 
 		return r;
 	}
+	case KVM_CAP_LOCK_ENABLE_CAP: {
+		u64 allowlist[BITS_TO_U64(KVM_ENABLE_CAP_ALLOWLIST_BITS)];
+
+		if (cap->flags || cap->args[1] || cap->args[2] || cap->args[3])
+			return -EINVAL;
+
+		/*
+		 * Copy into a local before taking the lock: a faulting address
+		 * must not leave a half-written allowlist behind.
+		 */
+		if (copy_from_user(allowlist, u64_to_user_ptr(cap->args[0]),
+				   sizeof(allowlist)))
+			return -EFAULT;
+
+		/*
+		 * Serialise against another thread installing an allowlist.
+		 */
+		mutex_lock(&kvm->lock);
+		bitmap_from_arr64(kvm->enable_cap_allowlist, allowlist,
+				  KVM_ENABLE_CAP_ALLOWLIST_BITS);
+		mutex_unlock(&kvm->lock);
+
+		return 0;
+	}
 	default:
 		return kvm_vm_ioctl_enable_cap(kvm, cap);
 	}
@@ -5294,6 +5339,9 @@ static long kvm_vm_ioctl(struct file *filp,
 
 		r = -EFAULT;
 		if (copy_from_user(&cap, argp, sizeof(cap)))
+			goto out;
+		r = -EPERM;
+		if (!kvm_enable_cap_allowed(kvm, cap.cap))
 			goto out;
 		r = kvm_vm_ioctl_enable_cap_generic(kvm, &cap);
 		break;

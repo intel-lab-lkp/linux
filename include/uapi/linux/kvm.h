@@ -1000,6 +1000,15 @@ struct kvm_enable_cap {
 #define KVM_CAP_PPC_COMPAT_CAPS 250
 #define KVM_CAP_ARM_PMU_V3_STRICT 251
 #define KVM_CAP_GUEST_MEMFD_MEMORY_ATTRIBUTES 252
+#define KVM_CAP_LOCK_ENABLE_CAP 253
+
+/*
+ * See KVM_CAP_LOCK_ENABLE_CAP
+ * This effectively limits the maximum capability number. If increased, we need
+ * to make sure that KVM_CAP_LOCK_ENABLE_CAP accepts both the old and new size
+ * from user space.
+ */
+#define KVM_ENABLE_CAP_ALLOWLIST_BITS 512
 
 struct kvm_irq_routing_irqchip {
 	__u32 irqchip;

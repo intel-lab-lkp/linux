@@ -9181,6 +9181,35 @@ enabled, cmma can't be enabled anymore and pfmfi and the storage key
 interpretation are disabled. If cmma has already been enabled or the
 hpage_2g module parameter is not set to 1, -EINVAL is returned.
 
+7.48 KVM_CAP_LOCK_ENABLE_CAP
+----------------------------
+
+:Architectures: all
+:Parameters: args[0] is the userspace address of the allowlist bitmap
+:Returns: 0 on success; -EINVAL if flags or any of args[1..3] is non-zero;
+          -EFAULT if the bitmap cannot be read; -EPERM if the allowlist in
+          force does not name KVM_CAP_LOCK_ENABLE_CAP.
+
+Lock down KVM_ENABLE_CAP so that only capabilities set in the allowlist
+can still be enabled for this VM. Until this capability is enabled every
+capability is enableable, which is the historical behaviour. Afterwards
+KVM_ENABLE_CAP returns -EPERM for any capability the allowlist does not
+name, both on the VM file descriptor and on a vCPU file descriptor.
+
+The bitmap is KVM_ENABLE_CAP_ALLOWLIST_BITS wide and is read in full, as
+an array of __u64 words indexed by capability number: bit i of word w
+stands for capability 64 * w + i. A clear bit denies that capability, a
+set bit allows it.
+
+KVM_CAP_LOCK_ENABLE_CAP can only be called once unless
+it is part of the allowlist itself. This means KVM_CAP_LOCK_ENABLE_CAP
+can be used to permanently lock down the capabilities of a VM.
+
+KVM_CAP_LOCK_ENABLE_CAP is not serialised against a KVM_ENABLE_CAP
+already in flight on another thread. Userspace that relies on the
+allowlist as a boundary must therefore call KVM_CAP_LOCK_ENABLE_CAP
+before it lets a vCPU run guest code.
+
 8. Other capabilities.
 ======================
 

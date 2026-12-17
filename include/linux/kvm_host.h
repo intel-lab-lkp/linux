@@ -851,6 +851,7 @@ struct kvm {
 
 	struct list_head devices;
 	u64 manual_dirty_log_protect;
+	DECLARE_BITMAP(enable_cap_allowlist, KVM_ENABLE_CAP_ALLOWLIST_BITS);
 	struct dentry *debugfs_dentry;
 	struct kvm_stat_data **debugfs_stat_data;
 	struct srcu_struct srcu;
@@ -1115,6 +1116,8 @@ static inline bool kvm_memslots_empty(struct kvm_memslots *slots)
 }
 
 bool kvm_are_all_memslots_empty(struct kvm *kvm);
+
+bool kvm_enable_cap_allowed(struct kvm *kvm, u64 cap);
 
 #define kvm_for_each_memslot(memslot, bkt, slots)			      \
 	hash_for_each(slots->id_hash, bkt, memslot, id_node[slots->node_idx]) \
