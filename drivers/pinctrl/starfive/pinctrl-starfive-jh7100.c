@@ -577,6 +577,11 @@ static int starfive_dt_node_to_map(struct pinctrl_dev *pctldev,
 				ret = of_property_read_u32_index(child, "pins", i, &v);
 				if (ret)
 					goto free_map;
+				if (v >= pctldev->desc->npins) {
+					dev_err(dev, "pin %u is out of range\n", v);
+					ret = -EINVAL;
+					goto free_map;
+				}
 				pins[i] = v;
 			}
 		} else {
