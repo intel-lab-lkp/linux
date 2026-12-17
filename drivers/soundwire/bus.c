@@ -1667,15 +1667,46 @@ static int sdw_handle_slave_alerts(struct sdw_slave *slave)
 	u8 buf, buf2[2];
 	bool parity_check;
 	bool parity_quirk;
+	bool have_pm_ref = false;
+	bool have_mgr_ref = false;
+	struct device *mgr_dev = slave->bus->dev->parent;
 
-	sdw_modify_slave_status(slave, SDW_SLAVE_ALERT);
+	ret = pm_runtime_get_if_active(mgr_dev);
+	if (ret == 0) {
+		/*
+		 * Manager is not RPM_ACTIVE. If it is RPM_SUSPENDING, its
+		 * runtime_suspend() may be blocked in cancel_work_sync() waiting
+		 * for this work, while this work would block in
+		 * pm_runtime_resume_and_get() waiting for the suspend to finish.
+		 * The state can also change after the check, so defer for every
+		 * non-active state and request an async resume so the alert is
+		 * re-serviced once the manager is active.
+		 */
+		pm_request_resume(mgr_dev);
+		dev_warn_ratelimited(&slave->dev,
+				     "Alert deferred: manager not RPM_ACTIVE\n");
+		return -EAGAIN;
+	}
+	if (ret > 0)
+		have_mgr_ref = true;
+	/*
+	 * ret < 0 (-EINVAL): PM is disabled (CONFIG_PM=n or disable_depth > 0).
+	 * Proceed without a manager reference.
+	 */
 
-	ret = pm_runtime_get_sync(&slave->dev);
+	ret = pm_runtime_resume_and_get(&slave->dev);
 	if (ret < 0 && ret != -EACCES) {
 		dev_err(&slave->dev, "Failed to resume device: %d\n", ret);
-		pm_runtime_put_noidle(&slave->dev);
-		return ret;
+		goto mgr_put;
 	}
+	if (ret >= 0)
+		have_pm_ref = true;
+	/*
+	 * ret == -EACCES: PM is disabled on slave; proceed without a slave
+	 * reference. pm_runtime_resume_and_get() already dropped its count.
+	 */
+
+	sdw_modify_slave_status(slave, SDW_SLAVE_ALERT);
 
 	/* Read Intstat 1, Intstat 2 and Intstat 3 registers */
 	ret = sdw_read_no_pm(slave, SDW_SCP_INT1);
@@ -1861,8 +1892,13 @@ static int sdw_handle_slave_alerts(struct sdw_slave *slave)
 		dev_warn(&slave->dev, "Reached MAX_RETRY on alert read\n");
 
 io_err:
-	pm_runtime_mark_last_busy(&slave->dev);
-	pm_runtime_put_autosuspend(&slave->dev);
+	if (have_pm_ref) {
+		pm_runtime_mark_last_busy(&slave->dev);
+		pm_runtime_put_autosuspend(&slave->dev);
+	}
+mgr_put:
+	if (have_mgr_ref)
+		pm_runtime_put(mgr_dev);
 
 	return ret;
 }
@@ -1979,6 +2015,10 @@ int sdw_handle_slave_status(struct sdw_bus *bus,
 				continue;
 
 			ret = sdw_handle_slave_alerts(slave);
+			if (ret == -EAGAIN) {
+				ret = 0;
+				continue;
+			}
 			if (ret < 0)
 				dev_err(&slave->dev,
 					"Slave %d alert handling failed: %d\n",
