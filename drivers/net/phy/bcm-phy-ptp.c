@@ -139,6 +139,11 @@ struct bcm_ptp_private {
 	u16 nse_ctrl;
 	bool pin_active;
 	struct delayed_work pin_work;
+	u32 freq;			/* last NCO frequency, 0 if never set */
+	bool saved_pending;		/* bcm_ptp_save_clock() was called */
+	bool saved_valid;		/* saved_ts and saved_raw are valid */
+	struct timespec64 saved_ts;	/* PHC time saved by bcm_ptp_save_clock() */
+	ktime_t saved_raw;
 };
 
 struct bcm_ptp_skb_cb {
@@ -333,32 +338,9 @@ static int bcm_ptp_adjtime(struct ptp_clock_info *info, s64 delta_ns)
 	return err;
 }
 
-/* A 125Mhz clock should adjust 8ns per pulse.
- * The frequency adjustment base is 0x8000 0000, or 8*2^28.
- *
- * Frequency adjustment is
- * adj = scaled_ppm * 8*2^28 / (10^6 * 2^16)
- *   which simplifies to:
- * adj = scaled_ppm * 2^9 / 5^6
- */
-static int bcm_ptp_adjfine(struct ptp_clock_info *info, long scaled_ppm)
+static void bcm_ptp_set_freq_locked(struct bcm_ptp_private *priv, u32 freq)
 {
-	struct bcm_ptp_private *priv = ptp2priv(info);
-	int neg_adj = 0;
-	u32 diff, freq;
 	u16 ctrl;
-	u64 adj;
-
-	if (scaled_ppm < 0) {
-		neg_adj = 1;
-		scaled_ppm = -scaled_ppm;
-	}
-
-	adj = scaled_ppm << 9;
-	diff = div_u64(adj, 15625);
-	freq = (8 << 28) + (neg_adj ? -diff : diff);
-
-	mutex_lock(&priv->mutex);
 
 	ctrl = bcm_ptp_framesync_disable(priv->phydev, priv->nse_ctrl);
 
@@ -377,6 +359,35 @@ static int bcm_ptp_adjfine(struct ptp_clock_info *info, long scaled_ppm)
 
 	bcm_ptp_framesync_restore(priv->phydev, priv->nse_ctrl);
 
+	priv->freq = freq;
+}
+
+/* A 125Mhz clock should adjust 8ns per pulse.
+ * The frequency adjustment base is 0x8000 0000, or 8*2^28.
+ *
+ * Frequency adjustment is
+ * adj = scaled_ppm * 8*2^28 / (10^6 * 2^16)
+ *   which simplifies to:
+ * adj = scaled_ppm * 2^9 / 5^6
+ */
+static int bcm_ptp_adjfine(struct ptp_clock_info *info, long scaled_ppm)
+{
+	struct bcm_ptp_private *priv = ptp2priv(info);
+	int neg_adj = 0;
+	u32 diff, freq;
+	u64 adj;
+
+	if (scaled_ppm < 0) {
+		neg_adj = 1;
+		scaled_ppm = -scaled_ppm;
+	}
+
+	adj = scaled_ppm << 9;
+	diff = div_u64(adj, 15625);
+	freq = (8 << 28) + (neg_adj ? -diff : diff);
+
+	mutex_lock(&priv->mutex);
+	bcm_ptp_set_freq_locked(priv, freq);
 	mutex_unlock(&priv->mutex);
 
 	return 0;
@@ -907,6 +918,59 @@ void bcm_ptp_stop(struct bcm_ptp_private *priv)
 	bcm_ptp_cancel_func(priv);
 }
 EXPORT_SYMBOL_GPL(bcm_ptp_stop);
+
+/* A PHY reset clears the NCO, remember the PHC time and frequency so that
+ * bcm_ptp_restore_clock() can put them back. The time is advanced by the
+ * time that elapsed in between, which is good enough for a servo to pick up.
+ */
+void bcm_ptp_save_clock(struct bcm_ptp_private *priv)
+{
+	mutex_lock(&priv->mutex);
+	priv->saved_pending = true;
+	priv->saved_valid = !bcm_ptp_framesync_ts(priv->phydev, NULL,
+						  &priv->saved_ts,
+						  priv->nse_ctrl);
+	priv->saved_raw = ktime_get_raw();
+	mutex_unlock(&priv->mutex);
+
+	if (!priv->saved_valid)
+		phydev_warn(priv->phydev,
+			    "Failed to save PHC time, it will restart from 0\n");
+}
+EXPORT_SYMBOL_GPL(bcm_ptp_save_clock);
+
+/* Must be called after bcm_ptp_config_init() */
+void bcm_ptp_restore_clock(struct bcm_ptp_private *priv)
+{
+	struct timespec64 ts;
+
+	mutex_lock(&priv->mutex);
+	if (priv->saved_pending) {
+		if (priv->freq)
+			bcm_ptp_set_freq_locked(priv, priv->freq);
+
+		if (priv->saved_valid) {
+			ts = ns_to_timespec64(timespec64_to_ns(&priv->saved_ts) +
+					ktime_to_ns(ktime_sub(ktime_get_raw(),
+							      priv->saved_raw)));
+			bcm_ptp_settime_locked(priv, &ts);
+		}
+	}
+	priv->saved_pending = false;
+	priv->saved_valid = false;
+	mutex_unlock(&priv->mutex);
+}
+EXPORT_SYMBOL_GPL(bcm_ptp_restore_clock);
+
+/* Drop the state saved by bcm_ptp_save_clock() without restoring it */
+void bcm_ptp_discard_clock(struct bcm_ptp_private *priv)
+{
+	mutex_lock(&priv->mutex);
+	priv->saved_pending = false;
+	priv->saved_valid = false;
+	mutex_unlock(&priv->mutex);
+}
+EXPORT_SYMBOL_GPL(bcm_ptp_discard_clock);
 
 /* Re-apply the timestamping configuration after the PHY was reset, the
  * cached state in @priv is otherwise out of sync with the hardware.
