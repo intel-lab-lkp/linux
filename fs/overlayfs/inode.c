@@ -23,8 +23,20 @@ int ovl_setattr(const struct mnt_idmap *idmap, struct dentry *dentry,
 {
 	int err;
 	struct ovl_fs *ofs = OVL_FS(dentry->d_sb);
+	struct user_namespace *fs_userns = i_user_ns(d_inode(dentry));
+	struct user_namespace *cred_userns = ovl_creds(dentry->d_sb)->user_ns;
 	bool full_copy_up = false;
 	struct dentry *upperdentry;
+
+	/* "override_creds" can stash creds that map fewer ids than fs_userns */
+	if ((attr->ia_valid & ATTR_UID) &&
+	    !kuid_has_mapping(cred_userns,
+			      from_vfsuid(idmap, fs_userns, attr->ia_vfsuid)))
+		return -EOVERFLOW;
+	if ((attr->ia_valid & ATTR_GID) &&
+	    !kgid_has_mapping(cred_userns,
+			      from_vfsgid(idmap, fs_userns, attr->ia_vfsgid)))
+		return -EOVERFLOW;
 
 	err = setattr_prepare(idmap, dentry, attr);
 	if (err)
