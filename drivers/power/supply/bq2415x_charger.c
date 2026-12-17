@@ -866,7 +866,7 @@ static void bq2415x_set_autotimer(struct bq2415x_device *bq, int state)
 		bq2415x_exec_command(bq, BQ2415X_TIMER_RESET);
 		bq->timer_error = NULL;
 	} else {
-		cancel_delayed_work_sync(&bq->work);
+		cancel_delayed_work(&bq->work);
 	}
 
 	mutex_unlock(&bq2415x_timer_mutex);
@@ -992,7 +992,10 @@ static void bq2415x_timer_work(struct work_struct *work)
 		}
 	}
 
-	schedule_delayed_work(&bq->work, BQ2415X_TIMER_TIMEOUT * HZ);
+	mutex_lock(&bq2415x_timer_mutex);
+	if (bq->autotimer)
+		schedule_delayed_work(&bq->work, BQ2415X_TIMER_TIMEOUT * HZ);
+	mutex_unlock(&bq2415x_timer_mutex);
 }
 
 /**** power supply interface code ****/
