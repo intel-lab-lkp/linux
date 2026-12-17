@@ -1355,8 +1355,8 @@ static int qi_drain_remaining_descs(struct intel_iommu *iommu, int head,
 
 	nop_desc.qw0 = QI_IWD_FENCE | QI_IWD_TYPE;
 
-	wait_desc.qw0 = QI_IWD_STATUS_DATA(QI_DONE) | QI_IWD_PRQ_DRAIN |
-			QI_IWD_STATUS_WRITE | QI_IWD_FENCE | QI_IWD_TYPE;
+	wait_desc.qw0 = QI_IWD_STATUS_DATA(QI_DONE) | QI_IWD_STATUS_WRITE |
+			QI_IWD_FENCE | QI_IWD_TYPE;
 	wait_desc.qw1 = virt_to_phys(&qi->desc_status[wait_index]);
 
 	while (head != wait_index) {
