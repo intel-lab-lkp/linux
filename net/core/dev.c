@@ -12018,6 +12018,7 @@ void netdev_run_todo(void)
 {
 	struct net_device *dev, *tmp;
 	struct list_head list;
+	LIST_HEAD(done);
 	int cnt;
 #ifdef CONFIG_LOCKDEP
 	struct list_head unlink_list;
@@ -12060,13 +12061,19 @@ void netdev_run_todo(void)
 		rt6_uncached_list_flush_dev(NULL);
 	}
 
-	cnt = 0;
 	while (!list_empty(&list)) {
-		struct net *net;
-
 		dev = netdev_wait_allrefs_any(&list);
+		list_move_tail(&dev->todo_list, &done);
+	}
+
+	if (!list_empty(&done))
+		synchronize_net();
+
+	cnt = 0;
+	list_for_each_entry_safe(dev, tmp, &done, todo_list) {
+		struct net *net = dev_net(dev);
+
 		list_del(&dev->todo_list);
-		net = dev_net(dev);
 
 		/* paranoia */
 		BUG_ON(netdev_refcnt_read(dev) != 1);
