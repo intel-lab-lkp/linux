@@ -373,16 +373,16 @@ static unsigned int bvec_from_pages(struct bio_vec *bvec, struct page **pages,
 
 /*
  * Count the integrity segments of @bip, stopping once @max_segs is exceeded
- * or @max_len bytes are covered.
+ * or @max_len bytes are covered, and cache the gaps between them.
  * @bytes returns the payload length covered by the first @max_segs segments.
  */
 static unsigned int bip_count_segs(struct request_queue *q,
 		struct bio_integrity_payload *bip, unsigned int max_segs,
 		unsigned int max_len, unsigned int *bytes)
 {
-	unsigned int segs = 0, len = 0, max_size;
+	unsigned int segs = 0, len = 0, gaps = 0, max_size;
 	struct bvec_iter iter = bip->bip_iter;
-	struct bio_vec seg, next;
+	struct bio_vec seg, next, prv;
 
 	/* build the segments the same way blk_map_iter_next() maps them */
 	while (iter.bi_size && len < max_len) {
@@ -404,8 +404,13 @@ static unsigned int bip_count_segs(struct request_queue *q,
 
 		if (++segs > max_segs)
 			break;
+		if (segs > 1)
+			gaps |= bvec_seg_gap(&prv, &seg);
 		len += seg.bv_len;
+		prv = seg;
 	}
+	bip->bip_gap_bit = ffs(gaps);
+	bip->bip_tail_bit = segs ? ffs(prv.bv_offset + prv.bv_len) : 0;
 	if (bytes)
 		*bytes = len;
 	return segs;
