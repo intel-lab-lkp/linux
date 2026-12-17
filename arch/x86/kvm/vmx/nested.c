@@ -347,7 +347,6 @@ void nested_vmx_free_vcpu(struct kvm_vcpu *vcpu)
 	vmx->nested.vmxon_ptr = INVALID_GPA;
 	vmx->nested.need_sync_vmcs02_to_vmcs12_rare = false;
 	free_vpid(vmx->nested.vpid02);
-	vmx->nested.posted_intr_nv = -1;
 	vmx->nested.current_vmptr = INVALID_GPA;
 
 	kfree(vmx->nested.cached_vmcs12);
@@ -2400,13 +2399,9 @@ static void prepare_vmcs02_early(struct vcpu_vmx *vmx, struct loaded_vmcs *vmcs0
 			 ~PIN_BASED_VMX_PREEMPTION_TIMER);
 
 	/* Posted interrupts setting is only taken from vmcs12.  */
-	vmx->nested.pi_pending = false;
-	if (nested_cpu_has_posted_intr(vmcs12)) {
-		vmx->nested.posted_intr_nv = vmcs12->posted_intr_nv;
-	} else {
-		vmx->nested.posted_intr_nv = -1;
+	if (!nested_cpu_has_posted_intr(vmcs12))
 		exec_control &= ~PIN_BASED_POSTED_INTR;
-	}
+
 	pin_controls_set(vmx, exec_control);
 
 	/*
@@ -3667,6 +3662,9 @@ enum nvmx_vmentry_status nested_vmx_enter_non_root_mode(struct kvm_vcpu *vcpu,
 		kvm_make_request(KVM_REQ_GET_NESTED_STATE_PAGES, vcpu);
 	}
 
+	if (nested_cpu_has_posted_intr(vmcs12))
+		atomic_or(KVM_NESTED_PI_ACTIVE | vmcs12->posted_intr_nv,
+			  &vcpu->arch.nested_guest_state);
 	/*
 	 * Re-evaluate pending events if L1 had a pending IRQ/NMI/INIT/SIPI
 	 * when it executed VMLAUNCH/VMRESUME, as entering non-root mode can
@@ -3984,13 +3982,15 @@ static int vmx_complete_nested_posted_interrupt(struct kvm_vcpu *vcpu)
 	void *vapic_page;
 	u16 status;
 
-	if (!vmx->nested.pi_pending)
+	int nested_state = atomic_read(&vcpu->arch.nested_guest_state);
+
+	if (!(nested_state & KVM_NESTED_PI_PENDING))
 		return 0;
 
 	if (!vmx->nested.pi_desc)
 		goto mmio_needed;
 
-	vmx->nested.pi_pending = false;
+	atomic_andnot(KVM_NESTED_PI_PENDING, &vcpu->arch.nested_guest_state);
 
 	/*
 	 * Don't test the value of PID.ON.
@@ -4142,6 +4142,8 @@ static bool vmx_has_nested_events(struct kvm_vcpu *vcpu, bool for_injection)
 	void *vapic = vmx->nested.virtual_apic_map.hva;
 	int max_irr, vppr;
 
+	int nested_state = atomic_read(&vcpu->arch.nested_guest_state);
+
 	if (nested_vmx_preemption_timer_pending(vcpu) ||
 	    vmx->nested.mtf_pending)
 		return true;
@@ -4168,7 +4170,7 @@ static bool vmx_has_nested_events(struct kvm_vcpu *vcpu, bool for_injection)
 	if ((max_irr & 0xf0) > (vppr & 0xf0))
 		return true;
 
-	if (vmx->nested.pi_pending && vmx->nested.pi_desc) {
+	if ((nested_state & KVM_NESTED_PI_PENDING) && vmx->nested.pi_desc) {
 		max_irr = pi_find_highest_vector(vmx->nested.pi_desc);
 		if (max_irr > 0 && (max_irr & 0xf0) > (vppr & 0xf0))
 			return true;
@@ -4264,6 +4266,7 @@ static int vmx_check_nested_events(struct kvm_vcpu *vcpu)
 {
 	struct kvm_lapic *apic = vcpu->arch.apic;
 	struct vcpu_vmx *vmx = to_vmx(vcpu);
+	struct vmcs12 *vmcs12 = get_vmcs12(vcpu);
 	/*
 	 * Only a pending nested run blocks a pending exception.  If there is a
 	 * previously injected event, the pending exception occurred while said
@@ -4449,7 +4452,7 @@ static int vmx_check_nested_events(struct kvm_vcpu *vcpu)
 			if (block_non_injected_events)
 				return -EBUSY;
 
-			vmx->nested.pi_pending = true;
+			atomic_or(KVM_NESTED_PI_PENDING, &vcpu->arch.nested_guest_state);
 			kvm_apic_clear_irr(vcpu, irq);
 			goto no_vmexit;
 		}
@@ -5539,7 +5542,6 @@ static inline void nested_release_vmcs12(struct kvm_vcpu *vcpu)
 		copy_shadow_to_vmcs12(vmx);
 		vmx_disable_shadow_vmcs(vmx);
 	}
-	vmx->nested.posted_intr_nv = -1;
 
 	/* Flush VMCS12 to guest memory */
 	kvm_vcpu_write_guest_page(vcpu,
