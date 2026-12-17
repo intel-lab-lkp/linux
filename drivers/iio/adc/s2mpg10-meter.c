@@ -32,6 +32,7 @@
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/platform_device.h>
+#include <linux/pm.h>
 #include <linux/property.h>
 #include <linux/regmap.h>
 #include <linux/string.h>
@@ -177,6 +178,7 @@ struct s2mpg10_meter {
 	struct s2mpg10_meter_volt volts[S2MPG10_METER_MAX_VOLTS];
 	unsigned int num_volts;
 	struct delayed_work refresh_work;
+	struct delayed_work resume_work;
 	/*
 	 * Protects the hardware sequences and all members below.
 	 * Lock order vs IIO core: info_exist_lock -> mlock -> st->lock.
@@ -195,9 +197,12 @@ struct s2mpg10_meter {
 	u64 latch_ns;
 	bool buffered;
 	bool running;	/* Written under @lock; read via READ_ONCE() */
+	bool hw_enabled;
+	bool needs_hw_init;
 	bool shutdown;
 	bool dsm_trim_applied;
 	u8 dsm_trim_orig;
+	u8 dsm_trim_adjusted;
 	u8 int_rate;	/* Written under @lock; read via READ_ONCE() */
 	u8 ext_rate;	/* Written under @lock; read via READ_ONCE() */
 	u8 hw_int_rate;
@@ -400,6 +405,8 @@ static int s2mpg10_meter_stop(struct s2mpg10_meter *st)
 
 	lockdep_assert_held(&st->lock);
 
+	st->hw_enabled = false;
+
 	ret = regmap_clear_bits(st->regmap, S2MPG10_METER_CTRL1,
 				S2MPG10_METER_CTRL1_METER_EN |
 				S2MPG10_METER_CTRL1_EXT_METER_EN);
@@ -418,14 +425,14 @@ static int s2mpg10_meter_stop(struct s2mpg10_meter *st)
 	return ret;
 }
 
-static int s2mpg10_meter_start(struct s2mpg10_meter *st,
-			       const struct s2mpg10_meter_slot *slots,
-			       unsigned int num_slots)
+static int s2mpg10_meter_enable_hw(struct s2mpg10_meter *st,
+				   const struct s2mpg10_meter_slot *slots,
+				   unsigned int num_slots,
+				   unsigned long *settle_us)
 {
 	const int *int_freq = s2mpg10_meter_int_freqs[st->int_rate];
 	u8 mux[S2MPG10_METER_NUM_SLOTS] = { };
 	u8 lpf_mode = 0, ext_en = 0;
-	unsigned long settle_us;
 	unsigned int ctrl1;
 	__le16 bucken_le;
 	u16 bucken = 0;
@@ -500,26 +507,66 @@ static int s2mpg10_meter_start(struct s2mpg10_meter *st,
 	 * periods, plus 140 ms after a rate increase. For the external rails,
 	 * 150 ms + 6 periods cover startup and rate increases.
 	 */
-	settle_us = S2MPG10_METER_INT_SETTLE_PERIODS *
-		    s2mpg10_meter_period_us(int_freq);
+	*settle_us = S2MPG10_METER_INT_SETTLE_PERIODS *
+		     s2mpg10_meter_period_us(int_freq);
 	if (st->int_rate > st->hw_int_rate)
-		settle_us += S2MPG10_METER_INT_RATE_INC_SETTLE_US;
+		*settle_us += S2MPG10_METER_INT_RATE_INC_SETTLE_US;
 	if (ext_en) {
 		const int *ext_freq = s2mpg10_meter_ext_freqs[st->ext_rate];
 
-		settle_us = max(settle_us,
-				S2MPG10_METER_EXT_SETTLE_BASE_US +
-				S2MPG10_METER_EXT_SETTLE_PERIODS *
-				s2mpg10_meter_period_us(ext_freq));
+		*settle_us = max(*settle_us,
+				 S2MPG10_METER_EXT_SETTLE_BASE_US +
+				 S2MPG10_METER_EXT_SETTLE_PERIODS *
+				 s2mpg10_meter_period_us(ext_freq));
 	}
+	if (st->int_rate < st->hw_int_rate)
+		st->hw_int_rate = st->int_rate;
 
-	fsleep(settle_us);
-	st->hw_int_rate = st->int_rate;
+	st->hw_enabled = true;
 	return 0;
 
 err_stop:
 	s2mpg10_meter_stop(st);
 	return ret;
+}
+
+static int s2mpg10_meter_start(struct s2mpg10_meter *st,
+			       const struct s2mpg10_meter_slot *slots,
+			       unsigned int num_slots)
+{
+	unsigned long settle_us;
+	int ret;
+
+	ret = s2mpg10_meter_enable_hw(st, slots, num_slots, &settle_us);
+	if (ret)
+		return ret;
+
+	fsleep(settle_us);
+	st->hw_int_rate = st->int_rate;
+	return 0;
+}
+
+static int s2mpg10_meter_dsm_trim_write(struct s2mpg10_meter *st, u8 val,
+					u8 rollback)
+{
+	int ret;
+
+	lockdep_assert_held(&st->lock);
+
+	ret = regmap_update_bits(st->regmap, S2MPG10_METER_DSM_TRIM_OFFSET,
+				 S2MPG10_METER_DSM_TRIM_LOW, val);
+	if (ret)
+		return ret;
+
+	ret = regmap_update_bits(st->regmap, S2MPG10_METER_BUCK_METER_TRIM3,
+				 S2MPG10_METER_DSM_TRIM_HIGH, val);
+	if (ret) {
+		regmap_update_bits(st->regmap, S2MPG10_METER_DSM_TRIM_OFFSET,
+				   S2MPG10_METER_DSM_TRIM_LOW, rollback);
+		return ret;
+	}
+
+	return 0;
 }
 
 static int s2mpg10_meter_dsm_trim_init(struct s2mpg10_meter *st)
@@ -530,6 +577,9 @@ static int s2mpg10_meter_dsm_trim_init(struct s2mpg10_meter *st)
 	int ret;
 
 	lockdep_assert_held(&st->lock);
+
+	if (st->dsm_trim_applied)
+		return 0;
 
 	ret = regmap_read(st->regmap, S2MPG10_METER_DSM_TRIM_OFFSET, &lo);
 	if (ret)
@@ -544,36 +594,32 @@ static int s2mpg10_meter_dsm_trim_init(struct s2mpg10_meter *st)
 	trim = orig;
 	adjusted = min(trim + S2MPG10_METER_DSM_TRIM_OFFSET_WA, S8_MAX);
 
-	ret = regmap_update_bits(st->regmap, S2MPG10_METER_DSM_TRIM_OFFSET,
-				 S2MPG10_METER_DSM_TRIM_LOW, adjusted);
+	ret = s2mpg10_meter_dsm_trim_write(st, adjusted, orig);
 	if (ret)
 		return ret;
 
-	ret = regmap_update_bits(st->regmap, S2MPG10_METER_BUCK_METER_TRIM3,
-				 S2MPG10_METER_DSM_TRIM_HIGH, adjusted);
-	if (ret) {
-		regmap_update_bits(st->regmap, S2MPG10_METER_DSM_TRIM_OFFSET,
-				   S2MPG10_METER_DSM_TRIM_LOW, orig);
-		return ret;
-	}
-
 	st->dsm_trim_orig = orig;
+	st->dsm_trim_adjusted = adjusted;
 	st->dsm_trim_applied = true;
 	return 0;
 }
 
-static void s2mpg10_meter_dsm_trim_restore(struct s2mpg10_meter *st)
+static int s2mpg10_meter_dsm_trim_restore(struct s2mpg10_meter *st)
 {
+	int ret;
+
 	lockdep_assert_held(&st->lock);
 
 	if (!st->dsm_trim_applied)
-		return;
+		return 0;
 
-	regmap_update_bits(st->regmap, S2MPG10_METER_DSM_TRIM_OFFSET,
-			   S2MPG10_METER_DSM_TRIM_LOW, st->dsm_trim_orig);
-	regmap_update_bits(st->regmap, S2MPG10_METER_BUCK_METER_TRIM3,
-			   S2MPG10_METER_DSM_TRIM_HIGH, st->dsm_trim_orig);
+	ret = s2mpg10_meter_dsm_trim_write(st, st->dsm_trim_orig,
+					   st->dsm_trim_adjusted);
+	if (ret)
+		return ret;
+
 	st->dsm_trim_applied = false;
+	return 0;
 }
 
 static void s2mpg10_meter_stop_action(void *data)
@@ -617,6 +663,30 @@ static int s2mpg10_meter_hw_init(struct s2mpg10_meter *st)
 	return s2mpg10_meter_dsm_trim_init(st);
 }
 
+static int s2mpg10_meter_ensure_hw_init(struct s2mpg10_meter *st)
+{
+	int max_reg, ret;
+
+	lockdep_assert_held(&st->lock);
+
+	if (!st->needs_hw_init)
+		return 0;
+
+	max_reg = regmap_get_max_register(st->regmap);
+	if (max_reg >= 0) {
+		ret = regcache_drop_region(st->regmap, 0, max_reg);
+		if (ret)
+			return ret;
+	}
+
+	ret = s2mpg10_meter_hw_init(st);
+	if (ret)
+		return ret;
+
+	st->needs_hw_init = false;
+	return 0;
+}
+
 static void s2mpg10_meter_refresh_work(struct work_struct *work)
 {
 	struct s2mpg10_meter *st = container_of(work, struct s2mpg10_meter,
@@ -642,6 +712,57 @@ static void s2mpg10_meter_refresh_work(struct work_struct *work)
 	schedule_delayed_work(&st->refresh_work, delay);
 }
 
+static void s2mpg10_meter_resume_work(struct work_struct *work)
+{
+	struct s2mpg10_meter *st = container_of(work, struct s2mpg10_meter,
+						resume_work.work);
+	unsigned long settle_us;
+	int ret;
+
+	guard(mutex)(&st->lock);
+
+	if (!st->buffered || st->shutdown)
+		return;
+
+	if (!st->hw_enabled) {
+		ret = s2mpg10_meter_ensure_hw_init(st);
+		if (!ret)
+			ret = s2mpg10_meter_enable_hw(st, st->slots,
+						      st->num_slots,
+						      &settle_us);
+		if (ret) {
+			dev_err_ratelimited(st->dev,
+					    "failed to restart meter: %d\n",
+					    ret);
+			schedule_delayed_work(&st->resume_work, HZ);
+			return;
+		}
+
+		schedule_delayed_work(&st->resume_work,
+				      usecs_to_jiffies(settle_us) + 1);
+		return;
+	}
+
+	if (st->num_energy_slots) {
+		ret = s2mpg10_meter_latch(st, true);
+		if (ret) {
+			s2mpg10_meter_stop(st);
+			dev_err_ratelimited(st->dev,
+					    "failed to latch meter on resume: %d\n",
+					    ret);
+			schedule_delayed_work(&st->resume_work, HZ);
+			return;
+		}
+	}
+
+	st->hw_int_rate = st->int_rate;
+	WRITE_ONCE(st->running, true);
+
+	if (st->num_energy_slots)
+		schedule_delayed_work(&st->refresh_work,
+				      s2mpg10_meter_refresh_delay(st));
+}
+
 static int s2mpg10_meter_read_single(struct s2mpg10_meter *st,
 				     struct iio_chan_spec const *chan, int *val)
 {
@@ -658,6 +779,10 @@ static int s2mpg10_meter_read_single(struct s2mpg10_meter *st,
 
 	if (st->shutdown)
 		return -ESHUTDOWN;
+
+	ret = s2mpg10_meter_ensure_hw_init(st);
+	if (ret)
+		return ret;
 
 	ret = s2mpg10_meter_start(st, &slot, 1);
 	if (ret)
@@ -1060,6 +1185,10 @@ static int s2mpg10_meter_postenable(struct iio_dev *indio_dev)
 	if (st->shutdown)
 		return -ESHUTDOWN;
 
+	ret = s2mpg10_meter_ensure_hw_init(st);
+	if (ret)
+		return ret;
+
 	ret = s2mpg10_meter_start(st, st->slots, st->num_slots);
 	if (ret)
 		return ret;
@@ -1087,6 +1216,7 @@ static int s2mpg10_meter_predisable(struct iio_dev *indio_dev)
 {
 	struct s2mpg10_meter *st = iio_priv(indio_dev);
 
+	cancel_delayed_work_sync(&st->resume_work);
 	cancel_delayed_work_sync(&st->refresh_work);
 
 	guard(mutex)(&st->lock);
@@ -1181,6 +1311,10 @@ static irqreturn_t s2mpg10_meter_trigger_handler(int irq, void *p)
 	struct iio_dev *indio_dev = pf->indio_dev;
 	struct s2mpg10_meter *st = iio_priv(indio_dev);
 
+	/*
+	 * Skip triggers during asynchronous post-resume settling rather than
+	 * blocking here and stalling shared triggers or task freezing.
+	 */
 	if (READ_ONCE(st->running))
 		s2mpg10_meter_capture_sample(st, indio_dev);
 
@@ -1472,6 +1606,11 @@ static int s2mpg10_meter_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
+	ret = devm_delayed_work_autocancel(dev, &st->resume_work,
+					   s2mpg10_meter_resume_work);
+	if (ret)
+		return ret;
+
 	ret = s2mpg10_meter_build_channels(st, indio_dev);
 	if (ret)
 		return ret;
@@ -1491,6 +1630,151 @@ static int s2mpg10_meter_probe(struct platform_device *pdev)
 	return devm_iio_device_register(dev, indio_dev);
 }
 
+static int s2mpg10_meter_restart_async(struct s2mpg10_meter *st)
+{
+	unsigned long settle_us;
+	int ret;
+
+	lockdep_assert_held(&st->lock);
+
+	ret = s2mpg10_meter_ensure_hw_init(st);
+	if (!ret)
+		ret = s2mpg10_meter_enable_hw(st, st->slots, st->num_slots,
+					      &settle_us);
+	if (ret) {
+		/* Retry until the bus recovers so the buffer does not stall */
+		schedule_delayed_work(&st->resume_work, HZ);
+		return ret;
+	}
+
+	schedule_delayed_work(&st->resume_work,
+			      usecs_to_jiffies(settle_us) + 1);
+	return 0;
+}
+
+static int s2mpg10_meter_suspend(struct device *dev)
+{
+	struct s2mpg10_meter *st = dev_get_drvdata(dev);
+	int ret, restart_ret;
+
+	cancel_delayed_work_sync(&st->resume_work);
+	cancel_delayed_work_sync(&st->refresh_work);
+
+	guard(mutex)(&st->lock);
+
+	if (!st->buffered)
+		return 0;
+
+	if (st->running) {
+		if (st->num_energy_slots) {
+			ret = s2mpg10_meter_latch(st, false);
+			if (ret)
+				dev_warn(dev,
+					 "failed to latch accumulators on suspend: %d\n",
+					 ret);
+		}
+
+		WRITE_ONCE(st->running, false);
+	}
+
+	ret = s2mpg10_meter_stop(st);
+	if (ret) {
+		/*
+		 * s2mpg10_meter_stop() may have cleared METER_EN before
+		 * failing; restart the meter if the bus recovers.
+		 */
+		restart_ret = s2mpg10_meter_restart_async(st);
+		if (restart_ret)
+			dev_err(dev,
+				"failed to restart meter after suspend error: %d\n",
+				restart_ret);
+		return ret;
+	}
+
+	return 0;
+}
+
+static int s2mpg10_meter_resume(struct device *dev)
+{
+	struct s2mpg10_meter *st = dev_get_drvdata(dev);
+	int ret;
+
+	guard(mutex)(&st->lock);
+
+	if (!st->buffered)
+		return 0;
+
+	ret = s2mpg10_meter_restart_async(st);
+	if (ret) {
+		dev_err(dev, "failed to restart meter on resume: %d\n", ret);
+		return ret;
+	}
+
+	return 0;
+}
+
+static int s2mpg10_meter_poweroff(struct device *dev)
+{
+	struct s2mpg10_meter *st = dev_get_drvdata(dev);
+	int ret, restart_ret;
+
+	ret = s2mpg10_meter_suspend(dev);
+	if (ret)
+		return ret;
+
+	guard(mutex)(&st->lock);
+
+	ret = s2mpg10_meter_dsm_trim_restore(st);
+	if (ret) {
+		dev_err(dev, "failed to restore DSM trim on poweroff: %d\n",
+			ret);
+		if (st->buffered) {
+			restart_ret = s2mpg10_meter_restart_async(st);
+			if (restart_ret)
+				dev_err(dev,
+					"failed to restart meter after poweroff error: %d\n",
+					restart_ret);
+		}
+		return ret;
+	}
+
+	return 0;
+}
+
+static int s2mpg10_meter_restore(struct device *dev)
+{
+	struct s2mpg10_meter *st = dev_get_drvdata(dev);
+	int ret;
+
+	guard(mutex)(&st->lock);
+
+	/*
+	 * The boot kernel or a power-off cycle may have changed or reset the
+	 * PMIC registers; clear dsm_trim_applied so hw_init() reads fresh.
+	 */
+	st->dsm_trim_applied = false;
+	st->needs_hw_init = true;
+	ret = s2mpg10_meter_ensure_hw_init(st);
+	if (ret) {
+		dev_err(dev, "failed to reinitialize meter on restore: %d\n",
+			ret);
+		if (st->buffered)
+			schedule_delayed_work(&st->resume_work, HZ);
+		return ret;
+	}
+
+	if (!st->buffered)
+		return 0;
+
+	ret = s2mpg10_meter_restart_async(st);
+	if (ret) {
+		dev_err(dev, "failed to restart meter on restore: %d\n", ret);
+		return ret;
+	}
+
+	return 0;
+}
+
 static void s2mpg10_meter_shutdown(struct platform_device *pdev)
 {
 	struct s2mpg10_meter *st = platform_get_drvdata(pdev);
@@ -1503,8 +1787,18 @@ static void s2mpg10_meter_shutdown(struct platform_device *pdev)
 		s2mpg10_meter_dsm_trim_restore(st);
 	}
 
+	disable_delayed_work_sync(&st->resume_work);
 	disable_delayed_work_sync(&st->refresh_work);
 }
+
+static const struct dev_pm_ops s2mpg10_meter_pm_ops = {
+	.suspend = s2mpg10_meter_suspend,
+	.resume = s2mpg10_meter_resume,
+	.freeze = s2mpg10_meter_poweroff,
+	.thaw = s2mpg10_meter_restore,
+	.poweroff = s2mpg10_meter_poweroff,
+	.restore = s2mpg10_meter_restore,
+};
 
 static const struct of_device_id s2mpg10_meter_of_match[] = {
 	{ .compatible = "samsung,s2mpg10-meter" },
@@ -1522,6 +1816,7 @@ static struct platform_driver s2mpg10_meter_driver = {
 	.driver = {
 		.name = "s2mpg10-meter",
 		.of_match_table = s2mpg10_meter_of_match,
+		.pm = pm_sleep_ptr(&s2mpg10_meter_pm_ops),
 	},
 	.probe = s2mpg10_meter_probe,
 	.shutdown = s2mpg10_meter_shutdown,
