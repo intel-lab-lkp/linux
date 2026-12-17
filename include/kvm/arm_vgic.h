@@ -421,73 +421,17 @@ struct vgic_v5_irs {
 	struct vgic_io_device iodev;
 	struct kvm_device *dev;
 
-	/* IRS state - used for registers etc */
-	struct {
-		u8 domain;
-		u8 pa_range;
-		bool virt;
-		bool setlpi;
-		bool mec;
-		bool mpam;
-		bool swe;
-		u16 irs_id;
-	} idr0;
-
-	struct {
-		/* PE_CNT is populated from online_vcpus at runtime */
-		u8 priority_bits;
-	} idr1;
-
-	struct {
-		u8 id_bits;
-		u8 min_lpi_id_bits;
-		bool ist_levels;
-		u8 ist_l2sz;
-		bool istmd;
-		u8 istmd_sz;
-	} idr2;
-
-	struct {
-		u32 spi_range;
-	} idr5;
-
-	struct {
-		u32 spi_irs_range;
-	} idr6;
-
-	struct {
-		u8 sh;
-		u8 oc;
-		u8 ic;
-		bool ist_ra;
-		bool ist_wa;
-		bool vmt_ra;
-		bool vpet_ra;
-		bool vmd_ra;
-		bool vmd_wa;
-		bool vped_ra;
-		bool vped_wa;
-	} cr1;
-
-	struct {
-		u32 id;
-	} spi_selr;
-
-	struct {
-		u32 iaffid;
-	} pe_selr;
-
-	struct {
-		u8 lpi_id_bits;
-		u8 l2sz;
-		u8 istsz;
-		bool structure;
-	} ist_cfgr;
-
-	struct {
-		bool valid;
-		u64 addr;
-	} ist_baser;
+	/* Encoded IRS registers. IDR1 stores only PRIORITY_BITS. */
+	u32 idr0;
+	u32 idr1;
+	u32 idr2;
+	u32 idr5;
+	u32 idr6;
+	u32 cr1;
+	u32 spi_selr;
+	u32 pe_selr;
+	u32 ist_cfgr;
+	u64 ist_baser;
 
 	/* A valid userspace-restored BASER still needs its host LPI IST. */
 	bool lpi_ist_restore_pending;

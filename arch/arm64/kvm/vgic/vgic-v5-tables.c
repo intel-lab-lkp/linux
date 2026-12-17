@@ -1429,7 +1429,8 @@ static int vgic_v5_get_lpi_ist_desc(struct kvm *kvm,
 		return ret;
 
 	host_valid = ret;
-	guest_valid = kvm->arch.vgic.vgic_v5_irs_data->ist_baser.valid;
+	guest_valid = kvm->arch.vgic.vgic_v5_irs_data->ist_baser &
+		      GICV5_IRS_IST_BASER_VALID;
 	ist->base = ist->vmi->h_lpi_ist;
 
 	/* If there is no IST to save/restore, return without error. */
@@ -1572,8 +1573,8 @@ int vgic_v5_save_lpi_ist(struct kvm *kvm, struct kvm_vgic_v5_ist *ist_attr)
 	 * Userspace sized the buffer from the guest-visible configuration.
 	 * Refuse to walk a host IST with a different number of entries.
 	 */
-	if (ist.id_bits !=
-	    kvm->arch.vgic.vgic_v5_irs_data->ist_cfgr.lpi_id_bits)
+	if (ist.id_bits != FIELD_GET(GICV5_IRS_IST_CFGR_LPI_ID_BITS,
+				     kvm->arch.vgic.vgic_v5_irs_data->ist_cfgr))
 		return -EINVAL;
 
 	uaddr = (u32 __user *)(unsigned long)ist_attr->lpi_ist_addr;
