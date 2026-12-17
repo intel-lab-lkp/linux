@@ -2660,6 +2660,37 @@ int pm_genpd_remove(struct generic_pm_domain *genpd)
 }
 EXPORT_SYMBOL_GPL(pm_genpd_remove);
 
+static void devm_pm_genpd_remove(void *genpd)
+{
+	pm_genpd_remove(genpd);
+}
+
+/**
+ * devm_pm_genpd_init - Resource-managed pm_genpd_init()
+ * @dev: Device that owns the PM domain.
+ * @genpd: PM domain object to initialize.
+ * @gov: PM domain governor to associate with the domain (may be NULL).
+ * @is_off: Initial value of the domain's power_is_off field.
+ *
+ * The PM domain is removed with pm_genpd_remove() when @dev is unbound from
+ * its driver. By then the associated provider must have been removed, and the
+ * PM domain must have no subdomains and no devices attached.
+ *
+ * Returns 0 on successful initialization, else a negative error code.
+ */
+int devm_pm_genpd_init(struct device *dev, struct generic_pm_domain *genpd,
+		       struct dev_power_governor *gov, bool is_off)
+{
+	int ret;
+
+	ret = pm_genpd_init(genpd, gov, is_off);
+	if (ret)
+		return ret;
+
+	return devm_add_action_or_reset(dev, devm_pm_genpd_remove, genpd);
+}
+EXPORT_SYMBOL_GPL(devm_pm_genpd_init);
+
 #ifdef CONFIG_PM_GENERIC_DOMAINS_OF
 
 /*
