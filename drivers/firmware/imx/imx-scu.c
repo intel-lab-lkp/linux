@@ -19,6 +19,7 @@
 #include <linux/of.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
+#include <linux/spinlock.h>
 
 #define SCU_MU_CHAN_NUM		8
 #define MAX_RX_TIMEOUT		(msecs_to_jiffies(3000))
@@ -37,6 +38,8 @@ struct imx_sc_ipc {
 	struct imx_sc_chan chans[SCU_MU_CHAN_NUM];
 	struct device *dev;
 	struct mutex lock;
+	/* protects msg, rx_size, count, rx_err, and done handoff */
+	spinlock_t rx_lock;
 	struct completion done;
 	bool fast_ipc;
 
@@ -44,6 +47,7 @@ struct imx_sc_ipc {
 	u32 *msg;
 	u8 rx_size;
 	u8 count;
+	int rx_err;
 };
 
 /*
@@ -126,24 +130,41 @@ static void imx_scu_rx_callback(struct mbox_client *c, void *msg)
 	struct imx_sc_chan *sc_chan = container_of(c, struct imx_sc_chan, cl);
 	struct imx_sc_ipc *sc_ipc = sc_chan->sc_ipc;
 	struct imx_sc_rpc_msg *hdr;
+	unsigned long flags;
 	u32 *data = msg;
 	int i;
 
+	spin_lock_irqsave(&sc_ipc->rx_lock, flags);
+
 	if (!sc_ipc->msg) {
+		spin_unlock_irqrestore(&sc_ipc->rx_lock, flags);
 		dev_warn(sc_ipc->dev, "unexpected rx idx %d 0x%08x, ignore!\n",
-				sc_chan->idx, *data);
+			 sc_chan->idx, *data);
 		return;
 	}
 
 	if (sc_ipc->fast_ipc) {
 		hdr = msg;
 		sc_ipc->rx_size = hdr->size;
+		if (!sc_ipc->rx_size || sc_ipc->rx_size > IMX_SC_RPC_MAX_MSG) {
+			u8 rx_size = sc_ipc->rx_size;
+
+			sc_ipc->rx_size = 0;
+			sc_ipc->rx_err = -EPROTO;
+			sc_ipc->msg = NULL;
+			complete(&sc_ipc->done);
+			spin_unlock_irqrestore(&sc_ipc->rx_lock, flags);
+			dev_warn(sc_ipc->dev, "Invalid rx size %u\n", rx_size);
+			return;
+		}
 		sc_ipc->msg[0] = *data++;
 
 		for (i = 1; i < sc_ipc->rx_size; i++)
 			sc_ipc->msg[i] = *data++;
 
+		sc_ipc->msg = NULL;
 		complete(&sc_ipc->done);
+		spin_unlock_irqrestore(&sc_ipc->rx_lock, flags);
 
 		return;
 	}
@@ -152,9 +173,17 @@ static void imx_scu_rx_callback(struct mbox_client *c, void *msg)
 		hdr = msg;
 		sc_ipc->rx_size = hdr->size;
 		dev_dbg(sc_ipc->dev, "msg rx size %u\n", sc_ipc->rx_size);
-		if (sc_ipc->rx_size > 4)
-			dev_warn(sc_ipc->dev, "RPC does not support receiving over 4 words: %u\n",
-				 sc_ipc->rx_size);
+		if (!sc_ipc->rx_size || sc_ipc->rx_size > 4) {
+			u8 rx_size = sc_ipc->rx_size;
+
+			sc_ipc->rx_size = 0;
+			sc_ipc->rx_err = -EPROTO;
+			sc_ipc->msg = NULL;
+			complete(&sc_ipc->done);
+			spin_unlock_irqrestore(&sc_ipc->rx_lock, flags);
+			dev_warn(sc_ipc->dev, "Invalid rx size %u\n", rx_size);
+			return;
+		}
 	}
 
 	sc_ipc->msg[sc_chan->idx] = *data;
@@ -163,8 +192,12 @@ static void imx_scu_rx_callback(struct mbox_client *c, void *msg)
 	dev_dbg(sc_ipc->dev, "mu %u msg %u 0x%x\n", sc_chan->idx,
 		sc_ipc->count, *data);
 
-	if ((sc_ipc->rx_size != 0) && (sc_ipc->count == sc_ipc->rx_size))
+	if (sc_ipc->rx_size != 0 && sc_ipc->count >= sc_ipc->rx_size) {
+		sc_ipc->msg = NULL;
 		complete(&sc_ipc->done);
+	}
+
+	spin_unlock_irqrestore(&sc_ipc->rx_lock, flags);
 }
 
 static int imx_scu_ipc_write(struct imx_sc_ipc *sc_ipc, void *msg)
@@ -214,22 +247,31 @@ static int imx_scu_ipc_write(struct imx_sc_ipc *sc_ipc, void *msg)
  */
 int imx_scu_call_rpc(struct imx_sc_ipc *sc_ipc, void *msg, bool have_resp)
 {
-	uint8_t saved_svc, saved_func;
+	u8 saved_svc = 0, saved_func = 0;
 	struct imx_sc_rpc_msg *hdr;
+	unsigned long flags;
+	int rx_err;
 	int ret;
 
 	if (WARN_ON(!sc_ipc || !msg))
 		return -EINVAL;
 
 	mutex_lock(&sc_ipc->lock);
-	reinit_completion(&sc_ipc->done);
 
+	spin_lock_irqsave(&sc_ipc->rx_lock, flags);
+	reinit_completion(&sc_ipc->done);
+	sc_ipc->count = 0;
+	sc_ipc->rx_size = 0;
+	sc_ipc->rx_err = 0;
 	if (have_resp) {
 		sc_ipc->msg = msg;
 		saved_svc = ((struct imx_sc_rpc_msg *)msg)->svc;
 		saved_func = ((struct imx_sc_rpc_msg *)msg)->func;
+	} else {
+		sc_ipc->msg = NULL;
 	}
-	sc_ipc->count = 0;
+	spin_unlock_irqrestore(&sc_ipc->rx_lock, flags);
+
 	ret = imx_scu_ipc_write(sc_ipc, msg);
 	if (ret < 0) {
 		dev_err(sc_ipc->dev, "RPC send msg failed: %d\n", ret);
@@ -240,8 +282,16 @@ int imx_scu_call_rpc(struct imx_sc_ipc *sc_ipc, void *msg, bool have_resp)
 		if (!wait_for_completion_timeout(&sc_ipc->done,
 						 MAX_RX_TIMEOUT)) {
 			dev_err(sc_ipc->dev, "RPC send msg timeout\n");
-			mutex_unlock(&sc_ipc->lock);
-			return -ETIMEDOUT;
+			ret = -ETIMEDOUT;
+			goto out_err;
+		}
+
+		spin_lock_irqsave(&sc_ipc->rx_lock, flags);
+		rx_err = sc_ipc->rx_err;
+		spin_unlock_irqrestore(&sc_ipc->rx_lock, flags);
+		if (rx_err) {
+			ret = rx_err;
+			goto out_err;
 		}
 
 		/* response status is stored in hdr->func field */
@@ -260,12 +310,16 @@ int imx_scu_call_rpc(struct imx_sc_ipc *sc_ipc, void *msg, bool have_resp)
 	}
 
 out:
+	ret = imx_sc_to_linux_errno(ret);
+out_err:
+	spin_lock_irqsave(&sc_ipc->rx_lock, flags);
 	sc_ipc->msg = NULL;
+	spin_unlock_irqrestore(&sc_ipc->rx_lock, flags);
 	mutex_unlock(&sc_ipc->lock);
 
 	dev_dbg(sc_ipc->dev, "RPC SVC done\n");
 
-	return imx_sc_to_linux_errno(ret);
+	return ret;
 }
 EXPORT_SYMBOL(imx_scu_call_rpc);
 
@@ -284,6 +338,9 @@ static int imx_scu_probe(struct platform_device *pdev)
 	sc_ipc = devm_kzalloc_obj(dev, *sc_ipc);
 	if (!sc_ipc)
 		return -ENOMEM;
+
+	sc_ipc->dev = dev;
+	spin_lock_init(&sc_ipc->rx_lock);
 
 	ret = of_parse_phandle_with_args(pdev->dev.of_node, "mboxes",
 					 "#mbox-cells", 0, &args);
@@ -339,7 +396,6 @@ static int imx_scu_probe(struct platform_device *pdev)
 			return ret;
 	}
 
-	sc_ipc->dev = dev;
 	ret = devm_mutex_init(dev, &sc_ipc->lock);
 	if (ret)
 		return ret;
