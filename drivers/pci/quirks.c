@@ -6626,6 +6626,21 @@ static void pci_fixup_d3cold_delay_1sec(struct pci_dev *pdev)
 }
 DECLARE_PCI_FIXUP_FINAL(0x5555, 0x0004, pci_fixup_d3cold_delay_1sec);
 
+/*
+ * The link to an AMD Pensando Vulcano 800 AI NIC can stay down for up to
+ * ~12 seconds after the card's SoC is reset.  The wait for it happens on the
+ * Downstream Port above the card, so set the delay there.
+ */
+static void pci_fixup_pensando_link_up_delay(struct pci_dev *pdev)
+{
+	struct pci_dev *bridge = pci_upstream_bridge(pdev);
+
+	if (bridge)
+		bridge->link_up_delay = 20000;
+}
+DECLARE_PCI_FIXUP_FINAL(PCI_VENDOR_ID_PENSANDO, 0x1478,
+			pci_fixup_pensando_link_up_delay);
+
 #ifdef CONFIG_PCIEAER
 static void pci_mask_replay_timer_timeout(struct pci_dev *pdev)
 {
