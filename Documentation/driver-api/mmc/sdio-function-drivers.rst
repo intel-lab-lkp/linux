@@ -180,23 +180,73 @@ and it must not sleep. Consequently it must not call
 sleeps. If more work is needed, hand it over to a workqueue and signal
 it from the handler.
 
-``->remove()`` should release the interrupt with ``sdio_release_irq()``.
-If a driver leaves its handler registered, ``sdio_bus_remove()`` warns
-("did not remove its interrupt handler") and force-releases it.
+Some SDIO functions use out-of-band interrupts instead of the DAT1-based
+interrupt, for example a dedicated GPIO or a separate IRQ line. Such
+interrupts are handled entirely by the function driver and do not use
+``sdio_claim_irq()``. This works fine as long as the function driver
+takes full responsibility for the out-of-band interrupt, including its
+masking, acknowledgment and power management/wakeup handling, and
+otherwise plays along with the expectations of the MMC core. Note that
+the card-side interrupt generation may still have to be enabled through
+the CCCR IENx register with ``sdio_f0_writeb()``, depending on the card
+or firmware.
+
+For an in-band interrupt, ``->remove()`` should release the handler with
+``sdio_release_irq()``. If a driver leaves its handler registered,
+``sdio_bus_remove()`` warns ("did not remove its interrupt handler") and
+force-releases it. Out-of-band users must instead free the IRQ they
+requested (for example with ``devm_free_irq()``) and undo any card-side
+interrupt enable changes they made.
 
 Power management
 ================
 
 The core suspends and resumes the SDIO card as a whole. Function
-drivers may implement ``struct dev_pm_ops`` and assign it to the
-``drv.pm`` member of ``struct sdio_driver``. Both ``->suspend`` and
-``->resume`` must be provided: otherwise ``mmc_sdio_pre_suspend()``
-tears the whole card down on removable hosts so it can be re-detected,
+drivers should implement ``struct dev_pm_ops`` and assign it to the
+``drv.pm`` member of ``struct sdio_driver``, providing both ``->suspend``
+and ``->resume``. ``mmc_sdio_pre_suspend()`` exists mostly to support
+legacy behavior: if a function driver does not provide these callbacks,
+it removes the entire card on removable hosts so it can be re-detected,
 and only warns on non-removable ones.
 
-To support wakeup from a suspended host controller, check
-``sdio_get_host_pm_caps()`` and call ``sdio_set_host_pm_flags()`` with
-``MMC_PM_KEEP_POWER`` or ``MMC_PM_WAKE_SDIO_IRQ`` as appropriate.
+To support suspend and wakeup, the function driver should, in its
+``->suspend`` callback, request only flags returned by
+``sdio_get_host_pm_caps()`` through ``sdio_set_host_pm_flags()``:
+
+- ``MMC_PM_KEEP_POWER`` keeps the card powered during suspend so that it
+  can preserve its state and/or signal wakeup.
+- ``MMC_PM_WAKE_SDIO_IRQ`` asks the host controller to use the SDIO DAT1
+  interrupt as a wakeup source.
+
+``MMC_PM_KEEP_POWER`` is needed whenever the card must stay powered
+across suspend, even if wakeup is not enabled. Wakeup IRQ setup should
+be gated on ``device_may_wakeup()``.
+
+For an in-band wakeup IRQ, the driver must keep its ``sdio_claim_irq()``
+handler registered, request ``MMC_PM_KEEP_POWER`` and, when wakeup is
+enabled, ``MMC_PM_WAKE_SDIO_IRQ``. If the host does not advertise
+``MMC_PM_WAKE_SDIO_IRQ``, DAT1-based wakeup is not supported and the
+driver should report an error rather than pretend it works. Whenever the
+handler stays registered, ``MMC_PM_KEEP_POWER`` is mandatory because
+``mmc_sdio_suspend()`` warns about claimed SDIO IRQs without it. For an
+out-of-band wakeup IRQ the driver handles wakeup itself, typically by
+enabling the IRQ as a wakeup source with ``enable_irq_wake()`` in
+``->suspend`` and disabling it in ``->resume``, while still requesting
+``MMC_PM_KEEP_POWER`` if the card must stay powered for the wakeup
+source to work.
+
+To let userspace control wakeup via the device's ``power/wakeup``
+attribute, the function driver should mark the device as wakeup capable
+with ``device_set_wakeup_capable()``. If it supports the
+``wakeup-source`` DT property, it should read it and enable wakeup with
+``device_init_wakeup()`` accordingly.
+
+If the driver does not request ``MMC_PM_KEEP_POWER``, the core powers
+the card off during suspend and reinitializes it with
+``mmc_sdio_reinit_card()`` on resume; the function driver then only
+needs to restore its own device state in ``->resume``. Failing system
+suspend (for example with ``-EOPNOTSUPP``) aborts the whole suspend
+transition and is generally not the right response.
 
 Reference drivers
 =================
@@ -207,6 +257,8 @@ These existing drivers are good reading material:
    probe/remove, CMD53 transfers from DMA-able buffers, and interrupt
    handling.
  - ``drivers/net/wireless/ti/wl1251/sdio.c`` - shows power management.
+ - ``drivers/net/wireless/silabs/wfx/bus_sdio.c`` - shows system wakeup
+   handling with in-band and out-of-band IRQs.
  - ``drivers/net/wireless/broadcom/brcm80211/brcmfmac/bcmsdh.c`` - a
    full featured driver with block mode transfers; the retuning helpers
    are used in ``.../brcmfmac/sdio.c``.
