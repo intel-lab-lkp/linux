@@ -6,6 +6,7 @@
 #include "en/fs.h"
 #include "en_accel/en_accel.h"
 #include "en_accel/flow_tag.h"
+#include "en_tc.h"
 #include "eswitch.h"
 #include "ipsec.h"
 #include "fs_core.h"
@@ -587,14 +588,16 @@ out:
 }
 
 static struct mlx5_flow_destination
-ipsec_rx_decrypted_pkt_def_dest(struct mlx5_ttc_table *ttc, u32 family)
+ipsec_rx_decrypted_pkt_def_dest(struct mlx5e_flow_steering *fs,
+				struct mlx5_ttc_table *ttc, u32 family)
 {
 	struct mlx5_flow_destination dest;
 
 	if (!mlx5_ttc_has_esp_flow_group(ttc))
 		return mlx5_ttc_get_default_dest(ttc, family2tt(family));
 
-	dest.ft = mlx5_get_ttc_flow_table(ttc);
+	dest.ft = mlx5e_tc_postdecrypt_get_ft(fs) ?:
+		  mlx5_get_ttc_flow_table(ttc);
 	dest.type = MLX5_FLOW_DESTINATION_TYPE_FLOW_TABLE;
 
 	return dest;
@@ -616,7 +619,7 @@ static void handle_ipsec_rx_bringup(struct mlx5e_ipsec *ipsec, u32 family)
 	struct mlx5_ttc_table *ttc = mlx5e_fs_get_ttc(ipsec->fs, false);
 	struct mlx5_flow_destination old_dest, new_dest;
 
-	old_dest = ipsec_rx_decrypted_pkt_def_dest(ttc, family);
+	old_dest = ipsec_rx_decrypted_pkt_def_dest(ipsec->fs, ttc, family);
 
 	mlx5_ipsec_fs_roce_rx_create(ipsec->mdev, ipsec->roce, ns, &old_dest, family,
 				     MLX5E_ACCEL_FS_ESP_FT_ROCE_LEVEL, MLX5E_NIC_PRIO);
@@ -634,7 +637,7 @@ static void handle_ipsec_rx_cleanup(struct mlx5e_ipsec *ipsec, u32 family)
 
 	old_dest.ft = mlx5_ipsec_fs_roce_ft_get(ipsec->roce, family);
 	old_dest.type = MLX5_FLOW_DESTINATION_TYPE_FLOW_TABLE;
-	new_dest = ipsec_rx_decrypted_pkt_def_dest(ttc, family);
+	new_dest = ipsec_rx_decrypted_pkt_def_dest(ipsec->fs, ttc, family);
 	ipsec_rx_update_default_dest(rx, &old_dest, &new_dest);
 
 	mlx5_ipsec_fs_roce_rx_destroy(ipsec->roce, family, ipsec->mdev);
@@ -786,7 +789,8 @@ static int ipsec_rx_status_pass_dest_get(struct mlx5e_ipsec *ipsec,
 	if (rx == ipsec->rx_esw)
 		return mlx5_esw_ipsec_rx_status_pass_dest_get(ipsec, dest);
 
-	*dest = ipsec_rx_decrypted_pkt_def_dest(attr->ttc, attr->family);
+	*dest = ipsec_rx_decrypted_pkt_def_dest(ipsec->fs, attr->ttc,
+						attr->family);
 	err = mlx5_ipsec_fs_roce_rx_create(ipsec->mdev, ipsec->roce, attr->ns, dest,
 					   attr->family, MLX5E_ACCEL_FS_ESP_FT_ROCE_LEVEL,
 					   attr->prio);
