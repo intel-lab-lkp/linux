@@ -4509,6 +4509,16 @@ int ext4_ext_map_blocks(handle_t *handle, struct inode *inode,
 		ar.len = allocated;
 
 got_allocated_blocks:
+	/*
+	 * The implied cluster allocation paths above bypass the extent length
+	 * clamping.  A bigalloc cluster can be larger than the maximum extent
+	 * length, so clamp here before the length is stored in ee_len.
+	 */
+	if (flags & EXT4_GET_BLOCKS_UNWRIT_EXT)
+		ar.len = min_t(unsigned int, ar.len, EXT_UNWRITTEN_MAX_LEN);
+	else
+		ar.len = min_t(unsigned int, ar.len, EXT_INIT_MAX_LEN);
+
 	/* try to insert new extent into found leaf and return */
 	pblk = newblock + offset;
 	ext4_ext_store_pblock(&newex, pblk);
