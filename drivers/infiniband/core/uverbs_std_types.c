@@ -184,6 +184,81 @@ DECLARE_UVERBS_NAMED_OBJECT(UVERBS_OBJECT_MW,
 			    UVERBS_TYPE_ALLOC_IDR(uverbs_free_mw),
 			    &UVERBS_METHOD(UVERBS_METHOD_MW_DESTROY));
 
+/* Creating an address handle is still a write() command whose request
+ * struct cannot grow. Here it is also an ioctl method, which can carry
+ * further attributes, such as the remote QP number an address handle of a
+ * reliable unconnected QP may name.
+ */
+static int UVERBS_HANDLER(UVERBS_METHOD_AH_CREATE)(
+	struct uverbs_attr_bundle *attrs)
+{
+	struct ib_uobject *uobj = uverbs_attr_get_uobject(
+		attrs, UVERBS_ATTR_CREATE_AH_HANDLE);
+	struct ib_pd *pd =
+		uverbs_attr_get_obj(attrs, UVERBS_ATTR_CREATE_AH_PD_HANDLE);
+	struct ib_device *ib_dev = attrs->context->device;
+	struct rdma_ah_init_attr init_attr = {};
+	struct rdma_ah_attr_ex attr = {};
+	struct ib_uverbs_ah_attr uah;
+	struct ib_ah *ah;
+	int ret;
+
+	ret = uverbs_copy_from(&uah, attrs, UVERBS_ATTR_CREATE_AH_ATTR);
+	if (ret)
+		return ret;
+
+	/* the method is new, keep its reserved fields for later use */
+	if (uah.reserved || uah.grh.reserved)
+		return -EINVAL;
+
+	ret = copy_ah_attr_from_uverbs_ah(ib_dev, &attr.ah_attr, &uah);
+	if (ret)
+		return ret;
+
+	init_attr.ah_attr = &attr.ah_attr;
+
+	/* QP number 0 is valid, so the attribute being present is what counts */
+	if (uverbs_attr_is_valid(attrs, UVERBS_ATTR_CREATE_AH_REMOTE_QPN)) {
+		if (!(ib_dev->attrs.device_cap_flags & IB_DEVICE_RU))
+			return -EOPNOTSUPP;
+
+		ret = uverbs_copy_from(&attr.remote_qpn, attrs,
+				       UVERBS_ATTR_CREATE_AH_REMOTE_QPN);
+		if (ret)
+			return ret;
+
+		init_attr.ah_attr_ex = &attr;
+	}
+
+	ah = rdma_create_user_ah(pd, &init_attr, &attrs->driver_udata);
+	if (IS_ERR(ah))
+		return PTR_ERR(ah);
+
+	ah->uobject = uobj;
+	uobj->object = ah;
+	uverbs_finalize_uobj_create(attrs, UVERBS_ATTR_CREATE_AH_HANDLE);
+
+	return 0;
+}
+
+DECLARE_UVERBS_NAMED_METHOD(
+	UVERBS_METHOD_AH_CREATE,
+	UVERBS_ATTR_IDR(UVERBS_ATTR_CREATE_AH_HANDLE,
+			UVERBS_OBJECT_AH,
+			UVERBS_ACCESS_NEW,
+			UA_MANDATORY),
+	UVERBS_ATTR_IDR(UVERBS_ATTR_CREATE_AH_PD_HANDLE,
+			UVERBS_OBJECT_PD,
+			UVERBS_ACCESS_READ,
+			UA_MANDATORY),
+	UVERBS_ATTR_PTR_IN(UVERBS_ATTR_CREATE_AH_ATTR,
+			   UVERBS_ATTR_TYPE(struct ib_uverbs_ah_attr),
+			   UA_MANDATORY),
+	UVERBS_ATTR_PTR_IN(UVERBS_ATTR_CREATE_AH_REMOTE_QPN,
+			   UVERBS_ATTR_TYPE(u32),
+			   UA_OPTIONAL),
+	UVERBS_ATTR_UHW());
+
 DECLARE_UVERBS_NAMED_METHOD_DESTROY(
 	UVERBS_METHOD_AH_DESTROY,
 	UVERBS_ATTR_IDR(UVERBS_ATTR_DESTROY_AH_HANDLE,
@@ -193,7 +268,8 @@ DECLARE_UVERBS_NAMED_METHOD_DESTROY(
 
 DECLARE_UVERBS_NAMED_OBJECT(UVERBS_OBJECT_AH,
 			    UVERBS_TYPE_ALLOC_IDR(uverbs_free_ah),
-			    &UVERBS_METHOD(UVERBS_METHOD_AH_DESTROY));
+			    &UVERBS_METHOD(UVERBS_METHOD_AH_DESTROY),
+			    &UVERBS_METHOD(UVERBS_METHOD_AH_CREATE));
 
 DECLARE_UVERBS_NAMED_METHOD_DESTROY(
 	UVERBS_METHOD_FLOW_DESTROY,
