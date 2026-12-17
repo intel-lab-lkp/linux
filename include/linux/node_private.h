@@ -35,6 +35,7 @@ struct pglist_data;
  * @owner: Opaque driver identifier
  * @caps: NODE_PRIVATE_CAP_* service opt-ins for the node (zero by default;
  *	  individual capabilities are defined and consumed by later changes)
+ * @demotion_open: optional non-consuming demotion probe
  * @allow_placement: optional batch admission for demotion
  * @placement_done: optional completion hook for @allow_placement
  * @wralloc_reserve: optional admission for CPU-writable placements
@@ -44,6 +45,7 @@ struct pglist_data;
 struct node_private {
 	void *owner;
 	unsigned long caps;
+	bool (*demotion_open)(struct node_private *np);
 	unsigned long (*allow_placement)(struct node_private *np,
 					 unsigned long nr_pages);
 	void (*placement_done)(struct node_private *np,
@@ -162,6 +164,21 @@ static inline bool node_allows_demotion(int nid)
 	rcu_read_lock();
 	np = rcu_dereference(NODE_DATA(nid)->node_private);
 	ret = np && (np->caps & NODE_PRIVATE_CAP_DEMOTION);
+	rcu_read_unlock();
+	return ret;
+}
+
+/* Is a private node currently open to demotion? */
+static inline bool node_demotion_open(int nid)
+{
+	struct node_private *np;
+	bool ret;
+
+	if (!node_state(nid, N_MEMORY_PRIVATE))
+		return true;
+	rcu_read_lock();
+	np = rcu_dereference(NODE_DATA(nid)->node_private);
+	ret = np && np->demotion_open && np->demotion_open(np);
 	rcu_read_unlock();
 	return ret;
 }
@@ -353,6 +370,11 @@ static inline bool node_allows_hotunplug(int nid)
 }
 
 static inline bool node_allows_demotion(int nid)
+{
+	return true;
+}
+
+static inline bool node_demotion_open(int nid)
 {
 	return true;
 }

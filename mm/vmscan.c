@@ -331,6 +331,7 @@ static bool can_demote(int nid, struct scan_control *sc,
 		       struct mem_cgroup *memcg)
 {
 	struct pglist_data *pgdat = NODE_DATA(nid);
+	int target;
 	nodemask_t allowed_mask;
 
 	if (!pgdat || !numa_demotion_enabled)
@@ -344,6 +345,12 @@ static bool can_demote(int nid, struct scan_control *sc,
 
 	/* Filter out nodes that are not in cgroup's mems_allowed. */
 	mem_cgroup_node_filter_allowed(memcg, &allowed_mask);
+
+	/* Filter out private nodes whose owner has no demotion budget. */
+	for_each_node_mask(target, allowed_mask)
+		if (!node_demotion_open(target))
+			node_clear(target, allowed_mask);
+
 	return !nodes_empty(allowed_mask);
 }
 

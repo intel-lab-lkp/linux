@@ -61,6 +61,18 @@ static unsigned long cram_np_allow_placement(struct node_private *np,
 				nr_pages);
 }
 
+/*
+ * node_private.demotion_open: non-consuming target-selection probe.  Actual
+ * admission is still cram_np_allow_placement(), which books the batch.
+ */
+static bool cram_np_demotion_open(struct node_private *np)
+{
+	struct cxl_cram_ctx *ctx =
+		container_of(np, struct cxl_cram_ctx, np);
+
+	return mem_credit_has_budget(&ctx->credits);
+}
+
 static void cram_np_placement_done(struct node_private *np,
 				   unsigned long nr_granted,
 				   unsigned long nr_succeeded)
@@ -594,6 +606,7 @@ int cxl_cram_node_register(struct cxl_cram_ctx *ctx,
 	 */
 	if (provision == CRAM_PROV_WRITE_CONTROLLED)
 		ctx->np.caps |= NODE_PRIVATE_POLICY_WRITE_FENCE;
+	ctx->np.demotion_open = cram_np_demotion_open;
 	ctx->np.allow_placement = cram_np_allow_placement;
 	ctx->np.placement_done = cram_np_placement_done;
 	ctx->np.wralloc_reserve = cram_np_wralloc_reserve;
