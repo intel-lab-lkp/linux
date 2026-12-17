@@ -500,7 +500,8 @@ int amdgpu_vm_lock_individual(struct amdgpu_vm *vm, struct drm_exec *exec,
 
 			spin_lock(&vm->individual_lock);
 		}
-		prev = prev->next;
+		if (prev->next == &bo_va->base.vm_status)
+			prev = prev->next;
 	}
 	spin_unlock(&vm->individual_lock);
 
