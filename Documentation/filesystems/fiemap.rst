@@ -192,12 +192,12 @@ fiemap_prep() helper::
   int fiemap_prep(struct inode *inode, struct fiemap_extent_info *fieinfo,
 		  u64 start, u64 *len, u32 supported_flags);
 
-The struct fieinfo should be passed in as received from ioctl_fiemap(). The
+The struct fieinfo should be passed in as received from fiemap_ioctl(). The
 set of fiemap flags which the fs understands should be passed via fs_flags. If
 fiemap_prep finds invalid user flags, it will place the bad values in
 fieinfo->fi_flags and return -EBADR. If the file system gets -EBADR, from
 fiemap_prep(), it should immediately exit, returning that error back to
-ioctl_fiemap().  Additionally the range is validate against the supported
+fiemap_ioctl().  Additionally the range is validate against the supported
 maximum file size.
 
 
@@ -205,7 +205,7 @@ For each extent in the request range, the file system should call
 the helper function, fiemap_fill_next_extent()::
 
   int fiemap_fill_next_extent(struct fiemap_extent_info *info, u64 logical,
-			      u64 phys, u64 len, u32 flags, u32 dev);
+			      u64 phys, u64 len, u32 flags);
 
 fiemap_fill_next_extent() will use the passed values to populate the
 next free extent in the fm_extents array. 'General' extent flags will
@@ -213,5 +213,18 @@ automatically be set from specific flags on behalf of the calling file
 system so that the userspace API is not broken.
 
 fiemap_fill_next_extent() returns 0 on success, and 1 when the
-user-supplied fm_extents array is full. If an error is encountered
-while copying the extent to user memory, -EFAULT will be returned.
+extent array is full or the extent was marked with FIEMAP_EXTENT_LAST.
+An extent can't be changed anymore once it was passed to
+fiemap_fill_next_extent().
+
+The extents aren't written to user memory while ->fiemap runs. They are
+collected in a 4k kernel buffer and copied to the user-supplied
+fm_extents array after ->fiemap returned so a page fault in that array
+never happens with the file system's locks held. If the user-supplied
+array is larger than the kernel buffer and ->fiemap filled the kernel
+buffer ->fiemap is called again for the range after the last extent it
+reported. This continues until the array is full, ->fiemap returned an
+error or reported an extent with FIEMAP_EXTENT_LAST, or the end of the
+last extent is outside of the requested range or at or past the maximum
+file size. FIEMAP_FLAG_SYNC and FIEMAP_FLAG_CACHE are only passed to
+the first call.
