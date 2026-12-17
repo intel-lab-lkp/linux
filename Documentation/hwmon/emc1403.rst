@@ -56,6 +56,14 @@ Supported chips:
 	- https://ww1.microchip.com/downloads/aemDocuments/documents/OTH/ProductDocuments/DataSheets/20005275A.pdf
 	- https://ww1.microchip.com/downloads/en/DeviceDoc/EMC1438%20DS%20Rev.%201.0%20(04-29-10).pdf
 
+  * Nuvoton NCT7719W
+
+    Addresses scanned: I2C 0x4d
+
+    Prefix: 'nct7719'
+
+    Datasheet: Available from Nuvoton upon request
+
 Author:
     Kalhan Trisal <kalhan.trisal@intel.com>
 
@@ -68,6 +76,12 @@ contain up to eight temperature sensors. EMC14x2 support two sensors
 (one internal, one external). EMC14x3 support three sensors (one internal,
 two external), EMC14x4 support four sensors (one internal, three external),
 and EMC14x8 support eight sensors (one internal, seven external).
+
+The Nuvoton NCT7719W is register-compatible with EMC14x3 for most monitoring
+and limit registers and supports three sensors (one 8-bit internal sensor
+and two 11-bit external sensors) using signed two's complement data format.
+On NCT7719W, hysteresis applies only to critical limits (0 to 31 degrees C),
+and conversion rates up to 16 Hz are supported.
 
 The chips implement three limits for each sensor: low (tempX_min), high
 (tempX_max) and critical (tempX_crit.) The chips also implement an

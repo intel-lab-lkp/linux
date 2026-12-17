@@ -79,13 +79,43 @@ static struct attribute *emc1403_attrs[] = {
 };
 ATTRIBUTE_GROUPS(emc1403);
 
+static int nct7719_detect(struct i2c_client *client,
+			  struct i2c_board_info *info)
+{
+	int rev, config, convrate, hyst;
+
+	if (client->addr != 0x4d)
+		return -ENODEV;
+
+	if (!i2c_check_functionality(client->adapter, I2C_FUNC_SMBUS_BYTE_DATA))
+		return -ENODEV;
+
+	rev = i2c_smbus_read_byte_data(client, THERMAL_REVISION_REG);
+	if (rev != 0x13)
+		return -ENODEV;
+
+	config = i2c_smbus_read_byte_data(client, 0x03);
+	convrate = i2c_smbus_read_byte_data(client, 0x04);
+	hyst = i2c_smbus_read_byte_data(client, 0x21);
+	if (config < 0 || convrate < 0 || hyst < 0)
+		return -ENODEV;
+
+	if ((config & 0x1e) || convrate > 0x08 || (hyst & 0xe0))
+		return -ENODEV;
+
+	strscpy(info->type, "nct7719", I2C_NAME_SIZE);
+	return 0;
+}
+
 static int emc1403_detect(struct i2c_client *client,
 			struct i2c_board_info *info)
 {
 	int id;
-	/* Check if thermal chip is SMSC and EMC1403 or EMC1423 */
+	/* Check if thermal chip is SMSC EMC14xx or Nuvoton NCT7719W */
 
 	id = i2c_smbus_read_byte_data(client, THERMAL_SMSC_ID_REG);
+	if (id == 0x5c)
+		return nct7719_detect(client, info);
 	if (id != 0x5d)
 		return -ENODEV;
 
@@ -164,6 +194,33 @@ static const struct regmap_config emc1403_regmap_config = {
 	.val_bits = 8,
 	.cache_type = REGCACHE_MAPLE,
 	.volatile_reg = emc1403_regmap_is_volatile,
+};
+
+static int nct7719_reg_read(void *context, unsigned int reg, unsigned int *val)
+{
+	struct i2c_client *client = context;
+	int ret;
+
+	ret = i2c_smbus_read_byte_data(client, reg);
+	if (ret < 0)
+		return ret;
+	*val = ret;
+	return 0;
+}
+
+static int nct7719_reg_write(void *context, unsigned int reg, unsigned int val)
+{
+	struct i2c_client *client = context;
+
+	if (reg >= 0x03 && reg <= 0x08)
+		reg += 6;
+
+	return i2c_smbus_write_byte_data(client, reg, val);
+}
+
+static const struct regmap_bus nct7719_regmap_bus = {
+	.reg_read = nct7719_reg_read,
+	.reg_write = nct7719_reg_write,
 };
 
 enum emc1403_reg_map {temp_min, temp_max, temp_crit, temp_input};
@@ -682,6 +739,14 @@ static const struct emc1403_chip_data emc1428_chip_data = {
 	.has_max_hyst = true,
 };
 
+static const struct emc1403_chip_data nct7719_chip_data = {
+	.regmap_bus = &nct7719_regmap_bus,
+	.num_channels = 3,
+	.max_hyst = 31,
+	.max_convrate = 8,
+	.is_signed = true,
+};
+
 /* Last digit of chip name indicates number of channels */
 static const struct i2c_device_id emc1403_idtable[] = {
 	{ .name = "emc1402", .driver_data = (kernel_ulong_t)&emc1402_chip_data },
@@ -696,6 +761,7 @@ static const struct i2c_device_id emc1403_idtable[] = {
 	{ .name = "emc1428", .driver_data = (kernel_ulong_t)&emc1428_chip_data },
 	{ .name = "emc1438", .driver_data = (kernel_ulong_t)&emc1428_chip_data },
 	{ .name = "emc1442", .driver_data = (kernel_ulong_t)&emc1402_chip_data },
+	{ .name = "nct7719", .driver_data = (kernel_ulong_t)&nct7719_chip_data },
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, emc1403_idtable);
@@ -710,6 +776,10 @@ static int emc1403_probe(struct i2c_client *client)
 	chip = i2c_get_match_data(client);
 	if (!chip)
 		return -EINVAL;
+
+	if (chip->regmap_bus &&
+	    !i2c_check_functionality(client->adapter, I2C_FUNC_SMBUS_BYTE_DATA))
+		return -EOPNOTSUPP;
 
 	ret = devm_regulator_get_enable(&client->dev, "vdd");
 	if (ret)
@@ -751,6 +821,7 @@ static const struct of_device_id emc1403_of_match[] = {
 	{ .compatible = "smsc,emc1403", .data = &emc1403_chip_data },
 	{ .compatible = "smsc,emc1404", .data = &emc1404_chip_data },
 	{ .compatible = "smsc,emc1428", .data = &emc1428_chip_data },
+	{ .compatible = "nuvoton,nct7719", .data = &nct7719_chip_data },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, emc1403_of_match);
