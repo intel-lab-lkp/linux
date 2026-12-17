@@ -25,10 +25,20 @@
 #define THERMAL_SMSC_ID_REG	0xfe
 #define THERMAL_REVISION_REG	0xff
 
-enum emc1403_chip { emc1402, emc1403, emc1404, emc1428 };
+struct emc1403_chip_data {
+	const struct attribute_group **groups;
+	const struct regmap_bus *regmap_bus;
+	u8 num_channels;
+	u8 max_hyst;
+	u8 max_convrate;
+	bool is_signed;
+	bool single_status_reg;
+	bool has_local_low;
+	bool has_max_hyst;
+};
 
 struct thermal_data {
-	enum emc1403_chip chip;
+	const struct emc1403_chip_data *chip;
 	struct regmap *regmap;
 };
 
@@ -280,13 +290,13 @@ static int emc1403_get_temp(struct thermal_data *data, int channel,
 		return ret;
 
 	reg = emc1403_temp_regs_low[channel][map];
-	if (reg >= 0) {
+	if (reg >= 0 && (channel || data->chip->has_local_low)) {
 		ret = regmap_read(data->regmap, reg, &regvall);
 		if (ret < 0)
 			return ret;
 	}
 
-	if (data->chip == emc1428)
+	if (data->chip->is_signed)
 		*val = sign_extend32((regvalh << 3) | (regvall >> 5), 10) * 125;
 	else
 		*val = ((regvalh << 3) | (regvall >> 5)) * 125;
@@ -331,7 +341,7 @@ static int emc1403_temp_read(struct thermal_data *data, u32 attr, int channel, l
 		ret = emc1403_get_hyst(data, channel, temp_crit, val);
 		break;
 	case hwmon_temp_min_alarm:
-		if (data->chip == emc1402) {
+		if (data->chip->single_status_reg) {
 			ret = regmap_read(data->regmap, 0x02, &regval);
 			if (ret < 0)
 				break;
@@ -344,7 +354,7 @@ static int emc1403_temp_read(struct thermal_data *data, u32 attr, int channel, l
 		}
 		break;
 	case hwmon_temp_max_alarm:
-		if (data->chip == emc1402) {
+		if (data->chip->single_status_reg) {
 			ret = regmap_read(data->regmap, 0x02, &regval);
 			if (ret < 0)
 				break;
@@ -357,7 +367,7 @@ static int emc1403_temp_read(struct thermal_data *data, u32 attr, int channel, l
 		}
 		break;
 	case hwmon_temp_crit_alarm:
-		if (data->chip == emc1402) {
+		if (data->chip->single_status_reg) {
 			ret = regmap_read(data->regmap, 0x02, &regval);
 			if (ret < 0)
 				break;
@@ -370,7 +380,7 @@ static int emc1403_temp_read(struct thermal_data *data, u32 attr, int channel, l
 		}
 		break;
 	case hwmon_temp_fault:
-		if (data->chip == emc1402) {
+		if (data->chip->single_status_reg) {
 			ret = regmap_read(data->regmap, 0x02, &regval);
 			if (ret < 0)
 				break;
@@ -396,7 +406,7 @@ static int emc1403_get_convrate(struct thermal_data *data, long *val)
 	ret = regmap_read(data->regmap, 0x04, &convrate);
 	if (ret < 0)
 		return ret;
-	if (convrate > 10)
+	if (convrate > data->chip->max_convrate)
 		convrate = 4;
 
 	*val = 16000 >> convrate;
@@ -433,7 +443,7 @@ static int emc1403_set_hyst(struct thermal_data *data, long val)
 	int hyst, ret;
 	long limit;
 
-	if (data->chip == emc1428)
+	if (data->chip->is_signed)
 		val = clamp_val(val, -255000, 127000);
 	else
 		val = clamp_val(val, 0, 255000);
@@ -443,10 +453,7 @@ static int emc1403_set_hyst(struct thermal_data *data, long val)
 		return ret;
 
 	hyst = limit - val;
-	if (data->chip == emc1428)
-		hyst = clamp_val(DIV_ROUND_CLOSEST(hyst, 1000), 0, 127);
-	else
-		hyst = clamp_val(DIV_ROUND_CLOSEST(hyst, 1000), 0, 255);
+	hyst = clamp_val(DIV_ROUND_CLOSEST(hyst, 1000), 0, data->chip->max_hyst);
 	return regmap_write(data->regmap, 0x21, hyst);
 }
 
@@ -462,7 +469,7 @@ static int emc1403_set_temp(struct thermal_data *data, int channel,
 	regl = emc1403_temp_regs_low[channel][map];
 
 	if (regl >= 0) {
-		if (data->chip == emc1428)
+		if (data->chip->is_signed)
 			val = clamp_val(val, -128000, 127875);
 		else
 			val = clamp_val(val, 0, 255875);
@@ -472,7 +479,7 @@ static int emc1403_set_temp(struct thermal_data *data, int channel,
 			return ret;
 		ret = regmap_write(data->regmap, regl, (regval & 0x07) << 5);
 	} else {
-		if (data->chip == emc1428)
+		if (data->chip->is_signed)
 			val = clamp_val(val, -128000, 127000);
 		else
 			val = clamp_val(val, 0, 255000);
@@ -506,7 +513,7 @@ static int emc1403_set_convrate(struct thermal_data *data, unsigned int interval
 	int convrate;
 
 	convrate = find_closest_descending(interval, emc1403_conv_time,
-					   ARRAY_SIZE(emc1403_conv_time));
+					   data->chip->max_convrate + 1);
 	return regmap_write(data->regmap, 0x04, convrate);
 }
 
@@ -539,20 +546,17 @@ static umode_t emc1403_temp_is_visible(const void *_data, u32 attr, int channel)
 {
 	const struct thermal_data *data = _data;
 
-	if (data->chip == emc1402 && channel > 1)
-		return 0;
-	if (data->chip == emc1403 && channel > 2)
-		return 0;
-	if (data->chip != emc1428 && channel > 3)
+	if (channel >= data->chip->num_channels)
 		return 0;
 
 	switch (attr) {
+	case hwmon_temp_max_hyst:
+		return data->chip->has_max_hyst ? 0444 : 0;
 	case hwmon_temp_input:
 	case hwmon_temp_min_alarm:
 	case hwmon_temp_max_alarm:
 	case hwmon_temp_crit_alarm:
 	case hwmon_temp_fault:
-	case hwmon_temp_max_hyst:
 		return 0444;
 	case hwmon_temp_min:
 	case hwmon_temp_max:
@@ -640,29 +644,72 @@ static const struct hwmon_chip_info emc1403_chip_info = {
 	.info = emc1403_info,
 };
 
+static const struct emc1403_chip_data emc1402_chip_data = {
+	.groups = emc1403_groups,
+	.num_channels = 2,
+	.max_hyst = 255,
+	.max_convrate = 10,
+	.single_status_reg = true,
+	.has_local_low = true,
+	.has_max_hyst = true,
+};
+
+static const struct emc1403_chip_data emc1403_chip_data = {
+	.groups = emc1403_groups,
+	.num_channels = 3,
+	.max_hyst = 255,
+	.max_convrate = 10,
+	.has_local_low = true,
+	.has_max_hyst = true,
+};
+
+static const struct emc1403_chip_data emc1404_chip_data = {
+	.groups = emc1403_groups,
+	.num_channels = 4,
+	.max_hyst = 255,
+	.max_convrate = 10,
+	.has_local_low = true,
+	.has_max_hyst = true,
+};
+
+static const struct emc1403_chip_data emc1428_chip_data = {
+	.groups = emc1403_groups,
+	.num_channels = 8,
+	.max_hyst = 127,
+	.max_convrate = 10,
+	.is_signed = true,
+	.has_local_low = true,
+	.has_max_hyst = true,
+};
+
 /* Last digit of chip name indicates number of channels */
 static const struct i2c_device_id emc1403_idtable[] = {
-	{ .name = "emc1402", .driver_data = emc1402 },
-	{ .name = "emc1403", .driver_data = emc1403 },
-	{ .name = "emc1404", .driver_data = emc1404 },
-	{ .name = "emc1412", .driver_data = emc1402 },
-	{ .name = "emc1413", .driver_data = emc1403 },
-	{ .name = "emc1414", .driver_data = emc1404 },
-	{ .name = "emc1422", .driver_data = emc1402 },
-	{ .name = "emc1423", .driver_data = emc1403 },
-	{ .name = "emc1424", .driver_data = emc1404 },
-	{ .name = "emc1428", .driver_data = emc1428 },
-	{ .name = "emc1438", .driver_data = emc1428 },
-	{ .name = "emc1442", .driver_data = emc1402 },
+	{ .name = "emc1402", .driver_data = (kernel_ulong_t)&emc1402_chip_data },
+	{ .name = "emc1403", .driver_data = (kernel_ulong_t)&emc1403_chip_data },
+	{ .name = "emc1404", .driver_data = (kernel_ulong_t)&emc1404_chip_data },
+	{ .name = "emc1412", .driver_data = (kernel_ulong_t)&emc1402_chip_data },
+	{ .name = "emc1413", .driver_data = (kernel_ulong_t)&emc1403_chip_data },
+	{ .name = "emc1414", .driver_data = (kernel_ulong_t)&emc1404_chip_data },
+	{ .name = "emc1422", .driver_data = (kernel_ulong_t)&emc1402_chip_data },
+	{ .name = "emc1423", .driver_data = (kernel_ulong_t)&emc1403_chip_data },
+	{ .name = "emc1424", .driver_data = (kernel_ulong_t)&emc1404_chip_data },
+	{ .name = "emc1428", .driver_data = (kernel_ulong_t)&emc1428_chip_data },
+	{ .name = "emc1438", .driver_data = (kernel_ulong_t)&emc1428_chip_data },
+	{ .name = "emc1442", .driver_data = (kernel_ulong_t)&emc1402_chip_data },
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, emc1403_idtable);
 
 static int emc1403_probe(struct i2c_client *client)
 {
+	const struct emc1403_chip_data *chip;
 	struct thermal_data *data;
 	struct device *hwmon_dev;
 	int ret;
+
+	chip = i2c_get_match_data(client);
+	if (!chip)
+		return -EINVAL;
 
 	ret = devm_regulator_get_enable(&client->dev, "vdd");
 	if (ret)
@@ -673,9 +720,13 @@ static int emc1403_probe(struct i2c_client *client)
 	if (!data)
 		return -ENOMEM;
 
-	data->chip = (uintptr_t)i2c_get_match_data(client);
+	data->chip = chip;
 
-	data->regmap = devm_regmap_init_i2c(client, &emc1403_regmap_config);
+	if (chip->regmap_bus)
+		data->regmap = devm_regmap_init(&client->dev, chip->regmap_bus,
+						client, &emc1403_regmap_config);
+	else
+		data->regmap = devm_regmap_init_i2c(client, &emc1403_regmap_config);
 	if (IS_ERR(data->regmap))
 		return PTR_ERR(data->regmap);
 
@@ -687,7 +738,7 @@ static int emc1403_probe(struct i2c_client *client)
 	hwmon_dev = devm_hwmon_device_register_with_info(&client->dev,
 							 client->name, data,
 							 &emc1403_chip_info,
-							 emc1403_groups);
+							 chip->groups);
 	return PTR_ERR_OR_ZERO(hwmon_dev);
 }
 
@@ -696,10 +747,10 @@ static const unsigned short emc1403_address_list[] = {
 };
 
 static const struct of_device_id emc1403_of_match[] = {
-	{ .compatible = "smsc,emc1402", .data = (void *)emc1402 },
-	{ .compatible = "smsc,emc1403", .data = (void *)emc1403 },
-	{ .compatible = "smsc,emc1404", .data = (void *)emc1404 },
-	{ .compatible = "smsc,emc1428", .data = (void *)emc1428 },
+	{ .compatible = "smsc,emc1402", .data = &emc1402_chip_data },
+	{ .compatible = "smsc,emc1403", .data = &emc1403_chip_data },
+	{ .compatible = "smsc,emc1404", .data = &emc1404_chip_data },
+	{ .compatible = "smsc,emc1428", .data = &emc1428_chip_data },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, emc1403_of_match);
