@@ -33,6 +33,9 @@ struct pglist_data;
  *	  individual capabilities are defined and consumed by later changes)
  * @allow_placement: optional batch admission for demotion
  * @placement_done: optional completion hook for @allow_placement
+ * @wralloc_reserve: optional admission for CPU-writable placements
+ * @wralloc_commit: optional commit hook for @wralloc_reserve
+ * @wralloc_abort: optional abort hook for @wralloc_reserve
  */
 struct node_private {
 	void *owner;
@@ -42,6 +45,11 @@ struct node_private {
 	void (*placement_done)(struct node_private *np,
 			       unsigned long nr_granted,
 			       unsigned long nr_succeeded);
+	unsigned long (*wralloc_reserve)(struct node_private *np,
+					 unsigned int order);
+	void (*wralloc_commit)(struct node_private *np, unsigned int order,
+			       struct page *page);
+	void (*wralloc_abort)(struct node_private *np, unsigned int order);
 };
 
 #ifdef CONFIG_NUMA
@@ -202,6 +210,51 @@ static inline bool node_private_admit_demotion(int nid, unsigned long nr_pages,
 	return *granted > 0;
 }
 
+/* Take a write-allocation reservation. */
+static inline unsigned long node_wralloc_reserve(int nid, unsigned int order)
+{
+	struct node_private *np;
+	unsigned long ret;
+
+	if (!node_state(nid, N_MEMORY_PRIVATE))
+		return ULONG_MAX;
+	rcu_read_lock();
+	np = rcu_dereference(NODE_DATA(nid)->node_private);
+	ret = np && np->wralloc_reserve ? np->wralloc_reserve(np, order)
+				       : ULONG_MAX;
+	rcu_read_unlock();
+	return ret;
+}
+
+/* Report the pages a wralloc reservation landed on. */
+static inline void node_wralloc_commit(int nid, unsigned int order,
+				       struct page *page)
+{
+	struct node_private *np;
+
+	if (!node_state(nid, N_MEMORY_PRIVATE))
+		return;
+	rcu_read_lock();
+	np = rcu_dereference(NODE_DATA(nid)->node_private);
+	if (np && np->wralloc_commit)
+		np->wralloc_commit(np, order, page);
+	rcu_read_unlock();
+}
+
+/* Return a wralloc reservation that did not land. */
+static inline void node_wralloc_abort(int nid, unsigned int order)
+{
+	struct node_private *np;
+
+	if (!node_state(nid, N_MEMORY_PRIVATE))
+		return;
+	rcu_read_lock();
+	np = rcu_dereference(NODE_DATA(nid)->node_private);
+	if (np && np->wralloc_abort)
+		np->wralloc_abort(np, order);
+	rcu_read_unlock();
+}
+
 /**
  * node_allows_numa_balancing - may NUMA balancing scan/migrate this node?
  * @nid: the node to test
@@ -288,6 +341,20 @@ static inline bool node_allows_demotion(int nid)
 static inline void node_private_placement_done(int nid,
 					       unsigned long nr_granted,
 					       unsigned long nr_succeeded)
+{
+}
+
+static inline unsigned long node_wralloc_reserve(int nid, unsigned int order)
+{
+	return ULONG_MAX;
+}
+
+static inline void node_wralloc_commit(int nid, unsigned int order,
+				       struct page *page)
+{
+}
+
+static inline void node_wralloc_abort(int nid, unsigned int order)
 {
 }
 

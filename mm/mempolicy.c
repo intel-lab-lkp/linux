@@ -2603,6 +2603,23 @@ static inline unsigned int mpol_alloc_flags(struct mempolicy *pol)
 					       ALLOC_DEFAULT;
 }
 
+/*
+ * Report the fate of an admitted wralloc reservation to the node owner:
+ * commit the pages that actually landed on @nid, abort a reservation
+ * whose allocation failed or came back on another node.  No-op when this
+ * allocation did not take a reservation.
+ */
+static inline void wralloc_settle(int nid, unsigned int order,
+				  struct page *page, bool admitted)
+{
+	if (!admitted)
+		return;
+	if (page && page_to_nid(page) == nid)
+		node_wralloc_commit(nid, order, page);
+	else
+		node_wralloc_abort(nid, order);
+}
+
 /**
  * alloc_pages_mpol - Allocate pages according to NUMA mempolicy.
  * @gfp: GFP flags.
@@ -2617,14 +2634,39 @@ static struct page *alloc_pages_mpol(gfp_t gfp, unsigned int order,
 		struct mempolicy *pol, pgoff_t ilx, int nid)
 {
 	nodemask_t *nodemask;
+	nodemask_t mask;
 	struct page *page;
 	unsigned int aflags = mpol_alloc_flags(pol);
+	bool admitted = false;
 
 	nodemask = policy_nodemask(gfp, pol, ilx, &nid);
 
 	if (pol->mode == MPOL_PREFERRED_MANY)
 		return alloc_pages_preferred_many(gfp, order, nid, nodemask,
 						  aflags);
+
+	/*
+	 * A private node is a CPU-writable candidate only if its wralloc
+	 * gate admits this order.  On refusal, strip all private nodes and
+	 * retry on DRAM; fail if that leaves no candidate.
+	 */
+	if (unlikely(node_is_private(nid))) {
+		nodemask_t *work = nodemask;
+
+		if (node_wralloc_reserve(nid, order) == 0) {
+			if (work)
+				mask = *work;
+			else
+				mask = node_online_map;
+			nodes_andnot(mask, mask, node_states[N_MEMORY_PRIVATE]);
+			if (nodes_empty(mask))
+				return NULL;
+			nodemask = &mask;
+			nid = NUMA_NO_NODE;
+		} else {
+			admitted = true;
+		}
+	}
 
 	if (IS_ENABLED(CONFIG_TRANSPARENT_HUGEPAGE) &&
 	    /* filter "hugepage" allocation, unless from alloc_pages() */
@@ -2649,8 +2691,10 @@ static struct page *alloc_pages_mpol(gfp_t gfp, unsigned int order,
 			page = __alloc_frozen_pages_noprof(
 				gfp | __GFP_THISNODE | __GFP_NORETRY, order,
 				nid, NULL, aflags);
-			if (page || !(gfp & __GFP_DIRECT_RECLAIM))
+			if (page || !(gfp & __GFP_DIRECT_RECLAIM)) {
+				wralloc_settle(nid, order, page, admitted);
 				return page;
+			}
 			/*
 			 * If hugepage allocations are configured to always
 			 * synchronous compact or the vma has been madvised
@@ -2673,6 +2717,7 @@ static struct page *alloc_pages_mpol(gfp_t gfp, unsigned int order,
 		}
 	}
 
+	wralloc_settle(nid, order, page, admitted);
 	return page;
 }
 
