@@ -4,6 +4,7 @@
 #include <linux/genalloc.h>
 #include <linux/debugfs.h>
 #include <linux/device.h>
+#include <linux/auxiliary_bus.h>
 #include <linux/module.h>
 #include <linux/memory.h>
 #include <linux/slab.h>
@@ -4190,6 +4191,50 @@ static bool cxl_region_has_memdev_attach(struct cxl_region *cxlr)
 	return false;
 }
 
+#ifdef CONFIG_CXL_CRAM
+/*
+ * Attempt CRAM creation on a CXL Region.
+ *
+ * The CRAM core creates a "cxl.cram" auxiliary device and binds its
+ * driver synchronously. Return: 1 if CRAM claimed the region, 0 if not,
+ * or -errno on errors.
+ */
+static int cxl_region_claim_cram(struct cxl_region *cxlr)
+{
+	struct auxiliary_device *auxdev;
+	bool bound;
+
+	auxdev = auxiliary_device_create(&cxlr->dev, "cxl", "cram", cxlr,
+					 cxlr->id);
+	if (!auxdev) {
+		dev_dbg(&cxlr->dev, "cxl.cram aux create failed\n");
+		return 0;
+	}
+
+	device_lock(&auxdev->dev);
+	bound = device_is_bound(&auxdev->dev);
+	device_unlock(&auxdev->dev);
+
+	if (!bound) {
+		auxiliary_device_destroy(auxdev);
+		dev_dbg(&cxlr->dev, "no CRAM driver bound\n");
+		return 0;
+	}
+
+	if (devm_add_action_or_reset(&cxlr->dev,
+				     auxiliary_device_destroy, auxdev))
+		return -ENOMEM;
+
+	return 1;
+}
+#else
+static int cxl_region_claim_cram(struct cxl_region *cxlr)
+{
+	(void)cxlr;
+	return 0;
+}
+#endif
+
 static int cxl_region_probe(struct device *dev)
 {
 	struct cxl_region *cxlr = to_cxl_region(dev);
@@ -4247,6 +4292,14 @@ static int cxl_region_probe(struct device *dev)
 					p->res->start, p->res->end, cxlr,
 					is_system_ram) > 0)
 			return 0;
+
+		if (IS_ENABLED(CONFIG_CXL_CRAM)) {
+			int claimed = cxl_region_claim_cram(cxlr);
+
+			if (claimed > 0)  /* claimed */
+				return 0;
+			/* Fall back on unclaimed or errors */
+		}
 		return devm_cxl_add_dax_region(cxlr);
 	default:
 		dev_dbg(&cxlr->dev, "unsupported region mode: %d\n",

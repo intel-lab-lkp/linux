@@ -2,12 +2,15 @@
 
 # Order is important here for the built-in case:
 # - 'core' first for fundamental init
+# - 'cram' next so that its aux driver could be checked and falls back
+#   when nobody claims it
 # - 'port' before platform root drivers like 'acpi' so that CXL-root ports
 #   are immediately enabled
 # - 'mem' and 'pmem' before endpoint drivers so that memdevs are
 #   immediately enabled
 # - 'pci' last, also mirrors the hardware enumeration hierarchy
 obj-y += core/
+obj-$(CONFIG_CXL_CRAM) += cram/
 obj-$(CONFIG_CXL_PORT) += cxl_port.o
 obj-$(CONFIG_CXL_ACPI) += cxl_acpi.o
 obj-$(CONFIG_CXL_PMEM) += cxl_pmem.o

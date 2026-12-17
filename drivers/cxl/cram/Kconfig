@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config CXL_CRAM
+	bool "CXL: CRAM compressed memory core driver"
+	depends on CXL_REGION
+	depends on CXL_MEM
+	select AUXILIARY_BUS
+	help
+	  Core driver for CXL Type-3 compressed-memory (CRAM) devices.
+
+	  The CXL core offers each CXL RAM region to this driver through a
+	  "cxl.cram" auxiliary device.  When a CRAM vendor driver claims the
+	  device, CRAM owns the region; otherwise the normal enumeration
+          continues.
+
+	  Say Y to include CRAM support.  Device-specific support is
+	  provided by vendor drivers selected separately.

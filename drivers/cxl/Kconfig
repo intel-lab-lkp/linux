@@ -243,4 +243,6 @@ config CXL_ATL
 	depends on CXL_REGION
 	depends on ACPI_PRMT && AMD_NB
 
+source "drivers/cxl/cram/Kconfig"
+
 endif
