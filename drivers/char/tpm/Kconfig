@@ -9,8 +9,8 @@ menuconfig TCG_TPM
 	imply SECURITYFS
 	select CRYPTO
 	select CRYPTO_HASH_INFO
-	select CRYPTO_LIB_SHA256
 	select CRYPTO_LIB_UTILS
+	select TCG_HASH
 	help
 	  If you have a TPM security chip in your system, which
 	  implements the Trusted Computing Group's specification,
