@@ -483,7 +483,7 @@ static void ucan_parse_device_info(struct ucan_priv *up,
  */
 static bool ucan_handle_error_frame(struct ucan_priv *up,
 				    struct ucan_message_in *m,
-				    canid_t canid)
+				    canid_t canid, u16 payload_len)
 {
 	enum can_state new_state = up->can.state;
 	struct net_device_stats *net_stats = &up->netdev->stats;
@@ -502,7 +502,7 @@ static bool ucan_handle_error_frame(struct ucan_priv *up,
 		new_state = CAN_STATE_BUS_OFF;
 
 	/* controller problems, details in data[1] */
-	if (canid & CAN_ERR_CRTL) {
+	if ((canid & CAN_ERR_CRTL) && payload_len > 1) {
 		u8 d1 = m->msg.can_msg.data[1];
 
 		if (d1 & CAN_ERR_CRTL_RX_OVERFLOW)
@@ -520,7 +520,7 @@ static bool ucan_handle_error_frame(struct ucan_priv *up,
 	}
 
 	/* protocol error, details in data[2] */
-	if (canid & CAN_ERR_PROT) {
+	if ((canid & CAN_ERR_PROT) && payload_len > 2) {
 		u8 d2 = m->msg.can_msg.data[2];
 
 		if (d2 & CAN_ERR_PROT_TX)
@@ -570,8 +570,8 @@ static void ucan_rx_can_msg(struct ucan_priv *up, struct ucan_message_in *m)
 	struct can_frame *cf;
 	struct sk_buff *skb;
 	struct net_device_stats *stats = &up->netdev->stats;
+	u16 payload_len;
 
-	/* get the contents of the length field */
 	len = le16_to_cpu(m->len);
 
 	/* check sanity */
@@ -580,10 +580,13 @@ static void ucan_rx_can_msg(struct ucan_priv *up, struct ucan_message_in *m)
 		return;
 	}
 
+	payload_len = len - (UCAN_IN_HDR_SIZE + sizeof(m->msg.can_msg.id));
+
 	/* handle error frames */
 	canid = le32_to_cpu(m->msg.can_msg.id);
 	if (canid & CAN_ERR_FLAG) {
-		bool busstate_changed = ucan_handle_error_frame(up, m, canid);
+		bool busstate_changed = ucan_handle_error_frame(up, m, canid,
+								payload_len);
 
 		/* if berr-reporting is off only state changes get through */
 		if (!(up->can.ctrlmode & CAN_CTRLMODE_BERR_REPORTING) &&
@@ -604,6 +607,15 @@ static void ucan_rx_can_msg(struct ucan_priv *up, struct ucan_message_in *m)
 				    canid, canid_mask);
 
 		canid &= canid_mask;
+
+		if ((canid & CAN_RTR_FLAG) &&
+		    payload_len < sizeof(m->msg.can_msg.dlc)) {
+			if (net_ratelimit())
+				netdev_warn(up->netdev,
+					    "invalid RTR frame len: %d\n",
+					    len);
+			return;
+		}
 	}
 
 	/* allocate skb */
@@ -614,12 +626,16 @@ static void ucan_rx_can_msg(struct ucan_priv *up, struct ucan_message_in *m)
 	/* fill the can frame */
 	cf->can_id = canid;
 
-	/* compute DLC taking RTR_FLAG into account */
-	cf->len = ucan_can_cc_dlc2len(&m->msg.can_msg, len);
-
-	/* copy the payload of non RTR frames */
-	if (!(cf->can_id & CAN_RTR_FLAG) || (cf->can_id & CAN_ERR_FLAG))
-		memcpy(cf->data, m->msg.can_msg.data, cf->len);
+	/* compute DLC taking RTR_FLAG and ERR_FLAG into account */
+	if (cf->can_id & CAN_ERR_FLAG) {
+		cf->len = CAN_ERR_DLC;
+		memcpy(cf->data, m->msg.can_msg.data,
+		       min_t(u16, payload_len, CAN_ERR_DLC));
+	} else {
+		cf->len = ucan_can_cc_dlc2len(&m->msg.can_msg, len);
+		if (!(cf->can_id & CAN_RTR_FLAG))
+			memcpy(cf->data, m->msg.can_msg.data, cf->len);
+	}
 
 	/* don't count error frames as real packets */
 	if (!(cf->can_id & CAN_ERR_FLAG)) {
