@@ -1092,6 +1092,9 @@
 #define  PCI_EXP_DPC_CTL_EN_FATAL	0x0001	/* Enable trigger on ERR_FATAL message */
 #define  PCI_EXP_DPC_CTL_EN_NONFATAL	0x0002	/* Enable trigger on ERR_NONFATAL message */
 #define  PCI_EXP_DPC_CTL_INT_EN		0x0008	/* DPC Interrupt Enable */
+#define  PCI_EXP_DPC_CTL_ERR_COR	0x0010	/* DPC ERR_COR Enable */
+#define  PCI_EXP_DPC_CTL_DL_ACTIVE	0x0080	/* DL_Active ERR_COR Enable */
+#define  PCI_EXP_DPC_CTL_SIG_SFW	0x0100	/* DPC SIG_SFW Enable */
 
 #define PCI_EXP_DPC_STATUS		0x08	/* DPC Status */
 #define  PCI_EXP_DPC_STATUS_TRIGGER	    0x0001 /* Trigger Status */

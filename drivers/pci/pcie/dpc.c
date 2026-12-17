@@ -461,7 +461,13 @@ static void dpc_enable(struct pcie_device *dev)
 			      PCI_EXP_DPC_STATUS_INTERRUPT);
 
 	pci_read_config_word(pdev, dpc + PCI_EXP_DPC_CTL, &ctl);
-	ctl &= ~PCI_EXP_DPC_CTL_EN_MASK;
+	/*
+	 * DPC events are signaled with DPC interrupts.  Disable ERR_COR
+	 * signaling of DPC and DL_Active events, which firmware may have
+	 * enabled but the kernel doesn't use.
+	 */
+	ctl &= ~(PCI_EXP_DPC_CTL_EN_MASK | PCI_EXP_DPC_CTL_ERR_COR |
+		 PCI_EXP_DPC_CTL_DL_ACTIVE | PCI_EXP_DPC_CTL_SIG_SFW);
 	ctl |= PCI_EXP_DPC_CTL_EN_FATAL | PCI_EXP_DPC_CTL_INT_EN;
 	pci_write_config_word(pdev, dpc + PCI_EXP_DPC_CTL, ctl);
 }
