@@ -721,7 +721,7 @@ struct intel_iommu {
 	/* rb tree for all probed devices */
 	struct rb_root device_rbtree;
 	/* protect the device_rbtree */
-	spinlock_t device_rbtree_lock;
+	raw_spinlock_t device_rbtree_lock;
 
 #ifdef CONFIG_IRQ_REMAP
 	struct ir_table *ir_table;	/* Interrupt remapping info */

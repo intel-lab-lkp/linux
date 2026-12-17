@@ -123,11 +123,11 @@ struct device *device_rbtree_find(struct intel_iommu *iommu, u16 rid)
 	struct rb_node *node;
 	unsigned long flags;
 
-	spin_lock_irqsave(&iommu->device_rbtree_lock, flags);
+	raw_spin_lock_irqsave(&iommu->device_rbtree_lock, flags);
 	node = rb_find(&rid, &iommu->device_rbtree, device_rid_cmp_key);
 	if (node)
 		info = rb_entry(node, struct device_domain_info, node);
-	spin_unlock_irqrestore(&iommu->device_rbtree_lock, flags);
+	raw_spin_unlock_irqrestore(&iommu->device_rbtree_lock, flags);
 
 	return info ? info->dev : NULL;
 }
@@ -138,9 +138,9 @@ static int device_rbtree_insert(struct intel_iommu *iommu,
 	struct rb_node *curr;
 	unsigned long flags;
 
-	spin_lock_irqsave(&iommu->device_rbtree_lock, flags);
+	raw_spin_lock_irqsave(&iommu->device_rbtree_lock, flags);
 	curr = rb_find_add(&info->node, &iommu->device_rbtree, device_rid_cmp);
-	spin_unlock_irqrestore(&iommu->device_rbtree_lock, flags);
+	raw_spin_unlock_irqrestore(&iommu->device_rbtree_lock, flags);
 	if (WARN_ON(curr))
 		return -EEXIST;
 
@@ -152,12 +152,12 @@ static void device_rbtree_remove(struct device_domain_info *info)
 	struct intel_iommu *iommu = info->iommu;
 	unsigned long flags;
 
-	spin_lock_irqsave(&iommu->device_rbtree_lock, flags);
+	raw_spin_lock_irqsave(&iommu->device_rbtree_lock, flags);
 	if (!RB_EMPTY_NODE(&info->node)) {
 		rb_erase(&info->node, &iommu->device_rbtree);
 		RB_CLEAR_NODE(&info->node);
 	}
-	spin_unlock_irqrestore(&iommu->device_rbtree_lock, flags);
+	raw_spin_unlock_irqrestore(&iommu->device_rbtree_lock, flags);
 }
 
 struct dmar_rmrr_unit {
