@@ -371,7 +371,10 @@ enum ib_uverbs_qp_msg_order {
 };
 
 /* How an RDMA write with immediate is received. The query reports every
- * mode the device supports. A send always consumes a posted receive.
+ * mode the device supports. A QP is created with at most one, and with
+ * neither it consumes a posted receive. A create that doesn't select
+ * usage_flags gets that mode if the device reports it, else the one it
+ * reports. A send always consumes one.
  */
 enum ib_uverbs_qp_usage_flags {
 	/* an RDMA write with immediate consumes a posted receive */
