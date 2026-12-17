@@ -1422,6 +1422,14 @@ static int spi_nor_parse_sccr_mc(struct spi_nor *nor,
 	size_t len;
 	int ret;
 
+	/*
+	 * The table only describes the additional dice. Die 0 comes from the
+	 * SCCR map, so without a parsed SCCR map vreg_offset[0] would be left
+	 * uninitialised.
+	 */
+	if (!params->n_dice || !params->vreg_offset)
+		return -EINVAL;
+
 	len = sccr_mc_header->length * sizeof(*dwords);
 	dwords = kmalloc(len, GFP_KERNEL);
 	if (!dwords)
@@ -1537,6 +1545,7 @@ int spi_nor_check_sfdp_signature(struct spi_nor *nor)
 int spi_nor_parse_sfdp(struct spi_nor *nor)
 {
 	const struct sfdp_parameter_header *param_header, *bfpt_header;
+	const struct sfdp_parameter_header *sccr_mc_header = NULL;
 	struct sfdp_parameter_header *param_headers = NULL;
 	struct spi_nor_flash_parameter *save_params;
 	struct sfdp_header header;
@@ -1695,7 +1704,8 @@ int spi_nor_parse_sfdp(struct spi_nor *nor)
 			break;
 
 		case SFDP_SCCR_MAP_MC_ID:
-			err = spi_nor_parse_sccr_mc(nor, param_header);
+			/* It extends the SCCR map: parse it after the loop. */
+			sccr_mc_header = param_header;
 			break;
 
 		default:
@@ -1712,6 +1722,15 @@ int spi_nor_parse_sfdp(struct spi_nor *nor)
 			 * spi_nor_flash_parameter data.
 			 */
 			err = 0;
+			*nor->params = save_params[1];
+		}
+	}
+
+	if (sccr_mc_header) {
+		save_params[1] = *nor->params;
+		if (spi_nor_parse_sccr_mc(nor, sccr_mc_header)) {
+			dev_warn(dev, "Failed to parse optional parameter table: %04x\n",
+				 SFDP_PARAM_HEADER_ID(sccr_mc_header));
 			*nor->params = save_params[1];
 		}
 	}
