@@ -6783,6 +6783,12 @@ Kernel parameters
 			boosting when CONFIG_RWSEM_SCHED_BOOST=y.
 			Defaults to 1 (enabled). Format: <bool>
 
+	rwsem_sched_boost_test.benchmark=
+			[KNL] Run the opt-in uncontended fastpath
+			benchmark in the rwsem_sched_boost KUnit suite
+			when CONFIG_RWSEM_SCHED_BOOST_KUNIT_TEST is
+			enabled. Defaults to 0 (disabled). Format: <bool>
+
 	S		[KNL] Run init in single mode
 
 	s390_iommu=	[HW,S390]
