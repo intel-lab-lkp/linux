@@ -4117,6 +4117,7 @@ AOSONG ACD10 CARBON DIOXIDE SENSOR DRIVER
 M:	Akhilesh Patil <akhilesh.patil@linux.dev>
 S:	Maintained
 F:	Documentation/devicetree/bindings/iio/chemical/aosong,acd10.yaml
+F:	drivers/iio/chemical/acd10.c
 
 AOSONG AGS02MA TVOC SENSOR DRIVER
 M:	Anshul Dalal <anshulusr@gmail.com>
