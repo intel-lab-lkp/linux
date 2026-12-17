@@ -402,6 +402,7 @@ DECLARE_RC_STRUCT(dso) {
 	u8		 binary_type;
 	bool		 bintype_searched;
 	bool		 loaded;
+	u8		 bintype_emfile_retries;
 	/* Under the DSO lock. */
 	enum dso_lazy_names lazy_names;
 	u8		 rel;
