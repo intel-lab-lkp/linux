@@ -66,6 +66,68 @@ static void gve_mbx_post_rx_bufs(struct gve_mailbox *mailbox)
 	iowrite32(ntp, &mbx_rx->reg->queue_tail);
 }
 
+static void gve_mbx_process_err_resp(struct gve_mailbox *mailbox,
+				     u16 retval, u32 opcode)
+{
+	struct gve_priv *priv;
+
+	dev_err_ratelimited(&mailbox->pdev->dev,
+			    "Mailbox error 0x%04x for opcode 0x%x\n",
+			    retval, opcode);
+
+	/* GVE_MBX_STATUS_UNAVAILABLE_ERROR means that the device is in
+	 * an unrecoverable state. Trigger reset, unless one is already
+	 * running.
+	 */
+	priv = READ_ONCE(mailbox->priv);
+	if (retval == GVE_MBX_STATUS_UNAVAILABLE_ERROR && priv &&
+	    !gve_get_reset_in_progress(priv))
+		gve_schedule_reset(priv);
+}
+
+static void __maybe_unused gve_mbx_clean_rx_ring(struct gve_mailbox *mailbox)
+{
+	struct gve_mbx_queue *mbx_rx = &mailbox->mbx_rx;
+	u16 ntc = mbx_rx->next_to_clean;
+	u16 cleaned = 0;
+
+	/* The slot at next_to_post is not posted to the device, so this
+	 * cleans at most ring_size - 1 descriptors.
+	 */
+	while (ntc != mbx_rx->next_to_post) {
+		struct gve_mbx_desc *recv_desc;
+		u32 opcode;
+		u16 retval;
+
+		recv_desc = gve_mbx_get_desc(mbx_rx, ntc);
+
+		/* check if desc is marked as done */
+		if (!(le16_to_cpu(READ_ONCE(recv_desc->flags)) &
+		      GVE_MBX_FLAG_DD))
+			break;
+		/* Read the descriptor only after seeing DD */
+		dma_rmb();
+
+		retval = le16_to_cpu(recv_desc->cmd_retval);
+		opcode = le32_to_cpu(recv_desc->cmd_opcode);
+
+		/* check for error status code in response */
+		if (retval != GVE_MBX_STATUS_PASSED)
+			gve_mbx_process_err_resp(mailbox, retval, opcode);
+
+		ntc++;
+		if (ntc == mbx_rx->ring_size)
+			ntc = 0;
+		cleaned++;
+	}
+
+	if (!cleaned)
+		return;
+
+	mbx_rx->next_to_clean = ntc;
+	gve_mbx_post_rx_bufs(mailbox);
+}
+
 static void gve_mbx_free_bufs(struct gve_mailbox *mailbox,
 			      struct gve_dma_mem *bufs, u16 count)
 {

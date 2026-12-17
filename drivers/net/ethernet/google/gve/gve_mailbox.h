@@ -19,6 +19,7 @@
 #define GVE_MBX_RESET_TIMEOUT_US	(10 * USEC_PER_SEC)
 
 #define GVE_PF_MBX_RX_BASE		0x08400000
+#define GVE_PF_MBX_RX_LEN_M		GENMASK(12, 0)
 #define GVE_PF_MBX_TX_BASE		0x08400014
 
 #define GVE_MBX_Q_ENABLE_M		BIT(31)
@@ -26,10 +27,15 @@
 /* No. of descriptors in the MBX queue, max the HW supports is 1023 */
 #define GVE_MBX_RING_SIZE		64
 #define GVE_MBX_BUF_SIZE		4096
+#define GVE_MBX_CONTROL_PLANE		0x0801
 
+#define GVE_MBX_FLAG_DD_S		0
+#define GVE_MBX_FLAG_ERR_S		2
 #define GVE_MBX_FLAG_RD_S		10
 #define GVE_MBX_FLAG_BUF_S		12
 
+#define GVE_MBX_FLAG_DD			BIT(GVE_MBX_FLAG_DD_S)
+#define GVE_MBX_FLAG_ERR		BIT(GVE_MBX_FLAG_ERR_S)
 #define GVE_MBX_FLAG_RD			BIT(GVE_MBX_FLAG_RD_S)
 #define GVE_MBX_FLAG_BUF		BIT(GVE_MBX_FLAG_BUF_S)
 
@@ -52,6 +58,28 @@ struct gve_pf_mbx_registers {
 };
 
 static_assert(sizeof(struct gve_pf_mbx_registers) == 20);
+
+enum gve_mbx_status {
+	GVE_MBX_STATUS_UNSET				= 0,
+	GVE_MBX_STATUS_PASSED				= 1,
+	GVE_MBX_STATUS_UNSUPPORTED_ERROR		= 0xFFEF,
+	GVE_MBX_STATUS_ABORTED_ERROR			= 0xFFF0,
+	GVE_MBX_STATUS_ALREADY_EXISTS_ERROR		= 0xFFF1,
+	GVE_MBX_STATUS_CANCELLED_ERROR			= 0xFFF2,
+	GVE_MBX_STATUS_DATA_LOSS_ERROR			= 0xFFF3,
+	GVE_MBX_STATUS_DEADLINE_EXCEEDED_ERROR		= 0xFFF4,
+	GVE_MBX_STATUS_FAILED_PRECONDITION_ERROR	= 0xFFF5,
+	GVE_MBX_STATUS_INTERNAL_ERROR			= 0xFFF6,
+	GVE_MBX_STATUS_INVALID_ARGUMENT_ERROR		= 0xFFF7,
+	GVE_MBX_STATUS_NOT_FOUND_ERROR			= 0xFFF8,
+	GVE_MBX_STATUS_OUT_OF_RANGE_ERROR		= 0xFFF9,
+	GVE_MBX_STATUS_PERMISSION_DENIED_ERROR		= 0xFFFA,
+	GVE_MBX_STATUS_UNAUTHENTICATED_ERROR		= 0xFFFB,
+	GVE_MBX_STATUS_RESOURCE_EXHAUSTED_ERROR		= 0xFFFC,
+	GVE_MBX_STATUS_UNAVAILABLE_ERROR		= 0xFFFD,
+	GVE_MBX_STATUS_UNIMPLEMENTED_ERROR		= 0xFFFE,
+	GVE_MBX_STATUS_UNKNOWN_ERROR			= 0xFFFF,
+};
 
 struct gve_mbx_queue {
 	struct gve_dma_mem desc_ring;
@@ -83,6 +111,11 @@ struct gve_mbx_desc {
 
 struct gve_mailbox {
 	struct pci_dev *pdev;
+	/* Set by probe once the net_device exists and cleared before
+	 * it is freed. Asynchronous events and device resets are dropped
+	 * while it is NULL.
+	 */
+	struct gve_priv *priv;
 	void __iomem *reg_bar0;
 	struct gve_mbx_queue mbx_rx;
 	struct gve_mbx_queue mbx_tx;

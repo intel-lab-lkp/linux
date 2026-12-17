@@ -2322,13 +2322,6 @@ static void gve_handle_status(struct gve_priv *priv, u32 status)
 
 static void gve_handle_reset(struct gve_priv *priv)
 {
-	/* A service task will be scheduled at the end of probe to catch any
-	 * resets that need to happen, and we don't want to reset until
-	 * probe is done.
-	 */
-	if (gve_get_probe_in_progress(priv))
-		return;
-
 	if (gve_get_do_reset(priv)) {
 		rtnl_lock();
 		netdev_lock(priv->dev);
@@ -2422,7 +2415,16 @@ static void gve_service_task(struct work_struct *work)
 {
 	struct gve_priv *priv = container_of(work, struct gve_priv,
 					     service_task);
-	const struct gve_ctrl_ops *ops = priv->ctrl_ops;
+	const struct gve_ctrl_ops *ops;
+
+	if (gve_get_probe_in_progress(priv))
+		return;
+
+	/* The probe routine can call service task before the ctrl_ops are set.
+	 * So, ensure ctrl ops are set only when probe is finished to avoid
+	 * null pointer dereference.
+	 */
+	ops = priv->ctrl_ops;
 
 	/* The device status register is only present in AdminQ mode */
 	if (!gve_is_mailbox_mode(priv))
@@ -3064,13 +3066,28 @@ static int gve_probe(struct pci_dev *pdev, const struct pci_device_id *ent)
 	priv->ethtool_flags = 0x0;
 	priv->rx_cfg.packet_buffer_size = GVE_DEFAULT_RX_BUFFER_SIZE;
 	priv->max_rx_buffer_size = GVE_DEFAULT_RX_BUFFER_SIZE;
-	priv->mailbox = mailbox;
+
+	gve_set_probe_in_progress(priv);
+	priv->gve_wq = alloc_ordered_workqueue("gve", 0);
+	if (!priv->gve_wq) {
+		dev_err(&pdev->dev, "Could not allocate workqueue");
+		err = -ENOMEM;
+		goto abort_with_netdev;
+	}
+	INIT_WORK(&priv->service_task, gve_service_task);
+	INIT_WORK(&priv->stats_report_task, gve_stats_report_task);
+	spin_lock_init(&priv->stats_lock);
+
+	if (mailbox) {
+		priv->mailbox = mailbox;
+		WRITE_ONCE(mailbox->priv, priv);
+	}
 
 	err = gve_adminq_init(priv);
 	if (err) {
 		dev_err(&priv->pdev->dev,
 			"Failed to alloc admin queue: err=%d\n", err);
-		goto abort_with_netdev;
+		goto abort_with_wq;
 	}
 
 	priv->device_info.queue_format = GVE_QUEUE_FORMAT_UNSPECIFIED;
@@ -3085,22 +3102,12 @@ static int gve_probe(struct pci_dev *pdev, const struct pci_device_id *ent)
 	if (err)
 		goto abort_with_adminq;
 
-	gve_set_probe_in_progress(priv);
-	priv->gve_wq = alloc_ordered_workqueue("gve", 0);
-	if (!priv->gve_wq) {
-		dev_err(&pdev->dev, "Could not allocate workqueue");
-		err = -ENOMEM;
-		goto abort_with_unmap_db_bar;
-	}
-	INIT_WORK(&priv->service_task, gve_service_task);
-	INIT_WORK(&priv->stats_report_task, gve_stats_report_task);
-	spin_lock_init(&priv->stats_lock);
 	priv->tx_cfg.max_queues = max_tx_queues;
 	priv->rx_cfg.max_queues = max_rx_queues;
 
 	err = gve_init_priv(priv);
 	if (err)
-		goto abort_with_wq;
+		goto abort_with_unmap_db_bar;
 
 	err = gve_setup_device(priv);
 	if (err) {
@@ -3126,14 +3133,17 @@ abort_teardown_device:
 	disable_work_sync(&priv->service_task);
 	gve_teardown_device(priv);
 
-abort_with_wq:
-	destroy_workqueue(priv->gve_wq);
-
 abort_with_unmap_db_bar:
 	priv->ctrl_ops->unmap_db_bar(priv);
 
 abort_with_adminq:
 	gve_adminq_free(priv);
+
+abort_with_wq:
+	if (mailbox)
+		WRITE_ONCE(mailbox->priv, NULL);
+	disable_work_sync(&priv->service_task);
+	destroy_workqueue(priv->gve_wq);
 
 abort_with_netdev:
 	free_netdev(dev);
@@ -3169,8 +3179,10 @@ static void gve_remove(struct pci_dev *pdev)
 	destroy_workqueue(priv->gve_wq);
 	priv->ctrl_ops->unmap_db_bar(priv);
 
-	if (mailbox)
+	if (mailbox) {
+		WRITE_ONCE(mailbox->priv, NULL);
 		gve_mbx_teardown(mailbox);
+	}
 
 	free_netdev(netdev);
 	kfree(mailbox);
