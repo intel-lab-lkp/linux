@@ -1379,7 +1379,7 @@ nfsd4_deleg_set_times(struct svc_rqst *rqstp, struct svc_fh *fhp,
 	struct iattr iattr = { };
 	struct timespec64 now;
 	struct inode *inode;
-	bool deleg_mtime = false;
+	bool deleg_mtime;
 	__be32 status;
 	int host_err;
 
@@ -1399,7 +1399,6 @@ nfsd4_deleg_set_times(struct svc_rqst *rqstp, struct svc_fh *fhp,
 		iattr.ia_mtime = setattr->sa_deleg_mtime;
 		if (nfsd4_vet_deleg_time(&iattr.ia_mtime, &dp->dl_mtime, &now)) {
 			iattr.ia_valid |= ATTR_MTIME | ATTR_MTIME_SET | ATTR_CTIME;
-			deleg_mtime = true;
 			iattr.ia_ctime = iattr.ia_mtime;
 			if (nfsd4_vet_deleg_time(&iattr.ia_ctime, &dp->dl_ctime, &now))
 				iattr.ia_valid |= ATTR_CTIME_SET;
@@ -1408,8 +1407,21 @@ nfsd4_deleg_set_times(struct svc_rqst *rqstp, struct svc_fh *fhp,
 	if (!iattr.ia_valid)
 		return nfs_ok;
 
-	iattr.ia_valid |= ATTR_FORCE;
 	inode_lock(inode);
+	/*
+	 * Under inode_lock, so that a plain set either noted itself first or
+	 * waits to overwrite these times. A time not sent has no bit to drop,
+	 * and with seq 0 ends no lag.
+	 */
+	iattr.ia_valid = nfsd4_deleg_drop_lagging(dp, inode, iattr.ia_valid,
+						  &setattr->sa_deleg_atime,
+						  &setattr->sa_deleg_mtime, 0);
+	deleg_mtime = iattr.ia_valid & ATTR_MTIME;
+	if (!iattr.ia_valid) {
+		inode_unlock(inode);
+		return nfs_ok;
+	}
+	iattr.ia_valid |= ATTR_FORCE;
 	host_err = notify_change(&nop_mnt_idmap, fhp->fh_dentry, &iattr, NULL);
 	/*
 	 * Other clients' GETATTRs report ncf_initial_cinfo rather than the
@@ -1440,7 +1452,8 @@ nfsd4_setattr(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 		.na_pacl	= posix_acl_dup(setattr->sa_pacl),
 		.na_dpacl	= posix_acl_dup(setattr->sa_dpacl),
 	};
-	struct nfs4_delegation *dp = NULL;
+	struct nfs4_delegation *dp = NULL, *lag_dp;
+	unsigned int valid = setattr->sa_iattr.ia_valid;
 	u32 *bmval = setattr->sa_bmval;
 	struct nfs4_stid *st = NULL;
 	u32 deleg_bits, other_bits;
@@ -1523,7 +1536,13 @@ nfsd4_setattr(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 			goto out;
 		save_no_wcc = cstate->current_fh.fh_no_wcc;
 		cstate->current_fh.fh_no_wcc = true;
+		/* A holder's own times can lag its plain set of them */
+		lag_dp = nfsd4_deleg_times_set_begin(cstate->clp,
+						     &cstate->current_fh, valid);
 		status = nfsd_setattr(rqstp, &cstate->current_fh, &attrs, NULL);
+		if (lag_dp)
+			nfsd4_deleg_times_set_end(lag_dp, inode, valid,
+						  status == nfs_ok);
 		cstate->current_fh.fh_no_wcc = save_no_wcc;
 		if (!status)
 			status = nfserrno(attrs.na_labelerr);
