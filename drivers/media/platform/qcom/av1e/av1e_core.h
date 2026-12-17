@@ -192,6 +192,8 @@ struct av1e_soc_data {
  *	sync buffer. Written by the IRQ thread.
  * @curr_sync_id: sync table index of the last submission, under @lock.
  * @fence_wq: woken whenever @completed_fence_id moves.
+ * @dead_bufs: buffers of sessions stopped while the FW had failed, it may
+ *	still write to them. Freed once the core is reset, under @lock.
  */
 struct av1e_core {
 	struct device *dev;
@@ -229,6 +231,7 @@ struct av1e_core {
 	u32 completed_fence_id;
 	u32 curr_sync_id;
 	wait_queue_head_t fence_wq;
+	struct list_head dead_bufs;
 	u32 boot_id;
 };
 

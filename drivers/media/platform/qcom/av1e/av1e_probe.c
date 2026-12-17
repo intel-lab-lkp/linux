@@ -240,6 +240,7 @@ static int av1e_probe(struct platform_device *pdev)
 	mutex_init(&core->lock);
 	spin_lock_init(&core->sess_lock);
 	INIT_LIST_HEAD(&core->sessions);
+	INIT_LIST_HEAD(&core->dead_bufs);
 	ida_init(&core->sess_ida);
 	init_waitqueue_head(&core->fence_wq);
 

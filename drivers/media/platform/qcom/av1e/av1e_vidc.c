@@ -98,12 +98,15 @@ static int av1e_calc_fmt(struct av1e_inst *inst, u32 width, u32 height,
 	struct av1e_session_prop prop = {
 		.input_width = width,
 		.input_height = height,
+		.output_width = width,
+		.output_height = height,
+		.color_format = HFI_COLOR_FMT_NV12,
 	};
 	struct av1e_res_reqs r;
-	u32 bits_size;
+	u32 int_size[2], bits_size;
 	int ret;
 
-	ret = av1e_calc_buffer_reqs(&prop, &r, &bits_size);
+	ret = av1e_calc_buffer_reqs(&prop, &r, int_size, &bits_size);
 	if (ret)
 		return ret;
 

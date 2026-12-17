@@ -60,6 +60,23 @@
 #define HFI_PORT_BITSTREAM				0x00000001
 #define HFI_PORT_RAW					0x00000002
 
+/* HFI_BUFFER_* (hfi_buffer.type) */
+#define HFI_BUFFER_BITSTREAM				0x00000001
+#define HFI_BUFFER_RAW					0x00000002
+#define HFI_BUFFER_METADATA				0x00000003
+#define HFI_BUFFER_SUBCACHE				0x00000004
+#define HFI_BUFFER_DPB					0x00000006
+#define HFI_BUFFER_BIN					0x00000007
+#define HFI_BUFFER_LINE					0x00000008
+#define HFI_BUFFER_ARP					0x00000009
+#define HFI_BUFFER_COMV					0x0000000a
+#define HFI_BUFFER_NON_COMV				0x0000000b
+#define HFI_BUFFER_PERSIST				0x0000000c
+#define HFI_BUFFER_VPSS					0x0000000d
+#define HFI_BUFFER_SOURCE				0x0000000e
+#define HFI_BUFFER_DESTINATION				0x0000000f
+#define HFI_BUFFER_MISR					0x00000010
+
 #define HFI_CMD_BEGIN					0x01000000
 #define HFI_CMD_INIT					0x01000001
 #define HFI_CMD_OPEN					0x01000003
@@ -82,6 +99,16 @@
 #define HFI_CODEC_DECODE_MPEG2				6
 #define HFI_CODEC_DECODE_AV1				7
 #define HFI_CODEC_ENCODE_AV1				8
+
+/* HFI_COLOR_FMT_* (HFI_PROP_COLOR_FORMAT, caps bitmask) */
+#define HFI_COLOR_FMT_OPAQUE				0
+#define HFI_COLOR_FMT_NV12				1
+#define HFI_COLOR_FMT_NV12_UBWC				2
+#define HFI_COLOR_FMT_P010				3
+#define HFI_COLOR_FMT_TP10_UBWC				4
+#define HFI_COLOR_FMT_RGBA8888				5
+#define HFI_COLOR_FMT_RGBA8888_UBWC			6
+#define HFI_COLOR_FMT_NV21				7
 
 #define HFI_PROP_COLOR_FORMAT				0x03000101
 #define HFI_PROP_SECURE					0x03000102
@@ -138,6 +165,7 @@
 #define HFI_PROP_CODEC_CAPS				0x06000003
 #define HFI_PROP_CODEC_CAPS_RESP_PAYLOAD_SIZE		15
 
+#define HFI_CMD_SESSION_GET_SEQ_HEADER			0x02000001
 #define HFI_CMD_START_ACTIVE_FENCE			0x02000010
 #define HFI_CMD_CLOSE_ACTIVE_FENCE			0x02000011
 #define HFI_MSG_EVENT_NOTIFY_2				0x02000020
@@ -202,6 +230,27 @@ struct av1e_hfi_cmd_close_active_fence {
 	u32 reserved[3];
 };
 
+/* HFI_CMD_SESSION_GET_SEQ_HEADER_PACKET (HFI_DX_ARCH_VERSION_DX11 layout) */
+struct av1e_hfi_cmd_get_seq_header {
+	u32 size;
+	u32 seq_header_buff_size;
+	u32 seq_header_buffer;
+	u32 seq_header_done_size;
+	u32 seq_header_done;
+	u32 reserved[3];
+};
+
+/* HFI_CMD_SESSION_GET_SEQ_HEADER_DONE_PACKET (HFI_DX_ARCH_VERSION_DX11 layout) */
+struct av1e_hfi_cmd_get_seq_header_done {
+	u32 size;
+	u32 packet_type;
+	u32 session_id;
+	u32 error_type;
+	u32 seq_header_size;
+	u32 seq_header;
+	u32 reserved[6];
+};
+
 /* HFI_EVENT_NOTIFY_DATA */
 struct av1e_hfi_event_notify {
 	u32 size;
@@ -222,6 +271,8 @@ struct av1e_hfi_pkt {
 		struct av1e_hfi_cmd_start_active_fence start_fence;
 		struct av1e_hfi_cmd_close_active_fence close_fence;
 		struct av1e_hfi_buffer buffer;
+		struct av1e_hfi_cmd_get_seq_header seq_header;
+		struct av1e_hfi_cmd_get_seq_header_done seq_hdr_done;
 		struct av1e_hfi_event_notify event_notify;
 	};
 };

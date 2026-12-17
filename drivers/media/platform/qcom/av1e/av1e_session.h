@@ -29,6 +29,13 @@ enum av1e_session_state {
 	AV1E_SESS_ERROR,
 };
 
+/* Rate control modes, the subset reachable from V4L2 */
+enum av1e_rc_mode {
+	AV1E_RC_CBR,
+	AV1E_RC_PEAK_CONSTRAINED_VBR,
+	AV1E_RC_QUALITY,
+};
+
 /* Input buffer requirements, plane order is Y meta, Y, UV meta, UV */
 struct av1e_res_reqs {
 	u32 stride[4];
@@ -36,9 +43,47 @@ struct av1e_res_reqs {
 	u32 size[4];
 };
 
+/* DMA buffer owned by the kernel */
+struct av1e_dma_buf {
+	void *kva;
+	dma_addr_t daddr;
+	size_t size;
+	unsigned long attrs;
+};
+
+/* Sequence header request (HFI_CMD_SESSION_GET_SEQ_HEADER) */
+struct av1e_seq_hdr {
+	struct av1e_dma_buf buff;
+	u32 buff_size;
+	/* Unused, the FW replies over the MsgQ when 0 */
+	u32 done_buff;
+	u32 done_buff_size;
+	/* Filled from HFI_CMD_SESSION_GET_SEQ_HEADER done */
+	u32 len;
+};
+
 struct av1e_session_prop {
 	u32 input_width;
 	u32 input_height;
+	u32 output_width;
+	u32 output_height;
+	u32 color_format;		/* HFI_COLOR_FMT_* */
+	u32 profile;			/* HFI_AV1_PROFILE_* */
+	u32 level;			/* HFI_AV1_LEVEL_* */
+	u32 tier;			/* HFI_AV1_TIER_* */
+	u32 frame_rate;			/* Q16 */
+	u32 max_num_refs;
+	u32 quality_vs_speed;
+	bool low_power;
+	u32 max_b_frames;
+	u32 gop_size;
+	bool secure;
+	enum av1e_rc_mode rc_mode;
+	u32 bitrate;
+	u32 peak_bitrate;
+	u32 initial_qp;
+	u32 min_qp;
+	u32 max_qp;
 };
 
 /*
@@ -72,7 +117,10 @@ struct av1e_session {
 
 	struct av1e_session_prop prop;
 	struct av1e_res_reqs yuv_req;
+	u32 int_buff_size[2];
 	u32 bits_buff_size;
+	struct av1e_dma_buf int_buffer[2];
+	struct av1e_seq_hdr seq_hdr;
 	u32 last_fence_id;
 	u32 boot_id;
 };
@@ -80,7 +128,7 @@ struct av1e_session {
 void av1e_session_init(struct av1e_core *core, struct av1e_session *sess,
 		       const struct av1e_session_ops *ops, void *priv);
 int av1e_calc_buffer_reqs(struct av1e_session_prop *p, struct av1e_res_reqs *r,
-			  u32 *bits_size);
+			  u32 int_size[2], u32 *bits_size);
 
 int av1e_session_create(struct av1e_session *sess);
 void av1e_session_destroy(struct av1e_session *sess);
@@ -89,5 +137,6 @@ int av1e_session_stop(struct av1e_session *sess);
 
 void av1e_session_process_msg_pkt(struct av1e_core *core, struct av1e_hfi_pkt *pkt);
 void av1e_session_process_fence(struct av1e_core *core);
+void av1e_session_free_dead_bufs(struct av1e_core *core);
 
 #endif

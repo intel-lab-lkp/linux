@@ -21,7 +21,11 @@
  */
 
 #include <linux/align.h>
+#include <linux/bitfield.h>
+#include <linux/dma-mapping.h>
 #include <linux/interrupt.h>
+#include <linux/minmax.h>
+#include <linux/slab.h>
 #include <linux/string.h>
 
 #include "av1e_core.h"
@@ -38,7 +42,25 @@
 #define AV1E_NV12_HEIGHT_ALIGN			32
 #define AV1E_NV12_SIZE_ALIGN			128
 
+/* Rate control buffer (VBV) size, in ms */
+#define AV1E_VBV_DELAY_MS			1000
+
+/* Internal buffer sizes, see av1e_calc_buffer_reqs() */
+#define AV1E_MV_COL_SIZE			(ALIGN(12 * 1024, 4096) + 4096)
+#define AV1E_CDF_SIZE				(48 * 1024)
+#define AV1E_ART_SIZE				(1 * 1024)
+#define AV1E_TEMP_SIZE_4K			(555 * 1024)
+#define AV1E_TEMP_SIZE_8K			(1108 * 1024)
+#define AV1E_MAX_INT_BUF_COUNT			8
+
 typedef int (*av1e_session_cmd_fn)(struct av1e_session *sess, const void *arg);
+
+static u32 av1e_session_build_qp(u32 qp_i, u32 qp_p, u32 qp_b, u32 layer)
+{
+	return FIELD_PREP(HFI_QP_PACKED_I, qp_i) | FIELD_PREP(HFI_QP_PACKED_P, qp_p) |
+	       FIELD_PREP(HFI_QP_PACKED_B, qp_b) | FIELD_PREP(HFI_QP_PACKED_ENABLE, 0x7) |
+	       FIELD_PREP(HFI_QP_PACKED_LAYERS, layer);
+}
 
 static void av1e_session_set_state(struct av1e_session *sess, enum av1e_session_state state)
 {
@@ -184,11 +206,200 @@ static int av1e_sess_send(struct av1e_session *sess, u32 cmd_prop, u32 payload)
 	return av1e_hfi_send_cmd_prop(sess->core, cmd_prop, payload, sess->id);
 }
 
+static int av1e_session_send_basic_prop(struct av1e_session *sess)
+{
+	struct av1e_session_prop *p = &sess->prop;
+	u32 quality_mode;
+	int ret;
+
+	ret = av1e_sess_send(sess, HFI_PROP_DX_ARCH_VERSION, HFI_DX_ARCH_VERSION_DX11);
+	if (ret)
+		return ret;
+
+	ret = av1e_sess_send(sess, HFI_PROP_PROFILE, p->profile);
+	if (ret)
+		return ret;
+
+	ret = av1e_sess_send(sess, HFI_PROP_LEVEL, p->level);
+	if (ret)
+		return ret;
+
+	ret = av1e_sess_send(sess, HFI_PROP_TIER, p->tier);
+	if (ret)
+		return ret;
+
+	ret = av1e_sess_send(sess, HFI_PROP_FRAME_RATE, p->frame_rate);
+	if (ret)
+		return ret;
+
+	ret = av1e_sess_send(sess, HFI_PROP_BUFFER_MAX_NUM_REFERENCE, p->max_num_refs);
+	if (ret)
+		return ret;
+
+	if (p->low_power || p->quality_vs_speed <= 50)
+		quality_mode = HFI_MODE_POWER_SAVE;
+	else
+		quality_mode = HFI_MODE_MAX_QUALITY;
+	ret = av1e_sess_send(sess, HFI_PROP_QUALITY_MODE, quality_mode);
+	if (ret)
+		return ret;
+
+	ret = av1e_sess_send(sess, HFI_PROP_MAX_B_FRAMES, p->max_b_frames);
+	if (ret)
+		return ret;
+
+	/* The FW counts the frames after the key frame, V4L2 the key frame too */
+	ret = av1e_sess_send(sess, HFI_PROP_MAX_GOP_FRAMES, p->gop_size - 1);
+	if (ret)
+		return ret;
+
+	/* The FW takes the inverted flag, 1 for a non-secure session */
+	ret = av1e_sess_send(sess, HFI_PROP_SECURE, p->secure ? 0 : 1);
+	if (ret)
+		return ret;
+
+	/* The FW takes the frame size here, not a sample aspect ratio */
+	return av1e_sess_send(sess, HFI_PROP_PIXEL_ASPECT_RATIO,
+			      (p->output_width << 16) | (p->output_height & 0xffff));
+}
+
+static int av1e_session_send_int_buffers(struct av1e_session *sess)
+{
+	static const u32 types[] = { HFI_BUFFER_LINE, HFI_BUFFER_DPB };
+	int ret, i;
+
+	for (i = 0; i < ARRAY_SIZE(types); i++) {
+		ret = av1e_hfi_send_cmd_buffer(sess->core, types[i], sess->prop.secure,
+					       sess->int_buffer[i].daddr,
+					       sess->int_buffer[i].size, sess->id);
+		if (ret)
+			return ret;
+	}
+
+	return 0;
+}
+
+static int av1e_session_send_rc_prop(struct av1e_session *sess)
+{
+	struct av1e_session_prop *p = &sess->prop;
+	u32 rc, peak = 0, qp;
+	int ret;
+
+	switch (p->rc_mode) {
+	case AV1E_RC_CBR:
+		rc = HFI_RC_CBR_CFR;
+		peak = p->bitrate;
+		break;
+	case AV1E_RC_PEAK_CONSTRAINED_VBR:
+		rc = HFI_RC_VBR_CFR;
+		peak = p->peak_bitrate;
+		break;
+	case AV1E_RC_QUALITY:
+	default:
+		rc = HFI_RC_OFF;
+		break;
+	}
+
+	ret = av1e_sess_send(sess, HFI_PROP_RATE_CONTROL, rc);
+	if (ret)
+		return ret;
+
+	if (peak) {
+		ret = av1e_sess_send(sess, HFI_PROP_TOTAL_PEAK_BITRATE, peak);
+		if (ret)
+			return ret;
+	}
+
+	if (p->rc_mode != AV1E_RC_QUALITY) {
+		ret = av1e_sess_send(sess, HFI_PROP_VBV_DELAY, AV1E_VBV_DELAY_MS);
+		if (ret)
+			return ret;
+
+		ret = av1e_sess_send(sess, HFI_PROP_TOTAL_BITRATE, p->bitrate);
+		if (ret)
+			return ret;
+	}
+
+	qp = av1e_session_build_qp(p->initial_qp, p->initial_qp, p->initial_qp, 0);
+	ret = av1e_sess_send(sess, HFI_PROP_QP_PACKED, qp);
+	if (ret)
+		return ret;
+
+	qp = av1e_session_build_qp(p->min_qp, p->min_qp, p->min_qp, 0);
+	ret = av1e_sess_send(sess, HFI_PROP_MIN_QP_PACKED, qp);
+	if (ret)
+		return ret;
+
+	qp = av1e_session_build_qp(p->max_qp, p->max_qp, p->max_qp, 0);
+
+	return av1e_sess_send(sess, HFI_PROP_MAX_QP_PACKED, qp);
+}
+
+static int av1e_session_send_format_prop(struct av1e_session *sess)
+{
+	struct av1e_session_prop *p = &sess->prop;
+	int ret;
+
+	ret = av1e_sess_send(sess, HFI_PROP_COLOR_FORMAT, p->color_format);
+	if (ret)
+		return ret;
+
+	ret = av1e_hfi_send_multi_payload(sess->core, HFI_PROP_LINEAR_STRIDE_SCANLINE,
+					  &sess->yuv_req, sess->id);
+	if (ret)
+		return ret;
+
+	return av1e_sess_send(sess, HFI_PROP_BITSTREAM_RESOLUTION,
+			      FIELD_PREP(HFI_BITSTREAM_RESOLUTION_WIDTH, p->output_width) |
+			      FIELD_PREP(HFI_BITSTREAM_RESOLUTION_HEIGHT, p->output_height));
+}
+
+/*
+ * LTR, hierarchical layers, intra refresh and tiles are not exposed by the
+ * V4L2 interface yet and nothing is sent for them while they are off, only
+ * the look ahead is always sent.
+ */
+static int av1e_session_send_adv_prop(struct av1e_session *sess)
+{
+	struct av1e_session_prop *p = &sess->prop;
+	u32 look_ahead;
+
+	look_ahead = (p->max_b_frames && !p->low_power) ? p->max_b_frames : 0;
+
+	return av1e_sess_send(sess, HFI_PROP_AV1_MAX_LOOK_AHEAD_FRAMES, look_ahead);
+}
+
 static int av1e_session_cmd_start(struct av1e_session *sess, const void *arg)
 {
+	struct av1e_core *core = sess->core;
 	int ret;
 
 	ret = av1e_sess_send(sess, HFI_CMD_OPEN, sess->id);
+	if (ret)
+		return ret;
+
+	ret = av1e_session_send_basic_prop(sess);
+	if (ret)
+		return ret;
+
+	ret = av1e_session_send_int_buffers(sess);
+	if (ret)
+		return ret;
+
+	ret = av1e_session_send_rc_prop(sess);
+	if (ret)
+		return ret;
+
+	ret = av1e_session_send_format_prop(sess);
+	if (ret)
+		return ret;
+
+	ret = av1e_session_send_adv_prop(sess);
+	if (ret)
+		return ret;
+
+	ret = av1e_hfi_send_multi_payload(core, HFI_CMD_SESSION_GET_SEQ_HEADER, &sess->seq_hdr,
+					  sess->id);
 	if (ret)
 		return ret;
 
@@ -209,14 +420,23 @@ static int av1e_session_cmd_stop(struct av1e_session *sess, const void *arg)
 /*
  * Linear NV12 only. Fills @r (input layout) and @bits_size, with no session
  * so that the format ioctls can use it.
+ *
+ * @int_size (LINE, DPB) is filled too, and @p->max_num_refs is raised
+ * to what the GOP needs.
  */
 int av1e_calc_buffer_reqs(struct av1e_session_prop *p, struct av1e_res_reqs *r,
-			  u32 *bits_size)
+			  u32 int_size[2], u32 *bits_size)
 {
 	u32 y_size, uv_size;
+	u32 y_width, y_height, uv_width;
+	u32 num_refs = 1, count = 1, temp_size;
+	u32 fbc_y, fbc_uv, sub_sample;
 
 	if (!p->input_width || !p->input_height)
 		return -EINVAL;
+
+	if (p->color_format != HFI_COLOR_FMT_NV12)
+		return -EOPNOTSUPP;
 
 	memset(r, 0, sizeof(*r));
 
@@ -233,12 +453,134 @@ int av1e_calc_buffer_reqs(struct av1e_session_prop *p, struct av1e_res_reqs *r,
 	r->height[3] *= 2;
 	r->size[3] *= 2;
 
+	y_width = r->stride[1];
+	y_height = r->height[1];
+	uv_width = r->stride[3];
 	y_size = r->size[1];
 	uv_size = r->size[3];
 
+	if (p->gop_size == 1)
+		num_refs = 0;
+	else if (!p->low_power && p->max_b_frames)
+		num_refs = 2;
+
+	p->max_num_refs = max(p->max_num_refs, num_refs);
+
+	if (p->gop_size != 1)
+		count = min_t(u32, count + p->max_num_refs, AV1E_MAX_INT_BUF_COUNT);
+
+	temp_size = p->output_width <= 4096 ? AV1E_TEMP_SIZE_4K : AV1E_TEMP_SIZE_8K;
+	fbc_y = (ALIGN(y_width, 256) * ALIGN(y_height, 64)) / 32;
+	fbc_uv = (ALIGN(uv_width, 256) * ALIGN(y_height, 64)) / 32;
+	sub_sample = ALIGN(y_width / 4, 64) * ALIGN(y_height / 4, 64);
+
+	int_size[0] = count * (AV1E_MV_COL_SIZE + fbc_y + fbc_uv + sub_sample) +
+		      AV1E_CDF_SIZE + AV1E_ART_SIZE + temp_size;
+	int_size[1] = count * (y_size + uv_size);
 	*bits_size = ALIGN((y_size + uv_size) / 2, AV1E_BUFFER_START_ALIGN);
 
 	return 0;
+}
+
+static void av1e_session_free_buffers(struct av1e_session *sess)
+{
+	struct device *dev = sess->core->dev;
+	struct av1e_dma_buf *buf;
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(sess->int_buffer); i++) {
+		buf = &sess->int_buffer[i];
+		if (buf->size)
+			dma_free_attrs(dev, buf->size, buf->kva, buf->daddr, buf->attrs);
+		memset(buf, 0, sizeof(*buf));
+	}
+
+	buf = &sess->seq_hdr.buff;
+	if (buf->size)
+		dma_free_attrs(dev, buf->size, buf->kva, buf->daddr, buf->attrs);
+	memset(buf, 0, sizeof(*buf));
+}
+
+struct av1e_dead_buf {
+	struct list_head list;
+	struct av1e_dma_buf buf;
+};
+
+/* Called with core->lock held */
+static void av1e_session_defer_buf(struct av1e_core *core, struct av1e_dma_buf *buf)
+{
+	struct av1e_dead_buf *dead;
+
+	if (!buf->size)
+		return;
+
+	/* Without memory the buffer is leaked, never freed under the FW */
+	dead = kzalloc_obj(*dead);
+	if (dead) {
+		dead->buf = *buf;
+		list_add_tail(&dead->list, &core->dead_bufs);
+	}
+	memset(buf, 0, sizeof(*buf));
+}
+
+/* Called with core->lock held, once the core is in reset */
+void av1e_session_free_dead_bufs(struct av1e_core *core)
+{
+	struct av1e_dead_buf *dead, *tmp;
+
+	list_for_each_entry_safe(dead, tmp, &core->dead_bufs, list) {
+		dma_free_attrs(core->dev, dead->buf.size, dead->buf.kva, dead->buf.daddr,
+			       dead->buf.attrs);
+		list_del(&dead->list);
+		kfree(dead);
+	}
+}
+
+static int av1e_session_alloc_buf(struct device *dev, struct av1e_dma_buf *buf, size_t size,
+				  unsigned long attrs)
+{
+	buf->size = ALIGN(size, AV1E_BUFFER_START_ALIGN);
+	buf->attrs = attrs;
+	buf->kva = dma_alloc_attrs(dev, buf->size, &buf->daddr, GFP_KERNEL, attrs);
+	if (!buf->kva) {
+		buf->size = 0;
+		return -ENOMEM;
+	}
+
+	return 0;
+}
+
+/*
+ * The LINE and DPB internal buffers are sized by the buffer requirements
+ * above, the sequence header buffer like the bitstream buffer.
+ */
+static int av1e_session_alloc_buffers(struct av1e_session *sess)
+{
+	struct device *dev = sess->core->dev;
+	int ret, i;
+
+	for (i = 0; i < ARRAY_SIZE(sess->int_buffer); i++) {
+		ret = av1e_session_alloc_buf(dev, &sess->int_buffer[i], sess->int_buff_size[i],
+					     DMA_ATTR_NO_KERNEL_MAPPING);
+		if (ret)
+			goto err_free;
+	}
+
+	ret = av1e_session_alloc_buf(dev, &sess->seq_hdr.buff, sess->bits_buff_size, 0);
+	if (ret)
+		goto err_free;
+
+	sess->seq_hdr.buff_size = sess->seq_hdr.buff.size;
+	sess->seq_hdr.done_buff = 0;
+	sess->seq_hdr.done_buff_size = 0;
+	sess->seq_hdr.len = 0;
+
+	return 0;
+
+err_free:
+	av1e_session_free_buffers(sess);
+
+	return ret;
 }
 
 void av1e_session_init(struct av1e_core *core, struct av1e_session *sess,
@@ -312,6 +654,15 @@ int av1e_session_start(struct av1e_session *sess)
 		return -EINVAL;
 	}
 
+	ret = av1e_calc_buffer_reqs(&sess->prop, &sess->yuv_req, sess->int_buff_size,
+				    &sess->bits_buff_size);
+	if (ret)
+		return ret;
+
+	ret = av1e_session_alloc_buffers(sess);
+	if (ret)
+		return ret;
+
 	/* Before submitting, the OPEN response moves the session on */
 	sess->boot_id = READ_ONCE(core->boot_id);
 	av1e_session_set_state(sess, AV1E_SESS_STARTING);
@@ -332,6 +683,10 @@ int av1e_session_start(struct av1e_session *sess)
 		goto err_stop;
 	}
 
+	dev_dbg(core->dev, "session %u started %ux%u, int %u/%u bits %u\n", sess->id,
+		sess->prop.input_width, sess->prop.input_height, sess->int_buff_size[0],
+		sess->int_buff_size[1], sess->bits_buff_size);
+
 	return 0;
 
 err_stop:
@@ -349,7 +704,7 @@ int av1e_session_stop(struct av1e_session *sess)
 	struct av1e_core *core = sess->core;
 	enum av1e_session_state state;
 	bool fw_alive;
-	int ret = 0;
+	int ret = 0, i;
 
 	state = av1e_session_get_state(sess);
 	if (state == AV1E_SESS_INACTIVE || state == AV1E_SESS_CREATED)
@@ -376,6 +731,24 @@ int av1e_session_stop(struct av1e_session *sess)
 				ret = -EIO;
 		}
 	}
+
+	/*
+	 * Unless the FW closed the session or the core was reset since it
+	 * started, it may still write to the buffers. Keep them until the core
+	 * is reset rather than risk a stray write into reused memory.
+	 */
+	mutex_lock(&core->lock);
+	if ((fw_alive && !ret) || core->state == AV1E_CORE_DEINIT ||
+	    core->boot_id != sess->boot_id) {
+		av1e_session_free_buffers(sess);
+	} else {
+		dev_warn(core->dev, "session %u: buffers kept until the core is reset\n",
+			 sess->id);
+		for (i = 0; i < ARRAY_SIZE(sess->int_buffer); i++)
+			av1e_session_defer_buf(core, &sess->int_buffer[i]);
+		av1e_session_defer_buf(core, &sess->seq_hdr.buff);
+	}
+	mutex_unlock(&core->lock);
 
 	av1e_session_set_state(sess, AV1E_SESS_CREATED);
 
@@ -447,6 +820,11 @@ static bool av1e_session_transition(struct av1e_session *sess, enum av1e_session
 	return ok;
 }
 
+static bool av1e_session_pkt_has(struct av1e_hfi_pkt *pkt, size_t payload_size)
+{
+	return pkt->header.size >= sizeof(pkt->header) + sizeof(pkt->packet) + payload_size;
+}
+
 /* Handle one MsgQ packet. Runs in the IRQ thread. */
 void av1e_session_process_msg_pkt(struct av1e_core *core, struct av1e_hfi_pkt *pkt)
 {
@@ -484,6 +862,22 @@ void av1e_session_process_msg_pkt(struct av1e_core *core, struct av1e_hfi_pkt *p
 	dev_dbg(core->dev, "MsgQ: session %u type 0x%08x flags 0x%x\n", sess_id, type, flags);
 
 	switch (type) {
+	case HFI_CMD_SESSION_GET_SEQ_HEADER:
+		if (!av1e_session_pkt_has(pkt, sizeof(pkt->seq_hdr_done))) {
+			dev_err(core->dev, "session %u: short seq header reply, flags 0x%x\n",
+				sess_id, flags);
+			break;
+		}
+		if (!ok) {
+			dev_err(core->dev, "session %u: seq header error 0x%x flags 0x%x\n",
+				sess_id, pkt->seq_hdr_done.error_type, flags);
+			break;
+		}
+		WRITE_ONCE(sess->seq_hdr.len, min(pkt->seq_hdr_done.seq_header_size,
+						  sess->seq_hdr.buff_size));
+		dev_dbg(core->dev, "session %u: seq header %u bytes\n", sess_id,
+			sess->seq_hdr.len);
+		break;
 	case HFI_CMD_OPEN:
 		if (!ok)
 			av1e_session_error(sess);

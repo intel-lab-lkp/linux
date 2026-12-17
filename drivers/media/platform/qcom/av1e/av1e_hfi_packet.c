@@ -257,6 +257,7 @@ int av1e_hfi_build_cmd_buffer(struct av1e_hfi_data *hfi, u8 *scratch, u32 scratc
  * Build a packet with a multi-word payload. @payload depends on @cmd_prop:
  *
  *   HFI_PROP_LINEAR_STRIDE_SCANLINE	struct av1e_res_reqs
+ *   HFI_CMD_SESSION_GET_SEQ_HEADER	struct av1e_seq_hdr
  */
 int av1e_hfi_build_multi_payload(struct av1e_hfi_data *hfi, u8 *scratch, u32 scratch_size,
 				 u32 cmd_prop, const void *payload, u32 sess_id)
@@ -265,6 +266,7 @@ int av1e_hfi_build_multi_payload(struct av1e_hfi_data *hfi, u8 *scratch, u32 scr
 	u32 pkt_size = AV1E_HFI_HEADER_SIZE + AV1E_HFI_PACKET_SIZE;
 	u32 host_flags = HFI_HOST_FLAGS_NONE;
 	const struct av1e_res_reqs *res_req;
+	const struct av1e_seq_hdr *seq_hdr;
 	u32 payload_info;
 	int ret;
 
@@ -278,6 +280,18 @@ int av1e_hfi_build_multi_payload(struct av1e_hfi_data *hfi, u8 *scratch, u32 scr
 		payload_info = HFI_PAYLOAD_64_PACKED;
 		pkt->payload[0] = (res_req->stride[1] << 16) | res_req->height[1];
 		pkt->payload[1] = (res_req->stride[3] << 16) | res_req->height[3];
+		break;
+	case HFI_CMD_SESSION_GET_SEQ_HEADER:
+		seq_hdr = payload;
+		pkt_size += sizeof(pkt->seq_header);
+		payload_info = HFI_PAYLOAD_STRUCTURE;
+		host_flags = HFI_HOST_FLAGS_RESPONSE_REQUIRED;
+		memset(&pkt->seq_header, 0, sizeof(pkt->seq_header));
+		pkt->seq_header.size = sizeof(pkt->seq_header);
+		pkt->seq_header.seq_header_buffer = seq_hdr->buff.daddr;
+		pkt->seq_header.seq_header_buff_size = seq_hdr->buff_size;
+		pkt->seq_header.seq_header_done = seq_hdr->done_buff;
+		pkt->seq_header.seq_header_done_size = seq_hdr->done_buff_size;
 		break;
 	default:
 		return -EOPNOTSUPP;
