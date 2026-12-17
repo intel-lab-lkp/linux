@@ -2838,7 +2838,6 @@ out_garbage:
 	clnt->cl_stats->rpcgarbage++;
 	if (task->tk_garb_retry) {
 		task->tk_garb_retry--;
-		task->tk_action = call_encode;
 		return -EAGAIN;
 	}
 out_err:
@@ -2904,7 +2903,6 @@ out_msg_denied:
 			break;
 		task->tk_garb_retry--;
 		trace_rpc__bad_creds(task);
-		task->tk_action = call_encode;
 		return -EAGAIN;
 	case rpc_autherr_tooweak:
 		trace_rpc__auth_tooweak(task);
