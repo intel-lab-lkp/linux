@@ -1,0 +1,245 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/media/qcom,glymur-av1e.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Qualcomm Glymur SoC AV1 video encoder
+
+maintainers:
+  - Dipayaan Roy <dipayaan.roy@oss.qualcomm.com>
+
+description:
+  The AV1E block on Qualcomm Glymur SoC is an AV1 encode accelerator. It has
+  its own clock controller, power domain and firmware, which runs on the block
+  and is loaded and authenticated by the secure world.
+
+properties:
+  compatible:
+    const: qcom,glymur-av1e
+
+  reg:
+    items:
+      - description: Wrapper, top level and NoC registers
+      - description: UBWC read client registers
+      - description: Encoder core registers
+
+  reg-names:
+    items:
+      - const: top-noc
+      - const: ubwc-rd
+      - const: ps
+
+  clocks:
+    items:
+      - description: GCC AXI clock of the encoder
+      - description: GCC QMIP AHB clock of the encoder
+      - description: Register interface clock
+      - description: Encoder core clock
+      - description: Encoder core AXI clock
+      - description: NoC XO clock
+      - description: GDSC NoC AHB clock
+      - description: NoC core AXI clock
+      - description: NoC AHB clock
+      - description: Encoder core APB clock
+
+  clock-names:
+    items:
+      - const: axi
+      - const: qmip-ahb
+      - const: iface
+      - const: core
+      - const: core-axi
+      - const: noc-xo
+      - const: gdsc-noc-ahb
+      - const: noc-core-axi
+      - const: noc-ahb
+      - const: core-apb
+
+  interconnects:
+    maxItems: 2
+
+  interconnect-names:
+    items:
+      - const: cpu-cfg
+      - const: video-mem
+
+  interrupts:
+    maxItems: 1
+
+  iommus:
+    maxItems: 1
+
+  memory-region:
+    maxItems: 1
+    description: Carveout the firmware is loaded into.
+
+  firmware-name:
+    maxItems: 1
+
+  operating-points-v2: true
+
+  opp-table:
+    type: object
+
+  power-domains:
+    items:
+      - description: Encoder core GDSC
+      - description: MMCX power domain
+      - description: MXC power domain
+
+  power-domain-names:
+    items:
+      - const: core
+      - const: mmcx
+      - const: mxc
+
+  resets:
+    items:
+      - description: Encoder core clock reset
+      - description: Encoder core AXI clock reset
+      - description: GDSC NoC AHB clock reset
+      - description: NoC core AXI clock reset
+      - description: NoC XO clock reset
+
+  reset-names:
+    items:
+      - const: core
+      - const: core-axi
+      - const: gdsc-noc-ahb
+      - const: noc-core-axi
+      - const: noc-xo
+
+  video-firmware:
+    type: object
+    additionalProperties: false
+    description:
+      Stream ID of the firmware. When the OS runs at EL2 it owns the SMMU and
+      has to map the firmware carveout for this stream before the secure world
+      takes the core out of reset. The stream needs a domain of its own, apart
+      from the one the OS uses for the encoder's DMA buffers, which a second
+      iommus entry in the parent cannot give, so it is described in this
+      child node. Not needed when a hypervisor manages the SMMU.
+    properties:
+      iommus:
+        maxItems: 1
+    required:
+      - iommus
+
+required:
+  - compatible
+  - reg
+  - reg-names
+  - clocks
+  - clock-names
+  - interconnects
+  - interconnect-names
+  - interrupts
+  - iommus
+  - memory-region
+  - operating-points-v2
+  - power-domains
+  - power-domain-names
+  - resets
+  - reset-names
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/clock/qcom,glymur-av1ecc.h>
+    #include <dt-bindings/clock/qcom,glymur-gcc.h>
+    #include <dt-bindings/interconnect/qcom,glymur-rpmh.h>
+    #include <dt-bindings/interconnect/qcom,icc.h>
+    #include <dt-bindings/interrupt-controller/arm-gic.h>
+    #include <dt-bindings/power/qcom,rpmhpd.h>
+
+    video-codec@15200000 {
+        compatible = "qcom,glymur-av1e";
+        reg = <0x15200000 0xc200>,
+              <0x15240000 0x4000>,
+              <0x15300000 0x100000>;
+        reg-names = "top-noc",
+                    "ubwc-rd",
+                    "ps";
+
+        clocks = <&gcc GCC_AV1E_AXI_CLK>,
+                 <&gcc GCC_QMIP_AV1E_AHB_CLK>,
+                 <&av1ecc AV1E_CC_AHB_CLK>,
+                 <&av1ecc AV1E_CC_AV1E_CORE_CLK>,
+                 <&av1ecc AV1E_CC_AV1E_CORE_AXI_CLK>,
+                 <&av1ecc AV1E_CC_AV1E_NOC_XO_CLK>,
+                 <&av1ecc AV1E_CC_AV1E_GDSC_NOC_AHB_CLK>,
+                 <&av1ecc AV1E_CC_AV1E_NOC_CORE_AXI_CLK>,
+                 <&av1ecc AV1E_CC_AV1E_NOC_AHB_CLK>,
+                 <&av1ecc AV1E_CC_AV1E_CORE_APB_CLK>;
+        clock-names = "axi",
+                      "qmip-ahb",
+                      "iface",
+                      "core",
+                      "core-axi",
+                      "noc-xo",
+                      "gdsc-noc-ahb",
+                      "noc-core-axi",
+                      "noc-ahb",
+                      "core-apb";
+
+        interconnects = <&hsc_noc MASTER_APPSS_PROC QCOM_ICC_TAG_ACTIVE_ONLY
+                         &config_noc SLAVE_AV1_ENC_CFG QCOM_ICC_TAG_ACTIVE_ONLY>,
+                        <&mmss_noc MASTER_AV1_ENC QCOM_ICC_TAG_ALWAYS
+                         &mc_virt SLAVE_EBI1 QCOM_ICC_TAG_ALWAYS>;
+        interconnect-names = "cpu-cfg",
+                             "video-mem";
+
+        interrupts = <GIC_SPI 739 IRQ_TYPE_LEVEL_HIGH>;
+
+        iommus = <&apps_smmu 0x1880 0x0>;
+
+        memory-region = <&av1e_mem>;
+
+        operating-points-v2 = <&av1e_opp_table>;
+
+        power-domains = <&av1ecc AV1E_CC_CORE_GDSC>,
+                        <&rpmhpd RPMHPD_MMCX>,
+                        <&rpmhpd RPMHPD_MXC>;
+        power-domain-names = "core",
+                             "mmcx",
+                             "mxc";
+
+        resets = <&av1ecc AV1E_CC_AV1E_CORE_CLK_ARES>,
+                 <&av1ecc AV1E_CC_AV1E_CORE_AXI_CLK_ARES>,
+                 <&av1ecc AV1E_CC_AV1E_GDSC_NOC_AHB_CLK_ARES>,
+                 <&av1ecc AV1E_CC_AV1E_NOC_CORE_AXI_CLK_ARES>,
+                 <&av1ecc AV1E_CC_AV1E_NOC_XO_CLK_ARES>;
+        reset-names = "core",
+                      "core-axi",
+                      "gdsc-noc-ahb",
+                      "noc-core-axi",
+                      "noc-xo";
+
+        av1e_opp_table: opp-table {
+            compatible = "operating-points-v2";
+
+            opp-300000000 {
+                opp-hz = /bits/ 64 <300000000 300000000 300000000>;
+                required-opps = <&rpmhpd_opp_low_svs>,
+                                <&rpmhpd_opp_low_svs>;
+            };
+
+            opp-400000000 {
+                opp-hz = /bits/ 64 <400000000 400000000 400000000>;
+                required-opps = <&rpmhpd_opp_svs_l1>,
+                                <&rpmhpd_opp_svs_l1>;
+            };
+
+            opp-600000000 {
+                opp-hz = /bits/ 64 <600000000 600000000 600000000>;
+                required-opps = <&rpmhpd_opp_turbo>,
+                                <&rpmhpd_opp_turbo>;
+            };
+        };
+
+        video-firmware {
+            iommus = <&apps_smmu 0x1882 0x0>;
+        };
+    };
