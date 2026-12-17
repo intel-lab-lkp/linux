@@ -1466,6 +1466,126 @@ unlock:
 	return ret;
 }
 
+static int av1e_g_selection(struct file *filp, void *fh, struct v4l2_selection *s)
+{
+	struct av1e_inst *inst = av1e_file_to_inst(filp);
+
+	if (s->type != V4L2_BUF_TYPE_VIDEO_OUTPUT)
+		return -EINVAL;
+
+	mutex_lock(&inst->lock);
+	switch (s->target) {
+	case V4L2_SEL_TGT_CROP:
+		s->r = inst->crop;
+		break;
+	case V4L2_SEL_TGT_CROP_DEFAULT:
+	case V4L2_SEL_TGT_CROP_BOUNDS:
+		s->r.left = 0;
+		s->r.top = 0;
+		s->r.width = inst->in_width;
+		s->r.height = inst->in_height;
+		break;
+	default:
+		mutex_unlock(&inst->lock);
+		return -EINVAL;
+	}
+	mutex_unlock(&inst->lock);
+
+	return 0;
+}
+
+static int av1e_s_selection(struct file *filp, void *fh, struct v4l2_selection *s)
+{
+	struct av1e_inst *inst = av1e_file_to_inst(filp);
+	u32 min_w, max_w, min_h, max_h;
+	int ret = 0;
+
+	if (s->type != V4L2_BUF_TYPE_VIDEO_OUTPUT || s->target != V4L2_SEL_TGT_CROP)
+		return -EINVAL;
+
+	av1e_dim_limits(inst->core, &min_w, &max_w, &min_h, &max_h);
+
+	mutex_lock(&inst->lock);
+	/* The crop sets the CAPTURE size, as S_FMT it waits for the CAPTURE buffers to go */
+	if (vb2_is_streaming(v4l2_m2m_get_src_vq(inst->fh.m2m_ctx)) ||
+	    vb2_is_busy(v4l2_m2m_get_dst_vq(inst->fh.m2m_ctx))) {
+		ret = -EBUSY;
+		goto unlock;
+	}
+
+	/* The FW encodes from the top left corner of the input */
+	s->r.left = 0;
+	s->r.top = 0;
+	/* Clamp first, ALIGN() of a huge size wraps. The input size is even */
+	s->r.width = ALIGN(clamp(s->r.width, min(min_w, inst->in_width), inst->in_width), 2);
+	s->r.height = ALIGN(clamp(s->r.height, min(min_h, inst->in_height), inst->in_height), 2);
+	inst->crop = s->r;
+	inst->fmt_dst.width = s->r.width;
+	inst->fmt_dst.height = s->r.height;
+unlock:
+	mutex_unlock(&inst->lock);
+
+	return ret;
+}
+
+static int av1e_g_parm(struct file *filp, void *fh, struct v4l2_streamparm *a)
+{
+	struct av1e_inst *inst = av1e_file_to_inst(filp);
+
+	if (a->type != V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE)
+		return -EINVAL;
+
+	mutex_lock(&inst->lock);
+	a->parm.output.capability = V4L2_CAP_TIMEPERFRAME;
+	a->parm.output.timeperframe = inst->timeperframe;
+	mutex_unlock(&inst->lock);
+
+	return 0;
+}
+
+static int av1e_s_parm(struct file *filp, void *fh, struct v4l2_streamparm *a)
+{
+	struct av1e_inst *inst = av1e_file_to_inst(filp);
+	struct v4l2_fract *tpf = &a->parm.output.timeperframe;
+	u32 max_q16 = inst->core->caps.max_frame_rate;
+	unsigned long flags;
+	u32 q16;
+
+	if (a->type != V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE)
+		return -EINVAL;
+
+	if (!tpf->numerator || !tpf->denominator) {
+		tpf->numerator = 1;
+		tpf->denominator = AV1E_DEF_FPS;
+	}
+
+	/* Report back the rate the FW gets, 1 fps up to the FW limit */
+	q16 = av1e_fps_q16(tpf);
+	if (q16 < 1 << 16) {
+		tpf->numerator = 1;
+		tpf->denominator = 1;
+		q16 = 1 << 16;
+	} else if (max_q16 && q16 > max_q16) {
+		tpf->numerator = 1 << 16;
+		tpf->denominator = max_q16;
+		q16 = max_q16;
+	}
+
+	mutex_lock(&inst->lock);
+	inst->timeperframe = *tpf;
+	a->parm.output.capability = V4L2_CAP_TIMEPERFRAME;
+
+	spin_lock_irqsave(&inst->buf_lock, flags);
+	if (inst->started) {
+		inst->dyn.frame_rate = q16;
+		inst->dyn.frame_rate_chng = true;
+	}
+	spin_unlock_irqrestore(&inst->buf_lock, flags);
+	mutex_unlock(&inst->lock);
+
+	return 0;
+}
+
 static int av1e_enum_framesizes(struct file *filp, void *fh, struct v4l2_frmsizeenum *fsize)
 {
 	struct av1e_inst *inst = av1e_file_to_inst(filp);
@@ -1666,6 +1786,10 @@ const struct v4l2_ioctl_ops av1e_v4l2_ioctl_ops_enc = {
 	.vidioc_try_fmt_vid_cap_mplane = av1e_try_fmt_vid_cap,
 	.vidioc_s_fmt_vid_out_mplane = av1e_s_fmt_vid_out,
 	.vidioc_s_fmt_vid_cap_mplane = av1e_s_fmt_vid_cap,
+	.vidioc_g_selection = av1e_g_selection,
+	.vidioc_s_selection = av1e_s_selection,
+	.vidioc_g_parm = av1e_g_parm,
+	.vidioc_s_parm = av1e_s_parm,
 	.vidioc_enum_framesizes = av1e_enum_framesizes,
 	.vidioc_reqbufs = v4l2_m2m_ioctl_reqbufs,
 	.vidioc_querybuf = v4l2_m2m_ioctl_querybuf,
