@@ -355,6 +355,68 @@ static size_t tcf_psp_get_fill_size(const struct tc_action *act)
 		+ nla_total_size(sizeof(u8)); /* TCA_PSP_ENC_TTL */
 }
 
+/* What an offloaded encap entry holds until its destructor */
+struct tcf_psp_offload {
+	struct psp_assoc	*pas;
+	struct ip_tunnel_info	tun;
+};
+
+static void tcf_psp_offload_destructor(void *priv)
+{
+	struct tcf_psp_offload *o = priv;
+
+	psp_assoc_put(o->pas);
+	kfree(o);
+}
+
+static int tcf_psp_offload_act_setup(struct tc_action *act, void *entry_data,
+				     u32 *index_inc, bool bind,
+				     struct netlink_ext_ack *extack)
+{
+	struct flow_action_entry *entry = entry_data;
+	struct tcf_psp *p = to_psp(act);
+	struct tcf_psp_offload *o = NULL;
+	struct tcf_psp_params *params;
+	bool encap;
+
+	/* Only in a filter, which goes to drivers which handle PSP */
+	if (!bind) {
+		NL_SET_ERR_MSG_MOD(extack, "psp can only be offloaded in a filter");
+		return -EOPNOTSUPP;
+	}
+
+	/* Only encap has an association and outer addresses to pass on */
+	rcu_read_lock();
+	params = rcu_dereference(p->params);
+	encap = params->psp_action == TCA_PSP_ACT_ENCAP;
+	if (encap) {
+		o = kzalloc_obj(*o, GFP_ATOMIC);
+		if (o) {
+			o->pas = psp_assoc_hold(params->pas);
+			o->tun = params->tun;
+		}
+	}
+	rcu_read_unlock();
+
+	if (encap && !o)
+		return -ENOMEM;
+
+	if (o) {
+		entry->id = FLOW_ACTION_PSP_ENCAP;
+		entry->psp.pas = o->pas;
+		entry->psp.tun_info = &o->tun;
+		entry->destructor = tcf_psp_offload_destructor;
+		entry->destructor_priv = o;
+	} else {
+		entry->id = FLOW_ACTION_PSP_DECAP;
+		entry->psp.pas = NULL;
+		entry->psp.tun_info = NULL;
+	}
+	*index_inc = 1;
+
+	return 0;
+}
+
 static struct tc_action_ops act_psp_ops = {
 	.kind		=	"psp",
 	.id		=	TCA_ID_PSP,
@@ -364,6 +426,7 @@ static struct tc_action_ops act_psp_ops = {
 	.init		=	tcf_psp_init,
 	.cleanup	=	tcf_psp_cleanup,
 	.get_fill_size	=	tcf_psp_get_fill_size,
+	.offload_act_setup =	tcf_psp_offload_act_setup,
 	.size		=	sizeof(struct tcf_psp),
 };
 MODULE_ALIAS_NET_ACT("psp");

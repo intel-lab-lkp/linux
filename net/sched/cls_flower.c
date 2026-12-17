@@ -462,7 +462,8 @@ static void fl_hw_destroy_filter(struct tcf_proto *tp, struct cls_fl_filter *f,
 /* Whether a rule needs drivers which handle PSP to be offloaded */
 static bool fl_rule_uses_psp(const struct flow_rule *rule)
 {
-	return flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_PSP);
+	return flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_PSP) ||
+	       flow_action_has_psp(&rule->action);
 }
 
 static int fl_hw_replace_filter(struct tcf_proto *tp,

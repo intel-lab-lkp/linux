@@ -6,6 +6,8 @@
 #include <linux/netlink.h>
 #include <net/flow_dissector.h>
 
+struct psp_assoc;
+
 struct flow_match {
 	struct flow_dissector	*dissector;
 	void			*mask;
@@ -190,6 +192,8 @@ enum flow_action_id {
 	FLOW_ACTION_VLAN_PUSH_ETH,
 	FLOW_ACTION_VLAN_POP_ETH,
 	FLOW_ACTION_CONTINUE,
+	FLOW_ACTION_PSP_ENCAP,
+	FLOW_ACTION_PSP_DECAP,
 	NUM_FLOW_ACTIONS,
 };
 
@@ -335,6 +339,14 @@ struct flow_action_entry {
 		struct {				/* FLOW_ACTION_PPPOE_PUSH */
 			u16		sid;
 		} pppoe;
+		struct {				/* FLOW_ACTION_PSP_ENCAP/DECAP */
+			/* encap: Tx association, referenced until the
+			 * entry's destructor, and the outer header. NULL
+			 * for decap.
+			 */
+			struct psp_assoc *pas;
+			const struct ip_tunnel_info *tun_info;
+		} psp;
 	};
 	struct flow_action_cookie *user_cookie; /* user defined action cookie */
 };
@@ -370,6 +382,19 @@ static inline bool flow_action_is_last_entry(const struct flow_action *action,
         for (__i = 0, __act = &(__actions)->entries[0];			\
 	     __i < (__actions)->num_entries;				\
 	     __act = &(__actions)->entries[++__i])
+
+/* Whether @action has a psp action, see flow_block_offload.psp_offload */
+static inline bool flow_action_has_psp(const struct flow_action *action)
+{
+	const struct flow_action_entry *act;
+	int i;
+
+	flow_action_for_each(i, act, action)
+		if (act->id == FLOW_ACTION_PSP_ENCAP ||
+		    act->id == FLOW_ACTION_PSP_DECAP)
+			return true;
+	return false;
+}
 
 static inline bool
 flow_action_mixed_hw_stats_check(const struct flow_action *action,
