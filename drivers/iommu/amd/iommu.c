@@ -25,6 +25,7 @@
 #include <linux/delay.h>
 #include <linux/amd-iommu.h>
 #include <linux/notifier.h>
+#include <linux/rcupdate.h>
 #include <linux/export.h>
 #include <linux/irq.h>
 #include <linux/irqchip/irq-msi-lib.h>
@@ -1053,6 +1054,34 @@ int amd_iommu_register_ga_log_notifier(int (*notifier)(u32))
 }
 EXPORT_SYMBOL(amd_iommu_register_ga_log_notifier);
 
+static void (* __rcu iommu_ga_log_overflow_notifier)(void);
+
+void amd_iommu_register_ga_log_overflow_notifier(void (*notifier)(void))
+{
+	rcu_assign_pointer(iommu_ga_log_overflow_notifier, notifier);
+	if (!notifier)
+		synchronize_rcu();
+}
+EXPORT_SYMBOL_GPL(amd_iommu_register_ga_log_overflow_notifier);
+
+static void iommu_notify_ga_log_overflow(void)
+{
+	void (*notifier)(void);
+
+	rcu_read_lock();
+	notifier = rcu_dereference(iommu_ga_log_overflow_notifier);
+	if (notifier)
+		notifier();
+	rcu_read_unlock();
+}
+
+static void amd_iommu_ga_log_overflow_handler(struct amd_iommu *iommu)
+{
+	amd_iommu_restart_ga_log(iommu);
+	/* Dropped entries still leave their interrupts pending in vAPIC IRR. */
+	iommu_notify_ga_log_overflow();
+}
+
 static void iommu_poll_ga_log(struct amd_iommu *iommu)
 {
 	u32 head, tail;
@@ -1169,7 +1198,7 @@ irqreturn_t amd_iommu_int_thread_galog(int irq, void *data)
 #ifdef CONFIG_IRQ_REMAP
 	amd_iommu_handle_irq(data, "GA", MMIO_STATUS_GALOG_INT_MASK,
 			     MMIO_STATUS_GALOG_OVERFLOW_MASK,
-			     iommu_poll_ga_log, amd_iommu_restart_ga_log);
+			     iommu_poll_ga_log, amd_iommu_ga_log_overflow_handler);
 #endif
 
 	return IRQ_HANDLED;
