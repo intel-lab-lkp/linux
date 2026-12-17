@@ -23,9 +23,65 @@
  */
 
 #include <linux/dma-mapping.h>
+#include <linux/slab.h>
 
 #include "av1e_core.h"
 #include "av1e_hfi_queue.h"
+
+static int av1e_hfi_queue_try_write(struct av1e_iface_q_info *q, const u8 *pkt)
+{
+	struct av1e_hfi_queue_header *qhdr = q->qhdr;
+	u32 pkt_size, read_idx, write_idx, empty_space, new_write_idx;
+	u32 q_size = q->q_size;
+	u8 *qstart = q->kva;
+
+	pkt_size = *(const u32 *)pkt;
+	if (!pkt_size)
+		return -EINVAL;
+
+	read_idx = READ_ONCE(qhdr->qheader_read_idx);
+	write_idx = qhdr->qheader_write_idx;
+
+	if (read_idx >= q_size || write_idx >= q_size)
+		return -EINVAL;
+
+	empty_space = (write_idx >= read_idx) ?
+		      (q_size - (write_idx - read_idx)) : (read_idx - write_idx);
+	if (empty_space <= pkt_size) {
+		/* No room: ask the FW for an interrupt once it reads from the queue */
+		WRITE_ONCE(qhdr->qheader_tx_req, 1);
+		return -ENOSPC;
+	}
+
+	/* There is room, the FW need not interrupt the host when it reads */
+	WRITE_ONCE(qhdr->qheader_tx_req, 0);
+
+	new_write_idx = write_idx + pkt_size;
+	if (new_write_idx < q_size) {
+		memcpy(qstart + write_idx, pkt, pkt_size);
+	} else {
+		new_write_idx -= q_size;
+		memcpy(qstart + write_idx, pkt, pkt_size - new_write_idx);
+		memcpy(qstart, pkt + pkt_size - new_write_idx, new_write_idx);
+	}
+
+	/* The packet is written before the write index */
+	wmb();
+	WRITE_ONCE(qhdr->qheader_write_idx, new_write_idx);
+
+	return 0;
+}
+
+/*
+ * This does not ring the doorbell; callers raise HOST_INT_REQ once after
+ * queueing all packets of a command (e.g. av1e_hfi_send_sys_init()).
+ */
+int av1e_hfi_cmdq_write(struct av1e_core *core, const void *pkt)
+{
+	lockdep_assert_held(&core->lock);
+
+	return av1e_hfi_queue_try_write(&core->hfi.queue[AV1E_IFACEQ_CMDQ], pkt);
+}
 
 #define AV1E_SFR_BUFFER_SIZE			0x1000
 
@@ -60,6 +116,12 @@ int av1e_hfi_queues_allocate(struct av1e_core *core)
 					 GFP_KERNEL, DMA_ATTR_WRITE_COMBINE);
 	if (!hfi->alloc_kva)
 		return -ENOMEM;
+
+	hfi->cmd_scratch = kzalloc(AV1E_HFI_SCRATCH_SIZE, GFP_KERNEL);
+	if (!hfi->cmd_scratch) {
+		av1e_hfi_queues_deallocate(core);
+		return -ENOMEM;
+	}
 
 	return 0;
 }
@@ -105,6 +167,9 @@ void av1e_hfi_queues_init(struct av1e_core *core)
 	hfi->sfr_buffer.kva = hfi->alloc_kva + qinfo->sfr_offset;
 	*(u32 *)hfi->sfr_buffer.kva = qinfo->sfr_buffer_size;
 
+	hfi->curr_header_id = 0;
+	hfi->curr_packet_id = 0;
+
 	/* Queue headers must be visible before the address is given to the VPU */
 	wmb();
 }
@@ -112,6 +177,9 @@ void av1e_hfi_queues_init(struct av1e_core *core)
 void av1e_hfi_queues_deallocate(struct av1e_core *core)
 {
 	struct av1e_hfi_data *hfi = &core->hfi;
+
+	kfree(hfi->cmd_scratch);
+	hfi->cmd_scratch = NULL;
 
 	if (hfi->alloc_kva)
 		dma_free_attrs(core->dev, hfi->alloc_size, hfi->alloc_kva,

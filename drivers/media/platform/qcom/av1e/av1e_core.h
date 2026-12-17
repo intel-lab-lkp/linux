@@ -19,6 +19,9 @@ struct icc_bulk_data;
 struct iommu_domain;
 struct qcom_pas_context;
 
+/* Size of the HFI scratch buffers */
+#define AV1E_HFI_SCRATCH_SIZE			4096
+
 /* enum av1e_core_state - core life cycle */
 enum av1e_core_state {
 	AV1E_CORE_DEINIT,
@@ -59,6 +62,7 @@ struct av1e_hfi_queue_info {
  *
  * @alloc_kva/@alloc_daddr/@alloc_size: one DMA buffer, laid out as drawn in
  *	av1e_hfi_queue.c.
+ * @cmd_scratch: CmdQ packet build buffer.
  */
 struct av1e_hfi_data {
 	struct av1e_hfi_queue_info queue_info;
@@ -67,6 +71,15 @@ struct av1e_hfi_data {
 	size_t alloc_size;
 	struct av1e_iface_q_info queue[AV1E_IFACEQ_NUMQ];
 	struct av1e_hfi_buf sfr_buffer;
+	u8 *cmd_scratch;
+	u32 curr_header_id;
+	u32 curr_packet_id;
+};
+
+/* HFI interface versions of the host and the firmware */
+struct av1e_intf_ver {
+	u32 host_intf_ver;
+	u32 engine_intf_ver;
 };
 
 /* struct av1e_vpu_info - VPU identification read at boot, kept for logging */
@@ -126,6 +139,7 @@ struct av1e_soc_data {
  * @fw_iommu_domain: @fw_dev IOMMU domain, carveout mapped at IOVA 0
  * @pas_ctx: TZ PAS context for the firmware image
  * @lock: serialises core init/deinit.
+ *	CmdQ writes are made under it too.
  * @state: written under @lock.
  * @removed: the platform device is gone, under @lock. The core itself lives
  *	until the last file is closed (@v4l2_dev release), but the hardware
@@ -154,6 +168,7 @@ struct av1e_core {
 	bool removed;
 	bool powered;
 	struct av1e_hfi_data hfi;
+	struct av1e_intf_ver intf_ver;
 	struct av1e_vpu_info vpu_info;
 };
 

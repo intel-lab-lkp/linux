@@ -14,6 +14,7 @@
 
 #include "av1e_core.h"
 #include "av1e_firmware.h"
+#include "av1e_hfi_command.h"
 #include "av1e_hfi_queue.h"
 #include "av1e_vpu_common.h"
 
@@ -77,9 +78,24 @@ static void av1e_core_vpu_deinit(struct av1e_core *core)
  */
 static int av1e_core_hwl_start(struct av1e_core *core, const struct firmware *fw)
 {
+	int ret;
+
 	av1e_hfi_queues_init(core);
 
-	return av1e_core_vpu_init(core, fw);
+	ret = av1e_core_vpu_init(core, fw);
+	if (ret)
+		return ret;
+
+	ret = av1e_hfi_send_sys_init(core);
+	if (ret)
+		goto err_vpu_deinit;
+
+	return 0;
+
+err_vpu_deinit:
+	av1e_core_vpu_deinit(core);
+
+	return ret;
 }
 
 static int av1e_core_power_on(struct av1e_core *core)

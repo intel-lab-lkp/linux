@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+ */
+
+/*
+ * Host to FW HFI commands.
+ *
+ * All senders build into hfi.cmd_scratch and must be called with core->lock
+ * held.
+ */
+
+#include <linux/lockdep.h>
+
+#include "av1e_core.h"
+#include "av1e_hfi_command.h"
+#include "av1e_hfi_packet.h"
+#include "av1e_hfi_queue.h"
+#include "av1e_vpu_common.h"
+
+int av1e_hfi_send_cmd_prop(struct av1e_core *core, u32 cmd_prop, u32 payload, u32 sess_id)
+{
+	struct av1e_hfi_data *hfi = &core->hfi;
+	int ret;
+
+	lockdep_assert_held(&core->lock);
+
+	ret = av1e_hfi_build_cmd_prop(hfi, hfi->cmd_scratch, AV1E_HFI_SCRATCH_SIZE,
+				      cmd_prop, payload, sess_id);
+	if (ret) {
+		dev_err(core->dev, "build HFI 0x%08x failed %d\n", cmd_prop, ret);
+		return ret;
+	}
+
+	ret = av1e_hfi_cmdq_write(core, hfi->cmd_scratch);
+	if (ret)
+		dev_err(core->dev, "send HFI 0x%08x failed %d\n", cmd_prop, ret);
+
+	return ret;
+}
+
+/*
+ * Queue HFI_CMD_INIT, HFI_PROP_INTERFACE_VERSION and HFI_PROP_CODEC_CAPS as
+ * three separate packets and raise a single host interrupt.
+ * The responses are collected by av1e_hfi_handle_sys_init_resp().
+ */
+int av1e_hfi_send_sys_init(struct av1e_core *core)
+{
+	int ret;
+
+	lockdep_assert_held(&core->lock);
+
+	ret = av1e_hfi_send_cmd_prop(core, HFI_CMD_INIT, HFI_VIDEO_ARCH_DX, 0);
+	if (ret)
+		return ret;
+
+	core->intf_ver.host_intf_ver = ((HFI_INTERFACE_MAJOR_VERSION << 16) & 0xffff0000) |
+				       (HFI_INTERFACE_MINOR_VERSION & 0x0000ffff);
+	ret = av1e_hfi_send_cmd_prop(core, HFI_PROP_INTERFACE_VERSION,
+				     core->intf_ver.host_intf_ver, 0);
+	if (ret)
+		return ret;
+
+	ret = av1e_hfi_send_cmd_prop(core, HFI_PROP_CODEC_CAPS, 0, 0);
+	if (ret)
+		return ret;
+
+	av1e_vpu_host_int_req(core);
+
+	return 0;
+}

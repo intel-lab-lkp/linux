@@ -16,6 +16,84 @@
 
 #include <linux/types.h>
 
+#define HFI_INTERFACE_MAJOR_VERSION			3
+#define HFI_INTERFACE_MINOR_VERSION			0
+
+/* HFI_HOST_FLAGS_* (hfi_packet.flags, host to firmware) */
+#define HFI_HOST_FLAGS_NONE				0x00000000
+#define HFI_HOST_FLAGS_INTR_REQUIRED			0x00000001
+#define HFI_HOST_FLAGS_RESPONSE_REQUIRED		0x00000002
+#define HFI_HOST_FLAGS_NON_DISCARDABLE			0x00000004
+#define HFI_HOST_FLAGS_GET_PROPERTY			0x00000008
+#define HFI_HOST_FLAGS_CB_NON_SECURE			0x00000010
+#define HFI_HOST_FLAGS_CB_SECURE_PIXEL			0x00000020
+#define HFI_HOST_FLAGS_CB_SECURE_BITSTREAM		0x00000040
+#define HFI_HOST_FLAGS_CB_SECURE_NON_PIXEL		0x00000080
+#define HFI_HOST_FLAGS_CB_NON_SECURE_PIXEL		0x00000100
+
+/* HFI_PAYLOAD_* (hfi_packet.payload_info) */
+#define HFI_PAYLOAD_NONE				0x0
+#define HFI_PAYLOAD_U32					0x1
+#define HFI_PAYLOAD_S32					0x2
+#define HFI_PAYLOAD_U64					0x3
+#define HFI_PAYLOAD_S64					0x4
+#define HFI_PAYLOAD_STRUCTURE				0x5
+#define HFI_PAYLOAD_BLOB				0x6
+#define HFI_PAYLOAD_STRING				0x7
+#define HFI_PAYLOAD_Q16					0x8
+#define HFI_PAYLOAD_U32_ENUM				0x9
+#define HFI_PAYLOAD_32_PACKED				0xa
+#define HFI_PAYLOAD_U32_ARRAY				0xb
+#define HFI_PAYLOAD_S32_ARRAY				0xc
+#define HFI_PAYLOAD_64_PACKED				0xd
+
+/* HFI_PORT_* (ports are not used) */
+#define HFI_PORT_NONE					0x00000000
+#define HFI_PORT_BITSTREAM				0x00000001
+#define HFI_PORT_RAW					0x00000002
+
+#define HFI_CMD_BEGIN					0x01000000
+#define HFI_CMD_INIT					0x01000001
+#define HFI_CMD_END					0x01ffffff
+
+/* HFI_VIDEO_ARCH_* (HFI_CMD_INIT payload) */
+#define HFI_VIDEO_ARCH_LX				0x1
+#define HFI_VIDEO_ARCH_DX				0x2
+
+#define HFI_PROP_INTERFACE_VERSION			0x06000002
+#define HFI_PROP_CODEC_CAPS				0x06000003
+
+/* struct hfi_header */
+struct av1e_hfi_header {
+	u32 size;
+	u32 session_id;
+	u32 header_id;
+	u32 reserved[4];
+	u32 num_packets;
+};
+
+/* struct hfi_packet */
+struct av1e_hfi_packet {
+	u32 size;
+	u32 type;
+	u32 flags;
+	u32 payload_info;
+	u32 port;
+	u32 packet_id;
+	u32 reserved[2];
+};
+
+/*
+ * A single-packet HFI message: header, packet, then the payload.
+ */
+struct av1e_hfi_pkt {
+	struct av1e_hfi_header header;
+	struct av1e_hfi_packet packet;
+	union {
+		u32 payload[16];
+	};
+};
+
 /* Queue indexes in the queue table */
 #define AV1E_IFACEQ_NUMQ				3
 #define AV1E_IFACEQ_CMDQ				0
