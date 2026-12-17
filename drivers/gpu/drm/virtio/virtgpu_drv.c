@@ -163,6 +163,20 @@ static void virtio_gpu_config_changed(struct virtio_device *vdev)
 	schedule_work(&vgdev->config_changed_work);
 }
 
+static int virtio_gpu_validate(struct virtio_device *vdev)
+{
+	/*
+	 * A resource's backing pages are memory a request refers to, and a
+	 * driver that negotiates VIRTIO_F_DMB places that memory in the
+	 * region the device owns.  virtio_gpu_object_shmem_init() attaches
+	 * ordinary shmem pages instead, so decline the feature rather than
+	 * hand the device addresses it cannot reach.
+	 */
+	__virtio_clear_bit(vdev, VIRTIO_F_DMB);
+
+	return 0;
+}
+
 static struct virtio_device_id id_table[] = {
 	{ VIRTIO_ID_GPU, VIRTIO_DEV_ANY_ID },
 	{ 0 },
@@ -269,6 +283,7 @@ static struct virtio_driver virtio_gpu_driver = {
 	.feature_table_size = ARRAY_SIZE(features),
 	.driver.name = KBUILD_MODNAME,
 	.id_table = id_table,
+	.validate = virtio_gpu_validate,
 	.probe = virtio_gpu_probe,
 	.remove = virtio_gpu_remove,
 	.shutdown = virtio_gpu_shutdown,
