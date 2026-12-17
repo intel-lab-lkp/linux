@@ -510,11 +510,16 @@ em_cpufreq_update_efficiencies(struct device *dev, struct em_perf_state *table)
 	}
 
 	for (i = 0; i < pd->nr_perf_states; i++) {
+		int ret;
+
 		if (!(table[i].flags & EM_PERF_STATE_INEFFICIENT))
 			continue;
 
-		if (!cpufreq_table_set_inefficient(policy, table[i].frequency))
+		ret = cpufreq_table_set_inefficient(policy, table[i].frequency);
+		if (!ret)
 			found++;
+		else if (ret == -EOPNOTSUPP)
+			table[i].flags &= ~EM_PERF_STATE_INEFFICIENT;
 	}
 
 	cpufreq_cpu_put(policy);

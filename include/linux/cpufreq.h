@@ -1131,28 +1131,42 @@ static inline int cpufreq_table_count_valid_entries(const struct cpufreq_policy 
  *
  * The &struct cpufreq_policy must use a sorted frequency table
  *
- * Return:	%0 on success or a negative errno code
+ * Return:	%0 on success, %-EOPNOTSUPP if the frequency is the highest
+ *		non-boost one, which is never marked inefficient, or %-EINVAL
+ *		otherwise
  */
 
 static inline int
 cpufreq_table_set_inefficient(struct cpufreq_policy *policy,
 			      unsigned int frequency)
 {
-	struct cpufreq_frequency_table *pos;
+	struct cpufreq_frequency_table *pos, *target = NULL;
+	unsigned int max_nonboost = 0;
 
 	/* Not supported */
 	if (policy->freq_table_sorted == CPUFREQ_TABLE_UNSORTED)
 		return -EINVAL;
 
 	cpufreq_for_each_valid_entry(pos, policy->freq_table) {
-		if (pos->frequency == frequency) {
-			pos->flags |= CPUFREQ_INEFFICIENT_FREQ;
-			policy->efficiencies_available = true;
-			return 0;
-		}
+		if (!target && pos->frequency == frequency)
+			target = pos;
+
+		if (!(pos->flags & CPUFREQ_BOOST_FREQ) &&
+		    pos->frequency > max_nonboost)
+			max_nonboost = pos->frequency;
 	}
 
-	return -EINVAL;
+	if (!target)
+		return -EINVAL;
+
+	if (!(target->flags & CPUFREQ_BOOST_FREQ) &&
+	    target->frequency == max_nonboost)
+		return -EOPNOTSUPP;
+
+	target->flags |= CPUFREQ_INEFFICIENT_FREQ;
+	policy->efficiencies_available = true;
+
+	return 0;
 }
 
 static inline int parse_perf_domain(int cpu, const char *list_name,
