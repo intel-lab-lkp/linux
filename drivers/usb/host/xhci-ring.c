@@ -2479,6 +2479,9 @@ static void process_isoc_td(struct xhci_hcd *xhci, struct xhci_virt_ep *ep,
 	requested = frame->length;
 	remaining = EVENT_TRB_LEN(le32_to_cpu(event->transfer_len));
 	ep_trb_len = TRB_LEN(le32_to_cpu(ep_trb->generic.field[2]));
+	/* Event Data reports the bytes transferred by the TD, see xHCI 4.11.5.2 */
+	if (le32_to_cpu(event->flags) & EVENT_DATA)
+		remaining = requested - min(requested, remaining);
 
 	/* handle completion code */
 	switch (trb_comp_code) {
@@ -2747,7 +2750,8 @@ static int handle_tx_event(struct xhci_hcd *xhci,
 	 * transfer type
 	 */
 	case COMP_SUCCESS:
-		if (EVENT_TRB_LEN(le32_to_cpu(event->transfer_len)) != 0) {
+		if (EVENT_TRB_LEN(le32_to_cpu(event->transfer_len)) != 0 &&
+		    !(le32_to_cpu(event->flags) & EVENT_DATA)) {
 			trb_comp_code = COMP_SHORT_PACKET;
 			xhci_dbg(xhci, "Successful completion on short TX for slot %u ep %u with last td comp code %d\n",
 				 slot_id, ep_index, ep_ring->old_trb_comp_code);
@@ -3462,6 +3466,13 @@ static unsigned int count_sg_trbs_needed(struct urb *urb)
 	return num_trbs;
 }
 
+/* Request isochronous IN events from Event Data TRBs to avoid missing events on ASM2142. */
+static bool xhci_isoc_event_data(struct xhci_hcd *xhci, struct urb *urb)
+{
+	return (xhci->quirks & XHCI_ISOC_IN_EVENT_DATA) && usb_urb_dir_in(urb) &&
+	       urb->dev->speed == USB_SPEED_SUPER;
+}
+
 static unsigned int count_isoc_trbs_needed(struct urb *urb, int i)
 {
 	u64 addr, len;
@@ -4143,6 +4154,7 @@ static bool trb_block_event_intr(struct xhci_hcd *xhci, int num_tds, int i,
 static int xhci_queue_isoc_tx(struct xhci_hcd *xhci, gfp_t mem_flags,
 		struct urb *urb, int slot_id, unsigned int ep_index)
 {
+	bool event_data = xhci_isoc_event_data(xhci, urb);
 	struct xhci_interrupter *ir;
 	struct xhci_ring *ep_ring;
 	struct urb_priv *urb_priv;
@@ -4204,7 +4216,8 @@ static int xhci_queue_isoc_tx(struct xhci_hcd *xhci, gfp_t mem_flags,
 		trbs_per_td = count_isoc_trbs_needed(urb, i);
 
 		ret = prepare_transfer(xhci, xhci->devs[slot_id], ep_index,
-				urb->stream_id, trbs_per_td, urb, i, mem_flags);
+				urb->stream_id, trbs_per_td + event_data, urb, i,
+				mem_flags);
 		if (ret < 0) {
 			if (i == 0)
 				return ret;
@@ -4245,15 +4258,14 @@ static int xhci_queue_isoc_tx(struct xhci_hcd *xhci, gfp_t mem_flags,
 					ep_ring->cycle_state;
 
 			/* Only set interrupt on short packet for IN EPs */
-			if (usb_urb_dir_in(urb))
+			if (usb_urb_dir_in(urb) && !event_data)
 				field |= TRB_ISP;
 
 			/* Set the chain bit for all except the last TRB  */
-			if (j < trbs_per_td - 1) {
-				more_trbs_coming = true;
+			more_trbs_coming = j < trbs_per_td - 1;
+			if (more_trbs_coming || event_data) {
 				field |= TRB_CHAIN;
 			} else {
-				more_trbs_coming = false;
 				td->end_trb = ep_ring->enqueue;
 				td->end_seg = ep_ring->enq_seg;
 				field |= TRB_IOC;
@@ -4280,7 +4292,7 @@ static int xhci_queue_isoc_tx(struct xhci_hcd *xhci, gfp_t mem_flags,
 				length_field |= TRB_TD_SIZE(remainder);
 			first_trb = false;
 
-			queue_trb(xhci, ep_ring, more_trbs_coming,
+			queue_trb(xhci, ep_ring, more_trbs_coming || event_data,
 				lower_32_bits(addr),
 				upper_32_bits(addr),
 				length_field,
@@ -4289,6 +4301,23 @@ static int xhci_queue_isoc_tx(struct xhci_hcd *xhci, gfp_t mem_flags,
 
 			addr += trb_buff_len;
 			td_remain_len -= trb_buff_len;
+		}
+
+		if (event_data) {
+			/* The event returns this address, which identifies the TD. */
+			dma_addr_t dma = xhci_trb_virt_to_dma(ep_ring->enq_seg,
+							      ep_ring->enqueue);
+
+			td->end_trb = ep_ring->enqueue;
+			td->end_seg = ep_ring->enq_seg;
+			field = TRB_TYPE(TRB_EVENT_DATA) | TRB_IOC |
+				ep_ring->cycle_state;
+			if (trb_block_event_intr(xhci, num_tds, i, ir))
+				field |= TRB_BEI;
+
+			queue_trb(xhci, ep_ring, false,
+				  lower_32_bits(dma), upper_32_bits(dma),
+				  TRB_INTR_TARGET(0), field);
 		}
 
 		/* Check TD length */
@@ -4358,7 +4387,8 @@ int xhci_queue_isoc_tx_prepare(struct xhci_hcd *xhci, gfp_t mem_flags,
 	num_trbs = 0;
 	num_tds = urb->number_of_packets;
 	for (i = 0; i < num_tds; i++)
-		num_trbs += count_isoc_trbs_needed(urb, i);
+		num_trbs += count_isoc_trbs_needed(urb, i) +
+			    xhci_isoc_event_data(xhci, urb);
 
 	/* Check the ring to guarantee there is enough room for the whole urb.
 	 * Do not insert any td of the urb to the ring if the check failed.
