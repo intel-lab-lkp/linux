@@ -745,3 +745,13 @@ Description:	Writing an integer to and reading from this file sets and gets
 		the end address of the report to manually generate and submit,
 		depending on the type of the report producer.  Note that the
 		end address is exclusive.
+
+What:		/sys/kernel/mm/damon/admin/reports/nr_dropped
+Date:		Dec 2026
+Contact:	SJ Park <sj@kernel.org>
+Description:	Reading returns the number of report submissions rejected with
+		-EBUSY because the global report queue was locked.  The counter
+		is global, starts at zero at boot, and wraps at ULONG_MAX.
+		It excludes reports overwritten by later successful submissions
+		and invalid submissions rejected with -EINVAL.  It is
+		owner-read-only (mode 0400).

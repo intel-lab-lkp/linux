@@ -3398,7 +3398,17 @@ static void damon_sysfs_reports_release(struct kobject *kobj)
 	kfree(container_of(kobj, struct damon_sysfs_reports, kobj));
 }
 
+static ssize_t nr_dropped_show(struct kobject *kobj,
+			       struct kobj_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%lu\n", damon_report_drops_count());
+}
+
+static struct kobj_attribute damon_sysfs_reports_nr_dropped_attr =
+		__ATTR_RO_MODE(nr_dropped, 0400);
+
 static struct attribute *damon_sysfs_reports_attrs[] = {
+	&damon_sysfs_reports_nr_dropped_attr.attr,
 	NULL,
 };
 ATTRIBUTE_GROUPS(damon_sysfs_reports);

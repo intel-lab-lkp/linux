@@ -558,6 +558,7 @@ test_reports()
 {
 	reports_dir=$1
 	ensure_dir "$reports_dir" "exist"
+	ensure_file "$reports_dir/nr_dropped" "exist" "400"
 	test_producers "$reports_dir/producers"
 }
 

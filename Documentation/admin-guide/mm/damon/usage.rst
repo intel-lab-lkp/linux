@@ -740,6 +740,19 @@ Please note that it's highly recommended to use user space tools like `damo
 <https://github.com/damonitor/damo>`_ rather than manually reading and writing
 the files as above.  Above is only for an example.
 
+.. _damon_usage_sysfs_reports:
+
+reports/
+--------
+
+Under the ``admin/`` directory, ``reports/`` directory exists.  In this
+directory, ``nr_dropped`` file and ``producers/`` directory exist.
+
+Reading ``nr_dropped`` returns the number of report submissions rejected with
+``-EBUSY`` because the global report queue was locked.  It is owner-read-only
+and excludes both reports overwritten by later successful submissions and
+invalid submissions rejected with ``-EINVAL``.
+
 .. _damon_usage_sysfs_reports_producers:
 
 reports/producers/
