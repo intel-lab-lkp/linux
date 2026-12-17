@@ -1019,6 +1019,15 @@ amdgpu_userq_bo_validate(struct amdgpu_device *adev, struct drm_exec *exec,
 		if (unlikely(ret))
 			return ret;
 
+		if (amdgpu_ttm_tt_is_userptr(bo->tbo.ttm)) {
+			ret = amdgpu_vm_bo_update(adev, bo_va, true);
+			if (ret)
+				return ret;
+
+			spin_lock(&vm->individual_lock);
+			continue;
+		}
+
 		amdgpu_bo_placement_from_domain(bo, bo->allowed_domains);
 		ret = ttm_bo_validate(&bo->tbo, &bo->placement, &ctx);
 		if (ret)
@@ -1049,6 +1058,7 @@ amdgpu_userq_vm_validate_and_restore_queue(struct amdgpu_userq_mgr *uq_mgr)
 	unsigned long key, tmp_key;
 	struct amdgpu_bo_va *bo_va;
 	struct amdgpu_usermode_queue *queue;
+	struct drm_gem_object *obj;
 	struct amdgpu_bo *bo;
 	struct drm_exec exec;
 	struct xarray xa;
@@ -1114,6 +1124,13 @@ retry_lock:
 	if (invalidated) {
 		xa_for_each(&xa, tmp_key, range) {
 			bo = range->bo;
+			bo_va = amdgpu_vm_bo_find(vm, bo);
+			if (!bo_va) {
+				xa_erase(&xa, tmp_key);
+				amdgpu_hmm_range_free(range);
+				continue;
+			}
+
 			amdgpu_bo_placement_from_domain(bo, AMDGPU_GEM_DOMAIN_CPU);
 			ret = ttm_bo_validate(&bo->tbo, &bo->placement, &ctx);
 			if (ret)
@@ -1123,6 +1140,10 @@ retry_lock:
 
 			amdgpu_bo_placement_from_domain(bo, AMDGPU_GEM_DOMAIN_GTT);
 			ret = ttm_bo_validate(&bo->tbo, &bo->placement, &ctx);
+			if (ret)
+				goto unlock_all;
+
+			ret = amdgpu_vm_bo_update(adev, bo_va, false);
 			if (ret)
 				goto unlock_all;
 		}
@@ -1145,11 +1166,8 @@ retry_lock:
 
 	key = 0;
 	/* Validate User Ptr BOs */
-	list_for_each_entry(bo_va, &vm->always_valid.idle, base.vm_status) {
-		bo = bo_va->base.bo;
-		if (!bo)
-			continue;
-
+	drm_exec_for_each_locked_object(&exec, obj) {
+		bo = gem_to_amdgpu_bo(obj);
 		if (!amdgpu_ttm_tt_is_userptr(bo->tbo.ttm))
 			continue;
 
@@ -1179,6 +1197,8 @@ retry_lock:
 			if (!range)
 				continue;
 			bo = range->bo;
+			kvfree(range->hmm_range.hmm_pfns);
+			range->hmm_range.hmm_pfns = NULL;
 			ret = amdgpu_ttm_tt_get_user_pages(bo, range);
 			if (ret)
 				goto free_ranges;
@@ -1194,12 +1214,19 @@ retry_lock:
 		goto unlock_all;
 
 	/*
-	 * We need to wait for all VM updates to finish before restarting the
-	 * queues. Using the idle list like that is now ok since everything is
-	 * locked in place.
+	 * Wait for locked individual/userptr BO page-table updates to finish
+	 * before restarting the queues (vm->last_update covers always_valid
+	 * BOs and page directories/tables).
 	 */
-	list_for_each_entry(bo_va, &vm->always_valid.idle, base.vm_status)
-		dma_fence_wait(bo_va->last_pt_update, false);
+	drm_exec_for_each_locked_object(&exec, obj) {
+		bo = gem_to_amdgpu_bo(obj);
+		if (amdgpu_vm_is_bo_always_valid(vm, bo))
+			continue;
+
+		bo_va = amdgpu_vm_bo_find(vm, bo);
+		if (bo_va)
+			dma_fence_wait(bo_va->last_pt_update, false);
+	}
 	/*
 	 * The PRT bo_va is kept off the state lists, so its PTE update fence
 	 * lands in prt_va->last_pt_update rather than vm->last_update; wait on
