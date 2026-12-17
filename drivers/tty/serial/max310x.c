@@ -925,6 +925,7 @@ static void max310x_handle_tx(struct uart_port *port)
 {
 	struct max310x_one *one = to_max310x_port(port);
 	struct tty_port *tport = &port->state->port;
+	bool pushed = false;
 
 	/*
 	 * Outside the send phase of a software envelope RTS is down, still
@@ -979,6 +980,7 @@ static void max310x_handle_tx(struct uart_port *port)
 			break;
 
 		max310x_batch_write(port, one->tx_buf, to_send);
+		pushed = true;
 
 		/*
 		 * uart_flush_buffer() reset the fifo during the transfer:
@@ -991,6 +993,14 @@ static void max310x_handle_tx(struct uart_port *port)
 			uart_xmit_advance(port, to_send);
 		uart_port_unlock_irqrestore(port, flags);
 	}
+
+	/*
+	 * Nothing went to the chip. If a flush has emptied the fifo since
+	 * it was checked before the loop, no TX-empty interrupt follows to
+	 * end the envelope.
+	 */
+	if (!pushed)
+		max310x_delayed_stop_tx(port);
 
 	if (kfifo_len(&tport->xmit_fifo) < WAKEUP_CHARS)
 		uart_write_wakeup(port);
