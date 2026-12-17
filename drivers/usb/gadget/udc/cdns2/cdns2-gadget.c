@@ -416,12 +416,14 @@ static unsigned int cdns2_count_sg_trbs(struct cdns2_endpoint *pep,
 	unsigned int i, len, full_len, num_trbs = 0;
 	struct scatterlist *sg;
 	int trb_len = 0;
+	bool add_link = pep->dir && pep->type != USB_ENDPOINT_XFER_ISOC;
 
 	full_len = req->length;
 
 	for_each_sg(req->sg, sg, req->num_sgs, i) {
 		len = sg_dma_len(sg);
-		num_trbs += cdns2_count_trbs(pep, sg_dma_address(sg), len);
+		num_trbs += cdns2_count_trbs(pep, sg_dma_address(sg), len) -
+			add_link;
 		len = min(len, full_len);
 
 		/*
@@ -454,7 +456,7 @@ static unsigned int cdns2_count_sg_trbs(struct cdns2_endpoint *pep,
 			break;
 	}
 
-	return num_trbs;
+	return num_trbs + add_link;
 }
 
 /*
@@ -620,6 +622,7 @@ static void cdns2_ep_tx_bulk(struct cdns2_endpoint *pep,
 	struct cdns2_ring *ring;
 	struct cdns2_trb *trb;
 	dma_addr_t trb_dma;
+	u32 remaining_len = preq->request.length;
 	int sg_iter = 0;
 	u32 control;
 	u32 length;
@@ -627,7 +630,7 @@ static void cdns2_ep_tx_bulk(struct cdns2_endpoint *pep,
 	if (preq->request.num_sgs) {
 		sg = preq->request.sg;
 		trb_dma = sg_dma_address(sg);
-		length = sg_dma_len(sg);
+		length = min(sg_dma_len(sg), remaining_len);
 	} else {
 		trb_dma = preq->request.dma;
 		length = preq->request.length;
@@ -674,11 +677,13 @@ static void cdns2_ep_tx_bulk(struct cdns2_endpoint *pep,
 		trb->length = cpu_to_le32(TRB_BURST(pep->trb_burst_size) |
 					   TRB_LEN(length));
 		trb->control = cpu_to_le32(control);
+		remaining_len -= length;
 
-		if (sg && sg_iter < (trbs_per_td - 1)) {
+		if (sg && remaining_len &&
+		    sg_iter + 1 < preq->request.num_sgs) {
 			sg = sg_next(sg);
 			trb_dma = sg_dma_address(sg);
-			length = sg_dma_len(sg);
+			length = min(sg_dma_len(sg), remaining_len);
 		}
 
 		preq->end_trb = ring->enqueue;
