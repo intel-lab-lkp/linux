@@ -443,17 +443,23 @@ SYM_FUNC_START(__switch_to)
 	REG_S s10, TASK_THREAD_S10_RA(a3)
 	REG_S s11, TASK_THREAD_S11_RA(a3)
 
-	/* Save and clear the user space access flag. */
+	/* Save and clear the user space access flag if set */
+	csrr  s0, CSR_STATUS
 	li    s1, SR_SUM
-	csrrc s0, CSR_STATUS, s1
+	and   s0, s0, s1
+	beqz  s0, 1f
+	csrc  CSR_STATUS, s1
+1:
 	REG_S s0, TASK_THREAD_SUM_RA(a3)
 
 	/* Save the kernel shadow call stack pointer */
 	scs_save_current
 	/* Restore context from next->thread */
 	REG_L s0,  TASK_THREAD_SUM_RA(a4)
-	and   s0,  s0, s1
+	/* Restore user space access flag if set */
+	beqz  s0, 2f
 	csrs  CSR_STATUS, s0
+2:
 	REG_L ra,  TASK_THREAD_RA_RA(a4)
 	REG_L sp,  TASK_THREAD_SP_RA(a4)
 	REG_L s0,  TASK_THREAD_S0_RA(a4)
