@@ -52,10 +52,10 @@ struct gpio_mockup_line_status {
 
 struct gpio_mockup_chip {
 	struct gpio_chip gc;
-	struct gpio_mockup_line_status *lines;
 	struct irq_domain *irq_sim_domain;
 	struct dentry *dbg_dir;
 	struct mutex lock;
+	struct gpio_mockup_line_status lines[];
 };
 
 struct gpio_mockup_dbgfs_private {
@@ -436,7 +436,7 @@ static int gpio_mockup_probe(struct platform_device *pdev)
 	if (rv)
 		name = dev_name(dev);
 
-	chip = devm_kzalloc_obj(dev, *chip);
+	chip = devm_kzalloc_flex(dev, *chip, lines, ngpio);
 	if (!chip)
 		return -ENOMEM;
 
@@ -459,10 +459,6 @@ static int gpio_mockup_probe(struct platform_device *pdev)
 	gc->to_irq = gpio_mockup_to_irq;
 	gc->request = gpio_mockup_request;
 	gc->free = gpio_mockup_free;
-
-	chip->lines = devm_kzalloc_objs(dev, *chip->lines, gc->ngpio);
-	if (!chip->lines)
-		return -ENOMEM;
 
 	for (i = 0; i < gc->ngpio; i++)
 		chip->lines[i].dir = GPIO_LINE_DIRECTION_IN;
