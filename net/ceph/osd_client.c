@@ -3856,6 +3856,8 @@ e_inval:
 	return -EINVAL;
 }
 
+static u64 sparse_data_requested(struct ceph_osd_request *req);
+
 /*
  * Handle MOSDOpReply.  Set ->r_result and call the callback if it is
  * specified.
@@ -3965,6 +3967,18 @@ static void handle_reply(struct ceph_osd *osd, struct ceph_msg *msg)
 	if (data_len != le32_to_cpu(msg->hdr.data_len)) {
 		pr_err("sum of lens %u != %u for tid %llu\n", data_len,
 		       le32_to_cpu(msg->hdr.data_len), req->r_tid);
+		goto fail_request;
+	}
+	/*
+	 * A sparse read reply carries the extent map and the data length
+	 * even when there is no data.  Without any data the messenger
+	 * never ran the sparse read state machine, and the extent map of
+	 * each sparse read op is still the uninitialized buffer it was
+	 * handed.
+	 */
+	if (m.result >= 0 && !data_len && sparse_data_requested(req)) {
+		pr_warn_ratelimited("osd%d tid %llu sparse read reply without an extent map\n",
+				    osd->o_osd, req->r_tid);
 		goto fail_request;
 	}
 	dout("%s req %p tid %llu result %d data_len %u\n", __func__,
