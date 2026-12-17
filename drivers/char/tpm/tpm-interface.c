@@ -291,44 +291,6 @@ ssize_t tpm_transmit(struct tpm_chip *chip, u8 *buf, size_t bufsiz)
 	return ret;
 }
 
-/**
- * tpm_transmit_cmd - send a TPM command to the device
- * @chip:			a TPM chip to use
- * @min_rsp_body_length:	minimum expected length of response body
- * @desc:			command description used in the error message
- *
- * Return:
- * * 0		- OK
- * * -errno	- A system error
- * * TPM_RC	- A TPM error
- */
-ssize_t tpm_transmit_cmd(struct tpm_chip *chip, size_t min_rsp_body_length, const char *desc)
-{
-	struct tpm_buf *buf = tpm_chip_buf(chip);
-	const struct tpm_header *header;
-	ssize_t len;
-	int err;
-
-	len = tpm_transmit(chip, buf->data, buf->capacity);
-	if (len < 0)
-		return len;
-
-	header = (const struct tpm_header *)buf->data;
-	err = be32_to_cpu(header->return_code);
-	if (err != 0 && err != TPM_ERR_DISABLED && err != TPM_ERR_DEACTIVATED
-	    && err != TPM2_RC_TESTING && desc)
-		dev_err(&chip->dev, "%s: TPM error %d\n", desc, err);
-	if (err)
-		return err;
-
-	if (len < min_rsp_body_length + TPM_HEADER_SIZE)
-		return -EFAULT;
-
-	buf->length = len;
-	return 0;
-}
-EXPORT_SYMBOL_GPL(tpm_transmit_cmd);
-
 int tpm_get_timeouts(struct tpm_chip *chip)
 {
 	if (chip->flags & TPM_CHIP_FLAG_HAVE_TIMEOUTS)

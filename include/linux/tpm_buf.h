@@ -29,6 +29,7 @@ enum tpm_buf_flags {
 	TPM_BUF_TPM2B		= BIT(0),
 	/* The buffer is in invalid and unusable state: */
 	TPM_BUF_INVALID		= BIT(1),
+	TPM_BUF_HMAC		= BIT(2),
 };
 
 /*

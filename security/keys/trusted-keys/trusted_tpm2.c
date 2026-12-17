@@ -245,11 +245,11 @@ int tpm2_seal_trusted(struct tpm_chip *chip,
 
 	tpm_buf_init(buf, TPM_BUFSIZE, TPM2_ST_SESSIONS, TPM2_CC_CREATE);
 
-	rc = tpm_buf_append_name(chip, buf, private->keyhandle, parent_name, parent_name_size);
+	rc = tpm_buf_append_name(chip, private->keyhandle, parent_name, parent_name_size);
 	if (rc)
 		goto out;
 
-	tpm_buf_append_hmac_session(chip, buf, TPM2_SA_DECRYPT,
+	tpm_buf_append_hmac_session(chip, TPM2_SA_DECRYPT,
 				    private->keyauth, TPM_DIGEST_SIZE);
 
 	/* sensitive */
@@ -284,18 +284,7 @@ int tpm2_seal_trusted(struct tpm_chip *chip,
 	/* creation PCR */
 	tpm_buf_append_u32(buf, 0);
 
-	if (buf->flags & TPM_BUF_INVALID) {
-		rc = -E2BIG;
-		tpm2_end_auth_session(chip);
-		goto out;
-	}
-
-	rc = tpm_buf_fill_hmac_session(chip, buf);
-	if (rc)
-		goto out;
-
 	rc = tpm_transmit_cmd(chip, 4, "TPM2_Create");
-	rc = tpm_buf_check_hmac_response(chip, buf, rc);
 	if (rc)
 		goto out;
 
@@ -412,26 +401,16 @@ static int tpm2_load_cmd(struct tpm_chip *chip,
 
 	tpm_buf_init(buf, TPM_BUFSIZE, TPM2_ST_SESSIONS, TPM2_CC_LOAD);
 
-	rc = tpm_buf_append_name(chip, buf, private->keyhandle, parent_name, parent_name_size);
+	rc = tpm_buf_append_name(chip, private->keyhandle, parent_name, parent_name_size);
 	if (rc)
 		return rc;
 
-	tpm_buf_append_hmac_session(chip, buf, 0, private->keyauth,
+	tpm_buf_append_hmac_session(chip, 0, private->keyauth,
 				    TPM_DIGEST_SIZE);
 
 	tpm_buf_append(buf, blob, blob_len);
 
-	if (buf->flags & TPM_BUF_INVALID) {
-		tpm2_end_auth_session(chip);
-		return -E2BIG;
-	}
-
-	rc = tpm_buf_fill_hmac_session(chip, buf);
-	if (rc)
-		return rc;
-
 	rc = tpm_transmit_cmd(chip, 4, "TPM2_Load");
-	rc = tpm_buf_check_hmac_response(chip, buf, rc);
 	if (!rc)
 		*blob_handle = be32_to_cpup(
 			(__be32 *)&buf->data[TPM_HEADER_SIZE]);
@@ -477,12 +456,12 @@ static int tpm2_unseal_cmd(struct tpm_chip *chip,
 
 	tpm_buf_init(buf, TPM_BUFSIZE, TPM2_ST_SESSIONS, TPM2_CC_UNSEAL);
 
-	rc = tpm_buf_append_name(chip, buf, blob_handle, blob_name, blob_name_size);
+	rc = tpm_buf_append_name(chip, blob_handle, blob_name, blob_name_size);
 	if (rc)
 		return rc;
 
 	if (!private->policyhandle) {
-		tpm_buf_append_hmac_session(chip, buf, TPM2_SA_ENCRYPT,
+		tpm_buf_append_hmac_session(chip, TPM2_SA_ENCRYPT,
 					    private->blobauth,
 					    private->blobauth_len);
 	} else {
@@ -505,17 +484,11 @@ static int tpm2_unseal_cmd(struct tpm_chip *chip,
 		tpm_buf_append(buf, private->blobauth, private->blobauth_len);
 
 		if (tpm2_chip_auth(chip))
-			tpm_buf_append_hmac_session(chip, buf, TPM2_SA_ENCRYPT,
+			tpm_buf_append_hmac_session(chip, TPM2_SA_ENCRYPT,
 						    NULL, 0);
 	}
 
-	rc = tpm_buf_fill_hmac_session(chip, buf);
-	if (rc)
-		return rc;
-
 	rc = tpm_transmit_cmd(chip, 6, "TPM2_Unseal");
-	rc = tpm_buf_check_hmac_response(chip, buf, rc);
-
 	if (!rc) {
 		data_len = be16_to_cpup(
 			(__be16 *)&buf->data[TPM_HEADER_SIZE + 4]);
