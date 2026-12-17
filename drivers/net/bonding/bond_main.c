@@ -1892,6 +1892,7 @@ int bond_enslave(struct net_device *bond_dev, struct net_device *slave_dev,
 	const struct net_device_ops *slave_ops = slave_dev->netdev_ops;
 	struct slave *new_slave = NULL, *prev_slave;
 	struct sockaddr_storage ss;
+	bool ns_maddrs_added = false;
 	int res = 0, i;
 
 	if (slave_dev->type == ARPHRD_CAN ||
@@ -2111,6 +2112,8 @@ skip_mac_set:
 	res = vlan_vids_add_by_dev(slave_dev, bond_dev);
 	if (res) {
 		slave_err(bond_dev, slave_dev, "Couldn't add bond vlan ids\n");
+		if (bond_is_lb(bond))
+			bond_alb_deinit_slave(bond, new_slave);
 		goto err_close;
 	}
 
@@ -2295,6 +2298,7 @@ skip_mac_set:
 	 * remove the maddrs if the slave is selected as active slave.
 	 */
 	bond_slave_ns_maddrs_add(bond, new_slave);
+	ns_maddrs_added = true;
 
 	if (bond_uses_primary(bond)) {
 		block_netpoll_tx();
@@ -2353,12 +2357,28 @@ skip_mac_set:
 /* Undo stages on error */
 err_dec_slave_cnt:
 	WRITE_ONCE(bond->slave_cnt, bond->slave_cnt - 1);
+	if (!bond_uses_primary(bond)) {
+		if (bond_dev->flags & IFF_PROMISC)
+			dev_set_promiscuity(slave_dev, -1);
+		if (bond_dev->flags & IFF_ALLMULTI)
+			dev_set_allmulti(slave_dev, -1);
+		if (bond_dev->flags & IFF_UP)
+			bond_hw_addr_flush(bond_dev, slave_dev);
+	}
 
 err_sysfs_del:
 	bond_sysfs_slave_del(new_slave);
 
 err_upper_unlink:
+	netdev_rx_handler_unregister(slave_dev);
+	if (BOND_MODE(bond) == BOND_MODE_8023AD)
+		bond_3ad_unbind_slave(new_slave);
 	bond_upper_dev_unlink(bond, new_slave);
+	if (bond_mode_can_use_xmit_hash(bond) ||
+	    BOND_MODE(bond) == BOND_MODE_BROADCAST)
+		bond_update_slave_arr(bond, NULL);
+	netdev_compute_master_upper_features(bond->dev, true);
+	goto err_detach;
 
 err_unregister:
 	netdev_rx_handler_unregister(slave_dev);
@@ -2370,9 +2390,19 @@ err_detach:
 	if (rcu_access_pointer(bond->curr_active_slave) == new_slave) {
 		block_netpoll_tx();
 		bond_change_active_slave(bond, NULL);
+		if (ns_maddrs_added)
+			bond_slave_ns_maddrs_del(bond, new_slave);
+		if (bond_is_lb(bond))
+			bond_alb_deinit_slave(bond, new_slave);
 		bond_select_active_slave(bond);
 		unblock_netpoll_tx();
+	} else {
+		if (ns_maddrs_added)
+			bond_slave_ns_maddrs_del(bond, new_slave);
+		if (bond_is_lb(bond))
+			bond_alb_deinit_slave(bond, new_slave);
 	}
+	bond_set_carrier(bond);
 	/* either primary_slave or curr_active_slave might've changed */
 	synchronize_rcu();
 	slave_disable_netpoll(new_slave);
