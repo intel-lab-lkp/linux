@@ -614,6 +614,11 @@ struct mddev {
 						   * metadata and bitmap writes
 						   */
 	struct bio_set			io_clone_set;
+	struct bio_set			poll_clone_set;
+	bool				poll_enabled;
+	spinlock_t			suspend_defer_lock; /* protects suspend_defer_bios */
+	struct bio_list			suspend_defer_bios;
+	struct work_struct		suspend_defer_work;
 
 	struct work_struct event_work;	/* used by dm to report failure event */
 	mempool_t *serial_info_pool;
@@ -752,6 +757,8 @@ struct md_personality
 	struct md_submodule_head head;
 
 	bool __must_check (*make_request)(struct mddev *mddev, struct bio *bio);
+	/* Bitmap-less striping personalities only; skips bitmap/reshape hooks. */
+	bool supports_poll;
 	/*
 	 * start up works that do NOT require md_thread. tasks that
 	 * requires md_thread should go into start()
@@ -888,6 +895,18 @@ struct md_io_clone {
 	struct bio	bio_clone;
 };
 
+struct md_poll_io {
+	struct mddev		*mddev;
+	struct bio		*orig_bio;
+	void			*orig_private;
+	unsigned long		start_time;
+	struct md_poll_io	*poll_head;
+	struct md_poll_io	*poll_next;
+	atomic_t		poll_remaining;
+	bool			poll_done;
+	struct bio		bio_clone;
+};
+
 #define THREAD_WAKEUP  0
 
 #define md_wakeup_thread(thread) do {   \
@@ -929,6 +948,12 @@ struct bio *mddev_bio_split_at_reshape_offset(struct mddev *mddev,
 					      unsigned int *max_sectors,
 					      struct bio_set *bs);
 void md_account_bio(struct mddev *mddev, struct bio **bio);
+struct md_poll_io *md_alloc_polled_clone(struct mddev *mddev,
+					 struct block_device *bdev,
+					 struct bio *orig_bio);
+void md_free_polled_clones(struct md_poll_io *head);
+void md_submit_polled_clones(struct mddev *mddev, struct bio *orig_bio,
+			     struct md_poll_io *head, unsigned int nr_clones);
 
 extern bool __must_check md_flush_request(struct mddev *mddev, struct bio *bio);
 void md_write_metadata(struct mddev *mddev, struct md_rdev *rdev,

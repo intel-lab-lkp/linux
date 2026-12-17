@@ -93,12 +93,16 @@ static DECLARE_WAIT_QUEUE_HEAD(resync_wait);
  * workqueue whith reconfig_mutex grabbed.
  */
 static struct workqueue_struct *md_misc_wq;
+static struct workqueue_struct *md_defer_wq;
 
 static int remove_and_add_spares(struct mddev *mddev,
 				 struct md_rdev *this);
 static void mddev_detach(struct mddev *mddev);
 static void export_rdev(struct md_rdev *rdev);
 static void md_wakeup_thread_directly(struct md_thread __rcu **thread);
+static int md_poll_bio(struct bio *bio, struct io_comp_batch *iob,
+		       unsigned int flags);
+static void md_suspend_defer_work_fn(struct work_struct *work);
 
 /*
  * Default number of read corrections we'll attempt on an rdev
@@ -393,6 +397,83 @@ static bool is_suspended(struct mddev *mddev, struct bio *bio)
 	return true;
 }
 
+static inline bool md_bio_can_poll(struct bio *bio)
+{
+	return (bio->bi_opf & REQ_POLLED) &&
+	       !(bio->bi_opf & (REQ_PREFLUSH | REQ_ATOMIC)) &&
+	       (bio_op(bio) == REQ_OP_READ || bio_op(bio) == REQ_OP_WRITE) &&
+	       bio_sectors(bio);
+}
+
+static inline bool md_bio_skip_split(struct mddev *mddev, struct bio *bio)
+{
+	return !mddev_is_dm(mddev) && md_bio_can_poll(bio) &&
+	       !(bio->bi_opf & REQ_NOWAIT);
+}
+
+static void md_defer_suspended_bio(struct mddev *mddev, struct bio *bio)
+{
+	unsigned long flags;
+
+	if (bio->bi_opf & REQ_POLLED)
+		bio_clear_polled(bio);
+	spin_lock_irqsave(&mddev->suspend_defer_lock, flags);
+	bio_list_add(&mddev->suspend_defer_bios, bio);
+	if (!is_suspended(mddev, bio))
+		queue_work(md_defer_wq, &mddev->suspend_defer_work);
+	spin_unlock_irqrestore(&mddev->suspend_defer_lock, flags);
+}
+
+static void md_kick_suspend_defer(struct mddev *mddev)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&mddev->suspend_defer_lock, flags);
+	if (!bio_list_empty(&mddev->suspend_defer_bios))
+		queue_work(md_defer_wq, &mddev->suspend_defer_work);
+	spin_unlock_irqrestore(&mddev->suspend_defer_lock, flags);
+}
+
+static void md_suspend_defer_work_fn(struct work_struct *work)
+{
+	struct mddev *mddev = container_of(work, struct mddev,
+					   suspend_defer_work);
+	struct bio_list bios, requeue;
+	struct bio *bio;
+	unsigned long flags;
+
+	bio_list_init(&bios);
+	bio_list_init(&requeue);
+	spin_lock_irqsave(&mddev->suspend_defer_lock, flags);
+	bio_list_merge_init(&bios, &mddev->suspend_defer_bios);
+	spin_unlock_irqrestore(&mddev->suspend_defer_lock, flags);
+
+	while ((bio = bio_list_pop(&bios)) != NULL) {
+		if (is_suspended(mddev, bio)) {
+			bio_list_add(&requeue, bio);
+			continue;
+		}
+		submit_bio_noacct(bio);
+		cond_resched();
+	}
+
+	if (!bio_list_empty(&requeue)) {
+		bool retry = false;
+
+		spin_lock_irqsave(&mddev->suspend_defer_lock, flags);
+		bio_list_merge_head(&mddev->suspend_defer_bios, &requeue);
+		bio_list_for_each(bio, &mddev->suspend_defer_bios) {
+			if (!is_suspended(mddev, bio)) {
+				retry = true;
+				break;
+			}
+		}
+		if (retry)
+			queue_work(md_defer_wq, &mddev->suspend_defer_work);
+		spin_unlock_irqrestore(&mddev->suspend_defer_lock, flags);
+	}
+}
+
 bool md_handle_request(struct mddev *mddev, struct bio *bio)
 {
 check_suspended:
@@ -407,6 +488,16 @@ check_suspended:
 			/* Bail out if REQ_NOWAIT is set for the bio */
 			if (bio->bi_opf & REQ_NOWAIT) {
 				bio_wouldblock_error(bio);
+				return true;
+			}
+			/*
+			 * Never sleep in submitter context when polled I/O may
+			 * be in flight on this array: even a non-polled bio
+			 * (such as a multi-bio iomap write) from the sole
+			 * poller would deadlock mddev_suspend().
+			 */
+			if (READ_ONCE(mddev->poll_enabled)) {
+				md_defer_suspended_bio(mddev, bio);
 				return true;
 			}
 			wait_event(mddev->sb_wait, !is_suspended(mddev, bio));
@@ -427,6 +518,22 @@ check_suspended:
 		bio_io_error(bio);
 		percpu_ref_put(&mddev->active_io);
 		return true;
+	}
+	if (bio->bi_opf & REQ_POLLED) {
+		bool skipped_split = md_bio_skip_split(mddev, bio);
+
+		/* The personality is stable while we hold active_io. */
+		if (!READ_ONCE(mddev->poll_enabled) || !md_bio_can_poll(bio)) {
+			bio_clear_polled(bio);
+			if (skipped_split) {
+				bio = bio_split_to_limits(bio);
+				if (!bio) {
+					percpu_ref_put(&mddev->active_io);
+					return true;
+				}
+				bio->bi_opf &= ~REQ_NOMERGE;
+			}
+		}
 	}
 	if (!mddev->pers->make_request(mddev, bio)) {
 		percpu_ref_put(&mddev->active_io);
@@ -455,9 +562,11 @@ static void md_submit_bio(struct bio *bio)
 		return;
 	}
 
-	bio = bio_split_to_limits(bio);
-	if (!bio)
-		return;
+	if (!md_bio_skip_split(mddev, bio)) {
+		bio = bio_split_to_limits(bio);
+		if (!bio)
+			return;
+	}
 
 	if (mddev->ro == MD_RDONLY && unlikely(rw == WRITE)) {
 		if (bio_sectors(bio) != 0)
@@ -520,6 +629,7 @@ int mddev_suspend(struct mddev *mddev, bool interruptible)
 				percpu_ref_is_zero(&mddev->active_io));
 	if (err) {
 		percpu_ref_resurrect(&mddev->active_io);
+		md_kick_suspend_defer(mddev);
 		mutex_unlock(&mddev->suspend_mutex);
 		return err;
 	}
@@ -549,6 +659,7 @@ static void __mddev_resume(struct mddev *mddev, bool recovery_needed)
 
 	percpu_ref_resurrect(&mddev->active_io);
 	wake_up(&mddev->sb_wait);
+	md_kick_suspend_defer(mddev);
 
 	if (recovery_needed)
 		set_bit(MD_RECOVERY_NEEDED, &mddev->recovery);
@@ -809,6 +920,9 @@ int mddev_init(struct mddev *mddev)
 
 	INIT_WORK(&mddev->sync_work, md_start_sync);
 	INIT_WORK(&mddev->del_work, mddev_delayed_delete);
+	spin_lock_init(&mddev->suspend_defer_lock);
+	bio_list_init(&mddev->suspend_defer_bios);
+	INIT_WORK(&mddev->suspend_defer_work, md_suspend_defer_work_fn);
 
 	return 0;
 
@@ -826,9 +940,17 @@ EXPORT_SYMBOL_GPL(mddev_init);
 
 void mddev_destroy(struct mddev *mddev)
 {
+	struct bio *bio;
+
+	cancel_work_sync(&mddev->suspend_defer_work);
+	if (WARN_ON_ONCE(!bio_list_empty(&mddev->suspend_defer_bios))) {
+		while ((bio = bio_list_pop(&mddev->suspend_defer_bios)) != NULL)
+			bio_io_error(bio);
+	}
 	bioset_exit(&mddev->bio_set);
 	bioset_exit(&mddev->sync_set);
 	bioset_exit(&mddev->io_clone_set);
+	bioset_exit(&mddev->poll_clone_set);
 	percpu_ref_exit(&mddev->active_io);
 	percpu_ref_exit(&mddev->writes_pending);
 }
@@ -4057,6 +4179,30 @@ level_show(struct mddev *mddev, char *page)
 	return ret;
 }
 
+static bool md_queue_can_poll(struct mddev *mddev, struct md_personality *pers)
+{
+	return !mddev_is_dm(mddev) && pers->supports_poll &&
+	       (mddev->gendisk->queue->limits.features & BLK_FEAT_POLL);
+}
+
+static int md_init_poll_clone_set(struct mddev *mddev,
+				  struct md_personality *pers)
+{
+	if (mddev_is_dm(mddev) || !pers->supports_poll ||
+	    bioset_initialized(&mddev->poll_clone_set))
+		return 0;
+
+	return bioset_init(&mddev->poll_clone_set, 0,
+			   offsetof(struct md_poll_io, bio_clone),
+			   BIOSET_PERCPU_CACHE);
+}
+
+static void md_exit_poll_clone_set(struct mddev *mddev)
+{
+	WRITE_ONCE(mddev->poll_enabled, false);
+	bioset_exit(&mddev->poll_clone_set);
+}
+
 static ssize_t
 level_store(struct mddev *mddev, const char *buf, size_t len)
 {
@@ -4068,6 +4214,7 @@ level_store(struct mddev *mddev, const char *buf, size_t len)
 	long level;
 	void *priv, *oldpriv;
 	struct md_rdev *rdev;
+	bool had_poll_set;
 
 	if (slen == 0 || slen >= sizeof(clevel))
 		return -EINVAL;
@@ -4139,6 +4286,13 @@ level_store(struct mddev *mddev, const char *buf, size_t len)
 		goto out_unlock;
 	}
 
+	had_poll_set = bioset_initialized(&mddev->poll_clone_set);
+	rv = md_init_poll_clone_set(mddev, pers);
+	if (rv) {
+		put_pers(pers);
+		goto out_unlock;
+	}
+
 	rdev_for_each(rdev, mddev)
 		rdev->new_raid_disk = rdev->raid_disk;
 
@@ -4147,6 +4301,8 @@ level_store(struct mddev *mddev, const char *buf, size_t len)
 	 */
 	priv = pers->takeover(mddev);
 	if (IS_ERR(priv)) {
+		if (!had_poll_set)
+			bioset_exit(&mddev->poll_clone_set);
 		mddev->new_level = mddev->level;
 		mddev->new_layout = mddev->layout;
 		mddev->new_chunk_sectors = mddev->chunk_sectors;
@@ -4244,6 +4400,10 @@ level_store(struct mddev *mddev, const char *buf, size_t len)
 		timer_delete_sync(&mddev->safemode_timer);
 	}
 	pers->run(mddev);
+	if (md_queue_can_poll(mddev, pers))
+		WRITE_ONCE(mddev->poll_enabled, true);
+	else
+		md_exit_poll_clone_set(mddev);
 	set_bit(MD_SB_CHANGE_DEVS, &mddev->sb_flags);
 	if (!mddev->thread)
 		md_update_sb(mddev, 1);
@@ -6817,6 +6977,8 @@ int md_run(struct mddev *mddev)
 			(unsigned long long)pers->size(mddev, 0, 0) / 2);
 		err = -EINVAL;
 	}
+	if (err == 0 && md_queue_can_poll(mddev, pers))
+		err = md_init_poll_clone_set(mddev, pers);
 	if (err == 0 && pers->sync_request &&
 	    (mddev->bitmap_info.file || mddev->bitmap_info.offset)) {
 		err = md_bitmap_create(mddev);
@@ -6865,6 +7027,7 @@ int md_run(struct mddev *mddev)
 	else
 		mddev->safemode_delay = DEFAULT_SAFEMODE_DELAY;
 	mddev->in_sync = 1;
+	WRITE_ONCE(mddev->poll_enabled, md_queue_can_poll(mddev, pers));
 	smp_wmb();
 	spin_lock(&mddev->lock);
 	mddev->pers = pers;
@@ -6892,6 +7055,7 @@ int md_run(struct mddev *mddev)
 
 bitmap_abort:
 	mddev_detach(mddev);
+	md_exit_poll_clone_set(mddev);
 	if (mddev->private)
 		pers->free(mddev, mddev->private);
 	mddev->private = NULL;
@@ -7119,6 +7283,7 @@ static void __md_stop(struct mddev *mddev)
 	spin_lock(&mddev->lock);
 	mddev->pers = NULL;
 	spin_unlock(&mddev->lock);
+	md_exit_poll_clone_set(mddev);
 	if (mddev->private)
 		pers->free(mddev, mddev->private);
 	mddev->private = NULL;
@@ -8680,6 +8845,7 @@ const struct block_device_operations md_fops =
 {
 	.owner		= THIS_MODULE,
 	.submit_bio	= md_submit_bio,
+	.poll_bio	= md_poll_bio,
 	.open		= md_open,
 	.release	= md_release,
 	.ioctl		= md_ioctl,
@@ -9510,6 +9676,177 @@ static void md_end_clone_io(struct bio *bio)
 	else
 		bio_endio(orig_bio);
 	percpu_ref_put(&mddev->active_io);
+}
+
+/* The upper bio's cookie serializes polling and lower completion. */
+#define MD_POLL_READY	(BLK_QC_T_NONE - 1)
+#define MD_POLL_ACTIVE	(BLK_QC_T_NONE - 2)
+
+static void md_finish_polled_group(struct md_poll_io *head)
+{
+	struct bio *orig_bio = head->orig_bio;
+	struct mddev *mddev = head->mddev;
+	struct md_poll_io *io, *next;
+
+	orig_bio->bi_private = head->orig_private;
+	if (head->start_time)
+		bio_end_io_acct(orig_bio, head->start_time);
+
+	for (io = head; io; io = next) {
+		next = io->poll_next;
+		bio_put(&io->bio_clone);
+	}
+
+	bio_endio(orig_bio);
+	percpu_ref_put(&mddev->active_io);
+}
+
+static void md_end_polled_clone(struct bio *clone)
+{
+	struct md_poll_io *io = container_of(clone, struct md_poll_io,
+					     bio_clone);
+	struct md_poll_io *head = io->poll_head;
+	struct bio *orig_bio = head->orig_bio;
+
+	if (likely(!head->poll_next)) {
+		if (unlikely(clone->bi_status) && !orig_bio->bi_status)
+			orig_bio->bi_status = clone->bi_status;
+	} else {
+		if (unlikely(clone->bi_status))
+			cmpxchg(&orig_bio->bi_status, 0, clone->bi_status);
+		WRITE_ONCE(io->poll_done, true);
+		if (!atomic_dec_and_test(&head->poll_remaining))
+			return;
+	}
+
+	/* An active poller finishes the group after returning from bio_poll(). */
+	if (xchg(&orig_bio->bi_cookie, BLK_QC_T_NONE) == MD_POLL_READY)
+		md_finish_polled_group(head);
+}
+
+struct md_poll_io *md_alloc_polled_clone(struct mddev *mddev,
+					 struct block_device *bdev,
+					 struct bio *orig_bio)
+{
+	struct md_poll_io *io;
+	struct bio *clone;
+
+	/*
+	 * Allocate from the dedicated poll_clone_set with GFP_NOWAIT so polled
+	 * clones never consume or block on the IRQ io_clone_set reserve.
+	 */
+	clone = bio_alloc_clone(bdev, orig_bio, GFP_NOWAIT,
+				&mddev->poll_clone_set);
+	if (!clone)
+		return NULL;
+
+	/*
+	 * Do not forward upper-layer driver flags (such as REQ_DM_POLL_LIST)
+	 * across stacking layers; clear stale gap state.
+	 */
+	clone->bi_opf &= ~REQ_DRV;
+	clone->bi_bvec_gap_bit = 0;
+	clone->bi_end_io = md_end_polled_clone;
+	clone->bi_private = NULL;
+
+	io = container_of(clone, struct md_poll_io, bio_clone);
+	io->mddev = mddev;
+	io->orig_bio = orig_bio;
+	io->poll_head = NULL;
+	io->poll_next = NULL;
+	io->poll_done = false;
+	return io;
+}
+EXPORT_SYMBOL_GPL(md_alloc_polled_clone);
+
+void md_free_polled_clones(struct md_poll_io *head)
+{
+	struct md_poll_io *io, *next;
+
+	for (io = head; io; io = next) {
+		next = io->poll_next;
+		bio_put(&io->bio_clone);
+	}
+}
+EXPORT_SYMBOL_GPL(md_free_polled_clones);
+
+void md_submit_polled_clones(struct mddev *mddev, struct bio *orig_bio,
+			     struct md_poll_io *head, unsigned int nr_clones)
+{
+	struct md_poll_io *io;
+
+	percpu_ref_get(&mddev->active_io);
+	if (blk_queue_io_stat(orig_bio->bi_bdev->bd_disk->queue))
+		head->start_time = bio_start_io_acct(orig_bio);
+	else
+		head->start_time = 0;
+
+	/*
+	 * Borrow orig_bio->bi_private while the polled group is in flight
+	 * (matching dm_queue_poll_io); md_finish_polled_group() restores it
+	 * before calling bio_endio(orig_bio).
+	 */
+	head->orig_private = orig_bio->bi_private;
+	orig_bio->bi_private = head;
+
+	if (likely(nr_clones == 1)) {
+		head->poll_head = head;
+		/* Publish the clone to the poller that acquires the cookie. */
+		smp_store_release(&orig_bio->bi_cookie, MD_POLL_READY);
+		submit_bio_noacct(&head->bio_clone);
+		return;
+	}
+
+	/*
+	 * Hold one extra reference across the submission loop: although child
+	 * ->submit_bio calls are deferred via current->bio_list,
+	 * submit_bio_noacct() can still complete a clone synchronously on
+	 * validation or fault-injection errors before queuing it.
+	 */
+	atomic_set(&head->poll_remaining, nr_clones + 1);
+	for (io = head; io; io = io->poll_next)
+		io->poll_head = head;
+	for (io = head; io; io = io->poll_next)
+		submit_bio_noacct(&io->bio_clone);
+
+	/* Publish the group before dropping the submitter's guard reference. */
+	smp_store_release(&orig_bio->bi_cookie, MD_POLL_READY);
+	if (atomic_dec_and_test(&head->poll_remaining)) {
+		if (xchg(&orig_bio->bi_cookie, BLK_QC_T_NONE) == MD_POLL_READY)
+			md_finish_polled_group(head);
+	}
+}
+EXPORT_SYMBOL_GPL(md_submit_polled_clones);
+
+static int md_poll_bio(struct bio *bio, struct io_comp_batch *iob,
+		       unsigned int flags)
+{
+	struct md_poll_io *head, *io;
+	blk_qc_t cookie = MD_POLL_READY;
+	int ret = 0;
+
+	if (!try_cmpxchg_acquire(&bio->bi_cookie, &cookie, MD_POLL_ACTIVE))
+		return 0;
+
+	head = bio->bi_private;
+	for (io = head; io; io = io->poll_next) {
+		if (!READ_ONCE(io->poll_done))
+			ret += bio_poll(&io->bio_clone, iob,
+					flags | BLK_POLL_ONESHOT);
+	}
+
+	cookie = MD_POLL_ACTIVE;
+	if (try_cmpxchg(&bio->bi_cookie, &cookie, MD_POLL_READY))
+		return ret;
+
+	/*
+	 * Conditional try_cmpxchg() is unordered on failure; pair with
+	 * md_end_polled_clone()'s xchg() before reading orig_bio->bi_status
+	 * and releasing clones.
+	 */
+	smp_mb__after_atomic();
+	md_finish_polled_group(head);
+	return ret ? ret : 1;
 }
 
 static void md_clone_bio(struct mddev *mddev, struct bio **bio)
@@ -10791,6 +11128,10 @@ static int __init md_init(void)
 	if (!md_misc_wq)
 		goto err_misc_wq;
 
+	md_defer_wq = alloc_workqueue("md_defer", WQ_MEM_RECLAIM, 0);
+	if (!md_defer_wq)
+		goto err_defer_wq;
+
 	ret = __register_blkdev(MD_MAJOR, "md", md_probe);
 	if (ret < 0)
 		goto err_md;
@@ -10809,6 +11150,8 @@ static int __init md_init(void)
 err_mdp:
 	unregister_blkdev(MD_MAJOR, "md");
 err_md:
+	destroy_workqueue(md_defer_wq);
+err_defer_wq:
 	destroy_workqueue(md_misc_wq);
 err_misc_wq:
 	md_llbitmap_exit();
@@ -11119,6 +11462,7 @@ static __exit void md_exit(void)
 	spin_unlock(&all_mddevs_lock);
 
 	destroy_workqueue(md_misc_wq);
+	destroy_workqueue(md_defer_wq);
 	md_bitmap_exit();
 }
 
