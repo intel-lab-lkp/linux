@@ -138,6 +138,7 @@ TEST_PROGS := \
 	vrf_route_leaking.sh \
 	vrf_strict_mode_test.sh \
 	xfrm_policy.sh \
+	xfrm_policy_removal.py \
 	xfrm_state.sh \
 # end of TEST_PROGS
 
