@@ -51,13 +51,6 @@ properties:
 
   phy-handle: true
 
-  use-ncsi:
-    description:
-      Use the NC-SI stack instead of an MDIO PHY. Currently assumes
-      rmii (100bT) but kept as a separate property in case NC-SI grows support
-      for a gigabit link.
-    type: boolean
-
   no-hw-checksum:
     description:
       Used to disable HW checksum support. Here for backward
