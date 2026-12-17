@@ -186,7 +186,6 @@ static struct ds1621_data *ds1621_update_client(struct device *dev)
 {
 	struct ds1621_data *data = dev_get_drvdata(dev);
 	struct i2c_client *client = data->client;
-	u8 new_conf;
 
 	mutex_lock(&data->update_lock);
 
@@ -196,21 +195,9 @@ static struct ds1621_data *ds1621_update_client(struct device *dev)
 
 		dev_dbg(&client->dev, "Starting ds1621 update\n");
 
-		data->conf = i2c_smbus_read_byte_data(client, DS1621_REG_CONF);
-
 		for (i = 0; i < ARRAY_SIZE(data->temp); i++)
 			data->temp[i] = i2c_smbus_read_word_swapped(client,
 							 DS1621_REG_TEMP[i]);
-
-		/* reset alarms if necessary */
-		new_conf = data->conf;
-		if (data->temp[0] > data->temp[1])	/* input > min */
-			new_conf &= ~DS1621_ALARM_TEMP_LOW;
-		if (data->temp[0] < data->temp[2])	/* input < max */
-			new_conf &= ~DS1621_ALARM_TEMP_HIGH;
-		if (data->conf != new_conf)
-			i2c_smbus_write_byte_data(client, DS1621_REG_CONF,
-						  new_conf);
 
 		data->last_updated = jiffies;
 		data->valid = true;
@@ -250,19 +237,76 @@ static ssize_t temp_store(struct device *dev, struct device_attribute *da,
 	return count;
 }
 
+static int ds1621_read_alarm_flags(struct device *dev, u8 mask)
+{
+	struct ds1621_data *data = dev_get_drvdata(dev);
+	struct i2c_client *client = data->client;
+	u16 in, min, max;
+	u8 conf, new_conf;
+	int err;
+
+	mutex_lock(&data->update_lock);
+
+	err = i2c_smbus_read_byte_data(client, DS1621_REG_CONF);
+	if (err < 0)
+		goto unlock;
+	conf = err;
+
+	if (conf & mask) {
+		err = i2c_smbus_read_word_swapped(client, DS1621_REG_TEMP[0]);
+		if (err < 0)
+			goto unlock;
+		in = err;
+		err = i2c_smbus_read_word_swapped(client, DS1621_REG_TEMP[1]);
+		if (err < 0)
+			goto unlock;
+		min = err;
+		err = i2c_smbus_read_word_swapped(client, DS1621_REG_TEMP[2]);
+		if (err < 0)
+			goto unlock;
+		max = err;
+
+		new_conf = conf;
+		if ((mask & DS1621_ALARM_TEMP_LOW) && (s16)in > (s16)min)
+			new_conf &= ~DS1621_ALARM_TEMP_LOW;
+		if ((mask & DS1621_ALARM_TEMP_HIGH) && (s16)in < (s16)max)
+			new_conf &= ~DS1621_ALARM_TEMP_HIGH;
+		if (new_conf != conf) {
+			err = i2c_smbus_write_byte_data(client, DS1621_REG_CONF,
+							new_conf);
+			if (err < 0)
+				goto unlock;
+		}
+	}
+
+	err = conf;
+unlock:
+	mutex_unlock(&data->update_lock);
+	return err;
+}
+
 static ssize_t alarms_show(struct device *dev, struct device_attribute *da,
 			   char *buf)
 {
-	struct ds1621_data *data = ds1621_update_client(dev);
-	return sprintf(buf, "%d\n", ALARMS_FROM_REG(data->conf));
+	int conf = ds1621_read_alarm_flags(dev, DS1621_ALARM_TEMP_LOW |
+					   DS1621_ALARM_TEMP_HIGH);
+
+	if (conf < 0)
+		return conf;
+
+	return sysfs_emit(buf, "%d\n", ALARMS_FROM_REG(conf));
 }
 
 static ssize_t alarm_show(struct device *dev, struct device_attribute *da,
 			  char *buf)
 {
 	struct sensor_device_attribute *attr = to_sensor_dev_attr(da);
-	struct ds1621_data *data = ds1621_update_client(dev);
-	return sprintf(buf, "%d\n", !!(data->conf & attr->index));
+	int conf = ds1621_read_alarm_flags(dev, attr->index);
+
+	if (conf < 0)
+		return conf;
+
+	return sysfs_emit(buf, "%d\n", !!(conf & attr->index));
 }
 
 static ssize_t update_interval_show(struct device *dev,
