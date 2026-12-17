@@ -848,15 +848,27 @@ static void xe_irq_msi_synchronize_irq(struct xe_device *xe)
 	synchronize_irq(to_pci_dev(xe->drm.dev)->irq);
 }
 
-void xe_irq_suspend(struct xe_device *xe)
+/**
+ * xe_irq_synchronize_irq - Wait for in-flight interrupt handlers
+ * @xe: xe device instance
+ *
+ * Wait for any interrupt handler of @xe that is currently running to finish.
+ * This does not prevent new interrupts from being delivered. Must only be
+ * called after xe_irq_install() has succeeded.
+ */
+void xe_irq_synchronize_irq(struct xe_device *xe)
 {
-	atomic_set(&xe->irq.enabled, 0); /* no new irqs */
-
-	/* flush irqs */
 	if (xe_device_has_msix(xe))
 		xe_irq_msix_synchronize_irq(xe);
 	else
 		xe_irq_msi_synchronize_irq(xe);
+}
+
+void xe_irq_suspend(struct xe_device *xe)
+{
+	atomic_set(&xe->irq.enabled, 0); /* no new irqs */
+
+	xe_irq_synchronize_irq(xe); /* flush irqs */
 	xe_irq_reset(xe); /* turn irqs off */
 }
 
