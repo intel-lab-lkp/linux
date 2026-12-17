@@ -10,6 +10,8 @@
 
 */
 
+#include <linux/bio-integrity.h>
+#include <linux/blk-crypto.h>
 #include <linux/blkdev.h>
 #include <linux/seq_file.h>
 #include <linux/module.h>
@@ -401,6 +403,7 @@ static int raid0_set_limits(struct mddev *mddev)
 	lim.chunk_sectors = mddev->chunk_sectors;
 	lim.features |= BLK_FEAT_ATOMIC_WRITES;
 	lim.features |= BLK_FEAT_PCI_P2PDMA;
+	lim.features |= BLK_FEAT_POLL;
 	err = mddev_stack_rdev_limits(mddev, &lim, MDDEV_STACK_INTEGRITY);
 	if (err)
 		return err;
@@ -561,17 +564,15 @@ static void raid0_handle_discard(struct mddev *mddev, struct bio *bio)
 	bio_endio(bio);
 }
 
-static void raid0_map_submit_bio(struct mddev *mddev, struct bio *bio)
+static struct md_rdev *raid0_map_piece(struct mddev *mddev, sector_t bio_sector,
+				       sector_t *mapped_sector)
 {
 	struct r0conf *conf = mddev->private;
 	struct strip_zone *zone;
 	struct md_rdev *tmp_dev;
-	sector_t bio_sector = bio->bi_iter.bi_sector;
 	sector_t sector = bio_sector;
 
-	md_account_bio(mddev, &bio);
-
-	zone = find_zone(mddev->private, &sector);
+	zone = find_zone(conf, &sector);
 	switch (conf->layout) {
 	case RAID0_ORIG_LAYOUT:
 		tmp_dev = map_sector(mddev, zone, bio_sector, &sector);
@@ -581,29 +582,150 @@ static void raid0_map_submit_bio(struct mddev *mddev, struct bio *bio)
 		break;
 	default:
 		WARN(1, "md/raid0:%s: Invalid layout\n", mdname(mddev));
-		bio_io_error(bio);
-		return;
+		return NULL;
 	}
 
 	if (unlikely(is_rdev_broken(tmp_dev))) {
-		bio_io_error(bio);
 		md_error(mddev, tmp_dev);
+		return NULL;
+	}
+
+	*mapped_sector = sector + zone->dev_start + tmp_dev->data_offset;
+	return tmp_dev;
+}
+
+static void raid0_map_submit_bio(struct mddev *mddev, struct bio *bio)
+{
+	struct md_rdev *tmp_dev;
+	sector_t bio_sector = bio->bi_iter.bi_sector;
+	sector_t mapped_sector;
+
+	md_account_bio(mddev, &bio);
+
+	tmp_dev = raid0_map_piece(mddev, bio_sector, &mapped_sector);
+	if (unlikely(!tmp_dev)) {
+		bio_io_error(bio);
 		return;
 	}
 
 	bio_set_dev(bio, tmp_dev->bdev);
-	bio->bi_iter.bi_sector = sector + zone->dev_start +
-		tmp_dev->data_offset;
+	bio->bi_iter.bi_sector = mapped_sector;
 	mddev_trace_remap(mddev, bio, bio_sector);
 	mddev_check_write_zeroes(mddev, bio);
 	submit_bio_noacct(bio);
 }
 
+static unsigned int raid0_chunk_sectors_left(struct mddev *mddev,
+					     sector_t sector)
+{
+	unsigned int chunk_sects = mddev->chunk_sectors;
+
+	return chunk_sects -
+		(likely(is_power_of_2(chunk_sects))
+		 ? (sector & (chunk_sects - 1))
+		 : sector_div(sector, chunk_sects));
+}
+
+static bool raid0_rdev_can_poll(struct block_device *bdev)
+{
+	return !!(READ_ONCE(bdev_get_queue(bdev)->limits.features) &
+		  BLK_FEAT_POLL);
+}
+
+static bool raid0_make_polled_request(struct mddev *mddev, struct bio *bio)
+{
+	unsigned int md_max = queue_max_sectors(mddev->gendisk->queue);
+	sector_t bio_sector = bio->bi_iter.bi_sector;
+	unsigned int remaining = bio_sectors(bio);
+	unsigned int offset = 0;
+	unsigned int nr_clones = 0;
+	struct bvec_iter iter = bio->bi_iter;
+	bool slow_trim = bio_integrity(bio) || bio_has_crypt_ctx(bio);
+	struct md_poll_io *head = NULL, *tail = NULL;
+
+	while (remaining) {
+		sector_t mapped_sector;
+		unsigned int chunk_left, piece_len, rdev_max;
+		struct md_rdev *tmp_dev;
+		struct md_poll_io *io;
+		struct bio *clone;
+
+		chunk_left = raid0_chunk_sectors_left(mddev, bio_sector);
+		piece_len = min(remaining, chunk_left);
+
+		tmp_dev = raid0_map_piece(mddev, bio_sector, &mapped_sector);
+		if (unlikely(!tmp_dev)) {
+			md_free_polled_clones(head);
+			bio_io_error(bio);
+			return true;
+		}
+
+		if (unlikely(!raid0_rdev_can_poll(tmp_dev->bdev)))
+			goto fallback_irq;
+
+		/* Re-check member max_sectors in case it was lowered via sysfs. */
+		rdev_max = queue_max_sectors(bdev_get_queue(tmp_dev->bdev));
+		if (unlikely((md_max && piece_len > md_max) ||
+			     (rdev_max && piece_len > rdev_max)))
+			goto fallback_irq;
+
+		/*
+		 * Allow at most one polled clone per member disk: bios that
+		 * wrap onto the same member disk benefit from blk_plug merging
+		 * on the normal IRQ split path.
+		 */
+		for (io = head; io; io = io->poll_next) {
+			if (unlikely(io->bio_clone.bi_bdev == tmp_dev->bdev))
+				goto fallback_irq;
+		}
+
+		io = md_alloc_polled_clone(mddev, tmp_dev->bdev, bio);
+		if (unlikely(!io)) {
+			if (bio->bi_opf & REQ_NOWAIT) {
+				md_free_polled_clones(head);
+				bio_wouldblock_error(bio);
+				return true;
+			}
+			goto fallback_irq;
+		}
+
+		clone = &io->bio_clone;
+		if (piece_len < bio_sectors(bio)) {
+			if (unlikely(slow_trim)) {
+				bio_trim(clone, offset, piece_len);
+			} else {
+				clone->bi_iter = iter;
+				clone->bi_iter.bi_size = piece_len << SECTOR_SHIFT;
+				bio_advance_iter(bio, &iter,
+						 piece_len << SECTOR_SHIFT);
+			}
+		}
+		clone->bi_iter.bi_sector = mapped_sector;
+		mddev_trace_remap(mddev, clone, bio_sector);
+
+		if (!head)
+			head = io;
+		else
+			tail->poll_next = io;
+		tail = io;
+		nr_clones++;
+
+		bio_sector += piece_len;
+		offset += piece_len;
+		remaining -= piece_len;
+	}
+
+	md_submit_polled_clones(mddev, bio, head, nr_clones);
+	return true;
+
+fallback_irq:
+	md_free_polled_clones(head);
+	return false;
+}
+
 static bool raid0_make_request(struct mddev *mddev, struct bio *bio)
 {
-	sector_t sector;
-	unsigned chunk_sects;
-	unsigned sectors;
+	unsigned int sectors;
 
 	if (unlikely(bio->bi_opf & REQ_PREFLUSH)
 	    && md_flush_request(mddev, bio))
@@ -614,13 +736,18 @@ static bool raid0_make_request(struct mddev *mddev, struct bio *bio)
 		return true;
 	}
 
-	sector = bio->bi_iter.bi_sector;
-	chunk_sects = mddev->chunk_sectors;
+	if (bio->bi_opf & REQ_POLLED) {
+		if (raid0_make_polled_request(mddev, bio))
+			return true;
 
-	sectors = chunk_sects -
-		(likely(is_power_of_2(chunk_sects))
-		 ? (sector & (chunk_sects-1))
-		 : sector_div(sector, chunk_sects));
+		bio_clear_polled(bio);
+		bio = bio_split_to_limits(bio);
+		if (!bio)
+			return true;
+		bio->bi_opf &= ~REQ_NOMERGE;
+	}
+
+	sectors = raid0_chunk_sectors_left(mddev, bio->bi_iter.bi_sector);
 
 	if (sectors < bio_sectors(bio)) {
 		bio = bio_submit_split_bioset(bio, sectors,
@@ -822,6 +949,7 @@ static struct md_personality raid0_personality=
 	},
 
 	.make_request	= raid0_make_request,
+	.supports_poll	= true,
 	.run		= raid0_run,
 	.free		= raid0_free,
 	.status		= raid0_status,
