@@ -25,17 +25,11 @@
 #include <linux/bits.h>
 
 enum tpm_buf_flags {
-	/* TPM2B format: */
-	TPM_BUF_TPM2B		= BIT(0),
-	/* The buffer is in invalid and unusable state: */
-	TPM_BUF_INVALID		= BIT(1),
-	TPM_BUF_HMAC		= BIT(2),
+	TPM_BUF_INVALID		= BIT(0),
+	TPM_BUF_HMAC		= BIT(1),
 };
 
-/*
- * A buffer for constructing and parsing TPM commands, responses and sized
- * (TPM2B) buffers.
- */
+/* A buffer for constructing TPM commands and parsing responses. */
 struct tpm_buf {
 	u8 flags;
 	u8 handles;
@@ -53,6 +47,5 @@ void tpm_buf_append_u16(struct tpm_buf *buf, const u16 value);
 void tpm_buf_append_u32(struct tpm_buf *buf, const u32 value);
 bool tpm_buf_read_u16(struct tpm_buf *buf, off_t *offset, u16 *value);
 bool tpm_buf_read_u32(struct tpm_buf *buf, off_t *offset, u32 *value);
-void tpm_buf_append_handle(struct tpm_buf *buf, u32 handle);
 
 #endif
