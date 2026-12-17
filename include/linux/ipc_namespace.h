@@ -12,6 +12,7 @@
 #include <linux/rhashtable-types.h>
 #include <linux/sysctl.h>
 #include <linux/percpu_counter.h>
+#include <linux/cache.h>
 
 struct user_namespace;
 
@@ -19,7 +20,11 @@ struct ipc_ids {
 	int in_use;
 	unsigned short seq;
 	struct rw_semaphore rwsem;
-	struct idr ipcs_idr;
+	/*
+	 * ipc_obtain_object_*() reads the idr root without the rwsem. Keep
+	 * it off the cache line of the rwsem, which get and ctl calls write.
+	 */
+	struct idr ipcs_idr ____cacheline_aligned_in_smp;
 	int max_idx;
 	int last_idx;	/* For wrap around detection */
 #ifdef CONFIG_CHECKPOINT_RESTORE
@@ -37,7 +42,11 @@ struct ipc_namespace {
 	unsigned int	msg_ctlmax;
 	unsigned int	msg_ctlmnb;
 	unsigned int	msg_ctlmni;
-	struct percpu_counter percpu_msg_bytes;
+	/*
+	 * msgctl(MSG_INFO) takes the locks of both counters. Keep msg_ctlmax,
+	 * which msgsnd() reads, off their cache line.
+	 */
+	struct percpu_counter percpu_msg_bytes ____cacheline_aligned_in_smp;
 	struct percpu_counter percpu_msg_hdrs;
 
 	size_t		shm_ctlmax;
