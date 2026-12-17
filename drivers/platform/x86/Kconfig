@@ -26,8 +26,13 @@ config HUAWEI_WMI
 	select LEDS_CLASS
 	select NEW_LEDS
 	help
-	  This driver provides support for Huawei WMI hotkeys, battery charge
-	  control, fn-lock, mic-mute LED, and other extra features.
+	  This driver provides support for the following and other extra
+	  features:
+	  - Huawei WMI hotkeys
+	  - battery charge control
+	  - fn-lock
+	  - keyboard backlight
+	  - mic-mute LED
 
 	  To compile this driver as a module, choose M here: the module
 	  will be called huawei-wmi.
