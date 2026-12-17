@@ -1893,6 +1893,7 @@ int bond_enslave(struct net_device *bond_dev, struct net_device *slave_dev,
 	struct slave *new_slave = NULL, *prev_slave;
 	struct sockaddr_storage ss;
 	int res = 0, i;
+	bool flush, hold;
 
 	if (slave_dev->type == ARPHRD_CAN ||
 	    slave_dev->type == ARPHRD_IEEE802154 ||
@@ -1985,6 +1986,16 @@ int bond_enslave(struct net_device *bond_dev, struct net_device *slave_dev,
 				bond_setup_by_slave(bond_dev, slave_dev);
 			else
 				bond_ether_setup(bond_dev);
+
+			/* af_packet decides how to validate a frame from
+			 * the device type and keeps the RCU read lock until
+			 * the frame is queued.  bond_ether_setup() does not
+			 * close the device, and a sender can wake between
+			 * the dev_close() in bond_setup_by_slave() and the
+			 * change: leave no frame from before it for the
+			 * slave, as team_dev_type_check_change() does.
+			 */
+			netdev_flush_senders(bond_dev);
 
 			call_netdevice_notifiers(NETDEV_POST_TYPE_CHANGE,
 						 bond_dev);
@@ -2241,11 +2252,31 @@ skip_mac_set:
 		goto err_detach;
 	}
 
+	/* A slave of the bond's type that builds no Ethernet header, an
+	 * IFF_TUN device that TUNSETLINK made ARPHRD_ETHER: the type does
+	 * not change, what af_packet takes the bond for does, once the
+	 * slave is linked.  From then on the slave can be picked as well:
+	 * tlb_get_least_loaded_slave() walks the list af_packet does.
+	 * Link it in the backup state, which bond_slave_can_tx() refuses,
+	 * until the frames from before the link are gone.  A slave that
+	 * its mode left a backup is not touched: the ARP monitor and the
+	 * 802.3ad mux change that state without RTNL.
+	 */
+	flush = dev_has_eth_header(bond_dev) && !dev_has_eth_header(slave_dev);
+	hold = flush && bond_is_active_slave(new_slave);
+	if (hold)
+		new_slave->backup = BOND_STATE_BACKUP;
+
 	res = bond_master_upper_dev_link(bond, new_slave, extack);
 	if (res) {
 		slave_dbg(bond_dev, slave_dev, "Error %d calling bond_master_upper_dev_link\n", res);
 		goto err_unregister;
 	}
+
+	if (flush)
+		netdev_flush_senders(bond_dev);
+	if (hold)
+		new_slave->backup = BOND_STATE_ACTIVE;
 
 	bond_lower_state_changed(new_slave);
 
