@@ -2747,8 +2747,7 @@ static void blk_mq_bio_to_request(struct request *rq, struct bio *bio,
 
 	rq->nr_phys_segments = nr_segs;
 	if (bio_integrity(bio))
-		rq->nr_integrity_segments = blk_rq_count_integrity_sg(rq->q,
-								      bio);
+		rq->nr_integrity_segments = bio_integrity(bio)->bip_nr_segs;
 
 	/* This can't fail, since GFP_NOIO includes __GFP_DIRECT_RECLAIM. */
 	err = blk_crypto_rq_bio_prep(rq, bio, GFP_NOIO);

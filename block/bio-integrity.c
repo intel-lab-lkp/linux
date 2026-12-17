@@ -17,6 +17,10 @@ struct bio_integrity_alloc {
 
 static mempool_t integrity_buf_pool;
 
+static unsigned int bip_count_segs(struct request_queue *q,
+		struct bio_integrity_payload *bip, unsigned int max_segs,
+		unsigned int max_len, unsigned int *bytes);
+
 static bool bi_offload_capable(struct blk_integrity *bi)
 {
 	return bi->metadata_size == bi->pi_tuple_size;
@@ -89,6 +93,8 @@ void bio_integrity_alloc_buf(struct bio *bio, gfp_t gfp, bool zero_buffer)
 
 	bip->bip_vcnt = 1;
 	bip->bip_iter.bi_size = len;
+	bip->bip_nr_segs = bip_count_segs(bdev_get_queue(bio->bi_bdev), bip,
+					  UINT_MAX, UINT_MAX, NULL);
 }
 
 void bio_integrity_free_buf(struct bio_integrity_payload *bip)
@@ -421,6 +427,7 @@ unsigned int __bio_integrity_max_split_bytes(struct bio *bio,
 	segs = bip_count_segs(q, bip, max_segs,
 			bio_integrity_bytes(bi, max_bytes >> SECTOR_SHIFT),
 			&bytes);
+	bip->bip_nr_segs = segs;
 	if (segs <= max_segs)
 		return UINT_MAX;
 	return min_t(u64, (u64)(bytes / bi->metadata_size) << bi->interval_exp,
@@ -593,8 +600,15 @@ void bio_integrity_trim(struct bio *bio)
 {
 	struct bio_integrity_payload *bip = bio_integrity(bio);
 	struct blk_integrity *bi = blk_get_integrity(bio->bi_bdev->bd_disk);
+	struct request_queue *q = bdev_get_queue(bio->bi_bdev);
 
 	bip->bip_iter.bi_size = bio_integrity_bytes(bi, bio_sectors(bio));
+	/* blk-mq recounts bios remapped from a bio based queue */
+	if (queue_is_mq(q))
+		bip->bip_nr_segs = bip_count_segs(q, bip, UINT_MAX, UINT_MAX,
+						  NULL);
+	else
+		bip->bip_nr_segs = 0;
 }
 EXPORT_SYMBOL(bio_integrity_trim);
 
