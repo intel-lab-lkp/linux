@@ -3600,6 +3600,19 @@ static inline bool dev_has_header(const struct net_device *dev)
 	return dev->header_ops && dev->header_ops->create;
 }
 
+/* Does the device build a link layer header with room for an Ethernet
+ * one?  Its type does not tell: TUNSETLINK can make an IFF_TUN device
+ * ARPHRD_ETHER, and its frames still start with the L3 header.  For
+ * readers without RTNL.
+ */
+static inline bool dev_has_eth_header(const struct net_device *dev)
+{
+	const struct header_ops *ops = READ_ONCE(dev->header_ops);
+
+	return ops && ops->create &&
+	       READ_ONCE(dev->hard_header_len) >= ETH_HLEN;
+}
+
 struct numa_drop_counters {
 	atomic_t	drops0 ____cacheline_aligned_in_smp;
 	atomic_t	drops1 ____cacheline_aligned_in_smp;
@@ -5292,6 +5305,7 @@ int netdev_walk_all_upper_dev_rcu(struct net_device *dev,
 				  int (*fn)(struct net_device *upper_dev,
 					    struct netdev_nested_priv *priv),
 				  struct netdev_nested_priv *priv);
+void netdev_flush_senders(struct net_device *dev);
 
 bool netdev_has_upper_dev_all_rcu(struct net_device *dev,
 				  struct net_device *upper_dev);

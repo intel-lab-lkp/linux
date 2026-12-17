@@ -2319,13 +2319,14 @@ static void team_setup_by_port(struct net_device *dev,
 {
 	struct team *team = netdev_priv(dev);
 
+	/* Read without locks by af_packet (packet_vnet_hdr_to_skb()). */
 	if (port_dev->type == ARPHRD_ETHER)
-		dev->header_ops	= team->header_ops_cache;
+		WRITE_ONCE(dev->header_ops, team->header_ops_cache);
 	else
-		dev->header_ops	= port_dev->header_ops ?
-				  &team_header_ops : NULL;
-	dev->type = port_dev->type;
-	dev->hard_header_len = port_dev->hard_header_len;
+		WRITE_ONCE(dev->header_ops, port_dev->header_ops ?
+					    &team_header_ops : NULL);
+	WRITE_ONCE(dev->type, port_dev->type);
+	WRITE_ONCE(dev->hard_header_len, port_dev->hard_header_len);
 	dev->needed_headroom = port_dev->needed_headroom;
 	dev->addr_len = port_dev->addr_len;
 	dev->mtu = port_dev->mtu;
@@ -2349,8 +2350,17 @@ static int team_dev_type_check_change(struct net_device *dev,
 	char *portname = port_dev->name;
 	int err;
 
-	if (dev->type == port_dev->type)
+	if (dev->type == port_dev->type) {
+		/* A port of the team's type that builds no Ethernet
+		 * header, an IFF_TUN device that TUNSETLINK made
+		 * ARPHRD_ETHER: the type does not change, what af_packet
+		 * takes the team for does.  The port is linked and not
+		 * yet enabled.
+		 */
+		if (dev_has_eth_header(dev) && !dev_has_eth_header(port_dev))
+			netdev_flush_senders(dev);
 		return 0;
+	}
 	if (!list_empty(&team->port_list)) {
 		netdev_err(dev, "Device %s is of different type\n", portname);
 		return -EBUSY;
@@ -2364,6 +2374,12 @@ static int team_dev_type_check_change(struct net_device *dev,
 	dev_uc_flush(dev);
 	dev_mc_flush(dev);
 	team_setup_by_port(dev, port_dev);
+	/* af_packet decides how to validate a frame from the device type
+	 * and keeps the RCU read lock until the frame is queued.  The
+	 * device stays up across the change, unlike a bond, which closes
+	 * it: leave no frame from before it for the port.
+	 */
+	netdev_flush_senders(dev);
 	call_netdevice_notifiers(NETDEV_POST_TYPE_CHANGE, dev);
 	return 0;
 }

@@ -8585,6 +8585,49 @@ int netdev_walk_all_upper_dev_rcu(struct net_device *dev,
 }
 EXPORT_SYMBOL_GPL(netdev_walk_all_upper_dev_rcu);
 
+static int __netdev_reset_qdiscs(struct net_device *dev,
+				 struct netdev_nested_priv *priv)
+{
+	qdisc_reset_all_tx_gt(dev, 0);
+	return 0;
+}
+
+/**
+ * netdev_flush_senders - wait out the frames sent to a master before a change
+ * @dev: master device
+ *
+ * For a master that stays up while its lower devices change what a sender
+ * takes it for; af_packet reads from them whether its frames start with an
+ * Ethernet header.  A sender decides and transmits in one RCU read side
+ * section, to @dev or to a device stacked on it.  On return the senders
+ * that decided before the call are done, and what they left in a qdisc of
+ * @dev or of a device above it is dropped.  The caller keeps the change
+ * from taking effect on transmits until then.
+ */
+void netdev_flush_senders(struct net_device *dev)
+{
+	struct netdev_nested_priv priv = {};
+	int i;
+
+	ASSERT_RTNL();
+
+	synchronize_net();
+	/* A frame that was dequeued just before its qdisc was reset has
+	 * reached the next device down by the end of the wait.  One pass
+	 * for each level of devices, @dev included, leaves it nowhere
+	 * to be.
+	 */
+	for (i = dev->upper_level; i > 0; i--) {
+		rcu_read_lock();
+		netdev_walk_all_upper_dev_rcu(dev, __netdev_reset_qdiscs,
+					      &priv);
+		rcu_read_unlock();
+		qdisc_reset_all_tx_gt(dev, 0);
+		synchronize_net();
+	}
+}
+EXPORT_SYMBOL_GPL(netdev_flush_senders);
+
 static bool __netdev_has_upper_dev(struct net_device *dev,
 				   struct net_device *upper_dev)
 {
