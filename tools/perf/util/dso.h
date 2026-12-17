@@ -304,15 +304,26 @@ struct dso_cache {
 	char data[];
 };
 
+/**
+ * struct dso_data - Cached backing-file state for a DSO
+ * @lock: Reader-writer lock protecting @entries and per-entry state
+ * @open_entry: List node on the global dso__data_open LRU list for FD eviction
+ * @entries: List of &struct dso_data_entry objects keyed by binary type
+ * @status_seen: Bitmask of &enum dso_data_status_seen flags already seen
+ * @status_ok: Atomic bitmask of binary types successfully opened
+ * @status_error: Atomic bitmask of binary types with a permanent error
+ * @elf_base_addr: Base ELF address cached for libunwind
+ * @debug_frame_offset: Offset of .debug_frame section cached for libunwind
+ * @eh_frame_hdr_addr: Virtual address of .eh_frame_hdr cached for libunwind
+ * @eh_frame_hdr_offset: Offset of .eh_frame_hdr cached for libunwind
+ */
 struct dso_data {
 	struct rw_semaphore lock;
-	struct rb_root	 cache;
 	struct list_head open_entry;
-	int		 fd;
+	struct list_head entries;
 	u32		 status_seen;
 	_Atomic u32	 status_ok;
 	_Atomic u32	 status_error;
-	u64		 file_size;
 #ifdef HAVE_LIBUNWIND_SUPPORT
 	u64		 elf_base_addr;
 	u64		 debug_frame_offset;
@@ -948,7 +959,7 @@ bool dso__data_get_fd(struct dso *dso, struct machine *machine, int *fd)
 void dso__data_put_fd(struct dso *dso) __releases(&dso__data_open_lock);
 void dso__data_close(struct dso *dso) __must_not_hold(&dso__data_open_lock);
 
-void dso__data_set_file_size(struct dso *dso, enum dso_binary_type type, u64 size);
+int dso__data_set_file_size(struct dso *dso, enum dso_binary_type type, u64 size);
 off_t dso__data_size(struct dso *dso, struct machine *machine);
 ssize_t dso__data_read_offset(struct dso *dso, struct machine *machine,
 			      u64 offset, u8 *data, ssize_t size);
