@@ -596,6 +596,7 @@ static int ovl_fiemap(struct inode *inode, struct fiemap_extent_info *fieinfo,
 		      u64 start, u64 len)
 {
 	struct inode *realinode = ovl_inode_realdata(inode);
+	int ret;
 
 	if (!realinode)
 		return -EIO;
@@ -604,7 +605,11 @@ static int ovl_fiemap(struct inode *inode, struct fiemap_extent_info *fieinfo,
 		return -EOPNOTSUPP;
 
 	with_ovl_creds(inode->i_sb)
-		return realinode->i_op->fiemap(realinode, fieinfo, start, len);
+		ret = realinode->i_op->fiemap(realinode, fieinfo, start, len);
+
+	/* A copy up can change the real inode before the next call. */
+	fiemap_release(fieinfo);
+	return ret;
 }
 
 /*

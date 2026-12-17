@@ -314,6 +314,8 @@ int fiemap_ioctl(struct inode *inode, struct fiemap __user *ufiemap,
 		flags &= ~(FIEMAP_FLAG_SYNC | FIEMAP_FLAG_CACHE);
 	}
 
+	fiemap_release(&fieinfo);
+
 	if (copy_to_user(ufiemap, &fiemap, sizeof(fiemap)))
 		error = -EFAULT;
 

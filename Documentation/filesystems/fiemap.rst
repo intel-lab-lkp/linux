@@ -228,3 +228,9 @@ error or reported an extent with FIEMAP_EXTENT_LAST, or the end of the
 last extent is outside of the requested range or at or past the maximum
 file size. FIEMAP_FLAG_SYNC and FIEMAP_FLAG_CACHE are only passed to
 the first call.
+
+A file system that wants to keep state across all calls of a request can
+store it in fieinfo->fi_private and set fieinfo->fi_release.
+fiemap_ioctl() calls fi_release with fi_private after the last call. The
+file system's locks are dropped between two calls so the state must not
+rely on them.
