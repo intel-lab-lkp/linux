@@ -1,0 +1,181 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Copyright (C) 2019 James.Bottomley@HansenPartnership.com
+ * Copyright (C) 2026 Opinsys Oy
+ */
+
+#include <crypto/utils.h>
+#include <keys/trusted-type.h>
+#include <keys/trusted_tpm.h>
+#include <linux/tcg_hash.h>
+#include <linux/unaligned.h>
+
+#include "tpm2key.asn1.h"
+#include "trusted_tpm2_policy.h"
+
+#define TPM2_MAX_POLICY_PCR_BANKS	16
+#define TPM2_MAX_POLICY_PCR_SELECT	4
+
+int tpm2_key_policy_code(void *context, size_t hdrlen, unsigned char tag,
+			 const void *value, size_t vlen)
+{
+	struct tpm2_key_context *ctx = context;
+	struct tpm2_policy *policy;
+
+	policy = ctx->policy;
+	if (policy->count >= ARRAY_SIZE(policy->cmds))
+		return -E2BIG;
+
+	return tpm2_key_der_u32(value, vlen, &policy->cmds[policy->count].code);
+}
+
+int tpm2_key_policy_params(void *context, size_t hdrlen, unsigned char tag,
+			   const void *value, size_t vlen)
+{
+	struct tpm2_key_context *ctx = context;
+	struct tpm2_policy_cmd *cmd;
+	struct tpm2_policy *policy;
+
+	policy = ctx->policy;
+	/* The preceding commandCode action caps the number of entries. */
+	if (vlen > MAX_BLOB_SIZE)
+		return -E2BIG;
+	cmd = &policy->cmds[policy->count];
+	cmd->params = value;
+	cmd->len = vlen;
+	policy->count++;
+	return 0;
+}
+
+int tpm2_key_auth_policy(void *context, size_t hdrlen,
+			 unsigned char tag,
+			 const void *value, size_t vlen)
+{
+	return -EOPNOTSUPP;
+}
+
+static int tpm2_policy_parse_pcr(const struct tpm2_policy_cmd *cmd, u16 digest_size)
+{
+	const u8 *params = cmd->params;
+	size_t offset = sizeof(u32);
+	size_t len = cmd->len;
+	u32 count;
+	u8 size;
+
+	if (len < digest_size + sizeof(u32))
+		return -EINVAL;
+
+	len -= digest_size;
+	count = get_unaligned_be32(params);
+	if (!count || count > TPM2_MAX_POLICY_PCR_BANKS)
+		return -EINVAL;
+
+	while (count--) {
+		if (len - offset < sizeof(u16) + sizeof(u8))
+			return -EINVAL;
+		offset += sizeof(u16);
+		size = params[offset++];
+		if (size > TPM2_MAX_POLICY_PCR_SELECT || size > len - offset)
+			return -EINVAL;
+		offset += size;
+	}
+
+	return offset == len ? 0 : -EINVAL;
+}
+
+static int tpm2_policy_step(struct tpm2_policy *policy, const struct tpm2_policy_cmd *cmd,
+			    u8 *digest)
+{
+	__be32 code = cpu_to_be32(cmd->code);
+	const u8 *params = cmd->params;
+	u16 size = policy->digest_size;
+	u8 args[TPM2_MAX_DIGEST_SIZE];
+	u16 alg = policy->hash_alg;
+	union tcg_hash_ctx hash;
+	u16 len = cmd->len;
+	int rc;
+
+	switch (cmd->code) {
+	case TPM2_CC_POLICY_PCR:
+		rc = tpm2_policy_parse_pcr(cmd, size);
+		if (rc)
+			return rc;
+		break;
+	case TPM2_CC_POLICY_COMMAND_CODE:
+		if (len != sizeof(u32))
+			return -EINVAL;
+		break;
+	case TPM2_CC_POLICY_LOCALITY:
+		if (len != sizeof(u8) || !*params)
+			return -EINVAL;
+		/* Intersect ordinary masks, but hash the input locality. */
+		if (!policy->locality)
+			policy->locality = *params;
+		else if (policy->locality < 32 && *params < 32)
+			policy->locality &= *params;
+		else if (policy->locality != *params)
+			return -EINVAL;
+		if (!policy->locality)
+			return -EINVAL;
+		break;
+	case TPM2_CC_POLICY_COUNTER_TIMER:
+		/* operandB || offset || operation, without the TPM2B size. */
+		if (len < 2 * sizeof(u16) || len - 2 * sizeof(u16) > sizeof(args))
+			return -EINVAL;
+		tcg_hash_init(alg, &hash);
+		tcg_hash_update(alg, &hash, params, len);
+		tcg_hash_final(alg, &hash, args);
+		params = args;
+		len = size;
+		break;
+	case TPM2_CC_POLICY_AUTH_VALUE:
+		if (len)
+			return -EINVAL;
+		policy->auth_value = true;
+		break;
+	default:
+		return -EOPNOTSUPP;
+	}
+
+	tcg_hash_init(alg, &hash);
+	tcg_hash_update(alg, &hash, digest, size);
+	tcg_hash_update(alg, &hash, &code, sizeof(code));
+	if (len)
+		tcg_hash_update(alg, &hash, params, len);
+	tcg_hash_final(alg, &hash, digest);
+	return 0;
+}
+
+int tpm2_policy_verify(const struct tpm2_key_context *ctx)
+{
+	/* TPM2B size, type, nameAlg, objectAttributes, authPolicy size. */
+	const size_t auth_policy_offset = 4 * sizeof(u16) + sizeof(u32);
+	struct tpm2_policy *policy = ctx->policy;
+	u8 digest[TPM2_MAX_DIGEST_SIZE] = {};
+	unsigned int i;
+	int rc;
+
+	if (ctx->pub_len < auth_policy_offset || ctx->priv_len < sizeof(u16) ||
+	    get_unaligned_be16(ctx->pub) != ctx->pub_len - sizeof(u16) ||
+	    get_unaligned_be16(ctx->priv) != ctx->priv_len - sizeof(u16))
+		return -EINVAL;
+
+	policy->hash_alg = get_unaligned_be16(ctx->pub + 2 * sizeof(u16));
+	policy->digest_size = tcg_hash_digestsize(policy->hash_alg);
+	if (!policy->digest_size)
+		return -EOPNOTSUPP;
+	if (get_unaligned_be16(ctx->pub + auth_policy_offset - sizeof(u16)) !=
+	    policy->digest_size || ctx->pub_len < auth_policy_offset + policy->digest_size)
+		return -EINVAL;
+
+	for (i = 0; i < policy->count; i++) {
+		rc = tpm2_policy_step(policy, &policy->cmds[i], digest);
+		if (rc)
+			return rc;
+	}
+
+	if (crypto_memneq(digest, ctx->pub + auth_policy_offset, policy->digest_size))
+		return -EINVAL;
+
+	return 0;
+}

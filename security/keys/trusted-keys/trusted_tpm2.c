@@ -18,6 +18,7 @@
 #include <linux/unaligned.h>
 
 #include "tpm2key.asn1.h"
+#include "trusted_tpm2_policy.h"
 
 static u32 tpm2key_oid[] = { 2, 23, 133, 10, 1, 5 };
 
@@ -97,33 +98,30 @@ static int tpm2_key_encode(struct trusted_key_payload *payload,
 	return work1 - payload->blob;
 }
 
-struct tpm2_key_context {
-	u32 parent;
-	const u8 *pub;
-	u32 pub_len;
-	const u8 *priv;
-	u32 priv_len;
-	bool has_policy;
-};
-
 static int tpm2_key_decode(struct trusted_key_payload *payload,
 			   struct trusted_key_options *options,
 			   u8 **buf, unsigned int *blob_len)
 {
 	struct trusted_key_tpm *private = options->private;
-	int ret;
-	struct tpm2_key_context ctx;
+	struct tpm2_key_context ctx = {};
+	struct tpm2_policy policy = {};
 	u8 *blob;
+	int ret;
 
-	memset(&ctx, 0, sizeof(ctx));
-
+	ctx.policy = &policy;
 	ret = asn1_ber_decoder(&tpm2key_decoder, &ctx, payload->blob,
 			       payload->blob_len);
 	if (ret < 0)
 		return ret;
 
-	if (ctx.has_policy)
+	if (policy.count) {
+		if (private->policyhandle)
+			return -EINVAL;
+		ret = tpm2_policy_verify(&ctx);
+		if (ret)
+			return ret;
 		return -EOPNOTSUPP;
+	}
 
 	if (ctx.priv_len + ctx.pub_len > MAX_BLOB_SIZE)
 		return -EINVAL;
@@ -144,26 +142,9 @@ static int tpm2_key_decode(struct trusted_key_payload *payload,
 	return 0;
 }
 
-int tpm2_key_policy(void *context, size_t hdrlen,
-		    unsigned char tag,
-		    const void *value, size_t vlen)
-{
-	struct tpm2_key_context *ctx = context;
-
-	ctx->has_policy = true;
-	return 0;
-}
-
 int tpm2_key_secret(void *context, size_t hdrlen,
 		    unsigned char tag,
 		    const void *value, size_t vlen)
-{
-	return -EOPNOTSUPP;
-}
-
-int tpm2_key_auth_policy(void *context, size_t hdrlen,
-			 unsigned char tag,
-			 const void *value, size_t vlen)
 {
 	return -EOPNOTSUPP;
 }
@@ -187,27 +168,8 @@ int tpm2_key_parent(void *context, size_t hdrlen,
 		  const void *value, size_t vlen)
 {
 	struct tpm2_key_context *ctx = context;
-	const u8 *v = value;
-	size_t i;
 
-	if (!vlen || (v[0] & 0x80))
-		return -EBADMSG;
-	if (vlen > 1 && !v[0]) {
-		if (!(v[1] & 0x80))
-			return -EBADMSG;
-		v++;
-		vlen--;
-	}
-	if (vlen > sizeof(u32))
-		return -EBADMSG;
-
-	ctx->parent = 0;
-	for (i = 0; i < vlen; i++) {
-		ctx->parent <<= 8;
-		ctx->parent |= v[i];
-	}
-
-	return 0;
+	return tpm2_key_der_u32(value, vlen, &ctx->parent);
 }
 
 int tpm2_key_type(void *context, size_t hdrlen,

@@ -17,19 +17,13 @@ TPMKey ::= SEQUENCE {
 
 -- A one-member CHOICE lets the decoder accept empty sequences.
 TPMPolicySequence ::= SEQUENCE OF CHOICE {
-	policy	TPMPolicy ({tpm2_key_policy})
+	policy	TPMPolicy
 	}
 
 TPMPolicy ::= SEQUENCE {
-	commandCode	[0] EXPLICIT INTEGER,
-	commandPolicy	[1] EXPLICIT OCTET STRING
+	commandCode	[0] EXPLICIT INTEGER ({tpm2_key_policy_code}),
+	commandPolicy	[1] EXPLICIT OCTET STRING ({tpm2_key_policy_params})
 	}
 
-TPMAuthPolicySequence ::= SEQUENCE OF CHOICE {
-	authPolicy	TPMAuthPolicy ({tpm2_key_auth_policy})
-	}
-
-TPMAuthPolicy ::= SEQUENCE {
-	name		[0] EXPLICIT UTF8String OPTIONAL,
-	policy		[1] EXPLICIT TPMPolicySequence
-	}
+--- Reject authPolicy without invoking the policy command actions.
+TPMAuthPolicySequence ::= SEQUENCE OF ANY ({tpm2_key_auth_policy})
