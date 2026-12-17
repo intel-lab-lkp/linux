@@ -6,12 +6,15 @@
 #ifndef __AV1E_CORE_H__
 #define __AV1E_CORE_H__
 
+#include <linux/dma-mapping.h>
 #include <linux/reset.h>
 #include <media/v4l2-device.h>
 
 struct dev_pm_domain_list;
 struct device;
 struct icc_bulk_data;
+struct iommu_domain;
+struct qcom_pas_context;
 
 /* Clocks, named in av1e_clk_names[] */
 #define AV1E_NUM_CLKS				10
@@ -37,6 +40,10 @@ enum av1e_icc_path {
  * @clock_tbl/@clk_count: clocks named in av1e_clk_names[]
  * @resets: block resets named in av1e_reset_names[]
  * @pmdomain_tbl/@pd_dev: AV1ECC core GDSC, switched by hand.
+ * @fw_dev: "video-firmware" child device on its own SID, used for the TZ
+ *	carveout mapping when Linux owns the SMMU (EL2). NULL otherwise.
+ * @fw_iommu_domain: @fw_dev IOMMU domain, carveout mapped at IOVA 0
+ * @pas_ctx: TZ PAS context for the firmware image
  */
 struct av1e_core {
 	struct device *dev;
@@ -51,6 +58,9 @@ struct av1e_core {
 	struct reset_control_bulk_data *resets;
 	struct dev_pm_domain_list *pmdomain_tbl;
 	struct device *pd_dev;
+	struct device *fw_dev;
+	struct iommu_domain *fw_iommu_domain;
+	struct qcom_pas_context *pas_ctx;
 };
 
 #endif

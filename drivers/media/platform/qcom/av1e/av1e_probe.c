@@ -4,6 +4,8 @@
  */
 
 #include <linux/clk.h>
+#include <linux/dma-mapping.h>
+#include <linux/firmware/qcom/qcom_pas.h>
 #include <linux/interconnect.h>
 #include <linux/module.h>
 #include <linux/of.h>
@@ -13,6 +15,7 @@
 #include <linux/reset.h>
 
 #include "av1e_core.h"
+#include "av1e_firmware.h"
 #include "av1e_vidc.h"
 
 static int av1e_init_icc(struct av1e_core *core)
@@ -207,6 +210,8 @@ static void av1e_remove(struct platform_device *pdev)
 
 	v4l2_device_unregister(&core->v4l2_dev);
 
+	av1e_fw_deinit(core);
+
 	v4l2_device_put(&core->v4l2_dev);
 }
 
@@ -245,11 +250,29 @@ static int av1e_probe(struct platform_device *pdev)
 	if (ret)
 		goto err_free;
 
+	/* The AV1E context bank and all HFI addresses are 32 bit */
+	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
+	if (ret)
+		goto err_free;
+
+	dma_set_max_seg_size(dev, DMA_BIT_MASK(32));
+	dma_set_seg_boundary(dev, DMA_BIT_MASK(32));
+
+	/* TZ PAS may not be up yet */
+	if (!qcom_pas_is_available()) {
+		ret = -EPROBE_DEFER;
+		goto err_free;
+	}
+
+	ret = av1e_fw_init(core);
+	if (ret)
+		goto err_free;
+
 	platform_set_drvdata(pdev, core);
 
 	ret = v4l2_device_register(dev, &core->v4l2_dev);
 	if (ret)
-		goto err_free;
+		goto err_fw_deinit;
 
 	ret = av1e_register_video_device(core);
 	if (ret)
@@ -262,6 +285,8 @@ static int av1e_probe(struct platform_device *pdev)
 
 err_v4l2_unreg:
 	v4l2_device_unregister(&core->v4l2_dev);
+err_fw_deinit:
+	av1e_fw_deinit(core);
 err_free:
 	kfree(core);
 
