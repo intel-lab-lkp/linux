@@ -58,6 +58,7 @@ static void dwc3_rockchip_phy_post_reset(struct dwc3_rockchip *dwc_rk, int port)
 {
 	struct dwc3 *dwc = &dwc_rk->dwc;
 	u32 reg;
+	int ret;
 
 	scoped_guard(spinlock_irqsave, &dwc->lock) {
 		dwc_rk->phy_reset_active &= ~BIT(port);
@@ -66,6 +67,10 @@ static void dwc3_rockchip_phy_post_reset(struct dwc3_rockchip *dwc_rk, int port)
 			reg = dwc3_readl(dwc, DWC3_GUSB3PIPECTL(port));
 			reg &= ~DWC3_GUSB3PIPECTL_PHYSOFTRST;
 			dwc3_writel(dwc, DWC3_GUSB3PIPECTL(port), reg);
+
+			ret = dwc3_gadget_recover_ss_link(dwc);
+			if (ret)
+				dev_warn(dwc->dev, "failed to recover SS link: %d\n", ret);
 		}
 	}
 
