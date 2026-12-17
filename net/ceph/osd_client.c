@@ -3859,6 +3859,28 @@ e_inval:
 static u64 sparse_data_requested(struct ceph_osd_request *req);
 
 /*
+ * The result of an OSD reply ends up in r_result, which the callers act
+ * on and pass up, to the VFS too.  Fail a request with -EIO instead of
+ * passing on a result no OSD sends for it: a kernel-internal error code
+ * (-ERESTARTSYS and below, which also covers anything below -MAX_ERRNO:
+ * the client sends no op that reports an offset that way), or
+ * -EOLDSNAPC for a request that didn't set CEPH_OSD_FLAG_ORDERSNAP.
+ */
+static int check_reply_result(struct ceph_osd *osd,
+			      struct ceph_osd_request *req, int result)
+{
+	if (result >= 0)
+		return result;
+	if (result > -ERESTARTSYS &&
+	    (result != -EOLDSNAPC || (req->r_flags & CEPH_OSD_FLAG_ORDERSNAP)))
+		return result;
+
+	pr_warn_ratelimited("osd%d tid %llu unexpected result %d\n",
+			    osd->o_osd, req->r_tid, result);
+	return -EIO;
+}
+
+/*
  * Handle MOSDOpReply.  Set ->r_result and call the callback if it is
  * specified.
  */
@@ -3897,6 +3919,7 @@ static void handle_reply(struct ceph_osd *osd, struct ceph_msg *msg)
 		ceph_msg_dump(msg);
 		goto fail_request;
 	}
+	m.result = check_reply_result(osd, req, m.result);
 	dout("%s req %p tid %llu flags 0x%llx pgid %llu.%x epoch %u attempt %d v %u'%llu uv %llu\n",
 	     __func__, req, req->r_tid, m.flags, m.pgid.pool, m.pgid.seed,
 	     m.epoch, m.retry_attempt, le32_to_cpu(m.replay_version.epoch),
@@ -3944,7 +3967,9 @@ static void handle_reply(struct ceph_osd *osd, struct ceph_msg *msg)
 		 */
 		req->r_t.pgid.pool = 0;
 		req->r_t.pgid.seed = 0;
-		WARN_ON(!req->r_t.used_replica);
+		if (!req->r_t.used_replica)
+			pr_warn_ratelimited("osd%d tid %llu EAGAIN for a request that wasn't sent to a replica\n",
+					    osd->o_osd, req->r_tid);
 		req->r_flags &= ~(CEPH_OSD_FLAG_BALANCE_READS |
 				  CEPH_OSD_FLAG_LOCALIZE_READS);
 		req->r_tid = 0;
