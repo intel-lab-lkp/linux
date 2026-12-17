@@ -25,8 +25,10 @@ static unsigned int dsa_switch_fastest_ageing_time(struct dsa_switch *ds,
 {
 	struct dsa_port *dp;
 
+	/* Ports that left their bridge keep a stale ageing time */
 	dsa_switch_for_each_port(dp, ds)
-		if (dp->ageing_time && dp->ageing_time < ageing_time)
+		if (dp->bridge && dp->ageing_time &&
+		    dp->ageing_time < ageing_time)
 			ageing_time = dp->ageing_time;
 
 	return ageing_time;
