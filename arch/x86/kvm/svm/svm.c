@@ -1163,6 +1163,7 @@ static void init_vmcb(struct kvm_vcpu *vcpu, bool init_event)
 
 	svm_set_intercept(svm, INTERCEPT_INTR);
 	svm_set_intercept(svm, INTERCEPT_NMI);
+	svm_clr_intercept(svm, INTERCEPT_VINTR);
 
 	if (intercept_smi)
 		svm_set_intercept(svm, INTERCEPT_SMI);
