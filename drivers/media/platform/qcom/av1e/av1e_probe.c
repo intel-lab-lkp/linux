@@ -3,11 +3,67 @@
  * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
+#include <linux/clk.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/reset.h>
 
 #include "av1e_core.h"
+
+/* Names from qcom,glymur-av1e.yaml, enabled in this order */
+static const char * const av1e_clk_names[AV1E_NUM_CLKS] = {
+	"axi",
+	"qmip-ahb",
+	"iface",
+	"core",
+	"core-axi",
+	"noc-xo",
+	"gdsc-noc-ahb",
+	"noc-core-axi",
+	"noc-ahb",
+	"core-apb",
+};
+
+static int av1e_init_clocks(struct av1e_core *core)
+{
+	u32 i;
+
+	core->clock_tbl = devm_kcalloc(core->dev, AV1E_NUM_CLKS, sizeof(*core->clock_tbl),
+				       GFP_KERNEL);
+	if (!core->clock_tbl)
+		return -ENOMEM;
+
+	for (i = 0; i < AV1E_NUM_CLKS; i++)
+		core->clock_tbl[i].id = av1e_clk_names[i];
+	core->clk_count = AV1E_NUM_CLKS;
+
+	return devm_clk_bulk_get(core->dev, AV1E_NUM_CLKS, core->clock_tbl);
+}
+
+static const char * const av1e_reset_names[AV1E_NUM_RESETS] = {
+	"core",
+	"core-axi",
+	"gdsc-noc-ahb",
+	"noc-core-axi",
+	"noc-xo",
+};
+
+static int av1e_init_resets(struct av1e_core *core)
+{
+	u32 i;
+
+	core->resets = devm_kcalloc(core->dev, AV1E_NUM_RESETS, sizeof(*core->resets),
+				    GFP_KERNEL);
+	if (!core->resets)
+		return -ENOMEM;
+
+	for (i = 0; i < AV1E_NUM_RESETS; i++)
+		core->resets[i].id = av1e_reset_names[i];
+
+	return devm_reset_control_bulk_get_exclusive(core->dev, AV1E_NUM_RESETS,
+						     core->resets);
+}
 
 /*
  * Glymur DT splits the wrapper around the AV1ECC block at 0x20000:
@@ -40,6 +96,14 @@ static int av1e_probe(struct platform_device *pdev)
 	core->dev = dev;
 
 	ret = av1e_map_registers(pdev, core);
+	if (ret)
+		return ret;
+
+	ret = av1e_init_clocks(core);
+	if (ret)
+		return ret;
+
+	ret = av1e_init_resets(core);
 	if (ret)
 		return ret;
 
