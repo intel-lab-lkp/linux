@@ -6,6 +6,7 @@
  */
 
 #include <linux/asn1_encoder.h>
+#include <linux/capability.h>
 #include <linux/oid_registry.h>
 #include <linux/string.h>
 #include <linux/err.h>
@@ -252,6 +253,64 @@ int tpm2_key_priv(void *context, size_t hdrlen,
 }
 
 /**
+ * tpm2_prepare_parent() - Initialize a Create or Load command
+ * @chip:	TPM chip to use
+ * @private:	parent handle and authorization
+ * @cmd:	command code
+ * @name:	scratch space for the parent name
+ * @primary:	temporary primary to flush even on error, or zero
+ *
+ * Return: 0 on success or -errno on failure.
+ */
+static int tpm2_prepare_parent(struct tpm_chip *chip,
+			       struct trusted_key_tpm *private,
+			       enum tpm2_command_codes cmd, u8 *name,
+			       u32 *primary)
+{
+	struct tpm_buf *buf = tpm_chip_buf(chip);
+	u8 attrs = cmd == TPM2_CC_CREATE ? TPM2_SA_DECRYPT : 0;
+	u32 parent = private->keyhandle;
+	u16 name_size = 0;
+	int rc;
+
+	*primary = 0;
+	if (tpm2_handle_mso(parent) == TPM2_MSO_PERMANENT) {
+		if (parent != TPM2_RH_OWNER && parent != TPM2_RH_ENDORSEMENT &&
+		    parent != TPM2_RH_PLATFORM)
+			return -EINVAL;
+		if (memchr_inv(private->keyauth, 0, sizeof(private->keyauth)))
+			return -EINVAL;
+		/* Failed hierarchy authorization can lock out the entire TPM. */
+		if (!capable(CAP_SYS_ADMIN))
+			return -EPERM;
+
+		/* CreatePrimary starts the session before taking a slot. */
+		rc = tpm2_create_primary(chip, parent, primary, name);
+		if (rc)
+			return tpm_ret_to_err(rc);
+		parent = *primary;
+		name_size = TPM2_NULL_NAME_SIZE;
+	} else if (IS_ENABLED(CONFIG_TCG_TPM2_HMAC)) {
+		rc = tpm2_read_public(chip, parent, name);
+		if (rc < 0)
+			return rc;
+		name_size = rc;
+		rc = tpm2_start_auth_session(chip);
+		if (rc)
+			return tpm_ret_to_err(rc);
+	}
+
+	tpm_buf_init(buf, TPM_BUFSIZE, TPM2_ST_SESSIONS, cmd);
+	rc = tpm_buf_append_name(chip, parent, name, name_size);
+	if (rc)
+		return rc;
+
+	tpm_buf_append_hmac_session(chip, attrs, private->keyauth,
+				    *primary ? 0 : TPM_DIGEST_SIZE);
+	return 0;
+}
+
+/**
  * tpm2_seal_trusted() - seal the payload of a trusted key
  *
  * @chip: TPM chip to use
@@ -268,7 +327,7 @@ int tpm2_seal_trusted(struct tpm_chip *chip,
 	struct tpm_buf *buf = tpm_chip_buf(chip);
 	u8 parent_name[TPM2_MAX_NAME_SIZE];
 	off_t offset = TPM_HEADER_SIZE;
-	u16 parent_name_size = 0;
+	u32 primary;
 	int blob_len = 0;
 	u32 flags;
 	u32 size;
@@ -286,25 +345,10 @@ int tpm2_seal_trusted(struct tpm_chip *chip,
 	if (rc)
 		return rc;
 
-	if (IS_ENABLED(CONFIG_TCG_TPM2_HMAC)) {
-		rc = tpm2_read_public(chip, private->keyhandle, parent_name);
-		if (rc < 0)
-			goto out_put;
-		parent_name_size = rc;
-	}
-
-	rc = tpm2_start_auth_session(chip);
-	if (rc)
-		goto out_put;
-
-	tpm_buf_init(buf, TPM_BUFSIZE, TPM2_ST_SESSIONS, TPM2_CC_CREATE);
-
-	rc = tpm_buf_append_name(chip, private->keyhandle, parent_name, parent_name_size);
+	rc = tpm2_prepare_parent(chip, private, TPM2_CC_CREATE, parent_name,
+				 &primary);
 	if (rc)
 		goto out;
-
-	tpm_buf_append_hmac_session(chip, TPM2_SA_DECRYPT,
-				    private->keyauth, TPM_DIGEST_SIZE);
 
 	/* sensitive */
 	tpm_buf_append_u16(buf, 2 * sizeof(u16) + private->blobauth_len + payload->key_len);
@@ -360,7 +404,8 @@ out:
 	if (!rc)
 		payload->blob_len = blob_len;
 
-out_put:
+	if (primary)
+		tpm2_flush_context(chip, primary);
 	tpm_put_ops(chip);
 	return tpm_ret_to_err(rc);
 }
@@ -387,10 +432,10 @@ static int tpm2_load_cmd(struct tpm_chip *chip,
 	struct tpm_buf *buf = tpm_chip_buf(chip);
 	u8 *decoded_blob __free(kfree) = NULL;
 	u8 parent_name[TPM2_MAX_NAME_SIZE];
-	u16 parent_name_size = 0;
 	unsigned int private_len;
 	unsigned int public_len;
 	unsigned int blob_len;
+	u32 primary;
 	u8 *blob, *pub;
 	u32 attrs;
 	int rc;
@@ -446,25 +491,10 @@ static int tpm2_load_cmd(struct tpm_chip *chip,
 	if (blob_len > payload->blob_len)
 		return -E2BIG;
 
-	if (IS_ENABLED(CONFIG_TCG_TPM2_HMAC)) {
-		rc = tpm2_read_public(chip, private->keyhandle, parent_name);
-		if (rc < 0)
-			return rc;
-		parent_name_size = rc;
-	}
-
-	rc = tpm2_start_auth_session(chip);
+	rc = tpm2_prepare_parent(chip, private, TPM2_CC_LOAD, parent_name,
+				 &primary);
 	if (rc)
-		return rc;
-
-	tpm_buf_init(buf, TPM_BUFSIZE, TPM2_ST_SESSIONS, TPM2_CC_LOAD);
-
-	rc = tpm_buf_append_name(chip, private->keyhandle, parent_name, parent_name_size);
-	if (rc)
-		return rc;
-
-	tpm_buf_append_hmac_session(chip, 0, private->keyauth,
-				    TPM_DIGEST_SIZE);
+		goto out;
 
 	tpm_buf_append(buf, blob, blob_len);
 
@@ -472,6 +502,10 @@ static int tpm2_load_cmd(struct tpm_chip *chip,
 	if (!rc)
 		*blob_handle = be32_to_cpup(
 			(__be32 *)&buf->data[TPM_HEADER_SIZE]);
+
+out:
+	if (primary)
+		tpm2_flush_context(chip, primary);
 
 	return tpm_ret_to_err(rc);
 }
