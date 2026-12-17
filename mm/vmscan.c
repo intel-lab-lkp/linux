@@ -5698,6 +5698,18 @@ restart:
 		goto restart;
 }
 
+static void shrink_all(struct pglist_data *pgdat, struct scan_control *sc)
+{
+	struct mem_cgroup *memcg;
+
+	memcg = mem_cgroup_iter(NULL, NULL, NULL);
+	do {
+		cond_resched();
+
+		shrink_one(mem_cgroup_lruvec(memcg, pgdat), sc);
+	} while ((memcg = mem_cgroup_iter(NULL, memcg, NULL)));
+}
+
 static void lru_gen_shrink_lruvec(struct lruvec *lruvec, struct scan_control *sc)
 {
 	struct blk_plug plug;
@@ -5748,6 +5760,8 @@ static void lru_gen_shrink_node(struct pglist_data *pgdat, struct scan_control *
 
 	if (mem_cgroup_disabled())
 		shrink_one(mem_cgroup_lruvec(NULL, pgdat), sc);
+	else if (sc->memcg_full_walk)
+		shrink_all(pgdat, sc);
 	else
 		shrink_many(pgdat, sc);
 
