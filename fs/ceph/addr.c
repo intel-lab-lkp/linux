@@ -468,6 +468,10 @@ static void finish_netfs_read(struct ceph_osd_request *req)
 	int err = req->r_result;
 	bool sparse = (op->op == CEPH_OSD_OP_SPARSE_READ);
 
+	/* A READ can't have returned more than the reply carried. */
+	if (!sparse && err > 0 && err > op->outdata_len)
+		err = -EIO;
+
 	ceph_update_read_metrics(&fsc->mdsc->metric, req->r_start_latency,
 				 req->r_end_latency, op->extent.length, err);
 

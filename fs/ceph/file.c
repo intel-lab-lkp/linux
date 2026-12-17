@@ -1168,6 +1168,10 @@ ssize_t __ceph_sync_read(struct inode *inode, loff_t *ki_pos,
 		ceph_osdc_start_request(osdc, req);
 		ret = ceph_osdc_wait_request(osdc, req);
 
+		/* A READ can't have returned more than the reply carried. */
+		if (!sparse && ret > 0 && ret > op->outdata_len)
+			ret = -EIO;
+
 		ceph_update_read_metrics(&fsc->mdsc->metric,
 					 req->r_start_latency,
 					 req->r_end_latency,
@@ -1396,6 +1400,8 @@ static void ceph_aio_complete_req(struct ceph_osd_request *req)
 		}
 		rc = -ENOMEM;
 	} else if (!aio_req->write) {
+		if (!sparse && rc > 0 && rc > op->outdata_len)
+			rc = -EIO;
 		if (sparse && rc >= 0)
 			rc = ceph_sparse_ext_map_end(op);
 		if (rc == -ENOENT)
@@ -1676,6 +1682,10 @@ ceph_direct_read_write(struct kiocb *iocb, struct iov_iter *iter,
 
 		ceph_osdc_start_request(req->r_osdc, req);
 		ret = ceph_osdc_wait_request(&fsc->client->osdc, req);
+
+		/* A READ can't have returned more than the reply carried. */
+		if (!write && !sparse && ret > 0 && ret > op->outdata_len)
+			ret = -EIO;
 
 		if (write) {
 			ceph_update_write_metrics(metric, req->r_start_latency,
