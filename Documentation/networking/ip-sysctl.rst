@@ -2253,6 +2253,34 @@ arp_evict_nocarrier - BOOLEAN
 
 	Default: 1 (enabled)
 
+arp_no_learn_l2_multicast - BOOLEAN
+	Do not create or update neighbour entries from ARP packets that
+	are received in link-layer multicast or broadcast frames.
+	ARP requests for local and proxied addresses are still answered,
+	and neighbours are still learned from ARP packets received in
+	unicast frames, such as replies to our own requests.
+
+	This prevents stations that can send group-addressed frames but
+	not unicast frames to this host from changing its neighbour
+	entries, e.g. on Wi-Fi networks with client isolation, where all
+	stations share the group key. It does not protect against ARP
+	sent in unicast frames.
+
+	Note that with this set, gratuitous ARP and other broadcast ARP
+	replies no longer update existing entries or resolve pending
+	ones, and broadcast requests neither add nor update an entry for
+	their sender, so traffic to it may need its own ARP resolution.
+
+	The interface is considered enabled if either
+	conf/{all,interface}/arp_no_learn_l2_multicast is set.
+
+	Possible values:
+
+	- 0 (disabled) - Learn from ARP in multicast/broadcast frames
+	- 1 (enabled)  - Do not learn from ARP in multicast/broadcast frames
+
+	Default: 0 (disabled)
+
 mcast_solicit - INTEGER
 	The maximum number of multicast probes in INCOMPLETE state,
 	when the associated hardware address is unknown.  Defaults

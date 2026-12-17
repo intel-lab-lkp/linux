@@ -374,6 +374,8 @@ definitions:
         name: bc-forwarding
       -
         name: arp-evict-nocarrier
+      -
+        name: arp-no-learn-l2-multicast
   -
     name: ipv6-devconf
     enum-name:
