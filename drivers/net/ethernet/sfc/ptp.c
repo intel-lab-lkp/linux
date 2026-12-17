@@ -1674,8 +1674,6 @@ int efx_ptp_probe(struct efx_nic *efx, struct efx_channel *channel)
 	if (rc)
 		goto fail3;
 
-	ptp->nic_ts_enabled = false;
-
 	return 0;
 
 fail3:
