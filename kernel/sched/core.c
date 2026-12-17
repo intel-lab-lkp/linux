@@ -7269,7 +7269,8 @@ static void __sched notrace __schedule(int sched_mode)
 
 	schedule_debug(prev, preempt);
 
-	klp_sched_try_switch(prev);
+	klp_sched_try_switch(prev,
+			     sched_mode == SM_NONE || sched_mode == SM_PREEMPT);
 
 	local_irq_disable();
 	rcu_note_context_switch(preempt);

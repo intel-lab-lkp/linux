@@ -107,7 +107,7 @@ void klp_resched_resume(void)
 {
 	lockdep_assert_held(&klp_mutex);
 
-	if (klp_transition_patch)
+	if (klp_transition_patch && klp_have_reliable_stack())
 		klp_resched_enable();
 }
 
@@ -372,10 +372,15 @@ static bool klp_try_switch_task(struct task_struct *task)
 	 * functions.  If all goes well, switch the task to the target patch
 	 * state.
 	 */
-	if (task == current)
-		ret = klp_check_and_switch_task(current, &old_name);
-	else
+	if (task == current) {
+		scoped_guard(preempt) {
+			if (task->patch_state == klp_target_state)
+				return true;
+			ret = klp_check_and_switch_task(current, &old_name);
+		}
+	} else {
 		ret = task_call_func(task, klp_check_and_switch_task, &old_name);
+	}
 
 	switch (ret) {
 	case 0:		/* success */
@@ -415,6 +420,15 @@ void __klp_sched_try_switch(void)
 	 */
 	lockdep_assert_preemption_disabled();
 
+	/*
+	 * Tasks past exit_notify() (exit_state != 0) may already be unhashed
+	 * from tasklist while still executing do_exit() / do_task_dead().
+	 * Skip them so they cannot traverse klp_transition_patch concurrently
+	 * with klp_complete_transition() or klp_reverse_transition().
+	 */
+	if (unlikely(READ_ONCE(current->exit_state)))
+		return;
+
 	if (likely(!klp_patch_pending(current)))
 		return;
 
@@ -431,8 +445,9 @@ void __klp_sched_try_switch(void)
 }
 
 /*
- * Sends a fake signal to all non-kthread tasks with TIF_PATCH_PENDING set.
- * Kthreads with TIF_PATCH_PENDING set are woken up.
+ * Sends a fake signal to all non-kthread tasks with TIF_PATCH_PENDING set,
+ * wakes up kthreads sleeping interruptibly, and forces still-running tasks
+ * through __schedule() via resched_cpu().
  */
 static void klp_send_signals(void)
 {
@@ -448,22 +463,38 @@ static void klp_send_signals(void)
 
 		/*
 		 * There is a small race here. We could see TIF_PATCH_PENDING
-		 * set and decide to wake up a kthread or send a fake signal.
-		 * Meanwhile the task could migrate itself and the action
-		 * would be meaningless. It is not serious though.
+		 * set and decide to wake up a kthread, send a fake signal, or
+		 * reschedule a running task. Meanwhile the task could migrate
+		 * itself and the action would be meaningless. It is not
+		 * serious though.
 		 */
 		if (task->flags & PF_KTHREAD) {
 			/*
-			 * Wake up a kthread which sleeps interruptedly and
+			 * Wake up a kthread which sleeps interruptibly and
 			 * still has not been migrated.
 			 */
-			wake_up_state(task, TASK_INTERRUPTIBLE);
+			if (wake_up_state(task, TASK_INTERRUPTIBLE))
+				continue;
 		} else {
 			/*
 			 * Send fake signal to all non-kthread tasks which are
-			 * still not migrated.
+			 * still not migrated.  Avoid set_notify_signal()'s
+			 * kick_process() since resched_cpu() below sends the
+			 * reschedule IPI if the task is currently running.
 			 */
-			set_notify_signal(task);
+			set_tsk_thread_flag(task, TIF_NOTIFY_SIGNAL);
+			if (wake_up_state(task, TASK_INTERRUPTIBLE))
+				continue;
+		}
+
+		/*
+		 * If the task is currently running (e.g. CPU-bound in the
+		 * kernel), force its CPU through __schedule() so it can switch
+		 * itself in klp_sched_try_switch().
+		 */
+		scoped_guard(preempt) {
+			if (task_curr(task))
+				resched_cpu(task_cpu(task));
 		}
 	}
 	read_unlock(&tasklist_lock);
@@ -538,6 +569,16 @@ void klp_try_complete_transition(void)
 
 	/* Done!  Now cleanup the data structures. */
 	klp_resched_disable();
+	/*
+	 * Ensure any in-flight __klp_sched_try_switch() invocations that
+	 * entered before klp_resched_disable() have exited klp_check_stack()
+	 * before klp_complete_transition() unpatches or frees transition data.
+	 * Non-replace patching completions do no unpatching before
+	 * klp_complete_transition()'s own barrier.
+	 */
+	if (klp_target_state == KLP_TRANSITION_UNPATCHED ||
+	    klp_transition_patch->replace)
+		klp_synchronize_transition();
 	patch = klp_transition_patch;
 	klp_complete_transition();
 
@@ -589,7 +630,8 @@ void klp_start_transition(void)
 			set_tsk_thread_flag(task, TIF_PATCH_PENDING);
 	}
 
-	klp_resched_enable();
+	if (klp_have_reliable_stack())
+		klp_resched_enable();
 
 	klp_signals_cnt = 0;
 }
@@ -725,17 +767,19 @@ void klp_reverse_transition(void)
 /* Called from copy_process() during fork */
 void klp_copy_process(struct task_struct *child)
 {
-
 	/*
 	 * The parent process may have gone through a KLP transition since
 	 * the thread flag was copied in setup_thread_stack earlier. Bring
 	 * the task flag up to date with the parent here.
 	 *
 	 * The operation is serialized against all klp_*_transition()
-	 * operations by the tasklist_lock. The only exceptions are
-	 * klp_update_patch_state(current) and __klp_sched_try_switch(), but we
-	 * cannot race with them because we are current.
+	 * operations by the tasklist_lock. Disable preemption explicitly
+	 * because under CONFIG_PREEMPT_RT tasklist_lock is preemptible and
+	 * __schedule(SM_PREEMPT) -> klp_sched_try_switch() could otherwise
+	 * switch current between copying TIF_PATCH_PENDING and patch_state.
 	 */
+	guard(preempt)();
+
 	if (test_tsk_thread_flag(current, TIF_PATCH_PENDING))
 		set_tsk_thread_flag(child, TIF_PATCH_PENDING);
 	else
