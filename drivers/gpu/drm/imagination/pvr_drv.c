@@ -349,6 +349,8 @@ rogue_get_cdm_max_local_mem_size_regs(struct pvr_device *pvr_dev)
  *
  * Returns:
  *  * 0 on success, or if size is requested using a NULL pointer, or
+ *  * -%EINVAL if args contained non-zero reserved fields or
+ *    if the input object is smaller than the minimum required, or
  *  * -%E2BIG if the indicated length of the allocation is less than is
  *    required to contain the copied data, or
  *  * -%EFAULT if local memory could not be copied to userspace.
@@ -364,6 +366,12 @@ pvr_dev_query_gpu_info_get(struct pvr_device *pvr_dev,
 		args->size = sizeof(struct drm_pvr_dev_query_gpu_info);
 		return 0;
 	}
+
+	err = PVR_UOBJ_GET(gpu_info, args->size, args->pointer);
+	if (err < 0)
+		return err;
+	if (gpu_info._padding_c)
+		return -EINVAL;
 
 	gpu_info.gpu_id =
 		pvr_gpu_id_to_packed_bvnc(&pvr_dev->gpu_id);
