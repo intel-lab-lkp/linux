@@ -734,8 +734,8 @@ static void wq_clear_halt(struct work_struct *wq_obj)
 	int snd_pipe;
 	int peer;
 
-	mutex_lock(&mdev->io_mutex);
 	most_stop_enqueue(&mdev->iface, channel);
+	mutex_lock(&mdev->io_mutex);
 	usb_kill_anchored_urbs(&mdev->busy_urbs[channel]);
 	if (usb_clear_halt(mdev->usb_device, pipe))
 		dev_warn(&mdev->usb_device->dev, "Failed to reset endpoint.\n");
@@ -759,8 +759,8 @@ static void wq_clear_halt(struct work_struct *wq_obj)
 		usb_clear_halt(mdev->usb_device, snd_pipe);
 	}
 	mdev->is_channel_healthy[channel] = true;
-	most_resume_enqueue(&mdev->iface, channel);
 	mutex_unlock(&mdev->io_mutex);
+	most_resume_enqueue(&mdev->iface, channel);
 }
 
 /*
@@ -1126,11 +1126,12 @@ static int hdm_suspend(struct usb_interface *interface, pm_message_t message)
 	struct most_dev *mdev = usb_get_intfdata(interface);
 	int i;
 
-	mutex_lock(&mdev->io_mutex);
-	for (i = 0; i < mdev->iface.num_channels; i++) {
+	for (i = 0; i < mdev->iface.num_channels; i++)
 		most_stop_enqueue(&mdev->iface, i);
+
+	mutex_lock(&mdev->io_mutex);
+	for (i = 0; i < mdev->iface.num_channels; i++)
 		usb_kill_anchored_urbs(&mdev->busy_urbs[i]);
-	}
 	mutex_unlock(&mdev->io_mutex);
 	return 0;
 }
@@ -1140,10 +1141,8 @@ static int hdm_resume(struct usb_interface *interface)
 	struct most_dev *mdev = usb_get_intfdata(interface);
 	int i;
 
-	mutex_lock(&mdev->io_mutex);
 	for (i = 0; i < mdev->iface.num_channels; i++)
 		most_resume_enqueue(&mdev->iface, i);
-	mutex_unlock(&mdev->io_mutex);
 	return 0;
 }
 
