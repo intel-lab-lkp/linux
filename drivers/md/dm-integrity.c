@@ -3945,10 +3945,24 @@ static void dm_integrity_resume(struct dm_target *ti)
 		goto skip_writes;
 
 	if ((ic->sb->flags & flags) != flags) {
+		if ((flags & cpu_to_le32(SB_FLAG_RECALCULATING)) &&
+		    !(ic->sb->flags & cpu_to_le32(SB_FLAG_RECALCULATING)))
+			ic->sb->recalc_sector = cpu_to_le64(0);
 		ic->sb->flags |= flags;
 		r = sync_rw_sb(ic, REQ_OP_WRITE | REQ_FUA);
 		if (unlikely(r))
 			dm_integrity_io_error(ic, "writing superblock", r);
+	}
+
+	if (unlikely((ic->sb->flags & cpu_to_le32(SB_FLAG_RECALCULATING)) &&
+		     (!ic->reset_recalculate_flag ||
+		      ((ic->sb->flags & cpu_to_le32(SB_FLAG_DIRTY_BITMAP)) &&
+		       ic->mode != 'B' && dm_integrity_disable_recalculate(ic))) &&
+		     (le64_to_cpu(ic->sb->recalc_sector) & (ic->sectors_per_block - 1)))) {
+		memcpy(ic->sb, ic->sb_copy, sizeof(struct superblock));
+		DMERR("Corrupted superblock, recalc_sector is not aligned to block_size");
+		dm_integrity_io_error(ic, "superblock check", -EINVAL);
+		goto skip_writes;
 	}
 
 	if (ic->provided_data_sectors != old_provided_data_sectors) {
@@ -5393,6 +5407,14 @@ try_smaller_buffer:
 	if (ic->recalculate_flag && !(ic->sb->flags & cpu_to_le32(SB_FLAG_RECALCULATING))) {
 		ic->sb->flags |= cpu_to_le32(SB_FLAG_RECALCULATING);
 		ic->sb->recalc_sector = cpu_to_le64(0);
+	}
+
+	if (ic->mode != 'R' && !ic->reset_recalculate_flag &&
+	    (ic->sb->flags & cpu_to_le32(SB_FLAG_RECALCULATING)) &&
+	    (le64_to_cpu(ic->sb->recalc_sector) & (ic->sectors_per_block - 1))) {
+		ti->error = "Corrupted superblock, recalc_sector is not aligned to block_size";
+		r = -EINVAL;
+		goto bad;
 	}
 
 	if (ic->internal_hash) {
