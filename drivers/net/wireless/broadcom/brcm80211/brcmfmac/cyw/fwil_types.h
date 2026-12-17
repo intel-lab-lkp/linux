@@ -58,6 +58,19 @@ struct brcmf_auth_req_status_le {
 	u8 pmkid[WLAN_PMKID_LEN];
 };
 
+#define BRCMF_AUTH_REQ_STATUS_VER_2 2
+
+struct brcmf_auth_req_status_info_le_v2 {
+	__le16	version;
+	__le16	len;
+	__le16  flags;
+	u8 peer_mac[ETH_ALEN];/* peer mac address */
+	__le32 ssid_len;
+	u8 ssid[IEEE80211_MAX_SSID_LEN];
+	u8 pmkid[WLAN_PMKID_LEN];
+	struct brcmf_bss_info_le bss_info_le[];
+};
+
 /**
  * struct brcmf_mf_params_le - management frame parameters for mgmt_frame iovar
  *
