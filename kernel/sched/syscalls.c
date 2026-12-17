@@ -675,10 +675,11 @@ change:
 	prev_class = p->sched_class;
 	next_class = __setscheduler_class(policy, newprio);
 
-	if (prev_class != next_class)
+	if (!(attr->sched_flags & SCHED_FLAG_KEEP_PARAMS) &&
+	    prev_class != next_class) {
+		queue_flags |= scx_prepare_class_switch(rq, p, next_class);
 		queue_flags |= DEQUEUE_CLASS;
-
-	scx_prepare_setscheduler(p, policy);
+	}
 
 	scoped_guard (sched_change, p, queue_flags) {
 
