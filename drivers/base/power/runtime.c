@@ -1691,8 +1691,21 @@ EXPORT_SYMBOL_GPL(devm_pm_runtime_set_active_enabled);
 
 static void pm_runtime_disable_action(void *data)
 {
-	pm_runtime_dont_use_autosuspend(data);
+	/*
+	 * Raise disable_depth before clearing use_autosuspend.  The latter runs
+	 * rpm_idle() -> rpm_suspend() synchronously when it drops the flag, and
+	 * this action is called from devres_release_all(), where remove_nodes()
+	 * has already detached every devres node.  A ->runtime_suspend()
+	 * callback that looks up a managed resource from there, such as
+	 * dev_get_regmap(), gets NULL back and dereferences it.
+	 *
+	 * With disable_depth already raised, rpm_check_suspend_allowed() makes
+	 * rpm_idle() return -EACCES and the callback is skipped.  Clearing
+	 * use_autosuspend still has the intended effect: pm_runtime_reinit()
+	 * later on will not re-arm the autosuspend timer.
+	 */
 	pm_runtime_disable(data);
+	pm_runtime_dont_use_autosuspend(data);
 }
 
 /**
