@@ -67,6 +67,9 @@ void snd_pcm_playback_silence(struct snd_pcm_substream *substream, snd_pcm_ufram
 	snd_pcm_uframes_t frames, ofs, transfer;
 	int err;
 
+	if (!substream->ops->fill_silence && !runtime->dma_area)
+		return;
+
 	if (runtime->silence_size < runtime->boundary) {
 		snd_pcm_sframes_t noise_dist;
 		snd_pcm_uframes_t appl_ptr = READ_ONCE(runtime->control->appl_ptr);
@@ -2079,6 +2082,8 @@ static int fill_silence(struct snd_pcm_substream *substream, int channel,
 	if (substream->ops->fill_silence)
 		return substream->ops->fill_silence(substream, channel,
 						    hwoff, bytes);
+	if (!runtime->dma_area)
+		return -EINVAL;
 
 	snd_pcm_format_set_silence(runtime->format,
 				   get_dma_ptr(runtime, channel, hwoff),
@@ -2308,7 +2313,8 @@ snd_pcm_sframes_t __snd_pcm_lib_xfer(struct snd_pcm_substream *substream,
 	}
 
 	if (!data) {
-		if (is_playback)
+		if (is_playback &&
+		    (substream->ops->fill_silence || runtime->dma_area))
 			transfer = fill_silence;
 		else
 			return -EINVAL;
