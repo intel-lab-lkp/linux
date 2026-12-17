@@ -794,6 +794,9 @@ static int rzn1_pinctrl_parse_functions(struct device_node *np,
 	}
 
 	for_each_child_of_node_scoped(np, child) {
+		if (of_property_count_u32_elems(child, RZN1_PINS_PROP) <= 0)
+			continue;
+
 		func->groups[i] = child->name;
 		grp = &ipctl->groups[ipctl->ngroups];
 		grp->func = func->name;
