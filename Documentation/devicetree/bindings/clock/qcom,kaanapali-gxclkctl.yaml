@@ -24,6 +24,7 @@ properties:
       - enum:
           - qcom,glymur-gxclkctl
           - qcom,kaanapali-gxclkctl
+          - qcom,seca-gxclkctl
           - qcom,sm8750-gxclkctl
       - items:
           - enum:
