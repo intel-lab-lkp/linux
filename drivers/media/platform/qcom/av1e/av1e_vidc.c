@@ -21,8 +21,10 @@
  * overhead format) per buffer.
  */
 
+#include <linux/dma-buf.h>
 #include <linux/sizes.h>
 #include <linux/slab.h>
+#include <linux/workqueue.h>
 #include <media/v4l2-fh.h>
 #include <media/v4l2-ioctl.h>
 #include <media/v4l2-mem2mem.h>
@@ -54,6 +56,13 @@
 /* Frames queued to the FW per session */
 #define AV1E_MAX_INFLIGHT		8
 
+/* HFI_INPUT_NOT_RELEASED: the FW has not released the input buffer */
+#define AV1E_INPUT_NOT_RELEASED		0xffffffff
+
+/* AV1 spec 6.2.2 obu_type */
+#define AV1_OBU_SEQUENCE_HEADER		1
+#define AV1_OBU_TEMPORAL_DELIMITER	2
+
 struct av1e_buf {
 	struct v4l2_m2m_buffer m2m;
 	struct list_head list;
@@ -73,6 +82,7 @@ struct av1e_buf {
  *	It is the crop bounds, @crop is what gets encoded.
  * @dst_min_size: CAPTURE sizeimage the FW needs for the OUTPUT format.
  * @closing: release in progress, no new job is started.
+ *	The IRQ thread must not queue @work either.
  */
 struct av1e_inst {
 	struct v4l2_fh fh;
@@ -80,6 +90,7 @@ struct av1e_inst {
 	struct mutex lock;		/* see @lock */
 	spinlock_t buf_lock;		/* see @buf_lock */
 	struct av1e_session sess;
+	struct work_struct work;
 
 	struct v4l2_pix_format_mplane fmt_src;
 	struct v4l2_pix_format_mplane fmt_dst;
@@ -216,6 +227,298 @@ static int av1e_set_src_fmt(struct av1e_inst *inst, u32 width, u32 height)
 	return 0;
 }
 
+static void av1e_queue_work(struct av1e_inst *inst)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&inst->buf_lock, flags);
+	if (!inst->closing)
+		schedule_work(&inst->work);
+	spin_unlock_irqrestore(&inst->buf_lock, flags);
+}
+
+static struct av1e_buf *av1e_find_buf(struct list_head *head, u32 daddr, u32 tag, bool by_tag)
+{
+	struct av1e_buf *buf;
+
+	list_for_each_entry(buf, head, list) {
+		if (by_tag ? buf->tag == tag : buf->daddr == daddr)
+			return buf;
+	}
+
+	return NULL;
+}
+
+/* The OUTPUT buffer by its Y address, as av1e_device_run() sent it */
+static struct av1e_buf *av1e_find_src(struct av1e_inst *inst, u32 y_addr)
+{
+	struct av1e_buf *buf;
+
+	list_for_each_entry(buf, &inst->src_inflight, list) {
+		if (buf->daddr + buf->m2m.vb.vb2_buf.planes[0].data_offset == y_addr)
+			return buf;
+	}
+
+	return NULL;
+}
+
+/* Total length of the OBU at @p including header and size, 0 if unknown */
+static u32 av1e_obu_len(const u8 *p, u32 len)
+{
+	u32 hdr = 1, i;
+	u64 size = 0;
+
+	if (!len || !(p[0] & 0x02))
+		return 0;
+
+	if (p[0] & 0x04)
+		hdr++;
+
+	for (i = 0; i < 8; i++) {
+		if (hdr + i >= len)
+			return 0;
+		size |= (u64)(p[hdr + i] & 0x7f) << (7 * i);
+		if (!(p[hdr + i] & 0x80))
+			break;
+	}
+
+	if (i == 8 || hdr + i + 1 + size > len)
+		return 0;
+
+	return hdr + i + 1 + size;
+}
+
+static u8 av1e_obu_type(const u8 *p)
+{
+	return (p[0] >> 3) & 0xf;
+}
+
+static const u8 av1e_td_obu[] = { 0x12, 0x00 };
+
+/*
+ * CPU access to a CAPTURE buffer. An imported DMABUF is bracketed so the
+ * exporter can sync caches. Returns the mapping, NULL if there is none.
+ */
+static u8 *av1e_cap_begin_cpu(struct av1e_inst *inst, struct vb2_buffer *vb,
+			      enum dma_data_direction dir)
+{
+	struct dma_buf *dbuf = NULL;
+	u8 *vaddr;
+	int ret;
+
+	if (vb->memory == VB2_MEMORY_DMABUF)
+		dbuf = vb->planes[0].dbuf;
+
+	if (dbuf) {
+		ret = dma_buf_begin_cpu_access(dbuf, dir);
+		if (ret) {
+			dev_err_ratelimited(inst->core->dev,
+					    "session %u: CAPTURE %u CPU access failed %d\n",
+					    inst->sess.id, vb->index, ret);
+			return NULL;
+		}
+	}
+
+	vaddr = vb2_plane_vaddr(vb, 0);
+	if (!vaddr) {
+		dev_err_ratelimited(inst->core->dev, "session %u: CAPTURE %u has no mapping\n",
+				    inst->sess.id, vb->index);
+		if (dbuf)
+			dma_buf_end_cpu_access(dbuf, dir);
+	}
+
+	return vaddr;
+}
+
+static void av1e_cap_end_cpu(struct vb2_buffer *vb, enum dma_data_direction dir)
+{
+	if (vb->memory == VB2_MEMORY_DMABUF)
+		dma_buf_end_cpu_access(vb->planes[0].dbuf, dir);
+}
+
+/*
+ * Build the AV1 stream from the FW output: every temporal unit starts with a
+ * temporal delimiter and a key frame carries the sequence header returned by
+ * HFI_CMD_SESSION_GET_SEQ_HEADER, unless the FW already put them in. The
+ * result is moved to the start of the buffer. Returns the new length, 0 if
+ * the headers don't fit.
+ *
+ * The headers can't be written in front of the frame at submit: the FW
+ * starts its output at the output offset with a temporal delimiter of its
+ * own, which would split the frame from them into a second temporal unit.
+ */
+static u32 av1e_fixup_bitstream(struct av1e_inst *inst, u8 *base, u32 cap, u32 offset,
+				u32 len, bool key)
+{
+	struct av1e_seq_hdr *seq = &inst->sess.seq_hdr;
+	u32 td_len = 0, seq_len = 0, seq_skip = 0, hdr_len, payload, total;
+	const u8 *seq_data = seq->buff.kva;
+	u8 *data = base + offset;
+	bool has_seq = false;
+
+	if (!len)
+		return 0;
+
+	dev_dbg(inst->core->dev, "session %u: fw output %u bytes at %u: %*ph\n",
+		inst->sess.id, len, offset, (int)min_t(u32, len, 16), data);
+
+	/* Keep a FW temporal delimiter of any length, the size can be padded */
+	if (av1e_obu_type(data) == AV1_OBU_TEMPORAL_DELIMITER)
+		td_len = av1e_obu_len(data, len);
+
+	if (len > td_len)
+		has_seq = av1e_obu_type(data + td_len) == AV1_OBU_SEQUENCE_HEADER;
+
+	if (key && !has_seq && seq_data) {
+		seq_len = READ_ONCE(seq->len);
+		if (seq_len && av1e_obu_type(seq_data) == AV1_OBU_TEMPORAL_DELIMITER)
+			seq_skip = av1e_obu_len(seq_data, seq_len);
+		seq_len = seq_len > seq_skip ? seq_len - seq_skip : 0;
+	}
+
+	payload = len - td_len;
+	hdr_len = td_len ?: sizeof(av1e_td_obu);
+	total = hdr_len + seq_len + payload;
+	if (total > cap) {
+		dev_warn_ratelimited(inst->core->dev,
+				     "session %u: no room for OBU headers (%u > %u)\n",
+				     inst->sess.id, total, cap);
+		return 0;
+	}
+
+	/* The FW TD lands below its payload, so it moves first */
+	if (td_len)
+		memmove(base, data, td_len);
+	memmove(base + total - payload, data + td_len, payload);
+	if (!td_len)
+		memcpy(base, av1e_td_obu, sizeof(av1e_td_obu));
+	if (seq_len)
+		memcpy(base + hdr_len, seq_data + seq_skip, seq_len);
+
+	return total;
+}
+
+/*
+ * Run av1e_fixup_bitstream() on the CAPTURE buffer. Returns the payload, 0 if
+ * the buffer can't be accessed by the CPU.
+ */
+static u32 av1e_finish_bitstream(struct av1e_inst *inst, struct vb2_v4l2_buffer *vbuf, u32 cap,
+				 u32 offset, u32 len, bool key)
+{
+	struct vb2_buffer *vb = &vbuf->vb2_buf;
+	u8 *vaddr;
+
+	vaddr = av1e_cap_begin_cpu(inst, vb, DMA_BIDIRECTIONAL);
+	if (!vaddr)
+		return 0;
+
+	len = av1e_fixup_bitstream(inst, vaddr, cap, offset, len, key);
+	av1e_cap_end_cpu(vb, DMA_BIDIRECTIONAL);
+
+	return len;
+}
+
+static void av1e_frame_done(struct av1e_session *sess,
+			    const struct av1e_hfi_cmd_encode_frame_done *done, bool error)
+{
+	struct av1e_inst *inst = sess->priv;
+	struct av1e_buf *src = NULL, *dst = NULL;
+	enum vb2_buffer_state state;
+	u32 released, len;
+	unsigned long flags;
+	bool key, miss = false;
+
+	/* Slot 1 is Y and slot 3 UV, slot 0 (metadata) is not sent */
+	if (done->input_released[1] != AV1E_INPUT_NOT_RELEASED)
+		released = done->input_released[1];
+	else if (done->input_released[3] != AV1E_INPUT_NOT_RELEASED)
+		released = done->input_released[3] - sess->yuv_req.size[1];
+	else
+		released = AV1E_INPUT_NOT_RELEASED;
+
+	spin_lock_irqsave(&inst->buf_lock, flags);
+	if (done->output_buffer) {
+		dst = av1e_find_buf(&inst->dst_inflight, done->output_buffer, 0, false);
+		if (dst) {
+			list_del_init(&dst->list);
+			inst->num_dst_inflight--;
+		}
+	}
+
+	if (released != AV1E_INPUT_NOT_RELEASED) {
+		src = av1e_find_src(inst, released);
+		if (!src) {
+			miss = true;
+			src = av1e_find_buf(&inst->src_inflight, 0, done->tag, true);
+		}
+		if (src) {
+			list_del_init(&src->list);
+			inst->num_src_inflight--;
+		}
+	}
+	spin_unlock_irqrestore(&inst->buf_lock, flags);
+
+	dev_dbg(inst->core->dev,
+		"session %u: done tag %u pic 0x%x out 0x%x+%u len %u in 0x%x skip %u err %d\n",
+		sess->id, done->tag, done->picture_type, done->output_buffer, done->start_offset,
+		done->output_len, released, done->skip_frame, error);
+
+	if (done->output_buffer && !dst)
+		dev_warn_ratelimited(inst->core->dev, "session %u: unknown output 0x%x\n",
+				     sess->id, done->output_buffer);
+	if (miss)
+		dev_warn_ratelimited(inst->core->dev, "session %u: unknown input 0x%x, tag %u\n",
+				     sess->id, released, done->tag);
+
+	state = error ? VB2_BUF_STATE_ERROR : VB2_BUF_STATE_DONE;
+
+	if (src) {
+		src->m2m.vb.sequence = inst->sequence_out++;
+		vb2_buffer_done(&src->m2m.vb.vb2_buf, state);
+	}
+
+	if (dst) {
+		struct vb2_v4l2_buffer *vbuf = &dst->m2m.vb;
+		u32 cap = vb2_plane_size(&vbuf->vb2_buf, 0);
+
+		key = done->picture_type & (HFI_PICTURE_TYPE_IDR | HFI_PICTURE_TYPE_I);
+		len = done->output_len;
+		if (error) {
+			len = 0;
+		} else if ((u64)done->start_offset + len > cap) {
+			dev_warn_ratelimited(inst->core->dev,
+					     "session %u: output %u+%u past the %u byte buffer\n",
+					     sess->id, done->start_offset, len, cap);
+			len = 0;
+			state = VB2_BUF_STATE_ERROR;
+		}
+
+		vbuf->vb2_buf.planes[0].data_offset = 0;
+		if (len) {
+			len = av1e_finish_bitstream(inst, vbuf, cap, done->start_offset, len, key);
+			if (!len)
+				state = VB2_BUF_STATE_ERROR;
+		}
+
+		vb2_set_plane_payload(&vbuf->vb2_buf, 0, len);
+		vbuf->flags &= ~(V4L2_BUF_FLAG_KEYFRAME | V4L2_BUF_FLAG_PFRAME |
+				 V4L2_BUF_FLAG_BFRAME);
+		/* A skipped frame (no output) is neither */
+		if (len && key)
+			vbuf->flags |= V4L2_BUF_FLAG_KEYFRAME;
+		else if (len && (done->picture_type & HFI_PICTURE_TYPE_B))
+			vbuf->flags |= V4L2_BUF_FLAG_BFRAME;
+		else if (len)
+			vbuf->flags |= V4L2_BUF_FLAG_PFRAME;
+		vbuf->vb2_buf.timestamp = ((u64)done->pts_hi << 32) | done->pts_lo;
+		vbuf->field = V4L2_FIELD_NONE;
+		vbuf->sequence = inst->sequence_cap++;
+		vb2_buffer_done(&vbuf->vb2_buf, state);
+	}
+
+	av1e_queue_work(inst);
+}
+
 /* Atomic context, core->sess_lock held */
 static void av1e_session_err(struct av1e_session *sess)
 {
@@ -228,6 +531,7 @@ static void av1e_session_err(struct av1e_session *sess)
 }
 
 static const struct av1e_session_ops av1e_session_ops = {
+	.frame_done = av1e_frame_done,
 	.error = av1e_session_err,
 };
 
@@ -349,6 +653,18 @@ static void av1e_device_run(void *priv)
 	spin_unlock_irqrestore(&inst->buf_lock, flags);
 finish:
 	v4l2_m2m_job_finish(inst->core->m2m_dev, ctx);
+}
+
+/*
+ * Re-scheduling. Runs from a work item so that neither the IRQ thread nor the
+ * device_run path sends commands with each other's locks.
+ */
+static void av1e_work(struct work_struct *work)
+{
+	struct av1e_inst *inst = container_of(work, struct av1e_inst, work);
+	struct v4l2_m2m_ctx *ctx = inst->fh.m2m_ctx;
+
+	v4l2_m2m_try_schedule(ctx);
 }
 
 const struct v4l2_m2m_ops av1e_m2m_ops = {
@@ -833,6 +1149,7 @@ static int av1e_open(struct file *filp)
 	spin_lock_init(&inst->buf_lock);
 	INIT_LIST_HEAD(&inst->src_inflight);
 	INIT_LIST_HEAD(&inst->dst_inflight);
+	INIT_WORK(&inst->work, av1e_work);
 	inst->timeperframe.numerator = 1;
 	inst->timeperframe.denominator = AV1E_DEF_FPS;
 
@@ -875,6 +1192,7 @@ static int av1e_close(struct file *filp)
 	spin_lock_irqsave(&inst->buf_lock, flags);
 	inst->closing = true;
 	spin_unlock_irqrestore(&inst->buf_lock, flags);
+	cancel_work_sync(&inst->work);
 
 	/* Waits for a running job and stops the session */
 	mutex_lock(&inst->lock);
