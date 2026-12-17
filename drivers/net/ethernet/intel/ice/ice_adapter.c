@@ -40,6 +40,11 @@ static int ice_adapter_init(void *priv, void *init_param)
 {
 	struct ice_adapter *adapter = priv;
 	struct devlink *devlink;
+	int err;
+
+	err = init_srcu_struct(&adapter->ports.srcu);
+	if (err)
+		return err;
 
 	devlink = shd_priv_to_devlink(adapter);
 	adapter->devlink = devlink;
@@ -54,7 +59,7 @@ static int ice_adapter_init(void *priv, void *init_param)
 	INIT_LIST_HEAD(&adapter->ports.list);
 	mutex_init(&adapter->ptp_lock);
 
-	return init_srcu_struct(&adapter->ports.srcu);
+	return 0;
 }
 
 static void ice_adapter_fini(void *priv)
