@@ -625,7 +625,9 @@ static int tpm_ibmvtpm_probe(struct vio_dev *vio_dev,
 	}
 
 	crq_q->num_entry = CRQ_RES_BUF_SIZE / sizeof(*crq_q->crq_addr);
+	crq_q->index = 0;
 	init_waitqueue_head(&crq_q->wq);
+	init_waitqueue_head(&ibmvtpm->wq);
 	ibmvtpm->crq_dma_handle = dma_map_single(dev, crq_q->crq_addr,
 						 CRQ_RES_BUF_SIZE,
 						 DMA_BIDIRECTIONAL);
@@ -657,10 +659,6 @@ static int tpm_ibmvtpm_probe(struct vio_dev *vio_dev,
 		dev_err(dev, "Error %d enabling interrupts\n", rc);
 		goto init_irq_cleanup;
 	}
-
-	init_waitqueue_head(&ibmvtpm->wq);
-
-	crq_q->index = 0;
 
 	dev_set_drvdata(&chip->dev, ibmvtpm);
 
