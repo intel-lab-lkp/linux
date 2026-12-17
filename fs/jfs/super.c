@@ -407,12 +407,14 @@ static int jfs_reconfigure(struct fs_context *fc)
 
 		JFS_SBI(sb)->flag = flag;
 		ret = jfs_mount_rw(sb, 1);
+		if (ret)
+			return ret;
 
 		/* mark the fs r/w for quota activity */
 		sb->s_flags &= ~SB_RDONLY;
 
 		dquot_resume(sb, -1);
-		return ret;
+		return 0;
 	}
 	if (!sb_rdonly(sb) && readonly) {
 		rc = dquot_suspend(sb, -1);
