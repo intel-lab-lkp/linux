@@ -196,11 +196,10 @@ static int ext4_getfsmap_meta_helper(struct super_block *sb,
 	struct ext4_fsmap *p;
 	struct ext4_fsmap *tmp;
 	struct ext4_sb_info *sbi = EXT4_SB(sb);
-	ext4_fsblk_t fsb, fs_start, fs_end;
+	ext4_fsblk_t fs_start, fs_end;
 	int error;
 
-	fs_start = fsb = (EXT4_C2B(sbi, start) +
-			  ext4_group_first_block_no(sb, agno));
+	fs_start = EXT4_C2B(sbi, start) + ext4_group_first_block_no(sb, agno);
 	fs_end = fs_start + EXT4_C2B(sbi, len);
 
 	/*
@@ -226,16 +225,11 @@ static int ext4_getfsmap_meta_helper(struct super_block *sb,
 			error = ext4_getfsmap_helper(sb, info, p);
 			if (error)
 				return error;
-			fsb = p->fmr_physical + p->fmr_length;
-			if (info->gfi_next_fsblk < fsb)
-				info->gfi_next_fsblk = fsb;
 			list_del(&p->fmr_list);
 			kfree(p);
 			continue;
 		}
 	}
-	if (info->gfi_next_fsblk < fsb)
-		info->gfi_next_fsblk = fsb;
 
 	return 0;
 }
