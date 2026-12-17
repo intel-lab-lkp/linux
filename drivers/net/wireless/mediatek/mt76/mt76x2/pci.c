@@ -16,6 +16,73 @@ static const struct pci_device_id mt76x2e_device_table[] = {
 	{ },
 };
 
+static bool mt76x2e_stop_dma(struct mt76x02_dev *dev, struct pci_dev *pdev)
+{
+	const u32 mask = MT_WPDMA_GLO_CFG_TX_DMA_EN |
+			 MT_WPDMA_GLO_CFG_RX_DMA_EN |
+			 MT_WPDMA_GLO_CFG_TX_DMA_BUSY |
+			 MT_WPDMA_GLO_CFG_RX_DMA_BUSY;
+	u16 cmd;
+	bool idle;
+
+	mt76x2_mac_stop(dev, false);
+	mt76x02_dma_disable(dev);
+	idle = mt76_poll_msec(dev, MT_WPDMA_GLO_CFG, mask, 0, 100);
+
+	pci_clear_master(pdev);
+	if (pci_read_config_word(pdev, PCI_COMMAND, &cmd) ||
+	    (cmd & PCI_COMMAND_MASTER) || !pci_wait_for_pending_transaction(pdev))
+		return false;
+
+	return idle && !(mt76_rr(dev, MT_WPDMA_GLO_CFG) & mask);
+}
+
+static void mt76x2e_mask_irqs(struct mt76x02_dev *dev)
+{
+	mt76x02_irq_disable(dev, ~0);
+	mt76_rr(dev, MT_INT_MASK_CSR);
+}
+
+static void mt76x2e_probe_cleanup(struct mt76x02_dev *dev, struct pci_dev *pdev)
+{
+	struct mt76_dev *mdev = &dev->mt76;
+	int i;
+
+	if (!test_and_clear_bit(MT76_STATE_INITIALIZED, &dev->mphy.state))
+		goto free_irq;
+
+	/* Drain handlers that could still schedule NAPI or tasklets. */
+	mt76x2e_mask_irqs(dev);
+	synchronize_irq(pdev->irq);
+
+	tasklet_kill(&dev->dfs_pd.dfs_tasklet);
+	tasklet_kill(&mdev->pre_tbtt_tasklet);
+	mt76_for_each_q_rx(mdev, i)
+		napi_disable(&mdev->napi[i]);
+
+	if (mt76x2e_stop_dma(dev, pdev)) {
+		mt76_dma_cleanup(mdev);
+	} else {
+		/* Detach NAPI without reclaiming buffers still owned by DMA. */
+		dev_warn(mdev->dev, "DMA stop unconfirmed, retaining queue buffers\n");
+		napi_disable(&mdev->tx_napi);
+		netif_napi_del(&mdev->tx_napi);
+		mt76_for_each_q_rx(mdev, i) {
+			page_pool_disable_direct_recycling(mdev->q_rx[i].page_pool);
+			netif_napi_del(&mdev->napi[i]);
+		}
+		free_netdev(mdev->napi_dev);
+		free_netdev(mdev->tx_napi_dev);
+	}
+
+	skb_queue_purge(&mdev->mcu.res_q);
+
+free_irq:
+	/* A completing poll may have re-enabled interrupts. */
+	mt76x2e_mask_irqs(dev);
+	devm_free_irq(mdev->dev, pdev->irq, dev);
+}
+
 static int
 mt76x2e_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 {
@@ -74,8 +141,10 @@ mt76x2e_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 		goto error;
 
 	ret = mt76x2_register_device(dev);
-	if (ret)
+	if (ret) {
+		mt76x2e_probe_cleanup(dev, pdev);
 		goto error;
+	}
 
 	/* Fix up ASPM configuration */
 
