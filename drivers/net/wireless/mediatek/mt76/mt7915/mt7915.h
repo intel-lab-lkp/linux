@@ -415,7 +415,14 @@ static inline u8 mt7915_band_chainshift(struct mt7915_phy *phy)
 
 static inline u16 mt7915_band_chainmask(struct mt7915_phy *phy)
 {
-	return phy->mt76->chainmask >> mt7915_band_chainshift(phy);
+	u8 chainmask = phy->mt76->chainmask >> mt7915_band_chainshift(phy);
+
+	/* If the mt7915 is operating at 160Mhz BW, it's only operating at 2x2 */
+	if (is_mt7915(&phy->dev->mt76) &&
+	    phy->mt76->main_chandef.width >= NL80211_CHAN_WIDTH_80P80)
+		chainmask &= 0x3;
+
+	return chainmask;
 }
 
 static inline u32 mt7915_check_adie(struct mt7915_dev *dev, bool sku)
