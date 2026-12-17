@@ -14,6 +14,8 @@
 #include "types.h"
 #include "sys.h"
 
+#include <linux/falloc.h>
+
 #define __nolibc_open_flags(_flags) ((_flags) | O_LARGEFILE)
 
 #define __nolibc_open_mode(_flags)							\
@@ -69,6 +71,28 @@ static __attribute__((unused))
 int creat(const char *path, mode_t mode)
 {
 	return open(path, O_CREAT | O_WRONLY | O_TRUNC, mode);
+}
+
+/*
+ * int fallocate(int fd, int mode, off_t offset, off_t len);
+ */
+
+static __attribute__((unused))
+int _sys_fallocate(int fd, int mode, off_t offset, off_t len)
+{
+#if __NOLIBC_BITS_PER_SYSCALL_ARG == 64
+	return __nolibc_syscall4(__NR_fallocate, fd, mode, offset, len);
+#else
+	return __nolibc_syscall6(__NR_fallocate, fd, mode,
+				 __NOLIBC_LLARGPART(offset, 0), __NOLIBC_LLARGPART(offset, 1),
+				 __NOLIBC_LLARGPART(len, 0), __NOLIBC_LLARGPART(len, 1));
+#endif
+}
+
+static __attribute__((unused))
+int fallocate(int fd, int mode, off_t offset, off_t len)
+{
+	return __sysret(_sys_fallocate(fd, mode, offset, len));
 }
 
 #endif /* _NOLIBC_FCNTL_H */
