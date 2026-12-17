@@ -1897,6 +1897,14 @@ void intel_psr_compute_config(struct intel_dp *intel_dp,
 		return;
 	}
 
+	/* FIXME the DSBs of the joined pipes are not synchronized for the trans push */
+	if (HAS_PSR_TRANS_PUSH_FRAME_CHANGE(display) && crtc_state->joiner_pipes) {
+		crtc_state->no_psr_reason = "Trans push not supported with joiner";
+		drm_dbg_kms(display->drm,
+			    "PSR disabled, trans push not supported with joiner\n");
+		return;
+	}
+
 	/* Only used for state verification. */
 	crtc_state->panel_replay_dsc_support = connector->dp.panel_replay_caps.dsc_support;
 	crtc_state->has_panel_replay = _panel_replay_compute_config(crtc_state, conn_state);
