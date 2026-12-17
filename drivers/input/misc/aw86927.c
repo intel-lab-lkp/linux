@@ -761,6 +761,14 @@ static int aw86927_detect(struct aw86927_data *haptics)
 	return 0;
 }
 
+static void aw86927_haptics_cleanup(void *data)
+{
+	struct aw86927_data *haptics = data;
+
+	cancel_work_sync(&haptics->play_work);
+	aw86927_stop(haptics);
+}
+
 static int aw86927_probe(struct i2c_client *client)
 {
 	struct aw86927_data *haptics;
@@ -852,6 +860,12 @@ static int aw86927_probe(struct i2c_client *client)
 	err = aw86927_ram_init(haptics);
 	if (err)
 		return dev_err_probe(haptics->dev, err, "Failed to init aw86927 sram\n");
+
+	err = devm_add_action_or_reset(haptics->dev, aw86927_haptics_cleanup,
+				       haptics);
+	if (err)
+		return dev_err_probe(haptics->dev, err,
+				     "Failed to add cleanup action\n");
 
 	err = input_register_device(haptics->input_dev);
 	if (err)
