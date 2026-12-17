@@ -629,16 +629,47 @@ virtio_net_csum_partial_ok(struct sk_buff *skb, bool has_eth,
 	return false;
 }
 
+/* Does the checksum request start behind the network header?  Then
+ * nothing on the way of a forwarded packet writes to the bytes it sums
+ * but what the administrator put there: the stack itself changes the
+ * TTL or hop limit, the ECN bits and the IPv4 header checksum, all in
+ * front of the transport header.
+ */
+static inline bool virtio_net_csum_behind_l3(struct sk_buff *skb, bool has_eth)
+{
+	unsigned int thoff;
+	int nhoff, ip_proto;
+	__be16 proto;
+
+	if (!virtio_net_l3_start(skb, has_eth, &nhoff, &proto))
+		return false;
+	if (proto == htons(ETH_P_NSH) &&
+	    !virtio_net_nsh_l3_start(skb, &nhoff, &proto))
+		return false;
+	if (!virtio_net_l4_start(skb, nhoff, proto, &thoff, &ip_proto))
+		return false;
+
+	return skb_checksum_start_offset(skb) >= thoff;
+}
+
 /*
  * Handle a packet whose checksum metadata does not match the packet:
  * GSO packets are dropped, as segmentation needs one checksum per
  * segment; others are completed in software.
+ *
+ * @redo: the request may be a true one for a header that is not
+ * followed, and sums nothing the stack writes to: note it, so that the
+ * checksum is completed again when the packet leaves, see
+ * skb_checksum_help_redo().
  */
-static inline int __virtio_net_resolve_csum_partial_mismatch(struct sk_buff *skb)
+static inline int
+__virtio_net_resolve_csum_partial_mismatch(struct sk_buff *skb, bool redo)
 {
 	if (skb_is_gso(skb))
 		return -EINVAL;
 
+	if (redo)
+		return skb_checksum_help_redo(skb) ?: 1;
 	return skb_checksum_help(skb) ?: 1;
 }
 
@@ -809,6 +840,7 @@ virtio_net_hdr_to_skb_checked(struct sk_buff *skb,
 	int ret = __virtio_net_hdr_to_skb(skb, hdr, little_endian,
 					  hdr->gso_type);
 	__be16 old_protocol;
+	bool redo;
 
 	if (ret < 0)
 		return ret;
@@ -832,12 +864,13 @@ virtio_net_hdr_to_skb_checked(struct sk_buff *skb,
 	 * is the previous frame's.
 	 */
 	skb_unset_transport_header(skb);
+	redo = can_validate && virtio_net_csum_behind_l3(skb, has_eth);
 	/* virtio_net_l3_start() may have filled in skb->protocol from a
 	 * frame that then failed: leave the protocol as the caller had it.
 	 */
 	skb->protocol = old_protocol;
 
-	return __virtio_net_resolve_csum_partial_mismatch(skb);
+	return __virtio_net_resolve_csum_partial_mismatch(skb, redo);
 }
 
 static inline int virtio_net_hdr_to_skb(struct sk_buff *skb,
@@ -1349,7 +1382,8 @@ virtio_net_hdr_tnl_to_skb(struct sk_buff *skb,
 		 */
 		skb_unset_transport_header(skb);
 
-		ret = __virtio_net_resolve_csum_partial_mismatch(skb);
+		/* Not redone: the outer checksum below is summed over it. */
+		ret = __virtio_net_resolve_csum_partial_mismatch(skb, false);
 		if (ret > 0 && hdr->flags & VIRTIO_NET_HDR_F_UDP_TUNNEL_CSUM) {
 			int err = virtio_net_tnl_set_outer_csum(skb, outer_isv6,
 								outer_nh,

@@ -2856,6 +2856,8 @@ static int pskb_trim_rcsum_complete(struct sk_buff *skb, unsigned int len)
  */
 int pskb_trim_rcsum_slow(struct sk_buff *skb, unsigned int len)
 {
+	skb_csum_redo_forget(skb);
+
 	if (skb->ip_summed == CHECKSUM_COMPLETE) {
 		int err;
 
@@ -5299,6 +5301,9 @@ static const u8 skb_ext_type_len[] = {
 #endif
 #if IS_ENABLED(CONFIG_CAN)
 	[SKB_EXT_CAN] = SKB_EXT_CHUNKSIZEOF(struct can_skb_ext),
+#endif
+#ifdef CONFIG_NET_CSUM_REDO
+	[SKB_EXT_CSUM_REDO] = SKB_EXT_CHUNKSIZEOF(struct skb_csum_redo),
 #endif
 };
 

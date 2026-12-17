@@ -3727,6 +3727,118 @@ out:
 }
 EXPORT_SYMBOL(skb_checksum_help);
 
+#ifdef CONFIG_NET_CSUM_REDO
+/**
+ * skb_checksum_help_redo - complete a checksum that may have to be redone
+ * @skb: the packet, CHECKSUM_PARTIAL with csum_start and csum_offset from
+ *	a sender that is not trusted
+ *
+ * For a checksum request that could not be matched to a checksum field.
+ * The checksum is completed now, as skb_checksum_help() does, so that
+ * whatever looks at the packet from here on sees the bytes that leave.
+ * What was done is noted in an skb extension, and skb_checksum_redo()
+ * completes the checksum again where the packet leaves the stack.  That
+ * changes nothing unless the packet was written to in between by
+ * something that left the checksum alone, as a program does that relies
+ * on CHECKSUM_PARTIAL: a tc pedit action without a csum action for one.
+ *
+ * The caller has made sure that the sum starts behind the network
+ * header.  The stack writes to that header itself when it forwards.
+ *
+ * The note is lost when the extensions are (skb_scrub_packet()), and
+ * dropped when the frame has another length at egress, or a checksum
+ * field that holds something else than was stored here: it was updated
+ * by something that knows it for a checksum.
+ */
+int skb_checksum_help_redo(struct sk_buff *skb)
+{
+	struct skb_csum_redo *redo;
+	unsigned int start, off;
+	__sum16 seed;
+	int ret;
+
+	if (skb->ip_summed != CHECKSUM_PARTIAL || skb_is_gso(skb))
+		return skb_checksum_help(skb);
+
+	start = skb_checksum_start_offset(skb);
+	off = start + skb->csum_offset;
+	if (off + sizeof(__sum16) > skb_headlen(skb))
+		return skb_checksum_help(skb);
+	seed = *(__sum16 *)(skb->data + off);
+
+	ret = skb_checksum_help(skb);
+	if (ret)
+		return ret;
+
+	/* Without the note the checksum is not redone, nothing else. */
+	redo = skb_ext_add(skb, SKB_EXT_CSUM_REDO);
+	if (redo) {
+		redo->len = skb->len;
+		redo->start = start;
+		redo->offset = skb->csum_offset;
+		redo->seed = seed;
+		redo->check = *(__sum16 *)(skb->data + off);
+	}
+	return 0;
+}
+EXPORT_SYMBOL(skb_checksum_help_redo);
+
+int __skb_checksum_redo(struct sk_buff *skb)
+{
+	const struct skb_csum_redo *note;
+	struct skb_csum_redo redo, *upd;
+	unsigned int off;
+	__sum16 check;
+	__wsum csum;
+	int ret;
+
+	note = skb_ext_find(skb, SKB_EXT_CSUM_REDO);
+	if (!note)
+		return 0;
+	redo = *note;
+	off = redo.start + redo.offset;
+
+	/* Something else has taken charge of the checksum, or of the
+	 * frame.
+	 */
+	if (skb->ip_summed == CHECKSUM_PARTIAL || skb_is_gso(skb) ||
+	    skb->len != redo.len || !skb_frags_readable(skb) ||
+	    !pskb_may_pull(skb, off + sizeof(__sum16)) ||
+	    *(__sum16 *)(skb->data + off) != redo.check)
+		goto forget;
+
+	/* As in skb_checksum_help(). */
+	if (skb_has_shared_frag(skb) && __skb_linearize(skb))
+		goto forget;
+
+	/* The sum as it was taken at ingress, with the seed where the
+	 * checksum is now.
+	 */
+	csum = skb_checksum(skb, redo.start, skb->len - redo.start, 0);
+	csum = csum_block_sub(csum, csum_unfold(redo.check), redo.offset);
+	csum = csum_block_add(csum, csum_unfold(redo.seed), redo.offset);
+	check = csum_fold(csum) ?: CSUM_MANGLED_0;
+	if (check == redo.check)
+		return 0;
+
+	ret = skb_ensure_writable(skb, off + sizeof(__sum16));
+	if (ret)
+		return ret;
+	*(__sum16 *)(skb->data + off) = check;
+
+	/* A device stacked below this one may redo it once more. */
+	upd = skb_ext_add(skb, SKB_EXT_CSUM_REDO);
+	if (upd)
+		upd->check = check;
+	return 0;
+
+forget:
+	skb_ext_del(skb, SKB_EXT_CSUM_REDO);
+	return 0;
+}
+EXPORT_SYMBOL(__skb_checksum_redo);
+#endif
+
 #ifdef CONFIG_NET_CRC32C
 int skb_crc32c_csum_help(struct sk_buff *skb)
 {
@@ -4215,6 +4327,9 @@ static struct sk_buff *validate_xmit_skb(struct sk_buff *skb, struct net_device 
 	skb = validate_xmit_unreadable_skb(skb, dev);
 	if (unlikely(!skb))
 		goto out_null;
+
+	if (unlikely(skb_checksum_redo(skb)))
+		goto out_kfree_skb;
 
 	/* Only fraglist GSO, whose segments already carry valid checksums,
 	 * can be handed to a device as CHECKSUM_UNNECESSARY. Any other GSO
@@ -5881,6 +5996,10 @@ void generic_xdp_tx(struct sk_buff *skb, const struct bpf_prog *xdp_prog)
 	bool free_skb = true;
 	int cpu, rc;
 
+	/* Not through validate_xmit_skb(). */
+	if (unlikely(skb_checksum_redo(skb)))
+		goto drop;
+
 	txq = netdev_core_pick_tx(dev, skb, NULL);
 	cpu = smp_processor_id();
 	HARD_TX_LOCK(dev, txq, cpu);
@@ -5890,6 +6009,7 @@ void generic_xdp_tx(struct sk_buff *skb, const struct bpf_prog *xdp_prog)
 			free_skb = false;
 	}
 	HARD_TX_UNLOCK(dev, txq);
+drop:
 	if (free_skb) {
 		trace_xdp_exception(dev, xdp_prog, XDP_TX);
 		dev_core_stats_tx_dropped_inc(dev);

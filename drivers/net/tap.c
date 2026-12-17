@@ -271,6 +271,12 @@ rx_handler_result_t tap_handle_frame(struct sk_buff **pskb)
 
 	skb_push(skb, ETH_HLEN);
 
+	/* The reader is where this packet leaves the stack. */
+	if (unlikely(skb_checksum_redo(skb))) {
+		drop_reason = SKB_DROP_REASON_SKB_CSUM;
+		goto drop;
+	}
+
 	/* Apply the forward feature mask so that we perform segmentation
 	 * according to users wishes.  This only works if VNET_HDR is
 	 * enabled.

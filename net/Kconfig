@@ -66,6 +66,10 @@ config SKB_DECRYPTED
 config SKB_EXTENSIONS
 	bool
 
+config NET_CSUM_REDO
+	bool
+	select SKB_EXTENSIONS
+
 config NET_DEVMEM
 	def_bool y
 	depends on DMA_SHARED_BUFFER

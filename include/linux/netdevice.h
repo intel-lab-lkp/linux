@@ -5381,6 +5381,28 @@ void netdev_lower_state_changed(struct net_device *lower_dev,
 void netdev_rss_key_fill(void *buffer, size_t len);
 
 int skb_checksum_help(struct sk_buff *skb);
+#ifdef CONFIG_NET_CSUM_REDO
+int skb_checksum_help_redo(struct sk_buff *skb);
+int __skb_checksum_redo(struct sk_buff *skb);
+
+/* Called where a packet leaves the stack for a device or a reader. */
+static inline int skb_checksum_redo(struct sk_buff *skb)
+{
+	if (likely(!skb_ext_exist(skb, SKB_EXT_CSUM_REDO)))
+		return 0;
+	return __skb_checksum_redo(skb);
+}
+#else
+static inline int skb_checksum_help_redo(struct sk_buff *skb)
+{
+	return skb_checksum_help(skb);
+}
+
+static inline int skb_checksum_redo(struct sk_buff *skb)
+{
+	return 0;
+}
+#endif
 int skb_crc32c_csum_help(struct sk_buff *skb);
 int skb_csum_hwoffload_help(struct sk_buff *skb,
 			    const netdev_features_t features);

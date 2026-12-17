@@ -392,6 +392,7 @@ config TUN
 	tristate "Universal TUN/TAP device driver support"
 	depends on INET
 	select CRC32
+	select NET_CSUM_REDO
 	help
 	  TUN/TAP provides packet reception and transmission for user space
 	  programs.  It can be viewed as a simple Point-to-Point or Ethernet
@@ -414,6 +415,7 @@ config TUN
 
 config TAP
 	tristate
+	select NET_CSUM_REDO
 	help
 	  This option is selected by any driver implementing tap user space
 	  interface for a virtual interface to re-use core tap functionality.
@@ -446,6 +448,7 @@ config VIRTIO_NET
 	select NET_FAILOVER
 	select DIMLIB
 	select PAGE_POOL
+	select NET_CSUM_REDO
 	help
 	  This is the virtual network driver for virtio.  It can be used with
 	  QEMU based VMMs (like KVM or Xen).  Say Y or M.

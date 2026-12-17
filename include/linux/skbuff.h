@@ -5062,6 +5062,9 @@ enum skb_ext_id {
 #if IS_ENABLED(CONFIG_CAN)
 	SKB_EXT_CAN,
 #endif
+#ifdef CONFIG_NET_CSUM_REDO
+	SKB_EXT_CSUM_REDO,
+#endif
 	SKB_EXT_NUM, /* must be last */
 };
 
@@ -5080,6 +5083,24 @@ struct skb_ext {
 	u8 offset[SKB_EXT_NUM]; /* in chunks of 8 bytes */
 	u8 chunks;		/* same */
 	char data[] __aligned(8);
+};
+
+/**
+ *	struct skb_csum_redo - a checksum completed at ingress, to redo at egress
+ *	@len: length of the frame when the checksum was completed
+ *	@start: where the sum starts, from the start of the frame
+ *	@offset: where the checksum is stored, from @start
+ *	@seed: what the checksum field held before
+ *	@check: the checksum that was stored
+ *
+ *	See skb_checksum_help_redo().
+ */
+struct skb_csum_redo {
+	u32 len;
+	u16 start;
+	u16 offset;
+	__sum16 seed;
+	__sum16 check;
 };
 
 struct skb_ext *__skb_ext_alloc(gfp_t flags);
@@ -5162,6 +5183,16 @@ static inline void __skb_ext_copy(struct sk_buff *d, const struct sk_buff *s) {}
 static inline void skb_ext_copy(struct sk_buff *dst, const struct sk_buff *s) {}
 static inline bool skb_has_extensions(struct sk_buff *skb) { return false; }
 #endif /* CONFIG_SKB_EXTENSIONS */
+
+/* The frame no longer ends where it did: a checksum that
+ * skb_checksum_help_redo() completed is not redone.
+ */
+static inline void skb_csum_redo_forget(struct sk_buff *skb)
+{
+#ifdef CONFIG_NET_CSUM_REDO
+	skb_ext_del(skb, SKB_EXT_CSUM_REDO);
+#endif
+}
 
 static inline void nf_reset_ct(struct sk_buff *skb)
 {
