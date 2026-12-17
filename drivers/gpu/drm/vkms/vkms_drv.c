@@ -201,6 +201,8 @@ int vkms_create(struct vkms_config *config)
 
 	vkms_config_register_debugfs(vkms_device);
 
+	drm_dev_set_type(&vkms_device->drm, DRM_DEV_TYPE_VIRTUAL);
+
 	ret = drm_dev_register(&vkms_device->drm, 0);
 	if (ret)
 		goto out_devres;
