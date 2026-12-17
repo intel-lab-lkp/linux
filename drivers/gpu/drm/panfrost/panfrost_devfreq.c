@@ -7,6 +7,7 @@
 #include <linux/nvmem-consumer.h>
 #include <linux/platform_device.h>
 #include <linux/pm_opp.h>
+#include <linux/pm_runtime.h>
 
 #include <drm/drm_print.h>
 
@@ -28,6 +29,46 @@ static void panfrost_devfreq_update_utilization(struct panfrost_devfreq *pfdevfr
 	pfdevfreq->time_last_update = now;
 }
 
+/*
+ * The power domain of the GPU is switched on and off with the GPU clock at
+ * its current rate, and the Rockchip PX30 fails to power the domain up
+ * ("failed to get ack on domain 'gpu'") when that is the highest operating
+ * point, which happens when devfreq keeps the clock there (userspace or
+ * performance governor). So keep the clock at the lowest operating point
+ * while the GPU is runtime suspended.
+ */
+void panfrost_devfreq_set_suspend_rate(struct panfrost_device *pfdev)
+{
+	struct panfrost_devfreq *pfdevfreq = &pfdev->pfdevfreq;
+	unsigned long freq = 0;
+	struct dev_pm_opp *opp;
+
+	if (!pfdevfreq->devfreq || !pfdev->clock)
+		return;
+
+	opp = dev_pm_opp_find_freq_ceil(pfdev->base.dev, &freq);
+	if (IS_ERR(opp))
+		return;
+	dev_pm_opp_put(opp);
+
+	if (clk_get_rate(pfdev->clock) > freq &&
+	    clk_set_rate(pfdev->clock, freq))
+		dev_err(pfdev->base.dev, "Failed to set the suspend clock rate\n");
+}
+
+void panfrost_devfreq_restore_rate(struct panfrost_device *pfdev)
+{
+	struct panfrost_devfreq *pfdevfreq = &pfdev->pfdevfreq;
+
+	if (!pfdevfreq->devfreq || !pfdev->clock ||
+	    !pfdevfreq->current_frequency)
+		return;
+
+	if (clk_get_rate(pfdev->clock) != pfdevfreq->current_frequency &&
+	    clk_set_rate(pfdev->clock, pfdevfreq->current_frequency))
+		dev_err(pfdev->base.dev, "Failed to restore the clock rate\n");
+}
+
 static int panfrost_devfreq_target(struct device *dev, unsigned long *freq,
 				   u32 flags)
 {
@@ -43,6 +84,14 @@ static int panfrost_devfreq_target(struct device *dev, unsigned long *freq,
 	err = dev_pm_opp_set_rate(dev, *freq);
 	if (!err)
 		pfdev->pfdevfreq.current_frequency = *freq;
+
+	/*
+	 * The rate is restored when the GPU is resumed, after its power domain
+	 * is switched on.
+	 */
+	if (!err && (READ_ONCE(dev->power.runtime_status) == RPM_SUSPENDED ||
+		     READ_ONCE(dev->power.runtime_status) == RPM_SUSPENDING))
+		panfrost_devfreq_set_suspend_rate(pfdev);
 
 	return err;
 }
