@@ -1681,6 +1681,24 @@ int snd_pcm_stop(struct snd_pcm_substream *substream, snd_pcm_state_t state)
 EXPORT_SYMBOL(snd_pcm_stop);
 
 /**
+ * snd_pcm_stop_single - try to stop only the given substream
+ * @substream: the PCM substream instance
+ * @state: PCM state after stopping the stream
+ *
+ * Unlike snd_pcm_stop(), this affects only the given substream without
+ * propagating to linked group peers or reacquiring the group lock.
+ * The caller must hold the substream lock.
+ *
+ * Return: Zero if successful, or a negative error code.
+ */
+int snd_pcm_stop_single(struct snd_pcm_substream *substream,
+			snd_pcm_state_t state)
+{
+	return snd_pcm_action_single(&snd_pcm_action_stop, substream, state);
+}
+EXPORT_SYMBOL(snd_pcm_stop_single);
+
+/**
  * snd_pcm_drain_done - stop the DMA only when the given stream is playback
  * @substream: the PCM substream
  *
@@ -1691,8 +1709,7 @@ EXPORT_SYMBOL(snd_pcm_stop);
  */
 int snd_pcm_drain_done(struct snd_pcm_substream *substream)
 {
-	return snd_pcm_action_single(&snd_pcm_action_stop, substream,
-				     SNDRV_PCM_STATE_SETUP);
+	return snd_pcm_stop_single(substream, SNDRV_PCM_STATE_SETUP);
 }
 
 /**
