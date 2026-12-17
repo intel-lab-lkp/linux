@@ -22,6 +22,7 @@ config HUAWEI_WMI
 	depends on ACPI_EC
 	depends on ACPI_WMI
 	depends on INPUT
+	depends on SERIO_I8042 if SERIO_I8042
 	select INPUT_SPARSEKMAP
 	select LEDS_CLASS
 	select NEW_LEDS

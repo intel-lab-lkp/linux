@@ -9,7 +9,9 @@
 #include <linux/cleanup.h>
 #include <linux/debugfs.h>
 #include <linux/delay.h>
+#include <linux/devm-helpers.h>
 #include <linux/dmi.h>
+#include <linux/i8042.h>
 #include <linux/input.h>
 #include <linux/input/sparse-keymap.h>
 #include <linux/leds.h>
@@ -17,8 +19,11 @@
 #include <linux/mutex.h>
 #include <linux/platform_device.h>
 #include <linux/power_supply.h>
+#include <linux/serio.h>
 #include <linux/sysfs.h>
 #include <linux/wmi.h>
+#include <linux/workqueue.h>
+
 #include <acpi/battery.h>
 
 /*
@@ -51,6 +56,9 @@ enum {
 #define KBD_BACKLIGHT_STEP		2
 /* Some models return the level in percent instead: off/low/high = 0/50/100. */
 #define KBD_BACKLIGHT_PERCENT_STEP	50
+/* Scancodes following 0xe0, sent when the EC has changed the level */
+#define KBD_BACKLIGHT_KEYDOWN		0x77
+#define KBD_BACKLIGHT_KEYUP		0xf7
 /* Level byte in the \GLIV result (KBLL) and in the \SLIV argument (SOCP) */
 #define KBD_BACKLIGHT_GET_LEVEL_OFFSET	2
 #define KBD_BACKLIGHT_SET_LEVEL_OFFSET	2
@@ -66,6 +74,7 @@ struct quirk_entry {
 	bool report_brightness:1;
 	bool kbd_backlight:1;
 	bool kbd_backlight_percent:1;
+	bool kbd_backlight_scancode:1;
 };
 
 static struct quirk_entry *quirks;
@@ -82,6 +91,9 @@ struct huawei_wmi {
 	struct huawei_wmi_debug debug;
 	struct led_classdev cdev;
 	struct led_classdev kbd_cdev;
+	struct work_struct kbd_hotkey_work;
+	bool kbd_scancode_extended;
+	int kbd_level;
 	struct device *dev;
 
 	struct mutex wmi_lock;
@@ -150,6 +162,7 @@ static struct quirk_entry quirk_kbd_backlight = {
 static struct quirk_entry quirk_matebook_16s = {
 	.kbd_backlight = true,
 	.kbd_backlight_percent = true,
+	.kbd_backlight_scancode = true,
 };
 
 static const struct dmi_system_id huawei_quirks[] = {
@@ -368,12 +381,14 @@ static void huawei_wmi_leds_setup(struct device *dev)
 
 /* Keyboard backlight */
 
-static enum led_brightness huawei_wmi_kbd_backlight_get(struct led_classdev *led_cdev)
+static int huawei_wmi_kbd_backlight_read(void)
 {
 	u8 ret[HWMI_BUF_SIZE];
+	int err;
 
-	if (huawei_wmi_cmd(KBD_BACKLIGHT_GET, ret, sizeof(ret)))
-		return 0;
+	err = huawei_wmi_cmd(KBD_BACKLIGHT_GET, ret, sizeof(ret));
+	if (err)
+		return err;
 
 	if (quirks && quirks->kbd_backlight_percent)
 		return ret[KBD_BACKLIGHT_GET_LEVEL_OFFSET] / KBD_BACKLIGHT_PERCENT_STEP;
@@ -381,15 +396,98 @@ static enum led_brightness huawei_wmi_kbd_backlight_get(struct led_classdev *led
 	return ret[KBD_BACKLIGHT_GET_LEVEL_OFFSET] / KBD_BACKLIGHT_STEP;
 }
 
+static enum led_brightness huawei_wmi_kbd_backlight_get(struct led_classdev *led_cdev)
+{
+	return max(huawei_wmi_kbd_backlight_read(), 0);
+}
+
 static int huawei_wmi_kbd_backlight_set(struct led_classdev *led_cdev,
 					enum led_brightness brightness)
 {
+	struct huawei_wmi *huawei = container_of(led_cdev, struct huawei_wmi, kbd_cdev);
 	union hwmi_arg arg;
+	int err;
 
 	arg.cmd = KBD_BACKLIGHT_SET;
 	arg.args[KBD_BACKLIGHT_SET_LEVEL_OFFSET] = brightness * KBD_BACKLIGHT_STEP;
 
-	return huawei_wmi_cmd(arg.cmd, NULL, 0);
+	err = huawei_wmi_cmd(arg.cmd, NULL, 0);
+	if (err)
+		return err;
+
+	huawei->kbd_level = brightness;
+
+	return 0;
+}
+
+static void huawei_wmi_kbd_hotkey_work(struct work_struct *work)
+{
+	struct huawei_wmi *huawei = container_of(work, struct huawei_wmi, kbd_hotkey_work);
+	int level;
+
+	/* The scancodes are sent for other hotkeys of the EC as well */
+	level = huawei_wmi_kbd_backlight_read();
+	if (level < 0 || level == huawei->kbd_level)
+		return;
+
+	huawei->kbd_level = level;
+	led_classdev_notify_brightness_hw_changed(&huawei->kbd_cdev, level);
+}
+
+static bool huawei_wmi_i8042_filter(unsigned char data, unsigned char str,
+				    struct serio *port, void *context)
+{
+	struct huawei_wmi *huawei = context;
+
+	if (str & I8042_STR_AUXDATA)
+		return false;
+
+	if (data == 0xe0) {
+		huawei->kbd_scancode_extended = true;
+		return true;
+	}
+
+	if (!huawei->kbd_scancode_extended)
+		return false;
+
+	huawei->kbd_scancode_extended = false;
+
+	switch (data) {
+	case KBD_BACKLIGHT_KEYDOWN:
+		return true;
+	case KBD_BACKLIGHT_KEYUP:
+		schedule_work(&huawei->kbd_hotkey_work);
+		return true;
+	default:
+		/* Pass on the filtered 0xe0 before the current byte */
+		if (port)
+			serio_interrupt(port, 0xe0, 0);
+		return false;
+	}
+}
+
+static void huawei_wmi_i8042_filter_remove(void *data)
+{
+	i8042_remove_filter(huawei_wmi_i8042_filter);
+}
+
+static void huawei_wmi_kbd_hotkey_setup(struct device *dev)
+{
+	struct huawei_wmi *huawei = dev_get_drvdata(dev);
+	int err;
+
+	if (devm_work_autocancel(dev, &huawei->kbd_hotkey_work, huawei_wmi_kbd_hotkey_work))
+		return;
+
+	huawei->kbd_scancode_extended = false;
+
+	err = i8042_install_filter(huawei_wmi_i8042_filter, huawei);
+	if (err) {
+		dev_warn(dev, "Failed to set up keyboard backlight hotkey: %d\n", err);
+		return;
+	}
+
+	devm_add_action_or_reset(dev, huawei_wmi_i8042_filter_remove, NULL);
 }
 
 static void huawei_wmi_kbd_backlight_setup(struct device *dev)
@@ -402,12 +500,20 @@ static void huawei_wmi_kbd_backlight_setup(struct device *dev)
 	if (huawei_wmi_cmd(KBD_BACKLIGHT_GET, NULL, 0))
 		return;
 
+	huawei->kbd_level = huawei_wmi_kbd_backlight_read();
+
 	huawei->kbd_cdev.name = "platform::kbd_backlight";
 	huawei->kbd_cdev.max_brightness = KBD_BACKLIGHT_MAX;
 	huawei->kbd_cdev.brightness_get = &huawei_wmi_kbd_backlight_get;
 	huawei->kbd_cdev.brightness_set_blocking = &huawei_wmi_kbd_backlight_set;
+	if (quirks->kbd_backlight_scancode)
+		huawei->kbd_cdev.flags |= LED_BRIGHT_HW_CHANGED;
 
-	devm_led_classdev_register(dev, &huawei->kbd_cdev);
+	if (devm_led_classdev_register(dev, &huawei->kbd_cdev))
+		return;
+
+	if (quirks->kbd_backlight_scancode)
+		huawei_wmi_kbd_hotkey_setup(dev);
 }
 
 /* Battery protection */
