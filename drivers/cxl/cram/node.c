@@ -47,6 +47,37 @@
 
 static LIST_HEAD(cram_memory_types);
 
+static unsigned long cram_demote_rate(void)
+{
+	return min_t(u64, READ_ONCE(demotion_rate_limit), LONG_MAX);
+}
+
+/*
+ * Take up to @want pages from the rate-limit bucket.  Lockless; runs
+ * under RCU from demotion target selection.
+ */
+static unsigned long cram_demote_take(struct cxl_cram_ctx *ctx,
+				      unsigned long want)
+{
+	long rate = cram_demote_rate();
+	long tokens;
+
+	if (!rate || !want)
+		return want;
+
+	tokens = atomic_long_read(&ctx->demote_tokens);
+	for (;;) {
+		unsigned long take;
+
+		if (tokens <= 0)
+			return 0;
+		take = min_t(unsigned long, tokens, want);
+		if (atomic_long_try_cmpxchg(&ctx->demote_tokens, &tokens,
+					    tokens - (long)take))
+			return take;
+	}
+}
+
 /*
  * Admission fn for node_private.allow_placement. Book the batch from
  * the credit pool; the completion hook retires it.
@@ -56,9 +87,15 @@ static unsigned long cram_np_allow_placement(struct node_private *np,
 {
 	struct cxl_cram_ctx *ctx =
 		container_of(np, struct cxl_cram_ctx, np);
+	unsigned long admitted, granted;
 
-	return mem_credit_begin(&ctx->demotion_client, MEM_CREDIT_THIN,
-				nr_pages);
+	admitted = cram_demote_take(ctx, nr_pages);
+	granted = mem_credit_begin(&ctx->demotion_client, MEM_CREDIT_THIN,
+				   admitted);
+	if (granted < admitted && READ_ONCE(demotion_rate_limit))
+		atomic_long_add(admitted - granted, &ctx->demote_tokens);
+
+	return granted;
 }
 
 /*
@@ -512,6 +549,32 @@ static void cxl_cram_sweep_fn(struct work_struct *work)
 		}
 	}
 
+	/*
+	 * Refill for the time since the last pass, capped at one second's
+	 * worth so an idle interval cannot bank a burst.  Advance only on
+	 * whole tokens so sub-second passes keep their fraction.
+	 */
+	if (READ_ONCE(demotion_rate_limit)) {
+		long rate = cram_demote_rate();
+		unsigned long now = jiffies;
+		u64 add = (u64)rate * (now - ctx->demote_refill) / HZ;
+
+		if (add) {
+			long cur;
+
+			ctx->demote_refill = now;
+			cur = atomic_long_read(&ctx->demote_tokens);
+			while (cur < rate) {
+				long new = cur + min_t(u64, add,
+						       (u64)(rate - cur));
+
+				if (atomic_long_try_cmpxchg(&ctx->demote_tokens,
+							    &cur, new))
+					break;
+			}
+		}
+	}
+
 	if (did_work)
 		interval = CRAM_SWEEP_BUSY_INTERVAL_MS;
 
@@ -643,19 +706,26 @@ int cxl_cram_node_register(struct cxl_cram_ctx *ctx,
 		}
 
 		mutex_init(&ctx->trim_lock);
-		ctx->trim_wq = alloc_workqueue("cram_trim%d", WQ_UNBOUND, 1,
-					       ctx->nid);
-		if (!ctx->trim_wq) {
-			rc = -ENOMEM;
-			goto err_mutex;
-		}
-
-		INIT_DELAYED_WORK(&ctx->sweep_work, cxl_cram_sweep_fn);
-		WRITE_ONCE(ctx->sweep_stopped, false);
-		atomic_long_set(&ctx->trim_ok, 0);
-		atomic_long_set(&ctx->trim_fail, 0);
-		atomic_long_set(&ctx->fence_timeout, 0);
 	}
+
+	/*
+	 * The sweep also refills the demotion bucket, so it runs even
+	 * without a vendor trim source.
+	 */
+	ctx->trim_wq = alloc_workqueue("cram_trim%d", WQ_UNBOUND, 1,
+				       ctx->nid);
+	if (!ctx->trim_wq) {
+		rc = -ENOMEM;
+		goto err_mutex;
+	}
+
+	INIT_DELAYED_WORK(&ctx->sweep_work, cxl_cram_sweep_fn);
+	WRITE_ONCE(ctx->sweep_stopped, false);
+	atomic_long_set(&ctx->trim_ok, 0);
+	atomic_long_set(&ctx->trim_fail, 0);
+	atomic_long_set(&ctx->fence_timeout, 0);
+	atomic_long_set(&ctx->demote_tokens, cram_demote_rate());
+	ctx->demote_refill = jiffies;
 
 	rc = add_private_memory_driver_managed(ctx->nid, ctx->range.start,
 					       range_len(&ctx->range),
@@ -683,9 +753,9 @@ int cxl_cram_node_register(struct cxl_cram_ctx *ctx,
 			dev_warn(ctx->cxlds->dev,
 				 "free page reporting not registered: %d; falling back to bounded sweep trim\n",
 				 rc);
-
-		queue_delayed_work(ctx->trim_wq, &ctx->sweep_work, 0);
 	}
+
+	queue_delayed_work(ctx->trim_wq, &ctx->sweep_work, 0);
 
 	rc = mem_credit_replenish_start(&ctx->credits,
 					CRAM_REPLENISH_INTERVAL_MS);
@@ -738,14 +808,12 @@ int cxl_cram_node_unregister(struct cxl_cram_ctx *ctx)
 	 * in-flight reporting cycle, and sweep_stopped makes the sweep
 	 * exit instead of re-arming.
 	 */
-	if (ctx->trim_enabled) {
-		WRITE_ONCE(ctx->sweep_stopped, true);
-		if (ctx->reporting_registered) {
-			page_reporting_unregister(&ctx->prdev);
-			ctx->reporting_registered = false;
-		}
-		cancel_delayed_work_sync(&ctx->sweep_work);
+	WRITE_ONCE(ctx->sweep_stopped, true);
+	if (ctx->reporting_registered) {
+		page_reporting_unregister(&ctx->prdev);
+		ctx->reporting_registered = false;
 	}
+	cancel_delayed_work_sync(&ctx->sweep_work);
 
 	/* Stop admission before offlining. */
 	mem_credit_replenish_stop(&ctx->credits);

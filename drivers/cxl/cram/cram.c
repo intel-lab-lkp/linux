@@ -39,6 +39,17 @@ module_param(provision, uint, 0444);
 MODULE_PARM_DESC(provision,
 		 "node provisioning: 0=write-controlled (default), 1=writeable");
 
+/*
+ * Demotion ingest cap in pages per second, 0 for unlimited.  THIN
+ * admission has no rate brake while compression holds, so a dump of
+ * compressible pages can overrun the device at full kswapd speed.
+ * Throttling defers admission but does not close the reclaim probe.
+ */
+unsigned int demotion_rate_limit;
+module_param(demotion_rate_limit, uint, 0644);
+MODULE_PARM_DESC(demotion_rate_limit,
+		 "cap demotion into the node at N pages/sec (0=off)");
+
 static enum cram_provision cram_provision_mode(void)
 {
 	if (provision > CRAM_PROV_WRITEABLE) {

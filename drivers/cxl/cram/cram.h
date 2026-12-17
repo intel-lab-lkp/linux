@@ -36,6 +36,9 @@ enum cram_provision {
 	CRAM_PROV_WRITEABLE = 1,
 };
 
+/* Demotion-rate limit (cram.c), pages/sec, 0 for unlimited. */
+extern unsigned int demotion_rate_limit;
+
 /* Per-device CRAM driver context. */
 struct cxl_cram_ctx {
 	struct cxl_region	*cxlr;
@@ -75,6 +78,10 @@ struct cxl_cram_ctx {
 	unsigned long		*wralloc_bm;
 	unsigned long		wralloc_pfn_base;
 	unsigned long		wralloc_pfn_cnt;
+
+	/* demotion token bucket, refilled by the sweep (node.c) */
+	atomic_long_t		demote_tokens;
+	unsigned long		demote_refill;
 
 	/* trim sweep (node.c) */
 	struct workqueue_struct	*trim_wq;
