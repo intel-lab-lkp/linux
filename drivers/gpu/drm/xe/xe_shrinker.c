@@ -104,12 +104,28 @@ static void xe_shrinker_runtime_pm_put(struct xe_shrinker *shrinker, bool runtim
 		xe_pm_runtime_put(shrinker->xe);
 }
 
+/*
+ * Whether @bo is unsuitable for shrinking only because @ctx doesn't allow
+ * waiting for the gpu.
+ */
+static bool xe_shrinker_needs_wait(struct ttm_buffer_object *bo,
+				   struct ttm_operation_ctx *ctx)
+{
+	struct ttm_operation_ctx wait_ctx = *ctx;
+
+	if (!ctx->no_wait_gpu)
+		return false;
+
+	wait_ctx.no_wait_gpu = false;
+	return ttm_bo_shrink_suitable(bo, &wait_ctx);
+}
+
 static int __xe_shrinker_walk(struct xe_shrinker *shrinker,
 			      struct ttm_operation_ctx *ctx,
 			      const struct xe_bo_shrink_flags flags,
 			      unsigned long min_age,
 			      unsigned long to_scan, unsigned long *scanned,
-			      unsigned long *freed)
+			      unsigned long *freed, bool *defer)
 {
 	struct xe_device *xe = shrinker->xe;
 	unsigned int mem_type;
@@ -117,6 +133,7 @@ static int __xe_shrinker_walk(struct xe_shrinker *shrinker,
 	int ret = 0;
 	s64 lret;
 
+	*defer = false;
 	for (mem_type = XE_PL_SYSTEM; mem_type <= XE_PL_TT; ++mem_type) {
 		struct ttm_resource_manager *man = ttm_manager_type(&xe->ttm, mem_type);
 		struct ttm_bo_lru_cursor curs;
@@ -131,8 +148,10 @@ static int __xe_shrinker_walk(struct xe_shrinker *shrinker,
 
 		if (mem_type != XE_PL_SYSTEM && !rpm &&
 		    xe_device_is_l2_flush_optimized(xe)) {
-			if (!__xe_shrinker_runtime_pm_get(shrinker))
+			if (!__xe_shrinker_runtime_pm_get(shrinker)) {
+				*defer = true;
 				break;
+			}
 			rpm = true;
 		}
 
@@ -150,14 +169,30 @@ static int __xe_shrinker_walk(struct xe_shrinker *shrinker,
 				continue;
 			}
 
-			if (!ttm_bo_shrink_suitable(ttm_bo, ctx))
+			if (!ttm_bo_shrink_suitable(ttm_bo, ctx)) {
+				*defer |= xe_shrinker_needs_wait(ttm_bo, ctx);
 				continue;
+			}
 
 			lret = xe_bo_shrink(ctx, ttm_bo, flags, scanned);
 			/* Like the TTM LRU walk, skip bos we can't shrink now. */
 			if (lret == -EBUSY)
 				continue;
+			/* A more capable reclaim context might shrink this bo. */
+			if (lret == -EAGAIN) {
+				*defer = true;
+				continue;
+			}
 			if (lret < 0) {
+				/*
+				 * Out of backup memory, so skipped bos don't
+				 * matter. Only with may_writeback could a
+				 * backup use the kernel reserves. If it
+				 * already did, no context can do better, so
+				 * override any earlier defer.
+				 */
+				if (lret == -ENOMEM)
+					*defer = !flags.may_writeback;
 				ret = lret;
 				goto out;
 			}
@@ -182,13 +217,16 @@ out:
  * add writeback. This avoids stalls and explicit writebacks with light or
  * moderate memory pressure. If allowed by @flags, backups dipping into the
  * kernel reserves are written back also in the earlier passes.
+ *
+ * On return, @defer is set if the last pass skipped bos that a more capable
+ * reclaim context might be able to shrink.
  */
 static int xe_shrinker_walk(struct xe_shrinker *shrinker,
 			    struct ttm_operation_ctx *ctx,
 			    const struct xe_bo_shrink_flags flags,
 			    unsigned long min_age,
 			    unsigned long to_scan, unsigned long *scanned,
-			    unsigned long *freed)
+			    unsigned long *freed, bool *defer)
 {
 	bool no_wait_gpu = true;
 	struct xe_bo_shrink_flags save_flags = flags;
@@ -197,21 +235,21 @@ static int xe_shrinker_walk(struct xe_shrinker *shrinker,
 	swap(no_wait_gpu, ctx->no_wait_gpu);
 	save_flags.force_writeback = false;
 	ret = __xe_shrinker_walk(shrinker, ctx, save_flags, min_age,
-				 to_scan, scanned, freed);
+				 to_scan, scanned, freed, defer);
 	swap(no_wait_gpu, ctx->no_wait_gpu);
 	if (ret || *scanned >= to_scan)
 		return ret;
 
 	if (!ctx->no_wait_gpu) {
 		ret = __xe_shrinker_walk(shrinker, ctx, save_flags, min_age,
-					 to_scan, scanned, freed);
+					 to_scan, scanned, freed, defer);
 		if (ret || *scanned >= to_scan)
 			return ret;
 	}
 
 	if (flags.force_writeback)
 		ret = __xe_shrinker_walk(shrinker, ctx, flags, min_age,
-					 to_scan, scanned, freed);
+					 to_scan, scanned, freed, defer);
 
 	return ret;
 }
@@ -404,6 +442,42 @@ static bool xe_shrinker_runtime_pm_get(struct xe_shrinker *shrinker)
 	return __xe_shrinker_runtime_pm_get(shrinker);
 }
 
+/*
+ * Complete a scan. If the walk ended before scanning sc->nr_to_scan pages,
+ * because it ran out of shrinkable bos or backup memory, only return
+ * SHRINK_STOP, which makes the core defer the remaining scan work, if
+ * @defer indicates that a more capable reclaim context might do better.
+ * Otherwise, report all shrinkable (or with @purge, purgeable) pages as
+ * scanned, ending the core's scan loop without deferring work: the count
+ * includes bos that can't currently be shrunk and would otherwise inflate
+ * the deferred work.
+ */
+static unsigned long xe_shrinker_scan_done(struct xe_shrinker *shrinker,
+					   struct shrink_control *sc, int ret,
+					   unsigned long nr_scanned,
+					   unsigned long freed, bool defer,
+					   bool purge)
+{
+	long population;
+
+	if (!ret && nr_scanned >= sc->nr_to_scan) {
+		sc->nr_scanned = nr_scanned;
+		return freed;
+	}
+
+	if (defer)
+		return SHRINK_STOP;
+
+	read_lock(&shrinker->lock);
+	population = purge ? shrinker->purgeable_pages :
+		shrinker->shrinkable_pages;
+	read_unlock(&shrinker->lock);
+
+	sc->nr_scanned = max3(nr_scanned, sc->nr_to_scan,
+			      (unsigned long)max(population, 0L));
+	return freed;
+}
+
 static unsigned long xe_shrinker_scan_purgeable(struct shrinker *shrink,
 						struct shrink_control *sc)
 {
@@ -416,13 +490,14 @@ static unsigned long xe_shrinker_scan_purgeable(struct shrinker *shrink,
 	struct xe_bo_shrink_flags shrink_flags = {
 		.purge = true,
 	};
+	bool defer;
+	int ret;
 
-	xe_shrinker_walk(shrinker, &ctx, shrink_flags, 0, nr_to_scan, &nr_scanned,
-			 &freed);
+	ret = xe_shrinker_walk(shrinker, &ctx, shrink_flags, 0, nr_to_scan,
+			       &nr_scanned, &freed, &defer);
 
-	sc->nr_scanned = nr_scanned;
-
-	return nr_scanned ? freed : SHRINK_STOP;
+	return xe_shrinker_scan_done(shrinker, sc, ret, nr_scanned, freed,
+				     defer, true);
 }
 
 static unsigned long xe_shrinker_scan(struct shrinker *shrink, struct shrink_control *sc)
@@ -439,19 +514,20 @@ static unsigned long xe_shrinker_scan(struct shrinker *shrink, struct shrink_con
 		.may_writeback = !ctx.no_wait_gpu && (sc->gfp_mask & __GFP_IO),
 		.force_writeback = !ctx.no_wait_gpu && (sc->gfp_mask & __GFP_IO),
 	};
-	bool runtime_pm;
+	bool runtime_pm, defer;
+	int ret;
 
 	/* Might need runtime PM to access backed-up or CCS-compressed data. */
 	runtime_pm = xe_shrinker_runtime_pm_get(shrinker);
 
-	xe_shrinker_walk(shrinker, &ctx, shrink_flags,
-			 xe_shrinker_min_age(shrinker), nr_to_scan, &nr_scanned,
-			 &freed);
+	ret = xe_shrinker_walk(shrinker, &ctx, shrink_flags,
+			       xe_shrinker_min_age(shrinker), nr_to_scan,
+			       &nr_scanned, &freed, &defer);
 
-	sc->nr_scanned = nr_scanned;
 	xe_shrinker_runtime_pm_put(shrinker, runtime_pm);
 
-	return nr_scanned ? freed : SHRINK_STOP;
+	return xe_shrinker_scan_done(shrinker, sc, ret, nr_scanned, freed,
+				     defer, false);
 }
 
 /* Wake up the device for shrinking. */

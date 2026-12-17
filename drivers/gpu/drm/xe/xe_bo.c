@@ -1572,7 +1572,9 @@ xe_bo_eviction_valuable(struct ttm_buffer_object *bo, const struct ttm_place *pl
  * is updated.
  *
  * Return: The number of pages shrunken or purged, or negative error
- * code on failure.
+ * code on failure. In particular, -EBUSY if the bo can't be shrunk at this
+ * point, -EAGAIN if the bo can't be shrunk since the device is runtime
+ * suspended, and -ENOMEM if out of backup memory.
  */
 long xe_bo_shrink(struct ttm_operation_ctx *ctx, struct ttm_buffer_object *bo,
 		  const struct xe_bo_shrink_flags flags,
@@ -1611,8 +1613,11 @@ long xe_bo_shrink(struct ttm_operation_ctx *ctx, struct ttm_buffer_object *bo,
 	/* System CCS needs gpu copy when moving PL_TT -> PL_SYSTEM */
 	needs_rpm = (!IS_DGFX(xe) && bo->resource->mem_type != XE_PL_SYSTEM &&
 		     xe_bo_needs_ccs_pages(xe_bo));
-	if (needs_rpm && !xe_pm_runtime_get_if_active(xe))
+	if (needs_rpm && !xe_pm_runtime_get_if_active(xe)) {
+		/* The shrinker may wake the device in a later call. */
+		lret = -EAGAIN;
 		goto out_unref;
+	}
 
 	old_remaining = ttm_tt_remaining_pages(tt);
 	*scanned += old_remaining;
