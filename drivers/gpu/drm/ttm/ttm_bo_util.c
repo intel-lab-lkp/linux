@@ -1103,7 +1103,10 @@ EXPORT_SYMBOL(ttm_bo_lru_cursor_first);
  * moved there.
  *
  * Return: The number of pages shrunken or purged, or
- * negative error code on failure.
+ * negative error code on failure. In particular, -ENOMEM if allocating
+ * backup memory failed before any page could be backed up, indicating
+ * that shrinking further objects is pointless, and -EBUSY for other
+ * failures that shouldn't stop the shrinking.
  */
 long ttm_bo_shrink(struct ttm_operation_ctx *ctx, struct ttm_buffer_object *bo,
 		   const struct ttm_bo_shrink_flags flags)
@@ -1151,7 +1154,7 @@ long ttm_bo_shrink(struct ttm_operation_ctx *ctx, struct ttm_buffer_object *bo,
 		spin_unlock(&bdev->lru_lock);
 	}
 
-	if (lret < 0 && lret != -EINTR)
+	if (lret < 0 && lret != -EINTR && lret != -ENOMEM)
 		return -EBUSY;
 
 	return lret;
