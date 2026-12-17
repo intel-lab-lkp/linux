@@ -2400,6 +2400,7 @@ _base_build_nvme_prp(struct MPT3SAS_ADAPTER *ioc, u16 smid,
 				 * first PRP List.
 				 */
 				prp_entry = prp_page;
+				continue;
 			} else {
 				/*
 				 * After this, the PRP Entries are complete.
