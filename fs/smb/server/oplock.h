@@ -109,7 +109,7 @@ void opinfo_put(struct oplock_info *opinfo);
 
 /* Lease related functions */
 void create_lease_buf(u8 *rbuf, struct lease *lease);
-struct lease_ctx_info *parse_lease_state(void *open_req);
+struct lease_ctx_info *parse_lease_state(struct create_context *cc);
 __u8 smb2_map_lease_to_oplock(__le32 lease_state);
 void lease_update_oplock_levels(struct lease *lease);
 int lease_read_to_write(struct oplock_info *opinfo);
@@ -122,12 +122,8 @@ void create_disk_id_rsp_buf(char *cc, __u64 file_id, __u64 vol_id);
 void create_posix_rsp_buf(char *cc, struct ksmbd_file *fp);
 void create_aapl_rsp_buf(char *cc, __u64 vol_caps, __u64 req_bitmap,
 			 bool readdir_attr_v2);
-struct create_context *smb2_find_context_vals(void *open_req, const char *tag, int tag_len);
 
-/*
- * The data of a context smb2_find_context_vals() returned. It starts at
- * DataOffset, and its DataLength bytes lie inside the context.
- */
+/* smb2_parse_open_contexts() checked that the data fits in the context. */
 static inline void *smb2_context_data(struct create_context *cc)
 {
 	return (char *)cc + le16_to_cpu(cc->DataOffset);
