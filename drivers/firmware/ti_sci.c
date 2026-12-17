@@ -261,6 +261,11 @@ static void ti_sci_rx_callback(struct mbox_client *cl, void *m)
 
 	xfer_id = hdr->seq;
 
+	if (xfer_id >= info->desc->max_msgs) {
+		dev_err(dev, "Message for %d is out of range\n", xfer_id);
+		return;
+	}
+
 	/*
 	 * Are we even expecting this?
 	 * NOTE: barriers were implicit in locks used for modifying the bitmap
