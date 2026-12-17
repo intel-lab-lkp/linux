@@ -1963,14 +1963,18 @@ static long __populate_vma_page_range(struct vm_area_struct *vma,
 	 */
 	ret = __get_user_pages(mm, start, nr_pages, gup_flags,
 			       NULL, locked ? locked : &local_locked);
-	lru_add_drain();
 	return ret;
 }
 
 long populate_vma_page_range(struct vm_area_struct *vma,
 		unsigned long start, unsigned long end)
 {
-	return __populate_vma_page_range(vma, start, end, NULL, false);
+	long nr_pages;
+
+	nr_pages = __populate_vma_page_range(vma, start, end, NULL, false);
+	lru_add_drain();
+
+	return nr_pages;
 }
 
 /*
@@ -2051,6 +2055,8 @@ int __mm_populate(unsigned long start, unsigned long len, int ignore_errors)
 		 * Find first corresponding VMA.
 		 */
 		if (!locked) {
+			if (vma)
+				lru_add_drain();
 			if (mmap_read_lock_killable(mm))
 				return -EINTR;
 			locked = 1;
@@ -2097,6 +2103,7 @@ int __mm_populate(unsigned long start, unsigned long len, int ignore_errors)
 	}
 	if (locked)
 		mmap_read_unlock(mm);
+	lru_add_drain();
 	return ret;	/* 0 or negative error code */
 }
 #else /* CONFIG_MMU */
