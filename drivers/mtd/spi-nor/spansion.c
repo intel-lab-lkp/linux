@@ -22,6 +22,15 @@
 #define SPINOR_OP_RD_ANY_REG			0x65	/* Read any register */
 #define SPINOR_OP_WR_ANY_REG			0x71	/* Write any register */
 #define SPINOR_REG_CYPRESS_VREG			0x00800000
+/*
+ * Volatile registers of die 1 (the datasheet's die 2) of the S25 2 Gb parts:
+ * datasheet 002-12340 Rev *S (Chinese edition), table 87 "JEDEC SFDP Rev D
+ * parameter table", p.206, SFDP bytes 1C8h-1CBh ("Status, control and
+ * configuration register map offsets for multi-chip SPI memory devices
+ * DWORD-1"). The same table gives SPINOR_REG_CYPRESS_VREG for die 0 on p.197,
+ * bytes 158h-15Bh ("Status, control and configuration register map DWORD-1").
+ */
+#define SPINOR_REG_CYPRESS_2GB_DIE1_VREG	0x08800000
 #define SPINOR_REG_CYPRESS_STR1			0x0
 #define SPINOR_REG_CYPRESS_STR1V					\
 	(SPINOR_REG_CYPRESS_VREG + SPINOR_REG_CYPRESS_STR1)
@@ -632,11 +641,75 @@ s25hx_t_post_bfpt_fixup(struct spi_nor *nor,
 	return 0;
 }
 
+/**
+ * s25hx_t_fix_2gb_dice() - Correct the die count of the S25 2 Gb parts.
+ * @nor:	pointer to a 'struct spi_nor'
+ *
+ * The 2 Gb parts are made of two dice; keep at most two of the SFDP dice.
+ * When SFDP describes a single die at the datasheet's die 0 offset, add
+ * die 1 with the datasheet's offset. With any other die 0 offset the layout
+ * is not the datasheet's, so keep the single die.
+ *
+ * Return: 0 on success, -ENOMEM otherwise.
+ */
+static int s25hx_t_fix_2gb_dice(struct spi_nor *nor)
+{
+	struct spi_nor_flash_parameter *params = nor->params;
+	u32 *vreg_offset;
+
+	if (params->size != SZ_256M)
+		return 0;
+
+	if (params->n_dice >= 2) {
+		params->n_dice = 2;
+		return 0;
+	}
+
+	if (params->vreg_offset[0] != SPINOR_REG_CYPRESS_VREG) {
+		dev_warn(nor->dev, "SFDP describes one die at register offset %#x, not the datasheet's, using die 0 only\n",
+			 params->vreg_offset[0]);
+		return 0;
+	}
+
+	vreg_offset = devm_krealloc_array(nor->dev, params->vreg_offset, 2,
+					  sizeof(*vreg_offset), GFP_KERNEL);
+	if (!vreg_offset)
+		return -ENOMEM;
+
+	vreg_offset[1] = SPINOR_REG_CYPRESS_2GB_DIE1_VREG;
+	params->vreg_offset = vreg_offset;
+	params->n_dice = 2;
+
+	return 0;
+}
+
+/**
+ * s28hx_t_fix_2gb_dice() - Correct the die count of the S28 2 Gb parts.
+ * @nor:	pointer to a 'struct spi_nor'
+ *
+ * The 2 Gb parts are made of two dice; keep at most two of the SFDP dice.
+ * The register offset of die 1 is only known from SFDP, so when SFDP
+ * describes a single die, keep it and only use die 0.
+ */
+static void s28hx_t_fix_2gb_dice(struct spi_nor *nor)
+{
+	struct spi_nor_flash_parameter *params = nor->params;
+
+	if (params->size != SZ_256M)
+		return;
+
+	if (params->n_dice > 2)
+		params->n_dice = 2;
+	else if (params->n_dice < 2)
+		dev_warn(nor->dev, "SFDP describes one die and the die 1 register offset is not known, using die 0 only\n");
+}
+
 static int s25hx_t_post_sfdp_fixup(struct spi_nor *nor)
 {
 	struct spi_nor_flash_parameter *params = nor->params;
 	struct spi_nor_erase_type *erase_type = params->erase_map.erase_type;
 	unsigned int i;
+	int ret;
 
 	if (!params->n_dice || !params->vreg_offset) {
 		dev_err(nor->dev, "%s failed. The volatile register offset could not be retrieved from SFDP.\n",
@@ -644,9 +717,9 @@ static int s25hx_t_post_sfdp_fixup(struct spi_nor *nor)
 		return -EOPNOTSUPP;
 	}
 
-	/* The 2 Gb parts duplicate info and advertise 4 dice instead of 2. */
-	if (params->size == SZ_256M)
-		params->n_dice = 2;
+	ret = s25hx_t_fix_2gb_dice(nor);
+	if (ret)
+		return ret;
 
 	/*
 	 * In some parts, 3byte erase opcodes are advertised by 4BAIT.
@@ -715,9 +788,7 @@ static int s28hx_t_post_sfdp_fixup(struct spi_nor *nor)
 		return -EOPNOTSUPP;
 	}
 
-	/* The 2 Gb parts duplicate info and advertise 4 dice instead of 2. */
-	if (params->size == SZ_256M)
-		params->n_dice = 2;
+	s28hx_t_fix_2gb_dice(nor);
 
 	/*
 	 * On older versions of the flash the xSPI Profile 1.0 table has the
