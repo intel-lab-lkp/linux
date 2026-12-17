@@ -1172,6 +1172,7 @@ nouveau_bo_move(struct ttm_buffer_object *bo, bool evict,
 	struct drm_gem_object *obj = &bo->base;
 	struct ttm_resource *old_reg = bo->resource;
 	struct nouveau_drm_tile *new_tile = NULL;
+	bool null_move;
 	int ret = 0;
 
 	/* Request the bounce before changing mappings or claiming a tile. */
@@ -1184,6 +1185,17 @@ nouveau_bo_move(struct ttm_buffer_object *bo, bool evict,
 		return -EMULTIHOP;
 	}
 
+	/* These moves neither copy data nor replace a GPU-accessible source.
+	 * VM_BIND map jobs validate their BOs out of SYSTEM before queuing.
+	 */
+	null_move = !old_reg || (old_reg->mem_type == TTM_PL_SYSTEM &&
+				 (!bo->ttm || new_reg->mem_type == TTM_PL_TT));
+	if (!null_move) {
+		ret = ttm_bo_wait_ctx(bo, ctx);
+		if (ret)
+			return ret;
+	}
+
 	if (new_reg->mem_type == TTM_PL_TT) {
 		ret = nouveau_ttm_tt_bind(bo->bdev, bo->ttm, new_reg);
 		if (ret)
@@ -1192,9 +1204,6 @@ nouveau_bo_move(struct ttm_buffer_object *bo, bool evict,
 
 	drm_gpuvm_bo_gem_evict(obj, evict);
 	nouveau_bo_move_ntfy(bo, new_reg);
-	ret = ttm_bo_wait_ctx(bo, ctx);
-	if (ret)
-		goto out_ntfy;
 
 	if (drm->client.device.info.family < NV_DEVICE_INFO_V0_TESLA) {
 		ret = nouveau_bo_vm_bind(bo, new_reg, &new_tile);
@@ -1202,15 +1211,7 @@ nouveau_bo_move(struct ttm_buffer_object *bo, bool evict,
 			goto out_ntfy;
 	}
 
-	/* Fake bo copy. */
-	if (!old_reg || (old_reg->mem_type == TTM_PL_SYSTEM &&
-			 !bo->ttm)) {
-		ttm_bo_move_null(bo, new_reg);
-		goto out;
-	}
-
-	if (old_reg->mem_type == TTM_PL_SYSTEM &&
-	    new_reg->mem_type == TTM_PL_TT) {
+	if (null_move) {
 		ttm_bo_move_null(bo, new_reg);
 		goto out;
 	}
@@ -1224,16 +1225,17 @@ nouveau_bo_move(struct ttm_buffer_object *bo, bool evict,
 	}
 
 	/* Hardware assisted copy. */
-	if (drm->ttm.move)
-		ret = nouveau_bo_move_m2mf(bo, evict, ctx,
-					   new_reg);
-	else
-		ret = -ENODEV;
+	if (drm->ttm.move) {
+		ret = nouveau_bo_move_m2mf(bo, evict, ctx, new_reg);
+		if (!ret)
+			goto out;
 
-	if (ret) {
-		/* Fallback to software copy. */
-		ret = ttm_bo_move_memcpy(bo, ctx, new_reg);
+		/* The failed move may have added a fence. */
+		ret = ttm_bo_wait_ctx(bo, ctx);
+		if (ret)
+			goto out;
 	}
+	ret = ttm_bo_move_memcpy(bo, ctx, new_reg);
 
 out:
 	if (drm->client.device.info.family < NV_DEVICE_INFO_V0_TESLA) {
