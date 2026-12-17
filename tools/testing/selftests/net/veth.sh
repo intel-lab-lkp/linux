@@ -300,6 +300,50 @@ chk_gro() {
 	fi
 }
 
+# skbs that went through the NAPI of veth$DST
+__napi_skbs() {
+	ip netns exec $NS_DST ethtool -S veth$DST | \
+		awk '/rx_queue_[0-9]+_xdp_packets:/ {s += $2} END {print s + 0}'
+}
+
+# skbs that veth$SRC sent, through the NAPI of veth$DST or to the backlog
+__tx_skbs() {
+	ip -n $NS_SRC -s link show veth$SRC | awk '/TX:/ {getline; print $2}'
+}
+
+chk_tcp_napi() (
+	napi=`__napi_skbs`
+	tx=`__tx_skbs`
+
+	printf "%-60s" "$1"
+	ip netns exec $NS_DST ./udpgso_bench_rx -4 -t &
+	spid=$!
+	sleep 0.1
+
+	ip netns exec $NS_SRC ./udpgso_bench_tx -4 -t -s 13000 -M 100 \
+		-D $BM_NET_V4$DST >/dev/null
+	retc=$?
+	[ ${retc} -ne 0 ] && kill $spid
+	wait $spid
+	rets=$?
+	if [ ${rets} -ne 0 ] || [ ${retc} -ne 0 ]; then
+		echo " fail client exit code $retc, server $rets"
+		return 1
+	fi
+
+	# napi is read first at the start and last at the end, so an skb that
+	# the NAPI polls between the two reads can only lower backlog
+	tx=$((`__tx_skbs` - tx))
+	napi=$((`__napi_skbs` - napi))
+	backlog=$((tx - napi))
+	if [ $napi -gt 0 ] && [ $backlog -le 0 ]; then
+		echo " ok "
+	else
+		echo " fail - $napi skbs through napi, $backlog on the backlog "
+		return 1
+	fi
+)
+
 __change_channels()
 {
 	local cur_cpu
@@ -505,6 +549,16 @@ elif [ $rx -ne 5 ]; then
 else
 	echo " ok "
 fi
+cleanup
+
+create_ns
+ip netns exec $NS_SRC sysctl -qw net.ipv6.conf.veth$SRC.disable_ipv6=1
+ip netns exec $NS_DST sysctl -qw net.ipv6.conf.veth$DST.disable_ipv6=1
+ip netns exec $NS_DST ethtool -K veth$DST gro on
+ip netns exec $NS_SRC ping -qc 1 $BM_NET_V4$DST >/dev/null
+chk_tcp_napi "tcp with tso on - skbs through napi" || ret=1
+ip netns exec $NS_DST sh -c "echo 1 > /sys/class/net/veth$DST/threaded"
+chk_tcp_napi "        - skbs through threaded napi" || ret=1
 cleanup
 
 if [ -f "$YNL" ] && [ -x "$(command -v jq)" ]; then
