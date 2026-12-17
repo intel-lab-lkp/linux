@@ -145,6 +145,13 @@ built-in or a kernel loadable module. You can only make use of
 ``kgdbwait`` and early debugging if you build kgdboc into the kernel as
 a built-in.
 
+.. note::
+
+   With ``nokgdbroundup``, use a dedicated serial port for kgdboc.
+   If you share the port with the system console, another CPU may
+   handle receive interrupts and read characters intended for kgdboc.
+   This can disrupt communication with GDB.
+
 Optionally you can elect to activate kms (Kernel Mode Setting)
 integration. When you use kms with kgdboc and you have a video driver
 that has atomic mode setting hooks, it is possible to enter the debugger
