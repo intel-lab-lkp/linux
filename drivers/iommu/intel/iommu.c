@@ -16,6 +16,7 @@
 #include <linux/crash_dump.h>
 #include <linux/dma-direct.h>
 #include <linux/dmi.h>
+#include <linux/memblock.h>
 #include <linux/memory.h>
 #include <linux/pci.h>
 #include <linux/pci-ats.h>
@@ -552,15 +553,36 @@ static void free_context_table(struct intel_iommu *iommu)
 }
 
 #ifdef CONFIG_DMAR_DEBUG
-static void pgtable_walk(struct intel_iommu *iommu, unsigned long pfn,
+/*
+ * A faulting device's page-table entries may hold garbage. Return NULL if
+ * @addr is not below max_low_pfn or has no struct page.
+ */
+static void *dmar_fault_table_virt(u64 addr)
+{
+	u64 pfn = addr >> PAGE_SHIFT;
+
+	if (pfn >= READ_ONCE(max_low_pfn) || !pfn_valid(pfn))
+		return NULL;
+
+	return phys_to_virt(addr);
+}
+
+static void pgtable_walk(struct intel_iommu *iommu, u64 pfn,
 			 u8 bus, u8 devfn, struct dma_pte *parent, int level)
 {
-	struct dma_pte *pte;
+	struct dma_pte pte_val, *pte = &pte_val;
 	int offset;
 
 	while (1) {
 		offset = pfn_level_offset(pfn, level);
-		pte = &parent[offset];
+		/*
+		 * A table address with a struct page can still lack a direct-map
+		 * entry (e.g. a reserved page); read the entry without faulting.
+		 */
+		if (get_kernel_nofault(pte_val, &parent[offset])) {
+			pr_info("page table at level %d is not readable\n", level);
+			break;
+		}
 
 		pr_info("pte level: %d, pte value: 0x%016llx\n", level, pte->val);
 
@@ -572,7 +594,12 @@ static void pgtable_walk(struct intel_iommu *iommu, unsigned long pfn,
 		if (level == 1 || dma_pte_superpage(pte))
 			break;
 
-		parent = phys_to_virt(dma_pte_addr(pte));
+		parent = dmar_fault_table_virt(dma_pte_addr(pte));
+		if (!parent) {
+			pr_info("page table address is invalid at level %d\n",
+				level - 1);
+			break;
+		}
 		level--;
 	}
 }
@@ -621,7 +648,11 @@ void dmar_fault_dump_ptes(struct intel_iommu *iommu, u16 source_id,
 			return;
 		}
 		level = agaw_to_level(ctx_entry->hi & 7);
-		pgtable = phys_to_virt(ctx_entry->lo & VTD_PAGE_MASK);
+		pgtable = dmar_fault_table_virt(ctx_entry->lo & VTD_PAGE_MASK);
+		if (!pgtable) {
+			pr_info("legacy mode page table address is invalid\n");
+			return;
+		}
 		goto pgtable_walk;
 	}
 
@@ -659,10 +690,14 @@ void dmar_fault_dump_ptes(struct intel_iommu *iommu, u16 source_id,
 
 	if (pasid_pte_get_pgtt(pte) == PASID_ENTRY_PGTT_FL_ONLY) {
 		level = pte->val[2] & BIT_ULL(2) ? 5 : 4;
-		pgtable = phys_to_virt(pte->val[2] & VTD_PAGE_MASK);
+		pgtable = dmar_fault_table_virt(pte->val[2] & VTD_PAGE_MASK);
 	} else {
 		level = agaw_to_level((pte->val[0] >> 2) & 0x7);
-		pgtable = phys_to_virt(pte->val[0] & VTD_PAGE_MASK);
+		pgtable = dmar_fault_table_virt(pte->val[0] & VTD_PAGE_MASK);
+	}
+	if (!pgtable) {
+		pr_info("scalable mode page table address is invalid\n");
+		return;
 	}
 
 pgtable_walk:
