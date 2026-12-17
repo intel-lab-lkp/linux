@@ -3,6 +3,8 @@
 # Makefile for the Linux network device drivers.
 #
 
+CONTEXT_ANALYSIS_netconsole.o := y
+
 #
 # Networking Core Drivers
 #
