@@ -5788,10 +5788,13 @@ static int gfx_v9_0_ring_preempt_ib(struct amdgpu_ring *ring)
 	if (!kiq->pmf || !kiq->pmf->kiq_unmap_queues)
 		return -EINVAL;
 
+	amdgpu_ring_alloc(ring, 13);
+
 	spin_lock_irqsave(&kiq->ring_lock, flags);
 
 	if (amdgpu_ring_alloc(kiq_ring, kiq->pmf->unmap_queues_size)) {
 		spin_unlock_irqrestore(&kiq->ring_lock, flags);
+		amdgpu_ring_undo(ring);
 		return -ENOMEM;
 	}
 
@@ -5799,7 +5802,6 @@ static int gfx_v9_0_ring_preempt_ib(struct amdgpu_ring *ring)
 	amdgpu_ring_set_preempt_cond_exec(ring, false);
 
 	ring->trail_seq += 1;
-	amdgpu_ring_alloc(ring, 13);
 	gfx_v9_0_ring_emit_fence(ring, ring->trail_fence_gpu_addr,
 				 ring->trail_seq, AMDGPU_FENCE_FLAG_EXEC | AMDGPU_FENCE_FLAG_INT);
 
@@ -7525,6 +7527,18 @@ static void gfx_v9_0_ring_end_use_compute(struct amdgpu_ring *ring)
 	amdgpu_gfx_enforce_isolation_ring_end_use(ring);
 }
 
+static void gfx_v9_0_ring_begin_use_gfx(struct amdgpu_ring *ring)
+{
+	if (!ring->adev->gfx.mcbp)
+		amdgpu_gfx_enforce_isolation_ring_begin_use(ring);
+}
+
+static void gfx_v9_0_ring_end_use_gfx(struct amdgpu_ring *ring)
+{
+	if (!ring->adev->gfx.mcbp)
+		amdgpu_gfx_enforce_isolation_ring_end_use(ring);
+}
+
 static const struct amd_ip_funcs gfx_v9_0_ip_funcs = {
 	.name = "gfx_v9_0",
 	.early_init = gfx_v9_0_early_init,
@@ -7596,8 +7610,8 @@ static const struct amdgpu_ring_funcs gfx_v9_0_ring_funcs_gfx = {
 	.emit_mem_sync = gfx_v9_0_emit_mem_sync,
 	.emit_cleaner_shader = gfx_v9_0_ring_emit_cleaner_shader,
 	.reset = gfx_v9_0_reset_kgq,
-	.begin_use = amdgpu_gfx_enforce_isolation_ring_begin_use,
-	.end_use = amdgpu_gfx_enforce_isolation_ring_end_use,
+	.begin_use = gfx_v9_0_ring_begin_use_gfx,
+	.end_use = gfx_v9_0_ring_end_use_gfx,
 };
 
 static const struct amdgpu_ring_funcs gfx_v9_0_sw_ring_funcs_gfx = {
