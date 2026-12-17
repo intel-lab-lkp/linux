@@ -312,6 +312,14 @@ sbc_setup_write_same(struct se_cmd *cmd, unsigned char flags,
 	}
 
 	/*
+	 * Without NDOB, WRITE SAME always transfers one logical block. If it
+	 * comes without a data-out buffer, the write protection check in
+	 * transport_lookup_cmd_lun() did not apply to it.
+	 */
+	if (cmd->data_direction != DMA_TO_DEVICE)
+		return TCM_INVALID_FIELD_IN_COMMAND_IU;
+
+	/*
 	 * Special case for WRITE_SAME w/ UNMAP=1 that ends up getting
 	 * translated into block discard requests within backend code.
 	 */
