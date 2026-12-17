@@ -1000,6 +1000,36 @@ enum dso_binary_type dso__find_binary_type(struct dso *dso)
 	return ret;
 }
 
+static void dso_data__set_status(struct dso *dso, enum dso_binary_type type,
+				 enum dso_data_status status)
+{
+	u32 bit;
+
+	_Static_assert(DSO_BINARY_TYPE__NOT_FOUND < 32,
+		       "DSO binary types must fit in 32-bit status masks");
+
+	if ((unsigned int)type >= 32)
+		return;
+
+	bit = 1U << type;
+	if (status == DSO_DATA_STATUS_ERROR) {
+		atomic_fetch_or_explicit(&dso__data(dso)->status_error, bit,
+					 memory_order_relaxed);
+		atomic_fetch_and_explicit(&dso__data(dso)->status_ok, ~bit,
+					  memory_order_relaxed);
+	} else if (status == DSO_DATA_STATUS_OK) {
+		atomic_fetch_or_explicit(&dso__data(dso)->status_ok, bit,
+					 memory_order_relaxed);
+		atomic_fetch_and_explicit(&dso__data(dso)->status_error, ~bit,
+					  memory_order_relaxed);
+	} else {
+		atomic_fetch_and_explicit(&dso__data(dso)->status_ok, ~bit,
+					  memory_order_relaxed);
+		atomic_fetch_and_explicit(&dso__data(dso)->status_error, ~bit,
+					  memory_order_relaxed);
+	}
+}
+
 static void try_to_open_dso(struct dso *dso, struct machine *machine,
 			    enum dso_binary_type type)
 	__must_hold(&dso__data_open_lock)
@@ -1010,11 +1040,9 @@ static void try_to_open_dso(struct dso *dso, struct machine *machine,
 		return;
 
 	dso_data->fd = open_dso(dso, machine, type);
-
-	if (dso_data->fd >= 0)
-		dso_data->status = DSO_DATA_STATUS_OK;
-	else
-		dso_data->status = DSO_DATA_STATUS_ERROR;
+	dso_data__set_status(dso, type,
+			     dso_data->fd >= 0 ? DSO_DATA_STATUS_OK :
+						 DSO_DATA_STATUS_ERROR);
 }
 
 bool dso__data_is_open(struct dso *dso, enum dso_binary_type type __maybe_unused)
@@ -1042,10 +1070,9 @@ bool dso__data_get_fd(struct dso *dso, struct machine *machine, int *fd)
 	enum dso_binary_type type;
 
 	*fd = -1;
-	if (dso__data(dso)->status == DSO_DATA_STATUS_ERROR)
-		return false;
-
 	type = dso__find_binary_type(dso);
+	if (dso__data_status(dso, type) == DSO_DATA_STATUS_ERROR)
+		return false;
 
 	mutex_lock(&dso__data_open_lock);
 
@@ -1077,13 +1104,26 @@ bool dso__data_status_seen(struct dso *dso, enum dso_data_status_seen by)
 }
 
 enum dso_data_status dso__data_status(struct dso *dso,
-				      enum dso_binary_type type __maybe_unused)
+				      enum dso_binary_type type)
 {
-	return dso__data(dso)->status;
+	u32 bit;
+
+	if ((unsigned int)type >= 32)
+		return DSO_DATA_STATUS_UNKNOWN;
+
+	bit = 1U << type;
+	if (atomic_load_explicit(&dso__data(dso)->status_error,
+				 memory_order_relaxed) & bit)
+		return DSO_DATA_STATUS_ERROR;
+	if (atomic_load_explicit(&dso__data(dso)->status_ok,
+				 memory_order_relaxed) & bit)
+		return DSO_DATA_STATUS_OK;
+	return DSO_DATA_STATUS_UNKNOWN;
 }
 
 #ifdef HAVE_LIBBPF_SUPPORT
-static ssize_t bpf_read(struct dso *dso, u64 offset, char *data)
+static ssize_t bpf_read(struct dso *dso, enum dso_binary_type type,
+			u64 offset, char *data)
 {
 	struct bpf_prog_info_node *node;
 	ssize_t size = DSO__DATA_CACHE_SIZE;
@@ -1093,13 +1133,13 @@ static ssize_t bpf_read(struct dso *dso, u64 offset, char *data)
 
 	node = perf_env__find_bpf_prog_info(dso_bpf_prog->env, dso_bpf_prog->id);
 	if (!node || !node->info_linear) {
-		dso__data(dso)->status = DSO_DATA_STATUS_ERROR;
+		dso_data__set_status(dso, type, DSO_DATA_STATUS_ERROR);
 		return -1;
 	}
 
 	/* jited_prog_insns is only valid if bpil_offs_to_addr() converted it */
 	if (!(node->info_linear->arrays & (1UL << PERF_BPIL_JITED_INSNS))) {
-		dso__data(dso)->status = DSO_DATA_STATUS_ERROR;
+		dso_data__set_status(dso, type, DSO_DATA_STATUS_ERROR);
 		return -1;
 	}
 
@@ -1114,14 +1154,14 @@ static ssize_t bpf_read(struct dso *dso, u64 offset, char *data)
 	return size;
 }
 
-static int bpf_size(struct dso *dso)
+static int bpf_size(struct dso *dso, enum dso_binary_type type)
 {
 	struct bpf_prog_info_node *node;
 	struct dso_bpf_prog *dso_bpf_prog = dso__bpf_prog(dso);
 
 	node = perf_env__find_bpf_prog_info(dso_bpf_prog->env, dso_bpf_prog->id);
 	if (!node || !node->info_linear) {
-		dso__data(dso)->status = DSO_DATA_STATUS_ERROR;
+		dso_data__set_status(dso, type, DSO_DATA_STATUS_ERROR);
 		return -1;
 	}
 
@@ -1251,7 +1291,7 @@ static ssize_t file_read(struct dso *dso, struct machine *machine,
 	try_to_open_dso(dso, machine, type);
 
 	if (dso__data(dso)->fd < 0) {
-		dso__data(dso)->status = DSO_DATA_STATUS_ERROR;
+		dso_data__set_status(dso, type, DSO_DATA_STATUS_ERROR);
 		ret = dso__data(dso)->fd;
 		goto out;
 	}
@@ -1278,7 +1318,7 @@ static struct dso_cache *dso_cache__populate(struct dso *dso,
 	}
 #ifdef HAVE_LIBBPF_SUPPORT
 	if (type == DSO_BINARY_TYPE__BPF_PROG_INFO)
-		*ret = bpf_read(dso, cache_offset, cache->data);
+		*ret = bpf_read(dso, type, cache_offset, cache->data);
 	else
 #endif
 	if (type == DSO_BINARY_TYPE__OOL)
@@ -1379,7 +1419,7 @@ static int file_size(struct dso *dso, struct machine *machine,
 	try_to_open_dso(dso, machine, type);
 
 	if (dso__data(dso)->fd < 0) {
-		dso__data(dso)->status = DSO_DATA_STATUS_ERROR;
+		dso_data__set_status(dso, type, DSO_DATA_STATUS_ERROR);
 		ret = dso__data(dso)->fd;
 		goto out;
 	}
@@ -1387,7 +1427,7 @@ static int file_size(struct dso *dso, struct machine *machine,
 	if (fstat(dso__data(dso)->fd, &st) < 0) {
 		ret = -errno;
 		pr_err("dso cache fstat failed: %m\n");
-		dso__data(dso)->status = DSO_DATA_STATUS_ERROR;
+		dso_data__set_status(dso, type, DSO_DATA_STATUS_ERROR);
 		goto out;
 	}
 	dso__data(dso)->file_size = st.st_size;
@@ -1403,11 +1443,11 @@ static int __dso__data_file_size(struct dso *dso, struct machine *machine,
 	if (dso__data(dso)->file_size)
 		return 0;
 
-	if (dso__data(dso)->status == DSO_DATA_STATUS_ERROR)
+	if (dso__data_status(dso, type) == DSO_DATA_STATUS_ERROR)
 		return -1;
 #ifdef HAVE_LIBBPF_SUPPORT
 	if (type == DSO_BINARY_TYPE__BPF_PROG_INFO)
-		return bpf_size(dso);
+		return bpf_size(dso, type);
 #endif
 	return file_size(dso, machine, type);
 }
@@ -1438,6 +1478,9 @@ static ssize_t data_read_write_offset(struct dso *dso, struct machine *machine,
 				      enum dso_binary_type type, u64 offset,
 				      u8 *data, ssize_t size, bool out)
 {
+	if (dso__data_status(dso, type) == DSO_DATA_STATUS_ERROR)
+		return -1;
+
 	if (__dso__data_file_size(dso, machine, type))
 		return -1;
 
@@ -1465,9 +1508,6 @@ static ssize_t data_read_write_offset(struct dso *dso, struct machine *machine,
 ssize_t dso__data_read_offset(struct dso *dso, struct machine *machine,
 			      u64 offset, u8 *data, ssize_t size)
 {
-	if (dso__data(dso)->status == DSO_DATA_STATUS_ERROR)
-		return -1;
-
 	return data_read_write_offset(dso, machine, dso__find_binary_type(dso),
 				      offset, data, size, true);
 }
@@ -1656,9 +1696,6 @@ ssize_t dso__data_write_cache_offs(struct dso *dso, struct machine *machine,
 				   u64 offset, const u8 *data_in, ssize_t size)
 {
 	u8 *data = (u8 *)data_in; /* cast away const to use same fns for r/w */
-
-	if (dso__data(dso)->status == DSO_DATA_STATUS_ERROR)
-		return -1;
 
 	return data_read_write_offset(dso, machine, dso__find_binary_type(dso),
 				      offset, data, size, false);
@@ -1948,7 +1985,6 @@ struct dso *dso__new_id(const char *name, const struct dso_id *id)
 		init_rwsem(&data->lock);
 		data->cache = RB_ROOT;
 		data->fd = -1;
-		data->status = DSO_DATA_STATUS_UNKNOWN;
 		INIT_LIST_HEAD(&data->open_entry);
 	}
 	return res;

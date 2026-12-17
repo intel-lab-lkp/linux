@@ -6,6 +6,7 @@
 #include <linux/types.h>
 #include <linux/rbtree.h>
 #include <sys/types.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <linux/bitops.h>
@@ -308,8 +309,9 @@ struct dso_data {
 	struct rb_root	 cache;
 	struct list_head open_entry;
 	int		 fd;
-	int		 status;
 	u32		 status_seen;
+	_Atomic u32	 status_ok;
+	_Atomic u32	 status_error;
 	u64		 file_size;
 #ifdef HAVE_LIBUNWIND_SUPPORT
 	u64		 elf_base_addr;
