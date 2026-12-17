@@ -113,7 +113,8 @@ static int ipoib_new_child_link(struct net_device *dev,
 		return -EINVAL;
 
 	pdev = __dev_get_by_index(link_net, nla_get_u32(tb[IFLA_LINK]));
-	if (!pdev || pdev->type != ARPHRD_INFINIBAND)
+	if (!pdev || pdev->type != ARPHRD_INFINIBAND ||
+	    pdev->rtnl_link_ops != ipoib_get_link_ops())
 		return -ENODEV;
 
 	ppriv = ipoib_priv(pdev);
