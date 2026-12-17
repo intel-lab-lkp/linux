@@ -10008,7 +10008,7 @@ got_name:
  * Check whether inode and address range match filter criteria.
  */
 static bool perf_addr_filter_match(struct perf_addr_filter *filter,
-				     struct file *file, unsigned long offset,
+				     struct file *file, u64 offset,
 				     unsigned long size)
 {
 	/* d_inode(NULL) won't be equal to any mapped user-space file */
@@ -10018,13 +10018,10 @@ static bool perf_addr_filter_match(struct perf_addr_filter *filter,
 	if (d_inode(filter->path.dentry) != file_user_inode(file))
 		return false;
 
-	if (filter->offset > offset + size)
-		return false;
+	if (filter->offset < offset)
+		return offset - filter->offset < filter->size;
 
-	if (filter->offset + filter->size < offset)
-		return false;
-
-	return true;
+	return filter->offset - offset < size;
 }
 
 static bool perf_addr_filter_vma_adjust(struct perf_addr_filter *filter,
@@ -10032,7 +10029,7 @@ static bool perf_addr_filter_vma_adjust(struct perf_addr_filter *filter,
 					struct perf_addr_filter_range *fr)
 {
 	unsigned long vma_size = vma->vm_end - vma->vm_start;
-	unsigned long off = vma_start_pgoff(vma) << PAGE_SHIFT;
+	u64 off = (u64)vma_start_pgoff(vma) << PAGE_SHIFT;
 	struct file *file = vma->vm_file;
 
 	if (!perf_addr_filter_match(filter, file, off, vma_size))
@@ -10040,9 +10037,10 @@ static bool perf_addr_filter_vma_adjust(struct perf_addr_filter *filter,
 
 	if (filter->offset < off) {
 		fr->start = vma->vm_start;
-		fr->size = min(vma_size, filter->size - (off - filter->offset));
+		fr->size = min_t(u64, vma_size,
+				 filter->size - (off - filter->offset));
 	} else {
-		fr->start = vma->vm_start + filter->offset - off;
+		fr->start = vma->vm_start + (filter->offset - off);
 		fr->size = min(vma->vm_end - fr->start, filter->size);
 	}
 
