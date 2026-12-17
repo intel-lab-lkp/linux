@@ -350,6 +350,8 @@ static inline int bio_split_io_at_dmabuf(struct bio *bio,
 	 */
 	max_segs_bytes = (u64)lim->max_segments << seg_shift;
 	bytes = min_t(u64, bytes, max_segs_bytes - offset);
+	if (!bytes)
+		return -EINVAL;
 	if (bytes != bio->bi_iter.bi_size)
 		return bytes;
 	return 0;
@@ -381,6 +383,9 @@ int bio_split_io_at(struct bio *bio, const struct queue_limits *lim,
 		start_align_mask |= (bc->bc_key->crypto_cfg.data_unit_size - 1);
 		len_align_mask |= (bc->bc_key->crypto_cfg.data_unit_size - 1);
 	}
+
+	max_bytes = min(max_bytes,
+			bio_integrity_max_split_bytes(bio, max_bytes));
 
 	if (op_is_dmabuf(bio->bi_opf)) {
 		int ret;
