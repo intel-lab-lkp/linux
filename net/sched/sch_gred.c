@@ -170,6 +170,10 @@ static int gred_enqueue(struct sk_buff *skb, struct Qdisc *sch,
 	unsigned long qavg = 0;
 	u16 dp = tc_index_to_dp(skb);
 
+	/* Per-VQ limits don't bound the shared u32 backlog; check it first. */
+	if (unlikely(qdisc_backlog_overflow(sch, skb)))
+		return qdisc_drop_overlimit(skb, sch, to_free);
+
 	if (dp >= t->DPs || (q = t->tab[dp]) == NULL) {
 		dp = t->def;
 

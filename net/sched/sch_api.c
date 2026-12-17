@@ -844,7 +844,7 @@ static int qdisc_alloc_handle(struct net_device *dev, u32 *handlep)
 	return 0;
 }
 
-void qdisc_tree_reduce_backlog(struct Qdisc *sch, int n, int len)
+void qdisc_tree_reduce_backlog(struct Qdisc *sch, int n, s64 len)
 {
 	const struct Qdisc_class_ops *cops;
 	unsigned long cl;
@@ -877,29 +877,108 @@ void qdisc_tree_reduce_backlog(struct Qdisc *sch, int n, int len)
 			cops->qlen_notify(sch, cl);
 		}
 		WRITE_ONCE(sch->q.qlen, sch->q.qlen - n);
-		qstats_backlog_sub(sch, len);
+		/* A pass-through parent never booked these bytes. */
+		if (!(READ_ONCE(sch->flags) & TCQ_F_NO_BACKLOG))
+			qdisc_qstats_backlog_apply(sch, len);
 		__qdisc_qstats_drop(sch, drops);
 	}
 	rcu_read_unlock();
 }
 EXPORT_SYMBOL(qdisc_tree_reduce_backlog);
 
+/* Is there room for @extra more bytes on every ancestor of @sch?  A split's
+ * growth reaches them without passing their enqueue guard.  Callers bound
+ * @extra: the segment sum, because the original is not booked yet and the
+ * reduce's len cancels the parent's later booking; and the same sum again
+ * where a clone can re-enter the root and be split on its own.
+ */
+bool qdisc_ancestors_backlog_room(struct Qdisc *sch, u64 extra)
+{
+	struct Qdisc *p = sch;
+	u32 parentid;
+
+	if (!extra)
+		return true;
+
+	rcu_read_lock();
+	while ((parentid = p->parent)) {
+		if (parentid == TC_H_ROOT)
+			break;
+
+		/* Cross NOPARENT: a mirror parent books the child's growth, a
+		 * pass-through parent never does.
+		 */
+		p = qdisc_lookup_rcu(qdisc_dev(p), TC_H_MAJ(parentid));
+		if (!p)
+			break;
+
+		/* Hardware bytes are not ours to bound. */
+		if (unlikely(READ_ONCE(p->flags) &
+			     (TCQ_F_OFFLOADED | TCQ_F_NO_BACKLOG)))
+			continue;
+
+		if (unlikely((u64)READ_ONCE(p->qstats.backlog) + extra >
+			     QDISC_MAX_BACKLOG)) {
+			rcu_read_unlock();
+			return false;
+		}
+	}
+	rcu_read_unlock();
+
+	return true;
+}
+EXPORT_SYMBOL(qdisc_ancestors_backlog_room);
+
+/* The driver's share leaves with the offload; a later subtraction can wrap
+ * a counter the core already reset.  Reset to zero on the transition: the
+ * saturating decrements leave the count short only by queued bytes and exact
+ * once the queue drains.
+ */
+static void qdisc_backlog_reconcile(struct Qdisc *sch)
+{
+	if (!qdisc_qlen_lockless(sch) &&
+	    skb_queue_empty_lockless(&sch->gso_skb) &&
+	    skb_queue_empty_lockless(&sch->skb_bad_txq))
+		WRITE_ONCE(sch->qstats.backlog, 0);
+	else if (READ_ONCE(sch->qstats.backlog) > QDISC_MAX_BACKLOG)
+		WRITE_ONCE(sch->qstats.backlog, 0);
+}
+
 int qdisc_offload_dump_helper(struct Qdisc *sch, enum tc_setup_type type,
 			      void *type_data)
 {
+	bool was_offloaded = READ_ONCE(sch->flags) & TCQ_F_OFFLOADED;
 	struct net_device *dev = qdisc_dev(sch);
 	int err;
 
-	sch->flags &= ~TCQ_F_OFFLOADED;
-	if (!tc_can_offload(dev) || !dev->netdev_ops->ndo_setup_tc)
+	if (!tc_can_offload(dev) || !dev->netdev_ops->ndo_setup_tc) {
+		qdisc_flag_clear(sch, TCQ_F_OFFLOADED);
+		if (was_offloaded) {
+			sch_tree_lock(sch);
+			qdisc_backlog_reconcile(sch);
+			sch_tree_unlock(sch);
+		}
 		return 0;
+	}
 
 	err = dev->netdev_ops->ndo_setup_tc(dev, type, type_data);
+
+	/* Publish once after the call: a clear before it lets a concurrent
+	 * enqueue treat an offloaded counter as core-owned.
+	 */
+	if (!err) {
+		qdisc_flag_set(sch, TCQ_F_OFFLOADED);
+	} else {
+		qdisc_flag_clear(sch, TCQ_F_OFFLOADED);
+		if (was_offloaded) {
+			sch_tree_lock(sch);
+			qdisc_backlog_reconcile(sch);
+			sch_tree_unlock(sch);
+		}
+	}
+
 	if (err == -EOPNOTSUPP)
 		return 0;
-
-	if (!err)
-		sch->flags |= TCQ_F_OFFLOADED;
 
 	return err;
 }
