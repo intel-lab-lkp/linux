@@ -592,6 +592,16 @@ FNAME(prefetch_gpte)(struct kvm_vcpu *vcpu, struct kvm_mmu_page *sp,
 	pte_access = sp->role.access & FNAME(gpte_access)(gpte);
 	FNAME(protect_clean_gpte)(vcpu->arch.mmu->w, &pte_access, gpte);
 
+	/*
+	 * Don't prefetch the gPTE if the combined protections yield RWX=0, e.g.
+	 * an execute-only EPT leaf under a read-only non-leaf entry.  With EPT
+	 * execute-only support, such an SPTE would be shadow-present but not
+	 * present from the CPU's perspective.  FNAME(sync_spte) drops SPTEs for
+	 * the same reason; treat the gPTE like any other unusable gPTE.
+	 */
+	if ((pte_access | shadow_present_mask) == SHADOW_NONPRESENT_VALUE)
+		return false;
+
 	return kvm_mmu_prefetch_sptes(vcpu, gfn, spte, 1, pte_access);
 }
 
