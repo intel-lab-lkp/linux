@@ -558,6 +558,39 @@ out:
 	return ret;
 }
 
+/*
+ * Zero the parts of a folio beyond the inline data that are not uptodate.
+ *
+ * ext4_da_convert_inline_data_to_extent() leaves the inline data in place
+ * until writeback, so buffered writes may already have put data into this
+ * folio. With a block size smaller than the folio size, a folio that was
+ * only partially written is not uptodate, but the buffers that were written
+ * are, and they hold the only copy of that data, so keep them. All other
+ * blocks of the folio are holes: as long as the inode has inline data, no
+ * blocks are allocated for it, so they read as zeroes.
+ */
+static void ext4_inline_zero_folio(struct folio *folio)
+{
+	struct buffer_head *head = folio_buffers(folio);
+	struct buffer_head *bh;
+	size_t offset = 0;
+
+	if (!head) {
+		folio_zero_segment(folio, 0, folio_size(folio));
+		return;
+	}
+
+	bh = head;
+	do {
+		if (!buffer_uptodate(bh)) {
+			folio_zero_range(folio, offset, bh->b_size);
+			set_buffer_uptodate(bh);
+		}
+		offset += bh->b_size;
+		bh = bh->b_this_page;
+	} while (bh != head);
+}
+
 int ext4_readpage_inline(struct inode *inode, struct folio *folio)
 {
 	int ret = 0;
@@ -569,13 +602,14 @@ int ext4_readpage_inline(struct inode *inode, struct folio *folio)
 	}
 
 	/*
-	 * Current inline data can only exist in the 1st page,
-	 * So for all the other pages, just set them uptodate.
+	 * Current inline data can only exist in the 1st page. The other
+	 * pages hold either nothing or data written after a delalloc
+	 * conversion that has not been written back yet.
 	 */
 	if (!folio->index)
 		ret = ext4_read_inline_folio(inode, folio);
 	else if (!folio_test_uptodate(folio)) {
-		folio_zero_segment(folio, 0, folio_size(folio));
+		ext4_inline_zero_folio(folio);
 		folio_mark_uptodate(folio);
 	}
 
