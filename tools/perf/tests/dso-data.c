@@ -718,10 +718,11 @@ static int test__dso_data_multi_type_cache(struct test_suite *test __maybe_unuse
 	for (i = 0; i < dso_cnt; i++) {
 		struct dso *dso;
 		char name[64];
+		size_t fsize = i == 0 ? 2 * DSO__DATA_CACHE_SIZE : DSO__DATA_CACHE_SIZE;
 
 		scnprintf(name, sizeof(name), "/bin/dso_%d", i);
 		scnprintf(path, sizeof(path), "%s%s", symfs, name);
-		if (write_test_file(path, DSO__DATA_CACHE_SIZE, i))
+		if (write_test_file(path, fsize, i))
 			goto out_cleanup;
 
 		if (i == 0) {
@@ -742,13 +743,25 @@ static int test__dso_data_multi_type_cache(struct test_suite *test __maybe_unuse
 		dso__put(dso);
 	}
 
-	/* Open two binary types on dsos[0] (uses 2 fds). */
+	/* Open two binary types on dsos[0] (uses 2 fds) and cache EOF page of binary. */
 	if (!dso__data_get_fd(machine.dsos.dsos[0], &machine,
 			      DSO_BINARY_TYPE__SYSTEM_PATH_DSO, &fd)) {
 		pr_debug("failed to open binary type on dsos[0]\n");
 		goto out_cleanup;
 	}
 	dso__data_put_fd(machine.dsos.dsos[0]);
+	{
+		u8 buf[16];
+
+		if (dso__data_read_offset(machine.dsos.dsos[0], &machine,
+					  DSO_BINARY_TYPE__SYSTEM_PATH_DSO,
+					  2 * DSO__DATA_CACHE_SIZE - 8,
+					  buf, sizeof(buf)) != 8 ||
+		    buf[0] != (u8)((2 * DSO__DATA_CACHE_SIZE - 8) % 251)) {
+			pr_debug("failed to cache initial binary data on dsos[0]\n");
+			goto out_cleanup;
+		}
+	}
 	if (!dso__data_get_fd(machine.dsos.dsos[0], &machine,
 			      DSO_BINARY_TYPE__FEDORA_DEBUGINFO, &fd)) {
 		pr_debug("failed to open debuginfo type on dsos[0]\n");
@@ -790,18 +803,43 @@ static int test__dso_data_multi_type_cache(struct test_suite *test __maybe_unuse
 		goto out_cleanup;
 	}
 
-	/* Reopening both types on dsos[0] must work cleanly. */
+	/*
+	 * Cached reads (including crossing a 4 KiB-aligned EOF) on evicted
+	 * dsos[0] must succeed without reopening the fd, while uncached reads
+	 * and uncached types reopen cleanly.
+	 */
 	{
 		u8 buf[16];
 
 		if (dso__data_read_offset(machine.dsos.dsos[0], &machine,
 					  DSO_BINARY_TYPE__SYSTEM_PATH_DSO,
+					  2 * DSO__DATA_CACHE_SIZE - 8,
+					  buf, sizeof(buf)) != 8) {
+			pr_debug("failed to read cached dsos[0] binary\n");
+			goto out_cleanup;
+		}
+		if (buf[0] != (u8)((2 * DSO__DATA_CACHE_SIZE - 8) % 251)) {
+			pr_debug("wrong cached binary data\n");
+			goto out_cleanup;
+		}
+		if (dso__data_is_open(machine.dsos.dsos[0],
+				      DSO_BINARY_TYPE__SYSTEM_PATH_DSO)) {
+			pr_debug("cached read should not reopen evicted fd\n");
+			goto out_cleanup;
+		}
+		if (dso__data_read_offset(machine.dsos.dsos[0], &machine,
+					  DSO_BINARY_TYPE__SYSTEM_PATH_DSO,
 					  0, buf, sizeof(buf)) != sizeof(buf)) {
-			pr_debug("failed to reread dsos[0] binary\n");
+			pr_debug("failed to reread uncached dsos[0] binary\n");
 			goto out_cleanup;
 		}
 		if (buf[0] != 0) {
 			pr_debug("wrong reopened binary data\n");
+			goto out_cleanup;
+		}
+		if (!dso__data_is_open(machine.dsos.dsos[0],
+				       DSO_BINARY_TYPE__SYSTEM_PATH_DSO)) {
+			pr_debug("uncached read should reopen evicted fd\n");
 			goto out_cleanup;
 		}
 		if (dso__data_read_offset(machine.dsos.dsos[0], &machine,
