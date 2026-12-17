@@ -98,6 +98,7 @@
  * @page: Page number
  * @magnitude: Magnitude of the vibration event
  * @frequency: Frequency of the vibration event
+ * @work_disabled: Tracks whether haptics work is disabled during suspend
 **/
 struct drv2667_data {
 	struct input_dev *input_dev;
@@ -108,6 +109,7 @@ struct drv2667_data {
 	u32 page;
 	u32 magnitude;
 	u32 frequency;
+	bool work_disabled;
 };
 
 static const struct reg_default drv2667_reg_defs[] = {
@@ -182,9 +184,10 @@ static int drv2667_set_waveform_freq(struct drv2667_data *haptics)
 static void drv2667_worker(struct work_struct *work)
 {
 	struct drv2667_data *haptics = container_of(work, struct drv2667_data, work);
+	u32 magnitude = READ_ONCE(haptics->magnitude);
 	int error;
 
-	if (haptics->magnitude) {
+	if (magnitude) {
 		error = regmap_write(haptics->regmap,
 				DRV2667_PAGE, haptics->page);
 		if (error) {
@@ -194,7 +197,7 @@ static void drv2667_worker(struct work_struct *work)
 		}
 
 		error = regmap_write(haptics->regmap, DRV2667_RAM_AMP,
-				haptics->magnitude);
+				magnitude);
 		if (error) {
 			dev_err(&haptics->client->dev,
 				"Failed to set the amplitude: %d\n", error);
@@ -231,11 +234,13 @@ static int drv2667_haptics_play(struct input_dev *input, void *data,
 	struct drv2667_data *haptics = input_get_drvdata(input);
 
 	if (effect->u.rumble.strong_magnitude > 0)
-		haptics->magnitude = effect->u.rumble.strong_magnitude;
+		WRITE_ONCE(haptics->magnitude,
+			   effect->u.rumble.strong_magnitude);
 	else if (effect->u.rumble.weak_magnitude > 0)
-		haptics->magnitude = effect->u.rumble.weak_magnitude;
+		WRITE_ONCE(haptics->magnitude,
+			   effect->u.rumble.weak_magnitude);
 	else
-		haptics->magnitude = 0;
+		WRITE_ONCE(haptics->magnitude, 0);
 
 	schedule_work(&haptics->work);
 
@@ -401,16 +406,29 @@ static int drv2667_probe(struct i2c_client *client)
 static int drv2667_suspend(struct device *dev)
 {
 	struct drv2667_data *haptics = dev_get_drvdata(dev);
+	bool was_disabled;
 	int error;
 
 	guard(mutex)(&haptics->input_dev->mutex);
 
+	was_disabled = haptics->work_disabled;
+	if (!was_disabled) {
+		disable_work_sync(&haptics->work);
+		haptics->work_disabled = true;
+	}
+
 	if (input_device_enabled(haptics->input_dev)) {
 		error = regmap_update_bits(haptics->regmap, DRV2667_CTRL_2,
-					   DRV2667_STANDBY, DRV2667_STANDBY);
+					   DRV2667_STANDBY | DRV2667_GO,
+					   DRV2667_STANDBY);
 		if (error) {
 			dev_err(dev, "Failed to set standby mode\n");
-			regulator_disable(haptics->regulator);
+			if (!was_disabled) {
+				haptics->work_disabled = false;
+				enable_work(&haptics->work);
+				if (READ_ONCE(haptics->magnitude))
+					schedule_work(&haptics->work);
+			}
 			return error;
 		}
 
@@ -420,6 +438,12 @@ static int drv2667_suspend(struct device *dev)
 			regmap_update_bits(haptics->regmap,
 					   DRV2667_CTRL_2,
 					   DRV2667_STANDBY, 0);
+			if (!was_disabled) {
+				haptics->work_disabled = false;
+				enable_work(&haptics->work);
+				if (READ_ONCE(haptics->magnitude))
+					schedule_work(&haptics->work);
+			}
 			return error;
 		}
 	}
@@ -442,14 +466,21 @@ static int drv2667_resume(struct device *dev)
 		}
 
 		error = regmap_update_bits(haptics->regmap, DRV2667_CTRL_2,
-					   DRV2667_STANDBY, 0);
+					   DRV2667_STANDBY | DRV2667_GO, 0);
 		if (error) {
 			dev_err(dev, "Failed to unset standby mode\n");
 			regulator_disable(haptics->regulator);
 			return error;
 		}
-
 	}
+
+	if (haptics->work_disabled) {
+		haptics->work_disabled = false;
+		enable_work(&haptics->work);
+	}
+	if (input_device_enabled(haptics->input_dev) &&
+	    READ_ONCE(haptics->magnitude))
+		schedule_work(&haptics->work);
 
 	return 0;
 }
