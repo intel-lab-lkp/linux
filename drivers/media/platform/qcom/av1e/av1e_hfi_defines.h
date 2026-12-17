@@ -14,6 +14,7 @@
 #ifndef __AV1E_HFI_DEFINES_H__
 #define __AV1E_HFI_DEFINES_H__
 
+#include <linux/bits.h>
 #include <linux/types.h>
 
 #define HFI_INTERFACE_MAJOR_VERSION			3
@@ -61,6 +62,12 @@
 
 #define HFI_CMD_BEGIN					0x01000000
 #define HFI_CMD_INIT					0x01000001
+#define HFI_CMD_OPEN					0x01000003
+#define HFI_CMD_CLOSE					0x01000004
+#define HFI_CMD_START					0x01000005
+#define HFI_CMD_STOP					0x01000006
+#define HFI_CMD_DRAIN					0x01000007
+#define HFI_CMD_BUFFER					0x01000009
 #define HFI_CMD_END					0x01ffffff
 
 /* HFI_VIDEO_ARCH_* (HFI_CMD_INIT payload) */
@@ -76,6 +83,57 @@
 #define HFI_CODEC_DECODE_AV1				7
 #define HFI_CODEC_ENCODE_AV1				8
 
+#define HFI_PROP_COLOR_FORMAT				0x03000101
+#define HFI_PROP_SECURE					0x03000102
+#define HFI_PROP_BITSTREAM_RESOLUTION			0x03000103
+#define HFI_BITSTREAM_RESOLUTION_WIDTH			GENMASK(31, 16)
+#define HFI_BITSTREAM_RESOLUTION_HEIGHT			GENMASK(15, 0)
+#define HFI_PROP_LINEAR_STRIDE_SCANLINE			0x03000104
+#define HFI_PROP_PROFILE				0x03000107
+#define HFI_AV1_PROFILE_MAIN				0
+#define HFI_AV1_PROFILE_HIGH				1
+#define HFI_AV1_PROFILE_PROF				2
+#define HFI_PROP_LEVEL					0x03000108
+#define HFI_AV1_LEVEL_2_0				0
+#define HFI_AV1_LEVEL_7_3				23
+#define HFI_AV1_LEVEL_MAX				31
+#define HFI_PROP_TIER					0x03000109
+#define HFI_AV1_TIER_MAIN				0
+#define HFI_AV1_TIER_HIGH				1
+#define HFI_PROP_FRAME_RATE				0x0300010c
+#define HFI_PROP_BUFFER_MAX_NUM_REFERENCE		0x03000126
+#define HFI_PROP_RATE_CONTROL				0x0300012a
+#define HFI_RC_VBR_CFR					0x00000000
+#define HFI_RC_CBR_CFR					0x00000001
+#define HFI_RC_CQ					0x00000002
+#define HFI_RC_OFF					0x00000003
+#define HFI_RC_CBR_VFR					0x00000004
+#define HFI_RC_LOSSLESS					0x00000005
+#define HFI_PROP_QP_PACKED				0x0300012e
+#define HFI_QP_PACKED_I					GENMASK(7, 0)
+#define HFI_QP_PACKED_P					GENMASK(15, 8)
+#define HFI_QP_PACKED_B					GENMASK(23, 16)
+#define HFI_QP_PACKED_ENABLE				GENMASK(27, 24)
+#define HFI_QP_PACKED_LAYERS				GENMASK(31, 28)
+#define HFI_PROP_MIN_QP_PACKED				0x0300012f
+#define HFI_PROP_MAX_QP_PACKED				0x03000130
+#define HFI_PROP_TOTAL_BITRATE				0x0300013b
+#define HFI_PROP_REQUEST_SYNC_FRAME			0x03000145
+#define HFI_SYNC_FRAME_REQUEST_WITHOUT_SEQ_HDR		0x00000001
+#define HFI_SYNC_FRAME_REQUEST_WITH_PREFIX_SEQ_HDR	0x00000002
+#define HFI_PROP_MAX_GOP_FRAMES				0x03000146
+#define HFI_PROP_MAX_B_FRAMES				0x03000147
+#define HFI_PROP_QUALITY_MODE				0x03000148
+#define HFI_MODE_MAX_QUALITY				0x1
+#define HFI_MODE_POWER_SAVE				0x2
+#define HFI_PROP_VBV_DELAY				0x03000176
+#define HFI_PROP_TOTAL_PEAK_BITRATE			0x0300017c
+#define HFI_PROP_AV1_MAX_LOOK_AHEAD_FRAMES		0x03000186
+#define HFI_PROP_PIXEL_ASPECT_RATIO			0x030001a0
+
+#define HFI_PROP_DX_ARCH_VERSION			0x06000001
+#define HFI_DX_ARCH_VERSION_DX11			1
+#define HFI_DX_ARCH_VERSION_DX12			2
 #define HFI_PROP_INTERFACE_VERSION			0x06000002
 #define HFI_PROP_CODEC_CAPS				0x06000003
 #define HFI_PROP_CODEC_CAPS_RESP_PAYLOAD_SIZE		15
@@ -108,6 +166,20 @@ struct av1e_hfi_packet {
 	u32 reserved[2];
 };
 
+/* struct hfi_buffer */
+struct av1e_hfi_buffer {
+	u32 type;
+	u32 index;
+	u64 base_address;
+	u32 addr_offset;
+	u32 buffer_size;
+	u32 data_offset;
+	u32 data_size;
+	u64 timestamp;
+	u32 flags;
+	u32 reserved[5];
+};
+
 /* HFI_CMD_START_ACTIVE_FENCE_PACKET */
 struct av1e_hfi_cmd_start_active_fence {
 	u32 size;
@@ -136,6 +208,7 @@ struct av1e_hfi_pkt {
 		u32 payload[16];
 		struct av1e_hfi_cmd_start_active_fence start_fence;
 		struct av1e_hfi_cmd_close_active_fence close_fence;
+		struct av1e_hfi_buffer buffer;
 	};
 };
 

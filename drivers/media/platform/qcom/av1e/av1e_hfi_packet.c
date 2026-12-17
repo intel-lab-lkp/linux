@@ -15,6 +15,7 @@
 
 #include "av1e_core.h"
 #include "av1e_hfi_packet.h"
+#include "av1e_session.h"
 
 #define AV1E_HFI_HEADER_SIZE		sizeof(struct av1e_hfi_header)
 #define AV1E_HFI_PACKET_SIZE		sizeof(struct av1e_hfi_packet)
@@ -71,6 +72,61 @@ int av1e_hfi_build_cmd_prop(struct av1e_hfi_data *hfi, u8 *scratch, u32 scratch_
 	case HFI_CMD_INIT:
 		payload_info = HFI_PAYLOAD_U32;
 		host_flags = HFI_HOST_FLAGS_RESPONSE_REQUIRED | HFI_HOST_FLAGS_NON_DISCARDABLE;
+		pkt->payload[0] = payload;
+		pkt_size += sizeof(u32);
+		break;
+	case HFI_CMD_OPEN:
+		payload_info = HFI_PAYLOAD_U32;
+		host_flags = HFI_HOST_FLAGS_RESPONSE_REQUIRED | HFI_HOST_FLAGS_INTR_REQUIRED;
+		pkt->payload[0] = payload;
+		pkt_size += sizeof(u32);
+		break;
+	case HFI_CMD_CLOSE:
+		host_flags = HFI_HOST_FLAGS_RESPONSE_REQUIRED | HFI_HOST_FLAGS_INTR_REQUIRED |
+			     HFI_HOST_FLAGS_NON_DISCARDABLE;
+		break;
+	case HFI_CMD_DRAIN:
+		host_flags = HFI_HOST_FLAGS_RESPONSE_REQUIRED | HFI_HOST_FLAGS_INTR_REQUIRED;
+		break;
+	case HFI_CMD_START:
+	case HFI_CMD_STOP:
+		host_flags = HFI_HOST_FLAGS_RESPONSE_REQUIRED;
+		break;
+	case HFI_PROP_DX_ARCH_VERSION:
+	case HFI_PROP_PROFILE:
+	case HFI_PROP_LEVEL:
+	case HFI_PROP_TIER:
+	case HFI_PROP_RATE_CONTROL:
+	case HFI_PROP_COLOR_FORMAT:
+	case HFI_PROP_REQUEST_SYNC_FRAME:
+	case HFI_PROP_QUALITY_MODE:
+		payload_info = HFI_PAYLOAD_U32_ENUM;
+		pkt->payload[0] = payload;
+		pkt_size += sizeof(u32);
+		break;
+	case HFI_PROP_FRAME_RATE:
+		payload_info = HFI_PAYLOAD_Q16;
+		pkt->payload[0] = payload;
+		pkt_size += sizeof(u32);
+		break;
+	case HFI_PROP_BITSTREAM_RESOLUTION:
+	case HFI_PROP_QP_PACKED:
+	case HFI_PROP_MIN_QP_PACKED:
+	case HFI_PROP_MAX_QP_PACKED:
+	case HFI_PROP_PIXEL_ASPECT_RATIO:
+		payload_info = HFI_PAYLOAD_32_PACKED;
+		pkt->payload[0] = payload;
+		pkt_size += sizeof(u32);
+		break;
+	case HFI_PROP_BUFFER_MAX_NUM_REFERENCE:
+	case HFI_PROP_MAX_B_FRAMES:
+	case HFI_PROP_AV1_MAX_LOOK_AHEAD_FRAMES:
+	case HFI_PROP_MAX_GOP_FRAMES:
+	case HFI_PROP_TOTAL_BITRATE:
+	case HFI_PROP_TOTAL_PEAK_BITRATE:
+	case HFI_PROP_VBV_DELAY:
+	case HFI_PROP_SECURE:
+		payload_info = HFI_PAYLOAD_U32;
 		pkt->payload[0] = payload;
 		pkt_size += sizeof(u32);
 		break;
@@ -162,6 +218,78 @@ int av1e_hfi_build_close_fence(struct av1e_hfi_data *hfi, u8 *scratch, u32 scrat
 	pkt->close_fence.sync_flags = sync_flags;
 
 	return 0;
+}
+
+int av1e_hfi_build_cmd_buffer(struct av1e_hfi_data *hfi, u8 *scratch, u32 scratch_size,
+			      u32 buf_type, bool secure, u32 buf_addr, u32 buf_size,
+			      u32 sess_id)
+{
+	struct av1e_hfi_pkt *pkt = (struct av1e_hfi_pkt *)scratch;
+	u32 pkt_size = AV1E_HFI_HEADER_SIZE + AV1E_HFI_PACKET_SIZE +
+		       sizeof(struct av1e_hfi_buffer);
+	u32 host_flags;
+	int ret;
+
+	if (!scratch || !buf_addr || !buf_size || scratch_size < pkt_size)
+		return -EINVAL;
+
+	ret = av1e_hfi_build_pkt_header(&pkt->header, pkt_size, sess_id, &hfi->curr_header_id, 1);
+	if (ret)
+		return ret;
+
+	host_flags = secure ? HFI_HOST_FLAGS_CB_SECURE_NON_PIXEL : HFI_HOST_FLAGS_NONE;
+	ret = av1e_hfi_build_pkt_packet(&pkt->packet, pkt_size - AV1E_HFI_HEADER_SIZE,
+					HFI_CMD_BUFFER, host_flags, HFI_PAYLOAD_STRUCTURE,
+					&hfi->curr_packet_id);
+	if (ret)
+		return ret;
+
+	memset(&pkt->buffer, 0, sizeof(pkt->buffer));
+	pkt->buffer.type = buf_type;
+	pkt->buffer.base_address = buf_addr;
+	pkt->buffer.buffer_size = buf_size;
+	pkt->buffer.data_size = buf_size;
+
+	return 0;
+}
+
+/*
+ * Build a packet with a multi-word payload. @payload depends on @cmd_prop:
+ *
+ *   HFI_PROP_LINEAR_STRIDE_SCANLINE	struct av1e_res_reqs
+ */
+int av1e_hfi_build_multi_payload(struct av1e_hfi_data *hfi, u8 *scratch, u32 scratch_size,
+				 u32 cmd_prop, const void *payload, u32 sess_id)
+{
+	struct av1e_hfi_pkt *pkt = (struct av1e_hfi_pkt *)scratch;
+	u32 pkt_size = AV1E_HFI_HEADER_SIZE + AV1E_HFI_PACKET_SIZE;
+	u32 host_flags = HFI_HOST_FLAGS_NONE;
+	const struct av1e_res_reqs *res_req;
+	u32 payload_info;
+	int ret;
+
+	if (!scratch || !payload || scratch_size < sizeof(*pkt))
+		return -EINVAL;
+
+	switch (cmd_prop) {
+	case HFI_PROP_LINEAR_STRIDE_SCANLINE:
+		res_req = payload;
+		pkt_size += 2 * sizeof(u32);
+		payload_info = HFI_PAYLOAD_64_PACKED;
+		pkt->payload[0] = (res_req->stride[1] << 16) | res_req->height[1];
+		pkt->payload[1] = (res_req->stride[3] << 16) | res_req->height[3];
+		break;
+	default:
+		return -EOPNOTSUPP;
+	}
+
+	ret = av1e_hfi_build_pkt_header(&pkt->header, pkt_size, sess_id, &hfi->curr_header_id, 1);
+	if (ret)
+		return ret;
+
+	return av1e_hfi_build_pkt_packet(&pkt->packet, pkt_size - AV1E_HFI_HEADER_SIZE,
+					 cmd_prop, host_flags, payload_info,
+					 &hfi->curr_packet_id);
 }
 
 /*
