@@ -15,6 +15,7 @@
 #include <linux/bitmap.h>
 #include <linux/bitops.h>
 #include <linux/bug.h>
+#include <linux/byteorder/generic.h>
 #include <linux/cleanup.h>
 #include <linux/compiler.h>
 #include <linux/container_of.h>
@@ -35,6 +36,7 @@
 #include <linux/list.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/overflow.h>
 #include <linux/platform_device.h>
 #include <linux/platform_profile.h>
 #include <linux/power_supply.h>
@@ -204,6 +206,13 @@ enum kbd_bl_op {
 
 #define KBD_BL_KBLC_CHANGED_EVENT	12
 
+struct ideapad_gsbi_data {
+	DECLARE_FLEX_ARRAY(__le16, words);
+} __packed;
+
+/* Word indexes in the GSBI buffer */
+#define IDEAPAD_GSBI_TEMP_INDEX 7
+
 struct ideapad_dytc_priv {
 	enum platform_profile_option current_profile;
 	struct device *ppdev; /* platform profile device */
@@ -244,6 +253,7 @@ struct ideapad_private {
 		bool ctrl_ps2_aux_port    : 1;
 		bool usb_charging         : 1;
 		bool ymc_ec_trigger       : 1;
+		bool gsbi                 : 1;
 	} features;
 	struct {
 		int initialized; /*  0: initializion pending/ongoing/failed
@@ -273,6 +283,7 @@ struct ideapad_battery_ext_data {
 	struct list_head node;
 	struct power_supply *battery;
 	struct power_supply_ext ext;
+	u8 index;
 	enum power_supply_property properties[];
 };
 
@@ -442,6 +453,44 @@ static int eval_dytc(acpi_handle handle, unsigned long cmd, unsigned long *res)
 static int eval_vpcr(acpi_handle handle, unsigned long cmd, unsigned long *res)
 {
 	return eval_int_with_arg(handle, "VPCR", cmd, res);
+}
+
+static int eval_gsbi_word(acpi_handle handle, u8 index, unsigned int word_index, u16 *word)
+{
+	struct acpi_buffer buffer = { ACPI_ALLOCATE_BUFFER, NULL };
+	union acpi_object in_obj[] = {
+		[0].integer = { ACPI_TYPE_INTEGER, index },
+	};
+	struct acpi_object_list params = {
+		.count = ARRAY_SIZE(in_obj),
+		.pointer = in_obj,
+	};
+	struct ideapad_gsbi_data *gsbi;
+	acpi_status status;
+	u16 raw;
+
+	status = acpi_evaluate_object_exclusive(handle, "GSBI", &params, &buffer);
+	if (ACPI_FAILURE(status))
+		return -EIO;
+
+	if (!buffer.pointer)
+		return -ENODATA; /* Stubbed. */
+
+	union acpi_object *out_obj __free(kfree) = buffer.pointer;
+
+	if (out_obj->type != ACPI_TYPE_BUFFER)
+		return -EPROTO;
+
+	gsbi = (struct ideapad_gsbi_data *)out_obj->buffer.pointer;
+	if (out_obj->buffer.length < struct_size(gsbi, words, word_index + 1))
+		return -EPROTO;
+
+	raw = le16_to_cpu(gsbi->words[word_index]);
+	if (!raw || raw == U16_MAX)
+		return -ENODATA; /* Stubbed. */
+
+	*word = raw;
+	return 0;
 }
 
 static int eval_vpcw(acpi_handle handle, unsigned long cmd, unsigned long data)
@@ -2553,8 +2602,11 @@ static int ideapad_psy_ext_get_prop(struct power_supply *psy, const struct power
 				    void *ext_data, enum power_supply_property psp,
 				    union power_supply_propval *val)
 {
+	struct ideapad_battery_ext_data *data =
+		container_of(ext, struct ideapad_battery_ext_data, ext);
 	struct ideapad_private *priv = ext_data;
 	unsigned long result;
+	u16 word;
 	int err;
 
 	switch (psp) {
@@ -2567,6 +2619,15 @@ static int ideapad_psy_ext_get_prop(struct power_supply *psy, const struct power
 
 		return ideapad_get_charge_types(priv, result,
 						(enum power_supply_charge_type *)&val->intval);
+	case POWER_SUPPLY_PROP_TEMP:
+		err = eval_gsbi_word(priv->adev->handle, data->index,
+				     IDEAPAD_GSBI_TEMP_INDEX, &word);
+		if (err)
+			return err;
+
+		/* Deci-kelvin with a 273 offset to deci-degrees Celsius */
+		val->intval = word - 2730;
+		return 0;
 	default:
 		return -EINVAL;
 	}
@@ -2588,6 +2649,7 @@ static int ideapad_psy_prop_is_writeable(struct power_supply *psy,
 enum ideapad_battery_ext_feat {
 	IDEAPAD_BAT_EXT_FEAT_CHARGE,
 	IDEAPAD_BAT_EXT_FEAT_RAPID,
+	IDEAPAD_BAT_EXT_FEAT_TEMP,
 
 	NR_IDEAPAD_BAT_EXT_FEATURES,
 };
@@ -2613,6 +2675,9 @@ static const struct ideapad_battery_ext_desc ideapad_battery_ext_descs[] = {
 	},
 	[IDEAPAD_BAT_EXT_FEAT_RAPID] = {
 		.charge_types = BIT(POWER_SUPPLY_CHARGE_TYPE_FAST),
+	},
+	[IDEAPAD_BAT_EXT_FEAT_TEMP] = {
+		IDEAPAD_BAT_EXT_PROPS(POWER_SUPPLY_PROP_TEMP),
 	},
 };
 
@@ -2660,6 +2725,23 @@ static int ideapad_battery_check(struct ideapad_private *priv)
 	return 0;
 }
 
+static u8 ideapad_battery_parse_index(struct power_supply *battery)
+{
+	size_t offset = str_has_prefix(battery->desc->name, "BAT");
+	u8 index;
+
+	if (!offset)
+		return U8_MAX;
+
+	if (kstrtou8(battery->desc->name + offset, 10, &index))
+		return U8_MAX;
+
+	if (index > 9)
+		return U8_MAX;
+
+	return index;
+}
+
 static int ideapad_battery_add(struct power_supply *battery, struct acpi_battery_hook *hook)
 {
 	struct ideapad_private *priv = container_of(hook, struct ideapad_private, battery_hook);
@@ -2669,6 +2751,8 @@ static int ideapad_battery_add(struct power_supply *battery, struct acpi_battery
 	size_t num_properties = 0;
 	u32 charge_types = 0;
 	int err, i, j, k = 0;
+	u8 index = U8_MAX;
+	u16 word;
 
 	if (priv->features.conservation_mode) {
 		__set_bit(IDEAPAD_BAT_EXT_FEAT_CHARGE, battery_features);
@@ -2676,6 +2760,14 @@ static int ideapad_battery_add(struct power_supply *battery, struct acpi_battery
 			__set_bit(IDEAPAD_BAT_EXT_FEAT_RAPID, battery_features);
 	} else {
 		WARN_ON(priv->features.rapid_charge);
+	}
+
+	if (priv->features.gsbi) {
+		index = ideapad_battery_parse_index(battery);
+
+		if (index != U8_MAX &&
+		    !eval_gsbi_word(priv->adev->handle, index, IDEAPAD_GSBI_TEMP_INDEX, &word))
+			__set_bit(IDEAPAD_BAT_EXT_FEAT_TEMP, battery_features);
 	}
 
 	/* None of our business. */
@@ -2727,6 +2819,7 @@ static int ideapad_battery_add(struct power_supply *battery, struct acpi_battery
 	data->ext.property_is_writeable = ideapad_psy_prop_is_writeable;
 
 	data->battery = battery;
+	data->index = index;
 
 	err = power_supply_register_extension(battery, &data->ext,
 					      &priv->platform_device->dev, priv);
@@ -2784,6 +2877,9 @@ static int ideapad_check_features(struct ideapad_private *priv)
 		}
 	}
 
+	if (acpi_has_method(handle, "GSBI"))
+		priv->features.gsbi = true;
+
 	if (acpi_has_method(handle, "DYTC"))
 		priv->features.dytc = true;
 
@@ -2825,7 +2921,7 @@ static int ideapad_check_features(struct ideapad_private *priv)
 		}
 	}
 
-	if (priv->features.conservation_mode) {
+	if (priv->features.conservation_mode || priv->features.gsbi) {
 		priv->battery_hook.add_battery = ideapad_battery_add;
 		priv->battery_hook.remove_battery = ideapad_battery_remove;
 		priv->battery_hook.name = "Ideapad Battery Extension";
