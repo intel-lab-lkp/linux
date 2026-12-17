@@ -306,8 +306,7 @@ static int test__symbol_lazy_open_failed(struct test_suite *test __maybe_unused,
 	symbol_conf.lazy_load_symbols = true;
 	if (lazy_fixture__init(&f, len, ARRAY_SIZE(len)))
 		goto out;
-	sym = dso__find_symbol_nocache(f.dso, LAZY_SYM_START);
-	if (!lazy_symbol_ok(sym, &f, 0) || getrlimit(RLIMIT_NOFILE, &saved_limit))
+	if (getrlimit(RLIMIT_NOFILE, &saved_limit))
 		goto out_exit;
 	/* Lower the limit to the lowest free file descriptor, so open() fails. */
 	fd = open("/dev/null", O_RDONLY);
@@ -318,18 +317,53 @@ static int test__symbol_lazy_open_failed(struct test_suite *test __maybe_unused,
 	limit.rlim_cur = fd;
 	if (setrlimit(RLIMIT_NOFILE, &limit))
 		goto out_exit;
-	sym = dso__find_symbol_nocache(f.dso, LAZY_SYM_START + LAZY_SYM_SIZE);
+	sym = dso__find_symbol_nocache(f.dso, LAZY_SYM_START);
 	if (setrlimit(RLIMIT_NOFILE, &saved_limit))
 		goto out_exit;
 	if (sym) {
-		pr_debug("name 1 read while no file could be opened: %s\n", sym->name);
+		pr_debug("name 0 read while no file could be opened: %s\n", sym->name);
+		goto out_exit;
+	}
+	sym = dso__find_symbol_nocache(f.dso, LAZY_SYM_START + LAZY_SYM_SIZE);
+	if (!lazy_symbol_ok(sym, &f, 1)) {
+		pr_debug("name 1 not read after the file could be opened again\n");
 		goto out_exit;
 	}
 	sym = dso__find_symbol_nocache(f.dso, LAZY_SYM_START + 2 * LAZY_SYM_SIZE);
-	if (lazy_symbol_ok(sym, &f, 2))
-		ret = TEST_OK;
-	else
+	if (!lazy_symbol_ok(sym, &f, 2)) {
 		pr_debug("name 2 not read after the file could be opened again\n");
+		goto out_exit;
+	}
+
+	/* Bounded -EMFILE retries should fall back to DSO_DATA_STATUS_ERROR. */
+	dso__data_close(f.dso);
+	fd = open("/dev/null", O_RDONLY);
+	if (fd < 0)
+		goto out_exit;
+	close(fd);
+	limit.rlim_cur = fd;
+	if (setrlimit(RLIMIT_NOFILE, &limit))
+		goto out_exit;
+	for (int i = 0; i < 4; i++) {
+		enum dso_binary_type type = dso__symtab_type(f.dso);
+		enum dso_data_status want = i < 3 ? DSO_DATA_STATUS_UNKNOWN :
+						    DSO_DATA_STATUS_ERROR;
+
+		if (dso__data_size(f.dso, /*machine=*/NULL, type) >= 0) {
+			setrlimit(RLIMIT_NOFILE, &saved_limit);
+			pr_debug("dso__data_size unexpectedly succeeded under -EMFILE\n");
+			goto out_exit;
+		}
+		if (dso__data_status(f.dso, type) != want) {
+			setrlimit(RLIMIT_NOFILE, &saved_limit);
+			pr_debug("unexpected status %d on -EMFILE attempt %d\n",
+				 dso__data_status(f.dso, type), i);
+			goto out_exit;
+		}
+	}
+	if (setrlimit(RLIMIT_NOFILE, &saved_limit))
+		goto out_exit;
+	ret = TEST_OK;
 out_exit:
 	lazy_fixture__exit(&f);
 out:
