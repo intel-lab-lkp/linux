@@ -5003,6 +5003,7 @@ static int split_huge_pages_pid(int pid, unsigned long vaddr_start,
 		struct folio *folio;
 		struct address_space *mapping;
 		unsigned int target_order = new_order;
+		enum split_type split_type = SPLIT_TYPE_UNIFORM;
 
 		if (!vma)
 			break;
@@ -5050,8 +5051,15 @@ static int split_huge_pages_pid(int pid, unsigned long vaddr_start,
 		if (!folio_test_anon(folio) && folio->mapping != mapping)
 			goto unlock;
 
-		if (in_folio_offset < 0 ||
-		    in_folio_offset >= folio_nr_pages(folio)) {
+		if (in_folio_offset >= 0 &&
+		    in_folio_offset < folio_nr_pages(folio))
+			split_type = SPLIT_TYPE_NON_UNIFORM;
+
+		/* For example, an anonymous folio which is in the swap cache. */
+		if (folio_check_splittable(folio, target_order, split_type))
+			goto unlock;
+
+		if (split_type == SPLIT_TYPE_UNIFORM) {
 			if (!split_folio_to_order(folio, target_order))
 				split++;
 		} else {
