@@ -951,6 +951,7 @@ int iscsit_execute_cmd(struct iscsit_cmd *cmd, int ooo)
 			spin_unlock_bh(&cmd->istate_lock);
 			iscsit_add_cmd_to_response_queue(cmd, cmd->conn,
 					cmd->i_state);
+			target_put_sess_cmd(&cmd->se_cmd);
 			return 0;
 		}
 		spin_unlock_bh(&cmd->istate_lock);
