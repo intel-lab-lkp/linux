@@ -150,6 +150,8 @@ properties:
       - const: q6-caldb
       - const: mlo-global-mem
 
+  ieee80211-freq-limit: true
+
   qcom,calibration-variant:
     $ref: /schemas/types.yaml#/definitions/string
     description:
@@ -209,6 +211,9 @@ required:
   - qcom,rproc
   - qcom,smem-states
   - qcom,smem-state-names
+
+allOf:
+  - $ref: ieee80211.yaml#
 
 additionalProperties: false
 
