@@ -75,6 +75,7 @@ struct quirk_entry {
 	bool kbd_backlight:1;
 	bool kbd_backlight_percent:1;
 	bool kbd_backlight_scancode:1;
+	bool ignore_ec_events:1;
 };
 
 static struct quirk_entry *quirks;
@@ -163,6 +164,7 @@ static struct quirk_entry quirk_matebook_16s = {
 	.kbd_backlight = true,
 	.kbd_backlight_percent = true,
 	.kbd_backlight_scancode = true,
+	.ignore_ec_events = true,
 };
 
 static const struct dmi_system_id huawei_quirks[] = {
@@ -1019,6 +1021,9 @@ static void huawei_wmi_process_key(struct input_dev *idev, int code)
 
 		kfree(response.pointer);
 	}
+
+	if (code >= 0x380 && code <= 0x385 && quirks && quirks->ignore_ec_events)
+		return;
 
 	key = sparse_keymap_entry_from_scancode(idev, code);
 	if (!key) {
