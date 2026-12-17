@@ -799,36 +799,12 @@ static int bcm_ptp_hwtstamp_get(struct mii_timestamper *mii_ts,
 	return 0;
 }
 
-static int bcm_ptp_hwtstamp_set(struct mii_timestamper *mii_ts,
-				struct kernel_hwtstamp_config *cfg,
-				struct netlink_ext_ack *extack)
+/* Program the timestamping engine from the cached configuration, returns the
+ * value written to SLICE_CTRL.
+ */
+static u16 bcm_ptp_hwtstamp_program(struct bcm_ptp_private *priv)
 {
-	struct bcm_ptp_private *priv = mii2priv(mii_ts);
 	u16 mode, ctrl;
-
-	switch (cfg->rx_filter) {
-	case HWTSTAMP_FILTER_NONE:
-		if (cfg->tx_type == HWTSTAMP_TX_ONESTEP_P2P)
-			return -ERANGE;
-		priv->hwts_rx = false;
-		break;
-	case HWTSTAMP_FILTER_PTP_V2_L4_EVENT:
-	case HWTSTAMP_FILTER_PTP_V2_L4_SYNC:
-	case HWTSTAMP_FILTER_PTP_V2_L4_DELAY_REQ:
-	case HWTSTAMP_FILTER_PTP_V2_L2_EVENT:
-	case HWTSTAMP_FILTER_PTP_V2_L2_SYNC:
-	case HWTSTAMP_FILTER_PTP_V2_L2_DELAY_REQ:
-	case HWTSTAMP_FILTER_PTP_V2_EVENT:
-	case HWTSTAMP_FILTER_PTP_V2_SYNC:
-	case HWTSTAMP_FILTER_PTP_V2_DELAY_REQ:
-		cfg->rx_filter = HWTSTAMP_FILTER_PTP_V2_EVENT;
-		priv->hwts_rx = true;
-		break;
-	default:
-		return -ERANGE;
-	}
-
-	priv->tx_type = cfg->tx_type;
 
 	ctrl  = priv->hwts_rx ? SLICE_RX_EN : 0;
 	ctrl |= priv->tx_type != HWTSTAMP_TX_OFF ? SLICE_TX_EN : 0;
@@ -855,7 +831,46 @@ static int bcm_ptp_hwtstamp_set(struct mii_timestamper *mii_ts,
 
 	if (ctrl & SLICE_TX_EN)
 		bcm_phy_write_exp(priv->phydev, TX_TS_CAPTURE, TX_TS_CAP_EN);
-	else
+
+	return ctrl;
+}
+
+static int bcm_ptp_hwtstamp_set(struct mii_timestamper *mii_ts,
+				struct kernel_hwtstamp_config *cfg,
+				struct netlink_ext_ack *extack)
+{
+	struct bcm_ptp_private *priv = mii2priv(mii_ts);
+	u16 ctrl;
+
+	switch (cfg->rx_filter) {
+	case HWTSTAMP_FILTER_NONE:
+		if (cfg->tx_type == HWTSTAMP_TX_ONESTEP_P2P)
+			return -ERANGE;
+		break;
+	case HWTSTAMP_FILTER_PTP_V2_L4_EVENT:
+	case HWTSTAMP_FILTER_PTP_V2_L4_SYNC:
+	case HWTSTAMP_FILTER_PTP_V2_L4_DELAY_REQ:
+	case HWTSTAMP_FILTER_PTP_V2_L2_EVENT:
+	case HWTSTAMP_FILTER_PTP_V2_L2_SYNC:
+	case HWTSTAMP_FILTER_PTP_V2_L2_DELAY_REQ:
+	case HWTSTAMP_FILTER_PTP_V2_EVENT:
+	case HWTSTAMP_FILTER_PTP_V2_SYNC:
+	case HWTSTAMP_FILTER_PTP_V2_DELAY_REQ:
+		cfg->rx_filter = HWTSTAMP_FILTER_PTP_V2_EVENT;
+		break;
+	default:
+		return -ERANGE;
+	}
+
+	/* Serialize against bcm_ptp_restore_hwtstamp() */
+	mutex_lock(&priv->mutex);
+	priv->hwts_rx = cfg->rx_filter != HWTSTAMP_FILTER_NONE;
+	priv->tx_type = cfg->tx_type;
+
+	ctrl = bcm_ptp_hwtstamp_program(priv);
+	mutex_unlock(&priv->mutex);
+
+	if (!(ctrl & SLICE_TX_EN))
 		ptp_cancel_worker_sync(priv->ptp_clock);
 
 	/* purge existing data */
@@ -892,6 +907,23 @@ void bcm_ptp_stop(struct bcm_ptp_private *priv)
 	bcm_ptp_cancel_func(priv);
 }
 EXPORT_SYMBOL_GPL(bcm_ptp_stop);
+
+/* Re-apply the timestamping configuration after the PHY was reset, the
+ * cached state in @priv is otherwise out of sync with the hardware.
+ */
+void bcm_ptp_restore_hwtstamp(struct bcm_ptp_private *priv)
+{
+	/* The PHY reset dropped whatever was waiting in the TX capture FIFO,
+	 * do not keep the aux worker polling for it.
+	 */
+	skb_queue_purge(&priv->tx_queue);
+
+	mutex_lock(&priv->mutex);
+	if (priv->hwts_rx || priv->tx_type != HWTSTAMP_TX_OFF)
+		bcm_ptp_hwtstamp_program(priv);
+	mutex_unlock(&priv->mutex);
+}
+EXPORT_SYMBOL_GPL(bcm_ptp_restore_hwtstamp);
 
 void bcm_ptp_config_init(struct phy_device *phydev)
 {
