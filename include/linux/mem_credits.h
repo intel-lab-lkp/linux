@@ -71,6 +71,8 @@ struct mem_credit_pool_state {
  * @replenish_lock: serializes query and apply
  * @replenish_work: periodic reconcile worker
  * @interval_ms: worker interval
+ * @idle_passes: passes since the last budget change
+ * @last_kick: jiffies of the last exhaustion kick
  * @replenish_stopped: worker has been stopped
  */
 struct mem_credit_pool {
@@ -82,6 +84,7 @@ struct mem_credit_pool {
 	struct delayed_work		replenish_work;
 	unsigned long			interval_ms;
 	unsigned long			idle_passes;	/* since last budget change */
+	unsigned long			last_kick;
 	bool				replenish_stopped;
 };
 
@@ -160,6 +163,7 @@ void mem_credit_close(struct mem_credit_pool *pool);
 int mem_credit_replenish_start(struct mem_credit_pool *pool,
 			       unsigned long interval_ms);
 void mem_credit_replenish_stop(struct mem_credit_pool *pool);
+void mem_credit_replenish_kick(struct mem_credit_pool *pool);
 
 /* Diagnostic snapshots. */
 void mem_credit_pool_read(struct mem_credit_pool *pool,

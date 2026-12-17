@@ -157,8 +157,11 @@ static unsigned long cram_np_wralloc_reserve(struct node_private *np,
 
 	spendable = atomic_long_read(&ctx->credits.st.credits) -
 		    (long)READ_ONCE(ctx->credits.st.floor);
-	if (spendable < (long)charge)
+	if (spendable < (long)charge) {
+		/* This refusal bypasses mem_credit_begin(). */
+		mem_credit_replenish_kick(&ctx->credits);
 		return 0;
+	}
 
 	granted = mem_credit_begin(&ctx->wralloc_client, ctx->wralloc_rate,
 				   nr_pages);

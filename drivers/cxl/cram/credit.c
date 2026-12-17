@@ -116,6 +116,7 @@ void mem_credit_pool_init(struct mem_credit_pool *pool,
 	INIT_DELAYED_WORK(&pool->replenish_work, mem_credit_replenish_work_fn);
 	WRITE_ONCE(pool->interval_ms, 0);
 	WRITE_ONCE(pool->idle_passes, 0);
+	pool->last_kick = 0;
 	WRITE_ONCE(pool->replenish_stopped, true);
 }
 EXPORT_SYMBOL_GPL(mem_credit_pool_init);
@@ -195,8 +196,10 @@ long mem_credit_begin(struct mem_credit_client *client,
 	 */
 	spendable = atomic_long_read(&pool->st.credits) -
 		    (long)READ_ONCE(pool->st.floor);
-	if (spendable <= 0)
+	if (spendable <= 0) {
+		mem_credit_replenish_kick(pool);
 		return 0;
+	}
 
 	avail = client_avail(client, min_t(unsigned long, spendable,
 					   nr_pages * page_cost));
@@ -209,6 +212,7 @@ long mem_credit_begin(struct mem_credit_client *client,
 	took = credit_take(&pool->st.credits, avail);
 	if (unlikely(!took)) {
 		atomic_long_sub(avail, &pool->st.held);
+		mem_credit_replenish_kick(pool);
 		return 0;
 	}
 
@@ -401,10 +405,44 @@ EXPORT_SYMBOL_GPL(mem_credit_replenish_start);
  */
 void mem_credit_replenish_stop(struct mem_credit_pool *pool)
 {
+	spin_lock(&pool->lock);
 	WRITE_ONCE(pool->replenish_stopped, true);
+	spin_unlock(&pool->lock);
 	cancel_delayed_work_sync(&pool->replenish_work);
 }
 EXPORT_SYMBOL_GPL(mem_credit_replenish_stop);
+
+/**
+ * mem_credit_replenish_kick() - wake the replenish worker early
+ * @pool: the pool
+ *
+ * Rate-limited to one kick per half-interval.  Safe in atomic/RCU
+ * context.
+ */
+void mem_credit_replenish_kick(struct mem_credit_pool *pool)
+{
+	unsigned long interval, half, now;
+
+	spin_lock(&pool->lock);
+	if (READ_ONCE(pool->replenish_stopped))
+		goto out;
+
+	interval = READ_ONCE(pool->interval_ms);
+	if (!interval)
+		goto out;
+
+	half = max_t(unsigned long, msecs_to_jiffies(interval) / 2, 1);
+	now = jiffies;
+	if (pool->last_kick &&
+	    time_before(now, pool->last_kick + half))
+		goto out;
+
+	pool->last_kick = now;
+	mod_delayed_work(system_wq, &pool->replenish_work, 0);
+out:
+	spin_unlock(&pool->lock);
+}
+EXPORT_SYMBOL_GPL(mem_credit_replenish_kick);
 
 /**
  * mem_credit_pool_read() - copy the pool counters for diagnostics
