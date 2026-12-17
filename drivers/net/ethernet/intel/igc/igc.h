@@ -330,6 +330,7 @@ struct igc_adapter {
 	struct system_time_snapshot snapshot;
 	clockid_t snapshot_clock_id;
 	struct mutex ptm_lock; /* Only allow one PTM transaction at a time */
+	bool ptm_active; /* PTM is enabled, protected by ptm_lock */
 
 	char fw_version[32];
 
@@ -778,6 +779,7 @@ void igc_ptp_init(struct igc_adapter *adapter);
 void igc_ptp_reset(struct igc_adapter *adapter);
 void igc_ptp_suspend(struct igc_adapter *adapter);
 void igc_ptp_stop(struct igc_adapter *adapter);
+void igc_ptm_stop(struct igc_adapter *adapter);
 ktime_t igc_ptp_rx_pktstamp(struct igc_adapter *adapter, __le32 *buf);
 int igc_ptp_hwtstamp_get(struct net_device *netdev,
 			 struct kernel_hwtstamp_config *config);

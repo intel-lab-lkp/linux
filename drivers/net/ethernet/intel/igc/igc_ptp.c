@@ -1103,10 +1103,19 @@ static int igc_ptp_getcrosststamp(struct ptp_clock_info *ptp,
 	/* This blocks until any in progress PTM transactions complete */
 	mutex_lock(&adapter->ptm_lock);
 
+	/* PTM is stopped while the adapter is reset or suspended. A PTM
+	 * cycle cannot complete then, so do not wait for it to time out.
+	 */
+	if (!adapter->ptm_active) {
+		ret = -EBUSY;
+		goto unlock;
+	}
+
 	adapter->snapshot_clock_id = cts->clock_id;
 
 	ret = get_device_system_crosststamp(igc_phc_get_syncdevicetime,
 					    adapter, &adapter->snapshot, cts);
+unlock:
 	mutex_unlock(&adapter->ptm_lock);
 
 	return ret;
@@ -1249,12 +1258,18 @@ static void igc_ptp_time_restore(struct igc_adapter *adapter)
 	igc_ptp_write_i225(adapter, &ts);
 }
 
-static void igc_ptm_stop(struct igc_adapter *adapter)
+/**
+ * igc_ptm_stop - Disable PTM until the next igc_ptp_reset()
+ * @adapter: Board private structure
+ */
+void igc_ptm_stop(struct igc_adapter *adapter)
 {
 	struct igc_hw *hw = &adapter->hw;
 	u32 ctrl;
 
 	mutex_lock(&adapter->ptm_lock);
+	adapter->ptm_active = false;
+
 	ctrl = rd32(IGC_PTM_CTRL);
 	ctrl &= ~IGC_PTM_CTRL_EN;
 
@@ -1366,6 +1381,7 @@ void igc_ptp_reset(struct igc_adapter *adapter)
 			netdev_err(adapter->netdev, "Timeout reading IGC_PTM_STAT register\n");
 
 		igc_ptm_reset(hw);
+		adapter->ptm_active = true;
 		break;
 	default:
 		/* No work to do. */

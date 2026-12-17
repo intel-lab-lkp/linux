@@ -102,6 +102,10 @@ void igc_reset(struct igc_adapter *adapter)
 	fc->send_xon = 1;
 	fc->current_mode = fc->requested_mode;
 
+	/* igc_ptp_reset() below enables PTM again. */
+	if (adapter->ptp_flags & IGC_PTP_ENABLED)
+		igc_ptm_stop(adapter);
+
 	hw->mac.ops.reset_hw(hw);
 
 	if (hw->mac.ops.init_hw(hw))
