@@ -460,7 +460,12 @@ static int can327_parse_frame(struct can327 *elm, size_t len)
 	 */
 
 	/* Read CAN data length */
-	frame->len = (hex_to_bin(elm->rxbuf[datastart - 2]) << 0);
+	i = hex_to_bin(elm->rxbuf[datastart - 2]);
+	if (i < 0) {
+		kfree_skb(skb);
+		return -ENODATA;
+	}
+	frame->len = can_cc_dlc2len(i);
 
 	/* Read CAN ID */
 	if (frame->can_id & CAN_EFF_FLAG) {
@@ -507,10 +512,12 @@ static int can327_parse_frame(struct can327 *elm, size_t len)
 	}
 
 	/* Parse the data nibbles. */
-	for (i = 0; i < frame->len; i++) {
-		frame->data[i] =
-			(hex_to_bin(elm->rxbuf[datastart + 3 * i]) << 4) |
-			(hex_to_bin(elm->rxbuf[datastart + 3 * i + 1]));
+	if (!(frame->can_id & CAN_RTR_FLAG)) {
+		for (i = 0; i < frame->len; i++) {
+			frame->data[i] =
+				(hex_to_bin(elm->rxbuf[datastart + 3 * i]) << 4) |
+				(hex_to_bin(elm->rxbuf[datastart + 3 * i + 1]));
+		}
 	}
 
 	/* Feed the frame to the network layer. */
