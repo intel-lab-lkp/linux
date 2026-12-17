@@ -34,7 +34,7 @@ static inline int sDIGIT_FITTING(int v, int a, int b)
 	return clamp_t(int, v, sISP_VAL_MIN, sISP_VAL_MAX);
 }
 
-static inline unsigned int uDIGIT_FITTING(unsigned int v, int a, int b)
+static inline unsigned int u_digit_fitting(unsigned int v, int a, int b)
 {
 	int fit_shift = uFRACTION_BITS_FITTING(a) - b;
 

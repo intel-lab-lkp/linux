@@ -32,12 +32,10 @@ ia_css_gc_encode(
     unsigned int size)
 {
 	(void)size;
-	to->gain_k1 =
-	    uDIGIT_FITTING((int)from->gain_k1, 16,
-			   IA_CSS_GAMMA_GAIN_K_SHIFT);
-	to->gain_k2 =
-	    uDIGIT_FITTING((int)from->gain_k2, 16,
-			   IA_CSS_GAMMA_GAIN_K_SHIFT);
+	to->gain_k1 = u_digit_fitting((int)from->gain_k1, 16,
+				      IA_CSS_GAMMA_GAIN_K_SHIFT);
+	to->gain_k2 = u_digit_fitting((int)from->gain_k2, 16,
+				      IA_CSS_GAMMA_GAIN_K_SHIFT);
 }
 
 void

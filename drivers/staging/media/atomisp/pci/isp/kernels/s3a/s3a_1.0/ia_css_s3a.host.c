@@ -43,11 +43,11 @@ ia_css_ae_encode(
 	(void)size;
 	/* coefficients to calculate Y */
 	to->y_coef_r =
-	    uDIGIT_FITTING(from->ae_y_coef_r, 16, SH_CSS_AE_YCOEF_SHIFT);
+	    u_digit_fitting(from->ae_y_coef_r, 16, SH_CSS_AE_YCOEF_SHIFT);
 	to->y_coef_g =
-	    uDIGIT_FITTING(from->ae_y_coef_g, 16, SH_CSS_AE_YCOEF_SHIFT);
+	    u_digit_fitting(from->ae_y_coef_g, 16, SH_CSS_AE_YCOEF_SHIFT);
 	to->y_coef_b =
-	    uDIGIT_FITTING(from->ae_y_coef_b, 16, SH_CSS_AE_YCOEF_SHIFT);
+	    u_digit_fitting(from->ae_y_coef_b, 16, SH_CSS_AE_YCOEF_SHIFT);
 }
 
 static void
@@ -59,11 +59,11 @@ ia_css_awb_encode(
 	(void)size;
 	/* AWB level gate */
 	to->lg_high_raw =
-	    uDIGIT_FITTING(from->awb_lg_high_raw, 16, s3a_raw_bit_depth);
+	    u_digit_fitting(from->awb_lg_high_raw, 16, s3a_raw_bit_depth);
 	to->lg_low =
-	    uDIGIT_FITTING(from->awb_lg_low, 16, SH_CSS_BAYER_BITS);
+	    u_digit_fitting(from->awb_lg_low, 16, SH_CSS_BAYER_BITS);
 	to->lg_high =
-	    uDIGIT_FITTING(from->awb_lg_high, 16, SH_CSS_BAYER_BITS);
+	    u_digit_fitting(from->awb_lg_high, 16, SH_CSS_BAYER_BITS);
 }
 
 static void

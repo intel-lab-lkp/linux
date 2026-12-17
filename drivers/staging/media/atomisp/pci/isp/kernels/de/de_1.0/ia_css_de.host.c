@@ -24,13 +24,11 @@ ia_css_de_encode(
 {
 	(void)size;
 	to->pixelnoise =
-	    uDIGIT_FITTING(from->pixelnoise, 16, SH_CSS_BAYER_BITS);
-	to->c1_coring_threshold =
-	    uDIGIT_FITTING(from->c1_coring_threshold, 16,
-			   SH_CSS_BAYER_BITS);
-	to->c2_coring_threshold =
-	    uDIGIT_FITTING(from->c2_coring_threshold, 16,
-			   SH_CSS_BAYER_BITS);
+		u_digit_fitting(from->pixelnoise, 16, SH_CSS_BAYER_BITS);
+	to->c1_coring_threshold = u_digit_fitting(from->c1_coring_threshold, 16,
+						  SH_CSS_BAYER_BITS);
+	to->c2_coring_threshold = u_digit_fitting(from->c2_coring_threshold, 16,
+						  SH_CSS_BAYER_BITS);
 }
 
 void

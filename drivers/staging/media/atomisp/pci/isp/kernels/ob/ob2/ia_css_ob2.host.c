@@ -29,10 +29,10 @@ ia_css_ob2_encode(
 	(void)size;
 
 	/* Blacklevels types are u0_16 */
-	to->blacklevel_gr = uDIGIT_FITTING(from->level_gr, 16, SH_CSS_BAYER_BITS);
-	to->blacklevel_r  = uDIGIT_FITTING(from->level_r,  16, SH_CSS_BAYER_BITS);
-	to->blacklevel_b  = uDIGIT_FITTING(from->level_b,  16, SH_CSS_BAYER_BITS);
-	to->blacklevel_gb = uDIGIT_FITTING(from->level_gb, 16, SH_CSS_BAYER_BITS);
+	to->blacklevel_gr = u_digit_fitting(from->level_gr, 16, SH_CSS_BAYER_BITS);
+	to->blacklevel_r  = u_digit_fitting(from->level_r,  16, SH_CSS_BAYER_BITS);
+	to->blacklevel_b  = u_digit_fitting(from->level_b,  16, SH_CSS_BAYER_BITS);
+	to->blacklevel_gb = u_digit_fitting(from->level_gb, 16, SH_CSS_BAYER_BITS);
 }
 
 #ifndef IA_CSS_NO_DEBUG

@@ -30,18 +30,14 @@ ia_css_wb_encode(
 	(void)size;
 	to->gain_shift =
 	    uISP_REG_BIT - from->integer_bits;
-	to->gain_gr =
-	    uDIGIT_FITTING(from->gr, 16 - from->integer_bits,
-			   to->gain_shift);
-	to->gain_r =
-	    uDIGIT_FITTING(from->r, 16 - from->integer_bits,
-			   to->gain_shift);
-	to->gain_b =
-	    uDIGIT_FITTING(from->b, 16 - from->integer_bits,
-			   to->gain_shift);
-	to->gain_gb =
-	    uDIGIT_FITTING(from->gb, 16 - from->integer_bits,
-			   to->gain_shift);
+	to->gain_gr = u_digit_fitting(from->gr, 16 - from->integer_bits,
+				      to->gain_shift);
+	to->gain_r = u_digit_fitting(from->r, 16 - from->integer_bits,
+				     to->gain_shift);
+	to->gain_b = u_digit_fitting(from->b, 16 - from->integer_bits,
+				     to->gain_shift);
+	to->gain_gb = u_digit_fitting(from->gb, 16 - from->integer_bits,
+				      to->gain_shift);
 }
 
 #ifndef IA_CSS_NO_DEBUG

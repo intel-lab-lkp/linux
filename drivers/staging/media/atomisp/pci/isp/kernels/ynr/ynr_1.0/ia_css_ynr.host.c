@@ -35,15 +35,15 @@ ia_css_nr_encode(
 	(void)size;
 	/* YNR (Y Noise Reduction) */
 	to->threshold =
-	    uDIGIT_FITTING(8192U, 16, SH_CSS_BAYER_BITS);
+	    u_digit_fitting(8192U, 16, SH_CSS_BAYER_BITS);
 	to->gain_all =
-	    uDIGIT_FITTING(from->ynr_gain, 16, SH_CSS_YNR_GAIN_SHIFT);
+	    u_digit_fitting(from->ynr_gain, 16, SH_CSS_YNR_GAIN_SHIFT);
 	to->gain_dir =
-	    uDIGIT_FITTING(from->ynr_gain, 16, SH_CSS_YNR_GAIN_SHIFT);
+	    u_digit_fitting(from->ynr_gain, 16, SH_CSS_YNR_GAIN_SHIFT);
 	to->threshold_cb =
-	    uDIGIT_FITTING(from->threshold_cb, 16, SH_CSS_BAYER_BITS);
+	    u_digit_fitting(from->threshold_cb, 16, SH_CSS_BAYER_BITS);
 	to->threshold_cr =
-	    uDIGIT_FITTING(from->threshold_cr, 16, SH_CSS_BAYER_BITS);
+	    u_digit_fitting(from->threshold_cr, 16, SH_CSS_BAYER_BITS);
 }
 
 void
@@ -59,25 +59,24 @@ ia_css_yee_encode(
 	(void)size;
 	/* YEE (Y Edge Enhancement) */
 	to->dirthreshold_s =
-	    min((uDIGIT_FITTING(from->nr.direction, 16, SH_CSS_BAYER_BITS)
+	    min((u_digit_fitting(from->nr.direction, 16, SH_CSS_BAYER_BITS)
 		 << 1),
 		SH_CSS_BAYER_MAXVAL);
 	to->dirthreshold_g =
-	    min((uDIGIT_FITTING(from->nr.direction, 16, SH_CSS_BAYER_BITS)
+	    min((u_digit_fitting(from->nr.direction, 16, SH_CSS_BAYER_BITS)
 		 << 4),
 		SH_CSS_BAYER_MAXVAL);
 	to->dirthreshold_width_log2 =
 	    uFRACTION_BITS_FITTING(8);
 	to->dirthreshold_width =
 	    1 << to->dirthreshold_width_log2;
-	to->detailgain =
-	    uDIGIT_FITTING(from->ee.detail_gain, 11,
-			   SH_CSS_YEE_DETAIL_GAIN_SHIFT);
+	to->detailgain = u_digit_fitting(from->ee.detail_gain, 11,
+					 SH_CSS_YEE_DETAIL_GAIN_SHIFT);
 	to->coring_s =
-	    (uDIGIT_FITTING(56U, 16, SH_CSS_BAYER_BITS) *
+	    (u_digit_fitting(56U, 16, SH_CSS_BAYER_BITS) *
 	     from->ee.threshold) >> 8;
 	to->coring_g =
-	    (uDIGIT_FITTING(224U, 16, SH_CSS_BAYER_BITS) *
+	    (u_digit_fitting(224U, 16, SH_CSS_BAYER_BITS) *
 	     from->ee.threshold) >> 8;
 	/* 8; // *1.125 ->[s4.8] */
 	to->scale_plus_s =
@@ -92,12 +91,12 @@ ia_css_yee_encode(
 	to->scale_minus_g =
 	    (asiWk3) >> (11 - SH_CSS_YEE_SCALE_SHIFT);
 	to->clip_plus_s =
-	    uDIGIT_FITTING(32760U, 16, SH_CSS_BAYER_BITS);
+	    u_digit_fitting(32760U, 16, SH_CSS_BAYER_BITS);
 	to->clip_plus_g = 0;
 	to->clip_minus_s =
-	    uDIGIT_FITTING(504U, 16, SH_CSS_BAYER_BITS);
+	    u_digit_fitting(504U, 16, SH_CSS_BAYER_BITS);
 	to->clip_minus_g =
-	    uDIGIT_FITTING(32256U, 16, SH_CSS_BAYER_BITS);
+	    u_digit_fitting(32256U, 16, SH_CSS_BAYER_BITS);
 	to->Yclip = SH_CSS_BAYER_MAXVAL;
 }
 

@@ -29,11 +29,11 @@ ia_css_tnr_encode(
 {
 	(void)size;
 	to->coef =
-	    uDIGIT_FITTING(from->gain, 16, SH_CSS_TNR_COEF_SHIFT);
+	    u_digit_fitting(from->gain, 16, SH_CSS_TNR_COEF_SHIFT);
 	to->threshold_Y =
-	    uDIGIT_FITTING(from->threshold_y, 16, SH_CSS_ISP_YUV_BITS);
+	    u_digit_fitting(from->threshold_y, 16, SH_CSS_ISP_YUV_BITS);
 	to->threshold_C =
-	    uDIGIT_FITTING(from->threshold_uv, 16, SH_CSS_ISP_YUV_BITS);
+	    u_digit_fitting(from->threshold_uv, 16, SH_CSS_ISP_YUV_BITS);
 }
 
 void

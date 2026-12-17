@@ -49,26 +49,26 @@ ia_css_dp_encode(
 	to->threshold_single =
 	    SH_CSS_BAYER_MAXVAL;
 	to->threshold_2adjacent =
-	    uDIGIT_FITTING(from->threshold, 16, SH_CSS_BAYER_BITS);
+	    u_digit_fitting(from->threshold, 16, SH_CSS_BAYER_BITS);
 	to->gain =
-	    uDIGIT_FITTING(from->gain, 8, SH_CSS_DP_GAIN_SHIFT);
+	    u_digit_fitting(from->gain, 8, SH_CSS_DP_GAIN_SHIFT);
 
 	to->coef_rr_gr =
-	    uDIGIT_FITTING(gain * gr / r, 8, SH_CSS_DP_GAIN_SHIFT);
+	    u_digit_fitting(gain * gr / r, 8, SH_CSS_DP_GAIN_SHIFT);
 	to->coef_rr_gb =
-	    uDIGIT_FITTING(gain * gb / r, 8, SH_CSS_DP_GAIN_SHIFT);
+	    u_digit_fitting(gain * gb / r, 8, SH_CSS_DP_GAIN_SHIFT);
 	to->coef_bb_gb =
-	    uDIGIT_FITTING(gain * gb / b, 8, SH_CSS_DP_GAIN_SHIFT);
+	    u_digit_fitting(gain * gb / b, 8, SH_CSS_DP_GAIN_SHIFT);
 	to->coef_bb_gr =
-	    uDIGIT_FITTING(gain * gr / b, 8, SH_CSS_DP_GAIN_SHIFT);
+	    u_digit_fitting(gain * gr / b, 8, SH_CSS_DP_GAIN_SHIFT);
 	to->coef_gr_rr =
-	    uDIGIT_FITTING(gain * r / gr, 8, SH_CSS_DP_GAIN_SHIFT);
+	    u_digit_fitting(gain * r / gr, 8, SH_CSS_DP_GAIN_SHIFT);
 	to->coef_gr_bb =
-	    uDIGIT_FITTING(gain * b / gr, 8, SH_CSS_DP_GAIN_SHIFT);
+	    u_digit_fitting(gain * b / gr, 8, SH_CSS_DP_GAIN_SHIFT);
 	to->coef_gb_bb =
-	    uDIGIT_FITTING(gain * b / gb, 8, SH_CSS_DP_GAIN_SHIFT);
+	    u_digit_fitting(gain * b / gb, 8, SH_CSS_DP_GAIN_SHIFT);
 	to->coef_gb_rr =
-	    uDIGIT_FITTING(gain * r / gb, 8, SH_CSS_DP_GAIN_SHIFT);
+	    u_digit_fitting(gain * r / gb, 8, SH_CSS_DP_GAIN_SHIFT);
 }
 
 void

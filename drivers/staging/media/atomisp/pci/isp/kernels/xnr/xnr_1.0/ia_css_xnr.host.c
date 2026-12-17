@@ -35,7 +35,7 @@ ia_css_xnr_encode(
 	(void)size;
 
 	to->threshold =
-	    (uint16_t)uDIGIT_FITTING(from->threshold, 16, SH_CSS_ISP_YUV_BITS);
+	    (uint16_t)u_digit_fitting(from->threshold, 16, SH_CSS_ISP_YUV_BITS);
 }
 
 void

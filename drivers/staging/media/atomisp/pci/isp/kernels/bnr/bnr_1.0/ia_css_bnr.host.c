@@ -20,15 +20,15 @@ ia_css_bnr_encode(
 	(void)size;
 	/* BNR (Bayer Noise Reduction) */
 	to->threshold_low =
-	    uDIGIT_FITTING(from->direction, 16, SH_CSS_BAYER_BITS);
+	    u_digit_fitting(from->direction, 16, SH_CSS_BAYER_BITS);
 	to->threshold_width_log2 = uFRACTION_BITS_FITTING(8);
 	to->threshold_width =
 	    1 << to->threshold_width_log2;
 	to->gain_all =
-	    uDIGIT_FITTING(from->bnr_gain, 16, SH_CSS_BNR_GAIN_SHIFT);
+	    u_digit_fitting(from->bnr_gain, 16, SH_CSS_BNR_GAIN_SHIFT);
 	to->gain_dir =
-	    uDIGIT_FITTING(from->bnr_gain, 16, SH_CSS_BNR_GAIN_SHIFT);
-	to->clip = uDIGIT_FITTING(16384U, 16, SH_CSS_BAYER_BITS);
+	    u_digit_fitting(from->bnr_gain, 16, SH_CSS_BNR_GAIN_SHIFT);
+	to->clip = u_digit_fitting(16384U, 16, SH_CSS_BAYER_BITS);
 }
 
 void
