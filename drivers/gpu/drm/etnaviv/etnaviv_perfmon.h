@@ -7,9 +7,12 @@
 #ifndef __ETNAVIV_PERFMON_H__
 #define __ETNAVIV_PERFMON_H__
 
+#include <linux/types.h>
+
 struct etnaviv_gpu;
 struct drm_etnaviv_pm_domain;
 struct drm_etnaviv_pm_signal;
+struct drm_etnaviv_gem_submit_pmr;
 
 struct etnaviv_perfmon_request
 {
@@ -20,8 +23,14 @@ struct etnaviv_perfmon_request
 
 	/* bo to store a value */
 	u32 *bo_vma;
-	u32 offset;
+	u32 offset;	/* index of a u32 result in bo_vma */
 };
+
+static inline bool etnaviv_pm_offset_in_bounds(size_t bo_size, u32 offset)
+{
+	/* PMR offsets count u32 slots, not bytes. */
+	return offset < bo_size / sizeof(u32);
+}
 
 int etnaviv_pm_query_dom(struct etnaviv_gpu *gpu,
 	struct drm_etnaviv_pm_domain *domain);

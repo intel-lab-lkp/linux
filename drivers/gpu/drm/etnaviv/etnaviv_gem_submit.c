@@ -328,8 +328,10 @@ static int submit_perfmon_validate(struct etnaviv_gem_submit *submit,
 			return -EINVAL;
 		}
 
-		if (r->read_offset >= bo->obj->base.size - sizeof(u32)) {
-			DRM_ERROR("perfmon request: offset %u outside object", i);
+		if (!etnaviv_pm_offset_in_bounds(bo->obj->base.size,
+						 r->read_offset)) {
+			DRM_ERROR("perfmon request: offset %u outside object",
+				  r->read_offset);
 			return -EINVAL;
 		}
 

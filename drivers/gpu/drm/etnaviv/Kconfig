@@ -22,3 +22,13 @@ config DRM_ETNAVIV_THERMAL
 	help
 	  Compile in support for thermal throttling.
 	  Say Y unless you want to risk burning your SoC.
+
+config DRM_ETNAVIV_KUNIT_TEST
+	tristate "KUnit tests for etnaviv" if !KUNIT_ALL_TESTS
+	depends on DRM_ETNAVIV && KUNIT
+	default KUNIT_ALL_TESTS
+	help
+	  This option enables KUnit tests for the Etnaviv DRM driver.
+	  The tests exercise perfmon result-buffer offset validation and vmap
+	  guard-page handling.
+	  The tests run without Etnaviv hardware.
