@@ -1,0 +1,91 @@
+/* SPDX-License-Identifier: GPL-2.0 OR MIT
+ * Google virtual Ethernet (gve) driver
+ *
+ * Copyright (C) 2026 Google LLC
+ */
+
+#ifndef _GVE_MAILBOX_H
+#define _GVE_MAILBOX_H
+
+#include <linux/io.h>
+#include <linux/kernel.h>
+
+#define GVE_PF_MBX_RESET_TRIGGER	BIT(0)
+#define GVE_PF_MBX_RESET_CTRL		0x0840700C
+#define GVE_PF_MBX_RESET_STATUS		0x08407008
+#define GVE_PF_MBX_RESET_COMPLETE	0x1
+
+#define GVE_MBX_RESET_POLL_US		10000
+#define GVE_MBX_RESET_TIMEOUT_US	(10 * USEC_PER_SEC)
+
+#define GVE_PF_MBX_RX_BASE		0x08400000
+#define GVE_PF_MBX_TX_BASE		0x08400014
+
+#define GVE_MBX_Q_ENABLE_M		BIT(31)
+
+/* No. of descriptors in the MBX queue, max the HW supports is 1023 */
+#define GVE_MBX_RING_SIZE		64
+
+struct gve_mailbox;
+
+struct gve_dma_mem {
+	void *va;
+	dma_addr_t pa;
+	size_t size;
+};
+
+/* Registers controlling the PF mailbox queue as laid out in BAR0 */
+struct gve_pf_mbx_registers {
+	/* Descriptor ring base address must be 256-byte aligned */
+	u32 base_addr_low;
+	u32 base_addr_high;
+	u32 queue_len;
+	u32 queue_head;
+	u32 queue_tail;
+};
+
+static_assert(sizeof(struct gve_pf_mbx_registers) == 20);
+
+struct gve_mbx_queue {
+	struct gve_dma_mem desc_ring;
+	struct gve_pf_mbx_registers __iomem *reg;
+	u16 ring_size;
+	u16 next_to_use;
+	u16 next_to_clean;
+	u16 next_to_post;
+};
+
+/* MBX queue descriptor format */
+struct gve_mbx_desc {
+	__le16 flags;			/* DD bit, extra payload etc */
+	__le16 destination;
+	__le16 buf_len;			/* 0 when no payload, max is 4k */
+	union {
+		__le16 retval;
+		__le16 pfid_vfid;	/* MBX TX: func_id, 0 for PF */
+	};
+	__le32 cmd_opcode;
+	__le16 cmd_retval;		/* MBX RX: message status */
+	__le16 reserved1;
+	__le32 function_id;
+	__le16 reserved2;
+	__le16 cmd_cookie;
+	__le32 addr_high;
+	__le32 addr_low;
+};
+
+struct gve_mailbox {
+	struct pci_dev *pdev;
+	void __iomem *reg_bar0;
+	struct gve_mbx_queue mbx_rx;
+	struct gve_mbx_queue mbx_tx;
+};
+
+static_assert(sizeof(struct gve_mbx_desc) == 32);
+
+int gve_mbx_init(struct gve_mailbox *mailbox, struct pci_dev *pdev,
+		 void __iomem *reg_bar0);
+void gve_mbx_teardown(struct gve_mailbox *mailbox);
+int gve_mbx_stop(struct gve_mailbox *mailbox);
+int gve_mbx_start(struct gve_mailbox *mailbox);
+#endif /* _GVE_MAILBOX_H */

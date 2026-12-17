@@ -26,6 +26,7 @@
 #include "gve_adminq.h"
 #include "gve_register.h"
 #include "gve_utils.h"
+#include "gve_mailbox.h"
 
 #define GVE_DEFAULT_RX_COPYBREAK	(256)
 
@@ -2966,11 +2967,17 @@ static const struct netdev_stat_ops gve_stat_ops = {
 	.get_base_stats		= gve_get_base_stats,
 };
 
+static bool gve_check_mailbox_mode(const struct pci_dev *pdev)
+{
+	return false;
+}
+
 static int gve_probe(struct pci_dev *pdev, const struct pci_device_id *ent)
 {
 	int max_tx_queues, max_rx_queues;
 	struct net_device *dev;
 	struct gve_registers __iomem *reg_bar;
+	struct gve_mailbox *mailbox = NULL;
 	struct gve_priv *priv;
 	int err;
 
@@ -2997,6 +3004,21 @@ static int gve_probe(struct pci_dev *pdev, const struct pci_device_id *ent)
 		goto abort_with_pci_region;
 	}
 
+	if (gve_check_mailbox_mode(pdev)) {
+		mailbox = kzalloc_obj(*mailbox, GFP_KERNEL);
+		if (!mailbox) {
+			err = -ENOMEM;
+			goto abort_with_reg_bar;
+		}
+		err = gve_mbx_init(mailbox, pdev, reg_bar);
+		if (err) {
+			dev_err(&pdev->dev,
+				"Failed to initialize mailbox queues: err=%d\n",
+				err);
+			goto abort_with_mailbox_mem;
+		}
+	}
+
 	/* Get max queues to alloc etherdev */
 	max_tx_queues = ioread32be(&reg_bar->max_tx_queues);
 	max_rx_queues = ioread32be(&reg_bar->max_rx_queues);
@@ -3005,7 +3027,7 @@ static int gve_probe(struct pci_dev *pdev, const struct pci_device_id *ent)
 	if (!dev) {
 		dev_err(&pdev->dev, "could not allocate netdev\n");
 		err = -ENOMEM;
-		goto abort_with_reg_bar;
+		goto abort_with_mailbox;
 	}
 	SET_NETDEV_DEV(dev, &pdev->dev);
 	pci_set_drvdata(pdev, dev);
@@ -3042,6 +3064,7 @@ static int gve_probe(struct pci_dev *pdev, const struct pci_device_id *ent)
 	priv->ethtool_flags = 0x0;
 	priv->rx_cfg.packet_buffer_size = GVE_DEFAULT_RX_BUFFER_SIZE;
 	priv->max_rx_buffer_size = GVE_DEFAULT_RX_BUFFER_SIZE;
+	priv->mailbox = mailbox;
 
 	err = gve_adminq_init(priv);
 	if (err) {
@@ -3115,6 +3138,13 @@ abort_with_adminq:
 abort_with_netdev:
 	free_netdev(dev);
 
+abort_with_mailbox:
+	if (mailbox)
+		gve_mbx_teardown(mailbox);
+
+abort_with_mailbox_mem:
+	kfree(mailbox);
+
 abort_with_reg_bar:
 	pci_iounmap(pdev, reg_bar);
 
@@ -3130,6 +3160,7 @@ static void gve_remove(struct pci_dev *pdev)
 {
 	struct net_device *netdev = pci_get_drvdata(pdev);
 	struct gve_priv *priv = netdev_priv(netdev);
+	struct gve_mailbox *mailbox = priv->mailbox;
 	void __iomem *reg_bar = priv->reg_bar0;
 
 	unregister_netdev(netdev);
@@ -3137,7 +3168,12 @@ static void gve_remove(struct pci_dev *pdev)
 	gve_teardown_device(priv);
 	destroy_workqueue(priv->gve_wq);
 	priv->ctrl_ops->unmap_db_bar(priv);
+
+	if (mailbox)
+		gve_mbx_teardown(mailbox);
+
 	free_netdev(netdev);
+	kfree(mailbox);
 	pci_iounmap(pdev, reg_bar);
 	pci_release_regions(pdev);
 	pci_disable_device(pdev);
