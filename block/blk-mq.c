@@ -3036,24 +3036,17 @@ static bool blk_mq_attempt_bio_merge(struct request_queue *q,
 	return false;
 }
 
-static struct request *blk_mq_get_new_requests(struct request_queue *q,
-					       struct blk_plug *plug,
-					       struct bio *bio)
+static struct request *__blk_mq_get_new_requests(struct request_queue *q,
+						 struct blk_plug *plug,
+						 blk_opf_t opf,
+						 blk_mq_req_flags_t flags)
 {
 	struct blk_mq_alloc_data data = {
 		.q		= q,
-		.flags		= 0,
-		.shallow_depth	= 0,
-		.cmd_flags	= bio->bi_opf,
-		.rq_flags	= 0,
+		.flags		= flags,
+		.cmd_flags	= opf,
 		.nr_tags	= 1,
-		.cached_rqs	= NULL,
-		.ctx		= NULL,
-		.hctx		= NULL
 	};
-	struct request *rq;
-
-	rq_qos_throttle(q, bio);
 
 	if (plug) {
 		data.nr_tags = plug->nr_ios;
@@ -3061,7 +3054,36 @@ static struct request *blk_mq_get_new_requests(struct request_queue *q,
 		data.cached_rqs = &plug->cached_rqs;
 	}
 
-	rq = __blk_mq_alloc_requests(&data);
+	return __blk_mq_alloc_requests(&data);
+}
+
+static struct request *blk_mq_get_new_requests(struct request_queue *q,
+					       struct blk_plug *plug,
+					       struct bio *bio)
+{
+	struct request *rq;
+
+	rq_qos_throttle(q, bio);
+
+	if ((bio->bi_opf & (REQ_POLLED | REQ_NOWAIT)) == REQ_POLLED) {
+		rq = __blk_mq_get_new_requests(q, plug, bio->bi_opf,
+					       BLK_MQ_REQ_NOWAIT);
+		if (likely(rq))
+			return rq;
+
+		/*
+		 * Never sleep waiting for a poll-queue tag: the submitter may
+		 * also be the sole poller (e.g. io_uring IOPOLL over iomap or
+		 * stacked bio-based drivers such as dm). Fall back to an
+		 * IRQ-driven queue without plug batching so we do not cache
+		 * IRQ requests in plug->cached_rqs that subsequent REQ_POLLED
+		 * bios in the batch cannot reuse.
+		 */
+		bio_clear_polled(bio);
+		plug = NULL;
+	}
+
+	rq = __blk_mq_get_new_requests(q, plug, bio->bi_opf, 0);
 	if (unlikely(!rq))
 		rq_qos_cleanup(q, bio);
 	return rq;
