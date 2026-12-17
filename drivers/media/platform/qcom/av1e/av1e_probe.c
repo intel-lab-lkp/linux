@@ -7,6 +7,8 @@
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/pm_domain.h>
+#include <linux/pm_opp.h>
 #include <linux/reset.h>
 
 #include "av1e_core.h"
@@ -65,6 +67,63 @@ static int av1e_init_resets(struct av1e_core *core)
 						     core->resets);
 }
 
+/* AV1ECC core GDSC, switched by hand */
+static const char * const av1e_pd_names[] = { "core" };
+
+/* Rails scaled through the OPP table */
+static const char * const av1e_opp_pd_names[] = { "mmcx", "mxc" };
+
+/* Clocks set from the OPP table */
+static const char * const av1e_opp_clk_names[] = {
+	"core",
+	"core-axi",
+	"core-apb",
+	NULL,
+};
+
+static int av1e_init_power_domains(struct av1e_core *core)
+{
+	struct dev_pm_domain_list *opp_pmdomain_tbl;
+	int ret;
+
+	struct dev_pm_domain_attach_data pd_data = {
+		.pd_names = av1e_pd_names,
+		.num_pd_names = ARRAY_SIZE(av1e_pd_names),
+		.pd_flags = PD_FLAG_NO_DEV_LINK,
+	};
+
+	struct dev_pm_domain_attach_data opp_pd_data = {
+		.pd_names = av1e_opp_pd_names,
+		.num_pd_names = ARRAY_SIZE(av1e_opp_pd_names),
+		.pd_flags = PD_FLAG_DEV_LINK_ON | PD_FLAG_REQUIRED_OPP,
+	};
+
+	struct dev_pm_opp_config opp_clk_data = {
+		.clk_names = av1e_opp_clk_names,
+		.config_clks = dev_pm_opp_config_clks_simple,
+	};
+
+	ret = devm_pm_domain_attach_list(core->dev, &pd_data, &core->pmdomain_tbl);
+	if (ret != ARRAY_SIZE(av1e_pd_names))
+		return ret < 0 ? ret : -ENODEV;
+
+	ret = devm_pm_domain_attach_list(core->dev, &opp_pd_data, &opp_pmdomain_tbl);
+	if (ret != ARRAY_SIZE(av1e_opp_pd_names))
+		return ret < 0 ? ret : -ENODEV;
+
+	ret = devm_pm_opp_set_config(core->dev, &opp_clk_data);
+	if (ret)
+		return ret;
+
+	ret = devm_pm_opp_of_add_table(core->dev);
+	if (ret)
+		return ret;
+
+	core->pd_dev = core->pmdomain_tbl->pd_devs[0];
+
+	return 0;
+}
+
 /*
  * Glymur DT splits the wrapper around the AV1ECC block at 0x20000:
  * "top-noc", "ubwc-rd" and "ps".
@@ -96,6 +155,10 @@ static int av1e_probe(struct platform_device *pdev)
 	core->dev = dev;
 
 	ret = av1e_map_registers(pdev, core);
+	if (ret)
+		return ret;
+
+	ret = av1e_init_power_domains(core);
 	if (ret)
 		return ret;
 

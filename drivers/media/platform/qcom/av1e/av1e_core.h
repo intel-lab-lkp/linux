@@ -8,6 +8,7 @@
 
 #include <linux/reset.h>
 
+struct dev_pm_domain_list;
 struct device;
 
 /* Clocks, named in av1e_clk_names[] */
@@ -25,6 +26,7 @@ struct device;
  *	offsets are all relative to the wrapper.
  * @clock_tbl/@clk_count: clocks named in av1e_clk_names[]
  * @resets: block resets named in av1e_reset_names[]
+ * @pmdomain_tbl/@pd_dev: AV1ECC core GDSC, switched by hand.
  */
 struct av1e_core {
 	struct device *dev;
@@ -34,6 +36,8 @@ struct av1e_core {
 	struct clk_bulk_data *clock_tbl;
 	u32 clk_count;
 	struct reset_control_bulk_data *resets;
+	struct dev_pm_domain_list *pmdomain_tbl;
+	struct device *pd_dev;
 };
 
 #endif
