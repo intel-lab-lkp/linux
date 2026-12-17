@@ -34,7 +34,7 @@ static int regmap_spmi_base_gather_write(void *context,
 {
 	const u8 *data = val;
 	u8 addr = *(u8 *)reg;
-	int err = 0;
+	int err;
 
 	BUG_ON(reg_size != 1);
 
@@ -45,7 +45,7 @@ static int regmap_spmi_base_gather_write(void *context,
 	if (addr == 0 && val_size) {
 		err = spmi_register_zero_write(context, *data);
 		if (err)
-			goto err_out;
+			return err;
 
 		data++;
 		addr++;
@@ -55,15 +55,14 @@ static int regmap_spmi_base_gather_write(void *context,
 	while (val_size) {
 		err = spmi_register_write(context, addr, *data);
 		if (err)
-			goto err_out;
+			return err;
 
 		data++;
 		addr++;
 		val_size--;
 	}
 
-err_out:
-	return err;
+	return 0;
 }
 
 static int regmap_spmi_base_write(void *context, const void *data,
@@ -106,7 +105,7 @@ static int regmap_spmi_ext_read(void *context,
 				const void *reg, size_t reg_size,
 				void *val, size_t val_size)
 {
-	int err = 0;
+	int err;
 	size_t len;
 	u16 addr;
 
@@ -123,7 +122,7 @@ static int regmap_spmi_ext_read(void *context,
 
 		err = spmi_ext_register_read(context, addr, val, len);
 		if (err)
-			goto err_out;
+			return err;
 
 		addr += len;
 		val += len;
@@ -135,22 +134,21 @@ static int regmap_spmi_ext_read(void *context,
 
 		err = spmi_ext_register_readl(context, addr, val, len);
 		if (err)
-			goto err_out;
+			return err;
 
 		addr += len;
 		val += len;
 		val_size -= len;
 	}
 
-err_out:
-	return err;
+	return 0;
 }
 
 static int regmap_spmi_ext_gather_write(void *context,
 					const void *reg, size_t reg_size,
 					const void *val, size_t val_size)
 {
-	int err = 0;
+	int err;
 	size_t len;
 	u16 addr;
 
@@ -163,7 +161,7 @@ static int regmap_spmi_ext_gather_write(void *context,
 
 		err = spmi_ext_register_write(context, addr, val, len);
 		if (err)
-			goto err_out;
+			return err;
 
 		addr += len;
 		val += len;
@@ -175,15 +173,14 @@ static int regmap_spmi_ext_gather_write(void *context,
 
 		err = spmi_ext_register_writel(context, addr, val, len);
 		if (err)
-			goto err_out;
+			return err;
 
 		addr += len;
 		val += len;
 		val_size -= len;
 	}
 
-err_out:
-	return err;
+	return 0;
 }
 
 static int regmap_spmi_ext_write(void *context, const void *data,
