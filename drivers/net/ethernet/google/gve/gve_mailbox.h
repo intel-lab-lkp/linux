@@ -25,6 +25,13 @@
 
 /* No. of descriptors in the MBX queue, max the HW supports is 1023 */
 #define GVE_MBX_RING_SIZE		64
+#define GVE_MBX_BUF_SIZE		4096
+
+#define GVE_MBX_FLAG_RD_S		10
+#define GVE_MBX_FLAG_BUF_S		12
+
+#define GVE_MBX_FLAG_RD			BIT(GVE_MBX_FLAG_RD_S)
+#define GVE_MBX_FLAG_BUF		BIT(GVE_MBX_FLAG_BUF_S)
 
 struct gve_mailbox;
 
@@ -79,6 +86,8 @@ struct gve_mailbox {
 	void __iomem *reg_bar0;
 	struct gve_mbx_queue mbx_rx;
 	struct gve_mbx_queue mbx_tx;
+	struct dma_pool *buf_pool;
+	struct gve_dma_mem *rx_bufs;
 };
 
 static_assert(sizeof(struct gve_mbx_desc) == 32);
