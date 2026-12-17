@@ -13,13 +13,13 @@
 #include <linux/bits.h>
 #include <linux/build_bug.h>
 #include <linux/cleanup.h>
+#include <linux/compiler.h>
 #include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/device-id/of.h>
 #include <linux/errno.h>
 #include <linux/limits.h>
 #include <linux/lockdep.h>
-#include <linux/math.h>
 #include <linux/math64.h>
 #include <linux/mfd/samsung/s2mpg10.h>
 #include <linux/minmax.h>
@@ -71,15 +71,9 @@
 #define S2MPG10_METER_INT_RATE_DEFAULT		3	/* 62.5 Hz */
 #define S2MPG10_METER_EXT_RATE_DEFAULT		3	/* 61.025 Hz */
 #define S2MPG10_METER_INT_SETTLE_PERIODS	2UL
-#define S2MPG10_METER_INT_SETTLE_DEFAULT_US \
-	(S2MPG10_METER_INT_SETTLE_PERIODS * 16000UL)	/* 16 ms @ 62.5 Hz */
-/* Measured external rail startup settling: 150 ms plus 6 sample periods */
+#define S2MPG10_METER_INT_RATE_INC_SETTLE_US	(140UL * USEC_PER_MSEC)
 #define S2MPG10_METER_EXT_SETTLE_BASE_US	(150UL * USEC_PER_MSEC)
 #define S2MPG10_METER_EXT_SETTLE_PERIODS	6UL
-#define S2MPG10_METER_EXT_SETTLE_DEFAULT_US \
-	(S2MPG10_METER_EXT_SETTLE_BASE_US + \
-	 S2MPG10_METER_EXT_SETTLE_PERIODS * \
-	 DIV_ROUND_UP(USEC_PER_SEC * KILO, 61025))
 
 /*
  * External rails: the datasheet gives a VSENP resolution of 5.4 V / 4095 and a
@@ -157,6 +151,9 @@ struct s2mpg10_meter {
 	bool shutdown;
 	bool dsm_trim_applied;
 	u8 dsm_trim_orig;
+	u8 int_rate;	/* Written under @lock; read via READ_ONCE() */
+	u8 ext_rate;	/* Written under @lock; read via READ_ONCE() */
+	u8 hw_int_rate;
 };
 
 #define S2MPG10_METER_CMS_BUCK \
@@ -238,6 +235,42 @@ static const char * const s2mpg10_meter_ext_names[] = {
 	"vsen1", "vsen2", "vsen3",
 };
 
+static const int s2mpg10_meter_int_freqs[][2] = {
+	{ 7, 812500 }, { 15, 625000 }, { 31, 250000 }, { 62, 500000 },
+	{ 125, 0 }, { 250, 0 }, { 500, 0 }, { 1000, 0 },
+};
+
+static const int s2mpg10_meter_ext_freqs[][2] = {
+	{ 7, 628125 }, { 15, 256250 }, { 30, 512500 }, { 61, 25000 },
+	{ 122, 50000 },
+};
+
+static bool s2mpg10_meter_is_ext_rail(const struct iio_chan_spec *chan)
+{
+	return chan->channel >= S2MPG10_METER_EXT1 &&
+	       chan->channel <= S2MPG10_METER_EXT3;
+}
+
+static bool s2mpg10_meter_is_ext_current(const struct iio_chan_spec *chan)
+{
+	return chan->type == IIO_CURRENT && s2mpg10_meter_is_ext_rail(chan);
+}
+
+static bool s2mpg10_meter_is_ext_power(const struct iio_chan_spec *chan)
+{
+	return chan->type == IIO_POWER && s2mpg10_meter_is_ext_rail(chan);
+}
+
+static u64 s2mpg10_meter_freq_uhz(const int freq[2])
+{
+	return (u64)freq[0] * MICRO + freq[1];
+}
+
+static unsigned int s2mpg10_meter_period_us(const int freq[2])
+{
+	return DIV64_U64_ROUND_UP(PICO, s2mpg10_meter_freq_uhz(freq));
+}
+
 static int s2mpg10_meter_stop(struct s2mpg10_meter *st)
 {
 	static const u8 zero[2];
@@ -266,6 +299,7 @@ static int s2mpg10_meter_start(struct s2mpg10_meter *st,
 			       const struct s2mpg10_meter_slot *slots,
 			       unsigned int num_slots)
 {
+	const int *int_freq = s2mpg10_meter_int_freqs[st->int_rate];
 	u8 mux[S2MPG10_METER_NUM_SLOTS] = { };
 	u8 lpf_mode = 0, ext_en = 0;
 	unsigned long settle_us;
@@ -319,12 +353,11 @@ static int s2mpg10_meter_start(struct s2mpg10_meter *st,
 				 FIELD_PREP(S2MPG10_METER_CTRL2_EXT_CH_EN,
 					    ext_en) |
 				 FIELD_PREP(S2MPG10_METER_CTRL2_EXT_SAMP_RATE,
-					    S2MPG10_METER_EXT_RATE_DEFAULT));
+					    st->ext_rate));
 	if (ret)
 		goto err_stop;
 
-	ctrl1 = FIELD_PREP(S2MPG10_METER_CTRL1_INT_SAMP_RATE,
-			   S2MPG10_METER_INT_RATE_DEFAULT) |
+	ctrl1 = FIELD_PREP(S2MPG10_METER_CTRL1_INT_SAMP_RATE, st->int_rate) |
 		S2MPG10_METER_CTRL1_METER_EN;
 	if (ext_en)
 		ctrl1 |= S2MPG10_METER_CTRL1_EXT_METER_EN;
@@ -336,11 +369,28 @@ static int s2mpg10_meter_start(struct s2mpg10_meter *st,
 	if (ret)
 		goto err_stop;
 
-	settle_us = S2MPG10_METER_INT_SETTLE_DEFAULT_US;
-	if (ext_en)
-		settle_us = max(settle_us, S2MPG10_METER_EXT_SETTLE_DEFAULT_US);
+	/*
+	 * Measured: after an increase of the internal sampling rate the meter
+	 * reads zero for a while (less than 134 ms on 500 -> 1000 Hz), also
+	 * when INT_SAMP_RATE is written before METER_EN is set. Wait 2 sample
+	 * periods, plus 140 ms after a rate increase. For the external rails,
+	 * 150 ms + 6 periods cover startup and rate increases.
+	 */
+	settle_us = S2MPG10_METER_INT_SETTLE_PERIODS *
+		    s2mpg10_meter_period_us(int_freq);
+	if (st->int_rate > st->hw_int_rate)
+		settle_us += S2MPG10_METER_INT_RATE_INC_SETTLE_US;
+	if (ext_en) {
+		const int *ext_freq = s2mpg10_meter_ext_freqs[st->ext_rate];
+
+		settle_us = max(settle_us,
+				S2MPG10_METER_EXT_SETTLE_BASE_US +
+				S2MPG10_METER_EXT_SETTLE_PERIODS *
+				s2mpg10_meter_period_us(ext_freq));
+	}
 
 	fsleep(settle_us);
+	st->hw_int_rate = st->int_rate;
 	return 0;
 
 err_stop:
@@ -415,6 +465,7 @@ static void s2mpg10_meter_stop_action(void *data)
 static int s2mpg10_meter_hw_init(struct s2mpg10_meter *st)
 {
 	u8 lpf_coeff[S2MPG10_METER_NUM_SLOTS];
+	unsigned int val;
 	int ret;
 
 	lockdep_assert_held(&st->lock);
@@ -422,6 +473,11 @@ static int s2mpg10_meter_hw_init(struct s2mpg10_meter *st)
 	ret = s2mpg10_meter_stop(st);
 	if (ret)
 		return ret;
+
+	ret = regmap_read(st->regmap, S2MPG10_METER_CTRL1, &val);
+	if (ret)
+		return ret;
+	st->hw_int_rate = FIELD_GET(S2MPG10_METER_CTRL1_INT_SAMP_RATE, val);
 
 	memset(lpf_coeff, S2MPG10_METER_LPF_C0_BYPASS, sizeof(lpf_coeff));
 	ret = regmap_bulk_write(st->regmap, S2MPG10_METER_LPF_C0_0,
@@ -500,9 +556,104 @@ static int s2mpg10_meter_read_raw(struct iio_dev *indio_dev,
 		default:
 			return -EINVAL;
 		}
+	case IIO_CHAN_INFO_SAMP_FREQ: {
+		const int *freq;
+
+		if (s2mpg10_meter_is_ext_power(chan)) {
+			const int *int_freq =
+				s2mpg10_meter_int_freqs[READ_ONCE(st->int_rate)];
+			const int *ext_freq =
+				s2mpg10_meter_ext_freqs[READ_ONCE(st->ext_rate)];
+
+			freq = s2mpg10_meter_freq_uhz(int_freq) <=
+			       s2mpg10_meter_freq_uhz(ext_freq) ?
+			       int_freq : ext_freq;
+		} else if (s2mpg10_meter_is_ext_current(chan)) {
+			freq = s2mpg10_meter_ext_freqs[READ_ONCE(st->ext_rate)];
+		} else {
+			freq = s2mpg10_meter_int_freqs[READ_ONCE(st->int_rate)];
+		}
+
+		*val = freq[0];
+		*val2 = freq[1];
+		return IIO_VAL_INT_PLUS_MICRO;
+	}
 	default:
 		return -EINVAL;
 	}
+}
+
+static int s2mpg10_meter_find_freq(const int table[][2], size_t n,
+				   int val, int val2)
+{
+	for (size_t i = 0; i < n; i++) {
+		if (table[i][0] == val && table[i][1] == val2)
+			return i;
+	}
+
+	return -EINVAL;
+}
+
+static int s2mpg10_meter_write_raw(struct iio_dev *indio_dev,
+				   struct iio_chan_spec const *chan,
+				   int val, int val2, long mask)
+{
+	struct s2mpg10_meter *st = iio_priv(indio_dev);
+	bool ext = s2mpg10_meter_is_ext_current(chan);
+	int idx;
+
+	if (mask != IIO_CHAN_INFO_SAMP_FREQ || s2mpg10_meter_is_ext_power(chan))
+		return -EINVAL;
+
+	if (ext)
+		idx = s2mpg10_meter_find_freq(s2mpg10_meter_ext_freqs,
+					      ARRAY_SIZE(s2mpg10_meter_ext_freqs),
+					      val, val2);
+	else
+		idx = s2mpg10_meter_find_freq(s2mpg10_meter_int_freqs,
+					      ARRAY_SIZE(s2mpg10_meter_int_freqs),
+					      val, val2);
+	if (idx < 0)
+		return idx;
+
+	guard(mutex)(&st->lock);
+
+	if (ext)
+		WRITE_ONCE(st->ext_rate, idx);
+	else
+		WRITE_ONCE(st->int_rate, idx);
+
+	return 0;
+}
+
+static int s2mpg10_meter_write_raw_get_fmt(struct iio_dev *indio_dev,
+					   struct iio_chan_spec const *chan,
+					   long mask)
+{
+	if (mask != IIO_CHAN_INFO_SAMP_FREQ)
+		return -EINVAL;
+
+	return IIO_VAL_INT_PLUS_MICRO;
+}
+
+static int s2mpg10_meter_read_avail(struct iio_dev *indio_dev,
+				    struct iio_chan_spec const *chan,
+				    const int **vals, int *type, int *length,
+				    long mask)
+{
+	if (mask != IIO_CHAN_INFO_SAMP_FREQ || s2mpg10_meter_is_ext_power(chan))
+		return -EINVAL;
+
+	if (s2mpg10_meter_is_ext_current(chan)) {
+		*vals = (const int *)s2mpg10_meter_ext_freqs;
+		*length = 2 * ARRAY_SIZE(s2mpg10_meter_ext_freqs);
+	} else {
+		*vals = (const int *)s2mpg10_meter_int_freqs;
+		*length = 2 * ARRAY_SIZE(s2mpg10_meter_int_freqs);
+	}
+
+	*type = IIO_VAL_INT_PLUS_MICRO;
+	return IIO_AVAIL_LIST;
 }
 
 static int s2mpg10_meter_read_label(struct iio_dev *indio_dev,
@@ -553,6 +704,9 @@ static int s2mpg10_meter_fwnode_xlate(struct iio_dev *indio_dev,
 
 static const struct iio_info s2mpg10_meter_iio_info = {
 	.read_raw = s2mpg10_meter_read_raw,
+	.write_raw = s2mpg10_meter_write_raw,
+	.write_raw_get_fmt = s2mpg10_meter_write_raw_get_fmt,
+	.read_avail = s2mpg10_meter_read_avail,
 	.read_label = s2mpg10_meter_read_label,
 	.fwnode_xlate = s2mpg10_meter_fwnode_xlate,
 };
@@ -697,7 +851,9 @@ static int s2mpg10_meter_parse_dt(struct s2mpg10_meter *st)
 static int s2mpg10_meter_build_channels(struct s2mpg10_meter *st,
 					struct iio_dev *indio_dev)
 {
-	long lpf_sep = BIT(IIO_CHAN_INFO_RAW) | BIT(IIO_CHAN_INFO_SCALE);
+	long lpf_sep = BIT(IIO_CHAN_INFO_RAW) | BIT(IIO_CHAN_INFO_SCALE) |
+		       BIT(IIO_CHAN_INFO_SAMP_FREQ);
+	long freq_avail = BIT(IIO_CHAN_INFO_SAMP_FREQ);
 	unsigned int vbase = 2 * st->num_rails;
 	unsigned int cbase = st->num_rails;
 	struct iio_chan_spec *chans;
@@ -710,6 +866,7 @@ static int s2mpg10_meter_build_channels(struct s2mpg10_meter *st,
 
 	for (unsigned int i = 0; i < st->num_rails; i++) {
 		const struct s2mpg10_meter_rail *r = &st->rails[i];
+		bool ext = r->muxsel >= S2MPG10_METER_MUXSEL_EXT_FIRST;
 
 		chans[i] = (struct iio_chan_spec) {
 			.type = IIO_POWER,
@@ -717,6 +874,7 @@ static int s2mpg10_meter_build_channels(struct s2mpg10_meter *st,
 			.channel = r->id,
 			.address = i,
 			.info_mask_separate = lpf_sep,
+			.info_mask_separate_available = ext ? 0 : freq_avail,
 		};
 
 		chans[cbase + i] = (struct iio_chan_spec) {
@@ -725,6 +883,7 @@ static int s2mpg10_meter_build_channels(struct s2mpg10_meter *st,
 			.channel = r->id,
 			.address = i,
 			.info_mask_separate = lpf_sep,
+			.info_mask_separate_available = freq_avail,
 		};
 	}
 
@@ -735,6 +894,7 @@ static int s2mpg10_meter_build_channels(struct s2mpg10_meter *st,
 			.channel = st->volts[v].channel,
 			.address = v,
 			.info_mask_separate = lpf_sep,
+			.info_mask_separate_available = freq_avail,
 		};
 	}
 
@@ -764,6 +924,8 @@ static int s2mpg10_meter_probe(struct platform_device *pdev)
 	st = iio_priv(indio_dev);
 	st->dev = dev;
 	st->regmap = regmap;
+	st->int_rate = S2MPG10_METER_INT_RATE_DEFAULT;
+	st->ext_rate = S2MPG10_METER_EXT_RATE_DEFAULT;
 
 	ret = devm_mutex_init(dev, &st->lock);
 	if (ret)
