@@ -9,6 +9,7 @@
 
 #include <linux/hid.h>
 #include <linux/module.h>
+#include <linux/pm.h>
 #include <linux/power_supply.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
@@ -282,7 +283,6 @@ static int hp_probe(struct hid_device *hdev, const struct hid_device_id *id)
 	drvdata->is_charging = false;
 	drvdata->battery_level = 100;
 	spin_lock_init(&drvdata->lock);
-	hid_set_drvdata(hdev, drvdata);
 
 	drvdata->battery_desc.type = POWER_SUPPLY_TYPE_BATTERY;
 	drvdata->battery_desc.properties = hp_headset_battery_props;
@@ -317,6 +317,8 @@ static int hp_probe(struct hid_device *hdev, const struct hid_device_id *id)
 		goto err_stop_hw;
 	}
 
+	hid_set_drvdata(hdev, drvdata);
+
 	schedule_delayed_work(&drvdata->poll_work, 0);
 
 	return 0;
@@ -340,6 +342,9 @@ err_cleanup_battery:
 static int hp_raw_event(struct hid_device *hdev, struct hid_report *report, u8 *data, int size)
 {
 	struct hp_headset_device *drvdata = hid_get_drvdata(hdev);
+
+	if (!drvdata)
+		return 0;
 
 	if (size < 5 || data[0] != HYPERX_REPORT_ID)
 		return 0;
@@ -373,12 +378,12 @@ static void hp_remove(struct hid_device *hdev)
 	struct power_supply *ps;
 	unsigned long flags;
 
-	cancel_delayed_work_sync(&drvdata->poll_work);
+	disable_delayed_work_sync(&drvdata->poll_work);
 
 	hid_hw_close(hdev);
 	hid_hw_stop(hdev);
 
-	cancel_work_sync(&drvdata->battery_work);
+	disable_work_sync(&drvdata->battery_work);
 
 	spin_lock_irqsave(&drvdata->lock, flags);
 	ps = drvdata->battery;
@@ -387,6 +392,30 @@ static void hp_remove(struct hid_device *hdev)
 
 	if (ps)
 		power_supply_unregister(ps);
+}
+
+static int hp_suspend(struct hid_device *hdev, pm_message_t message)
+{
+	struct hp_headset_device *drvdata = hid_get_drvdata(hdev);
+
+	if (!drvdata)
+		return 0;
+
+	cancel_delayed_work_sync(&drvdata->poll_work);
+
+	return 0;
+}
+
+static int hp_resume(struct hid_device *hdev)
+{
+	struct hp_headset_device *drvdata = hid_get_drvdata(hdev);
+
+	if (!drvdata)
+		return 0;
+
+	schedule_delayed_work(&drvdata->poll_work, 0);
+
+	return 0;
 }
 
 static const struct hid_device_id hp_devices[] = {
@@ -401,6 +430,9 @@ static struct hid_driver hp_driver = {
 	.probe = hp_probe,
 	.raw_event = hp_raw_event,
 	.remove = hp_remove,
+	.suspend = pm_ptr(hp_suspend),
+	.resume = pm_ptr(hp_resume),
+	.reset_resume = pm_ptr(hp_resume),
 };
 module_hid_driver(hp_driver);
 
