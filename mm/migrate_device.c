@@ -1223,6 +1223,7 @@ static void __migrate_device_pages(unsigned long *src_pfns,
 				(dst_pfns[i] & MIGRATE_PFN_COMPOUND) &&
 				!(src_pfns[i] & MIGRATE_PFN_COMPOUND)) {
 				src_pfns[i] &= ~MIGRATE_PFN_MIGRATE;
+				goto next;
 			}
 		}
 
