@@ -1975,7 +1975,7 @@ static void ptp_event_fault(struct efx_nic *efx, struct efx_ptp_data *ptp)
 
 static void ptp_event_pps(struct efx_nic *efx, struct efx_ptp_data *ptp)
 {
-	if (ptp->nic_ts_enabled)
+	if (READ_ONCE(ptp->nic_ts_enabled))
 		queue_work(ptp->pps_workwq, &ptp->pps_work);
 }
 
@@ -2245,7 +2245,7 @@ static int efx_phc_enable(struct ptp_clock_info *ptp,
 	if (request->type != PTP_CLK_REQ_PPS)
 		return -EOPNOTSUPP;
 
-	ptp_data->nic_ts_enabled = !!enable;
+	WRITE_ONCE(ptp_data->nic_ts_enabled, !!enable);
 	return 0;
 }
 
