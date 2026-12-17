@@ -860,13 +860,13 @@ static void gve_teardown_control_plane_resources(struct gve_priv *priv)
  * Once this returns, the device is guaranteed not to access any memory it
  * shares with the driver, so it is safe for the caller to recycle it. Device
  * commands in gve_teardown_control_plane_resources() can fail, in which case
- * the hardware reset triggered by gve_adminq_free() is the only such
+ * the hardware reset triggered by the stop_ctrl_plane op is the only such
  * guarantee.
  */
 static void gve_reset_device(struct gve_priv *priv)
 {
 	gve_teardown_control_plane_resources(priv);
-	gve_adminq_free(priv);
+	priv->ctrl_ops->stop_ctrl_plane(priv);
 }
 
 static void gve_teardown_device(struct gve_priv *priv)
@@ -2422,9 +2422,11 @@ static void gve_service_task(struct work_struct *work)
 	struct gve_priv *priv = container_of(work, struct gve_priv,
 					     service_task);
 	const struct gve_ctrl_ops *ops = priv->ctrl_ops;
-	u32 status = ioread32be(&priv->reg_bar0->device_status);
 
-	gve_handle_status(priv, status);
+	/* The device status register is only present in AdminQ mode */
+	if (!gve_is_mailbox_mode(priv))
+		gve_handle_status(priv,
+				  ioread32be(&priv->reg_bar0->device_status));
 
 	gve_handle_reset(priv);
 
@@ -2547,6 +2549,8 @@ static int gve_setup_device(struct gve_priv *priv)
 }
 
 static const struct gve_ctrl_ops gve_adminq_ops = {
+	.stop_ctrl_plane	= gve_adminq_free,
+	.start_ctrl_plane	= gve_adminq_start_ctrl_plane,
 	.map_db_bar		= gve_adminq_map_db_bar,
 	.unmap_db_bar		= gve_adminq_unmap_db_bar,
 	.set_num_queues		= gve_adminq_set_num_queues,
@@ -2632,19 +2636,9 @@ static int gve_recover(struct gve_priv *priv, bool setup_queues)
 {
 	int err;
 
-	err = gve_adminq_init(priv);
-	if (err) {
-		dev_err(&priv->pdev->dev,
-			"Failed to alloc admin queue: err=%d\n", err);
+	err = priv->ctrl_ops->start_ctrl_plane(priv);
+	if (err)
 		goto teardown_device;
-	}
-
-	err = gve_adminq_verify_driver_compatibility(priv);
-	if (err) {
-		dev_err(&priv->pdev->dev,
-			"Could not verify driver compatibility: err=%d\n", err);
-		goto teardown_device;
-	}
 
 	err = gve_setup_device(priv);
 	if (err)

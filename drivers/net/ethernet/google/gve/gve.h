@@ -827,8 +827,14 @@ struct gve_device_info {
 	bool cache_rss_config;
 };
 
+struct gve_mailbox;
+
 /**
  * struct gve_ctrl_ops - Control plane operations structure
+ * @stop_ctrl_plane: Reset the device and stop the control plane. Once this
+ *		     returns, the device no longer accesses any memory it
+ *		     shares with the driver.
+ * @start_ctrl_plane: Bring the control plane back up after @stop_ctrl_plane.
  * @map_db_bar: Maps the doorbell BAR for the device and store in @priv.
  * @unmap_db_bar: Unmaps the doorbell BAR previously mapped by @map_db_bar.
  * @set_num_queues: Sets default and max TX/RX queues into allocation
@@ -850,6 +856,8 @@ struct gve_device_info {
  * @report_link_speed: Set link speed into @priv->link_speed
  */
 struct gve_ctrl_ops {
+	void (*stop_ctrl_plane)(struct gve_priv *priv);
+	int (*start_ctrl_plane)(struct gve_priv *priv);
 	int (*map_db_bar)(struct gve_priv *priv);
 	void (*unmap_db_bar)(struct gve_priv *priv);
 	void (*set_num_queues)(struct gve_priv *priv);
@@ -949,6 +957,8 @@ struct gve_priv {
 	u32 adminq_cfg_flow_rule_cnt;
 	u32 adminq_cfg_rss_cnt;
 	u32 adminq_query_rss_cnt;
+
+	struct gve_mailbox *mailbox;
 
 	/* Global stats */
 	u32 interface_up_cnt; /* count of times interface turned up since last reset */
@@ -1171,6 +1181,11 @@ static inline bool gve_get_report_stats(struct gve_priv *priv)
 static inline void gve_clear_report_stats(struct gve_priv *priv)
 {
 	clear_bit(GVE_PRIV_FLAGS_REPORT_STATS, &priv->ethtool_flags);
+}
+
+static inline bool gve_is_mailbox_mode(const struct gve_priv *priv)
+{
+	return priv->mailbox;
 }
 
 /* Returns the address of the ntfy_blocks irq doorbell

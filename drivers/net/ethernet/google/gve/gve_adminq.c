@@ -408,6 +408,24 @@ void gve_adminq_free(struct gve_priv *priv)
 	gve_clear_admin_queue_ok(priv);
 }
 
+int gve_adminq_start_ctrl_plane(struct gve_priv *priv)
+{
+	int err;
+
+	err = gve_adminq_init(priv);
+	if (err) {
+		dev_err(&priv->pdev->dev,
+			"Failed to alloc admin queue: err=%d\n", err);
+		return err;
+	}
+
+	err = gve_adminq_verify_driver_compatibility(priv);
+	if (err)
+		dev_err(&priv->pdev->dev,
+			"Could not verify driver compatibility: err=%d\n", err);
+	return err;
+}
+
 static void gve_adminq_kick_cmd(struct gve_priv *priv, u32 prod_cnt)
 {
 	iowrite32be(prod_cnt, &priv->reg_bar0->adminq_doorbell);
