@@ -2,9 +2,9 @@
 /* Copyright (c) 2023 Imagination Technologies Ltd. */
 
 #include "pvr_device.h"
+#include "pvr_fwif_sf.h"
 #include "pvr_gem.h"
 #include "pvr_rogue_fwif.h"
-#include "pvr_rogue_fwif_sf.h"
 #include "pvr_fw_trace.h"
 
 #include <drm/drm_drv.h>
@@ -260,7 +260,7 @@ static u32 find_sfid(u32 id)
 			return i;
 	}
 
-	return ROGUE_FW_SF_LAST;
+	return PVR_FW_SF_LAST;
 }
 
 static u32 read_fw_trace(struct pvr_fw_trace_seq_data *trace_seq_data, u32 offset)
@@ -291,17 +291,17 @@ static bool fw_trace_get_next(struct pvr_fw_trace_seq_data *trace_seq_data)
 	while (trace_seq_data->idx < ROGUE_FW_TRACE_BUF_DEFAULT_SIZE_IN_DWORDS) {
 		id = read_fw_trace(trace_seq_data, 0);
 		trace_seq_data->idx++;
-		if (!ROGUE_FW_LOG_VALIDID(id))
+		if (!PVR_FW_LOG_VALIDID(id))
 			continue;
-		if (id == ROGUE_FW_SF_MAIN_ASSERT_FAILED) {
+		if (id == PVR_FW_SF_MAIN_ASSERT_FAILED) {
 			/* Assertion failure marks the end of the trace. */
 			return false;
 		}
 
 		sf_id = find_sfid(id);
-		if (sf_id == ROGUE_FW_SF_FIRST)
+		if (sf_id == PVR_FW_SF_FIRST)
 			continue;
-		if (sf_id == ROGUE_FW_SF_LAST) {
+		if (sf_id == PVR_FW_SF_LAST) {
 			/*
 			 * Could not match with an ID in the SF table, trace is
 			 * most likely corrupt from this point.
@@ -310,11 +310,11 @@ static bool fw_trace_get_next(struct pvr_fw_trace_seq_data *trace_seq_data)
 		}
 
 		/* Skip over the timestamp, and any parameters. */
-		trace_seq_data->idx += 2 + ROGUE_FW_SF_PARAMNUM(id);
+		trace_seq_data->idx += 2 + PVR_FW_SF_PARAMNUM(id);
 
 		/* Ensure index is now pointing to a valid trace entry. */
 		id = read_fw_trace(trace_seq_data, 0);
-		if (!ROGUE_FW_LOG_VALIDID(id))
+		if (!PVR_FW_LOG_VALIDID(id))
 			continue;
 
 		return true;
@@ -328,7 +328,7 @@ static bool fw_trace_get_next(struct pvr_fw_trace_seq_data *trace_seq_data)
  * fw_trace_get_first() - Find first valid entry in trace
  * @trace_seq_data: Trace sequence data.
  *
- * Skips over invalid (usually zero) and ROGUE_FW_SF_FIRST entries.
+ * Skips over invalid (usually zero) and PVR_FW_SF_FIRST entries.
  *
  * If the trace has no valid entries, this function will exit with the trace
  * index pointing to the end of the trace. trace_seq_show() will return an error
@@ -341,10 +341,10 @@ static void fw_trace_get_first(struct pvr_fw_trace_seq_data *trace_seq_data)
 	while (trace_seq_data->idx < ROGUE_FW_TRACE_BUF_DEFAULT_SIZE_IN_DWORDS) {
 		u32 id = read_fw_trace(trace_seq_data, 0);
 
-		if (ROGUE_FW_LOG_VALIDID(id)) {
+		if (PVR_FW_LOG_VALIDID(id)) {
 			u32 sf_id = find_sfid(id);
 
-			if (sf_id != ROGUE_FW_SF_FIRST)
+			if (sf_id != PVR_FW_SF_FIRST)
 				break;
 		}
 		trace_seq_data->idx++;
@@ -393,12 +393,12 @@ static int fw_trace_seq_show(struct seq_file *s, void *v)
 
 	id = read_fw_trace(trace_seq_data, 0);
 	/* Index is not pointing at a valid entry. */
-	if (!ROGUE_FW_LOG_VALIDID(id))
+	if (!PVR_FW_LOG_VALIDID(id))
 		return -EINVAL;
 
 	sf_id = find_sfid(id);
 	/* Index is not pointing at a valid entry. */
-	if (sf_id == ROGUE_FW_SF_LAST)
+	if (sf_id == PVR_FW_SF_LAST)
 		return -EINVAL;
 
 	timestamp = ((u64)read_fw_trace(trace_seq_data, 1) << 32) |
@@ -407,7 +407,7 @@ static int fw_trace_seq_show(struct seq_file *s, void *v)
 		ROGUE_FWT_TIMESTAMP_TIME_SHIFT;
 
 	seq_printf(s, "[%llu] : ", timestamp);
-	if (id == ROGUE_FW_SF_MAIN_ASSERT_FAILED) {
+	if (id == PVR_FW_SF_MAIN_ASSERT_FAILED) {
 		seq_printf(s, "ASSERTION %s failed at %s:%u",
 			   trace_seq_data->assert_buf.info,
 			   trace_seq_data->assert_buf.path,
