@@ -1636,6 +1636,118 @@ def _setup_psp_attributes(cfg):
 
 
 
+#
+# Socket-less associations
+#
+
+def _assoc_del(cfg, assoc_id):
+    """ Delete a socket-less assoc, unless the test already did """
+    try:
+        cfg.pspnl.assoc_del({"id": assoc_id})
+    except NlError as e:
+        if e.nl_msg.error != -errno.ENOENT:
+            raise
+
+
+def _sockless_assocs(cfg, version=0):
+    """ Allocate an Rx SPI and add a Tx assoc with its key """
+    rx = cfg.pspnl.rx_spi_alloc({"dev-id": cfg.psp_dev_id,
+                                 "version": version})
+    tx = cfg.pspnl.assoc_add({"dev-id": cfg.psp_dev_id,
+                              "version": version,
+                              "tx-key": rx['rx-key']})
+    defer(_assoc_del, cfg, tx['id'])
+    return rx, tx
+
+
+def assoc_sockless_basic(cfg):
+    """ Test socket-less Rx SPIs and Tx associations """
+    _init_psp_dev(cfg)
+    _require_version(cfg, 0)
+
+    before = [x['id'] for x in cfg.pspnl.assoc_get({}, dump=True)]
+    rx, tx = _sockless_assocs(cfg)
+    ksft_eq(rx['dev-id'], cfg.psp_dev_id)
+    ksft_gt(rx['rx-key']['spi'], 0)
+    ksft_eq(len(rx['rx-key']['key']), 16)
+    ksft_eq(rx['key-rotations'], _get_stat(cfg, 'key-rotations'))
+    ksft_eq(tx['dev-id'], cfg.psp_dev_id)
+    # The kernel keeps no state for an Rx SPI: only the Tx assoc is new
+    ids = [x['id'] for x in cfg.pspnl.assoc_get({}, dump=True)]
+    ksft_eq(sorted(ids), sorted(before + [tx['id']]))
+
+    # Only the SPI is ever reported, never the key
+    version = cfg.pspnl.consts["version"].entries_by_val[0].name
+    assoc = cfg.pspnl.assoc_get({"id": tx['id']})
+    ksft_eq(assoc['dev-id'], cfg.psp_dev_id)
+    ksft_eq(assoc['version'], version)
+    ksft_eq(assoc['tx-key'], {'spi': rx['rx-key']['spi']})
+    ksft_true('rx-key' not in assoc)
+
+    cfg.pspnl.assoc_del({"id": tx['id']})
+    with ksft_raises(NlError) as cm:
+        cfg.pspnl.assoc_get({"id": tx['id']})
+    ksft_eq(cm.exception.nl_msg.error, -errno.ENOENT)
+    with ksft_raises(NlError) as cm:
+        cfg.pspnl.assoc_del({"id": tx['id']})
+    ksft_eq(cm.exception.nl_msg.error, -errno.ENOENT)
+
+
+def assoc_sockless_rotations(cfg):
+    """ Test rx-spi-alloc reports the key rotations, Tx assocs survive them """
+    _init_psp_dev(cfg)
+    _require_version(cfg, 0)
+
+    # Make the associations left by earlier tests (e.g. of time-wait
+    # sockets) stale, so that stale-events only counts ours below
+    for _ in range(2):
+        cfg.pspnl.key_rotate({"id": cfg.psp_dev_id})
+
+    rx, tx = _sockless_assocs(cfg)
+    rotations = _get_stat(cfg, 'key-rotations')
+    stales = _get_stat(cfg, 'stale-events')
+    ksft_eq(rx['key-rotations'], rotations)
+    for i in range(2):
+        cfg.pspnl.key_rotate({"id": cfg.psp_dev_id})
+        new = cfg.pspnl.rx_spi_alloc({"dev-id": cfg.psp_dev_id,
+                                      "version": 0})
+        ksft_eq(new['key-rotations'], rotations + i + 1)
+    # A Tx assoc holds the peer's key, which the device key rotation
+    # doesn't affect: it doesn't become stale
+    ksft_eq(_get_stat(cfg, 'stale-events'), stales)
+    assoc = cfg.pspnl.assoc_get({"id": tx['id']})
+    ksft_eq(assoc['tx-key'], {'spi': rx['rx-key']['spi']})
+
+
+def assoc_sockless_bad(cfg):
+    """ Test socket-less associations with bad arguments """
+    _init_psp_dev(cfg)
+    _require_version(cfg, 0)
+
+    # PSP device IDs are 16 bit: this one can't exist
+    with ksft_raises(NlError) as cm:
+        cfg.pspnl.rx_spi_alloc({"dev-id": cfg.psp_dev_id + 1234567,
+                                "version": 0})
+    ksft_eq(cm.exception.nl_msg.error, -errno.ENODEV)
+
+    with ksft_raises(NlError) as cm:
+        cfg.pspnl.assoc_add({"dev-id": cfg.psp_dev_id + 1234567,
+                             "version": 0,
+                             "tx-key": {"spi": 1, "key": b'\0' * 16}})
+    ksft_eq(cm.exception.nl_msg.error, -errno.ENODEV)
+
+    # Key of the wrong size for the version
+    with ksft_raises(NlError) as cm:
+        cfg.pspnl.assoc_add({"dev-id": cfg.psp_dev_id,
+                             "version": 0,
+                             "tx-key": {"spi": 1, "key": b'\0' * 32}})
+    ksft_eq(cm.exception.nl_msg.error, -errno.EINVAL)
+
+    with ksft_raises(NlError) as cm:
+        cfg.pspnl.assoc_add({"dev-id": cfg.psp_dev_id, "version": 0})
+    ksft_eq(cm.exception.nl_msg.error, -errno.EINVAL)
+
+
 def main() -> None:
     """ Ksft boiler plate main """
 
