@@ -803,8 +803,8 @@ struct drm_display_mode *drm_cvt_mode(struct drm_device *dev, int hdisplay,
 	tmp = drm_mode->htotal; /* perform intermediate calcs in u64 */
 	tmp *= HV_FACTOR * 1000;
 	do_div(tmp, hperiod);
-	tmp -= drm_mode->clock % CVT_CLOCK_STEP;
 	drm_mode->clock = tmp;
+	drm_mode->clock -= drm_mode->clock % CVT_CLOCK_STEP;
 	/* 18/16. Find actual vertical frame frequency */
 	/* ignore - just set the mode flag for interlaced */
 	if (interlaced) {

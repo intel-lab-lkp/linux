@@ -201,7 +201,39 @@ static struct kunit_suite drm_modes_analog_tv_test_suite = {
 	.test_cases = drm_modes_analog_tv_tests,
 };
 
-kunit_test_suite(drm_modes_analog_tv_test_suite);
+static void drm_test_modes_cvt_clock(struct kunit *test)
+{
+	struct drm_test_modes_priv *priv = test->priv;
+	struct drm_display_mode *mode;
+	int ret;
+
+	/* DMT 0x3a: 1680x1050 at 60 Hz */
+	mode = drm_cvt_mode(priv->drm, 1680, 1050, 60, false, false, false);
+	KUNIT_ASSERT_NOT_NULL(test, mode);
+	ret = drm_kunit_add_mode_destroy_action(test, mode);
+	KUNIT_ASSERT_EQ(test, ret, 0);
+	KUNIT_EXPECT_EQ(test, mode->clock, 146250);
+
+	/* DMT 0x39: same mode with reduced blanking */
+	mode = drm_cvt_mode(priv->drm, 1680, 1050, 60, true, false, false);
+	KUNIT_ASSERT_NOT_NULL(test, mode);
+	ret = drm_kunit_add_mode_destroy_action(test, mode);
+	KUNIT_ASSERT_EQ(test, ret, 0);
+	KUNIT_EXPECT_EQ(test, mode->clock, 119000);
+}
+
+static struct kunit_case drm_modes_cvt_tests[] = {
+	KUNIT_CASE(drm_test_modes_cvt_clock),
+	{ }
+};
+
+static struct kunit_suite drm_modes_cvt_test_suite = {
+	.name = "drm_modes_cvt",
+	.init = drm_test_modes_init,
+	.test_cases = drm_modes_cvt_tests,
+};
+
+kunit_test_suites(&drm_modes_analog_tv_test_suite, &drm_modes_cvt_test_suite);
 
 MODULE_AUTHOR("Maxime Ripard <maxime@cerno.tech>");
 MODULE_DESCRIPTION("Kunit test for drm_modes functions");
