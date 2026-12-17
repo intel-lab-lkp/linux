@@ -9,6 +9,7 @@
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
 #include <linux/acpi.h>
+#include <linux/array_size.h>
 #include <linux/backlight.h>
 #include <linux/bitfield.h>
 #include <linux/bitops.h>
@@ -369,15 +370,15 @@ static int eval_int(acpi_handle handle, const char *name, unsigned long *res)
 static int eval_int_with_arg(acpi_handle handle, const char *name, unsigned long arg,
 			     unsigned long *res)
 {
-	struct acpi_object_list params;
+	union acpi_object in_obj[] = {
+		[0].integer = { ACPI_TYPE_INTEGER, arg },
+	};
+	struct acpi_object_list params = {
+		.count = ARRAY_SIZE(in_obj),
+		.pointer = in_obj,
+	};
 	unsigned long long result;
-	union acpi_object in_obj;
 	acpi_status status;
-
-	params.count = 1;
-	params.pointer = &in_obj;
-	in_obj.type = ACPI_TYPE_INTEGER;
-	in_obj.integer.value = arg;
 
 	status = acpi_evaluate_integer_exclusive(handle, (char *)name, &params, &result);
 	if (ACPI_FAILURE(status))
@@ -433,16 +434,15 @@ static int eval_vpcr(acpi_handle handle, unsigned long cmd, unsigned long *res)
 
 static int eval_vpcw(acpi_handle handle, unsigned long cmd, unsigned long data)
 {
-	struct acpi_object_list params;
-	union acpi_object in_obj[2];
+	union acpi_object in_obj[] = {
+		[0].integer = { ACPI_TYPE_INTEGER, cmd },
+		[1].integer = { ACPI_TYPE_INTEGER, data },
+	};
+	struct acpi_object_list params = {
+		.count = ARRAY_SIZE(in_obj),
+		.pointer = in_obj,
+	};
 	acpi_status status;
-
-	params.count = 2;
-	params.pointer = in_obj;
-	in_obj[0].type = ACPI_TYPE_INTEGER;
-	in_obj[0].integer.value = cmd;
-	in_obj[1].type = ACPI_TYPE_INTEGER;
-	in_obj[1].integer.value = data;
 
 	status = acpi_evaluate_object_exclusive(handle, "VPCW", &params, NULL);
 	if (ACPI_FAILURE(status))
