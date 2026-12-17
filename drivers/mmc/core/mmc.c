@@ -1502,6 +1502,8 @@ static int mmc_select_hs200(struct mmc_card *card)
 	 * switch to HS200 mode if bus width is set successfully.
 	 */
 	err = mmc_select_bus_width(card);
+	if (err == 0)
+		err = -EBADMSG;
 	if (err > 0) {
 		val = EXT_CSD_TIMING_HS200 |
 		      card->drive_strength << EXT_CSD_DRV_STR_SHIFT;
@@ -1566,7 +1568,8 @@ static int mmc_select_timing(struct mmc_card *card)
 		goto out;
 	}
 
-	if (card->mmc_avail_type & EXT_CSD_CARD_TYPE_HS200) {
+	if ((card->mmc_avail_type & EXT_CSD_CARD_TYPE_HS200) &&
+	    (card->host->caps & (MMC_CAP_4_BIT_DATA | MMC_CAP_8_BIT_DATA))) {
 		err = mmc_select_hs200(card);
 		if (err == -EBADMSG)
 			card->mmc_avail_type &= ~EXT_CSD_CARD_TYPE_HS200;
