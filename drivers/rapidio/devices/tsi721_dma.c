@@ -72,7 +72,7 @@ static int tsi721_bdma_ch_init(struct tsi721_bdma_chan *bdma_chan, int bd_num)
 	struct tsi721_device *priv = to_tsi721(bdma_chan->dchan.device);
 #endif
 
-	tsi_debug(DMA, &bdma_chan->dchan.dev->device, "DMAC%d", bdma_chan->id);
+	tsi_debug(DMA, dmaengine_chan_dev(&bdma_chan->dchan), "DMAC%d", bdma_chan->id);
 
 	/*
 	 * Allocate space for DMA descriptors
@@ -88,7 +88,7 @@ static int tsi721_bdma_ch_init(struct tsi721_bdma_chan *bdma_chan, int bd_num)
 	bdma_chan->bd_phys = bd_phys;
 	bdma_chan->bd_base = bd_ptr;
 
-	tsi_debug(DMA, &bdma_chan->dchan.dev->device,
+	tsi_debug(DMA, dmaengine_chan_dev(&bdma_chan->dchan),
 		  "DMAC%d descriptors @ %p (phys = %pad)",
 		  bdma_chan->id, bd_ptr, &bd_phys);
 
@@ -112,9 +112,9 @@ static int tsi721_bdma_ch_init(struct tsi721_bdma_chan *bdma_chan, int bd_num)
 	bdma_chan->sts_base = sts_ptr;
 	bdma_chan->sts_size = sts_size;
 
-	tsi_debug(DMA, &bdma_chan->dchan.dev->device,
-		"DMAC%d desc status FIFO @ %p (phys = %pad) size=0x%x",
-		bdma_chan->id, sts_ptr, &sts_phys, sts_size);
+	tsi_debug(DMA, dmaengine_chan_dev(&bdma_chan->dchan),
+		  "DMAC%d desc status FIFO @ %p (phys = %pad) size=0x%x",
+		  bdma_chan->id, sts_ptr, &sts_phys, sts_size);
 
 	/* Initialize DMA descriptors ring using added link descriptor */
 	bd_ptr[bd_num].type_id = cpu_to_le32(DTYPE3 << 29);
@@ -153,7 +153,7 @@ static int tsi721_bdma_ch_init(struct tsi721_bdma_chan *bdma_chan, int bd_num)
 				 priv->msix[idx].irq_name, (void *)bdma_chan);
 
 		if (rc) {
-			tsi_debug(DMA, &bdma_chan->dchan.dev->device,
+			tsi_debug(DMA, dmaengine_chan_dev(&bdma_chan->dchan),
 				  "Unable to get MSI-X for DMAC%d-DONE",
 				  bdma_chan->id);
 			goto err_out;
@@ -165,7 +165,7 @@ static int tsi721_bdma_ch_init(struct tsi721_bdma_chan *bdma_chan, int bd_num)
 				priv->msix[idx].irq_name, (void *)bdma_chan);
 
 		if (rc)	{
-			tsi_debug(DMA, &bdma_chan->dchan.dev->device,
+			tsi_debug(DMA, dmaengine_chan_dev(&bdma_chan->dchan),
 				  "Unable to get MSI-X for DMAC%d-INT",
 				  bdma_chan->id);
 			free_irq(
@@ -305,20 +305,20 @@ static irqreturn_t tsi721_bdma_msix(int irq, void *ptr)
 static void tsi721_start_dma(struct tsi721_bdma_chan *bdma_chan)
 {
 	if (!tsi721_dma_is_idle(bdma_chan)) {
-		tsi_err(&bdma_chan->dchan.dev->device,
+		tsi_err(dmaengine_chan_dev(&bdma_chan->dchan),
 			"DMAC%d Attempt to start non-idle channel",
 			bdma_chan->id);
 		return;
 	}
 
 	if (bdma_chan->wr_count == bdma_chan->wr_count_next) {
-		tsi_err(&bdma_chan->dchan.dev->device,
+		tsi_err(dmaengine_chan_dev(&bdma_chan->dchan),
 			"DMAC%d Attempt to start DMA with no BDs ready %d",
 			bdma_chan->id, task_pid_nr(current));
 		return;
 	}
 
-	tsi_debug(DMA, &bdma_chan->dchan.dev->device, "DMAC%d (wrc=%d) %d",
+	tsi_debug(DMA, dmaengine_chan_dev(&bdma_chan->dchan), "DMAC%d (wrc=%d) %d",
 		  bdma_chan->id, bdma_chan->wr_count_next,
 		  task_pid_nr(current));
 
@@ -422,7 +422,7 @@ static int tsi721_submit_sg(struct tsi721_tx_desc *desc)
 	struct tsi721_dma_desc *bd_ptr = NULL;
 	u32 idx, rd_idx;
 	u32 add_count = 0;
-	struct device *ch_dev = &dchan->dev->device;
+	struct device *ch_dev = dmaengine_chan_dev(dchan);
 
 	if (!tsi721_dma_is_idle(bdma_chan)) {
 		tsi_err(ch_dev, "DMAC%d ERR: Attempt to use non-idle channel",
@@ -536,7 +536,7 @@ static void tsi721_advance_work(struct tsi721_bdma_chan *bdma_chan,
 {
 	int err;
 
-	tsi_debug(DMA, &bdma_chan->dchan.dev->device, "DMAC%d", bdma_chan->id);
+	tsi_debug(DMA, dmaengine_chan_dev(&bdma_chan->dchan), "DMAC%d", bdma_chan->id);
 
 	if (!tsi721_dma_is_idle(bdma_chan))
 		return;
@@ -558,13 +558,13 @@ static void tsi721_advance_work(struct tsi721_bdma_chan *bdma_chan,
 			tsi721_start_dma(bdma_chan);
 		else {
 			tsi721_dma_tx_err(bdma_chan, desc);
-			tsi_debug(DMA, &bdma_chan->dchan.dev->device,
-				"DMAC%d ERR: tsi721_submit_sg failed with err=%d",
-				bdma_chan->id, err);
+			tsi_debug(DMA, dmaengine_chan_dev(&bdma_chan->dchan),
+				  "DMAC%d ERR: tsi721_submit_sg failed with err=%d",
+				  bdma_chan->id, err);
 		}
 	}
 
-	tsi_debug(DMA, &bdma_chan->dchan.dev->device, "DMAC%d Exit",
+	tsi_debug(DMA, dmaengine_chan_dev(&bdma_chan->dchan), "DMAC%d Exit",
 		  bdma_chan->id);
 }
 
@@ -574,7 +574,7 @@ static void tsi721_dma_tasklet(unsigned long data)
 	u32 dmac_int, dmac_sts;
 
 	dmac_int = ioread32(bdma_chan->regs + TSI721_DMAC_INT);
-	tsi_debug(DMA, &bdma_chan->dchan.dev->device, "DMAC%d_INT = 0x%x",
+	tsi_debug(DMA, dmaengine_chan_dev(&bdma_chan->dchan), "DMAC%d_INT = 0x%x",
 		  bdma_chan->id, dmac_int);
 	/* Clear channel interrupts */
 	iowrite32(dmac_int, bdma_chan->regs + TSI721_DMAC_INT);
@@ -585,7 +585,7 @@ static void tsi721_dma_tasklet(unsigned long data)
 
 		desc = bdma_chan->active_tx;
 		dmac_sts = ioread32(bdma_chan->regs + TSI721_DMAC_STS);
-		tsi_err(&bdma_chan->dchan.dev->device,
+		tsi_err(dmaengine_chan_dev(&bdma_chan->dchan),
 			"DMAC%d_STS = 0x%x did=%d raddr=0x%llx",
 			bdma_chan->id, dmac_sts, desc->destid, desc->rio_addr);
 
@@ -608,7 +608,7 @@ static void tsi721_dma_tasklet(unsigned long data)
 		} while ((dmac_sts & TSI721_DMAC_STS_ABORT) && i);
 
 		if (dmac_sts & TSI721_DMAC_STS_ABORT) {
-			tsi_err(&bdma_chan->dchan.dev->device,
+			tsi_err(dmaengine_chan_dev(&bdma_chan->dchan),
 				"Failed to re-initiate DMAC%d",	bdma_chan->id);
 			spin_unlock(&bdma_chan->lock);
 			goto err_out;
@@ -649,7 +649,7 @@ static void tsi721_dma_tasklet(unsigned long data)
 	}
 
 	if (dmac_int & TSI721_DMAC_INT_STFULL) {
-		tsi_err(&bdma_chan->dchan.dev->device,
+		tsi_err(dmaengine_chan_dev(&bdma_chan->dchan),
 			"DMAC%d descriptor status FIFO is full",
 			bdma_chan->id);
 	}
@@ -698,7 +698,7 @@ static dma_cookie_t tsi721_tx_submit(struct dma_async_tx_descriptor *txd)
 
 	/* Check if the descriptor is detached from any lists */
 	if (!list_empty(&desc->desc_node)) {
-		tsi_err(&bdma_chan->dchan.dev->device,
+		tsi_err(dmaengine_chan_dev(&bdma_chan->dchan),
 			"DMAC%d wrong state of descriptor %p",
 			bdma_chan->id, txd);
 		return -EIO;
@@ -726,14 +726,14 @@ static int tsi721_alloc_chan_resources(struct dma_chan *dchan)
 	struct tsi721_tx_desc *desc;
 	int i;
 
-	tsi_debug(DMA, &dchan->dev->device, "DMAC%d", bdma_chan->id);
+	tsi_debug(DMA, dmaengine_chan_dev(dchan), "DMAC%d", bdma_chan->id);
 
 	if (bdma_chan->bd_base)
 		return dma_txqueue_sz;
 
 	/* Initialize BDMA channel */
 	if (tsi721_bdma_ch_init(bdma_chan, dma_desc_per_channel)) {
-		tsi_err(&dchan->dev->device, "Unable to initialize DMAC%d",
+		tsi_err(dmaengine_chan_dev(dchan), "Unable to initialize DMAC%d",
 			bdma_chan->id);
 		return -ENODEV;
 	}
@@ -781,7 +781,7 @@ static void tsi721_free_chan_resources(struct dma_chan *dchan)
 {
 	struct tsi721_bdma_chan *bdma_chan = to_tsi721_chan(dchan);
 
-	tsi_debug(DMA, &dchan->dev->device, "DMAC%d", bdma_chan->id);
+	tsi_debug(DMA, dmaengine_chan_dev(dchan), "DMAC%d", bdma_chan->id);
 
 	if (!bdma_chan->bd_base)
 		return;
@@ -812,7 +812,7 @@ static void tsi721_issue_pending(struct dma_chan *dchan)
 {
 	struct tsi721_bdma_chan *bdma_chan = to_tsi721_chan(dchan);
 
-	tsi_debug(DMA, &dchan->dev->device, "DMAC%d", bdma_chan->id);
+	tsi_debug(DMA, dmaengine_chan_dev(dchan), "DMAC%d", bdma_chan->id);
 
 	spin_lock_bh(&bdma_chan->lock);
 	if (tsi721_dma_is_idle(bdma_chan) && bdma_chan->active) {
@@ -834,12 +834,12 @@ struct dma_async_tx_descriptor *tsi721_prep_rio_sg(struct dma_chan *dchan,
 	struct dma_async_tx_descriptor *txd = NULL;
 
 	if (!sgl || !sg_len) {
-		tsi_err(&dchan->dev->device, "DMAC%d No SG list",
+		tsi_err(dmaengine_chan_dev(dchan), "DMAC%d No SG list",
 			bdma_chan->id);
 		return ERR_PTR(-EINVAL);
 	}
 
-	tsi_debug(DMA, &dchan->dev->device, "DMAC%d %s", bdma_chan->id,
+	tsi_debug(DMA, dmaengine_chan_dev(dchan), "DMAC%d %s", bdma_chan->id,
 		  (dir == DMA_DEV_TO_MEM)?"READ":"WRITE");
 
 	if (dir == DMA_DEV_TO_MEM)
@@ -858,7 +858,7 @@ struct dma_async_tx_descriptor *tsi721_prep_rio_sg(struct dma_chan *dchan,
 			break;
 		}
 	} else {
-		tsi_err(&dchan->dev->device,
+		tsi_err(dmaengine_chan_dev(dchan),
 			"DMAC%d Unsupported DMA direction option",
 			bdma_chan->id);
 		return ERR_PTR(-EINVAL);
@@ -883,7 +883,7 @@ struct dma_async_tx_descriptor *tsi721_prep_rio_sg(struct dma_chan *dchan,
 	spin_unlock_bh(&bdma_chan->lock);
 
 	if (!txd) {
-		tsi_debug(DMA, &dchan->dev->device,
+		tsi_debug(DMA, dmaengine_chan_dev(dchan),
 			  "DMAC%d free TXD is not available", bdma_chan->id);
 		return ERR_PTR(-EBUSY);
 	}
@@ -897,7 +897,7 @@ static int tsi721_terminate_all(struct dma_chan *dchan)
 	struct tsi721_tx_desc *desc, *_d;
 	LIST_HEAD(list);
 
-	tsi_debug(DMA, &dchan->dev->device, "DMAC%d", bdma_chan->id);
+	tsi_debug(DMA, dmaengine_chan_dev(dchan), "DMAC%d", bdma_chan->id);
 
 	spin_lock_bh(&bdma_chan->lock);
 
