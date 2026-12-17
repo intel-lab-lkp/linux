@@ -37,6 +37,15 @@
  */
 #define UCSI_SWAP_TIMEOUT_MS	5000
 
+/*
+ * UCSI_ECOMM_RETRIES - Maximum retries for -ECOMM in partner polling tasks
+ *
+ * Cap retries on CC communication errors so a persistent -ECOMM does not
+ * inherit the full retry count of long-running polling tasks and cause
+ * excessive ppm_lock contention.
+ */
+#define UCSI_ECOMM_RETRIES	3
+
 void ucsi_notify_common(struct ucsi *ucsi, u32 cci)
 {
 	/* Ignore bogus data in CCI if busy indicator is set. */
@@ -301,14 +310,31 @@ struct ucsi_work {
 	struct list_head node;
 	unsigned long delay;
 	unsigned int count;
+	unsigned int ecomm_retries;
 	struct ucsi_connector *con;
 	int (*cb)(struct ucsi_connector *);
 };
+
+static int ucsi_check_altmodes(struct ucsi_connector *con);
+
+static bool ucsi_partner_task_pending(struct ucsi_connector *con,
+				      int (*cb)(struct ucsi_connector *))
+{
+	struct ucsi_work *uwork;
+
+	list_for_each_entry(uwork, &con->partner_tasks, node) {
+		if (uwork->cb == cb)
+			return true;
+	}
+
+	return false;
+}
 
 static void ucsi_poll_worker(struct work_struct *work)
 {
 	struct ucsi_work *uwork = container_of(work, struct ucsi_work, work.work);
 	struct ucsi_connector *con = uwork->con;
+	bool retry = false;
 	int ret;
 
 	mutex_lock(&con->lock);
@@ -322,10 +348,24 @@ static void ucsi_poll_worker(struct work_struct *work)
 
 	ret = uwork->cb(con);
 
-	if (uwork->count-- && (ret == -EBUSY || ret == -ETIMEDOUT)) {
-		queue_delayed_work(con->wq, &uwork->work, uwork->delay);
+	if (uwork->count) {
+		if (ret == -EBUSY || ret == -ETIMEDOUT) {
+			retry = true;
+		} else if (ret == -ECOMM && uwork->ecomm_retries) {
+			uwork->ecomm_retries--;
+			retry = true;
+		}
+	}
+
+	if (retry) {
+		uwork->count--;
+		queue_delayed_work(con->wq, &uwork->work, uwork->delay ?: HZ);
 	} else {
 		list_del(&uwork->node);
+		if (ret < 0 && uwork->cb == ucsi_check_altmodes &&
+		    !con->partner_altmode[0] &&
+		    !ucsi_partner_task_pending(con, ucsi_check_altmodes))
+			typec_partner_set_num_altmodes(con->partner, 0);
 		kfree(uwork);
 	}
 
@@ -347,6 +387,7 @@ static int ucsi_partner_task(struct ucsi_connector *con,
 
 	INIT_DELAYED_WORK(&uwork->work, ucsi_poll_worker);
 	uwork->count = retries;
+	uwork->ecomm_retries = UCSI_ECOMM_RETRIES;
 	uwork->delay = delay;
 	uwork->con = con;
 	uwork->cb = cb;
@@ -854,15 +895,20 @@ static void ucsi_unregister_altmodes(struct ucsi_connector *con, u8 recipient)
 
 static int ucsi_get_connector_status(struct ucsi_connector *con, bool conn_ack)
 {
+	DECLARE_BITMAP(status, UCSI_GET_CONNECTOR_STATUS_SIZE);
 	u64 command = UCSI_GET_CONNECTOR_STATUS | UCSI_CONNECTOR_NUMBER(con->num);
 	size_t size = min(sizeof(con->status),
 			  UCSI_MAX_DATA_LENGTH(con->ucsi));
 	int ret;
 
-	ret = ucsi_send_command_common(con->ucsi, command, &con->status, size,
+	bitmap_zero(status, UCSI_GET_CONNECTOR_STATUS_SIZE);
+	ret = ucsi_send_command_common(con->ucsi, command, status, size,
 				       NULL, 0, conn_ack);
+	if (ret < 0)
+		return ret;
 
-	return ret < 0 ? ret : 0;
+	memcpy(con->status, status, size);
+	return 0;
 }
 
 static int ucsi_read_pdos(struct ucsi_connector *con,
@@ -885,7 +931,7 @@ static int ucsi_read_pdos(struct ucsi_connector *con,
 	command |= is_source(role) ? UCSI_GET_PDOS_SRC_PDOS : 0;
 	ret = ucsi_send_command(ucsi, command, pdos + offset,
 				num_pdos * sizeof(u32));
-	if (ret < 0 && ret != -ETIMEDOUT)
+	if (ret < 0 && ret != -ETIMEDOUT && ret != -ECOMM)
 		dev_err(ucsi->dev, "UCSI_GET_PDOS failed (%d)\n", ret);
 
 	return ret;
@@ -921,12 +967,14 @@ static int ucsi_get_pdos(struct ucsi_connector *con, enum typec_role role,
 
 static int ucsi_get_src_pdos(struct ucsi_connector *con)
 {
+	u32 pdos[PDO_MAX_OBJECTS] = {};
 	int ret;
 
-	ret = ucsi_get_pdos(con, TYPEC_SOURCE, 1, con->src_pdos);
+	ret = ucsi_get_pdos(con, TYPEC_SOURCE, 1, pdos);
 	if (ret < 0)
 		return ret;
 
+	memcpy(con->src_pdos, pdos, sizeof(con->src_pdos));
 	con->num_pdos = ret;
 
 	ucsi_port_psy_changed(con);
@@ -1023,7 +1071,7 @@ static int ucsi_check_altmodes(struct ucsi_connector *con)
 	int ret, num_partner_am;
 
 	ret = ucsi_register_altmodes(con, UCSI_RECIPIENT_SOP);
-	if (ret && ret != -ETIMEDOUT)
+	if (ret && ret != -ETIMEDOUT && ret != -ECOMM)
 		dev_err(con->ucsi->dev,
 			"con%d: failed to register partner alt modes (%d)\n",
 			con->num, ret);
@@ -1036,9 +1084,10 @@ static int ucsi_check_altmodes(struct ucsi_connector *con)
 			con->ucsi->ops->add_partner_altmodes(con);
 		ucsi_altmode_update_active(con);
 		return 0;
-	} else {
-		typec_partner_set_num_altmodes(con->partner, 0);
 	}
+
+	if (!ret)
+		typec_partner_set_num_altmodes(con->partner, 0);
 
 	return ret;
 }
@@ -1065,33 +1114,6 @@ static void ucsi_register_device_pdos(struct ucsi_connector *con)
 	typec_port_set_usb_power_delivery(con->port, con->pd);
 }
 
-static int ucsi_register_partner_pdos(struct ucsi_connector *con)
-{
-	struct usb_power_delivery_desc desc = { con->ucsi->cap.pd_version };
-	struct usb_power_delivery_capabilities *cap;
-
-	if (con->partner_pd)
-		return 0;
-
-	con->partner_pd = typec_partner_usb_power_delivery_register(con->partner, &desc);
-	if (IS_ERR(con->partner_pd))
-		return PTR_ERR(con->partner_pd);
-
-	cap = ucsi_get_pd_caps(con, TYPEC_SOURCE, true);
-	if (IS_ERR(cap))
-	    return PTR_ERR(cap);
-
-	con->partner_source_caps = cap;
-
-	cap = ucsi_get_pd_caps(con, TYPEC_SINK, true);
-	if (IS_ERR(cap))
-	    return PTR_ERR(cap);
-
-	con->partner_sink_caps = cap;
-
-	return typec_partner_set_usb_power_delivery(con->partner, con->partner_pd);
-}
-
 static void ucsi_unregister_partner_pdos(struct ucsi_connector *con)
 {
 	usb_power_delivery_unregister_capabilities(con->partner_sink_caps);
@@ -1100,6 +1122,49 @@ static void ucsi_unregister_partner_pdos(struct ucsi_connector *con)
 	con->partner_source_caps = NULL;
 	usb_power_delivery_unregister(con->partner_pd);
 	con->partner_pd = NULL;
+}
+
+static int ucsi_register_partner_pdos(struct ucsi_connector *con)
+{
+	struct usb_power_delivery_desc desc = { con->ucsi->cap.pd_version };
+	struct usb_power_delivery_capabilities *cap;
+	struct usb_power_delivery *pd;
+	int ret;
+
+	if (con->partner_pd)
+		return 0;
+
+	pd = typec_partner_usb_power_delivery_register(con->partner, &desc);
+	if (IS_ERR(pd))
+		return PTR_ERR(pd);
+
+	con->partner_pd = pd;
+
+	cap = ucsi_get_pd_caps(con, TYPEC_SOURCE, true);
+	if (IS_ERR(cap)) {
+		ret = PTR_ERR(cap);
+		goto err_unregister;
+	}
+
+	con->partner_source_caps = cap;
+
+	cap = ucsi_get_pd_caps(con, TYPEC_SINK, true);
+	if (IS_ERR(cap)) {
+		ret = PTR_ERR(cap);
+		goto err_unregister;
+	}
+
+	con->partner_sink_caps = cap;
+
+	ret = typec_partner_set_usb_power_delivery(con->partner, con->partner_pd);
+	if (ret)
+		goto err_unregister;
+
+	return 0;
+
+err_unregister:
+	ucsi_unregister_partner_pdos(con);
+	return ret;
 }
 
 static int ucsi_register_plug(struct ucsi_connector *con)
@@ -1191,6 +1256,7 @@ static void ucsi_unregister_cable(struct ucsi_connector *con)
 
 static int ucsi_check_connector_capability(struct ucsi_connector *con)
 {
+	DECLARE_BITMAP(cap, UCSI_GET_CONNECTOR_CAPABILITY_SIZE);
 	u64 pd_revision;
 	u64 command;
 	int ret;
@@ -1198,13 +1264,15 @@ static int ucsi_check_connector_capability(struct ucsi_connector *con)
 	if (!con->partner || con->ucsi->version < UCSI_VERSION_2_1)
 		return 0;
 
+	bitmap_zero(cap, UCSI_GET_CONNECTOR_CAPABILITY_SIZE);
 	command = UCSI_GET_CONNECTOR_CAPABILITY | UCSI_CONNECTOR_NUMBER(con->num);
-	ret = ucsi_send_command(con->ucsi, command, &con->cap, sizeof(con->cap));
+	ret = ucsi_send_command(con->ucsi, command, cap, sizeof(cap));
 	if (ret < 0) {
 		dev_err(con->ucsi->dev, "GET_CONNECTOR_CAPABILITY failed (%d)\n", ret);
 		return ret;
 	}
 
+	memcpy(con->cap, cap, sizeof(con->cap));
 	pd_revision = UCSI_CONCAP(con, PARTNER_PD_REVISION_V2_1);
 	typec_partner_set_pd_revision(con->partner, UCSI_SPEC_REVISION_TO_BCD(pd_revision));
 
@@ -1417,33 +1485,37 @@ static int ucsi_check_cable(struct ucsi_connector *con)
 {
 	int ret, num_plug_am;
 
-	if (con->cable)
-		return 0;
+	if (!con->cable) {
+		ret = ucsi_register_cable(con);
+		if (ret < 0)
+			return ret;
+	}
 
-	ret = ucsi_register_cable(con);
-	if (ret < 0)
-		return ret;
-
-	if (con->ucsi->cap.features & UCSI_CAP_GET_PD_MESSAGE) {
+	if ((con->ucsi->cap.features & UCSI_CAP_GET_PD_MESSAGE) &&
+	    !con->cable_identity.id_header) {
 		ret = ucsi_get_cable_identity(con);
 		if (ret < 0)
 			return ret;
 	}
 
 	if (con->ucsi->cap.features & UCSI_CAP_ALT_MODE_DETAILS) {
-		ret = ucsi_register_plug(con);
-		if (ret < 0)
-			return ret;
+		if (!con->plug) {
+			ret = ucsi_register_plug(con);
+			if (ret < 0)
+				return ret;
+		}
 
-		ret = ucsi_register_altmodes(con, UCSI_RECIPIENT_SOP_P);
-		if (ret < 0)
-			return ret;
+		if (!con->plug_altmode[0]) {
+			ret = ucsi_register_altmodes(con, UCSI_RECIPIENT_SOP_P);
+			if (ret < 0 && !con->plug_altmode[0])
+				return ret;
 
-		if (con->plug_altmode[0]) {
-			num_plug_am = ucsi_get_num_altmode(con->plug_altmode);
-			typec_plug_set_num_altmodes(con->plug, num_plug_am);
-		} else {
-			typec_plug_set_num_altmodes(con->plug, 0);
+			if (con->plug_altmode[0]) {
+				num_plug_am = ucsi_get_num_altmode(con->plug_altmode);
+				typec_plug_set_num_altmodes(con->plug, num_plug_am);
+			} else {
+				typec_plug_set_num_altmodes(con->plug, 0);
+			}
 		}
 	}
 
@@ -1985,7 +2057,9 @@ static int ucsi_register_port(struct ucsi *ucsi, struct ucsi_connector *con)
 	if (con->partner && UCSI_CONSTAT(con, PWR_OPMODE) == UCSI_CONSTAT_PWR_OPMODE_PD) {
 		ucsi_register_device_pdos(con);
 		ucsi_get_src_pdos(con);
-		ucsi_check_altmodes(con);
+		if (ucsi_check_altmodes(con) < 0 && !con->partner_altmode[0] &&
+		    !ucsi_partner_task_pending(con, ucsi_check_altmodes))
+			typec_partner_set_num_altmodes(con->partner, 0);
 		ucsi_check_connector_capability(con);
 	}
 
