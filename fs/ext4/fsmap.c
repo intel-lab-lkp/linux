@@ -212,8 +212,9 @@ static int ext4_getfsmap_meta_helper(struct super_block *sb,
 			kfree(p);
 			continue;
 		}
-		if (p->fmr_physical <= fs_end &&
-		    p->fmr_physical + p->fmr_length > fs_start) {
+		if (p->fmr_physical > fs_end)
+			break;
+		if (p->fmr_physical + p->fmr_length > fs_start) {
 			/* Emit the retained free extent record if present */
 			if (info->gfi_lastfree.fmr_owner) {
 				error = ext4_getfsmap_helper(sb, info,
@@ -275,14 +276,17 @@ static int ext4_getfsmap_datadev_helper(struct super_block *sb,
 		if (p->fmr_physical + p->fmr_length <= info->gfi_next_fsblk) {
 			list_del(&p->fmr_list);
 			kfree(p);
-		} else if (p->fmr_physical < fsb) {
-			error = ext4_getfsmap_helper(sb, info, p);
-			if (error)
-				return error;
-
-			list_del(&p->fmr_list);
-			kfree(p);
+			continue;
 		}
+		if (p->fmr_physical >= fsb)
+			break;
+
+		error = ext4_getfsmap_helper(sb, info, p);
+		if (error)
+			return error;
+
+		list_del(&p->fmr_list);
+		kfree(p);
 	}
 
 	irec.fmr_device = 0;
