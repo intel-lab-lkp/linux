@@ -3,6 +3,7 @@
 
 #include "pvr_context.h"
 #include "pvr_debugfs.h"
+#include "pvr_defs.h"
 #include "pvr_device.h"
 #include "pvr_drv.h"
 #include "pvr_free_list.h"
@@ -12,7 +13,6 @@
 #include "pvr_job.h"
 #include "pvr_mmu.h"
 #include "pvr_power.h"
-#include "pvr_rogue_defs.h"
 #include "pvr_rogue_fwif_client.h"
 #include "pvr_rogue_fwif_shared.h"
 #include "pvr_trace.h"
@@ -281,7 +281,7 @@ rogue_get_num_phantoms(struct pvr_device *pvr_dev)
 
 	PVR_FEATURE_VALUE(pvr_dev, num_clusters, &num_clusters);
 
-	return ROGUE_REQ_NUM_PHANTOMS(num_clusters);
+	return PVR_REQ_NUM_PHANTOMS(num_clusters);
 }
 
 static inline u32
