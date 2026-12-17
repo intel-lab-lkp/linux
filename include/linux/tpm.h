@@ -132,6 +132,7 @@ struct tpm_chip {
 	struct hwrng hwrng;
 
 	struct mutex tpm_mutex;	/* tpm is processing */
+	u8 buf[TPM_BUFSIZE] __aligned(__alignof__(struct tpm_buf));
 
 	unsigned long timeout_a; /* jiffies */
 	unsigned long timeout_b; /* jiffies */
@@ -173,6 +174,11 @@ struct tpm_chip {
 	struct tpm2_auth *auth;
 #endif
 };
+
+static inline struct tpm_buf *tpm_chip_buf(struct tpm_chip *chip)
+{
+	return (struct tpm_buf *)chip->buf;
+}
 
 static inline enum tpm2_mso_type tpm2_handle_mso(u32 handle)
 {
@@ -246,8 +252,8 @@ static inline ssize_t tpm_ret_to_err(ssize_t ret)
 extern int tpm_is_tpm2(struct tpm_chip *chip);
 extern __must_check int tpm_try_get_ops(struct tpm_chip *chip);
 extern void tpm_put_ops(struct tpm_chip *chip);
-extern ssize_t tpm_transmit_cmd(struct tpm_chip *chip, struct tpm_buf *buf,
-				size_t min_rsp_body_length, const char *desc);
+ssize_t tpm_transmit_cmd(struct tpm_chip *chip, size_t min_rsp_body_length,
+			 const char *desc);
 extern int tpm_pcr_read(struct tpm_chip *chip, u32 pcr_idx,
 			struct tpm_digest *digest);
 extern int tpm_pcr_extend(struct tpm_chip *chip, u32 pcr_idx,

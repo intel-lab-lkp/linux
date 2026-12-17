@@ -3,9 +3,7 @@
  * Handling of TPM command and other buffers.
  */
 
-#include <linux/module.h>
-#include <linux/tpm_command.h>
-#include <linux/tpm_buf.h>
+#include "tpm.h"
 
 static void __tpm_buf_size_invariant(struct tpm_buf *buf, u16 buf_size)
 {
@@ -35,7 +33,8 @@ static void __tpm_buf_reset(struct tpm_buf *buf, u16 buf_size, u16 tag,
 	if (buf->flags & TPM_BUF_INVALID)
 		return;
 
-	WARN_ON(tag != TPM_TAG_RQU_COMMAND && tag != TPM2_ST_NO_SESSIONS &&
+	WARN_ON(tag != TPM_TAG_RQU_COMMAND && tag != TPM_TAG_RQU_AUTH1_COMMAND &&
+		tag != TPM_TAG_RQU_AUTH2_COMMAND && tag != TPM2_ST_NO_SESSIONS &&
 		tag != TPM2_ST_SESSIONS && tag != 0);
 
 	buf->flags = 0;
@@ -66,11 +65,13 @@ static void __tpm_buf_reset_sized(struct tpm_buf *buf, u16 buf_size)
  * tpm_buf_init() - Initialize a TPM command
  * @buf:	A &tpm_buf
  * @buf_size:	Size of the buffer.
+ * @tag:	TPM command tag
+ * @ordinal:	A command ordinal
  */
-void tpm_buf_init(struct tpm_buf *buf, u16 buf_size)
+void tpm_buf_init(struct tpm_buf *buf, u16 buf_size, u16 tag, u32 ordinal)
 {
 	memset(buf, 0, buf_size);
-	__tpm_buf_reset(buf, buf_size, TPM_TAG_RQU_COMMAND, 0);
+	__tpm_buf_reset(buf, buf_size, tag, ordinal);
 }
 EXPORT_SYMBOL_GPL(tpm_buf_init);
 
@@ -84,12 +85,11 @@ void tpm_buf_init_sized(struct tpm_buf *buf, u16 buf_size)
 	memset(buf, 0, buf_size);
 	__tpm_buf_reset_sized(buf, buf_size);
 }
-EXPORT_SYMBOL_GPL(tpm_buf_init_sized);
 
 /**
  * tpm_buf_reset() - Re-initialize a TPM command
  * @buf:	A &tpm_buf
- * @tag:	TPM_TAG_RQU_COMMAND, TPM2_ST_NO_SESSIONS or TPM2_ST_SESSIONS
+ * @tag:	TPM command tag
  * @ordinal:	A command ordinal
  */
 void tpm_buf_reset(struct tpm_buf *buf, u16 tag, u32 ordinal)
@@ -99,18 +99,6 @@ void tpm_buf_reset(struct tpm_buf *buf, u16 tag, u32 ordinal)
 	__tpm_buf_reset(buf, buf_size, tag, ordinal);
 }
 EXPORT_SYMBOL_GPL(tpm_buf_reset);
-
-/**
- * tpm_buf_reset_sized() - Re-initialize a sized buffer
- * @buf:	A &tpm_buf
- */
-void tpm_buf_reset_sized(struct tpm_buf *buf)
-{
-	u16 buf_size = buf->capacity + sizeof(*buf);
-
-	__tpm_buf_reset_sized(buf, buf_size);
-}
-EXPORT_SYMBOL_GPL(tpm_buf_reset_sized);
 
 /**
  * tpm_buf_length() - Return the number of bytes consumed by the data

@@ -109,14 +109,13 @@ unsigned long tpm2_calc_ordinal_duration(u32 ordinal)
 int tpm2_pcr_read(struct tpm_chip *chip, u32 pcr_idx,
 		  struct tpm_digest *digest, u16 *digest_size_ptr)
 {
-	int i;
-	int rc;
-	struct tpm2_pcr_read_out *out;
 	u8 pcr_select[TPM2_PCR_SELECT_MIN] = {0};
-	u16 digest_size;
+	struct tpm_buf *buf = tpm_chip_buf(chip);
+	struct tpm2_pcr_read_out *out;
 	u16 expected_digest_size = 0;
-
-	struct tpm_buf *buf __free(kfree) = NULL;
+	u16 digest_size;
+	int rc;
+	int i;
 
 	if (pcr_idx >= TPM2_PLATFORM_PCR)
 		return -EINVAL;
@@ -132,12 +131,7 @@ int tpm2_pcr_read(struct tpm_chip *chip, u32 pcr_idx,
 		expected_digest_size = chip->allocated_banks[i].digest_size;
 	}
 
-	buf = kzalloc(TPM_BUFSIZE, GFP_KERNEL);
-	if (!buf)
-		return -ENOMEM;
-
-	tpm_buf_init(buf, TPM_BUFSIZE);
-	tpm_buf_reset(buf, TPM2_ST_NO_SESSIONS, TPM2_CC_PCR_READ);
+	tpm_buf_init(buf, TPM_BUFSIZE, TPM2_ST_NO_SESSIONS, TPM2_CC_PCR_READ);
 
 	pcr_select[pcr_idx >> 3] = 1 << (pcr_idx & 0x7);
 
@@ -147,7 +141,7 @@ int tpm2_pcr_read(struct tpm_chip *chip, u32 pcr_idx,
 	tpm_buf_append(buf, (const unsigned char *)pcr_select,
 		       sizeof(pcr_select));
 
-	rc = tpm_transmit_cmd(chip, buf, 0, "attempting to read a pcr value");
+	rc = tpm_transmit_cmd(chip, 0, "TPM2_PCR_Read");
 	if (rc)
 		return rc;
 
@@ -176,7 +170,7 @@ int tpm2_pcr_read(struct tpm_chip *chip, u32 pcr_idx,
 int tpm2_pcr_extend(struct tpm_chip *chip, u32 pcr_idx,
 		    struct tpm_digest *digests)
 {
-	struct tpm_buf *buf __free(kfree) = NULL;
+	struct tpm_buf *buf = tpm_chip_buf(chip);
 	int rc;
 	int i;
 
@@ -186,15 +180,7 @@ int tpm2_pcr_extend(struct tpm_chip *chip, u32 pcr_idx,
 			return rc;
 	}
 
-	buf = kzalloc(TPM_BUFSIZE, GFP_KERNEL);
-	if (!buf) {
-		if (!disable_pcr_integrity)
-			tpm2_end_auth_session(chip);
-		return -ENOMEM;
-	}
-
-	tpm_buf_init(buf, TPM_BUFSIZE);
-	tpm_buf_reset(buf, TPM2_ST_SESSIONS, TPM2_CC_PCR_EXTEND);
+	tpm_buf_init(buf, TPM_BUFSIZE, TPM2_ST_SESSIONS, TPM2_CC_PCR_EXTEND);
 
 	if (!disable_pcr_integrity) {
 		__be32 pcr_idx_be = cpu_to_be32(pcr_idx);
@@ -222,7 +208,7 @@ int tpm2_pcr_extend(struct tpm_chip *chip, u32 pcr_idx,
 			return rc;
 	}
 
-	rc = tpm_transmit_cmd(chip, buf, 0, "attempting extend a PCR value");
+	rc = tpm_transmit_cmd(chip, 0, "TPM2_PCR_Extend");
 	if (!disable_pcr_integrity)
 		rc = tpm_buf_check_hmac_response(chip, buf, rc);
 
@@ -242,17 +228,17 @@ int tpm2_pcr_extend(struct tpm_chip *chip, u32 pcr_idx,
  */
 int tpm2_get_random(struct tpm_chip *chip, u8 *dest, size_t max)
 {
+	struct tpm_buf *buf = tpm_chip_buf(chip);
 	struct tpm2_get_random_out *out;
 	struct tpm_header *head;
-	u32 recd;
 	u32 num_bytes = max;
-	int err;
-	int total = 0;
-	int retries = 5;
 	u8 *dest_ptr = dest;
+	int retries = 5;
+	int total = 0;
 	off_t offset;
-
-	struct tpm_buf *buf __free(kfree) = NULL;
+	u32 recd;
+	u16 tag;
+	int err;
 
 	if (!num_bytes || max > TPM_MAX_RNG_DATA)
 		return -EINVAL;
@@ -261,27 +247,15 @@ int tpm2_get_random(struct tpm_chip *chip, u8 *dest, size_t max)
 	if (err)
 		return err;
 
-	buf = kzalloc(TPM_BUFSIZE, GFP_KERNEL);
-	if (!buf) {
-		tpm2_end_auth_session(chip);
-		return -ENOMEM;
-	}
+	tag = tpm2_chip_auth(chip) ? TPM2_ST_SESSIONS : TPM2_ST_NO_SESSIONS;
+	tpm_buf_init(buf, TPM_BUFSIZE, tag, TPM2_CC_GET_RANDOM);
 
-	tpm_buf_init(buf, TPM_BUFSIZE);
-
-	do {
-		tpm_buf_reset(buf, TPM2_ST_SESSIONS, TPM2_CC_GET_RANDOM);
-		if (tpm2_chip_auth(chip)) {
+	for (;;) {
+		if (tag == TPM2_ST_SESSIONS)
 			tpm_buf_append_hmac_session(chip, buf,
 						    TPM2_SA_ENCRYPT |
 						    TPM2_SA_CONTINUE_SESSION,
 						    NULL, 0);
-		} else  {
-			offset = buf->handles * 4 + TPM_HEADER_SIZE;
-			head = (struct tpm_header *)buf->data;
-			if (tpm_buf_length(buf) == offset)
-				head->tag = cpu_to_be16(TPM2_ST_NO_SESSIONS);
-		}
 		tpm_buf_append_u16(buf, num_bytes);
 		err = tpm_buf_fill_hmac_session(chip, buf);
 		if (err) {
@@ -289,10 +263,8 @@ int tpm2_get_random(struct tpm_chip *chip, u8 *dest, size_t max)
 			return err;
 		}
 
-		err = tpm_transmit_cmd(chip, buf,
-				       offsetof(struct tpm2_get_random_out,
-						buffer),
-				       "attempting get random");
+		err = tpm_transmit_cmd(chip, offsetof(struct tpm2_get_random_out, buffer),
+				       "TPM2_GetRandom");
 		err = tpm_buf_check_hmac_response(chip, buf, err);
 		if (err) {
 			if (err > 0)
@@ -321,7 +293,10 @@ int tpm2_get_random(struct tpm_chip *chip, u8 *dest, size_t max)
 		dest_ptr += recd;
 		total += recd;
 		num_bytes -= recd;
-	} while (retries-- && total < max);
+		if (!num_bytes || !retries--)
+			break;
+		tpm_buf_reset(buf, tag, TPM2_CC_GET_RANDOM);
+	}
 
 	return total ? total : -EIO;
 }
@@ -333,18 +308,12 @@ int tpm2_get_random(struct tpm_chip *chip, u8 *dest, size_t max)
  */
 void tpm2_flush_context(struct tpm_chip *chip, u32 handle)
 {
-	struct tpm_buf *buf __free(kfree) = kzalloc(TPM_BUFSIZE, GFP_KERNEL);
-	if (!buf) {
-		dev_warn(&chip->dev, "0x%08x was not flushed, out of memory\n",
-			 handle);
-		return;
-	}
+	struct tpm_buf *buf = tpm_chip_buf(chip);
 
-	tpm_buf_init(buf, TPM_BUFSIZE);
-	tpm_buf_reset(buf, TPM2_ST_NO_SESSIONS, TPM2_CC_FLUSH_CONTEXT);
+	tpm_buf_init(buf, TPM_BUFSIZE, TPM2_ST_NO_SESSIONS, TPM2_CC_FLUSH_CONTEXT);
 	tpm_buf_append_u32(buf, handle);
 
-	tpm_transmit_cmd(chip, buf, 0, "flushing context");
+	tpm_transmit_cmd(chip, 0, "TPM2_FlushContext");
 }
 EXPORT_SYMBOL_GPL(tpm2_flush_context);
 
@@ -362,19 +331,15 @@ EXPORT_SYMBOL_GPL(tpm2_flush_context);
 ssize_t tpm2_get_tpm_pt(struct tpm_chip *chip, u32 property_id,  u32 *value,
 			const char *desc)
 {
+	struct tpm_buf *buf = tpm_chip_buf(chip);
 	struct tpm2_get_cap_out *out;
 	int rc;
 
-	struct tpm_buf *buf __free(kfree) = kzalloc(TPM_BUFSIZE, GFP_KERNEL);
-	if (!buf)
-		return -ENOMEM;
-
-	tpm_buf_init(buf, TPM_BUFSIZE);
-	tpm_buf_reset(buf, TPM2_ST_NO_SESSIONS, TPM2_CC_GET_CAPABILITY);
+	tpm_buf_init(buf, TPM_BUFSIZE, TPM2_ST_NO_SESSIONS, TPM2_CC_GET_CAPABILITY);
 	tpm_buf_append_u32(buf, TPM2_CAP_TPM_PROPERTIES);
 	tpm_buf_append_u32(buf, property_id);
 	tpm_buf_append_u32(buf, 1);
-	rc = tpm_transmit_cmd(chip, buf, 0, NULL);
+	rc = tpm_transmit_cmd(chip, 0, NULL);
 	if (!rc) {
 		out = (struct tpm2_get_cap_out *)
 			&buf->data[TPM_HEADER_SIZE];
@@ -405,14 +370,11 @@ EXPORT_SYMBOL_GPL(tpm2_get_tpm_pt);
  */
 void tpm2_shutdown(struct tpm_chip *chip, u16 shutdown_type)
 {
-	struct tpm_buf *buf __free(kfree) = kzalloc(TPM_BUFSIZE, GFP_KERNEL);
-	if (!buf)
-		return;
+	struct tpm_buf *buf = tpm_chip_buf(chip);
 
-	tpm_buf_init(buf, TPM_BUFSIZE);
-	tpm_buf_reset(buf, TPM2_ST_NO_SESSIONS, TPM2_CC_SHUTDOWN);
+	tpm_buf_init(buf, TPM_BUFSIZE, TPM2_ST_NO_SESSIONS, TPM2_CC_SHUTDOWN);
 	tpm_buf_append_u16(buf, shutdown_type);
-	tpm_transmit_cmd(chip, buf, 0, "stopping the TPM");
+	tpm_transmit_cmd(chip, 0, "TPM2_Shutdown");
 }
 
 /**
@@ -430,21 +392,14 @@ void tpm2_shutdown(struct tpm_chip *chip, u16 shutdown_type)
  */
 static int tpm2_do_selftest(struct tpm_chip *chip)
 {
+	struct tpm_buf *buf = tpm_chip_buf(chip);
 	int full;
 	int rc;
 
 	for (full = 0; full < 2; full++) {
-		struct tpm_buf *buf __free(kfree) = NULL;
-
-		buf = kzalloc(TPM_BUFSIZE, GFP_KERNEL);
-		if (!buf)
-			return -ENOMEM;
-
-		tpm_buf_init(buf, TPM_BUFSIZE);
-		tpm_buf_reset(buf, TPM2_ST_NO_SESSIONS, TPM2_CC_SELF_TEST);
+		tpm_buf_init(buf, TPM_BUFSIZE, TPM2_ST_NO_SESSIONS, TPM2_CC_SELF_TEST);
 		tpm_buf_append_u8(buf, full);
-		rc = tpm_transmit_cmd(chip, buf, 0,
-				      "attempting the self test");
+		rc = tpm_transmit_cmd(chip, 0, "TPM2_SelfTest");
 		if (rc == TPM2_RC_TESTING)
 			rc = TPM2_RC_SUCCESS;
 		if (rc == TPM2_RC_INITIALIZE || rc == TPM2_RC_SUCCESS)
@@ -468,19 +423,15 @@ static int tpm2_do_selftest(struct tpm_chip *chip)
  */
 int tpm2_probe(struct tpm_chip *chip)
 {
+	struct tpm_buf *buf = tpm_chip_buf(chip);
 	struct tpm_header *out;
 	int rc;
 
-	struct tpm_buf *buf __free(kfree) = kzalloc(TPM_BUFSIZE, GFP_KERNEL);
-	if (!buf)
-		return -ENOMEM;
-
-	tpm_buf_init(buf, TPM_BUFSIZE);
-	tpm_buf_reset(buf, TPM2_ST_NO_SESSIONS, TPM2_CC_GET_CAPABILITY);
+	tpm_buf_init(buf, TPM_BUFSIZE, TPM2_ST_NO_SESSIONS, TPM2_CC_GET_CAPABILITY);
 	tpm_buf_append_u32(buf, TPM2_CAP_TPM_PROPERTIES);
 	tpm_buf_append_u32(buf, TPM_PT_TOTAL_COMMANDS);
 	tpm_buf_append_u32(buf, 1);
-	rc = tpm_transmit_cmd(chip, buf, 0, NULL);
+	rc = tpm_transmit_cmd(chip, 0, NULL);
 	/* We ignore TPM return codes on purpose. */
 	if (rc >=  0) {
 		out = (struct tpm_header *)buf->data;
@@ -520,30 +471,26 @@ static int tpm2_init_bank_info(struct tpm_chip *chip, u32 bank_index)
 
 ssize_t tpm2_get_pcr_allocation(struct tpm_chip *chip)
 {
+	struct tpm_buf *buf = tpm_chip_buf(chip);
 	struct tpm2_pcr_selection pcr_selection;
-	void *marker;
-	void *end;
-	void *pcr_select_offset;
 	u32 sizeof_pcr_selection;
-	u32 nr_possible_banks;
+	void *pcr_select_offset;
 	u32 nr_alloc_banks = 0;
+	u32 nr_possible_banks;
+	void *marker;
 	u16 hash_alg;
 	u32 rsp_len;
-	int rc;
+	void *end;
 	int i = 0;
+	int rc;
 	int j;
 
-	struct tpm_buf *buf __free(kfree) = kzalloc(TPM_BUFSIZE, GFP_KERNEL);
-	if (!buf)
-		return -ENOMEM;
-
-	tpm_buf_init(buf, TPM_BUFSIZE);
-	tpm_buf_reset(buf, TPM2_ST_NO_SESSIONS, TPM2_CC_GET_CAPABILITY);
+	tpm_buf_init(buf, TPM_BUFSIZE, TPM2_ST_NO_SESSIONS, TPM2_CC_GET_CAPABILITY);
 	tpm_buf_append_u32(buf, TPM2_CAP_PCRS);
 	tpm_buf_append_u32(buf, 0);
 	tpm_buf_append_u32(buf, 1);
 
-	rc = tpm_transmit_cmd(chip, buf, 9, "get tpm pcr allocation");
+	rc = tpm_transmit_cmd(chip, 9, "TPM2_GetCapability(TPM2_CAP_PCRS)");
 	if (rc)
 		return rc;
 
@@ -563,10 +510,8 @@ ssize_t tpm2_get_pcr_allocation(struct tpm_chip *chip)
 	for (i = 0; i < nr_possible_banks; i++) {
 		pcr_select_offset = marker +
 			offsetof(struct tpm2_pcr_selection, size_of_select);
-		if (pcr_select_offset >= end) {
-			rc = -EFAULT;
-			break;
-		}
+		if (pcr_select_offset >= end)
+			return -EFAULT;
 
 		memcpy(&pcr_selection, marker, sizeof(pcr_selection));
 		hash_alg = be16_to_cpu(pcr_selection.hash_alg);
@@ -587,17 +532,10 @@ ssize_t tpm2_get_pcr_allocation(struct tpm_chip *chip)
 			if (j != nr_alloc_banks) {
 				pr_err("tpm: duplicate PCR bank for algorithm 0x%04x\n",
 				       hash_alg);
-				rc = -EIO;
-				break;
+				return -EIO;
 			}
 
-			chip->allocated_banks[nr_alloc_banks].alg_id = hash_alg;
-
-			rc = tpm2_init_bank_info(chip, nr_alloc_banks);
-			if (rc < 0)
-				break;
-
-			nr_alloc_banks++;
+			chip->allocated_banks[nr_alloc_banks++].alg_id = hash_alg;
 		}
 
 		sizeof_pcr_selection = sizeof(pcr_selection.hash_alg) +
@@ -606,20 +544,24 @@ ssize_t tpm2_get_pcr_allocation(struct tpm_chip *chip)
 		marker = marker + sizeof_pcr_selection;
 	}
 
-	chip->nr_allocated_banks = nr_alloc_banks;
+	for (i = 0; i < nr_alloc_banks; i++) {
+		rc = tpm2_init_bank_info(chip, i);
+		if (rc)
+			return rc;
+	}
 
-	return rc;
+	chip->nr_allocated_banks = nr_alloc_banks;
+	return 0;
 }
 
-int tpm2_get_cc_attrs_tbl(struct tpm_chip *chip)
+static int tpm2_get_cc_attrs_tbl(struct tpm_chip *chip)
 {
+	struct tpm_buf *buf = tpm_chip_buf(chip);
 	u32 nr_commands;
 	__be32 *attrs;
 	u32 cc;
-	int i;
 	int rc;
-
-	struct tpm_buf *buf __free(kfree) = NULL;
+	int i;
 
 	rc = tpm2_get_tpm_pt(chip, TPM_PT_TOTAL_COMMANDS, &nr_commands, NULL);
 	if (rc)
@@ -637,19 +579,12 @@ int tpm2_get_cc_attrs_tbl(struct tpm_chip *chip)
 		goto out;
 	}
 
-	buf = kzalloc(TPM_BUFSIZE, GFP_KERNEL);
-	if (!buf) {
-		rc = -ENOMEM;
-		goto out;
-	}
-
-	tpm_buf_init(buf, TPM_BUFSIZE);
-	tpm_buf_reset(buf, TPM2_ST_NO_SESSIONS, TPM2_CC_GET_CAPABILITY);
+	tpm_buf_init(buf, TPM_BUFSIZE, TPM2_ST_NO_SESSIONS, TPM2_CC_GET_CAPABILITY);
 	tpm_buf_append_u32(buf, TPM2_CAP_COMMANDS);
 	tpm_buf_append_u32(buf, TPM2_CC_FIRST);
 	tpm_buf_append_u32(buf, nr_commands);
 
-	rc = tpm_transmit_cmd(chip, buf, 9 + 4 * nr_commands, NULL);
+	rc = tpm_transmit_cmd(chip, 9 + 4 * nr_commands, NULL);
 	if (rc)
 		goto out;
 
@@ -678,7 +613,6 @@ out:
 		rc = -ENODEV;
 	return rc;
 }
-EXPORT_SYMBOL_GPL(tpm2_get_cc_attrs_tbl);
 
 /**
  * tpm2_startup - turn on the TPM
@@ -693,18 +627,13 @@ EXPORT_SYMBOL_GPL(tpm2_get_cc_attrs_tbl);
 
 static int tpm2_startup(struct tpm_chip *chip)
 {
-	struct tpm_buf *buf __free(kfree) = NULL;
+	struct tpm_buf *buf = tpm_chip_buf(chip);
 
 	dev_info(&chip->dev, "starting up the TPM manually\n");
 
-	buf = kzalloc(TPM_BUFSIZE, GFP_KERNEL);
-	if (!buf)
-		return -ENOMEM;
-
-	tpm_buf_init(buf, TPM_BUFSIZE);
-	tpm_buf_reset(buf, TPM2_ST_NO_SESSIONS, TPM2_CC_STARTUP);
+	tpm_buf_init(buf, TPM_BUFSIZE, TPM2_ST_NO_SESSIONS, TPM2_CC_STARTUP);
 	tpm_buf_append_u16(buf, TPM2_SU_CLEAR);
-	return tpm_transmit_cmd(chip, buf, 0, "attempting to start the TPM");
+	return tpm_transmit_cmd(chip, 0, "TPM2_Startup");
 }
 
 /**
@@ -815,9 +744,9 @@ static int name_size(const u8 *name)
  */
 int tpm2_read_public(struct tpm_chip *chip, u32 handle, void *name)
 {
+	struct tpm_buf *buf = tpm_chip_buf(chip);
 	u32 mso = tpm2_handle_mso(handle);
 	off_t offset = TPM_HEADER_SIZE;
-	struct tpm_buf *buf __free(kfree) = NULL;
 	int rc, name_size_alg;
 
 	if (mso != TPM2_MSO_PERSISTENT && mso != TPM2_MSO_VOLATILE &&
@@ -826,15 +755,10 @@ int tpm2_read_public(struct tpm_chip *chip, u32 handle, void *name)
 		return sizeof(u32);
 	}
 
-	buf = kzalloc(TPM_BUFSIZE, GFP_KERNEL);
-	if (!buf)
-		return -ENOMEM;
-
-	tpm_buf_init(buf, TPM_BUFSIZE);
-	tpm_buf_reset(buf, TPM2_ST_NO_SESSIONS, TPM2_CC_READ_PUBLIC);
+	tpm_buf_init(buf, TPM_BUFSIZE, TPM2_ST_NO_SESSIONS, TPM2_CC_READ_PUBLIC);
 	tpm_buf_append_u32(buf, handle);
 
-	rc = tpm_transmit_cmd(chip, buf, 0, "TPM2_ReadPublic");
+	rc = tpm_transmit_cmd(chip, 0, "TPM2_ReadPublic");
 	if (rc)
 		return tpm_ret_to_err(rc);
 

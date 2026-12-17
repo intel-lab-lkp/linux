@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
- * Following copyright information was take from the original file
- * <include/linux/tpm.h> where the definitions were moved from:
+ * The following copyright information comes from <linux/tpm.h>,
+ * where these definitions originally appeared:
  *
  * Copyright (C) 2004,2007,2008 IBM Corporation
  *
@@ -43,10 +43,8 @@ struct tpm_buf {
 	u8 data[];
 };
 
-void tpm_buf_init(struct tpm_buf *buf, u16 buf_size);
-void tpm_buf_init_sized(struct tpm_buf *buf, u16 buf_size);
+void tpm_buf_init(struct tpm_buf *buf, u16 buf_size, u16 tag, u32 ordinal);
 void tpm_buf_reset(struct tpm_buf *buf, u16 tag, u32 ordinal);
-void tpm_buf_reset_sized(struct tpm_buf *buf);
 u16 tpm_buf_length(struct tpm_buf *buf);
 void tpm_buf_append(struct tpm_buf *buf, const u8 *new_data, u16 new_length);
 void tpm_buf_append_u8(struct tpm_buf *buf, const u8 value);
