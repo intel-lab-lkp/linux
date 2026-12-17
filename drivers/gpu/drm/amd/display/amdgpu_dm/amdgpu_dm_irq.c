@@ -1175,13 +1175,6 @@ STATIC_IFN_KUNIT void dm_handle_hpd_rx_offload_work(struct work_struct *work)
 	if (offload_work->data.bytes.device_service_irq.bits.AUTOMATED_TEST) {
 		dc_link_dp_handle_automated_test(dc_link);
 
-		if (aconnector->timing_changed) {
-			/* force connector disconnect and reconnect */
-			force_connector_state(aconnector, DRM_FORCE_OFF);
-			msleep(100);
-			force_connector_state(aconnector, DRM_FORCE_UNSPECIFIED);
-		}
-
 		test_response.bits.ACK = 1;
 
 		core_link_write_dpcd(
@@ -1216,6 +1209,14 @@ STATIC_IFN_KUNIT void dm_handle_hpd_rx_offload_work(struct work_struct *work)
 			dc_link_dp_handle_link_loss(dc_link);
 	}
 	mutex_unlock(&adev->dm.dc_lock);
+
+	if (offload_work->data.bytes.device_service_irq.bits.AUTOMATED_TEST &&
+	    aconnector->timing_changed) {
+		/* force connector disconnect and reconnect */
+		force_connector_state(aconnector, DRM_FORCE_OFF);
+		msleep(100);
+		force_connector_state(aconnector, DRM_FORCE_UNSPECIFIED);
+	}
 
 skip:
 	kfree(offload_work);
