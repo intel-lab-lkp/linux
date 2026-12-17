@@ -418,6 +418,7 @@ static const struct qcom_cc_desc dprx_cc_0_nord_desc = {
 
 static const struct of_device_id dprx_cc_0_nord_match_table[] = {
 	{ .compatible = "qcom,nord-dprxcc0" },
+	{ .compatible = "qcom,seca-dprxcc0" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, dprx_cc_0_nord_match_table);

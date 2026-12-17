@@ -282,11 +282,12 @@ config CLK_NORD_DPRXCC
 	tristate "Nord DPRX Clock Controller"
 	depends on ARM64 || COMPILE_TEST
 	select CLK_NORD_GCC
+	select CLK_SECA_GCC
 	default m if ARCH_QCOM
 	help
 	  Support for the Display Port Receiver (DPRX) clock controller on
-	  Nord devices. The DPRX clock controller provides clocks for the
-	  DPRX core, audio, AHB and video memory paths.
+	  Nord and Seca devices. The DPRX clock controller provides clocks
+	  for the DPRX core, audio, AHB and video memory paths.
 	  Say Y if you want to support DPRX functionality.
 
 config CLK_NORD_GCC
