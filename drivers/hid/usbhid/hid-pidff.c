@@ -1545,6 +1545,9 @@ int hid_pidff_init_with_quirks(struct hid_device *hid, u32 initial_quirks)
 	int max_effects;
 	int error;
 
+	if (!hid_is_usb(hid))
+		return -EINVAL;
+
 	if (list_empty(&hid->inputs)) {
 		hid_err(hid, "no inputs found\n");
 		return -ENODEV;

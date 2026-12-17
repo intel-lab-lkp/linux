@@ -60,6 +60,9 @@ static int universal_pidff_probe(struct hid_device *hdev,
 {
 	int i, error;
 
+	if (!hid_is_usb(hdev))
+		return -EINVAL;
+
 	error = hid_parse(hdev);
 	if (error) {
 		hid_err(hdev, "HID parse failed\n");
