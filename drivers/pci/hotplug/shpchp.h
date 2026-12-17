@@ -86,6 +86,8 @@ struct controller {
 	unsigned long mmio_size;
 	void __iomem *creg;
 	struct timer_list poll_timer;
+	bool poll_mode;
+	bool releasing;
 };
 
 /* Define AMD SHPC ID  */
