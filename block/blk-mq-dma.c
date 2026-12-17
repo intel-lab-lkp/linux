@@ -401,8 +401,7 @@ EXPORT_SYMBOL_GPL(blk_rq_integrity_dma_map_iter_next);
  *
  * Description: Map the integrity vectors in request into a
  * scatterlist.  The scatterlist must be big enough to hold all
- * elements.  I.e. sized using blk_rq_count_integrity_sg() or
- * rq->nr_integrity_segments.
+ * elements.  I.e. sized using rq->nr_integrity_segments.
  */
 int blk_rq_map_integrity_sg(struct request *rq, struct scatterlist *sglist)
 {

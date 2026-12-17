@@ -258,6 +258,7 @@ static inline unsigned int bio_integrity_max_split_bytes(struct bio *bio,
 		return UINT_MAX;
 	return __bio_integrity_max_split_bytes(bio, max_bytes);
 }
+unsigned int bio_integrity_nr_segs(struct request_queue *q, struct bio *bio);
 
 /*
  * Integrity payloads can either be owned by the submitter, in which case
@@ -339,6 +340,11 @@ static inline unsigned int bio_integrity_max_split_bytes(struct bio *bio,
 		unsigned int max_bytes)
 {
 	return UINT_MAX;
+}
+static inline unsigned int bio_integrity_nr_segs(struct request_queue *q,
+		struct bio *bio)
+{
+	return 0;
 }
 #endif /* CONFIG_BLK_DEV_INTEGRITY */
 
