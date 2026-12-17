@@ -396,8 +396,12 @@ void jffs2_dirty_inode(struct inode *inode, int flags)
 int jffs2_do_remount_fs(struct super_block *sb, struct fs_context *fc)
 {
 	struct jffs2_sb_info *c = JFFS2_SB_INFO(sb);
+	bool rdonly = sb_rdonly(sb);
 
-	if (c->flags & JFFS2_SB_FLAG_RO && !sb_rdonly(sb))
+	if (fc->sb_flags_mask & SB_RDONLY)
+		rdonly = !!(fc->sb_flags & SB_RDONLY);
+
+	if (c->flags & JFFS2_SB_FLAG_RO && !rdonly)
 		return -EROFS;
 
 	/* We stop if it was running, then restart if it needs to.
@@ -411,7 +415,7 @@ int jffs2_do_remount_fs(struct super_block *sb, struct fs_context *fc)
 		mutex_unlock(&c->alloc_sem);
 	}
 
-	if (!(fc->sb_flags & SB_RDONLY))
+	if (!rdonly)
 		jffs2_start_garbage_collect_thread(c);
 
 	fc->sb_flags |= SB_NOATIME;
