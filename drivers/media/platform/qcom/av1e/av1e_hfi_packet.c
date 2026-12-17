@@ -258,6 +258,7 @@ int av1e_hfi_build_cmd_buffer(struct av1e_hfi_data *hfi, u8 *scratch, u32 scratc
  *
  *   HFI_PROP_LINEAR_STRIDE_SCANLINE	struct av1e_res_reqs
  *   HFI_CMD_SESSION_GET_SEQ_HEADER	struct av1e_seq_hdr
+ *   HFI_CMD_SESSION_ENC_FRAME		struct av1e_enc_frame
  */
 int av1e_hfi_build_multi_payload(struct av1e_hfi_data *hfi, u8 *scratch, u32 scratch_size,
 				 u32 cmd_prop, const void *payload, u32 sess_id)
@@ -266,6 +267,7 @@ int av1e_hfi_build_multi_payload(struct av1e_hfi_data *hfi, u8 *scratch, u32 scr
 	u32 pkt_size = AV1E_HFI_HEADER_SIZE + AV1E_HFI_PACKET_SIZE;
 	u32 host_flags = HFI_HOST_FLAGS_NONE;
 	const struct av1e_res_reqs *res_req;
+	const struct av1e_enc_frame *frame;
 	const struct av1e_seq_hdr *seq_hdr;
 	u32 payload_info;
 	int ret;
@@ -292,6 +294,27 @@ int av1e_hfi_build_multi_payload(struct av1e_hfi_data *hfi, u8 *scratch, u32 scr
 		pkt->seq_header.seq_header_buff_size = seq_hdr->buff_size;
 		pkt->seq_header.seq_header_done = seq_hdr->done_buff;
 		pkt->seq_header.seq_header_done_size = seq_hdr->done_buff_size;
+		break;
+	case HFI_CMD_SESSION_ENC_FRAME:
+		frame = payload;
+		pkt_size += sizeof(pkt->enc_frame);
+		payload_info = HFI_PAYLOAD_STRUCTURE;
+		host_flags = HFI_HOST_FLAGS_RESPONSE_REQUIRED;
+		memset(&pkt->enc_frame, 0, sizeof(pkt->enc_frame));
+		pkt->enc_frame.size = sizeof(pkt->enc_frame);
+		pkt->enc_frame.pts_hi = upper_32_bits(frame->timestamp);
+		pkt->enc_frame.pts_lo = lower_32_bits(frame->timestamp);
+		memcpy(pkt->enc_frame.input, frame->input, sizeof(frame->input));
+		memcpy(pkt->enc_frame.input_offset, frame->input_offset,
+		       sizeof(frame->input_offset));
+		pkt->enc_frame.output_len = frame->output_len;
+		pkt->enc_frame.output = frame->output;
+		pkt->enc_frame.output_offset = frame->output_offset;
+		pkt->enc_frame.tag = frame->tag;
+		pkt->enc_frame.eos = frame->eos;
+		memcpy(pkt->enc_frame.qp_packed, frame->qp_packed, sizeof(frame->qp_packed));
+		pkt->enc_frame.encode_done_data_size = frame->done_buff_size;
+		pkt->enc_frame.encode_done_data = frame->done_buff;
 		break;
 	default:
 		return -EOPNOTSUPP;

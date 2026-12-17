@@ -166,6 +166,7 @@
 #define HFI_PROP_CODEC_CAPS_RESP_PAYLOAD_SIZE		15
 
 #define HFI_CMD_SESSION_GET_SEQ_HEADER			0x02000001
+#define HFI_CMD_SESSION_ENC_FRAME			0x02000002
 #define HFI_CMD_START_ACTIVE_FENCE			0x02000010
 #define HFI_CMD_CLOSE_ACTIVE_FENCE			0x02000011
 #define HFI_MSG_EVENT_NOTIFY_2				0x02000020
@@ -251,6 +252,47 @@ struct av1e_hfi_cmd_get_seq_header_done {
 	u32 reserved[6];
 };
 
+/* HFI_CMD_SESSION_ENCODE_FRAME_PACKET (HFI_DX_ARCH_VERSION_DX11 layout) */
+struct av1e_hfi_cmd_encode_frame {
+	u32 size;
+	u32 pts_hi;
+	u32 pts_lo;
+	u32 input[4];
+	u32 input_offset[4];
+	u32 output_len;
+	u32 output;
+	u32 output_offset;
+	u32 tag;
+	u32 eos;
+	u32 qp_packed[4];
+	u32 reserved1;
+	u32 encode_done_data_size;
+	u32 encode_done_data;
+	u32 reserved[9];
+};
+
+/* HFI_CMD_SESSION_ENCODE_FRAME_DONE_PACKET (HFI_DX_ARCH_VERSION_DX11 layout) */
+struct av1e_hfi_cmd_encode_frame_done {
+	u32 size;
+	u32 packet_type;
+	u32 session_id;
+	u32 error_type;
+	u32 picture_type;
+	u32 output_len;
+	u32 output_buffer;
+	u32 start_offset;
+	u32 dts_hi;
+	u32 dts_lo;
+	u32 pts_hi;
+	u32 pts_lo;
+	u32 tag;
+	u32 skip_frame;
+	u32 ltr_frame_info;
+	u32 obu_size[42];
+	u32 input_released[4];
+	u32 reserved[3];
+};
+
 /* HFI_EVENT_NOTIFY_DATA */
 struct av1e_hfi_event_notify {
 	u32 size;
@@ -270,8 +312,10 @@ struct av1e_hfi_pkt {
 		u32 payload[16];
 		struct av1e_hfi_cmd_start_active_fence start_fence;
 		struct av1e_hfi_cmd_close_active_fence close_fence;
+		struct av1e_hfi_cmd_encode_frame enc_frame;
 		struct av1e_hfi_buffer buffer;
 		struct av1e_hfi_cmd_get_seq_header seq_header;
+		struct av1e_hfi_cmd_encode_frame_done enc_frame_done;
 		struct av1e_hfi_cmd_get_seq_header_done seq_hdr_done;
 		struct av1e_hfi_event_notify event_notify;
 	};

@@ -11,6 +11,7 @@
 #include <linux/wait.h>
 
 struct av1e_core;
+struct av1e_hfi_cmd_encode_frame_done;
 struct av1e_hfi_pkt;
 struct av1e_session;
 
@@ -24,6 +25,9 @@ enum av1e_session_state {
 	AV1E_SESS_CREATED,
 	AV1E_SESS_STARTING,
 	AV1E_SESS_STARTED,
+	AV1E_SESS_ACTIVE,
+	AV1E_SESS_DRAINING,
+	AV1E_SESS_DRAINED,
 	AV1E_SESS_STOPPING,
 	AV1E_SESS_STOPPED,
 	AV1E_SESS_ERROR,
@@ -62,6 +66,21 @@ struct av1e_seq_hdr {
 	u32 len;
 };
 
+/* Frame encode request (HFI_CMD_SESSION_ENC_FRAME) */
+struct av1e_enc_frame {
+	u64 timestamp;
+	u32 input[4];
+	u32 input_offset[4];
+	u32 output_len;
+	u32 output;
+	u32 output_offset;
+	u32 tag;
+	u32 eos;
+	u32 qp_packed[4];
+	u32 done_buff;
+	u32 done_buff_size;
+};
+
 struct av1e_session_prop {
 	u32 input_width;
 	u32 input_height;
@@ -86,13 +105,29 @@ struct av1e_session_prop {
 	u32 max_qp;
 };
 
+/* Per frame changes */
+struct av1e_dyn_props {
+	bool frame_rate_chng;
+	u32 frame_rate;			/* Q16 */
+	bool bitrate_chng;
+	u32 bitrate;
+	bool inject_key_frame;
+};
+
 /*
  * struct av1e_session_ops - MsgQ events forwarded to the V4L2 instance
  *
+ * @frame_done: HFI_CMD_SESSION_ENC_FRAME done, @error set unless the FW
+ *	reported success. Runs in the IRQ thread.
+ * @drain_done: HFI_CMD_DRAIN done, all frames before it have been returned.
+ *	Runs in the IRQ thread.
  * @error: session or core error. Runs in the IRQ thread with
  *	core->sess_lock held, must not sleep.
  */
 struct av1e_session_ops {
+	void (*frame_done)(struct av1e_session *sess,
+			   const struct av1e_hfi_cmd_encode_frame_done *done, bool error);
+	void (*drain_done)(struct av1e_session *sess);
 	void (*error)(struct av1e_session *sess);
 };
 
@@ -134,6 +169,9 @@ int av1e_session_create(struct av1e_session *sess);
 void av1e_session_destroy(struct av1e_session *sess);
 int av1e_session_start(struct av1e_session *sess);
 int av1e_session_stop(struct av1e_session *sess);
+int av1e_session_process_frame(struct av1e_session *sess, const struct av1e_enc_frame *frame,
+			       struct av1e_dyn_props *dyn);
+int av1e_session_drain(struct av1e_session *sess);
 
 void av1e_session_process_msg_pkt(struct av1e_core *core, struct av1e_hfi_pkt *pkt);
 void av1e_session_process_fence(struct av1e_core *core);

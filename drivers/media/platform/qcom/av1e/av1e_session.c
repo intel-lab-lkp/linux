@@ -304,6 +304,8 @@ static int av1e_session_send_rc_prop(struct av1e_session *sess)
 	if (ret)
 		return ret;
 
+	/* The peak the FW has, a dynamic bitrate is checked against it */
+	p->peak_bitrate = peak;
 	if (peak) {
 		ret = av1e_sess_send(sess, HFI_PROP_TOTAL_PEAK_BITRATE, peak);
 		if (ret)
@@ -415,6 +417,87 @@ static int av1e_session_cmd_stop(struct av1e_session *sess, const void *arg)
 		return ret;
 
 	return av1e_sess_send(sess, HFI_CMD_CLOSE, 0);
+}
+
+static int av1e_session_cmd_drain(struct av1e_session *sess, const void *arg)
+{
+	/* Under core->lock: a STOP submitted before this one wins */
+	if (av1e_session_get_state(sess) != AV1E_SESS_DRAINING)
+		return -EINVAL;
+
+	return av1e_sess_send(sess, HFI_CMD_DRAIN, 0);
+}
+
+struct av1e_session_frame_args {
+	const struct av1e_enc_frame *frame;
+	struct av1e_dyn_props *dyn;
+};
+
+/* Dynamic properties, the subset V4L2 can change while streaming */
+static int av1e_session_send_dyn_props(struct av1e_session *sess, struct av1e_dyn_props *dyn)
+{
+	struct av1e_session_prop *p = &sess->prop;
+	int ret;
+
+	if (dyn->frame_rate_chng) {
+		ret = av1e_sess_send(sess, HFI_PROP_FRAME_RATE, dyn->frame_rate);
+		if (ret)
+			return ret;
+		p->frame_rate = dyn->frame_rate;
+		dyn->frame_rate_chng = false;
+	}
+
+	if (dyn->bitrate_chng && p->rc_mode != AV1E_RC_QUALITY) {
+		/* Raised first, the FW never has a bitrate above the peak */
+		if (dyn->bitrate > p->peak_bitrate) {
+			ret = av1e_sess_send(sess, HFI_PROP_TOTAL_PEAK_BITRATE, dyn->bitrate);
+			if (ret)
+				return ret;
+			p->peak_bitrate = dyn->bitrate;
+		}
+
+		ret = av1e_sess_send(sess, HFI_PROP_TOTAL_BITRATE, dyn->bitrate);
+		if (ret)
+			return ret;
+		p->bitrate = dyn->bitrate;
+	}
+	dyn->bitrate_chng = false;
+
+	if (dyn->inject_key_frame) {
+		ret = av1e_sess_send(sess, HFI_PROP_REQUEST_SYNC_FRAME,
+				     HFI_SYNC_FRAME_REQUEST_WITH_PREFIX_SEQ_HDR);
+		if (ret)
+			return ret;
+		dyn->inject_key_frame = false;
+	}
+
+	return 0;
+}
+
+/* Frames and drains are accepted from STARTED until the session stops or fails */
+static bool av1e_session_can_encode(enum av1e_session_state state)
+{
+	return state == AV1E_SESS_STARTED || state == AV1E_SESS_ACTIVE ||
+	       state == AV1E_SESS_DRAINED;
+}
+
+static int av1e_session_cmd_frame(struct av1e_session *sess, const void *arg)
+{
+	const struct av1e_session_frame_args *args = arg;
+	int ret;
+
+	/* Under core->lock: a STOP submitted before this one wins */
+	if (!av1e_session_can_encode(av1e_session_get_state(sess)))
+		return -EINVAL;
+
+	if (args->dyn) {
+		ret = av1e_session_send_dyn_props(sess, args->dyn);
+		if (ret)
+			return ret;
+	}
+
+	return av1e_hfi_send_multi_payload(sess->core, HFI_CMD_SESSION_ENC_FRAME, args->frame,
+					   sess->id);
 }
 
 /*
@@ -755,6 +838,56 @@ int av1e_session_stop(struct av1e_session *sess)
 	return ret;
 }
 
+int av1e_session_process_frame(struct av1e_session *sess, const struct av1e_enc_frame *frame,
+			       struct av1e_dyn_props *dyn)
+{
+	struct av1e_session_frame_args args = { .frame = frame, .dyn = dyn };
+	int ret;
+
+	if (!av1e_session_can_encode(av1e_session_get_state(sess)))
+		return -EINVAL;
+
+	ret = av1e_session_submit(sess, av1e_session_cmd_frame, &args);
+	if (ret)
+		return ret;
+
+	spin_lock(&sess->core->sess_lock);
+	if (sess->state == AV1E_SESS_STARTED || sess->state == AV1E_SESS_DRAINED)
+		sess->state = AV1E_SESS_ACTIVE;
+	spin_unlock(&sess->core->sess_lock);
+
+	return 0;
+}
+
+int av1e_session_drain(struct av1e_session *sess)
+{
+	enum av1e_session_state prev;
+	bool can_drain;
+	int ret;
+
+	spin_lock(&sess->core->sess_lock);
+	prev = sess->state;
+	can_drain = av1e_session_can_encode(prev);
+	if (can_drain)
+		sess->state = AV1E_SESS_DRAINING;
+	spin_unlock(&sess->core->sess_lock);
+
+	if (!can_drain)
+		return -EINVAL;
+
+	ret = av1e_session_submit(sess, av1e_session_cmd_drain, NULL);
+
+	/* A stop, an error or the DRAIN response since then keeps its state */
+	spin_lock(&sess->core->sess_lock);
+	if (ret && sess->state == AV1E_SESS_DRAINING)
+		sess->state = prev;
+	spin_unlock(&sess->core->sess_lock);
+	if (ret)
+		wake_up_all(&sess->state_wq);
+
+	return ret;
+}
+
 /* Fence completion: wake the submitters that wait for space or for a fence */
 void av1e_session_process_fence(struct av1e_core *core)
 {
@@ -862,6 +995,24 @@ void av1e_session_process_msg_pkt(struct av1e_core *core, struct av1e_hfi_pkt *p
 	dev_dbg(core->dev, "MsgQ: session %u type 0x%08x flags 0x%x\n", sess_id, type, flags);
 
 	switch (type) {
+	case HFI_CMD_SESSION_ENC_FRAME:
+		if (!av1e_session_pkt_has(pkt, offsetof(struct av1e_hfi_cmd_encode_frame_done,
+							reserved))) {
+			dev_err(core->dev, "session %u: short ENC_FRAME done %u\n", sess_id,
+				pkt->header.size);
+			av1e_session_error(sess);
+			break;
+		}
+		if (!ok)
+			dev_err(core->dev, "session %u: encode error 0x%x flags 0x%x tag %u\n",
+				sess_id, pkt->enc_frame_done.error_type, flags,
+				pkt->enc_frame_done.tag);
+		if (sess->ops && sess->ops->frame_done)
+			sess->ops->frame_done(sess, &pkt->enc_frame_done, !ok);
+		/* The buffer is returned first, then a broken session fails */
+		if (flags & (HFI_FW_FLAGS_SESSION_ERROR | HFI_FW_FLAGS_SYSTEM_ERROR))
+			av1e_session_error(sess);
+		break;
 	case HFI_CMD_SESSION_GET_SEQ_HEADER:
 		if (!av1e_session_pkt_has(pkt, sizeof(pkt->seq_hdr_done))) {
 			dev_err(core->dev, "session %u: short seq header reply, flags 0x%x\n",
@@ -877,6 +1028,21 @@ void av1e_session_process_msg_pkt(struct av1e_core *core, struct av1e_hfi_pkt *p
 						  sess->seq_hdr.buff_size));
 		dev_dbg(core->dev, "session %u: seq header %u bytes\n", sess_id,
 			sess->seq_hdr.len);
+		break;
+	case HFI_CMD_DRAIN:
+		if (!ok) {
+			av1e_session_error(sess);
+			break;
+		}
+		if (!av1e_session_transition(sess, AV1E_SESS_DRAINING, AV1E_SESS_DRAINED)) {
+			/* A stop ends the drain, the FW still answers it */
+			enum av1e_session_state state = av1e_session_get_state(sess);
+
+			if (state != AV1E_SESS_STOPPING && state != AV1E_SESS_STOPPED)
+				dev_warn(core->dev, "session %u: unexpected drain done\n", sess_id);
+		}
+		if (sess->ops && sess->ops->drain_done)
+			sess->ops->drain_done(sess);
 		break;
 	case HFI_CMD_OPEN:
 		if (!ok)
