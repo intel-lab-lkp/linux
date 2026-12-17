@@ -30,6 +30,9 @@ struct tpm2_key_context {
 	u32 parent;
 	u32 pub_len;
 	u32 priv_len;
+	u32 handle;
+	u16 name_size;
+	u8 name[TPM2_MAX_NAME_SIZE];
 	struct tpm2_policy *policy;
 };
 
@@ -57,5 +60,6 @@ static inline int tpm2_key_der_u32(const u8 *v, size_t vlen, u32 *out)
 }
 
 int tpm2_policy_verify(const struct tpm2_key_context *ctx);
+int tpm2_policy_run(struct tpm_chip *chip, const struct tpm2_policy *policy, u32 handle);
 
 #endif /* TRUSTED_TPM2_POLICY_H */
