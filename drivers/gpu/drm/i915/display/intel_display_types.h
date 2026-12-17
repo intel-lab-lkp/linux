@@ -1586,7 +1586,7 @@ struct intel_crtc {
 		ktime_t start_vbl_time;
 		int min_vbl, max_vbl;
 		int scanline_start;
-#ifdef CONFIG_DRM_I915_DEBUG_VBLANK_EVADE
+#if IS_ENABLED(CONFIG_DRM_INTEL_DISPLAY_DEBUG_VBLANK_EVADE)
 		struct {
 			u64 min;
 			u64 max;

@@ -201,6 +201,7 @@ void intel_overlay_reset(struct intel_display *display)
 
 	intel_parent_overlay_reset(display);
 }
+EXPORT_SYMBOL_NS(intel_overlay_reset, "INTEL_DISPLAY");
 
 static int packed_depth_bytes(u32 format)
 {
@@ -868,6 +869,7 @@ out_unlock:
 
 	return ret;
 }
+EXPORT_SYMBOL_NS(intel_overlay_put_image_ioctl, "INTEL_DISPLAY");
 
 static void update_reg_attrs(struct intel_overlay *overlay,
 			     struct overlay_registers __iomem *regs)
@@ -996,6 +998,7 @@ out_unlock:
 
 	return ret;
 }
+EXPORT_SYMBOL_NS(intel_overlay_attrs_ioctl, "INTEL_DISPLAY");
 
 void intel_overlay_setup(struct intel_display *display)
 {
@@ -1038,6 +1041,7 @@ bool intel_overlay_available(struct intel_display *display)
 {
 	return display->overlay;
 }
+EXPORT_SYMBOL_NS(intel_overlay_available, "INTEL_DISPLAY");
 
 void intel_overlay_cleanup(struct intel_display *display)
 {

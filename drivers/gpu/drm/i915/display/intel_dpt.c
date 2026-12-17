@@ -63,6 +63,7 @@ void intel_dpt_suspend(struct intel_display *display)
 
 	mutex_unlock(&display->drm->mode_config.fb_lock);
 }
+EXPORT_SYMBOL_NS(intel_dpt_suspend, "INTEL_DISPLAY");
 
 /**
  * intel_dpt_resume - restore the memory mapping for all DPT FBs during system resume
@@ -92,3 +93,4 @@ void intel_dpt_resume(struct intel_display *display)
 	}
 	mutex_unlock(&display->drm->mode_config.fb_lock);
 }
+EXPORT_SYMBOL_NS(intel_dpt_resume, "INTEL_DISPLAY");

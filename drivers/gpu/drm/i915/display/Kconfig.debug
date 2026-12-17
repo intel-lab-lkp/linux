@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Copyright © 2026 Intel Corporation
+
+config DRM_INTEL_DISPLAY_KUNIT_TEST
+	tristate "Enable Intel display KUnit tests" if !KUNIT_ALL_TESTS
+	depends on KUNIT
+	default KUNIT_ALL_TESTS
+	help
+	  Choose this option to allow the driver to perform selftests under
+	  the kunit framework
+
+	  Recommended for driver developers only.
+
+	  If in doubt, say "N".
+
+config DRM_INTEL_DISPLAY_DEBUG_MMIO
+	bool "Always insert extra checks around mmio access by default"
+	default DRM_I915_DEBUG_MMIO
+	help
+	  By default, always enables the extra sanity checks (extra register
+	  reads) around every mmio (register) access that will slow the system
+	  down. This sets the default value of intel-display.mmio_debug to -1 and can
+	  be overridden at module load.
+
+	  Recommended for driver developers only.
+
+	  If in doubt, say "N".
+
+config DRM_INTEL_DISPLAY_DEBUG_VBLANK_EVADE
+	bool "Enable extra debug warnings for vblank evasion"
+	default DRM_I915_DEBUG_VBLANK_EVADE
+	help
+	  Choose this option to turn on extra debug warnings for the
+	  vblank evade mechanism. This gives a warning every time the
+	  the deadline allotted for the vblank evade critical section
+	  is exceeded, even if there isn't an actual risk of missing
+	  the vblank.
+
+	  Recommended for driver developers only.
+
+	  If in doubt, say "N".

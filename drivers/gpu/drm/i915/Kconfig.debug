@@ -45,7 +45,7 @@ config DRM_I915_DEBUG
 	select STACKDEPOT
 	select STACKTRACE
 	select DRM_DISPLAY_DP_AUX_CHARDEV
-	select DRM_DISPLAY_DP_TUNNEL_STATE_DEBUG if DRM_I915_DP_TUNNEL
+	select DRM_DISPLAY_DP_TUNNEL_STATE_DEBUG if DRM_INTEL_DISPLAY_DP_TUNNEL
 	select X86_MSR # used by igt/pm_rpm
 	select DRM_VGEM # used by igt/prime_vgem (dmabuf interop checks)
 	select DRM_DEBUG_MM if DRM=y
@@ -56,7 +56,7 @@ config DRM_I915_DEBUG
 	select DRM_I915_WERROR
 	select DRM_I915_DEBUG_GEM
 	select DRM_I915_DEBUG_GEM_ONCE
-	select DRM_I915_DEBUG_MMIO
+	select DRM_INTEL_DISPLAY_DEBUG_MMIO
 	select DRM_I915_DEBUG_RUNTIME_PM
 	select DRM_I915_DEBUG_WAKEREF
 	select DRM_I915_SW_FENCE_DEBUG_OBJECTS
@@ -65,19 +65,6 @@ config DRM_I915_DEBUG
 	help
 	  Choose this option to turn on extra driver debugging that may affect
 	  performance but will catch some internal issues.
-
-	  Recommended for driver developers only.
-
-	  If in doubt, say "N".
-
-config DRM_I915_DEBUG_MMIO
-	bool "Always insert extra checks around mmio access by default"
-	default n
-	help
-	  By default, always enables the extra sanity checks (extra register
-	  reads) around every mmio (register) access that will slow the system
-	  down. This sets the default value of i915.mmio_debug to -1 and can
-	  be overridden at module load.
 
 	  Recommended for driver developers only.
 
@@ -240,21 +227,6 @@ config DRM_I915_LOW_LEVEL_TRACEPOINTS
 	  Choose this option to turn on low level request tracing events.
 	  This provides the ability to precisely monitor engine utilisation
 	  and also analyze the request dependency resolving timeline.
-
-	  Recommended for driver developers only.
-
-	  If in doubt, say "N".
-
-config DRM_I915_DEBUG_VBLANK_EVADE
-	bool "Enable extra debug warnings for vblank evasion"
-	depends on DRM_I915
-	default n
-	help
-	  Choose this option to turn on extra debug warnings for the
-	  vblank evade mechanism. This gives a warning every time the
-	  the deadline allotted for the vblank evade critical section
-	  is exceeded, even if there isn't an actual risk of missing
-	  the vblank.
 
 	  Recommended for driver developers only.
 

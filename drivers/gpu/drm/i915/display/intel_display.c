@@ -748,6 +748,7 @@ bool intel_has_pending_fb_unpin(struct intel_display *display)
 
 	return false;
 }
+EXPORT_SYMBOL_NS(intel_has_pending_fb_unpin, "INTEL_DISPLAY");
 
 /* FIXME: remove this and just flush the cleanup wq where appropriate */
 void intel_display_flush_cleanup_work(struct intel_display *display)
@@ -770,6 +771,7 @@ void intel_display_flush_cleanup_work(struct intel_display *display)
 		}
 	}
 }
+EXPORT_SYMBOL_NS(intel_display_flush_cleanup_work, "INTEL_DISPLAY");
 
 /*
  * Finds the encoder associated with the given CRTC. This can only be

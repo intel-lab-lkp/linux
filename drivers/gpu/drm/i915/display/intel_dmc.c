@@ -1549,6 +1549,7 @@ void intel_dmc_suspend(struct intel_display *display)
 	if (!intel_dmc_has_payload(display))
 		intel_dmc_runtime_pm_put(display);
 }
+EXPORT_SYMBOL_NS(intel_dmc_suspend, "INTEL_DISPLAY");
 
 void intel_dmc_wait_fw_load(struct intel_display *display)
 {
@@ -1580,6 +1581,7 @@ void intel_dmc_resume(struct intel_display *display)
 	if (!intel_dmc_has_payload(display))
 		intel_dmc_runtime_pm_get(display);
 }
+EXPORT_SYMBOL_NS(intel_dmc_resume, "INTEL_DISPLAY");
 
 /**
  * intel_dmc_fini() - unload the DMC firmware.

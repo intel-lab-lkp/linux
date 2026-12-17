@@ -22,12 +22,14 @@ bool intel_display_reset_supported(struct intel_display *display)
 {
 	return display && HAS_DISPLAY(display);
 }
+EXPORT_SYMBOL_NS(intel_display_reset_supported, "INTEL_DISPLAY");
 
 bool intel_display_reset_test(struct intel_display *display)
 {
 	return display && HAS_DISPLAY(display) &&
 		display->params.force_reset_modeset_test;
 }
+EXPORT_SYMBOL_NS(intel_display_reset_test, "INTEL_DISPLAY");
 
 void intel_display_reset_prepare(struct intel_display *display)
 {
@@ -72,6 +74,7 @@ void intel_display_reset_prepare(struct intel_display *display)
 	display->restore.modeset_state = state;
 	state->acquire_ctx = ctx;
 }
+EXPORT_SYMBOL_NS(intel_display_reset_prepare, "INTEL_DISPLAY");
 
 void intel_display_reset_finish(struct intel_display *display, bool test_only)
 {
@@ -117,6 +120,7 @@ unlock:
 	drm_modeset_acquire_fini(ctx);
 	mutex_unlock(&display->drm->mode_config.mutex);
 }
+EXPORT_SYMBOL_NS(intel_display_reset_finish, "INTEL_DISPLAY");
 
 void intel_display_reset_debugfs_register(struct intel_display *display)
 {

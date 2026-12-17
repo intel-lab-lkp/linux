@@ -738,6 +738,7 @@ struct ref_tracker *intel_display_power_get(struct intel_display *display,
 
 	return wakeref;
 }
+EXPORT_SYMBOL_NS(intel_display_power_get, "INTEL_DISPLAY");
 
 /**
  * intel_display_power_get_if_enabled - grab a reference for an enabled display power domain
@@ -962,6 +963,7 @@ out_verify:
 
 	intel_display_rpm_put(display, wakeref);
 }
+EXPORT_SYMBOL_NS(__intel_display_power_put_async, "INTEL_DISPLAY");
 
 /**
  * intel_display_power_flush_work - flushes the async display power disabling work
@@ -1237,6 +1239,7 @@ void intel_display_power_cleanup(struct intel_display *display)
 {
 	intel_display_power_map_cleanup(&display->power.domains);
 }
+EXPORT_SYMBOL_NS(intel_display_power_cleanup, "INTEL_DISPLAY");
 
 static void intel_power_domains_sync_hw(struct intel_display *display)
 {

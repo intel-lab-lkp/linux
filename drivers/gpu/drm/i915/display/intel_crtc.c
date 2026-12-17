@@ -486,6 +486,7 @@ int intel_crtc_get_pipe_from_crtc_id_ioctl(struct drm_device *dev, void *data,
 
 	return 0;
 }
+EXPORT_SYMBOL_NS(intel_crtc_get_pipe_from_crtc_id_ioctl, "INTEL_DISPLAY");
 
 static bool intel_crtc_needs_vblank_work(const struct intel_crtc_state *crtc_state)
 {
@@ -656,7 +657,7 @@ irq_disable:
 	local_irq_disable();
 }
 
-#if IS_ENABLED(CONFIG_DRM_I915_DEBUG_VBLANK_EVADE)
+#if IS_ENABLED(CONFIG_DRM_INTEL_DISPLAY_DEBUG_VBLANK_EVADE)
 static void dbg_vblank_evade(struct intel_crtc *crtc, ktime_t end)
 {
 	u64 delta = ktime_to_ns(ktime_sub(end, crtc->debug.start_vbl_time));

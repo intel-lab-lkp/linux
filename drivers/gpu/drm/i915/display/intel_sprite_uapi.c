@@ -126,3 +126,4 @@ out:
 	drm_modeset_acquire_fini(&ctx);
 	return ret;
 }
+EXPORT_SYMBOL_NS(intel_sprite_set_colorkey_ioctl, "INTEL_DISPLAY");

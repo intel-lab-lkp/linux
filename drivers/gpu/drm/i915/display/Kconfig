@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Copyright © 2026 Intel Corporation
+
+config DRM_INTEL_DISPLAY
+	tristate "Enable Intel display support for i915 and xe drivers"
+	depends on DRM
+	depends on PCI
+	depends on HAS_IOPORT
+	default m
+	help
+	  Display support for the i915 and xe drivers across all hardware
+	  platforms they support.
+
+	  Mandatory for i915, optional for xe. Choose this option if you need
+	  the i915 driver, or the xe driver with display support.
+
+	  If in doubt, say "M".
+
+config DRM_INTEL_DISPLAY_DP_TUNNEL
+	bool "Enable Intel display DP tunnel support"
+	depends on DRM_INTEL_DISPLAY
+	depends on USB4
+	select DRM_DISPLAY_DP_TUNNEL
+	default DRM_I915_DP_TUNNEL || DRM_XE_DP_TUNNEL
+	help
+	  Choose this option to detect DP tunnels and enable the Bandwidth
+	  Allocation mode for such tunnels. This allows using the maximum
+	  resolution allowed by the link BW on all displays sharing the
+	  link BW, for instance on a Thunderbolt link.
+
+	  If in doubt, say "Y".
+
+menu "Intel display developer options"
+	depends on DRM_INTEL_DISPLAY
+	depends on EXPERT
+	source "drivers/gpu/drm/i915/display/Kconfig.debug"
+endmenu

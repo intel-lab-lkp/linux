@@ -439,6 +439,7 @@ out_unlock:
 
 	return ret;
 }
+EXPORT_SYMBOL_NS(intel_fbdev_driver_fbdev_probe, "INTEL_DISPLAY");
 
 /*
  * Build an intel_fbdev struct using a BIOS allocated framebuffer, if possible.

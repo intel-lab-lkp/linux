@@ -1813,6 +1813,7 @@ void intel_pps_unlock_regs_wa(struct intel_display *display)
 		intel_de_rmw(display, PP_CONTROL(display, pps_idx),
 			     PANEL_UNLOCK_MASK, PANEL_UNLOCK_REGS);
 }
+EXPORT_SYMBOL_NS(intel_pps_unlock_regs_wa, "INTEL_DISPLAY");
 
 void intel_pps_setup(struct intel_display *display)
 {

@@ -2264,12 +2264,12 @@ void intel_fbc_read_underrun_dbg_info(struct intel_display *display,
 
 /*
  * The DDX driver changes its behavior depending on the value it reads from
- * i915.enable_fbc, so sanitize it by translating the default value into either
- * 0 or 1 in order to allow it to know what's going on.
+ * intel_display.enable_fbc, so sanitize it by translating the default value
+ * into either 0 or 1 in order to allow it to know what's going on.
  *
  * Notice that this is done at driver initialization and we still allow user
  * space to change the value during runtime without sanitizing it again. IGT
- * relies on being able to change i915.enable_fbc at runtime.
+ * relies on being able to change intel_display.enable_fbc at runtime.
  */
 static int intel_sanitize_fbc_option(struct intel_display *display)
 {

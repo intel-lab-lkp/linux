@@ -223,6 +223,7 @@ intel_gmbus_reset(struct intel_display *display)
 	intel_de_write_fw(display, GMBUS0(display), 0);
 	intel_de_write_fw(display, GMBUS4(display), 0);
 }
+EXPORT_SYMBOL_NS(intel_gmbus_reset, "INTEL_DISPLAY");
 
 static void pnv_gmbus_clock_gating(struct intel_display *display,
 				   bool enable)

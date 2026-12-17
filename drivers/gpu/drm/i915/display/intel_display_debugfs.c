@@ -433,7 +433,7 @@ static void intel_scaler_info(struct drm_printer *p, struct intel_crtc *crtc)
 	}
 }
 
-#if IS_ENABLED(CONFIG_DRM_I915_DEBUG_VBLANK_EVADE)
+#if IS_ENABLED(CONFIG_DRM_INTEL_DISPLAY_DEBUG_VBLANK_EVADE)
 static void crtc_updates_info(struct drm_printer *p,
 			      struct intel_crtc *crtc,
 			      int indent)

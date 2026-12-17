@@ -78,6 +78,7 @@ void i9xx_display_sr_save(struct intel_display *display)
 
 	i9xx_display_save_swf(display);
 }
+EXPORT_SYMBOL_NS(i9xx_display_sr_save, "INTEL_DISPLAY");
 
 void i9xx_display_sr_restore(struct intel_display *display)
 {
@@ -95,3 +96,4 @@ void i9xx_display_sr_restore(struct intel_display *display)
 	if (DISPLAY_VER(display) <= 4)
 		intel_de_write(display, DSPARB(display), display->restore.saveDSPARB);
 }
+EXPORT_SYMBOL_NS(i9xx_display_sr_restore, "INTEL_DISPLAY");

@@ -306,7 +306,7 @@ bool intel_de_arm_unclaimed_mmio_detection(struct intel_display *display)
 		drm_dbg_kms(display->drm,
 			    "Unclaimed register detected, "
 			    "enabling oneshot unclaimed register reporting. "
-			    "Please use i915.mmio_debug=1 for more information.\n");
+			    "Please use intel_display.mmio_debug=1 for more information.\n");
 		WRITE_ONCE(display->mmio.mmio_debug_oneshot, true);
 	}
 

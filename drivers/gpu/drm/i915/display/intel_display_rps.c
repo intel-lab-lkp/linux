@@ -95,6 +95,7 @@ void ilk_display_rps_enable(struct intel_display *display)
 	ilk_enable_display_irq(display, DE_PCU_EVENT);
 	spin_unlock(&display->irq.lock);
 }
+EXPORT_SYMBOL_NS(ilk_display_rps_enable, "INTEL_DISPLAY");
 
 void ilk_display_rps_disable(struct intel_display *display)
 {
@@ -102,6 +103,7 @@ void ilk_display_rps_disable(struct intel_display *display)
 	ilk_disable_display_irq(display, DE_PCU_EVENT);
 	spin_unlock(&display->irq.lock);
 }
+EXPORT_SYMBOL_NS(ilk_display_rps_disable, "INTEL_DISPLAY");
 
 void ilk_display_rps_irq_handler(struct intel_display *display)
 {
