@@ -62,6 +62,9 @@ config HDMI
 
 endif # HAS_IOMEM
 
+# Deliberately outside of if HAS_IOMEM to not generate dependencies
+source "drivers/gpu/drm/Kconfig.transitional"
+
 config FIRMWARE_EDID
 	bool "Enable firmware EDID"
 	depends on EFI_GENERIC_STUB || X86

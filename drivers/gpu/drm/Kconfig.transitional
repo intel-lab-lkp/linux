@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-only
+
+# Kconfig file for storing temporary and transitional drm subsystem Kconfig
+# symbols. Sourced unconditionally from drivers/video/Kconfig, because
+# conditional sourcing turns into dependencies, which transitional symbols can't
+# have.
