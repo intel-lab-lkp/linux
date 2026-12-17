@@ -588,6 +588,23 @@ static inline pmd_t pmd_mkwrite_novma(pmd_t pmd)
 pmd_t pmd_mkwrite(pmd_t pmd, struct vm_area_struct *vma);
 #define pmd_mkwrite pmd_mkwrite
 
+#ifdef CONFIG_PARTIAL_THP
+static inline unsigned long pmd_partial_thp(pmd_t pmd)
+{
+	return pmd_flags(pmd) & _PAGE_PARTIAL_THP;
+}
+
+static inline pmd_t pmd_mk_partthp(pmd_t pmd)
+{
+	return pmd_set_flags(pmd, _PAGE_PARTIAL_THP);
+}
+
+static inline pmd_t pmd_clear_partial(pmd_t pmd)
+{
+	return pmd_clear_flags(pmd, _PAGE_PARTIAL_THP);
+}
+#endif /* CONFIG_PARTIAL_THP */
+
 /* See comments above mksaveddirty_shift() */
 static inline pud_t pud_mksaveddirty(pud_t pud)
 {
@@ -1024,7 +1041,11 @@ static inline unsigned long pmd_page_vaddr(pmd_t pmd)
 
 static inline int pmd_bad(pmd_t pmd)
 {
+#ifdef CONFIG_PARTIAL_THP
+	return (pmd_flags(pmd) & ~(_PAGE_USER | _PAGE_ACCESSED |  _PAGE_PARTIAL_THP)) !=
+#else
 	return (pmd_flags(pmd) & ~(_PAGE_USER | _PAGE_ACCESSED)) !=
+#endif
 	       (_KERNPG_TABLE & ~_PAGE_ACCESSED);
 }
 

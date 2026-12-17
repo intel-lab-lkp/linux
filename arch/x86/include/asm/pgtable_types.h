@@ -126,6 +126,11 @@
 #define _PAGE_SOFTW4	(_AT(pteval_t, 0))
 #endif
 
+#ifdef CONFIG_PARTIAL_THP
+#define _PAGE_PARTIAL_THP	(_AT(pteval_t, 1) << _PAGE_BIT_SOFTW4)
+#else
+#define _PAGE_PARTIAL_THP	(_AT(pteval_t, 0))
+#endif
 /*
  * The hardware requires shadow stack to be Write=0,Dirty=1. However,
  * there are valid cases where the kernel might create read-only PTEs that

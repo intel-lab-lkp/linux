@@ -123,6 +123,9 @@ enum pageflags {
 #ifdef CONFIG_ARCH_USES_PG_ARCH_3
 	PG_arch_3,
 #endif
+#ifdef CONFIG_PARTIAL_THP
+	PG_partial_thp,
+#endif
 	__NR_PAGEFLAGS,
 
 	PG_readahead = PG_reclaim,

@@ -867,11 +867,27 @@ choice
 	  memory footprint of applications without a guaranteed
 	  benefit.
 
+	config PARTIAL_THP
+		bool "partial"
+	help
+	  When enabled, on the first anonymous page fault in a PMD range
+	  where the VMA is 2M-aligned, the kernel will allocate a single
+	  PMD-sized (2M) compound page, split it into 512 individual 4K
+	  pages, wait for all 512 pages to be mapped, then transfer them
+	  into a huge pmd; pages can also be reclaimed by deferred shrink.
+
+	  This improves physical memory contiguity for anonymous mappings
+	  while retaining normal 4K PTE granularity, which is compatible
+	  with swap, migration, mprotect, and other per-page operations.
+
+	  If unsure, say N.
+
 	config TRANSPARENT_HUGEPAGE_NEVER
 		bool "never"
 	help
 	  Disable Transparent Hugepage by default. It can still be
 	  enabled at runtime via sysfs.
+
 endchoice
 
 choice

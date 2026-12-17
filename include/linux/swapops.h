@@ -167,6 +167,13 @@ static inline swp_entry_t make_device_exclusive_entry(pgoff_t offset)
 
 #endif /* CONFIG_DEVICE_PRIVATE */
 
+#ifdef CONFIG_PARTIAL_THP
+static inline swp_entry_t make_thp_partial_private_entry(pgoff_t offset)
+{
+	return swp_entry(SWP_THP_PARTIAL_FLAG, offset);
+}
+#endif
+
 #ifdef CONFIG_MIGRATION
 
 static inline swp_entry_t make_readable_migration_entry(pgoff_t offset)
@@ -249,6 +256,19 @@ static inline swp_entry_t make_migration_entry_dirty(swp_entry_t entry)
 }
 
 #endif	/* CONFIG_MIGRATION */
+
+#ifdef CONFIG_PARTIAL_THP
+/**
+ * softleaf_is_thp_partial() - Is this leaf entry a partial THP placeholder?
+ * @entry: Leaf entry.
+ *
+ * Returns: true if the leaf entry is a partial THP entry, otherwise false.
+ */
+static inline bool softleaf_is_thp_partial(swp_entry_t entry)
+{
+	return swp_type(entry) == SWP_THP_PARTIAL_FLAG;
+}
+#endif
 
 #ifdef CONFIG_MEMORY_FAILURE
 

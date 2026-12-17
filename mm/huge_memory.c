@@ -90,6 +90,7 @@ static struct shrinker *huge_zero_folio_shrinker;
 unsigned long huge_anon_orders_always __read_mostly;
 unsigned long huge_anon_orders_madvise __read_mostly;
 unsigned long huge_anon_orders_inherit __read_mostly;
+unsigned long huge_anon_orders_partial __read_mostly;
 static bool anon_orders_configured __initdata;
 
 static inline bool file_thp_enabled(const struct vm_area_struct *vma)
@@ -421,12 +422,29 @@ static ssize_t enabled_show(struct kobject *kobj,
 	const char *output;
 
 	if (test_bit(TRANSPARENT_HUGEPAGE_FLAG, &transparent_hugepage_flags))
+#ifdef CONFIG_PARTIAL_THP
+		output = "partial [always] madvise never";
+#else
 		output = "[always] madvise never";
+#endif
 	else if (test_bit(TRANSPARENT_HUGEPAGE_REQ_MADV_FLAG,
 			  &transparent_hugepage_flags))
+#ifdef CONFIG_PARTIAL_THP
+		output = "partial always [madvise] never";
+#else
 		output = "always [madvise] never";
+#endif
+#ifdef CONFIG_PARTIAL_THP
+	else if (test_bit(TRANSPARENT_HUGEPAGE_PARTIAL_MAPPED_FLAG,
+			  &transparent_hugepage_flags))
+		output = "[partial] always madvise never";
+#endif
 	else
+#ifdef CONFIG_PARTIAL_THP
+		output = "partial always madvise [never]";
+#else
 		output = "always madvise [never]";
+#endif
 
 	return sysfs_emit(buf, "%s\n", output);
 }
@@ -448,13 +466,22 @@ static const char * const anon_enabled_mode_strings[] = {
 enum global_enabled_mode {
 	GLOBAL_ENABLED_ALWAYS	= 0,
 	GLOBAL_ENABLED_MADVISE	= 1,
+#ifdef CONFIG_PARTIAL_THP
+	/* PARTIAL must match its slot in thp_flags[] below. */
+	GLOBAL_ENABLED_PARTIAL	= 2,
+	GLOBAL_ENABLED_NEVER	= 3,
+#else
 	GLOBAL_ENABLED_NEVER	= 2,
+#endif
 };
 
 static const char * const global_enabled_mode_strings[] = {
 	[GLOBAL_ENABLED_ALWAYS]		= "always",
 	[GLOBAL_ENABLED_MADVISE]	= "madvise",
 	[GLOBAL_ENABLED_NEVER]		= "never",
+#ifdef CONFIG_PARTIAL_THP
+	[GLOBAL_ENABLED_PARTIAL]	= "partial",
+#endif
 };
 
 static bool set_global_enabled_mode(enum global_enabled_mode mode)
@@ -462,6 +489,9 @@ static bool set_global_enabled_mode(enum global_enabled_mode mode)
 	static const unsigned long thp_flags[] = {
 		TRANSPARENT_HUGEPAGE_FLAG,
 		TRANSPARENT_HUGEPAGE_REQ_MADV_FLAG,
+#ifdef CONFIG_PARTIAL_THP
+		TRANSPARENT_HUGEPAGE_PARTIAL_MAPPED_FLAG,
+#endif
 	};
 	enum global_enabled_mode m;
 	bool changed = false;
@@ -1155,11 +1185,24 @@ static int __init setup_transparent_hugepage(char *str)
 		set_bit(TRANSPARENT_HUGEPAGE_REQ_MADV_FLAG,
 			&transparent_hugepage_flags);
 		ret = 1;
+#ifdef CONFIG_PARTIAL_THP
+	} else if (!strcmp(str, "partial")) {
+		clear_bit(TRANSPARENT_HUGEPAGE_FLAG,
+			  &transparent_hugepage_flags);
+		clear_bit(TRANSPARENT_HUGEPAGE_REQ_MADV_FLAG,
+			&transparent_hugepage_flags);
+		set_bit(TRANSPARENT_HUGEPAGE_PARTIAL_MAPPED_FLAG, &transparent_hugepage_flags);
+		ret = 1;
+#endif
 	} else if (!strcmp(str, "never")) {
 		clear_bit(TRANSPARENT_HUGEPAGE_FLAG,
 			  &transparent_hugepage_flags);
 		clear_bit(TRANSPARENT_HUGEPAGE_REQ_MADV_FLAG,
 			  &transparent_hugepage_flags);
+#ifdef CONFIG_PARTIAL_THP
+		clear_bit(TRANSPARENT_HUGEPAGE_PARTIAL_MAPPED_FLAG,
+			&transparent_hugepage_flags);
+#endif
 		ret = 1;
 	}
 out:

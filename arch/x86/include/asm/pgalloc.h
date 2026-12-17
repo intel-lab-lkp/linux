@@ -82,6 +82,24 @@ static inline void pmd_populate(struct mm_struct *mm, pmd_t *pmd,
 	set_pmd(pmd, __pmd(((pteval_t)pfn << PAGE_SHIFT) | _PAGE_TABLE));
 }
 
+#ifdef CONFIG_PARTIAL_THP
+/**
+ * pmd_populate_partialthp - Install PTE table with _PAGE_PARTIAL_THP in
+ * single store, Like pmd_populate(), but sets _PAGE_PARTIAL_THP along
+ * with _PAGE_TABLE in a single set_pmd() store.  This ensures lockless
+ * page table walkers never see a non-none PMD without _PAGE_PARTIAL_THP.
+ */
+static inline void pmd_populate_partialthp(struct mm_struct *mm, pmd_t *pmd,
+					struct page *pte)
+{
+	unsigned long pfn = page_to_pfn(pte);
+
+	paravirt_alloc_pte(mm, pfn);
+	set_pmd(pmd, __pmd(((pteval_t)pfn << PAGE_SHIFT) |
+			  _PAGE_TABLE | _PAGE_PARTIAL_THP));
+}
+#endif /* CONFIG_PARTIAL_THP */
+
 #if CONFIG_PGTABLE_LEVELS > 2
 extern void ___pmd_free_tlb(struct mmu_gather *tlb, pmd_t *pmd);
 
