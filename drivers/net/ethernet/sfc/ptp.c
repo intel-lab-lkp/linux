@@ -355,7 +355,9 @@ struct efx_ptp_data {
 
 static int efx_phc_adjfine(struct ptp_clock_info *ptp, long scaled_ppm);
 static int efx_phc_adjtime(struct ptp_clock_info *ptp, s64 delta);
-static int efx_phc_gettime(struct ptp_clock_info *ptp, struct timespec64 *ts);
+static int efx_phc_gettime(struct ptp_clock_info *ptp,
+			   struct timespec64 *ts,
+			   struct ptp_system_timestamp *sts);
 static int efx_phc_settime(struct ptp_clock_info *ptp,
 			   const struct timespec64 *e_ts);
 static int efx_phc_enable(struct ptp_clock_info *ptp,
@@ -1589,7 +1591,7 @@ static const struct ptp_clock_info efx_phc_clock_info = {
 	.supported_extts_flags	= PTP_RISING_EDGE | PTP_STRICT_FLAGS,
 	.adjfine		= efx_phc_adjfine,
 	.adjtime		= efx_phc_adjtime,
-	.gettime64		= efx_phc_gettime,
+	.gettimex64		= efx_phc_gettime,
 	.settime64		= efx_phc_settime,
 	.enable			= efx_phc_enable,
 	.verify			= efx_phc_verify,
@@ -2223,7 +2225,9 @@ static int efx_phc_adjtime(struct ptp_clock_info *ptp, s64 delta)
 	return rc;
 }
 
-static int efx_phc_gettime(struct ptp_clock_info *ptp, struct timespec64 *ts)
+static int efx_phc_gettime(struct ptp_clock_info *ptp,
+			   struct timespec64 *ts,
+			   struct ptp_system_timestamp *sts)
 {
 	struct efx_ptp_data *ptp_data = container_of(ptp,
 						     struct efx_ptp_data,
@@ -2237,9 +2241,11 @@ static int efx_phc_gettime(struct ptp_clock_info *ptp, struct timespec64 *ts)
 	MCDI_SET_DWORD(inbuf, PTP_IN_OP, MC_CMD_PTP_OP_READ_NIC_TIME);
 	MCDI_SET_DWORD(inbuf, PTP_IN_PERIPH_ID, 0);
 
+	ptp_read_system_prets(sts);
 	rc = efx_mcdi_rpc(efx, MC_CMD_PTP, inbuf, sizeof(inbuf),
 			  outbuf, sizeof(outbuf), NULL);
-	if (rc != 0)
+	ptp_read_system_postts(sts);
+	if (rc)
 		return rc;
 
 	kt = ptp_data->nic_to_kernel_time(
@@ -2262,7 +2268,7 @@ static int efx_phc_settime(struct ptp_clock_info *ptp,
 	int rc;
 
 	mutex_lock(&ptp_data->phc_lock);
-	rc = efx_phc_gettime(ptp, &time_now);
+	rc = efx_phc_gettime(ptp, &time_now, NULL);
 	if (!rc) {
 		delta = timespec64_sub(*e_ts, time_now);
 		rc = _efx_phc_adjtime(ptp_data, timespec64_to_ns(&delta));
