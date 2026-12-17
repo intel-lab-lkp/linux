@@ -266,6 +266,16 @@ static int pl172_probe(struct amba_device *adev, const struct amba_id *id)
 	return 0;
 }
 
+static void pl172_remove(struct amba_device *adev)
+{
+	/*
+	 * The devices were created from the chip select subnodes, so
+	 * of_platform_depopulate() would not find them.
+	 */
+	device_for_each_child_reverse(&adev->dev, NULL,
+				      of_platform_device_destroy);
+}
+
 static const struct amba_id pl172_ids[] = {
 	/*  PrimeCell MPMC PL172, EMC found on NXP LPC18xx and LPC43xx */
 	{
@@ -291,6 +301,7 @@ static struct amba_driver pl172_driver = {
 		.name	= "memory-pl172",
 	},
 	.probe		= pl172_probe,
+	.remove		= pl172_remove,
 	.id_table	= pl172_ids,
 };
 module_amba_driver(pl172_driver);
