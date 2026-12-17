@@ -153,6 +153,10 @@ static int hpfs_iomap_begin(struct inode *inode, loff_t offset, loff_t length,
 	}
 
 	hpfs_unlock(sb);
+
+	/* Stop at a hole past EOF instead of walking it sector by sector. */
+	if (!s && offset >= i_size_read(inode))
+		return -ENOENT;
 	return 0;
 }
 
@@ -233,7 +237,6 @@ static int hpfs_fiemap(struct inode *inode, struct fiemap_extent_info *fieinfo, 
 	int ret;
 
 	inode_lock(inode);
-	len = min_t(u64, len, i_size_read(inode));
 	ret = iomap_fiemap(inode, fieinfo, start, len, hpfs_iomap_next);
 	inode_unlock(inode);
 
