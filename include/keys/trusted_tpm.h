@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0 */
+
 #ifndef __TRUSTED_TPM_H
 #define __TRUSTED_TPM_H
 
@@ -10,7 +11,7 @@ struct trusted_key_tpm {
 	u32 keyhandle;
 	unsigned char keyauth[TPM_DIGEST_SIZE];
 	u32 blobauth_len;
-	unsigned char blobauth[TPM_DIGEST_SIZE];
+	unsigned char blobauth[TPM2_MAX_DIGEST_SIZE];
 	u32 pcrinfo_len;
 	unsigned char pcrinfo[MAX_PCRINFO_SIZE];
 	int pcrlock;
