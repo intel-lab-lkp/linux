@@ -6891,6 +6891,8 @@ static void ufshcd_err_handling_prepare(struct ufs_hba *hba)
 	 */
 	pm_runtime_get_sync(hba->dev);
 	ufshcd_rpm_get_sync(hba);
+	/* Skip pending resume before reset. */
+	__pm_runtime_disable(&hba->ufs_device_wlun->sdev_gendev, false);
 	if (pm_runtime_status_suspended(&hba->ufs_device_wlun->sdev_gendev) ||
 	    hba->is_sys_suspended) {
 		enum ufs_pm_op pm_op;
@@ -6934,6 +6936,7 @@ static void ufshcd_err_handling_unprepare(struct ufs_hba *hba)
 	ufshcd_release(hba);
 	if (ufshcd_is_clkscaling_supported(hba))
 		ufshcd_clk_scaling_suspend(hba, false);
+	pm_runtime_enable(&hba->ufs_device_wlun->sdev_gendev);
 	ufshcd_rpm_put(hba);
 	pm_runtime_put(hba->dev);
 }
@@ -6951,6 +6954,7 @@ static inline bool ufshcd_err_handling_should_stop(struct ufs_hba *hba)
 static void ufshcd_recover_pm_error(struct ufs_hba *hba)
 {
 	struct scsi_target *starget = hba->ufs_device_wlun->sdev_target;
+	struct device *wlun_dev = &hba->ufs_device_wlun->sdev_gendev;
 	struct Scsi_Host *shost = hba->host;
 	struct scsi_device *sdev;
 	struct request_queue *q;
@@ -6959,27 +6963,48 @@ static void ufshcd_recover_pm_error(struct ufs_hba *hba)
 	hba->is_sys_suspended = false;
 
 	/*
-	 * Ensure the parent's error status is cleared before proceeding
-	 * to the child, as the parent must be active to activate the child.
+	 * Ensure the parent's error or suspended status is cleared before
+	 * proceeding to the child, as the parent must be active to activate
+	 * the child. A failed runtime resume leaves RPM_SUSPENDED with
+	 * runtime_error == 0.
 	 */
-	if (hba->dev->power.runtime_error) {
-		/* hba->dev has no functional parent thus simplily set RPM_ACTIVE */
-		pm_runtime_set_active(hba->dev);
-		resume_sdev_queues = true;
+	if (hba->dev->power.runtime_error ||
+	    !pm_runtime_active(hba->dev)) {
+		struct device *parent = hba->dev->parent;
+
+		if (parent)
+			pm_runtime_get_sync(parent);
+		__pm_runtime_disable(hba->dev, false);
+		if (!pm_runtime_set_active(hba->dev))
+			resume_sdev_queues = true;
+		pm_runtime_enable(hba->dev);
+		if (parent)
+			pm_runtime_put_sync(parent);
 	}
 
-	if (hba->ufs_device_wlun->sdev_gendev.power.runtime_error) {
+	if (wlun_dev->power.runtime_error ||
+	    pm_runtime_status_suspended(wlun_dev)) {
+		int ret;
+
 		/*
 		 * starget, parent of wlun, might be suspended if wlun resume failed.
 		 * Make sure parent is resumed before set child (wlun) active.
+		 * W-LUN runtime PM is already disabled by prepare().
 		 */
 		pm_runtime_get_sync(&starget->dev);
-		pm_runtime_set_active(&hba->ufs_device_wlun->sdev_gendev);
+		ret = pm_runtime_set_active(wlun_dev);
 		pm_runtime_put_sync(&starget->dev);
-		resume_sdev_queues = true;
+		if (!ret) {
+			q = hba->ufs_device_wlun->request_queue;
+			if (q->rpm_status != RPM_ACTIVE) {
+				blk_pre_runtime_resume(q);
+				blk_post_runtime_resume(q);
+			}
+			resume_sdev_queues = true;
+		}
 	}
 
-	if (!pm_runtime_status_suspended(&hba->ufs_device_wlun->sdev_gendev)) {
+	if (!pm_runtime_status_suspended(wlun_dev)) {
 		if (hba->dev_info.b_rpm_dev_flush_capable) {
 			hba->dev_info.b_rpm_dev_flush_capable = false;
 			cancel_delayed_work(&hba->rpm_dev_flush_recheck_work);
@@ -6988,10 +7013,10 @@ static void ufshcd_recover_pm_error(struct ufs_hba *hba)
 	}
 
 	/*
-	 * If wlun device had runtime error, we also need to resume those
-	 * consumer scsi devices in case any of them has failed to be
-	 * resumed due to supplier runtime resume failure. This is to unblock
-	 * blk_queue_enter in case there are bios waiting inside it.
+	 * If wlun device had runtime error or stayed suspended, we also need
+	 * to resume those consumer scsi devices in case any of them has failed
+	 * to be resumed due to supplier runtime resume failure. This is to
+	 * unblock blk_queue_enter in case there are bios waiting inside it.
 	 */
 	if (resume_sdev_queues) {
 		shost_for_each_device(sdev, shost) {
@@ -10607,6 +10632,10 @@ static int __ufshcd_wl_resume(struct ufs_hba *hba, enum ufs_pm_op pm_op)
 	int ret;
 	enum uic_link_state old_link_state = hba->uic_link_state;
 
+	/* Fail retries fast while runtime_error is 0; fatal EH recovers PM. */
+	if (hba->ufshcd_state == UFSHCD_STATE_EH_SCHEDULED_FATAL)
+		return -EIO;
+
 	WRITE_ONCE(hba->pm_op_in_progress, true);
 
 	/*
@@ -10694,8 +10723,6 @@ vendor_suspend:
 	ufshcd_vops_suspend(hba, pm_op, PRE_CHANGE);
 	ufshcd_vops_suspend(hba, pm_op, POST_CHANGE);
 out:
-	if (ret)
-		ufshcd_update_evt_hist(hba, UFS_EVT_WL_RES_ERR, (u32)ret);
 	/*
 	 * Keep clock gating suspended (and the suspend hold paired with the
 	 * suspended W-LUN) across any failed resume (both runtime and system
@@ -10704,6 +10731,11 @@ out:
 	if (!ret)
 		ufshcd_clk_gating_resume(hba);
 	WRITE_ONCE(hba->pm_op_in_progress, false);
+	if (ret) {
+		ufshcd_update_evt_hist(hba, UFS_EVT_WL_RES_ERR, (u32)ret);
+		if (!hba->shutting_down)
+			ufshcd_force_error_recovery(hba);
+	}
 	return ret;
 }
 
@@ -11044,6 +11076,10 @@ static void ufshcd_wl_shutdown(struct scsi_device *sdev)
  */
 void ufshcd_remove(struct ufs_hba *hba)
 {
+	down(&hba->host_sem);
+	hba->shutting_down = true;
+	up(&hba->host_sem);
+
 	if (hba->ufs_device_wlun)
 		ufshcd_rpm_get_sync(hba);
 	ufs_hwmon_remove(hba);
