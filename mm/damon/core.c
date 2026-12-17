@@ -182,7 +182,7 @@ struct damon_filter *damon_new_filter(enum damon_filter_type type,
 {
 	struct damon_filter *filter;
 
-	filter = kmalloc_obj(*filter);
+	filter = kzalloc_obj(*filter);
 	if (!filter)
 		return NULL;
 	filter->type = type;
@@ -1934,6 +1934,7 @@ static int damon_commit_filter(struct damon_filter *dst,
 		break;
 	case DAMON_FILTER_TYPE_REPORT_MADE:
 		dst->report_type = src->report_type;
+		dst->report_producer_id = src->report_producer_id;
 		break;
 	default:
 		break;
@@ -1980,6 +1981,8 @@ static int damon_commit_filters(struct damon_probe *dst,
 			break;
 		case DAMON_FILTER_TYPE_REPORT_MADE:
 			new_filter->report_type = src_filter->report_type;
+			new_filter->report_producer_id =
+				src_filter->report_producer_id;
 			break;
 		default:
 			break;
@@ -2736,6 +2739,11 @@ int damon_submit_report(struct damon_report *report)
 	dst_report->type = report->type;
 	dst_report->addr_range = report->addr_range;
 	dst_report->jiffies = report->jiffies;
+	dst_report->size = report->size;
+	dst_report->producer_id = report->producer_id;
+	dst_report->cpu = report->cpu;
+	dst_report->tid = report->tid;
+	dst_report->is_write = report->is_write;
 	raw_write_seqcount_end(&dst_report->seq);
 	atomic_set_release(&queue->tail, (int)next_tail);
 	/* cmpxchg is known to be faster than xchg */
@@ -2744,16 +2752,18 @@ int damon_submit_report(struct damon_report *report)
 }
 
 /**
- * damon_report_exist() - Find if a report of a given condition exists.
+ * damon_report_exist_for_producer() - Find if a matching report exists.
  *
  * @report_type:	Type of the report.
  * @addr_range:		Address range of the report.
  * @jiffies_old:	Oldest jiffies to find the report for.
+ * @producer_id:	Producer ID to match, or 0 for any producer.
  *
- * Returns true if the report is found, false otherwise.
+ * Returns true if a matching report is found, false otherwise.
  */
-bool damon_report_exist(enum damon_report_type report_type,
-		struct damon_addr_range *addr_range, unsigned long jiffies_old)
+bool damon_report_exist_for_producer(enum damon_report_type report_type,
+		struct damon_addr_range *addr_range,
+		unsigned long jiffies_old, u64 producer_id)
 {
 	struct damon_report_queue *queue;
 	unsigned int idx, nr_read, seq;
@@ -2768,6 +2778,7 @@ bool damon_report_exist(enum damon_report_type report_type,
 		enum damon_report_type r_type;
 		struct damon_addr_range r_range;
 		unsigned long r_jiffies;
+		u64 r_producer_id;
 
 		if (idx)
 			idx--;
@@ -2779,6 +2790,7 @@ bool damon_report_exist(enum damon_report_type report_type,
 		r_type = queue->reports[idx].type;
 		r_range = queue->reports[idx].addr_range;
 		r_jiffies = queue->reports[idx].jiffies;
+		r_producer_id = queue->reports[idx].producer_id;
 		if (read_seqcount_retry(&queue->reports[idx].seq, seq))
 			continue;
 
@@ -2788,6 +2800,8 @@ bool damon_report_exist(enum damon_report_type report_type,
 			break;
 		if (r_type != report_type)
 			continue;
+		if (producer_id && r_producer_id != producer_id)
+			continue;
 		if (addr_range->end <= r_range.start ||
 				r_range.end <= addr_range->start)
 			continue;
@@ -2795,6 +2809,22 @@ bool damon_report_exist(enum damon_report_type report_type,
 		break;
 	}
 	return found;
+}
+
+/**
+ * damon_report_exist() - Find if a report of a given condition exists.
+ *
+ * @report_type:	Type of the report.
+ * @addr_range:		Address range of the report.
+ * @jiffies_old:	Oldest jiffies to find the report for.
+ *
+ * Returns true if the report is found, false otherwise.
+ */
+bool damon_report_exist(enum damon_report_type report_type,
+		struct damon_addr_range *addr_range, unsigned long jiffies_old)
+{
+	return damon_report_exist_for_producer(report_type, addr_range,
+					       jiffies_old, 0);
 }
 
 /*
