@@ -288,6 +288,9 @@
 /* CIT_NS for the JHB100 SoC */
 #define JHB100_CQHCI_CIT_NS		320
 
+/* CIT in timer cycles for Rockchip SoCs: 256 cycles at 24 MHz = ~10.66 us */
+#define RK35XX_CQHCI_CIT		0x0100
+
 struct rk35xx_priv {
 	struct reset_control *reset;
 	u8 txclk_tapnum;
@@ -705,11 +708,6 @@ static void rk35xx_sdhci_cqe_pre_enable(struct mmc_host *mmc)
 	struct dwcmshc_priv *dwc_priv = sdhci_pltfm_priv(pltfm_host);
 	u32 reg;
 
-	/* Set Send Status Command Idle Timer to 10.66us (256 * 1 / 24) */
-	reg = sdhci_readl(host, dwc_priv->vendor_specific_area2 + CQHCI_SSC1);
-	reg = (reg & ~CQHCI_SSC1_CIT_MASK) | 0x0100;
-	sdhci_writel(host, reg, dwc_priv->vendor_specific_area2 + CQHCI_SSC1);
-
 	reg = sdhci_readl(host, dwc_priv->vendor_specific_area2 + CQHCI_CFG);
 	reg |= CQHCI_ENABLE;
 	sdhci_writel(host, reg, dwc_priv->vendor_specific_area2 + CQHCI_CFG);
@@ -971,6 +969,14 @@ static int dwcmshc_rk35xx_init(struct device *dev, struct sdhci_host *host,
 
 static void dwcmshc_rk35xx_postinit(struct sdhci_host *host, struct dwcmshc_priv *dwc_priv)
 {
+	struct cqhci_host *cq_host;
+
+	if (host->mmc->caps2 & MMC_CAP2_CQE) {
+		cq_host = host->mmc->cqe_private;
+		/* Tune CQE Send Status Command Idle Timer for better performance */
+		cq_host->cit = RK35XX_CQHCI_CIT;
+	}
+
 	/*
 	 * Don't support highspeed bus mode with low clk speed as we
 	 * cannot use DLL for this condition.
