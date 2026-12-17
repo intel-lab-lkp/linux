@@ -13,7 +13,7 @@
 #include "iommu.h"
 #include "perf.h"
 
-static DEFINE_SPINLOCK(latency_lock);
+static DEFINE_RAW_SPINLOCK(latency_lock);
 
 bool dmar_latency_enabled(struct intel_iommu *iommu, enum latency_type type)
 {
@@ -24,21 +24,24 @@ bool dmar_latency_enabled(struct intel_iommu *iommu, enum latency_type type)
 
 int dmar_latency_enable(struct intel_iommu *iommu, enum latency_type type)
 {
-	struct latency_statistic *lstat;
+	struct latency_statistic *lstat, *new_lstat = NULL;
 	unsigned long flags;
 	int ret = -EBUSY;
 
 	if (dmar_latency_enabled(iommu, type))
 		return 0;
 
-	spin_lock_irqsave(&latency_lock, flags);
+	if (!READ_ONCE(iommu->perf_statistic)) {
+		new_lstat = kzalloc_objs(*new_lstat, DMAR_LATENCY_NUM,
+					 GFP_ATOMIC);
+		if (!new_lstat)
+			return -ENOMEM;
+	}
+
+	raw_spin_lock_irqsave(&latency_lock, flags);
 	if (!iommu->perf_statistic) {
-		iommu->perf_statistic = kzalloc_objs(*lstat, DMAR_LATENCY_NUM,
-						     GFP_ATOMIC);
-		if (!iommu->perf_statistic) {
-			ret = -ENOMEM;
-			goto unlock_out;
-		}
+		WRITE_ONCE(iommu->perf_statistic, new_lstat);
+		new_lstat = NULL;
 	}
 
 	lstat = iommu->perf_statistic;
@@ -48,8 +51,9 @@ int dmar_latency_enable(struct intel_iommu *iommu, enum latency_type type)
 		lstat[type].counter[COUNTS_MIN] = UINT_MAX;
 		ret = 0;
 	}
-unlock_out:
-	spin_unlock_irqrestore(&latency_lock, flags);
+	raw_spin_unlock_irqrestore(&latency_lock, flags);
+
+	kfree(new_lstat);
 
 	return ret;
 }
@@ -62,9 +66,9 @@ void dmar_latency_disable(struct intel_iommu *iommu, enum latency_type type)
 	if (!dmar_latency_enabled(iommu, type))
 		return;
 
-	spin_lock_irqsave(&latency_lock, flags);
+	raw_spin_lock_irqsave(&latency_lock, flags);
 	memset(&lstat[type], 0, sizeof(*lstat));
-	spin_unlock_irqrestore(&latency_lock, flags);
+	raw_spin_unlock_irqrestore(&latency_lock, flags);
 }
 
 void dmar_latency_update(struct intel_iommu *iommu, enum latency_type type, u64 latency)
@@ -76,7 +80,7 @@ void dmar_latency_update(struct intel_iommu *iommu, enum latency_type type, u64 
 	if (!dmar_latency_enabled(iommu, type))
 		return;
 
-	spin_lock_irqsave(&latency_lock, flags);
+	raw_spin_lock_irqsave(&latency_lock, flags);
 	if (latency < 100)
 		lstat[type].counter[COUNTS_10e2]++;
 	else if (latency < 1000)
@@ -98,7 +102,7 @@ void dmar_latency_update(struct intel_iommu *iommu, enum latency_type type, u64 
 	lstat[type].counter[COUNTS_MAX] = max_t(u64, max, latency);
 	lstat[type].counter[COUNTS_SUM] += latency;
 	lstat[type].samples++;
-	spin_unlock_irqrestore(&latency_lock, flags);
+	raw_spin_unlock_irqrestore(&latency_lock, flags);
 }
 
 static char *latency_counter_names[] = {
@@ -125,7 +129,7 @@ void dmar_latency_snapshot(struct intel_iommu *iommu, char *str, size_t size)
 		bytes += scnprintf(str + bytes, size - bytes,
 				  "%s", latency_counter_names[i]);
 
-	spin_lock_irqsave(&latency_lock, flags);
+	raw_spin_lock_irqsave(&latency_lock, flags);
 	for (i = 0; i < DMAR_LATENCY_NUM; i++) {
 		if (!dmar_latency_enabled(iommu, i))
 			continue;
@@ -160,5 +164,5 @@ void dmar_latency_snapshot(struct intel_iommu *iommu, char *str, size_t size)
 					  "%12lld", val);
 		}
 	}
-	spin_unlock_irqrestore(&latency_lock, flags);
+	raw_spin_unlock_irqrestore(&latency_lock, flags);
 }
