@@ -232,6 +232,7 @@ struct crypt_config {
 
 	struct bio_set bs;
 	struct mutex bio_alloc_lock;
+	struct mutex key_lock; /* serializes key ops, status, suspend/resume */
 
 	u8 *authenc_key; /* space for keys in authenc() format (if used) */
 	u8 key[] __counted_by(key_size);
@@ -2750,6 +2751,7 @@ static void crypt_dtr(struct dm_target *ti)
 	kfree_sensitive(cc->authenc_key);
 
 	mutex_destroy(&cc->bio_alloc_lock);
+	mutex_destroy(&cc->key_lock);
 
 	/* Must zero key material before freeing */
 	kfree_sensitive(cc);
@@ -3245,6 +3247,8 @@ static int crypt_ctr(struct dm_target *ti, unsigned int argc, char **argv)
 		return ret;
 	}
 
+	mutex_init(&cc->key_lock);
+
 	cc->key_size = key_size;
 	cc->sector_size = (1 << SECTOR_SHIFT);
 	cc->sector_shift = 0;
@@ -3552,6 +3556,7 @@ static void crypt_status(struct dm_target *ti, status_type_t type,
 	case STATUSTYPE_TABLE:
 		DMEMIT("%s ", cc->cipher_string);
 
+		mutex_lock(&cc->key_lock);
 		if (cc->key_size > 0) {
 			if (cc->key_string)
 				DMEMIT(":%u:%s", cc->key_size, cc->key_string);
@@ -3563,6 +3568,7 @@ static void crypt_status(struct dm_target *ti, status_type_t type,
 			}
 		} else
 			DMEMIT("-");
+		mutex_unlock(&cc->key_lock);
 
 		DMEMIT(" %llu %s %llu", (unsigned long long)cc->iv_offset,
 				cc->dev->name, (unsigned long long)cc->start);
@@ -3637,26 +3643,33 @@ static void crypt_postsuspend(struct dm_target *ti)
 {
 	struct crypt_config *cc = ti->private;
 
+	mutex_lock(&cc->key_lock);
 	set_bit(DM_CRYPT_SUSPENDED, &cc->flags);
+	mutex_unlock(&cc->key_lock);
 }
 
 static int crypt_preresume(struct dm_target *ti)
 {
 	struct crypt_config *cc = ti->private;
+	int ret = 0;
 
+	mutex_lock(&cc->key_lock);
 	if (!test_bit(DM_CRYPT_KEY_VALID, &cc->flags)) {
 		DMERR("aborting resume - crypt key is not set.");
-		return -EAGAIN;
+		ret = -EAGAIN;
 	}
+	mutex_unlock(&cc->key_lock);
 
-	return 0;
+	return ret;
 }
 
 static void crypt_resume(struct dm_target *ti)
 {
 	struct crypt_config *cc = ti->private;
 
+	mutex_lock(&cc->key_lock);
 	clear_bit(DM_CRYPT_SUSPENDED, &cc->flags);
+	mutex_unlock(&cc->key_lock);
 }
 
 /* Message interface
@@ -3673,7 +3686,9 @@ static int crypt_message(struct dm_target *ti, unsigned int argc, char **argv,
 		goto error;
 
 	if (!strcasecmp(argv[0], "key")) {
+		mutex_lock(&cc->key_lock);
 		if (!test_bit(DM_CRYPT_SUSPENDED, &cc->flags)) {
+			mutex_unlock(&cc->key_lock);
 			DMWARN("not suspended during key manipulation.");
 			return -EINVAL;
 		}
@@ -3681,22 +3696,30 @@ static int crypt_message(struct dm_target *ti, unsigned int argc, char **argv,
 			/* The key size may not be changed. */
 			key_size = get_key_size(&argv[2]);
 			if (key_size < 0 || cc->key_size != key_size) {
+				mutex_unlock(&cc->key_lock);
 				memzero_explicit(argv[2], strlen(argv[2]));
 				return -EINVAL;
 			}
 
 			ret = crypt_set_key(cc, argv[2]);
-			if (ret)
+			if (ret) {
+				mutex_unlock(&cc->key_lock);
 				return ret;
+			}
 			if (cc->iv_gen_ops && cc->iv_gen_ops->init)
 				ret = cc->iv_gen_ops->init(cc);
 			/* wipe the kernel key payload copy */
 			if (cc->key_string)
 				memzero_explicit(cc->key, cc->key_size);
+			mutex_unlock(&cc->key_lock);
 			return ret;
 		}
-		if (argc == 2 && !strcasecmp(argv[1], "wipe"))
-			return crypt_wipe_key(cc);
+		if (argc == 2 && !strcasecmp(argv[1], "wipe")) {
+			ret = crypt_wipe_key(cc);
+			mutex_unlock(&cc->key_lock);
+			return ret;
+		}
+		mutex_unlock(&cc->key_lock);
 	}
 
 error:
