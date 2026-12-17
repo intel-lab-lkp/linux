@@ -3705,9 +3705,15 @@ static inline int dev_recursion_level(void)
 	return this_cpu_read(softnet_data.xmit.recursion);
 }
 
+static inline int dev_rthdr_recursion_level(void)
+{
+	return __this_cpu_read(softnet_data.xmit.rthdr_recursion);
+}
+
 static inline bool dev_xmit_recursion(void)
 {
-	return unlikely(__this_cpu_read(softnet_data.xmit.recursion) >
+	return unlikely(__this_cpu_read(softnet_data.xmit.recursion) +
+			__this_cpu_read(softnet_data.xmit.rthdr_recursion) >
 			XMIT_RECURSION_LIMIT);
 }
 
@@ -3720,15 +3726,31 @@ static inline void dev_xmit_recursion_dec(void)
 {
 	__this_cpu_dec(softnet_data.xmit.recursion);
 }
+
+static inline void dev_rthdr_recursion_inc(void)
+{
+	__this_cpu_inc(softnet_data.xmit.rthdr_recursion);
+}
+
+static inline void dev_rthdr_recursion_dec(void)
+{
+	__this_cpu_dec(softnet_data.xmit.rthdr_recursion);
+}
 #else
 static inline int dev_recursion_level(void)
 {
 	return current->net_xmit.recursion;
 }
 
+static inline int dev_rthdr_recursion_level(void)
+{
+	return current->net_xmit.rthdr_recursion;
+}
+
 static inline bool dev_xmit_recursion(void)
 {
-	return unlikely(current->net_xmit.recursion > XMIT_RECURSION_LIMIT);
+	return unlikely(current->net_xmit.recursion +
+			current->net_xmit.rthdr_recursion > XMIT_RECURSION_LIMIT);
 }
 
 static inline void dev_xmit_recursion_inc(void)
@@ -3739,6 +3761,16 @@ static inline void dev_xmit_recursion_inc(void)
 static inline void dev_xmit_recursion_dec(void)
 {
 	current->net_xmit.recursion--;
+}
+
+static inline void dev_rthdr_recursion_inc(void)
+{
+	current->net_xmit.rthdr_recursion++;
+}
+
+static inline void dev_rthdr_recursion_dec(void)
+{
+	current->net_xmit.rthdr_recursion--;
 }
 #endif
 

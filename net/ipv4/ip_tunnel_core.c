@@ -57,11 +57,18 @@ void iptunnel_xmit(struct sock *sk, struct rtable *rt, struct sk_buff *skb,
 	struct net_device *dev = skb->dev;
 	struct iphdr *iph;
 	int err;
+	bool rthdr_limit;
 
-	if (unlikely(dev_recursion_level() > IP_TUNNEL_RECURSION_LIMIT)) {
+	rthdr_limit = dev_rthdr_recursion_level() && dev_xmit_recursion();
+	if (unlikely(dev_recursion_level() > IP_TUNNEL_RECURSION_LIMIT ||
+		     rthdr_limit)) {
 		if (dev) {
-			net_crit_ratelimited("Dead loop on virtual device %s (net %llu), fix it urgently!\n",
-					     dev->name, dev_net(dev)->net_cookie);
+			if (rthdr_limit)
+				net_crit_ratelimited("Recursion limit reached on virtual device %s (net %llu)\n",
+						     dev->name, dev_net(dev)->net_cookie);
+			else
+				net_crit_ratelimited("Dead loop on virtual device %s (net %llu), fix it urgently!\n",
+						     dev->name, dev_net(dev)->net_cookie);
 			DEV_STATS_INC(dev, tx_errors);
 		}
 		ip_rt_put(rt);

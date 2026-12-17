@@ -156,11 +156,18 @@ static inline void ip6tunnel_xmit(struct sock *sk, struct sk_buff *skb,
 				  struct net_device *dev, u16 ip6cb_flags)
 {
 	int pkt_len, err;
+	bool rthdr_limit;
 
-	if (unlikely(dev_recursion_level() > IP_TUNNEL_RECURSION_LIMIT)) {
+	rthdr_limit = dev_rthdr_recursion_level() && dev_xmit_recursion();
+	if (unlikely(dev_recursion_level() > IP_TUNNEL_RECURSION_LIMIT ||
+		     rthdr_limit)) {
 		if (dev) {
-			net_crit_ratelimited("Dead loop on virtual device %s, fix it urgently!\n",
-					     dev->name);
+			if (rthdr_limit)
+				net_crit_ratelimited("Recursion limit reached on virtual device %s\n",
+						     dev->name);
+			else
+				net_crit_ratelimited("Dead loop on virtual device %s, fix it urgently!\n",
+						     dev->name);
 			DEV_STATS_INC(dev, tx_errors);
 		}
 		kfree_skb_reason(skb, SKB_DROP_REASON_RECURSION_LIMIT);
