@@ -440,13 +440,12 @@ static int rtl2832_sdr_queue_setup(struct vb2_queue *vq,
 {
 	struct rtl2832_sdr_dev *dev = vb2_get_drv_priv(vq);
 	struct platform_device *pdev = dev->pdev;
-	unsigned int q_num_bufs = vb2_get_num_buffers(vq);
+
+	if (*nplanes)
+		return sizes[0] < PAGE_ALIGN(dev->buffersize) ? -EINVAL : 0;
 
 	dev_dbg(&pdev->dev, "nbuffers=%d\n", *nbuffers);
 
-	/* Need at least 8 buffers */
-	if (q_num_bufs + *nbuffers < 8)
-		*nbuffers = 8 - q_num_bufs;
 	*nplanes = 1;
 	sizes[0] = PAGE_ALIGN(dev->buffersize);
 	dev_dbg(&pdev->dev, "nbuffers=%d sizes[0]=%d\n", *nbuffers, sizes[0]);
@@ -1376,6 +1375,7 @@ static int rtl2832_sdr_probe(struct platform_device *pdev)
 	dev->vb_queue.mem_ops = &vb2_vmalloc_memops;
 	dev->vb_queue.timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC;
 	dev->vb_queue.lock = &dev->vb_queue_lock;
+	dev->vb_queue.min_reqbufs_allocation = 8;
 	ret = vb2_queue_init(&dev->vb_queue);
 	if (ret) {
 		dev_err(&pdev->dev, "Could not initialize vb2 queue\n");
