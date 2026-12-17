@@ -429,8 +429,19 @@ static int aemif_probe(struct platform_device *pdev)
 	return 0;
 }
 
+static void aemif_remove(struct platform_device *pdev)
+{
+	/*
+	 * The devices were created from the chip select subnodes, so
+	 * of_platform_depopulate() would not find them.
+	 */
+	device_for_each_child_reverse(&pdev->dev, NULL,
+				      of_platform_device_destroy);
+}
+
 static struct platform_driver aemif_driver = {
 	.probe = aemif_probe,
+	.remove = aemif_remove,
 	.driver = {
 		.name = "ti-aemif",
 		.of_match_table = of_match_ptr(aemif_of_match),
