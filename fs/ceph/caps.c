@@ -2701,7 +2701,7 @@ int ceph_fsync(struct file *file, loff_t start, loff_t end, int datasync)
 	doutc(cl, "%p %llx.%llx%s\n", inode, ceph_vinop(inode),
 	      datasync ? " datasync" : "");
 
-	ret = file_write_and_wait_range(file, start, end);
+	ret = ceph_file_write_and_wait_range(file, start, end);
 	if (datasync)
 		goto out;
 

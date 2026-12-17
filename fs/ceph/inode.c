@@ -682,6 +682,9 @@ struct inode *ceph_alloc_inode(struct super_block *sb)
 	INIT_LIST_HEAD(&ci->i_cap_flush_list);
 	init_waitqueue_head(&ci->i_cap_wq);
 	ci->i_hold_caps_max = 0;
+	ci->i_kept_conflict = jiffies - 2 * HZ;
+	atomic_set(&ci->i_kept_wb, 0);
+	atomic_set(&ci->i_kept_retry, 0);
 	INIT_LIST_HEAD(&ci->i_cap_delay_list);
 	INIT_LIST_HEAD(&ci->i_cap_snaps);
 	ci->i_head_snapc = NULL;
@@ -2444,8 +2447,7 @@ retry:
 		spin_unlock(&ci->i_ceph_lock);
 		doutc(cl, "%p %llx.%llx flushing snaps first\n", inode,
 		      ceph_vinop(inode));
-		filemap_write_and_wait_range(&inode->i_data, 0,
-					     inode->i_sb->s_maxbytes);
+		ceph_write_and_wait_range(inode, 0, inode->i_sb->s_maxbytes);
 		goto retry;
 	}
 
@@ -2591,8 +2593,7 @@ static int fill_fscrypt_truncate(struct inode *inode,
 	if (issued & (CEPH_CAP_FILE_BUFFER)) {
 		loff_t lend = orig_pos + CEPH_FSCRYPT_BLOCK_SIZE - 1;
 
-		ret = filemap_write_and_wait_range(inode->i_mapping,
-						   orig_pos, lend);
+		ret = ceph_write_and_wait_range(inode, orig_pos, lend);
 		if (ret < 0)
 			goto out;
 	}

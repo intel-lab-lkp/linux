@@ -1100,8 +1100,7 @@ ssize_t __ceph_sync_read(struct inode *inode, loff_t *ki_pos,
 	 * but it will at least behave sensibly when they are
 	 * in sequence.
 	 */
-	ret = filemap_write_and_wait_range(inode->i_mapping,
-					   off, off + len - 1);
+	ret = ceph_write_and_wait_range(inode, off, off + len - 1);
 	if (ret < 0)
 		return ret;
 
@@ -1800,8 +1799,7 @@ ceph_sync_write(struct kiocb *iocb, struct iov_iter *from, loff_t pos,
 	doutc(cl, "on file %p %lld~%u snapc %p seq %lld\n", file, pos,
 	      (unsigned)count, snapc, snapc->seq);
 
-	ret = filemap_write_and_wait_range(inode->i_mapping,
-					   pos, pos + count - 1);
+	ret = ceph_write_and_wait_range(inode, pos, pos + count - 1);
 	if (ret < 0)
 		return ret;
 
@@ -2709,6 +2707,7 @@ static inline void ceph_zero_partial_page(struct inode *inode,
 
 	folio_wait_writeback(folio);
 	folio_zero_range(folio, offset_in_folio(folio, offset), size);
+	ceph_folio_zero_kept(folio, offset_in_folio(folio, offset), size);
 	folio_unlock(folio);
 	folio_put(folio);
 }
@@ -3201,12 +3200,14 @@ static ssize_t __ceph_copy_file_range(struct file *src_file, loff_t src_off,
 		return -ENOMEM;
 
 	/* Start by sync'ing the source and destination files */
-	ret = file_write_and_wait_range(src_file, src_off, (src_off + len));
+	ret = ceph_file_write_and_wait_range(src_file, src_off,
+					     src_off + len);
 	if (ret < 0) {
 		doutc(cl, "failed to write src file (%zd)\n", ret);
 		goto out;
 	}
-	ret = file_write_and_wait_range(dst_file, dst_off, (dst_off + len));
+	ret = ceph_file_write_and_wait_range(dst_file, dst_off,
+					     dst_off + len);
 	if (ret < 0) {
 		doutc(cl, "failed to write dst file (%zd)\n", ret);
 		goto out;

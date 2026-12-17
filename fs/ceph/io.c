@@ -148,7 +148,7 @@ static void ceph_block_buffered(struct ceph_inode_info *ci, struct inode *inode)
 
 	if (!is_odirect) {
 		/* FIXME: unmap_mapping_range? */
-		filemap_write_and_wait(inode->i_mapping);
+		ceph_write_and_wait_range(inode, 0, LLONG_MAX);
 	}
 }
 

@@ -478,6 +478,9 @@ struct ceph_inode_info {
 	struct list_head i_cap_flush_list;
 	wait_queue_head_t i_cap_wq;      /* threads waiting on a capability */
 	unsigned long i_hold_caps_max; /* jiffies */
+	unsigned long i_kept_conflict; /* jiffies, see ceph_write_kept() */
+	atomic_t i_kept_wb;	/* kept folios under writeback */
+	atomic_t i_kept_retry;	/* kept folios dirtied again for a retry */
 	struct list_head i_cap_delay_list;  /* for delayed cap release to mds */
 	struct list_head i_cap_snaps;   /* snapped state pending flush to mds */
 	struct ceph_snap_context *i_head_snapc;  /* set if wr_buffer_head > 0 or
@@ -1469,6 +1472,10 @@ int ceph_mmap_prepare(struct vm_area_desc *desc);
 extern int ceph_pool_perm_check(struct inode *inode, int need);
 extern void ceph_pool_perm_destroy(struct ceph_mds_client* mdsc);
 int ceph_purge_inode_cap(struct inode *inode, struct ceph_cap *cap, bool *invalidate);
+void ceph_folio_zero_kept(struct folio *folio, size_t off, size_t len);
+int ceph_write_and_wait_range(struct inode *inode, loff_t start, loff_t end);
+int ceph_file_write_and_wait_range(struct file *file, loff_t start,
+				   loff_t end);
 
 #ifdef CONFIG_CEPH_FS_INLINE_DATA
 extern int ceph_uninline_data(struct file *file);
