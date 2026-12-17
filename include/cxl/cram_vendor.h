@@ -21,6 +21,7 @@ struct module;
  * @device_id: PCI device ID of the endpoint
  * @probe: bind to the device and return a vendor cookie
  * @remove: optional; free the vendor cookie
+ * @query_capacity: required; free backing in 4KB pages, 0 if unknown
  */
 struct cxl_cram_vendor_ops {
 	struct module *owner;
@@ -30,6 +31,7 @@ struct cxl_cram_vendor_ops {
 
 	int (*probe)(struct cxl_cram_ctx *ctx, void **vendor_data);
 	void (*remove)(void *vendor_data);
+	u64 (*query_capacity)(void *vendor_data);
 };
 
 int cxl_cram_vendor_register(const struct cxl_cram_vendor_ops *ops);

@@ -35,6 +35,21 @@ void cxl_cram_attach_pending(void)
 		pr_debug("cxl_cram: attach pass reported %d\n", rc);
 }
 
+/*
+ * Credit layer interface: the pool reconciles against the free
+ * backing capacity, and the node's admission path leverages it.
+ */
+static u64 cxl_cram_query_capacity(void *private)
+{
+	struct cxl_cram_ctx *ctx = private;
+
+	return ctx->vops->query_capacity(ctx->vendor_data);
+}
+
+static const struct mem_credit_ops cxl_cram_credit_ops = {
+	.query_free_credits = cxl_cram_query_capacity,
+};
+
 static int cxl_cram_probe(struct auxiliary_device *auxdev,
 			  const struct auxiliary_device_id *id)
 {
@@ -95,10 +110,22 @@ static int cxl_cram_probe(struct auxiliary_device *auxdev,
 		goto err_free;
 	}
 
+	/* query_capacity is a mandatory API */
+	if (!vops->query_capacity) {
+		dev_err(&auxdev->dev,
+			"vendor %s provides no capacity telemetry\n",
+			vops->name);
+		rc = -EINVAL;
+		goto err_vendor;
+	}
+
+	mem_credit_pool_init(&ctx->credits, MEM_CREDIT_THIN, 1,
+			     &cxl_cram_credit_ops, ctx);
+
 	rc = cxl_cram_node_register(ctx);
 	if (rc) {
 		dev_err(&auxdev->dev, "node registration failed: %d\n", rc);
-		goto err_vendor;
+		goto err_credit;
 	}
 
 	dev_set_drvdata(&auxdev->dev, ctx);
@@ -107,6 +134,9 @@ static int cxl_cram_probe(struct auxiliary_device *auxdev,
 		 vops->name, nid, &ctx->range);
 	return 0;
 
+err_credit:
+	mem_credit_close(&ctx->credits);
+	mem_credit_pool_destroy(&ctx->credits);
 err_vendor:
 	if (vops->remove)
 		vops->remove(ctx->vendor_data);
@@ -135,6 +165,7 @@ static void cxl_cram_remove(struct auxiliary_device *auxdev)
 	if (ctx->vops->remove)
 		ctx->vops->remove(ctx->vendor_data);
 	module_put(ctx->vops->owner);
+	mem_credit_pool_destroy(&ctx->credits);
 	dev_info(&auxdev->dev, "CRAM core unbound from node %d\n", ctx->nid);
 	kfree(ctx);
 	dev_set_drvdata(&auxdev->dev, NULL);

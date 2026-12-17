@@ -26,6 +26,9 @@
 	(NODE_PRIVATE_CAP_RECLAIM | NODE_PRIVATE_CAP_HOTUNPLUG |	\
 	 NODE_PRIVATE_CAP_DEMOTION)
 
+/* How often the pool re-reads device free space. */
+#define CRAM_REPLENISH_INTERVAL_MS	100
+
 static LIST_HEAD(cram_memory_types);
 
 /**
@@ -70,6 +73,12 @@ int cxl_cram_node_register(struct cxl_cram_ctx *ctx)
 	/* Start kswapd on the private node for LRU aging and writeback. */
 	kswapd_run(ctx->nid);
 
+	rc = mem_credit_replenish_start(&ctx->credits,
+					CRAM_REPLENISH_INTERVAL_MS);
+	if (rc)
+		dev_warn(ctx->cxlds->dev,
+			 "credit replenish worker not started: %d\n", rc);
+
 	dev_info(ctx->cxlds->dev, "node %d up: range=%pra\n",
 		 ctx->nid, &ctx->range);
 	return 0;
@@ -93,6 +102,10 @@ err_module:
 int cxl_cram_node_unregister(struct cxl_cram_ctx *ctx)
 {
 	int rc;
+
+	/* Stop admission before offlining. */
+	mem_credit_replenish_stop(&ctx->credits);
+	mem_credit_close(&ctx->credits);
 
 	rc = offline_and_remove_memory_ranges(&ctx->range, 1);
 	if (rc)

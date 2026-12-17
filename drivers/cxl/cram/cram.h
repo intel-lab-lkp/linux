@@ -9,6 +9,7 @@
 #include <linux/types.h>
 #include <linux/range.h>
 #include <linux/node_private.h>
+#include <linux/mem_credits.h>
 #include <cxl/cxl.h>
 #include "cxl.h"
 #include "cxlmem.h"
@@ -30,6 +31,9 @@ struct cxl_cram_ctx {
 	/* node lifecycle */
 	struct node_private	np;
 	struct memory_dev_type	*mtype;
+
+	/* Credit pool to manage memory overcommitment */
+	struct mem_credit_pool	credits;
 };
 
 /* vendor lookup */
