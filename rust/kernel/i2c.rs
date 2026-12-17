@@ -482,11 +482,13 @@ kernel::impl_device_context_into_aref!(I2cClient);
 
 // SAFETY: Instances of `I2cClient` are always reference-counted.
 unsafe impl AlwaysRefCounted for I2cClient {
+    #[inline]
     fn inc_ref(&self) {
         // SAFETY: The existence of a shared reference guarantees that the refcount is non-zero.
         unsafe { bindings::get_device(self.as_ref().as_raw()) };
     }
 
+    #[inline]
     unsafe fn dec_ref(obj: NonNull<Self>) {
         // SAFETY: The safety requirements guarantee that the refcount is non-zero.
         unsafe { bindings::put_device(&raw mut (*obj.as_ref().as_raw()).dev) }
@@ -494,6 +496,7 @@ unsafe impl AlwaysRefCounted for I2cClient {
 }
 
 impl<Ctx: device::DeviceContext> AsRef<device::Device<Ctx>> for I2cClient<Ctx> {
+    #[inline]
     fn as_ref(&self) -> &device::Device<Ctx> {
         let raw = self.as_raw();
         // SAFETY: By the type invariant of `Self`, `self.as_raw()` is a pointer to a valid
@@ -549,6 +552,7 @@ impl Registration {
 }
 
 impl Drop for Registration {
+    #[inline]
     fn drop(&mut self) {
         // SAFETY: `Drop` is only called for a valid `Registration`, which by invariant
         // always contains a non-null pointer to an `i2c_client`.
