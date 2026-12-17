@@ -1861,7 +1861,7 @@ typhoon_sleep(struct typhoon *tp, pci_power_t state, __le16 events)
 		return err;
 
 	pci_enable_wake(tp->pdev, state, 1);
-	pci_disable_device(tp->pdev);
+	pci_clear_master(tp->pdev);
 	return pci_set_power_state(tp->pdev, state);
 }
 
@@ -2075,6 +2075,7 @@ typhoon_open(struct net_device *dev)
 
 	pci_set_power_state(tp->pdev, PCI_D0);
 	pci_restore_state(tp->pdev);
+	pci_set_master(tp->pdev);
 
 	err = typhoon_wakeup(tp, WaitSleep);
 	if (err < 0) {
