@@ -1558,6 +1558,8 @@ out_err:
 	return status;
 }
 
+#ifdef CONFIG_NFSD_PNFS
+/* LAYOUTCOMMIT marks the delegation through fi_delegations */
 static void nfsd4_file_mark_deleg_written(struct nfs4_file *fi)
 {
 	spin_lock(&fi->fi_lock);
@@ -1570,6 +1572,41 @@ static void nfsd4_file_mark_deleg_written(struct nfs4_file *fi)
 	}
 	spin_unlock(&fi->fi_lock);
 }
+#endif
+
+/*
+ * An operation that changes the data of @nf's file, found with
+ * FMODE_NOCMTIME set, marks the timestamp delegation whose file it is
+ * before it changes the data. A racing DELEGRETURN or revocation then
+ * either finds the mark and sets the times, or clears FMODE_NOCMTIME
+ * before the operation looks, and the operation sets them.
+ */
+static void nfsd4_data_change_begin(struct nfsd_file *nf)
+{
+	if (READ_ONCE(nf->nf_file->f_mode) & FMODE_NOCMTIME)
+		nfsd4_deleg_file_written(nf->nf_file);
+}
+
+/*
+ * After the data change, mark again whenever FMODE_NOCMTIME is set: a
+ * delegation granted during the change can have set it after the
+ * operation looked, and kept the change from setting the times, and the
+ * delegation marked before can have been returned and another granted on
+ * the same file. Finalizing that delegation can test the mark before this
+ * sets it, so if FMODE_NOCMTIME has been cleared since, set the times
+ * here.
+ */
+static void nfsd4_data_change_end(struct nfsd_file *nf)
+{
+	struct file *f = nf->nf_file;
+
+	if (!(READ_ONCE(f->f_mode) & FMODE_NOCMTIME))
+		return;
+	nfsd4_deleg_file_written(f);
+	/* Pairs with the smp_mb() in nfsd4_finalize_deleg_timestamps() */
+	if (!(READ_ONCE(f->f_mode) & FMODE_NOCMTIME))
+		nfsd_update_cmtime_attr(f, 0);
+}
 
 static __be32
 nfsd4_write(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
@@ -1577,7 +1614,6 @@ nfsd4_write(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 {
 	struct nfsd4_write *write = &u->write;
 	stateid_t *stateid = &write->wr_stateid;
-	struct nfs4_stid *stid = NULL;
 	struct nfsd_file *nf = NULL;
 	__be32 status = nfs_ok;
 	unsigned long cnt;
@@ -1590,20 +1626,21 @@ nfsd4_write(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 	trace_nfsd_write_start(rqstp, &cstate->current_fh,
 			       write->wr_offset, cnt);
 	status = nfs4_preprocess_stateid_op(rqstp, cstate, &cstate->current_fh,
-						stateid, WR_STATE, &nf, &stid);
+						stateid, WR_STATE, &nf, NULL);
 	if (status)
 		return status;
 
-	if (stid) {
-		nfsd4_file_mark_deleg_written(stid->sc_file);
-		nfs4_put_stid(stid);
-	}
+	/* A WRITE with no data changes nothing */
+	if (write->wr_buflen)
+		nfsd4_data_change_begin(nf);
 
 	write->wr_how_written = write->wr_stable_how;
 	status = nfsd_vfs_write(rqstp, &cstate->current_fh, nf,
 				write->wr_offset, &write->wr_payload,
 				&cnt, nfsd4_iocb_flags(write->wr_how_written),
 				(__be32 *)write->wr_verifier.data);
+	if (write->wr_buflen)
+		nfsd4_data_change_end(nf);
 	nfsd_file_put(nf);
 
 	write->wr_bytes_written = cnt;
@@ -1673,6 +1710,19 @@ out_put_src:
 	goto out;
 }
 
+/*
+ * NFSD stamps the destination's times for a CLONE or COPY itself, even
+ * under a timestamp delegation, as the holder can't know them. While
+ * FMODE_NOCMTIME is set the data change doesn't stamp them. A DELEGRETURN
+ * or revocation can clear it during the change, and a grant can set it
+ * after the change looked, so the caller stamps if this finds it set
+ * either before or after the change.
+ */
+static bool nfsd4_file_nocmtime(struct nfsd_file *nf)
+{
+	return READ_ONCE(nf->nf_file->f_mode) & FMODE_NOCMTIME;
+}
+
 static __be32
 nfsd4_clone(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 		union nfsd4_op_u *u)
@@ -1680,6 +1730,7 @@ nfsd4_clone(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 	struct nfsd4_clone *clone = &u->clone;
 	struct nfsd_file *src, *dst;
 	bool sync_failed = false;
+	bool nocmtime;
 	errseq_t since;
 	__be32 status;
 	int host_err;
@@ -1689,6 +1740,7 @@ nfsd4_clone(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 	if (status)
 		goto out;
 
+	nocmtime = nfsd4_file_nocmtime(dst);
 	host_err = nfsd_clone_file_range(src->nf_file, clone->cl_src_pos,
 					 dst->nf_file, clone->cl_dst_pos,
 					 clone->cl_count, &since);
@@ -1711,7 +1763,8 @@ nfsd4_clone(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 	}
 	status = nfserrno(host_err);
 
-	if (!status && (READ_ONCE(dst->nf_file->f_mode) & FMODE_NOCMTIME) != 0)
+	/* A failed CLONE may have remapped part of the range */
+	if (nocmtime || nfsd4_file_nocmtime(dst))
 		nfsd_update_cmtime_attr(dst->nf_file, 0);
 
 	nfsd_file_put(dst);
@@ -2504,7 +2557,9 @@ do_callback:
 	set_bit(NFSD4_COPY_F_COMPLETED, &copy->cp_flags);
 	trace_nfsd_copy_async_done(async->cp_stid.sc_client, copy);
 	atomic_dec(&copy->cp_nn->pending_async_copies);
-	if (copy->cp_res.wr_bytes_written > 0 && copy->attr_update)
+	/* attr_update notes FMODE_NOCMTIME set before the copy */
+	if (copy->cp_res.wr_bytes_written > 0 &&
+	    (copy->attr_update || nfsd4_file_nocmtime(copy->nf_dst)))
 		nfsd_update_cmtime_attr(copy->nf_dst->nf_file, 0);
 	nfsd4_send_cb_offload(async);
 	/* Drop the kthread's reference (taken in nfsd4_copy()); copy may be freed after this. */
@@ -2585,8 +2640,7 @@ nfsd4_copy(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 		 * the callback stateid zeroed.
 		 */
 		dup_copy_fields(copy, &async_copy->cp_copy);
-		if ((READ_ONCE(copy->nf_dst->nf_file->f_mode) &
-			       FMODE_NOCMTIME) != 0)
+		if (nfsd4_file_nocmtime(copy->nf_dst))
 			async_copy->cp_copy.attr_update = true;
 		memcpy(async_copy->cp_cb_offload.co_referring_sessionid.data,
 		       cstate->session->se_sessionid.data,
@@ -2616,11 +2670,12 @@ nfsd4_copy(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 		spin_unlock(&async_copy->cp_copy.cp_clp->async_lock);
 		status = nfs_ok;
 	} else {
+		bool nocmtime = nfsd4_file_nocmtime(copy->nf_dst);
+
 		status = nfsd4_do_copy(copy, copy->nf_src->nf_file,
 				       copy->nf_dst->nf_file, true);
-		if ((READ_ONCE(copy->nf_dst->nf_file->f_mode) &
-			       FMODE_NOCMTIME) != 0 &&
-				copy->cp_res.wr_bytes_written > 0)
+		if (copy->cp_res.wr_bytes_written > 0 &&
+		    (nocmtime || nfsd4_file_nocmtime(copy->nf_dst)))
 			nfsd_update_cmtime_attr(copy->nf_dst->nf_file, 0);
 	}
 out:
@@ -2797,10 +2852,13 @@ nfsd4_fallocate(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 	if (status != nfs_ok)
 		return status;
 
+	/* ALLOCATE and DEALLOCATE change the file, as a WRITE does */
+	nfsd4_data_change_begin(nf);
 	status = nfsd4_vfs_fallocate(rqstp, &cstate->current_fh, nf->nf_file,
 				     fallocate->falloc_offset,
 				     fallocate->falloc_length,
 				     flags);
+	nfsd4_data_change_end(nf);
 	nfsd_file_put(nf);
 	return status;
 }
