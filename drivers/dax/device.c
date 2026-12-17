@@ -332,9 +332,13 @@ static const struct address_space_operations dev_dax_aops = {
 
 static int dax_open(struct inode *inode, struct file *filp)
 {
-	struct dax_device *dax_dev = inode_dax(inode);
+	struct dev_dax *dev_dax =
+		to_dev_dax(kobj_to_dev(inode->i_cdev->kobj.parent));
+	struct dax_device *dax_dev = dev_dax->dax_dev;
 	struct inode *__dax_inode = dax_inode(dax_dev);
-	struct dev_dax *dev_dax = dax_get_private(dax_dev);
+
+	if (!dax_get_private(dax_dev))
+		return -ENXIO;
 
 	dev_dbg(&dev_dax->dev, "trace\n");
 	inode->i_mapping = __dax_inode->i_mapping;
@@ -382,7 +386,6 @@ static int dev_dax_probe(struct dev_dax *dev_dax)
 	struct dax_device *dax_dev = dev_dax->dax_dev;
 	struct device *dev = &dev_dax->dev;
 	struct dev_pagemap *pgmap;
-	struct inode *inode;
 	struct cdev *cdev;
 	void *addr;
 	int rc, i;
@@ -435,14 +438,19 @@ static int dev_dax_probe(struct dev_dax *dev_dax)
 	if (IS_ERR(addr))
 		return PTR_ERR(addr);
 
-	inode = dax_inode(dax_dev);
-	cdev = inode->i_cdev;
-	cdev_init(cdev, &dax_fops);
+	cdev = cdev_alloc();
+	if (!cdev)
+		return -ENOMEM;
+
+	cdev->ops = &dax_fops;
 	cdev->owner = dev->driver->owner;
 	cdev_set_parent(cdev, &dev->kobj);
 	rc = cdev_add(cdev, dev->devt, 1);
-	if (rc)
+	if (rc) {
+		cdev->kobj.parent = NULL;
+		kobject_put(&cdev->kobj);
 		return rc;
+	}
 
 	rc = devm_add_action_or_reset(dev, dev_dax_cdev_del, cdev);
 	if (rc)
