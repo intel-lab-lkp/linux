@@ -2675,15 +2675,6 @@ static int ideapad_check_features(struct ideapad_private *priv)
 			priv->battery_ext = priv->features.rapid_charge
 					    ? &ideapad_battery_ext_v2
 					    : &ideapad_battery_ext_v1;
-
-			priv->battery_hook.add_battery = ideapad_battery_add;
-			priv->battery_hook.remove_battery = ideapad_battery_remove;
-			priv->battery_hook.name = "Ideapad Battery Extension";
-
-			err = devm_battery_hook_register(&priv->platform_device->dev,
-							 &priv->battery_hook);
-			if (err)
-				return err;
 		}
 	}
 
@@ -2726,6 +2717,16 @@ static int ideapad_check_features(struct ideapad_private *priv)
 			dev_warn(&priv->platform_device->dev, "Unknown keyboard type: %d\n", ret);
 			break;
 		}
+	}
+
+	if (priv->features.conservation_mode) {
+		priv->battery_hook.add_battery = ideapad_battery_add;
+		priv->battery_hook.remove_battery = ideapad_battery_remove;
+		priv->battery_hook.name = "Ideapad Battery Extension";
+
+		err = devm_battery_hook_register(&priv->platform_device->dev, &priv->battery_hook);
+		if (err)
+			return err;
 	}
 
 	return 0;
