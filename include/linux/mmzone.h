@@ -692,8 +692,8 @@ struct lru_gen_mm_walk {
  *    "default".
  *
  * The events that trigger the above operations are:
- * 1. The first attempt to reclaim a memcg below low, which triggers
- *    MEMCG_LRU_TAIL;
+ * 1. Attempting to reclaim a memcg below low while memcg_low_reclaim isn't set,
+ *    which triggers MEMCG_LRU_YOUNG;
  * 2. The first attempt to reclaim a memcg below reclaimable size threshold,
  *    which triggers MEMCG_LRU_TAIL;
  * 3. The second attempt to reclaim a memcg below reclaimable size threshold,

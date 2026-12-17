@@ -5590,8 +5590,10 @@ static int shrink_one(struct lruvec *lruvec, struct scan_control *sc)
 
 	if (mem_cgroup_below_low(NULL, memcg)) {
 		/* see the comment on MEMCG_NR_GENS */
-		if (READ_ONCE(lruvec->lrugen.seg) != MEMCG_LRU_TAIL)
-			return MEMCG_LRU_TAIL;
+		if (!sc->memcg_low_reclaim) {
+			sc->memcg_low_skipped = 1;
+			return MEMCG_LRU_YOUNG;
+		}
 
 		memcg_memory_event(memcg, MEMCG_LOW);
 	}
