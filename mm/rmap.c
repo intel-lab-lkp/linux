@@ -2377,6 +2377,10 @@ static bool try_to_unmap_one(struct folio *folio, struct vm_area_struct *vma,
 			}
 
 			goto finish_unmap;
+#ifdef CONFIG_PARTIAL_THP
+		} else if (folio_test_partial_thp(folio)) {
+			partial_thp_dec_faulted(folio);
+#endif
 		} else {
 			/*
 			 * This is a locked file-backed folio,
@@ -2766,8 +2770,13 @@ static bool try_to_migrate_one(struct folio *folio, struct vm_area_struct *vma,
 
 		if (unlikely(folio_test_hugetlb(folio)))
 			hugetlb_remove_rmap(folio);
-		else
+		else {
 			folio_remove_rmap_pte(folio, subpage, vma);
+#ifdef CONFIG_PARTIAL_THP
+			if (folio_test_partial_thp(folio) && pte_present(pteval))
+				partial_thp_dec_faulted(folio);
+#endif
+		}
 		if (vma_test_any_mask(vma, VMA_LOCKED_MASK))
 			mlock_drain_local();
 		folio_put(folio);

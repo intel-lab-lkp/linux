@@ -1793,6 +1793,12 @@ static __always_inline void zap_present_folio_ptes(struct mmu_gather *tlb,
 		/* We don't need up-to-date accessed/dirty bits. */
 		clear_full_ptes(mm, addr, pte, nr, tlb->fullmm);
 		rss[MM_ANONPAGES] -= nr;
+#ifdef CONFIG_PARTIAL_THP
+		if (folio_test_partial_thp(folio)) {
+			partial_thp_faulted_sub(nr, folio);
+			WARN_ON(partial_thp_faulted_count(folio) < 0);
+		}
+#endif
 	}
 	/* Checking a single PTE in a batch is sufficient. */
 	arch_check_zapped_pte(vma, ptent);
@@ -2170,7 +2176,7 @@ static inline unsigned long zap_pmd_range(struct mmu_gather *tlb,
 #ifdef CONFIG_PARTIAL_THP
 		} else if (pmd_partial_thp(*pmd)) {
 			// clear partial thp and go to zap pte
-			zap_partial_thp_pmd(tlb->mm, vma, pmd, addr);
+			clear_partial_huge_pmd_lock(vma->vm_mm, vma, pmd, addr, true);
 #endif
 		} else if (pmd_none(*pmd)) {
 			if (details && details->single_folio)

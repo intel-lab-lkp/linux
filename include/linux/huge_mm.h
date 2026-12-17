@@ -357,6 +357,9 @@ extern void split_partial_thp_pmd(struct mm_struct *mm, struct vm_area_struct *v
 			   pmd_t *pmd, unsigned long addr);
 extern int clear_partial_huge_pmd_lock(struct mm_struct *mm, struct vm_area_struct *vma,
 		 pmd_t *pmd, unsigned long addr, bool locked);
+extern void partial_thp_dec_faulted(struct folio *folio);
+extern long partial_thp_faulted_count(struct folio *folio);
+extern void partial_thp_faulted_sub(long val, struct folio *folio);
 static inline bool thp_partial_vma_allowable(struct vm_area_struct *vma,
 				       vm_flags_t vm_flags,
 				       unsigned long tva_flags,

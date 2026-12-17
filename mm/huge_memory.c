@@ -5431,14 +5431,17 @@ static inline long partial_thp_inc_faulted(struct folio *folio)
 	return atomic_long_inc_return(partial_thp_faulted_ptr(folio));
 }
 
-void partial_thp_dec_faulted(struct folio *folio)
-{
-	atomic_long_dec(partial_thp_faulted_ptr(folio));
-}
-
 long partial_thp_faulted_count(struct folio *folio)
 {
 	return atomic_long_read(partial_thp_faulted_ptr(folio));
+}
+
+void partial_thp_dec_faulted(struct folio *folio)
+{
+	if (partial_thp_faulted_count(folio) == 0)
+		WARN_ON_ONCE(1);
+
+	atomic_long_dec(partial_thp_faulted_ptr(folio));
 }
 
 void partial_thp_faulted_sub(long val, struct folio *folio)
@@ -5680,6 +5683,112 @@ int clear_partial_huge_pmd_lock(struct mm_struct *mm, struct vm_area_struct *vma
 	return addr;
 }
 
+vm_fault_t partial_meta_transfer_huge(struct vm_fault *vmf, struct folio *folio, pte_t *pte_base, spinlock_t *ptl)
+{
+	spinlock_t *pmd_ptl;
+	pmd_t pmd_entry;
+	pgtable_t pgtable;
+	int j;
+	int bad = 0;
+	unsigned long pmd_start = vmf->address & HPAGE_PMD_MASK;
+	int index = (vmf->address - pmd_start) >> PAGE_SHIFT;
+	pte_t *pte_check = pte_base - index; /* point to pte0 */
+	struct vm_area_struct *vma = vmf->vma;
+	struct mm_struct *mm = vma->vm_mm;
+
+	pmd_ptl = pmd_lockptr(mm, vmf->pmd);
+	if (!spin_trylock(pmd_ptl)) {
+		pte_unmap_unlock(pte_base, ptl);
+		return 0;
+	}
+
+	/* Re-verify PMD is not huge (another thread may have collapsed) */
+	if (pmd_trans_huge(*vmf->pmd)) {
+		spin_unlock(pmd_ptl);
+		pte_unmap_unlock(pte_base, ptl);
+		return 0;
+	}
+
+	/* Lock folio for rmap transition */
+	if (!folio_trylock(folio)) {
+		spin_unlock(pmd_ptl);
+		pte_unmap_unlock(pte_base, ptl);
+		return 0;
+	}
+
+	/* Verify all 512 PTEs are present and belong to the same folio */
+
+	for (j = 0; j < HPAGE_PMD_NR; j++) {
+		pte_t pteval = ptep_get(pte_check + j);
+
+		if (!pte_present(pteval) ||
+			page_folio(pfn_to_page(pte_pfn(pteval))) != folio) {
+			pr_debug("collapse_partial_thp: verify failed j=%d pte=%lx present=%d folio_match=%d faulted=%ld pmd=%lx partial=%d\n",
+				j, pte_val(pteval), pte_present(pteval),
+				pte_present(pteval) ? (page_folio(pfn_to_page(pte_pfn(pteval))) == folio) : 0,
+				partial_thp_faulted_count(folio), pmd_val(*vmf->pmd), pmd_partial_thp(*vmf->pmd) ? 1 : 0);
+			bad++;
+		}
+	}
+
+	if (bad) {
+		pr_debug("collapse_partial_thp: %d/%d bad PTEs, aborting\n",
+			bad, HPAGE_PMD_NR);
+		folio_unlock(folio);
+		spin_unlock(pmd_ptl);
+		pte_unmap_unlock(pte_base, ptl);
+		return 0;
+	}
+
+	pgtable = pmd_pgtable(*vmf->pmd);
+
+	/* Remove PTE-level rmap for all 512 pages */
+	folio_remove_rmap_ptes(folio, &folio->page, HPAGE_PMD_NR, vma);
+
+	/*
+	 * partial_meta_fault sets PageAnonExclusive on each PTE-mapped
+	 * subpage.  folio_remove_rmap_ptes() does not clear it; stale flags
+	 * on tail pages survive promote and cause do_wp_page() to REUSE
+	 * instead of COW after fork + split.
+	 */
+	for (j = 0; j < HPAGE_PMD_NR; j++)
+		ClearPageAnonExclusive(folio_page(folio, j));
+
+	folio_clear_partial_thp(folio);
+	/* Adjust refcount: 512 PTE refs → 1 PMD ref */
+	folio_ref_sub(folio, HPAGE_PMD_NR - 1);
+
+	/* Deposit pgtable and install huge PMD */
+	pgtable_trans_huge_deposit(mm, vmf->pmd, pgtable);
+	pmd_entry = folio_mk_pmd(folio, vma->vm_page_prot);
+	pmd_entry = maybe_pmd_mkwrite(pmd_mkdirty(pmd_entry), vma);
+	folio_add_anon_rmap_pmd(folio, &folio->page, vma, pmd_start,
+				RMAP_EXCLUSIVE);
+	set_pmd_at(mm, pmd_start, vmf->pmd, pmd_entry);
+	update_mmu_cache_pmd(vma, pmd_start, vmf->pmd);
+
+	/*
+	 * The deposited PTE page is not walked once the huge PMD is live.
+	 * Clear stale entries so a later split withdraw sees empty slots
+	 * (__split_huge_pmd_locked expects pte_none).
+	 */
+	for (j = 0; j < HPAGE_PMD_NR; j++)
+		pte_clear(mm, pmd_start + ((unsigned long)j << PAGE_SHIFT),
+			  pte_check + j);
+
+	/* Release: pte_lock first, then pmd_lock */
+	spin_unlock(ptl);
+	pte_unmap(pte_base);
+	spin_unlock(pmd_ptl);
+
+	folio_unlock(folio);
+
+	/* lazy flush tlb*/
+	inc_mm_tlb_gen(mm);
+
+	return 0;
+}
+
 vm_fault_t partial_meta_fault(struct vm_fault *vmf, bool is_swap)
 {
 	struct vm_area_struct *vma = vmf->vma;
@@ -5692,7 +5801,7 @@ vm_fault_t partial_meta_fault(struct vm_fault *vmf, bool is_swap)
 	pte_t pte0;
 	spinlock_t *ptl;
 	swp_entry_t swp_entry;
-	int index;
+	int index, faulted;
 
 	pmd_start = vmf->address & HPAGE_PMD_MASK;
 	index = (vmf->address - pmd_start) >> PAGE_SHIFT;
@@ -5798,7 +5907,16 @@ map_page:
 					RMAP_EXCLUSIVE);
 	set_pte_at(vma->vm_mm, vmf->address, index_pte, entry);
 	add_mm_counter(mm, MM_ANONPAGES, 1);
+	faulted = partial_thp_inc_faulted(folio);
 	update_mmu_cache_range(vmf, vma, vmf->address, index_pte, 1);
+
+	/*
+	 * All 512 pages faulted in? Try to collapse to huge PMD right now
+	 * while still holding pte_lock. This avoids the race window that
+	 * exists if we release pte_lock first.
+	 */
+	if (faulted == HPAGE_PMD_NR)
+		return partial_meta_transfer_huge(vmf, folio, index_pte, ptl);
 
 	pte_unmap_unlock(pte_base, ptl);
 
@@ -5913,7 +6031,7 @@ vm_fault_t create_partial_huge_pmd(struct vm_fault *vmf)
 	 * The partial flag on PMD lets do_anonymous_page's mTHP path
 	 * detect this is a partial THP and bail out (goto release).
 	 */
-	new_pte->__folio_index = (void *)folio;
+	new_pte->__folio_index = (long unsigned int)folio;
 	mm_inc_nr_ptes(mm);
 	smp_wmb(); /* make pte0 write visible before PMD */
 	pmd_populate_partialthp(mm, vmf->pmd, new_pte);
