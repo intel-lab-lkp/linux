@@ -18,6 +18,7 @@
 #include "tpm.h"
 #include <crypto/hash_info.h>
 #include <crypto/sha2.h>
+#include <linux/tcg_hash.h>
 #include <linux/unaligned.h>
 
 static bool disable_pcr_integrity;
@@ -693,26 +694,15 @@ int tpm2_find_cc(struct tpm_chip *chip, u32 cc)
 	return -1;
 }
 
-/*
- * Name Size based on TPM algorithm (assumes no hash bigger than 255)
- */
 static int name_size(const u8 *name)
 {
-	u16 hash_alg = get_unaligned_be16(name);
+	u16 alg = get_unaligned_be16(name);
+	unsigned int size;
 
-	switch (hash_alg) {
-	case TCG_ALG_SHA1:
-		return SHA1_DIGEST_SIZE + 2;
-	case TCG_ALG_SHA256:
-		return SHA256_DIGEST_SIZE + 2;
-	case TCG_ALG_SHA384:
-		return SHA384_DIGEST_SIZE + 2;
-	case TCG_ALG_SHA512:
-		return SHA512_DIGEST_SIZE + 2;
-	default:
-		pr_warn("tpm: unsupported name algorithm: 0x%04x\n", hash_alg);
+	size = tcg_hash_digestsize(alg);
+	if (!size)
 		return -EINVAL;
-	}
+	return sizeof(alg) + size;
 }
 
 /**

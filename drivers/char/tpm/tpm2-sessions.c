@@ -87,13 +87,8 @@ struct tpm2_auth {
 	u32 session;
 	u16 hash_alg;
 	u16 digest_size;
-	/*
-	 * the size here is variable and set by the size of our_nonce
-	 * which must be between 16 and the name hash length. we set
-	 * the maximum sha256 size for the greatest protection
-	 */
-	u8 our_nonce[SHA256_DIGEST_SIZE];
-	u8 tpm_nonce[SHA256_DIGEST_SIZE];
+	u8 our_nonce[TPM2_MAX_DIGEST_SIZE];
+	u8 tpm_nonce[TPM2_MAX_DIGEST_SIZE];
 #ifdef CONFIG_TCG_TPM2_HMAC
 	/*
 	 * the salt is only used across the session command/response
@@ -106,17 +101,9 @@ struct tpm2_auth {
 	};
 	struct aes_enckey aes_key;
 #endif
-	/*
-	 * The session key uses SHA-256. The passphrase can be as long
-	 * as the name digest of the object being authorized.
-	 *
-	 * Note: these fields must be adjacent and in this order
-	 * because several HMAC/KDF schemes use the combination of the
-	 * session_key and passphrase.
-	 */
-	u8 session_key[SHA256_DIGEST_SIZE];
-	u8 passphrase[TPM2_MAX_DIGEST_SIZE];
-	int passphrase_len;
+	/* sessionValue = sessionKey (empty if unsalted) || authValue */
+	u8 session_value[2 * TPM2_MAX_DIGEST_SIZE];
+	u16 session_value_len;
 	/* saved session attributes: */
 	u8 attrs;
 	bool has_rhandle;
@@ -229,8 +216,8 @@ void tpm_buf_append_hmac_session(struct tpm_chip *chip, u8 attributes,
 				 const u8 *passphrase, int passphrase_len)
 {
 	struct tpm_buf *buf = tpm_chip_buf(chip);
-	u8 nonce[SHA256_DIGEST_SIZE];
 	struct tpm2_auth *auth;
+	u16 key_len;
 	u32 len;
 
 	if (!IS_ENABLED(CONFIG_TCG_TPM2_HMAC) && !tpm2_chip_auth(chip)) {
@@ -254,9 +241,14 @@ void tpm_buf_append_hmac_session(struct tpm_chip *chip, u8 attributes,
 		passphrase_len--;
 
 	auth->attrs = attributes;
-	auth->passphrase_len = passphrase_len;
+	key_len = auth->salted ? auth->digest_size : 0;
+	if (WARN_ON_ONCE((unsigned int)passphrase_len > TPM2_MAX_DIGEST_SIZE)) {
+		buf->flags |= TPM_BUF_INVALID;
+		return;
+	}
+	auth->session_value_len = key_len + passphrase_len;
 	if (passphrase_len)
-		memcpy(auth->passphrase, passphrase, passphrase_len);
+		memcpy(auth->session_value + key_len, passphrase, passphrase_len);
 
 	if (auth->session != tpm_buf_length(buf)) {
 		/* we're not the first session */
@@ -268,23 +260,20 @@ void tpm_buf_append_hmac_session(struct tpm_chip *chip, u8 attributes,
 		}
 
 		/* add our new session */
-		len += 9 + 2 * SHA256_DIGEST_SIZE;
+		len += 9 + 2 * auth->digest_size;
 		put_unaligned_be32(len, &buf->data[auth->session]);
 	} else {
-		tpm_buf_append_u32(buf, 9 + 2 * SHA256_DIGEST_SIZE);
+		tpm_buf_append_u32(buf, 9 + 2 * auth->digest_size);
 	}
 
-	/* random number for our nonce */
-	get_random_bytes(nonce, sizeof(nonce));
-	memcpy(auth->our_nonce, nonce, sizeof(nonce));
+	get_random_bytes(auth->our_nonce, auth->digest_size);
 	tpm_buf_append_u32(buf, auth->handle);
-	/* our new nonce */
-	tpm_buf_append_u16(buf, SHA256_DIGEST_SIZE);
-	tpm_buf_append(buf, nonce, SHA256_DIGEST_SIZE);
+	tpm_buf_append_u16(buf, auth->digest_size);
+	tpm_buf_append(buf, auth->our_nonce, auth->digest_size);
 	tpm_buf_append_u8(buf, auth->attrs);
-	/* and put a placeholder for the hmac */
-	tpm_buf_append_u16(buf, SHA256_DIGEST_SIZE);
-	tpm_buf_append(buf, nonce, SHA256_DIGEST_SIZE);
+	/* Reserve space for the HMAC. */
+	tpm_buf_append_u16(buf, auth->digest_size);
+	tpm_buf_append(buf, auth->our_nonce, auth->digest_size);
 }
 EXPORT_SYMBOL_GPL(tpm_buf_append_hmac_session);
 
@@ -446,13 +435,18 @@ err_free_kpp:
 }
 #endif /* CONFIG_TCG_TPM2_HMAC */
 
-static void tpm2_auth_hmac_init(struct hmac_sha256_ctx *hctx, const struct tpm2_auth *auth)
+static void tpm2_auth_hmac(const struct tpm2_auth *auth, const u8 *hash,
+			   const u8 *newer, const u8 *older, u8 *out)
 {
-	if (auth->salted)
-		hmac_sha256_init_usingrawkey(hctx, auth->session_key,
-					     sizeof(auth->session_key) + auth->passphrase_len);
-	else
-		hmac_sha256_init_usingrawkey(hctx, auth->passphrase, auth->passphrase_len);
+	u16 alg = auth->hash_alg;
+	union tcg_hmac_ctx hctx;
+
+	tcg_hmac_init(alg, &hctx, auth->session_value, auth->session_value_len);
+	tcg_hmac_update(alg, &hctx, hash, auth->digest_size);
+	tcg_hmac_update(alg, &hctx, newer, auth->digest_size);
+	tcg_hmac_update(alg, &hctx, older, auth->digest_size);
+	tcg_hmac_update(alg, &hctx, &auth->attrs, 1);
+	tcg_hmac_final(alg, &hctx, out);
 }
 
 /**
@@ -473,17 +467,16 @@ static void tpm2_auth_hmac_init(struct hmac_sha256_ctx *hctx, const struct tpm2_
  */
 static int tpm_buf_fill_hmac_session(struct tpm_chip *chip, struct tpm_buf *buf)
 {
-	u32 cc, handles, val;
-	struct tpm2_auth *auth = chip->auth;
-	int i;
 	struct tpm_header *head = (struct tpm_header *)buf->data;
 	off_t offset_s = TPM_HEADER_SIZE, offset_p;
+	struct tpm2_auth *auth = chip->auth;
+	u8 cphash[TPM2_MAX_DIGEST_SIZE];
+	union tcg_hash_ctx sctx;
+	u32 cc, handles, val;
 	u8 *hmac = NULL;
 	u32 attrs;
-	u8 cphash[SHA256_DIGEST_SIZE];
-	struct sha256_ctx sctx;
-	struct hmac_sha256_ctx hctx;
 	int ret;
+	int i;
 
 	if (!auth)
 		return -EIO;
@@ -573,9 +566,9 @@ static int tpm_buf_fill_hmac_session(struct tpm_chip *chip, struct tpm_buf *buf)
 		u16 len;
 
 		/* need key and IV */
-		tpm2_kdfa(auth, auth->session_key, SHA256_DIGEST_SIZE + auth->passphrase_len,
+		tpm2_kdfa(auth, auth->session_value, auth->session_value_len,
 			  "CFB", auth->our_nonce, auth->tpm_nonce,
-			  AES_KEY_BYTES + AES_BLOCK_SIZE, auth->scratch);
+			  sizeof(auth->scratch), auth->scratch);
 
 		if (!tpm_buf_read_u16(buf, &offset_p, &len)) {
 			ret = -EIO;
@@ -591,24 +584,15 @@ static int tpm_buf_fill_hmac_session(struct tpm_chip *chip, struct tpm_buf *buf)
 	}
 #endif
 
-	sha256_init(&sctx);
-	/* ordinal is already BE */
-	sha256_update(&sctx, (u8 *)&head->ordinal, sizeof(head->ordinal));
-	/* add the handle names */
+	tcg_hash_init(auth->hash_alg, &sctx);
+	tcg_hash_update(auth->hash_alg, &sctx, &head->ordinal, sizeof(head->ordinal));
 	for (i = 0; i < handles; i++)
-		sha256_update(&sctx, auth->name[i], auth->name_size_tbl[i]);
+		tcg_hash_update(auth->hash_alg, &sctx, auth->name[i], auth->name_size_tbl[i]);
 	if (offset_s != tpm_buf_length(buf))
-		sha256_update(&sctx, &buf->data[offset_s],
-			      tpm_buf_length(buf) - offset_s);
-	sha256_final(&sctx, cphash);
-
-	/* now calculate the hmac */
-	tpm2_auth_hmac_init(&hctx, auth);
-	hmac_sha256_update(&hctx, cphash, sizeof(cphash));
-	hmac_sha256_update(&hctx, auth->our_nonce, sizeof(auth->our_nonce));
-	hmac_sha256_update(&hctx, auth->tpm_nonce, sizeof(auth->tpm_nonce));
-	hmac_sha256_update(&hctx, &auth->attrs, 1);
-	hmac_sha256_final(&hctx, hmac);
+		tcg_hash_update(auth->hash_alg, &sctx, &buf->data[offset_s],
+				tpm_buf_length(buf) - offset_s);
+	tcg_hash_final(auth->hash_alg, &sctx, cphash);
+	tpm2_auth_hmac(auth, cphash, auth->our_nonce, auth->tpm_nonce, hmac);
 	return 0;
 
 err:
@@ -629,10 +613,9 @@ static int tpm_buf_check_hmac_response(struct tpm_chip *chip, struct tpm_buf *bu
 	struct tpm_header *head = (struct tpm_header *)buf->data;
 	struct tpm2_auth *auth = chip->auth;
 	u16 tag = be16_to_cpu(head->tag);
-	u8 rphash[SHA256_DIGEST_SIZE];
-	struct hmac_sha256_ctx hctx;
+	u8 rphash[TPM2_MAX_DIGEST_SIZE];
 	off_t offset_s, offset_p;
-	struct sha256_ctx sctx;
+	union tcg_hash_ctx sctx;
 	u8 session_attrs;
 	u32 parm_len;
 	u16 len;
@@ -673,7 +656,7 @@ static int tpm_buf_check_hmac_response(struct tpm_chip *chip, struct tpm_buf *bu
 
 	if (offset_s + len > tpm_buf_length(buf))
 		goto out;
-	if (len != SHA256_DIGEST_SIZE)
+	if (len != auth->digest_size)
 		goto out;
 	memcpy(auth->tpm_nonce, &buf->data[offset_s], len);
 	offset_s += len;
@@ -686,30 +669,19 @@ static int tpm_buf_check_hmac_response(struct tpm_chip *chip, struct tpm_buf *bu
 
 	if (offset_s + len != tpm_buf_length(buf))
 		goto out;
-	if (len != SHA256_DIGEST_SIZE)
+	if (len != auth->digest_size)
 		goto out;
 	/*
 	 * offset_s points to the HMAC. now calculate comparison, beginning
 	 * with rphash
 	 */
-	sha256_init(&sctx);
-	/* yes, I know this is now zero, but it's what the standard says */
-	sha256_update(&sctx, (u8 *)&head->return_code,
-		      sizeof(head->return_code));
-	/* ordinal is already BE */
-	sha256_update(&sctx, (u8 *)&auth->ordinal, sizeof(auth->ordinal));
-	sha256_update(&sctx, &buf->data[offset_p], parm_len);
-	sha256_final(&sctx, rphash);
-
-	/* now calculate the hmac */
-	tpm2_auth_hmac_init(&hctx, auth);
-	hmac_sha256_update(&hctx, rphash, sizeof(rphash));
-	hmac_sha256_update(&hctx, auth->tpm_nonce, sizeof(auth->tpm_nonce));
-	hmac_sha256_update(&hctx, auth->our_nonce, sizeof(auth->our_nonce));
-	hmac_sha256_update(&hctx, &auth->attrs, 1);
-	/* we're done with the rphash, so put our idea of the hmac there */
-	hmac_sha256_final(&hctx, rphash);
-	if (crypto_memneq(rphash, &buf->data[offset_s], SHA256_DIGEST_SIZE)) {
+	tcg_hash_init(auth->hash_alg, &sctx);
+	tcg_hash_update(auth->hash_alg, &sctx, &head->return_code, sizeof(head->return_code));
+	tcg_hash_update(auth->hash_alg, &sctx, &auth->ordinal, sizeof(auth->ordinal));
+	tcg_hash_update(auth->hash_alg, &sctx, &buf->data[offset_p], parm_len);
+	tcg_hash_final(auth->hash_alg, &sctx, rphash);
+	tpm2_auth_hmac(auth, rphash, auth->tpm_nonce, auth->our_nonce, rphash);
+	if (crypto_memneq(rphash, &buf->data[offset_s], auth->digest_size)) {
 		dev_err(&chip->dev, "TPM: HMAC check failed\n");
 		goto out;
 	}
@@ -719,9 +691,9 @@ static int tpm_buf_check_hmac_response(struct tpm_chip *chip, struct tpm_buf *bu
 #ifdef CONFIG_TCG_TPM2_HMAC
 	if (auth->attrs & TPM2_SA_ENCRYPT) {
 		/* need key and IV */
-		tpm2_kdfa(auth, auth->session_key, SHA256_DIGEST_SIZE + auth->passphrase_len,
+		tpm2_kdfa(auth, auth->session_value, auth->session_value_len,
 			  "CFB", auth->tpm_nonce, auth->our_nonce,
-			  AES_KEY_BYTES + AES_BLOCK_SIZE, auth->scratch);
+			  sizeof(auth->scratch), auth->scratch);
 
 		if (parm_len < sizeof(len) ||
 		    !tpm_buf_read_u16(buf, &offset_p, &len) ||
@@ -856,7 +828,7 @@ static int tpm2_parse_start_auth_session(struct tpm2_auth *auth,
 	tot_len -= TPM_HEADER_SIZE;
 
 	/* should have handle plus nonce */
-	if (tot_len != 4 + 2 + sizeof(auth->tpm_nonce))
+	if (tot_len != 4 + 2 + auth->digest_size)
 		return -EINVAL;
 
 	if (!tpm_buf_read_u32(buf, &offset, &auth->handle))
@@ -865,12 +837,12 @@ static int tpm2_parse_start_auth_session(struct tpm2_auth *auth,
 	if (!tpm_buf_read_u16(buf, &offset, &val))
 		return -EIO;
 
-	if (val != sizeof(auth->tpm_nonce))
+	if (val != auth->digest_size)
 		return -EINVAL;
-	memcpy(auth->tpm_nonce, &buf->data[offset], sizeof(auth->tpm_nonce));
+	memcpy(auth->tpm_nonce, &buf->data[offset], val);
 	/* now compute the session key from the nonces */
 	tpm2_kdfa(auth, auth->salt, sizeof(auth->salt), "ATH",
-		  auth->tpm_nonce, auth->our_nonce, sizeof(auth->session_key), auth->session_key);
+		  auth->tpm_nonce, auth->our_nonce, auth->digest_size, auth->session_value);
 
 	return 0;
 }
@@ -956,9 +928,9 @@ int tpm2_start_auth_session(struct tpm_chip *chip)
 	/* bind key handle */
 	tpm_buf_append_u32(buf, TPM2_RH_NULL);
 	/* nonce caller */
-	get_random_bytes(auth->our_nonce, sizeof(auth->our_nonce));
-	tpm_buf_append_u16(buf, sizeof(auth->our_nonce));
-	tpm_buf_append(buf, auth->our_nonce, sizeof(auth->our_nonce));
+	get_random_bytes(auth->our_nonce, auth->digest_size);
+	tpm_buf_append_u16(buf, auth->digest_size);
+	tpm_buf_append(buf, auth->our_nonce, auth->digest_size);
 
 	/* append encrypted salt and squirrel away unencrypted in auth */
 	rc = tpm_buf_append_salt(buf, chip, auth);
