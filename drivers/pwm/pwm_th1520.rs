@@ -148,6 +148,7 @@ impl pwm::PwmOps for Th1520PwmDriverData {
         }
 
         let mut duty_cycles = ns_to_cycles(wf.duty_length_ns, rate_hz).min(u64::from(u32::MAX));
+        let offset_cycles = ns_to_cycles(wf.duty_offset_ns, rate_hz).min(u64::from(u32::MAX));
 
         let mut ctrl_val = TH1520_PWM_CONTINUOUS_MODE;
 
@@ -157,9 +158,10 @@ impl pwm::PwmOps for Th1520PwmDriverData {
         let is_inversed = if channel.started {
             channel.inverted
         } else {
-            wf.duty_length_ns > 0
-                && wf.duty_offset_ns > 0
-                && wf.duty_offset_ns >= wf.period_length_ns.saturating_sub(wf.duty_length_ns)
+            duty_cycles > 0
+                && duty_cycles < period_cycles
+                && offset_cycles > 0
+                && duty_cycles + offset_cycles >= period_cycles
         };
         if is_inversed {
             duty_cycles = period_cycles - duty_cycles;
