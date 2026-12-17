@@ -26,6 +26,7 @@
 #include <linux/sizes.h>
 #include <linux/slab.h>
 #include <linux/workqueue.h>
+#include <media/v4l2-ctrls.h>
 #include <media/v4l2-event.h>
 #include <media/v4l2-fh.h>
 #include <media/v4l2-ioctl.h>
@@ -48,6 +49,9 @@
 #define AV1E_DEF_BITRATE		10000000
 #define AV1E_DEF_GOP			60
 #define AV1E_DEF_FPS			30
+
+/* Used when the FW reports no bitrate limit in HFI_PROP_CODEC_CAPS */
+#define AV1E_DEF_MAX_BITRATE		160000000
 
 /* Room for the temporal delimiter and sequence header added by the driver */
 #define AV1E_BITS_HEADROOM		4096
@@ -79,6 +83,8 @@ struct av1e_buf {
  *	It is the vb2 queue lock as well.
  * @buf_lock: protects the in-flight lists and the state flags, which are
  *	touched from device_run, the IRQ thread and the ioctls.
+ * @rate_ctrls: BITRATE and BITRATE_PEAK, a cluster so that the peak is
+ *	never below the bitrate.
  * @in_width/@in_height: OUTPUT format size, the height is the aligned Y
  *	scanline count.
  *	It is the crop bounds, @crop is what gets encoded.
@@ -98,6 +104,8 @@ struct av1e_inst {
 	struct av1e_core *core;
 	struct mutex lock;		/* see @lock */
 	spinlock_t buf_lock;		/* see @buf_lock */
+	struct v4l2_ctrl_handler ctrl_handler;
+	struct v4l2_ctrl *rate_ctrls[2];
 	struct av1e_session sess;
 	struct work_struct work;
 
@@ -108,6 +116,13 @@ struct av1e_inst {
 	u32 in_height;
 	struct v4l2_rect crop;
 	struct v4l2_fract timeperframe;
+
+	enum av1e_rc_mode rc_mode;
+	u32 bitrate;
+	u32 peak_bitrate;
+	u32 gop_size;
+	u32 b_frames;
+	u32 level;
 
 	struct av1e_dyn_props dyn;
 	struct list_head src_inflight;
@@ -179,6 +194,8 @@ static int av1e_calc_fmt(struct av1e_inst *inst, u32 width, u32 height,
 		.output_width = width,
 		.output_height = height,
 		.color_format = HFI_COLOR_FMT_NV12,
+		.gop_size = inst->gop_size,
+		.max_b_frames = inst->b_frames,
 	};
 	struct av1e_res_reqs r;
 	u32 int_size[2], bits_size;
@@ -874,18 +891,19 @@ static void av1e_fill_session_prop(struct av1e_inst *inst)
 	p->output_height = inst->crop.height;
 	p->color_format = HFI_COLOR_FMT_NV12;
 	p->profile = HFI_AV1_PROFILE_MAIN;
-	p->level = V4L2_MPEG_VIDEO_AV1_LEVEL_5_1;
+	p->level = inst->level;
 	p->tier = HFI_AV1_TIER_MAIN;
 	p->frame_rate = av1e_fps_q16(&inst->timeperframe);
 	if (caps->max_frame_rate)
 		p->frame_rate = min(p->frame_rate, caps->max_frame_rate);
 	p->quality_vs_speed = 50;
 	p->low_power = false;
-	p->gop_size = AV1E_DEF_GOP;
+	p->max_b_frames = inst->b_frames;
+	p->gop_size = inst->gop_size;
 	p->secure = false;
-	p->rc_mode = AV1E_RC_PEAK_CONSTRAINED_VBR;
-	p->bitrate = AV1E_DEF_BITRATE;
-	p->peak_bitrate = 2 * AV1E_DEF_BITRATE;
+	p->rc_mode = inst->rc_mode;
+	p->bitrate = inst->bitrate;
+	p->peak_bitrate = inst->peak_bitrate;
 	p->min_qp = caps->min_qp;
 	p->max_qp = caps->max_qp;
 	p->initial_qp = (caps->min_qp + caps->max_qp) / 2;
@@ -923,6 +941,30 @@ static void av1e_return_buffers(struct av1e_inst *inst, struct vb2_queue *q,
 		if (!vbuf)
 			break;
 		v4l2_m2m_buf_done(vbuf, state);
+	}
+}
+
+/* Controls that go into the FW session at start, -EBUSY while it runs */
+static const u32 av1e_static_ctrls[] = {
+	V4L2_CID_MPEG_VIDEO_BITRATE_MODE,
+	V4L2_CID_MPEG_VIDEO_BITRATE_PEAK,
+	V4L2_CID_MPEG_VIDEO_GOP_SIZE,
+	V4L2_CID_MPEG_VIDEO_B_FRAMES,
+	V4L2_CID_MPEG_VIDEO_AV1_PROFILE,
+	V4L2_CID_MPEG_VIDEO_AV1_LEVEL,
+};
+
+/* Under inst->lock, the handler lock, so no v4l2_ctrl_find() */
+static void av1e_grab_ctrls(struct av1e_inst *inst, bool grab)
+{
+	struct v4l2_ctrl *ctrl;
+	int i;
+
+	list_for_each_entry(ctrl, &inst->ctrl_handler.ctrls, node) {
+		for (i = 0; i < ARRAY_SIZE(av1e_static_ctrls); i++) {
+			if (ctrl->id == av1e_static_ctrls[i])
+				__v4l2_ctrl_grab(ctrl, grab);
+		}
 	}
 }
 
@@ -986,6 +1028,8 @@ static int av1e_start_streaming(struct vb2_queue *q, unsigned int count)
 	memset(&inst->dyn, 0, sizeof(inst->dyn));
 	spin_unlock_irqrestore(&inst->buf_lock, flags);
 
+	av1e_grab_ctrls(inst, true);
+
 	return 0;
 }
 
@@ -1006,8 +1050,10 @@ static void av1e_stop_streaming(struct vb2_queue *q)
 	spin_unlock_irqrestore(&inst->buf_lock, flags);
 
 	/* The FW is done with every buffer afterwards */
-	if (started)
+	if (started) {
 		av1e_session_stop(&inst->sess);
+		av1e_grab_ctrls(inst, false);
+	}
 
 	av1e_return_buffers(inst, q, VB2_BUF_STATE_ERROR);
 	if (started) {
@@ -1087,6 +1133,128 @@ static int av1e_queue_init(void *priv, struct vb2_queue *src_vq, struct vb2_queu
 	dst_vq->dev = inst->core->dev;
 
 	return vb2_queue_init(dst_vq);
+}
+
+/*
+ * Called for the BITRATE cluster whichever of the two was set, with both
+ * new values. A peak raised here is committed with the bitrate.
+ */
+static int av1e_try_ctrl(struct v4l2_ctrl *ctrl)
+{
+	struct av1e_inst *inst = container_of(ctrl->handler, struct av1e_inst, ctrl_handler);
+	struct v4l2_ctrl *peak = inst->rate_ctrls[1];
+
+	if (ctrl->id == V4L2_CID_MPEG_VIDEO_BITRATE && peak->val < ctrl->val)
+		peak->val = ctrl->val;
+
+	return 0;
+}
+
+static int av1e_s_ctrl(struct v4l2_ctrl *ctrl)
+{
+	struct av1e_inst *inst = container_of(ctrl->handler, struct av1e_inst, ctrl_handler);
+	unsigned long flags;
+
+	switch (ctrl->id) {
+	case V4L2_CID_MPEG_VIDEO_BITRATE_MODE:
+		inst->rc_mode = ctrl->val == V4L2_MPEG_VIDEO_BITRATE_MODE_CBR ?
+				AV1E_RC_CBR : AV1E_RC_PEAK_CONSTRAINED_VBR;
+		break;
+	case V4L2_CID_MPEG_VIDEO_BITRATE:
+		/* The cluster master, BITRATE_PEAK is set with it */
+		inst->bitrate = ctrl->val;
+		inst->peak_bitrate = inst->rate_ctrls[1]->val;
+		spin_lock_irqsave(&inst->buf_lock, flags);
+		if (inst->started) {
+			inst->dyn.bitrate = ctrl->val;
+			inst->dyn.bitrate_chng = true;
+		}
+		spin_unlock_irqrestore(&inst->buf_lock, flags);
+		break;
+	case V4L2_CID_MPEG_VIDEO_GOP_SIZE:
+		inst->gop_size = ctrl->val;
+		break;
+	case V4L2_CID_MPEG_VIDEO_B_FRAMES:
+		inst->b_frames = ctrl->val;
+		break;
+	case V4L2_CID_MPEG_VIDEO_AV1_PROFILE:
+		break;
+	case V4L2_CID_MPEG_VIDEO_AV1_LEVEL:
+		/* V4L2 and HFI number the AV1 levels the same, 2.0 = 0 */
+		inst->level = ctrl->val;
+		break;
+	case V4L2_CID_MPEG_VIDEO_FORCE_KEY_FRAME:
+		spin_lock_irqsave(&inst->buf_lock, flags);
+		inst->dyn.inject_key_frame = true;
+		spin_unlock_irqrestore(&inst->buf_lock, flags);
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	return 0;
+}
+
+static const struct v4l2_ctrl_ops av1e_ctrl_ops = {
+	.try_ctrl = av1e_try_ctrl,
+	.s_ctrl = av1e_s_ctrl,
+};
+
+static int av1e_init_ctrls(struct av1e_inst *inst)
+{
+	const struct av1e_codec_caps *caps = &inst->core->caps;
+	struct v4l2_ctrl_handler *hdl = &inst->ctrl_handler;
+	u32 max_bitrate = caps->max_bit_rate ?: AV1E_DEF_MAX_BITRATE;
+	u32 max_peak = caps->max_peak_bit_rate ?: max_bitrate;
+	u8 max_level = V4L2_MPEG_VIDEO_AV1_LEVEL_7_3;
+	u8 def_level = V4L2_MPEG_VIDEO_AV1_LEVEL_5_1;
+
+	/* The peak sent is at least the bitrate, so it bounds the bitrate too */
+	max_bitrate = min(max_bitrate, max_peak);
+	if (caps->max_level && caps->max_level < max_level)
+		max_level = caps->max_level;
+	def_level = min(def_level, max_level);
+
+	v4l2_ctrl_handler_init(hdl, 9);
+	/* S_CTRL waits for STREAMON, which sends the controls and grabs them */
+	hdl->lock = &inst->lock;
+
+	v4l2_ctrl_new_std_menu(hdl, &av1e_ctrl_ops, V4L2_CID_MPEG_VIDEO_BITRATE_MODE,
+			       V4L2_MPEG_VIDEO_BITRATE_MODE_CBR,
+			       ~(BIT(V4L2_MPEG_VIDEO_BITRATE_MODE_VBR) |
+				 BIT(V4L2_MPEG_VIDEO_BITRATE_MODE_CBR)),
+			       V4L2_MPEG_VIDEO_BITRATE_MODE_VBR);
+	inst->rate_ctrls[0] = v4l2_ctrl_new_std(hdl, &av1e_ctrl_ops, V4L2_CID_MPEG_VIDEO_BITRATE,
+						1, max_bitrate, 1,
+						min_t(u32, AV1E_DEF_BITRATE, max_bitrate));
+	inst->rate_ctrls[1] = v4l2_ctrl_new_std(hdl, &av1e_ctrl_ops,
+						V4L2_CID_MPEG_VIDEO_BITRATE_PEAK, 1, max_peak, 1,
+						min_t(u32, 2 * AV1E_DEF_BITRATE, max_peak));
+	v4l2_ctrl_new_std(hdl, &av1e_ctrl_ops, V4L2_CID_MPEG_VIDEO_GOP_SIZE, 1, S32_MAX, 1,
+			  AV1E_DEF_GOP);
+	/* B-frames are not supported, the FW is kept at P frames only */
+	v4l2_ctrl_new_std(hdl, &av1e_ctrl_ops, V4L2_CID_MPEG_VIDEO_B_FRAMES, 0, 0, 1, 0);
+	v4l2_ctrl_new_std_menu(hdl, &av1e_ctrl_ops, V4L2_CID_MPEG_VIDEO_AV1_PROFILE,
+			       V4L2_MPEG_VIDEO_AV1_PROFILE_MAIN,
+			       ~BIT(V4L2_MPEG_VIDEO_AV1_PROFILE_MAIN),
+			       V4L2_MPEG_VIDEO_AV1_PROFILE_MAIN);
+	v4l2_ctrl_new_std_menu(hdl, &av1e_ctrl_ops, V4L2_CID_MPEG_VIDEO_AV1_LEVEL, max_level, 0,
+			       def_level);
+	v4l2_ctrl_new_std(hdl, &av1e_ctrl_ops, V4L2_CID_MPEG_VIDEO_FORCE_KEY_FRAME, 0, 0, 0, 0);
+	/* Read only, one OUTPUT buffer is enough to encode */
+	v4l2_ctrl_new_std(hdl, NULL, V4L2_CID_MIN_BUFFERS_FOR_OUTPUT, 1, 1, 1, 1);
+
+	if (hdl->error) {
+		int ret = hdl->error;
+
+		v4l2_ctrl_handler_free(hdl);
+		return ret;
+	}
+
+	v4l2_ctrl_cluster(ARRAY_SIZE(inst->rate_ctrls), inst->rate_ctrls);
+
+	/* Takes the defaults into inst */
+	return v4l2_ctrl_handler_setup(hdl);
 }
 
 static int av1e_querycap(struct file *filp, void *fh, struct v4l2_capability *cap)
@@ -1315,6 +1483,8 @@ static int av1e_subscribe_event(struct v4l2_fh *fh, const struct v4l2_event_subs
 	switch (sub->type) {
 	case V4L2_EVENT_EOS:
 		return v4l2_event_subscribe(fh, sub, 2, NULL);
+	case V4L2_EVENT_CTRL:
+		return v4l2_ctrl_subscribe_event(fh, sub);
 	default:
 		return -EINVAL;
 	}
@@ -1348,16 +1518,21 @@ static int av1e_open(struct file *filp)
 
 	v4l2_fh_init(&inst->fh, video_devdata(filp));
 
+	ret = av1e_init_ctrls(inst);
+	if (ret)
+		goto err_fh_exit;
+	inst->fh.ctrl_handler = &inst->ctrl_handler;
+
 	av1e_dim_limits(core, &min_w, &max_w, &min_h, &max_h);
 	ret = av1e_set_src_fmt(inst, clamp(AV1E_DEF_WIDTH, min_w, max_w),
 			       clamp(AV1E_DEF_HEIGHT, min_h, max_h));
 	if (ret)
-		goto err_fh_exit;
+		goto err_ctrls;
 
 	inst->fh.m2m_ctx = v4l2_m2m_ctx_init(core->m2m_dev, inst, av1e_queue_init);
 	if (IS_ERR(inst->fh.m2m_ctx)) {
 		ret = PTR_ERR(inst->fh.m2m_ctx);
-		goto err_fh_exit;
+		goto err_ctrls;
 	}
 	inst->fh.m2m_ctx->q_lock = &inst->lock;
 
@@ -1368,6 +1543,8 @@ static int av1e_open(struct file *filp)
 
 	return 0;
 
+err_ctrls:
+	v4l2_ctrl_handler_free(&inst->ctrl_handler);
 err_fh_exit:
 	v4l2_fh_exit(&inst->fh);
 	mutex_destroy(&inst->lock);
@@ -1402,6 +1579,7 @@ static int av1e_close(struct file *filp)
 
 	v4l2_fh_del(&inst->fh, filp);
 	v4l2_fh_exit(&inst->fh);
+	v4l2_ctrl_handler_free(&inst->ctrl_handler);
 	mutex_destroy(&inst->lock);
 	kfree(inst);
 

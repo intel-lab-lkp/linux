@@ -114,6 +114,9 @@ struct av1e_codec_caps {
 	u32 min_height;
 	u32 max_height;
 	u32 max_frame_rate;
+	u32 max_bit_rate;
+	u32 max_peak_bit_rate;
+	u32 max_level;
 	u32 min_qp;
 	u32 max_qp;
 };

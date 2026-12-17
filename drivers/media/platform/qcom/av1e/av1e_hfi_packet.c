@@ -426,6 +426,11 @@ int av1e_hfi_process_prop_caps_resp(struct av1e_core *core, struct av1e_hfi_pkt 
 
 	/* Q16, saturated so a large FW value cannot wrap to no limit */
 	caps->max_frame_rate = min_t(u32, payload[7], U16_MAX) << 16;
+	caps->max_bit_rate = payload[8];
+	caps->max_peak_bit_rate = payload[9];
+	caps->max_level = payload[14] & 0x0000ffff;
+	dev_dbg(core->dev, "caps: fps %u bitrate %u peak %u level %u\n",
+		payload[7], caps->max_bit_rate, caps->max_peak_bit_rate, caps->max_level);
 
 	/* QP range, not reported by the FW */
 	caps->min_qp = 0;
