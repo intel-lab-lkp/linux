@@ -73,6 +73,26 @@ macro_rules! drm_legacy_fields {
     }
 }
 
+/// Kind of device a [`Device`] drives.
+///
+/// Corresponds to the C `enum drm_dev_type`. Exposed to userspace through the
+/// `"dev_type"` sysfs attribute when set on an [`UnregisteredDevice`] via
+/// [`UnregisteredDevice::set_type()`].
+#[repr(u32)]
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
+pub enum DeviceType {
+    /// The driver does not report the device type.
+    #[default]
+    Unknown = bindings::drm_dev_type_DRM_DEV_TYPE_UNKNOWN,
+    /// An integrated device on the host SoC, for example an APU or SoC
+    /// GPU/accelerator.
+    Integrated = bindings::drm_dev_type_DRM_DEV_TYPE_INTEGRATED,
+    /// A discrete device separate from the host SoC.
+    Discrete = bindings::drm_dev_type_DRM_DEV_TYPE_DISCRETE,
+    /// A virtual or software-emulated device.
+    Virtual = bindings::drm_dev_type_DRM_DEV_TYPE_VIRTUAL,
+}
+
 /// A trait implemented by all possible contexts a [`Device`] can be used in.
 ///
 /// A [`Device`] can be in one of the following contexts:
@@ -258,6 +278,14 @@ impl<T: drm::Driver> UnregisteredDevice<T> {
         // `Self` cannot be copied or sent to another thread - ensuring that `drm_dev_register`
         // won't be called during its lifetime and that the device is unregistered.
         Ok(Self(unsafe { ARef::from_raw(raw_drm) }, NotThreadSafe))
+    }
+
+    /// Set the device type reported through the `"dev_type"` sysfs attribute.
+    pub fn set_type(&mut self, dev_type: DeviceType) {
+        // SAFETY: `self.as_raw()` is a valid pointer to an unregistered `struct drm_device`, and
+        // `UnregisteredDevice` is `!Send` / `!Sync` with exclusive `&mut self` access, so there
+        // is no concurrent access to `dev_type`.
+        unsafe { bindings::drm_dev_set_type(self.as_raw(), dev_type as bindings::drm_dev_type) };
     }
 }
 
