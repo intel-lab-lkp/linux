@@ -615,7 +615,7 @@ static void fuse_uring_prepare_cancel(struct io_uring_cmd *cmd, int issue_flags,
 }
 
 /*
- * Checks for errors and stores it into the request
+ * Checks for errors in the out header
  */
 static int fuse_uring_out_header_has_err(struct fuse_out_header *oh,
 					 struct fuse_req *req)
@@ -629,6 +629,11 @@ static int fuse_uring_out_header_has_err(struct fuse_out_header *oh,
 		goto err;
 	}
 
+	if (oh->unique & FUSE_INT_REQ_BIT) {
+		pr_warn_once("interrupt reply through fuse-io-uring not supported\n");
+		goto err;
+	}
+
 	if (oh->error <= -ERESTARTSYS || oh->error > 0)
 		goto err;
 
@@ -638,19 +643,11 @@ static int fuse_uring_out_header_has_err(struct fuse_out_header *oh,
 	}
 
 	err = -ENOENT;
-	if ((oh->unique & ~FUSE_INT_REQ_BIT) != req->in.h.unique) {
+	if (oh->unique != req->in.h.unique) {
 		pr_warn_ratelimited("unique mismatch, expected: %llu got %llu\n",
-				    req->in.h.unique,
-				    oh->unique & ~FUSE_INT_REQ_BIT);
+				    req->in.h.unique, oh->unique);
 		goto err;
 	}
-
-	/*
-	 * Is it an interrupt reply ID?
-	 * XXX: Not supported through fuse-io-uring yet, it should not even
-	 *      find the request - should not happen.
-	 */
-	WARN_ON_ONCE(oh->unique & FUSE_INT_REQ_BIT);
 
 	err = 0;
 err:
@@ -1168,10 +1165,8 @@ static void fuse_uring_commit(struct fuse_ring_ent *ent, struct fuse_req *req,
 	req->out.h = out_header;
 
 	err = fuse_uring_out_header_has_err(&req->out.h, req);
-	if (err) {
-		/* req->out.h.error already set */
+	if (err)
 		goto out;
-	}
 
 	err = fuse_uring_copy_from_ring(req, ent, issue_flags);
 out:
