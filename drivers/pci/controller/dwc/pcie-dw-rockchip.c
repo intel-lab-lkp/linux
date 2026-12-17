@@ -81,6 +81,10 @@
 #define PCIE_CLIENT_MSG_GEN		0x34
 #define  PME_TURN_OFF			FIELD_PREP_WM16(BIT(4), 1)
 
+/* Port Requester ID (BDF) Register */
+#define PCIE_CLIENT_PORT_BDF		0x280
+#define  PCIE_CLIENT_BDF_BUS_MASK	GENMASK(15, 8)
+
 /* RASDES TBA information */
 #define PCIE_CLIENT_CDM_RASDES_TBA_INFO_CMN	0x154
 #define  PCIE_CLIENT_CDM_RASDES_TBA_L1_1	BIT(4)
@@ -147,6 +151,13 @@ static void rockchip_pcie_writel_apb(struct rockchip_pcie *rockchip, u32 val,
 				     u32 reg)
 {
 	writel_relaxed(val, rockchip->apb_base + reg);
+}
+
+static void rockchip_pcie_set_port_bdf(struct rockchip_pcie *rockchip, u8 bus)
+{
+	rockchip_pcie_writel_apb(rockchip,
+				 FIELD_PREP_WM16(PCIE_CLIENT_BDF_BUS_MASK, bus),
+				 PCIE_CLIENT_PORT_BDF);
 }
 
 static void rockchip_pcie_intx_handler(struct irq_desc *desc)
@@ -445,8 +456,18 @@ static void rockchip_pcie_stop_link(struct dw_pcie *pci)
 static int rockchip_pcie_host_init(struct dw_pcie_rp *pp)
 {
 	struct dw_pcie *pci = to_dw_pcie_from_pp(pp);
+	struct rockchip_pcie *rockchip = to_rockchip_pcie(pci);
+	struct resource_entry *bus;
+	u8 bus_num = 0;
 
 	pci->dbi_base2 = pci->dbi_base + PCIE_TYPE0_HDR_DBI2_OFFSET;
+
+	/* Configure the RC port Requester ID from the root bus number */
+	bus = resource_list_first_type(&pp->bridge->windows, IORESOURCE_BUS);
+	if (bus)
+		bus_num = (u8)bus->res->start;
+
+	rockchip_pcie_set_port_bdf(rockchip, bus_num);
 
 	rockchip_pcie_configure_l1ss(pci);
 	rockchip_pcie_enable_l0s(pci);
