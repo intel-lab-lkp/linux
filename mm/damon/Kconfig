@@ -153,4 +153,13 @@ config DAMON_ACMA
 	  min/max memory for the system and maximum memory pressure stall time
 	  ratio.
 
+config DAMON_PERF_SOURCE
+	bool "Perf hardware sample producer"
+	depends on DAMON && PERF_EVENTS
+	help
+	  This builds the perf-based hardware memory access sample producer
+	  for DAMON.  It collects physical memory access samples from
+	  configured perf events and submits them to the DAMON report queue
+	  for use with physical-address monitoring probes.
+
 endmenu
