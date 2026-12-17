@@ -2,4 +2,4 @@
 ccflags-y += -I$(srctree)/drivers/cxl
 
 obj-$(CONFIG_CXL_CRAM) += cxl_cram.o
-cxl_cram-y := cram.o vendor.o
+cxl_cram-y := cram.o node.o vendor.o

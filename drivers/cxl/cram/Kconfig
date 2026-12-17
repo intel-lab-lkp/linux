@@ -3,6 +3,8 @@ config CXL_CRAM
 	bool "CXL: CRAM compressed memory core driver"
 	depends on CXL_REGION
 	depends on CXL_MEM
+	depends on MEMORY_HOTPLUG
+	depends on NUMA
 	select AUXILIARY_BUS
 	help
 	  Core driver for CXL Type-3 compressed-memory (CRAM) devices.

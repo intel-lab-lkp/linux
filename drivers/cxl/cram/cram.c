@@ -95,12 +95,21 @@ static int cxl_cram_probe(struct auxiliary_device *auxdev,
 		goto err_free;
 	}
 
+	rc = cxl_cram_node_register(ctx);
+	if (rc) {
+		dev_err(&auxdev->dev, "node registration failed: %d\n", rc);
+		goto err_vendor;
+	}
+
 	dev_set_drvdata(&auxdev->dev, ctx);
 	dev_info(&auxdev->dev,
 		 "CRAM core bound: vendor %s, nid=%d, range=%pra\n",
 		 vops->name, nid, &ctx->range);
 	return 0;
 
+err_vendor:
+	if (vops->remove)
+		vops->remove(ctx->vendor_data);
 err_free:
 	kfree(ctx);
 err_module:
@@ -114,6 +123,14 @@ static void cxl_cram_remove(struct auxiliary_device *auxdev)
 
 	if (!ctx)
 		return;
+
+	/* Node removal. A busy node makes offline fail with -EBUSY. */
+	if (cxl_cram_node_unregister(ctx)) {
+		dev_warn(&auxdev->dev,
+			 "node %d removal failed\n",
+			 ctx->nid);
+		return;
+	}
 
 	if (ctx->vops->remove)
 		ctx->vops->remove(ctx->vendor_data);
@@ -144,6 +161,7 @@ static int __init cxl_cram_init(void)
 static void __exit cxl_cram_exit(void)
 {
 	auxiliary_driver_unregister(&cxl_cram_driver);
+	cxl_cram_memory_types_release();
 }
 module_init(cxl_cram_init);
 module_exit(cxl_cram_exit);

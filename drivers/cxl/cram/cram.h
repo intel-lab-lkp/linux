@@ -8,11 +8,13 @@
 
 #include <linux/types.h>
 #include <linux/range.h>
+#include <linux/node_private.h>
 #include <cxl/cxl.h>
 #include "cxl.h"
 #include "cxlmem.h"
 
 struct cxl_cram_vendor_ops;
+struct memory_dev_type;
 
 /* Per-device CRAM driver context. */
 struct cxl_cram_ctx {
@@ -24,6 +26,10 @@ struct cxl_cram_ctx {
 
 	int			nid;
 	struct range		range;
+
+	/* node lifecycle */
+	struct node_private	np;
+	struct memory_dev_type	*mtype;
 };
 
 /* vendor lookup */
@@ -31,5 +37,9 @@ const struct cxl_cram_vendor_ops *cxl_cram_vendor_lookup(u16 vendor_id,
 							 u16 device_id);
 /* Helper to make sure that cram is attached after vendor registration */
 void cxl_cram_attach_pending(void);
+
+int cxl_cram_node_register(struct cxl_cram_ctx *ctx);
+int cxl_cram_node_unregister(struct cxl_cram_ctx *ctx);
+void cxl_cram_memory_types_release(void);
 
 #endif /* _CXL_CRAM_INTERNAL_H */
