@@ -1880,9 +1880,19 @@ static void pci_restore_config_space(struct pci_dev *pdev)
 /**
  * pci_restore_state - Restore the saved state of a PCI device
  * @dev: PCI device that we're dealing with
+ *
+ * Return: -EIO if config space appears inaccessible before or after
+ * restoration, or 0 otherwise.
  */
-void pci_restore_state(struct pci_dev *dev)
+int pci_restore_state(struct pci_dev *dev)
 {
+	int ret = 0;
+
+	if (!pci_dev_config_accessible(dev, "restore state")) {
+		ret = -EIO;
+		goto out;
+	}
+
 	pci_restore_pcie_state(dev);
 	pci_restore_pasid_state(dev);
 	pci_restore_pri_state(dev);
@@ -1905,7 +1915,13 @@ void pci_restore_state(struct pci_dev *dev)
 	pci_enable_acs(dev);
 	pci_restore_iov_state(dev);
 
+	/* The device may have disappeared during restoration. */
+	if (!pci_dev_config_accessible(dev, "restore state"))
+		ret = -EIO;
+
+out:
 	dev->state_saved = false;
+	return ret;
 }
 EXPORT_SYMBOL(pci_restore_state);
 

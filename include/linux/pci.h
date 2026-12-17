@@ -1526,7 +1526,7 @@ void pci_unmap_rom(struct pci_dev *pdev, void __iomem *rom);
 
 /* Power management related routines */
 int pci_save_state(struct pci_dev *dev);
-void pci_restore_state(struct pci_dev *dev);
+int pci_restore_state(struct pci_dev *dev);
 struct pci_saved_state *pci_store_saved_state(struct pci_dev *dev);
 int pci_load_saved_state(struct pci_dev *dev,
 			 struct pci_saved_state *state);
@@ -2211,7 +2211,7 @@ static inline u64 pci_get_dsn(struct pci_dev *dev)
 
 /* Power management related routines */
 static inline int pci_save_state(struct pci_dev *dev) { return 0; }
-static inline void pci_restore_state(struct pci_dev *dev) { }
+static inline int pci_restore_state(struct pci_dev *dev) { return 0; }
 static inline int pci_set_power_state(struct pci_dev *dev, pci_power_t state)
 { return 0; }
 static inline int pci_set_power_state_locked(struct pci_dev *dev, pci_power_t state)
