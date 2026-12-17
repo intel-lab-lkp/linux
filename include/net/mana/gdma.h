@@ -616,6 +616,7 @@ void mana_gd_free_service_wq(struct gdma_context *gc);
 void mana_gd_ring_dim(struct gdma_queue *cq, u32 mod_usec, bool mod_usec_vld,
 		      u32 mod_comps, bool mod_comps_vld);
 
+bool mana_gd_deregister_eq_irq(struct gdma_queue *queue);
 bool mana_gd_detach_cq(struct gdma_context *gc, struct gdma_queue *queue);
 
 struct gdma_wqe {

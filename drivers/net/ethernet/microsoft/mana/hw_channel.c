@@ -134,7 +134,7 @@ static void mana_hwc_init_event_handler(void *ctx, struct gdma_queue *q_self,
 
 		switch (type) {
 		case HWC_INIT_DATA_CQID:
-			hwc->cq->gdma_cq->id = val;
+			WRITE_ONCE(hwc->hwc_init_cq_id, val);
 			break;
 
 		case HWC_INIT_DATA_RQID:
@@ -146,19 +146,19 @@ static void mana_hwc_init_event_handler(void *ctx, struct gdma_queue *q_self,
 			break;
 
 		case HWC_INIT_DATA_QUEUE_DEPTH:
-			hwc->hwc_init_q_depth_max = (u16)val;
+			WRITE_ONCE(hwc->hwc_init_q_depth_max, (u16)val);
 			break;
 
 		case HWC_INIT_DATA_MAX_REQUEST:
-			hwc->hwc_init_max_req_msg_size = val;
+			WRITE_ONCE(hwc->hwc_init_max_req_msg_size, val);
 			break;
 
 		case HWC_INIT_DATA_MAX_RESPONSE:
-			hwc->hwc_init_max_resp_msg_size = val;
+			WRITE_ONCE(hwc->hwc_init_max_resp_msg_size, val);
 			break;
 
 		case HWC_INIT_DATA_MAX_NUM_CQS:
-			gd->gdma_context->max_num_cqs = val;
+			WRITE_ONCE(hwc->hwc_init_max_num_cqs, val);
 			break;
 
 		case HWC_INIT_DATA_PDID:
@@ -384,14 +384,19 @@ static void mana_hwc_comp_event(void *ctx, struct gdma_queue *q_self)
 
 static void mana_hwc_destroy_cq(struct gdma_context *gc, struct hwc_cq *hwc_cq)
 {
-	kfree(hwc_cq->comp_buf);
+	if (hwc_cq->gdma_cq)
+		mana_gd_detach_cq(gc, hwc_cq->gdma_cq);
+
+	/* Destroy the EQ before freeing the CQ and comp_buf so EQ IRQ
+	 * deregistration drains handlers referencing hwc_cq.
+	 */
+	if (hwc_cq->gdma_eq)
+		mana_gd_destroy_queue(gc, hwc_cq->gdma_eq);
 
 	if (hwc_cq->gdma_cq)
 		mana_gd_destroy_queue(gc, hwc_cq->gdma_cq);
 
-	if (hwc_cq->gdma_eq)
-		mana_gd_destroy_queue(gc, hwc_cq->gdma_eq);
-
+	kfree(hwc_cq->comp_buf);
 	kfree(hwc_cq);
 }
 
@@ -674,8 +679,15 @@ static int mana_hwc_establish_channel(struct gdma_context *gc, u16 *q_depth,
 	struct gdma_queue *sq = hwc->txq->gdma_wq;
 	struct gdma_queue *eq = hwc->cq->gdma_eq;
 	struct gdma_queue *cq = hwc->cq->gdma_cq;
+	struct gdma_queue **cq_table;
+	u32 max_num_cqs, cq_id;
 	int err;
 
+	WRITE_ONCE(hwc->hwc_init_q_depth_max, 0);
+	WRITE_ONCE(hwc->hwc_init_max_req_msg_size, 0);
+	WRITE_ONCE(hwc->hwc_init_max_resp_msg_size, 0);
+	WRITE_ONCE(hwc->hwc_init_max_num_cqs, 0);
+	WRITE_ONCE(hwc->hwc_init_cq_id, 0);
 	init_completion(&hwc->hwc_init_eqe_comp);
 
 	err = mana_smc_setup_hwc(&gc->shm_channel, false,
@@ -683,26 +695,37 @@ static int mana_hwc_establish_channel(struct gdma_context *gc, u16 *q_depth,
 				 cq->mem_info.dma_handle,
 				 rq->mem_info.dma_handle,
 				 sq->mem_info.dma_handle,
-				 eq->eq.msix_index);
+				 eq->eq.msix_index, &hwc->setup_active);
 	if (err)
 		return err;
 
 	if (!wait_for_completion_timeout(&hwc->hwc_init_eqe_comp, 60 * HZ))
 		return -ETIMEDOUT;
 
-	*q_depth = hwc->hwc_init_q_depth_max;
-	*max_req_msg_size = hwc->hwc_init_max_req_msg_size;
-	*max_resp_msg_size = hwc->hwc_init_max_resp_msg_size;
+	*q_depth = READ_ONCE(hwc->hwc_init_q_depth_max);
+	*max_req_msg_size = READ_ONCE(hwc->hwc_init_max_req_msg_size);
+	*max_resp_msg_size = READ_ONCE(hwc->hwc_init_max_resp_msg_size);
 
-	/* Both were set in mana_hwc_init_event_handler(). */
-	if (WARN_ON(cq->id >= gc->max_num_cqs))
+	/* Snapshot the device-reported values once so cq_table allocation,
+	 * bounds checks, and publication stay consistent.
+	 */
+	max_num_cqs = READ_ONCE(hwc->hwc_init_max_num_cqs);
+	cq_id = READ_ONCE(hwc->hwc_init_cq_id);
+	if (!max_num_cqs || cq_id >= max_num_cqs) {
+		dev_err(hwc->dev, "HWC: invalid cq_id %u (max_num_cqs %u)\n",
+			cq_id, max_num_cqs);
 		return -EPROTO;
+	}
 
-	gc->cq_table = vcalloc(gc->max_num_cqs, sizeof(struct gdma_queue *));
-	if (!gc->cq_table)
+	cq_table = vcalloc(max_num_cqs, sizeof(struct gdma_queue *));
+	if (!cq_table)
 		return -ENOMEM;
 
-	gc->cq_table[cq->id] = cq;
+	cq->id = cq_id;
+	cq_table[cq_id] = cq;
+	WRITE_ONCE(gc->max_num_cqs, max_num_cqs);
+	/* Publish max_num_cqs and cq_table[] before readers see cq_table. */
+	smp_store_release(&gc->cq_table, cq_table);
 
 	return 0;
 }
@@ -811,31 +834,55 @@ out:
 void mana_hwc_destroy_channel(struct gdma_context *gc)
 {
 	struct hw_channel_context *hwc = gc->hwc.driver_data;
+	struct gdma_queue **cq_table;
+	bool synced = false;
+	int err;
 
 	if (!hwc)
 		return;
 
-	/* gc->max_num_cqs is set in mana_hwc_init_event_handler(). If it's
-	 * non-zero, the HWC worked and we should tear down the HWC here.
-	 */
-	if (gc->max_num_cqs > 0) {
-		mana_smc_teardown_hwc(&gc->shm_channel, false);
-		WRITE_ONCE(gc->max_num_cqs, 0);
+	if (hwc->setup_active) {
+		err = mana_smc_teardown_hwc(&gc->shm_channel, false);
+		hwc->setup_active = false;
+		if (err)
+			dev_err(hwc->dev, "Failed to tear down HWC: %d\n", err);
 	}
 
-	if (hwc->cq)
+	/* Unpublish cq_table, detach the HWC CQ, and deregister the HWC EQ
+	 * IRQ so a single RCU grace period drains EQ completion and throttle
+	 * readers before freeing cq_table or HWC queues. If EQ IRQ
+	 * deregistration did not run an RCU grace period, wait explicitly
+	 * before freeing cq_table.
+	 */
+	cq_table = gc->cq_table;
+	WRITE_ONCE(gc->cq_table, NULL);
+
+	if (hwc->cq && hwc->cq->gdma_cq)
 		mana_gd_detach_cq(gc, hwc->cq->gdma_cq);
 
-	synchronize_rcu();
+	if (hwc->cq && hwc->cq->gdma_eq)
+		synced = mana_gd_deregister_eq_irq(hwc->cq->gdma_eq);
 
-	if (hwc->txq)
+	if (!synced && (cq_table || (hwc->cq && hwc->cq->gdma_cq)))
+		synchronize_rcu();
+
+	WRITE_ONCE(gc->max_num_cqs, 0);
+	vfree(cq_table);
+
+	if (hwc->cq) {
+		mana_hwc_destroy_cq(gc, hwc->cq);
+		hwc->cq = NULL;
+	}
+
+	if (hwc->txq) {
 		mana_hwc_destroy_wq(hwc, hwc->txq);
+		hwc->txq = NULL;
+	}
 
-	if (hwc->rxq)
+	if (hwc->rxq) {
 		mana_hwc_destroy_wq(hwc, hwc->rxq);
-
-	if (hwc->cq)
-		mana_hwc_destroy_cq(hwc->gdma_dev->gdma_context, hwc->cq);
+		hwc->rxq = NULL;
+	}
 
 	kfree(hwc->caller_ctx);
 	hwc->caller_ctx = NULL;
@@ -852,9 +899,6 @@ void mana_hwc_destroy_channel(struct gdma_context *gc)
 	kfree(hwc);
 	gc->hwc.driver_data = NULL;
 	gc->hwc.gdma_context = NULL;
-
-	vfree(gc->cq_table);
-	gc->cq_table = NULL;
 }
 
 int mana_hwc_send_request(struct hw_channel_context *hwc, u32 req_len,

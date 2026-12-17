@@ -765,8 +765,17 @@ void mana_gd_free_service_wq(struct gdma_context *gc)
 static void mana_gd_schedule_eq_cqs(struct gdma_queue *eq)
 {
 	struct gdma_context *gc = eq->gdma_dev->gdma_context;
+	struct gdma_queue **cq_table;
 	struct gdma_queue *cq;
+	u32 max_num_cqs;
 	u8 i;
+
+	/* Pairs with smp_store_release() in mana_hwc_establish_channel(). */
+	cq_table = smp_load_acquire(&gc->cq_table);
+	if (!cq_table)
+		return;
+
+	max_num_cqs = READ_ONCE(gc->max_num_cqs);
 
 	for (i = 0; i < GDMA_EQ_MAX_CHILD_CQ; i++) {
 		cq = rcu_dereference(eq->eq.child_cq[i]);
@@ -774,8 +783,7 @@ static void mana_gd_schedule_eq_cqs(struct gdma_queue *eq)
 		if (!cq)
 			continue;
 
-		if (cq->id >= READ_ONCE(gc->max_num_cqs) ||
-		    !gc->cq_table || gc->cq_table[cq->id] != cq)
+		if (cq->id >= max_num_cqs || READ_ONCE(cq_table[cq->id]) != cq)
 			continue;
 
 		if (cq->cq.callback)
@@ -788,6 +796,7 @@ static void mana_gd_process_eqe(struct gdma_queue *eq)
 	u32 head = eq->head % (eq->queue_size / GDMA_EQE_SIZE);
 	struct gdma_context *gc = eq->gdma_dev->gdma_context;
 	union gdma_eqe_info eqe_info;
+	struct gdma_queue **cq_table;
 	enum gdma_eqe_type type;
 	struct gdma_event event;
 	struct gdma_queue *cq;
@@ -800,11 +809,18 @@ static void mana_gd_process_eqe(struct gdma_queue *eq)
 
 	switch (type) {
 	case GDMA_EQE_COMPLETION:
-		cq_id = eqe->details[0] & 0xFFFFFF;
-		if (WARN_ON_ONCE(cq_id >= gc->max_num_cqs))
+		/* Pairs with smp_store_release() in
+		 * mana_hwc_establish_channel().
+		 */
+		cq_table = smp_load_acquire(&gc->cq_table);
+		if (!cq_table)
 			break;
 
-		cq = gc->cq_table[cq_id];
+		cq_id = eqe->details[0] & 0xFFFFFF;
+		if (WARN_ON_ONCE(cq_id >= READ_ONCE(gc->max_num_cqs)))
+			break;
+
+		cq = READ_ONCE(cq_table[cq_id]);
 		if (WARN_ON_ONCE(!cq || cq->type != GDMA_CQ || cq->id != cq_id))
 			break;
 
@@ -952,7 +968,7 @@ static int mana_gd_register_irq(struct gdma_queue *queue,
 	return 0;
 }
 
-static void mana_gd_deregister_irq(struct gdma_queue *queue)
+bool mana_gd_deregister_eq_irq(struct gdma_queue *queue)
 {
 	struct gdma_dev *gd = queue->gdma_dev;
 	struct gdma_irq_context *gic;
@@ -961,12 +977,16 @@ static void mana_gd_deregister_irq(struct gdma_queue *queue)
 	unsigned long flags;
 	struct gdma_queue *eq;
 
+	msix_index = queue->eq.msix_index;
+	if (msix_index == INVALID_PCI_MSIX_INDEX)
+		return false;
+
+	queue->eq.msix_index = INVALID_PCI_MSIX_INDEX;
 	gc = gd->gdma_context;
 
 	/* At most num_online_cpus() + 1 interrupts are used. */
-	msix_index = queue->eq.msix_index;
 	if (WARN_ON(msix_index >= gc->num_msix_usable))
-		return;
+		return false;
 
 	/* The caller releases the GIC reference via mana_gd_put_gic()
 	 * after this function returns. The refcount guarantees this
@@ -974,7 +994,7 @@ static void mana_gd_deregister_irq(struct gdma_queue *queue)
 	 */
 	gic = xa_load(&gc->irq_contexts, msix_index);
 	if (WARN_ON(!gic))
-		return;
+		return false;
 
 	spin_lock_irqsave(&gic->lock, flags);
 	list_for_each_entry_rcu(eq, &gic->eq_list, entry) {
@@ -986,6 +1006,7 @@ static void mana_gd_deregister_irq(struct gdma_queue *queue)
 	spin_unlock_irqrestore(&gic->lock, flags);
 
 	synchronize_rcu();
+	return true;
 }
 
 int mana_gd_test_eq(struct gdma_context *gc, struct gdma_queue *eq)
@@ -1048,7 +1069,7 @@ static void mana_gd_destroy_eq(struct gdma_context *gc, bool flush_evenets,
 			dev_warn(gc->dev, "Failed to flush EQ: %d\n", err);
 	}
 
-	mana_gd_deregister_irq(queue);
+	mana_gd_deregister_eq_irq(queue);
 
 	if (queue->eq.disable_needed)
 		mana_gd_disable_queue(queue);
@@ -1101,7 +1122,6 @@ static int mana_gd_create_eq(struct gdma_dev *gd,
 out:
 	dev_err(dev, "Failed to create EQ: %d\n", err);
 	mana_gd_destroy_eq(gc, false, queue);
-	queue->eq.msix_index = INVALID_PCI_MSIX_INDEX;
 	return err;
 }
 
@@ -1141,6 +1161,7 @@ static void mana_gd_create_cq(const struct gdma_queue_spec *spec,
 bool mana_gd_detach_cq(struct gdma_context *gc, struct gdma_queue *queue)
 {
 	struct gdma_queue *eq = queue->cq.parent;
+	struct gdma_queue **cq_table;
 	bool attached = false;
 	u32 id = queue->id;
 	u8 i;
@@ -1152,13 +1173,16 @@ bool mana_gd_detach_cq(struct gdma_context *gc, struct gdma_queue *queue)
 				attached = true;
 			}
 		}
+		queue->cq.parent = NULL;
 	}
 
 	/* Check if CQ might have been detached already, only clear if
-	 * it still points to same queue .
+	 * it still points to same queue.
 	 */
-	if (id < gc->max_num_cqs && READ_ONCE(gc->cq_table[id]) == queue)
-		WRITE_ONCE(gc->cq_table[id], NULL);
+	cq_table = READ_ONCE(gc->cq_table);
+	if (cq_table && id < READ_ONCE(gc->max_num_cqs) &&
+	    READ_ONCE(cq_table[id]) == queue)
+		WRITE_ONCE(cq_table[id], NULL);
 
 	return attached;
 }

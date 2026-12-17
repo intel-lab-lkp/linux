@@ -89,11 +89,15 @@ static int mana_smc_poll_register(void __iomem *base, bool reset)
 }
 
 static int mana_smc_read_response(struct shm_channel *sc, u32 msg_type,
-				  u32 msg_version, bool reset_vf)
+				  u32 msg_version, bool reset_vf,
+				  bool *rejected)
 {
 	void __iomem *base = sc->base;
 	union smc_proto_hdr hdr;
 	int err;
+
+	if (rejected)
+		*rejected = false;
 
 	/* Wait for PF to respond. */
 	err = mana_smc_poll_register(base, reset_vf);
@@ -116,6 +120,8 @@ static int mana_smc_read_response(struct shm_channel *sc, u32 msg_type,
 	/* Validate the operation result */
 	if (hdr.status != 0) {
 		dev_err(sc->dev, "SMC operation failed: 0x%x\n", hdr.status);
+		if (rejected)
+			*rejected = true;
 		return -EPROTO;
 	}
 
@@ -131,11 +137,12 @@ void mana_smc_init(struct shm_channel *sc, struct device *dev,
 
 int mana_smc_setup_hwc(struct shm_channel *sc, bool reset_vf, u64 eq_addr,
 		       u64 cq_addr, u64 rq_addr, u64 sq_addr,
-		       u32 eq_msix_index)
+		       u32 eq_msix_index, bool *submitted)
 {
 	union smc_proto_hdr *hdr;
 	u16 all_addr_h4bits = 0;
 	u16 frame_addr_seq = 0;
+	bool rejected = false;
 	u64 frame_addr = 0;
 	u8 shm_buf[32];
 	u64 *shmem;
@@ -143,6 +150,9 @@ int mana_smc_setup_hwc(struct shm_channel *sc, bool reset_vf, u64 eq_addr,
 	u8 *ptr;
 	int err;
 	int i;
+
+	if (submitted)
+		*submitted = false;
 
 	/* Ensure VF already has possession of shared memory */
 	err = mana_smc_poll_register(sc->base, false);
@@ -229,6 +239,8 @@ int mana_smc_setup_hwc(struct shm_channel *sc, bool reset_vf, u64 eq_addr,
 	/* Write 256-message buffer to shared memory (final 32-bit write
 	 * triggers HW to set possession bit to PF).
 	 */
+	if (submitted)
+		*submitted = true;
 	dword = (u32 *)shm_buf;
 	for (i = 0; i < SMC_APERTURE_DWORDS; i++)
 		writel(*dword++, sc->base + i * SMC_BASIC_UNIT);
@@ -239,8 +251,13 @@ int mana_smc_setup_hwc(struct shm_channel *sc, bool reset_vf, u64 eq_addr,
 	 */
 	err = mana_smc_read_response(sc, SMC_MSG_TYPE_ESTABLISH_HWC,
 				     SMC_MSG_TYPE_ESTABLISH_HWC_VERSION,
-				     reset_vf);
+				     reset_vf, &rejected);
 	if (err) {
+		/* Clear ownership only when the PF explicitly rejected setup;
+		 * keep it set on timeout or invalid header so teardown runs.
+		 */
+		if (rejected && submitted)
+			*submitted = false;
 		dev_err(sc->dev, "Error when setting up HWC: %d\n", err);
 		return err;
 	}
@@ -277,7 +294,7 @@ int mana_smc_teardown_hwc(struct shm_channel *sc, bool reset_vf)
 	 */
 	err = mana_smc_read_response(sc, SMC_MSG_TYPE_DESTROY_HWC,
 				     SMC_MSG_TYPE_DESTROY_HWC_VERSION,
-				     reset_vf);
+				     reset_vf, NULL);
 	if (err) {
 		dev_err(sc->dev, "Error when tearing down HWC: %d\n", err);
 		return err;
