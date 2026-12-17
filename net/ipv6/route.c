@@ -1480,11 +1480,26 @@ static struct rt6_info *ip6_rt_pcpu_alloc(const struct fib6_result *res)
 	return pcpu_rt;
 }
 
+/* Return the netns the dst was allocated in, which owns the fib6 table of
+ * its route. Exceptions are accounted to it, ip6_link_failure() advances its
+ * generation and rt6_is_valid() checks nexthop-object dsts against it.
+ * Unlike dev_net(dst->dev), it does not change when the device moves to
+ * another netns or when dst_dev_put() points the dst to blackhole_netdev.
+ *
+ * Only valid for dsts allocated with the ops of a netns: those of
+ * ip6_blackhole_route() use the global ip6_dst_blackhole_ops, but have
+ * neither a route nor a sernum, so no caller gets one.
+ */
+static struct net *rt6_exception_net(const struct rt6_info *rt)
+{
+	return container_of(rt->dst.ops, struct net, ipv6.ip6_dst_ops);
+}
+
 static bool rt6_is_valid(const struct rt6_info *rt6)
 {
 	return rcu_access_pointer(rt6->from) &&
 	       READ_ONCE(rt6->dst.obsolete) == DST_OBSOLETE_FORCE_CHK &&
-	       rt6->sernum == rt_genid_ipv6(dst_dev_net_rcu(&rt6->dst));
+	       rt6->sernum == rt_genid_ipv6(rt6_exception_net(rt6));
 }
 
 /* It should be called with rcu_read_lock() acquired */
@@ -1550,17 +1565,6 @@ static struct rt6_info *rt6_make_pcpu_route(struct net *net,
 /* exception hash table implementation
  */
 static DEFINE_SPINLOCK(rt6_exception_lock);
-
-/* Return the netns the dst was allocated in, which owns the fib6 table of
- * its route. Exceptions are accounted to it, and ip6_link_failure advances
- * its generation. Unlike dev_net(dst->dev), it does not change when the
- * device moves to another netns or when dst_dev_put() points the dst to
- * blackhole_netdev.
- */
-static struct net *rt6_exception_net(const struct rt6_info *rt)
-{
-	return container_of(rt->dst.ops, struct net, ipv6.ip6_dst_ops);
-}
 
 /* Remove rt6_ex from hash table and free the memory
  * Caller must hold rt6_exception_lock
