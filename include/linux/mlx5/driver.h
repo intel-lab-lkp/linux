@@ -737,6 +737,13 @@ enum mlx5_wc_state {
 	MLX5_WC_STATE_SUPPORTED,
 };
 
+/* TC filters only coexist with IPsec tunnel mode packet offload */
+enum mlx5_offload_class {
+	MLX5_OFFLOAD_EXCL,
+	MLX5_OFFLOAD_COEXIST,
+	MLX5_OFFLOAD_CLASS_NUM,
+};
+
 struct mlx5_core_dev {
 	struct device *device;
 	enum mlx5_coredev_type coredev_type;
@@ -791,9 +798,9 @@ struct mlx5_core_dev {
 		/* Protects the fields below. */
 		spinlock_t lock;
 		/* Counts accel users/rules which block TC. */
-		u64 num_block_tc;
+		u64 num_block_tc[MLX5_OFFLOAD_CLASS_NUM];
 		/* Counts TC flows which block accel protocols. */
-		u64 num_block_accel;
+		u64 num_block_accel[MLX5_OFFLOAD_CLASS_NUM];
 	} offload_block;
 #ifdef CONFIG_MLX5_MACSEC
 	struct mlx5_macsec_fs *macsec_fs;

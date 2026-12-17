@@ -116,6 +116,7 @@ struct mlx5e_tc_flow {
 	struct mlx5_flow_attr *extra_split_attr;
 	struct list_head attrs;
 	u32 chain_mapping;
+	enum mlx5_offload_class offload_class;
 };
 
 struct mlx5_flow_handle *

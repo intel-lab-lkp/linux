@@ -46,6 +46,7 @@
 #include <net/dst_metadata.h>
 #include "devlink.h"
 #include "en.h"
+#include "en_accel/en_accel.h"
 #include "en_accel/ipsec.h"
 #include "en/tc/post_act.h"
 #include "en/tc/act_stats.h"
@@ -4938,6 +4939,8 @@ static bool is_flow_rule_duplicate_allowed(struct net_device *dev,
  * same interface.
  * Additionally, as IPsec and TC order is not aligned between software and
  * hardware-offload, only one is allowed for a specific interface.
+ * A filter without goto, ct or mark coexists with IPsec tunnel mode packet
+ * offload. In SW and HW, chain 0 also matches the decrypted inner packet.
  */
 static bool is_tc_accel_check_needed(struct net_device *filter,
 				     struct mlx5e_priv *priv)
@@ -4951,8 +4954,30 @@ static bool is_tc_accel_check_needed(struct net_device *filter,
 	return true;
 }
 
+/* goto, ct and mark write reg_b or the flow_tag. A ct match reads reg_c_2. */
+static enum mlx5_offload_class
+mlx5e_tc_offload_class(struct mlx5e_priv *priv, struct flow_cls_offload *f)
+{
+	struct flow_rule *rule = flow_cls_offload_flow_rule(f);
+	struct flow_action_entry *act;
+	int i;
+
+	if (!mlx5e_tc_postdecrypt_get_ft(priv->fs) ||
+	    flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_CT))
+		return MLX5_OFFLOAD_EXCL;
+
+	flow_action_for_each(i, act, &rule->action) {
+		if (act->id == FLOW_ACTION_GOTO || act->id == FLOW_ACTION_CT ||
+		    act->id == FLOW_ACTION_MARK)
+			return MLX5_OFFLOAD_EXCL;
+	}
+
+	return MLX5_OFFLOAD_COEXIST;
+}
+
 static int mlx5e_tc_block_accel_offload(struct net_device *filter,
-					struct mlx5e_priv *priv)
+					struct mlx5e_priv *priv,
+					enum mlx5_offload_class class)
 {
 	struct mlx5_core_dev *mdev = priv->mdev;
 	int ret = 0;
@@ -4961,30 +4986,32 @@ static int mlx5e_tc_block_accel_offload(struct net_device *filter,
 		return 0;
 
 	spin_lock_bh(&mdev->offload_block.lock);
-	if (mdev->offload_block.num_block_tc)
+	if (mlx5e_offload_blocked(mdev->offload_block.num_block_tc, class))
 		ret = -EBUSY;
 	else
-		mdev->offload_block.num_block_accel++;
+		mdev->offload_block.num_block_accel[class]++;
 	spin_unlock_bh(&mdev->offload_block.lock);
 
 	return ret;
 }
 
 static void mlx5e_tc_unblock_accel_offload(struct net_device *filter,
-					   struct mlx5e_priv *priv)
+					   struct mlx5e_priv *priv,
+					   enum mlx5_offload_class class)
 {
 	if (!is_tc_accel_check_needed(filter, priv))
 		return;
 
 	spin_lock_bh(&priv->mdev->offload_block.lock);
-	if (!WARN_ON_ONCE(!priv->mdev->offload_block.num_block_accel))
-		priv->mdev->offload_block.num_block_accel--;
+	if (!WARN_ON_ONCE(!priv->mdev->offload_block.num_block_accel[class]))
+		priv->mdev->offload_block.num_block_accel[class]--;
 	spin_unlock_bh(&priv->mdev->offload_block.lock);
 }
 
 int mlx5e_configure_flower(struct net_device *dev, struct mlx5e_priv *priv,
 			   struct flow_cls_offload *f, unsigned long flags)
 {
+	enum mlx5_offload_class class = mlx5e_tc_offload_class(priv, f);
 	struct netlink_ext_ack *extack = f->common.extack;
 	struct rhashtable *tc_ht = get_tc_ht(priv, flags);
 	struct mlx5e_rep_priv *rpriv = priv->ppriv;
@@ -4994,7 +5021,7 @@ int mlx5e_configure_flower(struct net_device *dev, struct mlx5e_priv *priv,
 	if (!mlx5_esw_hold(priv->mdev))
 		return -EBUSY;
 
-	err = mlx5e_tc_block_accel_offload(dev, priv);
+	err = mlx5e_tc_block_accel_offload(dev, priv, class);
 	if (err)
 		goto esw_release;
 
@@ -5027,6 +5054,8 @@ rcu_unlock:
 	if (err)
 		goto out;
 
+	flow->offload_class = class;
+
 	/* Flow rule offloaded to non-uplink representor sharing tc block,
 	 * set the flow's owner dev.
 	 */
@@ -5043,7 +5072,7 @@ rcu_unlock:
 err_free:
 	mlx5e_flow_put(priv, flow);
 out:
-	mlx5e_tc_unblock_accel_offload(dev, priv);
+	mlx5e_tc_unblock_accel_offload(dev, priv, class);
 	mlx5_esw_put(priv->mdev);
 esw_release:
 	mlx5_esw_release(priv->mdev);
@@ -5063,6 +5092,7 @@ int mlx5e_delete_flower(struct net_device *dev, struct mlx5e_priv *priv,
 			struct flow_cls_offload *f, unsigned long flags)
 {
 	struct rhashtable *tc_ht = get_tc_ht(priv, flags);
+	enum mlx5_offload_class class;
 	struct mlx5e_tc_flow *flow;
 	int err;
 
@@ -5083,10 +5113,11 @@ int mlx5e_delete_flower(struct net_device *dev, struct mlx5e_priv *priv,
 	rhashtable_remove_fast(tc_ht, &flow->node, tc_ht_params);
 	rcu_read_unlock();
 
+	class = flow->offload_class;
 	trace_mlx5e_delete_flower(f);
 	mlx5e_flow_put(priv, flow);
 
-	mlx5e_tc_unblock_accel_offload(dev, priv);
+	mlx5e_tc_unblock_accel_offload(dev, priv, class);
 	mlx5_esw_put(priv->mdev);
 	return 0;
 
