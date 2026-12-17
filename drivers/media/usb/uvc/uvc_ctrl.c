@@ -2306,11 +2306,20 @@ static int uvc_ctrl_add_event(struct v4l2_subscribed_event *sev, unsigned elems)
 	struct uvc_fh *handle = container_of(sev->fh, struct uvc_fh, vfh);
 	struct uvc_control_mapping *mapping;
 	struct uvc_control *ctrl;
+	bool send_initial = sev->flags & V4L2_EVENT_SUB_FL_SEND_INITIAL;
 	int ret;
 
+	if (send_initial) {
+		ret = uvc_pm_get(handle->chain->dev);
+		if (ret)
+			return ret;
+	}
+
 	ret = mutex_lock_interruptible(&handle->chain->ctrl_mutex);
-	if (ret < 0)
-		return -ERESTARTSYS;
+	if (ret < 0) {
+		ret = -ERESTARTSYS;
+		goto err_pm;
+	}
 
 	if (__uvc_query_v4l2_class(handle->chain, sev->id, 0) >= 0) {
 		ret = 0;
@@ -2323,14 +2332,10 @@ static int uvc_ctrl_add_event(struct v4l2_subscribed_event *sev, unsigned elems)
 		goto done;
 	}
 
-	if (sev->flags & V4L2_EVENT_SUB_FL_SEND_INITIAL) {
+	if (send_initial) {
 		struct v4l2_event ev;
 		u32 changes = V4L2_EVENT_CTRL_CH_FLAGS;
 		s32 val = 0;
-
-		ret = uvc_pm_get(handle->chain->dev);
-		if (ret)
-			goto done;
 
 		if (uvc_ctrl_mapping_is_compound(mapping) ||
 		    __uvc_ctrl_get(handle->chain, ctrl, mapping, &val) == 0)
@@ -2338,8 +2343,6 @@ static int uvc_ctrl_add_event(struct v4l2_subscribed_event *sev, unsigned elems)
 
 		uvc_ctrl_fill_event(handle->chain, &ev, ctrl, mapping, val,
 				    changes);
-
-		uvc_pm_put(handle->chain->dev);
 
 		/*
 		 * Mark the queue as active, allowing this initial event to be
@@ -2353,6 +2356,9 @@ static int uvc_ctrl_add_event(struct v4l2_subscribed_event *sev, unsigned elems)
 
 done:
 	mutex_unlock(&handle->chain->ctrl_mutex);
+err_pm:
+	if (send_initial)
+		uvc_pm_put(handle->chain->dev);
 	return ret;
 }
 
