@@ -13,6 +13,7 @@
  *   STREAMON (both queues)	HFI_CMD_OPEN, properties,
  *				HFI_CMD_SESSION_GET_SEQ_HEADER, HFI_CMD_START
  *   device_run			HFI_CMD_SESSION_ENC_FRAME
+ *   V4L2_ENC_CMD_STOP		HFI_CMD_DRAIN
  *   STREAMOFF			HFI_CMD_STOP, HFI_CMD_CLOSE
  *
  * The OUTPUT queue takes linear NV12: Y plane of bytesperline x height
@@ -25,6 +26,7 @@
 #include <linux/sizes.h>
 #include <linux/slab.h>
 #include <linux/workqueue.h>
+#include <media/v4l2-event.h>
 #include <media/v4l2-fh.h>
 #include <media/v4l2-ioctl.h>
 #include <media/v4l2-mem2mem.h>
@@ -81,6 +83,13 @@ struct av1e_buf {
  *	scanline count.
  *	It is the crop bounds, @crop is what gets encoded.
  * @dst_min_size: CAPTURE sizeimage the FW needs for the OUTPUT format.
+ * @submitting: device_run calls between taking buffers and queuing them.
+ * @drain_pending: V4L2_ENC_CMD_STOP seen, DRAIN not sent yet.
+ * @drain_left: OUTPUT buffers queued before V4L2_ENC_CMD_STOP and not run
+ *	yet. Later ones wait until the encoder resumes.
+ * @drain_sent: DRAIN sent, waiting for its response.
+ * @stopped: drain completed, nothing is run until V4L2_ENC_CMD_START.
+ * @last_pending: drain completed with no CAPTURE buffer for FLAG_LAST.
  * @closing: release in progress, no new job is started.
  *	The IRQ thread must not queue @work either.
  */
@@ -105,10 +114,16 @@ struct av1e_inst {
 	struct list_head dst_inflight;
 	u32 num_src_inflight;
 	u32 num_dst_inflight;
+	u32 submitting;
 	u32 tag;
 	u32 sequence_out;
 	u32 sequence_cap;
 	bool started;
+	bool drain_pending;
+	u32 drain_left;
+	bool drain_sent;
+	bool stopped;
+	bool last_pending;
 	bool error;
 	bool closing;
 };
@@ -519,6 +534,45 @@ static void av1e_frame_done(struct av1e_session *sess,
 	av1e_queue_work(inst);
 }
 
+static void av1e_signal_last(struct av1e_inst *inst, struct vb2_v4l2_buffer *vbuf)
+{
+	static const struct v4l2_event eos = { .type = V4L2_EVENT_EOS };
+
+	vb2_set_plane_payload(&vbuf->vb2_buf, 0, 0);
+	vbuf->field = V4L2_FIELD_NONE;
+	vbuf->sequence = inst->sequence_cap++;
+	vbuf->flags |= V4L2_BUF_FLAG_LAST;
+
+	/* Queued first, so the event is there when the LAST buffer can be dequeued */
+	v4l2_event_queue_fh(&inst->fh, &eos);
+	vb2_buffer_done(&vbuf->vb2_buf, VB2_BUF_STATE_DONE);
+}
+
+static void av1e_drain_done(struct av1e_session *sess)
+{
+	struct av1e_inst *inst = sess->priv;
+	struct vb2_v4l2_buffer *vbuf;
+	unsigned long flags;
+
+	spin_lock_irqsave(&inst->buf_lock, flags);
+	/* Late, a STREAMOFF since then has ended the drain */
+	if (!inst->drain_sent) {
+		spin_unlock_irqrestore(&inst->buf_lock, flags);
+		return;
+	}
+	inst->drain_sent = false;
+	inst->stopped = true;
+	vbuf = v4l2_m2m_dst_buf_remove(inst->fh.m2m_ctx);
+	if (!vbuf)
+		inst->last_pending = true;
+	spin_unlock_irqrestore(&inst->buf_lock, flags);
+
+	dev_dbg(inst->core->dev, "session %u: drained\n", sess->id);
+
+	if (vbuf)
+		av1e_signal_last(inst, vbuf);
+}
+
 /* Atomic context, core->sess_lock held */
 static void av1e_session_err(struct av1e_session *sess)
 {
@@ -532,8 +586,15 @@ static void av1e_session_err(struct av1e_session *sess)
 
 static const struct av1e_session_ops av1e_session_ops = {
 	.frame_done = av1e_frame_done,
+	.drain_done = av1e_drain_done,
 	.error = av1e_session_err,
 };
+
+/* Every frame before V4L2_ENC_CMD_STOP is queued, the DRAIN goes next */
+static bool av1e_at_drain(struct av1e_inst *inst)
+{
+	return inst->drain_pending && !inst->drain_left;
+}
 
 static int av1e_job_ready(void *priv)
 {
@@ -547,6 +608,7 @@ static int av1e_job_ready(void *priv)
 	 */
 	spin_lock_irqsave(&inst->buf_lock, flags);
 	ready = inst->started && !inst->error && !inst->closing &&
+		!inst->drain_sent && !inst->stopped && !av1e_at_drain(inst) &&
 		inst->num_src_inflight < AV1E_MAX_INFLIGHT &&
 		inst->num_dst_inflight < AV1E_MAX_INFLIGHT;
 	spin_unlock_irqrestore(&inst->buf_lock, flags);
@@ -587,10 +649,12 @@ static void av1e_device_run(void *priv)
 	struct av1e_dyn_props dyn;
 	struct av1e_buf *src, *dst;
 	unsigned long flags;
+	bool queue_work;
 	int ret;
 
 	spin_lock_irqsave(&inst->buf_lock, flags);
-	if (!inst->started || inst->error) {
+	if (!inst->started || inst->drain_sent || inst->stopped || inst->error ||
+	    av1e_at_drain(inst)) {
 		spin_unlock_irqrestore(&inst->buf_lock, flags);
 		goto finish;
 	}
@@ -615,6 +679,9 @@ static void av1e_device_run(void *priv)
 	list_add_tail(&dst->list, &inst->dst_inflight);
 	inst->num_src_inflight++;
 	inst->num_dst_inflight++;
+	inst->submitting++;
+	if (inst->drain_pending)
+		inst->drain_left--;
 	dyn = inst->dyn;
 	memset(&inst->dyn, 0, sizeof(inst->dyn));
 	spin_unlock_irqrestore(&inst->buf_lock, flags);
@@ -637,6 +704,7 @@ static void av1e_device_run(void *priv)
 	}
 
 	spin_lock_irqsave(&inst->buf_lock, flags);
+	inst->submitting--;
 	/* Put back what was not sent */
 	if (ret) {
 		/* With its value, unless a newer one was set since */
@@ -650,7 +718,11 @@ static void av1e_device_run(void *priv)
 		}
 		inst->dyn.inject_key_frame |= dyn.inject_key_frame;
 	}
+	queue_work = inst->drain_pending;
 	spin_unlock_irqrestore(&inst->buf_lock, flags);
+
+	if (queue_work)
+		av1e_queue_work(inst);
 finish:
 	v4l2_m2m_job_finish(inst->core->m2m_dev, ctx);
 }
@@ -658,11 +730,38 @@ finish:
 /*
  * Re-scheduling. Runs from a work item so that neither the IRQ thread nor the
  * device_run path sends commands with each other's locks.
+ *
+ * Starts the drain too, once every frame before it is queued.
  */
 static void av1e_work(struct work_struct *work)
 {
 	struct av1e_inst *inst = container_of(work, struct av1e_inst, work);
 	struct v4l2_m2m_ctx *ctx = inst->fh.m2m_ctx;
+	unsigned long flags;
+	bool drain = false;
+	int ret;
+
+	spin_lock_irqsave(&inst->buf_lock, flags);
+	if (inst->started && av1e_at_drain(inst) && !inst->submitting) {
+		inst->drain_pending = false;
+		inst->drain_sent = true;
+		drain = true;
+	}
+	spin_unlock_irqrestore(&inst->buf_lock, flags);
+
+	if (drain) {
+		ret = av1e_session_drain(&inst->sess);
+		if (ret) {
+			dev_err(inst->core->dev, "session %u: drain failed %d\n", inst->sess.id,
+				ret);
+			spin_lock_irqsave(&inst->buf_lock, flags);
+			inst->drain_sent = false;
+			spin_unlock_irqrestore(&inst->buf_lock, flags);
+			WRITE_ONCE(inst->error, true);
+			vb2_queue_error(v4l2_m2m_get_src_vq(ctx));
+			vb2_queue_error(v4l2_m2m_get_dst_vq(ctx));
+		}
+	}
 
 	v4l2_m2m_try_schedule(ctx);
 }
@@ -733,8 +832,21 @@ static void av1e_buf_queue(struct vb2_buffer *vb)
 {
 	struct av1e_inst *inst = vb2_get_drv_priv(vb->vb2_queue);
 	struct vb2_v4l2_buffer *vbuf = to_vb2_v4l2_buffer(vb);
+	unsigned long flags;
+	bool last = false;
 
-	v4l2_m2m_buf_queue(inst->fh.m2m_ctx, vbuf);
+	spin_lock_irqsave(&inst->buf_lock, flags);
+	if (!V4L2_TYPE_IS_OUTPUT(vb->type) && inst->last_pending) {
+		inst->last_pending = false;
+		last = true;
+	} else {
+		/* Under buf_lock: av1e_drain_done() takes it or sets last_pending */
+		v4l2_m2m_buf_queue(inst->fh.m2m_ctx, vbuf);
+	}
+	spin_unlock_irqrestore(&inst->buf_lock, flags);
+
+	if (last)
+		av1e_signal_last(inst, vbuf);
 }
 
 static u32 av1e_fps_q16(const struct v4l2_fract *tpf)
@@ -825,6 +937,8 @@ static int av1e_start_streaming(struct vb2_queue *q, unsigned int count)
 	if (V4L2_TYPE_IS_OUTPUT(q->type)) {
 		inst->sequence_out = 0;
 		other = v4l2_m2m_get_dst_vq(ctx);
+		/* Encoding resumes after a drain, CAPTURE dequeues past the LAST buffer */
+		vb2_clear_last_buffer_dequeued(other);
 	} else {
 		inst->sequence_cap = 0;
 		other = v4l2_m2m_get_src_vq(ctx);
@@ -864,6 +978,10 @@ static int av1e_start_streaming(struct vb2_queue *q, unsigned int count)
 
 	spin_lock_irqsave(&inst->buf_lock, flags);
 	inst->started = true;
+	inst->drain_pending = false;
+	inst->drain_sent = false;
+	inst->stopped = false;
+	inst->last_pending = false;
 	inst->tag = 0;
 	memset(&inst->dyn, 0, sizeof(inst->dyn));
 	spin_unlock_irqrestore(&inst->buf_lock, flags);
@@ -874,12 +992,17 @@ static int av1e_start_streaming(struct vb2_queue *q, unsigned int count)
 static void av1e_stop_streaming(struct vb2_queue *q)
 {
 	struct av1e_inst *inst = vb2_get_drv_priv(q);
+	struct vb2_v4l2_buffer *vbuf = NULL;
 	unsigned long flags;
-	bool started;
+	bool started, draining;
 
 	spin_lock_irqsave(&inst->buf_lock, flags);
 	started = inst->started;
+	draining = inst->drain_pending || inst->drain_sent;
 	inst->started = false;
+	inst->drain_pending = false;
+	inst->drain_sent = false;
+	inst->last_pending = false;
 	spin_unlock_irqrestore(&inst->buf_lock, flags);
 
 	/* The FW is done with every buffer afterwards */
@@ -912,8 +1035,18 @@ static void av1e_stop_streaming(struct vb2_queue *q)
 	}
 
 	spin_lock_irqsave(&inst->buf_lock, flags);
+	inst->stopped = false;
 	inst->error = false;
+	/* STREAMOFF(OUTPUT) ends a drain at once, the next CAPTURE buffer is LAST */
+	if (draining && V4L2_TYPE_IS_OUTPUT(q->type)) {
+		vbuf = v4l2_m2m_dst_buf_remove(inst->fh.m2m_ctx);
+		if (!vbuf)
+			inst->last_pending = true;
+	}
 	spin_unlock_irqrestore(&inst->buf_lock, flags);
+
+	if (vbuf)
+		av1e_signal_last(inst, vbuf);
 }
 
 static const struct vb2_ops av1e_vb2_ops = {
@@ -1127,6 +1260,66 @@ static int av1e_enum_framesizes(struct file *filp, void *fh, struct v4l2_frmsize
 	return 0;
 }
 
+/* HFI_CMD_DRAIN for STOP, resume after a drain for START */
+static int av1e_encoder_cmd(struct file *filp, void *fh, struct v4l2_encoder_cmd *ec)
+{
+	struct av1e_inst *inst = av1e_file_to_inst(filp);
+	struct v4l2_m2m_ctx *ctx = inst->fh.m2m_ctx;
+	unsigned long flags;
+	bool schedule = false;
+	int ret;
+
+	ret = v4l2_m2m_ioctl_try_encoder_cmd(filp, fh, ec);
+	if (ret)
+		return ret;
+
+	mutex_lock(&inst->lock);
+	spin_lock_irqsave(&inst->buf_lock, flags);
+	/* A failed DRAIN leaves drain_sent set, STREAMOFF resets the session */
+	if (inst->started && READ_ONCE(inst->error))
+		ret = -EIO;
+	else if (inst->drain_pending || inst->drain_sent)
+		ret = -EBUSY;
+	if (ret)
+		goto unlock;
+
+	switch (ec->cmd) {
+	case V4L2_ENC_CMD_STOP:
+		if (inst->started && !inst->stopped) {
+			inst->drain_pending = true;
+			inst->drain_left = v4l2_m2m_num_src_bufs_ready(ctx);
+			schedule = true;
+		}
+		break;
+	case V4L2_ENC_CMD_START:
+		if (inst->stopped) {
+			inst->stopped = false;
+			inst->last_pending = false;
+			vb2_clear_last_buffer_dequeued(v4l2_m2m_get_dst_vq(ctx));
+			schedule = true;
+		}
+		break;
+	}
+unlock:
+	spin_unlock_irqrestore(&inst->buf_lock, flags);
+	mutex_unlock(&inst->lock);
+
+	if (schedule)
+		av1e_queue_work(inst);
+
+	return ret;
+}
+
+static int av1e_subscribe_event(struct v4l2_fh *fh, const struct v4l2_event_subscription *sub)
+{
+	switch (sub->type) {
+	case V4L2_EVENT_EOS:
+		return v4l2_event_subscribe(fh, sub, 2, NULL);
+	default:
+		return -EINVAL;
+	}
+}
+
 static int av1e_open(struct file *filp)
 {
 	struct av1e_core *core = video_drvdata(filp);
@@ -1244,4 +1437,8 @@ const struct v4l2_ioctl_ops av1e_v4l2_ioctl_ops_enc = {
 	.vidioc_expbuf = v4l2_m2m_ioctl_expbuf,
 	.vidioc_streamon = v4l2_m2m_ioctl_streamon,
 	.vidioc_streamoff = v4l2_m2m_ioctl_streamoff,
+	.vidioc_try_encoder_cmd = v4l2_m2m_ioctl_try_encoder_cmd,
+	.vidioc_encoder_cmd = av1e_encoder_cmd,
+	.vidioc_subscribe_event = av1e_subscribe_event,
+	.vidioc_unsubscribe_event = v4l2_event_unsubscribe,
 };
