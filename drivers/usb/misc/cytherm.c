@@ -124,7 +124,7 @@ static ssize_t temp_show(struct device *dev, struct device_attribute *attr, char
 
 	int temp, sign;
    
-	buffer = kmalloc(8, GFP_KERNEL);
+	buffer = kzalloc(8, GFP_KERNEL);
 	if (!buffer)
 		return 0;
 
@@ -159,7 +159,7 @@ static ssize_t button_show(struct device *dev, struct device_attribute *attr, ch
 	int retval;
 	unsigned char *buffer;
 
-	buffer = kmalloc(8, GFP_KERNEL);
+	buffer = kzalloc(8, GFP_KERNEL);
 	if (!buffer)
 		return 0;
 
@@ -188,7 +188,7 @@ static ssize_t port0_show(struct device *dev, struct device_attribute *attr, cha
 	int retval;
 	unsigned char *buffer;
 
-	buffer = kmalloc(8, GFP_KERNEL);
+	buffer = kzalloc(8, GFP_KERNEL);
 	if (!buffer)
 		return 0;
 
@@ -243,7 +243,7 @@ static ssize_t port1_show(struct device *dev, struct device_attribute *attr, cha
 	int retval;
 	unsigned char *buffer;
 
-	buffer = kmalloc(8, GFP_KERNEL);
+	buffer = kzalloc(8, GFP_KERNEL);
 	if (!buffer)
 		return 0;
 
