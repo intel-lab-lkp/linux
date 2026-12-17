@@ -3680,6 +3680,11 @@ static int unmap_folio(struct folio *folio)
 	if (folio_test_pmd_mappable(folio))
 		ttu_flags |= TTU_SPLIT_HUGE_PMD;
 
+#ifdef CONFIG_PARTIAL_THP
+	if (folio_test_partial_thp(folio))
+		ttu_flags |= TTU_SPLIT_PARTIAL_PMD;
+#endif
+
 	/*
 	 * Anon pages need migration entries to preserve them, but file
 	 * pages can simply be left unmapped, then faulted back on demand.
@@ -5450,6 +5455,46 @@ void partial_thp_faulted_sub(long val, struct folio *folio)
 }
 
 /**
+ * partial_thp_remap_clear
+ *
+ * need pte_lock to clear pte0.
+ */
+void partial_thp_remap_clear(struct folio *folio, struct vm_area_struct *vma, unsigned long address)
+{
+	struct mm_struct *mm = vma->vm_mm;
+	pte_t *pte0;
+	unsigned long pmd_start = address & HPAGE_PMD_MASK;
+	spinlock_t *pte0_ptl;
+
+	pmd_t *pmd = mm_find_pmd(vma->vm_mm, address);
+
+	if (!pmd)
+		return;
+
+	clear_partial_huge_pmd_lock(mm, vma, pmd, address, false);
+
+	pte0 = pte_offset_map_lock(mm, pmd, pmd_start, &pte0_ptl);
+	if (pte0) {
+		pte_t pte0_val = ptep_get(pte0);
+
+		if (!pte_none(pte0_val) && !pte_present(pte0_val)) {
+			//swp_entry_t entry = pte_to_swp_entry(pte0_val);
+			softleaf_t entry = softleaf_from_pte(pte0_val);
+
+			if (softleaf_is_thp_partial(entry)) {
+				struct page *page0 =
+					pfn_to_page(swp_offset(entry));
+				folio_remove_rmap_pte(folio, page0, vma);
+				pte_clear(mm, pmd_start, pte0);
+				folio_put(folio);
+			}
+		}
+		pte_unmap_unlock(pte0, pte0_ptl);
+	}
+
+}
+
+/**
  * split_partial_thp_pmd - Split a partial THP folio in-place into order-0 pages.
  *
  * @mm:   The mm_struct
@@ -6013,9 +6058,8 @@ vm_fault_t create_partial_huge_pmd(struct vm_fault *vmf)
 	page = folio_page(folio, 0);
 
 	folio_add_new_anon_rmap_pte_partial(folio, page, vma,
-						pmd_start, pmd_start);
+					pmd_start, pmd_start);
 	folio_add_lru_vma(folio, vma);
-
 
 	swp_entry = make_thp_partial_private_entry(page_to_pfn(page));
 	entry0 = swp_entry_to_pte(swp_entry);
@@ -6037,6 +6081,10 @@ vm_fault_t create_partial_huge_pmd(struct vm_fault *vmf)
 	pmd_populate_partialthp(mm, vmf->pmd, new_pte);
 
 	spin_unlock(vmf->ptl);
+
+	/* Enqueue for deferred_split_shrinker so memory pressure can split
+	 * the partial THP back to order-0 pages for individual reclaim */
+	deferred_split_folio(folio, true);
 
 	return 0;
 

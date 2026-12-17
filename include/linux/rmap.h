@@ -102,6 +102,9 @@ enum ttu_flags {
 					 * do a final flush if necessary */
 	TTU_RMAP_LOCKED		= 0x80,	/* do not grab rmap lock:
 					 * caller holds it */
+#ifdef CONFIG_PARTIAL_THP
+	TTU_SPLIT_PARTIAL_PMD	= 0x100,	/* split partial PMD if any */
+#endif
 };
 
 #ifdef CONFIG_MMU

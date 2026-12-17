@@ -349,6 +349,7 @@ unsigned long thp_vma_allowable_orders(struct vm_area_struct *vma,
 }
 
 #ifdef CONFIG_PARTIAL_THP
+extern void partial_thp_remap_clear(struct folio *folio, struct vm_area_struct *vma, unsigned long address);
 extern int zap_partial_thp_pmd(struct mm_struct *mm, struct vm_area_struct *vma,
 			pmd_t *pmd, unsigned long addr);
 extern vm_fault_t create_partial_huge_pmd(struct vm_fault *vmf);
