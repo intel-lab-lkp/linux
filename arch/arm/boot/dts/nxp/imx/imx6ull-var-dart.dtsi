@@ -10,6 +10,11 @@
 
 #include "imx6ul-imx6ull-var-dart.dtsi"
 
+&adc1 {
+	vref-supply = <&touch_3v3_regulator>;
+	status = "okay";
+};
+
 &iomuxc_snvs {
 	pinctrl_enet1_gpio: enet1-gpio-grp {
 		fsl,pins = <
