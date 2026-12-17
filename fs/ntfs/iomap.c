@@ -742,6 +742,14 @@ static void ntfs_resident_write_put_folio(struct inode *inode, loff_t pos,
 {
 	struct ntfs_inode *base_ni = ntfs_base_inode(NTFS_I(inode));
 
+	/*
+	 * The record holding the data is marked when it is mapped.  Mark the
+	 * base record as well, or ntfs_write_inode() skips it and loses the
+	 * standard information update.
+	 */
+	if (copied)
+		mark_mft_record_dirty(base_ni);
+
 	mutex_unlock(&base_ni->mrec_lock);
 	folio_unlock(folio);
 	folio_put(folio);
