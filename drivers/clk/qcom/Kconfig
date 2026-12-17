@@ -342,6 +342,17 @@ config CLK_NORD_VIDEOCC
 	  Say Y if you want to support video devices and functionality such as
 	  video encode/decode.
 
+config CLK_SECA_CAMCC
+	tristate "Seca Camera Clock Controller"
+	depends on ARM64 || COMPILE_TEST
+	select CLK_SECA_GCC
+	default m if ARCH_QCOM
+	help
+	  Support for the camera clock controller on Qualcomm Seca
+	  devices.
+	  Say Y if you want to support camera devices and functionality such as
+	  capturing pictures.
+
 config CLK_SECA_GCC
 	tristate "Seca Global Clock Controller"
 	depends on ARM64 || COMPILE_TEST
