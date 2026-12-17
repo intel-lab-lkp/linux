@@ -2778,6 +2778,71 @@ static int tpacket_parse_header(struct packet_sock *po, void *frame,
 	return tp_len;
 }
 
+/* Does a port of a bond or team not build an Ethernet header? */
+static int packet_lower_no_eth(struct net_device *lower,
+			       struct netdev_nested_priv *priv)
+{
+	return !dev_has_eth_header(lower);
+}
+
+/* The device says how its frames start.  dev->type alone does not:
+ * TUNSETLINK can make an IFF_TUN device ARPHRD_ETHER while its frames
+ * still start with the L3 header, and such a device has no link layer
+ * header to create.  It can also make an IFF_TAP device something
+ * else, while the device still builds and parses Ethernet headers.
+ *
+ * A link layer header that is not Ethernet is the sender's to fill in
+ * and the device's to read: ipgre takes the protocol of the outer IP
+ * header from it, and for a short frame the network header is left on
+ * it.  What such a frame becomes cannot be told here, so its checksum
+ * metadata is not validated.
+ */
+static int packet_vnet_hdr_to_skb(struct sk_buff *skb,
+				  const struct virtio_net_hdr *vnet_hdr,
+				  int hard_header_len)
+{
+	const struct net_device *dev = skb->dev;
+	/* RTNL is not held, and team changes these on a live device
+	 * (team_setup_by_port()): read each once.
+	 */
+	const struct header_ops *ops = READ_ONCE(dev->header_ops);
+	unsigned short type = READ_ONCE(dev->type);
+	bool has_ll = ops && ops->create;
+	/* @hard_header_len is the value the caller laid the frame out
+	 * with, read once: the device's can have changed since, with its
+	 * type.  An Ethernet header needs room for one.
+	 */
+	bool has_eth = has_ll && hard_header_len >= ETH_HLEN &&
+		       (type == ARPHRD_ETHER || type == ARPHRD_LOOPBACK ||
+			ops->parse_protocol == eth_header_parse_protocol);
+	bool can_validate;
+
+	/* A bond or team has the Ethernet header_ops, type and
+	 * hard_header_len of an Ethernet device whatever its ports are,
+	 * and hands them the frame as it is.  Over an IFF_TUN device that
+	 * TUNSETLINK made ARPHRD_ETHER the frame is L3 from offset 0: the
+	 * device is Ethernet only if every port builds an Ethernet header.
+	 * The callers hold the RCU read lock, and bond and team wait for
+	 * them before such a port transmits.
+	 */
+	if (has_eth && netif_is_lag_master(dev) &&
+	    netdev_walk_all_lower_dev_rcu((struct net_device *)dev,
+					  packet_lower_no_eth, NULL))
+		has_eth = false;
+
+	/* Without header_ops the frame is L3 from offset 0 only if the
+	 * device has no link layer header at all.  ppp and teql have a
+	 * hard_header_len and do not strip it, and for a frame shorter
+	 * than that packet_snd() leaves the network header at offset 0
+	 * all the same: go by the length, not by where the network
+	 * header is.
+	 */
+	can_validate = has_eth || (!has_ll && !hard_header_len);
+
+	return virtio_net_hdr_to_skb_checked(skb, vnet_hdr, can_validate,
+					     has_eth, vio_le());
+}
+
 static int tpacket_snd(struct packet_sock *po, struct msghdr *msg)
 {
 	struct sk_buff *skb = NULL;
@@ -2940,8 +3005,24 @@ tpacket_error:
 			}
 		}
 
+		/* Allocated before validation: from there until the frame
+		 * is queued the RCU read lock is held (see packet_snd()).
+		 */
+		uarg = kmalloc_obj(*uarg);
+		if (unlikely(!uarg)) {
+			if (likely(len_sum > 0))
+				err = len_sum;
+			else
+				err = -ENOMEM;
+			goto out_status;
+		}
+
+		rcu_read_lock();
 		if (has_vnet_hdr) {
-			if (virtio_net_hdr_to_skb(skb, &vnet_hdr, vio_le()) < 0) {
+			if (packet_vnet_hdr_to_skb(skb, &vnet_hdr,
+						   hard_header_len) < 0) {
+				rcu_read_unlock();
+				kfree(uarg);
 				tp_len = -EINVAL;
 				goto tpacket_error;
 			}
@@ -2951,15 +3032,6 @@ tpacket_error:
 
 		if (has_vnet_hdr)
 			virtio_net_hdr_set_proto(skb, &vnet_hdr);
-
-		uarg = kmalloc_obj(*uarg);
-		if (unlikely(!uarg)) {
-			if (likely(len_sum > 0))
-				err = len_sum;
-			else
-				err = -ENOMEM;
-			goto out_status;
-		}
 		uarg->po = po;
 		uarg->ph = ph;
 		uarg->ubuf.ops = &tpacket_ubuf_ops;
@@ -2975,6 +3047,7 @@ tpacket_error:
 
 		status = TP_STATUS_SEND_REQUEST;
 		err = packet_xmit(po, skb);
+		rcu_read_unlock();
 		if (unlikely(err != 0)) {
 			if (err > 0)
 				err = net_xmit_errno(err);
@@ -3162,10 +3235,16 @@ static int packet_snd(struct socket *sock, struct msghdr *msg, size_t len)
 	if (unlikely(extra_len == 4))
 		skb->no_fcs = 1;
 
+	/* Validation decides from the device type: keep it until the
+	 * frame is queued (see team_dev_type_check_change()).
+	 */
+	rcu_read_lock();
 	if (vnet_hdr_sz) {
-		err = virtio_net_hdr_to_skb(skb, &vnet_hdr, vio_le());
-		if (err < 0)
+		err = packet_vnet_hdr_to_skb(skb, &vnet_hdr, hard_header_len);
+		if (err < 0) {
+			rcu_read_unlock();
 			goto out_free;
+		}
 		len += vnet_hdr_sz;
 	}
 
@@ -3175,6 +3254,7 @@ static int packet_snd(struct socket *sock, struct msghdr *msg, size_t len)
 		virtio_net_hdr_set_proto(skb, &vnet_hdr);
 
 	err = packet_xmit(po, skb);
+	rcu_read_unlock();
 
 	if (unlikely(err != 0)) {
 		if (err > 0)
