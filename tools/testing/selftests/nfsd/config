@@ -12,6 +12,11 @@ CONFIG_INOTIFY_USER=y
 CONFIG_SUNRPC=y
 CONFIG_NFSD=y
 CONFIG_NFSD_V4=y
+# nfsd_deleg_times.sh mounts the export with the kernel client, all in
+# its own network namespace
+CONFIG_NFS_FS=y
+CONFIG_NFS_V4=y
+CONFIG_NFS_V4_2=y
 
 # nfsd_netns_stress leans on lockdep to find anything; without these the
 # soak still runs but proves very little.
