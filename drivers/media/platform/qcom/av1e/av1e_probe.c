@@ -237,6 +237,7 @@ static int av1e_probe(struct platform_device *pdev)
 
 	core->state = AV1E_CORE_DEINIT;
 	mutex_init(&core->lock);
+	init_waitqueue_head(&core->fence_wq);
 
 	ret = av1e_map_registers(pdev, core);
 	if (ret)

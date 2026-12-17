@@ -18,6 +18,8 @@
  *   +--------------------+ alloc_daddr + sfr_offset
  *   | SFR                |  sfr_buffer_size
  *   +--------------------+
+ *   | sync buffer        |  sync_buffer_size
+ *   +--------------------+
  *
  * Read/write indexes are byte offsets from the start of each queue.
  */
@@ -200,8 +202,9 @@ int av1e_hfi_queues_allocate(struct av1e_core *core)
 	qinfo->sfr_offset = qinfo->qtable_size +
 			    qinfo->max_pkt_size_per_cmd * qinfo->max_dma_queue_entries *
 			    qinfo->num_queues;
+	qinfo->sync_buffer_size = AV1E_HFI_SYNC_BUFFER_SIZE;
 
-	hfi->alloc_size = qinfo->sfr_offset + qinfo->sfr_buffer_size;
+	hfi->alloc_size = qinfo->sfr_offset + qinfo->sfr_buffer_size + qinfo->sync_buffer_size;
 
 	/*
 	 * The firmware is given the queue table and SFR addresses through
@@ -262,6 +265,10 @@ void av1e_hfi_queues_init(struct av1e_core *core)
 	hfi->sfr_buffer.buffer_size = qinfo->sfr_buffer_size;
 	hfi->sfr_buffer.kva = hfi->alloc_kva + qinfo->sfr_offset;
 	*(u32 *)hfi->sfr_buffer.kva = qinfo->sfr_buffer_size;
+
+	hfi->sync_buffer.engine_addr = hfi->sfr_buffer.engine_addr + hfi->sfr_buffer.buffer_size;
+	hfi->sync_buffer.buffer_size = qinfo->sync_buffer_size;
+	hfi->sync_buffer.kva = hfi->sfr_buffer.kva + hfi->sfr_buffer.buffer_size;
 
 	hfi->curr_header_id = 0;
 	hfi->curr_packet_id = 0;

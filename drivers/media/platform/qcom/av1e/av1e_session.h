@@ -8,6 +8,8 @@
 
 #include <linux/types.h>
 
+struct av1e_core;
+
 /* Input buffer requirements, plane order is Y meta, Y, UV meta, UV */
 struct av1e_res_reqs {
 	u32 stride[4];
@@ -31,5 +33,7 @@ struct av1e_session {
 
 int av1e_calc_buffer_reqs(struct av1e_session_prop *p, struct av1e_res_reqs *r,
 			  u32 *bits_size);
+
+void av1e_session_process_fence(struct av1e_core *core);
 
 #endif

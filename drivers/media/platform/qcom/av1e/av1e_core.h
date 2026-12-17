@@ -9,6 +9,7 @@
 #include <linux/dma-mapping.h>
 #include <linux/mutex.h>
 #include <linux/reset.h>
+#include <linux/wait.h>
 #include <media/v4l2-device.h>
 
 #include "av1e_hfi_defines.h"
@@ -67,6 +68,7 @@ struct av1e_hfi_queue_info {
 	u32 sfr_buffer_size;
 	u32 max_pkt_size_per_cmd;
 	u32 max_dma_queue_entries;
+	u32 sync_buffer_size;
 };
 
 /*
@@ -84,6 +86,7 @@ struct av1e_hfi_data {
 	size_t alloc_size;
 	struct av1e_iface_q_info queue[AV1E_IFACEQ_NUMQ];
 	struct av1e_hfi_buf sfr_buffer;
+	struct av1e_hfi_buf sync_buffer;
 	u8 *cmd_scratch;
 	u8 *msg_scratch;
 	u32 curr_header_id;
@@ -175,6 +178,11 @@ struct av1e_soc_data {
  * @hwl_state: SysInit progress.
  * @irq_events: AV1E_IRQ_EVT_* bits set by the hard IRQ handler and consumed
  *	by the IRQ thread.
+ * @last_fence_id: last fence handed to the FW, under @lock.
+ * @completed_fence_id: last fence the FW wrote to the
+ *	sync buffer. Written by the IRQ thread.
+ * @curr_sync_id: sync table index of the last submission, under @lock.
+ * @fence_wq: woken whenever @completed_fence_id moves.
  */
 struct av1e_core {
 	struct device *dev;
@@ -205,6 +213,10 @@ struct av1e_core {
 	struct av1e_codec_caps caps;
 	struct av1e_vpu_info vpu_info;
 	unsigned long irq_events;
+	u32 last_fence_id;
+	u32 completed_fence_id;
+	u32 curr_sync_id;
+	wait_queue_head_t fence_wq;
 };
 
 int av1e_core_init(struct av1e_core *core);

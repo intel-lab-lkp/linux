@@ -80,6 +80,14 @@
 #define HFI_PROP_CODEC_CAPS				0x06000003
 #define HFI_PROP_CODEC_CAPS_RESP_PAYLOAD_SIZE		15
 
+#define HFI_CMD_START_ACTIVE_FENCE			0x02000010
+#define HFI_CMD_CLOSE_ACTIVE_FENCE			0x02000011
+
+/* HFI_SYNC_BUFFER_* (u32 index into the sync buffer) */
+#define HFI_SYNC_BUFFER_COMPLETED_FENCE_ID		0
+#define HFI_SYNC_BUFFER_ACTIVE_FENCE_ID			1
+#define HFI_SYNC_BUFFER_COMPLETED_SYNC_ID		2
+
 /* struct hfi_header */
 struct av1e_hfi_header {
 	u32 size;
@@ -100,6 +108,24 @@ struct av1e_hfi_packet {
 	u32 reserved[2];
 };
 
+/* HFI_CMD_START_ACTIVE_FENCE_PACKET */
+struct av1e_hfi_cmd_start_active_fence {
+	u32 size;
+	u32 fence_id;
+	u32 sync_buffer;
+	u32 reserved[5];
+};
+
+/* HFI_CMD_CLOSE_ACTIVE_FENCE_PACKET */
+struct av1e_hfi_cmd_close_active_fence {
+	u32 size;
+	u32 fence_id;
+	u32 sync_buffer;
+	u32 sync_id;
+	u32 sync_flags;
+	u32 reserved[3];
+};
+
 /*
  * A single-packet HFI message: header, packet, then the payload.
  */
@@ -108,6 +134,8 @@ struct av1e_hfi_pkt {
 	struct av1e_hfi_packet packet;
 	union {
 		u32 payload[16];
+		struct av1e_hfi_cmd_start_active_fence start_fence;
+		struct av1e_hfi_cmd_close_active_fence close_fence;
 	};
 };
 
@@ -122,6 +150,8 @@ struct av1e_hfi_pkt {
 #define AV1E_IFACEQ_ENGINE_TO_HOST			1
 
 #define AV1E_HFI_MAX_PKT_SIZE_PER_CMD			0x4000
+
+#define AV1E_HFI_SYNC_BUFFER_SIZE			4096
 
 /* Queue table header */
 struct av1e_hfi_queue_table_header {

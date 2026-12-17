@@ -97,6 +97,74 @@ int av1e_hfi_build_cmd_prop(struct av1e_hfi_data *hfi, u8 *scratch, u32 scratch_
 }
 
 /*
+ * Opens a DMA submission. Fence packets carry session id 0.
+ */
+int av1e_hfi_build_start_fence(struct av1e_hfi_data *hfi, u8 *scratch, u32 scratch_size,
+			       u32 fence_id)
+{
+	struct av1e_hfi_pkt *pkt = (struct av1e_hfi_pkt *)scratch;
+	u32 pkt_size = AV1E_HFI_HEADER_SIZE + AV1E_HFI_PACKET_SIZE +
+		       sizeof(struct av1e_hfi_cmd_start_active_fence);
+	int ret;
+
+	if (!scratch || scratch_size < pkt_size)
+		return -EINVAL;
+
+	ret = av1e_hfi_build_pkt_header(&pkt->header, pkt_size, 0, &hfi->curr_header_id, 1);
+	if (ret)
+		return ret;
+
+	ret = av1e_hfi_build_pkt_packet(&pkt->packet, pkt_size - AV1E_HFI_HEADER_SIZE,
+					HFI_CMD_START_ACTIVE_FENCE, HFI_HOST_FLAGS_NONE,
+					HFI_PAYLOAD_STRUCTURE, &hfi->curr_packet_id);
+	if (ret)
+		return ret;
+
+	memset(&pkt->start_fence, 0, sizeof(pkt->start_fence));
+	pkt->start_fence.size = sizeof(pkt->start_fence);
+	pkt->start_fence.fence_id = fence_id;
+	pkt->start_fence.sync_buffer = hfi->sync_buffer.engine_addr;
+
+	return 0;
+}
+
+/*
+ * Closes a DMA submission. This is the only packet of a submission that asks
+ * for the host interrupt, the FW writes fence_id and sync_id to the sync
+ * buffer when everything up to here has been consumed.
+ */
+int av1e_hfi_build_close_fence(struct av1e_hfi_data *hfi, u8 *scratch, u32 scratch_size,
+			       u32 fence_id, u32 sync_id, u32 sync_flags)
+{
+	struct av1e_hfi_pkt *pkt = (struct av1e_hfi_pkt *)scratch;
+	u32 pkt_size = AV1E_HFI_HEADER_SIZE + AV1E_HFI_PACKET_SIZE +
+		       sizeof(struct av1e_hfi_cmd_close_active_fence);
+	int ret;
+
+	if (!scratch || scratch_size < pkt_size)
+		return -EINVAL;
+
+	ret = av1e_hfi_build_pkt_header(&pkt->header, pkt_size, 0, &hfi->curr_header_id, 1);
+	if (ret)
+		return ret;
+
+	ret = av1e_hfi_build_pkt_packet(&pkt->packet, pkt_size - AV1E_HFI_HEADER_SIZE,
+					HFI_CMD_CLOSE_ACTIVE_FENCE, HFI_HOST_FLAGS_INTR_REQUIRED,
+					HFI_PAYLOAD_STRUCTURE, &hfi->curr_packet_id);
+	if (ret)
+		return ret;
+
+	memset(&pkt->close_fence, 0, sizeof(pkt->close_fence));
+	pkt->close_fence.size = sizeof(pkt->close_fence);
+	pkt->close_fence.fence_id = fence_id;
+	pkt->close_fence.sync_buffer = hfi->sync_buffer.engine_addr;
+	pkt->close_fence.sync_id = sync_id;
+	pkt->close_fence.sync_flags = sync_flags;
+
+	return 0;
+}
+
+/*
  * Checks shared by the SysInit responses: no session, at least min_size and
  * at most the bytes read from the MsgQ, then the firmware flags, which are
  * separate bits.

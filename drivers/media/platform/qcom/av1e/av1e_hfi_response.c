@@ -20,6 +20,7 @@
 #include "av1e_hfi_packet.h"
 #include "av1e_hfi_queue.h"
 #include "av1e_hfi_response.h"
+#include "av1e_session.h"
 #include "av1e_vpu_common.h"
 
 /* MsgQ poll during SysInit */
@@ -150,6 +151,9 @@ irqreturn_t av1e_hfi_isr_handler(int irq, void *data)
 
 	if (test_and_clear_bit(AV1E_IRQ_EVT_EXCEPTION, &core->irq_events))
 		av1e_vpu_handle_sfr(core);
+
+	if (test_and_clear_bit(AV1E_IRQ_EVT_CMD_DONE, &core->irq_events))
+		av1e_session_process_fence(core);
 
 	return IRQ_HANDLED;
 }

@@ -69,3 +69,40 @@ int av1e_hfi_send_sys_init(struct av1e_core *core)
 
 	return 0;
 }
+
+int av1e_hfi_send_start_fence(struct av1e_core *core, u32 fence_id)
+{
+	struct av1e_hfi_data *hfi = &core->hfi;
+	int ret;
+
+	lockdep_assert_held(&core->lock);
+
+	ret = av1e_hfi_build_start_fence(hfi, hfi->cmd_scratch, AV1E_HFI_SCRATCH_SIZE, fence_id);
+	if (!ret)
+		ret = av1e_hfi_cmdq_write(core, hfi->cmd_scratch);
+	if (ret)
+		dev_err(core->dev, "send start fence %u failed %d\n", fence_id, ret);
+
+	return ret;
+}
+
+/*
+ * End of a submission. The caller rings the doorbell once the close fence is
+ * queued.
+ */
+int av1e_hfi_send_close_fence(struct av1e_core *core, u32 fence_id, u32 sync_id, u32 sync_flags)
+{
+	struct av1e_hfi_data *hfi = &core->hfi;
+	int ret;
+
+	lockdep_assert_held(&core->lock);
+
+	ret = av1e_hfi_build_close_fence(hfi, hfi->cmd_scratch, AV1E_HFI_SCRATCH_SIZE, fence_id,
+					 sync_id, sync_flags);
+	if (!ret)
+		ret = av1e_hfi_cmdq_write(core, hfi->cmd_scratch);
+	if (ret)
+		dev_err(core->dev, "send close fence %u failed %d\n", fence_id, ret);
+
+	return ret;
+}

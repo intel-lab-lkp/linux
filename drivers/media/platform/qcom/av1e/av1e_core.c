@@ -176,6 +176,10 @@ int av1e_core_init(struct av1e_core *core)
 
 	core->hwl_state = AV1E_HWL_STATE_UNINIT;
 	core->irq_events = 0;
+	/* The sync buffer is zeroed by av1e_hfi_queues_init(), fences restart */
+	core->last_fence_id = 0;
+	WRITE_ONCE(core->completed_fence_id, 0);
+	core->curr_sync_id = 0;
 
 	ret = av1e_core_hwl_start(core, fw);
 	if (ret)
