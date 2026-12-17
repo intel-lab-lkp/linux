@@ -365,12 +365,21 @@ static bool nf_flow_ip6_tunnel_proto(struct nf_flowtable_ctx *ctx,
 #endif /* IS_ENABLED(CONFIG_IPV6) */
 }
 
-static void nf_flow_ip_tunnel_pop(struct nf_flowtable_ctx *ctx,
-				  struct sk_buff *skb)
+static int nf_flow_ip_tunnel_pop(struct nf_flowtable_ctx *ctx,
+				 struct sk_buff *skb)
 {
 	if (ctx->tun.inner_proto != IPPROTO_IPIP &&
 	    ctx->tun.inner_proto != IPPROTO_IPV6)
-		return;
+		return 0;
+
+	/* GRO marks a tunnel aggregate as encapsulated (SKB_GSO_IPXIP4 or
+	 * SKB_GSO_IPXIP6), and fraglist GRO leaves its inner transport
+	 * header unset. Drop the tunnel offload state as the IPIP and
+	 * IP6IP6 receive paths do, or the forwarded GSO packet is dropped
+	 * as SKB_BAD_GSO.
+	 */
+	if (iptunnel_pull_offloads(skb))
+		return -1;
 
 	skb_pull(skb, ctx->tun.hdr_size);
 	skb_reset_network_header(skb);
@@ -379,6 +388,8 @@ static void nf_flow_ip_tunnel_pop(struct nf_flowtable_ctx *ctx,
 		skb->protocol = htons(ETH_P_IP);
 	else
 		skb->protocol = htons(ETH_P_IPV6);
+
+	return 0;
 }
 
 static bool nf_flow_skb_encap_protocol(struct nf_flowtable_ctx *ctx,
@@ -428,9 +439,9 @@ static bool nf_flow_skb_encap_protocol(struct nf_flowtable_ctx *ctx,
 	return ret;
 }
 
-static void nf_flow_encap_pop(struct nf_flowtable_ctx *ctx,
-			      struct sk_buff *skb,
-			      struct flow_offload_tuple_rhash *tuplehash)
+static int nf_flow_encap_pop(struct nf_flowtable_ctx *ctx,
+			     struct sk_buff *skb,
+			     struct flow_offload_tuple_rhash *tuplehash)
 {
 	struct vlan_hdr *vlan_hdr;
 	int i;
@@ -457,7 +468,9 @@ static void nf_flow_encap_pop(struct nf_flowtable_ctx *ctx,
 
 	if (skb->protocol == htons(ETH_P_IP) ||
 	    skb->protocol == htons(ETH_P_IPV6))
-		nf_flow_ip_tunnel_pop(ctx, skb);
+		return nf_flow_ip_tunnel_pop(ctx, skb);
+
+	return 0;
 }
 
 static struct flow_offload_tuple_rhash *
@@ -507,7 +520,8 @@ static int nf_flow_offload_forward(struct nf_flowtable_ctx *ctx,
 
 	flow_offload_refresh(flow_table, flow, false);
 
-	nf_flow_encap_pop(ctx, skb, tuplehash);
+	if (nf_flow_encap_pop(ctx, skb, tuplehash) < 0)
+		return -1;
 	thoff -= ctx->offset;
 	skb_set_transport_header(skb, thoff);
 
@@ -1136,7 +1150,8 @@ static int nf_flow_offload_ipv6_forward(struct nf_flowtable_ctx *ctx,
 
 	flow_offload_refresh(flow_table, flow, false);
 
-	nf_flow_encap_pop(ctx, skb, tuplehash);
+	if (nf_flow_encap_pop(ctx, skb, tuplehash) < 0)
+		return -1;
 	skb_set_transport_header(skb, sizeof(*ip6h));
 
 	ip6h = ipv6_hdr(skb);
