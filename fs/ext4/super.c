@@ -2910,11 +2910,11 @@ static int ext4_check_opt_consistency(struct fs_context *fc,
 	}
 
 	if (is_remount) {
-		if (test_opt(sb, DELALLOC) &&
-		    (ctx->mask_s_mount_opt & EXT4_MOUNT_DELALLOC) &&
-		    !ctx_test_mount_opt(ctx, EXT4_MOUNT_DELALLOC)) {
+		if ((ctx->mask_s_mount_opt & EXT4_MOUNT_DELALLOC) &&
+		    ctx_test_mount_opt(ctx, EXT4_MOUNT_DELALLOC) !=
+		    test_opt(sb, DELALLOC)) {
 			ext4_msg(sb, KERN_ERR,
-				 "can't disable delalloc during remount");
+				 "can't change delalloc during remount");
 			return -EINVAL;
 		}
 
