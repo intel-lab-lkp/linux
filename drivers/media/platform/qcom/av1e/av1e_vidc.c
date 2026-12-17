@@ -288,6 +288,12 @@ static int av1e_open(struct file *filp)
 	struct av1e_inst *inst;
 	int ret;
 
+	ret = av1e_core_init(core);
+	if (ret) {
+		dev_err(core->dev, "core init failed %d\n", ret);
+		return ret;
+	}
+
 	inst = kzalloc_obj(*inst);
 	if (!inst)
 		return -ENOMEM;

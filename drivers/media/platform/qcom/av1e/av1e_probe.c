@@ -195,6 +195,7 @@ static void av1e_v4l2_release(struct v4l2_device *v4l2_dev)
 {
 	struct av1e_core *core = container_of(v4l2_dev, struct av1e_core, v4l2_dev);
 
+	mutex_destroy(&core->lock);
 	kfree(core);
 }
 
@@ -207,6 +208,8 @@ static void av1e_remove(struct platform_device *pdev)
 
 	/* No new open or ioctl, files already open only get to close */
 	video_unregister_device(core->vdev_enc);
+
+	av1e_core_deinit(core);
 
 	v4l2_device_unregister(&core->v4l2_dev);
 
@@ -230,9 +233,14 @@ static int av1e_probe(struct platform_device *pdev)
 		return -ENOMEM;
 	core->dev = dev;
 
+	core->state = AV1E_CORE_DEINIT;
+	mutex_init(&core->lock);
+
 	ret = av1e_map_registers(pdev, core);
 	if (ret)
 		goto err_free;
+
+	core->soc = of_device_get_match_data(dev);
 
 	ret = av1e_init_icc(core);
 	if (ret)
@@ -288,14 +296,22 @@ err_v4l2_unreg:
 err_fw_deinit:
 	av1e_fw_deinit(core);
 err_free:
+	mutex_destroy(&core->lock);
 	kfree(core);
 
 	return ret;
 }
 
+static const struct av1e_soc_data glymur_soc = {
+	.max_core_clk = 600000000,
+	/* 5800000000 bytes/s */
+	.ddr_max_kbps = 5800000,
+};
+
 static const struct of_device_id av1e_dt_match[] = {
 	{
 		.compatible = "qcom,glymur-av1e",
+		.data = &glymur_soc,
 	},
 	{ },
 };

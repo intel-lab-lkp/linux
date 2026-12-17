@@ -7,6 +7,7 @@
 #define __AV1E_CORE_H__
 
 #include <linux/dma-mapping.h>
+#include <linux/mutex.h>
 #include <linux/reset.h>
 #include <media/v4l2-device.h>
 
@@ -15,6 +16,17 @@ struct device;
 struct icc_bulk_data;
 struct iommu_domain;
 struct qcom_pas_context;
+
+/* enum av1e_core_state - core life cycle */
+enum av1e_core_state {
+	AV1E_CORE_DEINIT,
+	AV1E_CORE_INIT,
+};
+
+/* struct av1e_vpu_info - VPU identification read at boot, kept for logging */
+struct av1e_vpu_info {
+	u32 hw_version;
+};
 
 /* Clocks, named in av1e_clk_names[] */
 #define AV1E_NUM_CLKS				10
@@ -30,12 +42,24 @@ enum av1e_icc_path {
 };
 
 /*
+ * struct av1e_soc_data - per-SoC data, from the DT match
+ *
+ * @max_core_clk: core clock at the top OPP
+ * @ddr_max_kbps: peak DDR bandwidth vote
+ */
+struct av1e_soc_data {
+	unsigned long max_core_clk;
+	u32 ddr_max_kbps;
+};
+
+/*
  * struct av1e_core - AV1E core
  *
  * @reg_base: wrapper TOP + NOC registers (DT "top-noc", wrapper offset 0)
  * @ubwc_base: UBWC_RD block (DT "ubwc-rd", wrapper offset 0x40000)
  * @ps_base: Wave6 PS block (DT "ps", wrapper offset 0x100000). The register
  *	offsets are all relative to the wrapper.
+ * @soc: per-SoC data
  * @icc_tbl: interconnect paths, indexed by enum av1e_icc_path
  * @clock_tbl/@clk_count: clocks named in av1e_clk_names[]
  * @resets: block resets named in av1e_reset_names[]
@@ -44,6 +68,12 @@ enum av1e_icc_path {
  *	carveout mapping when Linux owns the SMMU (EL2). NULL otherwise.
  * @fw_iommu_domain: @fw_dev IOMMU domain, carveout mapped at IOVA 0
  * @pas_ctx: TZ PAS context for the firmware image
+ * @lock: serialises core init/deinit.
+ * @state: written under @lock.
+ * @removed: the platform device is gone, under @lock. The core itself lives
+ *	until the last file is closed (@v4l2_dev release), but the hardware
+ *	must not be touched again.
+ * @powered: av1e_vpu_power_on() is in effect, under @lock.
  */
 struct av1e_core {
 	struct device *dev;
@@ -52,6 +82,7 @@ struct av1e_core {
 	void __iomem *ps_base;
 	struct v4l2_device v4l2_dev;
 	struct video_device *vdev_enc;
+	const struct av1e_soc_data *soc;
 	struct icc_bulk_data *icc_tbl;
 	struct clk_bulk_data *clock_tbl;
 	u32 clk_count;
@@ -61,6 +92,14 @@ struct av1e_core {
 	struct device *fw_dev;
 	struct iommu_domain *fw_iommu_domain;
 	struct qcom_pas_context *pas_ctx;
+	struct mutex lock;		/* see @lock */
+	enum av1e_core_state state;
+	bool removed;
+	bool powered;
+	struct av1e_vpu_info vpu_info;
 };
+
+int av1e_core_init(struct av1e_core *core);
+void av1e_core_deinit(struct av1e_core *core);
 
 #endif
