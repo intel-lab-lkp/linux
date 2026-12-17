@@ -927,6 +927,8 @@ static void dmirror_migrate_alloc_and_copy(struct migrate_vma *args,
 
 			for (i = 0; i < nr && addr < args->end; i++) {
 				dpage = dmirror_devmem_alloc_page(dmirror, false);
+				if (!dpage)
+					break;
 				rpage = BACKING_PAGE(dpage);
 				rpage->zone_device_data = dmirror;
 
@@ -941,7 +943,20 @@ static void dmirror_migrate_alloc_and_copy(struct migrate_vma *args,
 				dst++;
 				addr += PAGE_SIZE;
 			}
-			continue;
+			if (dpage)
+				continue;
+
+			/* Out of device pages: migrate none of the THP. */
+			while (i--) {
+				src--;
+				dst--;
+				addr -= PAGE_SIZE;
+				dpage = migrate_pfn_to_page(*dst);
+				*dst = 0;
+				unlock_page(dpage);
+				put_page(dpage);
+			}
+			goto next;
 		}
 
 		rpage = BACKING_PAGE(dpage);
