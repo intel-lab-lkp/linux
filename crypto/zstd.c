@@ -48,6 +48,7 @@ static void *zstd_alloc_stream(void)
 	if (!ctx)
 		return ERR_PTR(-ENOMEM);
 
+	ctx->cctx = NULL;
 	ctx->params = params;
 	ctx->wksp_size = wksp_size;
 
@@ -80,9 +81,12 @@ static int zstd_compress_one(struct acomp_req *req, struct zstd_ctx *ctx,
 {
 	size_t out_len;
 
-	ctx->cctx = zstd_init_cctx(ctx->wksp, ctx->wksp_size);
-	if (!ctx->cctx)
-		return -EINVAL;
+	/* zstd_compress_cctx() resets the session and parameters per frame. */
+	if (!ctx->cctx) {
+		ctx->cctx = zstd_init_cctx(ctx->wksp, ctx->wksp_size);
+		if (!ctx->cctx)
+			return -EINVAL;
+	}
 
 	out_len = zstd_compress_cctx(ctx->cctx, dst, req->dlen, src, req->slen,
 				     &ctx->params);
@@ -188,6 +192,10 @@ static int zstd_compress(struct acomp_req *req)
 		total_out += (outbuf.pos - pos);
 
 out:
+	/* Reuse only a successful one-shot context under the stream lock. */
+	if (ret || stream_initialized)
+		ctx->cctx = NULL;
+
 	if (ret)
 		req->dlen = 0;
 	else
@@ -231,6 +239,9 @@ static int zstd_decompress(struct acomp_req *req)
 
 	s = crypto_acomp_lock_stream_bh(&zstd_streams);
 	ctx = s->ctx;
+
+	/* Both decompression paths overwrite the compression workspace. */
+	ctx->cctx = NULL;
 
 	ret = acomp_walk_virt(&walk, req, true);
 	if (ret)
