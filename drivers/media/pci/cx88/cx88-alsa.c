@@ -742,13 +742,13 @@ static int snd_cx88_switch_put(struct snd_kcontrol *kcontrol,
 	if (value->value.integer.value[0] != !(vol & bit)) {
 		vol ^= bit;
 		cx_swrite(SHADOW_AUD_VOL_CTL, AUD_VOL_CTL, vol);
-		/* Pass mute onto any WM8775 */
-		if (core->sd_wm8775 && ((1 << 6) == bit))
-			wm8775_s_ctrl(core,
-				      V4L2_CID_AUDIO_MUTE, 0 != (vol & bit));
 		ret = 1;
 	}
 	spin_unlock_irq(&chip->reg_lock);
+
+	/* Pass mute onto any WM8775 */
+	if (ret && core->sd_wm8775 && ((1 << 6) == bit))
+		wm8775_s_ctrl(core, V4L2_CID_AUDIO_MUTE, 0 != (vol & bit));
 	return ret;
 }
 
