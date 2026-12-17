@@ -3602,6 +3602,7 @@ static const struct qcom_cc_desc mmcc_msm8996_desc = {
 	.num_gdscs = ARRAY_SIZE(mmcc_msm8996_gdscs),
 	.clk_hws = mmcc_msm8996_hws,
 	.num_clk_hws = ARRAY_SIZE(mmcc_msm8996_hws),
+	.use_rpm = true,
 };
 
 static const struct of_device_id mmcc_msm8996_match_table[] = {
