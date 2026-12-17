@@ -1462,7 +1462,8 @@ skip_rio:
 		if ((IS_QLA27XX(ha) || IS_QLA28XX(ha)) &&
 		    rd_reg_word(&reg24->mailbox7) & BIT_8)
 			ha->isp_ops->mpi_fw_dump(vha, 1);
-		ha->isp_ops->fw_dump(vha);
+		if (!IS_P3P_TYPE(ha))
+			ha->isp_ops->fw_dump(vha);
 		ha->flags.fw_init_done = 0;
 		QLA_FW_STOPPED(ha);
 

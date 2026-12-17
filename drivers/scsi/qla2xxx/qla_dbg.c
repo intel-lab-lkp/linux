@@ -731,6 +731,11 @@ void qla2xxx_dump_fw(scsi_qla_host_t *vha)
 {
 	unsigned long flags;
 
+	if (IS_P3P_TYPE(vha->hw)) {
+		vha->hw->isp_ops->fw_dump(vha);
+		return;
+	}
+
 	spin_lock_irqsave(&vha->hw->hardware_lock, flags);
 	vha->hw->isp_ops->fw_dump(vha);
 	spin_unlock_irqrestore(&vha->hw->hardware_lock, flags);
