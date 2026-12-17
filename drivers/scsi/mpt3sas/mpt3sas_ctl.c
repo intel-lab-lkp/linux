@@ -883,8 +883,12 @@ _ctl_do_mpt_command(struct MPT3SAS_ADAPTER *ioc, struct mpt3_ioctl_command karg,
 		nvme_encap_request->ErrorResponseAllocationLength =
 					cpu_to_le16(NVME_ERROR_RESPONSE_SIZE);
 		memset(ioc->ctl_cmds.sense, 0, NVME_ERROR_RESPONSE_SIZE);
-		ioc->build_nvme_prp(ioc, smid, nvme_encap_request,
+		ret = ioc->build_nvme_prp(ioc, smid, nvme_encap_request,
 		    data_out_dma, data_out_sz, data_in_dma, data_in_sz);
+		if (ret) {
+			mpt3sas_base_free_smid(ioc, smid);
+			goto out;
+		}
 		if (test_bit(device_handle, ioc->device_remove_in_progress)) {
 			dtmprintk(ioc,
 				  ioc_info(ioc, "handle(0x%04x): ioctl failed due to device removal in progress\n",
