@@ -27,15 +27,56 @@ MODULE_DEVICE_TABLE(pci, pci_pf_stub_whitelist);
 static int pci_pf_stub_probe(struct pci_dev *dev,
 			     const struct pci_device_id *id)
 {
+	int ret;
+
+	ret = pci_save_state(dev);
+	if (ret)
+		return ret;
+
 	pci_info(dev, "claimed by pci-pf-stub\n");
 	return 0;
 }
+
+static pci_ers_result_t pci_pf_stub_error_detected(struct pci_dev *dev,
+						   pci_channel_state_t state)
+{
+	switch (state) {
+	case pci_channel_io_normal:
+		return PCI_ERS_RESULT_CAN_RECOVER;
+	case pci_channel_io_frozen:
+		return PCI_ERS_RESULT_NEED_RESET;
+	default:
+		return PCI_ERS_RESULT_DISCONNECT;
+	}
+}
+
+static pci_ers_result_t pci_pf_stub_slot_reset(struct pci_dev *dev)
+{
+	if (!pci_device_is_present(dev))
+		return PCI_ERS_RESULT_DISCONNECT;
+
+	/* Restores config space and SR-IOV state, including VF Enable */
+	pci_restore_state(dev);
+
+	return PCI_ERS_RESULT_RECOVERED;
+}
+
+static void pci_pf_stub_resume(struct pci_dev *dev)
+{
+}
+
+static const struct pci_error_handlers pci_pf_stub_err_handler = {
+	.error_detected	= pci_pf_stub_error_detected,
+	.slot_reset	= pci_pf_stub_slot_reset,
+	.resume		= pci_pf_stub_resume,
+};
 
 static struct pci_driver pf_stub_driver = {
 	.name			= "pci-pf-stub",
 	.id_table		= pci_pf_stub_whitelist,
 	.probe			= pci_pf_stub_probe,
 	.sriov_configure	= pci_sriov_configure_simple,
+	.err_handler		= &pci_pf_stub_err_handler,
 };
 module_pci_driver(pf_stub_driver);
 
