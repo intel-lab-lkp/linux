@@ -150,7 +150,8 @@ static u64 elf_base_address(int fd)
 }
 
 static int unwind_spec_ehframe(struct dso *dso, struct machine *machine,
-			       u64 offset, u64 *table_data_offset, u64 *fde_count)
+			       enum dso_binary_type type, u64 offset,
+			       u64 *table_data_offset, u64 *fde_count)
 {
 	struct eh_frame_hdr {
 		unsigned char version;
@@ -181,7 +182,7 @@ static int unwind_spec_ehframe(struct dso *dso, struct machine *machine,
 	u8 *end = (u8 *) &hdr.data;
 	ssize_t r;
 
-	r = dso__data_read_offset(dso, machine, dso__find_binary_type(dso),
+	r = dso__data_read_offset(dso, machine, type,
 				  offset, (u8 *) &hdr, sizeof(hdr));
 	if (r != sizeof(hdr))
 		return -EINVAL;
@@ -236,6 +237,7 @@ out_err:
 }
 
 static int read_unwind_spec_eh_frame(struct dso *dso, struct unwind_info *ui,
+				     enum dso_binary_type type,
 				     u64 *table_data, u64 *segbase,
 				     u64 *fde_count)
 {
@@ -246,7 +248,7 @@ static int read_unwind_spec_eh_frame(struct dso *dso, struct unwind_info *ui,
 	int ret, fd;
 
 	if (dso__data(dso)->eh_frame_hdr_offset == 0) {
-		if (!dso__data_get_fd(dso, ui->machine, dso__find_binary_type(dso), &fd))
+		if (!dso__data_get_fd(dso, ui->machine, type, &fd))
 			return -EINVAL;
 
 		/* Check the .eh_frame section for unwinding info */
@@ -264,8 +266,9 @@ static int read_unwind_spec_eh_frame(struct dso *dso, struct unwind_info *ui,
 	args.base_addr -= dso__data(dso)->elf_base_addr;
 	/* Address of .eh_frame_hdr */
 	*segbase = args.base_addr + dso__data(dso)->eh_frame_hdr_addr;
-	ret = unwind_spec_ehframe(dso, ui->machine, dso__data(dso)->eh_frame_hdr_offset,
-				   table_data, fde_count);
+	ret = unwind_spec_ehframe(dso, ui->machine, type,
+				  dso__data(dso)->eh_frame_hdr_offset,
+				  table_data, fde_count);
 	if (ret)
 		return ret;
 	/* binary_search_table offset plus .eh_frame_hdr address */
@@ -284,7 +287,8 @@ static u64 elf_section_offset(int fd, const char *name)
 }
 
 static int read_unwind_spec_debug_frame(struct dso *dso,
-					struct machine *machine, u64 *offset)
+					struct machine *machine,
+					enum dso_binary_type type, u64 *offset)
 {
 	int fd;
 	u64 ofs = dso__data(dso)->debug_frame_offset;
@@ -296,7 +300,7 @@ static int read_unwind_spec_debug_frame(struct dso *dso,
 	 *    has to be pointed by symsrc_filename
 	 */
 	if (ofs == 0) {
-		if (dso__data_get_fd(dso, machine, dso__find_binary_type(dso), &fd)) {
+		if (dso__data_get_fd(dso, machine, type, &fd)) {
 			ofs = elf_section_offset(fd, ".debug_frame");
 			dso__data_put_fd(dso);
 		}
@@ -402,6 +406,7 @@ int __libunwind__find_proc_info(void *as, uint64_t ip, void *pi, int need_unwind
 	struct unwind_info *ui = arg;
 	struct map *map;
 	struct dso *dso;
+	enum dso_binary_type type;
 	u64 table_data, segbase, fde_count;
 	int ret = -EINVAL;
 
@@ -417,8 +422,10 @@ int __libunwind__find_proc_info(void *as, uint64_t ip, void *pi, int need_unwind
 
 	pr_debug3("unwind: find_proc_info dso %s\n", dso__name(dso));
 
+	type = dso__find_binary_type(dso);
+
 	/* Check the .eh_frame section for unwinding info */
-	if (!read_unwind_spec_eh_frame(dso, ui, &table_data, &segbase, &fde_count)) {
+	if (!read_unwind_spec_eh_frame(dso, ui, type, &table_data, &segbase, &fde_count)) {
 		struct table_entry {
 			u32 start_ip_offset;
 			u32 fde_offset;
@@ -436,14 +443,14 @@ int __libunwind__find_proc_info(void *as, uint64_t ip, void *pi, int need_unwind
 	}
 
 	/* Check the .debug_frame section for unwinding info */
-	if (ret < 0 && !read_unwind_spec_debug_frame(dso, ui->machine, &segbase)) {
+	if (ret < 0 && !read_unwind_spec_debug_frame(dso, ui->machine, type, &segbase)) {
 		int fd;
 		u64 start = map__start(map);
 		u64 base = start;
 		const char *symfile;
 		struct libarch_unwind__dyn_info di = {};
 
-		if (dso__data_get_fd(dso, ui->machine, dso__find_binary_type(dso), &fd)) {
+		if (dso__data_get_fd(dso, ui->machine, type, &fd)) {
 			if (elf_is_exec(fd, dso__name(dso)))
 				base = 0;
 			dso__data_put_fd(dso);

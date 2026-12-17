@@ -1001,8 +1001,27 @@ struct dso *machine__findnew_kernel(struct machine *machine, const char *name,
 size_t dso__fprintf_symbols_by_name(struct dso *dso, FILE *fp);
 size_t dso__fprintf(struct dso *dso, FILE *fp);
 
+/**
+ * dso__find_binary_type - Resolve and cache the primary backing-file type
+ * @dso: dso object
+ *
+ * Here "binary" is legacy naming for @dso's primary runtime/object file (e.g.,
+ * executable, shared library, vmlinux, kcore, kallsyms, or BPF prog info), as
+ * distinct from separate symtab_type and dbginfo_type backing files.
+ *
+ * Return: The resolved &enum dso_binary_type, or %DSO_BINARY_TYPE__NOT_FOUND.
+ */
 enum dso_binary_type dso__find_binary_type(struct dso *dso);
 
+/**
+ * dso__binary_type - Return the cached primary backing-file type
+ * @dso: dso object
+ *
+ * Returns the cached value without searching; callers that may run before
+ * @dso's binary type has been resolved should use dso__find_binary_type().
+ *
+ * Return: The cached &enum dso_binary_type (initially %DSO_BINARY_TYPE__NOT_FOUND).
+ */
 static inline enum dso_binary_type dso__binary_type(const struct dso *dso)
 {
 	return __atomic_load_n(&RC_CHK_ACCESS(dso)->binary_type, __ATOMIC_RELAXED);
