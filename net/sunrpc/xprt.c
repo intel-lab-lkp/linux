@@ -1129,7 +1129,7 @@ static void xprt_wait_on_pinned_rqst(struct rpc_rqst *req)
 	wait_var_event(&req->rq_pin, !xprt_is_pinned_rqst(req));
 }
 
-static bool
+bool
 xprt_request_data_received(struct rpc_task *task)
 {
 	return !test_bit(RPC_TASK_NEED_RECV, &task->tk_runstate) &&

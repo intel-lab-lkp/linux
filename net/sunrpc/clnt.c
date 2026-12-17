@@ -2020,6 +2020,8 @@ rpc_task_need_encode(struct rpc_task *task)
 	return test_bit(RPC_TASK_NEED_XMIT, &task->tk_runstate) == 0 &&
 		(!(task->tk_flags & RPC_TASK_SENT) ||
 		 !(task->tk_flags & RPC_TASK_NO_RETRANS_TIMEOUT) ||
+		 /* the reply was rejected, resend */
+		 xprt_request_data_received(task) ||
 		 xprt_request_need_retransmit(task));
 }
 
