@@ -6,6 +6,7 @@ config CXL_CRAM
 	depends on MEMORY_HOTPLUG
 	depends on NUMA
 	select AUXILIARY_BUS
+	select PAGE_REPORTING
 	help
 	  Core driver for CXL Type-3 compressed-memory (CRAM) devices.
 

@@ -8111,3 +8111,80 @@ struct page *alloc_pages_nolock_noprof(gfp_t gfp_flags, int nid, unsigned int or
 	return page;
 }
 EXPORT_SYMBOL_GPL(alloc_pages_nolock_noprof);
+
+/**
+ * collect_node_free_blocks() - hold free blocks out of a node
+ * @nid: node to draw from
+ * @blocks: output array
+ * @max_blocks: capacity of @blocks
+ * @nr_pages: out, total pages held
+ *
+ * Return: number of blocks held, 0 if none.
+ */
+int collect_node_free_blocks(int nid, struct node_free_block *blocks,
+			     unsigned int max_blocks,
+			     unsigned long *nr_pages)
+{
+	struct zone *zone;
+	unsigned long pages = 0;
+	unsigned int n = 0;
+
+	*nr_pages = 0;
+	if (!max_blocks)
+		return 0;
+
+	for_each_populated_zone(zone) {
+		unsigned long flags;
+		unsigned int order, mt;
+
+		if (zone_to_nid(zone) != nid)
+			continue;
+
+		spin_lock_irqsave(&zone->lock, flags);
+		/* High orders first: one order-10 block covers 1024 pages. */
+		for (order = NR_PAGE_ORDERS; order-- > 0; ) {
+			struct free_area *area = &zone->free_area[order];
+
+			/* pcp migratypes only: skip HIGHATOMIC and ISOLATE. */
+			for (mt = 0; mt < MIGRATE_PCPTYPES; mt++) {
+				struct page *page;
+
+				page = get_page_from_free_area(area, mt);
+				while (page && n < max_blocks) {
+					del_page_from_free_list(page, zone,
+								order, mt);
+					blocks[n].page = page;
+					blocks[n].order = order;
+					n++;
+					pages += 1UL << order;
+					page = get_page_from_free_area(area,
+								       mt);
+				}
+				if (n >= max_blocks)
+					break;
+			}
+			if (n >= max_blocks)
+				break;
+		}
+		spin_unlock_irqrestore(&zone->lock, flags);
+
+		if (n >= max_blocks)
+			break;
+	}
+
+	*nr_pages = pages;
+	return n;
+}
+EXPORT_SYMBOL_GPL(collect_node_free_blocks);
+
+/**
+ * release_node_free_block() - return a held block
+ * @page: base page
+ * @order: buddy order
+ */
+void release_node_free_block(struct page *page, unsigned int order)
+{
+	free_one_page(page_zone(page), page, page_to_pfn(page), order,
+		      FPI_SKIP_REPORT_NOTIFY);
+}
+EXPORT_SYMBOL_GPL(release_node_free_block);

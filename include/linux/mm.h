@@ -5402,4 +5402,19 @@ void map_anon_folio_pte_nopf(struct folio *folio, pte_t *pte,
 		struct vm_area_struct *vma, unsigned long addr,
 		bool uffd_wp);
 
+/**
+ * struct node_free_block - free buddy block held out of a node
+ * @page: base page
+ * @order: buddy order
+ */
+struct node_free_block {
+	struct page *page;
+	unsigned int order;
+};
+
+int collect_node_free_blocks(int nid, struct node_free_block *blocks,
+			     unsigned int max_blocks,
+			     unsigned long *nr_pages);
+void release_node_free_block(struct page *page, unsigned int order);
+
 #endif /* _LINUX_MM_H */

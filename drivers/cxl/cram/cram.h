@@ -8,6 +8,10 @@
 
 #include <linux/types.h>
 #include <linux/range.h>
+#include <linux/atomic.h>
+#include <linux/mm.h>
+#include <linux/workqueue.h>
+#include <linux/page_reporting.h>
 #include <linux/node_private.h>
 #include <linux/mem_credits.h>
 #include <cxl/cxl.h>
@@ -15,6 +19,7 @@
 #include "cxlmem.h"
 
 struct cxl_cram_vendor_ops;
+struct cram_trim_range;
 struct memory_dev_type;
 
 /* Per-device CRAM driver context. */
@@ -44,6 +49,26 @@ struct cxl_cram_ctx {
 	struct mem_credit_pool	credits;
 	/* demotion client management */
 	struct mem_credit_client demotion_client;
+
+	/* trim sweep (node.c) */
+	struct workqueue_struct	*trim_wq;
+	struct delayed_work	sweep_work;
+	bool			sweep_stopped;
+	bool			trim_enabled;
+	struct node_free_block	*sweep_blocks;
+	unsigned int		held_blocks;
+	struct cram_trim_range	*sweep_ranges;
+	/* serializes vendor trim and trim_status calls */
+	struct mutex		trim_lock;
+	bool			trim_undrained;
+	unsigned long		undrained_pages;
+	atomic_long_t		trim_ok;
+	atomic_long_t		trim_fail;
+	atomic_long_t		fence_timeout;
+
+	/* the trim source is mm free-page reporting, one per kernel */
+	struct page_reporting_dev_info prdev;
+	bool			reporting_registered;
 };
 
 /* vendor lookup */
