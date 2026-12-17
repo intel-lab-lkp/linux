@@ -5640,6 +5640,23 @@ static vm_fault_t do_anonymous_page(struct vm_fault *vmf)
 				vmf->address, &vmf->ptl);
 		if (!vmf->pte)
 			goto unlock;
+
+#ifdef CONFIG_PARTIAL_THP
+		/*
+		 * Re-check PMD partial flag under pte_lock, same as the private
+		 * page path below. create_partial_huge_pmd sets pmd_partial_thp
+		 * atomically (under pmd_lock) together with pte0, but only fills
+		 * pte0 — the other sub-page PTEs stay none. Without this check a
+		 * concurrent read fault that entered while the pmd was still
+		 * none could install a read-only zero page into a partial-THP
+		 * PTE table, which later forces a spurious partial teardown on
+		 * the first write. Bail out and let the fault be re-routed to
+		 * partial_meta_fault.
+		 */
+		if (pmd_partial_thp(*vmf->pmd))
+			goto unlock;
+#endif
+
 		if (vmf_pte_changed(vmf)) {
 			update_mmu_tlb(vma, vmf->address, vmf->pte);
 			goto unlock;
@@ -6737,13 +6754,14 @@ static vm_fault_t handle_pte_fault(struct vm_fault *vmf)
 		 */
 		vmf->pte = NULL;
 		vmf->flags &= ~FAULT_FLAG_ORIG_PTE_VALID;
-#ifdef CONFIG_PARTIAL_THP
-	} else if (pmd_partial_thp(*vmf->pmd)) {
-		if (!partial_meta_fault(vmf, false))
-			return 0;
-#endif
 	} else {
 		pmd_t dummy_pmdval;
+
+#ifdef CONFIG_PARTIAL_THP
+		if (pmd_partial_thp(*vmf->pmd))
+			if (!partial_meta_fault(vmf, false))
+				return 0;
+#endif
 
 		/*
 		 * A regular pmd is established and it can't morph into a huge

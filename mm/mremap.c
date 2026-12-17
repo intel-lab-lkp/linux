@@ -845,6 +845,17 @@ unsigned long move_page_tables(struct pagetable_move_control *pmc)
 		if (!new_pmd)
 			break;
 again:
+#ifdef CONFIG_PARTIAL_THP
+		if (pmd_partial_thp(*old_pmd)) {
+			/*
+			 * the partial-THP huge page being demoted by an
+			 * mremap move, clear the partial pmd
+			 */
+			split_partial_thp_pmd(mm, pmc->old, old_pmd,
+					      pmc->old_addr);
+			/* Fall through: now a normal PMD of order-0 pages. */
+		} else
+#endif
 		if (pmd_is_huge(*old_pmd)) {
 			if (extent == HPAGE_PMD_SIZE &&
 			    move_pgt_entry(pmc, HPAGE_PMD, old_pmd, new_pmd))

@@ -5800,6 +5800,7 @@ vm_fault_t partial_meta_transfer_huge(struct vm_fault *vmf, struct folio *folio,
 		ClearPageAnonExclusive(folio_page(folio, j));
 
 	folio_clear_partial_thp(folio);
+	WARN_ON_ONCE(folio_ref_count(folio) != HPAGE_PMD_NR);
 	/* Adjust refcount: 512 PTE refs → 1 PMD ref */
 	folio_ref_sub(folio, HPAGE_PMD_NR - 1);
 
@@ -5843,7 +5844,7 @@ vm_fault_t partial_meta_fault(struct vm_fault *vmf, bool is_swap)
 	struct page *page;
 	pte_t entry;
 	pte_t *pte_base, *index_pte;
-	pte_t pte0;
+	pte_t pte0, cur_pte;
 	spinlock_t *ptl;
 	swp_entry_t swp_entry;
 	int index, faulted;
@@ -5890,8 +5891,26 @@ swap_clear:
 		return is_swap ? 0 : VM_FAULT_FALLBACK;
 	}
 
-	/* Target PTE already present — nothing to do */
-	if (pte_present(ptep_get(pte_base + index))) {
+	cur_pte = ptep_get(pte_base + index);
+	if (pte_present(cur_pte)) {
+		/*
+		 * PTE present but not writable — need to fall back to
+		 * normal fault path for COW (do_wp_page) handling.
+		 * Clear partial PMD so subsequent faults go through
+		 * the normal PTE path directly.
+		 */
+		if (!pte_write(cur_pte) || (vmf->flags & FAULT_FLAG_UNSHARE)) {
+			WARN_ONCE(1, "partial_meta_fault: read-only PTE, "
+				  "flags=0x%x pte=0x%lx addr=0x%lx\n",
+				  vmf->flags,
+				  (unsigned long)pte_val(cur_pte),
+				  vmf->address);
+			pte_unmap_unlock(pte_base, ptl);
+			clear_partial_huge_pmd_lock(mm, vma, vmf->pmd,
+						    pmd_start, false);
+			return VM_FAULT_FALLBACK;
+		}
+		/* PTE already present and writable — spurious fault */
 		pte_unmap_unlock(pte_base, ptl);
 		return 0;
 	}
