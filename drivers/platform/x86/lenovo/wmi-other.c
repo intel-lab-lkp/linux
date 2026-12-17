@@ -34,6 +34,7 @@
 #include <linux/device.h>
 #include <linux/export.h>
 #include <linux/firmware_attributes.h>
+#include <linux/fixp-arith.h>
 #include <linux/gfp_types.h>
 #include <linux/hwmon.h>
 #include <linux/idr.h>
@@ -100,6 +101,13 @@ enum lwmi_feature_id_psu {
 #define LWMI_FAN_DIV 100
 #define LWMI_FAN_RPM_MAX (U8_MAX * LWMI_FAN_DIV) /* 25500 */
 #define LWMI_FAN_RPM_AUTO 0
+
+#define LWMI_FAN_PWM_MIN		0
+#define LWMI_FAN_PWM_MAX		U8_MAX
+
+#define LWMI_FAN_PWM_ENABLE_FULL	0
+#define LWMI_FAN_PWM_ENABLE_MANUAL	1
+#define LWMI_FAN_PWM_ENABLE_AUTO	2
 
 #define LWMI_CHARGE_BEHAVIOR_DISCHARGE	0x00
 #define LWMI_CHARGE_BEHAVIOR_AUTO	0x01
@@ -324,6 +332,16 @@ static umode_t lwmi_om_hwmon_is_visible(const void *drvdata, enum hwmon_sensor_t
 	struct lwmi_om_priv *priv = (struct lwmi_om_priv *)drvdata;
 	bool visible = false;
 
+	if (type == hwmon_pwm) {
+		switch (attr) {
+		case hwmon_pwm_input:
+		case hwmon_pwm_enable:
+			type = hwmon_fan;
+			attr = hwmon_fan_target;
+			break;
+		}
+	}
+
 	if (type == hwmon_fan) {
 		if (!(priv->fan_info[channel].supported & LWMI_SUPP_VALID))
 			return 0;
@@ -394,6 +412,7 @@ static int lwmi_om_hwmon_read(struct device *dev, enum hwmon_sensor_types type,
 			      u32 attr, int channel, long *val)
 {
 	struct lwmi_om_priv *priv = dev_get_drvdata(dev);
+	u32 min_rpm, max_rpm;
 	u32 retval = 0;
 	int err;
 
@@ -428,6 +447,30 @@ static int lwmi_om_hwmon_read(struct device *dev, enum hwmon_sensor_types type,
 			*val = priv->fan_info[channel].max_rpm;
 			return 0;
 		}
+	} else if (type == hwmon_pwm) {
+		switch (attr) {
+		case hwmon_pwm_input:
+			if (priv->fan_info[channel].supported & LWMI_SUPP_GET)
+				err = lwmi_om_fan_get_set(priv, channel, &retval, false);
+			else
+				err = -ENODATA;
+			if (err) {
+				retval = priv->fan_info[channel].last_target;
+				if (retval == LWMI_FAN_RPM_AUTO)
+					return err;
+			}
+
+			lwmi_om_fan_get_constraint(priv, channel, &min_rpm, &max_rpm);
+
+			*val = fixp_linear_interpolate(min_rpm, LWMI_FAN_PWM_MIN,
+						       max_rpm, LWMI_FAN_PWM_MAX,
+						       clamp_val(retval, min_rpm, max_rpm));
+			return 0;
+		case hwmon_pwm_enable:
+			*val = priv->fan_info[channel].last_target == LWMI_FAN_RPM_AUTO
+				? LWMI_FAN_PWM_ENABLE_AUTO : LWMI_FAN_PWM_ENABLE_MANUAL;
+			return 0;
+		}
 	}
 
 	return -EOPNOTSUPP;
@@ -453,6 +496,50 @@ static int lwmi_om_hwmon_write(struct device *dev, enum hwmon_sensor_types type,
 	int err;
 
 	lwmi_om_fan_get_constraint(priv, channel, &min_rpm, &max_rpm);
+
+	if (type == hwmon_pwm) {
+		switch (attr) {
+		case hwmon_pwm_input:
+			if (val < LWMI_FAN_PWM_MIN || val > LWMI_FAN_PWM_MAX)
+				return -EINVAL;
+
+			val = fixp_linear_interpolate(LWMI_FAN_PWM_MIN, min_rpm,
+						      LWMI_FAN_PWM_MAX, max_rpm,
+						      val);
+			break;
+		case hwmon_pwm_enable:
+			switch (val) {
+			case LWMI_FAN_PWM_ENABLE_FULL:
+				val = max_rpm;
+				break;
+			case LWMI_FAN_PWM_ENABLE_MANUAL:
+				if (priv->fan_info[channel].last_target != LWMI_FAN_RPM_AUTO)
+					return 0;
+
+				if (priv->fan_info[channel].supported & LWMI_SUPP_GET)
+					err = lwmi_om_fan_get_set(priv, channel, &raw, false);
+				else
+					err = -ENODATA;
+
+				if (err)
+					val = (min_rpm + max_rpm) / 2;
+				else
+					val = clamp_val(raw, min_rpm, max_rpm);
+				break;
+			case LWMI_FAN_PWM_ENABLE_AUTO:
+				val = LWMI_FAN_RPM_AUTO;
+				break;
+			default:
+				return -EINVAL;
+			}
+			break;
+		default:
+			return -EOPNOTSUPP;
+		}
+
+		type = hwmon_fan;
+		attr = hwmon_fan_target;
+	}
 
 	if (type == hwmon_fan) {
 		switch (attr) {
@@ -495,6 +582,8 @@ static const struct hwmon_channel_info * const lwmi_om_hwmon_info[] = {
 	LWMI_FAN_CHANNEL_INFO(fan,
 			      HWMON_F_INPUT | HWMON_F_TARGET | HWMON_F_DIV |
 			      HWMON_F_MIN | HWMON_F_MAX),
+	LWMI_FAN_CHANNEL_INFO(pwm,
+			      HWMON_PWM_INPUT | HWMON_PWM_ENABLE),
 	NULL
 };
 
