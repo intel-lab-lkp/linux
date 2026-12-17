@@ -22,6 +22,7 @@
 #include <linux/property.h>
 #include <linux/thermal.h>
 #include <linux/fixp-arith.h>
+#include <linux/math64.h>
 #include "power_supply.h"
 #include "samsung-sdi-battery.h"
 
@@ -1186,9 +1187,10 @@ EXPORT_SYMBOL_GPL(power_supply_temp2resist_simple);
 int power_supply_vbat2ri(struct power_supply_battery_info *info,
 			 int vbat_uv, bool charging)
 {
-	const struct power_supply_vbat_ri_table *vbat2ri;
+	const struct power_supply_vbat_ri_table *vbat2ri, *low, *high;
 	int table_len;
-	int i, high, low;
+	s64 delta;
+	int i;
 
 	/*
 	 * If we are charging, and the battery supplies a separate table
@@ -1214,23 +1216,19 @@ int power_supply_vbat2ri(struct power_supply_battery_info *info,
 			return info->factory_internal_resistance_uohm;
 	}
 
-	/* Break loop at table_len - 1 because that is the highest index */
-	for (i = 0; i < table_len - 1; i++)
+	for (i = 1; i < table_len; i++)
 		if (vbat_uv > vbat2ri[i].vbat_uv)
 			break;
 
-	/* The library function will deal with high == low */
-	if ((i == 0) || (i == (table_len - 1)))
-		high = i;
-	else
-		high = i - 1;
-	low = i;
+	if (i == table_len)
+		return vbat2ri[i - 1].ri_uohm;
 
-	return fixp_linear_interpolate(vbat2ri[low].vbat_uv,
-				       vbat2ri[low].ri_uohm,
-				       vbat2ri[high].vbat_uv,
-				       vbat2ri[high].ri_uohm,
-				       vbat_uv);
+	low = &vbat2ri[i];
+	high = &vbat2ri[i - 1];
+
+	/* The product of microvolts and microohms can exceed S32_MAX. */
+	delta = (s64)(high->ri_uohm - low->ri_uohm) * (vbat_uv - low->vbat_uv);
+	return low->ri_uohm + div_s64(delta, high->vbat_uv - low->vbat_uv);
 }
 EXPORT_SYMBOL_GPL(power_supply_vbat2ri);
 
