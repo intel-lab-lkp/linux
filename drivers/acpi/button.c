@@ -201,6 +201,7 @@ struct acpi_button {
 	char phys[32];			/* for input device */
 	unsigned long pushed;
 	bool last_state;
+	bool netlink_state;		/* lid state last sent via netlink */
 	ktime_t last_time;
 	bool suspended;
 	bool lid_state_initialized;
@@ -302,6 +303,19 @@ static void acpi_lid_notify_state(struct acpi_button *button, bool state)
 		input_sync(button->input);
 		button->last_state = state;
 		button->last_time = ktime_get();
+
+		/*
+		 * Firmware may notify more than once per lid change. The input
+		 * layer drops repeated SW_LID values, so report only changes
+		 * via netlink as well.
+		 */
+		if (button->netlink_state != state) {
+			button->netlink_state = state;
+			acpi_bus_generate_netlink_event(button->class,
+							dev_name(&device->dev),
+							ACPI_BUTTON_NOTIFY_STATUS,
+							state);
+		}
 	}
 }
 
@@ -551,6 +565,7 @@ static int acpi_lid_input_open(struct input_dev *input)
 	struct acpi_button *button = input_get_drvdata(input);
 
 	button->last_state = !!acpi_lid_evaluate_state(button->adev->handle);
+	button->netlink_state = button->last_state;
 	button->last_time = ktime_get();
 	acpi_lid_initialize_state(button);
 
