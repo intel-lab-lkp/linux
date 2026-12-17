@@ -20,6 +20,7 @@
 #include <linux/kvm_host.h>
 #include <linux/kvm_irqfd.h>
 #include <linux/sysfs.h>
+#include <linux/workqueue.h>
 
 #include <asm/irq_remapping.h>
 #include <asm/msr.h>
@@ -277,6 +278,19 @@ static int avic_ga_log_notifier(u32 ga_tag)
 		kvm_vcpu_wake_up(vcpu);
 
 	return 0;
+}
+
+static void avic_ga_log_overflow_scan(struct work_struct *work)
+{
+	kvm_lapic_wake_vcpus_with_pending_irr();
+}
+
+static DECLARE_WORK(avic_ga_log_overflow_work, avic_ga_log_overflow_scan);
+
+static void avic_ga_log_overflow_notifier(void)
+{
+	/* One work item coalesces overflows without delaying the scan. */
+	queue_work(system_dfl_long_wq, &avic_ga_log_overflow_work);
 }
 
 static int avic_get_physical_id_table_order(struct kvm *kvm)
@@ -1342,12 +1356,18 @@ bool __init avic_hardware_setup(void)
 		enable_ipiv = false;
 
 	amd_iommu_register_ga_log_notifier(&avic_ga_log_notifier);
+	amd_iommu_register_ga_log_overflow_notifier(avic_ga_log_overflow_notifier);
 
 	return true;
 }
 
 void avic_hardware_unsetup(void)
 {
-	if (avic)
-		amd_iommu_register_ga_log_notifier(NULL);
+	if (!avic)
+		return;
+
+	/* Stop the IRQ thread from queuing any more work before cancelling it. */
+	amd_iommu_register_ga_log_overflow_notifier(NULL);
+	cancel_work_sync(&avic_ga_log_overflow_work);
+	amd_iommu_register_ga_log_notifier(NULL);
 }
