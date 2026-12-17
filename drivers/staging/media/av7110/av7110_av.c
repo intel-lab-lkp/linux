@@ -349,10 +349,10 @@ int av7110_set_vidmode(struct av7110 *av7110, enum av7110_video_mode mode)
 			    AV7110_LOAD_VID_CODE, 1, mode);
 
 	if (!ret && !av7110->playing) {
-		ret = ChangePIDs(av7110, av7110->pids[DMX_PES_VIDEO],
-				 av7110->pids[DMX_PES_AUDIO],
-			   av7110->pids[DMX_PES_TELETEXT],
-			   0, av7110->pids[DMX_PES_PCR]);
+		ret = av7110_change_pids(av7110, av7110->pids[DMX_PES_VIDEO],
+					 av7110->pids[DMX_PES_AUDIO],
+					 av7110->pids[DMX_PES_TELETEXT], 0,
+					 av7110->pids[DMX_PES_PCR]);
 		if (!ret)
 			ret = av7110_fw_cmd(av7110, COMTYPE_PIDFILTER,
 					    AV7110_SCAN, 0);

@@ -712,8 +712,8 @@ static inline int SetPIDs(struct av7110 *av7110, u16 vpid, u16 apid, u16 ttpid,
 			     pcrpid, vpid, apid, ttpid, subpid, aflags);
 }
 
-int ChangePIDs(struct av7110 *av7110, u16 vpid, u16 apid, u16 ttpid,
-	       u16 subpid, u16 pcrpid)
+int av7110_change_pids(struct av7110 *av7110, u16 vpid, u16 apid, u16 ttpid,
+		       u16 subpid, u16 pcrpid)
 {
 	int ret = 0;
 
@@ -850,13 +850,13 @@ static int dvb_feed_start_pid(struct dvb_demux_feed *dvbdmxfeed)
 	npids[i] = (pid[i] & 0x8000) ? 0 : pid[i];
 	if ((i == 2) && npids[i] && (dvbdmxfeed->ts_type & TS_PACKET)) {
 		npids[i] = 0;
-		ret = ChangePIDs(av7110, npids[1], npids[0], npids[2], npids[3], npids[4]);
+		ret = av7110_change_pids(av7110, npids[1], npids[0], npids[2], npids[3], npids[4]);
 		if (!ret)
 			ret = StartHWFilter(dvbdmxfeed->filter);
 		return ret;
 	}
 	if (dvbdmxfeed->pes_type <= 2 || dvbdmxfeed->pes_type == 4) {
-		ret = ChangePIDs(av7110, npids[1], npids[0], npids[2], npids[3], npids[4]);
+		ret = av7110_change_pids(av7110, npids[1], npids[0], npids[2], npids[3], npids[4]);
 		if (ret)
 			return ret;
 	}
@@ -919,7 +919,7 @@ static int dvb_feed_stop_pid(struct dvb_demux_feed *dvbdmxfeed)
 		break;
 	}
 	if (!ret)
-		ret = ChangePIDs(av7110, npids[1], npids[0], npids[2], npids[3], npids[4]);
+		ret = av7110_change_pids(av7110, npids[1], npids[0], npids[2], npids[3], npids[4]);
 	return ret;
 }
 
