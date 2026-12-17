@@ -418,8 +418,17 @@ static void xcopy_pt_release_cmd(struct se_cmd *se_cmd)
 	struct xcopy_pt_cmd *xpt_cmd = container_of(se_cmd,
 				struct xcopy_pt_cmd, se_cmd);
 
-	/* xpt_cmd is on the stack, nothing to free here */
-	pr_debug("xpt_cmd done: %p\n", xpt_cmd);
+	/*
+	 * This is the last reference. A LUN reset or PREEMPT AND ABORT can
+	 * still hold one after the XCOPY worker is done with the command.
+	 */
+	kfree(xpt_cmd);
+}
+
+static void xcopy_pt_aborted_task(struct se_cmd *se_cmd)
+{
+	/* Make target_xcopy_issue_pt_cmd() fail the copy when TAS is off. */
+	se_cmd->scsi_status = SAM_STAT_TASK_ABORTED;
 }
 
 static int xcopy_pt_check_stop_free(struct se_cmd *se_cmd)
@@ -450,6 +459,7 @@ static const struct target_core_fabric_ops xcopy_pt_tfo = {
 	.fabric_name		= "xcopy-pt",
 	.get_cmd_state		= xcopy_pt_get_cmd_state,
 	.release_cmd		= xcopy_pt_release_cmd,
+	.aborted_task		= xcopy_pt_aborted_task,
 	.check_stop_free	= xcopy_pt_check_stop_free,
 	.write_pending		= xcopy_pt_write_pending,
 	.queue_data_in		= xcopy_pt_queue_data_in,
@@ -574,15 +584,18 @@ static int target_xcopy_read_source(
 	sector_t src_lba,
 	u32 src_bytes)
 {
-	struct xcopy_pt_cmd xpt_cmd;
-	struct se_cmd *se_cmd = &xpt_cmd.se_cmd;
+	struct xcopy_pt_cmd *xpt_cmd;
+	struct se_cmd *se_cmd;
 	u32 transfer_length_block = src_bytes / src_dev->dev_attrib.block_size;
 	int rc;
 	unsigned char cdb[16];
 	bool remote_port = (xop->op_origin == XCOL_DEST_RECV_OP);
 
-	memset(&xpt_cmd, 0, sizeof(xpt_cmd));
-	init_completion(&xpt_cmd.xpt_passthrough_sem);
+	xpt_cmd = kzalloc_obj(struct xcopy_pt_cmd);
+	if (!xpt_cmd)
+		return -ENOMEM;
+	init_completion(&xpt_cmd->xpt_passthrough_sem);
+	se_cmd = &xpt_cmd->se_cmd;
 
 	memset(&cdb[0], 0, 16);
 	cdb[0] = READ_16;
@@ -592,9 +605,9 @@ static int target_xcopy_read_source(
 		(unsigned long long)src_lba, transfer_length_block, src_bytes);
 
 	__target_init_cmd(se_cmd, &xcopy_pt_tfo, &xcopy_pt_sess, src_bytes,
-			  DMA_FROM_DEVICE, 0, &xpt_cmd.sense_buffer[0], 0,
+			  DMA_FROM_DEVICE, 0, &xpt_cmd->sense_buffer[0], 0,
 			  NULL);
-	rc = target_xcopy_setup_pt_cmd(&xpt_cmd, xop, src_dev, &cdb[0],
+	rc = target_xcopy_setup_pt_cmd(xpt_cmd, xop, src_dev, &cdb[0],
 				remote_port);
 	if (rc < 0) {
 		ec_cmd->scsi_status = se_cmd->scsi_status;
@@ -604,7 +617,7 @@ static int target_xcopy_read_source(
 	pr_debug("XCOPY-READ: Saved xop->xop_data_sg: %p, num: %u for READ"
 		" memory\n", xop->xop_data_sg, xop->xop_data_nents);
 
-	rc = target_xcopy_issue_pt_cmd(&xpt_cmd);
+	rc = target_xcopy_issue_pt_cmd(xpt_cmd);
 	if (rc < 0)
 		ec_cmd->scsi_status = se_cmd->scsi_status;
 out:
@@ -619,15 +632,18 @@ static int target_xcopy_write_destination(
 	sector_t dst_lba,
 	u32 dst_bytes)
 {
-	struct xcopy_pt_cmd xpt_cmd;
-	struct se_cmd *se_cmd = &xpt_cmd.se_cmd;
+	struct xcopy_pt_cmd *xpt_cmd;
+	struct se_cmd *se_cmd;
 	u32 transfer_length_block = dst_bytes / dst_dev->dev_attrib.block_size;
 	int rc;
 	unsigned char cdb[16];
 	bool remote_port = (xop->op_origin == XCOL_SOURCE_RECV_OP);
 
-	memset(&xpt_cmd, 0, sizeof(xpt_cmd));
-	init_completion(&xpt_cmd.xpt_passthrough_sem);
+	xpt_cmd = kzalloc_obj(struct xcopy_pt_cmd);
+	if (!xpt_cmd)
+		return -ENOMEM;
+	init_completion(&xpt_cmd->xpt_passthrough_sem);
+	se_cmd = &xpt_cmd->se_cmd;
 
 	memset(&cdb[0], 0, 16);
 	cdb[0] = WRITE_16;
@@ -637,16 +653,16 @@ static int target_xcopy_write_destination(
 		(unsigned long long)dst_lba, transfer_length_block, dst_bytes);
 
 	__target_init_cmd(se_cmd, &xcopy_pt_tfo, &xcopy_pt_sess, dst_bytes,
-			  DMA_TO_DEVICE, 0, &xpt_cmd.sense_buffer[0], 0,
+			  DMA_TO_DEVICE, 0, &xpt_cmd->sense_buffer[0], 0,
 			  NULL);
-	rc = target_xcopy_setup_pt_cmd(&xpt_cmd, xop, dst_dev, &cdb[0],
+	rc = target_xcopy_setup_pt_cmd(xpt_cmd, xop, dst_dev, &cdb[0],
 				remote_port);
 	if (rc < 0) {
 		ec_cmd->scsi_status = se_cmd->scsi_status;
 		goto out;
 	}
 
-	rc = target_xcopy_issue_pt_cmd(&xpt_cmd);
+	rc = target_xcopy_issue_pt_cmd(xpt_cmd);
 	if (rc < 0)
 		ec_cmd->scsi_status = se_cmd->scsi_status;
 out:
