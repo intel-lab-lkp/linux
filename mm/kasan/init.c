@@ -173,7 +173,8 @@ static int __ref zero_pud_populate(p4d_t *p4d, unsigned long addr,
 				pud_populate(&init_mm, pud, p);
 			}
 		}
-		zero_pmd_populate(pud, addr, next);
+		if (zero_pmd_populate(pud, addr, next))
+			return -ENOMEM;
 	} while (pud++, addr = next, addr != end);
 
 	return 0;
@@ -215,7 +216,8 @@ static int __ref zero_p4d_populate(pgd_t *pgd, unsigned long addr,
 				p4d_populate_kernel(addr, p4d, p);
 			}
 		}
-		zero_pud_populate(p4d, addr, next);
+		if (zero_pud_populate(p4d, addr, next))
+			return -ENOMEM;
 	} while (p4d++, addr = next, addr != end);
 
 	return 0;
@@ -275,7 +277,8 @@ int __ref kasan_populate_early_shadow(const void *shadow_start,
 					early_alloc(PAGE_SIZE, NUMA_NO_NODE));
 			}
 		}
-		zero_p4d_populate(pgd, addr, next);
+		if (zero_p4d_populate(pgd, addr, next))
+			return -ENOMEM;
 	} while (pgd++, addr = next, addr != end);
 
 	return 0;
