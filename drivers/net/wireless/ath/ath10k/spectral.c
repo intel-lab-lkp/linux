@@ -9,7 +9,7 @@
 #include "wmi-ops.h"
 
 static void send_fft_sample(struct ath10k *ar,
-			    const struct fft_sample_tlv *fft_sample_tlv)
+			    const struct spectrum_capture_tlv *fft_sample_tlv)
 {
 	int length;
 
@@ -82,7 +82,7 @@ int ath10k_spectral_process_fft(struct ath10k *ar,
 	reg0 = __le32_to_cpu(fftr->reg0);
 	reg1 = __le32_to_cpu(fftr->reg1);
 
-	length = sizeof(*fft_sample) - sizeof(struct fft_sample_tlv) + bin_len;
+	length = sizeof(*fft_sample) - sizeof(struct spectrum_capture_tlv) + bin_len;
 	fft_sample->tlv.type = ATH_FFT_SAMPLE_ATH10K;
 	fft_sample->tlv.length = __cpu_to_be16(length);
 

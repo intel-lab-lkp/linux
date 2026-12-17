@@ -27,7 +27,7 @@ static s8 fix_rssi_inv_only(u8 rssi_val)
 }
 
 static void ath_debug_send_fft_sample(struct ath_spec_scan_priv *spec_priv,
-				      struct fft_sample_tlv *fft_sample_tlv)
+				      struct spectrum_capture_tlv *fft_sample_tlv)
 {
 	int length;
 	if (!spec_priv->rfs_chan_spec_scan)
@@ -138,14 +138,14 @@ ath_cmn_process_ht20_fft(struct ath_rx_status *rs,
 	struct ath_common *common = ath9k_hw_common(spec_priv->ah);
 	struct ath_hw *ah = spec_priv->ah;
 	struct ath_ht20_mag_info *mag_info;
-	struct fft_sample_tlv *tlv;
+	struct spectrum_capture_tlv *tlv;
 	int i = 0;
 	int ret = 0;
 	int dc_pos = SPECTRAL_HT20_NUM_BINS / 2;
 	u16 magnitude, tmp_mag, length;
 	u8 max_index, bitmap_w, max_exp;
 
-	length = sizeof(fft_sample_20) - sizeof(struct fft_sample_tlv);
+	length = sizeof(fft_sample_20) - sizeof(struct spectrum_capture_tlv);
 	fft_sample_20.tlv.type = ATH_FFT_SAMPLE_HT20;
 	fft_sample_20.tlv.length = __cpu_to_be16(length);
 	fft_sample_20.freq = __cpu_to_be16(freq);
@@ -225,7 +225,7 @@ ath_cmn_process_ht20_fft(struct ath_rx_status *rs,
 	if (ret < 0)
 		return ret;
 
-	tlv = (struct fft_sample_tlv *)&fft_sample_20;
+	tlv = (struct spectrum_capture_tlv *)&fft_sample_20;
 
 	ath_debug_send_fft_sample(spec_priv, tlv);
 
@@ -243,7 +243,7 @@ ath_cmn_process_ht20_40_fft(struct ath_rx_status *rs,
 	struct ath_hw *ah = spec_priv->ah;
 	struct ath9k_hw_cal_data *caldata = ah->caldata;
 	struct ath_ht20_40_mag_info *mag_info;
-	struct fft_sample_tlv *tlv;
+	struct spectrum_capture_tlv *tlv;
 	int dc_pos = SPECTRAL_HT20_40_NUM_BINS / 2;
 	int i = 0;
 	int ret = 0;
@@ -259,7 +259,7 @@ ath_cmn_process_ht20_40_fft(struct ath_rx_status *rs,
 	else
 		ext_nf = ATH_DEFAULT_NOISE_FLOOR;
 
-	length = sizeof(fft_sample_40) - sizeof(struct fft_sample_tlv);
+	length = sizeof(fft_sample_40) - sizeof(struct spectrum_capture_tlv);
 	fft_sample_40.tlv.type = ATH_FFT_SAMPLE_HT20_40;
 	fft_sample_40.tlv.length = __cpu_to_be16(length);
 	fft_sample_40.freq = __cpu_to_be16(freq);
@@ -402,7 +402,7 @@ ath_cmn_process_ht20_40_fft(struct ath_rx_status *rs,
 	if (ret < 0)
 		return ret;
 
-	tlv = (struct fft_sample_tlv *)&fft_sample_40;
+	tlv = (struct spectrum_capture_tlv *)&fft_sample_40;
 
 	ath_debug_send_fft_sample(spec_priv, tlv);
 
