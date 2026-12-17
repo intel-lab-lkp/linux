@@ -137,7 +137,7 @@ bool __intel_display_wa(struct intel_display *display, enum intel_display_wa wa,
 		/* This is a GT workaround. */
 		return display->parent->wa && display->parent->wa->wa_16023588340(display->drm);
 	case INTEL_DISPLAY_WA_16025596647:
-		return DISPLAY_VER(display) == 20 &&
+		return DISPLAY_VER(display) == 20 ||
 			IS_DISPLAY_VERx100_STEP(display, 3000,
 						STEP_A0, STEP_B0);
 	case INTEL_DISPLAY_WA_16029024088:
