@@ -459,14 +459,15 @@ u64 rdma_counter_get_hwstat_value(struct ib_device *dev, u32 port, u32 index)
 	return sum;
 }
 
-static struct ib_qp *rdma_counter_get_qp(struct ib_device *dev, u32 qp_num)
+static struct ib_qp *rdma_counter_get_qp(struct ib_device *dev, u32 port,
+					 u32 qp_num)
 {
 	struct rdma_restrack_entry *res = NULL;
 	struct ib_qp *qp = NULL;
 
-	res = rdma_restrack_get_byid(dev, RDMA_RESTRACK_QP, qp_num);
+	res = rdma_restrack_get_qp(dev, qp_num, port);
 	if (IS_ERR(res))
-		return NULL;
+		return ERR_CAST(res);
 
 	qp = container_of(res, struct ib_qp, res);
 	if (qp->qp_type == IB_QPT_RAW_PACKET && !rdma_dev_has_raw_cap(dev))
@@ -476,7 +477,7 @@ static struct ib_qp *rdma_counter_get_qp(struct ib_device *dev, u32 qp_num)
 
 err:
 	rdma_restrack_put(res);
-	return NULL;
+	return ERR_PTR(-ENOENT);
 }
 
 static struct rdma_counter *rdma_get_counter_by_id(struct ib_device *dev,
@@ -512,9 +513,9 @@ int rdma_counter_bind_qpn(struct ib_device *dev, u32 port,
 	if (port_counter->mode.mode == RDMA_COUNTER_MODE_AUTO)
 		return -EINVAL;
 
-	qp = rdma_counter_get_qp(dev, qp_num);
-	if (!qp)
-		return -ENOENT;
+	qp = rdma_counter_get_qp(dev, port, qp_num);
+	if (IS_ERR(qp))
+		return PTR_ERR(qp);
 
 	counter = rdma_get_counter_by_id(dev, counter_id);
 	if (!counter) {
@@ -568,9 +569,9 @@ int rdma_counter_bind_qpn_alloc(struct ib_device *dev, u32 port,
 	if (port_counter->mode.mode == RDMA_COUNTER_MODE_AUTO)
 		return -EINVAL;
 
-	qp = rdma_counter_get_qp(dev, qp_num);
-	if (!qp)
-		return -ENOENT;
+	qp = rdma_counter_get_qp(dev, port, qp_num);
+	if (IS_ERR(qp))
+		return PTR_ERR(qp);
 
 	if (rdma_is_port_valid(dev, qp->port) && (qp->port != port)) {
 		ret = -EINVAL;
@@ -607,9 +608,9 @@ int rdma_counter_unbind_qpn(struct ib_device *dev, u32 port,
 	if (!rdma_is_port_valid(dev, port))
 		return -EINVAL;
 
-	qp = rdma_counter_get_qp(dev, qp_num);
-	if (!qp)
-		return -ENOENT;
+	qp = rdma_counter_get_qp(dev, port, qp_num);
+	if (IS_ERR(qp))
+		return PTR_ERR(qp);
 
 	if (rdma_is_port_valid(dev, qp->port) && (qp->port != port)) {
 		ret = -EINVAL;

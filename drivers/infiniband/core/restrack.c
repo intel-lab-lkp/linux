@@ -131,6 +131,23 @@ static void rdma_restrack_attach_task(struct rdma_restrack_entry *res,
 	res->user = true;
 }
 
+/**
+ * rdma_restrack_ru_qp_id_min() - first ID of a reliable unconnected QP
+ * @dev: IB device
+ *
+ * Every other QP is tracked under its 24-bit number, an SMI or GSI one
+ * with its port in the bits above, so the IDs above the last port's are
+ * free.
+ *
+ * Return: the first of them
+ */
+u32 rdma_restrack_ru_qp_id_min(struct ib_device *dev)
+{
+	u32 port = rdma_end_port(dev);
+
+	return port < U8_MAX ? (port + 1) << 24 : U32_MAX;
+}
+
 static struct rdma_restrack_root *res_to_rt(struct rdma_restrack_entry *res)
 {
 	struct ib_device *dev = res_to_dev(res);
@@ -241,6 +258,22 @@ void rdma_restrack_add(struct rdma_restrack_entry *res)
 		/* Special case to ensure that LQPN points to right QP */
 		struct ib_qp *qp = container_of(res, struct ib_qp, res);
 
+		/* A reliable unconnected QP number may be 32 bits wide, and
+		 * may repeat, as one per job. Such a QP gets an ID from a
+		 * range no other QP uses, and rdma_restrack_get_qp() finds it
+		 * by its number.
+		 */
+		if (qp->qp_type == IB_QPT_RU) {
+			u32 min = rdma_restrack_ru_qp_id_min(qp->device);
+
+			ret = xa_alloc_cyclic(&rt->xa, &res->id, res,
+					      XA_LIMIT(min,
+						       RESTRACK_RU_QP_ID_MAX),
+					      &rt->next_id, GFP_KERNEL);
+			ret = (ret < 0) ? ret : 0;
+			goto out;
+		}
+
 		WARN_ONCE(qp->qp_num >> 24 || qp->port >> 8,
 			  "QP number 0x%0X and port 0x%0X", qp->qp_num,
 			  qp->port);
@@ -323,6 +356,73 @@ rdma_restrack_get_byid(struct ib_device *dev,
 	return res;
 }
 EXPORT_SYMBOL(rdma_restrack_get_byid);
+
+/**
+ * rdma_restrack_get_qp() - translate from QP number to restrack object
+ * @dev: IB device
+ * @qp_num: QP number
+ * @port: port of the QP, or 0 for any
+ *
+ * A QP is tracked under its number, except a reliable unconnected one,
+ * whose number may repeat. Those are searched as well, under the lock a
+ * QP dump walks every QP with. A QP's port is read as the counter code
+ * reads it, without the QP's lock, so a modify racing the lookup can only
+ * make it answer as of before or after that modify. A QP that isn't on a
+ * port yet matches any port, as the counter code treats it.
+ *
+ * Return: Pointer to restrack entry, -ENOENT if there is none, or
+ * -ENOTUNIQ if more than one QP on the port has the number. A QP tracked
+ * under its number and a reliable unconnected one with the same number
+ * count as two, as the number alone can't tell them apart. Telling them
+ * apart needs a key the lookup doesn't take yet.
+ */
+struct rdma_restrack_entry *rdma_restrack_get_qp(struct ib_device *dev,
+						 u32 qp_num, u32 port)
+{
+	struct rdma_restrack_root *rt = &dev->res[RDMA_RESTRACK_QP];
+	struct rdma_restrack_entry *res, *e, *ru = NULL;
+	unsigned long id;
+	struct ib_qp *qp;
+	bool clash;
+	u32 qport;
+
+	xa_lock(&rt->xa);
+	res = xa_load(&rt->xa, qp_num);
+	qp = res ? container_of(res, struct ib_qp, res) : NULL;
+	/* an RU QP's ID isn't its number */
+	if (qp && qp->qp_type == IB_QPT_RU)
+		res = NULL;
+
+	/* The QP tracked under the number conflicts only if it has the
+	 * number, as SMI and GSI are tracked under number and port, and only
+	 * on the same port or on none yet.
+	 */
+	qport = res ? READ_ONCE(qp->port) : 0;
+	clash = res && qp->qp_num == qp_num &&
+		(!port || !qport || qport == port);
+
+	xa_for_each_range(&rt->xa, id, e, rdma_restrack_ru_qp_id_min(dev),
+			  RESTRACK_RU_QP_ID_MAX) {
+		qp = container_of(e, struct ib_qp, res);
+		qport = READ_ONCE(qp->port);
+		if (qp->qp_type != IB_QPT_RU || qp->qp_num != qp_num ||
+		    (port && qport && qport != port))
+			continue;
+		if (ru || clash) {
+			ru = ERR_PTR(-ENOTUNIQ);
+			break;
+		}
+		ru = e;
+	}
+	if (ru)
+		res = ru;
+
+	if (!res || (!IS_ERR(res) && !rdma_restrack_get(res)))
+		res = ERR_PTR(-ENOENT);
+	xa_unlock(&rt->xa);
+
+	return res;
+}
 
 static void restrack_release(struct kref *kref)
 {

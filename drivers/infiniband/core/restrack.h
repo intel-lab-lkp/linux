@@ -23,9 +23,15 @@ struct rdma_restrack_root {
 	u32 next_id;
 };
 
+/* the last ID of a reliable unconnected QP */
+#define RESTRACK_RU_QP_ID_MAX	U32_MAX
+
 int rdma_restrack_init(struct ib_device *dev);
 void rdma_restrack_clean(struct ib_device *dev);
 void rdma_restrack_add(struct rdma_restrack_entry *res);
+u32 rdma_restrack_ru_qp_id_min(struct ib_device *dev);
+struct rdma_restrack_entry *rdma_restrack_get_qp(struct ib_device *dev,
+						 u32 qp_num, u32 port);
 void rdma_restrack_abort_del(struct rdma_restrack_entry *res);
 void rdma_restrack_del(struct rdma_restrack_entry *res);
 void rdma_restrack_sync(struct rdma_restrack_entry *res);

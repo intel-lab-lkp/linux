@@ -846,6 +846,47 @@ err:
 	return -EMSGSIZE;
 }
 
+/* the reliable unconnected QPs of an SRQ, one entry each */
+static int fill_res_srq_ru_qps(struct sk_buff *msg, struct ib_srq *srq)
+{
+	struct rdma_restrack_root *rt = &srq->device->res[RDMA_RESTRACK_QP];
+	struct rdma_restrack_entry *res;
+	struct nlattr *entry_attr;
+	unsigned long id;
+	struct ib_qp *qp;
+	int ret = 0;
+
+	xa_lock(&rt->xa);
+	xa_for_each_range(&rt->xa, id, res,
+			  rdma_restrack_ru_qp_id_min(srq->device),
+			  RESTRACK_RU_QP_ID_MAX) {
+		if (!rdma_restrack_get(res))
+			continue;
+
+		qp = container_of(res, struct ib_qp, res);
+		if (qp->qp_type != IB_QPT_RU || !qp->srq ||
+		    qp->srq->res.id != srq->res.id) {
+			rdma_restrack_put(res);
+			continue;
+		}
+
+		entry_attr = nla_nest_start(msg, RDMA_NLDEV_ATTR_RES_QP_ENTRY);
+		if (!entry_attr ||
+		    nla_put_u32(msg, RDMA_NLDEV_ATTR_RES_LQPN, qp->qp_num)) {
+			if (entry_attr)
+				nla_nest_cancel(msg, entry_attr);
+			rdma_restrack_put(res);
+			ret = -EMSGSIZE;
+			break;
+		}
+		nla_nest_end(msg, entry_attr);
+		rdma_restrack_put(res);
+	}
+	xa_unlock(&rt->xa);
+
+	return ret;
+}
+
 static int fill_res_srq_qps(struct sk_buff *msg, struct ib_srq *srq)
 {
 	uint32_t min_range = 0, prev = 0;
@@ -866,7 +907,9 @@ static int fill_res_srq_qps(struct sk_buff *msg, struct ib_srq *srq)
 			continue;
 
 		qp = container_of(res, struct ib_qp, res);
-		if (!qp->srq || (qp->srq->res.id != srq->res.id)) {
+		/* RU QP numbers aren't in ID order and may repeat */
+		if (!qp->srq || qp->srq->res.id != srq->res.id ||
+		    qp->qp_type == IB_QPT_RU) {
 			rdma_restrack_put(res);
 			continue;
 		}
@@ -890,6 +933,9 @@ static int fill_res_srq_qps(struct sk_buff *msg, struct ib_srq *srq)
 	xa_unlock(&rt->xa);
 
 	if (fill_res_range_qp_entry(msg, min_range, prev))
+		goto err;
+
+	if (fill_res_srq_ru_qps(msg, srq))
 		goto err;
 
 	nla_nest_end(msg, table_attr);
@@ -1573,7 +1619,10 @@ res_get_common_doit(struct sk_buff *skb, struct nlmsghdr *nlh,
 	}
 
 	id = nla_get_u32(tb[fe->id]);
-	res = rdma_restrack_get_byid(device, res_type, id);
+	if (res_type == RDMA_RESTRACK_QP)
+		res = rdma_restrack_get_qp(device, id, port);
+	else
+		res = rdma_restrack_get_byid(device, res_type, id);
 	if (IS_ERR(res)) {
 		ret = PTR_ERR(res);
 		goto err;
