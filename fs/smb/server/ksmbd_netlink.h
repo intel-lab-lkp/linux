@@ -59,6 +59,23 @@
 #define KSMBD_GENL_NAME		"SMBD_GENL"
 #define KSMBD_GENL_VERSION		0x01
 
+/* Features advertised in ksmbd_startup_request.ipc_features. */
+#define KSMBD_IPC_FEATURE_QUOTA		0x01
+#define KSMBD_IPC_FEATURE_QUOTA_STATE	0x02
+#define KSMBD_IPC_FEATURE_QUOTA_BATCH	0x04
+#define KSMBD_QUOTA_MAX_PATH		4096
+#define KSMBD_QUOTA_MAX_ENTRIES		128
+
+/* FILE_FS_CONTROL_INFORMATION quota state flags. */
+#define KSMBD_QUOTA_STATE_TRACK		0x00000001
+#define KSMBD_QUOTA_STATE_ENFORCE		0x00000002
+#define KSMBD_QUOTA_STATE_INCOMPLETE	0x00000100
+#define KSMBD_QUOTA_STATE_REBUILDING	0x00000200
+#define KSMBD_QUOTA_STATE_MASK		(KSMBD_QUOTA_STATE_TRACK | \
+					 KSMBD_QUOTA_STATE_ENFORCE | \
+					 KSMBD_QUOTA_STATE_INCOMPLETE | \
+					 KSMBD_QUOTA_STATE_REBUILDING)
+
 #define KSMBD_REQ_MAX_ACCOUNT_NAME_SZ	48
 #define KSMBD_REQ_MAX_HASH_SZ		18
 #define KSMBD_REQ_MAX_SHARE_NAME	64
@@ -120,7 +137,8 @@ struct ksmbd_startup_request {
 	__u32	max_ip_connections;	/* Number of maximum connection per ip address */
 	__s8	aapl_model[32];		/* AAPL model string for Finder icon, e.g. "Xserve" */
 	__u32	max_sessions_per_connection; /* Maximum sessions per connection */
-	__s8	reserved[462];		/* Reserved room */
+	__u8	ipc_features;		/* KSMBD_IPC_FEATURE_* */
+	__s8	reserved[461];		/* Reserved room */
 	__u8	request_wq_mode;	/* enum ksmbd_wq_mode */
 	__u32	ifc_list_sz;		/* interfaces list size */
 	__s8	____payload[];
@@ -298,6 +316,76 @@ struct ksmbd_spnego_authen_response {
 	__u8	payload[]; /* session key + AP_REP */
 };
 
+enum ksmbd_quota_command {
+	KSMBD_QUOTA_GET = 1,
+	KSMBD_QUOTA_GET_NEXT,
+	KSMBD_QUOTA_SET,
+	KSMBD_QUOTA_PROBE,
+	KSMBD_QUOTA_GET_STATE,
+	KSMBD_QUOTA_GET_BATCH,
+	KSMBD_QUOTA_GET_NEXT_BATCH,
+	KSMBD_QUOTA_SET_BATCH,
+};
+
+/*
+ * With KSMBD_IPC_FEATURE_QUOTA_BATCH, GET_BATCH and SET_BATCH append
+ * count entries after path_len bytes rounded up to an 8-byte boundary.
+ * GET_NEXT_BATCH sends only the path, with uid as the inclusive start
+ * and count as the maximum number of entries to return.
+ *
+ * GET_BATCH returns one entry per UID in request order, with -ENOENT
+ * for a missing quota. GET_NEXT_BATCH returns increasing UIDs in entries[]
+ * and an empty list at EOF. The response header uid is unused for this
+ * command. SET_BATCH and failed requests return only the response header.
+ * Single-entry commands ignore count.
+ */
+struct ksmbd_quota_entry {
+	__u32	uid;
+	__s32	status;
+	__u64	used;
+	__s64	threshold;
+	__s64	limit;
+};
+
+/*
+ * Limits are in bytes. Use -1 to denote an unlimited threshold or limit.
+ * Senders zero unused reserved fields. Receivers ignore them. Use those fields
+ * for extensions without changing the structure sizes or the path offset.
+ * Extensions that change behavior require capability negotiation.
+ */
+struct ksmbd_quota_request {
+	__u32	handle;
+	__u32	command;
+	__u64	cookie;
+	__u64	session_id;
+	__u64	connect_id;
+	__u64	ino;
+	__s64	threshold;
+	__s64	limit;
+	__u32	uid;
+	__u32	dev_major;
+	__u32	dev_minor;
+	__s32	fsid[2];
+	__u32	count;
+	__u32	reserved[15];
+	__u32	path_len;
+	__s8	path[];
+};
+
+struct ksmbd_quota_response {
+	__u32	handle;
+	__s32	status;
+	__u64	cookie;
+	__u64	used;
+	__s64	threshold;
+	__s64	limit;
+	__u32	uid;
+	__u32	flags;		/* Flags are used only with GET_STATE (KSMBD_QUOTA_STATE_*). */
+	__u32	count;
+	__u32	reserved[15];
+	struct ksmbd_quota_entry entries[];
+};
+
 /*
  * This also used as NETLINK attribute type value.
  *
@@ -333,6 +421,9 @@ enum ksmbd_event {
 
 	KSMBD_EVENT_LOGIN_REQUEST_EXT,
 	KSMBD_EVENT_LOGIN_RESPONSE_EXT,
+
+	KSMBD_EVENT_QUOTA_REQUEST,
+	KSMBD_EVENT_QUOTA_RESPONSE,
 
 	__KSMBD_EVENT_MAX,
 	KSMBD_EVENT_MAX = __KSMBD_EVENT_MAX - 1
