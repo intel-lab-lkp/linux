@@ -97,7 +97,7 @@ static int trusted_caam_seal(struct trusted_key_payload *p, char *datablob)
 	int ret;
 	struct caam_blob_info info = {
 		.input  = p->key,  .input_len   = p->key_len,
-		.output = p->blob, .output_len  = MAX_BLOB_SIZE,
+		.output = p->blob, .output_len  = p->blob_size,
 		.key_mod = KEYMOD, .key_mod_len = sizeof(KEYMOD) - 1,
 	};
 

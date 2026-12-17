@@ -987,6 +987,7 @@ static void trusted_tpm_exit(void)
 
 struct trusted_key_ops trusted_key_tpm_ops = {
 	.migratable = 1, /* migratable by default */
+	.max_blob_size = TPM_MAX_BLOB_SIZE,
 	.init = trusted_tpm_init,
 	.seal = trusted_tpm_seal,
 	.unseal = trusted_tpm_unseal,

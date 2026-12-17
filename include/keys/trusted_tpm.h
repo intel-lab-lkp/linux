@@ -5,6 +5,9 @@
 
 #include <keys/trusted-type.h>
 
+/* Allow for eight SHA-512 PolicyOR branches and their digest list. */
+#define TPM_MAX_BLOB_SIZE	2048
+
 extern struct trusted_key_ops trusted_key_tpm_ops;
 
 struct trusted_key_tpm {

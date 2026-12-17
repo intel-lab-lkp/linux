@@ -205,7 +205,7 @@ static int trusted_dcp_seal(struct trusted_key_payload *p, char *datablob)
 	u8 *plain_blob_key;
 
 	blen = calc_blob_len(p->key_len);
-	if (blen > MAX_BLOB_SIZE)
+	if (blen > p->blob_size)
 		return -E2BIG;
 
 	plain_blob_key = kmalloc(AES_KEYSIZE_128, GFP_KERNEL);
