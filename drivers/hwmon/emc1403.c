@@ -370,10 +370,17 @@ static int emc1403_temp_read(struct thermal_data *data, u32 attr, int channel, l
 		}
 		break;
 	case hwmon_temp_fault:
-		ret = regmap_read(data->regmap, 0x1b, &regval);
-		if (ret < 0)
-			break;
-		*val = !!(regval & BIT(channel));
+		if (data->chip == emc1402) {
+			ret = regmap_read(data->regmap, 0x02, &regval);
+			if (ret < 0)
+				break;
+			*val = !!(regval & BIT(2));
+		} else {
+			ret = regmap_read(data->regmap, 0x1b, &regval);
+			if (ret < 0)
+				break;
+			*val = !!(regval & BIT(channel));
+		}
 		break;
 	default:
 		return -EOPNOTSUPP;
