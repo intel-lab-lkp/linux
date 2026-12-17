@@ -12,6 +12,7 @@
 #include <linux/list.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/pm_runtime.h>
 #include <linux/poll.h>
 #include <linux/sched/signal.h>
 #include <linux/slab.h>
@@ -34,6 +35,7 @@ static int issei_open(struct inode *inode, struct file *fp)
 {
 	struct issei_host_client *cl;
 	struct issei_device *idev;
+	int ret;
 
 	xa_lock(&issei_minor_xa);
 	idev = xa_load(&issei_minor_xa, iminor(inode));
@@ -43,8 +45,16 @@ static int issei_open(struct inode *inode, struct file *fp)
 	if (!idev)
 		return -ENODEV;
 
+	ret = pm_runtime_resume_and_get(idev->parent);
+	if (ret < 0) {
+		put_device(&idev->dev);
+		return ret;
+	}
+
 	cl = issei_cl_create(idev, fp);
 	if (IS_ERR(cl)) {
+		pm_runtime_mark_last_busy(idev->parent);
+		pm_runtime_put_autosuspend(idev->parent);
 		put_device(&idev->dev);
 		return PTR_ERR(cl);
 	}
@@ -59,6 +69,8 @@ static int issei_release(struct inode *inode, struct file *fp)
 	struct issei_device *idev = cl->idev;
 
 	issei_cl_remove(cl);
+	pm_runtime_mark_last_busy(idev->parent);
+	pm_runtime_put_autosuspend(idev->parent);
 	put_device(&idev->dev);
 
 	return 0;

@@ -8,10 +8,13 @@
 #include <linux/module.h>
 #include <linux/pci.h>
 #include <linux/pm.h>
+#include <linux/pm_runtime.h>
 
 #include "cdev.h"
 #include "hw_heci.h"
 #include "hw_heci_regs.h"
+
+#define ISSEI_HECI_RPM_TIMEOUT_MS 5000
 
 static int issei_heci_probe(struct pci_dev *pdev, const struct pci_device_id *ent)
 {
@@ -70,6 +73,12 @@ static int issei_heci_probe(struct pci_dev *pdev, const struct pci_device_id *en
 		goto free_irq;
 	}
 
+	pm_runtime_set_autosuspend_delay(dev, ISSEI_HECI_RPM_TIMEOUT_MS);
+	pm_runtime_use_autosuspend(dev);
+	pm_runtime_mark_last_busy(dev);
+	pm_runtime_allow(dev);
+	pm_runtime_put_autosuspend(dev);
+
 	return 0;
 
 free_irq:
@@ -87,15 +96,20 @@ static void issei_heci_shutdown(struct pci_dev *pdev)
 	struct issei_device *idev = pci_get_drvdata(pdev);
 	struct issei_heci_hw *hw = to_heci_hw(idev);
 
+	pm_runtime_get_sync(&pdev->dev);
 	issei_stop(idev);
 
 	idev->ops->irq_disable(idev);
 	free_irq(hw->irq, idev);
 	pci_free_irq_vectors(pdev);
+	pm_runtime_put_noidle(&pdev->dev);
 }
 
 static void issei_heci_remove(struct pci_dev *pdev)
 {
+	pm_runtime_get_noresume(&pdev->dev);
+	pm_runtime_forbid(&pdev->dev);
+	pm_runtime_dont_use_autosuspend(&pdev->dev);
 	issei_heci_shutdown(pdev);
 
 	issei_deregister(pci_get_drvdata(pdev));
@@ -120,6 +134,7 @@ static int issei_heci_pm_resume(struct device *device)
 
 static const struct dev_pm_ops issei_heci_pm_ops = {
 	SYSTEM_SLEEP_PM_OPS(issei_heci_pm_suspend, issei_heci_pm_resume)
+	RUNTIME_PM_OPS(issei_heci_pm_suspend, issei_heci_pm_resume, NULL)
 };
 
 static const struct pci_device_id heci_pci_tbl[] = {
@@ -140,7 +155,7 @@ static struct pci_driver issei_heci_driver = {
 	.remove = issei_heci_remove,
 	.shutdown = issei_heci_shutdown,
 	.driver = {
-		.pm = &issei_heci_pm_ops,
+		.pm = pm_ptr(&issei_heci_pm_ops),
 		.probe_type = PROBE_PREFER_ASYNCHRONOUS,
 	},
 };
