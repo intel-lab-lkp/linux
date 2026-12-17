@@ -74,6 +74,43 @@ TRACE_EVENT(damos_esz,
 			__entry->esz)
 );
 
+/* Per quota-goal evaluation. */
+TRACE_EVENT(damos_quota_goal,
+	    TP_PROTO(unsigned int context_idx, unsigned int scheme_idx,
+		     unsigned int goal_idx, unsigned int metric, int nid,
+		     u64 memcg_id, unsigned long target_value,
+		     unsigned long current_value),
+
+	    TP_ARGS(context_idx, scheme_idx, goal_idx, metric, nid, memcg_id,
+		    target_value, current_value),
+
+	    TP_STRUCT__entry(__field(unsigned long, target_value)
+			     __field(unsigned long, current_value)
+			     __field(u64, memcg_id)
+			     __field(unsigned int, context_idx)
+			     __field(unsigned int, scheme_idx)
+			     __field(unsigned int, goal_idx)
+			     __field(unsigned int, metric)
+			     __field(int, nid)
+	    ),
+
+	    TP_fast_assign(__entry->target_value = target_value;
+			   __entry->current_value = current_value;
+			   __entry->memcg_id = memcg_id;
+			   __entry->context_idx = context_idx;
+			   __entry->scheme_idx = scheme_idx;
+			   __entry->goal_idx = goal_idx;
+			   __entry->metric = metric;
+			   __entry->nid = nid;
+	    ),
+
+	    TP_printk("ctx_idx=%u scheme_idx=%u goal_idx=%u metric=%u nid=%d memcg_id=%llu target_value=%lu current_value=%lu",
+		      __entry->context_idx, __entry->scheme_idx,
+		      __entry->goal_idx, __entry->metric, __entry->nid,
+		      __entry->memcg_id, __entry->target_value,
+		      __entry->current_value)
+);
+
 TRACE_EVENT_CONDITION(damos_before_apply,
 
 	TP_PROTO(unsigned int context_idx, unsigned int scheme_idx,
