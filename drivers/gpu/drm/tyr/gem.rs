@@ -118,7 +118,8 @@ impl<'drm> KernelBo<'drm> {
             ddev,
             bo_size,
             shmem::ObjectConfig {
-                map_wc: true,
+                // Match the cacheable linear mapping used by SWIOTLB bounce copies.
+                map_wc: false,
                 parent_resv_obj: None,
             },
             BoCreateArgs { flags: 0 },
