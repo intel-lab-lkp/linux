@@ -13,7 +13,6 @@
 
 #include <drm/bridge/samsung-dsim.h>
 #include <drm/drm_encoder.h>
-#include <drm/drm_probe_helper.h>
 
 #include "exynos_drm_crtc.h"
 #include "exynos_drm_drv.h"
@@ -37,44 +36,6 @@ static irqreturn_t exynos_dsi_te_irq_handler(struct samsung_dsim *dsim)
 	return IRQ_HANDLED;
 }
 
-static int exynos_dsi_host_attach(struct samsung_dsim *dsim,
-				  struct mipi_dsi_device *device)
-{
-	struct exynos_dsi *dsi = dsim->priv;
-	struct drm_encoder *encoder = &dsi->encoder;
-	struct drm_device *drm = encoder->dev;
-
-	drm_bridge_attach(encoder, &dsim->bridge,
-			  list_first_entry_or_null(&encoder->bridge_chain,
-						   struct drm_bridge,
-						   chain_node), 0);
-
-	mutex_lock(&drm->mode_config.mutex);
-
-	dsim->lanes = device->lanes;
-	dsim->format = device->format;
-	dsim->mode_flags = device->mode_flags;
-	exynos_drm_crtc_get_by_type(drm, EXYNOS_DISPLAY_TYPE_LCD)->i80_mode =
-			!(dsim->mode_flags & MIPI_DSI_MODE_VIDEO);
-
-	mutex_unlock(&drm->mode_config.mutex);
-
-	if (drm->mode_config.poll_enabled)
-		drm_kms_helper_hotplug_event(drm);
-
-	return 0;
-}
-
-static void exynos_dsi_host_detach(struct samsung_dsim *dsim,
-				   struct mipi_dsi_device *device)
-{
-	struct exynos_dsi *dsi = dsim->priv;
-	struct drm_device *drm = dsi->encoder.dev;
-
-	if (drm->mode_config.poll_enabled)
-		drm_kms_helper_hotplug_event(drm);
-}
-
 static int exynos_dsi_bind(struct device *dev, struct device *master, void *data)
 {
 	struct samsung_dsim *dsim = dev_get_drvdata(dev);
@@ -90,9 +51,21 @@ static int exynos_dsi_bind(struct device *dev, struct device *master, void *data
 
 	ret = exynos_drm_set_possible_crtcs(encoder, EXYNOS_DISPLAY_TYPE_LCD);
 	if (ret < 0)
-		return ret;
+		goto err_encoder_cleanup;
 
-	return mipi_dsi_host_register(&dsim->dsi_host);
+	exynos_drm_crtc_get_by_type(drm_dev, EXYNOS_DISPLAY_TYPE_LCD)->i80_mode =
+			!(dsim->mode_flags & MIPI_DSI_MODE_VIDEO);
+
+	ret = drm_bridge_attach(encoder, &dsim->bridge, NULL, 0);
+	if (ret)
+		goto err_encoder_cleanup;
+
+	return 0;
+
+err_encoder_cleanup:
+	drm_encoder_cleanup(encoder);
+
+	return ret;
 }
 
 static void exynos_dsi_unbind(struct device *dev, struct device *master, void *data)
@@ -100,14 +73,29 @@ static void exynos_dsi_unbind(struct device *dev, struct device *master, void *d
 	struct samsung_dsim *dsim = dev_get_drvdata(dev);
 
 	dsim->bridge.funcs->atomic_disable(&dsim->bridge, NULL);
-
-	mipi_dsi_host_unregister(&dsim->dsi_host);
 }
 
 static const struct component_ops exynos_dsi_component_ops = {
 	.bind	= exynos_dsi_bind,
 	.unbind	= exynos_dsi_unbind,
 };
+
+static int exynos_dsi_host_attach(struct samsung_dsim *dsim,
+				  struct mipi_dsi_device *device)
+{
+	/* The DSI parameters have to be known when the component gets bound. */
+	dsim->lanes = device->lanes;
+	dsim->format = device->format;
+	dsim->mode_flags = device->mode_flags;
+
+	return component_add(dsim->dev, &exynos_dsi_component_ops);
+}
+
+static void exynos_dsi_host_detach(struct samsung_dsim *dsim,
+				   struct mipi_dsi_device *device)
+{
+	component_del(dsim->dev, &exynos_dsi_component_ops);
+}
 
 static int exynos_dsi_register_host(struct samsung_dsim *dsim)
 {
@@ -120,12 +108,12 @@ static int exynos_dsi_register_host(struct samsung_dsim *dsim)
 	dsim->priv = dsi;
 	dsim->bridge.pre_enable_prev_first = true;
 
-	return component_add(dsim->dev, &exynos_dsi_component_ops);
+	return mipi_dsi_host_register(&dsim->dsi_host);
 }
 
 static void exynos_dsi_unregister_host(struct samsung_dsim *dsim)
 {
-	component_del(dsim->dev, &exynos_dsi_component_ops);
+	mipi_dsi_host_unregister(&dsim->dsi_host);
 }
 
 static const struct samsung_dsim_host_ops exynos_dsi_exynos_host_ops = {
