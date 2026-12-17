@@ -4,6 +4,7 @@
  */
 
 #include <linux/clk.h>
+#include <linux/debugfs.h>
 #include <linux/dma-mapping.h>
 #include <linux/firmware/qcom/qcom_pas.h>
 #include <linux/interconnect.h>
@@ -211,6 +212,8 @@ static void av1e_remove(struct platform_device *pdev)
 	if (!core)
 		return;
 
+	debugfs_remove_recursive(core->debugfs);
+
 	/* No new open or ioctl, files already open only get to close */
 	video_unregister_device(core->vdev_enc);
 
@@ -316,6 +319,11 @@ static int av1e_probe(struct platform_device *pdev)
 
 	/* From here on the core is freed by the last v4l2_device_put() */
 	core->v4l2_dev.release = av1e_v4l2_release;
+
+	/* HFI_DEBUG_LOG_* and HFI_DEBUG_CONFIG_* masks, sent at the next core boot */
+	core->debugfs = debugfs_create_dir("av1e", NULL);
+	debugfs_create_x32("fw_log_level", 0600, core->debugfs, &core->fw_dbg_msg_mask_req);
+	debugfs_create_x32("fw_debug_config", 0600, core->debugfs, &core->fw_dbg_config);
 
 	return 0;
 

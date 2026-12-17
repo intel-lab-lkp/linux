@@ -169,6 +169,11 @@ int av1e_hfi_msgq_read(struct av1e_core *core, void *buf, u32 buf_size, u32 *rea
 	return av1e_hfi_iface_read(core, AV1E_IFACEQ_MSGQ, buf, buf_size, read_len);
 }
 
+int av1e_hfi_dbgq_read(struct av1e_core *core, void *buf, u32 buf_size, u32 *read_len)
+{
+	return av1e_hfi_iface_read(core, AV1E_IFACEQ_DBGQ, buf, buf_size, read_len);
+}
+
 /* Free bytes in the CmdQ, as av1e_hfi_queue_try_write() counts them */
 u32 av1e_hfi_cmdq_space(struct av1e_core *core)
 {
@@ -232,7 +237,8 @@ int av1e_hfi_queues_allocate(struct av1e_core *core)
 
 	hfi->cmd_scratch = kzalloc(AV1E_HFI_SCRATCH_SIZE, GFP_KERNEL);
 	hfi->msg_scratch = kzalloc(AV1E_HFI_SCRATCH_SIZE, GFP_KERNEL);
-	if (!hfi->cmd_scratch || !hfi->msg_scratch) {
+	hfi->dbg_scratch = kzalloc(AV1E_HFI_SCRATCH_SIZE, GFP_KERNEL);
+	if (!hfi->cmd_scratch || !hfi->msg_scratch || !hfi->dbg_scratch) {
 		av1e_hfi_queues_deallocate(core);
 		return -ENOMEM;
 	}
@@ -298,8 +304,10 @@ void av1e_hfi_queues_deallocate(struct av1e_core *core)
 
 	kfree(hfi->cmd_scratch);
 	kfree(hfi->msg_scratch);
+	kfree(hfi->dbg_scratch);
 	hfi->cmd_scratch = NULL;
 	hfi->msg_scratch = NULL;
+	hfi->dbg_scratch = NULL;
 
 	if (hfi->alloc_kva)
 		dma_free_attrs(core->dev, hfi->alloc_size, hfi->alloc_kva,

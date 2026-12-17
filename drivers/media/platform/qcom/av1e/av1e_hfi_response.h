@@ -11,6 +11,7 @@
 struct av1e_core;
 
 int av1e_hfi_handle_sys_init_resp(struct av1e_core *core);
+int av1e_hfi_process_dbg_queue(struct av1e_core *core);
 void av1e_hfi_process_msg_queue(struct av1e_core *core);
 irqreturn_t av1e_hfi_isr(int irq, void *data);
 irqreturn_t av1e_hfi_isr_handler(int irq, void *data);

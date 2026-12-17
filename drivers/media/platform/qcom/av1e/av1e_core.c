@@ -97,9 +97,20 @@ static int av1e_core_hwl_start(struct av1e_core *core, const struct firmware *fw
 	if (ret)
 		goto err_vpu_deinit;
 
+	ret = av1e_hfi_send_dbg_msg_level(core);
+	if (ret)
+		goto err_vpu_deinit;
+
+	if (core->fw_dbg_config) {
+		ret = av1e_hfi_send_dbg_config(core, core->fw_dbg_config);
+		if (ret)
+			goto err_vpu_deinit;
+	}
+
 	return 0;
 
 err_vpu_deinit:
+	av1e_hfi_process_dbg_queue(core);
 	av1e_core_vpu_deinit(core);
 
 	return ret;

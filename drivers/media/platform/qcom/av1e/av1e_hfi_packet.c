@@ -92,6 +92,8 @@ int av1e_hfi_build_cmd_prop(struct av1e_hfi_data *hfi, u8 *scratch, u32 scratch_
 	case HFI_CMD_STOP:
 		host_flags = HFI_HOST_FLAGS_RESPONSE_REQUIRED;
 		break;
+	case HFI_PROP_DEBUG_CONFIG:
+	case HFI_PROP_DEBUG_LOG_LEVEL:
 	case HFI_PROP_DX_ARCH_VERSION:
 	case HFI_PROP_PROFILE:
 	case HFI_PROP_LEVEL:

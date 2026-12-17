@@ -70,6 +70,36 @@ int av1e_hfi_send_sys_init(struct av1e_core *core)
 	return 0;
 }
 
+#define AV1E_HFI_DEBUG_LOG_ALL		(HFI_DEBUG_LOG_ERROR | HFI_DEBUG_LOG_FATAL | \
+					 HFI_DEBUG_LOG_PERF | HFI_DEBUG_LOG_HIGH | \
+					 HFI_DEBUG_LOG_MEDIUM | HFI_DEBUG_LOG_LOW)
+
+/*
+ * Send the firmware log level mask (fw_dbg_msg_mask_req, set through debugfs),
+ * ERROR and FATAL when it has no known level. No host interrupt is raised
+ * here, the firmware picks the packet up together with the next command that
+ * rings the doorbell.
+ */
+int av1e_hfi_send_dbg_msg_level(struct av1e_core *core)
+{
+	u32 dbg_msg_mask;
+
+	lockdep_assert_held(&core->lock);
+
+	dbg_msg_mask = core->fw_dbg_msg_mask_req & AV1E_HFI_DEBUG_LOG_ALL;
+	if (!dbg_msg_mask)
+		dbg_msg_mask = HFI_DEBUG_LOG_ERROR | HFI_DEBUG_LOG_FATAL;
+
+	return av1e_hfi_send_cmd_prop(core, HFI_PROP_DEBUG_LOG_LEVEL, dbg_msg_mask, 0);
+}
+
+int av1e_hfi_send_dbg_config(struct av1e_core *core, u32 dbg_config)
+{
+	lockdep_assert_held(&core->lock);
+
+	return av1e_hfi_send_cmd_prop(core, HFI_PROP_DEBUG_CONFIG, dbg_config, 0);
+}
+
 int av1e_hfi_send_multi_payload(struct av1e_core *core, u32 cmd_prop, const void *payload,
 				u32 sess_id)
 {

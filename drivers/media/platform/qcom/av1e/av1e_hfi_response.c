@@ -124,6 +124,40 @@ int av1e_hfi_handle_sys_init_resp(struct av1e_core *core)
 	return err;
 }
 
+/* Drain the firmware debug queue into the kernel log */
+int av1e_hfi_process_dbg_queue(struct av1e_core *core)
+{
+	struct av1e_hfi_debug_header *hdr = (void *)core->hfi.dbg_scratch;
+	char *dbg_data = (char *)core->hfi.dbg_scratch;
+	u32 read_len;
+	int ret;
+
+	/* Until the queue is empty, a failed boot may have logged before the level is set */
+	for (;;) {
+		/* One byte is kept for the NUL */
+		ret = av1e_hfi_dbgq_read(core, hdr, AV1E_HFI_SCRATCH_SIZE - 1, &read_len);
+		if (ret == -ENODATA)
+			return 0;
+		if (ret) {
+			dev_err_ratelimited(core->dev, "DbgQ read failed %d\n", ret);
+			return ret;
+		}
+
+		if (read_len < sizeof(*hdr)) {
+			dev_err_ratelimited(core->dev, "debug packet too short %u\n", read_len);
+			continue;
+		}
+
+		/* Null terminate at the length that was checked, not at hdr->size */
+		dbg_data[read_len] = '\0';
+
+		dev_dbg(core->dev, "FW_MSG:<0x%x:0x%x>: %s\n", read_len, hdr->debug_level,
+			dbg_data + sizeof(*hdr));
+	}
+
+	return 0;
+}
+
 /* Drain the MsgQ and dispatch each packet */
 void av1e_hfi_process_msg_queue(struct av1e_core *core)
 {
@@ -182,12 +216,15 @@ irqreturn_t av1e_hfi_isr_handler(int irq, void *data)
 {
 	struct av1e_core *core = data;
 
-	if (test_and_clear_bit(AV1E_IRQ_EVT_EXCEPTION, &core->irq_events))
+	if (test_and_clear_bit(AV1E_IRQ_EVT_EXCEPTION, &core->irq_events)) {
 		av1e_vpu_handle_sfr(core);
+		av1e_hfi_process_dbg_queue(core);
+	}
 
 	if (test_and_clear_bit(AV1E_IRQ_EVT_CMD_DONE, &core->irq_events)) {
 		av1e_session_process_fence(core);
 		av1e_hfi_process_msg_queue(core);
+		av1e_hfi_process_dbg_queue(core);
 	}
 
 	return IRQ_HANDLED;

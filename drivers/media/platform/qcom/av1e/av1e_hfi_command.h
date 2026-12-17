@@ -18,5 +18,7 @@ int av1e_hfi_send_cmd_buffer(struct av1e_core *core, u32 buf_type, bool secure, 
 int av1e_hfi_send_start_fence(struct av1e_core *core, u32 fence_id);
 int av1e_hfi_send_close_fence(struct av1e_core *core, u32 fence_id, u32 sync_id, u32 sync_flags);
 int av1e_hfi_send_sys_init(struct av1e_core *core);
+int av1e_hfi_send_dbg_msg_level(struct av1e_core *core);
+int av1e_hfi_send_dbg_config(struct av1e_core *core, u32 dbg_config);
 
 #endif

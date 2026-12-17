@@ -91,6 +91,21 @@
 #define HFI_VIDEO_ARCH_LX				0x1
 #define HFI_VIDEO_ARCH_DX				0x2
 
+#define HFI_PROP_DEBUG_CONFIG				0x0300000a
+#define HFI_DEBUG_CONFIG_DEFAULT			0x00000000
+#define HFI_DEBUG_CONFIG_CLRDBGQ			0x00000001
+#define HFI_DEBUG_CONFIG_WFI				0x00000002
+#define HFI_DEBUG_CONFIG_ARM9WD				0x00000004
+
+#define HFI_PROP_DEBUG_LOG_LEVEL			0x0300000b
+#define HFI_DEBUG_LOG_NONE				0x00000000
+#define HFI_DEBUG_LOG_ERROR				0x00000001
+#define HFI_DEBUG_LOG_FATAL				0x00000002
+#define HFI_DEBUG_LOG_PERF				0x00000004
+#define HFI_DEBUG_LOG_HIGH				0x00000008
+#define HFI_DEBUG_LOG_MEDIUM				0x00000010
+#define HFI_DEBUG_LOG_LOW				0x00000020
+
 #define HFI_CODEC_DECODE_AVC				1
 #define HFI_CODEC_ENCODE_AVC				2
 #define HFI_CODEC_DECODE_HEVC				3
@@ -219,6 +234,13 @@ struct av1e_hfi_buffer {
 	u64 timestamp;
 	u32 flags;
 	u32 reserved[5];
+};
+
+/* struct hfi_debug_header */
+struct av1e_hfi_debug_header {
+	u32 size;
+	u32 debug_level;
+	u32 reserved[2];
 };
 
 /* HFI_CMD_START_ACTIVE_FENCE_PACKET */

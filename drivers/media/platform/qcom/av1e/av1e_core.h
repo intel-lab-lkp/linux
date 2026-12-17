@@ -17,6 +17,7 @@
 
 #include "av1e_hfi_defines.h"
 
+struct dentry;
 struct dev_pm_domain_list;
 struct device;
 struct icc_bulk_data;
@@ -82,6 +83,7 @@ struct av1e_hfi_queue_info {
  *	av1e_hfi_queue.c.
  * @cmd_scratch: CmdQ packet build buffer.
  * @msg_scratch: MsgQ read buffer.
+ * @dbg_scratch: DbgQ read buffer.
  */
 struct av1e_hfi_data {
 	struct av1e_hfi_queue_info queue_info;
@@ -93,6 +95,7 @@ struct av1e_hfi_data {
 	struct av1e_hfi_buf sync_buffer;
 	u8 *cmd_scratch;
 	u8 *msg_scratch;
+	u8 *dbg_scratch;
 	u32 curr_header_id;
 	u32 curr_packet_id;
 };
@@ -190,6 +193,9 @@ struct av1e_soc_data {
  * @hwl_state: SysInit progress.
  * @irq_events: AV1E_IRQ_EVT_* bits set by the hard IRQ handler and consumed
  *	by the IRQ thread.
+ * @fw_dbg_msg_mask_req/@fw_dbg_config: requested firmware log level mask,
+ *	firmware debug config. Set through debugfs, sent at each core boot.
+ * @debugfs: the "av1e" debugfs directory.
  * @m2m_dev: shared by all encoder instances, the VPU runs one job at a time.
  * @sess_lock: protects @sessions and every session state. Taken by the
  *	IRQ thread, which never takes @lock.
@@ -232,6 +238,9 @@ struct av1e_core {
 	struct av1e_codec_caps caps;
 	struct av1e_vpu_info vpu_info;
 	unsigned long irq_events;
+	u32 fw_dbg_msg_mask_req;
+	u32 fw_dbg_config;
+	struct dentry *debugfs;
 	struct v4l2_m2m_dev *m2m_dev;
 	spinlock_t sess_lock;		/* @sessions, session states */
 	struct list_head sessions;
