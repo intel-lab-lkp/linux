@@ -196,6 +196,7 @@ static int __dtpm_cpu_setup(int cpu, struct dtpm *parent)
 	struct em_perf_state *table;
 	struct em_perf_domain *pd;
 	char name[CPUFREQ_NAME_LEN];
+	unsigned long max_freq;
 	int ret = -ENOMEM;
 
 	dtpm_cpu = per_cpu(dtpm_per_cpu, cpu);
@@ -232,10 +233,11 @@ static int __dtpm_cpu_setup(int cpu, struct dtpm *parent)
 
 	rcu_read_lock();
 	table = em_perf_state_from_pd(pd);
-	ret = freq_qos_add_request(&policy->constraints,
-				   &dtpm_cpu->qos_req, FREQ_QOS_MAX,
-				   table[pd->nr_perf_states - 1].frequency);
+	max_freq = table[pd->nr_perf_states - 1].frequency;
 	rcu_read_unlock();
+
+	ret = freq_qos_add_request(&policy->constraints,
+				   &dtpm_cpu->qos_req, FREQ_QOS_MAX, max_freq);
 	if (ret < 0)
 		goto out_dtpm_unregister;
 
