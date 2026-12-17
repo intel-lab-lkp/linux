@@ -124,6 +124,39 @@ int av1e_hfi_handle_sys_init_resp(struct av1e_core *core)
 	return err;
 }
 
+/* Drain the MsgQ and dispatch each packet */
+void av1e_hfi_process_msg_queue(struct av1e_core *core)
+{
+	struct av1e_hfi_pkt *pkt = (struct av1e_hfi_pkt *)core->hfi.msg_scratch;
+	u32 read_len;
+	int ret;
+
+	for (;;) {
+		ret = av1e_hfi_msgq_read(core, pkt, AV1E_HFI_SCRATCH_SIZE, &read_len);
+		if (ret == -ENODATA)
+			break;
+		if (ret) {
+			dev_err(core->dev, "MsgQ read failed %d\n", ret);
+			break;
+		}
+
+		/* A short packet would be parsed with the previous message's fields */
+		if (pkt->header.size < sizeof(pkt->header) + sizeof(pkt->packet) ||
+		    pkt->header.size > read_len) {
+			dev_err_ratelimited(core->dev, "MsgQ: bad packet size %u, read %u\n",
+					    pkt->header.size, read_len);
+			continue;
+		}
+
+		/* The host only sends single-packet messages and expects the same back */
+		if (pkt->header.num_packets != 1)
+			dev_warn_ratelimited(core->dev, "MsgQ: %u packets, only the first is handled\n",
+					     pkt->header.num_packets);
+
+		av1e_session_process_msg_pkt(core, pkt);
+	}
+}
+
 /*
  * Read and clear the VPU interrupt, record the event for the IRQ thread.
  */
@@ -152,8 +185,10 @@ irqreturn_t av1e_hfi_isr_handler(int irq, void *data)
 	if (test_and_clear_bit(AV1E_IRQ_EVT_EXCEPTION, &core->irq_events))
 		av1e_vpu_handle_sfr(core);
 
-	if (test_and_clear_bit(AV1E_IRQ_EVT_CMD_DONE, &core->irq_events))
+	if (test_and_clear_bit(AV1E_IRQ_EVT_CMD_DONE, &core->irq_events)) {
 		av1e_session_process_fence(core);
+		av1e_hfi_process_msg_queue(core);
+	}
 
 	return IRQ_HANDLED;
 }

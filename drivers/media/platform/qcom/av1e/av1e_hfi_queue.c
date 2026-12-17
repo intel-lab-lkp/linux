@@ -169,6 +169,21 @@ int av1e_hfi_msgq_read(struct av1e_core *core, void *buf, u32 buf_size, u32 *rea
 	return av1e_hfi_iface_read(core, AV1E_IFACEQ_MSGQ, buf, buf_size, read_len);
 }
 
+/* Free bytes in the CmdQ, as av1e_hfi_queue_try_write() counts them */
+u32 av1e_hfi_cmdq_space(struct av1e_core *core)
+{
+	struct av1e_iface_q_info *q = &core->hfi.queue[AV1E_IFACEQ_CMDQ];
+	u32 read_idx = READ_ONCE(q->qhdr->qheader_read_idx);
+	u32 write_idx = q->qhdr->qheader_write_idx;
+
+	lockdep_assert_held(&core->lock);
+
+	if (read_idx >= q->q_size || write_idx >= q->q_size)
+		return 0;
+
+	return write_idx >= read_idx ? q->q_size - (write_idx - read_idx) : read_idx - write_idx;
+}
+
 /*
  * This does not ring the doorbell; callers raise HOST_INT_REQ once after
  * queueing all packets of a command (e.g. av1e_hfi_send_sys_init()).

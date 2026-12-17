@@ -7,8 +7,11 @@
 #define __AV1E_CORE_H__
 
 #include <linux/dma-mapping.h>
+#include <linux/idr.h>
+#include <linux/list.h>
 #include <linux/mutex.h>
 #include <linux/reset.h>
+#include <linux/spinlock.h>
 #include <linux/wait.h>
 #include <media/v4l2-device.h>
 
@@ -170,6 +173,8 @@ struct av1e_soc_data {
  * @lock: serialises core init/deinit.
  *	CmdQ writes are made under it too.
  * @state: written under @lock.
+ * @boot_id: counts the cold boots, under @lock. A session started on an
+ *	earlier boot is gone from the FW.
  * @removed: the platform device is gone, under @lock. The core itself lives
  *	until the last file is closed (@v4l2_dev release), but the hardware
  *	must not be touched again.
@@ -178,6 +183,10 @@ struct av1e_soc_data {
  * @hwl_state: SysInit progress.
  * @irq_events: AV1E_IRQ_EVT_* bits set by the hard IRQ handler and consumed
  *	by the IRQ thread.
+ * @sess_lock: protects @sessions and every session state. Taken by the
+ *	IRQ thread, which never takes @lock.
+ * @sessions: sessions that hold a session id.
+ * @sess_ida: session ids 1..AV1E_MAX_SESSIONS.
  * @last_fence_id: last fence handed to the FW, under @lock.
  * @completed_fence_id: last fence the FW wrote to the
  *	sync buffer. Written by the IRQ thread.
@@ -213,10 +222,14 @@ struct av1e_core {
 	struct av1e_codec_caps caps;
 	struct av1e_vpu_info vpu_info;
 	unsigned long irq_events;
+	spinlock_t sess_lock;		/* @sessions, session states */
+	struct list_head sessions;
+	struct ida sess_ida;
 	u32 last_fence_id;
 	u32 completed_fence_id;
 	u32 curr_sync_id;
 	wait_queue_head_t fence_wq;
+	u32 boot_id;
 };
 
 int av1e_core_init(struct av1e_core *core);

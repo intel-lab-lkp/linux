@@ -189,6 +189,7 @@ int av1e_core_init(struct av1e_core *core)
 
 	/* SysInit is polled, the interrupt is only needed from here on */
 	av1e_core_set_irq(core, true);
+	WRITE_ONCE(core->boot_id, core->boot_id + 1);
 	core->state = AV1E_CORE_INIT;
 
 	dev_info(core->dev, "AV1E core initialised, HFI host 0x%x engine 0x%x\n",

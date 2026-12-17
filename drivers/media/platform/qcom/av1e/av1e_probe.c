@@ -197,6 +197,7 @@ static void av1e_v4l2_release(struct v4l2_device *v4l2_dev)
 {
 	struct av1e_core *core = container_of(v4l2_dev, struct av1e_core, v4l2_dev);
 
+	ida_destroy(&core->sess_ida);
 	mutex_destroy(&core->lock);
 	kfree(core);
 }
@@ -237,6 +238,9 @@ static int av1e_probe(struct platform_device *pdev)
 
 	core->state = AV1E_CORE_DEINIT;
 	mutex_init(&core->lock);
+	spin_lock_init(&core->sess_lock);
+	INIT_LIST_HEAD(&core->sessions);
+	ida_init(&core->sess_ida);
 	init_waitqueue_head(&core->fence_wq);
 
 	ret = av1e_map_registers(pdev, core);
@@ -311,6 +315,7 @@ err_v4l2_unreg:
 err_fw_deinit:
 	av1e_fw_deinit(core);
 err_free:
+	ida_destroy(&core->sess_ida);
 	mutex_destroy(&core->lock);
 	kfree(core);
 

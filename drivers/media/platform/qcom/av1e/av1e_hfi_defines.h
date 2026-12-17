@@ -140,11 +140,15 @@
 
 #define HFI_CMD_START_ACTIVE_FENCE			0x02000010
 #define HFI_CMD_CLOSE_ACTIVE_FENCE			0x02000011
+#define HFI_MSG_EVENT_NOTIFY_2				0x02000020
 
 /* HFI_SYNC_BUFFER_* (u32 index into the sync buffer) */
 #define HFI_SYNC_BUFFER_COMPLETED_FENCE_ID		0
 #define HFI_SYNC_BUFFER_ACTIVE_FENCE_ID			1
 #define HFI_SYNC_BUFFER_COMPLETED_SYNC_ID		2
+
+#define HFI_SYNC_FLAGS_SET_COMPLETED_FENCE_ID		0x1
+#define HFI_SYNC_FLAGS_NEED_PREEMPTION			0x2
 
 /* struct hfi_header */
 struct av1e_hfi_header {
@@ -198,6 +202,15 @@ struct av1e_hfi_cmd_close_active_fence {
 	u32 reserved[3];
 };
 
+/* HFI_EVENT_NOTIFY_DATA */
+struct av1e_hfi_event_notify {
+	u32 size;
+	u32 event_id;
+	u32 data1;
+	u32 data2;
+	u32 reserved[3];
+};
+
 /*
  * A single-packet HFI message: header, packet, then the payload.
  */
@@ -209,6 +222,7 @@ struct av1e_hfi_pkt {
 		struct av1e_hfi_cmd_start_active_fence start_fence;
 		struct av1e_hfi_cmd_close_active_fence close_fence;
 		struct av1e_hfi_buffer buffer;
+		struct av1e_hfi_event_notify event_notify;
 	};
 };
 
