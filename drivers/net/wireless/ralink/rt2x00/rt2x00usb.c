@@ -312,7 +312,13 @@ static bool rt2x00usb_kick_tx_entry(struct queue_entry *entry, void *data)
 	 */
 	length = rt2x00dev->ops->lib->get_tx_data_len(entry);
 
-	status = skb_padto(entry->skb, length);
+	/*
+	 * Do not let the padding free the skb on failure, the TX done
+	 * path still uses and frees entry->skb.
+	 */
+	status = 0;
+	if (entry->skb->len < length)
+		status = __skb_pad(entry->skb, length - entry->skb->len, false);
 	if (unlikely(status)) {
 		/* TODO: report something more appropriate than IO_FAILED. */
 		rt2x00_warn(rt2x00dev, "TX SKB padding error, out of memory\n");
