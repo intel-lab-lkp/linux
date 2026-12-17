@@ -123,11 +123,14 @@ static int dpc_wait_rp_inactive(struct pci_dev *pdev)
 	u16 cap = pdev->dpc_cap, status;
 
 	pci_read_config_word(pdev, cap + PCI_EXP_DPC_STATUS, &status);
-	while (status & PCI_EXP_DPC_RP_BUSY &&
-					!time_after(jiffies, timeout)) {
+	while (!PCI_POSSIBLE_ERROR(status) &&
+	       (status & PCI_EXP_DPC_RP_BUSY) &&
+	       !time_after(jiffies, timeout)) {
 		msleep(10);
 		pci_read_config_word(pdev, cap + PCI_EXP_DPC_STATUS, &status);
 	}
+	if (PCI_POSSIBLE_ERROR(status))
+		return -ENODEV;
 	if (status & PCI_EXP_DPC_RP_BUSY) {
 		pci_warn(pdev, "root port still busy\n");
 		return -EBUSY;
@@ -137,8 +140,8 @@ static int dpc_wait_rp_inactive(struct pci_dev *pdev)
 
 pci_ers_result_t dpc_reset_link(struct pci_dev *pdev)
 {
-	pci_ers_result_t ret;
-	u16 cap;
+	pci_ers_result_t ret = PCI_ERS_RESULT_DISCONNECT;
+	u16 cap, status;
 
 	set_bit(PCI_DPC_RECOVERING, &pdev->priv_flags);
 
@@ -148,6 +151,10 @@ pci_ers_result_t dpc_reset_link(struct pci_dev *pdev)
 	 */
 	cap = pdev->dpc_cap;
 
+	pci_read_config_word(pdev, cap + PCI_EXP_DPC_STATUS, &status);
+	if (PCI_POSSIBLE_ERROR(status))
+		goto out;
+
 	/*
 	 * Wait until the Link is inactive, then clear DPC Trigger Status
 	 * to allow the Port to leave DPC.
@@ -155,23 +162,27 @@ pci_ers_result_t dpc_reset_link(struct pci_dev *pdev)
 	if (!pcie_wait_for_link(pdev, false))
 		pci_info(pdev, "Data Link Layer Link Active not cleared in 1000 msec\n");
 
-	if (pdev->dpc_rp_extensions && dpc_wait_rp_inactive(pdev)) {
-		clear_bit(PCI_DPC_RECOVERED, &pdev->priv_flags);
-		ret = PCI_ERS_RESULT_DISCONNECT;
+	if (pdev->dpc_rp_extensions && dpc_wait_rp_inactive(pdev))
 		goto out;
-	}
+
+	pci_read_config_word(pdev, cap + PCI_EXP_DPC_STATUS, &status);
+	if (PCI_POSSIBLE_ERROR(status))
+		goto out;
 
 	pci_write_config_word(pdev, cap + PCI_EXP_DPC_STATUS,
 			      PCI_EXP_DPC_STATUS_TRIGGER);
 
-	if (pci_bridge_wait_for_secondary_bus(pdev, "DPC")) {
-		clear_bit(PCI_DPC_RECOVERED, &pdev->priv_flags);
-		ret = PCI_ERS_RESULT_DISCONNECT;
-	} else {
+	if (pci_bridge_wait_for_secondary_bus(pdev, "DPC"))
+		goto out;
+
+	pci_read_config_word(pdev, cap + PCI_EXP_DPC_STATUS, &status);
+	if (!PCI_POSSIBLE_ERROR(status)) {
 		set_bit(PCI_DPC_RECOVERED, &pdev->priv_flags);
 		ret = PCI_ERS_RESULT_RECOVERED;
 	}
 out:
+	if (ret != PCI_ERS_RESULT_RECOVERED)
+		clear_bit(PCI_DPC_RECOVERED, &pdev->priv_flags);
 	clear_bit(PCI_DPC_RECOVERING, &pdev->priv_flags);
 	wake_up_all(&dpc_completed_waitqueue);
 	return ret;
@@ -185,6 +196,8 @@ static void dpc_process_rp_pio_error(struct pci_dev *pdev)
 	int i;
 
 	pci_read_config_dword(pdev, cap + PCI_EXP_DPC_RP_PIO_STATUS, &status);
+	if (PCI_POSSIBLE_ERROR(status))
+		return;
 	pci_read_config_dword(pdev, cap + PCI_EXP_DPC_RP_PIO_MASK, &mask);
 	pci_err(pdev, "rp_pio_status: %#010x, rp_pio_mask: %#010x\n",
 		status, mask);
@@ -237,12 +250,16 @@ static int dpc_get_aer_uncorrect_severity(struct pci_dev *dev,
 	 */
 	if (pos) {
 		pci_read_config_dword(dev, pos + PCI_ERR_UNCOR_STATUS, &status);
+		if (PCI_POSSIBLE_ERROR(status))
+			return 0;
 		pci_read_config_dword(dev, pos + PCI_ERR_UNCOR_MASK, &mask);
 		status &= ~mask;
 		if (!status)
 			return 0;
 
 		pci_read_config_dword(dev, pos + PCI_ERR_UNCOR_SEVER, &sev);
+		if (PCI_POSSIBLE_ERROR(sev))
+			return 0;
 		status &= sev;
 		if (status)
 			info->severity = AER_FATAL;
@@ -250,6 +267,8 @@ static int dpc_get_aer_uncorrect_severity(struct pci_dev *dev,
 			info->severity = AER_NONFATAL;
 	} else {
 		pcie_capability_read_word(dev, PCI_EXP_DEVSTA, &devsta);
+		if (PCI_POSSIBLE_ERROR(devsta))
+			return 0;
 		if (devsta & PCI_EXP_DEVSTA_FED)
 			info->severity = AER_FATAL;
 		else if (devsta & PCI_EXP_DEVSTA_NFED)
@@ -267,12 +286,18 @@ static int dpc_get_aer_uncorrect_severity(struct pci_dev *dev,
 	return 1;
 }
 
-void dpc_process_error(struct pci_dev *pdev)
+int dpc_process_error(struct pci_dev *pdev)
 {
 	u16 cap = pdev->dpc_cap, status, source, reason, ext_reason;
 	struct aer_err_info info = {};
 
 	pci_read_config_word(pdev, cap + PCI_EXP_DPC_STATUS, &status);
+	if (PCI_POSSIBLE_ERROR(status) ||
+	    !(status & PCI_EXP_DPC_STATUS_TRIGGER)) {
+		clear_bit(PCI_DPC_RECOVERED, &pdev->priv_flags);
+		wake_up_all(&dpc_completed_waitqueue);
+		return PCI_POSSIBLE_ERROR(status) ? -ENODEV : -ENOENT;
+	}
 
 	reason = status & PCI_EXP_DPC_STATUS_TRIGGER_RSN;
 
@@ -313,6 +338,8 @@ void dpc_process_error(struct pci_dev *pdev)
 			dpc_process_rp_pio_error(pdev);
 		break;
 	}
+
+	return 0;
 }
 
 static void pci_clear_surpdn_errors(struct pci_dev *pdev)
@@ -366,7 +393,7 @@ static bool dpc_is_surprise_removal(struct pci_dev *pdev)
 				 &status))
 		return false;
 
-	return status & PCI_ERR_UNC_SURPDN;
+	return !PCI_POSSIBLE_ERROR(status) && (status & PCI_ERR_UNC_SURPDN);
 }
 
 static irqreturn_t dpc_handler(int irq, void *context)
@@ -383,11 +410,13 @@ static irqreturn_t dpc_handler(int irq, void *context)
 	}
 
 	pci_dev_get(pdev);
-	dpc_process_error(pdev);
+	if (dpc_process_error(pdev))
+		goto out;
 
 	/* We configure DPC so it only triggers on ERR_FATAL */
 	pcie_do_recovery(pdev, pci_channel_io_frozen, dpc_reset_link);
 
+out:
 	pci_dev_put(pdev);
 	return IRQ_HANDLED;
 }

@@ -190,7 +190,8 @@ static void edr_handle_event(acpi_handle handle, u32 event, void *data)
 		goto send_ost;
 	}
 
-	dpc_process_error(edev);
+	if (dpc_process_error(edev))
+		goto send_ost;
 	pci_aer_raw_clear_status(edev);
 
 	/*
