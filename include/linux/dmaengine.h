@@ -352,14 +352,8 @@ struct dma_chan {
 
 	/* sysfs */
 	int chan_id;
-	union {
-		struct dma_chan_dev *chan_dev;
-		/*
-		 * Use chan_dev; dev will be removed once all users are
-		 * converted.
-		 */
-		struct dma_chan_dev *dev;
-	};
+	struct dma_chan_dev *chan_dev;
+
 	const char *name;
 #ifdef CONFIG_DEBUG_FS
 	char *dbg_client_name;
