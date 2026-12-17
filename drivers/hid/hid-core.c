@@ -18,6 +18,8 @@
 #include <linux/init.h>
 #include <linux/kernel.h>
 #include <linux/list.h>
+#include <linux/math64.h>
+#include <linux/overflow.h>
 #include <linux/mm.h>
 #include <linux/spinlock.h>
 #include <linux/unaligned.h>
@@ -1090,12 +1092,12 @@ EXPORT_SYMBOL_GPL(hid_validate_values);
 static int hid_calculate_multiplier(struct hid_device *hid,
 				     struct hid_field *multiplier)
 {
-	int m;
-	__s32 v = *multiplier->value;
-	__s32 lmin = multiplier->logical_minimum;
-	__s32 lmax = multiplier->logical_maximum;
-	__s32 pmin = multiplier->physical_minimum;
-	__s32 pmax = multiplier->physical_maximum;
+	s64 m;
+	s64 v = *multiplier->value;
+	s64 lmin = multiplier->logical_minimum;
+	s64 lmax = multiplier->logical_maximum;
+	s64 pmin = multiplier->physical_minimum;
+	s64 pmax = multiplier->physical_maximum;
 
 	/*
 	 * "Because OS implementations will generally divide the control's
@@ -1110,7 +1112,11 @@ static int hid_calculate_multiplier(struct hid_device *hid,
 	 * Handling the unit exponent is left as an exercise to whoever
 	 * finds a device where that exponent is not 0.
 	 */
-	m = ((v - lmin)/(lmax - lmin) * (pmax - pmin) + pmin);
+	if (check_mul_overflow(div64_s64(v - lmin, lmax - lmin), pmax - pmin, &m) ||
+	    check_add_overflow(m, pmin, &m)) {
+		hid_warn(hid, "unsupported Resolution Multiplier\n");
+		return 1;
+	}
 	if (unlikely(multiplier->unit_exponent != 0)) {
 		hid_warn(hid,
 			 "unsupported Resolution Multiplier unit exponent %d\n",
@@ -1119,7 +1125,7 @@ static int hid_calculate_multiplier(struct hid_device *hid,
 
 	/* There are no devices with an effective multiplier > 255 */
 	if (unlikely(m == 0 || m > 255 || m < -255)) {
-		hid_warn(hid, "unsupported Resolution Multiplier %d\n", m);
+		hid_warn(hid, "unsupported Resolution Multiplier %lld\n", m);
 		m = 1;
 	}
 
