@@ -543,7 +543,7 @@ static void mwifiex_pcie_reset_prepare(struct pci_dev *pdev)
  * FLR respectively. Reconfigure the software and firmware including firmware
  * redownload.
  */
-static void mwifiex_pcie_reset_done(struct pci_dev *pdev)
+static void mwifiex_pcie_reset_done(struct pci_dev *pdev, int restore_status)
 {
 	struct pcie_service_card *card = pci_get_drvdata(pdev);
 	struct mwifiex_adapter *adapter = card->adapter;

@@ -5557,7 +5557,7 @@ static void eeh_reset_prepare(struct pci_dev *pdev)
 		cxgb_down(adapter);
 }
 
-static void eeh_reset_done(struct pci_dev *pdev)
+static void eeh_reset_done(struct pci_dev *pdev, int restore_status)
 {
 	struct adapter *adapter = pci_get_drvdata(pdev);
 	int err, i;

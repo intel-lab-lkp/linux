@@ -390,7 +390,7 @@ void ivpu_pm_reset_prepare_cb(struct pci_dev *pdev)
 	ivpu_dbg(vdev, PM, "Pre-reset done.\n");
 }
 
-void ivpu_pm_reset_done_cb(struct pci_dev *pdev)
+void ivpu_pm_reset_done_cb(struct pci_dev *pdev, int restore_status)
 {
 	struct ivpu_device *vdev = pci_get_drvdata(pdev);
 

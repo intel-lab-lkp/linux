@@ -1174,7 +1174,7 @@ static void hisi_acc_vf_pci_reset_prepare(struct pci_dev *pdev)
 	hisi_acc_vdev->set_reset_flag = true;
 }
 
-static void hisi_acc_vf_pci_aer_reset_done(struct pci_dev *pdev)
+static void hisi_acc_vf_pci_aer_reset_done(struct pci_dev *pdev, int restore_status)
 {
 	struct hisi_acc_vf_core_device *hisi_acc_vdev = hisi_acc_drvdata(pdev);
 	struct hisi_qm *qm = hisi_acc_vdev->pf_qm;

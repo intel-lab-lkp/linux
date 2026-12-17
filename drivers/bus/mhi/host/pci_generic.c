@@ -1555,7 +1555,7 @@ static void mhi_pci_reset_prepare(struct pci_dev *pdev)
 	msleep(MHI_POST_RESET_DELAY_MS);
 }
 
-static void mhi_pci_reset_done(struct pci_dev *pdev)
+static void mhi_pci_reset_done(struct pci_dev *pdev, int restore_status)
 {
 	struct mhi_pci_device *mhi_pdev = pci_get_drvdata(pdev);
 	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;

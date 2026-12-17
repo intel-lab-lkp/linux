@@ -2470,11 +2470,12 @@ static void fm10k_io_reset_prepare(struct pci_dev *pdev)
 /**
  * fm10k_io_reset_done - called when PCI function has finished resetting
  * @pdev: Pointer to PCI device
+ * @restore_status: PCI configuration restore result
  *
  * This callback is called just after the PCI function is reset, such as via
  * /sys/class/net/<enpX>/device/reset or similar.
  */
-static void fm10k_io_reset_done(struct pci_dev *pdev)
+static void fm10k_io_reset_done(struct pci_dev *pdev, int restore_status)
 {
 	struct fm10k_intfc *interface = pci_get_drvdata(pdev);
 	int err = fm10k_handle_resume(interface);

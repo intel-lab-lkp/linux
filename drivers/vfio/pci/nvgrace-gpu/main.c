@@ -1421,7 +1421,7 @@ MODULE_DEVICE_TABLE(pci, nvgrace_gpu_vfio_pci_table);
  * extends beyond the scope of vfio-pci initiated resets therefore we
  * cannot assert this behavior and use lockdep_assert_held_write.
  */
-static void nvgrace_gpu_vfio_pci_reset_done(struct pci_dev *pdev)
+static void nvgrace_gpu_vfio_pci_reset_done(struct pci_dev *pdev, int restore_status)
 {
 	struct nvgrace_gpu_pci_core_device *nvdev = pci_get_drvdata(pdev);
 

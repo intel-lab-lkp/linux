@@ -5088,7 +5088,7 @@ static bool qm_flr_reset_complete(struct pci_dev *pdev)
 	return true;
 }
 
-void hisi_qm_reset_done(struct pci_dev *pdev)
+void hisi_qm_reset_done(struct pci_dev *pdev, int restore_status)
 {
 	struct hisi_qm *pf_qm = pci_get_drvdata(pci_physfn(pdev));
 	struct hisi_qm *qm = pci_get_drvdata(pdev);

@@ -524,7 +524,7 @@ static void pdsc_reset_prepare(struct pci_dev *pdev)
 	pdsc_deferred_dma_free(pdsc);
 }
 
-static void pdsc_reset_done(struct pci_dev *pdev)
+static void pdsc_reset_done(struct pci_dev *pdev, int restore_status)
 {
 	struct pdsc *pdsc = pci_get_drvdata(pdev);
 	struct device *dev = pdsc->dev;

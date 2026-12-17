@@ -962,7 +962,7 @@ struct pci_error_handlers {
 
 	/* PCI function reset prepare or completed */
 	void (*reset_prepare)(struct pci_dev *dev);
-	void (*reset_done)(struct pci_dev *dev);
+	void (*reset_done)(struct pci_dev *dev, int restore_status);
 
 	/* Device driver may resume normal operations */
 	void (*resume)(struct pci_dev *dev);

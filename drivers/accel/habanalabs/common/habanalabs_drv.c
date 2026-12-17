@@ -685,7 +685,7 @@ static void hl_pci_reset_prepare(struct pci_dev *pdev)
 	hdev->disabled = true;
 }
 
-static void hl_pci_reset_done(struct pci_dev *pdev)
+static void hl_pci_reset_done(struct pci_dev *pdev, int restore_status)
 {
 	struct hl_device *hdev;
 	u32 flags;

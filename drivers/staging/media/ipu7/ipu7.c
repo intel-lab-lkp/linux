@@ -2665,7 +2665,7 @@ static void ipu7_pci_reset_prepare(struct pci_dev *pdev)
 	pm_runtime_forbid(&isp->pdev->dev);
 }
 
-static void ipu7_pci_reset_done(struct pci_dev *pdev)
+static void ipu7_pci_reset_done(struct pci_dev *pdev, int restore_status)
 {
 	struct ipu7_device *isp = pci_get_drvdata(pdev);
 

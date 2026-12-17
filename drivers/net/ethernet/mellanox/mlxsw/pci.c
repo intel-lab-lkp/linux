@@ -2504,7 +2504,7 @@ static void mlxsw_pci_reset_prepare(struct pci_dev *pdev)
 	mlxsw_core_bus_device_unregister(mlxsw_pci->core, false);
 }
 
-static void mlxsw_pci_reset_done(struct pci_dev *pdev)
+static void mlxsw_pci_reset_done(struct pci_dev *pdev, int restore_status)
 {
 	struct mlxsw_pci *mlxsw_pci = pci_get_drvdata(pdev);
 

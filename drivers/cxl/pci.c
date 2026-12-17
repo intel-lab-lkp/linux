@@ -1101,7 +1101,7 @@ static int cxl_endpoint_decoder_clear_reset_flags(struct device *dev, void *data
 	return 0;
 }
 
-static void cxl_reset_done(struct pci_dev *pdev)
+static void cxl_reset_done(struct pci_dev *pdev, int restore_status)
 {
 	struct cxl_dev_state *cxlds = pci_get_drvdata(pdev);
 	struct cxl_memdev *cxlmd = cxlds->cxlmd;

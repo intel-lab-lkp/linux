@@ -4111,7 +4111,7 @@ static void nvme_reset_prepare(struct pci_dev *pdev)
 	nvme_sync_queues(&dev->ctrl);
 }
 
-static void nvme_reset_done(struct pci_dev *pdev)
+static void nvme_reset_done(struct pci_dev *pdev, int restore_status)
 {
 	struct nvme_dev *dev = pci_get_drvdata(pdev);
 

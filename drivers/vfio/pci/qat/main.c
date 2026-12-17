@@ -629,7 +629,7 @@ static struct qat_vf_core_device *qat_vf_drvdata(struct pci_dev *pdev)
 	return pci_get_drvdata(pdev);
 }
 
-static void qat_vf_pci_aer_reset_done(struct pci_dev *pdev)
+static void qat_vf_pci_aer_reset_done(struct pci_dev *pdev, int restore_status)
 {
 	struct qat_vf_core_device *qat_vdev = qat_vf_drvdata(pdev);
 

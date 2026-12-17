@@ -1301,7 +1301,7 @@ static int mlx5vf_pci_get_device_state(struct vfio_device *vdev,
 	return 0;
 }
 
-static void mlx5vf_pci_aer_reset_done(struct pci_dev *pdev)
+static void mlx5vf_pci_aer_reset_done(struct pci_dev *pdev, int restore_status)
 {
 	struct mlx5vf_pci_core_device *mvdev = mlx5vf_drvdata(pdev);
 

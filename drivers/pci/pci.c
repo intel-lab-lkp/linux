@@ -5198,7 +5198,7 @@ static int pci_dev_restore(struct pci_dev *dev)
 	 * the caller.
 	 */
 	if (err_handler && err_handler->reset_done)
-		err_handler->reset_done(dev);
+		err_handler->reset_done(dev, ret);
 	else if (dev->driver)
 		pci_warn(dev, "reset done");
 

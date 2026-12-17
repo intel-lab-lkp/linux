@@ -16541,8 +16541,9 @@ static void i40e_pci_error_reset_prepare(struct pci_dev *pdev)
 /**
  * i40e_pci_error_reset_done - pci reset done, device driver reset can begin
  * @pdev: PCI device information struct
+ * @restore_status: PCI configuration restore result
  */
-static void i40e_pci_error_reset_done(struct pci_dev *pdev)
+static void i40e_pci_error_reset_done(struct pci_dev *pdev, int restore_status)
 {
 	struct i40e_pf *pf = pci_get_drvdata(pdev);
 

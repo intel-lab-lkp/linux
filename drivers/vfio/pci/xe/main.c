@@ -101,7 +101,7 @@ static void xe_vfio_pci_reset_prepare(struct pci_dev *pdev)
 		dev_err(&pdev->dev, "Failed to prepare FLR: %d\n", ret);
 }
 
-static void xe_vfio_pci_reset_done(struct pci_dev *pdev)
+static void xe_vfio_pci_reset_done(struct pci_dev *pdev, int restore_status)
 {
 	struct xe_vfio_pci_core_device *xe_vdev = pci_get_drvdata(pdev);
 	int ret;

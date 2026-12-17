@@ -812,7 +812,7 @@ static void virtio_pci_reset_prepare(struct pci_dev *pci_dev)
 		pci_disable_device(pci_dev);
 }
 
-static void virtio_pci_reset_done(struct pci_dev *pci_dev)
+static void virtio_pci_reset_done(struct pci_dev *pci_dev, int restore_status)
 {
 	struct virtio_pci_device *vp_dev = pci_get_drvdata(pci_dev);
 	int ret;

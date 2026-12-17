@@ -257,7 +257,7 @@ static void adf_reset_prepare(struct pci_dev *pdev)
 	reset_prepare(pdev);
 }
 
-static void adf_reset_done(struct pci_dev *pdev)
+static void adf_reset_done(struct pci_dev *pdev, int restore_status)
 {
 	reset_done(pdev);
 }

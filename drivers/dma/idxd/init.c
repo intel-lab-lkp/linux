@@ -1050,7 +1050,7 @@ static void idxd_reset_prepare(struct pci_dev *pdev)
 	pci_save_state(idxd->pdev);
 }
 
-static void idxd_reset_done(struct pci_dev *pdev)
+static void idxd_reset_done(struct pci_dev *pdev, int restore_status)
 {
 	struct idxd_device *idxd = pci_get_drvdata(pdev);
 	const char *idxd_name;

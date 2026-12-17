@@ -3332,7 +3332,7 @@ static void hns3_reset_prepare(struct pci_dev *pdev)
 		ae_dev->ops->reset_prepare(ae_dev, HNAE3_FLR_RESET);
 }
 
-static void hns3_reset_done(struct pci_dev *pdev)
+static void hns3_reset_done(struct pci_dev *pdev, int restore_status)
 {
 	struct hnae3_ae_dev *ae_dev = pci_get_drvdata(pdev);
 

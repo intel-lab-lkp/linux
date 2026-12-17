@@ -2596,8 +2596,9 @@ static void igbvf_io_prepare(struct pci_dev *pdev)
 /**
  * igbvf_io_reset_done - PCI reset done, device driver reset can begin
  * @pdev: PCI device information struct
+ * @restore_status: PCI configuration restore result
  */
-static void igbvf_io_reset_done(struct pci_dev *pdev)
+static void igbvf_io_reset_done(struct pci_dev *pdev, int restore_status)
 {
 	struct net_device *netdev = pci_get_drvdata(pdev);
 	struct igbvf_adapter *adapter = netdev_priv(netdev);

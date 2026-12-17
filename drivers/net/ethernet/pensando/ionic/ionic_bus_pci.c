@@ -467,7 +467,7 @@ static void ionic_reset_prepare(struct pci_dev *pdev)
 	ionic_debugfs_del_dev(ionic);
 }
 
-static void ionic_reset_done(struct pci_dev *pdev)
+static void ionic_reset_done(struct pci_dev *pdev, int restore_status)
 {
 	struct ionic *ionic = pci_get_drvdata(pdev);
 	struct ionic_lif *lif = ionic->lif;

@@ -173,7 +173,7 @@ static void hbg_pci_err_reset_prepare(struct pci_dev *pdev)
 	hbg_reset_prepare(priv, HBG_RESET_TYPE_FLR);
 }
 
-static void hbg_pci_err_reset_done(struct pci_dev *pdev)
+static void hbg_pci_err_reset_done(struct pci_dev *pdev, int restore_status)
 {
 	struct net_device *netdev = pci_get_drvdata(pdev);
 	struct hbg_priv *priv = netdev_priv(netdev);

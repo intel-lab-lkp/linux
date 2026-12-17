@@ -5153,7 +5153,7 @@ static void hisi_sas_reset_prepare_v3_hw(struct pci_dev *pdev)
 		dev_err(dev, "FLR: disable host failed rc=%d\n", rc);
 }
 
-static void hisi_sas_reset_done_v3_hw(struct pci_dev *pdev)
+static void hisi_sas_reset_done_v3_hw(struct pci_dev *pdev, int restore_status)
 {
 	struct sas_ha_struct *sha = pci_get_drvdata(pdev);
 	struct hisi_hba *hisi_hba = sha->lldd_ha;

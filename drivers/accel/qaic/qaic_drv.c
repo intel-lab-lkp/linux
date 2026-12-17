@@ -649,7 +649,7 @@ static void qaic_pci_reset_prepare(struct pci_dev *pdev)
 	qaic_dev_reset_clean_local_state(qdev);
 }
 
-static void qaic_pci_reset_done(struct pci_dev *pdev)
+static void qaic_pci_reset_done(struct pci_dev *pdev, int restore_status)
 {
 	struct qaic_device *qdev = pci_get_drvdata(pdev);
 
@@ -754,18 +754,18 @@ static int qaic_pm_suspend(struct device *dev)
 static int qaic_pm_resume(struct device *dev)
 {
 	struct qaic_device *qdev = pci_get_drvdata(to_pci_dev(dev));
-	int ret;
+	int ret, restore_status;
 
 	dev_dbg(dev, "Resuming..\n");
 	pci_set_power_state(qdev->pdev, PCI_D0);
-	pci_restore_state(qdev->pdev);
+	restore_status = pci_restore_state(qdev->pdev);
 	ret = pci_enable_device(qdev->pdev);
 	if (ret) {
 		dev_err(dev, "pci_enable_device failed on resume %d\n", ret);
 		return ret;
 	}
 	pci_set_master(qdev->pdev);
-	qaic_pci_reset_done(qdev->pdev);
+	qaic_pci_reset_done(qdev->pdev, restore_status);
 	return 0;
 }
 

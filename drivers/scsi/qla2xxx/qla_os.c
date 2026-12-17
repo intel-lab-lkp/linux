@@ -8241,7 +8241,7 @@ qla_pci_reset_prepare(struct pci_dev *pdev)
 }
 
 static void
-qla_pci_reset_done(struct pci_dev *pdev)
+qla_pci_reset_done(struct pci_dev *pdev, int restore_status)
 {
 	scsi_qla_host_t *base_vha = pci_get_drvdata(pdev);
 	struct qla_hw_data *ha = base_vha->hw;
