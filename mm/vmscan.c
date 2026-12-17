@@ -43,6 +43,7 @@
 #include <linux/delayacct.h>
 #include <linux/sysctl.h>
 #include <linux/memory-tiers.h>
+#include <linux/node_private.h>
 #include <linux/oom.h>
 #include <linux/folio_batch.h>
 #include <linux/prefetch.h>
@@ -997,6 +998,99 @@ static struct folio *alloc_demote_folio(struct folio *src,
 }
 
 /*
+ * Demote to an owner-managed private target, based on what the owner
+ * admits.  allow_placement() grants the pages one attempt may place;
+ * a refusing owner falls back to another allowed target, the same way
+ * target selection skips nodes the caller does not allow.
+ * placement_done() retires the grant even when every migration failed;
+ * the owner reconciles unconsumed backing with its own capacity telemetry.
+ */
+static unsigned int demote_folio_list_private(struct list_head *demote_folios,
+					      struct pglist_data *pgdat,
+					      int target_nid,
+					      nodemask_t *allowed_mask)
+{
+	struct migration_target_control mtc = {
+		/*
+		 * Allocate from 'node', or fail quickly and quietly.
+		 * When this happens, 'page' will likely just be discarded
+		 * instead of migrated.
+		 */
+		.gfp_mask = (GFP_HIGHUSER_MOVABLE & ~__GFP_RECLAIM) |
+			__GFP_NOMEMALLOC | GFP_NOWAIT,
+		.nmask = allowed_mask,
+		.reason = MR_DEMOTION,
+	};
+	unsigned int nr_succeeded = 0;
+	unsigned long nr_pages = 0, nr_granted = 0, nr_batch = 0;
+	nodemask_t tried = NODE_MASK_NONE;
+	struct folio *folio, *next;
+
+	list_for_each_entry(folio, demote_folios, lru)
+		nr_pages += folio_nr_pages(folio);
+	if (!nr_pages)
+		return 0;
+
+	rcu_read_lock();
+	for (;;) {
+		if (node_private_admit_demotion(target_nid, nr_pages,
+						&nr_granted))
+			break;
+		/* The owner refused; try another allowed target. */
+		node_set(target_nid, tried);
+		node_clear(target_nid, *allowed_mask);
+		target_nid = next_demotion_node(pgdat->node_id,
+						allowed_mask);
+		if (target_nid == NUMA_NO_NODE ||
+		    node_isset(target_nid, tried)) {
+			rcu_read_unlock();
+			return 0;
+		}
+	}
+	rcu_read_unlock();
+
+	if (WARN_ON_ONCE(nr_granted > nr_pages))
+		nr_granted = nr_pages;
+	if (!nr_granted)
+		return 0;
+
+	mtc.nid = target_nid;
+
+	/* Demotion ignores all cpuset and mempolicy settings */
+	if (nr_granted < nr_pages) {
+		LIST_HEAD(batch);
+
+		list_for_each_entry_safe(folio, next, demote_folios, lru) {
+			unsigned long pages = folio_nr_pages(folio);
+
+			if (pages > nr_granted - nr_batch)
+				continue;
+			list_move_tail(&folio->lru, &batch);
+			nr_batch += pages;
+			if (nr_batch == nr_granted)
+				break;
+		}
+
+		migrate_pages(&batch, alloc_demote_folio, NULL,
+			      (unsigned long)&mtc, MIGRATE_ASYNC, MR_DEMOTION,
+			      &nr_succeeded);
+
+		/* Failures stay on @batch; restore them before the
+		 * unattempted tail.
+		 */
+		list_splice_init(&batch, demote_folios);
+	} else {
+		migrate_pages(demote_folios, alloc_demote_folio, NULL,
+			      (unsigned long)&mtc, MIGRATE_ASYNC, MR_DEMOTION,
+			      &nr_succeeded);
+	}
+
+	node_private_placement_done(target_nid, nr_granted, nr_succeeded);
+
+	return nr_succeeded;
+}
+
+/*
  * Take folios on @demote_folios and attempt to demote them to another node.
  * Folios which are not demoted are left on @demote_folios.
  */
@@ -1032,6 +1126,10 @@ static unsigned int demote_folio_list(struct list_head *demote_folios,
 	if (target_nid == NUMA_NO_NODE)
 		/* No lower-tier nodes or nodes were hot-unplugged. */
 		return 0;
+
+	if (node_is_private(target_nid))
+		return demote_folio_list_private(demote_folios, pgdat,
+						 target_nid, &allowed_mask);
 
 	mtc.nid = target_nid;
 

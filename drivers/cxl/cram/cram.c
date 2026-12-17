@@ -121,6 +121,8 @@ static int cxl_cram_probe(struct auxiliary_device *auxdev,
 
 	mem_credit_pool_init(&ctx->credits, MEM_CREDIT_THIN, 1,
 			     &cxl_cram_credit_ops, ctx);
+	mem_credit_client_register(&ctx->credits, &ctx->demotion_client,
+				   MEM_CREDIT_UNLIMITED);
 
 	rc = cxl_cram_node_register(ctx);
 	if (rc) {
@@ -135,6 +137,7 @@ static int cxl_cram_probe(struct auxiliary_device *auxdev,
 	return 0;
 
 err_credit:
+	mem_credit_client_unregister(&ctx->demotion_client);
 	mem_credit_close(&ctx->credits);
 	mem_credit_pool_destroy(&ctx->credits);
 err_vendor:

@@ -34,6 +34,8 @@ struct cxl_cram_ctx {
 
 	/* Credit pool to manage memory overcommitment */
 	struct mem_credit_pool	credits;
+	/* demotion client management */
+	struct mem_credit_client demotion_client;
 };
 
 /* vendor lookup */

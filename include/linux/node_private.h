@@ -6,6 +6,8 @@
 #include <linux/nodemask.h>
 
 struct page;
+struct list_head;
+struct pglist_data;
 
 /*
  * Per-node service opt-ins (node_private.caps).  A private node is isolated
@@ -29,10 +31,17 @@ struct page;
  * @owner: Opaque driver identifier
  * @caps: NODE_PRIVATE_CAP_* service opt-ins for the node (zero by default;
  *	  individual capabilities are defined and consumed by later changes)
+ * @allow_placement: optional batch admission for demotion
+ * @placement_done: optional completion hook for @allow_placement
  */
 struct node_private {
 	void *owner;
 	unsigned long caps;
+	unsigned long (*allow_placement)(struct node_private *np,
+					 unsigned long nr_pages);
+	void (*placement_done)(struct node_private *np,
+			       unsigned long nr_granted,
+			       unsigned long nr_succeeded);
 };
 
 #ifdef CONFIG_NUMA
@@ -145,6 +154,54 @@ static inline bool node_allows_demotion(int nid)
 	return ret;
 }
 
+/* Finish an admitted demotion batch. */
+static inline void node_private_placement_done(int nid,
+					       unsigned long nr_granted,
+					       unsigned long nr_succeeded)
+{
+	struct node_private *np;
+
+	if (!nr_granted)
+		return;
+	rcu_read_lock();
+	np = rcu_dereference(NODE_DATA(nid)->node_private);
+	if (np && np->placement_done)
+		np->placement_done(np, nr_granted, nr_succeeded);
+	rcu_read_unlock();
+}
+
+/*
+ * Ask a private target's owner to admit a demotion batch.  A node
+ * that is not private, or an owner without an admission hook, admits
+ * everything; an owner without demotion capability refuses.
+ */
+static inline bool node_private_admit_demotion(int nid, unsigned long nr_pages,
+					       unsigned long *granted)
+{
+	struct node_private *np;
+
+	if (!node_state(nid, N_MEMORY_PRIVATE)) {
+		*granted = nr_pages;
+		return true;
+	}
+
+	np = rcu_dereference(NODE_DATA(nid)->node_private);
+	if (!np || !(np->caps & NODE_PRIVATE_CAP_DEMOTION))
+		return false;
+	if (!np->allow_placement) {
+		*granted = nr_pages;
+		return true;
+	}
+
+	*granted = np->allow_placement(np, nr_pages);
+	if (unlikely(*granted > nr_pages)) {
+		WARN_ON_ONCE(1);
+		*granted = nr_pages;
+	}
+
+	return *granted > 0;
+}
+
 /**
  * node_allows_numa_balancing - may NUMA balancing scan/migrate this node?
  * @nid: the node to test
@@ -226,6 +283,12 @@ static inline bool node_allows_hotunplug(int nid)
 static inline bool node_allows_demotion(int nid)
 {
 	return true;
+}
+
+static inline void node_private_placement_done(int nid,
+					       unsigned long nr_granted,
+					       unsigned long nr_succeeded)
+{
 }
 
 static inline bool node_allows_numa_balancing(int nid)

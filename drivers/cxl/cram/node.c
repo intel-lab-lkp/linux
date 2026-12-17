@@ -31,6 +31,32 @@
 
 static LIST_HEAD(cram_memory_types);
 
+/*
+ * Admission fn for node_private.allow_placement. Book the batch from
+ * the credit pool; the completion hook retires it.
+ */
+static unsigned long cram_np_allow_placement(struct node_private *np,
+					     unsigned long nr_pages)
+{
+	struct cxl_cram_ctx *ctx =
+		container_of(np, struct cxl_cram_ctx, np);
+
+	return mem_credit_begin(&ctx->demotion_client, MEM_CREDIT_THIN,
+				nr_pages);
+}
+
+static void cram_np_placement_done(struct node_private *np,
+				   unsigned long nr_granted,
+				   unsigned long nr_succeeded)
+{
+	struct cxl_cram_ctx *ctx =
+		container_of(np, struct cxl_cram_ctx, np);
+
+	/* Need to cover the admitted batch, not just the pages that landed */
+	(void)nr_succeeded;
+	mem_credit_end(&ctx->demotion_client, MEM_CREDIT_THIN, nr_granted);
+}
+
 /**
  * cxl_cram_node_register() - hotplug the region as a private NUMA node
  * @ctx: device context
@@ -61,6 +87,8 @@ int cxl_cram_node_register(struct cxl_cram_ctx *ctx)
 
 	ctx->np.owner = ctx;
 	ctx->np.caps = CRAM_NP_CAPS;
+	ctx->np.allow_placement = cram_np_allow_placement;
+	ctx->np.placement_done = cram_np_placement_done;
 
 	rc = add_private_memory_driver_managed(ctx->nid, ctx->range.start,
 					       range_len(&ctx->range),
@@ -110,6 +138,8 @@ int cxl_cram_node_unregister(struct cxl_cram_ctx *ctx)
 	rc = offline_and_remove_memory_ranges(&ctx->range, 1);
 	if (rc)
 		return rc;
+
+	mem_credit_client_unregister(&ctx->demotion_client);
 
 	kswapd_stop(ctx->nid);
 	clear_node_memory_type(ctx->nid, ctx->mtype);
