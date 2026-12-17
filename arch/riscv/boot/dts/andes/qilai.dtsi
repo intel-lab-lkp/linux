@@ -120,6 +120,12 @@
 		};
 	};
 
+	apb_clk: clock-100000000 {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <100000000>;
+	};
+
 	soc {
 		compatible = "simple-bus";
 		ranges;
@@ -181,6 +187,14 @@
 			reg-shift = <2>;
 			reg-io-width = <4>;
 			no-loopback-test;
+		};
+
+		i2c: i2c@30800000 {
+			compatible = "andestech,qilai-i2c",
+				     "andestech,ae350-i2c";
+			reg = <0x0 0x30800000 0x0 0x100000>;
+			interrupts = <6 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&apb_clk>;
 		};
 	};
 };
