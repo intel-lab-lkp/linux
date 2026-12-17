@@ -390,6 +390,33 @@ void amdgpu_vm_update_stats(struct amdgpu_vm_bo_base *base,
 }
 
 /**
+ * amdgpu_vm_bo_in_preferred_domain - check if BO is in a preferred domain
+ * @bo: BO to check
+ *
+ * On discrete GPUs, GTT is only a fallback when VRAM is also preferred
+ * (see amdgpu_bo_placement_from_domain()), so a GTT-resident VRAM|GTT BO
+ * is not in a preferred domain.
+ *
+ * Return: true if @bo is in a preferred domain, false otherwise.
+ */
+static bool amdgpu_vm_bo_in_preferred_domain(struct amdgpu_bo *bo)
+{
+	struct amdgpu_device *adev = amdgpu_ttm_adev(bo->tbo.bdev);
+	u32 domain;
+
+	if (!bo->tbo.resource)
+		return false;
+
+	domain = amdgpu_mem_type_to_domain(bo->tbo.resource->mem_type);
+	if (!(adev->flags & AMD_IS_APU) &&
+	    (bo->preferred_domains & AMDGPU_GEM_DOMAIN_VRAM) &&
+	    domain == AMDGPU_GEM_DOMAIN_GTT)
+		return false;
+
+	return (bo->preferred_domains & domain) != 0;
+}
+
+/**
  * amdgpu_vm_bo_base_init - Adds bo to the list of bos associated with the vm
  *
  * @base: base structure for tracking BO usage in a VM
@@ -430,8 +457,7 @@ void amdgpu_vm_bo_base_init(struct amdgpu_vm_bo_base *base,
 	 * When a per VM isn't in the desired domain put it into the evicted
 	 * state to make sure that it gets validated on the next best occasion.
 	 */
-	if (bo->preferred_domains &
-	    amdgpu_mem_type_to_domain(bo->tbo.resource->mem_type))
+	if (amdgpu_vm_bo_in_preferred_domain(bo))
 		amdgpu_vm_bo_needs_update(base);
 	else
 		amdgpu_vm_bo_evicted(base);
@@ -1459,9 +1485,7 @@ int amdgpu_vm_bo_update(struct amdgpu_device *adev, struct amdgpu_bo_va *bo_va,
 	 * next command submission.
 	 */
 	if (amdgpu_vm_is_bo_always_valid(vm, bo)) {
-		if (bo->tbo.resource &&
-		    !(bo->preferred_domains &
-		      amdgpu_mem_type_to_domain(bo->tbo.resource->mem_type)))
+		if (bo->tbo.resource && !amdgpu_vm_bo_in_preferred_domain(bo))
 			amdgpu_vm_bo_evicted(&bo_va->base);
 		else
 			amdgpu_vm_bo_idle(&bo_va->base);
