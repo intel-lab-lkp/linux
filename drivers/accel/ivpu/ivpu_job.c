@@ -209,8 +209,8 @@ ivpu_hws_cmdq_init(struct ivpu_file_priv *file_priv, struct ivpu_cmdq *cmdq, u16
 	if (ret)
 		return ret;
 
-	ret = ivpu_jsm_hws_set_context_sched_properties(vdev, file_priv->ctx.id, cmdq->id,
-							cmdq->priority, cmdq->qos);
+	ret = ivpu_jsm_hws_set_cmdq_properties(vdev, file_priv->ctx.id, cmdq->id,
+					       cmdq->priority, cmdq->qos);
 	if (ret)
 		ivpu_jsm_hws_destroy_cmdq(vdev, file_priv->ctx.id, cmdq->id);
 
@@ -1250,8 +1250,8 @@ int ivpu_cmdq_set_priority(struct ivpu_file_priv *file_priv, u32 cmdq_id, u64 pr
 		goto out;
 
 	if (cmdq->db_id) {
-		ret = ivpu_jsm_hws_set_context_sched_properties(vdev, file_priv->ctx.id, cmdq_id,
-								jsm_priority, cmdq->qos);
+		ret = ivpu_jsm_hws_set_cmdq_properties(vdev, file_priv->ctx.id, cmdq_id,
+						       jsm_priority, cmdq->qos);
 		if (ret)
 			goto out;
 	}
@@ -1327,8 +1327,8 @@ int ivpu_cmdq_set_qos(struct ivpu_file_priv *file_priv, u32 cmdq_id, u64 qos)
 		goto out;
 
 	if (cmdq->db_id) {
-		ret = ivpu_jsm_hws_set_context_sched_properties(vdev, file_priv->ctx.id, cmdq_id,
-								cmdq->priority, jsm_qos);
+		ret = ivpu_jsm_hws_set_cmdq_properties(vdev, file_priv->ctx.id, cmdq_id,
+						       cmdq->priority, jsm_qos);
 		if (ret)
 			goto out;
 	}

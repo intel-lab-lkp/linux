@@ -37,7 +37,7 @@ const char *ivpu_jsm_msg_type_to_str(enum vpu_ipc_msg_type type)
 	IVPU_CASE_TO_STR(VPU_JSM_MSG_SET_PRIORITY_BAND_SETUP);
 	IVPU_CASE_TO_STR(VPU_JSM_MSG_CREATE_CMD_QUEUE);
 	IVPU_CASE_TO_STR(VPU_JSM_MSG_DESTROY_CMD_QUEUE);
-	IVPU_CASE_TO_STR(VPU_JSM_MSG_SET_CONTEXT_SCHED_PROPERTIES);
+	IVPU_CASE_TO_STR(VPU_JSM_MSG_SET_CMDQ_PROPERTIES);
 	IVPU_CASE_TO_STR(VPU_JSM_MSG_HWS_REGISTER_DB);
 	IVPU_CASE_TO_STR(VPU_JSM_MSG_HWS_RESUME_CMDQ);
 	IVPU_CASE_TO_STR(VPU_JSM_MSG_HWS_SUSPEND_CMDQ);
@@ -77,7 +77,7 @@ const char *ivpu_jsm_msg_type_to_str(enum vpu_ipc_msg_type type)
 	IVPU_CASE_TO_STR(VPU_JSM_MSG_SET_PRIORITY_BAND_SETUP_RSP);
 	IVPU_CASE_TO_STR(VPU_JSM_MSG_CREATE_CMD_QUEUE_RSP);
 	IVPU_CASE_TO_STR(VPU_JSM_MSG_DESTROY_CMD_QUEUE_RSP);
-	IVPU_CASE_TO_STR(VPU_JSM_MSG_SET_CONTEXT_SCHED_PROPERTIES_RSP);
+	IVPU_CASE_TO_STR(VPU_JSM_MSG_SET_CMDQ_PROPERTIES_RSP);
 	IVPU_CASE_TO_STR(VPU_JSM_MSG_BLOB_DEINIT_DONE);
 	IVPU_CASE_TO_STR(VPU_JSM_MSG_DYNDBG_CONTROL_RSP);
 	IVPU_CASE_TO_STR(VPU_JSM_MSG_PWR_D0I3_ENTER);
@@ -369,27 +369,27 @@ int ivpu_jsm_hws_resume_engine(struct ivpu_device *vdev, u32 engine)
 	return ret;
 }
 
-int ivpu_jsm_hws_set_context_sched_properties(struct ivpu_device *vdev, u32 ctx_id, u32 cmdq_id,
-					      u32 priority, u32 qos)
+int ivpu_jsm_hws_set_cmdq_properties(struct ivpu_device *vdev, u32 ctx_id, u32 cmdq_id,
+				     u32 priority, u32 qos)
 {
-	struct vpu_jsm_msg req = { .type = VPU_JSM_MSG_SET_CONTEXT_SCHED_PROPERTIES };
+	struct vpu_jsm_msg req = { .type = VPU_JSM_MSG_SET_CMDQ_PROPERTIES };
 	struct vpu_jsm_msg resp;
 	int ret;
 
-	req.payload.hws_set_context_sched_properties.host_ssid = ctx_id;
-	req.payload.hws_set_context_sched_properties.cmdq_id = cmdq_id;
-	req.payload.hws_set_context_sched_properties.priority_band = priority;
-	req.payload.hws_set_context_sched_properties.realtime_priority_level = 0;
-	req.payload.hws_set_context_sched_properties.in_process_priority = 0;
-	req.payload.hws_set_context_sched_properties.qos = qos;
-	req.payload.hws_set_context_sched_properties.context_quantum = 20000;
-	req.payload.hws_set_context_sched_properties.grace_period_same_priority = 10000;
-	req.payload.hws_set_context_sched_properties.grace_period_lower_priority = 0;
+	req.payload.hws_set_cmdq_properties.host_ssid = ctx_id;
+	req.payload.hws_set_cmdq_properties.cmdq_id = cmdq_id;
+	req.payload.hws_set_cmdq_properties.priority_band = priority;
+	req.payload.hws_set_cmdq_properties.realtime_priority_level = 0;
+	req.payload.hws_set_cmdq_properties.in_process_priority = 0;
+	req.payload.hws_set_cmdq_properties.qos = qos;
+	req.payload.hws_set_cmdq_properties.context_quantum = 20000;
+	req.payload.hws_set_cmdq_properties.grace_period_same_priority = 10000;
+	req.payload.hws_set_cmdq_properties.grace_period_lower_priority = 0;
 
-	ret = ivpu_ipc_send_receive(vdev, &req, VPU_JSM_MSG_SET_CONTEXT_SCHED_PROPERTIES_RSP, &resp,
+	ret = ivpu_ipc_send_receive(vdev, &req, VPU_JSM_MSG_SET_CMDQ_PROPERTIES_RSP, &resp,
 				    VPU_IPC_CHAN_ASYNC_CMD, vdev->timeout.jsm);
 	if (ret)
-		ivpu_warn_ratelimited(vdev, "Failed to set context sched properties: %d\n", ret);
+		ivpu_warn_ratelimited(vdev, "Failed to set command queue properties: %d\n", ret);
 
 	return ret;
 }

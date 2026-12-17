@@ -23,12 +23,12 @@
 /*
  * Minor version changes when API backward compatibility is preserved.
  */
-#define VPU_JSM_API_VER_MINOR 42
+#define VPU_JSM_API_VER_MINOR 43
 
 /*
  * API header changed (field names, documentation, formatting) but API itself has not been changed
  */
-#define VPU_JSM_API_VER_PATCH 0
+#define VPU_JSM_API_VER_PATCH 1
 
 /*
  * Index in the API version table
@@ -139,6 +139,7 @@ enum {
 	 *      does not need per-job fence signalling. Other inline commands objects can be
 	 *      inserted between "job and inline command" pairs.
 	 *  2. Native fence queues are only supported on VPU 40xx onwards.
+	 *  3. This flag is specific to Kernel Mode Submission (KMS) queues.
 	 */
 	VPU_JOB_QUEUE_FLAGS_USE_NATIVE_FENCE_MASK = BIT(1),
 	/*
@@ -266,12 +267,7 @@ struct vpu_job_queue_entry {
 	u32 job_id;
 	/** Flags bit field, see VPU_JOB_FLAGS_* above */
 	u32 flags;
-	/**
-	 * Doorbell ring timestamp taken by KMD from SoC's global system clock, in
-	 * microseconds. NPU can convert this value to its own fixed clock's timebase,
-	 * to match other profiling timestamps.
-	 */
-	u64 doorbell_timestamp;
+	u64 reserved_0;
 	/** Extra id for job tracking, used only in the firmware perf traces */
 	u64 host_tracking_id;
 	/** Address of the primary preemption buffer to use for this job */
@@ -282,7 +278,7 @@ struct vpu_job_queue_entry {
 	u32 secondary_preempt_buf_size;
 	/** Address of secondary preemption buffer to use for this job */
 	u64 secondary_preempt_buf_addr;
-	u64 reserved_0;
+	u64 reserved_1;
 };
 
 /**
@@ -582,10 +578,12 @@ enum vpu_ipc_msg_type {
 	 */
 	VPU_JSM_MSG_DESTROY_CMD_QUEUE = 0x1115,
 	/**
-	 * Control command: Set context scheduling properties
-	 * @see vpu_ipc_msg_payload_hws_set_context_sched_properties
+	 * Control command: Set CMDQ properties
+	 * @see vpu_ipc_msg_payload_hws_set_cmdq_properties
 	 */
+	/** Naming deprecated, use new naming just below. */
 	VPU_JSM_MSG_SET_CONTEXT_SCHED_PROPERTIES = 0x1116,
+	VPU_JSM_MSG_SET_CMDQ_PROPERTIES = VPU_JSM_MSG_SET_CONTEXT_SCHED_PROPERTIES,
 	/**
 	 * Register a doorbell to notify VPU of new work. The doorbell may later be
 	 * deallocated or reassigned to another context.
@@ -763,10 +761,12 @@ enum vpu_ipc_msg_type {
 	 */
 	VPU_JSM_MSG_DESTROY_CMD_QUEUE_RSP = 0x2216,
 	/**
-	 * Response to control command: Set context scheduling properties
-	 * @see vpu_ipc_msg_payload_hws_set_context_sched_properties
+	 * Response to control command: Set CMDQ properties
+	 * @see vpu_ipc_msg_payload_hws_set_cmdq_properties
 	 */
+	/** Naming deprecated, use new naming just below. */
 	VPU_JSM_MSG_SET_CONTEXT_SCHED_PROPERTIES_RSP = 0x2217,
+	VPU_JSM_MSG_SET_CMDQ_PROPERTIES_RSP = VPU_JSM_MSG_SET_CONTEXT_SCHED_PROPERTIES_RSP,
 	/**
 	 * Response to control command: Log buffer setting
 	 * @see vpu_ipc_msg_payload_hws_set_scheduling_log
@@ -1249,11 +1249,11 @@ struct vpu_ipc_msg_payload_hws_destroy_cmdq {
 };
 
 /**
- * HWS set context scheduling properties request / response
- * @see VPU_JSM_MSG_SET_CONTEXT_SCHED_PROPERTIES
- * @see VPU_JSM_MSG_SET_CONTEXT_SCHED_PROPERTIES_RSP
+ * HWS set CMDQ properties request / response
+ * @see VPU_JSM_MSG_SET_CMDQ_PROPERTIES
+ * @see VPU_JSM_MSG_SET_CMDQ_PROPERTIES_RSP
  */
-struct vpu_ipc_msg_payload_hws_set_context_sched_properties {
+struct vpu_ipc_msg_payload_hws_set_cmdq_properties {
 	/** Host SSID */
 	u32 host_ssid;
 	/** Zero Padding */
@@ -1754,8 +1754,9 @@ union vpu_ipc_msg_payload {
 	struct vpu_ipc_msg_payload_hws_create_cmdq hws_create_cmdq;
 	struct vpu_ipc_msg_payload_hws_create_cmdq_rsp hws_create_cmdq_rsp;
 	struct vpu_ipc_msg_payload_hws_destroy_cmdq hws_destroy_cmdq;
-	struct vpu_ipc_msg_payload_hws_set_context_sched_properties
-		hws_set_context_sched_properties;
+	/** Deprecated, use hws_set_cmdq_properties member below. */
+	struct vpu_ipc_msg_payload_hws_set_cmdq_properties hws_set_context_sched_properties;
+	struct vpu_ipc_msg_payload_hws_set_cmdq_properties hws_set_cmdq_properties;
 	struct vpu_ipc_msg_payload_hws_set_scheduling_log hws_set_scheduling_log;
 	struct vpu_ipc_msg_payload_hws_scheduling_log_notification hws_scheduling_log_notification;
 	struct vpu_ipc_msg_payload_hws_suspend_cmdq hws_suspend_cmdq;
