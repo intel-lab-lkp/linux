@@ -30,6 +30,7 @@
 
 / {
 	model = "AYANEO Pocket DS";
+	chassis-type = "handset";
 	compatible = "ayaneo,pocket-ds", "qcom,qcs8550", "qcom,sm8550";
 
 	aliases {
