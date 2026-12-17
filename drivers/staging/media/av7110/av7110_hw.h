@@ -445,7 +445,7 @@ static inline void ARM_ClearIrq(struct av7110 *av7110)
  * Firmware commands
  ****************************************************************************/
 
-static inline int SendDAC(struct av7110 *av7110, u8 addr, u8 data)
+static inline int av7110_send_dac(struct av7110 *av7110, u8 addr, u8 data)
 {
 	return av7110_fw_cmd(av7110, COMTYPE_AUDIODAC, AudioDAC, 2, addr, data);
 }

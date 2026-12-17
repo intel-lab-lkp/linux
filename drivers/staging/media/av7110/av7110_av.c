@@ -304,10 +304,10 @@ int av7110_set_volume(struct av7110 *av7110, unsigned int volleft,
 			volleft = 0x3f;
 		if (volright > 0x3f)
 			volright = 0x3f;
-		err = SendDAC(av7110, 3, 0x80 + volleft);
+		err = av7110_send_dac(av7110, 3, 0x80 + volleft);
 		if (err)
 			return err;
-		return SendDAC(av7110, 4, volright);
+		return av7110_send_dac(av7110, 4, volright);
 
 	case DVB_ADAC_CRYSTAL:
 		volleft = 127 - volleft / 2;
