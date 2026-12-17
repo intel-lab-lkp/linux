@@ -2079,6 +2079,9 @@ static void fib6_del_route(struct fib6_table *table, struct fib6_node *fn,
 		fn = fib6_repair_tree(net, table, fn);
 	}
 
+	if (rt->nh)
+		fib6_new_sernum(net);
+
 	fib6_purge_rt(rt, fn, net);
 
 	if (!info->skip_notify_kernel) {
