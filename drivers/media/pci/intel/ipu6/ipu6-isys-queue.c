@@ -276,6 +276,7 @@ static int ipu6_isys_stream_start(struct ipu6_isys_video *av)
 	} while (true);
 
 	/* Error handling begins here. */
+	ipu6_isys_video_set_streaming(av, 0);
 	ipu6_put_fw_msg_buf(stream->isys, msg);
 
 out_requeue:
