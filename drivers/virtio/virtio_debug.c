@@ -101,6 +101,7 @@ EXPORT_SYMBOL_GPL(virtio_debug_device_filter_features);
 void virtio_debug_device_exit(struct virtio_device *dev)
 {
 	debugfs_remove_recursive(dev->debugfs_dir);
+	dev->debugfs_dir = NULL;
 }
 EXPORT_SYMBOL_GPL(virtio_debug_device_exit);
 
