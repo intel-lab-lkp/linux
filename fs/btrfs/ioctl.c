@@ -4626,7 +4626,7 @@ static void btrfs_uring_read_finished(struct io_tw_req tw_req, io_tw_token_t tw)
 	ssize_t ret;
 
 	/* The inode lock has already been acquired in btrfs_encoded_read(). */
-	btrfs_lockdep_inode_acquire(inode, i_rwsem);
+	rwsem_own_read(&inode->vfs_inode.i_rwsem);
 
 	if (priv->err) {
 		ret = priv->err;
@@ -4725,24 +4725,25 @@ static int btrfs_uring_read_extent(struct kiocb *iocb, struct iov_iter *iter,
 	priv->lockend = lockend;
 	priv->err = 0;
 
+	/*
+	 * Hand off i_rwsem read ownership before submitting the BIO: once
+	 * queued, btrfs_uring_read_finished() may run in another task and
+	 * release the inode lock, and we return to userspace with it held.
+	 */
+	rwsem_disown_read(&inode->vfs_inode.i_rwsem);
+
 	ret = btrfs_encoded_read_regular_fill_pages(inode, disk_bytenr,
 						    disk_io_size, pages, priv);
-	if (ret && ret != -EIOCBQUEUED)
+	if (ret && ret != -EIOCBQUEUED) {
+		rwsem_own_read(&inode->vfs_inode.i_rwsem);
 		goto out_fail;
+	}
 
 	/*
 	 * If we return -EIOCBQUEUED, we're deferring the cleanup to
 	 * btrfs_uring_read_finished(), which will handle unlocking the extent
 	 * and inode and freeing the allocations.
 	 */
-
-	/*
-	 * We're returning to userspace with the inode lock held, and that's
-	 * okay - it'll get unlocked in a worker thread.  Call
-	 * btrfs_lockdep_inode_release() to avoid confusing lockdep.
-	 */
-	btrfs_lockdep_inode_release(inode, i_rwsem);
-
 	return -EIOCBQUEUED;
 
 out_fail:
