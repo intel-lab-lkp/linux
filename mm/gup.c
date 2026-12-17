@@ -1968,9 +1968,9 @@ static long __populate_vma_page_range(struct vm_area_struct *vma,
 }
 
 long populate_vma_page_range(struct vm_area_struct *vma,
-		unsigned long start, unsigned long end, int *locked)
+		unsigned long start, unsigned long end)
 {
-	return __populate_vma_page_range(vma, start, end, locked, false);
+	return __populate_vma_page_range(vma, start, end, NULL, false);
 }
 
 /*
