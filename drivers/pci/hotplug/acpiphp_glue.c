@@ -665,8 +665,10 @@ static void trim_stale_devices(struct pci_dev *dev)
 	if (!alive) {
 		pci_dev_set_disconnected(dev, NULL);
 		if (pci_has_subordinate(dev))
-			pci_walk_bus(dev->subordinate, pci_dev_set_disconnected,
-				     NULL);
+			pci_walk_bus_vfs(dev->subordinate,
+					 pci_dev_set_disconnected, NULL);
+		else if (dev->is_physfn)
+			pci_walk_pf_vfs(dev, pci_dev_set_disconnected, NULL);
 
 		pci_stop_and_remove_bus_device(dev);
 		if (adev)

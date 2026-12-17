@@ -425,6 +425,74 @@ static int __pci_walk_bus(struct pci_bus *top, int (*cb)(struct pci_dev *, void 
 	return ret;
 }
 
+/*
+ * Like __pci_walk_bus(), but also descend into the bridgeless virtual buses
+ * that virtfn_add_bus() creates for SR-IOV VFs whose bus number differs from
+ * their PF's.  These are linked only on the parent's ->children list and have
+ * a NULL ->self, so they are not reachable through dev->subordinate.  They are
+ * visited after all devices on @top, i.e. after the PFs they belong to.
+ */
+static int __pci_walk_bus_vfs(struct pci_bus *top,
+			      int (*cb)(struct pci_dev *, void *),
+			      void *userdata)
+{
+	struct pci_bus *child;
+	struct pci_dev *dev;
+	int ret;
+
+	list_for_each_entry(dev, &top->devices, bus_list) {
+		ret = cb(dev, userdata);
+		if (ret)
+			return ret;
+		if (dev->subordinate) {
+			ret = __pci_walk_bus_vfs(dev->subordinate, cb, userdata);
+			if (ret)
+				return ret;
+		}
+	}
+
+	list_for_each_entry(child, &top->children, node) {
+		if (child->self)
+			continue;
+		ret = __pci_walk_bus_vfs(child, cb, userdata);
+		if (ret)
+			return ret;
+	}
+
+	return 0;
+}
+
+static int __pci_walk_pf_vfs(struct pci_dev *pf,
+			     int (*cb)(struct pci_dev *, void *),
+			     void *userdata)
+{
+	struct pci_bus *bus = pf->bus, *child;
+	struct pci_dev *dev;
+	int ret;
+
+	list_for_each_entry(dev, &bus->devices, bus_list) {
+		if (!dev->is_virtfn || pci_physfn(dev) != pf)
+			continue;
+		ret = cb(dev, userdata);
+		if (ret)
+			return ret;
+	}
+
+	list_for_each_entry(child, &bus->children, node) {
+		if (child->self)
+			continue;
+		list_for_each_entry(dev, &child->devices, bus_list) {
+			if (!dev->is_virtfn || pci_physfn(dev) != pf)
+				continue;
+			ret = cb(dev, userdata);
+			if (ret)
+				return ret;
+		}
+	}
+
+	return 0;
+}
+
 static int __pci_walk_bus_reverse(struct pci_bus *top,
 				  int (*cb)(struct pci_dev *, void *),
 				  void *userdata)
@@ -483,6 +551,44 @@ void pci_walk_bus_reverse(struct pci_bus *top,
 	up_read(&pci_bus_sem);
 }
 EXPORT_SYMBOL_GPL(pci_walk_bus_reverse);
+
+/**
+ * pci_walk_bus_vfs - walk devices on/under bus, including VFs on virtual buses
+ * @top: bus whose devices should be walked
+ * @cb: callback to be called for each device found
+ * @userdata: arbitrary pointer to be passed to callback
+ *
+ * Same semantics as pci_walk_bus(), but also walk SR-IOV VFs which reside on
+ * virtual buses below @top.  VFs on a virtual bus are visited after all
+ * devices on the bus of their PF.
+ */
+void pci_walk_bus_vfs(struct pci_bus *top, int (*cb)(struct pci_dev *, void *),
+		      void *userdata)
+{
+	down_read(&pci_bus_sem);
+	__pci_walk_bus_vfs(top, cb, userdata);
+	up_read(&pci_bus_sem);
+}
+
+/**
+ * pci_walk_pf_vfs - walk VFs belonging to a PF on its bus and virtual buses
+ * @pf: Physical Function whose VFs should be walked
+ * @cb: callback to be called for each VF found
+ * @userdata: arbitrary pointer to be passed to callback
+ *
+ * Walk all SR-IOV VFs belonging to @pf, scanning only @pf->bus and its direct
+ * bridgeless virtual child buses without descending into sibling bridges.
+ */
+void pci_walk_pf_vfs(struct pci_dev *pf, int (*cb)(struct pci_dev *, void *),
+		     void *userdata)
+{
+	if (!pf->is_physfn)
+		return;
+
+	down_read(&pci_bus_sem);
+	__pci_walk_pf_vfs(pf, cb, userdata);
+	up_read(&pci_bus_sem);
+}
 
 void pci_walk_bus_locked(struct pci_bus *top, int (*cb)(struct pci_dev *, void *), void *userdata)
 {

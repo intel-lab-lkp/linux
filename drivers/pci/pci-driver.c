@@ -627,8 +627,8 @@ static void pci_pm_bridge_power_up_actions(struct pci_dev *pci_dev)
 		 * devices below as disconnected to make sure we don't
 		 * attempt to resume them.
 		 */
-		pci_walk_bus(pci_dev->subordinate, pci_dev_set_disconnected,
-			     NULL);
+		pci_walk_bus_vfs(pci_dev->subordinate,
+				 pci_dev_set_disconnected, NULL);
 		return;
 	}
 

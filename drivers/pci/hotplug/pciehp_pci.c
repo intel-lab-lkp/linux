@@ -102,7 +102,7 @@ void pciehp_unconfigure_device(struct controller *ctrl, bool presence)
 		 __func__, pci_domain_nr(parent), parent->number);
 
 	if (!presence)
-		pci_walk_bus(parent, pci_dev_set_disconnected, NULL);
+		pci_walk_bus_vfs(parent, pci_dev_set_disconnected, NULL);
 
 	pci_lock_rescan_remove();
 
