@@ -2397,6 +2397,14 @@ static void cmp_and_merge_page(struct page *page, struct ksm_rmap_item *rmap_ite
 		folio_put(kfolio);
 		return;
 	}
+	/*
+	 * stable_tree_search() also returns NULL after it moved the stable
+	 * node of a migrated KSM folio which is at the sharing limit into the
+	 * tree.  The rmap_item is already on that node.
+	 */
+	if (!kfolio && stable_node && stable_node->head != &migrate_nodes &&
+	    rmap_item->head == stable_node)
+		return;
 
 	remove_rmap_item_from_tree(rmap_item);
 
