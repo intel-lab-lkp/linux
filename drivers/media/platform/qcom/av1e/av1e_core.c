@@ -22,6 +22,7 @@
 #include "av1e_hfi_command.h"
 #include "av1e_hfi_queue.h"
 #include "av1e_hfi_response.h"
+#include "av1e_resources.h"
 #include "av1e_session.h"
 #include "av1e_vpu_common.h"
 
@@ -365,6 +366,8 @@ int av1e_core_init(struct av1e_core *core)
 	if (ret)
 		goto exit;
 
+	/* Boot and SysInit at the full clock and bandwidth, the session load comes after */
+	core->load_mbps = core->soc->max_mbps;
 	ret = av1e_core_power_on(core);
 	if (ret)
 		goto err_queue_deallocate;
@@ -392,6 +395,7 @@ int av1e_core_init(struct av1e_core *core)
 	dev_info(core->dev, "AV1E core initialised, HFI host 0x%x engine 0x%x\n",
 		 core->intf_ver.host_intf_ver, core->intf_ver.engine_intf_ver);
 
+	av1e_core_update_load(core);
 	mutex_unlock(&core->lock);
 	pm_runtime_put_autosuspend(core->dev);
 
@@ -401,6 +405,8 @@ err_power_off:
 	av1e_core_power_off(core, true);
 err_queue_deallocate:
 	av1e_hfi_queues_deallocate(core);
+	/* Powered off, this only goes back to the session load */
+	av1e_core_update_load(core);
 exit:
 	release_firmware(fw);
 	mutex_unlock(&core->lock);
@@ -462,6 +468,42 @@ void av1e_core_fatal(struct av1e_core *core, const char *reason)
 		READ_ONCE(core->completed_fence_id), READ_ONCE(core->last_fence_id));
 	av1e_session_error_all(core);
 	queue_work(system_freezable_wq, &core->reset_work);
+}
+
+/*
+ * Sum the session loads and rescale the clock and the bandwidth when the sum
+ * changes. Called under core->lock; a collapsed core picks the load up at the
+ * next power on.
+ */
+void av1e_core_update_load(struct av1e_core *core)
+{
+	struct av1e_session *sess;
+	u64 sum = 0;
+	u32 load;
+	int ret;
+
+	lockdep_assert_held(&core->lock);
+
+	spin_lock(&core->sess_lock);
+	list_for_each_entry(sess, &core->sessions, list)
+		sum += READ_ONCE(sess->mbps);
+	spin_unlock(&core->sess_lock);
+
+	/* Past soc->max_mbps the clock and the bandwidth are at their maximum */
+	load = min_t(u64, sum, core->soc->max_mbps);
+	if (load == core->load_mbps)
+		return;
+
+	dev_dbg(core->dev, "load %u -> %u MB/s\n", core->load_mbps, load);
+	if (!core->powered) {
+		core->load_mbps = load;
+		return;
+	}
+
+	/* A failed step leaves the old load, the next update tries again */
+	ret = av1e_scale_resources(core, load);
+	if (ret)
+		dev_warn(core->dev, "scaling to %u MB/s failed %d\n", load, ret);
 }
 
 /*

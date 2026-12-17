@@ -166,11 +166,14 @@ enum av1e_icc_path {
  * @fw_name: firmware image, unless DT has "firmware-name"
  * @max_core_clk: core clock at the top OPP
  * @ddr_max_kbps: peak DDR bandwidth vote
+ * @max_mbps: load at which the core clock and the DDR vote reach their
+ *	maximum, in macroblocks per second
  */
 struct av1e_soc_data {
 	const char *fw_name;
 	unsigned long max_core_clk;
 	u32 ddr_max_kbps;
+	u32 max_mbps;
 };
 
 /*
@@ -206,6 +209,8 @@ struct av1e_soc_data {
  *	done yet, or the core failed and was collapsed), so this is tracked
  *	apart from runtime PM.
  * @irq_on: core->irq is enabled, under @lock.
+ * @load_mbps: sum of the session loads, under @lock. The clock
+ *	and the bandwidth are scaled from it.
  * @hwl_state: SysInit progress.
  * @irq_events: AV1E_IRQ_EVT_* bits set by the hard IRQ handler and consumed
  *	by the IRQ thread.
@@ -254,6 +259,7 @@ struct av1e_core {
 	bool removed;
 	bool powered;
 	bool irq_on;
+	u32 load_mbps;
 	enum av1e_hwl_state hwl_state;
 	struct av1e_hfi_data hfi;
 	struct av1e_intf_ver intf_ver;
@@ -289,6 +295,7 @@ int av1e_core_runtime_resume(struct av1e_core *core);
 int av1e_core_system_suspend(struct av1e_core *core);
 int av1e_core_system_resume(struct av1e_core *core);
 int av1e_core_system_restore(struct av1e_core *core);
+void av1e_core_update_load(struct av1e_core *core);
 void av1e_core_init_recovery(struct av1e_core *core);
 void av1e_core_kick_hang_check(struct av1e_core *core, bool progress);
 

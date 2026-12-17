@@ -438,6 +438,15 @@ struct av1e_session_frame_args {
 	struct av1e_dyn_props *dyn;
 };
 
+/* Load in MB/s: fps * DIV_ROUND_UP(width, 16) * DIV_ROUND_UP(height, 16) */
+static u32 av1e_session_mbps(const struct av1e_session_prop *p)
+{
+	u64 mbps = DIV_ROUND_UP_ULL(p->frame_rate, 1 << 16) *
+		   DIV_ROUND_UP(p->input_width, 16) * DIV_ROUND_UP(p->input_height, 16);
+
+	return min_t(u64, mbps, U32_MAX);
+}
+
 /* Dynamic properties, the subset V4L2 can change while streaming */
 static int av1e_session_send_dyn_props(struct av1e_session *sess, struct av1e_dyn_props *dyn)
 {
@@ -450,6 +459,9 @@ static int av1e_session_send_dyn_props(struct av1e_session *sess, struct av1e_dy
 			return ret;
 		p->frame_rate = dyn->frame_rate;
 		dyn->frame_rate_chng = false;
+		/* Submitted under core->lock */
+		WRITE_ONCE(sess->mbps, av1e_session_mbps(p));
+		av1e_core_update_load(sess->core);
 	}
 
 	if (dyn->bitrate_chng && p->rc_mode != AV1E_RC_QUALITY) {
@@ -748,6 +760,16 @@ static bool av1e_session_state_left(struct av1e_session *sess, enum av1e_session
 	return av1e_session_get_state(sess) != state || !av1e_session_alive(sess);
 }
 
+static void av1e_session_set_load(struct av1e_session *sess, u32 mbps)
+{
+	struct av1e_core *core = sess->core;
+
+	mutex_lock(&core->lock);
+	WRITE_ONCE(sess->mbps, mbps);
+	av1e_core_update_load(core);
+	mutex_unlock(&core->lock);
+}
+
 /*
  * The FW holds frames and answers a DRAIN long after the doorbell, so the
  * runtime PM reference covers the started session, not each submission.
@@ -823,6 +845,7 @@ int av1e_session_start(struct av1e_session *sess)
 	/* Before submitting, the OPEN response moves the session on */
 	sess->boot_id = READ_ONCE(core->boot_id);
 	av1e_session_set_state(sess, AV1E_SESS_STARTING);
+	av1e_session_set_load(sess, av1e_session_mbps(&sess->prop));
 
 	ret = av1e_session_submit(sess, av1e_session_cmd_start, NULL);
 	if (ret)
@@ -927,6 +950,8 @@ int av1e_session_stop(struct av1e_session *sess)
 			av1e_session_defer_buf(core, &sess->int_buffer[i]);
 		av1e_session_defer_buf(core, &sess->seq_hdr.buff);
 	}
+	WRITE_ONCE(sess->mbps, 0);
+	av1e_core_update_load(core);
 	mutex_unlock(&core->lock);
 
 	av1e_session_set_state(sess, AV1E_SESS_CREATED);

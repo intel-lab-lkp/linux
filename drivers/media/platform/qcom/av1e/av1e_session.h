@@ -141,6 +141,8 @@ struct av1e_session_ops {
  * core->sess_lock.
  * @last_fence_id: fence of the last submission for this session, waited on
  *	before buffers the FW may still access are freed.
+ * @mbps: macroblocks per second while started, 0
+ *	otherwise. Written under core->lock.
  * @boot_id: core->boot_id the session was started on. After a reset the FW
  *	does not know the session, nor its fences.
  * @drain_work: fails the core when a drain does not complete, restarted by
@@ -164,6 +166,7 @@ struct av1e_session {
 	struct av1e_dma_buf int_buffer[2];
 	struct av1e_seq_hdr seq_hdr;
 	u32 last_fence_id;
+	u32 mbps;
 	u32 boot_id;
 	struct delayed_work drain_work;
 	bool pm_ref;

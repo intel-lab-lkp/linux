@@ -406,6 +406,8 @@ static const struct av1e_soc_data glymur_soc = {
 	.max_core_clk = 600000000,
 	/* 5800000000 bytes/s */
 	.ddr_max_kbps = 5800000,
+	/* 3840x2160 at 60 fps */
+	.max_mbps = 1944000,
 };
 
 static const struct of_device_id av1e_dt_match[] = {
