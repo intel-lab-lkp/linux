@@ -405,6 +405,8 @@ void cqm_resume_limbo_handler(void);
 
 void cqm_drain_limbo_handler(void);
 
+void cqm_request_cdp_rebuild(void);
+
 void cqm_handle_limbo(struct work_struct *work);
 
 bool has_busy_rmid(struct rdt_l3_mon_domain *d);

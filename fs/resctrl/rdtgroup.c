@@ -2827,16 +2827,23 @@ static int rdt_enable_ctx(struct rdt_fs_context *ctx)
 {
 	int ret = 0;
 
+	/*
+	 * Record each CDP enable as it happens. The CPUs may tag lines
+	 * through a different CLOSID mapping from then on, and a failure
+	 * later in the mount must not lose the request.
+	 */
 	if (ctx->enable_cdpl2) {
 		ret = resctrl_arch_set_cdp_enabled(RDT_RESOURCE_L2, true);
 		if (ret)
 			goto out_done;
+		cqm_request_cdp_rebuild();
 	}
 
 	if (ctx->enable_cdpl3) {
 		ret = resctrl_arch_set_cdp_enabled(RDT_RESOURCE_L3, true);
 		if (ret)
 			goto out_cdpl2;
+		cqm_request_cdp_rebuild();
 	}
 
 	if (ctx->enable_mba_mbps) {

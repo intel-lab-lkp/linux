@@ -71,6 +71,15 @@ static u32 *closid_num_dirty_rmid;
 static unsigned int rmid_limbo_count;
 
 /*
+ * Only used when CONFIG_RESCTRL_RMID_DEPENDS_ON_CLOSID is defined.
+ *
+ * @limbo_cdp_enabled - The CDP state the RMIDs were last checked under.
+ * @limbo_cdp_stale - True if CDP was enabled since they were checked.
+ */
+static bool limbo_cdp_enabled;
+static bool limbo_cdp_stale;
+
+/*
  * @rmid_entry - The entry in the limbo and free lists.
  */
 static struct rmid_entry	*rmid_ptrs;
@@ -1051,6 +1060,110 @@ void mbm_setup_overflow_handler(struct rdt_l3_mon_domain *dom, unsigned long del
 		schedule_delayed_work_on(cpu, &dom->mbm_over, delay);
 }
 
+/*
+ * A change of the CDP state changes how every RMID is read, so any RMID, free
+ * or in limbo, may now count cache lines left by another. Put every RMID that
+ * can be allocated in limbo. The others can neither be read nor allocated
+ * until the CDP state changes back. Without a resource that can allocate, only
+ * the default CLOSID is used.
+ */
+static void limbo_redirty_all(void)
+{
+	u32 num_closid = resctrl_arch_alloc_capable() ? closids_supported() : 1;
+	struct rdt_resource *r = resctrl_arch_get_resource(RDT_RESOURCE_L3);
+	struct rmid_entry *entry, *tmp;
+	struct rdt_l3_mon_domain *d;
+
+	lockdep_assert_cpus_held();
+	lockdep_assert_held(&rdtgroup_mutex);
+
+	if (!r->mon_capable ||
+	    !resctrl_is_mon_event_enabled(QOS_L3_OCCUP_EVENT_ID) ||
+	    list_empty(&r->mon_domains))
+		return;
+
+	/*
+	 * Only the default group exists, so once every RMID in limbo is
+	 * released, every other RMID is on the free list for the walk below.
+	 */
+	list_for_each_entry_rcu(d, &r->mon_domains, hdr.list, lockdep_is_cpus_held())
+		release_limbo_rmids(d);
+
+	WARN_ON_ONCE(rmid_limbo_count);
+
+	list_for_each_entry_safe(entry, tmp, &rmid_free_lru, list) {
+		if (entry->closid >= num_closid)
+			continue;
+
+		list_del(&entry->list);
+		limbo_add_entry(entry);
+	}
+}
+
+/**
+ * limbo_cdp_enabled_any() - Check if any resource has CDP enabled.
+ *
+ * Where the RMID depends on the CLOSID, enabling CDP on any resource
+ * changes how every CLOSID is read.
+ */
+static bool limbo_cdp_enabled_any(void)
+{
+	struct rdt_resource *res;
+	bool enabled = false;
+
+	for_each_rdt_resource(res)
+		enabled |= resctrl_arch_get_cdp_enabled(res->rid);
+
+	return enabled;
+}
+
+/**
+ * cqm_request_cdp_rebuild() - Record that the RMIDs may need a rebuild.
+ *
+ * If CDP has been enabled since the RMIDs were last checked, mark the
+ * recorded state as stale so that they are rebuilt before being reused.
+ */
+void cqm_request_cdp_rebuild(void)
+{
+	if (!IS_ENABLED(CONFIG_RESCTRL_RMID_DEPENDS_ON_CLOSID))
+		return;
+
+	if (limbo_cdp_enabled_any() && !limbo_cdp_enabled)
+		limbo_cdp_stale = true;
+}
+
+/**
+ * cqm_rebuild_rmids() - Rebuild the dirty RMIDs if the recorded state is stale.
+ * @first: True if the RMIDs have just been set up and none have been handed out.
+ *
+ * Rebuild the dirty RMIDs when the recorded state is stale or the CDP
+ * state changed. With @first, rebuild only when the recorded state is
+ * stale and CDP is not enabled: no allocatable RMID has been handed out,
+ * and if CDP is enabled no CDP mapping has been active yet. Record the
+ * CDP state the RMIDs are checked under either way.
+ */
+static void cqm_rebuild_rmids(bool first)
+{
+	bool cdp_enabled;
+	bool rebuild;
+
+	if (!IS_ENABLED(CONFIG_RESCTRL_RMID_DEPENDS_ON_CLOSID))
+		return;
+
+	cdp_enabled = limbo_cdp_enabled_any();
+
+	if (first)
+		rebuild = limbo_cdp_stale && !cdp_enabled;
+	else
+		rebuild = limbo_cdp_stale || cdp_enabled != limbo_cdp_enabled;
+
+	if (rebuild)
+		limbo_redirty_all();
+
+	limbo_cdp_enabled = cdp_enabled;
+	limbo_cdp_stale = false;
+}
+
 int setup_rmid_lru_list(void)
 {
 	struct rmid_entry *entry = NULL;
@@ -1067,8 +1180,10 @@ int setup_rmid_lru_list(void)
 	 * until resctrl_exit(). Note that the RMIDs in limbo stay in limbo
 	 * across an unmount and are checked again after the next mount.
 	 */
-	if (rmid_ptrs)
+	if (rmid_ptrs) {
+		cqm_rebuild_rmids(false);
 		return 0;
+	}
 
 	idx_limit = resctrl_arch_system_num_rmid_idx();
 	rmid_ptrs = kzalloc_objs(struct rmid_entry, idx_limit);
@@ -1092,6 +1207,8 @@ int setup_rmid_lru_list(void)
 					   RESCTRL_RESERVED_RMID);
 	entry = __rmid_entry(idx);
 	list_del(&entry->list);
+
+	cqm_rebuild_rmids(true);
 
 	return 0;
 }
