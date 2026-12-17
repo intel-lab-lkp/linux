@@ -9,6 +9,7 @@
 #include <linux/list.h>
 #include <linux/types.h>
 #include <linux/wait.h>
+#include <linux/workqueue.h>
 
 struct av1e_core;
 struct av1e_hfi_cmd_encode_frame_done;
@@ -140,6 +141,8 @@ struct av1e_session_ops {
  *	before buffers the FW may still access are freed.
  * @boot_id: core->boot_id the session was started on. After a reset the FW
  *	does not know the session, nor its fences.
+ * @drain_work: fails the core when a drain does not complete, restarted by
+ *	every frame the FW returns meanwhile.
  */
 struct av1e_session {
 	struct av1e_core *core;
@@ -158,6 +161,7 @@ struct av1e_session {
 	struct av1e_seq_hdr seq_hdr;
 	u32 last_fence_id;
 	u32 boot_id;
+	struct delayed_work drain_work;
 };
 
 void av1e_session_init(struct av1e_core *core, struct av1e_session *sess,

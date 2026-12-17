@@ -118,6 +118,7 @@ static int av1e_session_wait_fence(struct av1e_session *sess, u32 fence_id)
 	if (!ret) {
 		dev_err(core->dev, "timeout waiting for fence %u, completed %u\n", fence_id,
 			READ_ONCE(core->completed_fence_id));
+		av1e_core_fatal(core, "fence timeout");
 		return -ETIMEDOUT;
 	}
 
@@ -153,6 +154,7 @@ static int av1e_session_submit(struct av1e_session *sess, av1e_session_cmd_fn fn
 		mutex_lock(&core->lock);
 		if (!wait) {
 			dev_err(core->dev, "session %u: no free fence\n", sess->id);
+			av1e_core_fatal(core, "fence queue stuck");
 			ret = -ETIMEDOUT;
 			goto unlock;
 		}
@@ -190,6 +192,7 @@ static int av1e_session_submit(struct av1e_session *sess, av1e_session_cmd_fn fn
 	if (!ret_close) {
 		core->curr_sync_id = sync_id;
 		av1e_vpu_host_int_req(core);
+		av1e_core_kick_hang_check(core, false);
 	}
 
 	if (!ret)
@@ -666,6 +669,21 @@ err_free:
 	return ret;
 }
 
+/*
+ * The DRAIN response only comes after the frames before it, its fence is
+ * done long before. No response and no frame for the HW timeout: the FW hung.
+ */
+static void av1e_session_drain_work(struct work_struct *work)
+{
+	struct av1e_session *sess = container_of(to_delayed_work(work), struct av1e_session,
+						 drain_work);
+
+	if (av1e_session_get_state(sess) == AV1E_SESS_DRAINING && av1e_session_alive(sess)) {
+		dev_err(sess->core->dev, "session %u: no DRAIN response\n", sess->id);
+		av1e_core_fatal(sess->core, "drain timeout");
+	}
+}
+
 void av1e_session_init(struct av1e_core *core, struct av1e_session *sess,
 		       const struct av1e_session_ops *ops, void *priv)
 {
@@ -676,6 +694,7 @@ void av1e_session_init(struct av1e_core *core, struct av1e_session *sess,
 	sess->state = AV1E_SESS_INACTIVE;
 	INIT_LIST_HEAD(&sess->list);
 	init_waitqueue_head(&sess->state_wq);
+	INIT_DELAYED_WORK(&sess->drain_work, av1e_session_drain_work);
 }
 
 /* Allocate the session id and add the session to core->sessions */
@@ -715,6 +734,8 @@ void av1e_session_destroy(struct av1e_session *sess)
 
 	/* The IRQ thread may still be using the session it looked up */
 	synchronize_irq(core->irq);
+	/* Nothing finds the session now, the drain timeout cannot come back */
+	cancel_delayed_work_sync(&sess->drain_work);
 
 	ida_free(&core->sess_ida, sess->id);
 	sess->id = 0;
@@ -761,8 +782,10 @@ int av1e_session_start(struct av1e_session *sess)
 	if (state != AV1E_SESS_STARTED) {
 		dev_err(core->dev, "session %u: start failed, state %d\n", sess->id, state);
 		ret = -EIO;
-		if (state == AV1E_SESS_STARTING)
+		if (state == AV1E_SESS_STARTING) {
+			av1e_core_fatal(core, "no OPEN response");
 			ret = -ETIMEDOUT;
+		}
 		goto err_stop;
 	}
 
@@ -786,7 +809,7 @@ int av1e_session_stop(struct av1e_session *sess)
 {
 	struct av1e_core *core = sess->core;
 	enum av1e_session_state state;
-	bool fw_alive;
+	bool fw_alive, sent = false;
 	int ret = 0, i;
 
 	state = av1e_session_get_state(sess);
@@ -799,6 +822,7 @@ int av1e_session_stop(struct av1e_session *sess)
 
 		ret = av1e_session_submit(sess, av1e_session_cmd_stop, NULL);
 		if (!ret) {
+			sent = true;
 			/* A session error on the way does not end it, the CLOSE still comes */
 			wait_event_timeout(sess->state_wq,
 					   av1e_session_get_state(sess) == AV1E_SESS_STOPPED ||
@@ -810,10 +834,21 @@ int av1e_session_stop(struct av1e_session *sess)
 		state = av1e_session_get_state(sess);
 		if (state != AV1E_SESS_STOPPED) {
 			dev_err(core->dev, "session %u: stop failed, state %d\n", sess->id, state);
+			/*
+			 * The FW keeps the session either way, only a reset drops it.
+			 * A core reset and booted again since then has no such session.
+			 */
+			if ((state == AV1E_SESS_STOPPING || state == AV1E_SESS_ERROR) &&
+			    av1e_session_alive(sess))
+				av1e_core_fatal(core,
+						sent ? "no CLOSE response" : "CLOSE not sent");
 			if (!ret)
 				ret = -EIO;
 		}
 	}
+
+	/* Out of DRAINING, nothing arms the timeout again. Does not take core->lock */
+	cancel_delayed_work_sync(&sess->drain_work);
 
 	/*
 	 * The FW of a failed core may still be encoding, into buffers the
@@ -887,8 +922,13 @@ int av1e_session_drain(struct av1e_session *sess)
 
 	/* A stop, an error or the DRAIN response since then keeps its state */
 	spin_lock(&sess->core->sess_lock);
-	if (ret && sess->state == AV1E_SESS_DRAINING)
-		sess->state = prev;
+	if (sess->state == AV1E_SESS_DRAINING) {
+		if (ret)
+			sess->state = prev;
+		else
+			queue_delayed_work(system_freezable_wq, &sess->drain_work,
+					   msecs_to_jiffies(AV1E_SESS_TIMEOUT_MS));
+	}
 	spin_unlock(&sess->core->sess_lock);
 	if (ret)
 		wake_up_all(&sess->state_wq);
@@ -912,12 +952,14 @@ void av1e_session_process_fence(struct av1e_core *core)
 
 	if (sync_id > core->hfi.queue_info.max_dma_queue_entries) {
 		dev_err(core->dev, "invalid sync id %u\n", sync_id);
+		av1e_core_fatal(core, "sync buffer corrupt");
 		return;
 	}
 
 	if (fence != READ_ONCE(core->completed_fence_id)) {
 		dev_dbg(core->dev, "fence %u sync %u completed\n", fence, sync_id);
 		WRITE_ONCE(core->completed_fence_id, fence);
+		av1e_core_kick_hang_check(core, true);
 		wake_up_all(&core->fence_wq);
 	}
 }
@@ -1032,6 +1074,12 @@ void av1e_session_process_msg_pkt(struct av1e_core *core, struct av1e_hfi_pkt *p
 			dev_err(core->dev, "session %u: encode error 0x%x flags 0x%x tag %u\n",
 				sess_id, pkt->enc_frame_done.error_type, flags,
 				pkt->enc_frame_done.tag);
+		/* The FW is still working through the frames before the drain */
+		spin_lock(&core->sess_lock);
+		if (sess->state == AV1E_SESS_DRAINING)
+			mod_delayed_work(system_freezable_wq, &sess->drain_work,
+					 msecs_to_jiffies(AV1E_SESS_TIMEOUT_MS));
+		spin_unlock(&core->sess_lock);
 		if (sess->ops && sess->ops->frame_done)
 			sess->ops->frame_done(sess, &pkt->enc_frame_done, !ok);
 		/* The buffer is returned first, then a broken session fails */
@@ -1059,6 +1107,7 @@ void av1e_session_process_msg_pkt(struct av1e_core *core, struct av1e_hfi_pkt *p
 			av1e_session_error(sess);
 			break;
 		}
+		cancel_delayed_work(&sess->drain_work);
 		if (!av1e_session_transition(sess, AV1E_SESS_DRAINING, AV1E_SESS_DRAINED)) {
 			/* A stop ends the drain, the FW still answers it */
 			enum av1e_session_state state = av1e_session_get_state(sess);

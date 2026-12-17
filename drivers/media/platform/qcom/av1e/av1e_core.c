@@ -160,6 +160,8 @@ static void av1e_core_teardown(struct av1e_core *core, bool fw_alive)
 	int ret;
 
 	av1e_core_set_irq(core, false);
+	/* Does not take @lock */
+	cancel_delayed_work_sync(&core->hang_work);
 
 	if (fw_alive) {
 		av1e_core_vpu_deinit(core);
@@ -235,9 +237,58 @@ static void av1e_core_reset_work(struct work_struct *work)
 	av1e_core_reset_failed(container_of(work, struct av1e_core, reset_work));
 }
 
+static bool av1e_core_fw_idle(struct av1e_core *core)
+{
+	return READ_ONCE(core->last_fence_id) == READ_ONCE(core->completed_fence_id) ||
+	       READ_ONCE(core->state) != AV1E_CORE_INIT;
+}
+
+/*
+ * Nothing waits for an ENC_FRAME, a FW that stops with frames queued would
+ * leave the application blocked in DQBUF. Armed by av1e_core_kick_hang_check().
+ * This catches a FW that stops taking commands. One that took the frames and
+ * returns none is not caught, it may hold frames until more input or a DRAIN.
+ */
+static void av1e_core_hang_work(struct work_struct *work)
+{
+	struct av1e_core *core = container_of(to_delayed_work(work), struct av1e_core,
+					      hang_work);
+
+	if (!av1e_core_fw_idle(core))
+		av1e_core_fatal(core, "no fence completed");
+}
+
+/*
+ * Arm the hang check for a new submission, or restart it when a fence
+ * completed (@progress). Not under @lock, the IRQ thread calls it.
+ */
+void av1e_core_kick_hang_check(struct av1e_core *core, bool progress)
+{
+	unsigned long delay = msecs_to_jiffies(AV1E_SESS_TIMEOUT_MS);
+
+	if (READ_ONCE(core->state) != AV1E_CORE_INIT)
+		return;
+
+	/* The fence ids before the pending bit, pairs with the barrier below */
+	smp_mb();
+
+	if (!progress) {
+		queue_delayed_work(system_freezable_wq, &core->hang_work, delay);
+	} else if (av1e_core_fw_idle(core)) {
+		cancel_delayed_work(&core->hang_work);
+		/* A submission in between found the work still pending, arm it for that */
+		smp_mb();
+		if (!av1e_core_fw_idle(core))
+			mod_delayed_work(system_freezable_wq, &core->hang_work, delay);
+	} else {
+		mod_delayed_work(system_freezable_wq, &core->hang_work, delay);
+	}
+}
+
 void av1e_core_init_recovery(struct av1e_core *core)
 {
 	INIT_WORK(&core->reset_work, av1e_core_reset_work);
+	INIT_DELAYED_WORK(&core->hang_work, av1e_core_hang_work);
 }
 
 /*
@@ -341,6 +392,7 @@ void av1e_core_deinit(struct av1e_core *core)
 	 * does nothing. A failed core is reset as av1e_core_reset_work() would.
 	 */
 	av1e_core_set_irq(core, false);
+	cancel_delayed_work_sync(&core->hang_work);
 	state = cmpxchg(&core->state, AV1E_CORE_INIT, AV1E_CORE_DEINIT);
 	if (state == AV1E_CORE_ERROR)
 		av1e_core_reset(core);

@@ -220,6 +220,8 @@ struct av1e_soc_data {
  * @dead_bufs: buffers of sessions stopped while the FW had failed, it may
  *	still write to them. Freed once the core is reset, under @lock.
  * @reset_work: resets a core in AV1E_CORE_ERROR, queued by av1e_core_fatal().
+ * @hang_work: fails the core when no fence completes for the HW timeout
+ *	while submissions are outstanding.
  * @reset_window/@reset_count: resets in the current AV1E_RESET_WINDOW_MS,
  *	under @lock.
  * @gave_up: too many resets, the core is left off until the next probe.
@@ -267,6 +269,7 @@ struct av1e_core {
 	struct list_head dead_bufs;
 	u32 boot_id;
 	struct work_struct reset_work;
+	struct delayed_work hang_work;
 	unsigned long reset_window;
 	u32 reset_count;
 	bool gave_up;
@@ -277,5 +280,6 @@ void av1e_core_deinit(struct av1e_core *core);
 void av1e_core_fatal(struct av1e_core *core, const char *reason);
 void av1e_core_reset_failed(struct av1e_core *core);
 void av1e_core_init_recovery(struct av1e_core *core);
+void av1e_core_kick_hang_check(struct av1e_core *core, bool progress);
 
 #endif
