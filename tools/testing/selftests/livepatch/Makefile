@@ -6,6 +6,7 @@ TEST_PROGS_EXTENDED := functions.sh
 TEST_PROGS := \
 	test-livepatch.sh \
 	test-callbacks.sh \
+	test-cold.sh \
 	test-shadow-vars.sh \
 	test-state.sh \
 	test-ftrace.sh \
