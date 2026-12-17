@@ -1982,8 +1982,13 @@ static int intel_dp_sink_dsc_version_minor(const u8 dsc_dpcd[DP_DSC_RECEIVER_CAP
 		DP_DSC_MINOR_SHIFT;
 }
 
-static int intel_dp_get_slice_height(int vactive)
+static int intel_dp_get_slice_height(const struct intel_connector *connector,
+				     int vactive)
 {
+	int su_y_granularity = connector->dp.panel_replay_caps.su_support ?
+		connector->dp.panel_replay_caps.su_y_granularity :
+		(connector->dp.psr_caps.su_support ?
+		 connector->dp.psr_caps.su_y_granularity : 0);
 	int slice_height;
 
 	/*
@@ -1991,7 +1996,21 @@ static int intel_dp_get_slice_height(int vactive)
 	 * lines is an optimal slice height, but any size can be used as long as
 	 * vertical active integer multiple and maximum vertical slice count
 	 * requirements are met.
+	 *
+	 * When the sink supports PSR2 or Panel Replay selective update, prefer
+	 * a slice height divisible by the sink's SU Y granularity so that
+	 * psr2_granularity_check() does not reject selective update under DSC.
 	 */
+	if (su_y_granularity > 1 && vactive % su_y_granularity == 0) {
+		int step = (su_y_granularity & 1) ?
+			su_y_granularity * 2 : su_y_granularity;
+
+		for (slice_height = roundup(108, step); slice_height < vactive;
+		     slice_height += step)
+			if (vactive % slice_height == 0)
+				return slice_height;
+	}
+
 	for (slice_height = 108; slice_height <= vactive; slice_height += 2)
 		if (vactive % slice_height == 0)
 			return slice_height;
@@ -2020,7 +2039,7 @@ static int intel_dp_dsc_compute_params(const struct intel_connector *connector,
 	vdsc_cfg->rc_model_size = DSC_RC_MODEL_SIZE_CONST;
 	vdsc_cfg->pic_height = crtc_state->hw.adjusted_mode.crtc_vdisplay;
 
-	vdsc_cfg->slice_height = intel_dp_get_slice_height(vdsc_cfg->pic_height);
+	vdsc_cfg->slice_height = intel_dp_get_slice_height(connector, vdsc_cfg->pic_height);
 
 	ret = intel_dsc_compute_params(crtc_state);
 	if (ret)
