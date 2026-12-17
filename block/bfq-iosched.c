@@ -1202,7 +1202,8 @@ static int bfqq_process_refs(struct bfq_queue *bfqq)
 {
 	return bfqq->ref - bfqq->entity.allocated -
 		bfqq->entity.on_st_or_in_serv -
-		(bfqq->weight_counter != NULL) - bfqq->stable_ref;
+		!!bfqq->weight_counter - bfqq->stable_ref -
+		bfqq->stats_ref;
 }
 
 /* Empty burst list and add just bfqq (see comments on bfq_handle_burst) */
@@ -5601,6 +5602,7 @@ static void bfq_init_bfqq(struct bfq_data *bfqd, struct bfq_queue *bfqq,
 	INIT_HLIST_HEAD(&bfqq->woken_list);
 
 	bfqq->ref = 0;
+	bfqq->stats_ref = 0;
 	bfqq->bfqd = bfqd;
 
 	if (bic)
@@ -6284,10 +6286,30 @@ static void bfq_insert_request(struct blk_mq_hw_ctx *hctx, struct request *rq,
 	 * merge).
 	 */
 	cmd_flags = rq->cmd_flags;
+#ifdef CONFIG_BFQ_CGROUP_DEBUG
+	if (bfqq) {
+		/*
+		 * The request may complete as soon as the scheduler lock is
+		 * released. Keep the queue and bfqq alive while updating stats.
+		 */
+		bfqq->ref++;
+		bfqq->stats_ref++;
+		percpu_ref_get(&q->q_usage_counter);
+	}
+#endif
 	spin_unlock_irq(&bfqd->lock);
 
 	bfq_update_insert_stats(q, bfqq, idle_timer_disabled,
 				cmd_flags);
+#ifdef CONFIG_BFQ_CGROUP_DEBUG
+	if (bfqq) {
+		spin_lock_irq(&bfqd->lock);
+		bfqq->stats_ref--;
+		bfq_put_queue(bfqq);
+		spin_unlock_irq(&bfqd->lock);
+		blk_queue_exit(q);
+	}
+#endif
 }
 
 static void bfq_insert_requests(struct blk_mq_hw_ctx *hctx,

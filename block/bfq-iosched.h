@@ -248,6 +248,8 @@ struct bfq_queue {
 	int ref;
 	/* counter of references from other queues for delayed stable merge */
 	int stable_ref;
+	/* counter of temporary references held during stats updates */
+	int stats_ref;
 	/* parent bfq_data */
 	struct bfq_data *bfqd;
 
