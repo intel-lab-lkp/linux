@@ -10,7 +10,12 @@
 
 struct av1e_core;
 
+void av1e_vpu_host_int_req(struct av1e_core *core);
 void av1e_vpu_init_top_regs(struct av1e_core *core);
+void av1e_vpu_init_cmd_io_space(struct av1e_core *core);
+int av1e_vpu_init_vpu(struct av1e_core *core);
+int av1e_vpu_deinit_vpu(struct av1e_core *core);
+int av1e_vpu_get_vpu_info(struct av1e_core *core);
 int av1e_vpu_power_on(struct av1e_core *core);
 void av1e_vpu_power_off(struct av1e_core *core);
 

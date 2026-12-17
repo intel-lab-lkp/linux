@@ -17,16 +17,52 @@
 #include "av1e_hfi_queue.h"
 #include "av1e_vpu_common.h"
 
+/* Load the firmware and boot the VPU: INIT_VPU, then GET_VPU_INFO */
 static int av1e_core_vpu_init(struct av1e_core *core, const struct firmware *fw)
 {
+	int ret;
+
 	av1e_vpu_init_top_regs(core);
 
-	return av1e_fw_load(core, fw);
+	av1e_vpu_init_cmd_io_space(core);
+
+	ret = av1e_fw_load(core, fw);
+	if (ret)
+		return ret;
+
+	ret = av1e_vpu_init_vpu(core);
+	if (ret) {
+		dev_err(core->dev, "INIT_VPU failed %d\n", ret);
+		/* The VPU interrupts are already enabled */
+		goto err_deinit_vpu;
+	}
+
+	ret = av1e_vpu_get_vpu_info(core);
+	if (ret) {
+		dev_err(core->dev, "GET_VPU_INFO failed %d\n", ret);
+		goto err_deinit_vpu;
+	}
+
+	return 0;
+
+err_deinit_vpu:
+	av1e_vpu_deinit_vpu(core);
+	av1e_fw_unload(core);
+
+	return ret;
 }
 
+/*
+ * The firmware is always unloaded, even when DEINIT fails, so the TZ side is
+ * never left half torn down.
+ */
 static void av1e_core_vpu_deinit(struct av1e_core *core)
 {
 	int ret;
+
+	ret = av1e_vpu_deinit_vpu(core);
+	if (ret)
+		dev_err(core->dev, "VPU deinit failed %d\n", ret);
 
 	ret = av1e_fw_unload(core);
 	if (ret)

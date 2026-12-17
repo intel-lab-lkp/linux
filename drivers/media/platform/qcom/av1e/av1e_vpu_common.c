@@ -7,11 +7,14 @@
 
 #include <linux/bitfield.h>
 #include <linux/io.h>
+#include <linux/iopoll.h>
 
 #include "av1e_core.h"
 #include "av1e_resources.h"
 #include "av1e_vpu_common.h"
 #include "av1e_vpu_register_defines.h"
+
+#define AV1E_REG_POLL_TIMEOUT_US	(AV1E_REG_READ_SLEEP_US * AV1E_REG_READ_MAX_TRIES)
 
 static void __iomem *av1e_reg(struct av1e_core *core, u32 offset)
 {
@@ -21,6 +24,125 @@ static void __iomem *av1e_reg(struct av1e_core *core, u32 offset)
 		return core->ubwc_base + offset - AV1E_WRAPPER_TOP_AV1E_UBWC_RD_BASE;
 
 	return core->reg_base + offset;
+}
+
+/*
+ * Checks if VCPU is busy or free to accept a command, not VPU status.
+ */
+static bool av1e_vpu_is_vcpu_cmd_status_free(struct av1e_core *core)
+{
+	u32 val;
+	int ret;
+
+	ret = readl_poll_timeout(av1e_reg(core, AV1E_CONTROL_REG_VCPU_CMD_BUSY_STATUS), val,
+				 !(val & AV1E_CONTROL_REG_VCPU_CMD_BUSY_STATUS_BMSK),
+				 AV1E_REG_READ_SLEEP_US, AV1E_REG_POLL_TIMEOUT_US);
+	if (ret) {
+		dev_err(core->dev, "VCPU CMD status busy (0x%x)\n", val);
+		return false;
+	}
+
+	return true;
+}
+
+/*
+ * Checks if the command written executed successfully, returns the failure
+ * reason otherwise.
+ */
+static bool av1e_vpu_is_cmd_succeeded(struct av1e_core *core, u32 *fail_reason)
+{
+	u32 val;
+
+	val = readl(av1e_reg(core, AV1E_CMD_COMMON_RET_SUCCESS));
+	if (!(val & AV1E_CMD_COMMON_RET_SUCCESS_RUN_CMD_STATUS_BMSK)) {
+		*fail_reason = readl(av1e_reg(core, AV1E_CMD_COMMON_RET_FAIL_REASON));
+		return false;
+	}
+
+	return true;
+}
+
+static void av1e_vpu_int_enable(struct av1e_core *core)
+{
+	u32 val;
+
+	val = readl(av1e_reg(core, AV1E_CONTROL_REG_VPU_VINT_ENABLE));
+	val |= AV1E_CONTROL_REG_VPU_VINT_ENABLE_CMD_DONE_BMSK;
+	writel(val, av1e_reg(core, AV1E_CONTROL_REG_VPU_VINT_ENABLE));
+}
+
+static void av1e_vpu_int_disable(struct av1e_core *core)
+{
+	u32 val;
+
+	val = readl(av1e_reg(core, AV1E_CONTROL_REG_VPU_VINT_ENABLE));
+	val &= ~AV1E_CONTROL_REG_VPU_VINT_ENABLE_CMD_DONE_BMSK;
+	writel(val, av1e_reg(core, AV1E_CONTROL_REG_VPU_VINT_ENABLE));
+}
+
+static void av1e_vpu_int_mask(struct av1e_core *core)
+{
+	u32 val;
+
+	val = readl(av1e_reg(core, AV1E_TOP_AV1E_IRQ_MASK));
+	val &= ~AV1E_TOP_AV1E_IRQ_MASK_WAVE6VPU_MASK_BMSK;
+	writel(val, av1e_reg(core, AV1E_TOP_AV1E_IRQ_MASK));
+}
+
+static void av1e_vpu_int_unmask(struct av1e_core *core)
+{
+	u32 val;
+
+	val = readl(av1e_reg(core, AV1E_TOP_AV1E_IRQ_MASK));
+	val |= AV1E_TOP_AV1E_IRQ_MASK_WAVE6VPU_MASK_BMSK;
+	writel(val, av1e_reg(core, AV1E_TOP_AV1E_IRQ_MASK));
+}
+
+static void av1e_vpu_int_clear(struct av1e_core *core)
+{
+	u32 val;
+
+	writel(AV1E_TOP_AV1E_IRQ_CLR_WAVE6VPU_CLR_BMSK, av1e_reg(core, AV1E_TOP_AV1E_IRQ_CLR));
+	writel(AV1E_TOP_AV1E_IRQ_CMD_CLR_BMSK, av1e_reg(core, AV1E_TOP_AV1E_IRQ_CMD));
+	writel(0, av1e_reg(core, AV1E_TOP_AV1E_IRQ_CLR));
+
+	val = readl(av1e_reg(core, AV1E_CONTROL_REG_VPU_VINT_REASON_CLR));
+	val |= AV1E_CONTROL_REG_VPU_VINT_REASON_CLR_CMD_DONE_BMSK;
+	writel(val, av1e_reg(core, AV1E_CONTROL_REG_VPU_VINT_REASON_CLR));
+
+	writel(AV1E_CONTROL_REG_VPU_VINT_CLEAR_VINTCLR_BMSK,
+	       av1e_reg(core, AV1E_CONTROL_REG_VPU_VINT_CLEAR));
+}
+
+/*
+ * Soft reset of VPU and V-CPU through the AON NOC reset handshake, before the
+ * block is powered down.
+ */
+static int av1e_vpu_soft_reset(struct av1e_core *core)
+{
+	u32 ack_sel = AV1E_NOC_AV1E_AON_NOC_RESET_REQ_LOW_AV1E_ACKSEL_BMSK;
+	u32 rst_req = AV1E_NOC_AV1E_AON_NOC_RESET_REQ_LOW_AV1E_RSTREQ_BMSK;
+	u32 val;
+	int ret;
+
+	writel(ack_sel, av1e_reg(core, AV1E_NOC_AV1E_AON_NOC_RESET_REQ_LOW));
+	writel(rst_req | ack_sel, av1e_reg(core, AV1E_NOC_AV1E_AON_NOC_RESET_REQ_LOW));
+
+	ret = readl_poll_timeout(av1e_reg(core, AV1E_NOC_AV1E_AON_NOC_RESET_ACK_LOW), val,
+				 val & AV1E_NOC_AV1E_AON_NOC_RESET_ACK_LOW_AV1E_RSTACK_BMSK,
+				 AV1E_REG_READ_SLEEP_US, AV1E_REG_POLL_TIMEOUT_US);
+	if (ret)
+		dev_err(core->dev, "failed to get reset ack for soft reset\n");
+
+	writel(ack_sel, av1e_reg(core, AV1E_NOC_AV1E_AON_NOC_RESET_REQ_LOW));
+	writel(0, av1e_reg(core, AV1E_NOC_AV1E_AON_NOC_RESET_REQ_LOW));
+
+	return ret;
+}
+
+void av1e_vpu_host_int_req(struct av1e_core *core)
+{
+	writel(0x1, av1e_reg(core, AV1E_CONTROL_REG_VPU_HOST_INT_REQ));
 }
 
 void av1e_vpu_init_top_regs(struct av1e_core *core)
@@ -53,6 +175,159 @@ void av1e_vpu_init_top_regs(struct av1e_core *core)
 		readl(av1e_reg(core, AV1E_TOP_AV1E_IRQ_STATUS)),
 		readl(av1e_reg(core, AV1E_TOP_AV1E_AXI_BURST_BREAKUP)),
 		readl(av1e_reg(core, AV1E_TOP_AV1E_NOC_CFG)));
+}
+
+/*
+ * Initialize command IO space (0x200 - 0x5ff of the VPU register space).
+ */
+void av1e_vpu_init_cmd_io_space(struct av1e_core *core)
+{
+	static const u32 regs[] = {
+		AV1E_CMD_COMMON_COMMAND,
+		AV1E_CMD_COMMON_CMD_OPTION,
+		AV1E_CMD_COMMON_RET_SUCCESS,
+		AV1E_CMD_COMMON_RET_FAIL_REASON,
+		AV1E_CMD_COMMON_CMD_INSTANCE_INFO,
+		AV1E_INIT_VPU_CMD_INIT_HW_OPTION,
+		AV1E_INIT_VPU_CMD_INIT_QTABLE_BASE,
+		AV1E_INIT_VPU_CMD_INIT_SFR_BASE,
+		AV1E_GET_VPU_INFO_RET_FW_VERSION,
+		AV1E_GET_VPU_INFO_RET_PRODUCT_NAME,
+		AV1E_GET_VPU_INFO_RET_PRODUCT_VERSION,
+		AV1E_GET_VPU_INFO_RET_STD_DEF0,
+		AV1E_GET_VPU_INFO_RET_STD_DEF1,
+		AV1E_GET_VPU_INFO_RET_CONF_FEATURE,
+		AV1E_GET_VPU_INFO_RET_CONF_DATE,
+		AV1E_GET_VPU_INFO_RET_CONF_REVISION,
+		AV1E_GET_VPU_INFO_RET_CONF_TYPE,
+		AV1E_GET_VPU_INFO_RET_PRODUCT_ID,
+		AV1E_GET_VPU_INFO_RET_CUSTOMER_ID,
+	};
+	u32 i;
+
+	for (i = 0; i < ARRAY_SIZE(regs); i++)
+		writel(0x0, av1e_reg(core, regs[i]));
+}
+
+/* Program the queue table and SFR base of the boot commands */
+static void av1e_vpu_set_qtable_sfr_base(struct av1e_core *core)
+{
+	writel(0x0, av1e_reg(core, AV1E_CONTROL_REG_VPU_REMAP_CTRL));
+	writel(0x0, av1e_reg(core, AV1E_INIT_VPU_CMD_INIT_HW_OPTION));
+	writel(core->hfi.alloc_daddr, av1e_reg(core, AV1E_INIT_VPU_CMD_INIT_QTABLE_BASE));
+	writel(core->hfi.sfr_buffer.engine_addr, av1e_reg(core, AV1E_INIT_VPU_CMD_INIT_SFR_BASE));
+}
+
+/*
+ * Common tail of the register commands: wait for the VCPU to consume the
+ * command, then check RET_SUCCESS.
+ */
+static int av1e_vpu_wait_cmd_done(struct av1e_core *core, const char *name)
+{
+	u32 fail_reason = 0;
+
+	if (!av1e_vpu_is_vcpu_cmd_status_free(core)) {
+		dev_err(core->dev, "VCPU didn't consume %s cmd\n", name);
+		return -EBUSY;
+	}
+
+	if (!av1e_vpu_is_cmd_succeeded(core, &fail_reason)) {
+		dev_err(core->dev, "%s failed, fail reason 0x%x\n", name, fail_reason);
+		return -EIO;
+	}
+
+	return 0;
+}
+
+/* INIT_VPU boots the VCPU after the PIL load */
+int av1e_vpu_init_vpu(struct av1e_core *core)
+{
+	int ret;
+
+	av1e_vpu_set_qtable_sfr_base(core);
+	av1e_vpu_int_unmask(core);
+	av1e_vpu_int_enable(core);
+
+	if (!av1e_vpu_is_vcpu_cmd_status_free(core)) {
+		dev_err(core->dev, "VCPU not free to accept INIT_VPU cmd\n");
+		return -EBUSY;
+	}
+
+	writel(0x1, av1e_reg(core, AV1E_CONTROL_REG_VCPU_CMD_BUSY_STATUS));
+	writel(AV1E_HWIO_INIT_VPU_CMD, av1e_reg(core, AV1E_CMD_COMMON_COMMAND));
+	/* Cleared again right before the core start */
+	writel(0x0, av1e_reg(core, AV1E_CONTROL_REG_VPU_REMAP_CTRL));
+	writel(0x1, av1e_reg(core, AV1E_CONTROL_REG_VPU_REMAP_CORE_START));
+
+	ret = av1e_vpu_wait_cmd_done(core, "INIT_VPU");
+	if (ret)
+		return ret;
+
+	/* core->vpu_info is filled from GET_VPU_INFO, these are only logged */
+	dev_dbg(core->dev, "INIT_VPU product 0x%x/0x%x conf date 0x%x rev 0x%x type 0x%x\n",
+		readl(av1e_reg(core, AV1E_CONTROL_REG_RET_PRODUCT_NAME)) &
+		AV1E_CONTROL_REG_RET_PRODUCT_NAME_BMSK,
+		readl(av1e_reg(core, AV1E_CONTROL_REG_RET_PRODUCT_VERSION)) &
+		AV1E_CONTROL_REG_RET_PRODUCT_VERSION_BMSK,
+		readl(av1e_reg(core, AV1E_CONTROL_REG_RET_CONF_DATE)),
+		readl(av1e_reg(core, AV1E_CONTROL_REG_RET_CONF_REVISION)),
+		readl(av1e_reg(core, AV1E_CONTROL_REG_RET_CONF_TYPE)));
+	dev_dbg(core->dev, "VCORE0_CFG 0x%x VCORE_PRESENT 0x%x UART status 0x%x tx 0x%x\n",
+		readl(av1e_reg(core, AV1E_CONTROL_REG_RET_VCORE0_CFG)),
+		readl(av1e_reg(core, AV1E_CONTROL_REG_VPU_RET_VCORE_PRESENT)),
+		readl(av1e_reg(core, AV1E_CONTROL_REG_VPU_DBG_SW_UART_STATUS)),
+		readl(av1e_reg(core, AV1E_CONTROL_REG_VPU_DBG_SW_UART_TX)));
+
+	return 0;
+}
+
+int av1e_vpu_deinit_vpu(struct av1e_core *core)
+{
+	av1e_vpu_int_clear(core);
+	av1e_vpu_int_disable(core);
+	av1e_vpu_int_mask(core);
+
+	return av1e_vpu_soft_reset(core);
+}
+
+int av1e_vpu_get_vpu_info(struct av1e_core *core)
+{
+	struct av1e_vpu_info *info = &core->vpu_info;
+	int ret;
+
+	if (!av1e_vpu_is_vcpu_cmd_status_free(core)) {
+		dev_err(core->dev, "VCPU not free to send GET_VPU_INFO cmd\n");
+		return -EBUSY;
+	}
+
+	writel(0x1, av1e_reg(core, AV1E_CONTROL_REG_VCPU_CMD_BUSY_STATUS));
+	writel(0x0, av1e_reg(core, AV1E_CMD_COMMON_CMD_INSTANCE_INFO));
+	writel(0x0, av1e_reg(core, AV1E_CMD_COMMON_CMD_OPTION));
+	writel(AV1E_HWIO_GET_VPU_INFO_CMD, av1e_reg(core, AV1E_CMD_COMMON_COMMAND));
+	av1e_vpu_host_int_req(core);
+
+	ret = av1e_vpu_wait_cmd_done(core, "GET_VPU_INFO");
+	if (ret)
+		return ret;
+
+	info->fw_version = readl(av1e_reg(core, AV1E_GET_VPU_INFO_RET_FW_VERSION));
+	info->product_name = readl(av1e_reg(core, AV1E_GET_VPU_INFO_RET_PRODUCT_NAME)) &
+			     AV1E_GET_VPU_INFO_RET_PRODUCT_NAME_BMSK;
+	info->product_version = readl(av1e_reg(core, AV1E_GET_VPU_INFO_RET_PRODUCT_VERSION)) &
+				AV1E_GET_VPU_INFO_RET_PRODUCT_VERSION_BMSK;
+	info->conf_feature = readl(av1e_reg(core, AV1E_GET_VPU_INFO_RET_CONF_FEATURE));
+	info->conf_date = readl(av1e_reg(core, AV1E_GET_VPU_INFO_RET_CONF_DATE));
+	info->conf_revision = readl(av1e_reg(core, AV1E_GET_VPU_INFO_RET_CONF_REVISION));
+	info->conf_type = readl(av1e_reg(core, AV1E_GET_VPU_INFO_RET_CONF_TYPE));
+	info->product_id = readl(av1e_reg(core, AV1E_GET_VPU_INFO_RET_PRODUCT_ID));
+	info->customer_id = readl(av1e_reg(core, AV1E_GET_VPU_INFO_RET_CUSTOMER_ID));
+
+	dev_info(core->dev,
+		 "fw version 0x%x product 0x%x/0x%x conf feature 0x%x date 0x%x rev 0x%x type 0x%x\n",
+		 info->fw_version, info->product_name, info->product_version,
+		 info->conf_feature, info->conf_date, info->conf_revision, info->conf_type);
+
+	return 0;
 }
 
 /*

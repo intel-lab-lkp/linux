@@ -72,6 +72,15 @@ struct av1e_hfi_data {
 /* struct av1e_vpu_info - VPU identification read at boot, kept for logging */
 struct av1e_vpu_info {
 	u32 hw_version;
+	u32 fw_version;
+	u32 product_name;
+	u32 product_version;
+	u32 conf_feature;
+	u32 conf_date;
+	u32 conf_revision;
+	u32 conf_type;
+	u32 product_id;
+	u32 customer_id;
 };
 
 /* Clocks, named in av1e_clk_names[] */
