@@ -521,14 +521,22 @@ static void assign_requested_resources_sorted(struct list_head *head,
 	}
 }
 
-static unsigned long pci_fail_res_type_mask(struct list_head *fail_head)
+static unsigned long pci_fail_res_type_mask(struct list_head *fail_head,
+					    bool required_only)
 {
 	struct pci_dev_resource *fail_res;
 	unsigned long mask = 0;
 
 	/* Check failed type */
-	list_for_each_entry(fail_res, fail_head, list)
+	list_for_each_entry(fail_res, fail_head, list) {
+		int idx = pci_resource_num(fail_res->dev, fail_res->res);
+
+		if (required_only &&
+		    pci_resource_is_optional(fail_res->dev, idx))
+			continue;
+
 		mask |= fail_res->flags;
+	}
 
 	/*
 	 * One pref failed resource will set IORESOURCE_MEM, as we can
@@ -617,6 +625,7 @@ static void __assign_resources_sorted(struct list_head *head,
 	struct pci_dev *dev;
 	unsigned long fail_type;
 	resource_size_t align;
+	bool realloc_applied = true;
 
 	if (!realloc_head)
 		realloc_head = &dummy_head;
@@ -630,6 +639,7 @@ static void __assign_resources_sorted(struct list_head *head,
 		if (pci_dev_res_add_to_list(&save_head, dev_res->dev,
 					    dev_res->res, 0, 0)) {
 			pci_dev_res_free_list(&save_head);
+			realloc_applied = false;
 			goto assign;
 		}
 	}
@@ -688,35 +698,58 @@ assign:
 		goto out;
 	}
 
-	/* Without realloc_head and only optional fails, nothing more to do. */
-	if (!pci_required_resource_failed(&local_fail_head, 0) &&
-	    list_empty(realloc_head)) {
-		list_for_each_entry(save_res, &save_head, list) {
-			struct resource *res = save_res->res;
+	/*
+	 * Restore unassigned resources before inspecting failures so
+	 * purely optional bridge windows (size0 == 0, add_size > 0) return
+	 * to size 0 and pci_resource_is_optional() classifies them properly.
+	 */
+	list_for_each_entry_safe(save_res, tmp_res, &save_head, list) {
+		res = save_res->res;
 
-			if (resource_assigned(res))
-				continue;
+		if (resource_assigned(res))
+			continue;
 
-			pci_dev_res_restore(save_res);
-		}
+		pci_dev_res_restore(save_res);
+		list_del(&save_res->list);
+		kfree(save_res);
+	}
+
+	/*
+	 * When pass 1 already applied realloc_head and only optional
+	 * resources failed, all required resources succeeded and optional
+	 * resources were already tried in descending alignment order.
+	 */
+	if (realloc_applied &&
+	    !pci_required_resource_failed(&local_fail_head, 0)) {
+		list_for_each_entry(dev_res, head, list)
+			pci_dev_res_remove_from_list(realloc_head,
+						     dev_res->res);
 		pci_dev_res_free_list(&local_fail_head);
 		pci_dev_res_free_list(&save_head);
 		goto out;
 	}
 
 	/* Check failed type */
-	fail_type = pci_fail_res_type_mask(&local_fail_head);
+	fail_type = pci_fail_res_type_mask(&local_fail_head, realloc_applied);
 	/* Remove not need to be released assigned res from head list etc */
 	list_for_each_entry_safe(dev_res, tmp_res, head, list) {
 		res = dev_res->res;
 
-		if (resource_assigned(res) &&
-		    !pci_need_to_release(fail_type, res)) {
-			/* Remove it from realloc_head list */
-			pci_dev_res_remove_from_list(realloc_head, res);
-			pci_dev_res_remove_from_list(&save_head, res);
-			list_del(&dev_res->list);
-			kfree(dev_res);
+		if (resource_assigned(res)) {
+			if (!pci_need_to_release(fail_type, res)) {
+				/* Remove it from realloc_head list */
+				pci_dev_res_remove_from_list(realloc_head, res);
+				pci_dev_res_remove_from_list(&save_head, res);
+				list_del(&dev_res->list);
+				kfree(dev_res);
+			}
+		} else if (realloc_applied &&
+			   !(res->flags & fail_type &
+			     (IORESOURCE_IO | IORESOURCE_MEM))) {
+			int idx = pci_resource_num(dev_res->dev, res);
+
+			if (pci_resource_is_optional(dev_res->dev, idx))
+				pci_dev_res_remove_from_list(realloc_head, res);
 		}
 	}
 
