@@ -2,7 +2,7 @@
 /*
  * Read-only fan monitoring for the HONOR FMI-XX.
  *
- * The firmware-provided \GFNS ACPI method accepts a three-byte buffer.
+ * The firmware-provided \GFNS ACPI method accepts a four-byte buffer.
  * Byte 2 selects fan 0 or 1. It returns a status byte followed by a
  * little-endian 16-bit fan speed in RPM. The method owns all Embedded
  * Controller access and serialization; this driver deliberately exposes no
@@ -16,6 +16,8 @@
 #include <linux/module.h>
 #include <linux/platform_device.h>
 
+/* Some firmware versions read bytes 2 and 3 of the argument as one field */
+#define HONOR_FMI_GFNS_ARG_SIZE		4
 #define HONOR_FMI_GFNS_RESULT_SIZE	3
 
 struct honor_fmi_data {
@@ -39,7 +41,7 @@ static int honor_fmi_read_rpm(struct honor_fmi_data *data, int channel,
 	union acpi_object input = {
 		.buffer = {
 			.type = ACPI_TYPE_BUFFER,
-			.length = 3,
+			.length = HONOR_FMI_GFNS_ARG_SIZE,
 		},
 	};
 	struct acpi_object_list arguments = {
@@ -48,7 +50,7 @@ static int honor_fmi_read_rpm(struct honor_fmi_data *data, int channel,
 	};
 	struct acpi_buffer output = { ACPI_ALLOCATE_BUFFER, NULL };
 	union acpi_object *result;
-	u8 input_bytes[3] = { 0, 0, channel };
+	u8 input_bytes[HONOR_FMI_GFNS_ARG_SIZE] = { 0, 0, channel };
 	acpi_status status;
 	int ret = 0;
 
