@@ -333,6 +333,8 @@
 
 		interrupt-parent = <&gic>;
 		interrupts = <GIC_SHARED 22 IRQ_TYPE_LEVEL_HIGH>;
+
+		imod-interval-ns = <0>;
 	};
 
 	gic: interrupt-controller@1fbc0000 {
