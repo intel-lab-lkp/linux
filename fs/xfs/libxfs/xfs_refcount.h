@@ -6,6 +6,8 @@
 #ifndef __XFS_REFCOUNT_H__
 #define __XFS_REFCOUNT_H__
 
+#include "xfs_types.h"
+
 struct xfs_trans;
 struct xfs_mount;
 struct xfs_perag;
@@ -87,6 +89,23 @@ int xfs_rtrefcount_finish_one(struct xfs_trans *tp,
 		struct xfs_refcount_intent *ri, struct xfs_btree_cur **pcur);
 
 extern int xfs_refcount_find_shared(struct xfs_btree_cur *cur,
+		xfs_agblock_t agbno, xfs_extlen_t aglen, xfs_agblock_t *fbno,
+		xfs_extlen_t *flen, bool find_end_of_shared);
+
+/*
+ * Cached position for a sequence of shared-extent queries on one refcount
+ * cursor.  A zeroed state makes xfs_refcount_find_shared_walk() behave like a
+ * single one-shot lookup; a caller that walks a range keeps it between calls.
+ */
+struct xfs_refcount_walk {
+	struct xfs_btree_cur		*cur;
+	struct xfs_refcount_irec	rc_cur;
+	xfs_agblock_t			consumed_end;
+	bool				positioned;
+	bool				eof_shared;
+};
+
+int xfs_refcount_find_shared_walk(struct xfs_refcount_walk *walk,
 		xfs_agblock_t agbno, xfs_extlen_t aglen, xfs_agblock_t *fbno,
 		xfs_extlen_t *flen, bool find_end_of_shared);
 
