@@ -622,11 +622,14 @@ static inline unsigned int xe_sg_segment_size(struct device *dev)
 /**
  * struct xe_bo_shrink_flags - flags governing the shrink behaviour.
  * @purge: Only purging allowed. Don't shrink if bo not purgeable.
- * @writeback: Attempt to immediately move content to swap.
+ * @may_writeback: Writeback is allowed. Backup may then dip into the
+ * kernel reserves, but only with writeback. See struct ttm_backup_flags.
+ * @force_writeback: Attempt to immediately move content to swap.
  */
 struct xe_bo_shrink_flags {
 	u32 purge : 1;
-	u32 writeback : 1;
+	u32 may_writeback : 1;
+	u32 force_writeback : 1;
 };
 
 void xe_bo_bump_lru_locked(struct xe_bo *bo);

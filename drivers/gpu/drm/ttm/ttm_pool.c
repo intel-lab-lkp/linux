@@ -1181,7 +1181,8 @@ static void ttm_pool_restore_abort(struct ttm_tt *tt)
  * If backup of a page fails for whatever reason, @ttm will still be
  * partially backed up, retaining those pages for which backup fails.
  * In that case, this function can be retried, possibly after freeing up
- * memory resources.
+ * memory resources. Backup only dips into the kernel reserves while
+ * requesting writeback, and only if @flags->may_writeback is set.
  *
  * Return: Number of pages actually backed up or freed, or negative
  * error code on error.
@@ -1290,7 +1291,9 @@ long ttm_pool_backup(struct ttm_pool *pool, struct ttm_tt *tt,
 	else
 		gfp = GFP_HIGHUSER;
 
-	alloc_gfp = GFP_KERNEL | __GFP_HIGH | __GFP_NOWARN | __GFP_RETRY_MAYFAIL;
+	/* Don't dip into kernel reserves unless @flags->may_writeback is set. */
+	alloc_gfp = GFP_KERNEL | __GFP_HIGH | __GFP_NOWARN |
+		    __GFP_RETRY_MAYFAIL | __GFP_NOMEMALLOC;
 
 	num_pages = tt->num_pages;
 
@@ -1314,13 +1317,7 @@ long ttm_pool_backup(struct ttm_pool *pool, struct ttm_tt *tt,
 		order = ttm_pool_page_order(pool, page);
 		npages = 1UL << order;
 
-		/*
-		 * We don't allow dipping kernel reserves for high order backup
-		 */
-		if (order)
-			alloc_gfp |= __GFP_NOMEMALLOC;
-		else
-			alloc_gfp &= ~__GFP_NOMEMALLOC;
+		alloc_gfp |= __GFP_NOMEMALLOC;
 
 		/*
 		 * Back up the compound atomically at its native order. If
@@ -1330,10 +1327,23 @@ long ttm_pool_backup(struct ttm_pool *pool, struct ttm_tt *tt,
 		if (unlikely(i + npages > num_pages))
 			break;
 
-		handle = ttm_backup_backup_folio(backup, page_folio(page),
-						 order, flags->writeback, i,
-						 gfp, alloc_gfp,
-						 &nr_backed);
+retry:
+		/*
+		 * Dipping into the kernel reserves implies writeback, so the
+		 * folio doesn't just add to the memory pressure.
+		 */
+		handle = ttm_backup_backup_folio(backup, page_folio(page), order,
+						 flags->force_writeback ||
+						 !(alloc_gfp & __GFP_NOMEMALLOC),
+						 i, gfp, alloc_gfp, &nr_backed);
+		/* Only order-0 pages are allowed to dip into reserves. */
+		if (unlikely(handle == -ENOMEM && !order &&
+			     (alloc_gfp & __GFP_NOMEMALLOC) &&
+			     flags->may_writeback)) {
+			alloc_gfp &= ~__GFP_NOMEMALLOC;
+			goto retry;
+		}
+
 		/*
 		 * Zero progress on this compound (whether order 0 or a
 		 * high-order compound that failed before backing up even

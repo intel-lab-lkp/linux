@@ -315,12 +315,16 @@ unsigned long ttm_tt_pages_limit(void);
 /**
  * struct ttm_backup_flags - Flags to govern backup behaviour.
  * @purge: Free pages without backing up. Bypass pools.
- * @writeback: Attempt to copy contents directly to swap space, even
+ * @may_writeback: Writeback is allowed. Backup may then dip into the
+ * kernel reserves, but only while requesting writeback of the resulting
+ * dirty shmem pages. If not set, kernel reserves are never used.
+ * @force_writeback: Attempt to copy contents directly to swap space, even
  * if that means blocking on writes to external memory.
  */
 struct ttm_backup_flags {
 	u32 purge : 1;
-	u32 writeback : 1;
+	u32 may_writeback : 1;
+	u32 force_writeback : 1;
 };
 
 long ttm_tt_backup(struct ttm_device *bdev, struct ttm_tt *tt,
