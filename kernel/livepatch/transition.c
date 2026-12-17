@@ -8,6 +8,7 @@
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
 #include <linux/cpu.h>
+#include <linux/export.h>
 #include <linux/stacktrace.h>
 #include <linux/static_call.h>
 #include "core.h"
@@ -29,10 +30,12 @@ static unsigned int klp_signals_cnt;
 
 /*
  * When a livepatch is in progress, enable klp stack checking in
- * schedule().  This helps CPU-bound kthreads get patched.
+ * schedule() and freezer entry points.  This helps CPU-bound kthreads
+ * get patched.
  */
 
 DEFINE_STATIC_KEY_FALSE(klp_sched_try_switch_key);
+EXPORT_SYMBOL(klp_sched_try_switch_key);
 
 static void klp_resched_enable(void)
 {
@@ -411,12 +414,11 @@ static bool klp_try_switch_task(struct task_struct *task)
 void __klp_sched_try_switch(void)
 {
 	/*
-	 * This function is called from __schedule() while a context switch is
-	 * about to happen. Preemption is already disabled and klp_mutex
-	 * can't be acquired.
+	 * This function is called from __schedule() and __klp_try_to_freeze()
+	 * with preemption disabled, where klp_mutex can't be acquired.
 	 * Disabled preemption is used to prevent racing with other callers of
 	 * klp_try_switch_task(). Thanks to task_call_func() they won't be
-	 * able to switch to this task while it's running.
+	 * able to switch this task while it's running.
 	 */
 	lockdep_assert_preemption_disabled();
 
@@ -443,6 +445,19 @@ void __klp_sched_try_switch(void)
 
 	klp_try_switch_task(current);
 }
+
+void __klp_try_to_freeze(void)
+{
+	guard(preempt)();
+	/*
+	 * Re-check after disabling preemption in case this task was preempted
+	 * past the inline static branch during a previous transition and
+	 * resumed before klp_resched_enable() in a subsequent one.
+	 */
+	if (static_branch_unlikely(&klp_sched_try_switch_key))
+		__klp_sched_try_switch();
+}
+EXPORT_SYMBOL(__klp_try_to_freeze);
 
 /*
  * Sends a fake signal to all non-kthread tasks with TIF_PATCH_PENDING set,

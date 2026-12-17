@@ -24,6 +24,7 @@
 #include <linux/mutex.h>
 #include <linux/slab.h>
 #include <linux/freezer.h>
+#include <linux/livepatch_sched.h>
 #include <linux/ptrace.h>
 #include <linux/uaccess.h>
 #include <linux/numa.h>
@@ -197,6 +198,8 @@ bool kthread_freezable_should_stop(bool *was_frozen)
 	bool frozen = false;
 
 	might_sleep();
+
+	klp_try_to_freeze();
 
 	if (unlikely(freezing(current)))
 		frozen = __refrigerator(true);
