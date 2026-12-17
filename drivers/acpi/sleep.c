@@ -95,6 +95,8 @@ bool acpi_sleep_state_supported(u8 sleep_state)
 			&& acpi_gbl_FADT.sleep_status.address));
 }
 
+static bool s5_poweroff_pegp;
+
 #ifdef CONFIG_ACPI_SLEEP
 static u32 acpi_target_sleep_state = ACPI_STATE_S0;
 
@@ -170,6 +172,12 @@ bool acpi_sleep_default_s3;
 static int __init init_default_s3(const struct dmi_system_id *d)
 {
 	acpi_sleep_default_s3 = true;
+	return 0;
+}
+
+static int __init init_s5_poweroff_pegp(const struct dmi_system_id *d)
+{
+	s5_poweroff_pegp = true;
 	return 0;
 }
 
@@ -405,6 +413,19 @@ static const struct dmi_system_id acpisleep_dmi_table[] __initconst = {
 	.matches = {
 		DMI_MATCH(DMI_SYS_VENDOR, "LENOVO"),
 		DMI_MATCH(DMI_PRODUCT_NAME, "20GGA00L00"),
+		},
+	},
+	/*
+	 * https://bugzilla.kernel.org/show_bug.cgi?id=222445
+	 * HP OMEN 16-ap0xxx (board 8E35) leaves the NVIDIA dGPU rail powered
+	 * on S5 shutdown unless \_SB.PCI0.GPP0.PG00._OFF is evaluated.
+	 */
+	{
+	.callback = init_s5_poweroff_pegp,
+	.ident = "HP OMEN 16-ap0xxx (8E35)",
+	.matches = {
+		DMI_MATCH(DMI_SYS_VENDOR, "HP"),
+		DMI_MATCH(DMI_BOARD_NAME, "8E35"),
 		},
 	},
 	{},
@@ -1097,6 +1118,22 @@ static int acpi_power_off_prepare(struct sys_off_data *data)
 	return NOTIFY_DONE;
 }
 
+static int acpi_s5_poweroff_pegp(struct sys_off_data *data)
+{
+	acpi_handle handle;
+	acpi_status status;
+
+	if (ACPI_FAILURE(acpi_get_handle(NULL, "\\_SB.PCI0.GPP0.PG00._OFF",
+					 &handle)))
+		return NOTIFY_DONE;
+
+	status = acpi_evaluate_object(handle, NULL, NULL, NULL);
+	if (ACPI_FAILURE(status))
+		pr_warn("Failed to power off PEGP before S5: %s\n",
+			acpi_format_exception(status));
+	return NOTIFY_DONE;
+}
+
 static int acpi_power_off(struct sys_off_data *data)
 {
 	/* acpi_sleep_prepare(ACPI_STATE_S5) should have already been called */
@@ -1126,6 +1163,11 @@ int __init acpi_sleep_init(void)
 		register_sys_off_handler(SYS_OFF_MODE_POWER_OFF_PREPARE,
 					 SYS_OFF_PRIO_FIRMWARE,
 					 acpi_power_off_prepare, NULL);
+
+		if (s5_poweroff_pegp)
+			register_sys_off_handler(SYS_OFF_MODE_POWER_OFF_PREPARE,
+						 SYS_OFF_PRIO_DEFAULT,
+						 acpi_s5_poweroff_pegp, NULL);
 
 		register_sys_off_handler(SYS_OFF_MODE_POWER_OFF,
 					 SYS_OFF_PRIO_FIRMWARE,
