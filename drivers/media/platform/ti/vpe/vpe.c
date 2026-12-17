@@ -563,6 +563,10 @@ static int realloc_mv_buffers(struct vpe_ctx *ctx, size_t size)
 		dma_free_coherent(dev, ctx->mv_buf_size, ctx->mv_buf[1],
 			ctx->mv_buf_dma[1]);
 
+	ctx->mv_buf[0] = NULL;
+	ctx->mv_buf[1] = NULL;
+	ctx->mv_buf_size = 0;
+
 	if (size == 0)
 		return 0;
 
@@ -579,6 +583,7 @@ static int realloc_mv_buffers(struct vpe_ctx *ctx, size_t size)
 		vpe_err(ctx->dev, "failed to allocate motion vector buffer\n");
 		dma_free_coherent(dev, size, ctx->mv_buf[0],
 			ctx->mv_buf_dma[0]);
+		ctx->mv_buf[0] = NULL;
 
 		return -ENOMEM;
 	}
