@@ -118,6 +118,32 @@ struct device *cxl_cram_dev(struct cxl_cram_ctx *ctx)
 }
 EXPORT_SYMBOL_NS_GPL(cxl_cram_dev, "CXL_CRAM");
 
+/**
+ * cxl_cram_nid() - NUMA node the CRAM region is hotplugged on
+ * @ctx: device context
+ *
+ * Vendors use this to correlate device capacity with the node whose
+ * memory it backs.
+ */
+int cxl_cram_nid(struct cxl_cram_ctx *ctx)
+{
+	return ctx->nid;
+}
+EXPORT_SYMBOL_NS_GPL(cxl_cram_nid, "CXL_CRAM");
+
+/**
+ * cxl_cram_range() - HPA range of the CRAM region
+ * @ctx: device context
+ *
+ * A vendor can derive the region's page count from this without
+ * reaching into the core's private context.
+ */
+struct range cxl_cram_range(struct cxl_cram_ctx *ctx)
+{
+	return ctx->range;
+}
+EXPORT_SYMBOL_NS_GPL(cxl_cram_range, "CXL_CRAM");
+
 /*
  * Standard trim wire format: a 16-bit count header followed by
  * {HPA, opcode echo, page count} entries.  Vendors whose devices speak

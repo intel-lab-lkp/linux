@@ -17,3 +17,24 @@ config CXL_CRAM
 
 	  Say Y to include CRAM support.  Device-specific support is
 	  provided by vendor drivers selected separately.
+
+menu "CXL CRAM vendor drivers"
+
+config CXL_CRAM_VENDOR_TEST
+	tristate "CXL CRAM: software test vendor"
+	depends on CXL_CRAM
+	help
+	  A software model of a 1:1 compressed-memory device with no
+	  mailbox or backing store: the device's remaining capacity is
+	  the CRAM node's free page count, and a trim has no media to
+	  update.  It exercises the vendor registration, probe, credit
+	  admission, replenish, and trim paths end to end and is the
+	  in-tree consumer of the CRAM vendor API.
+
+	  The endpoint it claims is set by the vendor_id and device_id
+	  module parameters (default 0x1d1d:0x0001); without a matching
+	  endpoint it stays unbound.
+
+	  If unsure, say N.
+
+endmenu

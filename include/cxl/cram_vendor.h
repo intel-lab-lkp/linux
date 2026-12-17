@@ -11,6 +11,7 @@
 #define _CXL_CRAM_VENDOR_H
 
 #include <linux/types.h>
+#include <linux/range.h>
 
 struct cxl_cram_ctx;
 struct device;
@@ -68,6 +69,8 @@ int cxl_cram_mbox(struct cxl_cram_ctx *ctx, u16 opcode,
 		  void *out, size_t size_out, size_t min_out);
 
 struct device *cxl_cram_dev(struct cxl_cram_ctx *ctx);
+int cxl_cram_nid(struct cxl_cram_ctx *ctx);
+struct range cxl_cram_range(struct cxl_cram_ctx *ctx);
 void cxl_cram_set_trim_limits(struct cxl_cram_ctx *ctx,
 			      unsigned int max_ranges,
 			      unsigned int max_pages_per_range);
