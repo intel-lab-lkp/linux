@@ -94,12 +94,6 @@ static void quirk_disable_edp_panel_replay(struct intel_dp *intel_dp)
 	drm_info(display->drm, "Applying disable Panel Replay quirk\n");
 }
 
-static void quirk_disable_psr2(struct intel_display *display)
-{
-	intel_set_quirk(display, QUIRK_DISABLE_PSR2);
-	drm_info(display->drm, "PSR2 support not currently available for this setup, applying disable PSR2 quirk\n");
-}
-
 static void quirk_enable_dpcd_backlight(struct intel_dp *intel_dp)
 {
 	struct intel_display *display = to_intel_display(intel_dp);
@@ -116,6 +110,14 @@ static void quirk_allow_edp_joiner(struct intel_display *display)
 {
 	intel_set_quirk(display, QUIRK_ALLOW_EDP_JOINER);
 	drm_info(display->drm, "Applying allow eDP joiner quirk\n");
+}
+
+static void quirk_psr2_min_su_y_granularity_8(struct intel_dp *intel_dp)
+{
+	struct intel_display *display = to_intel_display(intel_dp);
+
+	intel_set_dpcd_quirk(intel_dp, QUIRK_PSR2_MIN_SU_Y_GRANULARITY_8);
+	drm_info(display->drm, "Applying PSR2 minimum SU Y granularity of 8 quirk\n");
 }
 
 struct intel_quirk {
@@ -278,10 +280,6 @@ static struct intel_quirk intel_quirks[] = {
 	/* HP Pavilion Plus Laptop 14-ew1xxx */
 	{ 0x7d55, 0x103c, 0x8c31, quirk_edp_limit_rate_hbr2 },
 
-	/* Xiaomi Book Pro 14 2026 */
-	{ 0xb081, 0x1d72, 0x2424, quirk_disable_psr2 },
-	{ 0xb080, 0x1d72, 0x2424, quirk_disable_psr2 },
-
 	/* ASUS ROG Strix SCAR 18 G835LXG */
 	{ 0x7d67, 0x1043, 0x3b29, quirk_allow_edp_joiner },
 };
@@ -326,6 +324,14 @@ static const struct intel_dpcd_quirk intel_dpcd_quirks[] = {
 		.subsystem_device = 0x8500,
 		.sink_oui = SINK_OUI(0x38, 0xec, 0x11),
 		.hook = quirk_enable_dpcd_backlight,
+	},
+	/* Xiaomi Book Pro 14 2026 */
+	{
+		.device = DEVICE_ID_ANY,
+		.subsystem_vendor = 0x1d72,
+		.subsystem_device = 0x2424,
+		.sink_oui = SINK_OUI(0x94, 0x0b, 0xd5),
+		.hook = quirk_psr2_min_su_y_granularity_8,
 	},
 };
 

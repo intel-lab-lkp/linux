@@ -526,6 +526,9 @@ static void _psr_compute_su_granularity(struct intel_dp *intel_dp,
 		y = 1;
 
 exit:
+	if (intel_has_dpcd_quirk(intel_dp, QUIRK_PSR2_MIN_SU_Y_GRANULARITY_8))
+		y = max_t(u8, y, 8);
+
 	connector->dp.psr_caps.su_w_granularity = le16_to_cpu(w);
 	connector->dp.psr_caps.su_y_granularity = y;
 }
@@ -684,9 +687,6 @@ static void _psr_init_dpcd(struct intel_dp *intel_dp, struct intel_connector *co
 	intel_dp->psr.sink_support = true;
 
 	connector->dp.psr_caps.sync_latency = intel_dp_get_sink_sync_latency(intel_dp);
-
-	if (intel_has_quirk(display, QUIRK_DISABLE_PSR2))
-		return;
 
 	if (DISPLAY_VER(display) >= 9 &&
 	    connector->dp.psr_caps.dpcd[0] >= DP_PSR2_WITH_Y_COORD_IS_SUPPORTED) {
