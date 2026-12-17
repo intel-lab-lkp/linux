@@ -9,6 +9,7 @@
 #include <linux/stacktrace.h>
 #include <linux/export.h>
 #include <linux/uaccess.h>
+#include <linux/unwind_user.h>
 #include <asm/stacktrace.h>
 #include <asm/unwind.h>
 
@@ -127,3 +128,116 @@ void arch_stack_walk_user(stack_trace_consume_fn consume_entry, void *cookie,
 	}
 }
 
+#ifdef CONFIG_UNWIND_USER
+/**
+ * unwind_user_get_reg() - Fetch an x86/x86-64 user GPR by DWARF register number
+ * @state: Current user unwind state (must have @state->regs_valid set).
+ * @val: Output register value (masked to 32 bits for 32-bit IA-32 user tasks).
+ * @regnum: DWARF register number (0..15 for x86-64, 0..7 for IA-32).
+ *
+ * Resolves DWARF scratch-register CFA definitions (e.g. OpenSSL/BoringSSL
+ * perlasm prologues/epilogues or DRAP setup) and DW_CFA_register rules on
+ * the topmost frame from the interrupted task's &struct pt_regs. Note that
+ * DWARF register numbers 1 and 2 are swapped between x86-64 (1=%rdx, 2=%rcx)
+ * and IA-32 (1=%ecx, 2=%edx).
+ *
+ * Return: 0 on success, or -EINVAL if @state has no valid pt_regs or @regnum
+ * is unsupported for @state->ws.
+ */
+int unwind_user_get_reg(struct unwind_user_state *state,
+			unsigned long *val, unsigned int regnum)
+{
+	const struct pt_regs *regs = state->pt_regs;
+
+	if (!state->regs_valid || !regs)
+		return -EINVAL;
+
+#ifdef CONFIG_X86_64
+	if (state->ws == 8) {
+		switch (regnum) {
+		case 0:
+			*val = regs->ax;
+			return 0;
+		case 1:
+			*val = regs->dx;
+			return 0;
+		case 2:
+			*val = regs->cx;
+			return 0;
+		case 3:
+			*val = regs->bx;
+			return 0;
+		case 4:
+			*val = regs->si;
+			return 0;
+		case 5:
+			*val = regs->di;
+			return 0;
+		case 6:
+			*val = regs->bp;
+			return 0;
+		case 7:
+			*val = regs->sp;
+			return 0;
+		case 8:
+			*val = regs->r8;
+			return 0;
+		case 9:
+			*val = regs->r9;
+			return 0;
+		case 10:
+			*val = regs->r10;
+			return 0;
+		case 11:
+			*val = regs->r11;
+			return 0;
+		case 12:
+			*val = regs->r12;
+			return 0;
+		case 13:
+			*val = regs->r13;
+			return 0;
+		case 14:
+			*val = regs->r14;
+			return 0;
+		case 15:
+			*val = regs->r15;
+			return 0;
+		default:
+			return -EINVAL;
+		}
+	}
+#endif
+	if (state->ws == 4) {
+		switch (regnum) {
+		case 0:
+			*val = (u32)regs->ax;
+			return 0;
+		case 1:
+			*val = (u32)regs->cx;
+			return 0;
+		case 2:
+			*val = (u32)regs->dx;
+			return 0;
+		case 3:
+			*val = (u32)regs->bx;
+			return 0;
+		case 4:
+			*val = (u32)regs->sp;
+			return 0;
+		case 5:
+			*val = (u32)regs->bp;
+			return 0;
+		case 6:
+			*val = (u32)regs->si;
+			return 0;
+		case 7:
+			*val = (u32)regs->di;
+			return 0;
+		default:
+			return -EINVAL;
+		}
+	}
+	return -EINVAL;
+}
+#endif /* CONFIG_UNWIND_USER */
