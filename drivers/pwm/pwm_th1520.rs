@@ -139,12 +139,18 @@ impl pwm::PwmOps for Th1520PwmDriverData {
         }
 
         let mut duty_cycles = ns_to_cycles(wf.duty_length_ns, rate_hz).min(u64::from(u32::MAX));
+        let offset_cycles = ns_to_cycles(wf.duty_offset_ns, rate_hz).min(u64::from(u32::MAX));
 
         let mut ctrl_val = TH1520_PWM_CONTINUOUS_MODE;
 
-        let is_inversed = wf.duty_length_ns > 0
-            && wf.duty_offset_ns > 0
-            && wf.duty_offset_ns >= wf.period_length_ns.saturating_sub(wf.duty_length_ns);
+        // Select the hardware polarity from the rounded cycle counts, not from
+        // the requested nanoseconds: truncation during the conversion can make
+        // `duty_cycles + offset_cycles < period_cycles` even when
+        // `duty_length_ns + duty_offset_ns >= period_length_ns`. Choosing
+        // inverted polarity in that case would round the reported offset up
+        // above the requested value, violating the PWM rounding contract.
+        let is_inversed =
+            duty_cycles > 0 && offset_cycles > 0 && duty_cycles + offset_cycles >= period_cycles;
         if is_inversed {
             duty_cycles = period_cycles - duty_cycles;
         } else {
