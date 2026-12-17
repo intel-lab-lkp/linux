@@ -327,8 +327,60 @@ extern void up_read_non_owner(struct rw_semaphore *sem) __releases_shared(sem);
 # define down_write_nest_lock(sem, nest_lock)	down_write(sem)
 # define down_write_nested(sem, subclass)	down_write(sem)
 # define down_write_killable_nested(sem, subclass)	down_write_killable(sem)
+#ifdef CONFIG_RWSEM_SCHED_BOOST
+void down_read_non_owner(struct rw_semaphore *sem) __acquires_shared(sem);
+void up_read_non_owner(struct rw_semaphore *sem) __releases_shared(sem);
+#else
 # define down_read_non_owner(sem)		down_read(sem)
 # define up_read_non_owner(sem)			up_read(sem)
 #endif
+#endif
+
+#ifdef CONFIG_RWSEM_SCHED_BOOST
+#include <linux/jump_label.h>
+
+DECLARE_STATIC_KEY_TRUE(rwsem_boost_used_key);
+
+void rwsem_boost_track_owned(struct rw_semaphore *sem);
+void rwsem_boost_untrack(struct rw_semaphore *sem);
+bool rwsem_boost_set(bool enable);
+#else
+static inline void rwsem_boost_track_owned(struct rw_semaphore *sem)
+{
+}
+
+static inline void rwsem_boost_untrack(struct rw_semaphore *sem)
+{
+}
+#endif
+
+/**
+ * rwsem_disown_read - Hand off read ownership of @sem to another task
+ * @sem: rw_semaphore currently held for read by current
+ *
+ * Call before queuing asynchronous work whose completion may release
+ * @sem from another task.  Clears lockdep and per-task boost tracking
+ * in the submitting task.
+ */
+static inline void rwsem_disown_read(struct rw_semaphore *sem)
+	__no_context_analysis __releases_shared(sem)
+{
+	rwsem_boost_untrack(sem);
+	rwsem_release(&sem->dep_map, _THIS_IP_);
+}
+
+/**
+ * rwsem_own_read - Claim read ownership of a disowned @sem
+ * @sem: rw_semaphore previously disowned with rwsem_disown_read()
+ *
+ * Call at the start of the task context that will release @sem, or on
+ * synchronous submission failure to reclaim ownership in the caller.
+ */
+static inline void rwsem_own_read(struct rw_semaphore *sem)
+	__no_context_analysis __acquires_shared(sem)
+{
+	rwsem_acquire_read(&sem->dep_map, 0, 1, _THIS_IP_);
+	rwsem_boost_track_owned(sem);
+}
 
 #endif /* _LINUX_RWSEM_H */
