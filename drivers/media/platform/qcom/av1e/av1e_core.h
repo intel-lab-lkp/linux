@@ -7,6 +7,7 @@
 #define __AV1E_CORE_H__
 
 #include <linux/reset.h>
+#include <media/v4l2-device.h>
 
 struct dev_pm_domain_list;
 struct device;
@@ -42,6 +43,8 @@ struct av1e_core {
 	void __iomem *reg_base;
 	void __iomem *ubwc_base;
 	void __iomem *ps_base;
+	struct v4l2_device v4l2_dev;
+	struct video_device *vdev_enc;
 	struct icc_bulk_data *icc_tbl;
 	struct clk_bulk_data *clock_tbl;
 	u32 clk_count;

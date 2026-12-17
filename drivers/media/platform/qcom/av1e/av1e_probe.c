@@ -13,6 +13,7 @@
 #include <linux/reset.h>
 
 #include "av1e_core.h"
+#include "av1e_vidc.h"
 
 static int av1e_init_icc(struct av1e_core *core)
 {
@@ -157,40 +158,114 @@ static int av1e_map_registers(struct platform_device *pdev, struct av1e_core *co
 	return PTR_ERR_OR_ZERO(core->ps_base);
 }
 
+static int av1e_register_video_device(struct av1e_core *core)
+{
+	struct video_device *vdev;
+	int ret;
+
+	vdev = video_device_alloc();
+	if (!vdev)
+		return -ENOMEM;
+
+	strscpy(vdev->name, "qcom-av1e-encoder", sizeof(vdev->name));
+	vdev->release = video_device_release;
+	vdev->fops = &av1e_v4l2_file_ops;
+	vdev->ioctl_ops = &av1e_v4l2_ioctl_ops_enc;
+	vdev->vfl_dir = VFL_DIR_M2M;
+	vdev->v4l2_dev = &core->v4l2_dev;
+	vdev->device_caps = V4L2_CAP_VIDEO_M2M_MPLANE;
+	video_set_drvdata(vdev, core);
+
+	ret = video_register_device(vdev, VFL_TYPE_VIDEO, -1);
+	if (ret) {
+		video_device_release(vdev);
+		return ret;
+	}
+
+	core->vdev_enc = vdev;
+
+	return 0;
+}
+
+/* Last reference, all files are closed and the video device is released */
+static void av1e_v4l2_release(struct v4l2_device *v4l2_dev)
+{
+	struct av1e_core *core = container_of(v4l2_dev, struct av1e_core, v4l2_dev);
+
+	kfree(core);
+}
+
+static void av1e_remove(struct platform_device *pdev)
+{
+	struct av1e_core *core = platform_get_drvdata(pdev);
+
+	if (!core)
+		return;
+
+	/* No new open or ioctl, files already open only get to close */
+	video_unregister_device(core->vdev_enc);
+
+	v4l2_device_unregister(&core->v4l2_dev);
+
+	v4l2_device_put(&core->v4l2_dev);
+}
+
 static int av1e_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct av1e_core *core;
 	int ret;
 
-	core = devm_kzalloc(dev, sizeof(*core), GFP_KERNEL);
+	/*
+	 * Not devm, open files may outlive the device. Nothing devres releases
+	 * may point into it (the reset and ICC arrays).
+	 */
+	core = kzalloc_obj(*core);
 	if (!core)
 		return -ENOMEM;
 	core->dev = dev;
 
 	ret = av1e_map_registers(pdev, core);
 	if (ret)
-		return ret;
+		goto err_free;
 
 	ret = av1e_init_icc(core);
 	if (ret)
-		return ret;
+		goto err_free;
 
 	ret = av1e_init_power_domains(core);
 	if (ret)
-		return ret;
+		goto err_free;
 
 	ret = av1e_init_clocks(core);
 	if (ret)
-		return ret;
+		goto err_free;
 
 	ret = av1e_init_resets(core);
 	if (ret)
-		return ret;
+		goto err_free;
 
 	platform_set_drvdata(pdev, core);
 
+	ret = v4l2_device_register(dev, &core->v4l2_dev);
+	if (ret)
+		goto err_free;
+
+	ret = av1e_register_video_device(core);
+	if (ret)
+		goto err_v4l2_unreg;
+
+	/* From here on the core is freed by the last v4l2_device_put() */
+	core->v4l2_dev.release = av1e_v4l2_release;
+
 	return 0;
+
+err_v4l2_unreg:
+	v4l2_device_unregister(&core->v4l2_dev);
+err_free:
+	kfree(core);
+
+	return ret;
 }
 
 static const struct of_device_id av1e_dt_match[] = {
@@ -203,6 +278,7 @@ MODULE_DEVICE_TABLE(of, av1e_dt_match);
 
 static struct platform_driver qcom_av1e_driver = {
 	.probe = av1e_probe,
+	.remove = av1e_remove,
 	.driver = {
 		.name = "qcom-av1e",
 		.of_match_table = av1e_dt_match,
