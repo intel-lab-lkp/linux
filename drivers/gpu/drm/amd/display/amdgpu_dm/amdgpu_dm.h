@@ -1251,6 +1251,9 @@ bool dm_should_disable_stutter(struct pci_dev *pdev);
 void amdgpu_dm_emulated_link_detect(struct dc_link *link);
 void amdgpu_dm_apply_delay_after_dpcd_poweroff(struct amdgpu_device *adev,
 											   struct dc_sink *sink);
+bool amdgpu_dm_wait_for_frl_sink(struct amdgpu_device *adev,
+				 struct dc_link *link,
+				 enum dc_detect_reason reason, bool detected);
 
 struct __drm_planes_state *amdgpu_dm_get_next_zpos(struct drm_atomic_commit *state,
 						   struct __drm_planes_state *prev);
@@ -1439,6 +1442,8 @@ int initialize_plane(struct amdgpu_display_manager *dm, struct amdgpu_mode_info 
 int fill_dc_plane_attributes(struct amdgpu_device *adev, struct dc_plane_state *dc_plane_state,
 			     struct drm_plane_state *plane_state,
 			     struct drm_crtc_state *crtc_state);
+unsigned int dm_frl_wake_timeout_ms(const struct dc_sink *sink,
+				    enum dc_detect_reason reason);
 #endif
 
 #endif /* __AMDGPU_DM_H__ */

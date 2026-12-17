@@ -205,6 +205,17 @@ STATIC_IFN_KUNIT void apply_edid_quirks(struct dc_link *link, struct edid *edid,
 		    (link->link_index ^ 1) < link->dc->link_count)
 			link->dc->links[link->link_index ^ 1]->apple_imac_peer = link;
 		break;
+	/*
+	 * Workaround for the Samsung QE65Q80T (2020), which can raise HPD
+	 * seconds before it answers HDMI FRL link training after waking up.
+	 * It reports 0x7003 with FreeSync on and 0x7004 with FreeSync off.
+	 */
+	case drm_edid_encode_panel_id('S', 'A', 'M', 0x7003):
+	case drm_edid_encode_panel_id('S', 'A', 'M', 0x7004):
+		drm_dbg_driver(dev, "Wait up to 15s for FRL link training on panel id %X\n",
+			       panel_id);
+		edid_caps->panel_patch.frl_wake_timeout_ms = 15000;
+		break;
 	default:
 		return;
 	}
