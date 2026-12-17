@@ -144,6 +144,13 @@ v3d_job_free(struct kref *ref)
 	if (job->perfmon)
 		v3d_perfmon_put(job->perfmon);
 
+	/*
+	 * Wake up throttled submissions only if the number of pending jobs
+	 * has drained to V3D_RESUME_PENDING_JOBS.
+	 */
+	if (atomic_dec_return(&job->client_stats->pending_jobs) == V3D_RESUME_PENDING_JOBS)
+		wake_up(&job->client_stats->pending_wq);
+
 	v3d_stats_put(job->client_stats);
 	v3d_stats_put(job->global_stats);
 
@@ -260,11 +267,25 @@ v3d_submit_add_job(struct v3d_submit *submit, enum v3d_queue queue)
 {
 	struct v3d_file_priv *v3d_priv = submit->file_priv->driver_priv;
 	struct v3d_dev *v3d = submit->v3d;
+	struct v3d_stats *stats;
 	struct v3d_job *job;
 	int ret;
 
 	if (queue >= V3D_MAX_QUEUES)
 		return ERR_PTR(-EINVAL);
+
+	/*
+	 * Once the client has V3D_MAX_PENDING_JOBS unfinished jobs on this
+	 * queue, wait until they drain to V3D_RESUME_PENDING_JOBS.
+	 */
+	stats = v3d_priv->stats[queue];
+	if (atomic_read(&stats->pending_jobs) >= V3D_MAX_PENDING_JOBS) {
+		ret = wait_event_interruptible(stats->pending_wq,
+					       atomic_read(&stats->pending_jobs) <=
+					       V3D_RESUME_PENDING_JOBS);
+		if (ret)
+			return ERR_PTR(ret);
+	}
 
 	job = kzalloc(v3d_job_types[queue].size, GFP_KERNEL);
 	if (!job)
@@ -291,8 +312,9 @@ v3d_submit_add_job(struct v3d_submit *submit, enum v3d_queue queue)
 
 	kref_init(&job->refcount);
 
-	job->client_stats = v3d_stats_get(v3d_priv->stats[queue]);
+	job->client_stats = v3d_stats_get(stats);
 	job->global_stats = v3d_stats_get(v3d->queue[queue].stats);
+	atomic_inc(&job->client_stats->pending_jobs);
 
 	submit->jobs[submit->job_count++] = job;
 

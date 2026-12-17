@@ -5,6 +5,7 @@
 #include <linux/mutex.h>
 #include <linux/pm_runtime.h>
 #include <linux/spinlock_types.h>
+#include <linux/wait.h>
 #include <linux/workqueue.h>
 
 #include <drm/drm_device.h>
@@ -39,6 +40,14 @@ static inline char *v3d_queue_to_string(enum v3d_queue queue)
 	return "UNKNOWN";
 }
 
+/*
+ * Limits on the unfinished jobs a DRM fd can have on one queue. A client
+ * that reaches V3D_MAX_PENDING_JOBS waits until its jobs drain to
+ * V3D_RESUME_PENDING_JOBS.
+ */
+#define V3D_MAX_PENDING_JOBS    256
+#define V3D_RESUME_PENDING_JOBS (V3D_MAX_PENDING_JOBS / 2)
+
 struct v3d_stats {
 	struct kref refcount;
 
@@ -59,6 +68,15 @@ struct v3d_stats {
 	seqcount_t lock;
 
 	atomic_t reset_counter;
+
+	/*
+	 * Jobs created on this queue that haven't been freed yet. For a per-fd
+	 * instance, once this reaches V3D_MAX_PENDING_JOBS, submissions wait
+	 * on @pending_wq until the number of pending jobs drops to
+	 * V3D_RESUME_PENDING_JOBS.
+	 */
+	atomic_t pending_jobs;
+	wait_queue_head_t pending_wq;
 };
 
 struct v3d_queue_state {

@@ -82,6 +82,7 @@ struct v3d_stats *v3d_stats_alloc(void)
 
 	kref_init(&stats->refcount);
 	seqcount_init(&stats->lock);
+	init_waitqueue_head(&stats->pending_wq);
 
 	return stats;
 }
