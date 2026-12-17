@@ -589,6 +589,12 @@
 	};
 };
 
+&av1e {
+	firmware-name = "qcom/vpu/qcav1e8480.mbn";
+
+	status = "okay";
+};
+
 &i2c9 {
 	clock-frequency = <400000>;
 
