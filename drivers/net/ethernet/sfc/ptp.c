@@ -1960,9 +1960,6 @@ void efx_ptp_event(struct efx_nic *efx, efx_qword_t *ev)
 		return;
 	}
 
-	if (!ptp->enabled)
-		return;
-
 	if (ptp->evt_frag_idx == 0) {
 		ptp->evt_code = code;
 	} else if (ptp->evt_code != code) {
