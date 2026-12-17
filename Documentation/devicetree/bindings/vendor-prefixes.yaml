@@ -1176,6 +1176,8 @@ patternProperties:
     description: Macronix International Co., Ltd.
   "^myir,.*":
     description: MYIR Tech Limited
+  "^nanocode,.*":
+    description: Gedu Information Technology (Shanghai) Ltd.
   "^national,.*":
     description: National Semiconductor
   "^neardi,.*":
