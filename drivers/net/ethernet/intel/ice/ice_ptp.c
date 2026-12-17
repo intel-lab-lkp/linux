@@ -1353,7 +1353,7 @@ static int ice_ptp_check_tx_fifo(struct ice_ptp_port *port)
 
 /**
  * ice_ptp_wait_for_offsets - Check for valid Tx and Rx offsets
- * @work: Pointer to the kthread_work structure for this task
+ * @work: Pointer to the work structure for this task
  *
  * Check whether hardware has completed measuring the Tx and Rx offset values
  * used to configure and enable vernier timestamp calibration.
@@ -1366,8 +1366,9 @@ static int ice_ptp_check_tx_fifo(struct ice_ptp_port *port)
  * This function reschedules itself until both Tx and Rx calibration have
  * completed.
  */
-static void ice_ptp_wait_for_offsets(struct kthread_work *work)
+static void ice_ptp_wait_for_offsets(struct work_struct *work)
 {
+	struct delayed_work *dwork = to_delayed_work(work);
 	struct ice_ptp_port *port;
 	unsigned long flags;
 	struct ice_pf *pf;
@@ -1375,15 +1376,14 @@ static void ice_ptp_wait_for_offsets(struct kthread_work *work)
 	int tx_err;
 	int rx_err;
 
-	port = container_of(work, struct ice_ptp_port, ov_work.work);
+	port = container_of(dwork, struct ice_ptp_port, ov_work);
 	pf = ptp_port_to_pf(port);
 	hw = &pf->hw;
 
 	if (ice_is_reset_in_progress(pf->state)) {
 		/* wait for device driver to complete reset */
-		kthread_queue_delayed_work(pf->ptp.kworker,
-					   &port->ov_work,
-					   msecs_to_jiffies(100));
+		queue_delayed_work(system_dfl_wq, &port->ov_work,
+				   msecs_to_jiffies(100));
 		return;
 	}
 
@@ -1410,9 +1410,8 @@ static void ice_ptp_wait_for_offsets(struct kthread_work *work)
 		 */
 		dev_dbg(ice_pf_to_dev(pf), "PTP offset not yet valid for port %u (tx_err=%d rx_err=%d)\n",
 			port->port_num, tx_err, rx_err);
-		kthread_queue_delayed_work(pf->ptp.kworker,
-					   &port->ov_work,
-					   msecs_to_jiffies(100));
+		queue_delayed_work(system_dfl_wq, &port->ov_work,
+				   msecs_to_jiffies(100));
 		return;
 	}
 }
@@ -1438,7 +1437,7 @@ ice_ptp_port_phy_stop(struct ice_ptp_port *ptp_port)
 		err = 0;
 		break;
 	case ICE_MAC_GENERIC:
-		kthread_cancel_delayed_work_sync(&ptp_port->ov_work);
+		cancel_delayed_work_sync(&ptp_port->ov_work);
 
 		err = ice_stop_phy_timer_e82x(hw, port, true);
 		break;
@@ -1493,7 +1492,7 @@ ice_ptp_port_phy_restart(struct ice_ptp_port *ptp_port)
 		break;
 	case ICE_MAC_GENERIC:
 		/* Start the PHY timer in Vernier mode */
-		kthread_cancel_delayed_work_sync(&ptp_port->ov_work);
+		cancel_delayed_work_sync(&ptp_port->ov_work);
 
 		/* Disable Tx timestamps until PHY calibration completes */
 		spin_lock_irqsave(&ptp_port->tx.lock, flags);
@@ -1510,8 +1509,7 @@ ice_ptp_port_phy_restart(struct ice_ptp_port *ptp_port)
 		 * remain disabled until ice_ptp_wait_for_offsets() has
 		 * verified that the Tx offset calibration has completed.
 		 */
-		kthread_queue_delayed_work(pf->ptp.kworker, &ptp_port->ov_work,
-					   0);
+		queue_delayed_work(system_dfl_wq, &ptp_port->ov_work, 0);
 		break;
 	case ICE_MAC_GENERIC_3K_E825:
 		/* ice_ptp_port_phy_stop() may have already disabled
@@ -3786,8 +3784,7 @@ static int ice_ptp_init_port(struct ice_pf *pf, struct ice_ptp_port *ptp_port)
 	case ICE_MAC_GENERIC_3K_E825:
 		return ice_ptp_init_tx(pf, &ptp_port->tx, ptp_port->port_num);
 	case ICE_MAC_GENERIC:
-		kthread_init_delayed_work(&ptp_port->ov_work,
-					  ice_ptp_wait_for_offsets);
+		INIT_DELAYED_WORK(&ptp_port->ov_work, ice_ptp_wait_for_offsets);
 		return ice_ptp_init_tx_e82x(pf, &ptp_port->tx,
 					    ptp_port->port_num);
 	default:
@@ -3949,10 +3946,10 @@ void ice_ptp_release(struct ice_pf *pf)
 		}
 		ice_ptp_cleanup_pf(pf);
 		ice_ptp_release_tx_tracker(pf, &pf->ptp.port.tx);
+		if (pf->hw.mac_type == ICE_MAC_GENERIC)
+			cancel_delayed_work_sync(&pf->ptp.port.ov_work);
 		if (pf->ptp.kworker) {
 			kthread_cancel_delayed_work_sync(&pf->ptp.work);
-			if (pf->hw.mac_type == ICE_MAC_GENERIC)
-				kthread_cancel_delayed_work_sync(&pf->ptp.port.ov_work);
 			kthread_destroy_worker(pf->ptp.kworker);
 			pf->ptp.kworker = NULL;
 		}
