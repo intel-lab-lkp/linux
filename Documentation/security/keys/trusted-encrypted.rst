@@ -247,8 +247,8 @@ TPM 1.2: By default, trusted keys are sealed under the SRK, which has the
 default authorization value (20 bytes of 0s).  This can be set at takeownership
 time with the TrouSerS utility: "tpm_takeownership -u -z".
 
-TPM 2.0: The user must first create a storage key and make it persistent, so the
-key is available after reboot. This can be done using the following commands.
+TPM 2.0: Use a hierarchy handle as described in `TPM 2.0 ASN.1 Key Format`_
+or make a storage key persistent so it remains available after reboot.
 
 With the IBM TSS 2 stack::
 
@@ -559,6 +559,11 @@ The TPM 2.0 trusted key backend stores sealed data in a TPMKey structure::
     TPMKey ::= SEQUENCE {
         type		OBJECT IDENTIFIER
         emptyAuth	[0] EXPLICIT BOOLEAN OPTIONAL
+        policy		[1] EXPLICIT SEQUENCE OF TPMPolicy OPTIONAL
+        secret		[2] EXPLICIT OCTET STRING OPTIONAL
+        authPolicy	[3] EXPLICIT SEQUENCE OF TPMAuthPolicy OPTIONAL
+        description	[4] EXPLICIT UTF8String OPTIONAL
+        rsaParent	[5] EXPLICIT BOOLEAN OPTIONAL
         parent		INTEGER
         pubkey		OCTET STRING
         privkey		OCTET STRING
@@ -573,13 +578,19 @@ The ``type`` OID identifies the object::
 Trusted keys accept only sealed data. ``emptyAuth`` tells userspace whether
 it should prompt for a password. The kernel ignores this hint.
 
-parent represents the parent key handle, either in the 0x81 MSO space,
-like 0x81000001 for the RSA primary storage key.  Userspace programmes
-also support specifying the primary handle in the 0x40 MSO space.  If
-this happens the Elliptic Curve variant of the primary key using the
-TCG defined template will be generated on the fly into a volatile
-object and used as the parent.  The current kernel code only supports
-the 0x81 MSO form.
+``parent`` can name an existing storage key (for example, ``0x81000001``)
+or a hierarchy: owner (``0x40000001``), endorsement (``0x4000000b``) or
+platform (``0x4000000c``). For example, to use the owner hierarchy::
+
+    id=$(keyctl add trusted disk "new 32 keyhandle=40000001" @s)
+    blob=$(keyctl print "$id")
+    keyctl unlink "$id" @s
+    keyctl add trusted disk "load $blob" @s
+
+Hierarchy parents require ``CAP_SYS_ADMIN`` and empty hierarchy and parent
+authorization. The kernel creates a transient ECC P-256 storage primary
+from the TCG H-2 template and flushes it after use. It does not create
+RSA primaries (``rsaParent``) or import keys (``secret``).
 
 ``pubkey`` and ``privkey`` contain the complete marshalled ``TPM2B_PUBLIC``
 and ``TPM2B_PRIVATE``, respectively, including each two-byte size field.
