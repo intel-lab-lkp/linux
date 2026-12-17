@@ -1738,7 +1738,7 @@ out:
 }
 
 /* Remove ignored fields set in the attribute mask */
-static int modify_qp_mask(enum ib_qp_type qp_type, int mask)
+int modify_qp_mask(enum ib_qp_type qp_type, int mask)
 {
 	switch (qp_type) {
 	case IB_QPT_XRC_INI:
@@ -1921,6 +1921,12 @@ static int modify_qp(struct uverbs_attr_bundle *attrs,
 	if (IS_ERR(qp)) {
 		ret = PTR_ERR(qp);
 		goto out;
+	}
+
+	if (qp->qp_type == IB_QPT_RU &&
+	    (cmd->base.attr_mask & ~QP_ATTR_RU_MASK)) {
+		ret = -EINVAL;
+		goto release_qp;
 	}
 
 	if ((cmd->base.attr_mask & IB_QP_AV)) {
