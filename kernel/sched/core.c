@@ -6893,7 +6893,13 @@ void sched_proxy_block_task(struct rq *rq, struct task_struct *p)
 	if (WARN_ON_ONCE(state == TASK_RUNNING))
 		return;
 
-	if (task_current_donor(rq, p))
+	/*
+	 * Reset rq->donor only when @p is proxying for a different
+	 * rq->curr. If @p is rq->curr itself (for example during a
+	 * mid-__schedule() rq lock drop after try_to_block_task()),
+	 * block_task() below transitions it like a regular sleep.
+	 */
+	if (task_current_donor(rq, p) && !task_current(rq, p))
 		proxy_reset_donor(rq);
 
 	if (!p->se.sched_delayed)
