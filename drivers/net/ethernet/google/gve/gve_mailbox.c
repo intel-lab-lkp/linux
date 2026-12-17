@@ -339,7 +339,10 @@ static void gve_mbx_process_resp_completion(struct gve_mailbox *mailbox,
 	spin_unlock(&mailbox->lock);
 }
 
-static void __maybe_unused gve_mbx_clean_rx_ring(struct gve_mailbox *mailbox)
+/* Only called from gve_mbx_task(). A work item never runs concurrently
+ * with itself, so no locking is needed.
+ */
+static void gve_mbx_clean_rx_ring(struct gve_mailbox *mailbox)
 {
 	struct gve_mbx_queue *mbx_rx = &mailbox->mbx_rx;
 	u16 ntc = mbx_rx->next_to_clean;
@@ -384,6 +387,17 @@ static void __maybe_unused gve_mbx_clean_rx_ring(struct gve_mailbox *mailbox)
 
 	mbx_rx->next_to_clean = ntc;
 	gve_mbx_post_rx_bufs(mailbox);
+}
+
+static void gve_mbx_task(struct work_struct *work)
+{
+	struct gve_mailbox *mailbox = container_of(work, struct gve_mailbox,
+						   task.work);
+
+	gve_mbx_clean_rx_ring(mailbox);
+
+	queue_delayed_work(mailbox->wq, &mailbox->task,
+			   msecs_to_jiffies(1));
 }
 
 static void gve_mbx_free_bufs(struct gve_mailbox *mailbox,
@@ -543,13 +557,18 @@ static int gve_pf_reset(struct pci_dev *pdev, void __iomem *reg_bar0)
  * gve_mbx_stop - stop the mailbox and reset the device
  * @mailbox: mailbox to stop
  *
- * Resets the device so that it no longer accesses the rings. Safe to call
- * on an already stopped mailbox.
+ * Stops the mailbox task and resets the device so that it no longer
+ * accesses the rings. Safe to call on an already stopped mailbox, in
+ * which case only the device reset is repeated.
  *
  * Return: 0, or the error from the device reset.
  */
 int gve_mbx_stop(struct gve_mailbox *mailbox)
 {
+	if (mailbox->started) {
+		disable_delayed_work_sync(&mailbox->task);
+		mailbox->started = false;
+	}
 	return gve_pf_reset(mailbox->pdev, mailbox->reg_bar0);
 }
 
@@ -560,16 +579,23 @@ int gve_mbx_stop(struct gve_mailbox *mailbox)
  * Re-initializes the existing rings and enables the queues. Must only
  * be called on a stopped mailbox.
  *
- * Return: 0.
+ * Return: 0 on success, -EBUSY if the mailbox is already started.
  */
 int gve_mbx_start(struct gve_mailbox *mailbox)
 {
+	if (WARN_ON(mailbox->started))
+		return -EBUSY;
+
 	gve_mbx_reset_queue(&mailbox->mbx_tx);
 	gve_mbx_reset_queue(&mailbox->mbx_rx);
 	gve_mbx_post_rx_bufs(mailbox);
 
 	gve_mbx_enable_queue(&mailbox->mbx_tx, 0);
 	gve_mbx_enable_queue(&mailbox->mbx_rx, mailbox->mbx_rx.ring_size - 1);
+
+	mailbox->started = true;
+	enable_delayed_work(&mailbox->task);
+	queue_delayed_work(mailbox->wq, &mailbox->task, 0);
 	return 0;
 }
 
@@ -592,6 +618,9 @@ int gve_mbx_init(struct gve_mailbox *mailbox, struct pci_dev *pdev,
 	mailbox->pdev = pdev;
 	mailbox->reg_bar0 = reg_bar0;
 	spin_lock_init(&mailbox->lock);
+	INIT_DELAYED_WORK(&mailbox->task, gve_mbx_task);
+	/* The task is disabled whenever the mailbox is stopped */
+	disable_delayed_work(&mailbox->task);
 
 	mailbox->buf_pool = dma_pool_create("gve_mbx", &pdev->dev,
 					    GVE_MBX_BUF_SIZE, GVE_MBX_BUF_SIZE,
@@ -599,10 +628,18 @@ int gve_mbx_init(struct gve_mailbox *mailbox, struct pci_dev *pdev,
 	if (!mailbox->buf_pool)
 		return -ENOMEM;
 
+	mailbox->wq = alloc_ordered_workqueue("gve-mbx-%s", 0,
+					      pci_name(pdev));
+	if (!mailbox->wq) {
+		dev_err(&pdev->dev, "Failed to allocate mailbox workqueue\n");
+		err = -ENOMEM;
+		goto destroy_buf_pool;
+	}
+
 	err = gve_mbx_alloc_rings(mailbox);
 	if (err) {
 		dev_err(&pdev->dev, "Failed to alloc mailbox queues\n");
-		goto destroy_buf_pool;
+		goto destroy_wq;
 	}
 
 	/* The device must be reset before the mailbox is started */
@@ -618,6 +655,8 @@ int gve_mbx_init(struct gve_mailbox *mailbox, struct pci_dev *pdev,
 
 free_rings:
 	gve_mbx_free_rings(mailbox);
+destroy_wq:
+	destroy_workqueue(mailbox->wq);
 destroy_buf_pool:
 	dma_pool_destroy(mailbox->buf_pool);
 	return err;
@@ -632,7 +671,12 @@ destroy_buf_pool:
  */
 void gve_mbx_teardown(struct gve_mailbox *mailbox)
 {
-	if (WARN_ON(gve_mbx_stop(mailbox)))
+	int err = gve_mbx_stop(mailbox);
+
+	destroy_workqueue(mailbox->wq);
+
+	/* If reset failed, leak ring memory to avoid DMA use-after-free */
+	if (err)
 		return;
 
 	gve_mbx_free_rings(mailbox);

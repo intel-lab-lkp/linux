@@ -3143,6 +3143,9 @@ abort_with_wq:
 	if (mailbox)
 		WRITE_ONCE(mailbox->priv, NULL);
 	disable_work_sync(&priv->service_task);
+	/* Stop the mailbox work before priv goes away */
+	if (mailbox)
+		gve_mbx_stop(mailbox);
 	destroy_workqueue(priv->gve_wq);
 
 abort_with_netdev:
@@ -3176,13 +3179,14 @@ static void gve_remove(struct pci_dev *pdev)
 	unregister_netdev(netdev);
 	disable_work_sync(&priv->service_task);
 	gve_teardown_device(priv);
-	destroy_workqueue(priv->gve_wq);
-	priv->ctrl_ops->unmap_db_bar(priv);
 
 	if (mailbox) {
 		WRITE_ONCE(mailbox->priv, NULL);
 		gve_mbx_teardown(mailbox);
 	}
+
+	destroy_workqueue(priv->gve_wq);
+	priv->ctrl_ops->unmap_db_bar(priv);
 
 	free_netdev(netdev);
 	kfree(mailbox);

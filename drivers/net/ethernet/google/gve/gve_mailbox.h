@@ -165,6 +165,12 @@ struct gve_mailbox {
 	/* Protects msg_pool and serializes senders on mbx_tx */
 	spinlock_t lock;
 	struct gve_mbx_msg_pool msg_pool;
+	struct workqueue_struct *wq;
+	struct delayed_work task;
+	/* True between gve_mbx_start() and gve_mbx_stop(), which are
+	 * serialized by the caller. The task is enabled only while set.
+	 */
+	bool started;
 };
 
 static_assert(sizeof(struct gve_mbx_desc) == 32);
