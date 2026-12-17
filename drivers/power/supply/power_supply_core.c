@@ -178,7 +178,7 @@ static void power_supply_deferred_register_work(struct work_struct *work)
 
 	if (psy->dev.parent) {
 		while (!device_trylock(psy->dev.parent)) {
-			if (psy->removing)
+			if (READ_ONCE(psy->removing))
 				return;
 			msleep(10);
 		}
@@ -1985,7 +1985,7 @@ void power_supply_unregister(struct power_supply *psy)
 	 * about to free.
 	 */
 	scoped_guard(rwsem_write, &psy->epc_sem)
-		psy->removing = true;
+		WRITE_ONCE(psy->removing, true);
 
 	cancel_delayed_work_sync(&psy->deferred_register_work);
 	cancel_work_sync(&psy->changed_work);

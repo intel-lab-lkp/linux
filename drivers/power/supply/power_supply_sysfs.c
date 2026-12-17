@@ -608,7 +608,7 @@ int power_supply_uevent(const struct device *dev, struct kobj_uevent_env *env)
 	 * Kernel generates KOBJ_REMOVE uevent in device removal path, after
 	 * resources have been freed. Exit early to avoid use-after-free.
 	 */
-	if (psy->removing)
+	if (READ_ONCE(psy->removing))
 		return 0;
 
 	prop_buf = (char *)get_zeroed_page(GFP_KERNEL);
