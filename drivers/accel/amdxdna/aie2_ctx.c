@@ -77,12 +77,23 @@ static void aie2_cmd_put(struct amdxdna_drv_cmd *drv_cmd)
 static void aie2_job_release(struct kref *ref)
 {
 	struct amdxdna_sched_job *job;
+	wait_queue_head_t *wq;
+	unsigned long flags;
 
 	job = container_of(ref, struct amdxdna_sched_job, refcnt);
+	wq = &job->hwctx->priv->job_free_wq;
 
 	amdxdna_sched_job_cleanup(job);
+	/* Paired with aie2_hwctx_fini(): incrementing the counter inside
+	 * the waitqueue lock makes job_free_cnt == job_submit_cnt imply
+	 * that every job release has entered this critical section, so
+	 * teardown can drain the in-flight wakeups by acquiring the same
+	 * lock once before freeing the waitqueue.
+	 */
+	spin_lock_irqsave(&wq->lock, flags);
 	atomic64_inc(&job->hwctx->job_free_cnt);
-	wake_up(&job->hwctx->priv->job_free_wq);
+	wake_up_locked(wq);
+	spin_unlock_irqrestore(&wq->lock, flags);
 	if (job->out_fence)
 		dma_fence_put(job->out_fence);
 	if (job->drv_cmd)
@@ -911,6 +922,18 @@ void aie2_hwctx_fini(struct amdxdna_hwctx *hwctx)
 	wait_event(hwctx->priv->job_free_wq,
 		   atomic64_read(&hwctx->job_submit_cnt) ==
 		   atomic64_read(&hwctx->job_free_cnt));
+
+	/* The counter comparison above is only a point-in-time check:
+	 * the last aie2_job_release() increments job_free_cnt before it
+	 * has finished waking up this waitqueue, and wait_event() may
+	 * observe the final count without ever touching the waitqueue
+	 * lock. Acquire and release the lock once so that any in-flight
+	 * wake_up_locked() has completed before the waitqueue memory is
+	 * freed below.
+	 */
+	spin_lock_irq(&hwctx->priv->job_free_wq.lock);
+	spin_unlock_irq(&hwctx->priv->job_free_wq.lock);
+
 	mutex_lock(&xdna->dev_lock);
 
 	aie2_hwctx_sched_free(ndev, hwctx->priv->sched);
