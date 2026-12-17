@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
+#include <linux/atomic.h>
+#include <linux/etherdevice.h>
 #include <linux/kernel.h>
 #include <linux/init.h>
 #include <linux/module.h>
@@ -134,6 +136,7 @@ static int flow_offload_fill_route(struct flow_offload *flow,
 		} else {
 			dst_release(dst);
 		}
+		flow->src_ifindex[dir] = route->tuple[dir].out.src_ifindex;
 		memcpy(flow_tuple->out.h_dest, route->tuple[dir].out.h_dest,
 		       ETH_ALEN);
 		memcpy(flow_tuple->out.h_source, route->tuple[dir].out.h_source,
@@ -466,9 +469,44 @@ nf_flow_table_iterate(struct nf_flowtable *flow_table,
 	return err;
 }
 
-static bool nf_flow_custom_gc(struct nf_flowtable *flow_table,
-			      const struct flow_offload *flow)
+static bool nf_flow_src_mac_changed(struct flow_offload *flow)
 {
+	struct net *net = nf_ct_net(flow->ct);
+	const struct flow_offload_tuple *tuple;
+	const struct net_device *dev;
+	u32 genid;
+	int dir;
+
+	genid = atomic_read_acquire(&net->ft.src_genid);
+	if (flow->src_genid == genid)
+		return false;
+
+	/* A bridge or VLAN can supply the address of a lower port.
+	 * The rhashtable walk keeps the devices alive under RCU.
+	 */
+	for (dir = 0; dir < FLOW_OFFLOAD_DIR_MAX; dir++) {
+		tuple = &flow->tuplehash[dir].tuple;
+		if (tuple->xmit_type != FLOW_OFFLOAD_XMIT_DIRECT)
+			continue;
+
+		dev = dev_get_by_index_rcu(net, flow->src_ifindex[dir]);
+		if (!dev || !ether_addr_equal(tuple->out.h_source, dev->dev_addr))
+			return true;
+	}
+
+	/* An event during the check must trigger another pass. */
+	flow->src_genid = genid;
+	return false;
+}
+
+static bool nf_flow_custom_gc(struct nf_flowtable *flow_table,
+			      struct flow_offload *flow)
+{
+	if (flow->type == NF_FLOW_OFFLOAD_ROUTE &&
+	    !test_bit(NF_FLOW_TEARDOWN, &flow->flags) &&
+	    nf_flow_src_mac_changed(flow))
+		return true;
+
 	return flow_table->type->gc && flow_table->type->gc(flow);
 }
 
