@@ -14,8 +14,10 @@
 //!   latched and take effect at the start of the next period.
 //! - Polarity is handled via a simple hardware inversion bit; arbitrary
 //!   duty cycle offsets are not supported.
-//! - Disabling a channel is achieved by configuring its duty cycle to zero to
-//!   produce a static low output. Clearing the `start` does not reliably
+//! - Polarity can only be changed before a channel has been started for the first time.
+//!   Configured channels are conservatively treated as having started on probe.
+//! - Disabling a channel is achieved by configuring a static low output
+//!   according to its latched polarity. Clearing the `start` does not reliably
 //!   force the static inactive level defined by the `INACTOUT` bit. Hence
 //!   this method is not used in this driver.
 //!
@@ -31,10 +33,12 @@ use kernel::{
         mem::DevresIoMem,
         Io, //
     },
+    new_mutex,
     of,
     platform,
     prelude::*,
     pwm,
+    sync::Mutex,
     time, //
 };
 
@@ -86,12 +90,22 @@ struct Th1520WfHw {
     enabled: bool,
 }
 
+/// Polarity and requested output state for one channel.
+#[derive(Copy, Clone, Default)]
+struct ChannelState {
+    started: bool,
+    inverted: bool,
+    enabled: bool,
+}
+
 /// The driver's private data struct. It holds all necessary devres managed resources.
 #[pin_data(PinnedDrop)]
 struct Th1520PwmDriverData {
     #[pin]
     iomem: DevresIoMem<TH1520_PWM_REG_SIZE>,
     clk: Clk,
+    #[pin]
+    channels: Mutex<[ChannelState; TH1520_MAX_PWM_NUM as usize]>,
 }
 
 impl pwm::PwmOps for Th1520PwmDriverData {
@@ -99,7 +113,7 @@ impl pwm::PwmOps for Th1520PwmDriverData {
 
     fn round_waveform_tohw(
         chip: &pwm::Chip<Self>,
-        _pwm: &pwm::Device,
+        pwm: &pwm::Device,
         wf: &pwm::Waveform,
     ) -> Result<pwm::RoundedWaveform<Self::WfHw>> {
         let data = chip.drvdata();
@@ -137,11 +151,26 @@ impl pwm::PwmOps for Th1520PwmDriverData {
 
         let mut ctrl_val = TH1520_PWM_CONTINUOUS_MODE;
 
-        let is_inversed = wf.duty_length_ns > 0
-            && wf.duty_offset_ns > 0
-            && wf.duty_offset_ns >= wf.period_length_ns.saturating_sub(wf.duty_length_ns);
+        // A channel's polarity is latched by its first start. Apply the constraint here
+        // so that the rounding and write callbacks describe the same configurations.
+        let channel = data.channels.lock()[pwm.hwpwm() as usize];
+        let is_inversed = if channel.started {
+            channel.inverted
+        } else {
+            wf.duty_length_ns > 0
+                && wf.duty_offset_ns > 0
+                && wf.duty_offset_ns >= wf.period_length_ns.saturating_sub(wf.duty_length_ns)
+        };
         if is_inversed {
             duty_cycles = period_cycles - duty_cycles;
+            // The offset is unique once the period, high time and polarity are fixed.
+            // Constant levels have no edge and use the canonical zero offset.
+            if duty_cycles > 0
+                && duty_cycles < period_cycles
+                && cycles_to_ns(duty_cycles as u32, rate_hz) > wf.duty_offset_ns
+            {
+                status = 1;
+            }
         } else {
             ctrl_val |= TH1520_PWM_FPOUT;
         }
@@ -181,7 +210,7 @@ impl pwm::PwmOps for Th1520PwmDriverData {
         let data = chip.drvdata();
         let rate_hz = data.clk.rate().as_hz() as u64;
 
-        if wfhw.period_cycles == 0 {
+        if !wfhw.enabled || wfhw.period_cycles == 0 {
             dev_dbg!(
                 chip.device(),
                 "HW state has zero period, reporting as disabled.\n"
@@ -204,7 +233,11 @@ impl pwm::PwmOps for Th1520PwmDriverData {
             // For an inverted signal, `duty_length_ns` is the high time (period - low_time).
             wf.duty_length_ns = cycles_to_ns(original_duty_cycles, rate_hz);
             // The offset is the initial low time, which is what the hardware register provides.
-            wf.duty_offset_ns = cycles_to_ns(duty_cycles, rate_hz);
+            wf.duty_offset_ns = if original_duty_cycles == 0 || duty_cycles == 0 {
+                0
+            } else {
+                cycles_to_ns(duty_cycles, rate_hz)
+            };
         }
 
         Ok(())
@@ -227,7 +260,7 @@ impl pwm::PwmOps for Th1520PwmDriverData {
             period_cycles,
             duty_cycles,
             ctrl_val: ctrl,
-            enabled: duty_cycles != 0,
+            enabled: data.channels.lock()[hwpwm as usize].enabled,
         };
 
         dev_dbg!(
@@ -252,20 +285,29 @@ impl pwm::PwmOps for Th1520PwmDriverData {
         let data = chip.drvdata();
         let hwpwm = pwm.hwpwm();
         let iomap = data.iomem.access(parent_dev)?;
-        let duty_cycles = iomap.try_read32(th1520_pwm_fp(hwpwm))?;
-        let was_enabled = duty_cycles != 0;
+        let ctrl = iomap.try_read32(th1520_pwm_ctrl(hwpwm))?;
+        let mut channels = data.channels.lock();
+        let channel = &mut channels[hwpwm as usize];
+        let was_started = channel.started;
+        let was_enabled = channel.enabled;
 
         if !wfhw.enabled {
-            dev_dbg!(chip.device(), "PWM-{}: Disabling channel.\n", hwpwm);
-            if was_enabled {
-                iomap.try_write32(wfhw.ctrl_val, th1520_pwm_ctrl(hwpwm))?;
-                iomap.try_write32(0, th1520_pwm_fp(hwpwm))?;
-                iomap.try_write32(
-                    wfhw.ctrl_val | TH1520_PWM_CFG_UPDATE,
-                    th1520_pwm_ctrl(hwpwm),
-                )?;
+            if was_started {
+                // Keep the latched polarity and never issue START together with CFG_UPDATE.
+                let ctrl = ctrl & !(TH1520_PWM_START | TH1520_PWM_CFG_UPDATE);
+                let period = iomap.try_read32(th1520_pwm_per(hwpwm))?;
+                let low_cycles = if channel.inverted { period } else { 0 };
+                iomap.try_write32(ctrl, th1520_pwm_ctrl(hwpwm))?;
+                iomap.try_write32(low_cycles, th1520_pwm_fp(hwpwm))?;
+                iomap.try_write32(ctrl | TH1520_PWM_CFG_UPDATE, th1520_pwm_ctrl(hwpwm))?;
             }
+            channel.enabled = false;
             return Ok(());
+        }
+
+        let inverted = wfhw.ctrl_val & TH1520_PWM_FPOUT == 0;
+        if was_started && channel.inverted != inverted {
+            return Err(EINVAL);
         }
 
         iomap.try_write32(wfhw.ctrl_val, th1520_pwm_ctrl(hwpwm))?;
@@ -276,11 +318,14 @@ impl pwm::PwmOps for Th1520PwmDriverData {
             th1520_pwm_ctrl(hwpwm),
         )?;
 
-        // The `TH1520_PWM_START` bit must be written in a separate, final transaction, and
-        // only when enabling the channel from a disabled state.
+        // Issue START separately when enabling. FP == 0 can also mean constant high.
         if !was_enabled {
             iomap.try_write32(wfhw.ctrl_val | TH1520_PWM_START, th1520_pwm_ctrl(hwpwm))?;
         }
+
+        channel.started = true;
+        channel.inverted = inverted;
+        channel.enabled = true;
 
         dev_dbg!(
             chip.device(),
@@ -343,12 +388,35 @@ impl platform::Driver for Th1520PwmPlatformDriver {
             return Err(EINVAL);
         }
 
+        let iomap = request.iomap_sized::<TH1520_PWM_REG_SIZE>()?;
+
+        // START is not a persistent history bit. Live updates can clear it and a
+        // zero-duty output can clear FP, so also recognize retained configuration.
+        // Treating configured channels as started avoids changing a latched polarity
+        // after unbind/rebind. A completely reset register bank starts afresh.
+        let mut channels = [ChannelState::default(); TH1520_MAX_PWM_NUM as usize];
+        for channel in 0..TH1520_MAX_PWM_NUM {
+            let ctrl = iomap.try_read32(th1520_pwm_ctrl(channel))?;
+            let period = iomap.try_read32(th1520_pwm_per(channel))?;
+            let duty = iomap.try_read32(th1520_pwm_fp(channel))?;
+            channels[channel as usize] = ChannelState {
+                started: ctrl
+                    & (TH1520_PWM_START | TH1520_PWM_CFG_UPDATE | TH1520_PWM_CONTINUOUS_MODE)
+                    != 0
+                    || period != 0
+                    || duty != 0,
+                inverted: ctrl & TH1520_PWM_FPOUT == 0,
+                enabled: period != 0,
+            };
+        }
+
         let chip = pwm::Chip::new(
             dev,
             TH1520_MAX_PWM_NUM,
             try_pin_init!(Th1520PwmDriverData {
-                iomem <- request.iomap_sized::<TH1520_PWM_REG_SIZE>()?.into_devres(),
+                iomem <- iomap.into_devres(),
                 clk <- clk,
+                channels <- new_mutex!(channels),
             }),
         )?;
 
