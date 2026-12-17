@@ -197,15 +197,25 @@ int fiemap_prep(struct inode *inode, struct fiemap_extent_info *fieinfo,
 }
 EXPORT_SYMBOL(fiemap_prep);
 
-static int ioctl_fiemap(struct file *filp, struct fiemap __user *ufiemap)
+/**
+ * fiemap_ioctl - handle a fiemap request from userspace
+ * @inode:	Inode to operate on
+ * @ufiemap:	Fiemap request of the caller
+ * @fiemap_fn:	Function that maps the extents of @inode
+ *
+ * Read the request from @ufiemap, have @fiemap_fn map the extents and
+ * write the result back to @ufiemap. @fiemap_fn is called like ->fiemap().
+ *
+ * Return: 0 on success, or a negative error on failure.
+ */
+int fiemap_ioctl(struct inode *inode, struct fiemap __user *ufiemap,
+		 int (*fiemap_fn)(struct inode *inode,
+				  struct fiemap_extent_info *fieinfo,
+				  u64 start, u64 len))
 {
 	struct fiemap fiemap;
 	struct fiemap_extent_info fieinfo = { 0, };
-	struct inode *inode = file_inode(filp);
 	int error;
-
-	if (!inode->i_op->fiemap)
-		return -EOPNOTSUPP;
 
 	if (copy_from_user(&fiemap, ufiemap, sizeof(fiemap)))
 		return -EFAULT;
@@ -217,8 +227,7 @@ static int ioctl_fiemap(struct file *filp, struct fiemap __user *ufiemap)
 	fieinfo.fi_extents_max = fiemap.fm_extent_count;
 	fieinfo.fi_extents_start = ufiemap->fm_extents;
 
-	error = inode->i_op->fiemap(inode, &fieinfo, fiemap.fm_start,
-			fiemap.fm_length);
+	error = fiemap_fn(inode, &fieinfo, fiemap.fm_start, fiemap.fm_length);
 
 	fiemap.fm_flags = fieinfo.fi_flags;
 	fiemap.fm_mapped_extents = fieinfo.fi_extents_mapped;
@@ -226,6 +235,17 @@ static int ioctl_fiemap(struct file *filp, struct fiemap __user *ufiemap)
 		error = -EFAULT;
 
 	return error;
+}
+EXPORT_SYMBOL_FOR_MODULES(fiemap_ioctl, "ext4");
+
+static int ioctl_fiemap(struct file *filp, struct fiemap __user *ufiemap)
+{
+	struct inode *inode = file_inode(filp);
+
+	if (!inode->i_op->fiemap)
+		return -EOPNOTSUPP;
+
+	return fiemap_ioctl(inode, ufiemap, inode->i_op->fiemap);
 }
 
 static int ioctl_file_clone(struct file *dst_file, unsigned long srcfd,
