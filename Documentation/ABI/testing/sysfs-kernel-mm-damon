@@ -747,6 +747,30 @@ Description:	A file for requesting actions including enablement and
 		disablement of the producer.  Refer to
 		Documentation/admin-guide/mm/damon/usage.rst for more details.
 
+What:		/sys/kernel/mm/damon/admin/reports/producers/<P>/perf_event/{type,config,config1,config2,sample_period,freq,sample_freq,sample_phys_addr,precise_ip,wakeup_events,exclude_kernel,exclude_hv,single_instance}
+Date:		Dec 2026
+Contact:	SJ Park <sj@kernel.org>
+Description:	Perf event attributes staged for an 'hw_sample' report
+		producer.  Writable only while the producer is off (-EBUSY
+		otherwise).  Fields mirror struct perf_event_attr, plus
+		'single_instance' (1 to open one counter for a system-wide
+		PMU, 0 for per-online-CPU counters).  Leaving wakeup_events
+		at 0 arms with wakeup_events=1 and watermark=0 so Intel
+		PEBS delivers samples through the overflow handler.
+		Per-CPU mode covers CPUs online at arm time; newly onlined
+		CPUs require disarm and re-arm, while offlined CPUs drop out
+		of cpus_armed.  single_instance mode allocates per-possible-CPU
+		rings so PMU migration across CPUs does not drop samples.
+		Arming requires CONFIG_DAMON_PERF_SOURCE.
+
+What:		/sys/kernel/mm/damon/admin/reports/producers/<P>/perf_event/stats
+Date:		Dec 2026
+Contact:	SJ Park <sj@kernel.org>
+Description:	Read-only summary of hardware sample producer submission,
+		missing-address (no_addr), unmapped-CPU (no_ring), ring
+		drop, high-water-mark, and live armed-CPU (cpus_armed)
+		counters.
+
 What:		/sys/kernel/mm/damon/admin/reports/producers/<P>/addr_start
 Date:		Nov 2026
 Contact:	SJ Park <sj@kernel.org>
