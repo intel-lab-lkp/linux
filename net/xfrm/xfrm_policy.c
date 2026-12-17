@@ -2720,6 +2720,16 @@ static struct dst_entry *xfrm_bundle_create(struct xfrm_policy *policy,
 		} else
 			inner_mode = &xfrm[i]->inner_mode;
 
+		/* A state that does not add an outer header can only be
+		 * applied to a packet of its own family.
+		 */
+		if (!(xfrm[i]->outer_mode.flags & XFRM_MODE_FLAG_TUNNEL) &&
+		    xfrm[i]->props.family != family) {
+			err = -EAFNOSUPPORT;
+			dst_release(dst);
+			goto put_states;
+		}
+
 		xdst->route = dst;
 		dst_copy_metrics(dst1, dst);
 
