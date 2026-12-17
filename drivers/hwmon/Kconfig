@@ -2871,7 +2871,8 @@ config SENSORS_HONOR_FMI
 	depends on X86 && ACPI
 	help
 	  If you say yes here, you get support for fan speed monitoring on
-	  the HONOR FMI-XX laptop through its firmware ACPI method.
+	  the HONOR FMI-XX and Huawei MateBook 16s (CREF-XX) laptops through
+	  their firmware ACPI method.
 
 	  This driver can also be built as a module. If so, the module
 	  will be called honor-fmi.
