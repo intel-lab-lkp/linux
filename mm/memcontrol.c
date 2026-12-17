@@ -911,10 +911,9 @@ static long memcg_state_val_in_pages(int idx, long val)
  * memcg is rare, so do the redirection for all cgroup hierarchies.
  */
 static inline struct mem_cgroup *
-get_non_dying_memcg_start(struct mem_cgroup *memcg, bool *rcu_locked)
+get_non_dying_memcg_start(struct mem_cgroup *memcg)
 {
 	rcu_read_lock();
-	*rcu_locked = true;
 
 	while (memcg_is_dying(memcg))
 		memcg = parent_mem_cgroup(memcg);
@@ -922,7 +921,7 @@ get_non_dying_memcg_start(struct mem_cgroup *memcg, bool *rcu_locked)
 	return memcg;
 }
 
-static inline void get_non_dying_memcg_end(bool rcu_locked)
+static inline void get_non_dying_memcg_end(void)
 {
 	rcu_read_unlock();
 }
@@ -956,14 +955,12 @@ static void __mod_memcg_state(struct mem_cgroup *memcg,
 void mod_memcg_state(struct mem_cgroup *memcg, enum memcg_stat_item idx,
 		       int val)
 {
-	bool rcu_locked = false;
-
 	if (mem_cgroup_disabled())
 		return;
 
-	memcg = get_non_dying_memcg_start(memcg, &rcu_locked);
+	memcg = get_non_dying_memcg_start(memcg);
 	__mod_memcg_state(memcg, idx, val);
-	get_non_dying_memcg_end(rcu_locked);
+	get_non_dying_memcg_end();
 }
 
 #ifdef CONFIG_MEMCG_V1
@@ -1022,11 +1019,9 @@ static void __mod_memcg_lruvec_state(struct mem_cgroup *memcg, int nid,
 static void mod_memcg_node_state(struct mem_cgroup *memcg, int nid,
 				 enum node_stat_item idx, int val)
 {
-	bool rcu_locked = false;
-
-	memcg = get_non_dying_memcg_start(memcg, &rcu_locked);
+	memcg = get_non_dying_memcg_start(memcg);
 	__mod_memcg_lruvec_state(memcg, nid, idx, val);
-	get_non_dying_memcg_end(rcu_locked);
+	get_non_dying_memcg_end();
 }
 
 void mod_memcg_lruvec_state(struct lruvec *lruvec,
