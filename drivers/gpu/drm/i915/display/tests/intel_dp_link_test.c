@@ -1379,13 +1379,8 @@ static void intel_dp_link_test_exit(struct kunit *test)
 
 static int intel_dp_link_test_suite_init(struct kunit_suite *test_suite)
 {
-#ifdef I915
 	test_ctx.link_caps_ops = &i915_display_dp_link_caps_test_ops;
 	test_ctx.link_training_ops = &i915_display_dp_link_training_test_ops;
-#else
-	test_ctx.link_caps_ops = &intel_display_dp_link_caps_test_ops;
-	test_ctx.link_training_ops = &intel_display_dp_link_training_test_ops;
-#endif
 	prandom_seed_state(&test_ctx.rnd, 0);
 
 	return 0;

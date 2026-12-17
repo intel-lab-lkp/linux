@@ -8,12 +8,6 @@
 
 struct intel_display;
 
-#ifdef I915
 void intel_tv_init(struct intel_display *display);
-#else
-static inline void intel_tv_init(struct intel_display *display)
-{
-}
-#endif
 
 #endif /* __INTEL_TV_H__ */

@@ -1299,14 +1299,11 @@ void intel_dp_link_caps_cleanup(struct intel_dp_link_caps *link_caps)
 #define INTEL_DP_LINK_CAPS_TEST_OPS_INIT \
 	INTEL_DP_LINK_CAPS_TEST_OPS_MEMBERS(__INIT_MEMBER)
 
-#ifdef I915
 
 const struct intel_dp_link_caps_test_ops i915_display_dp_link_caps_test_ops = {
 	INTEL_DP_LINK_CAPS_TEST_OPS_INIT
 };
 EXPORT_SYMBOL_IF_KUNIT(i915_display_dp_link_caps_test_ops);
-
-#endif	/* I915 */
 
 #undef INTEL_DP_LINK_CAPS_TEST_OPS_INIT
 #undef __INIT_MEMBER

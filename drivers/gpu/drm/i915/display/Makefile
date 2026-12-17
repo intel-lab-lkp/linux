@@ -5,9 +5,6 @@
 subdir-ccflags-y += \
 	-I$(srctree)/drivers/gpu/drm/i915/
 
-# FIXME: Remove this.
-subdir-ccflags-y += -DI915
-
 # modesetting core code
 intel-display-y += \
 	hsw_ips.o \
