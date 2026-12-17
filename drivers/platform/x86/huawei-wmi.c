@@ -709,8 +709,8 @@ static void huawei_wmi_battery_exit(struct device *dev)
 /* Fn lock */
 
 /* GFRS byte[1] / SFRS byte[2] (FRSR) fn-lock state values */
-#define FN_LOCK_ACPI_OFF	1
-#define FN_LOCK_ACPI_ON		2
+#define FN_LOCK_OFF		1
+#define FN_LOCK_ON		2
 #define FN_LOCK_ACPI_STAT_OK	0
 
 /*
@@ -720,13 +720,13 @@ static void huawei_wmi_battery_exit(struct device *dev)
  *
  * GFRS response buffer layout:
  *   byte[0] = STAT (FN_LOCK_ACPI_STAT_OK = success)
- *   byte[1] = FN_LOCK_ACPI_OFF (fn-lock off) or FN_LOCK_ACPI_ON (fn-lock on)
+ *   byte[1] = FN_LOCK_OFF (fn-lock off) or FN_LOCK_ON (fn-lock on)
  *
  * SFRS argument layout (CreateByteField(Arg0, 0x02, FRSR)):
  *   Value is read from byte[2] of the integer argument, so it must be
  *   passed as (value << 16):
- *   (FN_LOCK_ACPI_OFF << 16) = fn-lock off (writes 0x55 to EC 0x6C)
- *   (FN_LOCK_ACPI_ON  << 16) = fn-lock on  (writes 0x5A to EC 0x6C)
+ *   (FN_LOCK_OFF << 16) = fn-lock off (writes 0x55 to EC 0x6C)
+ *   (FN_LOCK_ON  << 16) = fn-lock on  (writes 0x5A to EC 0x6C)
  */
 
 static int huawei_acpi_fn_lock_get(int *on)
@@ -752,11 +752,11 @@ static int huawei_acpi_fn_lock_get(int *on)
 		return -EIO;
 
 	switch (obj->buffer.pointer[1]) {
-	case FN_LOCK_ACPI_OFF:
+	case FN_LOCK_OFF:
 		if (on)
 			*on = 0;
 		break;
-	case FN_LOCK_ACPI_ON:
+	case FN_LOCK_ON:
 		if (on)
 			*on = 1;
 		break;
@@ -776,11 +776,11 @@ static int huawei_acpi_fn_lock_set(int on)
 
 	/*
 	 * SFRS reads byte[2] of its argument via CreateByteField(Arg0, 0x02).
-	 * on=0 → FRSR=FN_LOCK_ACPI_OFF → EC gets 0x55 (fn-lock off)
-	 * on=1 → FRSR=FN_LOCK_ACPI_ON  → EC gets 0x5A (fn-lock on)
+	 * on=0 → FRSR=FN_LOCK_OFF → EC gets 0x55 (fn-lock off)
+	 * on=1 → FRSR=FN_LOCK_ON  → EC gets 0x5A (fn-lock on)
 	 */
 	acpi_arg.type = ACPI_TYPE_INTEGER;
-	acpi_arg.integer.value = (on ? FN_LOCK_ACPI_ON : FN_LOCK_ACPI_OFF) << 16;
+	acpi_arg.integer.value = (on ? FN_LOCK_ON : FN_LOCK_OFF) << 16;
 
 	status = acpi_evaluate_object(NULL, "\\SFRS", &arg_list, &output);
 	if (ACPI_FAILURE(status))
@@ -830,7 +830,7 @@ static int huawei_wmi_fn_lock_set(int on)
 
 	/* WMI fallback */
 	arg.cmd = FN_LOCK_SET;
-	arg.args[2] = on + 1; // 0 undefined, 1 off, 2 on.
+	arg.args[2] = on ? FN_LOCK_ON : FN_LOCK_OFF;
 
 	return huawei_wmi_cmd(arg.cmd, NULL, 0);
 }
