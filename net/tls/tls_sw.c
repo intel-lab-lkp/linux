@@ -1110,10 +1110,15 @@ unlock:
  * consumed via sock_error().
  */
 static int
-tls_rx_rec_wait(struct sock *sk, bool nonblock, bool released, bool has_copied)
+tls_rx_rec_wait(struct sock *sk, bool nonblock, bool released, bool has_copied,
+		bool *window_stalled)
 {
-	struct tls_sw_context_rx *ctx = tls_sw_ctx_rx(tls_get_ctx(sk));
+	struct tls_context *tls_ctx = tls_get_ctx(sk);
+	struct tls_sw_context_rx *ctx = tls_sw_ctx_rx(tls_ctx);
 	DEFINE_WAIT_FUNC(wait, woken_wake_function);
+	wait_queue_head_t *wq;
+	unsigned long irq_flags;
+	bool armed;
 	long timeo;
 	int ret;
 
@@ -1165,14 +1170,33 @@ retry:
 		if (!timeo)
 			return -EAGAIN;
 
+		if (window_stalled && has_copied && ctx->rx_list_rmem &&
+		    (!tcp_receive_window(tcp_sk(sk)) ||
+		     tcp_sk(sk)->rcv_wnd <
+		     (1U << tcp_sk(sk)->rx_opt.rcv_wscale))) {
+			*window_stalled = true;
+			return -EAGAIN;
+		}
+
 		ctx->empty_run = 0;
 		released = true;
-		add_wait_queue(sk_sleep(sk), &wait);
+		wq = sk_sleep(sk);
+		add_wait_queue(wq, &wait);
+		armed = window_stalled && has_copied && ctx->rx_list_rmem;
+		if (armed) {
+			spin_lock_irqsave(&wq->lock, irq_flags);
+			WRITE_ONCE(tls_ctx->rx_window_wait, &wait);
+			spin_unlock_irqrestore(&wq->lock, irq_flags);
+		}
 		sk_set_bit(SOCKWQ_ASYNC_WAITDATA, sk);
-		ret = sk_wait_event(sk, &timeo,
-				    tls_strp_msg_ready(ctx), &wait);
+		ret = sk_wait_event(sk, &timeo, tls_strp_msg_ready(ctx), &wait);
 		sk_clear_bit(SOCKWQ_ASYNC_WAITDATA, sk);
-		remove_wait_queue(sk_sleep(sk), &wait);
+		if (armed) {
+			spin_lock_irqsave(&wq->lock, irq_flags);
+			WRITE_ONCE(tls_ctx->rx_window_wait, NULL);
+			spin_unlock_irqrestore(&wq->lock, irq_flags);
+		}
+		remove_wait_queue(wq, &wait);
 
 		/* Handle signals */
 		if (signal_pending(current))
@@ -1668,7 +1692,7 @@ static void tls_rx_rec_done(struct tls_sw_context_rx *ctx)
  * true. Further, the records are removed from the rx_list if it is not a peek
  * case and the record has been consumed completely.
  */
-static int process_rx_list(struct tls_sw_context_rx *ctx,
+static int process_rx_list(struct sock *sk, struct tls_sw_context_rx *ctx,
 			   struct msghdr *msg,
 			   u8 *control,
 			   size_t skip,
@@ -1679,6 +1703,7 @@ static int process_rx_list(struct tls_sw_context_rx *ctx,
 	struct sk_buff *skb = skb_peek(&ctx->rx_list);
 	struct tls_msg *tlm;
 	ssize_t copied = 0;
+	bool freed = false;
 	int err;
 
 	while (skip && skb) {
@@ -1737,6 +1762,9 @@ static int process_rx_list(struct tls_sw_context_rx *ctx,
 
 		if (!is_peek) {
 			__skb_unlink(skb, &ctx->rx_list);
+			if (skb->sk)
+				ctx->rx_list_rmem -= skb->truesize;
+			freed |= !!skb->sk;
 			consume_skb(skb);
 		}
 
@@ -1745,6 +1773,8 @@ static int process_rx_list(struct tls_sw_context_rx *ctx,
 	err = 0;
 
 out:
+	if (freed)
+		__tcp_cleanup_rbuf(sk, 1);
 	return copied ? : err;
 more:
 	if (more)
@@ -1840,6 +1870,92 @@ static void tls_rx_reader_unlock(struct sock *sk, struct tls_sw_context_rx *ctx)
 	release_sock(sk);
 }
 
+static bool tls_rx_list_charge(struct sock *sk, struct tls_sw_context_rx *ctx,
+			       struct sk_buff *skb, bool retain)
+{
+	unsigned int rmem, rcvbuf, size;
+	bool failed, overflow;
+
+	if (skb->sk)
+		return false;
+
+	rmem = atomic_read(&sk->sk_rmem_alloc);
+	rcvbuf = READ_ONCE(sk->sk_rcvbuf);
+	size = skb->truesize;
+	overflow = size > INT_MAX || rmem > INT_MAX - size;
+	failed = overflow || ctx->rx_list_rmem >= rcvbuf ||
+		 size > rcvbuf - ctx->rx_list_rmem ||
+		 !sk_rmem_schedule(sk, skb, size);
+	if (failed) {
+		if (!retain)
+			return true;
+		if (ctx->rx_list_forced || overflow) {
+			ctx->rx_list_forced = 1;
+			return true;
+		}
+		ctx->rx_list_forced = 1;
+		sk_forced_mem_schedule(sk, size);
+	}
+	skb_set_owner_r(skb, sk);
+	return failed;
+}
+
+static bool tls_rx_list_add(struct sock *sk, struct tls_sw_context_rx *ctx,
+			    struct sk_buff *skb, bool head, bool retain)
+{
+	bool failed = tls_rx_list_charge(sk, ctx, skb, retain);
+
+	if (head)
+		__skb_queue_head(&ctx->rx_list, skb);
+	else
+		__skb_queue_tail(&ctx->rx_list, skb);
+	if (skb->sk)
+		ctx->rx_list_rmem += skb->truesize;
+
+	return failed;
+}
+
+static bool tls_rx_list_charge_queued(struct sock *sk,
+				      struct tls_sw_context_rx *ctx,
+				      struct sk_buff *skb)
+{
+	bool failed = tls_rx_list_charge(sk, ctx, skb, true);
+
+	if (skb->sk)
+		ctx->rx_list_rmem += skb->truesize;
+	return failed;
+}
+
+static struct sk_buff *tls_rx_list_dequeue(struct tls_sw_context_rx *ctx)
+{
+	struct sk_buff *skb = __skb_dequeue(&ctx->rx_list);
+
+	if (skb && skb->sk)
+		ctx->rx_list_rmem -= skb->truesize;
+	return skb;
+}
+
+static void tls_rx_list_charge_tail(struct sock *sk,
+				    struct tls_sw_context_rx *ctx)
+{
+	struct sk_buff *skb = skb_peek_tail(&ctx->rx_list);
+
+	if (skb && !skb->sk)
+		tls_rx_list_charge_queued(sk, ctx, skb);
+}
+
+static void tls_rx_list_free(struct sock *sk, struct tls_sw_context_rx *ctx,
+			     struct sk_buff *skb)
+{
+	bool charged = !!skb->sk;
+
+	consume_skb(skb);
+	if (charged)
+		__tcp_cleanup_rbuf(sk, 1);
+	if (skb_queue_empty(&ctx->rx_list))
+		ctx->rx_list_forced = 0;
+}
+
 int tls_sw_recvmsg(struct sock *sk,
 		   struct msghdr *msg,
 		   size_t len,
@@ -1861,6 +1977,7 @@ int tls_sw_recvmsg(struct sock *sk,
 	bool is_peek = flags & MSG_PEEK;
 	bool rx_more = false;
 	bool released = true;
+	bool async_retry = false;
 	bool zc_capable;
 
 	if (unlikely(flags & MSG_ERRQUEUE))
@@ -1876,12 +1993,15 @@ int tls_sw_recvmsg(struct sock *sk,
 		goto end;
 
 	/* Process pending decrypted records. It must be non-zero-copy */
-	err = process_rx_list(ctx, msg, &control, 0, len, is_peek, &rx_more);
+	err = process_rx_list(sk, ctx, msg, &control, 0, len, is_peek,
+			      &rx_more);
 	if (err < 0)
 		goto end;
 
 	/* process_rx_list() will set @control if it processed any records */
 	copied = err;
+	if (skb_queue_empty(&ctx->rx_list))
+		ctx->rx_list_forced = 0;
 	if (len <= copied || rx_more ||
 	    (control && control != TLS_RECORD_TYPE_DATA))
 		goto end;
@@ -1891,19 +2011,54 @@ int tls_sw_recvmsg(struct sock *sk,
 
 	zc_capable = !is_kvec && !is_peek && ctx->zc_capable;
 	decrypted = 0;
+recv_again:
 	while (len && (decrypted + copied < target || tls_strp_msg_ready(ctx))) {
 		struct tls_decrypt_arg darg;
+		bool window_stalled = false;
 		int to_decrypt, chunk;
 
 		err = tls_rx_rec_wait(sk, flags & MSG_DONTWAIT,
-				      released, !!(decrypted + copied));
-		if (err <= 0)
+				      released, !!(decrypted + copied),
+				      &window_stalled);
+		if (err <= 0) {
+			async_retry = window_stalled && async && !is_peek;
 			goto recv_end;
+		}
 
 		memset(&darg.inargs, 0, sizeof(darg.inargs));
 
 		rxm = strp_msg(tls_strp_msg(ctx));
 		tlm = tls_msg(tls_strp_msg(ctx));
+		if (is_peek && ctx->rx_list_forced) {
+			struct sk_buff *head = skb_peek(&ctx->rx_list);
+			struct sk_buff *tail = skb_peek_tail(&ctx->rx_list);
+			unsigned int reserve, rmem, rcvbuf;
+
+			if (head && !head->sk) {
+				tls_rx_list_charge_queued(sk, ctx, head);
+				if (!head->sk)
+					goto recv_end;
+			}
+			if (tail && !tail->sk) {
+				tls_rx_list_charge_queued(sk, ctx, tail);
+				if (!tail->sk)
+					goto recv_end;
+			}
+
+			reserve = SKB_TRUESIZE(0) + PAGE_SIZE +
+				  PAGE_ALIGN(rxm->full_len);
+			if (ctx->strp.copy_mode)
+				reserve = max(reserve,
+					      tls_strp_msg(ctx)->truesize);
+			rmem = atomic_read(&sk->sk_rmem_alloc);
+			rcvbuf = READ_ONCE(sk->sk_rcvbuf);
+
+			if (ctx->rx_list_rmem >= rcvbuf ||
+			    reserve > rcvbuf - ctx->rx_list_rmem ||
+			    reserve > INT_MAX || rmem > INT_MAX - reserve ||
+			    !__sk_rmem_schedule(sk, reserve, false))
+				goto recv_end;
+		}
 
 		to_decrypt = rxm->full_len - prot->overhead_size;
 
@@ -1937,7 +2092,7 @@ int tls_sw_recvmsg(struct sock *sk,
 			DEBUG_NET_WARN_ON_ONCE(darg.zc);
 			tls_rx_rec_done(ctx);
 put_on_rx_list_err:
-			__skb_queue_tail(&ctx->rx_list, darg.skb);
+			tls_rx_list_add(sk, ctx, darg.skb, false, true);
 			goto recv_end;
 		}
 
@@ -1967,7 +2122,16 @@ put_on_rx_list_err:
 put_on_rx_list:
 				decrypted += chunk;
 				len -= chunk;
-				__skb_queue_tail(&ctx->rx_list, skb);
+				if (tls_rx_list_add(sk, ctx, skb, false,
+						    !async || is_peek)) {
+					async_retry = async && !is_peek;
+					goto recv_end;
+				}
+				if (ctx->rx_list_rmem >=
+				    READ_ONCE(sk->sk_rcvbuf)) {
+					async_retry = async && !is_peek;
+					goto recv_end;
+				}
 				if (unlikely(control != TLS_RECORD_TYPE_DATA))
 					break;
 				continue;
@@ -2021,19 +2185,34 @@ recv_end:
 
 		/* Drain records from the rx_list & copy if required */
 		if (is_peek)
-			err = process_rx_list(ctx, msg, &control, copied + peeked,
+			err = process_rx_list(sk, ctx, msg, &control,
+					      copied + peeked,
 					      decrypted - peeked, is_peek, NULL);
 		else
-			err = process_rx_list(ctx, msg, &control, 0,
+			err = process_rx_list(sk, ctx, msg, &control, 0,
 					      async_copy_bytes, is_peek, NULL);
 
 		/* we could have copied less than we wanted, and possibly nothing */
 		decrypted += max(err, 0) - async_copy_bytes;
+		if (async_retry && err >= 0 && len &&
+		    decrypted + copied < target &&
+		    skb_queue_empty(&ctx->rx_list)) {
+			copied += decrypted;
+			decrypted = 0;
+			async_retry = false;
+			async = false;
+			async_copy_bytes = 0;
+			goto recv_again;
+		}
 	}
 
 	copied += decrypted;
 
 end:
+	sk_mem_reclaim(sk);
+	tls_rx_list_charge_tail(sk, ctx);
+	if (skb_queue_empty(&ctx->rx_list))
+		ctx->rx_list_forced = 0;
 	tls_rx_reader_unlock(sk, ctx);
 	return copied ? : err;
 }
@@ -2067,11 +2246,11 @@ ssize_t tls_sw_splice_read(struct socket *sock,  loff_t *ppos,
 
 	for (;;) {
 		if (!skb_queue_empty(&ctx->rx_list)) {
-			skb = __skb_dequeue(&ctx->rx_list);
+			skb = tls_rx_list_dequeue(ctx);
 		} else {
 			struct tls_decrypt_arg darg;
 
-			err = tls_rx_rec_wait(sk, nonblock, true, false);
+			err = tls_rx_rec_wait(sk, nonblock, true, false, NULL);
 			if (err <= 0)
 				goto splice_read_end;
 
@@ -2098,7 +2277,7 @@ ssize_t tls_sw_splice_read(struct socket *sock,  loff_t *ppos,
 		if (rxm->full_len)
 			break;
 
-		consume_skb(skb);
+		tls_rx_list_free(sk, ctx, skb);
 	}
 
 	chunk = min_t(unsigned int, rxm->full_len, len);
@@ -2112,14 +2291,14 @@ ssize_t tls_sw_splice_read(struct socket *sock,  loff_t *ppos,
 		goto splice_requeue;
 	}
 
-	consume_skb(skb);
+	tls_rx_list_free(sk, ctx, skb);
 
 splice_read_end:
 	tls_rx_reader_unlock(sk, ctx);
 	return copied ? : err;
 
 splice_requeue:
-	__skb_queue_head(&ctx->rx_list, skb);
+	tls_rx_list_add(sk, ctx, skb, true, true);
 	goto splice_read_end;
 }
 
@@ -2156,13 +2335,14 @@ int tls_sw_read_sock(struct sock *sk, read_descriptor_t *desc,
 	decrypted = 0;
 	while (desc->count) {
 		if (!skb_queue_empty(&ctx->rx_list)) {
-			skb = __skb_dequeue(&ctx->rx_list);
+			skb = tls_rx_list_dequeue(ctx);
 			rxm = strp_msg(skb);
 			tlm = tls_msg(skb);
 		} else {
 			struct tls_decrypt_arg darg;
 
-			err = tls_rx_rec_wait(sk, true, released, !!copied);
+			err = tls_rx_rec_wait(sk, true, released, !!copied,
+					      NULL);
 			if (err <= 0)
 				goto read_sock_end;
 
@@ -2196,7 +2376,7 @@ int tls_sw_read_sock(struct sock *sk, read_descriptor_t *desc,
 		 * here instead.
 		 */
 		if (rxm->full_len == 0) {
-			consume_skb(skb);
+			tls_rx_list_free(sk, ctx, skb);
 			continue;
 		}
 
@@ -2210,9 +2390,9 @@ int tls_sw_read_sock(struct sock *sk, read_descriptor_t *desc,
 		if (used < rxm->full_len) {
 			rxm->offset += used;
 			rxm->full_len -= used;
-			__skb_queue_head(&ctx->rx_list, skb);
+			tls_rx_list_add(sk, ctx, skb, true, true);
 		} else {
-			consume_skb(skb);
+			tls_rx_list_free(sk, ctx, skb);
 		}
 	}
 
@@ -2221,7 +2401,7 @@ read_sock_end:
 	return copied ? : err;
 
 read_sock_requeue:
-	__skb_queue_head(&ctx->rx_list, skb);
+	tls_rx_list_add(sk, ctx, skb, true, true);
 	goto read_sock_end;
 }
 

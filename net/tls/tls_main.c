@@ -1230,6 +1230,30 @@ static struct pernet_operations tls_proc_ops = {
 	.exit = tls_exit_net,
 };
 
+static void tls_recv_window_closed(struct sock *sk)
+{
+	struct tls_context *tls_ctx = tls_get_ctx(sk);
+	struct wait_queue_entry *wait;
+	struct socket_wq *socket_wq;
+	unsigned long flags;
+
+	if (!tls_ctx)
+		return;
+	if (READ_ONCE(tls_ctx->rx_window_wait)) {
+		rcu_read_lock();
+		socket_wq = rcu_dereference(sk->sk_wq);
+		if (socket_wq) {
+			spin_lock_irqsave(&socket_wq->wait.lock, flags);
+			wait = READ_ONCE(tls_ctx->rx_window_wait);
+			if (wait)
+				woken_wake_function(wait, TASK_INTERRUPTIBLE, 0,
+						    NULL);
+			spin_unlock_irqrestore(&socket_wq->wait.lock, flags);
+		}
+		rcu_read_unlock();
+	}
+}
+
 static struct tcp_ulp_ops tcp_tls_ulp_ops __read_mostly = {
 	.name			= "tls",
 	.owner			= THIS_MODULE,
@@ -1237,6 +1261,7 @@ static struct tcp_ulp_ops tcp_tls_ulp_ops __read_mostly = {
 	.update			= tls_update,
 	.get_info		= tls_get_info,
 	.get_info_size		= tls_get_info_size,
+	.recv_window_closed	= tls_recv_window_closed,
 };
 
 static int __init tls_register(void)

@@ -267,6 +267,14 @@ void tcp_select_initial_window(const struct sock *sk, int __space, __u32 mss,
 		   min_t(__u32, U16_MAX << (*rcv_wscale), window_clamp));
 }
 
+static void tcp_notify_zero_window(struct sock *sk)
+{
+	const struct tcp_ulp_ops *ulp = inet_csk(sk)->icsk_ulp_ops;
+
+	if (ulp && ulp->recv_window_closed)
+		ulp->recv_window_closed(sk);
+}
+
 /* Chose a new window to advertise, update state in tcp_sock for the
  * socket, and return result with RFC1323 scaling applied.  The return
  * value can be stuffed directly into th->window for an outgoing
@@ -287,6 +295,8 @@ static u16 tcp_select_window(struct sock *sk)
 		tp->rcv_wnd = 0;
 		tp->rcv_wup = tp->rcv_nxt;
 		tcp_update_max_rcv_wnd_seq(tp);
+		if (old_win)
+			tcp_notify_zero_window(sk);
 		return 0;
 	}
 
@@ -327,8 +337,10 @@ static u16 tcp_select_window(struct sock *sk)
 	/* If we advertise zero window, disable fast path. */
 	if (new_win == 0) {
 		tp->pred_flags = 0;
-		if (old_win)
+		if (old_win) {
 			NET_INC_STATS(net, LINUX_MIB_TCPTOZEROWINDOWADV);
+			tcp_notify_zero_window(sk);
+		}
 	} else if (old_win == 0) {
 		NET_INC_STATS(net, LINUX_MIB_TCPFROMZEROWINDOWADV);
 	}
