@@ -424,5 +424,12 @@ int av1e_hfi_process_prop_caps_resp(struct av1e_core *core, struct av1e_hfi_pkt 
 		payload[10] & 0x07, payload[11], payload[12], payload[13],
 		(payload[14] & 0xffff0000) >> 16);
 
+	/* Q16, saturated so a large FW value cannot wrap to no limit */
+	caps->max_frame_rate = min_t(u32, payload[7], U16_MAX) << 16;
+
+	/* QP range, not reported by the FW */
+	caps->min_qp = 0;
+	caps->max_qp = 63;
+
 	return 0;
 }

@@ -14,6 +14,7 @@
 #include <linux/pm_domain.h>
 #include <linux/pm_opp.h>
 #include <linux/reset.h>
+#include <media/v4l2-mem2mem.h>
 
 #include "av1e_core.h"
 #include "av1e_firmware.h"
@@ -178,7 +179,7 @@ static int av1e_register_video_device(struct av1e_core *core)
 	vdev->ioctl_ops = &av1e_v4l2_ioctl_ops_enc;
 	vdev->vfl_dir = VFL_DIR_M2M;
 	vdev->v4l2_dev = &core->v4l2_dev;
-	vdev->device_caps = V4L2_CAP_VIDEO_M2M_MPLANE;
+	vdev->device_caps = V4L2_CAP_VIDEO_M2M_MPLANE | V4L2_CAP_STREAMING;
 	video_set_drvdata(vdev, core);
 
 	ret = video_register_device(vdev, VFL_TYPE_VIDEO, -1);
@@ -197,6 +198,7 @@ static void av1e_v4l2_release(struct v4l2_device *v4l2_dev)
 {
 	struct av1e_core *core = container_of(v4l2_dev, struct av1e_core, v4l2_dev);
 
+	v4l2_m2m_release(core->m2m_dev);
 	ida_destroy(&core->sess_ida);
 	mutex_destroy(&core->lock);
 	kfree(core);
@@ -302,15 +304,23 @@ static int av1e_probe(struct platform_device *pdev)
 	if (ret)
 		goto err_fw_deinit;
 
+	core->m2m_dev = v4l2_m2m_init(&av1e_m2m_ops);
+	if (IS_ERR(core->m2m_dev)) {
+		ret = PTR_ERR(core->m2m_dev);
+		goto err_v4l2_unreg;
+	}
+
 	ret = av1e_register_video_device(core);
 	if (ret)
-		goto err_v4l2_unreg;
+		goto err_m2m_release;
 
 	/* From here on the core is freed by the last v4l2_device_put() */
 	core->v4l2_dev.release = av1e_v4l2_release;
 
 	return 0;
 
+err_m2m_release:
+	v4l2_m2m_release(core->m2m_dev);
 err_v4l2_unreg:
 	v4l2_device_unregister(&core->v4l2_dev);
 err_fw_deinit:

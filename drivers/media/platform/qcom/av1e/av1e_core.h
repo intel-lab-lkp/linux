@@ -22,6 +22,7 @@ struct device;
 struct icc_bulk_data;
 struct iommu_domain;
 struct qcom_pas_context;
+struct v4l2_m2m_dev;
 
 /* Size of the HFI scratch buffers */
 #define AV1E_HFI_SCRATCH_SIZE			4096
@@ -112,6 +113,9 @@ struct av1e_codec_caps {
 	u32 max_width;
 	u32 min_height;
 	u32 max_height;
+	u32 max_frame_rate;
+	u32 min_qp;
+	u32 max_qp;
 };
 
 /* struct av1e_vpu_info - VPU identification read at boot, kept for logging */
@@ -183,6 +187,7 @@ struct av1e_soc_data {
  * @hwl_state: SysInit progress.
  * @irq_events: AV1E_IRQ_EVT_* bits set by the hard IRQ handler and consumed
  *	by the IRQ thread.
+ * @m2m_dev: shared by all encoder instances, the VPU runs one job at a time.
  * @sess_lock: protects @sessions and every session state. Taken by the
  *	IRQ thread, which never takes @lock.
  * @sessions: sessions that hold a session id.
@@ -224,6 +229,7 @@ struct av1e_core {
 	struct av1e_codec_caps caps;
 	struct av1e_vpu_info vpu_info;
 	unsigned long irq_events;
+	struct v4l2_m2m_dev *m2m_dev;
 	spinlock_t sess_lock;		/* @sessions, session states */
 	struct list_head sessions;
 	struct ida sess_ida;
