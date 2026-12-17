@@ -2622,8 +2622,8 @@ int intel_bios_dp_max_lane_count(const struct intel_bios_encoder_data *devdata)
 }
 
 bool
-intel_bios_encoder_reject_edp_rate(const struct intel_bios_encoder_data *devdata,
-				   int rate)
+intel_bios_encoder_reject_dp_rate(const struct intel_bios_encoder_data *devdata,
+				  int rate)
 {
 	if (!devdata || devdata->display->vbt.version < 263)
 		return false;

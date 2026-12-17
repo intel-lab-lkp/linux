@@ -294,6 +294,23 @@ static void intel_dp_set_dpcd_sink_rates(struct intel_dp *intel_dp)
 	intel_dp->num_sink_rates = i;
 }
 
+static void
+intel_dp_set_data_override_rates(struct intel_dp *intel_dp)
+{
+	struct intel_encoder *encoder = &dp_to_dig_port(intel_dp)->base;
+	int *sink_rates = intel_dp->sink_rates;
+	int i, count = 0;
+
+	for (i = 0; i < intel_dp->num_sink_rates; i++) {
+		if (intel_bios_encoder_reject_dp_rate(encoder->devdata,
+						      intel_dp->sink_rates[i]))
+			continue;
+
+		sink_rates[count++] = intel_dp->sink_rates[i];
+	}
+	intel_dp->num_sink_rates = count;
+}
+
 static void intel_dp_set_sink_rates(struct intel_dp *intel_dp)
 {
 	struct intel_display *display = to_intel_display(intel_dp);
@@ -4951,23 +4968,6 @@ static void intel_edp_mso_init(struct intel_dp *intel_dp)
 }
 
 static void
-intel_edp_set_data_override_rates(struct intel_dp *intel_dp)
-{
-	struct intel_encoder *encoder = &dp_to_dig_port(intel_dp)->base;
-	int *sink_rates = intel_dp->sink_rates;
-	int i, count = 0;
-
-	for (i = 0; i < intel_dp->num_sink_rates; i++) {
-		if (intel_bios_encoder_reject_edp_rate(encoder->devdata,
-						       intel_dp->sink_rates[i]))
-			continue;
-
-		sink_rates[count++] = intel_dp->sink_rates[i];
-	}
-	intel_dp->num_sink_rates = count;
-}
-
-static void
 intel_edp_set_sink_rates(struct intel_dp *intel_dp)
 {
 	struct intel_display *display = to_intel_display(intel_dp);
@@ -5025,7 +5025,7 @@ intel_edp_set_sink_rates(struct intel_dp *intel_dp)
 	else
 		intel_dp_set_sink_rates(intel_dp);
 
-	intel_edp_set_data_override_rates(intel_dp);
+	intel_dp_set_data_override_rates(intel_dp);
 }
 
 static void intel_edp_wake_sink(struct intel_dp *intel_dp)
@@ -5153,6 +5153,7 @@ void intel_dp_update_sink_caps(struct intel_dp *intel_dp)
 	struct intel_display *display = to_intel_display(intel_dp);
 
 	intel_dp_set_sink_rates(intel_dp);
+	intel_dp_set_data_override_rates(intel_dp);
 	intel_dp_set_max_sink_lane_count(intel_dp);
 	/*
 	 * Handle unexpected sink cap changes, or a race between setting
