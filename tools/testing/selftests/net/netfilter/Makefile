@@ -29,6 +29,7 @@ TEST_PROGS := \
 	nft_conntrack_helper.sh \
 	nft_fib.sh \
 	nft_fib_nexthop.sh \
+	nft_flowtable_mac.sh \
 	nft_flowtable.sh \
 	nft_flowtable_udp.sh \
 	nft_interface_stress.sh \
