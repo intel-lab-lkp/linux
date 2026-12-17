@@ -1334,6 +1334,11 @@ static int mt7615_resume(struct ieee80211_hw *hw)
 					    mt76_connac_mcu_set_suspend_iter,
 					    phy->mt76);
 
+	if (mt7615_firmware_offload(dev)) {
+		mt76_connac_mcu_set_channel_domain(phy->mt76);
+		mt76_connac_mcu_set_rate_txpower(phy->mt76);
+	}
+
 	timeout = mt7615_get_macwork_timeout(dev);
 	ieee80211_queue_delayed_work(hw, &phy->mt76->mac_work, timeout);
 
