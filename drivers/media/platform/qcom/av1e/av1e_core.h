@@ -28,6 +28,14 @@ enum av1e_core_state {
 	AV1E_CORE_INIT,
 };
 
+/* SysInit progress, drives av1e_hfi_process_sys_init_resp() */
+enum av1e_hwl_state {
+	AV1E_HWL_STATE_UNINIT,
+	AV1E_HWL_STATE_INTF_VER,
+	AV1E_HWL_STATE_CODEC_CAPS,
+	AV1E_HWL_STATE_INIT,
+};
+
 /*
  * One HFI queue: header, firmware address, kernel mapping and the size the
  * host allocated. The firmware can write the shared header, so the indexes
@@ -63,6 +71,7 @@ struct av1e_hfi_queue_info {
  * @alloc_kva/@alloc_daddr/@alloc_size: one DMA buffer, laid out as drawn in
  *	av1e_hfi_queue.c.
  * @cmd_scratch: CmdQ packet build buffer.
+ * @msg_scratch: MsgQ read buffer.
  */
 struct av1e_hfi_data {
 	struct av1e_hfi_queue_info queue_info;
@@ -72,6 +81,7 @@ struct av1e_hfi_data {
 	struct av1e_iface_q_info queue[AV1E_IFACEQ_NUMQ];
 	struct av1e_hfi_buf sfr_buffer;
 	u8 *cmd_scratch;
+	u8 *msg_scratch;
 	u32 curr_header_id;
 	u32 curr_packet_id;
 };
@@ -80,6 +90,14 @@ struct av1e_hfi_data {
 struct av1e_intf_ver {
 	u32 host_intf_ver;
 	u32 engine_intf_ver;
+};
+
+/*
+ * struct av1e_codec_caps - firmware codec caps
+ * Filled by av1e_hfi_process_prop_caps_resp() from HFI_PROP_CODEC_CAPS.
+ */
+struct av1e_codec_caps {
+	u32 codec;
 };
 
 /* struct av1e_vpu_info - VPU identification read at boot, kept for logging */
@@ -145,6 +163,7 @@ struct av1e_soc_data {
  *	until the last file is closed (@v4l2_dev release), but the hardware
  *	must not be touched again.
  * @powered: av1e_vpu_power_on() is in effect, under @lock.
+ * @hwl_state: SysInit progress.
  */
 struct av1e_core {
 	struct device *dev;
@@ -167,8 +186,10 @@ struct av1e_core {
 	enum av1e_core_state state;
 	bool removed;
 	bool powered;
+	enum av1e_hwl_state hwl_state;
 	struct av1e_hfi_data hfi;
 	struct av1e_intf_ver intf_ver;
+	struct av1e_codec_caps caps;
 	struct av1e_vpu_info vpu_info;
 };
 

@@ -27,6 +27,81 @@
 
 #include "av1e_core.h"
 #include "av1e_hfi_queue.h"
+#include "av1e_vpu_common.h"
+
+static int av1e_hfi_queue_try_read(struct av1e_iface_q_info *q, u32 buf_size, u8 *buf,
+				   bool *tx_req_set, u32 *read_len)
+{
+	struct av1e_hfi_queue_header *qhdr = q->qhdr;
+	u32 read_idx, write_idx, pkt_size, new_read_idx, queued, i;
+	u8 *size_bytes = (u8 *)&pkt_size;
+	u32 q_size = q->q_size;
+	u8 *qstart = q->kva;
+
+	*read_len = 0;
+	*tx_req_set = false;
+
+	read_idx = READ_ONCE(qhdr->qheader_read_idx);
+	write_idx = READ_ONCE(qhdr->qheader_write_idx);
+
+	/* Queue is empty: ask for an interrupt with the next packet, then look again */
+	if (read_idx == write_idx) {
+		WRITE_ONCE(qhdr->qheader_rx_req, 1);
+		/* The FW sees rx_req before the write_idx read, a packet it adds is not missed */
+		mb();
+		write_idx = READ_ONCE(qhdr->qheader_write_idx);
+		if (read_idx == write_idx)
+			return -ENODATA;
+	}
+
+	if (read_idx >= q_size || write_idx >= q_size)
+		return -EINVAL;
+
+	/* Order the payload reads after the write_idx read. */
+	rmb();
+
+	/*
+	 * The first u32 of a packet is its size. Handle the size word itself
+	 * wrapping around the end of the queue; with 4-byte aligned packets it
+	 * never wraps.
+	 */
+	if (read_idx + sizeof(u32) > q_size) {
+		for (i = 0; i < sizeof(u32); i++)
+			size_bytes[i] = qstart[(read_idx + i) % q_size];
+	} else {
+		pkt_size = *(u32 *)(qstart + read_idx);
+	}
+
+	/* A packet never runs past what the firmware has queued */
+	queued = write_idx > read_idx ? write_idx - read_idx : q_size - read_idx + write_idx;
+	if (pkt_size < sizeof(u32) || pkt_size > buf_size || pkt_size > queued) {
+		/* The bad packet would stay at the head, drop what is queued */
+		WRITE_ONCE(qhdr->qheader_read_idx, write_idx);
+		return -EBADMSG;
+	}
+
+	new_read_idx = read_idx + pkt_size;
+	if (new_read_idx < q_size) {
+		memcpy(buf, qstart + read_idx, pkt_size);
+	} else {
+		new_read_idx -= q_size;
+		memcpy(buf, qstart + read_idx, pkt_size - new_read_idx);
+		memcpy(buf + pkt_size - new_read_idx, qstart, new_read_idx);
+	}
+
+	/* Payload reads are done before the slot is released. */
+	mb();
+	WRITE_ONCE(qhdr->qheader_read_idx, new_read_idx);
+
+	/* clear qheader_rx_req since the queue is not empty */
+	if (new_read_idx != READ_ONCE(qhdr->qheader_write_idx))
+		WRITE_ONCE(qhdr->qheader_rx_req, 0);
+
+	*tx_req_set = READ_ONCE(qhdr->qheader_tx_req) == 1;
+	*read_len = pkt_size;
+
+	return 0;
+}
 
 static int av1e_hfi_queue_try_write(struct av1e_iface_q_info *q, const u8 *pkt)
 {
@@ -70,6 +145,26 @@ static int av1e_hfi_queue_try_write(struct av1e_iface_q_info *q, const u8 *pkt)
 	WRITE_ONCE(qhdr->qheader_write_idx, new_write_idx);
 
 	return 0;
+}
+
+/* Read one packet, then tell the firmware if it waits for space */
+static int av1e_hfi_iface_read(struct av1e_core *core, u32 qidx, void *buf, u32 buf_size,
+			       u32 *read_len)
+{
+	bool tx_req_set;
+	int ret;
+
+	ret = av1e_hfi_queue_try_read(&core->hfi.queue[qidx], buf_size, buf, &tx_req_set,
+				      read_len);
+	if (!ret && tx_req_set)
+		av1e_vpu_host_int_req(core);
+
+	return ret;
+}
+
+int av1e_hfi_msgq_read(struct av1e_core *core, void *buf, u32 buf_size, u32 *read_len)
+{
+	return av1e_hfi_iface_read(core, AV1E_IFACEQ_MSGQ, buf, buf_size, read_len);
 }
 
 /*
@@ -118,7 +213,8 @@ int av1e_hfi_queues_allocate(struct av1e_core *core)
 		return -ENOMEM;
 
 	hfi->cmd_scratch = kzalloc(AV1E_HFI_SCRATCH_SIZE, GFP_KERNEL);
-	if (!hfi->cmd_scratch) {
+	hfi->msg_scratch = kzalloc(AV1E_HFI_SCRATCH_SIZE, GFP_KERNEL);
+	if (!hfi->cmd_scratch || !hfi->msg_scratch) {
 		av1e_hfi_queues_deallocate(core);
 		return -ENOMEM;
 	}
@@ -179,7 +275,9 @@ void av1e_hfi_queues_deallocate(struct av1e_core *core)
 	struct av1e_hfi_data *hfi = &core->hfi;
 
 	kfree(hfi->cmd_scratch);
+	kfree(hfi->msg_scratch);
 	hfi->cmd_scratch = NULL;
+	hfi->msg_scratch = NULL;
 
 	if (hfi->alloc_kva)
 		dma_free_attrs(core->dev, hfi->alloc_size, hfi->alloc_kva,

@@ -4,6 +4,7 @@ qcom-av1e-y += av1e_core.o \
              av1e_hfi_command.o \
              av1e_hfi_packet.o \
              av1e_hfi_queue.o \
+             av1e_hfi_response.o \
              av1e_probe.o \
              av1e_resources.o \
              av1e_session.o \

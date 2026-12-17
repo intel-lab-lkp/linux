@@ -1,0 +1,13 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/*
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+ */
+
+#ifndef __AV1E_HFI_RESPONSE_H__
+#define __AV1E_HFI_RESPONSE_H__
+
+struct av1e_core;
+
+int av1e_hfi_handle_sys_init_resp(struct av1e_core *core);
+
+#endif

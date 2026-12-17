@@ -19,6 +19,13 @@
 #define HFI_INTERFACE_MAJOR_VERSION			3
 #define HFI_INTERFACE_MINOR_VERSION			0
 
+/* HFI_FW_FLAGS_* (hfi_packet.flags, firmware to host) */
+#define HFI_FW_FLAGS_NONE				0x00000000
+#define HFI_FW_FLAGS_SUCCESS				0x00000001
+#define HFI_FW_FLAGS_INFORMATION			0x00000002
+#define HFI_FW_FLAGS_SESSION_ERROR			0x00000004
+#define HFI_FW_FLAGS_SYSTEM_ERROR			0x00000008
+
 /* HFI_HOST_FLAGS_* (hfi_packet.flags, host to firmware) */
 #define HFI_HOST_FLAGS_NONE				0x00000000
 #define HFI_HOST_FLAGS_INTR_REQUIRED			0x00000001
@@ -60,8 +67,18 @@
 #define HFI_VIDEO_ARCH_LX				0x1
 #define HFI_VIDEO_ARCH_DX				0x2
 
+#define HFI_CODEC_DECODE_AVC				1
+#define HFI_CODEC_ENCODE_AVC				2
+#define HFI_CODEC_DECODE_HEVC				3
+#define HFI_CODEC_ENCODE_HEVC				4
+#define HFI_CODEC_DECODE_VP9				5
+#define HFI_CODEC_DECODE_MPEG2				6
+#define HFI_CODEC_DECODE_AV1				7
+#define HFI_CODEC_ENCODE_AV1				8
+
 #define HFI_PROP_INTERFACE_VERSION			0x06000002
 #define HFI_PROP_CODEC_CAPS				0x06000003
+#define HFI_PROP_CODEC_CAPS_RESP_PAYLOAD_SIZE		15
 
 /* struct hfi_header */
 struct av1e_hfi_header {

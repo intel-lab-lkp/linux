@@ -16,6 +16,7 @@
 #include "av1e_firmware.h"
 #include "av1e_hfi_command.h"
 #include "av1e_hfi_queue.h"
+#include "av1e_hfi_response.h"
 #include "av1e_vpu_common.h"
 
 /* Load the firmware and boot the VPU: INIT_VPU, then GET_VPU_INFO */
@@ -90,6 +91,10 @@ static int av1e_core_hwl_start(struct av1e_core *core, const struct firmware *fw
 	if (ret)
 		goto err_vpu_deinit;
 
+	ret = av1e_hfi_handle_sys_init_resp(core);
+	if (ret)
+		goto err_vpu_deinit;
+
 	return 0;
 
 err_vpu_deinit:
@@ -156,6 +161,8 @@ int av1e_core_init(struct av1e_core *core)
 	if (ret)
 		goto err_queue_deallocate;
 
+	core->hwl_state = AV1E_HWL_STATE_UNINIT;
+
 	ret = av1e_core_hwl_start(core, fw);
 	if (ret)
 		goto err_power_off;
@@ -163,6 +170,9 @@ int av1e_core_init(struct av1e_core *core)
 	release_firmware(fw);
 
 	core->state = AV1E_CORE_INIT;
+
+	dev_info(core->dev, "AV1E core initialised, HFI host 0x%x engine 0x%x\n",
+		 core->intf_ver.host_intf_ver, core->intf_ver.engine_intf_ver);
 
 	mutex_unlock(&core->lock);
 

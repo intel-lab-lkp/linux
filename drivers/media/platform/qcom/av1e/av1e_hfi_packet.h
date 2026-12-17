@@ -8,9 +8,19 @@
 
 #include <linux/types.h>
 
+struct av1e_core;
+struct av1e_codec_caps;
 struct av1e_hfi_data;
+struct av1e_hfi_pkt;
+struct av1e_intf_ver;
 
 int av1e_hfi_build_cmd_prop(struct av1e_hfi_data *hfi, u8 *scratch, u32 scratch_size,
 			    u32 cmd_prop, u32 payload, u32 sess_id);
+int av1e_hfi_process_cmd_init_resp(struct av1e_core *core, struct av1e_hfi_pkt *pkt,
+				   u32 read_len);
+int av1e_hfi_process_prop_intf_ver_resp(struct av1e_core *core, struct av1e_hfi_pkt *pkt,
+					u32 read_len, struct av1e_intf_ver *intf_ver);
+int av1e_hfi_process_prop_caps_resp(struct av1e_core *core, struct av1e_hfi_pkt *pkt,
+				    u32 read_len, struct av1e_codec_caps *caps);
 
 #endif

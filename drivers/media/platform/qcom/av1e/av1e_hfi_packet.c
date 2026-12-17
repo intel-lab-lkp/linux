@@ -10,6 +10,7 @@
  * the payload. The layout is defined by the firmware and must not change.
  */
 
+#include <linux/device.h>
 #include <linux/string.h>
 
 #include "av1e_core.h"
@@ -93,4 +94,88 @@ int av1e_hfi_build_cmd_prop(struct av1e_hfi_data *hfi, u8 *scratch, u32 scratch_
 	return av1e_hfi_build_pkt_packet(&pkt->packet, pkt_size - AV1E_HFI_HEADER_SIZE,
 					 cmd_prop, host_flags, payload_info,
 					 &hfi->curr_packet_id);
+}
+
+/*
+ * Checks shared by the SysInit responses: no session, at least min_size and
+ * at most the bytes read from the MsgQ, then the firmware flags, which are
+ * separate bits.
+ */
+static int av1e_hfi_check_sys_resp(struct av1e_core *core, const char *name,
+				   const struct av1e_hfi_pkt *pkt, u32 read_len, u32 min_size)
+{
+	u32 flags = pkt->packet.flags;
+
+	if (pkt->header.session_id || pkt->header.size < min_size ||
+	    pkt->header.size > read_len) {
+		dev_err(core->dev, "%s resp: unexpected session_id %u / size %u (min %u read %u)\n",
+			name, pkt->header.session_id, pkt->header.size, min_size, read_len);
+		return -EBADMSG;
+	}
+
+	if (flags & HFI_FW_FLAGS_SYSTEM_ERROR) {
+		dev_err(core->dev, "%s resp: system error\n", name);
+		return -EIO;
+	}
+
+	if (!(flags & HFI_FW_FLAGS_SUCCESS)) {
+		dev_err(core->dev, "%s resp: unhandled flags 0x%x\n", name, flags);
+		return -EINVAL;
+	}
+
+	return 0;
+}
+
+int av1e_hfi_process_cmd_init_resp(struct av1e_core *core, struct av1e_hfi_pkt *pkt,
+				   u32 read_len)
+{
+	return av1e_hfi_check_sys_resp(core, "HFI_CMD_INIT", pkt, read_len,
+				       AV1E_HFI_HEADER_SIZE + AV1E_HFI_PACKET_SIZE);
+}
+
+int av1e_hfi_process_prop_intf_ver_resp(struct av1e_core *core, struct av1e_hfi_pkt *pkt,
+					u32 read_len, struct av1e_intf_ver *intf_ver)
+{
+	int ret;
+
+	ret = av1e_hfi_check_sys_resp(core, "HFI_PROP_INTERFACE_VERSION", pkt, read_len,
+				      AV1E_HFI_HEADER_SIZE + AV1E_HFI_PACKET_SIZE + sizeof(u32));
+	if (ret)
+		return ret;
+
+	intf_ver->engine_intf_ver = pkt->payload[0];
+
+	/* If major version mismatches, cannot proceed. If minor, warn and proceed */
+	if ((intf_ver->host_intf_ver & 0xffff0000) !=
+	    (intf_ver->engine_intf_ver & 0xffff0000)) {
+		dev_err(core->dev, "HFI major version mismatch host 0x%x engine 0x%x\n",
+			intf_ver->host_intf_ver, intf_ver->engine_intf_ver);
+		return -EPROTO;
+	}
+	if ((intf_ver->host_intf_ver & 0xffff) != (intf_ver->engine_intf_ver & 0xffff))
+		dev_warn(core->dev, "HFI minor version mismatch host 0x%x engine 0x%x\n",
+			 intf_ver->host_intf_ver, intf_ver->engine_intf_ver);
+
+	return 0;
+}
+
+int av1e_hfi_process_prop_caps_resp(struct av1e_core *core, struct av1e_hfi_pkt *pkt,
+				    u32 read_len, struct av1e_codec_caps *caps)
+{
+	u32 *payload = pkt->payload;
+	int ret;
+
+	ret = av1e_hfi_check_sys_resp(core, "HFI_PROP_CODEC_CAPS", pkt, read_len,
+				      AV1E_HFI_HEADER_SIZE + AV1E_HFI_PACKET_SIZE +
+				      HFI_PROP_CODEC_CAPS_RESP_PAYLOAD_SIZE * sizeof(u32));
+	if (ret)
+		return ret;
+
+	if (payload[0] != HFI_CODEC_ENCODE_AV1) {
+		dev_err(core->dev, "unhandled codec type %u in caps\n", payload[0]);
+		return -EPROTO;
+	}
+	caps->codec = payload[0];
+
+	return 0;
 }
