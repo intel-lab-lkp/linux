@@ -155,6 +155,7 @@ static const u8 amd_vsdb_min_len[] = {
 struct detailed_mode_closure {
 	struct drm_connector *connector;
 	const struct drm_edid *drm_edid;
+	const struct detailed_timing *range;
 	bool preferred;
 	int modes;
 };
@@ -3402,12 +3403,20 @@ drm_gtf2_mode(struct drm_device *dev,
 	return mode;
 }
 
+static bool std_dmt_mode_in_range(const struct drm_edid *drm_edid,
+				  const struct drm_display_mode *mode,
+				  const struct detailed_timing *range);
+
 /*
  * Take the standard timing params (in this case width, aspect, and refresh)
  * and convert them into a real mode using CVT/GTF/DMT.
+ *
+ * @range is the monitor range limits descriptor of the sink, or NULL if it
+ * has none. It is only looked at before EDID 1.4.
  */
 static struct drm_display_mode *drm_mode_std(struct drm_connector *connector,
 					     const struct drm_edid *drm_edid,
+					     const struct detailed_timing *range,
 					     const struct std_timing *t)
 {
 	struct drm_device *dev = connector->dev;
@@ -3473,10 +3482,29 @@ static struct drm_display_mode *drm_mode_std(struct drm_connector *connector,
 
 	/* check whether it can be found in default mode table */
 	if (drm_monitor_supports_rb(drm_edid)) {
+		/*
+		 * Before EDID 1.4 reduced blanking support is only guessed, so
+		 * don't let the guess replace the timing the sink listed: keep
+		 * the plain DMT mode if it is within the sink's range limits.
+		 */
+		struct drm_display_mode *plain = NULL;
+
+		if (range && drm_edid->edid->revision < 4) {
+			plain = drm_mode_find_dmt(dev, hsize, vsize,
+						  vrefresh_rate, false);
+			if (plain &&
+			    std_dmt_mode_in_range(drm_edid, plain, range))
+				return plain;
+		}
+
 		mode = drm_mode_find_dmt(dev, hsize, vsize, vrefresh_rate,
 					 true);
-		if (mode)
+		if (mode) {
+			drm_mode_destroy(dev, plain);
 			return mode;
+		}
+		if (plain)
+			return plain;
 	}
 	mode = drm_mode_find_dmt(dev, hsize, vsize, vrefresh_rate, false);
 	if (mode)
@@ -3733,6 +3761,22 @@ static bool mode_in_range(const struct drm_display_mode *mode,
 		return false;
 
 	return true;
+}
+
+/*
+ * Whether a standard timing's plain DMT mode may be used instead of the
+ * guessed reduced blanking one: it has to be within the range limits, and the
+ * range limits have to give a max pixel clock, otherwise there is nothing to
+ * show that the higher pixel clock of the plain mode is fine.
+ */
+static bool std_dmt_mode_in_range(const struct drm_edid *drm_edid,
+				  const struct drm_display_mode *mode,
+				  const struct detailed_timing *range)
+{
+	if (!range_pixel_clock(drm_edid->edid, (const u8 *)range))
+		return false;
+
+	return mode_in_range(mode, drm_edid, range);
 }
 
 static bool valid_inferred_mode(const struct drm_connector *connector,
@@ -4025,12 +4069,22 @@ do_standard_modes(const struct detailed_timing *timing, void *c)
 		const struct std_timing *std = &data->data.timings[i];
 		struct drm_display_mode *newmode;
 
-		newmode = drm_mode_std(connector, closure->drm_edid, std);
+		newmode = drm_mode_std(connector, closure->drm_edid,
+				       closure->range, std);
 		if (newmode) {
 			drm_mode_probed_add(connector, newmode);
 			closure->modes++;
 		}
 	}
+}
+
+static void find_range_limits(const struct detailed_timing *timing, void *c)
+{
+	struct detailed_mode_closure *closure = c;
+
+	if (!closure->range &&
+	    is_display_descriptor(timing, EDID_DETAIL_MONITOR_RANGE))
+		closure->range = timing;
 }
 
 /*
@@ -4047,10 +4101,15 @@ static int add_standard_modes(struct drm_connector *connector,
 		.drm_edid = drm_edid,
 	};
 
+	/* Only EDID 1.1 to 1.3 needs the range limits, see drm_mode_std() */
+	if (drm_edid->edid->revision >= 1 && drm_edid->edid->revision < 4)
+		drm_for_each_detailed_block(drm_edid, find_range_limits,
+					    &closure);
+
 	for (i = 0; i < EDID_STD_TIMINGS; i++) {
 		struct drm_display_mode *newmode;
 
-		newmode = drm_mode_std(connector, drm_edid,
+		newmode = drm_mode_std(connector, drm_edid, closure.range,
 				       &drm_edid->edid->standard_timings[i]);
 		if (newmode) {
 			drm_mode_probed_add(connector, newmode);
