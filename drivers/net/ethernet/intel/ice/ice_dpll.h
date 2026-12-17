@@ -4,6 +4,8 @@
 #ifndef _ICE_DPLL_H_
 #define _ICE_DPLL_H_
 
+#include <linux/kthread.h>
+
 #include "ice.h"
 
 #define ICE_DPLL_PIN_LABEL_LEN		16

@@ -2762,9 +2762,6 @@ static void ice_ptp_maybe_trigger_tx_interrupt(struct ice_pf *pf)
 	if (!pf->ptp.port.tx.has_ready_bitmap)
 		return;
 
-	if (!ice_pf_src_tmr_owned(pf))
-		return;
-
 	ret = ice_check_phy_tx_tstamp_ready(hw);
 	if (ret < 0) {
 		dev_dbg(dev, "PTP periodic task unable to read PHY timestamp ready bitmap, err %d\n",
@@ -2799,8 +2796,7 @@ static void ice_ptp_tspll_monitor(struct ice_pf *pf)
 	bool lock_lost;
 	int err;
 
-	if (pf->hw.mac_type != ICE_MAC_GENERIC_3K_E825 ||
-	    !ice_pf_src_tmr_owned(pf))
+	if (pf->hw.mac_type != ICE_MAC_GENERIC_3K_E825)
 		return;
 
 	/* Serialize the entire monitor tick against TSPLL userspace reconfig
@@ -2850,28 +2846,31 @@ static void ice_ptp_tspll_monitor(struct ice_pf *pf)
 	mutex_unlock(&pf->dplls.lock);
 }
 
-static void ice_ptp_periodic_work(struct kthread_work *work)
+/**
+ * ice_ptp_periodic_work - Do PTP periodic work
+ * @info: Driver's PTP info structure
+ *
+ * Return: delay of the next auxiliary work scheduling time (>=0) or negative
+ *         value in case further scheduling is not required.
+ */
+static long ice_ptp_periodic_work(struct ptp_clock_info *info)
 {
-	struct ice_ptp *ptp = container_of(work, struct ice_ptp, work.work);
-	struct ice_pf *pf = container_of(ptp, struct ice_pf, ptp);
+	struct ice_pf *pf = ptp_info_to_pf(info);
 	struct ice_hw *hw = &pf->hw;
 
 	if (pf->ptp.state != ICE_PTP_READY)
-		return;
+		return -EBUSY;
 
 	ice_ptp_tspll_monitor(pf);
 
-	if (ice_pf_src_tmr_owned(pf)) {
-		mutex_lock(ice_hw_to_ptp_lock(hw));
-		ice_ptp_update_cached_phctime(pf);
-		mutex_unlock(ice_hw_to_ptp_lock(hw));
-	}
+	mutex_lock(ice_hw_to_ptp_lock(hw));
+	ice_ptp_update_cached_phctime(pf);
+	mutex_unlock(ice_hw_to_ptp_lock(hw));
 
 	ice_ptp_maybe_trigger_tx_interrupt(pf);
 
 	/* Run twice a second */
-	kthread_queue_delayed_work(ptp->kworker, &ptp->work,
-				   msecs_to_jiffies(500));
+	return msecs_to_jiffies(500);
 }
 
 /**
@@ -3095,6 +3094,7 @@ static void ice_ptp_set_caps(struct ice_pf *pf)
 	info->n_ext_ts = GLTSYN_EVNT_H_IDX_MAX;
 	info->enable = ice_ptp_gpio_enable;
 	info->verify = ice_verify_pin;
+	info->do_aux_work = ice_ptp_periodic_work;
 
 	if (pf->adapter->phc.use_timecounter) {
 		info->gettimex64 = ice_ptp_gettimex64_tc;
@@ -3373,20 +3373,6 @@ irqreturn_t ice_ptp_ts_irq(struct ice_pf *pf)
 }
 
 /**
- * ice_ptp_queue_work - Queue PTP periodic work for a PF
- * @pf: Board private structure
- *
- * Helper function to queue PTP periodic work after VSI rebuild completes.
- * This ensures that PTP work only runs when VSI structures are ready.
- */
-void ice_ptp_queue_work(struct ice_pf *pf)
-{
-	if (test_bit(ICE_FLAG_PTP_SUPPORTED, pf->flags) &&
-	    pf->ptp.state == ICE_PTP_READY)
-		kthread_queue_delayed_work(pf->ptp.kworker, &pf->ptp.work, 0);
-}
-
-/**
  * ice_ptp_prepare_rebuild_sec - Prepare second NAC for PTP reset or rebuild
  * @pf: Board private structure
  * @rebuild: rebuild if true, prepare if false
@@ -3411,7 +3397,6 @@ static void ice_ptp_prepare_rebuild_sec(struct ice_pf *pf, bool rebuild,
 			if (rebuild) {
 				/* TODO: When implementing rebuild=true:
 				 * 1. Ensure secondary PFs' VSIs are rebuilt
-				 * 2. Call ice_ptp_queue_work(peer_pf) after VSI rebuild
 				 */
 				ice_ptp_rebuild(peer_pf, reset_type);
 			} else {
@@ -3443,7 +3428,8 @@ void ice_ptp_prepare_for_reset(struct ice_pf *pf, enum ice_reset_req reset_type)
 	/* Disable timestamping for both Tx and Rx */
 	ice_ptp_disable_timestamp_mode(pf);
 
-	kthread_cancel_delayed_work_sync(&ptp->work);
+	if (ice_pf_src_tmr_owned(pf))
+		ptp_cancel_worker_sync(ptp->clock);
 
 	if (reset_type == ICE_RESET_PFR)
 		return;
@@ -3575,6 +3561,10 @@ void ice_ptp_rebuild(struct ice_pf *pf, enum ice_reset_req reset_type)
 	}
 
 	ptp->state = ICE_PTP_READY;
+
+	/* Restart periodic work now that the state is READY */
+	if (ice_pf_src_tmr_owned(pf))
+		ptp_schedule_worker(ptp->clock, msecs_to_jiffies(10));
 
 	dev_info(ice_pf_to_dev(pf), "PTP reset successful\n");
 	return;
@@ -3737,35 +3727,6 @@ err_unlock:
 }
 
 /**
- * ice_ptp_init_work - Initialize the PTP kworker
- * @pf: Board private structure
- * @ptp: PF PTP structure
- *
- * Allocate the kworker and initialize the periodic work function. The
- * periodic work is not queued here; Instead, it will be scheduled once the
- * PTP state is set to ICE_PTP_READY.
- */
-static int ice_ptp_init_work(struct ice_pf *pf, struct ice_ptp *ptp)
-{
-	struct kthread_worker *kworker;
-
-	/* Initialize work functions */
-	kthread_init_delayed_work(&ptp->work, ice_ptp_periodic_work);
-
-	/* Allocate a kworker for handling work required for the ports
-	 * connected to the PTP hardware clock.
-	 */
-	kworker = kthread_run_worker(0, "ice-ptp-%s",
-					dev_name(ice_pf_to_dev(pf)));
-	if (IS_ERR(kworker))
-		return PTR_ERR(kworker);
-
-	ptp->kworker = kworker;
-
-	return 0;
-}
-
-/**
  * ice_ptp_init_port - Initialize PTP port structure
  * @pf: Board private structure
  * @ptp_port: PTP port structure
@@ -3829,8 +3790,7 @@ static void ice_ptp_init_tx_interrupt_mode(struct ice_pf *pf)
  * functions connected to the clock hardware.
  *
  * The clock owner will allocate and register a ptp_clock with the
- * PTP_1588_CLOCK infrastructure. All functions allocate a kthread and work
- * items used for asynchronous work such as Tx timestamps and periodic work.
+ * PTP_1588_CLOCK infrastructure.
  */
 void ice_ptp_init(struct ice_pf *pf)
 {
@@ -3875,13 +3835,9 @@ void ice_ptp_init(struct ice_pf *pf)
 		}
 	}
 
-	err = ice_ptp_init_work(pf, ptp);
-	if (err)
-		goto err_exit;
-
 	err = ice_ptp_init_port(pf, &ptp->port);
 	if (err)
-		goto err_release_kworker;
+		goto err_exit;
 
 	err = ice_ptp_setup_pf(pf);
 	if (err)
@@ -3902,7 +3858,8 @@ void ice_ptp_init(struct ice_pf *pf)
 	ptp->state = ICE_PTP_READY;
 
 	/* Start periodic work now that the state is READY */
-	kthread_queue_delayed_work(ptp->kworker, &ptp->work, 0);
+	if (ice_pf_src_tmr_owned(pf))
+		ptp_schedule_worker(ptp->clock, msecs_to_jiffies(10));
 
 	dev_info(ice_pf_to_dev(pf), "PTP init successful\n");
 	return;
@@ -3911,10 +3868,6 @@ err_clean_pf:
 	ice_ptp_cleanup_pf(pf);
 err_release_tx_tracker:
 	ice_ptp_release_tx_tracker(pf, &ptp->port.tx);
-err_release_kworker:
-	kthread_cancel_delayed_work_sync(&ptp->work);
-	kthread_destroy_worker(ptp->kworker);
-	ptp->kworker = NULL;
 	mutex_destroy(&ptp->port.ps_lock);
 err_exit:
 	ice_ptp_clear_update_time(pf);
@@ -3948,11 +3901,6 @@ void ice_ptp_release(struct ice_pf *pf)
 		ice_ptp_release_tx_tracker(pf, &pf->ptp.port.tx);
 		if (pf->hw.mac_type == ICE_MAC_GENERIC)
 			cancel_delayed_work_sync(&pf->ptp.port.ov_work);
-		if (pf->ptp.kworker) {
-			kthread_cancel_delayed_work_sync(&pf->ptp.work);
-			kthread_destroy_worker(pf->ptp.kworker);
-			pf->ptp.kworker = NULL;
-		}
 		mutex_destroy(&pf->ptp.port.ps_lock);
 		ice_ptp_clear_update_time(pf);
 
@@ -3979,14 +3927,8 @@ void ice_ptp_release(struct ice_pf *pf)
 
 	ice_ptp_release_tx_tracker(pf, &pf->ptp.port.tx);
 
-	kthread_cancel_delayed_work_sync(&pf->ptp.work);
-
 	ice_ptp_port_phy_stop(&pf->ptp.port);
 	mutex_destroy(&pf->ptp.port.ps_lock);
-	if (pf->ptp.kworker) {
-		kthread_destroy_worker(pf->ptp.kworker);
-		pf->ptp.kworker = NULL;
-	}
 
 	ice_ptp_clear_update_time(pf);
 }
