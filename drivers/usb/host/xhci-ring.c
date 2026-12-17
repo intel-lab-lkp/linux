@@ -3462,13 +3462,40 @@ static unsigned int count_sg_trbs_needed(struct urb *urb)
 	return num_trbs;
 }
 
-static unsigned int count_isoc_trbs_needed(struct urb *urb, int i)
+/* Keep the last burst in separate TRBs to avoid missing events on ASM2142. */
+static unsigned int xhci_isoc_split(struct xhci_hcd *xhci, struct urb *urb, int i)
+{
+	unsigned int len = urb->iso_frame_desc[i].length;
+	unsigned int burst;
+
+	if (!(xhci->quirks & XHCI_SPLIT_ISOC_IN) || !usb_urb_dir_in(urb) ||
+	    urb->dev->speed != USB_SPEED_SUPER)
+		return 0;
+
+	burst = (urb->ep->ss_ep_comp.bMaxBurst + 1) * usb_endpoint_maxp(&urb->ep->desc);
+	if (!burst || len <= burst)
+		return 0;
+
+	return rounddown(len - 1, burst);
+}
+
+static unsigned int xhci_isoc_trb_len(u64 addr, unsigned int left,
+				      unsigned int done, unsigned int split)
+{
+	if (done < split)
+		left = split - done;
+	return min_t(unsigned int, left, TRB_BUFF_LEN_UP_TO_BOUNDARY(addr));
+}
+
+static unsigned int count_isoc_trbs_needed(struct urb *urb, int i, unsigned int split)
 {
 	u64 addr, len;
 
 	addr = (u64) (urb->transfer_dma + urb->iso_frame_desc[i].offset);
 	len = urb->iso_frame_desc[i].length;
 
+	if (split)
+		return count_trbs(addr, split) + count_trbs(addr + split, len - split);
 	return count_trbs(addr, len);
 }
 
@@ -4184,6 +4211,7 @@ static int xhci_queue_isoc_tx(struct xhci_hcd *xhci, gfp_t mem_flags,
 	for (i = 0; i < num_tds; i++) {
 		unsigned int total_pkt_count, max_pkt;
 		unsigned int burst_count, last_burst_pkt_count;
+		unsigned int split = xhci_isoc_split(xhci, urb, i);
 		u32 sia_frame_id;
 
 		first_trb = true;
@@ -4201,7 +4229,7 @@ static int xhci_queue_isoc_tx(struct xhci_hcd *xhci, gfp_t mem_flags,
 		last_burst_pkt_count = xhci_get_last_burst_packet_count(xhci,
 							urb, total_pkt_count);
 
-		trbs_per_td = count_isoc_trbs_needed(urb, i);
+		trbs_per_td = count_isoc_trbs_needed(urb, i, split);
 
 		ret = prepare_transfer(xhci, xhci->devs[slot_id], ep_index,
 				urb->stream_id, trbs_per_td, urb, i, mem_flags);
@@ -4261,9 +4289,8 @@ static int xhci_queue_isoc_tx(struct xhci_hcd *xhci, gfp_t mem_flags,
 					field |= TRB_BEI;
 			}
 			/* Calculate TRB length */
-			trb_buff_len = TRB_BUFF_LEN_UP_TO_BOUNDARY(addr);
-			if (trb_buff_len > td_remain_len)
-				trb_buff_len = td_remain_len;
+			trb_buff_len = xhci_isoc_trb_len(addr, td_remain_len,
+							 running_total, split);
 
 			/* Set the TRB length, TD size, & interrupter fields. */
 			remainder = xhci_td_remainder(xhci, running_total,
@@ -4357,8 +4384,11 @@ int xhci_queue_isoc_tx_prepare(struct xhci_hcd *xhci, gfp_t mem_flags,
 
 	num_trbs = 0;
 	num_tds = urb->number_of_packets;
-	for (i = 0; i < num_tds; i++)
-		num_trbs += count_isoc_trbs_needed(urb, i);
+	for (i = 0; i < num_tds; i++) {
+		unsigned int split = xhci_isoc_split(xhci, urb, i);
+
+		num_trbs += count_isoc_trbs_needed(urb, i, split);
+	}
 
 	/* Check the ring to guarantee there is enough room for the whole urb.
 	 * Do not insert any td of the urb to the ring if the check failed.
