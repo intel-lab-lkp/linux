@@ -279,7 +279,8 @@ int qcom_snd_parse_of(struct snd_soc_card *card)
 {
 	struct device *dev = card->dev;
 	struct snd_soc_dai_link *link;
-	int ret, num_links;
+	bool has_q6afe_dp = false;
+	int ret, num_links, i;
 
 	ret = snd_soc_of_parse_card_name(card, "model");
 	if (ret == 0 && !card->name)
@@ -354,7 +355,20 @@ int qcom_snd_parse_of(struct snd_soc_card *card)
 		if (ret)
 			return ret;
 
+		if (link->no_pcm && link->id == DISPLAY_PORT_RX &&
+		    of_device_is_compatible(link->cpus->of_node, "qcom,q6afe-dais"))
+			has_q6afe_dp = true;
+
 		link++;
+	}
+
+	/* Start the DP port before q6asm feeds it from a playback frontend. */
+	if (has_q6afe_dp) {
+		for_each_card_prelinks(card, i, link) {
+			if (link->dynamic)
+				link->trigger[SNDRV_PCM_STREAM_PLAYBACK] =
+					SND_SOC_DPCM_TRIGGER_POST;
+		}
 	}
 
 	if (!card->dapm_widgets) {
