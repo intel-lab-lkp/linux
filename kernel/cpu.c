@@ -2653,11 +2653,11 @@ static void cpuhp_online_cpu_device(unsigned int cpu)
 	kobject_uevent(&dev->kobj, KOBJ_ONLINE);
 }
 
-int cpuhp_smt_disable(enum cpuhp_smt_control ctrlval)
+/* Callers should hold cpu_add_remove_lock */
+static int __cpuhp_smt_disable(enum cpuhp_smt_control ctrlval)
 {
 	int cpu, ret = 0;
 
-	cpu_maps_update_begin();
 	for_each_online_cpu(cpu) {
 		if (topology_is_primary_thread(cpu))
 			continue;
@@ -2687,7 +2687,17 @@ int cpuhp_smt_disable(enum cpuhp_smt_control ctrlval)
 	}
 	if (!ret)
 		cpu_smt_control = ctrlval;
+	return ret;
+}
+
+int cpuhp_smt_disable(enum cpuhp_smt_control ctrlval)
+{
+	int ret;
+
+	cpu_maps_update_begin();
+	ret = __cpuhp_smt_disable(ctrlval);
 	cpu_maps_update_done();
+
 	return ret;
 }
 
@@ -2699,11 +2709,11 @@ static inline bool topology_is_core_online(unsigned int cpu)
 }
 #endif
 
-int cpuhp_smt_enable(void)
+/* Callers should hold cpu_add_remove_lock */
+static int __cpuhp_smt_enable(void)
 {
 	int cpu, ret = 0;
 
-	cpu_maps_update_begin();
 	cpu_smt_control = CPU_SMT_ENABLED;
 	for_each_present_cpu(cpu) {
 		/* Skip online CPUs and CPUs on offline nodes */
@@ -2717,7 +2727,17 @@ int cpuhp_smt_enable(void)
 		/* See comment in cpuhp_smt_disable() */
 		cpuhp_online_cpu_device(cpu);
 	}
+	return ret;
+}
+
+int cpuhp_smt_enable(void)
+{
+	int ret;
+
+	cpu_maps_update_begin();
+	ret = __cpuhp_smt_enable();
 	cpu_maps_update_done();
+
 	return ret;
 }
 #endif
