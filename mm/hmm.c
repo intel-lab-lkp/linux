@@ -153,6 +153,20 @@ hmm_range_need_fault(const struct hmm_vma_walk *hmm_vma_walk,
 	      HMM_PFN_REQ_FAULT))
 		return 0;
 
+	/*
+	 * Unless the mask enables per-page requests, the pfns input values
+	 * cannot influence the result: hmm_pte_need_fault() only tests
+	 * HMM_PFN_REQ_FAULT and HMM_PFN_REQ_WRITE, so every page resolves
+	 * to default_flags and the shared cpu_flags.  Evaluate the request
+	 * once instead of scanning the array, which spans 512 entries for
+	 * a PMD-sized mapping and 262144 for a PUD-sized one, and is read
+	 * even for holes and unsupported VMAs where the caller faults or
+	 * errors out without writing the pfns at all.
+	 */
+	if (!(range->pfn_flags_mask &
+	      (HMM_PFN_REQ_FAULT | HMM_PFN_REQ_WRITE)))
+		return hmm_pte_need_fault(hmm_vma_walk, 0, cpu_flags);
+
 	for (i = 0; i < npages; ++i) {
 		required_fault |= hmm_pte_need_fault(hmm_vma_walk, hmm_pfns[i],
 						     cpu_flags);
