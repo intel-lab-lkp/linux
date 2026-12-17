@@ -3048,6 +3048,7 @@ static int xfrm_add_pol_expire(struct sk_buff *skb, struct nlmsghdr *nlh,
 	err = 0;
 	if (up->hard) {
 		xfrm_policy_delete(xp, p->dir);
+		flush_work(&net->xfrm.policy_genid_ipv6_work);
 		xfrm_audit_policy_delete(xp, 1, true);
 	}
 	km_policy_expired(xp, p->dir, up->hard, nlh->nlmsg_pid);

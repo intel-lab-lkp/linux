@@ -1569,6 +1569,31 @@ static struct xfrm_policy *xfrm_policy_insert_list(struct hlist_head *chain,
 	return delpol;
 }
 
+static void xfrm_policy_genid_ipv6_work(struct work_struct *work)
+{
+	struct net *net = container_of(work, struct net,
+				       xfrm.policy_genid_ipv6_work);
+
+	rt_genid_bump_ipv6(net);
+}
+
+static void xfrm_policy_bump_rt_genid(struct net *net, unsigned short family,
+				      int dir)
+{
+	/* Only output policies decide which routes get cached */
+	if (dir != XFRM_POLICY_OUT)
+		return;
+
+	if (family == AF_INET) {
+		/* Order the policy change before the new generation */
+		smp_mb__before_atomic();
+		rt_genid_bump_ipv4(net);
+	} else {
+		/* Walks the FIB, so leave it to process context */
+		schedule_work(&net->xfrm.policy_genid_ipv6_work);
+	}
+}
+
 int xfrm_policy_insert(int dir, struct xfrm_policy *policy, int excl)
 {
 	struct net *net = xp_net(policy);
@@ -1589,16 +1614,13 @@ int xfrm_policy_insert(int dir, struct xfrm_policy *policy, int excl)
 
 	__xfrm_policy_link(policy, dir);
 
-	/* After previous checking, family can either be AF_INET or AF_INET6 */
-	if (policy->family == AF_INET)
-		rt_genid_bump_ipv4(net);
-	else
-		rt_genid_bump_ipv6(net);
-
 	if (delpol) {
 		xfrm_policy_requeue(delpol, policy);
 		__xfrm_policy_unlink(delpol, dir);
 	}
+
+	/* Advance the route generation only once the replaced policy is gone */
+	xfrm_policy_bump_rt_genid(net, policy->family, dir);
 	policy->index = delpol ? delpol->index : xfrm_gen_index(net, dir, policy->index);
 	hlist_add_head(&policy->byidx, net->xfrm.policy_byidx+idx_hash(net, policy->index));
 	policy->curlft.add_time = ktime_get_real_seconds();
@@ -1606,6 +1628,7 @@ int xfrm_policy_insert(int dir, struct xfrm_policy *policy, int excl)
 	if (!mod_timer(&policy->timer, jiffies + HZ))
 		xfrm_pol_hold(policy);
 	spin_unlock_bh(&net->xfrm.xfrm_policy_lock);
+	flush_work(&net->xfrm.policy_genid_ipv6_work);
 
 	if (delpol)
 		xfrm_policy_kill(delpol);
@@ -1702,8 +1725,10 @@ xfrm_policy_bysel_ctx(struct net *net, const struct xfrm_mark *mark, u32 if_id,
 		__xfrm_policy_inexact_prune_bin(bin, false);
 	spin_unlock_bh(&net->xfrm.xfrm_policy_lock);
 
-	if (ret && delete)
+	if (ret && delete) {
+		flush_work(&net->xfrm.policy_genid_ipv6_work);
 		xfrm_policy_kill(ret);
+	}
 	return ret;
 }
 EXPORT_SYMBOL(xfrm_policy_bysel_ctx);
@@ -1742,8 +1767,10 @@ xfrm_policy_byid(struct net *net, const struct xfrm_mark *mark, u32 if_id,
 	}
 	spin_unlock_bh(&net->xfrm.xfrm_policy_lock);
 
-	if (ret && delete)
+	if (ret && delete) {
+		flush_work(&net->xfrm.policy_genid_ipv6_work);
 		xfrm_policy_kill(ret);
+	}
 	return ret;
 }
 EXPORT_SYMBOL(xfrm_policy_byid);
@@ -1841,6 +1868,7 @@ again:
 		err = -ESRCH;
 out:
 	spin_unlock_bh(&net->xfrm.xfrm_policy_lock);
+	flush_work(&net->xfrm.policy_genid_ipv6_work);
 	return err;
 }
 EXPORT_SYMBOL(xfrm_policy_flush);
@@ -1881,6 +1909,7 @@ again:
 		err = -ESRCH;
 out:
 	spin_unlock_bh(&net->xfrm.xfrm_policy_lock);
+	flush_work(&net->xfrm.policy_genid_ipv6_work);
 	return err;
 }
 EXPORT_SYMBOL(xfrm_dev_policy_flush);
@@ -2329,6 +2358,19 @@ static void __xfrm_policy_link(struct xfrm_policy *pol, int dir)
 	xfrm_pol_hold(pol);
 }
 
+/**
+ * __xfrm_policy_unlink - unlink a policy from the policy lists
+ * @pol: the policy to unlink
+ * @dir: its direction, XFRM_POLICY_MAX + dir for socket policies
+ *
+ * Unlinking an output policy invalidates the routes cached for its family.
+ * For IPv6, the invalidation is left to a work item, so callers that can
+ * sleep must flush net->xfrm.policy_genid_ipv6_work after dropping
+ * xfrm_policy_lock to have the routes invalidated by the time they return.
+ *
+ * Context: Must be called with net->xfrm.xfrm_policy_lock held.
+ * Return: @pol, or NULL if it was not linked.
+ */
 static struct xfrm_policy *__xfrm_policy_unlink(struct xfrm_policy *pol,
 						int dir)
 {
@@ -2345,6 +2387,7 @@ static struct xfrm_policy *__xfrm_policy_unlink(struct xfrm_policy *pol,
 
 	list_del_init(&pol->walk.all);
 	WRITE_ONCE(net->xfrm.policy_count[dir], net->xfrm.policy_count[dir] - 1);
+	xfrm_policy_bump_rt_genid(net, pol->family, dir);
 
 	return pol;
 }
@@ -4296,6 +4339,8 @@ static int __net_init xfrm_policy_init(struct net *net)
 	INIT_LIST_HEAD(&net->xfrm.inexact_bins);
 	INIT_WORK(&net->xfrm.policy_hash_work, xfrm_hash_resize);
 	INIT_WORK(&net->xfrm.policy_hthresh.work, xfrm_hash_rebuild);
+	INIT_WORK(&net->xfrm.policy_genid_ipv6_work,
+		  xfrm_policy_genid_ipv6_work);
 	return 0;
 
 out_bydst:
@@ -4318,6 +4363,7 @@ static void __net_exit xfrm_net_pre_exit(struct net *net)
 	xfrm_policy_flush(net, XFRM_POLICY_TYPE_SUB, false);
 #endif
 	xfrm_policy_flush(net, XFRM_POLICY_TYPE_MAIN, false);
+	disable_work_sync(&net->xfrm.policy_genid_ipv6_work);
 }
 
 static void xfrm_policy_fini(struct net *net)
