@@ -795,9 +795,6 @@ static int thermal_throttle_online(unsigned int cpu)
 	state->package_throttle.level = PACKAGE_LEVEL;
 	state->core_throttle.level = CORE_LEVEL;
 
-	INIT_DELAYED_WORK(&state->package_throttle.therm_work, throttle_active_work);
-	INIT_DELAYED_WORK(&state->core_throttle.therm_work, throttle_active_work);
-
 	/*
 	 * The first CPU coming online will enable the HFI. Usually this causes
 	 * hardware to issue an HFI thermal interrupt. Such interrupt will reach
@@ -810,7 +807,7 @@ static int thermal_throttle_online(unsigned int cpu)
 		cleanup_directed_pkg_thermal_intr();
 	}
 
-	/* Unmask the thermal vector after the above workqueues are initialized. */
+	/* Unmask the thermal vector, the works were initialized at init time. */
 	l = apic_read(APIC_LVTTHMR);
 	apic_write(APIC_LVTTHMR, l & ~APIC_LVT_MASKED);
 
@@ -843,10 +840,24 @@ static int thermal_throttle_offline(unsigned int cpu)
 
 static __init int thermal_throttle_init_device(void)
 {
+	unsigned int cpu;
 	int ret;
 
 	if (!atomic_read(&therm_throt_en))
 		return 0;
+
+	/*
+	 * Initialize the works once, not in the online callback: a thermal
+	 * interrupt still pending in the IRR is delivered as soon as a CPU
+	 * coming online enables interrupts, before its online callback runs,
+	 * and may queue a work that a re-initialization would then corrupt.
+	 */
+	for_each_possible_cpu(cpu) {
+		struct thermal_state *state = &per_cpu(thermal_state, cpu);
+
+		INIT_DELAYED_WORK(&state->package_throttle.therm_work, throttle_active_work);
+		INIT_DELAYED_WORK(&state->core_throttle.therm_work, throttle_active_work);
+	}
 
 	init_directed_pkg_intr();
 
