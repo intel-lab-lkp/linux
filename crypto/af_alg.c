@@ -1061,6 +1061,8 @@ int af_alg_sendmsg(struct socket *sock, struct msghdr *msg, size_t size,
 		ctx->merge = 0;
 
 		if (!af_alg_writable(sk)) {
+			if (copied)
+				ctx->more = true;
 			err = af_alg_wait_for_wmem(sk, msg->msg_flags);
 			if (err)
 				goto unlock;
@@ -1120,6 +1122,8 @@ int af_alg_sendmsg(struct socket *sock, struct msghdr *msg, size_t size,
 	ctx->more = msg->msg_flags & MSG_MORE;
 
 unlock:
+	if (copied && size)
+		ctx->more = true;
 	af_alg_data_wakeup(sk, min);
 	ctx->write = false;
 	release_sock(sk);
