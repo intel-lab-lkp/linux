@@ -534,16 +534,71 @@ static const struct qcom_cc_desc video_cc_glymur_desc = {
 	.driver_data = &video_cc_glymur_driver_data,
 };
 
+/* Seca drops the MVS1 path, so it uses a dedicated clock array and descriptor. */
+static struct clk_regmap *video_cc_seca_clocks[] = {
+	[VIDEO_CC_AHB_CLK_SRC] = &video_cc_ahb_clk_src.clkr,
+	[VIDEO_CC_MVS0_CLK] = &video_cc_mvs0_clk.clkr,
+	[VIDEO_CC_MVS0_CLK_SRC] = &video_cc_mvs0_clk_src.clkr,
+	[VIDEO_CC_MVS0_DIV_CLK_SRC] = &video_cc_mvs0_div_clk_src.clkr,
+	[VIDEO_CC_MVS0_FREERUN_CLK] = &video_cc_mvs0_freerun_clk.clkr,
+	[VIDEO_CC_MVS0_SHIFT_CLK] = &video_cc_mvs0_shift_clk.clkr,
+	[VIDEO_CC_MVS0C_CLK] = &video_cc_mvs0c_clk.clkr,
+	[VIDEO_CC_MVS0C_DIV2_DIV_CLK_SRC] = &video_cc_mvs0c_div2_div_clk_src.clkr,
+	[VIDEO_CC_MVS0C_FREERUN_CLK] = &video_cc_mvs0c_freerun_clk.clkr,
+	[VIDEO_CC_MVS0C_SHIFT_CLK] = &video_cc_mvs0c_shift_clk.clkr,
+	[VIDEO_CC_PLL0] = &video_cc_pll0.clkr,
+	[VIDEO_CC_SLEEP_CLK_SRC] = &video_cc_sleep_clk_src.clkr,
+	[VIDEO_CC_XO_CLK_SRC] = &video_cc_xo_clk_src.clkr,
+};
+
+static struct gdsc *video_cc_seca_gdscs[] = {
+	[VIDEO_CC_MVS0_GDSC] = &video_cc_mvs0_gdsc,
+	[VIDEO_CC_MVS0C_GDSC] = &video_cc_mvs0c_gdsc,
+};
+
+static const struct qcom_reset_map video_cc_seca_resets[] = {
+	[VIDEO_CC_INTERFACE_BCR] = { 0x80dc },
+	[VIDEO_CC_MVS0_BCR] = { 0x8064 },
+	[VIDEO_CC_MVS0C_CLK_ARES] = { 0x804c, 2 },
+	[VIDEO_CC_MVS0C_FREERUN_CLK_ARES] = { 0x805c, 2 },
+	[VIDEO_CC_MVS0C_BCR] = { 0x8030 },
+	[VIDEO_CC_MVS0_FREERUN_CLK_ARES] = { 0x808c, 2 },
+};
+
+static const struct regmap_config video_cc_seca_regmap_config = {
+	.reg_bits = 32,
+	.reg_stride = 4,
+	.val_bits = 32,
+	.max_register = 0xa060,
+	.fast_io = true,
+};
+
+static const struct qcom_cc_desc video_cc_seca_desc = {
+	.config = &video_cc_seca_regmap_config,
+	.clks = video_cc_seca_clocks,
+	.num_clks = ARRAY_SIZE(video_cc_seca_clocks),
+	.resets = video_cc_seca_resets,
+	.num_resets = ARRAY_SIZE(video_cc_seca_resets),
+	.gdscs = video_cc_seca_gdscs,
+	.num_gdscs = ARRAY_SIZE(video_cc_seca_gdscs),
+	.use_rpm = true,
+	.driver_data = &video_cc_glymur_driver_data,
+};
+
 static const struct of_device_id video_cc_glymur_match_table[] = {
 	{ .compatible = "qcom,glymur-videocc" },
 	{ .compatible = "qcom,nord-videocc" },
+	{ .compatible = "qcom,seca-videocc" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, video_cc_glymur_match_table);
 
 static int video_cc_glymur_probe(struct platform_device *pdev)
 {
-	if (of_device_is_compatible(pdev->dev.of_node, "qcom,nord-videocc")) {
+	struct device_node *np = pdev->dev.of_node;
+
+	if (of_device_is_compatible(np, "qcom,nord-videocc") ||
+	    of_device_is_compatible(np, "qcom,seca-videocc")) {
 		video_cc_pll0.vco_table = lucid_ole_vco;
 		video_cc_pll0.num_vco = ARRAY_SIZE(lucid_ole_vco);
 		video_cc_pll0.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID_OLE];
@@ -551,6 +606,9 @@ static int video_cc_glymur_probe(struct platform_device *pdev)
 
 		video_cc_mvs0_clk_src.freq_tbl = ftbl_video_cc_mvs0_clk_src_nord;
 	}
+
+	if (of_device_is_compatible(np, "qcom,seca-videocc"))
+		return qcom_cc_probe(pdev, &video_cc_seca_desc);
 
 	return qcom_cc_probe(pdev, &video_cc_glymur_desc);
 }
