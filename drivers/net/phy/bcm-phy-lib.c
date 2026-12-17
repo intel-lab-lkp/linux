@@ -722,19 +722,31 @@ static bool bcm_phy_distance_valid(int result)
 	return false;
 }
 
-static int bcm_phy_report_length(struct phy_device *phydev, int pair)
+static int bcm_phy_cable_test_report_pair(struct phy_device *phydev,
+					  u8 pair, int fault)
 {
-	int val;
+	int code = bcm_phy_cable_test_report_trans(fault);
+	int len;
 
-	val = __bcm_phy_read_exp(phydev,
+	len = __bcm_phy_read_exp(phydev,
 				 BCM54XX_EXP_ECD_PAIR_A_LENGTH_RESULTS + pair);
-	if (val < 0)
-		return val;
+	if (len < 0)
+		return len;
 
-	if (val == BCM54XX_ECD_LENGTH_RESULTS_INVALID)
-		return 0;
+	/* The ECD engine refreshes all four length registers on every run, so
+	 * a failure marker is never stale. It takes precedence over the decoded
+	 * fault type, which cannot be trusted when the engine failed, even if
+	 * it reads as OK.
+	 */
+	if (len == BCM54XX_ECD_LENGTH_RESULTS_FAILED)
+		code = ETHTOOL_A_CABLE_RESULT_CODE_UNSPEC;
 
-	ethnl_cable_test_fault_length(phydev, pair, val);
+	ethnl_cable_test_result(phydev, pair, code);
+
+	if (code != ETHTOOL_A_CABLE_RESULT_CODE_UNSPEC &&
+	    bcm_phy_distance_valid(fault) &&
+	    len != BCM54XX_ECD_LENGTH_RESULTS_INVALID)
+		ethnl_cable_test_fault_length(phydev, pair, len);
 
 	return 0;
 }
@@ -772,23 +784,22 @@ static int _bcm_phy_cable_test_get_status(struct phy_device *phydev,
 	pair_c = FIELD_GET(BCM54XX_ECD_FAULT_TYPE_PAIR_C_MASK, ret);
 	pair_d = FIELD_GET(BCM54XX_ECD_FAULT_TYPE_PAIR_D_MASK, ret);
 
-	ethnl_cable_test_result(phydev, ETHTOOL_A_CABLE_PAIR_A,
-				bcm_phy_cable_test_report_trans(pair_a));
-	ethnl_cable_test_result(phydev, ETHTOOL_A_CABLE_PAIR_B,
-				bcm_phy_cable_test_report_trans(pair_b));
-	ethnl_cable_test_result(phydev, ETHTOOL_A_CABLE_PAIR_C,
-				bcm_phy_cable_test_report_trans(pair_c));
-	ethnl_cable_test_result(phydev, ETHTOOL_A_CABLE_PAIR_D,
-				bcm_phy_cable_test_report_trans(pair_d));
-
-	if (bcm_phy_distance_valid(pair_a))
-		bcm_phy_report_length(phydev, 0);
-	if (bcm_phy_distance_valid(pair_b))
-		bcm_phy_report_length(phydev, 1);
-	if (bcm_phy_distance_valid(pair_c))
-		bcm_phy_report_length(phydev, 2);
-	if (bcm_phy_distance_valid(pair_d))
-		bcm_phy_report_length(phydev, 3);
+	ret = bcm_phy_cable_test_report_pair(phydev, ETHTOOL_A_CABLE_PAIR_A,
+					     pair_a);
+	if (ret)
+		goto out;
+	ret = bcm_phy_cable_test_report_pair(phydev, ETHTOOL_A_CABLE_PAIR_B,
+					     pair_b);
+	if (ret)
+		goto out;
+	ret = bcm_phy_cable_test_report_pair(phydev, ETHTOOL_A_CABLE_PAIR_C,
+					     pair_c);
+	if (ret)
+		goto out;
+	ret = bcm_phy_cable_test_report_pair(phydev, ETHTOOL_A_CABLE_PAIR_D,
+					     pair_d);
+	if (ret)
+		goto out;
 
 	ret = 0;
 	*finished = true;
