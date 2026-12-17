@@ -363,6 +363,17 @@ config CLK_SECA_TCSRCC
 	  eUSB2 PHYs and votes the QREF supplies of each path.
 	  Say Y or M if you want to use any of these PHYs.
 
+config CLK_SECA_VIDEOCC
+	tristate "Seca VIDEO Clock Controller"
+	depends on ARM64 || COMPILE_TEST
+	select CLK_GLYMUR_VIDEOCC
+	default m if ARCH_QCOM
+	help
+	  Support for the video clock controller on Qualcomm Seca
+	  devices.
+	  Say Y if you want to support video devices and functionality such as
+	  video encode/decode.
+
 config CLK_SHIKRA_GCC
 	tristate "Shikra Global Clock Controller"
 	depends on ARM64 || COMPILE_TEST

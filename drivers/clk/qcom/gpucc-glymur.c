@@ -592,14 +592,61 @@ static const struct qcom_cc_desc gpu_cc_glymur_desc = {
 	.driver_data = &gpu_cc_glymur_driver_data,
 };
 
+static const struct pll_vco lucid_ole_vco[] = {
+	{ 249600000, 2300000000, 0 },
+};
+
+/* 1050.0 MHz Configuration */
+static const struct alpha_pll_config gpu_cc_pll0_seca_config = {
+	.l = 0x36,
+	.alpha = 0xb000,
+	.config_ctl_val = 0x20485699,
+	.config_ctl_hi_val = 0x00182261,
+	.config_ctl_hi1_val = 0x82aa299c,
+	.test_ctl_val = 0x00000000,
+	.test_ctl_hi_val = 0x00000003,
+	.test_ctl_hi1_val = 0x00009000,
+	.test_ctl_hi2_val = 0x00000034,
+	.user_ctl_val = 0x00000400,
+	.user_ctl_hi_val = 0x00400005,
+};
+
+static const struct freq_tbl ftbl_gpu_cc_gmu_clk_src_seca[] = {
+	F(19200000, P_BI_TCXO, 1, 0, 0),
+	F(525000000, P_GPU_CC_PLL0_OUT_EVEN, 1, 0, 0),
+	F(625000000, P_GPU_CC_PLL0_OUT_EVEN, 1, 0, 0),
+	F(750000000, P_GPU_CC_PLL0_OUT_EVEN, 1, 0, 0),
+	{ }
+};
+
+static const struct freq_tbl ftbl_gpu_cc_hub_clk_src_seca[] = {
+	F(300000000, P_GPLL0_OUT_MAIN, 2, 0, 0),
+	F(400000000, P_GPLL0_OUT_MAIN, 1.5, 0, 0),
+	{ }
+};
+
 static const struct of_device_id gpu_cc_glymur_match_table[] = {
 	{ .compatible = "qcom,glymur-gpucc" },
+	{ .compatible = "qcom,seca-gpucc" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, gpu_cc_glymur_match_table);
 
 static int gpu_cc_glymur_probe(struct platform_device *pdev)
 {
+	if (of_device_is_compatible(pdev->dev.of_node, "qcom,seca-gpucc")) {
+		/* Seca drives PLL0 as a Lucid OLE PLL */
+		gpu_cc_pll0.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID_OLE];
+		gpu_cc_pll0.config = &gpu_cc_pll0_seca_config;
+		gpu_cc_pll0.vco_table = lucid_ole_vco;
+		gpu_cc_pll0.num_vco = ARRAY_SIZE(lucid_ole_vco);
+		gpu_cc_pll0_out_even.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_LUCID_OLE];
+
+		/* Seca uses SoC-specific GMU and HUB frequency plans */
+		gpu_cc_gmu_clk_src.freq_tbl = ftbl_gpu_cc_gmu_clk_src_seca;
+		gpu_cc_hub_clk_src.freq_tbl = ftbl_gpu_cc_hub_clk_src_seca;
+	}
+
 	return qcom_cc_probe(pdev, &gpu_cc_glymur_desc);
 }
 
