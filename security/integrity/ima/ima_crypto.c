@@ -342,7 +342,7 @@ int ima_calc_field_array_hash(struct ima_field_data *field_data,
 	if (rc)
 		return rc;
 
-	entry->digests[ima_sha1_idx].alg_id = TPM_ALG_SHA1;
+	entry->digests[ima_sha1_idx].alg_id = TCG_ALG_SHA1;
 
 	for (i = 0; i < NR_BANKS(ima_tpm_chip) + ima_extra_slots; i++) {
 		if (i == ima_sha1_idx)
@@ -466,7 +466,7 @@ static int ima_calc_boot_aggregate_tfm(char *digest, u16 alg_id,
 	 * in a typical PCR allocation. Registers 8-9 are only included in
 	 * non-SHA1 boot_aggregate digests to avoid ambiguity.
 	 */
-	if (alg_id != TPM_ALG_SHA1) {
+	if (alg_id != TCG_ALG_SHA1) {
 		for (i = TPM_PCR8; i < TPM_PCR10; i++) {
 			ima_pcrread(i, &d);
 			rc = crypto_shash_update(shash, d.digest,
