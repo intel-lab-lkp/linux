@@ -164,6 +164,7 @@ struct flow_offload_tuple {
 			u32		ifidx;
 			u8		h_source[ETH_ALEN];
 			u8		h_dest[ETH_ALEN];
+			u32		stale;
 		} out;
 		struct {
 			u32		iifidx;

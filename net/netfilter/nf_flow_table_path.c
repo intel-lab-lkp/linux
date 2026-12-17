@@ -10,6 +10,7 @@
 #include <linux/netfilter/nf_tables.h>
 #include <net/ip.h>
 #include <net/inet_dscp.h>
+#include <net/ip_tunnels.h>
 #include <net/netfilter/nf_tables.h>
 #include <net/netfilter/nf_tables_core.h>
 #include <net/netfilter/nf_conntrack_core.h>
@@ -57,6 +58,7 @@ static int nft_dev_fill_forward_path(const struct dst_entry *dst_cache,
 	};
 	struct neighbour *n;
 	u8 nud_state;
+	int ret;
 
 	if (!nft_is_valid_ether_device(dev)) {
 		eth_zero_addr(ha);
@@ -79,7 +81,14 @@ static int nft_dev_fill_forward_path(const struct dst_entry *dst_cache,
 out:
 	ether_addr_copy(ctx.daddr, ha);
 
-	return dev_fill_forward_path(&ctx, stack);
+	ret = dev_fill_forward_path(&ctx, stack);
+	if (ret < 0)
+		return -1;
+
+	if (memcmp(ctx.daddr, ha, ETH_ALEN))
+		ether_addr_copy(ha, ctx.daddr);
+
+	return ret;
 }
 
 struct nft_forward_info {
@@ -195,6 +204,11 @@ static int nft_dev_path_info(struct net_device_path_stack *stack,
 	    nft_is_valid_ether_device(info->dev))
 		info->xmit_type = FLOW_OFFLOAD_XMIT_DIRECT;
 
+	if (info->xmit_type == FLOW_OFFLOAD_XMIT_NEIGH &&
+	    info->dev->header_ops != &ip_tunnel_header_ops &&
+	    !nft_is_valid_ether_device(info->dev))
+		goto err_out;
+
 	if (!nft_flowtable_find_dev(info->dev, ft))
 		goto err_out;
 
@@ -230,7 +244,9 @@ static int nft_dev_forward_path(const struct nft_pktinfo *pkt,
 {
 	const struct dst_entry *dst = route->tuple[dir].dst;
 	struct net_device_path_stack stack;
-	struct nft_forward_info info = {};
+	struct nft_forward_info info = {
+		.xmit_type = FLOW_OFFLOAD_XMIT_NEIGH,
+	};
 	unsigned char ha[ETH_ALEN];
 	int i;
 
@@ -263,6 +279,8 @@ static int nft_dev_forward_path(const struct nft_pktinfo *pkt,
 		memcpy(route->tuple[dir].out.h_source, info.h_source, ETH_ALEN);
 		memcpy(route->tuple[dir].out.h_dest, info.h_dest, ETH_ALEN);
 		route->tuple[dir].xmit_type = info.xmit_type;
+	} else if (info.xmit_type == FLOW_OFFLOAD_XMIT_NEIGH) {
+		memcpy(route->tuple[dir].out.h_dest, info.h_dest, ETH_ALEN);
 	}
 	route->tuple[dir].out.needs_gso_segment = info.needs_gso_segment;
 
