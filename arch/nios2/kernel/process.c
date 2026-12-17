@@ -224,10 +224,10 @@ unsigned long __get_wchan(struct task_struct *p)
 	unsigned long stack_page;
 	int count = 0;
 
-	stack_page = (unsigned long)p;
+	stack_page = (unsigned long)task_stack_page(p);
 	fp = ((struct switch_stack *)p->thread.ksp)->fp;	/* ;dgt2 */
 	do {
-		if (fp < stack_page+sizeof(struct task_struct) ||
+		if (fp < stack_page+sizeof(struct thread_info) ||
 			fp >= 8184+stack_page)	/* ;dgt2;tmp */
 			return 0;
 		pc = ((unsigned long *)fp)[1];
