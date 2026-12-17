@@ -15,6 +15,10 @@
 #include <linux/freezer.h>
 #include <linux/syscore_ops.h>
 #include <linux/export.h>
+#include <linux/jiffies.h>
+#include <linux/platform_device.h>
+#include <linux/sysfs.h>
+#include <linux/workqueue.h>
 
 #include <xen/xen.h>
 #include <xen/xenbus.h>
@@ -176,6 +180,168 @@ struct shutdown_handler {
 	void (*cb)(void);
 };
 
+/*
+ * Optional delegation of toolstack initiated poweroff/reboot requests to
+ * userspace.  When enabled via sysfs, a KOBJ_CHANGE uevent carrying
+ * XEN_SHUTDOWN=poweroff or XEN_SHUTDOWN=reboot is emitted on the
+ * xen-shutdown platform device instead of running the orderly shutdown
+ * helpers.  A fallback timer performs the orderly shutdown if userspace has
+ * not initiated a system poweroff/reboot before it expires.
+ */
+#define XEN_SHUTDOWN_TIMEOUT_DEFAULT	30	/* seconds */
+#define XEN_SHUTDOWN_TIMEOUT_MAX	3600	/* seconds */
+
+enum xen_shutdown_action {
+	XEN_SHUTDOWN_ACTION_POWEROFF,
+	XEN_SHUTDOWN_ACTION_REBOOT,
+};
+
+static struct platform_device *xen_shutdown_pdev;
+static bool userspace_shutdown;
+static unsigned int userspace_shutdown_timeout = XEN_SHUTDOWN_TIMEOUT_DEFAULT;
+static enum xen_shutdown_action pending_shutdown_action;
+
+static void xen_shutdown_fallback_fn(struct work_struct *work)
+{
+	enum xen_shutdown_action action = READ_ONCE(pending_shutdown_action);
+
+	pr_warn("userspace did not complete %s within %us, falling back to kernel\n",
+		action == XEN_SHUTDOWN_ACTION_REBOOT ? "reboot" : "poweroff",
+		READ_ONCE(userspace_shutdown_timeout));
+
+	if (action == XEN_SHUTDOWN_ACTION_REBOOT)
+		orderly_reboot();
+	else
+		orderly_poweroff(true);
+}
+
+static DECLARE_DELAYED_WORK(xen_shutdown_fallback_work,
+			    xen_shutdown_fallback_fn);
+
+static ssize_t userspace_shutdown_show(struct device *dev,
+				       struct device_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%d\n", READ_ONCE(userspace_shutdown));
+}
+
+static ssize_t userspace_shutdown_store(struct device *dev,
+					struct device_attribute *attr,
+					const char *buf, size_t count)
+{
+	bool val;
+	int ret;
+
+	ret = kstrtobool(buf, &val);
+	if (ret)
+		return ret;
+
+	WRITE_ONCE(userspace_shutdown, val);
+	return count;
+}
+static DEVICE_ATTR_RW(userspace_shutdown);
+
+static ssize_t userspace_shutdown_timeout_show(struct device *dev,
+					       struct device_attribute *attr,
+					       char *buf)
+{
+	return sysfs_emit(buf, "%u\n", READ_ONCE(userspace_shutdown_timeout));
+}
+
+static ssize_t userspace_shutdown_timeout_store(struct device *dev,
+						struct device_attribute *attr,
+						const char *buf, size_t count)
+{
+	unsigned int val;
+	int ret;
+
+	ret = kstrtouint(buf, 10, &val);
+	if (ret)
+		return ret;
+
+	if (val < 1 || val > XEN_SHUTDOWN_TIMEOUT_MAX)
+		return -EINVAL;
+
+	WRITE_ONCE(userspace_shutdown_timeout, val);
+	return count;
+}
+static DEVICE_ATTR_RW(userspace_shutdown_timeout);
+
+static struct attribute *xen_shutdown_attrs[] = {
+	&dev_attr_userspace_shutdown.attr,
+	&dev_attr_userspace_shutdown_timeout.attr,
+	NULL
+};
+ATTRIBUTE_GROUPS(xen_shutdown);
+
+/*
+ * Returns true if the request has been handed over to userspace, false if
+ * the caller should carry out the shutdown itself.
+ */
+static bool xen_shutdown_to_userspace(enum xen_shutdown_action action)
+{
+	char *envp[2];
+	int ret;
+
+	if (!READ_ONCE(userspace_shutdown) || !xen_shutdown_pdev)
+		return false;
+
+	/* Requests are only delegated while the system is fully running. */
+	if (system_state != SYSTEM_RUNNING)
+		return false;
+
+	/*
+	 * A delegated request is already in flight: ignore further requests
+	 * rather than re-arming the timer or changing the pending action.
+	 * Callers are serialised by the xenwatch thread, so the check and
+	 * the scheduling below cannot race with each other.
+	 */
+	if (delayed_work_pending(&xen_shutdown_fallback_work))
+		return true;
+
+	WRITE_ONCE(pending_shutdown_action, action);
+	schedule_delayed_work(&xen_shutdown_fallback_work,
+			      secs_to_jiffies(READ_ONCE(userspace_shutdown_timeout)));
+
+	envp[0] = action == XEN_SHUTDOWN_ACTION_REBOOT ?
+		  "XEN_SHUTDOWN=reboot" : "XEN_SHUTDOWN=poweroff";
+	envp[1] = NULL;
+
+	ret = kobject_uevent_env(&xen_shutdown_pdev->dev.kobj, KOBJ_CHANGE, envp);
+	if (ret) {
+		pr_err("failed to emit shutdown uevent (%d), using kernel shutdown\n",
+		       ret);
+		cancel_delayed_work_sync(&xen_shutdown_fallback_work);
+		return false;
+	}
+
+	return true;
+}
+
+static int xen_shutdown_register_device(void)
+{
+	struct platform_device *pdev;
+	int ret;
+
+	if (xen_shutdown_pdev)
+		return 0;
+
+	pdev = platform_device_alloc("xen-shutdown", PLATFORM_DEVID_NONE);
+	if (!pdev)
+		return -ENOMEM;
+
+	/* Attributes must exist before the KOBJ_ADD uevent is sent. */
+	pdev->dev.groups = xen_shutdown_groups;
+
+	ret = platform_device_add(pdev);
+	if (ret) {
+		platform_device_put(pdev);
+		return ret;
+	}
+
+	xen_shutdown_pdev = pdev;
+	return 0;
+}
+
 static int poweroff_nb(struct notifier_block *cb, unsigned long code, void *unused)
 {
 	switch (code) {
@@ -183,6 +349,12 @@ static int poweroff_nb(struct notifier_block *cb, unsigned long code, void *unus
 	case SYS_HALT:
 	case SYS_POWER_OFF:
 		shutting_down = SHUTDOWN_POWEROFF;
+		/*
+		 * The system is going down, so a request delegated to
+		 * userspace has been acted upon: drop the fallback.
+		 * SYS_RESTART is an alias of SYS_DOWN and is covered above.
+		 */
+		cancel_delayed_work(&xen_shutdown_fallback_work);
 		break;
 	default:
 		break;
@@ -197,6 +369,8 @@ static void do_poweroff(void)
 		orderly_poweroff(true);
 		break;
 	case SYSTEM_RUNNING:
+		if (xen_shutdown_to_userspace(XEN_SHUTDOWN_ACTION_POWEROFF))
+			break;
 		orderly_poweroff(false);
 		break;
 	default:
@@ -209,6 +383,8 @@ static void do_poweroff(void)
 static void do_reboot(void)
 {
 	shutting_down = SHUTDOWN_POWEROFF; /* ? */
+	if (xen_shutdown_to_userspace(XEN_SHUTDOWN_ACTION_REBOOT))
+		return;
 	orderly_reboot();
 }
 
@@ -398,6 +574,20 @@ int xen_setup_shutdown_event(void)
 
 	if (!xen_domain())
 		return -ENODEV;
+
+	/*
+	 * The xen-shutdown device is only needed by guests. In dom0 the
+	 * toolstack shutdown path is not a userspace-delegated request.
+	 */
+	if (!xen_initial_domain()) {
+		int ret = xen_shutdown_register_device();
+
+		/* Not fatal: shutdown requests are handled in-kernel. */
+		if (ret)
+			pr_warn("failed to register xen-shutdown device (%d)\n",
+				ret);
+	}
+
 	register_xenstore_notifier(&xenstore_notifier);
 	register_reboot_notifier(&xen_reboot_nb);
 

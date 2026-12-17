@@ -1,0 +1,36 @@
+What:		/sys/devices/platform/xen-shutdown/userspace_shutdown
+Date:		December 2026
+Contact:	Xen Developers mailing list <xen-devel@lists.xenproject.org>
+Description:
+		(RW) Boolean controlling how a Xen guest (domU) handles
+		"poweroff" and "reboot" requests written by the toolstack to
+		the XenStore node control/shutdown.
+
+		0 (default): the kernel runs orderly_poweroff() or
+		orderly_reboot() itself.
+
+		1: the kernel emits a KOBJ_CHANGE uevent on this device with
+		the environment variable XEN_SHUTDOWN set to "poweroff" or
+		"reboot" and leaves the shutdown to userspace.  If the system
+		has not started to power off or reboot within
+		userspace_shutdown_timeout seconds, the kernel falls back to
+		the orderly poweroff/reboot path.
+
+		A "halt" request is reported as XEN_SHUTDOWN=poweroff.
+		Requests received while the system is not fully running
+		(for example, still booting) are always handled by the
+		kernel.  While a delegated request is pending, further
+		poweroff/reboot requests are ignored: no new uevent is emitted
+		and the fallback timer is not restarted.  The fallback timer
+		is cancelled once the reboot notifier chain runs for a system
+		restart, halt or poweroff.
+
+What:		/sys/devices/platform/xen-shutdown/userspace_shutdown_timeout
+Date:		December 2026
+Contact:	Xen Developers mailing list <xen-devel@lists.xenproject.org>
+Description:
+		(RW) Number of seconds the kernel waits for userspace to start
+		a poweroff or reboot after emitting a XEN_SHUTDOWN uevent,
+		before falling back to the in-kernel orderly shutdown.
+		Valid range is 1 to 3600, default is 30.  A new value applies
+		to subsequent requests only.

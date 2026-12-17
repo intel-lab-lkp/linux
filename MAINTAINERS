@@ -30556,6 +30556,7 @@ L:	xen-devel@lists.xenproject.org (moderated for non-subscribers)
 S:	Supported
 T:	git git://git.kernel.org/pub/scm/linux/kernel/git/xen/tip.git
 F:	Documentation/ABI/stable/sysfs-hypervisor-xen
+F:	Documentation/ABI/testing/sysfs-devices-platform-xen-shutdown
 F:	Documentation/ABI/testing/sysfs-hypervisor-xen
 F:	drivers/*/xen-*front.c
 F:	drivers/xen/
