@@ -8226,27 +8226,24 @@ static int ipr_reset_quiesce_done(struct ipr_cmnd *ipr_cmd)
 static int ipr_reset_cancel_hcam_done(struct ipr_cmnd *ipr_cmd)
 {
 	struct ipr_ioa_cfg *ioa_cfg = ipr_cmd->ioa_cfg;
-	struct ipr_cmnd *loop_cmd;
 	struct ipr_hrr_queue *hrrq;
 	int rc = IPR_RC_JOB_CONTINUE;
-	int count = 0;
+	bool pending;
 
 	ENTER;
 	ipr_cmd->job_step = ipr_reset_quiesce_done;
 
 	for_each_hrrq(hrrq, ioa_cfg) {
 		spin_lock(&hrrq->_lock);
-		list_for_each_entry(loop_cmd, &hrrq->hrrq_pending_q, queue) {
-			count++;
+		pending = !list_empty(&hrrq->hrrq_pending_q);
+		spin_unlock(&hrrq->_lock);
+
+		if (pending) {
 			ipr_initiate_ioa_reset(ioa_cfg, IPR_SHUTDOWN_NONE);
 			list_add_tail(&ipr_cmd->queue, &ipr_cmd->hrrq->hrrq_free_q);
 			rc = IPR_RC_JOB_RETURN;
 			break;
 		}
-		spin_unlock(&hrrq->_lock);
-
-		if (count)
-			break;
 	}
 
 	LEAVE;
