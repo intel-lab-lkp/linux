@@ -1087,6 +1087,9 @@ unlock:
  *
  * ext4_es_lookup_extent is called by ext4_map_blocks/ext4_da_map_blocks.
  *
+ * If @next_lblk isn't NULL it is set to the start of the first extent that
+ * starts after @lblk or to 0 if there's none.
+ *
  * Return: 1 on found, 0 on not
  */
 int ext4_es_lookup_extent(struct inode *inode, ext4_lblk_t lblk,
@@ -1157,6 +1160,10 @@ out:
 			*pseq = EXT4_I(inode)->i_es_seq;
 	} else {
 		percpu_counter_inc(&stats->es_stats_cache_misses);
+		if (next_lblk) {
+			es1 = __es_tree_search(&tree->root, lblk);
+			*next_lblk = es1 ? es1->es_lblk : 0;
+		}
 	}
 
 	read_unlock(&EXT4_I(inode)->i_es_lock);

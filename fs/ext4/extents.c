@@ -2251,8 +2251,13 @@ static int ext4_fill_es_cache_info(struct inode *inode,
 	while (block <= end) {
 		next = 0;
 		flags = 0;
-		if (!ext4_es_lookup_extent(inode, block, &next, &es, NULL))
-			break;
+		if (!ext4_es_lookup_extent(inode, block, &next, &es, NULL)) {
+			/* Not cached so continue at the next cached extent. */
+			if (!next)
+				break;
+			block = next;
+			continue;
+		}
 		if (ext4_es_is_unwritten(&es))
 			flags |= FIEMAP_EXTENT_UNWRITTEN;
 		if (ext4_es_is_delayed(&es))
