@@ -385,7 +385,8 @@ static int qcom_pmic_typec_port_get_cc(struct tcpc_dev *tcpc,
 	*cc1 = TYPEC_CC_OPEN;
 	*cc2 = TYPEC_CC_OPEN;
 
-	if (!attached)
+	/* The PMIC can report attachment before CC status is valid. */
+	if (!attached || !(misc & TYPEC_DEBOUNCE_DONE))
 		goto done;
 
 	if (misc & SNK_SRC_MODE) {
