@@ -290,39 +290,37 @@ static inline void lynxfb_set_visual_mode(struct fb_info *info)
 	}
 }
 
-static inline int lynxfb_set_color_offsets(struct fb_info *info)
+static inline int lynxfb_set_color_offsets(struct fb_var_screeninfo *var)
 {
-	lynxfb_set_visual_mode(info);
-
-	switch (info->var.bits_per_pixel) {
+	switch (var->bits_per_pixel) {
 	case 8:
-		info->var.red.offset = 0;
-		info->var.red.length = 8;
-		info->var.green.offset = 0;
-		info->var.green.length = 8;
-		info->var.blue.offset = 0;
-		info->var.blue.length = 8;
-		info->var.transp.length = 0;
-		info->var.transp.offset = 0;
+		var->red.offset = 0;
+		var->red.length = 8;
+		var->green.offset = 0;
+		var->green.length = 8;
+		var->blue.offset = 0;
+		var->blue.length = 8;
+		var->transp.length = 0;
+		var->transp.offset = 0;
 		break;
 	case 16:
-		info->var.red.offset = 11;
-		info->var.red.length = 5;
-		info->var.green.offset = 5;
-		info->var.green.length = 6;
-		info->var.blue.offset = 0;
-		info->var.blue.length = 5;
-		info->var.transp.length = 0;
-		info->var.transp.offset = 0;
+		var->red.offset = 11;
+		var->red.length = 5;
+		var->green.offset = 5;
+		var->green.length = 6;
+		var->blue.offset = 0;
+		var->blue.length = 5;
+		var->transp.length = 0;
+		var->transp.offset = 0;
 		break;
 	case 24:
 	case 32:
-		info->var.red.offset = 16;
-		info->var.red.length = 8;
-		info->var.green.offset = 8;
-		info->var.green.length = 8;
-		info->var.blue.offset = 0;
-		info->var.blue.length = 8;
+		var->red.offset = 16;
+		var->red.length = 8;
+		var->green.offset = 8;
+		var->green.length = 8;
+		var->blue.offset = 0;
+		var->blue.length = 8;
 		break;
 	default:
 		return -EINVAL;
@@ -359,7 +357,8 @@ static int lynxfb_ops_set_par(struct fb_info *info)
 	 * and these data should be set before setcolreg routine
 	 */
 
-	ret = lynxfb_set_color_offsets(info);
+	ret = lynxfb_set_color_offsets(var);
+	lynxfb_set_visual_mode(info);
 
 	var->height = -1;
 	var->width = -1;
@@ -465,10 +464,10 @@ static int lynxfb_ops_check_var(struct fb_var_screeninfo *var,
 	par = info->par;
 	crtc = &par->crtc;
 
-	ret = lynxfb_set_color_offsets(info);
+	ret = lynxfb_set_color_offsets(var);
 
 	if (ret) {
-		dev_err(info->device, "bpp %d not supported\n",
+		dev_dbg(info->device, "bpp %d not supported\n",
 			var->bits_per_pixel);
 		return ret;
 	}
