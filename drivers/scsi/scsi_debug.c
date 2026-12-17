@@ -3927,7 +3927,8 @@ static void zbc_inc_wp(struct sdebug_dev_info *devip,
 }
 
 static int check_zbc_access_params(struct scsi_cmnd *scp,
-			unsigned long long lba, unsigned int num, bool write)
+			unsigned long long lba, unsigned int num, bool write,
+			bool open_zone)
 {
 	struct scsi_device *sdp = scp->device;
 	struct sdebug_dev_info *devip = (struct sdebug_dev_info *)sdp->hostdata;
@@ -4000,19 +4001,17 @@ static int check_zbc_access_params(struct scsi_cmnd *scp,
 					INSUFFICIENT_ZONE_RESOURCES);
 			return check_condition_result;
 		}
-		zbc_open_zone(devip, zsp, false);
+		if (open_zone)
+			zbc_open_zone(devip, zsp, false);
 	}
 
 	return 0;
 }
 
-static inline int check_device_access_params
-			(struct scsi_cmnd *scp, unsigned long long lba,
-			 unsigned int num, bool write)
+static inline int check_device_access_bounds(struct scsi_cmnd *scp,
+					     unsigned long long lba,
+					     unsigned int num, bool write)
 {
-	struct scsi_device *sdp = scp->device;
-	struct sdebug_dev_info *devip = (struct sdebug_dev_info *)sdp->hostdata;
-
 	if (lba + num > sdebug_capacity) {
 		mk_sense_buffer(scp, ILLEGAL_REQUEST,
 				LOGICAL_BLOCK_ADDRESS_OUT_OF_RANGE);
@@ -4028,8 +4027,23 @@ static inline int check_device_access_params
 		mk_sense_buffer(scp, DATA_PROTECT, LU_SOFTWARE_WRITE_PROTECTED);
 		return check_condition_result;
 	}
+
+	return 0;
+}
+
+static inline int check_device_access_params
+			(struct scsi_cmnd *scp, unsigned long long lba,
+			 unsigned int num, bool write)
+{
+	struct scsi_device *sdp = scp->device;
+	struct sdebug_dev_info *devip = (struct sdebug_dev_info *)sdp->hostdata;
+	int ret;
+
+	ret = check_device_access_bounds(scp, lba, num, write);
+	if (ret)
+		return ret;
 	if (sdebug_dev_is_zoned(devip))
-		return check_zbc_access_params(scp, lba, num, write);
+		return check_zbc_access_params(scp, lba, num, write, true);
 
 	return 0;
 }
@@ -5759,7 +5773,7 @@ static int resp_comp_write(struct scsi_cmnd *scp,
 	    (cmd[1] & 0xe0) == 0)
 		sdev_printk(KERN_ERR, scp->device, "Unprotected WR "
 			    "to DIF device\n");
-	ret = check_device_access_params(scp, lba, num, false);
+	ret = check_device_access_bounds(scp, lba, num, true);
 	if (ret)
 		return ret;
 	dnum = 2 * num;
@@ -5779,6 +5793,11 @@ static int resp_comp_write(struct scsi_cmnd *scp,
 			    dnum * lb_size, ret);
 
 	sdeb_meta_write_lock(sip);
+	if (sdebug_dev_is_zoned(devip)) {
+		retval = check_zbc_access_params(scp, lba, num, true, false);
+		if (retval)
+			goto cleanup_meta_unlock;
+	}
 	sdeb_data_write_lock(sip);
 	if (!comp_write_worker(sip, lba, num, arr, false)) {
 		mk_sense_buffer(scp, MISCOMPARE,
@@ -5791,8 +5810,16 @@ static int resp_comp_write(struct scsi_cmnd *scp,
 	/* Cover sip->map_storep (which map_region() sets) with the meta lock */
 	if (scsi_debug_lbp())
 		map_region(sip, lba, num);
+	if (sdebug_dev_is_zoned(devip)) {
+		struct sdeb_zone_state *zsp = zbc_zone(devip, lba);
+
+		if (zsp->z_cond == ZC1_EMPTY || zsp->z_cond == ZC4_CLOSED)
+			zbc_open_zone(devip, zsp, false);
+		zbc_inc_wp(devip, lba, num);
+	}
 cleanup_unlock:
 	sdeb_data_write_unlock(sip);
+cleanup_meta_unlock:
 	sdeb_meta_write_unlock(sip);
 cleanup_free:
 	kfree(arr);
