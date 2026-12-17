@@ -4383,7 +4383,7 @@ void vmx_recalc_intercepts(struct kvm_vcpu *vcpu)
 static int vmx_deliver_nested_posted_interrupt(struct kvm_vcpu *vcpu,
 						int vector)
 {
-	struct vcpu_vmx *vmx = to_vmx(vcpu);
+	int nested_state = atomic_read(&vcpu->arch.nested_guest_state);
 
 	/*
 	 * DO NOT query the vCPU's vmcs12, as vmcs12 is dynamically allocated
@@ -4392,13 +4392,12 @@ static int vmx_deliver_nested_posted_interrupt(struct kvm_vcpu *vcpu,
 	 * enabled in its vmcs12, i.e. checking the vector also checks that
 	 * L1 has enabled posted interrupts for L2.
 	 */
-	if (is_guest_mode(vcpu) &&
-	    vector == vmx->nested.posted_intr_nv) {
+	if (nested_state == (vector | KVM_NESTED_IN_GUEST | KVM_NESTED_PI_ACTIVE)) {
 		/*
 		 * If a posted intr is not recognized by hardware,
 		 * we will accomplish it in the next vmentry.
 		 */
-		vmx->nested.pi_pending = true;
+		atomic_or(KVM_NESTED_PI_PENDING, &vcpu->arch.nested_guest_state);
 		kvm_make_request(KVM_REQ_EVENT, vcpu);
 
 		/*
@@ -5033,7 +5032,6 @@ static void __vmx_vcpu_reset(struct kvm_vcpu *vcpu)
 
 	vcpu_setup_sgx_lepubkeyhash(vcpu);
 
-	vmx->nested.posted_intr_nv = -1;
 	vmx->nested.vmxon_ptr = INVALID_GPA;
 	vmx->nested.current_vmptr = INVALID_GPA;
 
