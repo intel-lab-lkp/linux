@@ -15,6 +15,7 @@
 
 #include "debug.h"
 #include "dso.h"
+#include "dsos.h"
 #include "env.h"
 #include "machine.h"
 #include "map.h"
@@ -69,6 +70,7 @@ static int test__symbol_lazy_choice(struct test_suite *test __maybe_unused,
 
 struct lazy_fixture {
 	char path[PATH_MAX];
+	struct dsos dsos;
 	struct dso *dso;
 	char **names;
 	size_t nr;
@@ -79,6 +81,7 @@ static void lazy_fixture__exit(struct lazy_fixture *f)
 	size_t i;
 
 	dso__put(f->dso);
+	dsos__exit(&f->dsos);
 	for (i = 0; f->names && i < f->nr; i++)
 		free(f->names[i]);
 	free(f->names);
@@ -111,9 +114,12 @@ static int lazy_fixture__init_opts(struct lazy_fixture *f, const size_t *len,
 	}
 	fputc('\0', fp);
 
+	dsos__init(&f->dsos);
 	f->names = calloc(nr, sizeof(*f->names));
 	f->dso = dso__new(f->path);
 	if (!f->names || !f->dso)
+		goto out_close;
+	if (dsos__add(&f->dsos, f->dso))
 		goto out_close;
 	f->nr = nr;
 	dso__set_symtab_type(f->dso, DSO_BINARY_TYPE__SYSTEM_PATH_DSO);
