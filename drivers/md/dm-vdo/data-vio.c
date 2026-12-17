@@ -1565,7 +1565,7 @@ static void read_block(struct vdo_completion *completion)
 					       data_vio->mapped.pbn);
 		} else {
 			/* A full 4k read. Use the incoming bio to avoid having to copy the data */
-			bio_reset(vio->bio, vio->bio->bi_bdev, opf);
+			bio_uninit(vio->bio);
 			bio_init_clone(data_vio->user_bio->bi_bdev, vio->bio,
 				       data_vio->user_bio, GFP_KERNEL);
 
