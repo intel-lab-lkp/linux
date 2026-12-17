@@ -5374,12 +5374,13 @@ static int rtl_rx(struct net_device *dev, struct rtl8169_private *tp,
 		  struct napi_struct *napi)
 {
 	struct device *d = tp_to_dev(tp);
+	struct sk_buff *skb, *next;
+	LIST_HEAD(rx_list);
 	int count;
 
 	for (count = 0; count < budget; count++, ring->cur_rx++) {
 		unsigned int pkt_size, entry = ring->cur_rx % NUM_RX_DESC;
 		struct RxDesc *desc = ring->rx_desc_array + entry;
-		struct sk_buff *skb;
 		const void *rx_buf;
 		dma_addr_t addr;
 		u32 status;
@@ -5466,13 +5467,17 @@ static int rtl_rx(struct net_device *dev, struct rtl8169_private *tp,
 			u64_stats_update_end(&ring->stats.syncp);
 		}
 
-		napi_gro_receive(napi, skb);
-
 		dev_sw_netstats_rx_add(dev, pkt_size);
+		list_add_tail(&skb->list, &rx_list);
 release_descriptor:
 		if (tp->init_rx_desc_type == RX_DESC_TYPE_RSS)
 			desc->rss_addr = cpu_to_le64(ring->rx_buf_dma_addr[entry]);
 		rtl8169_mark_to_asic(tp, desc);
+	}
+
+	list_for_each_entry_safe(skb, next, &rx_list, list) {
+		skb_list_del_init(skb);
+		napi_gro_receive(napi, skb);
 	}
 
 	return count;
