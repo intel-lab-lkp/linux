@@ -5161,11 +5161,12 @@ static void hisi_sas_reset_done_v3_hw(struct pci_dev *pdev, int restore_status)
 	struct device *dev = hisi_hba->dev;
 	int rc;
 
-	hisi_sas_init_mem(hisi_hba);
-
-	rc = hw_init_v3_hw(hisi_hba);
+	if (!restore_status) {
+		hisi_sas_init_mem(hisi_hba);
+		rc = hw_init_v3_hw(hisi_hba);
+	}
 	if (rc) {
-		dev_err(dev, "FLR: hw init failed rc=%d\n", rc);
+		dev_err(dev, "FLR: recovery failed rc=%d\n", rc);
 		clear_bit(HISI_SAS_REJECT_CMD_BIT, &hisi_hba->flags);
 		scsi_unblock_requests(shost);
 		clear_bit(HISI_SAS_RESETTING_BIT, &hisi_hba->flags);
