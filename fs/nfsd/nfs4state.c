@@ -8698,6 +8698,41 @@ nfsd4_lookup_stateid(struct nfsd4_compound_state *cstate,
 	return nfs_ok;
 }
 
+/*
+ * I/O under a delegation stateid goes through the delegation's own file:
+ * that is where FMODE_NOCMTIME is set for a timestamp delegation. With
+ * OPEN_XOR_DELEGATION there's no open stateid, and fi_fds can be empty
+ * while the delegation holds its file.
+ */
+static struct nfsd_file *
+find_deleg_file(struct nfs4_file *f, int flags)
+{
+	fmode_t mode = (flags & RD_STATE) ? FMODE_READ : FMODE_WRITE;
+	struct nfsd_file *nf, *ret = NULL;
+
+	spin_lock(&f->fi_lock);
+	nf = rcu_dereference_protected(f->fi_deleg_file,
+				       lockdep_is_held(&f->fi_lock));
+	/*
+	 * A directory delegation's file is the directory's: leave I/O under
+	 * its stateid to nfsd_file_acquire(), which refuses a directory.
+	 */
+	if (nf && !S_ISREG(file_inode(nf->nf_file)->i_mode)) {
+		spin_unlock(&f->fi_lock);
+		return NULL;
+	}
+	/* FMODE_NOCMTIME can change under f_lock, never the access bits */
+	if (nf && (READ_ONCE(nf->nf_file->f_mode) & mode))
+		ret = nfsd_file_get(nf);
+	if (!ret && (flags & RD_STATE))
+		ret = nfsd_file_get(f->fi_rdeleg_file);
+	if (!ret)
+		ret = (flags & RD_STATE) ? find_readable_file_locked(f) :
+					   find_writeable_file_locked(f);
+	spin_unlock(&f->fi_lock);
+	return ret;
+}
+
 static struct nfsd_file *
 nfs4_find_file(struct nfs4_stid *s, int flags)
 {
@@ -8708,6 +8743,8 @@ nfs4_find_file(struct nfs4_stid *s, int flags)
 
 	switch (s->sc_type) {
 	case SC_TYPE_DELEG:
+		ret = find_deleg_file(s->sc_file, flags);
+		break;
 	case SC_TYPE_OPEN:
 	case SC_TYPE_LOCK:
 		if (flags & RD_STATE)
