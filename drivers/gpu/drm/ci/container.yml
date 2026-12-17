@@ -28,6 +28,14 @@ alpine/x86_64_build:
   rules:
     - when: never
 
+debian/arm64_test-android:
+  rules:
+    - when: never
+
+debian/arm64_test-android-tools:
+  rules:
+    - when: never
+
 debian/arm64_test-vk:
   rules:
     - when: never

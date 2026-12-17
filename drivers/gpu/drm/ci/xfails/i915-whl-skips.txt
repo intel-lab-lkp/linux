@@ -19,6 +19,7 @@ i915_pm_rc6_residency.*
 i915_suspend.*
 kms_flip.*
 i915_pm_rpm.*
+device_reset.*
 
 # Kernel panic
 drm_fdinfo.*

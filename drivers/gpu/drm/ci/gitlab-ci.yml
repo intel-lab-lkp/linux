@@ -1,6 +1,6 @@
 variables:
   DRM_CI_PROJECT_PATH: &drm-ci-project-path mesa/mesa
-  DRM_CI_COMMIT_SHA: &drm-ci-commit-sha 25881c701a56233dd8fc7f92db6884a73949d63d
+  DRM_CI_COMMIT_SHA: &drm-ci-commit-sha e9532f4a05d0dc39de45772451b53e654d2616a7
 
   UPSTREAM_REPO: https://gitlab.freedesktop.org/drm/kernel.git
   TARGET_BRANCH: drm-next
@@ -48,6 +48,7 @@ variables:
   PYTHONPATH: "$PYTHONPATH:$CI_PROJECT_DIR/install"
   # Mesa-specific variables that shouldn't be forwarded to DUTs and crosvm
   CI_EXCLUDE_ENV_VAR_REGEX: 'SCRIPTS_DIR|RESULTS_DIR'
+  DATA_STORAGE_PATH: data_storage
 
 
 default:
@@ -90,6 +91,7 @@ include:
     file:
       - '/.gitlab-ci/bare-metal/gitlab-ci.yml'
       - '/.gitlab-ci/build/gitlab-ci.yml'
+      - '/.gitlab-ci/conditional-build-image-tags.yml'
       - '/.gitlab-ci/container/gitlab-ci.yml'
       - '/.gitlab-ci/farm-rules.yml'
       - '/.gitlab-ci/lava/gitlab-ci.yml'
@@ -181,7 +183,7 @@ stages:
   rules:
     - !reference [.common-rules, rules]
     # Run when re-enabling a disabled farm, but not when disabling it
-    - !reference [.disable-farm-mr-rules, rules]
+    - !reference [.disable-farm-rules, rules]
     # Never run immediately after merging, as we just ran everything
     - !reference [.never-post-merge-rules, rules]
     # Only rebuild containers in merge pipelines if any tags have been
@@ -222,7 +224,7 @@ stages:
   rules:
     - !reference [.common-rules, rules]
     # Run when re-enabling a disabled farm, but not when disabling it
-    - !reference [.disable-farm-mr-rules, rules]
+    - !reference [.disable-farm-rules, rules]
     # Never run immediately after merging, as we just ran everything
     - !reference [.never-post-merge-rules, rules]
     # Build everything in merge pipelines
@@ -250,7 +252,7 @@ stages:
   rules:
     - !reference [.common-rules, rules]
     # Run when re-enabling a disabled farm, but not when disabling it
-    - !reference [.disable-farm-mr-rules, rules]
+    - !reference [.disable-farm-rules, rules]
     # Never run immediately after merging, as we just ran everything
     - !reference [.never-post-merge-rules, rules]
     # Build everything in merge pipelines
@@ -398,6 +400,10 @@ test-docs:
    rules:
     - when: never
 
+.ci-tron-x86_64-test-gl-asan-manual:
+   rules:
+    - when: never
+
 .ci-tron-x86_64-test-gl-manual:
    rules:
     - when: never
@@ -407,5 +413,9 @@ test-docs:
     - when: never
 
 .ci-tron-x86_64-test-gl:
+   rules:
+    - when: never
+
+.ci-tron-x86_64-test-vk-asan:
    rules:
     - when: never

@@ -173,19 +173,7 @@ debian-no-libdrm:
   rules:
     - when: never
 
-debian-ppc64el:
-  rules:
-    - when: never
-
 debian-release:
-  rules:
-    - when: never
-
-debian-riscv64:
-  rules:
-    - when: never
-
-debian-s390x:
   rules:
     - when: never
 
@@ -205,11 +193,19 @@ debian-x86_64-asan:
   rules:
     - when: never
 
+debian-x86_64-no_gfx_compute:
+  rules:
+    - when: never
+
 debian-x86_64-ubsan:
   rules:
     - when: never
 
 fedora-release:
+  rules:
+    - when: never
+
+lint-test:
   rules:
     - when: never
 
@@ -222,9 +218,5 @@ shader-db:
     - when: never
 
 windows-msvc:
-  rules:
-    - when: never
-
-yaml-toml-shell-py-test:
   rules:
     - when: never

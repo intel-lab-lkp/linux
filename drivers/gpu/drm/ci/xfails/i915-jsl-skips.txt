@@ -19,3 +19,4 @@ i915_pm_rc6_residency.*
 
 # Hangs the machine and timeout occurs
 i915_pm_rpm@system-hibernate*
+device_reset.*

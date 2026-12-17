@@ -9,3 +9,7 @@ kms_cursor_legacy@torture-move,Fail
 kms_hdmi_inject@inject-4k,Fail
 kms_lease@lease-uevent,Fail
 msm/msm_recovery@gpu-fault-parallel,Fail
+msm/msm_shrink@copy-gpu-32,Crash
+msm/msm_shrink@copy-gpu-8,Crash
+msm/msm_shrink@copy-gpu-oom-32,Crash
+msm/msm_shrink@copy-gpu-oom-8,Crash

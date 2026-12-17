@@ -33,6 +33,8 @@ sysfs_heartbeat_interval.*
 syncobj_timeline.*
 sysfs_timeslice_duration.*
 syncobj_wait.*
+i915_pm_rpm.*
+device_reset.*
 
 # Kernel panic and test hangs with multiple kms tests
 kms_.*

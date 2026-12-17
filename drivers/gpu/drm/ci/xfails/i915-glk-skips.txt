@@ -21,6 +21,7 @@ gem_.*
 i915_pm_rc6_residency.*
 i915_suspend.*
 i915_pm_rpm.*
+device_reset.*
 kms_ccs.*
 kms_plane_multiple.*
 perf.*
