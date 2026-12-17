@@ -17,6 +17,7 @@
 #ifndef _FUTEXTEST_H
 #define _FUTEXTEST_H
 
+#include <time.h>
 #include <unistd.h>
 #include <sys/syscall.h>
 #include <sys/types.h>
@@ -116,6 +117,34 @@ static inline int
 futex_wake(futex_t *uaddr, int nr_wake, int opflags)
 {
 	return futex(uaddr, FUTEX_WAKE, nr_wake, NULL, NULL, 0, opflags);
+}
+
+/**
+ * futex_wake_blocked() - wake one task once it is blocked on uaddr
+ * @timeout_ms:	how long to wait for a task to block, in milliseconds
+ *
+ * A thread that was just started may not be blocked on uaddr yet. Call
+ * futex_wake() every millisecond until it wakes a task or fails, or until
+ * @timeout_ms have passed on CLOCK_MONOTONIC. Return 1 if it woke a task,
+ * 0 on timeout, or -1 with errno set.
+ */
+static inline int
+futex_wake_blocked(futex_t *uaddr, int opflags, int timeout_ms)
+{
+	struct timespec start, now;
+	int res;
+
+	clock_gettime(CLOCK_MONOTONIC, &start);
+	for (;;) {
+		res = futex_wake(uaddr, 1, opflags);
+		if (res)
+			return res;
+		clock_gettime(CLOCK_MONOTONIC, &now);
+		if ((now.tv_sec - start.tv_sec) * 1000 +
+		    (now.tv_nsec - start.tv_nsec) / 1000000 >= timeout_ms)
+			return res;
+		usleep(1000);
+	}
 }
 
 /**
