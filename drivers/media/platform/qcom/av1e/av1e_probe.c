@@ -4,6 +4,7 @@
  */
 
 #include <linux/clk.h>
+#include <linux/interconnect.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
@@ -12,6 +13,19 @@
 #include <linux/reset.h>
 
 #include "av1e_core.h"
+
+static int av1e_init_icc(struct av1e_core *core)
+{
+	core->icc_tbl = devm_kcalloc(core->dev, AV1E_NUM_ICC, sizeof(*core->icc_tbl),
+				     GFP_KERNEL);
+	if (!core->icc_tbl)
+		return -ENOMEM;
+
+	core->icc_tbl[AV1E_ICC_CPU_CFG].name = "cpu-cfg";
+	core->icc_tbl[AV1E_ICC_VIDEO_MEM].name = "video-mem";
+
+	return devm_of_icc_bulk_get(core->dev, AV1E_NUM_ICC, core->icc_tbl);
+}
 
 /* Names from qcom,glymur-av1e.yaml, enabled in this order */
 static const char * const av1e_clk_names[AV1E_NUM_CLKS] = {
@@ -155,6 +169,10 @@ static int av1e_probe(struct platform_device *pdev)
 	core->dev = dev;
 
 	ret = av1e_map_registers(pdev, core);
+	if (ret)
+		return ret;
+
+	ret = av1e_init_icc(core);
 	if (ret)
 		return ret;
 

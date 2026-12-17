@@ -10,12 +10,20 @@
 
 struct dev_pm_domain_list;
 struct device;
+struct icc_bulk_data;
 
 /* Clocks, named in av1e_clk_names[] */
 #define AV1E_NUM_CLKS				10
 
 /* Block resets, named in av1e_reset_names[] */
 #define AV1E_NUM_RESETS				5
+
+/* core->icc_tbl[] index */
+enum av1e_icc_path {
+	AV1E_ICC_CPU_CFG,
+	AV1E_ICC_VIDEO_MEM,
+	AV1E_NUM_ICC,
+};
 
 /*
  * struct av1e_core - AV1E core
@@ -24,6 +32,7 @@ struct device;
  * @ubwc_base: UBWC_RD block (DT "ubwc-rd", wrapper offset 0x40000)
  * @ps_base: Wave6 PS block (DT "ps", wrapper offset 0x100000). The register
  *	offsets are all relative to the wrapper.
+ * @icc_tbl: interconnect paths, indexed by enum av1e_icc_path
  * @clock_tbl/@clk_count: clocks named in av1e_clk_names[]
  * @resets: block resets named in av1e_reset_names[]
  * @pmdomain_tbl/@pd_dev: AV1ECC core GDSC, switched by hand.
@@ -33,6 +42,7 @@ struct av1e_core {
 	void __iomem *reg_base;
 	void __iomem *ubwc_base;
 	void __iomem *ps_base;
+	struct icc_bulk_data *icc_tbl;
 	struct clk_bulk_data *clock_tbl;
 	u32 clk_count;
 	struct reset_control_bulk_data *resets;
