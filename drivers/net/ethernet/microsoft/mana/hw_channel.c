@@ -4,24 +4,22 @@
 #include <net/mana/gdma.h>
 #include <net/mana/mana.h>
 #include <net/mana/hw_channel.h>
+#include <linux/export.h>
+#include <linux/sched.h>
 #include <linux/vmalloc.h>
 
-static int mana_hwc_get_msg_index(struct hw_channel_context *hwc, u16 *msg_id)
+struct hwc_slot_waiter {
+	struct list_head list;
+	struct task_struct *task;
+	u16 msg_id;
+	bool assigned;
+};
+
+static void mana_hwc_init_slot_ctx(struct hw_channel_context *hwc, u16 msg_id)
 {
-	struct gdma_resource *r = &hwc->inflight_msg_res;
-	struct hwc_caller_ctx *ctx;
-	unsigned long flags;
-	u32 index;
+	struct hwc_caller_ctx *ctx = hwc->caller_ctx + msg_id;
 
-	down(&hwc->sema);
-
-	spin_lock_irqsave(&r->lock, flags);
-
-	index = find_first_zero_bit(r->map, r->size);
-	bitmap_set(r->map, index, 1);
-
-	ctx = hwc->caller_ctx + index;
-	ctx->msg_id = index;
+	ctx->msg_id = msg_id;
 	ctx->output_buf = NULL;
 	ctx->output_buflen = 0;
 	ctx->error = 0;
@@ -29,12 +27,144 @@ static int mana_hwc_get_msg_index(struct hw_channel_context *hwc, u16 *msg_id)
 	ctx->responded = false;
 	ctx->resp_pending = false;
 	refcount_set(&ctx->refcnt, 1);
+}
 
+static void mana_hwc_wake_slot_waiters_locked(struct hw_channel_context *hwc)
+{
+	struct hwc_slot_waiter *waiter;
+
+	list_for_each_entry(waiter, &hwc->slot_waiters, list)
+		wake_up_process(waiter->task);
+}
+
+static bool mana_hwc_update_timeout_locked(struct hw_channel_context *hwc,
+					   u32 timeout)
+{
+	u32 old_timeout = hwc->hwc_timeout;
+
+	if (!old_timeout)
+		return false;
+
+	WRITE_ONCE(hwc->hwc_timeout, timeout);
+	if (timeout < old_timeout)
+		mana_hwc_wake_slot_waiters_locked(hwc);
+
+	return true;
+}
+
+static void mana_hwc_release_slot_locked(struct hw_channel_context *hwc,
+					 u16 msg_id)
+{
+	struct gdma_resource *r = &hwc->inflight_msg_res;
+	struct hwc_slot_waiter *waiter;
+
+	if (hwc->channel_up && hwc->hwc_timeout &&
+	    !list_empty(&hwc->slot_waiters)) {
+		waiter = list_first_entry(&hwc->slot_waiters,
+					  struct hwc_slot_waiter, list);
+		list_del_init(&waiter->list);
+		mana_hwc_init_slot_ctx(hwc, msg_id);
+		waiter->msg_id = msg_id;
+		waiter->assigned = true;
+		wake_up_process(waiter->task);
+		return;
+	}
+
+	bitmap_clear(r->map, msg_id, 1);
+}
+
+static int mana_hwc_get_msg_index(struct hw_channel_context *hwc, u16 *msg_id)
+{
+	struct gdma_resource *r = &hwc->inflight_msg_res;
+	struct hwc_slot_waiter waiter;
+	unsigned long rem = 0, flags;
+	bool timed_wait = false;
+	u32 index;
+	int err;
+
+	spin_lock_irqsave(&r->lock, flags);
+
+	if (!hwc->channel_up) {
+		err = -ENODEV;
+		goto unlock;
+	}
+
+	if (hwc->hwc_timeout == 0) {
+		err = -ETIMEDOUT;
+		goto unlock;
+	}
+
+	if (list_empty(&hwc->slot_waiters)) {
+		index = find_first_zero_bit(r->map, r->size);
+		if (index < r->size) {
+			bitmap_set(r->map, index, 1);
+			mana_hwc_init_slot_ctx(hwc, index);
+			*msg_id = index;
+			err = 0;
+			goto unlock;
+		}
+	}
+
+	INIT_LIST_HEAD(&waiter.list);
+	waiter.task = current;
+	waiter.msg_id = 0;
+	waiter.assigned = false;
+	list_add_tail(&waiter.list, &hwc->slot_waiters);
+
+	for (;;) {
+		if (hwc->abandoned_msgs) {
+			unsigned long limit =
+				msecs_to_jiffies(hwc->hwc_timeout);
+
+			rem = timed_wait ? min(rem, limit) : limit;
+			timed_wait = true;
+		} else {
+			timed_wait = false;
+		}
+
+		__set_current_state(TASK_UNINTERRUPTIBLE);
+		spin_unlock_irqrestore(&r->lock, flags);
+
+		if (timed_wait)
+			rem = schedule_timeout(rem);
+		else
+			schedule();
+
+		spin_lock_irqsave(&r->lock, flags);
+		if (waiter.assigned) {
+			if (!hwc->channel_up || !hwc->hwc_timeout) {
+				mana_hwc_release_slot_locked(hwc,
+							     waiter.msg_id);
+				err = !hwc->channel_up ? -ENODEV : -ETIMEDOUT;
+			} else {
+				*msg_id = waiter.msg_id;
+				err = 0;
+			}
+			goto unlock;
+		}
+
+		if (!hwc->channel_up) {
+			list_del_init(&waiter.list);
+			err = -ENODEV;
+			goto unlock;
+		}
+
+		if (hwc->hwc_timeout == 0) {
+			list_del_init(&waiter.list);
+			err = -ETIMEDOUT;
+			goto unlock;
+		}
+
+		if (timed_wait && !rem && hwc->abandoned_msgs) {
+			list_del_init(&waiter.list);
+			err = -ETIMEDOUT;
+			goto unlock;
+		}
+	}
+
+unlock:
 	spin_unlock_irqrestore(&r->lock, flags);
-
-	*msg_id = index;
-
-	return 0;
+	return err;
 }
 
 static void mana_hwc_put_msg_index(struct hw_channel_context *hwc, u16 msg_id)
@@ -43,10 +173,8 @@ static void mana_hwc_put_msg_index(struct hw_channel_context *hwc, u16 msg_id)
 	unsigned long flags;
 
 	spin_lock_irqsave(&r->lock, flags);
-	bitmap_clear(r->map, msg_id, 1);
+	mana_hwc_release_slot_locked(hwc, msg_id);
 	spin_unlock_irqrestore(&r->lock, flags);
-
-	up(&hwc->sema);
 }
 
 static void hwc_ctx_put(struct hw_channel_context *hwc,
@@ -72,12 +200,15 @@ static int mana_hwc_verify_resp_msg(const struct hwc_caller_ctx *caller_ctx,
 	return 0;
 }
 
-static int mana_hwc_post_rx_wqe(const struct hwc_wq *hwc_rxq,
+static int mana_hwc_post_rx_wqe(struct hwc_wq *hwc_rxq,
 				struct hwc_work_request *req)
 {
 	struct device *dev = hwc_rxq->hwc->dev;
 	struct gdma_sge *sge;
+	unsigned long flags;
 	int err;
+
+	spin_lock_irqsave(&hwc_rxq->lock, flags);
 
 	sge = &req->sge;
 	sge->address = (u64)req->buf_sge_addr;
@@ -90,6 +221,7 @@ static int mana_hwc_post_rx_wqe(const struct hwc_wq *hwc_rxq,
 	req->wqe_req.client_data_unit = 0;
 
 	err = mana_gd_post_and_ring(hwc_rxq->gdma_wq, &req->wqe_req, NULL);
+	spin_unlock_irqrestore(&hwc_rxq->lock, flags);
 	if (err)
 		dev_err(dev, "Failed to post WQE on HWC RQ: %d\n", err);
 	return err;
@@ -138,6 +270,10 @@ static void mana_hwc_handle_resp(struct hw_channel_context *hwc, u32 resp_len,
 		}
 		ctx->error = err;
 		do_complete = true;
+	} else if (ctx->error == -ETIMEDOUT) {
+		WARN_ON_ONCE(!hwc->abandoned_msgs);
+		if (hwc->abandoned_msgs)
+			hwc->abandoned_msgs--;
 	}
 
 	spin_unlock_irqrestore(&r->lock, flags);
@@ -238,7 +374,15 @@ static void mana_hwc_init_event_handler(void *ctx, struct gdma_queue *q_self,
 
 		switch (type) {
 		case HWC_DATA_CFG_HWC_TIMEOUT:
-			hwc->hwc_timeout = val;
+			if (val) {
+				struct gdma_resource *r =
+					&hwc->inflight_msg_res;
+				unsigned long flags;
+
+				spin_lock_irqsave(&r->lock, flags);
+				mana_hwc_update_timeout_locked(hwc, val);
+				spin_unlock_irqrestore(&r->lock, flags);
+			}
 			break;
 
 		case HWC_DATA_HW_LINK_CONNECT:
@@ -603,6 +747,8 @@ static int mana_hwc_create_wq(struct hw_channel_context *hwc,
 	if (!hwc_wq)
 		return -ENOMEM;
 
+	spin_lock_init(&hwc_wq->lock);
+
 	err = mana_hwc_create_gdma_wq(hwc, q_type, queue_size, &queue);
 	if (err)
 		goto out;
@@ -628,7 +774,7 @@ out:
 	return err;
 }
 
-static int mana_hwc_post_tx_wqe(const struct hwc_wq *hwc_txq,
+static int mana_hwc_post_tx_wqe(struct hwc_wq *hwc_txq,
 				struct hwc_work_request *req,
 				u32 dest_virt_rq_id, u32 dest_virt_rcq_id,
 				bool dest_pf)
@@ -636,6 +782,7 @@ static int mana_hwc_post_tx_wqe(const struct hwc_wq *hwc_txq,
 	struct device *dev = hwc_txq->hwc->dev;
 	struct hwc_tx_oob *tx_oob;
 	struct gdma_sge *sge;
+	unsigned long flags;
 	int err;
 
 	if (req->msg_size == 0 || req->msg_size > req->buf_len) {
@@ -667,7 +814,9 @@ static int mana_hwc_post_tx_wqe(const struct hwc_wq *hwc_txq,
 	req->wqe_req.inline_oob_data = tx_oob;
 	req->wqe_req.client_data_unit = 0;
 
+	spin_lock_irqsave(&hwc_txq->lock, flags);
 	err = mana_gd_post_and_ring(hwc_txq->gdma_wq, &req->wqe_req, NULL);
+	spin_unlock_irqrestore(&hwc_txq->lock, flags);
 	if (err)
 		dev_err(dev, "Failed to post WQE on HWC SQ: %d\n", err);
 	return err;
@@ -679,8 +828,6 @@ static int mana_hwc_init_inflight_msg(struct hw_channel_context *hwc,
 	struct hwc_caller_ctx *ctx;
 	int err;
 	int i;
-
-	sema_init(&hwc->sema, num_msg);
 
 	err = mana_gd_alloc_res_map(num_msg, &hwc->inflight_msg_res);
 	if (err) {
@@ -699,6 +846,8 @@ static int mana_hwc_init_inflight_msg(struct hw_channel_context *hwc,
 
 	hwc->caller_ctx = ctx;
 	hwc->num_inflight_msg = num_msg;
+	hwc->abandoned_msgs = 0;
+	hwc->channel_up = true;
 
 	return 0;
 }
@@ -720,14 +869,14 @@ static int mana_hwc_test_channel(struct hw_channel_context *hwc, u16 q_depth,
 			return err;
 	}
 
-	return mana_gd_test_eq(gc, hwc->cq->gdma_eq);
+	return mana_gd_test_eq_hwc(gc, hwc->cq->gdma_eq, hwc);
 }
 
-static int mana_hwc_establish_channel(struct gdma_context *gc, u16 *q_depth,
-				      u32 *max_req_msg_size,
+static int mana_hwc_establish_channel(struct gdma_context *gc,
+				      struct hw_channel_context *hwc,
+				      u16 *q_depth, u32 *max_req_msg_size,
 				      u32 *max_resp_msg_size)
 {
-	struct hw_channel_context *hwc = gc->hwc.driver_data;
 	struct gdma_queue *rq = hwc->rxq->gdma_wq;
 	struct gdma_queue *sq = hwc->txq->gdma_wq;
 	struct gdma_queue *eq = hwc->cq->gdma_eq;
@@ -826,72 +975,41 @@ out:
 	return err;
 }
 
-int mana_hwc_create_channel(struct gdma_context *gc)
+static void mana_hwc_stop_channel(struct hw_channel_context *hwc)
 {
-	u32 max_req_msg_size, max_resp_msg_size;
-	struct gdma_dev *gd = &gc->hwc;
-	struct hw_channel_context *hwc;
-	u16 q_depth_max;
-	int err;
+	struct gdma_resource *r = &hwc->inflight_msg_res;
+	struct hwc_caller_ctx *ctx;
+	unsigned long flags;
+	u32 i;
 
-	hwc = kzalloc_obj(*hwc);
-	if (!hwc)
-		return -ENOMEM;
+	if (!r->map)
+		return;
 
-	gd->gdma_context = gc;
-	gd->driver_data = hwc;
-	hwc->gdma_dev = gd;
-	hwc->dev = gc->dev;
-	hwc->hwc_timeout = HW_CHANNEL_WAIT_RESOURCE_TIMEOUT_MS;
+	spin_lock_irqsave(&r->lock, flags);
+	hwc->channel_up = false;
+	for (i = 0; i < r->size; i++) {
+		if (!test_bit(i, r->map))
+			continue;
 
-	/* HWC's instance number is always 0. */
-	gd->dev_id.as_uint32 = 0;
-	gd->dev_id.type = GDMA_DEVICE_HWC;
-
-	gd->pdid = INVALID_PDID;
-	gd->doorbell = INVALID_DOORBELL;
-
-	/* mana_hwc_init_queues() only creates the required data structures,
-	 * and doesn't touch the HWC device.
-	 */
-	err = mana_hwc_init_queues(hwc, HW_CHANNEL_VF_BOOTSTRAP_QUEUE_DEPTH,
-				   HW_CHANNEL_MAX_REQUEST_SIZE,
-				   HW_CHANNEL_MAX_RESPONSE_SIZE);
-	if (err) {
-		dev_err(hwc->dev, "Failed to initialize HWC: %d\n", err);
-		goto out;
+		ctx = hwc->caller_ctx + i;
+		if (ctx->resp_pending && !ctx->responded) {
+			ctx->output_buf = NULL;
+			ctx->output_buflen = 0;
+			ctx->error = -ENODEV;
+			ctx->responded = true;
+			complete(&ctx->comp_event);
+		}
 	}
-
-	err = mana_hwc_establish_channel(gc, &q_depth_max, &max_req_msg_size,
-					 &max_resp_msg_size);
-	if (err) {
-		dev_err(hwc->dev, "Failed to establish HWC: %d\n", err);
-		goto out;
-	}
-
-	err = mana_hwc_test_channel(gc->hwc.driver_data,
-				    HW_CHANNEL_VF_BOOTSTRAP_QUEUE_DEPTH,
-				    max_req_msg_size, max_resp_msg_size);
-	if (err) {
-		dev_err(hwc->dev, "Failed to test HWC: %d\n", err);
-		goto out;
-	}
-
-	return 0;
-out:
-	mana_hwc_destroy_channel(gc);
-	return err;
+	mana_hwc_wake_slot_waiters_locked(hwc);
+	spin_unlock_irqrestore(&r->lock, flags);
 }
 
-void mana_hwc_destroy_channel(struct gdma_context *gc)
+static void mana_hwc_teardown_channel(struct gdma_context *gc,
+				      struct hw_channel_context *hwc)
 {
-	struct hw_channel_context *hwc = gc->hwc.driver_data;
 	struct gdma_queue **cq_table;
 	bool synced = false;
 	int err;
-
-	if (!hwc)
-		return;
 
 	if (hwc->setup_active) {
 		err = mana_smc_teardown_hwc(&gc->shm_channel, false);
@@ -949,9 +1067,174 @@ void mana_hwc_destroy_channel(struct gdma_context *gc)
 	hwc->hwc_timeout = 0;
 
 	kfree(hwc);
-	gc->hwc.driver_data = NULL;
 	gc->hwc.gdma_context = NULL;
 }
+
+int mana_hwc_create_channel(struct gdma_context *gc)
+{
+	u32 max_req_msg_size, max_resp_msg_size;
+	struct gdma_dev *gd = &gc->hwc;
+	struct hw_channel_context *hwc;
+	unsigned long flags;
+	u16 q_depth_max;
+	int err;
+
+	hwc = kzalloc_obj(*hwc);
+	if (!hwc)
+		return -ENOMEM;
+
+	INIT_LIST_HEAD(&hwc->slot_waiters);
+	gd->gdma_context = gc;
+	hwc->gdma_dev = gd;
+	hwc->dev = gc->dev;
+	hwc->hwc_timeout = HW_CHANNEL_WAIT_RESOURCE_TIMEOUT_MS;
+
+	/* HWC's instance number is always 0. */
+	gd->dev_id.as_uint32 = 0;
+	gd->dev_id.type = GDMA_DEVICE_HWC;
+
+	gd->pdid = INVALID_PDID;
+	gd->doorbell = INVALID_DOORBELL;
+
+	/* mana_hwc_init_queues() only creates the required data structures,
+	 * and doesn't touch the HWC device.
+	 */
+	err = mana_hwc_init_queues(hwc, HW_CHANNEL_VF_BOOTSTRAP_QUEUE_DEPTH,
+				   HW_CHANNEL_MAX_REQUEST_SIZE,
+				   HW_CHANNEL_MAX_RESPONSE_SIZE);
+	if (err) {
+		dev_err(hwc->dev, "Failed to initialize HWC: %d\n", err);
+		goto out;
+	}
+
+	err = mana_hwc_establish_channel(gc, hwc, &q_depth_max,
+					 &max_req_msg_size, &max_resp_msg_size);
+	if (err) {
+		dev_err(hwc->dev, "Failed to establish HWC: %d\n", err);
+		goto out;
+	}
+
+	err = mana_hwc_test_channel(hwc, HW_CHANNEL_VF_BOOTSTRAP_QUEUE_DEPTH,
+				    max_req_msg_size, max_resp_msg_size);
+	if (err) {
+		dev_err(hwc->dev, "Failed to test HWC: %d\n", err);
+		goto out;
+	}
+
+	spin_lock_irqsave(&gc->hwc_lock, flags);
+	gd->driver_data = hwc;
+	spin_unlock_irqrestore(&gc->hwc_lock, flags);
+
+	return 0;
+out:
+	mana_hwc_teardown_channel(gc, hwc);
+	return err;
+}
+
+void mana_hwc_destroy_channel(struct gdma_context *gc)
+{
+	struct hw_channel_context *hwc;
+	unsigned long flags;
+
+	spin_lock_irqsave(&gc->hwc_lock, flags);
+	hwc = gc->hwc.driver_data;
+	gc->hwc.driver_data = NULL;
+	spin_unlock_irqrestore(&gc->hwc_lock, flags);
+
+	if (!hwc)
+		return;
+
+	mana_hwc_stop_channel(hwc);
+
+	wait_event(gc->hwc_drain_waitq, ({
+		bool drained;
+
+		spin_lock_irqsave(&gc->hwc_lock, flags);
+		drained = hwc->active_senders == 0;
+		spin_unlock_irqrestore(&gc->hwc_lock, flags);
+		drained;
+	}));
+
+	mana_hwc_teardown_channel(gc, hwc);
+}
+
+bool mana_hwc_cancel_timeout(struct gdma_context *gc)
+{
+	struct hw_channel_context *hwc;
+	unsigned long gc_flags, r_flags;
+	struct gdma_resource *r;
+
+	spin_lock_irqsave(&gc->hwc_lock, gc_flags);
+	hwc = gc->hwc.driver_data;
+	if (!hwc) {
+		spin_unlock_irqrestore(&gc->hwc_lock, gc_flags);
+		return false;
+	}
+
+	r = &hwc->inflight_msg_res;
+	spin_lock_irqsave(&r->lock, r_flags);
+	WRITE_ONCE(hwc->hwc_timeout, 0);
+	mana_hwc_wake_slot_waiters_locked(hwc);
+	spin_unlock_irqrestore(&r->lock, r_flags);
+	spin_unlock_irqrestore(&gc->hwc_lock, gc_flags);
+
+	return true;
+}
+EXPORT_SYMBOL_NS(mana_hwc_cancel_timeout, "NET_MANA");
+
+u32 mana_hwc_get_timeout(struct gdma_context *gc)
+{
+	struct hw_channel_context *hwc;
+	unsigned long flags;
+	u32 timeout = 0;
+
+	spin_lock_irqsave(&gc->hwc_lock, flags);
+	hwc = gc->hwc.driver_data;
+	if (hwc)
+		timeout = READ_ONCE(hwc->hwc_timeout);
+	spin_unlock_irqrestore(&gc->hwc_lock, flags);
+
+	return timeout;
+}
+
+bool mana_hwc_set_timeout(struct gdma_context *gc, u32 timeout)
+{
+	unsigned long gc_flags, r_flags;
+	struct hw_channel_context *hwc;
+	struct gdma_resource *r;
+	bool updated = false;
+
+	if (!timeout)
+		return false;
+
+	spin_lock_irqsave(&gc->hwc_lock, gc_flags);
+	hwc = gc->hwc.driver_data;
+	if (hwc) {
+		r = &hwc->inflight_msg_res;
+		spin_lock_irqsave(&r->lock, r_flags);
+		updated = mana_hwc_update_timeout_locked(hwc, timeout);
+		spin_unlock_irqrestore(&r->lock, r_flags);
+	}
+	spin_unlock_irqrestore(&gc->hwc_lock, gc_flags);
+
+	return updated;
+}
+
+u32 mana_hwc_get_max_req_size(struct gdma_context *gc)
+{
+	struct hw_channel_context *hwc;
+	unsigned long flags;
+	u32 max_req_size = 0;
+
+	spin_lock_irqsave(&gc->hwc_lock, flags);
+	hwc = gc->hwc.driver_data;
+	if (hwc)
+		max_req_size = hwc->max_req_msg_size;
+	spin_unlock_irqrestore(&gc->hwc_lock, flags);
+
+	return max_req_size;
+}
+EXPORT_SYMBOL_NS(mana_hwc_get_max_req_size, "NET_MANA");
 
 int mana_hwc_send_request(struct hw_channel_context *hwc, u32 req_len,
 			  const void *req, u32 resp_len, void *resp)
@@ -970,7 +1253,9 @@ int mana_hwc_send_request(struct hw_channel_context *hwc, u32 req_len,
 	u16 msg_id;
 	int err;
 
-	mana_hwc_get_msg_index(hwc, &msg_id);
+	err = mana_hwc_get_msg_index(hwc, &msg_id);
+	if (err)
+		return err;
 
 	ctx = hwc->caller_ctx + msg_id;
 	tx_wr = &txq->msg_buf->reqs[msg_id];
@@ -992,6 +1277,16 @@ int mana_hwc_send_request(struct hw_channel_context *hwc, u32 req_len,
 	command = req_msg->req.msg_type;
 
 	spin_lock_irqsave(&r->lock, flags);
+	if (!hwc->channel_up) {
+		spin_unlock_irqrestore(&r->lock, flags);
+		err = -ENODEV;
+		goto out;
+	}
+	if (hwc->hwc_timeout == 0) {
+		spin_unlock_irqrestore(&r->lock, flags);
+		err = -ETIMEDOUT;
+		goto out;
+	}
 	reinit_completion(&ctx->comp_event);
 	ctx->output_buf = resp;
 	ctx->output_buflen = resp_len;
@@ -1018,9 +1313,9 @@ int mana_hwc_send_request(struct hw_channel_context *hwc, u32 req_len,
 			ctx->output_buf = NULL;
 			ctx->output_buflen = 0;
 			ctx->responded = true;
-			drop_resp = ctx->resp_pending;
-			ctx->resp_pending = false;
 		}
+		drop_resp = ctx->resp_pending;
+		ctx->resp_pending = false;
 		spin_unlock_irqrestore(&r->lock, flags);
 
 		if (drop_resp)
@@ -1037,9 +1332,14 @@ int mana_hwc_send_request(struct hw_channel_context *hwc, u32 req_len,
 		if (!ctx->responded) {
 			ctx->output_buf = NULL;
 			ctx->output_buflen = 0;
+			ctx->error = -ETIMEDOUT;
 			ctx->responded = true;
-			drop_resp = ctx->resp_pending;
-			ctx->resp_pending = false;
+			if (ctx->resp_pending)
+				hwc->abandoned_msgs++;
+			/* Reduce further waiting if HWC no response */
+			if (hwc->hwc_timeout > 1)
+				WRITE_ONCE(hwc->hwc_timeout, 1);
+			mana_hwc_wake_slot_waiters_locked(hwc);
 			timed_out = true;
 		}
 		spin_unlock_irqrestore(&r->lock, flags);
@@ -1049,13 +1349,6 @@ int mana_hwc_send_request(struct hw_channel_context *hwc, u32 req_len,
 				dev_err(hwc->dev,
 					"Command 0x%x timed out: %u ms\n",
 					command, timeout);
-
-			/* Reduce further waiting if HWC no response */
-			if (READ_ONCE(hwc->hwc_timeout) > 1)
-				WRITE_ONCE(hwc->hwc_timeout, 1);
-
-			if (drop_resp)
-				hwc_ctx_put(hwc, ctx);
 
 			err = -ETIMEDOUT;
 			goto out;
