@@ -3211,10 +3211,6 @@ static int rdt_get_tree(struct fs_context *fc)
 	cpus_read_lock();
 	mutex_lock(&rdtgroup_mutex);
 
-	ret = setup_rmid_lru_list();
-	if (ret)
-		goto out;
-
 	ret = rdtgroup_setup_root(ctx);
 	if (ret)
 		goto out;
@@ -3230,6 +3226,10 @@ static int rdt_get_tree(struct fs_context *fc)
 	ret = closid_init();
 	if (ret)
 		goto out_schemata_free;
+
+	ret = setup_rmid_lru_list();
+	if (ret)
+		goto out_closid_exit;
 
 	if (resctrl_arch_mon_capable())
 		flags |= RFTYPE_MON;
