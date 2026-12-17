@@ -177,5 +177,19 @@ int av1e_hfi_process_prop_caps_resp(struct av1e_core *core, struct av1e_hfi_pkt 
 	}
 	caps->codec = payload[0];
 
+	caps->max_width = (payload[2] & 0xffff0000) >> 16;
+	caps->min_width = payload[2] & 0x0000ffff;
+	caps->max_height = (payload[3] & 0xffff0000) >> 16;
+	caps->min_height = payload[3] & 0x0000ffff;
+	dev_dbg(core->dev, "caps: fw width %u..%u height %u..%u\n",
+		caps->min_width, caps->max_width, caps->min_height, caps->max_height);
+
+	/* Not used by the driver, logged as reported (FW units, 64x64 blocks) */
+	dev_dbg(core->dev, "caps: color formats 0x%x mbs/frame %u mbs/sec %u secure %u\n",
+		payload[1], payload[4], payload[5], payload[6]);
+	dev_dbg(core->dev, "caps: bframes %u layers %u ltr %u ctb 0x%x profile 0x%x\n",
+		payload[10] & 0x07, payload[11], payload[12], payload[13],
+		(payload[14] & 0xffff0000) >> 16);
+
 	return 0;
 }

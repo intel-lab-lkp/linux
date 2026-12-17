@@ -98,6 +98,10 @@ struct av1e_intf_ver {
  */
 struct av1e_codec_caps {
 	u32 codec;
+	u32 min_width;
+	u32 max_width;
+	u32 min_height;
+	u32 max_height;
 };
 
 /* struct av1e_vpu_info - VPU identification read at boot, kept for logging */

@@ -66,6 +66,29 @@ static struct av1e_inst *av1e_file_to_inst(struct file *filp)
 }
 
 /*
+ * The firmware range narrows the driver one, a zero max means no limit. Both
+ * ends are even for NV12, an empty range falls back to the driver defaults.
+ */
+static void av1e_dim_range(u32 fw_min, u32 fw_max, u32 *min, u32 *max)
+{
+	*min = ALIGN(max_t(u32, fw_min, AV1E_DEF_MIN_DIM), 2);
+	*max = ALIGN_DOWN(min_t(u32, fw_max ?: AV1E_DEF_MAX_DIM, AV1E_DEF_MAX_DIM), 2);
+	if (*min > *max) {
+		*min = AV1E_DEF_MIN_DIM;
+		*max = AV1E_DEF_MAX_DIM;
+	}
+}
+
+static void av1e_dim_limits(struct av1e_core *core, u32 *min_w, u32 *max_w, u32 *min_h,
+			    u32 *max_h)
+{
+	const struct av1e_codec_caps *caps = &core->caps;
+
+	av1e_dim_range(caps->min_width, caps->max_width, min_w, max_w);
+	av1e_dim_range(caps->min_height, caps->max_height, min_h, max_h);
+}
+
+/*
  * Compute the OUTPUT layout for @width x @height with the firmware buffer
  * requirements and the matching CAPTURE size.
  */
@@ -174,11 +197,13 @@ static int av1e_try_fmt_out(struct av1e_inst *inst, struct v4l2_format *f, u32 *
 			    u32 *height)
 {
 	struct v4l2_pix_format_mplane *pix = &f->fmt.pix_mp;
+	u32 min_w, max_w, min_h, max_h;
 	int ret;
 
+	av1e_dim_limits(inst->core, &min_w, &max_w, &min_h, &max_h);
 	/* Clamp first, ALIGN() of a huge size wraps */
-	*width = ALIGN(clamp(pix->width, AV1E_DEF_MIN_DIM, AV1E_DEF_MAX_DIM), 2);
-	*height = ALIGN(clamp(pix->height, AV1E_DEF_MIN_DIM, AV1E_DEF_MAX_DIM), 2);
+	*width = ALIGN(clamp(pix->width, min_w, max_w), 2);
+	*height = ALIGN(clamp(pix->height, min_h, max_h), 2);
 
 	ret = av1e_calc_fmt(inst, *width, *height, pix, NULL);
 	if (ret)
@@ -265,18 +290,22 @@ static int av1e_s_fmt_vid_cap(struct file *filp, void *fh, struct v4l2_format *f
 
 static int av1e_enum_framesizes(struct file *filp, void *fh, struct v4l2_frmsizeenum *fsize)
 {
+	struct av1e_inst *inst = av1e_file_to_inst(filp);
+	u32 min_w, max_w, min_h, max_h;
+
 	if (fsize->index)
 		return -EINVAL;
 
 	if (fsize->pixel_format != V4L2_PIX_FMT_NV12 && fsize->pixel_format != V4L2_PIX_FMT_AV1)
 		return -EINVAL;
 
+	av1e_dim_limits(inst->core, &min_w, &max_w, &min_h, &max_h);
 	fsize->type = V4L2_FRMSIZE_TYPE_STEPWISE;
-	fsize->stepwise.min_width = AV1E_DEF_MIN_DIM;
-	fsize->stepwise.max_width = AV1E_DEF_MAX_DIM;
+	fsize->stepwise.min_width = min_w;
+	fsize->stepwise.max_width = max_w;
 	fsize->stepwise.step_width = 2;
-	fsize->stepwise.min_height = AV1E_DEF_MIN_DIM;
-	fsize->stepwise.max_height = AV1E_DEF_MAX_DIM;
+	fsize->stepwise.min_height = min_h;
+	fsize->stepwise.max_height = max_h;
 	fsize->stepwise.step_height = 2;
 
 	return 0;
@@ -285,6 +314,7 @@ static int av1e_enum_framesizes(struct file *filp, void *fh, struct v4l2_frmsize
 static int av1e_open(struct file *filp)
 {
 	struct av1e_core *core = video_drvdata(filp);
+	u32 min_w, max_w, min_h, max_h;
 	struct av1e_inst *inst;
 	int ret;
 
@@ -303,7 +333,9 @@ static int av1e_open(struct file *filp)
 
 	v4l2_fh_init(&inst->fh, video_devdata(filp));
 
-	ret = av1e_set_src_fmt(inst, AV1E_DEF_WIDTH, AV1E_DEF_HEIGHT);
+	av1e_dim_limits(core, &min_w, &max_w, &min_h, &max_h);
+	ret = av1e_set_src_fmt(inst, clamp(AV1E_DEF_WIDTH, min_w, max_w),
+			       clamp(AV1E_DEF_HEIGHT, min_h, max_h));
 	if (ret)
 		goto err_fh_exit;
 
