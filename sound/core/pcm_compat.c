@@ -430,6 +430,9 @@ static int snd_pcm_ioctl_sync_ptr_x32(struct snd_pcm_substream *substream,
 		if (err < 0)
 			return err;
 	}
+	SND_PCM_BUFFER_ACQUIRE(runtime, lock);
+	if (SND_PCM_BUFFER_ACQUIRE_ERR(lock))
+		return -EBUSY;
 	status = runtime->status;
 	control = runtime->control;
 	boundary = recalculate_boundary(runtime);
@@ -507,6 +510,9 @@ static int snd_pcm_ioctl_sync_ptr_buggy(struct snd_pcm_substream *substream,
 		if (err < 0)
 			return err;
 	}
+	SND_PCM_BUFFER_ACQUIRE(runtime, lock);
+	if (SND_PCM_BUFFER_ACQUIRE_ERR(lock))
+		return -EBUSY;
 	scoped_guard(pcm_stream_lock_irq, substream) {
 		if (!(sync_ptr.flags & SNDRV_PCM_SYNC_PTR_APPL)) {
 			err = pcm_lib_apply_appl_ptr(substream, sync_cp->appl_ptr);
