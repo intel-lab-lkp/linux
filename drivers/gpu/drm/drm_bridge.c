@@ -664,6 +664,16 @@ int drm_bridge_attach(struct drm_encoder *encoder, struct drm_bridge *bridge,
 	bridge->dev = encoder->dev;
 	bridge->encoder = encoder;
 
+	/*
+	 * The bridge must have a state before it becomes reachable through the
+	 * encoder's bridge chain and before its attach hook runs.
+	 */
+	ret = drm_atomic_private_obj_init(bridge->dev, &bridge->base,
+					  bridge->name,
+					  &drm_bridge_priv_state_funcs);
+	if (ret)
+		goto err_reset_bridge;
+
 	mutex_lock(&encoder->bridge_chain_mutex);
 	if (previous)
 		list_add(&bridge->chain_node, &previous->chain_node);
@@ -674,20 +684,20 @@ int drm_bridge_attach(struct drm_encoder *encoder, struct drm_bridge *bridge,
 	if (bridge->funcs->attach) {
 		ret = bridge->funcs->attach(bridge, encoder, flags);
 		if (ret < 0)
-			goto err_reset_bridge;
+			goto err_unlink_bridge;
 	}
-
-	drm_atomic_private_obj_init(bridge->dev, &bridge->base, bridge->name,
-				    &drm_bridge_priv_state_funcs);
 
 	return 0;
 
-err_reset_bridge:
-	bridge->dev = NULL;
-	bridge->encoder = NULL;
+err_unlink_bridge:
+	/* Unlink first so nobody can reach the state we are about to free. */
 	mutex_lock(&encoder->bridge_chain_mutex);
 	list_del(&bridge->chain_node);
 	mutex_unlock(&encoder->bridge_chain_mutex);
+	drm_atomic_private_obj_fini(&bridge->base);
+err_reset_bridge:
+	bridge->dev = NULL;
+	bridge->encoder = NULL;
 
 	if (ret != -EPROBE_DEFER)
 		DRM_ERROR("failed to attach bridge %pOF to encoder %s: %d\n",
