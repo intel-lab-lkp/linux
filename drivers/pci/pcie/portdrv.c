@@ -327,6 +327,7 @@ static int pcie_port_device_register(struct pci_dev *dev)
 {
 	int irqs[PCIE_PORT_DEVICE_MAXSERVICES];
 	int status, capabilities, i;
+	bool bm_enabled;
 
 	/* Enable PCI Express port device */
 	status = pci_enable_device(dev);
@@ -337,6 +338,13 @@ static int pcie_port_device_register(struct pci_dev *dev)
 	capabilities = get_port_device_capability(dev);
 	if (!capabilities)
 		return 0;
+
+	/*
+	 * A driver below this port may already have enabled bus mastering on
+	 * it via pci_enable_bridge(), e.g. when this probe was deferred until
+	 * the IOMMU was ready. The port must keep forwarding that device's DMA.
+	 */
+	bm_enabled = dev->is_busmaster;
 
 	pci_set_master(dev);
 	/*
@@ -369,7 +377,8 @@ out:
 	 */
 	if (!capabilities) {
 		pci_free_irq_vectors(dev);
-		pci_clear_master(dev);
+		if (!bm_enabled)
+			pci_clear_master(dev);
 	}
 
 	return 0;
