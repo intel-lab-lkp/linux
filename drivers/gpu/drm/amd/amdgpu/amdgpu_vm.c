@@ -478,15 +478,16 @@ int amdgpu_vm_lock_pd(struct amdgpu_vm *vm, struct drm_exec *exec,
 int amdgpu_vm_lock_individual(struct amdgpu_vm *vm, struct drm_exec *exec,
 			      unsigned int num_fences)
 {
-	struct list_head *prev = &vm->individual.idle;
 	struct amdgpu_bo_va *bo_va;
 	struct amdgpu_bo *bo;
-	int ret;
+	LIST_HEAD(locked);
+	int ret = 0;
 
-	/* We can only trust prev->next while holding the lock */
 	spin_lock(&vm->individual_lock);
-	while (!list_is_head(prev->next, &vm->individual.idle)) {
-		bo_va = list_entry(prev->next, typeof(*bo_va), base.vm_status);
+	while (!list_empty(&vm->individual.idle)) {
+		bo_va = list_first_entry(&vm->individual.idle,
+					 typeof(*bo_va), base.vm_status);
+		list_move_tail(&bo_va->base.vm_status, &locked);
 
 		bo = bo_va->base.bo;
 		if (bo) {
@@ -495,16 +496,15 @@ int amdgpu_vm_lock_individual(struct amdgpu_vm *vm, struct drm_exec *exec,
 
 			ret = drm_exec_prepare_obj(exec, &bo->tbo.base, num_fences);
 			amdgpu_bo_unref(&bo);
-			if (unlikely(ret))
-				return ret;
-
 			spin_lock(&vm->individual_lock);
+			if (unlikely(ret))
+				break;
 		}
-		prev = prev->next;
 	}
+	list_splice(&locked, &vm->individual.idle);
 	spin_unlock(&vm->individual_lock);
 
-	return 0;
+	return ret;
 }
 
 /**
