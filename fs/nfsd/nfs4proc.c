@@ -1865,16 +1865,44 @@ static bool nfsd4_copy_on_sb(const struct nfsd4_copy *copy,
 	return false;
 }
 
+/*
+ * Is either file of @copy on a frozen filesystem? A copy between two
+ * filesystems can write to a frozen one while the one being unlocked
+ * isn't, and stopping it would wait for that thaw. Doesn't sleep.
+ */
+static bool nfsd4_copy_frozen(const struct nfsd4_copy *copy)
+{
+	struct nfsd_file *nfs[] = { copy->nf_src, copy->nf_dst };
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(nfs); i++) {
+		struct super_block *sb;
+
+		if (!nfs[i])
+			continue;
+		sb = file_inode(nfs[i]->nf_file)->i_sb;
+		if (!sb_start_write_trylock(sb))
+			return true;
+		sb_end_write(sb);
+	}
+	return false;
+}
+
 /**
  * nfsd4_cancel_copy_by_sb - cancel async copy operations on @sb
  * @net: net namespace containing the copy operations
  * @sb: targeted superblock
  *
+ * Cancels nothing if a copy on @sb has a file on a frozen filesystem:
+ * stopping that copy would wait for the thaw.
+ *
  * Context: Caller must hold nn->nfsd_mutex with NFSD_NET_UP set.  Outside
  *          that window nn->conf_id_hashtbl is unallocated or freed,
  *          so the walk would dereference a NULL or dangling pointer.
+ *
+ * Return: 0, or -EBUSY if a copy on @sb has a file on a frozen filesystem.
  */
-void nfsd4_cancel_copy_by_sb(struct net *net, struct super_block *sb)
+int nfsd4_cancel_copy_by_sb(struct net *net, struct super_block *sb)
 {
 	struct nfsd_net *nn = net_generic(net, nfsd_net_id);
 	struct nfsd4_async_copy *copy, *tmp;
@@ -1884,6 +1912,27 @@ void nfsd4_cancel_copy_by_sb(struct net *net, struct super_block *sb)
 
 	lockdep_assert_held(&nn->nfsd_mutex);
 	spin_lock(&nn->client_lock);
+	for (idhashval = 0; idhashval < CLIENT_HASH_SIZE; idhashval++) {
+		struct list_head *head = &nn->conf_id_hashtbl[idhashval];
+
+		list_for_each_entry(clp, head, cl_idhash) {
+			bool frozen = false;
+
+			spin_lock(&clp->async_lock);
+			list_for_each_entry(copy, &clp->async_copies, copies) {
+				if (nfsd4_copy_on_sb(&copy->cp_copy, sb) &&
+				    nfsd4_copy_frozen(&copy->cp_copy)) {
+					frozen = true;
+					break;
+				}
+			}
+			spin_unlock(&clp->async_lock);
+			if (frozen) {
+				spin_unlock(&nn->client_lock);
+				return -EBUSY;
+			}
+		}
+	}
 	for (idhashval = 0; idhashval < CLIENT_HASH_SIZE; idhashval++) {
 		struct list_head *head = &nn->conf_id_hashtbl[idhashval];
 
@@ -1923,6 +1972,7 @@ void nfsd4_cancel_copy_by_sb(struct net *net, struct super_block *sb)
 		nfs4_put_copy(copy);
 		nfsd4_put_client(clp);
 	}
+	return 0;
 }
 
 #ifdef CONFIG_NFSD_V4_2_INTER_SSC

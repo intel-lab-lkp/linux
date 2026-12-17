@@ -772,12 +772,23 @@ nfsd_file_close_inode_sync(struct inode *inode)
  * Called from the NFSD_CMD_UNLOCK_EXPORT handler before revoking
  * NFSv4 state, to ensure that cached file handles do not hold the
  * filesystem busy.
+ *
+ * Closing a file can drop the last reference to an unlinked inode, and
+ * the final iput then waits for a frozen filesystem to thaw. The caller
+ * holds nfsd_mutex, so rather than wait, this gives up if it can't get
+ * freeze protection.
+ *
+ * Return: 0, or -EBUSY if the filesystem is frozen.
  */
-void nfsd_file_close_export(struct net *net, const struct path *path)
+int nfsd_file_close_export(struct net *net, const struct path *path)
 {
+	struct super_block *sb = path->dentry->d_sb;
 	struct rhashtable_iter iter;
 	struct nfsd_file *nf;
 	LIST_HEAD(dispose);
+
+	if (!sb_start_write_trylock(sb))
+		return -EBUSY;
 
 	rhltable_walk_enter(&nfsd_file_rhltable, &iter);
 	do {
@@ -788,8 +799,7 @@ void nfsd_file_close_export(struct net *net, const struct path *path)
 			if (nf->nf_net == net &&
 			    test_bit(NFSD_FILE_GC, &nf->nf_flags) &&
 			    nf->nf_file &&
-			    file_inode(nf->nf_file)->i_sb ==
-					path->dentry->d_sb &&
+			    file_inode(nf->nf_file)->i_sb == sb &&
 			    is_subdir(nf->nf_file->f_path.dentry,
 				      path->dentry))
 				nfsd_file_cond_queue(nf, &dispose);
@@ -801,6 +811,8 @@ void nfsd_file_close_export(struct net *net, const struct path *path)
 	rhashtable_walk_exit(&iter);
 
 	nfsd_file_dispose_list(&dispose);
+	sb_end_write(sb);
+	return 0;
 }
 
 static int
