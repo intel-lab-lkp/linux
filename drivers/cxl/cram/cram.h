@@ -28,6 +28,14 @@ struct cxl_cram_ctx {
 	int			nid;
 	struct range		range;
 
+	/* trim scheduling limits, installed by the vendor at probe */
+	unsigned int		max_batch_ranges;
+	unsigned int		max_trim_pages_per_range;
+
+	/* trim-buffer indices as of the last submitted batch */
+	u32			last_trim_rd;
+	u32			last_trim_wr;
+
 	/* node lifecycle */
 	struct node_private	np;
 	struct memory_dev_type	*mtype;
