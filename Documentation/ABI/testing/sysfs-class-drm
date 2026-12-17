@@ -6,3 +6,14 @@ Description:
 		used to display the boot sequence.  If a display connected to
 		the device was used to display the boot sequence the file will
 		be present and contain "1".
+
+What:		/sys/class/drm/.../dev_type
+What:		/sys/class/accel/.../dev_type
+Date:		March 2027
+Contact:	Linux DRI developers <dri-devel@vger.kernel.org>
+Description:
+		This file indicates the locality/kind of the device.  It
+		contains "integrated" (integrated into the host SoC),
+		"discrete" (discrete from the host SoC), or "virtual"
+		(virtual or software-emulated device).  The file is not
+		present if the driver does not report the device type.

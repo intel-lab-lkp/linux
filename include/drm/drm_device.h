@@ -68,6 +68,23 @@ enum switch_power_state {
 };
 
 /**
+ * enum drm_dev_type - kind of device a &drm_device drives
+ */
+enum drm_dev_type {
+	/** @DRM_DEV_TYPE_UNKNOWN: The driver does not report the device type. */
+	DRM_DEV_TYPE_UNKNOWN = 0,
+	/**
+	 * @DRM_DEV_TYPE_INTEGRATED: An integrated device on the host SoC, for
+	 * example an APU or SoC GPU/accelerator.
+	 */
+	DRM_DEV_TYPE_INTEGRATED,
+	/** @DRM_DEV_TYPE_DISCRETE: A discrete device separate from the host SoC. */
+	DRM_DEV_TYPE_DISCRETE,
+	/** @DRM_DEV_TYPE_VIRTUAL: A virtual or software-emulated device. */
+	DRM_DEV_TYPE_VIRTUAL,
+};
+
+/**
  * struct drm_device - DRM device structure
  *
  * This structure represent a complete card that
@@ -104,6 +121,17 @@ struct drm_device {
 	 * device.
 	 */
 	struct device *dma_dev;
+
+	/**
+	 * @dev_type:
+	 *
+	 * Whether the device is integrated, discrete, or virtual. Drivers that
+	 * know should set this via drm_dev_set_type() before calling
+	 * drm_dev_register(). It is exposed to userspace through the
+	 * "dev_type" sysfs attribute, which is hidden while this is
+	 * %DRM_DEV_TYPE_UNKNOWN.
+	 */
+	enum drm_dev_type dev_type;
 
 	/**
 	 * @managed:
@@ -402,6 +430,20 @@ static inline struct device *drm_dev_dma_dev(struct drm_device *dev)
 	if (dev->dma_dev)
 		return dev->dma_dev;
 	return dev->dev;
+}
+
+/**
+ * drm_dev_set_type - set the device type for a DRM device
+ * @dev: DRM device
+ * @type: device type to report
+ *
+ * Sets the device type reported through the "dev_type" sysfs attribute.
+ * Drivers should call this before drm_dev_register().
+ */
+static inline void drm_dev_set_type(struct drm_device *dev,
+				    enum drm_dev_type type)
+{
+	dev->dev_type = type;
 }
 
 #endif
