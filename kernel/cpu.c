@@ -2950,15 +2950,20 @@ __store_smt_control(struct device *dev, struct device_attribute *attr,
 	cpu_maps_update_begin();
 
 	orig_threads = cpu_smt_num_threads;
-	cpu_smt_num_threads = num_threads;
-
 	force_off = ctrlval != cpu_smt_control && ctrlval == CPU_SMT_FORCE_DISABLED;
 
+	if ((num_threads != orig_threads || force_off) && cpu_hotplug_disabled) {
+		ret = -EBUSY;
+		goto unlock;
+	}
+
+	cpu_smt_num_threads = num_threads;
 	if (num_threads > orig_threads)
 		ret = __cpuhp_smt_enable();
 	else if (num_threads < orig_threads || force_off)
 		ret = __cpuhp_smt_disable(ctrlval);
 
+unlock:
 	cpu_maps_update_done();
 	unlock_device_hotplug();
 	return ret ? ret : count;
