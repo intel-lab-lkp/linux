@@ -27,12 +27,6 @@ struct amdxdna_mem {
 	u64				dma_addr;
 	size_t				size;
 	struct list_head		umap_list;
-	/*
-	 * True, if the pages of the user mappings have to be faulted in before
-	 * the device accesses them. A mapping which mmap() populated upfront,
-	 * which is a VM_PFNMAP one, must not be faulted in: hmm_range_fault()
-	 * rejects such a VMA.
-	 */
 	bool				map_invalid;
 	/*
 	 * Cache the first mmap uva as PASID addr, which can be accessed by driver
@@ -47,6 +41,12 @@ struct amdxdna_gem_obj {
 	u8				type;
 	bool				pinned;
 	struct mutex			lock; /* Protects: pinned, mem.kva, open_ref */
+	/*
+	 * Serializes amdxdna_gem_umap_populate(), so that the pages of a
+	 * mapping are flushed before anything can observe the fault which
+	 * made them present.
+	 */
+	struct mutex			fault_lock;
 	struct amdxdna_mem		mem;
 	int				open_ref;
 	struct work_struct		hmm_unreg_work;
