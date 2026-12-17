@@ -603,6 +603,52 @@ def AmdDfPcieDma() -> Optional[MetricGroup]:
     )
 
 
+def AmdCxl() -> Optional[MetricGroup]:
+    """ Data-Fabric sourced CXL metrics """
+    if _zen_model != 5:
+        return None
+
+    unit = "6.4e-5MB/s"
+    read_prefix = "local_or_remote_socket_read_data_beats_cxl"
+    write_prefix = "local_or_remote_socket_write_data_beats_cxl"
+
+    total_rd = (
+        Event(f"{read_prefix}_0")
+        + Event(f"{read_prefix}_1")
+        + Event(f"{read_prefix}_2")
+        + Event(f"{read_prefix}_3")
+    )
+
+    total_wr = (
+        Event(f"{write_prefix}_0")
+        + Event(f"{write_prefix}_1")
+        + Event(f"{write_prefix}_2")
+        + Event(f"{write_prefix}_3")
+    )
+
+    return MetricGroup(
+        "lpm_cxl",
+        [
+            Metric(
+                "lpm_cxl_mem_bw_total_rd",
+                "Total CXL read data bandwidth for accesses in local or remote socket",
+                d_ratio(total_rd, interval_sec), unit
+            ),
+            Metric(
+                "lpm_cxl_mem_bw_total_wr",
+                "Total CXL write data bandwidth for accesses in local or remote socket",
+                d_ratio(total_wr, interval_sec), unit
+            ),
+            Metric(
+                "lpm_cxl_mem_bw_total",
+                "Total CXL data bandwidth for accesses in local or remote socket",
+                d_ratio(total_rd + total_wr, interval_sec), unit
+            )
+        ],
+        description="CXL Memory Bandwidth"
+    )
+
+
 def main() -> None:
     global _args
     global _zen_model
@@ -643,6 +689,7 @@ def main() -> None:
         Rapl(),
         UncoreL3(),
         AmdDfPcieDma(),
+        AmdCxl(),
     ])
 
     if _args.metricgroups:
