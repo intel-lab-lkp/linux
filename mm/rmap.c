@@ -3202,3 +3202,57 @@ void hugetlb_add_new_anon_rmap(struct folio *folio,
 	SetPageAnonExclusive(&folio->page);
 }
 #endif /* CONFIG_HUGETLB_PAGE */
+
+#ifdef CONFIG_PARTIAL_THP
+/**
+ * folio_add_new_anon_rmap_pte_partial - Initialize a new large anon folio
+ *     for partial PTE mapping (skhuge).
+ * @folio:  The newly allocated folio (must be PMD-mappable order)
+ * @page:   The first page to map via PTE
+ * @vma:    The VMA
+ * @address:    The PMD-aligned base address for the folio
+ * @page_address: The user virtual address for the specific page
+ *
+ * Unlike folio_add_new_anon_rmap() which initializes a PMD-mappable folio
+ * with ENTIRELY_MAPPED (PMD-level rmap), this initializes the folio for
+ * PTE-level partial mapping: only one page is mapped initially, with
+ * per-page mapcount tracking. Additional pages can be mapped later via
+ * folio_add_anon_rmap_pte().
+ *
+ * This is used by skhuge which allocates a 2M folio but maps pages
+ * one-at-a-time via PTEs, potentially promoting to PMD later.
+ */
+void folio_add_new_anon_rmap_pte_partial(struct folio *folio,
+		struct page *page, struct vm_area_struct *vma,
+		unsigned long address, unsigned long page_address)
+{
+	int nr;
+
+	VM_WARN_ON_FOLIO(folio_test_hugetlb(folio), folio);
+	VM_WARN_ON_FOLIO(!folio_test_large(folio), folio);
+
+	if (!folio_test_swapbacked(folio))
+		__folio_set_swapbacked(folio);
+	__folio_set_anon(folio, vma, address, true);
+
+	/*
+	 * Initialize like a non-pmd-mappable large folio with PTE-level
+	 * tracking, but only set mapcount for the one page being mapped.
+	 * _entire_mapcount stays at -1 (unmapped at PMD level).
+	 */
+	nr = folio_nr_pages(folio);
+
+	/* Set the one page being mapped: increment from -1 to 0 */
+	atomic_set(&page->_mapcount, 0);
+	/* nr_pages_mapped = 1 (one PTE-mapped page) */
+	atomic_set(&folio->_nr_pages_mapped, 1);
+
+	folio_set_large_mapcount(folio, 1, vma);
+	SetPageAnonExclusive(page);
+
+	/* Account only the 1 page being mapped, not the whole folio */
+	__folio_mod_stat(folio, 1, 0);
+	mod_mthp_stat(folio_order(folio), MTHP_STAT_NR_ANON, 1);
+}
+
+#endif

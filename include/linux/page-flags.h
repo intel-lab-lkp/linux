@@ -695,6 +695,14 @@ PAGEFLAG(VmemmapSelfHosted, vmemmap_self_hosted, PF_ANY)
 PAGEFLAG_FALSE(VmemmapSelfHosted, vmemmap_self_hosted)
 #endif
 
+#ifdef CONFIG_PARTIAL_THP
+FOLIO_FLAG(partial_thp, FOLIO_HEAD_PAGE)
+__FOLIO_SET_FLAG(partial_thp, FOLIO_HEAD_PAGE)
+__FOLIO_CLEAR_FLAG(partial_thp, FOLIO_HEAD_PAGE)
+#else
+FOLIO_FLAG_FALSE(partial_thp)
+#endif
+
 /*
  * On an anonymous folio mapped into a user virtual memory area,
  * folio->mapping points to its anon_vma, not to a struct address_space;
@@ -1172,6 +1180,11 @@ static __always_inline void __ClearPageAnonExclusive(struct page *page)
 #define __PG_MLOCKED		0
 #endif
 
+#ifdef CONFIG_PARTIAL_THP
+#define __PG_PARTIAL_THP	(1UL << PG_partial_thp)
+#else
+#define __PG_PARTIAL_THP 0
+#endif
 /*
  * Flags checked when a page is freed.  Pages being freed should not have
  * these flags set.  If they are, there is a problem.

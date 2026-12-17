@@ -713,6 +713,11 @@ static int madvise_free_pte_range(pmd_t *pmd, unsigned long addr,
 		if (madvise_free_huge_pmd(tlb, vma, pmd, addr, next))
 			return 0;
 
+#ifdef CONFIG_PARTIAL_THP
+	if (pmd_partial_thp(*pmd))
+		clear_partial_huge_pmd_lock(mm, vma, pmd, addr, true);
+#endif
+
 	tlb_change_page_size(tlb, PAGE_SIZE);
 	start_pte = pte = pte_offset_map_lock(mm, pmd, addr, &ptl);
 	if (!start_pte)
@@ -739,6 +744,15 @@ static int madvise_free_pte_range(pmd_t *pmd, unsigned long addr,
 				nr_swap -= nr;
 				swap_put_entries_direct(entry, nr);
 				clear_nonpresent_ptes(mm, addr, pte, nr);
+#ifdef CONFIG_PARTIAL_THP
+			} else if (softleaf_is_thp_partial(entry)) {
+				struct page *page = pfn_to_page(swp_offset(entry));
+				struct folio *f = page_folio(page);
+
+				folio_remove_rmap_pte(f, page, vma);
+				folio_put(f);
+				pte_clear(mm, addr, pte);
+#endif
 			} else if (softleaf_is_hwpoison(entry) ||
 				   softleaf_is_poison_marker(entry)) {
 				pte_clear(mm, addr, pte);
