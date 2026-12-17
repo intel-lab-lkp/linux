@@ -380,6 +380,12 @@ enum ib_uverbs_qp_usage_flags {
 	IB_UVERBS_QP_USAGE_IMM_DATA_NO_RQ	= 1 << 1,
 };
 
+/* A job address table entry: a peer's network address and its QP number */
+struct ib_uverbs_ah_attr_ex {
+	struct ib_uverbs_ah_attr ah_attr;
+	__u32 remote_qpn;
+};
+
 struct ib_uverbs_qp_semantics {
 	__u32 comp_mask;		/* enum ib_uverbs_qp_semantics_mask */
 	__u32 msg_order;		/* enum ib_uverbs_qp_msg_order */
