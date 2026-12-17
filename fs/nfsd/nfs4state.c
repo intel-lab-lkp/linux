@@ -1503,7 +1503,7 @@ static void nfsd4_finalize_deleg_timestamps(struct nfs4_delegation *dp, struct f
 	smp_mb();
 
 	/* was it never written? */
-	if (!dp->dl_written)
+	if (!READ_ONCE(dp->dl_written))
 		return;
 
 	/* did it get a setattr for the timestamps at some point? */
@@ -2958,6 +2958,55 @@ static void nfsd4_put_leased_deleg(struct nfs4_delegation *dp)
 
 	nfs4_put_stid(&dp->dl_stid);
 	nfsd4_put_client(clp);
+}
+
+/**
+ * nfsd4_deleg_file_modified - count a file's timestamp delegation as modified
+ * @f: file whose data NFSD changed and whose times it stamps itself
+ *
+ * CLONE and COPY stamp the destination's times themselves, rather than
+ * mark its delegation written, as DELEGRETURN would replace those times.
+ * Stamping moves the inode's change attribute, but other clients' GETATTRs
+ * report ncf_initial_cinfo until the delegation counts as modified. Call
+ * this after the data change and before stamping.
+ *
+ * Look for the delegation through the inode's leases, as
+ * nfsd4_deleg_getattr_conflict() does: that finds it whatever file and
+ * stateid the operation used, and also when it was granted during the
+ * data change. A write lease excludes every other lease, so there is at
+ * most one write delegation.
+ */
+void nfsd4_deleg_file_modified(struct file *f)
+{
+	struct nfs4_delegation *dp = NULL;
+	struct file_lock_context *ctx;
+	struct file_lease *fl;
+	struct nfs4_file *fp;
+
+	/* As in nfsd4_deleg_file_written(): the grant can add the context */
+	smp_rmb();
+	ctx = locks_inode_context(file_inode(f));
+	if (!ctx)
+		return;
+	spin_lock(&ctx->flc_lock);
+	for_each_file_lock(fl, &ctx->flc_lease) {
+		struct nfs4_delegation *ldp = fl->c.flc_owner;
+
+		if (fl->fl_lmops != &nfsd_lease_mng_ops ||
+		    ldp->dl_type != OPEN_DELEGATE_WRITE_ATTRS_DELEG)
+			continue;
+		if (nfsd4_get_leased_deleg(ldp))
+			dp = ldp;
+		break;
+	}
+	spin_unlock(&ctx->flc_lock);
+	if (!dp)
+		return;
+	fp = dp->dl_stid.sc_file;
+	spin_lock(&fp->fi_lock);
+	dp->dl_cb_fattr.ncf_file_modified = true;
+	spin_unlock(&fp->fi_lock);
+	nfsd4_put_leased_deleg(dp);
 }
 
 static void
@@ -11292,10 +11341,21 @@ nfsd4_deleg_getattr_conflict(struct svc_rqst *rqstp, struct dentry *dentry,
 		status = nfs_ok;
 		goto out_status;
 	}
+	/*
+	 * The holder reports a change only while it holds data the server
+	 * hasn't seen (RFC 8881, section 10.4.3). Data it has written to
+	 * the server must show in the server's own change attribute, but
+	 * under a timestamp delegation FMODE_NOCMTIME keeps that from
+	 * moving, so a timestamp delegation the holder wrote through counts
+	 * as modified too.
+	 */
 	if (!ncf->ncf_file_modified) {
 		if (ncf->ncf_initial_cinfo != cb->change)
 			ncf->ncf_file_modified = true;
 		else if (i_size_read(inode) != cb->size)
+			ncf->ncf_file_modified = true;
+		else if (deleg_attrs_deleg(dp->dl_type) &&
+			 READ_ONCE(dp->dl_written))
 			ncf->ncf_file_modified = true;
 	}
 	/*

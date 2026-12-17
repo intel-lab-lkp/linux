@@ -1604,7 +1604,7 @@ static void nfsd4_file_mark_deleg_written(struct nfs4_file *fi)
 							      struct nfs4_delegation, dl_perfile);
 
 		if (dp->dl_type == OPEN_DELEGATE_WRITE_ATTRS_DELEG)
-			dp->dl_written = true;
+			WRITE_ONCE(dp->dl_written, true);
 	}
 	spin_unlock(&fi->fi_lock);
 }
@@ -1759,6 +1759,19 @@ static bool nfsd4_file_nocmtime(struct nfsd_file *nf)
 	return READ_ONCE(nf->nf_file->f_mode) & FMODE_NOCMTIME;
 }
 
+/*
+ * Stamping moves the destination's change attribute, but other clients'
+ * GETATTRs report the one from grant until a timestamp delegation counts
+ * as modified. So first mark the timestamp delegation on the file
+ * modified, whichever stateid the CLONE or COPY came with, and even if it
+ * was granted during the data change.
+ */
+static void nfsd4_stamp_dst(struct nfsd_file *nf)
+{
+	nfsd4_deleg_file_modified(nf->nf_file);
+	nfsd_update_cmtime_attr(nf->nf_file, 0);
+}
+
 static __be32
 nfsd4_clone(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 		union nfsd4_op_u *u)
@@ -1801,7 +1814,7 @@ nfsd4_clone(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 
 	/* A failed CLONE may have remapped part of the range */
 	if (nocmtime || nfsd4_file_nocmtime(dst))
-		nfsd_update_cmtime_attr(dst->nf_file, 0);
+		nfsd4_stamp_dst(dst);
 
 	nfsd_file_put(dst);
 	nfsd_file_put(src);
@@ -2596,7 +2609,7 @@ do_callback:
 	/* attr_update notes FMODE_NOCMTIME set before the copy */
 	if (copy->cp_res.wr_bytes_written > 0 &&
 	    (copy->attr_update || nfsd4_file_nocmtime(copy->nf_dst)))
-		nfsd_update_cmtime_attr(copy->nf_dst->nf_file, 0);
+		nfsd4_stamp_dst(copy->nf_dst);
 	nfsd4_send_cb_offload(async);
 	/* Drop the kthread's reference (taken in nfsd4_copy()); copy may be freed after this. */
 	nfs4_put_copy(async);
@@ -2712,7 +2725,7 @@ nfsd4_copy(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 				       copy->nf_dst->nf_file, true);
 		if (copy->cp_res.wr_bytes_written > 0 &&
 		    (nocmtime || nfsd4_file_nocmtime(copy->nf_dst)))
-			nfsd_update_cmtime_attr(copy->nf_dst->nf_file, 0);
+			nfsd4_stamp_dst(copy->nf_dst);
 	}
 out:
 	trace_nfsd_copy_done(copy, status);
