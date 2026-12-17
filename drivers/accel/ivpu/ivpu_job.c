@@ -5,6 +5,7 @@
 
 #include <drm/drm_file.h>
 
+#include <linux/build_bug.h>
 #include <linux/bitfield.h>
 #include <linux/highmem.h>
 #include <linux/pci.h>
@@ -158,7 +159,8 @@ static void ivpu_cmdq_free(struct ivpu_file_priv *file_priv, struct ivpu_cmdq *c
 	kfree(cmdq);
 }
 
-static struct ivpu_cmdq *ivpu_cmdq_create(struct ivpu_file_priv *file_priv, u8 priority, u32 flags)
+static struct ivpu_cmdq *ivpu_cmdq_create(struct ivpu_file_priv *file_priv, u8 priority, u8 qos,
+					  u32 flags)
 {
 	struct ivpu_device *vdev = file_priv->vdev;
 	struct ivpu_cmdq *cmdq = NULL;
@@ -180,6 +182,7 @@ static struct ivpu_cmdq *ivpu_cmdq_create(struct ivpu_file_priv *file_priv, u8 p
 
 	cmdq->entry_count = ivpu_cmdq_get_entry_count(cmdq);
 	cmdq->priority = priority;
+	cmdq->qos = qos;
 
 	cmdq->jobq = (struct vpu_job_queue *)ivpu_bo_vaddr(cmdq->mem);
 	cmdq->jobq->header.engine_idx = VPU_ENGINE_COMPUTE;
@@ -207,7 +210,7 @@ ivpu_hws_cmdq_init(struct ivpu_file_priv *file_priv, struct ivpu_cmdq *cmdq, u16
 		return ret;
 
 	ret = ivpu_jsm_hws_set_context_sched_properties(vdev, file_priv->ctx.id, cmdq->id,
-							cmdq->priority);
+							cmdq->priority, cmdq->qos);
 	if (ret)
 		ivpu_jsm_hws_destroy_cmdq(vdev, file_priv->ctx.id, cmdq->id);
 
@@ -329,6 +332,23 @@ static inline u8 ivpu_jsm_to_job_priority(u8 priority)
 	return priority + 1;
 }
 
+static_assert(DRM_IVPU_JOB_QOS_DEFAULT == VPU_JOB_QOS_DEFAULT);
+static_assert(DRM_IVPU_JOB_QOS_HIGH == VPU_JOB_QOS_HIGH);
+static_assert(DRM_IVPU_JOB_QOS_MEDIUM == VPU_JOB_QOS_MEDIUM);
+static_assert(DRM_IVPU_JOB_QOS_LOW == VPU_JOB_QOS_LOW);
+static_assert(DRM_IVPU_JOB_QOS_ECO == VPU_JOB_QOS_ECO);
+static_assert(DRM_IVPU_JOB_QOS_UTILITY == VPU_JOB_QOS_UTILITY);
+
+static inline u8 ivpu_job_to_jsm_qos(u8 qos)
+{
+	return qos;
+}
+
+static inline u8 ivpu_jsm_to_job_qos(u8 qos)
+{
+	return qos;
+}
+
 static void ivpu_cmdq_destroy(struct ivpu_file_priv *file_priv, struct ivpu_cmdq *cmdq)
 {
 	lockdep_assert_held(&file_priv->lock);
@@ -349,7 +369,7 @@ static struct ivpu_cmdq *ivpu_cmdq_acquire_legacy(struct ivpu_file_priv *file_pr
 			break;
 
 	if (!cmdq) {
-		cmdq = ivpu_cmdq_create(file_priv, priority, 0);
+		cmdq = ivpu_cmdq_create(file_priv, priority, VPU_JOB_QOS_DEFAULT, 0);
 		if (!cmdq)
 			return NULL;
 		cmdq->is_legacy = true;
@@ -965,6 +985,27 @@ err_free_handles:
 	return ret;
 }
 
+static int ivpu_qos_level_validate(u64 qos)
+{
+	/*
+	 * Explicitly check all possible values given that QoS level
+	 * numeric values are not contiguous according to specification.
+	 */
+	switch (qos) {
+	case DRM_IVPU_JOB_QOS_DEFAULT:
+	case DRM_IVPU_JOB_QOS_HIGH:
+	case DRM_IVPU_JOB_QOS_MEDIUM:
+	case DRM_IVPU_JOB_QOS_LOW:
+	case DRM_IVPU_JOB_QOS_ECO:
+	case DRM_IVPU_JOB_QOS_UTILITY:
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	return 0;
+}
+
 int ivpu_submit_ioctl(struct drm_device *dev, void *data, struct drm_file *file)
 {
 	struct ivpu_file_priv *file_priv = file->driver_priv;
@@ -1061,6 +1102,7 @@ int ivpu_cmdq_create_ioctl(struct drm_device *dev, void *data, struct drm_file *
 	struct ivpu_device *vdev = file_priv->vdev;
 	struct drm_ivpu_cmdq_create *args = data;
 	struct ivpu_cmdq *cmdq;
+	u8 jsm_qos;
 	int ret;
 
 	if (!ivpu_is_capable(vdev, DRM_IVPU_CAP_MANAGE_CMDQ)) {
@@ -1073,13 +1115,25 @@ int ivpu_cmdq_create_ioctl(struct drm_device *dev, void *data, struct drm_file *
 		return -EINVAL;
 	}
 
+	ret = ivpu_qos_level_validate(args->qos);
+	if (ret) {
+		ivpu_dbg(vdev, IOCTL, "Invalid QoS level %u\n", args->qos);
+		return ret;
+	}
+
+	if (ivpu_is_capable(vdev, DRM_IVPU_CAP_CMDQ_SET_QOS))
+		jsm_qos = ivpu_job_to_jsm_qos(args->qos);
+	else
+		jsm_qos = VPU_JOB_QOS_DEFAULT;
+
 	ret = ivpu_rpm_get(vdev);
 	if (ret < 0)
 		return ret;
 
 	mutex_lock(&file_priv->lock);
 
-	cmdq = ivpu_cmdq_create(file_priv, ivpu_job_to_jsm_priority(args->priority), args->flags);
+	cmdq = ivpu_cmdq_create(file_priv, ivpu_job_to_jsm_priority(args->priority),
+				jsm_qos, args->flags);
 	if (cmdq)
 		args->cmdq_id = cmdq->id;
 
@@ -1197,12 +1251,89 @@ int ivpu_cmdq_set_priority(struct ivpu_file_priv *file_priv, u32 cmdq_id, u64 pr
 
 	if (cmdq->db_id) {
 		ret = ivpu_jsm_hws_set_context_sched_properties(vdev, file_priv->ctx.id, cmdq_id,
-								jsm_priority);
+								jsm_priority, cmdq->qos);
 		if (ret)
 			goto out;
 	}
 
 	cmdq->priority = jsm_priority;
+
+out:
+	mutex_unlock(&file_priv->lock);
+	ivpu_rpm_put(vdev);
+	return ret;
+}
+
+static int ivpu_cmdq_qos_args_check(struct ivpu_device *vdev, u32 cmdq_id, u64 qos)
+{
+	if (!ivpu_is_capable(vdev, DRM_IVPU_CAP_CMDQ_SET_QOS)) {
+		ivpu_dbg(vdev, IOCTL, "Command queue QoS not supported\n");
+		return -ENODEV;
+	}
+
+	if (cmdq_id < IVPU_CMDQ_MIN_ID || cmdq_id > IVPU_CMDQ_MAX_ID) {
+		ivpu_dbg(vdev, IOCTL, "Invalid command queue ID %u\n", cmdq_id);
+		return -EINVAL;
+	}
+
+	return ivpu_qos_level_validate(qos);
+}
+
+int ivpu_cmdq_get_qos(struct ivpu_file_priv *file_priv, u32 cmdq_id, u64 *qos)
+{
+	struct ivpu_device *vdev = file_priv->vdev;
+	struct ivpu_cmdq *cmdq;
+	int ret;
+
+	ret = ivpu_cmdq_qos_args_check(vdev, cmdq_id, DRM_IVPU_JOB_QOS_DEFAULT);
+	if (ret)
+		return ret;
+
+	guard(mutex)(&file_priv->lock);
+
+	cmdq = ivpu_cmdq_acquire(file_priv, cmdq_id);
+	if (!cmdq || cmdq->is_legacy)
+		return -EINVAL;
+
+	*qos = ivpu_jsm_to_job_qos(cmdq->qos);
+	return 0;
+}
+
+int ivpu_cmdq_set_qos(struct ivpu_file_priv *file_priv, u32 cmdq_id, u64 qos)
+{
+	struct ivpu_device *vdev = file_priv->vdev;
+	struct ivpu_cmdq *cmdq;
+	u8 jsm_qos;
+	int ret = 0;
+
+	ret = ivpu_cmdq_qos_args_check(vdev, cmdq_id, qos);
+	if (ret)
+		return ret;
+
+	ret = ivpu_rpm_get(vdev);
+	if (ret < 0)
+		return ret;
+
+	mutex_lock(&file_priv->lock);
+
+	cmdq = ivpu_cmdq_acquire(file_priv, cmdq_id);
+	if (!cmdq || cmdq->is_legacy) {
+		ret = -EINVAL;
+		goto out;
+	}
+
+	jsm_qos = ivpu_job_to_jsm_qos(qos);
+	if (cmdq->qos == jsm_qos)
+		goto out;
+
+	if (cmdq->db_id) {
+		ret = ivpu_jsm_hws_set_context_sched_properties(vdev, file_priv->ctx.id, cmdq_id,
+								cmdq->priority, jsm_qos);
+		if (ret)
+			goto out;
+	}
+
+	cmdq->qos = jsm_qos;
 
 out:
 	mutex_unlock(&file_priv->lock);

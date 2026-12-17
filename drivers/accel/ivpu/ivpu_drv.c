@@ -245,6 +245,8 @@ bool ivpu_is_capable(struct ivpu_device *vdev, u32 capability)
 	case DRM_IVPU_CAP_MANAGE_CMDQ:
 	case DRM_IVPU_CAP_CMDQ_SET_PRIORITY:
 		return vdev->fw->sched_mode == VPU_SCHEDULING_MODE_HW;
+	case DRM_IVPU_CAP_CMDQ_SET_QOS:
+		return ivpu_hw_ip_gen(vdev) >= IVPU_HW_IP_60XX;
 	default:
 		return false;
 	}
@@ -312,6 +314,9 @@ static int ivpu_get_param_ioctl(struct drm_device *dev, void *data, struct drm_f
 	case DRM_IVPU_PARAM_CMDQ_PRIORITY:
 		ret = ivpu_cmdq_get_priority(file_priv, args->index, &args->value);
 		break;
+	case DRM_IVPU_PARAM_CMDQ_QOS:
+		ret = ivpu_cmdq_get_qos(file_priv, args->index, &args->value);
+		break;
 	default:
 		ret = -EINVAL;
 		break;
@@ -334,6 +339,9 @@ static int ivpu_set_param_ioctl(struct drm_device *dev, void *data, struct drm_f
 	switch (args->param) {
 	case DRM_IVPU_PARAM_CMDQ_PRIORITY:
 		ret = ivpu_cmdq_set_priority(file_priv, args->index, args->value);
+		break;
+	case DRM_IVPU_PARAM_CMDQ_QOS:
+		ret = ivpu_cmdq_set_qos(file_priv, args->index, args->value);
 		break;
 	default:
 		ret = -EINVAL;

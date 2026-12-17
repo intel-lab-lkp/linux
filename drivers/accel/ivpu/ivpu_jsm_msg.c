@@ -370,7 +370,7 @@ int ivpu_jsm_hws_resume_engine(struct ivpu_device *vdev, u32 engine)
 }
 
 int ivpu_jsm_hws_set_context_sched_properties(struct ivpu_device *vdev, u32 ctx_id, u32 cmdq_id,
-					      u32 priority)
+					      u32 priority, u32 qos)
 {
 	struct vpu_jsm_msg req = { .type = VPU_JSM_MSG_SET_CONTEXT_SCHED_PROPERTIES };
 	struct vpu_jsm_msg resp;
@@ -381,6 +381,7 @@ int ivpu_jsm_hws_set_context_sched_properties(struct ivpu_device *vdev, u32 ctx_
 	req.payload.hws_set_context_sched_properties.priority_band = priority;
 	req.payload.hws_set_context_sched_properties.realtime_priority_level = 0;
 	req.payload.hws_set_context_sched_properties.in_process_priority = 0;
+	req.payload.hws_set_context_sched_properties.qos = qos;
 	req.payload.hws_set_context_sched_properties.context_quantum = 20000;
 	req.payload.hws_set_context_sched_properties.grace_period_same_priority = 10000;
 	req.payload.hws_set_context_sched_properties.grace_period_lower_priority = 0;

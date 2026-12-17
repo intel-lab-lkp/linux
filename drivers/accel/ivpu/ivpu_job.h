@@ -27,6 +27,7 @@ struct ivpu_file_priv;
  * @id:                  Unique command queue ID
  * @db_id:               Doorbell ID assigned to this job queue
  * @priority:            Priority level of the command queue
+ * @qos:                 Quality of Service level of the command queue
  * @is_legacy:           True if this is a legacy command queue
  */
 struct ivpu_cmdq {
@@ -38,6 +39,7 @@ struct ivpu_cmdq {
 	u32 id;
 	u32 db_id;
 	u8 priority;
+	u8 qos;
 	bool is_legacy;
 };
 
@@ -83,6 +85,9 @@ int ivpu_cmdq_submit_ioctl(struct drm_device *dev, void *data, struct drm_file *
 
 int ivpu_cmdq_get_priority(struct ivpu_file_priv *file_priv, u32 cmdq_id, u64 *priority);
 int ivpu_cmdq_set_priority(struct ivpu_file_priv *file_priv, u32 cmdq_id, u64 priority);
+
+int ivpu_cmdq_get_qos(struct ivpu_file_priv *file_priv, u32 cmdq_id, u64 *qos);
+int ivpu_cmdq_set_qos(struct ivpu_file_priv *file_priv, u32 cmdq_id, u64 qos);
 
 void ivpu_context_abort_locked(struct ivpu_file_priv *file_priv);
 

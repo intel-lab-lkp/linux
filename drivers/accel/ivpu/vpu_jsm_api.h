@@ -23,7 +23,7 @@
 /*
  * Minor version changes when API backward compatibility is preserved.
  */
-#define VPU_JSM_API_VER_MINOR 41
+#define VPU_JSM_API_VER_MINOR 42
 
 /*
  * API header changed (field names, documentation, formatting) but API itself has not been changed
@@ -101,13 +101,13 @@ enum {
 	 * When cleared, batch buffer's commands are processed normally.
 	 * Used for testing and profiling purposes.
 	 */
-	VPU_JOB_FLAGS_NULL_SUBMISSION_MASK = (1 << 0U),
+	VPU_JOB_FLAGS_NULL_SUBMISSION_MASK = BIT(0),
 	/*
 	 * Inline command mask.
 	 * When set, the object in job queue is an inline command (see struct vpu_inline_cmd below).
 	 * When cleared, the object in job queue is a job (see struct vpu_job_queue_entry below).
 	 */
-	VPU_JOB_FLAGS_INLINE_CMD_MASK = (1 << 1U),
+	VPU_JOB_FLAGS_INLINE_CMD_MASK = BIT(1),
 	/*
 	 * VPU private data mask.
 	 * Reserved for the VPU to store private data about the job (or inline command)
@@ -126,7 +126,7 @@ enum {
 	 * job from this queue. When cleared, indicates that job done notification
 	 * should be sent for every job completed from this queue.
 	 */
-	VPU_JOB_QUEUE_FLAGS_NO_JOB_DONE_MASK = (1 << 0U),
+	VPU_JOB_QUEUE_FLAGS_NO_JOB_DONE_MASK = BIT(0),
 	/*
 	 * Native fence usage mask.
 	 * When set, indicates that job queue uses native fences (as inline commands
@@ -140,11 +140,11 @@ enum {
 	 *      inserted between "job and inline command" pairs.
 	 *  2. Native fence queues are only supported on VPU 40xx onwards.
 	 */
-	VPU_JOB_QUEUE_FLAGS_USE_NATIVE_FENCE_MASK = (1 << 1U),
+	VPU_JOB_QUEUE_FLAGS_USE_NATIVE_FENCE_MASK = BIT(1),
 	/*
 	 * Enable turbo mode for testing NPU performance; not recommended for regular usage.
 	 */
-	VPU_JOB_QUEUE_FLAGS_TURBO_MODE = (1 << 2U),
+	VPU_JOB_QUEUE_FLAGS_TURBO_MODE = BIT(2),
 	/*
 	 * Queue error detection mode flag
 	 * For 'interactive' queues (this bit not set), the FW will identify queues that have not
@@ -155,7 +155,7 @@ enum {
 	 * queues: even if they progress the heartbeat, if they run longer than non-interactive
 	 * timeout, then the FW will also identify them as in error.
 	 */
-	VPU_JOB_QUEUE_FLAGS_NON_INTERACTIVE = (1 << 3U)
+	VPU_JOB_QUEUE_FLAGS_NON_INTERACTIVE = BIT(3)
 };
 
 /*
@@ -241,6 +241,18 @@ enum vpu_job_scheduling_priority_band {
 	VPU_JOB_SCHEDULING_PRIORITY_BAND_FOCUS = 2,
 	VPU_JOB_SCHEDULING_PRIORITY_BAND_REALTIME = 3,
 	VPU_JOB_SCHEDULING_PRIORITY_BAND_COUNT = 4,
+};
+
+/**
+ * QOS properties
+ */
+enum vpu_job_qos_level {
+	VPU_JOB_QOS_DEFAULT = 0,
+	VPU_JOB_QOS_HIGH = 1,
+	VPU_JOB_QOS_MEDIUM = 2,
+	VPU_JOB_QOS_LOW = 3,
+	VPU_JOB_QOS_ECO = 6,
+	VPU_JOB_QOS_UTILITY = 7,
 };
 
 /**
@@ -1257,8 +1269,12 @@ struct vpu_ipc_msg_payload_hws_set_context_sched_properties {
 	u32 realtime_priority_level;
 	/** Priority relative to other contexts in the same process */
 	s32 in_process_priority;
-	/** Zero padding / Reserved */
-	u32 reserved_1;
+	/**
+	 * QOS level to assign to work of this context.
+	 * Available QOS values: @see enum vpu_job_qos_level
+	 * QOS is only supported on NPU 60XX onwards
+	 */
+	u32 qos;
 	/**
 	 * Context quantum relative to other contexts of same priority in the same process
 	 * Minimum value supported by NPU is 1ms (10000 in 100ns units).

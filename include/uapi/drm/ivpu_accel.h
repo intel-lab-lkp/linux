@@ -97,6 +97,7 @@ extern "C" {
 #define DRM_IVPU_PARAM_CAPABILITIES	    13
 #define DRM_IVPU_PARAM_PREEMPT_BUFFER_SIZE  14
 #define DRM_IVPU_PARAM_CMDQ_PRIORITY	    15
+#define DRM_IVPU_PARAM_CMDQ_QOS		    16
 
 #define DRM_IVPU_PLATFORM_TYPE_SILICON	    0
 
@@ -111,6 +112,13 @@ extern "C" {
 #define DRM_IVPU_JOB_PRIORITY_NORMAL   2
 #define DRM_IVPU_JOB_PRIORITY_FOCUS    3
 #define DRM_IVPU_JOB_PRIORITY_REALTIME 4
+
+#define DRM_IVPU_JOB_QOS_DEFAULT	0
+#define DRM_IVPU_JOB_QOS_HIGH		1
+#define DRM_IVPU_JOB_QOS_MEDIUM		2
+#define DRM_IVPU_JOB_QOS_LOW		3
+#define DRM_IVPU_JOB_QOS_ECO		6
+#define DRM_IVPU_JOB_QOS_UTILITY	7
 
 /**
  * DRM_IVPU_CAP_METRIC_STREAMER
@@ -149,6 +157,15 @@ extern "C" {
  * This allows changing command queue priority after creation.
  */
 #define DRM_IVPU_CAP_CMDQ_SET_PRIORITY	5
+
+/**
+ * DRM_IVPU_CAP_CMDQ_SET_QOS
+ *
+ * Driver supports DRM_IVPU_PARAM_CMDQ_QOS parameter to get/set command
+ * queue Quality of Service level.
+ * This allows changing command queue Quality of Service level after creation.
+ */
+#define DRM_IVPU_CAP_CMDQ_SET_QOS	7
 
 /**
  * struct drm_ivpu_param - Get/Set VPU parameters
@@ -206,6 +223,11 @@ struct drm_ivpu_param {
 	 * %DRM_IVPU_PARAM_CMDQ_PRIORITY:
 	 * Get/Set command queue priority (see DRM_IVPU_JOB_PRIORITY_*).
 	 * DRM_IVPU_JOB_PRIORITY_DEFAULT is treated as DRM_IVPU_JOB_PRIORITY_NORMAL.
+	 * Command queue ID is given via drm_ivpu_param.index.
+	 *
+	 * %DRM_IVPU_PARAM_CMDQ_QOS:
+	 * Get/Set command queue Quality of Service level (see DRM_IVPU_JOB_QOS_*).
+	 * For DRM_IVPU_JOB_QOS_DEFAULT the FW is responsible for choosing its default QoS level.
 	 * Command queue ID is given via drm_ivpu_param.index.
 	 */
 	__u32 param;
@@ -554,6 +576,22 @@ struct drm_ivpu_cmdq_create {
 	 * when executing jobs from such queue at the cost of increased power usage.
 	 */
 	__u32 flags;
+	/**
+	 * @qos:
+	 *
+	 * Quality of Service level to be set for related job command queue, can be
+	 * one of the following:
+	 * %DRM_IVPU_JOB_QOS_DEFAULT
+	 * %DRM_IVPU_JOB_QOS_HIGH
+	 * %DRM_IVPU_JOB_QOS_MEDIUM
+	 * %DRM_IVPU_JOB_QOS_LOW
+	 * %DRM_IVPU_JOB_QOS_ECO
+	 * %DRM_IVPU_JOB_QOS_UTILITY
+	 *
+	 * If %DRM_IVPU_CAP_CMDQ_SET_QOS is not supported, the value is still
+	 * validated but ignored and %DRM_IVPU_JOB_QOS_DEFAULT is used instead.
+	 */
+	__u32 qos;
 };
 
 /**

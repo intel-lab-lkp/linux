@@ -30,7 +30,7 @@ int ivpu_jsm_hws_register_db(struct ivpu_device *vdev, u32 ctx_id, u32 cmdq_id, 
 			     u64 cmdq_base, u32 cmdq_size);
 int ivpu_jsm_hws_resume_engine(struct ivpu_device *vdev, u32 engine);
 int ivpu_jsm_hws_set_context_sched_properties(struct ivpu_device *vdev, u32 ctx_id, u32 cmdq_id,
-					      u32 priority);
+					      u32 priority, u32 qos);
 int ivpu_jsm_hws_set_scheduling_log(struct ivpu_device *vdev, u32 engine_idx, u32 host_ssid,
 				    u64 vpu_log_buffer_va);
 int ivpu_jsm_hws_setup_priority_bands(struct ivpu_device *vdev);
