@@ -1316,6 +1316,21 @@ static int process_bye_request(struct sk_buff *skb, unsigned int protoff,
 	return NF_ACCEPT;
 }
 
+static int process_cancel_request(struct sk_buff *skb, unsigned int protoff,
+				  unsigned int dataoff,
+				  const char **dptr, unsigned int *datalen,
+				  unsigned int cseq)
+{
+	enum ip_conntrack_info ctinfo;
+	struct nf_conn *ct = nf_ct_get(skb, &ctinfo);
+	struct nf_ct_sip_master *ct_sip_info = nfct_help_data(ct);
+
+	/* RFC 3261 9.1: the CANCEL CSeq number matches the cancelled request */
+	if (ct_sip_info->invite_cseq == cseq)
+		flush_expectations(ct, true);
+	return NF_ACCEPT;
+}
+
 /* Parse a REGISTER request and create a permanent expectation for incoming
  * signalling connections. The expectation is marked inactive and is activated
  * when receiving a response indicating success from the registrar.
@@ -1516,6 +1531,7 @@ static const struct sip_handler sip_handlers[] = {
 	SIP_HANDLER("ACK", process_sdp, NULL),
 	SIP_HANDLER("PRACK", process_sdp, process_prack_response),
 	SIP_HANDLER("BYE", process_bye_request, NULL),
+	SIP_HANDLER("CANCEL", process_cancel_request, NULL),
 	SIP_HANDLER("REGISTER", process_register_request, process_register_response),
 };
 
