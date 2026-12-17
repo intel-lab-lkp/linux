@@ -4287,7 +4287,7 @@ static void task_numa_work(struct callback_head *work)
 	struct vma_iterator vmi;
 	bool vma_pids_skipped;
 	bool vma_pids_forced = false;
-	bool placement_scan;
+	bool placement_scan, deferred;
 
 	WARN_ON_ONCE(p != container_of(work, struct task_struct, numa_work));
 
@@ -4435,7 +4435,8 @@ retry_pids:
 			 * to prevent VMAs being skipped prematurely on the
 			 * first scan:
 			 */
-			 vma->numab_state->prev_scan_seq = mm->numa_scan_seq - 1;
+			vma->numab_state->prev_scan_seq = mm->numa_scan_seq - 1;
+			vma->numab_state->prev_promo_scan_seq = mm->numa_scan_seq - 1;
 		}
 
 		/*
@@ -4484,25 +4485,35 @@ retry_pids:
 		 * but track continuation separately from starting a new one.
 		 *
 		 * The PID filter must not gate promotion. Tiering-only scans are
-		 * promotion-only, so do not apply it to them.
+		 * promotion-only, so do not apply it to them. In combined mode a
+		 * skipped VMA still gets one promotion-only scan per sequence,
+		 * and its placement scan is deferred to the forced pass.
 		 */
 		placement_due = vma_needs_placement_scan(vma);
 		pid_scan_allowed = (tiering && !balancing) || vma_pids_forced ||
 				   placement_due;
+		deferred = false;
 
 		if (!pid_scan_allowed) {
 			if (scan_started) {
 				trace_sched_skip_vma_numa(mm, vma, NUMAB_SKIP_IGNORE_PID);
 			} else {
 				vma_pids_skipped = true;
-				trace_sched_skip_vma_numa(mm, vma, NUMAB_SKIP_PID_INACTIVE);
-				continue;
+				if (!tiering || vma->numab_state->prev_promo_scan_seq ==
+						mm->numa_scan_seq) {
+					trace_sched_skip_vma_numa(mm, vma, NUMAB_SKIP_PID_INACTIVE);
+					continue;
+				}
+				deferred = placement_scan;
+				placement_scan = false;
 			}
 		}
 
 		/* Keep scan policy stable while processing a VMA in chunks. */
-		if (scan_started && READ_ONCE(vma->numab_state->promo_only))
+		if (scan_started && READ_ONCE(vma->numab_state->promo_only)) {
+			deferred = placement_scan;
 			placement_scan = false;
+		}
 
 		WRITE_ONCE(vma->numab_state->promo_only, !placement_scan);
 		cp_flags = MM_CP_PROT_NUMA;
@@ -4539,8 +4550,15 @@ retry_pids:
 		if (end != vma->vm_end)
 			goto out;
 
-		/* VMA scan is complete, do not scan until next sequence. */
-		vma->numab_state->prev_scan_seq = mm->numa_scan_seq;
+		/*
+		 * VMA scan is complete, do not scan until next sequence. A
+		 * deferred VMA has only been scanned for promotion and stays
+		 * eligible for the forced pass.
+		 */
+		if (deferred)
+			vma->numab_state->prev_promo_scan_seq = mm->numa_scan_seq;
+		else
+			vma->numab_state->prev_scan_seq = mm->numa_scan_seq;
 		WRITE_ONCE(vma->numab_state->promo_only, false);
 
 		/*

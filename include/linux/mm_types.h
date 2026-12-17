@@ -793,6 +793,12 @@ struct vma_numab_state {
 	int prev_scan_seq;
 
 	/*
+	 * MM scan sequence ID when the VMA was last scanned for promotion
+	 * only, after the PID filter deferred its placement scan.
+	 */
+	int prev_promo_scan_seq;
+
+	/*
 	 * The in-progress scan of this VMA is promotion-only.
 	 * Resumed scans finish with the policy they started with.
 	 */
