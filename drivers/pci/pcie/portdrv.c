@@ -756,6 +756,9 @@ static pci_ers_result_t pcie_portdrv_slot_reset(struct pci_dev *dev)
 	device_for_each_child(&dev->dev, &off, pcie_port_device_iter);
 
 	pci_restore_state(dev);
+	if (dev->is_busmaster)
+		pci_set_master(dev);
+
 	return PCI_ERS_RESULT_RECOVERED;
 }
 
