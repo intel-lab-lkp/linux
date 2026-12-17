@@ -2741,6 +2741,140 @@ u64 ice_ptp_get_rx_hwts(const union ice_32b_rx_flex_desc *rx_desc,
 }
 
 /**
+ * ice_ptp_maybe_trigger_tx_interrupt - Trigger Tx timstamp interrupt
+ * @pf: Board private structure
+ *
+ * The device PHY issues Tx timestamp interrupts to the driver for processing
+ * timestamp data from the PHY. It will not interrupt again until all
+ * current timestamp data is read. In rare circumstances, it is possible that
+ * the driver fails to read all outstanding data.
+ *
+ * To avoid getting permanently stuck, periodically check if the PHY has
+ * outstanding timestamp data. If so, trigger an interrupt from software to
+ * process this data.
+ */
+static void ice_ptp_maybe_trigger_tx_interrupt(struct ice_pf *pf)
+{
+	struct device *dev = ice_pf_to_dev(pf);
+	struct ice_hw *hw = &pf->hw;
+	int ret;
+
+	if (!pf->ptp.port.tx.has_ready_bitmap)
+		return;
+
+	if (!ice_pf_src_tmr_owned(pf))
+		return;
+
+	ret = ice_check_phy_tx_tstamp_ready(hw);
+	if (ret < 0) {
+		dev_dbg(dev, "PTP periodic task unable to read PHY timestamp ready bitmap, err %d\n",
+			ret);
+	} else if (ret) {
+		dev_dbg(dev, "PTP periodic task detected waiting timestamps. Triggering Tx timestamp interrupt now.\n");
+
+		wr32(hw, PFINT_OICR, PFINT_OICR_TSYN_TX_M);
+		ice_flush(hw);
+	}
+}
+
+/**
+ * ice_ptp_tspll_monitor - poll and recover TSPLL lock on E825 owner PFs
+ * @pf: Board private structure
+ *
+ * Called from the PTP periodic worker. On E825 devices that own the source
+ * timer, poll the TSPLL lock status via CGU registers and trigger a restart
+ * if the lock has been lost. The result is cached in @pf->ptp.tspll_locked
+ * so it can be consumed by the DPLL periodic worker via READ_ONCE().
+ *
+ * TSPLL lock is critical for PHC operation and must be monitored regardless
+ * of whether DPLL init succeeded or CONFIG_DPLL is enabled. Placing the
+ * monitor here makes recovery independent of the dpll subsystem.
+ *
+ * AQ read errors are rate-limited and do not stop monitoring. Lock-lost
+ * events are logged every 120 retries (~60 s at normal poll rate) to
+ * surface persistent failures without flooding the log.
+ */
+static void ice_ptp_tspll_monitor(struct ice_pf *pf)
+{
+	bool lock_lost;
+	int err;
+
+	if (pf->hw.mac_type != ICE_MAC_GENERIC_3K_E825 ||
+	    !ice_pf_src_tmr_owned(pf))
+		return;
+
+	/* Serialize the entire monitor tick against TSPLL userspace reconfig
+	 * (ice_dpll_tspll_state_on_dpll_set()). Both paths read HW state and
+	 * write pf->ptp.tspll_locked; without holding pf->dplls.lock across
+	 * the HW read here, a preempted monitor could observe stale HW state
+	 * and then overwrite an accurate cache update from the DPLL callback.
+	 * pf->dplls.lock is initialized in ice_init_dev() before the PTP
+	 * kworker starts and destroyed in ice_deinit_dev() only after
+	 * ice_ptp_release() has drained the kworker, so it is always valid.
+	 */
+	mutex_lock(&pf->dplls.lock);
+	err = ice_tspll_lost_lock_e825c(&pf->hw, &lock_lost);
+	if (err) {
+		mutex_unlock(&pf->dplls.lock);
+		dev_err_ratelimited(ice_pf_to_dev(pf),
+				    "Failed reading TimeSync PLL lock status (err: %d). Retrying.\n",
+				    err);
+		return;
+	}
+
+	if (lock_lost) {
+		WRITE_ONCE(pf->ptp.tspll_locked, false);
+		if (!(pf->ptp.tspll_lock_retries % ICE_TSPLL_LOG_INTERVAL))
+			dev_warn(ice_pf_to_dev(pf),
+				 "TimeSync PLL lock lost. Retrying to acquire lock.\n");
+		err = ice_tspll_restart_e825c(&pf->hw);
+		if (err)
+			dev_err_ratelimited(ice_pf_to_dev(pf),
+					    "Failed to restart TimeSync PLL (err: %d).\n",
+					    err);
+		pf->ptp.tspll_lock_retries++;
+	} else {
+		if (pf->ptp.tspll_lock_retries) {
+			const char *src_str = "unknown";
+			enum ice_clk_src clk_src;
+
+			if (!ice_tspll_get_clk_src(&pf->hw, &clk_src))
+				src_str = ice_tspll_clk_src_str(clk_src);
+			dev_info(ice_pf_to_dev(pf),
+				 "TimeSync PLL lock acquired with %s clock source after %u retries.\n",
+				 src_str, pf->ptp.tspll_lock_retries);
+		}
+		WRITE_ONCE(pf->ptp.tspll_locked, true);
+		pf->ptp.tspll_lock_retries = 0;
+	}
+	mutex_unlock(&pf->dplls.lock);
+}
+
+static void ice_ptp_periodic_work(struct kthread_work *work)
+{
+	struct ice_ptp *ptp = container_of(work, struct ice_ptp, work.work);
+	struct ice_pf *pf = container_of(ptp, struct ice_pf, ptp);
+	struct ice_hw *hw = &pf->hw;
+
+	if (pf->ptp.state != ICE_PTP_READY)
+		return;
+
+	ice_ptp_tspll_monitor(pf);
+
+	if (ice_pf_src_tmr_owned(pf)) {
+		mutex_lock(ice_hw_to_ptp_lock(hw));
+		ice_ptp_update_cached_phctime(pf);
+		mutex_unlock(ice_hw_to_ptp_lock(hw));
+	}
+
+	ice_ptp_maybe_trigger_tx_interrupt(pf);
+
+	/* Run twice a second */
+	kthread_queue_delayed_work(ptp->kworker, &ptp->work,
+				   msecs_to_jiffies(500));
+}
+
+/**
  * ice_ptp_setup_pin_cfg - setup PTP pin_config structure
  * @pf: Board private structure
  */
@@ -3236,140 +3370,6 @@ irqreturn_t ice_ptp_ts_irq(struct ice_pf *pf)
 	default:
 		return IRQ_HANDLED;
 	}
-}
-
-/**
- * ice_ptp_maybe_trigger_tx_interrupt - Trigger Tx timstamp interrupt
- * @pf: Board private structure
- *
- * The device PHY issues Tx timestamp interrupts to the driver for processing
- * timestamp data from the PHY. It will not interrupt again until all
- * current timestamp data is read. In rare circumstances, it is possible that
- * the driver fails to read all outstanding data.
- *
- * To avoid getting permanently stuck, periodically check if the PHY has
- * outstanding timestamp data. If so, trigger an interrupt from software to
- * process this data.
- */
-static void ice_ptp_maybe_trigger_tx_interrupt(struct ice_pf *pf)
-{
-	struct device *dev = ice_pf_to_dev(pf);
-	struct ice_hw *hw = &pf->hw;
-	int ret;
-
-	if (!pf->ptp.port.tx.has_ready_bitmap)
-		return;
-
-	if (!ice_pf_src_tmr_owned(pf))
-		return;
-
-	ret = ice_check_phy_tx_tstamp_ready(hw);
-	if (ret < 0) {
-		dev_dbg(dev, "PTP periodic task unable to read PHY timestamp ready bitmap, err %d\n",
-			ret);
-	} else if (ret) {
-		dev_dbg(dev, "PTP periodic task detected waiting timestamps. Triggering Tx timestamp interrupt now.\n");
-
-		wr32(hw, PFINT_OICR, PFINT_OICR_TSYN_TX_M);
-		ice_flush(hw);
-	}
-}
-
-/**
- * ice_ptp_tspll_monitor - poll and recover TSPLL lock on E825 owner PFs
- * @pf: Board private structure
- *
- * Called from the PTP periodic worker. On E825 devices that own the source
- * timer, poll the TSPLL lock status via CGU registers and trigger a restart
- * if the lock has been lost. The result is cached in @pf->ptp.tspll_locked
- * so it can be consumed by the DPLL periodic worker via READ_ONCE().
- *
- * TSPLL lock is critical for PHC operation and must be monitored regardless
- * of whether DPLL init succeeded or CONFIG_DPLL is enabled. Placing the
- * monitor here makes recovery independent of the dpll subsystem.
- *
- * AQ read errors are rate-limited and do not stop monitoring. Lock-lost
- * events are logged every 120 retries (~60 s at normal poll rate) to
- * surface persistent failures without flooding the log.
- */
-static void ice_ptp_tspll_monitor(struct ice_pf *pf)
-{
-	bool lock_lost;
-	int err;
-
-	if (pf->hw.mac_type != ICE_MAC_GENERIC_3K_E825 ||
-	    !ice_pf_src_tmr_owned(pf))
-		return;
-
-	/* Serialize the entire monitor tick against TSPLL userspace reconfig
-	 * (ice_dpll_tspll_state_on_dpll_set()). Both paths read HW state and
-	 * write pf->ptp.tspll_locked; without holding pf->dplls.lock across
-	 * the HW read here, a preempted monitor could observe stale HW state
-	 * and then overwrite an accurate cache update from the DPLL callback.
-	 * pf->dplls.lock is initialized in ice_init_dev() before the PTP
-	 * kworker starts and destroyed in ice_deinit_dev() only after
-	 * ice_ptp_release() has drained the kworker, so it is always valid.
-	 */
-	mutex_lock(&pf->dplls.lock);
-	err = ice_tspll_lost_lock_e825c(&pf->hw, &lock_lost);
-	if (err) {
-		mutex_unlock(&pf->dplls.lock);
-		dev_err_ratelimited(ice_pf_to_dev(pf),
-				    "Failed reading TimeSync PLL lock status (err: %d). Retrying.\n",
-				    err);
-		return;
-	}
-
-	if (lock_lost) {
-		WRITE_ONCE(pf->ptp.tspll_locked, false);
-		if (!(pf->ptp.tspll_lock_retries % ICE_TSPLL_LOG_INTERVAL))
-			dev_warn(ice_pf_to_dev(pf),
-				 "TimeSync PLL lock lost. Retrying to acquire lock.\n");
-		err = ice_tspll_restart_e825c(&pf->hw);
-		if (err)
-			dev_err_ratelimited(ice_pf_to_dev(pf),
-					    "Failed to restart TimeSync PLL (err: %d).\n",
-					    err);
-		pf->ptp.tspll_lock_retries++;
-	} else {
-		if (pf->ptp.tspll_lock_retries) {
-			const char *src_str = "unknown";
-			enum ice_clk_src clk_src;
-
-			if (!ice_tspll_get_clk_src(&pf->hw, &clk_src))
-				src_str = ice_tspll_clk_src_str(clk_src);
-			dev_info(ice_pf_to_dev(pf),
-				 "TimeSync PLL lock acquired with %s clock source after %u retries.\n",
-				 src_str, pf->ptp.tspll_lock_retries);
-		}
-		WRITE_ONCE(pf->ptp.tspll_locked, true);
-		pf->ptp.tspll_lock_retries = 0;
-	}
-	mutex_unlock(&pf->dplls.lock);
-}
-
-static void ice_ptp_periodic_work(struct kthread_work *work)
-{
-	struct ice_ptp *ptp = container_of(work, struct ice_ptp, work.work);
-	struct ice_pf *pf = container_of(ptp, struct ice_pf, ptp);
-	struct ice_hw *hw = &pf->hw;
-
-	if (pf->ptp.state != ICE_PTP_READY)
-		return;
-
-	ice_ptp_tspll_monitor(pf);
-
-	if (ice_pf_src_tmr_owned(pf)) {
-		mutex_lock(ice_hw_to_ptp_lock(hw));
-		ice_ptp_update_cached_phctime(pf);
-		mutex_unlock(ice_hw_to_ptp_lock(hw));
-	}
-
-	ice_ptp_maybe_trigger_tx_interrupt(pf);
-
-	/* Run twice a second */
-	kthread_queue_delayed_work(ptp->kworker, &ptp->work,
-				   msecs_to_jiffies(500));
 }
 
 /**
