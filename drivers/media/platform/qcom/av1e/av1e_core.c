@@ -11,6 +11,7 @@
  */
 
 #include <linux/firmware.h>
+#include <linux/interrupt.h>
 
 #include "av1e_core.h"
 #include "av1e_firmware.h"
@@ -126,6 +127,18 @@ static void av1e_core_power_off(struct av1e_core *core)
 	av1e_vpu_power_off(core);
 }
 
+static void av1e_core_set_irq(struct av1e_core *core, bool on)
+{
+	if (core->irq_on == on)
+		return;
+
+	if (on)
+		enable_irq(core->irq);
+	else
+		disable_irq(core->irq);
+	core->irq_on = on;
+}
+
 /*
  * Boot the core on first open. Resources and the TZ PAS context are set up
  * at probe.
@@ -162,6 +175,7 @@ int av1e_core_init(struct av1e_core *core)
 		goto err_queue_deallocate;
 
 	core->hwl_state = AV1E_HWL_STATE_UNINIT;
+	core->irq_events = 0;
 
 	ret = av1e_core_hwl_start(core, fw);
 	if (ret)
@@ -169,6 +183,8 @@ int av1e_core_init(struct av1e_core *core)
 
 	release_firmware(fw);
 
+	/* SysInit is polled, the interrupt is only needed from here on */
+	av1e_core_set_irq(core, true);
 	core->state = AV1E_CORE_INIT;
 
 	dev_info(core->dev, "AV1E core initialised, HFI host 0x%x engine 0x%x\n",
@@ -198,6 +214,7 @@ void av1e_core_deinit(struct av1e_core *core)
 	mutex_lock(&core->lock);
 	core->removed = true;
 	if (core->state != AV1E_CORE_DEINIT) {
+		av1e_core_set_irq(core, false);
 		av1e_core_vpu_deinit(core);
 		av1e_core_power_off(core);
 		av1e_hfi_queues_deallocate(core);

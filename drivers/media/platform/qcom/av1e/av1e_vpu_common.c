@@ -340,6 +340,76 @@ int av1e_vpu_get_vpu_info(struct av1e_core *core)
 	return 0;
 }
 
+/*
+ * Read interrupt status, clear the interrupt if raised. Called from the hard
+ * IRQ handler. Exceptions return AV1E_VPU_IRQ_EXCEPTION so that the SFR is
+ * dumped from the IRQ thread.
+ */
+u32 av1e_vpu_process_interrupt(struct av1e_core *core)
+{
+	u32 int_mask, int_status, int_reason, int_reason_cmd, int_reason_sfr;
+	u32 irq = 0;
+
+	int_mask = readl(av1e_reg(core, AV1E_TOP_AV1E_IRQ_MASK));
+	int_status = readl(av1e_reg(core, AV1E_TOP_AV1E_IRQ_STATUS));
+	int_reason = readl(av1e_reg(core, AV1E_CONTROL_REG_VPU_VINT_REASON));
+
+	int_mask &= AV1E_TOP_AV1E_IRQ_MASK_WAVE6VPU_MASK_BMSK;
+	int_status &= AV1E_TOP_AV1E_IRQ_STATUS_WAVE6VPU_IRQ_BMSK;
+	int_reason_cmd = FIELD_GET(AV1E_CONTROL_REG_VPU_VINT_REASON_CMD_DONE_BMSK, int_reason);
+	int_reason_sfr = FIELD_GET(AV1E_CONTROL_REG_VPU_VINT_REASON_VPU_INTR_EXCEPTION_BMSK,
+				   int_reason);
+
+	if (int_status & int_mask) {
+		if (int_reason_cmd)
+			irq |= AV1E_VPU_IRQ_CMD_DONE;
+		if (int_reason_sfr)
+			irq |= AV1E_VPU_IRQ_EXCEPTION;
+		/* No reason: ack it so the line drops, and read the queues anyway */
+		if (!irq) {
+			dev_warn_ratelimited(core->dev, "VPU int with no reason\n");
+			irq = AV1E_VPU_IRQ_CMD_DONE;
+		}
+	}
+
+	if (irq) {
+		/* VINT_REASON_CLR has the VINT_REASON layout */
+		if (irq & AV1E_VPU_IRQ_EXCEPTION)
+			writel(AV1E_CONTROL_REG_VPU_VINT_REASON_CLR_VPU_INTR_EXCEPTION_BMSK,
+			       av1e_reg(core, AV1E_CONTROL_REG_VPU_VINT_REASON_CLR));
+		av1e_vpu_int_clear(core);
+		return irq;
+	}
+
+	if (!int_reason_cmd && !int_reason_sfr)
+		return 0;
+
+	/* Not raised by the VPU, a pending reason is kept for its own interrupt */
+	dev_err_ratelimited(core->dev,
+			    "unexpected TOP vs VPU int status 0x%x mask 0x%x reason 0x%x\n",
+			    int_status, int_mask, int_reason);
+
+	return 0;
+}
+
+/* Dump the SFR written by the firmware on an exception */
+void av1e_vpu_handle_sfr(struct av1e_core *core)
+{
+	struct av1e_sfr_buffer_info *sfr = (void *)core->hfi.sfr_buffer.kva;
+
+	if (!sfr)
+		return;
+
+	if (READ_ONCE(sfr->num_errors) > 0) {
+		dev_err(core->dev, "firmware exception: error_type=%u PC=0x%x LR=0x%x\n",
+			sfr->sfr_info[0].error_type, sfr->sfr_info[0].pc,
+			sfr->sfr_info[0].lr);
+	}
+
+	/* Clear num_errors in the shared buffer */
+	WRITE_ONCE(sfr->num_errors, 0);
+}
+
 /* Print n words, n a multiple of 8, eight to a line */
 static void av1e_vpu_dump_words(struct av1e_core *core, const char *name,
 				const u32 *v, u32 n)

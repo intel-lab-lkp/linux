@@ -7,6 +7,7 @@
 #include <linux/dma-mapping.h>
 #include <linux/firmware/qcom/qcom_pas.h>
 #include <linux/interconnect.h>
+#include <linux/interrupt.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
@@ -16,6 +17,7 @@
 
 #include "av1e_core.h"
 #include "av1e_firmware.h"
+#include "av1e_hfi_response.h"
 #include "av1e_vidc.h"
 
 static int av1e_init_icc(struct av1e_core *core)
@@ -240,7 +242,19 @@ static int av1e_probe(struct platform_device *pdev)
 	if (ret)
 		goto err_free;
 
+	core->irq = platform_get_irq(pdev, 0);
+	if (core->irq < 0) {
+		ret = core->irq;
+		goto err_free;
+	}
+
 	core->soc = of_device_get_match_data(dev);
+
+	/* Enabled by av1e_core_init() once SysInit has been polled */
+	ret = devm_request_threaded_irq(dev, core->irq, av1e_hfi_isr, av1e_hfi_isr_handler,
+					IRQF_NO_AUTOEN, "av1e", core);
+	if (ret)
+		goto err_free;
 
 	ret = av1e_init_icc(core);
 	if (ret)

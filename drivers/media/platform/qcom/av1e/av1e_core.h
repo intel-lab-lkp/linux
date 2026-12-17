@@ -22,6 +22,10 @@ struct qcom_pas_context;
 /* Size of the HFI scratch buffers */
 #define AV1E_HFI_SCRATCH_SIZE			4096
 
+/* Bits of av1e_core.irq_events */
+#define AV1E_IRQ_EVT_CMD_DONE			0
+#define AV1E_IRQ_EVT_EXCEPTION			1
+
 /* enum av1e_core_state - core life cycle */
 enum av1e_core_state {
 	AV1E_CORE_DEINIT,
@@ -167,13 +171,17 @@ struct av1e_soc_data {
  *	until the last file is closed (@v4l2_dev release), but the hardware
  *	must not be touched again.
  * @powered: av1e_vpu_power_on() is in effect, under @lock.
+ * @irq_on: core->irq is enabled, under @lock.
  * @hwl_state: SysInit progress.
+ * @irq_events: AV1E_IRQ_EVT_* bits set by the hard IRQ handler and consumed
+ *	by the IRQ thread.
  */
 struct av1e_core {
 	struct device *dev;
 	void __iomem *reg_base;
 	void __iomem *ubwc_base;
 	void __iomem *ps_base;
+	int irq;
 	struct v4l2_device v4l2_dev;
 	struct video_device *vdev_enc;
 	const struct av1e_soc_data *soc;
@@ -190,11 +198,13 @@ struct av1e_core {
 	enum av1e_core_state state;
 	bool removed;
 	bool powered;
+	bool irq_on;
 	enum av1e_hwl_state hwl_state;
 	struct av1e_hfi_data hfi;
 	struct av1e_intf_ver intf_ver;
 	struct av1e_codec_caps caps;
 	struct av1e_vpu_info vpu_info;
+	unsigned long irq_events;
 };
 
 int av1e_core_init(struct av1e_core *core);

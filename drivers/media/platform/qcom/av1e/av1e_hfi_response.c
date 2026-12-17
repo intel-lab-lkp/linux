@@ -8,14 +8,19 @@
  *
  * The SysInit responses are polled from the MsgQ before the interrupt is
  * enabled.
+ *
+ * The interrupt is read and cleared in the hard IRQ handler and handled in
+ * the threaded handler.
  */
 
+#include <linux/bitops.h>
 #include <linux/iopoll.h>
 
 #include "av1e_core.h"
 #include "av1e_hfi_packet.h"
 #include "av1e_hfi_queue.h"
 #include "av1e_hfi_response.h"
+#include "av1e_vpu_common.h"
 
 /* MsgQ poll during SysInit */
 #define AV1E_HFI_MSGQ_READ_SLEEP_US		40
@@ -116,4 +121,35 @@ int av1e_hfi_handle_sys_init_resp(struct av1e_core *core)
 	}
 
 	return err;
+}
+
+/*
+ * Read and clear the VPU interrupt, record the event for the IRQ thread.
+ */
+irqreturn_t av1e_hfi_isr(int irq, void *data)
+{
+	struct av1e_core *core = data;
+	u32 irq_bits;
+
+	irq_bits = av1e_vpu_process_interrupt(core);
+	if (!irq_bits)
+		return IRQ_NONE;
+
+	if (irq_bits & AV1E_VPU_IRQ_CMD_DONE)
+		set_bit(AV1E_IRQ_EVT_CMD_DONE, &core->irq_events);
+	if (irq_bits & AV1E_VPU_IRQ_EXCEPTION)
+		set_bit(AV1E_IRQ_EVT_EXCEPTION, &core->irq_events);
+
+	return IRQ_WAKE_THREAD;
+}
+
+/* IRQ thread, handles the events recorded by av1e_hfi_isr() */
+irqreturn_t av1e_hfi_isr_handler(int irq, void *data)
+{
+	struct av1e_core *core = data;
+
+	if (test_and_clear_bit(AV1E_IRQ_EVT_EXCEPTION, &core->irq_events))
+		av1e_vpu_handle_sfr(core);
+
+	return IRQ_HANDLED;
 }
