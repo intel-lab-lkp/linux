@@ -24,6 +24,7 @@
 #include <linux/slab.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
+#include <linux/timekeeping.h>
 #include <linux/crc32c.h>
 #include <linux/kthread.h>
 #ifndef CONFIG_64BIT
@@ -259,6 +260,7 @@ struct irdma_gen_ops {
 
 struct irdma_pci_f {
 	bool reset;
+	bool pci_unreachable;
 	bool rsrc_created:1;
 	bool msix_shared:1;
 	bool hwqp1_rsvd:1;
@@ -332,6 +334,7 @@ struct irdma_pci_f {
 	struct msix_entry *msix_entries;
 	struct irdma_dma_mem obj_mem;
 	struct irdma_dma_mem obj_next;
+	atomic64_t next_pci_probe_ns;
 	atomic_t vchnl_msgs;
 	wait_queue_head_t vchnl_waitq;
 	struct workqueue_struct *cqp_cmpl_wq;
@@ -564,7 +567,6 @@ int irdma_ah_cqp_op(struct irdma_pci_f *rf, struct irdma_sc_ah *sc_ah, u8 cmd,
 		    bool wait,
 		    void (*callback_fcn)(struct irdma_cqp_request *cqp_request),
 		    void *cb_param);
-void irdma_gsi_ud_qp_ah_cb(struct irdma_cqp_request *cqp_request);
 int irdma_inetaddr_event(struct notifier_block *notifier, unsigned long event,
 			 void *ptr);
 int irdma_inet6addr_event(struct notifier_block *notifier, unsigned long event,
@@ -576,4 +578,89 @@ int irdma_netdevice_event(struct notifier_block *notifier, unsigned long event,
 void irdma_add_ip(struct irdma_device *iwdev);
 void cqp_compl_worker(struct work_struct *work);
 void irdma_log_invalid_mtu(u16 mtu, struct irdma_sc_dev *dev);
+
+/*
+ * Fast cached check for hot, atomic, and per-register paths. Coarse teardown,
+ * error, and timeout boundaries probe and latch unreachability via
+ * irdma_latch_pci_unreachable().
+ *
+ * Acquire-paired with smp_store_release() in irdma_latch_pci_unreachable() so
+ * callers that observe unreachability also see rf->reset == true and
+ * rf->sc_dev.vchnl_up == false.
+ */
+static inline bool irdma_pci_unreachable(const struct irdma_pci_f *rf)
+{
+	/* Pairs with smp_store_release() in irdma_latch_pci_unreachable(). */
+	return smp_load_acquire(&rf->pci_unreachable);
+}
+
+/*
+ * A frozen channel alone does not mean the device is gone: in AER-only
+ * recovery the link stays up and the device can still DMA until it is
+ * reset, so its queues must be destroyed normally. Probe the function
+ * directly with pci_device_is_present() (which checks the PF for a VF) so
+ * unreachable devices are caught even if error_state is still
+ * pci_channel_io_normal (for example, when DPC hits while driver remove
+ * already holds device_lock()). Once latched, publish rf->reset and
+ * !sc_dev.vchnl_up before releasing pci_unreachable so no new CQP or
+ * virtual channel commands are issued and concurrent readers observe
+ * consistent state without issuing config reads.
+ */
+static inline bool irdma_latch_pci_unreachable(struct irdma_pci_f *rf)
+{
+	struct pci_dev *pdev = rf->pcidev;
+
+	if (irdma_pci_unreachable(rf))
+		return true;
+
+	if (!pdev || pci_device_is_present(pdev))
+		return false;
+
+	WRITE_ONCE(rf->reset, true);
+	WRITE_ONCE(rf->sc_dev.vchnl_up, false);
+	/* Publish reset/vchnl_up before pci_unreachable. */
+	smp_store_release(&rf->pci_unreachable, true);
+	return true;
+}
+
+#define IRDMA_PCI_PROBE_INTERVAL_NS	(100 * NSEC_PER_MSEC)
+
+/*
+ * Rate-limited PCI presence probe shared across all CQP waiters on @rf so
+ * concurrent waiters on a stalled or resetting device issue at most one config
+ * read per IRDMA_PCI_PROBE_INTERVAL_NS.  Uses ktime_get_mono_fast_ns() so it
+ * is safe in atomic and IRQ-disabled contexts without taking timekeeping locks.
+ */
+static inline bool irdma_latch_pci_unreachable_ratelimited(struct irdma_pci_f *rf)
+{
+	s64 now, next;
+
+	if (irdma_pci_unreachable(rf))
+		return true;
+
+	now = ktime_get_mono_fast_ns();
+	next = atomic64_read(&rf->next_pci_probe_ns);
+	if (now < next)
+		return false;
+
+	if (!atomic64_try_cmpxchg(&rf->next_pci_probe_ns, &next,
+				  now + IRDMA_PCI_PROBE_INTERVAL_NS))
+		return irdma_pci_unreachable(rf);
+
+	return irdma_latch_pci_unreachable(rf);
+}
+
+/*
+ * Synchronize with irdma_process_bh() after observing pci_unreachable so no
+ * queued CQP request can still be dequeued and executed after a synchronous
+ * waiter returns -ENODEV and frees caller-owned objects.
+ */
+static inline void irdma_sync_cqp_bh(struct irdma_pci_f *rf)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&rf->sc_dev.cqp_lock, flags);
+	spin_unlock_irqrestore(&rf->sc_dev.cqp_lock, flags);
+}
+
 #endif /* IRDMA_MAIN_H */

@@ -919,6 +919,9 @@ void irdma_puda_dele_rsrc(struct irdma_sc_vsi *vsi, enum puda_rsrc_type type,
 		return;
 	}
 
+	if (!rsrc)
+		return;
+
 	switch (rsrc->cmpl) {
 	case PUDA_HASH_CRC_COMPLETE:
 	case PUDA_QP_CREATED:

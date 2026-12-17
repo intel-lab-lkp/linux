@@ -586,7 +586,7 @@ static void _irdma_destroy_qp(struct ib_qp *ibqp)
 	}
 
 	irdma_qp_rem_ref(&iwqp->ibqp);
-	if (!iwdev->rf->reset)
+	if (!READ_ONCE(iwdev->rf->reset))
 		wait_for_completion(&iwqp->free_qp);
 	irdma_free_lsmm_rsrc(iwqp);
 	irdma_cqp_qp_destroy_cmd(&iwdev->rf->sc_dev, &iwqp->sc_qp);
@@ -3719,8 +3719,9 @@ static void irdma_umem_dmabuf_revoke(void *priv)
 		struct irdma_device *iwdev = to_iwdev(iwmr->ibmr.device);
 
 		ibdev_err(&iwdev->ibdev, "dmabuf mr revoke failed %d", err);
-		if (!iwdev->rf->reset) {
-			iwdev->rf->reset = true;
+		if (!irdma_latch_pci_unreachable(iwdev->rf) &&
+		    !READ_ONCE(iwdev->rf->reset)) {
+			WRITE_ONCE(iwdev->rf->reset, true);
 			iwdev->rf->gen_ops.request_reset(iwdev->rf);
 		}
 	}
@@ -5188,6 +5189,95 @@ static int irdma_detach_mcast(struct ib_qp *ibqp, union ib_gid *ibgid, u16 lid)
 	return 0;
 }
 
+static void irdma_ah_create_atomic_cb(struct irdma_cqp_request *cqp_request)
+{
+	complete_all(&cqp_request->comp);
+}
+
+#define IRDMA_AH_POLL_CHECK_MASK	0xfff
+
+struct irdma_ah_poll_state {
+	struct irdma_cqp_timeout cqp_timeout;
+	unsigned int polls;
+};
+
+static void irdma_poll_ah_cqp(struct irdma_pci_f *rf,
+			      struct irdma_ah_poll_state *state)
+{
+	irdma_cqp_ce_handler(rf, &rf->ccq.sc_cq);
+	if (!(++state->polls & IRDMA_AH_POLL_CHECK_MASK)) {
+		irdma_check_cqp_progress(&state->cqp_timeout, &rf->sc_dev);
+		if (state->cqp_timeout.count)
+			irdma_latch_pci_unreachable_ratelimited(rf);
+	}
+}
+
+static int irdma_create_hw_ah_atomic(struct irdma_device *iwdev,
+				     struct irdma_ah *ah)
+{
+	struct irdma_pci_f *rf = iwdev->rf;
+	const u64 tmout_ms = irdma_get_timeout_threshold(&rf->sc_dev) *
+		CQP_COMPL_WAIT_TIME_MS;
+	struct irdma_ah_poll_state poll_state = {};
+	struct irdma_cqp_request *cqp_request;
+	struct cqp_cmds_info *cqp_info;
+	int err;
+
+	cqp_request = irdma_alloc_and_get_cqp_request(&rf->cqp, false);
+	if (!cqp_request)
+		return -ENOMEM;
+
+	if (cqp_request->dynamic)
+		init_completion(&cqp_request->comp);
+
+	cqp_info = &cqp_request->info;
+	cqp_info->cqp_cmd = IRDMA_OP_AH_CREATE;
+	cqp_info->post_sq = 1;
+	cqp_info->in.u.ah_create.info = ah->sc_ah.ah_info;
+	cqp_info->in.u.ah_create.scratch = (uintptr_t)cqp_request;
+	cqp_info->in.u.ah_create.cqp = &rf->cqp.sc_cqp;
+	cqp_request->callback_fcn = irdma_ah_create_atomic_cb;
+
+	err = irdma_handle_cqp_op(rf, cqp_request);
+	if (err) {
+		ibdev_dbg(&iwdev->ibdev, "VERBS: CQP-OP Create AH fail");
+		goto out_put;
+	}
+
+	poll_state.cqp_timeout.compl_cqp_cmds =
+		atomic64_read(&rf->sc_dev.cqp->completed_ops);
+	if (poll_timeout_us_atomic(irdma_poll_ah_cqp(rf, &poll_state),
+				   completion_done(&cqp_request->comp) ||
+				   irdma_pci_unreachable(rf),
+				   1, tmout_ms * USEC_PER_MSEC, false)) {
+		if (irdma_latch_pci_unreachable(rf)) {
+			irdma_sync_cqp_bh(rf);
+			err = -ENODEV;
+		} else {
+			ibdev_dbg(&iwdev->ibdev, "VERBS: CQP create AH timed out");
+			err = -ETIMEDOUT;
+		}
+		goto out_put;
+	}
+
+	if (!completion_done(&cqp_request->comp)) {
+		irdma_sync_cqp_bh(rf);
+		err = -ENODEV;
+		goto out_put;
+	}
+
+	if (cqp_request->compl_info.error || cqp_request->compl_info.op_ret_val) {
+		err = -EIO;
+		goto out_put;
+	}
+
+	ah->sc_ah.ah_info.ah_valid = true;
+
+out_put:
+	irdma_put_cqp_request(&rf->cqp, cqp_request);
+	return err;
+}
+
 static int irdma_create_hw_ah(struct irdma_device *iwdev, struct irdma_ah *ah, bool sleep)
 {
 	struct irdma_pci_f *rf = iwdev->rf;
@@ -5198,28 +5288,19 @@ static int irdma_create_hw_ah(struct irdma_device *iwdev, struct irdma_ah *ah, b
 	if (err)
 		return err;
 
-	err = irdma_ah_cqp_op(rf, &ah->sc_ah, IRDMA_OP_AH_CREATE, sleep,
-			      irdma_gsi_ud_qp_ah_cb, &ah->sc_ah);
-
-	if (err) {
-		ibdev_dbg(&iwdev->ibdev, "VERBS: CQP-OP Create AH fail");
-		goto err_ah_create;
-	}
-
-	if (!sleep) {
-		const u64 tmout_ms = irdma_get_timeout_threshold(&rf->sc_dev) *
-			CQP_COMPL_WAIT_TIME_MS;
-
-		if (poll_timeout_us_atomic(irdma_cqp_ce_handler(rf,
-								&rf->ccq.sc_cq),
-					   ah->sc_ah.ah_info.ah_valid, 1,
-					   tmout_ms * USEC_PER_MSEC, false)) {
-			ibdev_dbg(&iwdev->ibdev,
-				  "VERBS: CQP create AH timed out");
-			err = -ETIMEDOUT;
+	if (sleep) {
+		err = irdma_ah_cqp_op(rf, &ah->sc_ah, IRDMA_OP_AH_CREATE, true,
+				      NULL, NULL);
+		if (err) {
+			ibdev_dbg(&iwdev->ibdev, "VERBS: CQP-OP Create AH fail");
 			goto err_ah_create;
 		}
+	} else {
+		err = irdma_create_hw_ah_atomic(iwdev, ah);
+		if (err)
+			goto err_ah_create;
 	}
+
 	return 0;
 
 err_ah_create:

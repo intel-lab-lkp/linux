@@ -11,23 +11,28 @@ static void ig3rdma_idc_core_event_handler(struct iidc_rdma_core_dev_info *cdev_
 	struct irdma_pci_f *rf = auxiliary_get_drvdata(cdev_info->adev);
 
 	if (*event->type & BIT(IIDC_RDMA_EVENT_WARN_RESET)) {
-		rf->reset = true;
-		rf->sc_dev.vchnl_up = false;
+		WRITE_ONCE(rf->reset, true);
+		WRITE_ONCE(rf->sc_dev.vchnl_up, false);
 	}
 }
 
 int ig3rdma_vchnl_send_sync(struct irdma_sc_dev *dev, u8 *msg, u16 len,
 			    u8 *recv_msg, u16 *recv_len)
 {
-	struct iidc_rdma_core_dev_info *cdev_info = dev_to_rf(dev)->cdev;
+	struct irdma_pci_f *rf = dev_to_rf(dev);
+	struct iidc_rdma_core_dev_info *cdev_info = rf->cdev;
 	int ret;
+
+	if (irdma_pci_unreachable(rf))
+		return -EBUSY;
 
 	ret = idpf_idc_rdma_vc_send_sync(cdev_info, msg, len, recv_msg,
 					 recv_len);
 	if (ret == -ETIMEDOUT) {
 		ibdev_err(&(dev_to_rf(dev)->iwdev->ibdev),
 			  "Virtual channel Req <-> Resp completion timeout\n");
-		dev->vchnl_up = false;
+		irdma_latch_pci_unreachable(rf);
+		WRITE_ONCE(dev->vchnl_up, false);
 	}
 
 	return ret;
@@ -210,6 +215,8 @@ static void ig3rdma_core_remove(struct auxiliary_device *aux_dev)
 		container_of(aux_dev, struct iidc_rdma_core_auxiliary_dev, adev);
 	struct iidc_rdma_core_dev_info *cdev_info = idc_adev->cdev_info;
 	struct irdma_pci_f *rf = auxiliary_get_drvdata(aux_dev);
+
+	irdma_latch_pci_unreachable(rf);
 
 	idpf_idc_vport_dev_ctrl(cdev_info, false);
 	irdma_ctrl_deinit_hw(rf);

@@ -607,6 +607,11 @@ static int irdma_wait_event(struct irdma_pci_f *rf,
 
 	cqp_timeout.compl_cqp_cmds = atomic64_read(&rf->sc_dev.cqp->completed_ops);
 	do {
+		if (irdma_pci_unreachable(rf)) {
+			irdma_sync_cqp_bh(rf);
+			return -ENODEV;
+		}
+
 		irdma_cqp_ce_handler(rf, &rf->ccq.sc_cq);
 		if (wait_for_completion_timeout(&cqp_request->comp,
 					msecs_to_jiffies(CQP_COMPL_WAIT_TIME_MS)))
@@ -622,11 +627,22 @@ static int irdma_wait_event(struct irdma_pci_f *rf,
 
 		irdma_check_cqp_progress(&cqp_timeout, &rf->sc_dev);
 
-		if (cqp_timeout.count < timeout_threshold)
+		if (cqp_timeout.count < timeout_threshold) {
+			if (cqp_timeout.count &&
+			    irdma_latch_pci_unreachable_ratelimited(rf)) {
+				irdma_sync_cqp_bh(rf);
+				return -ENODEV;
+			}
 			continue;
+		}
 
-		if (!rf->reset) {
-			rf->reset = true;
+		if (irdma_latch_pci_unreachable(rf)) {
+			irdma_sync_cqp_bh(rf);
+			return -ENODEV;
+		}
+
+		if (!READ_ONCE(rf->reset)) {
+			WRITE_ONCE(rf->reset, true);
 			rf->gen_ops.request_reset(rf);
 		}
 		return -ETIMEDOUT;
@@ -639,8 +655,9 @@ static int irdma_wait_event(struct irdma_pci_f *rf,
 			if (cqp_request->compl_info.min_err_code == 0x8002)
 				err_code = -EBUSY;
 			else if (cqp_request->compl_info.min_err_code == 0x8029) {
-				if (!rf->reset) {
-					rf->reset = true;
+				if (!irdma_latch_pci_unreachable(rf) &&
+				    !READ_ONCE(rf->reset)) {
+					WRITE_ONCE(rf->reset, true);
 					rf->gen_ops.request_reset(rf);
 				}
 			}
@@ -749,7 +766,9 @@ int irdma_handle_cqp_op(struct irdma_pci_f *rf,
 	int status;
 	bool put_cqp_request = true;
 
-	if (rf->reset)
+	if (irdma_pci_unreachable(rf))
+		return -ENODEV;
+	if (READ_ONCE(rf->reset))
 		return -EBUSY;
 
 	irdma_get_cqp_request(cqp_request);
@@ -1644,10 +1663,13 @@ static void irdma_hw_stats_timeout(struct timer_list *t)
 		timer_container_of(pf_devstat, t, stats_timer);
 	struct irdma_sc_vsi *sc_vsi = pf_devstat->vsi;
 
-	if (sc_vsi->dev->hw_attrs.uk_attrs.hw_rev >= IRDMA_GEN_2)
+	if (sc_vsi->dev->hw_attrs.uk_attrs.hw_rev >= IRDMA_GEN_2) {
 		irdma_cqp_gather_stats_cmd(sc_vsi->dev, sc_vsi->pestat, false);
-	else
+	} else {
+		if (irdma_latch_pci_unreachable(dev_to_rf(sc_vsi->dev)))
+			return;
 		irdma_cqp_gather_stats_gen1(sc_vsi->dev, sc_vsi->pestat);
+	}
 
 	mod_timer(&pf_devstat->stats_timer,
 		  jiffies + msecs_to_jiffies(STATS_TIMER_DELAY));
@@ -1702,6 +1724,9 @@ void irdma_cqp_gather_stats_gen1(struct irdma_sc_dev *dev,
 	u32 stats_inst_offset_64;
 	u64 new_val;
 	u16 i;
+
+	if (irdma_pci_unreachable(dev_to_rf(dev)))
+		return;
 
 	stats_inst_offset_32 = (pestat->gather_info.use_stats_inst) ?
 				pestat->gather_info.stats_inst_index :
@@ -2079,20 +2104,6 @@ void irdma_puda_free_ah(struct irdma_sc_dev *dev, struct irdma_sc_ah *ah)
 	}
 
 	kfree(ah);
-}
-
-/**
- * irdma_gsi_ud_qp_ah_cb - callback after creation of AH for GSI/ID QP
- * @cqp_request: pointer to cqp_request of create AH
- */
-void irdma_gsi_ud_qp_ah_cb(struct irdma_cqp_request *cqp_request)
-{
-	struct irdma_sc_ah *sc_ah = cqp_request->param;
-
-	if (!cqp_request->compl_info.op_ret_val)
-		sc_ah->ah_info.ah_valid = true;
-	else
-		sc_ah->ah_info.ah_valid = false;
 }
 
 /**

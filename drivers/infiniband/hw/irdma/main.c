@@ -129,6 +129,8 @@ static void ig3rdma_vport_remove(struct auxiliary_device *aux_dev)
 		container_of(aux_dev, struct iidc_rdma_vport_auxiliary_dev, adev);
 	struct irdma_device *iwdev = auxiliary_get_drvdata(aux_dev);
 
+	irdma_latch_pci_unreachable(iwdev->rf);
+
 	ibdev_dbg(&iwdev->ibdev,
 		  "INIT: Gen[%d] dev_name = %s, core_dev_name = %s, netdev=%s\n",
 		  iwdev->rf->rdma_ver, dev_name(&aux_dev->dev),

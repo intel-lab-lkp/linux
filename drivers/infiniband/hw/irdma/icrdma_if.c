@@ -13,6 +13,7 @@ static void icrdma_prep_tc_change(struct irdma_device *iwdev)
 	wait_event_timeout(iwdev->suspend_wq,
 			   !atomic_read(&iwdev->vsi.qp_suspend_reqs),
 			   msecs_to_jiffies(IRDMA_EVENT_TIMEOUT_MS));
+	irdma_latch_pci_unreachable(iwdev->rf);
 	irdma_ws_reset(&iwdev->vsi);
 }
 
@@ -75,6 +76,11 @@ static void icrdma_iidc_event_handler(struct iidc_rdma_core_dev_info *cdev_info,
 				l2params.num_tc > 1 && !l2params.dscp_mode;
 		irdma_change_l2params(&iwdev->vsi, &l2params);
 	} else if (*event->type & BIT(IIDC_RDMA_EVENT_CRIT_ERR)) {
+		bool reset = false;
+
+		if (irdma_latch_pci_unreachable(iwdev->rf))
+			return;
+
 		ibdev_warn(&iwdev->ibdev, "ICE OICR event notification: oicr = 0x%08x\n",
 			   event->reg);
 		if (event->reg & IRDMAPFINT_OICR_PE_CRITERR_M) {
@@ -85,7 +91,8 @@ static void icrdma_iidc_event_handler(struct iidc_rdma_core_dev_info *cdev_info,
 			if (pe_criterr != IRDMA_Q1_RESOURCE_ERR) {
 				ibdev_err(&iwdev->ibdev, "critical PE Error, GLPE_CRITERR=0x%08x\n",
 					  pe_criterr);
-				iwdev->rf->reset = true;
+				WRITE_ONCE(iwdev->rf->reset, true);
+				reset = true;
 			} else {
 				ibdev_warn(&iwdev->ibdev, "Q1 Resource Check\n");
 			}
@@ -100,9 +107,10 @@ static void icrdma_iidc_event_handler(struct iidc_rdma_core_dev_info *cdev_info,
 		}
 		if (event->reg & IRDMAPFINT_OICR_PE_PUSH_M) {
 			ibdev_err(&iwdev->ibdev, "PE Push Error\n");
-			iwdev->rf->reset = true;
+			WRITE_ONCE(iwdev->rf->reset, true);
+			reset = true;
 		}
-		if (iwdev->rf->reset)
+		if (reset && !irdma_latch_pci_unreachable(iwdev->rf))
 			iwdev->rf->gen_ops.request_reset(iwdev->rf);
 	}
 }
@@ -147,13 +155,18 @@ static void icrdma_lan_unregister_qset(struct irdma_sc_vsi *vsi,
 	struct iidc_rdma_core_dev_info *cdev_info = iwdev->rf->cdev;
 	struct iidc_rdma_qset_params qset = {};
 
+	if (irdma_pci_unreachable(iwdev->rf))
+		return;
+
 	qset.qs_handle = tc_node->qs_handle;
 	qset.tc = tc_node->traffic_class;
 	qset.vport_id = vsi->vsi_idx;
 	qset.teid = tc_node->l2_sched_node_id;
 
-	if (ice_del_rdma_qset(cdev_info, &qset))
+	if (ice_del_rdma_qset(cdev_info, &qset)) {
+		irdma_latch_pci_unreachable(iwdev->rf);
 		ibdev_dbg(&iwdev->ibdev, "WS: LAN free_res for rdma qset failed.\n");
+	}
 }
 
 /**
@@ -321,7 +334,8 @@ static void icrdma_remove(struct auxiliary_device *aux_dev)
 	struct irdma_pci_f *rf = iwdev->rf;
 	u8 rdma_ver = rf->rdma_ver;
 
-	ice_rdma_update_vsi_filter(cdev_info, iwdev->vsi_num, false);
+	if (!irdma_latch_pci_unreachable(rf))
+		ice_rdma_update_vsi_filter(cdev_info, iwdev->vsi_num, false);
 	irdma_ib_unregister_device(iwdev);
 	icrdma_deinit_interrupts(rf, cdev_info);
 	mutex_destroy(&rf->ah_tbl_lock);

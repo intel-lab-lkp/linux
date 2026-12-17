@@ -64,7 +64,7 @@ static struct vchnl_regfld_map_elem vchnl_regfld_map[] = {
 int irdma_sc_vchnl_init(struct irdma_sc_dev *dev,
 			struct irdma_vchnl_init_info *info)
 {
-	dev->vchnl_up = true;
+	WRITE_ONCE(dev->vchnl_up, true);
 	dev->privileged = info->privileged;
 	dev->is_pf = info->is_pf;
 	dev->hw_attrs.uk_attrs.hw_rev = info->hw_rev;
@@ -207,7 +207,7 @@ int irdma_vchnl_req_get_reg_layout(struct irdma_sc_dev *dev)
 	u32 rindex;
 	int ret;
 
-	if (!dev->vchnl_up)
+	if (!READ_ONCE(dev->vchnl_up))
 		return -EBUSY;
 
 	info.op_code = IRDMA_VCHNL_OP_GET_REG_LAYOUT;
@@ -327,7 +327,7 @@ int irdma_vchnl_req_add_vport(struct irdma_sc_dev *dev, u16 vport_id,
 	struct irdma_vchnl_req_init_info info = { 0 };
 	int ret, i;
 
-	if (!dev->vchnl_up)
+	if (!READ_ONCE(dev->vchnl_up))
 		return -EBUSY;
 
 	info.op_code = IRDMA_VCHNL_OP_ADD_VPORT;
@@ -356,7 +356,7 @@ int irdma_vchnl_req_del_vport(struct irdma_sc_dev *dev, u16 vport_id, u32 qp1_id
 	struct irdma_vchnl_req_init_info info = { 0 };
 	struct irdma_vchnl_req_vport_info req_vport = { 0 };
 
-	if (!dev->vchnl_up)
+	if (!READ_ONCE(dev->vchnl_up))
 		return -EBUSY;
 
 	info.op_code = IRDMA_VCHNL_OP_DEL_VPORT;
@@ -382,7 +382,7 @@ int irdma_vchnl_req_aeq_vec_map(struct irdma_sc_dev *dev, u32 v_idx)
 	u16 qvl_size, num_vectors = 1;
 	int ret;
 
-	if (!dev->vchnl_up)
+	if (!READ_ONCE(dev->vchnl_up))
 		return -EBUSY;
 
 	qvl_size = struct_size(qvl, qv_info, num_vectors);
@@ -423,7 +423,7 @@ int irdma_vchnl_req_ceq_vec_map(struct irdma_sc_dev *dev, u16 ceq_id, u32 v_idx)
 	u16 qvl_size, num_vectors = 1;
 	int ret;
 
-	if (!dev->vchnl_up)
+	if (!READ_ONCE(dev->vchnl_up))
 		return -EBUSY;
 
 	qvl_size = struct_size(qvl, qv_info, num_vectors);
@@ -462,7 +462,7 @@ int irdma_vchnl_req_get_ver(struct irdma_sc_dev *dev, u16 ver_req, u32 *ver_res)
 	struct irdma_vchnl_req_init_info info = {};
 	int ret;
 
-	if (!dev->vchnl_up)
+	if (!READ_ONCE(dev->vchnl_up))
 		return -EBUSY;
 
 	info.op_code = IRDMA_VCHNL_OP_GET_VER;
@@ -495,7 +495,7 @@ int irdma_vchnl_req_get_hmc_fcn(struct irdma_sc_dev *dev)
 	struct irdma_vchnl_req_init_info info = {};
 	int ret;
 
-	if (!dev->vchnl_up)
+	if (!READ_ONCE(dev->vchnl_up))
 		return -EBUSY;
 
 	info.op_code = IRDMA_VCHNL_OP_GET_HMC_FCN;
@@ -534,7 +534,7 @@ int irdma_vchnl_req_put_hmc_fcn(struct irdma_sc_dev *dev)
 {
 	struct irdma_vchnl_req_init_info info = {};
 
-	if (!dev->vchnl_up)
+	if (!READ_ONCE(dev->vchnl_up))
 		return -EBUSY;
 
 	info.op_code = IRDMA_VCHNL_OP_PUT_HMC_FCN;
@@ -552,7 +552,7 @@ int irdma_vchnl_req_get_caps(struct irdma_sc_dev *dev)
 	struct irdma_vchnl_req_init_info info = {};
 	int ret;
 
-	if (!dev->vchnl_up)
+	if (!READ_ONCE(dev->vchnl_up))
 		return -EBUSY;
 
 	info.op_code = IRDMA_VCHNL_OP_GET_RDMA_CAPS;

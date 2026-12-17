@@ -3,6 +3,7 @@
 #include <linux/etherdevice.h>
 
 #include "osdep.h"
+#include "main.h"
 #include "hmc.h"
 #include "defs.h"
 #include "type.h"
@@ -6355,7 +6356,9 @@ int irdma_process_cqp_cmd(struct irdma_sc_dev *dev,
 	unsigned long flags;
 
 	spin_lock_irqsave(&dev->cqp_lock, flags);
-	if (list_empty(&dev->cqp_cmd_head) && !irdma_cqp_ring_full(dev->cqp))
+	if (irdma_pci_unreachable(dev_to_rf(dev)))
+		status = -ENODEV;
+	else if (list_empty(&dev->cqp_cmd_head) && !irdma_cqp_ring_full(dev->cqp))
 		status = irdma_exec_cqp_cmd(dev, pcmdinfo);
 	else
 		list_add_tail(&pcmdinfo->cqp_cmd_entry, &dev->cqp_cmd_head);
@@ -6374,7 +6377,8 @@ int irdma_process_bh(struct irdma_sc_dev *dev)
 	unsigned long flags;
 
 	spin_lock_irqsave(&dev->cqp_lock, flags);
-	while (!list_empty(&dev->cqp_cmd_head) &&
+	while (!irdma_pci_unreachable(dev_to_rf(dev)) &&
+	       !list_empty(&dev->cqp_cmd_head) &&
 	       !irdma_cqp_ring_full(dev->cqp)) {
 		pcmdinfo = (struct cqp_cmds_info *)irdma_remove_cqp_head(dev);
 		status = irdma_exec_cqp_cmd(dev, pcmdinfo);

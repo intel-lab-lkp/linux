@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0 OR Linux-OpenIB
 /* Copyright (c) 2015 - 2021 Intel Corporation */
 #include "osdep.h"
+#include "main.h"
 #include "hmc.h"
 #include "defs.h"
 #include "type.h"
@@ -105,9 +106,13 @@ static void irdma_clr_sd_entry(u32 idx, enum irdma_sd_entry_type type,
 static inline void irdma_invalidate_pf_hmc_pd(struct irdma_sc_dev *dev, u32 sd_idx,
 					      u32 pd_idx)
 {
+	struct irdma_pci_f *rf = dev_to_rf(dev);
 	u32 val = FIELD_PREP(IRDMA_PFHMC_PDINV_PMSDIDX, sd_idx) |
 		  FIELD_PREP(IRDMA_PFHMC_PDINV_PMSDPARTSEL, 1) |
 		  FIELD_PREP(IRDMA_PFHMC_PDINV_PMPDIDX, pd_idx);
+
+	if (irdma_pci_unreachable(rf))
+		return;
 
 	writel(val, dev->hw_regs[IRDMA_PFHMC_PDINV]);
 }

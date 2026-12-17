@@ -301,8 +301,10 @@ static void irdma_process_aeq(struct irdma_pci_f *rf)
 
 		if (info->aeqe_overflow) {
 			ibdev_err(&iwdev->ibdev, "AEQ has overflowed\n");
-			rf->reset = true;
-			rf->gen_ops.request_reset(rf);
+			if (!irdma_latch_pci_unreachable(rf)) {
+				WRITE_ONCE(rf->reset, true);
+				rf->gen_ops.request_reset(rf);
+			}
 			return;
 		}
 
@@ -537,10 +539,14 @@ static void irdma_dpc(struct tasklet_struct *t)
 {
 	struct irdma_pci_f *rf = from_tasklet(rf, t, dpc_tasklet);
 
+	if (irdma_pci_unreachable(rf))
+		return;
+
 	if (rf->msix_shared)
 		irdma_process_ceq(rf, rf->ceqlist);
 	irdma_process_aeq(rf);
-	irdma_ena_intr(&rf->sc_dev, rf->iw_msixtbl[0].idx);
+	if (!irdma_pci_unreachable(rf))
+		irdma_ena_intr(&rf->sc_dev, rf->iw_msixtbl[0].idx);
 }
 
 /**
@@ -552,8 +558,12 @@ static void irdma_ceq_dpc(struct tasklet_struct *t)
 	struct irdma_ceq *iwceq = from_tasklet(iwceq, t, dpc_tasklet);
 	struct irdma_pci_f *rf = iwceq->rf;
 
+	if (irdma_pci_unreachable(rf))
+		return;
+
 	irdma_process_ceq(rf, iwceq);
-	irdma_ena_intr(&rf->sc_dev, iwceq->msix_idx);
+	if (!irdma_pci_unreachable(rf))
+		irdma_ena_intr(&rf->sc_dev, iwceq->msix_idx);
 }
 
 /**
@@ -656,7 +666,8 @@ static void irdma_destroy_irq(struct irdma_pci_f *rf,
 {
 	struct irdma_sc_dev *dev = &rf->sc_dev;
 
-	dev->irq_ops->irdma_dis_irq(dev, msix_vec->idx);
+	if (!irdma_pci_unreachable(rf))
+		dev->irq_ops->irdma_dis_irq(dev, msix_vec->idx);
 	irq_update_affinity_hint(msix_vec->irq, NULL);
 	free_irq(msix_vec->irq, dev_id);
 	if (rf == dev_id) {
@@ -681,9 +692,16 @@ static void irdma_destroy_cqp(struct irdma_pci_f *rf)
 	struct irdma_cqp *cqp = &rf->cqp;
 	int status = 0;
 
-	status = irdma_sc_cqp_destroy(dev->cqp);
-	if (status)
-		ibdev_dbg(to_ibdev(dev), "ERR: Destroy CQP failed %d\n", status);
+	if (!irdma_latch_pci_unreachable(rf)) {
+		status = irdma_sc_cqp_destroy(dev->cqp);
+		if (status)
+			ibdev_dbg(to_ibdev(dev), "ERR: Destroy CQP failed %d\n",
+				  status);
+	} else if (dev->cqp->sdbuf.va) {
+		dma_free_coherent(dev->hw->device, dev->cqp->sdbuf.size,
+				  dev->cqp->sdbuf.va, dev->cqp->sdbuf.pa);
+		dev->cqp->sdbuf.va = NULL;
+	}
 
 	irdma_cleanup_pending_cqp_op(rf);
 	dma_free_coherent(dev->hw->device, cqp->sq.size, cqp->sq.va,
@@ -723,12 +741,12 @@ static void irdma_destroy_aeq(struct irdma_pci_f *rf)
 	int status = -EBUSY;
 
 	if (!rf->msix_shared) {
-		if (rf->sc_dev.privileged)
+		if (rf->sc_dev.privileged && !irdma_pci_unreachable(rf))
 			rf->sc_dev.irq_ops->irdma_cfg_aeq(&rf->sc_dev,
 							  rf->iw_msixtbl->idx, false);
 		irdma_destroy_irq(rf, rf->iw_msixtbl, rf);
 	}
-	if (rf->reset)
+	if (irdma_pci_unreachable(rf) || READ_ONCE(rf->reset))
 		goto exit;
 
 	aeq->sc_aeq.size = 0;
@@ -759,19 +777,22 @@ static void irdma_destroy_ceq(struct irdma_pci_f *rf, struct irdma_ceq *iwceq)
 	struct irdma_sc_dev *dev = &rf->sc_dev;
 	int status;
 
-	if (rf->reset)
+	if (irdma_pci_unreachable(rf) || READ_ONCE(rf->reset))
 		goto exit;
 
 	status = irdma_sc_ceq_destroy(&iwceq->sc_ceq, 0, 1);
 	if (status) {
+		irdma_latch_pci_unreachable(rf);
 		ibdev_dbg(to_ibdev(dev), "ERR: CEQ destroy command failed %d\n", status);
 		goto exit;
 	}
 
 	status = irdma_sc_cceq_destroy_done(&iwceq->sc_ceq);
-	if (status)
+	if (status) {
+		irdma_latch_pci_unreachable(rf);
 		ibdev_dbg(to_ibdev(dev), "ERR: CEQ destroy completion failed %d\n",
 			  status);
+	}
 exit:
 	dma_free_coherent(dev->hw->device, iwceq->mem.size, iwceq->mem.va,
 			  iwceq->mem.pa);
@@ -789,9 +810,11 @@ static void irdma_del_ceq_0(struct irdma_pci_f *rf)
 	struct irdma_ceq *iwceq = rf->ceqlist;
 	struct irdma_msix_vector *msix_vec;
 
+	irdma_latch_pci_unreachable(rf);
+
 	if (rf->msix_shared) {
 		msix_vec = &rf->iw_msixtbl[0];
-		if (rf->sc_dev.privileged)
+		if (rf->sc_dev.privileged && !irdma_pci_unreachable(rf))
 			rf->sc_dev.irq_ops->irdma_cfg_ceq(&rf->sc_dev,
 							  msix_vec->ceq_id,
 							  msix_vec->idx, false);
@@ -824,14 +847,17 @@ static void irdma_del_ceqs(struct irdma_pci_f *rf)
 	else
 		msix_vec = &rf->iw_msixtbl[2];
 
+	irdma_latch_pci_unreachable(rf);
+
 	for (i = 1; i < rf->ceqs_count; i++, msix_vec++, iwceq++) {
-		if (rf->sc_dev.privileged)
+		if (rf->sc_dev.privileged && !irdma_pci_unreachable(rf))
 			rf->sc_dev.irq_ops->irdma_cfg_ceq(&rf->sc_dev,
 							  msix_vec->ceq_id,
 							  msix_vec->idx, false);
 		irdma_destroy_irq(rf, msix_vec, iwceq);
-		irdma_cqp_ceq_cmd(&rf->sc_dev, &iwceq->sc_ceq,
-				  IRDMA_OP_CEQ_DESTROY);
+		if (!irdma_pci_unreachable(rf))
+			irdma_cqp_ceq_cmd(&rf->sc_dev, &iwceq->sc_ceq,
+					  IRDMA_OP_CEQ_DESTROY);
 		dma_free_coherent(rf->sc_dev.hw->device, iwceq->mem.size,
 				  iwceq->mem.va, iwceq->mem.pa);
 		iwceq->mem.va = NULL;
@@ -855,7 +881,7 @@ static void irdma_destroy_ccq(struct irdma_pci_f *rf)
 	if (rf->cqp_cmpl_wq)
 		destroy_workqueue(rf->cqp_cmpl_wq);
 
-	if (!rf->reset)
+	if (!irdma_latch_pci_unreachable(rf) && !READ_ONCE(rf->reset))
 		status = irdma_sc_ccq_destroy(dev->ccq, 0, true);
 	if (status)
 		ibdev_dbg(to_ibdev(dev), "ERR: CCQ destroy failed %d\n", status);
@@ -883,9 +909,11 @@ static void irdma_close_hmc_objects_type(struct irdma_sc_dev *dev,
 	info.rsrc_type = obj_type;
 	info.count = hmc_info->hmc_obj[obj_type].cnt;
 	info.privileged = privileged;
-	if (irdma_sc_del_hmc_obj(dev, &info, reset))
+	if (irdma_sc_del_hmc_obj(dev, &info, reset)) {
+		irdma_latch_pci_unreachable(dev_to_rf(dev));
 		ibdev_dbg(to_ibdev(dev), "ERR: del HMC obj of type %d failed\n",
 			  obj_type);
+	}
 }
 
 /**
@@ -900,12 +928,17 @@ static void irdma_del_hmc_objects(struct irdma_sc_dev *dev,
 				  struct irdma_hmc_info *hmc_info, bool privileged,
 				  bool reset, enum irdma_vers vers)
 {
+	struct irdma_pci_f *rf = dev_to_rf(dev);
 	unsigned int i;
+
+	irdma_latch_pci_unreachable(rf);
 
 	for (i = 0; i < IW_HMC_OBJ_TYPE_NUM; i++) {
 		if (dev->hmc_info->hmc_obj[iw_hmc_obj_types[i]].cnt)
 			irdma_close_hmc_objects_type(dev, iw_hmc_obj_types[i],
-						     hmc_info, privileged, reset);
+						     hmc_info, privileged,
+						     irdma_pci_unreachable(rf) ||
+						     reset);
 		if (vers == IRDMA_GEN_1 && i == IRDMA_HMC_IW_TIMER)
 			break;
 	}
@@ -1262,6 +1295,7 @@ static int irdma_cfg_ceq_vector(struct irdma_pci_f *rf, struct irdma_ceq *iwceq,
 		if (!status)
 			return 0;
 
+		irdma_latch_pci_unreachable(rf);
 		if (rf->msix_shared && !ceq_id)
 			irdma_destroy_irq(rf, msix_vec, rf);
 		else
@@ -1396,6 +1430,7 @@ static int irdma_setup_ceq_0(struct irdma_pci_f *rf)
 	iwceq->msix_idx = msix_vec->idx;
 	status = irdma_cfg_ceq_vector(rf, iwceq, 0, msix_vec);
 	if (status) {
+		irdma_latch_pci_unreachable(rf);
 		irdma_destroy_ceq(rf, iwceq);
 		goto exit;
 	}
@@ -1448,6 +1483,7 @@ static int irdma_setup_ceqs(struct irdma_pci_f *rf, u16 vsi_idx)
 		iwceq->msix_idx = msix_vec->idx;
 		status = irdma_cfg_ceq_vector(rf, iwceq, ceq_id, msix_vec);
 		if (status) {
+			irdma_latch_pci_unreachable(rf);
 			irdma_destroy_ceq(rf, iwceq);
 			goto del_ceqs;
 		}
@@ -1587,6 +1623,7 @@ static int irdma_setup_aeq(struct irdma_pci_f *rf)
 
 	status = irdma_cfg_aeq_vector(rf);
 	if (status) {
+		irdma_latch_pci_unreachable(rf);
 		irdma_destroy_aeq(rf);
 		return status;
 	}
@@ -1664,10 +1701,16 @@ void irdma_reinitialize_ieq(struct irdma_sc_vsi *vsi)
 	struct irdma_device *iwdev = vsi->back_vsi;
 	struct irdma_pci_f *rf = iwdev->rf;
 
+	if (irdma_latch_pci_unreachable(rf) || READ_ONCE(rf->reset))
+		return;
+
 	irdma_puda_dele_rsrc(vsi, IRDMA_PUDA_RSRC_TYPE_IEQ, false);
 	if (irdma_initialize_ieq(iwdev)) {
-		iwdev->rf->reset = true;
-		rf->gen_ops.request_reset(rf);
+		if (!irdma_latch_pci_unreachable(rf) &&
+		    !READ_ONCE(rf->reset)) {
+			WRITE_ONCE(rf->reset, true);
+			rf->gen_ops.request_reset(rf);
+		}
 	}
 }
 
@@ -1808,6 +1851,8 @@ void irdma_rt_deinit_hw(struct irdma_device *iwdev)
 {
 	ibdev_dbg(&iwdev->ibdev, "INIT: state = %d\n", iwdev->init_state);
 
+	irdma_latch_pci_unreachable(iwdev->rf);
+
 	switch (iwdev->init_state) {
 	case IP_ADDR_REGISTERED:
 		if (iwdev->rf->sc_dev.hw_attrs.uk_attrs.hw_rev == IRDMA_GEN_1)
@@ -1817,13 +1862,15 @@ void irdma_rt_deinit_hw(struct irdma_device *iwdev)
 	case IEQ_CREATED:
 		if (!iwdev->roce_mode)
 			irdma_puda_dele_rsrc(&iwdev->vsi, IRDMA_PUDA_RSRC_TYPE_IEQ,
-					     iwdev->rf->reset);
+					     irdma_pci_unreachable(iwdev->rf) ||
+					     READ_ONCE(iwdev->rf->reset));
 		fallthrough;
 	case ILQ_CREATED:
 		if (!iwdev->roce_mode)
 			irdma_puda_dele_rsrc(&iwdev->vsi,
 					     IRDMA_PUDA_RSRC_TYPE_ILQ,
-					     iwdev->rf->reset);
+					     irdma_pci_unreachable(iwdev->rf) ||
+					     READ_ONCE(iwdev->rf->reset));
 		break;
 	default:
 		ibdev_warn(&iwdev->ibdev, "bad init_state = %d\n", iwdev->init_state);
@@ -1832,6 +1879,7 @@ void irdma_rt_deinit_hw(struct irdma_device *iwdev)
 
 	irdma_cleanup_cm_core(&iwdev->cm_core);
 	if (iwdev->vsi.pestat) {
+		irdma_latch_pci_unreachable(iwdev->rf);
 		irdma_vsi_stats_free(&iwdev->vsi);
 		kfree(iwdev->vsi.pestat);
 	}
@@ -1898,6 +1946,7 @@ void irdma_ctrl_deinit_hw(struct irdma_pci_f *rf)
 	enum init_completion_state state = rf->init_state;
 
 	rf->init_state = INVALID_STATE;
+	irdma_latch_pci_unreachable(rf);
 
 	switch (state) {
 	case AEQ_CREATED:
@@ -1918,7 +1967,7 @@ void irdma_ctrl_deinit_hw(struct irdma_pci_f *rf)
 	case HW_RSRC_INITIALIZED:
 	case HMC_OBJS_CREATED:
 		irdma_del_hmc_objects(&rf->sc_dev, rf->sc_dev.hmc_info, true,
-				      rf->reset, rf->rdma_ver);
+				      READ_ONCE(rf->reset), rf->rdma_ver);
 		fallthrough;
 	case CQP_CREATED:
 		irdma_destroy_cqp(rf);
@@ -2234,6 +2283,9 @@ void irdma_cqp_ce_handler(struct irdma_pci_f *rf, struct irdma_sc_cq *cq)
 	unsigned long flags;
 	int ret;
 
+	if (irdma_pci_unreachable(rf))
+		return;
+
 	do {
 		memset(&info, 0, sizeof(info));
 		spin_lock_irqsave(&rf->cqp.compl_lock, flags);
@@ -2270,7 +2322,7 @@ void irdma_cqp_ce_handler(struct irdma_pci_f *rf, struct irdma_sc_cq *cq)
 		cqe_count++;
 	} while (1);
 
-	if (cqe_count) {
+	if (cqe_count && !irdma_pci_unreachable(rf)) {
 		irdma_process_bh(dev);
 		irdma_sc_ccq_arm(cq);
 	}
