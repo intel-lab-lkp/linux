@@ -162,9 +162,9 @@ static int comp_close(struct inode *inode, struct file *filp)
 	struct comp_channel *c = to_channel(inode->i_cdev);
 
 	mutex_lock(&c->io_mutex);
-	spin_lock(&c->unlink);
+	spin_lock_irq(&c->unlink);
 	c->access_ref = 0;
-	spin_unlock(&c->unlink);
+	spin_unlock_irq(&c->unlink);
 	if (c->dev) {
 		stop_channel(c);
 		mutex_unlock(&c->io_mutex);
@@ -329,9 +329,9 @@ static int comp_disconnect_channel(struct most_interface *iface, int channel_id)
 		return -EINVAL;
 
 	mutex_lock(&c->io_mutex);
-	spin_lock(&c->unlink);
+	spin_lock_irq(&c->unlink);
 	c->dev = NULL;
-	spin_unlock(&c->unlink);
+	spin_unlock_irq(&c->unlink);
 	destroy_cdev(c);
 	if (c->access_ref) {
 		stop_channel(c);
@@ -354,6 +354,7 @@ static int comp_disconnect_channel(struct most_interface *iface, int channel_id)
 static int comp_rx_completion(struct mbo *mbo)
 {
 	struct comp_channel *c;
+	unsigned long flags;
 
 	if (!mbo)
 		return -EINVAL;
@@ -362,13 +363,13 @@ static int comp_rx_completion(struct mbo *mbo)
 	if (!c)
 		return -EINVAL;
 
-	spin_lock(&c->unlink);
+	spin_lock_irqsave(&c->unlink, flags);
 	if (!c->access_ref || !c->dev) {
-		spin_unlock(&c->unlink);
+		spin_unlock_irqrestore(&c->unlink, flags);
 		return -ENODEV;
 	}
 	kfifo_in(&c->fifo, &mbo, 1);
-	spin_unlock(&c->unlink);
+	spin_unlock_irqrestore(&c->unlink, flags);
 #ifdef DEBUG_MESG
 	if (kfifo_is_full(&c->fifo))
 		dev_warn(c->dev, "Fifo is full\n");
