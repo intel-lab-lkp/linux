@@ -454,8 +454,12 @@ void nci_rsp_packet(struct nci_dev *ndev, struct sk_buff *skb)
 end:
 	kfree_skb(skb);
 
-	/* trigger the next cmd */
+		/* trigger the next cmd */
+	spin_lock_irq(&ndev->cmd_q.lock);
 	atomic_set(&ndev->cmd_cnt, 1);
-	if (!skb_queue_empty(&ndev->cmd_q))
+	if (!test_bit(NCI_DESTROYING, &ndev->flags) &&
+	    !skb_queue_empty(&ndev->cmd_q))
 		queue_work(ndev->cmd_wq, &ndev->cmd_work);
+	spin_unlock_irq(&ndev->cmd_q.lock);
+
 }
