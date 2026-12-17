@@ -272,28 +272,29 @@ int devm_cxl_add_nvdimm(struct device *host, struct cxl_port *port,
 	 * Take the cxl_nvb device lock to ensure that cxl_nvb driver is in a
 	 * consistent state. And the driver registers nvdimm_bus.
 	 */
-	guard(device)(cxl_nvb->port->uport_dev);
-	guard(device)(&cxl_nvb->dev);
-	if (!cxl_nvb->nvdimm_bus) {
-		rc = -ENODEV;
-		goto err_alloc;
+	scoped_guard(device, cxl_nvb->port->uport_dev) {
+		guard(device)(&cxl_nvb->dev);
+		if (!cxl_nvb->nvdimm_bus) {
+			rc = -ENODEV;
+			goto err_alloc;
+		}
+
+		cxl_nvd = cxl_nvdimm_alloc(cxl_nvb, cxlmd);
+		if (IS_ERR(cxl_nvd)) {
+			rc = PTR_ERR(cxl_nvd);
+			goto err_alloc;
+		}
+		cxlmd->cxl_nvb = cxl_nvb;
+
+		dev = &cxl_nvd->dev;
+		rc = dev_set_name(dev, "pmem%d", cxlmd->id);
+		if (rc)
+			goto err;
+
+		rc = device_add(dev);
+		if (rc)
+			goto err;
 	}
-
-	cxl_nvd = cxl_nvdimm_alloc(cxl_nvb, cxlmd);
-	if (IS_ERR(cxl_nvd)) {
-		rc = PTR_ERR(cxl_nvd);
-		goto err_alloc;
-	}
-	cxlmd->cxl_nvb = cxl_nvb;
-
-	dev = &cxl_nvd->dev;
-	rc = dev_set_name(dev, "pmem%d", cxlmd->id);
-	if (rc)
-		goto err;
-
-	rc = device_add(dev);
-	if (rc)
-		goto err;
 
 	dev_dbg(host, "register %s\n", dev_name(dev));
 
