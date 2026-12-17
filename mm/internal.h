@@ -189,6 +189,71 @@ static inline bool folio_longterm_pin_forbidden(struct folio *folio)
 }
 
 /*
+ * Write-fault helpers for anon base pages on a POLICY_WRITE_FENCE node.
+ * Such pages map read-only and a write must COW-promote them off-node.
+ */
+
+/**
+ * folio_must_cow() - must a write to this anon folio COW instead of reuse?
+ * @folio: the anon folio a write faults on
+ *
+ * Covers KSM pages and folios on a write-fenced node.  KSM-specific sites
+ * such as rmap, swapin and migration still need their own folio_test_ksm().
+ */
+static inline bool folio_must_cow(struct folio *folio)
+{
+	return folio_test_ksm(folio) || node_write_fenced(folio_nid(folio));
+}
+
+/*
+ * Resolve rmap flags for a folio re-installed after migration.  A
+ * write-fenced folio stays non-exclusive, so it maps read-only and a
+ * later write COW-promotes it off-node.
+ */
+static inline rmap_t migration_remap_rmap_flags(struct folio *folio,
+						bool was_read)
+{
+	if (folio_test_anon(folio) && !was_read &&
+	    !node_write_fenced(folio_nid(folio)))
+		return RMAP_EXCLUSIVE;
+	return RMAP_NONE;
+}
+
+static inline bool migration_remap_writable(struct folio *folio, bool was_write,
+					    rmap_t rmap_flags)
+{
+	if (!was_write)
+		return false;
+	/*
+	 * Anon writability requires exclusive ownership.  A fenced folio
+	 * stays non-exclusive, so it re-installs read-only.
+	 */
+	return !folio_test_anon(folio) || (rmap_flags & RMAP_EXCLUSIVE);
+}
+
+/**
+ * node_placement_check() - may @folio be migrated onto node @nid?
+ * @nid: the node the folio would be placed on
+ * @folio: the folio being migrated
+ *
+ * Checked at the migration commit point, while the source folio is locked.
+ */
+static inline bool node_placement_check(int nid, struct folio *folio)
+{
+	/*
+	 * A write-fenced node accepts anon base pages only.  File and
+	 * shmem folios have shared write paths, hugetlb has its own fault
+	 * path, and large anon folios would need PMD-level fence machinery.
+	 */
+	if (node_write_fenced(nid))
+		return folio_test_anon(folio) && !folio_test_hugetlb(folio) &&
+		       !folio_test_large(folio);
+
+	/* add a block per placement-relevant POLICY */
+	return true;
+}
+
+/*
  * Maintains state across a page table move. The operation assumes both source
  * and destination VMAs already exist and are specified by the user.
  *

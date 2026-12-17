@@ -21,6 +21,10 @@ struct pglist_data;
 #define NODE_PRIVATE_CAP_NUMA_BALANCING	(1UL << 4)	/* allow NUMA balancing */
 #define NODE_PRIVATE_CAP_LTPIN		(1UL << 5)	/* allow GUP pins */
 
+/* POLICY bits share caps; CAPs grow from the low end, POLICYs from here. */
+/* anon base pages map read-only; a write must COW-promote off-node */
+#define NODE_PRIVATE_POLICY_WRITE_FENCE	(1UL << (BITS_PER_LONG - 1))
+
 /**
  * struct node_private - Per-node container for N_MEMORY_PRIVATE nodes
  *
@@ -301,6 +305,21 @@ static inline bool node_allows_ltpin(int nid)
 	return ret;
 }
 
+/* Must a write to an anon base page COW-promote? */
+static inline bool node_write_fenced(int nid)
+{
+	struct node_private *np;
+	bool ret;
+
+	if (!node_state(nid, N_MEMORY_PRIVATE))
+		return false;
+	rcu_read_lock();
+	np = rcu_dereference(NODE_DATA(nid)->node_private);
+	ret = np && (np->caps & NODE_PRIVATE_POLICY_WRITE_FENCE);
+	rcu_read_unlock();
+	return ret;
+}
+
 #else /* !CONFIG_NUMA */
 
 static inline bool folio_is_private_node(struct folio *folio)
@@ -366,6 +385,11 @@ static inline bool node_allows_numa_balancing(int nid)
 static inline bool node_allows_ltpin(int nid)
 {
 	return true;
+}
+
+static inline bool node_write_fenced(int nid)
+{
+	return false;
 }
 
 #endif /* CONFIG_NUMA */

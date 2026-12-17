@@ -4367,6 +4367,15 @@ static vm_fault_t do_wp_page(struct vm_fault *vmf)
 		folio = page_folio(vmf->page);
 
 	/*
+	 * A fenced anon page must never be exclusive here: the reuse gate
+	 * would map it writable in place.  folio_test_anon() is required
+	 * because PageAnonExclusive() VM_BUG_ONs on a file folio.
+	 */
+	VM_WARN_ON_FOLIO(folio && folio_test_anon(folio) &&
+			 node_write_fenced(folio_nid(folio)) &&
+			 PageAnonExclusive(vmf->page), folio);
+
+	/*
 	 * Shared mapping: we are guaranteed to have VM_WRITE and
 	 * FAULT_FLAG_WRITE set at this point.
 	 */
@@ -4390,9 +4399,9 @@ static vm_fault_t do_wp_page(struct vm_fault *vmf)
 	 * is impossible. We might miss VM_WRITE for FOLL_FORCE handling.
 	 *
 	 * If we encounter a page that is marked exclusive, we must reuse
-	 * the page without further checks.
+	 * the page without further checks, unless it must COW on write.
 	 */
-	if (folio && folio_test_anon(folio) &&
+	if (folio && folio_test_anon(folio) && !folio_must_cow(folio) &&
 	    (PageAnonExclusive(vmf->page) || wp_can_reuse_anon_folio(folio, vma))) {
 		if (!PageAnonExclusive(vmf->page))
 			SetPageAnonExclusive(vmf->page);
@@ -5646,6 +5655,7 @@ void set_pte_range(struct vm_fault *vmf, struct folio *folio,
 	struct vm_area_struct *vma = vmf->vma;
 	bool write = vmf->flags & FAULT_FLAG_WRITE;
 	bool prefault = !in_range(vmf->address, addr, nr * PAGE_SIZE);
+	bool wrfence = node_write_fenced(folio_nid(folio));
 	pte_t entry;
 
 	flush_icache_pages(vma, page, nr);
@@ -5656,10 +5666,17 @@ void set_pte_range(struct vm_fault *vmf, struct folio *folio,
 	else
 		entry = pte_sw_mkyoung(entry);
 
-	if (write)
+	if (write && !wrfence)
 		entry = maybe_mkwrite(pte_mkdirty(entry), vma);
 	else if (pte_write(entry) && folio_test_dirty(folio))
 		entry = pte_mkdirty(entry);
+
+	/*
+	 * Fenced base page: map it read-only so a write faults and
+	 * promotes it off-node, even if vm_page_prot carries write.
+	 */
+	if (unlikely(wrfence))
+		entry = pte_wrprotect(entry);
 	if (unlikely(vmf_orig_pte_uffd_wp(vmf)))
 		entry = pte_mkuffd(entry);
 	/* copy-on-write page */

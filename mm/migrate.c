@@ -398,7 +398,12 @@ static bool remove_migration_pte(struct folio *folio,
 		else
 			pte = pte_clear_soft_dirty(pte);
 
-		if (softleaf_is_migration_write(entry))
+		rmap_flags = migration_remap_rmap_flags(folio,
+							softleaf_is_migration_read(entry));
+
+		if (migration_remap_writable(folio,
+					     softleaf_is_migration_write(entry),
+					     rmap_flags))
 			pte = pte_mkwrite(pte, vma);
 		else if (pte_swp_uffd(old_pte))
 			pte = pte_mkuffd(pte);
@@ -406,9 +411,6 @@ static bool remove_migration_pte(struct folio *folio,
 		/* See do_swap_page(): restore PAGE_NONE for RWP */
 		if (pte_swp_uffd(old_pte) && userfaultfd_rwp(vma))
 			pte = pte_modify(pte, PAGE_NONE);
-
-		if (folio_test_anon(folio) && !softleaf_is_migration_read(entry))
-			rmap_flags |= RMAP_EXCLUSIVE;
 
 		if (unlikely(is_device_private_page(new))) {
 			if (pte_write(pte))
@@ -589,6 +591,13 @@ static int __folio_migrate_mapping(struct address_space *mapping,
 	struct zone *oldzone, *newzone;
 	int dirty;
 	long nr = folio_nr_pages(folio);
+
+	/*
+	 * Refuse a destination whose policy rejects the folio.  The source
+	 * folio is locked and about to be frozen, so the test is stable.
+	 */
+	if (!node_placement_check(folio_nid(newfolio), folio))
+		return -EBUSY;
 
 	if (!mapping) {
 		/* Take off deferred split queue while frozen and memcg set */

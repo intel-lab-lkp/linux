@@ -588,6 +588,12 @@ int cxl_cram_node_register(struct cxl_cram_ctx *ctx,
 	 */
 	ctx->np.owner = ctx;
 	ctx->np.caps = CRAM_NP_CAPS;
+	/*
+	 * WRITE_CONTROLLED pages are written once by migration and then
+	 * mapped read-only; a user write COW-promotes off-node.
+	 */
+	if (provision == CRAM_PROV_WRITE_CONTROLLED)
+		ctx->np.caps |= NODE_PRIVATE_POLICY_WRITE_FENCE;
 	ctx->np.allow_placement = cram_np_allow_placement;
 	ctx->np.placement_done = cram_np_placement_done;
 	ctx->np.wralloc_reserve = cram_np_wralloc_reserve;

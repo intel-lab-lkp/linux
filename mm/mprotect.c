@@ -71,9 +71,12 @@ static bool can_change_private_pte_writable(struct vm_area_struct *vma,
 	 * exclusive anonymous pages, because we know that our
 	 * write-fault handler similarly would map them writable without
 	 * any additional checks while holding the PT lock.
+	 *
+	 * A fenced page stays read-only; guard it explicitly.
 	 */
 	page = vm_normal_page(vma, addr, pte);
-	return page && PageAnon(page) && PageAnonExclusive(page);
+	return page && PageAnon(page) && PageAnonExclusive(page) &&
+	       !node_write_fenced(page_to_nid(page));
 }
 
 static bool can_change_shared_pte_writable(struct vm_area_struct *vma,
@@ -202,7 +205,7 @@ static __always_inline void set_write_prot_commit_flush_ptes(struct vm_area_stru
 	}
 
 	set_write = maybe_change_pte_writable(vma, ptent) &&
-		    (folio && folio_test_anon(folio));
+		    (folio && folio_test_anon(folio) && !folio_must_cow(folio));
 	if (!set_write) {
 		prot_commit_flush_ptes(vma, addr, ptep, oldpte, ptent, nr_ptes,
 				       /* idx = */ 0, set_write, tlb);
@@ -305,6 +308,13 @@ static __always_inline void change_present_ptes(struct mmu_gather *tlb,
 	 */
 	if (userfaultfd_rwp(vma) && pte_uffd(ptent))
 		ptent = pte_modify(ptent, PAGE_NONE);
+
+	/*
+	 * pte_modify() can carry write here without consulting the gates
+	 * above.  Keep a fenced page read-only, as set_pte_range() does.
+	 */
+	if (folio && node_write_fenced(folio_nid(folio)))
+		ptent = pte_wrprotect(ptent);
 
 	/*
 	 * In some writable, shared mappings, we might want
