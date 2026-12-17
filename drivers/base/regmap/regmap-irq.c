@@ -663,15 +663,50 @@ static int regmap_irq_create_domain(struct fwnode_handle *fwnode, int irq_base,
 		.host_data = d,
 		.name_suffix = chip->domain_suffix,
 	};
+	struct irq_domain *domain;
 
-	d->domain = irq_domain_instantiate(&info);
-	if (IS_ERR(d->domain)) {
+	domain = irq_domain_instantiate(&info);
+	if (IS_ERR(domain)) {
 		dev_err(d->map->dev, "Failed to create IRQ domain\n");
-		return PTR_ERR(d->domain);
+		return PTR_ERR(domain);
 	}
+
+	d->domain = domain;
 
 	return 0;
 }
+
+static void regmap_irq_chip_data_release(struct regmap_irq_chip_data *d)
+{
+	int i;
+
+	if (!d)
+		return;
+
+	if (d->domain)
+		irq_domain_remove(d->domain);
+
+	kfree(d->type_buf);
+	kfree(d->type_buf_def);
+	kfree(d->wake_buf);
+	kfree(d->mask_buf_def);
+	kfree(d->mask_buf);
+	kfree(d->main_status_buf);
+	kfree(d->status_buf);
+	kfree(d->prev_status_buf);
+	kfree(d->status_reg_buf);
+	if (d->config_buf) {
+		for (i = 0; i < d->chip->num_config_bases; i++)
+			kfree(d->config_buf[i]);
+		kfree(d->config_buf);
+	}
+	mutex_destroy(&d->lock);
+	lockdep_unregister_key(&d->lock_key);
+	kfree(d);
+}
+
+DEFINE_FREE(regmap_irq_chip_data_release, struct regmap_irq_chip_data *,
+	    regmap_irq_chip_data_release(_T));
 
 
 /**
@@ -697,9 +732,8 @@ int regmap_add_irq_chip_fwnode(struct fwnode_handle *fwnode,
 			       const struct regmap_irq_chip *chip,
 			       struct regmap_irq_chip_data **data)
 {
-	struct regmap_irq_chip_data *d;
 	int i;
-	int ret = -ENOMEM;
+	int ret;
 	u32 reg;
 
 	if (chip->num_regs <= 0)
@@ -728,51 +762,62 @@ int regmap_add_irq_chip_fwnode(struct fwnode_handle *fwnode,
 		}
 	}
 
-	d = kzalloc_obj(*d);
+	struct regmap_irq_chip_data *d __free(regmap_irq_chip_data_release) =
+		kzalloc_obj(*d);
 	if (!d)
 		return -ENOMEM;
+
+	d->chip = chip;
+
+	/*
+	 * If one regmap-irq is the parent of another then we'll try
+	 * to lock the child with the parent locked, use an explicit
+	 * lock_key so lockdep can figure out what's going on.
+	 */
+	lockdep_register_key(&d->lock_key);
+	mutex_init_with_key(&d->lock, &d->lock_key);
 
 	if (chip->num_main_regs) {
 		d->main_status_buf = kzalloc_objs(*d->main_status_buf,
 						  chip->num_main_regs);
 
 		if (!d->main_status_buf)
-			goto err_alloc;
+			return -ENOMEM;
 	}
 
 	d->status_buf = kzalloc_objs(*d->status_buf, chip->num_regs);
 	if (!d->status_buf)
-		goto err_alloc;
+		return -ENOMEM;
 
 	if (chip->status_is_level) {
 		d->prev_status_buf = kzalloc_objs(*d->prev_status_buf,
 						  chip->num_regs);
 		if (!d->prev_status_buf)
-			goto err_alloc;
+			return -ENOMEM;
 	}
 
 	d->mask_buf = kzalloc_objs(*d->mask_buf, chip->num_regs);
 	if (!d->mask_buf)
-		goto err_alloc;
+		return -ENOMEM;
 
 	d->mask_buf_def = kzalloc_objs(*d->mask_buf_def, chip->num_regs);
 	if (!d->mask_buf_def)
-		goto err_alloc;
+		return -ENOMEM;
 
 	if (chip->wake_base) {
 		d->wake_buf = kzalloc_objs(*d->wake_buf, chip->num_regs);
 		if (!d->wake_buf)
-			goto err_alloc;
+			return -ENOMEM;
 	}
 
 	if (chip->type_in_mask) {
 		d->type_buf_def = kzalloc_objs(*d->type_buf_def, chip->num_regs);
 		if (!d->type_buf_def)
-			goto err_alloc;
+			return -ENOMEM;
 
 		d->type_buf = kzalloc_objs(*d->type_buf, chip->num_regs);
 		if (!d->type_buf)
-			goto err_alloc;
+			return -ENOMEM;
 	}
 
 	if (chip->num_config_bases && chip->num_config_regs) {
@@ -782,13 +827,13 @@ int regmap_add_irq_chip_fwnode(struct fwnode_handle *fwnode,
 		d->config_buf = kzalloc_objs(*d->config_buf,
 					     chip->num_config_bases);
 		if (!d->config_buf)
-			goto err_alloc;
+			return -ENOMEM;
 
 		for (i = 0; i < chip->num_config_bases; i++) {
 			d->config_buf[i] = kzalloc_objs(**d->config_buf,
 							chip->num_config_regs);
 			if (!d->config_buf[i])
-				goto err_alloc;
+				return -ENOMEM;
 		}
 	}
 
@@ -796,7 +841,6 @@ int regmap_add_irq_chip_fwnode(struct fwnode_handle *fwnode,
 	d->irq_chip.name = chip->name;
 	d->irq = irq;
 	d->map = map;
-	d->chip = chip;
 	d->irq_base = irq_base;
 
 	if (chip->irq_reg_stride)
@@ -814,16 +858,8 @@ int regmap_add_irq_chip_fwnode(struct fwnode_handle *fwnode,
 						  map->format.val_bytes,
 						  GFP_KERNEL);
 		if (!d->status_reg_buf)
-			goto err_alloc;
+			return -ENOMEM;
 	}
-
-	/*
-	 * If one regmap-irq is the parent of another then we'll try
-	 * to lock the child with the parent locked, use an explicit
-	 * lock_key so lockdep can figure out what's going on.
-	 */
-	lockdep_register_key(&d->lock_key);
-	mutex_init_with_key(&d->lock, &d->lock_key);
 
 	for (i = 0; i < chip->num_irqs; i++)
 		d->mask_buf_def[chip->irqs[i].reg_offset / map->reg_stride]
@@ -838,7 +874,7 @@ int regmap_add_irq_chip_fwnode(struct fwnode_handle *fwnode,
 						     d->mask_buf[i],
 						     chip->irq_drv_data);
 			if (ret)
-				goto err_mutex;
+				return ret;
 		}
 
 		if (chip->mask_base && !chip->handle_mask_sync) {
@@ -849,7 +885,7 @@ int regmap_add_irq_chip_fwnode(struct fwnode_handle *fwnode,
 			if (ret) {
 				dev_err(map->dev, "Failed to set masks in 0x%x: %d\n",
 					reg, ret);
-				goto err_mutex;
+				return ret;
 			}
 		}
 
@@ -860,7 +896,7 @@ int regmap_add_irq_chip_fwnode(struct fwnode_handle *fwnode,
 			if (ret) {
 				dev_err(map->dev, "Failed to set masks in 0x%x: %d\n",
 					reg, ret);
-				goto err_mutex;
+				return ret;
 			}
 		}
 
@@ -877,7 +913,7 @@ int regmap_add_irq_chip_fwnode(struct fwnode_handle *fwnode,
 			if (ret != 0) {
 				dev_err(map->dev, "Failed to read IRQ status: %d\n",
 					ret);
-				goto err_mutex;
+				return ret;
 			}
 		}
 
@@ -901,7 +937,7 @@ int regmap_add_irq_chip_fwnode(struct fwnode_handle *fwnode,
 			if (ret != 0) {
 				dev_err(map->dev, "Failed to ack 0x%x: %d\n",
 					reg, ret);
-				goto err_mutex;
+				return ret;
 			}
 		}
 	}
@@ -923,7 +959,7 @@ int regmap_add_irq_chip_fwnode(struct fwnode_handle *fwnode,
 			if (ret != 0) {
 				dev_err(map->dev, "Failed to set masks in 0x%x: %d\n",
 					reg, ret);
-				goto err_mutex;
+				return ret;
 			}
 		}
 	}
@@ -932,7 +968,7 @@ int regmap_add_irq_chip_fwnode(struct fwnode_handle *fwnode,
 	if (chip->status_is_level) {
 		ret = read_irq_data(d);
 		if (ret < 0)
-			goto err_mutex;
+			return ret;
 
 		memcpy(d->prev_status_buf, d->status_buf,
 		       array_size(d->chip->num_regs, sizeof(d->prev_status_buf[0])));
@@ -940,7 +976,7 @@ int regmap_add_irq_chip_fwnode(struct fwnode_handle *fwnode,
 
 	ret = regmap_irq_create_domain(fwnode, irq_base, chip, d);
 	if (ret)
-		goto err_mutex;
+		return ret;
 
 	ret = request_threaded_irq(irq, NULL, regmap_irq_thread,
 				   irq_flags | IRQF_ONESHOT,
@@ -948,35 +984,12 @@ int regmap_add_irq_chip_fwnode(struct fwnode_handle *fwnode,
 	if (ret != 0) {
 		dev_err(map->dev, "Failed to request IRQ %d for %s: %d\n",
 			irq, chip->name, ret);
-		goto err_domain;
+		return ret;
 	}
 
-	*data = d;
+	*data = no_free_ptr(d);
 
 	return 0;
-
-err_domain:
-	irq_domain_remove(d->domain);
-err_mutex:
-	mutex_destroy(&d->lock);
-	lockdep_unregister_key(&d->lock_key);
-err_alloc:
-	kfree(d->type_buf);
-	kfree(d->type_buf_def);
-	kfree(d->wake_buf);
-	kfree(d->mask_buf_def);
-	kfree(d->mask_buf);
-	kfree(d->main_status_buf);
-	kfree(d->status_buf);
-	kfree(d->prev_status_buf);
-	kfree(d->status_reg_buf);
-	if (d->config_buf) {
-		for (i = 0; i < chip->num_config_bases; i++)
-			kfree(d->config_buf[i]);
-		kfree(d->config_buf);
-	}
-	kfree(d);
-	return ret;
 }
 EXPORT_SYMBOL_GPL(regmap_add_irq_chip_fwnode);
 
@@ -1015,7 +1028,7 @@ EXPORT_SYMBOL_GPL(regmap_add_irq_chip);
 void regmap_del_irq_chip(int irq, struct regmap_irq_chip_data *d)
 {
 	unsigned int virq;
-	int i, hwirq;
+	int hwirq;
 
 	if (!d)
 		return;
@@ -1037,24 +1050,7 @@ void regmap_del_irq_chip(int irq, struct regmap_irq_chip_data *d)
 			irq_dispose_mapping(virq);
 	}
 
-	irq_domain_remove(d->domain);
-	kfree(d->type_buf);
-	kfree(d->type_buf_def);
-	kfree(d->wake_buf);
-	kfree(d->mask_buf_def);
-	kfree(d->mask_buf);
-	kfree(d->main_status_buf);
-	kfree(d->status_reg_buf);
-	kfree(d->status_buf);
-	kfree(d->prev_status_buf);
-	if (d->config_buf) {
-		for (i = 0; i < d->chip->num_config_bases; i++)
-			kfree(d->config_buf[i]);
-		kfree(d->config_buf);
-	}
-	mutex_destroy(&d->lock);
-	lockdep_unregister_key(&d->lock_key);
-	kfree(d);
+	regmap_irq_chip_data_release(d);
 }
 EXPORT_SYMBOL_GPL(regmap_del_irq_chip);
 
