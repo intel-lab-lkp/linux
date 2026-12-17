@@ -769,7 +769,7 @@ error:
 	return ret;
 }
 
-static int f81604_start(struct net_device *netdev)
+static int f81604_start(struct net_device *netdev, bool register_urbs)
 {
 	struct f81604_port_priv *priv = netdev_priv(netdev);
 	int ret;
@@ -819,13 +819,18 @@ static int f81604_start(struct net_device *netdev)
 	if (ret)
 		return ret;
 
-	ret = f81604_register_urbs(priv);
-	if (ret)
-		return ret;
+	if (register_urbs) {
+		ret = f81604_register_urbs(priv);
+		if (ret)
+			return ret;
+	}
 
 	ret = f81604_set_normal_mode(priv);
 	if (ret) {
-		f81604_unregister_urbs(priv);
+		if (register_urbs) {
+			f81604_unregister_urbs(priv);
+			cancel_work_sync(&priv->clear_reg_work);
+		}
 		return ret;
 	}
 
@@ -872,7 +877,7 @@ static int f81604_set_mode(struct net_device *netdev, enum can_mode mode)
 
 	switch (mode) {
 	case CAN_MODE_START:
-		ret = f81604_start(netdev);
+		ret = f81604_start(netdev, false);
 		if (!ret && netif_queue_stopped(netdev))
 			netif_wake_queue(netdev);
 		break;
@@ -1056,7 +1061,7 @@ static int f81604_open(struct net_device *netdev)
 	if (ret)
 		return ret;
 
-	ret = f81604_start(netdev);
+	ret = f81604_start(netdev, true);
 	if (ret) {
 		if (ret == -ENODEV)
 			netif_device_detach(netdev);
