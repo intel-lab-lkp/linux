@@ -40,6 +40,7 @@
 #include <linux/rhashtable.h>
 #include <linux/refcount.h>
 #include <linux/completion.h>
+#include <linux/bitfield.h>
 #include <net/arp.h>
 #include <net/bareudp.h>
 #include <net/bonding.h>
@@ -75,6 +76,8 @@
 
 #define MLX5E_TC_TABLE_NUM_GROUPS 4
 #define MLX5E_TC_TABLE_MAX_GROUP_SIZE BIT(18)
+/* The version leads the first word of the GTP-U header */
+#define MLX5E_GTPU_DW_0_VERSION GENMASK(31, 29)
 
 struct mlx5e_tc_table {
 	/* Protects the dynamic assignment of the t parameter
@@ -2744,6 +2747,7 @@ static int __parse_cls_flower(struct mlx5e_priv *priv,
 	      BIT_ULL(FLOW_DISSECTOR_KEY_ETH_ADDRS) |
 	      BIT_ULL(FLOW_DISSECTOR_KEY_VLAN) |
 	      BIT_ULL(FLOW_DISSECTOR_KEY_CVLAN) |
+	      BIT_ULL(FLOW_DISSECTOR_KEY_GTPU) |
 	      BIT_ULL(FLOW_DISSECTOR_KEY_IPV4_ADDRS) |
 	      BIT_ULL(FLOW_DISSECTOR_KEY_IPV6_ADDRS) |
 	      BIT_ULL(FLOW_DISSECTOR_KEY_PORTS) |
@@ -3147,6 +3151,35 @@ static int __parse_cls_flower(struct mlx5e_priv *priv,
 			*match_level = MLX5_MATCH_L4;
 			spec->match_criteria_enable |= MLX5_MATCH_MISC_PARAMETERS_3;
 		}
+	}
+	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_GTPU)) {
+		u32 parsers = MLX5_CAP_GEN(priv->mdev, flex_parser_protocols);
+		struct flow_match_gtpu match;
+
+		if (mlx5e_is_eswitch_flow(flow)) {
+			NL_SET_ERR_MSG_MOD(extack,
+					   "Matching on GTP-U TEID is only supported in NIC flows");
+			return -EOPNOTSUPP;
+		}
+		if (!(parsers & MLX5_FLEX_PARSER_GTPU_DW_0_ENABLED) ||
+		    !(parsers & MLX5_FLEX_PARSER_GTPU_TEID_ENABLED)) {
+			NL_SET_ERR_MSG_MOD(extack,
+					   "Matching on GTP-U TEID is not supported");
+			return -EOPNOTSUPP;
+		}
+
+		flow_rule_match_gtpu(rule, &match);
+		MLX5_SET(fte_match_set_misc3, misc_c_3, gtpu_dw_0,
+			 FIELD_PREP(MLX5E_GTPU_DW_0_VERSION,
+				    match.mask->version));
+		MLX5_SET(fte_match_set_misc3, misc_v_3, gtpu_dw_0,
+			 FIELD_PREP(MLX5E_GTPU_DW_0_VERSION,
+				    match.key->version));
+		MLX5_SET(fte_match_set_misc3, misc_c_3, gtpu_teid,
+			 be32_to_cpu(match.mask->teid));
+		MLX5_SET(fte_match_set_misc3, misc_v_3, gtpu_teid,
+			 be32_to_cpu(match.key->teid));
+		spec->match_criteria_enable |= MLX5_MATCH_MISC_PARAMETERS_3;
 	}
 	/* Currently supported only for MPLS over UDP */
 	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_MPLS) &&
