@@ -24,6 +24,7 @@ vp_modern_map_capability(struct virtio_pci_modern_device *mdev, int off,
 			 size_t *len, resource_size_t *pa)
 {
 	struct pci_dev *dev = mdev->pci_dev;
+	resource_size_t remaining;
 	u8 bar;
 	u32 offset, length;
 	void __iomem *p;
@@ -78,9 +79,6 @@ vp_modern_map_capability(struct virtio_pci_modern_device *mdev, int off,
 	if (length > size)
 		length = size;
 
-	if (len)
-		*len = length;
-
 	if (minlen + offset < minlen ||
 	    minlen + offset > pci_resource_len(dev, bar)) {
 		dev_err(&dev->dev,
@@ -90,6 +88,14 @@ vp_modern_map_capability(struct virtio_pci_modern_device *mdev, int off,
 			bar, (unsigned long)pci_resource_len(dev, bar));
 		return NULL;
 	}
+
+	/* pci_iomap_range() maps no further than the end of the BAR. */
+	remaining = pci_resource_len(dev, bar) - offset;
+	if (length > remaining)
+		length = remaining;
+
+	if (len)
+		*len = length;
 
 	p = pci_iomap_range(dev, bar, offset, length);
 	if (!p)
