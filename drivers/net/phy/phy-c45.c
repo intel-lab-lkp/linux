@@ -1445,6 +1445,60 @@ int genphy_c45_fast_retrain(struct phy_device *phydev, bool enable)
 EXPORT_SYMBOL_GPL(genphy_c45_fast_retrain);
 
 /**
+ * genphy_c45_pma_test_mode - configure the 10GBASE-T PMA test mode
+ * @phydev: target phy_device struct
+ * @test_mode: test mode selector, optionally OR'ed with a transmitter
+ *             test frequency selector
+ *
+ * Program register 1.132. Bits 15:13 select Normal or one of Test Mode
+ * 1..7; bits 12:10 select the dual-tone pair transmitted in Test Mode 4.
+ *
+ * @test_mode must be one of the MDIO_PMA_10GBT_TESTMODE_* values. For
+ * modes other than Test Mode 4, bits 12:10 are left unchanged. Test
+ * Mode 4 requires a valid frequency selector to be OR'ed in, using one
+ * of MDIO_PMA_10GBT_TESTFREQ_DUAL_TONE_1..5; the reserved encodings
+ * 000, 011 and 111 are rejected.
+ *
+ * Return: 0 on success, -EINVAL for an invalid mode or frequency
+ * selector, or a negative error code on register access failure.
+ */
+int genphy_c45_pma_test_mode(struct phy_device *phydev, u16 test_mode)
+{
+	u16 mode = test_mode & MDIO_PMA_10GBT_TESTMODE_MASK;
+	u16 freq = test_mode & MDIO_PMA_10GBT_TESTFREQ_MASK;
+	u16 mask = MDIO_PMA_10GBT_TESTMODE_MASK;
+	u16 val;
+
+	/* Reject bits outside the two supported fields. */
+	if (test_mode & ~(MDIO_PMA_10GBT_TESTMODE_MASK |
+			  MDIO_PMA_10GBT_TESTFREQ_MASK))
+		return -EINVAL;
+
+	if (mode == MDIO_PMA_10GBT_TESTMODE_4) {
+		/* Validate that freq is a legal dual-tone encoding */
+		switch (freq) {
+		case MDIO_PMA_10GBT_TESTFREQ_DUAL_TONE_1:
+		case MDIO_PMA_10GBT_TESTFREQ_DUAL_TONE_2:
+		case MDIO_PMA_10GBT_TESTFREQ_DUAL_TONE_3:
+		case MDIO_PMA_10GBT_TESTFREQ_DUAL_TONE_4:
+		case MDIO_PMA_10GBT_TESTFREQ_DUAL_TONE_5:
+			mask |= MDIO_PMA_10GBT_TESTFREQ_MASK;
+			break;
+		default:
+			return -EINVAL;
+		}
+	} else if (freq) {
+		return -EINVAL;
+	}
+
+	val = mode | freq;
+
+	return phy_modify_mmd(phydev, MDIO_MMD_PMAPMD, MDIO_PMA_10GBT_TESTMODE,
+			      mask, val);
+}
+EXPORT_SYMBOL_GPL(genphy_c45_pma_test_mode);
+
+/**
  * genphy_c45_plca_get_cfg - get PLCA configuration from standard registers
  * @phydev: target phy_device struct
  * @plca_cfg: output structure to store the PLCA configuration
