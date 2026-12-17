@@ -59,6 +59,7 @@ static int __init livepatch_mod_init(void)
 			funcs[j].old_name   = funcs_ext[j].old_name;
 			funcs[j].new_func   = funcs_ext[j].new_func;
 			funcs[j].old_sympos = funcs_ext[j].sympos;
+			funcs[j].stack_only = funcs_ext[j].stack_only;
 		}
 
 		obj->name = obj_ext->name;
