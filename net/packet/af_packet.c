@@ -2379,6 +2379,7 @@ static int tpacket_rcv(struct sk_buff *skb, struct net_device *dev,
 			snaplen = po->rx_ring.frame_size - macoff;
 			if ((int)snaplen < 0) {
 				snaplen = 0;
+				macoff = po->rx_ring.frame_size;
 				vnet_hdr_sz = 0;
 			}
 		}
