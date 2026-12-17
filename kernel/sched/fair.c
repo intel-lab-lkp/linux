@@ -4482,9 +4482,13 @@ retry_pids:
 		 * Do not scan the VMA if a task has not accessed it, unless no other
 		 * VMA candidate exists. If a scan is already in-progress, finish it,
 		 * but track continuation separately from starting a new one.
+		 *
+		 * The PID filter must not gate promotion. Tiering-only scans are
+		 * promotion-only, so do not apply it to them.
 		 */
 		placement_due = vma_needs_placement_scan(vma);
-		pid_scan_allowed = vma_pids_forced || placement_due;
+		pid_scan_allowed = (tiering && !balancing) || vma_pids_forced ||
+				   placement_due;
 
 		if (!pid_scan_allowed) {
 			if (scan_started) {
