@@ -272,9 +272,11 @@ struct efx_ptp_rxfilter {
  * @phc_lock: Serializes PHC commands and synchronization, and protects
  *	      @current_adjfreq
  * @phc_clock_info: Registration structure for phc device
+ * @pin_config: Description of the pin exposed through @phc_clock_info
  * @pps_work: pps work task for handling pps events
  * @pps_workwq: pps work queue
  * @nic_ts_enabled: Flag indicating if NIC generated TS events are handled
+ * @hw_pps_requested: Set when EXTTS has been requested through the PHC.
  * @txbuf: Buffer for use when transmitting (PTP) packets to MC (avoids
  *         allocations in main data path).
  * @good_syncs: Number of successful synchronisations.
@@ -330,9 +332,11 @@ struct efx_ptp_data {
 	struct ptp_clock *phc_clock;
 	struct mutex phc_lock;
 	struct ptp_clock_info phc_clock_info;
+	struct ptp_pin_desc pin_config;
 	struct work_struct pps_work;
 	struct workqueue_struct *pps_workwq;
 	bool nic_ts_enabled;
+	bool hw_pps_requested;
 	efx_dword_t txbuf[MCDI_TX_BUF_LEN(MC_CMD_PTP_IN_TRANSMIT_LENMAX)];
 
 	unsigned int good_syncs;
@@ -356,6 +360,8 @@ static int efx_phc_settime(struct ptp_clock_info *ptp,
 			   const struct timespec64 *e_ts);
 static int efx_phc_enable(struct ptp_clock_info *ptp,
 			  struct ptp_clock_request *request, int on);
+static int efx_phc_verify(struct ptp_clock_info *ptp, unsigned int pin,
+			  enum ptp_pin_function func, unsigned int chan);
 static int efx_ptp_insert_unicast_filter(struct efx_nic *efx,
 					 struct sk_buff *skb);
 
@@ -811,6 +817,34 @@ static int efx_ptp_disable(struct efx_nic *efx)
 		efx_mcdi_display_error(efx, MC_CMD_PTP,
 				       MC_CMD_PTP_IN_DISABLE_LEN,
 				       outbuf, sizeof(outbuf), rc);
+	return rc;
+}
+
+static int efx_ptp_hw_pps_enable(struct efx_nic *efx, bool enable)
+{
+	MCDI_DECLARE_BUF(inbuf, MC_CMD_PTP_IN_PPS_ENABLE_LEN);
+	struct efx_ptp_data *ptp_data = efx->ptp_data;
+	MCDI_DECLARE_BUF_ERR(outbuf);
+	int rc;
+
+	lockdep_assert_held(&ptp_data->phc_lock);
+
+	/* The function that registered the PTP clock owns PPS input */
+	if (!ptp_data->phc_clock)
+		return -EPERM;
+
+	MCDI_SET_DWORD(inbuf, PTP_IN_OP, MC_CMD_PTP_OP_PPS_ENABLE);
+	MCDI_SET_DWORD(inbuf, PTP_IN_PPS_ENABLE_OP,
+		       enable ? MC_CMD_PTP_ENABLE_PPS : MC_CMD_PTP_DISABLE_PPS);
+
+	rc = efx_mcdi_rpc_quiet(efx, MC_CMD_PTP, inbuf, sizeof(inbuf),
+				outbuf, sizeof(outbuf), NULL);
+	rc = (rc == -EALREADY) ? 0 : rc;
+	if (rc)
+		efx_mcdi_display_error(efx, MC_CMD_PTP,
+				       MC_CMD_PTP_IN_PPS_ENABLE_LEN,
+				       outbuf, sizeof(outbuf), rc);
+
 	return rc;
 }
 
@@ -1544,19 +1578,21 @@ static void efx_ptp_cleanup_worker(struct work_struct *work)
 }
 
 static const struct ptp_clock_info efx_phc_clock_info = {
-	.owner		= THIS_MODULE,
-	.name		= "sfc",
-	.max_adj	= MAX_PPB,
-	.n_alarm	= 0,
-	.n_ext_ts	= 0,
-	.n_per_out	= 0,
-	.n_pins		= 0,
-	.pps		= 1,
-	.adjfine	= efx_phc_adjfine,
-	.adjtime	= efx_phc_adjtime,
-	.gettime64	= efx_phc_gettime,
-	.settime64	= efx_phc_settime,
-	.enable		= efx_phc_enable,
+	.owner			= THIS_MODULE,
+	.name			= "sfc",
+	.max_adj		= MAX_PPB,
+	.n_alarm		= 0,
+	.n_ext_ts		= 1,
+	.n_per_out		= 0,
+	.n_pins			= 1,
+	.pps			= 1,
+	.supported_extts_flags	= PTP_RISING_EDGE | PTP_STRICT_FLAGS,
+	.adjfine		= efx_phc_adjfine,
+	.adjtime		= efx_phc_adjtime,
+	.gettime64		= efx_phc_gettime,
+	.settime64		= efx_phc_settime,
+	.enable			= efx_phc_enable,
+	.verify			= efx_phc_verify,
 };
 
 /* Register a PHC, if this is the function that owns the clock */
@@ -1575,6 +1611,13 @@ static int efx_phc_init(struct efx_nic *efx)
 		return -ENOMEM;
 
 	ptp->phc_clock_info = efx_phc_clock_info;
+
+	strscpy(ptp->pin_config.name, "pps_in");
+	ptp->pin_config.index = 0;
+	ptp->pin_config.func = PTP_PF_EXTTS;
+	ptp->pin_config.chan = 0;
+	ptp->phc_clock_info.pin_config = &ptp->pin_config;
+
 	phc_clock = ptp_clock_register(&ptp->phc_clock_info,
 				       &efx->pci_dev->dev);
 	if (IS_ERR_OR_NULL(phc_clock)) {
@@ -1946,6 +1989,35 @@ static void ptp_event_pps(struct efx_nic *efx, struct efx_ptp_data *ptp)
 		queue_work(ptp->pps_workwq, &ptp->pps_work);
 }
 
+static void ptp_event_hw_pps(struct efx_nic *efx, struct efx_ptp_data *ptp)
+{
+	struct ptp_clock_event ptp_evt = {};
+	u32 nic_major, nic_minor;
+	ktime_t kt;
+
+	if (!READ_ONCE(ptp->hw_pps_requested))
+		return;
+
+	/* HW PPS timestamp needs to be reconstructed from two fragments */
+	if (ptp->evt_frag_idx != 2) {
+		if (net_ratelimit())
+			netif_err(efx, hw, efx->net_dev,
+				  "PTP unexpected HW PPS event length: got %d expected 2\n",
+				  ptp->evt_frag_idx);
+		return;
+	}
+
+	nic_major = EFX_QWORD_FIELD(ptp->evt_frags[0], MCDI_EVENT_DATA);
+	nic_minor = EFX_QWORD_FIELD(ptp->evt_frags[1], MCDI_EVENT_DATA);
+
+	kt = ptp->nic_to_kernel_time(nic_major, nic_minor,
+				     ptp->ts_corrections.pps_in);
+	ptp_evt.type = PTP_CLOCK_EXTTS;
+	ptp_evt.index = 0;
+	ptp_evt.timestamp = ktime_to_ns(kt);
+	ptp_clock_event(ptp->phc_clock, &ptp_evt);
+}
+
 void efx_ptp_event(struct efx_nic *efx, efx_qword_t *ev)
 {
 	struct efx_ptp_data *ptp = efx->ptp_data;
@@ -1974,6 +2046,9 @@ void efx_ptp_event(struct efx_nic *efx, efx_qword_t *ev)
 		switch (code) {
 		case MCDI_EVENT_CODE_PTP_PPS:
 			ptp_event_pps(efx, ptp);
+			break;
+		case MCDI_EVENT_CODE_HW_PPS:
+			ptp_event_hw_pps(efx, ptp);
 			break;
 		default:
 			netif_err(efx, hw, efx->net_dev,
@@ -2203,11 +2278,37 @@ static int efx_phc_enable(struct ptp_clock_info *ptp,
 	struct efx_ptp_data *ptp_data = container_of(ptp,
 						     struct efx_ptp_data,
 						     phc_clock_info);
-	if (request->type != PTP_CLK_REQ_PPS)
-		return -EOPNOTSUPP;
+	int rc = 0;
 
-	WRITE_ONCE(ptp_data->nic_ts_enabled, !!enable);
-	return 0;
+	switch (request->type) {
+	case PTP_CLK_REQ_PPS:
+		WRITE_ONCE(ptp_data->nic_ts_enabled, !!enable);
+		break;
+	case PTP_CLK_REQ_EXTTS:
+		mutex_lock(&ptp_data->phc_lock);
+		rc = efx_ptp_hw_pps_enable(ptp_data->efx, !!enable);
+		if (!rc)
+			WRITE_ONCE(ptp_data->hw_pps_requested, !!enable);
+		mutex_unlock(&ptp_data->phc_lock);
+		break;
+	default:
+		rc = -EOPNOTSUPP;
+		break;
+	}
+
+	return rc;
+}
+
+static int efx_phc_verify(struct ptp_clock_info *ptp, unsigned int pin,
+			  enum ptp_pin_function func, unsigned int chan)
+{
+	switch (func) {
+	case PTP_PF_NONE:
+	case PTP_PF_EXTTS:
+		return 0;
+	default:
+		return -EOPNOTSUPP;
+	}
 }
 
 static const struct efx_channel_type efx_ptp_channel_type = {
@@ -2233,11 +2334,23 @@ void efx_ptp_defer_probe_with_channel(struct efx_nic *efx)
 
 void efx_ptp_start_datapath(struct efx_nic *efx)
 {
+	struct efx_ptp_data *ptp = efx->ptp_data;
+
 	if (efx_ptp_restart(efx))
 		netif_err(efx, drv, efx->net_dev, "Failed to restart PTP.\n");
 	/* re-enable timestamping if it was previously enabled */
 	if (efx->type->ptp_set_ts_sync_events)
 		efx->type->ptp_set_ts_sync_events(efx, true, true);
+
+	if (!ptp)
+		return;
+
+	/* MC PPS state is lost across a reset, so re-arm it here */
+	mutex_lock(&ptp->phc_lock);
+	if (ptp->hw_pps_requested && efx_ptp_hw_pps_enable(efx, true))
+		netif_err(efx, drv, efx->net_dev,
+			  "Failed to restore HW PPS events\n");
+	mutex_unlock(&ptp->phc_lock);
 }
 
 void efx_ptp_stop_datapath(struct efx_nic *efx)

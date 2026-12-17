@@ -1337,6 +1337,7 @@ void efx_mcdi_process_event(struct efx_channel *channel,
 		/* MAC stats are gather lazily.  We can ignore this. */
 		break;
 	case MCDI_EVENT_CODE_PTP_PPS:
+	case MCDI_EVENT_CODE_HW_PPS:
 		efx_ptp_event(efx, event);
 		break;
 	case MCDI_EVENT_CODE_PTP_TIME:
