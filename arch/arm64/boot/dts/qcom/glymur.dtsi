@@ -3,6 +3,7 @@
  * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
+#include <dt-bindings/clock/qcom,glymur-av1ecc.h>
 #include <dt-bindings/clock/qcom,glymur-camcc.h>
 #include <dt-bindings/clock/qcom,glymur-dispcc.h>
 #include <dt-bindings/clock/qcom,glymur-evacc.h>
@@ -8144,6 +8145,98 @@
 				     <GIC_SPI 502 IRQ_TYPE_LEVEL_HIGH>;
 
 			dma-coherent;
+		};
+
+		av1e: video-codec@15200000 {
+			compatible = "qcom,glymur-av1e";
+			reg = <0x0 0x15200000 0x0 0xc200>,
+			      <0x0 0x15240000 0x0 0x4000>,
+			      <0x0 0x15300000 0x0 0x100000>;
+			reg-names = "top-noc",
+				    "ubwc-rd",
+				    "ps";
+
+			clocks = <&gcc GCC_AV1E_AXI_CLK>,
+				 <&gcc GCC_QMIP_AV1E_AHB_CLK>,
+				 <&av1ecc AV1E_CC_AHB_CLK>,
+				 <&av1ecc AV1E_CC_AV1E_CORE_CLK>,
+				 <&av1ecc AV1E_CC_AV1E_CORE_AXI_CLK>,
+				 <&av1ecc AV1E_CC_AV1E_NOC_XO_CLK>,
+				 <&av1ecc AV1E_CC_AV1E_GDSC_NOC_AHB_CLK>,
+				 <&av1ecc AV1E_CC_AV1E_NOC_CORE_AXI_CLK>,
+				 <&av1ecc AV1E_CC_AV1E_NOC_AHB_CLK>,
+				 <&av1ecc AV1E_CC_AV1E_CORE_APB_CLK>;
+			clock-names = "axi",
+				      "qmip-ahb",
+				      "iface",
+				      "core",
+				      "core-axi",
+				      "noc-xo",
+				      "gdsc-noc-ahb",
+				      "noc-core-axi",
+				      "noc-ahb",
+				      "core-apb";
+
+			interconnects = <&hsc_noc MASTER_APPSS_PROC QCOM_ICC_TAG_ACTIVE_ONLY
+					 &config_noc SLAVE_AV1_ENC_CFG QCOM_ICC_TAG_ACTIVE_ONLY>,
+					<&mmss_noc MASTER_AV1_ENC QCOM_ICC_TAG_ALWAYS
+					 &mc_virt SLAVE_EBI1 QCOM_ICC_TAG_ALWAYS>;
+			interconnect-names = "cpu-cfg",
+					     "video-mem";
+
+			interrupts = <GIC_SPI 739 IRQ_TYPE_LEVEL_HIGH>;
+
+			iommus = <&apps_smmu 0x1880 0x0>;
+
+			memory-region = <&av1_encoder_mem>;
+
+			operating-points-v2 = <&av1e_opp_table>;
+
+			power-domains = <&av1ecc AV1E_CC_CORE_GDSC>,
+					<&rpmhpd RPMHPD_MMCX>,
+					<&rpmhpd RPMHPD_MXC>;
+			power-domain-names = "core",
+					     "mmcx",
+					     "mxc";
+
+			resets = <&av1ecc AV1E_CC_AV1E_CORE_CLK_ARES>,
+				 <&av1ecc AV1E_CC_AV1E_CORE_AXI_CLK_ARES>,
+				 <&av1ecc AV1E_CC_AV1E_GDSC_NOC_AHB_CLK_ARES>,
+				 <&av1ecc AV1E_CC_AV1E_NOC_CORE_AXI_CLK_ARES>,
+				 <&av1ecc AV1E_CC_AV1E_NOC_XO_CLK_ARES>;
+			reset-names = "core",
+				      "core-axi",
+				      "gdsc-noc-ahb",
+				      "noc-core-axi",
+				      "noc-xo";
+
+			status = "disabled";
+
+			av1e_opp_table: opp-table {
+				compatible = "operating-points-v2";
+
+				opp-300000000 {
+					opp-hz = /bits/ 64 <300000000 300000000 300000000>;
+					required-opps = <&rpmhpd_opp_low_svs>,
+							<&rpmhpd_opp_low_svs>;
+				};
+
+				opp-400000000 {
+					opp-hz = /bits/ 64 <400000000 400000000 400000000>;
+					required-opps = <&rpmhpd_opp_svs_l1>,
+							<&rpmhpd_opp_svs_l1>;
+				};
+
+				opp-600000000 {
+					opp-hz = /bits/ 64 <600000000 600000000 600000000>;
+					required-opps = <&rpmhpd_opp_turbo>,
+							<&rpmhpd_opp_turbo>;
+				};
+			};
+
+			video-firmware {
+				iommus = <&apps_smmu 0x1882 0x0>;
+			};
 		};
 
 		av1ecc: clock-controller@15220000 {
