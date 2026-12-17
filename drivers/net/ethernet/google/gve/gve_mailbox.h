@@ -26,6 +26,20 @@
 
 /* No. of descriptors in the MBX queue, max the HW supports is 1023 */
 #define GVE_MBX_RING_SIZE		64
+
+/* The device can own at most ring_size - 1 RX buffers; the spec requires
+ * 16 of them to be kept for async events.
+ */
+#define GVE_MBX_EVENT_RX_RESERVE	16
+#define GVE_MBX_MSG_POOL_SIZE \
+	(GVE_MBX_RING_SIZE - 1 - GVE_MBX_EVENT_RX_RESERVE)
+
+/* cmd_cookie = salt (bits 15:6) | msg pool index (bits 5:0) */
+#define GVE_MBX_COOKIE_INDEX_BITS	6
+#define GVE_MBX_COOKIE_INDEX_M		GENMASK(GVE_MBX_COOKIE_INDEX_BITS - 1, 0)
+#define GVE_MBX_COOKIE_SALT_M		GENMASK(15, GVE_MBX_COOKIE_INDEX_BITS)
+static_assert(BIT(GVE_MBX_COOKIE_INDEX_BITS) >= GVE_MBX_MSG_POOL_SIZE);
+
 #define GVE_MBX_BUF_SIZE		4096
 #define GVE_MBX_CONTROL_PLANE		0x0801
 
@@ -38,6 +52,8 @@
 #define GVE_MBX_FLAG_ERR		BIT(GVE_MBX_FLAG_ERR_S)
 #define GVE_MBX_FLAG_RD			BIT(GVE_MBX_FLAG_RD_S)
 #define GVE_MBX_FLAG_BUF		BIT(GVE_MBX_FLAG_BUF_S)
+
+#define GVE_MBX_MSG_TIMEOUT_MSEC	60000
 
 struct gve_mailbox;
 
@@ -90,6 +106,30 @@ struct gve_mbx_queue {
 	u16 next_to_post;
 };
 
+/* Requests sent to the device that are waiting for a response. Each one
+ * holds a slot until it completes or times out. The slot index and salt
+ * form the cookie the device echoes back, so responses can arrive in any
+ * order. The pool size caps the number of requests in flight. Slots are
+ * released only by their owner, so the pool is not reset when the mailbox
+ * is restarted: a request outstanding across a device reset times out and
+ * frees its own slot.
+ */
+struct gve_mbx_msg_pool {
+	u16 salt;
+	DECLARE_BITMAP(map, GVE_MBX_MSG_POOL_SIZE);
+	struct gve_mbx_msg *msgs[GVE_MBX_MSG_POOL_SIZE];
+};
+
+struct gve_mbx_msg {
+	struct completion work;
+	void *recv_buf; /* caller's response buffer, may be NULL */
+	u32 opcode;
+	int status;
+	u16 sw_cookie;
+	u16 recv_buf_size;
+	u16 resp_len;
+};
+
 /* MBX queue descriptor format */
 struct gve_mbx_desc {
 	__le16 flags;			/* DD bit, extra payload etc */
@@ -121,6 +161,10 @@ struct gve_mailbox {
 	struct gve_mbx_queue mbx_tx;
 	struct dma_pool *buf_pool;
 	struct gve_dma_mem *rx_bufs;
+	struct gve_dma_mem *tx_bufs;
+	/* Protects msg_pool and serializes senders on mbx_tx */
+	spinlock_t lock;
+	struct gve_mbx_msg_pool msg_pool;
 };
 
 static_assert(sizeof(struct gve_mbx_desc) == 32);
@@ -130,4 +174,7 @@ int gve_mbx_init(struct gve_mailbox *mailbox, struct pci_dev *pdev,
 void gve_mbx_teardown(struct gve_mailbox *mailbox);
 int gve_mbx_stop(struct gve_mailbox *mailbox);
 int gve_mbx_start(struct gve_mailbox *mailbox);
+int gve_mbx_send_msg_wait(struct gve_mailbox *mailbox, u32 opcode,
+			  u16 send_buf_size, const void *send_buf,
+			  u16 recv_buf_size, void *recv_buf, u16 *resp_len);
 #endif /* _GVE_MAILBOX_H */
