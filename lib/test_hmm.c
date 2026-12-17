@@ -795,6 +795,33 @@ err_devmem:
 	return ret;
 }
 
+/*
+ * dmirror_allocate_chunk() calls memremap_pages(), which takes
+ * cpu_hotplug_lock, so it cannot be called under mmap_lock.  Before
+ * mmap_lock is taken, add the chunks which migrating one PMD's worth of
+ * pages can need: PTRS_PER_PTE small pages and one large folio.
+ */
+static void dmirror_devmem_reserve(struct dmirror_device *mdevice)
+{
+	bool private = dmirror_is_private_zone(mdevice);
+	unsigned long nr_pages = 0;
+	struct page *page;
+	bool no_folios;
+
+	spin_lock(&mdevice->lock);
+	for (page = mdevice->free_pages; page && nr_pages < PTRS_PER_PTE;
+	     page = page->zone_device_data)
+		nr_pages++;
+	no_folios = !mdevice->free_folios;
+	spin_unlock(&mdevice->lock);
+
+	/* A coherent device only ever has one chunk, at a fixed address. */
+	if (private ? nr_pages < PTRS_PER_PTE : !mdevice->devmem_count)
+		dmirror_allocate_chunk(mdevice, NULL, false);
+	if (private && no_folios)
+		dmirror_allocate_chunk(mdevice, NULL, true);
+}
+
 static struct page *dmirror_devmem_alloc_page(struct dmirror *dmirror,
 					      bool is_large)
 {
@@ -828,8 +855,7 @@ static struct page *dmirror_devmem_alloc_page(struct dmirror *dmirror,
 		spin_unlock(&mdevice->lock);
 	} else {
 		spin_unlock(&mdevice->lock);
-		if (dmirror_allocate_chunk(mdevice, &dpage, is_large))
-			goto error;
+		goto error;
 	}
 
 	if (rpage && order)
@@ -1326,8 +1352,9 @@ static int dmirror_migrate_to_device(struct dmirror *dmirror,
 				 GFP_KERNEL | __GFP_NOFAIL);
 
 	ret = 0;
-	mmap_read_lock(mm);
 	for (addr = start; addr < end; addr = next) {
+		dmirror_devmem_reserve(dmirror->mdevice);
+		mmap_read_lock(mm);
 		vma = vma_lookup(mm, addr);
 		if (!vma || !vma_test(vma, VMA_READ_BIT)) {
 			ret = -EINVAL;
@@ -1354,8 +1381,8 @@ static int dmirror_migrate_to_device(struct dmirror *dmirror,
 		migrate_vma_pages(&args);
 		dmirror_migrate_finalize_and_map(&args, dmirror);
 		migrate_vma_finalize(&args);
+		mmap_read_unlock(mm);
 	}
-	mmap_read_unlock(mm);
 	mmput(mm);
 
 	/*
