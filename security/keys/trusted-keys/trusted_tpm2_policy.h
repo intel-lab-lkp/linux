@@ -5,14 +5,25 @@
 #define TRUSTED_TPM2_POLICY_H
 
 #include <linux/errno.h>
+#include <linux/math.h>
 #include <linux/tpm.h>
 
 #define TPM2_MAX_POLICY_COMMANDS	24
+#define TPM2_MAX_POLICY_DIGESTS		DIV_ROUND_UP(TPM2_MAX_POLICY_COMMANDS, 2)
 
 struct tpm2_policy_cmd {
 	u32 code;
 	u16 len;
 	const u8 *params;
+};
+
+struct tpm2_policy_signer {
+	u16 alg;
+	u16 pub_len;
+	u16 ref_len;
+	u8 name[TPM2_MAX_NAME_SIZE];
+	u8 approved[TPM2_MAX_POLICY_DIGESTS][TPM2_MAX_DIGEST_SIZE];
+	u8 digest_index[TPM2_MAX_POLICY_COMMANDS];
 };
 
 struct tpm2_policy {
@@ -23,7 +34,9 @@ struct tpm2_policy {
 	u16 digest_size;
 	u8 locality;
 	bool auth_value;
+	u8 nr_signers;
 	struct tpm2_policy_cmd cmds[TPM2_MAX_POLICY_COMMANDS];
+	struct tpm2_policy_signer signer[] __counted_by(nr_signers);
 };
 
 struct tpm2_key_context {
