@@ -29,6 +29,8 @@ properties:
       - qcom,nord-dispcc0
       - qcom,nord-dispcc1
       - qcom,sar2130p-dispcc
+      - qcom,seca-dispcc0
+      - qcom,seca-dispcc1
       - qcom,sm8550-dispcc
       - qcom,sm8650-dispcc
       - qcom,sm8750-dispcc
