@@ -481,27 +481,12 @@ int tb_port_state(struct tb_port *port)
 	return phy.state;
 }
 
-/**
- * tb_wait_for_port() - wait for a port to become ready
- * @port: Port to wait
- * @wait_if_unplugged: Wait also when port is unplugged
- *
- * Wait up to 1 second for a port to reach state TB_PORT_UP. If
- * wait_if_unplugged is set then we also wait if the port is in state
- * TB_PORT_UNPLUGGED (it takes a while for the device to be registered after
- * switch resume). Otherwise we only wait if a device is registered but the link
- * has not yet been established.
- *
- * Return:
- * * %0 - If the port is not connected or failed to reach
- *   state %TB_PORT_UP within one second.
- * * %1 - If the port is connected and in state %TB_PORT_UP.
- * * Negative errno - An error occurred.
- */
-int tb_wait_for_port(struct tb_port *port, bool wait_if_unplugged)
+static int tb_port_wait_for_link(struct tb_port *port, bool wait_if_unplugged,
+				 bool system_resume)
 {
-	int retries = 10;
-	int state;
+	int max_polls = 10;
+	int i, state;
+
 	if (!port->cap_phy) {
 		tb_port_WARN(port, "does not have PHY\n");
 		return -EINVAL;
@@ -511,7 +496,7 @@ int tb_wait_for_port(struct tb_port *port, bool wait_if_unplugged)
 		return -EINVAL;
 	}
 
-	while (retries--) {
+	for (i = 0; i < max_polls; i++) {
 		state = tb_port_state(port);
 		switch (state) {
 		case TB_PORT_DISABLED:
@@ -542,9 +527,13 @@ int tb_wait_for_port(struct tb_port *port, bool wait_if_unplugged)
 				return state;
 
 			/*
-			 * After plug-in the state is TB_PORT_CONNECTING. Give it some
-			 * time.
+			 * A link can appear unplugged between training attempts
+			 * on resume. Allow six seconds in total once training
+			 * starts, without restarting the timeout on each poll.
 			 */
+			if (system_resume && state == TB_PORT_CONNECTING)
+				max_polls = 60;
+
 			tb_port_dbg(port,
 				    "is connected, link is not up (state: %d), retrying...\n",
 				    state);
@@ -555,6 +544,19 @@ int tb_wait_for_port(struct tb_port *port, bool wait_if_unplugged)
 	tb_port_warn(port,
 		     "failed to reach state TB_PORT_UP. Ignoring port...\n");
 	return 0;
+}
+
+/**
+ * tb_wait_for_port() - wait for a port to become ready
+ * @port: Port to wait for
+ * @wait_if_unplugged: Wait also when the port is unplugged
+ *
+ * Return: %1 if the link is up, %0 if unplugged or not up within one
+ * second, or a negative errno on failure.
+ */
+int tb_wait_for_port(struct tb_port *port, bool wait_if_unplugged)
+{
+	return tb_port_wait_for_link(port, wait_if_unplugged, false);
 }
 
 /**
@@ -3540,6 +3542,9 @@ static void tb_switch_check_wakes(struct tb_switch *sw)
  * wakes occurred during suspend. Disables all wakes, except USB4 wake of
  * upstream port for USB4 routers that shall be always enabled.
  *
+ * On system resume, allow up to six seconds for a downstream link that
+ * starts training. A port that stays unplugged keeps the one-second wait.
+ *
  * Return: %0 on success, negative errno otherwise.
  */
 int tb_switch_resume(struct tb_switch *sw, bool runtime)
@@ -3609,7 +3614,7 @@ int tb_switch_resume(struct tb_switch *sw, bool runtime)
 		if (!tb_port_resume(port))
 			continue;
 
-		if (tb_wait_for_port(port, true) <= 0) {
+		if (tb_port_wait_for_link(port, true, !runtime) <= 0) {
 			tb_port_warn(port,
 				     "lost during suspend, disconnecting\n");
 			if (tb_port_has_remote(port))
