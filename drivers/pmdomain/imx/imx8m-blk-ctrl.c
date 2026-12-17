@@ -41,6 +41,7 @@ struct imx8m_blk_ctrl {
 	 * VPU_NOC and the not-ack-verified ADB400 handshake (ERR050531).
 	 */
 	struct mutex power_lock;
+	notifier_fn_t power_notifier_fn;
 };
 
 struct imx8m_blk_ctrl_domain_data {
@@ -199,6 +200,30 @@ static int imx8m_blk_ctrl_power_off(struct generic_pm_domain *genpd)
 static struct lock_class_key blk_ctrl_genpd_lock_class;
 
 /*
+ * The blk-ctrl registers are only accessible while the bus power domain is
+ * on. Keep the regmap in cache-only mode while the bus domain is off, so
+ * that stray accesses fail with -EBUSY instead of hanging the SoC.
+ */
+static int imx8m_blk_ctrl_bus_notifier(struct notifier_block *nb,
+				       unsigned long action, void *data)
+{
+	struct imx8m_blk_ctrl *bc = container_of(nb, struct imx8m_blk_ctrl,
+						 power_nb);
+	int ret;
+
+	/* The bus is on for both, even if GENPD_NOTIFY_ON was missed */
+	if (action == GENPD_NOTIFY_ON || action == GENPD_NOTIFY_PRE_OFF)
+		regcache_cache_only(bc->regmap, false);
+
+	ret = bc->power_notifier_fn(nb, action, data);
+
+	if (action == GENPD_NOTIFY_PRE_OFF && ret != NOTIFY_BAD)
+		regcache_cache_only(bc->regmap, true);
+
+	return ret;
+}
+
+/*
  * A domain left on by the bootloader has its resets deasserted and its
  * clocks enabled. The registers can only be read if the bus domain is
  * on, so a domain is considered off whenever the bus domain is off.
@@ -319,6 +344,9 @@ static int imx8m_blk_ctrl_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, PTR_ERR(bc->regmap),
 				     "failed to init regmap\n");
 
+	/* The bus domain state is unknown here, assume it is off */
+	regcache_cache_only(bc->regmap, true);
+
 	bc->domains = devm_kzalloc_objs(dev, struct imx8m_blk_ctrl_domain,
 					bc_data->num_domains);
 	if (!bc->domains)
@@ -351,22 +379,26 @@ static int imx8m_blk_ctrl_probe(struct platform_device *pdev)
 		goto cleanup_bus;
 	}
 
-	bc->power_nb.notifier_call = bc_data->power_notifier_fn;
+	bc->power_notifier_fn = bc_data->power_notifier_fn;
+	bc->power_nb.notifier_call = imx8m_blk_ctrl_bus_notifier;
 	ret = dev_pm_genpd_add_notifier(bc->bus_power_dev, &bc->power_nb);
 	if (ret) {
 		dev_err_probe(dev, ret, "failed to add power notifier\n");
 		goto cleanup_bus_link;
 	}
 
-	if (bc_data->boot_state_readable) {
-		/* Keep the bus domain on while the state is read */
-		ret = pm_runtime_resume_and_get(bc->bus_power_dev);
-		if (ret < 0) {
-			dev_err_probe(dev, ret,
-				      "failed to power up bus domain\n");
-			goto cleanup_notifier;
-		}
+	/*
+	 * The bus domain may already be on, in which case no GENPD_NOTIFY_ON
+	 * is delivered. Keep it on for the rest of the probe, which also
+	 * allows the boot state to be read, and bring the regmap out of
+	 * cache-only mode in that case.
+	 */
+	ret = pm_runtime_resume_and_get(bc->bus_power_dev);
+	if (ret < 0) {
+		dev_err_probe(dev, ret, "failed to power up bus domain\n");
+		goto cleanup_notifier;
 	}
+	regcache_cache_only(bc->regmap, false);
 
 	for (i = 0; i < bc_data->num_domains; i++) {
 		const struct imx8m_blk_ctrl_domain_data *data = &bc_data->domains[i];
@@ -482,8 +514,7 @@ static int imx8m_blk_ctrl_probe(struct platform_device *pdev)
 	if (ret)
 		goto cleanup_provider;
 
-	if (bc_data->boot_state_readable)
-		pm_runtime_put(bc->bus_power_dev);
+	pm_runtime_put(bc->bus_power_dev);
 
 	return 0;
 
@@ -497,11 +528,12 @@ cleanup_pds:
 		dev_pm_domain_detach(bc->domains[i].power_dev, true);
 	}
 
-	if (bc_data->boot_state_readable)
-		pm_runtime_put_sync(bc->bus_power_dev);
+	/* Sync, to power down the bus domain before its notifier is removed */
+	pm_runtime_put_sync(bc->bus_power_dev);
 
 cleanup_notifier:
 	dev_pm_genpd_remove_notifier(bc->bus_power_dev);
+	regcache_cache_only(bc->regmap, true);
 cleanup_bus_link:
 	device_link_remove(dev, bc->bus_power_dev);
 cleanup_bus:
@@ -527,6 +559,7 @@ static void imx8m_blk_ctrl_remove(struct platform_device *pdev)
 	}
 
 	dev_pm_genpd_remove_notifier(bc->bus_power_dev);
+	regcache_cache_only(bc->regmap, true);
 
 	device_link_remove(&pdev->dev, bc->bus_power_dev);
 	dev_pm_domain_detach(bc->bus_power_dev, true);
