@@ -109,7 +109,8 @@ static int mall_replace_hw_filter(struct tcf_proto *tp,
 	}
 
 	err = tc_setup_cb_add(block, tp, TC_SETUP_CLSMATCHALL, &cls_mall,
-			      skip_sw, &head->flags, &head->in_hw_count, true);
+			      skip_sw, false, &head->flags, &head->in_hw_count,
+			      true, extack);
 	tc_cleanup_offload_action(&cls_mall.rule->action);
 	kfree(cls_mall.rule);
 
@@ -300,7 +301,8 @@ static int mall_reoffload(struct tcf_proto *tp, bool add, flow_setup_cb_t *cb,
 		return add && tc_skip_sw(head->flags) ? err : 0;
 	}
 
-	err = tc_setup_cb_reoffload(block, tp, add, cb, TC_SETUP_CLSMATCHALL,
+	err = tc_setup_cb_reoffload(block, tp, add, false, cb,
+				    TC_SETUP_CLSMATCHALL,
 				    &cls_mall, cb_priv, &head->flags,
 				    &head->in_hw_count);
 	tc_cleanup_offload_action(&cls_mall.rule->action);

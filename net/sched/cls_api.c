@@ -856,6 +856,7 @@ static int tcf_block_offload_cmd(struct tcf_block *block,
 				NL_SET_ERR_MSG(extack, "Driver ndo_setup_tc failed");
 			return err;
 		}
+		flow_block_cb_psp_ok(&bo, &bo.cb_list);
 
 		return tcf_block_setup(block, &bo);
 	}
@@ -1647,6 +1648,7 @@ static int tcf_block_bind(struct tcf_block *block,
 	lockdep_assert_held(&block->cb_lock);
 
 	list_for_each_entry(block_cb, &bo->cb_list, list) {
+		block->playback_psp_ok = block_cb->psp_ok;
 		err = tcf_block_playback_offloads(block, block_cb->cb,
 						  block_cb->cb_priv, true,
 						  tcf_block_offload_in_use(block),
@@ -1667,6 +1669,7 @@ err_unroll:
 		list_del(&block_cb->driver_list);
 		if (i-- > 0) {
 			list_del(&block_cb->list);
+			block->playback_psp_ok = block_cb->psp_ok;
 			tcf_block_playback_offloads(block, block_cb->cb,
 						    block_cb->cb_priv, false,
 						    tcf_block_offload_in_use(block),
@@ -1688,6 +1691,7 @@ static void tcf_block_unbind(struct tcf_block *block,
 	lockdep_assert_held(&block->cb_lock);
 
 	list_for_each_entry_safe(block_cb, next, &bo->cb_list, list) {
+		block->playback_psp_ok = block_cb->psp_ok;
 		tcf_block_playback_offloads(block, block_cb->cb,
 					    block_cb->cb_priv, false,
 					    tcf_block_offload_in_use(block),
@@ -3654,15 +3658,32 @@ tc_cls_offload_cnt_reset(struct tcf_block *block, struct tcf_proto *tp,
 	spin_unlock(&tp->lock);
 }
 
+/* All the callbacks of @block are of drivers which handle PSP */
+static bool tcf_block_psp_ok(struct tcf_block *block)
+{
+	struct flow_block_cb *block_cb;
+
+	list_for_each_entry(block_cb, &block->flow_block.cb_list, list)
+		if (!block_cb->psp_ok)
+			return false;
+	return true;
+}
+
 static int
 __tc_setup_cb_call(struct tcf_block *block, enum tc_setup_type type,
-		   void *type_data, bool err_stop)
+		   void *type_data, bool err_stop, bool psp)
 {
 	struct flow_block_cb *block_cb;
 	int ok_count = 0;
 	int err;
 
 	list_for_each_entry(block_cb, &block->flow_block.cb_list, list) {
+		/* Some drivers offload a rule without the matches and actions
+		 * they don't know: a rule which uses PSP only goes to those
+		 * which handle it
+		 */
+		if (psp && !block_cb->psp_ok)
+			continue;
 		err = block_cb->cb(type, type_data, block_cb->cb_priv);
 		if (err) {
 			if (err_stop)
@@ -3694,7 +3715,7 @@ retry:
 		goto retry;
 	}
 
-	ok_count = __tc_setup_cb_call(block, type, type_data, err_stop);
+	ok_count = __tc_setup_cb_call(block, type, type_data, err_stop, false);
 
 	up_read(&block->cb_lock);
 	if (take_rtnl)
@@ -3711,7 +3732,8 @@ EXPORT_SYMBOL(tc_setup_cb_call);
 
 int tc_setup_cb_add(struct tcf_block *block, struct tcf_proto *tp,
 		    enum tc_setup_type type, void *type_data, bool err_stop,
-		    u32 *flags, unsigned int *in_hw_count, bool rtnl_held)
+		    bool psp, u32 *flags, unsigned int *in_hw_count,
+		    bool rtnl_held, struct netlink_ext_ack *extack)
 {
 	bool take_rtnl = READ_ONCE(block->lockeddevcnt) && !rtnl_held;
 	int ok_count;
@@ -3736,7 +3758,15 @@ retry:
 		goto err_unlock;
 	}
 
-	ok_count = __tc_setup_cb_call(block, type, type_data, err_stop);
+	/* With skip_sw, all the drivers of the block must take the rule */
+	if (psp && err_stop && !tcf_block_psp_ok(block)) {
+		NL_SET_ERR_MSG(extack,
+			       "PSP can't be offloaded to all the drivers of this block");
+		ok_count = -EOPNOTSUPP;
+		goto err_unlock;
+	}
+
+	ok_count = __tc_setup_cb_call(block, type, type_data, err_stop, psp);
 	if (ok_count < 0)
 		goto err_unlock;
 
@@ -3792,7 +3822,7 @@ retry:
 	if (tp->ops->hw_del)
 		tp->ops->hw_del(tp, type_data);
 
-	ok_count = __tc_setup_cb_call(block, type, type_data, err_stop);
+	ok_count = __tc_setup_cb_call(block, type, type_data, err_stop, false);
 	if (ok_count < 0)
 		goto err_unlock;
 
@@ -3834,7 +3864,7 @@ retry:
 		goto retry;
 	}
 
-	ok_count = __tc_setup_cb_call(block, type, type_data, err_stop);
+	ok_count = __tc_setup_cb_call(block, type, type_data, err_stop, false);
 
 	tc_cls_offload_cnt_reset(block, tp, in_hw_count, flags);
 	if (tp->ops->hw_del)
@@ -3848,11 +3878,21 @@ retry:
 EXPORT_SYMBOL(tc_setup_cb_destroy);
 
 int tc_setup_cb_reoffload(struct tcf_block *block, struct tcf_proto *tp,
-			  bool add, flow_setup_cb_t *cb,
+			  bool add, bool psp, flow_setup_cb_t *cb,
 			  enum tc_setup_type type, void *type_data,
 			  void *cb_priv, u32 *flags, unsigned int *in_hw_count)
 {
-	int err = cb(type, type_data, cb_priv);
+	int err;
+
+	/* A rule which uses PSP is never given to the callback of a driver
+	 * which doesn't handle PSP, nor removed from it: the playback which
+	 * calls this sets the callback's psp_ok. With skip_sw, that callback
+	 * can't join the block.
+	 */
+	if (psp && !block->playback_psp_ok)
+		return add && tc_skip_sw(*flags) ? -EOPNOTSUPP : 0;
+
+	err = cb(type, type_data, cb_priv);
 
 	if (err) {
 		if (add && tc_skip_sw(*flags))

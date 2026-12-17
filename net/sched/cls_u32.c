@@ -575,7 +575,7 @@ static int u32_replace_hw_knode(struct tcf_proto *tp, struct tc_u_knode *n,
 		cls_u32.knode.link_handle = ht->handle;
 
 	err = tc_setup_cb_add(block, tp, TC_SETUP_CLSU32, &cls_u32, skip_sw,
-			      &n->flags, &n->in_hw_count, true);
+			      false, &n->flags, &n->in_hw_count, true, extack);
 	if (err) {
 		if (new_handle)
 			u32_remove_hw_knode(tp, n, NULL);
@@ -1318,7 +1318,7 @@ static int u32_reoffload_knode(struct tcf_proto *tp, struct tc_u_knode *n,
 			cls_u32.knode.link_handle = ht->handle;
 	}
 
-	return tc_setup_cb_reoffload(block, tp, add, cb, TC_SETUP_CLSU32,
+	return tc_setup_cb_reoffload(block, tp, add, false, cb, TC_SETUP_CLSU32,
 				     &cls_u32, cb_priv, &n->flags,
 				     &n->in_hw_count);
 }

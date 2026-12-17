@@ -592,6 +592,11 @@ struct flow_block_offload {
 	enum flow_block_binder_type binder_type;
 	bool block_shared;
 	bool unlocked_driver_cb;
+	/* Set by a driver which handles the PSP matches and actions, when it
+	 * binds a block: it offloads them, or rejects the rule. Rules which use
+	 * them are only given to its callbacks (flow_block_cb.psp_ok).
+	 */
+	bool psp_offload;
 	struct net *net;
 	struct flow_block *block;
 	struct list_head cb_list;
@@ -626,6 +631,7 @@ struct flow_block_cb {
 	void			(*release)(void *cb_priv);
 	struct flow_block_indr	indr;
 	unsigned int		refcnt;
+	bool			psp_ok;	/* its driver set psp_offload */
 };
 
 struct flow_block_cb *flow_block_cb_alloc(flow_setup_cb_t *cb,
@@ -640,6 +646,8 @@ struct flow_block_cb *flow_indr_block_cb_alloc(flow_setup_cb_t *cb,
 					       void *indr_cb_priv,
 					       void (*cleanup)(struct flow_block_cb *block_cb));
 void flow_block_cb_free(struct flow_block_cb *block_cb);
+void flow_block_cb_psp_ok(struct flow_block_offload *bo,
+			  struct list_head *prev);
 
 struct flow_block_cb *flow_block_cb_lookup(struct flow_block *block,
 					   flow_setup_cb_t *cb, void *cb_ident);

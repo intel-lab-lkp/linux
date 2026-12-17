@@ -284,6 +284,22 @@ void flow_block_cb_free(struct flow_block_cb *block_cb)
 }
 EXPORT_SYMBOL(flow_block_cb_free);
 
+/* Records on the callbacks which a driver added to @bo after @prev, when it
+ * bound a block, whether it handles PSP. Resets @bo->psp_offload: the drivers
+ * of an indirect block share @bo.
+ */
+void flow_block_cb_psp_ok(struct flow_block_offload *bo,
+			  struct list_head *prev)
+{
+	struct flow_block_cb *block_cb;
+
+	block_cb = list_entry(prev, struct flow_block_cb, list);
+	if (bo->command == FLOW_BLOCK_BIND)
+		list_for_each_entry_continue(block_cb, &bo->cb_list, list)
+			block_cb->psp_ok = bo->psp_offload;
+	bo->psp_offload = false;
+}
+
 struct flow_block_cb *flow_block_cb_lookup(struct flow_block *block,
 					   flow_setup_cb_t *cb, void *cb_ident)
 {
@@ -423,6 +439,7 @@ static void existing_qdiscs_register(flow_indr_block_bind_cb_t *cb, void *cb_pri
 		bo.binder_type = cur->binder_type;
 		INIT_LIST_HEAD(&bo.cb_list);
 		cb(cur->dev, cur->sch, cb_priv, cur->type, &bo, cur->data, cur->cleanup);
+		flow_block_cb_psp_ok(&bo, &bo.cb_list);
 		list_splice(&bo.cb_list, cur->cb_list);
 	}
 }
@@ -618,9 +635,13 @@ int flow_indr_dev_setup_offload(struct net_device *dev,	struct Qdisc *sch,
 	}
 
 	list_for_each_entry(this, &flow_block_indr_dev_list, list) {
+		struct list_head *prev = bo ? bo->cb_list.prev : NULL;
+
 		err = this->cb(dev, sch, this->cb_priv, type, bo, data, cleanup);
 		if (!err)
 			count++;
+		if (bo)
+			flow_block_cb_psp_ok(bo, prev);
 	}
 
 	mutex_unlock(&flow_indr_block_lock);

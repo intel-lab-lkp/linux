@@ -459,6 +459,12 @@ static void fl_hw_destroy_filter(struct tcf_proto *tp, struct cls_fl_filter *f,
 
 }
 
+/* Whether a rule needs drivers which handle PSP to be offloaded */
+static bool fl_rule_uses_psp(const struct flow_rule *rule)
+{
+	return flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_PSP);
+}
+
 static int fl_hw_replace_filter(struct tcf_proto *tp,
 				struct cls_fl_filter *f, bool rtnl_held,
 				struct netlink_ext_ack *extack)
@@ -467,16 +473,7 @@ static int fl_hw_replace_filter(struct tcf_proto *tp,
 	struct flow_cls_offload cls_flower = {};
 	bool skip_sw = tc_skip_sw(f->flags);
 	int err = 0;
-
-	/* No driver offloads the PSP matches yet, and some offload a rule
-	 * without checking which keys it uses: it would match without them
-	 */
-	if (dissector_uses_key(&f->mask->dissector, FLOW_DISSECTOR_KEY_PSP)) {
-		if (!skip_sw)
-			return 0;
-		NL_SET_ERR_MSG_MOD(extack, "PSP matches can't be offloaded");
-		return -EOPNOTSUPP;
-	}
+	bool psp;
 
 	cls_flower.rule = flow_rule_alloc(tcf_exts_num_actions(&f->exts));
 	if (!cls_flower.rule)
@@ -498,8 +495,10 @@ static int fl_hw_replace_filter(struct tcf_proto *tp,
 		return skip_sw ? err : 0;
 	}
 
+	psp = fl_rule_uses_psp(cls_flower.rule);
 	err = tc_setup_cb_add(block, tp, TC_SETUP_CLSFLOWER, &cls_flower,
-			      skip_sw, &f->flags, &f->in_hw_count, rtnl_held);
+			      skip_sw, psp, &f->flags, &f->in_hw_count,
+			      rtnl_held, extack);
 	tc_cleanup_offload_action(&cls_flower.rule->action);
 	kfree(cls_flower.rule);
 
@@ -2813,7 +2812,8 @@ static int fl_reoffload(struct tcf_proto *tp, bool add, flow_setup_cb_t *cb,
 
 		cls_flower.classid = f->res.classid;
 
-		err = tc_setup_cb_reoffload(block, tp, add, cb,
+		err = tc_setup_cb_reoffload(block, tp, add,
+					    fl_rule_uses_psp(cls_flower.rule), cb,
 					    TC_SETUP_CLSFLOWER, &cls_flower,
 					    cb_priv, &f->flags,
 					    &f->in_hw_count);

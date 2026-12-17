@@ -606,7 +606,8 @@ int tc_setup_cb_call(struct tcf_block *block, enum tc_setup_type type,
 		     void *type_data, bool err_stop, bool rtnl_held);
 int tc_setup_cb_add(struct tcf_block *block, struct tcf_proto *tp,
 		    enum tc_setup_type type, void *type_data, bool err_stop,
-		    u32 *flags, unsigned int *in_hw_count, bool rtnl_held);
+		    bool psp, u32 *flags, unsigned int *in_hw_count,
+		    bool rtnl_held, struct netlink_ext_ack *extack);
 int tc_setup_cb_replace(struct tcf_block *block, struct tcf_proto *tp,
 			enum tc_setup_type type, void *type_data, bool err_stop,
 			u32 *old_flags, unsigned int *old_in_hw_count,
@@ -616,7 +617,7 @@ int tc_setup_cb_destroy(struct tcf_block *block, struct tcf_proto *tp,
 			enum tc_setup_type type, void *type_data, bool err_stop,
 			u32 *flags, unsigned int *in_hw_count, bool rtnl_held);
 int tc_setup_cb_reoffload(struct tcf_block *block, struct tcf_proto *tp,
-			  bool add, flow_setup_cb_t *cb,
+			  bool add, bool psp, flow_setup_cb_t *cb,
 			  enum tc_setup_type type, void *type_data,
 			  void *cb_priv, u32 *flags, unsigned int *in_hw_count);
 unsigned int tcf_exts_num_actions(struct tcf_exts *exts);

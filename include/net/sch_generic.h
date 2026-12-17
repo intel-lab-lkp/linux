@@ -503,6 +503,7 @@ struct tcf_block {
 	atomic_t offloadcnt; /* Number of oddloaded filters */
 	unsigned int nooffloaddevcnt; /* Number of devs unable to do offload */
 	unsigned int lockeddevcnt; /* Number of devs that require rtnl lock. */
+	bool playback_psp_ok; /* psp_ok of the callback being replayed to */
 	struct {
 		struct tcf_chain *chain;
 		struct list_head filter_chain_list;

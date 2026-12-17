@@ -170,8 +170,8 @@ static int cls_bpf_offload_cmd(struct tcf_proto *tp, struct cls_bpf_prog *prog,
 					  true);
 	else if (prog)
 		err = tc_setup_cb_add(block, tp, TC_SETUP_CLSBPF, &cls_bpf,
-				      skip_sw, &prog->gen_flags,
-				      &prog->in_hw_count, true);
+				      skip_sw, false, &prog->gen_flags,
+				      &prog->in_hw_count, true, extack);
 	else
 		err = tc_setup_cb_destroy(block, tp, TC_SETUP_CLSBPF, &cls_bpf,
 					  skip_sw, &oldprog->gen_flags,
@@ -706,7 +706,8 @@ static int cls_bpf_reoffload(struct tcf_proto *tp, bool add, flow_setup_cb_t *cb
 		cls_bpf.name = prog->bpf_name;
 		cls_bpf.exts_integrated = prog->exts_integrated;
 
-		err = tc_setup_cb_reoffload(block, tp, add, cb, TC_SETUP_CLSBPF,
+		err = tc_setup_cb_reoffload(block, tp, add, false, cb,
+					    TC_SETUP_CLSBPF,
 					    &cls_bpf, cb_priv, &prog->gen_flags,
 					    &prog->in_hw_count);
 		if (err)
