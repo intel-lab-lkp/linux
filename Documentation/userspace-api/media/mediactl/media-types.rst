@@ -44,6 +44,7 @@ Types and flags used to represent the media graph elements
 .. _MEDIA-ENT-F-VID-IF-BRIDGE:
 .. _MEDIA-ENT-F-DV-DECODER:
 .. _MEDIA-ENT-F-DV-ENCODER:
+.. _MEDIA-ENT-F-TEST-PATTERN-GEN:
 
 .. cssclass:: longtable
 
@@ -232,6 +233,12 @@ Types and flags used to represent the media graph elements
 	  appropriate timing signals (usually a parallel video bus with sync
 	  signals) and output this to a digital video output connector such
 	  as HDMI or DisplayPort.
+
+    *  -  ``MEDIA_ENT_F_TEST_PATTERN_GEN``
+       -  Test pattern generator. An entity that generates synthetic video
+	  frames, such as color bars or other test patterns, without
+	  capturing them from an image sensor or receiving them from another
+	  entity. Must have no sink pad and at least one source pad.
 
 ..  tabularcolumns:: |p{5.5cm}|p{12.0cm}|
 

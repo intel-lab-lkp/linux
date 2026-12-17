@@ -139,6 +139,11 @@ struct media_device_info {
 #define MEDIA_ENT_F_DV_DECODER			(MEDIA_ENT_F_BASE + 0x6001)
 #define MEDIA_ENT_F_DV_ENCODER			(MEDIA_ENT_F_BASE + 0x6002)
 
+/*
+ * Test pattern generator functions
+ */
+#define MEDIA_ENT_F_TEST_PATTERN_GEN		(MEDIA_ENT_F_BASE + 0x7001)
+
 /* Entity flags */
 #define MEDIA_ENT_FL_DEFAULT			(1U << 0)
 #define MEDIA_ENT_FL_CONNECTOR			(1U << 1)
