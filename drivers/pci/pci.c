@@ -4597,11 +4597,13 @@ static int pci_pm_reset(struct pci_dev *dev, bool probe)
  * @active: Waiting for active or inactive?
  *
  * Return 0 if successful, or -ETIMEDOUT if status has not changed within
- * PCIE_LINK_RETRAIN_TIMEOUT_MS milliseconds.
+ * PCIE_LINK_RETRAIN_TIMEOUT_MS milliseconds, or @pdev->link_up_delay
+ * milliseconds if set when waiting for the link to become active.
  */
 static int pcie_wait_for_link_status(struct pci_dev *pdev,
 				     bool use_lt, bool active)
 {
+	unsigned int timeout_ms = PCIE_LINK_RETRAIN_TIMEOUT_MS;
 	u16 lnksta_mask, lnksta_match;
 	unsigned long end_jiffies;
 	u16 lnksta;
@@ -4609,7 +4611,11 @@ static int pcie_wait_for_link_status(struct pci_dev *pdev,
 	lnksta_mask = use_lt ? PCI_EXP_LNKSTA_LT : PCI_EXP_LNKSTA_DLLLA;
 	lnksta_match = active ? lnksta_mask : 0;
 
-	end_jiffies = jiffies + msecs_to_jiffies(PCIE_LINK_RETRAIN_TIMEOUT_MS);
+	/* A quirk may allow more time only for the link to come up */
+	if (active && !use_lt && pdev->link_up_delay)
+		timeout_ms = pdev->link_up_delay;
+
+	end_jiffies = jiffies + msecs_to_jiffies(timeout_ms);
 	do {
 		pcie_capability_read_word(pdev, PCI_EXP_LNKSTA, &lnksta);
 		if ((lnksta & lnksta_mask) == lnksta_match)
@@ -4876,6 +4882,9 @@ int pci_bridge_wait_for_secondary_bus(struct pci_dev *dev, char *reset_type)
 				    PCIE_RESET_READY_POLL_MS - PCI_RESET_WAIT);
 	}
 
+	if (dev->link_up_delay)
+		pci_dbg(dev, "allowing up to %u ms for downstream link to come up\n",
+			dev->link_up_delay);
 	pci_dbg(dev, "waiting %d ms for downstream link, after activation\n",
 		delay);
 	if (!pcie_wait_for_link_delay(dev, true, delay)) {
