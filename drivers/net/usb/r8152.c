@@ -10105,6 +10105,7 @@ static bool rtl8152_supports_lenovo_macpassthru(struct usb_device *udev)
 	} else if (vendor_id == VENDOR_ID_REALTEK && parent_vendor_id == VENDOR_ID_LENOVO) {
 		switch (product_id) {
 		case 0x8153:
+		case 0x8156:
 			return 1;
 		}
 	}
