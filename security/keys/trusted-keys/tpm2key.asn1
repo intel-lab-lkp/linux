@@ -5,7 +5,7 @@
 TPMKey ::= SEQUENCE {
 	type		OBJECT IDENTIFIER ({tpm2_key_type}),
 	emptyAuth	[0] EXPLICIT BOOLEAN OPTIONAL,
-	policy		[1] EXPLICIT TPMPolicySequence OPTIONAL,
+	policy		[1] EXPLICIT TPMPolicySequence OPTIONAL ({tpm2_key_policy_end}),
 	secret		[2] EXPLICIT OCTET STRING OPTIONAL ({tpm2_key_secret}),
 	authPolicy	[3] EXPLICIT TPMAuthPolicySequence OPTIONAL,
 	description	[4] EXPLICIT UTF8String OPTIONAL,
@@ -25,5 +25,11 @@ TPMPolicy ::= SEQUENCE {
 	commandPolicy	[1] EXPLICIT OCTET STRING ({tpm2_key_policy_params})
 	}
 
---- Reject authPolicy without invoking the policy command actions.
-TPMAuthPolicySequence ::= SEQUENCE OF ANY ({tpm2_key_auth_policy})
+TPMAuthPolicySequence ::= SEQUENCE OF CHOICE {
+	authPolicy	TPMAuthPolicy ({tpm2_key_auth_policy})
+	}
+
+TPMAuthPolicy ::= SEQUENCE {
+	name		[0] EXPLICIT UTF8String OPTIONAL,
+	policy		[1] EXPLICIT TPMPolicySequence
+	}
