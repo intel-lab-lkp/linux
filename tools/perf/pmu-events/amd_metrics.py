@@ -494,6 +494,115 @@ def UncoreL3():
     ], description="L3 cache breakdown per CCX")
 
 
+def AmdDfPcieDma() -> Optional[MetricGroup]:
+    scale = "6.4e-5MB/s"
+
+    def df_rate(beats):
+        return d_ratio(beats, interval_sec)
+
+    def ev(loc, op, n):
+        return Event(pattern.format(loc=loc, op=op, n=n))
+
+    def df_sum(exprs):
+        return sum(exprs[1:], exprs[0])
+
+    def df_metric(name, desc, beats, where):
+        return Metric(
+            name,
+            f"PCIe DMA {desc} bandwidth {where}.",
+            df_rate(beats), scale
+        )
+
+    def df_split(name, where, rd_l, rd_r, wr_l, wr_r):
+        """ Generate a complete list of local/remote rd/wr metrics """
+        return [
+            df_metric(f"{name}_rd_local", "local-socket read", rd_l, where),
+            df_metric(f"{name}_wr_local", "local-socket write", wr_l, where),
+            df_metric(f"{name}_rd_remote", "remote-socket read", rd_r, where),
+            df_metric(f"{name}_wr_remote", "remote-socket write", wr_r, where),
+        ]
+
+    def resolve(count, prefix, label):
+        """ Normalize the event information for either zen4 or zen 5 """
+        return [
+            (f"{prefix}{n}", label.format(n=n),
+             ev("local", "read", n), ev("remote", "read", n),
+             ev("local", "write", n), ev("remote", "write", n)
+             ) for n in range(count)
+        ]
+
+    # IOM and IO events count the same underlying hardware, they just do so differently per
+    # generation. The exposed metrics will normalize this to expose the same metrics on
+    # Zen 4 and Zen 5.
+    gens = {
+        4: (4, "io", "IO Root Complex {n}", "{loc}_socket_upstream_{op}_beats_iom{n}"),
+        5: (8, "io", "IO Root Complex {n}", "{loc}_socket_upstream_{op}_data_beats_io_{n}")
+    }
+
+    if _zen_model not in gens:
+        return None
+
+    count, prefix, label, pattern = gens[_zen_model]
+    units = resolve(count, prefix, label)
+
+    unit_groups = []
+    for unit, where, rd_l, rd_r, wr_l, wr_r in units:
+        name = f"lpm_df_pcie_{unit}"
+        unit_groups.append(
+            MetricGroup(
+                name,
+                df_split(name, f"at {where}", rd_l, rd_r, wr_l, wr_r),
+                description=f"PCIe DMA bandwidth at {where}",
+            )
+        )
+
+    _, _, rd_ls, rd_rs, wr_ls, wr_rs = zip(*units)
+    all_rd_l, all_rd_r = df_sum(rd_ls), df_sum(rd_rs)
+    all_wr_l, all_wr_r = df_sum(wr_ls), df_sum(wr_rs)
+
+    # Technically, we can have Zen5 use the individual local and remote events and sum then
+    # individually, but that would mean multiple metric groups will multiplex by default, so we
+    # use the combined local_or_remote event to prevent this scenario.
+
+    # Use combined local_or_remote metrics on Zen 5 to prevent multiplexing on:
+    # lpm_df_pcie_socket_rd, lpm_df_pcie_socket_wr, and lpm_df_pcie_socket_total
+    if _zen_model == 5:
+        all_rd = df_sum([ev("local_or_remote", "read", n) for n in range(count)])
+        all_wr = df_sum([ev("local_or_remote", "write", n) for n in range(count)])
+    else:
+        all_rd = all_rd_l + all_rd_r
+        all_wr = all_wr_l + all_wr_r
+
+    name = "lpm_df_pcie_socket"
+    where = "over all units"
+    socket_metrics = [
+        df_metric(f"{name}_total", "read plus write", all_rd + all_wr, where),
+        df_metric(f"{name}_rd", "read", all_rd, where),
+        df_metric(f"{name}_wr", "write", all_wr, where),
+        df_metric(f"{name}_local", "local-socket read plus write",
+                  all_rd_l + all_wr_l, where),
+        df_metric(f"{name}_remote", "remote-socket read plus write",
+                  all_rd_r + all_wr_r, where),
+    ]
+
+    # upstream_dma_{read,write}_bandwidth_for_{local,remote}_socket.
+    # These metrics exist on Zen 5 already.
+    if _zen_model == 4:
+        socket_metrics += df_split(name, where, all_rd_l, all_rd_r, all_wr_l, all_wr_r)
+
+    socket_group = MetricGroup(
+        name,
+        socket_metrics,
+        description="PCIe DMA bandwidth summed over all units",
+    )
+
+    return MetricGroup(
+        "lpm_df_pcie_dma",
+        [socket_group, *unit_groups],
+        description="PCIe DMA bandwidth",
+    )
+
+
 def main() -> None:
     global _args
     global _zen_model
@@ -533,6 +642,7 @@ def main() -> None:
         Idle(),
         Rapl(),
         UncoreL3(),
+        AmdDfPcieDma(),
     ])
 
     if _args.metricgroups:
