@@ -131,15 +131,14 @@ static void ivpu_pm_reset_begin(struct ivpu_device *vdev)
 	down_write(&vdev->pm->reset_lock);
 }
 
-static void ivpu_pm_reset_complete(struct ivpu_device *vdev)
+static void ivpu_pm_reset_complete(struct ivpu_device *vdev, int ret)
 {
-	int ret;
-
 	ivpu_pm_prepare_cold_boot(vdev);
 	ivpu_jobs_abort_all(vdev);
 	ivpu_ms_cleanup_all(vdev);
 
-	ret = ivpu_resume(vdev);
+	if (!ret)
+		ret = ivpu_resume(vdev);
 	if (ret) {
 		ivpu_err(vdev, "Failed to resume NPU: %d\n", ret);
 		pm_runtime_set_suspended(vdev->drm.dev);
@@ -170,7 +169,7 @@ static void ivpu_pm_recovery_work(struct work_struct *work)
 		ivpu_suspend(vdev);
 	}
 
-	ivpu_pm_reset_complete(vdev);
+	ivpu_pm_reset_complete(vdev, 0);
 
 	kobject_uevent_env(&vdev->drm.dev->kobj, KOBJ_CHANGE, evt);
 }
@@ -396,7 +395,7 @@ void ivpu_pm_reset_done_cb(struct pci_dev *pdev, int restore_status)
 
 	ivpu_dbg(vdev, PM, "Post-reset..\n");
 
-	ivpu_pm_reset_complete(vdev);
+	ivpu_pm_reset_complete(vdev, restore_status);
 
 	ivpu_dbg(vdev, PM, "Post-reset done.\n");
 }
