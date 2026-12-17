@@ -1138,7 +1138,7 @@ static int rx_get(struct mlx5_core_dev *mdev, struct mlx5e_ipsec *ipsec,
 	if (rx->ft.refcnt)
 		goto skip;
 
-	err = mlx5_eswitch_block_mode(mdev, true);
+	err = mlx5_eswitch_block_mode(mdev, ipsec->is_uplink_rep);
 	if (err)
 		return err;
 
@@ -1431,7 +1431,7 @@ static int tx_get(struct mlx5_core_dev *mdev, struct mlx5e_ipsec *ipsec,
 	if (tx->ft.refcnt)
 		goto skip;
 
-	err = mlx5_eswitch_block_mode(mdev, true);
+	err = mlx5_eswitch_block_mode(mdev, ipsec->is_uplink_rep);
 	if (err)
 		return err;
 
