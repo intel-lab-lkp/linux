@@ -677,6 +677,8 @@ struct igb_adapter {
 	/* lock for VF resources */
 	spinlock_t vfs_lock;
 
+	struct work_struct rtnl_resume_task;
+
 	/* Held by a runtime resume, which can't take RTNL, while it rebuilds
 	 * the rings, and by the RTNL holders that use them while the device
 	 * may be resuming. Lock order: RTNL, then rpm_lock.
