@@ -137,6 +137,15 @@ static int ping_v6_sendmsg(struct sock *sk, struct msghdr *msg, size_t len)
 		ipc6.opt = NULL;
 	}
 
+	if (fl6.flowlabel & IPV6_FLOWLABEL_MASK) {
+		struct ip6_flowlabel *flowlabel;
+
+		flowlabel = fl6_sock_lookup(sk, fl6.flowlabel);
+		if (IS_ERR(flowlabel))
+			return -EINVAL;
+		fl6_sock_release(flowlabel);
+	}
+
 	fl6.flowi6_proto = IPPROTO_ICMPV6;
 	fl6.saddr = np->saddr;
 	fl6.daddr = *daddr;
