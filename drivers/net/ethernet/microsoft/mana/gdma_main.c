@@ -4,6 +4,7 @@
 #include <linux/bitfield.h>
 #include <linux/debugfs.h>
 #include <linux/module.h>
+#include <linux/overflow.h>
 #include <linux/sizes.h>
 #include <linux/utsname.h>
 #include <linux/version.h>
@@ -569,13 +570,31 @@ static int mana_gd_disable_queue(struct gdma_queue *queue)
 #define DOORBELL_OFFSET_EQ	0xFF8
 #define DOORBELL_OFFSET_DIM	0x820
 
+bool mana_gd_is_valid_doorbell(struct gdma_context *gc, u32 db_id)
+{
+	u64 db_end;
+
+	if (db_id == INVALID_DOORBELL || !gc->db_page_size ||
+	    gc->db_page_off >= gc->bar0_size)
+		return false;
+
+	if (check_mul_overflow(gc->db_page_size, (u64)db_id + 1, &db_end))
+		return false;
+
+	return db_end <= gc->bar0_size - gc->db_page_off;
+}
+
 static void mana_gd_ring_doorbell(struct gdma_context *gc, u32 db_index,
 				  enum gdma_queue_type q_type, u32 qid,
 				  u32 tail_ptr, u8 num_req, u8 client_offset)
 {
-	void __iomem *addr = gc->db_page_base + gc->db_page_size * db_index;
 	union gdma_doorbell_entry e = {};
+	void __iomem *addr;
 
+	if (unlikely(db_index == INVALID_DOORBELL))
+		return;
+
+	addr = gc->db_page_base + gc->db_page_size * db_index;
 	addr += client_offset;
 
 	switch (q_type) {
@@ -636,16 +655,18 @@ void mana_gd_wq_ring_doorbell(struct gdma_context *gc, struct gdma_queue *queue)
 	/* Hardware Spec specifies that software client should set 0 for
 	 * wqe_cnt for Receive Queues. This value is not used in Send Queues.
 	 */
-	mana_gd_ring_doorbell(gc, queue->gdma_dev->doorbell, queue->type,
-			      queue->id, queue->head * GDMA_WQE_BU_SIZE, 0, 0);
+	mana_gd_ring_doorbell(gc, READ_ONCE(queue->gdma_dev->doorbell),
+			      queue->type, queue->id,
+			      queue->head * GDMA_WQE_BU_SIZE, 0, 0);
 }
 EXPORT_SYMBOL_NS(mana_gd_wq_ring_doorbell, "NET_MANA");
 
 void mana_gd_wq_ring_doorbell_ext(struct gdma_context *gc, struct gdma_queue *queue,
 				  u32 tail_ptr, u8 wqe_cnt, u8 client_offset)
 {
-	mana_gd_ring_doorbell(gc, queue->gdma_dev->doorbell, queue->type,
-			      queue->id, tail_ptr, wqe_cnt, client_offset);
+	mana_gd_ring_doorbell(gc, READ_ONCE(queue->gdma_dev->doorbell),
+			      queue->type, queue->id, tail_ptr, wqe_cnt,
+			      client_offset);
 }
 EXPORT_SYMBOL_NS(mana_gd_wq_ring_doorbell_ext, "NET_MANA");
 
@@ -657,8 +678,8 @@ void mana_gd_ring_cq(struct gdma_queue *cq, u8 arm_bit)
 
 	u32 head = cq->head % (num_cqe << GDMA_CQE_OWNER_BITS);
 
-	mana_gd_ring_doorbell(gc, cq->gdma_dev->doorbell, cq->type, cq->id,
-			      head, arm_bit, 0);
+	mana_gd_ring_doorbell(gc, READ_ONCE(cq->gdma_dev->doorbell), cq->type,
+			      cq->id, head, arm_bit, 0);
 }
 EXPORT_SYMBOL_NS(mana_gd_ring_cq, "NET_MANA");
 
@@ -679,8 +700,8 @@ void mana_gd_ring_dim(struct gdma_queue *cq, u32 mod_usec, bool mod_usec_vld,
 	if (mod_usec_vld)
 		dim_val |= MANA_INTR_MODR_USEC_VLD;
 
-	mana_gd_ring_doorbell(gc, cq->gdma_dev->doorbell, GDMA_DIM, cq->id,
-			      dim_val, mod_comps_vld, 0);
+	mana_gd_ring_doorbell(gc, READ_ONCE(cq->gdma_dev->doorbell), GDMA_DIM,
+			      cq->id, dim_val, mod_comps_vld, 0);
 }
 EXPORT_SYMBOL_NS(mana_gd_ring_dim, "NET_MANA");
 
@@ -947,24 +968,21 @@ void mana_gd_process_eq_events(void *arg)
 
 	head = eq->head % (num_eqe << GDMA_EQE_OWNER_BITS);
 
-	mana_gd_ring_doorbell(gc, eq->gdma_dev->doorbell, eq->type, eq->id,
-			      head, SET_ARM_BIT, 0);
+	mana_gd_ring_doorbell(gc, READ_ONCE(eq->gdma_dev->doorbell), eq->type,
+			      eq->id, head, SET_ARM_BIT, 0);
 }
 
-static int mana_gd_register_irq(struct gdma_queue *queue,
-				const struct gdma_queue_spec *spec)
+int mana_gd_register_eq_irq(struct gdma_queue *queue, unsigned int msi_index)
 {
 	struct gdma_dev *gd = queue->gdma_dev;
 	struct gdma_irq_context *gic;
 	struct gdma_context *gc;
-	unsigned int msi_index;
 	unsigned long flags;
 	struct device *dev;
-	int err = 0;
+	int err;
 
 	gc = gd->gdma_context;
 	dev = gc->dev;
-	msi_index = spec->eq.msix_index;
 
 	if (msi_index >= gc->num_msix_usable) {
 		err = -ENOSPC;
@@ -974,15 +992,14 @@ static int mana_gd_register_irq(struct gdma_queue *queue,
 		return err;
 	}
 
-	queue->eq.msix_index = msi_index;
-	/* The caller acquired a GIC reference via mana_gd_get_gic().
-	 * That refcount prevents mana_gd_put_gic() from erasing this
-	 * irq_contexts entry concurrently.
+	/* MSI-X 0 is held for the device lifetime; other callers hold a GIC
+	 * reference via mana_gd_get_gic() preventing concurrent erasure.
 	 */
 	gic = xa_load(&gc->irq_contexts, msi_index);
 	if (WARN_ON(!gic))
 		return -EINVAL;
 
+	queue->eq.msix_index = msi_index;
 	spin_lock_irqsave(&gic->lock, flags);
 	list_add_rcu(&queue->entry, &gic->eq_list);
 	spin_unlock_irqrestore(&gic->lock, flags);
@@ -1137,18 +1154,18 @@ static int mana_gd_create_eq(struct gdma_dev *gd,
 		return -EINVAL;
 	}
 
-	err = mana_gd_register_irq(queue, spec);
-	if (err) {
-		dev_err(dev, "Failed to register irq: %d\n", err);
-		return err;
-	}
-
 	queue->eq.callback = spec->eq.callback;
 	queue->eq.context = spec->eq.context;
 	queue->head |= INITIALIZED_OWNER_BIT(log2_num_entries);
 	queue->eq.log2_throttle_limit = spec->eq.log2_throttle_limit ?: 1;
 
 	if (create_hwq) {
+		err = mana_gd_register_eq_irq(queue, spec->eq.msix_index);
+		if (err) {
+			dev_err(dev, "Failed to register irq: %d\n", err);
+			return err;
+		}
+
 		err = mana_gd_create_hw_eq(gc, queue);
 		if (err)
 			goto out;
@@ -1607,13 +1624,7 @@ int mana_gd_register_device(struct gdma_dev *gd)
 		return err ? err : -EPROTO;
 	}
 
-	/* Validate that doorbell page for db_id is within the BAR0 region.
-	 * In mana_gd_ring_doorbell(), the address is calculated as:
-	 *   addr = db_page_base + db_page_size * db_id
-	 *        = (bar0_va + db_page_off) + (db_page_size * db_id)
-	 * So we need: db_page_off + db_page_size * (db_id + 1) <= bar0_size
-	 */
-	if (gc->db_page_off + gc->db_page_size * ((u64)resp.db_id + 1) > gc->bar0_size) {
+	if (!mana_gd_is_valid_doorbell(gc, resp.db_id)) {
 		dev_err(gc->dev, "Doorbell ID %u out of range\n", resp.db_id);
 		return -EPROTO;
 	}

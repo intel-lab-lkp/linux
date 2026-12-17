@@ -428,6 +428,10 @@ static int mana_ib_gd_create_dma_region(struct mana_ib_dev *dev, struct ib_umem 
 	if (!max_req_msg_size)
 		return -ENODEV;
 
+	if (max_req_msg_size < struct_size(create_req, page_addr_list, 1) ||
+	    max_req_msg_size < struct_size(add_req, page_addr_list, 1))
+		return -EINVAL;
+
 	num_pages_total = ib_umem_num_dma_blocks(umem, page_sz);
 
 	max_pgs_create_cmd =

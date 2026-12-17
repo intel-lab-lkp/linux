@@ -597,6 +597,7 @@ int mana_gd_test_eq_hwc(struct gdma_context *gc, struct gdma_queue *eq,
 int mana_gd_create_hwc_queue(struct gdma_dev *gd,
 			     const struct gdma_queue_spec *spec,
 			     struct gdma_queue **queue_ptr);
+int mana_gd_register_eq_irq(struct gdma_queue *queue, unsigned int msi_index);
 
 int mana_gd_create_mana_eq(struct gdma_dev *gd,
 			   const struct gdma_queue_spec *spec,
@@ -1192,6 +1193,7 @@ int mana_gd_post_and_ring(struct gdma_queue *queue,
 int mana_gd_alloc_res_map(u32 res_avail, struct gdma_resource *r);
 void mana_gd_free_res_map(struct gdma_resource *r);
 
+bool mana_gd_is_valid_doorbell(struct gdma_context *gc, u32 db_id);
 void mana_gd_wq_ring_doorbell(struct gdma_context *gc,
 			      struct gdma_queue *queue);
 void mana_gd_wq_ring_doorbell_ext(struct gdma_context *gc, struct gdma_queue *queue,

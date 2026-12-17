@@ -193,13 +193,19 @@ struct hw_channel_context {
 
 	u16 num_inflight_msg;
 	u32 max_req_msg_size;
+	u32 max_resp_msg_size;
+	/* Reported limits for VF receive (RQ) and send (SQ) directions. */
+	u32 rx_msg_size_limit;
+	u32 tx_msg_size_limit;
 
-	u16 hwc_init_q_depth_max;
+	u32 hwc_init_q_depth_max;
 	u32 hwc_init_max_req_msg_size;
 	u32 hwc_init_max_resp_msg_size;
 	u32 hwc_init_max_num_cqs;
 	u32 hwc_init_cq_id;
 
+	int hwc_init_error;
+	bool hwc_init_in_progress;
 	struct completion hwc_init_eqe_comp;
 
 	struct hwc_wq *rxq;
