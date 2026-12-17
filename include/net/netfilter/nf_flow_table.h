@@ -216,6 +216,19 @@ static inline __s32 nf_flow_timeout_delta(unsigned int timeout)
 	return (__s32)(timeout - nf_flowtable_time_stamp);
 }
 
+/* A UDP checksum field that is not the CHECKSUM_PARTIAL offload
+ * target holds a complete checksum, as left by the LCO branch of
+ * udp_set_csum() on locally generated encapsulated packets.
+ */
+static inline bool nf_flow_skb_lco(struct sk_buff *skb,
+				     const __sum16 *check)
+{
+	return skb->ip_summed == CHECKSUM_PARTIAL &&
+	       !skb_is_gso(skb) &&
+	       skb_checksum_start(skb) + skb->csum_offset !=
+		(unsigned char *)check;
+}
+
 struct nf_flow_route {
 	struct {
 		struct dst_entry		*dst;
