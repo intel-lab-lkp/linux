@@ -22,6 +22,7 @@
 struct vm_info {
 	struct list_head list;
 	struct page **pages;
+	dma_addr_t *pci_addrs;
 	dma_addr_t ipu6_iova;
 	void *vaddr;
 	unsigned long size;
@@ -159,7 +160,7 @@ void *ipu6_dma_alloc(struct ipu6_bus_device *sys, size_t size,
 {
 	struct device *dev = &sys->auxdev.dev;
 	struct pci_dev *pdev = sys->isp->pdev;
-	dma_addr_t pci_dma_addr, ipu6_iova;
+	dma_addr_t pci_dma_addr, *pci_addrs;
 	struct ipu6_mmu *mmu = sys->mmu;
 	struct vm_info *info;
 	unsigned long count;
@@ -184,6 +185,10 @@ void *ipu6_dma_alloc(struct ipu6_bus_device *sys, size_t size,
 	if (!pages)
 		goto out_free_iova;
 
+	pci_addrs = kvmalloc_array(count, sizeof(*pci_addrs), GFP_KERNEL);
+	if (!pci_addrs)
+		goto out_free_pages;
+
 	dev_dbg(dev, "dma_alloc: size %zu iova low pfn %lu, high pfn %lu\n",
 		size, iova->pfn_lo, iova->pfn_hi);
 	for (i = 0; iova->pfn_lo + i <= iova->pfn_hi; i++) {
@@ -196,6 +201,7 @@ void *ipu6_dma_alloc(struct ipu6_bus_device *sys, size_t size,
 			dev_err(dev, "pci_dma_mapping for page[%d] failed", i);
 			goto out_unmap;
 		}
+		pci_addrs[i] = pci_dma_addr;
 
 		ret = ipu6_mmu_map(mmu->dmap->mmu_info,
 				   PFN_PHYS(iova->pfn_lo + i), pci_dma_addr,
@@ -217,6 +223,7 @@ void *ipu6_dma_alloc(struct ipu6_bus_device *sys, size_t size,
 	*dma_handle = PFN_PHYS(iova->pfn_lo);
 
 	info->pages = pages;
+	info->pci_addrs = pci_addrs;
 	info->ipu6_iova = *dma_handle;
 	info->size = size;
 	scoped_guard(mutex, &mmu->vma_lock)
@@ -225,16 +232,18 @@ void *ipu6_dma_alloc(struct ipu6_bus_device *sys, size_t size,
 	return info->vaddr;
 
 out_unmap:
-	while (i--) {
-		ipu6_iova = PFN_PHYS(iova->pfn_lo + i);
-		pci_dma_addr = ipu6_mmu_iova_to_phys(mmu->dmap->mmu_info,
-						     ipu6_iova);
-		dma_unmap_page_attrs(&pdev->dev, pci_dma_addr, PAGE_SIZE,
-				     DMA_BIDIRECTIONAL, attrs);
-
-		ipu6_mmu_unmap(mmu->dmap->mmu_info, ipu6_iova, PAGE_SIZE);
+	if (i) {
+		ipu6_mmu_unmap(mmu->dmap->mmu_info, PFN_PHYS(iova->pfn_lo),
+			       PFN_PHYS(i));
+		mmu->ops->tlb_invalidate(mmu);
+		while (i--)
+			dma_unmap_page_attrs(&pdev->dev, pci_addrs[i], PAGE_SIZE,
+					     DMA_BIDIRECTIONAL, attrs);
 	}
 
+	kvfree(pci_addrs);
+
+out_free_pages:
 	__free_buffer(pages, size, attrs);
 
 out_free_iova:
@@ -252,7 +261,7 @@ void ipu6_dma_free(struct ipu6_bus_device *sys, size_t size, void *vaddr,
 	struct ipu6_mmu *mmu = sys->mmu;
 	struct pci_dev *pdev = sys->isp->pdev;
 	struct iova *iova = find_iova(&mmu->dmap->iovad, PHYS_PFN(dma_handle));
-	dma_addr_t pci_dma_addr, ipu6_iova;
+	dma_addr_t *pci_addrs;
 	struct vm_info *info;
 	struct page **pages;
 	unsigned int i;
@@ -271,28 +280,28 @@ void ipu6_dma_free(struct ipu6_bus_device *sys, size_t size, void *vaddr,
 		if (WARN_ON(!info->pages))
 			return;
 
+		if (WARN_ON(!info->pci_addrs))
+			return;
+
 		list_del(&info->list);
 		pages = info->pages;
+		pci_addrs = info->pci_addrs;
+		size = info->size;
 	}
-
-	size = PAGE_ALIGN(size);
 
 	vunmap(vaddr);
 
-	for (i = 0; i < PHYS_PFN(size); i++) {
-		ipu6_iova = PFN_PHYS(iova->pfn_lo + i);
-		pci_dma_addr = ipu6_mmu_iova_to_phys(mmu->dmap->mmu_info,
-						     ipu6_iova);
-		dma_unmap_page_attrs(&pdev->dev, pci_dma_addr, PAGE_SIZE,
-				     DMA_BIDIRECTIONAL, attrs);
-	}
-
+	/* The ISP must not reach the buffer once its host mappings and pages go. */
 	ipu6_mmu_unmap(mmu->dmap->mmu_info, PFN_PHYS(iova->pfn_lo),
 		       PFN_PHYS(iova_size(iova)));
-
-	__free_buffer(pages, size, attrs);
-
 	mmu->ops->tlb_invalidate(mmu);
+
+	for (i = 0; i < PHYS_PFN(size); i++)
+		dma_unmap_page_attrs(&pdev->dev, pci_addrs[i], PAGE_SIZE,
+				     DMA_BIDIRECTIONAL, attrs);
+
+	kvfree(pci_addrs);
+	__free_buffer(pages, size, attrs);
 
 	__free_iova(&mmu->dmap->iovad, iova);
 
