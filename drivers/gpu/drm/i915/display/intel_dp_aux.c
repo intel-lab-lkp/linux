@@ -62,10 +62,26 @@ __intel_dp_aux_wait_done(struct intel_dp *intel_dp, unsigned int timeout_ms,
 	intel_reg_t ch_ctl = intel_dp->aux_ch_ctl_reg(intel_dp);
 
 	if (intel_parent_irq_enabled(display)) {
+		ktime_t end = ktime_add_ms(ktime_get(), timeout_ms);
+
+		/*
+		 * The AUX interrupt is not always signalled when a transfer
+		 * fails (e.g. when nothing answers on the port), and then
+		 * nothing wakes us up before the software timeout. The
+		 * hardware gives up much sooner (400 us on most pre-DDI
+		 * platforms, a few ms at most elsewhere), so wait for the
+		 * interrupt in short slices and look at the register after
+		 * each one: a missing interrupt then costs one slice instead
+		 * of the whole software timeout.
+		 */
 #define C (((*status = intel_de_read(display, ch_ctl)) & DP_AUX_CH_CTL_SEND_BUSY) == 0)
-		return wait_event_timeout(display->gmbus.wait_queue, C,
-					  msecs_to_jiffies_timeout(timeout_ms));
+		do {
+			if (wait_event_hrtimeout(display->gmbus.wait_queue, C,
+						 us_to_ktime(200)) == 0)
+				return true;
+		} while (ktime_before(ktime_get(), end));
 #undef C
+		return false;
 	} else {
 		return intel_de_wait_ms(display, ch_ctl,
 					DP_AUX_CH_CTL_SEND_BUSY, 0,
