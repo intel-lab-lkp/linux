@@ -305,12 +305,14 @@ struct tmc_drvdata {
  * @read_prepare:	prepare operation.
  * @read_unprepare:	unprepare operation.
  * @get_trace_data:	read operation.
+ * @owner:		module providing the operations, if any.
  */
 struct tmc_sysfs_ops {
 	int (*read_prepare)(struct tmc_drvdata *drvdata);
 	int (*read_unprepare)(struct tmc_drvdata *drvdata);
 	ssize_t (*get_trace_data)(struct tmc_drvdata *drvdata, loff_t pos,
 				  size_t len, char **bufpp);
+	struct module *owner;
 };
 
 struct etr_buf_operations {
@@ -486,6 +488,11 @@ struct etr_buf *tmc_etr_get_buffer(struct coresight_device *csdev,
 extern const struct attribute_group coresight_etr_group;
 void tmc_clean_etr_buf_list(struct tmc_drvdata *drvdata);
 int tmc_create_etr_buf_list(struct tmc_drvdata *drvdata, int num_nodes);
+void tmc_etr_set_byte_cntr_sysfs_ops(const struct tmc_sysfs_ops *sysfs_ops);
+void tmc_etr_reset_byte_cntr_sysfs_ops(void);
 struct etr_buf_node *tmc_etr_switch_buf_node(struct tmc_drvdata *drvdata);
+bool tmc_etr_update_buf_node_pos(struct tmc_drvdata *drvdata, ssize_t size);
+ssize_t tmc_etr_read_sysfs_buf(struct etr_buf *sysfs_buf, loff_t pos,
+			       size_t len, char **bufpp);
 
 #endif
