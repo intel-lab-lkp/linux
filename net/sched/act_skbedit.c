@@ -237,6 +237,16 @@ static int tcf_skbedit_init(struct net *net, struct nlattr *nla,
 			return -EEXIST;
 		}
 	}
+
+	/* Drivers never see the control action */
+	if (queue_mapping && is_tcf_skbedit_ingress((*a)->tcfa_flags) &&
+	    parm->action != TC_ACT_PIPE && parm->action != TC_ACT_OK) {
+		NL_SET_ERR_MSG_MOD(extack,
+				   "\"queue_mapping\" option on receive side only supports \"pipe\" and \"pass\" control actions");
+		err = -EOPNOTSUPP;
+		goto release_idr;
+	}
+
 	err = tcf_action_check_ctrlact(parm->action, tp, &goto_ch, extack);
 	if (err < 0)
 		goto release_idr;
