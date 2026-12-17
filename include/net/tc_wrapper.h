@@ -37,6 +37,7 @@ TC_INDIRECT_ACTION_DECLARE(tcf_mpls_act);
 TC_INDIRECT_ACTION_DECLARE(tcf_nat_act);
 TC_INDIRECT_ACTION_DECLARE(tcf_pedit_act);
 TC_INDIRECT_ACTION_DECLARE(tcf_police_act);
+TC_INDIRECT_ACTION_DECLARE(tcf_psp_act);
 TC_INDIRECT_ACTION_DECLARE(tcf_sample_act);
 TC_INDIRECT_ACTION_DECLARE(tcf_simp_act);
 TC_INDIRECT_ACTION_DECLARE(tcf_skbedit_act);
@@ -125,6 +126,10 @@ static inline int tc_act(struct sk_buff *skb, const struct tc_action *a,
 #if IS_BUILTIN(CONFIG_NET_ACT_SAMPLE)
 	if (a->ops->act == tcf_sample_act)
 		return tcf_sample_act(skb, a, res);
+#endif
+#if IS_BUILTIN(CONFIG_NET_ACT_PSP)
+	if (a->ops->act == tcf_psp_act)
+		return tcf_psp_act(skb, a, res);
 #endif
 
 skip:
@@ -231,7 +236,8 @@ static inline void tc_wrapper_init(void)
 		IS_BUILTIN(CONFIG_NET_ACT_VLAN) +
 		IS_BUILTIN(CONFIG_NET_ACT_IFE) +
 		IS_BUILTIN(CONFIG_NET_ACT_SIMP) +
-		IS_BUILTIN(CONFIG_NET_ACT_SAMPLE);
+		IS_BUILTIN(CONFIG_NET_ACT_SAMPLE) +
+		IS_BUILTIN(CONFIG_NET_ACT_PSP);
 
 	if (cpu_feature_enabled(X86_FEATURE_RETPOLINE))
 		return;

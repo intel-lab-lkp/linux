@@ -927,6 +927,20 @@ config NET_ACT_GATE
 	  To compile this code as a module, choose M here: the
 	  module will be called act_gate.
 
+config NET_ACT_PSP
+	tristate "PSP tunnel mode tc action"
+	depends on NET_CLS_ACT && INET_PSP
+	help
+	  Say Y here to allow PSP tunnel mode for traffic which isn't bound
+	  to a socket, such as forwarded traffic: rules which give packets a
+	  PSP association, created through the PSP netlink family, and the
+	  outer addresses of a PSP tunnel, which drivers offload, and rules
+	  which take the packets which a PSP device decrypted.
+
+	  If unsure, say N.
+	  To compile this code as a module, choose M here: the
+	  module will be called act_psp.
+
 config NET_IFE_SKBMARK
 	tristate "Support to encoding decoding skb mark on IFE action"
 	depends on NET_ACT_IFE
