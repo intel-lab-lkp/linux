@@ -1,0 +1,15 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/*
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+ */
+
+#ifndef __AV1E_HFI_QUEUE_H__
+#define __AV1E_HFI_QUEUE_H__
+
+struct av1e_core;
+
+int av1e_hfi_queues_allocate(struct av1e_core *core);
+void av1e_hfi_queues_init(struct av1e_core *core);
+void av1e_hfi_queues_deallocate(struct av1e_core *core);
+
+#endif

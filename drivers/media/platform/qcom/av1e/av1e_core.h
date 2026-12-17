@@ -11,6 +11,8 @@
 #include <linux/reset.h>
 #include <media/v4l2-device.h>
 
+#include "av1e_hfi_defines.h"
+
 struct dev_pm_domain_list;
 struct device;
 struct icc_bulk_data;
@@ -21,6 +23,50 @@ struct qcom_pas_context;
 enum av1e_core_state {
 	AV1E_CORE_DEINIT,
 	AV1E_CORE_INIT,
+};
+
+/*
+ * One HFI queue: header, firmware address, kernel mapping and the size the
+ * host allocated. The firmware can write the shared header, so the indexes
+ * are bounded by q_size, not by qheader_q_size.
+ */
+struct av1e_iface_q_info {
+	struct av1e_hfi_queue_header *qhdr;
+	u32 engine_addr;
+	u8 *kva;
+	u32 q_size;
+};
+
+/* A buffer in the HFI allocation, after the queues */
+struct av1e_hfi_buf {
+	u32 buffer_size;
+	u32 engine_addr;
+	u8 *kva;
+};
+
+/* Layout of the HFI allocation */
+struct av1e_hfi_queue_info {
+	u32 sfr_offset;
+	u32 num_queues;
+	u32 qtable_size;
+	u32 sfr_buffer_size;
+	u32 max_pkt_size_per_cmd;
+	u32 max_dma_queue_entries;
+};
+
+/*
+ * struct av1e_hfi_data - HFI state
+ *
+ * @alloc_kva/@alloc_daddr/@alloc_size: one DMA buffer, laid out as drawn in
+ *	av1e_hfi_queue.c.
+ */
+struct av1e_hfi_data {
+	struct av1e_hfi_queue_info queue_info;
+	void *alloc_kva;
+	dma_addr_t alloc_daddr;
+	size_t alloc_size;
+	struct av1e_iface_q_info queue[AV1E_IFACEQ_NUMQ];
+	struct av1e_hfi_buf sfr_buffer;
 };
 
 /* struct av1e_vpu_info - VPU identification read at boot, kept for logging */
@@ -98,6 +144,7 @@ struct av1e_core {
 	enum av1e_core_state state;
 	bool removed;
 	bool powered;
+	struct av1e_hfi_data hfi;
 	struct av1e_vpu_info vpu_info;
 };
 

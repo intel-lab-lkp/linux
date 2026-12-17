@@ -14,6 +14,7 @@
 
 #include "av1e_core.h"
 #include "av1e_firmware.h"
+#include "av1e_hfi_queue.h"
 #include "av1e_vpu_common.h"
 
 static int av1e_core_vpu_init(struct av1e_core *core, const struct firmware *fw)
@@ -30,6 +31,17 @@ static void av1e_core_vpu_deinit(struct av1e_core *core)
 	ret = av1e_fw_unload(core);
 	if (ret)
 		dev_err(core->dev, "PIL unload failed %d\n", ret);
+}
+
+/*
+ * HFI queues are initialised before the VPU is booted since INIT_VPU hands
+ * the queue table and SFR addresses to the firmware.
+ */
+static int av1e_core_hwl_start(struct av1e_core *core, const struct firmware *fw)
+{
+	av1e_hfi_queues_init(core);
+
+	return av1e_core_vpu_init(core, fw);
 }
 
 static int av1e_core_power_on(struct av1e_core *core)
@@ -82,11 +94,15 @@ int av1e_core_init(struct av1e_core *core)
 		goto exit;
 	}
 
-	ret = av1e_core_power_on(core);
+	ret = av1e_hfi_queues_allocate(core);
 	if (ret)
 		goto exit;
 
-	ret = av1e_core_vpu_init(core, fw);
+	ret = av1e_core_power_on(core);
+	if (ret)
+		goto err_queue_deallocate;
+
+	ret = av1e_core_hwl_start(core, fw);
 	if (ret)
 		goto err_power_off;
 
@@ -100,6 +116,8 @@ int av1e_core_init(struct av1e_core *core)
 
 err_power_off:
 	av1e_core_power_off(core);
+err_queue_deallocate:
+	av1e_hfi_queues_deallocate(core);
 exit:
 	release_firmware(fw);
 	mutex_unlock(&core->lock);
@@ -118,6 +136,7 @@ void av1e_core_deinit(struct av1e_core *core)
 	if (core->state != AV1E_CORE_DEINIT) {
 		av1e_core_vpu_deinit(core);
 		av1e_core_power_off(core);
+		av1e_hfi_queues_deallocate(core);
 		core->state = AV1E_CORE_DEINIT;
 	}
 	mutex_unlock(&core->lock);
