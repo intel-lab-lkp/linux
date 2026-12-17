@@ -14,6 +14,7 @@
 //!   latched and take effect at the start of the next period.
 //! - Polarity is handled via a simple hardware inversion bit; arbitrary
 //!   duty cycle offsets are not supported.
+//! - Polarity can only be changed before a channel has been started for the first time.
 //! - Disabling a channel is achieved by configuring its duty cycle to zero to
 //!   produce a static low output. Clearing the `start` does not reliably
 //!   force the static inactive level defined by the `INACTOUT` bit. Hence
@@ -31,10 +32,12 @@ use kernel::{
         mem::DevresIoMem,
         Io, //
     },
+    new_mutex,
     of,
     platform,
     prelude::*,
     pwm,
+    sync::Mutex,
     time, //
 };
 
@@ -92,6 +95,8 @@ struct Th1520PwmDriverData {
     #[pin]
     iomem: DevresIoMem<TH1520_PWM_REG_SIZE>,
     clk: Clk,
+    #[pin]
+    ever_started: Mutex<u8>,
 }
 
 impl pwm::PwmOps for Th1520PwmDriverData {
@@ -252,18 +257,36 @@ impl pwm::PwmOps for Th1520PwmDriverData {
         let data = chip.drvdata();
         let hwpwm = pwm.hwpwm();
         let iomap = data.iomem.access(parent_dev)?;
+        let ctrl = iomap.try_read32(th1520_pwm_ctrl(hwpwm))?;
         let duty_cycles = iomap.try_read32(th1520_pwm_fp(hwpwm))?;
         let was_enabled = duty_cycles != 0;
+
+        let mut ever_started = data.ever_started.lock();
+
+        // The hardware only allows changing the output polarity before the channel is started
+        // for the first time.
+        if wfhw.enabled {
+            let was_inverted = (ctrl & TH1520_PWM_FPOUT) == 0;
+            let is_inverted = (wfhw.ctrl_val & TH1520_PWM_FPOUT) == 0;
+
+            if (*ever_started & (1 << hwpwm)) != 0 && was_inverted != is_inverted {
+                dev_dbg!(
+                    chip.device(),
+                    "PWM-{}: Cannot change polarity after start\n",
+                    hwpwm
+                );
+                return Err(EINVAL);
+            }
+        }
 
         if !wfhw.enabled {
             dev_dbg!(chip.device(), "PWM-{}: Disabling channel.\n", hwpwm);
             if was_enabled {
-                iomap.try_write32(wfhw.ctrl_val, th1520_pwm_ctrl(hwpwm))?;
+                // Preserve the control bits (including polarity) used by the running channel.
+                let ctrl = ctrl & !TH1520_PWM_CFG_UPDATE;
+                iomap.try_write32(ctrl, th1520_pwm_ctrl(hwpwm))?;
                 iomap.try_write32(0, th1520_pwm_fp(hwpwm))?;
-                iomap.try_write32(
-                    wfhw.ctrl_val | TH1520_PWM_CFG_UPDATE,
-                    th1520_pwm_ctrl(hwpwm),
-                )?;
+                iomap.try_write32(ctrl | TH1520_PWM_CFG_UPDATE, th1520_pwm_ctrl(hwpwm))?;
             }
             return Ok(());
         }
@@ -281,6 +304,8 @@ impl pwm::PwmOps for Th1520PwmDriverData {
         if !was_enabled {
             iomap.try_write32(wfhw.ctrl_val | TH1520_PWM_START, th1520_pwm_ctrl(hwpwm))?;
         }
+
+        *ever_started |= 1 << hwpwm;
 
         dev_dbg!(
             chip.device(),
@@ -343,12 +368,25 @@ impl platform::Driver for Th1520PwmPlatformDriver {
             return Err(EINVAL);
         }
 
+        let iomap = request.iomap_sized::<TH1520_PWM_REG_SIZE>()?;
+
+        // Account for channels left running by the bootloader, including those
+        // producing a constant level with a zero duty register.
+        let mut ever_started = 0;
+        for channel in 0..TH1520_MAX_PWM_NUM {
+            let ctrl = iomap.try_read32(th1520_pwm_ctrl(channel))?;
+            if ctrl & TH1520_PWM_START != 0 || iomap.try_read32(th1520_pwm_fp(channel))? != 0 {
+                ever_started |= 1u8 << channel;
+            }
+        }
+
         let chip = pwm::Chip::new(
             dev,
             TH1520_MAX_PWM_NUM,
             try_pin_init!(Th1520PwmDriverData {
-                iomem <- request.iomap_sized::<TH1520_PWM_REG_SIZE>()?.into_devres(),
+                iomem <- iomap.into_devres(),
                 clk <- clk,
+                ever_started <- new_mutex!(ever_started),
             }),
         )?;
 
