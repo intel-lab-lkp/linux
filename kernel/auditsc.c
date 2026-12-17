@@ -1390,6 +1390,10 @@ static void show_special(struct audit_context *context, int *call_panic)
 				*call_panic = 1;
 		}
 		if (context->ipc.has_perm) {
+			struct user_namespace *ns = current_user_ns();
+			kuid_t uid = make_kuid(ns, context->ipc.perm_uid);
+			kgid_t gid = make_kgid(ns, context->ipc.perm_gid);
+
 			audit_log_end(ab);
 			ab = audit_log_start(context, GFP_KERNEL,
 					     AUDIT_IPC_SET_PERM);
@@ -1398,8 +1402,8 @@ static void show_special(struct audit_context *context, int *call_panic)
 			audit_log_format(ab,
 				"qbytes=%lx ouid=%u ogid=%u mode=%#ho",
 				context->ipc.qbytes,
-				context->ipc.perm_uid,
-				context->ipc.perm_gid,
+				from_kuid(&init_user_ns, uid),
+				from_kgid(&init_user_ns, gid),
 				context->ipc.perm_mode);
 		}
 		break;
