@@ -108,6 +108,15 @@ oneOf:
   - required:
       - interrupts-extended
 
+  # Some ARMv7 SoCs (e.g. Qualcomm MDM9607) have a functional architected timer,
+  # but there is no visible interrupt in the GIC. The timer can be only used as
+  # a counter, so the SoC must have another working timer to function properly.
+  - properties:
+      compatible:
+        const: arm,armv7-timer
+      interrupts: false
+      interrupts-extended: false
+
 examples:
   - |
     timer {
