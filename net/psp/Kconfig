@@ -15,3 +15,18 @@ config INET_PSP
 	  https://raw.githubusercontent.com/google/psp/main/doc/PSP_Arch_Spec.pdf
 
 	If unsure, say N.
+
+config PSP_TUNNEL
+	tristate "PSP tunnel device"
+	depends on INET_PSP
+	depends on IPV6 || IPV6=n
+	select INET_TUNNEL
+	select INET6_TUNNEL if IPV6
+	help
+	  A collect_md tunnel device for PSP tunnel mode. On Rx, it receives
+	  the inner packets which a PSP device decrypted, for tc rules on its
+	  ingress. On Tx, it is the target of the tc psp encap rules that
+	  drivers offload. It doesn't have a software Tx path.
+
+	  To compile this as a module, choose M here: the module will be
+	  called psp_tunnel.
