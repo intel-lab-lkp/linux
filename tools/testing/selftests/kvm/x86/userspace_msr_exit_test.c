@@ -66,6 +66,19 @@ struct kvm_msr_filter filter_gs = {
 	},
 };
 
+struct kvm_msr_filter filter_tsc_deadline = {
+	.flags = KVM_MSR_FILTER_DEFAULT_ALLOW,
+	.ranges = {
+		{
+			.flags = KVM_MSR_FILTER_WRITE,
+			.nmsrs = 1,
+			/* KVM handles writes to this MSR in its fastpath. */
+			.base = MSR_IA32_TSC_DEADLINE,
+			.bitmap = (u8 *)&deny_bits,
+		},
+	},
+};
+
 static u64 msr_non_existent_data;
 static int guest_exception_count;
 static u32 msr_reads, msr_writes;
@@ -352,6 +365,12 @@ static void guest_code_permission_bitmap(void)
 	GUEST_DONE();
 }
 
+static void guest_code_filter_fastpath(void)
+{
+	wrmsr(MSR_IA32_TSC_DEADLINE, 0);
+	GUEST_DONE();
+}
+
 static void __guest_gp_handler(struct ex_regs *regs,
 			       char *r_start, char *r_end,
 			       char *w_start, char *w_end)
@@ -445,6 +464,11 @@ static void process_wrmsr(struct kvm_vcpu *vcpu, u32 msr_index)
 		break;
 	case MSR_NON_EXISTENT:
 		msr_non_existent_data = run->msr.data;
+		break;
+	case MSR_IA32_TSC_DEADLINE:
+		TEST_ASSERT(run->msr.reason == KVM_MSR_EXIT_REASON_FILTER,
+			    "Unexpected reason (%d), expected KVM_MSR_EXIT_REASON_FILTER",
+			    run->msr.reason);
 		break;
 	default:
 		TEST_ASSERT(false, "Unexpected MSR: 0x%04x", run->msr.index);
@@ -690,6 +714,28 @@ KVM_ONE_VCPU_TEST(user_msr, msr_permission_bitmap, guest_code_permission_bitmap)
 	run_guest_then_process_rdmsr(vcpu, MSR_GS_BASE);
 
 	vm_ioctl(vm, KVM_X86_SET_MSR_FILTER, &filter_allow);
+	run_guest_then_process_ucall_done(vcpu);
+}
+
+/*
+ * Verify that the MSR filter also applies to MSRs that KVM handles in its
+ * VM-Exit fastpath, i.e. that a denied write exits to userspace.
+ */
+KVM_ONE_VCPU_TEST(user_msr, msr_filter_fastpath, guest_code_filter_fastpath)
+{
+	struct kvm_vm *vm = vcpu->vm;
+	int rc;
+
+	rc = kvm_check_cap(KVM_CAP_X86_USER_SPACE_MSR);
+	TEST_ASSERT(rc, "KVM_CAP_X86_USER_SPACE_MSR is available");
+	vm_enable_cap(vm, KVM_CAP_X86_USER_SPACE_MSR, KVM_MSR_EXIT_REASON_FILTER);
+
+	rc = kvm_check_cap(KVM_CAP_X86_MSR_FILTER);
+	TEST_ASSERT(rc, "KVM_CAP_X86_MSR_FILTER is available");
+
+	vm_ioctl(vm, KVM_X86_SET_MSR_FILTER, &filter_tsc_deadline);
+
+	run_guest_then_process_wrmsr(vcpu, MSR_IA32_TSC_DEADLINE);
 	run_guest_then_process_ucall_done(vcpu);
 }
 
