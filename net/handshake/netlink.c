@@ -130,6 +130,12 @@ out_status:
 	return err;
 }
 
+static void handshake_wipe_attr(struct nlattr *attr)
+{
+	if (attr)
+		memzero_explicit(nla_data(attr), nla_len(attr));
+}
+
 int handshake_nl_done_doit(struct sk_buff *skb, struct genl_info *info)
 {
 	struct net *net = sock_net(skb->sk);
@@ -137,20 +143,21 @@ int handshake_nl_done_doit(struct sk_buff *skb, struct genl_info *info)
 	struct socket *sock;
 	int fd, status, err;
 
-	if (GENL_REQ_ATTR_CHECK(info, HANDSHAKE_A_DONE_SOCKFD))
-		return -EINVAL;
+	if (GENL_REQ_ATTR_CHECK(info, HANDSHAKE_A_DONE_SOCKFD)) {
+		err = -EINVAL;
+		goto out;
+	}
 	fd = nla_get_s32(info->attrs[HANDSHAKE_A_DONE_SOCKFD]);
 
 	sock = sockfd_lookup(fd, &err);
 	if (!sock)
-		return err;
+		goto out;
 
 	req = handshake_req_hash_lookup(sock->sk);
 	if (!req) {
 		err = -EBUSY;
 		trace_handshake_cmd_done_err(net, req, sock->sk, err);
-		sockfd_put(sock);
-		return err;
+		goto out_put;
 	}
 
 	trace_handshake_cmd_done(net, req, sock->sk, fd);
@@ -160,8 +167,14 @@ int handshake_nl_done_doit(struct sk_buff *skb, struct genl_info *info)
 		status = -(int)nla_get_u32(info->attrs[HANDSHAKE_A_DONE_STATUS]);
 
 	handshake_complete(req, status, info);
+	err = 0;
+
+out_put:
 	sockfd_put(sock);
-	return 0;
+out:
+	handshake_wipe_attr(info->attrs[HANDSHAKE_A_DONE_TX_SECRET]);
+	handshake_wipe_attr(info->attrs[HANDSHAKE_A_DONE_RX_SECRET]);
+	return err;
 }
 
 static unsigned int handshake_net_id;
