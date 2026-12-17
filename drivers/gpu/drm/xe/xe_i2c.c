@@ -31,6 +31,7 @@
 #include "xe_amc.h"
 #include "xe_device.h"
 #include "xe_i2c.h"
+#include "xe_irq.h"
 #include "xe_mmio.h"
 #include "xe_sriov.h"
 #include "xe_survivability_mode.h"
@@ -166,10 +167,15 @@ bool xe_i2c_present(struct xe_device *xe)
 	return xe->i2c && xe->i2c->ep.cookie == XE_I2C_EP_COOKIE_DEVICE;
 }
 
+static bool xe_i2c_irq_active(struct xe_device *xe, struct xe_i2c *i2c)
+{
+	return i2c && i2c->ep.capabilities & XE_I2C_EP_CAP_IRQ &&
+		!xe_survivability_mode_is_boot_enabled(xe);
+}
+
 static bool xe_i2c_irq_present(struct xe_device *xe)
 {
-	return xe->i2c && xe->i2c->ep.capabilities & XE_I2C_EP_CAP_IRQ &&
-		!xe_survivability_mode_is_boot_enabled(xe);
+	return xe_i2c_irq_active(xe, READ_ONCE(xe->i2c));
 }
 
 /**
@@ -182,10 +188,12 @@ static bool xe_i2c_irq_present(struct xe_device *xe)
  */
 void xe_i2c_irq_handler(struct xe_device *xe, u32 master_ctl)
 {
-	if (!(master_ctl & I2C_IRQ) || !xe_i2c_irq_present(xe))
+	struct xe_i2c *i2c = READ_ONCE(xe->i2c);
+
+	if (!(master_ctl & I2C_IRQ) || !xe_i2c_irq_active(xe, i2c))
 		return;
 
-	xe_i2c_handle_smbus_alert(xe->i2c);
+	xe_i2c_handle_smbus_alert(i2c);
 }
 
 void xe_i2c_irq_reset(struct xe_device *xe)
@@ -197,6 +205,7 @@ void xe_i2c_irq_reset(struct xe_device *xe)
 
 	xe_mmio_rmw32(mmio, I2C_CONFIG_CMD, 0, PCI_COMMAND_INTX_DISABLE);
 	xe_mmio_rmw32(mmio, I2C_BRIDGE_PCICFGCTL, ACPI_INTR_EN, 0);
+	xe_mmio_read32(mmio, I2C_BRIDGE_PCICFGCTL);
 }
 
 void xe_i2c_irq_postinstall(struct xe_device *xe)
@@ -319,9 +328,16 @@ static void xe_i2c_remove(void *data)
 {
 	struct xe_i2c *i2c = data;
 	struct xe_device *xe = tile_to_xe(i2c->mmio->tile);
+	bool has_irq = xe_i2c_irq_present(xe);
 	unsigned int i;
 
 	xe_i2c_irq_reset(xe);
+
+	/* Cut off the software IRQ gate and flush in-flight handlers if active */
+	WRITE_ONCE(xe->i2c, NULL);
+	if (has_irq)
+		xe_irq_synchronize_irq(xe);
+
 	xe_amc_exit(i2c);
 
 	/* Stop the notifier from arming the client work before teardown. */
@@ -334,7 +350,6 @@ static void xe_i2c_remove(void *data)
 	}
 
 	xe_i2c_unregister_adapter(i2c);
-	xe->i2c = NULL;
 }
 
 /**

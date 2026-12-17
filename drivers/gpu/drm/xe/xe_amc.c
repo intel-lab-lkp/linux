@@ -129,8 +129,19 @@ static ssize_t amc_alert_reason_show(struct device *dev,
 				     struct device_attribute *attr, char *buf)
 {
 	struct xe_device *xe = pdev_to_xe_device(to_pci_dev(dev));
-	struct xe_amc *amc = xe->i2c->amc;
+	struct xe_i2c *i2c = READ_ONCE(xe->i2c);
 	enum xe_amc_alert alert_reason;
+	struct xe_amc *amc;
+
+	/*
+	 * xe_i2c_remove() clears xe->i2c before xe_amc_exit() removes this
+	 * file. The removal waits for running readers, so i2c and i2c->amc
+	 * stay valid once xe->i2c has been seen non-NULL.
+	 */
+	if (!i2c)
+		return -ENODEV;
+
+	amc = i2c->amc;
 
 	/* Pairs with smp_store_release() to make alert_reason visible. */
 	if (!smp_load_acquire(&amc->alert_seen))
@@ -272,10 +283,12 @@ int xe_amc_init(struct xe_i2c *i2c)
 
 void xe_amc_exit(struct xe_i2c *i2c)
 {
-	if (i2c->amc) {
+	struct xe_amc *amc = i2c->amc;
+
+	if (amc) {
 		amc_remove_alert_sysfs(i2c);
-		cancel_work_sync(&i2c->amc->work);
-		kfree(i2c->amc);
-		i2c->amc = NULL;
+		WRITE_ONCE(i2c->amc, NULL);
+		cancel_work_sync(&amc->work);
+		kfree(amc);
 	}
 }
