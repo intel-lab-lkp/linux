@@ -67,6 +67,7 @@ struct mlx5e_tc_update_priv {
 struct mlx5_nic_flow_attr {
 	u32 flow_tag;
 	u32 hairpin_tirn;
+	u32 rx_tirn;
 	struct mlx5_flow_table *hairpin_ft;
 };
 
@@ -117,6 +118,7 @@ enum {
 	MLX5_ATTR_FLAG_CT            = BIT(6),
 	MLX5_ATTR_FLAG_TERMINATING   = BIT(7),
 	MLX5_ATTR_FLAG_MTU           = BIT(8),
+	MLX5_ATTR_FLAG_RX_QUEUE      = BIT(9),
 };
 
 /* Returns true if any of the flags that require skipping further TC/NF processing are set. */
