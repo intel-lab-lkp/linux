@@ -94,17 +94,15 @@ u32 get_module_plt(struct module *mod, unsigned long loc, Elf32_Addr val)
 	return (u32)&plt->ldr[idx];
 }
 
-#define cmp_3way(a,b)	((a) < (b) ? -1 : (a) > (b))
-
 static int cmp_rel(const void *a, const void *b)
 {
 	const Elf32_Rel *x = a, *y = b;
 	int i;
 
 	/* sort by type and symbol index */
-	i = cmp_3way(ELF32_R_TYPE(x->r_info), ELF32_R_TYPE(y->r_info));
+	i = cmp_int(ELF32_R_TYPE(x->r_info), ELF32_R_TYPE(y->r_info));
 	if (i == 0)
-		i = cmp_3way(ELF32_R_SYM(x->r_info), ELF32_R_SYM(y->r_info));
+		i = cmp_int(ELF32_R_SYM(x->r_info), ELF32_R_SYM(y->r_info));
 	return i;
 }
 
