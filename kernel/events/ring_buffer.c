@@ -680,7 +680,8 @@ static void __rb_free_aux(struct perf_buffer *rb)
 }
 
 int rb_alloc_aux(struct perf_buffer *rb, struct perf_event *event,
-		 pgoff_t pgoff, int nr_pages, long watermark, int flags)
+		 pgoff_t pgoff, int nr_pages, unsigned long watermark,
+		 int flags)
 {
 	bool overwrite = !(flags & RING_BUFFER_WRITABLE);
 	int node = (event->cpu == -1) ? -1 : cpu_to_node(event->cpu);
@@ -693,14 +694,16 @@ int rb_alloc_aux(struct perf_buffer *rb, struct perf_event *event,
 		return -EINVAL;
 
 	if (!overwrite) {
+		unsigned long max_size = (unsigned long)nr_pages << PAGE_SHIFT;
+
 		/*
 		 * Watermark defaults to half the buffer, and so does the
 		 * max_order, to aid PMU drivers in double buffering.
 		 */
 		if (!watermark)
-			watermark = min_t(unsigned long,
-					  U32_MAX,
-					  (unsigned long)nr_pages << (PAGE_SHIFT - 1));
+			watermark = min(U32_MAX, max_size / 2);
+
+		watermark = min3(max_size, watermark, LONG_MAX / 2);
 
 		/*
 		 * Use aux_watermark as the basis for chunking to
