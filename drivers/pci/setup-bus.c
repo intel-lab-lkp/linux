@@ -1202,6 +1202,13 @@ static resource_size_t calculate_head_align(resource_size_t *aligns,
 			head_align /= 2;
 			remainder -= head_align;
 		}
+
+		/*
+		 * The leftover remainder consists of resources aligned to
+		 * at least align1 so it cannot fill gaps smaller than that.
+		 */
+		if (head_align == align1)
+			remainder = 0;
 	}
 
 	return head_align;
