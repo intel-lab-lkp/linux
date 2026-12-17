@@ -2542,8 +2542,15 @@ static inline bool task_is_blocked(struct task_struct *p)
 
 #ifdef CONFIG_SCHED_PROXY_EXEC
 void sched_proxy_block_task(struct rq *rq, struct task_struct *p);
+unsigned int sched_proxy_block_class_switch(struct rq *rq,
+					    struct task_struct *p);
 #else
 static inline void sched_proxy_block_task(struct rq *rq, struct task_struct *p) {}
+static inline unsigned int
+sched_proxy_block_class_switch(struct rq *rq, struct task_struct *p)
+{
+	return 0;
+}
 #endif
 
 static inline int task_on_cpu(struct rq *rq, struct task_struct *p)

@@ -2255,10 +2255,10 @@ void deactivate_task(struct rq *rq, struct task_struct *p, int flags)
 	dequeue_task(rq, p, flags);
 }
 
-static bool dequeue_block_task(struct rq *rq, struct task_struct *p,
-			       unsigned long task_state)
+static bool __dequeue_block_task(struct rq *rq, struct task_struct *p,
+				 unsigned long task_state, int flags)
 {
-	int flags = DEQUEUE_NOCLOCK;
+	flags |= DEQUEUE_SLEEP | DEQUEUE_NOCLOCK;
 
 	p->sched_contributes_to_load =
 		(task_state & TASK_UNINTERRUPTIBLE) &&
@@ -2280,7 +2280,13 @@ static bool dequeue_block_task(struct rq *rq, struct task_struct *p,
 	 * Once the caller invokes __block_task(), schedule() must not care about
 	 * p->state any more.
 	 */
-	return dequeue_task(rq, p, DEQUEUE_SLEEP | flags);
+	return dequeue_task(rq, p, flags);
+}
+
+static bool dequeue_block_task(struct rq *rq, struct task_struct *p,
+			       unsigned long task_state)
+{
+	return __dequeue_block_task(rq, p, task_state, 0);
 }
 
 static void block_task(struct rq *rq, struct task_struct *p, unsigned long task_state)
@@ -6880,8 +6886,15 @@ static void proxy_deactivate(struct rq *rq, struct task_struct *donor)
  * drops it from the runqueue. If DELAY_DEQUEUE keeps a blocked fair task
  * queued, switching_from_fair() completes the dequeue in the immediately
  * following sched_change_begin().
+ *
+ * When @class_switch is true and @p is on dl_sched_class, defer
+ * blocking into sched_change_begin() via DEQUEUE_SLEEP so
+ * switched_from_dl() still sees task_on_rq_queued(p) and releases
+ * root-domain bandwidth before __block_task() clears p->on_rq.
  */
-void sched_proxy_block_task(struct rq *rq, struct task_struct *p)
+static unsigned int __sched_proxy_block_task(struct rq *rq,
+					     struct task_struct *p,
+					     bool class_switch)
 {
 	unsigned long state = READ_ONCE(p->__state);
 
@@ -6889,9 +6902,9 @@ void sched_proxy_block_task(struct rq *rq, struct task_struct *p)
 	lockdep_assert_rq_held(rq);
 
 	if (!p->is_blocked || !task_on_rq_queued(p))
-		return;
+		return 0;
 	if (WARN_ON_ONCE(state == TASK_RUNNING))
-		return;
+		return 0;
 
 	/*
 	 * Reset rq->donor only when @p is proxying for a different
@@ -6902,10 +6915,25 @@ void sched_proxy_block_task(struct rq *rq, struct task_struct *p)
 	if (task_current_donor(rq, p) && !task_current(rq, p))
 		proxy_reset_donor(rq);
 
+	if (class_switch && p->sched_class == &dl_sched_class)
+		return DEQUEUE_SLEEP;
+
 	if (!p->se.sched_delayed)
 		block_task(rq, p, state);
 
 	WARN_ON_ONCE(task_on_rq_queued(p) && !p->se.sched_delayed);
+	return 0;
+}
+
+void sched_proxy_block_task(struct rq *rq, struct task_struct *p)
+{
+	__sched_proxy_block_task(rq, p, false);
+}
+
+unsigned int sched_proxy_block_class_switch(struct rq *rq,
+					    struct task_struct *p)
+{
+	return __sched_proxy_block_task(rq, p, true);
 }
 
 static inline void proxy_release_rq_lock(struct rq *rq, struct rq_flags *rf)
@@ -11229,6 +11257,32 @@ struct sched_change_ctx *sched_change_begin(struct task_struct *p, unsigned int 
 			ctx->prio = p->sched_class->get_prio(rq, p);
 		else
 			ctx->prio = p->prio;
+	}
+
+	if (flags & DEQUEUE_SLEEP) {
+		unsigned long state = READ_ONCE(p->__state);
+		bool dequeued;
+
+		/*
+		 * Blocking a retained proxy donor while leaving its
+		 * class: dequeue as sleeping with DEQUEUE_CLASS so
+		 * switched_from() still sees p->on_rq set, then finish
+		 * __block_task() and suppress re-enqueue on change end.
+		 */
+		WARN_ON_ONCE(!(flags & DEQUEUE_CLASS));
+		WARN_ON_ONCE(!p->is_blocked || !ctx->queued);
+		WARN_ON_ONCE(state == TASK_RUNNING);
+
+		dequeued = __dequeue_block_task(rq, p, state, DEQUEUE_CLASS);
+		if (ctx->running)
+			put_prev_task(rq, p);
+		if (p->sched_class->switched_from)
+			p->sched_class->switched_from(rq, p);
+		if (dequeued)
+			__block_task(rq, p);
+		ctx->flags &= ~DEQUEUE_SLEEP;
+		ctx->queued = false;
+		return ctx;
 	}
 
 	if (ctx->queued)

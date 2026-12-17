@@ -2463,7 +2463,7 @@ static void dequeue_dl_entity(struct sched_dl_entity *dl_se, int flags)
 {
 	__dequeue_dl_entity(dl_se);
 
-	if (flags & (DEQUEUE_SAVE|DEQUEUE_MIGRATING)) {
+	if (flags & (DEQUEUE_SAVE | DEQUEUE_MIGRATING | DEQUEUE_CLASS)) {
 		struct dl_rq *dl_rq = dl_rq_of_se(dl_se);
 
 		sub_running_bw(dl_se, dl_rq);
@@ -2477,9 +2477,14 @@ static void dequeue_dl_entity(struct sched_dl_entity *dl_se, int flags)
 	 * (p->state == TASK_DEAD). We can handle the two cases in the same
 	 * way, because from GRUB's point of view the same thing is happening
 	 * (the task moves from "active contending" to "active non contending"
-	 * or "inactive")
+	 * or "inactive").
+	 *
+	 * Skip when DEQUEUE_CLASS is set alongside DEQUEUE_SLEEP
+	 * (blocking a proxy donor during a class switch), as
+	 * switched_from_dl() runs immediately after and invokes
+	 * task_non_contending(dl_se, false).
 	 */
-	if (flags & DEQUEUE_SLEEP)
+	if ((flags & DEQUEUE_SLEEP) && !(flags & DEQUEUE_CLASS))
 		task_non_contending(dl_se, true);
 }
 
