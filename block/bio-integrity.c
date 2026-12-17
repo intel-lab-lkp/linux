@@ -565,6 +565,26 @@ static void bio_uio_meta_to_bip(struct bio *bio, struct uio_meta *meta)
 	bip->app_tag = meta->app_tag;
 }
 
+/*
+ * Largest data length whose metadata fits in what bio_integrity_map_user()
+ * can map from the current position of @meta.
+ */
+unsigned int bio_integrity_max_map_bytes(struct block_device *bdev,
+		struct uio_meta *meta)
+{
+	struct blk_integrity *bi = blk_get_integrity(bdev->bd_disk);
+	unsigned int ms = bi ? READ_ONCE(bi->metadata_size) : 0;
+	size_t bytes;
+
+	if (!ms || !iter_is_ubuf(&meta->iter))
+		return BIO_MAX_SIZE;
+
+	bytes = min_t(size_t, BIO_MAX_VECS * PAGE_SIZE -
+			offset_in_page(meta->iter.ubuf + meta->iter.iov_offset),
+		      BLK_INTEGRITY_MAX_SIZE);
+	return min_t(u64, (u64)(bytes / ms) << bi->interval_exp, BIO_MAX_SIZE);
+}
+
 int bio_integrity_map_iter(struct bio *bio, struct uio_meta *meta)
 {
 	struct blk_integrity *bi = blk_get_integrity(bio->bi_bdev->bd_disk);
