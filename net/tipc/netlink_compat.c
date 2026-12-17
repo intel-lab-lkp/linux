@@ -1306,7 +1306,16 @@ static int tipc_nl_compat_recv(struct sk_buff *skb, struct genl_info *info)
 	msg.net = genl_info_net(info);
 	msg.dst_sk = skb->sk;
 
-	if ((msg.cmd & 0xC000) && (!netlink_net_capable(skb, CAP_NET_ADMIN))) {
+	/* Keep the historic network-namespace-scoped check for the three
+	 * protected read-only commands; all other protected/private commands
+	 * now require CAP_NET_ADMIN in the initial user namespace.
+	 */
+	if ((msg.cmd & 0xC000) &&
+	    ((msg.cmd == TIPC_CMD_GET_REMOTE_MNG ||
+	      msg.cmd == TIPC_CMD_GET_MAX_PORTS ||
+	      msg.cmd == TIPC_CMD_GET_NETID) ?
+	     !netlink_net_capable(skb, CAP_NET_ADMIN) :
+	     !netlink_capable(skb, CAP_NET_ADMIN))) {
 		msg.rep = tipc_get_err_tlv(TIPC_CFG_NOT_NET_ADMIN);
 		err = -EACCES;
 		goto send;
