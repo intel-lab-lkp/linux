@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: Copyright Red Hat
 
 #include <linux/pci.h>
+#include <linux/seqlock.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
 #include <linux/srcu.h>
@@ -58,6 +59,8 @@ static int ice_adapter_init(void *priv, void *init_param)
 	spin_lock_init(&adapter->ports.lock);
 	INIT_LIST_HEAD(&adapter->ports.list);
 	mutex_init(&adapter->ptp_lock);
+
+	seqcount_latch_init(&adapter->phc.seq);
 
 	return 0;
 }

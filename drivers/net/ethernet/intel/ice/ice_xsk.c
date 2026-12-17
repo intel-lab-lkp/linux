@@ -583,12 +583,16 @@ int ice_clean_rx_irq_zc(struct ice_rx_ring *rx_ring,
 	u32 cnt = rx_ring->count;
 	bool failure = false;
 	int entries_to_alloc;
+	bool hwts;
 
 	/* ZC patch is enabled only when XDP program is set,
 	 * so here it can not be NULL
 	 */
 	xdp_prog = READ_ONCE(rx_ring->xdp_prog);
 	xdp_ring = rx_ring->xdp_ring;
+
+	hwts = rx_ring->ptp_rx &&
+		ice_is_ptp_cached_time_valid(rx_ring->pkt_ctx.phc);
 
 	while (likely(total_rx_packets < (unsigned int)budget)) {
 		union ice_32b_rx_flex_desc *rx_desc;
@@ -676,7 +680,7 @@ construct_skb:
 		total_rx_bytes += skb->len;
 		total_rx_packets++;
 
-		ice_process_skb_fields(rx_ring, rx_desc, skb);
+		ice_process_skb_fields(rx_ring, rx_desc, skb, hwts);
 		napi_gro_receive(&rx_ring->q_vector->napi, skb);
 	}
 

@@ -5583,6 +5583,8 @@ static int ice_suspend(struct device *dev)
 		return 0;
 	}
 
+	ice_ptp_suspend(pf);
+
 	ice_setup_mc_magic_wake(pf);
 
 	ice_prepare_for_shutdown(pf);
@@ -5652,6 +5654,8 @@ static int ice_resume(struct device *dev)
 	if (ret)
 		dev_err(dev, "Reinitialize RDMA during resume failed: %d\n",
 			ret);
+
+	ice_ptp_resume(pf);
 
 	clear_bit(ICE_DOWN, pf->state);
 	/* Now perform PF reset and rebuild */

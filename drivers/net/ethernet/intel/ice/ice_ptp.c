@@ -248,9 +248,58 @@ u64 ice_ptp_read_src_clk_reg(struct ice_pf *pf,
 }
 
 /**
+ * ice_is_ptp_cached_time_valid - Check that PHC update time is valid
+ * @phc: PTP Hardware Clock structure
+ *
+ * Check if the PHC Hardware clock structure has been updated within the last
+ * 2 seconds. Called by the Rx hotpath to decide whether Rx timestamps should
+ * be reported or discarded.
+ *
+ * Return: True if the cached time was updated within 2 seconds, false
+ * otherwise.
+ */
+bool ice_is_ptp_cached_time_valid(struct ice_phc *phc)
+{
+	unsigned int seq, idx;
+	ktime_t update_time;
+
+	do {
+		seq = read_seqcount_latch(&phc->seq);
+		idx = seq & 0x1;
+
+		update_time = phc->update_time[idx];
+	} while (read_seqcount_latch_retry(&phc->seq, seq));
+
+	if (!update_time)
+		return false;
+
+	if (ktime_ms_delta(ktime_get_coarse_boottime(), update_time) > 2000)
+		return false;
+
+	return true;
+}
+
+static void ice_ptp_clear_update_time(struct ice_pf *pf)
+{
+	struct ice_phc *phc = &pf->adapter->phc;
+
+	if (!ice_pf_src_tmr_owned(pf))
+		return;
+
+	scoped_guard(mutex, ice_hw_to_ptp_lock(&pf->hw)) {
+		write_seqcount_latch_begin(&phc->seq);
+		phc->update_time[0] = 0;
+		write_seqcount_latch(&phc->seq);
+		phc->update_time[1] = 0;
+		write_seqcount_latch_end(&phc->seq);
+	}
+}
+
+/**
  * ice_ptp_extend_32b_ts - Convert a 32b nanoseconds timestamp to 64b
- * @cached_phc_time: recently cached copy of PHC time
+ * @phc: PTP Hardware Clock structure
  * @in_tstamp: Ingress/egress 32b nanoseconds timestamp value
+ * @rx: True if this is for an Rx timestamp
  *
  * Hardware captures timestamps which contain only 32 bits of nominal
  * nanoseconds, as opposed to the 64bit timestamps that the stack expects.
@@ -283,14 +332,39 @@ u64 ice_ptp_read_src_clk_reg(struct ice_pf *pf,
  *
  * This is prevented by (a) periodically updating the cached PHC time once
  * a second, and (b) discarding any Tx timestamp packet if it has waited for
- * a timestamp for more than one second.
+ * a timestamp for more than one second. To reduce overhead, the Rx path
+ * checks whether update_time is stale once at the start of ice_clean_rx_irq.
+ *
+ * Return:
+ * * 0, if the phc->update_time is zero
+ * * 0, if !rx and the phc->update_time is stale
+ * * otherwise, the extended timestamp
  */
-static u64 ice_ptp_extend_32b_ts(u64 cached_phc_time, u32 in_tstamp)
+static u64 ice_ptp_extend_32b_ts(struct ice_phc *phc,
+				 u32 in_tstamp, bool rx)
 {
+	u64 ns, cached_phc_time;
 	u32 delta, phc_time_lo;
-	u64 ns;
+	unsigned int seq, idx;
+	ktime_t update_time;
 
-	/* Extract the lower 32 bits of the PHC time */
+	/* Get a consistent copy of the update_time and PHC time */
+	do {
+		seq = read_seqcount_latch(&phc->seq);
+		idx = seq & 0x1;
+
+		update_time = phc->update_time[idx];
+		cached_phc_time = phc->cached_time[idx];
+	} while (read_seqcount_latch_retry(&phc->seq, seq));
+
+	/* Discard the timestamp if update_time isn't initialized */
+	if (!update_time)
+		return 0;
+
+	/* Discard the Tx hardware timestamp if update_time is stale */
+	if (!rx && ktime_ms_delta(ktime_get_coarse_boottime(), update_time) > 2000)
+		return 0;
+
 	phc_time_lo = (u32)cached_phc_time;
 
 	/* Calculate the delta between the lower 32bits of the cached PHC
@@ -310,6 +384,9 @@ static u64 ice_ptp_extend_32b_ts(u64 cached_phc_time, u32 in_tstamp)
 	} else {
 		ns = cached_phc_time + delta;
 	}
+
+	if (rx)
+		ice_trace(rx_hwtstamp, cached_phc_time, in_tstamp, ns);
 
 	return ns;
 }
@@ -334,7 +411,7 @@ static u64 ice_ptp_extend_32b_ts(u64 cached_phc_time, u32 in_tstamp)
  * calling this function.
  *
  * Extract the 32bit nominal nanoseconds and extend them. Use the cached PHC
- * time stored in the device private PTP structure as the basis for timestamp
+ * time stored in the adapter PHC structure as the basis for timestamp
  * extension.
  *
  * See ice_ptp_extend_32b_ts for a detailed explanation of the extension
@@ -342,18 +419,17 @@ static u64 ice_ptp_extend_32b_ts(u64 cached_phc_time, u32 in_tstamp)
  */
 static u64 ice_ptp_extend_40b_ts(struct ice_pf *pf, u64 in_tstamp)
 {
+	struct ice_phc *phc = &pf->adapter->phc;
 	const u64 mask = GENMASK_ULL(31, 0);
-	unsigned long discard_time;
+	u64 ns;
 
-	/* Discard the hardware timestamp if the cached PHC time is too old */
-	discard_time = pf->ptp.cached_phc_jiffies + msecs_to_jiffies(2000);
-	if (time_is_before_jiffies(discard_time)) {
+	ns = ice_ptp_extend_32b_ts(phc, (in_tstamp >> 8) & mask, false);
+
+	/* A value of 0 indicates the timestamp was discarded */
+	if (!ns)
 		pf->ptp.tx_hwtstamp_discarded++;
-		return 0;
-	}
 
-	return ice_ptp_extend_32b_ts(READ_ONCE(pf->ptp.cached_phc_time),
-				     (in_tstamp >> 8) & mask);
+	return ns;
 }
 
 /**
@@ -957,68 +1033,46 @@ static int ice_ptp_init_tx(struct ice_pf *pf, struct ice_ptp_tx *tx, u8 port)
 }
 
 /**
- * ice_ptp_update_cached_phctime - Update the cached PHC time values
+ * ice_ptp_update_cached_phctime - Update the cached PHC time value
  * @pf: Board specific private structure
  *
- * This function updates the system time values which are cached in the PF
- * structure and the Rx rings.
+ * Update the cached PHC time used for timestamp extension.
  *
- * This function must be called periodically to ensure that the cached value
- * is never more than 2 seconds old.
+ * This function must be called periodically by the clock owner to ensure that
+ * the timecounter or cached value is never more than 2 seconds old.
  *
- * Note that the cached copy in the PF PTP structure is always updated, even
- * if we can't update the copy in the Rx rings.
- *
- * Return:
- * * 0 - OK, successfully updated
- * * -EAGAIN - PF was busy, need to reschedule the update
+ * Context: Must hold the ice_hw_to_ptp_lock().
  */
-static int ice_ptp_update_cached_phctime(struct ice_pf *pf)
+static void ice_ptp_update_cached_phctime(struct ice_pf *pf)
 {
+	struct ice_phc *phc = &pf->adapter->phc;
 	struct device *dev = ice_pf_to_dev(pf);
-	unsigned long update_before;
+	struct ice_hw *hw = &pf->hw;
+	ktime_t now;
 	u64 systime;
-	int i;
+	s64 delta;
 
-	update_before = pf->ptp.cached_phc_jiffies + msecs_to_jiffies(2000);
-	if (pf->ptp.cached_phc_time &&
-	    time_is_before_jiffies(update_before)) {
-		unsigned long time_taken = jiffies - pf->ptp.cached_phc_jiffies;
+	lockdep_assert_held(ice_hw_to_ptp_lock(hw));
 
-		dev_warn(dev, "%u msecs passed between update to cached PHC time\n",
-			 jiffies_to_msecs(time_taken));
+	now = ktime_get_boottime();
+	delta = ktime_ms_delta(now, phc->update_time[0]);
+	if (phc->update_time[0] && delta > 2000) {
+		dev_warn(dev, "%lld msecs passed between update to cached PHC time\n",
+			 delta);
 		pf->ptp.late_cached_phc_updates++;
 	}
+
+	write_seqcount_latch_begin(&phc->seq);
 
 	/* Read the current PHC time */
 	systime = ice_ptp_read_src_clk_reg(pf, NULL);
 
-	/* Update the cached PHC time stored in the PF structure */
-	WRITE_ONCE(pf->ptp.cached_phc_time, systime);
-	WRITE_ONCE(pf->ptp.cached_phc_jiffies, jiffies);
-
-	if (test_and_set_bit(ICE_CFG_BUSY, pf->state))
-		return -EAGAIN;
-
-	ice_for_each_vsi(pf, i) {
-		struct ice_vsi *vsi = pf->vsi[i];
-		int j;
-
-		if (!vsi)
-			continue;
-
-		if (vsi->type != ICE_VSI_PF)
-			continue;
-
-		ice_for_each_rxq(vsi, j) {
-			if (!vsi->rx_rings[j])
-				continue;
-			WRITE_ONCE(vsi->rx_rings[j]->cached_phctime, systime);
-		}
-	}
-	clear_bit(ICE_CFG_BUSY, pf->state);
-
-	return 0;
+	phc->cached_time[0] = systime;
+	phc->update_time[0] = now;
+	write_seqcount_latch(&phc->seq);
+	phc->cached_time[1] = systime;
+	phc->update_time[1] = now;
+	write_seqcount_latch_end(&phc->seq);
 }
 
 /**
@@ -1027,34 +1081,13 @@ static int ice_ptp_update_cached_phctime(struct ice_pf *pf)
  *
  * This function must be called when the cached PHC time is no longer valid,
  * such as after a time adjustment. It marks any currently outstanding Tx
- * timestamps as stale and updates the cached PHC time for both the PF and Rx
- * rings.
+ * timestamps as stale and updates the cached PHC time.
  *
- * If updating the PHC time cannot be done immediately, a warning message is
- * logged and the work item is scheduled immediately to minimize the window
- * with a wrong cached timestamp.
+ * Context: Must hold the ice_hw_to_ptp_lock().
  */
 static void ice_ptp_reset_cached_phctime(struct ice_pf *pf)
 {
-	struct device *dev = ice_pf_to_dev(pf);
-	int err;
-
-	/* Update the cached PHC time immediately if possible, otherwise
-	 * schedule the work item to execute soon.
-	 */
-	err = ice_ptp_update_cached_phctime(pf);
-	if (err) {
-		/* If another thread is updating the Rx rings, we won't
-		 * properly reset them here. This could lead to reporting of
-		 * invalid timestamps, but there isn't much we can do.
-		 */
-		dev_warn(dev, "%s: ICE_CFG_BUSY, unable to immediately update cached PHC time\n",
-			 __func__);
-
-		/* Queue the work item to update the Rx rings when possible */
-		kthread_queue_delayed_work(pf->ptp.kworker, &pf->ptp.work,
-					   msecs_to_jiffies(10));
-	}
+	ice_ptp_update_cached_phctime(pf);
 
 	/* Mark any outstanding timestamps as stale, since they might have
 	 * been captured in hardware before the time update. This could lead
@@ -1062,21 +1095,6 @@ static void ice_ptp_reset_cached_phctime(struct ice_pf *pf)
 	 * incorrect timestamp values.
 	 */
 	ice_ptp_mark_all_tx_tracker_stale(pf);
-}
-
-/**
- * ice_ptp_write_init - Set PHC time to provided value
- * @pf: Board private structure
- * @ts: timespec structure that holds the new time value
- *
- * Set the PHC time to the specified time provided in the timespec.
- */
-static int ice_ptp_write_init(struct ice_pf *pf, struct timespec64 *ts)
-{
-	u64 ns = timespec64_to_ns(ts);
-	struct ice_hw *hw = &pf->hw;
-
-	return ice_ptp_init_time(hw, ns);
 }
 
 /**
@@ -2008,14 +2026,12 @@ ice_ptp_gettimex64(struct ptp_clock_info *info, struct timespec64 *ts,
  * @info: the driver's PTP info structure
  * @ts: timespec64 structure that holds the new time value
  *
- * Set the device clock to the user input value. The conversion from timespec
- * to ns happens in the write function.
+ * Set the device clock to the user input value.
  */
 static int
 ice_ptp_settime64(struct ptp_clock_info *info, const struct timespec64 *ts)
 {
 	struct ice_pf *pf = ptp_info_to_pf(info);
-	struct timespec64 ts64 = *ts;
 	struct ice_hw *hw = &pf->hw;
 	int err;
 
@@ -2033,14 +2049,15 @@ ice_ptp_settime64(struct ptp_clock_info *info, const struct timespec64 *ts)
 	/* Disable periodic outputs */
 	ice_ptp_disable_all_perout(pf);
 
-	err = ice_ptp_write_init(pf, &ts64);
-	mutex_unlock(ice_hw_to_ptp_lock(hw));
+	err = ice_ptp_init_time(hw, timespec64_to_ns(ts));
 
 	if (!err)
 		ice_ptp_reset_cached_phctime(pf);
 
 	/* Reenable periodic outputs */
 	ice_ptp_enable_all_perout(pf);
+
+	mutex_unlock(ice_hw_to_ptp_lock(hw));
 
 	/* Recalibrate and re-enable timestamp blocks for E822/E823 */
 	if (hw->mac_type == ICE_MAC_GENERIC)
@@ -2103,6 +2120,9 @@ static int ice_ptp_adjtime(struct ptp_clock_info *info, s64 delta)
 
 	err = ice_ptp_write_adj(pf, delta);
 
+	if (!err)
+		ice_ptp_reset_cached_phctime(pf);
+
 	/* Reenable periodic outputs */
 	ice_ptp_enable_all_perout(pf);
 
@@ -2112,8 +2132,6 @@ static int ice_ptp_adjtime(struct ptp_clock_info *info, s64 delta)
 		dev_err(dev, "PTP failed to adjust time, err %d\n", err);
 		return err;
 	}
-
-	ice_ptp_reset_cached_phctime(pf);
 
 	return 0;
 }
@@ -2412,28 +2430,14 @@ int ice_ptp_hwtstamp_set(struct net_device *netdev,
 u64 ice_ptp_get_rx_hwts(const union ice_32b_rx_flex_desc *rx_desc,
 			const struct ice_pkt_ctx *pkt_ctx)
 {
-	u64 ts_ns, cached_time;
 	u32 ts_high;
+	u64 ts_ns;
 
 	if (!(rx_desc->wb.time_stamp_low & ICE_PTP_TS_VALID))
 		return 0;
 
-	cached_time = READ_ONCE(pkt_ctx->cached_phctime);
-
-	/* Do not report a timestamp if we don't have a cached PHC time */
-	if (!cached_time)
-		return 0;
-
-	/* Use ice_ptp_extend_32b_ts directly, using the ring-specific cached
-	 * PHC value, rather than accessing the PF. This also allows us to
-	 * simply pass the upper 32bits of nanoseconds directly. Calling
-	 * ice_ptp_extend_40b_ts is unnecessary as it would just discard these
-	 * bits itself.
-	 */
 	ts_high = le32_to_cpu(rx_desc->wb.flex_ts.ts_high);
-	ts_ns = ice_ptp_extend_32b_ts(cached_time, ts_high);
-
-	ice_trace(rx_hwtstamp, cached_time, ts_high, ts_ns);
+	ts_ns = ice_ptp_extend_32b_ts(pkt_ctx->phc, ts_high, true);
 
 	return ts_ns;
 }
@@ -3043,20 +3047,24 @@ static void ice_ptp_periodic_work(struct kthread_work *work)
 {
 	struct ice_ptp *ptp = container_of(work, struct ice_ptp, work.work);
 	struct ice_pf *pf = container_of(ptp, struct ice_pf, ptp);
-	int err;
+	struct ice_hw *hw = &pf->hw;
 
 	if (pf->ptp.state != ICE_PTP_READY)
 		return;
 
 	ice_ptp_tspll_monitor(pf);
 
-	err = ice_ptp_update_cached_phctime(pf);
+	if (ice_pf_src_tmr_owned(pf)) {
+		mutex_lock(ice_hw_to_ptp_lock(hw));
+		ice_ptp_update_cached_phctime(pf);
+		mutex_unlock(ice_hw_to_ptp_lock(hw));
+	}
 
 	ice_ptp_maybe_trigger_tx_interrupt(pf);
 
-	/* Run twice a second or reschedule if phc update failed */
+	/* Run twice a second */
 	kthread_queue_delayed_work(ptp->kworker, &ptp->work,
-				   msecs_to_jiffies(err ? 10 : 500));
+				   msecs_to_jiffies(500));
 }
 
 /**
@@ -3145,9 +3153,6 @@ void ice_ptp_prepare_for_reset(struct ice_pf *pf, enum ice_reset_req reset_type)
 
 	/* Disable source clock */
 	wr32(&pf->hw, GLTSYN_ENA(src_tmr), (u32)~GLTSYN_ENA_TSYN_ENA_M);
-
-	/* Acquire PHC and system timer to restore after reset */
-	ptp->reset_time = ktime_get_real_ns();
 }
 
 /**
@@ -3159,11 +3164,11 @@ void ice_ptp_prepare_for_reset(struct ice_pf *pf, enum ice_reset_req reset_type)
  */
 static int ice_ptp_rebuild_owner(struct ice_pf *pf)
 {
+	struct ice_phc *phc = &pf->adapter->phc;
 	struct ice_ptp *ptp = &pf->ptp;
 	struct ice_hw *hw = &pf->hw;
-	struct timespec64 ts;
-	u64 time_diff;
 	int err;
+	u64 ns;
 
 	err = ice_ptp_init_phc(hw);
 	if (err)
@@ -3183,19 +3188,21 @@ static int ice_ptp_rebuild_owner(struct ice_pf *pf)
 	if (err)
 		goto err_unlock;
 
-	/* Write the initial Time value to PHY and LAN using the cached PHC
-	 * time before the reset and time difference between stopping and
-	 * starting the clock.
+	/* Write the initial Time value to PHY and LAN using the last known
+	 * cached PHC time and the time difference since that update.
 	 */
-	if (ptp->cached_phc_time) {
-		time_diff = ktime_get_real_ns() - ptp->reset_time;
-		ts = ns_to_timespec64(ptp->cached_phc_time + time_diff);
+	if (phc->update_time[0]) {
+		s64 delta = ktime_sub(ktime_get_boottime(), phc->update_time[0]);
+
+		ns = phc->cached_time[0] + delta;
 	} else {
-		ts = ktime_to_timespec64(ktime_get_real());
+		ns = ktime_get_real_ns();
 	}
-	err = ice_ptp_write_init(pf, &ts);
+	err = ice_ptp_init_time(hw, ns);
 	if (err)
 		goto err_unlock;
+
+	ice_ptp_reset_cached_phctime(pf);
 
 	/* Release the global hardware lock */
 	mutex_unlock(ice_hw_to_ptp_lock(hw));
@@ -3258,8 +3265,55 @@ void ice_ptp_rebuild(struct ice_pf *pf, enum ice_reset_req reset_type)
 	return;
 
 err:
+	/* If reset failed on the clock owner, clear the update time */
+	ice_ptp_clear_update_time(pf);
+
 	ptp->state = ICE_PTP_ERROR;
 	dev_err(ice_pf_to_dev(pf), "PTP reset failed %d\n", err);
+}
+
+void ice_ptp_suspend(struct ice_pf *pf)
+{
+	struct ice_hw *hw = &pf->hw;
+
+	if (!ice_pf_src_tmr_owned(pf))
+		return;
+
+	mutex_lock(ice_hw_to_ptp_lock(hw));
+	ice_ptp_update_cached_phctime(pf);
+	mutex_unlock(ice_hw_to_ptp_lock(hw));
+}
+
+void ice_ptp_resume(struct ice_pf *pf)
+{
+	struct ice_phc *phc = &pf->adapter->phc;
+	struct ice_hw *hw = &pf->hw;
+	int err;
+	u64 ns;
+
+	if (!ice_pf_src_tmr_owned(pf))
+		return;
+
+	mutex_lock(ice_hw_to_ptp_lock(hw));
+
+	/* Write the initial Time value to PHY and LAN using the last known
+	 * cached PHC time and the time difference since that update.
+	 */
+	if (phc->update_time[0]) {
+		s64 delta = ktime_sub(ktime_get_boottime(), phc->update_time[0]);
+
+		ns = phc->cached_time[0] + delta;
+	} else {
+		ns = ktime_get_real_ns();
+	}
+	err = ice_ptp_init_time(hw, ns);
+	if (err)
+		dev_err(ice_pf_to_dev(pf), "Failed to initialize PTP time during resume, err %pe\n",
+			ERR_PTR(err));
+
+	ice_ptp_reset_cached_phctime(pf);
+
+	mutex_unlock(ice_hw_to_ptp_lock(hw));
 }
 
 static void ice_ptp_setup_adapter(struct ice_pf *pf)
@@ -3356,7 +3410,6 @@ int ice_ptp_clock_index(struct ice_pf *pf)
 static int ice_ptp_init_owner(struct ice_pf *pf)
 {
 	struct ice_hw *hw = &pf->hw;
-	struct timespec64 ts;
 	int err;
 
 	err = ice_ptp_init_phc(hw);
@@ -3380,11 +3433,12 @@ static int ice_ptp_init_owner(struct ice_pf *pf)
 	if (err)
 		goto err_unlock;
 
-	ts = ktime_to_timespec64(ktime_get_real());
 	/* Write the initial Time value to PHY and LAN */
-	err = ice_ptp_write_init(pf, &ts);
+	err = ice_ptp_init_time(hw, ktime_get_real_ns());
 	if (err)
 		goto err_unlock;
+
+	ice_ptp_reset_cached_phctime(pf);
 
 	/* Release the global hardware lock */
 	mutex_unlock(ice_hw_to_ptp_lock(hw));
@@ -3588,6 +3642,7 @@ err_release_kworker:
 	ptp->kworker = NULL;
 	mutex_destroy(&ptp->port.ps_lock);
 err_exit:
+	ice_ptp_clear_update_time(pf);
 	/* Keep ICE_PTP_UNINIT state to avoid ambiguity at driver unload
 	 * and to avoid duplicated resources release.
 	 */
@@ -3622,6 +3677,7 @@ void ice_ptp_release(struct ice_pf *pf)
 			pf->ptp.kworker = NULL;
 		}
 		mutex_destroy(&pf->ptp.port.ps_lock);
+		ice_ptp_clear_update_time(pf);
 
 		pf->ptp.state = ICE_PTP_UNINIT;
 		return;
@@ -3655,4 +3711,6 @@ void ice_ptp_release(struct ice_pf *pf)
 		kthread_destroy_worker(pf->ptp.kworker);
 		pf->ptp.kworker = NULL;
 	}
+
+	ice_ptp_clear_update_time(pf);
 }

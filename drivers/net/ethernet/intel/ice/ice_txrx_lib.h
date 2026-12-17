@@ -138,6 +138,6 @@ void ice_release_rx_desc(struct ice_rx_ring *rx_ring, u16 val);
 void
 ice_process_skb_fields(struct ice_rx_ring *rx_ring,
 		       union ice_32b_rx_flex_desc *rx_desc,
-		       struct sk_buff *skb);
+		       struct sk_buff *skb, bool hwts);
 
 #endif /* !_ICE_TXRX_LIB_H_ */
