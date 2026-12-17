@@ -1107,6 +1107,9 @@ static void cxl_reset_done(struct pci_dev *pdev, int restore_status)
 	struct cxl_memdev *cxlmd = cxlds->cxlmd;
 	struct device *dev = &pdev->dev;
 
+	if (restore_status)
+		return;
+
 	/*
 	 * FLR does not expect to touch the HDM decoders and related
 	 * registers.  SBR, however, will wipe all device configurations.
