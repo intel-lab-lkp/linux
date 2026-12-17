@@ -251,6 +251,22 @@ static ssize_t write_unlock_ip(struct file *file, char *buf, size_t size)
 }
 
 /*
+ * Refuse to unlock a frozen filesystem. Cancelling an async COPY waits
+ * for its thread, which may be waiting for the thaw, and revoking state
+ * can drop the last reference to an unlinked file, whose final iput
+ * waits for the thaw too. Revocation also takes freeze protection for
+ * each state, in case a freeze starts after this check, and cancelling
+ * refuses a copy whose other file is on a frozen filesystem.
+ */
+static bool nfsd_unlock_sb_frozen(struct super_block *sb)
+{
+	if (!sb_start_write_trylock(sb))
+		return true;
+	sb_end_write(sb);
+	return false;
+}
+
+/*
  * write_unlock_fs - Release all locks on a local file system
  *
  * Experimental.
@@ -295,17 +311,22 @@ static ssize_t write_unlock_fs(struct file *file, char *buf, size_t size)
 	 * 2.  Is that directory a mount point, or
 	 * 3.  Is that directory the root of an exported file system?
 	 */
+	if (nfsd_unlock_sb_frozen(path.dentry->d_sb)) {
+		error = -EBUSY;
+		goto out;
+	}
 	error = nlmsvc_unlock_all_by_sb(path.dentry->d_sb);
 	nn = net_generic(netns(file), nfsd_net_id);
 	mutex_lock(&nn->nfsd_mutex);
 	if (test_bit(NFSD_NET_UP, &nn->flags)) {
-		nfsd4_cancel_copy_by_sb(netns(file), path.dentry->d_sb);
-		nfsd4_revoke_states(nn, path.dentry->d_sb);
+		if (nfsd4_cancel_copy_by_sb(netns(file), path.dentry->d_sb) ||
+		    nfsd4_revoke_states(nn, path.dentry->d_sb))
+			error = -EBUSY;
 	} else {
 		error = -EINVAL;
 	}
 	mutex_unlock(&nn->nfsd_mutex);
-
+out:
 	path_put(&path);
 	return error;
 }
@@ -2884,17 +2905,22 @@ int nfsd_nl_unlock_filesystem_doit(struct sk_buff *skb,
 	if (error)
 		return error;
 
+	if (nfsd_unlock_sb_frozen(path.dentry->d_sb)) {
+		error = -EBUSY;
+		goto out;
+	}
 	error = nlmsvc_unlock_all_by_sb(path.dentry->d_sb);
 
 	mutex_lock(&nn->nfsd_mutex);
 	if (test_bit(NFSD_NET_UP, &nn->flags)) {
-		nfsd4_cancel_copy_by_sb(net, path.dentry->d_sb);
-		nfsd4_revoke_states(nn, path.dentry->d_sb);
+		if (nfsd4_cancel_copy_by_sb(net, path.dentry->d_sb) ||
+		    nfsd4_revoke_states(nn, path.dentry->d_sb))
+			error = -EBUSY;
 	} else {
 		error = -EINVAL;
 	}
 	mutex_unlock(&nn->nfsd_mutex);
-
+out:
 	path_put(&path);
 	return error;
 }
@@ -2935,8 +2961,9 @@ int nfsd_nl_unlock_export_doit(struct sk_buff *skb, struct genl_info *info)
 
 	mutex_lock(&nn->nfsd_mutex);
 	if (test_bit(NFSD_NET_UP, &nn->flags)) {
-		nfsd_file_close_export(net, &path);
-		nfsd4_revoke_export_states(nn, &path);
+		error = nfsd_file_close_export(net, &path);
+		if (!error)
+			error = nfsd4_revoke_export_states(nn, &path);
 	} else
 		error = -EINVAL;
 	mutex_unlock(&nn->nfsd_mutex);
