@@ -428,7 +428,12 @@ static struct platform_driver arch_timer_mmio_drv = {
 	},
 	.probe	= arch_timer_mmio_probe,
 };
-builtin_platform_driver(arch_timer_mmio_drv);
+
+static int __init arch_timer_mmio_init(void)
+{
+	return platform_driver_register(&arch_timer_mmio_drv);
+}
+core_initcall(arch_timer_mmio_init);
 
 static struct platform_driver arch_timer_mmio_acpi_drv = {
 	.driver	= {
