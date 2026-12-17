@@ -46,6 +46,10 @@ The following HWMON attributes are implemented:
  - fanX_input: current RPM
  - fanX_target: target RPM (tunable, 0=auto)
 
+When LENOVO_FAN_TEST_DATA is unavailable, fanX_div and fanX_input are exposed
+by default; per-channel tuning attributes remain hidden unless both
+expose_all_fans and relax_fan_constraint are set.
+
 Due to the internal RPM divisor, the current/target RPMs are rounded down to
 its nearest multiple. The divisor itself is not necessary to be a power of two.
 When fanX_min is 0 and the target value is below fanX_div, the target value is
