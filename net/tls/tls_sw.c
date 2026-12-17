@@ -40,6 +40,7 @@
 #include <linux/module.h>
 #include <linux/kernel.h>
 #include <linux/splice.h>
+#include <linux/unaligned.h>
 #include <crypto/aead.h>
 
 #include <net/strparser.h>
@@ -785,6 +786,9 @@ static int tls_sw_sendmsg_splice(struct sock *sk, struct msghdr *msg,
 	return 0;
 }
 
+/* Passed to the in-kernel handshake handler */
+static const struct tls_rekey_ops tls_sw_rekey_ops;
+
 static int tls_sw_sendmsg_locked(struct sock *sk, struct msghdr *msg,
 				 size_t size)
 {
@@ -825,6 +829,25 @@ static int tls_sw_sendmsg_locked(struct sock *sk, struct msghdr *msg,
 		if (sk->sk_err) {
 			ret = -sk->sk_err;
 			goto send_end;
+		}
+
+		/* Update the key before this data if the limit is reached.
+		 *
+		 * A KeyUpdate cannot go into a record that already has data.
+		 * An open record can be empty: a previous send allocated it
+		 * and then failed, e.g. because the send buffer was full.
+		 */
+		if (tls_ctx->handshake.ops &&
+		    record_type == TLS_RECORD_TYPE_DATA &&
+		    (!ctx->open_rec || !ctx->open_rec->msg_plaintext.sg.size) &&
+		    get_unaligned_be64(tls_ctx->tx.rec_seq) >=
+		    tls_ctx->handshake.tx_limit) {
+			ret = tls_ctx->handshake.ops->tx_record(sk,
+						tls_ctx->handshake.priv,
+						msg->msg_flags,
+						&tls_sw_rekey_ops);
+			if (ret)
+				goto send_end;
 		}
 
 		if (ctx->open_rec)
@@ -1026,6 +1049,47 @@ end:
 	ret = sk_stream_error(sk, msg->msg_flags, ret);
 	return copied > 0 ? copied : ret;
 }
+
+static int tls_sw_send_key_update(struct sock *sk, struct msghdr *msg,
+				  size_t size, struct tls_crypto_info *next)
+{
+	struct tls_sw_context_tx *ctx = tls_sw_ctx_tx(tls_get_ctx(sk));
+	int ret;
+
+	/* A control record closes the open record first, so all data
+	 * written so far goes out with the current key, ahead of it.
+	 */
+	ret = tls_sw_sendmsg_locked(sk, msg, size);
+	if (ret < 0)
+		return ret;
+
+	/* The length counts the bytes taken from @msg. It does not tell
+	 * that the record was encrypted, or that TCP accepted it.
+	 */
+	if (ret != size || ctx->open_rec || sk->sk_err ||
+	    sk->sk_shutdown & SEND_SHUTDOWN)
+		ret = sk->sk_err ? -sk->sk_err : -EPIPE;
+	else
+		ret = tls_encrypt_async_wait(ctx);
+	if (!ret)
+		ret = tls_install_crypto_info(sk, 1, next);
+	if (ret) {
+		TLS_INC_STATS(sock_net(sk), LINUX_MIB_TLSTXREKEYERROR);
+		tls_err_abort(sk, ret);
+	}
+
+	return ret;
+}
+
+static int tls_sw_install_rx_key(struct sock *sk, struct tls_crypto_info *next)
+{
+	return tls_install_crypto_info(sk, 0, next);
+}
+
+static const struct tls_rekey_ops tls_sw_rekey_ops = {
+	.send_key_update	= tls_sw_send_key_update,
+	.install_rx_key		= tls_sw_install_rx_key,
+};
 
 int tls_sw_sendmsg(struct sock *sk, struct msghdr *msg, size_t size)
 {
@@ -1554,6 +1618,9 @@ tls_decrypt_device(struct sock *sk, struct msghdr *msg,
 	return 1;
 }
 
+/* Return 1 if the in-kernel handler consumed the record, 0 to pass the
+ * record to the reader, or a negative errno.
+ */
 static int tls_check_pending_rekey(struct sock *sk, struct tls_context *ctx,
 				   struct sk_buff *skb)
 {
@@ -1564,6 +1631,24 @@ static int tls_check_pending_rekey(struct sock *sk, struct tls_context *ctx,
 
 	if (likely(tlm->control != TLS_RECORD_TYPE_HANDSHAKE))
 		return 0;
+
+	/* With an in-kernel handler, the KeyUpdate is handled here: the
+	 * handler installs the next RX key, and the record is not passed
+	 * to the reader. Without one, user space has to set the new key.
+	 */
+	if (ctx->handshake.ops) {
+		err = ctx->handshake.ops->rx_record(sk, ctx->handshake.priv,
+						    skb, &tls_sw_rekey_ops);
+		if (err > 0)
+			TLS_INC_STATS(sock_net(sk), LINUX_MIB_TLSRXREKEYRECEIVED);
+		if (err < 0) {
+			TLS_INC_STATS(sock_net(sk), LINUX_MIB_TLSRXREKEYERROR);
+			tls_err_abort(sk, err);
+			/* callers free the record only on success */
+			consume_skb(skb);
+		}
+		return err;
+	}
 
 	if (rxm->full_len < 1)
 		return 0;
@@ -1585,7 +1670,8 @@ static int tls_check_pending_rekey(struct sock *sk, struct tls_context *ctx,
 }
 
 /* On decrypt failure the connection is aborted (sk_err set) before
- * returning a negative errno.
+ * returning a negative errno. Return 1 for a record the kernel consumed
+ * (a KeyUpdate): the caller frees it and does not pass it to the user.
  */
 static int tls_rx_one_record(struct sock *sk, struct msghdr *msg,
 			     struct tls_decrypt_arg *darg)
@@ -1926,6 +2012,11 @@ int tls_sw_recvmsg(struct sock *sk,
 		err = tls_rx_one_record(sk, msg, &darg);
 		if (err < 0)
 			goto recv_end;
+		if (err > 0) {
+			tls_rx_rec_done(ctx);
+			consume_skb(darg.skb);
+			continue;
+		}
 
 		async |= darg.async;
 
@@ -2086,6 +2177,10 @@ ssize_t tls_sw_splice_read(struct socket *sock,  loff_t *ppos,
 				goto splice_read_end;
 
 			tls_rx_rec_done(ctx);
+			if (err > 0) {
+				consume_skb(darg.skb);
+				continue;
+			}
 			skb = darg.skb;
 		}
 
@@ -2175,6 +2270,11 @@ int tls_sw_read_sock(struct sock *sk, read_descriptor_t *desc,
 			err = tls_rx_one_record(sk, NULL, &darg);
 			if (err < 0)
 				goto read_sock_end;
+			if (err > 0) {
+				tls_rx_rec_done(ctx);
+				consume_skb(darg.skb);
+				continue;
+			}
 
 			released = tls_read_flush_backlog(sk, prot, INT_MAX,
 							  0, decrypted,
@@ -2573,6 +2673,12 @@ int init_prot_info(struct tls_prot_info *prot,
 static void tls_finish_key_update(struct sock *sk, struct tls_context *tls_ctx)
 {
 	struct tls_sw_context_rx *ctx = tls_ctx->priv_ctx_rx;
+
+	/* Only a pending KeyUpdate holds poll() back. The in-kernel rekey
+	 * runs while the KeyUpdate record is still queued.
+	 */
+	if (!READ_ONCE(ctx->key_update_pending))
+		return;
 
 	WRITE_ONCE(ctx->key_update_pending, false);
 	/* wake-up pre-existing poll() */

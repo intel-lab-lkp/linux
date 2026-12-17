@@ -225,6 +225,58 @@ struct tls_prot_info {
 	u16 tail_size;
 };
 
+/**
+ * struct tls_rekey_ops - what kTLS does for a handshake handler
+ * @send_key_update: send @msg, a KeyUpdate record, with the current TX key
+ *	and then install @next. If the record could not be encrypted, e.g.
+ *	-EAGAIN, the current key stays in use and the handler can try again
+ *	at the next tx_record() call. Any later error ends the connection.
+ *	Only for use in tx_record().
+ * @install_rx_key: install @next for the records after the current one.
+ *	Only for use in rx_record().
+ */
+struct tls_rekey_ops {
+	int (*send_key_update)(struct sock *sk, struct msghdr *msg,
+			       size_t size, struct tls_crypto_info *next);
+	int (*install_rx_key)(struct sock *sk, struct tls_crypto_info *next);
+};
+
+/**
+ * struct tls_handshake_ops - in-kernel handler of post-handshake messages
+ * @rx_record: handle a received handshake record. Return 1 if the handler
+ *	consumed it, 0 to pass it to the reader, or a negative errno to end
+ *	the connection.
+ * @tx_record: the TX key reached the @tx_limit of the handler: send a
+ *	KeyUpdate and install the next key. @flags are the flags of the
+ *	current send. Return 0 to go on with the data, or a negative errno.
+ * @release: free @priv, when the socket is closed.
+ *
+ * All calls are made with the socket locked, tx_record() also with
+ * tx_lock held.
+ */
+struct tls_handshake_ops {
+	int (*rx_record)(struct sock *sk, void *priv, struct sk_buff *skb,
+			 const struct tls_rekey_ops *rekey);
+	int (*tx_record)(struct sock *sk, void *priv, int flags,
+			 const struct tls_rekey_ops *rekey);
+	void (*release)(void *priv);
+};
+
+/**
+ * struct tls_handshake_handler - the in-kernel handshake handler of a socket
+ * @ops: the handler, NULL if none is attached
+ * @priv: private data of the handler
+ * @tx_limit: call tx_record() before the next data record once the TX key
+ *	has protected this many records. 0: before the next data record.
+ *
+ * Protected by the socket lock.
+ */
+struct tls_handshake_handler {
+	const struct tls_handshake_ops *ops;
+	void *priv;
+	u64 tx_limit;
+};
+
 struct tls_context {
 	/* read-only cache line */
 	struct tls_prot_info prot_info;
@@ -266,6 +318,8 @@ struct tls_context {
 
 	union tls_crypto_context crypto_send;
 	union tls_crypto_context crypto_recv;
+
+	struct tls_handshake_handler handshake;
 
 	struct list_head list;
 	refcount_t refcount;
