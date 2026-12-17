@@ -322,8 +322,8 @@ TC_INDIRECT_SCOPE int fl_classify(struct sk_buff *skb,
 				  struct tcf_result *res)
 {
 	struct cls_fl_head *head = rcu_dereference_bh(tp->root);
-	bool post_ct = qdisc_skb_cb(skb)->post_ct;
-	u16 zone = tc_skb_cb(skb)->zone;
+	bool post_ct = skb->tc_ct_valid && qdisc_skb_cb(skb)->post_ct;
+	u16 zone = post_ct ? tc_skb_cb(skb)->zone : 0;
 	struct fl_flow_key skb_key;
 	struct fl_flow_mask *mask;
 	struct cls_fl_filter *f;

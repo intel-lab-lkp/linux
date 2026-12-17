@@ -1825,6 +1825,7 @@ int tcf_classify(struct sk_buff *skb,
 #if !IS_ENABLED(CONFIG_NET_TC_SKB_EXT)
 	u32 last_executed_chain = 0;
 
+	qdisc_skb_cb(skb)->post_ct_seen = false;
 	return __tcf_classify(skb, tp, tp, res, compat_mode, NULL, 0,
 			      &last_executed_chain);
 #else
@@ -1835,6 +1836,7 @@ int tcf_classify(struct sk_buff *skb,
 	int act_index = 0;
 	int ret;
 
+	qdisc_skb_cb(skb)->post_ct_seen = false;
 	if (block) {
 		ext = skb_ext_find(skb, TC_SKB_EXT);
 
@@ -1887,10 +1889,13 @@ int tcf_classify(struct sk_buff *skb,
 			}
 			ext->chain = last_executed_chain;
 			ext->mru = cb->mru;
-			ext->post_ct = qdisc_skb_cb(skb)->post_ct;
-			ext->post_ct_snat = qdisc_skb_cb(skb)->post_ct_snat;
-			ext->post_ct_dnat = qdisc_skb_cb(skb)->post_ct_dnat;
-			ext->zone = cb->zone;
+			ext->post_ct = qdisc_skb_cb(skb)->post_ct_seen &&
+				skb->tc_ct_valid && qdisc_skb_cb(skb)->post_ct;
+			ext->post_ct_snat = ext->post_ct &&
+				qdisc_skb_cb(skb)->post_ct_snat;
+			ext->post_ct_dnat = ext->post_ct &&
+				qdisc_skb_cb(skb)->post_ct_dnat;
+			ext->zone = ext->post_ct ? cb->zone : 0;
 		}
 	}
 

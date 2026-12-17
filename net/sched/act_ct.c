@@ -1003,8 +1003,19 @@ TC_INDIRECT_SCOPE int tcf_ct_act(struct sk_buff *skb, const struct tc_action *a,
 	tcf_lastuse_update(&c->tcf_tm);
 	tcf_action_update_bstats(&c->common, skb);
 
+	if (!qdisc_skb_cb(skb)->post_ct_seen) {
+		qdisc_skb_cb(skb)->post_ct = false;
+		qdisc_skb_cb(skb)->post_ct_snat = false;
+		qdisc_skb_cb(skb)->post_ct_dnat = false;
+		qdisc_skb_cb(skb)->post_ct_seen = true;
+		skb->tc_ct_valid = false;
+	}
+
 	if (clear) {
 		qdisc_skb_cb(skb)->post_ct = false;
+		qdisc_skb_cb(skb)->post_ct_snat = false;
+		qdisc_skb_cb(skb)->post_ct_dnat = false;
+		skb->tc_ct_valid = false;
 		ct = nf_ct_get(skb, &ctinfo);
 		if (ct) {
 			nf_reset_ct(skb);
@@ -1144,6 +1155,7 @@ out_push:
 	skb_push_rcsum(skb, nh_ofs);
 
 	qdisc_skb_cb(skb)->post_ct = true;
+	skb->tc_ct_valid = true;
 	tc_skb_cb(skb)->zone = p->zone;
 out_clear:
 	if (defrag)

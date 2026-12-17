@@ -460,9 +460,12 @@ struct qdisc_skb_cb {
 	unsigned char		data[QDISC_CB_PRIV_LEN];
 
 	u16			slave_dev_queue_mapping;
-	u8			post_ct:1;
-	u8			post_ct_snat:1;
-	u8			post_ct_dnat:1;
+	struct_group(ct_flags,
+		u8	post_ct:1;
+		u8	post_ct_snat:1;
+		u8	post_ct_dnat:1;
+		u8	post_ct_seen:1;
+	);
 };
 
 typedef void tcf_chain_head_change_t(struct tcf_proto *tp_head, void *priv);
