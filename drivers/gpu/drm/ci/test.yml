@@ -185,17 +185,6 @@ msm:sm8350-hdk:
     KERNEL_IMAGE_TYPE: "zimage"
     RUNNER_TAG: mesa-ci-x86-64-lava-rk3288-veyron-jaq
 
-.rk3399:
-  extends:
-    - .lava-igt:arm64
-    - .rockchip-device
-  parallel: 2
-  variables:
-    DEVICE_TYPE: rk3399-gru-kevin
-    GPU_VERSION: rk3399
-    KERNEL_IMAGE_TYPE: ""
-    RUNNER_TAG: mesa-ci-x86-64-lava-rk3399-gru-kevin
-
 .rk3588:
   extends:
     - .lava-igt:arm64
@@ -217,16 +206,6 @@ rockchip:rk3288:
 panfrost:rk3288:
   extends:
     - .rk3288
-    - .panfrost-gpu
-
-rockchip:rk3399:
-  extends:
-    - .rk3399
-    - .rockchip-display
-
-panfrost:rk3399:
-  extends:
-    - .rk3399
     - .panfrost-gpu
 
 rockchip:rk3588:
