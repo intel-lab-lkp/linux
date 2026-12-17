@@ -2857,6 +2857,68 @@ static void btrfs_rollback_sprout(struct btrfs_fs_info *fs_info,
 }
 
 /*
+ * Drop the chunk maps that init_first_rw_device() set up for a sprout device
+ * that is about to be released.
+ *
+ * Those chunks are only created in memory: init_first_rw_device() deliberately
+ * avoids touching the btrees so that the allocation cannot fail with -ENOSPC
+ * against the read-only seed block groups.  If a later step of the device add
+ * fails, nothing else records them, so the maps are the last references to
+ * @device and btrfs_free_device() would leave fs_info->mapping_tree pointing
+ * at freed memory.  btrfs_mapping_tree_free() dereferences those stripes at
+ * unmount.
+ *
+ * The block groups created along with the maps are left in place: they hold no
+ * pointer to @device and are freed by btrfs_free_block_groups() as usual.  On a
+ * zoned filesystem a block group keeps a reference to its map in ->physical_map,
+ * so release that one first, the same way btrfs_load_block_group_zone_info()
+ * does on its own error path.
+ */
+static void btrfs_remove_sprout_chunk_maps(struct btrfs_fs_info *fs_info,
+					   struct btrfs_device *device)
+{
+	lockdep_assert_held(&fs_info->chunk_mutex);
+
+	for (;;) {
+		struct btrfs_chunk_map *map = NULL;
+		struct btrfs_block_group *bg;
+		struct rb_node *node;
+		bool found = false;
+
+		read_lock(&fs_info->mapping_tree_lock);
+		node = rb_first_cached(&fs_info->mapping_tree);
+		while (node) {
+			map = rb_entry(node, struct btrfs_chunk_map, rb_node);
+			for (int i = 0; i < map->num_stripes; i++) {
+				if (map->stripes[i].dev == device) {
+					found = true;
+					break;
+				}
+			}
+			if (found)
+				break;
+			node = rb_next(node);
+		}
+		read_unlock(&fs_info->mapping_tree_lock);
+
+		if (!found)
+			break;
+
+		bg = btrfs_lookup_block_group(fs_info, map->start);
+		if (bg) {
+			if (bg->physical_map == map) {
+				btrfs_free_chunk_map(bg->physical_map);
+				bg->physical_map = NULL;
+			}
+			btrfs_put_block_group(bg);
+		}
+
+		/* Takes mapping_tree_lock itself, so restart the walk. */
+		btrfs_remove_chunk_map(fs_info, map);
+	}
+}
+
+/*
  * Store the expected generation for seed devices in device items.
  */
 static int btrfs_finish_sprout(struct btrfs_trans_handle *trans)
@@ -3223,8 +3285,10 @@ error_unwind_device:
 				    orig_super_total_bytes);
 	btrfs_set_super_num_devices(fs_info->super_copy,
 				    orig_super_num_devices);
-	if (seeding_dev)
+	if (seeding_dev) {
+		btrfs_remove_sprout_chunk_maps(fs_info, device);
 		btrfs_rollback_sprout(fs_info, seed_devices);
+	}
 	btrfs_update_per_profile_avail(fs_info);
 	mutex_unlock(&fs_info->chunk_mutex);
 	mutex_unlock(&fs_info->fs_devices->device_list_mutex);
