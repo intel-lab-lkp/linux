@@ -317,19 +317,20 @@ static void renesas_sdhi_sys_dmac_issue_work_fn(struct work_struct *work)
 {
 	struct tmio_mmc_host *host = from_work(host, work, dma_issue);
 	struct dma_chan *chan = NULL;
+	unsigned long flags;
 
-	spin_lock_irq(&host->lock);
+	spin_lock_irqsave(&host->lock, flags);
 
 	if (host->data) {
 		if (host->data->flags & MMC_DATA_READ)
 			chan = host->chan_rx;
 		else
 			chan = host->chan_tx;
+
+		tmio_mmc_enable_mmc_irqs(host, TMIO_STAT_DATAEND);
 	}
 
-	spin_unlock_irq(&host->lock);
-
-	tmio_mmc_enable_mmc_irqs(host, TMIO_STAT_DATAEND);
+	spin_unlock_irqrestore(&host->lock, flags);
 
 	if (chan)
 		dma_async_issue_pending(chan);
