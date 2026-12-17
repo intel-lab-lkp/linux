@@ -30,11 +30,11 @@ enum av7110_type_rec_play_format {
 };
 
 enum av7110_osd_palette_type {
-	NoPalet =  0,	   /* No palette */
-	Pal1Bit =  2,	   /* 2 colors for 1 Bit Palette    */
-	Pal2Bit =  4,	   /* 4 colors for 2 bit palette    */
-	Pal4Bit =  16,	   /* 16 colors for 4 bit palette   */
-	Pal8Bit =  256	   /* 256 colors for 16 bit palette */
+	AV7110_OSD_PAL_NONE =  0,	   /* No palette */
+	AV7110_OSD_PAL_1BIT =  2,	   /* 2 colors for 1 Bit Palette    */
+	AV7110_OSD_PAL_2BIT =  4,	   /* 4 colors for 2 bit palette    */
+	AV7110_OSD_PAL_4BIT =  16,	   /* 16 colors for 4 bit palette   */
+	AV7110_OSD_PAL_8BIT =  256	   /* 256 colors for 16 bit palette */
 };
 
 /* switch defines */

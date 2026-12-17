@@ -769,9 +769,14 @@ static inline int CreateOSDWindow(struct av7110 *av7110, u8 windownr,
 			     windownr, disptype, width, height);
 }
 
-static enum av7110_osd_palette_type bpp2pal[8] = {
-	Pal1Bit, Pal2Bit, 0, Pal4Bit, 0, 0, 0, Pal8Bit
-};
+static enum av7110_osd_palette_type bpp2pal[8] = { AV7110_OSD_PAL_1BIT,
+						   AV7110_OSD_PAL_2BIT,
+						   0,
+						   AV7110_OSD_PAL_4BIT,
+						   0,
+						   0,
+						   0,
+						   AV7110_OSD_PAL_8BIT };
 
 static osd_raw_window_t bpp2bit[8] = {
 	OSD_BITMAP1, OSD_BITMAP2, 0, OSD_BITMAP4, 0, 0, 0, OSD_BITMAP8
