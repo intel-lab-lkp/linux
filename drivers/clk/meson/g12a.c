@@ -12,10 +12,13 @@
 
 #include <linux/clk-provider.h>
 #include <linux/init.h>
+#include <linux/iopoll.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/clk.h>
 #include <linux/module.h>
+#include <linux/suspend.h>
+#include <linux/syscore_ops.h>
 
 #include "clk-mpll.h"
 #include "clk-pll.h"
@@ -1755,9 +1758,13 @@ static struct g12a_cpu_clk_dyn_nb_data g12b_cpub_clk_dyn0_nb_data = {
 
 struct g12a_sys_pll_nb_data {
 	struct notifier_block nb;
+	struct syscore syscore;
 	struct clk_hw *sys_pll;
+	struct clk_hw *sys_pll_dco;
 	struct clk_hw *cpu_clk;
 	struct clk_hw *cpu_clk_dyn;
+	u32 saved_cpu_cntl;
+	u32 saved_pll_cntl;
 };
 
 static int g12a_sys_pll_notifier_cb(struct notifier_block *nb,
@@ -1820,8 +1827,187 @@ static int g12a_sys_pll_notifier_cb(struct notifier_block *nb,
 	}
 }
 
+/* Fields of the CPU clock control register, the same for both clusters */
+#define G12A_CPU_CLK_DYN0_EN	BIT(26)
+#define G12A_CPU_CLK_DYN0	(BIT(26) | GENMASK(9, 4) | GENMASK(2, 0))
+#define G12A_CPU_CLK_DYN1	(GENMASK(25, 20) | GENMASK(18, 16))
+#define G12A_CPU_CLK_DYN_SEL	BIT(10)
+#define G12A_CPU_CLK_SEL	BIT(11)
+#define G12A_CPU_CLK_MUXES	(G12A_CPU_CLK_SEL | G12A_CPU_CLK_DYN_SEL)
+/* Read-only: bits 31:30 report the inputs in use, bit 28 a switch in progress */
+#define G12A_CPU_CLK_STATE_SHIFT	20
+#define G12A_CPU_CLK_SWITCHING	BIT(28)
+
+static bool g12a_cpu_clk_switched(u32 val)
+{
+	return !(val & G12A_CPU_CLK_SWITCHING) &&
+	       (val >> G12A_CPU_CLK_STATE_SHIFT & G12A_CPU_CLK_MUXES) ==
+	       (val & G12A_CPU_CLK_MUXES);
+}
+
+/* Count the timeout in delays: syscore order does not guarantee timekeeping */
+static void g12a_cpu_clk_wait(struct regmap *map, unsigned int reg)
+{
+	unsigned int val = 0;
+	int ret, err;
+
+	ret = read_poll_timeout_atomic(regmap_read, err,
+				       err || g12a_cpu_clk_switched(val),
+				       1, 1000, false, map, reg, &val);
+	if (ret || err) {
+		pr_warn("cpu clock muxes report no switch: reg %#x = %#x\n", reg, val);
+		udelay(100);
+	}
+}
+
+static int g12a_cpu_clk_suspend(void *data)
+{
+	struct g12a_sys_pll_nb_data *nb_data = data;
+	struct clk_regmap *cpu = to_clk_regmap(nb_data->cpu_clk);
+	struct clk_regmap *pll = to_clk_regmap(nb_data->sys_pll);
+	int ret;
+
+	ret = regmap_read(cpu->map, clk_get_regmap_mux_data(cpu)->offset,
+			  &nb_data->saved_cpu_cntl);
+	if (ret)
+		return ret;
+
+	return regmap_read(pll->map, clk_get_regmap_div_data(pll)->offset,
+			   &nb_data->saved_pll_cntl);
+}
+
+static void g12a_cpu_clk_dyn_restore(struct regmap *map, unsigned int reg,
+				     u32 mask, u32 val)
+{
+	/* Set the dyn enable bit first, as meson_clk_cpu_dyndiv_ops does */
+	regmap_set_bits(map, reg, mask & G12A_CPU_CLK_DYN0_EN);
+	regmap_update_bits(map, reg, mask, val);
+}
+
+static void g12a_cpu_clk_resume(void *data)
+{
+	struct g12a_sys_pll_nb_data *nb_data = data;
+	struct clk_regmap *cpu = to_clk_regmap(nb_data->cpu_clk);
+	struct clk_regmap *dco = to_clk_regmap(nb_data->sys_pll_dco);
+	struct clk_regmap_div_data *od =
+		clk_get_regmap_div_data(to_clk_regmap(nb_data->sys_pll));
+	struct meson_clk_pll_data *pll = dco->data;
+	unsigned int reg = clk_get_regmap_mux_data(cpu)->offset;
+	u32 pll_mask = SETPMASK(pll->m.width, pll->m.shift) |
+		       SETPMASK(pll->n.width, pll->n.shift) |
+		       clk_div_mask(od->width) << od->shift;
+	u32 saved = nb_data->saved_cpu_cntl;
+	u32 idle = G12A_CPU_CLK_DYN1, busy = G12A_CPU_CLK_DYN0;
+	unsigned int val;
+
+	/* Only the suspend firmware reprograms the CPU clocks */
+	if (!pm_resume_via_firmware())
+		return;
+
+	g12a_cpu_clk_wait(cpu->map, reg);
+	regmap_read(cpu->map, reg, &val);
+	if (val & G12A_CPU_CLK_DYN_SEL)
+		swap(idle, busy);
+
+	/* Reprogram a dyn channel only while cpu_clk_dyn does not select it */
+	if ((val ^ saved) & (idle | busy | G12A_CPU_CLK_DYN_SEL)) {
+		g12a_cpu_clk_dyn_restore(cpu->map, reg, idle, saved);
+		regmap_update_bits(cpu->map, reg, G12A_CPU_CLK_DYN_SEL, ~val);
+		g12a_cpu_clk_wait(cpu->map, reg);
+
+		g12a_cpu_clk_dyn_restore(cpu->map, reg, busy, saved);
+		regmap_update_bits(cpu->map, reg, G12A_CPU_CLK_DYN_SEL, saved);
+		g12a_cpu_clk_wait(cpu->map, reg);
+	}
+
+	regmap_read(dco->map, od->offset, &val);
+	if ((val ^ nb_data->saved_pll_cntl) & pll_mask ||
+	    !clk_hw_is_enabled(&dco->hw)) {
+		/* The CPU runs from the dyn path until the PLL locks */
+		regmap_clear_bits(cpu->map, reg, G12A_CPU_CLK_SEL);
+		g12a_cpu_clk_wait(cpu->map, reg);
+
+		meson_clk_pll_ops.disable(&dco->hw);
+		regmap_update_bits(dco->map, od->offset, pll_mask,
+				   nb_data->saved_pll_cntl);
+		if (meson_clk_pll_ops.enable(&dco->hw)) {
+			pr_err("%s: no lock after resume, CPU left on %s\n",
+			       clk_hw_get_name(&dco->hw),
+			       clk_hw_get_name(nb_data->cpu_clk_dyn));
+			return;
+		}
+	}
+
+	regmap_update_bits(cpu->map, reg, G12A_CPU_CLK_SEL, saved);
+	g12a_cpu_clk_wait(cpu->map, reg);
+}
+
+static const struct syscore_ops g12a_cpu_clk_syscore_ops = {
+	.suspend = g12a_cpu_clk_suspend,
+	.resume = g12a_cpu_clk_resume,
+};
+
+static void g12a_cpu_clk_unregister_syscore(void *data)
+{
+	unregister_syscore(data);
+}
+
+static int g12a_cpu_clk_register_syscore(struct device *dev,
+					 struct g12a_sys_pll_nb_data *nb_data)
+{
+	nb_data->syscore.ops = &g12a_cpu_clk_syscore_ops;
+	nb_data->syscore.data = nb_data;
+	register_syscore(&nb_data->syscore);
+
+	return devm_add_action_or_reset(dev, g12a_cpu_clk_unregister_syscore,
+					&nb_data->syscore);
+}
+
+/*
+ * The firmware stops the clock of a cluster without the boot CPU when its
+ * CPUs go offline, before the syscore hooks run, and programs its own one
+ * when they come back, after them. Handle that cluster while its CPUs run.
+ */
+static struct g12a_sys_pll_nb_data *g12a_cpu_clk_noirq_nb_data;
+
+static int g12a_clkc_suspend_noirq(struct device *dev)
+{
+	if (!g12a_cpu_clk_noirq_nb_data)
+		return 0;
+
+	return g12a_cpu_clk_suspend(g12a_cpu_clk_noirq_nb_data);
+}
+
+static int g12a_clkc_resume_noirq(struct device *dev)
+{
+	if (g12a_cpu_clk_noirq_nb_data)
+		g12a_cpu_clk_resume(g12a_cpu_clk_noirq_nb_data);
+
+	return 0;
+}
+
+static const struct dev_pm_ops g12a_clkc_pm_ops = {
+	.suspend_noirq = g12a_clkc_suspend_noirq,
+	.resume_noirq = g12a_clkc_resume_noirq,
+};
+
+static void g12a_cpu_clk_unregister_noirq(void *data)
+{
+	g12a_cpu_clk_noirq_nb_data = NULL;
+}
+
+static int g12a_cpu_clk_register_noirq(struct device *dev,
+				       struct g12a_sys_pll_nb_data *nb_data)
+{
+	g12a_cpu_clk_noirq_nb_data = nb_data;
+
+	return devm_add_action_or_reset(dev, g12a_cpu_clk_unregister_noirq,
+					NULL);
+}
+
 static struct g12a_sys_pll_nb_data g12a_sys_pll_nb_data = {
 	.sys_pll = &g12a_sys_pll.hw,
+	.sys_pll_dco = &g12a_sys_pll_dco.hw,
 	.cpu_clk = &g12a_cpu_clk.hw,
 	.cpu_clk_dyn = &g12a_cpu_clk_dyn.hw,
 	.nb.notifier_call = g12a_sys_pll_notifier_cb,
@@ -1830,6 +2016,7 @@ static struct g12a_sys_pll_nb_data g12a_sys_pll_nb_data = {
 /* G12B first CPU cluster uses sys1_pll */
 static struct g12a_sys_pll_nb_data g12b_cpu_clk_sys1_pll_nb_data = {
 	.sys_pll = &g12b_sys1_pll.hw,
+	.sys_pll_dco = &g12b_sys1_pll_dco.hw,
 	.cpu_clk = &g12b_cpu_clk.hw,
 	.cpu_clk_dyn = &g12a_cpu_clk_dyn.hw,
 	.nb.notifier_call = g12a_sys_pll_notifier_cb,
@@ -1838,6 +2025,7 @@ static struct g12a_sys_pll_nb_data g12b_cpu_clk_sys1_pll_nb_data = {
 /* G12B second CPU cluster uses sys_pll */
 static struct g12a_sys_pll_nb_data g12b_cpub_clk_sys_pll_nb_data = {
 	.sys_pll = &g12a_sys_pll.hw,
+	.sys_pll_dco = &g12a_sys_pll_dco.hw,
 	.cpu_clk = &g12b_cpub_clk.hw,
 	.cpu_clk_dyn = &g12b_cpub_clk_dyn.hw,
 	.nb.notifier_call = g12a_sys_pll_notifier_cb,
@@ -5348,7 +5536,13 @@ static int g12b_dvfs_setup(struct platform_device *pdev)
 		return ret;
 	}
 
-	return 0;
+	ret = g12a_cpu_clk_register_syscore(dev,
+					    &g12b_cpu_clk_sys1_pll_nb_data);
+	if (ret)
+		return ret;
+
+	return g12a_cpu_clk_register_noirq(dev,
+					   &g12b_cpub_clk_sys_pll_nb_data);
 }
 
 static int g12a_dvfs_setup(struct platform_device *pdev)
@@ -5380,7 +5574,7 @@ static int g12a_dvfs_setup(struct platform_device *pdev)
 		return ret;
 	}
 
-	return 0;
+	return g12a_cpu_clk_register_syscore(dev, &g12a_sys_pll_nb_data);
 }
 
 struct g12a_clkc_data {
@@ -5465,6 +5659,7 @@ static struct platform_driver g12a_clkc_driver = {
 	.driver		= {
 		.name	= "g12a-clkc",
 		.of_match_table = g12a_clkc_match_table,
+		.pm	= pm_sleep_ptr(&g12a_clkc_pm_ops),
 	},
 };
 module_platform_driver(g12a_clkc_driver);
