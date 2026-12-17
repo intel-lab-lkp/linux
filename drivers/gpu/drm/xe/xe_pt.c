@@ -857,8 +857,21 @@ xe_pt_stage_bind(struct xe_tile *tile, struct xe_vma *vma,
 
 	xe_walk.target_leaf_level = xe_pt_target_leaf_level_from_bo(xe, vma);
 	xe_walk.needs_64K = (vm->flags & XE_VM_FLAG_64K);
+
+	/*
+	 * Binding a VMA that isn't WILLNEED, such as a remap remnant of a
+	 * DONTNEED VMA, doesn't validate the BO. If the shrinker or an
+	 * eviction moved the BO to system memory, it has no pages to map:
+	 * clear the PTEs.
+	 */
+	if (bo && !is_purged &&
+	    vma->attr.purgeable_state != XE_MADV_PURGEABLE_WILLNEED &&
+	    xe_bo_is_mem_type(bo, XE_PL_SYSTEM))
+		clear_pt = true;
+
 	if (clear_pt) {
 		xe_assert(xe, !range);
+		xe_walk.clear_pt = true;
 		curs.size = xe_vma_size(vma);
 		goto walk_pt;
 	}
