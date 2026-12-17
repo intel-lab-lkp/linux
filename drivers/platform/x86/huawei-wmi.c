@@ -32,9 +32,6 @@
 #define WMI0_EXPENSIVE_GUID "39142400-C6A3-40FA-BADB-8A2652834100"
 #define WMI0_EVENT_GUID "59142400-C6A3-40FA-BADB-8A2652834100"
 
-/* Size of the buffer returned by HWMI, byte 0 is the return status */
-#define HWMI_BUF_SIZE			0x100
-
 /* HWMI commands */
 
 enum {
@@ -52,8 +49,8 @@ enum {
 /* The EC stores the keyboard backlight level doubled: off/low/high = 0/2/4. */
 #define KBD_BACKLIGHT_MAX		2
 #define KBD_BACKLIGHT_STEP		2
-/* Level byte in the \GLIV result (KBLL) and in the \SLIV argument (SOCP) */
-#define KBD_BACKLIGHT_GET_LEVEL_OFFSET	2
+/* The \GLIV payload excludes the status byte. \SLIV takes the full argument. */
+#define KBD_BACKLIGHT_GET_LEVEL_OFFSET	1
 #define KBD_BACKLIGHT_SET_LEVEL_OFFSET	2
 
 union hwmi_arg {
@@ -76,6 +73,7 @@ struct huawei_wmi_debug {
 };
 
 struct huawei_wmi {
+	struct wmi_device *wdev;
 	bool battery_available;
 	bool charge_mode_available;
 	bool fn_lock_available;
@@ -87,8 +85,6 @@ struct huawei_wmi {
 
 	struct mutex wmi_lock;
 };
-
-static struct huawei_wmi *huawei_wmi;
 
 /* The existing platform device owns the system-wide userspace paths. */
 static struct platform_device *huawei_pdev;
@@ -202,96 +198,48 @@ static int huawei_wmi_call(struct huawei_wmi *huawei,
 	return 0;
 }
 
-/* HWMI takes a 64 bit input and returns either a package with 2 buffers, one of
- * 4 bytes and the other of 256 bytes, or one buffer of size 0x104 (260) bytes.
- * The first 4 bytes are ignored, we ignore the first 4 bytes buffer if we got a
- * package, or skip the first 4 if a buffer of 0x104 is used. The first byte of
- * the remaining 0x100 sized buffer has the return status of every call. In case
- * the return status is non-zero, we return -ENODEV but still copy the returned
- * buffer to the given buffer parameter (buf).
- */
-static int huawei_wmi_cmd(u64 arg, u8 *buf, size_t buflen)
+/* Both HWMI reply formats start with four reserved bytes and a status. */
+struct hwmi_reply {
+	u8 reserved[4];
+	u8 status;
+	u8 data[];
+};
+
+/* The HWMI result buffer includes its one-byte status. */
+#define HWMI_RESULT_SIZE	0x100
+#define HWMI_MAX_DATA_SIZE	(HWMI_RESULT_SIZE - sizeof_field(struct hwmi_reply, status))
+
+/* Return the number of command data bytes copied, or a negative errno. */
+static int huawei_wmi_cmd(struct huawei_wmi *huawei, u64 arg, u8 *buf, size_t buflen)
 {
-	struct huawei_wmi *huawei = huawei_wmi;
-	struct acpi_buffer out = { ACPI_ALLOCATE_BUFFER, NULL };
-	struct acpi_buffer in;
-	union acpi_object *obj;
-	size_t len;
-	int err, i;
+	struct wmi_buffer in = { .length = sizeof(arg), .data = &arg };
+	int i;
 
-	in.length = sizeof(arg);
-	in.pointer = &arg;
-
-	/* Some models require calling HWMI twice to execute a command. We evaluate
-	 * HWMI and if we get a non-zero return status we evaluate it again.
-	 */
+	lockdep_assert_held(&huawei->wmi_lock);
 	for (i = 0; i < 2; i++) {
-		err = huawei_wmi_call(huawei, &in, &out);
+		struct wmi_buffer out;
+		size_t len;
+		int err;
+
+		err = wmidev_invoke_method(huawei->wdev, 0, 1, &in, &out,
+					   sizeof(struct hwmi_reply));
 		if (err)
-			goto fail_cmd;
+			return err;
 
-		obj = out.pointer;
-		if (!obj) {
-			err = -EIO;
-			goto fail_cmd;
-		}
+		struct hwmi_reply *reply __free(kfree) = out.data;
 
-		switch (obj->type) {
-		/* Models that implement both "legacy" and HWMI tend to return a 0x104
-		 * sized buffer instead of a package of 0x4 and 0x100 buffers.
-		 */
-		case ACPI_TYPE_BUFFER:
-			if (obj->buffer.length == 0x104) {
-				// Skip the first 4 bytes.
-				obj->buffer.pointer += 4;
-				len = 0x100;
-			} else {
-				dev_err(huawei->dev, "Bad buffer length, got %d\n", obj->buffer.length);
-				err = -EIO;
-				goto fail_cmd;
-			}
+		/* Some machines require a second call after a nonzero status. */
+		if (reply->status)
+			continue;
 
-			break;
-		/* HWMI returns a package with 2 buffer elements, one of 4 bytes and the
-		 * other is 256 bytes.
-		 */
-		case ACPI_TYPE_PACKAGE:
-			if (obj->package.count != 2) {
-				dev_err(huawei->dev, "Bad package count, got %d\n", obj->package.count);
-				err = -EIO;
-				goto fail_cmd;
-			}
+		len = min(buflen, out.length - sizeof(*reply));
+		if (len)
+			memcpy(buf, reply->data, len);
 
-			obj = &obj->package.elements[1];
-			if (obj->type != ACPI_TYPE_BUFFER) {
-				dev_err(huawei->dev, "Bad package element type, got %d\n", obj->type);
-				err = -EIO;
-				goto fail_cmd;
-			}
-			len = obj->buffer.length;
-
-			break;
-		/* Shouldn't get here! */
-		default:
-			dev_err(huawei->dev, "Unexpected obj type, got: %d\n", obj->type);
-			err = -EIO;
-			goto fail_cmd;
-		}
-
-		if (!*obj->buffer.pointer)
-			break;
+		return len;
 	}
 
-	err = (*obj->buffer.pointer) ? -ENODEV : 0;
-
-	if (buf) {
-		len = min(buflen, len);
-		memcpy(buf, obj->buffer.pointer, len);
-	}
-
-fail_cmd:
-	kfree(out.pointer);
-	return err;
+	return -ENODEV;
 }
 
 /* LEDs */
@@ -299,6 +247,8 @@ fail_cmd:
 static int huawei_wmi_micmute_led_set(struct led_classdev *led_cdev,
 		enum led_brightness brightness)
 {
+	struct huawei_wmi *huawei = container_of(led_cdev, struct huawei_wmi, cdev);
+
 	/* This is a workaround until the "legacy" interface is implemented. */
 	if (quirks && quirks->ec_micmute) {
 		char *acpi_method;
@@ -340,8 +290,14 @@ static int huawei_wmi_micmute_led_set(struct led_classdev *led_cdev,
 		arg.cmd = MICMUTE_LED_SET;
 		arg.args[2] = brightness;
 
-		return huawei_wmi_cmd(arg.cmd, NULL, 0);
+		guard(mutex)(&huawei->wmi_lock);
+		return huawei_wmi_cmd(huawei, arg.cmd, NULL, 0);
 	}
+}
+
+static void huawei_wmi_led_unregister(void *data)
+{
+	led_classdev_unregister(data);
 }
 
 static void huawei_wmi_leds_setup(struct device *dev)
@@ -352,33 +308,39 @@ static void huawei_wmi_leds_setup(struct device *dev)
 	huawei->cdev.max_brightness = 1;
 	huawei->cdev.brightness_set_blocking = &huawei_wmi_micmute_led_set;
 	huawei->cdev.default_trigger = "audio-micmute";
-	huawei->cdev.dev = dev;
 	huawei->cdev.flags = LED_CORE_SUSPENDRESUME;
 
-	devm_led_classdev_register(dev, &huawei->cdev);
+	if (!led_classdev_register(dev, &huawei->cdev))
+		devm_add_action_or_reset(&huawei->wdev->dev, huawei_wmi_led_unregister,
+					 &huawei->cdev);
 }
 
 /* Keyboard backlight */
 
 static enum led_brightness huawei_wmi_kbd_backlight_get(struct led_classdev *led_cdev)
 {
-	u8 ret[HWMI_BUF_SIZE];
+	struct huawei_wmi *huawei = container_of(led_cdev, struct huawei_wmi, kbd_cdev);
+	u8 data[KBD_BACKLIGHT_GET_LEVEL_OFFSET + 1];
+	int len;
 
-	if (huawei_wmi_cmd(KBD_BACKLIGHT_GET, ret, sizeof(ret)))
-		return 0;
+	scoped_guard(mutex, &huawei->wmi_lock)
+		len = huawei_wmi_cmd(huawei, KBD_BACKLIGHT_GET, data, sizeof(data));
+	if (len <= KBD_BACKLIGHT_GET_LEVEL_OFFSET)
+		return LED_OFF;
 
-	return ret[KBD_BACKLIGHT_GET_LEVEL_OFFSET] / KBD_BACKLIGHT_STEP;
+	return data[KBD_BACKLIGHT_GET_LEVEL_OFFSET] / KBD_BACKLIGHT_STEP;
 }
 
 static int huawei_wmi_kbd_backlight_set(struct led_classdev *led_cdev,
 					enum led_brightness brightness)
 {
-	union hwmi_arg arg;
+	struct huawei_wmi *huawei = container_of(led_cdev, struct huawei_wmi, kbd_cdev);
+	union hwmi_arg arg = { .cmd = KBD_BACKLIGHT_SET };
 
-	arg.cmd = KBD_BACKLIGHT_SET;
 	arg.args[KBD_BACKLIGHT_SET_LEVEL_OFFSET] = brightness * KBD_BACKLIGHT_STEP;
 
-	return huawei_wmi_cmd(arg.cmd, NULL, 0);
+	guard(mutex)(&huawei->wmi_lock);
+	return huawei_wmi_cmd(huawei, arg.cmd, NULL, 0);
 }
 
 static void huawei_wmi_kbd_backlight_setup(struct device *dev)
@@ -388,15 +350,19 @@ static void huawei_wmi_kbd_backlight_setup(struct device *dev)
 	if (!quirks || !quirks->kbd_backlight)
 		return;
 
-	if (huawei_wmi_cmd(KBD_BACKLIGHT_GET, NULL, 0))
-		return;
+	scoped_guard(mutex, &huawei->wmi_lock) {
+		if (huawei_wmi_cmd(huawei, KBD_BACKLIGHT_GET, NULL, 0))
+			return;
+	}
 
 	huawei->kbd_cdev.name = "platform::kbd_backlight";
 	huawei->kbd_cdev.max_brightness = KBD_BACKLIGHT_MAX;
 	huawei->kbd_cdev.brightness_get = &huawei_wmi_kbd_backlight_get;
 	huawei->kbd_cdev.brightness_set_blocking = &huawei_wmi_kbd_backlight_set;
 
-	devm_led_classdev_register(dev, &huawei->kbd_cdev);
+	if (!led_classdev_register(dev, &huawei->kbd_cdev))
+		devm_add_action_or_reset(&huawei->wdev->dev, huawei_wmi_led_unregister,
+					 &huawei->kbd_cdev);
 }
 
 /* Battery protection */
@@ -431,28 +397,27 @@ union hwmi_charge_mode_arg {
 	};
 };
 
-static int huawei_wmi_charge_mode_get(struct hwmi_charge_mode *values)
+static int huawei_wmi_charge_mode_get(struct huawei_wmi *huawei, struct hwmi_charge_mode *values)
 {
-	u8 ret[HWMI_BUF_SIZE] = {};
-	int err;
+	int len;
 
-	err = huawei_wmi_cmd(BATTERY_CHARGE_MODE_GET, ret, sizeof(ret));
-	if (err)
-		return err;
-
-	/* Skip the status byte. */
-	memcpy(values, &ret[1], sizeof(*values));
+	len = huawei_wmi_cmd(huawei, BATTERY_CHARGE_MODE_GET, (u8 *)values, sizeof(*values));
+	if (len < 0)
+		return len;
+	if (len < sizeof(*values))
+		return -ENODATA;
 
 	return 0;
 }
 
-static int huawei_wmi_charge_mode_set(int start, int end)
+static int huawei_wmi_charge_mode_set(struct huawei_wmi *huawei, int start, int end)
 {
 	union hwmi_charge_mode_arg arg = { .cmd = BATTERY_CHARGE_MODE_SET };
 	int err;
 
 	/* Keep the parameter byte reported by the firmware. */
-	err = huawei_wmi_charge_mode_get(&arg.values);
+	guard(mutex)(&huawei->wmi_lock);
+	err = huawei_wmi_charge_mode_get(huawei, &arg.values);
 	if (err)
 		return err;
 
@@ -463,18 +428,23 @@ static int huawei_wmi_charge_mode_set(int start, int end)
 	arg.values.start = start;
 	arg.values.end = end;
 
-	return huawei_wmi_cmd(arg.cmd, NULL, 0);
+	return huawei_wmi_cmd(huawei, arg.cmd, NULL, 0);
 }
+
+#define HWMI_BATTERY_THRESHOLD_PAIR_SIZE	2
 
 static int huawei_wmi_battery_get(struct huawei_wmi *huawei, int *start, int *end)
 {
-	u8 ret[HWMI_BUF_SIZE];
-	int err, i, s, e;
+	u8 data[HWMI_MAX_DATA_SIZE];
+	int len, s, e;
+
+	guard(mutex)(&huawei->wmi_lock);
 
 	if (huawei->charge_mode_available) {
 		struct hwmi_charge_mode values;
+		int err;
 
-		err = huawei_wmi_charge_mode_get(&values);
+		err = huawei_wmi_charge_mode_get(huawei, &values);
 		if (err)
 			return err;
 
@@ -489,16 +459,17 @@ static int huawei_wmi_battery_get(struct huawei_wmi *huawei, int *start, int *en
 		}
 	}
 
-	err = huawei_wmi_cmd(BATTERY_THRESH_GET, ret, sizeof(ret));
-	if (err)
-		return err;
+	len = huawei_wmi_cmd(huawei, BATTERY_THRESH_GET, data, sizeof(data));
+	if (len < 0)
+		return len;
+	if (len < HWMI_BATTERY_THRESHOLD_PAIR_SIZE)
+		return -ENODATA;
 
-	/* Find the last two non-zero values. Return status is ignored. */
-	i = ARRAY_SIZE(ret) - 1;
-	do {
-		s = ret[i - 1];
-		e = ret[i];
-	} while (i > 2 && !ret[i--]);
+	/* The threshold pair can be followed by zero padding. */
+	while (len > HWMI_BATTERY_THRESHOLD_PAIR_SIZE && !data[len - 1])
+		len--;
+	s = data[len - HWMI_BATTERY_THRESHOLD_PAIR_SIZE];
+	e = data[len - 1];
 
 	/* A 0/0 pair means that charging is not limited. */
 	if (huawei->charge_mode_available && !s && !e)
@@ -521,7 +492,7 @@ static int huawei_wmi_battery_set(struct huawei_wmi *huawei, int start, int end)
 		return -EINVAL;
 
 	if (huawei->charge_mode_available)
-		return huawei_wmi_charge_mode_set(start, end);
+		return huawei_wmi_charge_mode_set(huawei, start, end);
 
 	arg.cmd = BATTERY_THRESH_SET;
 	arg.args[2] = start;
@@ -540,9 +511,8 @@ static int huawei_wmi_battery_set(struct huawei_wmi *huawei, int start, int end)
 		msleep(1000);
 	}
 
-	err = huawei_wmi_cmd(arg.cmd, NULL, 0);
-
-	return err;
+	guard(mutex)(&huawei->wmi_lock);
+	return huawei_wmi_cmd(huawei, arg.cmd, NULL, 0);
 }
 
 /*
@@ -692,10 +662,11 @@ static void huawei_wmi_battery_setup(struct device *dev)
 	 * Some HWMI dispatchers may report success for unknown functions, and
 	 * a stub \GBCM would return only zeroes.
 	 */
-	huawei->charge_mode_available = acpi_has_method(NULL, "\\GBCM") &&
-					acpi_has_method(NULL, "\\SBCM") &&
-					!huawei_wmi_charge_mode_get(&values) &&
-					memchr_inv(&values, 0, sizeof(values));
+	if (acpi_has_method(NULL, "\\GBCM") && acpi_has_method(NULL, "\\SBCM")) {
+		guard(mutex)(&huawei->wmi_lock);
+		huawei->charge_mode_available = !huawei_wmi_charge_mode_get(huawei, &values) &&
+						memchr_inv(&values, 0, sizeof(values));
+	}
 	huawei->battery_available = true;
 	if (huawei_wmi_battery_get(huawei, NULL, NULL)) {
 		huawei->battery_available = false;
@@ -719,6 +690,7 @@ static void huawei_wmi_battery_exit(struct device *dev)
 /* Fn lock */
 
 /* GFRS byte[1] / SFRS byte[2] (FRSR) fn-lock state values */
+#define FN_LOCK_UNDEFINED	0
 #define FN_LOCK_OFF		1
 #define FN_LOCK_ON		2
 #define FN_LOCK_ACPI_STAT_OK	0
@@ -806,31 +778,45 @@ static int huawei_acpi_fn_lock_set(int on)
 	return 0;
 }
 
-static int huawei_wmi_fn_lock_get(int *on)
+static int huawei_wmi_fn_lock_get(struct huawei_wmi *huawei, int *on)
 {
-	u8 ret[HWMI_BUF_SIZE] = { 0 };
-	int err, i;
+	u8 data[HWMI_MAX_DATA_SIZE];
+	int len;
 
-	/* Newer models: use direct ACPI \GFRS method */
 	if (acpi_has_method(NULL, "\\GFRS"))
 		return huawei_acpi_fn_lock_get(on);
 
-	/* WMI fallback */
-	err = huawei_wmi_cmd(FN_LOCK_GET, ret, sizeof(ret));
-	if (err)
-		return err;
+	scoped_guard(mutex, &huawei->wmi_lock)
+		len = huawei_wmi_cmd(huawei, FN_LOCK_GET, data, sizeof(data));
+	if (len < 0)
+		return len;
+	if (!len)
+		return -ENODATA;
 
-	/* Find the first non-zero value. Return status is ignored. */
-	i = 1;
-	do {
-		if (on)
-			*on = ret[i] - 1; // -1 undefined, 0 off, 1 on.
-	} while (i < 0xff && !ret[i++]);
+	if (on) {
+		const u8 *state = memchr_inv(data, 0, len);
+
+		switch (state ? *state : FN_LOCK_UNDEFINED) {
+		case FN_LOCK_UNDEFINED:
+			*on = -1;
+			break;
+		case FN_LOCK_OFF:
+			*on = 0;
+			break;
+		case FN_LOCK_ON:
+			*on = 1;
+			break;
+		default:
+			/* Preserve the legacy sysfs value for unknown encodings. */
+			*on = *state - 1;
+			break;
+		}
+	}
 
 	return 0;
 }
 
-static int huawei_wmi_fn_lock_set(int on)
+static int huawei_wmi_fn_lock_set(struct huawei_wmi *huawei, int on)
 {
 	union hwmi_arg arg;
 
@@ -842,7 +828,8 @@ static int huawei_wmi_fn_lock_set(int on)
 	arg.cmd = FN_LOCK_SET;
 	arg.args[2] = on ? FN_LOCK_ON : FN_LOCK_OFF;
 
-	return huawei_wmi_cmd(arg.cmd, NULL, 0);
+	guard(mutex)(&huawei->wmi_lock);
+	return huawei_wmi_cmd(huawei, arg.cmd, NULL, 0);
 }
 
 static ssize_t fn_lock_state_show(struct device *dev,
@@ -851,7 +838,7 @@ static ssize_t fn_lock_state_show(struct device *dev,
 {
 	int err, on;
 
-	err = huawei_wmi_fn_lock_get(&on);
+	err = huawei_wmi_fn_lock_get(dev_get_drvdata(dev), &on);
 	if (err)
 		return err;
 
@@ -868,7 +855,7 @@ static ssize_t fn_lock_state_store(struct device *dev,
 			on < 0 || on > 1)
 		return -EINVAL;
 
-	err = huawei_wmi_fn_lock_set(on);
+	err = huawei_wmi_fn_lock_set(dev_get_drvdata(dev), on);
 	if (err)
 		return err;
 
@@ -882,7 +869,7 @@ static void huawei_wmi_fn_lock_setup(struct device *dev)
 	struct huawei_wmi *huawei = dev_get_drvdata(dev);
 
 	huawei->fn_lock_available = true;
-	if (huawei_wmi_fn_lock_get(NULL)) {
+	if (huawei_wmi_fn_lock_get(huawei, NULL)) {
 		huawei->fn_lock_available = false;
 		return;
 	}
@@ -1129,15 +1116,59 @@ static struct wmi_driver huawei_wmi_event_driver = {
 	.no_singleton = true,
 };
 
+/* The method device supplies the laptop-wide controls on the platform device. */
+static int huawei_wmi_method_probe(struct wmi_device *wdev, const void *context)
+{
+	struct device *dev = &huawei_pdev->dev;
+	struct huawei_wmi *huawei;
+
+	huawei = devm_kzalloc(&wdev->dev, sizeof(*huawei), GFP_KERNEL);
+	if (!huawei)
+		return -ENOMEM;
+
+	huawei->wdev = wdev;
+	huawei->dev = dev;
+	mutex_init(&huawei->wmi_lock);
+
+	dev_set_drvdata(&wdev->dev, huawei);
+	platform_set_drvdata(huawei_pdev, huawei);
+	huawei_wmi_leds_setup(dev);
+	huawei_wmi_kbd_backlight_setup(dev);
+	huawei_wmi_fn_lock_setup(dev);
+	huawei_wmi_battery_setup(dev);
+	huawei_wmi_debugfs_setup(dev);
+	return 0;
+}
+
+static void huawei_wmi_method_remove(struct wmi_device *wdev)
+{
+	struct huawei_wmi *huawei = dev_get_drvdata(&wdev->dev);
+
+	huawei_wmi_debugfs_exit(huawei->dev);
+	huawei_wmi_battery_exit(huawei->dev);
+	huawei_wmi_fn_lock_exit(huawei->dev);
+	platform_set_drvdata(huawei_pdev, NULL);
+}
+
+static const struct wmi_device_id huawei_wmi_method_ids[] = {
+	{ HWMI_METHOD_GUID },
+	{}
+};
+MODULE_DEVICE_TABLE(wmi, huawei_wmi_method_ids);
+
+static struct wmi_driver huawei_wmi_method_driver = {
+	.driver.name = "huawei-wmi-method",
+	.id_table = huawei_wmi_method_ids,
+	.probe = huawei_wmi_method_probe,
+	.remove = huawei_wmi_method_remove,
+};
+
 static int huawei_wmi_probe(struct platform_device *pdev)
 {
 	int err;
 
 	if (pdev != huawei_pdev)
 		return -ENODEV;
-
-	platform_set_drvdata(pdev, huawei_wmi);
-	huawei_wmi->dev = &pdev->dev;
 
 	err = wmi_driver_register(&huawei_wmi_keyblock_driver);
 	if (err)
@@ -1147,18 +1178,14 @@ static int huawei_wmi_probe(struct platform_device *pdev)
 	if (err)
 		goto err_unregister_keyblock;
 
-	if (wmi_has_guid(HWMI_METHOD_GUID)) {
-		mutex_init(&huawei_wmi->wmi_lock);
-
-		huawei_wmi_leds_setup(&pdev->dev);
-		huawei_wmi_kbd_backlight_setup(&pdev->dev);
-		huawei_wmi_fn_lock_setup(&pdev->dev);
-		huawei_wmi_battery_setup(&pdev->dev);
-		huawei_wmi_debugfs_setup(&pdev->dev);
-	}
+	err = wmi_driver_register(&huawei_wmi_method_driver);
+	if (err)
+		goto err_unregister_events;
 
 	return 0;
 
+err_unregister_events:
+	wmi_driver_unregister(&huawei_wmi_event_driver);
 err_unregister_keyblock:
 	wmi_driver_unregister(&huawei_wmi_keyblock_driver);
 	return err;
@@ -1167,31 +1194,20 @@ err_unregister_keyblock:
 static void huawei_wmi_remove(struct platform_device *pdev)
 {
 	wmi_driver_unregister(&huawei_wmi_event_driver);
+	wmi_driver_unregister(&huawei_wmi_method_driver);
 	wmi_driver_unregister(&huawei_wmi_keyblock_driver);
-
-	if (wmi_has_guid(HWMI_METHOD_GUID)) {
-		huawei_wmi_debugfs_exit(&pdev->dev);
-		huawei_wmi_battery_exit(&pdev->dev);
-		huawei_wmi_fn_lock_exit(&pdev->dev);
-	}
 }
 
 static struct platform_driver huawei_wmi_driver = {
-	.driver = {
-		.name = "huawei-wmi",
-	},
+	.driver.name = "huawei-wmi",
 	.probe = huawei_wmi_probe,
 	.remove = huawei_wmi_remove,
 };
 
-static __init int huawei_wmi_init(void)
+static int __init huawei_wmi_init(void)
 {
 	struct platform_device *pdev;
 	int err;
-
-	huawei_wmi = kzalloc_obj(struct huawei_wmi);
-	if (!huawei_wmi)
-		return -ENOMEM;
 
 	quirks = &quirk_unknown;
 	dmi_check_system(huawei_quirks);
@@ -1201,11 +1217,8 @@ static __init int huawei_wmi_init(void)
 		quirks->report_brightness = report_brightness;
 
 	pdev = platform_device_register_simple("huawei-wmi", PLATFORM_DEVID_NONE, NULL, 0);
-	if (IS_ERR(pdev)) {
-		err = PTR_ERR(pdev);
-		goto pdev_err;
-	}
-
+	if (IS_ERR(pdev))
+		return PTR_ERR(pdev);
 	huawei_pdev = pdev;
 
 	err = platform_driver_register(&huawei_wmi_driver);
@@ -1216,8 +1229,6 @@ static __init int huawei_wmi_init(void)
 
 err_unregister_pdev:
 	platform_device_unregister(huawei_pdev);
-pdev_err:
-	kfree(huawei_wmi);
 	return err;
 }
 
@@ -1225,13 +1236,11 @@ static void __exit huawei_wmi_exit(void)
 {
 	platform_driver_unregister(&huawei_wmi_driver);
 	platform_device_unregister(huawei_pdev);
-	kfree(huawei_wmi);
 }
 
 module_init(huawei_wmi_init);
 module_exit(huawei_wmi_exit);
 
-MODULE_ALIAS("wmi:"HWMI_METHOD_GUID);
 MODULE_AUTHOR("Ayman Bagabas <ayman.bagabas@gmail.com>");
 MODULE_DESCRIPTION("Huawei WMI laptop extras driver");
 MODULE_LICENSE("GPL v2");
