@@ -52,6 +52,7 @@ static const char *arch_timer_ppi_names[ARCH_TIMER_MAX_TIMER_PPI] = {
 };
 
 static struct clock_event_device __percpu *arch_timer_evt;
+static bool arch_timer_probed __initdata;
 
 static enum arch_timer_ppi_nr arch_timer_uses_ppi __ro_after_init = ARCH_TIMER_VIRT_PPI;
 static bool arch_timer_c3stop __ro_after_init;
@@ -766,7 +767,7 @@ static int arch_timer_evtstrm_dying_cpu(unsigned int cpu)
 
 static int __init arch_timer_evtstrm_register(void)
 {
-	if (!arch_timer_evt || !evtstrm_enable)
+	if (!arch_timer_probed || !evtstrm_enable)
 		return 0;
 
 	return cpuhp_setup_state(CPUHP_AP_ARM_ARCH_TIMER_EVTSTRM_STARTING,
@@ -820,7 +821,7 @@ static u32 check_ppi_trigger(int irq)
 	return flags;
 }
 
-static int arch_timer_starting_cpu(unsigned int cpu)
+static void arch_timer_setup_irq(void)
 {
 	struct clock_event_device *clk = this_cpu_ptr(arch_timer_evt);
 	u32 flags;
@@ -835,6 +836,12 @@ static int arch_timer_starting_cpu(unsigned int cpu)
 		enable_percpu_irq(arch_timer_ppi[ARCH_TIMER_PHYS_NONSECURE_PPI],
 				  flags);
 	}
+}
+
+static int arch_timer_starting_cpu(unsigned int cpu)
+{
+	if (arch_timer_evt)
+		arch_timer_setup_irq();
 
 	arch_counter_set_user_access();
 
@@ -958,9 +965,8 @@ static void arch_timer_stop(struct clock_event_device *clk)
 
 static int arch_timer_dying_cpu(unsigned int cpu)
 {
-	struct clock_event_device *clk = this_cpu_ptr(arch_timer_evt);
-
-	arch_timer_stop(clk);
+	if (arch_timer_evt)
+		arch_timer_stop(this_cpu_ptr(arch_timer_evt));
 	return 0;
 }
 
@@ -1007,6 +1013,24 @@ static void __init arch_timer_cpu_pm_deinit(void)
 }
 #endif
 
+static int __init arch_timer_setup_pm(void)
+{
+	int err;
+
+	err = arch_timer_cpu_pm_init();
+	if (err)
+		return err;
+
+	/* Register and immediately configure the timer on the boot CPU */
+	err = cpuhp_setup_state(CPUHP_AP_ARM_ARCH_TIMER_STARTING,
+				"clockevents/arm/arch_timer:starting",
+				arch_timer_starting_cpu, arch_timer_dying_cpu);
+	if (err)
+		arch_timer_cpu_pm_deinit();
+
+	return err;
+}
+
 static int __init arch_timer_register(void)
 {
 	int err;
@@ -1051,20 +1075,11 @@ static int __init arch_timer_register(void)
 		goto out_free;
 	}
 
-	err = arch_timer_cpu_pm_init();
+	err = arch_timer_setup_pm();
 	if (err)
 		goto out_unreg_notify;
 
-	/* Register and immediately configure the timer on the boot CPU */
-	err = cpuhp_setup_state(CPUHP_AP_ARM_ARCH_TIMER_STARTING,
-				"clockevents/arm/arch_timer:starting",
-				arch_timer_starting_cpu, arch_timer_dying_cpu);
-	if (err)
-		goto out_unreg_cpupm;
 	return 0;
-
-out_unreg_cpupm:
-	arch_timer_cpu_pm_deinit();
 
 out_unreg_notify:
 	free_percpu_irq(arch_timer_ppi[arch_timer_uses_ppi], arch_timer_evt);
@@ -1081,6 +1096,7 @@ out:
 
 static int __init arch_timer_common_init(void)
 {
+	arch_timer_probed = true;
 	arch_timer_banner();
 	arch_counter_register();
 	return arch_timer_arch_init();
@@ -1109,6 +1125,8 @@ static bool __init has_broken_el2_vtimer(void)
 
 /**
  * arch_timer_select_ppi() - Select suitable PPI for the current system.
+ * @counter_only: True if the result is only used to select which counter
+ *                register to access.
  *
  * On AArch32, if HYP mode is available, we know that the physical
  * timer has been configured to be accessible from PL1. Use it, so
@@ -1129,7 +1147,7 @@ static bool __init has_broken_el2_vtimer(void)
  *
  * Return: a suitable PPI type for the current system.
  */
-static enum arch_timer_ppi_nr __init arch_timer_select_ppi(void)
+static enum arch_timer_ppi_nr __init arch_timer_select_ppi(bool counter_only)
 {
 	if (is_kernel_in_hyp_mode()) {
 		if (arch_timer_ppi[ARCH_TIMER_HYP_VIRT_PPI] &&
@@ -1140,7 +1158,8 @@ static enum arch_timer_ppi_nr __init arch_timer_select_ppi(void)
 		return ARCH_TIMER_HYP_PPI;
 	}
 
-	if (!is_hyp_mode_available() && arch_timer_ppi[ARCH_TIMER_VIRT_PPI])
+	if (!is_hyp_mode_available() &&
+	    (arch_timer_ppi[ARCH_TIMER_VIRT_PPI] || counter_only))
 		return ARCH_TIMER_VIRT_PPI;
 
 	if (IS_ENABLED(CONFIG_ARM64))
@@ -1158,15 +1177,18 @@ static void __init arch_timer_populate_kvm_info(void)
 
 static int __init arch_timer_of_init(struct device_node *np)
 {
+	bool counter_only, has_names;
 	int i, irq, ret;
 	u32 rate;
-	bool has_names;
 
-	if (arch_timer_evt) {
+	if (arch_timer_probed) {
 		pr_warn("multiple nodes in dt, skipping\n");
 		return 0;
 	}
 
+	counter_only = IS_ENABLED(CONFIG_ARM) &&
+		       !of_property_present(np, "interrupts") &&
+		       !of_property_present(np, "interrupts-extended");
 	has_names = of_property_present(np, "interrupt-names");
 
 	for (i = ARCH_TIMER_PHYS_SECURE_PPI; i < ARCH_TIMER_MAX_TIMER_PPI; i++) {
@@ -1196,9 +1218,9 @@ static int __init arch_timer_of_init(struct device_node *np)
 	    of_property_read_bool(np, "arm,cpu-registers-not-fw-configured"))
 		arch_timer_uses_ppi = ARCH_TIMER_PHYS_SECURE_PPI;
 	else
-		arch_timer_uses_ppi = arch_timer_select_ppi();
+		arch_timer_uses_ppi = arch_timer_select_ppi(counter_only);
 
-	if (!arch_timer_ppi[arch_timer_uses_ppi]) {
+	if (!counter_only && !arch_timer_ppi[arch_timer_uses_ppi]) {
 		pr_err("No interrupt available, giving up\n");
 		return -EINVAL;
 	}
@@ -1207,7 +1229,12 @@ static int __init arch_timer_of_init(struct device_node *np)
 	arch_counter_suspend_stop = of_property_read_bool(np,
 							 "arm,no-tick-in-suspend");
 
-	ret = arch_timer_register();
+	if (!counter_only) {
+		ret = arch_timer_register();
+	} else {
+		pr_warn("No interrupt available, registering clocksource only\n");
+		ret = arch_timer_setup_pm();
+	}
 	if (ret)
 		return ret;
 
@@ -1221,7 +1248,7 @@ static int __init arch_timer_acpi_init(struct acpi_table_header *table)
 {
 	int ret;
 
-	if (arch_timer_evt) {
+	if (arch_timer_probed) {
 		pr_warn("already initialized, skipping\n");
 		return -EINVAL;
 	}
@@ -1247,7 +1274,7 @@ static int __init arch_timer_acpi_init(struct acpi_table_header *table)
 		return ret;
 	}
 
-	arch_timer_uses_ppi = arch_timer_select_ppi();
+	arch_timer_uses_ppi = arch_timer_select_ppi(false);
 	if (!arch_timer_ppi[arch_timer_uses_ppi]) {
 		pr_err("No interrupt available, giving up\n");
 		return -EINVAL;
