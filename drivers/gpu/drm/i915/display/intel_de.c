@@ -547,7 +547,7 @@ static const struct intel_mmio_funcs tgl_mmio_funcs = {
 	.check_for_unclaimed_mmio = hsw_check_for_unclaimed_mmio,
 };
 
-#define LNL_MMIO_FLAGS (__MMIO_WAKELOCK | __MMIO_READ_AFTER_WRITE_WA)
+#define LNL_MMIO_FLAGS (__MMIO_WAKELOCK | __MMIO_UNCLAIMED | __MMIO_READ_AFTER_WRITE_WA)
 
 static u32 lnl_mmio_read_fw(struct intel_display *display, intel_reg_t reg)
 {
@@ -572,9 +572,10 @@ static const struct intel_mmio_funcs lnl_mmio_funcs = {
 	.read_fw = lnl_mmio_read_fw,
 	.read = lnl_mmio_read,
 	.write = lnl_mmio_write,
+	.check_for_unclaimed_mmio = hsw_check_for_unclaimed_mmio,
 };
 
-#define PTL_MMIO_FLAGS __MMIO_WAKELOCK
+#define PTL_MMIO_FLAGS (__MMIO_WAKELOCK | __MMIO_UNCLAIMED)
 
 static u32 ptl_mmio_read(struct intel_display *display, intel_reg_t reg)
 {
@@ -592,6 +593,7 @@ static const struct intel_mmio_funcs ptl_mmio_funcs = {
 	.read_fw = i9xx_mmio_read_fw,
 	.read = ptl_mmio_read,
 	.write = ptl_mmio_write,
+	.check_for_unclaimed_mmio = hsw_check_for_unclaimed_mmio,
 };
 
 void intel_de_init(struct intel_display *display)
