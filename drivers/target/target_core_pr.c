@@ -331,47 +331,65 @@ out:
 
 
 /*
+ * Return true if the I_T nexus of @cmd is registered with its device.  A
+ * registration matches like in __core_scsi3_locate_pr_reg(): one made
+ * without an ISID matches every session of its ACL, one made with an ISID
+ * only the session with that ISID.  The ISIDs are compared in binary, as
+ * target_scsi3_pr_reservation_check() does for the holder, so that no ISID
+ * text has to be built and no reference taken.  A session of a fabric
+ * without ->sess_get_initiator_sid() has no ISID and, as in
+ * core_scsi3_locate_pr_reg(), only matches registrations made without one.
+ *
+ * Called with dev->dev_reservation_lock held.
+ */
+static bool core_scsi3_nexus_registered(struct se_cmd *cmd)
+{
+	struct t10_reservation *pr_tmpl = &cmd->se_dev->t10_pr;
+	struct se_session *sess = cmd->se_sess;
+	struct se_node_acl *nacl = sess->se_node_acl;
+	bool has_isid = !!nacl->se_tpg->se_tpg_tfo->sess_get_initiator_sid;
+	struct t10_pr_registration *pr_reg;
+	bool registered = false;
+
+	spin_lock(&pr_tmpl->registration_lock);
+	list_for_each_entry(pr_reg, &pr_tmpl->registration_list, pr_reg_list) {
+		if (pr_reg->pr_reg_nacl != nacl)
+			continue;
+		if (!pr_reg->isid_present_at_reg ||
+		    (has_isid &&
+		     pr_reg->pr_reg_bin_isid == sess->sess_bin_isid)) {
+			registered = true;
+			break;
+		}
+	}
+	spin_unlock(&pr_tmpl->registration_lock);
+
+	return registered;
+}
+
+/*
  * Begin SPC-3/SPC-4 Persistent Reservations emulation support
  *
  * This function is called by those initiator ports who are *NOT*
  * the active PR reservation holder when a reservation is present.
  */
-static int core_scsi3_pr_seq_non_holder(struct se_cmd *cmd, u32 pr_reg_type,
-					bool isid_mismatch)
+static int core_scsi3_pr_seq_non_holder(struct se_cmd *cmd, u32 pr_reg_type)
 {
 	unsigned char *cdb = cmd->t_task_cdb;
 	struct se_session *se_sess = cmd->se_sess;
-	struct se_node_acl *nacl = se_sess->se_node_acl;
 	int other_cdb = 0;
-	int registered_nexus = 0, ret = 1; /* Conflict by default */
+	int ret = 1; /* Conflict by default */
+	/*
+	 * Whether this I_T nexus is registered, or -1 until it is looked up.
+	 * Registrations belong to an I_T nexus, not to the initiator ACL that
+	 * all sessions of an initiator share, so look it up through the
+	 * session, and only for the commands that depend on it.
+	 */
+	int registered_nexus = -1;
 	int all_reg = 0, reg_only = 0; /* ALL_REG, REG_ONLY */
 	int we = 0; /* Write Exclusive */
 	int legacy = 0; /* Act like a legacy device and return
 			 * RESERVATION CONFLICT on some CDBs */
-
-	if (isid_mismatch) {
-		struct t10_pr_registration *pr_reg;
-
-		/*
-		 * Another I_T nexus of the holder's initiator.  DEF_PR_REG_ACTIVE
-		 * is shared by all of its sessions, so look for a registration
-		 * made through this one.
-		 */
-		pr_reg = core_scsi3_locate_pr_reg(cmd->se_dev, nacl, se_sess);
-		if (pr_reg) {
-			registered_nexus = 1;
-			core_scsi3_put_pr_reg(pr_reg);
-		}
-	} else {
-		struct se_dev_entry *se_deve;
-
-		rcu_read_lock();
-		se_deve = target_nacl_find_deve(nacl, cmd->orig_fe_lun);
-		if (se_deve)
-			registered_nexus = test_bit(DEF_PR_REG_ACTIVE,
-						    &se_deve->deve_flags);
-		rcu_read_unlock();
-	}
 
 	switch (pr_reg_type) {
 	case PR_TYPE_WRITE_EXCLUSIVE:
@@ -409,6 +427,7 @@ static int core_scsi3_pr_seq_non_holder(struct se_cmd *cmd, u32 pr_reg_type,
 	 */
 	switch (cdb[0]) {
 	case SECURITY_PROTOCOL_IN:
+		registered_nexus = core_scsi3_nexus_registered(cmd);
 		if (registered_nexus)
 			return 0;
 		ret = (we) ? 0 : 1;
@@ -422,6 +441,7 @@ static int core_scsi3_pr_seq_non_holder(struct se_cmd *cmd, u32 pr_reg_type,
 			ret = 1;
 			break;
 		}
+		registered_nexus = core_scsi3_nexus_registered(cmd);
 		if (registered_nexus) {
 			ret = 0;
 			break;
@@ -438,6 +458,7 @@ static int core_scsi3_pr_seq_non_holder(struct se_cmd *cmd, u32 pr_reg_type,
 		case PRO_CLEAR:
 		case PRO_PREEMPT:
 		case PRO_PREEMPT_AND_ABORT:
+			registered_nexus = core_scsi3_nexus_registered(cmd);
 			ret = (registered_nexus) ? 0 : 1;
 			break;
 		case PRO_REGISTER:
@@ -449,6 +470,7 @@ static int core_scsi3_pr_seq_non_holder(struct se_cmd *cmd, u32 pr_reg_type,
 			ret = 1;
 			break;
 		case PRO_RELEASE:
+			registered_nexus = core_scsi3_nexus_registered(cmd);
 			ret = (registered_nexus) ? 0 : 1;
 			break;
 		default:
@@ -473,6 +495,7 @@ static int core_scsi3_pr_seq_non_holder(struct se_cmd *cmd, u32 pr_reg_type,
 	case MAINTENANCE_IN:
 		switch (cdb[1] & 0x1f) {
 		case MI_MANAGEMENT_PROTOCOL_IN:
+			registered_nexus = core_scsi3_nexus_registered(cmd);
 			if (registered_nexus) {
 				ret = 0;
 				break;
@@ -485,6 +508,7 @@ static int core_scsi3_pr_seq_non_holder(struct se_cmd *cmd, u32 pr_reg_type,
 				ret = 1;
 				break;
 			}
+			registered_nexus = core_scsi3_nexus_registered(cmd);
 			if (registered_nexus) {
 				ret = 0;
 				break;
@@ -530,6 +554,8 @@ static int core_scsi3_pr_seq_non_holder(struct se_cmd *cmd, u32 pr_reg_type,
 
 		return ret;
 	}
+	if (registered_nexus < 0)
+		registered_nexus = core_scsi3_nexus_registered(cmd);
 	/*
 	 * Check if write exclusive initiator ports *NOT* holding the
 	 * WRITE_EXCLUSIVE_* reservation.
@@ -606,7 +632,6 @@ target_scsi3_pr_reservation_check(struct se_cmd *cmd)
 	struct se_device *dev = cmd->se_dev;
 	struct se_session *sess = cmd->se_sess;
 	u32 pr_reg_type;
-	bool isid_mismatch = false;
 
 	if (!dev->dev_pr_res_holder)
 		return 0;
@@ -618,16 +643,14 @@ target_scsi3_pr_reservation_check(struct se_cmd *cmd)
 
 	if (dev->dev_pr_res_holder->isid_present_at_reg) {
 		if (dev->dev_pr_res_holder->pr_reg_bin_isid !=
-		    sess->sess_bin_isid) {
-			isid_mismatch = true;
+		    sess->sess_bin_isid)
 			goto check_nonholder;
-		}
 	}
 
 	return 0;
 
 check_nonholder:
-	if (core_scsi3_pr_seq_non_holder(cmd, pr_reg_type, isid_mismatch))
+	if (core_scsi3_pr_seq_non_holder(cmd, pr_reg_type))
 		return TCM_RESERVATION_CONFLICT;
 	return 0;
 }
