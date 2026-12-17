@@ -313,6 +313,16 @@ static void add_rmid_to_limbo(struct rmid_entry *entry)
 	/* Walking r->domains, ensure it can't race with cpuhp */
 	lockdep_assert_cpus_held();
 
+	/*
+	 * Without a monitor domain there is no counter to read the occupancy
+	 * from, so the RMID can't be checked: return it to the free list
+	 * instead of leaving it in limbo forever.
+	 */
+	if (list_empty(&r->mon_domains)) {
+		list_add_tail(&entry->list, &rmid_free_lru);
+		return;
+	}
+
 	idx = resctrl_arch_rmid_idx_encode(entry->closid, entry->rmid);
 
 	entry->busy = 0;
