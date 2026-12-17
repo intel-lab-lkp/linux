@@ -55,7 +55,6 @@
 
 #include <linux/types.h>
 #include <linux/errno.h>
-#include <linux/hex.h>
 #include <linux/time.h>
 #include <linux/time_namespace.h>
 #include <linux/kernel.h>
@@ -229,19 +228,8 @@ void render_sigset_t(struct seq_file *m, const char *header,
 	int i;
 
 	seq_puts(m, header);
-
-	i = _NSIG;
-	do {
-		int x = 0;
-
-		i -= 4;
-		if (sigismember(set, i+1)) x |= 1;
-		if (sigismember(set, i+2)) x |= 2;
-		if (sigismember(set, i+3)) x |= 4;
-		if (sigismember(set, i+4)) x |= 8;
-		seq_putc(m, hex_asc[x]);
-	} while (i >= 4);
-
+	for (i = _NSIG_WORDS - 1; i >= 0; i--)
+		seq_put_hex_ll(m, NULL, set->sig[i], _NSIG_BPW / 4);
 	seq_putc(m, '\n');
 }
 
