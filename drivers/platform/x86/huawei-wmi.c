@@ -506,6 +506,8 @@ static void huawei_wmi_kbd_backlight_setup(struct device *dev)
 	huawei->kbd_cdev.max_brightness = KBD_BACKLIGHT_MAX;
 	huawei->kbd_cdev.brightness_get = &huawei_wmi_kbd_backlight_get;
 	huawei->kbd_cdev.brightness_set_blocking = &huawei_wmi_kbd_backlight_set;
+	/* The EC keeps the level, so don't turn the backlight off on removal */
+	huawei->kbd_cdev.flags = LED_RETAIN_AT_SHUTDOWN;
 	if (quirks->kbd_backlight_scancode)
 		huawei->kbd_cdev.flags |= LED_BRIGHT_HW_CHANGED;
 
