@@ -847,6 +847,27 @@ static void qpnpint_irq_mask(struct irq_data *d)
 	qpnpint_spmi_write(d, QPNPINT_REG_EN_CLR, &data, 1);
 }
 
+static void qpnpint_clear_unmapped_irqs(struct spmi_pmic_arb_bus *bus, u16 apid)
+{
+	struct spmi_pmic_arb *pmic_arb = bus->pmic_arb;
+	const struct pmic_arb_ver_ops *ver_ops = pmic_arb->ver_ops;
+	u8 sid = (bus->apid_data[apid].ppid >> 8) & 0x1F;
+	u8 per = bus->apid_data[apid].ppid & 0xFF;
+	u32 status, id, clear = 0;
+
+	status = readl_relaxed(ver_ops->irq_status(bus, apid)) & 0xFF;
+	while (status) {
+		id = (ffs(status) - 1) & FIELD_MAX(HWIRQ_IRQID_MASK);
+		status &= ~BIT(id);
+		if (!irq_find_mapping(bus->domain,
+				      spec_to_hwirq(sid, per, id, apid)))
+			clear |= BIT(id);
+	}
+
+	if (clear)
+		writel_relaxed(clear, ver_ops->irq_clear(bus, apid));
+}
+
 static void qpnpint_irq_unmask(struct irq_data *d)
 {
 	struct spmi_pmic_arb_bus *bus = irq_data_get_irq_chip_data(d);
@@ -854,10 +875,20 @@ static void qpnpint_irq_unmask(struct irq_data *d)
 	const struct pmic_arb_ver_ops *ver_ops = pmic_arb->ver_ops;
 	u8 irq = hwirq_to_irq(d->hwirq);
 	u16 apid = hwirq_to_apid(d->hwirq);
+	unsigned long flags;
 	u8 buf[2];
 
-	writel_relaxed(SPMI_PIC_ACC_ENABLE_BIT,
-			ver_ops->acc_enable(bus, apid));
+	if (!(readl_relaxed(ver_ops->acc_enable(bus, apid)) &
+	      SPMI_PIC_ACC_ENABLE_BIT)) {
+		raw_spin_lock_irqsave(&bus->lock, flags);
+		if (!(readl_relaxed(ver_ops->acc_enable(bus, apid)) &
+		      SPMI_PIC_ACC_ENABLE_BIT)) {
+			qpnpint_clear_unmapped_irqs(bus, apid);
+			writel_relaxed(SPMI_PIC_ACC_ENABLE_BIT,
+				       ver_ops->acc_enable(bus, apid));
+		}
+		raw_spin_unlock_irqrestore(&bus->lock, flags);
+	}
 
 	qpnpint_spmi_read(d, QPNPINT_REG_EN_SET, &buf[0], 1);
 	if (!(buf[0] & BIT(irq))) {
@@ -956,6 +987,8 @@ static int qpnpint_irq_domain_activate(struct irq_domain *domain,
 	buf = BIT(irq);
 	qpnpint_spmi_write(d, QPNPINT_REG_EN_CLR, &buf, 1);
 	qpnpint_spmi_write(d, QPNPINT_REG_LATCHED_CLR, &buf, 1);
+	writel_relaxed(buf, pmic_arb->ver_ops->irq_clear(bus, apid));
+	qpnpint_clear_unmapped_irqs(bus, apid);
 
 	return 0;
 }
