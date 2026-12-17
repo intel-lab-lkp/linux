@@ -230,6 +230,12 @@ create_chain_restore(struct fs_chain *chain)
 	    !chains->chains_mapping)
 		return 0;
 
+	/* SW starts at chain 0. In NIC RX, reg_b may hold the SA handle of an
+	 * IPsec decrypted packet.
+	 */
+	if (!chain->chain && chains->ns == MLX5_FLOW_NAMESPACE_KERNEL)
+		return 0;
+
 	err = mlx5_chains_get_chain_mapping(chains, chain->chain, &index);
 	if (err)
 		return err;
@@ -387,9 +393,7 @@ mlx5_chains_add_miss_rule(struct fs_chain *chain,
 	dest.type  = MLX5_FLOW_DESTINATION_TYPE_FLOW_TABLE;
 	dest.ft = next_ft;
 
-	if (chains->chains_mapping && next_ft == chains_end_ft(chains) &&
-	    chain->chain != mlx5_chains_get_nf_ft_chain(chains) &&
-	    mlx5_chains_prios_supported(chains)) {
+	if (chain->miss_modify_hdr && next_ft == chains_end_ft(chains)) {
 		act.modify_hdr = chain->miss_modify_hdr;
 		act.action |= MLX5_FLOW_CONTEXT_ACTION_MOD_HDR;
 	}
