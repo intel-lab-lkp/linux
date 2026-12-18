@@ -826,7 +826,7 @@ static int rockchip_pcie_cfg_atu(struct rockchip_pcie *rockchip)
 	return err;
 }
 
-static int rockchip_pcie_wait_l2(struct rockchip_pcie *rockchip)
+static void rockchip_pcie_wait_l2(struct rockchip_pcie *rockchip)
 {
 	u32 value;
 	int err;
@@ -838,12 +838,9 @@ static int rockchip_pcie_wait_l2(struct rockchip_pcie *rockchip)
 	err = readl_poll_timeout(rockchip->apb_base + PCIE_CLIENT_DEBUG_OUT_0,
 				 value, PCIE_LINK_IS_L2(value), 20,
 				 jiffies_to_usecs(5 * HZ));
-	if (err) {
-		dev_err(rockchip->dev, "PCIe link enter L2 timeout!\n");
-		return err;
-	}
-
-	return 0;
+	/* PCIe r7.0, sec 5.3.3.2.1: power down even without PME_TO_Ack */
+	if (err)
+		dev_warn(rockchip->dev, "PCIe link enter L2 timeout!\n");
 }
 
 static void rockchip_pcie_power_down(struct rockchip_pcie *rockchip)
@@ -868,7 +865,6 @@ static int rockchip_pcie_suspend_noirq(struct device *dev)
 	struct rockchip_pcie *rockchip = dev_get_drvdata(dev);
 	struct pci_host_bridge *bridge = pci_host_bridge_from_priv(rockchip);
 	bool pme_capable = false;
-	int ret;
 
 	if (rockchip->powered_down)
 		return 0;
@@ -888,11 +884,7 @@ static int rockchip_pcie_suspend_noirq(struct device *dev)
 			    PCIE_CLIENT_INT_CLI, PCIE_CLIENT_INT_MASK);
 	rockchip_pcie_write(rockchip, (u32)PCIE_CORE_INT, PCIE_CORE_INT_MASK);
 
-	ret = rockchip_pcie_wait_l2(rockchip);
-	if (ret) {
-		rockchip_pcie_enable_interrupts(rockchip);
-		return ret;
-	}
+	rockchip_pcie_wait_l2(rockchip);
 
 	rockchip_pcie_power_down(rockchip);
 
