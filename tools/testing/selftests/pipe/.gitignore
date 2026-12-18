@@ -1,6 +1,7 @@
 pipe_bench
 pipe_fault
 pipe_fuse
+pipe_hold
 pipe_integrity
 pipe_splice_users
 pipe_user_limits
