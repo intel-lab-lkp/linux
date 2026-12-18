@@ -10,6 +10,7 @@
 #include "nbl_include/nbl_include.h"
 #include "nbl_include/nbl_def_channel.h"
 #include "nbl_include/nbl_def_hw.h"
+#include "nbl_include/nbl_def_resource.h"
 #include "nbl_include/nbl_def_common.h"
 #include "nbl_core.h"
 
@@ -27,6 +28,7 @@ struct nbl_adapter *nbl_core_init(struct pci_dev *pdev,
 	adapter->pdev = pdev;
 	common = &adapter->common;
 
+	common->mgt_pf = 0;
 	common->pdev = pdev;
 	common->dev = &pdev->dev;
 	common->has_ctrl = param->caps.has_ctrl;
@@ -42,7 +44,13 @@ struct nbl_adapter *nbl_core_init(struct pci_dev *pdev,
 	ret = nbl_chan_init_common(adapter);
 	if (ret)
 		goto out_hw_remove;
+
+	ret = nbl_res_init_leonis(adapter);
+	if (ret)
+		goto out_chan_remove;
 	return adapter;
+out_chan_remove:
+	nbl_chan_remove_common(adapter);
 out_hw_remove:
 	nbl_hw_remove_leonis(adapter);
 out:
@@ -51,6 +59,7 @@ out:
 
 void nbl_core_remove(struct nbl_adapter *adapter)
 {
+	nbl_res_remove_leonis(adapter);
 	nbl_chan_remove_common(adapter);
 	nbl_hw_remove_leonis(adapter);
 }
@@ -276,8 +285,17 @@ static int nbl_probe(struct pci_dev *pdev,
 
 	adapter = nbl_core_init(pdev, &param);
 	if (IS_ERR(adapter)) {
-		dev_err(dev, "Nbl adapter init fail: %pe\n", adapter);
 		err = PTR_ERR(adapter);
+		/*
+		 * Firmware may still be programming the board words right
+		 * after FLR or bus reset; the resource layer asks for a
+		 * deferred probe in that case, which is not an error.
+		 */
+		if (err == -EPROBE_DEFER)
+			dev_dbg(dev, "Nbl adapter init deferred: %pe\n",
+				adapter);
+		else
+			dev_err(dev, "Nbl adapter init fail: %pe\n", adapter);
 		goto out_clear_master;
 	}
 	pci_set_drvdata(pdev, adapter);

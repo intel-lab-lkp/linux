@@ -51,6 +51,36 @@ struct nbl_mailbox_qinfo_cfg_table {
 
 /*  --------  HOST_PCIE  --------  */
 #define NBL_PCIE_HOST_K_PF_MASK_REG (NBL_INTF_HOST_PCIE_BASE + 0x00001004)
+#define NBL_PCIE_HOST_TL_CFG_BUSDEV (NBL_INTF_HOST_PCIE_BASE + 0x11040)
+
+#define NBL_PCIE_BUS_MASK	GENMASK(12, 5)
+#define NBL_FW_BOARD_CONFIG			0x200
+#define NBL_FW_BOARD_DW3_OFFSET			(NBL_FW_BOARD_CONFIG + 12)
+#define NBL_FW_BOARD_DW6_OFFSET			(NBL_FW_BOARD_CONFIG + 24)
+
+#define NBL_FW_BOARD_DW3_PORT_TYPE_MASK BIT(0)
+#define NBL_FW_BOARD_DW3_PORT_NUM_MASK GENMASK(7, 1)
+#define NBL_FW_BOARD_DW3_PORT_SPEED_MASK GENMASK(9, 8)
+#define NBL_FW_BOARD_DW3_GPIO_TYPE_MASK GENMASK(12, 10)
+#define NBL_FW_BOARD_DW3_P4_VERSION_MASK GENMASK(13, 13)
+
+#define NBL_FW_BOARD_DW6_LANE_BITMAP_MASK GENMASK(7, 0)
+#define NBL_FW_BOARD_DW6_ETH_BITMAP_MASK GENMASK(15, 8)
+
+/*
+ * Snapshot of the firmware board words plus the bus the chip captured.
+ * The resource layer takes one snapshot per probe, so every table it
+ * builds derives from the same generation of firmware state.
+ */
+struct nbl_board_words {
+	u32 pf_mask;
+	u32 eth_bitmap;
+	struct nbl_board_port_info board;
+	u8 hw_bus;
+};
+
+void nbl_hw_read_board_words(struct nbl_hw_mgt *hw_mgt,
+			     struct nbl_board_words *words);
 
 #define NBL_BAR2_MAX_LEN		0x300
 #endif
