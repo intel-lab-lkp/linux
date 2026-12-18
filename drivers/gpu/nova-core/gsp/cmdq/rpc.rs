@@ -227,7 +227,7 @@ impl<'a> RpcMessage<'a> {
     /// Logs an event, meaning a message that no caller was waiting for.
     ///
     /// An OS error or robust-channel record is logged at error level and an unknown function code
-    /// at warning level. Other events are not logged.
+    /// at debug level. Other events are not logged.
     pub(super) fn log(&self, dev: &device::Device) {
         let function = self.header.function();
         let seq = self.header.sequence();
@@ -242,7 +242,7 @@ impl<'a> RpcMessage<'a> {
             // Nothing to do for the remaining known function codes.
             Ok(_) => {}
             Err(raw) => {
-                dev_warn!(
+                dev_dbg!(
                     dev,
                     "unknown GSP message function {:#x} (seq {})\n",
                     raw,

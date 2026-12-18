@@ -284,8 +284,8 @@ impl<'a> GmcMessage<'a> {
 
     /// Logs an event, meaning a message that no caller was waiting for.
     ///
-    /// A reply that nobody claimed (e.g. one that arrived after its request timed out) and an
-    /// unknown command id are logged at warning level. Other events are not logged.
+    /// Unclaimed replies to known commands are logged at warning level and unknown command IDs
+    /// at debug level. Other events are not logged.
     pub(super) fn log(&self, dev: &device::Device) {
         let command = self.header.command();
         let seq = self.header.sequence();
@@ -297,7 +297,7 @@ impl<'a> GmcMessage<'a> {
             // Nothing to do for the remaining known command ids.
             Ok(_) => {}
             Err(_) => {
-                dev_warn!(dev, "unknown GSP GMC command {:?} (seq {})\n", command, seq);
+                dev_dbg!(dev, "unknown GSP GMC command {:?} (seq {})\n", command, seq);
             }
         }
     }

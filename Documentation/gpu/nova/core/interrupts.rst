@@ -573,15 +573,16 @@ reply or an unsolicited event:
 * A function code that matches the awaited reply: the message is decoded and
   returned to the caller that sent the command.
 * Anything else is an event. An OS error record and a robust-channel record
-  are logged at error level, and an unrecognized function code at warning
+  are logged at error level, and an unrecognized function code at debug
   level. The other known events (GSP logs, libos prints, assertion records,
   lifecycle notices) need no action and get no line of their own, because the
   receive trace at debug level already records every message's arrival with
   its sequence number, function code, and length.
 
 GMC replies match on command ID and sequence number, and GMC events arriving
-during a wait go to the caller's handler; unclaimed replies and unknown command
-IDs are logged at warning level, and other GMC events are dropped.
+during a wait go to the caller's handler; unclaimed replies are logged at
+warning level and unknown command IDs at debug level, and other GMC events are
+dropped.
 
 RPC replies match on function code and sequence number, whereas unsolicited
 events match on function code alone.
