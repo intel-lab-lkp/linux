@@ -768,12 +768,10 @@ iblock_execute_rw(struct se_cmd *cmd, struct scatterlist *sgl, u32 sgl_nents,
 		 * is not enabled, or if initiator set the Force Unit Access bit.
 		 */
 		miter_dir = SG_MITER_TO_SG;
-		if (bdev_fua(ib_dev->ibd_bd)) {
-			if (cmd->se_cmd_flags & SCF_FUA)
-				opf |= REQ_FUA;
-			else if (!bdev_write_cache(ib_dev->ibd_bd))
-				opf |= REQ_FUA;
-		}
+		if ((cmd->se_cmd_flags & SCF_FUA) ||
+		    (bdev_fua(ib_dev->ibd_bd) &&
+		     !bdev_write_cache(ib_dev->ibd_bd)))
+			opf |= REQ_FUA;
 
 		if (cmd->se_cmd_flags & SCF_ATOMIC)
 			opf |= REQ_ATOMIC;
