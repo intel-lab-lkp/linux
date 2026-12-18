@@ -2431,11 +2431,14 @@ int dwc3_core_probe(const struct dwc3_probe_data *data)
 	mutex_init(&dwc->mutex);
 	mutex_init(&dwc->connect_mutex);
 
-	pm_runtime_get_noresume(dev);
-	pm_runtime_set_active(dev);
+	if (!pm_runtime_enabled(dev)) {
+		pm_runtime_get_noresume(dev);
+		pm_runtime_set_active(dev);
+	}
 	pm_runtime_use_autosuspend(dev);
 	pm_runtime_set_autosuspend_delay(dev, DWC3_DEFAULT_AUTOSUSPEND_DELAY);
-	pm_runtime_enable(dev);
+	if (!pm_runtime_enabled(dev))
+		pm_runtime_enable(dev);
 
 	pm_runtime_forbid(dev);
 

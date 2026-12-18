@@ -11,6 +11,7 @@
 #include <linux/clk.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/pm_runtime.h>
 #include <linux/reset.h>
 #include <linux/regmap.h>
 #include <linux/mfd/syscon.h>
@@ -152,26 +153,40 @@ static int dwc3_generic_probe(struct platform_device *pdev)
 	if (IS_ERR(dwc3g->resets))
 		return dev_err_probe(dev, PTR_ERR(dwc3g->resets), "failed to get resets\n");
 
+	pm_runtime_enable(dev);
+	ret = pm_runtime_resume_and_get(dev);
+	if (ret < 0) {
+		dev_err_probe(dev, ret, "failed to enable power domain\n");
+		goto err_rpm;
+	}
+
+	ret = devm_clk_bulk_get_all_enabled(dwc3g->dev, &dwc3g->clks);
+	if (ret < 0) {
+		dev_err_probe(dev, ret, "failed to get clocks\n");
+		goto err_pm;
+	}
+
+	dwc3g->num_clocks = ret;
+
 	ret = reset_control_assert(dwc3g->resets);
-	if (ret)
-		return dev_err_probe(dev, ret, "failed to assert resets\n");
+	if (ret) {
+		dev_err_probe(dev, ret, "failed to assert resets\n");
+		goto err_pm;
+	}
 
 	/* Not strict timing, just for safety */
 	udelay(2);
 
 	ret = reset_control_deassert(dwc3g->resets);
-	if (ret)
-		return dev_err_probe(dev, ret, "failed to deassert resets\n");
+	if (ret) {
+		dev_err_probe(dev, ret, "failed to deassert resets\n");
+		goto err_pm;
+	}
 
 	ret = devm_add_action_or_reset(dev, dwc3_generic_reset_control_assert, dwc3g->resets);
 	if (ret)
-		return ret;
+		goto err_pm;
 
-	ret = devm_clk_bulk_get_all_enabled(dwc3g->dev, &dwc3g->clks);
-	if (ret < 0)
-		return dev_err_probe(dev, ret, "failed to get clocks\n");
-
-	dwc3g->num_clocks = ret;
 	dwc3g->dwc.dev = dev;
 	probe_data.dwc = &dwc3g->dwc;
 	probe_data.res = res;
@@ -184,9 +199,10 @@ static int dwc3_generic_probe(struct platform_device *pdev)
 	probe_data.fixup_properties = plat_config->fixup_properties;
 	if (plat_config->init) {
 		ret = plat_config->init(dwc3g);
-		if (ret)
-			return dev_err_probe(dev, ret,
-					     "failed to init platform\n");
+		if (ret) {
+			dev_err_probe(dev, ret, "failed to init platform\n");
+			goto err_pm;
+		}
 	}
 
 core_probe:
@@ -195,6 +211,12 @@ core_probe:
 		return dev_err_probe(dev, ret, "failed to register DWC3 Core\n");
 
 	return 0;
+
+err_pm:
+	pm_runtime_put(dev);
+err_rpm:
+	pm_runtime_disable(dev);
+	return ret;
 }
 
 static void dwc3_generic_remove(struct platform_device *pdev)
@@ -238,17 +260,23 @@ static int dwc3_generic_resume(struct device *dev)
 
 static int dwc3_generic_runtime_suspend(struct device *dev)
 {
-	return dwc3_runtime_suspend(dev_get_drvdata(dev));
+	struct dwc3 *dwc = dev_get_drvdata(dev);
+
+	return dwc ? dwc3_runtime_suspend(dwc) : 0;
 }
 
 static int dwc3_generic_runtime_resume(struct device *dev)
 {
-	return dwc3_runtime_resume(dev_get_drvdata(dev));
+	struct dwc3 *dwc = dev_get_drvdata(dev);
+
+	return dwc ? dwc3_runtime_resume(dwc) : 0;
 }
 
 static int dwc3_generic_runtime_idle(struct device *dev)
 {
-	return dwc3_runtime_idle(dev_get_drvdata(dev));
+	struct dwc3 *dwc = dev_get_drvdata(dev);
+
+	return dwc ? dwc3_runtime_idle(dwc) : 0;
 }
 
 static const struct dev_pm_ops dwc3_generic_dev_pm_ops = {
