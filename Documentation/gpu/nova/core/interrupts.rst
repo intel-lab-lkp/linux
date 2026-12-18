@@ -582,14 +582,14 @@ reply or an unsolicited event:
 GMC replies match on command ID and sequence number, and GMC events arriving
 during a wait go to the caller's handler; unclaimed replies are logged at
 warning level and unknown command IDs at debug level, and other GMC events are
+dropped. Elements of unsupported NVDM types are also logged at debug level and
 dropped.
 
 RPC replies match on function code and sequence number, whereas unsolicited
 events match on function code alone.
 
-The read pointer advances past every valid element, whether it matched or was
-an event. An element that fails framing or message-header validation, or
-carries an unsupported NVDM type, stays at the queue head and every later
+The read pointer advances past every element that passes framing and
+message-header validation; otherwise it stays at the queue head and every later
 receive fails with ``EIO`` until the device is reset.
 
 The polling path and the IRQ thread both read the queue under the command-queue

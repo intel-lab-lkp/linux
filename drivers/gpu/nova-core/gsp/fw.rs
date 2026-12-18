@@ -618,10 +618,9 @@ impl QueueElementHeader {
         self.mctp_payload_size.div_ceil(cv!(GSP_PAGE_SIZE))
     }
 
-    /// Returns the NVDM type of the message following this header, or `EINVAL` if it is not a
-    /// known one.
-    pub(crate) fn nvdm_type(&self) -> Result<NvdmType> {
-        self.nvdm_header.nvdm_type()
+    /// Returns the NVDM header of the message following this header.
+    pub(crate) fn nvdm_header(&self) -> NvdmHeader {
+        self.nvdm_header
     }
 
     /// Validates the framing of the element.

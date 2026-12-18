@@ -57,7 +57,10 @@ use crate::{
         GSP_PAGE_SHIFT,
         GSP_PAGE_SIZE, //
     },
-    mctp::NvdmType,
+    mctp::{
+        NvdmHeader,
+        NvdmType, //
+    },
 };
 
 use super::regs;
@@ -441,6 +444,8 @@ enum GspParsedMessage<'a> {
     Rpc(rpc::RpcMessage<'a>),
     /// A [GMC message](gmc::GmcMessage).
     Gmc(gmc::GmcMessage<'a>),
+    /// A message of a type that the queue does not use.
+    Other(NvdmHeader),
 }
 
 impl GspParsedMessage<'_> {
@@ -449,6 +454,9 @@ impl GspParsedMessage<'_> {
         match self {
             GspParsedMessage::Rpc(rpc) => rpc.log(dev),
             GspParsedMessage::Gmc(gmc) => gmc.log(dev),
+            GspParsedMessage::Other(nvdm_header) => {
+                dev_dbg!(dev, "GSP receive: ignoring {:?}\n", nvdm_header);
+            }
         }
     }
 }
@@ -668,8 +676,8 @@ impl CmdqInner<'_> {
     /// # Errors
     ///
     /// - `ETIMEDOUT` if `timeout` has elapsed before any message becomes available.
-    /// - `EIO` if a message fails framing validation or has an unsupported NVDM type. In this
-    ///   case, the read pointer does not advance and the queue is stalled. This is a fatal error.
+    /// - `EIO` if a message fails framing validation. In this case, the read pointer does not
+    ///   advance and the queue is stalled. This is a fatal error.
     ///
     /// If an error is returned, then `f` has not been called.
     ///
@@ -684,21 +692,15 @@ impl CmdqInner<'_> {
         let elem_count = message.header.element_count();
 
         // Parse the message header according to the NVDM type.
-        let message = match message.header.nvdm_type() {
+        let nvdm_header = message.header.nvdm_header();
+        let message = match nvdm_header.nvdm_type() {
             Ok(NvdmType::RmRpc) => {
                 GspParsedMessage::Rpc(rpc::RpcMessage::parse(self.dev, message)?)
             }
             Ok(NvdmType::GmcApi) => {
                 GspParsedMessage::Gmc(gmc::GmcMessage::parse(self.dev, message)?)
             }
-            nvdm_type => {
-                dev_err!(
-                    &self.dev,
-                    "GSP receive: unexpected NVDM type {:?}\n",
-                    nvdm_type
-                );
-                return Err(EIO);
-            }
+            _ => GspParsedMessage::Other(nvdm_header),
         };
 
         let res = f(message);
