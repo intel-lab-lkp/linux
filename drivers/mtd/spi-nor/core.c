@@ -19,6 +19,7 @@
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/regulator/consumer.h>
+#include <linux/sched.h>
 #include <linux/sched/task_stack.h>
 #include <linux/sizes.h>
 #include <linux/slab.h>
@@ -2008,44 +2009,42 @@ static int spi_nor_read(struct mtd_info *mtd, loff_t from, size_t len,
 			size_t *retlen, u_char *buf)
 {
 	struct spi_nor *nor = mtd_to_spi_nor(mtd);
-	loff_t from_lock = from;
-	size_t len_lock = len;
 	ssize_t ret;
 
 	dev_dbg(nor->dev, "from 0x%08x, len %zd\n", (u32)from, len);
 
-	ret = spi_nor_prep_and_lock_rd(nor, from_lock, len_lock);
-	if (ret)
-		return ret;
-
 	while (len) {
 		loff_t addr = from;
+
+		ret = spi_nor_prep_and_lock_rd(nor, from, len);
+		if (ret)
+			return ret;
 
 		if (nor->read_proto == SNOR_PROTO_8_8_8_DTR)
 			ret = spi_nor_octal_dtr_read(nor, addr, len, buf);
 		else
 			ret = spi_nor_read_data(nor, addr, len, buf);
 
+		spi_nor_unlock_and_unprep_rd(nor, from, len);
+
 		if (ret == 0) {
 			/* We shouldn't see 0-length reads */
-			ret = -EIO;
-			goto read_err;
+			return -EIO;
 		}
 		if (ret < 0)
-			goto read_err;
+			return ret;
 
 		WARN_ON(ret > len);
 		*retlen += ret;
 		buf += ret;
 		from += ret;
 		len -= ret;
+
+		if (len)
+			cond_resched();
 	}
-	ret = 0;
 
-read_err:
-	spi_nor_unlock_and_unprep_rd(nor, from_lock, len_lock);
-
-	return ret;
+	return 0;
 }
 
 /*
