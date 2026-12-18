@@ -197,7 +197,7 @@ struct mtk_msi_set {
  * @phy: PHY controller block
  * @clks: PCIe clocks
  * @num_clks: PCIe clocks count for this port
- * @max_link_speed: Maximum link speed (PCIe Gen) for this port
+ * @max_link_speed: DT link speed limit (PCIe Gen), or 0 for hardware defaults
  * @num_lanes: Number of PCIe lanes for this port
  * @irq: PCIe controller interrupt number
  * @saved_irq_state: IRQ enable state saved at suspend time
@@ -1185,7 +1185,7 @@ static void mtk_pcie_power_down(struct mtk_gen3_pcie *pcie)
 
 static int mtk_pcie_setup(struct mtk_gen3_pcie *pcie)
 {
-	int err, max_speed;
+	int dt_speed, max_speed, err;
 
 	err = mtk_pcie_parse_port(pcie);
 	if (err)
@@ -1203,16 +1203,17 @@ static int mtk_pcie_setup(struct mtk_gen3_pcie *pcie)
 	if (err)
 		return err;
 
-	err = of_pci_get_max_link_speed(pcie->dev->of_node);
-	if (pcie_get_link_speed(err) != PCI_SPEED_UNKNOWN) {
+	dt_speed = of_pci_get_max_link_speed(pcie->dev->of_node);
+	if (dt_speed > 0 &&
+	    pcie_get_link_speed(dt_speed) != PCI_SPEED_UNKNOWN) {
 		/* Get the maximum speed supported by the controller */
 		max_speed = mtk_pcie_get_controller_max_link_speed(pcie);
 
 		/* Set max_link_speed only if the controller supports it */
-		if (max_speed >= 0 && err <= max_speed) {
-			pcie->max_link_speed = err;
+		if (max_speed > 0 && dt_speed <= max_speed) {
+			pcie->max_link_speed = dt_speed;
 			dev_info(pcie->dev,
-				 "maximum controller link speed Gen%d, overriding to Gen%u",
+				 "controller supports Gen%d, setting link speed limit to Gen%u\n",
 				 max_speed, pcie->max_link_speed);
 		}
 	}
