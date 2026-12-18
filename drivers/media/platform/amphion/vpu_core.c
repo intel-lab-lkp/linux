@@ -250,11 +250,15 @@ static bool vpu_core_is_exist(struct vpu_dev *vpu, struct vpu_core *core)
 
 static void vpu_core_get_vpu(struct vpu_core *core)
 {
-	core->vpu->get_vpu(core->vpu);
+	struct vpu_dev *vpu = core->vpu;
+
+	mutex_lock(&vpu->setup_lock);
+	vpu->get_vpu(vpu);
 	if (core->type == VPU_CORE_TYPE_ENC)
-		core->vpu->get_enc(core->vpu);
-	if (core->type == VPU_CORE_TYPE_DEC)
-		core->vpu->get_dec(core->vpu);
+		vpu->get_enc(vpu);
+	else if (core->type == VPU_CORE_TYPE_DEC)
+		vpu->get_dec(vpu);
+	mutex_unlock(&vpu->setup_lock);
 }
 
 static int vpu_core_register(struct device *dev, struct vpu_core *core)
@@ -288,7 +292,6 @@ static int vpu_core_register(struct device *dev, struct vpu_core *core)
 	}
 
 	list_add_tail(&core->list, &vpu->cores);
-	vpu_core_get_vpu(core);
 
 	return 0;
 error:
@@ -303,11 +306,27 @@ error:
 
 static void vpu_core_put_vpu(struct vpu_core *core)
 {
+	struct vpu_dev *vpu = core->vpu;
+
+	mutex_lock(&vpu->setup_lock);
 	if (core->type == VPU_CORE_TYPE_ENC)
-		core->vpu->put_enc(core->vpu);
-	if (core->type == VPU_CORE_TYPE_DEC)
-		core->vpu->put_dec(core->vpu);
-	core->vpu->put_vpu(core->vpu);
+		vpu->put_enc(vpu);
+	else if (core->type == VPU_CORE_TYPE_DEC)
+		vpu->put_dec(vpu);
+	vpu->put_vpu(vpu);
+	mutex_unlock(&vpu->setup_lock);
+}
+
+static void vpu_core_release_runtime_resources(struct vpu_core *core)
+{
+	vpu_mbox_free(core);
+	vpu_core_put_vpu(core);
+}
+
+static void vpu_core_release_active_resources(struct vpu_core *core)
+{
+	if (!pm_runtime_status_suspended(core->dev))
+		vpu_core_release_runtime_resources(core);
 }
 
 static void vpu_core_cancel_work(struct vpu_core *core);
@@ -322,7 +341,6 @@ static int vpu_core_unregister(struct device *dev, struct vpu_core *core)
 		core->workqueue = NULL;
 	}
 
-	vpu_core_put_vpu(core);
 	core->vpu = NULL;
 	kfree(core->msg_buffer);
 	core->msg_buffer = NULL;
@@ -708,6 +726,7 @@ err_core_register:
 	pm_runtime_put_sync(dev);
 err_runtime_disable:
 	pm_runtime_disable(dev);
+	vpu_core_release_active_resources(core);
 
 	return ret;
 }
@@ -721,6 +740,7 @@ static void vpu_core_remove(struct platform_device *pdev)
 
 	vpu_core_remove_dbgfs_file(core);
 	pm_runtime_disable(dev);
+	vpu_core_release_active_resources(core);
 
 	vpu_core_unregister(core->parent, core);
 	memunmap(core->fw.virt);
@@ -732,15 +752,21 @@ static void vpu_core_remove(struct platform_device *pdev)
 static int __maybe_unused vpu_core_runtime_resume(struct device *dev)
 {
 	struct vpu_core *core = dev_get_drvdata(dev);
+	int ret;
 
-	return vpu_mbox_request(core);
+	vpu_core_get_vpu(core);
+	ret = vpu_mbox_request(core);
+	if (ret)
+		vpu_core_put_vpu(core);
+
+	return ret;
 }
 
 static int __maybe_unused vpu_core_runtime_suspend(struct device *dev)
 {
 	struct vpu_core *core = dev_get_drvdata(dev);
 
-	vpu_mbox_free(core);
+	vpu_core_release_runtime_resources(core);
 	return 0;
 }
 
@@ -774,7 +800,11 @@ static void vpu_core_resume_work(struct vpu_core *core)
 static int __maybe_unused vpu_core_resume(struct device *dev)
 {
 	struct vpu_core *core = dev_get_drvdata(dev);
-	int ret = 0;
+	int ret;
+
+	if (!pm_runtime_status_suspended(dev))
+		vpu_core_get_vpu(core);
+	pm_runtime_enable(dev);
 
 	mutex_lock(&core->lock);
 	ret = pm_runtime_resume_and_get(dev);
@@ -782,7 +812,6 @@ static int __maybe_unused vpu_core_resume(struct device *dev)
 		mutex_unlock(&core->lock);
 		return ret;
 	}
-	vpu_core_get_vpu(core);
 
 	if (core->request_count) {
 		if (!vpu_iface_get_power_state(core))
@@ -816,10 +845,12 @@ static int __maybe_unused vpu_core_suspend(struct device *dev)
 
 	vpu_core_cancel_work(core);
 
-	mutex_lock(&core->lock);
-	vpu_core_put_vpu(core);
-	mutex_unlock(&core->lock);
-	return ret;
+	/* Keep mailbox channels allocated for open sessions. */
+	pm_runtime_disable(dev);
+	if (!pm_runtime_status_suspended(dev))
+		vpu_core_put_vpu(core);
+
+	return 0;
 }
 
 static const struct dev_pm_ops vpu_core_pm_ops = {

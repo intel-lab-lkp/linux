@@ -96,6 +96,9 @@ static int vpu_probe(struct platform_device *pdev)
 
 	vpu->pdev = pdev;
 	vpu->dev = dev;
+	ret = devm_mutex_init(dev, &vpu->setup_lock);
+	if (ret)
+		return ret;
 	mutex_init(&vpu->lock);
 	INIT_LIST_HEAD(&vpu->cores);
 	platform_set_drvdata(pdev, vpu);

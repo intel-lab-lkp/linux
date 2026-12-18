@@ -61,6 +61,7 @@ struct vpu_dev {
 	struct platform_device *pdev;
 	struct device *dev;
 	struct mutex lock; /* protect vpu device */
+	struct mutex setup_lock; /* Protect hardware setup and its references */
 	const struct vpu_resources *res;
 	struct list_head cores;
 
