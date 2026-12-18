@@ -501,4 +501,29 @@ TEST_F(pcmtest, trigger_err) {
 	snd_pcm_close(handle);
 }
 
+/*
+ * Here we query the parameters of a stream whose buffer is mapped, as PulseAudio does after it
+ * sets up an mmap stream. The query doesn't change the buffer, so it must not fail.
+ */
+TEST_F(pcmtest, mmap_hw_refine) {
+	snd_pcm_t *handle;
+	char pcm_name[32];
+
+	snd_pcm_hw_params_alloca(&self->hwparams);
+	sprintf(pcm_name, "hw:%d,0,0", self->card);
+	ASSERT_EQ(snd_pcm_open(&handle, pcm_name, SND_PCM_STREAM_PLAYBACK, 0), 0);
+	ASSERT_EQ(snd_pcm_hw_params_any(handle, self->hwparams), 0);
+	if (snd_pcm_hw_params_test_access(handle, self->hwparams,
+					  SND_PCM_ACCESS_MMAP_INTERLEAVED)) {
+		snd_pcm_close(handle);
+		SKIP(return, "The driver doesn't support mmap");
+	}
+	ASSERT_EQ(snd_pcm_set_params(handle, self->params.format, SND_PCM_ACCESS_MMAP_INTERLEAVED,
+				     self->params.channels, self->params.rate, 0, 500000), 0);
+	ASSERT_EQ(snd_pcm_state(handle), SND_PCM_STATE_PREPARED);
+
+	ASSERT_EQ(snd_pcm_hw_params_any(handle, self->hwparams), 0);
+	snd_pcm_close(handle);
+}
+
 TEST_HARNESS_MAIN
