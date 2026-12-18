@@ -327,6 +327,7 @@ nfs_page_group_init(struct nfs_page *req, struct nfs_page *prev)
 		req->wb_head = prev->wb_head;
 		req->wb_this_page = prev->wb_this_page;
 		prev->wb_this_page = req;
+		req->wb_gen = req->wb_head->wb_gen;
 
 		/* All subrequests take a ref on the head request until
 		 * nfs_page_group_destroy is called */
@@ -339,7 +340,7 @@ nfs_page_group_init(struct nfs_page *req, struct nfs_page *prev)
 			inode = nfs_page_to_inode(req);
 			set_bit(PG_INODE_REF, &req->wb_flags);
 			kref_get(&req->wb_kref);
-			atomic_long_inc(&NFS_I(inode)->nrequests);
+			nfs_request_count(inode, req);
 		}
 	}
 }

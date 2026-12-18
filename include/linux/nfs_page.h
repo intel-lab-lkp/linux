@@ -60,6 +60,7 @@ struct nfs_page {
 	struct nfs_page		*wb_head;       /* head pointer for req list */
 	unsigned short		wb_nio;		/* Number of I/O attempts */
 	unsigned int		wb_nr_pinned;	/* Number of pinned pages */
+	u32			wb_gen;		/* nfs_inode->req_gen when made */
 };
 
 struct nfs_pgio_mirror;
