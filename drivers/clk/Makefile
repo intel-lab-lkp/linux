@@ -143,6 +143,7 @@ obj-y					+= ingenic/
 obj-y					+= keystone/
 obj-y					+= mediatek/
 obj-$(CONFIG_ARCH_MESON)		+= meson/
+obj-y					+= metanoia/
 obj-y					+= microchip/
 ifeq ($(CONFIG_COMMON_CLK), y)
 obj-$(CONFIG_COMMON_CLK_MMP)		+= mmp/
