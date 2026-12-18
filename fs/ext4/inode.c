@@ -7989,6 +7989,10 @@ vm_fault_t ext4_page_mkwrite(struct vm_fault *vmf)
 		return VM_FAULT_SIGBUS;
 
 	sb_start_pagefault(inode->i_sb);
+	if (unlikely(ext4_emergency_state(inode->i_sb))) {
+		sb_end_pagefault(inode->i_sb);
+		return VM_FAULT_SIGBUS;
+	}
 	file_update_time(vma->vm_file);
 
 	filemap_invalidate_lock_shared(mapping);
