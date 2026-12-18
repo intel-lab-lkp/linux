@@ -1243,37 +1243,51 @@ static int open_dev_ioctl(struct file *filep, struct gpib_board *board, unsigned
 	struct gpib_open_dev_ioctl open_dev_cmd;
 	int retval;
 	struct gpib_file_private *file_priv = filep->private_data;
+	struct gpib_descriptor *desc;
 	int i;
 
 	retval = copy_from_user(&open_dev_cmd, (void __user *)arg, sizeof(open_dev_cmd));
 	if (retval)
 		return -EFAULT;
 
-	if (mutex_lock_interruptible(&file_priv->descriptors_mutex))
+	desc = kmalloc_obj(struct gpib_descriptor);
+	if (!desc)
+		return -ENOMEM;
+	init_gpib_descriptor(desc);
+	desc->pad = open_dev_cmd.pad;
+	desc->sad = open_dev_cmd.sad;
+	desc->is_board = !!open_dev_cmd.is_board;
+
+	if (mutex_lock_interruptible(&file_priv->descriptors_mutex)) {
+		kfree(desc);
 		return -ERESTARTSYS;
-	for (i = 0; i < GPIB_MAX_NUM_DESCRIPTORS; i++)
+	}
+	for (i = 1; i < GPIB_MAX_NUM_DESCRIPTORS; i++)
 		if (!file_priv->descriptors[i])
 			break;
 	if (i == GPIB_MAX_NUM_DESCRIPTORS) {
-		mutex_unlock(&file_priv->descriptors_mutex);
-		return -ERANGE;
+		retval = -ERANGE;
+		goto err_unlock_free;
 	}
-	file_priv->descriptors[i] = kmalloc_obj(struct gpib_descriptor);
-	if (!file_priv->descriptors[i]) {
-		mutex_unlock(&file_priv->descriptors_mutex);
-		return -ENOMEM;
-	}
-	init_gpib_descriptor(file_priv->descriptors[i]);
 
-	file_priv->descriptors[i]->pad = open_dev_cmd.pad;
-	file_priv->descriptors[i]->sad = open_dev_cmd.sad;
-	file_priv->descriptors[i]->is_board = open_dev_cmd.is_board;
+	if (!desc->is_board) {
+		retval = increment_open_device_count(board, &board->device_list,
+						     desc->pad, desc->sad);
+		if (retval < 0)
+			goto err_unlock_free;
+	}
+
+	open_dev_cmd.handle = i;
+	if (copy_to_user((void __user *)arg, &open_dev_cmd, sizeof(open_dev_cmd))) {
+		if (!desc->is_board)
+			decrement_open_device_count(board, &board->device_list,
+						    desc->pad, desc->sad);
+		retval = -EFAULT;
+		goto err_unlock_free;
+	}
+
+	file_priv->descriptors[i] = desc;
 	mutex_unlock(&file_priv->descriptors_mutex);
-
-	retval = increment_open_device_count(board, &board->device_list, open_dev_cmd.pad,
-					     open_dev_cmd.sad);
-	if (retval < 0)
-		return retval;
 
 	/*
 	 * clear stuck srq state, since we may be able to find service request on
@@ -1281,12 +1295,12 @@ static int open_dev_ioctl(struct file *filep, struct gpib_board *board, unsigned
 	 */
 	atomic_set(&board->stuck_srq, 0);
 
-	open_dev_cmd.handle = i;
-	retval = copy_to_user((void __user *)arg, &open_dev_cmd, sizeof(open_dev_cmd));
-	if (retval)
-		return -EFAULT;
-
 	return 0;
+
+err_unlock_free:
+	mutex_unlock(&file_priv->descriptors_mutex);
+	kfree(desc);
+	return retval;
 }
 
 static int close_dev_ioctl(struct file *filep, struct gpib_board *board, unsigned long arg)
@@ -1296,13 +1310,14 @@ static int close_dev_ioctl(struct file *filep, struct gpib_board *board, unsigne
 	struct gpib_descriptor *desc;
 	unsigned int pad;
 	int sad;
-	int retval;
+	bool is_board;
+	int retval = 0;
 
 	retval = copy_from_user(&cmd, (void __user *)arg, sizeof(cmd));
 	if (retval)
 		return -EFAULT;
 
-	if (cmd.handle >= GPIB_MAX_NUM_DESCRIPTORS)
+	if (cmd.handle == 0 || cmd.handle >= GPIB_MAX_NUM_DESCRIPTORS)
 		return -EINVAL;
 
 	mutex_lock(&file_priv->descriptors_mutex);
@@ -1319,9 +1334,11 @@ static int close_dev_ioctl(struct file *filep, struct gpib_board *board, unsigne
 	file_priv->descriptors[cmd.handle] = NULL;
 	pad = desc->pad;
 	sad = desc->sad;
+	is_board = desc->is_board;
 	mutex_unlock(&file_priv->descriptors_mutex);
 
-	retval = decrement_open_device_count(board, &board->device_list, pad, sad);
+	if (!is_board)
+		retval = decrement_open_device_count(board, &board->device_list, pad, sad);
 
 	kfree(desc);
 	return retval;
