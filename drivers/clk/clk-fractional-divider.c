@@ -117,13 +117,35 @@ static unsigned long clk_fd_recalc_rate(struct clk_hw *hw, unsigned long parent_
 	return ret;
 }
 
+static void clk_fd_best_ratio(const struct clk_fractional_divider *fd,
+			      unsigned long rate, unsigned long parent_rate,
+			      unsigned long *m, unsigned long *n)
+{
+	unsigned long max_m, max_n;
+
+	if (fd->flags & CLK_FRAC_DIVIDER_ZERO_BASED) {
+		max_m = BIT(fd->mwidth);
+		max_n = BIT(fd->nwidth);
+	} else {
+		max_m = GENMASK(fd->mwidth - 1, 0);
+		max_n = GENMASK(fd->nwidth - 1, 0);
+	}
+
+	rational_best_approximation(rate, parent_rate, max_m, max_n, m, n);
+
+	/* A zero numerator means bypass or cannot be encoded at all. */
+	if (!*m) {
+		*m = 1;
+		*n = max_n;
+	}
+}
+
 void clk_fractional_divider_general_approximation(struct clk_hw *hw,
 						  unsigned long rate,
 						  unsigned long *parent_rate,
 						  unsigned long *m, unsigned long *n)
 {
 	struct clk_fractional_divider *fd = to_clk_fd(hw);
-	unsigned long max_m, max_n;
 
 	/*
 	 * Get rate closer to *parent_rate to guarantee there is no overflow
@@ -139,15 +161,7 @@ void clk_fractional_divider_general_approximation(struct clk_hw *hw,
 			rate <<= scale - fd->nwidth;
 	}
 
-	if (fd->flags & CLK_FRAC_DIVIDER_ZERO_BASED) {
-		max_m = BIT(fd->mwidth);
-		max_n = BIT(fd->nwidth);
-	} else {
-		max_m = GENMASK(fd->mwidth - 1, 0);
-		max_n = GENMASK(fd->nwidth - 1, 0);
-	}
-
-	rational_best_approximation(rate, *parent_rate, max_m, max_n, m, n);
+	clk_fd_best_ratio(fd, rate, *parent_rate, m, n);
 }
 EXPORT_SYMBOL_GPL(clk_fractional_divider_general_approximation);
 
@@ -184,18 +198,11 @@ static int clk_fd_set_rate(struct clk_hw *hw, unsigned long rate,
 {
 	struct clk_fractional_divider *fd = to_clk_fd(hw);
 	unsigned long flags = 0;
-	unsigned long m, n, max_m, max_n;
+	unsigned long m, n;
 	u32 mmask, nmask;
 	u32 val;
 
-	if (fd->flags & CLK_FRAC_DIVIDER_ZERO_BASED) {
-		max_m = BIT(fd->mwidth);
-		max_n = BIT(fd->nwidth);
-	} else {
-		max_m = GENMASK(fd->mwidth - 1, 0);
-		max_n = GENMASK(fd->nwidth - 1, 0);
-	}
-	rational_best_approximation(rate, parent_rate, max_m, max_n, &m, &n);
+	clk_fd_best_ratio(fd, rate, parent_rate, &m, &n);
 
 	if (fd->flags & CLK_FRAC_DIVIDER_ZERO_BASED) {
 		m--;

@@ -125,7 +125,26 @@ static void clk_fd_test_approximation_max_numerator_zero_based(struct kunit *tes
 	KUNIT_EXPECT_EQ(test, n, 1);
 }
 
+/* Even when 0/1 is closer, the smallest zero-based fraction is 1/8. */
+static void clk_fd_test_approximation_below_minimum(struct kunit *test)
+{
+	struct clk_fractional_divider fd = {
+		.mwidth = 1,
+		.nwidth = 3,
+		.flags = CLK_FRAC_DIVIDER_ZERO_BASED,
+	};
+	unsigned long parent_rate = 24000000;
+	unsigned long m, n;
+
+	clk_fractional_divider_general_approximation(&fd.hw, 1000000,
+						     &parent_rate, &m, &n);
+
+	KUNIT_EXPECT_EQ(test, m, 1);
+	KUNIT_EXPECT_EQ(test, n, 8);
+}
+
 static struct kunit_case clk_fd_approximation_test_cases[] = {
+	KUNIT_CASE(clk_fd_test_approximation_below_minimum),
 	KUNIT_CASE(clk_fd_test_approximation_max_denominator),
 	KUNIT_CASE(clk_fd_test_approximation_max_numerator),
 	KUNIT_CASE(clk_fd_test_approximation_max_denominator_zero_based),
