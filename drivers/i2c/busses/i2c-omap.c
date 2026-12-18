@@ -1383,6 +1383,7 @@ static int omap_i2c_xfer_data(struct omap_i2c_dev *omap)
 	u16 bits;
 	u16 stat;
 	u16 unexpected;
+	size_t buf_len = omap->buf_len;
 	int err = 0, count = 0;
 
 	do {
@@ -1426,8 +1427,14 @@ static int omap_i2c_xfer_data(struct omap_i2c_dev *omap)
 		}
 
 		dev_dbg(omap->dev, "IRQ (ISR = 0x%04x)\n", stat);
+		/* Only count the iterations which don't move any data */
+		if (omap->buf_len != buf_len) {
+			buf_len = omap->buf_len;
+			count = 0;
+		}
 		if (count++ == 100) {
 			dev_warn(omap->dev, "Too much work in one IRQ\n");
+			omap_i2c_abort(omap);
 			break;
 		}
 
