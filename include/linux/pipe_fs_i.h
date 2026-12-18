@@ -95,6 +95,16 @@ enum pipe_flags {
 };
 
 /**
+ * struct pipe_miss - copies with the pipe locked that came up short
+ * @streak: how many consecutive calls had one
+ * @skip: how many calls don't try before the next one does
+ */
+struct pipe_miss {
+	u8 streak;
+	u8 skip;
+};
+
+/**
  *	struct pipe_inode_info - a linux kernel pipe
  *	@lock: spinlock protecting the whole thing
  *	@rd_wait: reader wait point in case of empty pipe
@@ -115,6 +125,8 @@ enum pipe_flags {
  *	@space_waiters: number of tasks that sleep for space
  *	@flags: PIPE_* bits, see enum pipe_flags
  *	@wake_pending: wakeups to perform when the pipe is unlocked
+ *	@read_miss: the reads that couldn't copy with the pipe locked
+ *	@write_miss: the same for writes
  *	@r_counter: reader counter
  *	@w_counter: writer counter
  *	@fasync_readers: reader side fasync
@@ -149,6 +161,7 @@ struct pipe_inode_info {
 	unsigned int space_waiters;
 	unsigned long flags;
 	u8 wake_pending;
+	struct pipe_miss read_miss, write_miss;
 #ifdef CONFIG_WATCH_QUEUE
 	bool note_loss;
 #endif
