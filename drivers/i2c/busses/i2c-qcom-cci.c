@@ -809,7 +809,12 @@ free_irq:
 	/* Keep the handler off the hardware once the clocks are gone */
 	devm_free_irq(dev, cci->irq, cci);
 disable_clocks:
-	cci_disable_clocks(cci);
+	/*
+	 * Once runtime PM is enabled it owns the clocks and its devres cleanup
+	 * suspends the device, which disables them.
+	 */
+	if (!pm_runtime_enabled(dev))
+		cci_disable_clocks(cci);
 
 	return ret;
 }
