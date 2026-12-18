@@ -929,7 +929,14 @@ retry:
 				new_inode = NULL;
 				goto out_req;
 			}
-			WARN_ON_ONCE(!(inode_state_read_once(new_inode) & I_NEW));
+			/* the number is in use? */
+			if (WARN_ON_ONCE(!(inode_state_read_once(new_inode) & I_NEW))) {
+				iput(new_inode);
+				new_inode = NULL;
+				err = -EIO;
+				ceph_put_string(rcu_dereference_raw(lo.pool_ns));
+				goto out_req;
+			}
 
 			spin_lock(&dentry->d_lock);
 			di->flags |= CEPH_DENTRY_ASYNC_CREATE;
