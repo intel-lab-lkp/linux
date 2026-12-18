@@ -94,9 +94,11 @@ static void cpuid_read_0x80000000(const struct cpuid_parse_entry *e, const struc
  * CPUID parser table:
  */
 
-static const struct cpuid_parse_entry cpuid_parse_entries[] = {
+const struct cpuid_parse_entry cpuid_parse_entries[] = {
 	CPUID_PARSE_ENTRIES
 };
+
+const unsigned int cpuid_nentries = ARRAY_SIZE(cpuid_parse_entries);
 
 /*
  * Leaf-independent parser code:

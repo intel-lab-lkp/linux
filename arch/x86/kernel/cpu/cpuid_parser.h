@@ -122,4 +122,7 @@ struct cpuid_parse_entry {
 	CPUID_PARSE_ENTRY   (	0x80000003,	0,		generic			),	\
 	CPUID_PARSE_ENTRY   (	0x80000004,	0,		generic			),	\
 
+extern const struct cpuid_parse_entry cpuid_parse_entries[];
+extern const unsigned int cpuid_nentries;
+
 #endif /* _ARCH_X86_CPUID_PARSER_H */
