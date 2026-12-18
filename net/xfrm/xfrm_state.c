@@ -3467,6 +3467,9 @@ int __xfrm_init_state(struct xfrm_state *x, struct netlink_ext_ack *extack)
 		module_put(x->mode_cbs->owner);
 		if (err && !x->mode_data)
 			x->mode_cbs = NULL;
+	} else if (x->props.mode == XFRM_MODE_IPTFS) {
+		NL_SET_ERR_MSG(extack, "IPTFS mode requires xfrm_iptfs module");
+		err = -EPROTONOSUPPORT;
 	}
 error:
 	return err;
