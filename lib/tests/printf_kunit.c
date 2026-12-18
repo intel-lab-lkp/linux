@@ -572,6 +572,10 @@ time_and_date(struct kunit *kunittest)
 
 	test("2019-01-04T15:32:23.011235813", "%ptS", &ts);
 	test("1546615943.011235813", "%ptSp", &ts);
+
+	ts.tv_sec *= -1;
+
+	test("-1546615943.011235813", "%ptSp", &ts);
 }
 
 static void

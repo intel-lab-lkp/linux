@@ -1989,6 +1989,12 @@ static noinline_for_stack
 char *timespec64_str(char *buf, char *end, const struct timespec64 *ts,
 		     struct printf_spec spec, const char *fmt)
 {
+	static const struct printf_spec default_dec_sign_spec = {
+		.base = 10,
+		.precision = -1,
+		.flags = SIGN,
+	};
+
 	static const struct printf_spec default_dec09_spec = {
 		.base = 10,
 		.field_width = 9,
@@ -1997,7 +2003,7 @@ char *timespec64_str(char *buf, char *end, const struct timespec64 *ts,
 	};
 
 	if (fmt[2] == 'p')
-		buf = number(buf, end, ts->tv_sec, default_dec_spec);
+		buf = number(buf, end, ts->tv_sec, default_dec_sign_spec);
 	else
 		buf = time64_str(buf, end, ts->tv_sec, spec, fmt);
 	if (buf < end)
