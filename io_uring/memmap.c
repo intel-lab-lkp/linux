@@ -267,6 +267,17 @@ static struct io_mapped_region *io_mmap_get_region(struct io_ring_ctx *ctx,
 	loff_t offset = pgoff << PAGE_SHIFT;
 	unsigned int id;
 
+	if (offset & IORING_OFF_PBUF_RING) {
+		u64 off = offset;
+
+		if (off & ((1ULL << IORING_OFF_PBUF_SHIFT) - 1))
+			return NULL;
+		if (off >> 32)
+			return NULL;
+		id = (off >> IORING_OFF_PBUF_SHIFT) &
+		     IORING_OFF_PBUF_BGID_MASK;
+		return io_pbuf_get_region(ctx, id);
+	}
 
 	switch (offset & IORING_OFF_MMAP_MASK) {
 	case IORING_OFF_SQ_RING:
@@ -274,9 +285,6 @@ static struct io_mapped_region *io_mmap_get_region(struct io_ring_ctx *ctx,
 		return &ctx->ring_region;
 	case IORING_OFF_SQES:
 		return &ctx->sq_region;
-	case IORING_OFF_PBUF_RING:
-		id = (offset & ~IORING_OFF_MMAP_MASK) >> IORING_OFF_PBUF_SHIFT;
-		return io_pbuf_get_region(ctx, id);
 	case IORING_MAP_OFF_PARAM_REGION:
 		return &ctx->param_region;
 	case IORING_MAP_OFF_ZCRX_REGION: {

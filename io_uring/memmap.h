@@ -13,6 +13,10 @@
 /* Largest zcrx ID whose encoded offset fits a 32-bit page offset (mmap2). */
 #define IORING_OFF_ZCRX_COMPAT_MAX_ID	0x7fffffU
 
+/* PBUF_RING base occupies bit 31; only 15 bgid bits can be encoded. */
+#define IORING_OFF_PBUF_BGID_BITS	15
+#define IORING_OFF_PBUF_BGID_MASK	((1U << IORING_OFF_PBUF_BGID_BITS) - 1)
+
 struct page **io_pin_pages(unsigned long uaddr, unsigned long len, int *npages);
 
 #ifndef CONFIG_MMU
