@@ -70,8 +70,6 @@
 			clock-names = "pclk", "pix", "phy_cfg", "phy_ref";
 			fsl,media-blk-ctrl = <&media_blk_ctrl>;
 			power-domains = <&media_blk_ctrl 0>;
-			#address-cells = <1>;
-			#size-cells = <0>;
 			status = "disabled";
 
 			ports {
