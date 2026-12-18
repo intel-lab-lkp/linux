@@ -58,31 +58,10 @@ static void imsic_ipi_dying_cpu(void)
 	/* Disable IPIs for current CPU. */
 	__imsic_id_clear_enable(IMSIC_IPI_ID);
 }
-
-static int __init imsic_ipi_domain_init(void)
-{
-	int virq;
-
-	if (imsic_noipi)
-		return 0;
-
-	/* Create IMSIC IPI multiplexing */
-	virq = ipi_mux_create(IPI_MAX, imsic_ipi_send);
-	if (virq <= 0)
-		return virq < 0 ? virq : -ENOMEM;
-
-	/* Set vIRQ range */
-	riscv_ipi_set_virq_range(virq, IPI_MAX);
-
-	/* Announce that IMSIC is providing IPIs */
-	pr_info("%pfwP: providing IPIs using interrupt %d\n", imsic->global.fwnode, IMSIC_IPI_ID);
-
-	return 0;
-}
 #else
+static void imsic_ipi_send(unsigned int cpu) { }
 static void imsic_ipi_starting_cpu(void) { }
 static void imsic_ipi_dying_cpu(void) { }
-static int __init imsic_ipi_domain_init(void) { return 0; }
 #endif
 
 /*
@@ -139,13 +118,13 @@ static void imsic_hw_states_init(void)
 	imsic_local_delivery(true);
 }
 
-static int imsic_starting_cpu(unsigned int cpu)
+static int imsic_starting_cpu(unsigned int cpu, int irq)
 {
 	/* Mark per-CPU IMSIC state as online */
 	imsic_state_online();
 
 	/* Enable per-CPU parent interrupt */
-	enable_percpu_irq(imsic_parent_irq, irq_get_trigger_type(imsic_parent_irq));
+	enable_percpu_irq(irq, irq_get_trigger_type(irq));
 
 	/* Initialize the IMSIC registers to enable the interrupt delivery */
 	imsic_hw_states_init();
@@ -153,7 +132,7 @@ static int imsic_starting_cpu(unsigned int cpu)
 	return 0;
 }
 
-static int imsic_dying_cpu(unsigned int cpu)
+static int imsic_dying_cpu(unsigned int cpu, int irq)
 {
 	/* Cleanup IPIs */
 	imsic_ipi_dying_cpu();
@@ -165,6 +144,59 @@ static int imsic_dying_cpu(unsigned int cpu)
 
 	return 0;
 }
+
+static int imsic_parent_starting_cpu(unsigned int cpu)
+{
+	return imsic_starting_cpu(cpu, imsic_parent_irq);
+}
+
+static int imsic_parent_dying_cpu(unsigned int cpu)
+{
+	return imsic_dying_cpu(cpu, imsic_parent_irq);
+}
+
+static void __init imsic_setup_parent_irq(void)
+{
+	int rc;
+
+	imsic_noipi = true;
+
+	/* Setup chained handler to the parent domain interrupt */
+	irq_set_chained_handler(imsic_parent_irq, imsic_handle_irq);
+
+	/*
+	 * Setup cpuhp state (must be done after setting imsic_parent_irq)
+	 *
+	 * Don't disable per-CPU IMSIC file when CPU goes offline
+	 * because this affects IPI and the masking/unmasking of
+	 * virtual IPIs is done via generic IPI-Mux
+	 */
+	rc = cpuhp_setup_state(CPUHP_AP_IRQ_RISCV_IMSIC_STARTING,
+			       "irqchip/riscv/imsic:starting",
+			       imsic_parent_starting_cpu, imsic_parent_dying_cpu);
+	if (rc) {
+		irq_set_chained_handler(imsic_parent_irq, NULL);
+		pr_err("%pfwP: failed to set up parent IRQ: %d\n", imsic->global.fwnode, rc);
+	}
+}
+
+static void __init imsic_ipi_post_setup(bool selected)
+{
+	if (!selected)
+		imsic_setup_parent_irq();
+}
+
+static struct riscv_ipi_device imsic_ipi_device __ro_after_init = {
+	.name		= "IMSIC",
+	.priority	= 100,
+	.nr_ipi		= IPI_MAX,
+	.irq		= RV_IRQ_EXT,
+	.mux_send	= imsic_ipi_send,
+	.startup	= imsic_starting_cpu,
+	.teardown	= imsic_dying_cpu,
+	.handle		= imsic_handle_irq,
+	.post_setup	= imsic_ipi_post_setup,
+};
 
 static int imsic_pm_notifier(struct notifier_block *self, unsigned long cmd, void *v)
 {
@@ -199,27 +231,18 @@ static int __init imsic_early_probe(struct fwnode_handle *fwnode)
 		return -ENOENT;
 	}
 
-	/* Initialize IPI domain */
-	rc = imsic_ipi_domain_init();
-	if (rc) {
-		pr_err("%pfwP: Failed to initialize IPI domain\n", fwnode);
+	rc = cpu_pm_register_notifier(&imsic_pm_notifier_block);
+	if (rc)
 		return rc;
+
+	if (IS_ENABLED(CONFIG_SMP) && !imsic_noipi) {
+		riscv_ipi_register(&imsic_ipi_device);
+		pr_info("%pfwP: Register IMSIC IPI device\n", fwnode);
+	} else {
+		imsic_setup_parent_irq();
 	}
 
-	/* Setup chained handler to the parent domain interrupt */
-	irq_set_chained_handler(imsic_parent_irq, imsic_handle_irq);
-
-	/*
-	 * Setup cpuhp state (must be done after setting imsic_parent_irq)
-	 *
-	 * Don't disable per-CPU IMSIC file when CPU goes offline
-	 * because this affects IPI and the masking/unmasking of
-	 * virtual IPIs is done via generic IPI-Mux
-	 */
-	cpuhp_setup_state(CPUHP_AP_IRQ_RISCV_IMSIC_STARTING, "irqchip/riscv/imsic:starting",
-			  imsic_starting_cpu, imsic_dying_cpu);
-
-	return cpu_pm_register_notifier(&imsic_pm_notifier_block);
+	return 0;
 }
 
 static int __init imsic_early_dt_init(struct device_node *node, struct device_node *parent)

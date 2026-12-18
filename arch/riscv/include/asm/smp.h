@@ -12,6 +12,7 @@
 
 #define INVALID_HARTID ULONG_MAX
 
+struct irq_desc;
 struct seq_file;
 extern unsigned long boot_cpu_hartid;
 
@@ -25,6 +26,25 @@ enum ipi_message_type {
 	IPI_CPU_BACKTRACE,
 	IPI_KGDB_ROUNDUP,
 	IPI_MAX
+};
+
+struct riscv_ipi_device {
+	struct hlist_node node;
+	const char *name;
+
+	int priority;
+
+	unsigned int nr_ipi;
+	unsigned int irq;
+
+	void (*mux_send)(unsigned int cpu);
+
+	void (*handle)(struct irq_desc *desc);
+
+	int (*startup)(unsigned int cpu, int irq);
+	int (*teardown)(unsigned int cpu, int irq);
+
+	void (*post_setup)(bool selected);
 };
 
 #ifdef CONFIG_SMP
@@ -60,7 +80,10 @@ void riscv_ipi_disable(void);
 /* Check if IPI interrupt numbers are available */
 bool riscv_ipi_have_virq_range(void);
 
-/* Set the IPI interrupt numbers for arch (called by irqchip drivers) */
+void riscv_ipi_register(struct riscv_ipi_device *dev);
+void ipi_init(void);
+
+/* Set the IPI interrupt numbers for arch */
 void riscv_ipi_set_virq_range(int virq, int nr);
 
 /* Check other CPUs stop or not */
@@ -109,6 +132,14 @@ static inline void riscv_ipi_disable(void)
 static inline bool riscv_ipi_have_virq_range(void)
 {
 	return false;
+}
+
+static inline void riscv_ipi_register(struct riscv_ipi_device *dev)
+{
+}
+
+static inline void ipi_init(void)
+{
 }
 
 static inline void riscv_ipi_set_virq_range(int virq, int nr)

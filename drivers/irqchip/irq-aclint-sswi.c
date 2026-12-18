@@ -16,7 +16,6 @@
 #include <asm/sbi.h>
 #include <asm/vendorid_list.h>
 
-static int sswi_ipi_virq __ro_after_init;
 static DEFINE_PER_CPU(void __iomem *, sswi_cpu_regs);
 
 static void aclint_sswi_ipi_send(unsigned int cpu)
@@ -43,21 +42,32 @@ static void aclint_sswi_ipi_handle(struct irq_desc *desc)
 	chained_irq_exit(chip, desc);
 }
 
-static int aclint_sswi_starting_cpu(unsigned int cpu)
+static int aclint_sswi_starting_cpu(unsigned int cpu, int irq)
 {
-	enable_percpu_irq(sswi_ipi_virq, irq_get_trigger_type(sswi_ipi_virq));
+	enable_percpu_irq(irq, irq_get_trigger_type(irq));
 
 	return 0;
 }
 
-static int aclint_sswi_dying_cpu(unsigned int cpu)
+static int aclint_sswi_dying_cpu(unsigned int cpu, int irq)
 {
 	aclint_sswi_ipi_clear();
 
-	disable_percpu_irq(sswi_ipi_virq);
+	disable_percpu_irq(irq);
 
 	return 0;
 }
+
+static struct riscv_ipi_device sswi_ipi_device __ro_after_init = {
+	.name		= "ACLINT SSWI",
+	.priority	= 10,
+	.nr_ipi		= IPI_MAX,
+	.irq		= RV_IRQ_SOFT,
+	.mux_send	= aclint_sswi_ipi_send,
+	.startup	= aclint_sswi_starting_cpu,
+	.teardown	= aclint_sswi_dying_cpu,
+	.handle		= aclint_sswi_ipi_handle,
+};
 
 static int __init aclint_sswi_parse_irq(struct fwnode_handle *fwnode, void __iomem *reg)
 {
@@ -102,9 +112,7 @@ static int __init aclint_sswi_parse_irq(struct fwnode_handle *fwnode, void __iom
 
 static int __init aclint_sswi_probe(struct fwnode_handle *fwnode)
 {
-	struct irq_domain *domain;
 	void __iomem *reg;
-	int virq, rc;
 
 	if (!is_of_node(fwnode))
 		return -EINVAL;
@@ -116,45 +124,7 @@ static int __init aclint_sswi_probe(struct fwnode_handle *fwnode)
 	}
 
 	/* Parse SSWI setting */
-	rc = aclint_sswi_parse_irq(fwnode, reg);
-	if (rc < 0)
-		return rc;
-
-	/* If mulitple SSWI devices are present, do not register irq again */
-	if (sswi_ipi_virq)
-		return 0;
-
-	/* Find riscv intc domain and create IPI irq mapping */
-	domain = irq_find_matching_fwnode(riscv_get_intc_hwnode(), DOMAIN_BUS_ANY);
-	if (!domain) {
-		pr_err("%pfwP: Failed to find INTC domain\n", fwnode);
-		return -ENOENT;
-	}
-
-	sswi_ipi_virq = irq_create_mapping(domain, RV_IRQ_SOFT);
-	if (!sswi_ipi_virq) {
-		pr_err("unable to create ACLINT SSWI IRQ mapping\n");
-		return -ENOMEM;
-	}
-
-	/* Register SSWI irq and handler */
-	virq = ipi_mux_create(IPI_MAX, aclint_sswi_ipi_send);
-	if (virq <= 0) {
-		pr_err("unable to create muxed IPIs\n");
-		irq_dispose_mapping(sswi_ipi_virq);
-		return virq < 0 ? virq : -ENOMEM;
-	}
-
-	irq_set_chained_handler(sswi_ipi_virq, aclint_sswi_ipi_handle);
-
-	cpuhp_setup_state(CPUHP_AP_IRQ_ACLINT_SSWI_STARTING,
-			  "irqchip/aclint-sswi:starting",
-			  aclint_sswi_starting_cpu,
-			  aclint_sswi_dying_cpu);
-
-	riscv_ipi_set_virq_range(virq, IPI_MAX);
-
-	return 0;
+	return aclint_sswi_parse_irq(fwnode, reg);
 }
 
 /* generic/MIPS variant */
@@ -166,8 +136,9 @@ static int __init generic_aclint_sswi_probe(struct fwnode_handle *fwnode)
 	if (rc)
 		return rc;
 
-	/* Announce that SSWI is providing IPIs */
-	pr_info("providing IPIs using ACLINT SSWI\n");
+	pr_info("%pfwP: Register ACLINT SSWI IPI device\n", fwnode);
+
+	riscv_ipi_register(&sswi_ipi_device);
 
 	return 0;
 }
@@ -198,8 +169,10 @@ static int __init thead_aclint_sswi_probe(struct fwnode_handle *fwnode)
 	if (rc)
 		return rc;
 
+	riscv_ipi_register(&sswi_ipi_device);
+
 	/* Announce that SSWI is providing IPIs */
-	pr_info("providing IPIs using THEAD ACLINT SSWI\n");
+	pr_info("%pfwP: Register THEAD ACLINT SSWI IPI device\n", fwnode);
 
 	return 0;
 }

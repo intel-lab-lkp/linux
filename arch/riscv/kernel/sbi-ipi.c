@@ -10,13 +10,11 @@
 #include <linux/init.h>
 #include <linux/irq.h>
 #include <linux/irqchip/chained_irq.h>
-#include <linux/irqdomain.h>
 #include <asm/sbi.h>
+#include <asm/smp.h>
 
 DEFINE_STATIC_KEY_FALSE(riscv_sbi_for_rfence);
 EXPORT_SYMBOL_GPL(riscv_sbi_for_rfence);
-
-static int sbi_ipi_virq;
 
 static void sbi_ipi_handle(struct irq_desc *desc)
 {
@@ -30,57 +28,46 @@ static void sbi_ipi_handle(struct irq_desc *desc)
 	chained_irq_exit(chip, desc);
 }
 
-static int sbi_ipi_starting_cpu(unsigned int cpu)
+static int sbi_ipi_starting_cpu(unsigned int cpu, int irq)
 {
-	enable_percpu_irq(sbi_ipi_virq, irq_get_trigger_type(sbi_ipi_virq));
+	enable_percpu_irq(irq, irq_get_trigger_type(irq));
 	return 0;
 }
 
-void __init sbi_ipi_init(void)
+static void __init sbi_ipi_post_setup(bool selected)
 {
-	int virq;
-	struct irq_domain *domain;
-
-	if (riscv_ipi_have_virq_range())
+	if (!selected)
 		return;
-
-	domain = irq_find_matching_fwnode(riscv_get_intc_hwnode(),
-					  DOMAIN_BUS_ANY);
-	if (!domain) {
-		pr_err("unable to find INTC IRQ domain\n");
-		return;
-	}
-
-	sbi_ipi_virq = irq_create_mapping(domain, RV_IRQ_SOFT);
-	if (!sbi_ipi_virq) {
-		pr_err("unable to create INTC IRQ mapping\n");
-		return;
-	}
-
-	virq = ipi_mux_create(IPI_MAX, sbi_send_ipi);
-	if (virq <= 0) {
-		pr_err("unable to create muxed IPIs\n");
-		irq_dispose_mapping(sbi_ipi_virq);
-		return;
-	}
-
-	irq_set_chained_handler(sbi_ipi_virq, sbi_ipi_handle);
-
-	/*
-	 * Don't disable IPI when CPU goes offline because
-	 * the masking/unmasking of virtual IPIs is done
-	 * via generic IPI-Mux
-	 */
-	cpuhp_setup_state(CPUHP_AP_IRQ_RISCV_SBI_IPI_STARTING,
-			  "irqchip/sbi-ipi:starting",
-			  sbi_ipi_starting_cpu, NULL);
-
-	riscv_ipi_set_virq_range(virq, IPI_MAX);
-	pr_info("providing IPIs using SBI IPI extension\n");
 
 	/*
 	 * Use the SBI remote fence extension to avoid
 	 * the extra context switch needed to handle IPIs.
 	 */
 	static_branch_enable(&riscv_sbi_for_rfence);
+}
+
+static struct riscv_ipi_device sbi_ipi_device __ro_after_init = {
+	.name		= "SBI IPI",
+	.priority	= 0,
+	.nr_ipi		= IPI_MAX,
+	.irq		= RV_IRQ_SOFT,
+	.startup	= sbi_ipi_starting_cpu,
+	.mux_send	= sbi_send_ipi,
+	/*
+	 * Don't disable IPI when CPU goes offline because
+	 * the masking/unmasking of virtual IPIs is done
+	 * via generic IPI-Mux
+	 */
+	.teardown	= NULL,
+	.handle		= sbi_ipi_handle,
+	.post_setup	= sbi_ipi_post_setup,
+};
+
+void __init sbi_ipi_init(void)
+{
+	if (IS_ENABLED(CONFIG_RISCV_SBI_V01) ||
+	    (!sbi_spec_is_0_1() && sbi_probe_extension(SBI_EXT_IPI))) {
+		riscv_ipi_register(&sbi_ipi_device);
+		pr_info("Register SBI IPI device\n");
+	}
 }
