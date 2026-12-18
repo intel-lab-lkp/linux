@@ -105,6 +105,17 @@ void rkcif_stream_pingpong(struct rkcif_stream *stream)
 static int rkcif_stream_init_buffers(struct rkcif_stream *stream)
 {
 	struct v4l2_pix_format_mplane *pix = &stream->pix;
+	const struct rkcif_output_fmt *fmt;
+	unsigned int planes;
+
+	/*
+	 * Single-plane formats still use separate Y and UV planes in hardware:
+	 * derive the UV address as rkcif_stream_prepare_buffer() does.
+	 */
+	fmt = rkcif_stream_find_output_fmt(stream, true, pix->pixelformat);
+	planes = pix->num_planes == 1 ? fmt->cplanes : pix->num_planes;
+	memset(stream->dummy.buffer.buff_addr, 0,
+	       sizeof(stream->dummy.buffer.buff_addr));
 
 	stream->dummy.size = pix->num_planes * pix->plane_fmt[0].sizeimage;
 	stream->dummy.vaddr =
@@ -114,7 +125,7 @@ static int rkcif_stream_init_buffers(struct rkcif_stream *stream)
 	if (!stream->dummy.vaddr)
 		return -ENOMEM;
 
-	for (unsigned int i = 1; i < pix->num_planes; i++)
+	for (unsigned int i = 1; i < planes; i++)
 		stream->dummy.buffer.buff_addr[i] =
 			stream->dummy.buffer.buff_addr[i - 1] +
 			pix->plane_fmt[i - 1].bytesperline * pix->height;
