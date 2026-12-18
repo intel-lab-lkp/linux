@@ -29,6 +29,7 @@
 #include <linux/hwmon.h>
 #include <linux/hwmon-sysfs.h>
 #include <linux/err.h>
+#include <linux/delay.h>
 #include <linux/mutex.h>
 #include <linux/sysfs.h>
 #include <linux/kernel.h>
@@ -137,11 +138,35 @@ static inline u16 DS1621_TEMP_TO_REG(long temp, u8 zbits)
 	return temp;
 }
 
+static int ds1621_wait_nvb(struct ds1621_data *data)
+{
+	struct i2c_client *client = data->client;
+	int i, conf;
+
+	if (data->kind == ds1721)
+		return 0;
+
+	for (i = 0; i < 20; i++) {
+		conf = i2c_smbus_read_byte_data(client, DS1621_REG_CONF);
+		if (conf < 0)
+			return conf;
+		if (!(conf & DS1621_REG_CONFIG_NVB))
+			return 0;
+		usleep_range(1000, 1500);
+	}
+
+	return -ETIMEDOUT;
+}
+
 static int ds1621_init_client(struct ds1621_data *data,
 			      struct i2c_client *client)
 {
 	u8 conf, new_conf, sreg, resol;
 	int err;
+
+	err = ds1621_wait_nvb(data);
+	if (err)
+		return err;
 
 	err = i2c_smbus_read_byte_data(client, DS1621_REG_CONF);
 	if (err < 0)
@@ -159,6 +184,9 @@ static int ds1621_init_client(struct ds1621_data *data,
 	if (conf != new_conf) {
 		err = i2c_smbus_write_byte_data(client, DS1621_REG_CONF,
 						new_conf);
+		if (err)
+			return err;
+		err = ds1621_wait_nvb(data);
 		if (err)
 			return err;
 	}
@@ -251,11 +279,17 @@ static ssize_t temp_store(struct device *dev, struct device_attribute *da,
 		return err;
 
 	mutex_lock(&data->update_lock);
+	err = ds1621_wait_nvb(data);
+	if (err)
+		goto unlock;
 	reg = DS1621_TEMP_TO_REG(val, data->zbits);
 	err = i2c_smbus_write_word_swapped(data->client,
 					   DS1621_REG_TEMP[attr->index], reg);
-	if (!err)
+	if (!err) {
 		data->temp[attr->index] = reg;
+		err = ds1621_wait_nvb(data);
+	}
+unlock:
 	mutex_unlock(&data->update_lock);
 	return err < 0 ? err : count;
 }
@@ -269,6 +303,10 @@ static int ds1621_read_alarm_flags(struct device *dev, u8 mask)
 	int err;
 
 	mutex_lock(&data->update_lock);
+
+	err = ds1621_wait_nvb(data);
+	if (err < 0)
+		goto unlock;
 
 	err = i2c_smbus_read_byte_data(client, DS1621_REG_CONF);
 	if (err < 0)
@@ -297,6 +335,9 @@ static int ds1621_read_alarm_flags(struct device *dev, u8 mask)
 		if (new_conf != conf) {
 			err = i2c_smbus_write_byte_data(client, DS1621_REG_CONF,
 							new_conf);
+			if (err < 0)
+				goto unlock;
+			err = ds1621_wait_nvb(data);
 			if (err < 0)
 				goto unlock;
 		}
@@ -360,6 +401,9 @@ static ssize_t update_interval_store(struct device *dev,
 		resol++;
 
 	mutex_lock(&data->update_lock);
+	err = ds1621_wait_nvb(data);
+	if (err < 0)
+		goto unlock;
 	err = i2c_smbus_read_byte_data(client, DS1621_REG_CONF);
 	if (err < 0)
 		goto unlock;
@@ -367,6 +411,9 @@ static ssize_t update_interval_store(struct device *dev,
 	conf &= ~DS1621_REG_CONFIG_RESOL;
 	conf |= (resol << DS1621_REG_CONFIG_RESOL_SHIFT);
 	err = i2c_smbus_write_byte_data(client, DS1621_REG_CONF, conf);
+	if (err < 0)
+		goto unlock;
+	err = ds1621_wait_nvb(data);
 	if (err < 0)
 		goto unlock;
 	data->update_interval = ds1721_convrates[resol];
