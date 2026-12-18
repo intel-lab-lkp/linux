@@ -77,6 +77,10 @@
 #define ETCSR_FD   ((21 << ETCSR_IPGR2_SHIFT) | (21 << ETCSR_IPGR1_SHIFT) | 21)
 #define ETCSR_HD   ((17 << ETCSR_IPGR2_SHIFT) | (11 << ETCSR_IPGR1_SHIFT) | 21)
 
+#define EIER_EVENTS	(EISR_RXTIMERINT | EISR_RXOFLO | EISR_RXBUFOFLO | \
+			 EISR_RXMEMERR | EISR_RXPARERR | EISR_TXBUFUFLO | \
+			 EISR_TXEXPLICIT | EISR_TXMEMERR)
+
 /* Private per NIC data of the driver.  */
 struct ioc3_private {
 	struct ioc3_ethregs *regs;
@@ -569,7 +573,7 @@ static irqreturn_t ioc3_interrupt(int irq, void *dev_id)
 
 out:
 	spin_unlock(&ip->ioc3_lock);
-	return IRQ_HANDLED;
+	return IRQ_RETVAL(eisr & EIER_EVENTS);
 }
 
 static inline void ioc3_setup_duplex(struct ioc3_private *ip)
@@ -787,9 +791,7 @@ static void ioc3_start(struct ioc3_private *ip)
 	ip->emcr |= ((RX_OFFSET / 2) << EMCR_RXOFF_SHIFT) | EMCR_TXDMAEN |
 		    EMCR_TXEN | EMCR_RXDMAEN | EMCR_RXEN | EMCR_PADEN;
 	writel(ip->emcr, &regs->emcr);
-	writel(EISR_RXTIMERINT | EISR_RXOFLO | EISR_RXBUFOFLO |
-	       EISR_RXMEMERR | EISR_RXPARERR | EISR_TXBUFUFLO |
-	       EISR_TXEXPLICIT | EISR_TXMEMERR, &regs->eier);
+	writel(EIER_EVENTS, &regs->eier);
 	readl(&regs->eier);
 }
 
