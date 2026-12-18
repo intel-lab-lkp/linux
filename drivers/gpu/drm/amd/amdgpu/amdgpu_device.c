@@ -5717,12 +5717,14 @@ static int amdgpu_device_asic_reset(struct amdgpu_device *adev,
 retry:	/* Rest of adevs pre asic reset from XGMI hive. */
 	list_for_each_entry(tmp_adev, device_list, reset_list) {
 		r = amdgpu_device_pre_asic_reset(tmp_adev, reset_context);
-		/*TODO Should we stop ?*/
-		if (r) {
+		/*
+		 * The reset below runs also after an error here. The result of
+		 * the recovery is that of the reset and the reinitialization,
+		 * so the error is not stored in asic_reset_res.
+		 */
+		if (r)
 			dev_err(tmp_adev->dev, "GPU pre asic reset failed with err, %d for drm dev, %s ",
 				  r, adev_to_drm(tmp_adev)->unique);
-			tmp_adev->asic_reset_res = r;
-		}
 	}
 
 	/* Actual ASIC resets if needed.*/
