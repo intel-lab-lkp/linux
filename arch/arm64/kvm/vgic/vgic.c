@@ -1195,9 +1195,21 @@ void kvm_vgic_flush_hwstate(struct kvm_vcpu *vcpu)
 		vgic_v4_commit(vcpu);
 }
 
-void kvm_vgic_load(struct kvm_vcpu *vcpu)
+void __vgic_load(struct kvm_vcpu *vcpu, bool exiting_wfi)
 {
 	const struct vgic_dist *dist = &vcpu->kvm->arch.vgic;
+
+	/*
+	 *	InW	ExW	What
+	 *	0	0	load (standard load)
+	 *	0	1	???? (not in WFI, but exiting WFI???)
+	 *	1	0	skip (load from s.i while unblocking)
+	 *	1	1	load (load from becoming resident in WFI)
+	 */
+	if (vcpu_get_flag(vcpu, IN_WFI) && !exiting_wfi)
+		return;
+	if (exiting_wfi)
+		vcpu_clear_flag(vcpu, IN_WFI);
 
 	if (unlikely(!irqchip_in_kernel(vcpu->kvm) || !vgic_initialized(vcpu->kvm))) {
 		if (has_vhe() && static_branch_unlikely(&kvm_vgic_global_state.gicv3_cpuif))
@@ -1223,9 +1235,21 @@ void kvm_vgic_load(struct kvm_vcpu *vcpu)
 	}
 }
 
-void kvm_vgic_put(struct kvm_vcpu *vcpu)
+void __vgic_put(struct kvm_vcpu *vcpu, bool entering_wfi)
 {
 	const struct vgic_dist *dist = &vcpu->kvm->arch.vgic;
+
+	/*
+	 *	InW	EnW	What
+	 *	0	0	save (standard put)
+	 *	0	1	save (put from becoming non-resident in WFI)
+	 *	1	0	skip (put from s.o. while blocking)
+	 *	1	1	???? (in WFI, but entering WFI???)
+	 */
+	if (vcpu_get_flag(vcpu, IN_WFI) && !entering_wfi)
+		return;
+	if (entering_wfi)
+		vcpu_set_flag(vcpu, IN_WFI);
 
 	if (unlikely(!irqchip_in_kernel(vcpu->kvm) || !vgic_initialized(vcpu->kvm))) {
 		if (has_vhe() && static_branch_unlikely(&kvm_vgic_global_state.gicv3_cpuif))

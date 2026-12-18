@@ -1204,18 +1204,14 @@ void kvm_vcpu_wfi(struct kvm_vcpu *vcpu)
 	 * For the same reason, we want to tell GICv4 that we need
 	 * doorbells to be signalled, should an interrupt become pending.
 	 */
-	preempt_disable();
-	vcpu_set_flag(vcpu, IN_WFI);
-	kvm_vgic_put(vcpu);
-	preempt_enable();
+	scoped_guard(preempt)
+		__vgic_put(vcpu, true);
 
 	kvm_vcpu_halt(vcpu);
 	vcpu_clear_flag(vcpu, IN_WFIT);
 
-	preempt_disable();
-	vcpu_clear_flag(vcpu, IN_WFI);
-	kvm_vgic_load(vcpu);
-	preempt_enable();
+	scoped_guard(preempt)
+		__vgic_load(vcpu, true);
 }
 
 static int kvm_vcpu_suspend(struct kvm_vcpu *vcpu)

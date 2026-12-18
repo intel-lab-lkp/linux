@@ -537,4 +537,10 @@ static inline bool vgic_supports_direct_irqs(struct kvm *kvm)
 int vgic_its_debug_init(struct kvm_device *dev);
 void vgic_its_debug_destroy(struct kvm_device *dev);
 
+void __vgic_load(struct kvm_vcpu *vcpu, bool exiting_wfi);
+void __vgic_put(struct kvm_vcpu *vcpu, bool entering_wfi);
+
+#define kvm_vgic_load(v)	__vgic_load(v, false);
+#define kvm_vgic_put(v)		__vgic_put(v, false);
+
 #endif
