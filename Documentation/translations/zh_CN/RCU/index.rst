@@ -13,6 +13,8 @@ RCU Handbook
 .. toctree::
    :maxdepth: 2
 
+   whatisRCU
+
 TODOLIST:
 
 * checklist
@@ -20,7 +22,6 @@ TODOLIST:
 * lockdep-splat
 * rcubarrier
 * rcu_dereference
-* whatisRCU
 * rcu
 * rculist_nulls
 * rcuref
