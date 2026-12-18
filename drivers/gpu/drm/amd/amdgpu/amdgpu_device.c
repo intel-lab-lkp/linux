@@ -5644,6 +5644,45 @@ static void amdgpu_device_recovery_put_reset_lock(struct amdgpu_device *adev,
 	amdgpu_device_unlock_reset_domain(tmp_adev->reset_domain);
 }
 
+/*
+ * The schedulers that a GPU recovery stops and starts again: those of ready
+ * rings, and those that an earlier recovery stopped while the ring is not
+ * ready (see amdgpu_ring.sched_stopped_for_reset).
+ */
+static bool amdgpu_device_ring_sched_for_reset(struct amdgpu_ring *ring)
+{
+	if (amdgpu_ring_sched_ready(ring))
+		return true;
+
+	return ring && !ring->no_scheduler && ring->sched_stopped_for_reset;
+}
+
+/*
+ * A ring that is not ready and that serves TTM buffer moves and clears or VM
+ * page table updates stays stopped. amdgpu_ib_schedule() rejects its jobs, so
+ * their fences would signal with an error, and TTM and the VM code would take
+ * a move, clear or page table update that never ran as done. Its jobs stay
+ * pending until a recovery makes the ring ready again.
+ */
+static bool amdgpu_device_ring_keep_stopped(struct amdgpu_ring *ring)
+{
+	struct amdgpu_device *adev = ring->adev;
+	unsigned int i;
+
+	if (amdgpu_ring_sched_ready(ring))
+		return false;
+
+	for (i = 0; i < adev->mman.num_buffer_funcs_scheds; i++)
+		if (adev->mman.buffer_funcs_scheds[i] == &ring->sched)
+			return true;
+
+	for (i = 0; i < adev->vm_manager.vm_pte_num_scheds; i++)
+		if (adev->vm_manager.vm_pte_scheds[i] == &ring->sched)
+			return true;
+
+	return false;
+}
+
 static void amdgpu_device_halt_activities(struct amdgpu_device *adev,
 					  struct amdgpu_job *job,
 					  struct amdgpu_reset_context *reset_context,
@@ -5659,10 +5698,11 @@ static void amdgpu_device_halt_activities(struct amdgpu_device *adev,
 		for (i = 0; i < AMDGPU_MAX_RINGS; ++i) {
 			struct amdgpu_ring *ring = tmp_adev->rings[i];
 
-			if (!amdgpu_ring_sched_ready(ring))
+			if (!amdgpu_device_ring_sched_for_reset(ring))
 				continue;
 
 			drm_sched_wqueue_stop(&ring->sched);
+			ring->sched_stopped_for_reset = true;
 
 			if (need_emergency_restart)
 				amdgpu_job_stop_all_jobs_on_sched(&ring->sched);
@@ -5823,10 +5863,13 @@ static int amdgpu_device_sched_resume(struct list_head *device_list,
 		for (i = 0; i < AMDGPU_MAX_RINGS; ++i) {
 			struct amdgpu_ring *ring = tmp_adev->rings[i];
 
-			if (!amdgpu_ring_sched_ready(ring))
+			if (!amdgpu_device_ring_sched_for_reset(ring) ||
+			    amdgpu_device_ring_keep_stopped(ring))
 				continue;
 
 			drm_sched_wqueue_start(&ring->sched);
+			if (amdgpu_ring_sched_ready(ring))
+				ring->sched_stopped_for_reset = false;
 		}
 
 		if (!drm_drv_uses_atomic_modeset(adev_to_drm(tmp_adev)) && !job_signaled)
@@ -5886,6 +5929,40 @@ static void amdgpu_device_display_reset_failed(struct list_head *device_list)
 			amdgpu_dm_reset_failed(tmp_adev);
 	}
 #endif
+}
+
+/*
+ * A failed recovery returns without restarting the schedulers that
+ * amdgpu_device_halt_activities() stopped. Jobs queued on them never run and
+ * their fences never signal, so processes waiting on them do not return.
+ * Finished jobs are not freed, and the timed-out job that
+ * drm_sched_job_timedout() puts back on the pending list keeps the timeout
+ * armed. Start the stopped schedulers again, including those whose ring is
+ * no longer ready, except the memory management rings that
+ * amdgpu_device_ring_keep_stopped() keeps stopped. The caller has stored the
+ * failure in reset_res, so amdgpu_job_run() does not run user jobs on the
+ * device.
+ */
+static void amdgpu_device_sched_reset_failed(struct list_head *device_list)
+{
+	struct amdgpu_device *tmp_adev = NULL;
+	int i;
+
+	/* Order the reset_res store, see amdgpu_device_sched_resume() */
+	smp_wmb();
+
+	list_for_each_entry(tmp_adev, device_list, reset_list) {
+		for (i = 0; i < AMDGPU_MAX_RINGS; ++i) {
+			struct amdgpu_ring *ring = tmp_adev->rings[i];
+
+			if (!ring || ring->no_scheduler ||
+			    !ring->sched_stopped_for_reset ||
+			    amdgpu_device_ring_keep_stopped(ring))
+				continue;
+
+			drm_sched_wqueue_start(&ring->sched);
+		}
+	}
 }
 
 static void amdgpu_device_gpu_resume(struct amdgpu_device *adev,
@@ -6056,8 +6133,10 @@ reset_unlock:
 	 */
 	if (r || !(job_signaled || need_emergency_restart))
 		atomic_set(&adev->reset_domain->reset_res, r);
-	if (r)
+	if (r) {
 		amdgpu_device_clear_asic_reset_res(&device_list, reset_context);
+		amdgpu_device_sched_reset_failed(&device_list);
+	}
 	amdgpu_device_display_reset_failed(&device_list);
 	amdgpu_device_recovery_put_reset_lock(adev, &device_list);
 	amdgpu_ras_post_reset(adev, &device_list);

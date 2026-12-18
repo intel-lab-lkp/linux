@@ -312,6 +312,14 @@ struct amdgpu_ring {
 	uint32_t		*ring_backup;
 	unsigned int		ring_backup_entries_to_copy;
 	bool			reemit;
+	/*
+	 * Set when amdgpu_device_halt_activities() stops the scheduler for a
+	 * GPU recovery, cleared when a successful recovery starts it again
+	 * while the ring is ready. A ring that is not ready keeps the flag, so
+	 * that every later recovery stops it before the reset and starts it
+	 * again afterwards.
+	 */
+	bool			sched_stopped_for_reset;
 	struct amdgpu_fence	*guilty_fence;
 	unsigned		rptr_offs;
 	u64			rptr_gpu_addr;
