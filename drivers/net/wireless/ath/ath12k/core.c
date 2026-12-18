@@ -1261,6 +1261,7 @@ static int ath12k_core_hw_group_start(struct ath12k_hw_group *ag)
 
 		ret = ath12k_core_mlo_setup(ag);
 		if (WARN_ON(ret)) {
+			clear_bit(ATH12K_GROUP_FLAG_REGISTERED, &ag->flags);
 			ath12k_mac_unregister(ag);
 			goto err_mac_destroy;
 		}

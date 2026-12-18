@@ -841,12 +841,10 @@ int ath12k_dp_srng_setup(struct ath12k_base *ab, struct dp_srng *ring,
 			 enum hal_ring_type type, int ring_num,
 			 int mac_id, int num_entries);
 void ath12k_dp_link_desc_cleanup(struct ath12k_base *ab,
-				 struct dp_link_desc_bank *desc_bank,
-				 u32 ring_type, struct dp_srng *ring);
+				 struct dp_link_desc_bank *desc_bank);
 int ath12k_dp_link_desc_setup(struct ath12k_base *ab,
 			      struct dp_link_desc_bank *link_desc_banks,
-			      u32 ring_type, struct hal_srng *srng,
-			      u32 n_link_desc);
+			      struct hal_srng *srng, u32 n_link_desc);
 struct ath12k_rx_desc_info *ath12k_dp_get_rx_desc(struct ath12k_dp *dp,
 						  u32 cookie);
 struct ath12k_tx_desc_info *ath12k_dp_get_tx_desc(struct ath12k_dp *dp,

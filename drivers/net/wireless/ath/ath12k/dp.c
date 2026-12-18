@@ -700,15 +700,18 @@ err:
 }
 
 void ath12k_dp_link_desc_cleanup(struct ath12k_base *ab,
-				 struct dp_link_desc_bank *desc_bank,
-				 u32 ring_type, struct dp_srng *ring)
+				 struct dp_link_desc_bank *desc_bank)
 {
 	ath12k_dp_link_desc_bank_free(ab, desc_bank);
 
-	if (ring_type != HAL_RXDMA_MONITOR_DESC) {
-		ath12k_dp_srng_cleanup(ab, ring);
-		ath12k_dp_scatter_idle_link_desc_cleanup(ab);
-	}
+	ath12k_dp_scatter_idle_link_desc_cleanup(ab);
+}
+
+static void ath12k_wbm_idle_ring_cleanup(struct ath12k_base *ab)
+{
+	struct ath12k_dp *dp = ath12k_ab_to_dp(ab);
+
+	ath12k_dp_srng_cleanup(ab, &dp->wbm_idle_ring);
 }
 
 static int ath12k_wbm_idle_ring_setup(struct ath12k_base *ab, u32 *n_link_desc)
@@ -749,8 +752,7 @@ static int ath12k_wbm_idle_ring_setup(struct ath12k_base *ab, u32 *n_link_desc)
 
 int ath12k_dp_link_desc_setup(struct ath12k_base *ab,
 			      struct dp_link_desc_bank *link_desc_banks,
-			      u32 ring_type, struct hal_srng *srng,
-			      u32 n_link_desc)
+			      struct hal_srng *srng, u32 n_link_desc)
 {
 	struct ath12k_dp *dp = ath12k_ab_to_dp(ab);
 	u32 tot_mem_sz;
@@ -789,12 +791,11 @@ int ath12k_dp_link_desc_setup(struct ath12k_base *ab,
 		return ret;
 
 	/* Setup link desc idle list for HW internal usage */
-	entry_sz = ath12k_hal_srng_get_entrysize(ab, ring_type);
+	entry_sz = ath12k_hal_srng_get_entrysize(ab, HAL_WBM_IDLE_LINK);
 	tot_mem_sz = entry_sz * n_link_desc;
 
 	/* Setup scatter desc list when the total memory requirement is more */
-	if (tot_mem_sz > DP_LINK_DESC_ALLOC_SIZE_THRESH &&
-	    ring_type != HAL_RXDMA_MONITOR_DESC) {
+	if (tot_mem_sz > DP_LINK_DESC_ALLOC_SIZE_THRESH) {
 		ret = ath12k_dp_scatter_idle_link_desc_setup(ab, tot_mem_sz,
 							     n_link_desc_bank,
 							     n_link_desc,
@@ -885,7 +886,7 @@ int ath12k_dp_pdev_alloc(struct ath12k_base *ab)
 
 		dp_pdev = &ar->dp;
 
-		dp_pdev->hw = ar->ah->hw;
+		dp_pdev->hw = ath12k_ar_to_hw(ar);
 		dp_pdev->dp = dp;
 		dp_pdev->hw_link_id = ar->hw_link_id;
 		dp_pdev->dp_hw = &ar->ah->dp_hw;
@@ -1140,18 +1141,28 @@ static void ath12k_dp_reoq_lut_cleanup(struct ath12k_base *ab)
 	}
 }
 
+static void ath12k_dp_tx_status_free(struct ath12k_dp *dp)
+{
+	struct ath12k_base *ab = dp->ab;
+	int i;
+
+	for (i = 0; i < ab->hw_params->max_tx_ring; i++) {
+		kfree(dp->tx_ring[i].tx_status);
+		dp->tx_ring[i].tx_status = NULL;
+	}
+}
+
 static void ath12k_dp_cleanup(struct ath12k_base *ab)
 {
 	struct ath12k_dp *dp = ath12k_ab_to_dp(ab);
-	int i;
 
 	ath12k_dp_link_peer_rhash_tbl_destroy(dp);
 
 	if (!dp->ab)
 		return;
 
-	ath12k_dp_link_desc_cleanup(ab, dp->link_desc_banks,
-				    HAL_WBM_IDLE_LINK, &dp->wbm_idle_ring);
+	ath12k_dp_link_desc_cleanup(ab, dp->link_desc_banks);
+	ath12k_wbm_idle_ring_cleanup(ab);
 
 	ath12k_dp_cc_cleanup(ab);
 	ath12k_dp_reoq_lut_cleanup(ab);
@@ -1160,10 +1171,7 @@ static void ath12k_dp_cleanup(struct ath12k_base *ab)
 
 	ath12k_dp_rx_reo_cmd_list_cleanup(ab);
 
-	for (i = 0; i < ab->hw_params->max_tx_ring; i++) {
-		kfree(dp->tx_ring[i].tx_status);
-		dp->tx_ring[i].tx_status = NULL;
-	}
+	ath12k_dp_tx_status_free(dp);
 
 	ath12k_dp_rx_free(ab);
 	/* Deinit any SOC level resource */
@@ -1561,10 +1569,10 @@ static int ath12k_dp_setup(struct ath12k_base *ab)
 	srng = &ab->hal.srng_list[dp->wbm_idle_ring.ring_id];
 
 	ret = ath12k_dp_link_desc_setup(ab, dp->link_desc_banks,
-					HAL_WBM_IDLE_LINK, srng, n_link_desc);
+					srng, n_link_desc);
 	if (ret) {
 		ath12k_warn(ab, "failed to setup link desc: %d\n", ret);
-		goto rhash_destroy;
+		goto fail_wbm_idle_ring_cleanup;
 	}
 
 	ret = ath12k_dp_cc_init(ab);
@@ -1601,10 +1609,7 @@ static int ath12k_dp_setup(struct ath12k_base *ab)
 		dp->tx_ring[i].tx_status = kmalloc(size, GFP_KERNEL);
 		if (!dp->tx_ring[i].tx_status) {
 			ret = -ENOMEM;
-			/* FIXME: The allocated tx status is not freed
-			 * properly here
-			 */
-			goto fail_cmn_reoq_cleanup;
+			goto fail_tx_status_free;
 		}
 	}
 
@@ -1622,7 +1627,8 @@ static int ath12k_dp_setup(struct ath12k_base *ab)
 fail_dp_rx_free:
 	ath12k_dp_rx_free(ab);
 
-fail_cmn_reoq_cleanup:
+fail_tx_status_free:
+	ath12k_dp_tx_status_free(dp);
 	ath12k_dp_reoq_lut_addr_reset(dp);
 	ath12k_dp_reoq_lut_cleanup(ab);
 
@@ -1636,8 +1642,9 @@ fail_hw_cc_cleanup:
 	ath12k_dp_cc_cleanup(ab);
 
 fail_link_desc_cleanup:
-	ath12k_dp_link_desc_cleanup(ab, dp->link_desc_banks,
-				    HAL_WBM_IDLE_LINK, &dp->wbm_idle_ring);
+	ath12k_dp_link_desc_cleanup(ab, dp->link_desc_banks);
+fail_wbm_idle_ring_cleanup:
+	ath12k_wbm_idle_ring_cleanup(ab);
 rhash_destroy:
 	ath12k_dp_link_peer_rhash_tbl_destroy(dp);
 

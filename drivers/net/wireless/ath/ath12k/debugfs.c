@@ -1589,9 +1589,9 @@ void ath12k_debugfs_fw_stats_register(struct ath12k *ar)
 
 void ath12k_debugfs_register(struct ath12k *ar)
 {
+	struct ath12k_hw *ah = ath12k_ar_to_ah(ar);
+	struct ieee80211_hw *hw = ah->hw;
 	struct ath12k_base *ab = ar->ab;
-	struct ieee80211_hw *hw = ar->ah->hw;
-	struct ath12k_hw *ah = ath12k_hw_to_ah(hw);
 	struct dentry *ath12k_fs;
 	char buf[100] = {};
 	char pdev_name[5];

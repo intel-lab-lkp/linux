@@ -62,7 +62,7 @@ void ath12k_tm_wmi_event_unsegmented(struct ath12k_base *ab, u32 cmd_id,
 
 	spin_lock_bh(&ar->data_lock);
 
-	nl_skb = cfg80211_testmode_alloc_event_skb(ar->ah->hw->wiphy,
+	nl_skb = cfg80211_testmode_alloc_event_skb(ath12k_ar_to_hw(ar)->wiphy,
 						   2 * nla_total_size(sizeof(u32)) +
 						   nla_total_size(skb->len),
 						   GFP_ATOMIC);
@@ -151,7 +151,7 @@ void ath12k_tm_process_event(struct ath12k_base *ab, u32 cmd_id,
 		   data_pos, ftm_msg->seg_hdr.len);
 
 	spin_lock_bh(&ar->data_lock);
-	nl_skb = cfg80211_testmode_alloc_event_skb(ar->ah->hw->wiphy,
+	nl_skb = cfg80211_testmode_alloc_event_skb(ath12k_ar_to_hw(ar)->wiphy,
 						   2 * nla_total_size(sizeof(u32)) +
 						   nla_total_size(data_pos),
 						   GFP_ATOMIC);
@@ -186,7 +186,7 @@ static int ath12k_tm_cmd_get_version(struct ath12k *ar, struct nlattr *tb[])
 		   ATH_TESTMODE_VERSION_MINOR);
 
 	spin_lock_bh(&ar->data_lock);
-	skb = cfg80211_testmode_alloc_reply_skb(ar->ah->hw->wiphy,
+	skb = cfg80211_testmode_alloc_reply_skb(ath12k_ar_to_hw(ar)->wiphy,
 						2 * nla_total_size(sizeof(u32)));
 	spin_unlock_bh(&ar->data_lock);
 
