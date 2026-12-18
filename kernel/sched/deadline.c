@@ -1347,6 +1347,14 @@ static enum hrtimer_restart dl_task_timer(struct hrtimer *timer)
 	rq = task_rq_lock(p, &rf);
 
 	/*
+	 * The timer was armed again while this handler waited for the rq
+	 * lock: the task ran and was throttled again. A refill now would come
+	 * before its next period. Leave the task to the new expiry.
+	 */
+	if (hrtimer_is_queued(timer))
+		goto unlock;
+
+	/*
 	 * The task might have changed its scheduling policy to something
 	 * different than SCHED_DEADLINE (through switched_from_dl()).
 	 * It keeps its parameters until its 0-lag time. If it comes back
@@ -2645,7 +2653,9 @@ static void enqueue_task_dl(struct rq *rq, struct task_struct *p, int flags)
 			/*
 			 * The replenish timer needs to be canceled. No
 			 * problem if it fires concurrently: dl_task_timer()
-			 * ignores a boosted task that is queued.
+			 * ignores a boosted task that is queued, and leaves
+			 * a task whose timer was armed again to the new
+			 * expiry.
 			 */
 			cancel_replenish_timer(dl_se);
 			dl_se->dl_throttled = 0;
