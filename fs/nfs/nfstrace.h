@@ -10,6 +10,7 @@
 
 #include <linux/tracepoint.h>
 #include <linux/iversion.h>
+#include <linux/writeback.h>
 
 #include <trace/misc/fs.h>
 #include <trace/misc/nfs.h>
@@ -1086,6 +1087,175 @@ DEFINE_NFS_FOLIO_EVENT_DONE(nfs_write_end_done);
 
 DEFINE_NFS_FOLIO_EVENT(nfs_writepages);
 DEFINE_NFS_FOLIO_EVENT_DONE(nfs_writepages_done);
+
+DECLARE_EVENT_CLASS(nfs_write_congestion_event,
+		TP_PROTO(
+			const struct nfs_client *clp,
+			long inflight,
+			long limit
+		),
+
+		TP_ARGS(clp, inflight, limit),
+
+		TP_STRUCT__entry(
+			__field(long, inflight)
+			__field(long, limit)
+			__string(dstaddr, clp->cl_hostname)
+			__field(bool, ds)
+		),
+
+		TP_fast_assign(
+			__entry->inflight = inflight;
+			__entry->limit = limit;
+			__assign_str(dstaddr);
+			__entry->ds = nfs_client_is_ds(clp);
+		),
+
+		TP_printk(
+			"dstaddr=%s%s inflight=%ld limit=%ld",
+			__get_str(dstaddr), __entry->ds ? " (DS)" : "",
+			__entry->inflight, __entry->limit
+		)
+);
+
+#define DEFINE_NFS_WRITE_CONGESTION_EVENT(name) \
+	DEFINE_EVENT(nfs_write_congestion_event, name, \
+			TP_PROTO( \
+				const struct nfs_client *clp, \
+				long inflight, \
+				long limit \
+			), \
+			TP_ARGS(clp, inflight, limit))
+
+DEFINE_NFS_WRITE_CONGESTION_EVENT(nfs_write_congestion_on);
+DEFINE_NFS_WRITE_CONGESTION_EVENT(nfs_write_congestion_off);
+
+TRACE_DEFINE_ENUM(WB_SYNC_NONE);
+TRACE_DEFINE_ENUM(WB_SYNC_ALL);
+
+#define show_wb_sync_mode(mode) \
+	__print_symbolic(mode, \
+			{ WB_SYNC_NONE, "NONE" }, \
+			{ WB_SYNC_ALL, "ALL" })
+
+/* Which writeback asked for the wait, in the wbc_flags field */
+#define NFS_TRACE_WBC_BACKGROUND	0x1
+#define NFS_TRACE_WBC_KUPDATE		0x2
+#define NFS_TRACE_WBC_SYNC		0x4
+
+#define nfs_trace_wbc_flags(wbc) \
+	(((wbc)->for_background ? NFS_TRACE_WBC_BACKGROUND : 0) | \
+	 ((wbc)->for_kupdate ? NFS_TRACE_WBC_KUPDATE : 0) | \
+	 ((wbc)->for_sync ? NFS_TRACE_WBC_SYNC : 0))
+
+#define show_nfs_trace_wbc_flags(flags) \
+	__print_flags(flags, "|", \
+			{ NFS_TRACE_WBC_BACKGROUND, "BACKGROUND" }, \
+			{ NFS_TRACE_WBC_KUPDATE, "KUPDATE" }, \
+			{ NFS_TRACE_WBC_SYNC, "SYNC" })
+
+TRACE_EVENT(nfs_write_congestion_wait,
+		TP_PROTO(
+			const struct nfs_client *clp,
+			const struct inode *inode,
+			const struct writeback_control *wbc,
+			long inflight,
+			long limit
+		),
+
+		TP_ARGS(clp, inode, wbc, inflight, limit),
+
+		TP_STRUCT__entry(
+			__field(dev_t, dev)
+			__field(u32, fhandle)
+			__field(u64, fileid)
+			__field(int, sync_mode)
+			__field(unsigned int, wbc_flags)
+			__field(long, inflight)
+			__field(long, limit)
+			__string(dstaddr, clp->cl_hostname)
+			__field(bool, ds)
+		),
+
+		TP_fast_assign(
+			__entry->dev = inode->i_sb->s_dev;
+			__entry->fileid = inode->i_ino;
+			__entry->fhandle = nfs_fhandle_hash(NFS_FH(inode));
+			__entry->sync_mode = wbc->sync_mode;
+			__entry->wbc_flags = nfs_trace_wbc_flags(wbc);
+			__entry->inflight = inflight;
+			__entry->limit = limit;
+			__assign_str(dstaddr);
+			__entry->ds = nfs_client_is_ds(clp);
+		),
+
+		TP_printk(
+			"fileid=%02x:%02x:%llu fhandle=0x%08x sync_mode=%s "
+			"wbc_flags=0x%x (%s) dstaddr=%s%s inflight=%ld limit=%ld",
+			MAJOR(__entry->dev), MINOR(__entry->dev),
+			(unsigned long long)__entry->fileid,
+			__entry->fhandle,
+			show_wb_sync_mode(__entry->sync_mode),
+			__entry->wbc_flags,
+			show_nfs_trace_wbc_flags(__entry->wbc_flags),
+			__get_str(dstaddr), __entry->ds ? " (DS)" : "",
+			__entry->inflight, __entry->limit
+		)
+);
+
+TRACE_EVENT(nfs_write_congestion_wait_done,
+		TP_PROTO(
+			const struct nfs_client *clp,
+			const struct inode *inode,
+			const struct writeback_control *wbc,
+			long inflight,
+			ktime_t start,
+			int error
+		),
+
+		TP_ARGS(clp, inode, wbc, inflight, start, error),
+
+		TP_STRUCT__entry(
+			__field(dev_t, dev)
+			__field(u32, fhandle)
+			__field(u64, fileid)
+			__field(int, sync_mode)
+			__field(unsigned int, wbc_flags)
+			__field(int, error)
+			__field(long, inflight)
+			__field(s64, elapsed)
+			__string(dstaddr, clp->cl_hostname)
+			__field(bool, ds)
+		),
+
+		TP_fast_assign(
+			__entry->dev = inode->i_sb->s_dev;
+			__entry->fileid = inode->i_ino;
+			__entry->fhandle = nfs_fhandle_hash(NFS_FH(inode));
+			__entry->sync_mode = wbc->sync_mode;
+			__entry->wbc_flags = nfs_trace_wbc_flags(wbc);
+			__entry->error = error;
+			__entry->inflight = inflight;
+			__entry->elapsed = ktime_us_delta(ktime_get(), start);
+			__assign_str(dstaddr);
+			__entry->ds = nfs_client_is_ds(clp);
+		),
+
+		TP_printk(
+			"error=%d fileid=%02x:%02x:%llu fhandle=0x%08x "
+			"sync_mode=%s wbc_flags=0x%x (%s) dstaddr=%s%s "
+			"inflight=%ld elapsed=%lldus",
+			__entry->error,
+			MAJOR(__entry->dev), MINOR(__entry->dev),
+			(unsigned long long)__entry->fileid,
+			__entry->fhandle,
+			show_wb_sync_mode(__entry->sync_mode),
+			__entry->wbc_flags,
+			show_nfs_trace_wbc_flags(__entry->wbc_flags),
+			__get_str(dstaddr), __entry->ds ? " (DS)" : "",
+			__entry->inflight, __entry->elapsed
+		)
+);
 
 DECLARE_EVENT_CLASS(nfs_kiocb_event,
 		TP_PROTO(

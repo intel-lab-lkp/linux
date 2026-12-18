@@ -398,7 +398,7 @@ is_ds_only_client(struct nfs_client *clp)
 }
 
 static inline bool
-is_ds_client(struct nfs_client *clp)
+is_ds_client(const struct nfs_client *clp)
 {
 	return clp->cl_exchange_flags & EXCHGID4_FLAG_USE_PNFS_DS;
 }
