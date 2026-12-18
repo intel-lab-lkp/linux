@@ -330,9 +330,21 @@ nouveau_abi16_ioctl_getparam(ABI16_IOCTL_ARGS)
 	case NOUVEAU_GETPARAM_HAS_PAGEFLIP:
 		getparam->value = 1;
 		break;
-	case NOUVEAU_GETPARAM_GRAPH_UNITS:
-		getparam->value = gr ? nvkm_gr_units(gr) : 0;
+	case NOUVEAU_GETPARAM_GRAPH_UNITS: {
+		struct nvkm_engine *engine;
+
+		if (!gr) {
+			getparam->value = 0;
+			break;
+		}
+
+		engine = nvkm_engine_ref(&gr->engine);
+		if (IS_ERR(engine))
+			return PTR_ERR(engine);
+		getparam->value = nvkm_gr_units(gr);
+		nvkm_engine_unref(&engine);
 		break;
+	}
 	case NOUVEAU_GETPARAM_EXEC_PUSH_MAX: {
 		int ib_max = getparam_dma_ib_max(device);
 
