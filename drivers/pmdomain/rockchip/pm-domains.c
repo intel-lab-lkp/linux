@@ -40,6 +40,7 @@
 #include <dt-bindings/power/rockchip,rk3528-power.h>
 #include <dt-bindings/power/rockchip,rk3562-power.h>
 #include <dt-bindings/power/rk3568-power.h>
+#include <dt-bindings/power/rockchip,rk3572-power-controller.h>
 #include <dt-bindings/power/rockchip,rk3576-power.h>
 #include <dt-bindings/power/rk3588-power.h>
 
@@ -51,11 +52,13 @@ struct rockchip_domain_info {
 	int idle_mask;
 	int ack_mask;
 	bool active_wakeup;
+	bool keepon_startup;
 	bool need_regulator;
 	int pwr_w_mask;
 	int req_w_mask;
 	int mem_status_mask;
 	int repair_status_mask;
+	u32 fw_mask;
 	u32 clk_ungate_mask;
 	u32 pwr_offset;
 	u32 mem_offset;
@@ -67,6 +70,7 @@ struct rockchip_domain_info {
 
 struct rockchip_pmu_info {
 	bool chain_status_inverted;
+	bool track_power_on;
 
 	u32 pwr_offset;
 	u32 status_offset;
@@ -74,6 +78,7 @@ struct rockchip_pmu_info {
 	u32 idle_offset;
 	u32 ack_offset;
 	u32 mem_pwr_offset;
+	u32 fw_status_offset;
 	u32 chain_status_offset;
 	u32 mem_status_offset;
 	u32 repair_status_offset;
@@ -107,11 +112,16 @@ struct rockchip_pm_domain {
 	struct clk_bulk_data *clks;
 	struct device_node *node;
 	struct regulator *supply;
+	bool use_supply;
+	bool supply_held;
 	bool off_at_probe;
+	bool on_pending;
+	bool rollback_pending;
 };
 
 struct rockchip_pmu {
 	struct device *dev;
+	struct regmap *grf;
 	struct regmap *regmap;
 	const struct rockchip_pmu_info *info;
 	struct mutex mutex; /* mutex lock for pmu */
@@ -266,6 +276,38 @@ struct rockchip_pmu {
 
 #define DOMAIN_RK3568(name, pwr, req, wakeup, regulator)		\
 	DOMAIN_M_R(name, pwr, pwr, req, req, req, wakeup, regulator)
+
+#define RK3572_DOMAIN(_name, p_offset, pwr, status, repair, r_offset, req, fw, keepon, regulator) \
+{							\
+	.name = _name,					\
+	.pwr_offset = p_offset,				\
+	.pwr_mask = (pwr),				\
+	.pwr_w_mask = (pwr) << 16,			\
+	.status_mask = (status),			\
+	.mem_offset = p_offset,				\
+	.mem_status_mask = (pwr),			\
+	.repair_status_mask = (repair),			\
+	.req_offset = r_offset,				\
+	.req_mask = (req),				\
+	.req_w_mask = (req) << 16,			\
+	.status_offset = r_offset,			\
+	.idle_mask = (req),				\
+	.ack_mask = (req),				\
+	.clk_ungate_offset = r_offset,			\
+	.clk_ungate_mask = (req),			\
+	.fw_mask = (fw),				\
+	.keepon_startup = keepon,			\
+	.need_regulator = regulator,			\
+}
+
+#define DOMAIN_RK3572(name, p_offset, pwr, status, repair, r_offset, req, fw)	\
+	RK3572_DOMAIN(name, p_offset, pwr, status, repair, r_offset, req, fw, false, false)
+
+#define DOMAIN_RK3572_P(name, p_offset, pwr, status, repair, r_offset, req, fw)	\
+	RK3572_DOMAIN(name, p_offset, pwr, status, repair, r_offset, req, fw, true, false)
+
+#define DOMAIN_RK3572_R(name, p_offset, pwr, status, repair, r_offset, req, fw)	\
+	RK3572_DOMAIN(name, p_offset, pwr, status, repair, r_offset, req, fw, false, true)
 
 #define DOMAIN_RK3576(name, p_offset, pwr, status, r_status, r_offset, req, idle, g_mask, delay, wakeup)	\
 	DOMAIN_M_O_R_G(name, p_offset, pwr, status, 0, r_status, r_status, r_offset, req, idle, idle, g_mask, delay, wakeup, false)
@@ -630,6 +672,13 @@ static int rockchip_do_pmu_set_power_domain(struct rockchip_pm_domain *pd,
 	if (on && pd->info->mem_status_mask)
 		is_mem_on = rockchip_pmu_domain_is_mem_on(pd);
 
+	/* Avoid resetting live memory if the domain never powered off. */
+	if (on && pmu->info->track_power_on && pd->off_at_probe) {
+		if (rockchip_pmu_domain_is_on(pd))
+			is_mem_on = false;
+		pd->off_at_probe = false;
+	}
+
 	if (pd->info->pwr_w_mask)
 		regmap_write(pmu->regmap, pmu->info->pwr_offset + pd_pwr_offset,
 			     on ? pd->info->pwr_w_mask :
@@ -668,7 +717,7 @@ static int rockchip_do_pmu_set_power_domain(struct rockchip_pm_domain *pd,
  * The caller holds the PMU lock and transition resources. Use the low-level
  * power-off path to avoid overwriting the saved QoS state.
  */
-static void rockchip_pd_power_on_rollback(struct rockchip_pm_domain *pd)
+static int rockchip_pd_power_on_rollback(struct rockchip_pm_domain *pd)
 {
 	int ret;
 
@@ -677,7 +726,7 @@ static void rockchip_pd_power_on_rollback(struct rockchip_pm_domain *pd)
 		dev_err(pd->pmu->dev,
 			"failed to idle domain '%s' on rollback: %d\n",
 			pd->genpd.name, ret);
-		return;
+		return ret;
 	}
 
 	ret = rockchip_do_pmu_set_power_domain(pd, false);
@@ -685,6 +734,22 @@ static void rockchip_pd_power_on_rollback(struct rockchip_pm_domain *pd)
 		dev_err(pd->pmu->dev,
 			"failed to power off domain '%s' on rollback: %d\n",
 			pd->genpd.name, ret);
+
+	return ret;
+}
+
+static int rockchip_pmu_wait_fw_shift_ready(struct rockchip_pm_domain *pd)
+{
+	struct rockchip_pmu *pmu = pd->pmu;
+	u32 mask = pd->info->fw_mask;
+	unsigned int val;
+
+	if (!mask)
+		return 0;
+
+	/* The PMU can report ON before the shift interface is ready. */
+	return regmap_read_poll_timeout(pmu->grf, pmu->info->fw_status_offset,
+				       val, (val & mask) == mask, 0, 10000);
 }
 
 static int rockchip_pd_power(struct rockchip_pm_domain *pd, bool power_on)
@@ -694,7 +759,12 @@ static int rockchip_pd_power(struct rockchip_pm_domain *pd, bool power_on)
 
 	guard(mutex)(&pmu->mutex);
 
-	if (rockchip_pmu_domain_is_on(pd) == power_on)
+	/* An unresolved ON can leave the QoS registers inaccessible. */
+	if (!power_on && pd->on_pending && !pd->rollback_pending)
+		return -EBUSY;
+
+	if (!pd->on_pending && !pd->rollback_pending &&
+	    rockchip_pmu_domain_is_on(pd) == power_on)
 		return 0;
 
 	ret = clk_bulk_enable(pd->num_clks, pd->clks);
@@ -705,6 +775,19 @@ static int rockchip_pd_power(struct rockchip_pm_domain *pd, bool power_on)
 
 	rockchip_pmu_ungate_clk(pd, true);
 
+	/* Finish the rollback before issuing another ON request. */
+	if (pd->rollback_pending) {
+		ret = rockchip_pd_power_on_rollback(pd);
+		if (ret)
+			goto out;
+
+		pd->rollback_pending = false;
+		if (!power_on) {
+			WRITE_ONCE(pd->on_pending, false);
+			goto out;
+		}
+	}
+
 	if (!power_on) {
 		rockchip_pmu_save_qos(pd);
 
@@ -714,6 +797,10 @@ static int rockchip_pd_power(struct rockchip_pm_domain *pd, bool power_on)
 			goto out;
 	}
 
+	/* An ON status alone does not establish readiness. */
+	if (power_on && pmu->info->track_power_on)
+		WRITE_ONCE(pd->on_pending, true);
+
 	ret = rockchip_do_pmu_set_power_domain(pd, power_on);
 	if (ret < 0)
 		goto out;
@@ -721,9 +808,14 @@ static int rockchip_pd_power(struct rockchip_pm_domain *pd, bool power_on)
 	if (power_on) {
 		/* if powering up, leave idle mode */
 		ret = rockchip_pmu_set_idle_request(pd, false);
-		if (ret < 0) {
-			rockchip_pd_power_on_rollback(pd);
-			goto out;
+		if (ret < 0)
+			goto rollback;
+
+		ret = rockchip_pmu_wait_fw_shift_ready(pd);
+		if (ret) {
+			dev_err(pmu->dev, "failed to get firmware ready for domain '%s': %d\n",
+				pd->genpd.name, ret);
+			goto rollback;
 		}
 
 		/* Some domains need to settle before the QoS registers answer. */
@@ -733,7 +825,24 @@ static int rockchip_pd_power(struct rockchip_pm_domain *pd, bool power_on)
 		rockchip_pmu_restore_qos(pd);
 	}
 
+	if (power_on && pmu->info->track_power_on)
+		WRITE_ONCE(pd->on_pending, false);
+
+	goto out;
+
+rollback:
+	if (rockchip_pd_power_on_rollback(pd)) {
+		if (pmu->info->track_power_on)
+			pd->rollback_pending = true;
+	} else if (pmu->info->track_power_on) {
+		WRITE_ONCE(pd->on_pending, false);
+	}
+
 out:
+	/* The NIU can stay idle if power-off at probe fails. */
+	if (ret && !power_on && pmu->info->track_power_on && pd->off_at_probe)
+		WRITE_ONCE(pd->on_pending, true);
+
 	rockchip_pmu_ungate_clk(pd, false);
 	clk_bulk_disable(pd->num_clks, pd->clks);
 
@@ -742,14 +851,23 @@ out:
 
 static int rockchip_pd_regulator_disable(struct rockchip_pm_domain *pd)
 {
-	return IS_ERR_OR_NULL(pd->supply) ? 0 : regulator_disable(pd->supply);
+	if (IS_ERR_OR_NULL(pd->supply))
+		return 0;
+
+	if (pd->pmu->info->track_power_on && !pd->supply_held)
+		return 0;
+
+	/* Even a failed disable may have dropped our reference. */
+	pd->supply_held = false;
+	return regulator_disable(pd->supply);
 }
 
 static int rockchip_pd_regulator_enable(struct rockchip_pm_domain *pd)
 {
 	struct rockchip_pmu *pmu = pd->pmu;
+	int ret;
 
-	if (!pd->info->need_regulator)
+	if (!pd->use_supply || pd->supply_held)
 		return 0;
 
 	if (IS_ERR_OR_NULL(pd->supply)) {
@@ -759,7 +877,11 @@ static int rockchip_pd_regulator_enable(struct rockchip_pm_domain *pd)
 			return PTR_ERR(pd->supply);
 	}
 
-	return regulator_enable(pd->supply);
+	ret = regulator_enable(pd->supply);
+	if (!ret && pmu->info->track_power_on)
+		pd->supply_held = true;
+
+	return ret;
 }
 
 static int rockchip_pd_power_on(struct generic_pm_domain *domain)
@@ -772,8 +894,9 @@ static int rockchip_pd_power_on(struct generic_pm_domain *domain)
 		return dev_err_probe(pd->pmu->dev, ret,
 				     "Failed to enable supply\n");
 
+	/* A late ON or failed rollback still needs the supply until retry. */
 	ret = rockchip_pd_power(pd, true);
-	if (ret)
+	if (ret && !pd->on_pending)
 		rockchip_pd_regulator_disable(pd);
 
 	return ret;
@@ -954,6 +1077,11 @@ static int rockchip_pm_add_one_domain(struct rockchip_pmu *pmu,
 	else
 		pd->genpd.name = kbasename(node->full_name);
 
+	/* A lookup without a local supply can find a sibling domain's rail. */
+	pd->use_supply = pd_info->need_regulator;
+	if (pmu->info->track_power_on && pd->use_supply)
+		pd->use_supply = of_property_present(node, "domain-supply");
+
 	/*
 	 * power domain's needing a regulator should default to off, since
 	 * the regulator state is unknown at probe time. Also the regulator
@@ -967,14 +1095,15 @@ static int rockchip_pm_add_one_domain(struct rockchip_pmu *pmu,
 	 * rockchip_pm_power_off_subtree() switches the whole subtree off,
 	 * children first, once it is complete.
 	 */
-	pd->off_at_probe = pd->info->need_regulator ||
-			   (parent && parent->off_at_probe);
+	pd->off_at_probe = pd->use_supply || (parent && parent->off_at_probe);
 
 	pd->genpd.power_off = rockchip_pd_power_off;
 	pd->genpd.power_on = rockchip_pd_power_on;
 	pd->genpd.attach_dev = rockchip_pd_attach_dev;
 	pd->genpd.detach_dev = rockchip_pd_detach_dev;
-	pd->genpd.flags = GENPD_FLAG_PM_CLK | GENPD_FLAG_NO_STAY_ON;
+	pd->genpd.flags = GENPD_FLAG_PM_CLK;
+	if (!pd_info->keepon_startup)
+		pd->genpd.flags |= GENPD_FLAG_NO_STAY_ON;
 	if (pd_info->active_wakeup)
 		pd->genpd.flags |= GENPD_FLAG_ACTIVE_WAKEUP;
 
@@ -1108,6 +1237,9 @@ static int rockchip_pm_power_off_subtree(struct rockchip_pmu *pmu,
 		return 0;
 
 	ret = rockchip_pd_power(pd, false);
+	if (pmu->info->track_power_on && !pd->on_pending)
+		pd->off_at_probe = false;
+
 	if (ret)
 		dev_warn(pmu->dev, "failed to switch off %s at probe: %d\n",
 			 pd->genpd.name, ret);
@@ -1182,6 +1314,13 @@ static int rockchip_pm_domain_probe(struct platform_device *pdev)
 	mutex_init(&pmu->mutex);
 
 	pmu->info = pmu_info;
+
+	if (pmu_info->fw_status_offset) {
+		pmu->grf = syscon_regmap_lookup_by_phandle(np, "rockchip,grf");
+		if (IS_ERR(pmu->grf))
+			return dev_err_probe(dev, PTR_ERR(pmu->grf),
+					     "failed to get system GRF\n");
+	}
 
 	pmu->genpd_data.domains = pmu->domains;
 	pmu->genpd_data.num_domains = pmu_info->num_domains;
@@ -1425,6 +1564,22 @@ static const struct rockchip_domain_info rk3568_pm_domains[] = {
 	[RK3568_PD_PIPE]	= DOMAIN_RK3568("pipe", BIT(8), BIT(11), true, false),
 };
 
+static const struct rockchip_domain_info rk3572_pm_domains[] = {
+	[RK3572_PD_NVM1]	= DOMAIN_RK3572("nvm1",      0x0, BIT(4),  0,      BIT(3),  0x0, BIT(6),  0),
+	[RK3572_PD_DSMC]	= DOMAIN_RK3572("dsmc",      0x0, BIT(5),  BIT(5), 0,       0x0, BIT(7),  0),
+	[RK3572_PD_AUDIO]	= DOMAIN_RK3572("audio",     0x0, BIT(6),  0,      BIT(4),  0x0, BIT(8),  0),
+	[RK3572_PD_PHP]		= DOMAIN_RK3572("php",       0x0, BIT(7),  0,      BIT(5),  0x0, BIT(9),  BIT(28)),
+	[RK3572_PD_VDEC]	= DOMAIN_RK3572("vdec",      0x0, BIT(8),  0,      BIT(6),  0x0, BIT(10), 0),
+	[RK3572_PD_IMG]		= DOMAIN_RK3572_P("img",     0x0, BIT(9),  0,      BIT(7),  0x0, BIT(11), 0),
+	[RK3572_PD_VI]		= DOMAIN_RK3572("vi",        0x0, BIT(10), 0,      BIT(8),  0x0, BIT(12), 0),
+	[RK3572_PD_VENC]	= DOMAIN_RK3572("venc",      0x0, BIT(11), 0,      BIT(9),  0x0, BIT(13), 0),
+	[RK3572_PD_VOP]		= DOMAIN_RK3572_P("vop",     0x0, BIT(12), 0,      BIT(10), 0x0, BIT(14), BIT(23)),
+	[RK3572_PD_VOP_PRE]	= DOMAIN_RK3572_P("vop_pre", 0x0, BIT(13), 0,      BIT(11), 0x0, 0,       0),
+	[RK3572_PD_VO]		= DOMAIN_RK3572_P("vo",      0x0, BIT(14), 0,      BIT(12), 0x0, BIT(15), 0),
+	[RK3572_PD_NVM0]	= DOMAIN_RK3572("nvm0",      0x0, BIT(15), 0,      BIT(13), 0x4, BIT(0),  0),
+	[RK3572_PD_GPU]		= DOMAIN_RK3572_R("gpu",     0x4, BIT(2),  0,      BIT(15), 0x4, BIT(3),  BIT(29)),
+};
+
 static const struct rockchip_domain_info rk3576_pm_domains[] = {
 	[RK3576_PD_NPU]		= DOMAIN_RK3576_R("npu",  0x0, BIT(0),  BIT(0), 0,       0x0, 0,       0,       0,       0,    false),
 	[RK3576_PD_NVM]		= DOMAIN_RK3576("nvm",    0x0, BIT(6),  0,      BIT(6),  0x4, BIT(2),  BIT(18), BIT(2),  0,    false),
@@ -1648,6 +1803,25 @@ static const struct rockchip_pmu_info rk3568_pmu = {
 	.domain_info = rk3568_pm_domains,
 };
 
+static const struct rockchip_pmu_info rk3572_pmu = {
+	.pwr_offset = 0x210,
+	.status_offset = 0x230,
+	.chain_status_offset = 0x250,
+	.chain_status_inverted = true,
+	.mem_status_offset = 0x260,
+	.mem_pwr_offset = 0x300,
+	.req_offset = 0x110,
+	.idle_offset = 0x130,
+	.ack_offset = 0x120,
+	.repair_status_offset = 0x570,
+	.clk_ungate_offset = 0x150,
+	.fw_status_offset = 0x140,
+	.track_power_on = true,
+
+	.num_domains = ARRAY_SIZE(rk3572_pm_domains),
+	.domain_info = rk3572_pm_domains,
+};
+
 static const struct rockchip_pmu_info rk3576_pmu = {
 	.pwr_offset = 0x210,
 	.status_offset = 0x230,
@@ -1758,6 +1932,10 @@ static const struct of_device_id rockchip_pm_domain_dt_match[] = {
 	{
 		.compatible = "rockchip,rk3568-power-controller",
 		.data = (void *)&rk3568_pmu,
+	},
+	{
+		.compatible = "rockchip,rk3572-power-controller",
+		.data = (void *)&rk3572_pmu,
 	},
 	{
 		.compatible = "rockchip,rk3576-power-controller",
