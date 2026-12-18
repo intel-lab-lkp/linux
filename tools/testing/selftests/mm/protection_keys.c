@@ -70,9 +70,9 @@ noinline int read_ptr(int *ptr)
  */
 #if defined(__powerpc64__) || defined(__aarch64__)
 /* This way, both 4K and 64K alignment are maintained */
-__attribute__((__aligned__(65536)))
+__aligned(65536)
 #else
-__attribute__((__aligned__(PAGE_SIZE)))
+__aligned(PAGE_SIZE)
 #endif
 static void lots_o_noops_around_write(int *write_to_me)
 {

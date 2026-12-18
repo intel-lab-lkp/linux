@@ -7,6 +7,7 @@
 #include <sys/mman.h>
 #include <errno.h>
 #include <malloc.h>
+#include <linux/compiler.h>
 #include <linux/types.h>
 #include <linux/mman.h>
 #include <linux/memfd.h>
@@ -1641,7 +1642,7 @@ static void zeropfn_tests(void)
 	munmap(mmap_mem, mem_size);
 }
 
-int main(int __attribute__((unused)) argc, char *argv[])
+int main(int __maybe_unused argc, char *argv[])
 {
 	int shmid, fd, ret;
 	size_t mem_size, buf_size, i;
