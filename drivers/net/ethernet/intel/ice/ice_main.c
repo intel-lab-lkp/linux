@@ -4978,6 +4978,7 @@ int ice_init_dev(struct ice_pf *pf)
 
 	mutex_init(&pf->dplls.lock);
 	init_rwsem(&pf->dplls.health_notify_rwsem);
+	mutex_init(&pf->arfs_sync_lock);
 
 	ice_start_service_task(pf);
 
@@ -4989,6 +4990,7 @@ void ice_deinit_dev(struct ice_pf *pf)
 	ice_service_task_stop(pf);
 
 	mutex_destroy(&pf->dplls.lock);
+	mutex_destroy(&pf->arfs_sync_lock);
 
 	/* Service task is already stopped, so call reset directly. */
 	ice_reset(&pf->hw, ICE_RESET_PFR);

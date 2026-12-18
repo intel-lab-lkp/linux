@@ -340,21 +340,55 @@ To add a TCPv4 filter with a partial mask for a source IP subnet::
 NOTES:
 
 For each flow type, the programmed filters must all have the same matching
-input set. For example, issuing the following two commands is acceptable::
+input set when programmed into Flow Director. On devices with ACL support,
+a filter whose input set conflicts with the active Flow Director input set
+is instead offloaded to the ACL block, if ACL is available. This fallback
+is limited to the flow types the ACL block supports (tcp4, udp4, sctp4,
+ip4); conflicting filters of any other flow type still fail as described
+below. The ACL block does not honor rule ordering by ethtool location, so a
+filter offloaded to ACL is rejected if a packet could match both it and an
+existing Flow Director or ACL filter of the same flow type. Likewise, a
+Flow Director filter that overlaps an existing ACL filter of the same flow
+type is rejected. This check compares field values only and does not cover
+tunneled (e.g. VXLAN, GENEVE) packets, see below. It also does not consider
+flow-type ether Flow Director filters, which match IPv4 packets as well and
+take precedence over the forward-to-queue action of an ACL filter. In
+practice, it must match on at least one field that every such filter also
+matches on, with a different value. For example, issuing the following two
+commands is acceptable::
 
   # ethtool -U enp130s0 flow-type tcp4 src-ip 192.168.0.1 src-port 5300 action 7
   # ethtool -U enp130s0 flow-type tcp4 src-ip 192.168.0.5 src-port 55 action 10
 
-Issuing the next two commands, however, is not acceptable, since the first
-specifies src-ip and the second specifies dst-ip::
+The next two commands use different input sets, since the first specifies
+src-ip and the second specifies dst-ip::
 
   # ethtool -U enp130s0 flow-type tcp4 src-ip 192.168.0.1 src-port 5300 action 7
   # ethtool -U enp130s0 flow-type tcp4 dst-ip 192.168.0.5 src-port 55 action 10
 
-The second command will fail, and the driver reports "Failed to add filter.
-Flow director filters on each port must have the same input set". You may
-program multiple filters with the same fields, using different values, but on
-one port you may not program two tcp4 filters with different matching fields.
+On devices without ACL support (or when ACL is unavailable), the second
+command will fail, and the driver reports "Failed to add filter. Flow
+director filters on each port must have the same input set". With ACL, it
+is offloaded to the ACL block because the two filters cannot match the same
+packet (src-port differs). A second filter "tcp4 dst-ip 192.168.0.5
+src-port 5300" would be rejected even with ACL, because a packet from
+192.168.0.1:5300 to 192.168.0.5 matches both filters. Flex byte (user-def)
+filters cannot be offloaded to ACL and will fail with an error if they
+would require such offload. Filters offloaded to ACL do not have per-filter
+statistics and are not tunnel-aware: on a tunneled packet they match the
+outer IP addresses but the inner L4 ports, while Flow Director filters also
+match the inner headers when a UDP tunnel port is open. Such a packet may
+therefore match both an ACL and a Flow Director filter, and which action is
+applied does not depend on the ethtool location. When ADQ queue channels
+are configured, filters offloaded to ACL do not apply to traffic that a tc
+flower filter directs to a channel, and cannot direct traffic to a queue
+owned by a channel; ADQ channel mode cannot be enabled while such an ACL
+filter exists.
+
+Since aRFS (see below) programs Flow Director filters for its own
+steering, aRFS is suspended for a flow type for as long as an ACL filter of
+that flow type exists: otherwise an aRFS Flow Director queue action could
+override the ACL filter's queue action for a matching packet.
 
 Partial masks (matching on a subportion of a field) are supported only on
 devices with ACL support, and only for the src-ip and dst-ip fields of tcp4,
@@ -466,6 +500,12 @@ NOTES:
   and ntuple features can coexist, but you may encounter unexpected results if
   there's a conflict between aRFS and ntuple requests. See "Intel(R) Ethernet
   Flow Director" for additional information.
+- aRFS is suspended for a flow type (tcp4 or udp4) for as long as an ntuple
+  filter of that flow type is offloaded to the ACL block (see "Intel(R)
+  Ethernet Flow Director"), and any aRFS entries of that flow type already
+  in hardware are removed on a best-effort basis. If deleting an entry from
+  hardware fails, for example because the control ring is full, the old aRFS
+  rule may remain in hardware and keep overriding the ACL rule's queue action.
 
 To set up aRFS:
 

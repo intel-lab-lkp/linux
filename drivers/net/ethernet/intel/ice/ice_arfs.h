@@ -18,7 +18,9 @@ struct ice_arfs_entry {
 	u64 time_activated;	/* only valid for UDP flows */
 	u32 flow_id;
 	/* fltr_state = 0 - ICE_ARFS_INACTIVE:
-	 *	filter needs to be updated or programmed in HW.
+	 *	filter needs to be updated or programmed in HW. May still be
+	 *	programmed in HW with a stale queue if in_hw is set (e.g.
+	 *	after ice_rx_flow_steer() re-steers an ACTIVE entry).
 	 * fltr_state = 1 - ICE_ARFS_ACTIVE:
 	 *	filter is active and programmed in HW.
 	 * fltr_state = 2 - ICE_ARFS_TODEL:
@@ -26,6 +28,11 @@ struct ice_arfs_entry {
 	 *	the aRFS hash table.
 	 */
 	u8 fltr_state;
+	/* true if this entry is currently programmed in HW; set on a
+	 * successful add and cleared on a successful delete, independent of
+	 * fltr_state
+	 */
+	bool in_hw;
 };
 
 struct ice_arfs_entry_ptr {
@@ -53,6 +60,9 @@ void ice_rebuild_arfs(struct ice_pf *pf);
 bool
 ice_is_arfs_using_perfect_flow(struct ice_hw *hw,
 			       enum ice_fltr_ptype flow_type);
+void
+ice_arfs_flush_fltrs_by_flow_type(struct ice_pf *pf,
+				  enum ice_fltr_ptype flow_type);
 #else
 static inline void ice_clear_arfs(struct ice_vsi *vsi) { }
 static inline void ice_init_arfs(struct ice_vsi *vsi) { }
@@ -78,6 +88,12 @@ ice_is_arfs_using_perfect_flow(struct ice_hw __always_unused *hw,
 			       enum ice_fltr_ptype __always_unused flow_type)
 {
 	return false;
+}
+
+static inline void
+ice_arfs_flush_fltrs_by_flow_type(struct ice_pf __always_unused *pf,
+				  enum ice_fltr_ptype __always_unused flow_type)
+{
 }
 #endif /* CONFIG_RFS_ACCEL */
 #endif /* _ICE_ARFS_H_ */

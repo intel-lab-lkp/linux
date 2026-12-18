@@ -103,11 +103,18 @@ ice_arfs_update_active_fltr_cntrs(struct ice_vsi *vsi,
  * Loop through the delete list passed in and remove the rules from HW. After
  * each rule is deleted, disconnect and free the ice_arfs_entry because it is no
  * longer being referenced by the aRFS hash table.
+ *
+ * An entry that is ICE_ARFS_INACTIVE here was re-steered to a new queue by
+ * ice_rx_flow_steer() before this delete could run; its active counter was
+ * already decremented there, so do not decrement it again.
+ *
+ * Return: number of rules that could not be deleted from HW.
  */
-static void
+static unsigned int
 ice_arfs_del_flow_rules(struct ice_vsi *vsi, struct hlist_head *del_list_head)
 {
 	struct ice_arfs_entry *e;
+	unsigned int failed = 0;
 	struct hlist_node *n;
 	struct device *dev;
 
@@ -118,17 +125,24 @@ ice_arfs_del_flow_rules(struct ice_vsi *vsi, struct hlist_head *del_list_head)
 
 		result = ice_fdir_write_fltr(vsi->back, &e->fltr_info, false,
 					     false);
-		if (!result)
-			ice_arfs_update_active_fltr_cntrs(vsi, e, false);
-		else
+		if (!result) {
+			if (e->fltr_state != ICE_ARFS_INACTIVE)
+				ice_arfs_update_active_fltr_cntrs(vsi, e,
+								  false);
+			e->in_hw = false;
+		} else {
+			failed++;
 			dev_dbg(dev, "Unable to delete aRFS entry, err %d fltr_state %d fltr_id %d flow_id %d Q %d\n",
 				result, e->fltr_state, e->fltr_info.fltr_id,
 				e->flow_id, e->fltr_info.q_index);
+		}
 
 		/* The aRFS hash table is no longer referencing this entry */
 		hlist_del(&e->list_entry);
 		devm_kfree(dev, e);
 	}
+
+	return failed;
 }
 
 /**
@@ -156,15 +170,17 @@ ice_arfs_add_flow_rules(struct ice_vsi *vsi, struct hlist_head *add_list_head)
 		result = ice_fdir_write_fltr(vsi->back,
 					     &ep->arfs_entry->fltr_info, true,
 					     false);
-		if (!result)
+		if (!result) {
 			ice_arfs_update_active_fltr_cntrs(vsi, ep->arfs_entry,
 							  true);
-		else
+			ep->arfs_entry->in_hw = true;
+		} else {
 			dev_dbg(dev, "Unable to add aRFS entry, err %d fltr_state %d fltr_id %d flow_id %d Q %d\n",
 				result, ep->arfs_entry->fltr_state,
 				ep->arfs_entry->fltr_info.fltr_id,
 				ep->arfs_entry->flow_id,
 				ep->arfs_entry->fltr_info.q_index);
+		}
 
 		hlist_del(&ep->list_entry);
 		devm_kfree(dev, ep);
@@ -262,6 +278,11 @@ ice_arfs_update_flow_rules(struct ice_vsi *vsi, u16 idx,
 /**
  * ice_sync_arfs_fltrs - update all aRFS filters
  * @pf: board private structure
+ *
+ * Serialized against ice_arfs_flush_fltrs_by_flow_type() by
+ * pf->arfs_sync_lock, so that an entry this function is still adding to
+ * or removing from HW cannot be concurrently unlinked and freed by the
+ * flush.
  */
 void ice_sync_arfs_fltrs(struct ice_pf *pf)
 {
@@ -277,6 +298,8 @@ void ice_sync_arfs_fltrs(struct ice_pf *pf)
 	if (!ice_is_arfs_active(pf_vsi))
 		return;
 
+	mutex_lock(&pf->arfs_sync_lock);
+
 	spin_lock_bh(&pf_vsi->arfs_lock);
 	/* Once we process aRFS for the PF VSI get out */
 	for (i = 0; i < ICE_MAX_ARFS_LIST; i++)
@@ -289,6 +312,100 @@ void ice_sync_arfs_fltrs(struct ice_pf *pf)
 
 	/* use list of ice_arfs_entry_ptr(s) for add */
 	ice_arfs_add_flow_rules(pf_vsi, &tmp_add_list);
+
+	mutex_unlock(&pf->arfs_sync_lock);
+}
+
+/**
+ * ice_arfs_flush_fltrs_by_flow_type - remove aRFS entries of a flow type
+ * @pf: board private structure
+ * @flow_type: Flow Director flow type whose aRFS entries must be removed
+ *
+ * Called when the first ACL ntuple rule of flow_type is programmed while
+ * aRFS entries of that flow type are already active in HW. An aRFS Flow
+ * Director queue action would otherwise keep overriding the ACL rule's
+ * queue action for a matching packet, so remove the aRFS entries from HW
+ * and from the aRFS hash table instead of waiting for them to expire. New
+ * aRFS entries of this flow type are kept out by
+ * ice_arfs_is_perfect_flow_set() for as long as the ACL rule(s) exist.
+ *
+ * Must be called after hw->acl_fltr_cnt[flow_type] has been updated, so
+ * that an entry added concurrently by ice_rx_flow_steer() is either seen
+ * here or rejected by its re-check under arfs_lock.
+ *
+ * Serialized against ice_sync_arfs_fltrs() by pf->arfs_sync_lock: while
+ * held, no entry can be ICE_ARFS_ACTIVE or in_hw without also being
+ * reachable through vsi->arfs_fltr_list, so it is safe to delete and free
+ * entries here.
+ *
+ * Caller must hold hw->fdir_fltr_lock. Nothing is flushed once
+ * ICE_FLAG_FD_ENA is cleared: FDir teardown has then removed the FDir
+ * profiles, and the control VSI used to delete the entries may be in the
+ * middle of being released.
+ *
+ * The removal is best effort: if deleting an entry from HW fails, the
+ * entry is freed anyway and the old Flow Director rule may remain in HW.
+ * The active counter of an ICE_ARFS_ACTIVE entry is then kept, so the Flow
+ * Director input set of this flow type stays locked until NTUPLE is toggled
+ * or the device is reset. A re-steered (ICE_ARFS_INACTIVE) entry was
+ * already uncounted by ice_rx_flow_steer().
+ *
+ * Only tcp4/udp4/tcp6/udp6 are relevant: those are the only flow types aRFS
+ * supports.
+ */
+void
+ice_arfs_flush_fltrs_by_flow_type(struct ice_pf *pf,
+				  enum ice_fltr_ptype flow_type)
+{
+	HLIST_HEAD(tmp_del_list);
+	unsigned int failed;
+	struct ice_vsi *vsi;
+	unsigned int i;
+
+	lockdep_assert_held(&pf->hw.fdir_fltr_lock);
+
+	if (!test_bit(ICE_FLAG_FD_ENA, pf->flags))
+		return;
+
+	if (flow_type != ICE_FLTR_PTYPE_NONF_IPV4_TCP &&
+	    flow_type != ICE_FLTR_PTYPE_NONF_IPV4_UDP &&
+	    flow_type != ICE_FLTR_PTYPE_NONF_IPV6_TCP &&
+	    flow_type != ICE_FLTR_PTYPE_NONF_IPV6_UDP)
+		return;
+
+	vsi = ice_get_main_vsi(pf);
+	if (!vsi || !ice_is_arfs_active(vsi))
+		return;
+
+	mutex_lock(&pf->arfs_sync_lock);
+
+	spin_lock_bh(&vsi->arfs_lock);
+	for (i = 0; i < ICE_MAX_ARFS_LIST; i++) {
+		struct ice_arfs_entry *e;
+		struct hlist_node *n;
+
+		hlist_for_each_entry_safe(e, n, &vsi->arfs_fltr_list[i],
+					  list_entry) {
+			if (e->fltr_info.flow_type != flow_type)
+				continue;
+
+			hlist_del(&e->list_entry);
+			if (e->in_hw)
+				hlist_add_head(&e->list_entry, &tmp_del_list);
+			else
+				devm_kfree(ice_pf_to_dev(vsi->back), e);
+		}
+	}
+	spin_unlock_bh(&vsi->arfs_lock);
+
+	/* use list of ice_arfs_entry(s) for delete */
+	failed = ice_arfs_del_flow_rules(vsi, &tmp_del_list);
+	if (failed)
+		dev_warn(ice_pf_to_dev(pf),
+			 "Failed to delete %u aRFS Flow Director rule(s); they may keep overriding the ACL rule\n",
+			 failed);
+
+	mutex_unlock(&pf->arfs_sync_lock);
 }
 
 /**
@@ -356,27 +473,43 @@ ice_arfs_build_entry(struct ice_vsi *vsi, const struct flow_keys *fk,
  *
  * We only support perfect (4-tuple) filters for aRFS. This function allows aRFS
  * to check if perfect (4-tuple) flow rules are currently in place by Flow
- * Director.
+ * Director. Also report false when an ACL ntuple rule of the same flow type
+ * exists: aRFS is suspended for that flow type, so that its Flow Director
+ * queue action does not override the ACL rule's queue action.
+ *
+ * Return: true if aRFS may use a perfect flow for this protocol pair, false
+ * otherwise.
  */
 static bool
 ice_arfs_is_perfect_flow_set(struct ice_hw *hw, __be16 l3_proto, u8 l4_proto)
 {
 	unsigned long *perfect_fltr = hw->fdir_perfect_fltr;
+	enum ice_fltr_ptype flow_type;
+
+	if (l3_proto == htons(ETH_P_IP) && l4_proto == IPPROTO_UDP)
+		flow_type = ICE_FLTR_PTYPE_NONF_IPV4_UDP;
+	else if (l3_proto == htons(ETH_P_IP) && l4_proto == IPPROTO_TCP)
+		flow_type = ICE_FLTR_PTYPE_NONF_IPV4_TCP;
+	else if (l3_proto == htons(ETH_P_IPV6) && l4_proto == IPPROTO_UDP)
+		flow_type = ICE_FLTR_PTYPE_NONF_IPV6_UDP;
+	else if (l3_proto == htons(ETH_P_IPV6) && l4_proto == IPPROTO_TCP)
+		flow_type = ICE_FLTR_PTYPE_NONF_IPV6_TCP;
+	else
+		return false;
+
+	/* An ACL ntuple rule of this flow type takes precedence: an aRFS
+	 * Flow Director queue action would otherwise override the ACL
+	 * rule's queue action for a matching packet. acl_fltr_cnt is
+	 * written under hw->fdir_fltr_lock and read here without it.
+	 */
+	if (READ_ONCE(hw->acl_fltr_cnt[flow_type]))
+		return false;
 
 	/* advanced Flow Director disabled, perfect filters always supported */
 	if (!perfect_fltr)
 		return true;
 
-	if (l3_proto == htons(ETH_P_IP) && l4_proto == IPPROTO_UDP)
-		return test_bit(ICE_FLTR_PTYPE_NONF_IPV4_UDP, perfect_fltr);
-	else if (l3_proto == htons(ETH_P_IP) && l4_proto == IPPROTO_TCP)
-		return test_bit(ICE_FLTR_PTYPE_NONF_IPV4_TCP, perfect_fltr);
-	else if (l3_proto == htons(ETH_P_IPV6) && l4_proto == IPPROTO_UDP)
-		return test_bit(ICE_FLTR_PTYPE_NONF_IPV6_UDP, perfect_fltr);
-	else if (l3_proto == htons(ETH_P_IPV6) && l4_proto == IPPROTO_TCP)
-		return test_bit(ICE_FLTR_PTYPE_NONF_IPV6_TCP, perfect_fltr);
-
-	return false;
+	return test_bit(flow_type, perfect_fltr);
 }
 
 /**
@@ -477,7 +610,10 @@ ice_rx_flow_steer(struct net_device *netdev, const struct sk_buff *skb,
 	if (ip_proto != IPPROTO_TCP && ip_proto != IPPROTO_UDP)
 		return -EPROTONOSUPPORT;
 
-	/* only support 4-tuple filters for aRFS */
+	/* only support 4-tuple filters for aRFS. This lockless check is a
+	 * fast path; re-checked below under arfs_lock since an ACL ntuple
+	 * rule for this flow type can appear concurrently.
+	 */
 	if (!ice_arfs_is_perfect_flow_set(&pf->hw, n_proto, ip_proto))
 		return -EOPNOTSUPP;
 
@@ -485,6 +621,22 @@ ice_rx_flow_steer(struct net_device *netdev, const struct sk_buff *skb,
 	idx = skb_get_hash_raw(skb) & ICE_ARFS_LST_MASK;
 	/* search for entry in the bucket */
 	spin_lock_bh(&vsi->arfs_lock);
+
+	/* Re-check now that arfs_lock is held. The writer side
+	 * (ice_ntuple_update_cntrs() updating acl_fltr_cnt, followed by
+	 * ice_arfs_flush_fltrs_by_flow_type() taking and releasing this
+	 * same lock) and this acquire are ordered by the lock, so if the
+	 * fast-path check above raced with a concurrent ACL rule add whose
+	 * flush already ran (and found nothing to flush, because this
+	 * entry did not exist yet), this re-check is guaranteed to observe
+	 * the updated acl_fltr_cnt and refuse to add or reprogram an entry
+	 * for the now-blocked flow type.
+	 */
+	if (!ice_arfs_is_perfect_flow_set(&pf->hw, n_proto, ip_proto)) {
+		ret = -EOPNOTSUPP;
+		goto out;
+	}
+
 	hlist_for_each_entry(arfs_entry, &vsi->arfs_fltr_list[idx],
 			     list_entry) {
 		struct ice_ntuple_fltr *fltr_info;
@@ -643,6 +795,11 @@ int ice_set_cpu_rx_rmap(struct ice_vsi *vsi)
 /**
  * ice_remove_arfs - remove/clear all aRFS resources
  * @pf: device private structure
+ *
+ * Called without rtnl while the netdev may still be registered. Hold
+ * hw->fdir_fltr_lock so that ethtool ntuple paths, which read the aRFS
+ * state under the same lock (ice_arfs_flush_fltrs_by_flow_type(),
+ * ice_fdir_has_input_set_conflict()), cannot see it being freed.
  */
 void ice_remove_arfs(struct ice_pf *pf)
 {
@@ -652,7 +809,17 @@ void ice_remove_arfs(struct ice_pf *pf)
 	if (!pf_vsi)
 		return;
 
+	/* A failed devlink reinit destroyed the lock; the netdev is
+	 * unregistered then, so there are no concurrent readers.
+	 */
+	if (!test_bit(ICE_FLAG_FDIR_LOCK_INITED, pf->flags)) {
+		ice_clear_arfs(pf_vsi);
+		return;
+	}
+
+	mutex_lock(&pf->hw.fdir_fltr_lock);
 	ice_clear_arfs(pf_vsi);
+	mutex_unlock(&pf->hw.fdir_fltr_lock);
 }
 
 /**
@@ -667,6 +834,9 @@ void ice_rebuild_arfs(struct ice_pf *pf)
 	if (!pf_vsi)
 		return;
 
-	ice_remove_arfs(pf);
+	/* see ice_remove_arfs() */
+	mutex_lock(&pf->hw.fdir_fltr_lock);
+	ice_clear_arfs(pf_vsi);
 	ice_init_arfs(pf_vsi);
+	mutex_unlock(&pf->hw.fdir_fltr_lock);
 }
