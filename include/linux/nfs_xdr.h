@@ -1861,6 +1861,8 @@ struct nfs_rpc_ops {
 				int *);
 	int (*have_delegation)(struct inode *, fmode_t, int);
 	void (*return_delegation)(struct inode *);
+	bool (*hold_delegation)(struct inode *inode);
+	void (*return_held_delegation)(struct inode *inode, bool discard);
 	struct nfs_client *(*alloc_client) (const struct nfs_client_initdata *);
 	struct nfs_client *(*init_client) (struct nfs_client *,
 				const struct nfs_client_initdata *);

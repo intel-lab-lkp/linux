@@ -38,6 +38,8 @@ enum {
 	NFS_DELEGATION_REVOKED,
 	NFS_DELEGATION_TEST_EXPIRED,
 	NFS_DELEGATION_DELEGTIME,
+	NFS_DELEGATION_HELD,
+	NFS_DELEGATION_RETURN_OK,
 };
 
 int nfs_inode_set_delegation(struct inode *inode, const struct cred *cred,
@@ -47,6 +49,9 @@ void nfs_inode_reclaim_delegation(struct inode *inode, const struct cred *cred,
 				  fmode_t type, const nfs4_stateid *stateid,
 				  unsigned long pagemod_limit, u32 deleg_type);
 void nfs4_inode_return_delegation(struct inode *inode);
+bool nfs4_inode_hold_delegation(struct inode *inode);
+void nfs4_inode_return_held_delegation(struct inode *inode, bool discard);
+bool nfs4_delegation_held(struct inode *inode, const nfs4_stateid *stateid);
 void nfs4_inode_return_delegation_on_close(struct inode *inode);
 void nfs4_inode_set_return_delegation_on_close(struct inode *inode);
 int nfs_async_inode_return_delegation(struct inode *inode, const nfs4_stateid *stateid);

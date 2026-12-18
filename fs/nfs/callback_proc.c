@@ -90,6 +90,7 @@ __be32 nfs4_callback_recall(void *argp, void *resp,
 	struct cb_recallargs *args = argp;
 	struct inode *inode;
 	__be32 res;
+	int err;
 	
 	res = htonl(NFS4ERR_OP_NOT_IN_SESSION);
 	if (!cps->clp) /* Always set for v4.0. Set in cb_sequence for v4.1 */
@@ -107,8 +108,15 @@ __be32 nfs4_callback_recall(void *argp, void *resp,
 				&args->stateid, -ntohl(res));
 		goto out;
 	}
-	/* Set up a helper thread to actually return the delegation */
-	switch (nfs_async_inode_return_delegation(inode, &args->stateid)) {
+	/*
+	 * A held delegation is returned when its REMOVE or RENAME is done.
+	 * Otherwise, set up a helper thread to actually return it.
+	 */
+	if (nfs4_delegation_held(inode, &args->stateid))
+		err = 0;
+	else
+		err = nfs_async_inode_return_delegation(inode, &args->stateid);
+	switch (err) {
 	case 0:
 		res = 0;
 		break;
