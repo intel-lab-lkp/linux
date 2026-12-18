@@ -347,7 +347,7 @@ Example usage:
 * Count event id 0x1 for accesses to PCIE BAR or CXL HDM address range
   0x10000 to 0x100FF on socket 0's PCIE RC-1::
 
-    perf stat -a -e nvidia_pcie_tgt_pmu_0_rc_1/event=0x1,dst_addr_base=0x10000,dst_addr_mask=0xFFF00,dst_addr_en=0x1/
+    perf stat -a -e nvidia_pcie_tgt_pmu_0_rc_1/event=0x1,dst_addr_base=0x10000,dst_addr_mask=0xFFFFFFFFFFFFFF00,dst_addr_en=0x1/
 
 CPU Memory (CMEM) Latency PMU
 -----------------------------
