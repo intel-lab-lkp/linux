@@ -18,6 +18,20 @@ use crate::{
 /// [`include/linux/refcount.h`](srctree/include/linux/refcount.h).
 ///
 /// Wraps the kernel's C `refcount_t`.
+///
+/// # Examples
+///
+/// ```
+/// use kernel::sync::Refcount;
+///
+/// let value = Refcount::new(1);
+/// value.inc();
+/// value.inc();
+///
+/// value.dec();
+/// assert!(!value.dec_and_test());
+/// assert!(value.dec_and_test());
+/// ```
 #[repr(transparent)]
 pub struct Refcount(Opaque<bindings::refcount_t>);
 
@@ -43,6 +57,16 @@ impl Refcount {
     /// NOTE: Usage of this function is discouraged as it can circumvent the protections offered by
     /// `refcount.h`. If there is no way to achieve the result using APIs in `refcount.h`, then
     /// this function can be used. Otherwise consider adding a binding for the required API.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use kernel::sync::{atomic::Relaxed, Refcount};
+    ///
+    /// let value = Refcount::new(1);
+    /// value.inc();
+    /// assert_eq!(value.as_atomic().load(Relaxed), 2);
+    /// ```
     #[inline]
     pub fn as_atomic(&self) -> &Atomic<i32> {
         let ptr = self.0.get().cast();
@@ -53,6 +77,16 @@ impl Refcount {
     }
 
     /// Set a refcount's value.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use kernel::sync::Refcount;
+    ///
+    /// let value = Refcount::new(0);
+    /// value.set(1);
+    /// assert!(value.dec_and_test());
+    /// ```
     #[inline]
     pub fn set(&self, value: i32) {
         // SAFETY: `self.as_ptr()` is valid.
