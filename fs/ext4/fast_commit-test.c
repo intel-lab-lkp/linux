@@ -975,7 +975,6 @@ static int fast_commit_test_init(struct kunit *test)
 	/* Mock journal, running transaction, and handle setup */
 	rwlock_init(&ctx->journal.j_state_lock);
 	spin_lock_init(&ctx->journal.j_list_lock);
-	mutex_init(&ctx->journal.j_barrier);
 	lockdep_init_map(&ctx->journal.j_trans_commit_map, "jbd2_handle",
 			 &fc_test_commit_key, 0);
 	init_waitqueue_head(&ctx->journal.j_wait_transaction_locked);

@@ -375,10 +375,10 @@ repeat:
 	 * we allow reserved handles to proceed because otherwise commit could
 	 * deadlock on page writeback not being able to complete.
 	 */
-	if (!handle->h_reserved && journal->j_barrier_count) {
+	if (!handle->h_reserved && journal->j_blocked) {
 		read_unlock(&journal->j_state_lock);
 		wait_event(journal->j_wait_transaction_locked,
-				journal->j_barrier_count == 0);
+				!READ_ONCE(journal->j_blocked));
 		goto repeat;
 	}
 
@@ -388,7 +388,7 @@ repeat:
 			goto alloc_transaction;
 		write_lock(&journal->j_state_lock);
 		if (!journal->j_running_transaction &&
-		    (handle->h_reserved || !journal->j_barrier_count)) {
+		    (handle->h_reserved || !journal->j_blocked)) {
 			jbd2_get_transaction(journal, new_transaction);
 			new_transaction = NULL;
 		}
@@ -859,10 +859,17 @@ void jbd2_journal_wait_updates(journal_t *journal)
  */
 void jbd2_journal_lock_updates(journal_t *journal)
 {
+	might_sleep();
 	jbd2_might_wait_for_commit(journal);
 
 	write_lock(&journal->j_state_lock);
-	++journal->j_barrier_count;
+	while (journal->j_blocked) {
+		write_unlock(&journal->j_state_lock);
+		wait_event(journal->j_wait_transaction_locked,
+			   !READ_ONCE(journal->j_blocked));
+		write_lock(&journal->j_state_lock);
+	}
+	WRITE_ONCE(journal->j_blocked, true);
 
 	/* Wait until there are no reserved handles */
 	if (atomic_read(&journal->j_reserved_credits)) {
@@ -876,14 +883,6 @@ void jbd2_journal_lock_updates(journal_t *journal)
 	jbd2_journal_wait_updates(journal);
 
 	write_unlock(&journal->j_state_lock);
-
-	/*
-	 * We have now established a barrier against other normal updates, but
-	 * we also need to barrier against other jbd2_journal_lock_updates() calls
-	 * to make sure that we serialise special journal-locked operations
-	 * too.
-	 */
-	mutex_lock(&journal->j_barrier);
 }
 
 /**
@@ -894,13 +893,11 @@ void jbd2_journal_lock_updates(journal_t *journal)
  *
  * Should be called without the journal lock held.
  */
-void jbd2_journal_unlock_updates (journal_t *journal)
+void jbd2_journal_unlock_updates(journal_t *journal)
 {
-	J_ASSERT(journal->j_barrier_count != 0);
-
-	mutex_unlock(&journal->j_barrier);
 	write_lock(&journal->j_state_lock);
-	--journal->j_barrier_count;
+	J_ASSERT(journal->j_blocked);
+	WRITE_ONCE(journal->j_blocked, false);
 	write_unlock(&journal->j_state_lock);
 	wake_up_all(&journal->j_wait_transaction_locked);
 }

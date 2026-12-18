@@ -799,17 +799,12 @@ struct journal_s
 	rwlock_t		j_state_lock ____cacheline_aligned_in_smp;
 
 	/**
-	 * @j_barrier_count:
+	 * @j_blocked:
 	 *
-	 * Number of processes waiting to create a barrier lock [j_state_lock,
+	 * Is the journal blocked by a transaction barrier? [j_state_lock,
 	 * no lock for quick racy checks]
 	 */
-	int			j_barrier_count;
-
-	/**
-	 * @j_barrier: The barrier lock itself.
-	 */
-	struct mutex		j_barrier;
+	bool			j_blocked;
 
 	/**
 	 * @j_running_transaction:
