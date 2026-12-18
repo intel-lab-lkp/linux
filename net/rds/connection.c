@@ -152,6 +152,7 @@ static void __rds_conn_path_init(struct rds_connection *conn,
 	atomic_set(&cp->cp_state, RDS_CONN_DOWN);
 	cp->cp_send_gen = 0;
 	cp->cp_reconnect_jiffies = 0;
+	atomic_set(&cp->cp_rdma_map_pending, 0);
 	cp->cp_conn->c_proposed_version = RDS_PROTOCOL_VERSION;
 	INIT_DELAYED_WORK(&cp->cp_send_w, rds_send_worker);
 	INIT_DELAYED_WORK(&cp->cp_recv_w, rds_recv_worker);
@@ -436,6 +437,12 @@ void rds_conn_shutdown(struct rds_conn_path *cp)
 			   !test_and_set_bit_lock(RDS_IN_XMIT, &cp->cp_flags));
 		wait_event(cp->cp_waitq,
 			   !test_and_set_bit(RDS_RECV_REFILL, &cp->cp_flags));
+		/* The path is not up now, so no new RDMA map request will
+		 * use the QP.  Wait for the ones still using it before the
+		 * transport frees it; see __rds_rdma_map().
+		 */
+		wait_event(cp->cp_waitq,
+			   !atomic_read(&cp->cp_rdma_map_pending));
 
 		conn->c_trans->conn_path_shutdown(cp);
 		rds_conn_path_reset(cp);
