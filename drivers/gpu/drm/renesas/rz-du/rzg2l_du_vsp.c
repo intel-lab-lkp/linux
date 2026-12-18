@@ -75,16 +75,16 @@ struct drm_plane *rzg2l_du_vsp_get_drm_plane(struct rzg2l_du_crtc *crtc,
 					     unsigned int pipe_index)
 {
 	struct rzg2l_du_device *rcdu = crtc->vsp->dev;
-	struct drm_plane *plane = NULL;
+	struct drm_plane *plane;
 
 	drm_for_each_plane(plane, &rcdu->ddev) {
 		struct rzg2l_du_vsp_plane *vsp_plane = to_rzg2l_vsp_plane(plane);
 
 		if (vsp_plane->index == pipe_index)
-			break;
+			return plane;
 	}
 
-	return plane ? plane : ERR_PTR(-EINVAL);
+	return ERR_PTR(-EINVAL);
 }
 
 static const u32 rzg2l_du_vsp_formats[] = {
