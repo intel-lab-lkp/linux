@@ -2,6 +2,7 @@
 #include <linux/cleanup.h>
 #include <linux/configfs.h>
 #include <linux/mutex.h>
+#include <linux/rcupdate.h>
 #include <linux/slab.h>
 #include <linux/string.h>
 
@@ -1166,14 +1167,130 @@ static ssize_t connector_supported_colorspaces_show(struct config_item *item, ch
 	return sprintf(page, "%u\n", colorspaces);
 }
 
+static ssize_t connector_edid_enabled_show(struct config_item *item, char *page)
+{
+	struct vkms_configfs_connector *connector;
+	bool enabled;
+
+	connector = connector_item_to_vkms_configfs_connector(item);
+
+	scoped_guard(mutex, &connector->dev->config->lock)
+		enabled = vkms_config_connector_get_edid_enabled(connector->config);
+
+	return sprintf(page, "%d\n", enabled);
+}
+
+static ssize_t connector_edid_enabled_store(struct config_item *item,
+					    const char *page, size_t count)
+{
+	struct vkms_configfs_connector *connector;
+	struct vkms_config_connector *connector_cfg;
+	struct vkms_device *vkmsdev;
+	bool enabled;
+	bool trigger_hotplug;
+
+	connector = connector_item_to_vkms_configfs_connector(item);
+	connector_cfg = connector->config;
+
+	if (kstrtobool(page, &enabled))
+		return -EINVAL;
+
+	scoped_guard(mutex, &connector->dev->config->dev_lock) {
+		scoped_guard(mutex, &connector->dev->config->lock) {
+			vkms_config_connector_set_edid_enabled(connector_cfg, enabled);
+
+			trigger_hotplug = connector->dev->enabled &&
+				vkms_config_connector_get_status(connector_cfg) !=
+				connector_status_disconnected;
+			vkmsdev = connector->dev->config->dev;
+		}
+
+		if (trigger_hotplug) {
+			if (!vkmsdev)
+				return -ENODEV;
+
+			vkms_trigger_connector_hotplug(vkmsdev);
+		}
+	}
+
+	return count;
+}
+
+static ssize_t connector_edid_show(struct config_item *item, char *page)
+{
+	struct vkms_configfs_connector *connector;
+	ssize_t ret = 0;
+
+	connector = connector_item_to_vkms_configfs_connector(item);
+
+	scoped_guard(mutex, &connector->dev->config->lock)
+	{
+		struct vkms_config_edid *edid;
+		size_t copy_len;
+
+		/*
+		 * Pin the EDID blob while copying it to the userspace page;
+		 * the reference keeps the data alive even if it is replaced
+		 * concurrently.
+		 */
+		edid = vkms_config_connector_get_edid(connector->config);
+		if (edid && edid->edid_len > 0) {
+			copy_len = min_t(size_t, edid->edid_len, PAGE_SIZE);
+			memcpy(page, edid->edid, copy_len);
+			ret = copy_len;
+		}
+		vkms_config_edid_put(edid);
+	}
+
+	return ret;
+}
+
+static ssize_t connector_edid_store(struct config_item *item,
+				    const char *page, size_t count)
+{
+	struct vkms_configfs_connector *connector;
+	struct vkms_device *vkmsdev;
+	bool trigger_hotplug = false;
+	int ret;
+
+	connector = connector_item_to_vkms_configfs_connector(item);
+
+	scoped_guard(mutex, &connector->dev->config->dev_lock)
+	{
+		scoped_guard(mutex, &connector->dev->config->lock) {
+			ret = vkms_config_connector_set_edid(connector->config, page, count);
+			if (ret)
+				return ret;
+
+			trigger_hotplug = connector->dev->enabled &&
+					  vkms_config_connector_get_status(connector->config) !=
+					  connector_status_disconnected;
+			vkmsdev = connector->dev->config->dev;
+		}
+
+		if (trigger_hotplug) {
+			if (!vkmsdev)
+				return -ENODEV;
+
+			vkms_trigger_connector_hotplug(vkmsdev);
+		}
+	}
+
+	return count;
+}
+
 CONFIGFS_ATTR(connector_, status);
 CONFIGFS_ATTR(connector_, type);
 CONFIGFS_ATTR_RO(connector_, supported_colorspaces);
+CONFIGFS_ATTR(connector_, edid_enabled);
+CONFIGFS_ATTR(connector_, edid);
 
 static struct configfs_attribute *connector_item_attrs[] = {
 	&connector_attr_status,
 	&connector_attr_type,
 	&connector_attr_supported_colorspaces,
+	&connector_attr_edid_enabled,
+	&connector_attr_edid,
 	NULL,
 };
 
