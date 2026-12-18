@@ -50,8 +50,10 @@
  */
 #define PIPE_MIN_DEF_BUFFERS 2
 
-/* The pages of a write(). */
+/* The pages of a write(). With the pipe locked we don't do direct reclaim. */
 #define PIPE_PAGE_GFP		(GFP_HIGHUSER | __GFP_ACCOUNT)
+#define PIPE_PAGE_GFP_NOWAIT	((PIPE_PAGE_GFP & ~__GFP_DIRECT_RECLAIM) | \
+				 __GFP_NOWARN)
 
 /*
  * The max size that a non-root user is allowed to grow the pipe. Can
@@ -215,10 +217,9 @@ static bool anon_pipe_prealloc_push(struct anon_pipe_prealloc *prealloc,
 
 /*
  * Top up the pipe's own pool, then take pipe->mutex and return with it held.
- * The shortfall is allocated outside the lock; the push and the caller's write
- * then run under a single lock acquisition, avoiding a separate prefill
- * lock/unlock cycle. anon_pipe_get_page() drains the pool instead of allocating
- * under the lock.
+ * With the pipe locked a write takes its pages from the pool first so this is
+ * where we allocate them, before the lock is taken. What the pool is missing
+ * then is allocated with the pipe locked, without sleeping.
  */
 static void anon_pipe_prefill_and_lock(struct pipe_inode_info *pipe, size_t len)
 {
@@ -277,19 +278,6 @@ static void anon_pipe_trim_and_unlock(struct pipe_inode_info *pipe)
 
 	while (nexcess)
 		put_page(excess[--nexcess]);
-}
-
-static struct page *anon_pipe_get_page(struct pipe_inode_info *pipe)
-{
-	struct page *page;
-
-	/* Drain the prealloc pool before allocating. Called with mutex held. */
-	page = anon_pipe_prealloc_pop(&pipe->prealloc);
-	if (page)
-		return page;
-
-	/* FWIW: This is called with pipe->mutex held */
-	return alloc_page(PIPE_PAGE_GFP);
 }
 
 static void anon_pipe_put_page(struct pipe_inode_info *pipe,
@@ -1242,10 +1230,10 @@ static bool anon_pipe_add_merge(struct pipe_inode_info *pipe, struct file *filp,
 /*
  * Add what @pipe has space for under this lock hold. The first @merge bytes go
  * to @mbuf, the last buffer, and the rest into pages of the pool. If the pool
- * runs out we allocate the pages here. We copy with page faults disabled and no
- * one sees the new buffers before the head is stored at the end. Returns false
- * if the memory needs a page fault or a page can't be had. Nothing went in
- * then.
+ * runs out we allocate the pages here, without sleeping. We copy with page
+ * faults disabled and no one sees the new buffers before the head is stored at
+ * the end. Returns false if the memory needs a page fault or a page can't be
+ * had without sleeping. Nothing went in then.
  */
 static __always_inline bool anon_pipe_write_locked(struct pipe_write_state *wr,
 						   struct pipe_buffer *mbuf,
@@ -1265,10 +1253,20 @@ static __always_inline bool anon_pipe_write_locked(struct pipe_write_state *wr,
 	}
 	while (iov_iter_count(from) &&
 	       !pipe_full(head, pipe->tail, pipe->max_usage)) {
-		struct page *page = anon_pipe_get_page(pipe);
+		struct page *page = anon_pipe_prealloc_pop(&pipe->prealloc);
 
-		if (unlikely(!page))
-			goto undo;
+		if (unlikely(!page)) {
+			/*
+			 * The pool is empty. Allocate with the pipe lock held
+			 * but don't sleep for it, like xas_alloc() does with
+			 * the xa_lock held. If that fails the write goes on
+			 * by reservation where it may sleep for the memory,
+			 * like xas_nomem() does once the lock is dropped.
+			 */
+			page = alloc_page(PIPE_PAGE_GFP_NOWAIT);
+			if (unlikely(!page))
+				goto undo;
+		}
 		len = min_t(size_t, PAGE_SIZE, iov_iter_count(from));
 		copied = copy_folio_from_iter_atomic(page_folio(page), 0,
 						     len, from);
@@ -1427,7 +1425,8 @@ static bool anon_pipe_write_commit(struct pipe_write_state *wr,
  * The write goes on without the pipe lock. We reserve the slots that the rest
  * needs, copy into our own pages and add them in one go, the first @merge bytes
  * to the last buffer if it still takes them. We do that for memory that needs a
- * page fault, after anon_pipe_write_locked() put nothing in.
+ * page fault and for pages that can't be had without sleeping, after
+ * anon_pipe_write_locked() put nothing in.
  */
 static noinline int anon_pipe_write_unlocked(struct pipe_write_state *wr,
 					     size_t merge)
