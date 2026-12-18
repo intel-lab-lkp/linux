@@ -641,7 +641,7 @@ static int mp29502_probe(struct i2c_client *client)
 }
 
 static const struct i2c_device_id mp29502_id[] = {
-	{ .name = "mp29502", .driver_data = 0 },
+	{ .name = "mp29502" },
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, mp29502_id);
