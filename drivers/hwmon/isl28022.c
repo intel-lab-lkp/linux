@@ -490,6 +490,7 @@ static struct i2c_driver isl28022_driver = {
 	.class		= I2C_CLASS_HWMON,
 	.driver = {
 		.name	= "isl28022",
+		.of_match_table = isl28022_of_match,
 	},
 	.probe	= isl28022_probe,
 	.id_table	= isl28022_ids,
