@@ -50,7 +50,8 @@
 #include <linux/dma-fence.h>
 
 static void drm_suballoc_remove_locked(struct drm_suballoc *sa);
-static void drm_suballoc_try_free(struct drm_suballoc_manager *sa_manager);
+static void drm_suballoc_try_free(struct drm_suballoc_manager *sa_manager,
+				  size_t start, size_t size);
 
 /**
  * drm_suballoc_manager_init() - Initialise the drm_suballoc_manager
@@ -101,7 +102,7 @@ void drm_suballoc_manager_fini(struct drm_suballoc_manager *sa_manager)
 
 	if (!list_empty(&sa_manager->olist)) {
 		sa_manager->hole = &sa_manager->olist;
-		drm_suballoc_try_free(sa_manager);
+		drm_suballoc_try_free(sa_manager, 0, sa_manager->size);
 		if (!list_empty(&sa_manager->olist))
 			DRM_ERROR("sa_manager is not empty, clearing anyway\n");
 	}
@@ -126,7 +127,8 @@ static void drm_suballoc_remove_locked(struct drm_suballoc *sa)
 	kfree(sa);
 }
 
-static void drm_suballoc_try_free(struct drm_suballoc_manager *sa_manager)
+static void drm_suballoc_try_free(struct drm_suballoc_manager *sa_manager,
+				  size_t start, size_t size)
 {
 	struct drm_suballoc *sa, *tmp;
 
@@ -135,6 +137,10 @@ static void drm_suballoc_try_free(struct drm_suballoc_manager *sa_manager)
 
 	sa = list_entry(sa_manager->hole->next, struct drm_suballoc, olist);
 	list_for_each_entry_safe_from(sa, tmp, &sa_manager->olist, olist) {
+		/* Leave later entries for the next request once this one fits. */
+		if (sa->soffset >= start && sa->soffset - start >= size)
+			return;
+
 		if (!sa->fence || !dma_fence_is_signaled(sa->fence))
 			return;
 
@@ -364,7 +370,9 @@ int drm_suballoc_insert(struct drm_suballoc_manager *sa_manager,
 			tries[i] = 0;
 
 		do {
-			drm_suballoc_try_free(sa_manager);
+			size_t start = round_up(drm_suballoc_hole_soffset(sa_manager), align);
+
+			drm_suballoc_try_free(sa_manager, start, size);
 
 			if (drm_suballoc_try_alloc(sa_manager, sa,
 						   size, align)) {
