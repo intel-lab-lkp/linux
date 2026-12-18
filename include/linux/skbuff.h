@@ -4391,6 +4391,36 @@ skb_pointer_if_linear(const struct sk_buff *skb, int offset, int len)
 }
 
 /**
+ * skb_peek_linear_obj - access a fixed-size object at the start of an skb
+ * @skb: socket buffer to inspect
+ * @obj: object type or expression, as in ``hdr = skb_peek_linear_obj(skb, *hdr)``
+ *
+ * This does not pull or copy data. Use skb_header_pointer() or
+ * pskb_may_pull() if the object can span fragments and must be accepted.
+ * As with skb->data, callers must ensure proper alignment and reload the
+ * pointer after operations that may move the data.
+ *
+ * Return: A pointer to @obj, or %NULL if it does not fit in the linear
+ * part of @skb.
+ */
+#define skb_peek_linear_obj(skb, obj) \
+	((typeof(obj) *)skb_pointer_if_linear((skb), 0, sizeof(obj)))
+
+/**
+ * skb_pull_linear_obj - pull a fixed-size object from the start of an skb
+ * @skb: socket buffer to pull from
+ * @obj: object type or expression, as in ``hdr = skb_pull_linear_obj(skb, *hdr)``
+ *
+ * Like skb_peek_linear_obj(), but advance the data pointer past the object
+ * on success. A subsequent push may overwrite the returned object.
+ *
+ * Return: A pointer to the original object, or %NULL without changing
+ * @skb if the object does not fit in the linear data.
+ */
+#define skb_pull_linear_obj(skb, obj) \
+	((typeof(obj) *)skb_pull_data((skb), sizeof(obj)))
+
+/**
  *	skb_needs_linearize - check if we need to linearize a given skb
  *			      depending on the given device features.
  *	@skb: socket buffer to check
