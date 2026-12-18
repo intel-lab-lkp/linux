@@ -89,6 +89,15 @@ static inline void amdgpu_vram_mgr_set_cleared(struct ttm_resource *res)
 	ares->flags |= GPU_BUDDY_CLEARED;
 }
 
+static inline void amdgpu_vram_mgr_free_dirty_ranges(struct ttm_resource *res)
+{
+	struct amdgpu_vram_mgr_resource *ares = to_amdgpu_vram_mgr_resource(res);
+	struct gpu_buddy_block *block;
+
+	list_for_each_entry(block, &ares->blocks, link)
+		gpu_buddy_block_free_dirty_ranges(block);
+}
+
 int amdgpu_vram_mgr_query_address_block_info(struct amdgpu_vram_mgr *mgr,
 		uint64_t address, struct amdgpu_vram_block_info *info);
 
