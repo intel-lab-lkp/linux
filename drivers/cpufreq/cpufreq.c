@@ -21,6 +21,7 @@
 #include <linux/device.h>
 #include <linux/init.h>
 #include <linux/kernel_stat.h>
+#include <linux/lockdep.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/pm_qos.h>
@@ -1247,6 +1248,8 @@ static void cpufreq_policy_put_kobj(struct cpufreq_policy *policy)
 
 static struct cpufreq_policy *cpufreq_policy_alloc(unsigned int cpu)
 {
+	static struct lock_class_key min_freq_notifiers_key;
+	static struct lock_class_key max_freq_notifiers_key;
 	struct cpufreq_policy *policy;
 	struct device *dev = get_cpu_device(cpu);
 	int ret;
@@ -1284,6 +1287,10 @@ static struct cpufreq_policy *cpufreq_policy_alloc(unsigned int cpu)
 	}
 
 	freq_constraints_init(&policy->constraints);
+	lockdep_set_class(&policy->constraints.min_freq_notifiers.rwsem,
+			  &min_freq_notifiers_key);
+	lockdep_set_class(&policy->constraints.max_freq_notifiers.rwsem,
+			  &max_freq_notifiers_key);
 
 	policy->nb_min.notifier_call = cpufreq_notifier_min;
 	policy->nb_max.notifier_call = cpufreq_notifier_max;
