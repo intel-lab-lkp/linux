@@ -4355,6 +4355,10 @@ an error.
    x2APIC MSR accesses cannot be filtered (KVM silently ignores filters that
    cover any x2APIC MSRs).
 
+   MSR_IA32_TSC_DEADLINE accesses cannot be filtered if the local APIC is
+   emulated in-kernel and TSC deadline mode is advertised to the guest (KVM
+   may or may not honor such filters).
+
 Note, invoking this ioctl while a vCPU is running is inherently racy.  However,
 KVM does guarantee that vCPUs will see either the previous filter or the new
 filter, e.g. MSRs with identical settings in both the old and new filter will
