@@ -3773,6 +3773,56 @@ int intel_dp_compute_min_hblank(struct intel_crtc_state *crtc_state,
 	return 0;
 }
 
+/*
+ * The first commit after taking over from the firmware must not fail just
+ * because the requested panel mode needs more pipes than the firmware
+ * configuration uses for the panel, eg. a high refresh rate mode needing a
+ * joiner while the next pipe drives another output. The client doing that
+ * commit (eg. fbdev) picks its modes and CRTCs without knowing anything about
+ * pipe joining. The firmware configuration is known to work, so for that
+ * commit keep the fixed mode the firmware is using if the requested one would
+ * need more pipes. Later commits are up to userspace to get right.
+ */
+static void intel_edp_handover_fixed_mode(struct intel_atomic_state *state,
+					  struct intel_crtc_state *crtc_state,
+					  struct intel_connector *connector)
+{
+	struct intel_display *display = to_intel_display(state);
+	struct drm_display_mode *adjusted_mode = &crtc_state->hw.adjusted_mode;
+	const struct drm_display_mode *fixed_mode, *fw_mode;
+	const struct drm_connector_state *old_conn_state;
+	const struct intel_crtc_state *old_crtc_state;
+	int fw_pipes;
+
+	/* only while the panel is still running the firmware configuration */
+	old_conn_state = drm_atomic_get_old_connector_state(&state->base,
+							    &connector->base);
+	if (!old_conn_state || !old_conn_state->crtc)
+		return;
+
+	old_crtc_state = intel_atomic_get_old_crtc_state(state,
+							 to_intel_crtc(old_conn_state->crtc));
+	if (!old_crtc_state || !old_crtc_state->inherited ||
+	    !old_crtc_state->hw.active)
+		return;
+
+	fixed_mode = intel_panel_fixed_mode(connector, adjusted_mode);
+	fw_mode = intel_panel_fixed_mode(connector, &old_crtc_state->hw.adjusted_mode);
+	fw_pipes = intel_crtc_num_joined_pipes(old_crtc_state);
+
+	if (!fixed_mode || !fw_mode ||
+	    fixed_mode->clock <= display->cdclk.max_dotclk_freq * fw_pipes)
+		return;
+
+	drm_dbg_kms(display->drm,
+		    "[CONNECTOR:%d:%s] handover: %d Hz fixed mode needs more than the firmware's %d pipe(s), keeping "
+		    DRM_MODE_FMT "\n",
+		    connector->base.base.id, connector->base.name,
+		    drm_mode_vrefresh(fixed_mode), fw_pipes, DRM_MODE_ARG(fw_mode));
+
+	drm_mode_copy(adjusted_mode, fw_mode);
+}
+
 int
 intel_dp_compute_config(struct intel_atomic_state *state,
 			struct intel_encoder *encoder,
@@ -3786,6 +3836,8 @@ intel_dp_compute_config(struct intel_atomic_state *state,
 	int ret = 0, link_bpp_x16;
 
 	if (intel_dp_is_edp(intel_dp)) {
+		intel_edp_handover_fixed_mode(state, pipe_config, connector);
+
 		ret = intel_panel_compute_config(state, pipe_config, connector);
 		if (ret)
 			return ret;
