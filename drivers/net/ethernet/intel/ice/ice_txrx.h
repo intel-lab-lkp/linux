@@ -230,6 +230,7 @@ struct ice_pkt_ctx {
 #define ICE_TX_ITR	ICE_IDX_ITR1
 #define ICE_ITR_8K	124
 #define ICE_ITR_20K	50
+#define ICE_ITR_40K	24
 #define ICE_ITR_MAX	8160 /* 0x1FE0 */
 #define ICE_DFLT_TX_ITR	ICE_ITR_20K
 #define ICE_DFLT_RX_ITR	ICE_ITR_20K

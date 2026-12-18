@@ -104,6 +104,9 @@ Parameters
         one port capacity at cost of the another. User needs to disable
         local forwarding on one of the ports in order have increased capacity
         on the ``prioritized`` port.
+   * - ``misc_interrupt_rate``
+     - runtime
+     - Set the misc interrupt rate.  The range is from 24 to 124 us
 
 Info versions
 =============
