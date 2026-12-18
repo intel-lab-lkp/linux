@@ -235,7 +235,7 @@ static int mmu_l1_map(struct isp_mmu *mmu, phys_addr_t l1_pt,
 		      phys_addr_t phys)
 {
 	phys_addr_t l2_pt;
-	unsigned int ptr, l1_aligned;
+	unsigned int ptr, l1_aligned, l2_start;
 	unsigned int idx;
 	unsigned int l2_pte;
 	int ret;
@@ -273,6 +273,7 @@ static int mmu_l1_map(struct isp_mmu *mmu, phys_addr_t l1_pt,
 		l2_pt = isp_pte_to_pgaddr(mmu, l2_pte);
 
 		l1_aligned = (ptr & ISP_PAGE_MASK) + (1U << ISP_L1PT_OFFSET);
+		l2_start = ptr;
 
 		if (l1_aligned < end) {
 			ret = mmu_l2_map(mmu, l1_pt, idx,
@@ -290,7 +291,7 @@ static int mmu_l1_map(struct isp_mmu *mmu, phys_addr_t l1_pt,
 			dev_err(atomisp_dev, "setup mapping in L2PT fail.\n");
 
 			/* free all mapped pages */
-			free_mmu_map(mmu, start, ptr);
+			free_mmu_map(mmu, start, l2_start);
 
 			return -EINVAL;
 		}
@@ -463,13 +464,13 @@ static void mmu_unmap(struct isp_mmu *mmu, unsigned int isp_virt,
 static void free_mmu_map(struct isp_mmu *mmu, unsigned int start_isp_virt,
 			 unsigned int end_isp_virt)
 {
-	unsigned int pgnr;
 	unsigned int start, end;
 
 	start = (start_isp_virt) & ISP_PAGE_MASK;
 	end = (end_isp_virt) & ISP_PAGE_MASK;
-	pgnr = (end - start) >> ISP_PAGE_OFFSET;
-	mmu_unmap(mmu, start, pgnr);
+	if (start == end)
+		return;
+	mmu_l1_unmap(mmu, isp_pte_to_pgaddr(mmu, mmu->l1_pte), start, end);
 }
 
 int isp_mmu_map(struct isp_mmu *mmu, unsigned int isp_virt,
