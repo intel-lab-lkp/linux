@@ -148,6 +148,7 @@
 			operating-points-v2 = <&cpu0_opp_table>;
 			power-domains = <&apc_cprh 0>;
 			power-domain-names = "perf";
+			qcom,freq-domain = <&cpufreq_hw 0>;
 
 			l2_0: l2-cache {
 				compatible = "cache";
@@ -167,6 +168,7 @@
 			operating-points-v2 = <&cpu0_opp_table>;
 			power-domains = <&apc_cprh 0>;
 			power-domain-names = "perf";
+			qcom,freq-domain = <&cpufreq_hw 0>;
 		};
 
 		cpu2: cpu@2 {
@@ -180,6 +182,7 @@
 			operating-points-v2 = <&cpu0_opp_table>;
 			power-domains = <&apc_cprh 0>;
 			power-domain-names = "perf";
+			qcom,freq-domain = <&cpufreq_hw 0>;
 		};
 
 		cpu3: cpu@3 {
@@ -193,6 +196,7 @@
 			operating-points-v2 = <&cpu0_opp_table>;
 			power-domains = <&apc_cprh 0>;
 			power-domain-names = "perf";
+			qcom,freq-domain = <&cpufreq_hw 0>;
 		};
 
 		cpu4: cpu@100 {
@@ -206,6 +210,7 @@
 			operating-points-v2 = <&cpu4_opp_table>;
 			power-domains = <&apc_cprh 1>;
 			power-domain-names = "perf";
+			qcom,freq-domain = <&cpufreq_hw 1>;
 
 			l2_1: l2-cache {
 				compatible = "cache";
@@ -225,6 +230,7 @@
 			operating-points-v2 = <&cpu4_opp_table>;
 			power-domains = <&apc_cprh 1>;
 			power-domain-names = "perf";
+			qcom,freq-domain = <&cpufreq_hw 1>;
 		};
 
 		cpu6: cpu@102 {
@@ -238,6 +244,7 @@
 			operating-points-v2 = <&cpu4_opp_table>;
 			power-domains = <&apc_cprh 1>;
 			power-domain-names = "perf";
+			qcom,freq-domain = <&cpufreq_hw 1>;
 		};
 
 		cpu7: cpu@103 {
@@ -251,6 +258,7 @@
 			operating-points-v2 = <&cpu4_opp_table>;
 			power-domains = <&apc_cprh 1>;
 			power-domain-names = "perf";
+			qcom,freq-domain = <&cpufreq_hw 1>;
 		};
 
 		cpu-map {
@@ -3979,12 +3987,22 @@
 			};
 		};
 
+		power-manager@17812000 {
+			compatible = "qcom,msm8998-gold-saw2-v4.1-l2", "qcom,saw2";
+			reg = <0x17812000 0x1000>;
+		};
+
 		apcs_glb: mailbox@17911000 {
 			compatible = "qcom,msm8998-apcs-hmss-global",
 				     "qcom,msm8994-apcs-kpss-global";
 			reg = <0x17911000 0x1000>;
 
 			#mbox-cells = <1>;
+		};
+
+		power-manager@17912000 {
+			compatible = "qcom,msm8998-silver-saw2-v4.1-l2", "qcom,saw2";
+			reg = <0x17912000 0x1000>;
 		};
 
 		timer@17920000 {
@@ -4043,6 +4061,30 @@
 				reg = <0x17928000 0x1000>;
 				status = "disabled";
 			};
+		};
+
+		cpufreq_hw: cpufreq@179c1000 {
+			compatible = "qcom,msm8998-cpufreq-hw";
+			reg = <0x179c1000 0x1000>, <0x179c3000 0x1000>,
+			      <0x179c0000 0x1000>, <0x179c2000 0x1000>,
+			      <0x179d112c 0x8>,
+			      <0x17914800 0x100>, <0x17814800 0x100>;
+			reg-names = "freq-domain0", "freq-domain1",
+				    "osm-domain0", "osm-domain1",
+				    "osm-rcg", "osm-acd0", "osm-acd1";
+
+			clocks = <&rpmcc RPM_SMD_XO_A_CLK_SRC>,
+				 <&gcc HMSS_GPLL0_CLK_SRC>;
+			clock-names = "xo", "alternate";
+
+			/* The SMUX *must* be at 300 MHz for LUT[0] entry */
+			assigned-clocks = <&gcc HMSS_GPLL0_CLK_SRC>;
+			assigned-clock-rates = <300000000>;
+
+			nvmem-cells = <&cpr_efuse_speedbin>;
+			nvmem-cell-names = "speed_bin";
+
+			#freq-domain-cells = <1>;
 		};
 
 		apc_cprh: power-controller@179c8000 {
