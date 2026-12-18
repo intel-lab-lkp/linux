@@ -164,6 +164,21 @@ config ARM_QCOM_CPUFREQ_HW
 	  The driver implements the cpufreq interface for this HW engine.
 	  Say Y if you want to support CPUFreq HW.
 
+config ARM_QCOM_CPUFREQ_OSM
+	tristate "Qualcomm OSM v1 CPUFreq driver"
+	depends on ARCH_QCOM || COMPILE_TEST
+	depends on COMMON_CLK
+	depends on QCOM_CPRH
+	default MSM_GCC_8998
+	select PM_OPP
+	select QCOM_SCM
+	help
+	  Support for the Operating State Manager (OSM) of MSM8998. Unlike on
+	  later SoCs, the boot firmware does not program it, so the driver
+	  builds its lookup table from the CPU OPP tables and the CPRh corners
+	  and sets up its sequencer, PLL overrides and Adaptive Clock
+	  Distribution before using it for CPU DVFS.
+
 config ARM_RASPBERRYPI_CPUFREQ
 	tristate "Raspberry Pi cpufreq support"
 	depends on CLK_RASPBERRYPI || COMPILE_TEST
