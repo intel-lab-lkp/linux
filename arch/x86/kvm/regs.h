@@ -463,12 +463,11 @@ static inline void enter_guest_mode(struct kvm_vcpu *vcpu)
 	vcpu->stat.guest_mode = 1;
 }
 
-static inline void leave_guest_mode(struct kvm_vcpu *vcpu)
+static inline int leave_guest_mode(struct kvm_vcpu *vcpu)
 {
 	vcpu->arch.mmu = &vcpu->arch.root_mmu;
-
-	atomic_set(&vcpu->arch.nested_guest_state, 0);
 	vcpu->stat.guest_mode = 0;
+	return atomic_xchg(&vcpu->arch.nested_guest_state, 0);
 }
 
 static inline bool is_guest_mode(struct kvm_vcpu *vcpu)
