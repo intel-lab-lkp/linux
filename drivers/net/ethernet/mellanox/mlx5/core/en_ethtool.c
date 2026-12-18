@@ -460,6 +460,11 @@ int mlx5e_ethtool_set_ringparam(struct mlx5e_priv *priv,
 	if (err)
 		goto unlock;
 
+	if (mlx5e_xsk_mp_rq_grows(priv, &new_params, extack)) {
+		err = -EBUSY;
+		goto unlock;
+	}
+
 	err = mlx5e_safe_switch_params(priv, &new_params, NULL, NULL, true);
 
 unlock:
@@ -2315,6 +2320,9 @@ static int set_pflag_rx_striding_rq(struct net_device *netdev, bool enable)
 	} else if (priv->channels.params.packet_merge.type != MLX5E_PACKET_MERGE_NONE) {
 		netdev_warn(netdev, "Can't set legacy RQ with HW-GRO/LRO, disable them first\n");
 		return -EINVAL;
+	} else if (mlx5e_xsk_mp_busy(priv, NULL, "leave the striding RQ")) {
+		/* The provider takes a striding RQ only */
+		return -EBUSY;
 	}
 
 	new_params = priv->channels.params;

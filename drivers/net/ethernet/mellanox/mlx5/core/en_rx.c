@@ -329,7 +329,7 @@ static void *mlx5e_mpwqe_get_linear_page_frag(struct mlx5e_rq *rq)
 	frag_offset = li->frag_page.frags << MLX5E_XDP_LOG_MAX_LINEAR_SZ;
 	WARN_ON(frag_offset >= BIT(rq->mpwqe.page_shift));
 
-	return netmem_address(li->frag_page.netmem) + frag_offset;
+	return xdp_netmem_address(li->frag_page.netmem) + frag_offset;
 }
 
 static inline int mlx5e_get_rx_frag(struct mlx5e_rq *rq,
@@ -1978,7 +1978,7 @@ mlx5e_skb_from_cqe_mpwrq_nonlinear(struct mlx5e_rq *rq, struct mlx5e_mpw_info *w
 
 	prog = rcu_dereference(rq->xdp_prog);
 
-	head_addr = netmem_address(head_page->netmem) + head_offset;
+	head_addr = xdp_netmem_address(head_page->netmem) + head_offset;
 
 	if (prog) {
 		/* area for bpf_xdp_[store|load]_bytes */
@@ -2146,7 +2146,7 @@ mlx5e_skb_from_cqe_mpwrq_nonlinear(struct mlx5e_rq *rq, struct mlx5e_mpw_info *w
 static void mlx5e_mpwrq_linear_prefetch(struct mlx5e_rq *rq,
 					struct mlx5e_mpw_info *wi,
 					u32 head_offset, u32 page_idx,
-					u16 cqe_bcnt)
+					u16 headroom, u16 cqe_bcnt)
 {
 	struct mlx5e_frag_page *frag_page;
 	void *va;
@@ -2160,10 +2160,10 @@ static void mlx5e_mpwrq_linear_prefetch(struct mlx5e_rq *rq,
 	frag_page = &wi->alloc_units.frag_pages[page_idx];
 	va = netmem_address(frag_page->netmem) + head_offset;
 	prefetch(netmem_to_page(frag_page->netmem));
-	net_prefetch(va + rq->buff.headroom);
+	net_prefetch(va + headroom);
 	/* with XDP the packet may not become an skb */
 	if (!rcu_access_pointer(rq->xdp_prog))
-		prefetchw(va + SKB_DATA_ALIGN(rq->buff.headroom + cqe_bcnt));
+		prefetchw(va + SKB_DATA_ALIGN(headroom + cqe_bcnt));
 }
 
 static struct sk_buff *
@@ -2186,9 +2186,15 @@ mlx5e_skb_from_cqe_mpwrq_linear(struct mlx5e_rq *rq, struct mlx5e_mpw_info *wi,
 		return NULL;
 	}
 
-	mlx5e_mpwrq_linear_prefetch(rq, wi, head_offset, page_idx, cqe_bcnt);
+	/* Buffers of an AF_XDP memory provider have no struct page, which the
+	 * prefetch ahead takes
+	 */
+	if (!static_branch_unlikely(&xsk_mp_key) ||
+	    !rq->xdp_rxq.xsk_area)
+		mlx5e_mpwrq_linear_prefetch(rq, wi, head_offset, page_idx,
+					    rx_headroom, cqe_bcnt);
 
-	va             = netmem_address(frag_page->netmem) + head_offset;
+	va             = xdp_netmem_address(frag_page->netmem) + head_offset;
 	data           = va + rx_headroom;
 	frag_size      = MLX5_SKB_FRAG_SZ(rx_headroom + cqe_bcnt);
 

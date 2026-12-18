@@ -1155,6 +1155,11 @@ int mlx5e_update_tc_and_tx_queues_ctx(struct mlx5e_priv *priv, void *context);
 void mlx5e_activate_priv_channels(struct mlx5e_priv *priv);
 void mlx5e_deactivate_priv_channels(struct mlx5e_priv *priv);
 int mlx5e_ptp_rx_manage_fs_ctx(struct mlx5e_priv *priv, void *ctx);
+bool mlx5e_xsk_mp_busy(struct mlx5e_priv *priv,
+		       struct netlink_ext_ack *extack, const char *what);
+bool mlx5e_xsk_mp_rq_grows(struct mlx5e_priv *priv,
+			   struct mlx5e_params *params,
+			   struct netlink_ext_ack *extack);
 
 int mlx5e_flush_rq(struct mlx5e_rq *rq, int curr_state);
 void mlx5e_activate_rq(struct mlx5e_rq *rq);

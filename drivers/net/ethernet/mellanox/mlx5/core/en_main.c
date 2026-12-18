@@ -1012,6 +1012,13 @@ static int mlx5e_alloc_rq(struct mlx5e_params *params,
 
 		pp_params.order     = pool_order;
 		pp_params.flags     = PP_FLAG_DMA_MAP | PP_FLAG_DMA_SYNC_DEV;
+		/* Trap and PTP RQs use queue 0 too, without a program. A
+		 * cyclic RQ posts whole bulks only, and would spin in NAPI
+		 * on a short FILL ring.
+		 */
+		if (params->xdp_prog &&
+		    rq->wq_type == MLX5_WQ_TYPE_LINKED_LIST_STRIDING_RQ)
+			pp_params.flags |= PP_FLAG_ALLOW_XSK_NETMEM;
 		pp_params.pool_size = pool_size;
 		pp_params.nid       = node;
 		pp_params.dev       = rq->pdev;
@@ -4968,6 +4975,11 @@ int mlx5e_change_mtu(struct net_device *netdev, int new_mtu,
 		goto out;
 	}
 
+	if (mlx5e_xsk_mp_rq_grows(priv, &new_params, NULL)) {
+		err = -EBUSY;
+		goto out;
+	}
+
 	err = mlx5e_safe_switch_params(priv, &new_params, preactivate, NULL,
 				       true);
 
@@ -4984,6 +4996,46 @@ out:
 static int mlx5e_change_nic_mtu(struct net_device *netdev, int new_mtu)
 {
 	return mlx5e_change_mtu(netdev, new_mtu, mlx5e_set_dev_port_mtu_ctx);
+}
+
+/* Whether a queue has an AF_XDP memory provider, which @what would
+ * break. Says so through @extack if given.
+ */
+bool mlx5e_xsk_mp_busy(struct mlx5e_priv *priv,
+		       struct netlink_ext_ack *extack, const char *what)
+{
+	if (!dev_has_xsk_mp(priv->netdev))
+		return false;
+
+	if (extack)
+		NL_SET_ERR_MSG_FMT_MOD(extack,
+				       "Cannot %s with an AF_XDP memory provider",
+				       what);
+	else
+		netdev_warn(priv->netdev,
+			    "Cannot %s with an AF_XDP memory provider\n",
+			    what);
+	return true;
+}
+
+/* Closed channels open no RQ that would let the provider check a larger
+ * page pool, so the device would fail to open later. The RQ grows with
+ * the ring and, through the stride, with the MTU.
+ */
+bool mlx5e_xsk_mp_rq_grows(struct mlx5e_priv *priv,
+			   struct mlx5e_params *params,
+			   struct netlink_ext_ack *extack)
+{
+	struct mlx5e_params *cur = &priv->channels.params;
+
+	if (test_bit(MLX5E_STATE_OPENED, &priv->state) ||
+	    params->rq_wq_type != MLX5_WQ_TYPE_LINKED_LIST_STRIDING_RQ ||
+	    mlx5e_mpwqe_get_log_rq_size(priv->mdev, params, NULL) <=
+	    mlx5e_mpwqe_get_log_rq_size(priv->mdev, cur, NULL))
+		return false;
+
+	return mlx5e_xsk_mp_busy(priv, extack,
+				 "grow RQs of a down device");
 }
 
 int mlx5e_ptp_rx_manage_fs_ctx(struct mlx5e_priv *priv, void *ctx)
@@ -5950,10 +6002,9 @@ static int mlx5e_queue_mem_alloc(struct net_device *dev,
 
 	if (MLX5E_GET_PFLAG(&chs->params, MLX5E_PFLAG_TX_PORT_TS) ||
 	    chs->params.ptp_rx   ||
-	    chs->params.xdp_prog ||
 	    priv->htb) {
 		netdev_err(priv->netdev,
-			   "Cloning channels with Port/rx PTP, XDP or HTB is not supported\n");
+			   "Cloning channels with Port/rx PTP or HTB is not supported\n");
 		err = -EOPNOTSUPP;
 		goto unlock;
 	}
@@ -5974,12 +6025,19 @@ unlock:
 static void mlx5e_queue_mem_free(struct net_device *dev, void *mem)
 {
 	struct mlx5_qmgmt_data *data = (struct mlx5_qmgmt_data *)mem;
+	struct mlx5e_priv *priv = netdev_priv(dev);
 
-	/* not supposed to happen since mlx5e_queue_start never fails
-	 * but this is how this should be implemented just in case
+	/* The page pools of a cyclic RQ refuse an AF_XDP memory provider,
+	 * and the core then frees the new channel here. Other providers
+	 * never get here, as they need header split, which mlx5 has only on
+	 * the striding RQ. Close the channel under state_lock, as other
+	 * channel closes do.
 	 */
-	if (data->c)
+	if (data->c) {
+		mutex_lock(&priv->state_lock);
 		mlx5e_close_channel(data->c);
+		mutex_unlock(&priv->state_lock);
+	}
 }
 
 static int mlx5e_queue_stop(struct net_device *dev, void *oldq, int queue_index)
