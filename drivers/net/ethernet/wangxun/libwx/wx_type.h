@@ -1128,8 +1128,11 @@ struct wx_ring {
 	};
 
 	struct wx_queue_stats stats;
-	/* Guards the counters updated from NAPI: stats and rx_stats on an RX
-	 * ring, stats and tx_stats.restart_queue_napi on a TX ring.
+	/* Guards the counters of an RX ring and the NAPI-side counters of a
+	 * TX ring: stats and rx_stats on an RX ring, stats and
+	 * tx_stats.restart_queue_napi on a TX ring. The refill path writes
+	 * rx_stats from process context during ndo_open() as well, so it
+	 * takes the lock with the irqsave helpers.
 	 */
 	struct u64_stats_sync napi_syncp;
 	/* Guards the counters updated from the xmit path on a TX ring:
