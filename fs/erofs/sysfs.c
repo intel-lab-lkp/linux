@@ -86,30 +86,42 @@ static struct attribute *erofs_attrs[] = {
 ATTRIBUTE_GROUPS(erofs);
 
 /* Features this copy of erofs supports */
+#ifdef CONFIG_EROFS_FS_ZIP
 EROFS_ATTR_FEATURE(compr_cfgs);
 EROFS_ATTR_FEATURE(big_pcluster);
+EROFS_ATTR_FEATURE(compr_head2);
+EROFS_ATTR_FEATURE(ztailpacking);
+EROFS_ATTR_FEATURE(dedupe);
+#endif
 EROFS_ATTR_FEATURE(chunked_file);
 EROFS_ATTR_FEATURE(device_table);
-EROFS_ATTR_FEATURE(compr_head2);
 EROFS_ATTR_FEATURE(sb_chksum);
-EROFS_ATTR_FEATURE(ztailpacking);
+#if defined(CONFIG_EROFS_FS_ZIP) || defined(CONFIG_EROFS_FS_XATTR)
 EROFS_ATTR_FEATURE(fragments);
-EROFS_ATTR_FEATURE(dedupe);
+#endif
+#ifdef CONFIG_EROFS_FS_XATTR
 EROFS_ATTR_FEATURE(xattr_prefixes);
+#endif
 EROFS_ATTR_FEATURE(48bit);
 EROFS_ATTR_FEATURE(metabox);
 
 static struct attribute *erofs_feat_attrs[] = {
+#ifdef CONFIG_EROFS_FS_ZIP
 	ATTR_LIST(compr_cfgs),
 	ATTR_LIST(big_pcluster),
+	ATTR_LIST(compr_head2),
+	ATTR_LIST(ztailpacking),
+	ATTR_LIST(dedupe),
+#endif
 	ATTR_LIST(chunked_file),
 	ATTR_LIST(device_table),
-	ATTR_LIST(compr_head2),
 	ATTR_LIST(sb_chksum),
-	ATTR_LIST(ztailpacking),
+#if defined(CONFIG_EROFS_FS_ZIP) || defined(CONFIG_EROFS_FS_XATTR)
 	ATTR_LIST(fragments),
-	ATTR_LIST(dedupe),
+#endif
+#ifdef CONFIG_EROFS_FS_XATTR
 	ATTR_LIST(xattr_prefixes),
+#endif
 	ATTR_LIST(48bit),
 	ATTR_LIST(metabox),
 	NULL,
