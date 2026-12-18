@@ -216,6 +216,8 @@ enum {
 
 static int __init omap2xxx_dt_clk_init(int soc_type)
 {
+	struct clk *sys_ck, *dpll_ck, *mpu_ck;
+
 	ti_dt_clocks_register(omap2xxx_clks);
 
 	if (soc_type == OMAP2_SOC_OMAP2420)
@@ -230,11 +232,19 @@ static int __init omap2xxx_dt_clk_init(int soc_type)
 	omap2_clk_enable_init_clocks(enable_init_clks,
 				     ARRAY_SIZE(enable_init_clks));
 
+	sys_ck = clk_get_sys(NULL, "sys_ck");
+	dpll_ck = clk_get_sys(NULL, "dpll_ck");
+	mpu_ck = clk_get_sys(NULL, "mpu_ck");
+
 	pr_info("Clocking rate (Crystal/DPLL/MPU): %ld.%01ld/%ld/%ld MHz\n",
-		(clk_get_rate(clk_get_sys(NULL, "sys_ck")) / 1000000),
-		(clk_get_rate(clk_get_sys(NULL, "sys_ck")) / 100000) % 10,
-		(clk_get_rate(clk_get_sys(NULL, "dpll_ck")) / 1000000),
-		(clk_get_rate(clk_get_sys(NULL, "mpu_ck")) / 1000000));
+		(clk_get_rate(sys_ck) / 1000000),
+		(clk_get_rate(sys_ck) / 100000) % 10,
+		(clk_get_rate(dpll_ck) / 1000000),
+		(clk_get_rate(mpu_ck) / 1000000));
+
+	clk_put(mpu_ck);
+	clk_put(dpll_ck);
+	clk_put(sys_ck);
 
 	return 0;
 }
