@@ -708,7 +708,10 @@ static void pmic_gpio_config_dbg_show(struct pinctrl_dev *pctldev,
 		seq_printf(s, " %-4s", str_high_low(pad->out_value));
 		seq_printf(s, " %-7s", pmic_gpio_functions[function]);
 		seq_printf(s, " vin-%d", pad->power_source);
-		seq_printf(s, " %-27s", biases[pad->pullup]);
+		if (pad->pullup < ARRAY_SIZE(biases))
+			seq_printf(s, " %-27s", biases[pad->pullup]);
+		else
+			seq_printf(s, " %-27s", "unknown");
 		seq_printf(s, " %-10s", buffer_types[pad->buffer_type]);
 		seq_printf(s, " %-7s", strengths[pad->strength]);
 		seq_printf(s, " atest-%d", pad->atest);
