@@ -65,19 +65,18 @@
 
 &isi_0 {
 	status = "disabled";
-
-	ports {
-		port@0 {
-			/delete-node/ endpoint;
-		};
-	};
 };
 
 &isp_0 {
 	status = "okay";
 
 	ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
 		port@1 {
+			reg = <1>;
+
 			isp0_in: endpoint {
 				bus-type = <MEDIA_BUS_TYPE_PARALLEL>;
 				remote-endpoint = <&mipi_csi_0_out>;
@@ -94,6 +93,8 @@
 		#size-cells = <0>;
 
 		port@0 {
+			reg = <0>;
+
 			imx8mp_mipi_csi_in: endpoint {
 				remote-endpoint = <&sony_imx219>;
 				clock-lanes = <0>;
