@@ -2035,8 +2035,9 @@ static irqreturn_t sci_tx_end_interrupt(int irq, void *ptr)
 
 	uart_port_lock_irqsave(port, &flags);
 	ctrl = s->ops->read_reg(port, regs->control);
-	if (port->x_char || (!kfifo_is_empty(&tport->xmit_fifo) &&
-			     !uart_tx_stopped(port))) {
+	if (!port->suspended &&
+	    (port->x_char ||
+	    (!kfifo_is_empty(&tport->xmit_fifo) && !uart_tx_stopped(port)))) {
 		ctrl &= ~(s->params->param_bits->teie);
 		ctrl |= s->params->param_bits->tie;
 		s->ops->write_reg(port, regs->control, ctrl);
