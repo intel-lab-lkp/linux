@@ -10,6 +10,7 @@
 #define _PORTDRV_H_
 
 #include <linux/compiler.h>
+#include <linux/irqreturn.h>
 
 /* Service Type */
 #define PCIE_PORT_SERVICE_PME_SHIFT	0	/* Power Management Event */
@@ -133,4 +134,21 @@ static inline bool is_aer_internal_error(struct aer_err_info *info) { return fal
 static inline void cxl_rch_handle_error(struct pci_dev *dev, struct aer_err_info *info) { }
 static inline void cxl_rch_enable_rcec(struct pci_dev *rcec) { }
 #endif /* CONFIG_CXL_RAS */
+
+#if IS_ENABLED(CONFIG_PCIE_AER_SYSFS_KUNIT_TEST)
+void pci_aer_test_set_irq_bound(struct pci_dev *pdev, bool bound);
+void pci_aer_test_enable_irq(struct pci_dev *pdev);
+void pci_aer_test_disable_irq(struct pci_dev *pdev);
+void pci_aer_test_disable_and_clear_irq(struct pci_dev *pdev);
+irqreturn_t pci_aer_test_irq(struct pci_dev *pdev, u32 *queued_status,
+			     u32 *queued_id, bool *uncor_id_invalid,
+			     bool *filter_uncor_severity);
+bool pci_aer_test_match_device(struct pci_dev *dev, u16 err_src_id,
+			       int severity, bool id_valid,
+			       bool multi_error, bool filter_severity,
+			       u32 *out_status);
+void pci_aer_test_clear_and_enable_irq(struct pci_dev *pdev);
+void pci_aer_test_clear_recovery_status(struct pci_dev *dev, bool frozen,
+					bool clear_fatal_aer);
+#endif
 #endif /* _PORTDRV_H_ */

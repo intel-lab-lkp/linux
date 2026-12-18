@@ -3124,6 +3124,132 @@ static void aer_disable_and_clear_irq(struct pci_dev *pdev)
 	pci_cfg_access_unlock(pdev);
 }
 
+#if IS_ENABLED(CONFIG_PCIE_AER_SYSFS_KUNIT_TEST)
+void pci_aer_test_set_irq_bound(struct pci_dev *pdev, bool bound)
+{
+	unsigned long flags;
+
+	if (!pdev->aer_info)
+		return;
+
+	pci_cfg_access_lock(pdev);
+	spin_lock_irqsave(&pdev->aer_info->irq_lock, flags);
+	pdev->aer_info->aer_irq_bound = bound;
+	spin_unlock_irqrestore(&pdev->aer_info->irq_lock, flags);
+	pci_cfg_access_unlock(pdev);
+}
+
+void pci_aer_test_enable_irq(struct pci_dev *pdev)
+{
+	unsigned long flags;
+
+	pci_cfg_access_lock(pdev);
+	if (pci_dev_is_disconnected(pdev))
+		goto unlock;
+
+	if (pdev->aer_info) {
+		spin_lock_irqsave(&pdev->aer_info->lock, flags);
+		spin_lock(&pdev->aer_info->irq_lock);
+		__aer_enable_irq(pdev);
+		spin_unlock(&pdev->aer_info->irq_lock);
+		spin_unlock_irqrestore(&pdev->aer_info->lock, flags);
+	} else {
+		__aer_enable_irq(pdev);
+	}
+
+unlock:
+	pci_cfg_access_unlock(pdev);
+}
+
+void pci_aer_test_disable_irq(struct pci_dev *pdev)
+{
+	aer_disable_irq(pdev);
+}
+
+void pci_aer_test_disable_and_clear_irq(struct pci_dev *pdev)
+{
+	aer_disable_and_clear_irq(pdev);
+}
+
+irqreturn_t pci_aer_test_irq(struct pci_dev *pdev, u32 *queued_status,
+			     u32 *queued_id, bool *uncor_id_invalid,
+			     bool *filter_uncor_severity)
+{
+	struct pcie_device *pcie_dev;
+	struct aer_rpc *rpc;
+	struct aer_err_source e_src = {};
+	irqreturn_t ret;
+
+	*queued_status = 0;
+	*queued_id = 0;
+	if (uncor_id_invalid)
+		*uncor_id_invalid = false;
+	if (filter_uncor_severity)
+		*filter_uncor_severity = false;
+
+	pcie_dev = kzalloc_obj(*pcie_dev);
+	if (!pcie_dev)
+		return IRQ_NONE;
+
+	rpc = kzalloc_obj(*rpc);
+	if (!rpc) {
+		kfree(pcie_dev);
+		return IRQ_NONE;
+	}
+
+	rpc->rpd = pdev;
+	INIT_KFIFO(rpc->aer_fifo);
+	set_service_data(pcie_dev, rpc);
+
+	ret = aer_irq(0, pcie_dev);
+	if (kfifo_get(&rpc->aer_fifo, &e_src)) {
+		*queued_status = e_src.status;
+		*queued_id = e_src.id;
+		if (uncor_id_invalid)
+			*uncor_id_invalid = e_src.uncor_id_invalid;
+		if (filter_uncor_severity)
+			*filter_uncor_severity = e_src.filter_uncor_severity;
+	}
+
+	kfree(rpc);
+	kfree(pcie_dev);
+	return ret;
+}
+
+bool pci_aer_test_match_device(struct pci_dev *dev, u16 err_src_id,
+			       int severity, bool id_valid,
+			       bool multi_error, bool filter_severity,
+			       u32 *out_status)
+{
+	struct aer_err_info e_info = {
+		.id = err_src_id,
+		.severity = severity,
+		.id_valid = id_valid,
+		.multi_error_valid = multi_error,
+		.filter_uncor_severity = filter_severity,
+	};
+
+	if (out_status)
+		*out_status = 0;
+
+	if (!is_error_source(dev, &e_info))
+		return false;
+
+	e_info.dev[0] = dev;
+	e_info.error_dev_num = 1;
+	if (!aer_get_device_error_info(&e_info, 0))
+		return false;
+
+	if (out_status)
+		*out_status = e_info.status;
+	return true;
+}
+
+void pci_aer_test_clear_and_enable_irq(struct pci_dev *pdev)
+{
+	aer_clear_and_enable_irq(pdev);
+}
+#endif
 static int clear_status_iter(struct pci_dev *dev, void *data)
 {
 	u16 devctl;
