@@ -127,6 +127,7 @@ struct phy_drvdata {
 struct usb_phy {
 	void __iomem		*base;
 	struct device		*dev;
+	struct clk		*core_clk;
 	struct clk		*xo_clk;
 	struct clk		*ref_clk;
 	struct regulator_bulk_data *supplies;
@@ -301,6 +302,12 @@ static int qcom_ipq806x_usb_hs_phy_init(struct phy *phy)
 	if (ret)
 		return ret;
 
+	ret = clk_prepare_enable(phy_dwc3->core_clk);
+	if (ret) {
+		qcom_ipq806x_usb_phy_disable(phy_dwc3);
+		return ret;
+	}
+
 	/*
 	 * HSPHY Initialization: Enable UTMI clock, select 19.2MHz fsel
 	 * enable clamping, and disable RETENTION (power-on default is ENABLED)
@@ -320,6 +327,8 @@ static int qcom_ipq806x_usb_hs_phy_init(struct phy *phy)
 
 	/* Disable (bypass) VBUS and ID filters */
 	writel(HSUSB_GCFG_XHCI_REV, phy_dwc3->base + QSCRATCH_GENERAL_CFG);
+
+	clk_disable_unprepare(phy_dwc3->core_clk);
 
 	return 0;
 }
@@ -343,6 +352,12 @@ static int qcom_msm8974_usb_hs_phy_init(struct phy *phy)
 	if (ret)
 		return ret;
 
+	ret = clk_prepare_enable(phy_dwc3->core_clk);
+	if (ret) {
+		qcom_ipq806x_usb_phy_disable(phy_dwc3);
+		return ret;
+	}
+
 	/* Keep the power-on reference frequency selection straps */
 	val = readl(phy_dwc3->base + HSUSB_PHY_CTRL_REG);
 	val |= HSUSB_CTRL_UTMI_CLK_EN | HSUSB_CTRL_CLAMP_MPM_DPSE_DMSE_EN_N |
@@ -354,13 +369,13 @@ static int qcom_msm8974_usb_hs_phy_init(struct phy *phy)
 			       HSUSB_PARAMETER_OVERRIDE_X_MASK,
 			       phy_dwc3->drvdata->hs_tune_val);
 
+	clk_disable_unprepare(phy_dwc3->core_clk);
+
 	return 0;
 }
 
-static int qcom_ipq806x_usb_ss_phy_exit(struct phy *phy)
+static void qcom_ipq806x_usb_ss_phy_power_down(struct usb_phy *phy_dwc3)
 {
-	struct usb_phy *phy_dwc3 = phy_get_drvdata(phy);
-
 	/* Sequence to put SSPHY in low power state:
 	 * 1. Clear REF_PHY_EN in PHY_CTRL_REG
 	 * 2. Clear REF_USE_PAD in PHY_CTRL_REG
@@ -373,6 +388,20 @@ static int qcom_ipq806x_usb_ss_phy_exit(struct phy *phy)
 	usb_phy_write_readback(phy_dwc3, SSUSB_PHY_CTRL_REG,
 			       SSUSB_CTRL_TEST_POWERDOWN,
 			       SSUSB_CTRL_TEST_POWERDOWN);
+}
+
+static int qcom_ipq806x_usb_ss_phy_exit(struct phy *phy)
+{
+	struct usb_phy *phy_dwc3 = phy_get_drvdata(phy);
+	int ret;
+
+	ret = clk_prepare_enable(phy_dwc3->core_clk);
+	if (ret)
+		return ret;
+
+	qcom_ipq806x_usb_ss_phy_power_down(phy_dwc3);
+
+	clk_disable_unprepare(phy_dwc3->core_clk);
 
 	qcom_ipq806x_usb_phy_disable(phy_dwc3);
 
@@ -389,15 +418,19 @@ static int qcom_ipq806x_usb_ss_phy_init(struct phy *phy)
 	if (ret)
 		return ret;
 
-	ret = reset_control_assert(phy_dwc3->reset);
+	ret = clk_prepare_enable(phy_dwc3->core_clk);
 	if (ret)
 		goto err_disable;
+
+	ret = reset_control_assert(phy_dwc3->reset);
+	if (ret)
+		goto err_disable_core;
 
 	usleep_range(1000, 1200);
 
 	ret = reset_control_deassert(phy_dwc3->reset);
 	if (ret)
-		goto err_disable;
+		goto err_disable_core;
 
 	/* reset phy */
 	data = readl(phy_dwc3->base + SSUSB_PHY_CTRL_REG);
@@ -508,13 +541,14 @@ static int qcom_ipq806x_usb_ss_phy_init(struct phy *phy)
 			       phy_dwc3->drvdata->param_ctrl1_mask,
 			       data);
 
+	clk_disable_unprepare(phy_dwc3->core_clk);
+
 	return 0;
 
 err_phy_trans:
-	qcom_ipq806x_usb_ss_phy_exit(phy);
-
-	return ret;
-
+	qcom_ipq806x_usb_ss_phy_power_down(phy_dwc3);
+err_disable_core:
+	clk_disable_unprepare(phy_dwc3->core_clk);
 err_disable:
 	qcom_ipq806x_usb_phy_disable(phy_dwc3);
 
@@ -620,6 +654,11 @@ static int qcom_ipq806x_usb_phy_probe(struct platform_device *pdev)
 		dev_err(phy_dwc3->dev, "failed to map reg\n");
 		return -ENOMEM;
 	}
+
+	phy_dwc3->core_clk = devm_clk_get_optional(phy_dwc3->dev, "core");
+	if (IS_ERR(phy_dwc3->core_clk))
+		return dev_err_probe(phy_dwc3->dev, PTR_ERR(phy_dwc3->core_clk),
+				     "cannot get core clock\n");
 
 	phy_dwc3->ref_clk = devm_clk_get(phy_dwc3->dev, "ref");
 	if (IS_ERR(phy_dwc3->ref_clk)) {
