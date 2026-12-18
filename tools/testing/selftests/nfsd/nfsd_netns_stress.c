@@ -198,12 +198,7 @@ static int read_nfsd_file(const char *name)
 	return n < 0 ? -errno : 0;
 }
 
-/*
- * The only userspace trigger that reaches nfsd_file_cache_purge(), and so
- * the only one that takes the file cache lock with no other nfsd lock
- * held. NFSD_CMD_CACHE_FLUSH does not get there: cache_purge() never calls
- * the cache_detail's ->flush hook.
- */
+/* Purge the file cache, taking its lock with no other nfsd lock held. */
 static int expkey_flush(void)
 {
 	int fd = open(EXPKEY_FLUSH, O_WRONLY);
