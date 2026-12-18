@@ -1538,6 +1538,13 @@ static int mmc_select_hs200(struct mmc_card *card)
 			mmc_set_clock(host, old_clock);
 			mmc_set_timing(host, old_timing);
 		}
+	} else if (err == MMC_BUS_WIDTH_1) {
+		/*
+		 * HS200 requires a 4- or 8-bit bus. Reuse -EBADMSG so
+		 * mmc_select_timing() clears EXT_CSD_CARD_TYPE_HS200 and
+		 * falls back to High Speed / legacy mode.
+		 */
+		err = -EBADMSG;
 	}
 err:
 	if (err) {
