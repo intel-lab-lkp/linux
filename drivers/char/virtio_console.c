@@ -897,9 +897,8 @@ static int pipe_to_sg(struct pipe_inode_info *pipe, struct pipe_buffer *buf,
 	if (sgl->n == sgl->size)
 		return 0;
 
-	page = alloc_page(GFP_KERNEL);
-	if (!page)
-		return -ENOMEM;
+	/* Allocated before the pipe was locked. */
+	page = sg_page(&sgl->sg[sgl->n]);
 
 	offset = sd->pos & ~PAGE_MASK;
 
@@ -933,7 +932,7 @@ static ssize_t port_fops_splice_write(struct pipe_inode_info *pipe,
 		.pos = *ppos,
 		.u.data = &sgl,
 	};
-	unsigned int occupancy;
+	unsigned int occupancy, n;
 
 	/*
 	 * Rproc_serial does not yet support splice. To support splice
@@ -956,36 +955,49 @@ static ssize_t port_fops_splice_write(struct pipe_inode_info *pipe,
 	if (ret < 0)
 		return ret;
 
-	pipe_lock(pipe);
-	ret = 0;
-	if (pipe_is_empty(pipe))
-		goto error_out;
-
-	occupancy = pipe_buf_usage(pipe);
+	/*
+	 * Allocate a page for each buffer that is in the pipe now, without the
+	 * pipe lock.
+	 */
+	occupancy = pipe_buf_usage_lockless(pipe);
+	if (!occupancy)
+		return 0;
 	buf = alloc_buf(port->portdev->vdev, 0, occupancy, GFP_KERNEL);
+	if (!buf)
+		return -ENOMEM;
+	sg_init_table(buf->sg, occupancy);
+	for (n = 0; n < occupancy; n++) {
+		struct page *page = alloc_page(GFP_KERNEL);
 
-	if (!buf) {
+		if (!page)
+			break;
+		sg_set_page(&buf->sg[n], page, 0, 0);
+	}
+	if (!n) {
 		ret = -ENOMEM;
-		goto error_out;
+		goto out_free;
 	}
 
 	sgl.n = 0;
 	sgl.len = 0;
-	sgl.size = occupancy;
+	sgl.size = n;
 	sgl.sg = buf->sg;
-	sg_init_table(sgl.sg, sgl.size);
-	ret = __splice_from_pipe(pipe, &sd, pipe_to_sg);
+
+	pipe_lock(pipe);
+	if (!pipe_is_empty(pipe))
+		ret = __splice_from_pipe(pipe, &sd, pipe_to_sg);
 	pipe_unlock(pipe);
+
+	/* The pages it didn't need. */
+	for (n = sgl.n; n < sgl.size; n++) {
+		put_page(sg_page(&buf->sg[n]));
+		sg_assign_page(&buf->sg[n], NULL);
+	}
 
 	if (likely(ret > 0))
-		ret = __send_to_port(port, buf->sg, sgl.n, sgl.len, buf, true);
-	else
-		free_buf(buf, true);
-
-	return ret;
-
-error_out:
-	pipe_unlock(pipe);
+		return __send_to_port(port, buf->sg, sgl.n, sgl.len, buf, true);
+out_free:
+	free_buf(buf, true);
 	return ret;
 }
 
