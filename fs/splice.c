@@ -618,6 +618,51 @@ ssize_t splice_from_pipe(struct pipe_inode_info *pipe, struct file *out,
 	return ret;
 }
 
+/* The buffers at the tail of a pipe that a splice writes out in one go. */
+struct splice_batch {
+	unsigned int nr;	/* segments */
+	unsigned int tail;	/* behind the last buffer */
+	size_t len;		/* bytes in the segments */
+};
+
+/*
+ * Note in @bvec what the buffers at the tail of @pipe hold, for a write of up
+ * to @sd->total_len bytes that ends at @sd->end. We take up to @max segments
+ * and skip zero-length buffers. Returns the error of a buffer that can't be
+ * confirmed. @b has the buffers before that one in that case.
+ */
+static __always_inline int
+splice_batch_fill(struct pipe_inode_info *pipe, const struct splice_desc *sd,
+		  struct splice_batch *b, struct bio_vec *bvec,
+		  unsigned int max)
+{
+	unsigned int tail = pipe->tail, n;
+	size_t left = sd->total_len;
+	int ret = 0;
+
+	for (n = 0; !pipe_empty(sd->end, tail) && left && n < max; tail++) {
+		struct pipe_buffer *buf = pipe_buf(pipe, tail);
+		size_t this_len = buf->len;
+
+		/* zero-length bvecs are not supported, skip them */
+		if (!this_len)
+			continue;
+		this_len = min(this_len, left);
+
+		ret = pipe_buf_confirm(pipe, buf);
+		if (unlikely(ret))
+			break;
+
+		bvec_set_page(&bvec[n], buf->page, this_len, buf->offset);
+		left -= this_len;
+		n++;
+	}
+	b->nr = n;
+	b->tail = tail;
+	b->len = sd->total_len - left;
+	return ret;
+}
+
 /**
  * iter_file_splice_write - splice data from a pipe to a file
  * @pipe:	pipe info
@@ -657,11 +702,9 @@ iter_file_splice_write(struct pipe_inode_info *pipe, struct file *out,
 
 	splice_from_pipe_begin(&sd);
 	while (sd.total_len) {
+		struct splice_batch b;
 		struct kiocb kiocb;
 		struct iov_iter from;
-		unsigned int head, tail;
-		size_t left;
-		int n;
 
 		ret = splice_from_pipe_next(pipe, &sd);
 		if (ret <= 0)
@@ -677,34 +720,15 @@ iter_file_splice_write(struct pipe_inode_info *pipe, struct file *out,
 			}
 		}
 
-		head = sd.end;
-		tail = pipe->tail;
-
 		/* build the vector */
-		left = sd.total_len;
-		for (n = 0; !pipe_empty(head, tail) && left && n < nbufs; tail++) {
-			struct pipe_buffer *buf = pipe_buf(pipe, tail);
-			size_t this_len = buf->len;
-
-			/* zero-length bvecs are not supported, skip them */
-			if (!this_len)
-				continue;
-			this_len = min(this_len, left);
-
-			ret = pipe_buf_confirm(pipe, buf);
-			if (unlikely(ret)) {
-				if (ret == -ENODATA)
-					ret = 0;
-				goto done;
-			}
-
-			bvec_set_page(&array[n], buf->page, this_len,
-				      buf->offset);
-			left -= this_len;
-			n++;
+		ret = splice_batch_fill(pipe, &sd, &b, array, nbufs);
+		if (unlikely(ret)) {
+			if (ret == -ENODATA)
+				ret = 0;
+			goto done;
 		}
 
-		iov_iter_bvec(&from, ITER_SOURCE, array, n, sd.total_len - left);
+		iov_iter_bvec(&from, ITER_SOURCE, array, b.nr, b.len);
 		init_sync_kiocb(&kiocb, out);
 		kiocb.ki_pos = sd.pos;
 
@@ -712,7 +736,7 @@ iter_file_splice_write(struct pipe_inode_info *pipe, struct file *out,
 		 * The write can take a long time so don't keep the pipe locked
 		 * for it.
 		 */
-		pipe_claim(pipe, tail - pipe->tail);
+		pipe_claim(pipe, b.tail - pipe->tail);
 		splice_unlock(pipe, &sd);
 		ret = out->f_op->write_iter(&kiocb, &from);
 		pipe_lock(pipe);
@@ -722,11 +746,11 @@ iter_file_splice_write(struct pipe_inode_info *pipe, struct file *out,
 			pipe_unclaim(pipe);
 			break;
 		}
-		if (unlikely(ret > sd.total_len - left)) {
+		if (unlikely(ret > b.len)) {
 			WARN_ONCE(1,
 				  "Splice Exceeded! ret=%zd tot=%zu left=%zu\n",
-				  ret, sd.total_len, left);
-			ret = sd.total_len - left;
+				  ret, sd.total_len, sd.total_len - b.len);
+			ret = b.len;
 		}
 
 		sd.num_spliced += ret;
@@ -782,59 +806,35 @@ ssize_t splice_to_socket(struct pipe_inode_info *pipe, struct file *out,
 
 	splice_from_pipe_begin(&sd);
 	while (sd.total_len) {
-		unsigned int tail, bc = 0;
-		size_t remain = sd.total_len;
+		struct splice_batch b;
 
 		ret = splice_from_pipe_next(pipe, &sd);
 		if (ret <= 0)
 			break;
 
-		tail = pipe->tail;
-
-		while (!pipe_empty(sd.end, tail)) {
-			struct pipe_buffer *buf = pipe_buf(pipe, tail);
-			size_t seg;
-
-			if (!buf->len) {
-				tail++;
-				continue;
-			}
-
-			seg = min_t(size_t, remain, buf->len);
-
-			ret = pipe_buf_confirm(pipe, buf);
-			if (unlikely(ret)) {
-				if (ret == -ENODATA)
-					ret = 0;
-				break;
-			}
-
-			bvec_set_page(&bvec[bc++], buf->page, seg, buf->offset);
-			remain -= seg;
-			tail++;
-			if (remain == 0 || bc >= ARRAY_SIZE(bvec))
-				break;
-		}
-
-		if (!bc)
+		/* What comes before a buffer that can't be confirmed is sent. */
+		ret = splice_batch_fill(pipe, &sd, &b, bvec, ARRAY_SIZE(bvec));
+		if (!b.nr) {
+			if (ret == -ENODATA)
+				ret = 0;
 			break;
+		}
 
 		msg.msg_flags = MSG_SPLICE_PAGES;
 		if (flags & SPLICE_F_MORE)
 			msg.msg_flags |= MSG_MORE;
-		if (remain && pipe_occupancy(sd.end, tail) > 0)
+		if (b.len < sd.total_len && pipe_occupancy(sd.end, b.tail) > 0)
 			msg.msg_flags |= MSG_MORE;
 		if (out->f_flags & O_NONBLOCK)
 			msg.msg_flags |= MSG_DONTWAIT;
 
-		iov_iter_bvec(&msg.msg_iter, ITER_SOURCE, bvec, bc,
-			      sd.total_len - remain);
+		iov_iter_bvec(&msg.msg_iter, ITER_SOURCE, bvec, b.nr, b.len);
 
 		/*
 		 * The socket can take a long time so don't keep the pipe locked
 		 * for it.
 		 */
-		pipe_claim(pipe, tail - pipe->tail);
+		pipe_claim(pipe, b.tail - pipe->tail);
 		splice_unlock(pipe, &sd);
 		ret = sock_sendmsg(sock, &msg);
 		pipe_lock(pipe);
