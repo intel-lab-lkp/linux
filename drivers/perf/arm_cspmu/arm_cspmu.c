@@ -938,7 +938,7 @@ static int arm_cspmu_add(struct perf_event *event, int flags)
 	struct arm_cspmu *cspmu = to_arm_cspmu(event->pmu);
 	struct arm_cspmu_hw_events *hw_events = &cspmu->hw_events;
 	struct hw_perf_event *hwc = &event->hw;
-	int idx;
+	int idx, ret;
 
 	if (WARN_ON_ONCE(!cpumask_test_cpu(smp_processor_id(),
 					   &cspmu->associated_cpus)))
@@ -947,6 +947,14 @@ static int arm_cspmu_add(struct perf_event *event, int flags)
 	idx = arm_cspmu_get_event_idx(hw_events, event);
 	if (idx < 0)
 		return idx;
+
+	if (cspmu->impl.ops.reserve_ev_filter) {
+		ret = cspmu->impl.ops.reserve_ev_filter(cspmu, event);
+		if (ret) {
+			clear_bit(idx, hw_events->used_ctrs);
+			return ret;
+		}
+	}
 
 	hw_events->events[idx] = event;
 	hwc->idx = to_phys_idx(cspmu, idx);
@@ -970,6 +978,9 @@ static void arm_cspmu_del(struct perf_event *event, int flags)
 	int idx = hwc->extra_reg.idx;
 
 	arm_cspmu_stop(event, PERF_EF_UPDATE);
+
+	if (cspmu->impl.ops.release_ev_filter)
+		cspmu->impl.ops.release_ev_filter(cspmu, event);
 
 	hw_events->events[idx] = NULL;
 
