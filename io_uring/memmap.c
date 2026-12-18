@@ -279,9 +279,20 @@ static struct io_mapped_region *io_mmap_get_region(struct io_ring_ctx *ctx,
 		return io_pbuf_get_region(ctx, id);
 	case IORING_MAP_OFF_PARAM_REGION:
 		return &ctx->param_region;
-	case IORING_MAP_OFF_ZCRX_REGION:
-		id = (offset & ~IORING_OFF_MMAP_MASK) >> IORING_OFF_ZCRX_SHIFT;
-		return io_zcrx_get_region(ctx, id);
+	case IORING_MAP_OFF_ZCRX_REGION: {
+		u64 off = offset;
+		u64 zcrx_id;
+
+		if (off & ((1ULL << IORING_OFF_ZCRX_SHIFT) - 1))
+			return NULL;
+		zcrx_id = (off >> IORING_OFF_ZCRX_SHIFT) &
+			  IORING_OFF_ZCRX_LOW_MASK;
+		zcrx_id |= (off >> IORING_OFF_ZCRX_HIGH_SHIFT) <<
+			   IORING_OFF_ZCRX_LOW_BITS;
+		if (zcrx_id > UINT_MAX)
+			return NULL;
+		return io_zcrx_get_region(ctx, (unsigned int)zcrx_id);
+	}
 	}
 	return NULL;
 }

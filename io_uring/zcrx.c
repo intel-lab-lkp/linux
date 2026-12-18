@@ -430,7 +430,10 @@ static int io_allocate_rbuf_ring(struct io_ring_ctx *ctx,
 		return -EINVAL;
 
 	mmap_offset = IORING_MAP_OFF_ZCRX_REGION;
-	mmap_offset += (u64)id << IORING_OFF_ZCRX_SHIFT;
+	mmap_offset += (u64)(id & IORING_OFF_ZCRX_LOW_MASK) <<
+			IORING_OFF_ZCRX_SHIFT;
+	mmap_offset += (u64)(id >> IORING_OFF_ZCRX_LOW_BITS) <<
+			IORING_OFF_ZCRX_HIGH_SHIFT;
 
 	ret = io_create_region(ctx->user, &ifq->rq_region, rd, mmap_offset);
 	if (ret < 0)
@@ -829,6 +832,17 @@ static int zcrx_export(struct io_ring_ctx *ctx, struct io_zcrx_ifq *ifq,
 	return 0;
 }
 
+static u32 zcrx_id_max(struct io_ring_ctx *ctx, bool user_region)
+{
+	if (user_region)
+		return INT_MAX;
+	if (!IS_ENABLED(CONFIG_64BIT))
+		return IORING_OFF_ZCRX_LOW_MASK;
+	if (io_is_compat(ctx))
+		return IORING_OFF_ZCRX_COMPAT_MAX_ID;
+	return INT_MAX;
+}
+
 static int import_zcrx(struct io_ring_ctx *ctx,
 		       struct io_uring_zcrx_ifq_reg __user *arg,
 		       struct io_uring_zcrx_ifq_reg *reg)
@@ -1041,8 +1055,12 @@ int io_register_zcrx(struct io_ring_ctx *ctx,
 	ifq->rq.nr_entries = reg.rq_entries;
 
 	scoped_guard(mutex, &ctx->mmap_lock) {
+		bool user_region = rd.flags & IORING_MEM_REGION_TYPE_USER;
+
 		/* preallocate id */
-		ret = xa_alloc(&ctx->zcrx_ctxs, &id, NULL, xa_limit_31b, GFP_KERNEL);
+		ret = xa_alloc(&ctx->zcrx_ctxs, &id, NULL,
+			       XA_LIMIT(0, zcrx_id_max(ctx, user_region)),
+			       GFP_KERNEL);
 		if (ret)
 			goto ifq_free;
 	}

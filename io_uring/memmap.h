@@ -6,6 +6,12 @@
 #define IORING_MAP_OFF_ZCRX_REGION		0x30000000ULL
 
 #define IORING_OFF_ZCRX_SHIFT		16
+#define IORING_OFF_ZCRX_HIGH_SHIFT	32
+#define IORING_OFF_ZCRX_LOW_BITS	11
+#define IORING_OFF_ZCRX_LOW_MASK	((1U << IORING_OFF_ZCRX_LOW_BITS) - 1)
+
+/* Largest zcrx ID whose encoded offset fits a 32-bit page offset (mmap2). */
+#define IORING_OFF_ZCRX_COMPAT_MAX_ID	0x7fffffU
 
 struct page **io_pin_pages(unsigned long uaddr, unsigned long len, int *npages);
 
