@@ -120,31 +120,28 @@ void arch_jump_label_transform(struct jump_entry *entry,
 	jump_label_transform(entry, type, 0);
 }
 
-bool arch_jump_label_transform_queue(struct jump_entry *entry,
-				     enum jump_label_type type)
+bool __ref arch_jump_label_transform_queue(struct jump_entry *entry,
+					   enum jump_label_type type)
 {
 	struct jump_label_patch jlp;
-	bool queued;
+
+	lockdep_assert_held(&text_mutex);
 
 	if (system_state == SYSTEM_BOOTING) {
 		/*
 		 * Fallback to the non-batching mode.
 		 */
-		arch_jump_label_transform(entry, type);
+		__jump_label_transform(entry, type, 0);
 		return true;
 	}
 
-	mutex_lock(&text_mutex);
 	jlp = __jump_label_patch(entry, type);
-	queued = smp_text_poke_batch_try_add((void *)jump_entry_code(entry),
-					     jlp.code, jlp.size, NULL);
-	mutex_unlock(&text_mutex);
-	return queued;
+	return smp_text_poke_batch_try_add((void *)jump_entry_code(entry),
+					    jlp.code, jlp.size, NULL);
 }
 
 void arch_jump_label_transform_apply(void)
 {
-	mutex_lock(&text_mutex);
+	lockdep_assert_held(&text_mutex);
 	smp_text_poke_batch_finish();
-	mutex_unlock(&text_mutex);
 }

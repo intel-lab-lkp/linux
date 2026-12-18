@@ -119,18 +119,40 @@ static void jump_label_queue_key(struct static_key *key, bool pokes_queued);
 
 static struct task_struct *batch_owner;
 
+#ifdef HAVE_JUMP_LABEL_BATCH
+static inline void jump_label_text_lock(void)
+{
+	mutex_lock(&text_mutex);
+}
+
+static inline void jump_label_text_unlock(void)
+{
+	mutex_unlock(&text_mutex);
+}
+
+static inline void jump_label_text_assert_held(void)
+{
+	lockdep_assert_held(&text_mutex);
+}
+#else
+static inline void jump_label_text_lock(void) { }
+static inline void jump_label_text_unlock(void) { }
+static inline void jump_label_text_assert_held(void) { }
+#endif
+
 /*
- * static_key_batch_begin{,_cpuslocked}() hold jump_label_mutex (and
- * cpus_read_lock() for the non-_cpuslocked variant) until the matching
- * _end(), and record the owning task so static_key_{enable,disable,
- * slow_inc,slow_dec}{,_cpuslocked}() calls from that task queue their
- * text pokes instead of applying them. Pokes are applied, and newly
+ * static_key_batch_begin{,_cpuslocked}() hold jump_label_mutex and
+ * text_mutex (and cpus_read_lock() for the non-_cpuslocked variant) until
+ * the matching _end(), and record the owning task so static_key_{enable,
+ * disable,slow_inc,slow_dec}{,_cpuslocked}() calls from that task queue
+ * their text pokes instead of applying them. Pokes are applied, and newly
  * enabled keys publish 1, when _end() runs __jump_label_finish().
  */
 void static_key_batch_begin_cpuslocked(void)
 {
 	lockdep_assert_cpus_held();
 	jump_label_lock();
+	jump_label_text_lock();
 	WRITE_ONCE(batch_owner, current);
 }
 
@@ -144,10 +166,12 @@ void static_key_batch_end_cpuslocked(void)
 {
 	lockdep_assert_cpus_held();
 	lockdep_assert_held(&jump_label_mutex);
+	jump_label_text_assert_held();
 	WARN_ON_ONCE(READ_ONCE(batch_owner) != current);
 
 	__jump_label_finish();
 	WRITE_ONCE(batch_owner, NULL);
+	jump_label_text_unlock();
 	jump_label_unlock();
 }
 
@@ -161,20 +185,24 @@ static void jump_label_batch_lock(void)
 {
 	if (READ_ONCE(batch_owner) == current) {
 		lockdep_assert_held(&jump_label_mutex);
+		jump_label_text_assert_held();
 		return;
 	}
 
 	jump_label_lock();
+	jump_label_text_lock();
 }
 
 static void jump_label_batch_unlock(void)
 {
 	if (READ_ONCE(batch_owner) == current) {
 		lockdep_assert_held(&jump_label_mutex);
+		jump_label_text_assert_held();
 		return;
 	}
 
 	__jump_label_finish();
+	jump_label_text_unlock();
 	jump_label_unlock();
 }
 
