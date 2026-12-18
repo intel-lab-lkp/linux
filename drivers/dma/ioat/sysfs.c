@@ -85,7 +85,7 @@ void ioat_kobject_add(struct ioatdma_device *ioat_dma, const struct kobj_type *t
 
 	list_for_each_entry(c, &dma->channels, device_node) {
 		struct ioatdma_chan *ioat_chan = to_ioat_chan(c);
-		struct kobject *parent = &c->dev->device.kobj;
+		struct kobject *parent = &dmaengine_chan_dev(c)->kobj;
 		int err;
 
 		err = kobject_init_and_add(&ioat_chan->kobj, type,
