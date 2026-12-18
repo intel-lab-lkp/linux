@@ -646,9 +646,9 @@ out:
 	 * how (for example) the GNU make jobserver uses small writes to
 	 * wake up pending jobs
 	 *
-	 * ->pseudo_edgetrigger enables per-write wakeups, see pipe_poll()
+	 * PIPE_PSEUDO_EDGETRIGGER enables per-write wakeups, see pipe_poll()
 	 */
-	if (was_empty || READ_ONCE(pipe->pseudo_edgetrigger))
+	if (was_empty || test_bit(PIPE_PSEUDO_EDGETRIGGER, &pipe->flags))
 		wake_up_interruptible_sync_poll(&pipe->rd_wait, EPOLLIN | EPOLLRDNORM);
 	kill_fasync(&pipe->fasync_readers, SIGIO, POLL_IN);
 	if (wake_next_writer)
@@ -721,14 +721,14 @@ pipe_poll(struct file *filp, poll_table *wait)
 	/*
 	 * Legacy epoll(EPOLLET) users depend on historical per-write wakeups,
 	 * see 3a34b13a88ca ("pipe: make pipe writes always wake up readers")
-	 * and the ->pseudo_edgetrigger check in anon_pipe_write().
+	 * and the PIPE_PSEUDO_EDGETRIGGER check in anon_pipe_write().
 	 * Currently io_uring sets EPOLLET for multishot polls, so it gets the
 	 * same behaviour.
 	 */
 	if ((filp->f_mode & FMODE_READ) &&
 	    wait && (wait->_key & EPOLLET) &&
-	    unlikely(!READ_ONCE(pipe->pseudo_edgetrigger)))
-		WRITE_ONCE(pipe->pseudo_edgetrigger, true);
+	    unlikely(!test_bit(PIPE_PSEUDO_EDGETRIGGER, &pipe->flags)))
+		set_bit(PIPE_PSEUDO_EDGETRIGGER, &pipe->flags);
 
 	/*
 	 * Reading pipe state only -- no need for acquiring the semaphore.

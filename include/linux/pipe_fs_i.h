@@ -74,6 +74,16 @@ struct anon_pipe_prealloc {
 	unsigned int __data_racy count;
 };
 
+/*
+ * Bits in pipe->flags. Some of them are set without the pipe lock so they are
+ * only changed with atomic bitops.
+ *
+ * PIPE_PSEUDO_EDGETRIGGER: has an EPOLLET consumer, enable per-write wakeups
+ */
+enum pipe_flags {
+	PIPE_PSEUDO_EDGETRIGGER,
+};
+
 /**
  *	struct pipe_inode_info - a linux kernel pipe
  *	@mutex: mutex protecting the whole thing
@@ -90,7 +100,7 @@ struct anon_pipe_prealloc {
  *	@files: number of struct file referring this pipe (protected by ->i_lock)
  *	@r_counter: reader counter
  *	@w_counter: writer counter
- *	@pseudo_edgetrigger: has an EPOLLET consumer, enable per-write wakeups
+ *	@flags: PIPE_* bits, see enum pipe_flags
  *	@fasync_readers: reader side fasync
  *	@fasync_writers: writer side fasync
  *	@bufs: the circular array of pipe buffers
@@ -111,7 +121,7 @@ struct pipe_inode_info {
 	unsigned int files;
 	unsigned int r_counter;
 	unsigned int w_counter;
-	bool pseudo_edgetrigger;
+	unsigned long flags;
 #ifdef CONFIG_WATCH_QUEUE
 	bool note_loss;
 #endif
