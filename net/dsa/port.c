@@ -521,8 +521,11 @@ int dsa_port_bridge_join(struct dsa_port *dp, struct net_device *br,
 	if (err)
 		goto out_rollback;
 
-	/* Drivers which support bridge TX forwarding should set this */
-	dp->bridge->tx_fwd_offload = info.tx_fwd_offload;
+	/* Drivers which support bridge TX forwarding should set this. The
+	 * taggers forward on behalf of a bridge by its number, so a bridge
+	 * without one gets no TX forwarding offload.
+	 */
+	dp->bridge->tx_fwd_offload = info.tx_fwd_offload && dp->bridge->num;
 
 	err = switchdev_bridge_port_offload(brport_dev, dev, dp,
 					    &dsa_user_switchdev_notifier,
