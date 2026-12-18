@@ -2586,20 +2586,58 @@ static int intel_crtc_compute_config(struct intel_atomic_state *state,
 	if (ret)
 		return ret;
 
-	ret = intel_crtc_compute_pipe_src(crtc_state);
-	if (ret)
-		return ret;
-
 	ret = intel_crtc_compute_pipe_mode(crtc_state);
 	if (ret)
 		return ret;
-
-	intel_crtc_compute_pixel_rate(crtc_state);
 
 	if (crtc_state->has_pch_encoder)
 		return ilk_fdi_compute_config(crtc, crtc_state);
 
 	intel_vrr_compute_guardband(crtc_state);
+
+	return 0;
+}
+
+static void intel_joiner_adjust_pipe_src(struct intel_atomic_state *state,
+					 struct intel_crtc_state *crtc_state)
+{
+	struct intel_display *display = to_intel_display(crtc_state);
+	struct intel_crtc *crtc = to_intel_crtc(crtc_state->uapi.crtc);
+	int num_pipes = intel_crtc_num_joined_pipes(crtc_state);
+	struct intel_crtc *iter;
+	int x = 0;
+
+	if (num_pipes == 1)
+		return;
+
+	for_each_intel_crtc_in_pipe_mask(display, iter,
+					 intel_crtc_joined_pipe_mask(crtc_state)) {
+		const struct intel_crtc_state *iter_state;
+
+		if (iter->pipe >= crtc->pipe)
+			break;
+
+		iter_state = intel_atomic_get_new_crtc_state(state, iter);
+		x += drm_rect_width(&iter_state->pipe_src);
+	}
+
+	drm_rect_translate_to(&crtc_state->pipe_src, x, 0);
+}
+
+static int intel_crtc_compute_config_final(struct intel_atomic_state *state,
+					   struct intel_crtc *crtc)
+{
+	struct intel_crtc_state *crtc_state =
+		intel_atomic_get_new_crtc_state(state, crtc);
+	int ret;
+
+	ret = intel_crtc_compute_pipe_src(crtc_state);
+	if (ret)
+		return ret;
+
+	intel_joiner_adjust_pipe_src(state, crtc_state);
+
+	intel_crtc_compute_pixel_rate(crtc_state);
 
 	return 0;
 }
@@ -3073,23 +3111,6 @@ static void intel_get_transcoder_timings(struct intel_crtc *crtc,
 							DP_MIN_HBLANK_CTL(cpu_transcoder));
 }
 
-static void intel_joiner_adjust_pipe_src(struct intel_crtc_state *crtc_state)
-{
-	struct intel_crtc *crtc = to_intel_crtc(crtc_state->uapi.crtc);
-	int num_pipes = intel_crtc_num_joined_pipes(crtc_state);
-	enum pipe primary_pipe, pipe = crtc->pipe;
-	int width;
-
-	if (num_pipes == 1)
-		return;
-
-	primary_pipe = joiner_primary_pipe(crtc_state);
-	width = drm_rect_width(&crtc_state->pipe_src);
-
-	drm_rect_translate_to(&crtc_state->pipe_src,
-			      (pipe - primary_pipe) * width, 0);
-}
-
 static void intel_get_pipe_src_size(struct intel_crtc *crtc,
 				    struct intel_crtc_state *pipe_config)
 {
@@ -3102,7 +3123,10 @@ static void intel_get_pipe_src_size(struct intel_crtc *crtc,
 		      REG_FIELD_GET(PIPESRC_WIDTH_MASK, tmp) + 1,
 		      REG_FIELD_GET(PIPESRC_HEIGHT_MASK, tmp) + 1);
 
-	intel_joiner_adjust_pipe_src(pipe_config);
+	if (intel_crtc_num_joined_pipes(pipe_config) > 1)
+		drm_rect_translate_to(&pipe_config->pipe_src,
+				      (crtc->pipe - joiner_primary_pipe(pipe_config)) *
+				      drm_rect_width(&pipe_config->pipe_src), 0);
 }
 
 void i9xx_set_pipeconf(const struct intel_crtc_state *crtc_state)
@@ -6678,7 +6702,9 @@ int intel_atomic_check(struct drm_device *dev,
 		if (!intel_crtc_needs_modeset(new_crtc_state))
 			continue;
 
-		intel_joiner_adjust_pipe_src(new_crtc_state);
+		ret = intel_crtc_compute_config_final(state, crtc);
+		if (ret)
+			goto fail;
 
 		intel_crtc_check_fastset(old_crtc_state, new_crtc_state);
 	}
