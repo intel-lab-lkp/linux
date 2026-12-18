@@ -28,6 +28,9 @@ properties:
           - nxp,s32g2-flexcan
           - spacemit,k1-flexcan
       - items:
+          - const: spacemit,k3-flexcan
+          - const: spacemit,k1-flexcan
+      - items:
           - enum:
               - fsl,imx53-flexcan
               - fsl,imx35-flexcan
