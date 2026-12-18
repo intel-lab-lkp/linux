@@ -30,6 +30,7 @@
 #include <linux/dma-buf.h>
 #include <linux/rbtree.h>
 #include <linux/module.h>
+#include <linux/sizes.h>
 
 #include <drm/drm.h>
 #include <drm/drm_drv.h>
@@ -851,17 +852,25 @@ struct sg_table *drm_prime_pages_to_sg(struct drm_device *dev,
 				       struct page **pages, unsigned int nr_pages)
 {
 	struct sg_table *sg;
-	size_t max_segment = 0;
+	size_t max_segment = SZ_2G - PAGE_SIZE;
 	int err;
 
 	sg = kmalloc_obj(struct sg_table);
 	if (!sg)
 		return ERR_PTR(-ENOMEM);
 
+	/*
+	 * This is just another hack for the sg_table abuse of DMA-buf: the
+	 * table is mapped with the importer's device, so the exporter can't
+	 * know its segment limits. Keep the segments below 2 GiB, because
+	 * iommu_dma_map_sg() adds the padding for the segment boundary (4 GiB
+	 * for PCI devices) to the length of the previous segment, and that
+	 * has to fit into the 32-bit sg->length. 2 GiB - PAGE_SIZE also does
+	 * not exceed the max_seg_size that drivers like xe set.
+	 */
 	if (dev)
-		max_segment = dma_max_mapping_size(drm_dev_dma_dev(dev));
-	if (max_segment == 0)
-		max_segment = UINT_MAX;
+		max_segment = min_not_zero(max_segment,
+					   dma_max_mapping_size(drm_dev_dma_dev(dev)));
 	err = sg_alloc_table_from_pages_segment(sg, pages, nr_pages, 0,
 						(unsigned long)nr_pages << PAGE_SHIFT,
 						max_segment, GFP_KERNEL);
