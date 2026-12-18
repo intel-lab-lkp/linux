@@ -192,10 +192,6 @@ impl GspFwWprMeta {
         gsp_firmware: &'a GspFirmware<'_>,
         sizes: &'a FbSizes,
     ) -> impl Init<Self> + 'a {
-        // TODO[TLV]: move this into the firmware TLV metadata.
-        /// VGA workspace size to reserve at the end of the framebuffer, in bytes.
-        const VGA_WORKSPACE_SIZE: u64 = u64::SZ_128K;
-
         let init_inner = init!(bindings::GspFwWprMeta {
             // CAST: we want to store the bits of `GSP_FW_WPR_META_MAGIC` unmodified.
             magic: bindings::GSP_FW_WPR_META_MAGIC as u64,
@@ -217,7 +213,7 @@ impl GspFwWprMeta {
             gspFwHeapSize: sizes.wpr2_heap_size,
             frtsSize: sizes.frts_size,
             gspFwHeapVfPartitionCount: sizes.vf_partition_count,
-            vgaWorkspaceSize: VGA_WORKSPACE_SIZE,
+            vgaWorkspaceSize: FbSizes::VGA_WORKSPACE_SIZE,
             pmuReservedSize: sizes.pmu_reserved_size,
             ..Zeroable::init_zeroed()
         });
