@@ -739,6 +739,19 @@ int tty_hung_up_p(struct file *filp)
 }
 EXPORT_SYMBOL(tty_hung_up_p);
 
+/**
+ * file_is_tty - is an open file a tty?
+ * @filp: the open file
+ *
+ * Return: true if @filp is a tty, even if it was hung up
+ */
+bool file_is_tty(const struct file *filp)
+{
+	const struct file_operations *f_op = READ_ONCE(filp->f_op);
+
+	return f_op->unlocked_ioctl == tty_ioctl || f_op == &hung_up_tty_fops;
+}
+
 void __stop_tty(struct tty_struct *tty)
 {
 	if (tty->flow.stopped)
