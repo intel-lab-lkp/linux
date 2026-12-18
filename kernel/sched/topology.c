@@ -2972,9 +2972,13 @@ init_sched_domain_shared(struct s_data *d, struct sched_domain *sd, int flags)
 		sds = *per_cpu_ptr(d->sds, cpu);
 
 		if (!sds->alloc_flags ||
-		    sd->span_weight == 1 ||
 		    sds->alloc_flags == flags) {
 			sds->alloc_flags = flags;
+			sd->shared = sds;
+			break;
+		}
+
+		if (sd->span_weight == 1) {
 			sd->shared = sds;
 			break;
 		}
