@@ -1074,6 +1074,77 @@ int test_fork(enum fork_type type)
 	}
 }
 
+int test_fallocate(void)
+{
+	struct stat stat_buf;
+	int ret, fd, err;
+
+	/* Create a new tmp file */
+	fd = open("/tmp", O_TMPFILE | O_RDWR, 0644);
+	if (fd == -1)
+		return __LINE__;
+
+	/*
+	 * Try to punch a massive hole in the file with a small offset.
+	 *
+	 * If the arguments are passed correctly this will give EFBIG.
+	 * The flags prevent an allocation happening if they aren't.
+	 */
+	ret = fallocate(fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, 1, INT64_MAX);
+	if (ret != -1 || errno != EFBIG) {
+		if (ret == 0)
+			errno = EINVAL;
+		ret = __LINE__;
+		goto end;
+	}
+
+	/* As above but small hole, massive offset. */
+	ret = fallocate(fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, INT64_MAX, 1);
+	if (ret != -1 || errno != EFBIG) {
+		if (ret == 0)
+			errno = EINVAL;
+		ret = __LINE__;
+		goto end;
+	}
+
+	/* Try a real allocation. */
+	ret = fallocate(fd, 0, 0, 42);
+	if (ret != 0) {
+		/*
+		 * EOPNOTSUPP means the filesystem doesn't support this,
+		 * the two above tests shouldn't return EOPNOTSUPP because
+		 * the EFBIG is returned before any interaction with the
+		 * filesystem.
+		 *
+		 * Mark the test as skipped but getting here means the
+		 * argument passing is ok.
+		 */
+		ret = errno == EOPNOTSUPP ? -1 : __LINE__;
+		goto end;
+	}
+
+	/* Get the new stat. */
+	ret = fstat(fd, &stat_buf);
+	if (ret != 0) {
+		ret = __LINE__;
+		goto end;
+	}
+
+	/* It should be 42 bytes long. */
+	if (stat_buf.st_size != 42) {
+		errno = EINVAL;
+		ret = __LINE__;
+		goto end;
+	}
+
+end:
+	err = errno;
+	close(fd);
+	errno = err;
+
+	return ret;
+}
+
 int test_ftruncate(void)
 {
 	struct stat stat_buf;
@@ -1754,6 +1825,7 @@ int run_syscall(int min, int max)
 		CASE_TEST(dup3_0);            tmp = dup3(0, 100, 0);  EXPECT_SYSNE(1, tmp, -1); close(tmp); break;
 		CASE_TEST(dup3_m1);           tmp = dup3(-1, 100, 0); EXPECT_SYSER(1, tmp, -1, EBADF); if (tmp != -1) close(tmp); break;
 		CASE_TEST(execve_root);       EXPECT_SYSER(1, execve("/", (char*[]){ [0] = (char []){"/"}, [1] = NULL }, NULL), -1, EACCES); break;
+		CASE_TEST(fallocate);         tmp = has_working_64bit_syscall_arg ? test_fallocate() : -1; EXPECT_SYSZR(tmp != -1, tmp); break;
 		CASE_TEST(fchdir_stdin);      EXPECT_SYSER(1, fchdir(STDIN_FILENO), -1, ENOTDIR); break;
 		CASE_TEST(fchdir_badfd);      EXPECT_SYSER(1, fchdir(-1), -1, EBADF); break;
 		CASE_TEST(fdopendir_notdir);  EXPECT_SYSER(1, (uintptr_t)fdopendir(STDIN_FILENO), (uintptr_t)NULL, ENOTDIR); break;
