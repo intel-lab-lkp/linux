@@ -743,19 +743,27 @@ int iris_destroy_dequeued_internal_buffers(struct iris_inst *inst, u32 plane)
 	return iris_destroy_internal_buffers(inst, plane, false);
 }
 
+static struct iris_buffer *iris_next_queued_buffer(struct iris_buffers *buffers)
+{
+	struct iris_buffer *buffer;
+
+	list_for_each_entry(buffer, &buffers->list, list)
+		if (buffer->attr & BUF_ATTR_QUEUED && !(buffer->attr & BUF_ATTR_PENDING_RELEASE))
+			return buffer;
+
+	return NULL;
+}
+
 static int iris_release_internal_buffers(struct iris_inst *inst,
 					 enum iris_buffer_type buffer_type)
 {
 	const struct iris_hfi_session_ops *hfi_ops = inst->hfi_session_ops;
 	struct iris_buffers *buffers = &inst->buffers[buffer_type];
-	struct iris_buffer *buffer, *next;
+	struct iris_buffer *buffer;
 	int ret;
 
-	list_for_each_entry_safe(buffer, next, &buffers->list, list) {
-		if (buffer->attr & BUF_ATTR_PENDING_RELEASE)
-			continue;
-		if (!(buffer->attr & BUF_ATTR_QUEUED))
-			continue;
+	/* the release may drop inst->lock, so start over for every buffer */
+	while ((buffer = iris_next_queued_buffer(buffers))) {
 		buffer->attr |= BUF_ATTR_PENDING_RELEASE;
 		ret = hfi_ops->session_release_buf(inst, buffer);
 		if (ret) {
@@ -765,6 +773,24 @@ static int iris_release_internal_buffers(struct iris_inst *inst,
 	}
 
 	return 0;
+}
+
+void iris_release_queued_internal_buffers(struct iris_inst *inst)
+{
+	const u32 planes[] = { V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE,
+			       V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE };
+	const u32 *internal_buf_type;
+	u32 i, j, internal_buffer_count;
+
+	for (i = 0; i < ARRAY_SIZE(planes); i++) {
+		iris_get_int_buf_tbl(inst, planes[i], &internal_buf_type,
+				     &internal_buffer_count);
+
+		for (j = 0; j < internal_buffer_count; j++)
+			iris_release_internal_buffers(inst, internal_buf_type[j]);
+	}
+
+	iris_release_internal_buffers(inst, inst->domain == DECODER ? BUF_PERSIST : BUF_ARP);
 }
 
 static int iris_release_input_internal_buffers(struct iris_inst *inst)
