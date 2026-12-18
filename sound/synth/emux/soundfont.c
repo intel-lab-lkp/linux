@@ -321,6 +321,19 @@ sf_zone_new(struct snd_sf_list *sflist, struct snd_soundfont *sf)
 	return zp;
 }
 
+static void
+sf_zone_delete(struct snd_soundfont *sf, struct snd_sf_zone *zp)
+{
+	struct snd_sf_zone **pp;
+
+	for (pp = &sf->zones; *pp; pp = &(*pp)->next) {
+		if (*pp == zp) {
+			*pp = zp->next;
+			break;
+		}
+	}
+	kfree(zp);
+}
 
 /*
  * increment sample counter
@@ -1028,7 +1041,7 @@ load_guspatch(struct snd_card *card,
 			 data, count);
 		if (rc < 0) {
 			sf_sample_delete(sflist, sf, smp);
-			kfree(zone);
+			sf_zone_delete(sf, zone);
 			return rc;
 		}
 		/* memory offset is updated after */
