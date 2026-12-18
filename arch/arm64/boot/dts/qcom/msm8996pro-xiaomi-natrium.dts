@@ -192,6 +192,10 @@
 	};
 };
 
+&vdd_gfx {
+	regulator-max-microvolt = <1065000>;
+};
+
 &pm8994_gpios {
 	gpio-line-names =
 		"NC",			/* GPIO_1  */

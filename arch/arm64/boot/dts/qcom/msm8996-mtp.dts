@@ -6,6 +6,8 @@
 /dts-v1/;
 
 #include "msm8996.dtsi"
+#include "pmi8994.dtsi"
+#include <dt-bindings/regulator/qcom,spmi-regulator.h>
 
 / {
 	model = "Qualcomm Technologies, Inc. MSM 8996 MTP";
@@ -31,4 +33,18 @@
 
 &mdss_hdmi_phy {
 	status = "okay";
+};
+
+&cpr3_gfx {
+	vdd-supply = <&vdd_gfx>;
+};
+
+&pmi8994_spmi_regulators {
+	vdd_gfx: s2 {
+		regulator-name = "VDD_GFX";
+		regulator-min-microvolt = <520000>;
+		regulator-max-microvolt = <1015000>;
+		regulator-allowed-modes = <QCOM_SPMI_REGULATOR_MODE_HPM
+					   QCOM_SPMI_REGULATOR_MODE_AUTO>;
+	};
 };

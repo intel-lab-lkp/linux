@@ -771,6 +771,51 @@
 				reg = <0x133 0x1>;
 				bits = <5 3>;
 			};
+
+			cpr_fuse_revision: fuse-revision@13e {
+				reg = <0x13e 0x1>;
+				bits = <0 3>;
+			};
+
+			cpr_limitation: limitation@14b {
+				reg = <0x14b 0x2>;
+				bits = <7 2>;
+			};
+
+			cpr_gfx_init_voltage4: gfx-init-voltage4@1fd {
+				reg = <0x1fd 0x1>;
+				bits = <0 5>;
+			};
+
+			cpr_gfx_init_voltage3: gfx-init-voltage3@1fd {
+				reg = <0x1fd 0x2>;
+				bits = <5 5>;
+			};
+
+			cpr_gfx_init_voltage2: gfx-init-voltage2@1fe {
+				reg = <0x1fe 0x1>;
+				bits = <2 5>;
+			};
+
+			cpr_gfx_init_voltage1: gfx-init-voltage1@1fe {
+				reg = <0x1fe 0x2>;
+				bits = <7 5>;
+			};
+
+			cpr_gfx_aging_quot_diff: gfx-aging-quot-diff@223 {
+				reg = <0x223 0x1>;
+				bits = <2 6>;
+			};
+
+			cpr_gfx_offset_voltage2: gfx-offset-voltage2@215 {
+				reg = <0x215 0x1>;
+				bits = <2 3>;
+			};
+
+			cpr_gfx_offset_voltage4: gfx-offset-voltage4@207 {
+				reg = <0x207 0x1>;
+				bits = <2 4>;
+			};
 		};
 
 		rng: rng@83000 {
@@ -917,6 +962,73 @@
 			compatible = "qcom,tcsr-mutex";
 			reg = <0x00740000 0x20000>;
 			#hwlock-cells = <1>;
+		};
+
+		cpr3_gfx: power-controller@838000 {
+			compatible = "qcom,msm8996-cpr3-gfx";
+			reg = <0x00838000 0x4000>;
+			interrupts = <GIC_SPI 166 IRQ_TYPE_EDGE_RISING>;
+			clocks = <&mmcc MMSS_RBCPR_CLK>,
+				 <&mmcc MMSS_RBCPR_AHB_CLK>,
+				 <&mmcc MMSS_MMAGIC_AHB_CLK>;
+			clock-names = "core", "iface", "bus";
+			#power-domain-cells = <0>;
+			operating-points-v2 = <&cpr3_gfx_opp_table>;
+
+			acc-syscon = <&tcsr_2>;
+
+			nvmem-cells = <&speedbin_efuse>,
+				      <&cpr_fuse_revision>,
+				      <&cpr_limitation>,
+				      <&cpr_gfx_init_voltage1>,
+				      <&cpr_gfx_init_voltage2>,
+				      <&cpr_gfx_init_voltage3>,
+				      <&cpr_gfx_init_voltage4>,
+				      <&cpr_gfx_aging_quot_diff>,
+				      <&cpr_gfx_offset_voltage2>,
+				      <&cpr_gfx_offset_voltage4>;
+			nvmem-cell-names = "cpr_speed_bin",
+					   "cpr_fuse_revision",
+					   "cpr_limitation",
+					   "cpr_init_voltage1",
+					   "cpr_init_voltage2",
+					   "cpr_init_voltage3",
+					   "cpr_init_voltage4",
+					   "cpr_aging_quot_diff",
+					   "cpr_offset_voltage2",
+					   "cpr_offset_voltage4";
+
+			cpr3_gfx_opp_table: opp-table-cpr {
+				compatible = "operating-points-v2";
+
+				cpr3_gfx_opp1: opp1 {
+					opp-level = <1>;
+				};
+
+				cpr3_gfx_opp2: opp2 {
+					opp-level = <2>;
+				};
+
+				cpr3_gfx_opp3: opp3 {
+					opp-level = <3>;
+				};
+
+				cpr3_gfx_opp4: opp4 {
+					opp-level = <4>;
+				};
+
+				cpr3_gfx_opp5: opp5 {
+					opp-level = <5>;
+				};
+
+				cpr3_gfx_opp6: opp6 {
+					opp-level = <6>;
+				};
+
+				cpr3_gfx_opp7: opp7 {
+					opp-level = <7>;
+				};
+			};
 		};
 
 		tcsr_1: syscon@760000 {
@@ -1283,7 +1395,9 @@
 			interconnects = <&bimc MASTER_GRAPHICS_3D &bimc SLAVE_EBI_CH0>;
 			interconnect-names = "gfx-mem";
 
-			power-domains = <&mmcc GPU_GX_GDSC>;
+			power-domains = <&mmcc GPU_GX_GDSC>, <&cpr3_gfx>,
+					<&rpmpd MSM8996_VDDMX>;
+			power-domain-names = "gx", "cpr", "mx";
 			iommus = <&adreno_smmu 0>;
 
 			nvmem-cells = <&speedbin_efuse>;
@@ -1305,30 +1419,37 @@
 				 */
 				opp-624000000 {
 					opp-hz = /bits/ 64 <624000000>;
+					required-opps = <&cpr3_gfx_opp7>, <&rpmpd_opp6>;
 					opp-supported-hw = <0x09>;
 				};
 				opp-560000000 {
 					opp-hz = /bits/ 64 <560000000>;
+					required-opps = <&cpr3_gfx_opp6>, <&rpmpd_opp6>;
 					opp-supported-hw = <0x0d>;
 				};
 				opp-510000000 {
 					opp-hz = /bits/ 64 <510000000>;
+					required-opps = <&cpr3_gfx_opp5>, <&rpmpd_opp4>;
 					opp-supported-hw = <0xff>;
 				};
 				opp-401800000 {
 					opp-hz = /bits/ 64 <401800000>;
+					required-opps = <&cpr3_gfx_opp4>, <&rpmpd_opp4>;
 					opp-supported-hw = <0xff>;
 				};
 				opp-315000000 {
 					opp-hz = /bits/ 64 <315000000>;
+					required-opps = <&cpr3_gfx_opp3>, <&rpmpd_opp3>;
 					opp-supported-hw = <0xff>;
 				};
 				opp-214000000 {
 					opp-hz = /bits/ 64 <214000000>;
+					required-opps = <&cpr3_gfx_opp2>, <&rpmpd_opp3>;
 					opp-supported-hw = <0xff>;
 				};
 				opp-133000000 {
 					opp-hz = /bits/ 64 <133000000>;
+					required-opps = <&cpr3_gfx_opp1>, <&rpmpd_opp3>;
 					opp-supported-hw = <0xff>;
 				};
 			};

@@ -14,6 +14,7 @@
 #include <dt-bindings/leds/common.h>
 #include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
 #include <dt-bindings/pinctrl/qcom,pmic-mpp.h>
+#include <dt-bindings/regulator/qcom,spmi-regulator.h>
 
 /delete-node/ &adsp_mem;
 /delete-node/ &slpi_mem;
@@ -184,6 +185,10 @@
 	vdda-pll-supply = <&pm8994_l12>;
 	vdda-phy-dpdm-supply = <&pm8994_l24>;
 	status = "okay";
+};
+
+&cpr3_gfx {
+	vdd-supply = <&vdd_gfx>;
 };
 
 &mmcc {
@@ -640,11 +645,11 @@
 &pmi8994_spmi_regulators {
 	vdd_gfx:
 	pmi8994_s2: s2 {
-		/* Pinned to a high value for now to avoid random crashes. */
-		regulator-min-microvolt = <1015000>;
+		regulator-min-microvolt = <520000>;
 		regulator-max-microvolt = <1015000>;
+		regulator-allowed-modes = <QCOM_SPMI_REGULATOR_MODE_HPM
+					   QCOM_SPMI_REGULATOR_MODE_AUTO>;
 		regulator-name = "vdd_gfx";
-		regulator-always-on;
 	};
 };
 

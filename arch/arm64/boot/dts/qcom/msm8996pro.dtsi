@@ -328,6 +328,7 @@
 
 	opp-652800000 {
 		opp-hz = /bits/ 64 <652800000>;
+		required-opps = <&cpr3_gfx_opp8>, <&rpmpd_opp6>;
 		opp-supported-hw = <0x01>;
 	};
 	opp-624000000 {
@@ -343,6 +344,37 @@
 
 &cbf {
 	compatible = "qcom,msm8996pro-cbf";
+};
+
+&cpr3_gfx {
+	compatible = "qcom,msm8996pro-cpr3-gfx";
+
+	nvmem-cells = <&gpu_speed_bin>,
+		      <&cpr_fuse_revision>,
+		      <&cpr_limitation>,
+		      <&cpr_gfx_init_voltage1>,
+		      <&cpr_gfx_init_voltage2>,
+		      <&cpr_gfx_init_voltage3>,
+		      <&cpr_gfx_init_voltage4>,
+		      <&cpr_gfx_aging_quot_diff>,
+		      <&cpr_gfx_offset_voltage2>,
+		      <&cpr_gfx_offset_voltage4>;
+	nvmem-cell-names = "cpr_speed_bin",
+			   "cpr_fuse_revision",
+			   "cpr_limitation",
+			   "cpr_init_voltage1",
+			   "cpr_init_voltage2",
+			   "cpr_init_voltage3",
+			   "cpr_init_voltage4",
+			   "cpr_aging_quot_diff",
+			   "cpr_offset_voltage2",
+			   "cpr_offset_voltage4";
+};
+
+&cpr3_gfx_opp_table {
+	cpr3_gfx_opp8: opp8 {
+		opp-level = <8>;
+	};
 };
 
 &kryocc {

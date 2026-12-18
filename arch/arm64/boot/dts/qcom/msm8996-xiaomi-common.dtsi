@@ -9,6 +9,7 @@
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/leds/common.h>
 #include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
+#include <dt-bindings/regulator/qcom,spmi-regulator.h>
 
 / {
 	divclk1_cdc: divclk1 {
@@ -229,6 +230,10 @@
 		enable-gpios = <&pm8994_gpios 19 GPIO_ACTIVE_HIGH>;
 		clocks = <&divclk4>;
 	};
+};
+
+&cpr3_gfx {
+	vdd-supply = <&vdd_gfx>;
 };
 
 &gpu {
@@ -670,6 +675,8 @@
 		regulator-name = "vdd_gfx";
 		regulator-min-microvolt = <400000>;
 		regulator-max-microvolt = <1015000>;
+		regulator-allowed-modes = <QCOM_SPMI_REGULATOR_MODE_HPM
+					   QCOM_SPMI_REGULATOR_MODE_AUTO>;
 		regulator-enable-ramp-delay = <500>;
 	};
 };

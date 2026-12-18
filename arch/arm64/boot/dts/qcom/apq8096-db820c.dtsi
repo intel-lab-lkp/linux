@@ -10,6 +10,7 @@
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/leds/common.h>
 #include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
+#include <dt-bindings/regulator/qcom,spmi-regulator.h>
 #include <dt-bindings/sound/qcom,q6afe.h>
 #include <dt-bindings/sound/qcom,q6asm.h>
 #include <dt-bindings/sound/qcom,wcd9335.h>
@@ -196,6 +197,10 @@
 
 &gpu {
 	status = "okay";
+};
+
+&cpr3_gfx {
+	vdd-supply = <&vdd_gfx>;
 };
 
 &gpu_zap_shader {
@@ -708,8 +713,10 @@
 
 	vdd_gfx: s2 {
 		regulator-name = "VDD_GFX";
-		regulator-min-microvolt = <980000>;
-		regulator-max-microvolt = <980000>;
+		regulator-min-microvolt = <520000>;
+		regulator-max-microvolt = <1015000>;
+		regulator-allowed-modes = <QCOM_SPMI_REGULATOR_MODE_HPM
+					   QCOM_SPMI_REGULATOR_MODE_AUTO>;
 	};
 };
 

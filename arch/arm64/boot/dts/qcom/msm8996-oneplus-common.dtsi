@@ -8,6 +8,7 @@
 #include "pmi8996.dtsi"
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
+#include <dt-bindings/regulator/qcom,spmi-regulator.h>
 #include <dt-bindings/sound/qcom,q6afe.h>
 #include <dt-bindings/sound/qcom,q6asm.h>
 #include <dt-bindings/sound/qcom,wcd9335.h>
@@ -163,6 +164,10 @@
 	vdda-supply = <&vreg_l2a_1p25>;
 };
 
+&cpr3_gfx {
+	vdd-supply = <&vdd_gfx>;
+};
+
 &hsusb_phy1 {
 	vdd-supply = <&vreg_l28a_0p925>;
 	vdda-pll-supply = <&vreg_l12a_1p8>;
@@ -278,8 +283,10 @@
 &pmi8994_spmi_regulators {
 	vdd_gfx: s2 {
 		regulator-name = "vdd-gfx";
-		regulator-min-microvolt = <980000>;
+		regulator-min-microvolt = <520000>;
 		regulator-max-microvolt = <1230000>;
+		regulator-allowed-modes = <QCOM_SPMI_REGULATOR_MODE_HPM
+					   QCOM_SPMI_REGULATOR_MODE_AUTO>;
 	};
 };
 
