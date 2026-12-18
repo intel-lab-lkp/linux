@@ -4082,19 +4082,22 @@ qlcnic_config_indev_addr(struct qlcnic_adapter *adapter,
 void qlcnic_restore_indev_addr(struct net_device *netdev, unsigned long event)
 {
 	struct qlcnic_adapter *adapter = netdev_priv(netdev);
+	netdevice_tracker tracker;
 	struct net_device *dev;
 	u16 vid;
 
 	qlcnic_config_indev_addr(adapter, netdev, event);
 
-	rcu_read_lock();
 	for_each_set_bit(vid, adapter->vlans, VLAN_N_VID) {
+		rcu_read_lock();
 		dev = __vlan_find_dev_deep_rcu(netdev, htons(ETH_P_8021Q), vid);
+		netdev_hold(dev, &tracker, GFP_ATOMIC);
+		rcu_read_unlock();
 		if (!dev)
 			continue;
 		qlcnic_config_indev_addr(adapter, dev, event);
+		netdev_put(dev, &tracker);
 	}
-	rcu_read_unlock();
 }
 
 static int qlcnic_netdev_event(struct notifier_block *this,
