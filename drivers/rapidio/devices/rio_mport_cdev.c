@@ -696,7 +696,7 @@ static int do_dma_request(struct mport_dma_req *req,
 
 	rmcd_debug(DMA, "%s(%d) uses %s for DMA_%s",
 		   current->comm, task_pid_nr(current),
-		   dev_name(&chan->dev->device),
+		   dma_chan_name(chan),
 		   (dir == DMA_DEV_TO_MEM)?"READ":"WRITE");
 
 	/* Initialize DMA transaction request */
