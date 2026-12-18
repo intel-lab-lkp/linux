@@ -3656,7 +3656,12 @@ static int mlx5e_switch_priv_channels(struct mlx5e_priv *priv,
 
 	mlx5e_set_xdp_feature(priv);
 
+	/* The new RQs of an AF_XDP memory provider need the chunks that the
+	 * old ones hold, so close the old channels first, as after a drain
+	 * that timed out.
+	 */
 	defer_close = MLX5_CAP_GEN(priv->mdev, tis_tir_td_order) &&
+		      !dev_has_xsk_mp(netdev) &&
 		      mlx5e_drain_channels_txqsqs(old_chs);
 	if (!defer_close)
 		mlx5e_close_channels(old_chs);
