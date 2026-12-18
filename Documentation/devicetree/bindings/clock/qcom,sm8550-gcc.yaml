@@ -13,11 +13,15 @@ description: |
   Qualcomm global clock control module provides the clocks, resets and power
   domains on SM8550
 
-  See also: include/dt-bindings/clock/qcom,sm8550-gcc.h
+  See also:
+    include/dt-bindings/clock/qcom,camano-gcc.h
+    include/dt-bindings/clock/qcom,sm8550-gcc.h
 
 properties:
   compatible:
-    const: qcom,sm8550-gcc
+    enum:
+      - qcom,camano-gcc
+      - qcom,sm8550-gcc
 
   clocks:
     items:
