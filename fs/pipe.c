@@ -481,6 +481,19 @@ static inline bool pipe_writable(const struct pipe_inode_info *pipe)
 		!READ_ONCE(pipe->readers);
 }
 
+/*
+ * A write to a pipe without readers gets SIGPIPE unless the caller opted out.
+ */
+static bool anon_pipe_no_readers(const struct pipe_inode_info *pipe,
+				 const struct kiocb *iocb)
+{
+	if (likely(pipe->readers))
+		return false;
+	if ((iocb->ki_flags & IOCB_NOSIGNAL) == 0)
+		send_sig(SIGPIPE, current, 0);
+	return true;
+}
+
 static ssize_t
 anon_pipe_write(struct kiocb *iocb, struct iov_iter *from)
 {
@@ -511,9 +524,12 @@ anon_pipe_write(struct kiocb *iocb, struct iov_iter *from)
 
 	anon_pipe_prefill_and_lock(pipe, total_len);
 
-	if (!pipe->readers) {
-		if ((iocb->ki_flags & IOCB_NOSIGNAL) == 0)
-			send_sig(SIGPIPE, current, 0);
+	/*
+	 * We look for readers now and after each wait for space. If the last
+	 * reader goes away while we copy we still finish a write that there is
+	 * space for.
+	 */
+	if (anon_pipe_no_readers(pipe, iocb)) {
 		ret = -EPIPE;
 		goto out;
 	}
@@ -552,14 +568,6 @@ anon_pipe_write(struct kiocb *iocb, struct iov_iter *from)
 	}
 
 	for (;;) {
-		if (!pipe->readers) {
-			if ((iocb->ki_flags & IOCB_NOSIGNAL) == 0)
-				send_sig(SIGPIPE, current, 0);
-			if (!ret)
-				ret = -EPIPE;
-			break;
-		}
-
 		head = pipe->head;
 		if (!pipe_full(head, pipe->tail, pipe->max_usage)) {
 			struct pipe_buffer *buf;
@@ -631,6 +639,11 @@ anon_pipe_write(struct kiocb *iocb, struct iov_iter *from)
 		anon_pipe_prefill_and_lock(pipe, iov_iter_count(from));
 		was_empty = pipe_is_empty(pipe);
 		wake_next_writer = true;
+		if (anon_pipe_no_readers(pipe, iocb)) {
+			if (!ret)
+				ret = -EPIPE;
+			break;
+		}
 	}
 out:
 	if (pipe_is_full(pipe))
