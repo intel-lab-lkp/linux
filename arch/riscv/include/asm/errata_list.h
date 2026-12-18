@@ -135,7 +135,17 @@ asm volatile(ALTERNATIVE(						\
 #define ALT_THEAD_PMA(_val)
 #endif
 
+/*
+ * On the T-Head C908 the data of a CBO can still be on its way to the memory
+ * after a fence. th.sync.s waits until all cache operations have finished.
+ */
+#define ALT_THEAD_CMO_SYNC()						\
+asm volatile(ALTERNATIVE("nop", ".long 0x0190000b", THEAD_VENDOR_ID,	\
+		ERRATA_THEAD_CMO_SYNC, CONFIG_ERRATA_THEAD_CMO_SYNC)	\
+		: : : "memory")
+
 #define ALT_CMO_OP(_op, _start, _size, _cachesize)			\
+do {									\
 asm volatile(ALTERNATIVE(						\
 	__nops(5),							\
 	"mv a0, %1\n\t"							\
@@ -149,7 +159,9 @@ asm volatile(ALTERNATIVE(						\
 	: : "r"(_cachesize),						\
 	    "r"((unsigned long)(_start) & ~((_cachesize) - 1UL)),	\
 	    "r"((unsigned long)(_start) + (_size))			\
-	: "a0")
+	: "a0");							\
+	ALT_THEAD_CMO_SYNC();						\
+} while (0)
 
 #define THEAD_C9XX_RV_IRQ_PMU			17
 #define THEAD_C9XX_CSR_SCOUNTEROF		0x5c5

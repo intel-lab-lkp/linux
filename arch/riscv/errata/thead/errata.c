@@ -24,6 +24,8 @@
 #define CSR_TH_SXSTATUS		0x5c0
 #define SXSTATUS_MAEE		_AC(0x200000, UL)
 
+#define THEAD_C908_ARCH_ID	0x8000000009140d00UL
+
 static bool errata_probe_mae(unsigned int stage,
 			     unsigned long arch_id, unsigned long impid)
 {
@@ -127,6 +129,18 @@ static bool errata_probe_cmo(unsigned int stage,
 	return true;
 }
 
+static bool errata_probe_cmo_sync(unsigned int stage,
+				  unsigned long arch_id, unsigned long impid)
+{
+	if (!IS_ENABLED(CONFIG_ERRATA_THEAD_CMO_SYNC))
+		return false;
+
+	if (arch_id != THEAD_C908_ARCH_ID)
+		return false;
+
+	return stage != RISCV_ALTERNATIVES_EARLY_BOOT;
+}
+
 static bool errata_probe_pmu(unsigned int stage,
 			     unsigned long arch_id, unsigned long impid)
 {
@@ -177,6 +191,9 @@ static u32 thead_errata_probe(unsigned int stage,
 		cpu_req_errata |= BIT(ERRATA_THEAD_MAE);
 
 	errata_probe_cmo(stage, archid, impid);
+
+	if (errata_probe_cmo_sync(stage, archid, impid))
+		cpu_req_errata |= BIT(ERRATA_THEAD_CMO_SYNC);
 
 	if (errata_probe_pmu(stage, archid, impid))
 		cpu_req_errata |= BIT(ERRATA_THEAD_PMU);

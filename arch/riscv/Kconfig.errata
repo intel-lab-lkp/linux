@@ -154,6 +154,20 @@ config ERRATA_THEAD_CMO
 
 	  If you don't know what to do here, say "Y".
 
+config ERRATA_THEAD_CMO_SYNC
+	bool "Apply T-Head C908 cache management completion errata"
+	depends on ERRATA_THEAD && RISCV_ISA_ZICBOM
+	default y
+	help
+	  The C908 implements Zicbom, but a fence does not wait until the
+	  data of a cache clean has reached the memory. A device that does
+	  not snoop the caches can then read stale data.
+
+	  This will add the T-Head instruction that waits for it, th.sync.s,
+	  after the cache operations.
+
+	  If you don't know what to do here, say "Y".
+
 config ERRATA_THEAD_PMU
 	bool "Apply T-Head PMU errata"
 	depends on ERRATA_THEAD && RISCV_PMU_SBI
