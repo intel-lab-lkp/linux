@@ -833,11 +833,15 @@ static ssize_t dhchap_secret_show(struct device *dev,
 	down_read(&key->sem);
 	ret = nvme_dhchap_validate_key(key);
 	if (!ret) {
-		count = key->type->read(key, buf, PAGE_SIZE);
-		if (count > 0) {
-			buf[count] = '\n';
-			count++;
-		}
+		if (ctrl->host_key_generated) {
+			count = key->type->read(key, buf, PAGE_SIZE);
+			if (count > 0) {
+				buf[count] = '\n';
+				count++;
+			}
+		} else
+			count = sysfs_emit(buf, "0x%08x\n",
+					   key_serial(key));
 	}
 	up_read(&key->sem);
 	mutex_unlock(&ctrl->dhchap_auth_mutex);
@@ -855,7 +859,12 @@ static ssize_t dhchap_secret_store(struct device *dev,
 
 	if (!ctrl->opts->dhchap_key || !count)
 		return -EINVAL;
-
+	/* Pre-populated keys have to be changed via 'kxchap_host_key' */
+	if (!ctrl->opts->dhchap_key_generated) {
+		dev_warn(ctrl->device,
+			 "cannot change pre-populated host key\n");
+		return -EPERM;
+	}
 	len = strcspn(buf, "\n");
 	dhchap_secret = kzalloc(len + 1, GFP_KERNEL);
 	if (!dhchap_secret)
@@ -878,6 +887,7 @@ static ssize_t dhchap_secret_store(struct device *dev,
 		}
 	}
 	ctrl->host_key = key;
+	ctrl->host_key_generated = true;
 	mutex_unlock(&ctrl->dhchap_auth_mutex);
 	kfree_sensitive(dhchap_secret);
 	/* Start re-authentication */
@@ -911,11 +921,14 @@ static ssize_t dhchap_ctrl_secret_show(struct device *dev,
 	down_read(&key->sem);
 	ret = nvme_dhchap_validate_key(key);
 	if (!ret) {
-		count = key->type->read(key, buf, PAGE_SIZE);
-		if (count > 0) {
-			buf[count] = '\n';
-			count++;
-		}
+		if (ctrl->ctrl_key_generated) {
+			count = key->type->read(key, buf, PAGE_SIZE);
+			if (count > 0) {
+				buf[count] = '\n';
+				count++;
+			}
+		} else
+			count = sysfs_emit(buf, "0x%08x\n", key_serial(key));
 	}
 	up_read(&key->sem);
 	mutex_unlock(&ctrl->dhchap_auth_mutex);
@@ -933,6 +946,12 @@ static ssize_t dhchap_ctrl_secret_store(struct device *dev,
 
 	if (!ctrl->opts->dhchap_ctrl_key || !count)
 		return -EINVAL;
+	/* Pre-populated keys have to be changed via 'kxchap_ctrl_key' */
+	if (!ctrl->opts->dhchap_ctrl_key_generated) {
+		dev_warn(ctrl->device,
+			 "cannot change pre-populated ctrl key\n");
+		return -EPERM;
+	}
 
 	len = strcspn(buf, "\n");
 	dhchap_secret = kzalloc(len + 1, GFP_KERNEL);
@@ -956,6 +975,7 @@ static ssize_t dhchap_ctrl_secret_store(struct device *dev,
 		}
 	}
 	ctrl->ctrl_key = key;
+	ctrl->ctrl_key_generated = true;
 	mutex_unlock(&ctrl->dhchap_auth_mutex);
 	kfree_sensitive(dhchap_secret);
 	/* Start re-authentication */
@@ -994,7 +1014,56 @@ static ssize_t kxchap_host_key_show(struct device *dev,
 	mutex_unlock(&ctrl->dhchap_auth_mutex);
 	return ret < 0 ? ret : count;
 }
-static DEVICE_ATTR_ADMIN_RO(kxchap_host_key);
+
+static ssize_t kxchap_host_key_store(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t count)
+{
+	struct nvme_ctrl *ctrl = dev_get_drvdata(dev);
+	struct key *old_key;
+	key_serial_t key_id;
+	int ret;
+
+	if (!ctrl->opts->dhchap_key || !count)
+		return -EINVAL;
+
+	/* Generated keys have to be changed via 'dhchap_secret' */
+	if (ctrl->opts->dhchap_key_generated) {
+		dev_warn(ctrl->device,
+			 "cannot change generated host key\n");
+		return -EPERM;
+	}
+	ret = kstrtos32(buf, 0, &key_id);
+	if (ret)
+		return ret;
+	mutex_lock(&ctrl->dhchap_auth_mutex);
+	old_key = ctrl->host_key;
+	if (!old_key) {
+		ret = -ENOKEY;
+		goto out_unlock;
+	}
+	down_read(&old_key->sem);
+	if (key_serial(old_key) != key_id) {
+		dev_warn(ctrl->device, "cannot change pre-populated key %08x\n",
+			 key_id);
+		ret = -EBUSY;
+	} else {
+		ret = nvme_dhchap_validate_key(old_key);
+		if (ret)
+			dev_warn(ctrl->device, "host key %08x invalid\n",
+				 key_serial(old_key));
+	}
+	up_read(&old_key->sem);
+out_unlock:
+	mutex_unlock(&ctrl->dhchap_auth_mutex);
+	if (!ret) {
+		/* Start re-authentication */
+		dev_info(ctrl->device, "re-authenticating controller\n");
+		queue_work(nvme_wq, &ctrl->dhchap_auth_work);
+		flush_work(&ctrl->dhchap_auth_work);
+	}
+	return ret ? ret : count;
+}
+static DEVICE_ATTR_ADMIN_RW(kxchap_host_key);
 
 static ssize_t kxchap_ctrl_key_show(struct device *dev,
 		struct device_attribute *attr, char *buf)
@@ -1018,7 +1087,56 @@ static ssize_t kxchap_ctrl_key_show(struct device *dev,
 	mutex_unlock(&ctrl->dhchap_auth_mutex);
 	return ret < 0 ? ret : count;
 }
-static DEVICE_ATTR_ADMIN_RO(kxchap_ctrl_key);
+
+static ssize_t kxchap_ctrl_key_store(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t count)
+{
+	struct nvme_ctrl *ctrl = dev_get_drvdata(dev);
+	struct key *old_key;
+	key_serial_t key_id;
+	int ret;
+
+	if (!ctrl->opts->dhchap_ctrl_key || !count)
+		return -EINVAL;
+	/* Generated keys have to be changed via 'dhchap_ctrl_secret' */
+	if (ctrl->opts->dhchap_ctrl_key_generated) {
+		dev_warn(ctrl->device,
+			 "cannot change generated ctrl key\n");
+		return -EPERM;
+	}
+
+	ret = kstrtos32(buf, 0, &key_id);
+	if (ret)
+		return ret;
+	mutex_lock(&ctrl->dhchap_auth_mutex);
+	old_key = ctrl->ctrl_key;
+	if (!old_key) {
+		ret = -ENOKEY;
+		goto out_unlock;
+	}
+	down_read(&old_key->sem);
+	if (key_serial(old_key) != key_id) {
+		dev_warn(ctrl->device, "cannot change pre-populated key %08x\n",
+			 key_id);
+		ret = -EBUSY;
+	} else {
+		ret = nvme_dhchap_validate_key(old_key);
+		if (ret)
+			dev_warn(ctrl->device, "ctrl key %08x invalid\n",
+				 key_serial(old_key));
+	}
+	up_read(&old_key->sem);
+out_unlock:
+	mutex_unlock(&ctrl->dhchap_auth_mutex);
+	if (!ret) {
+		/* Start re-authentication */
+		dev_info(ctrl->device, "re-authenticating controller\n");
+		queue_work(nvme_wq, &ctrl->dhchap_auth_work);
+		flush_work(&ctrl->dhchap_auth_work);
+	}
+	return ret ? ret : count;
+}
+static DEVICE_ATTR_ADMIN_RW(kxchap_ctrl_key);
 #endif
 
 static struct attribute *nvme_dev_attrs[] = {
