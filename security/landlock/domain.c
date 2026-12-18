@@ -242,10 +242,6 @@ landlock_init_layer_masks(const struct landlock_domain *const domain,
 		return 0;
 	}
 
-	/* An empty access request can happen because of O_WRONLY | O_RDWR. */
-	if (!access_request)
-		return 0;
-
 	for (size_t i = 0; i < domain->num_layers; i++) {
 		const access_mask_t handled = get_access_mask(domain, i);
 
@@ -665,6 +661,38 @@ optional_access_t landlock_get_quiet_optional_accesses(
 
 #ifdef CONFIG_SECURITY_LANDLOCK_KUNIT_TEST
 
+static void test_init_layer_masks_zero_request(struct kunit *const test)
+{
+	const struct layer_config config = {
+		.handled.fs = LANDLOCK_ACCESS_FS_READ_FILE,
+	};
+	struct landlock_domain *domain;
+	struct layer_masks masks;
+	size_t i;
+
+	domain = kunit_kzalloc(test,
+			       struct_size(domain, layers, 1),
+			       GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, domain);
+
+	domain->num_layers = 1;
+	domain->layers[0] = landlock_upgrade_handled_layer_config(config);
+
+	memset(&masks, 0xff, sizeof(masks));
+
+	KUNIT_EXPECT_EQ(test, 0,
+			landlock_init_layer_masks(domain, 0, &masks,
+						  LANDLOCK_KEY_INODE));
+
+	for (i = 0; i < ARRAY_SIZE(masks.layers); i++) {
+		const access_mask_t access = masks.layers[i].access;
+		const bool quiet = masks.layers[i].quiet;
+
+		KUNIT_EXPECT_EQ_MSG(test, 0, access, "layer %zu", i);
+		KUNIT_EXPECT_FALSE_MSG(test, quiet, "layer %zu", i);
+	}
+}
+
 static void test_get_layer_deny_mask(struct kunit *const test)
 {
 	const unsigned long truncate = BIT_INDEX(LANDLOCK_ACCESS_FS_TRUNCATE);
@@ -803,6 +831,7 @@ static void test_get_fs_access_mask(struct kunit *const test)
 static struct kunit_case test_cases[] = {
 	/* clang-format off */
 	KUNIT_CASE(test_get_layer_deny_mask),
+	KUNIT_CASE(test_init_layer_masks_zero_request),
 	KUNIT_CASE(test_landlock_get_deny_masks),
 	KUNIT_CASE(test_get_fs_access_mask),
 	{}
