@@ -351,22 +351,35 @@ static inline int compute_score(struct sock *sk, const struct net *net,
 				const unsigned short hnum, const __be32 daddr,
 				const int dif, const int sdif)
 {
-	int score = -1;
+	int ifindex, score;
 
-	if (net_eq(sock_net(sk), net) && READ_ONCE(sk->sk_num) == hnum &&
-			!ipv6_only_sock(sk)) {
-		if (sk->sk_rcv_saddr != daddr)
-			return -1;
+	if (!net_eq(sock_net(sk), net))
+		return -1;
 
-		if (!inet_sk_bound_dev_eq(net, sk->sk_bound_dev_if, dif, sdif))
-			return -1;
-		score =  sk->sk_bound_dev_if ? 2 : 1;
+	if (READ_ONCE(sk->sk_num) != hnum)
+		return -1;
 
-		if (sk->sk_family == PF_INET)
-			score++;
-		if (READ_ONCE(sk->sk_incoming_cpu) == raw_smp_processor_id())
-			score++;
-	}
+	if (ipv6_only_sock(sk))
+		return -1;
+
+	if (sk->sk_rcv_saddr != daddr)
+		return -1;
+
+	ifindex = READ_ONCE(sk->sk_bound_dev_if);
+	if (!inet_sk_bound_dev_eq(net, ifindex, dif, sdif))
+		return -1;
+
+	score = 0;
+
+	if (ifindex)
+		score |= REUSEPORT_SCORE_IFINDEX;
+
+	if (sk->sk_family == AF_INET)
+		score |= REUSEPORT_SCORE_IPV4;
+
+	if (READ_ONCE(sk->sk_incoming_cpu) == raw_smp_processor_id())
+		score |= REUSEPORT_SCORE_CPU;
+
 	return score;
 }
 
@@ -420,7 +433,7 @@ static struct sock *inet_lhash2_lookup(const struct net *net,
 {
 	struct sock *sk, *result = NULL;
 	struct hlist_nulls_node *node;
-	int score, hiscore = 0;
+	int score, hiscore = -1;
 
 	sk_nulls_for_each_rcu(sk, node, &ilb2->nulls_head) {
 		score = compute_score(sk, net, hnum, daddr, dif, sdif);

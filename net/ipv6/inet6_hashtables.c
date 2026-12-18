@@ -130,21 +130,32 @@ static inline int compute_score(struct sock *sk, const struct net *net,
 				const struct in6_addr *daddr,
 				const int dif, const int sdif)
 {
-	int score = -1;
+	int ifindex, score;
 
-	if (net_eq(sock_net(sk), net) &&
-	    READ_ONCE(inet_sk(sk)->inet_num) == hnum &&
-	    sk->sk_family == PF_INET6) {
-		if (!ipv6_addr_equal(&sk->sk_v6_rcv_saddr, daddr))
-			return -1;
+	if (!net_eq(sock_net(sk), net))
+		return -1;
 
-		if (!inet_sk_bound_dev_eq(net, sk->sk_bound_dev_if, dif, sdif))
-			return -1;
+	if (READ_ONCE(sk->sk_num) != hnum)
+		return -1;
 
-		score =  sk->sk_bound_dev_if ? 2 : 1;
-		if (READ_ONCE(sk->sk_incoming_cpu) == raw_smp_processor_id())
-			score++;
-	}
+	if (sk->sk_family != PF_INET6)
+		return -1;
+
+	if (!ipv6_addr_equal(&sk->sk_v6_rcv_saddr, daddr))
+		return -1;
+
+	ifindex = READ_ONCE(sk->sk_bound_dev_if);
+	if (!inet_sk_bound_dev_eq(net, ifindex, dif, sdif))
+		return -1;
+
+	score = 0;
+
+	if (ifindex)
+		score |= REUSEPORT_SCORE_IFINDEX;
+
+	if (READ_ONCE(sk->sk_incoming_cpu) == raw_smp_processor_id())
+		score |= REUSEPORT_SCORE_CPU;
+
 	return score;
 }
 
@@ -193,7 +204,7 @@ static struct sock *inet6_lhash2_lookup(const struct net *net,
 {
 	struct sock *sk, *result = NULL;
 	struct hlist_nulls_node *node;
-	int score, hiscore = 0;
+	int score, hiscore = -1;
 
 	sk_nulls_for_each_rcu(sk, node, &ilb2->nulls_head) {
 		score = compute_score(sk, net, hnum, daddr, dif, sdif);
