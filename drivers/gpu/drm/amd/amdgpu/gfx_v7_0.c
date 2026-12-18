@@ -1836,7 +1836,6 @@ static void gfx_v7_0_init_compute_vmid(struct amdgpu_device *adev)
 	sh_mem_config = SH_MEM_ALIGNMENT_MODE_UNALIGNED <<
 			SH_MEM_CONFIG__ALIGNMENT_MODE__SHIFT;
 	sh_mem_config |= MTYPE_NONCACHED << SH_MEM_CONFIG__DEFAULT_MTYPE__SHIFT;
-	mutex_lock(&adev->srbm_mutex);
 	for_each_uq_gfx_vmid(i, adev) {
 		cik_srbm_select(adev, 0, 0, 0, i);
 		/* CP and shaders */
@@ -1846,7 +1845,6 @@ static void gfx_v7_0_init_compute_vmid(struct amdgpu_device *adev)
 		WREG32(mmSH_MEM_BASES, sh_mem_bases);
 	}
 	cik_srbm_select(adev, 0, 0, 0, 0);
-	mutex_unlock(&adev->srbm_mutex);
 
 	/* Initialize all compute VMIDs to have no GDS, GWS, or OA
 	   access. These should be enabled by FW for target VMIDs. */
@@ -1912,6 +1910,7 @@ static void gfx_v7_0_constants_init(struct amdgpu_device *adev)
 	       (0x30 << CP_MEQ_THRESHOLDS__MEQ1_START__SHIFT) |
 	       (0x60 << CP_MEQ_THRESHOLDS__MEQ2_START__SHIFT));
 
+	mutex_lock(&adev->srbm_mutex);
 	mutex_lock(&adev->grbm_idx_mutex);
 	/*
 	 * making sure that the following register writes will be broadcasted
@@ -1937,7 +1936,6 @@ static void gfx_v7_0_constants_init(struct amdgpu_device *adev)
 				   INDEX_STRIDE, 3);
 	WREG32(mmSH_STATIC_MEM_CONFIG, sh_static_mem_cfg);
 
-	mutex_lock(&adev->srbm_mutex);
 	for_each_vmid_and_zero(i, adev, 0) {
 		if (i == 0)
 			sh_mem_base = 0;
@@ -1951,7 +1949,6 @@ static void gfx_v7_0_constants_init(struct amdgpu_device *adev)
 		WREG32(mmSH_MEM_BASES, sh_mem_base);
 	}
 	cik_srbm_select(adev, 0, 0, 0, 0);
-	mutex_unlock(&adev->srbm_mutex);
 
 	gfx_v7_0_init_compute_vmid(adev);
 	gfx_v7_0_init_gds_vmid(adev);
@@ -2017,6 +2014,7 @@ static void gfx_v7_0_constants_init(struct amdgpu_device *adev)
 	WREG32(mmSPI_ARB_PRIORITY, tmp);
 
 	mutex_unlock(&adev->grbm_idx_mutex);
+	mutex_unlock(&adev->srbm_mutex);
 
 	udelay(50);
 }
