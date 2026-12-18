@@ -248,8 +248,10 @@ static int vpu_dbg_core(struct seq_file *s, void *data)
 {
 	struct vpu_core *core = s->private;
 	struct vpu_shared_addr *iface = core->iface;
+	const char *power = "unknown";
 	char str[128];
 	int num;
+	int ret;
 
 	num = scnprintf(str, sizeof(str), "[%s]\n", vpu_core_type_desc(core->type));
 	if (seq_write(s, str, num))
@@ -268,8 +270,13 @@ static int vpu_dbg_core(struct seq_file *s, void *data)
 	if (seq_write(s, str, num))
 		return 0;
 
-	num = scnprintf(str, sizeof(str), "power %s\n",
-			vpu_iface_get_power_state(core) ? "on" : "off");
+	ret = pm_runtime_get_if_active(core->dev);
+	if (ret > 0) {
+		power = vpu_iface_get_power_state(core) ? "on" : "off";
+		pm_runtime_put(core->dev);
+	}
+
+	num = scnprintf(str, sizeof(str), "power %s\n", power);
 	if (seq_write(s, str, num))
 		return 0;
 	num = scnprintf(str, sizeof(str), "state = %d\n", core->state);
