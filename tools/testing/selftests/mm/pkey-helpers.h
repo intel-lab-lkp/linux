@@ -14,6 +14,7 @@
 #include <ucontext.h>
 #include <sys/mman.h>
 
+#include <linux/compiler.h>
 #include <linux/mman.h>
 #include <linux/types.h>
 
@@ -77,11 +78,6 @@ void abort_hooks(void);
 				   test_nr, iteration_nr);		\
 	}								\
 } while (0)
-
-#define barrier() __asm__ __volatile__("": : :"memory")
-#ifndef noinline
-# define noinline __attribute__((noinline))
-#endif
 
 int sys_pkey_alloc(unsigned long flags, unsigned long init_val);
 int sys_pkey_free(unsigned long pkey);
