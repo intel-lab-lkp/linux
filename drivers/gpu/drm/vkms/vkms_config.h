@@ -190,6 +190,13 @@ struct vkms_config_edid {
  * @possible_encoders: Array of encoders that can be used with this connector
  * @unlinked: Set when the connector was unlinked from config->connectors
  *            by vkms_config_destroy_connector()
+ * @parent: To emulate MST connector, pointer to the parent connector. Attaching
+ *          a parent takes a reference on it; the parent then stays allocated
+ *          until the child detaches or is released, even if the parent itself
+ *          is destroyed (it then stays logically detached: vkms_config_connector_get_parent()
+ *          reports NULL for it)
+ * @port_id: To emulate MST connector, this contains the physical port id. Used to
+ *           generate the PATH property.
  * @connector: Internal usage. This pointer should never be considered as valid.
  *             It can be used to store a temporary reference to a VKMS connector
  *             during device creation. This pointer is not managed by the
@@ -211,6 +218,8 @@ struct vkms_config_connector {
 	struct vkms_config_edid __rcu *edid;
 	struct xarray possible_encoders;
 	bool unlinked;
+	struct vkms_config_connector *parent;
+	u8 port_id;
 
 	/* Internal usage */
 	struct vkms_connector *connector;
@@ -440,6 +449,92 @@ static inline void vkms_config_edid_put(struct vkms_config_edid *edid)
 	if (edid)
 		kref_put(&edid->refcount, vkms_config_edid_release);
 }
+/**
+ * vkms_config_connector_attach_parent - Attach a connector to a parent connector
+ * @connector_cfg: Connector to attach
+ * @parent: Parent connector to attach @connector_cfg to. Can be NULL to detach
+ *          the current parent.
+ *
+ * Attaching takes a reference on @parent, detached or replaced parents are
+ * released. Must be called with the configuration lock held, as the release
+ * of a replaced parent can free it.
+ */
+void vkms_config_connector_attach_parent(struct vkms_config_connector *connector_cfg,
+					 struct vkms_config_connector *parent);
+
+/**
+ * vkms_config_connector_parent_cycle - Check whether attaching a parent would loop
+ * @connector_cfg: Connector that would get @parent_cfg as its parent
+ * @parent_cfg: Prospective parent connector, may be NULL
+ *
+ * Must be called with the configuration lock held.
+ *
+ * Walks the ancestor chain of @parent_cfg: attaching it to @connector_cfg
+ * makes the parent chain of @connector_cfg loop if the chain reaches
+ * @connector_cfg itself (this includes the self-link @parent_cfg ==
+ * @connector_cfg), or if the chain is longer than the number of connectors
+ * in the configuration, which can only happen if a loop already exists.
+ *
+ * Returns: true if attaching @parent_cfg to @connector_cfg would make the
+ * parent chain loop, false otherwise.
+ */
+bool vkms_config_connector_parent_cycle(const struct vkms_config_connector *connector_cfg,
+					const struct vkms_config_connector *parent_cfg);
+
+/**
+ * vkms_config_connector_get_parent - Get the parent connector of a connector
+ * @connector_cfg: Connector to get the parent from
+ *
+ * Returns:
+ * The parent connector of @connector_cfg, or NULL if none is assigned or if
+ * the parent was destroyed: a destroyed parent stays allocated while its
+ * children hold a reference on it, but is logically detached, and its
+ * children then behave as if they had no parent.
+ */
+static inline struct vkms_config_connector*
+vkms_config_connector_get_parent(const struct vkms_config_connector *connector_cfg)
+{
+	struct vkms_config_connector *parent = connector_cfg->parent;
+
+	/*
+	 * A destroyed parent is unlinked from config->connectors but stays
+	 * allocated while its children hold a reference on it. list_del_rcu()
+	 * leaves link.next pointing at the old neighbor, so list_empty() is
+	 * false for it; use the unlinked flag (set by
+	 * vkms_config_destroy_connector()) instead, plus list_empty() for the
+	 * list_del_init() done by the release path.
+	 */
+	if (parent && (parent->unlinked || list_empty(&parent->link)))
+		return NULL;
+
+	return parent;
+}
+
+/**
+ * vkms_config_connector_get_port_id() - Get the port ID for a connector
+ * @connector_cfg: Connector configuration to query
+ *
+ * Returns:
+ * The port ID for this connector.
+ */
+static inline u8
+vkms_config_connector_get_port_id(const struct vkms_config_connector *connector_cfg)
+{
+	return connector_cfg->port_id;
+}
+
+/**
+ * vkms_config_connector_set_port_id() - Set the port ID for a connector
+ * @connector_cfg: Connector configuration to modify
+ * @port_id: New port ID for this connector
+ */
+static inline void
+vkms_config_connector_set_port_id(struct vkms_config_connector *connector_cfg,
+				  u8 port_id)
+{
+	connector_cfg->port_id = port_id;
+}
+
 
 int vkms_config_connector_set_edid(struct vkms_config_connector *connector_cfg,
 				   const u8 *edid, unsigned int len);
@@ -1104,9 +1199,11 @@ void vkms_config_connector_put(struct vkms_config_connector *connector_cfg);
 
 /**
  * vkms_config_destroy_connector() - Remove and free a connector configuration
+ * @config: Configuration to remove the connector from
  * @connector_cfg: Connector configuration to destroy
  */
-void vkms_config_destroy_connector(struct vkms_config_connector *connector_cfg);
+void vkms_config_destroy_connector(struct vkms_config *config,
+				   struct vkms_config_connector *connector_cfg);
 
 /**
  * vkms_config_connector_attach_encoder - Attach a connector to an encoder

@@ -227,7 +227,7 @@ static void vkms_lifecycle_test_connector_ref_outlives_config(struct kunit *test
 
 	/* Simulate the rmdir while DRM hold the device */
 	vkms_config_connector_get(connector_cfg);
-	vkms_config_destroy_connector(connector_cfg);
+	vkms_config_destroy_connector(config, connector_cfg);
 	vkms_config_destroy(config);
 
 	/* The connector must survive, detached from the configuration. */

@@ -3,10 +3,93 @@
 #include <drm/drm_atomic_helper.h>
 #include <drm/drm_edid.h>
 #include <drm/drm_managed.h>
+#include <drm/drm_print.h>
 #include <drm/drm_probe_helper.h>
 
 #include "vkms_config.h"
 #include "vkms_connector.h"
+
+/**
+ * vkms_connector_build_path_property() - Build the PATH property string for MST connectors
+ * @connector: The connector to build the PATH property for
+ * @connector_cfg: The connector configuration
+ *
+ * The PATH property format is:
+ *     mst:<drm object ID of root connector>-<dash-separated list of port_id>
+ * For nested MST connectors, this builds the full path like mst:45-2-3-4-2
+ */
+static void vkms_connector_build_path_property(struct vkms_connector *connector,
+						       const struct vkms_config_connector *connector_cfg)
+{
+	const struct vkms_config_connector *current_cfg = connector_cfg;
+	const struct vkms_config_connector *root_cfg = NULL;
+	struct vkms_connector *root_connector = NULL;
+	char path[128]; /* Increased size for nested MST paths */
+	int len = 0;
+	u8 port_ids[16]; /* Max 16 levels of nesting */
+	int port_count = 0;
+	int i;
+
+	if (!vkms_config_connector_get_parent(connector_cfg))
+		return;
+
+	while (current_cfg) {
+		if (!vkms_config_connector_get_parent(current_cfg)) {
+			root_cfg = current_cfg;
+			break;
+		}
+
+		/*
+		 * Hard cap on the chain depth: parent links are validated when
+		 * the configuration is checked, but this walk can run while
+		 * the parent links are being modified concurrently (hot-add runs
+		 * outside config->lock), so a loop would spin forever here.
+		 * 16 levels matches the MST nesting limit of port_ids[].
+		 */
+		if (port_count >= ARRAY_SIZE(port_ids)) {
+			DRM_ERROR("vkms: connector parent chain deeper than %zu levels, possible loop\n",
+				  ARRAY_SIZE(port_ids));
+			return;
+		}
+
+		port_ids[port_count++] = current_cfg->port_id;
+
+		current_cfg = vkms_config_connector_get_parent(current_cfg);
+	}
+
+	if (!root_cfg || !root_cfg->connector)
+		return;
+
+	root_connector = root_cfg->connector;
+
+	len = snprintf(path, sizeof(path), "mst:%d", root_connector->base.base.id);
+
+	for (i = port_count - 1; i >= 0; i--) {
+		int added = snprintf(path + len, sizeof(path) - len,
+				     "-%u", port_ids[i]);
+		if (added < 0 || len + added >= sizeof(path))
+			return;
+		len += added;
+	}
+
+	drm_connector_set_path_property(&connector->base, path);
+}
+
+/**
+ * vkms_connector_update_path_properties() - Update PATH properties for all connectors
+ * @vkmsdev: VKMS device
+ *
+ * This should be called after all connectors are created to ensure parent connectors
+ * have valid DRM object IDs.
+ */
+void vkms_connector_update_path_properties(struct vkms_device *vkmsdev)
+{
+	struct vkms_config_connector *connector_cfg;
+
+	vkms_config_for_each_connector(vkmsdev->config, connector_cfg)
+		if (connector_cfg->connector)
+			vkms_connector_build_path_property(connector_cfg->connector, connector_cfg);
+}
 
 static enum drm_connector_status vkms_connector_detect(struct drm_connector *connector,
 						       bool force)
@@ -118,13 +201,6 @@ static const struct drm_connector_helper_funcs vkms_conn_helper_funcs = {
 	.best_encoder = vkms_conn_best_encoder,
 };
 
-static void vkms_connector_static_cfg_release(struct drm_device *dev, void *res)
-{
-	struct vkms_connector *connector = res;
-
-	vkms_config_connector_put(connector->cfg);
-}
-
 /**
  * vkms_connector_init - Common initialization for all vkms connectors
  * @connector: Already allocated connector
@@ -165,7 +241,23 @@ static int __must_check vkms_connector_init(struct vkms_connector *connector,
 	if (connector_cfg->type == DRM_MODE_CONNECTOR_VIRTUAL)
 		drm_connector_attach_edid_property(&connector->base);
 
+	if (vkms_config_connector_get_parent(connector_cfg))
+		drm_object_attach_property(&connector->base.base,
+					   connector->base.dev->mode_config.path_property, 0);
+
 	return 0;
+}
+
+static void vkms_connector_static_cfg_release(struct drm_device *dev, void *res)
+{
+	struct vkms_connector *connector = res;
+
+	if (connector->cfg) {
+		scoped_guard(mutex, &connector->cfg->config->lock)
+			connector->cfg->connector = NULL;
+		vkms_config_connector_put(connector->cfg);
+		connector->cfg = NULL;
+	}
 }
 
 struct vkms_connector *vkms_connector_init_static(struct vkms_device *vkmsdev,
@@ -194,8 +286,12 @@ struct vkms_connector *vkms_connector_init_static(struct vkms_device *vkmsdev,
 	vkms_config_connector_get(connector_cfg);
 	ret = drmm_add_action_or_reset(dev, vkms_connector_static_cfg_release,
 				       connector);
-	if (ret)
+	if (ret) {
+		/* The release action was not registered: drop the kref here */
+		connector->cfg = NULL;
+		vkms_config_connector_put(connector_cfg);
 		return ERR_PTR(ret);
+	}
 
 	return connector;
 }
@@ -286,6 +382,8 @@ struct vkms_connector *vkms_connector_hot_add(struct vkms_device *vkmsdev,
 		drm_connector_put(&connector->base);
 		return ERR_PTR(ret);
 	}
+
+	vkms_connector_build_path_property(connector, connector_cfg);
 
 	/*
 	 * Attach the configuration before registration and serialize the

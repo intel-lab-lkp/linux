@@ -100,20 +100,37 @@ int vkms_output_init(struct vkms_device *vkmsdev)
 			struct vkms_config_encoder *possible_encoder;
 			unsigned long idx = 0;
 
-			connector_cfg->connector = vkms_connector_init_static(vkmsdev, connector_cfg);
-			if (IS_ERR(connector_cfg->connector)) {
-				DRM_ERROR("Failed to init connector\n");
-				return PTR_ERR(connector_cfg->connector);
-			}
+			if (connector_cfg->enabled) {
+				struct vkms_connector *conn;
 
-			vkms_config_connector_for_each_possible_encoder(connector_cfg,
-									idx,
-									possible_encoder) {
-				ret = drm_connector_attach_encoder(&connector_cfg->connector->base,
-								   possible_encoder->encoder);
-				if (ret) {
-					DRM_ERROR("Failed to attach connector to encoder\n");
-					return ret;
+				conn = vkms_connector_init_static(vkmsdev, connector_cfg);
+				if (IS_ERR(conn)) {
+					DRM_ERROR("Failed to init connector\n");
+					return PTR_ERR(conn);
+				}
+
+				connector_cfg->connector = conn;
+
+				vkms_config_connector_for_each_possible_encoder(connector_cfg,
+										idx,
+										possible_encoder) {
+					/*
+					 * Device creation time: the device is not registered
+					 * yet, so no modeset can be in flight and no other
+					 * thread can hold mode_config.mutex on this device
+					 * (dev_lock serializes configfs against this path).
+					 * Taking it here keeps the connector->encoder
+					 * accesses under the same lock as the atomic path,
+					 * uniformly with the runtime attach paths.
+					 */
+					scoped_guard(mutex, &dev->mode_config.mutex)
+						ret = drm_connector_attach_encoder(
+							&connector_cfg->connector->base,
+							possible_encoder->encoder);
+					if (ret) {
+						DRM_ERROR("Failed to attach connector to encoder\n");
+						return ret;
+					}
 				}
 			}
 		}
@@ -153,6 +170,8 @@ int vkms_output_init(struct vkms_device *vkmsdev)
 				connector_cfg->connector = conn;
 			}
 		}
+
+		vkms_connector_update_path_properties(vkmsdev);
 	}
 
 	return 0;

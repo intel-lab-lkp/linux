@@ -180,7 +180,17 @@ static void vkms_config_release(struct kref *ref)
 			vkms_config_destroy_encoder(config, encoder_cfg);
 
 		list_for_each_entry_safe(connector_cfg, connector_tmp, &config->connectors, link) {
-			/* The config is dying: drop the list's reference on each connector */
+			/*
+			 * The config is dying: break the parent chain first so parent
+			 * cycles are reclaimable, then drop the list's reference on
+			 * each connector.
+			 */
+			if (connector_cfg->parent) {
+				struct vkms_config_connector *parent = connector_cfg->parent;
+
+				connector_cfg->parent = NULL;
+				vkms_config_connector_put(parent);
+			}
 			vkms_config_connector_put(connector_cfg);
 		}
 	}
@@ -509,6 +519,43 @@ static bool valid_connector_colorspaces(const struct vkms_config *config)
 	return true;
 }
 
+static bool valid_connector_parents(const struct vkms_config *config)
+{
+	struct drm_device *dev = config->dev ? &config->dev->drm : NULL;
+
+	struct vkms_config_connector *connector_cfg;
+	const struct vkms_config_connector *parent;
+	size_t num_connectors = 0;
+	size_t depth;
+
+	vkms_config_for_each_connector(config, connector_cfg)
+		num_connectors++;
+
+	vkms_config_for_each_connector(config, connector_cfg) {
+		bool expected_status = !connector_cfg->dynamic || connector_cfg->enabled;
+
+		parent = connector_cfg;
+		for (depth = 0; parent; depth++) {
+			/* A loop in the parent chain is walked more than
+			 * num_connectors times.
+			 */
+			if (depth > num_connectors) {
+				drm_info(dev, "Parents of connector should not form a loop\n");
+				return false;
+			}
+
+			if (expected_status && (!parent->dynamic || parent->enabled) != expected_status) {
+				drm_info(dev, "All parents of an enabled connector must be enabled\n");
+				return false;
+			}
+
+			parent = vkms_config_connector_get_parent(parent);
+		}
+	}
+
+	return true;
+}
+
 bool vkms_config_is_valid(const struct vkms_config *config)
 {
 	struct drm_device *dev = config->dev ? &config->dev->drm : NULL;
@@ -587,6 +634,9 @@ bool vkms_config_is_valid(const struct vkms_config *config)
 		return false;
 
 	if (!valid_connector_colorspaces(config))
+		return false;
+
+	if (!valid_connector_parents(config))
 		return false;
 
 	return true;
@@ -1100,6 +1150,8 @@ static void vkms_config_connector_release(struct kref *ref)
 	if (!connector_cfg->unlinked)
 		list_del_init(&connector_cfg->link);
 	vkms_config_put(connector_cfg->config);
+	if (connector_cfg->parent)
+		vkms_config_connector_put(connector_cfg->parent);
 	if (connector_cfg->edid)
 		call_rcu(&rcu_dereference_protected(connector_cfg->edid, true)->rcu, vkms_config_edid_rcu_cb);
 	kfree_rcu(connector_cfg, rcu);
@@ -1186,7 +1238,8 @@ int vkms_config_connector_set_edid(struct vkms_config_connector *connector_cfg,
 }
 EXPORT_SYMBOL_IF_KUNIT(vkms_config_connector_set_edid);
 
-void vkms_config_destroy_connector(struct vkms_config_connector *connector_cfg)
+void vkms_config_destroy_connector(struct vkms_config *config,
+				   struct vkms_config_connector *connector_cfg)
 {
 	/*
 	 * Pin the config, then unlink and drop the list's reference. If this
@@ -1195,12 +1248,78 @@ void vkms_config_destroy_connector(struct vkms_config_connector *connector_cfg)
 	 * nor free the config (pinned). list_del_rcu() because a concurrent
 	 * dump may still be walking this connector.
 	 */
-	vkms_config_get(connector_cfg->config);
+	vkms_config_get(config);
 	list_del_rcu(&connector_cfg->link);
 	connector_cfg->unlinked = true;
+	/*
+	 * The connector is logically destroyed but stays allocated
+	 * while its children still hold a reference on it; detach it
+	 * from its own parent now. Without this, a parent cycle
+	 * (accepted at link time, rejected when enabling the device)
+	 * would keep every member of the cycle alive forever, as
+	 * plain krefs cannot be reclaimed in a loop.
+	 */
+	if (connector_cfg->parent) {
+		struct vkms_config_connector *parent = connector_cfg->parent;
+
+		connector_cfg->parent = NULL;
+		vkms_config_connector_put(parent);
+	}
+
 	vkms_config_connector_put(connector_cfg);
 }
 EXPORT_SYMBOL_IF_KUNIT(vkms_config_destroy_connector);
+
+void vkms_config_connector_attach_parent(struct vkms_config_connector *connector_cfg,
+					 struct vkms_config_connector *parent)
+{
+	if (parent)
+		vkms_config_connector_get(parent);
+
+	if (connector_cfg->parent)
+		vkms_config_connector_put(connector_cfg->parent);
+
+	connector_cfg->parent = parent;
+}
+EXPORT_SYMBOL_IF_KUNIT(vkms_config_connector_attach_parent);
+
+bool vkms_config_connector_parent_cycle(const struct vkms_config_connector *connector_cfg,
+					const struct vkms_config_connector *parent_cfg)
+{
+	const struct vkms_config_connector *ancestor = parent_cfg;
+	struct vkms_config_connector *iter;
+	size_t num_connectors = 0;
+	size_t depth;
+
+	if (!parent_cfg)
+		return false;
+
+	/* Self-link */
+	if (parent_cfg == connector_cfg)
+		return true;
+
+	vkms_config_for_each_connector(connector_cfg->config, iter)
+		num_connectors++;
+
+	/*
+	 * Walk the ancestors of the prospective parent: the new chain of
+	 * @connector_cfg loops if it reaches @connector_cfg, or if it is walked
+	 * more than num_connectors times, which can only happen when a loop
+	 * already exists (same bound as valid_connector_parents()).
+	 */
+	for (depth = 0; ancestor; depth++) {
+		if (ancestor == connector_cfg)
+			return true;
+
+		if (depth > num_connectors)
+			return true;
+
+		ancestor = vkms_config_connector_get_parent(ancestor);
+	}
+
+	return false;
+}
+EXPORT_SYMBOL_IF_KUNIT(vkms_config_connector_parent_cycle);
 
 int __must_check vkms_config_connector_attach_encoder(struct vkms_config_connector *connector_cfg,
 						      struct vkms_config_encoder *encoder_cfg)

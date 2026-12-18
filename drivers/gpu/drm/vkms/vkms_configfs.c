@@ -1490,7 +1490,7 @@ static void connector_release(struct config_item *item)
 			if (connector->dev->enabled && connector_cfg->dynamic && connector_cfg->enabled)
 				to_remove = connector_cfg->connector;
 
-			vkms_config_destroy_connector(connector->config);
+			vkms_config_destroy_connector(connector->dev->config, connector->config);
 
 			kfree(connector);
 		}
