@@ -8,6 +8,7 @@
 #include "../kselftest_harness.h"
 
 #include <sys/mman.h>
+#include <linux/compiler.h>
 #include <linux/mman.h>
 #include <linux/string.h>
 #include <unistd.h>
@@ -165,7 +166,7 @@ static void check(struct __test_metadata *_metadata, FIXTURE_DATA(memory_failure
 	case MADV_SOFT_DIRTY_SHMEM:
 		/* The page content should remain unchanged. */
 		ASSERT_TRUE(check_memory(vaddr, self->page_size));
-		/* FALLTHROUGH */
+		fallthrough;
 	case MADV_HARD_CLEAN_SHMEM:
 	case MADV_SOFT_CLEAN_SHMEM:
 		/* It is not expected to receive a SIGBUS signal. */

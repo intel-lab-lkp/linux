@@ -18,6 +18,7 @@
 #include <sys/mman.h>
 #include <sys/ioctl.h>
 #include <sys/vfs.h>
+#include <linux/compiler.h>
 #include <linux/magic.h>
 #include <linux/memfd.h>
 
@@ -161,7 +162,7 @@ static void do_test(int fd, size_t size, enum test_type type, bool shared)
 			result = KSFT_FAIL;
 			goto munmap;
 		}
-		/* FALLTHROUGH */
+		fallthrough;
 	case TEST_TYPE_RW:
 	case TEST_TYPE_RW_FAST: {
 		struct pin_longterm_test args;

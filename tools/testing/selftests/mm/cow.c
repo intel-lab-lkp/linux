@@ -19,6 +19,7 @@
 #include <sys/mman.h>
 #include <sys/ioctl.h>
 #include <sys/wait.h>
+#include <linux/compiler.h>
 #include <linux/memfd.h>
 
 #include "local_config.h_gen"
@@ -1380,7 +1381,7 @@ static void do_test_anon_thp_collapse(char *mem, size_t size,
 			wait(&ret);
 			goto close_comm_pipes;
 		}
-		/* FALLTHROUGH */
+		fallthrough;
 	case ANON_THP_COLLAPSE_FULLY_SHARED:
 		/* Collapse before anyone modified the COW-shared page. */
 		ret = madvise(mem, size, MADV_COLLAPSE);
