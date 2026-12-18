@@ -140,7 +140,7 @@ END_FTR_SECTION_IFSET(CPU_FTR_ALTIVEC)
 	sync
 
 	LOAD_REG_ADDR(r11, restore_pblist)
-	ld	r12,0(r12)
+	ld	r12,0(r11)
 
 	cmpdi	r12,0
 	beq-	nothing_to_copy
