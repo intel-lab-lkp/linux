@@ -23,12 +23,12 @@ static struct ring_buffer_iter *buffer_iter[CONFIG_NR_CPUS];
 static void ftrace_dump_buf(int skip_entries, long cpu_file)
 {
 	struct trace_array *tr;
-	unsigned int old_userobj;
+	u64 old_userobj;
 	int cnt = 0, cpu;
 
 	tr = iter.tr;
 
-	old_userobj = tr->trace_flags;
+	old_userobj = tr->trace_flags & TRACE_ITER(SYM_USEROBJ);
 
 	/* don't look at user memory in panic mode */
 	tr->trace_flags &= ~TRACE_ITER(SYM_USEROBJ);
@@ -77,7 +77,7 @@ static void ftrace_dump_buf(int skip_entries, long cpu_file)
 		kdb_printf("---------------------------------\n");
 
 out:
-	tr->trace_flags = old_userobj;
+	tr->trace_flags |= old_userobj;
 
 	for_each_tracing_cpu(cpu) {
 		if (iter.buffer_iter[cpu]) {
