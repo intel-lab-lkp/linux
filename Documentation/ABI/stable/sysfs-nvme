@@ -172,13 +172,33 @@ KernelVersion:	6.0
 Contact:	Hannes Reinecke <hare@suse.de>
 Description:
 		dhchap_secret: Shows or sets the host DH-HMAC-CHAP secret
-		for this controller. Reading returns "none" if not set.
+		for this controller. Reading returns "none" if not set
+		or an error if the key holding the secret is invalid.
 		Writing must use the "DHHC-1:" key format and triggers
 		re-authentication.
 
 		dhchap_ctrl_secret: Shows or sets the controller
 		DH-HMAC-CHAP secret for bidirectional authentication.
 		Same format as dhchap_secret.
+
+		Only available when CONFIG_NVME_HOST_AUTH is enabled and
+		for fabrics controllers.
+
+What:		/sys/class/nvme/nvmeX/kxchap_host_key
+What:		/sys/class/nvme/nvmeX/kxchap_ctrl_key
+Date:		December 2026
+KernelVersion:	7.4
+Contact:	Hannes Reinecke <hare@suse.de>
+Description:
+		kxchap_host_key: Shows the key serial (in hexadecimal format)
+		of the key containing the DH-HMAC-CHAP secret for this controller.
+		Reading returns an empty string if not set or an error code
+		if the key is invalid.
+
+		kxchap_ctrl_key: Shows the key serial (in hexadecimal format)
+		of the key containing
+		the DH-HMAC-CHAP controller secret for bidirectional authentication.
+		Same format as dhchap_key.
 
 		Only available when CONFIG_NVME_HOST_AUTH is enabled and
 		for fabrics controllers.
