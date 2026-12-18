@@ -2685,10 +2685,57 @@ static const struct ctl_table fs_pipe_sysctls[] = {
 };
 #endif
 
+/*
+ * The fields of struct pipe_inode_info are grouped by who uses them, see there.
+ * If you move one you have to say so here.
+ */
+static void __init pipe_struct_check(void)
+{
+	/* The lock and the wait queues. */
+	CACHELINE_ASSERT_GROUP_MEMBER(struct pipe_inode_info, pipe_wait, lock);
+	CACHELINE_ASSERT_GROUP_MEMBER(struct pipe_inode_info, pipe_wait, rd_wait);
+	CACHELINE_ASSERT_GROUP_MEMBER(struct pipe_inode_info, pipe_wait, wr_wait);
+	CACHELINE_ASSERT_GROUP_MEMBER(struct pipe_inode_info, pipe_wait, user);
+
+	/* What a read or a write looks at or changes with the pipe locked. */
+	CACHELINE_ASSERT_GROUP_MEMBER(struct pipe_inode_info, pipe_rw, head_tail);
+	CACHELINE_ASSERT_GROUP_MEMBER(struct pipe_inode_info, pipe_rw, max_usage);
+	CACHELINE_ASSERT_GROUP_MEMBER(struct pipe_inode_info, pipe_rw, ring_size);
+	CACHELINE_ASSERT_GROUP_MEMBER(struct pipe_inode_info, pipe_rw, readers);
+	CACHELINE_ASSERT_GROUP_MEMBER(struct pipe_inode_info, pipe_rw, writers);
+	CACHELINE_ASSERT_GROUP_MEMBER(struct pipe_inode_info, pipe_rw, files);
+	CACHELINE_ASSERT_GROUP_MEMBER(struct pipe_inode_info, pipe_rw, claimed);
+	CACHELINE_ASSERT_GROUP_MEMBER(struct pipe_inode_info, pipe_rw, reserved);
+	CACHELINE_ASSERT_GROUP_MEMBER(struct pipe_inode_info, pipe_rw, space_waiters);
+	CACHELINE_ASSERT_GROUP_MEMBER(struct pipe_inode_info, pipe_rw, flags);
+	CACHELINE_ASSERT_GROUP_MEMBER(struct pipe_inode_info, pipe_rw, wake_pending);
+#ifdef CONFIG_WATCH_QUEUE
+	CACHELINE_ASSERT_GROUP_MEMBER(struct pipe_inode_info, pipe_rw, note_loss);
+#endif
+	CACHELINE_ASSERT_GROUP_SIZE(struct pipe_inode_info, pipe_rw, 50);
+
+	/* Read by every read and write, changed by fcntl() and ioctl() only. */
+	CACHELINE_ASSERT_GROUP_MEMBER(struct pipe_inode_info, pipe_read_mostly, fasync_readers);
+	CACHELINE_ASSERT_GROUP_MEMBER(struct pipe_inode_info, pipe_read_mostly, fasync_writers);
+	CACHELINE_ASSERT_GROUP_MEMBER(struct pipe_inode_info, pipe_read_mostly, bufs);
+#ifdef CONFIG_WATCH_QUEUE
+	CACHELINE_ASSERT_GROUP_MEMBER(struct pipe_inode_info, pipe_read_mostly, watch_queue);
+#endif
+	CACHELINE_ASSERT_GROUP_SIZE(struct pipe_inode_info, pipe_read_mostly, 32);
+
+	/* Reads and writes don't use these. */
+	CACHELINE_ASSERT_GROUP_MEMBER(struct pipe_inode_info, pipe_cold, nr_accounted);
+	CACHELINE_ASSERT_GROUP_MEMBER(struct pipe_inode_info, pipe_cold, r_counter);
+	CACHELINE_ASSERT_GROUP_MEMBER(struct pipe_inode_info, pipe_cold, w_counter);
+	CACHELINE_ASSERT_GROUP_SIZE(struct pipe_inode_info, pipe_cold, 12);
+}
+
 static int __init init_pipe_fs(void)
 {
-	int err = register_filesystem(&pipe_fs_type);
+	int err;
 
+	pipe_struct_check();
+	err = register_filesystem(&pipe_fs_type);
 	if (!err) {
 		pipe_mnt = kern_mount(&pipe_fs_type);
 		if (IS_ERR(pipe_mnt)) {

@@ -99,6 +99,7 @@ enum pipe_flags {
  *	@lock: spinlock protecting the whole thing
  *	@rd_wait: reader wait point in case of empty pipe
  *	@wr_wait: writer wait point in case of full pipe
+ *	@user: the user who created this pipe
  *	@pipe_index: the pipe indeces
  *	@note_loss: The next read() should insert a data-lost message
  *	@max_usage: The maximum number of slots that may be used in the ring,
@@ -112,46 +113,66 @@ enum pipe_flags {
  *	@claimed: number of buffers at the tail that a consumer has claimed
  *	@reserved: number of free slots that are reserved
  *	@space_waiters: number of tasks that sleep for space
+ *	@flags: PIPE_* bits, see enum pipe_flags
  *	@wake_pending: wakeups to perform when the pipe is unlocked
  *	@r_counter: reader counter
  *	@w_counter: writer counter
- *	@flags: PIPE_* bits, see enum pipe_flags
  *	@fasync_readers: reader side fasync
  *	@fasync_writers: writer side fasync
  *	@bufs: the circular array of pipe buffers
- *	@user: the user who created this pipe
  *	@watch_queue: If this pipe is a watch_queue, this is the stuff for that
  **/
 struct pipe_inode_info {
+	/* The lock and the wait queues. */
+	__cacheline_group_begin(pipe_wait);
 	spinlock_t lock;
 	wait_queue_head_t rd_wait, wr_wait;
+	/* Cold. It fills what is left of the cacheline of the lock. */
+	struct user_struct *user;
+	__cacheline_group_end(pipe_wait);
 
+	/*
+	 * What a read or a write looks at or changes with the pipe locked. It
+	 * starts its own cacheline so head and tail aren't on the cacheline of
+	 * the lock.
+	 */
+	__cacheline_group_begin(pipe_rw) ____cacheline_aligned;
 	union pipe_index;
 
 	unsigned int max_usage;
 	unsigned int ring_size;
-	unsigned int nr_accounted;
 	unsigned int readers;
 	unsigned int writers;
 	unsigned int files;
 	unsigned int claimed;
 	unsigned int reserved;
 	unsigned int space_waiters;
-	unsigned int r_counter;
-	unsigned int w_counter;
 	unsigned long flags;
 	u8 wake_pending;
 #ifdef CONFIG_WATCH_QUEUE
 	bool note_loss;
 #endif
+	__cacheline_group_end(pipe_rw);
+
+	/* Its count is on the cacheline of head and tail. */
 	struct anon_pipe_prealloc prealloc;
+
+	/* Read by every read and write, changed by fcntl() and ioctl() only. */
+	__cacheline_group_begin(pipe_read_mostly);
 	struct fasync_struct *fasync_readers;
 	struct fasync_struct *fasync_writers;
 	struct pipe_buffer *bufs;
-	struct user_struct *user;
 #ifdef CONFIG_WATCH_QUEUE
 	struct watch_queue *watch_queue;
 #endif
+	__cacheline_group_end(pipe_read_mostly);
+
+	/* Reads and writes don't use these. */
+	__cacheline_group_begin(pipe_cold);
+	unsigned int nr_accounted;
+	unsigned int r_counter;
+	unsigned int w_counter;
+	__cacheline_group_end(pipe_cold);
 };
 
 struct pipe_buf_operations {
