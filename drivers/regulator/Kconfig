@@ -1172,6 +1172,19 @@ config REGULATOR_QCOM_PM8008
 	  Select this option to enable support for the voltage regulators in
 	  Qualcomm PM8008 PMICs.
 
+config REGULATOR_QCOM_KRYO_LDO
+	tristate "Qualcomm Kryo CPU cluster LDO driver"
+	depends on ARCH_QCOM || COMPILE_TEST
+	depends on HAS_IOMEM
+	select REGMAP_MMIO
+	default MSM_GCC_8996
+	help
+	  This driver supports the LDOs which can supply a Kryo CPU cluster
+	  from the CPU rail on MSM8996, under the control of the CPU CPR.
+
+	  Say M here if you want to include support for this regulator as
+	  a module. The module will be named "qcom-kryo-ldo".
+
 config REGULATOR_QCOM_REFGEN
 	tristate "Qualcomm REFGEN regulator driver"
 	depends on ARCH_QCOM || COMPILE_TEST
