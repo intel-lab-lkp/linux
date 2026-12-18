@@ -2065,7 +2065,7 @@ static void tegra_dc_set_clock_rate(struct tegra_dc *dc,
 	tegra_dc_update_voltage_state(dc, state);
 }
 
-static void tegra_dc_stop(struct tegra_dc *dc)
+void tegra_dc_stop(struct tegra_dc *dc)
 {
 	u32 value;
 
@@ -2086,7 +2086,7 @@ static bool tegra_dc_idle(struct tegra_dc *dc)
 	return (value & DISP_CTRL_MODE_MASK) == 0;
 }
 
-static int tegra_dc_wait_idle(struct tegra_dc *dc, unsigned long timeout)
+int tegra_dc_wait_idle(struct tegra_dc *dc, unsigned long timeout)
 {
 	timeout = jiffies + msecs_to_jiffies(timeout);
 
@@ -3380,6 +3380,10 @@ static int tegra_dc_probe(struct platform_device *pdev)
 			dc->cmu_output_lut[i] = (r << 32) | (r << 16) | r;
 		}
 	}
+
+	err = tegra_dc_dbi_probe(dc);
+	if (err < 0 && err != -ENODEV)
+		return dev_err_probe(&pdev->dev, err, "failed to probe DBI\n");
 
 	err = tegra_dc_rgb_probe(dc);
 	if (err < 0 && err != -ENODEV)

@@ -164,6 +164,8 @@ struct tegra_dc_window {
 /* from dc.c */
 bool tegra_dc_has_output(struct tegra_dc *dc, struct device *dev);
 void tegra_dc_commit(struct tegra_dc *dc);
+void tegra_dc_stop(struct tegra_dc *dc);
+int tegra_dc_wait_idle(struct tegra_dc *dc, unsigned long timeout);
 int tegra_dc_state_setup_clock(struct tegra_dc *dc,
 			       struct drm_crtc_state *crtc_state,
 			       struct clk *clk, unsigned long pclk,
@@ -176,6 +178,9 @@ int tegra_dc_rgb_probe(struct tegra_dc *dc);
 void tegra_dc_rgb_remove(struct tegra_dc *dc);
 int tegra_dc_rgb_init(struct drm_device *drm, struct tegra_dc *dc);
 int tegra_dc_rgb_exit(struct tegra_dc *dc);
+
+/* from dbi.c */
+int tegra_dc_dbi_probe(struct tegra_dc *dc);
 
 #define DC_CMD_GENERAL_INCR_SYNCPT		0x000
 #define DC_CMD_GENERAL_INCR_SYNCPT_CNTRL	0x001
