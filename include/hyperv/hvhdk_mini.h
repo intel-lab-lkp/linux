@@ -703,4 +703,93 @@ struct hv_input_flush_device_domain_list {
 	union hv_iommu_flush_va iova_list[];
 } __packed;
 
+/* SVM support */
+union hv_full_pasid {
+	struct {
+		u32 pasid;
+		u32 pasid_space_id;
+	} __packed;
+	u64 as_uint64;
+};
+
+#define HV_PASID_INVALID		((u32)-1)
+#define HV_PASID_SPACE_ID_INVALID	((u32)-1)
+#define HV_PASID_SPACE_ID_DEFAULT	0
+
+struct hv_device_address_space_x64 {
+	u64 present : 1;
+	u64 supervisor : 1;
+	u64 reserved : 10;
+	u64 page_table_root_pfn : 52;
+} __packed;
+
+union hv_device_address_space {
+	struct hv_device_address_space_x64 x64;
+	/* ARM64 TBD */
+	u64 as_uint64;
+} __packed;
+
+/* flags for hv_input_create_pasid_space.flags */
+#define HV_PASID_SPACE_LA57	0x1
+
+struct hv_input_create_pasid_space {
+	u64 partition_id;
+	u32 pasid_space_id;
+	u32 pasid_count;
+	u64 reservedpat;
+	u32 flags;
+	u32 reserved;
+} __packed;
+
+struct hv_input_delete_pasid_space {
+	u64 partition_id;
+	u32 pasid_space_id;
+	u32 reserved;
+} __packed;
+
+struct hv_input_set_pasid_address_space {
+	u64 partition_id;
+	union hv_full_pasid full_pasid;
+	union hv_device_address_space address_space;
+} __packed;
+
+struct hv_input_flush_pasid_address_space {
+	union hv_full_pasid full_pasid;
+	u32 flags;
+	u32 reserved;
+} __packed;
+
+struct hv_input_flush_pasid_address_list {
+	union hv_full_pasid full_pasid;
+	u32 flags;
+	u32 reserved;
+	u64 va_list[];
+} __packed;
+
+struct hv_input_attach_pasid_space {
+	u64 partition_id;
+	u64 logical_device_id;
+	u32 pasid_space_id;
+	u32 reserved;
+} __packed;
+
+struct hv_input_detach_pasid_space {
+	u64 partition_id;
+	u64 logical_device_id;
+} __packed;
+
+struct hv_input_enable_pasid {
+	u64 partition_id;
+	u64 logical_device_id;
+	u32 pasid;
+	u32 reserved;
+} __packed;
+
+struct hv_input_disable_pasid {
+	u64 partition_id;
+	u64 logical_device_id;
+	u32 pasid;
+	u32 reserved;
+} __packed;
+
 #endif /* _HV_HVHDK_MINI_H */
