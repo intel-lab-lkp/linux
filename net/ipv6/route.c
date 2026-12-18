@@ -5285,7 +5285,8 @@ static int rtm_to_fib6_config(struct sk_buff *skb, struct nlmsghdr *nlh,
 		if (nla_len(tb[RTA_DST]) < plen)
 			goto errout;
 
-		nla_memcpy(&cfg->fc_dst, tb[RTA_DST], plen);
+		nla_memcpy(&cfg->fc_dst, tb[RTA_DST],
+			   min_t(int, plen, sizeof(cfg->fc_dst)));
 	}
 
 	if (tb[RTA_SRC]) {
@@ -5294,7 +5295,8 @@ static int rtm_to_fib6_config(struct sk_buff *skb, struct nlmsghdr *nlh,
 		if (nla_len(tb[RTA_SRC]) < plen)
 			goto errout;
 
-		nla_memcpy(&cfg->fc_src, tb[RTA_SRC], plen);
+		nla_memcpy(&cfg->fc_src, tb[RTA_SRC],
+			   min_t(int, plen, sizeof(cfg->fc_src)));
 	}
 
 	if (tb[RTA_PREFSRC])
