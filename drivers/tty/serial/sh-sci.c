@@ -1069,11 +1069,9 @@ static void sci_transmit_chars(struct uart_port *port)
 
 	if (kfifo_len(&tport->xmit_fifo) < WAKEUP_CHARS)
 		uart_write_wakeup(port);
-	if (kfifo_is_empty(&tport->xmit_fifo)) {
+	if (kfifo_is_empty(&tport->xmit_fifo) || stopped) {
 		sci_clr_tie_set_teie(port);
 		sci_stop_tx(port);
-	} else if (stopped) {
-		sci_clr_tie_set_teie(port);
 	}
 }
 
