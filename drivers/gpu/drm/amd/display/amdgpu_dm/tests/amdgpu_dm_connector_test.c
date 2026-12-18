@@ -4538,17 +4538,14 @@ static void dm_test_create_stream_scaled_keeps_refresh(struct kunit *test)
 static void dm_test_create_stream_timing_override(struct kunit *test)
 {
 	struct dm_test_stream_ctx *ctx = dm_test_stream_ctx_alloc(test);
-	struct dc_crtc_timing *timing;
+	struct dc_crtc_timing *timing = &ctx->aconnector->timing_requested;
 	struct dc_stream_state *stream;
 
-	timing = kunit_kzalloc(test, sizeof(*timing), GFP_KERNEL);
-	KUNIT_ASSERT_NOT_NULL(test, timing);
 	timing->h_addressable = 1280;
 	timing->v_addressable = 720;
 	timing->display_color_depth = COLOR_DEPTH_101010;
 
 	ctx->aconnector->timing_changed = true;
-	ctx->aconnector->timing_requested = timing;
 
 	stream = create_stream_for_sink(&ctx->aconnector->base, ctx->mode,
 					ctx->dm_state, NULL, 8,
@@ -8280,7 +8277,7 @@ static void dm_test_update_after_detect_mst_sink(struct kunit *test)
  * @test: The KUnit test context
  *
  * A freshly detected DisplayPort sink carrying EDID is adopted: the connector
- * takes the sink, allocates a drm_edid and a requested-timing structure.
+ * takes the sink and allocates a drm_edid.
  */
 static void dm_test_update_after_detect_connect_edid(struct kunit *test)
 {
@@ -8298,12 +8295,9 @@ static void dm_test_update_after_detect_connect_edid(struct kunit *test)
 	amdgpu_dm_update_connector_after_detect(ctx->aconnector);
 
 	KUNIT_EXPECT_PTR_EQ(test, ctx->aconnector->dc_sink, sink);
-	KUNIT_EXPECT_NOT_NULL(test, ctx->aconnector->timing_requested);
 
 	drm_edid_free(ctx->aconnector->drm_edid);
 	ctx->aconnector->drm_edid = NULL;
-	kfree(ctx->aconnector->timing_requested);
-	ctx->aconnector->timing_requested = NULL;
 }
 
 /**
@@ -8336,9 +8330,6 @@ static void dm_test_update_after_detect_replace_no_edid(struct kunit *test)
 	KUNIT_EXPECT_PTR_EQ(test, ctx->aconnector->dc_sink, new_sink);
 	KUNIT_EXPECT_EQ(test, (int)new_sink->sink_signal,
 			(int)SIGNAL_TYPE_HDMI_FRL);
-
-	kfree(ctx->aconnector->timing_requested);
-	ctx->aconnector->timing_requested = NULL;
 }
 
 /**
@@ -8353,15 +8344,13 @@ static void dm_test_update_after_detect_disconnect(struct kunit *test)
 	struct dm_test_uad_ctx *ctx =
 		dm_test_uad_ctx_alloc(test, DRM_MODE_CONNECTOR_HDMIA);
 	struct dc_sink *old_sink = dm_test_uad_owned_sink();
-	struct dc_crtc_timing *timing = kzalloc_obj(*timing);
 	struct drm_connector_state *conn_state;
 
 	KUNIT_ASSERT_NOT_NULL(test, old_sink);
-	KUNIT_ASSERT_NOT_NULL(test, timing);
 
 	mutex_init(&ctx->adev->dm.audio_lock);
 	ctx->aconnector->dc_sink = old_sink;
-	ctx->aconnector->timing_requested = timing;
+	ctx->aconnector->timing_changed = true;
 	ctx->aconnector->num_modes = 3;
 	ctx->aconnector->audio_inst = 5;
 	ctx->link->local_sink = NULL;
@@ -8376,7 +8365,7 @@ static void dm_test_update_after_detect_disconnect(struct kunit *test)
 	amdgpu_dm_update_connector_after_detect(ctx->aconnector);
 
 	KUNIT_EXPECT_NULL(test, ctx->aconnector->dc_sink);
-	KUNIT_EXPECT_NULL(test, ctx->aconnector->timing_requested);
+	KUNIT_EXPECT_FALSE(test, ctx->aconnector->timing_changed);
 	KUNIT_EXPECT_EQ(test, ctx->aconnector->num_modes, 0);
 	KUNIT_EXPECT_EQ(test, ctx->aconnector->audio_inst, -1);
 	KUNIT_EXPECT_EQ(test,

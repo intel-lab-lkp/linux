@@ -963,7 +963,7 @@ struct amdgpu_dm_connector {
 
 	/* Automated testing */
 	bool timing_changed;
-	struct dc_crtc_timing *timing_requested;
+	struct dc_crtc_timing timing_requested;
 
 	/* Adaptive Sync */
 	bool pack_sdp_v1_3;

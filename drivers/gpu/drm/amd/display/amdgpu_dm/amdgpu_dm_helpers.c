@@ -1701,11 +1701,7 @@ bool dm_helpers_dp_handle_test_pattern_request(
 
 		aconnector->timing_changed = true;
 		/* store current timing */
-		if (aconnector->timing_requested)
-			*aconnector->timing_requested = pipe_ctx->stream->timing;
-		else
-			drm_err(dev, "timing storage failed\n");
-
+		aconnector->timing_requested = pipe_ctx->stream->timing;
 	}
 
 	pipe_ctx->stream->test_pattern.type = test_pattern;

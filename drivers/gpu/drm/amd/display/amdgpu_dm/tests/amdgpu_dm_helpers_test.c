@@ -4747,10 +4747,7 @@ static void dm_test_dp_handle_test_pattern_timing_change(struct kunit *test)
 		{ 3, 2, COLOR_DEPTH_121212, PIXEL_ENCODING_YCBCR444 },
 	};
 	struct dm_test_pattern_fixture fixture = dm_test_setup_pattern(test);
-	struct dc_crtc_timing requested = {0};
 	unsigned int i;
-
-	fixture.aconnector->timing_requested = &requested;
 
 	for (i = 0; i < ARRAY_SIZE(cases); i++) {
 		union link_test_pattern test_pattern = {0};
@@ -4771,36 +4768,10 @@ static void dm_test_dp_handle_test_pattern_timing_change(struct kunit *test)
 				    (int)cases[i].encoding, "format %u", cases[i].clr_format);
 		KUNIT_EXPECT_EQ(test, dm_test_pattern.dsc_config_calls, 1U);
 		KUNIT_EXPECT_TRUE(test, fixture.aconnector->timing_changed);
-		KUNIT_EXPECT_EQ(test, (int)requested.display_color_depth,
+		KUNIT_EXPECT_EQ(test,
+				(int)fixture.aconnector->timing_requested.display_color_depth,
 				(int)cases[i].depth);
 	}
-}
-
-/**
- * dm_test_dp_handle_test_pattern_no_timing_storage - Test the missing storage path
- * @test: The KUnit test context
- *
- * Without a timing_requested buffer the helper still reprograms the timing but
- * reports that it could not store it.
- */
-static void dm_test_dp_handle_test_pattern_no_timing_storage(struct kunit *test)
-{
-	struct dm_test_pattern_fixture fixture = dm_test_setup_pattern(test);
-	union link_test_pattern test_pattern = {0};
-	union test_misc test_params = {0};
-
-	fixture.aconnector->timing_requested = NULL;
-	fixture.stream->timing.display_color_depth = COLOR_DEPTH_888;
-
-	/* 6 bpc differs from the current 8 bpc timing */
-	test_params.bits.BPC = 0;
-
-	dm_helpers_dp_handle_test_pattern_request(fixture.ctx, fixture.link,
-						  test_pattern, test_params);
-
-	KUNIT_EXPECT_EQ(test, (int)fixture.stream->timing.display_color_depth,
-			(int)COLOR_DEPTH_666);
-	KUNIT_EXPECT_TRUE(test, fixture.aconnector->timing_changed);
 }
 
 /**
@@ -5089,7 +5060,6 @@ static struct kunit_case amdgpu_dm_helpers_test_cases[] = {
 	KUNIT_CASE(dm_test_dp_handle_test_pattern_patterns),
 	KUNIT_CASE(dm_test_dp_handle_test_pattern_color_spaces),
 	KUNIT_CASE(dm_test_dp_handle_test_pattern_timing_change),
-	KUNIT_CASE(dm_test_dp_handle_test_pattern_no_timing_storage),
 	/* dm_helpers_submit_i2c_over_aux */
 	KUNIT_CASE(dm_test_submit_i2c_over_aux_unimplemented),
 	/* dm_helpers_allocate_gpu_mem / dm_helpers_free_gpu_mem */

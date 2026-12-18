@@ -669,14 +669,6 @@ void amdgpu_dm_update_connector_after_detect(
 						  connector->display_info.source_physical_address);
 		}
 
-		if (!aconnector->timing_requested) {
-			aconnector->timing_requested =
-				kzalloc_obj(struct dc_crtc_timing);
-			if (!aconnector->timing_requested)
-				drm_err(dev,
-					"failed to create aconnector->requested_timing\n");
-		}
-
 		amdgpu_dm_update_freesync_caps(connector, aconnector->drm_edid, true);
 		amdgpu_dm_update_connector_ext_caps(aconnector);
 		amdgpu_dm_set_panel_type(aconnector);
@@ -695,8 +687,7 @@ void amdgpu_dm_update_connector_after_detect(
 		aconnector->dc_sink = NULL;
 		drm_edid_free(aconnector->drm_edid);
 		aconnector->drm_edid = NULL;
-		kfree(aconnector->timing_requested);
-		aconnector->timing_requested = NULL;
+		aconnector->timing_changed = false;
 		/* Set CP to DESIRED if it was ENABLED, so we can re-enable it again on hotplug */
 		if (connector->state->content_protection == DRM_MODE_CONTENT_PROTECTION_ENABLED)
 			connector->state->content_protection = DRM_MODE_CONTENT_PROTECTION_DESIRED;
@@ -1732,8 +1723,8 @@ create_stream_for_sink(struct drm_connector *connector,
 		drm_dbg(aconnector->base.dev,
 			"overriding timing for automated test, bpc %d, changing to %d\n",
 			stream->timing.display_color_depth,
-			aconnector->timing_requested->display_color_depth);
-		stream->timing = *aconnector->timing_requested;
+			aconnector->timing_requested.display_color_depth);
+		stream->timing = aconnector->timing_requested;
 	}
 
 #if defined(CONFIG_DRM_AMD_DC_FP)
