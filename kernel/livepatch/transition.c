@@ -8,6 +8,7 @@
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
 #include <linux/cpu.h>
+#include <linux/slab.h>
 #include <linux/stacktrace.h>
 #include <linux/static_call.h>
 #include "core.h"
@@ -26,6 +27,14 @@ struct klp_patch *klp_transition_patch;
 static int klp_target_state = KLP_TRANSITION_IDLE;
 
 static unsigned int klp_signals_cnt;
+
+/*
+ * The stack_only functions of the other enabled patches, and whether their old
+ * code is checked too, see klp_find_enabled_stack_only().
+ */
+static struct klp_func **klp_enabled_stack_only;
+static unsigned int klp_nr_enabled_stack_only;
+static bool klp_enabled_stack_only_old;
 
 /*
  * When a livepatch is in progress, enable klp stack checking in
@@ -143,6 +152,12 @@ static void klp_complete_transition(void)
 	pr_notice("'%s': %s complete\n", klp_transition_patch->mod->name,
 		  klp_target_state == KLP_TRANSITION_PATCHED ? "patching" : "unpatching");
 
+	/* No task runs the stack check anymore, see klp_synchronize_transition(). */
+	kvfree(klp_enabled_stack_only);
+	klp_enabled_stack_only = NULL;
+	klp_nr_enabled_stack_only = 0;
+	klp_enabled_stack_only_old = false;
+
 	klp_target_state = KLP_TRANSITION_IDLE;
 	klp_transition_patch = NULL;
 }
@@ -198,6 +213,24 @@ void klp_update_patch_state(struct task_struct *task)
 	preempt_enable_notrace();
 }
 
+static int klp_check_stack_range(unsigned long func_addr,
+				 unsigned long func_size,
+				 unsigned long *entries,
+				 unsigned int nr_entries)
+{
+	unsigned long address;
+	int i;
+
+	for (i = 0; i < nr_entries; i++) {
+		address = entries[i];
+
+		if (address >= func_addr && address < func_addr + func_size)
+			return -EAGAIN;
+	}
+
+	return 0;
+}
+
 /*
  * Determine whether the given stack trace includes any references to a
  * to-be-patched or to-be-unpatched function.
@@ -205,11 +238,19 @@ void klp_update_patch_state(struct task_struct *task)
 static int klp_check_stack_func(struct klp_func *func, unsigned long *entries,
 				unsigned int nr_entries)
 {
-	unsigned long func_addr, func_size, address;
+	unsigned long func_addr, func_size;
 	struct klp_ops *ops;
-	int i;
 
-	if (klp_target_state == KLP_TRANSITION_UNPATCHED) {
+	if (func->stack_only) {
+		/* A missing one has address 0 and matches nothing. */
+		if (klp_target_state == KLP_TRANSITION_UNPATCHED) {
+			func_addr = (unsigned long)func->new_func;
+			func_size = func->new_size;
+		} else {
+			func_addr = (unsigned long)func->old_func;
+			func_size = func->old_size;
+		}
+	} else if (klp_target_state == KLP_TRANSITION_UNPATCHED) {
 		 /*
 		  * Check for the to-be-unpatched function
 		  * (the func itself).
@@ -237,14 +278,7 @@ static int klp_check_stack_func(struct klp_func *func, unsigned long *entries,
 		}
 	}
 
-	for (i = 0; i < nr_entries; i++) {
-		address = entries[i];
-
-		if (address >= func_addr && address < func_addr + func_size)
-			return -EAGAIN;
-	}
-
-	return 0;
+	return klp_check_stack_range(func_addr, func_size, entries, nr_entries);
 }
 
 /*
@@ -254,9 +288,11 @@ static int klp_check_stack_func(struct klp_func *func, unsigned long *entries,
 static int klp_check_stack(struct task_struct *task, const char **oldname)
 {
 	unsigned long *entries = this_cpu_ptr(klp_stack_entries);
+	unsigned long func_addr, func_size;
 	struct klp_object *obj;
 	struct klp_func *func;
 	int ret, nr_entries;
+	unsigned int i;
 
 	/* Protect 'klp_stack_entries' */
 	lockdep_assert_preemption_disabled();
@@ -272,9 +308,31 @@ static int klp_check_stack(struct task_struct *task, const char **oldname)
 		klp_for_each_func(obj, func) {
 			ret = klp_check_stack_func(func, entries, nr_entries);
 			if (ret) {
-				*oldname = func->old_name;
+				*oldname = func->old_name ? : "stack_only function";
 				return -EADDRINUSE;
 			}
+		}
+	}
+
+	if (klp_target_state == KLP_TRANSITION_UNPATCHED &&
+	    !klp_enabled_stack_only_old)
+		return 0;
+
+	/* A missing one has address 0 and matches nothing. */
+	for (i = 0; i < klp_nr_enabled_stack_only; i++) {
+		func = klp_enabled_stack_only[i];
+		if (klp_target_state == KLP_TRANSITION_PATCHED) {
+			func_addr = (unsigned long)func->new_func;
+			func_size = func->new_size;
+		} else {
+			func_addr = (unsigned long)func->old_func;
+			func_size = func->old_size;
+		}
+		ret = klp_check_stack_range(func_addr, func_size, entries,
+					    nr_entries);
+		if (ret) {
+			*oldname = func->old_name ? : "stack_only function";
+			return -EADDRINUSE;
 		}
 	}
 
@@ -545,19 +603,91 @@ void klp_start_transition(void)
 }
 
 /*
+ * When patching, tasks leave the code of the other enabled patches too: an
+ * atomic replace removes it, and a function patched again moves away from the
+ * new function of the patch below.  Their patched functions are found on the
+ * ops->func_stack, but their stack_only functions have to be checked
+ * separately.  Without an atomic replace, only the ones of the functions which
+ * are patched again would be needed, but nothing links them to those.
+ *
+ * If an atomic replace is reversed, tasks go back to the replaced patches from
+ * the original code, which they may have run through the nops.  So also collect
+ * the stack_only functions with old code then, and check that code when the
+ * target state is unpatched.  Its address is 0 while the object isn't loaded.
+ *
+ * The stack check runs without klp_mutex, when a disabled patch may be removed
+ * from klp_patches and freed, so collect them here.  The enabled patches stay
+ * until the transition completes.  Collect them when unpatching too, in case
+ * the transition is reversed.
+ */
+static unsigned int klp_find_enabled_stack_only(struct klp_patch *patch,
+						struct klp_func **funcs,
+						bool old)
+{
+	struct klp_patch *other;
+	struct klp_object *obj;
+	struct klp_func *func;
+	unsigned int nr = 0;
+
+	klp_for_each_patch(other) {
+		if (other == patch || !other->enabled)
+			continue;
+
+		klp_for_each_object(other, obj) {
+			klp_for_each_func(obj, func) {
+				if (!func->stack_only ||
+				    (!func->new_func && !(old && func->old_name)))
+					continue;
+				if (funcs)
+					funcs[nr] = func;
+				nr++;
+			}
+		}
+	}
+
+	return nr;
+}
+
+static int klp_init_enabled_stack_only(struct klp_patch *patch, int state)
+{
+	bool old = patch->replace && state == KLP_TRANSITION_PATCHED;
+	unsigned int nr;
+
+	nr = klp_find_enabled_stack_only(patch, NULL, old);
+	if (!nr)
+		return 0;
+
+	klp_enabled_stack_only = kvmalloc_array(nr, sizeof(*klp_enabled_stack_only),
+						GFP_KERNEL);
+	if (!klp_enabled_stack_only)
+		return -ENOMEM;
+
+	klp_nr_enabled_stack_only =
+		klp_find_enabled_stack_only(patch, klp_enabled_stack_only, old);
+	klp_enabled_stack_only_old = old;
+
+	return 0;
+}
+
+/*
  * Initialize the global target patch state and all tasks to the initial patch
  * state, and initialize all function transition states to true in preparation
  * for patching or unpatching.
  */
-void klp_init_transition(struct klp_patch *patch, int state)
+int klp_init_transition(struct klp_patch *patch, int state)
 {
 	struct task_struct *g, *task;
 	unsigned int cpu;
 	struct klp_object *obj;
 	struct klp_func *func;
 	int initial_state = !state;
+	int ret;
 
 	WARN_ON_ONCE(klp_target_state != KLP_TRANSITION_IDLE);
+
+	ret = klp_init_enabled_stack_only(patch, state);
+	if (ret)
+		return ret;
 
 	klp_transition_patch = patch;
 
@@ -616,6 +746,8 @@ void klp_init_transition(struct klp_patch *patch, int state)
 	klp_for_each_object(patch, obj)
 		klp_for_each_func(obj, func)
 			func->transition = true;
+
+	return 0;
 }
 
 /*
