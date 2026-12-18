@@ -63,6 +63,7 @@ void ice_free_seg(struct ice_hw *hw);
 void ice_fill_blk_tbls(struct ice_hw *hw);
 void ice_clear_hw_tbls(struct ice_hw *hw);
 void ice_free_hw_tbls(struct ice_hw *hw);
+void ice_free_flow_profs(struct ice_hw *hw, u8 blk_idx);
 int ice_rem_prof(struct ice_hw *hw, enum ice_block blk, u64 id);
 struct ice_buf_build *
 ice_pkg_buf_alloc_single_section(struct ice_hw *hw, u32 type, u16 size,

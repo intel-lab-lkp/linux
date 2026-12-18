@@ -603,8 +603,14 @@ ice_prepare_for_reset(struct ice_pf *pf, enum ice_reset_req reset_type)
 		netif_device_detach(vsi->netdev);
 skip:
 
-	/* clear SW filtering DB */
+	/* clear SW filtering DB
+	 *
+	 * fdir_fltr_lock serializes against ethtool ntuple paths that hold
+	 * ACL flow entry handles across the find/add/update/remove sequence
+	 */
+	mutex_lock(&hw->fdir_fltr_lock);
 	ice_clear_hw_tbls(hw);
+	mutex_unlock(&hw->fdir_fltr_lock);
 	/* disable the VSIs and their queues that are not already DOWN */
 	set_bit(ICE_VSI_REBUILD_PENDING, ice_get_main_vsi(pf)->state);
 	ice_pf_dis_all_vsi(pf, false);
@@ -4436,15 +4442,23 @@ static int ice_init_acl(struct ice_pf *pf)
 	if (!hw->acl_prof)
 		return -ENOMEM;
 
+	/* The netdev is already registered by the time this runs, so a
+	 * concurrent ethtool ACL add may race table/scenario creation; it
+	 * rechecks hw->acl_tbl under fdir_fltr_lock, so hold the same lock
+	 * here across creation and the error unwind.
+	 */
+	mutex_lock(&hw->fdir_fltr_lock);
 	err = ice_acl_create_hw(pf);
 	if (err)
 		goto free_acl_prof;
+	mutex_unlock(&hw->fdir_fltr_lock);
 
 	return 0;
 
 free_acl_prof:
 	devm_kfree(dev, hw->acl_prof);
 	hw->acl_prof = NULL;
+	mutex_unlock(&hw->fdir_fltr_lock);
 
 	return err;
 }
@@ -5561,12 +5575,16 @@ static void ice_remove(struct pci_dev *pdev)
 		ice_service_task_stop(pf);
 		/* A PF that loaded normally may have entered recovery mode
 		 * since; free its plainly-allocated ACL state and SW ntuple
-		 * filter list. Only if ice_init_pf() ran and initialized
+		 * filter list. Recovery firmware may reject the ACL AdminQ
+		 * commands, leaving flow entries behind that only
+		 * ice_deinit_hw() would free, so free the ACL flow profiles
+		 * SW-only. Only if ice_init_pf() ran and initialized
 		 * hw->fdir_fltr_lock; a PF that probed directly in recovery
 		 * mode skipped it and has neither.
 		 */
 		if (test_bit(ICE_FLAG_FDIR_LOCK_INITED, pf->flags)) {
 			ice_deinit_acl(pf);
+			ice_free_flow_profs(&pf->hw, ICE_BLK_ACL);
 			ice_fdir_free_sw_fltrs(pf);
 		}
 		scoped_guard(devl, priv_to_devlink(pf)) {

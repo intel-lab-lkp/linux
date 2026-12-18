@@ -466,7 +466,14 @@ struct ice_flow_entry {
 	enum ice_flow_priority priority;
 	u16 vsi_handle;
 	u16 entry_sz;
+	/* Entry index in the ACL's scenario */
+	u16 scen_entry_idx;
 	u8 acts_cnt;
+	/* ACL only: a HW removal failed part-way, so the action pairs
+	 * and/or TCAM rows at scen_entry_idx may already be invalidated.
+	 * Never reuse such an entry in place.
+	 */
+	bool acl_hw_stale;
 };
 
 #define ICE_FLOW_ENTRY_HNDL(e)	((u64)(uintptr_t)e)
@@ -526,6 +533,7 @@ ice_flow_add_prof(struct ice_hw *hw, enum ice_block blk, enum ice_flow_dir dir,
 		  bool symm, struct ice_flow_prof **prof);
 int ice_flow_rem_prof(struct ice_hw *hw, enum ice_block blk, u64 prof_id);
 int ice_flow_rem_acl_scen_profs(struct ice_hw *hw, u16 scen_id);
+u64 ice_flow_find_entry(struct ice_hw *hw, enum ice_block blk, u64 entry_id);
 int
 ice_flow_set_parser_prof(struct ice_hw *hw, u16 dest_vsi, u16 fdir_vsi,
 			 struct ice_parser_profile *prof, enum ice_block blk);
@@ -535,6 +543,11 @@ ice_flow_add_entry(struct ice_hw *hw, enum ice_block blk, u64 prof_id,
 		   void *data, struct ice_flow_action *acts, u8 acts_cnt,
 		   u64 *entry_h);
 int ice_flow_rem_entry(struct ice_hw *hw, enum ice_block blk, u64 entry_h);
+int
+ice_flow_rem_entries_by_id(struct ice_hw *hw, enum ice_block blk,
+			   u64 entry_id, u64 keep_h);
+void ice_flow_free_prof_entries(struct ice_hw *hw, enum ice_block blk,
+				struct ice_flow_prof *prof);
 void
 ice_flow_set_fld(struct ice_flow_seg_info *seg, enum ice_flow_field fld,
 		 u16 val_loc, u16 mask_loc, u16 last_loc, bool range);

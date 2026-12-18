@@ -1580,7 +1580,9 @@ ice_flow_acl_is_prof_in_use(const struct ice_aqc_acl_prof_generic_frmt *buf)
  * @hw: pointer to the hardware structure
  * @prof: pointer to flow profile
  *
- * Disassociate the scenario from the profile for the PF of the VSI.
+ * Disassociate the scenario from the profile for the PF of the VSI. If no
+ * PF uses the profile afterwards, also reset its shared range checker and
+ * extraction sequence state.
  *
  * Return: 0 on success, negative on failure
  */
@@ -1619,6 +1621,14 @@ static int ice_flow_acl_disassoc_scen(struct ice_hw *hw,
 
 	/* Clear scenario for this PF */
 	buf.pf_scenario_num[hw->pf_id] = ICE_ACL_INVALID_SCEN;
+
+	/* Reset shared state if the profile is no longer used by any PF */
+	if (!ice_flow_acl_is_prof_in_use(&buf)) {
+		memset(buf.byte_selection, 0, sizeof(buf.byte_selection));
+		memset(buf.word_selection, 0, sizeof(buf.word_selection));
+		memset(buf.dword_selection, 0, sizeof(buf.dword_selection));
+	}
+
 	err = ice_aq_program_acl_prof_xtrct(hw, prof_id, &buf, NULL);
 
 out:
@@ -1639,6 +1649,20 @@ static int ice_flow_rem_entry_sync(struct ice_hw *hw, enum ice_block blk,
 {
 	if (!entry)
 		return -EINVAL;
+
+	if (blk == ICE_BLK_ACL) {
+		int err;
+
+		if (!entry->prof)
+			return -EINVAL;
+
+		err = ice_acl_rem_entry(hw, entry->prof->cfg.scen,
+					entry->scen_entry_idx);
+		if (err) {
+			entry->acl_hw_stale = true;
+			return err;
+		}
+	}
 
 	list_del(&entry->l_entry);
 
@@ -1750,7 +1774,7 @@ static int
 ice_flow_rem_prof_sync(struct ice_hw *hw, enum ice_block blk,
 		       struct ice_flow_prof *prof)
 {
-	int status;
+	int status = 0;
 
 	/* Remove all remaining flow entries before removing the flow profile */
 	if (!list_empty(&prof->entries)) {
@@ -1765,10 +1789,15 @@ ice_flow_rem_prof_sync(struct ice_hw *hw, enum ice_block blk,
 		}
 
 		mutex_unlock(&prof->entries_lock);
+
+		if (status)
+			return status;
 	}
 
 	if (blk == ICE_BLK_ACL) {
-		/* Disassociate the scenario from the profile for the PF */
+		/* Disassociate the scenario from the profile for the PF and
+		 * reset the profile if it is no longer used by any PF
+		 */
 		status = ice_flow_acl_disassoc_scen(hw, prof);
 		if (status)
 			return status;
@@ -2152,6 +2181,44 @@ int ice_flow_rem_acl_scen_profs(struct ice_hw *hw, u16 scen_id)
 }
 
 /**
+ * ice_flow_find_entry - look for a flow entry using its unique ID
+ * @hw: pointer to the HW struct
+ * @blk: classification stage
+ * @entry_id: unique ID to identify this flow entry
+ *
+ * Look for the flow entry with the specified unique ID in all flow profiles of
+ * the specified classification stage.
+ *
+ * Return: flow entry handle if found, ICE_FLOW_ENTRY_HANDLE_INVAL otherwise
+ */
+u64 ice_flow_find_entry(struct ice_hw *hw, enum ice_block blk, u64 entry_id)
+{
+	struct ice_flow_entry *found = NULL;
+	struct ice_flow_prof *p;
+
+	mutex_lock(&hw->fl_profs_locks[blk]);
+
+	list_for_each_entry(p, &hw->fl_profs[blk], l_entry) {
+		struct ice_flow_entry *e;
+
+		mutex_lock(&p->entries_lock);
+		list_for_each_entry(e, &p->entries, l_entry)
+			if (e->id == entry_id) {
+				found = e;
+				break;
+			}
+		mutex_unlock(&p->entries_lock);
+
+		if (found)
+			break;
+	}
+
+	mutex_unlock(&hw->fl_profs_locks[blk]);
+
+	return found ? ICE_FLOW_ENTRY_HNDL(found) : ICE_FLOW_ENTRY_HANDLE_INVAL;
+}
+
+/**
  * ice_flow_acl_check_actions - Checks the ACL rule's actions
  * @acts: array of actions to be performed on a match
  * @acts_cnt: number of actions
@@ -2371,6 +2438,239 @@ out:
 
 	return err;
 }
+
+/**
+ * ice_flow_acl_find_scen_entry_cond - Find an ACL scenario entry that matches
+ *				       the compared data
+ * @prof: pointer to flow profile
+ * @e: pointer to the comparing flow entry
+ * @do_chg_action: decide if we want to change the ACL action
+ * @do_add_entry: decide if we want to add the new ACL entry
+ * @do_rem_entry: decide if we want to remove the current ACL entry
+ *
+ * Find an ACL scenario entry that matches the compared data. Also figure out:
+ * a) If we want to change the ACL action
+ * b) If we want to add the new ACL entry
+ * c) If we want to remove the current ACL entry
+ *
+ * Return: ACL scenario entry, or NULL if not found
+ */
+static struct ice_flow_entry *
+ice_flow_acl_find_scen_entry_cond(struct ice_flow_prof *prof,
+				  struct ice_flow_entry *e, bool *do_chg_action,
+				  bool *do_add_entry, bool *do_rem_entry)
+{
+	struct ice_flow_entry *p, *return_entry = NULL;
+
+	/* If:
+	 * a) There exists an entry with same matching data but different
+	 *    priority, then remove this existing ACL entry and add the new
+	 *    entry to the ACL scenario
+	 * b) There exists an entry with same matching data, priority, and
+	 *    result action, then do nothing
+	 * c) There exists an entry with same matching data, priority, but
+	 *    different action, then only change the action's entry
+	 * d) Else, add this new entry to the ACL scenario
+	 */
+	*do_chg_action = false;
+	*do_add_entry = true;
+	*do_rem_entry = false;
+	list_for_each_entry(p, &prof->entries, l_entry) {
+		if (p->acl_hw_stale)
+			continue;
+		if (memcmp(p->entry, e->entry, p->entry_sz))
+			continue;
+
+		/* Now we have the same matching_data */
+
+		*do_add_entry = false;
+		return_entry = p;
+
+		if (p->priority != e->priority) {
+			/* matching data && !priority */
+			*do_add_entry = true;
+			*do_rem_entry = true;
+			break;
+		}
+
+		/* Now we have matching_data && priority */
+
+		if (p->acts_cnt != e->acts_cnt)
+			*do_chg_action = true;
+		if (p->acts_cnt == e->acts_cnt) {
+			for (int i = 0; i < p->acts_cnt; i++) {
+				if (memcmp(&p->acts[i], &e->acts[i],
+					   sizeof(struct ice_flow_action))) {
+					*do_chg_action = true;
+					break;
+				}
+			}
+		}
+
+		/* (do_chg_action = true) means :
+		 *    matching_data && priority && !result_action
+		 * (do_chg_action = false) means :
+		 *    matching_data && priority && result_action
+		 */
+		break;
+	}
+
+	return return_entry;
+}
+
+/**
+ * ice_flow_acl_convert_to_acl_prio - convert flow priority to ACL priority
+ * @p: flow priority
+ *
+ * Return: ACL priority
+ */
+static enum ice_acl_entry_prio
+ice_flow_acl_convert_to_acl_prio(enum ice_flow_priority p)
+{
+	switch (p) {
+	case ICE_FLOW_PRIO_LOW:
+		return ICE_ACL_PRIO_LOW;
+	case ICE_FLOW_PRIO_NORMAL:
+		return ICE_ACL_PRIO_NORMAL;
+	case ICE_FLOW_PRIO_HIGH:
+		return ICE_ACL_PRIO_HIGH;
+	default:
+		return ICE_ACL_PRIO_NORMAL;
+	}
+}
+
+/**
+ * ice_flow_acl_add_scen_entry_sync - add entry to ACL scenario sync
+ * @hw: pointer to the hardware structure
+ * @prof: pointer to flow profile
+ * @entry: double pointer to the flow entry
+ *
+ * Look at the current added entries in the corresponding ACL scenario and
+ * perform matching logic to see if we want to add/modify/do nothing with this
+ * new entry.
+ *
+ * Return: 0 on success, negative on error
+ */
+static int ice_flow_acl_add_scen_entry_sync(struct ice_hw *hw,
+					    struct ice_flow_prof *prof,
+					    struct ice_flow_entry **entry)
+{
+	bool do_add_entry, do_rem_entry, do_chg_action;
+	struct ice_acl_act_entry *acts = NULL;
+	struct ice_flow_entry *exist;
+	struct ice_flow_entry *e;
+	int err = 0;
+
+	e = *entry;
+
+	/* Figure out if we want to (change the ACL action) and/or
+	 * (Add the new ACL entry) and/or (Remove the current ACL entry)
+	 */
+	exist = ice_flow_acl_find_scen_entry_cond(prof, e, &do_chg_action,
+						  &do_add_entry, &do_rem_entry);
+
+	if (do_rem_entry) {
+		err = ice_flow_rem_entry_sync(hw, ICE_BLK_ACL, exist);
+		if (err)
+			return err;
+	}
+
+	/* Prepare the result action buffer */
+	acts = kzalloc_objs(*acts, e->acts_cnt);
+	if (!acts)
+		return -ENOMEM;
+
+	for (int i = 0; i < e->acts_cnt; i++)
+		memcpy(&acts[i], &e->acts[i].acl_act,
+		       sizeof(struct ice_acl_act_entry));
+
+	if (do_add_entry) {
+		enum ice_acl_entry_prio prio;
+		u8 *keys, *inverts;
+		u16 entry_idx;
+
+		keys = (u8 *)e->entry;
+		inverts = keys + (e->entry_sz / 2);
+		prio = ice_flow_acl_convert_to_acl_prio(e->priority);
+
+		err = ice_acl_add_entry(hw, prof->cfg.scen, prio, keys,
+					inverts, acts, e->acts_cnt,
+					&entry_idx);
+		if (err)
+			goto out;
+
+		e->scen_entry_idx = entry_idx;
+		list_add(&e->l_entry, &prof->entries);
+	} else {
+		if (do_chg_action) {
+			struct ice_flow_action *new_acts;
+
+			/* Only touch exist's SW state once HW has accepted
+			 * the new actions, so exist keeps describing what HW
+			 * executes if programming fails.
+			 */
+			new_acts = kmemdup_array(e->acts, e->acts_cnt,
+						 sizeof(*e->acts), GFP_KERNEL);
+			if (!new_acts) {
+				err = -ENOMEM;
+				goto out;
+			}
+
+			err = ice_acl_prog_act(hw, prof->cfg.scen, acts,
+					       e->acts_cnt,
+					       exist->scen_entry_idx);
+			if (err) {
+				kfree(new_acts);
+				goto out;
+			}
+
+			/* HW now uses e's actions; take over e's action
+			 * record.
+			 */
+			kfree(exist->acts);
+			exist->acts = new_acts;
+			exist->acts_cnt = e->acts_cnt;
+		}
+
+		/* As we don't add the new entry to our SW DB, deallocate its
+		 * memory and return the exist entry to the caller. Transfer
+		 * the new caller's entry_id to exist so that
+		 * ice_flow_find_entry() can locate it and the caller's
+		 * handle remains valid for deletion.
+		 */
+		exist->id = e->id;
+		kfree(e->entry);
+		kfree(e->acts);
+		devm_kfree(ice_hw_to_dev(hw), e);
+		*entry = exist;
+	}
+out:
+	kfree(acts);
+
+	return err;
+}
+
+/**
+ * ice_flow_acl_add_scen_entry - Add entry to ACL scenario
+ * @hw: pointer to the hardware structure
+ * @prof: pointer to flow profile
+ * @e: double pointer to the flow entry
+ *
+ * Return: 0 on success, negative on error
+ */
+static int ice_flow_acl_add_scen_entry(struct ice_hw *hw,
+				       struct ice_flow_prof *prof,
+				       struct ice_flow_entry **e)
+{
+	int err;
+
+	mutex_lock(&prof->entries_lock);
+	err = ice_flow_acl_add_scen_entry_sync(hw, prof, e);
+	mutex_unlock(&prof->entries_lock);
+
+	return err;
+}
+
 /**
  * ice_flow_add_entry - Add a flow entry
  * @hw: pointer to the HW struct
@@ -2444,6 +2744,10 @@ int ice_flow_add_entry(struct ice_hw *hw, enum ice_block blk, u64 prof_id,
 						 acts_cnt);
 		if (status)
 			goto out_unlock;
+
+		status = ice_flow_acl_add_scen_entry(hw, prof, &e);
+		if (status)
+			goto out_unlock;
 		break;
 	default:
 		status = -EOPNOTSUPP;
@@ -2498,6 +2802,96 @@ int ice_flow_rem_entry(struct ice_hw *hw, enum ice_block blk, u64 entry_h)
 	}
 
 	return status;
+}
+
+/**
+ * ice_flow_rem_entries_by_id - remove all flow entries matching an ID
+ * @hw: pointer to the HW struct
+ * @blk: classification stage
+ * @entry_id: unique ID of the flow entries to be removed
+ * @keep_h: handle of an entry to keep, or ICE_FLOW_ENTRY_HANDLE_INVAL
+ *
+ * Remove every flow entry across all profiles of the given classification
+ * stage whose ID matches @entry_id, except the one identified by @keep_h (if
+ * any). Used to clean up stale duplicate IDs left behind by an ACL replace
+ * whose removal of the old entry failed.
+ *
+ * All matching entries are attempted. If any of them is not flagged
+ * acl_hw_stale, only errors of such entries are returned: a stale duplicate
+ * that fails removal again stays tracked and is retried later, it must not
+ * fail the removal of the entry currently in use.
+ *
+ * Return: 0 on success, -ENOENT if no matching entry was found, or the first
+ *	   relevant removal error
+ */
+int
+ice_flow_rem_entries_by_id(struct ice_hw *hw, enum ice_block blk,
+			   u64 entry_id, u64 keep_h)
+{
+	bool found = false, found_live = false;
+	int status = 0, stale_status = 0;
+	struct ice_flow_prof *p;
+
+	mutex_lock(&hw->fl_profs_locks[blk]);
+
+	list_for_each_entry(p, &hw->fl_profs[blk], l_entry) {
+		struct ice_flow_entry *e, *tmp;
+
+		mutex_lock(&p->entries_lock);
+		list_for_each_entry_safe(e, tmp, &p->entries, l_entry) {
+			bool stale;
+			int err;
+
+			if (e->id != entry_id ||
+			    ICE_FLOW_ENTRY_HNDL(e) == keep_h)
+				continue;
+
+			found = true;
+			stale = e->acl_hw_stale;
+			found_live |= !stale;
+			err = ice_flow_rem_entry_sync(hw, blk, e);
+			if (err && stale && !stale_status)
+				stale_status = err;
+			else if (err && !stale && !status)
+				status = err;
+		}
+		mutex_unlock(&p->entries_lock);
+	}
+
+	mutex_unlock(&hw->fl_profs_locks[blk]);
+
+	if (!found)
+		return -ENOENT;
+
+	return found_live ? status : stale_status;
+}
+
+/**
+ * ice_flow_free_prof_entries - free all flow entries of a flow profile
+ * @hw: pointer to the HW struct
+ * @blk: classification stage
+ * @prof: flow profile whose entries are freed
+ *
+ * Used when the profile itself is being freed regardless of the HW state
+ * (reset or teardown). The SW state of an entry is released even if its HW
+ * removal fails, e.g. because the AdminQ is unavailable during a reset.
+ */
+void ice_flow_free_prof_entries(struct ice_hw *hw, enum ice_block blk,
+				struct ice_flow_prof *prof)
+{
+	struct ice_flow_entry *e, *t;
+
+	mutex_lock(&prof->entries_lock);
+	list_for_each_entry_safe(e, t, &prof->entries, l_entry) {
+		if (!ice_flow_rem_entry_sync(hw, blk, e))
+			continue;
+
+		list_del(&e->l_entry);
+		kfree(e->entry);
+		kfree(e->acts);
+		devm_kfree(ice_hw_to_dev(hw), e);
+	}
+	mutex_unlock(&prof->entries_lock);
 }
 
 /**

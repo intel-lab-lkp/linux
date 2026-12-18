@@ -420,6 +420,34 @@ ice_fdir_rem_flow(struct ice_hw *hw, enum ice_block blk,
 }
 
 /**
+ * ice_acl_rem_flow - remove the ACL flow profile of one flow type
+ * @hw: hardware structure containing the filter list
+ * @flow: flow type whose ACL profile should be removed
+ */
+void ice_acl_rem_flow(struct ice_hw *hw, enum ice_fltr_ptype flow)
+{
+	struct ice_acl_hw_prof *prof;
+	int err;
+
+	if (!hw->acl_prof)
+		return;
+
+	prof = hw->acl_prof[flow];
+	if (!prof || !prof->seg)
+		return;
+
+	err = ice_flow_rem_prof(hw, ICE_BLK_ACL, prof->prof_id);
+	if (err) {
+		dev_err(ice_hw_to_dev(hw), "Could not remove ACL profile, flow type %d\n",
+			flow);
+		return;
+	}
+
+	kfree(prof->seg);
+	prof->seg = NULL;
+}
+
+/**
  * ice_acl_rem_flows - remove ACL flow profiles and all their entries
  * @hw: hardware structure containing the filter list
  */
@@ -429,24 +457,8 @@ void ice_acl_rem_flows(struct ice_hw *hw)
 		return;
 
 	for (enum ice_fltr_ptype flow = ICE_FLTR_PTYPE_NONF_NONE;
-	     flow < ICE_FLTR_PTYPE_MAX; flow++) {
-		struct ice_acl_hw_prof *prof;
-		int err;
-
-		prof = hw->acl_prof[flow];
-		if (!prof || !prof->seg)
-			continue;
-
-		err = ice_flow_rem_prof(hw, ICE_BLK_ACL, prof->prof_id);
-		if (err) {
-			dev_err(ice_hw_to_dev(hw), "Could not remove ACL profile, flow type %d\n",
-				flow);
-			continue;
-		}
-
-		kfree(prof->seg);
-		prof->seg = NULL;
-	}
+	     flow < ICE_FLTR_PTYPE_MAX; flow++)
+		ice_acl_rem_flow(hw, flow);
 }
 
 /**
@@ -1803,6 +1815,19 @@ void ice_fdir_free_sw_fltrs(struct ice_pf *pf)
 }
 
 /**
+ * ice_del_acl_ethtool - delete an ACL rule entry
+ * @hw: pointer to HW instance
+ * @fltr: filter structure
+ *
+ * Return: 0 on success, negative on error
+ */
+static int ice_del_acl_ethtool(struct ice_hw *hw, struct ice_ntuple_fltr *fltr)
+{
+	return ice_flow_rem_entries_by_id(hw, ICE_BLK_ACL, fltr->fltr_id,
+					  ICE_FLOW_ENTRY_HANDLE_INVAL);
+}
+
+/**
  * ice_vsi_manage_fdir - turn on/off flow director
  * @vsi: the VSI being changed
  * @ena: boolean value indicating if this is an enable or disable request
@@ -1861,25 +1886,26 @@ ice_fdir_do_rem_flow(struct ice_pf *pf, enum ice_fltr_ptype flow_type)
 }
 
 /**
- * ice_ntuple_update_list_entry - add or delete a filter from the filter list
+ * __ice_ntuple_update_list_entry - add or delete a filter from the filter
+ *				    list
  * @pf: PF structure
  * @input: filter structure
  * @fltr_idx: ethtool index of filter to modify
  *
+ * Unlike ice_ntuple_update_list_entry() this does not refuse to run while a
+ * reset is pending. Used by callers that already changed HW and must keep
+ * the SW list in sync with it; a pending reset replays the list afterwards.
+ *
  * Return: 0 on success and negative on errors
  */
-static int
-ice_ntuple_update_list_entry(struct ice_pf *pf, struct ice_ntuple_fltr *input,
-			     int fltr_idx)
+int
+__ice_ntuple_update_list_entry(struct ice_pf *pf, struct ice_ntuple_fltr *input,
+			       int fltr_idx)
 {
 	struct ice_ntuple_fltr *old_fltr;
 	struct ice_hw *hw = &pf->hw;
 	struct ice_vsi *vsi;
 	int err = -ENOENT;
-
-	/* Do not update filters during reset */
-	if (ice_is_reset_in_progress(pf->state))
-		return -EBUSY;
 
 	vsi = ice_get_main_vsi(pf);
 	if (!vsi)
@@ -1887,22 +1913,49 @@ ice_ntuple_update_list_entry(struct ice_pf *pf, struct ice_ntuple_fltr *input,
 
 	old_fltr = ice_fdir_find_fltr_by_idx(hw, fltr_idx);
 	if (old_fltr) {
-		err = ice_fdir_write_all_fltr(pf, old_fltr, false);
-		if (err)
-			return err;
+		if (old_fltr->acl_fltr) {
+			/* ACL filter - if the new filter is also an ACL
+			 * filter then this is an update: the caller has
+			 * already programmed the new entry and, after this
+			 * returns, removes the replaced TCAM entry (when match
+			 * data changed) and the old flow type's profile (when
+			 * no filter of it is left) itself, so just update the
+			 * SW structures. Otherwise (delete, or replacement by
+			 * a Flow Director filter) remove the entry from HW and
+			 * clean up our SW structures.
+			 */
+			if (!input || !input->acl_fltr) {
+				err = ice_del_acl_ethtool(hw, old_fltr);
+				if (err)
+					return err;
+			}
+		} else {
+			/* FD filter */
+			err = ice_fdir_write_all_fltr(pf, old_fltr, false);
+			if (err)
+				return err;
+		}
+
 		ice_ntuple_update_cntrs(hw, old_fltr, false);
 		/* update sb-filters count, specific to ring->channel */
 		ice_update_per_q_fltr(vsi, old_fltr->orig_q_index, false);
-		/* When a filter is replaced by another filter of the same flow
-		 * type, the new filter's profile is already programmed and
-		 * must be kept.
+		/* Also delete the HW filter info if we have just deleted the
+		 * last filter of flow_type. When an FDir filter is replaced
+		 * by another FDir filter of the same flow type, the new
+		 * filter's profile is already programmed and must be kept.
 		 */
-		if ((!input || input->flow_type != old_fltr->flow_type) &&
+		if (!old_fltr->acl_fltr &&
+		    (!input || input->flow_type != old_fltr->flow_type) &&
 		    !hw->fdir_fltr_cnt[old_fltr->flow_type])
 			/* we just deleted the last filter of flow_type so we
 			 * should also delete the HW filter info.
 			 */
 			ice_fdir_do_rem_flow(pf, old_fltr->flow_type);
+		else if (old_fltr->acl_fltr &&
+			 (!input || !input->acl_fltr) &&
+			 !hw->acl_fltr_cnt[old_fltr->flow_type])
+			ice_acl_rem_flow(hw, old_fltr->flow_type);
+
 		list_del(&old_fltr->fltr_node);
 		kfree(old_fltr);
 	}
@@ -1913,6 +1966,25 @@ ice_ntuple_update_list_entry(struct ice_pf *pf, struct ice_ntuple_fltr *input,
 	ice_update_per_q_fltr(vsi, input->orig_q_index, true);
 	ice_ntuple_update_cntrs(hw, input, true);
 	return 0;
+}
+
+/**
+ * ice_ntuple_update_list_entry - add or delete a filter from the filter list
+ * @pf: PF structure
+ * @input: filter structure
+ * @fltr_idx: ethtool index of filter to modify
+ *
+ * Return: 0 on success, -EBUSY during reset, other negative on errors
+ */
+int
+ice_ntuple_update_list_entry(struct ice_pf *pf, struct ice_ntuple_fltr *input,
+			     int fltr_idx)
+{
+	/* Do not update filters during reset */
+	if (ice_is_reset_in_progress(pf->state))
+		return -EBUSY;
+
+	return __ice_ntuple_update_list_entry(pf, input, fltr_idx);
 }
 
 /**
@@ -2147,6 +2219,7 @@ int ice_add_ntuple_ethtool(struct ice_vsi *vsi, struct ethtool_rxnfc *cmd)
 {
 	struct ice_rx_flow_userdef userdata;
 	struct ethtool_rx_flow_spec *fsp;
+	struct ice_ntuple_fltr *old_fltr;
 	struct ice_ntuple_fltr *input;
 	struct device *dev;
 	struct ice_pf *pf;
@@ -2206,10 +2279,14 @@ int ice_add_ntuple_ethtool(struct ice_vsi *vsi, struct ethtool_rxnfc *cmd)
 		goto release_lock;
 	}
 
-	/* return error if not an update and no available filters */
+	/* return error if no FDir filters are available, unless this
+	 * replaces an existing FDir filter (whose slot gets freed);
+	 * replacing an ACL filter frees no FDir capacity
+	 */
 	fltrs_needed = ice_get_open_tunnel_port(hw, &tunnel_port, TNL_ALL) ?
 		       2 : 1;
-	if (!ice_fdir_find_fltr_by_idx(hw, fsp->location) &&
+	old_fltr = ice_fdir_find_fltr_by_idx(hw, fsp->location);
+	if ((!old_fltr || old_fltr->acl_fltr) &&
 	    ice_fdir_num_avail_fltr(hw, pf->vsi[vsi->idx]) < fltrs_needed) {
 		dev_err(dev, "Failed to add filter. The maximum number of flow director filters has been reached.\n");
 		ret = -ENOSPC;
@@ -2217,6 +2294,12 @@ int ice_add_ntuple_ethtool(struct ice_vsi *vsi, struct ethtool_rxnfc *cmd)
 	}
 
 	if (ice_fdir_is_dup_fltr(hw, input)) {
+		ret = -EINVAL;
+		goto release_lock;
+	}
+
+	if (ice_acl_fltr_overlaps_acl(hw, input)) {
+		dev_info(dev, "Failed to add filter. Rule overlaps an existing ACL rule of the same flow type.\n");
 		ret = -EINVAL;
 		goto release_lock;
 	}
