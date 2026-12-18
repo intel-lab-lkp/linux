@@ -3692,6 +3692,17 @@ void dl_clear_root_domain_cpu(int cpu)
 	dl_clear_root_domain(rcu_dereference_root_domain(cpu_rq(cpu)->rd));
 }
 
+/*
+ * Clear def_root_domain if the rebuild with @cookie found no CPU in it.
+ * The rebuild attaches CPUs to it for a while, and rq_attach_root()
+ * leaves the bandwidth of their servers there.
+ */
+void dl_clear_def_root_domain(u64 cookie)
+{
+	if (def_root_domain.visit_cookie != cookie)
+		dl_clear_root_domain(&def_root_domain);
+}
+
 static void switched_from_dl(struct rq *rq, struct task_struct *p)
 {
 	/*
