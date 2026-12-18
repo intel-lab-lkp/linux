@@ -8,6 +8,41 @@
 #include <linux/types.h>
 
 /*
+ * Extended sockaddr context used by opcodes that pass a sockaddr to the
+ * kernel (SEND, SEND_ZC, SENDMSG, SENDMSG_ZC and BIND).
+ *
+ * family is the address family of the socket, i.e. the family used to
+ * interpret the port and address fields. It can differ from the family
+ * in the user-supplied sockaddr (for example AF_UNSPEC on IPv4 UDP or
+ * raw sockets), so filters must not rely on the sockaddr family alone.
+ *
+ * flags is a bitmask of IO_URING_BPF_SOCKADDR_F_* values. If
+ * IO_URING_BPF_SOCKADDR_F_ADDR_PRESENT is set, the request carried an
+ * address and addr_len is its length (clamped to 255). If it is not set,
+ * no destination/local address was provided (e.g. SENDMSG without
+ * msg_name) and family, port and address are zero.
+ *
+ * port and address fields are populated only when addr_len covers them;
+ * unpopulated fields are zero. port and v4_addr are network byte order.
+ * Filters may only issue BPF_LD|BPF_W|BPF_ABS at 4-byte aligned offsets;
+ * load + mask for sub-word fields.
+ */
+struct io_uring_bpf_sockaddr {
+	__u32	family;
+	__be16	port;
+	__u8	flags;
+	__u8	addr_len;
+	union {
+		__be32	v4_addr;
+		__u8	v6_addr[16];
+	};
+};
+
+enum {
+	IO_URING_BPF_SOCKADDR_F_ADDR_PRESENT	= 1 << 0,
+};
+
+/*
  * Struct passed to filters.
  */
 struct io_uring_bpf_ctx {
@@ -43,6 +78,10 @@ struct io_uring_bpf_ctx {
 				__u8	v6_addr[16];
 			};
 		} connect;
+		/* SEND/SEND_ZC/SENDMSG/SENDMSG_ZC destination address */
+		struct io_uring_bpf_sockaddr send;
+		/* BIND local address */
+		struct io_uring_bpf_sockaddr bind;
 	};
 };
 

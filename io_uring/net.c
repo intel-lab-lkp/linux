@@ -1797,6 +1797,129 @@ void io_connect_bpf_populate(struct io_uring_bpf_ctx *bctx, struct io_kiocb *req
 	}
 }
 
+static u16 io_sockaddr_bpf_family(struct io_kiocb *req, u16 *sock_type)
+{
+	struct socket *sock;
+	struct file *file;
+	u16 family = 0;
+
+	*sock_type = 0;
+	if (req->flags & REQ_F_FIXED_FILE) {
+		struct io_rsrc_node *node;
+
+		node = io_rsrc_node_lookup(&req->ctx->file_table.data,
+					   req->cqe.fd);
+		if (!node)
+			return 0;
+		file = io_slot_file(node);
+		if (!file)
+			return 0;
+		sock = sock_from_file(file);
+		if (sock && sock->sk) {
+			*sock_type = READ_ONCE(sock->sk->sk_type);
+			family = READ_ONCE(sock->sk->sk_family);
+		}
+		return family;
+	}
+
+	file = fget(req->cqe.fd);
+	if (!file)
+		return 0;
+	sock = sock_from_file(file);
+	if (sock && sock->sk) {
+		*sock_type = READ_ONCE(sock->sk->sk_type);
+		family = READ_ONCE(sock->sk->sk_family);
+	}
+	fput(file);
+	return family;
+}
+
+static void io_populate_sockaddr_bpf_ctx(struct io_uring_bpf_sockaddr *sctx,
+					 struct io_kiocb *req,
+					 const struct sockaddr_storage *ss,
+					 int addr_len, bool is_bind)
+{
+	u16 sock_family, sock_type, addr_family = 0, family;
+	u8 flags = 0;
+
+	if (addr_len <= 0)
+		return;
+	if (addr_len > 255)
+		addr_len = 255;
+
+	sock_family = io_sockaddr_bpf_family(req, &sock_type);
+	if (addr_len >= (int)sizeof(sa_family_t)) {
+		addr_family = ss->ss_family;
+		flags = IO_URING_BPF_SOCKADDR_F_ADDR_PRESENT;
+	}
+
+	if (is_bind) {
+		family = sock_family ? sock_family : addr_family;
+	} else if (sock_family == AF_INET) {
+		family = AF_INET;
+	} else if (sock_family == AF_INET6) {
+		switch (addr_family) {
+		case AF_INET:
+			/* Dual-stack IPv6 sockets can send to IPv4 sockaddrs. */
+			family = AF_INET;
+			break;
+		case AF_INET6:
+			family = AF_INET6;
+			break;
+		case AF_UNSPEC:
+			/*
+			 * UDPv6 treats AF_UNSPEC as no destination (uses the
+			 * connected peer), while rawv6 uses the sockaddr.
+			 */
+			if (sock_type != SOCK_RAW)
+				return;
+			family = AF_INET6;
+			break;
+		default:
+			family = addr_family;
+			break;
+		}
+	} else {
+		family = sock_family ? sock_family : addr_family;
+	}
+
+	if (!family)
+		return;
+
+	sctx->family = family;
+	sctx->flags = flags;
+	sctx->addr_len = addr_len;
+
+	if (family == AF_INET) {
+		const struct sockaddr_in *sin = (const struct sockaddr_in *)ss;
+
+		if (addr_len >= (int)sizeof(*sin)) {
+			sctx->port = sin->sin_port;
+			sctx->v4_addr = sin->sin_addr.s_addr;
+		}
+	} else if (family == AF_INET6) {
+		const struct sockaddr_in6 *sin6 = (const struct sockaddr_in6 *)ss;
+
+		if (addr_len >= SIN6_LEN_RFC2133) {
+			sctx->port = sin6->sin6_port;
+			memcpy(sctx->v6_addr, &sin6->sin6_addr,
+			       sizeof(sctx->v6_addr));
+		}
+	}
+}
+
+void io_send_bpf_populate(struct io_uring_bpf_ctx *bctx, struct io_kiocb *req)
+{
+	struct io_async_msghdr *iomsg = req->async_data;
+
+	/* Plain SEND has no async data and carries no address. */
+	if (!iomsg || !iomsg->msg.msg_name)
+		return;
+
+	io_populate_sockaddr_bpf_ctx(&bctx->send, req, &iomsg->addr,
+				     iomsg->msg.msg_namelen, false);
+}
+
 int io_socket_prep(struct io_kiocb *req, const struct io_uring_sqe *sqe)
 {
 	struct io_socket *sock = io_kiocb_to_cmd(req, struct io_socket);
