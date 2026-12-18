@@ -295,6 +295,9 @@ void __init omap3_clk_lock_dpll5(void)
 
 	clk_disable_unprepare(dpll5_m2_clk);
 	clk_disable_unprepare(dpll5_clk);
+
+	clk_put(dpll5_m2_clk);
+	clk_put(dpll5_clk);
 }
 
 static int __init omap3xxx_dt_clk_init(int soc_type)
