@@ -118,6 +118,42 @@ int vkms_output_init(struct vkms_device *vkmsdev)
 			}
 		}
 
-		return drm_mode_config_create_initial_state(dev);
+		ret = drm_mode_config_create_initial_state(dev);
+		if (ret)
+			return ret;
+
+		vkms_config_for_each_connector_dynamic(vkmsdev->config, connector_cfg) {
+			if (connector_cfg->enabled) {
+				struct vkms_connector *conn;
+				struct vkms_config_encoder **encoder_cfgs;
+				unsigned int num_encoders;
+
+				/*
+				 * config->lock is held here: snapshot the possible
+				 * encoders so that vkms_connector_hot_add() does
+				 * not walk the possible_encoders xarray without
+				 * the lock.
+				 */
+				encoder_cfgs = vkms_connector_snapshot_possible_encoders(connector_cfg,
+										  &num_encoders);
+				if (IS_ERR(encoder_cfgs)) {
+					DRM_ERROR("Failed to snapshot connector encoders\n");
+					return PTR_ERR(encoder_cfgs);
+				}
+
+				conn = vkms_connector_hot_add(vkmsdev, connector_cfg,
+							      encoder_cfgs, num_encoders);
+				kfree(encoder_cfgs);
+
+				if (IS_ERR(conn)) {
+					DRM_ERROR("Failed to init connector\n");
+					return PTR_ERR(conn);
+				}
+
+				connector_cfg->connector = conn;
+			}
+		}
 	}
+
+	return 0;
 }
