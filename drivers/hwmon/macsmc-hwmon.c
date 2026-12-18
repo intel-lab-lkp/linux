@@ -838,7 +838,7 @@ static int macsmc_hwmon_probe(struct platform_device *pdev)
 
 static const struct of_device_id macsmc_hwmon_of_table[] = {
 	{ .compatible = "apple,smc-hwmon" },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, macsmc_hwmon_of_table);
 

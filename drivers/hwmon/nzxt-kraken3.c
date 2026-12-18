@@ -1037,7 +1037,6 @@ static const struct hid_device_id kraken3_table[] = {
 	{ HID_USB_DEVICE(USB_VENDOR_ID_NZXT, USB_PRODUCT_ID_KRAKEN2024_ELITE) },
 	{ }
 };
-
 MODULE_DEVICE_TABLE(hid, kraken3_table);
 
 static struct hid_driver kraken3_driver = {

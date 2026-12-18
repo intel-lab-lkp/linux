@@ -163,7 +163,7 @@ MODULE_DEVICE_TABLE(i2c, mp5926_id);
 
 static const struct of_device_id mp5926_of_match[] = {
 	{ .compatible = "mps,mp5926" },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, mp5926_of_match);
 

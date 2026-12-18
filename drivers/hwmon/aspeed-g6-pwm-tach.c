@@ -527,7 +527,7 @@ static const struct of_device_id aspeed_pwm_tach_match[] = {
 	{
 		.compatible = "aspeed,ast2700-pwm-tach",
 	},
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, aspeed_pwm_tach_match);
 

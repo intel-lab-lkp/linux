@@ -242,7 +242,7 @@ MODULE_DEVICE_TABLE(i2c, mc34vr500_id);
 
 static const struct of_device_id mc34vr500_of_match[] = {
 	{ .compatible = "nxp,mc34vr500" },
-	{ },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, mc34vr500_of_match);
 

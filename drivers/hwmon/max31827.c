@@ -463,9 +463,16 @@ static struct attribute *max31827_attrs[] = {
 ATTRIBUTE_GROUPS(max31827);
 
 static const struct i2c_device_id max31827_i2c_ids[] = {
-	{ .name = "max31827", .driver_data = max31827 },
-	{ .name = "max31828", .driver_data = max31828 },
-	{ .name = "max31829", .driver_data = max31829 },
+	{
+		.name = "max31827",
+		.driver_data = max31827,
+	}, {
+		.name = "max31828",
+		.driver_data = max31828,
+	}, {
+		.name = "max31829",
+		.driver_data = max31829,
+	},
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, max31827_i2c_ids);
@@ -616,15 +623,15 @@ static int max31827_probe(struct i2c_client *client)
 static const struct of_device_id max31827_of_match[] = {
 	{
 		.compatible = "adi,max31827",
-		.data = (void *)max31827
+		.data = (void *)max31827,
 	},
 	{
 		.compatible = "adi,max31828",
-		.data = (void *)max31828
+		.data = (void *)max31828,
 	},
 	{
 		.compatible = "adi,max31829",
-		.data = (void *)max31829
+		.data = (void *)max31829,
 	},
 	{ }
 };

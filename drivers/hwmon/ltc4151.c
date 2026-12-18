@@ -197,7 +197,7 @@ MODULE_DEVICE_TABLE(i2c, ltc4151_id);
 
 static const struct of_device_id ltc4151_match[] = {
 	{ .compatible = "lltc,ltc4151" },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, ltc4151_match);
 

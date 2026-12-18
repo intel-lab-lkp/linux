@@ -167,15 +167,25 @@ static int mcp3021_probe(struct i2c_client *client)
 }
 
 static const struct i2c_device_id mcp3021_id[] = {
-	{ .name = "mcp3021", .driver_data = mcp3021 },
-	{ .name = "mcp3221", .driver_data = mcp3221 },
+	{
+		.name = "mcp3021",
+		.driver_data = mcp3021,
+	}, {
+		.name = "mcp3221",
+		.driver_data = mcp3221,
+	},
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, mcp3021_id);
 
 static const struct of_device_id of_mcp3021_match[] = {
-	{ .compatible = "microchip,mcp3021", .data = (void *)mcp3021 },
-	{ .compatible = "microchip,mcp3221", .data = (void *)mcp3221 },
+	{
+		.compatible = "microchip,mcp3021",
+		.data = (void *)mcp3021,
+	}, {
+		.compatible = "microchip,mcp3221",
+		.data = (void *)mcp3221,
+	},
 	{ }
 };
 MODULE_DEVICE_TABLE(of, of_mcp3021_match);

@@ -488,7 +488,7 @@ static const struct dev_pm_ops eic7700_pvt_pm_ops = {
 };
 
 static const struct of_device_id pvt_of_match[] = {
-	{ .compatible = "eswin,eic7700-pvt"},
+	{ .compatible = "eswin,eic7700-pvt" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, pvt_of_match);

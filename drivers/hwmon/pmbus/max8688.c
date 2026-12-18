@@ -174,7 +174,6 @@ static const struct i2c_device_id max8688_id[] = {
 	{ .name = "max8688" },
 	{ }
 };
-
 MODULE_DEVICE_TABLE(i2c, max8688_id);
 
 /* This is the driver that will be inserted */

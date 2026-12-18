@@ -730,8 +730,8 @@ static void xgene_hwmon_remove(struct platform_device *pdev)
 }
 
 static const struct of_device_id xgene_hwmon_of_match[] = {
-	{.compatible = "apm,xgene-slimpro-hwmon"},
-	{}
+	{ .compatible = "apm,xgene-slimpro-hwmon" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, xgene_hwmon_of_match);
 

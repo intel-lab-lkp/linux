@@ -728,7 +728,7 @@ MODULE_DEVICE_TABLE(i2c, tsc1641_id);
 
 static const struct of_device_id tsc1641_of_match[] = {
 	{ .compatible = "st,tsc1641" },
-	{ },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, tsc1641_of_match);
 

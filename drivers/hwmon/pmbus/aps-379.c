@@ -135,7 +135,7 @@ static int aps_379_probe(struct i2c_client *client)
 
 static const struct of_device_id aps_379_of_match[] = {
 	{ .compatible = "sony,aps-379" },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, aps_379_of_match);
 

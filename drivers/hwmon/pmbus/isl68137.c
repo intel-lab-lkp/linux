@@ -409,108 +409,295 @@ static int isl68137_probe(struct i2c_client *client)
 }
 
 static const struct i2c_device_id raa_dmpvr_id[] = {
-	{ .name = "isl68137", .driver_data = raa_dmpvr1_2rail },
-	{ .name = "isl68220", .driver_data = raa_dmpvr2_2rail },
-	{ .name = "isl68221", .driver_data = raa_dmpvr2_3rail },
-	{ .name = "isl68222", .driver_data = raa_dmpvr2_2rail },
-	{ .name = "isl68223", .driver_data = raa_dmpvr2_2rail },
-	{ .name = "isl68224", .driver_data = raa_dmpvr2_3rail },
-	{ .name = "isl68225", .driver_data = raa_dmpvr2_2rail },
-	{ .name = "isl68226", .driver_data = raa_dmpvr2_3rail },
-	{ .name = "isl68227", .driver_data = raa_dmpvr2_1rail },
-	{ .name = "isl68229", .driver_data = raa_dmpvr2_3rail },
-	{ .name = "isl68233", .driver_data = raa_dmpvr2_2rail },
-	{ .name = "isl68239", .driver_data = raa_dmpvr2_3rail },
+	{
+		.name = "isl68137",
+		.driver_data = raa_dmpvr1_2rail,
+	}, {
+		.name = "isl68220",
+		.driver_data = raa_dmpvr2_2rail,
+	}, {
+		.name = "isl68221",
+		.driver_data = raa_dmpvr2_3rail,
+	}, {
+		.name = "isl68222",
+		.driver_data = raa_dmpvr2_2rail,
+	}, {
+		.name = "isl68223",
+		.driver_data = raa_dmpvr2_2rail,
+	}, {
+		.name = "isl68224",
+		.driver_data = raa_dmpvr2_3rail,
+	}, {
+		.name = "isl68225",
+		.driver_data = raa_dmpvr2_2rail,
+	}, {
+		.name = "isl68226",
+		.driver_data = raa_dmpvr2_3rail,
+	}, {
+		.name = "isl68227",
+		.driver_data = raa_dmpvr2_1rail,
+	}, {
+		.name = "isl68229",
+		.driver_data = raa_dmpvr2_3rail,
+	}, {
+		.name = "isl68233",
+		.driver_data = raa_dmpvr2_2rail,
+	}, {
+		.name = "isl68239",
+		.driver_data = raa_dmpvr2_3rail,
+	},
 
-	{ .name = "isl69222", .driver_data = raa_dmpvr2_2rail },
-	{ .name = "isl69223", .driver_data = raa_dmpvr2_3rail },
-	{ .name = "isl69224", .driver_data = raa_dmpvr2_2rail },
-	{ .name = "isl69225", .driver_data = raa_dmpvr2_2rail },
-	{ .name = "isl69227", .driver_data = raa_dmpvr2_3rail },
-	{ .name = "isl69228", .driver_data = raa_dmpvr2_3rail },
-	{ .name = "isl69234", .driver_data = raa_dmpvr2_2rail },
-	{ .name = "isl69236", .driver_data = raa_dmpvr2_2rail },
-	{ .name = "isl69239", .driver_data = raa_dmpvr2_3rail },
-	{ .name = "isl69242", .driver_data = raa_dmpvr2_2rail },
-	{ .name = "isl69243", .driver_data = raa_dmpvr2_1rail },
-	{ .name = "isl69247", .driver_data = raa_dmpvr2_2rail },
-	{ .name = "isl69248", .driver_data = raa_dmpvr2_2rail },
-	{ .name = "isl69254", .driver_data = raa_dmpvr2_2rail },
-	{ .name = "isl69255", .driver_data = raa_dmpvr2_2rail },
-	{ .name = "isl69256", .driver_data = raa_dmpvr2_2rail },
-	{ .name = "isl69259", .driver_data = raa_dmpvr2_2rail },
-	{ .name = "isl69260", .driver_data = raa_dmpvr2_2rail },
-	{ .name = "isl69268", .driver_data = raa_dmpvr2_2rail },
-	{ .name = "isl69269", .driver_data = raa_dmpvr2_3rail },
-	{ .name = "isl69298", .driver_data = raa_dmpvr2_2rail },
+	{
+		.name = "isl69222",
+		.driver_data = raa_dmpvr2_2rail,
+	}, {
+		.name = "isl69223",
+		.driver_data = raa_dmpvr2_3rail,
+	}, {
+		.name = "isl69224",
+		.driver_data = raa_dmpvr2_2rail,
+	}, {
+		.name = "isl69225",
+		.driver_data = raa_dmpvr2_2rail,
+	}, {
+		.name = "isl69227",
+		.driver_data = raa_dmpvr2_3rail,
+	}, {
+		.name = "isl69228",
+		.driver_data = raa_dmpvr2_3rail,
+	}, {
+		.name = "isl69234",
+		.driver_data = raa_dmpvr2_2rail,
+	}, {
+		.name = "isl69236",
+		.driver_data = raa_dmpvr2_2rail,
+	}, {
+		.name = "isl69239",
+		.driver_data = raa_dmpvr2_3rail,
+	}, {
+		.name = "isl69242",
+		.driver_data = raa_dmpvr2_2rail,
+	}, {
+		.name = "isl69243",
+		.driver_data = raa_dmpvr2_1rail,
+	}, {
+		.name = "isl69247",
+		.driver_data = raa_dmpvr2_2rail,
+	}, {
+		.name = "isl69248",
+		.driver_data = raa_dmpvr2_2rail,
+	}, {
+		.name = "isl69254",
+		.driver_data = raa_dmpvr2_2rail,
+	}, {
+		.name = "isl69255",
+		.driver_data = raa_dmpvr2_2rail,
+	}, {
+		.name = "isl69256",
+		.driver_data = raa_dmpvr2_2rail,
+	}, {
+		.name = "isl69259",
+		.driver_data = raa_dmpvr2_2rail,
+	}, {
+		.name = "isl69260",
+		.driver_data = raa_dmpvr2_2rail,
+	}, {
+		.name = "isl69268",
+		.driver_data = raa_dmpvr2_2rail,
+	}, {
+		.name = "isl69269",
+		.driver_data = raa_dmpvr2_3rail,
+	}, {
+		.name = "isl69298",
+		.driver_data = raa_dmpvr2_2rail,
+	},
 
-	{ .name = "raa228000", .driver_data = raa_dmpvr2_hv },
-	{ .name = "raa228004", .driver_data = raa_dmpvr2_hv },
-	{ .name = "raa228006", .driver_data = raa_dmpvr2_hv },
-	{ .name = "raa228228", .driver_data = raa_dmpvr2_2rail_nontc },
-	{ .name = "raa228244", .driver_data = raa_dmpvr2_2rail_nontc },
-	{ .name = "raa228246", .driver_data = raa_dmpvr2_2rail_nontc },
-	{ .name = "raa228942", .driver_data = raa_dmpvr2_2rail_nontc },
-	{ .name = "raa228943", .driver_data = raa_dmpvr2_2rail_nontc },
-	{ .name = "raa229001", .driver_data = raa_dmpvr2_2rail },
-	{ .name = "raa229004", .driver_data = raa_dmpvr2_2rail },
-	{ .name = "raa229141", .driver_data = raa_dmpvr2_2rail_pmbus },
-	{ .name = "raa229621", .driver_data = raa_dmpvr2_2rail },
-	{ .name = "raa229639", .driver_data = raa_dmpvr2_2rail_nontc },
-	{ .name = "raa229640", .driver_data = raa_dmpvr2_2rail_nontc },
+	{
+		.name = "raa228000",
+		.driver_data = raa_dmpvr2_hv,
+	}, {
+		.name = "raa228004",
+		.driver_data = raa_dmpvr2_hv,
+	}, {
+		.name = "raa228006",
+		.driver_data = raa_dmpvr2_hv,
+	}, {
+		.name = "raa228228",
+		.driver_data = raa_dmpvr2_2rail_nontc,
+	}, {
+		.name = "raa228244",
+		.driver_data = raa_dmpvr2_2rail_nontc,
+	}, {
+		.name = "raa228246",
+		.driver_data = raa_dmpvr2_2rail_nontc,
+	}, {
+		.name = "raa228942",
+		.driver_data = raa_dmpvr2_2rail_nontc,
+	}, {
+		.name = "raa228943",
+		.driver_data = raa_dmpvr2_2rail_nontc,
+	}, {
+		.name = "raa229001",
+		.driver_data = raa_dmpvr2_2rail,
+	}, {
+		.name = "raa229004",
+		.driver_data = raa_dmpvr2_2rail,
+	}, {
+		.name = "raa229141",
+		.driver_data = raa_dmpvr2_2rail_pmbus,
+	}, {
+		.name = "raa229621",
+		.driver_data = raa_dmpvr2_2rail,
+	}, {
+		.name = "raa229639",
+		.driver_data = raa_dmpvr2_2rail_nontc,
+	}, {
+		.name = "raa229640",
+		.driver_data = raa_dmpvr2_2rail_nontc,
+	},
 	{ }
 };
-
 MODULE_DEVICE_TABLE(i2c, raa_dmpvr_id);
 
 static const struct of_device_id isl68137_of_match[] = {
-	{ .compatible = "isil,isl68137", .data = (void *)raa_dmpvr1_2rail },
-	{ .compatible = "renesas,isl68220", .data = (void *)raa_dmpvr2_2rail },
-	{ .compatible = "renesas,isl68221", .data = (void *)raa_dmpvr2_3rail },
-	{ .compatible = "renesas,isl68222", .data = (void *)raa_dmpvr2_2rail },
-	{ .compatible = "renesas,isl68223", .data = (void *)raa_dmpvr2_2rail },
-	{ .compatible = "renesas,isl68224", .data = (void *)raa_dmpvr2_3rail },
-	{ .compatible = "renesas,isl68225", .data = (void *)raa_dmpvr2_2rail },
-	{ .compatible = "renesas,isl68226", .data = (void *)raa_dmpvr2_3rail },
-	{ .compatible = "renesas,isl68227", .data = (void *)raa_dmpvr2_1rail },
-	{ .compatible = "renesas,isl68229", .data = (void *)raa_dmpvr2_3rail },
-	{ .compatible = "renesas,isl68233", .data = (void *)raa_dmpvr2_2rail },
-	{ .compatible = "renesas,isl68239", .data = (void *)raa_dmpvr2_3rail },
+	{
+		.compatible = "isil,isl68137",
+		.data = (void *)raa_dmpvr1_2rail,
+	}, {
+		.compatible = "renesas,isl68220",
+		.data = (void *)raa_dmpvr2_2rail,
+	}, {
+		.compatible = "renesas,isl68221",
+		.data = (void *)raa_dmpvr2_3rail,
+	}, {
+		.compatible = "renesas,isl68222",
+		.data = (void *)raa_dmpvr2_2rail,
+	}, {
+		.compatible = "renesas,isl68223",
+		.data = (void *)raa_dmpvr2_2rail,
+	}, {
+		.compatible = "renesas,isl68224",
+		.data = (void *)raa_dmpvr2_3rail,
+	}, {
+		.compatible = "renesas,isl68225",
+		.data = (void *)raa_dmpvr2_2rail,
+	}, {
+		.compatible = "renesas,isl68226",
+		.data = (void *)raa_dmpvr2_3rail,
+	}, {
+		.compatible = "renesas,isl68227",
+		.data = (void *)raa_dmpvr2_1rail,
+	}, {
+		.compatible = "renesas,isl68229",
+		.data = (void *)raa_dmpvr2_3rail,
+	}, {
+		.compatible = "renesas,isl68233",
+		.data = (void *)raa_dmpvr2_2rail,
+	}, {
+		.compatible = "renesas,isl68239",
+		.data = (void *)raa_dmpvr2_3rail,
+	},
 
-	{ .compatible = "renesas,isl69222", .data = (void *)raa_dmpvr2_2rail },
-	{ .compatible = "renesas,isl69223", .data = (void *)raa_dmpvr2_3rail },
-	{ .compatible = "renesas,isl69224", .data = (void *)raa_dmpvr2_2rail },
-	{ .compatible = "renesas,isl69225", .data = (void *)raa_dmpvr2_2rail },
-	{ .compatible = "renesas,isl69227", .data = (void *)raa_dmpvr2_3rail },
-	{ .compatible = "renesas,isl69228", .data = (void *)raa_dmpvr2_3rail },
-	{ .compatible = "renesas,isl69234", .data = (void *)raa_dmpvr2_2rail },
-	{ .compatible = "renesas,isl69236", .data = (void *)raa_dmpvr2_2rail },
-	{ .compatible = "renesas,isl69239", .data = (void *)raa_dmpvr2_3rail },
-	{ .compatible = "renesas,isl69242", .data = (void *)raa_dmpvr2_2rail },
-	{ .compatible = "renesas,isl69243", .data = (void *)raa_dmpvr2_1rail },
-	{ .compatible = "renesas,isl69247", .data = (void *)raa_dmpvr2_2rail },
-	{ .compatible = "renesas,isl69248", .data = (void *)raa_dmpvr2_2rail },
-	{ .compatible = "renesas,isl69254", .data = (void *)raa_dmpvr2_2rail },
-	{ .compatible = "renesas,isl69255", .data = (void *)raa_dmpvr2_2rail },
-	{ .compatible = "renesas,isl69256", .data = (void *)raa_dmpvr2_2rail },
-	{ .compatible = "renesas,isl69259", .data = (void *)raa_dmpvr2_2rail },
-	{ .compatible = "isil,isl69260", .data = (void *)raa_dmpvr2_2rail },
-	{ .compatible = "renesas,isl69268", .data = (void *)raa_dmpvr2_2rail },
-	{ .compatible = "isil,isl69269", .data = (void *)raa_dmpvr2_3rail },
-	{ .compatible = "renesas,isl69298", .data = (void *)raa_dmpvr2_2rail },
+	{
+		.compatible = "renesas,isl69222",
+		.data = (void *)raa_dmpvr2_2rail,
+	}, {
+		.compatible = "renesas,isl69223",
+		.data = (void *)raa_dmpvr2_3rail,
+	}, {
+		.compatible = "renesas,isl69224",
+		.data = (void *)raa_dmpvr2_2rail,
+	}, {
+		.compatible = "renesas,isl69225",
+		.data = (void *)raa_dmpvr2_2rail,
+	}, {
+		.compatible = "renesas,isl69227",
+		.data = (void *)raa_dmpvr2_3rail,
+	}, {
+		.compatible = "renesas,isl69228",
+		.data = (void *)raa_dmpvr2_3rail,
+	}, {
+		.compatible = "renesas,isl69234",
+		.data = (void *)raa_dmpvr2_2rail,
+	}, {
+		.compatible = "renesas,isl69236",
+		.data = (void *)raa_dmpvr2_2rail,
+	}, {
+		.compatible = "renesas,isl69239",
+		.data = (void *)raa_dmpvr2_3rail,
+	}, {
+		.compatible = "renesas,isl69242",
+		.data = (void *)raa_dmpvr2_2rail,
+	}, {
+		.compatible = "renesas,isl69243",
+		.data = (void *)raa_dmpvr2_1rail,
+	}, {
+		.compatible = "renesas,isl69247",
+		.data = (void *)raa_dmpvr2_2rail,
+	}, {
+		.compatible = "renesas,isl69248",
+		.data = (void *)raa_dmpvr2_2rail,
+	}, {
+		.compatible = "renesas,isl69254",
+		.data = (void *)raa_dmpvr2_2rail,
+	}, {
+		.compatible = "renesas,isl69255",
+		.data = (void *)raa_dmpvr2_2rail,
+	}, {
+		.compatible = "renesas,isl69256",
+		.data = (void *)raa_dmpvr2_2rail,
+	}, {
+		.compatible = "renesas,isl69259",
+		.data = (void *)raa_dmpvr2_2rail,
+	}, {
+		.compatible = "isil,isl69260",
+		.data = (void *)raa_dmpvr2_2rail,
+	}, {
+		.compatible = "renesas,isl69268",
+		.data = (void *)raa_dmpvr2_2rail,
+	}, {
+		.compatible = "isil,isl69269",
+		.data = (void *)raa_dmpvr2_3rail,
+	}, {
+		.compatible = "renesas,isl69298",
+		.data = (void *)raa_dmpvr2_2rail,
+	},
 
-	{ .compatible = "renesas,raa228000", .data = (void *)raa_dmpvr2_hv },
-	{ .compatible = "renesas,raa228004", .data = (void *)raa_dmpvr2_hv },
-	{ .compatible = "renesas,raa228006", .data = (void *)raa_dmpvr2_hv },
-	{ .compatible = "renesas,raa228228", .data = (void *)raa_dmpvr2_2rail_nontc },
-	{ .compatible = "renesas,raa228244", .data = (void *)raa_dmpvr2_2rail_nontc },
-	{ .compatible = "renesas,raa228246", .data = (void *)raa_dmpvr2_2rail_nontc },
-	{ .compatible = "renesas,raa229001", .data = (void *)raa_dmpvr2_2rail },
-	{ .compatible = "renesas,raa229004", .data = (void *)raa_dmpvr2_2rail },
-	{ .compatible = "renesas,raa229621", .data = (void *)raa_dmpvr2_2rail },
-	{ .compatible = "renesas,raa229639", .data = (void *)raa_dmpvr2_2rail_nontc },
-	{ .compatible = "renesas,raa229640", .data = (void *)raa_dmpvr2_2rail_nontc },
-	{ },
+	{
+		.compatible = "renesas,raa228000",
+		.data = (void *)raa_dmpvr2_hv,
+	}, {
+		.compatible = "renesas,raa228004",
+		.data = (void *)raa_dmpvr2_hv,
+	}, {
+		.compatible = "renesas,raa228006",
+		.data = (void *)raa_dmpvr2_hv,
+	}, {
+		.compatible = "renesas,raa228228",
+		.data = (void *)raa_dmpvr2_2rail_nontc,
+	}, {
+		.compatible = "renesas,raa228244",
+		.data = (void *)raa_dmpvr2_2rail_nontc,
+	}, {
+		.compatible = "renesas,raa228246",
+		.data = (void *)raa_dmpvr2_2rail_nontc,
+	}, {
+		.compatible = "renesas,raa229001",
+		.data = (void *)raa_dmpvr2_2rail,
+	}, {
+		.compatible = "renesas,raa229004",
+		.data = (void *)raa_dmpvr2_2rail,
+	}, {
+		.compatible = "renesas,raa229621",
+		.data = (void *)raa_dmpvr2_2rail,
+	}, {
+		.compatible = "renesas,raa229639",
+		.data = (void *)raa_dmpvr2_2rail_nontc,
+	}, {
+		.compatible = "renesas,raa229640",
+		.data = (void *)raa_dmpvr2_2rail_nontc,
+	},
+	{ }
 };
 
 MODULE_DEVICE_TABLE(of, isl68137_of_match);

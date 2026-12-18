@@ -253,7 +253,7 @@ MODULE_DEVICE_TABLE(i2c, adm1177_id);
 
 static const struct of_device_id adm1177_dt_ids[] = {
 	{ .compatible = "adi,adm1177" },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, adm1177_dt_ids);
 

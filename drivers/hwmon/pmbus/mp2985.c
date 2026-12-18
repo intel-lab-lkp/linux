@@ -375,13 +375,13 @@ static int mp2985_probe(struct i2c_client *client)
 
 static const struct i2c_device_id mp2985_id[] = {
 	{ .name = "mp2985" },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(i2c, mp2985_id);
 
 static const struct of_device_id mp2985_of_match[] = {
-	{.compatible = "mps,mp2985"},
-	{}
+	{ .compatible = "mps,mp2985" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, mp2985_of_match);
 

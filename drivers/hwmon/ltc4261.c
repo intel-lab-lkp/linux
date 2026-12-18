@@ -226,7 +226,6 @@ static const struct i2c_device_id ltc4261_id[] = {
 	{ .name = "ltc4261" },
 	{ }
 };
-
 MODULE_DEVICE_TABLE(i2c, ltc4261_id);
 
 /* This is the driver that will be inserted */

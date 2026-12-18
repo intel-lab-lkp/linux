@@ -157,7 +157,7 @@ static const struct of_device_id lm70_of_ids[] = {
 		.compatible = "ti,lm74",
 		.data = (void *) LM70_CHIP_LM74,
 	},
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, lm70_of_ids);
 #endif
@@ -191,13 +191,26 @@ static int lm70_probe(struct spi_device *spi)
 }
 
 static const struct spi_device_id lm70_ids[] = {
-	{ .name = "lm70",   .driver_data = LM70_CHIP_LM70 },
-	{ .name = "tmp121", .driver_data = LM70_CHIP_TMP121 },
-	{ .name = "tmp122", .driver_data = LM70_CHIP_TMP122 },
-	{ .name = "tmp125", .driver_data = LM70_CHIP_TMP125 },
-	{ .name = "lm71",   .driver_data = LM70_CHIP_LM71 },
-	{ .name = "lm74",   .driver_data = LM70_CHIP_LM74 },
-	{ },
+	{
+		.name = "lm70",
+		.driver_data = LM70_CHIP_LM70,
+	}, {
+		.name = "tmp121",
+		.driver_data = LM70_CHIP_TMP121,
+	}, {
+		.name = "tmp122",
+		.driver_data = LM70_CHIP_TMP122,
+	}, {
+		.name = "tmp125",
+		.driver_data = LM70_CHIP_TMP125,
+	}, {
+		.name = "lm71",
+		.driver_data = LM70_CHIP_LM71,
+	}, {
+		.name = "lm74",
+		.driver_data = LM70_CHIP_LM74,
+	},
+	{ }
 };
 MODULE_DEVICE_TABLE(spi, lm70_ids);
 

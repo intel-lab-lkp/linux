@@ -970,9 +970,9 @@ static int aspeed_pwm_tacho_probe(struct platform_device *pdev)
 }
 
 static const struct of_device_id of_pwm_tacho_match_table[] = {
-	{ .compatible = "aspeed,ast2400-pwm-tacho", },
-	{ .compatible = "aspeed,ast2500-pwm-tacho", },
-	{},
+	{ .compatible = "aspeed,ast2400-pwm-tacho" },
+	{ .compatible = "aspeed,ast2500-pwm-tacho" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, of_pwm_tacho_match_table);
 

@@ -1695,7 +1695,7 @@ static int ltc4282_probe(struct i2c_client *i2c)
 
 static const struct of_device_id ltc4282_of_match[] = {
 	{ .compatible = "adi,ltc4282" },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, ltc4282_of_match);
 

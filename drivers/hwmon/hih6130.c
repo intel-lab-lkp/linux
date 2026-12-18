@@ -240,7 +240,7 @@ static const struct i2c_device_id hih6130_id[] = {
 MODULE_DEVICE_TABLE(i2c, hih6130_id);
 
 static const struct of_device_id hih6130_of_match[] = {
-	{ .compatible = "honeywell,hih6130", },
+	{ .compatible = "honeywell,hih6130" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, hih6130_of_match);

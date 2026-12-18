@@ -169,14 +169,13 @@ static const struct i2c_device_id xdpe122_id[] = {
 	{ .name = "xdpe12284" },
 	{ }
 };
-
 MODULE_DEVICE_TABLE(i2c, xdpe122_id);
 
 static const struct of_device_id xdpe122_of_match[] = {
-	{.compatible = "infineon,xdpe11280"},
-	{.compatible = "infineon,xdpe12254"},
-	{.compatible = "infineon,xdpe12284"},
-	{}
+	{ .compatible = "infineon,xdpe11280" },
+	{ .compatible = "infineon,xdpe12254" },
+	{ .compatible = "infineon,xdpe12284" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, xdpe122_of_match);
 

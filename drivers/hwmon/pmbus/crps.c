@@ -54,7 +54,7 @@ static const struct of_device_id crps_of_match[] = {
 	{
 		.compatible = "intel,crps185",
 	},
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, crps_of_match);
 

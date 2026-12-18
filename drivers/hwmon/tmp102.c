@@ -404,7 +404,7 @@ MODULE_DEVICE_TABLE(i2c, tmp102_id);
 
 static const struct of_device_id tmp102_of_match[] = {
 	{ .compatible = "ti,tmp102" },
-	{ },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, tmp102_of_match);
 

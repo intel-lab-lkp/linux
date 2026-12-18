@@ -353,7 +353,7 @@ static const struct hwmon_chip_info lochnagar_chip_info = {
 
 static const struct of_device_id lochnagar_of_match[] = {
 	{ .compatible = "cirrus,lochnagar2-hwmon" },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, lochnagar_of_match);
 

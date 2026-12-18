@@ -222,7 +222,7 @@ static void prom21_xhci_remove(struct auxiliary_device *auxdev)
 
 static const struct auxiliary_device_id prom21_xhci_id_table[] = {
 	{ .name = "xhci_pci_prom21.hwmon" },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(auxiliary, prom21_xhci_id_table);
 

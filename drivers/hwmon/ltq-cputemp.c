@@ -114,7 +114,7 @@ static int ltq_cputemp_probe(struct platform_device *pdev)
 
 const struct of_device_id ltq_cputemp_match[] = {
 	{ .compatible = "lantiq,cputemp" },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, ltq_cputemp_match);
 

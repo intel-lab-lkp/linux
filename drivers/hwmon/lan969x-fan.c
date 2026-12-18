@@ -422,7 +422,7 @@ static int lan969x_fan_probe(struct platform_device *pdev)
 
 static const struct of_device_id lan969x_fan_match[] = {
 	{ .compatible = "microchip,lan9691-fan" },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, lan969x_fan_match);
 

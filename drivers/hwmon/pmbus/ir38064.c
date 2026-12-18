@@ -59,7 +59,6 @@ static const struct i2c_device_id ir38064_id[] = {
 	{ .name = "ir38263" },
 	{ }
 };
-
 MODULE_DEVICE_TABLE(i2c, ir38064_id);
 
 static const struct of_device_id ir38064_of_match[] = {
@@ -67,7 +66,7 @@ static const struct of_device_id ir38064_of_match[] = {
 	{ .compatible = "infineon,ir38064" },
 	{ .compatible = "infineon,ir38164" },
 	{ .compatible = "infineon,ir38263" },
-	{}
+	{ }
 };
 
 MODULE_DEVICE_TABLE(of, ir38064_of_match);

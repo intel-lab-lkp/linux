@@ -54,11 +54,15 @@ static const int mp2856_max_phases[][MP2856_PAGE_NUM] = {
 };
 
 static const struct i2c_device_id mp2856_id[] = {
-	{ .name = "mp2856", .driver_data = mp2856 },
-	{ .name = "mp2857", .driver_data = mp2857 },
+	{
+		.name = "mp2856",
+		.driver_data = mp2856,
+	}, {
+		.name = "mp2857",
+		.driver_data = mp2857,
+	},
 	{ }
 };
-
 MODULE_DEVICE_TABLE(i2c, mp2856_id);
 
 struct mp2856_data {
@@ -442,9 +446,14 @@ static int mp2856_probe(struct i2c_client *client)
 }
 
 static const struct of_device_id mp2856_of_match[] = {
-	{.compatible = "mps,mp2856", .data = (void *)mp2856},
-	{.compatible = "mps,mp2857", .data = (void *)mp2857},
-	{}
+	{
+		.compatible = "mps,mp2856",
+		.data = (void *)mp2856,
+	}, {
+		.compatible = "mps,mp2857",
+		.data = (void *)mp2857,
+	},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, mp2856_of_match);
 

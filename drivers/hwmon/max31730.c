@@ -354,7 +354,7 @@ static const struct of_device_id max31730_of_match[] = {
 	{
 		.compatible = "maxim,max31730",
 	},
-	{ },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, max31730_of_match);
 

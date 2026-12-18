@@ -413,7 +413,6 @@ static const struct hid_device_id waterforce_table[] = {
 	{ HID_USB_DEVICE(USB_VENDOR_ID_GIGABYTE, USB_PRODUCT_ID_WATERFORCE) },
 	{ }
 };
-
 MODULE_DEVICE_TABLE(hid, waterforce_table);
 
 static struct hid_driver waterforce_driver = {

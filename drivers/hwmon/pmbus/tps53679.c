@@ -417,34 +417,77 @@ static int tps53679_probe(struct i2c_client *client)
 }
 
 static const struct i2c_device_id tps53679_id[] = {
-	{ .name = "bmr474", .driver_data = tps53676 },
-	{ .name = "tps53622", .driver_data = tps53622 },
-	{ .name = "tps53647", .driver_data = tps53647 },
-	{ .name = "tps53659", .driver_data = tps53659 },
-	{ .name = "tps53667", .driver_data = tps53667 },
-	{ .name = "tps53676", .driver_data = tps53676 },
-	{ .name = "tps53679", .driver_data = tps53679 },
-	{ .name = "tps53681", .driver_data = tps53681 },
-	{ .name = "tps53685", .driver_data = tps53685 },
-	{ .name = "tps53688", .driver_data = tps53688 },
-	{ .name = "tps536c7", .driver_data = tps536c7 },
+	{
+		.name = "bmr474",
+		.driver_data = tps53676,
+	}, {
+		.name = "tps53622",
+		.driver_data = tps53622,
+	}, {
+		.name = "tps53647",
+		.driver_data = tps53647,
+	}, {
+		.name = "tps53659",
+		.driver_data = tps53659,
+	}, {
+		.name = "tps53667",
+		.driver_data = tps53667,
+	}, {
+		.name = "tps53676",
+		.driver_data = tps53676,
+	}, {
+		.name = "tps53679",
+		.driver_data = tps53679,
+	}, {
+		.name = "tps53681",
+		.driver_data = tps53681,
+	}, {
+		.name = "tps53685",
+		.driver_data = tps53685,
+	}, {
+		.name = "tps53688",
+		.driver_data = tps53688,
+	}, {
+		.name = "tps536c7",
+		.driver_data = tps536c7,
+	},
 	{ }
 };
-
 MODULE_DEVICE_TABLE(i2c, tps53679_id);
 
 static const struct of_device_id tps53679_of_match[] = {
-	{.compatible = "ti,tps53622", .data = (void *)tps53622},
-	{.compatible = "ti,tps53647", .data = (void *)tps53647},
-	{.compatible = "ti,tps53659", .data = (void *)tps53659},
-	{.compatible = "ti,tps53667", .data = (void *)tps53667},
-	{.compatible = "ti,tps53676", .data = (void *)tps53676},
-	{.compatible = "ti,tps53679", .data = (void *)tps53679},
-	{.compatible = "ti,tps53681", .data = (void *)tps53681},
-	{.compatible = "ti,tps53685", .data = (void *)tps53685},
-	{.compatible = "ti,tps53688", .data = (void *)tps53688},
-	{.compatible = "ti,tps536c7", .data = (void *)tps536c7},
-	{}
+	{
+		.compatible = "ti,tps53622",
+		.data = (void *)tps53622,
+	}, {
+		.compatible = "ti,tps53647",
+		.data = (void *)tps53647,
+	}, {
+		.compatible = "ti,tps53659",
+		.data = (void *)tps53659,
+	}, {
+		.compatible = "ti,tps53667",
+		.data = (void *)tps53667,
+	}, {
+		.compatible = "ti,tps53676",
+		.data = (void *)tps53676,
+	}, {
+		.compatible = "ti,tps53679",
+		.data = (void *)tps53679,
+	}, {
+		.compatible = "ti,tps53681",
+		.data = (void *)tps53681,
+	}, {
+		.compatible = "ti,tps53685",
+		.data = (void *)tps53685,
+	}, {
+		.compatible = "ti,tps53688",
+		.data = (void *)tps53688,
+	}, {
+		.compatible = "ti,tps536c7",
+		.data = (void *)tps536c7,
+	},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, tps53679_of_match);
 

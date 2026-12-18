@@ -2018,7 +2018,6 @@ static const struct hid_device_id aqc_table[] = {
 	{ HID_USB_DEVICE(USB_VENDOR_ID_AQUACOMPUTER, USB_PRODUCT_ID_HIGHFLOW) },
 	{ }
 };
-
 MODULE_DEVICE_TABLE(hid, aqc_table);
 
 static struct hid_driver aqc_driver = {

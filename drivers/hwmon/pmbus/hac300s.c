@@ -107,7 +107,7 @@ static int hac300s_probe(struct i2c_client *client)
 
 static const struct of_device_id hac300s_of_match[] = {
 	{ .compatible = "hitron,hac300s" },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, hac300s_of_match);
 

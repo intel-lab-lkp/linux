@@ -120,13 +120,12 @@ static const struct i2c_device_id pli1209bc_id[] = {
 	{ .name = "pli1209bc" },
 	{ }
 };
-
 MODULE_DEVICE_TABLE(i2c, pli1209bc_id);
 
 #ifdef CONFIG_OF
 static const struct of_device_id pli1209bc_of_match[] = {
 	{ .compatible = "vicor,pli1209bc" },
-	{ },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, pli1209bc_of_match);
 #endif

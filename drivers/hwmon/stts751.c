@@ -75,10 +75,11 @@ static const struct i2c_device_id stts751_id[] = {
 	{ .name = "stts751" },
 	{ }
 };
+MODULE_DEVICE_TABLE(i2c, stts751_id);
 
 static const struct of_device_id stts751_of_match[] = {
 	{ .compatible = "st,stts751" },
-	{ },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, stts751_of_match);
 
@@ -813,8 +814,6 @@ static int stts751_probe(struct i2c_client *client)
 							stts751_groups);
 	return PTR_ERR_OR_ZERO(priv->dev);
 }
-
-MODULE_DEVICE_TABLE(i2c, stts751_id);
 
 static struct i2c_driver stts751_driver = {
 	.class		= I2C_CLASS_HWMON,

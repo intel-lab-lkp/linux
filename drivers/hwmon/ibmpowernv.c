@@ -695,8 +695,8 @@ static const struct platform_device_id opal_sensor_driver_ids[] = {
 MODULE_DEVICE_TABLE(platform, opal_sensor_driver_ids);
 
 static const struct of_device_id opal_sensor_match[] = {
-	{ .compatible	= "ibm,opal-sensor" },
-	{ },
+	{ .compatible = "ibm,opal-sensor" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, opal_sensor_match);
 

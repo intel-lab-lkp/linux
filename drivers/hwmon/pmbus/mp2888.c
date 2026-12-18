@@ -381,12 +381,11 @@ static const struct i2c_device_id mp2888_id[] = {
 	{ .name = "mp2888" },
 	{ }
 };
-
 MODULE_DEVICE_TABLE(i2c, mp2888_id);
 
 static const struct of_device_id mp2888_of_match[] = {
-	{.compatible = "mps,mp2888"},
-	{}
+	{ .compatible = "mps,mp2888" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, mp2888_of_match);
 

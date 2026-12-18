@@ -126,9 +126,14 @@ static const struct thermal_zone_device_ops scpi_sensor_ops = {
 };
 
 static const struct of_device_id scpi_of_match[] = {
-	{.compatible = "arm,scpi-sensors", .data = &scpi_scale},
-	{.compatible = "amlogic,meson-gxbb-scpi-sensors", .data = &gxbb_scpi_scale},
-	{},
+	{
+		.compatible = "arm,scpi-sensors",
+		.data = &scpi_scale,
+	}, {
+		.compatible = "amlogic,meson-gxbb-scpi-sensors",
+		.data = &gxbb_scpi_scale,
+	},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, scpi_of_match);
 

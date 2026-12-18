@@ -549,8 +549,8 @@ static int tps23861_probe(struct i2c_client *client)
 }
 
 static const struct of_device_id tps23861_of_match[] = {
-	{ .compatible = "ti,tps23861", },
-	{ },
+	{ .compatible = "ti,tps23861" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, tps23861_of_match);
 

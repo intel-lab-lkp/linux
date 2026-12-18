@@ -276,12 +276,18 @@ static const struct file_operations q54sj108a2_fops = {
 };
 
 static const struct i2c_device_id q54sj108a2_id[] = {
-	{ .name = "q54sj108a2", .driver_data = q54sj108a2 },
-	{ .name = "q54sn120a1", .driver_data = q54sj108a2 },
-	{ .name = "q54sw120a7", .driver_data = q54sj108a2 },
+	{
+		.name = "q54sj108a2",
+		.driver_data = q54sj108a2,
+	}, {
+		.name = "q54sn120a1",
+		.driver_data = q54sj108a2,
+	}, {
+		.name = "q54sw120a7",
+		.driver_data = q54sj108a2,
+	},
 	{ }
 };
-
 MODULE_DEVICE_TABLE(i2c, q54sj108a2_id);
 
 static int q54sj108a2_probe(struct i2c_client *client)
@@ -421,10 +427,17 @@ static int q54sj108a2_probe(struct i2c_client *client)
 }
 
 static const struct of_device_id q54sj108a2_of_match[] = {
-	{ .compatible = "delta,q54sj108a2", .data = (void *)q54sj108a2 },
-	{ .compatible = "delta,q54sn120a1", .data = (void *)q54sj108a2 },
-	{ .compatible = "delta,q54sw120a7", .data = (void *)q54sj108a2 },
-	{ },
+	{
+		.compatible = "delta,q54sj108a2",
+		.data = (void *)q54sj108a2,
+	}, {
+		.compatible = "delta,q54sn120a1",
+		.data = (void *)q54sj108a2,
+	}, {
+		.compatible = "delta,q54sw120a7",
+		.data = (void *)q54sj108a2,
+	},
+	{ }
 };
 
 MODULE_DEVICE_TABLE(of, q54sj108a2_of_match);

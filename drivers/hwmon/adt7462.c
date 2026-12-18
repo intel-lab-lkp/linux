@@ -1817,7 +1817,7 @@ MODULE_DEVICE_TABLE(i2c, adt7462_id);
 
 static const struct of_device_id adt7462_of_match[] = {
 	{ .compatible = "onnn,adt7462" },
-	{ },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, adt7462_of_match);
 

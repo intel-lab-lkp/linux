@@ -1139,9 +1139,14 @@ static int npcm7xx_pwm_fan_probe(struct platform_device *pdev)
 }
 
 static const struct of_device_id of_pwm_fan_match_table[] = {
-	{ .compatible = "nuvoton,npcm750-pwm-fan", .data = &npcm7xx_hwmon_info},
-	{ .compatible = "nuvoton,npcm845-pwm-fan", .data = &npcm8xx_hwmon_info},
-	{},
+	{
+		.compatible = "nuvoton,npcm750-pwm-fan",
+		.data = &npcm7xx_hwmon_info,
+	}, {
+		.compatible = "nuvoton,npcm845-pwm-fan",
+		.data = &npcm8xx_hwmon_info,
+	},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, of_pwm_fan_match_table);
 

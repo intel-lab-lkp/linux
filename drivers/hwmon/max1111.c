@@ -269,11 +269,20 @@ static void max1111_remove(struct spi_device *spi)
 }
 
 static const struct spi_device_id max1111_ids[] = {
-	{ .name = "max1110", .driver_data = max1110 },
-	{ .name = "max1111", .driver_data = max1111 },
-	{ .name = "max1112", .driver_data = max1112 },
-	{ .name = "max1113", .driver_data = max1113 },
-	{ },
+	{
+		.name = "max1110",
+		.driver_data = max1110,
+	}, {
+		.name = "max1111",
+		.driver_data = max1111,
+	}, {
+		.name = "max1112",
+		.driver_data = max1112,
+	}, {
+		.name = "max1113",
+		.driver_data = max1113,
+	},
+	{ }
 };
 MODULE_DEVICE_TABLE(spi, max1111_ids);
 

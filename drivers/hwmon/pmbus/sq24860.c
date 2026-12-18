@@ -384,13 +384,13 @@ static const struct pmbus_driver_info sq24860_base_info = {
 
 static const struct i2c_device_id sq24860_i2c_id[] = {
 	{ .name = "sq24860" },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(i2c, sq24860_i2c_id);
 
 static const struct of_device_id sq24860_of_match[] = {
 	{ .compatible = "silergy,sq24860" },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, sq24860_of_match);
 

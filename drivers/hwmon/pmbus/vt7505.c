@@ -256,17 +256,31 @@ static int vt7505_probe(struct i2c_client *client)
 }
 
 static const struct i2c_device_id vt7505_id[] = {
-	{ .name = "max16545", .driver_data = (kernel_ulong_t)&max16545_data },
-	{ .name = "max16550", .driver_data = (kernel_ulong_t)&max16550_data },
-	{ .name = "vt7505", .driver_data = (kernel_ulong_t)&vt7505_data },
+	{
+		.name = "max16545",
+		.driver_data = (kernel_ulong_t)&max16545_data,
+	}, {
+		.name = "max16550",
+		.driver_data = (kernel_ulong_t)&max16550_data,
+	}, {
+		.name = "vt7505",
+		.driver_data = (kernel_ulong_t)&vt7505_data,
+	},
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, vt7505_id);
 
 static const struct of_device_id vt7505_of_match[] = {
-	{ .compatible = "adi,max16545", .data = &max16545_data },
-	{ .compatible = "adi,max16550", .data = &max16550_data },
-	{ .compatible = "adi,vt7505", .data = &vt7505_data },
+	{
+		.compatible = "adi,max16545",
+		.data = &max16545_data,
+	}, {
+		.compatible = "adi,max16550",
+		.data = &max16550_data,
+	}, {
+		.compatible = "adi,vt7505",
+		.data = &vt7505_data,
+	},
 	{ }
 };
 MODULE_DEVICE_TABLE(of, vt7505_of_match);

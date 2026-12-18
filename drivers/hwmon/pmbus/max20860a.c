@@ -40,13 +40,13 @@ static int max20860a_probe(struct i2c_client *client)
 
 static const struct i2c_device_id max20860a_id[] = {
 	{ .name = "max20860a" },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(i2c, max20860a_id);
 
 static const struct of_device_id max20860a_of_match[] = {
 	{ .compatible = "adi,max20860a" },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, max20860a_of_match);
 

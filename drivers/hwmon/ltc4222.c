@@ -203,7 +203,6 @@ static const struct i2c_device_id ltc4222_id[] = {
 	{ .name = "ltc4222" },
 	{ }
 };
-
 MODULE_DEVICE_TABLE(i2c, ltc4222_id);
 
 static struct i2c_driver ltc4222_driver = {

@@ -100,7 +100,7 @@ static int xdp710_probe(struct i2c_client *client)
 
 static const struct of_device_id xdp710_of_match[] = {
 	{ .compatible = "infineon,xdp710" },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, xdp710_of_match);
 

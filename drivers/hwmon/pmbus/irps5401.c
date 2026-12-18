@@ -47,7 +47,6 @@ static const struct i2c_device_id irps5401_id[] = {
 	{ .name = "irps5401" },
 	{ }
 };
-
 MODULE_DEVICE_TABLE(i2c, irps5401_id);
 
 static struct i2c_driver irps5401_driver = {

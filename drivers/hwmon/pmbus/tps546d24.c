@@ -48,8 +48,8 @@ static const struct i2c_device_id tps546d24_id[] = {
 MODULE_DEVICE_TABLE(i2c, tps546d24_id);
 
 static const struct of_device_id tps546d24_of_match[] = {
-	{.compatible = "ti,tps546d24"},
-	{}
+	{ .compatible = "ti,tps546d24" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, tps546d24_of_match);
 

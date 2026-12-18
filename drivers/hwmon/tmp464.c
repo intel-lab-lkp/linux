@@ -66,8 +66,13 @@ static const u8 TMP464_THERM2_LIMIT[MAX_CHANNELS] = {
 #define TMP468_DEVICE_ID			0x0468
 
 static const struct i2c_device_id tmp464_id[] = {
-	{ .name = "tmp464", .driver_data = TMP464_NUM_CHANNELS },
-	{ .name = "tmp468", .driver_data = TMP468_NUM_CHANNELS },
+	{
+		.name = "tmp464",
+		.driver_data = TMP464_NUM_CHANNELS,
+	}, {
+		.name = "tmp468",
+		.driver_data = TMP468_NUM_CHANNELS,
+	},
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, tmp464_id);
@@ -75,13 +80,13 @@ MODULE_DEVICE_TABLE(i2c, tmp464_id);
 static const struct of_device_id tmp464_of_match[] = {
 	{
 		.compatible = "ti,tmp464",
-		.data = (void *)TMP464_NUM_CHANNELS
+		.data = (void *)TMP464_NUM_CHANNELS,
 	},
 	{
 		.compatible = "ti,tmp468",
-		.data = (void *)TMP468_NUM_CHANNELS
+		.data = (void *)TMP468_NUM_CHANNELS,
 	},
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, tmp464_of_match);
 

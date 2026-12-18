@@ -101,8 +101,13 @@ static struct pmbus_driver_info fs1412_info[] = {
 };
 
 static const struct i2c_device_id fs1412_id[] = {
-	{ .name = "fs1412", .driver_data = fs1412 },
-	{ .name = "fs1525", .driver_data = fs1525 },
+	{
+		.name = "fs1412",
+		.driver_data = fs1412,
+	}, {
+		.name = "fs1525",
+		.driver_data = fs1525,
+	},
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, fs1412_id);
@@ -148,8 +153,13 @@ static int fs1412_probe(struct i2c_client *client)
 }
 
 static const struct of_device_id fs1412_of_match[] = {
-	{ .compatible = "tdk,fs1412", .data = (void *)fs1412 },
-	{ .compatible = "tdk,fs1525", .data = (void *)fs1525 },
+	{
+		.compatible = "tdk,fs1412",
+		.data = (void *)fs1412,
+	}, {
+		.compatible = "tdk,fs1525",
+		.data = (void *)fs1525,
+	},
 	{ }
 };
 MODULE_DEVICE_TABLE(of, fs1412_of_match);

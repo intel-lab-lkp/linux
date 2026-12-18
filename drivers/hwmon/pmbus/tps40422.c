@@ -34,7 +34,6 @@ static const struct i2c_device_id tps40422_id[] = {
 	{ .name = "tps40422" },
 	{ }
 };
-
 MODULE_DEVICE_TABLE(i2c, tps40422_id);
 
 /* This is the driver that will be inserted */

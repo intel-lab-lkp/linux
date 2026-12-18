@@ -88,20 +88,38 @@ static int adp1050_probe(struct i2c_client *client)
 }
 
 static const struct i2c_device_id adp1050_id[] = {
-	{ .name = "adp1050", .driver_data = (kernel_ulong_t)&adp1050_info },
-	{ .name = "adp1051", .driver_data = (kernel_ulong_t)&adp1051_info },
-	{ .name = "adp1055", .driver_data = (kernel_ulong_t)&adp1055_info },
-	{ .name = "ltp8800", .driver_data = (kernel_ulong_t)&ltp8800_info },
-	{}
+	{
+		.name = "adp1050",
+		.driver_data = (kernel_ulong_t)&adp1050_info,
+	}, {
+		.name = "adp1051",
+		.driver_data = (kernel_ulong_t)&adp1051_info,
+	}, {
+		.name = "adp1055",
+		.driver_data = (kernel_ulong_t)&adp1055_info,
+	}, {
+		.name = "ltp8800",
+		.driver_data = (kernel_ulong_t)&ltp8800_info,
+	},
+	{ }
 };
 MODULE_DEVICE_TABLE(i2c, adp1050_id);
 
 static const struct of_device_id adp1050_of_match[] = {
-	{ .compatible = "adi,adp1050", .data = &adp1050_info },
-	{ .compatible = "adi,adp1051", .data = &adp1051_info },
-	{ .compatible = "adi,adp1055", .data = &adp1055_info },
-	{ .compatible = "adi,ltp8800", .data = &ltp8800_info },
-	{}
+	{
+		.compatible = "adi,adp1050",
+		.data = &adp1050_info,
+	}, {
+		.compatible = "adi,adp1051",
+		.data = &adp1051_info,
+	}, {
+		.compatible = "adi,adp1055",
+		.data = &adp1055_info,
+	}, {
+		.compatible = "adi,ltp8800",
+		.data = &ltp8800_info,
+	},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, adp1050_of_match);
 

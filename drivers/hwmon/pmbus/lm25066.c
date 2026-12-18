@@ -444,22 +444,44 @@ static const struct regulator_desc lm25066_reg_desc[] = {
 #endif
 
 static const struct i2c_device_id lm25066_id[] = {
-	{ .name = "lm25056", .driver_data = lm25056 },
-	{ .name = "lm25066", .driver_data = lm25066 },
-	{ .name = "lm5064", .driver_data = lm5064 },
-	{ .name = "lm5066", .driver_data = lm5066 },
-	{ .name = "lm5066i", .driver_data = lm5066i },
+	{
+		.name = "lm25056",
+		.driver_data = lm25056,
+	}, {
+		.name = "lm25066",
+		.driver_data = lm25066,
+	}, {
+		.name = "lm5064",
+		.driver_data = lm5064,
+	}, {
+		.name = "lm5066",
+		.driver_data = lm5066,
+	}, {
+		.name = "lm5066i",
+		.driver_data = lm5066i,
+	},
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, lm25066_id);
 
 static const struct of_device_id lm25066_of_match[] = {
-	{ .compatible = "ti,lm25056", .data = (void *)lm25056, },
-	{ .compatible = "ti,lm25066", .data = (void *)lm25066, },
-	{ .compatible = "ti,lm5064",  .data = (void *)lm5064,  },
-	{ .compatible = "ti,lm5066",  .data = (void *)lm5066,  },
-	{ .compatible = "ti,lm5066i", .data = (void *)lm5066i, },
-	{ },
+	{
+		.compatible = "ti,lm25056",
+		.data = (void *)lm25056,
+	}, {
+		.compatible = "ti,lm25066",
+		.data = (void *)lm25066,
+	}, {
+		.compatible = "ti,lm5064",
+		.data = (void *)lm5064,
+	}, {
+		.compatible = "ti,lm5066",
+		.data = (void *)lm5066,
+	}, {
+		.compatible = "ti,lm5066i",
+		.data = (void *)lm5066i,
+	},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, lm25066_of_match);
 

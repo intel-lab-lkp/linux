@@ -916,11 +916,22 @@ static int emc1812_probe(struct i2c_client *client)
 }
 
 static const struct i2c_device_id emc1812_id[] = {
-	{ .name = "emc1812", .driver_data = (kernel_ulong_t)&emc1812_chip_config },
-	{ .name = "emc1813", .driver_data = (kernel_ulong_t)&emc1813_chip_config },
-	{ .name = "emc1814", .driver_data = (kernel_ulong_t)&emc1814_chip_config },
-	{ .name = "emc1815", .driver_data = (kernel_ulong_t)&emc1815_chip_config },
-	{ .name = "emc1833", .driver_data = (kernel_ulong_t)&emc1833_chip_config },
+	{
+		.name = "emc1812",
+		.driver_data = (kernel_ulong_t)&emc1812_chip_config,
+	}, {
+		.name = "emc1813",
+		.driver_data = (kernel_ulong_t)&emc1813_chip_config,
+	}, {
+		.name = "emc1814",
+		.driver_data = (kernel_ulong_t)&emc1814_chip_config,
+	}, {
+		.name = "emc1815",
+		.driver_data = (kernel_ulong_t)&emc1815_chip_config,
+	}, {
+		.name = "emc1833",
+		.driver_data = (kernel_ulong_t)&emc1833_chip_config,
+	},
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, emc1812_id);
@@ -928,23 +939,23 @@ MODULE_DEVICE_TABLE(i2c, emc1812_id);
 static const struct of_device_id emc1812_of_match[] = {
 	{
 		.compatible = "microchip,emc1812",
-		.data = &emc1812_chip_config
+		.data = &emc1812_chip_config,
 	},
 	{
 		.compatible = "microchip,emc1813",
-		.data = &emc1813_chip_config
+		.data = &emc1813_chip_config,
 	},
 	{
 		.compatible = "microchip,emc1814",
-		.data = &emc1814_chip_config
+		.data = &emc1814_chip_config,
 	},
 	{
 		.compatible = "microchip,emc1815",
-		.data = &emc1815_chip_config
+		.data = &emc1815_chip_config,
 	},
 	{
 		.compatible = "microchip,emc1833",
-		.data = &emc1833_chip_config
+		.data = &emc1833_chip_config,
 	},
 	{ }
 };

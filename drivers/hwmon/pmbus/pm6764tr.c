@@ -54,8 +54,8 @@ static const struct i2c_device_id pm6764tr_id[] = {
 MODULE_DEVICE_TABLE(i2c, pm6764tr_id);
 
 static const struct of_device_id pm6764tr_of_match[] = {
-	{.compatible = "st,pm6764tr"},
-	{}
+	{ .compatible = "st,pm6764tr" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, pm6764tr_of_match);
 

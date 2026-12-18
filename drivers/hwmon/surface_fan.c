@@ -173,7 +173,7 @@ static DEFINE_SIMPLE_DEV_PM_OPS(surface_fan_pm_ops, NULL, surface_fan_resume);
 
 static const struct ssam_device_id ssam_fan_match[] = {
 	{ SSAM_SDEV(FAN, SAM, 0x01, 0x01) },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(ssam, ssam_fan_match);
 

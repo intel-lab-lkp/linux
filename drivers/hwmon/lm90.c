@@ -245,54 +245,151 @@ enum chips { adm1023, adm1032, adt7461, adt7461a, adt7481,
  */
 
 static const struct i2c_device_id lm90_id[] = {
-	{ .name = "adm1020", .driver_data = max1617 },
-	{ .name = "adm1021", .driver_data = max1617 },
-	{ .name = "adm1023", .driver_data = adm1023 },
-	{ .name = "adm1032", .driver_data = adm1032 },
-	{ .name = "adt7421", .driver_data = adt7461a },
-	{ .name = "adt7461", .driver_data = adt7461 },
-	{ .name = "adt7461a", .driver_data = adt7461a },
-	{ .name = "adt7481", .driver_data = adt7481 },
-	{ .name = "adt7482", .driver_data = adt7481 },
-	{ .name = "adt7483a", .driver_data = adt7481 },
-	{ .name = "g781", .driver_data = g781 },
-	{ .name = "gl523sm", .driver_data = max1617 },
-	{ .name = "lm84", .driver_data = lm84 },
-	{ .name = "lm86", .driver_data = lm90 },
-	{ .name = "lm89", .driver_data = lm90 },
-	{ .name = "lm90", .driver_data = lm90 },
-	{ .name = "lm99", .driver_data = lm99 },
-	{ .name = "max1617", .driver_data = max1617 },
-	{ .name = "max6642", .driver_data = max6642 },
-	{ .name = "max6646", .driver_data = max6646 },
-	{ .name = "max6647", .driver_data = max6646 },
-	{ .name = "max6648", .driver_data = max6648 },
-	{ .name = "max6649", .driver_data = max6646 },
-	{ .name = "max6654", .driver_data = max6654 },
-	{ .name = "max6657", .driver_data = max6657 },
-	{ .name = "max6658", .driver_data = max6657 },
-	{ .name = "max6659", .driver_data = max6659 },
-	{ .name = "max6680", .driver_data = max6680 },
-	{ .name = "max6681", .driver_data = max6680 },
-	{ .name = "max6690", .driver_data = max6654 },
-	{ .name = "max6692", .driver_data = max6648 },
-	{ .name = "max6695", .driver_data = max6696 },
-	{ .name = "max6696", .driver_data = max6696 },
-	{ .name = "mc1066", .driver_data = max1617 },
-	{ .name = "nct1008", .driver_data = adt7461a },
-	{ .name = "nct210", .driver_data = nct210 },
-	{ .name = "nct214", .driver_data = nct72 },
-	{ .name = "nct218", .driver_data = nct72 },
-	{ .name = "nct72", .driver_data = nct72 },
-	{ .name = "nct7716", .driver_data = nct7716 },
-	{ .name = "nct7717", .driver_data = nct7717 },
-	{ .name = "nct7718", .driver_data = nct7718 },
-	{ .name = "ne1618", .driver_data = ne1618 },
-	{ .name = "w83l771", .driver_data = w83l771 },
-	{ .name = "sa56004", .driver_data = sa56004 },
-	{ .name = "thmc10", .driver_data = max1617 },
-	{ .name = "tmp451", .driver_data = tmp451 },
-	{ .name = "tmp461", .driver_data = tmp461 },
+	{
+		.name = "adm1020",
+		.driver_data = max1617,
+	}, {
+		.name = "adm1021",
+		.driver_data = max1617,
+	}, {
+		.name = "adm1023",
+		.driver_data = adm1023,
+	}, {
+		.name = "adm1032",
+		.driver_data = adm1032,
+	}, {
+		.name = "adt7421",
+		.driver_data = adt7461a,
+	}, {
+		.name = "adt7461",
+		.driver_data = adt7461,
+	}, {
+		.name = "adt7461a",
+		.driver_data = adt7461a,
+	}, {
+		.name = "adt7481",
+		.driver_data = adt7481,
+	}, {
+		.name = "adt7482",
+		.driver_data = adt7481,
+	}, {
+		.name = "adt7483a",
+		.driver_data = adt7481,
+	}, {
+		.name = "g781",
+		.driver_data = g781,
+	}, {
+		.name = "gl523sm",
+		.driver_data = max1617,
+	}, {
+		.name = "lm84",
+		.driver_data = lm84,
+	}, {
+		.name = "lm86",
+		.driver_data = lm90,
+	}, {
+		.name = "lm89",
+		.driver_data = lm90,
+	}, {
+		.name = "lm90",
+		.driver_data = lm90,
+	}, {
+		.name = "lm99",
+		.driver_data = lm99,
+	}, {
+		.name = "max1617",
+		.driver_data = max1617,
+	}, {
+		.name = "max6642",
+		.driver_data = max6642,
+	}, {
+		.name = "max6646",
+		.driver_data = max6646,
+	}, {
+		.name = "max6647",
+		.driver_data = max6646,
+	}, {
+		.name = "max6648",
+		.driver_data = max6648,
+	}, {
+		.name = "max6649",
+		.driver_data = max6646,
+	}, {
+		.name = "max6654",
+		.driver_data = max6654,
+	}, {
+		.name = "max6657",
+		.driver_data = max6657,
+	}, {
+		.name = "max6658",
+		.driver_data = max6657,
+	}, {
+		.name = "max6659",
+		.driver_data = max6659,
+	}, {
+		.name = "max6680",
+		.driver_data = max6680,
+	}, {
+		.name = "max6681",
+		.driver_data = max6680,
+	}, {
+		.name = "max6690",
+		.driver_data = max6654,
+	}, {
+		.name = "max6692",
+		.driver_data = max6648,
+	}, {
+		.name = "max6695",
+		.driver_data = max6696,
+	}, {
+		.name = "max6696",
+		.driver_data = max6696,
+	}, {
+		.name = "mc1066",
+		.driver_data = max1617,
+	}, {
+		.name = "nct1008",
+		.driver_data = adt7461a,
+	}, {
+		.name = "nct210",
+		.driver_data = nct210,
+	}, {
+		.name = "nct214",
+		.driver_data = nct72,
+	}, {
+		.name = "nct218",
+		.driver_data = nct72,
+	}, {
+		.name = "nct72",
+		.driver_data = nct72,
+	}, {
+		.name = "nct7716",
+		.driver_data = nct7716,
+	}, {
+		.name = "nct7717",
+		.driver_data = nct7717,
+	}, {
+		.name = "nct7718",
+		.driver_data = nct7718,
+	}, {
+		.name = "ne1618",
+		.driver_data = ne1618,
+	}, {
+		.name = "w83l771",
+		.driver_data = w83l771,
+	}, {
+		.name = "sa56004",
+		.driver_data = sa56004,
+	}, {
+		.name = "thmc10",
+		.driver_data = max1617,
+	}, {
+		.name = "tmp451",
+		.driver_data = tmp451,
+	}, {
+		.name = "tmp461",
+		.driver_data = tmp461,
+	},
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, lm90_id);
@@ -300,129 +397,129 @@ MODULE_DEVICE_TABLE(i2c, lm90_id);
 static const struct of_device_id lm90_of_match[] = {
 	{
 		.compatible = "adi,adm1032",
-		.data = (void *)adm1032
+		.data = (void *)adm1032,
 	},
 	{
 		.compatible = "adi,adt7461",
-		.data = (void *)adt7461
+		.data = (void *)adt7461,
 	},
 	{
 		.compatible = "adi,adt7461a",
-		.data = (void *)adt7461a
+		.data = (void *)adt7461a,
 	},
 	{
 		.compatible = "adi,adt7481",
-		.data = (void *)adt7481
+		.data = (void *)adt7481,
 	},
 	{
 		.compatible = "gmt,g781",
-		.data = (void *)g781
+		.data = (void *)g781,
 	},
 	{
 		.compatible = "national,lm90",
-		.data = (void *)lm90
+		.data = (void *)lm90,
 	},
 	{
 		.compatible = "national,lm86",
-		.data = (void *)lm90
+		.data = (void *)lm90,
 	},
 	{
 		.compatible = "national,lm89",
-		.data = (void *)lm90
+		.data = (void *)lm90,
 	},
 	{
 		.compatible = "national,lm99",
-		.data = (void *)lm99
+		.data = (void *)lm99,
 	},
 	{
 		.compatible = "dallas,max6646",
-		.data = (void *)max6646
+		.data = (void *)max6646,
 	},
 	{
 		.compatible = "dallas,max6647",
-		.data = (void *)max6646
+		.data = (void *)max6646,
 	},
 	{
 		.compatible = "dallas,max6649",
-		.data = (void *)max6646
+		.data = (void *)max6646,
 	},
 	{
 		.compatible = "dallas,max6654",
-		.data = (void *)max6654
+		.data = (void *)max6654,
 	},
 	{
 		.compatible = "dallas,max6657",
-		.data = (void *)max6657
+		.data = (void *)max6657,
 	},
 	{
 		.compatible = "dallas,max6658",
-		.data = (void *)max6657
+		.data = (void *)max6657,
 	},
 	{
 		.compatible = "dallas,max6659",
-		.data = (void *)max6659
+		.data = (void *)max6659,
 	},
 	{
 		.compatible = "dallas,max6680",
-		.data = (void *)max6680
+		.data = (void *)max6680,
 	},
 	{
 		.compatible = "dallas,max6681",
-		.data = (void *)max6680
+		.data = (void *)max6680,
 	},
 	{
 		.compatible = "dallas,max6695",
-		.data = (void *)max6696
+		.data = (void *)max6696,
 	},
 	{
 		.compatible = "dallas,max6696",
-		.data = (void *)max6696
+		.data = (void *)max6696,
 	},
 	{
 		.compatible = "onnn,nct1008",
-		.data = (void *)adt7461a
+		.data = (void *)adt7461a,
 	},
 	{
 		.compatible = "onnn,nct214",
-		.data = (void *)nct72
+		.data = (void *)nct72,
 	},
 	{
 		.compatible = "onnn,nct218",
-		.data = (void *)nct72
+		.data = (void *)nct72,
 	},
 	{
 		.compatible = "onnn,nct72",
-		.data = (void *)nct72
+		.data = (void *)nct72,
 	},
 	{
 		.compatible = "nuvoton,nct7716",
-		.data = (void *)nct7716
+		.data = (void *)nct7716,
 	},
 	{
 		.compatible = "nuvoton,nct7717",
-		.data = (void *)nct7717
+		.data = (void *)nct7717,
 	},
 	{
 		.compatible = "nuvoton,nct7718",
-		.data = (void *)nct7718
+		.data = (void *)nct7718,
 	},
 	{
 		.compatible = "winbond,w83l771",
-		.data = (void *)w83l771
+		.data = (void *)w83l771,
 	},
 	{
 		.compatible = "nxp,sa56004",
-		.data = (void *)sa56004
+		.data = (void *)sa56004,
 	},
 	{
 		.compatible = "ti,tmp451",
-		.data = (void *)tmp451
+		.data = (void *)tmp451,
 	},
 	{
 		.compatible = "ti,tmp461",
-		.data = (void *)tmp461
+		.data = (void *)tmp461,
 	},
-	{ },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, lm90_of_match);
 

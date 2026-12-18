@@ -281,17 +281,31 @@ static int ad7418_probe(struct i2c_client *client)
 }
 
 static const struct i2c_device_id ad7418_id[] = {
-	{ .name = "ad7416", .driver_data = ad7416 },
-	{ .name = "ad7417", .driver_data = ad7417 },
-	{ .name = "ad7418", .driver_data = ad7418 },
+	{
+		.name = "ad7416",
+		.driver_data = ad7416,
+	}, {
+		.name = "ad7417",
+		.driver_data = ad7417,
+	}, {
+		.name = "ad7418",
+		.driver_data = ad7418,
+	},
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, ad7418_id);
 
 static const struct of_device_id ad7418_dt_ids[] = {
-	{ .compatible = "adi,ad7416", .data = (void *)ad7416, },
-	{ .compatible = "adi,ad7417", .data = (void *)ad7417, },
-	{ .compatible = "adi,ad7418", .data = (void *)ad7418, },
+	{
+		.compatible = "adi,ad7416",
+		.data = (void *)ad7416,
+	}, {
+		.compatible = "adi,ad7417",
+		.data = (void *)ad7417,
+	}, {
+		.compatible = "adi,ad7418",
+		.data = (void *)ad7418,
+	},
 	{ }
 };
 MODULE_DEVICE_TABLE(of, ad7418_dt_ids);

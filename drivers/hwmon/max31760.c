@@ -551,7 +551,7 @@ static int max31760_probe(struct i2c_client *client)
 }
 
 static const struct of_device_id max31760_of_match[] = {
-	{.compatible = "adi,max31760"},
+	{ .compatible = "adi,max31760" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, max31760_of_match);

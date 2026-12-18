@@ -168,8 +168,13 @@ static int ads7828_probe(struct i2c_client *client)
 }
 
 static const struct i2c_device_id ads7828_device_ids[] = {
-	{ .name = "ads7828", .driver_data = ads7828 },
-	{ .name = "ads7830", .driver_data = ads7830 },
+	{
+		.name = "ads7828",
+		.driver_data = ads7828,
+	}, {
+		.name = "ads7830",
+		.driver_data = ads7830,
+	},
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, ads7828_device_ids);
@@ -177,13 +182,13 @@ MODULE_DEVICE_TABLE(i2c, ads7828_device_ids);
 static const struct of_device_id ads7828_of_match[] = {
 	{
 		.compatible = "ti,ads7828",
-		.data = (void *)ads7828
+		.data = (void *)ads7828,
 	},
 	{
 		.compatible = "ti,ads7830",
-		.data = (void *)ads7830
+		.data = (void *)ads7830,
 	},
-	{ },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, ads7828_of_match);
 

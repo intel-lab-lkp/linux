@@ -497,16 +497,26 @@ static const struct pmbus_driver_info tps25990_base_info[] = {
 };
 
 static const struct i2c_device_id tps25990_i2c_id[] = {
-	{ .name = "tps1689", .driver_data = tps1689 },
-	{ .name = "tps25990", .driver_data = tps25990 },
-	{}
+	{
+		.name = "tps1689",
+		.driver_data = tps1689,
+	}, {
+		.name = "tps25990",
+		.driver_data = tps25990,
+	},
+	{ }
 };
 MODULE_DEVICE_TABLE(i2c, tps25990_i2c_id);
 
 static const struct of_device_id tps25990_of_match[] = {
-	{ .compatible = "ti,tps1689", .data = (void *)tps1689 },
-	{ .compatible = "ti,tps25990", .data = (void *)tps25990 },
-	{}
+	{
+		.compatible = "ti,tps1689",
+		.data = (void *)tps1689,
+	}, {
+		.compatible = "ti,tps25990",
+		.data = (void *)tps25990,
+	},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, tps25990_of_match);
 

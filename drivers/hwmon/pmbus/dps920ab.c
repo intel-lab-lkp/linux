@@ -186,10 +186,9 @@ static int dps920ab_probe(struct i2c_client *client)
 }
 
 static const struct of_device_id dps920ab_of_match[] = {
-	{ .compatible = "delta,dps920ab", },
-	{}
+	{ .compatible = "delta,dps920ab" },
+	{ }
 };
-
 MODULE_DEVICE_TABLE(of, dps920ab_of_match);
 
 static const struct i2c_device_id dps920ab_device_id[] = {

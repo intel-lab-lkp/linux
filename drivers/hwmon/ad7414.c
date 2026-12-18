@@ -212,7 +212,7 @@ MODULE_DEVICE_TABLE(i2c, ad7414_id);
 
 static const struct of_device_id ad7414_of_match[] = {
 	{ .compatible = "ad,ad7414" },
-	{ },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, ad7414_of_match);
 

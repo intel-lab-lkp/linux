@@ -374,7 +374,7 @@ static const struct scmi_device_id scmi_id_table[] = {
 		.protocol_id = SCMI_PROTOCOL_SENSOR,
 		.name = "hwmon",
 	},
-	{ },
+	{ }
 };
 MODULE_DEVICE_TABLE(scmi, scmi_id_table);
 

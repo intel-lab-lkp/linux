@@ -408,8 +408,13 @@ static int thmc50_probe(struct i2c_client *client)
 }
 
 static const struct i2c_device_id thmc50_id[] = {
-	{ .name = "adm1022", .driver_data = adm1022 },
-	{ .name = "thmc50", .driver_data = thmc50 },
+	{
+		.name = "adm1022",
+		.driver_data = adm1022,
+	}, {
+		.name = "thmc50",
+		.driver_data = thmc50,
+	},
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, thmc50_id);

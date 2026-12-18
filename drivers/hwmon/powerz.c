@@ -266,7 +266,6 @@ static const struct usb_device_id powerz_id_table[] = {
 	{ USB_DEVICE_INTERFACE_NUMBER(0x5FC9, 0x0063, 0x00) },	/* ChargerLAB POWER-Z KM003C */
 	{ }
 };
-
 MODULE_DEVICE_TABLE(usb, powerz_id_table);
 
 static struct usb_driver powerz_driver = {

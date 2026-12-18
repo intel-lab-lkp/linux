@@ -504,18 +504,43 @@ static int adm1275_read_byte_data(struct i2c_client *client, int page, int reg)
 }
 
 static const struct i2c_device_id adm1275_id[] = {
-	{ .name = "adm1075", .driver_data = adm1075 },
-	{ .name = "adm1272", .driver_data = adm1272 },
-	{ .name = "adm1273", .driver_data = adm1273 },
-	{ .name = "adm1275", .driver_data = adm1275 },
-	{ .name = "adm1276", .driver_data = adm1276 },
-	{ .name = "adm1278", .driver_data = adm1278 },
-	{ .name = "adm1281", .driver_data = adm1281 },
-	{ .name = "adm1293", .driver_data = adm1293 },
-	{ .name = "adm1294", .driver_data = adm1294 },
-	{ .name = "bd12780", .driver_data = bd12780 },
-	{ .name = "bd12790", .driver_data = bd12790 },
-	{ .name = "mc09c", .driver_data = sq24905c },
+	{
+		.name = "adm1075",
+		.driver_data = adm1075,
+	}, {
+		.name = "adm1272",
+		.driver_data = adm1272,
+	}, {
+		.name = "adm1273",
+		.driver_data = adm1273,
+	}, {
+		.name = "adm1275",
+		.driver_data = adm1275,
+	}, {
+		.name = "adm1276",
+		.driver_data = adm1276,
+	}, {
+		.name = "adm1278",
+		.driver_data = adm1278,
+	}, {
+		.name = "adm1281",
+		.driver_data = adm1281,
+	}, {
+		.name = "adm1293",
+		.driver_data = adm1293,
+	}, {
+		.name = "adm1294",
+		.driver_data = adm1294,
+	}, {
+		.name = "bd12780",
+		.driver_data = bd12780,
+	}, {
+		.name = "bd12790",
+		.driver_data = bd12790,
+	}, {
+		.name = "mc09c",
+		.driver_data = sq24905c,
+	},
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, adm1275_id);
@@ -975,18 +1000,18 @@ static int adm1275_probe(struct i2c_client *client)
 }
 
 static const struct of_device_id adm1275_of_match[] = {
-	{ .compatible = "adi,adm1075", },
-	{ .compatible = "adi,adm1272", },
-	{ .compatible = "adi,adm1273", },
-	{ .compatible = "adi,adm1275", },
-	{ .compatible = "adi,adm1276", },
-	{ .compatible = "adi,adm1278", },
-	{ .compatible = "adi,adm1281", },
-	{ .compatible = "adi,adm1293", },
-	{ .compatible = "adi,adm1294", },
-	{ .compatible = "rohm,bd12780", },
-	{ .compatible = "rohm,bd12790", },
-	{ .compatible = "silergy,mc09c", },
+	{ .compatible = "adi,adm1075" },
+	{ .compatible = "adi,adm1272" },
+	{ .compatible = "adi,adm1273" },
+	{ .compatible = "adi,adm1275" },
+	{ .compatible = "adi,adm1276" },
+	{ .compatible = "adi,adm1278" },
+	{ .compatible = "adi,adm1281" },
+	{ .compatible = "adi,adm1293" },
+	{ .compatible = "adi,adm1294" },
+	{ .compatible = "rohm,bd12780" },
+	{ .compatible = "rohm,bd12790" },
+	{ .compatible = "silergy,mc09c" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, adm1275_of_match);

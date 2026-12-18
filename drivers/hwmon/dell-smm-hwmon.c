@@ -1376,7 +1376,6 @@ static const struct dmi_system_id i8k_dmi_table[] __initconst = {
 	},
 	{ }
 };
-
 MODULE_DEVICE_TABLE(dmi, i8k_dmi_table);
 
 /*

@@ -2079,7 +2079,7 @@ static int hp_wmi_sensors_probe(struct wmi_device *wdev, const void *context)
 
 static const struct wmi_device_id hp_wmi_sensors_id_table[] = {
 	{ .guid_string = HP_WMI_NUMERIC_SENSOR_GUID },
-	{},
+	{ }
 };
 
 static struct wmi_driver hp_wmi_sensors_driver = {

@@ -135,7 +135,6 @@ static const struct i2c_device_id pxe1610_id[] = {
 	{ .name = "pxm1310" },
 	{ }
 };
-
 MODULE_DEVICE_TABLE(i2c, pxe1610_id);
 
 static struct i2c_driver pxe1610_driver = {

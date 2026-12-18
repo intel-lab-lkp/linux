@@ -75,37 +75,91 @@ static int nct6775_i2c_write(void *ctx, unsigned int reg, unsigned int value)
 }
 
 static const struct of_device_id nct6775_i2c_of_match[] = {
-	{ .compatible = "nuvoton,nct6106", .data = (void *)nct6106, },
-	{ .compatible = "nuvoton,nct6116", .data = (void *)nct6116, },
-	{ .compatible = "nuvoton,nct6775", .data = (void *)nct6775, },
-	{ .compatible = "nuvoton,nct6776", .data = (void *)nct6776, },
-	{ .compatible = "nuvoton,nct6779", .data = (void *)nct6779, },
-	{ .compatible = "nuvoton,nct6791", .data = (void *)nct6791, },
-	{ .compatible = "nuvoton,nct6792", .data = (void *)nct6792, },
-	{ .compatible = "nuvoton,nct6793", .data = (void *)nct6793, },
-	{ .compatible = "nuvoton,nct6795", .data = (void *)nct6795, },
-	{ .compatible = "nuvoton,nct6796", .data = (void *)nct6796, },
-	{ .compatible = "nuvoton,nct6797", .data = (void *)nct6797, },
-	{ .compatible = "nuvoton,nct6798", .data = (void *)nct6798, },
-	{ .compatible = "nuvoton,nct6799", .data = (void *)nct6799, },
-	{ },
+	{
+		.compatible = "nuvoton,nct6106",
+		.data = (void *)nct6106,
+	}, {
+		.compatible = "nuvoton,nct6116",
+		.data = (void *)nct6116,
+	}, {
+		.compatible = "nuvoton,nct6775",
+		.data = (void *)nct6775,
+	}, {
+		.compatible = "nuvoton,nct6776",
+		.data = (void *)nct6776,
+	}, {
+		.compatible = "nuvoton,nct6779",
+		.data = (void *)nct6779,
+	}, {
+		.compatible = "nuvoton,nct6791",
+		.data = (void *)nct6791,
+	}, {
+		.compatible = "nuvoton,nct6792",
+		.data = (void *)nct6792,
+	}, {
+		.compatible = "nuvoton,nct6793",
+		.data = (void *)nct6793,
+	}, {
+		.compatible = "nuvoton,nct6795",
+		.data = (void *)nct6795,
+	}, {
+		.compatible = "nuvoton,nct6796",
+		.data = (void *)nct6796,
+	}, {
+		.compatible = "nuvoton,nct6797",
+		.data = (void *)nct6797,
+	}, {
+		.compatible = "nuvoton,nct6798",
+		.data = (void *)nct6798,
+	}, {
+		.compatible = "nuvoton,nct6799",
+		.data = (void *)nct6799,
+	},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, nct6775_i2c_of_match);
 
 static const struct i2c_device_id nct6775_i2c_id[] = {
-	{ .name = "nct6106", .driver_data = nct6106 },
-	{ .name = "nct6116", .driver_data = nct6116 },
-	{ .name = "nct6775", .driver_data = nct6775 },
-	{ .name = "nct6776", .driver_data = nct6776 },
-	{ .name = "nct6779", .driver_data = nct6779 },
-	{ .name = "nct6791", .driver_data = nct6791 },
-	{ .name = "nct6792", .driver_data = nct6792 },
-	{ .name = "nct6793", .driver_data = nct6793 },
-	{ .name = "nct6795", .driver_data = nct6795 },
-	{ .name = "nct6796", .driver_data = nct6796 },
-	{ .name = "nct6797", .driver_data = nct6797 },
-	{ .name = "nct6798", .driver_data = nct6798 },
-	{ .name = "nct6799", .driver_data = nct6799 },
+	{
+		.name = "nct6106",
+		.driver_data = nct6106,
+	}, {
+		.name = "nct6116",
+		.driver_data = nct6116,
+	}, {
+		.name = "nct6775",
+		.driver_data = nct6775,
+	}, {
+		.name = "nct6776",
+		.driver_data = nct6776,
+	}, {
+		.name = "nct6779",
+		.driver_data = nct6779,
+	}, {
+		.name = "nct6791",
+		.driver_data = nct6791,
+	}, {
+		.name = "nct6792",
+		.driver_data = nct6792,
+	}, {
+		.name = "nct6793",
+		.driver_data = nct6793,
+	}, {
+		.name = "nct6795",
+		.driver_data = nct6795,
+	}, {
+		.name = "nct6796",
+		.driver_data = nct6796,
+	}, {
+		.name = "nct6797",
+		.driver_data = nct6797,
+	}, {
+		.name = "nct6798",
+		.driver_data = nct6798,
+	}, {
+		.name = "nct6799",
+		.driver_data = nct6799,
+	},
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, nct6775_i2c_id);

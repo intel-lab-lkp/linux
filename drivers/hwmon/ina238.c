@@ -993,12 +993,25 @@ static int ina238_probe(struct i2c_client *client)
 }
 
 static const struct i2c_device_id ina238_id[] = {
-	{ .name = "ina228", .driver_data = ina228 },
-	{ .name = "ina237", .driver_data = ina237 },
-	{ .name = "ina238", .driver_data = ina238 },
-	{ .name = "ina700", .driver_data = ina700 },
-	{ .name = "ina780", .driver_data = ina780 },
-	{ .name = "sq52206", .driver_data = sq52206 },
+	{
+		.name = "ina228",
+		.driver_data = ina228,
+	}, {
+		.name = "ina237",
+		.driver_data = ina237,
+	}, {
+		.name = "ina238",
+		.driver_data = ina238,
+	}, {
+		.name = "ina700",
+		.driver_data = ina700,
+	}, {
+		.name = "ina780",
+		.driver_data = ina780,
+	}, {
+		.name = "sq52206",
+		.driver_data = sq52206,
+	},
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, ina238_id);
@@ -1006,27 +1019,27 @@ MODULE_DEVICE_TABLE(i2c, ina238_id);
 static const struct of_device_id ina238_of_match[] = {
 	{
 		.compatible = "ti,ina228",
-		.data = (void *)ina228
+		.data = (void *)ina228,
 	},
 	{
 		.compatible = "ti,ina237",
-		.data = (void *)ina237
+		.data = (void *)ina237,
 	},
 	{
 		.compatible = "ti,ina238",
-		.data = (void *)ina238
+		.data = (void *)ina238,
 	},
 	{
 		.compatible = "ti,ina700",
-		.data = (void *)ina700
+		.data = (void *)ina700,
 	},
 	{
 		.compatible = "ti,ina780",
-		.data = (void *)ina780
+		.data = (void *)ina780,
 	},
 	{
 		.compatible = "silergy,sq52206",
-		.data = (void *)sq52206
+		.data = (void *)sq52206,
 	},
 	{ }
 };

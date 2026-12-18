@@ -558,9 +558,8 @@ static int simatic_ipc_ec_probe(struct platform_device *pdev)
 static const struct acpi_device_id simatic_ipc_ec_sensors_ids[] = {
 	{ .id = SIEMENS_HWMON_HID },
 	{ .id = SIEMENS_FAN_HID },
-	{}
+	{ }
 };
-
 MODULE_DEVICE_TABLE(acpi, simatic_ipc_ec_sensors_ids);
 
 static struct platform_driver simatic_ipc_ec_sensors_driver = {

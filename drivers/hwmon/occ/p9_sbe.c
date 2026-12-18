@@ -181,7 +181,7 @@ static void p9_sbe_occ_remove(struct platform_device *pdev)
 static const struct of_device_id p9_sbe_occ_of_match[] = {
 	{ .compatible = "ibm,p9-occ-hwmon" },
 	{ .compatible = "ibm,p10-occ-hwmon" },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, p9_sbe_occ_of_match);
 

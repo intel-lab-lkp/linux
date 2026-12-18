@@ -1133,16 +1133,37 @@ static int ina2xx_probe(struct i2c_client *client)
 }
 
 static const struct i2c_device_id ina2xx_id[] = {
-	{ .name = "ina219", .driver_data = ina219 },
-	{ .name = "ina220", .driver_data = ina219 },
-	{ .name = "ina226", .driver_data = ina226 },
-	{ .name = "ina230", .driver_data = ina226 },
-	{ .name = "ina231", .driver_data = ina226 },
-	{ .name = "ina232", .driver_data = ina232 },
-	{ .name = "ina234", .driver_data = ina234 },
-	{ .name = "ina236", .driver_data = ina232 },
-	{ .name = "ina260", .driver_data = ina260 },
-	{ .name = "sy24655", .driver_data = sy24655 },
+	{
+		.name = "ina219",
+		.driver_data = ina219,
+	}, {
+		.name = "ina220",
+		.driver_data = ina219,
+	}, {
+		.name = "ina226",
+		.driver_data = ina226,
+	}, {
+		.name = "ina230",
+		.driver_data = ina226,
+	}, {
+		.name = "ina231",
+		.driver_data = ina226,
+	}, {
+		.name = "ina232",
+		.driver_data = ina232,
+	}, {
+		.name = "ina234",
+		.driver_data = ina234,
+	}, {
+		.name = "ina236",
+		.driver_data = ina232,
+	}, {
+		.name = "ina260",
+		.driver_data = ina260,
+	}, {
+		.name = "sy24655",
+		.driver_data = sy24655,
+	},
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, ina2xx_id);
@@ -1150,43 +1171,43 @@ MODULE_DEVICE_TABLE(i2c, ina2xx_id);
 static const struct of_device_id ina2xx_of_match[] = {
 	{
 		.compatible = "silergy,sy24655",
-		.data = (void *)sy24655
+		.data = (void *)sy24655,
 	},
 	{
 		.compatible = "ti,ina219",
-		.data = (void *)ina219
+		.data = (void *)ina219,
 	},
 	{
 		.compatible = "ti,ina220",
-		.data = (void *)ina219
+		.data = (void *)ina219,
 	},
 	{
 		.compatible = "ti,ina226",
-		.data = (void *)ina226
+		.data = (void *)ina226,
 	},
 	{
 		.compatible = "ti,ina230",
-		.data = (void *)ina226
+		.data = (void *)ina226,
 	},
 	{
 		.compatible = "ti,ina231",
-		.data = (void *)ina226
+		.data = (void *)ina226,
 	},
 	{
 		.compatible = "ti,ina232",
-		.data = (void *)ina232
+		.data = (void *)ina232,
 	},
 	{
 		.compatible = "ti,ina234",
-		.data = (void *)ina234
+		.data = (void *)ina234,
 	},
 	{
 		.compatible = "ti,ina236",
-		.data = (void *)ina232
+		.data = (void *)ina232,
 	},
 	{
 		.compatible = "ti,ina260",
-		.data = (void *)ina260
+		.data = (void *)ina260,
 	},
 	{ }
 };

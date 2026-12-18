@@ -754,21 +754,38 @@ static int max20730_probe(struct i2c_client *client)
 }
 
 static const struct i2c_device_id max20730_id[] = {
-	{ .name = "max20710", .driver_data = max20710 },
-	{ .name = "max20730", .driver_data = max20730 },
-	{ .name = "max20734", .driver_data = max20734 },
-	{ .name = "max20743", .driver_data = max20743 },
+	{
+		.name = "max20710",
+		.driver_data = max20710,
+	}, {
+		.name = "max20730",
+		.driver_data = max20730,
+	}, {
+		.name = "max20734",
+		.driver_data = max20734,
+	}, {
+		.name = "max20743",
+		.driver_data = max20743,
+	},
 	{ }
 };
-
 MODULE_DEVICE_TABLE(i2c, max20730_id);
 
 static const struct of_device_id max20730_of_match[] = {
-	{ .compatible = "maxim,max20710", .data = (void *)max20710 },
-	{ .compatible = "maxim,max20730", .data = (void *)max20730 },
-	{ .compatible = "maxim,max20734", .data = (void *)max20734 },
-	{ .compatible = "maxim,max20743", .data = (void *)max20743 },
-	{ },
+	{
+		.compatible = "maxim,max20710",
+		.data = (void *)max20710,
+	}, {
+		.compatible = "maxim,max20730",
+		.data = (void *)max20730,
+	}, {
+		.compatible = "maxim,max20734",
+		.data = (void *)max20734,
+	}, {
+		.compatible = "maxim,max20743",
+		.data = (void *)max20743,
+	},
+	{ }
 };
 
 MODULE_DEVICE_TABLE(of, max20730_of_match);

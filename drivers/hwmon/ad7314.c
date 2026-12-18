@@ -122,9 +122,16 @@ static int ad7314_probe(struct spi_device *spi_dev)
 }
 
 static const struct spi_device_id ad7314_id[] = {
-	{ .name = "adt7301", .driver_data = adt7301 },
-	{ .name = "adt7302", .driver_data = adt7302 },
-	{ .name = "ad7314", .driver_data = ad7314 },
+	{
+		.name = "adt7301",
+		.driver_data = adt7301,
+	}, {
+		.name = "adt7302",
+		.driver_data = adt7302,
+	}, {
+		.name = "ad7314",
+		.driver_data = ad7314,
+	},
 	{ }
 };
 MODULE_DEVICE_TABLE(spi, ad7314_id);

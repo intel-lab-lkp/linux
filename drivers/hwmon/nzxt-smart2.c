@@ -822,8 +822,9 @@ static const struct hid_device_id nzxt_smart2_hid_id_table[] = {
 	{ HID_USB_DEVICE(0x1e71, 0x2011) }, /* NZXT RGB & Fan Controller (6 RGB) */
 	{ HID_USB_DEVICE(0x1e71, 0x2019) }, /* NZXT RGB & Fan Controller (6 RGB) */
 	{ HID_USB_DEVICE(0x1e71, 0x2020) }, /* NZXT RGB & Fan Controller (6 RGB) */
-	{},
+	{ }
 };
+MODULE_DEVICE_TABLE(hid, nzxt_smart2_hid_id_table);
 
 static struct hid_driver nzxt_smart2_hid_driver = {
 	.name = "nzxt-smart2",
@@ -843,8 +844,6 @@ static void __exit nzxt_smart2_exit(void)
 {
 	hid_unregister_driver(&nzxt_smart2_hid_driver);
 }
-
-MODULE_DEVICE_TABLE(hid, nzxt_smart2_hid_id_table);
 MODULE_AUTHOR("Aleksandr Mezin <mezin.alexander@gmail.com>");
 MODULE_DESCRIPTION("Driver for NZXT RGB & Fan Controller/Smart Device V2");
 MODULE_LICENSE("GPL");

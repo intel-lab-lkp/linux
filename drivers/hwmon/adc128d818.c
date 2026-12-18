@@ -488,7 +488,7 @@ MODULE_DEVICE_TABLE(i2c, adc128_id);
 
 static const struct of_device_id adc128_of_match[] = {
 	{ .compatible = "ti,adc128d818" },
-	{ },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, adc128_of_match);
 

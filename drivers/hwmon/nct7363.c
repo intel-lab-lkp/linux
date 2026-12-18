@@ -45,8 +45,8 @@ static inline unsigned int fan_from_reg(u16 val)
 }
 
 static const struct of_device_id nct7363_of_match[] = {
-	{ .compatible = "nuvoton,nct7363", },
-	{ .compatible = "nuvoton,nct7362", },
+	{ .compatible = "nuvoton,nct7363" },
+	{ .compatible = "nuvoton,nct7362" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, nct7363_of_match);

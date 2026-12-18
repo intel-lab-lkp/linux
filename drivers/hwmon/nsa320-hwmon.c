@@ -151,8 +151,8 @@ static struct attribute *nsa320_attrs[] = {
 ATTRIBUTE_GROUPS(nsa320);
 
 static const struct of_device_id of_nsa320_hwmon_match[] = {
-	{ .compatible = "zyxel,nsa320-mcu", },
-	{ },
+	{ .compatible = "zyxel,nsa320-mcu" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, of_nsa320_hwmon_match);
 

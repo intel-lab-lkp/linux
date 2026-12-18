@@ -502,7 +502,7 @@ static const struct dmi_system_id thinkstation_dmi_table[] = {
 			DMI_MATCH(DMI_PRODUCT_NAME, "30HJ"),
 		},
 	},
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(dmi, thinkstation_dmi_table);
 

@@ -35,16 +35,16 @@ static int tda38740_probe(struct i2c_client *client)
 }
 
 static const struct i2c_device_id tda38740_id[] = {
-	{ .name = "tda38725"},
-	{ .name = "tda38740"},
-	{}
+	{ .name = "tda38725" },
+	{ .name = "tda38740" },
+	{ }
 };
 MODULE_DEVICE_TABLE(i2c, tda38740_id);
 
 static const struct of_device_id tda38740_of_match[] = {
-	{ .compatible = "infineon,tda38725"},
-	{ .compatible = "infineon,tda38740"},
-	{}
+	{ .compatible = "infineon,tda38725" },
+	{ .compatible = "infineon,tda38740" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, tda38740_of_match);
 

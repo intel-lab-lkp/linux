@@ -936,17 +936,28 @@ static int sht3x_probe(struct i2c_client *client)
 
 /* device ID table */
 static const struct i2c_device_id sht3x_ids[] = {
-	{ .name = "sht3x", .driver_data = sht3x },
-	{ .name = "sts3x", .driver_data = sts3x },
-	{ .name = "sht85", .driver_data = sht3x },
+	{
+		.name = "sht3x",
+		.driver_data = sht3x,
+	}, {
+		.name = "sts3x",
+		.driver_data = sts3x,
+	}, {
+		.name = "sht85",
+		.driver_data = sht3x,
+	},
 	{ }
 };
-
 MODULE_DEVICE_TABLE(i2c, sht3x_ids);
 
 static const struct of_device_id sht3x_of_match[] = {
-	{ .compatible = "sensirion,sht30", .data = (void *)(uintptr_t)sht3x },
-	{ .compatible = "sensirion,sts30", .data = (void *)(uintptr_t)sts3x },
+	{
+		.compatible = "sensirion,sht30",
+		.data = (void *)(uintptr_t)sht3x,
+	}, {
+		.compatible = "sensirion,sts30",
+		.data = (void *)(uintptr_t)sts3x,
+	},
 	{ }
 };
 

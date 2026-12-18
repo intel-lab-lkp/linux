@@ -141,7 +141,7 @@ static struct pmbus_driver_info ltc4286_info = {
 static const struct i2c_device_id ltc4286_id[] = {
 	{ .name = "ltc4286" },
 	{ .name = "ltc4287" },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(i2c, ltc4286_id);
 
@@ -248,7 +248,7 @@ static int ltc4286_probe(struct i2c_client *client)
 static const struct of_device_id ltc4286_of_match[] = {
 	{ .compatible = "lltc,ltc4286" },
 	{ .compatible = "lltc,ltc4287" },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, ltc4286_of_match);
 

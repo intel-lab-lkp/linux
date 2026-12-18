@@ -1555,10 +1555,19 @@ static int lm63_probe(struct i2c_client *client)
  */
 
 static const struct i2c_device_id lm63_id[] = {
-	{ .name = "lm63", .driver_data = lm63 },
-	{ .name = "lm64", .driver_data = lm64 },
-	{ .name = "lm96163", .driver_data = lm96163 },
-	{ .name = "ctf2301", .driver_data = ctf2301 },
+	{
+		.name = "lm63",
+		.driver_data = lm63,
+	}, {
+		.name = "lm64",
+		.driver_data = lm64,
+	}, {
+		.name = "lm96163",
+		.driver_data = lm96163,
+	}, {
+		.name = "ctf2301",
+		.driver_data = ctf2301,
+	},
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, lm63_id);
@@ -1566,21 +1575,21 @@ MODULE_DEVICE_TABLE(i2c, lm63_id);
 static const struct of_device_id lm63_of_match[] = {
 	{
 		.compatible = "national,lm63",
-		.data = (void *)lm63
+		.data = (void *)lm63,
 	},
 	{
 		.compatible = "national,lm64",
-		.data = (void *)lm64
+		.data = (void *)lm64,
 	},
 	{
 		.compatible = "national,lm96163",
-		.data = (void *)lm96163
+		.data = (void *)lm96163,
 	},
 	{
 		.compatible = "sensylink,ctf2301",
-		.data = (void *)ctf2301
+		.data = (void *)ctf2301,
 	},
-	{ },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, lm63_of_match);
 

@@ -177,7 +177,7 @@ MODULE_DEVICE_TABLE(i2c, lt7182s_id);
 
 static const struct of_device_id lt7182s_of_match[] = {
 	{ .compatible = "adi,lt7182s" },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, lt7182s_of_match);
 

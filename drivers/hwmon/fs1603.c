@@ -456,30 +456,44 @@ static int fs1603_probe(struct i2c_client *client)
 }
 
 static const struct i2c_device_id fs1603_id[] = {
-	{ .name = "fs1603",
-	  .driver_data = (kernel_ulong_t)&fs1603_models[fs1603] },
-	{ .name = "fs1604",
-	  .driver_data = (kernel_ulong_t)&fs1603_models[fs1603] },
-	{ .name = "fs1606",
-	  .driver_data = (kernel_ulong_t)&fs1603_models[fs1606] },
-	{ .name = "fs1606_0600",
-	  .driver_data = (kernel_ulong_t)&fs1603_models[fs1606_0600] },
-	{ .name = "fs1606_2500",
-	  .driver_data = (kernel_ulong_t)&fs1603_models[fs1603] },
-	{ .name = "fs1006_5000",
-	  .driver_data = (kernel_ulong_t)&fs1603_models[fs1603] },
-	{ .name = "fs1006_3300",
-	  .driver_data = (kernel_ulong_t)&fs1603_models[fs1603] },
-	{}
+	{
+		.name = "fs1603",
+		.driver_data = (kernel_ulong_t)&fs1603_models[fs1603],
+	}, {
+		.name = "fs1604",
+		.driver_data = (kernel_ulong_t)&fs1603_models[fs1603],
+	}, {
+		.name = "fs1606",
+		.driver_data = (kernel_ulong_t)&fs1603_models[fs1606],
+	}, {
+		.name = "fs1606_0600",
+		.driver_data = (kernel_ulong_t)&fs1603_models[fs1606_0600],
+	}, {
+		.name = "fs1606_2500",
+		.driver_data = (kernel_ulong_t)&fs1603_models[fs1603],
+	}, {
+		.name = "fs1006_5000",
+		.driver_data = (kernel_ulong_t)&fs1603_models[fs1603],
+	}, {
+		.name = "fs1006_3300",
+		.driver_data = (kernel_ulong_t)&fs1603_models[fs1603],
+	},
+	{ }
 };
 MODULE_DEVICE_TABLE(i2c, fs1603_id);
 
 static const struct of_device_id fs1603_of_match[] = {
-	{ .compatible = "tdk,fs1603", .data = &fs1603_models[fs1603] },
-	{ .compatible = "tdk,fs1606", .data = &fs1603_models[fs1606] },
-	{ .compatible = "tdk,fs1606-0600",
-	  .data = &fs1603_models[fs1606_0600] },
-	{}
+	{
+		.compatible = "tdk,fs1603",
+		.data = &fs1603_models[fs1603],
+	}, {
+		.compatible = "tdk,fs1606",
+		.data = &fs1603_models[fs1606],
+	}, {
+		.compatible = "tdk,fs1606-0600",
+		.data = &fs1603_models[fs1606_0600],
+	},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, fs1603_of_match);
 

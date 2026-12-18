@@ -307,7 +307,7 @@ static const struct of_device_id env_match[] = {
 		.name = "env-monitor",
 		.compatible = "SUNW,ebus-pic16f747-env",
 	},
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, env_match);
 

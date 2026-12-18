@@ -207,11 +207,20 @@ static void adcxx_remove(struct spi_device *spi)
 }
 
 static const struct spi_device_id adcxx_ids[] = {
-	{ .name = "adcxx1s", .driver_data = 1 },
-	{ .name = "adcxx2s", .driver_data = 2 },
-	{ .name = "adcxx4s", .driver_data = 4 },
-	{ .name = "adcxx8s", .driver_data = 8 },
-	{ },
+	{
+		.name = "adcxx1s",
+		.driver_data = 1,
+	}, {
+		.name = "adcxx2s",
+		.driver_data = 2,
+	}, {
+		.name = "adcxx4s",
+		.driver_data = 4,
+	}, {
+		.name = "adcxx8s",
+		.driver_data = 8,
+	},
+	{ }
 };
 MODULE_DEVICE_TABLE(spi, adcxx_ids);
 

@@ -128,13 +128,13 @@ static const u8 tach_reg[] = {
 static const struct of_device_id max6650_dt_match[] = {
 	{
 		.compatible = "maxim,max6650",
-		.data = (void *)1
+		.data = (void *)1,
 	},
 	{
 		.compatible = "maxim,max6651",
-		.data = (void *)4
+		.data = (void *)4,
 	},
-	{ },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, max6650_dt_match);
 
@@ -808,8 +808,13 @@ static int max6650_probe(struct i2c_client *client)
 }
 
 static const struct i2c_device_id max6650_id[] = {
-	{ .name = "max6650", .driver_data = 1 },
-	{ .name = "max6651", .driver_data = 4 },
+	{
+		.name = "max6650",
+		.driver_data = 1,
+	}, {
+		.name = "max6651",
+		.driver_data = 4,
+	},
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, max6650_id);

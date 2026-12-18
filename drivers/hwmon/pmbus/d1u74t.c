@@ -13,7 +13,7 @@
 
 static const struct i2c_device_id d1u74t_id[] = {
 	{ .name = "d1u74t" },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(i2c, d1u74t_id);
 
@@ -69,7 +69,7 @@ static const struct of_device_id d1u74t_of_match[] = {
 	{
 		.compatible = "murata,d1u74t",
 	},
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, d1u74t_of_match);
 

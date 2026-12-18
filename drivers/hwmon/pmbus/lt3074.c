@@ -101,7 +101,7 @@ MODULE_DEVICE_TABLE(i2c, lt3074_id);
 
 static const struct of_device_id lt3074_of_match[] = {
 	{ .compatible = "adi,lt3074" },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, lt3074_of_match);
 

@@ -571,7 +571,7 @@ static const struct of_device_id g762_dt_match[] = {
 	{ .compatible = "gmt,g761" },
 	{ .compatible = "gmt,g762" },
 	{ .compatible = "gmt,g763" },
-	{ },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, g762_dt_match);
 

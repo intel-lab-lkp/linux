@@ -55,20 +55,33 @@
 enum aht10_variant { aht10, aht20, dht20};
 
 static const struct i2c_device_id aht10_id[] = {
-	{ .name = "aht10", .driver_data = aht10 },
-	{ .name = "aht20", .driver_data = aht20 },
-	{ .name = "dht20", .driver_data = dht20 },
+	{
+		.name = "aht10",
+		.driver_data = aht10,
+	}, {
+		.name = "aht20",
+		.driver_data = aht20,
+	}, {
+		.name = "dht20",
+		.driver_data = dht20,
+	},
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, aht10_id);
 
 static const struct of_device_id aht10_of_match[] = {
-	{ .compatible = "aosong,aht10", .data = (void *)aht10 },
-	{ .compatible = "aosong,aht20", .data = (void *)aht20 },
-	{ .compatible = "aosong,dht20", .data = (void *)dht20 },
-	{}
+	{
+		.compatible = "aosong,aht10",
+		.data = (void *)aht10,
+	}, {
+		.compatible = "aosong,aht20",
+		.data = (void *)aht20,
+	}, {
+		.compatible = "aosong,dht20",
+		.data = (void *)dht20,
+	},
+	{ }
 };
-
 MODULE_DEVICE_TABLE(of, aht10_of_match);
 
 /**

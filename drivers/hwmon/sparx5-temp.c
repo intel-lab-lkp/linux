@@ -131,7 +131,7 @@ static int s5_temp_probe(struct platform_device *pdev)
 
 static const struct of_device_id s5_temp_match[] = {
 	{ .compatible = "microchip,sparx5-temp" },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, s5_temp_match);
 

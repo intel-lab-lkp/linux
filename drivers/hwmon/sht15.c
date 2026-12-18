@@ -909,7 +909,7 @@ static int sht15_invalidate_voltage(struct notifier_block *nb,
 #ifdef CONFIG_OF
 static const struct of_device_id sht15_dt_match[] = {
 	{ .compatible = "sensirion,sht15" },
-	{ },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, sht15_dt_match);
 #endif

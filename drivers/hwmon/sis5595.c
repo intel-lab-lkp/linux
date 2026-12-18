@@ -718,7 +718,6 @@ static const struct pci_device_id sis5595_pci_ids[] = {
 	{ PCI_DEVICE(PCI_VENDOR_ID_SI, PCI_DEVICE_ID_SI_503) },
 	{ 0, }
 };
-
 MODULE_DEVICE_TABLE(pci, sis5595_pci_ids);
 
 static int blacklist[] = {

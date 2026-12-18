@@ -605,7 +605,7 @@ static int pt5161l_probe(struct i2c_client *client)
 
 static const struct of_device_id pt5161l_of_match[] = {
 	{ .compatible = "asteralabs,pt5161l" },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, pt5161l_of_match);
 

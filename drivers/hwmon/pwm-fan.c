@@ -728,8 +728,8 @@ static int pwm_fan_resume(struct device *dev)
 static DEFINE_SIMPLE_DEV_PM_OPS(pwm_fan_pm, pwm_fan_suspend, pwm_fan_resume);
 
 static const struct of_device_id of_pwm_fan_match[] = {
-	{ .compatible = "pwm-fan", },
-	{},
+	{ .compatible = "pwm-fan" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, of_pwm_fan_match);
 

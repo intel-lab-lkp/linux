@@ -564,16 +564,37 @@ static int max6697_probe(struct i2c_client *client)
 }
 
 static const struct i2c_device_id max6697_id[] = {
-	{ .name = "max6581", .driver_data = max6581 },
-	{ .name = "max6602", .driver_data = max6602 },
-	{ .name = "max6622", .driver_data = max6622 },
-	{ .name = "max6636", .driver_data = max6636 },
-	{ .name = "max6689", .driver_data = max6689 },
-	{ .name = "max6693", .driver_data = max6693 },
-	{ .name = "max6694", .driver_data = max6694 },
-	{ .name = "max6697", .driver_data = max6697 },
-	{ .name = "max6698", .driver_data = max6698 },
-	{ .name = "max6699", .driver_data = max6699 },
+	{
+		.name = "max6581",
+		.driver_data = max6581,
+	}, {
+		.name = "max6602",
+		.driver_data = max6602,
+	}, {
+		.name = "max6622",
+		.driver_data = max6622,
+	}, {
+		.name = "max6636",
+		.driver_data = max6636,
+	}, {
+		.name = "max6689",
+		.driver_data = max6689,
+	}, {
+		.name = "max6693",
+		.driver_data = max6693,
+	}, {
+		.name = "max6694",
+		.driver_data = max6694,
+	}, {
+		.name = "max6697",
+		.driver_data = max6697,
+	}, {
+		.name = "max6698",
+		.driver_data = max6698,
+	}, {
+		.name = "max6699",
+		.driver_data = max6699,
+	},
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, max6697_id);
@@ -581,45 +602,45 @@ MODULE_DEVICE_TABLE(i2c, max6697_id);
 static const struct of_device_id max6697_of_match[] = {
 	{
 		.compatible = "maxim,max6581",
-		.data = (void *)max6581
+		.data = (void *)max6581,
 	},
 	{
 		.compatible = "maxim,max6602",
-		.data = (void *)max6602
+		.data = (void *)max6602,
 	},
 	{
 		.compatible = "maxim,max6622",
-		.data = (void *)max6622
+		.data = (void *)max6622,
 	},
 	{
 		.compatible = "maxim,max6636",
-		.data = (void *)max6636
+		.data = (void *)max6636,
 	},
 	{
 		.compatible = "maxim,max6689",
-		.data = (void *)max6689
+		.data = (void *)max6689,
 	},
 	{
 		.compatible = "maxim,max6693",
-		.data = (void *)max6693
+		.data = (void *)max6693,
 	},
 	{
 		.compatible = "maxim,max6694",
-		.data = (void *)max6694
+		.data = (void *)max6694,
 	},
 	{
 		.compatible = "maxim,max6697",
-		.data = (void *)max6697
+		.data = (void *)max6697,
 	},
 	{
 		.compatible = "maxim,max6698",
-		.data = (void *)max6698
+		.data = (void *)max6698,
 	},
 	{
 		.compatible = "maxim,max6699",
-		.data = (void *)max6699
+		.data = (void *)max6699,
 	},
-	{ },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, max6697_of_match);
 

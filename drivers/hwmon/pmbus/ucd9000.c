@@ -146,13 +146,28 @@ static int ucd9000_read_byte_data(struct i2c_client *client, int page, int reg)
 }
 
 static const struct i2c_device_id ucd9000_id[] = {
-	{ .name = "ucd9000", .driver_data = ucd9000 },
-	{ .name = "ucd90120", .driver_data = ucd90120 },
-	{ .name = "ucd90124", .driver_data = ucd90124 },
-	{ .name = "ucd90160", .driver_data = ucd90160 },
-	{ .name = "ucd90320", .driver_data = ucd90320 },
-	{ .name = "ucd9090", .driver_data = ucd9090 },
-	{ .name = "ucd90910", .driver_data = ucd90910 },
+	{
+		.name = "ucd9000",
+		.driver_data = ucd9000,
+	}, {
+		.name = "ucd90120",
+		.driver_data = ucd90120,
+	}, {
+		.name = "ucd90124",
+		.driver_data = ucd90124,
+	}, {
+		.name = "ucd90160",
+		.driver_data = ucd90160,
+	}, {
+		.name = "ucd90320",
+		.driver_data = ucd90320,
+	}, {
+		.name = "ucd9090",
+		.driver_data = ucd9090,
+	}, {
+		.name = "ucd90910",
+		.driver_data = ucd90910,
+	},
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, ucd9000_id);
@@ -160,33 +175,33 @@ MODULE_DEVICE_TABLE(i2c, ucd9000_id);
 static const struct of_device_id ucd9000_of_match[] = {
 	{
 		.compatible = "ti,ucd9000",
-		.data = (void *)ucd9000
+		.data = (void *)ucd9000,
 	},
 	{
 		.compatible = "ti,ucd90120",
-		.data = (void *)ucd90120
+		.data = (void *)ucd90120,
 	},
 	{
 		.compatible = "ti,ucd90124",
-		.data = (void *)ucd90124
+		.data = (void *)ucd90124,
 	},
 	{
 		.compatible = "ti,ucd90160",
-		.data = (void *)ucd90160
+		.data = (void *)ucd90160,
 	},
 	{
 		.compatible = "ti,ucd90320",
-		.data = (void *)ucd90320
+		.data = (void *)ucd90320,
 	},
 	{
 		.compatible = "ti,ucd9090",
-		.data = (void *)ucd9090
+		.data = (void *)ucd9090,
 	},
 	{
 		.compatible = "ti,ucd90910",
-		.data = (void *)ucd90910
+		.data = (void *)ucd90910,
 	},
-	{ },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, ucd9000_of_match);
 

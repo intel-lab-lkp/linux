@@ -462,15 +462,25 @@ static int sht4x_probe(struct i2c_client *client)
 }
 
 static const struct i2c_device_id sht4x_id[] = {
-	{ .name = "sht4x", .driver_data = sht4x },
-	{ .name = "sts4x", .driver_data = sts4x },
+	{
+		.name = "sht4x",
+		.driver_data = sht4x,
+	}, {
+		.name = "sts4x",
+		.driver_data = sts4x,
+	},
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, sht4x_id);
 
 static const struct of_device_id sht4x_of_match[] = {
-	{ .compatible = "sensirion,sht4x", .data = (void *)sht4x },
-	{ .compatible = "sensirion,sts40", .data = (void *)sts4x },
+	{
+		.compatible = "sensirion,sht4x",
+		.data = (void *)sht4x,
+	}, {
+		.compatible = "sensirion,sts40",
+		.data = (void *)sts4x,
+	},
 	{ }
 };
 MODULE_DEVICE_TABLE(of, sht4x_of_match);

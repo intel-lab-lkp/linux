@@ -229,7 +229,7 @@ static int kfan_probe(struct auxiliary_device *auxdev,
 
 static const struct auxiliary_device_id kfan_devtype_aux[] = {
 	{ .name = "keba.fan" },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(auxiliary, kfan_devtype_aux);
 

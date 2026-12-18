@@ -1620,18 +1620,43 @@ static int lm85_probe(struct i2c_client *client)
 }
 
 static const struct i2c_device_id lm85_id[] = {
-	{ .name = "adm1027", .driver_data = adm1027 },
-	{ .name = "adt7463", .driver_data = adt7463 },
-	{ .name = "adt7468", .driver_data = adt7468 },
-	{ .name = "lm85", .driver_data = lm85 },
-	{ .name = "lm85b", .driver_data = lm85 },
-	{ .name = "lm85c", .driver_data = lm85 },
-	{ .name = "lm96000", .driver_data = lm96000 },
-	{ .name = "emc6d100", .driver_data = emc6d100 },
-	{ .name = "emc6d101", .driver_data = emc6d100 },
-	{ .name = "emc6d102", .driver_data = emc6d102 },
-	{ .name = "emc6d103", .driver_data = emc6d103 },
-	{ .name = "emc6d103s", .driver_data = emc6d103s },
+	{
+		.name = "adm1027",
+		.driver_data = adm1027,
+	}, {
+		.name = "adt7463",
+		.driver_data = adt7463,
+	}, {
+		.name = "adt7468",
+		.driver_data = adt7468,
+	}, {
+		.name = "lm85",
+		.driver_data = lm85,
+	}, {
+		.name = "lm85b",
+		.driver_data = lm85,
+	}, {
+		.name = "lm85c",
+		.driver_data = lm85,
+	}, {
+		.name = "lm96000",
+		.driver_data = lm96000,
+	}, {
+		.name = "emc6d100",
+		.driver_data = emc6d100,
+	}, {
+		.name = "emc6d101",
+		.driver_data = emc6d100,
+	}, {
+		.name = "emc6d102",
+		.driver_data = emc6d102,
+	}, {
+		.name = "emc6d103",
+		.driver_data = emc6d103,
+	}, {
+		.name = "emc6d103s",
+		.driver_data = emc6d103s,
+	},
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, lm85_id);
@@ -1639,53 +1664,53 @@ MODULE_DEVICE_TABLE(i2c, lm85_id);
 static const struct of_device_id lm85_of_match[] = {
 	{
 		.compatible = "adi,adm1027",
-		.data = (void *)adm1027
+		.data = (void *)adm1027,
 	},
 	{
 		.compatible = "adi,adt7463",
-		.data = (void *)adt7463
+		.data = (void *)adt7463,
 	},
 	{
 		.compatible = "adi,adt7468",
-		.data = (void *)adt7468
+		.data = (void *)adt7468,
 	},
 	{
 		.compatible = "national,lm85",
-		.data = (void *)lm85
+		.data = (void *)lm85,
 	},
 	{
 		.compatible = "national,lm85b",
-		.data = (void *)lm85
+		.data = (void *)lm85,
 	},
 	{
 		.compatible = "national,lm85c",
-		.data = (void *)lm85
+		.data = (void *)lm85,
 	},
 	{
 		.compatible = "ti,lm96000",
-		.data = (void *)lm96000
+		.data = (void *)lm96000,
 	},
 	{
 		.compatible = "smsc,emc6d100",
-		.data = (void *)emc6d100
+		.data = (void *)emc6d100,
 	},
 	{
 		.compatible = "smsc,emc6d101",
-		.data = (void *)emc6d100
+		.data = (void *)emc6d100,
 	},
 	{
 		.compatible = "smsc,emc6d102",
-		.data = (void *)emc6d102
+		.data = (void *)emc6d102,
 	},
 	{
 		.compatible = "smsc,emc6d103",
-		.data = (void *)emc6d103
+		.data = (void *)emc6d103,
 	},
 	{
 		.compatible = "smsc,emc6d103s",
-		.data = (void *)emc6d103s
+		.data = (void *)emc6d103s,
 	},
-	{ },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, lm85_of_match);
 

@@ -340,7 +340,7 @@ MODULE_DEVICE_TABLE(i2c, sg2042_mcu_id);
 
 static const struct of_device_id sg2042_mcu_of_id[] = {
 	{ .compatible = "sophgo,sg2042-hwmon-mcu" },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, sg2042_mcu_of_id);
 

@@ -117,7 +117,7 @@ static int as370_hwmon_probe(struct platform_device *pdev)
 
 static const struct of_device_id as370_hwmon_match[] = {
 	{ .compatible = "syna,as370-hwmon" },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, as370_hwmon_match);
 

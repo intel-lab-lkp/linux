@@ -135,7 +135,6 @@ static const struct of_device_id lx1308_of_match[] = {
 	{ .compatible = "luxshare,lx1308" },
 	{ }
 };
-
 MODULE_DEVICE_TABLE(of, lx1308_of_match);
 
 static const struct i2c_device_id lx1308_id[] = {

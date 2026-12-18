@@ -45,10 +45,9 @@ static int mp5023_probe(struct i2c_client *client)
 }
 
 static const struct of_device_id mp5023_of_match[] = {
-	{ .compatible = "mps,mp5023", },
-	{}
+	{ .compatible = "mps,mp5023" },
+	{ }
 };
-
 MODULE_DEVICE_TABLE(of, mp5023_of_match);
 
 static struct i2c_driver mp5023_driver = {

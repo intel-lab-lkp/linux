@@ -812,7 +812,7 @@ static DEFINE_SIMPLE_DEV_PM_OPS(starfive_pwm_fan_pm,
 				starfive_pwm_fan_resume);
 
 static const struct of_device_id starfive_pwm_fan_of_match[] = {
-	{ .compatible = "starfive,jhb100-pwm-fan", },
+	{ .compatible = "starfive,jhb100-pwm-fan" },
 	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, starfive_pwm_fan_of_match);

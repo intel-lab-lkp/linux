@@ -1009,21 +1009,43 @@ static const struct max20826_chip_info chip_info_max20916 = {
 };
 
 static const struct i2c_device_id max20826_id[] = {
-	{ .name = "max20826", .driver_data = (kernel_ulong_t)&chip_info_max20826 },
-	{ .name = "max20855b", .driver_data = (kernel_ulong_t)&chip_info_max20855b },
-	{ .name = "max20908", .driver_data = (kernel_ulong_t)&chip_info_max20908 },
-	{ .name = "max20912", .driver_data = (kernel_ulong_t)&chip_info_max20912 },
-	{ .name = "max20916", .driver_data = (kernel_ulong_t)&chip_info_max20916 },
+	{
+		.name = "max20826",
+		.driver_data = (kernel_ulong_t)&chip_info_max20826,
+	}, {
+		.name = "max20855b",
+		.driver_data = (kernel_ulong_t)&chip_info_max20855b,
+	}, {
+		.name = "max20908",
+		.driver_data = (kernel_ulong_t)&chip_info_max20908,
+	}, {
+		.name = "max20912",
+		.driver_data = (kernel_ulong_t)&chip_info_max20912,
+	}, {
+		.name = "max20916",
+		.driver_data = (kernel_ulong_t)&chip_info_max20916,
+	},
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, max20826_id);
 
 static const struct of_device_id max20826_of_match[] = {
-	{ .compatible = "adi,max20826", .data = &chip_info_max20826 },
-	{ .compatible = "adi,max20855b", .data = &chip_info_max20855b },
-	{ .compatible = "adi,max20908", .data = &chip_info_max20908 },
-	{ .compatible = "adi,max20912", .data = &chip_info_max20912 },
-	{ .compatible = "adi,max20916", .data = &chip_info_max20916 },
+	{
+		.compatible = "adi,max20826",
+		.data = &chip_info_max20826,
+	}, {
+		.compatible = "adi,max20855b",
+		.data = &chip_info_max20855b,
+	}, {
+		.compatible = "adi,max20908",
+		.data = &chip_info_max20908,
+	}, {
+		.compatible = "adi,max20912",
+		.data = &chip_info_max20912,
+	}, {
+		.compatible = "adi,max20916",
+		.data = &chip_info_max20916,
+	},
 	{ }
 };
 MODULE_DEVICE_TABLE(of, max20826_of_match);

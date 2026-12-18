@@ -124,7 +124,7 @@ static const struct dmi_system_id dmi_table[] = {
 		// GPD Win Mini with AMD Ryzen 8840U
 		.matches = {
 			DMI_MATCH(DMI_SYS_VENDOR, "GPD"),
-			DMI_MATCH(DMI_PRODUCT_NAME, "G1617-01")
+			DMI_MATCH(DMI_PRODUCT_NAME, "G1617-01"),
 		},
 		.driver_data = &gpd_win_mini_drvdata,
 	},
@@ -133,7 +133,7 @@ static const struct dmi_system_id dmi_table[] = {
 		// GPD Win Mini with AMD Ryzen HX370
 		.matches = {
 			DMI_MATCH(DMI_SYS_VENDOR, "GPD"),
-			DMI_MATCH(DMI_PRODUCT_NAME, "G1617-02")
+			DMI_MATCH(DMI_PRODUCT_NAME, "G1617-02"),
 		},
 		.driver_data = &gpd_win_mini_drvdata,
 	},
@@ -142,7 +142,7 @@ static const struct dmi_system_id dmi_table[] = {
 		// GPD Win Mini with AMD Ryzen HX370
 		.matches = {
 			DMI_MATCH(DMI_SYS_VENDOR, "GPD"),
-			DMI_MATCH(DMI_PRODUCT_NAME, "G1617-02-L")
+			DMI_MATCH(DMI_PRODUCT_NAME, "G1617-02-L"),
 		},
 		.driver_data = &gpd_win_mini_drvdata,
 	},
@@ -240,8 +240,9 @@ static const struct dmi_system_id dmi_table[] = {
 		},
 		.driver_data = &gpd_mpc2_drvdata,
 	},
-	{}
+	{ }
 };
+MODULE_DEVICE_TABLE(dmi, dmi_table);
 
 static const struct gpd_fan_drvdata *gpd_module_drvdata[] = {
 	&gpd_win_mini_drvdata, &gpd_win4_drvdata, &gpd_wm2_drvdata,
@@ -735,8 +736,6 @@ static void __exit gpd_fan_exit(void)
 	platform_device_unregister(gpd_fan_platform_device);
 	platform_driver_unregister(&gpd_fan_driver);
 }
-
-MODULE_DEVICE_TABLE(dmi, dmi_table);
 
 module_init(gpd_fan_init);
 module_exit(gpd_fan_exit);

@@ -555,7 +555,7 @@ MODULE_DEVICE_TABLE(i2c, lm95245_id);
 static const struct of_device_id lm95245_of_match[] = {
 	{ .compatible = "national,lm95235" },
 	{ .compatible = "national,lm95245" },
-	{ },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, lm95245_of_match);
 

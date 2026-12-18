@@ -266,9 +266,8 @@ static const struct of_device_id lm73_of_match[] = {
 	{
 		.compatible = "ti,lm73",
 	},
-	{ },
+	{ }
 };
-
 MODULE_DEVICE_TABLE(of, lm73_of_match);
 
 static struct i2c_driver lm73_driver = {

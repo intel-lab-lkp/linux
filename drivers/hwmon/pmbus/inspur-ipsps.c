@@ -205,7 +205,7 @@ MODULE_DEVICE_TABLE(i2c, ipsps_id);
 #ifdef CONFIG_OF
 static const struct of_device_id ipsps_of_match[] = {
 	{ .compatible = "inspur,ipsps1" },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, ipsps_of_match);
 #endif

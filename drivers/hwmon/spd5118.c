@@ -716,7 +716,7 @@ static const struct i2c_device_id spd5118_i2c_id[] = {
 MODULE_DEVICE_TABLE(i2c, spd5118_i2c_id);
 
 static const struct of_device_id spd5118_of_ids[] = {
-	{ .compatible = "jedec,spd5118", },
+	{ .compatible = "jedec,spd5118" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, spd5118_of_ids);

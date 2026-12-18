@@ -377,7 +377,7 @@ static int lan966x_hwmon_probe(struct platform_device *pdev)
 
 static const struct of_device_id lan966x_hwmon_of_match[] = {
 	{ .compatible = "microchip,lan9668-hwmon" },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, lan966x_hwmon_of_match);
 

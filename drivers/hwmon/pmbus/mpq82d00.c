@@ -221,14 +221,14 @@ static int mpq82d00_probe(struct i2c_client *client)
 }
 
 static const struct i2c_device_id mpq82d00_id[] = {
-	{.name = "mpq82d00"},
-	{}
+	{ .name = "mpq82d00" },
+	{ }
 };
 MODULE_DEVICE_TABLE(i2c, mpq82d00_id);
 
 static const struct of_device_id mpq82d00_of_match[] = {
-	{.compatible = "mps,mpq82d00"},
-	{}
+	{ .compatible = "mps,mpq82d00" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, mpq82d00_of_match);
 

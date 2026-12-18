@@ -31,13 +31,13 @@ static const struct dmi_system_id __initconst atk_force_new_if[] = {
 		/* Old interface has broken MCH temp monitoring */
 		.ident = "Asus Sabertooth X58",
 		.matches = {
-			DMI_MATCH(DMI_BOARD_NAME, "SABERTOOTH X58")
+			DMI_MATCH(DMI_BOARD_NAME, "SABERTOOTH X58"),
 		}
 	}, {
 		/* Old interface reads the same sensor for fan0 and fan1 */
 		.ident = "Asus M5A78L",
 		.matches = {
-			DMI_MATCH(DMI_BOARD_NAME, "M5A78L")
+			DMI_MATCH(DMI_BOARD_NAME, "M5A78L"),
 		}
 	},
 	{ }

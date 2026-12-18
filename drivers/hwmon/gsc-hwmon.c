@@ -406,8 +406,8 @@ static int gsc_hwmon_probe(struct platform_device *pdev)
 }
 
 static const struct of_device_id gsc_hwmon_of_match[] = {
-	{ .compatible = "gw,gsc-adc", },
-	{}
+	{ .compatible = "gw,gsc-adc" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, gsc_hwmon_of_match);
 

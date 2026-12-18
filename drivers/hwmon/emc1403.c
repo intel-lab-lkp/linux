@@ -635,18 +635,43 @@ static const struct hwmon_chip_info emc1403_chip_info = {
 
 /* Last digit of chip name indicates number of channels */
 static const struct i2c_device_id emc1403_idtable[] = {
-	{ .name = "emc1402", .driver_data = emc1402 },
-	{ .name = "emc1403", .driver_data = emc1403 },
-	{ .name = "emc1404", .driver_data = emc1404 },
-	{ .name = "emc1412", .driver_data = emc1402 },
-	{ .name = "emc1413", .driver_data = emc1403 },
-	{ .name = "emc1414", .driver_data = emc1404 },
-	{ .name = "emc1422", .driver_data = emc1402 },
-	{ .name = "emc1423", .driver_data = emc1403 },
-	{ .name = "emc1424", .driver_data = emc1404 },
-	{ .name = "emc1428", .driver_data = emc1428 },
-	{ .name = "emc1438", .driver_data = emc1428 },
-	{ .name = "emc1442", .driver_data = emc1402 },
+	{
+		.name = "emc1402",
+		.driver_data = emc1402,
+	}, {
+		.name = "emc1403",
+		.driver_data = emc1403,
+	}, {
+		.name = "emc1404",
+		.driver_data = emc1404,
+	}, {
+		.name = "emc1412",
+		.driver_data = emc1402,
+	}, {
+		.name = "emc1413",
+		.driver_data = emc1403,
+	}, {
+		.name = "emc1414",
+		.driver_data = emc1404,
+	}, {
+		.name = "emc1422",
+		.driver_data = emc1402,
+	}, {
+		.name = "emc1423",
+		.driver_data = emc1403,
+	}, {
+		.name = "emc1424",
+		.driver_data = emc1404,
+	}, {
+		.name = "emc1428",
+		.driver_data = emc1428,
+	}, {
+		.name = "emc1438",
+		.driver_data = emc1428,
+	}, {
+		.name = "emc1442",
+		.driver_data = emc1402,
+	},
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, emc1403_idtable);
@@ -684,10 +709,19 @@ static const unsigned short emc1403_address_list[] = {
 };
 
 static const struct of_device_id emc1403_of_match[] = {
-	{ .compatible = "smsc,emc1402", .data = (void *)emc1402 },
-	{ .compatible = "smsc,emc1403", .data = (void *)emc1403 },
-	{ .compatible = "smsc,emc1404", .data = (void *)emc1404 },
-	{ .compatible = "smsc,emc1428", .data = (void *)emc1428 },
+	{
+		.compatible = "smsc,emc1402",
+		.data = (void *)emc1402,
+	}, {
+		.compatible = "smsc,emc1403",
+		.data = (void *)emc1403,
+	}, {
+		.compatible = "smsc,emc1404",
+		.data = (void *)emc1404,
+	}, {
+		.compatible = "smsc,emc1428",
+		.data = (void *)emc1428,
+	},
 	{ }
 };
 MODULE_DEVICE_TABLE(of, emc1403_of_match);

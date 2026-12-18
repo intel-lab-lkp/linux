@@ -130,8 +130,8 @@ static int gxp_fan_ctrl_probe(struct platform_device *pdev)
 }
 
 static const struct of_device_id gxp_fan_ctrl_of_match[] = {
-	{ .compatible = "hpe,gxp-fan-ctrl", },
-	{},
+	{ .compatible = "hpe,gxp-fan-ctrl" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, gxp_fan_ctrl_of_match);
 

@@ -37,14 +37,13 @@ static const struct i2c_device_id w83773_id[] = {
 	{ .name = "w83773g" },
 	{ }
 };
-
 MODULE_DEVICE_TABLE(i2c, w83773_id);
 
 static const struct of_device_id w83773_of_match[] = {
 	{
-		.compatible = "nuvoton,w83773g"
+		.compatible = "nuvoton,w83773g",
 	},
-	{ },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, w83773_of_match);
 

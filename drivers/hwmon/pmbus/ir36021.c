@@ -50,7 +50,7 @@ MODULE_DEVICE_TABLE(i2c, ir36021_id);
 
 static const struct of_device_id ir36021_of_id[] = {
 	{ .compatible = "infineon,ir36021" },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, ir36021_of_id);
 

@@ -564,39 +564,106 @@ static int ltc2978_write_word_data(struct i2c_client *client, int page,
 }
 
 static const struct i2c_device_id ltc2978_id[] = {
-	{ .name = "lt7170", .driver_data = lt7170 },
-	{ .name = "lt7170l", .driver_data = lt7170 },
-	{ .name = "lt7171", .driver_data = lt7171 },
-	{ .name = "lt7171l", .driver_data = lt7171 },
-	{ .name = "lt7175", .driver_data = lt7175 },
-	{ .name = "lt7176p", .driver_data = lt7176p },
-	{ .name = "ltc2972", .driver_data = ltc2972 },
-	{ .name = "ltc2974", .driver_data = ltc2974 },
-	{ .name = "ltc2975", .driver_data = ltc2975 },
-	{ .name = "ltc2977", .driver_data = ltc2977 },
-	{ .name = "ltc2978", .driver_data = ltc2978 },
-	{ .name = "ltc2979", .driver_data = ltc2979 },
-	{ .name = "ltc2980", .driver_data = ltc2980 },
-	{ .name = "ltc3880", .driver_data = ltc3880 },
-	{ .name = "ltc3882", .driver_data = ltc3882 },
-	{ .name = "ltc3883", .driver_data = ltc3883 },
-	{ .name = "ltc3884", .driver_data = ltc3884 },
-	{ .name = "ltc3886", .driver_data = ltc3886 },
-	{ .name = "ltc3887", .driver_data = ltc3887 },
-	{ .name = "ltc3889", .driver_data = ltc3889 },
-	{ .name = "ltc7132", .driver_data = ltc7132 },
-	{ .name = "ltc7841", .driver_data = ltc7841 },
-	{ .name = "ltc7880", .driver_data = ltc7880 },
-	{ .name = "ltm2987", .driver_data = ltm2987 },
-	{ .name = "ltm4664", .driver_data = ltm4664 },
-	{ .name = "ltm4673", .driver_data = ltm4673 },
-	{ .name = "ltm4675", .driver_data = ltm4675 },
-	{ .name = "ltm4676", .driver_data = ltm4676 },
-	{ .name = "ltm4677", .driver_data = ltm4677 },
-	{ .name = "ltm4678", .driver_data = ltm4678 },
-	{ .name = "ltm4680", .driver_data = ltm4680 },
-	{ .name = "ltm4686", .driver_data = ltm4686 },
-	{ .name = "ltm4700", .driver_data = ltm4700 },
+	{
+		.name = "lt7170",
+		.driver_data = lt7170,
+	}, {
+		.name = "lt7170l",
+		.driver_data = lt7170,
+	}, {
+		.name = "lt7171",
+		.driver_data = lt7171,
+	}, {
+		.name = "lt7171l",
+		.driver_data = lt7171,
+	}, {
+		.name = "lt7175",
+		.driver_data = lt7175,
+	}, {
+		.name = "lt7176p",
+		.driver_data = lt7176p,
+	}, {
+		.name = "ltc2972",
+		.driver_data = ltc2972,
+	}, {
+		.name = "ltc2974",
+		.driver_data = ltc2974,
+	}, {
+		.name = "ltc2975",
+		.driver_data = ltc2975,
+	}, {
+		.name = "ltc2977",
+		.driver_data = ltc2977,
+	}, {
+		.name = "ltc2978",
+		.driver_data = ltc2978,
+	}, {
+		.name = "ltc2979",
+		.driver_data = ltc2979,
+	}, {
+		.name = "ltc2980",
+		.driver_data = ltc2980,
+	}, {
+		.name = "ltc3880",
+		.driver_data = ltc3880,
+	}, {
+		.name = "ltc3882",
+		.driver_data = ltc3882,
+	}, {
+		.name = "ltc3883",
+		.driver_data = ltc3883,
+	}, {
+		.name = "ltc3884",
+		.driver_data = ltc3884,
+	}, {
+		.name = "ltc3886",
+		.driver_data = ltc3886,
+	}, {
+		.name = "ltc3887",
+		.driver_data = ltc3887,
+	}, {
+		.name = "ltc3889",
+		.driver_data = ltc3889,
+	}, {
+		.name = "ltc7132",
+		.driver_data = ltc7132,
+	}, {
+		.name = "ltc7841",
+		.driver_data = ltc7841,
+	}, {
+		.name = "ltc7880",
+		.driver_data = ltc7880,
+	}, {
+		.name = "ltm2987",
+		.driver_data = ltm2987,
+	}, {
+		.name = "ltm4664",
+		.driver_data = ltm4664,
+	}, {
+		.name = "ltm4673",
+		.driver_data = ltm4673,
+	}, {
+		.name = "ltm4675",
+		.driver_data = ltm4675,
+	}, {
+		.name = "ltm4676",
+		.driver_data = ltm4676,
+	}, {
+		.name = "ltm4677",
+		.driver_data = ltm4677,
+	}, {
+		.name = "ltm4678",
+		.driver_data = ltm4678,
+	}, {
+		.name = "ltm4680",
+		.driver_data = ltm4680,
+	}, {
+		.name = "ltm4686",
+		.driver_data = ltm4686,
+	}, {
+		.name = "ltm4700",
+		.driver_data = ltm4700,
+	},
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, ltc2978_id);

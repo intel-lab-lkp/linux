@@ -212,7 +212,6 @@ static const struct hid_device_id kraken2_table[] = {
 	{ HID_USB_DEVICE(0x1e71, 0x170e) }, /* NZXT Kraken X42/X52/X62/X72 */
 	{ }
 };
-
 MODULE_DEVICE_TABLE(hid, kraken2_table);
 
 static struct hid_driver kraken2_driver = {

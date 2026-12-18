@@ -174,7 +174,7 @@ MODULE_DEVICE_TABLE(i2c, ina233_id);
 
 static const struct of_device_id ina233_of_match[] = {
 	{ .compatible = "ti,ina233" },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, ina233_of_match);
 

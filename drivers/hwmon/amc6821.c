@@ -1086,7 +1086,6 @@ static const struct i2c_device_id amc6821_id[] = {
 	{ .name = "amc6821" },
 	{ }
 };
-
 MODULE_DEVICE_TABLE(i2c, amc6821_id);
 
 static const struct of_device_id amc6821_of_match[] = {

@@ -994,7 +994,7 @@ MODULE_DEVICE_TABLE(i2c, lm87_id);
 static const struct of_device_id lm87_of_match[] = {
 	{ .compatible = "ti,lm87" },
 	{ .compatible = "adi,adm1024" },
-	{ },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, lm87_of_match);
 

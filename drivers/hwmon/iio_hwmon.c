@@ -201,7 +201,7 @@ static int iio_hwmon_probe(struct platform_device *pdev)
 }
 
 static const struct of_device_id iio_hwmon_of_match[] = {
-	{ .compatible = "iio-hwmon", },
+	{ .compatible = "iio-hwmon" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, iio_hwmon_of_match);

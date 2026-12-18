@@ -472,9 +472,16 @@ static struct pmbus_platform_data ibm_cffps_pdata = {
 };
 
 static const struct i2c_device_id ibm_cffps_id[] = {
-	{ .name = "ibm_cffps1", .driver_data = cffps1 },
-	{ .name = "ibm_cffps2", .driver_data = cffps2 },
-	{ .name = "ibm_cffps", .driver_data = cffps_unknown },
+	{
+		.name = "ibm_cffps1",
+		.driver_data = cffps1,
+	}, {
+		.name = "ibm_cffps2",
+		.driver_data = cffps2,
+	}, {
+		.name = "ibm_cffps",
+		.driver_data = cffps_unknown,
+	},
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, ibm_cffps_id);
@@ -577,17 +584,17 @@ static int ibm_cffps_probe(struct i2c_client *client)
 static const struct of_device_id ibm_cffps_of_match[] = {
 	{
 		.compatible = "ibm,cffps1",
-		.data = (void *)cffps1
+		.data = (void *)cffps1,
 	},
 	{
 		.compatible = "ibm,cffps2",
-		.data = (void *)cffps2
+		.data = (void *)cffps2,
 	},
 	{
 		.compatible = "ibm,cffps",
-		.data = (void *)cffps_unknown
+		.data = (void *)cffps_unknown,
 	},
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, ibm_cffps_of_match);
 

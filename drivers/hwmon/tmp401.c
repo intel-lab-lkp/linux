@@ -90,11 +90,22 @@ static const u8 TMP432_STATUS_REG[] = {
  */
 
 static const struct i2c_device_id tmp401_id[] = {
-	{ .name = "tmp401", .driver_data = tmp401 },
-	{ .name = "tmp411", .driver_data = tmp411 },
-	{ .name = "tmp431", .driver_data = tmp431 },
-	{ .name = "tmp432", .driver_data = tmp432 },
-	{ .name = "tmp435", .driver_data = tmp435 },
+	{
+		.name = "tmp401",
+		.driver_data = tmp401,
+	}, {
+		.name = "tmp411",
+		.driver_data = tmp411,
+	}, {
+		.name = "tmp431",
+		.driver_data = tmp431,
+	}, {
+		.name = "tmp432",
+		.driver_data = tmp432,
+	}, {
+		.name = "tmp435",
+		.driver_data = tmp435,
+	},
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, tmp401_id);
@@ -772,12 +783,12 @@ static int tmp401_probe(struct i2c_client *client)
 }
 
 static const struct of_device_id tmp4xx_of_match[] = {
-	{ .compatible = "ti,tmp401", },
-	{ .compatible = "ti,tmp411", },
-	{ .compatible = "ti,tmp431", },
-	{ .compatible = "ti,tmp432", },
-	{ .compatible = "ti,tmp435", },
-	{ },
+	{ .compatible = "ti,tmp401" },
+	{ .compatible = "ti,tmp411" },
+	{ .compatible = "ti,tmp431" },
+	{ .compatible = "ti,tmp432" },
+	{ .compatible = "ti,tmp435" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, tmp4xx_of_match);
 

@@ -223,7 +223,7 @@ static int acer_aspire14_reset_resume(struct hid_device *hdev)
 
 static const struct hid_device_id acer_aspire14_id_table[] = {
 	{ HID_I2C_DEVICE(ACER_ASPIRE14_VID, ACER_ASPIRE14_PID) },
-	{}
+	{ }
 };
 
 static struct hid_driver acer_aspire14_driver = {

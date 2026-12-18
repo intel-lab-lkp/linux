@@ -235,7 +235,7 @@ static void p8_i2c_occ_remove(struct i2c_client *client)
 
 static const struct of_device_id p8_i2c_occ_of_match[] = {
 	{ .compatible = "ibm,p8-occ-hwmon" },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, p8_i2c_occ_of_match);
 

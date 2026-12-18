@@ -307,9 +307,8 @@ static const struct platform_device_id mc13783_adc_idtable[] = {
 	}, {
 		.name = "mc13892-adc",
 		.driver_data = MC13783_ADC_BPDIV2,
-	}, {
-		/* sentinel */
-	}
+	},
+	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(platform, mc13783_adc_idtable);
 

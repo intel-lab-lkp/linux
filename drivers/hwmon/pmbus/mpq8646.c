@@ -360,13 +360,13 @@ static int mpq8646_nvmem_read(void *data, unsigned int offset, void *val,
 
 static const struct i2c_device_id mpq8646_id[] = {
 	{ .name = "mpq8646" },
-	{ },
+	{ }
 };
 MODULE_DEVICE_TABLE(i2c, mpq8646_id);
 
 static const struct of_device_id mpq8646_of_match[] = {
 	{ .compatible = "mps,mpq8646" },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, mpq8646_of_match);
 

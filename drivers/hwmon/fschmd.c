@@ -226,13 +226,28 @@ static struct fschmd_data *fschmd_update_device(struct device *dev);
  */
 
 static const struct i2c_device_id fschmd_id[] = {
-	{ .name = "fscpos", .driver_data = fscpos },
-	{ .name = "fscher", .driver_data = fscher },
-	{ .name = "fscscy", .driver_data = fscscy },
-	{ .name = "fschrc", .driver_data = fschrc },
-	{ .name = "fschmd", .driver_data = fschmd },
-	{ .name = "fschds", .driver_data = fschds },
-	{ .name = "fscsyl", .driver_data = fscsyl },
+	{
+		.name = "fscpos",
+		.driver_data = fscpos,
+	}, {
+		.name = "fscher",
+		.driver_data = fscher,
+	}, {
+		.name = "fscscy",
+		.driver_data = fscscy,
+	}, {
+		.name = "fschrc",
+		.driver_data = fschrc,
+	}, {
+		.name = "fschmd",
+		.driver_data = fschmd,
+	}, {
+		.name = "fschds",
+		.driver_data = fschds,
+	}, {
+		.name = "fscsyl",
+		.driver_data = fscsyl,
+	},
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, fschmd_id);

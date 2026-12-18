@@ -676,6 +676,7 @@ static const struct hid_device_id ccp_devices[] = {
 	{ HID_USB_DEVICE(USB_VENDOR_ID_CORSAIR, USB_PRODUCT_ID_CORSAIR_1000D) },
 	{ }
 };
+MODULE_DEVICE_TABLE(hid, ccp_devices);
 
 static struct hid_driver ccp_driver = {
 	.name = "corsair-cpro",
@@ -685,7 +686,6 @@ static struct hid_driver ccp_driver = {
 	.raw_event = ccp_raw_event,
 };
 
-MODULE_DEVICE_TABLE(hid, ccp_devices);
 MODULE_DESCRIPTION("Corsair Commander Pro controller driver");
 MODULE_LICENSE("GPL");
 

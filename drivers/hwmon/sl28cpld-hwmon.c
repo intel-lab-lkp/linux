@@ -106,7 +106,7 @@ static int sl28cpld_hwmon_probe(struct platform_device *pdev)
 
 static const struct of_device_id sl28cpld_hwmon_of_match[] = {
 	{ .compatible = "kontron,sl28cpld-fan" },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, sl28cpld_hwmon_of_match);
 

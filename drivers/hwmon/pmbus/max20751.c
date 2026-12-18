@@ -51,17 +51,26 @@ static int max20751_probe(struct i2c_client *client)
 }
 
 static const struct i2c_device_id max20751_id[] = {
-	{ .name = "max20751", .driver_data = max20751 },
-	{ .name = "max20754", .driver_data = max20754 },
+	{
+		.name = "max20751",
+		.driver_data = max20751,
+	}, {
+		.name = "max20754",
+		.driver_data = max20754,
+	},
 	{ }
 };
-
 MODULE_DEVICE_TABLE(i2c, max20751_id);
 
 static const struct of_device_id max20751_of_match[] = {
-	{ .compatible = "maxim,max20751", .data = (void *)max20751 },
-	{ .compatible = "maxim,max20754", .data = (void *)max20754 },
-	{ },
+	{
+		.compatible = "maxim,max20751",
+		.data = (void *)max20751,
+	}, {
+		.compatible = "maxim,max20754",
+		.data = (void *)max20754,
+	},
+	{ }
 };
 
 MODULE_DEVICE_TABLE(of, max20751_of_match);

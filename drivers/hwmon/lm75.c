@@ -866,39 +866,106 @@ static int lm75_i2c_probe(struct i2c_client *client)
 }
 
 static const struct i2c_device_id lm75_i2c_ids[] = {
-	{ .name = "adt75", .driver_data = adt75 },
-	{ .name = "as6200", .driver_data = as6200 },
-	{ .name = "at30ts74", .driver_data = at30ts74 },
-	{ .name = "ds1775", .driver_data = ds1775 },
-	{ .name = "ds75", .driver_data = ds75 },
-	{ .name = "ds7505", .driver_data = ds7505 },
-	{ .name = "g751", .driver_data = g751 },
-	{ .name = "lm75", .driver_data = lm75 },
-	{ .name = "lm75a", .driver_data = lm75a },
-	{ .name = "lm75b", .driver_data = lm75b },
-	{ .name = "max6625", .driver_data = max6625 },
-	{ .name = "max6626", .driver_data = max6626 },
-	{ .name = "max31725", .driver_data = max31725 },
-	{ .name = "max31726", .driver_data = max31725 },
-	{ .name = "max31875", .driver_data = max31875 },
-	{ .name = "mcp980x", .driver_data = mcp980x },
-	{ .name = "nct7715", .driver_data = nct7715 },
-	{ .name = "p3t1750", .driver_data = p3t1750 },
-	{ .name = "p3t1755", .driver_data = p3t1755 },
-	{ .name = "pct2075", .driver_data = pct2075 },
-	{ .name = "stds75", .driver_data = stds75 },
-	{ .name = "stlm75", .driver_data = stlm75 },
-	{ .name = "tcn75", .driver_data = tcn75 },
-	{ .name = "tmp100", .driver_data = tmp100 },
-	{ .name = "tmp101", .driver_data = tmp101 },
-	{ .name = "tmp105", .driver_data = tmp105 },
-	{ .name = "tmp112", .driver_data = tmp112 },
-	{ .name = "tmp175", .driver_data = tmp175 },
-	{ .name = "tmp275", .driver_data = tmp275 },
-	{ .name = "tmp75", .driver_data = tmp75 },
-	{ .name = "tmp75b", .driver_data = tmp75b },
-	{ .name = "tmp75c", .driver_data = tmp75c },
-	{ .name = "tmp1075", .driver_data = tmp1075 },
+	{
+		.name = "adt75",
+		.driver_data = adt75,
+	}, {
+		.name = "as6200",
+		.driver_data = as6200,
+	}, {
+		.name = "at30ts74",
+		.driver_data = at30ts74,
+	}, {
+		.name = "ds1775",
+		.driver_data = ds1775,
+	}, {
+		.name = "ds75",
+		.driver_data = ds75,
+	}, {
+		.name = "ds7505",
+		.driver_data = ds7505,
+	}, {
+		.name = "g751",
+		.driver_data = g751,
+	}, {
+		.name = "lm75",
+		.driver_data = lm75,
+	}, {
+		.name = "lm75a",
+		.driver_data = lm75a,
+	}, {
+		.name = "lm75b",
+		.driver_data = lm75b,
+	}, {
+		.name = "max6625",
+		.driver_data = max6625,
+	}, {
+		.name = "max6626",
+		.driver_data = max6626,
+	}, {
+		.name = "max31725",
+		.driver_data = max31725,
+	}, {
+		.name = "max31726",
+		.driver_data = max31725,
+	}, {
+		.name = "max31875",
+		.driver_data = max31875,
+	}, {
+		.name = "mcp980x",
+		.driver_data = mcp980x,
+	}, {
+		.name = "nct7715",
+		.driver_data = nct7715,
+	}, {
+		.name = "p3t1750",
+		.driver_data = p3t1750,
+	}, {
+		.name = "p3t1755",
+		.driver_data = p3t1755,
+	}, {
+		.name = "pct2075",
+		.driver_data = pct2075,
+	}, {
+		.name = "stds75",
+		.driver_data = stds75,
+	}, {
+		.name = "stlm75",
+		.driver_data = stlm75,
+	}, {
+		.name = "tcn75",
+		.driver_data = tcn75,
+	}, {
+		.name = "tmp100",
+		.driver_data = tmp100,
+	}, {
+		.name = "tmp101",
+		.driver_data = tmp101,
+	}, {
+		.name = "tmp105",
+		.driver_data = tmp105,
+	}, {
+		.name = "tmp112",
+		.driver_data = tmp112,
+	}, {
+		.name = "tmp175",
+		.driver_data = tmp175,
+	}, {
+		.name = "tmp275",
+		.driver_data = tmp275,
+	}, {
+		.name = "tmp75",
+		.driver_data = tmp75,
+	}, {
+		.name = "tmp75b",
+		.driver_data = tmp75b,
+	}, {
+		.name = "tmp75c",
+		.driver_data = tmp75c,
+	}, {
+		.name = "tmp1075",
+		.driver_data = tmp1075,
+	},
 	{ /* LIST END */ }
 };
 MODULE_DEVICE_TABLE(i2c, lm75_i2c_ids);
@@ -937,137 +1004,137 @@ static int lm75_i3c_probe(struct i3c_device *i3cdev)
 static const struct of_device_id lm75_of_match[] = {
 	{
 		.compatible = "adi,adt75",
-		.data = (void *)adt75
+		.data = (void *)adt75,
 	},
 	{
 		.compatible = "adi,max31875",
-		.data = (void *)max31875
+		.data = (void *)max31875,
 	},
 	{
 		.compatible = "ams,as6200",
-		.data = (void *)as6200
+		.data = (void *)as6200,
 	},
 	{
 		.compatible = "atmel,at30ts74",
-		.data = (void *)at30ts74
+		.data = (void *)at30ts74,
 	},
 	{
 		.compatible = "dallas,ds1775",
-		.data = (void *)ds1775
+		.data = (void *)ds1775,
 	},
 	{
 		.compatible = "dallas,ds75",
-		.data = (void *)ds75
+		.data = (void *)ds75,
 	},
 	{
 		.compatible = "dallas,ds7505",
-		.data = (void *)ds7505
+		.data = (void *)ds7505,
 	},
 	{
 		.compatible = "gmt,g751",
-		.data = (void *)g751
+		.data = (void *)g751,
 	},
 	{
 		.compatible = "national,lm75",
-		.data = (void *)lm75
+		.data = (void *)lm75,
 	},
 	{
 		.compatible = "national,lm75a",
-		.data = (void *)lm75a
+		.data = (void *)lm75a,
 	},
 	{
 		.compatible = "national,lm75b",
-		.data = (void *)lm75b
+		.data = (void *)lm75b,
 	},
 	{
 		.compatible = "maxim,max6625",
-		.data = (void *)max6625
+		.data = (void *)max6625,
 	},
 	{
 		.compatible = "maxim,max6626",
-		.data = (void *)max6626
+		.data = (void *)max6626,
 	},
 	{
 		.compatible = "maxim,max31725",
-		.data = (void *)max31725
+		.data = (void *)max31725,
 	},
 	{
 		.compatible = "maxim,max31726",
-		.data = (void *)max31725
+		.data = (void *)max31725,
 	},
 	{
 		.compatible = "maxim,mcp980x",
-		.data = (void *)mcp980x
+		.data = (void *)mcp980x,
 	},
 	{
 		.compatible = "nxp,p3t1750",
-		.data = (void *)p3t1750
+		.data = (void *)p3t1750,
 	},
 	{
 		.compatible = "nxp,p3t1755",
-		.data = (void *)p3t1755
+		.data = (void *)p3t1755,
 	},
 	{
 		.compatible = "nxp,pct2075",
-		.data = (void *)pct2075
+		.data = (void *)pct2075,
 	},
 	{
 		.compatible = "nuvoton,nct7715",
-		.data = (void *)nct7715
+		.data = (void *)nct7715,
 	},
 	{
 		.compatible = "st,stds75",
-		.data = (void *)stds75
+		.data = (void *)stds75,
 	},
 	{
 		.compatible = "st,stlm75",
-		.data = (void *)stlm75
+		.data = (void *)stlm75,
 	},
 	{
 		.compatible = "microchip,tcn75",
-		.data = (void *)tcn75
+		.data = (void *)tcn75,
 	},
 	{
 		.compatible = "ti,tmp100",
-		.data = (void *)tmp100
+		.data = (void *)tmp100,
 	},
 	{
 		.compatible = "ti,tmp101",
-		.data = (void *)tmp101
+		.data = (void *)tmp101,
 	},
 	{
 		.compatible = "ti,tmp105",
-		.data = (void *)tmp105
+		.data = (void *)tmp105,
 	},
 	{
 		.compatible = "ti,tmp112",
-		.data = (void *)tmp112
+		.data = (void *)tmp112,
 	},
 	{
 		.compatible = "ti,tmp175",
-		.data = (void *)tmp175
+		.data = (void *)tmp175,
 	},
 	{
 		.compatible = "ti,tmp275",
-		.data = (void *)tmp275
+		.data = (void *)tmp275,
 	},
 	{
 		.compatible = "ti,tmp75",
-		.data = (void *)tmp75
+		.data = (void *)tmp75,
 	},
 	{
 		.compatible = "ti,tmp75b",
-		.data = (void *)tmp75b
+		.data = (void *)tmp75b,
 	},
 	{
 		.compatible = "ti,tmp75c",
-		.data = (void *)tmp75c
+		.data = (void *)tmp75c,
 	},
 	{
 		.compatible = "ti,tmp1075",
-		.data = (void *)tmp1075
+		.data = (void *)tmp1075,
 	},
-	{ },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, lm75_of_match);
 

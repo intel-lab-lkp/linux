@@ -212,42 +212,108 @@ static const struct pmbus_device_info pmbus_info_one_status = {
  * Use driver_data to set the number of pages supported by the chip.
  */
 static const struct i2c_device_id pmbus_id[] = {
-	{ .name = "adp4000", .driver_data = (kernel_ulong_t)&pmbus_info_one },
-	{ .name = "bmr310", .driver_data = (kernel_ulong_t)&pmbus_info_one_status },
-	{ .name = "bmr316", .driver_data = (kernel_ulong_t)&pmbus_info_one},
-	{ .name = "bmr321", .driver_data = (kernel_ulong_t)&pmbus_info_one},
-	{ .name = "bmr350", .driver_data = (kernel_ulong_t)&pmbus_info_one},
-	{ .name = "bmr351", .driver_data = (kernel_ulong_t)&pmbus_info_one},
-	{ .name = "bmr453", .driver_data = (kernel_ulong_t)&pmbus_info_one },
-	{ .name = "bmr454", .driver_data = (kernel_ulong_t)&pmbus_info_one },
-	{ .name = "bmr456", .driver_data = (kernel_ulong_t)&pmbus_info_one },
-	{ .name = "bmr457", .driver_data = (kernel_ulong_t)&pmbus_info_one },
-	{ .name = "bmr458", .driver_data = (kernel_ulong_t)&pmbus_info_one_status },
-	{ .name = "bmr480", .driver_data = (kernel_ulong_t)&pmbus_info_one_status },
-	{ .name = "bmr490", .driver_data = (kernel_ulong_t)&pmbus_info_one_status },
-	{ .name = "bmr491", .driver_data = (kernel_ulong_t)&pmbus_info_one_status },
-	{ .name = "bmr492", .driver_data = (kernel_ulong_t)&pmbus_info_one },
-	{ .name = "dps460", .driver_data = (kernel_ulong_t)&pmbus_info_one_skip },
-	{ .name = "dps650ab", .driver_data = (kernel_ulong_t)&pmbus_info_one_skip },
-	{ .name = "dps800", .driver_data = (kernel_ulong_t)&pmbus_info_one_skip },
-	{ .name = "max20796", .driver_data = (kernel_ulong_t)&pmbus_info_one },
-	{ .name = "mdt040", .driver_data = (kernel_ulong_t)&pmbus_info_one },
-	{ .name = "ncp4200", .driver_data = (kernel_ulong_t)&pmbus_info_one },
-	{ .name = "ncp4208", .driver_data = (kernel_ulong_t)&pmbus_info_one },
-	{ .name = "pdt003", .driver_data = (kernel_ulong_t)&pmbus_info_one },
-	{ .name = "pdt006", .driver_data = (kernel_ulong_t)&pmbus_info_one },
-	{ .name = "pdt012", .driver_data = (kernel_ulong_t)&pmbus_info_one },
-	{ .name = "pmbus", .driver_data = (kernel_ulong_t)&pmbus_info_zero },
-	{ .name = "sgd009", .driver_data = (kernel_ulong_t)&pmbus_info_one_skip },
-	{ .name = "tps40400", .driver_data = (kernel_ulong_t)&pmbus_info_one },
-	{ .name = "tps544b20", .driver_data = (kernel_ulong_t)&pmbus_info_one },
-	{ .name = "tps544b25", .driver_data = (kernel_ulong_t)&pmbus_info_one },
-	{ .name = "tps544c20", .driver_data = (kernel_ulong_t)&pmbus_info_one },
-	{ .name = "tps544c25", .driver_data = (kernel_ulong_t)&pmbus_info_one },
-	{ .name = "udt020", .driver_data = (kernel_ulong_t)&pmbus_info_one },
+	{
+		.name = "adp4000",
+		.driver_data = (kernel_ulong_t)&pmbus_info_one,
+	}, {
+		.name = "bmr310",
+		.driver_data = (kernel_ulong_t)&pmbus_info_one_status,
+	}, {
+		.name = "bmr316",
+		.driver_data = (kernel_ulong_t)&pmbus_info_one,
+	}, {
+		.name = "bmr321",
+		.driver_data = (kernel_ulong_t)&pmbus_info_one,
+	}, {
+		.name = "bmr350",
+		.driver_data = (kernel_ulong_t)&pmbus_info_one,
+	}, {
+		.name = "bmr351",
+		.driver_data = (kernel_ulong_t)&pmbus_info_one,
+	}, {
+		.name = "bmr453",
+		.driver_data = (kernel_ulong_t)&pmbus_info_one,
+	}, {
+		.name = "bmr454",
+		.driver_data = (kernel_ulong_t)&pmbus_info_one,
+	}, {
+		.name = "bmr456",
+		.driver_data = (kernel_ulong_t)&pmbus_info_one,
+	}, {
+		.name = "bmr457",
+		.driver_data = (kernel_ulong_t)&pmbus_info_one,
+	}, {
+		.name = "bmr458",
+		.driver_data = (kernel_ulong_t)&pmbus_info_one_status,
+	}, {
+		.name = "bmr480",
+		.driver_data = (kernel_ulong_t)&pmbus_info_one_status,
+	}, {
+		.name = "bmr490",
+		.driver_data = (kernel_ulong_t)&pmbus_info_one_status,
+	}, {
+		.name = "bmr491",
+		.driver_data = (kernel_ulong_t)&pmbus_info_one_status,
+	}, {
+		.name = "bmr492",
+		.driver_data = (kernel_ulong_t)&pmbus_info_one,
+	}, {
+		.name = "dps460",
+		.driver_data = (kernel_ulong_t)&pmbus_info_one_skip,
+	}, {
+		.name = "dps650ab",
+		.driver_data = (kernel_ulong_t)&pmbus_info_one_skip,
+	}, {
+		.name = "dps800",
+		.driver_data = (kernel_ulong_t)&pmbus_info_one_skip,
+	}, {
+		.name = "max20796",
+		.driver_data = (kernel_ulong_t)&pmbus_info_one,
+	}, {
+		.name = "mdt040",
+		.driver_data = (kernel_ulong_t)&pmbus_info_one,
+	}, {
+		.name = "ncp4200",
+		.driver_data = (kernel_ulong_t)&pmbus_info_one,
+	}, {
+		.name = "ncp4208",
+		.driver_data = (kernel_ulong_t)&pmbus_info_one,
+	}, {
+		.name = "pdt003",
+		.driver_data = (kernel_ulong_t)&pmbus_info_one,
+	}, {
+		.name = "pdt006",
+		.driver_data = (kernel_ulong_t)&pmbus_info_one,
+	}, {
+		.name = "pdt012",
+		.driver_data = (kernel_ulong_t)&pmbus_info_one,
+	}, {
+		.name = "pmbus",
+		.driver_data = (kernel_ulong_t)&pmbus_info_zero,
+	}, {
+		.name = "sgd009",
+		.driver_data = (kernel_ulong_t)&pmbus_info_one_skip,
+	}, {
+		.name = "tps40400",
+		.driver_data = (kernel_ulong_t)&pmbus_info_one,
+	}, {
+		.name = "tps544b20",
+		.driver_data = (kernel_ulong_t)&pmbus_info_one,
+	}, {
+		.name = "tps544b25",
+		.driver_data = (kernel_ulong_t)&pmbus_info_one,
+	}, {
+		.name = "tps544c20",
+		.driver_data = (kernel_ulong_t)&pmbus_info_one,
+	}, {
+		.name = "tps544c25",
+		.driver_data = (kernel_ulong_t)&pmbus_info_one,
+	}, {
+		.name = "udt020",
+		.driver_data = (kernel_ulong_t)&pmbus_info_one,
+	},
 	{ }
 };
-
 MODULE_DEVICE_TABLE(i2c, pmbus_id);
 
 /* This is the driver that will be inserted */

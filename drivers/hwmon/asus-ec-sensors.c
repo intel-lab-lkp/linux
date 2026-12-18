@@ -1083,8 +1083,9 @@ static const struct dmi_system_id dmi_table[] = {
 					&board_info_tuf_gaming_x670e_plus),
 	DMI_EXACT_MATCH_ASUS_BOARD_NAME("TUF GAMING X670E-PLUS WIFI",
 					&board_info_tuf_gaming_x670e_plus),
-	{},
+	{ }
 };
+MODULE_DEVICE_TABLE(dmi, dmi_table);
 
 struct ec_sensor {
 	/* this is ec_sensors enum value */
@@ -1696,8 +1697,6 @@ static int asus_ec_probe(struct platform_device *pdev)
 
 	return PTR_ERR_OR_ZERO(hwdev);
 }
-
-MODULE_DEVICE_TABLE(dmi, dmi_table);
 
 static struct platform_driver asus_ec_sensors_platform_driver = {
 	.driver = {

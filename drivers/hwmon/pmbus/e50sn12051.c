@@ -27,7 +27,7 @@ MODULE_DEVICE_TABLE(i2c, e50sn12051_id);
 
 static const struct of_device_id e50sn12051_of_match[] = {
 	{ .compatible = "delta,e50sn12051" },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, e50sn12051_of_match);
 

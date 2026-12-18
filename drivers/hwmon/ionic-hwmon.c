@@ -473,8 +473,8 @@ static void ionic_hwmon_remove(struct auxiliary_device *adev)
 }
 
 static const struct auxiliary_device_id ionic_hwmon_id_table[] = {
-	{ .name = "ionic.hwmon", },
-	{}
+	{ .name = "ionic.hwmon" },
+	{ }
 };
 MODULE_DEVICE_TABLE(auxiliary, ionic_hwmon_id_table);
 

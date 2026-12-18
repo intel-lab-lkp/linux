@@ -306,11 +306,15 @@ static int powr1220_probe(struct i2c_client *client)
 }
 
 static const struct i2c_device_id powr1220_ids[] = {
-	{ .name = "powr1014", .driver_data = powr1014 },
-	{ .name = "powr1220", .driver_data = powr1220 },
+	{
+		.name = "powr1014",
+		.driver_data = powr1014,
+	}, {
+		.name = "powr1220",
+		.driver_data = powr1220,
+	},
 	{ }
 };
-
 MODULE_DEVICE_TABLE(i2c, powr1220_ids);
 
 static struct i2c_driver powr1220_driver = {

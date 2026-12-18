@@ -138,9 +138,14 @@ static int mpq7932_probe(struct i2c_client *client)
 }
 
 static const struct of_device_id mpq7932_of_match[] = {
-	{ .compatible = "mps,mpq2286", .data = (void *)MPQ2286_NUM_PAGES },
-	{ .compatible = "mps,mpq7932", .data = (void *)MPQ7932_NUM_PAGES },
-	{},
+	{
+		.compatible = "mps,mpq2286",
+		.data = (void *)MPQ2286_NUM_PAGES,
+	}, {
+		.compatible = "mps,mpq7932",
+		.data = (void *)MPQ7932_NUM_PAGES,
+	},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, mpq7932_of_match);
 

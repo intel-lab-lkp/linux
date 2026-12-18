@@ -110,20 +110,38 @@ static struct pmbus_driver_info mpq8785_info = {
 };
 
 static const struct i2c_device_id mpq8785_id[] = {
-	{ .name = "mpm3695", .driver_data = mpm3695 },
-	{ .name = "mpm3695-25", .driver_data = mpm3695_25 },
-	{ .name = "mpm82504", .driver_data = mpm82504 },
-	{ .name = "mpq8785", .driver_data = mpq8785 },
+	{
+		.name = "mpm3695",
+		.driver_data = mpm3695,
+	}, {
+		.name = "mpm3695-25",
+		.driver_data = mpm3695_25,
+	}, {
+		.name = "mpm82504",
+		.driver_data = mpm82504,
+	}, {
+		.name = "mpq8785",
+		.driver_data = mpq8785,
+	},
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, mpq8785_id);
 
 static const struct of_device_id mpq8785_of_match[] = {
-	{ .compatible = "mps,mpm3695", .data = (void *)mpm3695 },
-	{ .compatible = "mps,mpm3695-25", .data = (void *)mpm3695_25 },
-	{ .compatible = "mps,mpm82504", .data = (void *)mpm82504 },
-	{ .compatible = "mps,mpq8785", .data = (void *)mpq8785 },
-	{}
+	{
+		.compatible = "mps,mpm3695",
+		.data = (void *)mpm3695,
+	}, {
+		.compatible = "mps,mpm3695-25",
+		.data = (void *)mpm3695_25,
+	}, {
+		.compatible = "mps,mpm82504",
+		.data = (void *)mpm82504,
+	}, {
+		.compatible = "mps,mpq8785",
+		.data = (void *)mpq8785,
+	},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, mpq8785_of_match);
 

@@ -53,8 +53,8 @@ static const struct i2c_device_id stef48h28_id[] = {
 MODULE_DEVICE_TABLE(i2c, stef48h28_id);
 
 static const struct of_device_id stef48h28_of_match[] = {
-	{.compatible = "st,stef48h28"},
-	{}
+	{ .compatible = "st,stef48h28" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, stef48h28_of_match);
 

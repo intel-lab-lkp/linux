@@ -130,15 +130,25 @@ static int xdp720_probe(struct i2c_client *client)
 }
 
 static const struct of_device_id xdp720_of_match[] = {
-	{ .compatible = "infineon,xdp720", .data = (void *)CHIP_XDP720 },
-	{ .compatible = "infineon,xdp730", .data = (void *)CHIP_XDP730 },
-	{}
+	{
+		.compatible = "infineon,xdp720",
+		.data = (void *)CHIP_XDP720,
+	}, {
+		.compatible = "infineon,xdp730",
+		.data = (void *)CHIP_XDP730,
+	},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, xdp720_of_match);
 
 static const struct i2c_device_id xdp720_id[] = {
-	{ .name = "xdp720", .driver_data = CHIP_XDP720 },
-	{ .name = "xdp730", .driver_data = CHIP_XDP730 },
+	{
+		.name = "xdp720",
+		.driver_data = CHIP_XDP720,
+	}, {
+		.name = "xdp730",
+		.driver_data = CHIP_XDP730,
+	},
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, xdp720_id);

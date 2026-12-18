@@ -452,14 +452,13 @@ static const struct i2c_device_id max31785_id[] = {
 	{ .name = "max31785b" },
 	{ }
 };
-
 MODULE_DEVICE_TABLE(i2c, max31785_id);
 
 static const struct of_device_id max31785_of_match[] = {
 	{ .compatible = "maxim,max31785" },
 	{ .compatible = "maxim,max31785a" },
 	{ .compatible = "maxim,max31785b" },
-	{ },
+	{ }
 };
 
 MODULE_DEVICE_TABLE(of, max31785_of_match);

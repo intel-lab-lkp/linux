@@ -838,7 +838,7 @@ static const struct of_device_id cc2_of_match[] = {
 	{ .compatible = "amphenol,cc2d33s" },
 	{ .compatible = "amphenol,cc2d35" },
 	{ .compatible = "amphenol,cc2d35s" },
-	{ },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, cc2_of_match);
 

@@ -172,12 +172,11 @@ static const struct i2c_device_id hs3001_ids[] = {
 	{ .name = "hs3001" },
 	{ }
 };
-
 MODULE_DEVICE_TABLE(i2c, hs3001_ids);
 
 static const struct of_device_id hs3001_of_match[] = {
-	{.compatible = "renesas,hs3001"},
-	{ },
+	{ .compatible = "renesas,hs3001" },
+	{ }
 };
 
 MODULE_DEVICE_TABLE(of, hs3001_of_match);

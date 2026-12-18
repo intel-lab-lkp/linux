@@ -148,8 +148,13 @@ static struct pmbus_driver_info mp5998_info = {
 };
 
 static const struct i2c_device_id mp5990_id[] = {
-	{ .name = "mp5990", .driver_data = mp5990 },
-	{ .name = "mp5998", .driver_data = mp5998 },
+	{
+		.name = "mp5990",
+		.driver_data = mp5990,
+	}, {
+		.name = "mp5998",
+		.driver_data = mp5998,
+	},
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, mp5990_id);
@@ -208,9 +213,14 @@ static int mp5990_probe(struct i2c_client *client)
 }
 
 static const struct of_device_id mp5990_of_match[] = {
-	{ .compatible = "mps,mp5990", .data = (void *)mp5990 },
-	{ .compatible = "mps,mp5998", .data = (void *)mp5998 },
-	{}
+	{
+		.compatible = "mps,mp5990",
+		.data = (void *)mp5990,
+	}, {
+		.compatible = "mps,mp5998",
+		.data = (void *)mp5998,
+	},
+	{ }
 };
 
 static struct i2c_driver mp5990_driver = {

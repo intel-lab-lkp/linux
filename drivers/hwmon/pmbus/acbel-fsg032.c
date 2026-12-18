@@ -105,7 +105,7 @@ static int acbel_fsg032_probe(struct i2c_client *client)
 
 static const struct of_device_id acbel_fsg032_of_match[] = {
 	{ .compatible = "acbel,fsg032" },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, acbel_fsg032_of_match);
 

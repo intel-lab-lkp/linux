@@ -132,7 +132,7 @@ static int kbatt_probe(struct auxiliary_device *auxdev,
 
 static const struct auxiliary_device_id kbatt_devtype_aux[] = {
 	{ .name = "keba.batt" },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(auxiliary, kbatt_devtype_aux);
 

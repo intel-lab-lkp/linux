@@ -1079,17 +1079,31 @@ static int mp2975_probe(struct i2c_client *client)
 }
 
 static const struct of_device_id mp2975_of_match[] = {
-	{.compatible = "mps,mp2971", .data = &mp2975_ddinfo[mp2971]},
-	{.compatible = "mps,mp2973", .data = &mp2975_ddinfo[mp2973]},
-	{.compatible = "mps,mp2975", .data = &mp2975_ddinfo[mp2975]},
-	{}
+	{
+		.compatible = "mps,mp2971",
+		.data = &mp2975_ddinfo[mp2971],
+	}, {
+		.compatible = "mps,mp2973",
+		.data = &mp2975_ddinfo[mp2973],
+	}, {
+		.compatible = "mps,mp2975",
+		.data = &mp2975_ddinfo[mp2975],
+	},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, mp2975_of_match);
 
 static const struct i2c_device_id mp2975_id[] = {
-	{ .name = "mp2971", .driver_data = (kernel_ulong_t)&mp2975_ddinfo[mp2971] },
-	{ .name = "mp2973", .driver_data = (kernel_ulong_t)&mp2975_ddinfo[mp2973] },
-	{ .name = "mp2975", .driver_data = (kernel_ulong_t)&mp2975_ddinfo[mp2975] },
+	{
+		.name = "mp2971",
+		.driver_data = (kernel_ulong_t)&mp2975_ddinfo[mp2971],
+	}, {
+		.name = "mp2973",
+		.driver_data = (kernel_ulong_t)&mp2975_ddinfo[mp2973],
+	}, {
+		.name = "mp2975",
+		.driver_data = (kernel_ulong_t)&mp2975_ddinfo[mp2975],
+	},
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, mp2975_id);
