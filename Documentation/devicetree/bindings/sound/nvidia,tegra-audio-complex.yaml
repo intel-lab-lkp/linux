@@ -86,8 +86,15 @@ properties:
     description: The phandle of the Tegra I2S controller
 
   nvidia,audio-codec:
-    $ref: /schemas/types.yaml#/definitions/phandle
-    description: The phandle of audio codec
+    $ref: /schemas/types.yaml#/definitions/phandle-array
+    minItems: 1
+    maxItems: 3
+    items:
+      maxItems: 1
+    description:
+      The phandle of the audio codec, optionally followed by the phandles
+      of further codecs sharing its DAI link, such as speaker amplifiers.
+      The first entry is the codec the card clocks and configures.
 
   nvidia,aux-devs:
     $ref: /schemas/types.yaml#/definitions/phandle-array
