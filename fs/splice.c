@@ -1596,7 +1596,7 @@ static int ipipe_prep(struct pipe_inode_info *pipe, unsigned int flags)
 	 * Check the pipe occupancy without the inode lock first. This function
 	 * is speculative anyways, so missing one is ok.
 	 */
-	if (!pipe_is_empty(pipe))
+	if (!pipe_is_empty_lockless(pipe))
 		return 0;
 
 	ret = 0;
@@ -1632,7 +1632,7 @@ static int opipe_prep(struct pipe_inode_info *pipe, unsigned int flags)
 	 * Check pipe occupancy without the inode lock first. This function
 	 * is speculative anyways, so missing one is ok.
 	 */
-	if (!pipe_is_full(pipe))
+	if (!pipe_is_full_lockless(pipe))
 		return 0;
 
 	ret = 0;

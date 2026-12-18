@@ -214,6 +214,32 @@ static inline bool pipe_is_empty(const struct pipe_inode_info *pipe)
 }
 
 /**
+ * pipe_is_empty_lockless - Check if the pipe is empty without the pipe lock
+ * @pipe: the pipe
+ *
+ * Head and tail are read in one go. The answer may be stale.
+ */
+static inline bool pipe_is_empty_lockless(const struct pipe_inode_info *pipe)
+{
+	union pipe_index idx = { .head_tail = READ_ONCE(pipe->head_tail) };
+
+	return pipe_empty(idx.head, idx.tail);
+}
+
+/**
+ * pipe_is_full_lockless - Check if the pipe is full without the pipe lock
+ * @pipe: the pipe
+ *
+ * See pipe_is_empty_lockless().
+ */
+static inline bool pipe_is_full_lockless(const struct pipe_inode_info *pipe)
+{
+	union pipe_index idx = { .head_tail = READ_ONCE(pipe->head_tail) };
+
+	return pipe_full(idx.head, idx.tail, READ_ONCE(pipe->max_usage));
+}
+
+/**
  * pipe_buf_usage - Return how many pipe buffers are in use
  * @pipe: the pipe
  */
