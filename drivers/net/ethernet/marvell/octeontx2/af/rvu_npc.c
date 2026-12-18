@@ -4339,6 +4339,7 @@ int rvu_mbox_handler_npc_read_base_steer_rule(struct rvu *rvu,
 	u16 pcifunc = req->hdr.pcifunc;
 	struct rvu_pfvf *pfvf;
 	u8 intf, enable;
+	int lf_rc;
 
 	blkaddr = rvu_get_blkaddr(rvu, BLKTYPE_NPC, 0);
 	if (blkaddr < 0)
@@ -4352,6 +4353,9 @@ int rvu_mbox_handler_npc_read_base_steer_rule(struct rvu *rvu,
 		goto out;
 	}
 
+	/* nix_get_nixlf() takes rsrc_lock, which nests outside mcam->lock */
+	lf_rc = nix_get_nixlf(rvu, pcifunc, &nixlf, NULL);
+
 	/* Find the pkt steering rule installed by PF to this VF */
 	mutex_lock(&mcam->lock);
 	for (index = 0; index < mcam->bmap_entries; index++) {
@@ -4359,9 +4363,9 @@ int rvu_mbox_handler_npc_read_base_steer_rule(struct rvu *rvu,
 			goto read_entry;
 	}
 
-	rc = nix_get_nixlf(rvu, pcifunc, &nixlf, NULL);
-	if (rc < 0) {
+	if (lf_rc < 0) {
 		mutex_unlock(&mcam->lock);
+		rc = lf_rc;
 		goto out;
 	}
 	/* Read the default ucast entry if there is no pkt steering rule */
