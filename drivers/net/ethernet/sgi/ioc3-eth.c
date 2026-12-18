@@ -382,11 +382,9 @@ static inline void ioc3_rx(struct net_device *dev)
 
 	while (w0 & ERXBUF_V) {
 		err = be32_to_cpu(rxb->err);		/* It's valid ...  */
-		if (err & ERXBUF_GOODPKT) {
-			len = ((w0 >> ERXBUF_BYTECNT_SHIFT) & 0x7ff) - 4;
-			skb_put(skb, len);
-			skb->protocol = eth_type_trans(skb, dev);
-
+		len = ((w0 >> ERXBUF_BYTECNT_SHIFT) & 0x7ff) - 4;
+		if ((err & ERXBUF_GOODPKT) && len >= ETH_HLEN &&
+		    len <= RX_BUF_SIZE - RX_OFFSET - 4) {
 			if (ioc3_alloc_skb(ip, &new_skb, &rxb, &d)) {
 				/* Ouch, drop packet and just recycle packet
 				 * to keep the ring filled.
@@ -396,6 +394,9 @@ static inline void ioc3_rx(struct net_device *dev)
 				d = rxr[rx_entry];
 				goto next;
 			}
+
+			skb_put(skb, len);
+			skb->protocol = eth_type_trans(skb, dev);
 
 			if (likely(dev->features & NETIF_F_RXCSUM))
 				ioc3_tcpudp_checksum(skb,
@@ -419,6 +420,8 @@ static inline void ioc3_rx(struct net_device *dev)
 			new_skb = skb;
 			d = rxr[rx_entry];
 			dev->stats.rx_errors++;
+			if (err & ERXBUF_GOODPKT)
+				dev->stats.rx_length_errors++;
 		}
 		if (err & ERXBUF_CRCERR)	/* Statistics */
 			dev->stats.rx_crc_errors++;
