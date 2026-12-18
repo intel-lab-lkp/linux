@@ -8,27 +8,29 @@
 #include "imx95-19x19-evk.dts"
 
 / {
-	sof_cpu: cm7-cpu@80000000 {
-		compatible = "fsl,imx95-cm7-sof";
-		reg = <0x0 0x80000000 0x0 0x6100000>;
-		reg-names = "sram";
-		memory-region = <&adma_res>;
-		memory-region-names = "dma";
-		mboxes = <&mu7 2 0>, <&mu7 2 1>, <&mu7 3 0>, <&mu7 3 1>;
-		mbox-names = "txdb0", "txdb1", "rxdb0", "rxdb1";
-
-		sai3_cpu: port {
-			sai3_cpu_ep: endpoint {
-				remote-endpoint = <&wm8962_ep>;
-			};
-		};
-	};
-
 	reserved-memory {
 		adma_res: memory@86100000 {
 			compatible = "shared-dma-pool";
 			reg = <0x0 0x86100000 0x0 0x100000>;
 			no-map;
+		};
+	};
+
+	soc {
+		sof_cpu: cm7-cpu@80000000 {
+			compatible = "fsl,imx95-cm7-sof";
+			reg = <0x0 0x80000000 0x0 0x6100000>;
+			reg-names = "sram";
+			memory-region = <&adma_res>;
+			memory-region-names = "dma";
+			mboxes = <&mu7 2 0>, <&mu7 2 1>, <&mu7 3 0>, <&mu7 3 1>;
+			mbox-names = "txdb0", "txdb1", "rxdb0", "rxdb1";
+
+			sai3_cpu: port {
+				sai3_cpu_ep: endpoint {
+					remote-endpoint = <&wm8962_ep>;
+				};
+			};
 		};
 	};
 
