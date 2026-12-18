@@ -1812,8 +1812,12 @@ static int vmsplice_feed_user(struct pipe_inode_info *pipe,
 		if (!len)
 			return 0;
 
-		/* Memory that needed a page fault once likely needs more. */
-		if (likely(!unlocked && !pipe_buf_try_confirm(pipe, buf)))
+		/*
+		 * We copy up to PIPE_HOLD_BYTES with the pipe locked. Memory
+		 * that needed a page fault once likely needs more.
+		 */
+		if (likely(!unlocked && sd->num_spliced < PIPE_HOLD_BYTES &&
+			   !pipe_buf_try_confirm(pipe, buf)))
 			copied = pipe_buf_copy_nofault(buf, len, sd->u.data);
 		if (unlikely(copied < len)) {
 			/* Copy this buffer and more without the pipe lock. */

@@ -1037,11 +1037,12 @@ anon_pipe_read(struct kiocb *iocb, struct iov_iter *to)
 
 			/*
 			 * We don't take page faults and don't wait for the
-			 * buffer to be confirmed with the pipe locked. Memory
-			 * that needed a page fault once likely needs more so we
-			 * don't even try then.
+			 * buffer to be confirmed with the pipe locked, and we
+			 * copy up to PIPE_HOLD_BYTES. Memory that needed a page
+			 * fault once likely needs more so we don't even try
+			 * then.
 			 */
-			if (likely(!rd.unlocked &&
+			if (likely(!rd.unlocked && rd.ret < PIPE_HOLD_BYTES &&
 				   !pipe_buf_try_confirm(pipe, buf)))
 				written = pipe_buf_copy_nofault(buf, chars, to);
 			if (unlikely(written < chars)) {
@@ -1253,8 +1254,9 @@ static bool anon_pipe_add_merge(struct pipe_inode_info *pipe, struct file *filp,
  * to @mbuf, the last buffer, and the rest into pages of the pool. If the pool
  * runs out we allocate the pages here, without sleeping. We copy with page
  * faults disabled and no one sees the new buffers before the head is stored at
- * the end. Returns false if the memory needs a page fault or a page can't be
- * had without sleeping. Nothing went in then.
+ * the end. Returns false if the memory needs a page fault, a page can't be had
+ * without sleeping or more than PIPE_HOLD_BYTES of the write would fit. Nothing
+ * went in then.
  */
 static __always_inline bool anon_pipe_write_locked(struct pipe_write_state *wr,
 						   struct pipe_buffer *mbuf,
@@ -1264,6 +1266,14 @@ static __always_inline bool anon_pipe_write_locked(struct pipe_write_state *wr,
 	struct iov_iter *from = wr->from;
 	unsigned int head = pipe->head;
 	size_t copied, len, bytes = 0;
+
+	/*
+	 * If more than PIPE_HOLD_BYTES of the write would fit don't copy it
+	 * with the pipe locked. It goes by reservation.
+	 */
+	if (unlikely(iov_iter_count(from) > PIPE_HOLD_BYTES) &&
+	    pipe_free_slots(pipe) > PIPE_HOLD_BYTES / PAGE_SIZE)
+		return false;
 
 	if (mbuf) {
 		bytes = copy_folio_from_iter_atomic(page_folio(mbuf->page),
@@ -1446,8 +1456,8 @@ static bool anon_pipe_write_commit(struct pipe_write_state *wr,
  * The write goes on without the pipe lock. We reserve the slots that the rest
  * needs, copy into our own pages and add them in one go, the first @merge bytes
  * to the last buffer if it still takes them. We do that for memory that needs a
- * page fault and for pages that can't be had without sleeping, after
- * anon_pipe_write_locked() put nothing in.
+ * page fault, for pages that can't be had without sleeping and for more than
+ * PIPE_HOLD_BYTES, after anon_pipe_write_locked() put nothing in.
  */
 static noinline int anon_pipe_write_unlocked(struct pipe_write_state *wr,
 					     size_t merge)

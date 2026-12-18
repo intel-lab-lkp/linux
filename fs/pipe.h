@@ -3,6 +3,7 @@
 #define _FS_PIPE_H
 
 #include <linux/pipe_fs_i.h>
+#include <linux/sizes.h>
 #include <linux/uaccess.h>
 #include <linux/uio.h>
 
@@ -105,6 +106,9 @@ unsigned int pipe_copy_claimed(struct pipe_inode_info *pipe,
 			       struct pipe_buffer *bufs, unsigned int nr,
 			       struct iov_iter *to, int *error);
 void pipe_wake_writers(struct pipe_inode_info *pipe);
+
+/* The maximum that is copied under one lock hold, on every page size. */
+#define PIPE_HOLD_BYTES	SZ_64K
 
 /* The maximum number of slots that a reservation takes. */
 #define PIPE_HOLD_BUFS		256
