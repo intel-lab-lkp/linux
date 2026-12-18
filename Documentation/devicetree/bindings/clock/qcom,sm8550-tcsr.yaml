@@ -42,6 +42,11 @@ properties:
               - qcom,maili-tcsrcc
           - const: qcom,hawi-tcsrcc
           - const: syscon
+      - items:
+          - enum:
+              - qcom,camano-tcsr
+          - const: qcom,sm8550-tcsr
+          - const: syscon
 
   clocks:
     items:
