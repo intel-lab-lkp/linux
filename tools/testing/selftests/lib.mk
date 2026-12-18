@@ -22,8 +22,19 @@ CLANG_TARGET_FLAGS_s390         := s390x-linux-gnu
 CLANG_TARGET_FLAGS_x86          := x86_64-linux-gnu
 CLANG_TARGET_FLAGS_x86_64       := x86_64-linux-gnu
 
-# Default to host architecture if ARCH is not explicitly given.
+# Determine if this is a native host build rather than a cross-compile.
+IS_NATIVE_BUILD :=
 ifeq ($(ARCH),)
+IS_NATIVE_BUILD := 1
+else ifeq ($(ARCH),$(SUBARCH))
+IS_NATIVE_BUILD := 1
+else ifeq ($(ARCH),$(HOSTARCH))
+IS_NATIVE_BUILD := 1
+else ifeq ($(ARCH),$(shell uname -m))
+IS_NATIVE_BUILD := 1
+endif
+
+ifeq ($(IS_NATIVE_BUILD),1)
 CLANG_TARGET_FLAGS := $(shell $(CLANG) -print-target-triple)
 else
 CLANG_TARGET_FLAGS := $(CLANG_TARGET_FLAGS_$(ARCH))
