@@ -17,26 +17,36 @@
 	((gotgctl) |= GOTGCTL_BVALOEN | GOTGCTL_AVALOEN | GOTGCTL_VBVALOEN | \
 	 GOTGCTL_DBNCE_FLTR_BYPASS)
 
-static void dwc2_ovr_init(struct dwc2_hsotg *hsotg)
+static enum usb_role dwc2_ovr_init(struct dwc2_hsotg *hsotg,
+				   enum usb_role role)
 {
 	unsigned long flags;
 	u32 gotgctl;
+
+	if (role == USB_ROLE_NONE) {
+		if (hsotg->role_sw_default_mode == USB_DR_MODE_HOST)
+			role = USB_ROLE_HOST;
+		else if (hsotg->role_sw_default_mode == USB_DR_MODE_PERIPHERAL)
+			role = USB_ROLE_DEVICE;
+	}
 
 	spin_lock_irqsave(&hsotg->lock, flags);
 
 	gotgctl = dwc2_readl(hsotg, GOTGCTL);
 	dwc2_ovr_gotgctl(gotgctl);
 	gotgctl &= ~(GOTGCTL_BVALOVAL | GOTGCTL_AVALOVAL | GOTGCTL_VBVALOVAL);
-	if (hsotg->role_sw_default_mode == USB_DR_MODE_HOST)
+	if (role == USB_ROLE_HOST)
 		gotgctl |= GOTGCTL_AVALOVAL | GOTGCTL_VBVALOVAL;
-	else if (hsotg->role_sw_default_mode == USB_DR_MODE_PERIPHERAL)
+	else if (role == USB_ROLE_DEVICE)
 		gotgctl |= GOTGCTL_BVALOVAL | GOTGCTL_VBVALOVAL;
 	dwc2_writel(hsotg, gotgctl, GOTGCTL);
 
 	spin_unlock_irqrestore(&hsotg->lock, flags);
 
 	dwc2_force_mode(hsotg, (hsotg->dr_mode == USB_DR_MODE_HOST) ||
-				(hsotg->role_sw_default_mode == USB_DR_MODE_HOST));
+				(role == USB_ROLE_HOST));
+
+	return role;
 }
 
 static int dwc2_ovr_avalid(struct dwc2_hsotg *hsotg, bool valid)
@@ -86,6 +96,7 @@ static int dwc2_ovr_bvalid(struct dwc2_hsotg *hsotg, bool valid)
 static int dwc2_drd_role_sw_set(struct usb_role_switch *sw, enum usb_role role)
 {
 	struct dwc2_hsotg *hsotg = usb_role_switch_get_drvdata(sw);
+	enum usb_role requested_role = role;
 	unsigned long flags;
 	int already = 0;
 
@@ -102,6 +113,8 @@ static int dwc2_drd_role_sw_set(struct usb_role_switch *sw, enum usb_role role)
 		return -EBUSY;
 	}
 #endif
+
+	guard(mutex)(&hsotg->role_sw_lock);
 
 	/*
 	 * In case of USB_DR_MODE_PERIPHERAL, clock is disabled at the end of
@@ -163,6 +176,8 @@ static int dwc2_drd_role_sw_set(struct usb_role_switch *sw, enum usb_role role)
 	if (!hsotg->ll_hw_enabled && hsotg->clk)
 		clk_disable_unprepare(hsotg->clk);
 
+	hsotg->role_sw_role = requested_role;
+
 	dev_dbg(hsotg->dev, "%s-session valid\n",
 		role == USB_ROLE_NONE ? "No" :
 		role == USB_ROLE_HOST ? "A" : "B");
@@ -180,10 +195,14 @@ int dwc2_drd_init(struct dwc2_hsotg *hsotg)
 		return 0;
 
 	hsotg->role_sw_default_mode = usb_get_role_switch_default_mode(hsotg->dev);
+	hsotg->role_sw_role = USB_ROLE_NONE;
 	role_sw_desc.driver_data = hsotg;
 	role_sw_desc.fwnode = dev_fwnode(hsotg->dev);
 	role_sw_desc.set = dwc2_drd_role_sw_set;
 	role_sw_desc.allow_userspace_control = true;
+
+	/* Enable override and initialize values */
+	dwc2_ovr_init(hsotg, USB_ROLE_NONE);
 
 	role_sw = usb_role_switch_register(hsotg->dev, &role_sw_desc);
 	if (IS_ERR(role_sw)) {
@@ -194,9 +213,6 @@ int dwc2_drd_init(struct dwc2_hsotg *hsotg)
 	}
 
 	hsotg->role_sw = role_sw;
-
-	/* Enable override and initialize values */
-	dwc2_ovr_init(hsotg);
 
 	return 0;
 }
@@ -220,23 +236,10 @@ void dwc2_drd_resume(struct dwc2_hsotg *hsotg)
 	enum usb_role role;
 
 	if (hsotg->role_sw) {
-		/* get last known role (as the get ops isn't implemented by this driver) */
-		role = usb_role_switch_get_role(hsotg->role_sw);
+		/* Keep the role stable until both GOTGCTL and GUSBCFG are restored. */
+		guard(mutex)(&hsotg->role_sw_lock);
 
-		if (role == USB_ROLE_NONE) {
-			if (hsotg->role_sw_default_mode == USB_DR_MODE_HOST)
-				role = USB_ROLE_HOST;
-			else if (hsotg->role_sw_default_mode == USB_DR_MODE_PERIPHERAL)
-				role = USB_ROLE_DEVICE;
-		}
-
-		/* restore last role that may have been lost */
-		if (role == USB_ROLE_HOST)
-			dwc2_ovr_avalid(hsotg, true);
-		else if (role == USB_ROLE_DEVICE)
-			dwc2_ovr_bvalid(hsotg, true);
-
-		dwc2_force_mode(hsotg, role == USB_ROLE_HOST);
+		role = dwc2_ovr_init(hsotg, hsotg->role_sw_role);
 
 		dev_dbg(hsotg->dev, "resuming %s-session valid\n",
 			role == USB_ROLE_NONE ? "No" :
