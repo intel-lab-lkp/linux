@@ -3268,9 +3268,8 @@ static void arcmsr_handle_virtual_command(struct AdapterControlBlock *acb,
 {
 	switch (cmd->cmnd[0]) {
 	case INQUIRY: {
-		unsigned char inqdata[36];
-		char *buffer;
-		struct scatterlist *sg;
+		unsigned char inqdata[36] = { 0 };
+		unsigned int copied;
 
 		if (cmd->device->lun) {
 			cmd->result = (DID_TIME_OUT << 16);
@@ -3291,12 +3290,9 @@ static void arcmsr_handle_virtual_command(struct AdapterControlBlock *acb,
 		/* Product Identification */
 		memcpy(&inqdata[32], "R001", 4); /* Product Revision */
 
-		sg = scsi_sglist(cmd);
-		buffer = kmap_atomic(sg_page(sg)) + sg->offset;
-
-		memcpy(buffer, inqdata, sizeof(inqdata));
-		sg = scsi_sglist(cmd);
-		kunmap_atomic(buffer - sg->offset);
+		copied = scsi_sg_copy_from_buffer(cmd, inqdata,
+						  sizeof(inqdata));
+		scsi_set_resid(cmd, scsi_bufflen(cmd) - copied);
 
 		scsi_done(cmd);
 	}
