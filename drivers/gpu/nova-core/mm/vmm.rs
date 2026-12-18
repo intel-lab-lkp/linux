@@ -214,8 +214,8 @@ impl Vmm {
 
     /// Prepare resources for mapping `num_pages` pages.
     ///
-    /// Allocates a contiguous VA range, then walks the hierarchy per-VFN to prepare pages
-    /// for all missing PDEs. Returns a [`PreparedMapping`] with the VA allocation.
+    /// Allocates a contiguous VA range, then prepares the page tables covering it.
+    /// Returns a [`PreparedMapping`] with the VA allocation.
     ///
     /// If `va_range` is not `None`, the VA range is constrained to the given range. Safe
     /// to call outside the fence signalling critical path.

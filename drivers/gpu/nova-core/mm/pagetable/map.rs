@@ -160,8 +160,7 @@ impl<M: MmuConfig> PtMapInner<M> {
 
     /// Prepare page table resources for mapping `num_pages` pages starting at `vfn_start`.
     ///
-    /// Reserves capacity in `page_table_allocs`, then walks the hierarchy
-    /// per-VFN to prepare pages for all missing PDEs.
+    /// Reserves capacity in `page_table_allocs`, then prepares pages for missing PDEs.
     pub(super) fn prepare_map(
         &self,
         mm: &GpuMm<'_>,
@@ -175,11 +174,15 @@ impl<M: MmuConfig> PtMapInner<M> {
         let pt_upper_bound = M::pt_pages_upper_bound(num_pages);
         page_table_allocs.reserve(pt_upper_bound, GFP_KERNEL)?;
 
-        // Walk the hierarchy per-VFN to prepare pages for all missing PDEs.
-        for i in 0..num_pages {
-            let i_u64: u64 = i.into_safe_cast();
-            let vfn = Vfn::new(vfn_start.raw() + i_u64);
-            self.ensure_single_pte_path(mm, vfn, pt_pages)?;
+        // All PTEs in a leaf table share the same PDEs. Walk once per table,
+        // accounting for a range that starts partway through the first one.
+        let entries: u64 = M::entries_per_page(M::PTE_LEVEL).into_safe_cast();
+        let num_pages: u64 = num_pages.into_safe_cast();
+        let mut vfn = vfn_start.raw();
+        let end = vfn + num_pages;
+        while vfn < end {
+            self.ensure_single_pte_path(mm, Vfn::new(vfn), pt_pages)?;
+            vfn += entries - vfn % entries;
         }
         Ok(())
     }
