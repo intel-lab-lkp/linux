@@ -344,6 +344,17 @@ static void wakeup_pipe_writers(struct pipe_inode_info *pipe)
 	kill_fasync(&pipe->fasync_writers, SIGIO, POLL_OUT);
 }
 
+/* Drop the pipe lock during a splice and do the wakeup that is due. */
+static inline void splice_unlock(struct pipe_inode_info *pipe,
+				 struct splice_desc *sd)
+{
+	pipe_unlock(pipe);
+	if (sd->need_wakeup) {
+		wakeup_pipe_writers(pipe);
+		sd->need_wakeup = false;
+	}
+}
+
 /**
  * splice_from_pipe_feed - feed available data from a pipe to a file
  * @pipe:	pipe to splice from
@@ -470,6 +481,15 @@ repeat:
 
 	if (eat_empty_buffer(pipe))
 		goto repeat;
+
+	/*
+	 * A splice only takes what the pipe held when it started to take, like
+	 * it would with the pipe locked for all of it. So it ends at that head.
+	 */
+	if (!sd->num_spliced)
+		sd->end = pipe->head;
+	else if (pipe_empty(pipe_end(pipe, sd->end), pipe->tail))
+		return 0;
 
 	return 1;
 }
@@ -627,7 +647,7 @@ iter_file_splice_write(struct pipe_inode_info *pipe, struct file *out,
 			}
 		}
 
-		head = pipe->head;
+		head = sd.end;
 		tail = pipe->tail;
 
 		/* build the vector */
@@ -657,10 +677,21 @@ iter_file_splice_write(struct pipe_inode_info *pipe, struct file *out,
 		iov_iter_bvec(&from, ITER_SOURCE, array, n, sd.total_len - left);
 		init_sync_kiocb(&kiocb, out);
 		kiocb.ki_pos = sd.pos;
+
+		/*
+		 * The write can take a long time so don't keep the pipe locked
+		 * for it.
+		 */
+		pipe_claim(pipe, tail - pipe->tail);
+		splice_unlock(pipe, &sd);
 		ret = out->f_op->write_iter(&kiocb, &from);
+		pipe_lock(pipe);
+
 		sd.pos = kiocb.ki_pos;
-		if (ret <= 0)
+		if (ret <= 0) {
+			pipe_unclaim(pipe);
 			break;
+		}
 		if (unlikely(ret > sd.total_len - left)) {
 			WARN_ONCE(1,
 				  "Splice Exceeded! ret=%zd tot=%zu left=%zu\n",
@@ -690,6 +721,7 @@ iter_file_splice_write(struct pipe_inode_info *pipe, struct file *out,
 				ret = 0;
 			}
 		}
+		pipe_unclaim(pipe);
 	}
 done:
 	kfree(array);
