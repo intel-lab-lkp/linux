@@ -168,7 +168,8 @@ struct pipe_buf_operations {
 
 	/*
 	 * When the contents of this pipe buffer has been completely
-	 * consumed by a reader, ->release() is called.
+	 * consumed by a reader, ->release() is called. It must not sleep
+	 * as the reader holds the pipe lock.
 	 */
 	void (*release)(struct pipe_inode_info *, struct pipe_buffer *);
 
@@ -331,10 +332,17 @@ static inline __must_check bool pipe_buf_get(struct pipe_inode_info *pipe,
 	return buf->ops->get(pipe, buf);
 }
 
+void __pipe_buf_release_nosleep(struct pipe_inode_info *pipe,
+				struct pipe_buffer *buf,
+				const struct pipe_buf_operations *ops);
+
 /**
  * pipe_buf_release - put a reference to a pipe_buffer
  * @pipe:	the pipe that the buffer belongs to
  * @buf:	the buffer to put a reference to
+ *
+ * ->release() must not sleep. With CONFIG_DEBUG_ATOMIC_SLEEP that is checked
+ * for every caller, also for one that doesn't hold the pipe lock.
  */
 static inline void pipe_buf_release(struct pipe_inode_info *pipe,
 				    struct pipe_buffer *buf)
@@ -342,7 +350,10 @@ static inline void pipe_buf_release(struct pipe_inode_info *pipe,
 	const struct pipe_buf_operations *ops = buf->ops;
 
 	buf->ops = NULL;
-	ops->release(pipe, buf);
+	if (IS_ENABLED(CONFIG_DEBUG_ATOMIC_SLEEP))
+		__pipe_buf_release_nosleep(pipe, buf, ops);
+	else
+		ops->release(pipe, buf);
 }
 
 /**

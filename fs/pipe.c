@@ -329,6 +329,19 @@ void generic_pipe_buf_release(struct pipe_inode_info *pipe,
 }
 EXPORT_SYMBOL(generic_pipe_buf_release);
 
+#ifdef CONFIG_DEBUG_ATOMIC_SLEEP
+/* What pipe_buf_release() calls to check that ->release() doesn't sleep. */
+void __pipe_buf_release_nosleep(struct pipe_inode_info *pipe,
+				struct pipe_buffer *buf,
+				const struct pipe_buf_operations *ops)
+{
+	non_block_start();
+	ops->release(pipe, buf);
+	non_block_end();
+}
+EXPORT_SYMBOL_GPL(__pipe_buf_release_nosleep);
+#endif
+
 static const struct pipe_buf_operations anon_pipe_buf_ops = {
 	.release	= anon_pipe_buf_release,
 	.get		= generic_pipe_buf_get,
