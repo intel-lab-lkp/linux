@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0+
 
 #include <kunit/test.h>
+#include <linux/cleanup.h>
+#include <linux/rcupdate.h>
 
 #include "../vkms_config.h"
 
@@ -11,8 +13,10 @@ static size_t vkms_config_get_num_planes(struct vkms_config *config)
 	struct vkms_config_plane *plane_cfg;
 	size_t count = 0;
 
-	vkms_config_for_each_plane(config, plane_cfg)
-		count++;
+	scoped_guard(rcu) {
+		vkms_config_for_each_plane(config, plane_cfg)
+			count++;
+	}
 
 	return count;
 }
@@ -22,8 +26,10 @@ static size_t vkms_config_get_num_encoders(struct vkms_config *config)
 	struct vkms_config_encoder *encoder_cfg;
 	size_t count = 0;
 
-	vkms_config_for_each_encoder(config, encoder_cfg)
-		count++;
+	scoped_guard(rcu) {
+		vkms_config_for_each_encoder(config, encoder_cfg)
+			count++;
+	}
 
 	return count;
 }
@@ -33,8 +39,10 @@ static size_t vkms_config_get_num_connectors(struct vkms_config *config)
 	struct vkms_config_connector *connector_cfg;
 	size_t count = 0;
 
-	vkms_config_for_each_connector(config, connector_cfg)
-		count++;
+	scoped_guard(rcu) {
+		vkms_config_for_each_connector(config, connector_cfg)
+			count++;
+	}
 
 	return count;
 }
@@ -43,8 +51,10 @@ static struct vkms_config_plane *get_first_plane(struct vkms_config *config)
 {
 	struct vkms_config_plane *plane_cfg;
 
-	vkms_config_for_each_plane(config, plane_cfg)
-		return plane_cfg;
+	scoped_guard(rcu) {
+		vkms_config_for_each_plane(config, plane_cfg)
+			return plane_cfg;
+	}
 
 	return NULL;
 }
@@ -53,8 +63,10 @@ static struct vkms_config_crtc *get_first_crtc(struct vkms_config *config)
 {
 	struct vkms_config_crtc *crtc_cfg;
 
-	vkms_config_for_each_crtc(config, crtc_cfg)
-		return crtc_cfg;
+	scoped_guard(rcu) {
+		vkms_config_for_each_crtc(config, crtc_cfg)
+			return crtc_cfg;
+	}
 
 	return NULL;
 }
@@ -63,8 +75,10 @@ static struct vkms_config_encoder *get_first_encoder(struct vkms_config *config)
 {
 	struct vkms_config_encoder *encoder_cfg;
 
-	vkms_config_for_each_encoder(config, encoder_cfg)
-		return encoder_cfg;
+	scoped_guard(rcu) {
+		vkms_config_for_each_encoder(config, encoder_cfg)
+			return encoder_cfg;
+	}
 
 	return NULL;
 }
@@ -73,8 +87,10 @@ static struct vkms_config_connector *get_first_connector(struct vkms_config *con
 {
 	struct vkms_config_connector *connector_cfg;
 
-	vkms_config_for_each_connector(config, connector_cfg)
-		return connector_cfg;
+	scoped_guard(rcu) {
+		vkms_config_for_each_connector(config, connector_cfg)
+			return connector_cfg;
+	}
 
 	return NULL;
 }
@@ -103,7 +119,9 @@ static void vkms_config_test_empty_config(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, vkms_config_get_num_encoders(config), 0);
 	KUNIT_EXPECT_EQ(test, vkms_config_get_num_connectors(config), 0);
 
-	KUNIT_EXPECT_FALSE(test, vkms_config_is_valid(config));
+	scoped_guard(rcu) {
+		KUNIT_EXPECT_FALSE(test, vkms_config_is_valid(config));
+	}
 
 	vkms_config_destroy(config);
 }
@@ -146,22 +164,24 @@ static void vkms_config_test_default_config(struct kunit *test)
 	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, config);
 
 	/* Planes */
-	vkms_config_for_each_plane(config, plane_cfg) {
-		KUNIT_EXPECT_EQ(test,
-				vkms_config_plane_get_default_pipeline(plane_cfg),
-				params->enable_plane_pipeline);
-		switch (vkms_config_plane_get_type(plane_cfg)) {
-		case DRM_PLANE_TYPE_PRIMARY:
-			n_primaries++;
-			break;
-		case DRM_PLANE_TYPE_CURSOR:
-			n_cursors++;
-			break;
-		case DRM_PLANE_TYPE_OVERLAY:
-			n_overlays++;
-			break;
-		default:
-			KUNIT_FAIL_AND_ABORT(test, "Unknown plane type");
+	scoped_guard(rcu) {
+		vkms_config_for_each_plane(config, plane_cfg) {
+			KUNIT_EXPECT_EQ(test,
+					vkms_config_plane_get_default_pipeline(plane_cfg),
+					params->enable_plane_pipeline);
+			switch (vkms_config_plane_get_type(plane_cfg)) {
+			case DRM_PLANE_TYPE_PRIMARY:
+				n_primaries++;
+				break;
+			case DRM_PLANE_TYPE_CURSOR:
+				n_cursors++;
+				break;
+			case DRM_PLANE_TYPE_OVERLAY:
+				n_overlays++;
+				break;
+			default:
+				KUNIT_FAIL_AND_ABORT(test, "Unknown plane type");
+			}
 		}
 	}
 	KUNIT_EXPECT_EQ(test, n_primaries, 1);
@@ -175,16 +195,18 @@ static void vkms_config_test_default_config(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, vkms_config_crtc_get_writeback(crtc_cfg),
 			params->enable_writeback);
 
-	vkms_config_for_each_plane(config, plane_cfg) {
-		struct vkms_config_crtc *possible_crtc;
-		int n_possible_crtcs = 0;
-		unsigned long idx = 0;
+	scoped_guard(rcu) {
+		vkms_config_for_each_plane(config, plane_cfg) {
+			struct vkms_config_crtc *possible_crtc;
+			int n_possible_crtcs = 0;
+			unsigned long idx = 0;
 
-		vkms_config_plane_for_each_possible_crtc(plane_cfg, idx, possible_crtc) {
-			KUNIT_EXPECT_PTR_EQ(test, crtc_cfg, possible_crtc);
-			n_possible_crtcs++;
+			vkms_config_plane_for_each_possible_crtc(plane_cfg, idx, possible_crtc) {
+				KUNIT_EXPECT_PTR_EQ(test, crtc_cfg, possible_crtc);
+				n_possible_crtcs++;
+			}
+			KUNIT_EXPECT_EQ(test, n_possible_crtcs, 1);
 		}
-		KUNIT_EXPECT_EQ(test, n_possible_crtcs, 1);
 	}
 
 	/* Encoders */
@@ -193,7 +215,9 @@ static void vkms_config_test_default_config(struct kunit *test)
 	/* Connectors */
 	KUNIT_EXPECT_EQ(test, vkms_config_get_num_connectors(config), 1);
 
-	KUNIT_EXPECT_TRUE(test, vkms_config_is_valid(config));
+	scoped_guard(rcu) {
+		KUNIT_EXPECT_TRUE(test, vkms_config_is_valid(config));
+	}
 
 	vkms_config_destroy(config);
 }
@@ -208,35 +232,43 @@ static void vkms_config_test_get_planes(struct kunit *test)
 	config = vkms_config_create("test");
 	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, config);
 
-	vkms_config_for_each_plane(config, plane_cfg)
-		n_planes++;
+	scoped_guard(rcu) {
+		vkms_config_for_each_plane(config, plane_cfg)
+			n_planes++;
+	}
 	KUNIT_ASSERT_EQ(test, n_planes, 0);
 
 	plane_cfg1 = vkms_config_create_plane(config);
 	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, plane_cfg1);
-	vkms_config_for_each_plane(config, plane_cfg) {
-		n_planes++;
-		if (plane_cfg != plane_cfg1)
-			KUNIT_FAIL(test, "Unexpected plane");
+	scoped_guard(rcu) {
+		vkms_config_for_each_plane(config, plane_cfg) {
+			n_planes++;
+			if (plane_cfg != plane_cfg1)
+				KUNIT_FAIL(test, "Unexpected plane");
+		}
 	}
 	KUNIT_ASSERT_EQ(test, n_planes, 1);
 	n_planes = 0;
 
 	plane_cfg2 = vkms_config_create_plane(config);
 	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, plane_cfg2);
-	vkms_config_for_each_plane(config, plane_cfg) {
-		n_planes++;
-		if (plane_cfg != plane_cfg1 && plane_cfg != plane_cfg2)
-			KUNIT_FAIL(test, "Unexpected plane");
+	scoped_guard(rcu) {
+		vkms_config_for_each_plane(config, plane_cfg) {
+			n_planes++;
+			if (plane_cfg != plane_cfg1 && plane_cfg != plane_cfg2)
+				KUNIT_FAIL(test, "Unexpected plane");
+		}
 	}
 	KUNIT_ASSERT_EQ(test, n_planes, 2);
 	n_planes = 0;
 
 	vkms_config_destroy_plane(plane_cfg1);
-	vkms_config_for_each_plane(config, plane_cfg) {
-		n_planes++;
-		if (plane_cfg != plane_cfg2)
-			KUNIT_FAIL(test, "Unexpected plane");
+	scoped_guard(rcu) {
+		vkms_config_for_each_plane(config, plane_cfg) {
+			n_planes++;
+			if (plane_cfg != plane_cfg2)
+				KUNIT_FAIL(test, "Unexpected plane");
+		}
 	}
 	KUNIT_ASSERT_EQ(test, n_planes, 1);
 
@@ -253,30 +285,39 @@ static void vkms_config_test_get_crtcs(struct kunit *test)
 	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, config);
 
 	KUNIT_ASSERT_EQ(test, vkms_config_get_num_crtcs(config), 0);
-	vkms_config_for_each_crtc(config, crtc_cfg)
-		KUNIT_FAIL(test, "Unexpected CRTC");
+	scoped_guard(rcu) {
+		vkms_config_for_each_crtc(config, crtc_cfg)
+			KUNIT_FAIL(test, "Unexpected CRTC");
+	}
 
 	crtc_cfg1 = vkms_config_create_crtc(config);
 	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, crtc_cfg1);
 	KUNIT_ASSERT_EQ(test, vkms_config_get_num_crtcs(config), 1);
-	vkms_config_for_each_crtc(config, crtc_cfg) {
-		if (crtc_cfg != crtc_cfg1)
-			KUNIT_FAIL(test, "Unexpected CRTC");
+	scoped_guard(rcu) {
+		vkms_config_for_each_crtc(config, crtc_cfg) {
+			if (crtc_cfg != crtc_cfg1)
+				KUNIT_FAIL(test, "Unexpected CRTC");
+		}
 	}
 
 	crtc_cfg2 = vkms_config_create_crtc(config);
 	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, crtc_cfg2);
 	KUNIT_ASSERT_EQ(test, vkms_config_get_num_crtcs(config), 2);
-	vkms_config_for_each_crtc(config, crtc_cfg) {
-		if (crtc_cfg != crtc_cfg1 && crtc_cfg != crtc_cfg2)
-			KUNIT_FAIL(test, "Unexpected CRTC");
+	scoped_guard(rcu) {
+		vkms_config_for_each_crtc(config, crtc_cfg) {
+			if (crtc_cfg != crtc_cfg1 && crtc_cfg != crtc_cfg2)
+				KUNIT_FAIL(test, "Unexpected CRTC");
+		}
 	}
 
-	vkms_config_destroy_crtc(config, crtc_cfg2);
+	scoped_guard(mutex, &config->lock)
+		vkms_config_destroy_crtc(config, crtc_cfg2);
 	KUNIT_ASSERT_EQ(test, vkms_config_get_num_crtcs(config), 1);
-	vkms_config_for_each_crtc(config, crtc_cfg) {
-		if (crtc_cfg != crtc_cfg1)
-			KUNIT_FAIL(test, "Unexpected CRTC");
+	scoped_guard(rcu) {
+		vkms_config_for_each_crtc(config, crtc_cfg) {
+			if (crtc_cfg != crtc_cfg1)
+				KUNIT_FAIL(test, "Unexpected CRTC");
+		}
 	}
 
 	vkms_config_destroy(config);
@@ -292,35 +333,44 @@ static void vkms_config_test_get_encoders(struct kunit *test)
 	config = vkms_config_create("test");
 	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, config);
 
-	vkms_config_for_each_encoder(config, encoder_cfg)
-		n_encoders++;
+	scoped_guard(rcu) {
+		vkms_config_for_each_encoder(config, encoder_cfg)
+			n_encoders++;
+	}
 	KUNIT_ASSERT_EQ(test, n_encoders, 0);
 
 	encoder_cfg1 = vkms_config_create_encoder(config);
 	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, encoder_cfg1);
-	vkms_config_for_each_encoder(config, encoder_cfg) {
-		n_encoders++;
-		if (encoder_cfg != encoder_cfg1)
-			KUNIT_FAIL(test, "Unexpected encoder");
+	scoped_guard(rcu) {
+		vkms_config_for_each_encoder(config, encoder_cfg) {
+			n_encoders++;
+			if (encoder_cfg != encoder_cfg1)
+				KUNIT_FAIL(test, "Unexpected encoder");
+		}
 	}
 	KUNIT_ASSERT_EQ(test, n_encoders, 1);
 	n_encoders = 0;
 
 	encoder_cfg2 = vkms_config_create_encoder(config);
 	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, encoder_cfg2);
-	vkms_config_for_each_encoder(config, encoder_cfg) {
-		n_encoders++;
-		if (encoder_cfg != encoder_cfg1 && encoder_cfg != encoder_cfg2)
-			KUNIT_FAIL(test, "Unexpected encoder");
+	scoped_guard(rcu) {
+		vkms_config_for_each_encoder(config, encoder_cfg) {
+			n_encoders++;
+			if (encoder_cfg != encoder_cfg1 && encoder_cfg != encoder_cfg2)
+				KUNIT_FAIL(test, "Unexpected encoder");
+		}
 	}
 	KUNIT_ASSERT_EQ(test, n_encoders, 2);
 	n_encoders = 0;
 
-	vkms_config_destroy_encoder(config, encoder_cfg2);
-	vkms_config_for_each_encoder(config, encoder_cfg) {
-		n_encoders++;
-		if (encoder_cfg != encoder_cfg1)
-			KUNIT_FAIL(test, "Unexpected encoder");
+	scoped_guard(mutex, &config->lock)
+		vkms_config_destroy_encoder(config, encoder_cfg2);
+	scoped_guard(rcu) {
+		vkms_config_for_each_encoder(config, encoder_cfg) {
+			n_encoders++;
+			if (encoder_cfg != encoder_cfg1)
+				KUNIT_FAIL(test, "Unexpected encoder");
+		}
 	}
 	KUNIT_ASSERT_EQ(test, n_encoders, 1);
 	n_encoders = 0;
@@ -338,36 +388,44 @@ static void vkms_config_test_get_connectors(struct kunit *test)
 	config = vkms_config_create("test");
 	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, config);
 
-	vkms_config_for_each_connector(config, connector_cfg)
-		n_connectors++;
+	scoped_guard(rcu) {
+		vkms_config_for_each_connector(config, connector_cfg)
+			n_connectors++;
+	}
 	KUNIT_ASSERT_EQ(test, n_connectors, 0);
 
 	connector_cfg1 = vkms_config_create_connector(config);
 	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, connector_cfg1);
-	vkms_config_for_each_connector(config, connector_cfg) {
-		n_connectors++;
-		if (connector_cfg != connector_cfg1)
-			KUNIT_FAIL(test, "Unexpected connector");
+	scoped_guard(rcu) {
+		vkms_config_for_each_connector(config, connector_cfg) {
+			n_connectors++;
+			if (connector_cfg != connector_cfg1)
+				KUNIT_FAIL(test, "Unexpected connector");
+		}
 	}
 	KUNIT_ASSERT_EQ(test, n_connectors, 1);
 	n_connectors = 0;
 
 	connector_cfg2 = vkms_config_create_connector(config);
 	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, connector_cfg2);
-	vkms_config_for_each_connector(config, connector_cfg) {
-		n_connectors++;
-		if (connector_cfg != connector_cfg1 &&
-		    connector_cfg != connector_cfg2)
-			KUNIT_FAIL(test, "Unexpected connector");
+	scoped_guard(rcu) {
+		vkms_config_for_each_connector(config, connector_cfg) {
+			n_connectors++;
+			if (connector_cfg != connector_cfg1 &&
+			    connector_cfg != connector_cfg2)
+				KUNIT_FAIL(test, "Unexpected connector");
+		}
 	}
 	KUNIT_ASSERT_EQ(test, n_connectors, 2);
 	n_connectors = 0;
 
 	vkms_config_destroy_connector(connector_cfg2);
-	vkms_config_for_each_connector(config, connector_cfg) {
-		n_connectors++;
-		if (connector_cfg != connector_cfg1)
-			KUNIT_FAIL(test, "Unexpected connector");
+	scoped_guard(rcu) {
+		vkms_config_for_each_connector(config, connector_cfg) {
+			n_connectors++;
+			if (connector_cfg != connector_cfg1)
+				KUNIT_FAIL(test, "Unexpected connector");
+		}
 	}
 	KUNIT_ASSERT_EQ(test, n_connectors, 1);
 	n_connectors = 0;
@@ -387,13 +445,17 @@ static void vkms_config_test_invalid_plane_number(struct kunit *test)
 	/* Invalid: No planes */
 	plane_cfg = get_first_plane(config);
 	vkms_config_destroy_plane(plane_cfg);
-	KUNIT_EXPECT_FALSE(test, vkms_config_is_valid(config));
+	scoped_guard(rcu) {
+		KUNIT_EXPECT_FALSE(test, vkms_config_is_valid(config));
+	}
 
 	/* Invalid: Too many planes */
 	for (n = 0; n <= 32; n++)
 		KUNIT_ASSERT_NOT_ERR_OR_NULL(test, vkms_config_create_plane(config));
 
-	KUNIT_EXPECT_FALSE(test, vkms_config_is_valid(config));
+	scoped_guard(rcu) {
+		KUNIT_EXPECT_FALSE(test, vkms_config_is_valid(config));
+	}
 
 	vkms_config_destroy(config);
 }
@@ -420,7 +482,9 @@ static void vkms_config_test_valid_plane_type(struct kunit *test)
 	vkms_config_plane_set_type(plane_cfg, DRM_PLANE_TYPE_OVERLAY);
 	err = vkms_config_plane_attach_crtc(plane_cfg, crtc_cfg);
 	KUNIT_EXPECT_EQ(test, err, 0);
-	KUNIT_EXPECT_FALSE(test, vkms_config_is_valid(config));
+	scoped_guard(rcu) {
+		KUNIT_EXPECT_FALSE(test, vkms_config_is_valid(config));
+	}
 
 	/* Invalid: Multiple primary planes */
 	plane_cfg = vkms_config_create_plane(config);
@@ -435,11 +499,15 @@ static void vkms_config_test_valid_plane_type(struct kunit *test)
 	err = vkms_config_plane_attach_crtc(plane_cfg, crtc_cfg);
 	KUNIT_EXPECT_EQ(test, err, 0);
 
-	KUNIT_EXPECT_FALSE(test, vkms_config_is_valid(config));
+	scoped_guard(rcu) {
+		KUNIT_EXPECT_FALSE(test, vkms_config_is_valid(config));
+	}
 
 	/* Valid: One primary plane */
 	vkms_config_destroy_plane(plane_cfg);
-	KUNIT_EXPECT_TRUE(test, vkms_config_is_valid(config));
+	scoped_guard(rcu) {
+		KUNIT_EXPECT_TRUE(test, vkms_config_is_valid(config));
+	}
 
 	/* Invalid: Multiple cursor planes */
 	plane_cfg = vkms_config_create_plane(config);
@@ -454,11 +522,15 @@ static void vkms_config_test_valid_plane_type(struct kunit *test)
 	err = vkms_config_plane_attach_crtc(plane_cfg, crtc_cfg);
 	KUNIT_EXPECT_EQ(test, err, 0);
 
-	KUNIT_EXPECT_FALSE(test, vkms_config_is_valid(config));
+	scoped_guard(rcu) {
+		KUNIT_EXPECT_FALSE(test, vkms_config_is_valid(config));
+	}
 
 	/* Valid: One primary and one cursor plane */
 	vkms_config_destroy_plane(plane_cfg);
-	KUNIT_EXPECT_TRUE(test, vkms_config_is_valid(config));
+	scoped_guard(rcu) {
+		KUNIT_EXPECT_TRUE(test, vkms_config_is_valid(config));
+	}
 
 	/* Invalid: Second CRTC without primary plane */
 	crtc_cfg = vkms_config_create_crtc(config);
@@ -468,7 +540,9 @@ static void vkms_config_test_valid_plane_type(struct kunit *test)
 
 	err = vkms_config_encoder_attach_crtc(encoder_cfg, crtc_cfg);
 	KUNIT_EXPECT_EQ(test, err, 0);
-	KUNIT_EXPECT_FALSE(test, vkms_config_is_valid(config));
+	scoped_guard(rcu) {
+		KUNIT_EXPECT_FALSE(test, vkms_config_is_valid(config));
+	}
 
 	/* Valid: Second CRTC with a primary plane */
 	plane_cfg = vkms_config_create_plane(config);
@@ -476,7 +550,9 @@ static void vkms_config_test_valid_plane_type(struct kunit *test)
 	vkms_config_plane_set_type(plane_cfg, DRM_PLANE_TYPE_PRIMARY);
 	err = vkms_config_plane_attach_crtc(plane_cfg, crtc_cfg);
 	KUNIT_EXPECT_EQ(test, err, 0);
-	KUNIT_EXPECT_TRUE(test, vkms_config_is_valid(config));
+	scoped_guard(rcu) {
+		KUNIT_EXPECT_TRUE(test, vkms_config_is_valid(config));
+	}
 
 	vkms_config_destroy(config);
 }
@@ -495,7 +571,9 @@ static void vkms_config_test_valid_plane_possible_crtcs(struct kunit *test)
 
 	/* Invalid: Primary plane without a possible CRTC */
 	vkms_config_plane_detach_crtc(plane_cfg, crtc_cfg);
-	KUNIT_EXPECT_FALSE(test, vkms_config_is_valid(config));
+	scoped_guard(rcu) {
+		KUNIT_EXPECT_FALSE(test, vkms_config_is_valid(config));
+	}
 
 	vkms_config_destroy(config);
 }
@@ -511,14 +589,19 @@ static void vkms_config_test_invalid_crtc_number(struct kunit *test)
 
 	/* Invalid: No CRTCs */
 	crtc_cfg = get_first_crtc(config);
-	vkms_config_destroy_crtc(config, crtc_cfg);
-	KUNIT_EXPECT_FALSE(test, vkms_config_is_valid(config));
+	scoped_guard(mutex, &config->lock)
+		vkms_config_destroy_crtc(config, crtc_cfg);
+	scoped_guard(rcu) {
+		KUNIT_EXPECT_FALSE(test, vkms_config_is_valid(config));
+	}
 
 	/* Invalid: Too many CRTCs */
 	for (n = 0; n <= 32; n++)
 		KUNIT_ASSERT_NOT_ERR_OR_NULL(test, vkms_config_create_crtc(config));
 
-	KUNIT_EXPECT_FALSE(test, vkms_config_is_valid(config));
+	scoped_guard(rcu) {
+		KUNIT_EXPECT_FALSE(test, vkms_config_is_valid(config));
+	}
 
 	vkms_config_destroy(config);
 }
@@ -534,14 +617,19 @@ static void vkms_config_test_invalid_encoder_number(struct kunit *test)
 
 	/* Invalid: No encoders */
 	encoder_cfg = get_first_encoder(config);
-	vkms_config_destroy_encoder(config, encoder_cfg);
-	KUNIT_EXPECT_FALSE(test, vkms_config_is_valid(config));
+	scoped_guard(mutex, &config->lock)
+		vkms_config_destroy_encoder(config, encoder_cfg);
+	scoped_guard(rcu) {
+		KUNIT_EXPECT_FALSE(test, vkms_config_is_valid(config));
+	}
 
 	/* Invalid: Too many encoders */
 	for (n = 0; n <= 32; n++)
 		KUNIT_ASSERT_NOT_ERR_OR_NULL(test, vkms_config_create_encoder(config));
 
-	KUNIT_EXPECT_FALSE(test, vkms_config_is_valid(config));
+	scoped_guard(rcu) {
+		KUNIT_EXPECT_FALSE(test, vkms_config_is_valid(config));
+	}
 
 	vkms_config_destroy(config);
 }
@@ -562,7 +650,9 @@ static void vkms_config_test_valid_encoder_possible_crtcs(struct kunit *test)
 	/* Invalid: Encoder without a possible CRTC */
 	encoder_cfg = vkms_config_create_encoder(config);
 	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, encoder_cfg);
-	KUNIT_EXPECT_FALSE(test, vkms_config_is_valid(config));
+	scoped_guard(rcu) {
+		KUNIT_EXPECT_FALSE(test, vkms_config_is_valid(config));
+	}
 
 	/* Valid: Second CRTC with shared encoder */
 	crtc_cfg2 = vkms_config_create_crtc(config);
@@ -580,16 +670,24 @@ static void vkms_config_test_valid_encoder_possible_crtcs(struct kunit *test)
 	err = vkms_config_encoder_attach_crtc(encoder_cfg, crtc_cfg2);
 	KUNIT_EXPECT_EQ(test, err, 0);
 
-	KUNIT_EXPECT_TRUE(test, vkms_config_is_valid(config));
+	scoped_guard(rcu) {
+		KUNIT_EXPECT_TRUE(test, vkms_config_is_valid(config));
+	}
 
 	/* Invalid: Second CRTC without encoders */
 	vkms_config_encoder_detach_crtc(encoder_cfg, crtc_cfg2);
-	KUNIT_EXPECT_FALSE(test, vkms_config_is_valid(config));
+	scoped_guard(rcu) {
+		KUNIT_EXPECT_FALSE(test, vkms_config_is_valid(config));
+	}
 
 	/* Valid: First CRTC with 2 possible encoder */
-	vkms_config_destroy_plane(plane_cfg);
-	vkms_config_destroy_crtc(config, crtc_cfg2);
-	KUNIT_EXPECT_TRUE(test, vkms_config_is_valid(config));
+	scoped_guard(mutex, &config->lock) {
+		vkms_config_destroy_plane(plane_cfg);
+		vkms_config_destroy_crtc(config, crtc_cfg2);
+	}
+	scoped_guard(rcu) {
+		KUNIT_EXPECT_TRUE(test, vkms_config_is_valid(config));
+	}
 
 	vkms_config_destroy(config);
 }
@@ -606,13 +704,17 @@ static void vkms_config_test_invalid_connector_number(struct kunit *test)
 	/* Invalid: No connectors */
 	connector_cfg = get_first_connector(config);
 	vkms_config_destroy_connector(connector_cfg);
-	KUNIT_EXPECT_FALSE(test, vkms_config_is_valid(config));
+	scoped_guard(rcu) {
+		KUNIT_EXPECT_FALSE(test, vkms_config_is_valid(config));
+	}
 
 	/* Invalid: Too many connectors */
 	for (n = 0; n <= 32; n++)
 		KUNIT_ASSERT_NOT_ERR_OR_NULL(test, vkms_config_create_connector(config));
 
-	KUNIT_EXPECT_FALSE(test, vkms_config_is_valid(config));
+	scoped_guard(rcu) {
+		KUNIT_EXPECT_FALSE(test, vkms_config_is_valid(config));
+	}
 
 	vkms_config_destroy(config);
 }
@@ -631,7 +733,9 @@ static void vkms_config_test_valid_connector_possible_encoders(struct kunit *tes
 
 	/* Invalid: Connector without a possible encoder */
 	vkms_config_connector_detach_encoder(connector_cfg, encoder_cfg);
-	KUNIT_EXPECT_FALSE(test, vkms_config_is_valid(config));
+	scoped_guard(rcu) {
+		KUNIT_EXPECT_FALSE(test, vkms_config_is_valid(config));
+	}
 
 	vkms_config_destroy(config);
 }
@@ -716,42 +820,45 @@ static void vkms_config_test_plane_attach_crtc(struct kunit *test)
 	crtc_cfg = vkms_config_create_crtc(config);
 	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, crtc_cfg);
 
-	/* No primary or cursor planes */
-	KUNIT_EXPECT_NULL(test, vkms_config_crtc_primary_plane(config, crtc_cfg));
-	KUNIT_EXPECT_NULL(test, vkms_config_crtc_cursor_plane(config, crtc_cfg));
+	/* The helpers below walk the RCU-protected plane list: hold config->lock */
+	scoped_guard(mutex, &config->lock) {
+		/* No primary or cursor planes */
+		KUNIT_EXPECT_NULL(test, vkms_config_crtc_primary_plane(config, crtc_cfg));
+		KUNIT_EXPECT_NULL(test, vkms_config_crtc_cursor_plane(config, crtc_cfg));
 
-	/* Overlay plane, but no primary or cursor planes */
-	err = vkms_config_plane_attach_crtc(overlay_cfg, crtc_cfg);
-	KUNIT_EXPECT_EQ(test, err, 0);
-	KUNIT_EXPECT_NULL(test, vkms_config_crtc_primary_plane(config, crtc_cfg));
-	KUNIT_EXPECT_NULL(test, vkms_config_crtc_cursor_plane(config, crtc_cfg));
+		/* Overlay plane, but no primary or cursor planes */
+		err = vkms_config_plane_attach_crtc(overlay_cfg, crtc_cfg);
+		KUNIT_EXPECT_EQ(test, err, 0);
+		KUNIT_EXPECT_NULL(test, vkms_config_crtc_primary_plane(config, crtc_cfg));
+		KUNIT_EXPECT_NULL(test, vkms_config_crtc_cursor_plane(config, crtc_cfg));
 
-	/* Primary plane, attaching it twice must fail */
-	err = vkms_config_plane_attach_crtc(primary_cfg, crtc_cfg);
-	KUNIT_EXPECT_EQ(test, err, 0);
-	err = vkms_config_plane_attach_crtc(primary_cfg, crtc_cfg);
-	KUNIT_EXPECT_NE(test, err, 0);
-	KUNIT_EXPECT_PTR_EQ(test,
-			    vkms_config_crtc_primary_plane(config, crtc_cfg),
-			    primary_cfg);
-	KUNIT_EXPECT_NULL(test, vkms_config_crtc_cursor_plane(config, crtc_cfg));
+		/* Primary plane, attaching it twice must fail */
+		err = vkms_config_plane_attach_crtc(primary_cfg, crtc_cfg);
+		KUNIT_EXPECT_EQ(test, err, 0);
+		err = vkms_config_plane_attach_crtc(primary_cfg, crtc_cfg);
+		KUNIT_EXPECT_NE(test, err, 0);
+		KUNIT_EXPECT_PTR_EQ(test,
+				    vkms_config_crtc_primary_plane(config, crtc_cfg),
+				    primary_cfg);
+		KUNIT_EXPECT_NULL(test, vkms_config_crtc_cursor_plane(config, crtc_cfg));
 
-	/* Primary and cursor planes */
-	err = vkms_config_plane_attach_crtc(cursor_cfg, crtc_cfg);
-	KUNIT_EXPECT_EQ(test, err, 0);
-	KUNIT_EXPECT_PTR_EQ(test,
-			    vkms_config_crtc_primary_plane(config, crtc_cfg),
-			    primary_cfg);
-	KUNIT_EXPECT_PTR_EQ(test,
-			    vkms_config_crtc_cursor_plane(config, crtc_cfg),
-			    cursor_cfg);
+		/* Primary and cursor planes */
+		err = vkms_config_plane_attach_crtc(cursor_cfg, crtc_cfg);
+		KUNIT_EXPECT_EQ(test, err, 0);
+		KUNIT_EXPECT_PTR_EQ(test,
+				    vkms_config_crtc_primary_plane(config, crtc_cfg),
+				    primary_cfg);
+		KUNIT_EXPECT_PTR_EQ(test,
+				    vkms_config_crtc_cursor_plane(config, crtc_cfg),
+				    cursor_cfg);
 
-	/* Detach primary and destroy cursor plane */
-	vkms_config_plane_detach_crtc(overlay_cfg, crtc_cfg);
-	vkms_config_plane_detach_crtc(primary_cfg, crtc_cfg);
-	vkms_config_destroy_plane(cursor_cfg);
-	KUNIT_EXPECT_NULL(test, vkms_config_crtc_primary_plane(config, crtc_cfg));
-	KUNIT_EXPECT_NULL(test, vkms_config_crtc_cursor_plane(config, crtc_cfg));
+		/* Detach primary and destroy cursor plane */
+		vkms_config_plane_detach_crtc(overlay_cfg, crtc_cfg);
+		vkms_config_plane_detach_crtc(primary_cfg, crtc_cfg);
+		vkms_config_destroy_plane(cursor_cfg);
+		KUNIT_EXPECT_NULL(test, vkms_config_crtc_primary_plane(config, crtc_cfg));
+		KUNIT_EXPECT_NULL(test, vkms_config_crtc_cursor_plane(config, crtc_cfg));
+	}
 
 	vkms_config_destroy(config);
 }

@@ -298,6 +298,7 @@ static void __exit vkms_exit(void)
 
 	vkms_destroy(default_config);
 	vkms_config_destroy(default_config);
+	rcu_barrier();
 }
 
 module_init(vkms_init);
