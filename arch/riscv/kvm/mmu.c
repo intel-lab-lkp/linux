@@ -485,7 +485,7 @@ out:
 static unsigned long transparent_hugepage_adjust(struct kvm *kvm,
 						 struct kvm_memory_slot *memslot,
 						 unsigned long hva,
-						 kvm_pfn_t *hfnp, gpa_t *gpa)
+						 kvm_pfn_t *hfnp)
 {
 	kvm_pfn_t hfn = *hfnp;
 
@@ -501,7 +501,6 @@ static unsigned long transparent_hugepage_adjust(struct kvm *kvm,
 		if (sz < PMD_SIZE)
 			return sz;
 
-		*gpa &= PMD_MASK;
 		hfn &= ~(PTRS_PER_PMD - 1);
 		*hfnp = hfn;
 
@@ -727,7 +726,7 @@ int kvm_riscv_mmu_map(struct kvm_vcpu *vcpu, struct kvm_memory_slot *memslot,
 	 * so do not promote them through the THP helper.
 	 */
 	if (!logging && !is_hugetlb && vma_pagesize == PAGE_SIZE)
-		vma_pagesize = transparent_hugepage_adjust(kvm, memslot, hva, &hfn, &gpa);
+		vma_pagesize = transparent_hugepage_adjust(kvm, memslot, hva, &hfn);
 
 	if (writable) {
 		mark_page_dirty_in_slot(kvm, memslot, gfn);

@@ -233,6 +233,7 @@ int kvm_riscv_gstage_map_page(struct kvm_gstage *gstage,
 			      struct kvm_gstage_mapping *out_map)
 {
 	bool found_leaf;
+	unsigned long leaf_size;
 	u32 ptep_level;
 	pgprot_t prot;
 	pte_t *ptep;
@@ -307,6 +308,21 @@ int kvm_riscv_gstage_map_page(struct kvm_gstage *gstage,
 			out_map->pte = ptep_get(ptep);
 			return 0;
 		}
+	}
+
+	/*
+	 * If lower-level page tables already exist, map at ptep_level to avoid
+	 * overwriting them in kvm_riscv_gstage_set_pte(). For example, for a
+	 * 1G range, map 2M at an empty PMD entry or 4K at an empty PTE entry.
+	 */
+	if (unlikely(ptep_level < out_map->level)) {
+		ret = gstage_level_to_page_size(gstage, ptep_level, &leaf_size);
+		if (ret)
+			return ret;
+
+		out_map->level = ptep_level;
+		out_map->addr = ALIGN_DOWN(gpa, leaf_size);
+		hpa += out_map->addr - ALIGN_DOWN(gpa, page_size);
 	}
 
 	out_map->pte = pfn_pte(PFN_DOWN(hpa), prot);
