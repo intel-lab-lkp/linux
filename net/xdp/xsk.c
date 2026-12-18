@@ -470,7 +470,7 @@ static void xsk_flush(struct xdp_sock *xs)
 	struct xsk_mp *mp = READ_ONCE(xs->pool->mp);
 
 	if (mp)
-		xsk_mp_flush(mp);
+		xsk_mp_flush(mp, xs);
 	xskq_prod_submit(xs->rx);
 	/* The provider releases FILL as it takes it, see xsk_mp_take_fill() */
 	if (!mp)
