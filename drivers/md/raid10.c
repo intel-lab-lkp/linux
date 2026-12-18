@@ -1264,10 +1264,16 @@ static void raid10_write_one_disk(struct mddev *mddev, struct r10bio *r10_bio,
 	}
 }
 
-static void wait_blocked_dev(struct mddev *mddev, struct r10bio *r10_bio)
+/*
+ * Returns true if the bio had to wait for a blocked rdev to be unblocked.
+ * The barrier is released while waiting, so a reshape can make progress
+ * in the meantime, and the caller must recalculate the layout of the bio.
+ */
+static bool wait_blocked_dev(struct mddev *mddev, struct r10bio *r10_bio)
 {
 	struct r10conf *conf = mddev->private;
 	struct md_rdev *blocked_rdev;
+	bool waited = false;
 	int i;
 
 retry_wait:
@@ -1316,8 +1322,11 @@ retry_wait:
 			__func__, blocked_rdev->raid_disk);
 		md_wait_for_blocked_rdev(blocked_rdev, mddev);
 		wait_barrier(conf);
+		waited = true;
 		goto retry_wait;
 	}
+
+	return waited;
 }
 
 static bool raid10_write_request(struct mddev *mddev, struct bio *bio,
@@ -1340,6 +1349,8 @@ static bool raid10_write_request(struct mddev *mddev, struct bio *bio,
 	}
 
 	sectors = r10_bio->sectors;
+
+retry:
 	regular_request_wait(mddev, conf, bio, sectors);
 
 	if (test_bit(MD_RECOVERY_RESHAPE, &mddev->recovery) &&
@@ -1374,7 +1385,17 @@ static bool raid10_write_request(struct mddev *mddev, struct bio *bio,
 	r10_bio->read_slot = -1; /* make sure repl_bio gets freed */
 	raid10_find_phys(conf, r10_bio);
 
-	wait_blocked_dev(mddev, r10_bio);
+	if (wait_blocked_dev(mddev, r10_bio)) {
+		/*
+		 * The layout was calculated before waiting for the blocked
+		 * rdev, a reshape might have passed this bio in the
+		 * meantime. If the write still goes to the old location, the
+		 * new location will never get this write, and the write will
+		 * be lost after the reshape is done.
+		 */
+		allow_barrier(conf);
+		goto retry;
+	}
 
 	max_sectors = r10_bio->sectors;
 
