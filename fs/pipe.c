@@ -1162,6 +1162,19 @@ static inline void anon_pipe_buf_init(struct pipe_buffer *buf, struct file *filp
 	buf->len = len;
 }
 
+/* The last buffer of @pipe, which isn't empty, if it takes @len more bytes. */
+static struct pipe_buffer *
+anon_pipe_merge_buf(struct pipe_inode_info *pipe, size_t len)
+{
+	struct pipe_buffer *buf = pipe_buf(pipe, pipe->head - 1);
+
+	if (!(buf->flags & PIPE_BUF_FLAG_CAN_MERGE) ||
+	    buf->offset + buf->len + len > PAGE_SIZE ||
+	    pipe_buf_confirm(pipe, buf))
+		return NULL;
+	return buf;
+}
+
 static ssize_t
 anon_pipe_write(struct kiocb *iocb, struct iov_iter *from)
 {
@@ -1221,16 +1234,12 @@ anon_pipe_write(struct kiocb *iocb, struct iov_iter *from)
 	wr.was_empty = pipe_empty(head, pipe->tail);
 	chars = total_len & (PAGE_SIZE-1);
 	if (chars && !wr.was_empty) {
-		struct pipe_buffer *buf = pipe_buf(pipe, head - 1);
-		int offset = buf->offset + buf->len;
+		struct pipe_buffer *buf = anon_pipe_merge_buf(pipe, chars);
 
-		if ((buf->flags & PIPE_BUF_FLAG_CAN_MERGE) &&
-		    offset + chars <= PAGE_SIZE) {
-			wr.ret = pipe_buf_confirm(pipe, buf);
-			if (wr.ret)
-				goto out;
-
-			wr.ret = copy_page_from_iter(buf->page, offset, chars, from);
+		if (buf) {
+			wr.ret = copy_page_from_iter(buf->page,
+						     buf->offset + buf->len,
+						     chars, from);
 			if (unlikely(wr.ret < chars)) {
 				wr.ret = -EFAULT;
 				goto out;
