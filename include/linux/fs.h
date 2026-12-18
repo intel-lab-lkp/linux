@@ -3607,7 +3607,8 @@ static inline int kiocb_set_rw_flags(struct kiocb *ki, rwf_t flags,
 		kiocb_flags |= IOCB_DSYNC;
 
 	if ((flags & RWF_NOAPPEND) && (ki->ki_flags & IOCB_APPEND)) {
-		if (IS_APPEND(file_inode(ki->ki_filp)))
+		if (IS_APPEND(file_inode(ki->ki_filp)) ||
+		    (READ_ONCE(ki->ki_filp->f_seals) & F_OFD_SEAL_FLAGS))
 			return -EPERM;
 		ki->ki_flags &= ~IOCB_APPEND;
 	}

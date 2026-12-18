@@ -99,6 +99,7 @@ struct delegation {
 #define F_OFD_GET_SEALS		(F_LINUX_SPECIFIC_BASE + 18)
 
 #define F_OFD_SEAL_REOPEN	0x0001	/* prevent opening the file again */
+#define F_OFD_SEAL_FLAGS	0x0002	/* prevent changes of the file flags */
 
 /*
  * Types of directory notifications that may be requested.
