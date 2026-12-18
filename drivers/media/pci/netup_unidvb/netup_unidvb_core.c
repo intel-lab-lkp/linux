@@ -982,12 +982,12 @@ static void netup_unidvb_finidev(struct pci_dev *pci_dev)
 
 	dev_info(&pci_dev->dev, "%s(): trying to stop device\n", __func__);
 	if (!ndev->old_fw) {
-		netup_unidvb_dma_fini(ndev, 0);
-		netup_unidvb_dma_fini(ndev, 1);
 		netup_unidvb_ci_unregister(ndev, 0);
 		netup_unidvb_ci_unregister(ndev, 1);
 		netup_unidvb_dvb_fini(ndev, 0);
 		netup_unidvb_dvb_fini(ndev, 1);
+		netup_unidvb_dma_fini(ndev, 0);
+		netup_unidvb_dma_fini(ndev, 1);
 		netup_i2c_unregister(ndev);
 	}
 	if (ndev->spi)
