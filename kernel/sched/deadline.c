@@ -369,6 +369,7 @@ static void dl_change_utilization(struct task_struct *p, u64 new_bw)
 
 static inline u64 dl_next_period(struct sched_dl_entity *dl_se);
 static void __dl_clear_params(struct sched_dl_entity *dl_se);
+static void dl_release_params(struct sched_dl_entity *dl_se);
 
 /*
  * Return the time from now to the 0-lag time of @dl_se, or a negative
@@ -543,7 +544,7 @@ static void task_non_contending(struct sched_dl_entity *dl_se, bool dl_task)
 				raw_spin_lock(&dl_b->lock);
 				__dl_sub(dl_b, dl_se->dl_bw, dl_bw_cpus(task_cpu(p)));
 				raw_spin_unlock(&dl_b->lock);
-				__dl_clear_params(dl_se);
+				dl_release_params(dl_se);
 			}
 		}
 
@@ -2353,7 +2354,7 @@ static enum hrtimer_restart inactive_task_timer(struct hrtimer *timer)
 		raw_spin_lock(&dl_b->lock);
 		__dl_sub(dl_b, p->dl.dl_bw, dl_bw_cpus(task_cpu(p)));
 		raw_spin_unlock(&dl_b->lock);
-		__dl_clear_params(dl_se);
+		dl_release_params(dl_se);
 
 		goto unlock;
 	}
@@ -3694,12 +3695,19 @@ void dl_clear_root_domain_cpu(int cpu)
 static void switched_from_dl(struct rq *rq, struct task_struct *p)
 {
 	/*
+	 * A dl_runtime of 0 means the task was boosted into the class. Read
+	 * it before task_non_contending(): a release there clears it too.
+	 */
+	bool boosted = !p->dl.dl_runtime;
+
+	/*
 	 * task_non_contending() can start the "inactive timer" (if the 0-lag
 	 * time is in the future). If the task switches back to dl before
 	 * the "inactive timer" fires, it can continue to consume its current
 	 * runtime using its current deadline. If it stays outside of
 	 * SCHED_DEADLINE until the 0-lag time passes, inactive_task_timer()
-	 * will reset the task parameters.
+	 * will reset the task parameters. The task keeps its deadline: see
+	 * dl_release_params().
 	 */
 	if (task_on_rq_queued(p) && p->dl.dl_runtime)
 		task_non_contending(&p->dl, false);
@@ -3709,7 +3717,7 @@ static void switched_from_dl(struct rq *rq, struct task_struct *p)
 	 * Its deadline and runtime are the donor's. Reset them, so that its
 	 * next entry into the class starts a new period.
 	 */
-	if (!p->dl.dl_runtime) {
+	if (boosted) {
 		p->dl.deadline = 0;
 		p->dl.runtime = 0;
 	}
@@ -4172,6 +4180,43 @@ static void __dl_clear_params(struct sched_dl_entity *dl_se)
 	dl_se->dl_defer_running		= 0;
 	dl_se->dl_defer_armed		= 0;
 	dl_se->dl_bw_oncpu		= 0;
+}
+
+/*
+ * Clear the parameters of a task which left the class or died, once
+ * its bandwidth is released. Keep its deadline, so that coming back
+ * before its next period gives it no new runtime. Back in the class, it
+ * waits for that period:
+ * - before its deadline, it has no runtime left;
+ * - between its deadline and its next period, dl_check_constrained_dl()
+ *   throttles it, as it does a task asleep in the class. Only a
+ *   constrained deadline has this gap.
+ *
+ * A task which left with an implicit deadline keeps it too: it can come
+ * back with a constrained deadline, and the throttle then needs it.
+ *
+ * The kept deadline does not cover everything:
+ * - a task that comes back between its 0-lag time and its deadline
+ *   has no runtime until its next period;
+ * - a boost replaces the kept deadline of a runnable task, and leaves
+ *   it in place for a sleeping one;
+ * - the kept deadline does not age: a task that comes back much later
+ *   with a longer dl_period is throttled until the kept start of its
+ *   period plus that dl_period.
+ */
+static void dl_release_params(struct sched_dl_entity *dl_se)
+{
+	u64 deadline = dl_se->deadline;
+
+	/*
+	 * Released already by task_non_contending(), while
+	 * inactive_task_timer() waited for the rq lock.
+	 */
+	if (!dl_se->dl_runtime)
+		return;
+
+	__dl_clear_params(dl_se);
+	dl_se->deadline = deadline;
 }
 
 void init_dl_entity(struct sched_dl_entity *dl_se)
