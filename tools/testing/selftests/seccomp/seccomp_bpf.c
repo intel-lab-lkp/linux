@@ -2429,10 +2429,15 @@ TEST(detect_seccomp_filter_flags)
 				 SECCOMP_FILTER_FLAG_LOG,
 				 SECCOMP_FILTER_FLAG_SPEC_ALLOW,
 				 SECCOMP_FILTER_FLAG_NEW_LISTENER,
-				 SECCOMP_FILTER_FLAG_TSYNC_ESRCH };
+				 SECCOMP_FILTER_FLAG_TSYNC_ESRCH,
+				 SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV,
+				 SECCOMP_FILTER_FLAG_RESTART_BEFORE_RECV };
 	unsigned int exclusive[] = {
 				SECCOMP_FILTER_FLAG_TSYNC,
 				SECCOMP_FILTER_FLAG_NEW_LISTENER };
+	const unsigned int wait_mask =
+				SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV |
+				SECCOMP_FILTER_FLAG_RESTART_BEFORE_RECV;
 	unsigned int flag, all_flags, exclusive_mask;
 	int i;
 	long ret;
@@ -2451,6 +2456,10 @@ TEST(detect_seccomp_filter_flags)
 		ASSERT_EQ(1, bits);
 		flag = flags[i];
 
+		/* Notification wait flags require a listener. */
+		if (flag & wait_mask)
+			flag |= SECCOMP_FILTER_FLAG_NEW_LISTENER;
+
 		ret = seccomp(SECCOMP_SET_MODE_FILTER, flag, NULL);
 		ASSERT_NE(ENOSYS, errno) {
 			TH_LOG("Kernel does not support seccomp syscall!");
@@ -2461,7 +2470,7 @@ TEST(detect_seccomp_filter_flags)
 			       flag);
 		}
 
-		all_flags |= flag;
+		all_flags |= flags[i];
 	}
 
 	/*
@@ -2475,6 +2484,10 @@ TEST(detect_seccomp_filter_flags)
 	for (i = 0; i < ARRAY_SIZE(exclusive); i++) {
 		flag = all_flags & ~exclusive_mask;
 		flag |= exclusive[i];
+
+		/* Skip the wait flags when testing without a listener. */
+		if (!(flag & SECCOMP_FILTER_FLAG_NEW_LISTENER))
+			flag &= ~wait_mask;
 
 		ret = seccomp(SECCOMP_SET_MODE_FILTER, flag, NULL);
 		EXPECT_EQ(-1, ret);
@@ -3268,9 +3281,11 @@ TEST_SIGNAL(filter_flag_log, SIGSYS)
 
 TEST(get_action_avail)
 {
-	__u32 actions[] = { SECCOMP_RET_KILL_THREAD, SECCOMP_RET_TRAP,
-			    SECCOMP_RET_ERRNO, SECCOMP_RET_TRACE,
-			    SECCOMP_RET_LOG,   SECCOMP_RET_ALLOW };
+	__u32 actions[] = { SECCOMP_RET_KILL_PROCESS,
+			    SECCOMP_RET_KILL_THREAD, SECCOMP_RET_TRAP,
+			    SECCOMP_RET_ERRNO, SECCOMP_RET_USER_NOTIF,
+			    SECCOMP_RET_TRACE, SECCOMP_RET_LOG,
+			    SECCOMP_RET_ALLOW };
 	__u32 unknown_action = 0x10000000U;
 	int i;
 	long ret;
