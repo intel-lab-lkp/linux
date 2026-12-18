@@ -237,6 +237,7 @@ long watch_queue_set_size(struct pipe_inode_info *pipe, unsigned int nr_notes)
 	struct watch_queue *wqueue = pipe->watch_queue;
 	struct page **pages;
 	unsigned long *bitmap;
+	struct pipe_buffer *bufs;
 	unsigned long user_bufs;
 	int ret, i, nr_pages;
 
@@ -262,7 +263,11 @@ long watch_queue_set_size(struct pipe_inode_info *pipe, unsigned int nr_notes)
 	}
 
 	nr_notes = nr_pages * WATCH_QUEUE_NOTES_PER_PAGE;
-	ret = pipe_resize_ring(pipe, roundup_pow_of_two(nr_notes));
+	ret = -ENOMEM;
+	bufs = pipe_alloc_ring(roundup_pow_of_two(nr_notes));
+	if (bufs)
+		ret = pipe_resize_ring(pipe, roundup_pow_of_two(nr_notes), &bufs);
+	kfree(bufs);
 	if (ret < 0)
 		goto error;
 

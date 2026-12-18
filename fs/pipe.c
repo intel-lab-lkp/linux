@@ -2363,25 +2363,33 @@ unsigned int round_pipe_size(unsigned int size)
 	return roundup_pow_of_two(size);
 }
 
+struct pipe_buffer *pipe_alloc_ring(unsigned int nr_slots)
+{
+	return kzalloc_objs(struct pipe_buffer, nr_slots,
+			    GFP_KERNEL_ACCOUNT | __GFP_NOWARN);
+}
+
 /*
- * Resize the pipe ring to a number of slots.
+ * Resize the pipe ring to a number of slots, with a ring of that many from
+ * pipe_alloc_ring() in *@ring. On success *@ring is the old ring, which the
+ * caller frees once the pipe is unlocked. Without a ring it returns 0 if the
+ * size is possible and the caller allocates it without the pipe lock.
  *
  * Note the pipe can be reduced in capacity, but only if the current
  * occupancy and what is reserved don't exceed nr_slots; if they do, EBUSY
  * will be returned instead.
  */
-int pipe_resize_ring(struct pipe_inode_info *pipe, unsigned int nr_slots)
+int pipe_resize_ring(struct pipe_inode_info *pipe, unsigned int nr_slots,
+		     struct pipe_buffer **ring)
 {
-	struct pipe_buffer *bufs;
+	struct pipe_buffer *bufs = *ring;
 	unsigned int head, tail, mask, n;
 
 	/* nr_slots larger than limits of pipe->{head,tail} */
 	if (unlikely(nr_slots > (pipe_index_t)-1u))
 		return -EINVAL;
-
-	bufs = kzalloc_objs(*bufs, nr_slots, GFP_KERNEL_ACCOUNT | __GFP_NOWARN);
-	if (unlikely(!bufs))
-		return -ENOMEM;
+	if (!bufs)
+		return 0;
 
 	spin_lock_irq(&pipe->rd_wait.lock);
 	mask = pipe->ring_size - 1;
@@ -2391,7 +2399,6 @@ int pipe_resize_ring(struct pipe_inode_info *pipe, unsigned int nr_slots)
 	n = pipe_occupancy(head, tail);
 	if (nr_slots < n + pipe->reserved) {
 		spin_unlock_irq(&pipe->rd_wait.lock);
-		kfree(bufs);
 		return -EBUSY;
 	}
 
@@ -2399,7 +2406,7 @@ int pipe_resize_ring(struct pipe_inode_info *pipe, unsigned int nr_slots)
 	for (; n; n--, tail++)
 		bufs[tail & (nr_slots - 1)] = pipe->bufs[tail & mask];
 
-	kfree(pipe->bufs);
+	*ring = pipe->bufs;
 	pipe->bufs = bufs;
 	pipe->ring_size = nr_slots;
 	if (pipe->max_usage > nr_slots)
@@ -2417,11 +2424,31 @@ int pipe_resize_ring(struct pipe_inode_info *pipe, unsigned int nr_slots)
 	return 0;
 }
 
+/* F_SETPIPE_SZ allocates the ring without the pipe lock and then looks again. */
+struct pipe_resize {
+	struct pipe_buffer *bufs;	/* the new ring, then the old one */
+	int sys_resource, sys_admin;	/* what capable() said, -1 if not asked */
+};
+
 /*
- * Allocate a new array of pipe buffers and copy the info over. Returns the
- * pipe size if successful, or return -ERROR on error.
+ * What capable() said before the ring was allocated holds after it. This way we
+ * call it just when and as often as if we had looked at the pipe once.
  */
-static long pipe_set_size(struct pipe_inode_info *pipe, unsigned int arg)
+static bool pipe_resize_capable(struct pipe_resize *rs, int cap)
+{
+	int *granted = cap == CAP_SYS_ADMIN ? &rs->sys_admin : &rs->sys_resource;
+
+	if (*granted < 0)
+		*granted = capable(cap);
+	return *granted;
+}
+
+/*
+ * Move the buffers to a ring of @arg bytes. Returns the pipe size if
+ * successful, 0 if it may but @rs has no ring yet, or -ERROR on error.
+ */
+static long pipe_set_size(struct pipe_inode_info *pipe, unsigned int arg,
+			  struct pipe_resize *rs)
 {
 	unsigned long user_bufs;
 	unsigned int nr_slots, size;
@@ -2444,7 +2471,8 @@ static long pipe_set_size(struct pipe_inode_info *pipe, unsigned int arg)
 	 * if the user is currently over a limit.
 	 */
 	if (nr_slots > pipe_slots(pipe) &&
-			size > pipe_max_size && !capable(CAP_SYS_RESOURCE))
+			size > pipe_max_size &&
+			!pipe_resize_capable(rs, CAP_SYS_RESOURCE))
 		return -EPERM;
 
 	user_bufs = account_pipe_buffers(pipe->user, pipe->nr_accounted, nr_slots);
@@ -2452,13 +2480,14 @@ static long pipe_set_size(struct pipe_inode_info *pipe, unsigned int arg)
 	if (nr_slots > pipe_slots(pipe) &&
 			(too_many_pipe_buffers_hard(user_bufs) ||
 			 too_many_pipe_buffers_soft(user_bufs)) &&
-			pipe_is_unprivileged_user()) {
+			!pipe_resize_capable(rs, CAP_SYS_RESOURCE) &&
+			!pipe_resize_capable(rs, CAP_SYS_ADMIN)) {
 		ret = -EPERM;
 		goto out_revert_acct;
 	}
 
-	ret = pipe_resize_ring(pipe, nr_slots);
-	if (ret < 0)
+	ret = pipe_resize_ring(pipe, nr_slots, &rs->bufs);
+	if (ret < 0 || !rs->bufs)
 		goto out_revert_acct;
 
 	return pipe_slots(pipe) * PAGE_SIZE;
@@ -2530,6 +2559,7 @@ static int pipe_shrink_wait(struct pipe_inode_info *pipe, unsigned int arg,
 
 long pipe_fcntl(struct file *file, unsigned int cmd, unsigned int arg)
 {
+	struct pipe_resize rs = { .sys_resource = -1, .sys_admin = -1 };
 	struct pipe_inode_info *pipe;
 	long ret;
 
@@ -2541,10 +2571,19 @@ long pipe_fcntl(struct file *file, unsigned int cmd, unsigned int arg)
 
 	switch (cmd) {
 	case F_SETPIPE_SZ:
-		ret = pipe_shrink_wait(pipe, arg, file->f_flags & O_NONBLOCK);
-		if (ret)
-			return ret;
-		ret = pipe_set_size(pipe, arg);
+		for (;;) {
+			ret = pipe_shrink_wait(pipe, arg, file->f_flags & O_NONBLOCK);
+			if (ret)
+				goto out;
+			ret = pipe_set_size(pipe, arg, &rs);
+			if (ret || rs.bufs)
+				break;
+			__pipe_unlock(pipe);
+			rs.bufs = pipe_alloc_ring(round_pipe_size(arg) >> PAGE_SHIFT);
+			if (!rs.bufs)
+				return -ENOMEM;
+			__pipe_lock(pipe);
+		}
 		break;
 	case F_GETPIPE_SZ:
 		ret = pipe_slots(pipe) * PAGE_SIZE;
@@ -2555,6 +2594,9 @@ long pipe_fcntl(struct file *file, unsigned int cmd, unsigned int arg)
 	}
 
 	__pipe_unlock(pipe);
+out:
+	/* The old ring, or one that wasn't needed after all. */
+	kfree(rs.bufs);
 	return ret;
 }
 
