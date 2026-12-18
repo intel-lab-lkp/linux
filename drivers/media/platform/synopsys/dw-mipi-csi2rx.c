@@ -466,15 +466,20 @@ dw_mipi_csi2rx_enum_mbus_code(struct v4l2_subdev *sd,
 			      struct v4l2_subdev_mbus_code_enum *code)
 {
 	struct dw_mipi_csi2rx_device *csi2 = to_csi2(sd);
+	struct v4l2_mbus_framefmt *fmt;
 
 	switch (code->pad) {
 	case DW_MIPI_CSI2RX_PAD_SRC:
 		if (code->index)
 			return -EINVAL;
 
-		code->code =
-			v4l2_subdev_state_get_format(sd_state,
-						     DW_MIPI_CSI2RX_PAD_SINK)->code;
+		fmt = v4l2_subdev_state_get_opposite_stream_format(sd_state,
+								   code->pad,
+								   code->stream);
+		if (!fmt)
+			return -EINVAL;
+
+		code->code = fmt->code;
 
 		return 0;
 	case DW_MIPI_CSI2RX_PAD_SINK:
