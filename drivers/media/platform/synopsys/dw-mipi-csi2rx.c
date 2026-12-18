@@ -569,8 +569,8 @@ static int dw_mipi_csi2rx_enable_streams(struct v4l2_subdev *sd,
 	remote_pad = media_pad_remote_pad_first(sink_pad);
 	remote_sd = media_entity_to_v4l2_subdev(remote_pad->entity);
 
-	mask = v4l2_subdev_state_xlate_streams(state, DW_MIPI_CSI2RX_PAD_SINK,
-					       DW_MIPI_CSI2RX_PAD_SRC,
+	mask = v4l2_subdev_state_xlate_streams(state, DW_MIPI_CSI2RX_PAD_SRC,
+					       DW_MIPI_CSI2RX_PAD_SINK,
 					       &streams_mask);
 
 	if (!csi2->enabled_streams) {
@@ -628,8 +628,8 @@ static int dw_mipi_csi2rx_disable_streams(struct v4l2_subdev *sd,
 	remote_pad = media_pad_remote_pad_first(sink_pad);
 	remote_sd = media_entity_to_v4l2_subdev(remote_pad->entity);
 
-	mask = v4l2_subdev_state_xlate_streams(state, DW_MIPI_CSI2RX_PAD_SINK,
-					       DW_MIPI_CSI2RX_PAD_SRC,
+	mask = v4l2_subdev_state_xlate_streams(state, DW_MIPI_CSI2RX_PAD_SRC,
+					       DW_MIPI_CSI2RX_PAD_SINK,
 					       &streams_mask);
 
 	ret = v4l2_subdev_disable_streams(remote_sd, remote_pad->index, mask);
