@@ -8102,8 +8102,8 @@ static int raid5_set_limits(struct mddev *mddev)
 	lim.max_hw_wzeroes_unmap_sectors = 0;
 	mddev_stack_rdev_limits(mddev, &lim, 0);
 	rdev_for_each(rdev, mddev)
-		queue_limits_stack_bdev(&lim, rdev->bdev, rdev->new_data_offset,
-				mddev->gendisk->disk_name);
+		mddev_stack_bdev(mddev, &lim, rdev->bdev,
+				 rdev->new_data_offset);
 
 	if (!devices_handle_discard_safely ||
 	    lim.max_discard_sectors < (stripe >> 9) ||

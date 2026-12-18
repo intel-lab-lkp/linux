@@ -6361,6 +6361,19 @@ static const struct kobj_type md_ktype = {
 
 int mdp_major = 0;
 
+void mddev_stack_bdev(struct mddev *mddev, struct queue_limits *lim,
+		struct block_device *bdev, sector_t offset)
+{
+	queue_limits_stack_bdev(lim, bdev, offset, mddev->gendisk->disk_name);
+
+	/*
+	 * Report FUA even if a member has to emulate it.  Otherwise callers
+	 * would send a flush instead, but md_end_flush() drops its errors.
+	 */
+	lim->features |= BLK_FEAT_FUA;
+}
+EXPORT_SYMBOL_GPL(mddev_stack_bdev);
+
 /* stack the limit for all rdevs into lim */
 int mddev_stack_rdev_limits(struct mddev *mddev, struct queue_limits *lim,
 		unsigned int flags)
@@ -6368,8 +6381,7 @@ int mddev_stack_rdev_limits(struct mddev *mddev, struct queue_limits *lim,
 	struct md_rdev *rdev;
 
 	rdev_for_each(rdev, mddev) {
-		queue_limits_stack_bdev(lim, rdev->bdev, rdev->data_offset,
-					mddev->gendisk->disk_name);
+		mddev_stack_bdev(mddev, lim, rdev->bdev, rdev->data_offset);
 		if ((flags & MDDEV_STACK_INTEGRITY) &&
 		    !queue_limits_stack_integrity_bdev(lim, rdev->bdev))
 			return -EINVAL;
@@ -6426,8 +6438,7 @@ int mddev_stack_new_rdev(struct mddev *mddev, struct md_rdev *rdev)
 	}
 
 	lim = queue_limits_start_update(mddev->gendisk->queue);
-	queue_limits_stack_bdev(&lim, rdev->bdev, rdev->data_offset,
-				mddev->gendisk->disk_name);
+	mddev_stack_bdev(mddev, &lim, rdev->bdev, rdev->data_offset);
 
 	if (!queue_limits_stack_integrity_bdev(&lim, rdev->bdev)) {
 		pr_err("%s: incompatible integrity profile for %pg\n",
