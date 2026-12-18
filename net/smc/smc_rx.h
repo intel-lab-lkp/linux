@@ -18,6 +18,7 @@
 #include "smc.h"
 
 void smc_rx_init(struct smc_sock *smc);
+void smc_rx_forget_spliced(struct smc_connection *conn);
 
 int smc_rx_recvmsg(struct smc_sock *smc, struct msghdr *msg,
 		   struct pipe_inode_info *pipe, size_t len, int flags);

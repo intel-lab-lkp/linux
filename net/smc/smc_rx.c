@@ -109,7 +109,58 @@ static void smc_rx_update_cons(struct smc_sock *smc, size_t len)
 struct smc_spd_priv {
 	struct smc_sock *smc;
 	size_t		 len;
+	struct list_head list;		/* on conn->splice_list */
+	bool		 released;	/* the pipe is done with it */
 };
+
+/*
+ * Pipes release what was spliced in any order as two of them can hold pieces of
+ * the same connection. But the consumer cursor tells the peer how far it may
+ * overwrite the receive buffer so we only move it over what was released in the
+ * order in which it was spliced. Called with the socket lock held. Returns true
+ * if nothing that was spliced is left.
+ */
+static bool smc_rx_consume_spliced(struct smc_sock *smc)
+{
+	struct smc_connection *conn = &smc->conn;
+	struct smc_spd_priv *priv, *next;
+	size_t len = 0;
+
+	list_for_each_entry_safe(priv, next, &conn->splice_list, list) {
+		if (!priv->released)
+			break;
+		smc_rx_update_cons(smc, priv->len);
+		len += priv->len;
+		list_del(&priv->list);
+		kfree(priv);
+	}
+	/*
+	 * smc_rx_recvmsg() adds splice_pending to the cursor to find where the
+	 * next splice starts so the two have to change under the same lock
+	 * hold.
+	 */
+	return len && atomic_sub_and_test(len, &conn->splice_pending);
+}
+
+/* The connection is freed and nothing is given back to the peer anymore. What
+ * the pipes have released is freed here, the rest when they release it. A
+ * connection that has spliced anything is freed with the socket lock held.
+ */
+void smc_rx_forget_spliced(struct smc_connection *conn)
+{
+	struct smc_sock *smc = container_of(conn, struct smc_sock, conn);
+	struct smc_spd_priv *priv, *next;
+
+	if (list_empty(&conn->splice_list))
+		return;
+
+	sock_owned_by_me(&smc->sk);
+	list_for_each_entry_safe(priv, next, &conn->splice_list, list) {
+		list_del_init(&priv->list);
+		if (priv->released)
+			kfree(priv);
+	}
+}
 
 static void smc_rx_pipe_buf_release(struct pipe_inode_info *pipe,
 				    struct pipe_buffer *buf)
@@ -122,21 +173,18 @@ static void smc_rx_pipe_buf_release(struct pipe_inode_info *pipe,
 
 	lock_sock(sk);
 	if (conn->freed) {
+		/* Nothing goes back to the peer anymore so drop the entry. */
+		list_del_init(&priv->list);
 		release_sock(sk);
+		kfree(priv);
 		goto out;
 	}
-	smc_rx_update_cons(smc, priv->len);
-	/*
-	 * smc_rx_recvmsg() adds splice_pending to the cursor to find where the
-	 * next splice starts so the two have to change under the same lock
-	 * hold.
-	 */
-	wake = atomic_sub_and_test(priv->len, &conn->splice_pending);
+	priv->released = true;
+	wake = smc_rx_consume_spliced(smc);
 	release_sock(sk);
 	if (wake)
 		smc_rx_wake_up(sk);
 out:
-	kfree(priv);
 	put_page(buf->page);
 	sock_put(sk);
 }
@@ -159,6 +207,8 @@ static void smc_rx_spd_release(struct splice_pipe_desc *spd,
 	struct smc_spd_priv *priv = (struct smc_spd_priv *)spd->partial[i].private;
 	struct sock *sk = &priv->smc->sk;
 
+	/* The pipe had no space for it so it isn't spliced. */
+	list_del(&priv->list);
 	kfree(priv);
 	put_page(spd->pages[i]);
 	sock_put(sk);
@@ -223,6 +273,7 @@ static int smc_rx_splice(struct pipe_inode_info *pipe, char *src, size_t len,
 	for (i = 0; i < nr_pages; i++) {
 		get_page(pages[i]);
 		sock_hold(&smc->sk);
+		list_add_tail(&priv[i]->list, &smc->conn.splice_list);
 	}
 	spd.nr_pages_max = nr_pages;
 	spd.nr_pages = nr_pages;

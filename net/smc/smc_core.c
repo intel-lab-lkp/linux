@@ -30,6 +30,7 @@
 #include "smc_wr.h"
 #include "smc_llc.h"
 #include "smc_cdc.h"
+#include "smc_rx.h"
 #include "smc_close.h"
 #include "smc_ism.h"
 #include "smc_netlink.h"
@@ -1313,6 +1314,7 @@ void smc_conn_free(struct smc_connection *conn)
 	spin_lock_bh(&smc->sk.sk_lock.slock);
 	conn->freed = 1;
 	spin_unlock_bh(&smc->sk.sk_lock.slock);
+	smc_rx_forget_spliced(conn);
 	if (!smc_conn_lgr_valid(conn))
 		/* Connection has already unregistered from
 		 * link group.

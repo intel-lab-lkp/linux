@@ -268,6 +268,9 @@ struct smc_connection {
 	atomic_t		splice_pending;	/* number of spliced bytes
 						 * pending processing
 						 */
+	struct list_head	splice_list;	/* the spliced bytes pending
+						 * processing, oldest first
+						 */
 #ifndef KERNEL_HAS_ATOMIC64
 	spinlock_t		acurs_lock;	/* protect cursors */
 #endif
