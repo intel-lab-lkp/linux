@@ -47,6 +47,9 @@ typedef enum {
 	CS_SCHED_LOAD_BALANCE,
 	CS_SPREAD_PAGE,
 	CS_SPREAD_SLAB,
+
+	/* Internal state set under cpuset_mutex before CSS_DYING. */
+	CS_DYING,
 } cpuset_flagbits_t;
 
 /* The various types of files and directories in a cpuset file system */
@@ -218,7 +221,7 @@ static inline struct cpuset *parent_cs(struct cpuset *cs)
 /* convenient tests for these bits */
 static inline bool is_cpuset_online(struct cpuset *cs)
 {
-	return css_is_online(&cs->css) && !css_is_dying(&cs->css);
+	return !test_bit(CS_DYING, &cs->flags) && css_is_online(&cs->css);
 }
 
 static inline int is_cpu_exclusive(const struct cpuset *cs)
