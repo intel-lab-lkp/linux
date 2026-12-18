@@ -3267,8 +3267,11 @@ static struct ext4_ext_path *ext4_split_extent_at(handle_t *handle,
 	 * after ext4_ext_insert_extent() returns,
 	 */
 	err = ext4_ext_dirty(handle, inode, path + depth);
-	if (err)
-		goto fix_extent_len;
+	if (err) {
+		ex->ee_len = orig_ex.ee_len;
+		ext4_ext_dirty(handle, inode, path + depth);
+		goto out;
+	}
 
 	ex2 = &newex;
 	ex2->ee_block = cpu_to_le32(split);
@@ -3316,7 +3319,6 @@ static struct ext4_ext_path *ext4_split_extent_at(handle_t *handle,
 	if (err)
 		goto out;
 
-fix_extent_len:
 	ex->ee_len = orig_ex.ee_len;
 	err = ext4_ext_dirty(handle, inode, path + path->p_depth);
 out:
