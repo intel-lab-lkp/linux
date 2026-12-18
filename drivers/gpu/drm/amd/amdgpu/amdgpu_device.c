@@ -5789,7 +5789,33 @@ static int amdgpu_device_sched_resume(struct list_head *device_list,
 			      bool   job_signaled)
 {
 	struct amdgpu_device *tmp_adev = NULL;
+	bool reset_failed = false;
 	int i, r = 0;
+
+	list_for_each_entry(tmp_adev, device_list, reset_list)
+		if (tmp_adev->asic_reset_res)
+			reset_failed = true;
+
+	/*
+	 * amdgpu_job_run() and amdgpu_cs_ioctl() reject user submissions while
+	 * reset_res is set. Store the result of this reset before the
+	 * schedulers restart: a successful reset clears the error of an earlier
+	 * failed one, a failed reset keeps user jobs off the device. Without a
+	 * hardware reset (job_signaled), keep the stored result.
+	 */
+	if (!job_signaled) {
+		list_for_each_entry(tmp_adev, device_list, reset_list)
+			atomic_set(&tmp_adev->reset_domain->reset_res,
+				   reset_failed ? -ENODEV : 0);
+		/*
+		 * Order the store before the write of pause_submit in
+		 * drm_sched_wqueue_start(). A run_job work item queued by
+		 * drm_sched_wakeup() on another CPU, which reads pause_submit
+		 * and then calls queue_work(), then sees it too; the barrier of
+		 * our own queue_work() does not cover that work item.
+		 */
+		smp_wmb();
+	}
 
 	/* Post ASIC reset for all devs .*/
 	list_for_each_entry(tmp_adev, device_list, reset_list) {
@@ -5902,6 +5928,23 @@ static void amdgpu_device_gpu_resume(struct amdgpu_device *adev,
  * Returns 0 for success or an error on failure.
  */
 
+/*
+ * User work is rejected until a recovery succeeds: tell userspace that each
+ * device of the reset domain needs a rebind. No bus reset for an APU: its bus
+ * is shared with other functions of the SoC (audio, PSP/CCP, USB).
+ */
+static void amdgpu_device_wedged_event(struct list_head *device_list)
+{
+	struct amdgpu_device *tmp_adev;
+
+	list_for_each_entry(tmp_adev, device_list, reset_list)
+		drm_dev_wedged_event(adev_to_drm(tmp_adev),
+				     (tmp_adev->flags & AMD_IS_APU) ?
+				     DRM_WEDGE_RECOVERY_REBIND :
+				     DRM_WEDGE_RECOVERY_REBIND |
+				     DRM_WEDGE_RECOVERY_BUS_RESET, NULL);
+}
+
 int amdgpu_device_gpu_recover(struct amdgpu_device *adev,
 			      struct amdgpu_job *job,
 			      struct amdgpu_reset_context *reset_context)
@@ -5961,8 +6004,10 @@ int amdgpu_device_gpu_recover(struct amdgpu_device *adev,
 
 	if (!amdgpu_sriov_vf(adev)) {
 		r = amdgpu_device_health_check(&device_list);
-		if (r)
+		if (r) {
+			atomic_set(&adev->reset_domain->reset_res, r);
 			goto end_reset;
+		}
 	}
 
 	/* Cannot be called after locking reset domain */
@@ -6004,12 +6049,22 @@ post_resume:
 	if (r)
 		goto reset_unlock;
 reset_unlock:
+	/*
+	 * Store the result before another recovery can run. The emergency path
+	 * and a guilty job that has signaled did not reset the hardware: keep
+	 * the result of the last reset.
+	 */
+	if (r || !(job_signaled || need_emergency_restart))
+		atomic_set(&adev->reset_domain->reset_res, r);
 	if (r)
 		amdgpu_device_clear_asic_reset_res(&device_list, reset_context);
 	amdgpu_device_display_reset_failed(&device_list);
 	amdgpu_device_recovery_put_reset_lock(adev, &device_list);
 	amdgpu_ras_post_reset(adev, &device_list);
 end_reset:
+	/* Under hive_lock, which protects the device list of a hive */
+	if (r)
+		amdgpu_device_wedged_event(&device_list);
 	if (hive) {
 		mutex_unlock(&hive->hive_lock);
 		amdgpu_put_xgmi_hive(hive);
@@ -6018,9 +6073,8 @@ end_reset:
 	if (r)
 		dev_info(adev->dev, "GPU reset end with ret = %d\n", r);
 
-	atomic_set(&adev->reset_domain->reset_res, r);
-
-	if (!r) {
+	/* A recovery that did not reset the hardware keeps an earlier failure */
+	if (!r && !atomic_read(&adev->reset_domain->reset_res)) {
 		struct amdgpu_task_info *ti = NULL;
 
 		/*

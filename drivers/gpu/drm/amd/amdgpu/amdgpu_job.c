@@ -103,6 +103,20 @@ static enum drm_gpu_sched_stat amdgpu_job_timedout(struct drm_sched_job *s_job)
 	}
 
 	/*
+	 * The last GPU recovery of this reset domain failed. Do not try another
+	 * reset from a job timeout: it would run against the failed device, and
+	 * the reset would force-complete the job, whose fence TTM and the VM
+	 * code then treat as done. Leave the job pending, as with
+	 * amdgpu.gpu_recovery=0. A recovery started through debugfs still runs.
+	 */
+	if (atomic_read(&adev->reset_domain->reset_res)) {
+		dev_err_ratelimited(adev->dev,
+				    "ring %s timeout after a failed GPU recovery, not resetting\n",
+				    s_job->sched->name);
+		goto exit;
+	}
+
+	/*
 	 * Do the coredump immediately after a job timeout to get a very
 	 * close dump/snapshot/representation of GPU's current error status
 	 * Skip it for SRIOV, since VF FLR will be triggered by host driver
@@ -438,6 +452,15 @@ static struct dma_fence *amdgpu_job_run(struct drm_sched_job *sched_job)
 	if (job->generation != amdgpu_vm_generation(adev, job->vm) ||
 	    (job->job_run_counter && job->gang_submit))
 		dma_fence_set_error(finished, -ECANCELED);
+
+	/*
+	 * The last GPU recovery of this reset domain failed: do not run user
+	 * command submissions on the device. Kernel jobs (buffer moves, clears,
+	 * page table updates) still run, because TTM and the VM code do not
+	 * check the error of their fences.
+	 */
+	if (job->user_submission && atomic_read(&adev->reset_domain->reset_res))
+		dma_fence_set_error(finished, -ENODEV);
 
 	if (finished->error < 0) {
 		dev_dbg(adev->dev, "Skip scheduling IBs in ring(%s)",
