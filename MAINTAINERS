@@ -20570,8 +20570,12 @@ F:	drivers/regulator/tps65219-regulator.c
 F:	drivers/regulator/tps65910-regulator.c
 F:	drivers/regulator/twl-regulator.c
 F:	drivers/regulator/twl6030-regulator.c
+F:	drivers/soc/ti/pm33xx.c
+F:	drivers/soc/ti/wkup_m3_ipc.c
 F:	include/linux/platform_data/i2c-omap.h
+F:	include/linux/platform_data/pm33xx.h
 F:	include/linux/platform_data/ti-sysc.h
+F:	include/linux/wkup_m3_ipc.h
 
 OMFS FILESYSTEM
 M:	Bob Copeland <me@bobcopeland.com>
