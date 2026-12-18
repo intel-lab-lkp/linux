@@ -3,6 +3,11 @@
 config NVME_KEYRING
        tristate
        select KEYS
+       select NVME_KEYTYPE_PSK if NVME_TCP_TLS || NVME_TARGET_TCP_TLS
+
+config NVME_KEYTYPE_PSK
+       tristate
+       select KEYS
 
 config NVME_AUTH
 	tristate
