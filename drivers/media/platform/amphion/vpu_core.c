@@ -195,7 +195,8 @@ static void vpu_core_update_state(struct vpu_core *core)
 	}
 }
 
-static struct vpu_core *vpu_core_find_proper_by_type(struct vpu_dev *vpu, u32 type)
+static struct vpu_core *vpu_core_find_proper_by_type(struct vpu_dev *vpu, u32 type,
+						    bool recover_hung)
 {
 	struct vpu_core *core = NULL;
 	int request_count = INT_MAX;
@@ -209,6 +210,11 @@ static struct vpu_core *vpu_core_find_proper_by_type(struct vpu_dev *vpu, u32 ty
 		if (c->type != type)
 			continue;
 		mutex_lock(&c->lock);
+		if ((c->state == VPU_CORE_HANG) != recover_hung ||
+		    (recover_hung && c->request_count)) {
+			mutex_unlock(&c->lock);
+			continue;
+		}
 		if (pm_runtime_resume_and_get(c->dev)) {
 			mutex_unlock(&c->lock);
 			continue;
@@ -370,16 +376,16 @@ void vpu_inst_put(struct vpu_inst *inst)
 	}
 }
 
-struct vpu_core *vpu_request_core(struct vpu_dev *vpu, enum vpu_core_type type)
+static struct vpu_core *vpu_request_core_by_type(struct vpu_dev *vpu,
+						enum vpu_core_type type,
+						bool recover_hung)
 {
-	struct vpu_core *core = NULL;
+	struct vpu_core *core;
 	int ret;
 
-	mutex_lock(&vpu->lock);
-
-	core = vpu_core_find_proper_by_type(vpu, type);
+	core = vpu_core_find_proper_by_type(vpu, type, recover_hung);
 	if (!core)
-		goto exit;
+		return NULL;
 
 	mutex_lock(&core->lock);
 
@@ -391,15 +397,28 @@ struct vpu_core *vpu_request_core(struct vpu_dev *vpu, enum vpu_core_type type)
 		if (ret) {
 			pm_runtime_put_sync(core->dev);
 			mutex_unlock(&core->lock);
-			core = NULL;
-			goto exit;
+			return NULL;
 		}
 	}
 
 	core->request_count++;
 
 	mutex_unlock(&core->lock);
-exit:
+
+	return core;
+}
+
+struct vpu_core *vpu_request_core(struct vpu_dev *vpu, enum vpu_core_type type)
+{
+	struct vpu_core *core;
+
+	mutex_lock(&vpu->lock);
+
+	core = vpu_request_core_by_type(vpu, type, false);
+	/* An idle hung core may be usable again after power loss. */
+	if (!core)
+		core = vpu_request_core_by_type(vpu, type, true);
+
 	mutex_unlock(&vpu->lock);
 
 	return core;
