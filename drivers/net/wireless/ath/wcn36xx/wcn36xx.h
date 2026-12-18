@@ -185,6 +185,7 @@ struct wcn36xx_sta {
 	struct wcn36xx_vif *vif;
 	u16 aid;
 	u16 tid;
+	u16 rx_ba_tids;
 	u8 sta_index;
 	u8 dpu_desc_index;
 	u8 ucast_dpu_sign;

@@ -564,6 +564,18 @@ static int wcn36xx_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
 						       sta->addr,
 						       true);
 				wcn36xx_smd_config_sta(wcn, vif, sta);
+
+				/*
+				 * Reconfiguring the STA drops RX BA sessions
+				 * in firmware. The AP may set one up before
+				 * the pairwise key is installed (seen on
+				 * 5 GHz), leaving the peer sending A-MPDUs
+				 * that are never block-acked. Tear the
+				 * sessions down so the AP sets up new ones.
+				 */
+				if (sta_priv->rx_ba_tids)
+					ieee80211_stop_rx_ba_session(vif, sta_priv->rx_ba_tids,
+								     sta->addr);
 			}
 
 			wcn36xx_smd_set_stakey(wcn,
@@ -1202,8 +1214,10 @@ static int wcn36xx_ampdu_action(struct ieee80211_hw *hw,
 			goto out;
 		}
 		wcn36xx_smd_add_ba(wcn, session);
+		sta_priv->rx_ba_tids |= BIT(tid);
 		break;
 	case IEEE80211_AMPDU_RX_STOP:
+		sta_priv->rx_ba_tids &= ~BIT(tid);
 		wcn36xx_smd_del_ba(wcn, tid, 0, get_sta_index(vif, sta_priv));
 		break;
 	case IEEE80211_AMPDU_TX_START:
