@@ -454,12 +454,12 @@ static void tegra_machine_node_release(void *of_node)
 }
 
 static struct device_node *
-tegra_machine_parse_phandle(struct device *dev, const char *name)
+tegra_machine_parse_phandle(struct device *dev, const char *name, int index)
 {
 	struct device_node *np;
 	int err;
 
-	np = of_parse_phandle(dev->of_node, name, 0);
+	np = of_parse_phandle(dev->of_node, name, index);
 	if (!np) {
 		dev_err(dev, "Property '%s' missing or invalid\n", name);
 		return ERR_PTR(-EINVAL);
@@ -572,23 +572,26 @@ static int tegra_asoc_machine_probe(struct platform_device *pdev)
 		if (err)
 			return err;
 
-		np_ac97 = tegra_machine_parse_phandle(dev, "nvidia,ac97-controller");
+		np_ac97 = tegra_machine_parse_phandle(dev, "nvidia,ac97-controller", 0);
 		if (IS_ERR(np_ac97))
 			return PTR_ERR(np_ac97);
 
 		card->dai_link->cpus->of_node = np_ac97;
 		card->dai_link->platforms->of_node = np_ac97;
 	} else {
-		np_codec = tegra_machine_parse_phandle(dev, "nvidia,audio-codec");
-		if (IS_ERR(np_codec))
-			return PTR_ERR(np_codec);
+		for (int i = 0; i < card->dai_link->num_codecs; i++) {
+			np_codec = tegra_machine_parse_phandle(dev, "nvidia,audio-codec", i);
+			if (IS_ERR(np_codec))
+				return PTR_ERR(np_codec);
 
-		np_i2s = tegra_machine_parse_phandle(dev, "nvidia,i2s-controller");
+			card->dai_link->codecs[i].of_node = np_codec;
+		}
+
+		np_i2s = tegra_machine_parse_phandle(dev, "nvidia,i2s-controller", 0);
 		if (IS_ERR(np_i2s))
 			return PTR_ERR(np_i2s);
 
 		card->dai_link->cpus->of_node = np_i2s;
-		card->dai_link->codecs->of_node = np_codec;
 		card->dai_link->platforms->of_node = np_i2s;
 	}
 
