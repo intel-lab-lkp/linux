@@ -4,7 +4,8 @@
 
 CFLAGS += -O2 -Wall -pthread $(KHDR_INCLUDES)
 
-TEST_GEN_PROGS := pipe_bench pipe_fault pipe_fuse pipe_integrity pipe_splice_users
+TEST_GEN_PROGS := pipe_bench pipe_fault pipe_fuse pipe_integrity
+TEST_GEN_PROGS += pipe_splice_users pipe_user_limits
 LOCAL_HDRS += pipe_util.h
 LOCAL_HDRS += fuse_stall.h
 
