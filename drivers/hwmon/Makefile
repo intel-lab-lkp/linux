@@ -5,6 +5,7 @@
 
 obj-$(CONFIG_HWMON)		+= hwmon.o
 hwmon-y				:= hwmon_core.o
+hwmon-$(CONFIG_HWMON_IIO)	+= hwmon_iio.o
 obj-$(CONFIG_HWMON_VID)		+= hwmon-vid.o
 
 # ACPI drivers

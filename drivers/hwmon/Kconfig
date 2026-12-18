@@ -28,6 +28,18 @@ if HWMON
 config HWMON_VID
 	tristate
 
+config HWMON_IIO
+	bool "Hardware Monitoring IIO support"
+	depends on IIO=y || IIO=HWMON
+	select IIO_BUFFER
+	select IIO_TRIGGERED_BUFFER
+	help
+	  Say Y here to enable support for registering hardware monitoring
+	  devices that set HWMON_C_REGISTER_IIO with the Industrial I/O (IIO)
+	  subsystem. This exposes supported hwmon sensors (temperature, voltage,
+	  current, power, energy, and humidity), thresholds, events, and
+	  triggered buffers through the standard IIO interface.
+
 config HWMON_DEBUG_CHIP
 	bool "Hardware Monitoring Chip debugging messages"
 	help

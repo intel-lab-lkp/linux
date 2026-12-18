@@ -93,17 +93,19 @@ implemented in the driver, or debugfs functions, hwmon_lock() and hwmon_unlock()
 can be used to ensure that calls to those functions are serialized. Those
 functions also support guard() and scoped_guard() variants.
 
-Drivers can call hwmon_notify_event() to notify userspace and the thermal
-subsystem when a hardware monitoring event (such as an alarm or a fault
-condition) occurs or clears. The parameters are the hwmon device, the sensor
-type, the attribute identifier associated with the event (such as
-hwmon_temp_max_alarm or hwmon_fan_fault), and the sensor channel number.
-hwmon_notify_event() generates a sysfs event (calling sysfs_notify()) and a
-udev event with the attribute name passed in the NAME environment property
-(e.g., "NAME=temp1_max_alarm"). If the event is for a temperature sensor and
-the sensor is attached to a thermal zone, it also notifies the thermal
-subsystem to update the thermal zone. hwmon_notify_event() returns 0 on
-success or a negative error code on failure.
+Drivers can call hwmon_notify_event() to notify userspace, the thermal
+subsystem, and the IIO subsystem when a hardware monitoring event (such as an
+alarm or a fault condition) occurs or clears. The parameters are the hwmon
+device, the sensor type, the attribute identifier associated with the event
+(such as hwmon_temp_max_alarm or hwmon_fan_fault), and the sensor channel
+number. hwmon_notify_event() generates a sysfs event (calling sysfs_notify())
+and a udev event with the attribute name passed in the NAME environment
+property (e.g., "NAME=temp1_max_alarm"). If the event is for a temperature
+sensor and the sensor is attached to a thermal zone, it also notifies the
+thermal subsystem to update the thermal zone. If the device registered with
+the IIO subsystem via HWMON_C_REGISTER_IIO, it also pushes the corresponding
+IIO threshold or fault event via iio_push_event(). hwmon_notify_event()
+returns 0 on success or a negative error code on failure.
 
 Using devm_hwmon_device_register_with_info()
 --------------------------------------------
@@ -343,6 +345,47 @@ Parameters:
 
 Return value:
 	0 on success, a negative error number otherwise.
+
+
+IIO subsystem registration (HWMON_C_REGISTER_IIO)
+-------------------------------------------------
+
+If ``CONFIG_HWMON_IIO`` is enabled and a driver sets ``HWMON_C_REGISTER_IIO``
+in its ``hwmon_chip`` channel configuration, the hwmon core automatically
+registers a corresponding IIO device attached to the parent device and cleans
+it up when the hwmon device is unregistered.
+
+Supported sensor types are mapped to IIO channel types as follows:
+
+======================== ====================== ==============================
+hwmon sensor type        IIO channel type       Units / scaling
+======================== ====================== ==============================
+hwmon_temp               IIO_TEMP               Processed (milli-degrees C)
+hwmon_in                 IIO_VOLTAGE            Processed (mV)
+hwmon_curr               IIO_CURRENT            Processed (mA)
+hwmon_humidity           IIO_HUMIDITYRELATIVE   Processed (milli-%RH)
+hwmon_power              IIO_POWER              Raw (uW) with scale 1/1000
+hwmon_energy / energy64  IIO_ENERGY             Raw (uJ) with scale 1/1000000
+======================== ====================== ==============================
+
+Additional supported features include:
+
+* Channel attributes: input (``processed`` / ``raw``), ``average``
+  (``mean_raw``), ``highest`` / ``lowest`` (``peak_raw`` / ``trough_raw``),
+  ``enable`` (``en``), ``temp*_offset`` (``calibbias``),
+  ``power*_average_interval`` (``integration_time`` in seconds), and
+  ``*_label`` (``read_label``).
+* Chip attributes: ``update_interval_us`` / ``update_interval``
+  (``sampling_frequency`` in Hz) and ``samples`` / per-type ``*_samples``
+  (``oversampling_ratio``).
+* Events and thresholds: rising (``max`` / ``crit`` / ``emergency`` / ``cap`` /
+  ``average_max``) and falling (``min`` / ``lcrit`` / ``lemergency`` /
+  ``average_min``) thresholds with hysteresis converted between absolute hwmon
+  values and relative IIO deltas (except ``power*_cap_hyst``, which is already
+  relative), plus alarm and fault event delivery via ``hwmon_notify_event()``.
+* Triggered buffers: when at least one channel provides an input or average
+  value, a triggered buffer with a software timestamp channel is registered
+  automatically.
 
 
 Driver-provided sysfs attributes

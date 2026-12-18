@@ -39,6 +39,7 @@ enum hwmon_chip_attributes {
 	hwmon_chip_curr_reset_history,
 	hwmon_chip_power_reset_history,
 	hwmon_chip_register_tz,
+	hwmon_chip_register_iio,
 	hwmon_chip_update_interval,
 	hwmon_chip_update_interval_us,
 	hwmon_chip_alarms,
@@ -56,6 +57,7 @@ enum hwmon_chip_attributes {
 #define HWMON_C_CURR_RESET_HISTORY	BIT(hwmon_chip_curr_reset_history)
 #define HWMON_C_POWER_RESET_HISTORY	BIT(hwmon_chip_power_reset_history)
 #define HWMON_C_REGISTER_TZ		BIT(hwmon_chip_register_tz)
+#define HWMON_C_REGISTER_IIO		BIT(hwmon_chip_register_iio)
 #define HWMON_C_UPDATE_INTERVAL		BIT(hwmon_chip_update_interval)
 #define HWMON_C_UPDATE_INTERVAL_US	BIT(hwmon_chip_update_interval_us)
 #define HWMON_C_ALARMS			BIT(hwmon_chip_alarms)

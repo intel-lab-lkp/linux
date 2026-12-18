@@ -27,25 +27,13 @@
 #include <linux/string.h>
 #include <linux/thermal.h>
 
+#include "hwmon.h"
+
 #define CREATE_TRACE_POINTS
 #include <trace/events/hwmon.h>
 
 #define HWMON_ID_PREFIX "hwmon"
 #define HWMON_ID_FORMAT HWMON_ID_PREFIX "%d"
-
-struct hwmon_device {
-	const char *name;
-	const char *label;
-	struct device dev;
-	const struct hwmon_chip_info *chip;
-	struct lock_class_key lock_key;
-	struct mutex lock;
-	struct list_head tzdata;
-	struct attribute_group group;
-	const struct attribute_group **groups;
-};
-
-#define to_hwmon_device(d) container_of(d, struct hwmon_device, dev)
 
 #define MAX_SYSFS_ATTR_NAME_LENGTH	32
 
@@ -151,10 +139,10 @@ static const struct class hwmon_class = {
 
 static DEFINE_IDA(hwmon_ida);
 
-static umode_t hwmon_is_visible(const struct hwmon_ops *ops,
-				const void *drvdata,
-				enum hwmon_sensor_types type,
-				u32 attr, int channel)
+umode_t hwmon_is_visible(const struct hwmon_ops *ops,
+			 const void *drvdata,
+			 enum hwmon_sensor_types type,
+			 u32 attr, int channel)
 {
 	if (ops->visible)
 		return ops->visible;
@@ -331,7 +319,7 @@ static bool hwmon_has_chip_config(const struct hwmon_chip_info *chip, u32 flag)
 	return false;
 }
 
-static int hwmon_attr_base(enum hwmon_sensor_types type)
+int hwmon_attr_base(enum hwmon_sensor_types type)
 {
 	if (type == hwmon_in || type == hwmon_intrusion)
 		return 0;
@@ -835,6 +823,8 @@ int hwmon_notify_event(struct device *dev, enum hwmon_sensor_types type,
 	if (type == hwmon_temp)
 		hwmon_thermal_notify(dev, channel);
 
+	hwmon_iio_notify(dev, type, attr, channel);
+
 	return 0;
 }
 EXPORT_SYMBOL_GPL(hwmon_notify_event);
@@ -1042,6 +1032,13 @@ __hwmon_device_register(struct device *dev, const char *name, void *drvdata,
 		}
 		if (hwmon_has_chip_config(chip, HWMON_C_PEC)) {
 			err = hwmon_pec_register(hdev);
+			if (err) {
+				device_unregister(hdev);
+				goto ida_remove;
+			}
+		}
+		if (hwmon_has_chip_config(chip, HWMON_C_REGISTER_IIO)) {
+			err = hwmon_iio_register(hdev);
 			if (err) {
 				device_unregister(hdev);
 				goto ida_remove;
