@@ -1140,6 +1140,19 @@ static bool anon_pipe_no_readers(const struct pipe_inode_info *pipe,
 	return true;
 }
 
+static inline void anon_pipe_buf_init(struct pipe_buffer *buf, struct file *filp,
+				      struct page *page, size_t len)
+{
+	buf->page = page;
+	buf->ops = &anon_pipe_buf_ops;
+	buf->offset = 0;
+	if (is_packetized(filp))
+		buf->flags = PIPE_BUF_FLAG_PACKET;
+	else
+		buf->flags = PIPE_BUF_FLAG_CAN_MERGE;
+	buf->len = len;
+}
+
 static ssize_t
 anon_pipe_write(struct kiocb *iocb, struct iov_iter *from)
 {
@@ -1216,7 +1229,6 @@ anon_pipe_write(struct kiocb *iocb, struct iov_iter *from)
 	for (;;) {
 		head = pipe->head;
 		if (!pipe_full(head, pipe->tail, pipe->max_usage)) {
-			struct pipe_buffer *buf;
 			struct page *page;
 			size_t len;
 			int copied;
@@ -1239,16 +1251,7 @@ anon_pipe_write(struct kiocb *iocb, struct iov_iter *from)
 
 			pipe->head = head + 1;
 			/* Insert it into the buffer array */
-			buf = pipe_buf(pipe, head);
-			buf->page = page;
-			buf->ops = &anon_pipe_buf_ops;
-			buf->offset = 0;
-			if (is_packetized(filp))
-				buf->flags = PIPE_BUF_FLAG_PACKET;
-			else
-				buf->flags = PIPE_BUF_FLAG_CAN_MERGE;
-
-			buf->len = copied;
+			anon_pipe_buf_init(pipe_buf(pipe, head), filp, page, copied);
 			ret += copied;
 
 			if (!iov_iter_count(from))
