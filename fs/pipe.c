@@ -140,7 +140,7 @@ static bool anon_pipe_prealloc_push(struct anon_pipe_prealloc *prealloc,
  */
 static void anon_pipe_prefill_and_lock(struct pipe_inode_info *pipe, size_t total_len)
 {
-	struct page *pages[PIPE_PREALLOC_MAX];
+	struct page *pages[PIPE_PREALLOC_MAX] __uninitialized;
 	unsigned int want, have, need, n = 0;
 
 	want = min_t(unsigned int, DIV_ROUND_UP(total_len, PAGE_SIZE),
@@ -180,7 +180,7 @@ static void anon_pipe_prefill_and_lock(struct pipe_inode_info *pipe, size_t tota
  */
 static void anon_pipe_trim_and_unlock(struct pipe_inode_info *pipe)
 {
-	struct page *excess[PIPE_PREALLOC_MAX];
+	struct page *excess[PIPE_PREALLOC_MAX] __uninitialized;
 	unsigned int nexcess = 0;
 
 	while (pipe->prealloc.count > PIPE_PREALLOC_KEEP)
