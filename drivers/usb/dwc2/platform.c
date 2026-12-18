@@ -104,6 +104,15 @@ static bool dwc2_in_power_down(struct dwc2_hsotg *hsotg)
 		(PCGCTL_RSTPDWNMODULE | PCGCTL_PWRCLMP));
 }
 
+static void dwc2_resume_mode(struct dwc2_hsotg *hsotg)
+{
+	if (!hsotg->role_sw)
+		/* Need to restore FORCEDEVMODE/FORCEHOSTMODE */
+		dwc2_force_dr_mode(hsotg);
+	else
+		dwc2_drd_resume(hsotg);
+}
+
 static int __dwc2_lowlevel_hw_enable(struct dwc2_hsotg *hsotg)
 {
 	struct platform_device *pdev = to_platform_device(hsotg->dev);
@@ -169,9 +178,24 @@ int dwc2_lowlevel_hw_enable(struct dwc2_hsotg *hsotg)
 {
 	int ret = __dwc2_lowlevel_hw_enable(hsotg);
 
-	if (ret == 0)
-		hsotg->ll_hw_enabled = true;
-	return ret;
+	if (ret)
+		return ret;
+
+	hsotg->ll_hw_enabled = true;
+
+	/* dr_mode is not known yet when called from probe. */
+	if (hsotg->dr_mode == USB_DR_MODE_PERIPHERAL &&
+	    !dwc2_in_power_down(hsotg)) {
+		/*
+		 * Gadget code manages low-level hardware on its own. Restore
+		 * the mode and role switch session after register loss while
+		 * it was disabled.
+		 */
+		guard(mutex)(&hsotg->role_sw_lock);
+		dwc2_resume_mode(hsotg);
+	}
+
+	return 0;
 }
 
 static int __dwc2_lowlevel_hw_disable(struct dwc2_hsotg *hsotg)
@@ -793,12 +817,7 @@ static int __maybe_unused dwc2_resume(struct device *dev)
 		spin_unlock_irqrestore(&dwc2->lock, flags);
 	}
 
-	if (!dwc2->role_sw) {
-		/* Need to restore FORCEDEVMODE/FORCEHOSTMODE */
-		dwc2_force_dr_mode(dwc2);
-	} else {
-		dwc2_drd_resume(dwc2);
-	}
+	dwc2_resume_mode(dwc2);
 
 	/*
 	 * During suspend it's possible that the power domain for the
