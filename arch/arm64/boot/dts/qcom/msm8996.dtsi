@@ -751,7 +751,7 @@
 			reg = <0x00068000 0x6000>;
 		};
 
-		qfprom@74000 {
+		qfprom: qfprom@74000 {
 			compatible = "qcom,msm8996-qfprom", "qcom,qfprom";
 			reg = <0x00074000 0x8ff>;
 			#address-cells = <1>;

@@ -312,6 +312,10 @@
 	};
 };
 
+&gpu {
+	nvmem-cells = <&gpu_speed_bin>;
+};
+
 &gpu_opp_table {
 	/*
 	 * Unlike CPU opp tables, the GPU driver does not shift speed bins.
@@ -343,4 +347,11 @@
 
 &kryocc {
 	compatible = "qcom,msm8996pro-apcc", "qcom,msm8996-apcc";
+};
+
+&qfprom {
+	gpu_speed_bin: gpu-speed-bin@13f {
+		reg = <0x13f 0x1>;
+		bits = <4 2>;
+	};
 };
