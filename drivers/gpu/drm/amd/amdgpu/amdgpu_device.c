@@ -5841,6 +5841,25 @@ static void amdgpu_device_clear_asic_reset_res(struct list_head *device_list,
 	}
 }
 
+/*
+ * dm_suspend() takes dc_lock for a GPU reset and dm_resume() releases it. A
+ * recovery can end without dm_resume(): a failed recovery that returns before
+ * it, or a failed slot reset in the PCI error recovery. The next recovery and
+ * every display commit on the device would then block on dc_lock. Release it.
+ * Does nothing when dm_resume() has released it.
+ */
+static void amdgpu_device_display_reset_failed(struct list_head *device_list)
+{
+#if defined(CONFIG_DRM_AMD_DC)
+	struct amdgpu_device *tmp_adev = NULL;
+
+	list_for_each_entry(tmp_adev, device_list, reset_list) {
+		if (tmp_adev->dc_enabled)
+			amdgpu_dm_reset_failed(tmp_adev);
+	}
+#endif
+}
+
 static void amdgpu_device_gpu_resume(struct amdgpu_device *adev,
 			      struct list_head *device_list,
 			      bool   need_emergency_restart)
@@ -5985,6 +6004,7 @@ post_resume:
 reset_unlock:
 	if (r)
 		amdgpu_device_clear_asic_reset_res(&device_list, reset_context);
+	amdgpu_device_display_reset_failed(&device_list);
 	amdgpu_device_recovery_put_reset_lock(adev, &device_list);
 	amdgpu_ras_post_reset(adev, &device_list);
 end_reset:
@@ -6543,6 +6563,7 @@ out:
 			list_for_each_entry(tmp_adev, &device_list, reset_list)
 				amdgpu_device_unset_mp1_state(tmp_adev);
 		}
+		amdgpu_device_display_reset_failed(&device_list);
 		amdgpu_device_recovery_put_reset_lock(adev, &device_list);
 		adev->pcie_reset_ctx.reset_prepared = false;
 	}

@@ -1063,6 +1063,12 @@ static void amdgpu_dm_fini(struct amdgpu_device *adev)
 
 	amdgpu_dm_irq_fini(adev);
 
+	/* Normally released by dm_resume(); see also dm_sw_fini() */
+	if (adev->dm.cached_dc_state) {
+		dc_state_release(adev->dm.cached_dc_state);
+		adev->dm.cached_dc_state = NULL;
+	}
+
 	/* DC Destroy TODO: Replace destroy DAL */
 	if (adev->dm.dc)
 		dc_destroy(&adev->dm.dc);
@@ -1224,6 +1230,16 @@ STATIC_IFN_KUNIT int dm_sw_fini(struct amdgpu_ip_block *ip_block)
 {
 	struct amdgpu_device *adev = ip_block->adev;
 	struct dal_allocation *da;
+
+	/*
+	 * Saved by a GPU reset that failed before dm_resume(). hw_fini, and
+	 * with it amdgpu_dm_fini(), is skipped for a block left suspended, so
+	 * the state is still here and DC was not destroyed.
+	 */
+	if (adev->dm.cached_dc_state) {
+		dc_state_release(adev->dm.cached_dc_state);
+		adev->dm.cached_dc_state = NULL;
+	}
 
 	list_for_each_entry(da, &adev->dm.da_list, list) {
 		if (adev->dm.bb_from_dmub == (void *) da->cpu_ptr) {
@@ -1730,6 +1746,7 @@ static int dm_suspend(struct amdgpu_ip_block *ip_block)
 	struct amdgpu_display_manager *dm = &adev->dm;
 
 	if (amdgpu_in_reset(adev)) {
+		bool saved_now = false;
 		enum dc_status res;
 
 		/* Quiesce ISM workers before taking dc_lock (workers take
@@ -1742,21 +1759,40 @@ static int dm_suspend(struct amdgpu_ip_block *ip_block)
 		amdgpu_dm_ism_force_full_power(dm);
 		dc_allow_idle_optimizations(adev->dm.dc, false);
 
-		dm->cached_dc_state = dc_state_create_copy(dm->dc->current_state);
-		if (!dm->cached_dc_state) {
-			drm_err(adev_to_drm(adev),
-				"Failed to allocate cached DC state during suspend\n");
-			mutex_unlock(&dm->dc_lock);
-			return -ENOMEM;
+		/*
+		 * A failed GPU reset keeps the state saved here, and the
+		 * hardware state is left with no streams. Reuse the saved state
+		 * so that the next successful reset restores the displays.
+		 * Its interrupts were already disabled.
+		 */
+		if (dm->cached_dc_state && dm->dc->current_state->stream_count) {
+			dc_state_release(dm->cached_dc_state);
+			dm->cached_dc_state = NULL;
 		}
 
-		dm_gpureset_toggle_interrupts(adev, dm->cached_dc_state, false);
+		if (!dm->cached_dc_state) {
+			saved_now = true;
+			dm->cached_dc_state = dc_state_create_copy(dm->dc->current_state);
+			if (!dm->cached_dc_state) {
+				drm_err(adev_to_drm(adev),
+					"Failed to allocate cached DC state during suspend\n");
+				amdgpu_dm_ism_enable(dm);
+				mutex_unlock(&dm->dc_lock);
+				return -ENOMEM;
+			}
+
+			dm_gpureset_toggle_interrupts(adev, dm->cached_dc_state, false);
+		}
 
 		res = amdgpu_dm_commit_zero_streams(dm->dc);
 		if (res != DC_OK) {
 			drm_err(adev_to_drm(adev), "Failed to commit zero streams: %d\n", res);
-			dc_state_release(dm->cached_dc_state);
-			dm->cached_dc_state = NULL;
+			/* Keep a state saved by an earlier failed reset */
+			if (saved_now) {
+				dc_state_release(dm->cached_dc_state);
+				dm->cached_dc_state = NULL;
+			}
+			amdgpu_dm_ism_enable(dm);
 			mutex_unlock(&dm->dc_lock);
 			return -EINVAL;
 		}
@@ -1764,6 +1800,8 @@ static int dm_suspend(struct amdgpu_ip_block *ip_block)
 		amdgpu_dm_irq_suspend(adev);
 
 		amdgpu_dm_hpd_rx_irq_work_suspend(dm);
+
+		dm->dc_lock_held_for_reset = true;
 
 		return 0;
 	}
@@ -1801,6 +1839,43 @@ static int dm_suspend(struct amdgpu_ip_block *ip_block)
 	dc_dmub_srv_set_power_state(dm->dc->ctx->dmub_srv, DC_ACPI_CM_POWER_STATE_D3);
 
 	return 0;
+}
+
+/**
+ * amdgpu_dm_reset_failed - release dc_lock after a failed GPU reset
+ *
+ * @adev: amdgpu_device pointer
+ *
+ * dm_suspend() takes dc_lock and saves the DC state for a GPU reset.
+ * dm_resume() restores the state and releases dc_lock. If the reset fails
+ * before dm_resume() runs, dc_lock stays held, and the next GPU reset and
+ * every display commit on the device block on it.
+ *
+ * Release dc_lock without accessing the hardware. The saved DC state is kept:
+ * the next GPU reset reuses it in dm_suspend(), and when that reset succeeds,
+ * dm_resume() restores the displays. Until then the displays stay off.
+ *
+ * Called from the GPU recovery code before the reset domain is unlocked, on
+ * the thread that ran dm_suspend(). Does nothing when dm_suspend() did not
+ * take dc_lock for the reset, or when dm_resume() has already released it.
+ */
+void amdgpu_dm_reset_failed(struct amdgpu_device *adev)
+{
+	struct amdgpu_display_manager *dm = &adev->dm;
+
+	if (!dm->dc_lock_held_for_reset)
+		return;
+
+	lockdep_assert_held(&dm->dc_lock);
+
+	drm_warn(adev_to_drm(adev),
+		 "display not resumed after the GPU reset, releasing the display lock\n");
+
+	/* Undo amdgpu_dm_ism_disable() in dm_suspend(), as dm_resume() does */
+	amdgpu_dm_ism_enable(dm);
+
+	dm->dc_lock_held_for_reset = false;
+	mutex_unlock(&dm->dc_lock);
 }
 
 void amdgpu_dm_emulated_link_detect(struct dc_link *link)
@@ -2020,6 +2095,19 @@ static int dm_resume(struct amdgpu_ip_block *ip_block)
 	int i, r, j;
 	struct dc_commit_streams_params commit_params = {};
 
+	/*
+	 * In a GPU reset, dm_resume() can run without a completed dm_suspend()
+	 * for that reset: the unwind of a failed suspend calls it before the
+	 * ASIC reset when the display was left suspended by an earlier failed
+	 * reset. dc_lock is not held and nothing was saved, so there is nothing
+	 * to restore yet. Return an error, so that the block is not marked as
+	 * resumed and the next successful reset suspends and restores it.
+	 */
+	if (amdgpu_in_reset(adev) && !dm->dc_lock_held_for_reset) {
+		drm_warn(ddev, "display not suspended for this GPU reset, not resuming it\n");
+		return -EINVAL;
+	}
+
 	if (dm->dc->caps.ips_support) {
 		if (!amdgpu_in_reset(adev))
 			mutex_lock(&dm->dc_lock);
@@ -2057,8 +2145,9 @@ static int dm_resume(struct amdgpu_ip_block *ip_block)
 		r = dm_dmub_hw_init(adev);
 		if (r) {
 			drm_err(adev_to_drm(adev), "DMUB interface failed to initialize: status=%d\n", r);
-			dc_state_release(dm->cached_dc_state);
-			dm->cached_dc_state = NULL;
+			/* Keep the saved state for the next reset, see dm_suspend() */
+			amdgpu_dm_ism_enable(dm);
+			dm->dc_lock_held_for_reset = false;
 			mutex_unlock(&dm->dc_lock);
 			return r;
 		}
@@ -2097,6 +2186,7 @@ static int dm_resume(struct amdgpu_ip_block *ip_block)
 
 		amdgpu_dm_irq_resume_late(adev);
 
+		dm->dc_lock_held_for_reset = false;
 		mutex_unlock(&dm->dc_lock);
 
 		/* set the backlight after a reset */
@@ -2107,6 +2197,15 @@ static int dm_resume(struct amdgpu_ip_block *ip_block)
 
 		return 0;
 	}
+	/*
+	 * A state saved by a failed GPU reset is stale after a full resume,
+	 * which restores the displays from the atomic state.
+	 */
+	if (dm->cached_dc_state) {
+		dc_state_release(dm->cached_dc_state);
+		dm->cached_dc_state = NULL;
+	}
+
 	/* Recreate dc_state - DC invalidates it when setting power state to S3. */
 	dc_state_release(dm_state->context);
 	dm_state->context = dc_state_create(dm->dc, NULL);
@@ -4883,6 +4982,34 @@ STATIC_IFN_KUNIT void amdgpu_dm_mod_power_setup_streams(struct drm_atomic_commit
 }
 EXPORT_IF_KUNIT(amdgpu_dm_mod_power_setup_streams);
 
+/*
+ * A failed GPU reset keeps the saved DC state for the next reset (see
+ * dm_suspend()). A modeset since then makes it stale: release it, so that the
+ * next reset saves the current state instead. Called with dc_lock held, in the
+ * same critical section as the commit, so that a reset which saves the state
+ * and fails cannot run between the two.
+ */
+static void amdgpu_dm_release_stale_dc_state(struct amdgpu_display_manager *dm,
+					     struct drm_atomic_commit *state)
+{
+	struct drm_crtc_state *new_crtc_state;
+	struct drm_crtc *crtc;
+	int i;
+
+	lockdep_assert_held(&dm->dc_lock);
+
+	if (!dm->cached_dc_state)
+		return;
+
+	for_each_new_crtc_in_state(state, crtc, new_crtc_state, i) {
+		if (drm_atomic_crtc_needs_modeset(new_crtc_state)) {
+			dc_state_release(dm->cached_dc_state);
+			dm->cached_dc_state = NULL;
+			return;
+		}
+	}
+}
+
 static void amdgpu_dm_commit_streams(struct drm_atomic_commit *state,
 					struct dc_state *dc_state)
 {
@@ -5046,6 +5173,7 @@ static void amdgpu_dm_commit_streams(struct drm_atomic_commit *state,
 
 	dm_enable_per_frame_crtc_master_sync(dc_state);
 	mutex_lock(&dm->dc_lock);
+	amdgpu_dm_release_stale_dc_state(dm, state);
 	dc_exit_ips_for_hw_access(dm->dc);
 	WARN_ON(!dc_commit_streams(dm->dc, &params));
 

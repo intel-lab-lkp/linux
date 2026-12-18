@@ -664,6 +664,15 @@ struct amdgpu_display_manager {
 	struct drm_atomic_commit *cached_state;
 	struct dc_state *cached_dc_state;
 
+	/**
+	 * @dc_lock_held_for_reset:
+	 *
+	 * Set by dm_suspend() when it returns with @dc_lock held for a GPU
+	 * reset, cleared by dm_resume() or amdgpu_dm_reset_failed() before
+	 * they release @dc_lock.
+	 */
+	bool dc_lock_held_for_reset;
+
 	struct dm_compressor_info compressor;
 
 	const struct firmware *fw_dmcu;
@@ -1180,6 +1189,8 @@ struct dm_connector_state {
 #include "amdgpu_dm_connector.h"
 
 void amdgpu_dm_trigger_timing_sync(struct drm_device *dev);
+
+void amdgpu_dm_reset_failed(struct amdgpu_device *adev);
 
 /* 3D LUT max size is 17x17x17 (4913 entries) */
 #define MAX_COLOR_3DLUT_SIZE 17
