@@ -454,7 +454,6 @@ static inline void ioc3_tx(struct net_device *dev)
 	struct sk_buff *skb;
 	u32 etcir;
 
-	spin_lock(&ip->ioc3_lock);
 	etcir = readl(&regs->etcir);
 
 	tx_entry = (etcir >> 7) & TX_RING_MASK;
@@ -483,7 +482,6 @@ static inline void ioc3_tx(struct net_device *dev)
 		netif_wake_queue(dev);
 
 	ip->tx_ci = o_entry;
-	spin_unlock(&ip->ioc3_lock);
 }
 
 /* Deal with fatal IOC3 errors.  This condition might be caused by a hard or
@@ -495,8 +493,6 @@ static inline void ioc3_tx(struct net_device *dev)
 static void ioc3_error(struct net_device *dev, u32 eisr)
 {
 	struct ioc3_private *ip = netdev_priv(dev);
-
-	spin_lock(&ip->ioc3_lock);
 
 	if (eisr & EISR_RXOFLO)
 		net_err_ratelimited("%s: RX overflow.\n", dev->name);
@@ -514,10 +510,8 @@ static void ioc3_error(struct net_device *dev, u32 eisr)
 	ioc3_stop(ip);
 
 	/* ioc3_close() frees the rings once no handler can run */
-	if (!netif_running(dev)) {
-		spin_unlock(&ip->ioc3_lock);
+	if (!netif_running(dev))
 		return;
-	}
 
 	ioc3_free_rx_bufs(ip);
 	ioc3_clean_tx_ring(ip);
@@ -526,15 +520,12 @@ static void ioc3_error(struct net_device *dev, u32 eisr)
 	if (ioc3_alloc_rx_bufs(dev)) {
 		netdev_err(dev, "%s: rx buffer allocation failed\n", __func__);
 		netif_stop_queue(dev);
-		spin_unlock(&ip->ioc3_lock);
 		return;
 	}
 	ioc3_start(ip);
 	ioc3_mii_init(ip);
 
 	netif_wake_queue(dev);
-
-	spin_unlock(&ip->ioc3_lock);
 }
 
 /* The interrupt handler does all of the Rx thread work and cleans up
@@ -546,6 +537,8 @@ static irqreturn_t ioc3_interrupt(int irq, void *dev_id)
 	struct ioc3_ethregs *regs = ip->regs;
 	u32 eisr;
 
+	spin_lock(&ip->ioc3_lock);
+
 	eisr = readl(&regs->eisr);
 	writel(eisr, &regs->eisr);
 	readl(&regs->eisr);				/* Flush */
@@ -554,13 +547,15 @@ static irqreturn_t ioc3_interrupt(int irq, void *dev_id)
 		    EISR_RXPARERR | EISR_TXBUFUFLO | EISR_TXMEMERR)) {
 		/* The reset freed the buffers these RX/TX events refer to */
 		ioc3_error(dev_id, eisr);
-		return IRQ_HANDLED;
+		goto out;
 	}
 	if (eisr & EISR_RXTIMERINT)
 		ioc3_rx(dev_id);
 	if (eisr & EISR_TXEXPLICIT)
 		ioc3_tx(dev_id);
 
+out:
+	spin_unlock(&ip->ioc3_lock);
 	return IRQ_HANDLED;
 }
 
