@@ -920,11 +920,11 @@ static int validate_dacl(struct smb_acl *pdacl, char *end_of_acl)
 	return 0;
 }
 
-static void parse_dacl(struct smb_acl *pdacl, char *end_of_acl,
-		       struct smb_sid *pownersid, struct smb_sid *pgrpsid,
-		       struct cifs_fattr *fattr, bool mode_from_special_sid)
+static int parse_dacl(struct smb_acl *pdacl, char *end_of_acl,
+		      struct smb_sid *pownersid, struct smb_sid *pgrpsid,
+		      struct cifs_fattr *fattr, bool mode_from_special_sid)
 {
-	int i;
+	int i, rc;
 	u16 num_aces = 0;
 	int acl_size;
 	char *acl_base;
@@ -936,11 +936,12 @@ static void parse_dacl(struct smb_acl *pdacl, char *end_of_acl,
 		/* no DACL in the security descriptor, set
 		   all the permissions for user/group/other */
 		fattr->cf_mode |= 0777;
-		return;
+		return 0;
 	}
 
-	if (validate_dacl(pdacl, end_of_acl))
-		return;
+	rc = validate_dacl(pdacl, end_of_acl);
+	if (rc)
+		return rc;
 
 	cifs_dbg(NOISY, "DACL revision %d size %d num aces %d\n",
 		 le16_to_cpu(pdacl->revision), le16_to_cpu(pdacl->size),
@@ -960,7 +961,7 @@ static void parse_dacl(struct smb_acl *pdacl, char *end_of_acl,
 
 		ppace = kmalloc_objs(struct smb_ace *, num_aces);
 		if (!ppace)
-			return;
+			return -ENOMEM;
 
 		for (i = 0; i < num_aces; ++i) {
 			ppace[i] = (struct smb_ace *) (acl_base + acl_size);
@@ -1017,7 +1018,7 @@ static void parse_dacl(struct smb_acl *pdacl, char *end_of_acl,
 		kfree(ppace);
 	}
 
-	return;
+	return 0;
 }
 
 unsigned int setup_authusers_ACE(struct smb_ace *pntace)
@@ -1417,8 +1418,10 @@ static int parse_sec_desc(struct cifs_sb_info *cifs_sb,
 		}
 
 		dacl_ptr = (struct smb_acl *)((char *)pntsd + dacloffset);
-		parse_dacl(dacl_ptr, end_of_acl, owner_sid_ptr,
-			   group_sid_ptr, fattr, get_mode_from_special_sid);
+		rc = parse_dacl(dacl_ptr, end_of_acl, owner_sid_ptr,
+				group_sid_ptr, fattr, get_mode_from_special_sid);
+		if (rc)
+			return rc;
 	} else {
 		cifs_dbg(FYI, "no ACL\n"); /* BB grant all or default perms? */
 	}
