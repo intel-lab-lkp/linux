@@ -61,7 +61,7 @@ static inline void __write_pkey_reg(u64 pkey_reg)
 	unsigned int ecx = 0;
 	unsigned int edx = 0;
 
-	dprintf4("%s() changing %016llx to %016llx\n", __func__,
+	dprintf4("%s() changing %016" PRIx64 " to %016" PRIx64 "\n", __func__,
 			__read_pkey_reg(), pkey_reg);
 	asm volatile(".byte 0x0f,0x01,0xef\n\t"
 		     : : "a" (eax), "c" (ecx), "d" (edx));

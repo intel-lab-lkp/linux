@@ -5,6 +5,7 @@
 #include <string.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <inttypes.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include <signal.h>
@@ -22,7 +23,7 @@
 typedef __u8	u8;
 typedef __u16	u16;
 typedef __u32	u32;
-typedef __u64	u64;
+typedef uint64_t u64;
 
 #define PTR_ERR_ENOTSUP ((void *)-ENOTSUP)
 
@@ -144,8 +145,8 @@ static inline u64 _read_pkey_reg(int line)
 {
 	u64 pkey_reg = __read_pkey_reg();
 
-	dprintf4("read_pkey_reg(line=%d) pkey_reg: %016llx"
-			" shadow: %016llx\n",
+	dprintf4("read_pkey_reg(line=%d) pkey_reg: %016" PRIx64 ""
+			" shadow: %016" PRIx64 "\n",
 			line, pkey_reg, shadow_pkey_reg);
 	assert(pkey_reg == shadow_pkey_reg);
 
@@ -156,13 +157,13 @@ static inline u64 _read_pkey_reg(int line)
 
 static inline void write_pkey_reg(u64 pkey_reg)
 {
-	dprintf4("%s() changing %016llx to %016llx\n", __func__,
+	dprintf4("%s() changing %016" PRIx64 " to %016" PRIx64 "\n", __func__,
 			__read_pkey_reg(), pkey_reg);
 	/* will do the shadow check for us: */
 	read_pkey_reg();
 	__write_pkey_reg(pkey_reg);
 	shadow_pkey_reg = pkey_reg;
-	dprintf4("%s(%016llx) pkey_reg: %016llx\n", __func__,
+	dprintf4("%s(%016" PRIx64 ") pkey_reg: %016" PRIx64 "\n", __func__,
 			pkey_reg, __read_pkey_reg());
 }
 
