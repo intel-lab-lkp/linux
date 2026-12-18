@@ -3898,6 +3898,8 @@ void ice_deinit_pf(struct ice_pf *pf)
 	mutex_destroy(&pf->sw_mutex);
 	mutex_destroy(&pf->avail_q_mutex);
 	mutex_destroy(&pf->vfs.table_lock);
+	clear_bit(ICE_FLAG_FDIR_LOCK_INITED, pf->flags);
+	mutex_destroy(&pf->hw.fdir_fltr_lock);
 
 	if (pf->avail_txqs) {
 		bitmap_free(pf->avail_txqs);
@@ -4004,6 +4006,9 @@ int ice_init_pf(struct ice_pf *pf)
 	init_waitqueue_head(&pf->reset_wait_queue);
 
 	mutex_init(&pf->avail_q_mutex);
+
+	mutex_init(&hw->fdir_fltr_lock);
+	set_bit(ICE_FLAG_FDIR_LOCK_INITED, pf->flags);
 
 	mutex_init(&pf->vfs.table_lock);
 	hash_init(pf->vfs.table);
@@ -4500,8 +4505,6 @@ static int ice_init_fdir(struct ice_pf *pf)
 		goto err_vsi_open;
 	}
 
-	mutex_init(&pf->hw.fdir_fltr_lock);
-
 	err = ice_fdir_create_dflt_rules(pf);
 	if (err)
 		goto err_fdir_rule;
@@ -4533,8 +4536,6 @@ static void ice_deinit_fdir(struct ice_pf *pf)
 		pf->vsi[pf->ctrl_vsi_idx] = NULL;
 		pf->ctrl_vsi_idx = ICE_NO_VSI;
 	}
-
-	mutex_destroy(&(&pf->hw)->fdir_fltr_lock);
 }
 
 /**
@@ -4920,6 +4921,9 @@ static void ice_init_features(struct ice_pf *pf)
 
 static void ice_deinit_features(struct ice_pf *pf)
 {
+	/* In Safe Mode, ntuple filters added before the PF entered it are
+	 * freed by the caller after unregister_netdev(), together with ACL.
+	 */
 	if (ice_is_safe_mode(pf))
 		return;
 
@@ -5253,6 +5257,11 @@ err_tc_indir_block_register:
 	 * ice_init_acl() did not run.
 	 */
 	ice_deinit_acl(pf);
+	/* Free the FDir filters ice_deinit_features() skipped in Safe Mode
+	 * and any ntuple filter that ethtool (rtnl) managed to add before
+	 * unregister_netdev().
+	 */
+	ice_fdir_free_sw_fltrs(pf);
 err_register_netdev:
 	ice_devlink_destroy_pf_port(pf);
 err_devlink_create_pf_port:
@@ -5285,6 +5294,13 @@ void ice_unload(struct ice_pf *pf)
 	 * initialized. No-op if ice_init_acl() did not run.
 	 */
 	ice_deinit_acl(pf);
+	/* Free the FDir filters ice_deinit_features() skipped in Safe Mode
+	 * and any ntuple filter that ethtool (rtnl) managed to add before
+	 * unregister_netdev(). Skip if a failed devlink reinit already
+	 * destroyed the lock; the filter list was emptied before that.
+	 */
+	if (test_bit(ICE_FLAG_FDIR_LOCK_INITED, pf->flags))
+		ice_fdir_free_sw_fltrs(pf);
 	ice_devlink_destroy_pf_port(pf);
 	ice_decfg_netdev(vsi);
 }
@@ -5543,6 +5559,16 @@ static void ice_remove(struct pci_dev *pdev)
 
 	if (ice_is_recovery_mode(&pf->hw)) {
 		ice_service_task_stop(pf);
+		/* A PF that loaded normally may have entered recovery mode
+		 * since; free its plainly-allocated ACL state and SW ntuple
+		 * filter list. Only if ice_init_pf() ran and initialized
+		 * hw->fdir_fltr_lock; a PF that probed directly in recovery
+		 * mode skipped it and has neither.
+		 */
+		if (test_bit(ICE_FLAG_FDIR_LOCK_INITED, pf->flags)) {
+			ice_deinit_acl(pf);
+			ice_fdir_free_sw_fltrs(pf);
+		}
 		scoped_guard(devl, priv_to_devlink(pf)) {
 			ice_deinit_devlink(pf);
 		}

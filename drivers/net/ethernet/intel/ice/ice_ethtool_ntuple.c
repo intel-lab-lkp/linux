@@ -1773,8 +1773,33 @@ void ice_fdir_del_all_fltrs(struct ice_vsi *vsi)
 		ice_fdir_write_all_fltr(pf, f_rule, false);
 		ice_ntuple_update_cntrs(hw, f_rule, false);
 		list_del(&f_rule->fltr_node);
-		devm_kfree(ice_pf_to_dev(pf), f_rule);
+		kfree(f_rule);
 	}
+}
+
+/**
+ * ice_fdir_free_sw_fltrs - free SW list of ntuple filters without HW access
+ * @pf: PF structure
+ *
+ * Used on teardown when the regular FDir deinit is skipped (e.g. the PF
+ * entered Safe Mode after a failed package reload during rebuild).
+ *
+ * This function takes hw->fdir_fltr_lock itself; the caller must NOT
+ * already hold it.
+ */
+void ice_fdir_free_sw_fltrs(struct ice_pf *pf)
+{
+	struct ice_ntuple_fltr *f_rule, *tmp;
+	struct ice_hw *hw = &pf->hw;
+
+	mutex_lock(&hw->fdir_fltr_lock);
+	clear_bit(ICE_FLAG_FD_ENA, pf->flags);
+	list_for_each_entry_safe(f_rule, tmp, &hw->fdir_list_head, fltr_node) {
+		ice_ntuple_update_cntrs(hw, f_rule, false);
+		list_del(&f_rule->fltr_node);
+		kfree(f_rule);
+	}
+	mutex_unlock(&hw->fdir_fltr_lock);
 }
 
 /**
@@ -1879,7 +1904,7 @@ ice_ntuple_update_list_entry(struct ice_pf *pf, struct ice_ntuple_fltr *input,
 			 */
 			ice_fdir_do_rem_flow(pf, old_fltr->flow_type);
 		list_del(&old_fltr->fltr_node);
-		devm_kfree(ice_hw_to_dev(hw), old_fltr);
+		kfree(old_fltr);
 	}
 	if (!input)
 		return err;
@@ -2161,15 +2186,7 @@ int ice_add_ntuple_ethtool(struct ice_vsi *vsi, struct ethtool_rxnfc *cmd)
 	if (!test_bit(ICE_FLAG_FD_ENA, pf->flags))
 		return -EOPNOTSUPP;
 
-	/* return error if not an update and no available filters */
-	fltrs_needed = ice_get_open_tunnel_port(hw, &tunnel_port, TNL_ALL) ? 2 : 1;
-	if (!ice_fdir_find_fltr_by_idx(hw, fsp->location) &&
-	    ice_fdir_num_avail_fltr(hw, pf->vsi[vsi->idx]) < fltrs_needed) {
-		dev_err(dev, "Failed to add filter. The maximum number of flow director filters has been reached.\n");
-		return -ENOSPC;
-	}
-
-	input = devm_kzalloc_obj(dev, *input);
+	input = kzalloc_obj(*input);
 	if (!input)
 		return -ENOMEM;
 
@@ -2178,6 +2195,22 @@ int ice_add_ntuple_ethtool(struct ice_vsi *vsi, struct ethtool_rxnfc *cmd)
 		goto free_input;
 
 	mutex_lock(&hw->fdir_fltr_lock);
+	/* FDir may have been torn down since the unlocked check above */
+	if (!test_bit(ICE_FLAG_FD_ENA, pf->flags)) {
+		ret = -EOPNOTSUPP;
+		goto release_lock;
+	}
+
+	/* return error if not an update and no available filters */
+	fltrs_needed = ice_get_open_tunnel_port(hw, &tunnel_port, TNL_ALL) ?
+		       2 : 1;
+	if (!ice_fdir_find_fltr_by_idx(hw, fsp->location) &&
+	    ice_fdir_num_avail_fltr(hw, pf->vsi[vsi->idx]) < fltrs_needed) {
+		dev_err(dev, "Failed to add filter. The maximum number of flow director filters has been reached.\n");
+		ret = -ENOSPC;
+		goto release_lock;
+	}
+
 	if (ice_fdir_is_dup_fltr(hw, input)) {
 		ret = -EINVAL;
 		goto release_lock;
@@ -2217,7 +2250,7 @@ release_lock:
 	mutex_unlock(&hw->fdir_fltr_lock);
 free_input:
 	if (ret)
-		devm_kfree(dev, input);
+		kfree(input);
 
 	return ret;
 }
