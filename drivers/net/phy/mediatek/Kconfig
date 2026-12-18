@@ -24,11 +24,12 @@ config MEDIATEK_GE_PHY
 config MEDIATEK_FE_SOC_PHY
 	tristate "MediaTek SoC Fast Ethernet PHYs"
 	depends on SOC_MT7620 || COMPILE_TEST
+	select PHY_PACKAGE
 	help
-	  Support for MediaTek MT7628 built-in Fast Ethernet PHYs.
-	  This driver only sets an initialization bit required for the PHY
-	  to establish 100 Mbps links. All other PHY operations are handled
-	  by the kernel's generic PHY code.
+	  Support for MediaTek MT7620 and MT7628 built-in Fast Ethernet
+	  PHYs. The MT7620 uses package-specific analog tuning selected
+	  using the SoC bus attributes. The MT7628 needs an initialization
+	  bit to establish 100 Mbps links.
 
 config MEDIATEK_GE_SOC_PHY
 	tristate "MediaTek SoC Gigabit Ethernet PHYs"
