@@ -2436,27 +2436,69 @@ void intel_encoder_get_config(struct intel_encoder *encoder,
 	intel_crtc_readout_derived_state(crtc_state);
 }
 
-static void intel_joiner_compute_pipe_src(struct intel_crtc_state *crtc_state)
+static int intel_joiner_compute_pfit_dst(struct intel_crtc_state *crtc_state,
+					 const struct drm_rect *clip)
 {
+	struct intel_display *display = to_intel_display(crtc_state);
+	struct drm_rect *dst = &crtc_state->pfit.dst;
+	struct drm_rect src;
+
+	/* drm_rect_clip_scaled() wants src in 16.16 fixed point */
+	drm_rect_init(&src, 0, 0,
+		      drm_rect_width(&crtc_state->pipe_src) << 16,
+		      drm_rect_height(&crtc_state->pipe_src) << 16);
+
+	if (!drm_rect_clip_scaled(&src, dst, clip)) {
+		drm_dbg_kms(display->drm, "pfit dst doesn't reach this pipe\n");
+		return -EINVAL;
+	}
+
+	/* convert the edges, not the width, so adjacent pipes share an edge */
+	crtc_state->pipe_src.x1 = src.x1 >> 16;
+	crtc_state->pipe_src.x2 = src.x2 >> 16;
+
+	/* pfit dst is programmed relative to the pipe */
+	drm_rect_translate(dst, -clip->x1, -clip->y1);
+
+	return 0;
+}
+
+static int intel_joiner_compute_pipe_src(struct intel_crtc_state *crtc_state)
+{
+	struct intel_crtc *crtc = to_intel_crtc(crtc_state->uapi.crtc);
+	const struct drm_display_mode *pipe_mode = &crtc_state->hw.pipe_mode;
 	int num_pipes = intel_crtc_num_joined_pipes(crtc_state);
-	int width, height;
+	int width, height, i;
+	struct drm_rect clip;
 
 	if (num_pipes == 1)
-		return;
+		return 0;
 
-	width = drm_rect_width(&crtc_state->pipe_src);
-	height = drm_rect_height(&crtc_state->pipe_src);
+	if (!crtc_state->pfit.enabled) {
+		width = drm_rect_width(&crtc_state->pipe_src);
+		height = drm_rect_height(&crtc_state->pipe_src);
 
-	drm_rect_init(&crtc_state->pipe_src, 0, 0,
-		      width / num_pipes, height);
+		drm_rect_init(&crtc_state->pipe_src, 0, 0,
+			      width / num_pipes, height);
+		return 0;
+	}
+
+	i = hweight8(intel_crtc_joined_pipe_mask(crtc_state) & (BIT(crtc->pipe) - 1));
+	drm_rect_init(&clip, i * pipe_mode->crtc_hdisplay, 0,
+		      pipe_mode->crtc_hdisplay, pipe_mode->crtc_vdisplay);
+
+	return intel_joiner_compute_pfit_dst(crtc_state, &clip);
 }
 
 static int intel_crtc_compute_pipe_src(struct intel_crtc_state *crtc_state)
 {
 	struct intel_display *display = to_intel_display(crtc_state);
 	struct intel_crtc *crtc = to_intel_crtc(crtc_state->uapi.crtc);
+	int ret;
 
-	intel_joiner_compute_pipe_src(crtc_state);
+	ret = intel_joiner_compute_pipe_src(crtc_state);
+	if (ret)
+		return ret;
 
 	/*
 	 * Pipe horizontal size must be even in:
