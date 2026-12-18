@@ -153,7 +153,7 @@ static int cmem_lat_pmu_event_init(struct perf_event *event)
 	u32 event_type = get_event_type(event);
 
 	if (event->attr.type != event->pmu->type ||
-	    event_type >= CMEM_LAT_NUM_EVENTS)
+	    event->attr.config >= CMEM_LAT_NUM_EVENTS)
 		return -ENOENT;
 
 	/*
