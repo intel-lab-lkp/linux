@@ -1363,11 +1363,17 @@ static enum hrtimer_restart dl_task_timer(struct hrtimer *timer)
 	}
 
 	/*
-	 * The task might have been boosted by someone else and might be in the
-	 * boosting/deboosting path, its not throttled.
+	 * A boost overrides the throttle. enqueue_task_dl() lifts it when a
+	 * boosted task is enqueued, so a queued task needs nothing here. Lift
+	 * it for a sleeping task: it can be boosted and deboosted before it
+	 * wakes up, and nothing else would lift it then. Its deadline has
+	 * passed, so its wakeup starts a new period.
 	 */
-	if (is_dl_boosted(dl_se))
+	if (is_dl_boosted(dl_se)) {
+		if (!task_on_rq_queued(p))
+			dl_se->dl_throttled = 0;
 		goto unlock;
+	}
 
 	/*
 	 * Spurious timer due to start_dl_timer() race; or we already received
@@ -2638,8 +2644,8 @@ static void enqueue_task_dl(struct rq *rq, struct task_struct *p, int flags)
 		if (dl_se->dl_throttled) {
 			/*
 			 * The replenish timer needs to be canceled. No
-			 * problem if it fires concurrently: boosted threads
-			 * are ignored in dl_task_timer().
+			 * problem if it fires concurrently: dl_task_timer()
+			 * ignores a boosted task that is queued.
 			 */
 			cancel_replenish_timer(dl_se);
 			dl_se->dl_throttled = 0;
