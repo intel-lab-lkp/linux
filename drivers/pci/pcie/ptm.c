@@ -293,7 +293,7 @@ static ssize_t context_update_write(struct file *file, const char __user *ubuf,
 			     size_t count, loff_t *ppos)
 {
 	struct pci_ptm_debugfs *ptm_debugfs = file->private_data;
-	char buf[7];
+	char buf[8];
 	int ret;
 	u8 mode;
 
