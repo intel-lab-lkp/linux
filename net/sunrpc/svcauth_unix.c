@@ -851,11 +851,11 @@ int sunrpc_nl_cache_flush_doit(struct sk_buff *skb, struct genl_info *info)
 
 	if ((mask & SUNRPC_CACHE_TYPE_IP_MAP) &&
 	    sn->ip_map_cache)
-		cache_purge(sn->ip_map_cache);
+		cache_flush_and_purge(sn->ip_map_cache);
 
 	if ((mask & SUNRPC_CACHE_TYPE_UNIX_GID) &&
 	    sn->unix_gid_cache)
-		cache_purge(sn->unix_gid_cache);
+		cache_flush_and_purge(sn->unix_gid_cache);
 
 	return 0;
 }
