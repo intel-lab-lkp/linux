@@ -86,6 +86,7 @@ static struct resource yu_arm_gpio_lock_res =
 	DEFINE_RES_MEM_NAMED(YU_ARM_GPIO_LOCK_ADDR, YU_ARM_GPIO_LOCK_SIZE, "YU_ARM_GPIO_LOCK");
 
 static DEFINE_MUTEX(yu_arm_gpio_lock_mutex);
+static DEFINE_RAW_SPINLOCK(yu_arm_gpio_lock_spinlock);
 
 static struct mlxbf2_gpio_param yu_arm_gpio_lock_param = {
 	.res = &yu_arm_gpio_lock_res,
@@ -133,7 +134,6 @@ static int mlxbf2_gpio_lock_acquire(struct mlxbf2_gpio_context *gs,
 {
 	u32 arm_gpio_lock_val;
 
-	mutex_lock(yu_arm_gpio_lock_param.lock);
 	/*
 	 * Disable interrupts before taking the chip lock. The GPIO irq
 	 * callbacks take this lock while holding the irq descriptor lock,
@@ -142,6 +142,7 @@ static int mlxbf2_gpio_lock_acquire(struct mlxbf2_gpio_context *gs,
 	 * can deadlock if a GPIO interrupt arrives on this CPU.
 	 */
 	gpio_generic_chip_lock_irqsave(&gs->chip, *flags);
+	raw_spin_lock(&yu_arm_gpio_lock_spinlock);
 
 	arm_gpio_lock_val = readl(yu_arm_gpio_lock_param.io);
 
@@ -149,8 +150,8 @@ static int mlxbf2_gpio_lock_acquire(struct mlxbf2_gpio_context *gs,
 	 * When lock active bit[31] is set, ModeX is write enabled
 	 */
 	if (YU_LOCK_ACTIVE_BIT(arm_gpio_lock_val)) {
+		raw_spin_unlock(&yu_arm_gpio_lock_spinlock);
 		gpio_generic_chip_unlock_irqrestore(&gs->chip, *flags);
-		mutex_unlock(yu_arm_gpio_lock_param.lock);
 		return -EINVAL;
 	}
 
@@ -165,11 +166,11 @@ static int mlxbf2_gpio_lock_acquire(struct mlxbf2_gpio_context *gs,
 static void mlxbf2_gpio_lock_release(struct mlxbf2_gpio_context *gs,
 				     unsigned long flags)
 	__releases(&gs->chip.lock)
-	__releases(yu_arm_gpio_lock_param.lock)
+	__releases(&yu_arm_gpio_lock_spinlock)
 {
 	writel(YU_ARM_GPIO_LOCK_RELEASE, yu_arm_gpio_lock_param.io);
+	raw_spin_unlock(&yu_arm_gpio_lock_spinlock);
 	gpio_generic_chip_unlock_irqrestore(&gs->chip, flags);
-	mutex_unlock(yu_arm_gpio_lock_param.lock);
 }
 
 /*
