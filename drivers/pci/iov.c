@@ -628,7 +628,9 @@ static int sriov_enable(struct pci_dev *dev, int nr_virtfn)
 	int nres;
 	u16 initial;
 	struct resource *res;
+	struct pci_host_bridge *host;
 	struct pci_dev *pdev;
+	struct pci_dev *rp;
 	struct pci_sriov *iov = dev->sriov;
 	int bars = 0;
 	int bus;
@@ -706,10 +708,32 @@ static int sriov_enable(struct pci_dev *dev, int nr_virtfn)
 
 	pci_iov_set_numvfs(dev, nr_virtfn);
 	iov->ctrl |= PCI_SRIOV_CTRL_VFE | PCI_SRIOV_CTRL_MSE;
+	iov->ctrl &= ~PCI_SRIOV_CTRL_VF_10BIT_TAG_REQ_EN;
+
+	host = pci_find_host_bridge(dev->bus);
+	if (host && !host->no_ext_tags &&
+	    pcie_tag_bits == 10 &&
+	    pci_pcie_type(dev) == PCI_EXP_TYPE_ENDPOINT &&
+	    (iov->cap & PCI_SRIOV_CAP_VF_10BIT_TAG_REQ)) {
+		rp = pcie_find_root_port(dev);
+		if (rp && pcie_cmpl_tag_cap(rp) >= 10)
+			iov->ctrl |= PCI_SRIOV_CTRL_VF_10BIT_TAG_REQ_EN;
+	}
+
 	pci_cfg_access_lock(dev);
 	pci_write_config_word(dev, iov->pos + PCI_SRIOV_CTRL, iov->ctrl);
 	msleep(100);
 	pci_cfg_access_unlock(dev);
+
+	if (iov->ctrl & PCI_SRIOV_CTRL_VF_10BIT_TAG_REQ_EN) {
+		u16 ctrl;
+
+		if (pci_read_config_word(dev, iov->pos + PCI_SRIOV_CTRL,
+					 &ctrl) ||
+		    PCI_POSSIBLE_ERROR(ctrl) ||
+		    !(ctrl & PCI_SRIOV_CTRL_VF_10BIT_TAG_REQ_EN))
+			iov->ctrl &= ~PCI_SRIOV_CTRL_VF_10BIT_TAG_REQ_EN;
+	}
 
 	rc = sriov_add_vfs(dev, initial);
 	if (rc)
@@ -721,7 +745,8 @@ static int sriov_enable(struct pci_dev *dev, int nr_virtfn)
 	return 0;
 
 err_pcibios:
-	iov->ctrl &= ~(PCI_SRIOV_CTRL_VFE | PCI_SRIOV_CTRL_MSE);
+	iov->ctrl &= ~(PCI_SRIOV_CTRL_VFE | PCI_SRIOV_CTRL_MSE |
+		       PCI_SRIOV_CTRL_VF_10BIT_TAG_REQ_EN);
 	pci_cfg_access_lock(dev);
 	pci_write_config_word(dev, iov->pos + PCI_SRIOV_CTRL, iov->ctrl);
 	ssleep(1);
@@ -753,7 +778,8 @@ static void sriov_disable(struct pci_dev *dev)
 		return;
 
 	sriov_del_vfs(dev);
-	iov->ctrl &= ~(PCI_SRIOV_CTRL_VFE | PCI_SRIOV_CTRL_MSE);
+	iov->ctrl &= ~(PCI_SRIOV_CTRL_VFE | PCI_SRIOV_CTRL_MSE |
+		       PCI_SRIOV_CTRL_VF_10BIT_TAG_REQ_EN);
 	pci_cfg_access_lock(dev);
 	pci_write_config_word(dev, iov->pos + PCI_SRIOV_CTRL, iov->ctrl);
 	ssleep(1);
