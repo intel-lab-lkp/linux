@@ -160,8 +160,12 @@ static int __vkms_create(struct vkms_config *config)
 	struct vkms_device *vkms_device;
 	const char *dev_name;
 	size_t num_crtcs;
+	/* The device keeps the config alive for its whole lifetime */
+	struct vkms_config *cfg __free(vkms_config_put) = config;
 
-	dev_name = vkms_config_get_device_name(config);
+	vkms_config_get(cfg);
+
+	dev_name = vkms_config_get_device_name(cfg);
 	fdev = faux_device_create(dev_name, NULL, NULL);
 	if (!fdev)
 		return -ENODEV;
@@ -178,8 +182,9 @@ static int __vkms_create(struct vkms_config *config)
 		goto out_devres;
 	}
 	vkms_device->faux_dev = fdev;
-	vkms_device->config = config;
-	config->dev = vkms_device;
+	vkms_device->config = no_free_ptr(cfg);
+	scoped_guard(mutex, &config->lock)
+		config->dev = vkms_device;
 
 	ret = dma_coerce_mask_and_coherent(vkms_device->drm.dev,
 					   DMA_BIT_MASK(64));
@@ -214,7 +219,8 @@ static int __vkms_create(struct vkms_config *config)
 
 out_devres:
 	devres_release_group(&fdev->dev, NULL);
-	config->dev = NULL;
+	scoped_guard(mutex, &config->lock)
+		config->dev = NULL;
 out_unregister:
 	faux_device_destroy(fdev);
 	return ret;
@@ -261,21 +267,27 @@ static int __init vkms_init(void)
 
 static void __vkms_destroy(struct vkms_config *config)
 {
+	struct vkms_device *vkms_device;
 	struct faux_device *fdev;
 
-	if (!config->dev) {
+	scoped_guard(mutex, &config->lock) {
+		vkms_device = config->dev;
+		config->dev = NULL;
+	}
+
+	if (!vkms_device) {
 		DRM_INFO("vkms_device is NULL.\n");
 		return;
 	}
 
-	fdev = config->dev->faux_dev;
+	fdev = vkms_device->faux_dev;
 
-	drm_dev_unregister(&config->dev->drm);
-	drm_atomic_helper_shutdown(&config->dev->drm);
+	drm_dev_unregister(&vkms_device->drm);
+	drm_atomic_helper_shutdown(&vkms_device->drm);
 	devres_release_group(&fdev->dev, NULL);
 	faux_device_destroy(fdev);
 
-	config->dev = NULL;
+	vkms_config_put(config);
 }
 
 void vkms_destroy(struct vkms_config *config)
@@ -297,7 +309,7 @@ static void __exit vkms_exit(void)
 		return;
 
 	vkms_destroy(default_config);
-	vkms_config_destroy(default_config);
+	vkms_config_put(default_config);
 	rcu_barrier();
 }
 

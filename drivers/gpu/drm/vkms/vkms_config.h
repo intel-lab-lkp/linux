@@ -3,9 +3,13 @@
 #ifndef _VKMS_CONFIG_H_
 #define _VKMS_CONFIG_H_
 
+#include <linux/cleanup.h>
+#include <linux/kref.h>
 #include <linux/list.h>
-#include <linux/rculist.h>
 #include <linux/mutex.h>
+#include <linux/rculist.h>
+#include <linux/rcupdate.h>
+#include <linux/string.h>
 #include <linux/types.h>
 #include <linux/xarray.h>
 
@@ -26,6 +30,8 @@
  * @dev_lock: Serializes vkms_create and vkms_destroy without locking the whole
  *            configuration. Mandatory lock order: @dev_lock then @lock.
  * @dev: Used to store the current VKMS device. Only set when the device is instantiated.
+ * @refcnt: Reference counter, starts at 1 (owned by the creator)
+ * @rcu: RCU head for deferred freeing of this object
  */
 struct vkms_config {
 	const char *dev_name;
@@ -36,6 +42,8 @@ struct vkms_config {
 	struct mutex lock;
 	struct mutex dev_lock;
 	struct vkms_device *dev;
+	struct kref refcnt;
+	struct rcu_head rcu;
 };
 
 /**
@@ -119,10 +127,14 @@ struct vkms_config_encoder {
  * @config: The vkms_config this connector belongs to
  * @status: Status (connected, disconnected...) of the connector
  * @possible_encoders: Array of encoders that can be used with this connector
+ * @unlinked: Set when the connector was unlinked from config->connectors
+ *            by vkms_config_destroy_connector()
  * @connector: Internal usage. This pointer should never be considered as valid.
  *             It can be used to store a temporary reference to a VKMS connector
  *             during device creation. This pointer is not managed by the
  *             configuration and must be managed by other means.
+ * @refcnt: Reference counter, starts at 1 (owned by config->connectors). The
+ *          object is freed only after an RCU grace period
  */
 struct vkms_config_connector {
 	struct list_head link;
@@ -131,9 +143,12 @@ struct vkms_config_connector {
 
 	enum drm_connector_status status;
 	struct xarray possible_encoders;
+	bool unlinked;
 
 	/* Internal usage */
 	struct vkms_connector *connector;
+
+	struct kref refcnt;
 };
 
 /**
@@ -226,6 +241,23 @@ struct vkms_config *vkms_config_default_create(bool enable_cursor,
 					       bool enable_writeback,
 					       bool enable_overlay,
 					       bool enable_plane_pipeline);
+
+/**
+ * vkms_config_get() - Acquire a reference to a VKMS configuration
+ * @config: vkms_config to acquire a reference to
+ */
+void vkms_config_get(struct vkms_config *config);
+
+/**
+ * vkms_config_put() - Release a reference to a VKMS configuration
+ * @config: vkms_config to release the reference from
+ *
+ * When the last reference is released, the configuration and all its
+ * sub-components are freed.
+ */
+void vkms_config_put(struct vkms_config *config);
+
+DEFINE_FREE(vkms_config_put, struct vkms_config *, if (_T) vkms_config_put(_T));
 
 /**
  * vkms_config_destroy() - Free a VKMS configuration
@@ -461,6 +493,21 @@ void vkms_config_encoder_detach_crtc(struct vkms_config_encoder *encoder_cfg,
  * vkms_config_destroy_connector() to free the returned connector configuration.
  */
 struct vkms_config_connector *vkms_config_create_connector(struct vkms_config *config);
+
+/**
+ * vkms_config_connector_get() - Acquire a reference to a connector configuration
+ * @connector_cfg: Connector configuration to acquire a reference to
+ */
+struct vkms_config_connector *
+vkms_config_connector_get(struct vkms_config_connector *connector_cfg);
+
+/**
+ * vkms_config_connector_put() - Release a reference to a connector configuration
+ * @connector_cfg: Connector configuration to release the reference from
+ *
+ * When the last reference is released, the connector configuration is freed.
+ */
+void vkms_config_connector_put(struct vkms_config_connector *connector_cfg);
 
 /**
  * vkms_config_destroy_connector() - Remove and free a connector configuration
