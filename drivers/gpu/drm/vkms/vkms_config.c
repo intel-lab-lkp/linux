@@ -623,6 +623,7 @@ static int vkms_config_show(struct seq_file *m, void *data)
 	struct drm_device *dev = entry->dev;
 	struct vkms_device *vkmsdev = drm_device_to_vkms_device(dev);
 	const char *dev_name;
+	struct vkms_config_edid *edid;
 	struct vkms_config_plane *plane_cfg;
 	struct vkms_config_crtc *crtc_cfg;
 	struct vkms_config_encoder *encoder_cfg;
@@ -690,6 +691,12 @@ static int vkms_config_show(struct seq_file *m, void *data)
 			show_bitfield(m, vkms_config_connector_get_supported_colorspaces(connector_cfg),
 				      drm_get_colorspace_name);
 			seq_puts(m, "\n");
+			edid = vkms_config_connector_get_edid(connector_cfg);
+			seq_printf(m, "\tEDID=%s (len=%d)\n",
+				   str_enabled_disabled(vkms_config_connector_get_edid_enabled(connector_cfg)),
+				   edid ? (int)edid->edid_len : 0
+			);
+			vkms_config_edid_put(edid);
 		}
 	}
 
@@ -1060,6 +1067,24 @@ struct vkms_config_connector *vkms_config_create_connector(struct vkms_config *c
 }
 EXPORT_SYMBOL_IF_KUNIT(vkms_config_create_connector);
 
+void vkms_config_edid_release(struct kref *refcount)
+{
+	struct vkms_config_edid *edid =
+		container_of(refcount, struct vkms_config_edid, refcount);
+
+	kfree(edid->edid);
+	kfree(edid);
+}
+EXPORT_SYMBOL_IF_KUNIT(vkms_config_edid_release);
+
+/* Drop the pointer-slot reference once all RCU readers are done */
+static void vkms_config_edid_rcu_cb(struct rcu_head *head)
+{
+	struct vkms_config_edid *edid = container_of(head, struct vkms_config_edid, rcu);
+
+	vkms_config_edid_put(edid);
+}
+
 static void vkms_config_connector_release(struct kref *ref)
 {
 	struct vkms_config_connector *connector_cfg =
@@ -1068,6 +1093,8 @@ static void vkms_config_connector_release(struct kref *ref)
 	if (!connector_cfg->unlinked)
 		list_del_init(&connector_cfg->link);
 	vkms_config_put(connector_cfg->config);
+	if (connector_cfg->edid)
+		call_rcu(&rcu_dereference_protected(connector_cfg->edid, true)->rcu, vkms_config_edid_rcu_cb);
 	kfree_rcu(connector_cfg, rcu);
 }
 
@@ -1104,6 +1131,53 @@ void vkms_config_connector_set_type(struct vkms_config_connector *connector_cfg,
 	}
 }
 EXPORT_SYMBOL_IF_KUNIT(vkms_config_connector_set_type);
+
+/**
+ * vkms_config_connector_set_edid() - Set the EDID data for a connector
+ * @connector_cfg: Connector configuration to modify
+ * @edid: Pointer to the EDID data buffer
+ * @len: Length of the EDID data
+ *
+ * If @len is 0, the EDID data will be cleared and @edid ignored.
+ *
+ * The old EDID reference is dropped after an RCU grace period and the
+ * blob is freed once its last reader is done.
+ *
+ * Returns: 0 in case of success, -ENOMEM if the memory allocation
+ * failed. On failure the existing EDID data is preserved.
+ */
+int vkms_config_connector_set_edid(struct vkms_config_connector *connector_cfg,
+				   const u8 *edid, unsigned int len)
+{
+	struct vkms_config_edid *old, *new;
+
+	if (!len) {
+		old = rcu_dereference_protected(connector_cfg->edid, true);
+		rcu_assign_pointer(connector_cfg->edid, NULL);
+		if (old)
+			call_rcu(&old->rcu, vkms_config_edid_rcu_cb);
+		return 0;
+	}
+
+	new = kmalloc(sizeof(*new), GFP_KERNEL);
+	if (!new)
+		return -ENOMEM;
+
+	new->edid = kmemdup(edid, len, GFP_KERNEL);
+	if (!new->edid) {
+		kfree(new);
+		return -ENOMEM;
+	}
+	new->edid_len = len;
+	kref_init(&new->refcount);
+
+	old = rcu_dereference_protected(connector_cfg->edid, true);
+	rcu_assign_pointer(connector_cfg->edid, new);
+	if (old)
+		call_rcu(&old->rcu, vkms_config_edid_rcu_cb);
+	return 0;
+}
+EXPORT_SYMBOL_IF_KUNIT(vkms_config_connector_set_edid);
 
 void vkms_config_destroy_connector(struct vkms_config_connector *connector_cfg)
 {

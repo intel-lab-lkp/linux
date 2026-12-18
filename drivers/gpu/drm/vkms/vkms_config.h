@@ -148,6 +148,28 @@ struct vkms_config_encoder {
 };
 
 /**
+ * struct vkms_config_edid - RCU-protected, refcounted EDID data
+ *
+ * @refcount: Reference counter. The initial reference is owned by
+ *            connector_cfg->edid and is dropped after an RCU grace
+ *            period when the pointer is replaced or cleared. Readers
+ *            take their own reference with vkms_config_connector_get_edid()
+ *            and can then use the blob without holding rcu_read_lock().
+ * @edid: Pointer to the EDID data buffer
+ * @edid_len: Length of the EDID data
+ * @rcu: RCU head used to defer dropping the pointer-slot reference
+ *
+ * This struct ensures EDID data and its length are always accessed
+ * coherently by readers without requiring locks.
+ */
+struct vkms_config_edid {
+	struct kref refcount;
+	const u8 *edid;
+	unsigned int edid_len;
+	struct rcu_head rcu;
+};
+
+/**
  * struct vkms_config_connector
  *
  * @link: Link to the others connector in vkms_config
@@ -159,6 +181,10 @@ struct vkms_config_encoder {
  *                         are the sames as ones accepted by
  *                         drm_mode_create_hdmi_colorspace_property() and
  *                         drm_mode_create_dp_colorspace_property()
+ * @edid_enabled: If true, use the EDID stored in @edid instead of the default
+ *                mode list.
+ * @edid: RCU-protected, refcounted EDID data. Use
+ *        vkms_config_connector_get_edid() to access it.
  * @possible_encoders: Array of encoders that can be used with this connector
  * @unlinked: Set when the connector was unlinked from config->connectors
  *            by vkms_config_destroy_connector()
@@ -177,6 +203,8 @@ struct vkms_config_connector {
 	int type;
 	enum drm_connector_status status;
 	u32 supported_colorspaces;
+	bool edid_enabled;
+	struct vkms_config_edid __rcu *edid;
 	struct xarray possible_encoders;
 	bool unlinked;
 
@@ -324,6 +352,72 @@ vkms_config_connector_get_supported_colorspaces(const struct vkms_config_connect
 {
 	return connector_cfg->supported_colorspaces;
 }
+
+/**
+ * vkms_config_connector_get_edid_enabled() - Check if EDID is enabled for a connector
+ * @connector_cfg: Connector configuration to check
+ *
+ * Returns:
+ * True if EDID is enabled for this connector, false otherwise.
+ */
+static inline bool
+vkms_config_connector_get_edid_enabled(const struct vkms_config_connector *connector_cfg)
+{
+	return connector_cfg->edid_enabled;
+}
+
+/**
+ * vkms_config_connector_set_edid_enabled() - Enable or disable EDID for a connector
+ * @connector_cfg: Connector configuration to modify
+ * @enabled: Whether to enable EDID for this connector
+ */
+static inline void
+vkms_config_connector_set_edid_enabled(struct vkms_config_connector *connector_cfg,
+				       bool enabled)
+{
+	connector_cfg->edid_enabled = enabled;
+}
+
+void vkms_config_edid_release(struct kref *refcount);
+
+/**
+ * vkms_config_connector_get_edid() - Get a reference on the EDID data of a connector
+ * @connector_cfg: Connector configuration to get the EDID from
+ *
+ * Takes a reference on the EDID blob: kref_get() is atomic and safe under
+ * rcu_read_lock(), and the blob then stays valid after the RCU read-side
+ * critical section, so readers can sleep while using it. The caller must
+ * drop the reference with vkms_config_edid_put().
+ *
+ * Returns: Pointer to the EDID data, or NULL if no EDID is set.
+ */
+static inline struct vkms_config_edid *
+vkms_config_connector_get_edid(struct vkms_config_connector *connector_cfg)
+{
+	struct vkms_config_edid *edid;
+
+	rcu_read_lock();
+	edid = rcu_dereference(connector_cfg->edid);
+	if (edid)
+		kref_get(&edid->refcount);
+	rcu_read_unlock();
+
+	return edid;
+}
+
+/**
+ * vkms_config_edid_put() - Drop a reference on an EDID blob
+ * @edid: EDID blob returned by vkms_config_connector_get_edid(), may be NULL
+ */
+static inline void vkms_config_edid_put(struct vkms_config_edid *edid)
+{
+	if (edid)
+		kref_put(&edid->refcount, vkms_config_edid_release);
+}
+
+int vkms_config_connector_set_edid(struct vkms_config_connector *connector_cfg,
+				   const u8 *edid, unsigned int len);
+
 
 /**
  * vkms_config_get_device_name() - Return the name of the device
