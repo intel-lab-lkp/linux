@@ -4,6 +4,7 @@
  * Copyright (c) 2019, Linaro Limited
  */
 
+#include <linux/bitfield.h>
 #include <linux/bitops.h>
 #include <linux/clk.h>
 #include <linux/debugfs.h>
@@ -394,6 +395,221 @@ int cpr_check_vreg_constraints(struct device *dev, struct regulator *vreg,
 	return 0;
 }
 EXPORT_SYMBOL_GPL(cpr_check_vreg_constraints);
+
+static void cpr3_write(struct cpr3_loop *loop, u32 offset, u32 value)
+{
+	writel(value, loop->base + offset);
+}
+
+static u32 cpr3_read(struct cpr3_loop *loop, u32 offset)
+{
+	return readl(loop->base + offset);
+}
+
+/**
+ * cpr3_loop_init() - set a CPR3 controller up for a software closed loop
+ * @loop:    loop state
+ * @base:    controller registers
+ * @desc:    loop parameters
+ * @ro_used: mask of the ROs any corner may use
+ *
+ * Controllers capable of HW closed loop time the loop with their mid and
+ * up/down timers and get their HW closed loop disabled.
+ */
+void cpr3_loop_init(struct cpr3_loop *loop, void __iomem *base,
+		    const struct cpr3_loop_desc *desc, u32 ro_used)
+{
+	unsigned int t, i;
+	u64 temp;
+	u32 gcnt;
+
+	loop->base = base;
+	loop->desc = desc;
+
+	/* GCNT == 0 means one reference clock cycle */
+	temp = (u64)desc->clock_rate * desc->sensor_time;
+	gcnt = DIV_ROUND_UP_ULL(temp, NSEC_PER_SEC) - 1;
+	for (i = 0; i < CPR3_RO_COUNT; i++)
+		if (ro_used & BIT(i))
+			cpr3_write(loop, CPR3_REG_GCNT(i), gcnt);
+
+	temp = div_u64((u64)desc->clock_rate * desc->loop_time, NSEC_PER_SEC);
+	if (desc->up_down_delay) {
+		cpr3_write(loop, CPR3_REG_CPR_TIMER_MID_CONT, temp);
+		temp = div_u64((u64)desc->clock_rate * desc->up_down_delay,
+			       NSEC_PER_SEC);
+		cpr3_write(loop, CPR3_REG_CPR_TIMER_UP_DN_CONT, temp);
+	} else {
+		cpr3_write(loop, CPR3_REG_CPR_TIMER_AUTO_CONT, temp);
+	}
+
+	cpr3_write(loop, CPR3_REG_CPR_CTL,
+		   FIELD_PREP(CPR3_CPR_CTL_IDLE_CLOCKS, desc->idle_clocks) |
+		   FIELD_PREP(CPR3_CPR_CTL_COUNT_MODE, desc->count_mode) |
+		   FIELD_PREP(CPR3_CPR_CTL_COUNT_REPEAT, desc->count_repeat));
+
+	cpr3_write(loop, CPR3_REG_CPR_STEP_QUOT,
+		   FIELD_PREP(CPR3_CPR_STEP_QUOT_MIN, desc->step_quot_min) |
+		   FIELD_PREP(CPR3_CPR_STEP_QUOT_MAX, desc->step_quot_max));
+
+	for (t = 0; t < desc->num_threads; t++) {
+		const struct cpr3_loop_thread_desc *tdesc = &desc->threads[t];
+
+		for (i = tdesc->sensor_first; i <= tdesc->sensor_last; i++)
+			cpr3_write(loop, CPR3_REG_SENSOR_OWNER(i), t);
+
+		cpr3_write(loop, CPR3_REG_THRESH(t),
+			   FIELD_PREP(CPR3_THRESH_CONS_DOWN, tdesc->consecutive_down) |
+			   FIELD_PREP(CPR3_THRESH_CONS_UP, tdesc->consecutive_up) |
+			   FIELD_PREP(CPR3_THRESH_DOWN_THRESH, tdesc->down_threshold) |
+			   FIELD_PREP(CPR3_THRESH_UP_THRESH, tdesc->up_threshold));
+
+		cpr3_write(loop, CPR3_REG_RO_MASK(t), CPR3_RO_MASK);
+		loop->ro_mask[t] = CPR3_RO_MASK;
+	}
+
+	if (desc->up_down_delay)
+		cpr3_write(loop, CPR3_REG_HW_CLOSED_LOOP,
+			   CPR3_HW_CLOSED_LOOP_DISABLE);
+
+	cpr3_write(loop, CPR3_REG_IRQ_EN, 0);
+	cpr3_write(loop, CPR3_REG_IRQ_CLEAR, CPR3_IRQ_UP | CPR3_IRQ_DOWN);
+}
+EXPORT_SYMBOL_GPL(cpr3_loop_init);
+
+void cpr3_loop_enable(struct cpr3_loop *loop, bool enable)
+{
+	u32 val = cpr3_read(loop, CPR3_REG_CPR_CTL);
+
+	val &= ~CPR3_CPR_CTL_LOOP_EN;
+	if (enable)
+		val |= CPR3_CPR_CTL_LOOP_EN;
+	cpr3_write(loop, CPR3_REG_CPR_CTL, val);
+	loop->on = enable;
+}
+EXPORT_SYMBOL_GPL(cpr3_loop_enable);
+
+/**
+ * cpr3_loop_set_targets() - program the measurement targets of a thread
+ * @loop:    loop state
+ * @thread:  CPR thread
+ * @ro_mask: ROs the thread does not measure
+ * @quot:    target quotient of each RO
+ */
+void cpr3_loop_set_targets(struct cpr3_loop *loop, unsigned int thread,
+			   u32 ro_mask, const u32 *quot)
+{
+	unsigned int i;
+
+	for (i = 0; i < CPR3_RO_COUNT; i++) {
+		if (!(ro_mask & BIT(i)) && quot[i] != loop->quot[thread][i])
+			cpr3_write(loop, CPR3_REG_TARGET_QUOT(thread, i),
+				   quot[i]);
+		loop->quot[thread][i] = quot[i];
+	}
+
+	if (ro_mask != loop->ro_mask[thread])
+		cpr3_write(loop, CPR3_REG_RO_MASK(thread), ro_mask);
+	loop->ro_mask[thread] = ro_mask;
+}
+EXPORT_SYMBOL_GPL(cpr3_loop_set_targets);
+
+/* Arm the step requests the rail can still follow */
+void cpr3_loop_arm(struct cpr3_loop *loop, bool can_up, bool can_down)
+{
+	loop->irq_en = (can_up ? CPR3_IRQ_UP : 0) |
+		       (can_down ? CPR3_IRQ_DOWN : 0);
+
+	cpr3_write(loop, CPR3_REG_IRQ_CLEAR, CPR3_IRQ_UP | CPR3_IRQ_DOWN);
+	cpr3_write(loop, CPR3_REG_IRQ_EN, loop->irq_en);
+}
+EXPORT_SYMBOL_GPL(cpr3_loop_arm);
+
+#define CPR3_LOOP_TOGGLE_TIMEOUT_US	200
+
+static void cpr3_loop_cont(struct cpr3_loop *loop, bool ack)
+{
+	cpr3_write(loop, CPR3_REG_IRQ_CLEAR, CPR3_IRQ_UP | CPR3_IRQ_DOWN);
+	cpr3_write(loop, CPR3_REG_CONT_CMD,
+		   ack ? CPR3_CONT_CMD_ACK : CPR3_CONT_CMD_NACK);
+}
+
+/**
+ * cpr3_loop_request() - get the step requested by the controller
+ * @loop: loop state
+ *
+ * Interrupts which cannot be acted upon are handled here: they arrive with
+ * the loop stopped, while a thread is still measuring, or with no request
+ * at all when HW and SW got out of sync.
+ *
+ * Return: the requested step, CPR3_LOOP_NONE when there is nothing to do;
+ * the up request wins when both are set. A step has to be completed with
+ * cpr3_loop_ack().
+ */
+enum cpr3_loop_request cpr3_loop_request(struct cpr3_loop *loop)
+{
+	unsigned int t;
+	u32 status;
+
+	if (!loop->on) {
+		cpr3_loop_cont(loop, false);
+		return CPR3_LOOP_NONE;
+	}
+
+	status = cpr3_read(loop, CPR3_REG_IRQ_STATUS);
+	if (!(status & (CPR3_IRQ_UP | CPR3_IRQ_DOWN))) {
+		cpr3_loop_enable(loop, false);
+		readl_poll_timeout(loop->base + CPR3_REG_CPR_STATUS, status,
+				   status & CPR3_CPR_STATUS_BUSY, 10,
+				   CPR3_LOOP_TOGGLE_TIMEOUT_US);
+		cpr3_write(loop, CPR3_REG_IRQ_CLEAR,
+			   CPR3_IRQ_UP | CPR3_IRQ_DOWN);
+		readl_poll_timeout(loop->base + CPR3_REG_IRQ_STATUS, status,
+				   !(status & (CPR3_IRQ_UP | CPR3_IRQ_DOWN)),
+				   10, CPR3_LOOP_TOGGLE_TIMEOUT_US);
+		cpr3_loop_enable(loop, true);
+		return CPR3_LOOP_NONE;
+	}
+
+	for (t = 0; t < loop->desc->num_threads; t++) {
+		if (cpr3_read(loop, CPR3_REG_RESULT0(t)) & CPR3_RESULT0_BUSY) {
+			cpr3_loop_cont(loop, false);
+			return CPR3_LOOP_NONE;
+		}
+	}
+
+	return status & CPR3_IRQ_UP ? CPR3_LOOP_UP : CPR3_LOOP_DOWN;
+}
+EXPORT_SYMBOL_GPL(cpr3_loop_request);
+
+/**
+ * cpr3_loop_ack() - complete a step request
+ * @loop:     loop state
+ * @up:       the request was an up one
+ * @stepped:  the rail moved
+ * @can_up:   the rail can still go up
+ * @can_down: the rail can still go down
+ *
+ * A request in one direction makes the opposite one possible again.
+ */
+void cpr3_loop_ack(struct cpr3_loop *loop, bool up, bool stepped,
+		   bool can_up, bool can_down)
+{
+	u32 irq_en = loop->irq_en | (up ? CPR3_IRQ_DOWN : CPR3_IRQ_UP);
+
+	if (!can_up)
+		irq_en &= ~CPR3_IRQ_UP;
+	if (!can_down)
+		irq_en &= ~CPR3_IRQ_DOWN;
+
+	if (irq_en != loop->irq_en) {
+		loop->irq_en = irq_en;
+		cpr3_write(loop, CPR3_REG_IRQ_EN, irq_en);
+	}
+
+	cpr3_loop_cont(loop, stepped);
+}
+EXPORT_SYMBOL_GPL(cpr3_loop_ack);
 
 MODULE_DESCRIPTION("Core Power Reduction (CPR) common");
 MODULE_LICENSE("GPL");

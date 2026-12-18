@@ -7,6 +7,8 @@
 #include <linux/pm_opp.h>
 #include <linux/regulator/consumer.h>
 
+#include "cpr3-regs.h"
+
 enum voltage_change_dir {
 	NO_CHANGE,
 	DOWN,
@@ -144,3 +146,86 @@ static inline int cpr_quot_adjustment(int ro_scale, int uV)
 {
 	return div_s64((s64)ro_scale * uV, 1000000);
 }
+
+#define CPR3_LOOP_MAX_THREADS	2
+
+/**
+ * struct cpr3_loop_thread_desc - CPR3 thread parameters
+ * @sensor_first:     first sensor owned by the thread
+ * @sensor_last:      last sensor owned by the thread
+ * @consecutive_up:   consecutive up measurements needed for an up request
+ * @consecutive_down: consecutive down measurements needed for a down request
+ * @up_threshold:     error steps needed to request a voltage increase
+ * @down_threshold:   error steps needed to request a voltage decrease
+ */
+struct cpr3_loop_thread_desc {
+	u8 sensor_first;
+	u8 sensor_last;
+	u8 consecutive_up;
+	u8 consecutive_down;
+	u8 up_threshold;
+	u8 down_threshold;
+};
+
+/**
+ * struct cpr3_loop_desc - CPR3 software closed-loop parameters
+ * @clock_rate:    CPR reference clock rate in Hz
+ * @sensor_time:   time in ns for one sensor measurement
+ * @loop_time:     delay in ns between measurement intervals
+ * @up_down_delay: delay in ns between consecutive up or down requests on
+ *                 controllers capable of HW closed loop, 0 on the others
+ * @idle_clocks:   idle clock cycles between measurements
+ * @step_quot_min: minimum quotient difference per vdd step
+ * @step_quot_max: maximum quotient difference per vdd step
+ * @count_mode:    sensor counting mode
+ * @count_repeat:  number of times each sensor measurement is repeated
+ * @num_threads:   number of entries in @threads
+ * @threads:       per thread parameters
+ */
+struct cpr3_loop_desc {
+	u32 clock_rate;
+	u32 sensor_time;
+	u32 loop_time;
+	u32 up_down_delay;
+	u8 idle_clocks;
+	u8 step_quot_min;
+	u8 step_quot_max;
+	u8 count_mode;
+	u32 count_repeat;
+	unsigned int num_threads;
+	const struct cpr3_loop_thread_desc *threads;
+};
+
+/**
+ * struct cpr3_loop - CPR3 software closed-loop state
+ * @base:    controller registers
+ * @desc:    loop parameters
+ * @on:      the loop is running
+ * @irq_en:  armed step requests
+ * @ro_mask: per thread programmed RO mask
+ * @quot:    per thread programmed target quotients
+ */
+struct cpr3_loop {
+	void __iomem *base;
+	const struct cpr3_loop_desc *desc;
+	bool on;
+	u32 irq_en;
+	u32 ro_mask[CPR3_LOOP_MAX_THREADS];
+	u32 quot[CPR3_LOOP_MAX_THREADS][CPR3_RO_COUNT];
+};
+
+enum cpr3_loop_request {
+	CPR3_LOOP_NONE,
+	CPR3_LOOP_UP,
+	CPR3_LOOP_DOWN,
+};
+
+void cpr3_loop_init(struct cpr3_loop *loop, void __iomem *base,
+		    const struct cpr3_loop_desc *desc, u32 ro_used);
+void cpr3_loop_enable(struct cpr3_loop *loop, bool enable);
+void cpr3_loop_set_targets(struct cpr3_loop *loop, unsigned int thread,
+			   u32 ro_mask, const u32 *quot);
+void cpr3_loop_arm(struct cpr3_loop *loop, bool can_up, bool can_down);
+enum cpr3_loop_request cpr3_loop_request(struct cpr3_loop *loop);
+void cpr3_loop_ack(struct cpr3_loop *loop, bool up, bool stepped,
+		   bool can_up, bool can_down);
