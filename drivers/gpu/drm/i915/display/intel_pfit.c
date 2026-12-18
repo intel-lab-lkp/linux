@@ -6,7 +6,6 @@
 #include <drm/drm_print.h>
 
 #include "intel_de.h"
-#include "intel_display.h"
 #include "intel_display_core.h"
 #include "intel_display_driver.h"
 #include "intel_display_regs.h"
@@ -200,21 +199,6 @@ static int ilk_pfit_compute_config(struct intel_crtc_state *crtc_state,
 	    crtc_state->output_format != INTEL_OUTPUT_FORMAT_YCBCR420 &&
 	    crtc_state->hw.sharpness_strength == 0)
 		return 0;
-
-	/*
-	 * The pfit dst window is computed for the full joined output
-	 * but each joined pipe only drives its own slice of it.
-	 * Reject actual scaling with joiner until the pfit dst/pipe_src
-	 * get clipped to each pipe's slice.
-	 */
-	if (intel_crtc_num_joined_pipes(crtc_state) > 1 &&
-	    (adjusted_mode->crtc_hdisplay != pipe_src_w ||
-	     adjusted_mode->crtc_vdisplay != pipe_src_h)) {
-		drm_dbg_kms(display->drm,
-			    "[CRTC:%d:%s] pfit scaling not supported with joiner\n",
-			    crtc->base.base.id, crtc->base.name);
-		return -EINVAL;
-	}
 
 	switch (conn_state->scaling_mode) {
 	case DRM_MODE_SCALE_CENTER:
