@@ -11,6 +11,8 @@
 #include "iris_power.h"
 #include "iris_vpu_buffer.h"
 
+#define IRIS_MAX_RETIRED_DPBS		(2 * VIDEO_MAX_FRAME)
+
 #define PIXELS_4K 4096
 #define MAX_WIDTH 4096
 #define MAX_HEIGHT 2304
@@ -658,6 +660,23 @@ void iris_destroy_internal_buffer(struct iris_inst *inst, struct iris_buffer *bu
 	kfree(buffer);
 }
 
+void iris_retire_dpb(struct iris_inst *inst, struct iris_buffer *buffer)
+{
+	list_move_tail(&buffer->list, &inst->retired_dpbs);
+
+	if (list_count_nodes(&inst->retired_dpbs) > IRIS_MAX_RETIRED_DPBS)
+		iris_destroy_internal_buffer(inst, list_first_entry(&inst->retired_dpbs,
+								    struct iris_buffer, list));
+}
+
+void iris_free_retired_dpbs(struct iris_inst *inst)
+{
+	struct iris_buffer *buf, *next;
+
+	list_for_each_entry_safe(buf, next, &inst->retired_dpbs, list)
+		iris_destroy_internal_buffer(inst, buf);
+}
+
 static int iris_destroy_internal_buffers(struct iris_inst *inst, u32 plane, bool force)
 {
 	struct iris_buffer *buf, *next;
@@ -690,6 +709,8 @@ static int iris_destroy_internal_buffers(struct iris_inst *inst, u32 plane, bool
 
 		list_for_each_entry_safe(buf, next, &buffers->list, list)
 			iris_destroy_internal_buffer(inst, buf);
+
+		iris_free_retired_dpbs(inst);
 	}
 
 	return 0;
