@@ -1433,6 +1433,16 @@ static int asus_input_configured(struct hid_device *hdev, struct hid_input *hi)
 
 #define asus_map_key_clear(c)	hid_map_usage_clear(hi, usage, bit, \
 						    max, EV_KEY, (c))
+
+/*
+ * Generate one switch arm per key. This keeps every case on its own line,
+ * which is what checkpatch.pl requires (no trailing statements) and what
+ * modern kernel style expects; a new key is a single ASUS_MAP_KEY() entry.
+ */
+#define ASUS_MAP_KEY(usage_id, key) \
+	case usage_id: \
+		asus_map_key_clear(key); \
+		break
 static int asus_input_mapping(struct hid_device *hdev,
 		struct hid_input *hi, struct hid_field *field,
 		struct hid_usage *usage, unsigned long **bit,
@@ -1463,41 +1473,41 @@ static int asus_input_mapping(struct hid_device *hdev,
 	/* ASUS-specific keyboard hotkeys and led backlight */
 	if ((usage->hid & HID_USAGE_PAGE) == HID_UP_ASUSVENDOR) {
 		switch (usage->hid & HID_USAGE) {
-		case 0x10: asus_map_key_clear(KEY_BRIGHTNESSDOWN);	break;
-		case 0x20: asus_map_key_clear(KEY_BRIGHTNESSUP);		break;
-		case 0x35: asus_map_key_clear(KEY_DISPLAY_OFF);		break;
-		case 0x6c: asus_map_key_clear(KEY_SLEEP);		break;
-		case 0x7c: asus_map_key_clear(KEY_MICMUTE);		break;
-		case 0x82: asus_map_key_clear(KEY_CAMERA);		break;
-		case 0x85: asus_map_key_clear(KEY_CAMERA);		break;
-		case 0x86: asus_map_key_clear(KEY_PROG1);	break; /* MyASUS key */
-		case 0x88: asus_map_key_clear(KEY_RFKILL);			break;
-		case 0xb5: asus_map_key_clear(KEY_CALC);			break;
-		case 0xc4: asus_map_key_clear(KEY_KBDILLUMUP);		break;
-		case 0xc5: asus_map_key_clear(KEY_KBDILLUMDOWN);		break;
-		case 0xc7: asus_map_key_clear(KEY_KBDILLUMTOGGLE);	break;
-		case 0x4e: asus_map_key_clear(KEY_FN_ESC);		break;
-		case 0x7e: asus_map_key_clear(KEY_EMOJI_PICKER);	break;
+		ASUS_MAP_KEY(0x10, KEY_BRIGHTNESSDOWN);
+		ASUS_MAP_KEY(0x20, KEY_BRIGHTNESSUP);
+		ASUS_MAP_KEY(0x35, KEY_DISPLAY_OFF);
+		ASUS_MAP_KEY(0x6c, KEY_SLEEP);
+		ASUS_MAP_KEY(0x7c, KEY_MICMUTE);
+		ASUS_MAP_KEY(0x82, KEY_CAMERA);
+		ASUS_MAP_KEY(0x85, KEY_CAMERA);
+		ASUS_MAP_KEY(0x86, KEY_PROG1); /* MyASUS key */
+		ASUS_MAP_KEY(0x88, KEY_RFKILL);
+		ASUS_MAP_KEY(0xb5, KEY_CALC);
+		ASUS_MAP_KEY(0xc4, KEY_KBDILLUMUP);
+		ASUS_MAP_KEY(0xc5, KEY_KBDILLUMDOWN);
+		ASUS_MAP_KEY(0xc7, KEY_KBDILLUMTOGGLE);
+		ASUS_MAP_KEY(0x4e, KEY_FN_ESC);
+		ASUS_MAP_KEY(0x7e, KEY_EMOJI_PICKER);
 
-		case 0x8b: asus_map_key_clear(KEY_PROG1);	break; /* ProArt Creator Hub key */
-		case 0x5f: asus_map_key_clear(KEY_PROG2);	break; /* S-shaped programmable key */
-		case 0x6b: asus_map_key_clear(KEY_F21);		break; /* ASUS touchpad toggle */
-		case 0x38: asus_map_key_clear(KEY_PROG1);	break; /* ROG key */
-		case 0xba: asus_map_key_clear(KEY_PROG2);	break; /* Fn+C ASUS Splendid */
-		case 0x5c: asus_map_key_clear(KEY_PROG3);	break; /* Fn+Space Power4Gear */
-		case 0x99: asus_map_key_clear(KEY_PROG4);	break; /* Fn+F5 "fan" symbol */
-		case 0xae: asus_map_key_clear(KEY_PROG4);	break; /* Fn+F5 "fan" symbol */
-		case 0x92: asus_map_key_clear(KEY_CALC);	break; /* Fn+Ret "Calc" symbol */
-		case 0xb2: asus_map_key_clear(KEY_PROG2);	break; /* Fn+Left previous aura */
-		case 0xb3: asus_map_key_clear(KEY_PROG3);	break; /* Fn+Left next aura */
-		case 0x6a: asus_map_key_clear(KEY_F13);		break; /* Screenpad toggle */
-		case 0x4b: asus_map_key_clear(KEY_F14);		break; /* Arrows/Pg-Up/Dn toggle */
+		ASUS_MAP_KEY(0x8b, KEY_PROG1); /* ProArt Creator Hub key */
+		ASUS_MAP_KEY(0x5f, KEY_PROG2); /* S-shaped programmable key */
+		ASUS_MAP_KEY(0x6b, KEY_F21); /* ASUS touchpad toggle */
+		ASUS_MAP_KEY(0x38, KEY_PROG1); /* ROG key */
+		ASUS_MAP_KEY(0xba, KEY_PROG2); /* Fn+C ASUS Splendid */
+		ASUS_MAP_KEY(0x5c, KEY_PROG3); /* Fn+Space Power4Gear */
+		ASUS_MAP_KEY(0x99, KEY_PROG4); /* Fn+F5 "fan" symbol */
+		ASUS_MAP_KEY(0xae, KEY_PROG4); /* Fn+F5 "fan" symbol */
+		ASUS_MAP_KEY(0x92, KEY_CALC); /* Fn+Ret "Calc" symbol */
+		ASUS_MAP_KEY(0xb2, KEY_PROG2); /* Fn+Left previous aura */
+		ASUS_MAP_KEY(0xb3, KEY_PROG3); /* Fn+Left next aura */
+		ASUS_MAP_KEY(0x6a, KEY_F13); /* Screenpad toggle */
+		ASUS_MAP_KEY(0x4b, KEY_F14); /* Arrows/Pg-Up/Dn toggle */
 		/* Keep unique: the Zenbook Duo keyboard also pairs with other laptops */
-		case 0x9c: asus_map_key_clear(KEY_F19);		break; /* Screen swap */
-		case 0xa5: asus_map_key_clear(KEY_F15);		break; /* ROG Ally left back */
-		case 0xa6: asus_map_key_clear(KEY_F16);		break; /* ROG Ally QAM button */
-		case 0xa7: asus_map_key_clear(KEY_F17);		break; /* ROG Ally ROG long-press */
-		case 0xa8: asus_map_key_clear(KEY_F18);		break; /* ROG Ally ROG long-press-release */
+		ASUS_MAP_KEY(0x9c, KEY_F19); /* Screen swap */
+		ASUS_MAP_KEY(0xa5, KEY_F15); /* ROG Ally left back */
+		ASUS_MAP_KEY(0xa6, KEY_F16); /* ROG Ally QAM button */
+		ASUS_MAP_KEY(0xa7, KEY_F17); /* ROG Ally ROG long-press */
+		ASUS_MAP_KEY(0xa8, KEY_F18); /* ROG Ally ROG long-press-release */
 
 		default:
 			/* ASUS lazily declares 256 usages, ignore the rest,
@@ -1511,23 +1521,23 @@ static int asus_input_mapping(struct hid_device *hdev,
 
 	if ((usage->hid & HID_USAGE_PAGE) == HID_UP_MSVENDOR) {
 		switch (usage->hid & HID_USAGE) {
-		case 0xff01: asus_map_key_clear(BTN_1);	break;
-		case 0xff02: asus_map_key_clear(BTN_2);	break;
-		case 0xff03: asus_map_key_clear(BTN_3);	break;
-		case 0xff04: asus_map_key_clear(BTN_4);	break;
-		case 0xff05: asus_map_key_clear(BTN_5);	break;
-		case 0xff06: asus_map_key_clear(BTN_6);	break;
-		case 0xff07: asus_map_key_clear(BTN_7);	break;
-		case 0xff08: asus_map_key_clear(BTN_8);	break;
-		case 0xff09: asus_map_key_clear(BTN_9);	break;
-		case 0xff0a: asus_map_key_clear(BTN_A);	break;
-		case 0xff0b: asus_map_key_clear(BTN_B);	break;
-		case 0x00f1: asus_map_key_clear(KEY_WLAN);	break;
-		case 0x00f2: asus_map_key_clear(KEY_BRIGHTNESSDOWN);	break;
-		case 0x00f3: asus_map_key_clear(KEY_BRIGHTNESSUP);	break;
-		case 0x00f4: asus_map_key_clear(KEY_DISPLAY_OFF);	break;
-		case 0x00f7: asus_map_key_clear(KEY_CAMERA);	break;
-		case 0x00f8: asus_map_key_clear(KEY_PROG1);	break;
+		ASUS_MAP_KEY(0xff01, BTN_1);
+		ASUS_MAP_KEY(0xff02, BTN_2);
+		ASUS_MAP_KEY(0xff03, BTN_3);
+		ASUS_MAP_KEY(0xff04, BTN_4);
+		ASUS_MAP_KEY(0xff05, BTN_5);
+		ASUS_MAP_KEY(0xff06, BTN_6);
+		ASUS_MAP_KEY(0xff07, BTN_7);
+		ASUS_MAP_KEY(0xff08, BTN_8);
+		ASUS_MAP_KEY(0xff09, BTN_9);
+		ASUS_MAP_KEY(0xff0a, BTN_A);
+		ASUS_MAP_KEY(0xff0b, BTN_B);
+		ASUS_MAP_KEY(0x00f1, KEY_WLAN);
+		ASUS_MAP_KEY(0x00f2, KEY_BRIGHTNESSDOWN);
+		ASUS_MAP_KEY(0x00f3, KEY_BRIGHTNESSUP);
+		ASUS_MAP_KEY(0x00f4, KEY_DISPLAY_OFF);
+		ASUS_MAP_KEY(0x00f7, KEY_CAMERA);
+		ASUS_MAP_KEY(0x00f8, KEY_PROG1);
 		default:
 			return 0;
 		}
