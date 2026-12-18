@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <kunit/skbuff.h>
 #include <kunit/test.h>
 
 /* GSO */
@@ -1928,7 +1929,53 @@ static void alloc_skb_with_frags_test_tail(struct kunit *test)
 	kfree_skb(skb);
 }
 
+static void skb_linear_obj_test(struct kunit *test)
+{
+	const struct ethhdr *eth;
+	struct sk_buff *skb;
+	struct page *page;
+	void *data;
+
+	static_assert(__same_type(skb_peek_linear_obj(skb, *eth), eth));
+	static_assert(__same_type(skb_pull_linear_obj(skb, *eth), eth));
+
+	skb = kunit_zalloc_skb(test, sizeof(*eth), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, skb);
+	data = skb_put(skb, sizeof(*eth) - 1);
+	KUNIT_EXPECT_NULL(test, skb_peek_linear_obj(skb, *eth));
+	KUNIT_EXPECT_NULL(test, skb_pull_linear_obj(skb, *eth));
+	KUNIT_ASSERT_PTR_EQ(test, skb->data, data);
+	KUNIT_ASSERT_EQ(test, skb->len, sizeof(*eth) - 1);
+
+	skb_put(skb, 1);
+	eth = skb_peek_linear_obj(skb, *eth);
+	KUNIT_EXPECT_PTR_EQ(test, eth, data);
+	KUNIT_EXPECT_EQ(test, skb->len, sizeof(*eth));
+
+	page = alloc_page(GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, page);
+	skb_add_rx_frag(skb, 0, page, 0, 1, PAGE_SIZE);
+	KUNIT_EXPECT_PTR_EQ(test, skb_peek_linear_obj(skb, *eth), data);
+
+	/* The packet still has enough bytes, but the last one is in a frag. */
+	skb_pull(skb, 1);
+	KUNIT_EXPECT_NULL(test, skb_peek_linear_obj(skb, *eth));
+	KUNIT_EXPECT_NULL(test, skb_pull_linear_obj(skb, *eth));
+	KUNIT_ASSERT_PTR_EQ(test, skb->data, data + 1);
+	KUNIT_ASSERT_EQ(test, skb->len, sizeof(*eth));
+	KUNIT_ASSERT_EQ(test, skb_headlen(skb), sizeof(*eth) - 1);
+
+	/* Pull exactly the linear header, leaving the fragment in place. */
+	skb_push(skb, 1);
+	eth = skb_pull_linear_obj(skb, *eth);
+	KUNIT_EXPECT_PTR_EQ(test, eth, data);
+	KUNIT_EXPECT_PTR_EQ(test, skb->data, data + sizeof(*eth));
+	KUNIT_EXPECT_EQ(test, skb->len, 1);
+	KUNIT_EXPECT_EQ(test, skb_headlen(skb), 0);
+}
+
 static struct kunit_case net_test_cases[] = {
+	KUNIT_CASE(skb_linear_obj_test),
 	KUNIT_CASE(alloc_skb_with_frags_test_tail),
 	KUNIT_CASE_PARAM(gso_test_func, gso_test_gen_params),
 	KUNIT_CASE_PARAM(ip_tunnel_flags_test_run,
