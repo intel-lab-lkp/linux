@@ -83,7 +83,17 @@ int bnge_reserve_nq(struct bnge_dev *bd);
 int bnge_reserve_resources(struct bnge_dev *bd);
 void bnge_disable_roce(struct bnge_dev *bd);
 u16 bnge_max_nqs(struct bnge_dev *bd);
+u16 bnge_max_channels(struct bnge_dev *bd, bool shared);
+int bnge_check_channels(struct bnge_dev *bd, u16 rx, u16 tx_per_tc,
+			bool shared);
+void bnge_max_separate_channels(struct bnge_dev *bd, u16 *max_rx,
+				u16 *max_tx);
+void bnge_calc_ring_layout(struct bnge_dev *bd, u16 rx, u16 tx_per_tc,
+			   bool shared, struct bnge_ring_layout *lay);
 void bnge_get_ring_layout(struct bnge_dev *bd, struct bnge_ring_layout *lay);
+int bnge_check_rss_resize(struct bnge_dev *bd, u16 rx);
+void bnge_set_channel_count(struct bnge_dev *bd, u16 rx, u16 tx_per_tc,
+			    bool shared);
 void bnge_irq_set_nq_name(struct bnge_dev *bd, struct bnge_irq *irq, int nq_id);
 int bnge_aux_alloc_msix(struct bnge_dev *bd);
 

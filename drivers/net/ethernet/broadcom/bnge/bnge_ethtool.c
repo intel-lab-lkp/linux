@@ -334,12 +334,17 @@ static bool is_rx_ring(struct bnge_dev *bd, u16 ring_num)
 	return ring_num < bd->rx_nr_rings;
 }
 
+/* First NQ that serves a TX ring: the TX rings follow the RX rings when the
+ * channels are separate.
+ */
+static u16 bnge_tx_nq_base(struct bnge_dev *bd)
+{
+	return (bd->flags & BNGE_EN_SHARED_CHNL) ? 0 : bd->rx_nr_rings;
+}
+
 static bool is_tx_ring(struct bnge_dev *bd, u16 ring_num)
 {
-	u16 tx_base = 0;
-
-	if (!(bd->flags & BNGE_EN_SHARED_CHNL))
-		tx_base = bd->rx_nr_rings;
+	u16 tx_base = bnge_tx_nq_base(bd);
 
 	return ring_num >= tx_base && ring_num < (tx_base + bd->tx_nr_rings_per_tc);
 }
@@ -451,9 +456,11 @@ static void bnge_get_strings(struct net_device *dev, u32 stringset, u8 *buf)
 	struct bnge_dev *bd = bn->bd;
 	u32 i, j, num_str;
 	const char *str;
+	u16 tx_base;
 
 	switch (stringset) {
 	case ETH_SS_STATS:
+		tx_base = bnge_tx_nq_base(bd);
 		for (i = 0; i < bd->nq_nr_rings; i++) {
 			if (is_rx_ring(bd, i))
 				for (j = 0; j < NUM_RING_Q_HW_STATS; j++) {
@@ -464,8 +471,8 @@ static void bnge_get_strings(struct net_device *dev, u32 stringset, u8 *buf)
 			if (is_tx_ring(bd, i))
 				for (j = 0; j < NUM_RING_Q_HW_STATS; j++) {
 					str = bnge_ring_q_stats_str[j];
-					ethtool_sprintf(&buf, "txq%d_%s", i,
-							str);
+					ethtool_sprintf(&buf, "txq%d_%s",
+							i - tx_base, str);
 				}
 			num_str = bnge_get_num_tpa_ring_stats(bd);
 			if (!num_str || !is_rx_ring(bd, i))
@@ -2041,8 +2048,66 @@ static void bnge_get_regs(struct net_device *dev, struct ethtool_regs *regs,
 	}
 }
 
+static void bnge_get_channels(struct net_device *dev,
+			      struct ethtool_channels *channel)
+{
+	struct bnge_net *bn = netdev_priv(dev);
+	struct bnge_dev *bd = bn->bd;
+	u16 max_rx, max_tx;
+
+	channel->max_combined = bnge_max_channels(bd, true);
+
+	/* RX and TX channels share the NQs, so report a pair that can be set
+	 * together, not two values that each need the other side at 1.
+	 */
+	bnge_max_separate_channels(bd, &max_rx, &max_tx);
+	channel->max_rx = max_rx;
+	channel->max_tx = max_tx;
+	channel->max_other = 0;
+
+	if (bd->flags & BNGE_EN_SHARED_CHNL) {
+		channel->combined_count = bd->rx_nr_rings;
+	} else {
+		channel->rx_count = bd->rx_nr_rings;
+		channel->tx_count = bd->tx_nr_rings_per_tc;
+	}
+}
+
+static int bnge_set_channels(struct net_device *dev,
+			     struct ethtool_channels *channel)
+{
+	struct bnge_net *bn = netdev_priv(dev);
+	bool sh = !!channel->combined_count;
+	u32 rx, tx;
+	int rc;
+
+	if (channel->other_count)
+		return -EINVAL;
+
+	if (sh && (channel->rx_count || channel->tx_count))
+		return -EINVAL;
+
+	if (!sh && (!channel->rx_count || !channel->tx_count))
+		return -EINVAL;
+
+	rx = sh ? channel->combined_count : channel->rx_count;
+	tx = sh ? channel->combined_count : channel->tx_count;
+	if (rx > U16_MAX || tx > U16_MAX)
+		return -EINVAL;
+
+	rc = bnge_change_channels(bn, rx, tx, sh);
+	if (rc == -ENOSPC)
+		netdev_warn(dev, "Not enough resources for the channels\n");
+
+	return rc;
+}
+
 static const struct ethtool_ops bnge_ethtool_ops = {
 	.cap_link_lanes_supported	= 1,
+	/* A channel change calls netif_set_real_num_queues() when it reopens
+	 * the device, which needs RTNL; the instance lock alone is not enough.
+	 */
+	.op_needs_rtnl		= ETHTOOL_OP_NEEDS_RTNL_SCHANNELS,
 	.get_link_ksettings	= bnge_get_link_ksettings,
 	.set_link_ksettings	= bnge_set_link_ksettings,
 	.get_drvinfo		= bnge_get_drvinfo,
@@ -2077,6 +2142,8 @@ static const struct ethtool_ops bnge_ethtool_ops = {
 	.set_rxnfc		= bnge_set_rxnfc,
 	.get_regs_len		= bnge_get_regs_len,
 	.get_regs		= bnge_get_regs,
+	.get_channels		= bnge_get_channels,
+	.set_channels		= bnge_set_channels,
 };
 
 void bnge_set_ethtool_ops(struct net_device *dev)

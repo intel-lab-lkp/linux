@@ -54,9 +54,9 @@ void bnge_fill_hw_rss_tbl(struct bnge_net *bn, struct bnge_vnic_info *vnic)
 		else
 			j = bd->rss_indir_tbl[i];
 
-		/* Defensive fallback: custom contexts with stale indices are
-		 * invalidated via ethtool_rxfh_context_lost() during ring
-		 * reduction. Clamp here to prevent out-of-bounds array reads.
+		/* Defensive fallback: the ethtool core refuses a channel count
+		 * at or below the highest ring that a table uses, so this does
+		 * not trigger. Clamp it to prevent out-of-bounds array reads.
 		 */
 		if (j >= bd->rx_nr_rings)
 			j = ethtool_rxfh_indir_default(i, bd->rx_nr_rings);
@@ -246,46 +246,6 @@ void bnge_hwrm_realloc_rss_ctx_vnic(struct bnge_net *bn)
 	mutex_unlock(&bn->netdev->ethtool->rss_lock);
 }
 
-void bnge_check_rss_ctxs_lost(struct bnge_dev *bd, u16 new_rx_rings)
-{
-	struct ethtool_rxfh_context *ctx;
-	unsigned long context;
-	struct bnge_net *bn;
-
-	if (!bd->netdev)
-		return;
-
-	bn = netdev_priv(bd->netdev);
-	mutex_lock(&bd->netdev->ethtool->rss_lock);
-	xa_for_each(&bd->netdev->ethtool->rss_ctx, context, ctx) {
-		struct bnge_rss_ctx *rss_ctx = ethtool_rxfh_context_priv(ctx);
-		u32 *indir = ethtool_rxfh_context_indir(ctx);
-		bool lost = false;
-		u32 i;
-
-		if (!ctx->indir_user_size)
-			continue;
-
-		if (bnge_cal_nr_rss_ctxs(bd->rx_nr_rings) !=
-		    bnge_cal_nr_rss_ctxs(new_rx_rings)) {
-			lost = true;
-		} else {
-			for (i = 0; i < ctx->indir_size; i++) {
-				if (indir[i] >= new_rx_rings) {
-					lost = true;
-					break;
-				}
-			}
-		}
-
-		if (lost) {
-			bnge_del_one_rss_ctx(bn, rss_ctx, true);
-			ethtool_rxfh_context_lost(bd->netdev, rss_ctx->index);
-		}
-	}
-	mutex_unlock(&bd->netdev->ethtool->rss_lock);
-}
-
 void bnge_refill_dflt_rss_ctxs(struct bnge_dev *bd)
 {
 	struct ethtool_rxfh_context *ctx;
@@ -306,9 +266,9 @@ void bnge_refill_dflt_rss_ctxs(struct bnge_dev *bd)
 	}
 	mutex_unlock(&bd->netdev->ethtool->rss_lock);
 
-	/* bnge_check_rss_ctxs_lost() already dropped every context with a
-	 * user table when the table size changed, even if the table could
-	 * have been folded. Only the default contexts are resized here.
+	/* The ethtool core checks the existing contexts before set_channels,
+	 * even when their tables are default. Refill default tables for an
+	 * accepted layout. bnge_check_rss_resize() guards user table sizes.
 	 */
 	if (resize) {
 		if (ethtool_rxfh_ctxs_can_resize(bd->netdev, tbl_size)) {

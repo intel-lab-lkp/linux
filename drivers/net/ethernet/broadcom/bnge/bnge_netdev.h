@@ -464,6 +464,8 @@ struct bnge_net {
 int bnge_netdev_alloc(struct bnge_dev *bd, int max_irqs);
 void bnge_netdev_free(struct bnge_dev *bd);
 void bnge_set_ring_params(struct bnge_dev *bd);
+int bnge_change_channels(struct bnge_net *bn, u16 rx, u16 tx_per_tc,
+			 bool shared);
 
 #if (BNGE_PAGE_SHIFT == 16)
 #define MAX_RX_PAGES_AGG_ENA	1

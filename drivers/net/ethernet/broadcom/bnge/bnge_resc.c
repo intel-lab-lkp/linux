@@ -304,6 +304,20 @@ void bnge_disable_roce(struct bnge_dev *bd)
 	bnge_release_roce_share(bd);
 }
 
+/* VNICs in use: the default and the NTUPLE VNIC, plus one per RSS context. */
+static u16 bnge_total_vnics(struct bnge_dev *bd)
+{
+	u16 vnics = BNGE_BASE_VNICS;
+
+	if (bd->netdev) {
+		struct bnge_net *bn = netdev_priv(bd->netdev);
+
+		vnics += bn->num_rss_ctx;
+	}
+
+	return vnics;
+}
+
 static u16 bnge_pool_channels(struct bnge_dev *bd, bool shared, bool agg)
 {
 	const struct bnge_hw_rings *pool = &bd->l2_res_pool;
@@ -325,13 +339,106 @@ static u16 bnge_pool_channels(struct bnge_dev *bd, bool shared, bool agg)
 	ch = min_t(u16, ch, pool->cmpl / (tcs + 1 + xdp));
 	ch = min_t(u16, ch, pool->stat / nq_per);
 	ch = min_t(u16, ch, BNGE_MAX_RSS_TABLE_ENTRIES);
-	/* Each RSS context addresses one block of the indirection table, and the
-	 * default and the NTUPLE VNIC each need a full set of them.
+	/* Each RSS context addresses one block of the indirection table, and
+	 * every VNIC needs a full set of them: the default, the NTUPLE and
+	 * those of the user's RSS contexts.
 	 */
-	while (ch && bnge_cal_nr_rss_ctxs(ch) * BNGE_BASE_VNICS > pool->rss_ctx)
+	while (ch && bnge_cal_nr_rss_ctxs(ch) * bnge_total_vnics(bd) >
+	       pool->rss_ctx)
 		ch--;
 
 	return ch;
+}
+
+/* Largest combined or separate channel count the pool and RoCE's current
+ * hold allow. A channel needs an aggregation ring behind its RX ring only
+ * while the device runs with jumbo frames or TPA, so the RX ring count per
+ * channel follows that state, like in bnge_check_channels().
+ */
+u16 bnge_max_channels(struct bnge_dev *bd, bool shared)
+{
+	return bnge_pool_channels(bd, shared, bnge_is_agg_reqd(bd));
+}
+
+/* Check @rx RX rings and @tx_per_tc TX rings per TC against the pool and the
+ * vectors RoCE leaves to L2. Shared channels run one RX and one TX ring on
+ * each NQ.
+ */
+int bnge_check_channels(struct bnge_dev *bd, u16 rx, u16 tx_per_tc,
+			bool shared)
+{
+	u16 rx_per = bnge_is_agg_reqd(bd) ? BNGE_POOL_RX_PER_CHAN : 1;
+	const struct bnge_hw_rings *pool = &bd->l2_res_pool;
+	u16 tcs = max_t(u8, bd->num_tc, 1);
+	unsigned int xdp_tx, tx, cmpl, nq;
+
+	if (!rx || !tx_per_tc || rx > BNGE_MAX_RSS_TABLE_ENTRIES ||
+	    (shared && rx != tx_per_tc))
+		return -EINVAL;
+
+	xdp_tx = shared && rcu_access_pointer(bd->xdp_prog) ?
+		 rx * BNGE_XDP_TX_PER_NAPI : 0;
+	tx = tx_per_tc * tcs + xdp_tx;
+	cmpl = rx + tx;
+	nq = shared ? rx * (1 + !!xdp_tx) : rx + tx_per_tc;
+
+	if (rx * rx_per > pool->rx || tx > pool->tx ||
+	    cmpl > pool->cmpl || nq > pool->stat ||
+	    nq > bnge_l2_nq_limit(bd) ||
+	    bnge_cal_nr_rss_ctxs(rx) * bnge_total_vnics(bd) > pool->rss_ctx)
+		return -ENOSPC;
+
+	return 0;
+}
+
+/* Find a pair of separate RX and TX limits that fit the shared pool
+ * together. Start with one of each and grow RX, then TX, while the
+ * pool has room. RoCE can take spare vectors and lower these limits
+ * below one of the current counts without changing the active layout.
+ */
+void bnge_max_separate_channels(struct bnge_dev *bd, u16 *max_rx, u16 *max_tx)
+{
+	u16 rx = 1, tx = 1;
+	bool grew;
+
+	*max_rx = 0;
+	*max_tx = 0;
+	if (bnge_check_channels(bd, rx, tx, false))
+		return;
+
+	do {
+		grew = false;
+		if (!bnge_check_channels(bd, rx + 1, tx, false)) {
+			rx++;
+			grew = true;
+		}
+		if (!bnge_check_channels(bd, rx, tx + 1, false)) {
+			tx++;
+			grew = true;
+		}
+	} while (grew);
+
+	*max_rx = rx;
+	*max_tx = tx;
+}
+
+/* Ring counts of a layout with @rx RX rings and @tx_per_tc TX rings per TC,
+ * without committing them. XDP needs shared channels. Each of them takes a
+ * second NQ for its XDP TX rings.
+ */
+void bnge_calc_ring_layout(struct bnge_dev *bd, u16 rx, u16 tx_per_tc,
+			   bool shared, struct bnge_ring_layout *lay)
+{
+	u16 tcs = max_t(u8, bd->num_tc, 1);
+
+	lay->rx_nr_rings = rx;
+	lay->tx_nr_rings_per_tc = tx_per_tc;
+	lay->tx_nr_rings_xdp = shared && rcu_access_pointer(bd->xdp_prog) ?
+			       rx * BNGE_XDP_TX_PER_NAPI : 0;
+	lay->tx_nr_rings = tx_per_tc * tcs + lay->tx_nr_rings_xdp;
+	lay->nq_nr_rings = shared ? rx * (1 + !!lay->tx_nr_rings_xdp) :
+				    rx + tx_per_tc;
+	lay->shared = shared;
 }
 
 /* The counts of the layout in use. */
@@ -343,6 +450,82 @@ void bnge_get_ring_layout(struct bnge_dev *bd, struct bnge_ring_layout *lay)
 	lay->tx_nr_rings = bd->tx_nr_rings;
 	lay->nq_nr_rings = bd->nq_nr_rings;
 	lay->shared = !!(bd->flags & BNGE_EN_SHARED_CHNL);
+}
+
+/* Check that the RSS tables can follow a change to @rx RX rings. Their size
+ * changes in blocks of BNGE_RSS_TABLE_ENTRIES entries. A table that the user
+ * set, the default one or that of an RSS context, is not changed behind the
+ * user's back: the user resets it first. Nothing is changed here, so a
+ * refused request leaves the device as it was.
+ */
+int bnge_check_rss_resize(struct bnge_dev *bd, u16 rx)
+{
+	u32 new_size = bnge_cal_nr_rss_ctxs(rx) * BNGE_RSS_TABLE_ENTRIES;
+	u32 old_size = bnge_get_rxfh_indir_size(bd);
+	struct ethtool_rxfh_context *ctx;
+	unsigned long context;
+	bool user_ctx = false;
+
+	if (!bd->netdev || old_size == new_size)
+		return 0;
+
+	if (netif_is_rxfh_configured(bd->netdev)) {
+		netdev_warn(bd->netdev,
+			    "RSS table size change required, RSS table entries must be default to proceed\n");
+		return -EINVAL;
+	}
+
+	mutex_lock(&bd->netdev->ethtool->rss_lock);
+	xa_for_each(&bd->netdev->ethtool->rss_ctx, context, ctx) {
+		if (ctx->indir_user_size) {
+			user_ctx = true;
+			break;
+		}
+	}
+	mutex_unlock(&bd->netdev->ethtool->rss_lock);
+
+	if (user_ctx) {
+		netdev_warn(bd->netdev,
+			    "RSS table size change required, entries of RSS context %lu must be default to proceed\n",
+			    context);
+		return -EINVAL;
+	}
+
+	return 0;
+}
+
+/* Commit a checked channel layout with the datapath down. For ethtool
+ * changes, the core first checks that existing RSS tables fit the new RX
+ * count, including default tables of additional contexts. Rebuild the
+ * default tables after committing the layout. User tables keep their
+ * size as enforced by bnge_check_rss_resize().
+ */
+void bnge_set_channel_count(struct bnge_dev *bd, u16 rx, u16 tx_per_tc,
+			    bool shared)
+{
+	u32 old_size = bnge_get_rxfh_indir_size(bd);
+	bool rx_changed = rx != bd->rx_nr_rings;
+	struct bnge_ring_layout lay;
+	u32 new_size;
+
+	if (shared)
+		bd->flags |= BNGE_EN_SHARED_CHNL;
+	else
+		bd->flags &= ~BNGE_EN_SHARED_CHNL;
+
+	bnge_calc_ring_layout(bd, rx, tx_per_tc, shared, &lay);
+	bd->rx_nr_rings = lay.rx_nr_rings;
+	bd->tx_nr_rings_per_tc = lay.tx_nr_rings_per_tc;
+	bd->tx_nr_rings_xdp = lay.tx_nr_rings_xdp;
+	bd->tx_nr_rings = lay.tx_nr_rings;
+	bd->nq_nr_rings = lay.nq_nr_rings;
+	new_size = bnge_get_rxfh_indir_size(bd);
+
+	if (rx_changed || old_size != new_size) {
+		if (!bd->netdev || !netif_is_rxfh_configured(bd->netdev))
+			bnge_set_dflt_rss_indir_tbl(bd, NULL);
+		bnge_refill_dflt_rss_ctxs(bd);
+	}
 }
 
 /* Fewest usable vectors (K) that let L2 load, plus RoCE when it is enabled.
@@ -421,21 +604,14 @@ static int bnge_net_init_dflt_rings(struct bnge_dev *bd)
 	bool shared = bd->flags & BNGE_EN_SHARED_CHNL;
 	u16 channels;
 
+	/* The default layout is picked before the ring parameters are known, so
+	 * assume the aggregation rings are needed.
+	 */
 	channels = min_t(u16, netif_get_num_default_rss_queues(),
 			 bnge_pool_channels(bd, shared, true));
 	if (!channels)
 		return -ENOMEM;
-	bd->rx_nr_rings = channels;
-	bd->tx_nr_rings_per_tc = channels;
-	/* XDP TX rings run on the channels' own NQs, so XDP needs shared
-	 * channels.
-	 */
-	bd->tx_nr_rings_xdp = shared && rcu_access_pointer(bd->xdp_prog) ?
-			      channels * BNGE_XDP_TX_PER_NAPI : 0;
-	bd->tx_nr_rings = channels * max_t(u8, bd->num_tc, 1) +
-			  bd->tx_nr_rings_xdp;
-	bd->nq_nr_rings = shared ? channels * (1 + !!bd->tx_nr_rings_xdp) :
-				   channels * 2;
+	bnge_set_channel_count(bd, channels, channels, shared);
 
 	return 0;
 }
@@ -453,20 +629,6 @@ static int bnge_alloc_rss_indir_tbl(struct bnge_dev *bd)
 		return -ENOMEM;
 
 	return 0;
-}
-
-/* VNICs in use: the default and the NTUPLE VNIC, plus one per RSS context. */
-static u16 bnge_total_vnics(struct bnge_dev *bd)
-{
-	u16 vnics = BNGE_BASE_VNICS;
-
-	if (bd->netdev) {
-		struct bnge_net *bn = netdev_priv(bd->netdev);
-
-		vnics += bn->num_rss_ctx;
-	}
-
-	return vnics;
 }
 
 /* Check that the pool can hold one more RSS context. Every VNIC needs a full
@@ -501,7 +663,6 @@ int bnge_net_init_dflt_config(struct bnge_dev *bd)
 	if (rc)
 		goto err_free_tbl;
 
-	bnge_set_dflt_rss_indir_tbl(bd, NULL);
 	bd->max_fltr = BNGE_MAX_NTUPLE_FLTRS;
 
 	return 0;

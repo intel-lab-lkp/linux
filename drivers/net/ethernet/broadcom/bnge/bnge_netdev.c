@@ -3269,10 +3269,42 @@ err_del_napi:
 	return rc;
 }
 
+/* Bring up the datapath of the committed layout. @dm is memory that the
+ * caller already built for that layout, or NULL to build it here. Either way
+ * @dm is consumed. The firmware handshake is done by the caller.
+ */
+static int __bnge_open_core(struct bnge_net *bn, struct bnge_dev_mem *dm)
+{
+	struct bnge_dev_mem local = {};
+	int rc;
+
+	if (!dm) {
+		dm = &local;
+		bnge_get_ring_layout(bn->bd, &dm->lay);
+		rc = bnge_dev_mem_build(bn, dm);
+		if (rc) {
+			netdev_err(bn->netdev, "bnge_dev_mem_build err: %d\n",
+				   rc);
+			return rc;
+		}
+	}
+
+	bnge_nq0_suspend(bn);
+	bnge_dev_mem_publish(bn, dm);
+
+	rc = bnge_open_hw(bn);
+	if (!rc)
+		return 0;
+
+	bnge_dev_mem_unpublish(bn, &local);
+	bnge_dev_mem_free(bn, &local);
+	bnge_nq0_resume(bn);
+	return rc;
+}
+
 static int bnge_open_core(struct bnge_net *bn)
 {
 	struct bnge_dev *bd = bn->bd;
-	struct bnge_dev_mem dm = {};
 	int rc;
 
 	netif_carrier_off(bn->netdev);
@@ -3283,25 +3315,10 @@ static int bnge_open_core(struct bnge_net *bn)
 		return rc;
 	}
 
-	bnge_get_ring_layout(bd, &dm.lay);
-	rc = bnge_dev_mem_build(bn, &dm);
-	if (rc) {
-		netdev_err(bn->netdev, "bnge_dev_mem_build err: %d\n", rc);
-		goto err_if_change;
-	}
+	rc = __bnge_open_core(bn, NULL);
+	if (rc)
+		bnge_hwrm_if_change(bd, false);
 
-	bnge_nq0_suspend(bn);
-	bnge_dev_mem_publish(bn, &dm);
-
-	rc = bnge_open_hw(bn);
-	if (!rc)
-		return 0;
-
-	bnge_dev_mem_unpublish(bn, &dm);
-	bnge_dev_mem_free(bn, &dm);
-	bnge_nq0_resume(bn);
-err_if_change:
-	bnge_hwrm_if_change(bd, false);
 	return rc;
 }
 
@@ -3573,7 +3590,11 @@ static int bnge_close(struct net_device *dev)
 {
 	struct bnge_net *bn = netdev_priv(dev);
 
-	bnge_close_core(bn);
+	/* A channel change that could not restore its old layout leaves the
+	 * datapath down while the device is still up for the stack.
+	 */
+	if (test_bit(BNGE_STATE_OPEN, &bn->bd->state))
+		bnge_close_core(bn);
 	bnge_hwrm_shutdown_link(bn->bd);
 	bnge_hwrm_if_change(bn->bd, false);
 
@@ -3583,6 +3604,80 @@ static int bnge_close(struct net_device *dev)
 	netdev_update_features(dev);
 
 	return 0;
+}
+
+/* Move to a new channel layout. The NQ structures, NQ0, the IRQ table and the
+ * slots stay as they are. While the interface is up, all memory of the new
+ * layout is built first, while the old layout keeps carrying traffic, so that
+ * an allocation failure leaves the device as it was: same layout, same RSS
+ * table and contexts, same rules. Only then is the old datapath closed and the
+ * new one brought up. If that fails, the old counts come back and the RSS
+ * tables follow them again. A request whose RSS tables cannot follow the new
+ * size is refused first, with nothing changed. Called with the netdev instance
+ * lock and RTNL held.
+ */
+int bnge_change_channels(struct bnge_net *bn, u16 rx, u16 tx_per_tc,
+			 bool shared)
+{
+	bool old_shared = !!(bn->bd->flags & BNGE_EN_SHARED_CHNL);
+	bool running = netif_running(bn->netdev);
+	u16 old_tx = bn->bd->tx_nr_rings_per_tc;
+	u16 old_rx = bn->bd->rx_nr_rings;
+	struct bnge_dev *bd = bn->bd;
+	struct bnge_dev_mem *dm;
+	int rc;
+
+	rc = bnge_check_channels(bd, rx, tx_per_tc, shared);
+	if (rc)
+		return rc;
+
+	if (rx == old_rx && tx_per_tc == old_tx && shared == old_shared)
+		return 0;
+
+	rc = bnge_check_rss_resize(bd, rx);
+	if (rc)
+		return rc;
+
+	if (!running) {
+		/* No layout memory exists while the interface is down. */
+		bnge_set_channel_count(bd, rx, tx_per_tc, shared);
+		return 0;
+	}
+
+	dm = kzalloc_obj(*dm);
+	if (!dm)
+		return -ENOMEM;
+
+	bnge_calc_ring_layout(bd, rx, tx_per_tc, shared, &dm->lay);
+	rc = bnge_dev_mem_build(bn, dm);
+	if (rc) {
+		kfree(dm);
+		netdev_warn(bn->netdev,
+			    "Cannot build %u channels, rc: %d, layout unchanged\n",
+			    rx, rc);
+		return rc;
+	}
+
+	bnge_close_core(bn);
+	bnge_set_channel_count(bd, rx, tx_per_tc, shared);
+	rc = __bnge_open_core(bn, dm);
+	kfree(dm);
+	if (!rc)
+		return 0;
+
+	/* Bringing up the new layout failed after the old one was closed, for
+	 * example on a firmware error or a failed allocation. Bring the old
+	 * layout back.
+	 */
+	netdev_err(bn->netdev, "Channel change failed rc: %d, restoring %u\n",
+		   rc, old_rx);
+	bnge_set_channel_count(bd, old_rx, old_tx, old_shared);
+	if (__bnge_open_core(bn, NULL)) {
+		netdev_err(bn->netdev, "Old layout not restored, closing\n");
+		netif_close(bn->netdev);
+	}
+
+	return rc;
 }
 
 static void bnge_get_queue_stats_rx(struct net_device *dev, int i,
