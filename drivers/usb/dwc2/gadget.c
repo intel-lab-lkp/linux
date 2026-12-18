@@ -2279,7 +2279,7 @@ static void dwc2_gadget_complete_isoc_request_ddma(struct dwc2_hsotg_ep *hs_ep)
 #define DWC2_ISOC_OUT_DRAIN_IDLE_US	25
 /* The longest the core may take to write a packet it took a descriptor for. */
 #define DWC2_ISOC_OUT_DRAIN_WRITE_US	100
-/* The longest a drain runs from the interrupt handler. */
+/* The longest a drain runs. */
 #define DWC2_ISOC_OUT_DRAIN_US		200
 
 static u32 dwc2_gadget_desc_buff_sts(struct dwc2_dma_desc *desc)
@@ -4536,6 +4536,19 @@ static int dwc2_hsotg_ep_disable(struct usb_ep *ep)
 	epctrl_reg = dir_in ? DIEPCTL(index) : DOEPCTL(index);
 
 	ctrl = dwc2_readl(hsotg, epctrl_reg);
+
+	/*
+	 * A descriptor DMA isochronous OUT endpoint that the core disabled on
+	 * a BNA not handled yet still holds packets, which would stall EP0
+	 * after the endpoint is gone. Drop them. The core holds such a packet
+	 * for a descriptor, so an Rx FIFO flush would not release it.
+	 */
+	if (using_desc_dma(hsotg) && hs_ep->isochronous && !dir_in &&
+	    hs_ep->desc_list && hs_ep->isoc_out_drain &&
+	    (ctrl & (DXEPCTL_USBACTEP | DXEPCTL_EPENA)) == DXEPCTL_USBACTEP) {
+		dwc2_writel(hsotg, ctrl | DXEPCTL_SNAK, epctrl_reg);
+		dwc2_gadget_isoc_out_drain(hs_ep, DWC2_ISOC_OUT_DRAIN_US);
+	}
 
 	if (ctrl & DXEPCTL_EPENA)
 		dwc2_hsotg_ep_stop_xfr(hsotg, hs_ep);
