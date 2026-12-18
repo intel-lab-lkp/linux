@@ -202,23 +202,33 @@ static struct vpu_core *vpu_core_find_proper_by_type(struct vpu_dev *vpu, u32 ty
 	struct vpu_core *c;
 
 	list_for_each_entry(c, &vpu->cores, list) {
+		enum vpu_core_state state;
+		int count;
+
 		dev_dbg(c->dev, "instance_mask = 0x%lx, state = %d\n", c->instance_mask, c->state);
 		if (c->type != type)
 			continue;
 		mutex_lock(&c->lock);
-		vpu_core_update_state(c);
-		mutex_unlock(&c->lock);
-		if (c->state == VPU_CORE_DEINIT) {
-			core = c;
-			break;
-		}
-		if (c->state != VPU_CORE_ACTIVE)
+		if (pm_runtime_resume_and_get(c->dev)) {
+			mutex_unlock(&c->lock);
 			continue;
-		if (c->request_count < request_count) {
-			request_count = c->request_count;
-			core = c;
 		}
-		if (!request_count)
+		vpu_core_update_state(c);
+		state = c->state;
+		count = c->request_count;
+		mutex_unlock(&c->lock);
+
+		if (state != VPU_CORE_DEINIT &&
+		    (state != VPU_CORE_ACTIVE || count >= request_count)) {
+			pm_runtime_put_sync(c->dev);
+			continue;
+		}
+
+		if (core)
+			pm_runtime_put_sync(core->dev);
+		core = c;
+		request_count = count;
+		if (state == VPU_CORE_DEINIT || !request_count)
 			break;
 	}
 
@@ -372,12 +382,6 @@ struct vpu_core *vpu_request_core(struct vpu_dev *vpu, enum vpu_core_type type)
 		goto exit;
 
 	mutex_lock(&core->lock);
-	ret = pm_runtime_resume_and_get(core->dev);
-	if (ret < 0) {
-		mutex_unlock(&core->lock);
-		core = NULL;
-		goto exit;
-	}
 
 	if (core->state == VPU_CORE_DEINIT) {
 		if (vpu_iface_get_power_state(core))
