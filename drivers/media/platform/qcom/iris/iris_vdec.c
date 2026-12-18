@@ -12,6 +12,7 @@
 #include "iris_ctrls.h"
 #include "iris_instance.h"
 #include "iris_power.h"
+#include "iris_vb2.h"
 #include "iris_vdec.h"
 #include "iris_vpu_buffer.h"
 
@@ -397,7 +398,7 @@ int iris_vdec_streamon_input(struct iris_inst *inst)
 	return iris_process_streamon_input(inst);
 }
 
-int iris_vdec_streamon_output(struct iris_inst *inst)
+static int iris_vdec_prepare_output(struct iris_inst *inst)
 {
 	const struct iris_hfi_session_ops *hfi_ops = inst->hfi_session_ops;
 	int ret;
@@ -412,22 +413,31 @@ int iris_vdec_streamon_output(struct iris_inst *inst)
 	if (ret)
 		return ret;
 
-	ret = iris_create_internal_buffers(inst, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
-	if (ret)
-		return ret;
+	return iris_create_internal_buffers(inst, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
+}
+
+static int iris_vdec_start_output(struct iris_inst *inst)
+{
+	int ret;
 
 	ret = iris_process_streamon_output(inst);
 	if (ret)
-		goto error;
+		return ret;
 
-	ret = iris_queue_internal_buffers(inst, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
+	return iris_queue_internal_buffers(inst, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
+}
+
+int iris_vdec_streamon_output(struct iris_inst *inst)
+{
+	int ret;
+
+	ret = iris_vdec_prepare_output(inst);
 	if (ret)
-		goto error;
+		return ret;
 
-	return ret;
-
-error:
-	iris_session_streamoff(inst, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
+	ret = iris_vdec_start_output(inst);
+	if (ret)
+		iris_session_streamoff(inst, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
 
 	return ret;
 }
@@ -448,7 +458,8 @@ int iris_vdec_qbuf(struct iris_inst *inst, struct vb2_v4l2_buffer *vbuf)
 		iris_set_ts_metadata(inst, vbuf);
 
 	q = v4l2_m2m_get_vq(inst->m2m_ctx, vb2->type);
-	if (!vb2_is_streaming(q)) {
+	if (!vb2_is_streaming(q) ||
+	    (buf->type == BUF_OUTPUT && inst->capture_setup_pending)) {
 		buf->attr |= BUF_ATTR_DEFERRED;
 		return 0;
 	}
@@ -474,6 +485,59 @@ int iris_vdec_qbuf(struct iris_inst *inst, struct vb2_v4l2_buffer *vbuf)
 	return iris_queue_buffer(inst, buf);
 }
 
+static bool iris_vdec_held_buffers_fit(struct iris_inst *inst)
+{
+	u32 size = inst->fmt_dst->fmt.pix_mp.plane_fmt[0].sizeimage;
+	struct v4l2_m2m_buffer *buffer;
+
+	v4l2_m2m_for_each_dst_buf(inst->m2m_ctx, buffer)
+		if (vb2_plane_size(&buffer->vb.vb2_buf, 0) < size)
+			return false;
+
+	return true;
+}
+
+static int iris_vdec_setup_pending_capture(struct iris_inst *inst)
+{
+	int ret;
+
+	if (!iris_vdec_held_buffers_fit(inst)) {
+		dev_err(inst->core->dev, "capture buffers too small for the stream\n");
+		iris_vb2_queue_error(inst);
+		return -EINVAL;
+	}
+
+	inst->capture_setup_pending = false;
+
+	ret = iris_check_session_supported(inst);
+	if (ret)
+		goto error;
+
+	ret = iris_vdec_prepare_output(inst);
+	if (ret)
+		goto error;
+
+	ret = iris_vdec_start_output(inst);
+	if (ret)
+		goto error;
+
+	ret = iris_queue_internal_deferred_buffers(inst, BUF_DPB);
+	if (ret)
+		goto error;
+
+	ret = iris_queue_deferred_buffers(inst, BUF_OUTPUT);
+	if (ret)
+		goto error;
+
+	return 0;
+
+error:
+	iris_vb2_queue_error(inst);
+	iris_inst_change_state(inst, IRIS_INST_ERROR);
+
+	return ret;
+}
+
 int iris_vdec_start_cmd(struct iris_inst *inst)
 {
 	const struct iris_hfi_session_ops *hfi_ops = inst->hfi_session_ops;
@@ -482,6 +546,10 @@ int iris_vdec_start_cmd(struct iris_inst *inst)
 	int ret;
 
 	dst_vq = v4l2_m2m_get_dst_vq(inst->m2m_ctx);
+
+	if (inst->capture_setup_pending &&
+	    inst->sub_state & IRIS_INST_SUB_FIRST_IPSC)
+		return iris_vdec_setup_pending_capture(inst);
 
 	if (inst->sub_state & IRIS_INST_SUB_DRC &&
 	    inst->sub_state & IRIS_INST_SUB_DRC_LAST) {
