@@ -81,8 +81,8 @@ static unsigned long vgic_v5_mmio_read_irs_misc(struct kvm_vcpu *vcpu,
 		value = FIELD_PREP(GICV5_IRS_IDR6_SPI_IRS_RANGE, irs->idr6.spi_irs_range);
 		break;
 	case GICV5_IRS_IDR7:
-		value = FIELD_PREP(GICV5_IRS_IDR7_SPI_BASE, irs->idr7.spi_base);
-		break;
+		/* The single virtual IRS owns all SPIs, starting at ID 0. */
+		return 0;
 	case GICV5_IRS_IIDR:
 		/* Revision, Variant, ProductID are implementation defined */
 		value = FIELD_PREP(GICV5_IRS_IIDR_PRODUCT_ID, PRODUCT_ID_KVM);
@@ -223,23 +223,12 @@ static void vgic_v5_mmio_write_irs_misc(struct kvm_vcpu *vcpu, gpa_t addr,
 
 static bool vgic_v5_is_spi_selr_valid(struct vgic_v5_irs *irs, u32 id)
 {
-	/* Invalid - we don't have any SPIs at all */
-	if (irs->idr5.spi_range == 0)
-		return false;
-
-	/* Invalid - we don't have any on this IRS */
-	if (irs->idr6.spi_irs_range == 0)
-		return false;
-
-	/* Invalid - ID is less than min */
-	if (id < irs->idr7.spi_base)
-		return false;
-
-	/* Invalid - ID is greater than max */
-	if (id >= (irs->idr7.spi_base + irs->idr6.spi_irs_range))
-		return false;
-
-	return true;
+	/*
+	 * The single virtual IRS owns every SPI starting at ID 0, so
+	 * the local SPI count is the exclusive upper bound. A zero
+	 * count rejects every SPI.
+	 */
+	return id < irs->idr6.spi_irs_range;
 }
 
 static unsigned long vgic_v5_mmio_read_irs_spi(struct kvm_vcpu *vcpu,
@@ -681,7 +670,7 @@ static int vgic_v5_mmio_uaccess_write_irs(struct kvm_vcpu *vcpu, gpa_t addr,
 			return -EINVAL;
 		break;
 	case GICV5_IRS_IDR7:
-		if (FIELD_GET(GICV5_IRS_IDR7_SPI_BASE, val) != irs_data->idr7.spi_base)
+		if (val & GICV5_IRS_IDR7_SPI_BASE)
 			return -EINVAL;
 		break;
 	case GICV5_IRS_IST_BASER:
@@ -1086,7 +1075,6 @@ int kvm_vgic_v5_irs_init(struct kvm *kvm, unsigned int nr_spis)
 	/* We have a single IRS, only. All SPIs reside here! */
 	irs->idr5.spi_range = nr_spis;
 	irs->idr6.spi_irs_range = nr_spis;
-	irs->idr7.spi_base = 0;
 
 	irs->cr1.sh = 0;
 	irs->cr1.oc = 0;

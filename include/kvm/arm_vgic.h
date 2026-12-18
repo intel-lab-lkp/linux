@@ -456,10 +456,6 @@ struct vgic_v5_irs {
 	} idr6;
 
 	struct {
-		u32 spi_base;
-	} idr7;
-
-	struct {
 		u8 sh;
 		u8 oc;
 		u8 ic;
