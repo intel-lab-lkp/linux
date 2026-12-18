@@ -603,10 +603,15 @@ static void squashfs_readahead(struct readahead_control *ractl)
 	unsigned int nr_pages = 0;
 	struct page **pages;
 	int i;
-	s64 file_end = i_size_read(inode) >> msblk->block_log;
+	loff_t isize = i_size_read(inode);
+	s64 file_end = isize >> msblk->block_log;
 	unsigned int max_pages = 1UL << shift;
+	s64 expand_len = (len | mask) + 1;
 
-	readahead_expand(ractl, start, (len | mask) + 1);
+	if (start >= isize)
+		return;
+	expand_len = min(expand_len, isize - start);
+	readahead_expand(ractl, start, expand_len);
 
 	pages = kmalloc_array(max_pages, sizeof(void *), GFP_KERNEL);
 	if (!pages)
@@ -619,7 +624,7 @@ static void squashfs_readahead(struct readahead_control *ractl)
 		struct page *last_page;
 
 		expected = start >> msblk->block_log == file_end ?
-			   (i_size_read(inode) & (msblk->block_size - 1)) :
+			   (isize & (msblk->block_size - 1)) :
 			    msblk->block_size;
 
 		max_pages = (expected + PAGE_SIZE - 1) >> PAGE_SHIFT;
@@ -628,7 +633,7 @@ static void squashfs_readahead(struct readahead_control *ractl)
 		if (!nr_pages)
 			break;
 
-		if (readahead_pos(ractl) >= i_size_read(inode))
+		if (readahead_pos(ractl) >= isize)
 			goto skip_pages;
 
 		if (start >> msblk->block_log == file_end &&
