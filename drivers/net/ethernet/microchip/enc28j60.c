@@ -509,14 +509,11 @@ static int enc28j60_set_hw_macaddr(struct net_device *ndev)
  */
 static int enc28j60_set_mac_address(struct net_device *dev, void *addr)
 {
-	struct sockaddr *address = addr;
+	int ret;
 
-	if (netif_running(dev))
-		return -EBUSY;
-	if (!is_valid_ether_addr(address->sa_data))
-		return -EADDRNOTAVAIL;
-
-	eth_hw_addr_set(dev, address->sa_data);
+	ret = eth_mac_addr(dev, addr);
+	if (ret)
+		return ret;
 	return enc28j60_set_hw_macaddr(dev);
 }
 
