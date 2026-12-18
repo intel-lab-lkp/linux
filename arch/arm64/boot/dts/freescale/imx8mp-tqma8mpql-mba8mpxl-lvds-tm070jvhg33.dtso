@@ -42,14 +42,10 @@
 
 &lvds_bridge {
 	status = "okay";
+};
 
-	ports {
-		port@1 {
-			ldb_lvds_ch0: endpoint {
-				remote-endpoint = <&panel_in_lvds0>;
-			};
-		};
-	};
+&ldb_lvds_ch0 {
+	remote-endpoint = <&panel_in_lvds0>;
 };
 
 &pwm2 {

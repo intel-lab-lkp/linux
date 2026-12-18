@@ -17,12 +17,6 @@
 	};
 };
 
-&lvds_bridge {
-	ports {
-		port@1 {
-			ldb_lvds_ch0: endpoint {
-				remote-endpoint = <&it6263_lvds_link1>;
-			};
-		};
-	};
+&ldb_lvds_ch0 {
+	remote-endpoint = <&it6263_lvds_link1>;
 };

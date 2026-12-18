@@ -60,18 +60,12 @@
 
 &lvds_bridge {
 	status = "okay";
+};
 
-	ports {
-		port@1 {
-			ldb_lvds_ch0: endpoint {
-				remote-endpoint = <&panel_in_odd>;
-			};
-		};
+&ldb_lvds_ch0 {
+	remote-endpoint = <&panel_in_odd>;
+};
 
-		port@2 {
-			ldb_lvds_ch1: endpoint {
-				remote-endpoint = <&panel_in_even>;
-			};
-		};
-	};
+&ldb_lvds_ch1 {
+	remote-endpoint = <&panel_in_even>;
 };
