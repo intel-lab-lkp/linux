@@ -671,6 +671,14 @@ static ssize_t sockfs_listxattr(struct dentry *dentry, char *buffer,
 	return used;
 }
 
+/* sock->file is NULL for the kernel's own sockets */
+static bool sock_sealed(const struct socket *sock, unsigned int seals)
+{
+	const struct file *file = READ_ONCE(sock->file);
+
+	return file && file_sealed(file, seals);
+}
+
 static int sockfs_setattr(const struct mnt_idmap *idmap,
 			  struct dentry *dentry, struct iattr *iattr)
 {
@@ -813,8 +821,13 @@ static inline int sock_sendmsg_nosec(struct socket *sock, struct msghdr *msg)
 
 static int __sock_sendmsg(struct socket *sock, struct msghdr *msg)
 {
-	int err = security_socket_sendmsg(sock, msg,
-					  msg_data_left(msg));
+	int err;
+
+	if (msg->msg_name && msg->msg_namelen &&
+	    sock_sealed(sock, F_OFD_SEAL_ADDR))
+		return -EPERM;
+
+	err = security_socket_sendmsg(sock, msg, msg_data_left(msg));
 
 	return err ?: sock_sendmsg_nosec(sock, msg);
 }
@@ -1945,6 +1958,9 @@ int __sys_bind_socket(struct socket *sock, struct sockaddr_storage *address,
 {
 	int err;
 
+	if (sock_sealed(sock, F_OFD_SEAL_ADDR))
+		return -EPERM;
+
 	err = security_socket_bind(sock, (struct sockaddr *)address,
 				   addrlen);
 	if (!err)
@@ -1995,6 +2011,9 @@ SYSCALL_DEFINE3(bind, int, fd, struct sockaddr __user *, umyaddr, int, addrlen)
 int __sys_listen_socket(struct socket *sock, int backlog)
 {
 	int somaxconn, err;
+
+	if (sock_sealed(sock, F_OFD_SEAL_ADDR))
+		return -EPERM;
 
 	somaxconn = READ_ONCE(sock_net(sock->sk)->core.sysctl_somaxconn);
 	if ((unsigned int)backlog > somaxconn)
@@ -2065,6 +2084,13 @@ struct file *do_accept(struct file *file, struct proto_accept_arg *arg,
 	err = ops->accept(sock, newsock, arg);
 	if (err < 0)
 		goto out_fd;
+
+	/* Or it could be disconnected and connected to something else. */
+	if (file_sealed(file, F_OFD_SEAL_ADDR)) {
+		err = file_add_seals(newfile, F_OFD_SEAL_ADDR);
+		if (err)
+			goto out_fd;
+	}
 
 	if (upeer_sockaddr) {
 		len = ops->getname(newsock, (struct sockaddr *)&address, 2);
@@ -2138,6 +2164,9 @@ int connect_socket(struct socket *sock, struct sockaddr_storage *address,
 		   int addrlen, int flags)
 {
 	int err;
+
+	if (sock_sealed(sock, F_OFD_SEAL_ADDR))
+		return -EPERM;
 
 	err = security_socket_connect(sock, (struct sockaddr *)address,
 				      addrlen);
@@ -2554,6 +2583,11 @@ SYSCALL_DEFINE5(getsockopt, int, fd, int, level, int, optname,
 int __sys_shutdown_sock(struct socket *sock, int how)
 {
 	int err;
+
+	/* This would make the socket stop listening for everybody. */
+	if (sock_sealed(sock, F_OFD_SEAL_ADDR) &&
+	    READ_ONCE(sock->sk->sk_state) == TCP_LISTEN)
+		return -EPERM;
 
 	err = security_socket_shutdown(sock, how);
 	if (!err)
