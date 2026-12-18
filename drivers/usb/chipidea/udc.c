@@ -1278,12 +1278,14 @@ static int isr_tr_complete_low(struct ci_hw_ep *hwep)
 __releases(hwep->lock)
 __acquires(hwep->lock)
 {
-	struct ci_hw_req *hwreq, *hwreqtemp;
-	struct ci_hw_ep *hweptemp = hwep;
+	struct ci_hw_req *hwreq;
 	int retval = 0;
 
-	list_for_each_entry_safe(hwreq, hwreqtemp, &hwep->qh.queue,
-			queue) {
+	while (!list_empty(&hwep->qh.queue)) {
+		struct ci_hw_ep *hweptemp = hwep;
+
+		hwreq = list_first_entry(&hwep->qh.queue, struct ci_hw_req,
+					 queue);
 		retval = _hardware_dequeue(hwep, hwreq);
 		if (retval < 0)
 			break;
