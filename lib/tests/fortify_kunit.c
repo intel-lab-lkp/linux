@@ -84,7 +84,11 @@ void fortify_add_kunit_error(int write)
 
 static void fortify_test_known_sizes(struct kunit *test)
 {
-	char stack[80] = "Test!";
+	/*
+	 * On big-endian, GCC 10 and later can't find the string's length
+	 * at compile time if the array is larger than 64 bytes.
+	 */
+	char stack[64] = "Test!";
 
 	KUNIT_EXPECT_FALSE(test, __is_constexpr(__builtin_strlen(stack)));
 	KUNIT_EXPECT_EQ(test, __compiletime_strlen(stack), 5);
