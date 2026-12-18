@@ -2381,6 +2381,106 @@ static void pci_configure_mrrs(struct pci_dev *dev)
 		pci_info(dev, "Max Read Request Size limited to %d\n", mps);
 }
 
+/**
+ * pcie_cmpl_tag_cap - Largest Tag size a device supports as Completer
+ * @dev: PCI device
+ *
+ * All Completers handle 8-bit Tags (PCIe r7.0, sec 2.2.6.2).  For VFs,
+ * 10-Bit Tag Completer Supported is inherited from the PF.  The width is
+ * captured at enumeration time so callers do not access config space or
+ * dereference the PF later.
+ */
+int pcie_cmpl_tag_cap(struct pci_dev *dev)
+{
+	return READ_ONCE(dev->cmpl_tag_bits) ? : 8;
+}
+
+/*
+ * Read the Tag width currently enabled for @dev as a Requester directly
+ * from hardware.  Must only be called while @dev (and its PF for a VF) is
+ * accessible in D0, e.g. during enumeration or Tag reconfiguration.
+ *
+ * Return: 10, 8, 5, or a negative errno on config read error.
+ */
+static int pcie_read_req_tag_bits(struct pci_dev *dev)
+{
+	struct pci_dev *pf = pci_physfn(dev);
+	u16 ctl, ctl2;
+	int ret;
+
+	if (!pci_is_pcie(pf))
+		return 5;
+
+	/* PF Extended Tag Field Enable applies to VFs (PCIe r7.0, sec 7.5.3.4) */
+	ret = pcie_capability_read_word(pf, PCI_EXP_DEVCTL, &ctl);
+	if (ret)
+		return pcibios_err_to_errno(ret);
+	if (PCI_POSSIBLE_ERROR(ctl))
+		return -EIO;
+	if (!(ctl & PCI_EXP_DEVCTL_EXT_TAG))
+		return 5;
+
+	if (dev->is_virtfn) {
+#ifdef CONFIG_PCI_IOV
+		if (pf->is_physfn && pf->sriov) {
+			u16 sriov_ctrl;
+
+			ret = pci_read_config_word(pf,
+						   pf->sriov->pos + PCI_SRIOV_CTRL,
+						   &sriov_ctrl);
+			if (ret)
+				return pcibios_err_to_errno(ret);
+			if (PCI_POSSIBLE_ERROR(sriov_ctrl))
+				return -EIO;
+			if (sriov_ctrl & PCI_SRIOV_CTRL_VF_10BIT_TAG_REQ_EN)
+				return 10;
+		}
+#endif
+	} else if (dev->devcap2 & PCI_EXP_DEVCAP2_10BIT_TAG_REQ) {
+		ret = pcie_capability_read_word(dev, PCI_EXP_DEVCTL2, &ctl2);
+		if (ret)
+			return pcibios_err_to_errno(ret);
+		if (PCI_POSSIBLE_ERROR(ctl2))
+			return -EIO;
+		if (ctl2 & PCI_EXP_DEVCTL2_10BIT_TAG_REQ_EN)
+			return 10;
+	}
+
+	return 8;
+}
+
+/**
+ * pcie_req_tag_enabled - Cached Tag size a device uses as Requester
+ * @dev: PCI device
+ *
+ * Return: 10, 8, or 5 captured at enumeration/configuration time, or -EIO
+ * if Tag configuration could not be read.  Does not access config space, so
+ * it is safe regardless of @dev's current power state.
+ */
+int pcie_req_tag_enabled(struct pci_dev *dev)
+{
+	int bits = READ_ONCE(dev->req_tag_bits);
+
+	return bits ? bits : 5;
+}
+
+static void pci_cache_tag_bits(struct pci_dev *dev)
+{
+	struct pci_dev *pf = pci_physfn(dev);
+	int req;
+
+	if (!pci_is_pcie(pf)) {
+		WRITE_ONCE(dev->cmpl_tag_bits, 8);
+		WRITE_ONCE(dev->req_tag_bits, 5);
+		return;
+	}
+
+	WRITE_ONCE(dev->cmpl_tag_bits,
+		   (pf->devcap2 & PCI_EXP_DEVCAP2_10BIT_TAG_COMP) ? 10 : 8);
+	req = pcie_read_req_tag_bits(dev);
+	WRITE_ONCE(dev->req_tag_bits, req > 0 ? req : -EIO);
+}
+
 int pci_configure_extended_tags(struct pci_dev *dev, void *ign)
 {
 	struct pci_host_bridge *host;
@@ -2412,6 +2512,7 @@ int pci_configure_extended_tags(struct pci_dev *dev, void *ign)
 			pcie_capability_clear_word(dev, PCI_EXP_DEVCTL,
 						   PCI_EXP_DEVCTL_EXT_TAG);
 		}
+		pci_cache_tag_bits(dev);
 		return 0;
 	}
 
@@ -2558,6 +2659,7 @@ static void pci_configure_device(struct pci_dev *dev)
 	pci_configure_mps(dev);
 	pci_configure_mrrs(dev);
 	pci_configure_extended_tags(dev, NULL);
+	pci_cache_tag_bits(dev);
 	pci_configure_relaxed_ordering(dev);
 	pci_configure_ltr(dev);
 	pci_configure_aspm_l1ss(dev);
