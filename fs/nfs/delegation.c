@@ -285,6 +285,7 @@ static void nfs_delegation_reset_return_clock(struct nfs_delegation *delegation)
 	lockdep_assert_held(&delegation->lock);
 	clear_bit(NFS_DELEGATION_RETURN_DEADLINE, &delegation->flags);
 	clear_bit(NFS_DELEGATION_RECALLED, &delegation->flags);
+	clear_bit(NFS_DELEGATION_RETURN_TIMED_OUT, &delegation->flags);
 }
 
 /**
@@ -715,6 +716,15 @@ abort:
 	return err;
 }
 
+/* The return stopped waiting for writeback: close-to-open may be broken */
+static void nfs_delegation_return_timed_out(struct inode *inode,
+					    struct nfs_delegation *delegation)
+{
+	if (!test_and_set_bit(NFS_DELEGATION_RETURN_TIMED_OUT,
+			      &delegation->flags))
+		trace_nfs4_delegreturn_writeback_timeout(inode, delegation);
+}
+
 static void nfs_delegation_wb_work(struct work_struct *work)
 {
 	struct nfs_delegation_wb *wb = container_of(to_delayed_work(work),
@@ -748,8 +758,12 @@ static void nfs_delegation_wb_work(struct work_struct *work)
 	 * in now that return_wb is clear, so cancel that one.
 	 */
 	cancel_delayed_work(&wb->work);
-
+	/* A revoked delegation doesn't go back, so it has no outcome */
 	if (!detached && !test_bit(NFS_DELEGATION_REVOKED, &delegation->flags)) {
+		if (done)
+			trace_nfs4_delegreturn_writeback_done(inode, delegation);
+		else
+			nfs_delegation_return_timed_out(inode, delegation);
 		nfs_mark_return_delegation(server, delegation);
 		nfs4_schedule_state_manager(server->nfs_client);
 	}
@@ -876,8 +890,10 @@ static bool nfs_delegation_defer_return(struct nfs_server *server,
 	}
 	deadline = nfs_delegation_start_return_clock(server, delegation);
 	now = jiffies;
-	if (time_after_eq(now, deadline))
+	if (time_after_eq(now, deadline)) {
+		nfs_delegation_return_timed_out(inode, delegation);
 		return false;
+	}
 
 	wb = kmalloc_obj(*wb, GFP_NOFS);
 	if (!wb)
@@ -909,6 +925,8 @@ static bool nfs_delegation_defer_return(struct nfs_server *server,
 	/* No new opens under this delegation: it would collect more data */
 	set_bit(NFS_DELEGATION_RETURN_PENDING, &delegation->flags);
 	nfs_delegation_unthrottle(inode, delegation);
+	/* Before the work item can run and report the outcome */
+	trace_nfs4_delegreturn_writeback_defer(inode, delegation);
 	/* The allocation may have slept */
 	now = jiffies;
 	queue_delayed_work(nfsiod_workqueue, &wb->work,
