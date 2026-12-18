@@ -211,6 +211,47 @@ static void pci_walk_bridge(struct pci_dev *bridge,
 		cb(bridge, userdata);
 }
 
+static void pcie_clear_recovery_status(struct pci_dev *dev,
+				       pci_channel_state_t state,
+				       bool clear_fatal_aer)
+{
+	u32 cmd = pci_aer_root_err_cmd(dev);
+	bool clear_nf = (state == pci_channel_io_normal) ||
+			(cmd & PCI_ERR_ROOT_CMD_NONFATAL_EN);
+	bool clear_fatal = (state == pci_channel_io_frozen) ||
+			   (cmd & PCI_ERR_ROOT_CMD_FATAL_EN);
+	u16 devsta = 0;
+
+	if (clear_nf && clear_fatal) {
+		devsta = PCI_EXP_DEVSTA_UNC_MASK;
+	} else {
+		if (clear_nf)
+			devsta |= PCI_EXP_DEVSTA_NFED;
+		if (clear_fatal)
+			devsta |= PCI_EXP_DEVSTA_FED;
+		if (dev->aer_cap) {
+			u32 sev;
+
+			if (!pci_read_config_dword(dev,
+						   dev->aer_cap +
+						   PCI_ERR_UNCOR_SEVER, &sev) &&
+			    !PCI_POSSIBLE_ERROR(sev) &&
+			    ((sev & PCI_ERR_UNC_UNSUP) ? clear_fatal : clear_nf))
+				devsta |= PCI_EXP_DEVSTA_URD;
+		} else if (clear_nf) {
+			devsta |= PCI_EXP_DEVSTA_URD;
+		}
+	}
+
+	if (devsta)
+		pcie_capability_write_word(dev, PCI_EXP_DEVSTA, devsta);
+
+	if (clear_nf)
+		pci_aer_clear_nonfatal_status(dev);
+	if (clear_fatal_aer && clear_fatal)
+		pci_aer_clear_fatal_status(dev);
+}
+
 pci_ers_result_t pcie_do_recovery(struct pci_dev *dev,
 		pci_channel_state_t state,
 		pci_ers_result_t (*reset_subordinates)(struct pci_dev *pdev))
@@ -277,11 +318,8 @@ pci_ers_result_t pcie_do_recovery(struct pci_dev *dev,
 	 * it is responsible for clearing this status.  In that case, the
 	 * signaling device may not even be visible to the OS.
 	 */
-	if (host->native_aer) {
-		pcie_capability_write_word(dev, PCI_EXP_DEVSTA,
-					   PCI_EXP_DEVSTA_UNC_MASK);
-		pci_aer_clear_nonfatal_status(dev);
-	}
+	if (host->native_aer)
+		pcie_clear_recovery_status(dev, state, false);
 
 	pci_walk_bridge(bridge, pci_pm_runtime_put, NULL);
 
@@ -289,12 +327,8 @@ pci_ers_result_t pcie_do_recovery(struct pci_dev *dev,
 	return status;
 
 failed:
-	if (host->native_aer) {
-		pcie_capability_write_word(dev, PCI_EXP_DEVSTA,
-					   PCI_EXP_DEVSTA_UNC_MASK);
-		pci_aer_clear_nonfatal_status(dev);
-		pci_aer_clear_fatal_status(dev);
-	}
+	if (host->native_aer)
+		pcie_clear_recovery_status(dev, state, true);
 
 	pci_walk_bridge(bridge, pci_pm_runtime_put, NULL);
 

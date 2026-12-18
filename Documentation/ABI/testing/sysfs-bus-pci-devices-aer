@@ -178,3 +178,98 @@ Description:	Ratelimit burst for non-fatal uncorrectable error logs.
 
 		Writing 0, or any negative value, suppresses all logs
 		unless the interval attribute is also 0.
+
+PCIe AER configuration registers
+--------------------------------
+
+These attributes show up under AER-capable PCIe devices (with ECRC attributes
+further gated on non-VF ECRC capability bits and root_error_command restricted
+to Root Ports and Root Complex Event Collectors). They expose per-device AER
+configuration registers for CAP_SYS_ADMIN users.
+
+What:		/sys/bus/pci/devices/<dev>/aer/uncorrectable_mask
+Date:		December 2026
+KernelVersion:	7.5.0
+Contact:	linux-pci@vger.kernel.org
+Description:	Read or write the AER Uncorrectable Error Mask register
+		(offset 08h, PCIe r7.0 sec 7.8.4.3) in base-16 hexadecimal
+		format (with or without a 0x prefix, e.g. 0x04400000).
+		Exposed only for AER-capable PCIe devices with CAP_SYS_ADMIN
+		permissions (0600, or read-only 0400 when AER is disabled via
+		pci=noaer/pci=nomsi, firmware retains AER ownership, or on
+		SR-IOV Virtual Functions).  Writes respect kernel lockdown,
+		preserve existing RsvdP bits [3:1] and [11:6] (rejecting
+		attempts to set new RsvdP bits with -EINVAL), force bit 0
+		(Undefined) to 1b per PCIe r7.0 Table 7-149, and update the
+		saved AER capability state across resets and resumes.
+
+		When changing uncorrectable error policy, update
+		uncorrectable_severity before unmasking bits here (and mask
+		bits before escalating severity to Fatal) to avoid a transient
+		Fatal+Unmasked window triggering DPC.
+
+What:		/sys/bus/pci/devices/<dev>/aer/uncorrectable_severity
+Date:		December 2026
+KernelVersion:	7.5.0
+Contact:	linux-pci@vger.kernel.org
+Description:	Read or write the AER Uncorrectable Error Severity register
+		(offset 0Ch, PCIe r7.0 sec 7.8.4.4) in base-16 hexadecimal
+		format (0 = Non-Fatal, 1 = Fatal).  Same CAP_SYS_ADMIN
+		visibility (0600, or 0400 read-only), lockdown, RsvdP
+		preservation (bits [3:1], [11:6] and Undefined bit 0 preserved
+		as read), and saved-state persistence as uncorrectable_mask.
+
+What:		/sys/bus/pci/devices/<dev>/aer/correctable_mask
+Date:		December 2026
+KernelVersion:	7.5.0
+Contact:	linux-pci@vger.kernel.org
+Description:	Read or write the AER Correctable Error Mask register
+		(offset 14h, PCIe r7.0 sec 7.8.4.6) in base-16 hexadecimal
+		format.  Same CAP_SYS_ADMIN visibility (0600, or 0400
+		read-only), lockdown, RsvdP preservation (bits outside
+		[0, 6..8, 12..15] preserved, setting new RsvdP bits returns
+		-EINVAL), and saved-state persistence as uncorrectable_mask.
+
+What:		/sys/bus/pci/devices/<dev>/aer/ecrc_gen_enable
+Date:		December 2026
+KernelVersion:	7.5.0
+Contact:	linux-pci@vger.kernel.org
+Description:	Read or write ECRC Generation Enable (AER Capabilities and
+		Control register offset 18h bit 6, PCIe r7.0 sec 7.8.4.7)
+		as a boolean (0 or 1).  Exposed only on non-VF AER-capable
+		devices where ECRC Generation Capable (bit 5) is set (0600,
+		or 0400 read-only when AER is non-native or disabled).  Per-
+		device writes override boot-time pcie_ecrc policy and persist
+		in saved AER capability state.
+
+What:		/sys/bus/pci/devices/<dev>/aer/ecrc_check_enable
+Date:		December 2026
+KernelVersion:	7.5.0
+Contact:	linux-pci@vger.kernel.org
+Description:	Read or write ECRC Check Enable (AER Capabilities and
+		Control register offset 18h bit 8, PCIe r7.0 sec 7.8.4.7)
+		as a boolean (0 or 1).  Exposed only on non-VF AER-capable
+		devices where ECRC Check Capable (bit 7) is set (0600, or
+		0400 read-only when AER is non-native or disabled).  Per-
+		device writes override boot-time pcie_ecrc policy and persist
+		in saved AER capability state.
+
+What:		/sys/bus/pci/devices/<dev>/aer/root_error_command
+Date:		December 2026
+KernelVersion:	7.5.0
+Contact:	linux-pci@vger.kernel.org
+Description:	Read or write the OS interrupt enable bits [2:0]
+		(Correctable, Non-Fatal, and Fatal Error Reporting Enable)
+		of the Root Error Command register (offset 2Ch, PCIe r7.0
+		sec 7.8.4.9) in base-16 hexadecimal format (0x0..0x7).
+		Exposed only on Root Ports and Root Complex Event Collectors
+		(0600, or 0400 read-only when AER is non-native or disabled).
+		Writes require the AER port service driver to be bound (returns
+		-ENODEV otherwise), preserve bits [31:3] (including PCIe r7.0
+		RC ECS SFW handling bits), W1C-clear stale Root Error Status
+		latches (offset 30h, PCIe r7.0 sec 7.8.4.10) for newly enabled
+		classes before enabling them (when neither uncorrectable class
+		was previously enabled, so live sibling interrupts are never
+		disturbed), filter AER interrupt handling against the enabled
+		classes in [2:0], and reject values outside 0x0..0x7 with
+		-EINVAL.
