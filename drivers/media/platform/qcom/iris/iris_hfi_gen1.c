@@ -396,6 +396,7 @@ static const u32 sm8250_vdec_input_config_param_default[] = {
 	HFI_PROPERTY_PARAM_FRAME_SIZE,
 	HFI_PROPERTY_PARAM_BUFFER_SIZE_ACTUAL,
 	HFI_PROPERTY_PARAM_BUFFER_ALLOC_MODE,
+	HFI_PROPERTY_PARAM_VDEC_ENABLE_SUFFICIENT_SEQCHANGE_EVENT,
 };
 
 static const u32 sm8250_venc_input_config_param[] = {

@@ -595,6 +595,7 @@ iris_hfi_gen1_packet_session_set_property(struct hfi_session_set_property_pkt *p
 		packet->shdr.hdr.size += sizeof(*pl);
 		break;
 	}
+	case HFI_PROPERTY_PARAM_VDEC_ENABLE_SUFFICIENT_SEQCHANGE_EVENT:
 	case HFI_PROPERTY_CONFIG_VENC_SYNC_FRAME_SEQUENCE_HEADER: {
 		struct hfi_enable *en = prop_data;
 		u32 *in = pdata;
@@ -932,6 +933,17 @@ static int iris_hfi_gen1_set_num_bufs(struct iris_inst *inst, u32 plane)
 	return ret;
 }
 
+static int iris_hfi_gen1_set_seqchange_event(struct iris_inst *inst, u32 plane)
+{
+	u32 ptype = HFI_PROPERTY_PARAM_VDEC_ENABLE_SUFFICIENT_SEQCHANGE_EVENT;
+	u32 enable = 1;
+
+	if (!inst->core->needs_seqchange_event)
+		return 0;
+
+	return hfi_gen1_set_property(inst, ptype, &enable, sizeof(enable));
+}
+
 static int iris_hfi_gen1_set_multistream(struct iris_inst *inst, u32 plane)
 {
 	u32 ptype = HFI_PROPERTY_PARAM_VDEC_MULTI_STREAM;
@@ -1066,6 +1078,8 @@ static int iris_hfi_gen1_session_set_config_params(struct iris_inst *inst, u32 p
 			iris_hfi_gen1_set_multistream},
 		{HFI_PROPERTY_PARAM_BUFFER_SIZE_ACTUAL,
 			iris_hfi_gen1_set_bufsize},
+		{HFI_PROPERTY_PARAM_VDEC_ENABLE_SUFFICIENT_SEQCHANGE_EVENT,
+			iris_hfi_gen1_set_seqchange_event},
 	};
 
 	static const struct iris_hfi_prop_type_handle vdec_prop_type_handle_out_arr[] = {

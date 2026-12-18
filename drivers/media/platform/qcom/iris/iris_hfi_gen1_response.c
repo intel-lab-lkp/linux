@@ -302,6 +302,7 @@ iris_hfi_gen1_sys_get_prop_image_version(struct iris_core *core,
 {
 	int req_bytes = pkt->hdr.size - sizeof(*pkt);
 	char fw_version[IRIS_FW_VERSION_LENGTH];
+	u32 major, minor, rev;
 	u8 *str_image_version;
 	u32 i;
 
@@ -324,6 +325,10 @@ iris_hfi_gen1_sys_get_prop_image_version(struct iris_core *core,
 	}
 	fw_version[i] = '\0';
 	dev_dbg(core->dev, "firmware version: %s\n", fw_version);
+
+	core->needs_seqchange_event =
+		sscanf(str_image_version, "14:VIDEO.VE.%u.%u-%u", &major, &minor, &rev) == 3 &&
+		major == 5 && minor == 4 && rev >= 51;
 }
 
 static void iris_hfi_gen1_sys_property_info(struct iris_core *core, void *packet)
