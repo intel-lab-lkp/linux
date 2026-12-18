@@ -191,12 +191,12 @@ static int lm70_probe(struct spi_device *spi)
 }
 
 static const struct spi_device_id lm70_ids[] = {
-	{ "lm70",   LM70_CHIP_LM70 },
-	{ "tmp121", LM70_CHIP_TMP121 },
-	{ "tmp122", LM70_CHIP_TMP122 },
-	{ "tmp125", LM70_CHIP_TMP125 },
-	{ "lm71",   LM70_CHIP_LM71 },
-	{ "lm74",   LM70_CHIP_LM74 },
+	{ .name = "lm70",   .driver_data = LM70_CHIP_LM70 },
+	{ .name = "tmp121", .driver_data = LM70_CHIP_TMP121 },
+	{ .name = "tmp122", .driver_data = LM70_CHIP_TMP122 },
+	{ .name = "tmp125", .driver_data = LM70_CHIP_TMP125 },
+	{ .name = "lm71",   .driver_data = LM70_CHIP_LM71 },
+	{ .name = "lm74",   .driver_data = LM70_CHIP_LM74 },
 	{ },
 };
 MODULE_DEVICE_TABLE(spi, lm70_ids);
