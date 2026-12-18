@@ -14,6 +14,10 @@
 
 #define NOUVEAU_SCHED_JOB_TIMEOUT_MS		10000
 
+static unsigned int nouveau_job_timeout_ms = NOUVEAU_SCHED_JOB_TIMEOUT_MS;
+MODULE_PARM_DESC(job_timeout_ms, "GPU job timeout in ms (default 10000)");
+module_param_named(job_timeout_ms, nouveau_job_timeout_ms, uint, 0444);
+
 /* Starts at 0, since the DRM scheduler interprets those parameters as (initial)
  * index to the run-queue array.
  */
@@ -407,7 +411,7 @@ nouveau_sched_init(struct nouveau_sched *sched, struct nouveau_drm *drm,
 		.ops = &nouveau_sched_ops,
 		.num_rqs = DRM_SCHED_PRIORITY_COUNT,
 		.credit_limit = credit_limit,
-		.timeout = msecs_to_jiffies(NOUVEAU_SCHED_JOB_TIMEOUT_MS),
+		.timeout = msecs_to_jiffies(nouveau_job_timeout_ms),
 		.name = "nouveau_sched",
 		.dev = drm->dev->dev
 	};
