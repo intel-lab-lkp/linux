@@ -21,6 +21,8 @@ static void pci_stop_dev(struct pci_dev *dev)
 {
 	pci_pme_active(dev, false);
 
+	set_bit(PCI_DEV_STOPPED, &dev->priv_flags);
+
 	if (!pci_dev_test_and_clear_added(dev))
 		return;
 
