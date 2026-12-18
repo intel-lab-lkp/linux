@@ -1009,11 +1009,11 @@ static const struct max20826_chip_info chip_info_max20916 = {
 };
 
 static const struct i2c_device_id max20826_id[] = {
-	{ "max20826", (kernel_ulong_t)&chip_info_max20826 },
-	{ "max20855b", (kernel_ulong_t)&chip_info_max20855b },
-	{ "max20908", (kernel_ulong_t)&chip_info_max20908 },
-	{ "max20912", (kernel_ulong_t)&chip_info_max20912 },
-	{ "max20916", (kernel_ulong_t)&chip_info_max20916 },
+	{ .name = "max20826", .driver_data = (kernel_ulong_t)&chip_info_max20826 },
+	{ .name = "max20855b", .driver_data = (kernel_ulong_t)&chip_info_max20855b },
+	{ .name = "max20908", .driver_data = (kernel_ulong_t)&chip_info_max20908 },
+	{ .name = "max20912", .driver_data = (kernel_ulong_t)&chip_info_max20912 },
+	{ .name = "max20916", .driver_data = (kernel_ulong_t)&chip_info_max20916 },
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, max20826_id);

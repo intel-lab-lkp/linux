@@ -12,7 +12,7 @@
 #include "pmbus.h"
 
 static const struct i2c_device_id d1u74t_id[] = {
-	{ "d1u74t" },
+	{ .name = "d1u74t" },
 	{},
 };
 MODULE_DEVICE_TABLE(i2c, d1u74t_id);

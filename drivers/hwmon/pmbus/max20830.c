@@ -138,7 +138,7 @@ static int max20830_probe(struct i2c_client *client)
 }
 
 static const struct i2c_device_id max20830_id[] = {
-	{"max20830"},
+	{ .name = "max20830" },
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, max20830_id);

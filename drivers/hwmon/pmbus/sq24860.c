@@ -383,7 +383,7 @@ static const struct pmbus_driver_info sq24860_base_info = {
 };
 
 static const struct i2c_device_id sq24860_i2c_id[] = {
-	{ "sq24860" },
+	{ .name = "sq24860" },
 	{}
 };
 MODULE_DEVICE_TABLE(i2c, sq24860_i2c_id);

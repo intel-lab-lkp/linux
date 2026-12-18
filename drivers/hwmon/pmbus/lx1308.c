@@ -139,7 +139,7 @@ static const struct of_device_id lx1308_of_match[] = {
 MODULE_DEVICE_TABLE(of, lx1308_of_match);
 
 static const struct i2c_device_id lx1308_id[] = {
-	{ "lx1308" },
+	{ .name = "lx1308" },
 	{ }
 };
 
