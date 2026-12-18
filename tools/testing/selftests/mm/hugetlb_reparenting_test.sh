@@ -12,12 +12,15 @@ if [[ $(id -u) -ne 0 ]]; then
 fi
 
 nr_hugepgs=$(cat /proc/sys/vm/nr_hugepages)
+MNT=$(mktemp -d) || exit 1
 function exit_cleanup() {
   umount "$MNT" 2>/dev/null || true
   rmdir "$MNT" 2>/dev/null || true
   echo "$nr_hugepgs" > /proc/sys/vm/nr_hugepages
 }
-trap exit_cleanup EXIT INT TERM
+trap exit_cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 usage_file=usage_in_bytes
 
@@ -53,7 +56,6 @@ else
     do_umount=1
   fi
 fi
-MNT=$(mktemp -d) || exit 1
 
 function get_machine_hugepage_size() {
   hpz=$(grep -i hugepagesize /proc/meminfo)
@@ -74,9 +76,10 @@ fi
 function cleanup() {
   echo cleanup
   set +e
-  rm -rf "$MNT"/* 2>/dev/null
-  umount "$MNT" 2>/dev/null
-  rmdir "$MNT" 2>/dev/null
+  if mountpoint -q "$MNT"; then
+    rm -rf "$MNT"/* 2>/dev/null
+    umount "$MNT" 2>/dev/null
+  fi
   rmdir "$CGROUP_ROOT"/a/b 2>/dev/null
   rmdir "$CGROUP_ROOT"/a 2>/dev/null
   rmdir "$CGROUP_ROOT"/test1 2>/dev/null
@@ -154,7 +157,6 @@ function setup() {
     echo 0 >$CGROUP_ROOT/a/b/cpuset.cpus
   fi
 
-  mkdir -p "$MNT"
   mount -t hugetlbfs none "$MNT"
 }
 

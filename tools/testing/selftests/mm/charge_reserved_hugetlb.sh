@@ -23,7 +23,9 @@ function exit_cleanup() {
   rmdir "$huge_mnt" 2>/dev/null || true
   echo "$nr_hugepgs" > /proc/sys/vm/nr_hugepages
 }
-trap exit_cleanup EXIT INT TERM
+trap exit_cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 fault_limit_file=limit_in_bytes
 reservation_limit_file=rsvd.limit_in_bytes
@@ -73,8 +75,7 @@ function cleanup() {
 
   if mountpoint -q "$huge_mnt"; then
     rm -rf "${huge_mnt:?}"/*
-    umount $huge_mnt || echo error
-    rmdir $huge_mnt
+    umount "$huge_mnt" || echo error
   fi
   if [[ -e $cgroup_path/hugetlb_cgroup_test ]]; then
     rmdir $cgroup_path/hugetlb_cgroup_test
@@ -304,8 +305,7 @@ function cleanup_hugetlb_memory() {
 
   if mountpoint -q "$huge_mnt"; then
     rm -rf "${huge_mnt:?}"/*
-    umount $huge_mnt
-    rmdir $huge_mnt
+    umount "$huge_mnt"
   fi
 }
 
@@ -332,8 +332,7 @@ function run_test() {
 
   setup_cgroup "hugetlb_cgroup_test" "$cgroup_limit" "$reservation_limit"
 
-  mkdir -p $huge_mnt
-  mount -t hugetlbfs -o pagesize=${MB}M none $huge_mnt
+  mount -t hugetlbfs -o pagesize=${MB}M none "$huge_mnt"
 
   write_hugetlbfs_and_get_usage "hugetlb_cgroup_test" "$size" "$populate" \
     "$write" "$huge_mnt/test" "$method" "$private" "$expect_failure" \
@@ -388,8 +387,7 @@ function run_multiple_cgroup_test() {
   setup_cgroup "hugetlb_cgroup_test1" "$cgroup_limit1" "$reservation_limit1"
   setup_cgroup "hugetlb_cgroup_test2" "$cgroup_limit2" "$reservation_limit2"
 
-  mkdir -p $huge_mnt
-  mount -t hugetlbfs -o pagesize=${MB}M none $huge_mnt
+  mount -t hugetlbfs -o pagesize=${MB}M none "$huge_mnt"
 
   write_hugetlbfs_and_get_usage "hugetlb_cgroup_test1" "$size1" \
     "$populate1" "$write1" "$huge_mnt/test1" "$method" "$private" \
