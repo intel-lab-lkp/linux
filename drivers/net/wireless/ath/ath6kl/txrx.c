@@ -730,6 +730,18 @@ void ath6kl_tx_complete(struct htc_target *target,
 			continue;
 		}
 
+		if (eid == ar->ctrl_ep) {
+			if_idx = wmi_cmd_hdr_get_if_idx(
+				(struct wmi_cmd_hdr *) packet->buf);
+		} else {
+			if_idx = wmi_data_hdr_get_if_idx(
+				(struct wmi_data_hdr *) packet->buf);
+		}
+
+		spin_unlock(&ar->lock);
+		vif = ath6kl_get_vif_by_index(ar, if_idx);
+		spin_lock(&ar->lock);
+
 		ar->tx_pending[eid]--;
 
 		if (eid != ar->ctrl_ep)
@@ -743,15 +755,6 @@ void ath6kl_tx_complete(struct htc_target *target,
 				wake_event = true;
 		}
 
-		if (eid == ar->ctrl_ep) {
-			if_idx = wmi_cmd_hdr_get_if_idx(
-				(struct wmi_cmd_hdr *) packet->buf);
-		} else {
-			if_idx = wmi_data_hdr_get_if_idx(
-				(struct wmi_data_hdr *) packet->buf);
-		}
-
-		vif = ath6kl_get_vif_by_index(ar, if_idx);
 		if (!vif) {
 			ath6kl_free_cookie(ar, ath6kl_cookie);
 			continue;
