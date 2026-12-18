@@ -25,8 +25,10 @@
 #include <linux/phy/phy.h>
 #include <linux/platform_device.h>
 #include <linux/regulator/consumer.h>
+#include <linux/suspend.h>
 
 #include "../pci.h"
+#include "pci-host-common.h"
 #include "pcie-rockchip.h"
 
 static void rockchip_pcie_enable_bw_int(struct rockchip_pcie *rockchip)
@@ -535,6 +537,9 @@ static int rockchip_pcie_setup_irq(struct rockchip_pcie *rockchip)
 	irq_set_chained_handler_and_data(irq,
 					 rockchip_pcie_intx_handler,
 					 rockchip);
+	/* The chained handler ignores a lazy disable: make disable_irq() mask */
+	irq_set_status_flags(irq, IRQ_DISABLE_UNLAZY);
+	rockchip->legacy_irq = irq;
 
 	irq = platform_get_irq_byname(pdev, "client");
 	if (irq < 0)
@@ -841,10 +846,42 @@ static int rockchip_pcie_wait_l2(struct rockchip_pcie *rockchip)
 	return 0;
 }
 
+static void rockchip_pcie_power_down(struct rockchip_pcie *rockchip)
+{
+	/*
+	 * suspend_device_irqs() skips the chained INTx handler, which reads
+	 * controller registers: mask its parent until the port is up again.
+	 */
+	disable_irq(rockchip->legacy_irq);
+
+	rockchip_pcie_deinit_phys(rockchip);
+
+	rockchip_pcie_disable_clocks(rockchip);
+
+	regulator_disable(rockchip->vpcie0v9);
+
+	rockchip->powered_down = true;
+}
+
 static int rockchip_pcie_suspend_noirq(struct device *dev)
 {
 	struct rockchip_pcie *rockchip = dev_get_drvdata(dev);
+	struct pci_host_bridge *bridge = pci_host_bridge_from_priv(rockchip);
+	bool pme_capable = false;
 	int ret;
+
+	if (rockchip->powered_down)
+		return 0;
+
+	/* Power down only on firmware suspend or when D3cold is allowed */
+	if (!pm_suspend_via_firmware() &&
+	    !pci_host_common_d3cold_possible(bridge, &pme_capable))
+		return 0;
+
+	/*
+	 * TODO: pme_capable means a wakeup-enabled device can signal PME from
+	 * D3cold; wakeup from D3cold is not handled.
+	 */
 
 	/* disable core and cli int since we don't need to ack PME_ACK */
 	rockchip_pcie_write(rockchip, (PCIE_CLIENT_INT_CLI << 16) |
@@ -857,19 +894,18 @@ static int rockchip_pcie_suspend_noirq(struct device *dev)
 		return ret;
 	}
 
-	rockchip_pcie_deinit_phys(rockchip);
+	rockchip_pcie_power_down(rockchip);
 
-	rockchip_pcie_disable_clocks(rockchip);
-
-	regulator_disable(rockchip->vpcie0v9);
-
-	return ret;
+	return 0;
 }
 
 static int rockchip_pcie_resume_noirq(struct device *dev)
 {
 	struct rockchip_pcie *rockchip = dev_get_drvdata(dev);
 	int err;
+
+	if (!rockchip->powered_down)
+		return 0;
 
 	err = regulator_enable(rockchip->vpcie0v9);
 	if (err) {
@@ -893,6 +929,9 @@ static int rockchip_pcie_resume_noirq(struct device *dev)
 	rockchip_pcie_update_txcredit_mui(rockchip);
 	rockchip_pcie_enable_interrupts(rockchip);
 
+	rockchip->powered_down = false;
+	enable_irq(rockchip->legacy_irq);
+
 	return 0;
 
 err_err_deinit_port:
@@ -902,6 +941,20 @@ err_pcie_resume:
 err_disable_0v9:
 	regulator_disable(rockchip->vpcie0v9);
 	return err;
+}
+
+static int rockchip_pcie_restore_noirq(struct device *dev)
+{
+	struct rockchip_pcie *rockchip = dev_get_drvdata(dev);
+
+	/*
+	 * The port may be in any state. Drop the PHY, clock and 0.9 V
+	 * references the driver holds so that resume starts afresh.
+	 */
+	if (!rockchip->powered_down)
+		rockchip_pcie_power_down(rockchip);
+
+	return rockchip_pcie_resume_noirq(dev);
 }
 
 static int rockchip_pcie_probe(struct platform_device *pdev)
@@ -1012,8 +1065,12 @@ static void rockchip_pcie_remove(struct platform_device *pdev)
 }
 
 static const struct dev_pm_ops rockchip_pcie_pm_ops = {
-	NOIRQ_SYSTEM_SLEEP_PM_OPS(rockchip_pcie_suspend_noirq,
-				  rockchip_pcie_resume_noirq)
+	.suspend_noirq = pm_sleep_ptr(rockchip_pcie_suspend_noirq),
+	.resume_noirq = pm_sleep_ptr(rockchip_pcie_resume_noirq),
+	.freeze_noirq = pm_sleep_ptr(rockchip_pcie_suspend_noirq),
+	.thaw_noirq = pm_sleep_ptr(rockchip_pcie_resume_noirq),
+	.poweroff_noirq = pm_sleep_ptr(rockchip_pcie_suspend_noirq),
+	.restore_noirq = pm_sleep_ptr(rockchip_pcie_restore_noirq),
 };
 
 static const struct of_device_id rockchip_pcie_of_match[] = {
