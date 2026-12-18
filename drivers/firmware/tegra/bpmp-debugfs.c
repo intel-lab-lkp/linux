@@ -617,8 +617,12 @@ static int debugfs_show(struct seq_file *m, void *p)
 	err = mrq_debugfs_read(bpmp, namephys, len, dataphys, datasize,
 			       &nbytes);
 
-	if (!err)
+	if (!err) {
+		if (nbytes > datasize)
+			nbytes = datasize;
+
 		seq_write(m, datavirt, nbytes);
+	}
 
 	dma_free_coherent(bpmp->dev, datasize, datavirt, dataphys);
 free_namebuf:
