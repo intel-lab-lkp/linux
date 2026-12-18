@@ -928,29 +928,35 @@ static int mpam_ris_hw_probe_csu_nrdy(struct mpam_msc_ris *ris)
 		return ret;
 	ret = mpam_write_monsel_reg(msc, CFG_CSU_CTL, ctl_val);
 	if (ret)
-		return ret;
+		goto out_cleanup;
 
 	ret = _mpam_write_monsel_reg(msc, MSMON_CSU, MSMON___NRDY);
 	if (ret)
-		return ret;
+		goto out_cleanup;
 	ret = _mpam_read_monsel_reg(msc, MSMON_CSU, &now);
 	if (ret)
-		return ret;
+		goto out_cleanup;
 	can_set = now & MSMON___NRDY;
 
 	ret = _mpam_write_monsel_reg(msc, MSMON_CSU, 0);
 	if (ret)
-		return ret;
+		goto out_cleanup;
 	/* Configuration change to try and coax hardware into setting nrdy */
 	ret = mpam_write_monsel_reg(msc, CFG_CSU_FLT, 0x1);
 	if (ret)
-		return ret;
+		goto out_cleanup;
 	ret = _mpam_read_monsel_reg(msc, MSMON_CSU, &now);
 	if (ret)
-		return ret;
+		goto out_cleanup;
 	can_clear = !(now & MSMON___NRDY);
+	ret = (!can_set || !can_clear);
 
-	return (!can_set || !can_clear);
+out_cleanup:
+	/* Do not leave the probe monitor enabled with a stale filter. */
+	mpam_write_monsel_reg(msc, CFG_CSU_FLT, 0);
+	mpam_write_monsel_reg(msc, CFG_CSU_CTL, 0);
+
+	return ret;
 }
 
 static int mpam_ris_hw_probe(struct mpam_msc_ris *ris)
@@ -1096,8 +1102,8 @@ static int mpam_ris_hw_probe(struct mpam_msc_ris *ris)
 				hw_managed = err;
 
 				/*
-				 * Accept the missing firmware property if NRDY appears
-				 * un-implemented.
+				 * A missing NRDY timeout is an error only when
+				 * NRDY is hardware managed.
 				 */
 				if (fw_has_nrdy_err && hw_managed)
 					dev_err_once(dev, "Counters are not usable because not-ready timeout was not provided by firmware.");
