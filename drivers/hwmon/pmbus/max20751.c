@@ -68,9 +68,9 @@ MODULE_DEVICE_TABLE(of, max20751_of_match);
 
 static struct i2c_driver max20751_driver = {
 	.driver = {
-		   .name = "max20751",
-		   .of_match_table = of_match_ptr(max20751_of_match),
-		   },
+		.name = "max20751",
+		.of_match_table = max20751_of_match,
+	},
 	.probe = max20751_probe,
 	.id_table = max20751_id,
 };
