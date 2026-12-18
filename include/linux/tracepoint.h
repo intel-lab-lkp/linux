@@ -20,6 +20,7 @@
 #include <linux/rcupdate_trace.h>
 #include <linux/tracepoint-defs.h>
 #include <linux/static_call.h>
+#include <linux/cleanup.h>
 #include <linux/cfi.h>
 
 struct module;
@@ -139,6 +140,9 @@ static inline void call_tracepoint_unregister_syscall(struct rcu_head *rcu, rcu_
 {
 	call_rcu_tasks_trace(rcu, func);
 }
+
+void tracepoint_batch_begin(void);
+void tracepoint_batch_end(void);
 #else
 static inline void tracepoint_synchronize_unregister(void)
 { }
@@ -150,7 +154,11 @@ static inline void call_tracepoint_unregister_atomic(struct rcu_head *rcu, rcu_c
 {  }
 static inline void call_tracepoint_unregister_syscall(struct rcu_head *rcu, rcu_callback_t func)
 {  }
+static inline void tracepoint_batch_begin(void) { }
+static inline void tracepoint_batch_end(void) { }
 #endif
+
+DEFINE_LOCK_GUARD_0(tracepoint_batch, tracepoint_batch_begin(), tracepoint_batch_end())
 
 #ifdef CONFIG_HAVE_SYSCALL_TRACEPOINTS
 extern int syscall_regfunc(void);
