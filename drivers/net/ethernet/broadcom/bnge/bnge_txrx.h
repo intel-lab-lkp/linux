@@ -86,8 +86,9 @@ static inline void bnge_db_write_relaxed(struct bnge_net *bn,
 	(!!((agg)->rx_agg_cmp_v & cpu_to_le32(RX_AGG_CMP_V)) ==	\
 	 !((raw_cons) & (bn)->cp_bit))
 
-#define NQ_CMP_VALID(bn, nqcmp, raw_cons)				\
-	(!!((nqcmp)->v & cpu_to_le32(NQ_CN_V)) == !((raw_cons) & (bn)->cp_bit))
+#define NQ_CMP_VALID(nqcmp, raw_cons)					\
+	(!!((nqcmp)->v & cpu_to_le32(NQ_CN_V)) ==			\
+	 !((raw_cons) & BNGE_NQ_RING_ENTRIES))
 
 #define TX_CMP_TYPE(txcmp)					\
 	(le32_to_cpu((txcmp)->tx_cmp_flags_type) & CMP_TYPE)
@@ -108,6 +109,7 @@ static inline void bnge_db_write_relaxed(struct bnge_net *bn,
 #define NEXT_RAW_CMP(idx)	ADV_RAW_CMP(idx, 1)
 #define RING_CMP(bn, idx)	((idx) & (bn)->cp_ring_mask)
 #define NEXT_CMP(bn, idx)	RING_CMP(bn, ADV_RAW_CMP(idx, 1))
+#define NQ_RING_CMP(idx)	((idx) & BNGE_NQ_RING_MASK)
 
 #define RX_CMP_ITYPES(rxcmp)					\
 	(le32_to_cpu((rxcmp)->rx_cmp_len_flags_type) & RX_CMP_FLAGS_ITYPES_MASK)

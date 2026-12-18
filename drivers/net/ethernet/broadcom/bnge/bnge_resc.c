@@ -14,6 +14,7 @@
 #include "bnge_resc.h"
 #include "bnge_vnic.h"
 #include "bnge_filter.h"
+#include "bnge_txrx.h"
 
 static u16 bnge_get_max_func_irqs(struct bnge_dev *bd)
 {
@@ -331,6 +332,17 @@ static u16 bnge_pool_channels(struct bnge_dev *bd, bool shared, bool agg)
 		ch--;
 
 	return ch;
+}
+
+/* The counts of the layout in use. */
+void bnge_get_ring_layout(struct bnge_dev *bd, struct bnge_ring_layout *lay)
+{
+	lay->rx_nr_rings = bd->rx_nr_rings;
+	lay->tx_nr_rings_per_tc = bd->tx_nr_rings_per_tc;
+	lay->tx_nr_rings_xdp = bd->tx_nr_rings_xdp;
+	lay->tx_nr_rings = bd->tx_nr_rings;
+	lay->nq_nr_rings = bd->nq_nr_rings;
+	lay->shared = !!(bd->flags & BNGE_EN_SHARED_CHNL);
 }
 
 /* Fewest usable vectors (K) that let L2 load, plus RoCE when it is enabled.

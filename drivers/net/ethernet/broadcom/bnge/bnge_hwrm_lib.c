@@ -1560,7 +1560,7 @@ int hwrm_ring_alloc_send_msg(struct bnge_net *bn,
 		break;
 	case HWRM_RING_ALLOC_NQ:
 		req->ring_type = RING_ALLOC_REQ_RING_TYPE_NQ;
-		req->length = cpu_to_le32(bn->cp_ring_mask + 1);
+		req->length = cpu_to_le32(rmem->nr_pages * CP_DESC_CNT);
 		req->int_mode = RING_ALLOC_REQ_INT_MODE_MSIX;
 		break;
 	default:

@@ -423,21 +423,18 @@ skip_rdma:
 	return 0;
 }
 
-void bnge_init_ring_struct(struct bnge_net *bn)
+/* Describe the descriptor memory of the RX, aggregation and TX rings of @dm.
+ * It walks the ring arrays of @dm and not the NQs, so it also works on memory
+ * that is not published yet.
+ */
+void bnge_init_ring_struct(struct bnge_net *bn, struct bnge_dev_mem *dm)
 {
-	struct bnge_dev *bd = bn->bd;
-	int i, j;
+	struct bnge_ring_mem_info *rmem;
+	struct bnge_ring_struct *ring;
+	int i;
 
-	for (i = 0; i < bd->nq_nr_rings; i++) {
-		struct bnge_nq_info *bnq = bn->bnq_array[i];
-		struct bnge_ring_mem_info *rmem;
-		struct bnge_rx_ring_info *rxr;
-		struct bnge_tx_ring_info *txr;
-		struct bnge_ring_struct *ring;
-
-		rxr = bnq->rx_ring;
-		if (!rxr)
-			goto skip_rx;
+	for (i = 0; i < dm->lay.rx_nr_rings; i++) {
+		struct bnge_rx_ring_info *rxr = &dm->rx_ring[i];
 
 		ring = &rxr->rx_ring_struct;
 		rmem = &ring->ring_mem;
@@ -456,17 +453,18 @@ void bnge_init_ring_struct(struct bnge_net *bn)
 		rmem->dma_arr = rxr->rx_agg_desc_mapping;
 		rmem->vmem_size = SW_RXBD_AGG_RING_SIZE * bn->rx_agg_nr_pages;
 		rmem->vmem = (void **)&rxr->rx_agg_buf_ring;
+	}
 
-skip_rx:
-		bnge_for_each_nq_tx(j, bnq, txr) {
-			ring = &txr->tx_ring_struct;
-			rmem = &ring->ring_mem;
-			rmem->nr_pages = bn->tx_nr_pages;
-			rmem->page_size = HW_TXBD_RING_SIZE;
-			rmem->pg_arr = (void **)txr->tx_desc_ring;
-			rmem->dma_arr = txr->tx_desc_mapping;
-			rmem->vmem_size = SW_TXBD_RING_SIZE * bn->tx_nr_pages;
-			rmem->vmem = (void **)&txr->tx_buf_ring;
-		}
+	for (i = 0; i < dm->lay.tx_nr_rings; i++) {
+		struct bnge_tx_ring_info *txr = &dm->tx_ring[i];
+
+		ring = &txr->tx_ring_struct;
+		rmem = &ring->ring_mem;
+		rmem->nr_pages = bn->tx_nr_pages;
+		rmem->page_size = HW_TXBD_RING_SIZE;
+		rmem->pg_arr = (void **)txr->tx_desc_ring;
+		rmem->dma_arr = txr->tx_desc_mapping;
+		rmem->vmem_size = SW_TXBD_RING_SIZE * bn->tx_nr_pages;
+		rmem->vmem = (void **)&txr->tx_buf_ring;
 	}
 }

@@ -291,6 +291,45 @@ enum bnge_sp_event {
 #define BNGE_NTP_FLTR_HASH_SIZE	512
 #define BNGE_NTP_FLTR_HASH_MASK	(BNGE_NTP_FLTR_HASH_SIZE - 1)
 
+/* Ring counts of a channel layout. struct bnge_dev holds the counts of the
+ * layout in use.
+ */
+struct bnge_ring_layout {
+	u16	rx_nr_rings;
+	u16	tx_nr_rings_per_tc;
+	u16	tx_nr_rings;
+	u16	tx_nr_rings_xdp;
+	u16	nq_nr_rings;
+	bool	shared;
+};
+
+/* The datapath memory of one layout: the ring arrays, their links to the NQs
+ * and every descriptor ring, page pool and RX buffer the rings use. It is
+ * built in full before bnge_dev_mem_publish() moves it into struct bnge_net
+ * and the NQs, so it can be built while another layout still runs, and a
+ * failed allocation changes nothing. bnge_dev_mem_unpublish() takes it out
+ * again at close.
+ */
+struct bnge_dev_mem {
+	struct bnge_ring_layout		lay;
+	struct bnge_rx_ring_info	*rx_ring;
+	struct bnge_tx_ring_info	*tx_ring;
+	u16				*tx_ring_map;
+	struct bnge_ring_grp_info	*grp_info;
+	struct bnge_vnic_info		*vnic_info;
+	u16				nr_vnics;
+	/* Per NQ: its descriptor ring (data NQs only), its CQs and the ring
+	 * stats. Entry i belongs to bn->bnq_array[i].
+	 */
+	struct bnge_nq_ring_info	**nqr;
+	/* Backing store of @nqr while not published; NULL when @nqr points
+	 * into the NQs (bn->live_nqr).
+	 */
+	struct bnge_nq_ring_info	*nqr_store;
+	/* @nqr was allocated by bnge_dev_mem_build() and is freed with @dm */
+	bool				own_nqr;
+};
+
 struct bnge_net {
 	struct bnge_dev		*bd;
 	struct net_device	*netdev;
@@ -311,7 +350,7 @@ struct bnge_net {
 	u32			tx_ring_mask;
 	u16			tx_nr_pages;
 
-	/* NQs and Completion rings */
+	/* Completion rings. NQs use BNGE_NQ_RING_ENTRIES instead. */
 	u32			cp_ring_size;
 	u32			cp_ring_mask;
 	u32			cp_bit;
@@ -325,6 +364,10 @@ struct bnge_net {
 
 	/* Live from probe to remove. bnq_array[0] is NQ0. */
 	struct bnge_nq_info		**bnq_array;
+	/* &bnq_array[i]->nq_ring for every NQ, so that the close can describe
+	 * the published memory as a struct bnge_dev_mem without allocating.
+	 */
+	struct bnge_nq_ring_info	**live_nqr;
 
 	struct bnge_rx_ring_info	*rx_ring;
 	struct bnge_tx_ring_info	*tx_ring;
@@ -335,7 +378,7 @@ struct bnge_net {
 	/* grp_info indexed by NQ index */
 	struct bnge_ring_grp_info	*grp_info;
 	struct bnge_vnic_info		*vnic_info;
-	int				nr_vnics;
+	u16				nr_vnics;
 	int				total_irqs;
 
 	u32			tx_wake_thresh;
@@ -447,6 +490,10 @@ void bnge_set_ring_params(struct bnge_dev *bd);
 #define SW_TXBD_RING_SIZE		(sizeof(struct bnge_sw_tx_bd) * TX_DESC_CNT)
 #define HW_TXBD_RING_SIZE		(sizeof(struct tx_bd) * TX_DESC_CNT)
 #define HW_CMPD_RING_SIZE		(sizeof(struct tx_cmp) * CP_DESC_CNT)
+/* Every NQ has a fixed size, independent of the RX/TX/CQ ring sizes. */
+#define BNGE_NQ_RING_ENTRIES		4096
+#define BNGE_NQ_RING_MASK		(BNGE_NQ_RING_ENTRIES - 1)
+#define BNGE_NQ_NR_PAGES		DIV_ROUND_UP(BNGE_NQ_RING_ENTRIES, CP_DESC_CNT)
 #define BNGE_MAX_RX_DESC_CNT		(RX_DESC_CNT * MAX_RX_PAGES - 1)
 #define BNGE_MAX_RX_DESC_CNT_JUM_ENA	(RX_DESC_CNT * MAX_RX_PAGES_AGG_ENA - 1)
 #define BNGE_MAX_RX_JUM_DESC_CNT	(RX_DESC_CNT * MAX_RX_AGG_PAGES - 1)

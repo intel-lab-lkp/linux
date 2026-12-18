@@ -33,12 +33,10 @@ irqreturn_t bnge_msix(int irq, void *dev_instance)
 {
 	struct bnge_nq_info *bnq = dev_instance;
 	struct bnge_nq_ring_info *nqr;
-	struct bnge_net *bn;
 	u32 cons;
 
-	bn = bnq->bn;
 	nqr = &bnq->nq_ring;
-	cons = RING_CMP(bn, nqr->nq_raw_cons);
+	cons = NQ_RING_CMP(nqr->nq_raw_cons);
 
 	prefetch(&nqr->desc_ring[CP_RING(cons)][CP_IDX(cons)]);
 	napi_schedule(&bnq->napi);
@@ -1357,10 +1355,10 @@ int bnge_napi_poll(struct napi_struct *napi, int budget)
 	while (1) {
 		u16 type;
 
-		cons = RING_CMP(bn, raw_cons);
+		cons = NQ_RING_CMP(raw_cons);
 		nqcmp = &nqr->desc_ring[CP_RING(cons)][CP_IDX(cons)];
 
-		if (!NQ_CMP_VALID(bn, nqcmp, raw_cons)) {
+		if (!NQ_CMP_VALID(nqcmp, raw_cons)) {
 			if (nqr->has_more_work)
 				break;
 
@@ -1423,12 +1421,12 @@ void bnge_nq0_poll(struct bnge_net *bn)
 	u32 raw_cons = nqr0->nq_raw_cons;
 
 	while (1) {
-		u32 cons = RING_CMP(bn, raw_cons);
+		u32 cons = NQ_RING_CMP(raw_cons);
 		struct nqe_cn *nqcmp;
 		u16 type;
 
 		nqcmp = &nqr0->desc_ring[CP_RING(cons)][CP_IDX(cons)];
-		if (!NQ_CMP_VALID(bn, nqcmp, raw_cons))
+		if (!NQ_CMP_VALID(nqcmp, raw_cons))
 			break;
 
 		/* The valid test of the entry must be done first before
