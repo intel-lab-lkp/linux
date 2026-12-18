@@ -618,7 +618,6 @@ void gicv5_irs_syncr(void);
 struct gicv5_vpe {
 	int			db;
 	bool			db_fired;
-	bool			resident;
 };
 
 struct gicv5_its_devtab_cfg {

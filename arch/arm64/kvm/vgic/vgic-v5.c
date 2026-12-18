@@ -1171,15 +1171,6 @@ void vgic_v5_load(struct kvm_vcpu *vcpu)
 	u16 vm = vgic_v5_vm_id(vcpu->kvm);
 	u16 vpe = vgic_v5_vpe_id(vcpu);
 
-	/*
-	 * On the WFI path, vgic_load is called a second time. The first is when
-	 * scheduling in the vcpu thread again, and the second is when leaving
-	 * WFI. Skip the second instance as it serves no purpose and just
-	 * restores the same state again.
-	 */
-	if (cpu_if->gicv5_vpe.resident)
-		return;
-
 	kvm_call_hyp(__vgic_v5_restore_vmcr_apr, cpu_if);
 
 	cpu_if->vgic_contextr = FIELD_PREP(ICH_CONTEXTR_EL2_V, true) |
@@ -1198,13 +1189,8 @@ void vgic_v5_put(struct kvm_vcpu *vcpu)
 {
 	struct vgic_v5_cpu_if *cpu_if = &vcpu->arch.vgic_cpu.vgic_v5;
 
-	/*
-	 * Do nothing if we're not resident. This can happen in the WFI path
-	 * where we do a vgic_put in the WFI path and again later when
-	 * descheduling the thread. We risk losing VMCR state if we sync it
-	 * twice, so instead return early in this case.
-	 */
-	if (!cpu_if->gicv5_vpe.resident)
+	/* A failed load still reaches vcpu_put(). There is no state to save. */
+	if (FIELD_GET(ICH_CONTEXTR_EL2_F, cpu_if->vgic_contextr))
 		return;
 
 	kvm_call_hyp(__vgic_v5_save_apr, cpu_if);

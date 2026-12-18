@@ -14,10 +14,6 @@ void __vgic_v5_make_resident(struct vgic_v5_cpu_if *cpu_if)
 
 	/* Catch any faults */
 	cpu_if->vgic_contextr = read_sysreg_s(SYS_ICH_CONTEXTR_EL2);
-	if (!!FIELD_GET(ICH_CONTEXTR_EL2_F, cpu_if->vgic_contextr))
-		return;
-
-	cpu_if->gicv5_vpe.resident = true;
 }
 
 void __vgic_v5_make_non_resident(struct vgic_v5_cpu_if *cpu_if)
@@ -31,11 +27,7 @@ void __vgic_v5_make_non_resident(struct vgic_v5_cpu_if *cpu_if)
 	 */
 	WRITE_ONCE(cpu_if->gicv5_vpe.db_fired, false);
 
-	/*
-	 * Make as non-resident before actually making non-resident. Avoids race
-	 * with doorbell arriving.
-	 */
-	cpu_if->gicv5_vpe.resident = false;
+	/* Publish the clear before a new doorbell can be generated. */
 	dsb(st);
 
 	write_sysreg_s(cpu_if->vgic_contextr, SYS_ICH_CONTEXTR_EL2);
