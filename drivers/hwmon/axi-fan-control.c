@@ -443,18 +443,15 @@ static struct attribute *axi_fan_control_attrs[] = {
 };
 ATTRIBUTE_GROUPS(axi_fan_control);
 
+static const u32 version_1_0_0 = ADI_AXI_PCORE_VER(1, 0, 'a');
+
 static int axi_fan_control_probe(struct platform_device *pdev)
 {
 	struct axi_fan_control_data *ctl;
 	struct clk *clk;
-	const unsigned int *id;
 	const char *name = "axi_fan_control";
 	u32 version;
 	int ret;
-
-	id = device_get_match_data(&pdev->dev);
-	if (!id)
-		return -EINVAL;
 
 	ctl = devm_kzalloc_obj(&pdev->dev, *ctl);
 	if (!ctl)
@@ -475,12 +472,12 @@ static int axi_fan_control_probe(struct platform_device *pdev)
 
 	version = axi_ioread(ADI_AXI_REG_VERSION, ctl);
 	if (ADI_AXI_PCORE_VER_MAJOR(version) !=
-	    ADI_AXI_PCORE_VER_MAJOR((*id)))
+	    ADI_AXI_PCORE_VER_MAJOR(version_1_0_0))
 		return dev_err_probe(&pdev->dev, -ENODEV,
 				     "Major version mismatch. Expected %d.%.2d.%c, Reported %d.%.2d.%c\n",
-				     ADI_AXI_PCORE_VER_MAJOR(*id),
-				     ADI_AXI_PCORE_VER_MINOR(*id),
-				     ADI_AXI_PCORE_VER_PATCH(*id),
+				     ADI_AXI_PCORE_VER_MAJOR(version_1_0_0),
+				     ADI_AXI_PCORE_VER_MINOR(version_1_0_0),
+				     ADI_AXI_PCORE_VER_PATCH(version_1_0_0),
 				     ADI_AXI_PCORE_VER_MAJOR(version),
 				     ADI_AXI_PCORE_VER_MINOR(version),
 				     ADI_AXI_PCORE_VER_PATCH(version));
@@ -513,12 +510,9 @@ static int axi_fan_control_probe(struct platform_device *pdev)
 	return 0;
 }
 
-static const u32 version_1_0_0 = ADI_AXI_PCORE_VER(1, 0, 'a');
-
 static const struct of_device_id axi_fan_control_of_match[] = {
-	{ .compatible = "adi,axi-fan-control-1.00.a",
-		.data = (void *)&version_1_0_0},
-	{},
+	{ .compatible = "adi,axi-fan-control-1.00.a" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, axi_fan_control_of_match);
 
