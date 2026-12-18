@@ -737,6 +737,18 @@ static inline void deadline_queue_pull_task(struct rq *rq)
 
 static struct rq *find_lock_later_rq(struct task_struct *task, struct rq *rq);
 
+static inline bool dl_task_can_offline_migrate(struct rq *rq,
+					       struct task_struct *p)
+{
+	/*
+	 * Here we also check cpumask_test_cpu() because
+	 * the task might be proxy-migrated outside of its
+	 * affinity mask.
+	 */
+	return !is_migration_disabled(p) ||
+	       !cpumask_test_cpu(cpu_of(rq), p->cpus_ptr);
+}
+
 static struct rq *dl_task_offline_migration(struct rq *rq, struct task_struct *p)
 {
 	struct rq *later_rq = NULL;
@@ -1409,7 +1421,7 @@ again:
 		goto unlock;
 	}
 
-	if (unlikely(!rq->online)) {
+	if (unlikely(!rq->online) && dl_task_can_offline_migrate(rq, p)) {
 		struct rq *later_rq;
 
 		/*
