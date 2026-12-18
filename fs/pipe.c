@@ -95,7 +95,7 @@ static int pipe_lock_cmp_fn(const struct lockdep_map *a,
 /* pipe_lock() for a pipe that has files. */
 static __always_inline void __pipe_lock(struct pipe_inode_info *pipe)
 {
-	mutex_lock(&pipe->mutex);
+	spin_lock(&pipe->lock);
 }
 
 void pipe_lock(struct pipe_inode_info *pipe)
@@ -141,7 +141,7 @@ static noinline void __pipe_unlock_wake(struct pipe_inode_info *pipe)
 				wake &= ~PIPE_WAKE_SIGIO;
 		}
 	}
-	mutex_unlock(&pipe->mutex);
+	spin_unlock(&pipe->lock);
 
 	if (wake & PIPE_WAKE_READERS)
 		wake_up_all(&pipe->rd_wait);
@@ -165,7 +165,7 @@ static __always_inline void __pipe_unlock(struct pipe_inode_info *pipe)
 	if (unlikely(pipe->wake_pending))
 		__pipe_unlock_wake(pipe);
 	else
-		mutex_unlock(&pipe->mutex);
+		spin_unlock(&pipe->lock);
 }
 
 void pipe_unlock(struct pipe_inode_info *pipe)
@@ -216,7 +216,7 @@ static bool anon_pipe_prealloc_push(struct anon_pipe_prealloc *prealloc,
 }
 
 /*
- * Top up the pipe's own pool, then take pipe->mutex and return with it held.
+ * Top up the pipe's own pool, then take the pipe lock and return with it held.
  * With the pipe locked a write takes its pages from the pool first so this is
  * where we allocate them, before the lock is taken. What the pool is missing
  * then is allocated with the pipe locked, without sleeping.
@@ -258,8 +258,8 @@ static void anon_pipe_prefill_and_lock(struct pipe_inode_info *pipe, size_t len)
 }
 
 /*
- * Called with pipe->mutex held. Trim the pool down to PIPE_PREALLOC_KEEP under
- * the lock, drop it, then free the excess outside the critical section.
+ * Called with the pipe lock held. Trim the pool down to PIPE_PREALLOC_KEEP
+ * under the lock, drop it, then free the excess outside the critical section.
  *
  * We don't trim the pool while a task sleeps for space. A writer that sleeps
  * for space is woken up next and takes the pages that a read has put into the
@@ -842,8 +842,8 @@ static inline unsigned int pipe_update_tail(struct pipe_inode_info *pipe,
 
 	/*
 	 * If the pipe has a watch_queue, we need additional protection
-	 * by the spinlock because notifications get posted with only
-	 * this spinlock, no mutex
+	 * by pipe->rd_wait.lock because notifications get posted with only
+	 * that lock, not the pipe lock
 	 */
 	if (pipe_has_watch_queue(pipe)) {
 		spin_lock_irq(&pipe->rd_wait.lock);
@@ -858,7 +858,7 @@ static inline unsigned int pipe_update_tail(struct pipe_inode_info *pipe,
 
 	/*
 	 * Without a watch_queue, we can simply increment the tail
-	 * without the spinlock - the mutex is enough.
+	 * without it - the pipe lock is enough.
 	 */
 	pipe->tail = ++tail;
 	return tail;
@@ -1886,8 +1886,8 @@ static struct pipe_inode_info *__alloc_pipe_info(struct user_struct *user)
 		pipe->ring_size = pipe_bufs;
 		pipe->nr_accounted = user ? pipe_bufs : 0;
 		pipe->user = user;
-		mutex_init(&pipe->mutex);
-		lock_set_cmp_fn(&pipe->mutex, pipe_lock_cmp_fn, NULL);
+		spin_lock_init(&pipe->lock);
+		lock_set_cmp_fn(&pipe->lock, pipe_lock_cmp_fn, NULL);
 		return pipe;
 	}
 

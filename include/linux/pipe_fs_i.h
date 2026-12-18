@@ -96,7 +96,7 @@ enum pipe_flags {
 
 /**
  *	struct pipe_inode_info - a linux kernel pipe
- *	@mutex: mutex protecting the whole thing
+ *	@lock: spinlock protecting the whole thing
  *	@rd_wait: reader wait point in case of empty pipe
  *	@wr_wait: writer wait point in case of full pipe
  *	@pipe_index: the pipe indeces
@@ -123,7 +123,7 @@ enum pipe_flags {
  *	@watch_queue: If this pipe is a watch_queue, this is the stuff for that
  **/
 struct pipe_inode_info {
-	struct mutex mutex;
+	spinlock_t lock;
 	wait_queue_head_t rd_wait, wr_wait;
 
 	union pipe_index;
