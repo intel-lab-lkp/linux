@@ -4495,17 +4495,10 @@ void __cold close_ctree(struct btrfs_fs_info *fs_info)
 
 	/*
 	 * After we parked the cleaner kthread, ordered extents may have
-	 * completed and created new delayed iputs. If one of the async reclaim
-	 * tasks is running and in the RUN_DELAYED_IPUTS flush state, then we
-	 * can hang forever trying to stop it, because if a delayed iput is
-	 * added after it ran btrfs_run_delayed_iputs() and before it called
-	 * btrfs_wait_on_delayed_iputs(), it will hang forever since there is
-	 * no one else to run iputs.
-	 *
-	 * So wait for all ongoing ordered extents to complete and then run
-	 * delayed iputs. This works because once we reach this point no one
-	 * can create new ordered extents, but delayed iputs can still be added
-	 * by a reclaim worker (see comments further below).
+	 * completed and created new delayed iputs.So wait for all ongoing
+	 * ordered extents to complete and then run delayed iputs. This works
+	 * because once we reach this point no one can create new ordered
+	 * extents.
 	 *
 	 * Also note that btrfs_wait_ordered_roots() is not safe here, because
 	 * it waits for BTRFS_ORDERED_COMPLETE to be set on an ordered extent,
@@ -4514,11 +4507,6 @@ void __cold close_ctree(struct btrfs_fs_info *fs_info)
 	 * btrfs_finish_ordered_io() when we are unmounting).
 	 */
 	btrfs_flush_workqueue(fs_info->endio_write_workers);
-	/*
-	 * Run delayed iputs in case an async reclaim worker is waiting for them
-	 * to be run as mentioned above.
-	 */
-	btrfs_run_delayed_iputs(fs_info);
 
 	cancel_work_sync(&fs_info->async_reclaim_work);
 	cancel_work_sync(&fs_info->async_data_reclaim_work);
