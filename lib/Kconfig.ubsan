@@ -35,6 +35,14 @@ config UBSAN_TRAP
 	  out the details of a UBSAN violation. It makes the kernel log
 	  output less useful for bug reports.
 
+	  Sanitizers that should only warn can be chosen one by one with
+	  their UBSAN_*_WARN options.
+
+config UBSAN_WARN
+	def_bool !UBSAN_TRAP
+	help
+	  At least one sanitizer warns instead of trapping.
+
 config CC_HAS_UBSAN_BOUNDS_STRICT
 	def_bool $(cc-option,-fsanitize=bounds-strict)
 	help
@@ -65,6 +73,16 @@ config UBSAN_BOUNDS
 	  to the {str,mem}*cpy() family of functions (that is addressed
 	  by CONFIG_FORTIFY_SOURCE).
 
+config UBSAN_BOUNDS_WARN
+	bool "Warn about array index overflows instead of trapping"
+	depends on UBSAN_BOUNDS && UBSAN_TRAP
+	depends on $(cc-option,-fno-sanitize-trap=bounds)
+	select UBSAN_WARN
+	help
+	  Log array index overflows and let the code continue, even though
+	  CONFIG_UBSAN_TRAP is enabled. This leaves out
+	  CONFIG_UBSAN_LOCAL_BOUNDS, which can only trap.
+
 config UBSAN_BOUNDS_STRICT
 	def_bool UBSAN_BOUNDS && CC_HAS_UBSAN_BOUNDS_STRICT
 	help
@@ -78,7 +96,7 @@ config UBSAN_ARRAY_BOUNDS
 	  the correct options in Makefile.ubsan.
 
 config UBSAN_LOCAL_BOUNDS
-	def_bool UBSAN_ARRAY_BOUNDS && UBSAN_TRAP
+	def_bool UBSAN_ARRAY_BOUNDS && UBSAN_TRAP && !UBSAN_BOUNDS_WARN
 	help
 	  This option enables Clang's -fsanitize=local-bounds which traps
 	  when an access through a pointer that is derived from an object
@@ -94,6 +112,15 @@ config UBSAN_SHIFT
 	  operations that overflow to the left or go switch to negative
 	  for signed types.
 
+config UBSAN_SHIFT_WARN
+	bool "Warn about bit-shift overflows instead of trapping"
+	depends on UBSAN_SHIFT && UBSAN_TRAP
+	depends on $(cc-option,-fno-sanitize-trap=shift)
+	select UBSAN_WARN
+	help
+	  Log bit-shift overflows and let the code continue, even though
+	  CONFIG_UBSAN_TRAP is enabled.
+
 config UBSAN_DIV_ZERO
 	bool "Perform checking for integer divide-by-zero"
 	depends on $(cc-option,-fsanitize=integer-divide-by-zero)
@@ -105,6 +132,15 @@ config UBSAN_DIV_ZERO
 	  for integer division by zero. This is effectively redundant with the
 	  kernel's existing exception handling, though it can provide greater
 	  debugging information.
+
+config UBSAN_DIV_ZERO_WARN
+	bool "Warn about integer divide-by-zero instead of trapping"
+	depends on UBSAN_DIV_ZERO && UBSAN_TRAP
+	depends on $(cc-option,-fno-sanitize-trap=integer-divide-by-zero)
+	select UBSAN_WARN
+	help
+	  Log integer divide-by-zero and let the code continue, even though
+	  CONFIG_UBSAN_TRAP is enabled.
 
 config UBSAN_UNREACHABLE
 	bool "Perform checking for unreachable code"
@@ -142,6 +178,15 @@ config UBSAN_BOOL
 	  This option enables -fsanitize=bool which checks for boolean values being
 	  loaded that are neither 0 nor 1.
 
+config UBSAN_BOOL_WARN
+	bool "Warn about non-boolean values instead of trapping"
+	depends on UBSAN_BOOL && UBSAN_TRAP
+	depends on $(cc-option,-fno-sanitize-trap=bool)
+	select UBSAN_WARN
+	help
+	  Log non-boolean values and let the code continue, even though
+	  CONFIG_UBSAN_TRAP is enabled.
+
 config UBSAN_ENUM
 	bool "Perform checking for out of bounds enum values"
 	default UBSAN
@@ -149,6 +194,15 @@ config UBSAN_ENUM
 	help
 	  This option enables -fsanitize=enum which checks for values being loaded
 	  into an enum that are outside the range of given values for the given enum.
+
+config UBSAN_ENUM_WARN
+	bool "Warn about out of bounds enum values instead of trapping"
+	depends on UBSAN_ENUM && UBSAN_TRAP
+	depends on $(cc-option,-fno-sanitize-trap=enum)
+	select UBSAN_WARN
+	help
+	  Log out of bounds enum values and let the code continue, even though
+	  CONFIG_UBSAN_TRAP is enabled.
 
 config UBSAN_ALIGNMENT
 	bool "Perform checking for misaligned pointer usage"

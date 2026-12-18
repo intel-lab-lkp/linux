@@ -99,7 +99,7 @@ const char *report_ubsan_failure(u32 check_type)
 
 #endif
 
-#ifndef CONFIG_UBSAN_TRAP
+#ifdef CONFIG_UBSAN_WARN
 static const char * const type_check_kinds[] = {
 	"load of",
 	"store to",
@@ -558,4 +558,4 @@ void __ubsan_handle_alignment_assumption(void *_data, unsigned long ptr,
 }
 EXPORT_SYMBOL(__ubsan_handle_alignment_assumption);
 
-#endif /* !CONFIG_UBSAN_TRAP */
+#endif /* CONFIG_UBSAN_WARN */

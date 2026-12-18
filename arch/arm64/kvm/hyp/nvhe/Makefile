@@ -110,4 +110,5 @@ ifeq ($(CONFIG_UBSAN_KVM_EL2),y)
 UBSAN_SANITIZE := y
 # Always use brk and not hooks
 ccflags-y += $(CFLAGS_UBSAN_TRAP)
+CFLAGS_UBSAN := $(filter-out -fno-sanitize-trap=%, $(CFLAGS_UBSAN))
 endif

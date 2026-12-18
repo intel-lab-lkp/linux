@@ -15,6 +15,13 @@ ubsan-cflags-$(CONFIG_UBSAN_BOOL)		+= -fsanitize=bool
 ubsan-cflags-$(CONFIG_UBSAN_ENUM)		+= -fsanitize=enum
 ubsan-cflags-$(CONFIG_UBSAN_TRAP)		+= $(CFLAGS_UBSAN_TRAP)
 
+# Sanitizers that warn under UBSAN_TRAP. These must follow CFLAGS_UBSAN_TRAP.
+ubsan-cflags-$(CONFIG_UBSAN_BOUNDS_WARN)	+= -fno-sanitize-trap=bounds
+ubsan-cflags-$(CONFIG_UBSAN_SHIFT_WARN)		+= -fno-sanitize-trap=shift
+ubsan-cflags-$(CONFIG_UBSAN_DIV_ZERO_WARN)	+= -fno-sanitize-trap=integer-divide-by-zero
+ubsan-cflags-$(CONFIG_UBSAN_BOOL_WARN)		+= -fno-sanitize-trap=bool
+ubsan-cflags-$(CONFIG_UBSAN_ENUM_WARN)		+= -fno-sanitize-trap=enum
+
 export CFLAGS_UBSAN := $(ubsan-cflags-y)
 
 ubsan-integer-wrap-cflags-$(CONFIG_UBSAN_INTEGER_WRAP)     +=	\

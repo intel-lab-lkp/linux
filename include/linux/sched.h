@@ -1309,7 +1309,7 @@ struct task_struct {
 	struct held_lock		held_locks[MAX_LOCK_DEPTH];
 #endif
 
-#if defined(CONFIG_UBSAN) && !defined(CONFIG_UBSAN_TRAP)
+#ifdef CONFIG_UBSAN_WARN
 	unsigned int			in_ubsan;
 #endif
 
