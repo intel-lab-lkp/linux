@@ -314,6 +314,22 @@
 		pinctrl-names = "default";
 	};
 
+	vreg_panel1_1p8: panel1-1p8-regulator {
+		compatible = "regulator-fixed";
+
+		regulator-name = "panel1_1p8";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+
+		gpios = <&tlmm 41 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-always-on;
+		regulator-boot-on;
+
+		pinctrl-0 = <&panel1_1p8_en>;
+		pinctrl-names = "default";
+	};
+
 	vreg_panel1_iovcc: panel1-iovcc-regulator {
 		compatible = "regulator-fixed";
 
@@ -323,6 +339,8 @@
 
 		gpios = <&tca6408 0 GPIO_ACTIVE_HIGH>;
 		enable-active-high;
+
+		vin-supply = <&vreg_panel1_1p8>;
 	};
 
 	vdd_fan_5v0: vdd-fan-5v0-regulator {
@@ -1553,6 +1571,13 @@
 		function = "gpio";
 		drive-strength = <2>;
 		bias-pull-up;
+	};
+
+	panel1_1p8_en: panel1-1p8-en-state {
+		pins = "gpio41";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
 	};
 
 	upd720201_avdd33: upd720201-avdd33-state {
