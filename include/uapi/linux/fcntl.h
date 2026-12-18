@@ -104,6 +104,7 @@ struct delegation {
 #define F_OFD_SEAL_IOCTL	0x0008	/* prevent most ioctls */
 #define F_OFD_SEAL_BENEATH	0x0010	/* prevent leaving the directory */
 #define F_OFD_SEAL_ADDR		0x0020	/* prevent bind() and connect() */
+#define F_OFD_SEAL_SOCKOPT	0x0040	/* prevent setsockopt() */
 
 /*
  * Types of directory notifications that may be requested.
