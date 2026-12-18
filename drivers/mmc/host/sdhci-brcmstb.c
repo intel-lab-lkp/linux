@@ -330,6 +330,7 @@ static void sdhci_brcmstb_cqe_enable(struct mmc_host *mmc)
 static const struct cqhci_host_ops sdhci_brcmstb_cqhci_ops = {
 	.enable         = sdhci_brcmstb_cqe_enable,
 	.disable        = sdhci_cqe_disable,
+	.panic_disable  = sdhci_cqe_panic_disable,
 	.dumpregs       = sdhci_brcmstb_dumpregs,
 };
 
@@ -515,6 +516,7 @@ static int sdhci_brcmstb_probe(struct platform_device *pdev)
 	pltfm_host = sdhci_priv(host);
 	priv = sdhci_pltfm_priv(pltfm_host);
 	priv->match_priv = match->data;
+	host->panic_write = true;
 	if (device_property_read_bool(&pdev->dev, "supports-cqe")) {
 		priv->flags |= BRCMSTB_PRIV_FLAGS_HAS_CQE;
 		match_priv->ops->irq = sdhci_brcmstb_cqhci_irq;
