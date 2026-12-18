@@ -133,9 +133,9 @@ static int max31722_resume(struct device *dev)
 static DEFINE_SIMPLE_DEV_PM_OPS(max31722_pm_ops, max31722_suspend, max31722_resume);
 
 static const struct spi_device_id max31722_spi_id[] = {
-	{"max31722", 0},
-	{"max31723", 0},
-	{}
+	{ .name = "max31722" },
+	{ .name = "max31723" },
+	{ }
 };
 MODULE_DEVICE_TABLE(spi, max31722_spi_id);
 
