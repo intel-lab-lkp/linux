@@ -1078,6 +1078,7 @@ struct intel_crtc_state {
 	bool fifo_changed; /* FIFO split is changed */
 	bool preload_luts;
 	bool inherited; /* state inherited from BIOS? */
+	bool fw_fixed_mode; /* hw runs the firmware fixed mode, not the requested mode */
 
 	/* Ask the hardware to actually async flip? */
 	bool do_async_flip;

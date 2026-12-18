@@ -6632,6 +6632,10 @@ int intel_atomic_check(struct drm_device *dev,
 		if (new_crtc_state->inherited != old_crtc_state->inherited)
 			new_crtc_state->uapi.mode_changed = true;
 
+		/* hw isn't running the requested mode, recompute for real */
+		if (old_crtc_state->fw_fixed_mode)
+			new_crtc_state->uapi.mode_changed = true;
+
 		if (new_crtc_state->uapi.scaling_filter !=
 		    old_crtc_state->uapi.scaling_filter)
 			new_crtc_state->uapi.mode_changed = true;

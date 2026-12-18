@@ -3821,6 +3821,7 @@ static void intel_edp_handover_fixed_mode(struct intel_atomic_state *state,
 		    drm_mode_vrefresh(fixed_mode), fw_pipes, DRM_MODE_ARG(fw_mode));
 
 	drm_mode_copy(adjusted_mode, fw_mode);
+	crtc_state->fw_fixed_mode = true;
 }
 
 int
