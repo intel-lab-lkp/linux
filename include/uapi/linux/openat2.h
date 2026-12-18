@@ -15,11 +15,13 @@
  * @flags: O_* flags.
  * @mode: O_CREAT/O_TMPFILE file mode.
  * @resolve: RESOLVE_* flags.
+ * @seals: F_OFD_SEAL_* values that the open file gets.
  */
 struct open_how {
 	__u64 flags;
 	__u64 mode;
 	__u64 resolve;
+	__u64 seals;
 };
 
 /*

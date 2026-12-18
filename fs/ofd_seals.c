@@ -27,6 +27,18 @@ static unsigned int ofd_seals_known(const struct dentry *dentry)
 }
 
 /**
+ * ofd_seals_valid - check if a file takes some seals, before it's opened
+ * @dentry: the file
+ * @seals: F_OFD_SEAL_* values
+ *
+ * Return: true if file_add_seals() is going to accept @seals.
+ */
+bool ofd_seals_valid(const struct dentry *dentry, unsigned int seals)
+{
+	return !(seals & ~ofd_seals_known(dentry));
+}
+
+/**
  * file_add_seals - add seals to an open file
  * @file: the open file
  * @seals: F_OFD_SEAL_* values

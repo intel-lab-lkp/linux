@@ -33,6 +33,7 @@
 #include <linux/capability.h>
 #include <linux/file.h>
 #include <linux/fcntl.h>
+#include <linux/ofd_seals.h>
 #include <linux/device_cgroup.h>
 #include <linux/fs_struct.h>
 #include <linux/posix_acl.h>
@@ -4950,6 +4951,9 @@ static int do_open(struct nameidata *nd,
 	if ((nd->flags & LOOKUP_DIRECTORY) && !d_can_lookup(nd->path.dentry))
 		return -ENOTDIR;
 
+	if (unlikely(op->seals) && !ofd_seals_valid(nd->path.dentry, op->seals))
+		return -EINVAL;
+
 	do_truncate = false;
 	acc_mode = op->acc_mode;
 	if (file->f_mode & FMODE_CREATED) {
@@ -4983,6 +4987,8 @@ static int do_open(struct nameidata *nd,
 		mnt_drop_write(mnt);
 		mntput(mnt);
 	}
+	if (!error && unlikely(op->seals))
+		error = file_add_seals(file, op->seals);
 	return error;
 }
 
@@ -5096,6 +5102,8 @@ static int do_tmpfile(struct nameidata *nd, unsigned flags,
 	if (error)
 		goto out2;
 	audit_inode(nd->name, file->f_path.dentry, 0);
+	if (unlikely(op->seals))
+		error = file_add_seals(file, op->seals);
 out2:
 	mnt_drop_write(path.mnt);
 out:
@@ -5103,13 +5111,16 @@ out:
 	return error;
 }
 
-static int do_o_path(struct nameidata *nd, unsigned flags, struct file *file)
+static int do_o_path(struct nameidata *nd, unsigned flags,
+		const struct open_flags *op, struct file *file)
 {
 	struct path path;
 	int error = path_lookupat(nd, flags, &path);
 	if (!error) {
 		audit_inode(nd->name, path.dentry, 0);
 		error = vfs_open(&path, file);
+		if (!error && unlikely(op->seals))
+			error = file_add_seals(file, op->seals);
 		path_put(&path);
 	}
 	return error;
@@ -5128,7 +5139,7 @@ static struct file *path_openat(struct nameidata *nd,
 	if (unlikely(file->f_flags & __O_TMPFILE)) {
 		error = do_tmpfile(nd, flags, op, file);
 	} else if (unlikely(file->f_flags & O_PATH)) {
-		error = do_o_path(nd, flags, file);
+		error = do_o_path(nd, flags, op, file);
 	} else {
 		const char *s = path_init(nd, flags);
 		while (!(error = link_path_walk(s, nd)) &&

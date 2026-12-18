@@ -23,6 +23,7 @@ static inline bool file_sealed(const struct file *file, unsigned int seals)
 	return unlikely(READ_ONCE(file->f_seals) & seals);
 }
 
+bool ofd_seals_valid(const struct dentry *dentry, unsigned int seals);
 int file_add_seals(struct file *file, unsigned int seals);
 long ofd_seals_fcntl(struct file *file, unsigned int cmd, unsigned int seals);
 

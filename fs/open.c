@@ -33,6 +33,7 @@
 #include <linux/compat.h>
 #include <linux/mnt_idmapping.h>
 #include <linux/filelock.h>
+#include <linux/ofd_seals.h>
 
 #include "internal.h"
 
@@ -1296,6 +1297,20 @@ inline int build_open_flags(const struct open_how *how, struct open_flags *op)
 		return -EINVAL;
 	if (how->resolve & ~VALID_RESOLVE_FLAGS)
 		return -EINVAL;
+
+	if (how->seals & ~(u64)(OFD_SEALS_SOCK | OFD_SEALS_DIR))
+		return -EINVAL;
+	/*
+	 * Creating or truncating a file can happen before it's known what kind
+	 * it is, but only works for a regular file, or a directory for mkdir.
+	 */
+	if (flags & (O_CREAT | O_TRUNC | __O_TMPFILE)) {
+		u64 valid = O_IS_MKDIR(flags) ? OFD_SEALS_DIR : OFD_SEALS_FILE;
+
+		if (how->seals & ~valid)
+			return -EINVAL;
+	}
+	op->seals = how->seals;
 
 	/* Scoping flags are mutually exclusive. */
 	if ((how->resolve & RESOLVE_BENEATH) && (how->resolve & RESOLVE_IN_ROOT))
