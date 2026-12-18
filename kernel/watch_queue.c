@@ -243,7 +243,8 @@ long watch_queue_set_size(struct pipe_inode_info *pipe, unsigned int nr_notes)
 
 	if (!wqueue)
 		return -ENODEV;
-	if (wqueue->notes)
+	/* This is checked again with the pipe locked. */
+	if (READ_ONCE(wqueue->notes))
 		return -EBUSY;
 
 	if (nr_notes < 1 ||
@@ -252,6 +253,33 @@ long watch_queue_set_size(struct pipe_inode_info *pipe, unsigned int nr_notes)
 
 	nr_pages = (nr_notes + WATCH_QUEUE_NOTES_PER_PAGE - 1);
 	nr_pages /= WATCH_QUEUE_NOTES_PER_PAGE;
+	nr_notes = nr_pages * WATCH_QUEUE_NOTES_PER_PAGE;
+
+	/*
+	 * Allocate without the pipe lock. A failure only counts after the
+	 * checks.
+	 */
+	bufs = pipe_alloc_ring(roundup_pow_of_two(nr_notes));
+	bitmap = bitmap_alloc(nr_notes, GFP_KERNEL);
+	pages = kzalloc_objs(struct page *, nr_pages);
+	for (i = 0; pages && i < nr_pages; i++) {
+		pages[i] = alloc_page(GFP_KERNEL);
+		if (!pages[i]) {
+			while (--i >= 0)
+				__free_page(pages[i]);
+			kfree(pages);
+			pages = NULL;
+			break;
+		}
+		pages[i]->private = i * WATCH_QUEUE_NOTES_PER_PAGE;
+	}
+
+	pipe_lock(pipe);
+
+	ret = -EBUSY;
+	if (wqueue->notes)
+		goto out_unlock;
+
 	user_bufs = account_pipe_buffers(pipe->user, pipe->nr_accounted, nr_pages);
 
 	if (nr_pages > pipe->max_usage &&
@@ -262,12 +290,10 @@ long watch_queue_set_size(struct pipe_inode_info *pipe, unsigned int nr_notes)
 		goto error;
 	}
 
-	nr_notes = nr_pages * WATCH_QUEUE_NOTES_PER_PAGE;
 	ret = -ENOMEM;
-	bufs = pipe_alloc_ring(roundup_pow_of_two(nr_notes));
-	if (bufs)
-		ret = pipe_resize_ring(pipe, roundup_pow_of_two(nr_notes), &bufs);
-	kfree(bufs);
+	if (!bufs || !bitmap || !pages)
+		goto error;
+	ret = pipe_resize_ring(pipe, roundup_pow_of_two(nr_notes), &bufs);
 	if (ret < 0)
 		goto error;
 
@@ -280,36 +306,26 @@ long watch_queue_set_size(struct pipe_inode_info *pipe, unsigned int nr_notes)
 	pipe->max_usage = nr_pages;
 	pipe->nr_accounted = nr_pages;
 
-	ret = -ENOMEM;
-	pages = kzalloc_objs(struct page *, nr_pages);
-	if (!pages)
-		goto error;
-
-	for (i = 0; i < nr_pages; i++) {
-		pages[i] = alloc_page(GFP_KERNEL);
-		if (!pages[i])
-			goto error_p;
-		pages[i]->private = i * WATCH_QUEUE_NOTES_PER_PAGE;
-	}
-
-	bitmap = bitmap_alloc(nr_notes, GFP_KERNEL);
-	if (!bitmap)
-		goto error_p;
-
 	bitmap_fill(bitmap, nr_notes);
 	wqueue->notes = pages;
 	wqueue->notes_bitmap = bitmap;
 	wqueue->nr_pages = nr_pages;
 	/* Pairs with the smp_load_acquire() in post_one_notification(). */
 	smp_store_release(&wqueue->nr_notes, nr_notes);
-	return 0;
+	pages = NULL;
+	bitmap = NULL;
+	goto out_unlock;
 
-error_p:
-	while (--i >= 0)
-		__free_page(pages[i]);
-	kfree(pages);
 error:
 	(void) account_pipe_buffers(pipe->user, nr_pages, pipe->nr_accounted);
+out_unlock:
+	pipe_unlock(pipe);
+	/* The old ring, or what wasn't used. */
+	kfree(bufs);
+	bitmap_free(bitmap);
+	for (i = 0; pages && i < nr_pages; i++)
+		__free_page(pages[i]);
+	kfree(pages);
 	return ret;
 }
 
