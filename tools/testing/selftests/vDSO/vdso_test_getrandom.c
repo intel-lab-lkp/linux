@@ -53,6 +53,17 @@ static struct {
 	.lock = PTHREAD_MUTEX_INITIALIZER
 };
 
+static inline size_t get_cache_line_size(void)
+{
+#ifdef _SC_LEVEL1_DCACHE_LINESIZE
+	long line_size = sysconf(_SC_LEVEL1_DCACHE_LINESIZE);
+
+	return line_size > 0 ? line_size : 1;
+#else
+	return 1;
+#endif
+}
+
 static void *vgetrandom_get_state(void)
 {
 	void *state = NULL;
@@ -62,7 +73,7 @@ static void *vgetrandom_get_state(void)
 		size_t page_size = getpagesize();
 		size_t new_cap;
 		size_t alloc_size, num = sysconf(_SC_NPROCESSORS_ONLN); /* Just a decent heuristic. */
-		size_t state_size_aligned, cache_line_size = sysconf(_SC_LEVEL1_DCACHE_LINESIZE) ?: 1;
+		size_t state_size_aligned, cache_line_size = get_cache_line_size();
 		void *new_block, *new_states;
 
 		state_size_aligned = (vgrnd.params.size_of_opaque_state + cache_line_size - 1) & (~(cache_line_size - 1));
