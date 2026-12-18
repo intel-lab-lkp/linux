@@ -33,6 +33,9 @@ void meson_rdma_writel_sync(struct meson_drm *priv, uint32_t val, uint32_t reg);
 void meson_rdma_flush(struct meson_drm *priv);
 
 int meson_rdma_start(struct meson_rdma_channel *ch);
+int meson_rdma_channel_config(struct meson_rdma_channel *ch,
+			      enum meson_rdma_trigger_type trig,
+			      bool write, bool addr_type);
 void meson_rdma_channel_stop(struct meson_rdma_channel *ch);
 
 void meson_rdma_channel_set_callback(struct meson_rdma_channel *ch,
