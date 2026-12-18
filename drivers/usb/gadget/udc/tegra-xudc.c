@@ -3900,6 +3900,8 @@ static int tegra_xudc_powerdomain_init(struct tegra_xudc *xudc)
 	return 0;
 }
 
+static int tegra_xudc_deactivate(struct tegra_xudc *xudc);
+
 static int tegra_xudc_probe(struct platform_device *pdev)
 {
 	struct tegra_xudc *xudc;
@@ -4054,6 +4056,12 @@ static int tegra_xudc_probe(struct platform_device *pdev)
 
 disable_runtime_pm:
 	pm_runtime_disable(&pdev->dev);
+
+	/* Gadget registration may have resumed XUDC before failing. */
+	if (IS_ENABLED(CONFIG_PM) &&
+	    !pm_runtime_status_suspended(&pdev->dev))
+		tegra_xudc_deactivate(xudc);
+
 	disable_irq(xudc->irq);
 free_eps:
 	tegra_xudc_free_eps(xudc);
@@ -4137,7 +4145,7 @@ static void tegra_xudc_remove(struct platform_device *pdev)
 	tegra_xusb_padctl_put(xudc->padctl);
 }
 
-static int __maybe_unused tegra_xudc_deactivate(struct tegra_xudc *xudc)
+static int tegra_xudc_deactivate(struct tegra_xudc *xudc)
 {
 	unsigned long flags;
 	u32 val;
