@@ -862,6 +862,104 @@ void mmc_release_host(struct mmc_host *host)
 }
 EXPORT_SYMBOL(mmc_release_host);
 
+/**
+ * mmc_panic_claim_host - force-claim a host in panic context
+ * @host: mmc host to claim
+ *
+ * Claims @host without taking mmc_host->lock, which a stopped CPU may hold,
+ * and lets the host driver quiesce the controller through ->panic_prepare().
+ * The activity LED is detached, as triggering it may take locks too. The host
+ * is claimed only if this returns 0.
+ *
+ * Runtime PM cannot be resumed from here, so a host that is not runtime
+ * active is refused instead, and so is a host whose bus is not powered or
+ * whose card is suspended, as commands would not reach the card.
+ *
+ * Return: 0 on success, -EBUSY if the host cannot be used, or the error
+ * returned by ->panic_prepare().
+ */
+int mmc_panic_claim_host(struct mmc_host *host)
+{
+	int ret;
+
+	if (!host)
+		return -ENODEV;
+
+	if (!host->ops->panic_prepare || !host->ops->panic_request ||
+	    !host->ops->panic_poll_completion || !host->ops->panic_complete)
+		return -EOPNOTSUPP;
+
+	if (!pm_runtime_active(mmc_dev(host)))
+		return -EBUSY;
+
+	if (host->ios.power_mode != MMC_POWER_ON || !host->ios.clock)
+		return -EBUSY;
+
+	if (!host->card || mmc_card_suspended(host->card) ||
+	    mmc_card_removed(host->card))
+		return -EBUSY;
+
+	/* A panic in the middle of tuning leaves the host and card mismatched */
+	if (mmc_doing_tune(host))
+		return -EBUSY;
+
+	/*
+	 * host->panic_cqe_tasks is left alone, as a panic write is retried and
+	 * ->panic_prepare() may have switched the CQE off for an earlier try.
+	 */
+	host->led = NULL;
+	mmc_retune_clear(host);
+
+	ret = host->ops->panic_prepare(host);
+	if (ret)
+		return ret;
+
+	/* A command queue engine that is still on cannot take legacy requests */
+	if (host->cqe_on)
+		return -EBUSY;
+
+	WRITE_ONCE(host->claimed, 1);
+	host->claimer = &host->default_ctx;
+	host->claimer->task = current;
+	WRITE_ONCE(host->claim_cnt, 1);
+	WRITE_ONCE(host->ongoing_mrq, NULL);
+
+	return 0;
+}
+EXPORT_SYMBOL(mmc_panic_claim_host);
+
+/**
+ * mmc_panic_start_request - start a request on a host claimed for panic I/O
+ * @host: mmc host, claimed with mmc_panic_claim_host()
+ * @mrq: request to start
+ *
+ * Unlike mmc_start_request() it does not retune, trigger the LED or switch
+ * off the command queue engine, and the host starts it through
+ * ->panic_request() without taking locks. The caller waits for it with
+ * ->panic_poll_completion() and then calls ->panic_complete().
+ *
+ * Return: 0 if the request was handed to the host, or a negative errno if
+ * it is invalid. An error of the host starting it is in the command of @mrq.
+ */
+int mmc_panic_start_request(struct mmc_host *host, struct mmc_request *mrq)
+{
+	int err;
+
+	if (!host->card || mmc_card_removed(host->card))
+		return -ENOMEDIUM;
+
+	mrq->done = NULL;
+
+	err = mmc_mrq_prep(host, mrq);
+	if (err)
+		return err;
+
+	host->ops->panic_request(host, mrq);
+
+	return 0;
+}
+EXPORT_SYMBOL(mmc_panic_start_request);
+
 /*
  * This is a helper function, which fetches a runtime pm reference for the
  * card device and also claims the host.

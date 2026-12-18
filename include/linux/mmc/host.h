@@ -273,6 +273,38 @@ struct mmc_host_ops {
 	 * negative errno in case of a failure or zero for success.
 	 */
 	int	(*uhs2_control)(struct mmc_host *host, enum sd_uhs2_operation op);
+
+	/*
+	 * Optional ops for pstore backends that write during a panic. They are
+	 * called with interrupts disabled and other CPUs stopped, and must not
+	 * sleep, take any lock (a stopped CPU may hold it), read the time or
+	 * arm timers and work items. A host that cannot meet that leaves them
+	 * NULL. That includes mapping the data for DMA, which takes locks with
+	 * an IOMMU or a bounce buffer.
+	 *
+	 * @panic_prepare: called by mmc_panic_claim_host() before the first
+	 *	panic request. Switch off the command queue engine, terminate or
+	 *	reset in-flight work and leave the controller ready for a new
+	 *	request. Returns 0, or a negative errno if it cannot be used, in
+	 *	which case the host is not claimed.
+	 * @panic_request: start @mrq, called by mmc_panic_start_request(). It
+	 *	has no return value, so a failure to start is reported in the
+	 *	error of the command of @mrq.
+	 * @panic_poll_completion: wait for @mrq by polling the controller,
+	 *	including the busy phase of a command with a busy response.
+	 *	Returns true if it completed without error, with the response in
+	 *	the command. Otherwise returns false and sets the error of the
+	 *	command and data of @mrq.
+	 * @panic_complete: called after @panic_poll_completion to release the
+	 *	request's DMA mapping and clear the request state so that another
+	 *	request can be started.
+	 */
+	int	(*panic_prepare)(struct mmc_host *host);
+	void	(*panic_request)(struct mmc_host *host, struct mmc_request *mrq);
+	bool	(*panic_poll_completion)(struct mmc_host *host,
+					 struct mmc_request *mrq);
+	void	(*panic_complete)(struct mmc_host *host,
+				  struct mmc_request *mrq);
 };
 
 struct mmc_cqe_ops {
@@ -293,6 +325,14 @@ struct mmc_cqe_ops {
 	 * to deal with that.
 	 */
 	void	(*cqe_off)(struct mmc_host *host);
+	/*
+	 * Optional, for pstore backends that write during a panic. Like
+	 * ->cqe_off(), but called with interrupts disabled and other CPUs
+	 * stopped, so it must not sleep, take any lock or read the time. Sets
+	 * mmc_host->panic_cqe_tasks if tasks may still be queued in the card.
+	 * Returns 0, or a negative errno if the CQE cannot be switched off.
+	 */
+	int	(*cqe_panic_off)(struct mmc_host *host);
 	/*
 	 * Wait for all CQE tasks to complete. Return an error if recovery
 	 * becomes necessary.
@@ -568,6 +608,7 @@ struct mmc_host {
 	int			cqe_qdepth;
 	bool			cqe_enabled;
 	bool			cqe_on;
+	bool			panic_cqe_tasks; /* tasks may be queued in the card */
 
 	/* Inline encryption support */
 #ifdef CONFIG_MMC_CRYPTO
@@ -759,5 +800,8 @@ int mmc_send_tuning(struct mmc_host *host, u32 opcode, int *cmd_error);
 int mmc_send_abort_tuning(struct mmc_host *host, u32 opcode);
 int mmc_get_ext_csd(struct mmc_card *card, u8 **new_ext_csd);
 int mmc_read_tuning(struct mmc_host *host, unsigned int blksz, unsigned int blocks);
+
+int mmc_panic_claim_host(struct mmc_host *host);
+int mmc_panic_start_request(struct mmc_host *host, struct mmc_request *mrq);
 
 #endif /* LINUX_MMC_HOST_H */
