@@ -102,6 +102,7 @@ TARGETS += net/rds
 TARGETS += net/tcp_ao
 TARGETS += nfsd
 TARGETS += nolibc
+TARGETS += ofd_seals
 TARGETS += pci_endpoint
 TARGETS += pcie_bwctrl
 TARGETS += perf_events
