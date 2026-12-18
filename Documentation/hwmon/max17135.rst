@@ -1,0 +1,37 @@
+.. SPDX-License-Identifier: GPL-2.0-only
+
+Kernel driver max17135-hwmon
+============================
+
+Supported chips:
+
+  * Maxim MAX17135
+
+    Prefix: 'max17135'
+
+    Datasheet:
+
+	https://www.analog.com/media/en/technical-documentation/data-sheets/MAX17135.pdf
+
+Author: Michiel van Beers <michielvanbeers@gmail.com>
+
+Description
+-----------
+
+The MAX17135 is a power management IC for E-paper displays. This driver
+supports its temperature sensor, which measures the temperature of the die and
+of an external diode.
+
+Both channels have a resolution of 0.5 degrees Celsius. The chip converts once
+per second by default.
+
+Sysfs entries
+-------------
+
+=============== ==============================================================
+temp1_input     Die temperature
+temp2_input     Temperature of the external diode. Reading it fails with
+                ENODATA while temp2_fault is set.
+temp2_fault     1 if the external diode is open or shorted, for example
+                because the board has none
+=============== ==============================================================

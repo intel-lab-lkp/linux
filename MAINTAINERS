@@ -16496,6 +16496,8 @@ M:	Michiel van Beers <michielvanbeers@gmail.com>
 L:	linux-kernel@vger.kernel.org
 S:	Maintained
 F:	Documentation/devicetree/bindings/regulator/maxim,max17135.yaml
+F:	Documentation/hwmon/max17135.rst
+F:	drivers/hwmon/max17135-hwmon.c
 F:	drivers/regulator/max17135.c
 F:	include/linux/regulator/max17135.h
 

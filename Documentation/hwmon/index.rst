@@ -164,6 +164,7 @@ Hardware Monitoring Kernel Drivers
    max1619
    max16601
    max1668
+   max17135
    max17616
    max197
    max20730
