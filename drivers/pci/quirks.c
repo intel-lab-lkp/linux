@@ -114,6 +114,8 @@ int pcie_failed_link_retrain(struct pci_dev *dev)
 	} else if (PCIE_LNKCTL2_TLS2SPEED(oldlnkctl2) == PCIE_SPEED_2_5GT) {
 		return ret;
 	} else if (pcie_lbms_seen(dev, lnksta)) {
+		if (pci_dpc_pending(dev))
+			return ret;
 		pci_info(dev, "broken device, retraining non-functional downstream link at 2.5GT/s\n");
 		ret = pcie_set_target_speed(dev, PCIE_SPEED_2_5GT, false);
 		if (ret)

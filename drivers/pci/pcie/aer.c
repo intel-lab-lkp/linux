@@ -438,10 +438,17 @@ void pci_aer_init(struct pci_dev *dev)
 					       dev->aer_cap + PCI_ERR_COR_MASK,
 					       PCI_ERR_COR_ADV_NFAT, 0);
 
-	pci_aer_clear_status(dev);
 enable:
-	if (pcie_aer_is_native(dev))
+	/*
+	 * If OS-owned DPC is already triggered on this port, preserve AER
+	 * and Device Status registers so pci_dpc_init() can inspect and
+	 * clear them when releasing containment.
+	 */
+	if (pcie_aer_is_native(dev) && !pci_dpc_pending(dev)) {
+		if (dev->aer_cap)
+			pci_aer_clear_status(dev);
 		pcie_clear_device_status(dev);
+	}
 
 	if (pci_aer_available())
 		pci_enable_pcie_error_reporting(dev);
