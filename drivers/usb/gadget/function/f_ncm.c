@@ -1203,10 +1203,11 @@ parse_ntb:
 
 	/* dwSignature */
 	if (get_unaligned_le32(tmp) != opts->nth_sign) {
-		INFO(port->func.config->cdev, "Wrong NTH SIGN, skblen %d\n",
-			skb->len);
+		INFO(port->func.config->cdev,
+		     "Wrong NTH SIGN, skblen %u offset %td rem %d\n",
+		     skb->len, ntb_ptr - skb->data, to_process);
 		print_hex_dump(KERN_INFO, "HEAD:", DUMP_PREFIX_ADDRESS, 32, 1,
-			       skb->data, 32, false);
+			       ntb_ptr, min(to_process, 32), false);
 
 		goto err;
 	}
