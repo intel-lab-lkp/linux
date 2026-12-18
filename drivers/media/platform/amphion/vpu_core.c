@@ -122,11 +122,6 @@ static int vpu_core_boot(struct vpu_core *core, bool load)
 	return vpu_core_wait_boot_done(core);
 }
 
-static int vpu_core_shutdown(struct vpu_core *core)
-{
-	return vpu_iface_shutdown_core(core);
-}
-
 static int vpu_core_restore(struct vpu_core *core)
 {
 	int ret;
@@ -721,16 +716,10 @@ static void vpu_core_remove(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct vpu_core *core = platform_get_drvdata(pdev);
-	int ret;
 
 	WARN_ON(!list_empty(&core->instances));
 
 	vpu_core_remove_dbgfs_file(core);
-	ret = pm_runtime_resume_and_get(dev);
-	WARN_ON(ret < 0);
-
-	vpu_core_shutdown(core);
-	pm_runtime_put_sync(dev);
 	pm_runtime_disable(dev);
 
 	vpu_core_unregister(core->parent, core);
