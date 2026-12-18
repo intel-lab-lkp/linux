@@ -29,8 +29,8 @@ static int ltc2947_probe(struct spi_device *spi)
 }
 
 static const struct spi_device_id ltc2947_id[] = {
-	{"ltc2947", 0},
-	{}
+	{ .name = "ltc2947" },
+	{ }
 };
 MODULE_DEVICE_TABLE(spi, ltc2947_id);
 
