@@ -1605,6 +1605,20 @@ target_cmd_parse_cdb(struct se_cmd *cmd)
 	if (ret)
 		return ret;
 
+	/*
+	 * A buffer passed in by the fabric must be data-in or data-out. The
+	 * fileio and ramdisk backends write it for any other direction, and
+	 * the write protection check in transport_lookup_cmd_lun() only looks
+	 * at DMA_TO_DEVICE. A command the core sized from the CDB
+	 * (TARGET_SCF_UNKNOWN_SIZE) is exempt: UASP submits SYNCHRONIZE CACHE
+	 * and VERIFY that way with DMA_NONE, and fileio uses that length as
+	 * the range to flush.
+	 */
+	if (cmd->data_length && !cmd->unknown_data_length &&
+	    cmd->data_direction != DMA_TO_DEVICE &&
+	    cmd->data_direction != DMA_FROM_DEVICE)
+		return TCM_INVALID_FIELD_IN_COMMAND_IU;
+
 	ret = transport_check_alloc_task_attr(cmd);
 	if (ret)
 		return ret;
