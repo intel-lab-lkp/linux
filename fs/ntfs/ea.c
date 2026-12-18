@@ -679,6 +679,7 @@ static int ntfs_new_attr_flags(struct ntfs_inode *ni, __le32 fattr)
 	__le16 new_aflags;
 	u16 old_name_ofs, old_mp_ofs;
 	int mp_size, mp_ofs, name_ofs, old_arec_size, arec_size, err;
+	unsigned long flags;
 
 	m = map_mft_record(ni);
 	if (IS_ERR(m))
@@ -838,7 +839,9 @@ static int ntfs_new_attr_flags(struct ntfs_inode *ni, __le32 fattr)
 		if (new_aflags & ATTR_IS_COMPRESSED || ni->vol->major_ver < 3)
 			a->data.non_resident.compression_unit = 4;
 		a->data.non_resident.compressed_size = 0;
+		write_lock_irqsave(&ni->size_lock, flags);
 		ni->itype.compressed.size = 0;
+		write_unlock_irqrestore(&ni->size_lock, flags);
 		if (a->data.non_resident.compression_unit) {
 			ni->itype.compressed.block_size = 1U <<
 				(a->data.non_resident.compression_unit +
