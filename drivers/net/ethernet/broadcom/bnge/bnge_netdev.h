@@ -323,9 +323,9 @@ struct bnge_net {
 	u32			hash_seed;
 	u64			toeplitz_prefix;
 
-	/* Lives from probe to remove. bnapi[0] points to it. */
-	struct bnge_napi		*nq0;
-	struct bnge_napi		**bnapi;
+	/* Lives from probe to remove. bnq_array[0] points to it. */
+	struct bnge_nq_info		*nq0;
+	struct bnge_nq_info		**bnq_array;
 
 	struct bnge_rx_ring_info	*rx_ring;
 	struct bnge_tx_ring_info	*tx_ring;
@@ -333,7 +333,7 @@ struct bnge_net {
 	u16				*tx_ring_map;
 	enum dma_data_direction		rx_dir;
 
-	/* grp_info indexed by napi/nq index */
+	/* grp_info indexed by NQ index */
 	struct bnge_ring_grp_info	*grp_info;
 	struct bnge_vnic_info		*vnic_info;
 	int				nr_vnics;
@@ -453,12 +453,12 @@ void bnge_set_ring_params(struct bnge_dev *bd);
 #define BNGE_MAX_RX_JUM_DESC_CNT	(RX_DESC_CNT * MAX_RX_AGG_PAGES - 1)
 #define BNGE_MAX_TX_DESC_CNT		(TX_DESC_CNT * MAX_TX_PAGES - 1)
 
-#define BNGE_MAX_TXR_PER_NAPI	8
+#define BNGE_MAX_TXR_PER_NQ	8
 
-#define bnge_for_each_napi_tx(iter, bnapi, txr)		\
-	for (iter = 0, txr = (bnapi)->tx_ring[0]; txr;	\
-	     txr = (iter < BNGE_MAX_TXR_PER_NAPI - 1) ?	\
-	     (bnapi)->tx_ring[++iter] : NULL)
+#define bnge_for_each_nq_tx(iter, bnq, txr)		\
+	for (iter = 0, txr = (bnq)->tx_ring[0]; txr;	\
+	     txr = (iter < BNGE_MAX_TXR_PER_NQ - 1) ?	\
+	     (bnq)->tx_ring[++iter] : NULL)
 
 #define DB_EPOCH(db, idx)	(((idx) & (db)->db_epoch_mask) <<	\
 				 ((db)->db_epoch_shift))
@@ -499,7 +499,7 @@ struct nqe_cn {
 				 NQ_CN_TOGGLE_SFT)
 
 struct bnge_cp_ring_info {
-	struct bnge_napi	*bnapi;
+	struct bnge_nq_info	*bnq;
 	dma_addr_t		*desc_mapping;
 	struct tx_cmp		**desc_ring;
 	struct bnge_ring_struct	ring_struct;
@@ -514,7 +514,7 @@ struct bnge_cp_ring_info {
 };
 
 struct bnge_nq_ring_info {
-	struct bnge_napi	*bnapi;
+	struct bnge_nq_info	*bnq;
 	dma_addr_t		*desc_mapping;
 	struct nqe_cn		**desc_ring;
 	struct bnge_ring_struct	ring_struct;
@@ -530,7 +530,7 @@ struct bnge_nq_ring_info {
 };
 
 struct bnge_rx_ring_info {
-	struct bnge_napi	*bnapi;
+	struct bnge_nq_info	*bnq;
 	struct bnge_cp_ring_info	*rx_cpr;
 	u16			rx_prod;
 	u16			rx_agg_prod;
@@ -562,13 +562,13 @@ struct bnge_rx_ring_info {
 };
 
 struct bnge_tx_ring_info {
-	struct bnge_napi	*bnapi;
+	struct bnge_nq_info	*bnq;
 	struct bnge_cp_ring_info	*tx_cpr;
 	u16			tx_prod;
 	u16			tx_cons;
 	u16			tx_hw_cons;
 	u16			txq_index;
-	u8			tx_napi_idx;
+	u8			tx_nq_idx;
 	u8			kick_pending;
 	struct bnge_db_info	tx_db;
 
@@ -583,14 +583,14 @@ struct bnge_tx_ring_info {
 	struct bnge_ring_struct	tx_ring_struct;
 };
 
-struct bnge_napi {
+struct bnge_nq_info {
 	struct napi_struct		napi;
 	struct bnge_net			*bn;
 	int				index;
 
 	struct bnge_nq_ring_info	nq_ring;
 	struct bnge_rx_ring_info	*rx_ring;
-	struct bnge_tx_ring_info	*tx_ring[BNGE_MAX_TXR_PER_NAPI];
+	struct bnge_tx_ring_info	*tx_ring[BNGE_MAX_TXR_PER_NQ];
 	u8				events;
 #define BNGE_RX_EVENT			1
 #define BNGE_AGG_EVENT			2

@@ -1423,8 +1423,11 @@ void bnge_hwrm_stat_ctx_free(struct bnge_net *bn)
 
 	bnge_hwrm_req_hold(bd, req);
 	for (i = 0; i < bd->nq_nr_rings; i++) {
-		struct bnge_napi *bnapi = bn->bnapi[i];
-		struct bnge_nq_ring_info *nqr = &bnapi->nq_ring;
+		struct bnge_nq_ring_info *nqr;
+		struct bnge_nq_info *bnq;
+
+		bnq = bn->bnq_array[i];
+		nqr = &bnq->nq_ring;
 
 		if (nqr->hw_stats_ctx_id != INVALID_STATS_CTX_ID) {
 			req->stat_ctx_id = cpu_to_le32(nqr->hw_stats_ctx_id);
@@ -1452,8 +1455,11 @@ int bnge_hwrm_stat_ctx_alloc(struct bnge_net *bn)
 
 	resp = bnge_hwrm_req_hold(bd, req);
 	for (i = 0; i < bd->nq_nr_rings; i++) {
-		struct bnge_napi *bnapi = bn->bnapi[i];
-		struct bnge_nq_ring_info *nqr = &bnapi->nq_ring;
+		struct bnge_nq_ring_info *nqr;
+		struct bnge_nq_info *bnq;
+
+		bnq = bn->bnq_array[i];
+		nqr = &bnq->nq_ring;
 
 		req->stats_dma_addr = cpu_to_le64(nqr->stats.hw_stats_map);
 

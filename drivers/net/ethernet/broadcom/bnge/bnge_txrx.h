@@ -42,7 +42,7 @@ static inline void bnge_db_write_relaxed(struct bnge_net *bn,
 #define TX_OPAQUE_RING_SHIFT	24
 
 #define SET_TX_OPAQUE(bn, txr, idx, bds)				\
-	(((txr)->tx_napi_idx << TX_OPAQUE_RING_SHIFT) |			\
+	(((txr)->tx_nq_idx << TX_OPAQUE_RING_SHIFT) |			\
 	 ((bds) << TX_OPAQUE_BDS_SHIFT) | ((idx) & (bn)->tx_ring_mask))
 
 #define TX_OPAQUE_IDX(opq)	((opq) & TX_OPAQUE_IDX_MASK)

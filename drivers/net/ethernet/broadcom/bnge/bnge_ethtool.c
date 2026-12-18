@@ -352,19 +352,19 @@ static void bnge_get_ethtool_stats(struct net_device *dev,
 	u32 tpa_stats;
 	u32 i, j = 0;
 
-	if (!bn->bnapi) {
+	if (!bn->bnq_array) {
 		j += bnge_get_num_ring_stats(bd);
 		goto skip_ring_stats;
 	}
 
 	tpa_stats = bnge_get_num_tpa_ring_stats(bd);
 	for (i = 0; i < bd->nq_nr_rings; i++) {
-		struct bnge_napi *bnapi = bn->bnapi[i];
+		struct bnge_nq_info *bnq = bn->bnq_array[i];
 		struct bnge_nq_ring_info *nqr;
 		u64 *sw_stats;
 		int k;
 
-		nqr = &bnapi->nq_ring;
+		nqr = &bnq->nq_ring;
 		sw_stats = nqr->stats.sw_stats;
 
 		if (is_rx_ring(bd, i)) {

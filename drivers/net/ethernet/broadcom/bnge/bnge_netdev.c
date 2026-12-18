@@ -89,12 +89,15 @@ static void bnge_free_ring_stats(struct bnge_net *bn)
 	struct bnge_dev *bd = bn->bd;
 	int i;
 
-	if (!bn->bnapi)
+	if (!bn->bnq_array)
 		return;
 
 	for (i = 0; i < bd->nq_nr_rings; i++) {
-		struct bnge_napi *bnapi = bn->bnapi[i];
-		struct bnge_nq_ring_info *nqr = &bnapi->nq_ring;
+		struct bnge_nq_ring_info *nqr;
+		struct bnge_nq_info *bnq;
+
+		bnq = bn->bnq_array[i];
+		nqr = &bnq->nq_ring;
 
 		bnge_free_stats_mem(bn, &nqr->stats);
 	}
@@ -118,7 +121,7 @@ void bnge_copy_hw_masks(u64 *mask_arr, __le64 *hw_mask_arr, int count)
 
 static void bnge_init_stats(struct bnge_net *bn)
 {
-	struct bnge_napi *bnapi = bn->bnapi[0];
+	struct bnge_nq_info *bnq = bn->bnq_array[0];
 	struct bnge_nq_ring_info *nqr;
 	struct bnge_stats_mem *stats;
 	struct bnge_dev *bd = bn->bd;
@@ -127,7 +130,7 @@ static void bnge_init_stats(struct bnge_net *bn)
 	u64 *rx_masks, *tx_masks;
 	u8 flags;
 
-	nqr = &bnapi->nq_ring;
+	nqr = &bnq->nq_ring;
 	stats = &nqr->stats;
 	rc = bnge_hwrm_func_qstat_ext(bd, stats);
 	if (rc) {
@@ -210,8 +213,11 @@ static int bnge_alloc_ring_stats(struct bnge_net *bn)
 	size = bd->hw_ring_stats_size;
 
 	for (i = 0; i < bd->nq_nr_rings; i++) {
-		struct bnge_napi *bnapi = bn->bnapi[i];
-		struct bnge_nq_ring_info *nqr = &bnapi->nq_ring;
+		struct bnge_nq_ring_info *nqr;
+		struct bnge_nq_info *bnq;
+
+		bnq = bn->bnq_array[i];
+		nqr = &bnq->nq_ring;
 
 		nqr->stats.len = size;
 		rc = bnge_alloc_stats_mem(bn, &nqr->stats, !i);
@@ -360,15 +366,15 @@ static void bnge_accumulate_all_stats(struct bnge_dev *bd)
 	int i;
 
 	for (i = 0; i < bd->nq_nr_rings; i++) {
-		struct bnge_napi *bnapi = bn->bnapi[i];
+		struct bnge_nq_info *bnq = bn->bnq_array[i];
 		struct bnge_nq_ring_info *nqr;
 		struct bnge_stats_mem *stats;
 
-		nqr = &bnapi->nq_ring;
+		nqr = &bnq->nq_ring;
 		stats = &nqr->stats;
 
 		if (!ring0_stats)
-			ring0_stats = &bn->bnapi[0]->nq_ring.stats;
+			ring0_stats = &bn->bnq_array[0]->nq_ring.stats;
 
 		__bnge_accumulate_stats(stats->hw_stats, stats->sw_stats,
 					ring0_stats->hw_masks,
@@ -516,18 +522,18 @@ err_free_desc_ring:
 	return -ENOMEM;
 }
 
-static void bnge_free_nq(struct bnge_net *bn, struct bnge_napi *bnapi)
+static void bnge_free_nq(struct bnge_net *bn, struct bnge_nq_info *bnq)
 {
-	struct bnge_nq_ring_info *nqr = &bnapi->nq_ring;
+	struct bnge_nq_ring_info *nqr = &bnq->nq_ring;
 
 	bnge_free_ring(bn->bd, &nqr->ring_struct.ring_mem);
 	bnge_free_nq_desc_arr(nqr);
 }
 
-static int bnge_alloc_nq(struct bnge_net *bn, struct bnge_napi *bnapi,
+static int bnge_alloc_nq(struct bnge_net *bn, struct bnge_nq_info *bnq,
 			 u16 aux_msix)
 {
-	struct bnge_nq_ring_info *nqr = &bnapi->nq_ring;
+	struct bnge_nq_ring_info *nqr = &bnq->nq_ring;
 	struct bnge_ring_mem_info *rmem;
 	struct bnge_ring_struct *ring;
 	int rc;
@@ -539,7 +545,7 @@ static int bnge_alloc_nq(struct bnge_net *bn, struct bnge_napi *bnapi,
 	if (rc)
 		return rc;
 
-	nqr->bnapi = bnapi;
+	nqr->bnq = bnq;
 	rmem->nr_pages = bn->cp_nr_pages;
 	rmem->page_size = HW_CMPD_RING_SIZE;
 	rmem->pg_arr = (void **)nqr->desc_ring;
@@ -553,7 +559,7 @@ static int bnge_alloc_nq(struct bnge_net *bn, struct bnge_napi *bnapi,
 	}
 
 	ring->fw_ring_id = INVALID_HW_RING_ID_32BIT;
-	ring->map_idx = bnge_nq_irq_idx(aux_msix, bnapi->index);
+	ring->map_idx = bnge_nq_irq_idx(aux_msix, bnq->index);
 	return 0;
 }
 
@@ -563,7 +569,7 @@ static void bnge_free_nqs(struct bnge_net *bn)
 	int i;
 
 	bnge_for_each_open_nq(i, bd)
-		bnge_free_nq(bn, bn->bnapi[i]);
+		bnge_free_nq(bn, bn->bnq_array[i]);
 }
 
 static int bnge_alloc_nqs(struct bnge_net *bn)
@@ -577,7 +583,7 @@ static int bnge_alloc_nqs(struct bnge_net *bn)
 	 */
 	aux_msix = bnge_aux_get_msix(bd);
 	bnge_for_each_open_nq(i, bd) {
-		rc = bnge_alloc_nq(bn, bn->bnapi[i], aux_msix);
+		rc = bnge_alloc_nq(bn, bn->bnq_array[i], aux_msix);
 		if (rc)
 			goto err_free_nqs;
 	}
@@ -585,7 +591,7 @@ static int bnge_alloc_nqs(struct bnge_net *bn)
 
 err_free_nqs:
 	while (--i >= BNGE_FIRST_OPEN_NQ)
-		bnge_free_nq(bn, bn->bnapi[i]);
+		bnge_free_nq(bn, bn->bnq_array[i]);
 	return rc;
 }
 
@@ -595,7 +601,7 @@ static void bnge_free_cp_rings(struct bnge_net *bn)
 	int i;
 
 	for (i = 0; i < bd->nq_nr_rings; i++) {
-		struct bnge_nq_ring_info *nqr = &bn->bnapi[i]->nq_ring;
+		struct bnge_nq_ring_info *nqr = &bn->bnq_array[i]->nq_ring;
 		int j;
 
 		if (!nqr->cp_ring_arr)
@@ -649,13 +655,13 @@ static int bnge_alloc_cp_rings(struct bnge_net *bn)
 
 	for (i = 0, j = 0; i < bd->nq_nr_rings; i++) {
 		bool sh = !!(bd->flags & BNGE_EN_SHARED_CHNL);
-		struct bnge_napi *bnapi = bn->bnapi[i];
+		struct bnge_nq_info *bnq = bn->bnq_array[i];
 		struct bnge_nq_ring_info *nqr;
 		struct bnge_cp_ring_info *cpr;
 		int cp_count = 0, k;
 		int rx = 0, tx = 0;
 
-		nqr = &bnapi->nq_ring;
+		nqr = &bnq->nq_ring;
 
 		if (i < bd->rx_nr_rings) {
 			cp_count++;
@@ -682,7 +688,7 @@ static int bnge_alloc_cp_rings(struct bnge_net *bn)
 			if (rc)
 				goto err_free_cp_rings;
 
-			cpr->bnapi = bnapi;
+			cpr->bnq = bnq;
 			cpr->cp_idx = k;
 			if (!k && rx) {
 				bn->rx_ring[i].rx_cpr = cpr;
@@ -956,7 +962,7 @@ static int bnge_alloc_rx_page_pool(struct bnge_net *bn,
 	pp.max_len = PAGE_SIZE;
 	pp.flags = PP_FLAG_DMA_MAP | PP_FLAG_DMA_SYNC_DEV |
 		   PP_FLAG_ALLOW_UNREADABLE_NETMEM;
-	pp.queue_idx = rxr->bnapi->index;
+	pp.queue_idx = rxr->bnq->index;
 
 	pool = page_pool_create(&pp);
 	if (IS_ERR(pool))
@@ -984,8 +990,8 @@ err_destroy_pp:
 
 static void bnge_enable_rx_page_pool(struct bnge_rx_ring_info *rxr)
 {
-	page_pool_enable_direct_recycling(rxr->head_pool, &rxr->bnapi->napi);
-	page_pool_enable_direct_recycling(rxr->page_pool, &rxr->bnapi->napi);
+	page_pool_enable_direct_recycling(rxr->head_pool, &rxr->bnq->napi);
+	page_pool_enable_direct_recycling(rxr->page_pool, &rxr->bnq->napi);
 }
 
 static int bnge_alloc_rx_agg_bmap(struct bnge_net *bn,
@@ -1087,7 +1093,7 @@ static int bnge_alloc_tx_rings(struct bnge_net *bn)
 		if (rc)
 			goto err_free_tx_rings;
 
-		ring->grp_idx = txr->bnapi->index;
+		ring->grp_idx = txr->bnq->index;
 		qidx = bd->tc_to_qidx[j];
 		ring->queue_id = bd->q_info[qidx].queue_id;
 		if (BNGE_RING_TO_TC_OFF(bd, i) == (bd->tx_nr_rings_per_tc - 1))
@@ -1248,8 +1254,8 @@ static void bnge_free_core(struct bnge_net *bn)
 	kfree(bn->rx_ring);
 	bn->rx_ring = NULL;
 	bnge_nq0_clear_rings(bn);
-	kfree(bn->bnapi);
-	bn->bnapi = NULL;
+	kfree(bn->bnq_array);
+	bn->bnq_array = NULL;
 }
 
 static int bnge_alloc_core(struct bnge_net *bn)
@@ -1257,30 +1263,30 @@ static int bnge_alloc_core(struct bnge_net *bn)
 	struct bnge_dev *bd = bn->bd;
 	int i, j, size, arr_size;
 	int rc = -ENOMEM;
-	void *bnapi;
+	void *bnq;
 
-	arr_size = L1_CACHE_ALIGN(sizeof(struct bnge_napi *) *
+	arr_size = L1_CACHE_ALIGN(sizeof(struct bnge_nq_info *) *
 			bd->nq_nr_rings);
-	size = L1_CACHE_ALIGN(sizeof(struct bnge_napi));
-	bnapi = kzalloc(arr_size +
-			size * (bd->nq_nr_rings - BNGE_FIRST_OPEN_NQ),
-			GFP_KERNEL);
-	if (!bnapi)
+	size = L1_CACHE_ALIGN(sizeof(struct bnge_nq_info));
+	bnq = kzalloc(arr_size +
+		      size * (bd->nq_nr_rings - BNGE_FIRST_OPEN_NQ),
+		      GFP_KERNEL);
+	if (!bnq)
 		return rc;
 
-	bn->bnapi = bnapi;
-	bnapi += arr_size;
-	bn->bnapi[0] = bn->nq0;
+	bn->bnq_array = bnq;
+	bnq += arr_size;
+	bn->bnq_array[0] = bn->nq0;
 	bnge_for_each_open_nq(i, bd) {
-		bn->bnapi[i] = bnapi;
-		bn->bnapi[i]->index = i;
-		bn->bnapi[i]->bn = bn;
-		bnapi += size;
+		bn->bnq_array[i] = bnq;
+		bn->bnq_array[i]->index = i;
+		bn->bnq_array[i]->bn = bn;
+		bnq += size;
 	}
 
 	bn->rx_ring = kzalloc_objs(struct bnge_rx_ring_info, bd->rx_nr_rings);
 	if (!bn->rx_ring)
-		goto err_free_bnapi;
+		goto err_free_bnq;
 
 	for (i = 0; i < bd->rx_nr_rings; i++) {
 		struct bnge_rx_ring_info *rxr = &bn->rx_ring[i];
@@ -1289,8 +1295,8 @@ static int bnge_alloc_core(struct bnge_net *bn)
 			BNGE_RMEM_RING_PTE_FLAG;
 		rxr->rx_agg_ring_struct.ring_mem.flags =
 			BNGE_RMEM_RING_PTE_FLAG;
-		rxr->bnapi = bn->bnapi[i];
-		bn->bnapi[i]->rx_ring = &bn->rx_ring[i];
+		rxr->bnq = bn->bnq_array[i];
+		bn->bnq_array[i]->rx_ring = &bn->rx_ring[i];
 	}
 
 	bn->tx_ring = kzalloc_objs(struct bnge_tx_ring_info, bd->tx_nr_rings);
@@ -1309,19 +1315,19 @@ static int bnge_alloc_core(struct bnge_net *bn)
 
 	for (i = 0; i < bd->tx_nr_rings; i++) {
 		struct bnge_tx_ring_info *txr = &bn->tx_ring[i];
-		struct bnge_napi *bnapi2;
+		struct bnge_nq_info *bnq2;
 		int k;
 
 		txr->tx_ring_struct.ring_mem.flags = BNGE_RMEM_RING_PTE_FLAG;
 		bn->tx_ring_map[i] = i;
 		k = j + BNGE_RING_TO_TC_OFF(bd, i);
 
-		bnapi2 = bn->bnapi[k];
+		bnq2 = bn->bnq_array[k];
 		txr->txq_index = i;
-		txr->tx_napi_idx =
+		txr->tx_nq_idx =
 			BNGE_RING_TO_TC(bd, txr->txq_index);
-		bnapi2->tx_ring[txr->tx_napi_idx] = txr;
-		txr->bnapi = bnapi2;
+		bnq2->tx_ring[txr->tx_nq_idx] = txr;
+		txr->bnq = bnq2;
 	}
 
 	rc = bnge_alloc_ring_stats(bn);
@@ -1388,10 +1394,10 @@ err_free_tx_ring:
 err_free_rx_ring:
 	kfree(bn->rx_ring);
 	bn->rx_ring = NULL;
-err_free_bnapi:
+err_free_bnq:
 	bnge_nq0_clear_rings(bn);
-	kfree(bn->bnapi);
-	bn->bnapi = NULL;
+	kfree(bn->bnq_array);
+	bn->bnq_array = NULL;
 	return rc;
 }
 
@@ -1426,10 +1432,10 @@ static void bnge_db_cq(struct bnge_net *bn, struct bnge_db_info *db, u32 idx)
 
 static int bnge_cp_num_to_irq_num(struct bnge_net *bn, int n)
 {
-	struct bnge_napi *bnapi = bn->bnapi[n];
+	struct bnge_nq_info *bnq = bn->bnq_array[n];
 	struct bnge_nq_ring_info *nqr;
 
-	nqr = &bnapi->nq_ring;
+	nqr = &bnq->nq_ring;
 
 	return nqr->ring_struct.map_idx;
 }
@@ -1440,7 +1446,7 @@ static void bnge_init_cp_rings(struct bnge_net *bn)
 	int i, j;
 
 	for (i = 0; i < bd->nq_nr_rings; i++) {
-		struct bnge_nq_ring_info *nqr = &bn->bnapi[i]->nq_ring;
+		struct bnge_nq_ring_info *nqr = &bn->bnq_array[i]->nq_ring;
 
 		for (j = 0; j < nqr->cp_ring_count; j++) {
 			struct bnge_cp_ring_info *cpr = &nqr->cp_ring_arr[j];
@@ -1729,7 +1735,7 @@ static void bnge_init_one_rx_ring_pair(struct bnge_net *bn, int ring_nr)
 	bnge_init_one_rx_ring_rxbd(bn, rxr);
 
 	netif_queue_set_napi(bn->netdev, ring_nr, NETDEV_QUEUE_TYPE_RX,
-			     &rxr->bnapi->napi);
+			     &rxr->bnq->napi);
 
 	bnge_init_one_agg_ring_rxbd(bn, rxr);
 }
@@ -1776,7 +1782,7 @@ static void bnge_init_tx_rings(struct bnge_net *bn)
 		ring->fw_ring_id = INVALID_HW_RING_ID_32BIT;
 
 		netif_queue_set_napi(bn->netdev, i, NETDEV_QUEUE_TYPE_TX,
-				     &txr->bnapi->napi);
+				     &txr->bnq->napi);
 	}
 }
 
@@ -1872,9 +1878,9 @@ static int bnge_hwrm_cp_ring_alloc(struct bnge_net *bn,
 				   struct bnge_cp_ring_info *cpr)
 {
 	const u32 type = HWRM_RING_ALLOC_CMPL;
-	struct bnge_napi *bnapi = cpr->bnapi;
+	struct bnge_nq_info *bnq = cpr->bnq;
 	struct bnge_ring_struct *ring;
-	u32 map_idx = bnapi->index;
+	u32 map_idx = bnq->index;
 	int rc;
 
 	ring = &cpr->ring_struct;
@@ -1933,9 +1939,9 @@ static int bnge_hwrm_rx_ring_alloc(struct bnge_net *bn,
 				   struct bnge_rx_ring_info *rxr)
 {
 	struct bnge_ring_struct *ring = &rxr->rx_ring_struct;
-	struct bnge_napi *bnapi = rxr->bnapi;
+	struct bnge_nq_info *bnq = rxr->bnq;
 	u32 type = HWRM_RING_ALLOC_RX;
-	u32 map_idx = bnapi->index;
+	u32 map_idx = bnq->index;
 	int rc;
 
 	rc = hwrm_ring_alloc_send_msg(bn, ring, type, map_idx);
@@ -1948,9 +1954,9 @@ static int bnge_hwrm_rx_ring_alloc(struct bnge_net *bn,
 	return 0;
 }
 
-static int bnge_hwrm_nq_alloc(struct bnge_net *bn, struct bnge_napi *bnapi)
+static int bnge_hwrm_nq_alloc(struct bnge_net *bn, struct bnge_nq_info *bnq)
 {
-	struct bnge_nq_ring_info *nqr = &bnapi->nq_ring;
+	struct bnge_nq_ring_info *nqr = &bnq->nq_ring;
 	u32 type = HWRM_RING_ALLOC_NQ;
 	struct bnge_ring_struct *ring;
 	unsigned int vector;
@@ -1974,9 +1980,9 @@ static int bnge_hwrm_nq_alloc(struct bnge_net *bn, struct bnge_napi *bnapi)
 	return 0;
 }
 
-static void bnge_hwrm_nq_free(struct bnge_net *bn, struct bnge_napi *bnapi)
+static void bnge_hwrm_nq_free(struct bnge_net *bn, struct bnge_nq_info *bnq)
 {
-	struct bnge_ring_struct *ring = &bnapi->nq_ring.ring_struct;
+	struct bnge_ring_struct *ring = &bnq->nq_ring.ring_struct;
 
 	if (ring->fw_ring_id == INVALID_HW_RING_ID_32BIT)
 		return;
@@ -1994,13 +2000,13 @@ static int bnge_hwrm_ring_alloc(struct bnge_net *bn)
 
 	agg_rings = !!(bnge_is_agg_reqd(bd));
 	bnge_for_each_open_nq(i, bd) {
-		struct bnge_napi *bnapi = bn->bnapi[i];
+		struct bnge_nq_info *bnq = bn->bnq_array[i];
 
-		rc = bnge_hwrm_nq_alloc(bn, bnapi);
+		rc = bnge_hwrm_nq_alloc(bn, bnq);
 		if (rc)
 			goto err_out;
 		bn->grp_info[i].nq_fw_ring_id =
-			(u16)bnapi->nq_ring.ring_struct.fw_ring_id;
+			(u16)bnq->nq_ring.ring_struct.fw_ring_id;
 	}
 
 	for (i = 0; i < bd->tx_nr_rings; i++) {
@@ -2018,7 +2024,7 @@ static int bnge_hwrm_ring_alloc(struct bnge_net *bn)
 		struct bnge_rx_ring_info *rxr = &bn->rx_ring[i];
 		struct bnge_cp_ring_info *cpr;
 		struct bnge_ring_struct *ring;
-		struct bnge_napi *bnapi;
+		struct bnge_nq_info *bnq;
 		u32 map_idx, type;
 
 		rc = bnge_hwrm_rx_ring_alloc(bn, rxr);
@@ -2029,9 +2035,9 @@ static int bnge_hwrm_ring_alloc(struct bnge_net *bn)
 			bnge_db_write(bn->bd, &rxr->rx_db, rxr->rx_prod);
 
 		cpr = rxr->rx_cpr;
-		bnapi = rxr->bnapi;
+		bnq = rxr->bnq;
 		type = HWRM_RING_ALLOC_CMPL;
-		map_idx = bnapi->index;
+		map_idx = bnq->index;
 
 		ring = &cpr->ring_struct;
 		ring->handle = BNGE_SET_NQ_HDL(cpr);
@@ -2259,15 +2265,15 @@ static void bnge_disable_int(struct bnge_net *bn)
 	struct bnge_dev *bd = bn->bd;
 	int i;
 
-	if (!bn->bnapi)
+	if (!bn->bnq_array)
 		return;
 
 	for (i = 0; i < bd->nq_nr_rings; i++) {
-		struct bnge_napi *bnapi = bn->bnapi[i];
+		struct bnge_nq_info *bnq = bn->bnq_array[i];
 		struct bnge_nq_ring_info *nqr;
 		struct bnge_ring_struct *ring;
 
-		nqr = &bnapi->nq_ring;
+		nqr = &bnq->nq_ring;
 		ring = &nqr->ring_struct;
 
 		if (ring->fw_ring_id != INVALID_HW_RING_ID_32BIT)
@@ -2294,10 +2300,10 @@ static void bnge_enable_int(struct bnge_net *bn)
 	int i;
 
 	for (i = 0; i < bd->nq_nr_rings; i++) {
-		struct bnge_napi *bnapi = bn->bnapi[i];
+		struct bnge_nq_info *bnq = bn->bnq_array[i];
 		struct bnge_nq_ring_info *nqr;
 
-		nqr = &bnapi->nq_ring;
+		nqr = &bnq->nq_ring;
 		bnge_db_nq_arm(bn, &nqr->nq_db, nqr->nq_raw_cons);
 	}
 }
@@ -2311,9 +2317,9 @@ static void bnge_disable_napi(struct bnge_net *bn)
 		return;
 
 	for (i = 0; i < bd->nq_nr_rings; i++) {
-		struct bnge_napi *bnapi = bn->bnapi[i];
+		struct bnge_nq_info *bnq = bn->bnq_array[i];
 
-		napi_disable_locked(&bnapi->napi);
+		napi_disable_locked(&bnq->napi);
 	}
 
 	synchronize_net();
@@ -2326,12 +2332,12 @@ static void bnge_enable_napi(struct bnge_net *bn)
 
 	clear_bit(BNGE_STATE_NAPI_DISABLED, &bn->state);
 	for (i = 0; i < bd->nq_nr_rings; i++) {
-		struct bnge_napi *bnapi = bn->bnapi[i];
+		struct bnge_nq_info *bnq = bn->bnq_array[i];
 
-		bnapi->in_reset = false;
-		bnapi->tx_fault = 0;
+		bnq->in_reset = false;
+		bnq->tx_fault = 0;
 
-		napi_enable_locked(&bnapi->napi);
+		napi_enable_locked(&bnq->napi);
 	}
 }
 
@@ -2408,7 +2414,7 @@ static void bnge_hwrm_rx_ring_free(struct bnge_net *bn,
 				   bool close_path)
 {
 	struct bnge_ring_struct *ring = &rxr->rx_ring_struct;
-	u32 grp_idx = rxr->bnapi->index;
+	u32 grp_idx = rxr->bnq->index;
 	u32 cmpl_ring_id;
 
 	if (ring->fw_ring_id == INVALID_HW_RING_ID_32BIT)
@@ -2428,7 +2434,7 @@ static void bnge_hwrm_rx_agg_ring_free(struct bnge_net *bn,
 				       bool close_path)
 {
 	struct bnge_ring_struct *ring = &rxr->rx_agg_ring_struct;
-	u32 grp_idx = rxr->bnapi->index;
+	u32 grp_idx = rxr->bnq->index;
 	u32 cmpl_ring_id;
 
 	if (ring->fw_ring_id == INVALID_HW_RING_ID_32BIT)
@@ -2478,7 +2484,7 @@ static void bnge_hwrm_ring_free(struct bnge_net *bn, bool close_path)
 	struct bnge_dev *bd = bn->bd;
 	int i;
 
-	if (!bn->bnapi)
+	if (!bn->bnq_array)
 		return;
 
 	for (i = 0; i < bd->tx_nr_rings; i++)
@@ -2500,7 +2506,7 @@ static void bnge_hwrm_ring_free(struct bnge_net *bn, bool close_path)
 	bnge_disable_int_sync(bn);
 
 	for (i = 0; i < bd->nq_nr_rings; i++) {
-		struct bnge_nq_ring_info *nqr = &bn->bnapi[i]->nq_ring;
+		struct bnge_nq_ring_info *nqr = &bn->bnq_array[i]->nq_ring;
 		int j;
 
 		for (j = 0; j < nqr->cp_ring_count && nqr->cp_ring_arr; j++)
@@ -2508,7 +2514,7 @@ static void bnge_hwrm_ring_free(struct bnge_net *bn, bool close_path)
 	}
 
 	bnge_for_each_open_nq(i, bd) {
-		bnge_hwrm_nq_free(bn, bn->bnapi[i]);
+		bnge_hwrm_nq_free(bn, bn->bnq_array[i]);
 		bn->grp_info[i].nq_fw_ring_id = INVALID_HW_RING_ID;
 	}
 }
@@ -2709,10 +2715,13 @@ static void bnge_nq0_seed_cpu_rmap(struct bnge_net *bn)
 }
 #endif
 
-static void bnge_nq_free_irq(struct bnge_net *bn, struct bnge_napi *bnapi)
+static void bnge_nq_free_irq(struct bnge_net *bn, struct bnge_nq_info *bnq)
 {
-	int map_idx = bnapi->nq_ring.ring_struct.map_idx;
-	struct bnge_irq *irq = &bn->bd->irq_tbl[map_idx];
+	struct bnge_irq *irq;
+	int map_idx;
+
+	map_idx = bnq->nq_ring.ring_struct.map_idx;
+	irq = &bn->bd->irq_tbl[map_idx];
 
 	if (irq->requested) {
 		/* Drop the affinity notifier before freeing the IRQ and the
@@ -2724,27 +2733,27 @@ static void bnge_nq_free_irq(struct bnge_net *bn, struct bnge_napi *bnapi)
 			free_cpumask_var(irq->cpu_mask);
 			irq->have_cpumask = 0;
 		}
-		free_irq(irq->vector, bnapi);
+		free_irq(irq->vector, bnq);
 	}
 
 	irq->requested = 0;
 }
 
-static int bnge_nq_request_irq(struct bnge_net *bn, struct bnge_napi *bnapi)
+static int bnge_nq_request_irq(struct bnge_net *bn, struct bnge_nq_info *bnq)
 {
-	int map_idx = bnapi->nq_ring.ring_struct.map_idx;
+	int map_idx = bnq->nq_ring.ring_struct.map_idx;
 	struct bnge_dev *bd = bn->bd;
 	struct bnge_irq *irq;
 	int rc;
 
 	irq = &bd->irq_tbl[map_idx];
 
-	rc = request_irq(irq->vector, irq->handler, 0, irq->name, bnapi);
+	rc = request_irq(irq->vector, irq->handler, 0, irq->name, bnq);
 	if (rc)
 		return rc;
 
 	irq->requested = 1;
-	irq->ring_nr = bnapi->index;
+	irq->ring_nr = bnq->index;
 
 	/* The affinity notifier keeps the aRFS rmap entry of this ring
 	 * current. It does not use cpu_mask, so install it independent of
@@ -2752,14 +2761,14 @@ static int bnge_nq_request_irq(struct bnge_net *bn, struct bnge_napi *bnapi)
 	 * when it has no rx_ring yet, and its notifier must exist from then
 	 * on.
 	 */
-	if (bnapi->rx_ring || bnapi == bn->nq0)
+	if (bnq->rx_ring || bnq == bn->nq0)
 		bnge_register_irq_notifier(bn, irq);
 
 	if (zalloc_cpumask_var(&irq->cpu_mask, GFP_KERNEL)) {
 		int numa_node = dev_to_node(&bd->pdev->dev);
 
 		irq->have_cpumask = 1;
-		cpumask_set_cpu(cpumask_local_spread(bnapi->index, numa_node),
+		cpumask_set_cpu(cpumask_local_spread(bnq->index, numa_node),
 				irq->cpu_mask);
 		if (irq_set_affinity_and_hint(irq->vector, irq->cpu_mask))
 			bnge_warn(bd, "Set affinity failed, IRQ = %d\n",
@@ -2781,7 +2790,7 @@ static void bnge_free_irq(struct bnge_net *bn)
 	 * persistent and is serialised against the free via rmap_lock instead.
 	 */
 	bnge_for_each_open_nq(i, bd)
-		bnge_nq_free_irq(bn, bn->bnapi[i]);
+		bnge_nq_free_irq(bn, bn->bnq_array[i]);
 
 	bnge_free_cpu_rmap(bn);
 }
@@ -2805,7 +2814,7 @@ static int bnge_request_irq(struct bnge_net *bn)
 	bnge_nq0_seed_cpu_rmap(bn);
 
 	bnge_for_each_open_nq(i, bd) {
-		rc = bnge_nq_request_irq(bn, bn->bnapi[i]);
+		rc = bnge_nq_request_irq(bn, bn->bnq_array[i]);
 		if (rc)
 			goto err_free_irq;
 	}
@@ -2924,17 +2933,17 @@ err_out:
 static void bnge_init_napi(struct bnge_net *bn)
 {
 	struct bnge_dev *bd = bn->bd;
-	struct bnge_napi *bnapi;
+	struct bnge_nq_info *bnq;
 	int i;
 
 	for (i = 0; i < bd->nq_nr_rings; i++) {
 		int map_idx;
 
-		bnapi = bn->bnapi[i];
-		map_idx = bnapi->nq_ring.ring_struct.map_idx;
-		netif_napi_add_config_locked(bn->netdev, &bnapi->napi,
-					     bnge_napi_poll, bnapi->index);
-		netif_napi_set_irq_locked(&bnapi->napi,
+		bnq = bn->bnq_array[i];
+		map_idx = bnq->nq_ring.ring_struct.map_idx;
+		netif_napi_add_config_locked(bn->netdev, &bnq->napi,
+					     bnge_napi_poll, bnq->index);
+		netif_napi_set_irq_locked(&bnq->napi,
 					  bd->irq_tbl[map_idx].vector);
 	}
 }
@@ -2950,9 +2959,9 @@ static void bnge_del_napi(struct bnge_net *bn)
 		netif_queue_set_napi(bn->netdev, i, NETDEV_QUEUE_TYPE_TX, NULL);
 
 	for (i = 0; i < bd->nq_nr_rings; i++) {
-		struct bnge_napi *bnapi = bn->bnapi[i];
+		struct bnge_nq_info *bnq = bn->bnq_array[i];
 
-		__netif_napi_del_locked(&bnapi->napi);
+		__netif_napi_del_locked(&bnq->napi);
 	}
 
 	/* Wait for RCU grace period after removing NAPI instances */
@@ -2963,39 +2972,39 @@ static int bnge_nq0_init(struct bnge_net *bn)
 {
 	struct bnge_nq_ring_info *nqr;
 	struct bnge_dev *bd = bn->bd;
-	struct bnge_napi *bnapi;
+	struct bnge_nq_info *bnq;
 	struct bnge_irq *irq;
 	int rc;
 
 	/* NQ0 helpers hard-code NQ index 0 */
 	BUILD_BUG_ON(BNGE_FIRST_OPEN_NQ != 1);
 
-	bnapi = kzalloc_obj(*bnapi);
-	if (!bnapi)
+	bnq = kzalloc_obj(*bnq);
+	if (!bnq)
 		return -ENOMEM;
 
-	bnapi->bn = bn;
-	bnapi->index = 0;
-	bn->nq0 = bnapi;
-	nqr = &bnapi->nq_ring;
+	bnq->bn = bn;
+	bnq->index = 0;
+	bn->nq0 = bnq;
+	nqr = &bnq->nq_ring;
 
 	/* NQ0 always sits at irq_tbl[0], independent of the aux vector count.
 	 * Its ring size is fixed here; a later change to bn->cp_* must
 	 * re-create NQ0.
 	 */
-	rc = bnge_alloc_nq(bn, bnapi, 0);
+	rc = bnge_alloc_nq(bn, bnq, 0);
 	if (rc)
-		goto err_free_bnapi;
+		goto err_free_bnq;
 
 	irq = &bd->irq_tbl[nqr->ring_struct.map_idx];
 	irq->handler = bnge_nq0_msix;
 	snprintf(irq->name, sizeof(irq->name), "%s-nq0", pci_name(bd->pdev));
 
-	rc = bnge_nq_request_irq(bn, bnapi);
+	rc = bnge_nq_request_irq(bn, bnq);
 	if (rc)
 		goto err_free_nq;
 
-	rc = bnge_hwrm_nq_alloc(bn, bnapi);
+	rc = bnge_hwrm_nq_alloc(bn, bnq);
 	if (rc)
 		goto err_free_irq;
 
@@ -3015,13 +3024,13 @@ static int bnge_nq0_init(struct bnge_net *bn)
 	return 0;
 
 err_free_hwrm:
-	bnge_hwrm_nq_free(bn, bnapi);
+	bnge_hwrm_nq_free(bn, bnq);
 err_free_irq:
-	bnge_nq_free_irq(bn, bnapi);
+	bnge_nq_free_irq(bn, bnq);
 err_free_nq:
-	bnge_free_nq(bn, bnapi);
-err_free_bnapi:
-	kfree(bnapi);
+	bnge_free_nq(bn, bnq);
+err_free_bnq:
+	kfree(bnq);
 	bn->nq0 = NULL;
 	return rc;
 }
@@ -3034,13 +3043,13 @@ static void bnge_nq0_quiesce(struct bnge_net *bn)
 
 static void bnge_nq0_uninit(struct bnge_net *bn)
 {
-	struct bnge_napi *bnapi = bn->nq0;
+	struct bnge_nq_info *bnq = bn->nq0;
 
 	bnge_nq0_quiesce(bn);
 
-	bnge_hwrm_nq_free(bn, bnapi);
-	bnge_free_nq(bn, bnapi);
-	kfree(bnapi);
+	bnge_hwrm_nq_free(bn, bnq);
+	bnge_free_nq(bn, bnq);
+	kfree(bnq);
 	bn->nq0 = NULL;
 }
 
@@ -3281,7 +3290,7 @@ static void bnge_get_ring_stats64(struct bnge_dev *bd,
 	int i;
 
 	for (i = 0; i < bd->nq_nr_rings; i++) {
-		struct bnge_napi *bnapi = bn->bnapi[i];
+		struct bnge_nq_info *bnq = bn->bnq_array[i];
 		u64 tx_bytes, tx_packets, tx_dropped;
 		u64 multicast, rx_missed_errors;
 		struct bnge_nq_ring_info *nqr;
@@ -3289,7 +3298,7 @@ static void bnge_get_ring_stats64(struct bnge_dev *bd,
 		unsigned int start;
 		u64 *sw;
 
-		nqr = &bnapi->nq_ring;
+		nqr = &bnq->nq_ring;
 		sw = nqr->stats.sw_stats;
 
 		do {
@@ -3403,11 +3412,11 @@ static void bnge_save_ring_stats(struct bnge_net *bn)
 	int i;
 
 	for (i = 0; i < bn->bd->nq_nr_rings; i++) {
-		struct bnge_napi *bnapi = bn->bnapi[i];
+		struct bnge_nq_info *bnq = bn->bnq_array[i];
 		struct bnge_nq_ring_info *nqr;
 		u64 *sw;
 
-		nqr = &bnapi->nq_ring;
+		nqr = &bnq->nq_ring;
 		sw = nqr->stats.sw_stats;
 
 		rx_save->packets += BNGE_GET_RING_STATS64(sw, rx_ucast_pkts);
@@ -3525,10 +3534,10 @@ static void bnge_get_queue_stats_rx(struct net_device *dev, int i,
 	struct bnge_nq_ring_info *nqr;
 	u64 *sw;
 
-	if (!bn->bnapi)
+	if (!bn->bnq_array)
 		return;
 
-	nqr = &bn->bnapi[i]->nq_ring;
+	nqr = &bn->bnq_array[i]->nq_ring;
 	sw = nqr->stats.sw_stats;
 
 	stats->packets = 0;
@@ -3550,14 +3559,14 @@ static void bnge_get_queue_stats_tx(struct net_device *dev, int i,
 				    struct netdev_queue_stats_tx *stats)
 {
 	struct bnge_net *bn = netdev_priv(dev);
-	struct bnge_napi *bnapi;
+	struct bnge_nq_info *bnq;
 	u64 *sw;
 
 	if (!bn->tx_ring)
 		return;
 
-	bnapi = bn->tx_ring[bn->tx_ring_map[i]].bnapi;
-	sw = bnapi->nq_ring.stats.sw_stats;
+	bnq = bn->tx_ring[bn->tx_ring_map[i]].bnq;
+	sw = bnq->nq_ring.stats.sw_stats;
 
 	stats->packets = 0;
 	stats->packets += BNGE_GET_RING_STATS64(sw, tx_ucast_pkts);
