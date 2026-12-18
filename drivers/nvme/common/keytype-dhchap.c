@@ -207,14 +207,6 @@ static long nvme_dhchap_psk_read(const struct key *key,
 	return ret;
 }
 
-static void nvme_dhchap_psk_free_payload_rcu(struct rcu_head *head)
-{
-	struct user_key_payload *payload;
-
-	payload = container_of(head, struct user_key_payload, rcu);
-	kfree_sensitive(payload);
-}
-
 static struct key_type nvme_dhchap_psk_key_type = {
 	.name           = "dhchap",
 	.preparse       = nvme_dhchap_psk_preparse,
@@ -226,6 +218,101 @@ static struct key_type nvme_dhchap_psk_key_type = {
 	.describe       = user_describe,
 	.read           = nvme_dhchap_psk_read,
 };
+
+/**
+ * nvme_dhchap_validate_key - validate a DH-HMAC-CHAP key
+ * @key: key to validate
+ *
+ * Checks if @key is safe to use and a valid DH-HMAC-CHAP key.
+ * @key must be locked when calling this function.
+ *
+ * Returns: 0 if @key is valid or an error code otherwise.
+ */
+int nvme_dhchap_validate_key(struct key *key)
+{
+	int ret = -ENOKEY;
+
+	if (!key)
+		return -ENOKEY;
+	if (key_is_positive(key))
+		ret = key_validate(key);
+	if (!ret && key->type != &nvme_dhchap_psk_key_type)
+		ret = -EKEYREJECTED;
+	return ret;
+}
+EXPORT_SYMBOL_GPL(nvme_dhchap_validate_key);
+
+/**
+ * nvme_dhchap_psk_create - Create DH-HMAC-CHAP key
+ * @data: Key data
+ * @data_len: Length of @data
+ *
+ * Creates a new DH-HMAC-CHAP key with a random UUID as the key identity.
+ * Returns the new key or an error pointer on failure.
+ */
+struct key *nvme_dhchap_psk_create(const char *data, size_t data_len)
+{
+	struct key *key = ERR_PTR(-ENOKEY);
+	const struct cred *cred = current_cred();
+	char *description;
+	key_ref_t keyref;
+	uuid_t key_uuid;
+	int ret;
+
+	if (data == NULL || !data_len)
+		return ERR_PTR(-EINVAL);
+
+	generate_random_uuid(key_uuid.b);
+	description = kasprintf(GFP_KERNEL, "%pU", &key_uuid);
+	if (!description)
+		return ERR_PTR(-ENOMEM);
+
+	key = key_alloc(&nvme_dhchap_psk_key_type, description,
+			GLOBAL_ROOT_UID, GLOBAL_ROOT_GID, cred, 0,
+			KEY_ALLOC_NOT_IN_QUOTA, NULL);
+	if (IS_ERR(key)) {
+		pr_warn("failed to create dhchap psk '%s', error %ld\n",
+			description, PTR_ERR(keyref));
+		goto out_free;
+	}
+
+	/* instantiate it and link it into the target keyring */
+	ret = key_instantiate_and_link(key, data, data_len, NULL, NULL);
+	if (ret < 0) {
+		pr_warn("instantiate dhchap psk '%s' failed, error %ld\n",
+			description, PTR_ERR(keyref));
+		key_put(key);
+		key = ERR_PTR(ret);
+	} else {
+		pr_debug("generated dhchap psk %08x\n", key_serial(key));
+	}
+out_free:
+	kfree(description);
+
+	return key;
+}
+EXPORT_SYMBOL_GPL(nvme_dhchap_psk_create);
+
+/**
+ * nvme_dhchap_psk_hash - return the hmac number
+ * @key: key to use
+ *
+ * Returns the encoded HMAC value from @key.
+ * @key must be validated and locked when calling
+ * this function.
+ */
+u8 nvme_dhchap_psk_hash(struct key *key)
+{
+	const struct user_key_payload *upayload;
+	u8 hmac;
+
+	if (!key)
+		return 0;
+	upayload = user_key_payload_locked(key);
+	hmac = upayload->data[upayload->datalen + 5];
+	return hmac;
+}
+EXPORT_SYMBOL_GPL(nvme_dhchap_psk_hash);
 
 static int __init nvme_keytype_dhchap_init(void)
 {

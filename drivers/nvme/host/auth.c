@@ -1032,22 +1032,34 @@ static void nvme_ctrl_auth_work(struct work_struct *work)
 int nvme_auth_init_ctrl(struct nvme_ctrl *ctrl)
 {
 	struct nvme_dhchap_queue_context *chap;
+	const char *secret;
+	size_t secret_len;
 	int i, ret;
 
 	mutex_init(&ctrl->dhchap_auth_mutex);
 	INIT_WORK(&ctrl->dhchap_auth_work, nvme_ctrl_auth_work);
 	if (!ctrl->opts)
 		return 0;
-	ret = nvme_auth_parse_key(ctrl->opts->dhchap_secret, &ctrl->host_key);
-	if (ret)
-		return ret;
-	ret = nvme_auth_parse_key(ctrl->opts->dhchap_ctrl_secret,
-				  &ctrl->ctrl_key);
-	if (ret)
-		goto err_free_dhchap_secret;
-
-	if (!ctrl->opts->dhchap_secret && !ctrl->opts->dhchap_ctrl_secret)
-		return 0;
+	secret = ctrl->opts->dhchap_secret;
+	secret_len = secret ? strlen(secret) : 0;
+	if (secret_len) {
+		ctrl->host_key = nvme_auth_extract_key(secret, secret_len);
+		if (IS_ERR(ctrl->host_key)) {
+			ret = PTR_ERR(ctrl->host_key);
+			ctrl->host_key = NULL;
+			return ret;
+		}
+	}
+	secret = ctrl->opts->dhchap_ctrl_secret;
+	secret_len = secret ? strlen(secret) : 0;
+	if (ctrl->host_key && secret_len) {
+		ctrl->ctrl_key = nvme_auth_extract_key(secret, secret_len);
+		if (IS_ERR(ctrl->ctrl_key)) {
+			ret = PTR_ERR(ctrl->ctrl_key);
+			ctrl->ctrl_key = NULL;
+			goto err_free_dhchap_secret;
+		}
+	}
 
 	ctrl->dhchap_ctxs = kvzalloc_objs(*chap, ctrl_max_dhchaps(ctrl));
 	if (!ctrl->dhchap_ctxs) {
@@ -1065,11 +1077,17 @@ int nvme_auth_init_ctrl(struct nvme_ctrl *ctrl)
 
 	return 0;
 err_free_dhchap_ctrl_secret:
-	nvme_auth_free_key(ctrl->ctrl_key);
-	ctrl->ctrl_key = NULL;
+	if (ctrl->ctrl_key) {
+		key_invalidate(ctrl->ctrl_key);
+		key_put(ctrl->ctrl_key);
+		ctrl->ctrl_key = NULL;
+	}
 err_free_dhchap_secret:
-	nvme_auth_free_key(ctrl->host_key);
-	ctrl->host_key = NULL;
+	if (ctrl->host_key) {
+		key_invalidate(ctrl->host_key);
+		key_put(ctrl->host_key);
+		ctrl->host_key = NULL;
+	}
 	return ret;
 }
 EXPORT_SYMBOL_GPL(nvme_auth_init_ctrl);
@@ -1090,11 +1108,13 @@ void nvme_auth_free(struct nvme_ctrl *ctrl)
 		kvfree(ctrl->dhchap_ctxs);
 	}
 	if (ctrl->host_key) {
-		nvme_auth_free_key(ctrl->host_key);
+		key_invalidate(ctrl->host_key);
+		key_put(ctrl->host_key);
 		ctrl->host_key = NULL;
 	}
 	if (ctrl->ctrl_key) {
-		nvme_auth_free_key(ctrl->ctrl_key);
+		key_invalidate(ctrl->ctrl_key);
+		key_put(ctrl->ctrl_key);
 		ctrl->ctrl_key = NULL;
 	}
 }
