@@ -5765,6 +5765,23 @@ retry:	/* Rest of adevs pre asic reset from XGMI hive. */
 	return r;
 }
 
+/*
+ * Report the error of a failed reset of @adev. For a RAS error, the bad page
+ * threshold message replaces it: report the GPU as bad instead of the reset
+ * failure. reset_context is NULL in the PCI error recovery.
+ */
+static void amdgpu_device_report_reset_failure(struct amdgpu_device *adev,
+					       struct amdgpu_reset_context *reset_context)
+{
+	if (!reset_context || reset_context->src != AMDGPU_RESET_SRC_RAS ||
+	    !amdgpu_ras_eeprom_check_err_threshold(adev))
+		dev_err(adev->dev, "GPU reset(%d) failed with error %d\n",
+			atomic_read(&adev->gpu_reset_counter),
+			adev->asic_reset_res);
+	amdgpu_vf_error_put(adev, AMDGIM_ERROR_VF_GPU_RESET_FAIL, 0,
+			    adev->asic_reset_res);
+}
+
 static int amdgpu_device_sched_resume(struct list_head *device_list,
 			      struct amdgpu_reset_context *reset_context,
 			      bool   job_signaled)
@@ -5788,21 +5805,7 @@ static int amdgpu_device_sched_resume(struct list_head *device_list,
 			drm_helper_resume_force_mode(adev_to_drm(tmp_adev));
 
 		if (tmp_adev->asic_reset_res) {
-			/* bad news, how to tell it to userspace ?
-			 * for ras error, we should report GPU bad status instead of
-			 * reset failure
-			 */
-			if (reset_context->src != AMDGPU_RESET_SRC_RAS ||
-			    !amdgpu_ras_eeprom_check_err_threshold(tmp_adev))
-				dev_info(
-					tmp_adev->dev,
-					"GPU reset(%d) failed with error %d\n",
-					atomic_read(
-						&tmp_adev->gpu_reset_counter),
-					tmp_adev->asic_reset_res);
-			amdgpu_vf_error_put(tmp_adev,
-					    AMDGIM_ERROR_VF_GPU_RESET_FAIL, 0,
-					    tmp_adev->asic_reset_res);
+			amdgpu_device_report_reset_failure(tmp_adev, reset_context);
 			if (!r)
 				r = tmp_adev->asic_reset_res;
 			tmp_adev->asic_reset_res = 0;
@@ -5817,6 +5820,25 @@ static int amdgpu_device_sched_resume(struct list_head *device_list,
 	}
 
 	return r;
+}
+
+/*
+ * amdgpu_device_sched_resume() reports and clears asic_reset_res, but it does
+ * not run when the ASIC reset fails. Report the error of each device here and
+ * clear the field, so that the next recovery does not report this failure.
+ */
+static void amdgpu_device_clear_asic_reset_res(struct list_head *device_list,
+					       struct amdgpu_reset_context *reset_context)
+{
+	struct amdgpu_device *tmp_adev = NULL;
+
+	list_for_each_entry(tmp_adev, device_list, reset_list) {
+		if (!tmp_adev->asic_reset_res)
+			continue;
+
+		amdgpu_device_report_reset_failure(tmp_adev, reset_context);
+		tmp_adev->asic_reset_res = 0;
+	}
 }
 
 static void amdgpu_device_gpu_resume(struct amdgpu_device *adev,
@@ -5961,6 +5983,8 @@ post_resume:
 	if (r)
 		goto reset_unlock;
 reset_unlock:
+	if (r)
+		amdgpu_device_clear_asic_reset_res(&device_list, reset_context);
 	amdgpu_device_recovery_put_reset_lock(adev, &device_list);
 	amdgpu_ras_post_reset(adev, &device_list);
 end_reset:
