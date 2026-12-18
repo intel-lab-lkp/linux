@@ -1254,17 +1254,12 @@ static int ath12k_core_hw_group_start(struct ath12k_hw_group *ag)
 
 	if (test_bit(ATH12K_GROUP_FLAG_REGISTERED, &ag->flags)) {
 		ret = ath12k_core_send_cumac_config(ag);
-		if (WARN_ON(ret)) {
-			ath12k_mac_unregister(ag);
-			goto err_mac_destroy;
-		}
+		if (WARN_ON(ret))
+			goto err_mac_unregister;
 
 		ret = ath12k_core_mlo_setup(ag);
-		if (WARN_ON(ret)) {
-			clear_bit(ATH12K_GROUP_FLAG_REGISTERED, &ag->flags);
-			ath12k_mac_unregister(ag);
-			goto err_mac_destroy;
-		}
+		if (WARN_ON(ret))
+			goto err_mac_unregister;
 		goto core_pdev_create;
 	}
 
@@ -1307,6 +1302,10 @@ err:
 
 err_mlo_teardown:
 	ath12k_mac_mlo_teardown(ag);
+
+err_mac_unregister:
+	if (test_and_clear_bit(ATH12K_GROUP_FLAG_REGISTERED, &ag->flags))
+		ath12k_mac_unregister(ag);
 
 err_mac_destroy:
 	ath12k_mac_destroy(ag);
