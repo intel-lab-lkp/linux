@@ -420,6 +420,14 @@ static u32 ucf_pmu_event_filter(const struct perf_event *event)
 	return ret;
 }
 
+static void ucf_pmu_set_cc_filter(struct arm_cspmu *cspmu,
+				  const struct perf_event *event)
+{
+	u32 filter = ucf_pmu_event_filter(event);
+
+	writel(filter, cspmu->base0 + PMCCFILTR);
+}
+
 static u32 pcie_v2_pmu_bdf_val_en(u32 filter)
 {
 	const u32 bdf_en = FIELD_GET(NV_PCIE_V2_FILTER_BDF_EN, filter);
@@ -894,6 +902,7 @@ static const struct nv_cspmu_match nv_cspmu_match[] = {
 		.filter2_default_val = 0x0,
 		.get_filter = ucf_pmu_event_filter,
 	  },
+	  .ops = { .set_cc_filter = ucf_pmu_set_cc_filter },
 	},
 	{
 	  .prodid = 0x10301000,
