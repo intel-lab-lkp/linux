@@ -2377,8 +2377,23 @@ static void intel_splitter_adjust_timings(const struct intel_crtc_state *crtc_st
 	mode->crtc_clock *= n;
 }
 
+static int intel_joiner_pipe_src_width(struct intel_display *display, u8 pipe_mask)
+{
+	struct intel_crtc *iter;
+	int width = 0;
+
+	for_each_intel_crtc_in_pipe_mask(display, iter, pipe_mask) {
+		u32 tmp = intel_de_read(display, PIPESRC(display, iter->pipe));
+
+		width += REG_FIELD_GET(PIPESRC_WIDTH_MASK, tmp) + 1;
+	}
+
+	return width;
+}
+
 static void intel_crtc_readout_derived_state(struct intel_crtc_state *crtc_state)
 {
+	struct intel_display *display = to_intel_display(crtc_state);
 	struct drm_display_mode *mode = &crtc_state->hw.mode;
 	struct drm_display_mode *pipe_mode = &crtc_state->hw.pipe_mode;
 	struct drm_display_mode *adjusted_mode = &crtc_state->hw.adjusted_mode;
@@ -2402,8 +2417,8 @@ static void intel_crtc_readout_derived_state(struct intel_crtc_state *crtc_state
 	/* Populate the "user" mode with full numbers */
 	drm_mode_copy(mode, pipe_mode);
 	intel_mode_from_crtc_timings(mode, mode);
-	mode->hdisplay = drm_rect_width(&crtc_state->pipe_src) *
-		intel_crtc_num_joined_pipes(crtc_state);
+	mode->hdisplay = intel_joiner_pipe_src_width(display,
+						     intel_crtc_joined_pipe_mask(crtc_state));
 	mode->vdisplay = drm_rect_height(&crtc_state->pipe_src);
 
 	/* Derive per-pipe timings in case joiner is used */
@@ -3123,10 +3138,12 @@ static void intel_get_pipe_src_size(struct intel_crtc *crtc,
 		      REG_FIELD_GET(PIPESRC_WIDTH_MASK, tmp) + 1,
 		      REG_FIELD_GET(PIPESRC_HEIGHT_MASK, tmp) + 1);
 
-	if (intel_crtc_num_joined_pipes(pipe_config) > 1)
-		drm_rect_translate_to(&pipe_config->pipe_src,
-				      (crtc->pipe - joiner_primary_pipe(pipe_config)) *
-				      drm_rect_width(&pipe_config->pipe_src), 0);
+	/* x offset = widths of the joined pipes before this one */
+	drm_rect_translate_to(&pipe_config->pipe_src,
+			      intel_joiner_pipe_src_width(display,
+							  intel_crtc_joined_pipe_mask(pipe_config) &
+							  (BIT(crtc->pipe) - 1)),
+			      0);
 }
 
 void i9xx_set_pipeconf(const struct intel_crtc_state *crtc_state)
