@@ -764,6 +764,31 @@ static inline unsigned int pipe_update_tail(struct pipe_inode_info *pipe,
 	return tail;
 }
 
+static unsigned int
+anon_pipe_consume(struct pipe_read_state *rd, struct pipe_buffer *buf,
+		  unsigned int head, unsigned int tail, size_t chars)
+{
+	struct pipe_inode_info *pipe = rd->pipe;
+
+	rd->ret += chars;
+	rd->total_len -= chars;
+	buf->offset += chars;
+	buf->len -= chars;
+	if (buf->flags & PIPE_BUF_FLAG_PACKET) {
+		rd->total_len = 0;
+		buf->len = 0;
+	}
+
+	if (!buf->len) {
+		bool was_full = pipe_full(head, tail, pipe->max_usage);
+
+		tail = pipe_update_tail(pipe, buf, tail);
+		if (was_full && pipe_read_made_space(pipe))
+			rd->wake_writer = true;
+	}
+	return tail;
+}
+
 static ssize_t
 anon_pipe_read(struct kiocb *iocb, struct iov_iter *to)
 {
@@ -846,24 +871,7 @@ anon_pipe_read(struct kiocb *iocb, struct iov_iter *to)
 					rd.ret = -EFAULT;
 				break;
 			}
-			rd.ret += chars;
-			buf->offset += chars;
-			buf->len -= chars;
-
-			/* Was it a packet buffer? Clean up and exit */
-			if (buf->flags & PIPE_BUF_FLAG_PACKET) {
-				rd.total_len = chars;
-				buf->len = 0;
-			}
-
-			if (!buf->len) {
-				bool was_full = pipe_full(head, tail, pipe->max_usage);
-
-				tail = pipe_update_tail(pipe, buf, tail);
-				if (was_full && pipe_read_made_space(pipe))
-					rd.wake_writer = true;
-			}
-			rd.total_len -= chars;
+			tail = anon_pipe_consume(&rd, buf, head, tail, chars);
 			if (!rd.total_len)
 				break;	/* common path: read succeeded */
 			if (!pipe_empty(head, tail))	/* More to do? */
