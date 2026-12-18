@@ -401,6 +401,7 @@ void pci_restore_aer_state(struct pci_dev *dev)
 
 void pci_aer_init(struct pci_dev *dev)
 {
+	bool clear_status;
 	int n;
 
 	if (!pci_is_pcie(dev))
@@ -414,6 +415,13 @@ void pci_aer_init(struct pci_dev *dev)
 			     DEFAULT_RATELIMIT_INTERVAL, DEFAULT_RATELIMIT_BURST);
 	ratelimit_state_init(&dev->aer_info->nonfatal_ratelimit,
 			     DEFAULT_RATELIMIT_INTERVAL, DEFAULT_RATELIMIT_BURST);
+
+	/*
+	 * If OS-owned DPC is already triggered on this port, preserve AER
+	 * and Device Status registers so pci_dpc_init() can inspect and
+	 * clear them when releasing containment.
+	 */
+	clear_status = pcie_aer_is_native(dev) && !pci_dpc_pending(dev);
 
 	dev->aer_cap = pci_find_ext_capability(dev, PCI_EXT_CAP_ID_ERR);
 	if (!dev->aer_cap)
@@ -438,9 +446,10 @@ void pci_aer_init(struct pci_dev *dev)
 					       dev->aer_cap + PCI_ERR_COR_MASK,
 					       PCI_ERR_COR_ADV_NFAT, 0);
 
-	pci_aer_clear_status(dev);
+	if (clear_status)
+		pci_aer_clear_status(dev);
 enable:
-	if (pcie_aer_is_native(dev))
+	if (clear_status)
 		pcie_clear_device_status(dev);
 
 	if (pci_aer_available())

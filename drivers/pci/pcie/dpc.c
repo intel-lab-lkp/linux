@@ -123,11 +123,14 @@ static int dpc_wait_rp_inactive(struct pci_dev *pdev)
 	u16 cap = pdev->dpc_cap, status;
 
 	pci_read_config_word(pdev, cap + PCI_EXP_DPC_STATUS, &status);
-	while (status & PCI_EXP_DPC_RP_BUSY &&
-					!time_after(jiffies, timeout)) {
+	while (!PCI_POSSIBLE_ERROR(status) &&
+	       (status & PCI_EXP_DPC_RP_BUSY) &&
+	       !time_after(jiffies, timeout)) {
 		msleep(10);
 		pci_read_config_word(pdev, cap + PCI_EXP_DPC_STATUS, &status);
 	}
+	if (PCI_POSSIBLE_ERROR(status))
+		return -ENODEV;
 	if (status & PCI_EXP_DPC_RP_BUSY) {
 		pci_warn(pdev, "root port still busy\n");
 		return -EBUSY;
@@ -210,7 +213,7 @@ static void dpc_process_rp_pio_error(struct pci_dev *pdev)
 	pcie_read_tlp_log(pdev, cap + PCI_EXP_DPC_RP_PIO_HEADER_LOG,
 			  cap + PCI_EXP_DPC_RP_PIO_TLPPREFIX_LOG,
 			  dpc_tlp_log_len(pdev),
-			  pdev->subordinate->flit_mode,
+			  pdev->subordinate && pdev->subordinate->flit_mode,
 			  &tlp_log);
 	pcie_print_tlp_log(pdev, &tlp_log, KERN_ERR, dev_fmt(""));
 
@@ -409,42 +412,238 @@ static irqreturn_t dpc_irq(int irq, void *context)
 	return IRQ_HANDLED;
 }
 
-void pci_dpc_init(struct pci_dev *pdev)
+static bool pci_dpc_is_native(struct pci_dev *pdev)
 {
-	u16 cap;
+	struct pci_host_bridge *host = pci_find_host_bridge(pdev->bus);
+	int type = pci_pcie_type(pdev);
 
-	pdev->dpc_cap = pci_find_ext_capability(pdev, PCI_EXT_CAP_ID_DPC);
-	if (!pdev->dpc_cap)
+	return (type == PCI_EXP_TYPE_ROOT_PORT ||
+		type == PCI_EXP_TYPE_DOWNSTREAM) &&
+	       host->native_dpc && !pcie_ports_disabled;
+}
+
+/**
+ * pci_dpc_pending - whether native DPC will handle a pre-existing trigger
+ * @pdev: PCI device
+ *
+ * Return: true if @pdev is a Downstream Port with OS-owned DPC whose DPC
+ * Trigger Status is Set.  Used during enumeration so pcie_failed_link_retrain()
+ * skips doomed retraining while DPC holds the Link disabled and pci_aer_init()
+ * preserves AER and Device Status registers until pci_dpc_init() logs and
+ * clears the containment event.
+ */
+bool pci_dpc_pending(struct pci_dev *pdev)
+{
+	u16 dpc, status;
+
+	if (!pci_dpc_is_native(pdev))
+		return false;
+
+	dpc = pdev->dpc_cap ?: pci_find_ext_capability(pdev, PCI_EXT_CAP_ID_DPC);
+	if (!dpc)
+		return false;
+
+	if (pci_read_config_word(pdev, dpc + PCI_EXP_DPC_STATUS, &status) ||
+	    PCI_POSSIBLE_ERROR(status))
+		return false;
+
+	return status & PCI_EXP_DPC_STATUS_TRIGGER;
+}
+
+static bool dpc_wait_for_presence(struct pci_dev *pdev)
+{
+	unsigned long timeout;
+	u16 sltctl, sltsta, lnksta;
+
+	if (pcie_capability_read_word(pdev, PCI_EXP_SLTCTL, &sltctl) ||
+	    PCI_POSSIBLE_ERROR(sltctl))
+		return false;
+
+	/*
+	 * When In-Band PD Disable is Set, Presence Detect State reflects
+	 * out-of-band PRSNT# immediately (PCIe r7.0 sec 7.5.3.11).
+	 */
+	if (sltctl & PCI_EXP_SLTCTL_IBPD_DISABLE) {
+		if (pcie_capability_read_word(pdev, PCI_EXP_SLTSTA, &sltsta) ||
+		    PCI_POSSIBLE_ERROR(sltsta) ||
+		    pcie_capability_read_word(pdev, PCI_EXP_LNKSTA, &lnksta) ||
+		    PCI_POSSIBLE_ERROR(lnksta))
+			return false;
+
+		return (sltsta & PCI_EXP_SLTSTA_PDS) ||
+		       (lnksta & (PCI_EXP_LNKSTA_DLLLA | PCI_EXP_LNKSTA_LT));
+	}
+
+	/*
+	 * While DPC holds the LTSSM in Disabled, in-band presence detect
+	 * reads 1b regardless of slot occupancy, then drops to 0b in Detect
+	 * until Receiver Detection moves an occupied slot into Polling
+	 * (PCIe r7.0 Table 4-61).  Give the Port time to enter Detect so an
+	 * empty slot clears PDS, then poll long enough for Detect.Quiet
+	 * (12 ms +50%) and Detect.Active (up to 12 ms +50%) to detect a
+	 * present or reinserted device (PCIe r7.0 sec 4.2.7.1, 6.6.1).
+	 */
+	msleep(20);
+	timeout = jiffies + msecs_to_jiffies(100);
+
+	for (;;) {
+		if (pcie_capability_read_word(pdev, PCI_EXP_SLTSTA, &sltsta) ||
+		    PCI_POSSIBLE_ERROR(sltsta) ||
+		    pcie_capability_read_word(pdev, PCI_EXP_LNKSTA, &lnksta) ||
+		    PCI_POSSIBLE_ERROR(lnksta))
+			return false;
+
+		if ((sltsta & PCI_EXP_SLTSTA_PDS) ||
+		    (lnksta & (PCI_EXP_LNKSTA_DLLLA | PCI_EXP_LNKSTA_LT)))
+			return true;
+
+		if (time_after(jiffies, timeout))
+			return false;
+
+		msleep(20);
+	}
+}
+
+static void dpc_clear_pre_existing_containment(struct pci_dev *pdev)
+{
+	u16 cap = pdev->dpc_cap, status, ctl, lnkctl, sltctl;
+	bool surpdn;
+	u32 sltcap;
+
+	if (!pci_dpc_is_native(pdev))
 		return;
 
-	pci_read_config_word(pdev, pdev->dpc_cap + PCI_EXP_DPC_CAP, &cap);
-	if (!(cap & PCI_EXP_DPC_CAP_RP_EXT))
+	/*
+	 * Disable DPC triggering and interrupts until dpc_probe() binds so
+	 * containment cannot trigger while no DPC handler is installed.
+	 */
+	if (pci_read_config_word(pdev, cap + PCI_EXP_DPC_CTL, &ctl) ||
+	    PCI_POSSIBLE_ERROR(ctl))
+		return;
+	if (ctl & (PCI_EXP_DPC_CTL_EN_MASK | PCI_EXP_DPC_CTL_INT_EN)) {
+		ctl &= ~(PCI_EXP_DPC_CTL_EN_MASK | PCI_EXP_DPC_CTL_INT_EN);
+		pci_write_config_word(pdev, cap + PCI_EXP_DPC_CTL, ctl);
+	}
+
+	if (pci_read_config_word(pdev, cap + PCI_EXP_DPC_STATUS, &status) ||
+	    PCI_POSSIBLE_ERROR(status))
+		return;
+
+	if (!(status & PCI_EXP_DPC_STATUS_TRIGGER)) {
+		if (status & PCI_EXP_DPC_STATUS_INTERRUPT)
+			pci_write_config_word(pdev, cap + PCI_EXP_DPC_STATUS,
+					      PCI_EXP_DPC_STATUS_INTERRUPT);
+		return;
+	}
+
+	pci_info(pdev, "port already in DPC, status:%#06x\n", status);
+
+	surpdn = dpc_is_surprise_removal(pdev);
+	if (!surpdn)
+		dpc_process_error(pdev);
+
+	if (status & PCI_EXP_DPC_STATUS_INTERRUPT)
+		pci_write_config_word(pdev, cap + PCI_EXP_DPC_STATUS,
+				      PCI_EXP_DPC_STATUS_INTERRUPT);
+
+	/*
+	 * PCIe r7.0 sec 6.2.11 requires leaving the port in DPC until
+	 * Data Link Layer Link Active and DPC RP Busy read 0b.
+	 */
+	if (!pcie_wait_for_link(pdev, false)) {
+		pci_err(pdev, "Data Link Layer Link Active not cleared in 1000 msec\n");
+		goto err_clear_aer;
+	}
+
+	if (pdev->dpc_rp_extensions && dpc_wait_rp_inactive(pdev))
+		goto err_clear_aer;
+
+	if (surpdn) {
+		pci_aer_raw_clear_status(pdev);
+		pci_clear_surpdn_errors(pdev);
+		if (pcie_aer_is_native(pdev))
+			pcie_clear_device_status(pdev);
+	} else if (pcie_aer_is_native(pdev)) {
+		pci_aer_clear_status(pdev);
+		pcie_clear_device_status(pdev);
+	}
+
+	pci_write_config_word(pdev, cap + PCI_EXP_DPC_STATUS,
+			      PCI_EXP_DPC_STATUS_TRIGGER);
+
+	/*
+	 * Wait for the Link to retrain and honor PCIe r7.0 sec 6.6.1 and
+	 * 7.9.14.4 reset timing before scanning the downstream bus, unless
+	 * the Link is disabled, slot power is off, or a hot-plug Surprise
+	 * Down left the slot empty.
+	 */
+	if (pcie_capability_read_word(pdev, PCI_EXP_LNKCTL, &lnkctl) ||
+	    PCI_POSSIBLE_ERROR(lnkctl) || (lnkctl & PCI_EXP_LNKCTL_LD))
+		return;
+
+	if (pcie_capability_read_dword(pdev, PCI_EXP_SLTCAP, &sltcap) ||
+	    PCI_POSSIBLE_ERROR(sltcap))
+		return;
+
+	if (sltcap & PCI_EXP_SLTCAP_PCP) {
+		if (pcie_capability_read_word(pdev, PCI_EXP_SLTCTL, &sltctl) ||
+		    PCI_POSSIBLE_ERROR(sltctl) ||
+		    (sltctl & PCI_EXP_SLTCTL_PCC))
+			return;
+	}
+
+	if (surpdn && !dpc_wait_for_presence(pdev))
+		return;
+
+	pcie_wait_for_link(pdev, true);
+	return;
+
+err_clear_aer:
+	if (pcie_aer_is_native(pdev)) {
+		pci_aer_clear_status(pdev);
+		pcie_clear_device_status(pdev);
+	}
+}
+
+static void dpc_init_rp_extensions(struct pci_dev *pdev)
+{
+	u16 cap, flags;
+
+	if (pci_read_config_word(pdev, pdev->dpc_cap + PCI_EXP_DPC_CAP, &cap) ||
+	    PCI_POSSIBLE_ERROR(cap) || !(cap & PCI_EXP_DPC_CAP_RP_EXT))
 		return;
 
 	pdev->dpc_rp_extensions = true;
 
 	/* Quirks may set dpc_rp_log_size if device or firmware is buggy */
-	if (!pdev->dpc_rp_log_size) {
-		u16 flags;
-		int ret;
+	if (pdev->dpc_rp_log_size)
+		return;
 
-		ret = pcie_capability_read_word(pdev, PCI_EXP_FLAGS, &flags);
-		if (ret)
-			return;
+	if (pcie_capability_read_word(pdev, PCI_EXP_FLAGS, &flags) ||
+	    PCI_POSSIBLE_ERROR(flags))
+		return;
 
-		pdev->dpc_rp_log_size =
-				FIELD_GET(PCI_EXP_DPC_RP_PIO_LOG_SIZE, cap);
-		if (FIELD_GET(PCI_EXP_FLAGS_FLIT, flags))
-			pdev->dpc_rp_log_size += FIELD_GET(PCI_EXP_DPC_RP_PIO_LOG_SIZE4,
-							   cap) << 4;
+	pdev->dpc_rp_log_size = FIELD_GET(PCI_EXP_DPC_RP_PIO_LOG_SIZE, cap);
+	if (FIELD_GET(PCI_EXP_FLAGS_FLIT, flags))
+		pdev->dpc_rp_log_size += FIELD_GET(PCI_EXP_DPC_RP_PIO_LOG_SIZE4,
+						   cap) << 4;
 
-		if (pdev->dpc_rp_log_size < PCIE_STD_NUM_TLP_HEADERLOG ||
-		    pdev->dpc_rp_log_size > PCIE_STD_MAX_TLP_HEADERLOG + 1) {
-			pci_err(pdev, "RP PIO log size %u is invalid\n",
-				pdev->dpc_rp_log_size);
-			pdev->dpc_rp_log_size = 0;
-		}
+	if (pdev->dpc_rp_log_size < PCIE_STD_NUM_TLP_HEADERLOG ||
+	    pdev->dpc_rp_log_size > PCIE_STD_MAX_TLP_HEADERLOG + 1) {
+		pci_err(pdev, "RP PIO log size %u is invalid\n",
+			pdev->dpc_rp_log_size);
+		pdev->dpc_rp_log_size = 0;
 	}
+}
+
+void pci_dpc_init(struct pci_dev *pdev)
+{
+	pdev->dpc_cap = pci_find_ext_capability(pdev, PCI_EXT_CAP_ID_DPC);
+	if (!pdev->dpc_cap)
+		return;
+
+	dpc_init_rp_extensions(pdev);
+	dpc_clear_pre_existing_containment(pdev);
 }
 
 static void dpc_enable(struct pcie_device *dev)
