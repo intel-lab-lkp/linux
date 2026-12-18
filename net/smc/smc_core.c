@@ -1192,10 +1192,24 @@ err_out:
 	return NULL;
 }
 
-static void smcr_buf_unuse(struct smc_buf_desc *buf_desc, bool is_rmb,
-			   struct smc_link_group *lgr)
+/* take a buffer that can't be reused off its list and free it */
+static void smc_buf_discard(struct smc_link_group *lgr, bool is_rmb,
+			    struct smc_buf_desc *buf_desc)
 {
 	struct rw_semaphore *lock;	/* lock buffer list */
+
+	lock = is_rmb ? &lgr->rmbs_lock :
+			&lgr->sndbufs_lock;
+	down_write(lock);
+	smc_lgr_buf_list_del(lgr, is_rmb, buf_desc);
+	up_write(lock);
+
+	smc_buf_free(lgr, is_rmb, buf_desc);
+}
+
+static void smcr_buf_unuse(struct smc_buf_desc *buf_desc, bool is_rmb,
+			   struct smc_link_group *lgr, bool reuse)
+{
 	int rc;
 
 	if (is_rmb && buf_desc->is_conf_rkey && !list_empty(&lgr->list)) {
@@ -1211,15 +1225,11 @@ static void smcr_buf_unuse(struct smc_buf_desc *buf_desc, bool is_rmb,
 		}
 	}
 
-	if (buf_desc->is_reg_err) {
-		/* buf registration failed, reuse not possible */
-		lock = is_rmb ? &lgr->rmbs_lock :
-				&lgr->sndbufs_lock;
-		down_write(lock);
-		smc_lgr_buf_list_del(lgr, is_rmb, buf_desc);
-		up_write(lock);
-
-		smc_buf_free(lgr, is_rmb, buf_desc);
+	if (buf_desc->is_reg_err || !reuse) {
+		/* buf registration failed or a pipe still points into the
+		 * buf, reuse not possible
+		 */
+		smc_buf_discard(lgr, is_rmb, buf_desc);
 	} else {
 		/* memzero_explicit provides potential memory barrier semantics */
 		memzero_explicit(buf_desc->cpu_addr, buf_desc->len);
@@ -1253,7 +1263,7 @@ static void smc_buf_unuse(struct smc_connection *conn,
 	if (conn->sndbuf_desc) {
 		bufsize = conn->sndbuf_desc->len;
 		if (!is_smcd && conn->sndbuf_desc->is_vm) {
-			smcr_buf_unuse(conn->sndbuf_desc, false, lgr);
+			smcr_buf_unuse(conn->sndbuf_desc, false, lgr, true);
 		} else {
 			memzero_explicit(conn->sndbuf_desc->cpu_addr, bufsize);
 			WRITE_ONCE(conn->sndbuf_desc->used, 0);
@@ -1261,9 +1271,19 @@ static void smc_buf_unuse(struct smc_connection *conn,
 		SMC_STAT_RMB_SIZE(smc, is_smcd, false, false, bufsize);
 	}
 	if (conn->rmb_desc) {
+		/*
+		 * A pipe that still holds spliced data points into the rmb so
+		 * it must not be cleared or handed to the next connection. Free
+		 * it instead. The pipe has a reference to its pages.
+		 */
+		bool reuse = !atomic_read(&conn->splice_pending);
+
 		bufsize = conn->rmb_desc->len;
 		if (!is_smcd) {
-			smcr_buf_unuse(conn->rmb_desc, true, lgr);
+			smcr_buf_unuse(conn->rmb_desc, true, lgr, reuse);
+		} else if (!reuse) {
+			bufsize += sizeof(struct smcd_cdc_msg);
+			smc_buf_discard(lgr, true, conn->rmb_desc);
 		} else {
 			bufsize += sizeof(struct smcd_cdc_msg);
 			memzero_explicit(conn->rmb_desc->cpu_addr, bufsize);
@@ -2546,7 +2566,7 @@ static int __smc_buf_create(struct smc_sock *smc, bool is_smcd, bool is_rmb)
 
 	if (!is_smcd) {
 		if (smcr_buf_map_usable_links(lgr, buf_desc, is_rmb)) {
-			smcr_buf_unuse(buf_desc, is_rmb, lgr);
+			smcr_buf_unuse(buf_desc, is_rmb, lgr, true);
 			return -ENOMEM;
 		}
 	}
