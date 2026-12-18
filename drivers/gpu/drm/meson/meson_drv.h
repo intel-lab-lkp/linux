@@ -16,6 +16,7 @@ struct drm_device;
 struct drm_plane;
 struct meson_drm;
 struct meson_afbcd_ops;
+struct meson_rdma_dev;
 
 enum vpu_compatible {
 	VPU_COMPATIBLE_GXBB = 0,
@@ -75,6 +76,7 @@ struct meson_drm {
 	struct regmap *hhi;
 	int vsync_irq;
 
+	struct meson_rdma_dev *rdma_dev;
 	struct meson_canvas *canvas;
 	u8 canvas_id_osd[2];
 	u8 canvas_id_vd1_0;
