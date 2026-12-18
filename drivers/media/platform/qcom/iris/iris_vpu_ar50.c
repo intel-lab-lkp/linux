@@ -10,6 +10,7 @@
 
 #include "iris_core.h"
 #include "iris_instance.h"
+#include "iris_utils.h"
 #include "iris_vpu_common.h"
 
 #define CPU_CS_BASE_AR50			0xd2000
@@ -208,20 +209,59 @@ static int iris_vpu_ar50_power_off_controller(struct iris_core *core)
 	return 0;
 }
 
+static void iris_vpu_ar50_power_off_vcodec(struct iris_core *core, int core_id)
+{
+	iris_genpd_set_hwmode(&core->vcodec[core_id], false);
+	iris_disable_power_domain_and_clocks(core, &core->vcodec[core_id]);
+}
+
 static int iris_vpu_ar50_power_on_hw(struct iris_core *core)
 {
-	return iris_enable_power_domain_and_clocks(core, core->vcodec);
+	u32 num_cores = max(core->iris_platform_data->num_cores, 1);
+	int i, ret;
+
+	for (i = 0; i < num_cores; i++) {
+		ret = iris_enable_power_domain_and_clocks(core, &core->vcodec[i]);
+		if (ret)
+			goto error;
+	}
+
+	return 0;
+
+error:
+	while (--i >= 0)
+		iris_vpu_ar50_power_off_vcodec(core, i);
+
+	return ret;
 }
 
 static void iris_vpu_ar50_power_off_hw(struct iris_core *core)
 {
-	iris_genpd_set_hwmode(core->vcodec, false);
-	iris_disable_power_domain_and_clocks(core, core->vcodec);
+	u32 num_cores = max(core->iris_platform_data->num_cores, 1);
+	int i;
+
+	for (i = 0; i < num_cores; i++)
+		iris_vpu_ar50_power_off_vcodec(core, i);
 }
 
 static int iris_vpu_ar50_set_hwmode(struct iris_core *core)
 {
-	return iris_genpd_set_hwmode(core->vcodec, true);
+	u32 num_cores = max(core->iris_platform_data->num_cores, 1);
+	int i, ret;
+
+	for (i = 0; i < num_cores; i++) {
+		ret = iris_genpd_set_hwmode(&core->vcodec[i], true);
+		if (ret)
+			goto error;
+	}
+
+	return 0;
+
+error:
+	while (--i >= 0)
+		iris_genpd_set_hwmode(&core->vcodec[i], false);
+
+	return ret;
 }
 
 static void iris_vpu_ar50_start_cpu_no_tz(struct iris_core *core, size_t fw_size)
@@ -245,6 +285,61 @@ static void iris_vpu_ar50_stop_cpu_no_tz(struct iris_core *core)
 	       core->reg_base + WRAPPER_A9SS_SW_RESET_AR50);
 }
 
+static int iris_vpu_ar50_check_core_load(struct iris_inst *inst, bool mbpf)
+{
+	const struct iris_platform_data *platform_data = inst->core->iris_platform_data;
+	u32 max_load = mbpf ? platform_data->max_core_mbpf : platform_data->max_core_mbps;
+	u32 num_cores = clamp(platform_data->num_cores, 1, IRIS_VCODEC1);
+	u32 load[IRIS_VCODEC1] = { }, sessions[IRIS_VCODEC1] = { };
+	u32 new_load, id, best = 0;
+	struct iris_inst *instance;
+
+	list_for_each_entry(instance, &inst->core->instances, list) {
+		if (!instance->core_id || instance->core_id > num_cores)
+			continue;
+
+		load[instance->core_id - 1] += mbpf ? iris_get_mbpf(instance) :
+						      iris_get_mbps(instance);
+		sessions[instance->core_id - 1]++;
+	}
+
+	if (inst->core_id)
+		return load[inst->core_id - 1] <= max_load ? 0 : -ENOMEM;
+
+	new_load = mbpf ? iris_get_mbpf(inst) : iris_get_mbps(inst);
+
+	for (id = 1; id <= num_cores; id++) {
+		if (load[id - 1] + new_load > max_load ||
+		    sessions[id - 1] >= platform_data->max_session_count)
+			continue;
+
+		if (!best || load[id - 1] < load[best - 1])
+			best = id;
+	}
+
+	if (!best)
+		return -ENOMEM;
+
+	inst->core_id = best;
+
+	return 0;
+}
+
+static u64 iris_vpu_ar50_get_required_freq(struct iris_inst *inst)
+{
+	u64 freq[IRIS_VCODEC1] = { };
+	struct iris_inst *instance;
+
+	list_for_each_entry(instance, &inst->core->instances, list) {
+		if (!instance->max_input_data_size || !instance->core_id)
+			continue;
+
+		freq[instance->core_id - 1] += instance->power.min_freq;
+	}
+
+	return max(freq[0], freq[1]);
+}
+
 const struct vpu_ops iris_vpu_ar50_ops = {
 	.power_off_hw = iris_vpu_ar50_power_off_hw,
 	.power_on_hw = iris_vpu_ar50_power_on_hw,
@@ -260,4 +355,6 @@ const struct vpu_ops iris_vpu_ar50_ops = {
 	.prepare_pc = iris_vpu_ar50_prepare_pc,
 	.start_cpu_no_tz = iris_vpu_ar50_start_cpu_no_tz,
 	.stop_cpu_no_tz = iris_vpu_ar50_stop_cpu_no_tz,
+	.check_core_load = iris_vpu_ar50_check_core_load,
+	.get_required_freq = iris_vpu_ar50_get_required_freq,
 };

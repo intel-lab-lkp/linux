@@ -818,7 +818,7 @@ static int iris_hfi_gen1_decide_core(struct iris_inst *inst, u32 plane)
 	const u32 ptype = HFI_PROPERTY_CONFIG_VIDEOCORES_USAGE;
 	struct hfi_videocores_usage_type cu;
 
-	cu.video_core_enable_mask = HFI_CORE_ID_1;
+	cu.video_core_enable_mask = inst->core_id ?: HFI_CORE_ID_1;
 
 	return hfi_gen1_set_property(inst, ptype, &cu, sizeof(cu));
 }
