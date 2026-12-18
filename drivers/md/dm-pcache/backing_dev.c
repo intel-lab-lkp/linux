@@ -63,10 +63,8 @@ int backing_dev_start(struct dm_pcache *pcache)
 	return 0;
 }
 
-void backing_dev_stop(struct dm_pcache *pcache)
+void backing_dev_drain_reqs(struct pcache_backing_dev *backing_dev)
 {
-	struct pcache_backing_dev *backing_dev = &pcache->backing_dev;
-
 	/*
 	 * There should not be any new request coming, just wait
 	 * inflight requests done.
@@ -76,7 +74,13 @@ void backing_dev_stop(struct dm_pcache *pcache)
 
 	flush_work(&backing_dev->req_submit_work);
 	flush_work(&backing_dev->req_complete_work);
+}
 
+void backing_dev_stop(struct dm_pcache *pcache)
+{
+	struct pcache_backing_dev *backing_dev = &pcache->backing_dev;
+
+	backing_dev_drain_reqs(backing_dev);
 	backing_dev_exit(backing_dev);
 }
 

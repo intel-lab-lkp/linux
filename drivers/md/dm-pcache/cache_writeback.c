@@ -31,7 +31,8 @@ static void writeback_ctx_end(struct pcache_cache *cache, int ret)
 			mutex_unlock(&cache->dirty_tail_lock);
 		}
 	}
-	queue_delayed_work(cache_get_wq(cache), &cache->writeback_work, 0);
+	if (!pcache_is_stopping(CACHE_TO_PCACHE(cache)))
+		queue_delayed_work(cache_get_wq(cache), &cache->writeback_work, 0);
 }
 
 static void writeback_end_req(struct pcache_backing_dev_req *backing_req, int ret)
@@ -85,6 +86,7 @@ void cache_writeback_exit(struct pcache_cache *cache)
 	int ret;
 
 	cancel_delayed_work_sync(&cache->writeback_work);
+	backing_dev_drain_reqs(cache->backing_dev);
 
 	ret = backing_dev_flush(cache->backing_dev);
 	if (ret)

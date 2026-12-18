@@ -62,6 +62,7 @@ struct pcache_backing_dev {
 
 struct dm_pcache;
 int backing_dev_start(struct dm_pcache *pcache);
+void backing_dev_drain_reqs(struct pcache_backing_dev *backing_dev);
 void backing_dev_stop(struct dm_pcache *pcache);
 
 struct pcache_backing_dev_req_opts {
