@@ -262,7 +262,6 @@ int its_make_vpe_non_resident(struct its_vpe *vpe, bool db)
 {
 	struct irq_desc *desc = irq_to_desc(vpe->irq);
 	struct its_cmd_info info = { };
-	int ret;
 
 	WARN_ON(preemptible());
 
@@ -276,19 +275,13 @@ int its_make_vpe_non_resident(struct its_vpe *vpe, bool db)
 			enable_irq(vpe->irq);
 	}
 
-	ret = its_send_vpe_cmd(vpe, &info);
-	if (!ret)
-		vpe->resident = false;
-
 	vpe->ready = false;
-
-	return ret;
+	return its_send_vpe_cmd(vpe, &info);
 }
 
 int its_make_vpe_resident(struct its_vpe *vpe, bool g0en, bool g1en)
 {
 	struct its_cmd_info info = { };
-	int ret;
 
 	WARN_ON(preemptible());
 
@@ -301,11 +294,7 @@ int its_make_vpe_resident(struct its_vpe *vpe, bool g0en, bool g1en)
 		disable_irq_nosync(vpe->irq);
 	}
 
-	ret = its_send_vpe_cmd(vpe, &info);
-	if (!ret)
-		vpe->resident = true;
-
-	return ret;
+	return its_send_vpe_cmd(vpe, &info);
 }
 
 int its_commit_vpe(struct its_vpe *vpe)
