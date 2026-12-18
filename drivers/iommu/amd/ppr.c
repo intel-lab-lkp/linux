@@ -161,14 +161,25 @@ out:
 	pci_dev_put(pdev);
 }
 
-void amd_iommu_poll_ppr_log(struct amd_iommu *iommu)
+/*
+ * Drain at most @budget entries and report whether entries remain
+ * relative to the tail snapshot taken at entry (head != tail). The
+ * ring holds at most capacity - 1 entries while @budget is the full
+ * capacity, so this normally returns false; late arrivals are caught
+ * only by the caller's zero-budget re-probe. With @budget == 0 this
+ * is a side-effect-free probe of head != tail.
+ */
+bool amd_iommu_poll_ppr_log(struct amd_iommu *iommu, unsigned int budget)
 {
 	u32 head, tail;
+
+	if (!iommu->ppr_log)
+		return false;
 
 	head = readl(iommu->mmio_base + MMIO_PPR_HEAD_OFFSET);
 	tail = readl(iommu->mmio_base + MMIO_PPR_TAIL_OFFSET);
 
-	while (head != tail) {
+	while (head != tail && budget) {
 		volatile u64 *raw;
 		u64 entry[2];
 		int i;
@@ -205,7 +216,10 @@ void amd_iommu_poll_ppr_log(struct amd_iommu *iommu)
 
 		/* Handle PPR entry */
 		iommu_call_iopf_notifier(iommu, entry);
+		budget--;
 	}
+
+	return head != tail;
 }
 
 /**************************************************************

@@ -81,7 +81,7 @@ int amd_iommu_clear_gcr3(struct iommu_dev_data *dev_data, ioasid_t pasid);
 int __init amd_iommu_alloc_ppr_log(struct amd_iommu *iommu);
 void __init amd_iommu_free_ppr_log(struct amd_iommu *iommu);
 void amd_iommu_enable_ppr_log(struct amd_iommu *iommu);
-void amd_iommu_poll_ppr_log(struct amd_iommu *iommu);
+bool amd_iommu_poll_ppr_log(struct amd_iommu *iommu, unsigned int budget);
 int amd_iommu_complete_ppr(struct device *dev, u32 pasid, int status, int tag);
 
 /*
