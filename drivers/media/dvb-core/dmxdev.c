@@ -767,10 +767,8 @@ static int dvb_dmxdev_filter_start(struct dmxdev_filter *filter)
 	case DMXDEV_TYPE_PES:
 		list_for_each_entry(feed, &filter->feed.ts, next) {
 			ret = dvb_dmxdev_start_feed(dmxdev, filter, feed);
-			if (ret < 0) {
-				dvb_dmxdev_filter_stop(filter);
-				return ret;
-			}
+			if (ret < 0)
+				goto err_unwind_ts;
 		}
 		break;
 	default:
@@ -779,6 +777,20 @@ static int dvb_dmxdev_filter_start(struct dmxdev_filter *filter)
 
 	dvb_dmxdev_filter_state_set(filter, DMXDEV_STATE_GO);
 	return 0;
+
+err_unwind_ts:
+	/*
+	 * dvb_dmxdev_filter_stop() can't be used here: the filter is not in
+	 * DMXDEV_STATE_GO yet, so it would return without doing anything.
+	 * Stop and release the feeds that were started before the failing
+	 * one; dvb_dmxdev_start_feed() has already released that one.
+	 */
+	list_for_each_entry_continue_reverse(feed, &filter->feed.ts, next) {
+		feed->ts->stop_filtering(feed->ts);
+		dmxdev->demux->release_ts_feed(dmxdev->demux, feed->ts);
+		feed->ts = NULL;
+	}
+	return ret;
 }
 
 static int dvb_demux_open(struct inode *inode, struct file *file)
