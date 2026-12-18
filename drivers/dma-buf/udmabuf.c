@@ -40,7 +40,6 @@ struct udmabuf {
 	struct folio **pinned_folios;
 
 	struct sg_table *sg;
-	enum dma_data_direction sg_dir;
 	struct miscdevice *device;
 };
 
@@ -220,7 +219,7 @@ static void release_udmabuf(struct dma_buf *buf)
 	struct device *dev = ubuf->device->this_device;
 
 	if (ubuf->sg)
-		put_sg_table(dev, ubuf->sg, ubuf->sg_dir);
+		put_sg_table(dev, ubuf->sg, DMA_BIDIRECTIONAL);
 
 	deinit_udmabuf(ubuf);
 	kfree(ubuf);
@@ -231,22 +230,24 @@ static int begin_cpu_udmabuf(struct dma_buf *buf,
 {
 	struct udmabuf *ubuf = buf->priv;
 	struct device *dev = ubuf->device->this_device;
+	int ret = 0;
+
+	dma_resv_lock(buf->resv, NULL);
 
 	if (!ubuf->sg) {
-		ubuf->sg = get_sg_table(dev, buf, direction);
-		if (IS_ERR(ubuf->sg)) {
-			int ret;
+		struct sg_table *sg = get_sg_table(dev, buf, DMA_BIDIRECTIONAL);
 
-			ret = PTR_ERR(ubuf->sg);
-			ubuf->sg = NULL;
-			return ret;
-		} else {
-			ubuf->sg_dir = direction;
+		if (IS_ERR(sg)) {
+			ret = PTR_ERR(sg);
+			goto out;
 		}
+		ubuf->sg = sg;
 	}
 
 	dma_sync_sgtable_for_cpu(dev, ubuf->sg, direction);
-	return 0;
+out:
+	dma_resv_unlock(buf->resv);
+	return ret;
 }
 
 static int end_cpu_udmabuf(struct dma_buf *buf,
@@ -254,12 +255,17 @@ static int end_cpu_udmabuf(struct dma_buf *buf,
 {
 	struct udmabuf *ubuf = buf->priv;
 	struct device *dev = ubuf->device->this_device;
+	int ret = 0;
+
+	dma_resv_lock(buf->resv, NULL);
 
 	if (!ubuf->sg)
-		return -EINVAL;
+		ret = -EINVAL;
+	else
+		dma_sync_sgtable_for_device(dev, ubuf->sg, direction);
 
-	dma_sync_sgtable_for_device(dev, ubuf->sg, direction);
-	return 0;
+	dma_resv_unlock(buf->resv);
+	return ret;
 }
 
 static const struct dma_buf_ops udmabuf_ops = {
