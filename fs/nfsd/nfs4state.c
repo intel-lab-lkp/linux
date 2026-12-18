@@ -2019,10 +2019,12 @@ static struct nfs4_stid *find_one_sb_stid(struct nfs4_client *clp,
 }
 
 /*
- * Release the export reference an admin-revoked stateid holds,
- * so the svc_export (and its vfsmount) is not pinned until the
- * client issues FREE_STATEID.  sc_export is no longer consulted
- * once SC_STATUS_ADMIN_REVOKED is set.
+ * Release the export reference held by a stateid that is no longer
+ * usable but must stick around for a while: an admin-revoked stateid
+ * awaiting FREE_STATEID, or a closed NFSv4.0 open stateid kept on the
+ * close_lru for CLOSE replay.  This keeps the svc_export (and its
+ * vfsmount) from being pinned in the meantime.  sc_export is no longer
+ * consulted once SC_STATUS_ADMIN_REVOKED or SC_STATUS_CLOSED is set.
  */
 static void drop_stid_export(struct nfs4_client *clp,
 			     struct nfs4_stid *stid)
@@ -6274,6 +6276,7 @@ move_to_close_lru(struct nfs4_ol_stateid *s, struct net *net)
 		put_nfs4_file(s->st_stid.sc_file);
 		s->st_stid.sc_file = NULL;
 	}
+	drop_stid_export(s->st_stid.sc_client, &s->st_stid);
 
 	spin_lock(&nn->client_lock);
 	last = oo->oo_last_closed_stid;
