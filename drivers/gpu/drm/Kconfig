@@ -38,6 +38,13 @@ config DRM_MIPI_DBI
 	depends on DRM
 	select DRM_KMS_HELPER
 
+config DRM_MIPI_DBI_BUS
+	tristate
+	depends on DRM && OF
+	select DRM_MIPI_DBI
+	help
+	  MIPI DBI bus support for Type A and Type B parallel interfaces.
+
 config DRM_MIPI_DSI
 	bool
 	depends on DRM
