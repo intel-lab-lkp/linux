@@ -168,6 +168,17 @@ by other drivers as well.
 
 | Complexity: Expert
 
+Firmware-dependent constants [TLV]
+----------------------------------
+
+Nova-core still hardcodes some GSP firmware-dependent constants.
+
+Read them from the TLV metadata of the firmware files instead, so the driver
+remains usable with newer firmware versions that may use different values.
+
+| Complexity: Advanced
+| Contact: Timur Tabi
+
 GSP message queue
 -----------------
 

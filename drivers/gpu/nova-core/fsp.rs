@@ -259,6 +259,7 @@ impl FspCotMessage {
         if fb_info.pmu_reserved_size != 0 {
             offset = (offset + u64::from(fb_info.pmu_reserved_size))
                 // Must be aligned to WPR granularity (128 KiB); 2 MiB satisfies that.
+                // TODO[TLV]: move this alignment into the firmware TLV metadata.
                 .align_up(Alignment::SZ_2M)
                 .ok_or(EINVAL)?;
         }

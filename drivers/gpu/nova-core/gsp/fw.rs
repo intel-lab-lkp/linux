@@ -192,6 +192,7 @@ impl GspFwWprMeta {
         gsp_firmware: &'a GspFirmware<'_>,
         sizes: &'a FbSizes,
     ) -> impl Init<Self> + 'a {
+        // TODO[TLV]: move this into the firmware TLV metadata.
         /// VGA workspace size to reserve at the end of the framebuffer, in bytes.
         const VGA_WORKSPACE_SIZE: u64 = u64::SZ_128K;
 
