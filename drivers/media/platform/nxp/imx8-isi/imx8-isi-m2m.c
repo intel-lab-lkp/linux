@@ -487,12 +487,13 @@ static int mxc_isi_m2m_querycap(struct file *file, void *fh,
 static int mxc_isi_m2m_enum_fmt_vid(struct file *file, void *fh,
 				    struct v4l2_fmtdesc *f)
 {
+	struct mxc_isi_m2m *m2m = video_drvdata(file);
 	const enum mxc_isi_video_type type =
 		f->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE ?
 		MXC_ISI_VIDEO_M2M_OUT : MXC_ISI_VIDEO_M2M_CAP;
 	const struct mxc_isi_format_info *info;
 
-	info = mxc_isi_format_enum(f, type);
+	info = mxc_isi_format_enum(m2m->pipe, f, type);
 	if (!info)
 		return -EINVAL;
 
