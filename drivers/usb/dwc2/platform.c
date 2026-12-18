@@ -11,6 +11,7 @@
 #include <linux/clk.h>
 #include <linux/device.h>
 #include <linux/dma-mapping.h>
+#include <linux/interrupt.h>
 #include <linux/of.h>
 #include <linux/mutex.h>
 #include <linux/platform_device.h>
@@ -89,6 +90,18 @@ static int dwc2_get_dr_mode(struct dwc2_hsotg *hsotg)
 	}
 
 	return 0;
+}
+
+static bool dwc2_in_power_down(struct dwc2_hsotg *hsotg)
+{
+	if (hsotg->hibernated &&
+	    (dwc2_readl(hsotg, GPWRDN) &
+	     (GPWRDN_PWRDNSWTCH | GPWRDN_PWRDNCLMP)))
+		return true;
+
+	return hsotg->in_ppd &&
+	       (dwc2_readl(hsotg, PCGCTL) &
+		(PCGCTL_RSTPDWNMODULE | PCGCTL_PWRCLMP));
 }
 
 static int __dwc2_lowlevel_hw_enable(struct dwc2_hsotg *hsotg)
@@ -651,17 +664,33 @@ error:
 static int __maybe_unused dwc2_suspend(struct device *dev)
 {
 	struct dwc2_hsotg *dwc2 = dev_get_drvdata(dev);
-	bool is_device_mode;
+	bool is_device_mode, power_down;
 	int ret = 0;
 
 	if (!dwc2->ll_hw_enabled)
 		return 0;
 
-	is_device_mode = dwc2_is_device_mode(dwc2);
+	/*
+	 * Keep IRQ-driven power-down transitions out of the checks below.
+	 * Re-enable the IRQ before the clocks are turned off, so a pending
+	 * interrupt can still be handled.
+	 */
+	disable_irq(dwc2->irq);
+
+	power_down = dwc2_in_power_down(dwc2);
+	if (power_down)
+		/* GINTSTS is not reliable in hibernation, use the saved mode. */
+		is_device_mode = !(dwc2->gr_backup.gintsts & GINTSTS_CURMODE_HOST);
+	else
+		is_device_mode = dwc2_is_device_mode(dwc2);
 	if (is_device_mode)
 		dwc2_hsotg_suspend(dwc2);
 
-	dwc2_drd_suspend(dwc2);
+	/* dwc2_resume() skips dwc2_drd_resume() in retained power-down. */
+	if (!power_down)
+		dwc2_drd_suspend(dwc2);
+
+	enable_irq(dwc2->irq);
 
 	if (dwc2->params.activate_stm_id_vb_detection) {
 		unsigned long flags;
@@ -694,13 +723,16 @@ static int __maybe_unused dwc2_suspend(struct device *dev)
 		regulator_disable(dwc2->usb33d);
 	}
 
-	if (is_device_mode)
-		ret = dwc2_gadget_backup_critical_registers(dwc2);
-	else
-		ret = dwc2_host_backup_critical_registers(dwc2);
+	/* Keep the backup taken when entering power-down. */
+	if (!power_down) {
+		if (is_device_mode)
+			ret = dwc2_gadget_backup_critical_registers(dwc2);
+		else
+			ret = dwc2_host_backup_critical_registers(dwc2);
 
-	if (ret)
-		return ret;
+		if (ret)
+			return ret;
+	}
 
 	if (dwc2->ll_hw_enabled &&
 	    (is_device_mode || dwc2_host_can_poweroff_phy(dwc2))) {
@@ -745,16 +777,30 @@ static int __maybe_unused dwc2_resume(struct device *dev)
 	dwc2->phy_off_for_suspend = false;
 
 	/*
+	 * Keep IRQ-driven power-down transitions out of the checks below.
+	 * Re-enable the IRQ once the register state is recovered, so pending
+	 * interrupts (e.g. a role change) are handled before resuming.
+	 */
+	disable_irq(dwc2->irq);
+
+	/* Leave retained power-down state to the normal USB resume paths. */
+	if (dwc2_in_power_down(dwc2)) {
+		enable_irq(dwc2->irq);
+		return 0;
+	}
+
+	/*
 	 * During suspend it's possible that the power domain for the
 	 * DWC2 controller is disabled and all register values get lost.
 	 * In case the GUSBCFG register is not initialized, it's clear the
 	 * registers must be restored.
 	 */
-	if (!(dwc2_readl(dwc2, GUSBCFG) & GUSBCFG_TOUTCAL_MASK)) {
+	if (!(dwc2_readl(dwc2, GUSBCFG) & GUSBCFG_TOUTCAL_MASK))
 		ret = dwc2_restore_critical_registers(dwc2);
-		if (ret)
-			return ret;
-	}
+
+	enable_irq(dwc2->irq);
+	if (ret)
+		return ret;
 
 	if (dwc2->params.activate_stm_id_vb_detection) {
 		unsigned long flags;
