@@ -821,20 +821,12 @@ error1:
 
 static void r592_remove(struct pci_dev *pdev)
 {
-	int error = 0;
 	struct r592_device *dev = pci_get_drvdata(pdev);
 
-	/* Stop the processing thread.
-	That ensures that we won't take any more requests */
-	kthread_stop(dev->io_thread);
-	timer_delete_sync(&dev->detect_timer);
-	r592_enable_device(dev, false);
-
-	while (!error && dev->req) {
-		dev->req->error = -ETIME;
-		error = memstick_next_req(dev->host, &dev->req);
-	}
+	/* Keep the request thread alive until media detection has drained. */
+	timer_shutdown_sync(&dev->detect_timer);
 	memstick_remove_host(dev->host);
+	kthread_stop(dev->io_thread);
 
 	if (dev->dummy_dma_page)
 		dma_free_coherent(&pdev->dev, PAGE_SIZE, dev->dummy_dma_page,
