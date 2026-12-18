@@ -725,7 +725,7 @@ static void __exit platform_profile_exit(void)
 	sysfs_remove_group(acpi_kobj, &platform_profile_group);
 	class_unregister(&platform_profile_class);
 }
-module_init(platform_profile_init);
+subsys_initcall(platform_profile_init);
 module_exit(platform_profile_exit);
 
 MODULE_AUTHOR("Mark Pearson <markpearson@lenovo.com>");
