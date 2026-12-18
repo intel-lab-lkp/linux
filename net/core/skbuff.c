@@ -2790,19 +2790,19 @@ EXPORT_SYMBOL(skb_pull);
  *	@skb: buffer to use
  *	@len: amount of data to remove
  *
- *	This function removes data from the start of a buffer, returning
- *	the memory to the headroom. A pointer to the original data in the buffer
- *	is returned after checking if there is enough data to pull. Once the
- *	data has been pulled future pushes will overwrite the old data.
+ *	Return a pointer to the original data and move @len bytes into the
+ *	headroom. A subsequent push may overwrite the returned data.
+ *	If @len exceeds the linear data length, return %NULL without
+ *	modifying @skb.
  */
 void *skb_pull_data(struct sk_buff *skb, size_t len)
 {
 	void *data = skb->data;
 
-	if (skb->len < len)
+	if (skb_headlen(skb) < len)
 		return NULL;
 
-	skb_pull(skb, len);
+	__skb_pull(skb, len);
 
 	return data;
 }
