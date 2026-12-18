@@ -398,6 +398,49 @@ int iris_vdec_streamon_input(struct iris_inst *inst)
 	return iris_process_streamon_input(inst);
 }
 
+static int iris_vdec_update_dpbs(struct iris_inst *inst)
+{
+	struct iris_buffers *dpbs = &inst->buffers[BUF_DPB];
+	bool keep = inst->drc_sufficient && inst->sub_state & IRIS_INST_SUB_DRC;
+	struct iris_buffer *buf;
+	u32 count = 0;
+	int ret;
+
+	list_for_each_entry(buf, &dpbs->list, list) {
+		if (buf->buffer_size < dpbs->size)
+			keep = false;
+		count++;
+	}
+
+	if (!keep || !count) {
+		ret = iris_destroy_dequeued_internal_buffers(inst,
+							     V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
+		if (ret)
+			return ret;
+
+		return iris_create_internal_buffers(inst, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
+	}
+
+	for (; count < dpbs->min_count; count++) {
+		ret = iris_create_internal_buffer(inst, BUF_DPB, count);
+		if (ret)
+			return ret;
+	}
+
+	return 0;
+}
+
+static bool iris_vdec_dpbs_returned(struct iris_inst *inst)
+{
+	struct iris_buffer *buf;
+
+	list_for_each_entry(buf, &inst->buffers[BUF_DPB].list, list)
+		if (!(buf->attr & BUF_ATTR_QUEUED))
+			return true;
+
+	return false;
+}
+
 static int iris_vdec_prepare_output(struct iris_inst *inst)
 {
 	const struct iris_hfi_session_ops *hfi_ops = inst->hfi_session_ops;
@@ -409,11 +452,7 @@ static int iris_vdec_prepare_output(struct iris_inst *inst)
 
 	iris_get_internal_buffers(inst, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
 
-	ret = iris_destroy_dequeued_internal_buffers(inst, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
-	if (ret)
-		return ret;
-
-	return iris_create_internal_buffers(inst, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
+	return iris_vdec_update_dpbs(inst);
 }
 
 static int iris_vdec_start_output(struct iris_inst *inst)
@@ -557,11 +596,18 @@ int iris_vdec_start_cmd(struct iris_inst *inst)
 			ret = iris_wait_for_session_response(inst, true);
 			if (ret)
 				return ret;
-
-			if (!iris_drc_pending(inst) || inst->state == IRIS_INST_INIT ||
-			    inst->state == IRIS_INST_ERROR)
-				return -EBUSY;
 		}
+
+		if (inst->state == IRIS_INST_STREAMING && !inst->drc_sufficient &&
+		    iris_vdec_dpbs_returned(inst)) {
+			ret = iris_vdec_prepare_output(inst);
+			if (ret)
+				return ret;
+		}
+
+		if (!iris_drc_pending(inst) || inst->state == IRIS_INST_INIT ||
+		    inst->state == IRIS_INST_ERROR)
+			return -EBUSY;
 
 		if (inst->state == IRIS_INST_STREAMING) {
 			ret = iris_queue_dequeued_internal_buffers(inst, BUF_DPB);
