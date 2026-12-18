@@ -72,6 +72,9 @@ static int xs_suspend_active;
 /* Unique Xenstore request id (protected by xs_state_lock). */
 static uint32_t xs_request_id;
 
+/* Set by the reboot notifier: a local xenstored may never reply again. */
+static bool xs_shutting_down;
+
 /* Wait queue for all callers waiting for critical region to become usable. */
 static DECLARE_WAIT_QUEUE_HEAD(xs_state_enter_wq);
 /* Wait queue for suspend handling waiting for critical region being empty. */
@@ -178,6 +181,8 @@ static bool xenbus_ok(void)
 {
 	switch (xen_store_domain_type) {
 	case XS_LOCAL:
+		if (READ_ONCE(xs_shutting_down))
+			return false;
 		switch (system_state) {
 		case SYSTEM_POWER_OFF:
 		case SYSTEM_RESTART:
@@ -896,6 +901,9 @@ static int xs_reboot_notify(struct notifier_block *nb,
 			    unsigned long code, void *unused)
 {
 	struct xb_req_data *req;
+
+	/* system_state is only updated after the notifiers have run. */
+	WRITE_ONCE(xs_shutting_down, true);
 
 	mutex_lock(&xb_write_mutex);
 	list_for_each_entry(req, &xs_reply_list, list)
