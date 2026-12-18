@@ -50,9 +50,14 @@ static pci_ers_result_t merge_result(enum pci_ers_result orig,
 	return orig;
 }
 
+struct pci_ers_detect_data {
+	pci_ers_result_t status;
+	unsigned int visited;
+};
+
 static int report_error_detected(struct pci_dev *dev,
 				 pci_channel_state_t state,
-				 enum pci_ers_result *result)
+				 struct pci_ers_detect_data *detect)
 {
 	struct pci_driver *pdrv;
 	pci_ers_result_t vote;
@@ -85,7 +90,8 @@ static int report_error_detected(struct pci_dev *dev,
 		vote = err_handler->error_detected(dev, state);
 	}
 	pci_uevent_ers(dev, vote);
-	*result = merge_result(*result, vote);
+	detect->status = merge_result(detect->status, vote);
+	detect->visited++;
 	device_unlock(&dev->dev);
 	return 0;
 }
@@ -169,21 +175,45 @@ out:
 	return 0;
 }
 
+struct pci_ers_resume_data {
+	unsigned int resumed;
+	unsigned int disconnected;
+};
+
 static int report_resume(struct pci_dev *dev, void *data)
 {
+	struct pci_ers_resume_data *resume = data;
 	struct pci_driver *pdrv;
 	const struct pci_error_handlers *err_handler;
 
 	device_lock(&dev->dev);
 	pdrv = dev->driver;
-	if (!pci_dev_set_io_state(dev, pci_channel_io_normal) ||
-	    !pdrv || !pdrv->err_handler || !pdrv->err_handler->resume)
+	if (test_bit(PCI_DEV_REMOVED, &dev->priv_flags))
+		goto unlock;
+	if (!pci_dev_set_io_state(dev, pci_channel_io_normal)) {
+		/*
+		 * The device has been disconnected, e.g. by a concurrent
+		 * surprise removal.  It will not get ->resume(), so tell
+		 * its driver instead of leaving it in the frozen state.
+		 */
+		if (pdrv && pdrv->err_handler &&
+		    pdrv->err_handler->error_detected)
+			pdrv->err_handler->error_detected(dev,
+						pci_channel_io_perm_failure);
+		pci_uevent_ers(dev, PCI_ERS_RESULT_DISCONNECT);
+		resume->disconnected++;
+		goto unlock;
+	}
+
+	resume->resumed++;
+	if (!pdrv || !pdrv->err_handler || !pdrv->err_handler->resume)
 		goto out;
 
 	err_handler = pdrv->err_handler;
 	err_handler->resume(dev);
 out:
 	pci_uevent_ers(dev, PCI_ERS_RESULT_RECOVERED);
+unlock:
 	device_unlock(&dev->dev);
 	return 0;
 }
@@ -198,17 +228,19 @@ out:
  * any bridged devices on buses under this bus.  Call the provided callback
  * on each device found.
  *
- * If the device provided has no subordinate bus, e.g., an RCEC or RCiEP,
- * call the callback on the device itself.
+ * If the device provided is not a bridge, e.g., an RCEC or RCiEP, call
+ * the callback on the device itself.
  */
 static void pci_walk_bridge(struct pci_dev *bridge,
 			    int (*cb)(struct pci_dev *, void *),
 			    void *userdata)
 {
-	if (bridge->subordinate)
-		pci_walk_bus(bridge->subordinate, cb, userdata);
-	else
+	if (pci_is_bridge(bridge)) {
+		if (bridge->subordinate)
+			pci_walk_bus(bridge->subordinate, cb, userdata);
+	} else {
 		cb(bridge, userdata);
+	}
 }
 
 pci_ers_result_t pcie_do_recovery(struct pci_dev *dev,
@@ -217,8 +249,13 @@ pci_ers_result_t pcie_do_recovery(struct pci_dev *dev,
 {
 	int type = pci_pcie_type(dev);
 	struct pci_dev *bridge;
-	pci_ers_result_t status = PCI_ERS_RESULT_CAN_RECOVER;
+	pci_ers_result_t status;
 	struct pci_host_bridge *host = pci_find_host_bridge(dev->bus);
+	struct pci_ers_detect_data detect = {
+		.status = PCI_ERS_RESULT_CAN_RECOVER,
+	};
+	struct pci_ers_resume_data resume = {};
+	bool failed;
 
 	/*
 	 * If the error was detected by a Root Port, Downstream Port, RCEC,
@@ -241,9 +278,10 @@ pci_ers_result_t pcie_do_recovery(struct pci_dev *dev,
 
 	pci_dbg(bridge, "broadcast error_detected message\n");
 	if (state == pci_channel_io_frozen)
-		pci_walk_bridge(bridge, report_frozen_detected, &status);
+		pci_walk_bridge(bridge, report_frozen_detected, &detect);
 	else
-		pci_walk_bridge(bridge, report_normal_detected, &status);
+		pci_walk_bridge(bridge, report_normal_detected, &detect);
+	status = detect.status;
 
 	if (status == PCI_ERS_RESULT_CAN_RECOVER) {
 		status = PCI_ERS_RESULT_RECOVERED;
@@ -269,7 +307,17 @@ pci_ers_result_t pcie_do_recovery(struct pci_dev *dev,
 		goto failed;
 
 	pci_dbg(bridge, "broadcast resume message\n");
-	pci_walk_bridge(bridge, report_resume, &status);
+	pci_walk_bridge(bridge, report_resume, &resume);
+
+	/*
+	 * Recovery failed if the bridge itself is disconnected or removed, or
+	 * if no devices were resumed even though devices were present when
+	 * recovery started (or were disconnected before resume).
+	 */
+	failed = pci_dev_is_disconnected(bridge) ||
+		 test_bit(PCI_DEV_REMOVED, &bridge->priv_flags) ||
+		 (!resume.resumed &&
+		  (resume.disconnected || detect.visited || dev != bridge));
 
 	/*
 	 * If we have native control of AER, clear error status in the device
@@ -281,11 +329,22 @@ pci_ers_result_t pcie_do_recovery(struct pci_dev *dev,
 		pcie_capability_write_word(dev, PCI_EXP_DEVSTA,
 					   PCI_EXP_DEVSTA_UNC_MASK);
 		pci_aer_clear_nonfatal_status(dev);
+		if (failed && state == pci_channel_io_frozen)
+			pci_aer_clear_fatal_status(dev);
 	}
 
 	pci_walk_bridge(bridge, pci_pm_runtime_put, NULL);
 
-	pci_info(bridge, "device recovery successful\n");
+	if (failed) {
+		pci_info(bridge, "device recovery failed\n");
+		return PCI_ERS_RESULT_DISCONNECT;
+	}
+
+	if (resume.disconnected)
+		pci_info(bridge, "device recovery successful (%u disconnected)\n",
+			 resume.disconnected);
+	else
+		pci_info(bridge, "device recovery successful\n");
 	return status;
 
 failed:
