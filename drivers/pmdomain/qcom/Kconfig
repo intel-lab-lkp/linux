@@ -25,19 +25,19 @@ config QCOM_CPR3_GFX
 	tristate "Qualcomm Core Power Reduction v3 (GFX) driver"
 	depends on (ARCH_QCOM || COMPILE_TEST) && HAS_IOMEM
 	depends on QCOM_SMEM
-	default MSM_MMCC_8996
+	default MSM_MMCC_8996 || MSM_GPUCC_8998
 	select MFD_SYSCON
 	select PM_GENERIC_DOMAINS
 	select PM_GENERIC_DOMAINS_OF
 	select PM_OPP
 	select QCOM_CPR_COMMON
 	help
-	  Say Y here to enable support for the CPR3 controller of the GPU
-	  rail on MSM8996 and MSM8996Pro. It sets the GFX supply voltage of
-	  each GPU performance level from the open-loop voltages fused into
-	  the part, keeping the memory accelerator setting in step with it,
-	  and lowers it further in closed loop when the controller clocks and
-	  interrupt are described.
+	  Say Y here to enable support for the CPR3 and CPR4 controllers of
+	  the GPU rail on MSM8996, MSM8996Pro and MSM8998. It sets the GFX
+	  supply voltage of each GPU performance level from the open-loop
+	  voltages fused into the part, keeping the memory accelerator setting
+	  in step with it, and lowers it further in closed loop when the
+	  controller clocks and interrupt are described.
 
 config QCOM_CPRH
 	tristate "Qualcomm Core Power Reduction Hardened (CPRh) support"
