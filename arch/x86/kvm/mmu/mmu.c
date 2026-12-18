@@ -569,6 +569,16 @@ static inline bool is_tdp_mmu_active(struct kvm_vcpu *vcpu)
 	return tdp_mmu_enabled && vcpu->arch.mmu->root_role.direct;
 }
 
+/*
+ * Return true if the MMU can use vCPU-based lockless SPTE walks: all walks
+ * when the TDP MMU is disabled, plus indirect shadow roots such as nested
+ * TDP's guest_mmu.
+ */
+static bool kvm_mmu_may_use_lockless_walk(struct kvm *kvm)
+{
+	return !tdp_mmu_enabled || kvm_shadow_root_allocated(kvm);
+}
+
 static void walk_shadow_page_lockless_begin(struct kvm_vcpu *vcpu)
 {
 	if (is_tdp_mmu_active(vcpu)) {
@@ -2886,6 +2896,10 @@ static void kvm_mmu_commit_zap_page(struct kvm *kvm,
 	 * guest mode and/or lockless shadow page table walks.
 	 */
 	kvm_flush_remote_tlbs(kvm);
+
+	/* Wait for lockless SPTE walkers, as arch TLB flushes don't. */
+	if (kvm_x86_ops.flush_remote_tlbs && kvm_mmu_may_use_lockless_walk(kvm))
+		kvm_make_all_cpus_request(kvm, KVM_REQ_OUTSIDE_GUEST_MODE);
 
 	list_for_each_entry_safe(sp, nsp, invalid_list, link) {
 		WARN_ON_ONCE(!sp->role.invalid || sp->root_count);
