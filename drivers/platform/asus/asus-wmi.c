@@ -3519,6 +3519,7 @@ static int asus_wmi_fan_init(struct asus_wmi *asus)
 
 	asus_fan_set_auto(asus);
 	asus->fan_pwm_mode = ASUS_FAN_CTRL_AUTO;
+	asus->gpu_fan_pwm_mode = ASUS_FAN_CTRL_AUTO;
 	return 0;
 }
 
