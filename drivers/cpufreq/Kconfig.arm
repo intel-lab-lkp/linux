@@ -169,15 +169,16 @@ config ARM_QCOM_CPUFREQ_OSM
 	depends on ARCH_QCOM || COMPILE_TEST
 	depends on COMMON_CLK
 	depends on QCOM_CPRH
-	default MSM_GCC_8998
+	default MSM_GCC_8998 || SDM_GCC_660
 	select PM_OPP
 	select QCOM_SCM
 	help
-	  Support for the Operating State Manager (OSM) of MSM8998. Unlike on
-	  later SoCs, the boot firmware does not program it, so the driver
-	  builds its lookup table from the CPU OPP tables and the CPRh corners
-	  and sets up its sequencer, PLL overrides and Adaptive Clock
-	  Distribution before using it for CPU DVFS.
+	  Support for the Operating State Manager (OSM) of MSM8998, SDM630
+	  and SDM660. Unlike on later SoCs, the boot firmware does not
+	  program it, so the driver builds its lookup table from the CPU OPP
+	  tables and the CPRh corners and sets up its sequencer, PLL
+	  overrides and Adaptive Clock Distribution before using it for CPU
+	  DVFS.
 
 config ARM_RASPBERRYPI_CPUFREQ
 	tristate "Raspberry Pi cpufreq support"
