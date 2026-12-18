@@ -1281,19 +1281,20 @@ static int check_vcpu_requests(struct kvm_vcpu *vcpu)
 		if (kvm_check_request(KVM_REQ_RECORD_STEAL, vcpu))
 			kvm_update_stolen_time(vcpu);
 
-		if (kvm_check_request(KVM_REQ_RELOAD_GICv4, vcpu)) {
-			/* The distributor enable bits were changed */
+		if (kvm_check_request(KVM_REQ_RELOAD_GIC, vcpu)) {
+			/* The distributor/IRS enable bits were changed */
 			preempt_disable();
-			vgic_v4_put(vcpu);
-			vgic_v4_load(vcpu);
-			preempt_enable();
-		}
-
-		if (kvm_check_request(KVM_REQ_RELOAD_GICv5, vcpu)) {
-			/* The IRS enable bit was changed */
-			preempt_disable();
-			vgic_v5_put(vcpu);
-			vgic_v5_load(vcpu);
+			switch (vcpu->kvm->arch.vgic.vgic_model) {
+			case KVM_DEV_TYPE_ARM_VGIC_V3:
+				vgic_v4_put(vcpu);
+				vgic_v4_load(vcpu);
+				break;
+			case KVM_DEV_TYPE_ARM_VGIC_V5:
+				vgic_v5_put(vcpu);
+				vgic_v5_load(vcpu);
+				break;
+			default:
+			}
 			preempt_enable();
 		}
 
