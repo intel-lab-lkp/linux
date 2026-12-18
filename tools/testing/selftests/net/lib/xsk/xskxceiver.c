@@ -158,6 +158,8 @@ static struct option long_options[] = {
 	{"queue", required_argument, 0, OPT_QUEUE},
 	{"max-frags", required_argument, 0, OPT_MAX_FRAGS},
 	{"timeout", required_argument, 0, OPT_TIMEOUT},
+	{"explicit-return", no_argument, 0, 'D'},
+	{"headroom", required_argument, 0, 'H'},
 	{"help", no_argument, 0, 'h'},
 	{0, 0, 0, 0}
 };
@@ -186,6 +188,10 @@ static void print_usage(char **argv)
 		"      --queue N        AF_XDP queue to bind (default 0)\n"
 		"      --max-frags N    Fragment limit for TOO_MANY_FRAGS (default by mode)\n"
 		"      --timeout SEC    Traffic, link and bind timeout (default 3)\n"
+		"  -D, --explicit-return The RX endpoint returns chunks explicitly (drv\n"
+		"                       mode); both endpoints take it\n"
+		"  -H, --headroom BYTES Least headroom the device leaves in front of a\n"
+		"                       packet, with -D\n"
 		"  -h, --help           Display this help and exit\n";
 
 	ksft_print_msg(str, basename(argv[0]));
@@ -247,6 +253,7 @@ static const struct test_spec *find_test(u32 id)
 static void parse_command_line(struct ifobject *ifobj_tx, struct ifobject *ifobj_rx, int argc,
 			       char **argv)
 {
+	bool headroom = false;
 	int option_index, c;
 	unsigned long val;
 	char *end;
@@ -254,7 +261,8 @@ static void parse_command_line(struct ifobject *ifobj_tx, struct ifobject *ifobj
 	opterr = 0;
 
 	for (;;) {
-		c = getopt_long(argc, argv, "i:vbm:lt:e:p:P:", long_options, &option_index);
+		c = getopt_long(argc, argv, "i:vbm:lt:e:p:P:DH:", long_options,
+				&option_index);
 		if (c == -1)
 			break;
 
@@ -347,6 +355,19 @@ static void parse_command_line(struct ifobject *ifobj_tx, struct ifobject *ifobj
 				print_usage(argv);
 			opt_timeout = val;
 			break;
+		case 'D':
+			opt_explicit_return = true;
+			break;
+		case 'H':
+			errno = 0;
+			val = strtoul(optarg, &end, 0);
+			/* Headroom lies within a page-sized chunk */
+			if (errno || end == optarg || *end ||
+			    val >= (unsigned long)getpagesize())
+				print_usage(argv);
+			opt_headroom = val;
+			headroom = true;
+			break;
 		case 'h':
 		default:
 			print_usage(argv);
@@ -357,6 +378,16 @@ static void parse_command_line(struct ifobject *ifobj_tx, struct ifobject *ifobj
 	    !*opt_peer_host || !opt_peer_port || opt_run_test == RUN_ALL_TESTS ||
 	    opt_mode == TEST_MODE_ALL || !opt_src_ip || !opt_dst_ip || !opt_dst_mac ||
 	    !opt_udp_port)
+		print_usage(argv);
+
+	/* Only explicit chunk return leaves the device the headroom */
+	if (headroom && !opt_explicit_return)
+		print_usage(argv);
+	/* Explicit return is a drv mode feature of the receiving endpoint.
+	 * The sending endpoint takes -D to send as the case needs it.
+	 */
+	if (opt_explicit_return && opt_endpoint_role == XSK_ENDPOINT_RX &&
+	    opt_mode != TEST_MODE_DRV)
 		print_usage(argv);
 }
 
@@ -370,6 +401,14 @@ static int run_pkt_test(struct test_spec *test)
 	int ret;
 
 	ret = test->test_func(test);
+	if (opt_explicit_return && opt_endpoint_role == XSK_ENDPOINT_RX)
+		ksft_print_msg("explicit return: rx descs %llu, in a chunk shared within an RX batch %llu, empty heads %llu (%llu freed), least headroom %u\n",
+			       (unsigned long long)drv_rx_descs,
+			       (unsigned long long)drv_rx_shared,
+			       (unsigned long long)drv_rx_empty_heads,
+			       (unsigned long long)drv_rx_empty_heads_freed,
+			       drv_rx_headroom == UINT_MAX ? 0 :
+			       drv_rx_headroom);
 	pkt_stream_restore_default(test);
 	return ret;
 }
@@ -462,15 +501,32 @@ static bool mode_supported(enum test_mode mode, u32 caps)
 
 static int cleanup_iface(struct ifobject *ifobj)
 {
-	int err = 0;
+	int err = 0, busy = 0;
 
 	/* A peer shadow has a skeleton but no bound interface. */
 	if (!ifobj_is_local(ifobj))
 		goto unload;
 
-	if (ifobj->xdp_prog)
-		xsk_detach_xdp_program(ifobj->ifindex,
-				       mode_to_xdp_flags(ifobj->mode));
+	/* With explicit return, the queue keeps its program (EBUSY) until the
+	 * kernel has released the pool of the closed socket from a work item
+	 */
+	if (ifobj->xdp_prog) {
+		int wait_ms = opt_timeout * 1000;
+
+		while (bpf_xdp_detach(ifobj->ifindex,
+				      mode_to_xdp_flags(ifobj->mode),
+				      NULL) == -EBUSY) {
+			/* Later cases would find the program in place */
+			if (wait_ms <= 0) {
+				ksft_print_msg("%s keeps its XDP program\n",
+					       ifobj->ifname);
+				busy = -EBUSY;
+				break;
+			}
+			usleep(10 * 1000);
+			wait_ms -= 10;
+		}
+	}
 	/* After the detach, as an attached program can cap the MTU. A driver
 	 * can also refuse it while it holds the pool of a closed socket, which
 	 * the kernel releases from a work item.
@@ -491,7 +547,7 @@ static int cleanup_iface(struct ifobject *ifobj)
 	}
 unload:
 	xsk_unload_xdp_programs(ifobj);
-	return err;
+	return err ?: busy;
 }
 
 /* Connect the two endpoints without negotiating the remote NIC's capabilities. */

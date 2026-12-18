@@ -70,11 +70,47 @@ static __always_inline struct udphdr *test_udp_hdr(struct xdp_md *xdp,
 	return udp;
 }
 
+/* As test_udp_hdr(), but through copies, as a device may put every byte
+ * of a packet in fragments, as the mlx5 nonlinear RQ does
+ */
+static __always_inline bool test_hdr_len(struct xdp_md *xdp, __u32 *hdr_len)
+{
+	struct ipv6hdr ip6;
+	struct ethhdr eth;
+	struct udphdr udp;
+	struct iphdr ip;
+	__u32 off;
+
+	if (bpf_xdp_load_bytes(xdp, 0, &eth, sizeof(eth)))
+		return false;
+	off = sizeof(eth);
+	if (eth.h_proto == bpf_htons(ETH_P_IP)) {
+		if (bpf_xdp_load_bytes(xdp, off, &ip, sizeof(ip)) ||
+		    ip.ihl != 5 || ip.protocol != IPPROTO_UDP ||
+		    ip.frag_off & bpf_htons(IP_MF | IP_OFFSET))
+			return false;
+		off += sizeof(ip);
+	} else if (eth.h_proto == bpf_htons(ETH_P_IPV6)) {
+		if (bpf_xdp_load_bytes(xdp, off, &ip6, sizeof(ip6)) ||
+		    ip6.nexthdr != IPPROTO_UDP)
+			return false;
+		off += sizeof(ip6);
+	} else {
+		return false;
+	}
+
+	if (bpf_xdp_load_bytes(xdp, off, &udp, sizeof(udp)) ||
+	    udp.dest != bpf_htons(test_port))
+		return false;
+	*hdr_len = off + sizeof(udp) + PKT_HDR_PAD;
+	return true;
+}
+
 static __always_inline bool is_test_packet(struct xdp_md *xdp)
 {
 	__u32 hdr_len;
 
-	return test_udp_hdr(xdp, &hdr_len);
+	return test_hdr_len(xdp, &hdr_len);
 }
 
 SEC("xdp.frags") int xsk_def_prog(struct xdp_md *xdp)
@@ -146,7 +182,7 @@ SEC("xdp.frags") int xsk_xdp_adjust_tail(struct xdp_md *xdp)
 	__u32 buff_len, curr_buff_len, hdr_len;
 	int ret;
 
-	if (!test_udp_hdr(xdp, &hdr_len))
+	if (!test_hdr_len(xdp, &hdr_len))
 		return XDP_PASS;
 
 	buff_len = bpf_xdp_get_buff_len(xdp);

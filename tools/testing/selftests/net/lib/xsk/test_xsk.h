@@ -36,6 +36,11 @@
 extern bool opt_verbose;
 /* The smallest test packet, set by xsk_set_flow() */
 extern int min_pkt_size;
+/* XDP_UMEM_EXPLICIT_RETURN: the device lays out RX buffers in UMEM chunks */
+extern bool opt_explicit_return;
+extern u64 drv_rx_descs, drv_rx_shared, drv_rx_empty_heads;
+extern u64 drv_rx_empty_heads_freed;
+extern u32 drv_rx_headroom, opt_headroom;
 #define print_verbose(x...) do { if (opt_verbose) ksft_print_msg(x); } while (0)
 
 
@@ -234,6 +239,7 @@ struct test_spec {
 	struct bpf_map *xskmap_tx;
 	test_func_t test_func;
 	int mtu;
+	u32 adjust_grow;
 	u16 total_steps;
 	u16 current_step;
 	u16 nb_sockets;
@@ -288,6 +294,8 @@ int testapp_stats_fill_empty(struct test_spec *test);
 int testapp_stats_rx_dropped(struct test_spec *test);
 int testapp_stats_tx_invalid_descs(struct test_spec *test);
 int testapp_stats_rx_full(struct test_spec *test);
+int testapp_rx_ring_full_returns(struct test_spec *test);
+int testapp_bind_busy(struct test_spec *test);
 int testapp_teardown(struct test_spec *test);
 int testapp_too_many_frags(struct test_spec *test);
 int testapp_tx_queue_consumer(struct test_spec *test);
@@ -336,6 +344,9 @@ static const struct test_spec hw_rx_tests[] = {
 	{.name = "XDP_ADJUST_TAIL_SHRINK_MULTI_BUFF", .test_func = testapp_adjust_tail_shrink_mb},
 	{.name = "XDP_ADJUST_TAIL_GROW", .test_func = testapp_adjust_tail_grow},
 	{.name = "XDP_ADJUST_TAIL_GROW_MULTI_BUFF", .test_func = testapp_adjust_tail_grow_mb},
+	{.name = "RX_RING_FULL_RETURNS",
+	 .test_func = testapp_rx_ring_full_returns},
+	{.name = "BIND_BUSY", .test_func = testapp_bind_busy},
 };
 
 static const struct test_spec hw_tx_tests[] = {
