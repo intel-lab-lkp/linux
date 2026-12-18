@@ -1745,6 +1745,15 @@ int pse_ethtool_get_status(struct pse_control *psec,
 	status->podl_pw_status = pw_status.podl_pw_status;
 	status->c33_pw_status = pw_status.c33_pw_status;
 
+	/* Under software power control, an admin enabled PI keeps its power
+	 * off until a PD is classified, so the driver cannot tell it from a
+	 * PI that is admin disabled.
+	 */
+	if (pi->pw_d && pse_pw_d_is_sw_pw_control(pcdev, pi->pw_d) &&
+	    pi->admin_state_enabled &&
+	    status->c33_pw_status == ETHTOOL_C33_PSE_PW_D_STATUS_DISABLED)
+		status->c33_pw_status = ETHTOOL_C33_PSE_PW_D_STATUS_SEARCHING;
+
 	if (ops->pi_get_ext_state) {
 		struct pse_ext_state_info ext_state_info = {0};
 
