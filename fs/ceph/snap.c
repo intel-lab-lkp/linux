@@ -770,6 +770,40 @@ static void queue_realm_cap_snaps(struct ceph_mds_client *mdsc,
 }
 
 /*
+ * When receiving a corrupted snap trace we don't know what
+ * exactly has happened in MDS side. And we shouldn't continue
+ * writing to OSD, which may corrupt the snapshot contents.
+ *
+ * Just try to blocklist this kclient and then this kclient
+ * must be remounted to continue after the corrupted metadata
+ * fixed in the MDS side.
+ *
+ * Called with snap_rwsem held for write.  The caller is responsible
+ * for closing the MDS sessions once snap_rwsem has been released,
+ * since ceph_mdsc_close_sessions() takes snap_rwsem itself.
+ */
+static void ceph_snap_trace_fence_io(struct ceph_mds_client *mdsc,
+				     const char *caller, int err)
+{
+	struct ceph_client *client = mdsc->fsc->client;
+	int ret;
+
+	lockdep_assert_held_write(&mdsc->snap_rwsem);
+
+	WRITE_ONCE(mdsc->fsc->mount_state, CEPH_MOUNT_FENCE_IO);
+	ret = ceph_monc_blocklist_add(&client->monc, &client->msgr.inst.addr);
+	if (ret)
+		pr_err_client(client, "failed to blocklist %s: %d\n",
+			      ceph_pr_addr(&client->msgr.inst.addr), ret);
+
+	WARN(1, "[client.%lld] %s %s%sdo remount to continue%s",
+	     client->monc.auth->global_id, caller,
+	     ret ? "" : ceph_pr_addr(&client->msgr.inst.addr),
+	     ret ? "" : " was blocklisted, ",
+	     err == -EIO ? " after corrupted snaptrace is fixed" : "");
+}
+
+/*
  * Parse and apply a snapblob "snap trace" from the MDS.  This specifies
  * the snap realm parameters from a given realm and all of its ancestors,
  * up to the root.
@@ -787,11 +821,9 @@ int ceph_update_snap_trace(struct ceph_mds_client *mdsc,
 	struct ceph_snap_realm *realm;
 	struct ceph_snap_realm *first_realm = NULL;
 	struct ceph_snap_realm *realm_to_rebuild = NULL;
-	struct ceph_client *client = mdsc->fsc->client;
 	size_t snaps_len;
 	int rebuild_snapcs;
 	int err = -ENOMEM;
-	int ret;
 	LIST_HEAD(dirty_realms);
 
 	lockdep_assert_held_write(&mdsc->snap_rwsem);
@@ -911,27 +943,7 @@ fail:
 		ceph_put_snap_realm(mdsc, first_realm);
 	pr_err_client(cl, "error %d\n", err);
 
-	/*
-	 * When receiving a corrupted snap trace we don't know what
-	 * exactly has happened in MDS side. And we shouldn't continue
-	 * writing to OSD, which may corrupt the snapshot contents.
-	 *
-	 * Just try to blocklist this kclient and then this kclient
-	 * must be remounted to continue after the corrupted metadata
-	 * fixed in the MDS side.
-	 */
-	WRITE_ONCE(mdsc->fsc->mount_state, CEPH_MOUNT_FENCE_IO);
-	ret = ceph_monc_blocklist_add(&client->monc, &client->msgr.inst.addr);
-	if (ret)
-		pr_err_client(cl, "failed to blocklist %s: %d\n",
-			      ceph_pr_addr(&client->msgr.inst.addr), ret);
-
-	WARN(1, "[client.%lld] %s %s%sdo remount to continue%s",
-	     client->monc.auth->global_id, __func__,
-	     ret ? "" : ceph_pr_addr(&client->msgr.inst.addr),
-	     ret ? "" : " was blocklisted, ",
-	     err == -EIO ? " after corrupted snaptrace is fixed" : "");
-
+	ceph_snap_trace_fence_io(mdsc, __func__, err);
 	return err;
 }
 
@@ -1031,6 +1043,7 @@ void ceph_handle_snap(struct ceph_mds_client *mdsc,
 	void *e = p + msg->front.iov_len;
 	struct ceph_mds_snap_head *h;
 	int num_split_inos, num_split_realms;
+	size_t split_len;
 	__le64 *split_inos = NULL, *split_realms = NULL;
 	int i;
 	int locked_rwsem = 0;
@@ -1054,6 +1067,17 @@ void ceph_handle_snap(struct ceph_mds_client *mdsc,
 	doutc(cl, "from mds%d op %s split %llx tracelen %d\n", mds,
 	      ceph_snap_op_name(op), split, trace_len);
 
+	/*
+	 * The split inode and realm arrays follow the header.  The counts
+	 * are signed ints, so a value with the top bit set would move p
+	 * backwards when the arrays are skipped and defeat the end of
+	 * message checks in ceph_update_snap_trace().  size_mul() and
+	 * size_add() saturate on overflow, which also catches negative
+	 * counts.  Both branches below check this before advancing p.
+	 */
+	split_len = size_add(size_mul(num_split_inos, sizeof(u64)),
+			     size_mul(num_split_realms, sizeof(u64)));
+
 	down_write(&mdsc->snap_rwsem);
 	locked_rwsem = 1;
 
@@ -1066,6 +1090,7 @@ void ceph_handle_snap(struct ceph_mds_client *mdsc,
 		 * (with caps) and child realms that belong to the new
 		 * child.
 		 */
+		ceph_decode_need(&p, e, split_len, bad);
 		split_inos = p;
 		p += sizeof(u64) * num_split_inos;
 		split_realms = p;
@@ -1145,10 +1170,11 @@ skip_inode:
 		 *
 		 * Skip both lists just in case to ensure that 'p' is
 		 * positioned at the start of realm info, as expected by
-		 * ceph_update_snap_trace().
+		 * ceph_update_snap_trace().  If the lists run past the end
+		 * of the message, treat it like a corrupted snap trace.
 		 */
-		p += sizeof(u64) * num_split_inos;
-		p += sizeof(u64) * num_split_realms;
+		ceph_decode_need(&p, e, split_len, bad_trace);
+		p += split_len;
 	}
 
 	/*
@@ -1174,6 +1200,10 @@ skip_inode:
 	ceph_dec_mds_stopping_blocker(mdsc);
 	return;
 
+bad_trace:
+	/* same handling as a corrupted trace in ceph_update_snap_trace() */
+	ceph_snap_trace_fence_io(mdsc, __func__, -EIO);
+	close_sessions = true;
 bad:
 	pr_err_client(cl, "corrupt snap message from mds%d\n", mds);
 	ceph_msg_dump(msg);
