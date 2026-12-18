@@ -2264,9 +2264,7 @@ destroy:
 		if (!ab)
 			continue;
 
-		mutex_lock(&ab->core_lock);
 		ath12k_core_soc_destroy(ab);
-		mutex_unlock(&ab->core_lock);
 	}
 
 	return ret;
