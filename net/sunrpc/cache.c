@@ -546,6 +546,24 @@ void cache_flush(void)
 }
 EXPORT_SYMBOL_GPL(cache_flush);
 
+/*
+ * Advance flush_time to the current time, or by one second if it has
+ * already reached the current time. Newly added cache entries will always
+ * have ->last_refresh greater than ->flush_time, so they don't get flushed
+ * prematurely.
+ */
+static void cache_advance_flush_time(struct cache_detail *detail)
+{
+	time64_t now = seconds_since_boot();
+
+	spin_lock(&detail->hash_lock);
+	if (detail->flush_time >= now)
+		detail->flush_time++;
+	else
+		detail->flush_time = now;
+	spin_unlock(&detail->hash_lock);
+}
+
 void cache_purge(struct cache_detail *detail)
 {
 	struct cache_head *ch = NULL;
@@ -573,6 +591,21 @@ void cache_purge(struct cache_detail *detail)
 	spin_unlock(&detail->hash_lock);
 }
 EXPORT_SYMBOL_GPL(cache_purge);
+
+/**
+ * cache_flush_and_purge - Advance a cache's flush time and purge its entries
+ * @detail: cache to flush
+ *
+ * Serialize the flush time update with other cache flushes. The cache's ->flush
+ * method is not called. The caller does that work when the cache has a ->flush
+ * method.
+ */
+void cache_flush_and_purge(struct cache_detail *detail)
+{
+	cache_advance_flush_time(detail);
+	cache_purge(detail);
+}
+EXPORT_SYMBOL_GPL(cache_flush_and_purge);
 
 
 /*
@@ -1508,7 +1541,6 @@ static ssize_t write_flush(struct file *file, const char __user *buf,
 {
 	char tbuf[20];
 	char *ep;
-	time64_t now;
 
 	if (*ppos || count > sizeof(tbuf)-1)
 		return -EINVAL;
@@ -1523,19 +1555,8 @@ static ssize_t write_flush(struct file *file, const char __user *buf,
 	 * Making use of the number leads to races.
 	 */
 
-	now = seconds_since_boot();
-	/* Always flush everything, so behave like cache_purge()
-	 * Do this by advancing flush_time to the current time,
-	 * or by one second if it has already reached the current time.
-	 * Newly added cache entries will always have ->last_refresh greater
-	 * that ->flush_time, so they don't get flushed prematurely.
-	 */
-
-	if (cd->flush_time >= now)
-		cd->flush_time++;
-	else
-		cd->flush_time = now;
-	cd->nextcheck = now;
+	cache_advance_flush_time(cd);
+	cd->nextcheck = seconds_since_boot();
 	cache_flush();
 
 	if (cd->flush)
