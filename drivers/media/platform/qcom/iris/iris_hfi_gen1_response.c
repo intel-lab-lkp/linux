@@ -19,6 +19,7 @@ static void iris_hfi_gen1_read_changed_params(struct iris_inst *inst,
 	struct v4l2_pix_format_mplane *pixmp_op = &inst->fmt_dst->fmt.pix_mp;
 	u32 num_properties_changed = pkt->event_data2;
 	u8 *data_ptr = (u8 *)&pkt->ext_event_data[0];
+	u8 *pkt_end = (u8 *)pkt + pkt->shdr.hdr.size;
 	u32 primaries, matrix_coeff, transfer_char;
 	struct hfi_dpb_counts *iris_vpu_dpb_count;
 	struct hfi_profile_level *profile_level;
@@ -79,7 +80,9 @@ static void iris_hfi_gen1_read_changed_params(struct iris_inst *inst,
 		case HFI_PROPERTY_CONFIG_BUFFER_REQUIREMENTS:
 			data_ptr += sizeof(u32);
 			bufreq = (struct hfi_buffer_requirements *)data_ptr;
-			event.buf_count = bufreq->count_min;
+			/* HFI 4xx firmware reports the minimum count in hold_count */
+			event.buf_count = core->iris_firmware_data->query_buffer_requirements ?
+					  bufreq->hold_count : bufreq->count_min;
 			data_ptr += sizeof(*bufreq);
 			break;
 		case HFI_INDEX_EXTRADATA_INPUT_CROP:
@@ -94,6 +97,8 @@ static void iris_hfi_gen1_read_changed_params(struct iris_inst *inst,
 		case HFI_PROPERTY_PARAM_VDEC_DPB_COUNTS:
 			data_ptr += sizeof(u32);
 			iris_vpu_dpb_count = (struct hfi_dpb_counts *)data_ptr;
+			if (data_ptr + sizeof(*iris_vpu_dpb_count) > pkt_end)
+				break;
 			event.buf_count = iris_vpu_dpb_count->fw_min_count;
 			data_ptr += sizeof(*iris_vpu_dpb_count);
 			break;
