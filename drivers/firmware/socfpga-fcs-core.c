@@ -3,10 +3,10 @@
  * Copyright (C) 2026 Altera Corporation
  */
 
+#include <linux/atomic.h>
 #include <linux/delay.h>
 #include <linux/err.h>
 #include <linux/lockdep.h>
-#include <linux/random.h>
 #include <linux/slab.h>
 #include <linux/unaligned.h>
 #include <linux/firmware/intel/socfpga-fcs.h>
@@ -19,6 +19,27 @@
 
 #define MSG_RETRY				3
 #define FCS_RETRY_SLEEP_MS			1
+
+/**
+ * fcs_next_context_id() - allocate a new SDM context ID
+ * @priv: FCS private state
+ *
+ * Return the next counter value, skipping 0, which the SDM rejects.
+ * The ID is only a transaction tag, so a counter is enough; it is
+ * not taken from the kernel RNG, which the RNG command itself feeds.
+ *
+ * Return: a non-zero context ID.
+ */
+static u32 fcs_next_context_id(struct socfpga_fcs_priv *priv)
+{
+	u32 context_id = (u32)atomic_inc_return(&priv->context_id_counter);
+
+	/* The SDM rejects context ID 0; on wrap take the next value. */
+	if (!context_id)
+		context_id = (u32)atomic_inc_return(&priv->context_id_counter);
+
+	return context_id;
+}
 
 /**
  * fcs_atf_version_callback() - service-layer callback for the ATF version query
@@ -99,7 +120,8 @@ static int fcs_svc_send_sync(struct socfpga_fcs_priv *priv,
  * @msg: service-layer message to send
  * @timeout: time to wait for the response
  *
- * Return: 0 on success, negative errno on failure.
+ * Return: 0 once the transaction completed, negative errno on transport
+ *         failure or timeout.
  */
 static int fcs_svc_send_async(struct socfpga_fcs_priv *priv,
 			      struct stratix10_svc_client_msg *msg,
@@ -238,6 +260,22 @@ static int fcs_svc_send_request(struct socfpga_fcs_priv *priv,
 		msg->command = COMMAND_FCS_SDOS_DATA_EXT;
 		break;
 
+	case FCS_DEV_RANDOM_NUMBER_GEN_EXT:
+		if (!params) {
+			ret = -EINVAL;
+			break;
+		}
+		dev_dbg(priv->client.dev, "Sending command: COMMAND_FCS_RANDOM_NUMBER_GEN_EXT with session_id: 0x%x, context_id: 0x%x, len: 0x%x\n",
+			priv->session_id, params->context_id,
+			params->dst_len);
+		msg->arg[0] = priv->session_id;
+		msg->arg[1] = params->context_id;
+		/* The svc layer passes msg->payload as the destination. */
+		msg->payload = params->dst;
+		msg->payload_length = params->dst_len;
+		msg->command = COMMAND_FCS_RANDOM_NUMBER_GEN_EXT;
+		break;
+
 	default:
 		dev_err(priv->client.dev, "Unknown command: 0x%x\n", command);
 		ret = -EINVAL;
@@ -258,19 +296,17 @@ static int fcs_svc_send_request(struct socfpga_fcs_priv *priv,
 }
 
 /*
- * fcs_seq_begin() - start a serialized FCS request
+ * fcs_seq_begin() - begin a serialized FCS sequence
  *
- * Takes @priv->lock and checks the device is present, a session is
- * open and @owner owns it.
+ * Take @priv->lock (without waiting if @wait is false) and check
+ * that the device has not been removed. Whether a session may be
+ * used is the caller's decision, made under this lock. The caller
+ * must call fcs_seq_end() when done.
  *
- * Return: 0 on success, with @priv->lock held; negative errno on
- * failure, with the lock dropped.
+ * Return: 0 with @priv->lock held, or a negative errno without it.
  */
-static int fcs_seq_begin(struct socfpga_fcs_priv *priv,
-			 const void *owner, bool wait)
+static int fcs_seq_begin(struct socfpga_fcs_priv *priv, bool wait)
 {
-	int ret;
-
 	if (wait) {
 		if (mutex_lock_interruptible(&priv->lock))
 			return -ERESTARTSYS;
@@ -279,25 +315,11 @@ static int fcs_seq_begin(struct socfpga_fcs_priv *priv,
 	}
 
 	if (priv->removed) {
-		ret = -ENODEV;
-		goto unlock;
-	}
-
-	if (!priv->session_opened) {
-		ret = -ENOTCONN;
-		goto unlock;
-	}
-
-	if (priv->session_owner != owner) {
-		ret = -EPERM;
-		goto unlock;
+		mutex_unlock(&priv->lock);
+		return -ENODEV;
 	}
 
 	return 0;
-
-unlock:
-	mutex_unlock(&priv->lock);
-	return ret;
 }
 
 static void fcs_seq_end(struct socfpga_fcs_priv *priv)
@@ -326,18 +348,6 @@ static int fcs_engine_step_locked(struct socfpga_fcs_priv *priv,
 
 	if (!params->context_id)
 		return -EINVAL;
-
-	/*
-	 * Copy-out below treats the firmware response value as a byte
-	 * count, which is only defined for SDOS. Reject
-	 * an output buffer for any other command instead of silently
-	 * misinterpreting that value.
-	 */
-	if (params->dst && command != FCS_DEV_SDOS_DATA_EXT) {
-		dev_err(priv->client.dev,
-			"copy-out not supported for command %d\n", command);
-		return -EINVAL;
-	}
 
 	params->status = 0;
 	params->status_valid = false;
@@ -398,9 +408,9 @@ out:
  * @params: command parameters, with a caller-generated context ID
  * @wait: true to wait for the lock, false to return -EAGAIN if busy
  *
- * Takes @priv->lock, checks the session, sends the command and copies
- * the output back. The SDM status is stored in @params->status, valid
- * only when @params->status_valid is set.
+ * Takes @priv->lock, checks the session and the owner, sends the command
+ * and copies the output back. The SDM status is stored in
+ * @params->status, valid only when @params->status_valid is set.
  *
  * Return: 0 if the transaction completed, negative errno otherwise.
  */
@@ -410,11 +420,17 @@ int socfpga_fcs_core_engine(struct socfpga_fcs_priv *priv, const void *owner,
 {
 	int ret;
 
-	ret = fcs_seq_begin(priv, owner, wait);
+	ret = fcs_seq_begin(priv, wait);
 	if (ret)
 		return ret;
 
-	ret = fcs_engine_step_locked(priv, command, params);
+	if (!priv->session_opened)
+		ret = -ENOTCONN;
+	else if (priv->session_owner != owner)
+		ret = -EPERM;
+	else
+		ret = fcs_engine_step_locked(priv, command, params);
+
 	fcs_seq_end(priv);
 
 	return ret;
@@ -563,6 +579,98 @@ unlock:
 	return ret;
 }
 
+/*
+ * fcs_managed_session_run() - run one command on a managed session
+ * @priv: FCS private state
+ * @command: FCS command code to send
+ * @params: command parameters, as for socfpga_fcs_core_engine(); a
+ *          context ID is allocated here if the caller left
+ *          @params->context_id at 0
+ * @wait: true to wait for the lock, false to return -EAGAIN if busy
+ *
+ * If a session is open, run @command on it and leave it open:
+ * closing a session erases all of its crypto service parameters.
+ * If no session is open, open a temporary kernel-owned session and
+ * close it again afterwards. @priv->lock is held throughout, so
+ * no caller can observe the temporary session.
+ *
+ * Only use this for commands that create no session state of their
+ * own and do not disturb existing keys or contexts. Today that is
+ * only FCS_DEV_RANDOM_NUMBER_GEN_EXT.
+ *
+ * Return: 0 if the transaction completed, negative errno otherwise.
+ */
+static int fcs_managed_session_run(struct socfpga_fcs_priv *priv,
+				   enum fcs_command_code command,
+				   struct fcs_cmd_params *params, bool wait)
+{
+	bool ephemeral = false;
+	int ret;
+
+	if (!params)
+		return -EINVAL;
+
+	ret = fcs_seq_begin(priv, wait);
+	if (ret)
+		return ret;
+
+	if (!priv->session_opened) {
+		/*
+		 * @priv is only a transient owner token here: the session
+		 * is closed again below, still under this lock, so no other
+		 * caller can ever observe or be the owner of it.
+		 */
+		ret = fcs_open_session_locked(priv, priv);
+		if (!ret)
+			ephemeral = true;
+	}
+
+	if (!ret) {
+		if (!params->context_id)
+			params->context_id = fcs_next_context_id(priv);
+
+		ret = fcs_engine_step_locked(priv, command, params);
+	}
+
+	if (ephemeral) {
+		int close_ret = fcs_close_session_locked(priv);
+
+		/* Report the command result first; the close is secondary. */
+		if (!ret)
+			ret = close_ret;
+	}
+
+	fcs_seq_end(priv);
+	return ret;
+}
+
+/**
+ * socfpga_fcs_random_gen() - run one random-number request
+ * @priv: FCS private state
+ * @params: command parameters; the caller sets @params->dst and the
+ *          request size in @params->dst_len, and checks the SDM
+ *          status and reply header itself. The context ID is
+ *          allocated by fcs_managed_session_run().
+ * @wait: true to wait for the lock, false to return -EAGAIN if busy
+ *
+ * No session has to be opened first: the session is borrowed or
+ * created by fcs_managed_session_run(). If the transaction
+ * completed, @params->dst_len is the number of bytes produced,
+ * reply header included.
+ *
+ * Return: 0 if the transaction completed, negative errno otherwise.
+ */
+int socfpga_fcs_random_gen(struct socfpga_fcs_priv *priv,
+			   struct fcs_cmd_params *params, bool wait)
+{
+	if (!params || !params->dst || !params->dst_len)
+		return -EINVAL;
+
+	return fcs_managed_session_run(priv, FCS_DEV_RANDOM_NUMBER_GEN_EXT,
+				       params, wait);
+}
+EXPORT_SYMBOL_GPL(socfpga_fcs_random_gen);
+
 /**
  * fcs_get_atf_version() - return the cached Arm Trusted Firmware version
  * @priv: state returned by fcs_init()
@@ -645,12 +753,11 @@ int fcs_sdos_crypt(struct socfpga_fcs_priv *priv, const void *owner,
 		return -EINVAL;
 
 	/*
-	 * SDM requires a non-zero context ID per request. A fresh random
-	 * value per call, not per session, also keeps a late response to a
-	 * timed-out request from being mistaken for the reply to the next
-	 * one on the same session. The engine never generates it.
+	 * SDM requires a non-zero context ID per request; see
+	 * fcs_next_context_id() for how one is allocated. The engine
+	 * never generates it.
 	 */
-	params.context_id = get_random_u32_above(0);
+	params.context_id = fcs_next_context_id(priv);
 	params.src = req->src;
 	params.src_len = req->src_len;
 	params.dst = req->dst;
@@ -771,6 +878,7 @@ void socfpga_fcs_get(struct socfpga_fcs_priv *priv)
 {
 	kref_get(&priv->refcount);
 }
+EXPORT_SYMBOL_GPL(socfpga_fcs_get);
 
 /**
  * socfpga_fcs_put() - drop a reference on the FCS state
@@ -780,6 +888,7 @@ void socfpga_fcs_put(struct socfpga_fcs_priv *priv)
 {
 	kref_put(&priv->refcount, fcs_kref_release);
 }
+EXPORT_SYMBOL_GPL(socfpga_fcs_put);
 
 /**
  * fcs_mark_removed() - refuse further operations after the device is gone
@@ -819,6 +928,7 @@ struct socfpga_fcs_priv *fcs_init(struct device *dev)
 
 	kref_init(&priv->refcount);
 	mutex_init(&priv->lock);
+	atomic_set(&priv->context_id_counter, 0);
 
 	/* kzalloc() already cleared client.receive_cb. */
 	priv->client.dev = dev;
