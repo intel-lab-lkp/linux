@@ -1810,6 +1810,7 @@ static int balance_dirty_pages(struct bdi_writeback *wb,
 	unsigned long dirty_ratelimit;
 	struct backing_dev_info *bdi = wb->bdi;
 	bool strictlimit = bdi->capabilities & BDI_CAP_STRICTLIMIT;
+	bool memcg_flushed = false;
 	unsigned long start_time = jiffies;
 	int ret = 0;
 
@@ -1955,6 +1956,20 @@ free_running:
 		}
 
 pause:
+		/*
+		 * The memcg stats come from a ratelimited flush and can be
+		 * two flush periods old. Pages that writeback cleaned long
+		 * ago may still count as dirty and pause the task at a zero
+		 * ratelimit until the next periodic flush. Before the first
+		 * sleep on the memcg domain, flush and look again; the task is
+		 * about to sleep anyway.
+		 */
+		if (sdtc == mdtc && !memcg_flushed) {
+			mem_cgroup_wb_flush_stats(wb);
+			memcg_flushed = true;
+			continue;
+		}
+
 		trace_balance_dirty_pages(wb,
 					  sdtc,
 					  dirty_ratelimit,

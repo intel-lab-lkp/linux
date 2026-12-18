@@ -3940,6 +3940,19 @@ void mem_cgroup_wb_stats(struct bdi_writeback *wb, unsigned long *pfilepages,
 	}
 }
 
+/**
+ * mem_cgroup_wb_flush_stats - bring @wb's memcg stats up to date
+ * @wb: bdi_writeback in question
+ *
+ * mem_cgroup_wb_stats() reads stats that only the periodic flusher keeps
+ * fresh, so they may lag by up to two flush periods. Flush them before a
+ * decision that should not rest on stale numbers.
+ */
+void mem_cgroup_wb_flush_stats(struct bdi_writeback *wb)
+{
+	mem_cgroup_flush_stats(mem_cgroup_from_css(wb->memcg_css));
+}
+
 /*
  * Foreign dirty flushing
  *
