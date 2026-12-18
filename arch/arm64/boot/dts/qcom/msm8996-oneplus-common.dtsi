@@ -164,6 +164,10 @@
 	vdda-supply = <&vreg_l2a_1p25>;
 };
 
+&apcc_cpr {
+	vdd-supply = <&vdd_apcc>;
+};
+
 &cpr3_gfx {
 	vdd-supply = <&vdd_gfx>;
 };
@@ -227,6 +231,10 @@
 	status = "okay";
 };
 
+&perfcl_ldo {
+	vin-supply = <&vdd_apcc>;
+};
+
 &pm8994_gpios {
 	bt_en_gpios: bt-en-gpios-state {
 		pins = "gpio19";
@@ -271,11 +279,13 @@
 		qcom,saw-slave;
 	};
 
-	s11 {
+	vdd_apcc: s11 {
 		qcom,saw-leader;
-		regulator-min-microvolt = <1140000>;
+		regulator-min-microvolt = <470000>;
 		regulator-max-microvolt = <1140000>;
 		regulator-max-step-microvolt = <150000>;
+		regulator-allowed-modes = <QCOM_SPMI_REGULATOR_MODE_HPM
+					   QCOM_SPMI_REGULATOR_MODE_AUTO>;
 		regulator-always-on;
 	};
 };
@@ -288,6 +298,10 @@
 		regulator-allowed-modes = <QCOM_SPMI_REGULATOR_MODE_HPM
 					   QCOM_SPMI_REGULATOR_MODE_AUTO>;
 	};
+};
+
+&pwrcl_ldo {
+	vin-supply = <&vdd_apcc>;
 };
 
 &q6asmdai {

@@ -199,6 +199,10 @@
 	status = "okay";
 };
 
+&apcc_cpr {
+	vdd-supply = <&vdd_apcc>;
+};
+
 &cpr3_gfx {
 	vdd-supply = <&vdd_gfx>;
 };
@@ -260,9 +264,17 @@
 	firmware-name = "qcom/apq8096/mba.mbn", "qcom/apq8096/modem.mbn";
 };
 
+&perfcl_ldo {
+	vin-supply = <&vdd_apcc>;
+};
+
 &pm8994_resin {
 	status = "okay";
 	linux,code = <KEY_VOLUMEDOWN>;
+};
+
+&pwrcl_ldo {
+	vin-supply = <&vdd_apcc>;
 };
 
 &tlmm {
@@ -619,12 +631,15 @@
 	s10 {
 		qcom,saw-slave;
 	};
-	s11 {
+	vdd_apcc: s11 {
 		qcom,saw-leader;
 		regulator-name = "VDD_APCC";
 		regulator-always-on;
-		regulator-min-microvolt = <980000>;
-		regulator-max-microvolt = <980000>;
+		regulator-min-microvolt = <470000>;
+		regulator-max-microvolt = <1140000>;
+		regulator-max-step-microvolt = <150000>;
+		regulator-allowed-modes = <QCOM_SPMI_REGULATOR_MODE_HPM
+					   QCOM_SPMI_REGULATOR_MODE_AUTO>;
 	};
 };
 

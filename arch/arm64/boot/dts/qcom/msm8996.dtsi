@@ -54,6 +54,8 @@
 			clocks = <&kryocc 0>;
 			interconnects = <&cbf MASTER_CBF_M4M &cbf SLAVE_CBF_M4M>;
 			operating-points-v2 = <&cluster0_opp>;
+			power-domains = <&apcc_cpr 0>;
+			power-domain-names = "cpr";
 			#cooling-cells = <2>;
 			next-level-cache = <&l2_0>;
 			l2_0: l2-cache {
@@ -73,6 +75,8 @@
 			clocks = <&kryocc 0>;
 			interconnects = <&cbf MASTER_CBF_M4M &cbf SLAVE_CBF_M4M>;
 			operating-points-v2 = <&cluster0_opp>;
+			power-domains = <&apcc_cpr 0>;
+			power-domain-names = "cpr";
 			#cooling-cells = <2>;
 			next-level-cache = <&l2_0>;
 		};
@@ -87,6 +91,8 @@
 			clocks = <&kryocc 1>;
 			interconnects = <&cbf MASTER_CBF_M4M &cbf SLAVE_CBF_M4M>;
 			operating-points-v2 = <&cluster1_opp>;
+			power-domains = <&apcc_cpr 1>;
+			power-domain-names = "cpr";
 			#cooling-cells = <2>;
 			next-level-cache = <&l2_1>;
 			l2_1: l2-cache {
@@ -106,6 +112,8 @@
 			clocks = <&kryocc 1>;
 			interconnects = <&cbf MASTER_CBF_M4M &cbf SLAVE_CBF_M4M>;
 			operating-points-v2 = <&cluster1_opp>;
+			power-domains = <&apcc_cpr 1>;
+			power-domain-names = "cpr";
 			#cooling-cells = <2>;
 			next-level-cache = <&l2_1>;
 		};
@@ -154,108 +162,126 @@
 		/* Nominal fmax for now */
 		opp-307200000 {
 			opp-hz = /bits/ 64 <307200000>;
+			required-opps = <&cpr3_cpu_opp1>;
 			opp-supported-hw = <0xf>;
 			clock-latency-ns = <200000>;
 			opp-peak-kBps = <307200>;
 		};
 		opp-422400000 {
 			opp-hz = /bits/ 64 <422400000>;
+			required-opps = <&cpr3_cpu_opp2>;
 			opp-supported-hw = <0xf>;
 			clock-latency-ns = <200000>;
 			opp-peak-kBps = <307200>;
 		};
 		opp-480000000 {
 			opp-hz = /bits/ 64 <480000000>;
+			required-opps = <&cpr3_cpu_opp3>;
 			opp-supported-hw = <0xf>;
 			clock-latency-ns = <200000>;
 			opp-peak-kBps = <307200>;
 		};
 		opp-556800000 {
 			opp-hz = /bits/ 64 <556800000>;
+			required-opps = <&cpr3_cpu_opp4>;
 			opp-supported-hw = <0xf>;
 			clock-latency-ns = <200000>;
 			opp-peak-kBps = <307200>;
 		};
 		opp-652800000 {
 			opp-hz = /bits/ 64 <652800000>;
+			required-opps = <&cpr3_cpu_opp5>;
 			opp-supported-hw = <0xf>;
 			clock-latency-ns = <200000>;
 			opp-peak-kBps = <384000>;
 		};
 		opp-729600000 {
 			opp-hz = /bits/ 64 <729600000>;
+			required-opps = <&cpr3_cpu_opp6>;
 			opp-supported-hw = <0xf>;
 			clock-latency-ns = <200000>;
 			opp-peak-kBps = <460800>;
 		};
 		opp-844800000 {
 			opp-hz = /bits/ 64 <844800000>;
+			required-opps = <&cpr3_cpu_opp7>;
 			opp-supported-hw = <0xf>;
 			clock-latency-ns = <200000>;
 			opp-peak-kBps = <537600>;
 		};
 		opp-960000000 {
 			opp-hz = /bits/ 64 <960000000>;
+			required-opps = <&cpr3_cpu_opp8>;
 			opp-supported-hw = <0xf>;
 			clock-latency-ns = <200000>;
 			opp-peak-kBps = <672000>;
 		};
 		opp-1036800000 {
 			opp-hz = /bits/ 64 <1036800000>;
+			required-opps = <&cpr3_cpu_opp9>;
 			opp-supported-hw = <0xf>;
 			clock-latency-ns = <200000>;
 			opp-peak-kBps = <672000>;
 		};
 		opp-1113600000 {
 			opp-hz = /bits/ 64 <1113600000>;
+			required-opps = <&cpr3_cpu_opp10>;
 			opp-supported-hw = <0xf>;
 			clock-latency-ns = <200000>;
 			opp-peak-kBps = <825600>;
 		};
 		opp-1190400000 {
 			opp-hz = /bits/ 64 <1190400000>;
+			required-opps = <&cpr3_cpu_opp11>;
 			opp-supported-hw = <0xf>;
 			clock-latency-ns = <200000>;
 			opp-peak-kBps = <825600>;
 		};
 		opp-1228800000 {
 			opp-hz = /bits/ 64 <1228800000>;
+			required-opps = <&cpr3_cpu_opp12>;
 			opp-supported-hw = <0xf>;
 			clock-latency-ns = <200000>;
 			opp-peak-kBps = <902400>;
 		};
 		opp-1324800000 {
 			opp-hz = /bits/ 64 <1324800000>;
+			required-opps = <&cpr3_cpu_opp13>;
 			opp-supported-hw = <0xd>;
 			clock-latency-ns = <200000>;
 			opp-peak-kBps = <1056000>;
 		};
 		opp-1363200000 {
 			opp-hz = /bits/ 64 <1363200000>;
+			required-opps = <&cpr3_cpu_opp13>;
 			opp-supported-hw = <0x2>;
 			clock-latency-ns = <200000>;
 			opp-peak-kBps = <1132800>;
 		};
 		opp-1401600000 {
 			opp-hz = /bits/ 64 <1401600000>;
+			required-opps = <&cpr3_cpu_opp14>;
 			opp-supported-hw = <0xd>;
 			clock-latency-ns = <200000>;
 			opp-peak-kBps = <1132800>;
 		};
 		opp-1478400000 {
 			opp-hz = /bits/ 64 <1478400000>;
+			required-opps = <&cpr3_cpu_opp15>;
 			opp-supported-hw = <0x9>;
 			clock-latency-ns = <200000>;
 			opp-peak-kBps = <1190400>;
 		};
 		opp-1497600000 {
 			opp-hz = /bits/ 64 <1497600000>;
+			required-opps = <&cpr3_cpu_opp15>;
 			opp-supported-hw = <0x04>;
 			clock-latency-ns = <200000>;
 			opp-peak-kBps = <1305600>;
 		};
 		opp-1593600000 {
 			opp-hz = /bits/ 64 <1593600000>;
+			required-opps = <&cpr3_cpu_opp16>;
 			opp-supported-hw = <0x9>;
 			clock-latency-ns = <200000>;
 			opp-peak-kBps = <1382400>;
@@ -270,162 +296,189 @@
 		/* Nominal fmax for now */
 		opp-307200000 {
 			opp-hz = /bits/ 64 <307200000>;
+			required-opps = <&cpr3_cpu_opp1>;
 			opp-supported-hw = <0xf>;
 			clock-latency-ns = <200000>;
 			opp-peak-kBps = <307200>;
 		};
 		opp-403200000 {
 			opp-hz = /bits/ 64 <403200000>;
+			required-opps = <&cpr3_cpu_opp2>;
 			opp-supported-hw = <0xf>;
 			clock-latency-ns = <200000>;
 			opp-peak-kBps = <307200>;
 		};
 		opp-480000000 {
 			opp-hz = /bits/ 64 <480000000>;
+			required-opps = <&cpr3_cpu_opp3>;
 			opp-supported-hw = <0xf>;
 			clock-latency-ns = <200000>;
 			opp-peak-kBps = <307200>;
 		};
 		opp-556800000 {
 			opp-hz = /bits/ 64 <556800000>;
+			required-opps = <&cpr3_cpu_opp4>;
 			opp-supported-hw = <0xf>;
 			clock-latency-ns = <200000>;
 			opp-peak-kBps = <307200>;
 		};
 		opp-652800000 {
 			opp-hz = /bits/ 64 <652800000>;
+			required-opps = <&cpr3_cpu_opp5>;
 			opp-supported-hw = <0xf>;
 			clock-latency-ns = <200000>;
 			opp-peak-kBps = <307200>;
 		};
 		opp-729600000 {
 			opp-hz = /bits/ 64 <729600000>;
+			required-opps = <&cpr3_cpu_opp6>;
 			opp-supported-hw = <0xf>;
 			clock-latency-ns = <200000>;
 			opp-peak-kBps = <307200>;
 		};
 		opp-806400000 {
 			opp-hz = /bits/ 64 <806400000>;
+			required-opps = <&cpr3_cpu_opp7>;
 			opp-supported-hw = <0xf>;
 			clock-latency-ns = <200000>;
 			opp-peak-kBps = <384000>;
 		};
 		opp-883200000 {
 			opp-hz = /bits/ 64 <883200000>;
+			required-opps = <&cpr3_cpu_opp8>;
 			opp-supported-hw = <0xf>;
 			clock-latency-ns = <200000>;
 			opp-peak-kBps = <460800>;
 		};
 		opp-940800000 {
 			opp-hz = /bits/ 64 <940800000>;
+			required-opps = <&cpr3_cpu_opp9>;
 			opp-supported-hw = <0xf>;
 			clock-latency-ns = <200000>;
 			opp-peak-kBps = <537600>;
 		};
 		opp-1036800000 {
 			opp-hz = /bits/ 64 <1036800000>;
+			required-opps = <&cpr3_cpu_opp10>;
 			opp-supported-hw = <0xf>;
 			clock-latency-ns = <200000>;
 			opp-peak-kBps = <595200>;
 		};
 		opp-1113600000 {
 			opp-hz = /bits/ 64 <1113600000>;
+			required-opps = <&cpr3_cpu_opp11>;
 			opp-supported-hw = <0xf>;
 			clock-latency-ns = <200000>;
 			opp-peak-kBps = <672000>;
 		};
 		opp-1190400000 {
 			opp-hz = /bits/ 64 <1190400000>;
+			required-opps = <&cpr3_cpu_opp12>;
 			opp-supported-hw = <0xf>;
 			clock-latency-ns = <200000>;
 			opp-peak-kBps = <672000>;
 		};
 		opp-1248000000 {
 			opp-hz = /bits/ 64 <1248000000>;
+			required-opps = <&cpr3_cpu_opp13>;
 			opp-supported-hw = <0xf>;
 			clock-latency-ns = <200000>;
 			opp-peak-kBps = <748800>;
 		};
 		opp-1324800000 {
 			opp-hz = /bits/ 64 <1324800000>;
+			required-opps = <&cpr3_cpu_opp14>;
 			opp-supported-hw = <0xf>;
 			clock-latency-ns = <200000>;
 			opp-peak-kBps = <825600>;
 		};
 		opp-1401600000 {
 			opp-hz = /bits/ 64 <1401600000>;
+			required-opps = <&cpr3_cpu_opp15>;
 			opp-supported-hw = <0xf>;
 			clock-latency-ns = <200000>;
 			opp-peak-kBps = <902400>;
 		};
 		opp-1478400000 {
 			opp-hz = /bits/ 64 <1478400000>;
+			required-opps = <&cpr3_cpu_opp16>;
 			opp-supported-hw = <0xf>;
 			clock-latency-ns = <200000>;
 			opp-peak-kBps = <979200>;
 		};
 		opp-1555200000 {
 			opp-hz = /bits/ 64 <1555200000>;
+			required-opps = <&cpr3_cpu_opp17>;
 			opp-supported-hw = <0xf>;
 			clock-latency-ns = <200000>;
 			opp-peak-kBps = <1056000>;
 		};
 		opp-1632000000 {
 			opp-hz = /bits/ 64 <1632000000>;
+			required-opps = <&cpr3_cpu_opp18>;
 			opp-supported-hw = <0xf>;
 			clock-latency-ns = <200000>;
 			opp-peak-kBps = <1190400>;
 		};
 		opp-1708800000 {
 			opp-hz = /bits/ 64 <1708800000>;
+			required-opps = <&cpr3_cpu_opp19>;
 			opp-supported-hw = <0xf>;
 			clock-latency-ns = <200000>;
 			opp-peak-kBps = <1228800>;
 		};
 		opp-1785600000 {
 			opp-hz = /bits/ 64 <1785600000>;
+			required-opps = <&cpr3_cpu_opp20>;
 			opp-supported-hw = <0xf>;
 			clock-latency-ns = <200000>;
 			opp-peak-kBps = <1305600>;
 		};
 		opp-1804800000 {
 			opp-hz = /bits/ 64 <1804800000>;
+			required-opps = <&cpr3_cpu_opp21>;
 			opp-supported-hw = <0xe>;
 			clock-latency-ns = <200000>;
 			opp-peak-kBps = <1305600>;
 		};
 		opp-1824000000 {
 			opp-hz = /bits/ 64 <1824000000>;
+			required-opps = <&cpr3_cpu_opp21>;
 			opp-supported-hw = <0x1>;
 			clock-latency-ns = <200000>;
 			opp-peak-kBps = <1382400>;
 		};
 		opp-1900800000 {
 			opp-hz = /bits/ 64 <1900800000>;
+			required-opps = <&cpr3_cpu_opp22>;
 			opp-supported-hw = <0x4>;
 			clock-latency-ns = <200000>;
 			opp-peak-kBps = <1305600>;
 		};
 		opp-1920000000 {
 			opp-hz = /bits/ 64 <1920000000>;
+			required-opps = <&cpr3_cpu_opp22>;
 			opp-supported-hw = <0x1>;
 			clock-latency-ns = <200000>;
 			opp-peak-kBps = <1459200>;
 		};
 		opp-1996800000 {
 			opp-hz = /bits/ 64 <1996800000>;
+			required-opps = <&cpr3_cpu_opp23>;
 			opp-supported-hw = <0x1>;
 			clock-latency-ns = <200000>;
 			opp-peak-kBps = <1593600>;
 		};
 		opp-2073600000 {
 			opp-hz = /bits/ 64 <2073600000>;
+			required-opps = <&cpr3_cpu_opp24>;
 			opp-supported-hw = <0x1>;
 			clock-latency-ns = <200000>;
 			opp-peak-kBps = <1593600>;
 		};
 		opp-2150400000 {
 			opp-hz = /bits/ 64 <2150400000>;
+			required-opps = <&cpr3_cpu_opp25>;
 			opp-supported-hw = <0x1>;
 			clock-latency-ns = <200000>;
 			opp-peak-kBps = <1593600>;
@@ -815,6 +868,316 @@
 			cpr_gfx_offset_voltage4: gfx-offset-voltage4@207 {
 				reg = <0x207 0x1>;
 				bits = <2 4>;
+			};
+
+			cpr_hmss_fuse_revision: hmss-fuse-revision@13e {
+				reg = <0x13e 0x1>;
+				bits = <3 3>;
+			};
+
+			cpr_hmss_partial_binning: hmss-partial-binning@13e {
+				reg = <0x13e 0x2>;
+				bits = <7 5>;
+			};
+
+			cpr_hmss_redundant: hmss-redundant@24f {
+				reg = <0x24f 0x1>;
+				bits = <5 3>;
+			};
+
+			cpr_hmss_aging_quot_diff: hmss-aging-quot-diff@221 {
+				reg = <0x221 0x2>;
+				bits = <6 6>;
+			};
+
+			cpr_hmss_quot1_pwrcl: hmss-quot1-pwrcl@21d {
+				reg = <0x21d 0x2>;
+				bits = <2 12>;
+			};
+
+			cpr_hmss_quot23_pwrcl: hmss-quot23-pwrcl@21b {
+				reg = <0x21b 0x3>;
+				bits = <6 12>;
+			};
+
+			cpr_hmss_quot4_pwrcl: hmss-quot4-pwrcl@21a {
+				reg = <0x21a 0x2>;
+				bits = <2 12>;
+			};
+
+			cpr_hmss_quot5_pwrcl: hmss-quot5-pwrcl@218 {
+				reg = <0x218 0x3>;
+				bits = <6 12>;
+			};
+
+			cpr_hmss_qoff3_pwrcl: hmss-qoff3-pwrcl@220 {
+				reg = <0x220 0x2>;
+				bits = <6 8>;
+			};
+
+			cpr_hmss_qoff4_pwrcl: hmss-qoff4-pwrcl@21f {
+				reg = <0x21f 0x2>;
+				bits = <6 8>;
+			};
+
+			cpr_hmss_qoff5_pwrcl: hmss-qoff5-pwrcl@21e {
+				reg = <0x21e 0x2>;
+				bits = <6 8>;
+			};
+
+			cpr_hmss_ivolt1_pwrcl: hmss-ivolt1-pwrcl@218 {
+				reg = <0x218 0x1>;
+				bits = <0 6>;
+			};
+
+			cpr_hmss_ivolt23_pwrcl: hmss-ivolt23-pwrcl@217 {
+				reg = <0x217 0x1>;
+				bits = <2 6>;
+			};
+
+			cpr_hmss_ivolt4_pwrcl: hmss-ivolt4-pwrcl@216 {
+				reg = <0x216 0x2>;
+				bits = <4 6>;
+			};
+
+			cpr_hmss_ivolt5_pwrcl: hmss-ivolt5-pwrcl@215 {
+				reg = <0x215 0x2>;
+				bits = <6 6>;
+			};
+
+			cpr_hmss_rosel13_pwrcl: hmss-rosel13-pwrcl@214 {
+				reg = <0x214 0x2>;
+				bits = <6 4>;
+			};
+
+			cpr_hmss_rosel4_pwrcl: hmss-rosel4-pwrcl@214 {
+				reg = <0x214 0x1>;
+				bits = <2 4>;
+			};
+
+			cpr_hmss_rosel5_pwrcl: hmss-rosel5-pwrcl@213 {
+				reg = <0x213 0x2>;
+				bits = <6 4>;
+			};
+
+			cpr_hmss_quot1_perfcl: hmss-quot1-perfcl@20f {
+				reg = <0x20f 0x2>;
+				bits = <2 12>;
+			};
+
+			cpr_hmss_quot23_perfcl: hmss-quot23-perfcl@20d {
+				reg = <0x20d 0x3>;
+				bits = <6 12>;
+			};
+
+			cpr_hmss_quot4_perfcl: hmss-quot4-perfcl@20c {
+				reg = <0x20c 0x2>;
+				bits = <2 12>;
+			};
+
+			cpr_hmss_quot5_perfcl: hmss-quot5-perfcl@20a {
+				reg = <0x20a 0x3>;
+				bits = <6 12>;
+			};
+
+			cpr_hmss_qoff3_perfcl: hmss-qoff3-perfcl@212 {
+				reg = <0x212 0x2>;
+				bits = <6 8>;
+			};
+
+			cpr_hmss_qoff4_perfcl: hmss-qoff4-perfcl@211 {
+				reg = <0x211 0x2>;
+				bits = <6 8>;
+			};
+
+			cpr_hmss_qoff5_perfcl: hmss-qoff5-perfcl@210 {
+				reg = <0x210 0x2>;
+				bits = <6 8>;
+			};
+
+			cpr_hmss_ivolt1_perfcl: hmss-ivolt1-perfcl@20a {
+				reg = <0x20a 0x1>;
+				bits = <0 6>;
+			};
+
+			cpr_hmss_ivolt23_perfcl: hmss-ivolt23-perfcl@209 {
+				reg = <0x209 0x1>;
+				bits = <2 6>;
+			};
+
+			cpr_hmss_ivolt4_perfcl: hmss-ivolt4-perfcl@208 {
+				reg = <0x208 0x2>;
+				bits = <4 6>;
+			};
+
+			cpr_hmss_ivolt5_perfcl: hmss-ivolt5-perfcl@207 {
+				reg = <0x207 0x2>;
+				bits = <6 6>;
+			};
+
+			cpr_hmss_rosel13_perfcl: hmss-rosel13-perfcl@206 {
+				reg = <0x206 0x2>;
+				bits = <6 4>;
+			};
+
+			cpr_hmss_rosel4_perfcl: hmss-rosel4-perfcl@206 {
+				reg = <0x206 0x1>;
+				bits = <2 4>;
+			};
+
+			cpr_hmss_rosel5_perfcl: hmss-rosel5-perfcl@205 {
+				reg = <0x205 0x2>;
+				bits = <6 4>;
+			};
+
+			cpr_hmss_quot1_pwrcl_redun: hmss-quot1-pwrcl-redun@26c {
+				reg = <0x26c 0x2>;
+				bits = <4 12>;
+			};
+
+			cpr_hmss_quot23_pwrcl_redun: hmss-quot23-pwrcl-redun@26b {
+				reg = <0x26b 0x2>;
+				bits = <0 12>;
+			};
+
+			cpr_hmss_quot4_pwrcl_redun: hmss-quot4-pwrcl-redun@269 {
+				reg = <0x269 0x2>;
+				bits = <4 12>;
+			};
+
+			cpr_hmss_quot5_pwrcl_redun: hmss-quot5-pwrcl-redun@268 {
+				reg = <0x268 0x2>;
+				bits = <0 12>;
+			};
+
+			cpr_hmss_qoff3_pwrcl_redun: hmss-qoff3-pwrcl-redun@221 {
+				reg = <0x221 0x2>;
+				bits = <3 8>;
+			};
+
+			cpr_hmss_qoff4_pwrcl_redun: hmss-qoff4-pwrcl-redun@26f {
+				reg = <0x26f 0x1>;
+				bits = <0 8>;
+			};
+
+			cpr_hmss_qoff5_pwrcl_redun: hmss-qoff5-pwrcl-redun@26e {
+				reg = <0x26e 0x1>;
+				bits = <0 8>;
+			};
+
+			cpr_hmss_ivolt1_pwrcl_redun: hmss-ivolt1-pwrcl-redun@267 {
+				reg = <0x267 0x1>;
+				bits = <2 6>;
+			};
+
+			cpr_hmss_ivolt23_pwrcl_redun: hmss-ivolt23-pwrcl-redun@266 {
+				reg = <0x266 0x2>;
+				bits = <4 6>;
+			};
+
+			cpr_hmss_ivolt4_pwrcl_redun: hmss-ivolt4-pwrcl-redun@265 {
+				reg = <0x265 0x2>;
+				bits = <6 6>;
+			};
+
+			cpr_hmss_ivolt5_pwrcl_redun: hmss-ivolt5-pwrcl-redun@265 {
+				reg = <0x265 0x1>;
+				bits = <0 6>;
+			};
+
+			cpr_hmss_rosel1_pwrcl_redun: hmss-rosel1-pwrcl-redun@264 {
+				reg = <0x264 0x1>;
+				bits = <4 4>;
+			};
+
+			cpr_hmss_rosel23_pwrcl_redun: hmss-rosel23-pwrcl-redun@264 {
+				reg = <0x264 0x1>;
+				bits = <0 4>;
+			};
+
+			cpr_hmss_rosel4_pwrcl_redun: hmss-rosel4-pwrcl-redun@263 {
+				reg = <0x263 0x1>;
+				bits = <4 4>;
+			};
+
+			cpr_hmss_rosel5_pwrcl_redun: hmss-rosel5-pwrcl-redun@263 {
+				reg = <0x263 0x1>;
+				bits = <0 4>;
+			};
+
+			cpr_hmss_quot1_perfcl_redun: hmss-quot1-perfcl-redun@25e {
+				reg = <0x25e 0x2>;
+				bits = <4 12>;
+			};
+
+			cpr_hmss_quot23_perfcl_redun: hmss-quot23-perfcl-redun@25d {
+				reg = <0x25d 0x2>;
+				bits = <0 12>;
+			};
+
+			cpr_hmss_quot4_perfcl_redun: hmss-quot4-perfcl-redun@25b {
+				reg = <0x25b 0x2>;
+				bits = <4 12>;
+			};
+
+			cpr_hmss_quot5_perfcl_redun: hmss-quot5-perfcl-redun@25a {
+				reg = <0x25a 0x2>;
+				bits = <0 12>;
+			};
+
+			cpr_hmss_qoff3_perfcl_redun: hmss-qoff3-perfcl-redun@262 {
+				reg = <0x262 0x1>;
+				bits = <0 8>;
+			};
+
+			cpr_hmss_qoff4_perfcl_redun: hmss-qoff4-perfcl-redun@261 {
+				reg = <0x261 0x1>;
+				bits = <0 8>;
+			};
+
+			cpr_hmss_qoff5_perfcl_redun: hmss-qoff5-perfcl-redun@260 {
+				reg = <0x260 0x1>;
+				bits = <0 8>;
+			};
+
+			cpr_hmss_ivolt1_perfcl_redun: hmss-ivolt1-perfcl-redun@259 {
+				reg = <0x259 0x1>;
+				bits = <2 6>;
+			};
+
+			cpr_hmss_ivolt23_perfcl_redun: hmss-ivolt23-perfcl-redun@258 {
+				reg = <0x258 0x2>;
+				bits = <4 6>;
+			};
+
+			cpr_hmss_ivolt4_perfcl_redun: hmss-ivolt4-perfcl-redun@257 {
+				reg = <0x257 0x2>;
+				bits = <6 6>;
+			};
+
+			cpr_hmss_ivolt5_perfcl_redun: hmss-ivolt5-perfcl-redun@257 {
+				reg = <0x257 0x1>;
+				bits = <0 6>;
+			};
+
+			cpr_hmss_rosel1_perfcl_redun: hmss-rosel1-perfcl-redun@256 {
+				reg = <0x256 0x1>;
+				bits = <4 4>;
+			};
+
+			cpr_hmss_rosel23_perfcl_redun: hmss-rosel23-perfcl-redun@256 {
+				reg = <0x256 0x1>;
+				bits = <0 4>;
+			};
+
+			cpr_hmss_rosel4_perfcl_redun: hmss-rosel4-perfcl-redun@255 {
+				reg = <0x255 0x1>;
+				bits = <4 4>;
+			};
+
+			cpr_hmss_rosel5_perfcl_redun: hmss-rosel5-perfcl-redun@255 {
+				reg = <0x255 0x1>;
+				bits = <0 4>;
 			};
 		};
 
@@ -3923,6 +4286,304 @@
 			};
 		};
 
+		pwrcl_ldo: regulator@99a2000 {
+			compatible = "qcom,msm8996-kryo-ldo";
+			reg = <0x099a2000 0x1000>;
+			regulator-name = "pwrcl_ldo";
+			regulator-min-microvolt = <468197>;
+			regulator-max-microvolt = <892467>;
+			regulator-allow-bypass;
+		};
+
+		perfcl_ldo: regulator@99d2000 {
+			compatible = "qcom,msm8996-kryo-ldo";
+			reg = <0x099d2000 0x1000>;
+			regulator-name = "perfcl_ldo";
+			regulator-min-microvolt = <468197>;
+			regulator-max-microvolt = <892467>;
+			regulator-allow-bypass;
+		};
+
+		apcc_glb: syscon@99e0000 {
+			compatible = "qcom,msm8996-apcc-glb", "syscon";
+			reg = <0x099e0000 0x1000>;
+		};
+
+		apcc_cpr: power-controller@99e8000 {
+			compatible = "qcom,msm8996-cpr3-cpu";
+			reg = <0x099e8000 0x4000>;
+			interrupts = <GIC_SPI 48 IRQ_TYPE_EDGE_RISING>;
+			clocks = <&gcc GCC_HMSS_RBCPR_CLK>;
+			clock-names = "core";
+			#power-domain-cells = <1>;
+			operating-points-v2 = <&cpr3_cpu_opp_table>;
+
+			acc-syscon = <&apcc_glb>;
+			pwrcl-ldo-supply = <&pwrcl_ldo>;
+			perfcl-ldo-supply = <&perfcl_ldo>;
+
+			nvmem-cells = <&speedbin_efuse>,
+				      <&cpr_hmss_fuse_revision>,
+				      <&cpr_limitation>,
+				      <&cpr_hmss_partial_binning>,
+				      <&cpr_hmss_redundant>,
+				      <&cpr_hmss_quot1_pwrcl>,
+				      <&cpr_hmss_quot23_pwrcl>,
+				      <&cpr_hmss_quot23_pwrcl>,
+				      <&cpr_hmss_quot4_pwrcl>,
+				      <&cpr_hmss_quot5_pwrcl>,
+				      <&cpr_hmss_qoff3_pwrcl>,
+				      <&cpr_hmss_qoff4_pwrcl>,
+				      <&cpr_hmss_qoff5_pwrcl>,
+				      <&cpr_hmss_ivolt1_pwrcl>,
+				      <&cpr_hmss_ivolt23_pwrcl>,
+				      <&cpr_hmss_ivolt23_pwrcl>,
+				      <&cpr_hmss_ivolt4_pwrcl>,
+				      <&cpr_hmss_ivolt5_pwrcl>,
+				      <&cpr_hmss_rosel13_pwrcl>,
+				      <&cpr_hmss_rosel13_pwrcl>,
+				      <&cpr_hmss_rosel13_pwrcl>,
+				      <&cpr_hmss_rosel4_pwrcl>,
+				      <&cpr_hmss_rosel5_pwrcl>,
+				      <&cpr_hmss_quot1_perfcl>,
+				      <&cpr_hmss_quot23_perfcl>,
+				      <&cpr_hmss_quot23_perfcl>,
+				      <&cpr_hmss_quot4_perfcl>,
+				      <&cpr_hmss_quot5_perfcl>,
+				      <&cpr_hmss_qoff3_perfcl>,
+				      <&cpr_hmss_qoff4_perfcl>,
+				      <&cpr_hmss_qoff5_perfcl>,
+				      <&cpr_hmss_ivolt1_perfcl>,
+				      <&cpr_hmss_ivolt23_perfcl>,
+				      <&cpr_hmss_ivolt23_perfcl>,
+				      <&cpr_hmss_ivolt4_perfcl>,
+				      <&cpr_hmss_ivolt5_perfcl>,
+				      <&cpr_hmss_rosel13_perfcl>,
+				      <&cpr_hmss_rosel13_perfcl>,
+				      <&cpr_hmss_rosel13_perfcl>,
+				      <&cpr_hmss_rosel4_perfcl>,
+				      <&cpr_hmss_rosel5_perfcl>,
+				      <&cpr_hmss_quot1_pwrcl_redun>,
+				      <&cpr_hmss_quot23_pwrcl_redun>,
+				      <&cpr_hmss_quot23_pwrcl_redun>,
+				      <&cpr_hmss_quot4_pwrcl_redun>,
+				      <&cpr_hmss_quot5_pwrcl_redun>,
+				      <&cpr_hmss_qoff3_pwrcl_redun>,
+				      <&cpr_hmss_qoff4_pwrcl_redun>,
+				      <&cpr_hmss_qoff5_pwrcl_redun>,
+				      <&cpr_hmss_ivolt1_pwrcl_redun>,
+				      <&cpr_hmss_ivolt23_pwrcl_redun>,
+				      <&cpr_hmss_ivolt23_pwrcl_redun>,
+				      <&cpr_hmss_ivolt4_pwrcl_redun>,
+				      <&cpr_hmss_ivolt5_pwrcl_redun>,
+				      <&cpr_hmss_rosel1_pwrcl_redun>,
+				      <&cpr_hmss_rosel23_pwrcl_redun>,
+				      <&cpr_hmss_rosel23_pwrcl_redun>,
+				      <&cpr_hmss_rosel4_pwrcl_redun>,
+				      <&cpr_hmss_rosel5_pwrcl_redun>,
+				      <&cpr_hmss_quot1_perfcl_redun>,
+				      <&cpr_hmss_quot23_perfcl_redun>,
+				      <&cpr_hmss_quot23_perfcl_redun>,
+				      <&cpr_hmss_quot4_perfcl_redun>,
+				      <&cpr_hmss_quot5_perfcl_redun>,
+				      <&cpr_hmss_qoff3_perfcl_redun>,
+				      <&cpr_hmss_qoff4_perfcl_redun>,
+				      <&cpr_hmss_qoff5_perfcl_redun>,
+				      <&cpr_hmss_ivolt1_perfcl_redun>,
+				      <&cpr_hmss_ivolt23_perfcl_redun>,
+				      <&cpr_hmss_ivolt23_perfcl_redun>,
+				      <&cpr_hmss_ivolt4_perfcl_redun>,
+				      <&cpr_hmss_ivolt5_perfcl_redun>,
+				      <&cpr_hmss_rosel1_perfcl_redun>,
+				      <&cpr_hmss_rosel23_perfcl_redun>,
+				      <&cpr_hmss_rosel23_perfcl_redun>,
+				      <&cpr_hmss_rosel4_perfcl_redun>,
+				      <&cpr_hmss_rosel5_perfcl_redun>,
+				      <&cpr_hmss_aging_quot_diff>;
+			nvmem-cell-names = "cpr_speed_bin",
+					   "cpr_fuse_revision",
+					   "cpr_limitation",
+					   "cpr_partial_binning",
+					   "cpr_redundant",
+					   "cpr0_quotient1",
+					   "cpr0_quotient2",
+					   "cpr0_quotient3",
+					   "cpr0_quotient4",
+					   "cpr0_quotient5",
+					   "cpr0_quotient_offset3",
+					   "cpr0_quotient_offset4",
+					   "cpr0_quotient_offset5",
+					   "cpr0_init_voltage1",
+					   "cpr0_init_voltage2",
+					   "cpr0_init_voltage3",
+					   "cpr0_init_voltage4",
+					   "cpr0_init_voltage5",
+					   "cpr0_ring_osc1",
+					   "cpr0_ring_osc2",
+					   "cpr0_ring_osc3",
+					   "cpr0_ring_osc4",
+					   "cpr0_ring_osc5",
+					   "cpr1_quotient1",
+					   "cpr1_quotient2",
+					   "cpr1_quotient3",
+					   "cpr1_quotient4",
+					   "cpr1_quotient5",
+					   "cpr1_quotient_offset3",
+					   "cpr1_quotient_offset4",
+					   "cpr1_quotient_offset5",
+					   "cpr1_init_voltage1",
+					   "cpr1_init_voltage2",
+					   "cpr1_init_voltage3",
+					   "cpr1_init_voltage4",
+					   "cpr1_init_voltage5",
+					   "cpr1_ring_osc1",
+					   "cpr1_ring_osc2",
+					   "cpr1_ring_osc3",
+					   "cpr1_ring_osc4",
+					   "cpr1_ring_osc5",
+					   "cpr0_quotient1_redun",
+					   "cpr0_quotient2_redun",
+					   "cpr0_quotient3_redun",
+					   "cpr0_quotient4_redun",
+					   "cpr0_quotient5_redun",
+					   "cpr0_quotient_offset3_redun",
+					   "cpr0_quotient_offset4_redun",
+					   "cpr0_quotient_offset5_redun",
+					   "cpr0_init_voltage1_redun",
+					   "cpr0_init_voltage2_redun",
+					   "cpr0_init_voltage3_redun",
+					   "cpr0_init_voltage4_redun",
+					   "cpr0_init_voltage5_redun",
+					   "cpr0_ring_osc1_redun",
+					   "cpr0_ring_osc2_redun",
+					   "cpr0_ring_osc3_redun",
+					   "cpr0_ring_osc4_redun",
+					   "cpr0_ring_osc5_redun",
+					   "cpr1_quotient1_redun",
+					   "cpr1_quotient2_redun",
+					   "cpr1_quotient3_redun",
+					   "cpr1_quotient4_redun",
+					   "cpr1_quotient5_redun",
+					   "cpr1_quotient_offset3_redun",
+					   "cpr1_quotient_offset4_redun",
+					   "cpr1_quotient_offset5_redun",
+					   "cpr1_init_voltage1_redun",
+					   "cpr1_init_voltage2_redun",
+					   "cpr1_init_voltage3_redun",
+					   "cpr1_init_voltage4_redun",
+					   "cpr1_init_voltage5_redun",
+					   "cpr1_ring_osc1_redun",
+					   "cpr1_ring_osc2_redun",
+					   "cpr1_ring_osc3_redun",
+					   "cpr1_ring_osc4_redun",
+					   "cpr1_ring_osc5_redun",
+					   "cpr_aging_quot_diff";
+
+			cpr3_cpu_opp_table: opp-table-cpr {
+				compatible = "operating-points-v2";
+
+				cpr3_cpu_opp1: opp1 {
+					opp-level = <1>;
+				};
+
+				cpr3_cpu_opp2: opp2 {
+					opp-level = <2>;
+				};
+
+				cpr3_cpu_opp3: opp3 {
+					opp-level = <3>;
+				};
+
+				cpr3_cpu_opp4: opp4 {
+					opp-level = <4>;
+				};
+
+				cpr3_cpu_opp5: opp5 {
+					opp-level = <5>;
+				};
+
+				cpr3_cpu_opp6: opp6 {
+					opp-level = <6>;
+				};
+
+				cpr3_cpu_opp7: opp7 {
+					opp-level = <7>;
+				};
+
+				cpr3_cpu_opp8: opp8 {
+					opp-level = <8>;
+				};
+
+				cpr3_cpu_opp9: opp9 {
+					opp-level = <9>;
+				};
+
+				cpr3_cpu_opp10: opp10 {
+					opp-level = <10>;
+				};
+
+				cpr3_cpu_opp11: opp11 {
+					opp-level = <11>;
+				};
+
+				cpr3_cpu_opp12: opp12 {
+					opp-level = <12>;
+				};
+
+				cpr3_cpu_opp13: opp13 {
+					opp-level = <13>;
+				};
+
+				cpr3_cpu_opp14: opp14 {
+					opp-level = <14>;
+				};
+
+				cpr3_cpu_opp15: opp15 {
+					opp-level = <15>;
+				};
+
+				cpr3_cpu_opp16: opp16 {
+					opp-level = <16>;
+				};
+
+				cpr3_cpu_opp17: opp17 {
+					opp-level = <17>;
+				};
+
+				cpr3_cpu_opp18: opp18 {
+					opp-level = <18>;
+				};
+
+				cpr3_cpu_opp19: opp19 {
+					opp-level = <19>;
+				};
+
+				cpr3_cpu_opp20: opp20 {
+					opp-level = <20>;
+				};
+
+				cpr3_cpu_opp21: opp21 {
+					opp-level = <21>;
+				};
+
+				cpr3_cpu_opp22: opp22 {
+					opp-level = <22>;
+				};
+
+				cpr3_cpu_opp23: opp23 {
+					opp-level = <23>;
+				};
+
+				cpr3_cpu_opp24: opp24 {
+					opp-level = <24>;
+				};
+
+				cpr3_cpu_opp25: opp25 {
+					opp-level = <25>;
+				};
+			};
+		};
+
 		saw3: syscon@9a10000 {
 			compatible = "qcom,msm8996-saw3-cbf", "syscon";
 			reg = <0x09a10000 0x1000>;
@@ -3934,6 +4595,127 @@
 			clocks = <&rpmcc RPM_SMD_XO_A_CLK_SRC>, <&apcs_glb>;
 			#clock-cells = <0>;
 			#interconnect-cells = <1>;
+			power-domains = <&apcc_cpr 2>;
+			nvmem-cells = <&speedbin_efuse>;
+			operating-points-v2 = <&cbf_opp_table>;
+
+			cbf_opp_table: opp-table {
+				compatible = "operating-points-v2";
+
+				opp-307200000 {
+					opp-hz = /bits/ 64 <307200000>;
+					opp-supported-hw = <0xf>;
+					required-opps = <&cpr3_cpu_opp1>;
+				};
+
+				opp-384000000 {
+					opp-hz = /bits/ 64 <384000000>;
+					opp-supported-hw = <0xf>;
+					required-opps = <&cpr3_cpu_opp2>;
+				};
+
+				opp-460800000 {
+					opp-hz = /bits/ 64 <460800000>;
+					opp-supported-hw = <0xf>;
+					required-opps = <&cpr3_cpu_opp3>;
+				};
+
+				opp-537600000 {
+					opp-hz = /bits/ 64 <537600000>;
+					opp-supported-hw = <0xf>;
+					required-opps = <&cpr3_cpu_opp4>;
+				};
+
+				opp-595200000 {
+					opp-hz = /bits/ 64 <595200000>;
+					opp-supported-hw = <0xf>;
+					required-opps = <&cpr3_cpu_opp5>;
+				};
+
+				opp-672000000 {
+					opp-hz = /bits/ 64 <672000000>;
+					opp-supported-hw = <0xf>;
+					required-opps = <&cpr3_cpu_opp6>;
+				};
+
+				opp-748800000 {
+					opp-hz = /bits/ 64 <748800000>;
+					opp-supported-hw = <0xf>;
+					required-opps = <&cpr3_cpu_opp7>;
+				};
+
+				opp-825600000 {
+					opp-hz = /bits/ 64 <825600000>;
+					opp-supported-hw = <0xf>;
+					required-opps = <&cpr3_cpu_opp8>;
+				};
+
+				opp-902400000 {
+					opp-hz = /bits/ 64 <902400000>;
+					opp-supported-hw = <0xf>;
+					required-opps = <&cpr3_cpu_opp9>;
+				};
+
+				opp-979200000 {
+					opp-hz = /bits/ 64 <979200000>;
+					opp-supported-hw = <0xf>;
+					required-opps = <&cpr3_cpu_opp10>;
+				};
+
+				opp-1056000000 {
+					opp-hz = /bits/ 64 <1056000000>;
+					opp-supported-hw = <0xf>;
+					required-opps = <&cpr3_cpu_opp11>;
+				};
+
+				opp-1132800000 {
+					opp-hz = /bits/ 64 <1132800000>;
+					opp-supported-hw = <0xf>;
+					required-opps = <&cpr3_cpu_opp12>;
+				};
+
+				opp-1190400000 {
+					opp-hz = /bits/ 64 <1190400000>;
+					opp-supported-hw = <0xf>;
+					required-opps = <&cpr3_cpu_opp13>;
+				};
+
+				opp-1228800000 {
+					opp-hz = /bits/ 64 <1228800000>;
+					opp-supported-hw = <0xf>;
+					required-opps = <&cpr3_cpu_opp14>;
+				};
+
+				opp-1305600000 {
+					opp-hz = /bits/ 64 <1305600000>;
+					opp-supported-hw = <0xf>;
+					required-opps = <&cpr3_cpu_opp15>;
+				};
+
+				opp-1382400000 {
+					opp-hz = /bits/ 64 <1382400000>;
+					opp-supported-hw = <0x9>;
+					required-opps = <&cpr3_cpu_opp16>;
+				};
+
+				opp-1459200000 {
+					opp-hz = /bits/ 64 <1459200000>;
+					opp-supported-hw = <0x9>;
+					required-opps = <&cpr3_cpu_opp17>;
+				};
+
+				opp-1536000000 {
+					opp-hz = /bits/ 64 <1536000000>;
+					opp-supported-hw = <0x9>;
+					required-opps = <&cpr3_cpu_opp18>;
+				};
+
+				opp-1593600000 {
+					opp-hz = /bits/ 64 <1593600000>;
+					opp-supported-hw = <0x9>;
+					required-opps = <&cpr3_cpu_opp19>;
+				};
+			};
 		};
 
 		intc: interrupt-controller@9bc0000 {

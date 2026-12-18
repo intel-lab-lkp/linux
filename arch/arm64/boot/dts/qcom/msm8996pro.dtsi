@@ -342,8 +342,35 @@
 	/* The rest is inherited from msm8996 */
 };
 
+&apcc_cpr {
+	status = "disabled";
+};
+
 &cbf {
 	compatible = "qcom,msm8996pro-cbf";
+	/delete-property/ power-domains;
+	/delete-property/ operating-points-v2;
+	/delete-node/ opp-table;
+};
+
+&cpu0 {
+	/delete-property/ power-domains;
+	/delete-property/ power-domain-names;
+};
+
+&cpu1 {
+	/delete-property/ power-domains;
+	/delete-property/ power-domain-names;
+};
+
+&cpu2 {
+	/delete-property/ power-domains;
+	/delete-property/ power-domain-names;
+};
+
+&cpu3 {
+	/delete-property/ power-domains;
+	/delete-property/ power-domain-names;
 };
 
 &cpr3_gfx {
@@ -379,6 +406,14 @@
 
 &kryocc {
 	compatible = "qcom,msm8996pro-apcc", "qcom,msm8996-apcc";
+};
+
+&perfcl_ldo {
+	status = "disabled";
+};
+
+&pwrcl_ldo {
+	status = "disabled";
 };
 
 &qfprom {

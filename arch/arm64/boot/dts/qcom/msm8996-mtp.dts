@@ -6,6 +6,7 @@
 /dts-v1/;
 
 #include "msm8996.dtsi"
+#include "pm8994.dtsi"
 #include "pmi8994.dtsi"
 #include <dt-bindings/regulator/qcom,spmi-regulator.h>
 
@@ -21,6 +22,10 @@
 	chosen {
 		stdout-path = "serial0";
 	};
+};
+
+&apcc_cpr {
+	vdd-supply = <&vdd_apcc>;
 };
 
 &blsp2_uart2 {
@@ -39,6 +44,25 @@
 	vdd-supply = <&vdd_gfx>;
 };
 
+&perfcl_ldo {
+	vin-supply = <&vdd_apcc>;
+};
+
+&pm8994_spmi_regulators {
+	qcom,saw-reg = <&saw3>;
+
+	vdd_apcc: s11 {
+		qcom,saw-leader;
+		regulator-name = "VDD_APCC";
+		regulator-always-on;
+		regulator-min-microvolt = <470000>;
+		regulator-max-microvolt = <1140000>;
+		regulator-max-step-microvolt = <150000>;
+		regulator-allowed-modes = <QCOM_SPMI_REGULATOR_MODE_HPM
+					   QCOM_SPMI_REGULATOR_MODE_AUTO>;
+	};
+};
+
 &pmi8994_spmi_regulators {
 	vdd_gfx: s2 {
 		regulator-name = "VDD_GFX";
@@ -47,4 +71,8 @@
 		regulator-allowed-modes = <QCOM_SPMI_REGULATOR_MODE_HPM
 					   QCOM_SPMI_REGULATOR_MODE_AUTO>;
 	};
+};
+
+&pwrcl_ldo {
+	vin-supply = <&vdd_apcc>;
 };

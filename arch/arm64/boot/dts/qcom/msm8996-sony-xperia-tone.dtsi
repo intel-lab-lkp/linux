@@ -187,6 +187,10 @@
 	status = "okay";
 };
 
+&apcc_cpr {
+	vdd-supply = <&pm8994_s11>;
+};
+
 &cpr3_gfx {
 	vdd-supply = <&vdd_gfx>;
 };
@@ -210,6 +214,10 @@
 	vdda-phy-supply = <&pm8994_l28>;
 	vdda-pll-supply = <&pm8994_l12>;
 	status = "okay";
+};
+
+&perfcl_ldo {
+	vin-supply = <&pm8994_s11>;
 };
 
 &pm8994_gpios {
@@ -611,6 +619,9 @@
 		regulator-always-on;
 		regulator-min-microvolt = <470000>;
 		regulator-max-microvolt = <1140000>;
+		regulator-max-step-microvolt = <150000>;
+		regulator-allowed-modes = <QCOM_SPMI_REGULATOR_MODE_HPM
+					   QCOM_SPMI_REGULATOR_MODE_AUTO>;
 	};
 };
 
@@ -657,6 +668,10 @@
 	default-brightness = <512>;
 	qcom,num-strings = <3>;
 	status = "okay";
+};
+
+&pwrcl_ldo {
+	vin-supply = <&pm8994_s11>;
 };
 
 &rpm_requests {
