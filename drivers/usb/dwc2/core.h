@@ -107,6 +107,9 @@ struct dwc2_hsotg_req;
  * @size_loaded: The last loaded size for DxEPTSIZE for periodic IN
  * @target_frame: Targeted frame num to setup next ISOC transfer
  * @frame_overrun: Indicates SOF number overrun in DSTS
+ * @isoc_out_drain: Buffer that a descriptor DMA isochronous OUT endpoint
+ *                  stopped by a BNA drops the packets it holds into.
+ * @isoc_out_drain_dma: The DMA address of @isoc_out_drain.
  *
  * This is the driver's state for each registered endpoint, allowing it
  * to keep track of transactions that need doing. Each endpoint has a
@@ -152,6 +155,9 @@ struct dwc2_hsotg_ep {
 	dma_addr_t		desc_list_dma;
 	struct dwc2_dma_desc	*desc_list;
 	u8			desc_count;
+
+	void			*isoc_out_drain;
+	dma_addr_t		isoc_out_drain_dma;
 
 	unsigned int		next_desc;
 	unsigned int		compl_desc;

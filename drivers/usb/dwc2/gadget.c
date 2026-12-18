@@ -21,6 +21,7 @@
 #include <linux/seq_file.h>
 #include <linux/delay.h>
 #include <linux/io.h>
+#include <linux/iopoll.h>
 #include <linux/slab.h>
 
 #include <linux/usb/ch9.h>
@@ -2272,21 +2273,153 @@ static void dwc2_gadget_complete_isoc_request_ddma(struct dwc2_hsotg_ep *hs_ep)
 	}
 }
 
+/* Isochronous packets are 1024 bytes at most. */
+#define DWC2_ISOC_OUT_DRAIN_SIZE	1024
+/* A drain ends after this long without a packet; 1024 bytes take 17 us. */
+#define DWC2_ISOC_OUT_DRAIN_IDLE_US	25
+/* The longest the core may take to write a packet it took a descriptor for. */
+#define DWC2_ISOC_OUT_DRAIN_WRITE_US	100
+/* The longest a drain runs from the interrupt handler. */
+#define DWC2_ISOC_OUT_DRAIN_US		200
+
+static u32 dwc2_gadget_desc_buff_sts(struct dwc2_dma_desc *desc)
+{
+	return (READ_ONCE(desc->status) & DEV_DMA_BUFF_STS_MASK) >>
+	       DEV_DMA_BUFF_STS_SHIFT;
+}
+
+/*
+ * dwc2_gadget_isoc_out_drain - drop the packets that a stopped descriptor DMA
+ * isochronous OUT endpoint holds.
+ * @hs_ep: The endpoint, disabled and NAKed.
+ * @timeout_us: The longest the drain may run.
+ *
+ * A packet that meets a descriptor that is not host ready stays with the
+ * core, at the head of the Rx FIFO that all OUT endpoints share, and so do
+ * packets that arrived before the NAK took effect. Control transfers on EP0
+ * and bulk OUT transfers stall behind them. The core writes such a packet to
+ * descriptor 0 as soon as that is host ready, even with the endpoint
+ * disabled. So offer descriptor 0 with a scratch buffer until no packet takes
+ * it for DWC2_ISOC_OUT_DRAIN_IDLE_US.
+ *
+ * Descriptor 0 is host busy afterwards, unless the core took it and did not
+ * write it back in time.
+ *
+ * Return: 0 if drained, -ETIMEDOUT if not.
+ */
+static int dwc2_gadget_isoc_out_drain(struct dwc2_hsotg_ep *hs_ep,
+				      unsigned int timeout_us)
+{
+	struct dwc2_hsotg *hsotg = hs_ep->parent;
+	struct dwc2_dma_desc *desc = &hs_ep->desc_list[0];
+	u32 len = min_t(u32, hs_ep->ep.maxpacket, DWC2_ISOC_OUT_DRAIN_SIZE);
+	u32 hbusy = DEV_DMA_BUFF_STS_HBUSY << DEV_DMA_BUFF_STS_SHIFT;
+	ktime_t end = ktime_add_us(ktime_get(), timeout_us);
+	u32 mask = 0;
+	u32 sts;
+
+	dwc2_gadget_get_desc_params(hs_ep, &mask);
+	do {
+		WRITE_ONCE(desc->status, hbusy);
+		desc->buf = hs_ep->isoc_out_drain_dma;
+		dwc2_writel(hsotg, hs_ep->desc_list_dma, DOEPDMA(hs_ep->index));
+		/* The chain address goes out before the descriptor is ready. */
+		wmb();
+		WRITE_ONCE(desc->status, DEV_DMA_L |
+			   ((len << DEV_DMA_NBYTES_SHIFT) & mask) |
+			   DEV_DMA_BUFF_STS_HREADY << DEV_DMA_BUFF_STS_SHIFT);
+
+		if (read_poll_timeout_atomic(dwc2_gadget_desc_buff_sts, sts,
+					     sts != DEV_DMA_BUFF_STS_HREADY, 1,
+					     DWC2_ISOC_OUT_DRAIN_IDLE_US, false,
+					     desc)) {
+			WRITE_ONCE(desc->status, hbusy);
+			return 0;
+		}
+
+		if (read_poll_timeout_atomic(dwc2_gadget_desc_buff_sts, sts,
+					     sts == DEV_DMA_BUFF_STS_DMADONE, 1,
+					     DWC2_ISOC_OUT_DRAIN_WRITE_US, false,
+					     desc)) {
+			dev_warn_ratelimited(hsotg->dev,
+					     "%s: dropped packet not written\n",
+					     hs_ep->ep.name);
+			return -ETIMEDOUT;
+		}
+	} while (ktime_before(ktime_get(), end));
+
+	WRITE_ONCE(desc->status, hbusy);
+	dev_warn_ratelimited(hsotg->dev, "%s: packets left after %u us\n",
+			     hs_ep->ep.name, timeout_us);
+	return -ETIMEDOUT;
+}
+
+/*
+ * dwc2_gadget_isoc_out_restart - restart a descriptor DMA isochronous OUT
+ * endpoint that the core disabled on a BNA.
+ * @hs_ep: The endpoint, disabled.
+ *
+ * The core disables an isochronous OUT endpoint and raises BNA when a packet
+ * meets a descriptor that is not host ready, usually because the function
+ * did not queue requests in time. It holds that packet and raises BNA again
+ * until the packet is written somewhere.
+ *
+ * Give back the requests whose packets arrived before the BNA, drop the
+ * packets the core holds, and build the chain again from the queue. With
+ * nothing queued, the endpoint stays disabled and NAKed, and the first OUT
+ * token after a request is queued starts it, as for a new stream.
+ */
+static void dwc2_gadget_isoc_out_restart(struct dwc2_hsotg_ep *hs_ep)
+{
+	struct dwc2_hsotg *hsotg = hs_ep->parent;
+	u32 epctl_reg = DOEPCTL(hs_ep->index);
+	bool running = hs_ep->target_frame != TARGET_FRAME_INITIAL;
+
+	dwc2_writel(hsotg, dwc2_readl(hsotg, epctl_reg) | DXEPCTL_SNAK,
+		    epctl_reg);
+
+	/* A request queued from a completion below only goes to the queue. */
+	hs_ep->target_frame = TARGET_FRAME_INITIAL;
+	if (running)
+		dwc2_gadget_complete_isoc_request_ddma(hs_ep);
+	hs_ep->next_desc = 0;
+	hs_ep->compl_desc = 0;
+
+	/*
+	 * Descriptor 0 may still be the core's: do not give it a request
+	 * here. The next BNA or OUT token interrupt starts the endpoint.
+	 */
+	if (dwc2_gadget_isoc_out_drain(hs_ep, DWC2_ISOC_OUT_DRAIN_US))
+		return;
+
+	if (list_empty(&hs_ep->queue))
+		return;
+	hs_ep->target_frame = dwc2_hsotg_read_frameno(hsotg);
+	dwc2_gadget_start_isoc_ddma(hs_ep);
+}
+
 /*
  * dwc2_gadget_handle_isoc_bna - handle BNA interrupt for ISOC.
  * @hs_ep: The isochronous endpoint.
  *
- * If EP ISOC OUT then need to flush RX FIFO to remove source of BNA
- * interrupt. Reset target frame and next_desc to allow to start
- * ISOC's on NAK interrupt for IN direction or on OUTTKNEPDIS
- * interrupt for OUT direction.
+ * Restart an OUT endpoint, see dwc2_gadget_isoc_out_restart(). A BNA seen
+ * with the endpoint enabled was latched before an earlier restart, or the
+ * core has not disabled the endpoint yet; the next BNA or OUT token
+ * interrupt restarts it then.
+ *
+ * For IN, give back the request that met the BNA and reset target frame and
+ * next_desc, to start again on the next NAK interrupt.
  */
 static void dwc2_gadget_handle_isoc_bna(struct dwc2_hsotg_ep *hs_ep)
 {
 	struct dwc2_hsotg *hsotg = hs_ep->parent;
 
-	if (!hs_ep->dir_in)
-		dwc2_flush_rx_fifo(hsotg);
+	if (!hs_ep->dir_in) {
+		if (!(dwc2_readl(hsotg, DOEPCTL(hs_ep->index)) & DXEPCTL_EPENA))
+			dwc2_gadget_isoc_out_restart(hs_ep);
+		return;
+	}
+
 	dwc2_hsotg_complete_request(hsotg, hs_ep, get_ep_head(hs_ep), 0);
 
 	hs_ep->target_frame = TARGET_FRAME_INITIAL;
@@ -2966,10 +3099,20 @@ static void dwc2_gadget_handle_out_token_ep_disabled(struct dwc2_hsotg_ep *ep)
 		return;
 
 	if (using_desc_dma(hsotg)) {
+		if (dwc2_readl(hsotg, DOEPCTL(ep->index)) & DXEPCTL_EPENA)
+			return;
+
 		if (ep->target_frame == TARGET_FRAME_INITIAL) {
 			/* Start first ISO Out */
 			ep->target_frame = hsotg->frame_number;
 			dwc2_gadget_start_isoc_ddma(ep);
+		} else {
+			/*
+			 * A chain was started but the endpoint is disabled:
+			 * the core stopped it on a BNA that was seen with the
+			 * endpoint still enabled.
+			 */
+			dwc2_gadget_isoc_out_restart(ep);
 		}
 		return;
 	}
@@ -4183,6 +4326,20 @@ static int dwc2_hsotg_ep_enable(struct usb_ep *ep,
 		desc_num = MAX_DMA_DESC_NUM_HS_ISOC;
 	else
 		desc_num = MAX_DMA_DESC_NUM_GENERIC;
+
+	/*
+	 * See dwc2_gadget_isoc_out_drain(). Allocated before the descriptor
+	 * chain, which the error path below frees.
+	 */
+	if (using_desc_dma(hsotg) && ep_type == USB_ENDPOINT_XFER_ISOC &&
+	    !dir_in && !hs_ep->isoc_out_drain) {
+		hs_ep->isoc_out_drain =
+			dmam_alloc_coherent(hsotg->dev, DWC2_ISOC_OUT_DRAIN_SIZE,
+					    &hs_ep->isoc_out_drain_dma,
+					    GFP_ATOMIC);
+		if (!hs_ep->isoc_out_drain)
+			return -ENOMEM;
+	}
 
 	/* Allocate DMA descriptor chain for non-ctrl endpoints */
 	if (using_desc_dma(hsotg) && !hs_ep->desc_list) {
