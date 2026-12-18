@@ -3577,7 +3577,12 @@ int btrfs_remove_dev_extents(struct btrfs_trans_handle *trans, struct btrfs_chun
 			mutex_lock(&fs_info->chunk_mutex);
 			btrfs_device_set_bytes_used(device,
 					device->bytes_used - dev_extent_len);
-			atomic64_add(dev_extent_len, &fs_info->free_chunk_space);
+			/*
+			 * The freed range is allocatable only once the commit
+			 * root of the device tree no longer has the extent, so
+			 * account it in btrfs_commit_device_sizes().
+			 */
+			trans->transaction->freed_dev_bytes += dev_extent_len;
 			btrfs_clear_space_info_full(fs_info);
 
 			if (list_empty(&device->post_commit_list)) {
@@ -8783,6 +8788,8 @@ void btrfs_commit_device_sizes(struct btrfs_transaction *trans)
 	 * released.
 	 */
 	mutex_lock(&trans->fs_info->chunk_mutex);
+	atomic64_add(trans->freed_dev_bytes, &trans->fs_info->free_chunk_space);
+	trans->freed_dev_bytes = 0;
 	list_for_each_entry_safe(curr, next, &trans->dev_update_list,
 				 post_commit_list) {
 		list_del_init(&curr->post_commit_list);

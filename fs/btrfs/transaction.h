@@ -75,6 +75,8 @@ struct btrfs_transaction {
 	wait_queue_head_t commit_wait;
 	struct list_head pending_snapshots;
 	struct list_head dev_update_list;
+	/* Device extent bytes freed in this transaction, protected by chunk_mutex. */
+	u64 freed_dev_bytes;
 	struct list_head switch_commits;
 	struct list_head dirty_bgs;
 	struct list_head dropped_roots;
