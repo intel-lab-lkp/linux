@@ -12922,7 +12922,14 @@ lpfc_sli_abort_taskmgmt(struct lpfc_vport *vport, struct lpfc_sli_ring *pring,
 
 		/* Guard against IO completion being called at same time */
 		lpfc_cmd = container_of(iocbq, struct lpfc_io_buf, cur_iocbq);
-		spin_lock(&lpfc_cmd->buf_lock);
+		if (!spin_trylock(&lpfc_cmd->buf_lock)) {
+			/* buf_lock nests outside hbalock, let its holder go */
+			spin_unlock_irqrestore(&phba->hbalock, iflags);
+			usleep_range(10, 20);
+			spin_lock_irqsave(&phba->hbalock, iflags);
+			i--;
+			continue;
+		}
 
 		if (!lpfc_cmd->pCmd) {
 			spin_unlock(&lpfc_cmd->buf_lock);
