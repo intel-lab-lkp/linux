@@ -139,7 +139,9 @@ static inline unsigned long kvm_read_reg(struct kvm_vcpu *vcpu, int num)
 
 static inline void kvm_write_reg(struct kvm_vcpu *vcpu, int num, unsigned long val)
 {
-	vcpu->arch.gprs[num] = val;
+	/* $r0 always reads as zero, writes to it are discarded */
+	if (num)
+		vcpu->arch.gprs[num] = val;
 }
 
 static inline bool kvm_pvtime_supported(void)

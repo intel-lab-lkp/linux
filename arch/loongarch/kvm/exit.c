@@ -43,18 +43,18 @@ static int kvm_emu_cpucfg(struct kvm_vcpu *vcpu, larch_inst inst)
 	preempt_disable();
 	switch (index) {
 	case 0 ... (KVM_MAX_CPUCFG_REGS - 1):
-		vcpu->arch.gprs[rd] = vcpu->arch.cpucfg[index];
+		kvm_write_reg(vcpu, rd, vcpu->arch.cpucfg[index]);
 		break;
 	case CPUCFG_KVM_SIG:
 		/* CPUCFG emulation between 0x40000000 -- 0x400000ff */
-		vcpu->arch.gprs[rd] = *(unsigned int *)KVM_SIGNATURE;
+		kvm_write_reg(vcpu, rd, *(unsigned int *)KVM_SIGNATURE);
 		break;
 	case CPUCFG_KVM_FEATURE:
 		ret = vcpu->kvm->arch.pv_features & LOONGARCH_PV_FEAT_MASK;
-		vcpu->arch.gprs[rd] = ret;
+		kvm_write_reg(vcpu, rd, ret);
 		break;
 	default:
-		vcpu->arch.gprs[rd] = 0;
+		kvm_write_reg(vcpu, rd, 0);
 		break;
 	}
 	preempt_enable();
@@ -136,18 +136,18 @@ static int kvm_handle_csr(struct kvm_vcpu *vcpu, larch_inst inst)
 	switch (rj) {
 	case 0: /* process csrrd */
 		val = kvm_emu_read_csr(vcpu, csrid);
-		vcpu->arch.gprs[rd] = val;
+		kvm_write_reg(vcpu, rd, val);
 		break;
 	case 1: /* process csrwr */
 		val = vcpu->arch.gprs[rd];
 		val = kvm_emu_write_csr(vcpu, csrid, val);
-		vcpu->arch.gprs[rd] = val;
+		kvm_write_reg(vcpu, rd, val);
 		break;
 	default: /* process csrxchg */
 		val = vcpu->arch.gprs[rd];
 		csr_mask = vcpu->arch.gprs[rj];
 		val = kvm_emu_xchg_csr(vcpu, csrid, csr_mask, val);
-		vcpu->arch.gprs[rd] = val;
+		kvm_write_reg(vcpu, rd, val);
 	}
 
 	return EMULATE_DONE;
@@ -236,20 +236,20 @@ int kvm_emu_iocsr(larch_inst inst, struct kvm_run *run, struct kvm_vcpu *vcpu)
 int kvm_complete_iocsr_read(struct kvm_vcpu *vcpu, struct kvm_run *run)
 {
 	enum emulation_result er = EMULATE_DONE;
-	unsigned long *gpr = &vcpu->arch.gprs[vcpu->arch.io_gpr];
+	unsigned int rd = vcpu->arch.io_gpr;
 
 	switch (run->iocsr_io.len) {
 	case 1:
-		*gpr = *(s8 *)run->iocsr_io.data;
+		kvm_write_reg(vcpu, rd, *(s8 *)run->iocsr_io.data);
 		break;
 	case 2:
-		*gpr = *(s16 *)run->iocsr_io.data;
+		kvm_write_reg(vcpu, rd, *(s16 *)run->iocsr_io.data);
 		break;
 	case 4:
-		*gpr = *(s32 *)run->iocsr_io.data;
+		kvm_write_reg(vcpu, rd, *(s32 *)run->iocsr_io.data);
 		break;
 	case 8:
-		*gpr = *(s64 *)run->iocsr_io.data;
+		kvm_write_reg(vcpu, rd, *(s64 *)run->iocsr_io.data);
 		break;
 	default:
 		kvm_pr_unimpl("Bad IOCSR length: %d, addr is 0x%lx\n",
@@ -501,31 +501,31 @@ int kvm_emu_mmio_read(struct kvm_vcpu *vcpu, larch_inst inst)
 int kvm_complete_mmio_read(struct kvm_vcpu *vcpu, struct kvm_run *run)
 {
 	enum emulation_result er = EMULATE_DONE;
-	unsigned long *gpr = &vcpu->arch.gprs[vcpu->arch.io_gpr];
+	unsigned int rd = vcpu->arch.io_gpr;
 
 	/* Update with new PC */
 	update_pc(&vcpu->arch);
 	switch (run->mmio.len) {
 	case 1:
 		if (vcpu->mmio_needed == 2)
-			*gpr = *(s8 *)run->mmio.data;
+			kvm_write_reg(vcpu, rd, *(s8 *)run->mmio.data);
 		else
-			*gpr = *(u8 *)run->mmio.data;
+			kvm_write_reg(vcpu, rd, *(u8 *)run->mmio.data);
 		break;
 	case 2:
 		if (vcpu->mmio_needed == 2)
-			*gpr = *(s16 *)run->mmio.data;
+			kvm_write_reg(vcpu, rd, *(s16 *)run->mmio.data);
 		else
-			*gpr = *(u16 *)run->mmio.data;
+			kvm_write_reg(vcpu, rd, *(u16 *)run->mmio.data);
 		break;
 	case 4:
 		if (vcpu->mmio_needed == 2)
-			*gpr = *(s32 *)run->mmio.data;
+			kvm_write_reg(vcpu, rd, *(s32 *)run->mmio.data);
 		else
-			*gpr = *(u32 *)run->mmio.data;
+			kvm_write_reg(vcpu, rd, *(u32 *)run->mmio.data);
 		break;
 	case 8:
-		*gpr = *(s64 *)run->mmio.data;
+		kvm_write_reg(vcpu, rd, *(s64 *)run->mmio.data);
 		break;
 	default:
 		kvm_pr_unimpl("Bad MMIO length: %d, addr is 0x%lx\n",
