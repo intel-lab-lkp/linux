@@ -725,6 +725,15 @@ int pipe_double_wait_unclaimed(struct pipe_inode_info *ipipe,
 	return 0;
 }
 
+struct pipe_read_state {
+	struct pipe_inode_info *pipe;
+	struct iov_iter *to;
+	size_t total_len;	/* how much more it may read */
+	ssize_t ret;		/* what it has read, or an error */
+	bool wake_writer;	/* it made space */
+	bool wake_next_reader;	/* it was woken up exclusively */
+};
+
 static inline unsigned int pipe_update_tail(struct pipe_inode_info *pipe,
 					    struct pipe_buffer *buf,
 					    unsigned int tail)
@@ -758,17 +767,18 @@ static inline unsigned int pipe_update_tail(struct pipe_inode_info *pipe,
 static ssize_t
 anon_pipe_read(struct kiocb *iocb, struct iov_iter *to)
 {
-	size_t total_len = iov_iter_count(to);
 	struct file *filp = iocb->ki_filp;
 	struct pipe_inode_info *pipe = filp->private_data;
-	bool wake_writer = false, wake_next_reader = false;
-	ssize_t ret;
+	struct pipe_read_state rd = {
+		.pipe		= pipe,
+		.to		= to,
+		.total_len	= iov_iter_count(to),
+	};
 
 	/* Null read succeeds. */
-	if (unlikely(total_len == 0))
+	if (unlikely(rd.total_len == 0))
 		return 0;
 
-	ret = 0;
 	__pipe_lock(pipe);
 
 	/*
@@ -788,9 +798,9 @@ anon_pipe_read(struct kiocb *iocb, struct iov_iter *to)
 		if (pipe->note_loss) {
 			struct watch_notification n;
 
-			if (total_len < 8) {
-				if (ret == 0)
-					ret = -ENOBUFS;
+			if (rd.total_len < 8) {
+				if (rd.ret == 0)
+					rd.ret = -ENOBUFS;
 				break;
 			}
 
@@ -798,12 +808,12 @@ anon_pipe_read(struct kiocb *iocb, struct iov_iter *to)
 			n.subtype = WATCH_META_LOSS_NOTIFICATION;
 			n.info = watch_sizeof(n);
 			if (copy_to_iter(&n, sizeof(n), to) != sizeof(n)) {
-				if (ret == 0)
-					ret = -EFAULT;
+				if (rd.ret == 0)
+					rd.ret = -EFAULT;
 				break;
 			}
-			ret += sizeof(n);
-			total_len -= sizeof(n);
+			rd.ret += sizeof(n);
+			rd.total_len -= sizeof(n);
 			pipe->note_loss = false;
 		}
 #endif
@@ -814,35 +824,35 @@ anon_pipe_read(struct kiocb *iocb, struct iov_iter *to)
 			size_t written;
 			int error;
 
-			if (chars > total_len) {
+			if (chars > rd.total_len) {
 				if (buf->flags & PIPE_BUF_FLAG_WHOLE) {
-					if (ret == 0)
-						ret = -ENOBUFS;
+					if (rd.ret == 0)
+						rd.ret = -ENOBUFS;
 					break;
 				}
-				chars = total_len;
+				chars = rd.total_len;
 			}
 
 			error = pipe_buf_confirm(pipe, buf);
 			if (error) {
-				if (!ret)
-					ret = error;
+				if (!rd.ret)
+					rd.ret = error;
 				break;
 			}
 
 			written = copy_page_to_iter(buf->page, buf->offset, chars, to);
 			if (unlikely(written < chars)) {
-				if (!ret)
-					ret = -EFAULT;
+				if (!rd.ret)
+					rd.ret = -EFAULT;
 				break;
 			}
-			ret += chars;
+			rd.ret += chars;
 			buf->offset += chars;
 			buf->len -= chars;
 
 			/* Was it a packet buffer? Clean up and exit */
 			if (buf->flags & PIPE_BUF_FLAG_PACKET) {
-				total_len = chars;
+				rd.total_len = chars;
 				buf->len = 0;
 			}
 
@@ -851,10 +861,10 @@ anon_pipe_read(struct kiocb *iocb, struct iov_iter *to)
 
 				tail = pipe_update_tail(pipe, buf, tail);
 				if (was_full && pipe_read_made_space(pipe))
-					wake_writer = true;
+					rd.wake_writer = true;
 			}
-			total_len -= chars;
-			if (!total_len)
+			rd.total_len -= chars;
+			if (!rd.total_len)
 				break;	/* common path: read succeeded */
 			if (!pipe_empty(head, tail))	/* More to do? */
 				continue;
@@ -862,11 +872,11 @@ anon_pipe_read(struct kiocb *iocb, struct iov_iter *to)
 
 		if (!pipe->claimed && !pipe->writers)
 			break;
-		if (ret)
+		if (rd.ret)
 			break;
 		if ((filp->f_flags & O_NONBLOCK) ||
 		    (iocb->ki_flags & IOCB_NOWAIT)) {
-			ret = -EAGAIN;
+			rd.ret = -EAGAIN;
 			break;
 		}
 		/*
@@ -874,10 +884,10 @@ anon_pipe_read(struct kiocb *iocb, struct iov_iter *to)
 		 * read.
 		 */
 		if (pipe->claimed) {
-			ret = pipe_wait_unclaimed(pipe, false);
-			if (ret)
-				return ret;
-			wake_next_reader = true;
+			rd.ret = pipe_wait_unclaimed(pipe, false);
+			if (rd.ret)
+				return rd.ret;
+			rd.wake_next_reader = true;
 			continue;
 		}
 		__pipe_unlock(pipe);
@@ -892,20 +902,20 @@ anon_pipe_read(struct kiocb *iocb, struct iov_iter *to)
 		if (wait_event_interruptible_exclusive(pipe->rd_wait, pipe_readable(pipe)) < 0)
 			return -ERESTARTSYS;
 
-		wake_next_reader = true;
+		rd.wake_next_reader = true;
 		__pipe_lock(pipe);
 	}
 	if (!pipe_has_data(pipe))
-		wake_next_reader = false;
+		rd.wake_next_reader = false;
 	/* Consumed buffers may have refilled the pool; trim it and unlock. */
 	anon_pipe_trim_and_unlock(pipe);
 
-	if (wake_writer)
+	if (rd.wake_writer)
 		wake_up_interruptible_sync_poll(&pipe->wr_wait, EPOLLOUT | EPOLLWRNORM);
-	if (wake_next_reader)
+	if (rd.wake_next_reader)
 		wake_up_interruptible_sync_poll(&pipe->rd_wait, EPOLLIN | EPOLLRDNORM);
 	kill_fasync(&pipe->fasync_writers, SIGIO, POLL_OUT);
-	return ret;
+	return rd.ret;
 }
 
 static ssize_t
