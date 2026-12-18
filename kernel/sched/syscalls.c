@@ -517,6 +517,25 @@ static bool fair_params_changed(struct task_struct *p,
 	return false;
 }
 
+/*
+ * Return true if @mask covers the active CPUs of @rd, and false if
+ * there are none.
+ */
+static bool dl_rd_active_subset(struct root_domain *rd,
+				const struct cpumask *mask)
+{
+	bool any = false;
+	int cpu;
+
+	for_each_cpu_and(cpu, rd->span, cpu_active_mask) {
+		if (!cpumask_test_cpu(cpu, mask))
+			return false;
+		any = true;
+	}
+
+	return any;
+}
+
 int __sched_setscheduler(struct task_struct *p,
 			 const struct sched_attr *attr,
 			 bool user, bool pi)
@@ -665,10 +684,11 @@ change:
 
 			/*
 			 * Don't allow tasks with an affinity mask smaller than
-			 * the entire root_domain to become SCHED_DEADLINE. We
-			 * will also fail if there's no bandwidth available.
+			 * the active CPUs of the root_domain to become
+			 * SCHED_DEADLINE. We will also fail if there's no
+			 * bandwidth available.
 			 */
-			if (!cpumask_subset(rd->span, &p->cpus_mask) ||
+			if (!dl_rd_active_subset(rd, &p->cpus_mask) ||
 			    rq->rd->dl_bw.bw == 0) {
 				retval = -EPERM;
 				goto unlock;
@@ -1216,11 +1236,11 @@ int dl_task_check_affinity(struct task_struct *p, const struct cpumask *mask)
 	/*
 	 * Since bandwidth control happens on root_domain basis,
 	 * if admission test is enabled, we only admit -deadline
-	 * tasks allowed to run on all the CPUs in the task's
+	 * tasks allowed to run on all the active CPUs in the task's
 	 * root_domain.
 	 */
 	guard(rcu)();
-	if (!cpumask_subset(rcu_dereference_root_domain(task_rq(p)->rd)->span, mask))
+	if (!dl_rd_active_subset(rcu_dereference_root_domain(task_rq(p)->rd), mask))
 		return -EBUSY;
 
 	return 0;
