@@ -126,7 +126,8 @@ nfs4_file_flush(struct file *file, fl_owner_t id)
 	 * to flush the i/o on close. If not, then just start the i/o now,
 	 * without waiting for congestion caused by other files.
 	 */
-	if (!nfs4_delegation_flush_on_close(inode))
+	if (!nfs4_delegation_flush_on_close(inode) &&
+	    nfs4_delegation_defer_close(inode))
 		return nfs_flush_nowait(file->f_mapping);
 
 	/* Flush writes to the server and return any errors */
