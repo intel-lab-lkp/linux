@@ -1896,6 +1896,7 @@ static ssize_t fuse_dev_splice_write(struct pipe_inode_info *pipe,
 	struct pipe_buffer *bufs;
 	struct fuse_copy_state cs;
 	struct fuse_dev *fud = __fuse_get_dev(out);
+	bool was_full, taken = false;
 	size_t rem;
 	ssize_t ret;
 
@@ -1907,6 +1908,8 @@ static ssize_t fuse_dev_splice_write(struct pipe_inode_info *pipe,
 	head = pipe->head;
 	tail = pipe->tail;
 	count = pipe_occupancy(head, tail);
+	/* Writers only wait for space if the pipe is full. */
+	was_full = pipe_full(head, tail, pipe->max_usage);
 
 	bufs = kvmalloc_objs(struct pipe_buffer, count);
 	if (!bufs) {
@@ -1939,6 +1942,7 @@ static ssize_t fuse_dev_splice_write(struct pipe_inode_info *pipe,
 			ibuf->ops = NULL;
 			tail++;
 			pipe->tail = tail;
+			taken = true;
 		} else {
 			if (!pipe_buf_get(pipe, ibuf))
 				goto out_free;
@@ -1969,6 +1973,13 @@ out_free:
 			pipe_buf_release(pipe, buf);
 	}
 	pipe_unlock(pipe);
+
+	/* Like a read(), tell the writers about the buffers that were taken out. */
+	if (taken) {
+		if (was_full)
+			wake_up_interruptible_sync_poll(&pipe->wr_wait, EPOLLOUT | EPOLLWRNORM);
+		kill_fasync(&pipe->fasync_writers, SIGIO, POLL_OUT);
+	}
 
 	kvfree(bufs);
 	return ret;
