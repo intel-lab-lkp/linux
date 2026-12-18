@@ -1160,10 +1160,9 @@ static enum hrtimer_restart ncm_tx_timeout(struct hrtimer *data)
 		 * This will call directly into u_ether's eth_start_xmit()
 		 */
 		ret = netdev->netdev_ops->ndo_start_xmit(NULL, netdev);
-		if (ret == NETDEV_TX_BUSY) {
-			hrtimer_forward_now(data, TX_TIMEOUT_NSECS);
-			return HRTIMER_RESTART;
-		}
+		if (ret == NETDEV_TX_BUSY)
+			hrtimer_start(data, TX_TIMEOUT_NSECS,
+				      HRTIMER_MODE_REL_SOFT);
 	}
 	return HRTIMER_NORESTART;
 }
