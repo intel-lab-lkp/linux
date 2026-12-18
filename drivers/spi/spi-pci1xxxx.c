@@ -683,6 +683,7 @@ static int pci1xxxx_spi_transfer_with_dma(struct spi_controller *spi_ctlr,
 
 error:
 	p->spi_xfer_in_progress = false;
+	synchronize_irq(p->irq[0]);
 	p->xfer = NULL;
 	p->tx_sgl = NULL;
 	p->rx_sgl = NULL;
