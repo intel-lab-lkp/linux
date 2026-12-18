@@ -214,7 +214,8 @@ static void n_tty_kick_worker(const struct tty_struct *tty)
 static ssize_t chars_in_buffer(const struct tty_struct *tty)
 {
 	const struct n_tty_data *ldata = tty->disc_data;
-	size_t head = ldata->icanon ? ldata->canon_head : ldata->commit_head;
+	bool canon = ldata->icanon && !L_EXTPROC(tty);
+	size_t head = canon ? ldata->canon_head : ldata->commit_head;
 
 	return head - ldata->read_tail;
 }
@@ -241,7 +242,8 @@ static void n_tty_check_throttle(struct tty_struct *tty)
 	 * mode.  We don't want to throttle the driver if we're in
 	 * canonical mode and don't have a newline yet!
 	 */
-	if (ldata->icanon && ldata->canon_head == ldata->read_tail)
+	if (ldata->icanon && !L_EXTPROC(tty) &&
+	    ldata->canon_head == ldata->read_tail)
 		return;
 
 	do {
@@ -1699,7 +1701,8 @@ n_tty_receive_buf_common(struct tty_struct *tty, const u8 *cp, const u8 *fp,
 			room = DIV_ROUND_UP(room, 3);
 		room--;
 		if (room <= 0) {
-			overflow = ldata->icanon && ldata->canon_head == tail;
+			overflow = ldata->icanon && !L_EXTPROC(tty) &&
+				   ldata->canon_head == tail;
 			if (overflow && room < 0)
 				ldata->read_head--;
 			room = overflow;
