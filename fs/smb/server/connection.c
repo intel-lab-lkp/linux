@@ -320,6 +320,7 @@ struct ksmbd_conn *ksmbd_conn_alloc(void)
 
 	init_waitqueue_head(&conn->req_running_q);
 	init_waitqueue_head(&conn->r_count_q);
+	init_waitqueue_head(&conn->ipc_wait_q);
 	INIT_LIST_HEAD(&conn->requests);
 	INIT_LIST_HEAD(&conn->async_requests);
 	INIT_LIST_HEAD(&conn->preauth_sess_table);
@@ -478,8 +479,12 @@ void ksmbd_all_conn_set_status(struct ksmbd_session *sess, u32 status)
 		if (ksmbd_session_is_bound_to_conn(sess, conn)) {
 			spin_lock(&conn->request_lock);
 			if (!ksmbd_conn_exiting(conn) &&
-			    !ksmbd_conn_releasing(conn))
-				WRITE_ONCE(conn->status, status);
+			    !ksmbd_conn_releasing(conn)) {
+				if (status == KSMBD_SESS_NEED_RECONNECT)
+					ksmbd_conn_set_need_reconnect(conn);
+				else
+					WRITE_ONCE(conn->status, status);
+			}
 			spin_unlock(&conn->request_lock);
 		}
 	}
