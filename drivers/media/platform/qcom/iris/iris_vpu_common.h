@@ -33,6 +33,8 @@ struct vpu_ops {
 	int (*prepare_pc)(struct iris_core *core);
 	void (*start_cpu_no_tz)(struct iris_core *core, size_t fw_size);
 	void (*stop_cpu_no_tz)(struct iris_core *core);
+	int (*check_core_load)(struct iris_inst *inst, bool mbpf);
+	u64 (*get_required_freq)(struct iris_inst *inst);
 };
 
 int iris_vpu_boot_firmware(struct iris_core *core);
