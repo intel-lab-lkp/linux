@@ -1214,17 +1214,21 @@ int power_supply_vbat2ri(struct power_supply_battery_info *info,
 			return info->factory_internal_resistance_uohm;
 	}
 
-	/* Break loop at table_len - 1 because that is the highest index */
-	for (i = 0; i < table_len - 1; i++)
+	for (i = 0; i < table_len; i++)
 		if (vbat_uv > vbat2ri[i].vbat_uv)
 			break;
 
 	/* The library function will deal with high == low */
-	if ((i == 0) || (i == (table_len - 1)))
-		high = i;
-	else
+	if (i == 0) {
+		low = 0;
+		high = 0;
+	} else if (i == table_len) {
+		low = table_len - 1;
+		high = table_len - 1;
+	} else {
+		low = i;
 		high = i - 1;
-	low = i;
+	}
 
 	return fixp_linear_interpolate(vbat2ri[low].vbat_uv,
 				       vbat2ri[low].ri_uohm,
