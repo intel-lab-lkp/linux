@@ -36,6 +36,12 @@ config HWMON_DEBUG_CHIP
 	  a problem with I2C support and want to see more of what is going
 	  on.
 
+
+config HWMON_DEMOCONSUMER
+	tristate  "Hardware Monitoring demo consumer"
+	help
+	  Demo consumer
+
 comment "Native drivers"
 
 config SENSORS_ABITUGURU
