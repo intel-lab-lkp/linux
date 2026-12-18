@@ -222,7 +222,8 @@ static void cs5535audio_clear_dma_packets(struct cs5535audio *cs5535au,
 					  struct cs5535audio_dma *dma,
 					  struct snd_pcm_substream *substream)
 {
-	snd_dma_free_pages(&dma->desc_buf);
+	if (dma->desc_buf.area)
+		snd_dma_free_pages(&dma->desc_buf);
 	dma->desc_buf.area = NULL;
 	dma->substream = NULL;
 }
