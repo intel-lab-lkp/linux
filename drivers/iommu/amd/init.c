@@ -987,6 +987,18 @@ static bool iommu_ga_log_enable(struct amd_iommu *iommu)
 	writel(0x00, iommu->mmio_base + MMIO_GA_HEAD_OFFSET);
 	writel(0x00, iommu->mmio_base + MMIO_GA_TAIL_OFFSET);
 
+	/*
+	 * Toggling GALogEn clears neither GAInt nor GALOverflow. A stale
+	 * GAInt suppresses the 0->1 edge for the first log entry; a stale
+	 * GALOverflow stops log writes and its own 0->1 transition does
+	 * not raise an MSI. No interrupt is in flight at enable time, so
+	 * the restart path would never run and the log would stay silent.
+	 * The log is disabled here, so W1C both bits, matching the
+	 * clear-before-enable step of the restart flow. Runtime overflow
+	 * recovery still goes through the restart path.
+	 */
+	writel(MMIO_STATUS_GALOG_INT_MASK | MMIO_STATUS_GALOG_OVERFLOW_MASK,
+	       iommu->mmio_base + MMIO_STATUS_OFFSET);
 
 	iommu_feature_enable(iommu, CONTROL_GAINT_EN);
 	iommu_feature_enable(iommu, CONTROL_GALOG_EN);
@@ -3120,6 +3132,18 @@ static void enable_iommus_vapic(void)
 
 		if (WARN_ON(i >= MMIO_STATUS_TIMEOUT))
 			return;
+
+		/*
+		 * Clear stale GAInt and GALOverflow left by the previous
+		 * kernel: GALogEn transitions clear neither. A stale GAInt
+		 * masks the first 0->1 edge; a sticky GALOverflow stops log
+		 * writes without an MSI, and with the log halted no restart
+		 * can ever run. This W1C matches the clear-before-enable
+		 * step of the restart flow.
+		 */
+		writel(MMIO_STATUS_GALOG_INT_MASK |
+		       MMIO_STATUS_GALOG_OVERFLOW_MASK,
+		       iommu->mmio_base + MMIO_STATUS_OFFSET);
 	}
 
 	if (!AMD_IOMMU_GUEST_IR_VAPIC(amd_iommu_guest_ir))
