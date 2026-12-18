@@ -1231,19 +1231,142 @@ static int splice_pipe_to_pipe(struct pipe_inode_info *ipipe,
 			       struct pipe_inode_info *opipe,
 			       size_t len, unsigned int flags);
 
-ssize_t splice_file_to_pipe(struct file *in,
-			    struct pipe_inode_info *opipe,
-			    loff_t *offset,
-			    size_t len, unsigned int flags)
+#ifdef CONFIG_NET
+/*
+ * A socket whose protocol has its own ->splice_read() hands out the fragments
+ * of its packets and not pages.
+ */
+static bool splice_reads_fragments(struct file *in)
 {
+	struct socket *sock = sock_from_file(in);
+
+	return sock && READ_ONCE(sock->ops)->splice_read;
+}
+#else
+static bool splice_reads_fragments(struct file *in)
+{
+	return false;
+}
+#endif
+
+/*
+ * Returns how many buffers a read of @len bytes from @in can fill. That's one
+ * per page it touches, one more if it doesn't start at a page, and one for the
+ * header of a /dev/fuse request. Fragments get all the space like they did with
+ * the pipe locked.
+ */
+static unsigned int splice_read_slots(struct file *in, size_t len)
+{
+	if (splice_reads_fragments(in))
+		return UINT_MAX;
+
+	/* do_splice_read() doesn't read more than this at a time. */
+	len = min_t(size_t, len, MAX_RW_COUNT);
+	return DIV_ROUND_UP(len + PAGE_SIZE - 1, PAGE_SIZE) + 1;
+}
+
+/*
+ * Let one read put up to @nr_slots buffers into the private pipe. That's a
+ * reservation so it is up to PIPE_HOLD_BUFS. The ring only grows. If it can't
+ * grow we don't read with less as /dev/fuse would fail a request that it has
+ * taken off its queue.
+ */
+static int splice_private_pipe_size(struct pipe_inode_info *pipe,
+				    unsigned int nr_slots)
+{
+	if (nr_slots > pipe->ring_size) {
+		unsigned int size = roundup_pow_of_two(nr_slots);
+		struct pipe_buffer *bufs;
+
+		bufs = kzalloc_objs(*bufs, size, GFP_KERNEL_ACCOUNT | __GFP_NOWARN);
+		if (!bufs)
+			return -ENOMEM;
+		kfree(pipe->bufs);
+		pipe->bufs = bufs;
+		pipe->ring_size = size;
+	}
+	pipe->max_usage = nr_slots;
+	return 0;
+}
+
+/*
+ * Move the buffers of the private pipe to @opipe, which is locked and has
+ * slots reserved for them.
+ */
+static unsigned int splice_private_to_pipe(struct pipe_inode_info *pipe,
+					   struct pipe_inode_info *opipe)
+{
+	unsigned int head = opipe->head, tail = pipe->tail;
+	unsigned int nr = pipe_buf_usage(pipe), i;
+
+	if (WARN_ON_ONCE(pipe_occupancy(head + nr, opipe->tail) >
+			 opipe->max_usage))
+		return 0;
+
+	for (i = 0; i < nr; i++) {
+		struct pipe_buffer *buf = pipe_buf(pipe, tail + i);
+
+		*pipe_buf(opipe, head + i) = *buf;
+		buf->ops = NULL;
+	}
+	pipe->tail = tail + nr;
+	opipe->head = head + nr;
+	return nr;
+}
+
+/*
+ * Fill @opipe from @in, which isn't a pipe. We reserve slots, read into the
+ * private pipe of the task without the pipe lock and move what was read.
+ */
+ssize_t splice_file_to_pipe(struct file *in, struct pipe_inode_info *opipe,
+			    loff_t *offset, size_t len, unsigned int flags)
+{
+	struct pipe_inode_info *pipe;
+	unsigned int reserved, max_usage, nr;
 	ssize_t ret;
+
+	pipe = splice_private_pipe();
+	if (unlikely(!pipe))
+		return -ENOMEM;
+	if (WARN_ON_ONCE(!pipe_is_empty(pipe)))
+		return -EINVAL;
 
 	pipe_lock(opipe);
 	ret = wait_for_space(opipe, flags);
-	if (!ret)
-		ret = do_splice_read(in, offset, opipe, len, flags);
+	if (ret) {
+		pipe_unlock(opipe);
+		return ret;
+	}
+	reserved = pipe_reserve(opipe, splice_read_slots(in, len));
 	pipe_unlock(opipe);
-	if (ret > 0)
+
+	max_usage = pipe->max_usage;
+	ret = splice_private_pipe_size(pipe, reserved);
+	if (!ret)
+		ret = do_splice_read(in, offset, pipe, len, flags);
+	pipe->max_usage = max_usage;
+
+	/*
+	 * Give the slots back and put in what was read no matter what happened.
+	 */
+	pipe_lock(opipe);
+	pipe_unreserve(opipe, reserved);
+	nr = splice_private_to_pipe(pipe, opipe);
+	/*
+	 * It came up short because the space ran out, even if a slot was left
+	 * for other tasks.
+	 */
+	if (nr == reserved && ret > 0 && (size_t)ret < len)
+		pipe_set_nospace(opipe);
+	pipe_end_reserve(opipe);
+	pipe_unlock(opipe);
+
+	/* Nothing stays behind unless the reservation didn't hold. */
+	if (unlikely(!pipe_is_empty(pipe)))
+		splice_private_pipe_reset(pipe);
+	pipe->tail = pipe->head = 0;
+
+	if (nr)
 		wakeup_pipe_readers(opipe);
 	return ret;
 }
