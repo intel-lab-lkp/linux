@@ -693,6 +693,39 @@ int intel_guc_wait_for_idle(struct intel_guc *guc, long timeout)
 static int guc_context_policy_init_v70(struct intel_context *ce, bool loop);
 static int try_context_registration(struct intel_context *ce, bool loop);
 
+/*
+ * Complete, in order, the requests of ce after its last complete one. They are
+ * on the list of parent, which is ce itself unless ce is a child.
+ */
+static void __guc_cancel_new_requests(struct intel_context *parent,
+				      struct intel_context *ce)
+{
+	struct i915_request *rq;
+
+	list_for_each_entry_reverse(rq, &parent->guc_state.requests, sched.link)
+		if (rq->context == ce && __i915_request_is_complete(rq))
+			break;
+
+	list_for_each_entry_continue(rq, &parent->guc_state.requests, sched.link)
+		if (rq->context == ce)
+			i915_request_put(i915_request_mark_eio(rq));
+}
+
+/*
+ * Walk each context of a parallel context on its own: a complete parent
+ * request doesn't mean that its children's are complete.
+ */
+static void guc_cancel_new_requests(struct intel_context *ce)
+{
+	struct intel_context *child;
+
+	lockdep_assert_held(&ce->guc_state.lock);
+
+	for_each_child(ce, child)
+		__guc_cancel_new_requests(ce, child);
+	__guc_cancel_new_requests(ce, ce);
+}
+
 static int __guc_add_request(struct intel_guc *guc, struct i915_request *rq)
 {
 	int err = 0;
@@ -709,7 +742,16 @@ static int __guc_add_request(struct intel_guc *guc, struct i915_request *rq)
 	 * request resubmitted after the context was banned.
 	 */
 	if (unlikely(!intel_context_is_schedulable(ce))) {
-		i915_request_put(i915_request_mark_eio(rq));
+		/*
+		 * rq and the requests merged before it are on
+		 * ce->guc_state.requests. If the context is off the HW, complete
+		 * them here; otherwise the schedule disable done handler will.
+		 */
+		spin_lock(&ce->guc_state.lock);
+		if (!context_enabled(ce) && !context_pending_disable(ce))
+			guc_cancel_new_requests(ce);
+		spin_unlock(&ce->guc_state.lock);
+
 		intel_engine_signal_breadcrumbs(ce->engine);
 		return 0;
 	}
