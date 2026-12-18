@@ -2124,7 +2124,8 @@ xfs_remount_rw(
 
 static int
 xfs_remount_ro(
-	struct xfs_mount	*mp)
+	struct xfs_mount	*mp,
+	bool			force)
 {
 	struct xfs_icwalk	icw = {
 		.icw_flags	= XFS_ICWALK_FLAG_SYNC,
@@ -2136,7 +2137,7 @@ xfs_remount_ro(
 	 * one the flush itself caused, but going read-only still has to work.
 	 */
 	error = sync_filesystem(mp->m_super);
-	if (error && !xfs_is_shutdown(mp))
+	if (error && !force && !xfs_is_shutdown(mp))
 		return error;
 
 	/*
@@ -2151,15 +2152,25 @@ xfs_remount_ro(
 	 * cleanups during reclaim on a read-only mount.  We must process every
 	 * cached inode, so this requires a synchronous cache scan.
 	 */
-	error = xfs_blockgc_free_space(mp, &icw);
-	if (error && !xfs_is_shutdown(mp)) {
-		xfs_force_shutdown(mp, SHUTDOWN_CORRUPT_INCORE);
-		return error;
+	if (!error) {
+		error = xfs_blockgc_free_space(mp, &icw);
+		if (error && !force && !xfs_is_shutdown(mp)) {
+			xfs_blockgc_start(mp);
+			return error;
+		}
 	}
 
 	/*
-	 * Stop the inodegc background worker.  xfs_fs_reconfigure already
-	 * flushed all pending inodegc work when it sync'd the filesystem.
+	 * The VFS sets SB_RDONLY even if a forced remount fails.  Shut down
+	 * the filesystem if we couldn't sync it or finish the cleanup.
+	 */
+	if (error && !xfs_is_shutdown(mp)) {
+		xfs_warn(mp, "Error %d during forced read-only remount", error);
+		xfs_force_shutdown(mp, SHUTDOWN_FORCE_UMOUNT);
+	}
+
+	/*
+	 * Drain pending inactivations and stop the inodegc workers.
 	 * The VFS holds s_umount, so we know that inodes cannot enter
 	 * xfs_fs_destroy_inode during a remount operation.  In readonly mode
 	 * we send inodes straight to reclaim, so no inodes will be queued.
@@ -2260,7 +2271,7 @@ xfs_fs_reconfigure(
 
 	/* rw -> ro */
 	if (!xfs_is_readonly(mp) && (flags & SB_RDONLY)) {
-		error = xfs_remount_ro(mp);
+		error = xfs_remount_ro(mp, flags & SB_FORCE);
 		if (error)
 			return error;
 	}
