@@ -184,9 +184,8 @@ static void vgic_v5_mmio_write_irs_misc(struct kvm_vcpu *vcpu, gpa_t addr,
 
 			WRITE_ONCE(vgic->enabled, !!(val & GICV5_IRS_CR0_IRSEN));
 
-			/* Reload other vCPUs on an edge */
 			if (was_enabled != !!(val & GICV5_IRS_CR0_IRSEN))
-				kvm_make_all_cpus_request(vcpu->kvm, KVM_REQ_RELOAD_GIC);
+				__vgic_reload(vcpu->kvm);
 		}
 		return;
 	case GICV5_IRS_CR1:
