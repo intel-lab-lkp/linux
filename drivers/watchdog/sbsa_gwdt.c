@@ -426,6 +426,13 @@ static int sbsa_gwdt_probe(struct platform_device *pdev)
 	}
 
 	watchdog_stop_on_reboot(wdd);
+	/*
+	 * The hardware is stopped across system sleep, see sbsa_gwdt_suspend().
+	 * Stop the keepalive worker of the core as well: it has nothing to
+	 * refresh, and its timer can end the sleep on systems where a pending
+	 * timer is a wake source.
+	 */
+	watchdog_stop_ping_on_suspend(wdd);
 	ret = devm_watchdog_register_device(dev, wdd);
 	if (ret) {
 		if (early_action)
