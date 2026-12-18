@@ -4327,8 +4327,13 @@ setup_notify_fhandle(struct dentry *dentry, struct nfs4_delegation *dp,
 	struct fid *fid;
 	bool ret = false;
 
-	/* An admin revoke can drop the delegation's export during encoding. */
+	/*
+	 * Revocation can drop the delegation's export during encoding. The
+	 * export's flags determine the format of the filehandle.
+	 */
 	exp = nfs4_stid_get_export(&dp->dl_stid);
+	if (!exp)
+		return false;
 
 	fsid_len = key_len(fi->fi_fhandle.fh_fsid_type);
 	fhp->fh_size = 4 + fsid_len;

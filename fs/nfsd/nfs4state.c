@@ -1693,6 +1693,7 @@ static void destroy_delegation(struct nfs4_delegation *dp, bool may_wait)
 static void revoke_delegation(struct nfs4_delegation *dp)
 {
 	struct nfs4_client *clp = dp->dl_stid.sc_client;
+	struct svc_export *exp;
 
 	WARN_ON(!list_empty(&dp->dl_recall_lru));
 	WARN_ON_ONCE(dp->dl_stid.sc_client->cl_minorversion > 0 &&
@@ -1722,8 +1723,13 @@ static void revoke_delegation(struct nfs4_delegation *dp)
 	list_add(&dp->dl_recall_lru, &clp->cl_revoked);
 	dp->dl_stid.sc_status |= SC_STATUS_FREEABLE;
 out:
+	/* Remaining references to @dp would pin the export's vfsmount. */
+	exp = dp->dl_stid.sc_export;
+	dp->dl_stid.sc_export = NULL;
 	spin_unlock(&clp->cl_lock);
 	destroy_unhashed_deleg(dp);
+	if (exp)
+		exp_put(exp);
 }
 
 /*
@@ -2160,10 +2166,9 @@ static void revoke_one_stid(struct nfsd_net *nn, struct nfs4_client *clp,
 		if (!unhash_delegation_locked(dp, SC_STATUS_ADMIN_REVOKED))
 			dp = NULL;
 		spin_unlock(&nn->deleg_lock);
-		if (dp) {
+		if (dp)
 			revoke_delegation(dp);
-			drop_stid_export(clp, stid);
-		} else
+		else
 			nfs4_put_stid(stid);
 		break;
 	case SC_TYPE_LAYOUT:
