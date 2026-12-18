@@ -276,7 +276,7 @@ static int hwmon_thermal_register_sensors(struct device *dev)
 	if (!IS_ENABLED(CONFIG_THERMAL_OF))
 		return 0;
 
-	for (i = 1; info[i]; i++) {
+	for (i = 0; info[i]; i++) {
 		int j;
 
 		if (info[i]->type != hwmon_temp)
@@ -313,6 +313,22 @@ static void hwmon_thermal_notify(struct device *dev, int index)
 						   THERMAL_EVENT_UNSPECIFIED);
 		}
 	}
+}
+
+static bool hwmon_has_chip_config(const struct hwmon_chip_info *chip, u32 flag)
+{
+	int i, j;
+
+	for (i = 0; chip->info[i]; i++) {
+		if (chip->info[i]->type != hwmon_chip)
+			continue;
+		for (j = 0; chip->info[i]->config[j]; j++) {
+			if (chip->info[i]->config[j] & flag)
+				return true;
+		}
+	}
+
+	return false;
 }
 
 static int hwmon_attr_base(enum hwmon_sensor_types type)
@@ -1011,11 +1027,9 @@ __hwmon_device_register(struct device *dev, const char *name, void *drvdata,
 
 	INIT_LIST_HEAD(&hwdev->tzdata);
 
-	if (hdev->of_node && chip && chip->ops->read &&
-	    chip->info[0]->type == hwmon_chip) {
-		u32 config = chip->info[0]->config[0];
-
-		if (config & HWMON_C_REGISTER_TZ) {
+	if (chip) {
+		if (hdev->of_node && chip->ops->read &&
+		    hwmon_has_chip_config(chip, HWMON_C_REGISTER_TZ)) {
 			err = hwmon_thermal_register_sensors(hdev);
 			if (err) {
 				device_unregister(hdev);
@@ -1026,7 +1040,7 @@ __hwmon_device_register(struct device *dev, const char *name, void *drvdata,
 				goto ida_remove;
 			}
 		}
-		if (config & HWMON_C_PEC) {
+		if (hwmon_has_chip_config(chip, HWMON_C_PEC)) {
 			err = hwmon_pec_register(hdev);
 			if (err) {
 				device_unregister(hdev);
