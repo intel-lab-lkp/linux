@@ -492,17 +492,10 @@ static void fotg210_clear_epnstall(struct fotg210_ep *ep)
 	iowrite32(value, reg);
 }
 
-static int fotg210_set_halt_and_wedge(struct usb_ep *_ep, int value, int wedge)
+static void __fotg210_set_halt_and_wedge(struct fotg210_ep *ep, int value,
+					 int wedge)
 {
-	struct fotg210_ep *ep;
-	struct fotg210_udc *fotg210;
-	unsigned long flags;
-
-	ep = container_of(_ep, struct fotg210_ep, ep);
-
-	fotg210 = ep->fotg210;
-
-	spin_lock_irqsave(&ep->fotg210->lock, flags);
+	struct fotg210_udc *fotg210 = ep->fotg210;
 
 	if (value) {
 		fotg210_set_epnstall(ep);
@@ -517,7 +510,15 @@ static int fotg210_set_halt_and_wedge(struct usb_ep *_ep, int value, int wedge)
 		if (!list_empty(&ep->queue))
 			fotg210_enable_fifo_int(ep);
 	}
+}
 
+static int fotg210_set_halt_and_wedge(struct usb_ep *_ep, int value, int wedge)
+{
+	struct fotg210_ep *ep = container_of(_ep, struct fotg210_ep, ep);
+	unsigned long flags;
+
+	spin_lock_irqsave(&ep->fotg210->lock, flags);
+	__fotg210_set_halt_and_wedge(ep, value, wedge);
 	spin_unlock_irqrestore(&ep->fotg210->lock, flags);
 	return 0;
 }
@@ -704,7 +705,7 @@ static void fotg210_clear_feature(struct fotg210_udc *fotg210,
 				break;
 			}
 			if (ep->stall)
-				fotg210_set_halt_and_wedge(&ep->ep, 0, 0);
+				__fotg210_set_halt_and_wedge(ep, 0, 0);
 		}
 		fotg210_set_cxdone(fotg210);
 		break;
