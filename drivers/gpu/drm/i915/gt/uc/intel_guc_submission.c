@@ -5574,6 +5574,11 @@ void intel_guc_submission_print_context_info(struct intel_guc *guc,
 	xa_for_each(&guc->context_lookup, index, ce) {
 		GEM_BUG_ON(intel_context_is_child(ce));
 
+		if (!kref_get_unless_zero(&ce->ref))
+			continue;
+
+		xa_unlock(&guc->context_lookup);
+
 		guc_log_context(p, ce);
 		guc_log_context_priority(p, ce);
 
@@ -5606,6 +5611,9 @@ void intel_guc_submission_print_context_info(struct intel_guc *guc,
 			for_each_child(ce, child)
 				guc_log_context(p, child);
 		}
+
+		intel_context_put(ce);
+		xa_lock(&guc->context_lookup);
 	}
 	xa_unlock_irqrestore(&guc->context_lookup, flags);
 }
