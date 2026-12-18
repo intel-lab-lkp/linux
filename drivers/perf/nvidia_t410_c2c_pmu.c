@@ -287,25 +287,25 @@ static int nv_c2c_pmu_event_init(struct perf_event *event)
 /*
  * Read 64-bit register as a pair of 32-bit registers using hi-lo-hi sequence.
  */
-static u64 read_reg64_hilohi(const void __iomem *addr, u32 max_poll_count)
+static int read_reg64_hilohi(const void __iomem *addr, u32 max_poll_count,
+			     u64 *val)
 {
 	u32 val_lo, val_hi;
-	u64 val;
 
 	/* Use high-low-high sequence to avoid tearing */
 	do {
 		if (max_poll_count-- == 0) {
 			pr_err("NV C2C PMU: timeout hi-low-high sequence\n");
-			return 0;
+			return -EIO;
 		}
 
 		val_hi = readl(addr + 4);
 		val_lo = readl(addr);
 	} while (val_hi != readl(addr + 4));
 
-	val = (((u64)val_hi << 32) | val_lo);
+	*val = (((u64)val_hi << 32) | val_lo);
 
-	return val;
+	return 0;
 }
 
 static void nv_c2c_pmu_check_status(struct nv_c2c_pmu *c2c_pmu, u32 instance)
@@ -333,13 +333,14 @@ static u32 nv_c2c_ctr_offset[C2C_NUM_EVENTS] = {
 	[C2C_EVENT_OUT_WR_REQ] = C2C_OUT_WR_REQ_CNTR,
 };
 
-static u64 nv_c2c_pmu_read_counter(struct perf_event *event)
+static int nv_c2c_pmu_read_counter(struct perf_event *event, u64 *count)
 {
 	u32 ctr_id, ctr_offset, filter_mask, filter_idx, inst_idx;
 	unsigned long *inst_mask;
 	DECLARE_BITMAP(filter_bitmap, C2C_NR_PEER_MAX);
 	struct nv_c2c_pmu *c2c_pmu = to_c2c_pmu(event->pmu);
-	u64 val = 0;
+	u64 val = 0, tmp;
+	int ret;
 
 	filter_mask = get_filter_mask(event);
 	bitmap_from_arr32(filter_bitmap, &filter_mask, c2c_pmu->nr_peer);
@@ -360,28 +361,36 @@ static u64 nv_c2c_pmu_read_counter(struct perf_event *event)
 			if (ctr_id == C2C_EVENT_CYCLES)
 				return read_reg64_hilohi(
 					c2c_pmu->base[inst_idx] + ctr_offset,
-					HILOHI_MAX_POLL);
+					HILOHI_MAX_POLL, count);
 
 			/*
 			 * For other events, sum up the counts from all instances.
 			 */
-			val += read_reg64_hilohi(
+			ret = read_reg64_hilohi(
 				c2c_pmu->base[inst_idx] + ctr_offset,
-				HILOHI_MAX_POLL);
+				HILOHI_MAX_POLL, &tmp);
+			if (ret)
+				return ret;
+
+			val += tmp;
 		}
 	}
 
-	return val;
+	*count = val;
+	return 0;
 }
 
 static void nv_c2c_pmu_event_update(struct perf_event *event)
 {
 	struct hw_perf_event *hwc = &event->hw;
 	u64 prev, now;
+	int ret;
 
 	do {
 		prev = local64_read(&hwc->prev_count);
-		now = nv_c2c_pmu_read_counter(event);
+		ret = nv_c2c_pmu_read_counter(event, &now);
+		if (ret)
+			return;
 	} while (local64_cmpxchg(&hwc->prev_count, prev, now) != prev);
 
 	local64_add(now - prev, &event->count);
