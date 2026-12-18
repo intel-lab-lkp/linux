@@ -118,6 +118,7 @@ static void smc_rx_pipe_buf_release(struct pipe_inode_info *pipe,
 	struct smc_connection *conn = &priv->smc->conn;
 	struct smc_sock *smc = priv->smc;
 	struct sock *sk = &smc->sk;
+	bool wake;
 
 	lock_sock(sk);
 	if (conn->freed) {
@@ -125,8 +126,14 @@ static void smc_rx_pipe_buf_release(struct pipe_inode_info *pipe,
 		goto out;
 	}
 	smc_rx_update_cons(smc, priv->len);
+	/*
+	 * smc_rx_recvmsg() adds splice_pending to the cursor to find where the
+	 * next splice starts so the two have to change under the same lock
+	 * hold.
+	 */
+	wake = atomic_sub_and_test(priv->len, &conn->splice_pending);
 	release_sock(sk);
-	if (atomic_sub_and_test(priv->len, &conn->splice_pending))
+	if (wake)
 		smc_rx_wake_up(sk);
 out:
 	kfree(priv);
