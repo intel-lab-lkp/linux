@@ -440,8 +440,9 @@ impl CmdqInner<'_> {
                     );
                     return Ok(None);
                 }
-                // Regular event, pass to handler.
+                // Regular event, log (if unknown) and pass to handler.
                 None => {
+                    gmc_message.log(dev);
                     on_event(&gmc_message)?;
                     return Ok(None);
                 }
