@@ -765,6 +765,8 @@ checkresult:
 		seq_puts(m, "Unavailable\n");
 	else if (rr.err == -ENOENT)
 		seq_puts(m, "Unassigned\n");
+	else if (rr.err)
+		ret = rr.err;
 	else if (evt->is_floating_point)
 		print_event_value(m, evt->binary_bits, rr.val);
 	else
