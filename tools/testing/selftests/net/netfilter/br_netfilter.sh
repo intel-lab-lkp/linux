@@ -12,6 +12,7 @@
 source lib.sh
 
 checktool "nft --version" "run test without nft tool"
+checktool "bridge -Version" "run test without bridge tool"
 
 read t < /proc/sys/kernel/tainted
 if [ "$t" -ne 0 ];then
@@ -33,9 +34,10 @@ do_ping()
 {
 	fromns="$1"
 	dstip="$2"
+	shift 2
 
-	if ! ip netns exec "$fromns" ping -c 1 -q "$dstip" > /dev/null; then
-		echo "ERROR: ping from $fromns to $dstip"
+	if ! ip netns exec "$fromns" ping -c 1 -q "$@" "$dstip" > /dev/null; then
+		echo "ERROR: ping${@:+ $@} from $fromns to $dstip"
 		ip netns exec "$ns0" nft list ruleset
 		ret=1
 	fi
@@ -162,6 +164,65 @@ bcast_ping "$ns3" 10.23.0.255
 
 # same, this time via veth4:macvlan4.
 bcast_ping "$ns4" 10.23.0.255
+
+# test vlan filtering
+# veth1 -> trunk
+# veth2 -> pvid 2
+ip -net "$ns1" addr del 10.0.0.11/24 dev eth0
+for proto in 802.1Q 802.1ad; do
+	echo "Testing VLAN filtering with $proto"
+
+	# tear down interfaces, switching VLAN proto is not supported
+	ip -net "$ns0" link del br0
+
+	ip -net "$ns0" link add br0 type bridge \
+		stp_state 0 forward_delay 0 \
+		nf_call_iptables 1 nf_call_ip6tables 1 nf_call_arptables 1 \
+		vlan_filtering 1 vlan_protocol $proto
+	for i in $(seq 1 3); do
+	  ip -net "$ns0" link set "veth$i" master br0
+	done
+	ip -net "$ns0" link set br0 up
+	ip -net "$ns0" addr add 10.0.0.1/24 dev br0
+	bridge -net "$ns0" vlan add dev veth1 vid 2
+	bridge -net "$ns0" vlan del dev veth2 vid 1
+	bridge -net "$ns0" vlan add dev veth2 vid 2 pvid untagged
+
+	ip -net "$ns1" link add link eth0 name eth0.2 \
+		type vlan id 2 proto $proto
+	ip -net "$ns1" link set eth0.2 up
+	ip -net "$ns1" addr add 10.0.0.11/24 dev eth0.2
+
+	do_ping "$ns2" 10.0.0.11
+	do_ping "$ns1" 10.0.0.12
+	# make sure defrag'n'refrag work
+	do_ping "$ns2" 10.0.0.11 -s 1477 -M dont
+	do_ping "$ns1" 10.0.0.12 -s 1477 -M dont
+
+	ip -net "$ns1" link del eth0.2
+done
+
+echo "Testing 802.1ad bridge to leave 802.1Q frames alone"
+ip -net "$ns1" link add link eth0 name eth0.2 \
+	type vlan id 2 proto 802.1Q
+ip -net "$ns1" link set eth0.2 up
+ip -net "$ns1" addr add 10.0.0.11/24 dev eth0.2
+
+bridge -net "$ns0" vlan del dev veth2 vid 2
+bridge -net "$ns0" vlan add dev veth2 vid 1 pvid untagged
+bridge -net "$ns0" vlan add dev veth2 vid 2
+
+ip -net "$ns2" addr del 10.0.0.12/24 dev eth0
+ip -net "$ns2" link add link eth0 name eth0.2 \
+	type vlan id 2 proto 802.1Q
+ip -net "$ns2" link set eth0.2 up
+ip -net "$ns2" addr add 10.0.0.12/24 dev eth0.2
+
+do_ping "$ns2" 10.0.0.11
+do_ping "$ns1" 10.0.0.12
+# make sure defrag'n'refrag work
+do_ping "$ns2" 10.0.0.11 -s 1477 -M dont
+do_ping "$ns1" 10.0.0.12 -s 1477 -M dont
 
 read t < /proc/sys/kernel/tainted
 if [ "$t" -eq 0 ];then
