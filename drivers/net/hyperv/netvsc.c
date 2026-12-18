@@ -112,6 +112,25 @@ void netvsc_drop_channels(struct netvsc_device *nvdev, u32 num_chn)
 	nvdev->num_chn = num_chn;
 }
 
+/**
+ * netvsc_subchan_opened - check whether a sub channel of a device opened
+ * @nvdev: the netvsc device
+ *
+ * Return: true if netvsc_sc_open() opened one of the sub channels below
+ * @nvdev->num_chn.
+ */
+bool netvsc_subchan_opened(const struct netvsc_device *nvdev)
+{
+	u32 i;
+
+	for (i = 1; i < nvdev->num_chn; i++) {
+		if (nvdev->chan_table[i].opened)
+			return true;
+	}
+
+	return false;
+}
+
 /* Worker to setup sub channels on initial setup
  * Initial hotplug event occurs in softirq context
  * and can't wait for channels.
@@ -121,7 +140,6 @@ static void netvsc_subchan_work(struct work_struct *w)
 	struct netvsc_device *nvdev =
 		container_of(w, struct netvsc_device, subchan_work);
 	struct rndis_device *rdev;
-	int ret;
 
 	/* Avoid deadlock with device removal already under RTNL */
 	if (!rtnl_trylock()) {
@@ -130,16 +148,8 @@ static void netvsc_subchan_work(struct work_struct *w)
 	}
 
 	rdev = nvdev->extension;
-	if (rdev) {
-		ret = rndis_set_subchannel(rdev->ndev, nvdev, NULL);
-		if (ret == 0) {
-			netif_device_attach(rdev->ndev);
-		} else {
-			/* fallback to only primary channel */
-			netvsc_drop_channels(nvdev, 1);
-			nvdev->max_chn = 1;
-		}
-	}
+	if (rdev)
+		netvsc_subchan_setup(rdev->ndev, nvdev);
 
 	rtnl_unlock();
 }

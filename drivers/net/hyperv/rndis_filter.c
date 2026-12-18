@@ -1272,6 +1272,8 @@ static void netvsc_sc_open(struct vmbus_channel *new_sc)
 		netif_queue_set_napi(ndev, chn_index, NETDEV_QUEUE_TYPE_RX,
 				     NULL);
 		napi_disable(&nvchan->napi);
+	} else {
+		nvchan->opened = true;
 	}
 
 	if (atomic_inc_return(&nvscdev->open_chn) == nvscdev->num_chn)
@@ -1290,7 +1292,7 @@ int rndis_set_subchannel(struct net_device *ndev,
 	struct net_device_context *ndev_ctx = netdev_priv(ndev);
 	struct hv_device *hv_dev = ndev_ctx->device_ctx;
 	struct rndis_device *rdev = nvdev->extension;
-	u32 num_subchn;
+	u32 num_subchn, opened = 0;
 	int i, ret;
 
 	ASSERT_RTNL();
@@ -1329,6 +1331,34 @@ int rndis_set_subchannel(struct net_device *ndev,
 	/* wait for all sub channels to open */
 	wait_event(nvdev->subchan_open,
 		   atomic_read(&nvdev->open_chn) == nvdev->num_chn);
+
+	/* Pairs with atomic_inc_return() in netvsc_sc_open() */
+	smp_rmb();
+
+	/*
+	 * open_chn also counts the sub channels that failed to open. They
+	 * have no ring buffer and a disabled NAPI, so fall back to one queue:
+	 * disable the NAPI of those that opened, and let the caller close them.
+	 */
+	for (i = 1; i < nvdev->num_chn; i++) {
+		if (nvdev->chan_table[i].opened)
+			opened++;
+	}
+	if (opened != nvdev->num_chn - 1) {
+		netdev_warn(ndev, "%u of %u sub channels opened, using one queue\n",
+			    opened, nvdev->num_chn - 1);
+		for (i = 1; i < nvdev->num_chn; i++) {
+			if (!nvdev->chan_table[i].opened)
+				continue;
+
+			netif_queue_set_napi(ndev, i, NETDEV_QUEUE_TYPE_TX,
+					     NULL);
+			netif_queue_set_napi(ndev, i, NETDEV_QUEUE_TYPE_RX,
+					     NULL);
+			napi_disable(&nvdev->chan_table[i].napi);
+		}
+		return -EIO;
+	}
 
 	for (i = 0; i < VRSS_SEND_TAB_SIZE; i++)
 		ndev_ctx->tx_table[i] = i % nvdev->num_chn;

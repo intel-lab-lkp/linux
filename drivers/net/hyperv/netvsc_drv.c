@@ -976,16 +976,12 @@ static void netvsc_devinfo_put(struct netvsc_device_info *dev_info)
 	kfree(dev_info);
 }
 
-static int netvsc_detach(struct net_device *ndev,
-			 struct netvsc_device *nvdev)
+static int __netvsc_detach(struct net_device *ndev,
+			   struct netvsc_device *nvdev)
 {
 	struct net_device_context *ndev_ctx = netdev_priv(ndev);
 	struct hv_device *hdev = ndev_ctx->device_ctx;
 	int ret;
-
-	/* Don't try continuing to try and setup sub channels */
-	if (cancel_work_sync(&nvdev->subchan_work))
-		netvsc_drop_channels(nvdev, 1);
 
 	netvsc_xdp_set(ndev, NULL, NULL, nvdev);
 
@@ -1015,14 +1011,26 @@ static int netvsc_detach(struct net_device *ndev,
 	return 0;
 }
 
+static int netvsc_detach(struct net_device *ndev,
+			 struct netvsc_device *nvdev)
+{
+	/* Don't try continuing to try and setup sub channels */
+	if (cancel_work_sync(&nvdev->subchan_work))
+		netvsc_drop_channels(nvdev, 1);
+
+	return __netvsc_detach(ndev, nvdev);
+}
+
 static int netvsc_attach(struct net_device *ndev,
 			 struct netvsc_device_info *dev_info)
 {
 	struct net_device_context *ndev_ctx = netdev_priv(ndev);
 	struct hv_device *hdev = ndev_ctx->device_ctx;
+	struct netvsc_device_info one_chn;
 	struct netvsc_device *nvdev;
 	struct rndis_device *rdev;
 	struct bpf_prog *prog;
+	bool reopen;
 	int ret = 0;
 
 	nvdev = rndis_filter_device_add(hdev, dev_info);
@@ -1032,11 +1040,29 @@ static int netvsc_attach(struct net_device *ndev,
 	if (nvdev->num_chn > 1) {
 		ret = rndis_set_subchannel(ndev, nvdev, dev_info);
 
-		/* if unavailable, just proceed with one queue */
+		/*
+		 * If unavailable, proceed with one queue. A sub channel that
+		 * opened is closed only together with the primary channel, so
+		 * then set the device up again with one channel.
+		 */
 		if (ret) {
+			reopen = netvsc_subchan_opened(nvdev);
 			netvsc_drop_channels(nvdev, 1);
-			nvdev->max_chn = 1;
+			if (reopen) {
+				rndis_filter_device_remove(hdev, nvdev);
+
+				one_chn = *dev_info;
+				one_chn.num_chn = 1;
+				nvdev = rndis_filter_device_add(hdev, &one_chn);
+				if (IS_ERR(nvdev))
+					return PTR_ERR(nvdev);
+			}
 		}
+	}
+
+	if (nvdev->num_chn == 1) {
+		netif_set_real_num_tx_queues(ndev, 1);
+		netif_set_real_num_rx_queues(ndev, 1);
 	}
 
 	prog = dev_info->bprog;
@@ -1075,6 +1101,50 @@ err1:
 	rndis_filter_device_remove(hdev, nvdev);
 
 	return ret;
+}
+
+/**
+ * netvsc_subchan_setup - open the sub channels of a device after probe
+ * @ndev: the network device
+ * @nvdev: its netvsc device
+ *
+ * For netvsc_subchan_work(), with RTNL held. If a sub channel fails to open,
+ * fall back to one channel. A sub channel that opened is closed only together
+ * with the primary channel, so then set the device up again with one channel.
+ */
+void netvsc_subchan_setup(struct net_device *ndev, struct netvsc_device *nvdev)
+{
+	struct netvsc_device_info *dev_info;
+	bool reopen;
+	int ret;
+
+	/* Taken before a sub channel opens: the fallback needs it */
+	dev_info = netvsc_devinfo_get(nvdev);
+	if (!dev_info) {
+		netvsc_drop_channels(nvdev, 1);
+		return;
+	}
+
+	ret = rndis_set_subchannel(ndev, nvdev, NULL);
+	if (ret == 0) {
+		netif_device_attach(ndev);
+		goto out;
+	}
+
+	/* fallback to only primary channel */
+	reopen = netvsc_subchan_opened(nvdev);
+	netvsc_drop_channels(nvdev, 1);
+	if (reopen) {
+		dev_info->num_chn = 1;
+		ret = __netvsc_detach(ndev, nvdev);
+		if (!ret)
+			ret = netvsc_attach(ndev, dev_info);
+		if (ret)
+			netdev_err(ndev, "unable to set up one channel: %d\n",
+				   ret);
+	}
+out:
+	netvsc_devinfo_put(dev_info);
 }
 
 static int netvsc_set_channels(struct net_device *net,

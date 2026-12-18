@@ -227,6 +227,9 @@ struct netvsc_device *netvsc_device_add(struct hv_device *device,
 int netvsc_alloc_recv_comp_ring(struct netvsc_device *net_device, u32 q_idx);
 void netvsc_device_remove(struct hv_device *device);
 void netvsc_drop_channels(struct netvsc_device *nvdev, u32 num_chn);
+bool netvsc_subchan_opened(const struct netvsc_device *nvdev);
+void netvsc_subchan_setup(struct net_device *ndev,
+			  struct netvsc_device *nvdev);
 int netvsc_send(struct net_device *net,
 		struct hv_netvsc_packet *packet,
 		struct rndis_message *rndis_msg,
@@ -1145,6 +1148,7 @@ struct netvsc_channel {
 	struct bpf_prog __rcu *bpf_prog;
 	struct xdp_rxq_info xdp_rxq;
 	bool xdp_flush;
+	bool opened;	/* sub channel opened by netvsc_sc_open() */
 
 	struct netvsc_stats_tx tx_stats;
 	struct netvsc_stats_rx rx_stats;
