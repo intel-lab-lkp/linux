@@ -142,6 +142,10 @@ void xdp_rxq_info_unreg_mem_model(struct xdp_rxq_info *xdp_rxq)
 	}
 
 	xdp_unreg_mem_model(&xdp_rxq->mem);
+	if (xdp_rxq->xsk_area) {
+		xdp_rxq->xsk_area = NULL;
+		xdp_rxq->ext_sinfo = NULL;
+	}
 }
 EXPORT_SYMBOL_GPL(xdp_rxq_info_unreg_mem_model);
 
@@ -332,10 +336,22 @@ err:
 	return ERR_PTR(errno);
 }
 
+/* The AF_XDP memory provider of the page pool, if it has one */
+static struct xsk_mp_area *xdp_mem_xsk_area(enum xdp_mem_type type,
+					    void *allocator)
+{
+	if (type != MEM_TYPE_PAGE_POOL || !allocator)
+		return NULL;
+	return xsk_mp_pp_area(allocator);
+}
+
 int xdp_reg_mem_model(struct xdp_mem_info *mem,
 		      enum xdp_mem_type type, void *allocator)
 {
 	struct xdp_mem_allocator *xdp_alloc;
+
+	if (xdp_mem_xsk_area(type, allocator))
+		return -EOPNOTSUPP;
 
 	xdp_alloc = __xdp_reg_mem_model(mem, type, allocator);
 	if (IS_ERR(xdp_alloc))
@@ -344,10 +360,14 @@ int xdp_reg_mem_model(struct xdp_mem_info *mem,
 }
 EXPORT_SYMBOL_GPL(xdp_reg_mem_model);
 
+DEFINE_STATIC_KEY_FALSE(xsk_mp_key);
+EXPORT_SYMBOL_GPL(xsk_mp_key);
+
 int xdp_rxq_info_reg_mem_model(struct xdp_rxq_info *xdp_rxq,
 			       enum xdp_mem_type type, void *allocator)
 {
 	struct xdp_mem_allocator *xdp_alloc;
+	struct xsk_mp_area *xa;
 
 	if (xdp_rxq->reg_state != REG_STATE_REGISTERED) {
 		WARN(1, "Missing register, driver bug");
@@ -360,6 +380,20 @@ int xdp_rxq_info_reg_mem_model(struct xdp_rxq_info *xdp_rxq,
 
 	if (type == MEM_TYPE_XSK_BUFF_POOL && allocator)
 		xsk_pool_set_rxq_info(allocator, xdp_rxq);
+
+	xa = xdp_mem_xsk_area(type, allocator);
+	xdp_rxq->xsk_area = xa;
+	if (xa) {
+		xdp_rxq->ext_sinfo = xa->sinfo;
+		/* The driver publishes the queue to its buffers after this,
+		 * as mlx5 does when it starts the new channel, and a reader
+		 * of a buffer takes the queue with READ_ONCE(xdp->rxq), as
+		 * xdp_get_shared_info_from_buff() does: order the shared
+		 * info of the queue before the queue reaches a buffer, the
+		 * way xp_set_rxq_info() does for classic zero copy.
+		 */
+		smp_wmb();
+	}
 
 	if (trace_mem_connect_enabled() && xdp_alloc)
 		trace_mem_connect(xdp_alloc, xdp_rxq);
@@ -638,7 +672,12 @@ struct sk_buff *xdp_build_skb_from_buff(const struct xdp_buff *xdp)
 	u32 nr_frags = 0;
 	int metalen;
 
-	if (unlikely(xdp_buff_has_frags(xdp))) {
+	/* AF_XDP provider buffers go to their socket, or nowhere. Some
+	 * drivers build every skb here, so one test covers both flags.
+	 */
+	if (unlikely(xdp->flags & (XDP_FLAGS_HAS_FRAGS | XDP_FLAGS_XSK_UMEM))) {
+		if (xdp_buff_is_xsk_umem(xdp))
+			return NULL;
 		sinfo = xdp_get_shared_info_from_buff(xdp);
 		nr_frags = sinfo->nr_frags;
 	}

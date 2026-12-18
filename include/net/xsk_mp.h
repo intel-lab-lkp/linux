@@ -15,6 +15,15 @@ struct xsk_mp_area {
 	void *vaddr;
 	size_t vsize;
 	unsigned int shift;
+	struct skb_shared_info *sinfo;
 };
+
+struct page_pool;
+
+/* No page pool has an AF_XDP memory provider yet */
+static inline struct xsk_mp_area *xsk_mp_pp_area(const struct page_pool *pp)
+{
+	return NULL;
+}
 
 #endif /* _NET_XSK_MP_H */

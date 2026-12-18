@@ -34,9 +34,9 @@
 /*
  * Allow the AF_XDP memory provider of a queue to back the pool, see
  * &pp_memory_provider_params.xsk. The driver registers the pool as the
- * memory model of the RX queue, sets up XDP buffers with xdp_prepare_buff()
- * at xdp_netmem_address() of their head, and puts heads back by netmem, not
- * by address.
+ * memory model of the RX queue with xdp_rxq_info_reg_mem_model(), sets up
+ * XDP buffers with xdp_prepare_buff() at xdp_netmem_address() of their head,
+ * and puts heads back by netmem, not by address.
  *
  * Such a provider takes no lock, so the driver also lets one context at a
  * time use the buffers of the queue: its NAPI, or an operation that runs
