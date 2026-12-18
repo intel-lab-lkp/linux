@@ -18,6 +18,7 @@
 #include <drm/drm_atomic.h>
 #include <drm/drm_atomic_helper.h>
 #include <drm/drm_colorop.h>
+#include <kunit/visibility.h>
 #include <drm/drm_drv.h>
 #include <drm/drm_fbdev_shmem.h>
 #include <drm/drm_file.h>
@@ -225,6 +226,7 @@ out_unregister:
 	faux_device_destroy(fdev);
 	return ret;
 }
+EXPORT_SYMBOL_IF_KUNIT(vkms_create);
 
 int vkms_create(struct vkms_config *config)
 {
@@ -289,6 +291,7 @@ static void __vkms_destroy(struct vkms_config *config)
 
 	vkms_config_put(config);
 }
+EXPORT_SYMBOL_IF_KUNIT(vkms_destroy);
 
 void vkms_destroy(struct vkms_config *config)
 {
