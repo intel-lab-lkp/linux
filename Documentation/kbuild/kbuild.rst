@@ -269,9 +269,10 @@ makefile but the argument can be passed to make if needed.
 INSTALL_MOD_STRIP
 -----------------
 INSTALL_MOD_STRIP, if defined, will cause modules to be
-stripped after they are installed.  If INSTALL_MOD_STRIP is '1', then
-the default option --strip-debug will be used.  Otherwise,
-INSTALL_MOD_STRIP value will be used as the options to the strip command.
+stripped after they are installed.  If INSTALL_MOD_STRIP is '1', debug
+sections and the Propeller metadata section (.llvm_bb_addr_map) are
+stripped.  Otherwise, INSTALL_MOD_STRIP value will be used as the
+options to the strip command.
 
 INSTALL_HDR_PATH
 ----------------
