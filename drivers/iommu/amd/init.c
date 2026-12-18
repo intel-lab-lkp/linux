@@ -2209,6 +2209,12 @@ static void __init late_iommu_features_init(struct amd_iommu *iommu)
 	features = readq(iommu->mmio_base + MMIO_EXT_FEATURES);
 	features2 = readq(iommu->mmio_base + MMIO_EXT_FEATURES2);
 
+	/* Cache the MMIO values if IVHD parsing did not save them */
+	if (!iommu->features) {
+		iommu->features = features;
+		iommu->features2 = features2;
+	}
+
 	if (!amd_iommu_efr) {
 		amd_iommu_efr = features;
 		amd_iommu_efr2 = features2;
