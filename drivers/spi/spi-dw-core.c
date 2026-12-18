@@ -75,6 +75,8 @@ static const struct debugfs_reg32 dw_spi_dbgfs_regs[] = {
 	DW_SPI_DBGFS_REG("DMATDLR", DW_SPI_DMATDLR),
 	DW_SPI_DBGFS_REG("DMARDLR", DW_SPI_DMARDLR),
 	DW_SPI_DBGFS_REG("RX_SAMPLE_DLY", DW_SPI_RX_SAMPLE_DLY),
+	/* Keep last: only implemented with enhanced SPI mode */
+	DW_SPI_DBGFS_REG("SPI_CTRLR0", DW_SPI_SPI_CTRLR0),
 };
 
 static void dw_spi_debugfs_init(struct dw_spi *dws)
@@ -86,6 +88,8 @@ static void dw_spi_debugfs_init(struct dw_spi *dws)
 
 	dws->regset.regs = dw_spi_dbgfs_regs;
 	dws->regset.nregs = ARRAY_SIZE(dw_spi_dbgfs_regs);
+	if (!(dws->caps & DW_SPI_CAP_EMODE))
+		dws->regset.nregs--;
 	dws->regset.base = dws->regs;
 	debugfs_create_regset32("registers", 0400, dws->debugfs, &dws->regset);
 }
