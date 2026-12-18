@@ -35,7 +35,9 @@ config QCOM_CPR3_GFX
 	  Say Y here to enable support for the CPR3 controller of the GPU
 	  rail on MSM8996 and MSM8996Pro. It sets the GFX supply voltage of
 	  each GPU performance level from the open-loop voltages fused into
-	  the part, keeping the memory accelerator setting in step with it.
+	  the part, keeping the memory accelerator setting in step with it,
+	  and lowers it further in closed loop when the controller clocks and
+	  interrupt are described.
 
 config QCOM_CPRH
 	tristate "Qualcomm Core Power Reduction Hardened (CPRh) support"
