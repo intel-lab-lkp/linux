@@ -448,6 +448,7 @@ static int gpio_mockup_probe(struct platform_device *pdev)
 	gc->label = name;
 	gc->owner = THIS_MODULE;
 	gc->parent = dev;
+	gc->can_sleep = true;
 	gc->get = gpio_mockup_get;
 	gc->set = gpio_mockup_set;
 	gc->get_multiple = gpio_mockup_get_multiple;
