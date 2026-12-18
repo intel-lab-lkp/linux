@@ -4,6 +4,16 @@
 
 #include <linux/pipe_fs_i.h>
 
+/*
+ * The pipe that a task splices through on its own, see splice_private_pipe().
+ * No other task sees it. It has no files and no writers and is never locked,
+ * claimed or waited on.
+ */
+static inline bool pipe_is_private(const struct pipe_inode_info *pipe)
+{
+	return !pipe->files;
+}
+
 void pipe_double_lock(struct pipe_inode_info *, struct pipe_inode_info *);
 void pipe_double_unlock(struct pipe_inode_info *, struct pipe_inode_info *);
 

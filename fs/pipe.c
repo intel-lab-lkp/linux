@@ -94,7 +94,7 @@ static __always_inline void __pipe_lock(struct pipe_inode_info *pipe)
 
 void pipe_lock(struct pipe_inode_info *pipe)
 {
-	if (pipe->files)
+	if (!pipe_is_private(pipe))
 		__pipe_lock(pipe);
 }
 EXPORT_SYMBOL(pipe_lock);
@@ -107,7 +107,7 @@ static __always_inline void __pipe_unlock(struct pipe_inode_info *pipe)
 
 void pipe_unlock(struct pipe_inode_info *pipe)
 {
-	if (pipe->files)
+	if (!pipe_is_private(pipe))
 		__pipe_unlock(pipe);
 }
 EXPORT_SYMBOL(pipe_unlock);
