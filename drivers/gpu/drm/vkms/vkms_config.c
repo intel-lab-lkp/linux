@@ -462,9 +462,10 @@ static bool valid_connector_possible_encoders(const struct vkms_config *config)
 	struct vkms_config_connector *connector_cfg;
 
 	vkms_config_for_each_connector(config, connector_cfg) {
-		if (xa_empty(&connector_cfg->possible_encoders)) {
+		if (vkms_config_connector_is_enabled(connector_cfg) &&
+			xa_empty(&connector_cfg->possible_encoders)) {
 			drm_info(dev,
-				 "All connectors must have at least one possible encoder\n");
+				 "Enabled connectors must have at least one possible encoder\n");
 			return false;
 		}
 	}

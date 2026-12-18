@@ -1065,11 +1065,19 @@ static ssize_t connector_status_show(struct config_item *item, char *page)
 	return sprintf(page, "%u\n", status);
 }
 
+static bool connector_is_enabled(struct vkms_config_connector *connector_cfg)
+{
+	return !connector_cfg->dynamic ||
+	       (connector_cfg->dynamic && connector_cfg->enabled);
+}
+
 static ssize_t connector_status_store(struct config_item *item,
 				      const char *page, size_t count)
 {
 	struct vkms_configfs_connector *connector;
+	struct vkms_device *vkmsdev;
 	enum drm_connector_status status;
+	bool trigger_hotplug;
 
 	connector = connector_item_to_vkms_configfs_connector(item);
 
@@ -1081,11 +1089,21 @@ static ssize_t connector_status_store(struct config_item *item,
 	    status != connector_status_unknown)
 		return -EINVAL;
 
-	scoped_guard(mutex, &connector->dev->config->lock) {
-		vkms_config_connector_set_status(connector->config, status);
+	scoped_guard(mutex, &connector->dev->config->dev_lock) {
+		scoped_guard(mutex, &connector->dev->config->lock) {
+			vkms_config_connector_set_status(connector->config, status);
 
-		if (connector->dev->enabled)
-			vkms_trigger_connector_hotplug(connector->dev->config->dev);
+			trigger_hotplug = connector->dev->enabled &&
+					  connector_is_enabled(connector->config);
+			vkmsdev = connector->dev->config->dev;
+		}
+
+		if (trigger_hotplug) {
+			if (!vkmsdev)
+				return -ENODEV;
+
+			vkms_trigger_connector_hotplug(vkmsdev);
+		}
 	}
 
 	return (ssize_t)count;
@@ -1145,7 +1163,7 @@ static ssize_t connector_type_store(struct config_item *item,
 	}
 
 	scoped_guard(mutex, &connector->dev->config->lock) {
-		if (connector->dev->enabled)
+		if (connector->dev->enabled && connector_is_enabled(connector->config))
 			return -EBUSY;
 
 		vkms_config_connector_set_type(connector->config, val);
@@ -1263,6 +1281,7 @@ static ssize_t connector_edid_store(struct config_item *item,
 				return ret;
 
 			trigger_hotplug = connector->dev->enabled &&
+					  connector_is_enabled(connector->config) &&
 					  vkms_config_connector_get_status(connector->config) !=
 					  connector_status_disconnected;
 			vkmsdev = connector->dev->config->dev;
@@ -1279,11 +1298,161 @@ static ssize_t connector_edid_store(struct config_item *item,
 	return count;
 }
 
+static ssize_t connector_enabled_show(struct config_item *item, char *page)
+{
+	struct vkms_configfs_connector *connector;
+	bool enabled;
+
+	connector = connector_item_to_vkms_configfs_connector(item);
+
+	scoped_guard(mutex, &connector->dev->config->lock)
+		enabled = vkms_config_connector_is_enabled(connector->config);
+
+	return sprintf(page, "%d\n", enabled);
+}
+
+static ssize_t connector_enabled_store(struct config_item *item,
+				       const char *page, size_t count)
+{
+	struct vkms_configfs_connector *connector;
+	struct vkms_config_connector *connector_cfg;
+	struct vkms_device *vkmsdev = NULL;
+	struct vkms_config_encoder **encoder_cfgs = NULL;
+	unsigned int num_encoders = 0;
+	bool enabled, was_enabled;
+	struct vkms_connector *to_remove = NULL;
+
+	connector = connector_item_to_vkms_configfs_connector(item);
+	connector_cfg = connector->config;
+
+	if (kstrtobool(page, &enabled))
+		return -EINVAL;
+
+	scoped_guard(mutex, &connector->dev->config->dev_lock) {
+		scoped_guard(mutex, &connector->dev->config->lock) {
+			if (!connector->dev->enabled) {
+				vkms_config_connector_set_enabled(connector_cfg, enabled);
+				return count;
+			}
+
+			/* Only dynamic connector can be enabled/disabled at runtime */
+			if (!connector_cfg->dynamic)
+				return -EBUSY;
+
+			was_enabled = vkms_config_connector_is_enabled(connector_cfg);
+			if (was_enabled == enabled)
+				return count;
+
+			vkms_config_connector_set_enabled(connector_cfg, enabled);
+
+			if (!vkms_config_is_valid(connector->dev->config)) {
+				vkms_config_connector_set_enabled(connector_cfg,
+								  was_enabled);
+				return -EINVAL;
+			}
+
+			if (was_enabled && !enabled) {
+				to_remove = connector_cfg->connector;
+			} else if (!was_enabled && enabled) {
+				/*
+				 * Snapshot the possible encoders while still
+				 * holding config->lock:
+				 * vkms_connector_hot_add() runs without the
+				 * lock (it takes mode_config.mutex) and must
+				 * not walk the possible_encoders xarray
+				 * unlocked, as the configfs link callbacks
+				 * mutate it under config->lock.
+				 */
+				encoder_cfgs = vkms_connector_snapshot_possible_encoders(connector_cfg,
+										  &num_encoders);
+				if (IS_ERR(encoder_cfgs)) {
+					vkms_config_connector_set_enabled(connector_cfg,
+									  was_enabled);
+					return PTR_ERR(encoder_cfgs);
+				}
+			}
+
+			vkmsdev = connector->dev->config->dev;
+		}
+
+		if (to_remove) {
+			if (!vkmsdev)
+				return -ENODEV;
+
+			vkms_connector_hot_remove(to_remove);
+		} else if (!was_enabled && enabled) {
+			struct vkms_connector *conn;
+
+			if (!vkmsdev) {
+				scoped_guard(mutex, &connector->dev->config->lock)
+					vkms_config_connector_set_enabled(connector_cfg,
+									  was_enabled);
+				kfree(encoder_cfgs);
+				return -ENODEV;
+			}
+
+			conn = vkms_connector_hot_add(vkmsdev, connector_cfg,
+						      encoder_cfgs, num_encoders);
+			kfree(encoder_cfgs);
+			if (IS_ERR(conn)) {
+				scoped_guard(mutex, &connector->dev->config->lock)
+					vkms_config_connector_set_enabled(connector_cfg,
+									  was_enabled);
+				return PTR_ERR(conn);
+			}
+			scoped_guard(mutex, &connector->dev->config->lock)
+				connector_cfg->connector = conn;
+		}
+	}
+
+	return count;
+}
+
+static ssize_t connector_dynamic_show(struct config_item *item, char *page)
+{
+	struct vkms_configfs_connector *connector;
+	bool enabled;
+
+	connector = connector_item_to_vkms_configfs_connector(item);
+
+	scoped_guard(mutex, &connector->dev->config->lock) {
+		enabled = vkms_config_connector_is_dynamic(connector->config);
+	}
+
+	return sprintf(page, "%d\n", enabled);
+}
+
+static ssize_t connector_dynamic_store(struct config_item *item,
+				       const char *page, size_t count)
+{
+	struct vkms_configfs_connector *connector;
+	struct vkms_config_connector *connector_cfg;
+	bool dynamic;
+
+	connector = connector_item_to_vkms_configfs_connector(item);
+	connector_cfg = connector->config;
+
+	if (kstrtobool(page, &dynamic))
+		return -EINVAL;
+
+	scoped_guard(mutex, &connector->dev->config->lock) {
+		// Can't change the dynamic status when the device is activated
+		if (connector->dev->enabled)
+			return -EBUSY;
+
+		vkms_config_connector_set_dynamic(connector_cfg, dynamic);
+	}
+
+	return count;
+}
+
 CONFIGFS_ATTR(connector_, status);
 CONFIGFS_ATTR(connector_, type);
 CONFIGFS_ATTR_RO(connector_, supported_colorspaces);
 CONFIGFS_ATTR(connector_, edid_enabled);
 CONFIGFS_ATTR(connector_, edid);
+CONFIGFS_ATTR(connector_, dynamic);
+CONFIGFS_ATTR(connector_, enabled);
 
 static struct configfs_attribute *connector_item_attrs[] = {
 	&connector_attr_status,
@@ -1291,20 +1460,43 @@ static struct configfs_attribute *connector_item_attrs[] = {
 	&connector_attr_supported_colorspaces,
 	&connector_attr_edid_enabled,
 	&connector_attr_edid,
+	&connector_attr_dynamic,
+	&connector_attr_enabled,
 	NULL,
 };
 
 static void connector_release(struct config_item *item)
 {
 	struct vkms_configfs_connector *connector;
+	struct vkms_config_connector *connector_cfg;
+	struct vkms_connector *to_remove = NULL;
 	struct mutex *lock;
+	struct mutex *dev_lock;
 
 	connector = connector_item_to_vkms_configfs_connector(item);
+	connector_cfg = connector->config;
 	lock = &connector->dev->config->lock;
+	dev_lock = &connector->dev->config->dev_lock;
 
-	scoped_guard(mutex, lock) {
-		vkms_config_destroy_connector(connector->config);
-		kfree(connector);
+	/*
+	 * Hold dev_lock while hot-removing the connector: vkms_destroy() also
+	 * takes dev_lock, so the device cannot be torn down (and config->dev
+	 * freed) between the check and vkms_connector_hot_remove(). The
+	 * hot-remove call stays outside config->lock (it takes
+	 * mode_config.mutex). Lock order: dev_lock -> lock.
+	 */
+	scoped_guard(mutex, dev_lock) {
+		scoped_guard(mutex, lock) {
+			if (connector->dev->enabled && connector_cfg->dynamic && connector_cfg->enabled)
+				to_remove = connector_cfg->connector;
+
+			vkms_config_destroy_connector(connector->config);
+
+			kfree(connector);
+		}
+
+		if (to_remove)
+			vkms_connector_hot_remove(to_remove);
 	}
 }
 
@@ -1322,24 +1514,82 @@ static int connector_possible_encoders_allow_link(struct config_item *src,
 						  struct config_item *target)
 {
 	struct vkms_configfs_connector *connector;
+	struct vkms_config_connector *connector_cfg;
 	struct vkms_configfs_encoder *encoder;
+	struct vkms_connector *vkms_conn = NULL;
+	struct drm_encoder *drm_encoder = NULL;
 	int ret;
 
 	if (target->ci_type != &encoder_item_type)
 		return -EINVAL;
 
 	connector = connector_possible_encoders_item_to_vkms_configfs_connector(src);
+	connector_cfg = connector->config;
 	encoder = encoder_item_to_vkms_configfs_encoder(target);
 
-	scoped_guard(mutex, &connector->dev->config->lock) {
-		if (connector->dev->enabled)
-			return -EBUSY;
+	/*
+	 * Take dev_lock around the whole section (mandatory lock order:
+	 * dev_lock -> mode_config.mutex -> config->lock, see struct
+	 * vkms_config). connector_cfg->connector is only assigned by
+	 * connector_enabled_store() after the hot-add, while holding
+	 * dev_lock, so holding dev_lock here closes the window where the
+	 * connector is enabled but connector->config->connector is still
+	 * NULL, and it keeps the connector and the device from being torn
+	 * down while the DRM-core attach below runs.
+	 */
+	scoped_guard(mutex, &connector->dev->config->dev_lock) {
+		/* Config-level work: xarray mutation under config->lock. */
+		scoped_guard(mutex, &connector->dev->config->lock) {
+			ret = vkms_config_connector_attach_encoder(connector->config,
+								   encoder->config);
+			if (ret)
+				return ret;
 
-		ret = vkms_config_connector_attach_encoder(connector->config,
-							   encoder->config);
+			if (connector->dev->enabled && connector_cfg->enabled) {
+				if (!connector_cfg->dynamic) {
+					vkms_config_connector_detach_encoder(connector->config,
+									     encoder->config);
+					return -EBUSY;
+				}
+
+				/*
+				 * Defensive: connector->config->connector can be NULL
+				 * during the hot-add window of connector_enabled_store()
+				 * (that path holds dev_lock, so this cannot happen
+				 * here, but never dereference it unchecked).
+				 */
+				if (!connector->config->connector) {
+					vkms_config_connector_detach_encoder(connector->config,
+									     encoder->config);
+					return -EBUSY;
+				}
+
+				vkms_conn = connector->config->connector;
+				drm_encoder = encoder->config->encoder;
+			}
+		}
+
+		/*
+		 * config->lock is released: run the DRM-core attach under
+		 * mode_config.mutex (taken by vkms_connector_hot_attach_encoder())
+		 * so that connector->encoder/possible_encoders are accessed
+		 * under the same lock as the atomic path. dev_lock stays held,
+		 * so the connector cannot be hot-removed in between; on failure
+		 * roll back the config-level attach under config->lock (no other
+		 * configfs operation can interleave while dev_lock is held).
+		 */
+		if (vkms_conn) {
+			ret = vkms_connector_hot_attach_encoder(vkms_conn, drm_encoder);
+			if (ret) {
+				scoped_guard(mutex, &connector->dev->config->lock)
+					vkms_config_connector_detach_encoder(connector->config,
+									     encoder->config);
+				return ret;
+			}
+		}
 	}
 
-	return ret;
+	return 0;
 }
 
 static void connector_possible_encoders_drop_link(struct config_item *src,
@@ -1347,18 +1597,40 @@ static void connector_possible_encoders_drop_link(struct config_item *src,
 {
 	struct vkms_configfs_connector *connector;
 	struct vkms_configfs_encoder *encoder;
+	struct vkms_connector *vkms_conn = NULL;
+	struct drm_encoder *drm_encoder = NULL;
 
 	connector = connector_possible_encoders_item_to_vkms_configfs_connector(src);
 	encoder = encoder_item_to_vkms_configfs_encoder(target);
 
-	scoped_guard(mutex, &connector->dev->config->lock) {
-		if (connector->dev->enabled && connector->config->dynamic &&
-		    connector->config->enabled && connector->config->connector)
-			vkms_connector_hot_detach_encoder(connector->config->connector,
-							  encoder->config->encoder);
+	/*
+	 * Take dev_lock as well (mandatory lock order: dev_lock ->
+	 * mode_config.mutex -> config->lock) so the enabled/connector reads
+	 * below cannot race the hot-add/hot-remove window of
+	 * connector_enabled_store(), and so the connector and the device
+	 * cannot be torn down while the DRM-core detach below runs.
+	 */
+	scoped_guard(mutex, &connector->dev->config->dev_lock) {
+		scoped_guard(mutex, &connector->dev->config->lock) {
+			if (connector->dev->enabled && connector->config->dynamic &&
+			    connector->config->enabled && connector->config->connector) {
+				vkms_conn = connector->config->connector;
+				drm_encoder = encoder->config->encoder;
+			}
 
-		vkms_config_connector_detach_encoder(connector->config,
-						     encoder->config);
+			vkms_config_connector_detach_encoder(connector->config,
+							     encoder->config);
+		}
+
+		/*
+		 * config->lock is released: run the DRM-core detach under
+		 * mode_config.mutex (taken by vkms_connector_hot_detach_encoder())
+		 * so that connector->encoder/possible_encoders are accessed
+		 * under the same lock as the atomic path. dev_lock stays held,
+		 * so the connector cannot be hot-removed in between.
+		 */
+		if (vkms_conn)
+			vkms_connector_hot_detach_encoder(vkms_conn, drm_encoder);
 	}
 }
 
@@ -1382,9 +1654,6 @@ static struct config_group *make_connector_group(struct config_group *group,
 	dev = child_group_to_vkms_configfs_device(group);
 
 	scoped_guard(mutex, &dev->config->lock) {
-		if (dev->enabled)
-			return ERR_PTR(-EBUSY);
-
 		connector = kzalloc_obj(*connector);
 		if (!connector)
 			return ERR_PTR(-ENOMEM);
@@ -1397,6 +1666,9 @@ static struct config_group *make_connector_group(struct config_group *group,
 			kfree(connector);
 			return ERR_PTR(ret);
 		}
+
+		vkms_config_connector_set_dynamic(connector->config, connector->dev->enabled);
+		vkms_config_connector_set_enabled(connector->config, !connector->dev->enabled);
 
 		config_group_init_type_name(&connector->group, name,
 					    &connector_item_type);
