@@ -20,8 +20,8 @@
 #include <linux/pm.h>
 #include <linux/wmi.h>
 #include "ideapad-laptop.h"
-#include "wmi-events.h"
-#include "wmi-helpers.h"
+#include "../../lenovo/wmi-events.h"
+#include "../../lenovo/wmi-helpers.h"
 
 #define LENOVO_YMC_QUERY_GUID	"09B0EE6E-C3FD-4243-8DA1-7911FF80BB8C"
 
