@@ -1117,6 +1117,25 @@ int dev_pm_opp_config_clks_simple(struct device *dev,
 }
 EXPORT_SYMBOL_GPL(dev_pm_opp_config_clks_simple);
 
+/**
+ * dev_pm_opp_get_clk_count() - Get the number of clocks configured in OPP table
+ * @dev: device for which the OPP clock count is requested
+ *
+ * Return: The number of clocks configured in the OPP table, or a negative
+ * error code on failure.
+ */
+int dev_pm_opp_get_clk_count(struct device *dev)
+{
+	struct opp_table *opp_table __free(put_opp_table) =
+		_find_opp_table(dev);
+
+	if (IS_ERR(opp_table))
+		return PTR_ERR(opp_table);
+
+	return opp_table->clk_count;
+}
+EXPORT_SYMBOL_GPL(dev_pm_opp_get_clk_count);
+
 static int _opp_config_regulator_single(struct device *dev,
 			struct dev_pm_opp *old_opp, struct dev_pm_opp *new_opp,
 			struct regulator **regulators, unsigned int count)
