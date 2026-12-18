@@ -109,6 +109,16 @@ void ath11k_peer_unmap_event(struct ath11k_base *ab, u16 peer_id)
 	ath11k_dbg(ab, ATH11K_DBG_DP_HTT, "peer unmap vdev %d peer %pM id %d\n",
 		   peer->vdev_id, peer->addr, peer_id);
 
+	/* The host takes a peer out of the hash tables before it asks the
+	 * firmware to delete it. The data path still finds a peer that is
+	 * hashed, so keep it until the host deletes it.
+	 */
+	if (ath11k_peer_find_by_id(ab, peer_id) == peer) {
+		ath11k_warn(ab, "peer-unmap-event: peer %pM id %d not deleted by the host\n",
+			    peer->addr, peer_id);
+		goto exit;
+	}
+
 	list_del(&peer->list);
 	kfree(peer);
 	wake_up(&ab->peer_mapping_wq);
