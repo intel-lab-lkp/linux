@@ -2189,6 +2189,18 @@ static bool fbcon_switch(struct vc_data *vc)
 			fbcon_del_cursor_work(old_info);
 	}
 
+	/*
+	 * fbcon blanks and unblanks only the framebuffer of the console in
+	 * front, and doesn't count a blank of another one made through sysfs
+	 * or FBIOBLANK, so this one can be blanked while the console isn't.
+	 */
+	if (!console_blanked && fbcon_is_active(vc, info) &&
+	    (par->blank_state != FB_BLANK_UNBLANK ||
+	     info->blank != FB_BLANK_UNBLANK)) {
+		par->blank_state = FB_BLANK_UNBLANK;
+		fb_blank(info, FB_BLANK_UNBLANK);
+	}
+
 	if (!fbcon_is_active(vc, info) || par->blank_state != FB_BLANK_UNBLANK)
 		fbcon_del_cursor_work(info);
 	else
