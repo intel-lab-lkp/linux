@@ -1586,16 +1586,8 @@ SYSCALL_DEFINE6(splice, int, fd_in, loff_t __user *, off_in,
  */
 static int ipipe_prep(struct pipe_inode_info *pipe, unsigned int flags)
 {
-	int ret;
+	int ret = 0;
 
-	/*
-	 * Check the pipe occupancy without the inode lock first. This function
-	 * is speculative anyways, so missing one is ok.
-	 */
-	if (!pipe_is_empty_lockless(pipe))
-		return 0;
-
-	ret = 0;
 	pipe_lock(pipe);
 
 	while (pipe_is_empty(pipe)) {
@@ -1617,10 +1609,11 @@ static int ipipe_prep(struct pipe_inode_info *pipe, unsigned int flags)
 }
 
 /*
- * Make sure there's writeable room. Wait for room if we can, otherwise
- * return an appropriate error.
+ * Wait for data in @ipipe and for space in @opipe if we can and lock both
+ * pipes. Returns 0 with both pipes locked or an appropriate error with neither.
  */
-static int opipe_prep(struct pipe_inode_info *pipe, unsigned int flags)
+static int splice_lock_pipes(struct pipe_inode_info *ipipe,
+			     struct pipe_inode_info *opipe, unsigned int flags)
 {
 	int ret;
 
@@ -1628,13 +1621,27 @@ static int opipe_prep(struct pipe_inode_info *pipe, unsigned int flags)
 	 * Check pipe occupancy without the inode lock first. This function
 	 * is speculative anyways, so missing one is ok.
 	 */
-	if (!pipe_is_full_lockless(pipe))
-		return 0;
+	if (pipe_is_empty_lockless(ipipe)) {
+		ret = ipipe_prep(ipipe, flags);
+		if (ret)
+			return ret;
+	}
 
-	pipe_lock(pipe);
-	ret = wait_for_space(pipe, flags);
-	pipe_unlock(pipe);
-	return ret;
+	if (pipe_is_full_lockless(opipe)) {
+		pipe_lock(opipe);
+		ret = wait_for_space(opipe, flags);
+		pipe_unlock(opipe);
+		if (ret)
+			return ret;
+	}
+
+	/*
+	 * Potential ABBA deadlock, work around it by ordering lock
+	 * grabbing by pipe info address. Otherwise two different processes
+	 * could deadlock (one doing tee from A -> B, the other from B -> A).
+	 */
+	pipe_double_lock(ipipe, opipe);
+	return 0;
 }
 
 /*
@@ -1652,20 +1659,9 @@ static int splice_pipe_to_pipe(struct pipe_inode_info *ipipe,
 
 
 retry:
-	ret = ipipe_prep(ipipe, flags);
+	ret = splice_lock_pipes(ipipe, opipe, flags);
 	if (ret)
 		return ret;
-
-	ret = opipe_prep(opipe, flags);
-	if (ret)
-		return ret;
-
-	/*
-	 * Potential ABBA deadlock, work around it by ordering lock
-	 * grabbing by pipe info address. Otherwise two different processes
-	 * could deadlock (one doing tee from A -> B, the other from B -> A).
-	 */
-	pipe_double_lock(ipipe, opipe);
 
 	i_tail = ipipe->tail;
 	o_head = opipe->head;
@@ -1778,20 +1774,9 @@ static ssize_t link_pipe(struct pipe_inode_info *ipipe,
 	ssize_t ret = 0;
 
 retry:
-	ret = ipipe_prep(ipipe, flags);
+	ret = splice_lock_pipes(ipipe, opipe, flags);
 	if (ret)
 		return ret;
-
-	ret = opipe_prep(opipe, flags);
-	if (ret)
-		return ret;
-
-	/*
-	 * Potential ABBA deadlock, work around it by ordering lock
-	 * grabbing by pipe info address. Otherwise two different processes
-	 * could deadlock (one doing tee from A -> B, the other from B -> A).
-	 */
-	pipe_double_lock(ipipe, opipe);
 
 	i_tail = ipipe->tail;
 	o_head = opipe->head;
