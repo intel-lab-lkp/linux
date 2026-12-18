@@ -34,7 +34,6 @@
 #include "meson_drv.h"
 #include "meson_overlay.h"
 #include "meson_plane.h"
-#include "meson_osd_afbcd.h"
 #include "meson_registers.h"
 #include "meson_encoder_cvbs.h"
 #include "meson_encoder_hdmi.h"
@@ -42,6 +41,7 @@
 #include "meson_viu.h"
 #include "meson_vpp.h"
 #include "meson_rdma.h"
+#include "meson_block.h"
 
 #define DRIVER_NAME "meson"
 #define DRIVER_DESC "Amlogic Meson DRM driver"
@@ -305,7 +305,15 @@ static int meson_drv_bind_master(struct device *dev, bool has_components)
 	priv->drm = drm;
 	priv->dev = dev;
 	priv->compat = match->compat;
-	priv->afbcd.ops = match->afbcd_ops;
+	priv->match_data = match;
+
+	priv->pipelines = devm_kzalloc_objs(dev, *priv->pipelines,
+					    match->vpu_data->num_pipelines);
+	if (!priv->pipelines) {
+		ret = -ENOMEM;
+		goto free_drm;
+	}
+	priv->num_pipelines = match->vpu_data->num_pipelines;
 
 	regs = devm_platform_ioremap_resource_byname(pdev, "vpu");
 	if (IS_ERR(regs)) {
@@ -341,29 +349,15 @@ static int meson_drv_bind_master(struct device *dev, bool has_components)
 		goto free_drm;
 	}
 
-	ret = meson_canvas_alloc(priv->canvas, &priv->canvas_id_osd[0]);
-	if (ret)
-		goto free_drm;
-	if (meson_vpu_is_compatible(priv, VPU_COMPATIBLE_G12A)) {
-		ret = meson_canvas_alloc(priv->canvas, &priv->canvas_id_osd[1]);
-		if (ret)
-			goto free_canvas_osd1;
-	}
-	ret = meson_canvas_alloc(priv->canvas, &priv->canvas_id_vd1_0);
-	if (ret)
-		goto free_canvas_osd2;
-	ret = meson_canvas_alloc(priv->canvas, &priv->canvas_id_vd1_1);
-	if (ret)
-		goto free_canvas_vd1_0;
-	ret = meson_canvas_alloc(priv->canvas, &priv->canvas_id_vd1_2);
-	if (ret)
-		goto free_canvas_vd1_1;
-
 	priv->vsync_irq = platform_get_irq(pdev, 0);
 
 	ret = drm_vblank_init(drm, 1);
 	if (ret)
-		goto free_canvas_vd1_2;
+		goto free_drm;
+
+	ret = meson_rdma_manager_init(priv);
+	if (ret)
+		goto free_drm;
 
 	/* Assign limits per soc revision/package */
 	for (i = 0 ; i < ARRAY_SIZE(meson_drm_soc_attrs) ; ++i) {
@@ -379,11 +373,11 @@ static int meson_drv_bind_master(struct device *dev, bool has_components)
 	 */
 	ret = aperture_remove_all_conflicting_devices(meson_driver.name);
 	if (ret)
-		goto free_canvas_vd1_2;
+		goto free_drm;
 
 	ret = drmm_mode_config_init(drm);
 	if (ret)
-		goto free_canvas_vd1_2;
+		goto free_drm;
 	drm->mode_config.max_width = 3840;
 	drm->mode_config.max_height = 2160;
 	drm->mode_config.funcs = &meson_mode_config_funcs;
@@ -395,17 +389,12 @@ static int meson_drv_bind_master(struct device *dev, bool has_components)
 	meson_venc_init(priv);
 	meson_vpp_init(priv);
 	meson_viu_init(priv);
-	if (priv->afbcd.ops) {
-		ret = priv->afbcd.ops->init(priv);
-		if (ret)
-			goto free_canvas_vd1_2;
-	}
 
 	/* Encoder Initialization */
 
 	ret = meson_encoder_cvbs_probe(priv);
 	if (ret)
-		goto exit_afbcd;
+		goto free_drm;
 
 	if (has_components) {
 		ret = component_bind_all(dev, drm);
@@ -413,40 +402,40 @@ static int meson_drv_bind_master(struct device *dev, bool has_components)
 			dev_err(drm->dev, "Couldn't bind all components\n");
 			/* Do not try to unbind */
 			has_components = false;
-			goto exit_afbcd;
+			goto free_drm;
 		}
 	}
 
 	ret = meson_encoder_hdmi_probe(priv);
 	if (ret)
-		goto exit_afbcd;
+		goto free_drm;
 
 	if (meson_vpu_is_compatible(priv, VPU_COMPATIBLE_G12A)) {
 		ret = meson_encoder_dsi_probe(priv);
 		if (ret)
-			goto exit_afbcd;
+			goto free_drm;
 	}
 
 	ret = meson_plane_create(priv, 0);
 	if (ret)
-		goto exit_afbcd;
+		goto free_drm;
 
 	ret = meson_overlay_create(priv);
 	if (ret)
-		goto exit_afbcd;
+		goto free_drm;
 	if (meson_vpu_is_compatible(priv, VPU_COMPATIBLE_G12A)) {
 		ret = meson_plane_create(priv, 1);
 		if (ret)
-			goto exit_afbcd;
+			goto free_drm;
 	}
 
 	ret = meson_crtc_create(priv);
 	if (ret)
-		goto exit_afbcd;
+		goto free_drm;
 
 	ret = request_irq(priv->vsync_irq, meson_irq, 0, drm->driver->name, drm);
 	if (ret)
-		goto exit_afbcd;
+		goto free_drm;
 
 	ret = drm_mode_config_create_initial_state(drm);
 	if (ret)
@@ -466,20 +455,6 @@ static int meson_drv_bind_master(struct device *dev, bool has_components)
 
 uninstall_irq:
 	free_irq(priv->vsync_irq, drm);
-exit_afbcd:
-	if (priv->afbcd.ops)
-		priv->afbcd.ops->exit(priv);
-free_canvas_vd1_2:
-	meson_canvas_free(priv->canvas, priv->canvas_id_vd1_2);
-free_canvas_vd1_1:
-	meson_canvas_free(priv->canvas, priv->canvas_id_vd1_1);
-free_canvas_vd1_0:
-	meson_canvas_free(priv->canvas, priv->canvas_id_vd1_0);
-free_canvas_osd2:
-	if (meson_vpu_is_compatible(priv, VPU_COMPATIBLE_G12A))
-		meson_canvas_free(priv->canvas, priv->canvas_id_osd[1]);
-free_canvas_osd1:
-	meson_canvas_free(priv->canvas, priv->canvas_id_osd[0]);
 free_drm:
 	drm_dev_put(drm);
 
@@ -507,16 +482,6 @@ static void meson_drv_unbind(struct device *dev)
 	drm_kms_helper_poll_fini(drm);
 	drm_atomic_helper_shutdown(drm);
 	free_irq(priv->vsync_irq, drm);
-
-	if (priv->canvas) {
-		meson_canvas_free(priv->canvas, priv->canvas_id_osd[0]);
-		if (meson_vpu_is_compatible(priv, VPU_COMPATIBLE_G12A))
-			meson_canvas_free(priv->canvas, priv->canvas_id_osd[1]);
-		meson_canvas_free(priv->canvas, priv->canvas_id_vd1_0);
-		meson_canvas_free(priv->canvas, priv->canvas_id_vd1_1);
-		meson_canvas_free(priv->canvas, priv->canvas_id_vd1_2);
-	}
-
 	drm_dev_put(drm);
 
 	meson_encoder_dsi_remove(priv);
@@ -525,8 +490,6 @@ static void meson_drv_unbind(struct device *dev)
 
 	component_unbind_all(dev, drm);
 
-	if (priv->afbcd.ops)
-		priv->afbcd.ops->exit(priv);
 }
 
 static const struct component_master_ops meson_drv_master_ops = {
@@ -555,9 +518,6 @@ static int __maybe_unused meson_drv_pm_resume(struct device *dev)
 	meson_venc_init(priv);
 	meson_vpp_init(priv);
 	meson_viu_init(priv);
-	if (priv->afbcd.ops)
-		priv->afbcd.ops->init(priv);
-
 	return drm_mode_config_helper_resume(priv->drm);
 }
 
@@ -635,20 +595,22 @@ static void meson_drv_remove(struct platform_device *pdev)
 
 static struct meson_drm_match_data meson_drm_gxbb_data = {
 	.compat = VPU_COMPATIBLE_GXBB,
+	.vpu_data = &gxbb_vpu_data,
 };
 
 static struct meson_drm_match_data meson_drm_gxl_data = {
 	.compat = VPU_COMPATIBLE_GXL,
+	.vpu_data = &gxbb_vpu_data,
 };
 
 static struct meson_drm_match_data meson_drm_gxm_data = {
 	.compat = VPU_COMPATIBLE_GXM,
-	.afbcd_ops = &meson_afbcd_gxm_ops,
+	.vpu_data = &gxm_vpu_data,
 };
 
 static struct meson_drm_match_data meson_drm_g12a_data = {
 	.compat = VPU_COMPATIBLE_G12A,
-	.afbcd_ops = &meson_afbcd_g12a_ops,
+	.vpu_data = &g12_vpu_data,
 };
 
 static const struct of_device_id dt_match[] = {
