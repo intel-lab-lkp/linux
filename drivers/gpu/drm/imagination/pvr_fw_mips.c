@@ -9,6 +9,7 @@
 
 #include <drm/drm_managed.h>
 
+#include <linux/bitfield.h>
 #include <linux/err.h>
 #include <linux/types.h>
 
