@@ -1254,8 +1254,17 @@ static int idpf_qp_disable(const struct idpf_vport *vport,
 	q_vector = idpf_find_rxq_vec(vport, qid);
 	netif_stop_subqueue(vport->netdev, qid);
 
-	writel(0, q_vector->intr_reg.dyn_ctl);
 	napi_disable(&q_vector->napi);
+	writel(0, q_vector->intr_reg.dyn_ctl);
+
+	/* The SW marker poll must not race the XDP/XSK SQ cleanup timers */
+	for (u32 i = 0; i < qs->num; i++) {
+		const struct idpf_queue_ptr *q = &qs->qs[i];
+
+		if (q->type == VIRTCHNL2_QUEUE_TYPE_TX &&
+		    idpf_queue_has(XDP, q->txq))
+			libeth_xdpsq_deinit_timer(q->txq->timer);
+	}
 
 	err = idpf_send_disable_queue_set_msg(qs);
 	if (err) {
@@ -4272,16 +4281,30 @@ static void idpf_vport_intr_dis_dim_all(struct idpf_q_vec_rsrc *rsrc)
 }
 
 /**
+ * idpf_vport_intr_dis - Disable NAPI, the interrupts and DIM of the vport
+ * @rsrc: pointer to queue and vector resources
+ */
+void idpf_vport_intr_dis(struct idpf_q_vec_rsrc *rsrc)
+{
+	idpf_vport_intr_napi_dis_all(rsrc);
+
+	for (u16 v_idx = 0; v_idx < rsrc->num_q_vectors; v_idx++)
+		writel(0, rsrc->q_vectors[v_idx].intr_reg.dyn_ctl);
+
+	idpf_vport_intr_dis_dim_all(rsrc);
+}
+
+/**
  * idpf_vport_intr_deinit - Release all vector associations for the vport
  * @vport: main vport structure
  * @rsrc: pointer to queue and vector resources
+ *
+ * Vectors that were enabled must be disabled with idpf_vport_intr_dis() first.
  */
 void idpf_vport_intr_deinit(struct idpf_vport *vport,
 			    struct idpf_q_vec_rsrc *rsrc)
 {
 	idpf_vport_intr_dis_irq_all(rsrc);
-	idpf_vport_intr_napi_dis_all(rsrc);
-	idpf_vport_intr_dis_dim_all(rsrc);
 	idpf_vport_intr_napi_del_all(rsrc);
 	idpf_vport_intr_rel_irq(vport, rsrc);
 }

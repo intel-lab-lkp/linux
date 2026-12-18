@@ -1098,6 +1098,7 @@ void idpf_vport_intr_rel(struct idpf_q_vec_rsrc *rsrc);
 int idpf_vport_intr_alloc(struct idpf_vport *vport,
 			  struct idpf_q_vec_rsrc *rsrc);
 void idpf_vport_intr_update_itr_ena_irq(struct idpf_q_vector *q_vector);
+void idpf_vport_intr_dis(struct idpf_q_vec_rsrc *rsrc);
 void idpf_vport_intr_deinit(struct idpf_vport *vport,
 			    struct idpf_q_vec_rsrc *rsrc);
 int idpf_vport_intr_init(struct idpf_vport *vport,

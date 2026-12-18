@@ -228,6 +228,32 @@ void idpf_xdpsqs_put(const struct idpf_vport *vport)
 	}
 }
 
+/**
+ * idpf_xdpsqs_quiesce - stop the cleaners of the XDPSQs before disabling them
+ * @vport: vport whose XDPSQs are about to be disabled
+ *
+ * Must be called with IDPF_VPORT_UP clear and NAPI disabled, so that neither
+ * ndo_xdp_xmit() nor XDP_TX can queue the cleanup timers again.
+ */
+void idpf_xdpsqs_quiesce(const struct idpf_vport *vport)
+{
+	u32 sqs;
+
+	if (!idpf_xdp_enabled(vport))
+		return;
+
+	/* Wait for ndo_xdp_xmit() calls that saw the vport up */
+	synchronize_net();
+
+	sqs = vport->dflt_qv_rsrc.xdp_txq_offset;
+	for (u32 i = sqs; i < vport->num_txq; i++) {
+		struct idpf_tx_queue *xdpsq = vport->txqs[i];
+
+		if (idpf_queue_has(XDP, xdpsq))
+			libeth_xdpsq_deinit_timer(xdpsq->timer);
+	}
+}
+
 static int idpf_xdp_parse_cqe(const struct idpf_splitq_4b_tx_compl_desc *desc,
 			      bool gen)
 {
@@ -369,7 +395,8 @@ int idpf_xdp_xmit(struct net_device *dev, int n, struct xdp_frame **frames,
 	const struct idpf_vport *vport = np->vport;
 	u32 xdp_txq_offset;
 
-	if (unlikely(!netif_carrier_ok(dev) || !vport->link_up))
+	if (unlikely(!netif_carrier_ok(dev) || !vport->link_up ||
+		     !test_bit(IDPF_VPORT_UP, np->state)))
 		return -ENETDOWN;
 
 	xdp_txq_offset = vport->dflt_qv_rsrc.xdp_txq_offset;

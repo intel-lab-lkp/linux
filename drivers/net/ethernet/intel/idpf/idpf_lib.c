@@ -1017,8 +1017,13 @@ static void idpf_vport_stop(struct idpf_vport *vport, bool rtnl)
 	if (!test_bit(IDPF_VPORT_UP, np->state))
 		goto unlock;
 
+	/* Link events and ndo_xdp_xmit() now see the vport as down */
+	clear_bit(IDPF_VPORT_UP, np->state);
 	netif_carrier_off(vport->netdev);
 	netif_tx_disable(vport->netdev);
+	/* The SW marker poll in DISABLE_QUEUES must not race other cleaners */
+	idpf_vport_intr_dis(rsrc);
+	idpf_xdpsqs_quiesce(vport);
 
 	chunks = &adapter->vport_config[vport->idx]->qid_reg_info;
 
@@ -1040,7 +1045,6 @@ static void idpf_vport_stop(struct idpf_vport *vport, bool rtnl)
 	idpf_xdp_rxq_info_deinit_all(rsrc);
 	idpf_vport_queues_rel(vport, rsrc);
 	idpf_vport_intr_rel(rsrc);
-	clear_bit(IDPF_VPORT_UP, np->state);
 
 unlock:
 	if (rtnl)
@@ -1601,7 +1605,7 @@ static int idpf_vport_open(struct idpf_vport *vport, bool rtnl)
 	if (err) {
 		dev_err(&adapter->pdev->dev, "Failed to configure queues for vport %u, %d\n",
 			vport->vport_id, err);
-		goto rxq_deinit;
+		goto intr_dis;
 	}
 
 	err = idpf_send_map_unmap_queue_vector_msg(adapter, rsrc, vport_id,
@@ -1609,7 +1613,7 @@ static int idpf_vport_open(struct idpf_vport *vport, bool rtnl)
 	if (err) {
 		dev_err(&adapter->pdev->dev, "Failed to map queue vectors for vport %u: %d\n",
 			vport->vport_id, err);
-		goto rxq_deinit;
+		goto intr_dis;
 	}
 
 	err = idpf_send_enable_queues_msg(vport);
@@ -1647,9 +1651,15 @@ static int idpf_vport_open(struct idpf_vport *vport, bool rtnl)
 disable_vport:
 	idpf_send_disable_vport_msg(adapter, vport_id);
 disable_queues:
+	idpf_vport_intr_dis(rsrc);
+	idpf_xdpsqs_quiesce(vport);
 	idpf_send_disable_queues_msg(vport);
+	idpf_send_map_unmap_queue_vector_msg(adapter, rsrc, vport_id, false);
+	goto rxq_deinit;
 unmap_queue_vectors:
 	idpf_send_map_unmap_queue_vector_msg(adapter, rsrc, vport_id, false);
+intr_dis:
+	idpf_vport_intr_dis(rsrc);
 rxq_deinit:
 	idpf_xdp_rxq_info_deinit_all(rsrc);
 intr_deinit:
