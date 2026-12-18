@@ -175,13 +175,13 @@ struct channel {
 	struct ppp_file	file;		/* stuff for read/write/poll */
 	struct list_head list;		/* link in all/new_channels list */
 	struct ppp_channel *chan;	/* public channel data structure */
-	struct mutex chan_sem;		/* protects `chan' during chan ioctl */
+	struct mutex chan_sem;		/* protects chan ioctls; serializes with unregister */
 	spinlock_t	downl;		/* protects `chan', file.xq dequeue */
 	struct ppp __rcu *ppp;		/* ppp unit we're connected to */
 	struct net	*chan_net;	/* the net channel belongs to */
 	netns_tracker	ns_tracker;
 	struct list_head clist;		/* link in list of channels per unit */
-	spinlock_t	upl;		/* protects `ppp' and 'bridge' */
+	spinlock_t	upl;		/* protects ppp, bridge and channel teardown state */
 	struct channel __rcu *bridge;	/* "bridged" ppp channel */
 	struct rcu_head rcu;		/* for RCU-deferred free of the channel */
 #ifdef CONFIG_PPP_MULTILINK
@@ -208,6 +208,8 @@ struct ppp_config {
  */
 
 static DEFINE_MUTEX(ppp_mutex);
+/* Serializes bridge changes with channel dead-state updates. */
+static DEFINE_MUTEX(ppp_bridge_mutex);
 static atomic_t ppp_unit_count = ATOMIC_INIT(0);
 static atomic_t channel_count = ATOMIC_INIT(0);
 
@@ -640,17 +642,33 @@ static struct bpf_prog *compat_ppp_get_filter(struct sock_fprog32 __user *p)
  */
 static int ppp_bridge_channels(struct channel *pch, struct channel *pchb)
 {
+	struct channel *bridge;
+	int ret = -EALREADY;
+
+	if (pch == pchb)
+		return ret;
+
+	mutex_lock(&ppp_bridge_mutex);
 	spin_lock(&pch->upl);
+	if (pch->file.dead) {
+		ret = -ENODEV;
+		goto err_pch;
+	}
 	if (rcu_dereference_protected(pch->ppp, lockdep_is_held(&pch->upl)) ||
 	    rcu_dereference_protected(pch->bridge, lockdep_is_held(&pch->upl))) {
 		spin_unlock(&pch->upl);
-		return -EALREADY;
+		goto out_unlock;
 	}
 	refcount_inc(&pchb->file.refcnt);
 	rcu_assign_pointer(pch->bridge, pchb);
 	spin_unlock(&pch->upl);
 
 	spin_lock(&pchb->upl);
+	if (pchb->file.dead) {
+		ret = -ENODEV;
+		spin_unlock(&pchb->upl);
+		goto err_unset;
+	}
 	if (rcu_dereference_protected(pchb->ppp, lockdep_is_held(&pchb->upl)) ||
 	    rcu_dereference_protected(pchb->bridge, lockdep_is_held(&pchb->upl))) {
 		spin_unlock(&pchb->upl);
@@ -660,45 +678,51 @@ static int ppp_bridge_channels(struct channel *pch, struct channel *pchb)
 	rcu_assign_pointer(pchb->bridge, pch);
 	spin_unlock(&pchb->upl);
 
-	return 0;
+	ret = 0;
+	goto out_unlock;
 
 err_unset:
 	spin_lock(&pch->upl);
-	/* Re-read pch->bridge with upl held in case it was modified concurrently */
-	pchb = rcu_dereference_protected(pch->bridge, lockdep_is_held(&pch->upl));
+	bridge = rcu_dereference_protected(pch->bridge, lockdep_is_held(&pch->upl));
 	RCU_INIT_POINTER(pch->bridge, NULL);
 	spin_unlock(&pch->upl);
+	mutex_unlock(&ppp_bridge_mutex);
 	synchronize_rcu();
 
-	if (pchb)
-		ppp_release_channel(pchb);
+	if (bridge)
+		ppp_release_channel(bridge);
 
-	return -EALREADY;
+	return ret;
+
+err_pch:
+	spin_unlock(&pch->upl);
+out_unlock:
+	mutex_unlock(&ppp_bridge_mutex);
+	return ret;
 }
 
 static int ppp_unbridge_channels(struct channel *pch)
 {
 	struct channel *pchb, *pchbb;
 
+	mutex_lock(&ppp_bridge_mutex);
 	spin_lock(&pch->upl);
 	pchb = rcu_dereference_protected(pch->bridge, lockdep_is_held(&pch->upl));
 	if (!pchb) {
 		spin_unlock(&pch->upl);
+		mutex_unlock(&ppp_bridge_mutex);
 		return -EINVAL;
 	}
 	RCU_INIT_POINTER(pch->bridge, NULL);
 	spin_unlock(&pch->upl);
 
-	/* Only modify pchb if phcb->bridge points back to pch.
-	 * If not, it implies that there has been a race unbridging (and possibly
-	 * even rebridging) pchb.  We should leave pchb alone to avoid either a
-	 * refcount underflow, or breaking another established bridge instance.
-	 */
+	/* Only modify pchb if pchb->bridge points back to pch. */
 	spin_lock(&pchb->upl);
 	pchbb = rcu_dereference_protected(pchb->bridge, lockdep_is_held(&pchb->upl));
 	if (pchbb == pch)
 		RCU_INIT_POINTER(pchb->bridge, NULL);
 	spin_unlock(&pchb->upl);
+	mutex_unlock(&ppp_bridge_mutex);
 
 	synchronize_rcu();
 
@@ -755,11 +779,15 @@ static long ppp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		case PPPIOCCONNECT:
 			if (get_user(unit, p))
 				break;
+			mutex_lock(&pch->chan_sem);
 			err = ppp_connect_channel(pch, unit);
+			mutex_unlock(&pch->chan_sem);
 			break;
 
 		case PPPIOCDISCONN:
+			mutex_lock(&pch->chan_sem);
 			err = ppp_disconnect_channel(pch);
+			mutex_unlock(&pch->chan_sem);
 			break;
 
 		case PPPIOCBRIDGECHAN:
@@ -3091,27 +3119,30 @@ ppp_unregister_channel(struct ppp_channel *chan)
 		return;		/* should never happen */
 
 	chan->ppp = NULL;
-
+	pn = ppp_pernet(pch->chan_net);
+	mutex_lock(&pch->chan_sem);
+	mutex_lock(&ppp_bridge_mutex);
+	spin_lock_bh(&pn->all_channels_lock);
+	spin_lock(&pch->upl);
+	pch->file.dead = 1;
+	list_del(&pch->list);
+	spin_unlock(&pch->upl);
+	spin_unlock_bh(&pn->all_channels_lock);
+	mutex_unlock(&ppp_bridge_mutex);
 	/*
-	 * This ensures that we have returned from any calls into
-	 * the channel's start_xmit or ioctl routine before we proceed.
+	 * Wait for channel ioctls before disconnecting. This also makes
+	 * unregister wait for a concurrent PPPIOCDISCONN to finish unlinking
+	 * the channel and its synchronize_net().
 	 */
 	ppp_disconnect_channel(pch);
-	mutex_lock(&pch->chan_sem);
 	spin_lock_bh(&pch->downl);
 	pch->chan = NULL;
 	spin_unlock_bh(&pch->downl);
-	mutex_unlock(&pch->chan_sem);
-
-	pn = ppp_pernet(pch->chan_net);
-	spin_lock_bh(&pn->all_channels_lock);
-	list_del(&pch->list);
-	spin_unlock_bh(&pn->all_channels_lock);
 
 	ppp_unbridge_channels(pch);
 
-	pch->file.dead = 1;
 	wake_up_interruptible(&pch->file.rwait);
+	mutex_unlock(&pch->chan_sem);
 
 	ppp_release_channel(pch);
 }
@@ -3603,6 +3634,9 @@ ppp_connect_channel(struct channel *pch, int unit)
 		goto out;
 	dev = netdev_from_priv(ppp);
 	spin_lock(&pch->upl);
+	ret = -ENOTCONN;
+	if (pch->file.dead)
+		goto outl;
 	ret = -EINVAL;
 	if (rcu_dereference_protected(pch->ppp, lockdep_is_held(&pch->upl)) ||
 	    rcu_dereference_protected(pch->bridge, lockdep_is_held(&pch->upl)))
