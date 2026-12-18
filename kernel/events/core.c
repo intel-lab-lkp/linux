@@ -12060,7 +12060,8 @@ static void free_filters_list(struct list_head *filters)
  * Free existing address filters and optionally install new ones
  */
 static void perf_addr_filters_splice(struct perf_event *event,
-				     struct list_head *head)
+				     struct list_head *head,
+				     unsigned int nr_file_filters)
 {
 	unsigned long flags;
 	LIST_HEAD(list);
@@ -12077,6 +12078,7 @@ static void perf_addr_filters_splice(struct perf_event *event,
 	list_splice_init(&event->addr_filters.list, &list);
 	if (head)
 		list_splice(head, &event->addr_filters.list);
+	event->addr_filters.nr_file_filters = nr_file_filters;
 
 	raw_spin_unlock_irqrestore(&event->addr_filters.lock, flags);
 
@@ -12091,7 +12093,7 @@ static void perf_free_addr_filters(struct perf_event *event)
 	if (list_empty(&event->addr_filters.list))
 		return;
 
-	perf_addr_filters_splice(event, NULL);
+	perf_addr_filters_splice(event, NULL, 0);
 }
 
 /*
@@ -12227,7 +12229,8 @@ static const match_table_t if_tokens = {
  */
 static int
 perf_event_parse_addr_filter(struct perf_event *event, char *fstr,
-			     struct list_head *filters)
+			     struct list_head *filters,
+			     unsigned int *nr_file_filters)
 {
 	struct perf_addr_filter *filter = NULL;
 	char *start, *orig, *filename = NULL;
@@ -12354,7 +12357,7 @@ perf_event_parse_addr_filter(struct perf_event *event, char *fstr,
 					     ->i_mode))
 					goto fail;
 
-				event->addr_filters.nr_file_filters++;
+				(*nr_file_filters)++;
 			}
 
 			/* ready to consume more filters */
@@ -12385,6 +12388,7 @@ fail:
 static int
 perf_event_set_addr_filter(struct perf_event *event, char *filter_str)
 {
+	unsigned int nr_file_filters = 0;
 	LIST_HEAD(filters);
 	int ret;
 
@@ -12397,29 +12401,24 @@ perf_event_set_addr_filter(struct perf_event *event, char *filter_str)
 	if (WARN_ON_ONCE(event->parent))
 		return -EINVAL;
 
-	ret = perf_event_parse_addr_filter(event, filter_str, &filters);
+	ret = perf_event_parse_addr_filter(event, filter_str, &filters,
+					   &nr_file_filters);
 	if (ret)
-		goto fail_clear_files;
+		return ret;
 
 	ret = event->pmu->addr_filters_validate(&filters);
-	if (ret)
-		goto fail_free_filters;
+	if (ret) {
+		free_filters_list(&filters);
+		return ret;
+	}
 
 	/* remove existing filters, if any */
-	perf_addr_filters_splice(event, &filters);
+	perf_addr_filters_splice(event, &filters, nr_file_filters);
 
 	/* install new filters */
 	perf_event_for_each_child(event, perf_event_addr_filters_apply);
 
-	return ret;
-
-fail_free_filters:
-	free_filters_list(&filters);
-
-fail_clear_files:
-	event->addr_filters.nr_file_filters = 0;
-
-	return ret;
+	return 0;
 }
 
 static int perf_event_set_filter(struct perf_event *event, void __user *arg)
