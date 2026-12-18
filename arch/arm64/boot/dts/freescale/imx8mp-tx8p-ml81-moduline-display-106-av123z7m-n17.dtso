@@ -144,13 +144,9 @@
 	samsung,burst-clock-frequency = <535000000>;
 	samsung,esc-clock-frequency = <12000000>;
 	status = "okay";
+};
 
-	ports {
-		port@1 {
-			mipi_dsi_out: endpoint {
-				data-lanes = <1 2 3 4>;
-				remote-endpoint = < &dsi_lvds_bridge_in>;
-			};
-		};
-	};
+&mipi_dsi_out {
+	data-lanes = <1 2 3 4>;
+	remote-endpoint = <&dsi_lvds_bridge_in>;
 };
