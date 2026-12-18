@@ -79,10 +79,24 @@ static const struct key_entry lwmi_fn_keys_keymap[] = {
 	{ KE_IGNORE,	0x02 | LWMI_FN_KEY },
 	/* Esc (handled by the firmware) */
 	{ KE_IGNORE,	0x03 | LWMI_FN_KEY },
-	/* Keyboard backlight down, up and effect (handled by the keyboard) */
+	/*
+	 * Legion keyboard backlight level after Fn+Up/Down, handled by the
+	 * keyboard: 0x18 off, 0x19 low, 0x1a medium, 0x26 high
+	 */
+	{ KE_IGNORE,	0x18 | LWMI_FN_KEY },
 	{ KE_IGNORE,	0x19 | LWMI_FN_KEY },
 	{ KE_IGNORE,	0x1a | LWMI_FN_KEY },
+	{ KE_IGNORE,	0x26 | LWMI_FN_KEY },
+	/*
+	 * Legion keyboard lighting preset after Fn+Space, handled by the
+	 * keyboard: 0x20 to 0x25 are presets 1 to 6
+	 */
+	{ KE_IGNORE,	0x20 | LWMI_FN_KEY },
 	{ KE_IGNORE,	0x21 | LWMI_FN_KEY },
+	{ KE_IGNORE,	0x22 | LWMI_FN_KEY },
+	{ KE_IGNORE,	0x23 | LWMI_FN_KEY },
+	{ KE_IGNORE,	0x24 | LWMI_FN_KEY },
+	{ KE_IGNORE,	0x25 | LWMI_FN_KEY },
 	/*
 	 * Keyboard backlight level after Fn+Space, handled by the firmware:
 	 * 0x40 off, 0x41 low, 0x42 high
