@@ -192,6 +192,7 @@ static int cgbc_gpio_probe(struct platform_device *pdev)
 	chip->owner = THIS_MODULE;
 	chip->parent = dev;
 	chip->base = -1;
+	chip->can_sleep = true;
 	chip->direction_input = cgbc_gpio_direction_input;
 	chip->direction_output = cgbc_gpio_direction_output;
 	chip->get_direction = cgbc_gpio_get_direction;
