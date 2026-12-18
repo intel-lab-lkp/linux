@@ -569,8 +569,7 @@ static struct task_struct *pipe_wake_claim_waiter(struct pipe_inode_info *pipe)
 	struct wait_queue_entry *wait;
 	bool handoff = false;
 
-	/* Lockless: a watch queue adds to its pipe without the pipe lock. */
-	if (pipe_is_empty_lockless(pipe))
+	if (pipe_is_empty(pipe))
 		return NULL;
 
 	spin_lock_irq(&pipe->rd_wait.lock);
@@ -775,8 +774,7 @@ static void pipe_read_set_end(struct pipe_read_state *rd)
 {
 	if (rd->unlocked && rd->ret)
 		return;
-	/* Read ->head with a barrier vs post_one_notification() */
-	rd->end = smp_load_acquire(&rd->pipe->head);
+	rd->end = rd->pipe->head;
 	rd->unlocked = true;
 }
 
@@ -840,26 +838,11 @@ static inline unsigned int pipe_update_tail(struct pipe_inode_info *pipe,
 {
 	pipe_buf_release(pipe, buf);
 
-	/*
-	 * If the pipe has a watch_queue, we need additional protection
-	 * by pipe->rd_wait.lock because notifications get posted with only
-	 * that lock, not the pipe lock
-	 */
-	if (pipe_has_watch_queue(pipe)) {
-		spin_lock_irq(&pipe->rd_wait.lock);
 #ifdef CONFIG_WATCH_QUEUE
-		if (buf->flags & PIPE_BUF_FLAG_LOSS)
-			pipe->note_loss = true;
+	/* Notifications are posted with the pipe locked as well. */
+	if (pipe_has_watch_queue(pipe) && (buf->flags & PIPE_BUF_FLAG_LOSS))
+		pipe->note_loss = true;
 #endif
-		pipe->tail = ++tail;
-		spin_unlock_irq(&pipe->rd_wait.lock);
-		return tail;
-	}
-
-	/*
-	 * Without a watch_queue, we can simply increment the tail
-	 * without it - the pipe lock is enough.
-	 */
 	pipe->tail = ++tail;
 	return tail;
 }
@@ -913,7 +896,7 @@ static noinline int anon_pipe_read_unlocked(struct pipe_read_state *rd)
 	__pipe_lock(pipe);
 
 	/* Writers may have added to what may be a new ring. */
-	head = smp_load_acquire(&pipe->head);
+	head = pipe->head;
 	tail = pipe->tail;
 	for (i = 0; i < copied; i++) {
 		unsigned int old_tail = tail;
@@ -1016,8 +999,7 @@ anon_pipe_read(struct kiocb *iocb, struct iov_iter *to)
 		/* This may drop the pipe lock so look at the pipe after it. */
 		if (!anon_pipe_read_loss(&rd))
 			break;
-		/* Read ->head with a barrier vs post_one_notification() */
-		head = smp_load_acquire(&pipe->head);
+		head = pipe->head;
 		tail = pipe->tail;
 
 		if (!pipe_empty(head, tail) && !pipe_claimed(pipe)) {
@@ -1060,8 +1042,7 @@ anon_pipe_read(struct kiocb *iocb, struct iov_iter *to)
 				/* More to do? The pipe may look different now. */
 				if (!rd.total_len)
 					break;
-				/* Read ->head with a barrier vs post_one_notification() */
-				if (pipe_empty(smp_load_acquire(&pipe->head), pipe->tail))
+				if (pipe_is_empty(pipe))
 					break;
 				continue;
 			}
@@ -2414,16 +2395,13 @@ int pipe_resize_ring(struct pipe_inode_info *pipe, unsigned int nr_slots,
 	if (!bufs)
 		return 0;
 
-	spin_lock_irq(&pipe->rd_wait.lock);
 	mask = pipe->ring_size - 1;
 	head = pipe->head;
 	tail = pipe->tail;
 
 	n = pipe_occupancy(head, tail);
-	if (nr_slots < n + pipe->reserved) {
-		spin_unlock_irq(&pipe->rd_wait.lock);
+	if (nr_slots < n + pipe->reserved)
 		return -EBUSY;
-	}
 
 	/* Every buffer keeps its index so head and tail stay as they are. */
 	for (; n; n--, tail++)
@@ -2439,8 +2417,6 @@ int pipe_resize_ring(struct pipe_inode_info *pipe, unsigned int nr_slots,
 		pipe->max_usage = nr_slots - pipe->reserved;
 		pipe->nr_accounted = nr_slots;
 	}
-
-	spin_unlock_irq(&pipe->rd_wait.lock);
 
 	/* This might have made more room for writers */
 	wake_up_interruptible_poll(&pipe->wr_wait, EPOLLOUT | EPOLLWRNORM);

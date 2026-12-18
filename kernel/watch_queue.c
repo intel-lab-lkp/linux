@@ -100,7 +100,7 @@ static bool post_one_notification(struct watch_queue *wqueue,
 	unsigned int head, tail, note, offset, len, nr_notes;
 	bool done = false;
 
-	spin_lock_irq(&pipe->rd_wait.lock);
+	spin_lock(&pipe->lock);
 
 	head = pipe->head;
 	tail = pipe->tail;
@@ -128,19 +128,20 @@ static bool post_one_notification(struct watch_queue *wqueue,
 	buf->offset = offset;
 	buf->len = len;
 	buf->flags = PIPE_BUF_FLAG_WHOLE;
-	smp_store_release(&pipe->head, head + 1); /* vs pipe_read() */
+	pipe->head = head + 1;
 
 	if (!test_and_clear_bit(note, wqueue->notes_bitmap)) {
-		spin_unlock_irq(&pipe->rd_wait.lock);
+		spin_unlock(&pipe->lock);
 		BUG();
 	}
-	wake_up_interruptible_sync_poll_locked(&pipe->rd_wait, EPOLLIN | EPOLLRDNORM);
 	done = true;
 
 out:
-	spin_unlock_irq(&pipe->rd_wait.lock);
-	if (done)
+	spin_unlock(&pipe->lock);
+	if (done) {
+		wake_up_interruptible_sync_poll(&pipe->rd_wait, EPOLLIN | EPOLLRDNORM);
 		kill_fasync(&pipe->fasync_readers, SIGIO, POLL_IN);
+	}
 	return done;
 
 lost:

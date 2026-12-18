@@ -52,10 +52,7 @@ static inline bool pipe_has_data(struct pipe_inode_info *pipe)
 static inline unsigned int pipe_end(const struct pipe_inode_info *pipe,
 				    unsigned int end)
 {
-	/*
-	 * READ_ONCE() as a watch queue adds to its pipe without the pipe lock.
-	 */
-	unsigned int head = READ_ONCE(pipe->head), tail = pipe->tail;
+	unsigned int head = pipe->head, tail = pipe->tail;
 
 	if (pipe_occupancy(end, tail) > pipe_occupancy(head, tail))
 		return tail;
