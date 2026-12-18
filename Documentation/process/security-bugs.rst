@@ -39,25 +39,27 @@ can be easily exploited, representing an imminent threat to many users.  Before
 reporting, consider whether the issue actually crosses a trust boundary on such
 a system.
 
-**If you resorted to AI assistance to identify a bug, you must treat it as
-public**. While you may have valid reasons to believe it is not, the security
-team's experience shows that bugs discovered this way systematically surface
-simultaneously across multiple researchers, often on the same day. Others are
-then likely to be already working on exploiting the same bug, so keeping it
-private would protect nobody, while handling it publicly lets everyone fix it
-quickly without wasting time in a needless embargo. This applies even when the
-bug falls within the threat model: only the fix and its description are made
-public, and reporters following this procedure will never be blamed for it. In
-any case, do not publicly share a reproducer, as this could cause unintended
-harm; just mention that one is available and maintainers might ask for it
-privately if they need it, or better, send it upfront in a separate message to
-maintainers only.
+**If you used AI assistance to identify a bug, you must treat it as public,
+and send a tested fix for it**. While you may have valid reasons to believe it
+is not public, the security team's experience shows that bugs discovered this
+way systematically surface simultaneously across multiple researchers, often
+on the same day. Others are then likely to be already working on exploiting
+the same bug, so keeping it private would protect nobody, while handling it
+publicly lets everyone fix it quickly without wasting time in a needless
+embargo. A tool able to find a bug is almost always able to fix it (see "Send
+a Fix" below), and the fix is posted publicly like any other fix (see "Sending
+a fix"). This applies even when the bug falls within the threat model: only
+the fix and its description are made public, and reporters following this
+procedure will never be blamed for it. In any case, do not publicly share a
+reproducer, as this could cause unintended harm; just mention that one is
+available and maintainers might ask for it privately if they need it, or
+better, send it upfront in a separate message to maintainers only.
 
-If you are unsure whether an issue qualifies, err on the side of reporting
-privately: the security team would rather triage a borderline report than miss
-a real vulnerability.  Reporting ordinary bugs to the security list, however,
-does not make them move faster and consumes triage capacity that other reports
-need.
+If you did not use AI to find the issue and are unsure whether it qualifies,
+err on the side of reporting privately: the security team would rather triage a
+borderline report than miss a real vulnerability.  Reporting ordinary or
+AI-discovered bugs to the security list, however, does not make them move
+faster and consumes triage capacity that other reports need.
 
 Preparing your report
 ---------------------
@@ -122,8 +124,8 @@ In addition, the following information are highly desirable:
     the issue appear. It is useful to share them, as they can be helpful to
     keep end users protected during the time it takes them to apply the fix.
 
-Responsible use of AI to find bugs
-----------------------------------
+Responsible use of AI to find and fix bugs
+------------------------------------------
 
 A significant fraction of bug reports submitted to the security team are
 actually the result of code reviews assisted by AI tools. While this can be an
@@ -161,13 +163,14 @@ handle:
     report will be posted to a public list, the reproducer must only be
     shared privately with the maintainers.
 
-  * **Propose a Fix**: Many AI tools are actually better at writing code than
-    evaluating it. Please ask your tool to propose a fix and **test it** before
-    reporting the problem. If the fix cannot be tested because it relies on
-    rare hardware or almost extinct network protocols, the issue is likely not
-    a security bug. In any case, if a fix is proposed, it must adhere to
-    Documentation/process/submitting-patches.rst and include a 'Fixes:' tag
-    designating the commit that introduced the bug.
+  * **Send a Fix**: Many AI tools are actually better at writing code than
+    evaluating it. Ask your tool to write a fix and **test it** before
+    reporting the problem: a fix is required, as the procedure in
+    Documentation/process/coding-assistants.rst describes. If the fix cannot be
+    tested because it relies on rare hardware or almost extinct network
+    protocols, the issue is likely not a security bug, but still worth fixing.
+    The fix must adhere to Documentation/process/submitting-patches.rst and
+    include a 'Fixes:' tag designating the commit that introduced the bug.
 
 Failure to consider these points exposes your report to the risk of being
 ignored.
