@@ -124,6 +124,9 @@ unsigned long pci_hotplug_bus_size = DEFAULT_HOTPLUG_BUS_SIZE;
 /* PCIe MPS/MRRS strategy; can be overridden by kernel command-line param */
 enum pcie_bus_config_types pcie_bus_config = PCIE_BUS_DEFAULT;
 
+int pcie_tag_bits = 8;
+bool pcie_tag_bits_override;
+
 /*
  * The default CLS is used if arch didn't set CLS explicitly and not
  * all pci devices agree on the same value.  Arch can override either
@@ -6990,6 +6993,17 @@ static int __init pci_setup(char *str)
 				disable_acs_redir_param = str + 18;
 			} else if (!strncmp(str, "config_acs=", 11)) {
 				config_acs_param = str + 11;
+			} else if (!strncmp(str, "pcie_tag_bits=", 14)) {
+				int bits;
+
+				if (!kstrtoint(str + 14, 0, &bits) &&
+				    (bits == 8 || bits == 10)) {
+					pcie_tag_bits = bits;
+					pcie_tag_bits_override = true;
+				} else {
+					pr_err("PCI: Unsupported pcie_tag_bits value `%s'\n",
+					       str + 14);
+				}
 			} else {
 				pr_err("PCI: Unknown option `%s'\n", str);
 			}

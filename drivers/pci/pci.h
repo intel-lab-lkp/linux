@@ -271,6 +271,14 @@ struct pci_cap_saved_state *pci_find_saved_cap(struct pci_dev *dev, char cap);
 struct pci_cap_saved_state *pci_find_saved_ext_cap(struct pci_dev *dev,
 						   u16 cap);
 
+/*
+ * Tag size for PCIe Requesters from "pci=pcie_tag_bits=": 8 or 10.
+ * Defaults to 8; when pcie_tag_bits_override is false, the kernel leaves
+ * 10-Bit Tag Requester Enable as platform firmware set it.
+ */
+extern int pcie_tag_bits;
+extern bool pcie_tag_bits_override;
+
 #define PCI_PM_D2_DELAY         200	/* usec; see PCIe r4.0, sec 5.9.1 */
 #define PCI_PM_D3HOT_WAIT       10	/* msec */
 #define PCI_PM_D3COLD_WAIT      100	/* msec */
@@ -537,7 +545,7 @@ int pci_do_resource_release_and_resize(struct pci_dev *dev, int resno, int size,
 unsigned int pci_rescan_bus_bridge_resize(struct pci_dev *bridge);
 int __must_check pci_reassign_resource(struct pci_dev *dev, int i, resource_size_t add_size, resource_size_t align);
 
-int pci_configure_extended_tags(struct pci_dev *dev, void *ign);
+int pci_configure_tags(struct pci_dev *dev, void *ign);
 int pcie_cmpl_tag_cap(struct pci_dev *dev);
 int pcie_req_tag_enabled(struct pci_dev *dev);
 bool pci_bus_read_dev_vendor_id(struct pci_bus *bus, int devfn, u32 *pl,

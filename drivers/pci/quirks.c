@@ -5836,7 +5836,7 @@ static void quirk_no_ext_tags(struct pci_dev *pdev)
 	bridge->no_ext_tags = 1;
 	pci_info(pdev, "disabling Extended Tags (this device can't handle them)\n");
 
-	pci_walk_bus(bridge->bus, pci_configure_extended_tags, NULL);
+	pci_walk_bus(bridge->bus, pci_configure_tags, NULL);
 }
 DECLARE_PCI_FIXUP_EARLY(PCI_VENDOR_ID_3WARE, 0x1004, quirk_no_ext_tags);
 DECLARE_PCI_FIXUP_EARLY(PCI_VENDOR_ID_3WARE, 0x1005, quirk_no_ext_tags);
