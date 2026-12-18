@@ -46,6 +46,7 @@ struct  rt721_sdca_priv {
 	bool fu1e_mixer_mute[4];
 	int wf_id;
 	int hw_vid;
+	int imp_off;
 };
 
 struct rt721_sdca_dmic_kctrl_priv {

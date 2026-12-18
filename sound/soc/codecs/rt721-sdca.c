@@ -1054,6 +1054,49 @@ static int rt721_sdca_fu0f_capture_put(struct snd_kcontrol *kcontrol,
 	return changed;
 }
 
+static int rt721_imp_onoff_get(struct snd_kcontrol *kcontrol,
+			struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
+	struct rt721_sdca_priv *rt721 = snd_soc_component_get_drvdata(component);
+
+	ucontrol->value.integer.value[0] = rt721->imp_off;
+
+	return 0;
+}
+
+static int rt721_imp_onoff_put(struct snd_kcontrol *kcontrol,
+		struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
+	struct rt721_sdca_priv *rt721 = snd_soc_component_get_drvdata(component);
+	int prev_imp_off, changed = 0, ret;
+
+	if (!rt721->hw_init)
+		return 0;
+
+	ret = pm_runtime_resume_and_get(component->dev);
+	if (ret < 0)
+		return ret;
+
+	prev_imp_off = rt721->imp_off;
+	rt721->imp_off = ucontrol->value.integer.value[0];
+
+	if (rt721->imp_off == 1)
+		rt_sdca_index_update_bits(rt721->mbq_regmap, RT721_CAP_PORT_CTRL,
+			RT721_HP_AMP_2CH_CAL1, 0x0400, 0x0000);
+	else
+		rt_sdca_index_update_bits(rt721->mbq_regmap, RT721_CAP_PORT_CTRL,
+			RT721_HP_AMP_2CH_CAL1, 0x0400, 0x0400);
+
+	changed = (rt721->imp_off != prev_imp_off) ? 1 : 0;
+
+	pm_runtime_mark_last_busy(component->dev);
+	pm_runtime_put_autosuspend(component->dev);
+
+	return changed;
+}
+
 static int rt721_sdca_fu_info(struct snd_kcontrol *kcontrol,
 	struct snd_ctl_elem_info *uinfo)
 {
@@ -1171,6 +1214,8 @@ static const struct snd_kcontrol_new rt721s_sdca_controls[] = {
 		SDW_SDCA_CTL(FUNC_NUM_AMP, RT721_SDCA_ENT_USER_FU06,
 			RT721_SDCA_CTL_FU_VOLUME, CH_R), 0, 0x57, 0,
 		rt721_sdca_set_gain_get, rt721_sdca_set_gain_put, out_vol_tlv_s),
+	SOC_SINGLE_EXT("Impedance Sensing OnOff", SND_SOC_NOPM, 0, 1, 0,
+		rt721_imp_onoff_get, rt721_imp_onoff_put),
 };
 
 static const struct snd_kcontrol_new rt721u_sdca_controls[] = {
