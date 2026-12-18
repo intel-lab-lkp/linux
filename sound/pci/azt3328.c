@@ -2148,12 +2148,9 @@ snd_azf3328_timer_start(struct snd_timer *timer)
 	return 0;
 }
 
-static int
-snd_azf3328_timer_stop(struct snd_timer *timer)
+static void
+snd_azf3328_timer_stop_hw(struct snd_azf3328 *chip)
 {
-	struct snd_azf3328 *chip;
-
-	chip = snd_timer_chip(timer);
 	guard(spinlock_irqsave)(&chip->reg_lock);
 	/* disable timer countdown and interrupt */
 	/* Hmm, should we write TIMER_IRQ_ACK here?
@@ -2163,6 +2160,12 @@ snd_azf3328_timer_stop(struct snd_timer *timer)
 	   Simply manually poking 0x04 _once_ immediately successfully stops
 	   the hardware/ALSA interrupt activity. */
 	snd_azf3328_ctrl_outb(chip, IDX_IO_TIMER_VALUE + 3, 0x04);
+}
+
+static int
+snd_azf3328_timer_stop(struct snd_timer *timer)
+{
+	snd_azf3328_timer_stop_hw(snd_timer_chip(timer));
 	return 0;
 }
 
@@ -2228,7 +2231,7 @@ snd_azf3328_free(struct snd_card *card)
 
 	snd_azf3328_mixer_reset(chip);
 
-	snd_azf3328_timer_stop(chip->timer);
+	snd_azf3328_timer_stop_hw(chip);
 	snd_azf3328_gameport_free(chip);
 }
 
