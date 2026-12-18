@@ -2513,58 +2513,6 @@ static void bnge_hwrm_ring_free(struct bnge_net *bn, bool close_path)
 	}
 }
 
-static void bnge_setup_msix(struct bnge_net *bn)
-{
-	struct net_device *dev = bn->netdev;
-	struct bnge_dev *bd = bn->bd;
-	int len, i;
-
-	len = sizeof(bd->irq_tbl[0].name);
-	bnge_for_each_open_nq(i, bd) {
-		int map_idx = bnge_cp_num_to_irq_num(bn, i);
-		char *attr;
-
-		if (bd->flags & BNGE_EN_SHARED_CHNL)
-			attr = "TxRx";
-		else if (i < bd->rx_nr_rings)
-			attr = "rx";
-		else
-			attr = "tx";
-
-		snprintf(bd->irq_tbl[map_idx].name, len, "%s-%s-%d", dev->name,
-			 attr, i);
-		bd->irq_tbl[map_idx].handler = bnge_msix;
-	}
-}
-
-static int bnge_setup_interrupts(struct bnge_net *bn)
-{
-	struct net_device *dev = bn->netdev;
-	struct bnge_dev *bd = bn->bd;
-	int rc;
-
-	bnge_setup_msix(bn);
-
-	rc = netif_set_real_num_queues(dev, bd->tx_nr_rings, bd->rx_nr_rings);
-	if (rc)
-		return rc;
-
-#ifdef CONFIG_RFS_ACCEL
-	if (bn->priv_flags & BNGE_NET_EN_NTUPLE) {
-		struct cpu_rmap *rmap = alloc_irq_cpu_rmap(bd->rx_nr_rings);
-
-		if (!rmap)
-			netdev_warn(dev, "Unable to allocate the CPU rmap, aRFS disabled\n");
-		/* Publish under rmap_lock: the NQ0 notifier reads it. */
-		mutex_lock(&bn->rmap_lock);
-		dev->rx_cpu_rmap = rmap;
-		mutex_unlock(&bn->rmap_lock);
-	}
-#endif
-
-	return rc;
-}
-
 static void bnge_hwrm_resource_free(struct bnge_net *bn, bool close_path)
 {
 	bnge_clear_vnic(bn);
@@ -2740,47 +2688,51 @@ static void bnge_irq_set_affinity(struct bnge_dev *bd, struct bnge_irq *irq,
 		bnge_warn(bd, "Set affinity failed, IRQ = %d\n", irq->vector);
 }
 
+/* Release a successfully requested NQ IRQ and drop its affinity hint.
+ * Called during close, remove, and error unwind. free_irq() waits for
+ * any running handler.
+ */
 static void bnge_nq_free_irq(struct bnge_net *bn, struct bnge_nq_info *bnq)
 {
 	struct bnge_irq *irq;
-	int map_idx;
 
-	map_idx = bnq->nq_ring.ring_struct.map_idx;
-	irq = &bn->bd->irq_tbl[map_idx];
+	irq = &bn->bd->irq_tbl[bnq->nq_ring.ring_struct.map_idx];
 
-	if (irq->requested) {
-		/* Drop the affinity notifier before freeing the IRQ and the
-		 * rmap.
-		 */
-		bnge_release_irq_notifier(irq);
-		bnge_irq_clear_affinity(irq);
-		free_irq(irq->vector, bnq);
-	}
-
-	irq->requested = 0;
+	/* Drop the affinity notifier before freeing the IRQ and the rmap. */
+	bnge_release_irq_notifier(irq);
+	bnge_irq_clear_affinity(irq);
+	free_irq(irq->vector, bnq);
 }
 
+/* Register the handler of @bnq on the IRQ reserved for it. The NQ is its own
+ * dev_id and its structure exists before this runs. The NAPI context of a data
+ * NQ is added before this runs too. NQ0 is the exception: it is requested at
+ * probe and has no NAPI context while the interface is down, so
+ * BNGE_STATE_NQ0_NAPI tells bnge_nq0_msix() whether it may use NAPI.
+ */
 static int bnge_nq_request_irq(struct bnge_net *bn, struct bnge_nq_info *bnq)
 {
 	int map_idx = bnq->nq_ring.ring_struct.map_idx;
 	struct bnge_dev *bd = bn->bd;
+	irq_handler_t handler;
 	struct bnge_irq *irq;
 	int rc;
 
 	irq = &bd->irq_tbl[map_idx];
-
-	rc = request_irq(irq->vector, irq->handler, 0, irq->name, bnq);
-	if (rc)
+	handler = bnq == bn->nq0 ? bnge_nq0_msix : bnge_msix;
+	bnge_irq_set_nq_name(bd, irq, bnq->index);
+	rc = request_irq(irq->vector, handler, 0, irq->name, bnq);
+	if (rc) {
+		bnge_err(bd, "request_irq failed for NQ %d: %d\n", bnq->index,
+			 rc);
 		return rc;
+	}
 
-	irq->requested = 1;
 	irq->ring_nr = bnq->index;
 
-	/* The affinity notifier keeps the aRFS rmap entry of this ring
-	 * current. It does not use cpu_mask, so install it independent of
-	 * the allocation of the hint mask below. NQ0 is requested at probe,
-	 * when it has no rx_ring yet, and its notifier must exist from then
-	 * on.
+	/* The affinity notifier keeps the aRFS rmap entry of this ring current.
+	 * NQ0 is requested at probe, when it has no rx_ring yet, and its
+	 * notifier must exist from then on.
 	 */
 	if (bnq->rx_ring || bnq == bn->nq0)
 		bnge_register_irq_notifier(bn, irq);
@@ -2809,11 +2761,26 @@ static int bnge_request_irq(struct bnge_net *bn)
 	struct bnge_dev *bd = bn->bd;
 	int i, rc;
 
-	rc = bnge_setup_interrupts(bn);
+	rc = netif_set_real_num_queues(bn->netdev, bd->tx_nr_rings,
+				       bd->rx_nr_rings);
 	if (rc) {
-		netdev_err(bn->netdev, "bnge_setup_interrupts err: %d\n", rc);
+		netdev_err(bn->netdev, "set real num queues err: %d\n", rc);
 		return rc;
 	}
+
+#ifdef CONFIG_RFS_ACCEL
+	if (bn->priv_flags & BNGE_NET_EN_NTUPLE) {
+		struct cpu_rmap *rmap = alloc_irq_cpu_rmap(bd->rx_nr_rings);
+
+		if (!rmap)
+			netdev_warn(bn->netdev,
+				    "Unable to allocate the CPU rmap, aRFS disabled\n");
+		/* Publish under rmap_lock: the NQ0 notifier reads it. */
+		mutex_lock(&bn->rmap_lock);
+		bn->netdev->rx_cpu_rmap = rmap;
+		mutex_unlock(&bn->rmap_lock);
+	}
+#endif
 
 	/* NQ0 is persistent (requested at probe) and is not one of the open NQs
 	 * below, so it is not re-requested here and its affinity is left
@@ -2830,7 +2797,9 @@ static int bnge_request_irq(struct bnge_net *bn)
 	return 0;
 
 err_free_irq:
-	bnge_free_irq(bn);
+	while (--i >= BNGE_FIRST_OPEN_NQ)
+		bnge_nq_free_irq(bn, bn->bnq_array[i]);
+	bnge_free_cpu_rmap(bn);
 	return rc;
 }
 
@@ -2982,7 +2951,6 @@ static int bnge_nq0_init(struct bnge_net *bn)
 	struct bnge_nq_ring_info *nqr;
 	struct bnge_dev *bd = bn->bd;
 	struct bnge_nq_info *bnq;
-	struct bnge_irq *irq;
 	int rc;
 
 	/* NQ0 helpers hard-code NQ index 0 */
@@ -3004,10 +2972,6 @@ static int bnge_nq0_init(struct bnge_net *bn)
 	rc = bnge_alloc_nq(bn, bnq);
 	if (rc)
 		goto err_free_bnq;
-
-	irq = &bd->irq_tbl[nqr->ring_struct.map_idx];
-	irq->handler = bnge_nq0_msix;
-	snprintf(irq->name, sizeof(irq->name), "%s-nq0", pci_name(bd->pdev));
 
 	rc = bnge_nq_request_irq(bn, bnq);
 	if (rc)

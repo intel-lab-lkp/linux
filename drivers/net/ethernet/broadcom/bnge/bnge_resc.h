@@ -50,14 +50,15 @@ struct bnge_hw_rings {
 	u16 rss_ctx;
 };
 
-/* "TXRX", 2 hypens, plus maximum integer */
-#define BNGE_IRQ_NAME_EXTRA	17
+/* "bnge_<pci>_nq<n>", for example "bnge_0000:81:00.1_nq63". The longest name
+ * is "bnge_", 16 characters of pci_name(), "_nq", 5 digits and the
+ * terminating NUL: 30 bytes.
+ */
+#define BNGE_IRQ_NAME_LEN	32
 struct bnge_irq {
-	irq_handler_t	handler;
 	unsigned int	vector;
-	u8		requested:1;
 	u8		have_cpumask:1;
-	char		name[IFNAMSIZ + BNGE_IRQ_NAME_EXTRA];
+	char		name[BNGE_IRQ_NAME_LEN];
 	cpumask_var_t	cpu_mask;
 	/* aRFS IRQ affinity notifier state. @cpu_mask above only holds the
 	 * affinity hint of the IRQ. @bn and @ring_nr are used by the notifier:
@@ -81,6 +82,7 @@ bool bnge_rss_ctx_capable(struct bnge_dev *bd);
 int bnge_reserve_nq(struct bnge_dev *bd);
 int bnge_reserve_resources(struct bnge_dev *bd);
 void bnge_disable_roce(struct bnge_dev *bd);
+void bnge_irq_set_nq_name(struct bnge_dev *bd, struct bnge_irq *irq, int nq_id);
 int bnge_aux_alloc_msix(struct bnge_dev *bd);
 
 static inline u32

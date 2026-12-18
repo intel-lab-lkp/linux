@@ -375,6 +375,17 @@ int bnge_alloc_irqs(struct bnge_dev *bd)
 	return 0;
 }
 
+/* Name shown in /proc/interrupts for NQ @nq_id: bnge_<pci>_nq<nq_id>. It only
+ * depends on the PCI function and the NQ number, so NQ0, requested at probe
+ * before the netdev has a name, and the data NQs, requested at open, are named
+ * alike, and the name stays when the interface is renamed.
+ */
+void bnge_irq_set_nq_name(struct bnge_dev *bd, struct bnge_irq *irq, int nq_id)
+{
+	snprintf(irq->name, sizeof(irq->name), "bnge_%s_nq%d",
+		 pci_name(bd->pdev), nq_id);
+}
+
 void bnge_free_irqs(struct bnge_dev *bd)
 {
 	pci_free_irq_vectors(bd->pdev);
