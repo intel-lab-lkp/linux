@@ -806,9 +806,16 @@ out:
 }
 EXPORT_SYMBOL(xsk_tx_peek_release_desc_batch);
 
+/* Context: RCU read side, see xsk_mp_unbind() for a provider */
 static int xsk_wakeup(struct xdp_sock *xs, u8 flags)
 {
 	struct net_device *dev = xs->dev;
+	struct xsk_mp *mp;
+
+	if (xsk_explicit_return(xs)) {
+		mp = READ_ONCE(xs->pool->mp);
+		return mp ? xsk_mp_wakeup(mp) : -ENETDOWN;
+	}
 
 	return dev->netdev_ops->ndo_xsk_wakeup(dev, xs->queue_id, flags);
 }
@@ -1515,7 +1522,9 @@ static int __xsk_recvmsg(struct socket *sock, struct msghdr *m, size_t len, int 
 	if (xsk_no_wakeup(sk))
 		return 0;
 
-	if (READ_ONCE(xs->pool->cached_rx_need_wakeup) && xs->zc)
+	/* A socket with explicit return receives without driver zero copy */
+	if (READ_ONCE(xs->pool->cached_rx_need_wakeup) &&
+	    (xs->zc || xsk_explicit_return(xs)))
 		return xsk_wakeup(xs, XDP_WAKEUP_RX);
 	return 0;
 }
@@ -1551,11 +1560,17 @@ static __poll_t xsk_poll(struct file *file, struct socket *sock,
 		      READ_ONCE(pool->cached_tx_need_wakeup);
 
 	if (need_wakeup) {
-		if (xs->zc)
+		if (xs->zc) {
 			xsk_wakeup(xs, need_wakeup);
-		else if (xs->tx)
-			/* Poll needs to drive Tx also in copy mode */
-			xsk_generic_xmit(sk);
+		} else {
+			/* A socket without an RX ring refills nothing */
+			if (xsk_explicit_return(xs) && xs->rx &&
+			    need_wakeup & XDP_WAKEUP_RX)
+				xsk_wakeup(xs, XDP_WAKEUP_RX);
+			if (xs->tx)
+				/* Poll needs to drive Tx also in copy mode */
+				xsk_generic_xmit(sk);
+		}
 	}
 
 	if (xs->rx && !xskq_prod_is_empty(xs->rx))
@@ -1645,6 +1660,29 @@ static void xsk_delete_from_maps(struct xdp_sock *xs)
 	}
 }
 
+/* The pool, and with it the provider, may outlive the socket, see
+ * xp_put_pool()
+ */
+static void xsk_mp_release(struct xdp_sock *xs)
+{
+	struct xsk_buff_pool *pool = READ_ONCE(xs->pool);
+	struct net_device *dev;
+
+	/* Only a socket with an RX ring may be the receiver */
+	if (!xs->rx || !pool || !READ_ONCE(pool->mp))
+		return;
+
+	rtnl_lock();
+	dev = pool->netdev;
+	if (dev) {
+		netdev_lock_ops(dev);
+		if (pool->mp)
+			xsk_mp_del_sock(pool->mp, xs);
+		netdev_unlock_ops(dev);
+	}
+	rtnl_unlock();
+}
+
 static int xsk_release(struct socket *sock)
 {
 	struct sock *sk = sock->sk;
@@ -1666,6 +1704,7 @@ static int xsk_release(struct socket *sock)
 	sock_prot_inuse_add(net, sk->sk_prot, -1);
 
 	xsk_delete_from_maps(xs);
+	xsk_mp_release(xs);
 	mutex_lock(&xs->mutex);
 	xsk_unbind_dev(xs);
 	mutex_unlock(&xs->mutex);
@@ -1818,6 +1857,17 @@ static int xsk_bind(struct socket *sock, struct sockaddr_unsized *addr, int addr
 				goto out_unlock;
 			}
 
+			/* A queue with explicit return has one
+			 * receiving socket, and none once that one went
+			 */
+			if (xs->rx &&
+			    umem_xs->umem->flags & XDP_UMEM_EXPLICIT_RETURN &&
+			    xsk_mp_rx_taken(umem_xs->pool->mp)) {
+				err = -EBUSY;
+				sockfd_put(sock);
+				goto out_unlock;
+			}
+
 			xp_get_pool(umem_xs->pool);
 			xs->pool = umem_xs->pool;
 
@@ -1870,6 +1920,8 @@ static int xsk_bind(struct socket *sock, struct sockaddr_unsized *addr, int addr
 	xs->sg = !!(xs->umem->flags & XDP_UMEM_SG_FLAG);
 	xs->queue_id = qid;
 	xp_add_xsk(xs->pool, xs);
+	if (xs->pool->mp)
+		xsk_mp_add_sock(xs->pool->mp, xs);
 
 	if (qid < dev->real_num_rx_queues) {
 		struct netdev_rx_queue *rxq;

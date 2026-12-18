@@ -28,6 +28,11 @@ struct netdev_rx_queue {
 #ifdef CONFIG_XDP_SOCKETS
 	struct xsk_buff_pool            *pool;
 #endif
+	/* Readers without the instance lock, such as AF_XDP wakeups, use
+	 * READ_ONCE() under RCU. Drivers clear it before netif_napi_del(),
+	 * and wait for a grace period before they free the NAPI, as they
+	 * already must for napi_by_id(), so the NAPI stays valid for them.
+	 */
 	struct napi_struct		*napi;
 	struct netdev_queue_config	qcfg;
 	struct pp_memory_provider_params mp_params;

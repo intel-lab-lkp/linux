@@ -93,8 +93,10 @@ struct xsk_mp {
 	 * for, see xsk_mp_rcv()
 	 */
 	u32 owed;
-	/* Set once: see xsk_mp_add_sock() */
+	/* The receiving socket, see xsk_mp_add_sock() */
 	struct xdp_sock *xs;
+	/* A socket received on the queue, so no other may */
+	u8 rx_taken;
 	/* One node per chunk: chunks that page pools released, from any
 	 * context
 	 */
@@ -403,10 +405,27 @@ static bool xsk_mp_hand_off(struct page_pool *pp, netmem_ref netmem)
 	struct xdp_sock *xs;
 
 	niov->mp_hand_off = 0;
-	/* A buffer of the chunk reached the socket, which stays */
+	/* An owner outside the NAPI, as a queue restart or an RX error
+	 * recovery, runs in process context. The read section keeps the
+	 * socket and its RX ring until this is done, see xsk_mp_del_sock().
+	 */
+	rcu_read_lock();
 	xs = READ_ONCE(mp->xs);
+	if (!xs) {
+		/* Without a receiver the chunk is the application's again,
+		 * and counts against @pp no longer. @pp, and with it the
+		 * provider, may go once it does, so touch neither after that.
+		 */
+		/* Pairs with xsk_mp_take_fill() */
+		smp_store_release(&niov->mp_state, XSK_MP_USER);
+		net_mp_release_page_pool(pp, 1);
+		rcu_read_unlock();
+		return true;
+	}
+
 	xsk_mp_return(mp, xs, niov);
 	xsk_mp_publish(mp, xs);
+	rcu_read_unlock();
 	return true;
 }
 
@@ -428,7 +447,14 @@ static void xsk_mp_stop(struct xsk_mp *mp)
 
 	WRITE_ONCE(mp->rxq, NULL);
 	WRITE_ONCE(mp->fq, NULL);
-	/* Wait for wakeups that found the provider or the queue */
+	/* Later hand-offs return chunks without descriptors, also if the
+	 * receiving socket closes after its device went away and finds no
+	 * provider to leave, see xsk_mp_release()
+	 */
+	WRITE_ONCE(mp->xs, NULL);
+	/* Wait for wakeups that found the provider or the queue, and for
+	 * hand-offs that found the socket
+	 */
 	synchronize_net();
 	if (fq)
 		xp_dma_unmap(mp->pool, XSK_MP_DMA_ATTR);
@@ -619,18 +645,39 @@ int xsk_mp_bind(struct xsk_buff_pool *pool, struct net_device *dev,
  */
 void xsk_mp_add_sock(struct xsk_mp *mp, struct xdp_sock *xs)
 {
-	if (xs->rx && !mp->xs) {
+	if (xs->rx && !mp->rx_taken) {
+		mp->rx_taken = 1;
 		/* The NAPI acquires the socket once it is set up */
 		smp_store_release(&mp->xs, xs);
 	}
 }
 
-/* The receiving socket, if any.
+/* Whether a socket received on the queue.
  * Context: RTNL and the instance lock of the device
  */
-struct xdp_sock *xsk_mp_sock(struct xsk_mp *mp)
+bool xsk_mp_rx_taken(struct xsk_mp *mp)
 {
-	return mp->xs;
+	return mp->rx_taken;
+}
+
+/* The provider stays until the pool goes, see xp_release_deferred(), so
+ * that the queue restarts from a freezable workqueue. A receiving socket
+ * that goes before leaves the queue to drop what it redirects, and
+ * xsk_unbind_dev() waits for the NAPI before its RX ring goes.
+ *
+ * Context: RTNL and the instance lock of the device
+ */
+void xsk_mp_del_sock(struct xsk_mp *mp, struct xdp_sock *xs)
+{
+	if (mp->xs != xs)
+		return;
+	WRITE_ONCE(mp->xs, NULL);
+	/* Waits for the NAPI polls and the hand-offs that may still write to
+	 * the RX ring of the socket. Later hand-offs give chunks back without
+	 * a descriptor, so the kernel owes the socket nothing.
+	 */
+	synchronize_net();
+	mp->owed = 0;
 }
 
 /* Context: RTNL and the instance lock of the device */
@@ -649,6 +696,30 @@ void xsk_mp_unbind(struct xsk_buff_pool *pool)
 	    netif_mp_close_rxq(pool->netdev, pool->queue_id, &p))
 		netif_close(pool->netdev);
 	xsk_mp_detach(pool);
+}
+
+/* Schedules the queue NAPI, which refills from FILL. If the NAPI runs,
+ * NAPI_STATE_MISSED makes it poll again. Returned chunks need no wakeup, as
+ * their owner posts them as it lets go of them.
+ *
+ * Return: 0, or -ENETDOWN without a NAPI.
+ */
+int xsk_mp_wakeup(struct xsk_mp *mp)
+{
+	struct netdev_rx_queue *rxq;
+	struct napi_struct *napi;
+
+	/* See &netdev_rx_queue.napi */
+	rcu_read_lock();
+	rxq = READ_ONCE(mp->rxq);
+	napi = rxq ? READ_ONCE(rxq->napi) : NULL;
+	if (napi) {
+		local_bh_disable();
+		napi_schedule(napi);
+		local_bh_enable();
+	}
+	rcu_read_unlock();
+	return napi ? 0 : -ENETDOWN;
 }
 
 /* The net_iov of @netmem if it is one of ours; tells by its address */
