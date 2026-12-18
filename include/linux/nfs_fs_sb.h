@@ -24,6 +24,17 @@ struct nfs41_server_scope;
 struct nfs41_impl_id;
 
 /*
+ * Write congestion state, kept per nfs_client so that all mounts sharing
+ * a client, and all users of a pNFS data server, share one budget.
+ */
+struct nfs_write_congestion {
+	atomic_long_t		inflight;	/* folios under writeback */
+	unsigned long		flags;
+#define NFS_WCONG_CONGESTED	0		/* writers should wait */
+	wait_queue_head_t	wait;		/* wait until congestion eases */
+};
+
+/*
  * The nfs_client identifies our client state to the server.
  */
 struct nfs_client {
@@ -68,6 +79,8 @@ struct nfs_client {
 	unsigned int		cl_max_connect; /* max number of xprts allowed */
 	const char *		cl_principal;	/* used for machine cred */
 	struct xprtsec_parms	cl_xprtsec;	/* xprt security policy */
+
+	struct nfs_write_congestion cl_wcong;	/* write congestion control */
 
 #if IS_ENABLED(CONFIG_NFS_V4)
 	struct list_head	cl_ds_clients; /* auth flavor data servers */
@@ -153,9 +166,6 @@ struct nfs_server {
 	struct rpc_clnt *	client_acl;	/* ACL RPC client handle */
 	struct nlm_host		*nlm_host;	/* NLM client handle */
 	struct nfs_iostats __percpu *io_stats;	/* I/O statistics */
-	wait_queue_head_t	write_congestion_wait;	/* wait until write congestion eases */
-	atomic_long_t		writeback;	/* number of writeback pages */
-	unsigned int		write_congested;/* flag set when writeback gets too high */
 	unsigned int		flags;		/* various flags */
 
 /* The following are for internal use only. Also see uapi/linux/nfs_mount.h */

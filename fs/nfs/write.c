@@ -283,34 +283,45 @@ int nfs_congestion_kb;
 #define NFS_CONGESTION_OFF_THRESH	\
 	(NFS_CONGESTION_ON_THRESH - (NFS_CONGESTION_ON_THRESH >> 2))
 
+static bool nfs_write_congested(struct nfs_client *clp)
+{
+	return test_bit(NFS_WCONG_CONGESTED, &clp->cl_wcong.flags);
+}
+
+static long nfs_write_inflight(struct nfs_client *clp)
+{
+	return atomic_long_read(&clp->cl_wcong.inflight);
+}
+
 static void nfs_folio_set_writeback(struct folio *folio)
 {
-	struct nfs_server *nfss = NFS_SERVER(folio->mapping->host);
+	struct nfs_client *clp = NFS_SERVER(folio->mapping->host)->nfs_client;
+	struct nfs_write_congestion *wcong = &clp->cl_wcong;
 	long writeback;
 
 	folio_start_writeback(folio);
 	writeback = atomic_long_add_return(folio_nr_pages(folio),
-					   &nfss->writeback);
+					   &wcong->inflight);
 	if (writeback > NFS_CONGESTION_ON_THRESH &&
-	    !xchg(&nfss->write_congested, 1))
-		trace_nfs_write_congestion_on(nfss->nfs_client, writeback,
+	    !test_and_set_bit(NFS_WCONG_CONGESTED, &wcong->flags))
+		trace_nfs_write_congestion_on(clp, writeback,
 					      NFS_CONGESTION_ON_THRESH);
 }
 
 static void nfs_folio_end_writeback(struct folio *folio)
 {
-	struct nfs_server *nfss = NFS_SERVER(folio->mapping->host);
+	struct nfs_client *clp = NFS_SERVER(folio->mapping->host)->nfs_client;
+	struct nfs_write_congestion *wcong = &clp->cl_wcong;
 	long nr_pages = folio_nr_pages(folio);
 	long writeback;
 
 	folio_end_writeback_no_dropbehind(folio);
-	writeback = atomic_long_sub_return(nr_pages, &nfss->writeback);
-	if (writeback < NFS_CONGESTION_OFF_THRESH) {
-		if (xchg(&nfss->write_congested, 0))
-			trace_nfs_write_congestion_off(nfss->nfs_client,
-						       writeback,
-						       NFS_CONGESTION_OFF_THRESH);
-		wake_up_all(&nfss->write_congestion_wait);
+	writeback = atomic_long_sub_return(nr_pages, &wcong->inflight);
+	if (writeback < NFS_CONGESTION_OFF_THRESH &&
+	    test_and_clear_bit(NFS_WCONG_CONGESTED, &wcong->flags)) {
+		trace_nfs_write_congestion_off(clp, writeback,
+					       NFS_CONGESTION_OFF_THRESH);
+		wake_up_all(&wcong->wait);
 	}
 }
 
@@ -668,24 +679,24 @@ int nfs_writepages(struct address_space *mapping, struct writeback_control *wbc)
 	struct nfs_pageio_descriptor pgio;
 	struct nfs_io_completion *ioc = NULL;
 	unsigned int mntflags = NFS_SERVER(inode)->flags;
-	struct nfs_server *nfss = NFS_SERVER(inode);
+	struct nfs_client *clp = NFS_SERVER(inode)->nfs_client;
 	int priority = 0;
 	int err;
 
 	trace_nfs_writepages(inode, wbc->range_start, wbc->range_end - wbc->range_start);
 
 	/* Wait with writeback until write congestion eases */
-	if (wbc->sync_mode == WB_SYNC_NONE && nfss->write_congested) {
+	if (wbc->sync_mode == WB_SYNC_NONE && nfs_write_congested(clp)) {
 		ktime_t start = ktime_get();
 
-		trace_nfs_write_congestion_wait(nfss->nfs_client, inode, wbc,
-						atomic_long_read(&nfss->writeback),
+		trace_nfs_write_congestion_wait(clp, inode, wbc,
+						nfs_write_inflight(clp),
 						NFS_CONGESTION_OFF_THRESH);
-		err = wait_event_killable(nfss->write_congestion_wait,
-					  nfss->write_congested == 0);
-		trace_nfs_write_congestion_wait_done(nfss->nfs_client,
-				inode, wbc, atomic_long_read(&nfss->writeback),
-				start, err);
+		err = wait_event_killable(clp->cl_wcong.wait,
+					  !nfs_write_congested(clp));
+		trace_nfs_write_congestion_wait_done(clp, inode, wbc,
+						     nfs_write_inflight(clp),
+						     start, err);
 		if (err)
 			goto out_err;
 	}
