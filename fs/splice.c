@@ -41,22 +41,6 @@
 #include "pipe.h"
 
 /*
- * Splice doesn't support FMODE_NOWAIT. Since pipes may set this flag to
- * indicate they support non-blocking reads or writes, we must clear it
- * here if set to avoid blocking other users of this pipe if splice is
- * being done on it.
- */
-static noinline void pipe_clear_nowait(struct file *file)
-{
-	fmode_t fmode = READ_ONCE(file->f_mode);
-
-	do {
-		if (!(fmode & FMODE_NOWAIT))
-			break;
-	} while (!try_cmpxchg(&file->f_mode, &fmode, fmode & ~FMODE_NOWAIT));
-}
-
-/*
  * Check whether the contents of buf is OK to access. Since the content
  * is a page cache page, IO may be in flight.
  */
@@ -1675,16 +1659,10 @@ static ssize_t __do_splice(struct file *in, loff_t __user *off_in,
 	ipipe = get_pipe_info(in, true);
 	opipe = get_pipe_info(out, true);
 
-	if (ipipe) {
-		if (off_in)
-			return -ESPIPE;
-		pipe_clear_nowait(in);
-	}
-	if (opipe) {
-		if (off_out)
-			return -ESPIPE;
-		pipe_clear_nowait(out);
-	}
+	if (ipipe && off_in)
+		return -ESPIPE;
+	if (opipe && off_out)
+		return -ESPIPE;
 
 	if (off_out) {
 		if (copy_from_user(&offset, off_out, sizeof(loff_t)))
@@ -1960,8 +1938,6 @@ static ssize_t vmsplice_to_user(struct file *file, struct iov_iter *iter,
 	if (!pipe)
 		return -EBADF;
 
-	pipe_clear_nowait(file);
-
 	if (sd.total_len) {
 		pipe_lock(pipe);
 
@@ -2008,8 +1984,6 @@ static ssize_t vmsplice_to_pipe(struct file *file, struct iov_iter *iter,
 	pipe = get_pipe_info(file, true);
 	if (!pipe)
 		return -EBADF;
-
-	pipe_clear_nowait(file);
 
 	pipe_lock(pipe);
 	ret = wait_for_space(pipe, flags);
