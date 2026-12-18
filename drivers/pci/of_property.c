@@ -415,8 +415,7 @@ int of_pci_add_properties(struct pci_dev *pdev, struct of_changeset *ocs,
 
 static bool of_pci_is_range_resource(const struct resource *res, u32 *flags)
 {
-	if (!(resource_type(res) & IORESOURCE_MEM) &&
-	    !(resource_type(res) & IORESOURCE_MEM_64))
+	if (!(resource_type(res) & IORESOURCE_MEM))
 		return false;
 
 	if (of_pci_get_addr_flags(res, flags))
