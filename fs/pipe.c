@@ -1412,36 +1412,15 @@ int pipe_resize_ring(struct pipe_inode_info *pipe, unsigned int nr_slots)
 		return -EBUSY;
 	}
 
-	/*
-	 * The pipe array wraps around, so just start the new one at zero
-	 * and adjust the indices.
-	 */
-	if (n > 0) {
-		unsigned int h = head & mask;
-		unsigned int t = tail & mask;
-		if (h > t) {
-			memcpy(bufs, pipe->bufs + t,
-			       n * sizeof(struct pipe_buffer));
-		} else {
-			unsigned int tsize = pipe->ring_size - t;
-			if (h > 0)
-				memcpy(bufs + tsize, pipe->bufs,
-				       h * sizeof(struct pipe_buffer));
-			memcpy(bufs, pipe->bufs + t,
-			       tsize * sizeof(struct pipe_buffer));
-		}
-	}
-
-	head = n;
-	tail = 0;
+	/* Every buffer keeps its index so head and tail stay as they are. */
+	for (; n; n--, tail++)
+		bufs[tail & (nr_slots - 1)] = pipe->bufs[tail & mask];
 
 	kfree(pipe->bufs);
 	pipe->bufs = bufs;
 	pipe->ring_size = nr_slots;
 	if (pipe->max_usage > nr_slots)
 		pipe->max_usage = nr_slots;
-	pipe->tail = tail;
-	pipe->head = head;
 
 	if (!pipe_has_watch_queue(pipe)) {
 		pipe->max_usage = nr_slots;
