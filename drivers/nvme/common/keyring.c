@@ -18,29 +18,6 @@ key_serial_t nvme_keyring_id(void)
 }
 EXPORT_SYMBOL_GPL(nvme_keyring_id);
 
-static bool nvme_tls_psk_revoked(struct key *psk)
-{
-	return test_bit(KEY_FLAG_REVOKED, &psk->flags) ||
-		test_bit(KEY_FLAG_INVALIDATED, &psk->flags);
-}
-
-struct key *nvme_tls_key_lookup(key_serial_t key_id)
-{
-	struct key *key = key_lookup(key_id);
-
-	if (IS_ERR(key)) {
-		pr_err("key id %08x not found\n", key_id);
-		return key;
-	}
-	if (nvme_tls_psk_revoked(key)) {
-		pr_err("key id %08x revoked\n", key_id);
-		key_put(key);
-		return ERR_PTR(-EKEYREVOKED);
-	}
-	return key;
-}
-EXPORT_SYMBOL_GPL(nvme_tls_key_lookup);
-
 static bool nvme_tls_psk_match(const struct key *key,
 			       const struct key_match_data *match_data)
 {
@@ -116,6 +93,28 @@ static struct key *nvme_tls_psk_lookup(struct key *keyring,
 
 	return key_ref_to_ptr(keyref);
 }
+
+int nvme_tls_psk_validate_key(struct key *key)
+{
+	int ret = -ENOKEY;
+
+	if (IS_ERR_OR_NULL(key))
+		return -ENOKEY;
+	down_read(&key->sem);
+	if (key_is_positive(key))
+		ret = key_validate(key);
+	/*
+	 * Map EKEYEXPIRED to ENOKEY so as not
+	 * to break TLS rekeying.
+	 */
+	if (ret == -EKEYEXPIRED)
+		ret = -ENOKEY;
+	if (!ret && key->type != &nvme_tls_psk_key_type)
+		ret = -EKEYREJECTED;
+	up_read(&key->sem);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(nvme_tls_psk_validate_key);
 
 /**
  * nvme_tls_psk_refresh - Refresh TLS PSK
@@ -245,6 +244,22 @@ key_serial_t nvme_tls_psk_default(struct key *keyring,
 	return 0;
 }
 EXPORT_SYMBOL_GPL(nvme_tls_psk_default);
+
+int nvme_keyring_validate(struct key *keyring)
+{
+	int ret = -ENOKEY;
+
+	if (IS_ERR_OR_NULL(keyring))
+		return -ENOKEY;
+	down_read(&keyring->sem);
+	if (key_is_positive(keyring))
+		ret = key_validate(keyring);
+	if (!ret && keyring->type != &key_type_keyring)
+		ret = -EKEYREJECTED;
+	up_read(&keyring->sem);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(nvme_keyring_validate);
 
 static int __init nvme_keyring_init(void)
 {
