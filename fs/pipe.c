@@ -86,17 +86,29 @@ static int pipe_lock_cmp_fn(const struct lockdep_map *a,
 }
 #endif
 
+/* pipe_lock() for a pipe that has files. */
+static __always_inline void __pipe_lock(struct pipe_inode_info *pipe)
+{
+	mutex_lock(&pipe->mutex);
+}
+
 void pipe_lock(struct pipe_inode_info *pipe)
 {
 	if (pipe->files)
-		mutex_lock(&pipe->mutex);
+		__pipe_lock(pipe);
 }
 EXPORT_SYMBOL(pipe_lock);
+
+/* pipe_unlock() for a pipe that has files. */
+static __always_inline void __pipe_unlock(struct pipe_inode_info *pipe)
+{
+	mutex_unlock(&pipe->mutex);
+}
 
 void pipe_unlock(struct pipe_inode_info *pipe)
 {
 	if (pipe->files)
-		mutex_unlock(&pipe->mutex);
+		__pipe_unlock(pipe);
 }
 EXPORT_SYMBOL(pipe_unlock);
 
@@ -159,7 +171,7 @@ static void anon_pipe_prefill_and_lock(struct pipe_inode_info *pipe, size_t len)
 	need = want - have;
 
 	if (!need) {
-		mutex_lock(&pipe->mutex);
+		__pipe_lock(pipe);
 		return;
 	}
 
@@ -171,7 +183,7 @@ static void anon_pipe_prefill_and_lock(struct pipe_inode_info *pipe, size_t len)
 		pages[n++] = page;
 	}
 
-	mutex_lock(&pipe->mutex);
+	__pipe_lock(pipe);
 	while (n && anon_pipe_prealloc_push(&pipe->prealloc, pages[n - 1]))
 		n--;
 
@@ -194,7 +206,7 @@ static void anon_pipe_trim_and_unlock(struct pipe_inode_info *pipe)
 
 	while (pipe->prealloc.count > PIPE_PREALLOC_KEEP)
 		excess[nexcess++] = anon_pipe_prealloc_pop(&pipe->prealloc);
-	mutex_unlock(&pipe->mutex);
+	__pipe_unlock(pipe);
 
 	while (nexcess)
 		put_page(excess[--nexcess]);
@@ -320,7 +332,7 @@ anon_pipe_read(struct kiocb *iocb, struct iov_iter *to)
 		return 0;
 
 	ret = 0;
-	mutex_lock(&pipe->mutex);
+	__pipe_lock(pipe);
 
 	/*
 	 * We only wake up writers if the pipe was full when we started reading
@@ -417,7 +429,7 @@ anon_pipe_read(struct kiocb *iocb, struct iov_iter *to)
 			ret = -EAGAIN;
 			break;
 		}
-		mutex_unlock(&pipe->mutex);
+		__pipe_unlock(pipe);
 		/*
 		 * We only get here if we didn't actually read anything.
 		 *
@@ -430,7 +442,7 @@ anon_pipe_read(struct kiocb *iocb, struct iov_iter *to)
 			return -ERESTARTSYS;
 
 		wake_next_reader = true;
-		mutex_lock(&pipe->mutex);
+		__pipe_lock(pipe);
 	}
 	if (pipe_is_empty(pipe))
 		wake_next_reader = false;
@@ -610,7 +622,7 @@ anon_pipe_write(struct kiocb *iocb, struct iov_iter *from)
 		 * after waiting we need to re-check whether the pipe
 		 * become empty while we dropped the lock.
 		 */
-		mutex_unlock(&pipe->mutex);
+		__pipe_unlock(pipe);
 		if (was_empty)
 			wake_up_interruptible_sync_poll(&pipe->rd_wait, EPOLLIN | EPOLLRDNORM);
 		kill_fasync(&pipe->fasync_readers, SIGIO, POLL_IN);
@@ -667,7 +679,7 @@ static long pipe_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 
 	switch (cmd) {
 	case FIONREAD:
-		mutex_lock(&pipe->mutex);
+		__pipe_lock(pipe);
 		count = 0;
 		head = pipe->head;
 		tail = pipe->tail;
@@ -676,16 +688,16 @@ static long pipe_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			count += pipe_buf(pipe, tail)->len;
 			tail++;
 		}
-		mutex_unlock(&pipe->mutex);
+		__pipe_unlock(pipe);
 
 		return put_user(count, (int __user *)arg);
 
 #ifdef CONFIG_WATCH_QUEUE
 	case IOC_WATCH_QUEUE_SET_SIZE: {
 		int ret;
-		mutex_lock(&pipe->mutex);
+		__pipe_lock(pipe);
 		ret = watch_queue_set_size(pipe, arg);
-		mutex_unlock(&pipe->mutex);
+		__pipe_unlock(pipe);
 		return ret;
 	}
 
@@ -779,7 +791,7 @@ pipe_release(struct inode *inode, struct file *file)
 {
 	struct pipe_inode_info *pipe = file->private_data;
 
-	mutex_lock(&pipe->mutex);
+	__pipe_lock(pipe);
 	if (file->f_mode & FMODE_READ)
 		pipe->readers--;
 	if (file->f_mode & FMODE_WRITE)
@@ -792,7 +804,7 @@ pipe_release(struct inode *inode, struct file *file)
 		kill_fasync(&pipe->fasync_readers, SIGIO, POLL_IN);
 		kill_fasync(&pipe->fasync_writers, SIGIO, POLL_OUT);
 	}
-	mutex_unlock(&pipe->mutex);
+	__pipe_unlock(pipe);
 
 	put_pipe_info(inode, pipe);
 	return 0;
@@ -804,7 +816,7 @@ pipe_fasync(int fd, struct file *filp, int on)
 	struct pipe_inode_info *pipe = filp->private_data;
 	int retval = 0;
 
-	mutex_lock(&pipe->mutex);
+	__pipe_lock(pipe);
 	if (filp->f_mode & FMODE_READ)
 		retval = fasync_helper(fd, filp, on, &pipe->fasync_readers);
 	if ((filp->f_mode & FMODE_WRITE) && retval >= 0) {
@@ -815,7 +827,7 @@ pipe_fasync(int fd, struct file *filp, int on)
 		if (retval < 0 && read_ret > 0)
 			fasync_helper(-1, filp, 0, &pipe->fasync_readers);
 	}
-	mutex_unlock(&pipe->mutex);
+	__pipe_unlock(pipe);
 	return retval;
 }
 
@@ -1156,10 +1168,10 @@ static int wait_for_partner(struct pipe_inode_info *pipe, unsigned int *cnt)
 
 	while (cur == *cnt) {
 		prepare_to_wait(&pipe->rd_wait, &rdwait, TASK_INTERRUPTIBLE);
-		pipe_unlock(pipe);
+		__pipe_unlock(pipe);
 		schedule();
 		finish_wait(&pipe->rd_wait, &rdwait);
-		pipe_lock(pipe);
+		__pipe_lock(pipe);
 		if (signal_pending(current))
 			break;
 	}
@@ -1204,7 +1216,7 @@ static int fifo_open(struct inode *inode, struct file *filp)
 	filp->private_data = pipe;
 	/* OK, we have a pipe and it's pinned down */
 
-	mutex_lock(&pipe->mutex);
+	__pipe_lock(pipe);
 
 	/* We can only do regular read/write on fifos */
 	stream_open(inode, filp);
@@ -1274,7 +1286,7 @@ static int fifo_open(struct inode *inode, struct file *filp)
 	}
 
 	/* Ok! */
-	mutex_unlock(&pipe->mutex);
+	__pipe_unlock(pipe);
 	return 0;
 
 err_rd:
@@ -1290,7 +1302,7 @@ err_wr:
 	goto err;
 
 err:
-	mutex_unlock(&pipe->mutex);
+	__pipe_unlock(pipe);
 
 	put_pipe_info(inode, pipe);
 	return ret;
@@ -1486,7 +1498,7 @@ long pipe_fcntl(struct file *file, unsigned int cmd, unsigned int arg)
 	if (!pipe)
 		return -EBADF;
 
-	mutex_lock(&pipe->mutex);
+	__pipe_lock(pipe);
 
 	switch (cmd) {
 	case F_SETPIPE_SZ:
@@ -1500,7 +1512,7 @@ long pipe_fcntl(struct file *file, unsigned int cmd, unsigned int arg)
 		break;
 	}
 
-	mutex_unlock(&pipe->mutex);
+	__pipe_unlock(pipe);
 	return ret;
 }
 
