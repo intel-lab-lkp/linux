@@ -313,7 +313,7 @@ void squashfs_cache_delete(struct squashfs_cache *cache)
 		kfree(cache->entry[i].actor);
 	}
 
-	kfree(cache->entry);
+	kvfree(cache->entry);
 	kfree(cache);
 }
 
@@ -338,7 +338,7 @@ struct squashfs_cache *squashfs_cache_init(char *name, int entries,
 		return ERR_PTR(-ENOMEM);
 	}
 
-	cache->entry = kzalloc_objs(*(cache->entry), entries);
+	cache->entry = kvzalloc_objs(*cache->entry, entries);
 	if (cache->entry == NULL) {
 		ERROR("Failed to allocate %s cache\n", name);
 		goto cleanup;

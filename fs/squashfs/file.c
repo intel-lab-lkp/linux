@@ -211,8 +211,9 @@ failure:
  * to distribute these over the length of the file, entry[0] maps index x,
  * entry[1] maps index x + skip, entry[2] maps index x + 2 * skip, and so on.
  * The larger the file, the greater the skip factor.  The skip factor is
- * limited to the size of the metadata cache (SQUASHFS_CACHED_BLKS) to ensure
- * the number of metadata blocks that need to be read fits into the cache.
+ * limited to min(SQUASHFS_CACHED_BLKS - 1, 7) to ensure the number of
+ * metadata blocks that need to be read fits into the cache without widening
+ * the rescan stride when SQUASHFS_CACHED_BLKS is raised above the default.
  * If the skip factor is limited in this way then the file will use multiple
  * slots.
  */
@@ -220,7 +221,7 @@ static inline int calculate_skip(u64 blocks)
 {
 	u64 skip = div_u64(blocks, (SQUASHFS_META_ENTRIES + 1)
 		 * SQUASHFS_META_INDEXES);
-	return min((u64) SQUASHFS_CACHED_BLKS - 1, skip + 1);
+	return min3(SQUASHFS_CACHED_BLKS - 1, 7, skip + 1);
 }
 
 

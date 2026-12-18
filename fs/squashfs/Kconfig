@@ -285,3 +285,22 @@ config SQUASHFS_FRAGMENT_CACHE_SIZE
 
 	  Note there must be at least one cached fragment.  Anything
 	  much more than three will probably not make much difference.
+
+config SQUASHFS_METADATA_CACHE_SIZE
+	int "Number of metadata blocks cached" if SQUASHFS_EMBEDDED
+	depends on SQUASHFS
+	range 2 1024
+	default "8"
+	help
+	  By default SquashFS caches the last 8 uncompressed metadata
+	  blocks read from the filesystem.  Each cached block holds 8 KiB
+	  of metadata (allocated as PAGE_SIZE buffers, so at least one
+	  page per entry).  Increasing this reduces repeated reads and
+	  decompression when the metadata working set exceeds 64 KiB, at
+	  the cost of extra memory per mount and a longer linear scan
+	  under cache->lock.  Decreasing it saves memory at the expense
+	  of extra reads from storage.
+
+	  The minimum is 2 because calculate_skip() caps the skip factor
+	  to min(SQUASHFS_CACHED_BLKS - 1, 7) and fill_meta_index()
+	  requires a non-zero skip factor.
