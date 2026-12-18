@@ -53,12 +53,16 @@ nvif_chan906f_gpfifo_post(struct nvif_chan *chan, u32 gpptr, u32 pbptr)
 u32
 nvif_chan906f_gpfifo_read_get(struct nvif_chan *chan)
 {
+	if (chan->sema_sync)
+		chan->sema_sync(chan);
 	return nvif_rd32(&chan->sema, 0) >> NVIF_CHAN906F_GPPTR_SHIFT;
 }
 
 u32
 nvif_chan906f_read_get(struct nvif_chan *chan)
 {
+	if (chan->sema_sync)
+		chan->sema_sync(chan);
 	return nvif_rd32(&chan->sema, 0) & NVIF_CHAN906F_PBPTR_MASK;
 }
 

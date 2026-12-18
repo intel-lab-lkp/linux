@@ -42,6 +42,11 @@ struct nvif_chan {
 		u64 addr;
 	} sema;
 
+	/* Optional: make GPU writes to the semaphore visible to the CPU
+	 * (non-coherent SoC GPUs such as Tegra).
+	 */
+	void (*sema_sync)(struct nvif_chan *chan);
+
 	struct nvif_push push;
 
 	struct nvif_user *usermode;

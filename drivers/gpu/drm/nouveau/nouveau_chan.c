@@ -364,6 +364,14 @@ nouveau_channel_ctor(struct nouveau_cli *cli, bool priv, u64 runm,
 	return 0;
 }
 
+static void
+nouveau_channel_sema_sync(struct nvif_chan *nchan)
+{
+	struct nouveau_channel *chan = container_of(nchan, typeof(*chan), chan);
+
+	nouveau_bo_sync_for_cpu(chan->sema.bo);
+}
+
 static int
 nouveau_channel_init(struct nouveau_channel *chan, u32 vram, u32 gart)
 {
@@ -472,6 +480,9 @@ nouveau_channel_init(struct nouveau_channel *chan, u32 vram, u32 gart)
 		if (ret)
 			return ret;
 	}
+
+	if (chan->sema.bo && drm->client.device.info.platform == NV_DEVICE_INFO_V0_SOC)
+		chan->chan.sema_sync = nouveau_channel_sema_sync;
 
 	chan->dma.put = 0;
 	chan->dma.cur = chan->dma.put;
