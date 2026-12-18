@@ -7,6 +7,7 @@
 
 #include "iris_hfi_gen2.h"
 #include "iris_hfi_gen2_packet.h"
+#include "iris_vdec.h"
 
 #define UNSPECIFIED_COLOR_FORMAT 5
 #define NUM_SYS_INIT_PACKETS 8
@@ -1157,9 +1158,18 @@ static int iris_hfi_gen2_session_stop(struct iris_inst *inst, u32 plane)
 
 	ret = iris_wait_for_session_response(inst, false);
 
-	if (!ret && inst->state != IRIS_INST_ERROR &&
-	    (V4L2_TYPE_IS_OUTPUT(plane) || inst->state == IRIS_INST_OUTPUT_STREAMING))
-		iris_free_retired_dpbs(inst);
+	if (!ret && inst->state != IRIS_INST_ERROR) {
+		if (V4L2_TYPE_IS_OUTPUT(plane) || inst->state == IRIS_INST_OUTPUT_STREAMING)
+			iris_free_retired_dpbs(inst);
+
+		if (V4L2_TYPE_IS_CAPTURE(plane) && inst->sub_state & IRIS_INST_SUB_DRC)
+			iris_inst_sub_state_change_drc_last(inst);
+
+		if (inst_hfi_gen2->src_change_pending)
+			iris_vdec_src_change(inst);
+	}
+
+	inst_hfi_gen2->src_change_pending = false;
 
 	return ret;
 }
