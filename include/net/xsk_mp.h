@@ -20,10 +20,13 @@ struct xsk_mp_area {
 
 struct page_pool;
 
-/* No page pool has an AF_XDP memory provider yet */
+#ifdef CONFIG_XDP_SOCKETS
+struct xsk_mp_area *xsk_mp_pp_area(const struct page_pool *pp);
+#else
 static inline struct xsk_mp_area *xsk_mp_pp_area(const struct page_pool *pp)
 {
 	return NULL;
 }
+#endif
 
 #endif /* _NET_XSK_MP_H */
