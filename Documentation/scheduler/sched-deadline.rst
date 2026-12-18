@@ -580,8 +580,8 @@ System wide settings
  -rt runtime. With !CONFIG_RT_GROUP_SCHED the knob only serves for the -dl
  admission control. We realize that this isn't entirely desirable; however, it
  is better to have a small interface for now, and be able to change it easily
- later. The ideal situation (see :ref:`tasks_cpu_affinity`) is to run -rt tasks from a -deadline
- server; in which case the -rt bandwidth is a direct subset of dl_bw.
+ later. The ideal situation is to run -rt tasks from a -deadline server; in
+ which case the -rt bandwidth is a direct subset of dl_bw.
 
  This means that, for a root_domain comprising M CPUs, -deadline tasks
  can be created while the sum of their bandwidths stays below:
