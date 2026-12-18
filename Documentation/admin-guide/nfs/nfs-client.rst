@@ -76,34 +76,35 @@ the client instance is marked congested, and a process writing back
 dirty data to it waits after its next WRITE until the count falls to
 three quarters of the limit. This applies to writeback by the flusher
 threads as well as to fsync(), close() and sync(). The exception is
-close() of a file under an NFSv4 write delegation whose space_limit lets
-the client keep the data cached: it starts writeback without waiting,
-and once the server is congested it hands the remaining dirty data to a
-background work item, which is throttled as usual. When the delegation
-is returned, the data written before the last such close() is written
-back and committed before the delegation goes, so that other clients
-opening the file afterwards see it. If the server recalled the
-delegation, so that another client is waiting for it, that writeback is
-not throttled. On a mount with nocto, the delegation is returned without
-waiting. Data that the client is still gathering into a WRITE is not
-counted, and O_DIRECT writes are neither counted nor throttled.
-Writeback of a single page that the client starts itself, for example
-before it reads the page, writes to it through another open file, or
-releases it, is counted but never waits. A value of 0 makes each writer
-wait after every WRITE until all WRITEs in flight to that server have
-completed. If one folio of the page cache needs several WRITEs, because
-it is larger than wsize, the writer waits only after the last of them.
-fsync(), close() and sync() don't wait after the last WRITE they send,
-since they go on to wait for their own WRITEs instead, but they can wait
-just before it, if that WRITE finishes a folio whose earlier WRITEs
-found the server congested. On a mount with write=eager, write() starts
-writeback of the data it wrote and does not wait for it, so that
-writeback waits after its last WRITE as well. On such a mount, fsync()
-and close() do too, if they send any WRITEs. Since integrity writeback
-sends its last WRITE without waiting, enough fsync() callers writing
-small files can keep a server congested, so fsync(), close() and sync(),
-and write() on a write=eager mount, wait at most a second at a time
-before they send another WRITE.
+close() of a file under an NFSv4 write delegation that is not being
+returned, which never waits: it starts writeback, and once the server is
+congested it hands the remaining dirty data to a background work item,
+which is throttled as usual. When the delegation is returned, the data
+written before the last such close() is written back and committed
+before the delegation goes, so that other clients opening the file
+afterwards see it. If the server recalled the delegation, so that
+another client is waiting for it, that writeback is not throttled,
+except that a pass already waiting for the congestion to clear when the
+recall comes in carries on only once it has. On a mount with nocto, the
+delegation is returned without waiting. Data that the client is still
+gathering into a WRITE is not counted, and O_DIRECT writes are neither
+counted nor throttled. Writeback of a single page that the client starts
+itself, for example before it reads the page, writes to it through
+another open file, or releases it, is counted but never waits. A value
+of 0 makes each writer wait after every WRITE until all WRITEs in flight
+to that server have completed. If one folio of the page cache needs
+several WRITEs, because it is larger than wsize, the writer waits only
+after the last of them. fsync(), close() and sync() don't wait after the
+last WRITE they send, since they go on to wait for their own WRITEs
+instead, but they can wait just before it, if that WRITE finishes a
+folio whose earlier WRITEs found the server congested. On a mount with
+write=eager, write() starts writeback of the data it wrote and does not
+wait for it, so that writeback waits after its last WRITE as well. On
+such a mount, fsync() and close() do too, if they send any WRITEs. Since
+integrity writeback sends its last WRITE without waiting, enough fsync()
+callers writing small files can keep a server congested, so fsync(),
+close() and sync(), and write() on a write=eager mount, wait at most a
+second at a time before they send another WRITE.
 
 All mounts of one server that use the same server address, NFS version
 and minor version, transport protocol, network namespace and transport

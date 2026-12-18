@@ -122,16 +122,14 @@ nfs4_file_flush(struct file *file, fl_owner_t id)
 		return 0;
 
 	/*
-	 * If we're holding a write delegation, then check if we're required
-	 * to flush the i/o on close. If not, then just start the i/o now,
-	 * without waiting for congestion caused by other files. No other
-	 * client can open the file until the delegation is returned, and
-	 * the return waits until the data written before this close() is
-	 * on the server, except on a nocto mount or after most of a lease
-	 * period.
+	 * Under a write delegation, start the i/o without waiting for it,
+	 * and if the server is congested, stop and leave the rest to a
+	 * work item. No other client can open the file until the
+	 * delegation is returned, and the return waits until the data
+	 * written before this close() is on the server, except on a nocto
+	 * mount or after most of a lease period.
 	 */
-	if (!nfs4_delegation_flush_on_close(inode) &&
-	    nfs4_delegation_defer_close(inode))
+	if (nfs4_delegation_defer_close(inode))
 		return nfs_flush_nowait(file->f_mapping);
 
 	/* Flush writes to the server and return any errors */

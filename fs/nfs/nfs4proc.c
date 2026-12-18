@@ -1993,13 +1993,11 @@ nfs4_process_delegation(struct inode *inode, const struct cred *cred,
 	case NFS4_OPEN_CLAIM_PREVIOUS:
 		nfs_inode_reclaim_delegation(inode, cred, delegation->type,
 					     &delegation->stateid,
-					     delegation->pagemod_limit,
 					     delegation->open_delegation_type);
 		break;
 	default:
 		nfs_inode_set_delegation(inode, cred, delegation->type,
 					 &delegation->stateid,
-					 delegation->pagemod_limit,
 					 delegation->open_delegation_type);
 	}
 	if (delegation->do_recall)
@@ -4498,7 +4496,7 @@ static int _nfs4_proc_getattr(struct nfs_server *server, struct nfs_fh *fhandle,
 			if (gdd_res.status != GDD4_OK)
 				break;
 			nfs_inode_set_delegation(inode, current_cred(),
-						 FMODE_READ, &gdd_res.deleg, 0,
+						 FMODE_READ, &gdd_res.deleg,
 						 NFS4_OPEN_DELEGATE_READ);
 			break;
 		case -ENOTSUPP:

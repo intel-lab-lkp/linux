@@ -5216,29 +5216,14 @@ static int decode_lookupp(struct xdr_stream *xdr)
 	return decode_op_hdr(xdr, OP_LOOKUPP);
 }
 
-/* This is too sick! */
-static int decode_space_limit(struct xdr_stream *xdr,
-		unsigned long *pagemod_limit)
+/*
+ * The client doesn't use the space_limit. Skip the nfs_space_limit4: a
+ * limitby4 and either arm of the union, which are both 8 bytes long.
+ */
+static int decode_space_limit(struct xdr_stream *xdr)
 {
-	__be32 *p;
-	uint32_t limit_type, nblocks, blocksize;
-	u64 maxsize = 0;
-
-	p = xdr_inline_decode(xdr, 12);
-	if (unlikely(!p))
+	if (unlikely(!xdr_inline_decode(xdr, 12)))
 		return -EIO;
-	limit_type = be32_to_cpup(p++);
-	switch (limit_type) {
-	case NFS4_LIMIT_SIZE:
-		xdr_decode_hyper(p, &maxsize);
-		break;
-	case NFS4_LIMIT_BLOCKS:
-		nblocks = be32_to_cpup(p++);
-		blocksize = be32_to_cpup(p);
-		maxsize = (uint64_t)nblocks * (uint64_t)blocksize;
-	}
-	maxsize >>= PAGE_SHIFT;
-	*pagemod_limit = min_t(u64, maxsize, ULONG_MAX);
 	return 0;
 }
 
@@ -5264,8 +5249,8 @@ static int decode_rw_delegation(struct xdr_stream *xdr,
 	case NFS4_OPEN_DELEGATE_WRITE:
 	case NFS4_OPEN_DELEGATE_WRITE_ATTRS_DELEG:
 		res->type = FMODE_WRITE|FMODE_READ;
-		if (decode_space_limit(xdr, &res->pagemod_limit) < 0)
-				return -EIO;
+		if (decode_space_limit(xdr) < 0)
+			return -EIO;
 	}
 	return decode_ace(xdr, NULL);
 }
