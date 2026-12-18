@@ -525,6 +525,7 @@ static void ioc3_error(struct net_device *dev, u32 eisr)
 	ioc3_init(dev);
 	if (ioc3_alloc_rx_bufs(dev)) {
 		netdev_err(dev, "%s: rx buffer allocation failed\n", __func__);
+		netif_stop_queue(dev);
 		spin_unlock(&ip->ioc3_lock);
 		return;
 	}
@@ -1148,9 +1149,9 @@ static void ioc3_timeout(struct net_device *dev, unsigned int txqueue)
 	ioc3_start(ip);
 	ioc3_mii_init(ip);
 
-	spin_unlock_irq(&ip->ioc3_lock);
-
 	netif_wake_queue(dev);
+
+	spin_unlock_irq(&ip->ioc3_lock);
 }
 
 /* Given a multicast ethernet address, this routine calculates the
