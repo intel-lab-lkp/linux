@@ -417,6 +417,8 @@ struct amdgpu_ring {
 	bool			has_compute_vm_bug;
 	bool			no_scheduler;
 	bool			no_user_submission;
+	/* xcp index + 1 of the reference begin_use took, 0 for none */
+	u8			enforce_isolation_ref;
 	int			hw_prio;
 	unsigned 		num_hw_submission;
 	atomic_t		*sched_score;

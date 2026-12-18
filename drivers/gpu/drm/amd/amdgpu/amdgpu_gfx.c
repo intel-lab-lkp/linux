@@ -2848,6 +2848,7 @@ void amdgpu_gfx_enforce_isolation_ring_begin_use(struct amdgpu_ring *ring)
 	}
 	mutex_unlock(&adev->enforce_isolation_mutex);
 
+	ring->enforce_isolation_ref = sched_work ? idx + 1 : 0;
 	if (sched_work)
 		amdgpu_gfx_kfd_sch_ctrl(adev, idx, false);
 }
@@ -2863,30 +2864,13 @@ void amdgpu_gfx_enforce_isolation_ring_begin_use(struct amdgpu_ring *ring)
  */
 void amdgpu_gfx_enforce_isolation_ring_end_use(struct amdgpu_ring *ring)
 {
-	struct amdgpu_device *adev = ring->adev;
-	u32 idx;
-	bool sched_work = false;
+	u8 ref = ring->enforce_isolation_ref;
 
-	if (!adev->gfx.enable_cleaner_shader)
+	if (!ref)
 		return;
 
-	if (ring->xcp_id == AMDGPU_XCP_NO_PARTITION)
-		idx = 0;
-	else
-		idx = ring->xcp_id;
-
-	if (idx >= MAX_XCP)
-		return;
-
-	mutex_lock(&adev->enforce_isolation_mutex);
-	if (adev->enforce_isolation[idx] == AMDGPU_ENFORCE_ISOLATION_ENABLE) {
-		if (adev->kfd.init_complete)
-			sched_work = true;
-	}
-	mutex_unlock(&adev->enforce_isolation_mutex);
-
-	if (sched_work)
-		amdgpu_gfx_kfd_sch_ctrl(adev, idx, true);
+	ring->enforce_isolation_ref = 0;
+	amdgpu_gfx_kfd_sch_ctrl(ring->adev, ref - 1, true);
 }
 
 void amdgpu_gfx_profile_idle_work_handler(struct work_struct *work)
