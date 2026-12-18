@@ -707,6 +707,8 @@ out_mnt_unlock:
 
 int vfs_fchmod(struct file *file, umode_t mode)
 {
+	if (file_sealed(file, F_OFD_SEAL_META))
+		return -EPERM;
 	audit_file(file);
 	return chmod_common(&file->f_path, mode);
 }
@@ -891,6 +893,8 @@ int vfs_fchown(struct file *file, uid_t user, gid_t group)
 {
 	int error;
 
+	if (file_sealed(file, F_OFD_SEAL_META))
+		return -EPERM;
 	error = mnt_want_write_file(file);
 	if (error)
 		return error;

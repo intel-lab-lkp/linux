@@ -10,7 +10,8 @@
  * The seals that each kind of file takes.  A directory takes none, because
  * openat(fd, ".") gives a new open file that would not have them.
  */
-#define OFD_SEALS_FILE		(F_OFD_SEAL_REOPEN | F_OFD_SEAL_FLAGS)
+#define OFD_SEALS_FILE		(F_OFD_SEAL_REOPEN | F_OFD_SEAL_FLAGS | \
+				 F_OFD_SEAL_META)
 #define OFD_SEALS_DIR		0
 #define OFD_SEALS_SOCK		OFD_SEALS_FILE
 

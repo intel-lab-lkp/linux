@@ -472,10 +472,15 @@ static bool fcntl_sealed(struct file *filp, unsigned int cmd, unsigned long arg)
 	case F_SETOWN:
 	case F_SETOWN_EX:
 	case F_SETSIG:
-	case F_NOTIFY:		/* these can change the owner and FASYNC */
-	case F_SETLEASE:
-	case F_SETDELEG:
+	case F_NOTIFY:		/* can change the owner and FASYNC */
 		return file_sealed(filp, F_OFD_SEAL_FLAGS);
+	case F_SETLEASE:	/* so can these, and they are on the inode */
+	case F_SETDELEG:
+		return file_sealed(filp, F_OFD_SEAL_FLAGS | F_OFD_SEAL_META);
+	case F_ADD_SEALS:	/* the seals of a memfd are on its inode */
+	case F_SETPIPE_SZ:
+	case F_SET_RW_HINT:
+		return file_sealed(filp, F_OFD_SEAL_META);
 	default:
 		return false;
 	}
