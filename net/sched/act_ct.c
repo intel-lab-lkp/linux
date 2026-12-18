@@ -1039,6 +1039,19 @@ TC_INDIRECT_SCOPE int tcf_ct_act(struct sk_buff *skb, const struct tc_action *a,
 		goto out_frag;
 	}
 
+	/* Reassembly leaves the skb with the head, headroom and link-layer
+	 * header of the first fragment, which may have been queued on another
+	 * hook or device. If we pulled a link-layer header, push back the one
+	 * the reassembled skb has; if it has none, there is nothing to send
+	 * it with.
+	 */
+	if (defrag && nh_ofs) {
+		nh_ofs = skb_mac_header_was_set(skb) ?
+			 skb->data - skb_mac_header(skb) : 0;
+		if (nh_ofs <= 0)
+			goto drop;
+	}
+
 	err = nf_ct_skb_network_trim(skb, family);
 	if (err)
 		goto drop;
