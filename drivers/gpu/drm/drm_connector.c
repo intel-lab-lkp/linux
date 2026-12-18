@@ -811,6 +811,13 @@ EXPORT_SYMBOL(drm_connector_attach_edid_property);
  * restrictions between encoders and crtcs are exposed to userspace through the
  * possible_clones and possible_crtcs bitmasks.
  *
+ * When called at runtime, i.e. after the device has been registered and can
+ * race with a modeset, the caller must hold dev->mode_config.mutex: the
+ * WARN_ON below reads connector->encoder, which the atomic commit path writes
+ * under that lock (drm_atomic_helper_update_legacy_modeset_state()). Calls
+ * made during device initialization, before the device is registered, need no
+ * lock as no modeset can be in flight.
+ *
  * Returns:
  * Zero on success, negative errno on failure.
  */
@@ -836,6 +843,44 @@ int drm_connector_attach_encoder(struct drm_connector *connector,
 	return 0;
 }
 EXPORT_SYMBOL(drm_connector_attach_encoder);
+
+/**
+ * drm_connector_detach_encoder - detach an encoder from a connector
+ * @connector: connector to detach
+ * @encoder: encoder to detach @connector from
+ *
+ * If @encoder is the encoder currently bound to @connector (connector->encoder,
+ * set by the atomic commit path), the binding is cleared as well, so that a
+ * later drm_connector_attach_encoder() does not hit the WARN_ON there.
+ *
+ * The caller must hold dev->mode_config.mutex when calling this at runtime:
+ * connector->encoder and connector->possible_encoders are also accessed by the
+ * atomic commit path under that lock
+ * (drm_atomic_helper_update_legacy_modeset_state()). Calling this during
+ * device initialization, before the device is registered, requires no lock as
+ * no modeset can be in flight.
+ *
+ * Returns:
+ * Zero on success, negative errno on failure.
+ */
+int drm_connector_detach_encoder(struct drm_connector *connector,
+				 struct drm_encoder *encoder)
+{
+	connector->possible_encoders &= ~drm_encoder_mask(encoder);
+
+	/*
+	 * The caller must hold dev->mode_config.mutex (or run before the
+	 * device is registered, when no modeset can be in flight):
+	 * connector->encoder is written by the atomic path under the same
+	 * lock (drm_atomic_helper_update_legacy_modeset_state()), so these
+	 * plain accesses are serialized against it.
+	 */
+	if (connector->encoder == encoder)
+		connector->encoder = NULL;
+
+	return 0;
+}
+EXPORT_SYMBOL(drm_connector_detach_encoder);
 
 /**
  * drm_connector_has_possible_encoder - check if the connector and encoder are
