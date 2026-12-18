@@ -356,6 +356,90 @@ extern int  sched_dl_global_validate(void);
 extern void sched_dl_do_global(void);
 extern int  sched_dl_overflow(struct task_struct *p, int policy, const struct sched_attr *attr);
 extern void __setparam_dl(struct task_struct *p, const struct sched_attr *attr);
+#ifdef CONFIG_RT_MUTEXES
+/*
+ * Make @pi_se the deadline donor of @dl_se. Unless @pi_se is @dl_se, the
+ * caller has taken a reference on the task of @pi_se, and @dl_se keeps
+ * it. Return the task of the old donor, or NULL if @dl_se was its own
+ * donor. The caller puts the returned task after it releases the rq
+ * lock: put_task_struct() can call call_rcu(), which can take the rq
+ * lock with Tiny RCU.
+ */
+static inline struct task_struct *dl_replace_donor(struct sched_dl_entity *dl_se,
+						   struct sched_dl_entity *pi_se)
+{
+	struct sched_dl_entity *old = dl_se->pi_se;
+
+	WRITE_ONCE(dl_se->pi_se, pi_se);
+	if (old == dl_se)
+		return NULL;
+	return container_of(old, struct task_struct, dl);
+}
+
+/* dl_set_donor() reads the donor of the top waiter at most this many times. */
+#define DL_DONOR_TRIES	8
+
+/*
+ * Make the deadline donor of @pi_task the donor of @dl_se, and hold a
+ * reference on it: a preempted chain walk can reach @dl_se after the
+ * donor stopped waiting and exited.
+ *
+ * pi_task->dl.pi_se is read without @pi_task's locks, so another CPU
+ * can replace it and put the last reference on the old donor. That CPU
+ * stores the new donor first, so if tryget_task_struct() fails, read
+ * pi_se again. The rq lock holds off the RCU grace period, so the old
+ * task_struct stays readable meanwhile.
+ *
+ * Interrupts are off, so give up after DL_DONOR_TRIES reads. This is
+ * safe: the CPU that changed the donor also walks the chain, and that
+ * walk will set the donor of @dl_se.
+ *
+ * Until then, if @dl_se is already boosted, it keeps its old donor.
+ * If it is not, it needs one now (enqueue_task_dl() would not queue a
+ * non-deadline task without it), so use @pi_task: it is blocked on the
+ * lock and cannot exit.
+ *
+ * That gives @dl_se the parameters of @pi_task itself, not those of its
+ * donor. If @pi_task is not a deadline task (it is only boosted), they
+ * are all zero, and replenish_dl_entity() handles it as a donor that
+ * left the class: the task of @dl_se gets a deadline of now, and runs
+ * ahead of the deadline tasks on its CPU until the walk fixes it.
+ *
+ * Called with the rq lock and the task's pi_lock held. Returns the old
+ * donor, to be put after the rq lock is released.
+ */
+static inline struct task_struct *dl_set_donor(struct sched_dl_entity *dl_se,
+					       struct task_struct *pi_task)
+{
+	struct sched_dl_entity *pi_se;
+	int tries;
+
+	for (tries = 0; tries < DL_DONOR_TRIES; tries++) {
+		pi_se = READ_ONCE(pi_task->dl.pi_se);
+		if (pi_se == dl_se->pi_se)
+			return NULL;
+		if (pi_se == dl_se ||
+		    tryget_task_struct(container_of(pi_se, struct task_struct, dl)))
+			return dl_replace_donor(dl_se, pi_se);
+		/* Pairs with the release in refcount_dec_and_test(). */
+		smp_rmb();
+	}
+	if (dl_se->pi_se == dl_se) {
+		get_task_struct(pi_task);
+		return dl_replace_donor(dl_se, &pi_task->dl);
+	}
+	return NULL;
+}
+
+/*
+ * Make @dl_se its own donor. The caller holds the rq lock of its task.
+ * Return the old donor to put, as dl_replace_donor() does.
+ */
+static inline struct task_struct *dl_clear_donor(struct sched_dl_entity *dl_se)
+{
+	return dl_replace_donor(dl_se, dl_se);
+}
+#endif
 extern void __getparam_dl(struct task_struct *p, struct sched_attr *attr, unsigned int flags);
 extern bool __checkparam_dl(const struct sched_attr *attr);
 extern bool dl_param_changed(struct task_struct *p, const struct sched_attr *attr);

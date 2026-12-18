@@ -275,7 +275,8 @@ static bool check_same_owner(struct task_struct *p)
 #ifdef CONFIG_RT_MUTEXES
 static inline void __setscheduler_dl_pi(int newprio, int policy,
 			      struct task_struct *p,
-			      struct sched_change_ctx *scope)
+			      struct sched_change_ctx *scope,
+			      struct task_struct **old_donor)
 {
 	/*
 	 * In case a DEADLINE task (either proper or boosted) gets
@@ -288,7 +289,7 @@ static inline void __setscheduler_dl_pi(int newprio, int policy,
 		struct task_struct *pi_task = rt_mutex_get_top_task(p);
 
 		if (pi_task) {
-			p->dl.pi_se = pi_task->dl.pi_se;
+			*old_donor = dl_set_donor(&p->dl, pi_task);
 			scope->flags |= ENQUEUE_REPLENISH;
 		}
 	}
@@ -298,12 +299,13 @@ static inline void __setscheduler_dl_pi(int newprio, int policy,
 	 * the class. Drop its boost then, as rt_mutex_setprio() does.
 	 */
 	if (!dl_prio(newprio))
-		p->dl.pi_se = &p->dl;
+		*old_donor = dl_clear_donor(&p->dl);
 }
 #else /* !CONFIG_RT_MUTEXES */
 static inline void __setscheduler_dl_pi(int newprio, int policy,
 			      struct task_struct *p,
-			      struct sched_change_ctx *scope)
+			      struct sched_change_ctx *scope,
+			      struct task_struct **old_donor)
 {
 }
 #endif /* !CONFIG_RT_MUTEXES */
@@ -521,6 +523,7 @@ int __sched_setscheduler(struct task_struct *p,
 			 const struct sched_attr *attr,
 			 bool user, bool pi)
 {
+	struct task_struct *old_donor = NULL;
 	int oldpolicy = -1, policy = attr->sched_policy;
 	int retval, oldprio, newprio;
 	const struct sched_class *prev_class, *next_class;
@@ -777,7 +780,7 @@ change:
 			__setscheduler_params(p, attr);
 			p->sched_class = next_class;
 			p->prio = newprio;
-			__setscheduler_dl_pi(newprio, policy, p, scope);
+			__setscheduler_dl_pi(newprio, policy, p, scope, &old_donor);
 		}
 		__setscheduler_uclamp(p, attr);
 
@@ -795,6 +798,8 @@ change:
 	preempt_disable();
 	head = splice_balance_callbacks(rq);
 	task_rq_unlock(rq, p, &rf);
+	if (old_donor)
+		put_task_struct(old_donor);
 
 	if (pi) {
 		if (cpuset_locked)
