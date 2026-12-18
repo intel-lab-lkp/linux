@@ -1870,7 +1870,7 @@ static s32 cake_enqueue(struct sk_buff *skb, struct Qdisc *sch,
 		/* stats */
 		WRITE_ONCE(b->packets, b->packets + 1);
 		qstats_backlog_add(sch, len - ack_pkt_len);
-		q->avg_window_bytes += len - ack_pkt_len;
+		q->avg_window_bytes += len;
 		WRITE_ONCE(b->bytes, b->bytes + len - ack_pkt_len);
 		WRITE_ONCE(b->tin_backlog, b->tin_backlog + len - ack_pkt_len);
 		WRITE_ONCE(b->backlogs[idx], b->backlogs[idx] + len - ack_pkt_len);
