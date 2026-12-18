@@ -65,6 +65,11 @@ bool intel_gsc_uc_fw_init_done(struct intel_gsc_uc *gsc)
 	       HECI1_FWSTS1_INIT_COMPLETE;
 }
 
+bool intel_gsc_uc_fw_is_in_reset(struct intel_gsc_uc *gsc)
+{
+	return gsc_is_in_reset(gsc_uc_to_gt(gsc)->uncore);
+}
+
 static inline u32 cpd_entry_offset(const struct intel_gsc_cpd_entry *entry)
 {
 	return entry->offset & INTEL_GSC_CPD_ENTRY_OFFSET_MASK;
@@ -445,11 +450,17 @@ int intel_gsc_uc_fw_upload(struct intel_gsc_uc *gsc)
 {
 	struct intel_gt *gt = gsc_uc_to_gt(gsc);
 	struct intel_uc_fw *gsc_fw = &gsc->fw;
+	bool proxy_failed;
 	int err;
+
+	spin_lock_irq(gt->irq_lock);
+	proxy_failed = gsc->proxy.init_failed;
+	spin_unlock_irq(gt->irq_lock);
 
 	/* check current fw status */
 	if (intel_gsc_uc_fw_init_done(gsc)) {
-		if (GEM_WARN_ON(!intel_uc_fw_is_loaded(gsc_fw)))
+		if (!proxy_failed &&
+		    GEM_WARN_ON(!intel_uc_fw_is_loaded(gsc_fw)))
 			intel_uc_fw_change_status(gsc_fw, INTEL_UC_FIRMWARE_TRANSFERRED);
 		return -EEXIST;
 	}
@@ -508,7 +519,8 @@ int intel_gsc_uc_fw_upload(struct intel_gsc_uc *gsc)
 		goto fail;
 
 	/* FW is not fully operational until we enable SW proxy */
-	intel_uc_fw_change_status(gsc_fw, INTEL_UC_FIRMWARE_TRANSFERRED);
+	if (!proxy_failed)
+		intel_uc_fw_change_status(gsc_fw, INTEL_UC_FIRMWARE_TRANSFERRED);
 
 	gt_info(gt, "Loaded GSC firmware %s (cv%u.%u, r%u.%u.%u.%u, svn %u)\n",
 		gsc_fw->file_selected.path,
@@ -520,5 +532,11 @@ int intel_gsc_uc_fw_upload(struct intel_gsc_uc *gsc)
 	return 0;
 
 fail:
+	if (proxy_failed) {
+		gt_err(gt, "Failed to reload GSC firmware %s %pe\n",
+		       gsc_fw->file_selected.path, ERR_PTR(err));
+		return err;
+	}
+
 	return intel_uc_fw_mark_load_failed(gsc_fw, err);
 }

@@ -18,6 +18,7 @@ static void gsc_work(struct work_struct *work)
 	struct intel_gsc_uc *gsc = container_of(work, typeof(*gsc), work);
 	struct intel_gt *gt = gsc_uc_to_gt(gsc);
 	intel_wakeref_t wakeref;
+	bool proxy_failed;
 	u32 actions;
 	int ret;
 
@@ -26,15 +27,23 @@ static void gsc_work(struct work_struct *work)
 	spin_lock_irq(gt->irq_lock);
 	actions = gsc->gsc_work_actions;
 	gsc->gsc_work_actions = 0;
+	proxy_failed = gsc->proxy.init_failed;
 	spin_unlock_irq(gt->irq_lock);
 
 	if (actions & GSC_ACTION_FW_LOAD) {
 		ret = intel_gsc_uc_fw_upload(gsc);
-		if (!ret)
-			/* setup proxy on a new load */
-			actions |= GSC_ACTION_SW_PROXY;
-		else if (ret != -EEXIST)
+		if (!ret) {
+			/* setup proxy on a new load unless proxy init previously failed */
+			if (!proxy_failed)
+				actions |= GSC_ACTION_SW_PROXY;
+		} else if (ret != -EEXIST) {
+			if (proxy_failed) {
+				spin_lock_irq(gt->irq_lock);
+				gsc->proxy.init_failed = false;
+				spin_unlock_irq(gt->irq_lock);
+			}
 			goto out_put;
+		}
 
 		/*
 		 * The HuC auth can be done both before or after the proxy init;
@@ -53,6 +62,10 @@ static void gsc_work(struct work_struct *work)
 		if (intel_uc_uses_huc(&gt->uc) &&
 		    intel_huc_is_authenticated(&gt->uc.huc, INTEL_HUC_AUTH_BY_GUC))
 			intel_huc_auth(&gt->uc.huc, INTEL_HUC_AUTH_BY_GSC);
+
+		if (!ret && proxy_failed)
+			gt_info(gt,
+				"GSC FW reloaded without proxy (previous proxy init failed)\n");
 	}
 
 	if (actions & GSC_ACTION_SW_PROXY) {
@@ -69,6 +82,9 @@ static void gsc_work(struct work_struct *work)
 				 * step has failed so mark GSC as not usable after this
 				 */
 				gt_err(gt, "GSC proxy handler failed to init\n");
+				spin_lock_irq(gt->irq_lock);
+				gsc->proxy.init_failed = true;
+				spin_unlock_irq(gt->irq_lock);
 				intel_uc_fw_change_status(&gsc->fw, INTEL_UC_FIRMWARE_LOAD_FAIL);
 			}
 			goto out_put;
@@ -86,6 +102,9 @@ static void gsc_work(struct work_struct *work)
 				intel_uc_fw_change_status(&gsc->fw, INTEL_UC_FIRMWARE_RUNNING);
 			} else {
 				gt_err(gt, "GSC status reports proxy init not complete\n");
+				spin_lock_irq(gt->irq_lock);
+				gsc->proxy.init_failed = true;
+				spin_unlock_irq(gt->irq_lock);
 				intel_uc_fw_change_status(&gsc->fw, INTEL_UC_FIRMWARE_LOAD_FAIL);
 			}
 		}
@@ -302,11 +321,21 @@ void intel_gsc_uc_load_start(struct intel_gsc_uc *gsc)
 {
 	struct intel_gt *gt = gsc_uc_to_gt(gsc);
 
-	if (!intel_uc_fw_is_loadable(&gsc->fw) || intel_uc_fw_is_in_error(&gsc->fw))
+	if (!intel_uc_fw_is_loadable(&gsc->fw))
 		return;
 
-	if (intel_gsc_uc_fw_init_done(gsc))
+	if (intel_uc_fw_is_in_error(&gsc->fw)) {
+		bool proxy_failed;
+
+		spin_lock_irq(gt->irq_lock);
+		proxy_failed = gsc->proxy.init_failed;
+		spin_unlock_irq(gt->irq_lock);
+
+		if (!proxy_failed || !intel_gsc_uc_fw_is_in_reset(gsc))
+			return;
+	} else if (intel_gsc_uc_fw_init_done(gsc)) {
 		return;
+	}
 
 	spin_lock_irq(gt->irq_lock);
 	gsc->gsc_work_actions |= GSC_ACTION_FW_LOAD;
