@@ -249,6 +249,29 @@ again:
 	return 0;
 }
 
+/*
+ * The server may have let another client add a link to the file while it
+ * didn't know of @delegation: after a reboot, before the reclaim, since
+ * knfsd allows LINK during its grace period, or while the delegation was
+ * revoked. Whoever checks the link count must ask the server again, and a
+ * hold for a discard (see nfs4_inode_hold_delegation()) can no longer
+ * vouch for it. Called with delegation->lock held.
+ */
+static void nfs_delegation_break_hold(struct nfs_delegation *delegation)
+{
+	lockdep_assert_held(&delegation->lock);
+	if (test_bit(NFS_DELEGATION_HELD, &delegation->flags))
+		set_bit(NFS_DELEGATION_HOLD_BROKEN, &delegation->flags);
+}
+
+/* Make the next check of @inode's link count ask the server */
+static void nfs_inode_invalidate_nlink(struct inode *inode)
+{
+	spin_lock(&inode->i_lock);
+	nfs_set_cache_invalid(inode, NFS_INO_INVALID_NLINK);
+	spin_unlock(&inode->i_lock);
+}
+
 /**
  * nfs_inode_reclaim_delegation - process a delegation reclaim request
  * @inode: inode to process
@@ -275,6 +298,11 @@ void nfs_inode_reclaim_delegation(struct inode *inode, const struct cred *cred,
 		return;
 	}
 
+	/*
+	 * Before the check of NFS_DELEGATION_HELD below: a hold set after
+	 * it sees the link count invalid (see nfs4_inode_hold_delegation())
+	 */
+	nfs_inode_invalidate_nlink(inode);
 	spin_lock(&delegation->lock);
 	nfs4_stateid_copy(&delegation->stateid, stateid);
 	delegation->type = type;
@@ -297,6 +325,7 @@ void nfs_inode_reclaim_delegation(struct inode *inode, const struct cred *cred,
 		clear_bit(NFS_DELEGATION_DELEGTIME, &delegation->flags);
 	}
 	clear_bit(NFS_DELEGATION_NEED_RECLAIM, &delegation->flags);
+	nfs_delegation_break_hold(delegation);
 	if (test_and_clear_bit(NFS_DELEGATION_REVOKED, &delegation->flags))
 		atomic_long_inc(&NFS_SERVER(inode)->nr_active_delegations);
 	spin_unlock(&delegation->lock);
@@ -433,6 +462,7 @@ nfs_update_inplace_delegation(struct nfs_server *server,
 		if (test_bit(NFS_DELEGATION_REVOKED, &delegation->flags)) {
 			delegation->change_attr = update->change_attr;
 			nfs_update_delegation_cred(delegation, update->cred);
+			nfs_delegation_break_hold(delegation);
 			/* smp_mb__before_atomic() is implicit due to xchg() */
 			clear_bit(NFS_DELEGATION_REVOKED, &delegation->flags);
 			atomic_long_inc(&server->nr_active_delegations);
@@ -493,6 +523,9 @@ int nfs_inode_set_delegation(struct inode *inode, const struct cred *cred,
 	/* Is this an update of the existing delegation? */
 	if (nfs4_stateid_match_other(&old_delegation->stateid,
 				&delegation->stateid)) {
+		/* See nfs_delegation_break_hold() */
+		if (test_bit(NFS_DELEGATION_REVOKED, &old_delegation->flags))
+			nfs_inode_invalidate_nlink(inode);
 		spin_lock(&old_delegation->lock);
 		nfs_update_inplace_delegation(server, old_delegation,
 				delegation);
@@ -847,6 +880,19 @@ void nfs4_inode_return_delegation(struct inode *inode)
 	nfs_put_delegation(delegation);
 }
 
+/* Does the server say that @inode has exactly one link? */
+static bool nfs_inode_single_link(struct inode *inode)
+{
+	bool ret;
+
+	spin_lock(&inode->i_lock);
+	ret = inode->i_nlink == 1 &&
+	      (NFS_SERVER(inode)->fattr_valid & NFS_ATTR_FATTR_NLINK) &&
+	      !(NFS_I(inode)->cache_validity & NFS_INO_INVALID_NLINK);
+	spin_unlock(&inode->i_lock);
+	return ret;
+}
+
 /**
  * nfs4_inode_hold_delegation - keep a write delegation over a REMOVE or RENAME
  * @inode: inode of a file whose last link is about to be removed
@@ -865,7 +911,9 @@ void nfs4_inode_return_delegation(struct inode *inode)
  * This needs a server that reclaims opens by filehandle, since the return
  * comes after the file's name is gone.
  *
- * Return: true if the delegation is now held.
+ * Return: true if the delegation is now held, and the link count that the
+ * server last reported for @inode is 1. If it isn't, the hold ends at once
+ * and the delegation is returned.
  */
 bool nfs4_inode_hold_delegation(struct inode *inode)
 {
@@ -878,12 +926,30 @@ bool nfs4_inode_hold_delegation(struct inode *inode)
 	delegation = nfs4_get_valid_delegation(inode);
 	if (!delegation)
 		return false;
-	if ((delegation->type & FMODE_WRITE) &&
-	    nfs_delegation_take_return(delegation)) {
-		set_bit(NFS_DELEGATION_HELD, &delegation->flags);
-		ret = true;
+	if (delegation->type & FMODE_WRITE) {
+		spin_lock(&delegation->lock);
+		if (delegation->inode &&
+		    !test_and_set_bit(NFS_DELEGATION_RETURNING,
+				      &delegation->flags)) {
+			clear_bit(NFS_DELEGATION_HOLD_BROKEN,
+				  &delegation->flags);
+			set_bit(NFS_DELEGATION_HELD, &delegation->flags);
+			ret = true;
+		}
+		spin_unlock(&delegation->lock);
 	}
 	nfs_put_delegation(delegation);
+	/*
+	 * The caller checked the link count before the hold, perhaps under
+	 * a delegation that this one has replaced since. Check it again now
+	 * that no other client can change it. A reclaim that invalidated it
+	 * before we set NFS_DELEGATION_HELD is seen here, and one after it
+	 * sets NFS_DELEGATION_HOLD_BROKEN.
+	 */
+	if (ret && !nfs_inode_single_link(inode)) {
+		nfs4_inode_return_held_delegation(inode, false);
+		ret = false;
+	}
 	return ret;
 }
 
@@ -965,6 +1031,7 @@ void nfs4_inode_return_held_delegation(struct inode *inode, bool discard)
 	if (nfs_end_delegation_return(inode, delegation, true))
 		goto out_return_later;
 	if (test_bit(NFS_DELEGATION_RETURN_OK, &delegation->flags) &&
+	    !test_bit(NFS_DELEGATION_HOLD_BROKEN, &delegation->flags) &&
 	    !nfs_inode_is_open(inode))
 		nfs_discard_folios(inode);
 	nfs_put_delegation(delegation);
