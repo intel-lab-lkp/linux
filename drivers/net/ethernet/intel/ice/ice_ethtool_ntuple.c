@@ -400,6 +400,7 @@ ice_fdir_rem_flow(struct ice_hw *hw, enum ice_block blk,
 		prof->fdir_seg[tun] = NULL;
 	}
 	prof->cnt = 0;
+	clear_bit(flow, hw->fdir_perfect_fltr);
 }
 
 /**
@@ -1390,17 +1391,19 @@ ice_cfg_fdir_xtrct_seq(struct ice_pf *pf, struct ethtool_rx_flow_spec *fsp,
 
 	fltr_idx = ice_ethtool_flow_to_fltr(fsp->flow_type & ~FLOW_EXT);
 
-	assign_bit(fltr_idx, hw->fdir_perfect_fltr, perfect_filter);
-
 	/* add filter for outer headers */
 	ret = ice_fdir_set_hw_fltr_rule(pf, seg, fltr_idx,
 					ICE_FD_HW_SEG_NON_TUN);
+	if (ret && ret != -EEXIST) {
+		/* could not write filter, free memory */
+		goto err_exit;
+	}
+
+	assign_bit(fltr_idx, hw->fdir_perfect_fltr, perfect_filter);
+
 	if (ret == -EEXIST) {
 		/* Rule already exists, free memory and count as success */
 		ret = 0;
-		goto err_exit;
-	} else if (ret) {
-		/* could not write filter, free memory */
 		goto err_exit;
 	}
 
@@ -2000,10 +2003,6 @@ int ice_add_ntuple_ethtool(struct ice_vsi *vsi, struct ethtool_rxnfc *cmd)
 	if (fsp->flow_type & FLOW_MAC_EXT)
 		return -EINVAL;
 
-	ret = ice_cfg_fdir_xtrct_seq(pf, fsp, &userdata);
-	if (ret)
-		return ret;
-
 	max_location = ice_get_fdir_cnt_all(hw);
 	if (fsp->location >= max_location) {
 		dev_err(dev, "Failed to add filter. The number of ntuple filters or provided location exceed max %d.\n",
@@ -2032,6 +2031,10 @@ int ice_add_ntuple_ethtool(struct ice_vsi *vsi, struct ethtool_rxnfc *cmd)
 		ret = -EINVAL;
 		goto release_lock;
 	}
+
+	ret = ice_cfg_fdir_xtrct_seq(pf, fsp, &userdata);
+	if (ret)
+		goto release_lock;
 
 	if (userdata.flex_fltr) {
 		input->flex_fltr = true;
