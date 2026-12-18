@@ -1242,7 +1242,7 @@ static inline int ra_has_index(struct file_ra_state *ra, pgoff_t index)
  * @f_flags: file flags
  * @f_iocb_flags: iocb flags
  * @f_cred: stashed credentials of creator/opener
- * @f_owner: file owner
+ * @f_seals: F_OFD_SEAL_* seals, protected by @f_lock for writes
  * @f_path: path of the file
  * @__f_path: writable alias for @f_path; *ONLY* for core VFS and only before
  *   the file gets open
@@ -1258,6 +1258,7 @@ static inline int ra_has_index(struct file_ra_state *ra, pgoff_t index)
  * @f_ra: file's readahead state
  * @f_freeptr: Pointer used by SLAB_TYPESAFE_BY_RCU file cache (don't touch.)
  * @f_ref: reference count
+ * @f_owner: file owner
  */
 struct file {
 	spinlock_t			f_lock;
@@ -1269,7 +1270,7 @@ struct file {
 	unsigned int			f_flags;
 	unsigned int			f_iocb_flags;
 	const struct cred		*f_cred;
-	struct fown_struct		*f_owner;
+	unsigned int			f_seals;
 	/* --- cacheline 1 boundary (64 bytes) --- */
 	union {
 		const struct path	f_path;
@@ -1298,7 +1299,8 @@ struct file {
 		freeptr_t		f_freeptr;
 	};
 	file_ref_t			f_ref;
-	/* --- 176 bytes, 16 bytes left before cacheline 3 (192 bytes) --- */
+	struct fown_struct		*f_owner;
+	/* --- 184 bytes, 8 bytes left before cacheline 3 (192 bytes) --- */
 } __randomize_layout
   __attribute__((aligned(4)));	/* lest something weird decides that 2 is OK */
 

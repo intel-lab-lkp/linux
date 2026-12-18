@@ -1,0 +1,29 @@
+/* SPDX-License-Identifier: GPL-2.0 */
+#ifndef _LINUX_OFD_SEALS_H
+#define _LINUX_OFD_SEALS_H
+
+#include <linux/compiler.h>
+#include <linux/fcntl.h>
+#include <linux/fs.h>
+
+/* The seals that each kind of file takes. */
+#define OFD_SEALS_FILE		0
+#define OFD_SEALS_DIR		0
+#define OFD_SEALS_SOCK		OFD_SEALS_FILE
+
+/**
+ * file_sealed - check if an open file has a seal
+ * @file: the open file
+ * @seals: F_OFD_SEAL_* values
+ *
+ * Return: true if @file has any of @seals.
+ */
+static inline bool file_sealed(const struct file *file, unsigned int seals)
+{
+	return unlikely(READ_ONCE(file->f_seals) & seals);
+}
+
+int file_add_seals(struct file *file, unsigned int seals);
+long ofd_seals_fcntl(struct file *file, unsigned int cmd, unsigned int seals);
+
+#endif /* _LINUX_OFD_SEALS_H */

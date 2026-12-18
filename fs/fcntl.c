@@ -24,6 +24,7 @@
 #include <linux/pid_namespace.h>
 #include <linux/user_namespace.h>
 #include <linux/memfd.h>
+#include <linux/ofd_seals.h>
 #include <linux/compat.h>
 #include <linux/mount.h>
 #include <linux/rw_hint.h>
@@ -558,6 +559,10 @@ static long do_fcntl(int fd, unsigned int cmd, unsigned long arg,
 	case F_GET_SEALS:
 		err = memfd_fcntl(filp, cmd, argi);
 		break;
+	case F_OFD_ADD_SEALS:
+	case F_OFD_GET_SEALS:
+		err = ofd_seals_fcntl(filp, cmd, argi);
+		break;
 	case F_GET_RW_HINT:
 		err = fcntl_get_rw_hint(filp, arg);
 		break;
@@ -592,6 +597,8 @@ static int check_fcntl_cmd(unsigned cmd)
 	case F_GETFD:
 	case F_SETFD:
 	case F_GETFL:
+	case F_OFD_ADD_SEALS:
+	case F_OFD_GET_SEALS:
 		return 1;
 	}
 	return 0;
