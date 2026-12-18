@@ -763,6 +763,7 @@ void seq_put_hex_ll(struct seq_file *m, const char *delimiter,
 				unsigned long long v, unsigned int width)
 {
 	unsigned int len;
+	char *p;
 	int i;
 
 	if (delimiter && delimiter[0]) {
@@ -786,8 +787,9 @@ void seq_put_hex_ll(struct seq_file *m, const char *delimiter,
 		return;
 	}
 
+	p = m->buf + m->count;
 	for (i = len - 1; i >= 0; i--) {
-		m->buf[m->count + i] = hex_asc[0xf & v];
+		p[i] = hex_asc[0xf & v];
 		v = v >> 4;
 	}
 	m->count += len;
