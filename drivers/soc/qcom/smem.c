@@ -1231,9 +1231,9 @@ static int qcom_smem_probe(struct platform_device *pdev)
 		return ret;
 
 	for (i = 1; i < num_regions; i++) {
-		smem->regions[i].virt_base = devm_ioremap_wc(&pdev->dev,
-							     smem->regions[i].aux_base,
-							     smem->regions[i].size);
+		smem->regions[i].virt_base = devm_ioremap(&pdev->dev,
+							  smem->regions[i].aux_base,
+							  smem->regions[i].size);
 		if (!smem->regions[i].virt_base) {
 			dev_err(&pdev->dev, "failed to remap %pa\n", &smem->regions[i].aux_base);
 			return -ENOMEM;
