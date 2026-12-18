@@ -761,10 +761,12 @@ checkresult:
 	 */
 	if (rr.err == -EIO)
 		seq_puts(m, "Error\n");
-	else if (rr.err == -EINVAL)
+	else if (rr.err == -EINVAL || rr.err == -EBUSY)
 		seq_puts(m, "Unavailable\n");
 	else if (rr.err == -ENOENT)
 		seq_puts(m, "Unassigned\n");
+	else if (rr.err)
+		seq_puts(m, "Error\n");
 	else if (evt->is_floating_point)
 		print_event_value(m, evt->binary_bits, rr.val);
 	else

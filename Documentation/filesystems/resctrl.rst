@@ -644,6 +644,11 @@ When monitoring is enabled all MON groups will also contain:
 	each instance of an L3 cache. Each directory contains files for the enabled
 	L3 events (e.g. "llc_occupancy", "mbm_total_bytes", and "mbm_local_bytes").
 
+	A read can fail when the underlying counter cannot be read. The strings
+	"Error", "Unavailable", and "Unassigned" are reported instead of a numeric
+	value. "Unavailable" includes a counter that is not ready or temporarily
+	unavailable. An unrecognized read error is reported as "Error".
+
 	If telemetry monitoring is enabled, there will be a "mon_PERF_PKG_YY"
 	directory for each physical processor package. Each directory contains
 	files for the enabled telemetry events (e.g. "core_energy". "activity",
