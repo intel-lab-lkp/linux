@@ -368,6 +368,7 @@ struct nfs4_copy_state {
 #define NFS_INO_FLUSH_ASYNC	(14)		/* async flush queued or running */
 #define NFS_INO_FLUSH_ASYNC_AGAIN (15)		/* async flush requested again */
 #define NFS_INO_WB_NOTIFY	(16)		/* report when writeback ends */
+#define NFS_INO_FLUSH_UNTHROTTLED (17)		/* async flush ignores congestion */
 
 static inline struct nfs_inode *NFS_I(const struct inode *inode)
 {

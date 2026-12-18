@@ -284,6 +284,7 @@ static void nfs_delegation_reset_return_clock(struct nfs_delegation *delegation)
 {
 	lockdep_assert_held(&delegation->lock);
 	clear_bit(NFS_DELEGATION_RETURN_DEADLINE, &delegation->flags);
+	clear_bit(NFS_DELEGATION_RECALLED, &delegation->flags);
 }
 
 /**
@@ -460,8 +461,15 @@ nfs_detach_delegations_locked(struct nfs_inode *nfsi,
 	list_del_rcu(&delegation->super_list);
 	delegation->inode = NULL;
 	rcu_assign_pointer(nfsi->delegation, NULL);
-	/* A return waiting for writeback has nothing left to wait for */
-	nfs_delegation_wb_kick(delegation, false);
+	/*
+	 * A return waiting for writeback has nothing left to wait for. Its
+	 * writeback is the inode's, which a new delegation may use once
+	 * cl_lock is dropped, so stop exempting it from congestion now.
+	 */
+	if (delegation->return_wb) {
+		clear_bit(NFS_INO_FLUSH_UNTHROTTLED, &nfsi->flags);
+		nfs_delegation_wb_kick(delegation, false);
+	}
 	spin_unlock(&delegation->lock);
 	clear_bit(NFS_INO_REQ_DIR_DELEG, &nfsi->flags);
 	return true;
@@ -726,10 +734,14 @@ static void nfs_delegation_wb_work(struct work_struct *work)
 	 * Nobody waits for the notification any more. But once the
 	 * delegation has been detached, a new one may have asked for it:
 	 * leave the bit, which nfs_flush_notify_done() clears once the
-	 * data is on the server.
+	 * data is on the server. nfs_detach_delegations_locked() has
+	 * cleared NFS_INO_FLUSH_UNTHROTTLED then.
 	 */
-	if (!done && !detached)
-		clear_bit(NFS_INO_WB_NOTIFY, &NFS_I(inode)->flags);
+	if (!detached) {
+		clear_bit(NFS_INO_FLUSH_UNTHROTTLED, &NFS_I(inode)->flags);
+		if (!done)
+			clear_bit(NFS_INO_WB_NOTIFY, &NFS_I(inode)->flags);
+	}
 	spin_unlock(&delegation->lock);
 	/*
 	 * A kick that came in while we ran queued us again. None can come
@@ -794,11 +806,48 @@ nfs_delegation_start_return_clock(struct nfs_server *server,
 	return deadline;
 }
 
-/* A CB_RECALL came in: the server's clock for revoking it is running */
+/*
+ * A recalled delegation's return has a client waiting for it, so don't
+ * throttle the writeback that the return waits for. If a recall comes in
+ * while an LRU return is pending, switch its writeback over. A pass that
+ * is waiting for congestion to clear when that happens carries on once it
+ * has. Not once the delegation has been detached: the inode's writeback
+ * may be a new delegation's by then. Called with delegation->lock held,
+ * and return_wb set.
+ */
+static bool nfs_delegation_unthrottle(struct inode *inode,
+				      struct nfs_delegation *delegation)
+{
+	lockdep_assert_held(&delegation->lock);
+	if (!delegation->inode ||
+	    !test_bit(NFS_DELEGATION_RECALLED, &delegation->flags))
+		return false;
+	return !test_and_set_bit(NFS_INO_FLUSH_UNTHROTTLED,
+				 &NFS_I(inode)->flags);
+}
+
+/*
+ * A CB_RECALL came in: the server's clock for revoking it is running, and
+ * another client is waiting for the return. If the return is waiting for
+ * writeback already, switch that writeback over here: the recall of a
+ * held delegation doesn't go through the state manager, and the hold may
+ * have handed it the return before the recall was seen. The caller holds
+ * a reference to @inode.
+ */
 static void nfs_delegation_recalled(struct nfs_server *server,
+				    struct inode *inode,
 				    struct nfs_delegation *delegation)
 {
+	bool start = false;
+
 	nfs_delegation_start_return_clock(server, delegation);
+	set_bit(NFS_DELEGATION_RECALLED, &delegation->flags);
+	spin_lock(&delegation->lock);
+	if (delegation->return_wb)
+		start = nfs_delegation_unthrottle(inode, delegation);
+	spin_unlock(&delegation->lock);
+	if (start)
+		nfs_flush_async_start(inode);
 }
 
 /*
@@ -814,9 +863,17 @@ static bool nfs_delegation_defer_return(struct nfs_server *server,
 {
 	struct nfs_delegation_wb *wb;
 	unsigned long deadline, now;
+	bool start = false;
 
-	if (test_bit(NFS_DELEGATION_RETURN_PENDING, &delegation->flags))
+	if (test_bit(NFS_DELEGATION_RETURN_PENDING, &delegation->flags)) {
+		spin_lock(&delegation->lock);
+		if (delegation->return_wb)
+			start = nfs_delegation_unthrottle(inode, delegation);
+		spin_unlock(&delegation->lock);
+		if (start)
+			nfs_flush_async_start(inode);
 		return true;
+	}
 	deadline = nfs_delegation_start_return_clock(server, delegation);
 	now = jiffies;
 	if (time_after_eq(now, deadline))
@@ -851,6 +908,7 @@ static bool nfs_delegation_defer_return(struct nfs_server *server,
 	delegation->return_wb = wb;
 	/* No new opens under this delegation: it would collect more data */
 	set_bit(NFS_DELEGATION_RETURN_PENDING, &delegation->flags);
+	nfs_delegation_unthrottle(inode, delegation);
 	/* The allocation may have slept */
 	now = jiffies;
 	queue_delayed_work(nfsiod_workqueue, &wb->work,
@@ -1337,7 +1395,7 @@ bool nfs4_delegation_held(struct inode *inode, const nfs4_stateid *stateid)
 	      server->nfs_client->cl_mvops->match_stateid(&delegation->stateid,
 							  stateid);
 	if (ret)
-		nfs_delegation_recalled(server, delegation);
+		nfs_delegation_recalled(server, inode, delegation);
 	rcu_read_unlock();
 	return ret;
 }
@@ -1695,7 +1753,7 @@ int nfs_async_inode_return_delegation(struct inode *inode,
 		return -ENOENT;
 	}
 
-	nfs_delegation_recalled(server, delegation);
+	nfs_delegation_recalled(server, inode, delegation);
 	nfs_mark_return_delegation(server, delegation);
 	nfs_put_delegation(delegation);
 

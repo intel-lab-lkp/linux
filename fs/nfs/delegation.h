@@ -48,6 +48,7 @@ enum {
 	NFS_DELEGATION_HOLD_BROKEN,
 	NFS_DELEGATION_RETURN_PENDING,
 	NFS_DELEGATION_RETURN_DEADLINE,
+	NFS_DELEGATION_RECALLED,
 };
 
 int nfs_inode_set_delegation(struct inode *inode, const struct cred *cred,
