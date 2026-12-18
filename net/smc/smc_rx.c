@@ -110,6 +110,7 @@ struct smc_spd_priv {
 	struct smc_sock *smc;
 	size_t		 len;
 	struct list_head list;		/* on conn->splice_list */
+	struct llist_node node;		/* on conn->splice_bufs */
 	bool		 released;	/* the pipe is done with it */
 };
 
@@ -143,8 +144,9 @@ static bool smc_rx_consume_spliced(struct smc_sock *smc)
 }
 
 /* The connection is freed and nothing is given back to the peer anymore. What
- * the pipes have released is freed here, the rest when they release it. A
- * connection that has spliced anything is freed with the socket lock held.
+ * smc_rx_splice_work() has seen released is freed here, the rest when it gets
+ * to it. A connection that has spliced anything is freed with the socket lock
+ * held.
  */
 void smc_rx_forget_spliced(struct smc_connection *conn)
 {
@@ -162,31 +164,66 @@ void smc_rx_forget_spliced(struct smc_connection *conn)
 	}
 }
 
+/*
+ * The pipe is done with the spliced data on conn->splice_bufs. Update the
+ * consumer cursor so that the peer can reuse the space. That needs the socket
+ * lock which smc_rx_pipe_buf_release() can't take.
+ */
+static void smc_rx_splice_work(struct work_struct *work)
+{
+	struct smc_connection *conn = container_of(work, struct smc_connection,
+						   splice_work);
+	struct smc_sock *smc = container_of(conn, struct smc_sock, conn);
+	struct smc_spd_priv *priv, *next;
+	struct sock *sk = &smc->sk;
+	struct llist_node *bufs;
+	unsigned int nr = 0;
+	bool wake = false;
+
+	bufs = llist_del_all(&conn->splice_bufs);
+	if (!bufs)
+		goto out;
+
+	lock_sock(sk);
+	llist_for_each_entry_safe(priv, next, bufs, node) {
+		nr++;
+		if (conn->freed) {
+			/* Nothing goes back anymore so drop the entry. */
+			list_del_init(&priv->list);
+			kfree(priv);
+		} else {
+			priv->released = true;
+		}
+	}
+	if (!conn->freed)
+		wake = smc_rx_consume_spliced(smc);
+	release_sock(sk);
+	if (wake)
+		smc_rx_wake_up(sk);
+
+	while (nr--)
+		sock_put(sk); /* sock_hold in smc_rx_splice() */
+out:
+	sock_put(sk); /* sock_hold done by the task that queued splice_work */
+}
+
+/*
+ * A reader of the pipe calls this with the pipe locked. Taking the socket lock
+ * here would keep all other tasks from the pipe for as long as the socket lock
+ * is held so leave what needs it to smc_rx_splice_work().
+ */
 static void smc_rx_pipe_buf_release(struct pipe_inode_info *pipe,
 				    struct pipe_buffer *buf)
 {
 	struct smc_spd_priv *priv = (struct smc_spd_priv *)buf->private;
 	struct smc_connection *conn = &priv->smc->conn;
-	struct smc_sock *smc = priv->smc;
-	struct sock *sk = &smc->sk;
-	bool wake;
+	struct sock *sk = &priv->smc->sk;
 
-	lock_sock(sk);
-	if (conn->freed) {
-		/* Nothing goes back to the peer anymore so drop the entry. */
-		list_del_init(&priv->list);
-		release_sock(sk);
-		kfree(priv);
-		goto out;
-	}
-	priv->released = true;
-	wake = smc_rx_consume_spliced(smc);
-	release_sock(sk);
-	if (wake)
-		smc_rx_wake_up(sk);
-out:
 	put_page(buf->page);
-	sock_put(sk);
+	sock_hold(sk); /* sock_put in splice_work */
+	llist_add(&priv->node, &conn->splice_bufs);
+	if (!queue_work(smc_close_wq, &conn->splice_work))
+		sock_put(sk);
 }
 
 static bool smc_rx_pipe_buf_get(struct pipe_inode_info *pipe,
@@ -626,5 +663,7 @@ void smc_rx_init(struct smc_sock *smc)
 {
 	smc->sk.sk_data_ready = smc_rx_wake_up;
 	atomic_set(&smc->conn.splice_pending, 0);
+	init_llist_head(&smc->conn.splice_bufs);
+	INIT_WORK(&smc->conn.splice_work, smc_rx_splice_work);
 	smc->conn.urg_state = SMC_URG_READ;
 }
