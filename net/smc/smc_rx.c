@@ -527,6 +527,14 @@ copy:
 							smc);
 				}
 				if (rc < 0) {
+					if (chunk) {
+						/*
+						 * read_done counts the first
+						 * chunk so consume it
+						 */
+						copylen -= chunk_len;
+						break;
+					}
 					if (!read_done)
 						read_done = -EFAULT;
 					goto out;
