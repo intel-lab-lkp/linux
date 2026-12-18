@@ -16,6 +16,7 @@
 #include <net/ip6_route.h>
 #include <net/ip6_tunnel.h>
 #include <net/neighbour.h>
+#include <net/xfrm.h>
 #include <net/netfilter/nf_flow_table.h>
 #include <net/netfilter/nf_conntrack_acct.h>
 /* For layer 4 checksum field offset. */
@@ -501,6 +502,13 @@ static int nf_flow_offload_forward(struct nf_flowtable_ctx *ctx,
 		flow_offload_teardown(flow);
 		return 0;
 	}
+
+	/* Leave it to ip_forward() to drop the packet, which also knows about
+	 * disable_policy. The policy check looks at IPCB.
+	 */
+	memset(IPCB(skb), 0, sizeof(struct inet_skb_parm));
+	if (!xfrm4_policy_check(NULL, XFRM_POLICY_FWD, skb))
+		return 0;
 
 	if (skb_ensure_writable(skb, thoff + ctx->hdrsize))
 		return -1;
@@ -1130,6 +1138,12 @@ static int nf_flow_offload_ipv6_forward(struct nf_flowtable_ctx *ctx,
 		flow_offload_teardown(flow);
 		return 0;
 	}
+
+	/* Leave it to ip6_forward() to drop the packet, which also knows about
+	 * disable_policy.
+	 */
+	if (!xfrm6_policy_check(NULL, XFRM_POLICY_FWD, skb))
+		return 0;
 
 	if (skb_ensure_writable(skb, thoff + ctx->hdrsize))
 		return -1;
