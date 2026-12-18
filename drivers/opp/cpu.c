@@ -58,7 +58,7 @@ int dev_pm_opp_init_cpufreq_table(struct device *dev,
 	for (i = 0, rate = 0; i < max_opps; i++, rate++) {
 		/* find next rate */
 		struct dev_pm_opp *opp __free(put_opp) =
-			dev_pm_opp_find_freq_ceil(dev, &rate);
+			dev_pm_opp_find_freq_ceil_indexed(dev, &rate, 0);
 
 		if (IS_ERR(opp)) {
 			ret = PTR_ERR(opp);
