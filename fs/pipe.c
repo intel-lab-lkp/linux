@@ -99,10 +99,33 @@ void pipe_lock(struct pipe_inode_info *pipe)
 }
 EXPORT_SYMBOL(pipe_lock);
 
+/*
+ * A task that is woken up with the pipe locked blocks on the pipe lock
+ * immediately. So we record such a wakeup in pipe->wake_pending and perform it
+ * once the pipe is unlocked.
+ */
+enum pipe_wake {
+	PIPE_WAKE_WRITERS	= BIT(0),	/* all tasks on wr_wait */
+};
+
+static noinline void __pipe_unlock_wake(struct pipe_inode_info *pipe)
+{
+	unsigned int wake = pipe->wake_pending;
+
+	pipe->wake_pending = 0;
+	mutex_unlock(&pipe->mutex);
+
+	if (wake & PIPE_WAKE_WRITERS)
+		wake_up_all(&pipe->wr_wait);
+}
+
 /* pipe_unlock() for a pipe that has files. */
 static __always_inline void __pipe_unlock(struct pipe_inode_info *pipe)
 {
-	mutex_unlock(&pipe->mutex);
+	if (unlikely(pipe->wake_pending))
+		__pipe_unlock_wake(pipe);
+	else
+		mutex_unlock(&pipe->mutex);
 }
 
 void pipe_unlock(struct pipe_inode_info *pipe)
@@ -286,6 +309,42 @@ static inline bool pipe_readable(const struct pipe_inode_info *pipe)
 	unsigned int writers = READ_ONCE(pipe->writers);
 
 	return !pipe_empty(idx.head, idx.tail) || !writers;
+}
+
+static unsigned int pipe_free_slots(const struct pipe_inode_info *pipe)
+{
+	unsigned int usage = pipe_buf_usage(pipe);
+
+	return usage < pipe->max_usage ? pipe->max_usage - usage : 0;
+}
+
+/*
+ * What is reserved is filled under one lock hold so it is up to PIPE_HOLD_BUFS
+ * slots.
+ */
+static unsigned int __pipe_reserve(struct pipe_inode_info *pipe, unsigned int nr)
+{
+	nr = min(nr, PIPE_HOLD_BUFS);
+	pipe->reserved += nr;
+	WRITE_ONCE(pipe->max_usage, pipe->max_usage - nr);
+	return nr;
+}
+
+/* Reserve up to @nr free slots of @pipe, which is locked. */
+unsigned int pipe_reserve(struct pipe_inode_info *pipe, unsigned int nr)
+{
+	return __pipe_reserve(pipe, min(nr, pipe_free_slots(pipe)));
+}
+
+/* Give back the @nr slots that pipe_reserve() returned. */
+void pipe_unreserve(struct pipe_inode_info *pipe, unsigned int nr)
+{
+	pipe->reserved -= nr;
+	WRITE_ONCE(pipe->max_usage, pipe->max_usage + nr);
+	if (unlikely(test_bit(PIPE_RESERVE_WAITERS, &pipe->flags))) {
+		clear_bit(PIPE_RESERVE_WAITERS, &pipe->flags);
+		pipe->wake_pending |= PIPE_WAKE_WRITERS;
+	}
 }
 
 static inline unsigned int pipe_update_tail(struct pipe_inode_info *pipe,
@@ -474,11 +533,7 @@ static inline int is_packetized(struct file *file)
 /* Done while waiting without holding the pipe lock - thus the READ_ONCE() */
 static inline bool pipe_writable(const struct pipe_inode_info *pipe)
 {
-	union pipe_index idx = { .head_tail = READ_ONCE(pipe->head_tail) };
-	unsigned int max_usage = READ_ONCE(pipe->max_usage);
-
-	return !pipe_full(idx.head, idx.tail, max_usage) ||
-		!READ_ONCE(pipe->readers);
+	return !pipe_is_full_lockless(pipe) || !READ_ONCE(pipe->readers);
 }
 
 /*
@@ -1365,6 +1420,27 @@ static const struct file_operations pipeanon_fops = {
 };
 
 /*
+ * Wait for a reservation to be given back. Nothing was done yet so a signal
+ * restarts the call. Returns without the pipe lock in that case.
+ */
+static int pipe_wait_unreserved(struct pipe_inode_info *pipe)
+{
+	set_bit(PIPE_RESERVE_WAITERS, &pipe->flags);
+	__pipe_unlock(pipe);
+	if (wait_event_interruptible(pipe->wr_wait,
+				     !test_bit(PIPE_RESERVE_WAITERS, &pipe->flags)))
+		return -ERESTARTNOINTR;
+	__pipe_lock(pipe);
+	return 0;
+}
+
+/* The size of the pipe in slots. What is reserved isn't in ->max_usage. */
+static unsigned int pipe_slots(const struct pipe_inode_info *pipe)
+{
+	return pipe->max_usage + pipe->reserved;
+}
+
+/*
  * Currently we rely on the pipe array holding a power-of-2 number
  * of pages. Returns 0 on error.
  */
@@ -1384,8 +1460,8 @@ unsigned int round_pipe_size(unsigned int size)
  * Resize the pipe ring to a number of slots.
  *
  * Note the pipe can be reduced in capacity, but only if the current
- * occupancy doesn't exceed nr_slots; if it does, EBUSY will be
- * returned instead.
+ * occupancy and what is reserved don't exceed nr_slots; if they do, EBUSY
+ * will be returned instead.
  */
 int pipe_resize_ring(struct pipe_inode_info *pipe, unsigned int nr_slots)
 {
@@ -1406,7 +1482,7 @@ int pipe_resize_ring(struct pipe_inode_info *pipe, unsigned int nr_slots)
 	tail = pipe->tail;
 
 	n = pipe_occupancy(head, tail);
-	if (nr_slots < n) {
+	if (nr_slots < n + pipe->reserved) {
 		spin_unlock_irq(&pipe->rd_wait.lock);
 		kfree(bufs);
 		return -EBUSY;
@@ -1423,7 +1499,7 @@ int pipe_resize_ring(struct pipe_inode_info *pipe, unsigned int nr_slots)
 		pipe->max_usage = nr_slots;
 
 	if (!pipe_has_watch_queue(pipe)) {
-		pipe->max_usage = nr_slots;
+		pipe->max_usage = nr_slots - pipe->reserved;
 		pipe->nr_accounted = nr_slots;
 	}
 
@@ -1460,13 +1536,13 @@ static long pipe_set_size(struct pipe_inode_info *pipe, unsigned int arg)
 	 * Decreasing the pipe capacity is always permitted, even
 	 * if the user is currently over a limit.
 	 */
-	if (nr_slots > pipe->max_usage &&
+	if (nr_slots > pipe_slots(pipe) &&
 			size > pipe_max_size && !capable(CAP_SYS_RESOURCE))
 		return -EPERM;
 
 	user_bufs = account_pipe_buffers(pipe->user, pipe->nr_accounted, nr_slots);
 
-	if (nr_slots > pipe->max_usage &&
+	if (nr_slots > pipe_slots(pipe) &&
 			(too_many_pipe_buffers_hard(user_bufs) ||
 			 too_many_pipe_buffers_soft(user_bufs)) &&
 			pipe_is_unprivileged_user()) {
@@ -1478,7 +1554,7 @@ static long pipe_set_size(struct pipe_inode_info *pipe, unsigned int arg)
 	if (ret < 0)
 		goto out_revert_acct;
 
-	return pipe->max_usage * PAGE_SIZE;
+	return pipe_slots(pipe) * PAGE_SIZE;
 
 out_revert_acct:
 	(void) account_pipe_buffers(pipe->user, nr_slots, pipe->nr_accounted);
@@ -1502,6 +1578,34 @@ struct pipe_inode_info *get_pipe_info(struct file *file, bool for_splice)
 	return pipe;
 }
 
+/*
+ * Wait for reservations if they are all that keeps the ring from shrinking to
+ * @arg bytes. Returns an error without the pipe lock if the wait fails.
+ */
+static int pipe_shrink_wait(struct pipe_inode_info *pipe, unsigned int arg,
+			    bool nonblock)
+{
+	unsigned int nr_slots = round_pipe_size(arg) >> PAGE_SHIFT;
+	unsigned int usage;
+	int ret;
+
+	if (!nr_slots || pipe_has_watch_queue(pipe) || nonblock)
+		return 0;
+
+	for (;;) {
+		usage = pipe_buf_usage(pipe);
+		/*
+		 * There is nothing to wait for if the ring is big enough as it
+		 * is or still too small without the claimed buffers.
+		 */
+		if (nr_slots >= usage + pipe->reserved || nr_slots < usage)
+			return 0;
+		ret = pipe_wait_unreserved(pipe);
+		if (ret)
+			return ret;
+	}
+}
+
 long pipe_fcntl(struct file *file, unsigned int cmd, unsigned int arg)
 {
 	struct pipe_inode_info *pipe;
@@ -1515,10 +1619,13 @@ long pipe_fcntl(struct file *file, unsigned int cmd, unsigned int arg)
 
 	switch (cmd) {
 	case F_SETPIPE_SZ:
+		ret = pipe_shrink_wait(pipe, arg, file->f_flags & O_NONBLOCK);
+		if (ret)
+			return ret;
 		ret = pipe_set_size(pipe, arg);
 		break;
 	case F_GETPIPE_SZ:
-		ret = pipe->max_usage * PAGE_SIZE;
+		ret = pipe_slots(pipe) * PAGE_SIZE;
 		break;
 	default:
 		ret = -EINVAL;

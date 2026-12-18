@@ -592,7 +592,7 @@ iter_file_splice_write(struct pipe_inode_info *pipe, struct file *out,
 		.pos = *ppos,
 		.u.file = out,
 	};
-	int nbufs = pipe->max_usage;
+	int nbufs = READ_ONCE(pipe->max_usage);
 	struct bio_vec *array;
 	ssize_t ret;
 

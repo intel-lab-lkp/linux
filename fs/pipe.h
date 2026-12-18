@@ -17,5 +17,10 @@ static inline bool pipe_is_private(const struct pipe_inode_info *pipe)
 struct pipe_inode_info *alloc_private_pipe_info(void);
 void pipe_double_lock(struct pipe_inode_info *, struct pipe_inode_info *);
 void pipe_double_unlock(struct pipe_inode_info *, struct pipe_inode_info *);
+unsigned int pipe_reserve(struct pipe_inode_info *pipe, unsigned int nr);
+void pipe_unreserve(struct pipe_inode_info *pipe, unsigned int nr);
+
+/* The maximum number of slots that a reservation takes. */
+#define PIPE_HOLD_BUFS		256
 
 #endif /* _FS_PIPE_H */

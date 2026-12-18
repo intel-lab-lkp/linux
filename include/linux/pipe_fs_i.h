@@ -80,9 +80,11 @@ struct anon_pipe_prealloc {
  * only changed with atomic bitops.
  *
  * PIPE_PSEUDO_EDGETRIGGER: has an EPOLLET consumer, enable per-write wakeups
+ * PIPE_RESERVE_WAITERS: a resize waits for a reservation to be given back
  */
 enum pipe_flags {
 	PIPE_PSEUDO_EDGETRIGGER,
+	PIPE_RESERVE_WAITERS,
 };
 
 /**
@@ -92,13 +94,16 @@ enum pipe_flags {
  *	@wr_wait: writer wait point in case of full pipe
  *	@pipe_index: the pipe indeces
  *	@note_loss: The next read() should insert a data-lost message
- *	@max_usage: The maximum number of slots that may be used in the ring
+ *	@max_usage: The maximum number of slots that may be used in the ring,
+ *		    less what is reserved
  *	@ring_size: total number of buffers (should be a power of 2)
  *	@nr_accounted: The amount this pipe accounts for in user->pipe_bufs
  *	@prealloc: per-pipe page preallocation pool
  *	@readers: number of current readers of this pipe
  *	@writers: number of current writers of this pipe
  *	@files: number of struct file referring this pipe (protected by ->i_lock)
+ *	@reserved: number of free slots that are reserved
+ *	@wake_pending: wakeups to perform when the pipe is unlocked
  *	@r_counter: reader counter
  *	@w_counter: writer counter
  *	@flags: PIPE_* bits, see enum pipe_flags
@@ -120,9 +125,11 @@ struct pipe_inode_info {
 	unsigned int readers;
 	unsigned int writers;
 	unsigned int files;
+	unsigned int reserved;
 	unsigned int r_counter;
 	unsigned int w_counter;
 	unsigned long flags;
+	u8 wake_pending;
 #ifdef CONFIG_WATCH_QUEUE
 	bool note_loss;
 #endif
@@ -241,13 +248,19 @@ static inline bool pipe_is_empty_lockless(const struct pipe_inode_info *pipe)
  * pipe_is_full_lockless - Check if the pipe is full without the pipe lock
  * @pipe: the pipe
  *
- * See pipe_is_empty_lockless().
+ * Like pipe_is_empty_lockless(). ->max_usage is loaded first. A task that
+ * raises it wakes the writers so a pipe that looks full was full or they were
+ * woken.
  */
 static inline bool pipe_is_full_lockless(const struct pipe_inode_info *pipe)
 {
-	union pipe_index idx = { .head_tail = READ_ONCE(pipe->head_tail) };
+	unsigned int max_usage = READ_ONCE(pipe->max_usage);
+	union pipe_index idx;
 
-	return pipe_full(idx.head, idx.tail, READ_ONCE(pipe->max_usage));
+	/* A lowered ->max_usage comes with the tail of the reads before it. */
+	smp_rmb();
+	idx.head_tail = READ_ONCE(pipe->head_tail);
+	return pipe_full(idx.head, idx.tail, max_usage);
 }
 
 /**
