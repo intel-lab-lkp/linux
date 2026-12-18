@@ -3076,6 +3076,22 @@ static bool text_poke_find_slot(void *addr, int *pos)
 }
 
 /**
+ * smp_text_poke_batch_queued() -- check whether @addr is staged in batch
+ * @addr:	address to check
+ *
+ * The caller must hold @text_mutex.
+ *
+ * Return: true if @addr is already queued in @text_poke_array.
+ */
+bool smp_text_poke_batch_queued(void *addr)
+{
+	int pos;
+
+	lockdep_assert_held(&text_mutex);
+	return !text_poke_find_slot(addr, &pos);
+}
+
+/**
  * smp_text_poke_batch_try_add() -- queue a batched live-kernel text poke
  * @addr:	address to patch
  * @opcode:	opcode of new instruction

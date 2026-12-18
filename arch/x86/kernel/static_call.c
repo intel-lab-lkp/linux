@@ -72,8 +72,8 @@ asm (".global __static_call_return\n\t"
      "ret; int3\n\t"
      ".size __static_call_return, . - __static_call_return \n\t");
 
-static void __ref __static_call_transform(void *insn, enum insn_type type,
-					  void *func, bool modinit)
+static bool __ref __static_call_transform(void *insn, enum insn_type type,
+					  void *func, bool modinit, bool batch)
 {
 	const void *emulate = NULL;
 	int size = CALL_INSN_SIZE;
@@ -133,13 +133,20 @@ static void __ref __static_call_transform(void *insn, enum insn_type type,
 		break;
 	}
 
-	if (memcmp(insn, code, size) == 0)
-		return;
+	if ((!batch || !smp_text_poke_batch_queued(insn)) &&
+	    memcmp(insn, code, size) == 0)
+		return true;
 
-	if (system_state == SYSTEM_BOOTING || modinit)
-		return text_poke_early(insn, code, size);
+	if (system_state == SYSTEM_BOOTING || modinit) {
+		text_poke_early(insn, code, size);
+		return true;
+	}
+
+	if (batch)
+		return smp_text_poke_batch_try_add(insn, code, size, emulate);
 
 	smp_text_poke_single(insn, code, size, emulate);
+	return true;
 }
 
 static void __static_call_validate(u8 *insn, bool tail, bool tramp)
@@ -196,17 +203,66 @@ void arch_static_call_transform(void *site, void *tramp, void *func, bool tail)
 
 	if (tramp && !site) {
 		__static_call_validate(tramp, true, true);
-		__static_call_transform(tramp, __sc_insn(!func, true), func, false);
+		__static_call_transform(tramp, __sc_insn(!func, true), func, false, false);
 	}
 
 	if (IS_ENABLED(CONFIG_HAVE_STATIC_CALL_INLINE) && site) {
 		__static_call_validate(site, tail, false);
-		__static_call_transform(site, __sc_insn(!func, tail), func, false);
+		__static_call_transform(site, __sc_insn(!func, tail), func, false, false);
 	}
 
 	mutex_unlock(&text_mutex);
 }
 EXPORT_SYMBOL_GPL(arch_static_call_transform);
+
+#ifdef HAVE_STATIC_CALL_BATCH
+/**
+ * arch_static_call_transform_queue() - queue a static_call text patch
+ * @site:	inline callsite address (or NULL for trampoline-only)
+ * @tramp:	trampoline address (or NULL)
+ * @func:	target function (or NULL for NOP/RET)
+ * @tail:	true for tail-call sites
+ *
+ * Stages the patch into @text_poke_array without flushing. Callers must hold
+ * @text_mutex across queue and apply calls.
+ *
+ * Return: true if queued (or handled synchronously during SYSTEM_BOOTING),
+ * false if @text_poke_array is full or an address is already queued.
+ */
+bool arch_static_call_transform_queue(void *site, void *tramp, void *func, bool tail)
+{
+	bool batch = system_state != SYSTEM_BOOTING;
+	bool queued = true;
+
+	lockdep_assert_held(&text_mutex);
+
+	if (tramp && !site) {
+		__static_call_validate(tramp, true, true);
+		queued = __static_call_transform(tramp, __sc_insn(!func, true),
+						 func, false, batch);
+	}
+
+	if (queued && IS_ENABLED(CONFIG_HAVE_STATIC_CALL_INLINE) && site) {
+		__static_call_validate(site, tail, false);
+		queued = __static_call_transform(site, __sc_insn(!func, tail),
+						 func, false, batch);
+	}
+
+	return queued;
+}
+
+/**
+ * arch_static_call_transform_apply() - apply queued static_call patches
+ *
+ * Flushes @text_poke_array via smp_text_poke_batch_finish(). Callers must
+ * hold @text_mutex.
+ */
+void arch_static_call_transform_apply(void)
+{
+	lockdep_assert_held(&text_mutex);
+	smp_text_poke_batch_finish();
+}
+#endif /* HAVE_STATIC_CALL_BATCH */
 
 noinstr void __static_call_update_early(void *tramp, void *func)
 {
@@ -250,7 +306,7 @@ bool __static_call_fixup(void *tramp, u8 op, void *dest)
 
 	mutex_lock(&text_mutex);
 	if (op == RET_INSN_OPCODE || dest == &__x86_return_thunk)
-		__static_call_transform(tramp, RET, NULL, true);
+		__static_call_transform(tramp, RET, NULL, true, false);
 	mutex_unlock(&text_mutex);
 
 	return true;
