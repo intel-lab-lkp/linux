@@ -5,14 +5,19 @@
 
 #include <linux/firmware.h>
 #include <linux/firmware/qcom/qcom_pas.h>
+#include <linux/iommu.h>
 #include <linux/of_address.h>
+#include <linux/of_device.h>
 #include <linux/of_reserved_mem.h>
+#include <linux/platform_device.h>
 #include <linux/soc/qcom/mdt_loader.h>
 
 #include "iris_core.h"
 #include "iris_firmware.h"
+#include "iris_vpu_common.h"
 
 #define IRIS_PAS_ID				9
+#define IRIS_FW_START_ADDR			0x0
 
 /* Detect Gen2 firmware by scanning the blob for:
  *   QC_IMAGE_VERSION_STRING=<version>
@@ -208,8 +213,12 @@ static int iris_load_fw_to_memory(struct iris_core *core)
 
 	memset(mem_virt, 0, res_size);
 
-	ret = qcom_mdt_load(dev, firmware, fw_name,
-			    IRIS_PAS_ID, mem_virt, mem_phys, res_size, NULL);
+	if (core->fw_dev)
+		ret = qcom_mdt_load_no_init(dev, firmware, fw_name, mem_virt,
+					    mem_phys, res_size, NULL);
+	else
+		ret = qcom_mdt_load(dev, firmware, fw_name, IRIS_PAS_ID,
+				    mem_virt, mem_phys, res_size, NULL);
 
 	if (!ret)
 		iris_detect_firmware(core, fw_name, mem_virt, res_size, desc);
@@ -219,6 +228,47 @@ err_release_fw:
 	release_firmware(firmware);
 
 	return ret;
+}
+
+static int iris_fw_boot_no_tz(struct iris_core *core)
+{
+	const struct vpu_ops *vpu_ops = core->iris_platform_data->vpu_ops;
+	struct resource res;
+	int ret;
+
+	ret = of_reserved_mem_region_to_resource(core->dev->of_node, 0, &res);
+	if (ret)
+		return ret;
+
+	ret = iommu_map(core->fw_iommu_domain, IRIS_FW_START_ADDR, res.start,
+			resource_size(&res), IOMMU_READ | IOMMU_WRITE | IOMMU_PRIV,
+			GFP_KERNEL);
+	if (ret) {
+		dev_err(core->dev, "could not map the firmware region: %d\n", ret);
+		return ret;
+	}
+
+	core->fw_mapped_size = resource_size(&res);
+	vpu_ops->start_cpu_no_tz(core, core->fw_mapped_size);
+
+	return 0;
+}
+
+static void iris_fw_shutdown_no_tz(struct iris_core *core)
+{
+	size_t unmapped;
+
+	core->iris_platform_data->vpu_ops->stop_cpu_no_tz(core);
+
+	if (!core->fw_mapped_size)
+		return;
+
+	unmapped = iommu_unmap(core->fw_iommu_domain, IRIS_FW_START_ADDR,
+			       core->fw_mapped_size);
+	if (unmapped != core->fw_mapped_size)
+		dev_err(core->dev, "failed to unmap the firmware region\n");
+	else
+		core->fw_mapped_size = 0;
 }
 
 int iris_fw_load(struct iris_core *core)
@@ -231,6 +281,9 @@ int iris_fw_load(struct iris_core *core)
 		dev_err(core->dev, "firmware download failed %d\n", ret);
 		return ret;
 	}
+
+	if (core->fw_dev)
+		return iris_fw_boot_no_tz(core);
 
 	ret = qcom_pas_auth_and_reset(IRIS_PAS_ID);
 	if (ret)  {
@@ -256,10 +309,104 @@ int iris_fw_load(struct iris_core *core)
 
 int iris_fw_unload(struct iris_core *core)
 {
+	if (core->fw_dev) {
+		iris_fw_shutdown_no_tz(core);
+		return 0;
+	}
+
 	return qcom_pas_shutdown(IRIS_PAS_ID);
 }
 
 int iris_set_hw_state(struct iris_core *core, bool resume)
 {
-	return qcom_pas_set_remote_state(resume, IRIS_PAS_ID);
+	const struct vpu_ops *vpu_ops = core->iris_platform_data->vpu_ops;
+
+	if (!core->fw_dev)
+		return qcom_pas_set_remote_state(resume, IRIS_PAS_ID);
+
+	if (resume)
+		vpu_ops->start_cpu_no_tz(core, core->fw_mapped_size);
+	else
+		vpu_ops->stop_cpu_no_tz(core);
+
+	return 0;
+}
+
+int iris_fw_init(struct iris_core *core)
+{
+	const struct vpu_ops *vpu_ops = core->iris_platform_data->vpu_ops;
+	struct platform_device_info info = { };
+	struct iommu_domain *domain;
+	struct platform_device *pdev;
+	struct device_node *np;
+	int ret;
+
+	np = of_get_child_by_name(core->dev->of_node, "video-firmware");
+	if (!np)
+		return 0;
+
+	if (!vpu_ops->start_cpu_no_tz || !vpu_ops->stop_cpu_no_tz) {
+		dev_err(core->dev, "booting the firmware without TrustZone is not supported\n");
+		ret = -EOPNOTSUPP;
+		goto err_put_node;
+	}
+
+	info.fwnode = of_fwnode_handle(np);
+	info.parent = core->dev;
+	info.name = np->name;
+	info.dma_mask = DMA_BIT_MASK(32);
+
+	pdev = platform_device_register_full(&info);
+	if (IS_ERR(pdev)) {
+		ret = PTR_ERR(pdev);
+		goto err_put_node;
+	}
+
+	pdev->dev.of_node = np;
+
+	ret = of_dma_configure(&pdev->dev, np, true);
+	if (ret) {
+		dev_err(core->dev, "failed to configure the firmware device: %d\n", ret);
+		goto err_unregister;
+	}
+
+	domain = iommu_paging_domain_alloc(&pdev->dev);
+	if (IS_ERR(domain)) {
+		ret = PTR_ERR(domain);
+		dev_err(core->dev, "failed to allocate the firmware IOMMU domain: %d\n", ret);
+		goto err_unregister;
+	}
+
+	ret = iommu_attach_device(domain, &pdev->dev);
+	if (ret) {
+		dev_err(core->dev, "failed to attach the firmware device: %d\n", ret);
+		goto err_free_domain;
+	}
+
+	core->fw_dev = &pdev->dev;
+	core->fw_iommu_domain = domain;
+	of_node_put(np);
+
+	return 0;
+
+err_free_domain:
+	iommu_domain_free(domain);
+err_unregister:
+	platform_device_unregister(pdev);
+err_put_node:
+	of_node_put(np);
+
+	return ret;
+}
+
+void iris_fw_deinit(struct iris_core *core)
+{
+	if (!core->fw_dev)
+		return;
+
+	iommu_detach_device(core->fw_iommu_domain, core->fw_dev);
+	iommu_domain_free(core->fw_iommu_domain);
+	platform_device_unregister(to_platform_device(core->fw_dev));
+	core->fw_iommu_domain = NULL;
+	core->fw_dev = NULL;
 }

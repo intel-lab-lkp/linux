@@ -31,6 +31,8 @@ struct vpu_ops {
 	void (*raise_interrupt)(struct iris_core *core);
 	void (*clear_interrupt)(struct iris_core *core);
 	int (*prepare_pc)(struct iris_core *core);
+	void (*start_cpu_no_tz)(struct iris_core *core, size_t fw_size);
+	void (*stop_cpu_no_tz)(struct iris_core *core);
 };
 
 int iris_vpu_boot_firmware(struct iris_core *core);

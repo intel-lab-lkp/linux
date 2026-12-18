@@ -37,6 +37,17 @@
 #define WRAPPER_INTR_MASK_A2HWD_BMSK		BIT(4)
 #define WRAPPER_INTR_CLEAR_AR50			0xe0014
 
+#define WRAPPER_CPA_START_ADDR_AR50		0xe1020
+#define WRAPPER_CPA_END_ADDR_AR50		0xe1024
+#define WRAPPER_FW_START_ADDR_AR50		0xe1028
+#define WRAPPER_FW_END_ADDR_AR50		0xe102c
+#define WRAPPER_NONPIX_START_ADDR_AR50		0xe1030
+#define WRAPPER_NONPIX_END_ADDR_AR50		0xe1034
+#define WRAPPER_CPU_CLOCK_CONFIG_AR50		0xe2000
+#define WRAPPER_CPU_CGC_DIS_AR50		0xe2010
+#define WRAPPER_A9SS_SW_RESET_AR50		0xe3000
+#define WRAPPER_A9SS_SW_RESET_BIT		BIT(4)
+
 #define WRAPPER_CPU_AXI_HALT_AR50		0xe2008
 #define WRAPPER_CPU_AXI_HALT			BIT(16)
 #define WRAPPER_CPU_AXI_HALT_STATUS_AR50	0xe200c
@@ -260,6 +271,27 @@ static int iris_vpu_ar50_set_hwmode(struct iris_core *core)
 	return dev_pm_genpd_set_hwmode(core->pmdomain_tbl->pd_devs[IRIS_HW_POWER_DOMAIN], true);
 }
 
+static void iris_vpu_ar50_start_cpu_no_tz(struct iris_core *core, size_t fw_size)
+{
+	writel(0, core->reg_base + WRAPPER_FW_START_ADDR_AR50);
+	writel(fw_size, core->reg_base + WRAPPER_FW_END_ADDR_AR50);
+	writel(0, core->reg_base + WRAPPER_CPA_START_ADDR_AR50);
+	writel(fw_size, core->reg_base + WRAPPER_CPA_END_ADDR_AR50);
+	writel(fw_size, core->reg_base + WRAPPER_NONPIX_START_ADDR_AR50);
+	writel(fw_size, core->reg_base + WRAPPER_NONPIX_END_ADDR_AR50);
+
+	writel(0, core->reg_base + WRAPPER_CPU_CGC_DIS_AR50);
+	writel(0, core->reg_base + WRAPPER_CPU_CLOCK_CONFIG_AR50);
+
+	writel(0, core->reg_base + WRAPPER_A9SS_SW_RESET_AR50);
+}
+
+static void iris_vpu_ar50_stop_cpu_no_tz(struct iris_core *core)
+{
+	writel(readl(core->reg_base + WRAPPER_A9SS_SW_RESET_AR50) | WRAPPER_A9SS_SW_RESET_BIT,
+	       core->reg_base + WRAPPER_A9SS_SW_RESET_AR50);
+}
+
 const struct vpu_ops iris_vpu_ar50_ops = {
 	.power_off_hw = iris_vpu_ar50_power_off_hw,
 	.power_on_hw = iris_vpu_ar50_power_on_hw,
@@ -273,4 +305,6 @@ const struct vpu_ops iris_vpu_ar50_ops = {
 	.raise_interrupt = iris_vpu_ar50_raise_interrupt,
 	.clear_interrupt = iris_vpu_ar50_clear_interrupt,
 	.prepare_pc = iris_vpu_ar50_prepare_pc,
+	.start_cpu_no_tz = iris_vpu_ar50_start_cpu_no_tz,
+	.stop_cpu_no_tz = iris_vpu_ar50_stop_cpu_no_tz,
 };
