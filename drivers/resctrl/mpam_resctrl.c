@@ -181,9 +181,11 @@ static void mpam_resctrl_monitor_sync_abmc_vals(struct rdt_resource *l3)
 	if (!mon->assigned_counters)
 		return;
 
-	l3->mon.num_mbm_cntrs = mon->class->props.num_mbwu_mon;
+	l3->mon.max_num_mbm_cntrs = mon->class->props.num_mbwu_mon;
 	if (cdp_enabled)
-		l3->mon.num_mbm_cntrs /= 2;
+		l3->mon.num_mbm_cntrs = l3->mon.max_num_mbm_cntrs / 2;
+	else
+		l3->mon.num_mbm_cntrs = l3->mon.max_num_mbm_cntrs;
 
 	/*
 	 * Continue as normal even if enabling cdp causes there to be
