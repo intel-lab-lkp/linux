@@ -13,9 +13,9 @@ TEST_GEN_PROGS += fuse_readdir_long_name_test
 TEST_GEN_FILES := fuse_mnt
 
 include ../../lib.mk
-$(OUTPUT)/atomic_open_test: LDLIBS += -lpthread
 
 $(OUTPUT)/write_extend_eof_test: LDLIBS += -lpthread
+$(OUTPUT)/atomic_open_test: LDLIBS += -lpthread
 $(OUTPUT)/writeback_short_write_test: LDLIBS += -lpthread
 
 VAR_CFLAGS := $(shell pkg-config fuse3 --cflags 2>/dev/null)
@@ -38,5 +38,7 @@ $(OUTPUT)/fuse_acl_cache_test: fuse_common.c fuse_acl_cache_test.c
 $(OUTPUT)/fuse_symlink_cache_test: fuse_common.c fuse_symlink_cache_test.c
 $(OUTPUT)/fuse_readdir_cache_test: fuse_common.c fuse_readdir_cache_test.c
 $(OUTPUT)/fuse_readdir_long_name_test: fuse_common.c fuse_readdir_long_name_test.c
+
+$(OUTPUT)/atomic_open_test: fuse_raw_server.c atomic_open_test.c
 
 EXTRA_CLEAN := fuse_common.o
