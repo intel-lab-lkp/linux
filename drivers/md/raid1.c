@@ -1405,7 +1405,8 @@ err_handle:
 	raid_end_bio_io(r1_bio);
 }
 
-static void wait_blocked_rdev(struct mddev *mddev, struct bio *bio)
+static void wait_blocked_rdev(struct mddev *mddev, struct bio *bio,
+			      sector_t sector)
 {
 	struct r1conf *conf = mddev->private;
 	int disks = conf->raid_disks * 2;
@@ -1428,7 +1429,14 @@ retry:
 			mddev_add_trace_msg(rdev->mddev, "raid1 wait rdev %d blocked",
 					    rdev->raid_disk);
 			atomic_inc(&rdev->nr_pending);
+			/*
+			 * Release the barrier while waiting for the rdev to
+			 * be unblocked, so that raid1d can freeze the array,
+			 * then update the superblock to unblock the rdev.
+			 */
+			allow_barrier(conf, sector);
 			md_wait_for_blocked_rdev(rdev, rdev->mddev);
+			wait_barrier(conf, sector);
 			goto retry;
 		}
 	}
@@ -1487,7 +1495,7 @@ static bool raid1_write_request(struct mddev *mddev, struct bio *bio,
 	 */
 	wait_barrier(conf, sector);
 
-	wait_blocked_rdev(mddev, bio);
+	wait_blocked_rdev(mddev, bio, sector);
 
 	r1_bio = alloc_r1bio(mddev, bio);
 	r1_bio->sectors = max_sectors;
