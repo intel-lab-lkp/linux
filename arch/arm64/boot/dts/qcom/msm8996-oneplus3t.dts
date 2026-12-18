@@ -5,11 +5,12 @@
 
 /dts-v1/;
 
+#include "msm8996pro.dtsi"
 #include "msm8996-oneplus-common.dtsi"
 
 / {
 	model = "OnePlus 3T";
-	compatible = "oneplus,oneplus3t", "qcom,msm8996";
+	compatible = "oneplus,oneplus3t", "qcom,msm8996pro", "qcom,msm8996";
 	chassis-type = "handset";
 	qcom,board-id = <8 0 15811 26>,
 			<8 0 15811 27>,
