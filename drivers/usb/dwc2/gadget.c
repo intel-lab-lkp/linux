@@ -2905,6 +2905,16 @@ static void dwc2_gadget_handle_ep_disabled(struct dwc2_hsotg_ep *hs_ep)
 	if (!hs_ep->isochronous)
 		return;
 
+	/*
+	 * In descriptor DMA the requests of an OUT endpoint are in the
+	 * descriptor chain, not one per frame: completing them here would
+	 * take requests the chain holds and move target_frame off
+	 * TARGET_FRAME_INITIAL, after which the OUT token handler never
+	 * starts the endpoint again.
+	 */
+	if (using_desc_dma(hsotg) && !dir_in)
+		return;
+
 	if (list_empty(&hs_ep->queue)) {
 		dev_dbg(hsotg->dev, "%s: complete_ep 0x%p, ep->queue empty!\n",
 			__func__, hs_ep);
