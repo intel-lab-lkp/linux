@@ -303,6 +303,11 @@ static void mxc_isi_channel_set_panic_threshold(struct mxc_isi_pipe *pipe)
 	mxc_isi_write(pipe, CHNL_OUT_BUF_CTRL, val);
 }
 
+static bool isi_raw_out_lsb(const struct mxc_isi_pipe *pipe)
+{
+	return pipe->isi->pdata->model == MXC_ISI_IMX952;
+}
+
 static void mxc_isi_channel_set_control(struct mxc_isi_pipe *pipe,
 					enum mxc_isi_input_id input,
 					unsigned int vc,
@@ -362,8 +367,18 @@ static void mxc_isi_channel_set_control(struct mxc_isi_pipe *pipe,
 	 * that unconditionally aligns data to the MSB. Configure the ISI to
 	 * select MSB-aligned data.
 	 */
-	if (pipe->isi->pdata->model == MXC_ISI_IMX95)
+	if (pipe->isi->pdata->model == MXC_ISI_IMX95 ||
+	    pipe->isi->pdata->model == MXC_ISI_IMX952) {
 		val |= CHNL_CTRL_RAW_IN_MSB_ALIGN;
+	}
+
+	/*
+	 * Starting with i.MX952, the ISI can output RAW10/12/14 formats with
+	 * selectable alignment. Use LSB alignment to produce RAW formats that
+	 * match the V4L2 representation.
+	 */
+	if (isi_raw_out_lsb(pipe))
+		val |= CHNL_CTRL_RAW_OUT_LSB_ALIGN;
 
 	mxc_isi_write(pipe, CHNL_CTRL, val);
 
@@ -424,7 +439,11 @@ void mxc_isi_channel_set_output_format(struct mxc_isi_pipe *pipe,
 	/* set outbuf format */
 	dev_dbg(pipe->isi->dev, "output format %p4cc", &format->pixelformat);
 
-	fmt = isi_out_raw_default_msb(info->isi_out_format)
+	/*
+	 * Use RAW16 on older platforms to preserve the V4L2 RAW data layout.
+	 * i.MX952 and later can use native RAW10/12/14 formats directly.
+	 */
+	fmt = !isi_raw_out_lsb(pipe) && isi_out_raw_default_msb(info->isi_out_format)
 	    ? CHNL_IMG_CTRL_FORMAT_RAW16
 	    : info->isi_out_format;
 
