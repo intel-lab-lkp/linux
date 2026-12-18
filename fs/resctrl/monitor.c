@@ -1427,7 +1427,7 @@ out_unlock:
  */
 static void mbm_cntr_free_all(struct rdt_resource *r, struct rdt_l3_mon_domain *d)
 {
-	memset(d->cntr_cfg, 0, sizeof(*d->cntr_cfg) * r->mon.num_mbm_cntrs);
+	memset(d->cntr_cfg, 0, sizeof(*d->cntr_cfg) * r->mon.max_num_mbm_cntrs);
 }
 
 /*

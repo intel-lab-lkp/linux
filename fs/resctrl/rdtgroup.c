@@ -4684,7 +4684,7 @@ static int domain_setup_l3_mon_state(struct rdt_resource *r, struct rdt_l3_mon_d
 
 	if (resctrl_is_mbm_enabled() && r->mon.mbm_cntr_assignable) {
 		tsize = sizeof(*d->cntr_cfg);
-		d->cntr_cfg = kcalloc(r->mon.num_mbm_cntrs, tsize, GFP_KERNEL);
+		d->cntr_cfg = kcalloc(r->mon.max_num_mbm_cntrs, tsize, GFP_KERNEL);
 		if (!d->cntr_cfg)
 			goto cleanup;
 	}
