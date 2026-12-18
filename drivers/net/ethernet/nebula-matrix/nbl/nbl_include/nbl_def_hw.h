@@ -11,6 +11,23 @@
 struct nbl_hw_mgt;
 struct nbl_adapter;
 
+void nbl_hw_cfg_msix_map(struct nbl_hw_mgt *hw_mgt, u16 func_id, bool valid,
+			 dma_addr_t dma_addr, u8 bus, u8 devid, u8 function);
+void nbl_hw_cfg_msix_info(struct nbl_hw_mgt *hw_mgt, u16 func_id, bool valid,
+			  u16 interrupt_id, u8 bus, u8 devid, u8 function,
+			  bool msix_mask_en);
+/**
+ * nbl_hw_flush_writes - Flush posted MEMORY-BAR writes
+ * @hw_mgt: hardware management context
+ *
+ * Only valid on the control PF (common->has_ctrl != 0).  The register read
+ * back to order the writes, NBL_HW_DUMMY_REG (0x1300904), is covered by the
+ * ~64 MiB MEMORY-BAR mapping the control PF gets, but sits outside the
+ * NBL_REG_NET_ONLY_LEN (8 KiB) mapping a net-only PF gets.  The leonis
+ * implementation enforces this with a WARN_ON_ONCE().
+ */
+void nbl_hw_flush_writes(struct nbl_hw_mgt *hw_mgt);
+
 void nbl_hw_update_mailbox_queue_tail_ptr(struct nbl_hw_mgt *hw_mgt,
 					  u16 tail_ptr, u8 txrx);
 int nbl_hw_config_mailbox_rxq(struct nbl_hw_mgt *hw_mgt,
@@ -19,6 +36,10 @@ int nbl_hw_config_mailbox_txq(struct nbl_hw_mgt *hw_mgt,
 			      dma_addr_t dma_addr, int size_bwid);
 void nbl_hw_stop_mailbox_rxq(struct nbl_hw_mgt *hw_mgt);
 void nbl_hw_stop_mailbox_txq(struct nbl_hw_mgt *hw_mgt);
+void nbl_hw_cfg_mailbox_qinfo(struct nbl_hw_mgt *hw_mgt, u16 func_id,
+			      u8 bus, u8 devid, u8 function);
+void nbl_hw_set_mailbox_irq(struct nbl_hw_mgt *hw_mgt, u16 func_id,
+			    bool en_msix, u16 gvec);
 
 /**
  * nbl_hw_get_host_pf_mask - Fetch host PF mask from firmware k_pf_mask reg

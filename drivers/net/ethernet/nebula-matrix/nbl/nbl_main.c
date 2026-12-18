@@ -281,8 +281,28 @@ static int nbl_probe(struct pci_dev *pdev,
 	/* never return fail when DMA_BIT_MASK(64) */
 	dma_set_mask_and_coherent(dev, DMA_BIT_MASK(64));
 
-	pci_set_master(pdev);
-
+	/*
+	 * Bus mastering is enabled only after nbl_core_init() returns.
+	 *
+	 * FUNCTION_MSIX_MAP survives a kexec or a forced unload without
+	 * FLR and there is no .shutdown callback to scrub it, so at this
+	 * point every map entry left VALID by a previous kernel still
+	 * holds a DMA address that this kernel has already reallocated.
+	 * Those entries tag their table fetches as bus-master reads, and
+	 * the only thing standing between such a fetch and a read of
+	 * reused memory is Bus Master Enable, which an orderly kexec
+	 * leaves clear: device_shutdown() runs before the jump and
+	 * pci_device_shutdown() clears it.  A crash kernel does not take
+	 * that path and can enter with bus mastering still enabled, but
+	 * the dump kernel runs inside the crashkernel reservation and
+	 * does not reuse the first kernel's memory, so those tables still
+	 * hold the addresses the crashed kernel allocated.  In both cases
+	 * nbl_intr_setup_mgt() invalidates the entries from inside
+	 * nbl_core_init(); enabling bus mastering before that would
+	 * re-open the window.  Everything up to that point is host-side
+	 * setup plus MMIO and nothing in it waits for the device, so it
+	 * does not need bus mastering.
+	 */
 	adapter = nbl_core_init(pdev, &param);
 	if (IS_ERR(adapter)) {
 		err = PTR_ERR(adapter);
@@ -296,14 +316,13 @@ static int nbl_probe(struct pci_dev *pdev,
 				adapter);
 		else
 			dev_err(dev, "Nbl adapter init fail: %pe\n", adapter);
-		goto out_clear_master;
+		return err;
 	}
+
+	pci_set_master(pdev);
 	pci_set_drvdata(pdev, adapter);
 
 	return 0;
-out_clear_master:
-	pci_clear_master(pdev);
-	return err;
 }
 
 static void nbl_remove(struct pci_dev *pdev)
@@ -313,9 +332,23 @@ static void nbl_remove(struct pci_dev *pdev)
 	if (!adapter)
 		return;
 	pci_set_drvdata(pdev, NULL);
-	nbl_core_remove(adapter);
 
+	/*
+	 * Stop bus mastering before the teardown in nbl_core_remove()
+	 * releases the map tables.
+	 *
+	 * nbl_core_remove() releases the coherent MSI-X map tables whose
+	 * DMA addresses are still programmed in FUNCTION_MSIX_MAP, and the
+	 * only thing standing between a late pcompleter fetch and a read
+	 * of freed memory is a bounded best-effort delay - the chip
+	 * exposes no completion status for those fetches (see
+	 * nbl_intr_quiesce_wait()).  Clearing Bus Master Enable first
+	 * keeps the device from starting a new fetch at all, so that
+	 * residual window only covers requests already in flight.
+	 */
 	pci_clear_master(pdev);
+
+	nbl_core_remove(adapter);
 }
 
 /*
