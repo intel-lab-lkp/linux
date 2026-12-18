@@ -357,6 +357,14 @@ static void mxc_isi_channel_set_control(struct mxc_isi_pipe *pipe,
 			val |= CHNL_CTRL_VC_ID_1(vc >> 2);
 	}
 
+	/*
+	 * Starting on i.MX95, the ISI gasket is replaced by a Pixel Formatter
+	 * that unconditionally aligns data to the MSB. Configure the ISI to
+	 * select MSB-aligned data.
+	 */
+	if (pipe->isi->pdata->model == MXC_ISI_IMX95)
+		val |= CHNL_CTRL_RAW_IN_MSB_ALIGN;
+
 	mxc_isi_write(pipe, CHNL_CTRL, val);
 
 	mutex_unlock(&pipe->lock);
