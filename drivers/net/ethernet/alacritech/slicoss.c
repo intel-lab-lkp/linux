@@ -1071,7 +1071,7 @@ static int slic_load_rcvseq_firmware(struct slic_device *sdev)
 	codelen = slic_read_dword_from_firmware(fw, &idx);
 
 	/* do another sanity check against firmware size */
-	if ((codelen + 4) > fw->size) {
+	if (codelen > (fw->size - 4) / 5) {
 		dev_err(&sdev->pdev->dev,
 			"invalid rcv-sequencer firmware size %zu\n", fw->size);
 		err = -EINVAL;
@@ -1112,7 +1112,7 @@ static int slic_load_firmware(struct slic_device *sdev)
 	u32 sectstart[SLIC_FIRMWARE_MAX_SECTIONS];
 	u32 sectsize[SLIC_FIRMWARE_MAX_SECTIONS];
 	const struct firmware *fw;
-	unsigned int datalen;
+	size_t datalen;
 	const char *file;
 	int code_start;
 	unsigned int i;
@@ -1157,10 +1157,11 @@ static int slic_load_firmware(struct slic_device *sdev)
 	}
 
 	/* do another sanity check against firmware size */
-	if (datalen > fw->size) {
+	if (datalen > fw->size ||
+	    fw->size - datalen < 4 * numsects) {
 		dev_err(&sdev->pdev->dev,
-			"invalid firmware size %zu (expected >= %u)\n",
-			fw->size, datalen);
+			"invalid firmware size %zu (expected >= %zu)\n",
+			fw->size, datalen + 4 * numsects);
 		err = -EINVAL;
 		goto release;
 	}
