@@ -3,6 +3,7 @@
 
 #include "ice_common.h"
 #include "ice_flow.h"
+#include "ice_acl.h"
 #include <net/gre.h>
 
 /* Size of known protocol header fields */
@@ -1778,6 +1779,44 @@ int ice_flow_rem_prof(struct ice_hw *hw, enum ice_block blk, u64 prof_id)
 
 out:
 	mutex_unlock(&hw->fl_profs_locks[blk]);
+
+	return status;
+}
+
+/**
+ * ice_flow_rem_acl_scen_profs - remove ACL flow profiles tied to a scenario
+ * @hw: pointer to the HW struct
+ * @scen_id: ID of the scenario whose flow profiles are to be removed
+ *
+ * Walks hw->fl_profs[ICE_BLK_ACL] under hw->fl_profs_locks[ICE_BLK_ACL] and
+ * removes every profile associated with @scen_id, so the list walk and the
+ * per-entry removal are covered by a single critical section instead of
+ * ice_flow_rem_prof()'s own per-call lock/unlock.
+ *
+ * Return: 0 on success, or the last error encountered while removing a
+ * profile.
+ */
+int ice_flow_rem_acl_scen_profs(struct ice_hw *hw, u16 scen_id)
+{
+	struct ice_flow_prof *p, *tmp;
+	int status = 0;
+
+	mutex_lock(&hw->fl_profs_locks[ICE_BLK_ACL]);
+
+	list_for_each_entry_safe(p, tmp, &hw->fl_profs[ICE_BLK_ACL], l_entry) {
+		if (!p->cfg.scen || p->cfg.scen->id != scen_id)
+			continue;
+
+		/* p becomes invalid after the call if it succeeds */
+		status = ice_flow_rem_prof_sync(hw, ICE_BLK_ACL, p);
+		if (status) {
+			ice_debug(hw, ICE_DBG_ACL, "ice_flow_rem_prof_sync failed. status: %d\n",
+				  status);
+			break;
+		}
+	}
+
+	mutex_unlock(&hw->fl_profs_locks[ICE_BLK_ACL]);
 
 	return status;
 }

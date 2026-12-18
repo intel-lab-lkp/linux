@@ -4356,7 +4356,10 @@ static int ice_acl_create_hw(struct ice_pf *pf)
 {
 	struct ice_acl_tbl_params params = {};
 	struct ice_hw *hw = &pf->hw;
+	struct ice_acl_scen *scen;
 	int divider;
+	u16 scen_id;
+	int err;
 
 	/* Create a single ACL table whose key consists of:
 	 * - IPv4 source address (4 bytes)
@@ -4382,7 +4385,33 @@ static int ice_acl_create_hw(struct ice_pf *pf)
 	params.concurr = false;
 	params.num_dep_tbls = 0;
 
-	return ice_acl_create_tbl(hw, &params);
+	err = ice_acl_create_tbl(hw, &params);
+	if (err)
+		return err;
+
+	err = ice_acl_create_scen(hw, params.width, params.depth, &scen_id);
+	if (err) {
+		dev_err(ice_pf_to_dev(pf),
+			"Failed to create ACL scenario, err %d\n", err);
+		goto destroy_table;
+	}
+
+	scen = list_first_entry(&hw->acl_tbl->scens, struct ice_acl_scen,
+				list_entry);
+	/* ntuple ACL rules always use ICE_ACL_PRIO_NORMAL (see
+	 * ice_acl_add_rule_ethtool()/replay), so only that priority's range
+	 * of the scenario is actually usable capacity.
+	 */
+	WRITE_ONCE(hw->acl_max_fltr,
+		   scen->first_idx[ICE_ACL_PRIO_NORMAL] -
+		   scen->last_idx[ICE_ACL_PRIO_NORMAL] + 1);
+
+	return 0;
+
+destroy_table:
+	ice_acl_destroy_tbl(hw);
+
+	return err;
 }
 
 /**
@@ -4402,6 +4431,9 @@ static int ice_init_acl(struct ice_pf *pf)
  */
 static void ice_deinit_acl(struct ice_pf *pf)
 {
+	struct ice_hw *hw = &pf->hw;
+
+	ice_acl_rem_flows(hw);
 	ice_acl_destroy_tbl(&pf->hw);
 }
 
