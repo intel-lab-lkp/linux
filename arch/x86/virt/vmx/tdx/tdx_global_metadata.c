@@ -7,29 +7,43 @@
  * Include this file to other C file instead.
  */
 
-static __init int get_tdx_sys_info_td_conf(struct tdx_sys_info_td_conf *sysinfo_td_conf)
+static __init int get_tdx_sys_info_td_conf(struct tdx_sys_info_td_conf *td_conf)
 {
 	int ret;
 	u64 val;
-	int i, j;
+	int i;
 
-	ret = read_sys_metadata_table(td_conf_mappings, sysinfo_td_conf);
+	ret = read_sys_metadata_table(td_conf_mappings, td_conf);
 	if (ret)
 		return ret;
 
-	if (sysinfo_td_conf->num_cpuid_config > ARRAY_SIZE(sysinfo_td_conf->cpuid_config_leaves))
+	if (td_conf->num_cpuid_config > ARRAY_SIZE(td_conf->cpuid_config_leaves))
 		return -EINVAL;
-	for (i = 0; i < sysinfo_td_conf->num_cpuid_config; i++)
-		if (!ret && !(ret = read_sys_metadata_field(0x9900000300000400 + i, &val)))
-			sysinfo_td_conf->cpuid_config_leaves[i] = val;
-	if (sysinfo_td_conf->num_cpuid_config > ARRAY_SIZE(sysinfo_td_conf->cpuid_config_values))
-		return -EINVAL;
-	for (i = 0; i < sysinfo_td_conf->num_cpuid_config; i++)
-		for (j = 0; j < 2; j++)
-			if (!ret && !(ret = read_sys_metadata_field(0x9900000300000500 + i * 2 + j, &val)))
-				sysinfo_td_conf->cpuid_config_values[i][j] = val;
+	for (i = 0; i < td_conf->num_cpuid_config; i++) {
+		ret = read_sys_metadata_field(TDX_FIELD_CPUID_CONFIG_LEAVES + i, &val);
+		if (ret)
+			return ret;
+		td_conf->cpuid_config_leaves[i] = val;
+	}
 
-	return ret;
+	if (td_conf->num_cpuid_config > ARRAY_SIZE(td_conf->cpuid_config_values))
+		return -EINVAL;
+	for (i = 0; i < td_conf->num_cpuid_config; i++) {
+		/* Each leaf has two values, so leaf i starts at i * 2. */
+		u64 cpuid_config_values_id = TDX_FIELD_CPUID_CONFIG_VALUES + i * 2;
+
+		ret = read_sys_metadata_field(cpuid_config_values_id, &val);
+		if (ret)
+			return ret;
+		td_conf->cpuid_config_values[i][0] = val;
+
+		ret = read_sys_metadata_field(cpuid_config_values_id + 1, &val);
+		if (ret)
+			return ret;
+		td_conf->cpuid_config_values[i][1] = val;
+	}
+
+	return 0;
 }
 
 static __init int get_tdx_sys_info(struct tdx_sys_info *sysinfo)
