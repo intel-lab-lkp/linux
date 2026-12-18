@@ -1388,7 +1388,7 @@ static int vgic_v5_validate_ist_attr(struct kvm *kvm,
 int vgic_v5_irs_save_ists(struct kvm *kvm, struct kvm_device_attr *attr)
 {
 	struct kvm_vgic_v5_ist ist_attr;
-	u16 vm_id = vgic_v5_vm_id(kvm);
+	u16 vm_id;
 	u32 statusr;
 	int ret = 0;
 
@@ -1405,6 +1405,8 @@ int vgic_v5_irs_save_ists(struct kvm *kvm, struct kvm_device_attr *attr)
 		ret = -EBUSY;
 		goto out_unlock;
 	}
+
+	vm_id = vgic_v5_vm_id(kvm);
 
 	ret = vgic_v5_copy_ist_attr(attr, &ist_attr);
 	if (ret)
