@@ -373,6 +373,11 @@ nfsd4_alloc_layout_stateid(struct nfsd4_compound_state *cstate,
 	nfsd4_init_cb(&ls->ls_recall, clp, &nfsd4_cb_layout_ops,
 			NFSPROC4_CLNT_CB_LAYOUT);
 
+	if (!stp->sc_export) {
+		nfs4_put_stid(stp);
+		return NULL;
+	}
+
 	if (parent->sc_type == SC_TYPE_DELEG) {
 		rcu_read_lock();
 		ls->ls_file = nfsd_file_get(rcu_dereference(fp->fi_deleg_file));

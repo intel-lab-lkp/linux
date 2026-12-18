@@ -1426,7 +1426,8 @@ nfs4_put_stid(struct nfs4_stid *s)
  * Context: Takes and releases the client's cl_lock. Does not sleep.
  *
  * Return: the svc_export, which the caller releases with exp_put(), or
- * NULL if @stid does not have one
+ * NULL if revoking or closing @stid has already released it. A stateid
+ * created without an export is invisible to NFSD_CMD_UNLOCK_EXPORT.
  */
 struct svc_export *nfs4_stid_get_export(struct nfs4_stid *stid)
 {
@@ -7255,6 +7256,8 @@ nfs4_set_delegation(struct nfsd4_open *open,
 	nfs4_delegation_record_grant_slot(dp, cstate);
 
 	dp->dl_stid.sc_export = nfs4_stid_get_export(&stp->st_stid);
+	if (!dp->dl_stid.sc_export)
+		goto out_clnt_odstate;
 
 	fl = nfs4_alloc_init_lease(dp, 0);
 	if (!fl)
