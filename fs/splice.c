@@ -418,6 +418,74 @@ __pipe_consume_claimed(struct pipe_inode_info *pipe, size_t bytes)
 	return made_space;
 }
 
+/**
+ * pipe_claim_bytes - claim the buffers at the tail that hold @len bytes
+ * @pipe: the pipe, locked, its tail not claimed
+ * @len: how many bytes
+ * @bufs: space for as many buffers as @pipe holds
+ *
+ * For a consumer that takes @len bytes as a whole or not at all, like a
+ * splice() into /dev/fuse. Claim the buffers from the tail that hold @len bytes
+ * and copy them to @bufs, the last one cut to what @len takes of it. It only
+ * takes what @pipe holds now. One lock hold walks up to PIPE_HOLD_BUFS buffers.
+ * What was looked at stays claimed while the pipe lock is dropped in between.
+ *
+ * Return: how many buffers are claimed, or 0 if @pipe holds less than @len
+ * bytes. Nothing is claimed in that case. @pipe is locked.
+ */
+unsigned int pipe_claim_bytes(struct pipe_inode_info *pipe, size_t len,
+			      struct pipe_buffer *bufs)
+{
+	unsigned int end = pipe->head, tail = pipe->tail, n = 0;
+
+	while (len) {
+		struct pipe_buffer *buf;
+
+		if (n && !(n % PIPE_HOLD_BUFS)) {
+			pipe_claim(pipe, n);
+			pipe_unlock(pipe);
+			pipe_lock(pipe);
+		}
+		if (pipe_empty(end, tail + n)) {
+			/* What it looked at is claimed once it got that far. */
+			if (n >= PIPE_HOLD_BUFS)
+				pipe_unclaim(pipe);
+			return 0;
+		}
+		/* This may be a new ring. A resize keeps head and tail. */
+		buf = pipe_buf(pipe, tail + n);
+		bufs[n] = *buf;
+		bufs[n].len = min_t(size_t, buf->len, len);
+		len -= bufs[n++].len;
+	}
+	pipe_claim(pipe, n);
+	return n;
+}
+EXPORT_SYMBOL_GPL(pipe_claim_bytes);
+
+/**
+ * pipe_consume_claimed - take what was used of claimed buffers out of a pipe
+ * @pipe: the pipe, not locked
+ * @bytes: how many bytes of what pipe_claim_bytes() claimed were used
+ *
+ * Take @bytes out of the claimed buffers at the tail of @pipe and end the
+ * claim. The last buffer keeps what wasn't used of it. One lock hold takes up
+ * to PIPE_HOLD_RELEASE buffers out and the writers are told about the space
+ * every time.
+ */
+void pipe_consume_claimed(struct pipe_inode_info *pipe, size_t bytes)
+{
+	bool made_space;
+
+	pipe_lock(pipe);
+	made_space = __pipe_consume_claimed(pipe, bytes);
+	pipe_unclaim(pipe);
+	pipe_unlock(pipe);
+	if (made_space)
+		wakeup_pipe_writers(pipe);
+}
+EXPORT_SYMBOL_GPL(pipe_consume_claimed);
+
 /*
  * Returns the end of what one lock hold feeds. That's PIPE_HOLD_RELEASE buffers
  * from @tail, up to where the splice ends. The private pipe of a task isn't

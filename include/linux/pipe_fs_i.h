@@ -397,6 +397,9 @@ void pipe_wait_readable(struct pipe_inode_info *);
 void pipe_wait_writable(struct pipe_inode_info *);
 
 int __must_check pipe_wait_unclaimed(struct pipe_inode_info *pipe, bool nonblock);
+unsigned int pipe_claim_bytes(struct pipe_inode_info *pipe, size_t len,
+			      struct pipe_buffer *bufs);
+void pipe_consume_claimed(struct pipe_inode_info *pipe, size_t bytes);
 
 struct pipe_inode_info *alloc_pipe_info(void);
 void free_pipe_info(struct pipe_inode_info *);

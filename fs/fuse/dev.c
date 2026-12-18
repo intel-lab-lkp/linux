@@ -1892,12 +1892,9 @@ static ssize_t fuse_dev_splice_write(struct pipe_inode_info *pipe,
 {
 	unsigned int head, tail, count;
 	unsigned nbuf;
-	unsigned idx;
 	struct pipe_buffer *bufs;
 	struct fuse_copy_state cs;
 	struct fuse_dev *fud = __fuse_get_dev(out);
-	bool was_full, taken = false;
-	size_t rem;
 	ssize_t ret;
 
 	if (!fud)
@@ -1935,48 +1932,16 @@ static ssize_t fuse_dev_splice_write(struct pipe_inode_info *pipe,
 			return -ENOMEM;
 	}
 
-	/* Writers only wait for space if the pipe is full. */
-	was_full = pipe_full(head, tail, pipe->max_usage);
-
-	nbuf = 0;
-	rem = 0;
-	for (idx = tail; !pipe_empty(head, idx) && rem < len; idx++)
-		rem += pipe_buf(pipe, idx)->len;
-
-	ret = -EINVAL;
-	if (rem < len)
-		goto out_free;
-
-	rem = len;
-	while (rem) {
-		struct pipe_buffer *ibuf;
-		struct pipe_buffer *obuf;
-
-		if (WARN_ON(nbuf >= count || pipe_empty(head, tail)))
-			goto out_free;
-
-		ibuf = pipe_buf(pipe, tail);
-		obuf = &bufs[nbuf];
-
-		if (rem >= ibuf->len) {
-			*obuf = *ibuf;
-			ibuf->ops = NULL;
-			tail++;
-			pipe->tail = tail;
-			taken = true;
-		} else {
-			if (!pipe_buf_get(pipe, ibuf))
-				goto out_free;
-
-			*obuf = *ibuf;
-			obuf->len = rem;
-			ibuf->offset += obuf->len;
-			ibuf->len -= obuf->len;
-		}
-		nbuf++;
-		rem -= obuf->len;
-	}
+	/*
+	 * The reply is taken as a whole. No other task gets the buffers that
+	 * hold it while we look at them and write them out without the pipe
+	 * lock.
+	 */
+	nbuf = pipe_claim_bytes(pipe, len, bufs);
 	pipe_unlock(pipe);
+	ret = -EINVAL;
+	if (!nbuf)
+		goto out_unlocked;
 
 	fuse_copy_init(&cs, false, NULL);
 	cs.pipebufs = bufs;
@@ -1985,21 +1950,8 @@ static ssize_t fuse_dev_splice_write(struct pipe_inode_info *pipe,
 
 	ret = fuse_dev_do_write(fud, &cs, len);
 
-	pipe_lock(pipe);
-out_free:
-	for (idx = 0; idx < nbuf; idx++) {
-		struct pipe_buffer *buf = &bufs[idx];
-
-		if (buf->ops)
-			pipe_buf_release(pipe, buf);
-	}
-	pipe_unlock(pipe);
-	/* Like a read(), tell the writers about the buffers that were taken out. */
-	if (taken) {
-		if (was_full)
-			wake_up_interruptible_sync_poll(&pipe->wr_wait, EPOLLOUT | EPOLLWRNORM);
-		kill_fasync(&pipe->fasync_writers, SIGIO, POLL_OUT);
-	}
+	/* The reply is used up even if writing it failed. */
+	pipe_consume_claimed(pipe, len);
 out_unlocked:
 	kvfree(bufs);
 	return ret;
