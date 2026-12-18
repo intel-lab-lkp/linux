@@ -63,6 +63,17 @@ struct wb_writeback_work {
  */
 static unsigned int dirtytime_expire_interval = 12 * 60 * 60;
 
+/*
+ * The sysctl allows up to INT_MAX seconds. Multiply in unsigned long and
+ * cap the result at MAX_JIFFY_OFFSET so that it stays a valid interval.
+ */
+static unsigned long dirtytime_expire_jiffies(void)
+{
+	unsigned int secs = READ_ONCE(dirtytime_expire_interval);
+
+	return min_t(unsigned long, secs, MAX_JIFFY_OFFSET / HZ) * HZ;
+}
+
 static inline struct inode *wb_inode(struct list_head *head)
 {
 	return list_entry(head, struct inode, i_io_list);
@@ -1617,7 +1628,7 @@ static void queue_io(struct bdi_writeback *wb, struct wb_writeback_work *work,
 	list_splice_init(&wb->b_more_io, &wb->b_io);
 	moved = move_expired_inodes(&wb->b_dirty, &wb->b_io, dirtied_before);
 	if (!work->for_sync)
-		time_expire_jif = jiffies - dirtytime_expire_interval * HZ;
+		time_expire_jif = jiffies - dirtytime_expire_jiffies();
 	moved += move_expired_inodes(&wb->b_dirty_time, &wb->b_io,
 				     time_expire_jif);
 	if (moved)
@@ -1834,7 +1845,7 @@ __writeback_single_inode(struct inode *inode, struct writeback_control *wbc)
 	if ((inode_state_read_once(inode) & I_DIRTY_TIME) &&
 	    (wbc->sync_mode == WB_SYNC_ALL ||
 	     time_after(jiffies, inode->dirtied_time_when +
-			dirtytime_expire_interval * HZ)))
+			dirtytime_expire_jiffies())))
 		sync_lazytime(inode);
 
 	/*
@@ -2640,6 +2651,7 @@ static DECLARE_DELAYED_WORK(dirtytime_work, wakeup_dirtytime_writeback);
 static void wakeup_dirtytime_writeback(struct work_struct *w)
 {
 	struct backing_dev_info *bdi;
+	unsigned long delay;
 
 	rcu_read_lock();
 	list_for_each_entry_rcu(bdi, &bdi_list, bdi_list) {
@@ -2650,9 +2662,10 @@ static void wakeup_dirtytime_writeback(struct work_struct *w)
 				wb_wakeup(wb);
 	}
 	rcu_read_unlock();
-	if (dirtytime_expire_interval)
+	delay = dirtytime_expire_jiffies();
+	if (delay)
 		schedule_delayed_work(&dirtytime_work,
-				      round_jiffies_relative(dirtytime_expire_interval * HZ));
+				      round_jiffies_relative(delay));
 }
 
 static int dirtytime_interval_handler(const struct ctl_table *table, int write,
@@ -2683,9 +2696,11 @@ static const struct ctl_table vm_fs_writeback_table[] = {
 
 static int __init start_dirtytime_writeback(void)
 {
-	if (dirtytime_expire_interval)
+	unsigned long delay = dirtytime_expire_jiffies();
+
+	if (delay)
 		schedule_delayed_work(&dirtytime_work,
-				      round_jiffies_relative(dirtytime_expire_interval * HZ));
+				      round_jiffies_relative(delay));
 	register_sysctl_init("vm", vm_fs_writeback_table);
 	return 0;
 }
