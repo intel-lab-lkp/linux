@@ -53,6 +53,8 @@ static const char * const pstore_type_names[] = {
 	"powerpc-opal",
 };
 
+static int pstore_dump_cpu = -1;
+
 static int pstore_new_entry;
 
 static void pstore_timefunc(struct timer_list *);
@@ -182,6 +184,8 @@ static int pstore_compress(const void *in, void *out,
 	};
 	int ret;
 
+	printk("Failing to compress");
+	*(volatile int *)NULL = 0;
 	if (!IS_ENABLED(CONFIG_PSTORE_COMPRESS))
 		return -EINVAL;
 
@@ -290,18 +294,29 @@ static void pstore_dump(struct kmsg_dumper *dumper,
 	unsigned long	flags = 0;
 	int		saved_ret = 0;
 	int		ret;
+	int		cpu;
 
 	why = kmsg_dump_reason_str(detail->reason);
 
+	local_irq_save(flags);
+	cpu = smp_processor_id();
+
+	if (READ_ONCE(pstore_dump_cpu) == cpu) {
+		local_irq_restore(flags);
+		return;
+	}
+
 	if (pstore_cannot_block_path(detail->reason)) {
-		if (!raw_spin_trylock_irqsave(&psinfo->buf_lock, flags)) {
+		if (!raw_spin_trylock(&psinfo->buf_lock)) {
 			pr_err("dump skipped in %s path because of concurrent dump\n",
 					in_nmi() ? "NMI" : why);
+			local_irq_restore(flags);
 			return;
 		}
 	} else {
-		raw_spin_lock_irqsave(&psinfo->buf_lock, flags);
+		raw_spin_lock(&psinfo->buf_lock);
 	}
+	WRITE_ONCE(pstore_dump_cpu, cpu);
 
 	kmsg_dump_rewind(&iter);
 
@@ -371,6 +386,7 @@ static void pstore_dump(struct kmsg_dumper *dumper,
 		total += record.size;
 		part++;
 	}
+	WRITE_ONCE(pstore_dump_cpu, -1);
 	raw_spin_unlock_irqrestore(&psinfo->buf_lock, flags);
 
 	if (saved_ret) {
