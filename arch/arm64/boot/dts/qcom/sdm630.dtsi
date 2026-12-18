@@ -63,6 +63,10 @@
 			capacity-dmips-mhz = <1126>;
 			#cooling-cells = <2>;
 			next-level-cache = <&l2_1>;
+			operating-points-v2 = <&cpu0_opp_table>;
+			power-domains = <&apc_cprh 0>;
+			power-domain-names = "perf";
+			qcom,freq-domain = <&cpufreq_hw 1>;
 			l2_1: l2-cache {
 				compatible = "cache";
 				cache-level = <2>;
@@ -83,6 +87,10 @@
 			capacity-dmips-mhz = <1126>;
 			#cooling-cells = <2>;
 			next-level-cache = <&l2_1>;
+			operating-points-v2 = <&cpu0_opp_table>;
+			power-domains = <&apc_cprh 0>;
+			power-domain-names = "perf";
+			qcom,freq-domain = <&cpufreq_hw 1>;
 		};
 
 		cpu2: cpu@102 {
@@ -98,6 +106,10 @@
 			capacity-dmips-mhz = <1126>;
 			#cooling-cells = <2>;
 			next-level-cache = <&l2_1>;
+			operating-points-v2 = <&cpu0_opp_table>;
+			power-domains = <&apc_cprh 0>;
+			power-domain-names = "perf";
+			qcom,freq-domain = <&cpufreq_hw 1>;
 		};
 
 		cpu3: cpu@103 {
@@ -113,6 +125,10 @@
 			capacity-dmips-mhz = <1126>;
 			#cooling-cells = <2>;
 			next-level-cache = <&l2_1>;
+			operating-points-v2 = <&cpu0_opp_table>;
+			power-domains = <&apc_cprh 0>;
+			power-domain-names = "perf";
+			qcom,freq-domain = <&cpufreq_hw 1>;
 		};
 
 		cpu4: cpu@0 {
@@ -128,6 +144,10 @@
 			capacity-dmips-mhz = <1024>;
 			#cooling-cells = <2>;
 			next-level-cache = <&l2_0>;
+			operating-points-v2 = <&cpu4_opp_table>;
+			power-domains = <&apc_cprh 1>;
+			power-domain-names = "perf";
+			qcom,freq-domain = <&cpufreq_hw 0>;
 			l2_0: l2-cache {
 				compatible = "cache";
 				cache-level = <2>;
@@ -148,6 +168,10 @@
 			capacity-dmips-mhz = <1024>;
 			#cooling-cells = <2>;
 			next-level-cache = <&l2_0>;
+			operating-points-v2 = <&cpu4_opp_table>;
+			power-domains = <&apc_cprh 1>;
+			power-domain-names = "perf";
+			qcom,freq-domain = <&cpufreq_hw 0>;
 		};
 
 		cpu6: cpu@2 {
@@ -163,6 +187,10 @@
 			capacity-dmips-mhz = <1024>;
 			#cooling-cells = <2>;
 			next-level-cache = <&l2_0>;
+			operating-points-v2 = <&cpu4_opp_table>;
+			power-domains = <&apc_cprh 1>;
+			power-domain-names = "perf";
+			qcom,freq-domain = <&cpufreq_hw 0>;
 		};
 
 		cpu7: cpu@3 {
@@ -178,6 +206,10 @@
 			capacity-dmips-mhz = <1024>;
 			#cooling-cells = <2>;
 			next-level-cache = <&l2_0>;
+			operating-points-v2 = <&cpu4_opp_table>;
+			power-domains = <&apc_cprh 1>;
+			power-domain-names = "perf";
+			qcom,freq-domain = <&cpufreq_hw 0>;
 		};
 
 		cpu-map {
@@ -331,6 +363,185 @@
 		device_type = "memory";
 		/* We expect the bootloader to fill in the reg */
 		reg = <0x0 0x80000000 0x0 0x0>;
+	};
+
+	cprh_opp_table: opp-table-cprh {
+		compatible = "operating-points-v2";
+		opp-shared;
+
+		cprh_opp1: opp-1 {
+			opp-level = <1>;
+		};
+
+		cprh_opp2: opp-2 {
+			opp-level = <2>;
+		};
+
+		cprh_opp3: opp-3 {
+			opp-level = <3>;
+		};
+
+		cprh_opp4: opp-4 {
+			opp-level = <4>;
+		};
+
+		cprh_opp5: opp-5 {
+			opp-level = <5>;
+		};
+
+		cprh_opp6: opp-6 {
+			opp-level = <6>;
+		};
+
+		cprh_opp7: opp-7 {
+			opp-level = <7>;
+		};
+
+		cprh_opp8: opp-8 {
+			opp-level = <8>;
+		};
+
+		cprh_opp9: opp-9 {
+			opp-level = <9>;
+		};
+
+		cprh_opp10: opp-10 {
+			opp-level = <10>;
+		};
+
+		cprh_opp11: opp-11 {
+			opp-level = <11>;
+		};
+	};
+
+	cpu0_opp_table: opp-table-cpu0 {
+		compatible = "operating-points-v2";
+		opp-shared;
+
+		opp-2515200000 {
+			opp-hz = /bits/ 64 <2515200000>;
+			required-opps = <&cprh_opp11>;
+			opp-supported-hw = <0x4>;
+		};
+
+		opp-2380800000 {
+			opp-hz = /bits/ 64 <2380800000>;
+			required-opps = <&cprh_opp10>;
+			opp-supported-hw = <0x5>;
+		};
+
+		opp-2208000000 {
+			opp-hz = /bits/ 64 <2208000000>;
+			required-opps = <&cprh_opp10>;
+			opp-supported-hw = <0x2>;
+		};
+
+		opp-2150400000 {
+			opp-hz = /bits/ 64 <2150400000>;
+			required-opps = <&cprh_opp9>;
+			opp-supported-hw = <0x7>;
+		};
+
+		opp-2016000000 {
+			opp-hz = /bits/ 64 <2016000000>;
+			required-opps = <&cprh_opp8>;
+			opp-supported-hw = <0xf>;
+		};
+
+		opp-1881600000 {
+			opp-hz = /bits/ 64 <1881600000>;
+			required-opps = <&cprh_opp7>;
+			opp-supported-hw = <0xf>;
+		};
+
+		opp-1670400000 {
+			opp-hz = /bits/ 64 <1670400000>;
+			required-opps = <&cprh_opp6>;
+			opp-supported-hw = <0xf>;
+		};
+
+		opp-1516800000 {
+			opp-hz = /bits/ 64 <1516800000>;
+			required-opps = <&cprh_opp5>;
+			opp-supported-hw = <0xf>;
+		};
+
+		opp-1344000000 {
+			opp-hz = /bits/ 64 <1344000000>;
+			required-opps = <&cprh_opp4>;
+			opp-supported-hw = <0xf>;
+		};
+
+		opp-1113600000 {
+			opp-hz = /bits/ 64 <1113600000>;
+			required-opps = <&cprh_opp3>;
+			opp-supported-hw = <0xf>;
+		};
+
+		opp-787200000 {
+			opp-hz = /bits/ 64 <787200000>;
+			required-opps = <&cprh_opp2>;
+			opp-supported-hw = <0xf>;
+		};
+
+		opp-300000000 {
+			opp-hz = /bits/ 64 <300000000>;
+			required-opps = <&cprh_opp1>;
+			opp-supported-hw = <0xf>;
+		};
+	};
+
+	cpu4_opp_table: opp-table-cpu4 {
+		compatible = "operating-points-v2";
+		opp-shared;
+
+		opp-1843200000 {
+			opp-hz = /bits/ 64 <1843200000>;
+			required-opps = <&cprh_opp8>;
+			opp-supported-hw = <0xf>;
+		};
+
+		opp-1728000000 {
+			opp-hz = /bits/ 64 <1728000000>;
+			required-opps = <&cprh_opp7>;
+			opp-supported-hw = <0xf>;
+		};
+
+		opp-1536000000 {
+			opp-hz = /bits/ 64 <1536000000>;
+			required-opps = <&cprh_opp6>;
+			opp-supported-hw = <0xf>;
+		};
+
+		opp-1382400000 {
+			opp-hz = /bits/ 64 <1382400000>;
+			required-opps = <&cprh_opp5>;
+			opp-supported-hw = <0xf>;
+		};
+
+		opp-1094400000 {
+			opp-hz = /bits/ 64 <1094400000>;
+			required-opps = <&cprh_opp4>;
+			opp-supported-hw = <0xf>;
+		};
+
+		opp-883200000 {
+			opp-hz = /bits/ 64 <883200000>;
+			required-opps = <&cprh_opp3>;
+			opp-supported-hw = <0xf>;
+		};
+
+		opp-614400000 {
+			opp-hz = /bits/ 64 <614400000>;
+			required-opps = <&cprh_opp2>;
+			opp-supported-hw = <0xf>;
+		};
+
+		opp-300000000 {
+			opp-hz = /bits/ 64 <300000000>;
+			required-opps = <&cprh_opp1>;
+			opp-supported-hw = <0xf>;
+		};
 	};
 
 	dsi_opp_table: opp-table-dsi {
@@ -600,9 +811,209 @@
 				bits = <1 3>;
 			};
 
+			cpr_efuse_speedbin: cpr-speed-bin@4133 {
+				reg = <0x4133 0x1>;
+				bits = <5 3>;
+			};
+
 			gpu_speed_bin: gpu-speed-bin@41a0 {
 				reg = <0x41a2 0x2>;
 				bits = <5 8>;
+			};
+
+			cpr_ro_sel2_pwrcl: rosel2-pwrcl@420f {
+				reg = <0x420f 0x1>;
+				bits = <0 4>;
+			};
+
+			cpr_ro_sel4_perfcl: rosel4-perfcl@4211 {
+				reg = <0x4211 0x2>;
+				bits = <6 4>;
+			};
+
+			cpr_ro_sel3_pwrcl: rosel3-pwrcl@4218 {
+				reg = <0x4218 0x1>;
+				bits = <4 4>;
+			};
+
+			cpr_ro_sel4_pwrcl: rosel4-pwrcl@4218 {
+				reg = <0x4218 0x1>;
+				bits = <0 4>;
+			};
+
+			cpr_ro_sel0_pwrcl: rosel0-pwrcl@4219 {
+				reg = <0x4219 0x1>;
+				bits = <4 4>;
+			};
+
+			cpr_ro_sel1_pwrcl: rosel1-pwrcl@4219 {
+				reg = <0x4219 0x1>;
+				bits = <0 4>;
+			};
+
+			cpr_init_voltage3_pwrcl: ivolt3-pwrcl@421a {
+				reg = <0x421a 0x2>;
+				bits = <6 6>;
+			};
+
+			cpr_init_voltage4_pwrcl: ivolt4-pwrcl@421a {
+				reg = <0x421a 0x1>;
+				bits = <0 6>;
+			};
+
+			cpr_init_voltage1_pwrcl: ivolt1-pwrcl@421b {
+				reg = <0x421b 0x2>;
+				bits = <4 6>;
+			};
+
+			cpr_init_voltage0_pwrcl: ivolt0-pwrcl@421c {
+				reg = <0x421c 0x1>;
+				bits = <2 6>;
+			};
+
+			cpr_quot4_pwrcl: quot4-pwrcl@421d {
+				reg = <0x421d 0x2>;
+				bits = <0 12>;
+			};
+
+			cpr_quot3_pwrcl: quot3-pwrcl@421e {
+				reg = <0x421e 0x2>;
+				bits = <4 12>;
+			};
+
+			cpr_quot1_pwrcl: quot1-pwrcl@4220 {
+				reg = <0x4220 0x2>;
+				bits = <0 12>;
+			};
+
+			cpr_quot0_pwrcl: quot0-pwrcl@4221 {
+				reg = <0x4221 0x2>;
+				bits = <4 12>;
+			};
+
+			cpr_quot_offset3_pwrcl: qoff3-pwrcl@4223 {
+				reg = <0x4223 0x2>;
+				bits = <7 7>;
+			};
+
+			cpr_quot_offset4_pwrcl: qoff4-pwrcl@4223 {
+				reg = <0x4223 0x1>;
+				bits = <0 7>;
+			};
+
+			cpr_quot_offset1_pwrcl: qoff1-pwrcl@4224 {
+				reg = <0x4224 0x2>;
+				bits = <6 7>;
+			};
+
+			cpr_ro_sel3_perfcl: rosel3-perfcl@4226 {
+				reg = <0x4226 0x2>;
+				bits = <5 4>;
+			};
+
+			cpr_ro_sel0_perfcl: rosel0-perfcl@4227 {
+				reg = <0x4227 0x2>;
+				bits = <5 4>;
+			};
+
+			cpr_ro_sel2_perfcl: rosel2-perfcl@4227 {
+				reg = <0x4227 0x1>;
+				bits = <1 4>;
+			};
+
+			cpr_init_voltage3_perfcl: ivolt3-perfcl@4228 {
+				reg = <0x4228 0x2>;
+				bits = <5 6>;
+			};
+
+			cpr_ro_sel1_perfcl: rosel1-perfcl@4228 {
+				reg = <0x4228 0x1>;
+				bits = <1 4>;
+			};
+
+			cpr_init_voltage2_perfcl: ivolt2-perfcl@4229 {
+				reg = <0x4229 0x2>;
+				bits = <3 6>;
+			};
+
+			cpr_init_voltage0_perfcl: ivolt0-perfcl@422a {
+				reg = <0x422a 0x1>;
+				bits = <1 6>;
+			};
+
+			cpr_init_voltage1_perfcl: ivolt1-perfcl@422a {
+				reg = <0x422a 0x2>;
+				bits = <7 6>;
+			};
+
+			cpr_quot3_perfcl: quot3-perfcl@422b {
+				reg = <0x422b 0x3>;
+				bits = <5 12>;
+			};
+
+			cpr_quot2_perfcl: quot2-perfcl@422d {
+				reg = <0x422d 0x2>;
+				bits = <1 12>;
+			};
+
+			cpr_quot0_perfcl: quot0-perfcl@422e {
+				reg = <0x422e 0x3>;
+				bits = <5 12>;
+			};
+
+			cpr_quot1_perfcl: quot1-perfcl@4230 {
+				reg = <0x4230 0x2>;
+				bits = <1 12>;
+			};
+
+			cpr_quot_offset3_perfcl: qoff3-perfcl@4231 {
+				reg = <0x4231 0x2>;
+				bits = <5 7>;
+			};
+
+			cpr_quot_offset2_perfcl: qoff2-perfcl@4232 {
+				reg = <0x4232 0x2>;
+				bits = <4 7>;
+			};
+
+			cpr_quot_offset1_perfcl: qoff1-perfcl@4233 {
+				reg = <0x4233 0x2>;
+				bits = <3 7>;
+			};
+
+			cpr_init_voltage4_perfcl: ivolt4-perfcl@4235 {
+				reg = <0x4235 0x1>;
+				bits = <2 6>;
+			};
+
+			cpr_quot4_perfcl: quot4-perfcl@4236 {
+				reg = <0x4236 0x2>;
+				bits = <0 12>;
+			};
+
+			cpr_quot_offset4_perfcl: qoff4-perfcl@4237 {
+				reg = <0x4237 0x2>;
+				bits = <4 7>;
+			};
+
+			cpr_init_voltage2_pwrcl: ivolt2-pwrcl@4238 {
+				reg = <0x4238 0x2>;
+				bits = <3 6>;
+			};
+
+			cpr_quot2_pwrcl: quot2-pwrcl@4239 {
+				reg = <0x4239 0x2>;
+				bits = <1 12>;
+			};
+
+			cpr_quot_offset2_pwrcl: qoff2-pwrcl@423a {
+				reg = <0x423a 0x2>;
+				bits = <5 7>;
+			};
+
+			cpr_fuse_revision: cpr-fusing-rev@423b {
+				reg = <0x423b 0x1>;
+				bits = <4 3>;
 			};
 		};
 
@@ -2590,6 +3001,109 @@
 				reg = <0x17928000 0x1000>;
 				status = "disabled";
 			};
+		};
+
+		cpufreq_hw: cpufreq@179c1000 {
+			compatible = "qcom,sdm630-cpufreq-hw";
+			reg = <0x179c1000 0x1000>, <0x179c3000 0x1000>,
+			      <0x179c0000 0x1000>, <0x179c2000 0x1000>,
+			      <0x179d112c 0x8>;
+			reg-names = "freq-domain0", "freq-domain1",
+				    "osm-domain0", "osm-domain1", "osm-rcg";
+
+			clocks = <&rpmcc RPM_SMD_XO_A_CLK_SRC>,
+				 <&gcc HMSS_GPLL0_CLK_SRC>;
+			clock-names = "xo", "alternate";
+
+			/* The SMUX *must* be at 300 MHz for LUT[0] entry */
+			assigned-clocks = <&gcc HMSS_GPLL0_CLK_SRC>;
+			assigned-clock-rates = <300000000>;
+
+			nvmem-cells = <&cpr_efuse_speedbin>;
+			nvmem-cell-names = "speed_bin";
+
+			#freq-domain-cells = <1>;
+		};
+
+		apc_cprh: power-controller@179c4000 {
+			compatible = "qcom,sdm630-cprh";
+			reg = <0x179c4000 0x4000>,
+			      <0x179c8000 0x4000>;
+
+			clocks = <&gcc GCC_HMSS_RBCPR_CLK>;
+
+			/* Set the CPR clock here, it needs to match XO */
+			assigned-clocks = <&gcc GCC_HMSS_RBCPR_CLK>;
+			assigned-clock-rates = <19200000>;
+
+			operating-points-v2 = <&cprh_opp_table>;
+			power-domains = <&rpmpd RPMPD_VDDCX_AO>;
+			#power-domain-cells = <1>;
+
+			nvmem-cells = <&cpr_efuse_speedbin>,
+				      <&cpr_fuse_revision>,
+				      <&cpr_quot0_perfcl>,
+				      <&cpr_quot1_perfcl>,
+				      <&cpr_quot2_perfcl>,
+				      <&cpr_quot3_perfcl>,
+				      <&cpr_quot4_perfcl>,
+				      <&cpr_quot_offset1_perfcl>,
+				      <&cpr_quot_offset2_perfcl>,
+				      <&cpr_quot_offset3_perfcl>,
+				      <&cpr_quot_offset4_perfcl>,
+				      <&cpr_init_voltage0_perfcl>,
+				      <&cpr_init_voltage1_perfcl>,
+				      <&cpr_init_voltage2_perfcl>,
+				      <&cpr_init_voltage3_perfcl>,
+				      <&cpr_init_voltage4_perfcl>,
+				      <&cpr_ro_sel0_perfcl>,
+				      <&cpr_ro_sel1_perfcl>,
+				      <&cpr_ro_sel2_perfcl>,
+				      <&cpr_ro_sel3_perfcl>,
+				      <&cpr_ro_sel4_perfcl>,
+				      <&cpr_quot0_pwrcl>,
+				      <&cpr_quot2_pwrcl>,
+				      <&cpr_quot4_pwrcl>,
+				      <&cpr_quot_offset2_pwrcl>,
+				      <&cpr_quot_offset4_pwrcl>,
+				      <&cpr_init_voltage0_pwrcl>,
+				      <&cpr_init_voltage2_pwrcl>,
+				      <&cpr_init_voltage4_pwrcl>,
+				      <&cpr_ro_sel0_pwrcl>,
+				      <&cpr_ro_sel2_pwrcl>,
+				      <&cpr_ro_sel4_pwrcl>;
+			nvmem-cell-names = "cpr_speed_bin",
+					   "cpr_fuse_revision",
+					   "cpr0_quotient1",
+					   "cpr0_quotient2",
+					   "cpr0_quotient3",
+					   "cpr0_quotient4",
+					   "cpr0_quotient5",
+					   "cpr0_quotient_offset2",
+					   "cpr0_quotient_offset3",
+					   "cpr0_quotient_offset4",
+					   "cpr0_quotient_offset5",
+					   "cpr0_init_voltage1",
+					   "cpr0_init_voltage2",
+					   "cpr0_init_voltage3",
+					   "cpr0_init_voltage4",
+					   "cpr0_init_voltage5",
+					   "cpr0_ring_osc1",
+					   "cpr0_ring_osc2",
+					   "cpr0_ring_osc3",
+					   "cpr0_ring_osc4",
+					   "cpr0_ring_osc5",
+					   "cpr1_quotient1",
+					   "cpr1_quotient2",
+					   "cpr1_quotient3",
+					   "cpr1_quotient_offset2",
+					   "cpr1_quotient_offset3",
+					   "cpr1_init_voltage1",
+					   "cpr1_init_voltage2",
+					   "cpr1_init_voltage3",
+					   "cpr1_ring_osc1",
+					   "cpr1_ring_osc2",
+					   "cpr1_ring_osc3";
 		};
 
 		intc: interrupt-controller@17a00000 {
