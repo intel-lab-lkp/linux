@@ -9711,12 +9711,12 @@ static void __ipr_remove(struct pci_dev *pdev)
 	if (ioa_cfg->reset_work_q)
 		flush_workqueue(ioa_cfg->reset_work_q);
 	INIT_LIST_HEAD(&ioa_cfg->used_res_q);
-	spin_lock_irqsave(&ioa_cfg->host->host_lock, host_lock_flags);
 
 	spin_lock_irqsave(&ipr_driver_lock, driver_lock_flags);
 	list_del(&ioa_cfg->queue);
 	spin_unlock_irqrestore(&ipr_driver_lock, driver_lock_flags);
 
+	spin_lock_irqsave(&ioa_cfg->host->host_lock, host_lock_flags);
 	if (ioa_cfg->sdt_state == ABORT_DUMP)
 		ioa_cfg->sdt_state = WAIT_FOR_DUMP;
 	spin_unlock_irqrestore(&ioa_cfg->host->host_lock, host_lock_flags);
