@@ -6,6 +6,9 @@ obj-m += test_klp_atomic_replace.o \
 	test_klp_callbacks_demo.o \
 	test_klp_callbacks_demo2.o \
 	test_klp_callbacks_mod.o \
+	test_klp_cold_mod.o \
+	test_klp_cold_patch.o \
+	test_klp_cold_patch2.o \
 	test_klp_func_stack_only_demo.o \
 	test_klp_func_stack_only_demo2.o \
 	test_klp_func_stack_only_mod.o \
@@ -18,6 +21,19 @@ obj-m += test_klp_atomic_replace.o \
 	test_klp_state2.o \
 	test_klp_state3.o \
 	test_klp_syscall.o
+
+# Clang only splits functions when it has a profile.  Give it a list that
+# moves all but the entry block of the test functions into a .cold part.
+# With LTO, the code would be generated at link time, without the list.
+ifdef CONFIG_CC_IS_CLANG
+CFLAGS_COLD := $(call cc-option,-fbasic-block-sections=list=$(TESTMODS_DIR)/test_klp_cold.bb)
+ifneq ($(CFLAGS_COLD),)
+CFLAGS_test_klp_cold_mod.o += $(CFLAGS_COLD)
+CFLAGS_test_klp_cold_patch.o += $(CFLAGS_COLD)
+CFLAGS_REMOVE_test_klp_cold_mod.o += $(CC_FLAGS_LTO)
+CFLAGS_REMOVE_test_klp_cold_patch.o += $(CC_FLAGS_LTO)
+endif
+endif
 
 # Ensure that KDIR exists, otherwise skip the compilation
 modules:
