@@ -35,23 +35,30 @@ static DEFINE_MUTEX(pwm_lock);
 
 static DEFINE_IDR(pwm_chips);
 
-static void pwmchip_lock(struct pwm_chip *chip)
+static unsigned long pwmchip_lock(struct pwm_chip *chip)
 {
+	unsigned long flags = 0;
+
 	if (chip->atomic)
-		spin_lock(&chip->atomic_lock);
+		spin_lock_irqsave(&chip->atomic_lock, flags);
 	else
 		mutex_lock(&chip->nonatomic_lock);
+
+	return flags;
 }
 
-static void pwmchip_unlock(struct pwm_chip *chip)
+static void pwmchip_unlock(struct pwm_chip *chip, unsigned long flags)
 {
 	if (chip->atomic)
-		spin_unlock(&chip->atomic_lock);
+		spin_unlock_irqrestore(&chip->atomic_lock, flags);
 	else
 		mutex_unlock(&chip->nonatomic_lock);
 }
 
-DEFINE_GUARD(pwmchip, struct pwm_chip *, pwmchip_lock(_T), pwmchip_unlock(_T))
+DEFINE_LOCK_GUARD_1(pwmchip, struct pwm_chip,
+		    _T->flags = pwmchip_lock(_T->lock),
+		    pwmchip_unlock(_T->lock, _T->flags),
+		    unsigned long flags)
 
 static bool pwm_wf_valid(const struct pwm_waveform *wf)
 {
