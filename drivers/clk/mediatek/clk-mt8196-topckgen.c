@@ -382,7 +382,7 @@ static const char * const dsp_parents[] = {
 	"univpll_d6_d2",
 	"osc_d2",
 	"univpll_d5",
-	"osc"
+	"ulposc"
 };
 
 static const char * const mfg_ref_parents[] = {
