@@ -1,0 +1,134 @@
+# SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/spi/snps,dwc-ssi-2.02a.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Synopsys DesignWare SSI Gen2 SPI Controller
+
+maintainers:
+  - Siddhant Kumar <sidkumar@synopsys.com>
+  - Prakriti Sharma <prakriti@synopsys.com>
+
+description:
+  The Synopsys DesignWare SSI Gen2 (DWC_ssi v2.02a) is an enhanced SPI
+  controller featuring per-chip-select register banks, dedicated CS control,
+  and support for Standard/Dual/Quad/Octal SPI modes with DDR capability.
+
+properties:
+  compatible:
+    items:
+      - const: snps,fpga-dwc-ssi-2.02a
+      - const: snps,dwc-ssi-2.02a
+
+  reg:
+    minItems: 1
+    items:
+      - description: SSI controller register space
+      - description: XIP memory-mapped window for direct flash access
+
+  reg-names:
+    minItems: 1
+    items:
+      - const: ssi_base
+      - const: xip_mem
+
+  clocks:
+    items:
+      - description: SSI controller reference clock
+      - description: Register interface clock (APB pclk or AHB hclk)
+
+  clock-names:
+    items:
+      - const: ssi
+      - const: bus
+
+  interrupts:
+    description:
+      Either the combined interrupt, or the four per-source interrupts
+      (RX FIFO full, TX FIFO empty, TX FIFO almost full, write status fail).
+    minItems: 1
+    maxItems: 4
+
+  interrupt-names:
+    minItems: 1
+    items:
+      - enum: [combined, rxf]
+      - const: txe
+      - const: txaf
+      - const: wsf
+
+  resets:
+    maxItems: 1
+
+  num-cs:
+    minimum: 1
+    maximum: 4
+    default: 4
+    description:
+      Number of native chip select lines. Further chip selects can be
+      added with cs-gpios.
+
+  dmas:
+    items:
+      - description: TX DMA Channel
+      - description: RX DMA Channel
+
+  dma-names:
+    items:
+      - const: tx
+      - const: rx
+
+dependentRequired:
+  dmas: [dma-names]
+
+unevaluatedProperties: false
+
+required:
+  - compatible
+  - reg
+  - reg-names
+  - clocks
+  - clock-names
+  - interrupts
+  - interrupt-names
+  - "#address-cells"
+  - "#size-cells"
+
+allOf:
+  - $ref: spi-controller.yaml#
+  - if:
+      properties:
+        interrupt-names:
+          contains:
+            const: combined
+    then:
+      properties:
+        interrupts:
+          maxItems: 1
+        interrupt-names:
+          maxItems: 1
+    else:
+      properties:
+        interrupts:
+          minItems: 4
+        interrupt-names:
+          minItems: 4
+
+examples:
+  - |
+    spi@20100000 {
+        compatible = "snps,fpga-dwc-ssi-2.02a", "snps,dwc-ssi-2.02a";
+        reg = <0x20100000 0x1000>, <0x60000000 0x10000000>;
+        reg-names = "ssi_base", "xip_mem";
+        clocks = <&ssi_clk>, <&apb_clk>;
+        clock-names = "ssi", "bus";
+        interrupts = <0 42 4>;
+        interrupt-names = "combined";
+        #address-cells = <1>;
+        #size-cells = <0>;
+        num-cs = <2>;
+        dmas = <&dma0 10>, <&dma0 11>;
+        dma-names = "tx", "rx";
+    };
+...
