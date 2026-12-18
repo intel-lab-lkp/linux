@@ -2735,6 +2735,10 @@ void amdgpu_gfx_enforce_isolation_handler(struct work_struct *work)
 		if (isolation_work->xcp_id == adev->gfx.gfx_ring[i].xcp_id)
 			fences += amdgpu_fence_count_emitted(&adev->gfx.gfx_ring[i]);
 	}
+	for (i = 0; i < AMDGPU_MAX_SW_GFX_RINGS; ++i) {
+		if (isolation_work->xcp_id == adev->gfx.sw_gfx_ring[i].xcp_id)
+			fences += amdgpu_fence_count_emitted(&adev->gfx.sw_gfx_ring[i]);
+	}
 	for (i = 0; i < (AMDGPU_MAX_COMPUTE_RINGS * AMDGPU_MAX_GC_INSTANCES); ++i) {
 		if (isolation_work->xcp_id == adev->gfx.compute_ring[i].xcp_id)
 			fences += amdgpu_fence_count_emitted(&adev->gfx.compute_ring[i]);
