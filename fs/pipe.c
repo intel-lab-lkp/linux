@@ -1781,9 +1781,14 @@ static int
 pipe_fasync(int fd, struct file *filp, int on)
 {
 	struct pipe_inode_info *pipe = filp->private_data;
+	struct inode *inode = file_inode(filp);
 	int retval = 0;
 
-	__pipe_lock(pipe);
+	/*
+	 * fasync_helper() allocates so we use the inode lock to keep both lists
+	 * in sync.
+	 */
+	inode_lock(inode);
 	if (filp->f_mode & FMODE_READ)
 		retval = fasync_helper(fd, filp, on, &pipe->fasync_readers);
 	if ((filp->f_mode & FMODE_WRITE) && retval >= 0) {
@@ -1794,7 +1799,7 @@ pipe_fasync(int fd, struct file *filp, int on)
 		if (retval < 0 && read_ret > 0)
 			fasync_helper(-1, filp, 0, &pipe->fasync_readers);
 	}
-	__pipe_unlock(pipe);
+	inode_unlock(inode);
 	return retval;
 }
 
