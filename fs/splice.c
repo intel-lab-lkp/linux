@@ -1291,7 +1291,8 @@ static int splice_private_pipe_size(struct pipe_inode_info *pipe,
 
 /*
  * Move the buffers of the private pipe to @opipe, which is locked and has
- * slots reserved for them.
+ * slots reserved for them. If @opipe is empty and the buffers are in the same
+ * slots of a ring of the same size just exchange the rings.
  */
 static unsigned int splice_private_to_pipe(struct pipe_inode_info *pipe,
 					   struct pipe_inode_info *opipe)
@@ -1303,11 +1304,16 @@ static unsigned int splice_private_to_pipe(struct pipe_inode_info *pipe,
 			 opipe->max_usage))
 		return 0;
 
-	for (i = 0; i < nr; i++) {
-		struct pipe_buffer *buf = pipe_buf(pipe, tail + i);
+	if (pipe_is_empty(opipe) && head == tail &&
+	    opipe->ring_size == pipe->ring_size) {
+		swap(opipe->bufs, pipe->bufs);
+	} else {
+		for (i = 0; i < nr; i++) {
+			struct pipe_buffer *buf = pipe_buf(pipe, tail + i);
 
-		*pipe_buf(opipe, head + i) = *buf;
-		buf->ops = NULL;
+			*pipe_buf(opipe, head + i) = *buf;
+			buf->ops = NULL;
+		}
 	}
 	pipe->tail = tail + nr;
 	opipe->head = head + nr;
@@ -1338,6 +1344,8 @@ ssize_t splice_file_to_pipe(struct file *in, struct pipe_inode_info *opipe,
 		return ret;
 	}
 	reserved = pipe_reserve(opipe, splice_read_slots(in, len));
+	/* Read into the slots that the buffers will have in @opipe. */
+	pipe->tail = pipe->head = opipe->head;
 	pipe_unlock(opipe);
 
 	max_usage = pipe->max_usage;
