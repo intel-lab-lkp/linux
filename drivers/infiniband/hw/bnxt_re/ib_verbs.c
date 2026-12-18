@@ -1018,6 +1018,7 @@ int bnxt_re_destroy_qp(struct ib_qp *ib_qp, struct ib_udata *udata)
 
 	bnxt_re_debug_rem_qpinfo(rdev, qp);
 
+	cancel_work_sync(&qp->hw_stall_work);
 	bnxt_qplib_flush_cqn_wq(&qp->qplib_qp);
 
 	bnxt_qplib_destroy_qp(&rdev->qplib_res, &qp->qplib_qp);
@@ -1930,6 +1931,21 @@ static int bnxt_re_add_unique_gid(struct bnxt_re_dev *rdev)
 	return rc;
 }
 
+static void bnxt_re_ud_qp_hw_stall_work(struct work_struct *work)
+{
+	struct bnxt_re_qp *qp = container_of(work, struct bnxt_re_qp,
+					     hw_stall_work);
+	int qp_attr_mask;
+	struct ib_qp_attr qp_attr;
+
+	if (qp->qplib_qp.state != CMDQ_MODIFY_QP_NEW_STATE_RTS)
+		return;
+
+	qp_attr_mask = IB_QP_STATE;
+	qp_attr.qp_state = IB_QPS_RTS;
+	bnxt_re_modify_qp(&qp->ib_qp, &qp_attr, qp_attr_mask, NULL);
+}
+
 int bnxt_re_create_qp(struct ib_qp *ib_qp, struct ib_qp_init_attr *qp_init_attr,
 		      struct ib_udata *udata)
 {
@@ -2026,6 +2042,7 @@ int bnxt_re_create_qp(struct ib_qp *ib_qp, struct ib_qp_init_attr *qp_init_attr,
 		rdev->gsi_ctx.gsi_qp = qp;
 	spin_lock_init(&qp->sq_lock);
 	spin_lock_init(&qp->rq_lock);
+	INIT_WORK(&qp->hw_stall_work, bnxt_re_ud_qp_hw_stall_work);
 	INIT_LIST_HEAD(&qp->list);
 	mutex_lock(&rdev->qp_lock);
 	list_add_tail(&qp->list, &rdev->qp_list);
@@ -3215,12 +3232,7 @@ static void bnxt_ud_qp_hw_stall_workaround(struct bnxt_re_qp *qp)
 	     qp->ib_qp.qp_type == IB_QPT_GSI ||
 	     qp->ib_qp.qp_type == IB_QPT_RAW_ETHERTYPE) &&
 	     qp->qplib_qp.wqe_cnt == BNXT_RE_UD_QP_HW_STALL) {
-		int qp_attr_mask;
-		struct ib_qp_attr qp_attr;
-
-		qp_attr_mask = IB_QP_STATE;
-		qp_attr.qp_state = IB_QPS_RTS;
-		bnxt_re_modify_qp(&qp->ib_qp, &qp_attr, qp_attr_mask, NULL);
+		schedule_work(&qp->hw_stall_work);
 		qp->qplib_qp.wqe_cnt = 0;
 	}
 }
