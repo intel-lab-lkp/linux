@@ -79,6 +79,7 @@ static bool cpsw_is_switch_en(struct cpsw_common *cpsw)
 static void cpsw_set_promiscious(struct net_device *ndev, bool enable)
 {
 	struct cpsw_common *cpsw = ndev_to_cpsw(ndev);
+	u32 unknown_vlan_member = 0;
 	bool enable_uni = false;
 	int i;
 
@@ -91,8 +92,10 @@ static void cpsw_set_promiscious(struct net_device *ndev, bool enable)
 	 */
 	for (i = 0; i < cpsw->data.slaves; i++)
 		if (cpsw->slaves[i].ndev &&
-		    (cpsw->slaves[i].ndev->flags & IFF_PROMISC))
+		    (cpsw->slaves[i].ndev->flags & IFF_PROMISC)) {
 			enable_uni = true;
+			unknown_vlan_member |= BIT(i + 1);
+		}
 
 	if (!enable && enable_uni) {
 		enable = enable_uni;
@@ -104,6 +107,11 @@ static void cpsw_set_promiscious(struct net_device *ndev, bool enable)
 		cpsw_ale_control_set(cpsw->ale, HOST_PORT_NUM,
 				     ALE_P0_UNI_FLOOD, 1);
 
+		/* Let frames of unknown VLANs pass the ingress check of
+		 * the promiscuous ports, the flood masks keep them to the host
+		 */
+		unknown_vlan_member |= ALE_PORT_HOST;
+
 		dev_dbg(cpsw->dev, "promiscuity enabled\n");
 	} else {
 		/* Disable unknown unicast */
@@ -111,6 +119,9 @@ static void cpsw_set_promiscious(struct net_device *ndev, bool enable)
 				     ALE_P0_UNI_FLOOD, 0);
 		dev_dbg(cpsw->dev, "promiscuity disabled\n");
 	}
+
+	cpsw_ale_control_set(cpsw->ale, HOST_PORT_NUM,
+			     ALE_PORT_UNKNOWN_VLAN_MEMBER, unknown_vlan_member);
 }
 
 /**
@@ -549,6 +560,13 @@ static void cpsw_init_host_port_switch(struct cpsw_common *cpsw)
 	cpsw_ale_control_set(cpsw->ale, HOST_PORT_NUM, ALE_P0_UNI_FLOOD, 1);
 	dev_dbg(cpsw->dev, "Set P0_UNI_FLOOD\n");
 	cpsw_ale_control_set(cpsw->ale, HOST_PORT_NUM, ALE_PORT_NOLEARN, 0);
+
+	cpsw_ale_control_set(cpsw->ale, HOST_PORT_NUM,
+			     ALE_PORT_UNKNOWN_VLAN_MEMBER, 0);
+	cpsw_ale_control_set(cpsw->ale, HOST_PORT_NUM,
+			     ALE_PORT_UNKNOWN_MCAST_FLOOD, 0);
+	cpsw_ale_control_set(cpsw->ale, HOST_PORT_NUM,
+			     ALE_PORT_UNKNOWN_REG_MCAST_FLOOD, 0);
 }
 
 static void cpsw_init_host_port_dual_mac(struct cpsw_common *cpsw)
@@ -565,6 +583,14 @@ static void cpsw_init_host_port_dual_mac(struct cpsw_common *cpsw)
 	cpsw_ale_add_vlan(cpsw->ale, vlan, ALE_ALL_PORTS, ALE_ALL_PORTS, 0, 0);
 	/* learning make no sense in dual_mac mode */
 	cpsw_ale_control_set(cpsw->ale, HOST_PORT_NUM, ALE_PORT_NOLEARN, 1);
+
+	/* Unknown VLANs never reach the slave ports, see cpsw_set_promiscious() */
+	cpsw_ale_control_set(cpsw->ale, HOST_PORT_NUM,
+			     ALE_PORT_UNKNOWN_VLAN_MEMBER, 0);
+	cpsw_ale_control_set(cpsw->ale, HOST_PORT_NUM,
+			     ALE_PORT_UNKNOWN_MCAST_FLOOD, ALE_PORT_HOST);
+	cpsw_ale_control_set(cpsw->ale, HOST_PORT_NUM,
+			     ALE_PORT_UNKNOWN_REG_MCAST_FLOOD, ALE_PORT_HOST);
 }
 
 static void cpsw_init_host_port(struct cpsw_priv *priv)
@@ -1768,6 +1794,14 @@ static int cpsw_dl_switch_mode_set(struct devlink *dl, u32 id,
 
 		cpsw_ale_control_set(cpsw->ale, 0, ALE_BYPASS, 0);
 		cpsw->data.dual_emac = true;
+	}
+
+	/* The ALE has been reset above, restore the promiscuous state */
+	for (i = 0; i < cpsw->data.slaves; i++) {
+		struct net_device *sl_ndev = cpsw->slaves[i].ndev;
+
+		if (sl_ndev && netif_running(sl_ndev))
+			cpsw_ndo_set_rx_mode(sl_ndev);
 	}
 exit:
 	rtnl_unlock();

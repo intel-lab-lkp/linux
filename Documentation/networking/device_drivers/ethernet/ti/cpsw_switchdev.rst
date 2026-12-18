@@ -32,7 +32,11 @@ Dual mac mode
    So, Ports in promiscuous mode will keep possibility of mcast and vlan
    filtering, which is provides significant benefits when ports are joined
    to the same bridge, but without enabling "switch" mode, or to different
-   bridges.
+   bridges. Frames of VLANs not known to the ALE are still passed to the
+   Host on ports in promiscuous mode, which is required e.g. by DSA tagging
+   protocols encoding the source port in the VID. If both ports are in
+   promiscuous mode, unknown unicast of such VLANs can be forwarded between
+   them.
  - learning disabled on ports as it make not too much sense for
    segregated ports - no forwarding in HW.
  - enabled basic support for devlink.
