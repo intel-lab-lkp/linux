@@ -86,7 +86,7 @@ static int set_page(struct i2c_client *client, int page_log)
 	if (data->page != page_real) {
 		rv = i2c_smbus_write_byte_data(client, PMBUS_PAGE, page_real);
 		if (rv < 0)
-			return rv;
+			return rv == -ENODATA ? -EIO : rv;
 
 		data->page = page_real;
 
@@ -169,6 +169,53 @@ static int fsp3y_read_word_data(struct i2c_client *client, int page, int phase, 
 	return rv;
 }
 
+static int fsp3y_read_block_data(struct i2c_client *client, int page, u8 reg,
+				 char *data_buf)
+{
+	int rv;
+
+	rv = set_page(client, page);
+	if (rv < 0)
+		return rv;
+
+	return pmbus_read_smbus_i2c_block_data(client, reg, data_buf);
+}
+
+static int fsp3y_write_byte(struct i2c_client *client, int page, u8 value)
+{
+	int rv;
+
+	rv = set_page(client, page);
+	if (rv < 0)
+		return rv;
+
+	return i2c_smbus_write_byte(client, value);
+}
+
+static int fsp3y_write_byte_data(struct i2c_client *client, int page, int reg,
+				 u8 byte)
+{
+	int rv;
+
+	rv = set_page(client, page);
+	if (rv < 0)
+		return rv;
+
+	return i2c_smbus_write_byte_data(client, reg, byte);
+}
+
+static int fsp3y_write_word_data(struct i2c_client *client, int page, int reg,
+				 u16 word)
+{
+	int rv;
+
+	rv = set_page(client, page);
+	if (rv < 0)
+		return rv;
+
+	return i2c_smbus_write_word_data(client, reg, word);
+}
+
 static struct pmbus_driver_info fsp3y_info[] = {
 	[ym2151e] = {
 		.pages = 2,
@@ -177,26 +224,35 @@ static struct pmbus_driver_info fsp3y_info[] = {
 			PMBUS_HAVE_PIN | PMBUS_HAVE_POUT  |
 			PMBUS_HAVE_TEMP | PMBUS_HAVE_TEMP2 |
 			PMBUS_HAVE_VIN | PMBUS_HAVE_IIN |
-			PMBUS_HAVE_FAN12,
+			PMBUS_HAVE_FAN12 | PMBUS_PAGE_VIRTUAL,
 		.func[YM2151_PAGE_5VSB_LOG] =
-			PMBUS_HAVE_VOUT | PMBUS_HAVE_IOUT,
+			PMBUS_HAVE_VOUT | PMBUS_HAVE_IOUT | PMBUS_PAGE_VIRTUAL,
 		.read_word_data = fsp3y_read_word_data,
 		.read_byte_data = fsp3y_read_byte_data,
+		.read_block_data = fsp3y_read_block_data,
+		.write_byte = fsp3y_write_byte,
+		.write_byte_data = fsp3y_write_byte_data,
+		.write_word_data = fsp3y_write_word_data,
 	},
 	[yh5151e] = {
 		.pages = 3,
 		.func[YH5151E_PAGE_12V_LOG] =
 			PMBUS_HAVE_VOUT | PMBUS_HAVE_IOUT |
 			PMBUS_HAVE_POUT  |
-			PMBUS_HAVE_TEMP | PMBUS_HAVE_TEMP2 | PMBUS_HAVE_TEMP3,
+			PMBUS_HAVE_TEMP | PMBUS_HAVE_TEMP2 | PMBUS_HAVE_TEMP3 |
+			PMBUS_PAGE_VIRTUAL,
 		.func[YH5151E_PAGE_5V_LOG] =
 			PMBUS_HAVE_VOUT | PMBUS_HAVE_IOUT |
-			PMBUS_HAVE_POUT,
+			PMBUS_HAVE_POUT | PMBUS_PAGE_VIRTUAL,
 		.func[YH5151E_PAGE_3V3_LOG] =
 			PMBUS_HAVE_VOUT | PMBUS_HAVE_IOUT |
-			PMBUS_HAVE_POUT,
+			PMBUS_HAVE_POUT | PMBUS_PAGE_VIRTUAL,
 		.read_word_data = fsp3y_read_word_data,
 		.read_byte_data = fsp3y_read_byte_data,
+		.read_block_data = fsp3y_read_block_data,
+		.write_byte = fsp3y_write_byte,
+		.write_byte_data = fsp3y_write_byte_data,
+		.write_word_data = fsp3y_write_word_data,
 	}
 };
 
