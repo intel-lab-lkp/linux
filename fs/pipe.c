@@ -138,12 +138,12 @@ static bool anon_pipe_prealloc_push(struct anon_pipe_prealloc *prealloc,
  * lock/unlock cycle. anon_pipe_get_page() drains the pool instead of allocating
  * under the lock.
  */
-static void anon_pipe_prefill_and_lock(struct pipe_inode_info *pipe, size_t total_len)
+static void anon_pipe_prefill_and_lock(struct pipe_inode_info *pipe, size_t len)
 {
 	struct page *pages[PIPE_PREALLOC_MAX] __uninitialized;
 	unsigned int want, have, need, n = 0;
 
-	want = min_t(unsigned int, DIV_ROUND_UP(total_len, PAGE_SIZE),
+	want = min_t(unsigned int, DIV_ROUND_UP(len, PAGE_SIZE),
 		     PIPE_PREALLOC_MAX);
 	/* Unlocked read; the pool is refilled under the lock below. */
 	have = min_t(unsigned int, READ_ONCE(pipe->prealloc.count), want);
@@ -606,7 +606,8 @@ anon_pipe_write(struct kiocb *iocb, struct iov_iter *from)
 			wake_up_interruptible_sync_poll(&pipe->rd_wait, EPOLLIN | EPOLLRDNORM);
 		kill_fasync(&pipe->fasync_readers, SIGIO, POLL_IN);
 		wait_event_interruptible_exclusive(pipe->wr_wait, pipe_writable(pipe));
-		mutex_lock(&pipe->mutex);
+		/* The read that made space has trimmed the pool. */
+		anon_pipe_prefill_and_lock(pipe, iov_iter_count(from));
 		was_empty = pipe_is_empty(pipe);
 		wake_next_writer = true;
 	}
