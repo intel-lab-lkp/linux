@@ -456,6 +456,15 @@ int hid_haptic_init(struct hid_device *hdev,
 	for (r = 0; r < haptic->auto_trigger_report->maxfield; r++)
 		parse_auto_trigger_field(haptic, haptic->auto_trigger_report->field[r]);
 
+	if (haptic->default_auto_trigger == HID_HAPTIC_ORDINAL_WAVEFORMSTOP &&
+	    haptic->press_ordinal) {
+		dev_warn(&hdev->dev,
+			 "Auto trigger initialized to WAVEFORM_STOP, falling back to WAVEFORM_PRESS (%u)\n",
+			 haptic->press_ordinal);
+		haptic->default_auto_trigger = haptic->press_ordinal;
+	}
+	switch_mode(hdev, haptic, HID_HAPTIC_MODE_DEVICE);
+
 	haptic->input_dev = dev;
 	haptic->manual_trigger_report_len =
 		hid_report_len(haptic->manual_trigger_report);
