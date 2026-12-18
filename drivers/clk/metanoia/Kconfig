@@ -10,3 +10,13 @@ config CLK_MT2824_PLL
 	  MT2824 SoC. It provides the platform clocks derived from the
 	  external reference and reports their rates from the hardware
 	  configuration programmed by the boot firmware.
+
+config CLK_MT2824_GATE
+	tristate "Metanoia MT2824 CFG clock gates"
+	depends on CLK_MT2824_PLL || COMPILE_TEST
+	default ARCH_METANOIA
+	help
+	  This driver supports the peripheral clock gates in the CFG block of
+	  the Metanoia MT2824 SoC. The gate provider consumes the PLL
+	  dividers and exposes one clock per peripheral, including UART,
+	  SPI, I2C, MSHC, and other peripheral clocks.
