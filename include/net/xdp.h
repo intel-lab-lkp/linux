@@ -12,6 +12,7 @@
 #include <linux/skbuff.h> /* skb_shared_info */
 
 #include <net/page_pool/types.h>
+#include <net/xsk_mp.h>
 
 /**
  * DOC: XDP RX-queue information
@@ -80,9 +81,10 @@ enum xdp_buff_flags {
 	XDP_FLAGS_FRAGS_PF_MEMALLOC	= BIT(1), /* xdp paged memory is under
 						   * pressure
 						   */
-	/* frags have unreadable mem, this can't be true for real XDP packets,
-	 * but drivers may use XDP helpers to construct Rx pkt state even when
-	 * XDP program is not attached.
+	/* frags have memory that the stack cannot read, as every net_iov
+	 * has. XDP reads the frags of an AF_XDP memory provider through its
+	 * socket, see xdp_netmem_address(). Drivers may use XDP helpers to
+	 * construct Rx pkt state even when XDP program is not attached.
 	 */
 	XDP_FLAGS_FRAGS_UNREADABLE	= BIT(2),
 	/* The shared info lives in &xdp_rxq_info.ext_sinfo, not at the end of
@@ -172,6 +174,47 @@ xdp_init_buff(struct xdp_buff *xdp, u32 frame_sz, struct xdp_rxq_info *rxq)
 	xdp->frame_sz = frame_sz;
 	xdp->flags = 0;
 #endif
+}
+
+/* XDP reads the net_iovs of an AF_XDP memory provider in the UMEM mapping
+ * of its socket, as classic zero copy reads UMEM through the buffer pool.
+ * XDP code may read and write such a net_iov only through these helpers;
+ * it must not become an skb frag or an xdp_frame. For the core and the
+ * stack every net_iov stays unreadable: netmem_address() and
+ * skb_frag_address() give NULL for it. Other net_iovs give NULL here too,
+ * but XDP never sees them, as native XDP does not run next to their
+ * providers.
+ */
+static __always_inline void *xdp_net_iov_address(const struct net_iov *niov)
+{
+	const struct xsk_mp_area *xa;
+
+	if (niov->type != NET_IOV_XSK)
+		return NULL;
+	xa = container_of(net_iov_owner(niov), struct xsk_mp_area, area);
+	return xa->vaddr + ((unsigned long)net_iov_idx(niov) << xa->shift);
+}
+
+/* Address of @netmem, which a driver uses as the head of an XDP buffer */
+static __always_inline void *xdp_netmem_address(netmem_ref netmem)
+{
+	if (netmem_is_net_iov(netmem))
+		return xdp_net_iov_address(netmem_to_net_iov(netmem));
+	return __netmem_address(netmem);
+}
+
+/* Address of the bytes of @frag of an XDP buffer */
+static __always_inline void *xdp_frag_address(const skb_frag_t *frag)
+{
+	netmem_ref netmem = skb_frag_netmem(frag);
+	void *addr;
+
+	/* Only a net_iov can lack an address */
+	if (!netmem_is_net_iov(netmem))
+		return __netmem_address(netmem) + skb_frag_off(frag);
+
+	addr = xdp_net_iov_address(netmem_to_net_iov(netmem));
+	return addr ? addr + skb_frag_off(frag) : NULL;
 }
 
 static __always_inline void
