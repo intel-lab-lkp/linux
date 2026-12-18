@@ -120,6 +120,20 @@ config KEXEC_BZIMAGE_VERIFY_SIG
 	help
 	  Enable bzImage signature verification support.
 
+config ARCH_SUPPORTS_KEXEC_ZBOOT
+	bool
+
+config KEXEC_ZBOOT
+	bool
+	default y if ARCH_SUPPORTS_KEXEC_ZBOOT
+	depends on KEXEC_FILE
+	select CRC32
+	select ZLIB_INFLATE
+	help
+	  Enable loading EFI zboot images with kexec_file_load(). The
+	  signature is verified over the whole PE/COFF wrapper and the
+	  compressed Image it contains is decompressed in the kernel.
+
 config ARCH_SUPPORTS_KEXEC_JUMP
 	bool
 
