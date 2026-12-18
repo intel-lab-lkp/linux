@@ -3033,6 +3033,19 @@ static void pmbus_init_wp(struct i2c_client *client, struct pmbus_data *data)
 	}
 }
 
+static void pmbus_init_pec(struct i2c_client *client)
+{
+	int ret;
+
+	pmbus_wait(client);
+	ret = i2c_smbus_read_byte_data(client, PMBUS_CAPABILITY);
+	pmbus_update_ts(client, 0);
+
+	if (ret >= 0 && ret != 0xff && (ret & PB_CAPABILITY_ERROR_CHECK) &&
+	    i2c_check_functionality(client->adapter, I2C_FUNC_SMBUS_PEC))
+		client->flags |= I2C_CLIENT_PEC;
+}
+
 static int pmbus_init_common(struct i2c_client *client, struct pmbus_data *data,
 			     struct pmbus_driver_info *info)
 {
@@ -3046,15 +3059,30 @@ static int pmbus_init_common(struct i2c_client *client, struct pmbus_data *data,
 	client->flags &= ~I2C_CLIENT_PEC;
 
 	/* Enable PEC if the controller and bus supports it */
-	if (!(data->flags & PMBUS_NO_CAPABILITY)) {
-		pmbus_wait(client);
-		ret = i2c_smbus_read_byte_data(client, PMBUS_CAPABILITY);
-		pmbus_update_ts(client, 0);
+	if (!(data->flags & PMBUS_NO_CAPABILITY))
+		pmbus_init_pec(client);
 
-		if (ret >= 0 && (ret & PB_CAPABILITY_ERROR_CHECK)) {
-			if (i2c_check_functionality(client->adapter, I2C_FUNC_SMBUS_PEC))
-				client->flags |= I2C_CLIENT_PEC;
+	/*
+	 * Select page 0 before reading status, write protect, or revision
+	 * registers, as a device may be left on a non-zero or vendor-specific
+	 * page prior to probe. Do this after PEC detection so chips that
+	 * enforce PEC on writes do not reject PMBUS_PAGE with a packet error.
+	 * If a bogus non-0xff byte on the prior page falsely enabled PEC,
+	 * clear it on -EBADMSG and retry. Ignore other errors here (for
+	 * example if PB_WP_ALL is set before pmbus_init_wp() runs);
+	 * data->currpage remains -1 and an unresponsive device will still
+	 * fail the status register check below.
+	 */
+	if (info->pages) {
+		ret = pmbus_set_page(client, 0, 0xff);
+		if (ret == -EBADMSG && (client->flags & I2C_CLIENT_PEC)) {
+			client->flags &= ~I2C_CLIENT_PEC;
+			pmbus_set_page(client, 0, 0xff);
 		}
+		if (!(data->flags & PMBUS_NO_CAPABILITY) &&
+		    !(client->flags & I2C_CLIENT_PEC) &&
+		    data->currpage == 0)
+			pmbus_init_pec(client);
 	}
 
 	/*
