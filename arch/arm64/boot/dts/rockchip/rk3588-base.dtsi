@@ -104,7 +104,7 @@
 			d-cache-line-size = <64>;
 			d-cache-sets = <128>;
 			next-level-cache = <&l2_cache_l0>;
-			dynamic-power-coefficient = <228>;
+			dynamic-power-coefficient = <150>;
 			#cooling-cells = <2>;
 		};
 
@@ -123,7 +123,7 @@
 			d-cache-line-size = <64>;
 			d-cache-sets = <128>;
 			next-level-cache = <&l2_cache_l1>;
-			dynamic-power-coefficient = <228>;
+			dynamic-power-coefficient = <150>;
 			#cooling-cells = <2>;
 		};
 
@@ -142,7 +142,7 @@
 			d-cache-line-size = <64>;
 			d-cache-sets = <128>;
 			next-level-cache = <&l2_cache_l2>;
-			dynamic-power-coefficient = <228>;
+			dynamic-power-coefficient = <150>;
 			#cooling-cells = <2>;
 		};
 
@@ -161,7 +161,7 @@
 			d-cache-line-size = <64>;
 			d-cache-sets = <128>;
 			next-level-cache = <&l2_cache_l3>;
-			dynamic-power-coefficient = <228>;
+			dynamic-power-coefficient = <150>;
 			#cooling-cells = <2>;
 		};
 
@@ -180,7 +180,7 @@
 			d-cache-line-size = <64>;
 			d-cache-sets = <256>;
 			next-level-cache = <&l2_cache_b0>;
-			dynamic-power-coefficient = <416>;
+			dynamic-power-coefficient = <576>;
 			#cooling-cells = <2>;
 		};
 
@@ -199,7 +199,7 @@
 			d-cache-line-size = <64>;
 			d-cache-sets = <256>;
 			next-level-cache = <&l2_cache_b1>;
-			dynamic-power-coefficient = <416>;
+			dynamic-power-coefficient = <576>;
 			#cooling-cells = <2>;
 		};
 
@@ -218,7 +218,7 @@
 			d-cache-line-size = <64>;
 			d-cache-sets = <256>;
 			next-level-cache = <&l2_cache_b2>;
-			dynamic-power-coefficient = <416>;
+			dynamic-power-coefficient = <576>;
 			#cooling-cells = <2>;
 		};
 
@@ -237,7 +237,7 @@
 			d-cache-line-size = <64>;
 			d-cache-sets = <256>;
 			next-level-cache = <&l2_cache_b3>;
-			dynamic-power-coefficient = <416>;
+			dynamic-power-coefficient = <576>;
 			#cooling-cells = <2>;
 		};
 
