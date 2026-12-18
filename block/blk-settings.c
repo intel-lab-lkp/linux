@@ -764,6 +764,12 @@ unsupported:
 	t->atomic_write_hw_boundary = 0;
 }
 
+static bool blk_emulates_fua(const struct queue_limits *lim)
+{
+	return (lim->features & BLK_FEAT_WRITE_CACHE) &&
+		!(lim->features & BLK_FEAT_FUA);
+}
+
 /**
  * blk_stack_limits - adjust queue_limits for stacked devices
  * @t:	the stacking driver limits (top device)
@@ -788,10 +794,18 @@ unsupported:
 int blk_stack_limits(struct queue_limits *t, struct queue_limits *b,
 		     sector_t start)
 {
+	bool emulated_fua = blk_emulates_fua(t) || blk_emulates_fua(b);
 	unsigned int top, bottom, alignment;
 	int ret = 0;
 
 	t->features |= (b->features & BLK_FEAT_INHERIT_MASK);
+
+	/*
+	 * Don't claim FUA support if any device needs a cache flush to emulate
+	 * it.  Devices without a volatile write cache don't matter for this.
+	 */
+	if (emulated_fua)
+		t->features &= ~BLK_FEAT_FUA;
 
 	/*
 	 * Some feaures need to be supported both by the stacking driver and all

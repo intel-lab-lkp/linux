@@ -2071,7 +2071,9 @@ int dm_table_set_restrictions(struct dm_table *t, struct request_queue *q,
 	if (!dm_table_supports_secure_erase(t))
 		limits->max_secure_erase_sectors = 0;
 
-	if (dm_table_supports_flush(t))
+	/* If the underlying devices have a cache, they decide about FUA. */
+	if (dm_table_supports_flush(t) &&
+	    !(limits->features & BLK_FEAT_WRITE_CACHE))
 		limits->features |= BLK_FEAT_WRITE_CACHE | BLK_FEAT_FUA;
 
 	if (dm_table_supports_dax(t, device_not_dax_capable))
