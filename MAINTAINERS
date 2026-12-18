@@ -27308,6 +27308,7 @@ SYNOPSYS DESIGNWARE SSI GEN2 SPI DRIVER
 M:	Prakriti Sharma <prakriti@synopsys.com>
 M:	Siddhant Kumar <sidkumar@synopsys.com>
 S:	Maintained
+F:	Documentation/ABI/testing/sysfs-driver-spi-dw-g2
 F:	Documentation/devicetree/bindings/spi/snps,dwc-ssi-2.02a.yaml
 F:	drivers/spi/spi-dw-g2*
 
