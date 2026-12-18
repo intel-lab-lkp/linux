@@ -8,6 +8,7 @@
 #include <linux/timecounter.h>
 #include <linux/bitfield.h>
 #include <linux/netdevice.h>
+#include <linux/u64_stats_sync.h>
 #include <linux/if_vlan.h>
 #include <linux/phylink.h>
 #include <linux/dim.h>
@@ -1038,23 +1039,36 @@ struct wx_rx_buffer {
 };
 
 struct wx_queue_stats {
-	u64 packets;
-	u64 bytes;
+	u64_stats_t packets;
+	u64_stats_t bytes;
 };
 
 struct wx_tx_queue_stats {
-	u64 restart_queue;
-	u64 tx_busy;
+	u64_stats_t restart_queue;
+	u64_stats_t restart_queue_napi;
+	u64_stats_t stop_queue;
+	u64_stats_t tx_busy;
 	u32 tx_done_old;
 };
 
+/* TX counters that survive a queue teardown, named after what netdev-genl
+ * reports: stop counts every time the driver paused the queue because it
+ * was full, wake counts every restart, from the xmit reprieve path and
+ * from NAPI alike.
+ */
+struct wx_tx_retained_stats {
+	u64 stop;
+	u64 wake;
+	u64 tx_busy;
+};
+
 struct wx_rx_queue_stats {
-	u64 non_eop_descs;
-	u64 csum_good_cnt;
-	u64 csum_err;
-	u64 alloc_rx_buff_failed;
-	u64 rsc_count;
-	u64 rsc_flush;
+	u64_stats_t non_eop_descs;
+	u64_stats_t csum_unnecessary_cnt;
+	u64_stats_t csum_err;
+	u64_stats_t alloc_rx_buff_failed;
+	u64_stats_t rsc_count;
+	u64_stats_t rsc_flush;
 };
 
 /* iterator for handling rings in ring container */
@@ -1114,12 +1128,82 @@ struct wx_ring {
 	};
 
 	struct wx_queue_stats stats;
-	struct u64_stats_sync syncp;
+	/* Guards the counters updated from NAPI: stats and rx_stats on an RX
+	 * ring, stats and tx_stats.restart_queue_napi on a TX ring.
+	 */
+	struct u64_stats_sync napi_syncp;
+	/* Guards the counters updated from the xmit path on a TX ring:
+	 * tx_stats.restart_queue, tx_stats.stop_queue and tx_stats.tx_busy.
+	 * Keep it separate from napi_syncp so that the two producers never
+	 * hold the same seqcount odd at the same time.
+	 */
+	struct u64_stats_sync xmit_syncp;
 	union {
 		struct wx_tx_queue_stats tx_stats;
 		struct wx_rx_queue_stats rx_stats;
 	};
 } ____cacheline_internodealigned_in_smp;
+
+struct wx_rx_ring_stats {
+	struct wx_queue_stats queue;
+	struct wx_rx_queue_stats rx;
+};
+
+struct wx_tx_ring_stats {
+	struct wx_queue_stats queue;
+	struct wx_tx_retained_stats tx;
+};
+
+static inline void wx_ring_get_rx_stats(struct wx_ring *ring,
+					struct wx_rx_ring_stats *stats)
+{
+	unsigned int start;
+
+	do {
+		start = u64_stats_fetch_begin(&ring->napi_syncp);
+		u64_stats_copy(&stats->queue, &ring->stats,
+			       sizeof(stats->queue));
+		u64_stats_copy(&stats->rx, &ring->rx_stats,
+			       sizeof(stats->rx));
+	} while (u64_stats_fetch_retry(&ring->napi_syncp, start));
+}
+
+/* u64_stats_add() takes an unsigned long, so adding a u64 read from a ring
+ * to one of the qstats_base_* accumulators would truncate it to 32 bits on
+ * 32-bit kernels. The accumulators are only ever touched under
+ * hw_stats_lock, so go through u64_stats_set() to keep the full value.
+ */
+static inline void wx_qstats_base_add(u64_stats_t *base, u64 val)
+{
+	u64_stats_set(base, u64_stats_read(base) + val);
+}
+
+static inline void wx_ring_get_tx_stats(struct wx_ring *ring,
+					struct wx_tx_ring_stats *stats)
+{
+	u64 stop_queue, restart_queue, tx_busy;
+	u64 restart_queue_napi;
+	unsigned int start;
+
+	do {
+		start = u64_stats_fetch_begin(&ring->napi_syncp);
+		u64_stats_copy(&stats->queue, &ring->stats,
+			       sizeof(stats->queue));
+		restart_queue_napi =
+			u64_stats_read(&ring->tx_stats.restart_queue_napi);
+	} while (u64_stats_fetch_retry(&ring->napi_syncp, start));
+
+	do {
+		start = u64_stats_fetch_begin(&ring->xmit_syncp);
+		stop_queue = u64_stats_read(&ring->tx_stats.stop_queue);
+		restart_queue = u64_stats_read(&ring->tx_stats.restart_queue);
+		tx_busy = u64_stats_read(&ring->tx_stats.tx_busy);
+	} while (u64_stats_fetch_retry(&ring->xmit_syncp, start));
+
+	stats->tx.stop = stop_queue;
+	stats->tx.wake = restart_queue + restart_queue_napi;
+	stats->tx.tx_busy = tx_busy;
+}
 
 struct wx_q_vector {
 	struct wx *wx;
@@ -1377,6 +1461,10 @@ struct wx {
 	struct wx_ring __rcu *tx_ring[64] ____cacheline_aligned_in_smp;
 	struct wx_ring __rcu *rx_ring[64];
 	struct wx_q_vector *q_vector[64];
+	struct wx_queue_stats qstats_base_rx;
+	struct wx_queue_stats qstats_base_tx;
+	struct wx_rx_queue_stats qstats_base_rx_stats;
+	struct wx_tx_retained_stats qstats_base_tx_stats;
 	int num_rx_pools;
 	int num_rx_queues_per_pool;
 
@@ -1407,7 +1495,13 @@ struct wx {
 
 	struct wx_hw_stats stats;
 	struct wx_last_stats last_stats;
-	spinlock_t hw_stats_lock; /* spinlock for accessing to hw stats */
+	/* Protects the read-modify-write updates of wx->stats, including the
+	 * hardware counters sampled in wx_update_stats(), the qstats_base_*
+	 * accumulators and the hand-off of a ring into them when a queue
+	 * vector is freed. Readers hold it while they pair the live rings
+	 * with the retained values.
+	 */
+	spinlock_t hw_stats_lock;
 	u64 tx_busy;
 	u64 non_eop_descs;
 	u64 restart_queue;

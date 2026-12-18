@@ -127,13 +127,19 @@ void wx_get_ethtool_stats(struct net_device *netdev,
 			  struct ethtool_stats *stats, u64 *data)
 {
 	struct wx *wx = netdev_priv(netdev);
+	struct wx_tx_ring_stats tx_stats;
+	struct wx_rx_ring_stats rx_stats;
 	struct wx_ring *ring;
-	unsigned int start;
 	int i, j, k;
 	char *p;
 
 	wx_update_stats(wx);
 
+	/* Every wx_update_stats() caller rewrites these aggregate counters
+	 * under hw_stats_lock; on 32-bit the u64 stores are not atomic, so
+	 * read them while holding that lock too.
+	 */
+	spin_lock(&wx->hw_stats_lock);
 	for (i = 0; i < WX_GLOBAL_STATS_LEN; i++) {
 		p = (char *)wx + wx_gstrings_stats[i].stat_offset;
 		data[i] = (wx_gstrings_stats[i].sizeof_stat ==
@@ -153,6 +159,7 @@ void wx_get_ethtool_stats(struct net_device *netdev,
 			data[i++] = *(u64 *)p;
 		}
 	}
+	spin_unlock(&wx->hw_stats_lock);
 
 	rcu_read_lock();
 	for (j = 0; j < netdev->num_tx_queues; j++) {
@@ -163,11 +170,9 @@ void wx_get_ethtool_stats(struct net_device *netdev,
 			continue;
 		}
 
-		do {
-			start = u64_stats_fetch_begin(&ring->syncp);
-			data[i] = ring->stats.packets;
-			data[i + 1] = ring->stats.bytes;
-		} while (u64_stats_fetch_retry(&ring->syncp, start));
+		wx_ring_get_tx_stats(ring, &tx_stats);
+		data[i] = u64_stats_read(&tx_stats.queue.packets);
+		data[i + 1] = u64_stats_read(&tx_stats.queue.bytes);
 		i += 2;
 	}
 	for (j = 0; j < WX_NUM_RX_QUEUES; j++) {
@@ -178,11 +183,9 @@ void wx_get_ethtool_stats(struct net_device *netdev,
 			continue;
 		}
 
-		do {
-			start = u64_stats_fetch_begin(&ring->syncp);
-			data[i] = ring->stats.packets;
-			data[i + 1] = ring->stats.bytes;
-		} while (u64_stats_fetch_retry(&ring->syncp, start));
+		wx_ring_get_rx_stats(ring, &rx_stats);
+		data[i] = u64_stats_read(&rx_stats.queue.packets);
+		data[i + 1] = u64_stats_read(&rx_stats.queue.bytes);
 		i += 2;
 	}
 	rcu_read_unlock();
