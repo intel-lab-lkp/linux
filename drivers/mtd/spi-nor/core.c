@@ -1778,6 +1778,7 @@ static int spi_nor_erase(struct mtd_info *mtd, struct erase_info *instr)
 {
 	struct spi_nor *nor = mtd_to_spi_nor(mtd);
 	u8 n_dice = nor->params->n_dice;
+	bool die_erase = !(nor->params->flags & SNOR_F_NO_DIE_ERASE);
 	bool multi_die_erase = false;
 	u32 addr, len, rem;
 	size_t die_size;
@@ -1795,7 +1796,7 @@ static int spi_nor_erase(struct mtd_info *mtd, struct erase_info *instr)
 	addr = instr->addr;
 	len = instr->len;
 
-	if (n_dice) {
+	if (n_dice && die_erase) {
 		die_size = div_u64(mtd->size, n_dice);
 		if (!(len & (die_size - 1)) && !(addr & (die_size - 1)))
 			multi_die_erase = true;
@@ -1808,7 +1809,7 @@ static int spi_nor_erase(struct mtd_info *mtd, struct erase_info *instr)
 		return ret;
 
 	/* chip (die) erase? */
-	if (len == mtd->size || multi_die_erase) {
+	if ((len == mtd->size && die_erase) || multi_die_erase) {
 		ret = spi_nor_erase_dice(nor, addr, len, die_size);
 		if (ret)
 			goto erase_err;
@@ -2928,6 +2929,22 @@ static int spi_nor_late_init_params(struct spi_nor *nor)
 
 	if (params->n_banks > 1)
 		params->bank_size = div_u64(params->size, params->n_banks);
+
+	/*
+	 * Erasing by die needs the flash to split into n_dice equal parts of a
+	 * power-of-two size. The density and the die count may come from SFDP,
+	 * so check them once all fixups have run.
+	 */
+	if (params->n_dice) {
+		u32 rem;
+		u64 die_size = div_u64_rem(params->size, params->n_dice, &rem);
+
+		if (rem || !die_size || die_size & (die_size - 1)) {
+			dev_warn(nor->dev, "%u dice do not split %llu bytes into equal power-of-two parts, die erase disabled\n",
+				 params->n_dice, params->size);
+			params->flags |= SNOR_F_NO_DIE_ERASE;
+		}
+	}
 
 	return 0;
 }

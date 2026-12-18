@@ -109,6 +109,7 @@
  */
 enum spi_nor_option_flags {
 	SNOR_F_HAS_SR_TB	= BIT(0),
+	SNOR_F_NO_DIE_ERASE	= BIT(1),
 	SNOR_F_BROKEN_RESET	= BIT(2),
 	SNOR_F_4B_OPCODES	= BIT(3),
 	SNOR_F_HAS_4BAIT	= BIT(4),
