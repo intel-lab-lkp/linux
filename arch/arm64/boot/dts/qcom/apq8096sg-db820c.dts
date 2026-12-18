@@ -13,3 +13,7 @@
 	compatible = "arrow,apq8096sg-db820c", "arrow,apq8096-db820c",
 		"qcom,apq8096-sbc", "qcom,apq8096sg", "qcom,apq8096";
 };
+
+&vdd_gfx {
+	regulator-max-microvolt = <1065000>;
+};
