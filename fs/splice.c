@@ -734,16 +734,25 @@ iter_file_splice_write(struct pipe_inode_info *pipe, struct file *out,
 		.pos = *ppos,
 		.u.file = out,
 	};
-	int nbufs = READ_ONCE(pipe->max_usage);
-	struct bio_vec *array;
+	/* For a pipe of the usual size. The loop below fills it in. */
+	struct bio_vec stack[PIPE_DEF_BUFFERS] __uninitialized;
+	struct bio_vec *array = stack;
+	/* If the pipe grows in the meantime it takes more than one write. */
+	unsigned int nbufs = READ_ONCE(pipe->ring_size);
 	ssize_t ret;
 
 	if (!out->f_op->write_iter)
 		return -EINVAL;
 
-	array = kzalloc_objs(struct bio_vec, nbufs);
-	if (unlikely(!array))
-		return -ENOMEM;
+	if (nbufs > ARRAY_SIZE(stack)) {
+		/* Only what one lock hold walks. */
+		nbufs = min(nbufs, PIPE_HOLD_BUFS);
+		array = kmalloc_objs(struct bio_vec, nbufs);
+		if (unlikely(!array))
+			return -ENOMEM;
+	} else {
+		nbufs = ARRAY_SIZE(stack);
+	}
 
 	pipe_lock(pipe);
 
@@ -756,16 +765,6 @@ iter_file_splice_write(struct pipe_inode_info *pipe, struct file *out,
 		ret = splice_from_pipe_next(pipe, &sd);
 		if (ret <= 0)
 			break;
-
-		if (unlikely(nbufs < pipe->max_usage)) {
-			kfree(array);
-			nbufs = pipe->max_usage;
-			array = kzalloc_objs(struct bio_vec, nbufs);
-			if (!array) {
-				ret = -ENOMEM;
-				break;
-			}
-		}
 
 		/* build the vector */
 		splice_batch_fill(pipe, &sd, &b, array, nbufs);
@@ -805,10 +804,11 @@ iter_file_splice_write(struct pipe_inode_info *pipe, struct file *out,
 			sd.need_wakeup = true;
 		pipe_unclaim(pipe);
 	}
-	kfree(array);
 	splice_from_pipe_end(pipe, &sd);
 
 	pipe_unlock(pipe);
+	if (array != stack)
+		kfree(array);
 
 	if (sd.num_spliced)
 		ret = sd.num_spliced;
