@@ -47,9 +47,11 @@
 
 /* With explicit return, the kernel and the driver decide where packets
  * land in a chunk, how many share it and the headroom: userspace only
- * supplies chunks on FILL. An RX descriptor does not give its chunk
- * back, and a packet may span chunks. Needs aligned page-sized chunks
- * and no headroom.
+ * supplies chunks on FILL, and a packet may span chunks. Receiving a
+ * buffer does not give its chunk back. A chunk is userspace's again
+ * once an RX descriptor carries XDP_RX_CHUNK_RETURNED for it, or,
+ * without a descriptor, once the UMEM stops backing the queue. Needs
+ * aligned page-sized chunks and no headroom.
  */
 #define XDP_UMEM_EXPLICIT_RETURN	(1 << 4)
 
@@ -182,12 +184,19 @@ struct xdp_desc {
 
 /* Flag indicating that the packet continues with the buffer pointed out by the
  * next frame in the ring. The end of the packet is signalled by setting this
- * bit to zero. For single buffer packets, every descriptor has 'options' set
- * to 0 and this maintains backward compatibility.
+ * bit to zero. Single buffer packets never set it, and this maintains
+ * backward compatibility.
  */
 #define XDP_PKT_CONTD (1 << 0)
 
 /* TX packet carries valid metadata. */
 #define XDP_TX_METADATA (1 << 1)
+
+/* Flag on an RX descriptor of an XDP_UMEM_EXPLICIT_RETURN UMEM: the
+ * kernel is done with the UMEM chunk of the descriptor, and puts nothing
+ * more in it. The chunk is userspace's again. A descriptor may also carry
+ * only this flag, with len 0.
+ */
+#define XDP_RX_CHUNK_RETURNED (1 << 2)
 
 #endif /* _UAPI_LINUX_IF_XDP_H */

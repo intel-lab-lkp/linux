@@ -4779,12 +4779,52 @@ err:
 	return err;
 }
 
+static noinline int xdp_redirect_xsk_mp_traced(const struct net_device *dev,
+					       struct xdp_buff *xdp,
+					       const struct bpf_prog *prog,
+					       struct bpf_redirect_info *ri)
+{
+	enum bpf_map_type map_type = ri->map_type;
+	void *fwd = ri->tgt_value;
+	u32 index = ri->tgt_index;
+	u32 map_id = ri->map_id;
+	int err;
+
+	ri->map_id = 0;
+	ri->map_type = BPF_MAP_TYPE_UNSPEC;
+	err = xsk_mp_redirect(xdp, map_type, fwd);
+	if (err)
+		_trace_xdp_redirect_map_err(dev, prog, fwd, map_type, map_id,
+					    index, err);
+	else
+		_trace_xdp_redirect_map(dev, prog, fwd, map_type, map_id,
+					index);
+	return err;
+}
+
 int xdp_do_redirect(struct net_device *dev, struct xdp_buff *xdp,
 		    const struct bpf_prog *xdp_prog)
 {
 	struct bpf_redirect_info *ri = bpf_net_ctx_get_ri();
-	enum bpf_map_type map_type = ri->map_type;
+	enum bpf_map_type map_type;
 
+	if (static_branch_unlikely(&xsk_mp_key) &&
+	    xdp_buff_is_xsk_umem(xdp)) {
+		void *fwd;
+
+		if (trace_xdp_redirect_enabled() ||
+		    trace_xdp_redirect_err_enabled())
+			return xdp_redirect_xsk_mp_traced(dev, xdp, xdp_prog,
+							  ri);
+
+		map_type = ri->map_type;
+		fwd = ri->tgt_value;
+		ri->map_id = 0;
+		ri->map_type = BPF_MAP_TYPE_UNSPEC;
+		return xsk_mp_redirect(xdp, map_type, fwd);
+	}
+
+	map_type = ri->map_type;
 	if (map_type == BPF_MAP_TYPE_XSKMAP)
 		return __xdp_do_redirect_xsk(ri, dev, xdp, xdp_prog);
 
