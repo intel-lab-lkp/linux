@@ -58,7 +58,7 @@
 #define CONTROL_MULT_SELECT	(1 << 0)
 #define CONTROL_TEST_MODE	(1 << 4)
 
-static const struct of_device_id __maybe_unused ltc2945_of_match[] = {
+static const struct of_device_id ltc2945_of_match[] = {
 	{ .compatible = "adi,ltc2945" },
 	{ }
 };
@@ -517,7 +517,7 @@ MODULE_DEVICE_TABLE(i2c, ltc2945_id);
 static struct i2c_driver ltc2945_driver = {
 	.driver = {
 		.name = "ltc2945",
-		.of_match_table = of_match_ptr(ltc2945_of_match),
+		.of_match_table = ltc2945_of_match,
 	},
 	.probe = ltc2945_probe,
 	.id_table = ltc2945_id,

@@ -199,7 +199,7 @@ static const struct i2c_device_id tmp103_id[] = {
 };
 MODULE_DEVICE_TABLE(i2c, tmp103_id);
 
-static const struct of_device_id __maybe_unused tmp103_of_match[] = {
+static const struct of_device_id tmp103_of_match[] = {
 	{ .compatible = "ti,tmp103" },
 	{ },
 };
@@ -208,7 +208,7 @@ MODULE_DEVICE_TABLE(of, tmp103_of_match);
 static struct i2c_driver tmp103_driver = {
 	.driver = {
 		.name	= "tmp103",
-		.of_match_table = of_match_ptr(tmp103_of_match),
+		.of_match_table = tmp103_of_match,
 		.pm	= pm_sleep_ptr(&tmp103_dev_pm_ops),
 	},
 	.probe		= tmp103_probe,

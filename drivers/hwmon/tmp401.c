@@ -771,7 +771,7 @@ static int tmp401_probe(struct i2c_client *client)
 	return 0;
 }
 
-static const struct of_device_id __maybe_unused tmp4xx_of_match[] = {
+static const struct of_device_id tmp4xx_of_match[] = {
 	{ .compatible = "ti,tmp401", },
 	{ .compatible = "ti,tmp411", },
 	{ .compatible = "ti,tmp431", },
@@ -785,7 +785,7 @@ static struct i2c_driver tmp401_driver = {
 	.class		= I2C_CLASS_HWMON,
 	.driver = {
 		.name	= "tmp401",
-		.of_match_table = of_match_ptr(tmp4xx_of_match),
+		.of_match_table = tmp4xx_of_match,
 	},
 	.probe		= tmp401_probe,
 	.id_table	= tmp401_id,

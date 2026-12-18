@@ -238,7 +238,7 @@ static const struct i2c_device_id mp2993_id[] = {
 };
 MODULE_DEVICE_TABLE(i2c, mp2993_id);
 
-static const struct of_device_id __maybe_unused mp2993_of_match[] = {
+static const struct of_device_id mp2993_of_match[] = {
 	{.compatible = "mps,mp2993"},
 	{}
 };

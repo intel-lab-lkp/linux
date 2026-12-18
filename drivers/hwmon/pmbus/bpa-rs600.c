@@ -186,7 +186,7 @@ static int bpa_rs600_probe(struct i2c_client *client)
 	return pmbus_do_probe(client, &bpa_rs600_info);
 }
 
-static const struct of_device_id __maybe_unused bpa_rs600_of_match[] = {
+static const struct of_device_id bpa_rs600_of_match[] = {
 	{ .compatible = "blutek,bpa-rs600" },
 	{},
 };
@@ -195,7 +195,7 @@ MODULE_DEVICE_TABLE(of, bpa_rs600_of_match);
 static struct i2c_driver bpa_rs600_driver = {
 	.driver = {
 		.name = "bpa-rs600",
-		.of_match_table = of_match_ptr(bpa_rs600_of_match),
+		.of_match_table = bpa_rs600_of_match,
 	},
 	.probe = bpa_rs600_probe,
 	.id_table = bpa_rs600_id,

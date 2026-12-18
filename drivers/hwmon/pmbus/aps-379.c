@@ -133,7 +133,7 @@ static int aps_379_probe(struct i2c_client *client)
 	return pmbus_do_probe(client, &aps_379_info);
 }
 
-static const struct of_device_id __maybe_unused aps_379_of_match[] = {
+static const struct of_device_id aps_379_of_match[] = {
 	{ .compatible = "sony,aps-379" },
 	{},
 };
@@ -142,7 +142,7 @@ MODULE_DEVICE_TABLE(of, aps_379_of_match);
 static struct i2c_driver aps_379_driver = {
 	.driver = {
 		.name = "aps-379",
-		.of_match_table = of_match_ptr(aps_379_of_match),
+		.of_match_table = aps_379_of_match,
 	},
 	.probe = aps_379_probe,
 	.id_table = aps_379_id,

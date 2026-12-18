@@ -453,7 +453,7 @@ static const struct i2c_device_id lm25066_id[] = {
 };
 MODULE_DEVICE_TABLE(i2c, lm25066_id);
 
-static const struct of_device_id __maybe_unused lm25066_of_match[] = {
+static const struct of_device_id lm25066_of_match[] = {
 	{ .compatible = "ti,lm25056", .data = (void *)lm25056, },
 	{ .compatible = "ti,lm25066", .data = (void *)lm25066, },
 	{ .compatible = "ti,lm5064",  .data = (void *)lm5064,  },
@@ -597,7 +597,7 @@ static int lm25066_probe(struct i2c_client *client)
 static struct i2c_driver lm25066_driver = {
 	.driver = {
 		   .name = "lm25066",
-		   .of_match_table = of_match_ptr(lm25066_of_match),
+		   .of_match_table = lm25066_of_match,
 	},
 	.probe = lm25066_probe,
 	.id_table = lm25066_id,

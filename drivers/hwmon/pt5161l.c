@@ -603,13 +603,13 @@ static int pt5161l_probe(struct i2c_client *client)
 	return 0;
 }
 
-static const struct of_device_id __maybe_unused pt5161l_of_match[] = {
+static const struct of_device_id pt5161l_of_match[] = {
 	{ .compatible = "asteralabs,pt5161l" },
 	{},
 };
 MODULE_DEVICE_TABLE(of, pt5161l_of_match);
 
-static const struct acpi_device_id __maybe_unused pt5161l_acpi_match[] = {
+static const struct acpi_device_id pt5161l_acpi_match[] = {
 	{ .id = "PT5161L" },
 	{ }
 };
@@ -625,8 +625,8 @@ static struct i2c_driver pt5161l_driver = {
 	.class = I2C_CLASS_HWMON,
 	.driver = {
 		.name = "pt5161l",
-		.of_match_table = of_match_ptr(pt5161l_of_match),
-		.acpi_match_table = ACPI_PTR(pt5161l_acpi_match),
+		.of_match_table = pt5161l_of_match,
+		.acpi_match_table = pt5161l_acpi_match,
 	},
 	.probe = pt5161l_probe,
 	.id_table = pt5161l_id,

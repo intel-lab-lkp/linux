@@ -200,7 +200,7 @@ static const struct i2c_device_id tda38640_id[] = {
 };
 MODULE_DEVICE_TABLE(i2c, tda38640_id);
 
-static const struct of_device_id __maybe_unused tda38640_of_match[] = {
+static const struct of_device_id tda38640_of_match[] = {
 	{ .compatible = "infineon,tda38640"},
 	{ },
 };
@@ -210,7 +210,7 @@ MODULE_DEVICE_TABLE(of, tda38640_of_match);
 static struct i2c_driver tda38640_driver = {
 	.driver = {
 		.name = "tda38640",
-		.of_match_table = of_match_ptr(tda38640_of_match),
+		.of_match_table = tda38640_of_match,
 	},
 	.probe = tda38640_probe,
 	.id_table = tda38640_id,

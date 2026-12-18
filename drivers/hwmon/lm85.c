@@ -1636,7 +1636,7 @@ static const struct i2c_device_id lm85_id[] = {
 };
 MODULE_DEVICE_TABLE(i2c, lm85_id);
 
-static const struct of_device_id __maybe_unused lm85_of_match[] = {
+static const struct of_device_id lm85_of_match[] = {
 	{
 		.compatible = "adi,adm1027",
 		.data = (void *)adm1027
@@ -1693,7 +1693,7 @@ static struct i2c_driver lm85_driver = {
 	.class		= I2C_CLASS_HWMON,
 	.driver = {
 		.name   = "lm85",
-		.of_match_table = of_match_ptr(lm85_of_match),
+		.of_match_table = lm85_of_match,
 	},
 	.probe		= lm85_probe,
 	.id_table	= lm85_id,

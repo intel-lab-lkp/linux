@@ -118,7 +118,7 @@ static const struct i2c_device_id mpq8785_id[] = {
 };
 MODULE_DEVICE_TABLE(i2c, mpq8785_id);
 
-static const struct of_device_id __maybe_unused mpq8785_of_match[] = {
+static const struct of_device_id mpq8785_of_match[] = {
 	{ .compatible = "mps,mpm3695", .data = (void *)mpm3695 },
 	{ .compatible = "mps,mpm3695-25", .data = (void *)mpm3695_25 },
 	{ .compatible = "mps,mpm82504", .data = (void *)mpm82504 },
@@ -179,7 +179,7 @@ static int mpq8785_probe(struct i2c_client *client)
 static struct i2c_driver mpq8785_driver = {
 	.driver = {
 		   .name = "mpq8785",
-		   .of_match_table = of_match_ptr(mpq8785_of_match),
+		   .of_match_table = mpq8785_of_match,
 	},
 	.probe = mpq8785_probe,
 	.id_table = mpq8785_id,

@@ -542,7 +542,7 @@ static const struct i2c_device_id max6621_id[] = {
 };
 MODULE_DEVICE_TABLE(i2c, max6621_id);
 
-static const struct of_device_id __maybe_unused max6621_of_match[] = {
+static const struct of_device_id max6621_of_match[] = {
 	{ .compatible = "maxim,max6621" },
 	{ }
 };
@@ -551,7 +551,7 @@ MODULE_DEVICE_TABLE(of, max6621_of_match);
 static struct i2c_driver max6621_driver = {
 	.driver = {
 		.name = MAX6621_DRV_NAME,
-		.of_match_table = of_match_ptr(max6621_of_match),
+		.of_match_table = max6621_of_match,
 	},
 	.probe		= max6621_probe,
 	.id_table	= max6621_id,

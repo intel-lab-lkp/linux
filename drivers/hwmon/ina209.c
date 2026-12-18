@@ -582,7 +582,7 @@ static const struct i2c_device_id ina209_id[] = {
 };
 MODULE_DEVICE_TABLE(i2c, ina209_id);
 
-static const struct of_device_id __maybe_unused ina209_of_match[] = {
+static const struct of_device_id ina209_of_match[] = {
 	{ .compatible = "ti,ina209" },
 	{ },
 };
@@ -592,7 +592,7 @@ MODULE_DEVICE_TABLE(of, ina209_of_match);
 static struct i2c_driver ina209_driver = {
 	.driver = {
 		.name	= "ina209",
-		.of_match_table = of_match_ptr(ina209_of_match),
+		.of_match_table = ina209_of_match,
 	},
 	.probe		= ina209_probe,
 	.remove		= ina209_remove,

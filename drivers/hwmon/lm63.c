@@ -1563,7 +1563,7 @@ static const struct i2c_device_id lm63_id[] = {
 };
 MODULE_DEVICE_TABLE(i2c, lm63_id);
 
-static const struct of_device_id __maybe_unused lm63_of_match[] = {
+static const struct of_device_id lm63_of_match[] = {
 	{
 		.compatible = "national,lm63",
 		.data = (void *)lm63
@@ -1588,7 +1588,7 @@ static struct i2c_driver lm63_driver = {
 	.class		= I2C_CLASS_HWMON,
 	.driver = {
 		.name	= "lm63",
-		.of_match_table = of_match_ptr(lm63_of_match),
+		.of_match_table = lm63_of_match,
 	},
 	.probe		= lm63_probe,
 	.id_table	= lm63_id,

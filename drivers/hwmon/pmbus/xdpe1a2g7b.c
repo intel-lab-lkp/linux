@@ -106,7 +106,7 @@ static const struct i2c_device_id xdpe1a2g7b_id[] = {
 
 MODULE_DEVICE_TABLE(i2c, xdpe1a2g7b_id);
 
-static const struct of_device_id __maybe_unused xdpe1a2g7b_of_match[] = {
+static const struct of_device_id xdpe1a2g7b_of_match[] = {
 	{ .compatible = "infineon,xdpe1a2g5b" },
 	{ .compatible = "infineon,xdpe1a2g7b" },
 	{ .compatible = "infineon,xdpe1a2g7c" },
@@ -118,7 +118,7 @@ MODULE_DEVICE_TABLE(of, xdpe1a2g7b_of_match);
 static struct i2c_driver xdpe1a2g7b_driver = {
 	.driver = {
 		.name = "xdpe1a2g7b",
-		.of_match_table = of_match_ptr(xdpe1a2g7b_of_match),
+		.of_match_table = xdpe1a2g7b_of_match,
 	},
 	.probe = xdpe1a2g7b_probe,
 	.id_table = xdpe1a2g7b_id,

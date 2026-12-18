@@ -48,7 +48,7 @@ static const struct i2c_device_id ir36021_id[] = {
 };
 MODULE_DEVICE_TABLE(i2c, ir36021_id);
 
-static const struct of_device_id __maybe_unused ir36021_of_id[] = {
+static const struct of_device_id ir36021_of_id[] = {
 	{ .compatible = "infineon,ir36021" },
 	{},
 };
@@ -57,7 +57,7 @@ MODULE_DEVICE_TABLE(of, ir36021_of_id);
 static struct i2c_driver ir36021_driver = {
 	.driver = {
 		.name = "ir36021",
-		.of_match_table = of_match_ptr(ir36021_of_id),
+		.of_match_table = ir36021_of_id,
 	},
 	.probe = ir36021_probe,
 	.id_table = ir36021_id,

@@ -185,7 +185,7 @@ static int dps920ab_probe(struct i2c_client *client)
 	return 0;
 }
 
-static const struct of_device_id __maybe_unused dps920ab_of_match[] = {
+static const struct of_device_id dps920ab_of_match[] = {
 	{ .compatible = "delta,dps920ab", },
 	{}
 };
@@ -201,7 +201,7 @@ MODULE_DEVICE_TABLE(i2c, dps920ab_device_id);
 static struct i2c_driver dps920ab_driver = {
 	.driver = {
 		   .name = "dps920ab",
-		   .of_match_table = of_match_ptr(dps920ab_of_match),
+		   .of_match_table = dps920ab_of_match,
 	},
 	.probe = dps920ab_probe,
 	.id_table = dps920ab_device_id,

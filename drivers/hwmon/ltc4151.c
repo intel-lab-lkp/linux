@@ -195,7 +195,7 @@ static const struct i2c_device_id ltc4151_id[] = {
 };
 MODULE_DEVICE_TABLE(i2c, ltc4151_id);
 
-static const struct of_device_id __maybe_unused ltc4151_match[] = {
+static const struct of_device_id ltc4151_match[] = {
 	{ .compatible = "lltc,ltc4151" },
 	{},
 };
@@ -205,7 +205,7 @@ MODULE_DEVICE_TABLE(of, ltc4151_match);
 static struct i2c_driver ltc4151_driver = {
 	.driver = {
 		.name	= "ltc4151",
-		.of_match_table = of_match_ptr(ltc4151_match),
+		.of_match_table = ltc4151_match,
 	},
 	.probe		= ltc4151_probe,
 	.id_table	= ltc4151_id,

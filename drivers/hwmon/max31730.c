@@ -350,7 +350,7 @@ static const struct i2c_device_id max31730_ids[] = {
 };
 MODULE_DEVICE_TABLE(i2c, max31730_ids);
 
-static const struct of_device_id __maybe_unused max31730_of_match[] = {
+static const struct of_device_id max31730_of_match[] = {
 	{
 		.compatible = "maxim,max31730",
 	},
@@ -423,7 +423,7 @@ static struct i2c_driver max31730_driver = {
 	.class		= I2C_CLASS_HWMON,
 	.driver = {
 		.name	= "max31730",
-		.of_match_table = of_match_ptr(max31730_of_match),
+		.of_match_table = max31730_of_match,
 		.pm	= pm_sleep_ptr(&max31730_pm_ops),
 	},
 	.probe		= max31730_probe,

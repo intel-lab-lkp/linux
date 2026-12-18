@@ -108,7 +108,7 @@ static const struct i2c_device_id ahe50dc_fan_id[] = {
 };
 MODULE_DEVICE_TABLE(i2c, ahe50dc_fan_id);
 
-static const struct of_device_id __maybe_unused ahe50dc_fan_of_match[] = {
+static const struct of_device_id ahe50dc_fan_of_match[] = {
 	{ .compatible = "delta,ahe50dc-fan" },
 	{ }
 };
@@ -117,7 +117,7 @@ MODULE_DEVICE_TABLE(of, ahe50dc_fan_of_match);
 static struct i2c_driver ahe50dc_fan_driver = {
 	.driver = {
 		   .name = "ahe50dc_fan",
-		   .of_match_table = of_match_ptr(ahe50dc_fan_of_match),
+		   .of_match_table = ahe50dc_fan_of_match,
 	},
 	.probe = ahe50dc_fan_probe,
 	.id_table = ahe50dc_fan_id,

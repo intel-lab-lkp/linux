@@ -364,7 +364,7 @@ static const struct i2c_device_id mpq8646_id[] = {
 };
 MODULE_DEVICE_TABLE(i2c, mpq8646_id);
 
-static const struct of_device_id __maybe_unused mpq8646_of_match[] = {
+static const struct of_device_id mpq8646_of_match[] = {
 	{ .compatible = "mps,mpq8646" },
 	{}
 };
@@ -959,7 +959,7 @@ static void mpq8646_remove(struct i2c_client *client)
 static struct i2c_driver mpq8646_driver = {
 	.driver = {
 		   .name = "mpq8646",
-		   .of_match_table = of_match_ptr(mpq8646_of_match),
+		   .of_match_table = mpq8646_of_match,
 	},
 	.probe = mpq8646_probe,
 	.remove = mpq8646_remove,

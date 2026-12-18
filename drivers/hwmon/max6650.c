@@ -125,7 +125,7 @@ static const u8 tach_reg[] = {
 	MAX6650_REG_TACH3,
 };
 
-static const struct of_device_id __maybe_unused max6650_dt_match[] = {
+static const struct of_device_id max6650_dt_match[] = {
 	{
 		.compatible = "maxim,max6650",
 		.data = (void *)1
@@ -817,7 +817,7 @@ MODULE_DEVICE_TABLE(i2c, max6650_id);
 static struct i2c_driver max6650_driver = {
 	.driver = {
 		.name	= "max6650",
-		.of_match_table = of_match_ptr(max6650_dt_match),
+		.of_match_table = max6650_dt_match,
 	},
 	.probe		= max6650_probe,
 	.id_table	= max6650_id,

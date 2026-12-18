@@ -441,7 +441,7 @@ static int mp2856_probe(struct i2c_client *client)
 	return pmbus_do_probe(client, info);
 }
 
-static const struct of_device_id __maybe_unused mp2856_of_match[] = {
+static const struct of_device_id mp2856_of_match[] = {
 	{.compatible = "mps,mp2856", .data = (void *)mp2856},
 	{.compatible = "mps,mp2857", .data = (void *)mp2857},
 	{}

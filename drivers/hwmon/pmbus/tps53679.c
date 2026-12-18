@@ -433,7 +433,7 @@ static const struct i2c_device_id tps53679_id[] = {
 
 MODULE_DEVICE_TABLE(i2c, tps53679_id);
 
-static const struct of_device_id __maybe_unused tps53679_of_match[] = {
+static const struct of_device_id tps53679_of_match[] = {
 	{.compatible = "ti,tps53622", .data = (void *)tps53622},
 	{.compatible = "ti,tps53647", .data = (void *)tps53647},
 	{.compatible = "ti,tps53659", .data = (void *)tps53659},
@@ -451,7 +451,7 @@ MODULE_DEVICE_TABLE(of, tps53679_of_match);
 static struct i2c_driver tps53679_driver = {
 	.driver = {
 		.name = "tps53679",
-		.of_match_table = of_match_ptr(tps53679_of_match),
+		.of_match_table = tps53679_of_match,
 	},
 	.probe = tps53679_probe,
 	.id_table = tps53679_id,

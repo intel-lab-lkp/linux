@@ -726,7 +726,7 @@ static const struct i2c_device_id tsc1641_id[] = {
 };
 MODULE_DEVICE_TABLE(i2c, tsc1641_id);
 
-static const struct of_device_id __maybe_unused tsc1641_of_match[] = {
+static const struct of_device_id tsc1641_of_match[] = {
 	{ .compatible = "st,tsc1641" },
 	{ },
 };
@@ -735,7 +735,7 @@ MODULE_DEVICE_TABLE(of, tsc1641_of_match);
 static struct i2c_driver tsc1641_driver = {
 	.driver = {
 		.name = "tsc1641",
-		.of_match_table = of_match_ptr(tsc1641_of_match),
+		.of_match_table = tsc1641_of_match,
 	},
 	.probe = tsc1641_probe,
 	.id_table = tsc1641_id,

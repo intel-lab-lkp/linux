@@ -99,7 +99,7 @@ static const struct i2c_device_id lt3074_id[] = {
 };
 MODULE_DEVICE_TABLE(i2c, lt3074_id);
 
-static const struct of_device_id __maybe_unused lt3074_of_match[] = {
+static const struct of_device_id lt3074_of_match[] = {
 	{ .compatible = "adi,lt3074" },
 	{}
 };
@@ -108,7 +108,7 @@ MODULE_DEVICE_TABLE(of, lt3074_of_match);
 static struct i2c_driver lt3074_driver = {
 	.driver = {
 		.name = "lt3074",
-		.of_match_table = of_match_ptr(lt3074_of_match),
+		.of_match_table = lt3074_of_match,
 	},
 	.probe = lt3074_probe,
 	.id_table = lt3074_id,

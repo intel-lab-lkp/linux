@@ -578,7 +578,7 @@ static const struct i2c_device_id max6697_id[] = {
 };
 MODULE_DEVICE_TABLE(i2c, max6697_id);
 
-static const struct of_device_id __maybe_unused max6697_of_match[] = {
+static const struct of_device_id max6697_of_match[] = {
 	{
 		.compatible = "maxim,max6581",
 		.data = (void *)max6581
@@ -626,7 +626,7 @@ MODULE_DEVICE_TABLE(of, max6697_of_match);
 static struct i2c_driver max6697_driver = {
 	.driver = {
 		.name	= "max6697",
-		.of_match_table = of_match_ptr(max6697_of_match),
+		.of_match_table = max6697_of_match,
 	},
 	.probe = max6697_probe,
 	.id_table = max6697_id,

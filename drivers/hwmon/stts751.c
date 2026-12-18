@@ -76,7 +76,7 @@ static const struct i2c_device_id stts751_id[] = {
 	{ }
 };
 
-static const struct of_device_id __maybe_unused stts751_of_match[] = {
+static const struct of_device_id stts751_of_match[] = {
 	{ .compatible = "st,stts751" },
 	{ },
 };
@@ -820,7 +820,7 @@ static struct i2c_driver stts751_driver = {
 	.class		= I2C_CLASS_HWMON,
 	.driver = {
 		.name	= DEVNAME,
-		.of_match_table = of_match_ptr(stts751_of_match),
+		.of_match_table = stts751_of_match,
 	},
 	.probe		= stts751_probe,
 	.id_table	= stts751_id,

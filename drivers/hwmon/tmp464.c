@@ -72,7 +72,7 @@ static const struct i2c_device_id tmp464_id[] = {
 };
 MODULE_DEVICE_TABLE(i2c, tmp464_id);
 
-static const struct of_device_id __maybe_unused tmp464_of_match[] = {
+static const struct of_device_id tmp464_of_match[] = {
 	{
 		.compatible = "ti,tmp464",
 		.data = (void *)TMP464_NUM_CHANNELS
@@ -680,7 +680,7 @@ static struct i2c_driver tmp464_driver = {
 	.class = I2C_CLASS_HWMON,
 	.driver = {
 		.name	= "tmp464",
-		.of_match_table = of_match_ptr(tmp464_of_match),
+		.of_match_table = tmp464_of_match,
 	},
 	.probe = tmp464_probe,
 	.id_table = tmp464_id,

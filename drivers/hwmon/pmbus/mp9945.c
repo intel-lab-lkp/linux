@@ -222,7 +222,7 @@ static const struct i2c_device_id mp9945_id[] = {
 };
 MODULE_DEVICE_TABLE(i2c, mp9945_id);
 
-static const struct of_device_id __maybe_unused mp9945_of_match[] = {
+static const struct of_device_id mp9945_of_match[] = {
 	{.compatible = "mps,mp9945"},
 	{.compatible = "mps,mp9946"},
 	{}
@@ -232,7 +232,7 @@ MODULE_DEVICE_TABLE(of, mp9945_of_match);
 static struct i2c_driver mp9945_driver = {
 	.driver = {
 		.name = "mp9945",
-		.of_match_table = of_match_ptr(mp9945_of_match),
+		.of_match_table = mp9945_of_match,
 	},
 	.probe = mp9945_probe,
 	.id_table = mp9945_id,

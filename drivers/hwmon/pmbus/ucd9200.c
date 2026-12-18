@@ -34,7 +34,7 @@ static const struct i2c_device_id ucd9200_id[] = {
 };
 MODULE_DEVICE_TABLE(i2c, ucd9200_id);
 
-static const struct of_device_id __maybe_unused ucd9200_of_match[] = {
+static const struct of_device_id ucd9200_of_match[] = {
 	{
 		.compatible = "ti,cd9200",
 		.data = (void *)ucd9200
@@ -197,7 +197,7 @@ static int ucd9200_probe(struct i2c_client *client)
 static struct i2c_driver ucd9200_driver = {
 	.driver = {
 		.name = "ucd9200",
-		.of_match_table = of_match_ptr(ucd9200_of_match),
+		.of_match_table = ucd9200_of_match,
 	},
 	.probe = ucd9200_probe,
 	.id_table = ucd9200_id,

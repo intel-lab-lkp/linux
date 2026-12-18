@@ -40,7 +40,7 @@ static const struct i2c_device_id w83773_id[] = {
 
 MODULE_DEVICE_TABLE(i2c, w83773_id);
 
-static const struct of_device_id __maybe_unused w83773_of_match[] = {
+static const struct of_device_id w83773_of_match[] = {
 	{
 		.compatible = "nuvoton,w83773g"
 	},
@@ -292,7 +292,7 @@ static int w83773_probe(struct i2c_client *client)
 static struct i2c_driver w83773_driver = {
 	.driver = {
 		.name	= "w83773g",
-		.of_match_table = of_match_ptr(w83773_of_match),
+		.of_match_table = w83773_of_match,
 	},
 	.probe = w83773_probe,
 	.id_table = w83773_id,

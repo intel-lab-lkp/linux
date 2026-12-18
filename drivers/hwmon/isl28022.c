@@ -480,7 +480,7 @@ static const struct i2c_device_id isl28022_ids[] = {
 };
 MODULE_DEVICE_TABLE(i2c, isl28022_ids);
 
-static const struct of_device_id __maybe_unused isl28022_of_match[] = {
+static const struct of_device_id isl28022_of_match[] = {
 	{ .compatible = "renesas,isl28022"},
 	{ /* LIST END */ }
 };

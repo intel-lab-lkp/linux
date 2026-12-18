@@ -44,7 +44,7 @@ static int mp5023_probe(struct i2c_client *client)
 	return pmbus_do_probe(client, &mp5023_info);
 }
 
-static const struct of_device_id __maybe_unused mp5023_of_match[] = {
+static const struct of_device_id mp5023_of_match[] = {
 	{ .compatible = "mps,mp5023", },
 	{}
 };
@@ -54,7 +54,7 @@ MODULE_DEVICE_TABLE(of, mp5023_of_match);
 static struct i2c_driver mp5023_driver = {
 	.driver = {
 		   .name = "mp5023",
-		   .of_match_table = of_match_ptr(mp5023_of_match),
+		   .of_match_table = mp5023_of_match,
 	},
 	.probe = mp5023_probe,
 };

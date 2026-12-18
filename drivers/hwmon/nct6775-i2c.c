@@ -74,7 +74,7 @@ static int nct6775_i2c_write(void *ctx, unsigned int reg, unsigned int value)
 	return 0;
 }
 
-static const struct of_device_id __maybe_unused nct6775_i2c_of_match[] = {
+static const struct of_device_id nct6775_i2c_of_match[] = {
 	{ .compatible = "nuvoton,nct6106", .data = (void *)nct6106, },
 	{ .compatible = "nuvoton,nct6116", .data = (void *)nct6116, },
 	{ .compatible = "nuvoton,nct6775", .data = (void *)nct6775, },
@@ -173,7 +173,7 @@ static struct i2c_driver nct6775_i2c_driver = {
 	.class = I2C_CLASS_HWMON,
 	.driver = {
 		.name = "nct6775-i2c",
-		.of_match_table = of_match_ptr(nct6775_i2c_of_match),
+		.of_match_table = nct6775_i2c_of_match,
 	},
 	.probe = nct6775_i2c_probe,
 	.id_table = nct6775_i2c_id,

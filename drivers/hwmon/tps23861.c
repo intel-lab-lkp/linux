@@ -548,7 +548,7 @@ static int tps23861_probe(struct i2c_client *client)
 	return 0;
 }
 
-static const struct of_device_id __maybe_unused tps23861_of_match[] = {
+static const struct of_device_id tps23861_of_match[] = {
 	{ .compatible = "ti,tps23861", },
 	{ },
 };
@@ -558,7 +558,7 @@ static struct i2c_driver tps23861_driver = {
 	.probe			= tps23861_probe,
 	.driver = {
 		.name		= "tps23861",
-		.of_match_table	= of_match_ptr(tps23861_of_match),
+		.of_match_table	= tps23861_of_match,
 	},
 };
 module_i2c_driver(tps23861_driver);

@@ -226,7 +226,7 @@ static const struct i2c_device_id mpq82d00_id[] = {
 };
 MODULE_DEVICE_TABLE(i2c, mpq82d00_id);
 
-static const struct of_device_id __maybe_unused mpq82d00_of_match[] = {
+static const struct of_device_id mpq82d00_of_match[] = {
 	{.compatible = "mps,mpq82d00"},
 	{}
 };

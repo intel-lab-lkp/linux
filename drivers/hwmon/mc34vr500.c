@@ -240,7 +240,7 @@ static const struct i2c_device_id mc34vr500_id[] = {
 };
 MODULE_DEVICE_TABLE(i2c, mc34vr500_id);
 
-static const struct of_device_id __maybe_unused mc34vr500_of_match[] = {
+static const struct of_device_id mc34vr500_of_match[] = {
 	{ .compatible = "nxp,mc34vr500" },
 	{ },
 };
@@ -248,9 +248,9 @@ MODULE_DEVICE_TABLE(of, mc34vr500_of_match);
 
 static struct i2c_driver mc34vr500_driver = {
 	.driver = {
-		   .name = "mc34vr500",
-		   .of_match_table = of_match_ptr(mc34vr500_of_match),
-		    },
+		.name = "mc34vr500",
+		.of_match_table = mc34vr500_of_match,
+	},
 	.probe = mc34vr500_probe,
 	.id_table = mc34vr500_id,
 };
