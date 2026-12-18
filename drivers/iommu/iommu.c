@@ -4223,6 +4223,25 @@ void pci_dev_reset_iommu_done(struct pci_dev *pdev)
 EXPORT_SYMBOL_GPL(pci_dev_reset_iommu_done);
 
 #if IS_ENABLED(CONFIG_IRQ_MSI_IOMMU)
+static bool iommu_is_hw_msi_addr(struct device *dev, phys_addr_t msi_addr)
+{
+	struct iommu_resv_region *region;
+	LIST_HEAD(resv_regions);
+	bool found = false;
+
+	iommu_get_resv_regions(dev, &resv_regions);
+	list_for_each_entry(region, &resv_regions, list) {
+		if (region->type == IOMMU_RESV_MSI &&
+		    msi_addr >= region->start &&
+		    msi_addr - region->start < region->length) {
+			found = true;
+			break;
+		}
+	}
+	iommu_put_resv_regions(dev, &resv_regions);
+	return found;
+}
+
 /**
  * iommu_dma_prepare_msi() - Map the MSI page in the IOMMU domain
  * @desc: MSI descriptor, will store the MSI page
@@ -4257,6 +4276,12 @@ int iommu_dma_prepare_msi(struct msi_desc *desc, phys_addr_t msi_addr)
 			break;
 		case IOMMU_COOKIE_IOMMUFD:
 			ret = iommufd_sw_msi(group->domain, desc, msi_addr);
+			break;
+		case IOMMU_COOKIE_NONE:
+		case IOMMU_COOKIE_FAULT_HANDLER:
+			if (group->domain->type != IOMMU_DOMAIN_UNMANAGED ||
+			    !iommu_is_hw_msi_addr(dev, msi_addr))
+				ret = -EOPNOTSUPP;
 			break;
 		default:
 			ret = -EOPNOTSUPP;
