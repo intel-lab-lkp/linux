@@ -360,7 +360,7 @@ __naked void arena_ptr(void)
  */
 SEC("socket")
 __success
-__xlated("probe r0 = atomic_cmpxchg((u32 *)(r1 +0), r0, r2)")
+__xlated(": r0 = atomic_cmpxchg((u32 *)(r1 +0), r0, r2)")
 __xlated("w0 = w0")
 __naked void zext_arena_cmpxchg32(void)
 {
@@ -377,6 +377,27 @@ __naked void zext_arena_cmpxchg32(void)
 	: __imm_addr(arena),
 	  __imm_insn(cmpxchg32,
 		     BPF_ATOMIC_OP(BPF_W, BPF_CMPXCHG, BPF_REG_1, BPF_REG_2, 0))
+	: __clobber_all);
+}
+
+/* Arena atomic fetch-add should be dumped as a regular atomic. */
+SEC("socket")
+__success
+__xlated(": r2 = atomic_fetch_add((u32 *)(r1 +0), r2)")
+__naked void arena_atomic_fetch_add32(void)
+{
+	asm volatile ("					\
+	r9 = %[arena] ll;	/* associate the arena with the program */ \
+	r1 = 0;						\
+	r1 = addr_space_cast(r1, 0, 1);			\
+	r2 = 1;						\
+	.8byte %[fetch_add32];				\
+	r0 = r2;					\
+	exit;						\
+"	:
+	: __imm_addr(arena),
+	  __imm_insn(fetch_add32,
+		     BPF_ATOMIC_OP(BPF_W, BPF_ADD | BPF_FETCH, BPF_REG_1, BPF_REG_2, 0))
 	: __clobber_all);
 }
 
