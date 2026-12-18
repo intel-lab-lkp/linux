@@ -147,20 +147,39 @@ static const struct drm_driver rzg2l_du_driver = {
 
 static int rzg2l_du_pm_suspend(struct device *dev)
 {
-	struct rzg2l_du_device *rcdu = dev_get_drvdata(dev);
-
-	return drm_mode_config_helper_suspend(rcdu->ddev);
+	return drm_mode_config_helper_suspend(dev_get_drvdata(dev));
 }
 
 static int rzg2l_du_pm_resume(struct device *dev)
 {
-	struct rzg2l_du_device *rcdu = dev_get_drvdata(dev);
-
-	return drm_mode_config_helper_resume(rcdu->ddev);
+	return drm_mode_config_helper_resume(dev_get_drvdata(dev));
 }
 
 static DEFINE_SIMPLE_DEV_PM_OPS(rzg2l_du_pm_ops,
 				rzg2l_du_pm_suspend, rzg2l_du_pm_resume);
+
+/* -----------------------------------------------------------------------------
+ * DU instance
+ */
+
+static int rzg2l_du_instance_init(struct device *dev, struct drm_device *ddev)
+{
+	struct rzg2l_du_device *rcdu;
+
+	rcdu = drmm_kzalloc(ddev, sizeof(*rcdu), GFP_KERNEL);
+	if (!rcdu)
+		return -ENOMEM;
+
+	rcdu->dev = dev;
+	rcdu->info = of_device_get_match_data(dev);
+	rcdu->ddev = ddev;
+
+	rcdu->mmio = devm_platform_ioremap_resource(to_platform_device(dev), 0);
+	if (IS_ERR(rcdu->mmio))
+		return PTR_ERR(rcdu->mmio);
+
+	return rzg2l_du_modeset_init_du(rcdu);
+}
 
 /* -----------------------------------------------------------------------------
  * Platform driver
@@ -172,8 +191,7 @@ struct rzg2l_du_drm {
 
 static void rzg2l_du_remove(struct platform_device *pdev)
 {
-	struct rzg2l_du_device *rcdu = platform_get_drvdata(pdev);
-	struct drm_device *ddev = rcdu->ddev;
+	struct drm_device *ddev = platform_get_drvdata(pdev);
 
 	drm_dev_unregister(ddev);
 	drm_atomic_helper_shutdown(ddev);
@@ -183,51 +201,32 @@ static void rzg2l_du_remove(struct platform_device *pdev)
 
 static void rzg2l_du_shutdown(struct platform_device *pdev)
 {
-	struct rzg2l_du_device *rcdu = platform_get_drvdata(pdev);
-
-	drm_atomic_helper_shutdown(rcdu->ddev);
+	drm_atomic_helper_shutdown(platform_get_drvdata(pdev));
 }
 
 static int rzg2l_du_probe(struct platform_device *pdev)
 {
-	struct rzg2l_du_device *rcdu;
 	struct rzg2l_du_drm *rzgdrm;
 	int ret;
 
 	if (drm_firmware_drivers_only())
 		return -ENODEV;
 
-	/* Allocate and initialize the RZ/G2L device structure. */
+	ret = dma_coerce_mask_and_coherent(&pdev->dev, DMA_BIT_MASK(32));
+	if (ret)
+		return ret;
+
 	rzgdrm = devm_drm_dev_alloc(&pdev->dev, &rzg2l_du_driver,
 				    struct rzg2l_du_drm, ddev);
 	if (IS_ERR(rzgdrm))
 		return PTR_ERR(rzgdrm);
-
-	rcdu = drmm_kzalloc(&rzgdrm->ddev, sizeof(*rcdu), GFP_KERNEL);
-	if (!rcdu)
-		return -ENOMEM;
-
-	rcdu->dev = &pdev->dev;
-	rcdu->info = of_device_get_match_data(rcdu->dev);
-	rcdu->ddev = &rzgdrm->ddev;
-
-	platform_set_drvdata(pdev, rcdu);
-
-	/* I/O resources */
-	rcdu->mmio = devm_platform_ioremap_resource(pdev, 0);
-	if (IS_ERR(rcdu->mmio))
-		return PTR_ERR(rcdu->mmio);
-
-	ret = dma_coerce_mask_and_coherent(&pdev->dev, DMA_BIT_MASK(32));
-	if (ret)
-		return ret;
 
 	/* DRM/KMS objects */
 	ret = rzg2l_du_modeset_init_drm(&rzgdrm->ddev);
 	if (ret < 0)
 		goto error;
 
-	ret = rzg2l_du_modeset_init_du(rcdu);
+	ret = rzg2l_du_instance_init(&pdev->dev, &rzgdrm->ddev);
 	if (ret < 0)
 		goto error;
 
@@ -242,6 +241,8 @@ static int rzg2l_du_probe(struct platform_device *pdev)
 	ret = drm_dev_register(&rzgdrm->ddev, 0);
 	if (ret)
 		goto error_fini;
+
+	platform_set_drvdata(pdev, &rzgdrm->ddev);
 
 	drm_info(&rzgdrm->ddev, "Device %s probed\n", dev_name(&pdev->dev));
 
