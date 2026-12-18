@@ -1692,6 +1692,12 @@ static int fastrpc_init_create_process(struct fastrpc_user *fl,
 		goto err;
 	}
 
+	/*
+	 * FASTRPC_MODE_PRIVILEGED must be set by the kernel, not by the
+	 * caller. The driver has no policy to grant it, so always clear it.
+	 */
+	init.attrs &= ~FASTRPC_MODE_PRIVILEGED;
+
 	if (init.attrs & FASTRPC_MODE_UNSIGNED_MODULE)
 		unsigned_module = true;
 
