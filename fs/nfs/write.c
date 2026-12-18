@@ -318,13 +318,21 @@ static s64 nfs_write_inflight(struct nfs_client *clp)
  * Charge the WRITE's byte count to the client it is sent to: the pNFS
  * data server if there is one, otherwise the MDS. O_DIRECT writes are
  * not charged, and neither is a header that has been charged already.
+ *
+ * If the header came from a descriptor that asked for congestion
+ * feedback (pg_throttle) and the target client is congested, record the
+ * client in the descriptor, unless an earlier WRITE already did. The
+ * descriptor's slot is only touched here, synchronously during
+ * submission, while the descriptor is known to be alive.
  */
 void nfs_write_congestion_charge(struct nfs_pgio_header *hdr)
 {
+	struct nfs_client **feedback = hdr->wcong_feedback;
 	struct nfs_write_congestion *wcong;
 	struct nfs_client *clp;
 	s64 inflight, limit;
 
+	hdr->wcong_feedback = NULL;
 	if (!(hdr->rw_mode & FMODE_WRITE) || hdr->dreq || hdr->wcong_clp ||
 	    !hdr->args.count)
 		return;
@@ -340,6 +348,166 @@ void nfs_write_congestion_charge(struct nfs_pgio_header *hdr)
 	if (inflight > limit &&
 	    !test_and_set_bit(NFS_WCONG_CONGESTED, &wcong->flags))
 		trace_nfs_write_congestion_on(clp, inflight, limit);
+
+	if (feedback && !*feedback && nfs_write_congested(clp)) {
+		refcount_inc(&clp->cl_count);
+		*feedback = clp;
+	}
+}
+
+/* Drop the descriptor's reference to a congested client, if any */
+static void nfs_pageio_clear_congested(struct nfs_pageio_descriptor *pgio)
+{
+	struct nfs_client *clp = pgio->pg_congested_clp;
+
+	if (clp) {
+		pgio->pg_congested_clp = NULL;
+		nfs_put_client(clp);
+	}
+}
+
+/*
+ * A WRITE from @pgio went to a congested client, but the writer won't
+ * wait for it: report why, and drop the reference to the client.
+ */
+static void nfs_pageio_skip_congested(struct nfs_pageio_descriptor *pgio,
+				      const struct writeback_control *wbc,
+				      enum nfs_wcong_skip_reason reason)
+{
+	struct nfs_client *clp = pgio->pg_congested_clp;
+
+	if (!clp)
+		return;
+	trace_nfs_write_congestion_skip(clp, pgio->pg_inode, wbc,
+					nfs_write_inflight(clp), reason);
+	nfs_pageio_clear_congested(pgio);
+}
+
+/* The longest that integrity writeback waits for congestion at a time */
+#define NFS_WCONG_INTEGRITY_WAIT	HZ
+
+/*
+ * How long a writer waits for congestion to clear before it sends its
+ * next WRITE anyway. Mounts that share a client share its congestion,
+ * so the WRITEs that keep it congested may not be the writer's own:
+ *
+ * - A soft mount can share a client with a hard mount of the same
+ *   server, whose WRITEs to a server that stopped responding are retried
+ *   forever. Wait no longer than one of the soft mount's own requests
+ *   would take to time out, so that its next WRITE times out and the
+ *   writer sees the error.
+ * - Integrity writeback sends its last WRITE without waiting (see
+ *   nfs_writepages_wait_last()), so enough fsync() callers of small files
+ *   can keep a client congested while a writer of a large one waits for
+ *   it to clear. Send another WRITE at least once a second.
+ */
+static long nfs_write_congestion_timeout(struct inode *inode,
+					 const struct writeback_control *wbc)
+{
+	struct nfs_server *server = NFS_SERVER(inode);
+	const struct rpc_timeout *to = server->client->cl_timeout;
+	long timeout = MAX_SCHEDULE_TIMEOUT;
+
+	if (server->flags & (NFS_MOUNT_SOFT | NFS_MOUNT_SOFTERR))
+		timeout = min_t(unsigned long, to->to_initval *
+				(to->to_retries + 1), MAX_SCHEDULE_TIMEOUT);
+	if (wbc->sync_mode == WB_SYNC_ALL)
+		timeout = min_t(long, timeout, NFS_WCONG_INTEGRITY_WAIT);
+	return timeout;
+}
+
+/*
+ * Wait for the congestion that a WRITE from @pgio ran into to clear, or
+ * for nfs_write_congestion_timeout().
+ *
+ * Return: 0, also if the wait timed out, or -ERESTARTSYS if it was
+ * interrupted by a fatal signal.
+ */
+static int nfs_pageio_wait_congested(struct nfs_pageio_descriptor *pgio,
+				     const struct writeback_control *wbc)
+{
+	struct nfs_client *clp = pgio->pg_congested_clp;
+	struct inode *inode = pgio->pg_inode;
+	ktime_t start = ktime_get();
+	long ret;
+
+	pgio->pg_congested_clp = NULL;
+	trace_nfs_write_congestion_wait(clp, inode, wbc,
+					nfs_write_inflight(clp),
+					nfs_congestion_off_thresh());
+	ret = wait_event_killable_timeout(clp->cl_wcong.wait,
+					  !nfs_write_congested(clp),
+					  nfs_write_congestion_timeout(inode, wbc));
+	if (ret > 0)
+		ret = 0;
+	else if (ret == 0)
+		ret = -ETIMEDOUT;
+	trace_nfs_write_congestion_wait_done(clp, inode, wbc,
+					     nfs_write_inflight(clp),
+					     start, ret);
+	nfs_put_client(clp);
+	return ret == -ETIMEDOUT ? 0 : ret;
+}
+
+/*
+ * A WRITE sent from @pgio went to a congested client. Send what the
+ * descriptor still holds first: those requests are locked and their
+ * folios are under writeback, so anyone waiting on them would otherwise
+ * also wait out the congestion. Then wait for the congestion to clear.
+ * Nothing is held across the wait.
+ *
+ * Return: 0; the error from sending, without waiting; or -ERESTARTSYS
+ * if the wait was interrupted by a fatal signal.
+ */
+static int nfs_writepages_throttle(struct nfs_pageio_descriptor *pgio,
+				   const struct writeback_control *wbc)
+{
+	pgio->pg_moreio = 1;
+	nfs_pageio_complete(pgio);
+
+	/*
+	 * Report a failure to send now. The next nfs_do_writepage() would
+	 * report it too, but this may have been the last folio.
+	 */
+	if (pgio->pg_error < 0) {
+		nfs_pageio_skip_congested(pgio, wbc,
+					  NFS_WCONG_SKIP_SEND_ERROR);
+		return pgio->pg_error;
+	}
+	return nfs_pageio_wait_congested(pgio, wbc);
+}
+
+/*
+ * The last WRITE of a pass, sent by the final nfs_pageio_complete(), may
+ * have gone to a congested client too. In background writeback, wait for
+ * that: otherwise a flusher working through small files, each sent in a
+ * single WRITE from there, would never wait. The same goes for @eager
+ * writeback: write() on a write=eager mount sends a write of up to wsize
+ * in this one WRITE, and doesn't wait for it. Other integrity writeback
+ * goes on to wait for its own WRITEs, so don't make it wait for other
+ * files' as well. Nor wait if the final send failed, just as
+ * nfs_writepages_throttle() doesn't, or after a fatal signal.
+ *
+ * Return: true if a fatal signal interrupted the wait.
+ */
+static bool nfs_writepages_wait_last(struct nfs_pageio_descriptor *pgio,
+				     const struct writeback_control *wbc,
+				     bool killed, bool eager)
+{
+	enum nfs_wcong_skip_reason reason;
+
+	if (!pgio->pg_congested_clp)
+		return false;
+	if (killed)
+		reason = NFS_WCONG_SKIP_SIGNAL;
+	else if (pgio->pg_error)
+		reason = NFS_WCONG_SKIP_SEND_ERROR;
+	else if (wbc->sync_mode != WB_SYNC_NONE && !eager)
+		reason = NFS_WCONG_SKIP_INTEGRITY;
+	else
+		return nfs_pageio_wait_congested(pgio, wbc) != 0;
+	nfs_pageio_skip_congested(pgio, wbc, reason);
+	return false;
 }
 
 /**
@@ -721,32 +889,21 @@ int nfs_writepages(struct address_space *mapping, struct writeback_control *wbc)
 	struct nfs_pageio_descriptor pgio;
 	struct nfs_io_completion *ioc = NULL;
 	unsigned int mntflags = NFS_SERVER(inode)->flags;
-	struct nfs_client *clp = NFS_SERVER(inode)->nfs_client;
+	/*
+	 * On a write=eager mount, writeback other than the flusher's and
+	 * sync(2)'s: that started by write(), and also by fsync() and close()
+	 */
+	bool eager = mntflags & NFS_MOUNT_WRITE_EAGER && !wbc->for_kupdate &&
+		     !wbc->for_background && !wbc->for_sync;
+	bool killed = false;
 	int priority = 0;
 	int err;
 
 	trace_nfs_writepages(inode, wbc->range_start, wbc->range_end - wbc->range_start);
 
-	/* Wait with writeback until write congestion eases */
-	if (wbc->sync_mode == WB_SYNC_NONE && nfs_write_congested(clp)) {
-		ktime_t start = ktime_get();
-
-		trace_nfs_write_congestion_wait(clp, inode, wbc,
-						nfs_write_inflight(clp),
-						nfs_congestion_off_thresh());
-		err = wait_event_killable(clp->cl_wcong.wait,
-					  !nfs_write_congested(clp));
-		trace_nfs_write_congestion_wait_done(clp, inode, wbc,
-						     nfs_write_inflight(clp),
-						     start, err);
-		if (err)
-			goto out_err;
-	}
-
 	nfs_inc_stats(inode, NFSIOS_VFSWRITEPAGES);
 
-	if (!(mntflags & NFS_MOUNT_WRITE_EAGER) || wbc->for_kupdate ||
-	    wbc->for_background || wbc->for_sync) {
+	if (!eager) {
 		ioc = nfs_io_completion_alloc(GFP_KERNEL);
 		if (ioc)
 			nfs_io_completion_init(ioc, nfs_io_completion_commit,
@@ -760,20 +917,45 @@ int nfs_writepages(struct address_space *mapping, struct writeback_control *wbc)
 		nfs_pageio_init_write(&pgio, inode, priority, false,
 				      &nfs_async_write_completion_ops);
 		pgio.pg_io_completion = ioc;
+		pgio.pg_throttle = 1;
 		while ((folio = writeback_iter(mapping, wbc, folio, &err))) {
 			err = nfs_do_writepage(folio, wbc, &pgio);
 			folio_unlock(folio);
+			if (!pgio.pg_congested_clp)
+				continue;
+			/*
+			 * Throttle before sending more. On a fatal signal,
+			 * stop waiting and let writeback_iter() see the
+			 * error so that it releases its folio batch.
+			 */
+			if (err || killed) {
+				nfs_pageio_skip_congested(&pgio, wbc, killed ?
+						NFS_WCONG_SKIP_SIGNAL :
+						NFS_WCONG_SKIP_WB_ERROR);
+				continue;
+			}
+			err = nfs_writepages_throttle(&pgio, wbc);
+			if (err == -ERESTARTSYS)
+				killed = true;
 		}
 		pgio.pg_error = 0;
 		nfs_pageio_complete(&pgio);
+		if (nfs_writepages_wait_last(&pgio, wbc, killed, eager))
+			killed = true;
 		if (err == -EAGAIN && mntflags & NFS_MOUNT_SOFTERR)
 			break;
-	} while (err < 0 && !nfs_error_is_fatal(err));
+	} while (err < 0 && !nfs_error_is_fatal(err) && !killed);
 	nfs_io_completion_put(ioc);
+
+	/*
+	 * In integrity writeback, writeback_iter() reports the first error
+	 * it saw, which may hide the signal.
+	 */
+	if (killed)
+		err = -ERESTARTSYS;
 
 	if (err > 0)
 		err = 0;
-out_err:
 	trace_nfs_writepages_done(inode, wbc->range_start, wbc->range_end - wbc->range_start, err);
 	return err;
 }

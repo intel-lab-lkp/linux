@@ -113,6 +113,8 @@ void nfs_pgheader_init(struct nfs_pageio_descriptor *desc,
 		hdr->completion_ops->init_hdr(hdr);
 
 	hdr->pgio_mirror_idx = desc->pg_mirror_idx;
+	/* Only valid until the WRITE is sent; see nfs_write_congestion_charge() */
+	hdr->wcong_feedback = desc->pg_throttle ? &desc->pg_congested_clp : NULL;
 }
 EXPORT_SYMBOL_GPL(nfs_pgheader_init);
 
@@ -881,6 +883,8 @@ void nfs_pageio_init(struct nfs_pageio_descriptor *desc,
 		     int io_flags)
 {
 	desc->pg_moreio = 0;
+	desc->pg_throttle = 0;
+	desc->pg_congested_clp = NULL;
 	desc->pg_inode = inode;
 	desc->pg_ops = pg_ops;
 	desc->pg_completion_ops = compl_ops;

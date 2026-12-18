@@ -120,6 +120,8 @@ struct nfs_pageio_descriptor {
 	u32			pg_mirror_idx;	/* current mirror */
 	unsigned short		pg_maxretrans;
 	unsigned char		pg_moreio : 1;
+	unsigned char		pg_throttle : 1;	/* report write congestion */
+	struct nfs_client	*pg_congested_clp;	/* congested target, ref held */
 };
 
 /* arbitrarily selected limit to number of mirrors */

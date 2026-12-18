@@ -1696,6 +1696,7 @@ struct nfs_pgio_header {
 	struct nfs4_deviceid_node *ds_dev;	/* device node ref held across the I/O */
 	struct nfs_client	*wcong_clp;	/* client charged for this WRITE */
 	unsigned int		wcong_bytes;	/* bytes charged to wcong_clp */
+	struct nfs_client	**wcong_feedback; /* desc->pg_congested_clp */
 };
 
 struct nfs_mds_commit_info {

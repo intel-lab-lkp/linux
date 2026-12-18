@@ -643,6 +643,14 @@ int  nfs_show_stats(struct seq_file *, struct dentry *);
 int  nfs_reconfigure(struct fs_context *);
 
 /* write.c */
+/* Why a WRITE to a congested client didn't make the writer wait */
+enum nfs_wcong_skip_reason {
+	NFS_WCONG_SKIP_SIGNAL,		/* a fatal signal ended waiting */
+	NFS_WCONG_SKIP_WB_ERROR,	/* the folio's writeback failed */
+	NFS_WCONG_SKIP_SEND_ERROR,	/* sending queued requests failed */
+	NFS_WCONG_SKIP_INTEGRITY,	/* last WRITE of integrity writeback */
+};
+
 void nfs_write_congestion_charge(struct nfs_pgio_header *hdr);
 void nfs_write_congestion_uncharge(struct nfs_pgio_header *hdr);
 extern void nfs_pageio_init_write(struct nfs_pageio_descriptor *pgio,

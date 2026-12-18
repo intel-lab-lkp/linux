@@ -1257,6 +1257,69 @@ TRACE_EVENT(nfs_write_congestion_wait_done,
 		)
 );
 
+TRACE_DEFINE_ENUM(NFS_WCONG_SKIP_SIGNAL);
+TRACE_DEFINE_ENUM(NFS_WCONG_SKIP_WB_ERROR);
+TRACE_DEFINE_ENUM(NFS_WCONG_SKIP_SEND_ERROR);
+TRACE_DEFINE_ENUM(NFS_WCONG_SKIP_INTEGRITY);
+
+#define show_nfs_wcong_skip_reason(reason) \
+	__print_symbolic(reason, \
+			{ NFS_WCONG_SKIP_SIGNAL, "SIGNAL" }, \
+			{ NFS_WCONG_SKIP_WB_ERROR, "WB_ERROR" }, \
+			{ NFS_WCONG_SKIP_SEND_ERROR, "SEND_ERROR" }, \
+			{ NFS_WCONG_SKIP_INTEGRITY, "INTEGRITY" })
+
+TRACE_EVENT(nfs_write_congestion_skip,
+		TP_PROTO(
+			const struct nfs_client *clp,
+			const struct inode *inode,
+			const struct writeback_control *wbc,
+			s64 inflight,
+			enum nfs_wcong_skip_reason reason
+		),
+
+		TP_ARGS(clp, inode, wbc, inflight, reason),
+
+		TP_STRUCT__entry(
+			__field(dev_t, dev)
+			__field(u32, fhandle)
+			__field(u64, fileid)
+			__field(int, sync_mode)
+			__field(unsigned int, wbc_flags)
+			__field(unsigned int, reason)
+			__field(s64, inflight)
+			__string(dstaddr, clp->cl_hostname)
+			__field(bool, ds)
+		),
+
+		TP_fast_assign(
+			__entry->dev = inode->i_sb->s_dev;
+			__entry->fileid = inode->i_ino;
+			__entry->fhandle = nfs_fhandle_hash(NFS_FH(inode));
+			__entry->sync_mode = wbc->sync_mode;
+			__entry->wbc_flags = nfs_trace_wbc_flags(wbc);
+			__entry->reason = reason;
+			__entry->inflight = inflight;
+			__assign_str(dstaddr);
+			__entry->ds = nfs_client_is_ds(clp);
+		),
+
+		TP_printk(
+			"reason=%s fileid=%02x:%02x:%llu fhandle=0x%08x "
+			"sync_mode=%s wbc_flags=0x%x (%s) dstaddr=%s%s "
+			"inflight=%lld",
+			show_nfs_wcong_skip_reason(__entry->reason),
+			MAJOR(__entry->dev), MINOR(__entry->dev),
+			(unsigned long long)__entry->fileid,
+			__entry->fhandle,
+			show_wb_sync_mode(__entry->sync_mode),
+			__entry->wbc_flags,
+			show_nfs_trace_wbc_flags(__entry->wbc_flags),
+			__get_str(dstaddr), __entry->ds ? " (DS)" : "",
+			__entry->inflight
+		)
+);
+
 DECLARE_EVENT_CLASS(nfs_kiocb_event,
 		TP_PROTO(
 			const struct kiocb *iocb,
