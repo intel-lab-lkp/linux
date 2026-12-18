@@ -416,8 +416,6 @@ static int bnge_hwrm_get_rings(struct bnge_dev *bd)
 	struct bnge_hw_resc *hw_resc = &bd->hw_resc;
 	struct hwrm_func_qcfg_output *resp;
 	struct hwrm_func_qcfg_input *req;
-	u16 cp, stats;
-	u16 rx, tx;
 	int rc;
 
 	rc = bnge_hwrm_req_init(bd, req, HWRM_FUNC_QCFG);
@@ -434,35 +432,14 @@ static int bnge_hwrm_get_rings(struct bnge_dev *bd)
 
 	hw_resc->resv_tx_rings = le16_to_cpu(resp->alloc_tx_rings);
 	hw_resc->resv_rx_rings = le16_to_cpu(resp->alloc_rx_rings);
-	hw_resc->resv_hw_ring_grps =
-		le32_to_cpu(resp->alloc_hw_ring_grps);
 	hw_resc->resv_vnics = le16_to_cpu(resp->alloc_vnics);
 	hw_resc->resv_rsscos_ctxs = le16_to_cpu(resp->alloc_rsscos_ctx);
-	cp = le16_to_cpu(resp->alloc_cmpl_rings);
-	stats = le16_to_cpu(resp->alloc_stat_ctx);
-	hw_resc->resv_irqs = cp;
-	rx = hw_resc->resv_rx_rings;
-	tx = hw_resc->resv_tx_rings;
-	if (bnge_is_agg_reqd(bd))
-		rx >>= 1;
-	/* RoCE ring counts are adjusted after excluding MPC resources. */
-	if (!bnge_is_roce_en(bd) && cp < (rx + tx)) {
-		rc = bnge_fix_rings_count(&rx, &tx, cp, false);
-		if (rc)
-			goto get_rings_exit;
-		if (bnge_is_agg_reqd(bd))
-			rx <<= 1;
-		hw_resc->resv_rx_rings = rx;
-		hw_resc->resv_tx_rings = tx;
-	}
 	hw_resc->resv_irqs = le16_to_cpu(resp->alloc_msix);
-	hw_resc->resv_hw_ring_grps = rx;
-	hw_resc->resv_cp_rings = cp;
-	hw_resc->resv_stat_ctxs = stats;
+	hw_resc->resv_cp_rings = le16_to_cpu(resp->alloc_cmpl_rings);
+	hw_resc->resv_stat_ctxs = le16_to_cpu(resp->alloc_stat_ctx);
 
-get_rings_exit:
 	bnge_hwrm_req_drop(bd, req);
-	return rc;
+	return 0;
 }
 
 static struct hwrm_func_cfg_input *
@@ -585,7 +562,6 @@ int bnge_hwrm_func_resc_qcaps(struct bnge_dev *bd)
 	hw_resc->min_rx_rings = le16_to_cpu(resp->min_rx_rings);
 	hw_resc->max_rx_rings = le16_to_cpu(resp->max_rx_rings);
 	hw_resc->min_hw_ring_grps = le16_to_cpu(resp->min_hw_ring_grps);
-	hw_resc->max_hw_ring_grps = le16_to_cpu(resp->max_hw_ring_grps);
 	hw_resc->min_l2_ctxs = le16_to_cpu(resp->min_l2_ctxs);
 	hw_resc->max_l2_ctxs = le16_to_cpu(resp->max_l2_ctxs);
 	hw_resc->min_vnics = le16_to_cpu(resp->min_vnics);
@@ -594,7 +570,6 @@ int bnge_hwrm_func_resc_qcaps(struct bnge_dev *bd)
 	hw_resc->max_stat_ctxs = le16_to_cpu(resp->max_stat_ctx);
 
 	hw_resc->max_nqs = le16_to_cpu(resp->max_msix);
-	hw_resc->max_hw_ring_grps = hw_resc->max_rx_rings;
 
 hwrm_func_resc_qcaps_exit:
 	bnge_hwrm_req_drop(bd, req);

@@ -6,7 +6,8 @@
 
 #include <linux/auxiliary_bus.h>
 
-#define BNGE_MIN_ROCE_CP_RINGS	2
+/* MSI-X vectors held back for RoCE: it needs three, bng_re accepts two. */
+#define BNGE_MIN_ROCE_MSIX	3
 #define BNGE_MIN_ROCE_STAT_CTXS	1
 
 #define BNGE_MAX_ROCE_MSIX	64

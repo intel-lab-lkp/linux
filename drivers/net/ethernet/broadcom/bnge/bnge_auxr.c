@@ -8,6 +8,7 @@
 #include <linux/interrupt.h>
 #include <linux/pci.h>
 #include <linux/netdevice.h>
+#include <net/netdev_lock.h>
 #include <linux/rtnetlink.h>
 #include <linux/bitops.h>
 #include <linux/irq.h>
@@ -59,9 +60,16 @@ int bnge_register_dev(struct bnge_auxr_dev *auxr_dev,
 		goto exit;
 	}
 
+	rc = bnge_aux_alloc_msix(bd);
+	if (rc)
+		goto exit;
+
 	auxr_info = auxr_dev->auxr_info;
 	auxr_info->handle = handle;
 
+	/* RoCE owns irq_tbl[1 .. aux_num_msix], granted just above. L2's data
+	 * NQs sit above it, so the range cannot change until unregister.
+	 */
 	auxr_info->msix_requested = bd->aux_num_msix;
 
 	bnge_fill_msix_vecs(bd, bd->auxr_dev->msix_info);
@@ -85,6 +93,9 @@ void bnge_unregister_dev(struct bnge_auxr_dev *auxr_dev)
 	if (auxr_info->msix_requested)
 		auxr_dev->flags &= ~BNGE_ARDEV_MSIX_ALLOC;
 	auxr_info->msix_requested = 0;
+	/* Back to the minimum RoCE keeps while it is not loaded. */
+	if (bnge_is_roce_en(bd))
+		bd->aux_num_msix = BNGE_MIN_ROCE_MSIX;
 
 	mutex_unlock(&auxr_dev->auxr_dev_lock);
 	netdev_unlock(bd->netdev);
@@ -197,7 +208,13 @@ void bnge_rdma_aux_device_add(struct bnge_dev *bd)
 	if (rc) {
 		dev_warn(bd->dev, "Failed to add auxiliary device for ROCE\n");
 		auxiliary_device_uninit(aux_dev);
-		bd->flags &= ~BNGE_EN_ROCE;
+		/* The netdev is already registered: the resource paths run
+		 * under its ops lock and read the RoCE share, so change it
+		 * under the same lock.
+		 */
+		netdev_lock_ops(bd->netdev);
+		bnge_disable_roce(bd);
+		netdev_unlock_ops(bd->netdev);
 		return;
 	}
 
@@ -259,5 +276,5 @@ void bnge_rdma_aux_device_init(struct bnge_dev *bd)
 aux_dev_uninit:
 	auxiliary_device_uninit(aux_dev);
 exit:
-	bd->flags &= ~BNGE_EN_ROCE;
+	bnge_disable_roce(bd);
 }

@@ -316,29 +316,34 @@ static int bnge_probe_one(struct pci_dev *pdev, const struct pci_device_id *ent)
 	max_irqs = bnge_get_max_irq(pdev);
 	bnge_set_max_func_irqs(bd, max_irqs);
 
-	/* Preserve L2 operation if the additional MPC rings cannot fit. */
-	if (bnge_is_roce_en(bd) &&
-	    (bd->hw_resc.max_tx_rings <= 1 ||
-	     bd->hw_resc.max_cp_rings <= 2)) {
-		dev_warn(bd->dev,
-			 "Not enough rings for RoCE MPC, disabling RoCE\n");
-		bd->flags &= ~BNGE_EN_ROCE;
+	/* Probe starts with combined channels. Use their minimum for MSI-X. */
+	bd->flags |= BNGE_EN_SHARED_CHNL;
+
+	rc = bnge_reserve_nq(bd);
+	if (rc) {
+		dev_err(&pdev->dev, "Error reserving NQs rc = %d\n", rc);
+		goto err_fw_reg;
+	}
+
+	rc = bnge_alloc_irqs(bd);
+	if (rc) {
+		dev_err(&pdev->dev, "Error IRQ allocation rc = %d\n", rc);
+		goto err_fw_reg;
 	}
 
 	bnge_aux_init_dflt_config(bd);
-
-	rc = bnge_net_init_dflt_config(bd);
+	/* Size the full reservation from the vectors PCI actually allocated. */
+	rc = bnge_reserve_resources(bd);
 	if (rc) {
-		dev_err(&pdev->dev, "Error setting up default cfg to netdev rc = %d\n",
-			rc);
-		goto err_fw_reg;
+		dev_err(&pdev->dev, "Error reserving resources rc = %d\n", rc);
+		goto err_free_irq;
 	}
 
 	rc = bnge_map_db_bar(bd);
 	if (rc) {
 		dev_err(&pdev->dev, "Failed mapping doorbell BAR rc = %d, aborting\n",
 			rc);
-		goto err_config_uninit;
+		goto err_free_irq;
 	}
 
 #if BITS_PER_LONG == 32
@@ -347,15 +352,16 @@ static int bnge_probe_one(struct pci_dev *pdev, const struct pci_device_id *ent)
 
 	bnge_rdma_aux_device_init(bd);
 
-	rc = bnge_alloc_irqs(bd);
+	rc = bnge_net_init_dflt_config(bd);
 	if (rc) {
-		dev_err(&pdev->dev, "Error IRQ allocation rc = %d\n", rc);
+		dev_err(&pdev->dev, "Error setting up default cfg to netdev rc = %d\n",
+			rc);
 		goto err_uninit_auxr;
 	}
 
 	rc = bnge_netdev_alloc(bd, max_irqs);
 	if (rc)
-		goto err_free_irq;
+		goto err_config_uninit;
 
 	bnge_rdma_aux_device_add(bd);
 
@@ -363,14 +369,14 @@ static int bnge_probe_one(struct pci_dev *pdev, const struct pci_device_id *ent)
 
 	return 0;
 
-err_free_irq:
-	bnge_free_irqs(bd);
+err_config_uninit:
+	bnge_net_uninit_dflt_config(bd);
 
 err_uninit_auxr:
 	bnge_rdma_aux_device_uninit(bd);
 
-err_config_uninit:
-	bnge_net_uninit_dflt_config(bd);
+err_free_irq:
+	bnge_free_irqs(bd);
 
 err_fw_reg:
 	bnge_devlink_unregister(bd);

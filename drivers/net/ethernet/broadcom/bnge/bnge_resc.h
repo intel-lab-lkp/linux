@@ -23,8 +23,6 @@ struct bnge_hw_resc {
 	u16	max_rx_rings;
 	u16	resv_rx_rings;
 	u16	min_hw_ring_grps;
-	u16	max_hw_ring_grps;
-	u16	resv_hw_ring_grps;
 	u16	min_l2_ctxs;
 	u16	max_l2_ctxs;
 	u16	min_vnics;
@@ -45,7 +43,6 @@ struct bnge_hw_resc {
 struct bnge_hw_rings {
 	u16 tx;
 	u16 rx;
-	u16 grp;
 	u16 nq;
 	u16 cmpl;
 	u16 stat;
@@ -71,8 +68,6 @@ struct bnge_irq {
 	struct irq_affinity_notify affinity_notify;
 };
 
-int bnge_reserve_rings(struct bnge_dev *bd);
-int bnge_fix_rings_count(u16 *rx, u16 *tx, u16 max, bool shared);
 int bnge_alloc_irqs(struct bnge_dev *bd);
 void bnge_free_irqs(struct bnge_dev *bd);
 int bnge_net_init_dflt_config(struct bnge_dev *bd);
@@ -82,6 +77,11 @@ u32 bnge_get_rxfh_indir_size(struct bnge_dev *bd);
 int bnge_cal_nr_rss_ctxs(u16 rx_rings);
 bool bnge_aux_has_enough_resources(struct bnge_dev *bd);
 bool bnge_rss_ctx_capable(struct bnge_dev *bd);
+
+int bnge_reserve_nq(struct bnge_dev *bd);
+int bnge_reserve_resources(struct bnge_dev *bd);
+void bnge_disable_roce(struct bnge_dev *bd);
+int bnge_aux_alloc_msix(struct bnge_dev *bd);
 
 static inline u32
 bnge_adjust_pow_two(u32 total_ent, u16 ent_per_blk)
@@ -94,8 +94,26 @@ bnge_adjust_pow_two(u32 total_ent, u16 ent_per_blk)
 	return roundup_pow_of_two(blks + 1);
 }
 
-#define BNGE_MAX_ROCE_MSIX		64
-#define BNGE_MIN_ROCE_CP_RINGS		2
 #define BNGE_MIN_ROCE_STAT_CTXS		1
+
+/* The pool always holds the AGG ring, so every RX ring counts twice. */
+#define BNGE_POOL_RX_PER_CHAN		2
+/* TX rings, each with its own CQ, that a channel gets while XDP is attached. */
+#define BNGE_XDP_TX_PER_NAPI		2
+
+/* What L2 needs from the grant to run at all: one channel (an RX ring with
+ * its AGG ring, and a CQ each for RX and TX), one statistics context, two
+ * VNICs and the RSS contexts that each of them needs for one channel. XDP is
+ * not needed to run: its rings are reserved when the grant has them, but they
+ * are not part of this minimum.
+ */
+#define BNGE_MIN_L2_NQS		1
+#define BNGE_MIN_L2_TX_RINGS	1
+#define BNGE_MIN_L2_CMPL_RINGS	2	/* RX, TX */
+#define BNGE_MIN_L2_STAT_CTXS	1
+#define BNGE_MIN_L2_VNICS	BNGE_BASE_VNICS
+
+/* One TX ring and one CQ for the RoCE driver's mid-path channel (MPC). */
+#define BNGE_ROCE_MPC_RINGS	1
 
 #endif /* _BNGE_RESC_H_ */

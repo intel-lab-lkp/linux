@@ -6,6 +6,7 @@
 #include <linux/pci.h>
 #include <linux/ethtool.h>
 #include <linux/netdevice.h>
+#include <net/netdev_lock.h>
 
 #include "bnge.h"
 #include "bnge_hwrm.h"
@@ -14,16 +15,6 @@
 #include "bnge_vnic.h"
 #include "bnge_filter.h"
 
-static u16 bnge_num_tx_to_cp(struct bnge_dev *bd, u16 tx)
-{
-	u16 tcs = bd->num_tc;
-
-	if (!tcs)
-		tcs = 1;
-
-	return tx / tcs;
-}
-
 static u16 bnge_get_max_func_irqs(struct bnge_dev *bd)
 {
 	struct bnge_hw_resc *hw_resc = &bd->hw_resc;
@@ -31,66 +22,63 @@ static u16 bnge_get_max_func_irqs(struct bnge_dev *bd)
 	return min_t(u16, hw_resc->max_irqs, hw_resc->max_nqs);
 }
 
-static unsigned int bnge_get_max_func_stat_ctxs(struct bnge_dev *bd)
-{
-	return bd->hw_resc.max_stat_ctxs;
-}
-
 bool bnge_aux_has_enough_resources(struct bnge_dev *bd)
 {
-	unsigned int max_stat_ctxs;
-
-	max_stat_ctxs = bnge_get_max_func_stat_ctxs(bd);
-	if (max_stat_ctxs <= BNGE_MIN_ROCE_STAT_CTXS ||
-	    bd->nq_nr_rings == max_stat_ctxs)
-		return false;
-
-	return true;
+	return bnge_is_roce_en(bd) &&
+	       bd->aux_num_msix >= BNGE_MIN_ROCE_MSIX &&
+	       bd->aux_num_stat_ctxs >= BNGE_MIN_ROCE_STAT_CTXS;
 }
 
-static unsigned int bnge_get_max_func_cp_rings(struct bnge_dev *bd)
+static int bnge_aux_get_dflt_msix(void)
 {
-	return bd->hw_resc.max_cp_rings;
+	return clamp_t(int, num_online_cpus() + 1, BNGE_MIN_ROCE_MSIX,
+		       BNGE_MAX_ROCE_MSIX);
 }
 
-static int bnge_aux_get_dflt_msix(struct bnge_dev *bd)
+/* Each usable vector needs both a PCI allocation and a firmware NQ. */
+static u16 bnge_avail_vectors(struct bnge_dev *bd)
 {
-	int roce_msix = BNGE_MAX_ROCE_MSIX;
-
-	return min_t(int, roce_msix, num_online_cpus() + 1);
+	return min(bd->irqs_acquired, bd->l2_res_pool.nq);
 }
 
-u16 bnge_aux_get_msix(struct bnge_dev *bd)
+/* An unloaded auxiliary driver lends its extra NQs to L2. */
+static u16 bnge_l2_nq_limit(struct bnge_dev *bd)
 {
-	if (bnge_is_roce_en(bd))
-		return bd->aux_num_msix;
+	u16 hold = bnge_is_roce_en(bd) ? bd->aux_num_msix : 0;
+	u16 vectors = bnge_avail_vectors(bd);
 
+	return vectors > hold ? vectors - hold : 0;
+}
+
+/* NQ0 owns slot 0. The data NQs are anchored at the top of the usable
+ * vectors, so RoCE grows up from slot 1 and L2 grows down without either
+ * having to move an IRQ the other already holds.
+ */
+int bnge_nq_irq_idx(struct bnge_dev *bd, int nq_idx)
+{
+	if (nq_idx < BNGE_FIRST_OPEN_NQ)
+		return nq_idx;
+
+	return bnge_avail_vectors(bd) - nq_idx;
+}
+
+/* Give RoCE the vectors from slot 1 up to the lowest slot L2's data NQs
+ * hold, at most what it asks for.
+ */
+int bnge_aux_alloc_msix(struct bnge_dev *bd)
+{
+	int lowest = bnge_avail_vectors(bd);
+	int msix;
+
+	if (bd->nq_nr_rings > BNGE_FIRST_OPEN_NQ)
+		lowest = bnge_nq_irq_idx(bd, bd->nq_nr_rings - 1);
+
+	msix = min(bnge_aux_get_dflt_msix(), lowest - BNGE_FIRST_OPEN_NQ);
+	if (msix < BNGE_MIN_ROCE_MSIX)
+		return -ENOMEM;
+
+	bd->aux_num_msix = msix;
 	return 0;
-}
-
-static void bnge_aux_set_msix_num(struct bnge_dev *bd, u16 num)
-{
-	if (bnge_is_roce_en(bd))
-		bd->aux_num_msix = num;
-}
-
-static u16 bnge_aux_get_stat_ctxs(struct bnge_dev *bd)
-{
-	if (bnge_is_roce_en(bd))
-		return bd->aux_num_stat_ctxs;
-
-	return 0;
-}
-
-static void bnge_aux_set_stat_ctxs(struct bnge_dev *bd, u16 num_aux_ctx)
-{
-	if (bnge_is_roce_en(bd))
-		bd->aux_num_stat_ctxs = num_aux_ctx;
-}
-
-static u16 bnge_func_stat_ctxs_demand(struct bnge_dev *bd)
-{
-	return bd->nq_nr_rings + bnge_aux_get_stat_ctxs(bd);
 }
 
 static int bnge_get_dflt_aux_stat_ctxs(struct bnge_dev *bd)
@@ -107,103 +95,6 @@ static int bnge_get_dflt_aux_stat_ctxs(struct bnge_dev *bd)
 	return stat_ctx;
 }
 
-static u16 bnge_nqs_demand(struct bnge_dev *bd)
-{
-	return bd->nq_nr_rings + bnge_aux_get_msix(bd);
-}
-
-static u16 bnge_tx_rings_demand(struct bnge_dev *bd)
-{
-	u16 tx_rings = bd->tx_nr_rings;
-
-	if (bnge_is_roce_en(bd))
-		tx_rings += 1; /* For MPC TX ring */
-
-	return tx_rings;
-}
-
-static u16 bnge_cprs_demand(struct bnge_dev *bd)
-{
-	u16 cprs = bd->tx_nr_rings + bd->rx_nr_rings;
-
-	if (bnge_is_roce_en(bd))
-		cprs += 1; /* For MPC CQ ring */
-
-	return cprs;
-}
-
-static u16 bnge_get_avail_msix(struct bnge_dev *bd, int num)
-{
-	u16 max_irq = bnge_get_max_func_irqs(bd);
-	u16 total_demand = bd->nq_nr_rings + num;
-
-	if (max_irq < total_demand) {
-		num = max_irq - bd->nq_nr_rings;
-		if (num <= 0)
-			return 0;
-	}
-
-	return num;
-}
-
-static u16 bnge_num_cp_to_tx(struct bnge_dev *bd, u16 tx_chunks)
-{
-	return tx_chunks * bd->num_tc;
-}
-
-int bnge_fix_rings_count(u16 *rx, u16 *tx, u16 max, bool shared)
-{
-	u16 _rx = *rx, _tx = *tx;
-
-	if (shared) {
-		*rx = min_t(u16, _rx, max);
-		*tx = min_t(u16, _tx, max);
-	} else {
-		if (max < 2)
-			return -ENOMEM;
-		while (_rx + _tx > max) {
-			if (_rx > _tx && _rx > 1)
-				_rx--;
-			else if (_tx > 1)
-				_tx--;
-		}
-		*rx = _rx;
-		*tx = _tx;
-	}
-
-	return 0;
-}
-
-static int bnge_adjust_rings(struct bnge_dev *bd, u16 *rx,
-			     u16 *tx, u16 max_nq, bool sh)
-{
-	u16 tx_chunks = bnge_num_tx_to_cp(bd, *tx);
-
-	if (tx_chunks != *tx) {
-		u16 tx_saved = tx_chunks;
-		int rc;
-
-		rc = bnge_fix_rings_count(rx, &tx_chunks, max_nq, sh);
-		if (rc)
-			return rc;
-		if (tx_chunks != tx_saved)
-			*tx = bnge_num_cp_to_tx(bd, tx_chunks);
-		return 0;
-	}
-
-	return bnge_fix_rings_count(rx, tx, max_nq, sh);
-}
-
-static unsigned int bnge_get_max_func_rss_ctxs(struct bnge_dev *bd)
-{
-	return bd->hw_resc.max_rsscos_ctxs;
-}
-
-static unsigned int bnge_get_max_func_vnics(struct bnge_dev *bd)
-{
-	return bd->hw_resc.max_vnics;
-}
-
 int bnge_cal_nr_rss_ctxs(u16 rx_rings)
 {
 	if (!rx_rings)
@@ -214,46 +105,10 @@ int bnge_cal_nr_rss_ctxs(u16 rx_rings)
 		     BNGE_RSS_TABLE_MAX_TBL);
 }
 
-static u16 bnge_get_total_rss_ctxs(struct bnge_dev *bd,
-				   struct bnge_hw_rings *hwr)
-{
-	u16 rss_ctx = bnge_cal_nr_rss_ctxs(hwr->grp);
-
-	rss_ctx *= hwr->vnic;
-
-	return rss_ctx;
-}
-
-static u16 bnge_get_total_vnics(struct bnge_dev *bd)
-{
-	u16 vnics = BNGE_BASE_VNICS;
-
-	if (bd->netdev) {
-		struct bnge_net *bn = netdev_priv(bd->netdev);
-
-		vnics += bn->num_rss_ctx;
-	}
-
-	return vnics;
-}
-
 u32 bnge_get_rxfh_indir_size(struct bnge_dev *bd)
 {
 	return bnge_cal_nr_rss_ctxs(bd->rx_nr_rings) *
 	       BNGE_RSS_TABLE_ENTRIES;
-}
-
-static u16 bnge_get_max_rss_ring(struct bnge_dev *bd)
-{
-	u32 i, tbl_size, max_ring = 0;
-
-	if (!bd->rss_indir_tbl)
-		return 0;
-
-	tbl_size = bnge_get_rxfh_indir_size(bd);
-	for (i = 0; i < tbl_size; i++)
-		max_ring = max_t(u32, max_ring, bd->rss_indir_tbl[i]);
-	return max_ring;
 }
 
 static void bnge_copy_reserved_rings(struct bnge_dev *bd,
@@ -265,405 +120,291 @@ static void bnge_copy_reserved_rings(struct bnge_dev *bd,
 	hwr->rx = hw_resc->resv_rx_rings;
 	hwr->nq = hw_resc->resv_irqs;
 	hwr->cmpl = hw_resc->resv_cp_rings;
-	hwr->grp = hw_resc->resv_hw_ring_grps;
 	hwr->vnic = hw_resc->resv_vnics;
 	hwr->stat = hw_resc->resv_stat_ctxs;
 	hwr->rss_ctx = hw_resc->resv_rsscos_ctxs;
 }
 
-static bool bnge_rings_ok(struct bnge_hw_rings *hwr)
+/* Reserve just the firmware NQ ceiling for the PCI vector allocation. */
+int bnge_reserve_nq(struct bnge_dev *bd)
 {
-	/* The default and the NTUPLE VNICs each need a full set of RSS
-	 * contexts for the final number of ring groups.
-	 */
-	return hwr->tx && hwr->rx && hwr->nq && hwr->grp &&
-	       hwr->vnic >= BNGE_BASE_VNICS && hwr->stat && hwr->cmpl &&
-	       hwr->rss_ctx >= bnge_cal_nr_rss_ctxs(hwr->grp) * BNGE_BASE_VNICS;
-}
-
-static bool bnge_need_reserve_rings(struct bnge_dev *bd)
-{
-	struct bnge_hw_resc *hw_resc = &bd->hw_resc;
-	u16 cprs = bnge_cprs_demand(bd);
-	u16 rx = bd->rx_nr_rings, stat;
-	u16 nqs = bnge_nqs_demand(bd);
-	struct bnge_hw_rings hwr = {};
-
-	if (hw_resc->resv_tx_rings != bnge_tx_rings_demand(bd))
-		return true;
-
-	hwr.grp = bd->rx_nr_rings;
-	hwr.vnic = bnge_get_total_vnics(bd);
-
-	if (bnge_is_agg_reqd(bd))
-		rx <<= 1;
-	stat = bnge_func_stat_ctxs_demand(bd);
-	if (hw_resc->resv_rx_rings != rx || hw_resc->resv_cp_rings != cprs ||
-	    hw_resc->resv_vnics != hwr.vnic ||
-	    hw_resc->resv_rsscos_ctxs != bnge_get_total_rss_ctxs(bd, &hwr) ||
-	    hw_resc->resv_stat_ctxs != stat)
-		return true;
-	if (hw_resc->resv_irqs != nqs)
-		return true;
-
-	return false;
-}
-
-int bnge_reserve_rings(struct bnge_dev *bd)
-{
-	u16 aux_dflt_msix = bnge_aux_get_dflt_msix(bd);
-	struct bnge_hw_rings hwr = {0};
-	u16 rx_rings, old_rx_rings;
-	u16 nq = bd->nq_nr_rings;
-	bool indir_lost = false;
-	u16 aux_msix = 0;
-	bool rx_changed;
-	bool sh = false;
-	u16 tx_cp;
+	struct bnge_hw_rings res = { .nq = bnge_get_max_func_irqs(bd) };
 	int rc;
 
-	if (!bnge_need_reserve_rings(bd))
-		return 0;
-
-	if (!bnge_aux_registered(bd)) {
-		aux_msix = bnge_get_avail_msix(bd, aux_dflt_msix);
-		if (!aux_msix)
-			bnge_aux_set_stat_ctxs(bd, 0);
-
-		if (aux_msix > aux_dflt_msix)
-			aux_msix = aux_dflt_msix;
-		hwr.nq = nq + aux_msix;
-	} else {
-		hwr.nq = bnge_nqs_demand(bd);
-	}
-
-	hwr.tx = bnge_tx_rings_demand(bd);
-	hwr.rx = bd->rx_nr_rings;
-	if (bd->flags & BNGE_EN_SHARED_CHNL)
-		sh = true;
-	hwr.cmpl = bnge_cprs_demand(bd);
-
-	hwr.vnic = bnge_get_total_vnics(bd);
-
-	if (bnge_is_agg_reqd(bd))
-		hwr.rx <<= 1;
-	hwr.grp = bd->rx_nr_rings;
-	hwr.rss_ctx = bnge_get_total_rss_ctxs(bd, &hwr);
-	hwr.stat = bnge_func_stat_ctxs_demand(bd);
-	old_rx_rings = bd->hw_resc.resv_rx_rings;
-
-	rc = bnge_hwrm_reserve_rings(bd, &hwr);
+	rc = bnge_hwrm_reserve_rings(bd, &res);
 	if (rc)
 		return rc;
-
-	bnge_copy_reserved_rings(bd, &hwr);
-
-	/* Exclude the MPC reservation before adjusting the L2 rings. */
-	if (bnge_is_roce_en(bd)) {
-		if (hwr.tx <= 1 || hwr.cmpl <= 2)
-			return -ENOMEM;
-		hwr.tx--;
-		hwr.cmpl--;
-	}
-
-	rx_rings = hwr.rx;
-	if (bnge_is_agg_reqd(bd)) {
-		if (hwr.rx >= 2)
-			rx_rings = hwr.rx >> 1;
-		else
-			return -ENOMEM;
-	}
-
-	rx_rings = min_t(u16, rx_rings, hwr.grp);
-	hwr.nq = min_t(u16, hwr.nq, bd->nq_nr_rings);
-	if (hwr.stat > bnge_aux_get_stat_ctxs(bd))
-		hwr.stat -= bnge_aux_get_stat_ctxs(bd);
-	hwr.nq = min_t(u16, hwr.nq, hwr.stat);
-
-	/* Adjust the rings */
-	rc = bnge_fix_rings_count(&rx_rings, &hwr.tx, hwr.cmpl, false);
-	if (rc)
-		return rc;
-	rc = bnge_adjust_rings(bd, &rx_rings, &hwr.tx, hwr.nq, sh);
-	if (rc)
-		return rc;
-	if (bnge_is_agg_reqd(bd))
-		hwr.rx = rx_rings << 1;
-	tx_cp = hwr.tx;
-	hwr.nq = sh ? max_t(u16, tx_cp, rx_rings) : tx_cp + rx_rings;
-
-	/* One ring group per rx ring, so rss_ctx is checked against the final
-	 * rx ring count. Fail before the driver ring counts (tx, rx and nq) are
-	 * changed, so that a failed call does not leave reduced counts behind
-	 * for the next call to find unchanged.
-	 */
-	hwr.grp = rx_rings;
-	if (!bnge_rings_ok(&hwr))
+	if (!bd->hw_resc.resv_irqs)
 		return -ENOMEM;
 
-	bd->tx_nr_rings = hwr.tx;
-	if (!bd->num_tc)
-		bd->tx_nr_rings_per_tc = bd->tx_nr_rings;
+	bd->l2_res_pool.nq = bd->hw_resc.resv_irqs;
+	return 0;
+}
 
-	rx_changed = rx_rings != bd->rx_nr_rings;
-	if (rx_changed) {
-		dev_warn(bd->dev, "RX rings resv reduced to %d than earlier %d requested\n",
-			 rx_rings, bd->rx_nr_rings);
-		indir_lost = bd->netdev &&
-			     netif_is_rxfh_configured(bd->netdev) &&
-			     (bnge_cal_nr_rss_ctxs(bd->rx_nr_rings) !=
-			      bnge_cal_nr_rss_ctxs(rx_rings) ||
-			      bnge_get_max_rss_ring(bd) >= rx_rings);
-		bnge_check_rss_ctxs_lost(bd, rx_rings);
-	}
+static u16 bnge_mpc_roce_rings(void)
+{
+	return BNGE_ROCE_MPC_RINGS;
+}
 
-	bd->rx_nr_rings = rx_rings;
-	bd->nq_nr_rings = hwr.nq;
+/* The TX rings, and the same number of CQs, that the MPC channels of every
+ * user hold back from L2. Add the rings of a new MPC user here.
+ */
+static u16 bnge_mpc_total_rings(struct bnge_dev *bd)
+{
+	return bnge_is_roce_en(bd) ? bnge_mpc_roce_rings() : 0;
+}
 
-	if (old_rx_rings != bd->hw_resc.resv_rx_rings || rx_changed) {
-		if (!bd->netdev || indir_lost ||
-		    !netif_is_rxfh_configured(bd->netdev))
-			bnge_set_dflt_rss_indir_tbl(bd, NULL);
-		bnge_refill_dflt_rss_ctxs(bd);
-	}
+static bool bnge_l2_min_ok(const struct bnge_hw_rings *res)
+{
+	return res->nq >= BNGE_MIN_L2_NQS && res->tx >= BNGE_MIN_L2_TX_RINGS &&
+	       res->cmpl >= BNGE_MIN_L2_CMPL_RINGS &&
+	       res->rx >= BNGE_POOL_RX_PER_CHAN &&
+	       res->stat >= BNGE_MIN_L2_STAT_CTXS &&
+	       res->vnic >= BNGE_MIN_L2_VNICS &&
+	       res->rss_ctx >= bnge_cal_nr_rss_ctxs(1) * BNGE_MIN_L2_VNICS;
+}
 
-	/* Notify only now, so the notification reports the new ring count
-	 * and the reset indirection table.
+static bool bnge_roce_min_ok(const struct bnge_dev *bd,
+			     const struct bnge_hw_rings *res)
+{
+	return res->tx >= BNGE_MIN_L2_TX_RINGS + bnge_mpc_roce_rings() &&
+	       res->cmpl >= BNGE_MIN_L2_CMPL_RINGS + bnge_mpc_roce_rings() &&
+	       res->stat >= BNGE_MIN_L2_STAT_CTXS + bd->aux_num_stat_ctxs &&
+	       res->nq >= BNGE_MIN_L2_NQS + BNGE_MIN_ROCE_MSIX;
+}
+
+static void bnge_roce_drop(struct bnge_dev *bd)
+{
+	dev_warn(bd->dev, "Insufficient reserved resources for RoCE\n");
+	bd->flags &= ~BNGE_EN_ROCE;
+	bd->aux_num_msix = 0;
+	bd->aux_num_stat_ctxs = 0;
+}
+
+/* NQs are shared by TX traffic classes, but each TX ring needs a CQ. Reserve
+ * for the worst case of the two layouts: every NQ a channel with its TCs, or
+ * half as many channels that each also own their XDP TX rings (XDP takes a
+ * second NQ per channel), and the MPC rings of every user.
+ */
+static void bnge_build_max_res(struct bnge_dev *bd, struct bnge_hw_rings *res)
+{
+	u8 max_tc = clamp_t(u8, bd->max_tc, 1, BNGE_MAX_QUEUE);
+	struct bnge_hw_resc *hw = &bd->hw_resc;
+	u16 rx_per = BNGE_POOL_RX_PER_CHAN;
+	unsigned int tx, l2_tx, cmpl, tx_plain, tx_xdp, xdp_rx;
+	u16 rx;
+
+	res->nq = bd->irqs_acquired;
+	rx = min_t(u16, hw->max_rx_rings / rx_per, res->nq);
+	rx = min_t(u16, rx, BNGE_MAX_RSS_TABLE_ENTRIES);
+	res->rx = rx * rx_per;
+	/* With XDP each channel takes a second NQ, so only half of the NQs
+	 * are channels. Ask for the larger of the two worst cases: every NQ a
+	 * channel with its TCs, or half as many channels with XDP TX rings too.
 	 */
-	if (indir_lost)
-		ethtool_rxfh_indir_lost(bd->netdev);
+	xdp_rx = min_t(unsigned int, rx, res->nq / 2);
+	tx_plain = res->nq * max_tc;
+	tx_xdp = xdp_rx * (max_tc + BNGE_XDP_TX_PER_NAPI);
+	l2_tx = max(tx_plain, tx_xdp);
+	/* Leave TX rings and CQs for the MPC channels. */
+	tx = l2_tx + bnge_mpc_total_rings(bd);
+	res->tx = min_t(unsigned int, hw->max_tx_rings, tx);
+	cmpl = max(rx + tx_plain, xdp_rx + tx_xdp) + bnge_mpc_total_rings(bd);
+	res->cmpl = min_t(unsigned int, hw->max_cp_rings, cmpl);
+	res->stat = min_t(unsigned int, res->nq, hw->max_stat_ctxs);
+	res->vnic = hw->max_vnics;
+	res->rss_ctx = hw->max_rsscos_ctxs;
+}
 
-	if (!bnge_aux_registered(bd)) {
-		u16 resv_msix, resv_ctx, aux_ctxs;
-		struct bnge_hw_resc *hw_resc;
+int bnge_reserve_resources(struct bnge_dev *bd)
+{
+	struct bnge_hw_rings res = {};
+	int rc;
 
-		hw_resc = &bd->hw_resc;
-		resv_msix = hw_resc->resv_irqs - bd->nq_nr_rings;
-		aux_msix = min_t(u16, resv_msix, aux_msix);
-		bnge_aux_set_msix_num(bd, aux_msix);
-		resv_ctx = hw_resc->resv_stat_ctxs  - bd->nq_nr_rings;
-		aux_ctxs = min(resv_ctx, bnge_aux_get_stat_ctxs(bd));
-		bnge_aux_set_stat_ctxs(bd, aux_ctxs);
+	bnge_build_max_res(bd, &res);
+	rc = bnge_hwrm_reserve_rings(bd, &res);
+	if (rc)
+		return rc;
+
+	/* The QCFG reply after FUNC_CFG is the grant for every resource,
+	 * VNICs and RSS contexts included, as in bnxt_en. The pool must not
+	 * claim more than was reserved.
+	 */
+	bnge_copy_reserved_rings(bd, &res);
+	if (!bnge_l2_min_ok(&res))
+		return -ENOMEM;
+
+	/* Preserve L2's minimum and admit RoCE. RoCE's NQs stay in the full
+	 * pool and bnge_l2_nq_limit() holds them from L2.
+	 */
+	if (bnge_is_roce_en(bd)) {
+		if (bnge_roce_min_ok(bd, &res)) {
+			res.tx -= bnge_mpc_roce_rings();
+			res.cmpl -= bnge_mpc_roce_rings();
+			res.stat -= bd->aux_num_stat_ctxs;
+			bd->aux_num_msix = BNGE_MIN_ROCE_MSIX;
+			bd->roce_share_held = true;
+		} else {
+			bnge_roce_drop(bd);
+		}
 	}
 
-	return rc;
+	bd->l2_res_pool = res;
+
+	return 0;
+}
+
+/* Give rings that were held back from L2 to the pool again. */
+static void bnge_pool_return(struct bnge_dev *bd, u16 tx, u16 cmpl, u16 stat)
+{
+	struct bnge_hw_rings *pool = &bd->l2_res_pool;
+
+	pool->tx += tx;
+	pool->cmpl += cmpl;
+	pool->stat += stat;
+}
+
+/* Give RoCE's TX/CQ/statistics share back to L2 once RoCE is disabled.
+ *
+ * RoCE is enabled only while the device is probed, so nothing can ask for
+ * the share again before a new probe rebuilds the pool from the firmware
+ * grant. A runtime re-enable path would have to carve the share out again.
+ */
+static void bnge_release_roce_share(struct bnge_dev *bd)
+{
+	if (!bd->roce_share_held)
+		return;
+
+	/* The flag may already be clear, so count the rings as they were held. */
+	bnge_pool_return(bd, bnge_mpc_roce_rings(), bnge_mpc_roce_rings(),
+			 bd->aux_num_stat_ctxs);
+	bd->aux_num_msix = 0;
+	bd->aux_num_stat_ctxs = 0;
+	bd->roce_share_held = false;
+}
+
+/* Turn RoCE off and give its share back to L2. */
+void bnge_disable_roce(struct bnge_dev *bd)
+{
+	if (bd->netdev)
+		netdev_assert_locked(bd->netdev);
+
+	bd->flags &= ~BNGE_EN_ROCE;
+	bnge_release_roce_share(bd);
+}
+
+static u16 bnge_pool_channels(struct bnge_dev *bd, bool shared, bool agg)
+{
+	const struct bnge_hw_rings *pool = &bd->l2_res_pool;
+	u16 rx_per = agg ? BNGE_POOL_RX_PER_CHAN : 1;
+	u16 tcs = max_t(u8, bd->num_tc, 1);
+	u16 xdp, nq_per, ch;
+
+	/* A shared channel with XDP also owns its XDP TX rings and their CQs. */
+	xdp = shared && rcu_access_pointer(bd->xdp_prog) ?
+	      BNGE_XDP_TX_PER_NAPI : 0;
+	/* The NAPI of a channel with XDP cannot also serve its regular TX
+	 * rings, so XDP takes a second NQ per channel.
+	 */
+	nq_per = shared ? 1 + !!xdp : 2;
+	ch = bnge_l2_nq_limit(bd) / nq_per;
+
+	ch = min_t(u16, ch, pool->rx / rx_per);
+	ch = min_t(u16, ch, pool->tx / (tcs + xdp));
+	ch = min_t(u16, ch, pool->cmpl / (tcs + 1 + xdp));
+	ch = min_t(u16, ch, pool->stat / nq_per);
+	ch = min_t(u16, ch, BNGE_MAX_RSS_TABLE_ENTRIES);
+	/* Each RSS context addresses one block of the indirection table, and the
+	 * default and the NTUPLE VNIC each need a full set of them.
+	 */
+	while (ch && bnge_cal_nr_rss_ctxs(ch) * BNGE_BASE_VNICS > pool->rss_ctx)
+		ch--;
+
+	return ch;
+}
+
+/* Fewest usable vectors (K) that let L2 load, plus RoCE when it is enabled.
+ * With fewer than that RoCE cannot load, and with none the probe fails.
+ */
+static u16 bnge_min_vectors(struct bnge_dev *bd, bool with_roce)
+{
+	u16 min = bd->flags & BNGE_EN_SHARED_CHNL ? 1 : 2;
+
+	return with_roce ? min + BNGE_MIN_ROCE_MSIX : min;
 }
 
 int bnge_alloc_irqs(struct bnge_dev *bd)
 {
-	u16 aux_msix, tx_cp, num_entries, old_rx;
-	int i, irqs_demand, rc;
-	u16 max, min = 1;
+	u16 min = bnge_min_vectors(bd, bnge_is_roce_en(bd));
+	u16 num_entries;
+	int i, vectors;
 
-	irqs_demand = bnge_nqs_demand(bd);
-	max = bnge_get_max_func_irqs(bd);
-	if (irqs_demand > max)
-		irqs_demand = max;
-
-	if (!(bd->flags & BNGE_EN_SHARED_CHNL))
-		min = 2;
-
-	irqs_demand = pci_alloc_irq_vectors(bd->pdev, min, irqs_demand,
-					    PCI_IRQ_MSIX);
-	aux_msix = bnge_aux_get_msix(bd);
-	if (irqs_demand < 0 || irqs_demand < aux_msix + min) {
-		rc = -ENODEV;
-		goto err_free_irqs;
+	/* Vectors are allocated once and kept until bnge_free_irqs(). */
+	if (bd->irq_tbl)
+		return 0;
+	vectors = pci_alloc_irq_vectors(bd->pdev, min, bd->l2_res_pool.nq,
+					PCI_IRQ_MSIX);
+	if ((vectors == -ENOSPC || vectors == -ERANGE) &&
+	    bnge_is_roce_en(bd)) {
+		/* Too few vectors for L2 plus RoCE. L2 needs fewer, so retry
+		 * without RoCE rather than failing the probe. Any other error
+		 * is returned to the caller.
+		 */
+		dev_warn(bd->dev, "Not enough MSI-X vectors for RoCE\n");
+		bd->flags &= ~BNGE_EN_ROCE;
+		min = bnge_min_vectors(bd, false);
+		vectors = pci_alloc_irq_vectors(bd->pdev, min,
+						bd->l2_res_pool.nq,
+						PCI_IRQ_MSIX);
 	}
+	if (vectors < 0)
+		return vectors;
 
-	num_entries = irqs_demand;
+	num_entries = vectors;
 	if (pci_msix_can_alloc_dyn(bd->pdev))
-		num_entries = max;
-	bd->irq_tbl = kzalloc_objs(*bd->irq_tbl, num_entries);
+		num_entries = bd->l2_res_pool.nq;
+	bd->irq_tbl = kvzalloc_objs(*bd->irq_tbl, num_entries);
 	if (!bd->irq_tbl) {
-		rc = -ENOMEM;
-		goto err_free_irqs;
+		pci_free_irq_vectors(bd->pdev);
+		return -ENOMEM;
 	}
-
-	for (i = 0; i < irqs_demand; i++)
+	for (i = 0; i < vectors; i++)
 		bd->irq_tbl[i].vector = pci_irq_vector(bd->pdev, i);
-
-	bd->irqs_acquired = irqs_demand;
-	/* Reduce rings based upon num of vectors allocated.
-	 * We dont need to consider NQs as they have been calculated
-	 * and must be more than irqs_demand.
-	 */
-	old_rx = bd->rx_nr_rings;
-	rc = bnge_adjust_rings(bd, &bd->rx_nr_rings,
-			       &bd->tx_nr_rings,
-			       irqs_demand - aux_msix, min == 1);
-	if (rc)
-		goto err_free_irqs;
-
-	/* The indirection table may point at rings that were just removed */
-	if (bd->rx_nr_rings != old_rx)
-		bnge_set_dflt_rss_indir_tbl(bd, NULL);
-
-	tx_cp = bnge_num_tx_to_cp(bd, bd->tx_nr_rings);
-	bd->nq_nr_rings = (min == 1) ?
-		max_t(u16, tx_cp, bd->rx_nr_rings) :
-		tx_cp + bd->rx_nr_rings;
-
-	/* Readjust tx_nr_rings_per_tc */
-	if (!bd->num_tc)
-		bd->tx_nr_rings_per_tc = bd->tx_nr_rings;
+	bd->irqs_acquired = vectors;
 
 	return 0;
-
-err_free_irqs:
-	dev_err(bd->dev, "Failed to allocate IRQs err = %d\n", rc);
-	bnge_free_irqs(bd);
-	return rc;
 }
 
 void bnge_free_irqs(struct bnge_dev *bd)
 {
 	pci_free_irq_vectors(bd->pdev);
-	kfree(bd->irq_tbl);
+	kvfree(bd->irq_tbl);
 	bd->irq_tbl = NULL;
+	bd->irqs_acquired = 0;
 }
 
-static void _bnge_get_max_rings(struct bnge_dev *bd, u16 *max_rx,
-				u16 *max_tx, u16 *max_nq)
+static int bnge_net_init_dflt_rings(struct bnge_dev *bd)
 {
-	struct bnge_hw_resc *hw_resc = &bd->hw_resc;
-	u16 max_ring_grps = 0, max_cp;
-	int rc;
+	bool shared = bd->flags & BNGE_EN_SHARED_CHNL;
+	u16 channels;
 
-	*max_tx = hw_resc->max_tx_rings;
-	*max_rx = hw_resc->max_rx_rings;
-	*max_nq = min_t(int, bnge_get_max_func_irqs(bd),
-			hw_resc->max_stat_ctxs);
-	max_ring_grps = hw_resc->max_hw_ring_grps;
-	if (bnge_is_agg_reqd(bd))
-		*max_rx >>= 1;
-
-	max_cp = bnge_get_max_func_cp_rings(bd);
-
-	/* Leave one TX ring and one completion ring for RoCE MPC. */
-	if (bnge_is_roce_en(bd)) {
-		if (*max_tx <= 1 || max_cp <= 2) {
-			*max_rx = 0;
-			*max_tx = 0;
-			return;
-		}
-		(*max_tx)--;
-		max_cp--;
-	}
-
-	/* Fix RX and TX rings according to number of CPs available */
-	rc = bnge_fix_rings_count(max_rx, max_tx, max_cp, false);
-	if (rc) {
-		*max_rx = 0;
-		*max_tx = 0;
-	}
-
-	*max_rx = min_t(int, *max_rx, max_ring_grps);
-	*max_rx = min_t(int, *max_rx, BNGE_MAX_RSS_TABLE_ENTRIES);
-}
-
-static int bnge_get_max_rings(struct bnge_dev *bd, u16 *max_rx,
-			      u16 *max_tx, bool shared)
-{
-	u16 rx, tx, nq;
-
-	_bnge_get_max_rings(bd, &rx, &tx, &nq);
-	*max_rx = rx;
-	*max_tx = tx;
-	if (!rx || !tx || !nq)
+	channels = min_t(u16, netif_get_num_default_rss_queues(),
+			 bnge_pool_channels(bd, shared, true));
+	if (!channels)
 		return -ENOMEM;
+	bd->rx_nr_rings = channels;
+	bd->tx_nr_rings_per_tc = channels;
+	/* XDP TX rings run on the channels' own NQs, so XDP needs shared
+	 * channels.
+	 */
+	bd->tx_nr_rings_xdp = shared && rcu_access_pointer(bd->xdp_prog) ?
+			      channels * BNGE_XDP_TX_PER_NAPI : 0;
+	bd->tx_nr_rings = channels * max_t(u8, bd->num_tc, 1) +
+			  bd->tx_nr_rings_xdp;
+	bd->nq_nr_rings = shared ? channels * (1 + !!bd->tx_nr_rings_xdp) :
+				   channels * 2;
 
-	return bnge_fix_rings_count(max_rx, max_tx, nq, shared);
-}
-
-static int bnge_get_dflt_rings(struct bnge_dev *bd, u16 *max_rx, u16 *max_tx,
-			       bool shared)
-{
-	int rc;
-
-	rc = bnge_get_max_rings(bd, max_rx, max_tx, shared);
-	if (rc) {
-		dev_info(bd->dev, "Not enough rings available\n");
-		return rc;
-	}
-
-	if (bnge_is_roce_en(bd)) {
-		int max_cp, max_stat, max_irq;
-
-		/* Reserve minimum resources for RoCE */
-		max_cp = bnge_get_max_func_cp_rings(bd);
-		max_stat = bnge_get_max_func_stat_ctxs(bd);
-		max_irq = bnge_get_max_func_irqs(bd);
-		if (max_cp <= BNGE_MIN_ROCE_CP_RINGS ||
-		    max_irq <= BNGE_MIN_ROCE_CP_RINGS ||
-		    max_stat <= BNGE_MIN_ROCE_STAT_CTXS)
-			return 0;
-
-		max_cp -= BNGE_MIN_ROCE_CP_RINGS;
-		max_irq -= BNGE_MIN_ROCE_CP_RINGS;
-		max_stat -= BNGE_MIN_ROCE_STAT_CTXS;
-		max_cp = min_t(u16, max_cp, max_irq);
-		max_cp = min_t(u16, max_cp, max_stat);
-		rc = bnge_adjust_rings(bd, max_rx, max_tx, max_cp, shared);
-		if (rc)
-			rc = 0;
-	}
-
-	return rc;
-}
-
-/* In initial default shared ring setting, each shared ring must have a
- * RX/TX ring pair.
- */
-static void bnge_trim_dflt_sh_rings(struct bnge_dev *bd)
-{
-	bd->nq_nr_rings = min_t(u16, bd->tx_nr_rings_per_tc, bd->rx_nr_rings);
-	bd->rx_nr_rings = bd->nq_nr_rings;
-	bd->tx_nr_rings_per_tc = bd->nq_nr_rings;
-	bd->tx_nr_rings = bd->tx_nr_rings_per_tc;
-}
-
-static int bnge_net_init_dflt_rings(struct bnge_dev *bd, bool sh)
-{
-	u16 dflt_rings, max_rx_rings, max_tx_rings;
-	int rc;
-
-	if (sh)
-		bd->flags |= BNGE_EN_SHARED_CHNL;
-
-	dflt_rings = netif_get_num_default_rss_queues();
-
-	rc = bnge_get_dflt_rings(bd, &max_rx_rings, &max_tx_rings, sh);
-	if (rc)
-		return rc;
-	bd->rx_nr_rings = min_t(u16, dflt_rings, max_rx_rings);
-	bd->tx_nr_rings_per_tc = min_t(u16, dflt_rings, max_tx_rings);
-	if (sh)
-		bnge_trim_dflt_sh_rings(bd);
-	else
-		bd->nq_nr_rings = bd->tx_nr_rings_per_tc + bd->rx_nr_rings;
-	bd->tx_nr_rings = bd->tx_nr_rings_per_tc;
-
-	rc = bnge_reserve_rings(bd);
-	if (rc && rc != -ENODEV)
-		dev_warn(bd->dev, "Unable to reserve tx rings\n");
-	bd->tx_nr_rings_per_tc = bd->tx_nr_rings;
-	if (sh)
-		bnge_trim_dflt_sh_rings(bd);
-
-	/* Rings may have been reduced, re-reserve them again */
-	if (bnge_need_reserve_rings(bd)) {
-		rc = bnge_reserve_rings(bd);
-		if (rc && rc != -ENODEV)
-			dev_warn(bd->dev, "Fewer rings reservation failed\n");
-		bd->tx_nr_rings_per_tc = bd->tx_nr_rings;
-	}
-	if (rc) {
-		bd->tx_nr_rings = 0;
-		bd->rx_nr_rings = 0;
-	}
-
-	return rc;
+	return 0;
 }
 
 static int bnge_alloc_rss_indir_tbl(struct bnge_dev *bd)
@@ -681,37 +422,38 @@ static int bnge_alloc_rss_indir_tbl(struct bnge_dev *bd)
 	return 0;
 }
 
-/* Check and reserve hardware resources for a new RSS context */
+/* VNICs in use: the default and the NTUPLE VNIC, plus one per RSS context. */
+static u16 bnge_total_vnics(struct bnge_dev *bd)
+{
+	u16 vnics = BNGE_BASE_VNICS;
+
+	if (bd->netdev) {
+		struct bnge_net *bn = netdev_priv(bd->netdev);
+
+		vnics += bn->num_rss_ctx;
+	}
+
+	return vnics;
+}
+
+/* Check that the pool can hold one more RSS context. Every VNIC needs a full
+ * set of RSS contexts for the ring groups. The pool was reserved at probe, so
+ * nothing is reserved from the firmware here.
+ */
 bool bnge_rss_ctx_capable(struct bnge_dev *bd)
 {
-	struct bnge_hw_rings hwr = {};
-	int max_vnics, max_rss_ctxs;
+	const struct bnge_hw_rings *pool = &bd->l2_res_pool;
+	u16 vnics = bnge_total_vnics(bd) + 1;
 
-	hwr.grp = bd->rx_nr_rings;
-	hwr.vnic = bnge_get_total_vnics(bd) + 1;
-	/* The RSS context count scales with hwr.vnic, set it first */
-	hwr.rss_ctx = bnge_get_total_rss_ctxs(bd, &hwr);
-	max_vnics = bnge_get_max_func_vnics(bd);
-	max_rss_ctxs = bnge_get_max_func_rss_ctxs(bd);
-
-	if (hwr.vnic > max_vnics || hwr.rss_ctx > max_rss_ctxs) {
+	if (vnics > pool->vnic ||
+	    bnge_cal_nr_rss_ctxs(bd->rx_nr_rings) * vnics > pool->rss_ctx) {
 		if (bd->rx_nr_rings > 1)
 			dev_warn(bd->dev,
 				 "Not enough resources to support RSS context\n");
 		return false;
 	}
 
-	if (hwr.vnic <= bd->hw_resc.resv_vnics &&
-	    hwr.rss_ctx <= bd->hw_resc.resv_rsscos_ctxs)
-		return true;
-
-	bnge_hwrm_reserve_rings(bd, &hwr);
-	if (hwr.vnic <= bd->hw_resc.resv_vnics &&
-	    hwr.rss_ctx <= bd->hw_resc.resv_rsscos_ctxs)
-		return true;
-
-	dev_warn(bd->dev, "Unable to reserve resources to support RSS context\n");
-	return false;
+	return true;
 }
 
 int bnge_net_init_dflt_config(struct bnge_dev *bd)
@@ -722,7 +464,7 @@ int bnge_net_init_dflt_config(struct bnge_dev *bd)
 	if (rc)
 		return rc;
 
-	rc = bnge_net_init_dflt_rings(bd, true);
+	rc = bnge_net_init_dflt_rings(bd);
 	if (rc)
 		goto err_free_tbl;
 
@@ -745,6 +487,5 @@ void bnge_net_uninit_dflt_config(struct bnge_dev *bd)
 
 void bnge_aux_init_dflt_config(struct bnge_dev *bd)
 {
-	bd->aux_num_msix = bnge_aux_get_dflt_msix(bd);
 	bd->aux_num_stat_ctxs = bnge_get_dflt_aux_stat_ctxs(bd);
 }
