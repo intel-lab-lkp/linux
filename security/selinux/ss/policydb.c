@@ -3022,16 +3022,16 @@ int policydb_read(struct policydb *p, struct policy_file *fp)
 		 */
 		rc = size_check(4 * sizeof(u32), nel, fp);
 		if (rc)
-			goto out;
+			goto bad;
 
 		rc = symtab_init(&p->symtab[i], nel);
 		if (rc)
-			goto out;
+			goto bad;
 
 		if (i == SYM_ROLES) {
 			rc = roles_init(p);
 			if (rc)
-				goto out;
+				goto bad;
 		}
 
 		for (j = 0; j < nel; j++) {
