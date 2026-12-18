@@ -53,11 +53,13 @@ static int tracing_sched_register(void)
 {
 	int ret;
 
+	tracepoint_batch_begin();
+
 	ret = register_trace_sched_wakeup(probe_sched_wakeup, NULL);
 	if (ret) {
 		pr_info("wakeup trace: Couldn't activate tracepoint"
 			" probe to kernel_sched_wakeup\n");
-		return ret;
+		goto out;
 	}
 
 	ret = register_trace_sched_wakeup_new(probe_sched_wakeup, NULL);
@@ -74,16 +76,20 @@ static int tracing_sched_register(void)
 		goto fail_deprobe_wake_new;
 	}
 
-	return ret;
+	goto out;
 fail_deprobe_wake_new:
 	unregister_trace_sched_wakeup_new(probe_sched_wakeup, NULL);
 fail_deprobe:
 	unregister_trace_sched_wakeup(probe_sched_wakeup, NULL);
+out:
+	tracepoint_batch_end();
 	return ret;
 }
 
 static void tracing_sched_unregister(void)
 {
+	guard(tracepoint_batch)();
+
 	unregister_trace_sched_switch(probe_sched_switch, NULL);
 	unregister_trace_sched_wakeup_new(probe_sched_wakeup, NULL);
 	unregister_trace_sched_wakeup(probe_sched_wakeup, NULL);
