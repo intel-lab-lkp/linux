@@ -824,6 +824,11 @@ static int apple_dart_of_xlate(struct device *dev,
 		return -EINVAL;
 
 	sid = args->args[0];
+	if (sid >= dart->num_streams) {
+		dev_err(dev, "Invalid stream ID %u (DART has %u streams)\n",
+			args->args[0], dart->num_streams);
+		return -EINVAL;
+	}
 
 	if (args->args_count == 5) {
 		dma_addr_t length = ((dma_addr_t)args->args[3] << 32) | args->args[4];
