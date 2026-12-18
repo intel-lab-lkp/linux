@@ -360,14 +360,26 @@ static int pciehp_enable_slot(struct controller *ctrl)
 
 static int __pciehp_disable_slot(struct controller *ctrl, bool safe_removal)
 {
+	struct pci_bus *parent = ctrl->pcie->port->subordinate;
 	u8 getstatus = 0;
+	bool empty;
 
 	if (POWER_CTRL(ctrl)) {
 		pciehp_get_power_status(ctrl, &getstatus);
 		if (!getstatus) {
-			ctrl_info(ctrl, "Slot(%s): Already disabled\n",
-				  slot_name(ctrl));
-			return -EINVAL;
+			/*
+			 * Power Controller Control only reflects the last
+			 * write, so devices may still be enumerated below a
+			 * slot that reads off.  Remove them nonetheless.
+			 */
+			down_read(&pci_bus_sem);
+			empty = list_empty(&parent->devices);
+			up_read(&pci_bus_sem);
+			if (empty) {
+				ctrl_info(ctrl, "Slot(%s): Already disabled\n",
+					  slot_name(ctrl));
+				return -EINVAL;
+			}
 		}
 	}
 
