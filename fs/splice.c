@@ -38,6 +38,7 @@
 #include <linux/sched/signal.h>
 
 #include "internal.h"
+#include "pipe.h"
 
 /*
  * Splice doesn't support FMODE_NOWAIT. Since pipes may set this flag to

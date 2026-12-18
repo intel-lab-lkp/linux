@@ -32,6 +32,7 @@
 #include <asm/ioctls.h>
 
 #include "internal.h"
+#include "pipe.h"
 
 /*
  * New pipe buffers will be restricted to this size while the user is exceeding
