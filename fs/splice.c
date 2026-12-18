@@ -929,8 +929,8 @@ static ssize_t do_splice_read(struct file *in, loff_t *ppos,
  * @flags:	Splice modifier flags (SPLICE_F_*)
  *
  * Splice the requested amount of data from the input file to the pipe.  This
- * is synchronous as the caller must hold the pipe lock across the entire
- * operation.
+ * is synchronous.  If other tasks can see @pipe the caller must hold the pipe
+ * lock.
  *
  * If successful, it returns the amount of data spliced, 0 if it hit the EOF or
  * a hole and a negative error code otherwise.
