@@ -821,6 +821,41 @@
 				bits = <5 8>;
 			};
 
+			cpr_gfx_init_voltage5: ivolt5-gfx@420b {
+				reg = <0x420b 0x2>;
+				bits = <5 5>;
+			};
+
+			cpr_gfx_init_voltage6: ivolt6-gfx@420b {
+				reg = <0x420b 0x1>;
+				bits = <0 5>;
+			};
+
+			cpr_gfx_init_voltage1: ivolt1-gfx@420c {
+				reg = <0x420c 0x2>;
+				bits = <7 5>;
+			};
+
+			cpr_gfx_init_voltage3: ivolt3-gfx@420c {
+				reg = <0x420c 0x1>;
+				bits = <2 5>;
+			};
+
+			cpr_gfx_offset_voltage6: voff6-gfx@420d {
+				reg = <0x420d 0x1>;
+				bits = <4 4>;
+			};
+
+			cpr_gfx_offset_voltage4: voff4-gfx@420e {
+				reg = <0x420e 0x1>;
+				bits = <4 4>;
+			};
+
+			cpr_gfx_offset_voltage5: voff5-gfx@420e {
+				reg = <0x420e 0x1>;
+				bits = <0 4>;
+			};
+
 			cpr_ro_sel2_pwrcl: rosel2-pwrcl@420f {
 				reg = <0x420f 0x1>;
 				bits = <0 4>;
@@ -1015,6 +1050,46 @@
 				reg = <0x423b 0x1>;
 				bits = <4 3>;
 			};
+
+			cpr_gfx_fuse_revision: fusing-rev-gfx@423c {
+				reg = <0x423c 0x1>;
+				bits = <2 3>;
+			};
+
+			cpr_gfx_ldo_cl_enable: ldo-cl-gfx@423c {
+				reg = <0x423c 0x1>;
+				bits = <6 1>;
+			};
+
+			cpr_gfx_ldo_enable1: ldo-en1-gfx@424f {
+				reg = <0x424f 0x1>;
+				bits = <6 1>;
+			};
+
+			cpr_gfx_ldo_enable2: ldo-en2-gfx@424f {
+				reg = <0x424f 0x1>;
+				bits = <5 1>;
+			};
+
+			cpr_gfx_ldo_enable3: ldo-en3-gfx@424f {
+				reg = <0x424f 0x1>;
+				bits = <4 1>;
+			};
+
+			cpr_gfx_ldo_enable4: ldo-en4-gfx@424f {
+				reg = <0x424f 0x1>;
+				bits = <3 1>;
+			};
+
+			cpr_gfx_ldo_enable5: ldo-en5-gfx@424f {
+				reg = <0x424f 0x1>;
+				bits = <2 1>;
+			};
+
+			cpr_gfx_ldo_enable6: ldo-en6-gfx@424f {
+				reg = <0x424f 0x1>;
+				bits = <1 1>;
+			};
 		};
 
 		rng: rng@793000 {
@@ -1132,6 +1207,11 @@
 		tcsr_regs_1: syscon@1f60000 {
 			compatible = "qcom,sdm630-tcsr", "syscon";
 			reg = <0x01f60000 0x20000>;
+		};
+
+		tcsr_regs_2: syscon@1fc0000 {
+			compatible = "qcom,sdm630-tcsr", "syscon";
+			reg = <0x01fc0000 0x26000>;
 		};
 
 		tlmm: pinctrl@3100000 {
@@ -1524,7 +1604,9 @@
 				"rbcpr",
 				"core";
 
-			power-domains = <&rpmpd RPMPD_VDDMX>;
+			power-domains = <&gpucc GPU_GX_GDSC>, <&gfx_cpr>,
+					<&rpmpd RPMPD_VDDMX>;
+			power-domain-names = "gx", "cpr", "mx";
 			iommus = <&kgsl_smmu 0>;
 
 			nvmem-cells = <&gpu_speed_bin>;
@@ -1540,47 +1622,69 @@
 
 			gpu_sdm630_opp_table: opp-table {
 				compatible = "operating-points-v2";
+
 				opp-775000000 {
 					opp-hz = /bits/ 64 <775000000>;
-					opp-level = <RPM_SMD_LEVEL_TURBO>;
+					required-opps = <&gfx_cpr_opp7>,
+							<&rpmpd_opp_svs_plus>;
 					opp-peak-kBps = <5412000>;
-					opp-supported-hw = <0xa2>;
+					opp-supported-hw = <0x2>;
 				};
+
+				opp-700000000 {
+					opp-hz = /bits/ 64 <700000000>;
+					required-opps = <&gfx_cpr_opp7>,
+							<&rpmpd_opp_svs_plus>;
+					opp-peak-kBps = <5412000>;
+					opp-supported-hw = <0x6>;
+				};
+
 				opp-647000000 {
 					opp-hz = /bits/ 64 <647000000>;
-					opp-level = <RPM_SMD_LEVEL_NOM_PLUS>;
+					required-opps = <&gfx_cpr_opp6>,
+							<&rpmpd_opp_svs_plus>;
 					opp-peak-kBps = <4068000>;
-					opp-supported-hw = <0xff>;
+					opp-supported-hw = <0xf>;
 				};
+
 				opp-588000000 {
 					opp-hz = /bits/ 64 <588000000>;
-					opp-level = <RPM_SMD_LEVEL_NOM>;
+					required-opps = <&gfx_cpr_opp5>,
+							<&rpmpd_opp_svs_plus>;
 					opp-peak-kBps = <3072000>;
-					opp-supported-hw = <0xff>;
+					opp-supported-hw = <0xf>;
 				};
+
 				opp-465000000 {
 					opp-hz = /bits/ 64 <465000000>;
-					opp-level = <RPM_SMD_LEVEL_SVS_PLUS>;
+					required-opps = <&gfx_cpr_opp4>,
+							<&rpmpd_opp_svs_plus>;
 					opp-peak-kBps = <2724000>;
-					opp-supported-hw = <0xff>;
+					opp-supported-hw = <0xf>;
 				};
+
 				opp-370000000 {
 					opp-hz = /bits/ 64 <370000000>;
-					opp-level = <RPM_SMD_LEVEL_SVS>;
+					required-opps = <&gfx_cpr_opp3>,
+							<&rpmpd_opp_svs_plus>;
 					opp-peak-kBps = <2188000>;
-					opp-supported-hw = <0xff>;
+					opp-supported-hw = <0xf>;
 				};
+
 				opp-240000000 {
 					opp-hz = /bits/ 64 <240000000>;
-					opp-level = <RPM_SMD_LEVEL_LOW_SVS>;
+					required-opps = <&gfx_cpr_opp2>,
+							<&rpmpd_opp_svs_plus>;
 					opp-peak-kBps = <1648000>;
-					opp-supported-hw = <0xff>;
+					opp-supported-hw = <0xf>;
 				};
+
 				opp-160000000 {
 					opp-hz = /bits/ 64 <160000000>;
-					opp-level = <RPM_SMD_LEVEL_MIN_SVS>;
+					required-opps = <&gfx_cpr_opp1>,
+							<&rpmpd_opp_svs_plus>;
 					opp-peak-kBps = <1200000>;
-					opp-supported-hw = <0xff>;
+					opp-supported-hw = <0xf>;
 				};
 			};
 
@@ -1623,6 +1727,93 @@
 				<GIC_SPI 117 IRQ_TYPE_LEVEL_HIGH>,
 				<GIC_SPI 349 IRQ_TYPE_LEVEL_HIGH>,
 				<GIC_SPI 350 IRQ_TYPE_LEVEL_HIGH>;
+		};
+
+		gfx_cpr: power-controller@5061000 {
+			compatible = "qcom,sdm630-cpr4-gfx";
+			reg = <0x05061000 0x4000>;
+			interrupts = <GIC_SPI 285 IRQ_TYPE_EDGE_RISING>;
+			clocks = <&gpucc GPUCC_RBCPR_CLK>;
+			clock-names = "core";
+			power-domains = <&rpmpd RPMPD_VDDCX>;
+			#power-domain-cells = <0>;
+			operating-points-v2 = <&gfx_cpr_opp_table>;
+
+			acc-syscon = <&tcsr_regs_2>;
+
+			nvmem-cells = <&cpr_gfx_fuse_revision>,
+				      <&cpr_gfx_ldo_cl_enable>,
+				      <&cpr_gfx_init_voltage1>,
+				      <&cpr_gfx_init_voltage1>,
+				      <&cpr_gfx_init_voltage3>,
+				      <&cpr_gfx_init_voltage3>,
+				      <&cpr_gfx_init_voltage5>,
+				      <&cpr_gfx_init_voltage6>,
+				      <&cpr_gfx_offset_voltage4>,
+				      <&cpr_gfx_offset_voltage5>,
+				      <&cpr_gfx_offset_voltage6>,
+				      <&cpr_gfx_ldo_enable1>,
+				      <&cpr_gfx_ldo_enable2>,
+				      <&cpr_gfx_ldo_enable3>,
+				      <&cpr_gfx_ldo_enable4>,
+				      <&cpr_gfx_ldo_enable5>,
+				      <&cpr_gfx_ldo_enable6>;
+			nvmem-cell-names = "cpr_fuse_revision",
+					   "cpr_ldo_closed_loop_enable",
+					   "cpr_init_voltage1",
+					   "cpr_init_voltage2",
+					   "cpr_init_voltage3",
+					   "cpr_init_voltage4",
+					   "cpr_init_voltage5",
+					   "cpr_init_voltage6",
+					   "cpr_offset_voltage4",
+					   "cpr_offset_voltage5",
+					   "cpr_offset_voltage6",
+					   "cpr_ldo_enable1",
+					   "cpr_ldo_enable2",
+					   "cpr_ldo_enable3",
+					   "cpr_ldo_enable4",
+					   "cpr_ldo_enable5",
+					   "cpr_ldo_enable6";
+
+			gfx_cpr_opp_table: opp-table-cpr {
+				compatible = "operating-points-v2";
+
+				gfx_cpr_opp1: opp1 {
+					opp-level = <1>;
+					required-opps = <&rpmpd_opp_low_svs>;
+				};
+
+				gfx_cpr_opp2: opp2 {
+					opp-level = <2>;
+					required-opps = <&rpmpd_opp_low_svs>;
+				};
+
+				gfx_cpr_opp3: opp3 {
+					opp-level = <3>;
+					required-opps = <&rpmpd_opp_svs>;
+				};
+
+				gfx_cpr_opp4: opp4 {
+					opp-level = <4>;
+					required-opps = <&rpmpd_opp_svs_plus>;
+				};
+
+				gfx_cpr_opp5: opp5 {
+					opp-level = <5>;
+					required-opps = <&rpmpd_opp_nom>;
+				};
+
+				gfx_cpr_opp6: opp6 {
+					opp-level = <6>;
+					required-opps = <&rpmpd_opp_nom_plus>;
+				};
+
+				gfx_cpr_opp7: opp7 {
+					opp-level = <7>;
+					required-opps = <&rpmpd_opp_turbo>;
+				};
+			};
 		};
 
 		gpucc: clock-controller@5065000 {

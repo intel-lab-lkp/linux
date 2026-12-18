@@ -206,71 +206,100 @@
 	gpu_sdm660_opp_table: opp-table {
 		compatible = "operating-points-v2";
 
-		/*
-		 * 775MHz is only available on the highest speed bin
-		 * Though it cannot be used for now due to interconnect
-		 * framework not supporting multiple frequencies
-		 * at the same opp-level
-
 		opp-750000000 {
 			opp-hz = /bits/ 64 <750000000>;
-			opp-level = <RPM_SMD_LEVEL_TURBO>;
+			required-opps = <&gfx_cpr_opp7>,
+					<&rpmpd_opp_svs_plus>;
 			opp-peak-kBps = <7216000>;
-			opp-supported-hw = <0xCHECKME>;
+			opp-supported-hw = <0x4>;
 		};
-
-		* These OPPs are correct, but we are lacking support for the
-		* GPU regulator. Hence, disable them for now to prevent the
-		* platform from hanging on high graphics loads.
 
 		opp-700000000 {
 			opp-hz = /bits/ 64 <700000000>;
-			opp-level = <RPM_SMD_LEVEL_TURBO>;
+			required-opps = <&gfx_cpr_opp7>,
+					<&rpmpd_opp_svs_plus>;
 			opp-peak-kBps = <7216000>;
-			opp-supported-hw = <0xff>;
+			opp-supported-hw = <0xc>;
 		};
 
 		opp-647000000 {
 			opp-hz = /bits/ 64 <647000000>;
-			opp-level = <RPM_SMD_LEVEL_NOM_PLUS>;
+			required-opps = <&gfx_cpr_opp6>,
+					<&rpmpd_opp_svs_plus>;
 			opp-peak-kBps = <6220000>;
-			opp-supported-hw = <0xff>;
+			opp-supported-hw = <0xc>;
+		};
+
+		opp-647000000-1 {
+			opp-hz = /bits/ 64 <647000000>;
+			required-opps = <&gfx_cpr_opp6>,
+					<&rpmpd_opp_svs_plus>;
+			opp-peak-kBps = <7216000>;
+			opp-supported-hw = <0x10>;
 		};
 
 		opp-588000000 {
 			opp-hz = /bits/ 64 <588000000>;
-			opp-level = <RPM_SMD_LEVEL_NOM>;
+			required-opps = <&gfx_cpr_opp5>,
+					<&rpmpd_opp_svs_plus>;
 			opp-peak-kBps = <6220000>;
-			opp-supported-hw = <0xff>;
+			opp-supported-hw = <0x1c>;
+		};
+
+		opp-585000000 {
+			opp-hz = /bits/ 64 <585000000>;
+			required-opps = <&gfx_cpr_opp5>,
+					<&rpmpd_opp_svs_plus>;
+			opp-peak-kBps = <6220000>;
+			opp-supported-hw = <0x100>;
 		};
 
 		opp-465000000 {
 			opp-hz = /bits/ 64 <465000000>;
-			opp-level = <RPM_SMD_LEVEL_SVS_PLUS>;
+			required-opps = <&gfx_cpr_opp4>,
+					<&rpmpd_opp_svs_plus>;
 			opp-peak-kBps = <5412000>;
-			opp-supported-hw = <0xff>;
+			opp-supported-hw = <0x11c>;
+		};
+
+		opp-430000000 {
+			opp-hz = /bits/ 64 <430000000>;
+			required-opps = <&gfx_cpr_opp4>,
+					<&rpmpd_opp_svs_plus>;
+			opp-peak-kBps = <5412000>;
+			opp-supported-hw = <0x200>;
 		};
 
 		opp-370000000 {
 			opp-hz = /bits/ 64 <370000000>;
-			opp-level = <RPM_SMD_LEVEL_SVS>;
+			required-opps = <&gfx_cpr_opp3>,
+					<&rpmpd_opp_svs_plus>;
 			opp-peak-kBps = <4068000>;
-			opp-supported-hw = <0xff>;
+			opp-supported-hw = <0x11c>;
 		};
-		*/
+
+		opp-370000000-1 {
+			opp-hz = /bits/ 64 <370000000>;
+			required-opps = <&gfx_cpr_opp3>,
+					<&rpmpd_opp_svs_plus>;
+			opp-peak-kBps = <5412000>;
+			opp-supported-hw = <0x600>;
+		};
 
 		opp-266000000 {
 			opp-hz = /bits/ 64 <266000000>;
-			opp-level = <RPM_SMD_LEVEL_LOW_SVS>;
+			required-opps = <&gfx_cpr_opp2>,
+					<&rpmpd_opp_svs_plus>;
 			opp-peak-kBps = <2188000>;
-			opp-supported-hw = <0xff>;
+			opp-supported-hw = <0x71d>;
 		};
 
 		opp-160000000 {
 			opp-hz = /bits/ 64 <160000000>;
-			opp-level = <RPM_SMD_LEVEL_MIN_SVS>;
+			required-opps = <&gfx_cpr_opp1>,
+					<&rpmpd_opp_svs_plus>;
 			opp-peak-kBps = <1648000>;
-			opp-supported-hw = <0xff>;
+			opp-supported-hw = <0x71d>;
 		};
 	};
 };
@@ -405,6 +434,10 @@
 
 &gcc {
 	compatible = "qcom,gcc-sdm660";
+};
+
+&gfx_cpr {
+	compatible = "qcom,sdm660-cpr4-gfx", "qcom,sdm630-cpr4-gfx";
 };
 
 &gpucc {
