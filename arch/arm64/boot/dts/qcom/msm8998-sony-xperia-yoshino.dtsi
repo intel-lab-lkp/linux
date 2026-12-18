@@ -267,6 +267,10 @@
 	};
 };
 
+&gfx_cpr {
+	vdd-supply = <&pm8005_s1>;
+};
+
 &ibb {
 	regulator-min-microamp = <800000>;
 	regulator-max-microamp = <800000>;

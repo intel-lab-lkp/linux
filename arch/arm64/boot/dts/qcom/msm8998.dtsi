@@ -1643,6 +1643,56 @@
 				reg = <0x325 0x1>;
 				bits = <5 1>;
 			};
+
+			cpr_gfx_fuse_revision: cpr-gfx-fusing-rev@13e {
+				reg = <0x13e 0x1>;
+				bits = <0 3>;
+			};
+
+			cpr_gfx_limitation: cpr-gfx-limitation@14d {
+				reg = <0x14d 0x1>;
+				bits = <6 2>;
+			};
+
+			cpr_gfx_init_voltage1: cpr-gfx-init-voltage1@20c {
+				reg = <0x20c 0x2>;
+				bits = <7 5>;
+			};
+
+			cpr_gfx_init_voltage2: cpr-gfx-init-voltage2@20c {
+				reg = <0x20c 0x1>;
+				bits = <2 5>;
+			};
+
+			cpr_gfx_init_voltage3: cpr-gfx-init-voltage3@20b {
+				reg = <0x20b 0x2>;
+				bits = <5 5>;
+			};
+
+			cpr_gfx_init_voltage4: cpr-gfx-init-voltage4@20b {
+				reg = <0x20b 0x1>;
+				bits = <0 5>;
+			};
+
+			cpr_gfx_offset_voltage1: cpr-gfx-offset-voltage1@20f {
+				reg = <0x20f 0x1>;
+				bits = <0 4>;
+			};
+
+			cpr_gfx_offset_voltage2: cpr-gfx-offset-voltage2@20e {
+				reg = <0x20e 0x1>;
+				bits = <4 4>;
+			};
+
+			cpr_gfx_offset_voltage3: cpr-gfx-offset-voltage3@20e {
+				reg = <0x20e 0x1>;
+				bits = <0 4>;
+			};
+
+			cpr_gfx_offset_voltage4: cpr-gfx-offset-voltage4@20d {
+				reg = <0x20d 0x1>;
+				bits = <4 4>;
+			};
 		};
 
 		tsens0: thermal@10ab000 {
@@ -2330,50 +2380,60 @@
 			interrupts = <GIC_SPI 300 IRQ_TYPE_LEVEL_HIGH>;
 			iommus = <&adreno_smmu 0>;
 			operating-points-v2 = <&gpu_opp_table>;
-			power-domains = <&rpmpd RPMPD_VDDMX>;
+			power-domains = <&gpucc GPU_GX_GDSC>,
+					<&gfx_cpr>,
+					<&rpmpd RPMPD_VDDMX>;
+			power-domain-names = "gx", "cpr", "mx";
 			status = "disabled";
 
 			gpu_opp_table: opp-table {
 				compatible = "operating-points-v2";
+
 				opp-710000097 {
 					opp-hz = /bits/ 64 <710000097>;
-					opp-level = <RPM_SMD_LEVEL_TURBO>;
+					required-opps = <&gfx_cpr_opp8>, <&rpmpd_opp_turbo>;
 					opp-supported-hw = <0xff>;
 				};
 
 				opp-670000048 {
 					opp-hz = /bits/ 64 <670000048>;
-					opp-level = <RPM_SMD_LEVEL_NOM_PLUS>;
+					required-opps = <&gfx_cpr_opp7>, <&rpmpd_opp_turbo>;
 					opp-supported-hw = <0xff>;
 				};
 
 				opp-596000097 {
 					opp-hz = /bits/ 64 <596000097>;
-					opp-level = <RPM_SMD_LEVEL_NOM>;
+					required-opps = <&gfx_cpr_opp6>, <&rpmpd_opp_nom>;
 					opp-supported-hw = <0xff>;
 				};
 
 				opp-515000097 {
 					opp-hz = /bits/ 64 <515000097>;
-					opp-level = <RPM_SMD_LEVEL_SVS_PLUS>;
+					required-opps = <&gfx_cpr_opp5>, <&rpmpd_opp_nom>;
 					opp-supported-hw = <0xff>;
 				};
 
 				opp-414000000 {
 					opp-hz = /bits/ 64 <414000000>;
-					opp-level = <RPM_SMD_LEVEL_SVS>;
+					required-opps = <&gfx_cpr_opp4>, <&rpmpd_opp_svs>;
 					opp-supported-hw = <0xff>;
 				};
 
 				opp-342000000 {
 					opp-hz = /bits/ 64 <342000000>;
-					opp-level = <RPM_SMD_LEVEL_LOW_SVS>;
+					required-opps = <&gfx_cpr_opp3>, <&rpmpd_opp_svs>;
 					opp-supported-hw = <0xff>;
 				};
 
 				opp-257000000 {
 					opp-hz = /bits/ 64 <257000000>;
-					opp-level = <RPM_SMD_LEVEL_MIN_SVS>;
+					required-opps = <&gfx_cpr_opp2>, <&rpmpd_opp_svs>;
+					opp-supported-hw = <0xff>;
+				};
+
+				opp-180000000 {
+					opp-hz = /bits/ 64 <180000000>;
+					required-opps = <&gfx_cpr_opp1>, <&rpmpd_opp_svs>;
 					opp-supported-hw = <0xff>;
 				};
 			};
@@ -2402,6 +2462,77 @@
 			 * SoC VDDMX RPM Power Domain in the Adreno driver.
 			 */
 			power-domains = <&gpucc GPU_GX_GDSC>;
+		};
+
+		gfx_cpr: power-controller@5061000 {
+			compatible = "qcom,msm8998-cpr4-gfx";
+			reg = <0x05061000 0x4000>;
+			interrupts = <GIC_SPI 285 IRQ_TYPE_EDGE_RISING>;
+			clocks = <&gpucc RBCPR_CLK>;
+			clock-names = "core";
+			#power-domain-cells = <0>;
+			operating-points-v2 = <&gfx_cpr_opp_table>;
+
+			acc-syscon = <&tcsr_regs_2>;
+
+			nvmem-cells = <&cpr_gfx_fuse_revision>,
+				      <&cpr_gfx_limitation>,
+				      <&cpr_force_highest_corner>,
+				      <&cpr_gfx_init_voltage1>,
+				      <&cpr_gfx_init_voltage2>,
+				      <&cpr_gfx_init_voltage3>,
+				      <&cpr_gfx_init_voltage4>,
+				      <&cpr_gfx_offset_voltage1>,
+				      <&cpr_gfx_offset_voltage2>,
+				      <&cpr_gfx_offset_voltage3>,
+				      <&cpr_gfx_offset_voltage4>;
+			nvmem-cell-names = "cpr_fuse_revision",
+					   "cpr_limitation",
+					   "cpr_force_highest_corner",
+					   "cpr_init_voltage1",
+					   "cpr_init_voltage2",
+					   "cpr_init_voltage3",
+					   "cpr_init_voltage4",
+					   "cpr_offset_voltage1",
+					   "cpr_offset_voltage2",
+					   "cpr_offset_voltage3",
+					   "cpr_offset_voltage4";
+
+			gfx_cpr_opp_table: opp-table-cpr {
+				compatible = "operating-points-v2";
+
+				gfx_cpr_opp1: opp1 {
+					opp-level = <1>;
+				};
+
+				gfx_cpr_opp2: opp2 {
+					opp-level = <2>;
+				};
+
+				gfx_cpr_opp3: opp3 {
+					opp-level = <3>;
+				};
+
+				gfx_cpr_opp4: opp4 {
+					opp-level = <4>;
+				};
+
+				gfx_cpr_opp5: opp5 {
+					opp-level = <5>;
+				};
+
+				gfx_cpr_opp6: opp6 {
+					opp-level = <6>;
+				};
+
+				gfx_cpr_opp7: opp7 {
+					opp-level = <7>;
+				};
+
+				gfx_cpr_opp8: opp8 {
+					opp-level = <8>;
+				};
+			};
 		};
 
 		gpucc: clock-controller@5065000 {

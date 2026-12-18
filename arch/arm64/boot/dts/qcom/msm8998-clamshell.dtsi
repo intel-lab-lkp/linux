@@ -93,6 +93,10 @@
 	cpu-idle-states = <&big_cpu_sleep_1>;
 };
 
+&gfx_cpr {
+	vdd-supply = <&pm8005_s1>;
+};
+
 /*
  * If EFIFB is used, enabling MMCC will cause important MMSS clocks to be cleaned
  * up, because as far as Linux is concerned - they are unused. Disable it by default

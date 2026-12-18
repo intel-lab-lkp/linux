@@ -317,6 +317,10 @@
 	/* FIXME: Figure out why clock late_initcall crashes the board with this enabled. */
 };
 
+&gfx_cpr {
+	vdd-supply = <&pm8005_s1>;
+};
+
 &pcie0 {
 	status = "okay";
 };

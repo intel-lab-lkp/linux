@@ -257,6 +257,10 @@
 	status = "okay";
 };
 
+&gfx_cpr {
+	vdd-supply = <&pm8005_s1>;
+};
+
 &pm8005_regulators {
 	compatible = "qcom,pm8005-regulators";
 

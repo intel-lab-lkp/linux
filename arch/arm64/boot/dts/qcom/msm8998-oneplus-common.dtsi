@@ -140,6 +140,11 @@
 &adsp_mem {
 	reg = <0x0 0x8b200000 0x0 0x1e00000>;
 };
+
+&gfx_cpr {
+	vdd-supply = <&pm8005_s1>;
+};
+
 &mpss_mem {
 	reg = <0x0 0x8d000000 0x0 0x7000000>;
 };
