@@ -107,6 +107,7 @@ enum pipe_flags {
  *	@writers: number of current writers of this pipe
  *	@files: number of struct file referring this pipe (protected by ->i_lock)
  *	@reserved: number of free slots that are reserved
+ *	@space_waiters: number of tasks that sleep for space
  *	@wake_pending: wakeups to perform when the pipe is unlocked
  *	@r_counter: reader counter
  *	@w_counter: writer counter
@@ -130,6 +131,7 @@ struct pipe_inode_info {
 	unsigned int writers;
 	unsigned int files;
 	unsigned int reserved;
+	unsigned int space_waiters;
 	unsigned int r_counter;
 	unsigned int w_counter;
 	unsigned long flags;

@@ -336,10 +336,25 @@ static unsigned int __pipe_reserve(struct pipe_inode_info *pipe, unsigned int nr
 	return nr;
 }
 
+/*
+ * Returns how many of the free slots of @pipe, which is locked, a fill may
+ * take. We leave a slot for each task that sleeps for space, up to half of
+ * them.
+ */
+static unsigned int pipe_fill_slots(const struct pipe_inode_info *pipe)
+{
+	unsigned int free = pipe_free_slots(pipe);
+	unsigned int sleepers = pipe->space_waiters;
+
+	if (unlikely(sleepers))
+		free -= min(sleepers, free / 2);
+	return free;
+}
+
 /* Reserve up to @nr free slots of @pipe, which is locked. */
 unsigned int pipe_reserve(struct pipe_inode_info *pipe, unsigned int nr)
 {
-	return __pipe_reserve(pipe, min(nr, pipe_free_slots(pipe)));
+	return __pipe_reserve(pipe, min(nr, pipe_fill_slots(pipe)));
 }
 
 /* Give back the @nr slots that pipe_reserve() returned. */
@@ -392,7 +407,7 @@ void pipe_end_reserve(struct pipe_inode_info *pipe)
 	if (pipe_is_full(pipe))
 		return;
 	marks = pipe_clear_nospace(pipe);
-	if (marks & BIT(PIPE_NOSPACE))
+	if ((marks & BIT(PIPE_NOSPACE)) || pipe->space_waiters)
 		pipe->wake_pending |= PIPE_WAKE_SPACE;
 	if (marks & BIT(PIPE_ASYNC_NOSPACE))
 		pipe->wake_pending |= PIPE_WAKE_SPACE_SIGIO;
@@ -407,7 +422,7 @@ static bool pipe_read_made_space(struct pipe_inode_info *pipe)
 {
 	if (likely(!pipe->reserved))
 		return true;
-	return pipe_clear_nospace(pipe);
+	return pipe_clear_nospace(pipe) || pipe->space_waiters;
 }
 
 static inline unsigned int pipe_update_tail(struct pipe_inode_info *pipe,
@@ -752,6 +767,7 @@ anon_pipe_write(struct kiocb *iocb, struct iov_iter *from)
 		 * after waiting we need to re-check whether the pipe
 		 * become empty while we dropped the lock.
 		 */
+		pipe->space_waiters++;
 		__pipe_unlock(pipe);
 		if (was_empty)
 			wake_up_interruptible_sync_poll(&pipe->rd_wait, EPOLLIN | EPOLLRDNORM);
@@ -759,6 +775,7 @@ anon_pipe_write(struct kiocb *iocb, struct iov_iter *from)
 		wait_event_interruptible_exclusive(pipe->wr_wait, pipe_writable(pipe));
 		/* The read that made space has trimmed the pool. */
 		anon_pipe_prefill_and_lock(pipe, iov_iter_count(from));
+		pipe->space_waiters--;
 		was_empty = pipe_is_empty(pipe);
 		wake_next_writer = true;
 		if (anon_pipe_no_readers(pipe, iocb)) {
@@ -1321,9 +1338,11 @@ void pipe_wait_readable(struct pipe_inode_info *pipe)
 
 void pipe_wait_writable(struct pipe_inode_info *pipe)
 {
+	pipe->space_waiters++;
 	pipe_unlock(pipe);
 	wait_event_interruptible(pipe->wr_wait, pipe_writable(pipe));
 	pipe_lock(pipe);
+	pipe->space_waiters--;
 }
 
 /*
