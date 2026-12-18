@@ -2452,7 +2452,7 @@ err_detach:
 		unblock_netpoll_tx();
 	}
 	/* either primary_slave or curr_active_slave might've changed */
-	synchronize_rcu();
+	synchronize_net();
 	slave_disable_netpoll(new_slave);
 
 err_close:
@@ -2616,7 +2616,7 @@ static int __bond_release_one(struct net_device *bond_dev,
 		eth_hw_addr_random(bond_dev);
 
 	unblock_netpoll_tx();
-	synchronize_rcu();
+	synchronize_net();
 	WRITE_ONCE(bond->slave_cnt, bond->slave_cnt - 1);
 
 	if (!bond_has_slaves(bond)) {
