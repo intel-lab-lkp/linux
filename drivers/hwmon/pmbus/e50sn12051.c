@@ -19,7 +19,10 @@ static struct pmbus_driver_info e50sn12051_info = {
 		   PMBUS_HAVE_TEMP | PMBUS_HAVE_STATUS_TEMP,
 };
 
-static const struct i2c_device_id e50sn12051_id[] = { { "e50sn12051", 0 }, {} };
+static const struct i2c_device_id e50sn12051_id[] = {
+	{ .name = "e50sn12051" },
+	{ }
+};
 MODULE_DEVICE_TABLE(i2c, e50sn12051_id);
 
 static const struct of_device_id e50sn12051_of_match[] = {
