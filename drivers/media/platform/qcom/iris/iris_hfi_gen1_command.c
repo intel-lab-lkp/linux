@@ -1151,11 +1151,20 @@ static int iris_hfi_gen1_session_get_property(struct iris_inst *inst, u32 packet
 	return iris_wait_for_session_response(inst, false);
 }
 
+static int iris_hfi_gen1_session_update_buffer_requirements(struct iris_inst *inst)
+{
+	if (!inst->core->iris_firmware_data->query_buffer_requirements)
+		return 0;
+
+	return iris_hfi_gen1_session_get_property(inst, HFI_PROPERTY_CONFIG_BUFFER_REQUIREMENTS);
+}
+
 static const struct iris_hfi_session_ops iris_hfi_gen1_session_ops = {
 	.session_open = iris_hfi_gen1_session_open,
 	.session_set_config_params = iris_hfi_gen1_session_set_config_params,
 	.session_set_property = iris_hfi_gen1_session_set_property,
 	.session_get_property = iris_hfi_gen1_session_get_property,
+	.session_update_buffer_requirements = iris_hfi_gen1_session_update_buffer_requirements,
 	.session_start = iris_hfi_gen1_session_start,
 	.session_queue_buf = iris_hfi_gen1_session_queue_buffer,
 	.session_release_buf = iris_hfi_gen1_session_unset_buffers,

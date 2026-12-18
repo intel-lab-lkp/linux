@@ -518,8 +518,12 @@ static void iris_get_int_buf_tbl(struct iris_inst *inst, u32 plane,
 
 void iris_get_internal_buffers(struct iris_inst *inst, u32 plane)
 {
+	const struct iris_hfi_session_ops *hfi_ops = inst->hfi_session_ops;
 	const u32 *internal_buf_type;
 	u32 internal_buffer_count, i;
+
+	if (hfi_ops->session_update_buffer_requirements)
+		hfi_ops->session_update_buffer_requirements(inst);
 
 	iris_get_int_buf_tbl(inst, plane, &internal_buf_type, &internal_buffer_count);
 
