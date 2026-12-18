@@ -4674,10 +4674,9 @@ intel_ddi_port_sync_transcoders(struct intel_atomic_state *state,
 	/*
 	 * We don't enable port sync on BDW due to missing w/as and
 	 * due to not having adjusted the modeset sequence appropriately.
-	 * From, xe3lpd onwards we have defeatured this with reference to
-	 * Wa_16024710867
+	 * Port sync is defeatured from Xe3p onwards, see Wa_16024710867.
 	 */
-	if (!IS_DISPLAY_VER(display, 9, 30))
+	if (!HAS_PORT_SYNC(display))
 		return 0;
 
 	if (!intel_crtc_has_type(ref_crtc_state, INTEL_OUTPUT_DP))
