@@ -56,10 +56,10 @@ int file_add_seals(struct file *file, unsigned int seals)
 
 	/*
 	 * Opening the file again gives an open file without seals, so the other
-	 * seals need F_OFD_SEAL_REOPEN.
+	 * seals need F_OFD_SEAL_REOPEN, or F_OFD_SEAL_BENEATH for a directory.
 	 */
 	if (seals)
-		seals |= F_OFD_SEAL_REOPEN & known;
+		seals |= (F_OFD_SEAL_REOPEN | F_OFD_SEAL_BENEATH) & known;
 
 	guard(spinlock)(&file->f_lock);
 	WRITE_ONCE(file->f_seals, file->f_seals | seals);

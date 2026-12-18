@@ -179,7 +179,7 @@ SYSCALL_DEFINE3(fspick, int, dfd, const char __user *, path, unsigned int, flags
 		       FSPICK_EMPTY_PATH)) != 0)
 		return -EINVAL;
 
-	lookup_flags = LOOKUP_FOLLOW | LOOKUP_AUTOMOUNT;
+	lookup_flags = LOOKUP_FOLLOW | LOOKUP_AUTOMOUNT | LOOKUP_UNSEALED;
 	if (flags & FSPICK_SYMLINK_NOFOLLOW)
 		lookup_flags &= ~LOOKUP_FOLLOW;
 	if (flags & FSPICK_NO_AUTOMOUNT)

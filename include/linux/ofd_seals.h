@@ -7,12 +7,14 @@
 #include <linux/fs.h>
 
 /*
- * The seals that each kind of file takes.  A directory takes none, because
- * openat(fd, ".") gives a new open file that would not have them.
+ * The seals that each kind of file takes.  A directory can always be opened
+ * again and changed through itself, with openat(fd, ".") and the like, so it
+ * takes F_OFD_SEAL_BENEATH instead of F_OFD_SEAL_REOPEN and F_OFD_SEAL_META.
  */
 #define OFD_SEALS_FILE		(F_OFD_SEAL_REOPEN | F_OFD_SEAL_FLAGS | \
 				 F_OFD_SEAL_IOCTL | F_OFD_SEAL_META)
-#define OFD_SEALS_DIR		0
+#define OFD_SEALS_DIR		(F_OFD_SEAL_FLAGS | F_OFD_SEAL_IOCTL | \
+				 F_OFD_SEAL_BENEATH)
 #define OFD_SEALS_SOCK		OFD_SEALS_FILE
 
 /**

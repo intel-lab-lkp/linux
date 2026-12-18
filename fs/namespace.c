@@ -3468,7 +3468,7 @@ static struct file *vfs_open_tree(int dfd, const char __user *filename, unsigned
 {
 	int ret;
 	struct path path __free(path_put) = {};
-	int lookup_flags = LOOKUP_AUTOMOUNT | LOOKUP_FOLLOW;
+	int lookup_flags = LOOKUP_AUTOMOUNT | LOOKUP_FOLLOW | LOOKUP_UNSEALED;
 
 	BUILD_BUG_ON(OPEN_TREE_CLOEXEC != O_CLOEXEC);
 
@@ -4956,11 +4956,14 @@ SYSCALL_DEFINE5(move_mount,
 		CLASS(fd_raw, f_to)(to_dfd);
 		if (fd_empty(f_to))
 			return -EBADF;
+		/* The ".." of the mount would lead out of the directory. */
+		if (file_sealed(fd_file(f_to), F_OFD_SEAL_BENEATH))
+			return -EPERM;
 
 		to_path = fd_file(f_to)->f_path;
 		path_get(&to_path);
 	} else {
-		lflags = 0;
+		lflags = LOOKUP_UNSEALED;
 		if (flags & MOVE_MOUNT_T_SYMLINKS)
 			lflags |= LOOKUP_FOLLOW;
 		if (flags & MOVE_MOUNT_T_AUTOMOUNTS)
@@ -4980,13 +4983,14 @@ SYSCALL_DEFINE5(move_mount,
 		if (fd_empty(f_from))
 			return -EBADF;
 		/* Once it is attached, the file could be opened again by name. */
-		if (file_sealed(fd_file(f_from), F_OFD_SEAL_REOPEN))
+		if (file_sealed(fd_file(f_from),
+				F_OFD_SEAL_REOPEN | F_OFD_SEAL_BENEATH))
 			return -EPERM;
 
 		return vfs_move_mount(&fd_file(f_from)->f_path, &to_path, mflags);
 	}
 
-	lflags = 0;
+	lflags = LOOKUP_UNSEALED;
 	if (flags & MOVE_MOUNT_F_SYMLINKS)
 		lflags |= LOOKUP_FOLLOW;
 	if (flags & MOVE_MOUNT_F_AUTOMOUNTS)
@@ -5512,7 +5516,8 @@ SYSCALL_DEFINE5(mount_setattr, int, dfd, const char __user *, path,
 	int err;
 	struct path target;
 	struct mount_kattr kattr;
-	unsigned int lookup_flags = LOOKUP_AUTOMOUNT | LOOKUP_FOLLOW;
+	unsigned int lookup_flags = LOOKUP_AUTOMOUNT | LOOKUP_FOLLOW |
+				    LOOKUP_UNSEALED;
 
 	if (flags & ~(AT_EMPTY_PATH |
 		      AT_RECURSIVE |

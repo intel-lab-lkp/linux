@@ -102,6 +102,7 @@ struct delegation {
 #define F_OFD_SEAL_FLAGS	0x0002	/* prevent changes of the file flags */
 #define F_OFD_SEAL_META		0x0004	/* prevent changes of the inode */
 #define F_OFD_SEAL_IOCTL	0x0008	/* prevent most ioctls */
+#define F_OFD_SEAL_BENEATH	0x0010	/* prevent leaving the directory */
 
 /*
  * Types of directory notifications that may be requested.
