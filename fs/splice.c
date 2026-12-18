@@ -911,6 +911,45 @@ ssize_t vfs_splice_read(struct file *in, loff_t *ppos,
 EXPORT_SYMBOL_GPL(vfs_splice_read);
 
 /*
+ * The pipe that is cached in the process for splicing without an explicit
+ * pipe. It is allocated on first use and lives as long as the process.
+ */
+static struct pipe_inode_info *splice_private_pipe(void)
+{
+	struct pipe_inode_info *pipe = current->splice_pipe;
+
+	if (likely(pipe))
+		return pipe;
+
+	pipe = alloc_pipe_info();
+	if (!pipe)
+		return NULL;
+
+	/*
+	 * We don't have an immediate reader, but we'll read the stuff
+	 * out of the pipe right after the splice_to_pipe(). So set
+	 * PIPE_READERS appropriately.
+	 */
+	pipe->readers = 1;
+
+	current->splice_pipe = pipe;
+	return pipe;
+}
+
+/* Release whatever an incomplete transfer left in the private pipe. */
+static void splice_private_pipe_reset(struct pipe_inode_info *pipe)
+{
+	unsigned int i;
+
+	for (i = 0; i < pipe->ring_size; i++) {
+		struct pipe_buffer *buf = &pipe->bufs[i];
+
+		if (buf->ops)
+			pipe_buf_release(pipe, buf);
+	}
+}
+
+/*
  * This is a special case helper to splice directly between two
  * points, without requiring an explicit pipe. Internally an allocated
  * pipe is cached in the process, and reused during the lifetime of
@@ -922,7 +961,7 @@ static ssize_t splice_direct_to_actor(struct file *in, struct splice_desc *sd,
 	struct pipe_inode_info *pipe;
 	ssize_t ret, bytes;
 	size_t len;
-	int i, flags, more;
+	int flags, more;
 
 	/*
 	 * We require the input to be seekable, as we don't want to randomly
@@ -936,21 +975,9 @@ static ssize_t splice_direct_to_actor(struct file *in, struct splice_desc *sd,
 	 * neither in nor out is a pipe, setup an internal pipe attached to
 	 * 'out' and transfer the wanted data from 'in' to 'out' through that
 	 */
-	pipe = current->splice_pipe;
-	if (unlikely(!pipe)) {
-		pipe = alloc_pipe_info();
-		if (!pipe)
-			return -ENOMEM;
-
-		/*
-		 * We don't have an immediate reader, but we'll read the stuff
-		 * out of the pipe right after the splice_to_pipe(). So set
-		 * PIPE_READERS appropriately.
-		 */
-		pipe->readers = 1;
-
-		current->splice_pipe = pipe;
-	}
+	pipe = splice_private_pipe();
+	if (unlikely(!pipe))
+		return -ENOMEM;
 
 	/*
 	 * Do the splice.
@@ -1029,12 +1056,7 @@ out_release:
 	 * If we did an incomplete transfer we must release
 	 * the pipe buffers in question:
 	 */
-	for (i = 0; i < pipe->ring_size; i++) {
-		struct pipe_buffer *buf = &pipe->bufs[i];
-
-		if (buf->ops)
-			pipe_buf_release(pipe, buf);
-	}
+	splice_private_pipe_reset(pipe);
 
 	if (!bytes)
 		bytes = ret;
