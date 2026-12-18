@@ -13,43 +13,8 @@
 #define CREATE_TRACE_POINTS
 #include <asm/trace/hyperv.h>
 
-/* Each gva in gva_list encodes up to 4096 pages to flush */
-#define HV_TLB_FLUSH_UNIT (4096 * PAGE_SIZE)
-
 static u64 hyperv_flush_tlb_others_ex(const struct cpumask *cpus,
 				      const struct flush_tlb_info *info);
-
-/*
- * Fills in gva_list starting from offset. Returns the number of items added.
- */
-static inline int fill_gva_list(u64 gva_list[], int offset,
-				unsigned long start, unsigned long end)
-{
-	int gva_n = offset;
-	unsigned long cur = start, diff;
-
-	do {
-		diff = end > cur ? end - cur : 0;
-
-		gva_list[gva_n] = cur & PAGE_MASK;
-		/*
-		 * Lower 12 bits encode the number of additional
-		 * pages to flush (in addition to the 'cur' page).
-		 */
-		if (diff >= HV_TLB_FLUSH_UNIT) {
-			gva_list[gva_n] |= ~PAGE_MASK;
-			cur += HV_TLB_FLUSH_UNIT;
-		}  else if (diff) {
-			gva_list[gva_n] |= (diff - 1) >> PAGE_SHIFT;
-			cur = end;
-		}
-
-		gva_n++;
-
-	} while (cur < end);
-
-	return gva_n - offset;
-}
 
 static bool cpu_is_lazy(int cpu)
 {
@@ -150,7 +115,7 @@ static void hyperv_flush_tlb_multi(const struct cpumask *cpus,
 		status = hv_do_hypercall(HVCALL_FLUSH_VIRTUAL_ADDRESS_SPACE,
 					 flush, NULL);
 	} else {
-		gva_n = fill_gva_list(flush->gva_list, 0,
+		gva_n = hv_fill_gva_list(flush->gva_list, 0,
 				      info->start, info->end);
 		status = hv_do_rep_hypercall(HVCALL_FLUSH_VIRTUAL_ADDRESS_LIST,
 					     gva_n, 0, flush, NULL);
@@ -226,7 +191,7 @@ static u64 hyperv_flush_tlb_others_ex(const struct cpumask *cpus,
 			HVCALL_FLUSH_VIRTUAL_ADDRESS_SPACE_EX,
 			0, nr_bank, flush, NULL);
 	} else {
-		gva_n = fill_gva_list(flush->gva_list, nr_bank,
+		gva_n = hv_fill_gva_list(flush->gva_list, nr_bank,
 				      info->start, info->end);
 		status = hv_do_rep_hypercall(
 			HVCALL_FLUSH_VIRTUAL_ADDRESS_LIST_EX,
