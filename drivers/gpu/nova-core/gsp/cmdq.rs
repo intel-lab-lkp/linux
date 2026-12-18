@@ -533,7 +533,8 @@ impl<'cmdq> Cmdq<'cmdq> {
     ///
     /// # Errors
     ///
-    /// `EIO` if a message fails framing validation.
+    /// - `EIO` if a message fails framing validation.
+    /// - `ETIMEDOUT` if messages remain on the queue when the drain times out.
     pub(crate) fn drain(&self) -> Result {
         self.with_inner_locked(|inner| inner.drain())
     }
@@ -552,6 +553,9 @@ struct CmdqInner<'a> {
 impl CmdqInner<'_> {
     /// Timeout for waiting for space on the command queue.
     const ALLOCATE_TIMEOUT: Delta = Delta::from_secs(1);
+
+    /// Timeout for draining pending messages from the message queue.
+    const DRAIN_TIMEOUT: Delta = Delta::from_secs(1);
 
     /// Allocate enough space on the command queue to store `command`, initialize it with
     /// [`CommandElement::write`], and send the command to the GSP.
@@ -741,10 +745,20 @@ impl CmdqInner<'_> {
     ///
     /// # Errors
     ///
-    /// `EIO` if a message fails framing validation.
+    /// - `EIO` if a message fails framing validation.
+    /// - `ETIMEDOUT` if messages remain on the queue after [`Self::DRAIN_TIMEOUT`].
     fn drain(&mut self) -> Result {
+        let start = Instant::<Monotonic>::now();
+
         loop {
             match self.consume_element(Delta::ZERO, |message| message.log(self.dev)) {
+                Ok(()) if start.elapsed() > Self::DRAIN_TIMEOUT => {
+                    if self.gsp_mem.gspq_readable_slots() == 0 {
+                        return Ok(());
+                    }
+                    dev_err!(self.dev, "GSP receive: drain timed out\n");
+                    return Err(ETIMEDOUT);
+                }
                 Ok(()) => (),
                 // No more message pending on the queue, drain is complete.
                 Err(ETIMEDOUT) => return Ok(()),
