@@ -2781,7 +2781,7 @@ int push_cpu_stop(void *arg)
 	raw_spin_lock_irq(&p->pi_lock);
 	raw_spin_rq_lock(rq);
 
-	if (task_rq(p) != rq)
+	if (task_rq(p) != rq || !task_on_rq_queued(p))
 		goto out_unlock;
 
 	if (is_migration_disabled(p)) {
@@ -2800,7 +2800,7 @@ int push_cpu_stop(void *arg)
 	lockdep_assert_rq_held(lowest_rq);
 
 	// XXX validate p is still the highest prio task
-	if (task_rq(p) == rq) {
+	if (task_rq(p) == rq && task_on_rq_queued(p)) {
 		move_queued_task_locked(rq, lowest_rq, p);
 		resched_curr(lowest_rq);
 	}
