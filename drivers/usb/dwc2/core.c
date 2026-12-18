@@ -600,6 +600,23 @@ void dwc2_force_dr_mode(struct dwc2_hsotg *hsotg)
 	}
 }
 
+/**
+ * dwc2_uphy_set_suspend() - Suspend or resume the legacy USB PHY
+ * @hsotg: Programming view of the DWC_otg controller
+ * @suspend: True to suspend the PHY, false to resume it
+ *
+ * Only forward state changes, as some PHY drivers don't track their suspend
+ * state and would otherwise unbalance their clock and regulator references.
+ */
+void dwc2_uphy_set_suspend(struct dwc2_hsotg *hsotg, bool suspend)
+{
+	if (IS_ERR_OR_NULL(hsotg->uphy) || hsotg->uphy_suspended == suspend)
+		return;
+
+	if (!usb_phy_set_suspend(hsotg->uphy, suspend))
+		hsotg->uphy_suspended = suspend;
+}
+
 /*
  * dwc2_enable_acg - enable active clock gating feature
  */
