@@ -224,8 +224,13 @@ static long __gc2235_set_exposure(struct v4l2_subdev *sd, int coarse_itg,
 
 	ret = gc2235_write_reg(client, GC2235_8BIT,
 			       GC2235_EXPOSURE_H, expo_coarse_h);
+	if (ret)
+		return ret;
+
 	ret = gc2235_write_reg(client, GC2235_8BIT,
 			       GC2235_EXPOSURE_L, expo_coarse_l);
+	if (ret)
+		return ret;
 
 	if (gain <= 0x58) {
 		gain_val = 0x40;
@@ -240,10 +245,11 @@ static long __gc2235_set_exposure(struct v4l2_subdev *sd, int coarse_itg,
 
 	ret = gc2235_write_reg(client, GC2235_8BIT,
 			       GC2235_GLOBAL_GAIN, (u8)gain_val);
-	ret = gc2235_write_reg(client, GC2235_8BIT,
-			       GC2235_PRE_GAIN, (u8)gain_val2);
+	if (ret)
+		return ret;
 
-	return ret;
+	return gc2235_write_reg(client, GC2235_8BIT,
+				GC2235_PRE_GAIN, (u8)gain_val2);
 }
 
 static int gc2235_set_exposure(struct v4l2_subdev *sd, int exposure,
