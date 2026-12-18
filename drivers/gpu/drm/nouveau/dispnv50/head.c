@@ -30,6 +30,8 @@
 #include <nvif/event.h>
 #include <nvif/cl0046.h>
 
+#include <linux/math.h>
+
 #include <drm/drm_atomic.h>
 #include <drm/drm_atomic_helper.h>
 #include <drm/drm_edid.h>
@@ -221,6 +223,33 @@ nv50_head_atomic_check_view(struct nv50_head_atom *armh,
 	asyh->set.view = true;
 }
 
+/*
+ * Whether every entry of a gamma ramp is within one 8-bit step of the
+ * identity line.  X builds its ramp from a 256-entry colormap, so even its
+ * identity ramp reaches us as a staircase, up to 0.83 of a step off.
+ */
+static bool
+nv50_head_lut_is_identity(const struct drm_property_blob *blob)
+{
+	const struct drm_color_lut *lut = blob->data;
+	int size = drm_color_lut_size(blob);
+	int i;
+
+	if (size < 2)
+		return false;
+
+	for (i = 0; i < size; i++) {
+		int want = DIV_ROUND_CLOSEST(i * 0xffff, size - 1);
+
+		if (abs(lut[i].red - want) > 0x101 ||
+		    abs(lut[i].green - want) > 0x101 ||
+		    abs(lut[i].blue - want) > 0x101)
+			return false;
+	}
+
+	return true;
+}
+
 static int
 nv50_head_atomic_check_lut(struct nv50_head *head,
 			   struct nv50_head_atom *asyh)
@@ -273,6 +302,18 @@ nv50_head_atomic_check_lut(struct nv50_head *head,
 			  size, crtc->base.id, crtc->name);
 		return -EINVAL;
 	}
+
+	/*
+	 * An identity ramp changes nothing: where the head can scan out
+	 * without an output LUT, leave it off rather than load the ramp into
+	 * the next of the head's two LUT buffers.
+	 */
+	if (olut && !head->func->olut_identity &&
+	    nv50_head_lut_is_identity(olut)) {
+		asyh->olut.handle = 0;
+		return 0;
+	}
+
 	asyh->olut.handle = disp->core->chan.vram.handle;
 	asyh->olut.buffer = !asyh->olut.buffer;
 
