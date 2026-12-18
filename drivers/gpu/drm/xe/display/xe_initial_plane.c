@@ -84,7 +84,7 @@ initial_plane_bo(struct xe_device *xe,
 			    &phys_base);
 	} else {
 		struct ttm_resource_manager *stolen;
-		u64 pte;
+		u64 pte, dma_addr, stolen_base, stolen_size;
 
 		stolen = ttm_manager_type(&xe->ttm, XE_PL_STOLEN);
 		if (!stolen) {
@@ -99,8 +99,31 @@ initial_plane_bo(struct xe_device *xe,
 			return NULL;
 		}
 
-		phys_base = base;
+		/*
+		 * The GGTT address of the initial FB need not match its
+		 * offset in stolen (eg. MTL+ GOP likes to place the FB
+		 * high up in the GGTT), so derive the stolen offset from
+		 * the address in the PTE instead.
+		 */
+		dma_addr = pte & XE_PAGE_ADDR_MASK(XE_PTE_SHIFT);
+		stolen_base = xe_ttm_stolen_gpu_offset(xe);
+		stolen_size = stolen->size << PAGE_SHIFT;
+
+		if (dma_addr < stolen_base ||
+		    dma_addr - stolen_base + size > stolen_size) {
+			drm_err(&xe->drm,
+				"Initial plane programming using invalid range, dma_addr=0x%llx size=0x%x (stolen 0x%llx-0x%llx)\n",
+				dma_addr, size, stolen_base,
+				stolen_base + stolen_size - 1);
+			return NULL;
+		}
+
+		phys_base = dma_addr - stolen_base;
 		flags |= XE_BO_FLAG_STOLEN;
+
+		drm_dbg_kms(&xe->drm,
+			    "Initial plane dma_addr=0x%llx phys_base=%pa (stolen)\n",
+			    dma_addr, &phys_base);
 	}
 
 	bo = xe_bo_create_pin_map_at_novm(xe, tile0, size, phys_base,
