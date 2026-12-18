@@ -121,7 +121,7 @@ void __rcu_read_lock_strict(void);
  * Just increment ->rcu_read_lock_nesting, shared state will be updated
  * if we block.
  */
-static inline void __rcu_read_lock(void)
+static __always_inline void __rcu_read_lock(void)
 {
 	rcu_preempt_read_enter();
 	if (IS_ENABLED(CONFIG_PROVE_LOCKING))
@@ -131,7 +131,7 @@ static inline void __rcu_read_lock(void)
 	barrier();  /* critical section after entry code. */
 }
 
-void __no_caller_saved_registers rcu_read_unlock_special(struct task_struct *t);
+void rcu_read_unlock_special(struct task_struct *t);
 
 /*
  * Preemptible RCU implementation for rcu_read_unlock().
@@ -140,7 +140,7 @@ void __no_caller_saved_registers rcu_read_unlock_special(struct task_struct *t);
  * invoke rcu_read_unlock_special() to clean up after a context switch
  * in an RCU read-side critical section and other special cases.
  */
-static inline void __rcu_read_unlock(void)
+static __always_inline void __rcu_read_unlock(void)
 {
 	struct task_struct *t = current;
 

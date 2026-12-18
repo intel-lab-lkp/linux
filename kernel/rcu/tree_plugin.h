@@ -695,7 +695,7 @@ static notrace bool rcu_unlock_needs_exp_handling(struct task_struct *t,
  * notify RCU core processing or task having blocked during the RCU
  * read-side critical section.
  */
-notrace void __no_caller_saved_registers rcu_read_unlock_special(struct task_struct *t)
+notrace void rcu_read_unlock_special(struct task_struct *t)
 {
 	unsigned long flags;
 	bool irqs_were_disabled;
