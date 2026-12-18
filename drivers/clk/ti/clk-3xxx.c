@@ -299,6 +299,8 @@ void __init omap3_clk_lock_dpll5(void)
 
 static int __init omap3xxx_dt_clk_init(int soc_type)
 {
+	struct clk *osc_sys_ck, *core_ck, *arm_fck;
+
 	if (soc_type == OMAP3_SOC_AM35XX || soc_type == OMAP3_SOC_OMAP3630 ||
 	    soc_type == OMAP3_SOC_OMAP3430_ES1 ||
 	    soc_type == OMAP3_SOC_OMAP3430_ES2_PLUS)
@@ -325,11 +327,19 @@ static int __init omap3xxx_dt_clk_init(int soc_type)
 	omap2_clk_enable_init_clocks(enable_init_clks,
 				     ARRAY_SIZE(enable_init_clks));
 
+	osc_sys_ck = clk_get_sys(NULL, "osc_sys_ck");
+	core_ck = clk_get_sys(NULL, "core_ck");
+	arm_fck = clk_get_sys(NULL, "arm_fck");
+
 	pr_info("Clocking rate (Crystal/Core/MPU): %ld.%01ld/%ld/%ld MHz\n",
-		(clk_get_rate(clk_get_sys(NULL, "osc_sys_ck")) / 1000000),
-		(clk_get_rate(clk_get_sys(NULL, "osc_sys_ck")) / 100000) % 10,
-		(clk_get_rate(clk_get_sys(NULL, "core_ck")) / 1000000),
-		(clk_get_rate(clk_get_sys(NULL, "arm_fck")) / 1000000));
+		(clk_get_rate(osc_sys_ck) / 1000000),
+		(clk_get_rate(osc_sys_ck) / 100000) % 10,
+		(clk_get_rate(core_ck) / 1000000),
+		(clk_get_rate(arm_fck) / 1000000));
+
+	clk_put(arm_fck);
+	clk_put(core_ck);
+	clk_put(osc_sys_ck);
 
 	if (soc_type != OMAP3_SOC_OMAP3430_ES1)
 		omap3_clk_lock_dpll5();
