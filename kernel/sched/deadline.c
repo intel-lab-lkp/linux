@@ -769,6 +769,16 @@ static struct rq *dl_task_offline_migration(struct rq *rq, struct task_struct *p
 		double_lock_balance(rq, later_rq);
 	}
 
+	/*
+	 * Both find_lock_later_rq() and double_lock_balance() may have dropped
+	 * rq lock so double check the task state is valid before continuing.
+	 */
+	if (unlikely(task_rq(p) != rq || !task_on_rq_queued(p) ||
+		     !dl_task(p) || !p->dl.dl_throttled)) {
+		double_unlock_balance(rq, later_rq);
+		return NULL;
+	}
+
 	if (p->dl.dl_non_contending || p->dl.dl_throttled) {
 		/*
 		 * Inactive timer is armed (or callback is running, but
@@ -1345,6 +1355,7 @@ static enum hrtimer_restart dl_task_timer(struct hrtimer *timer)
 
 	p = dl_task_of(dl_se);
 	rq = task_rq_lock(p, &rf);
+again:
 
 	/*
 	 * The task might have changed its scheduling policy to something
@@ -1399,12 +1410,25 @@ static enum hrtimer_restart dl_task_timer(struct hrtimer *timer)
 	}
 
 	if (unlikely(!rq->online)) {
+		struct rq *later_rq;
+
 		/*
 		 * If the runqueue is no longer available, migrate the
 		 * task elsewhere. This necessarily changes rq.
 		 */
 		lockdep_unpin_lock(__rq_lockp(rq), rf.cookie);
-		rq = dl_task_offline_migration(rq, p);
+		later_rq = dl_task_offline_migration(rq, p);
+		if (unlikely(!later_rq)) {
+			/*
+			 * Something on p changed during a rq lock drop
+			 * so release the rq lock we got earlier and
+			 * take p's current rq lock, and try again.
+			 */
+			raw_spin_rq_unlock(rq);
+			rq = __task_rq_lock(p, &rf);
+			goto again;
+		}
+		rq = later_rq;
 		rf.cookie = lockdep_pin_lock(__rq_lockp(rq));
 		update_rq_clock(rq);
 
