@@ -1117,7 +1117,9 @@ write_retry:
 	 */
 	if (ret == -EDQUOT && !cleared_space) {
 		xfs_iunlock(ip, iolock);
-		xfs_blockgc_free_quota(ip, XFS_ICWALK_FLAG_SYNC);
+		ret = xfs_blockgc_free_quota(ip, XFS_ICWALK_FLAG_SYNC);
+		if (ret == -EINTR)
+			return ret;
 		cleared_space = true;
 		goto write_retry;
 	} else if (ret == -ENOSPC && !cleared_space) {
@@ -1128,7 +1130,9 @@ write_retry:
 
 		xfs_iunlock(ip, iolock);
 		icw.icw_flags = XFS_ICWALK_FLAG_SYNC;
-		xfs_blockgc_free_space(ip->i_mount, &icw);
+		ret = xfs_blockgc_free_space(ip->i_mount, &icw);
+		if (ret == -EINTR)
+			return ret;
 		goto write_retry;
 	}
 

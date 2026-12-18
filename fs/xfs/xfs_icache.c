@@ -1752,9 +1752,12 @@ xfs_icwalk_ag(
 	uint32_t		first_index;
 	int			last_error = 0;
 	int			skipped;
+	bool			killable;
 	bool			done;
 	int			nr_found;
 
+	killable = goal == XFS_ICWALK_BLOCKGC && icw &&
+			(icw->icw_flags & XFS_ICWALK_FLAG_SYNC);
 restart:
 	done = false;
 	skipped = 0;
@@ -1767,6 +1770,12 @@ restart:
 		struct xfs_inode *batch[XFS_LOOKUP_BATCH];
 		int		error = 0;
 		int		i;
+
+		if (killable && fatal_signal_pending(current)) {
+			if (last_error == -EFSCORRUPTED)
+				return last_error;
+			return -EINTR;
+		}
 
 		rcu_read_lock();
 
@@ -1844,7 +1853,10 @@ restart:
 	}
 
 	if (skipped) {
-		delay(1);
+		if (killable)
+			schedule_timeout_killable(1);
+		else
+			delay(1);
 		goto restart;
 	}
 	return last_error;
@@ -1865,7 +1877,7 @@ xfs_icwalk(
 		error = xfs_icwalk_ag(pag, goal, icw);
 		if (error) {
 			last_error = error;
-			if (error == -EFSCORRUPTED) {
+			if (error == -EFSCORRUPTED || error == -EINTR) {
 				xfs_perag_rele(pag);
 				break;
 			}
