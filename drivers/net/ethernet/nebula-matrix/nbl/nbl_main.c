@@ -8,6 +8,7 @@
 #include <linux/module.h>
 #include <linux/bits.h>
 #include "nbl_include/nbl_include.h"
+#include "nbl_include/nbl_def_channel.h"
 #include "nbl_include/nbl_def_hw.h"
 #include "nbl_include/nbl_def_common.h"
 #include "nbl_core.h"
@@ -36,15 +37,21 @@ struct nbl_adapter *nbl_core_init(struct pci_dev *pdev,
 
 	ret = nbl_hw_init_leonis(adapter);
 	if (ret)
-		goto hw_init_fail;
+		goto out;
 
+	ret = nbl_chan_init_common(adapter);
+	if (ret)
+		goto out_hw_remove;
 	return adapter;
-hw_init_fail:
+out_hw_remove:
+	nbl_hw_remove_leonis(adapter);
+out:
 	return ERR_PTR(ret);
 }
 
 void nbl_core_remove(struct nbl_adapter *adapter)
 {
+	nbl_chan_remove_common(adapter);
 	nbl_hw_remove_leonis(adapter);
 }
 
@@ -56,15 +63,170 @@ static void nbl_get_func_param(struct pci_dev *pdev, kernel_ulong_t driver_data,
 	/*
 	 * Hardware fixed rule: physical PF0 is the only management PF with
 	 * global ctrl capability. All PFs share identical PCI device ID, so
-	 * distinguish control PF via physical function ID.
+	 * distinguish the control PF via its physical function ID.
 	 *
-	 * Hardware & firmware design FORBID passing any PF through to virtual
-	 * machines, there is no scenario where a non-management PF appears
-	 * as Func 0 inside guest. Thus using PCI_FUNC(pdev->devfn) to identify
-	 *  control PF is safe on our platform.
+	 * Virtual functions are rejected in nbl_probe() before this runs, so
+	 * devfn here always belongs to a physical PF and PCI_FUNC() names the
+	 * physical function directly.
 	 */
-	if ((PCI_FUNC(pdev->devfn) == 0) && !pdev->is_virtfn)
+	if (PCI_FUNC(pdev->devfn) == 0)
 		param->caps.has_ctrl = 1;
+}
+
+/*
+ * Establish chip-wide dependencies for this PF:
+ *  - for every non-management PF, add a consumer->management PF device
+ *    link. The driver core then guarantees (sysfs unbind, driver
+ *    unregister, hot-unplug alike) that this consumer is released
+ *    BEFORE the func 0 supplier, which is the only teardown order in
+ *    which the chip-global firmware deinit is safe.
+ *
+ * The management PF is addressed by the deterministic identity
+ * (domain, bus, slot, func 0) instead of any name-based scan: hardware
+ * guarantees PFs are contiguous from func 0 in the same slot.
+ *
+ * The func 0 device must already be bound to this driver.  While func 0
+ * is still probing, its chip-global init (mailbox QINFO map programming,
+ * datapath setup) can race a sibling's mailbox setup, and a link created
+ * while the supplier has no driver starts DORMANT and is force-promoted
+ * (with a WARN backtrace) by device_links_driver_bound() when this probe
+ * ends, so it never delivers the unbind-order guarantee.  This function
+ * therefore defers until func 0 is bound, and re-checks right after
+ * device_link_add() in case func 0 started unbinding in between.
+ *
+ * The link is a persistent managed link with DL_FLAG_AUTOPROBE_CONSUMER:
+ * the core force-unbinds this consumer when func 0 unbinds (keeping the
+ * teardown order) and re-queues it for probe when func 0 binds again, so
+ * the sibling PFs and their ports come back without a manual rebind.
+ * AUTOREMOVE_CONSUMER would delete the link on unbind and cannot be
+ * combined with AUTOPROBE_CONSUMER (device_link_add() returns NULL for
+ * that pair).  A link created on a successful probe is therefore not
+ * auto-purged: it lives with the two devices and is dropped when either
+ * is removed.
+ *
+ * Return: 0 on success, negative errno on failure.
+ */
+static int nbl_probe_chip_deps(struct pci_dev *pdev, bool has_ctrl)
+{
+	struct device_link *link;
+	struct pci_dev *mgt;
+
+	if (has_ctrl)
+		return 0;
+
+	mgt = pci_get_domain_bus_and_slot(pci_domain_nr(pdev->bus),
+					  pdev->bus->number,
+					  PCI_DEVFN(PCI_SLOT(pdev->devfn), 0));
+	if (!mgt) {
+		dev_err(&pdev->dev,
+			"management PF (func 0) not found on this chip\n");
+		return -ENODEV;
+	}
+
+	/*
+	 * Defensive: with VFs rejected in nbl_probe(), this cannot trigger -
+	 * a physical function 0 returns early through has_ctrl, and any other
+	 * PF decodes to a different function.  Keep the check so a future
+	 * change cannot silently build a self-link.
+	 */
+	if (mgt == pdev) {
+		dev_err(&pdev->dev,
+			"management PF lookup matched this device\n");
+		pci_dev_put(mgt);
+		return -ENODEV;
+	}
+
+	/*
+	 * Deliberately lock-free.  This probe already runs under
+	 * device_lock(funcN), while __pci_bus_lock() (AER recovery, slot
+	 * reset) walks the bus in devfn order, i.e. 0 -> N: taking
+	 * device_lock(func0) here would establish the opposite order, and
+	 * dev->mutex is lockdep_set_novalidate_class(), so lockdep cannot
+	 * report the inversion.  Not taking the lock at all is the only way
+	 * to stay out of that cycle.
+	 *
+	 * Neither state read below needs the lock to be safe.  Missing a
+	 * transition only costs this probe a deferral, and that deferral is
+	 * finite: the link carries DL_FLAG_AUTOPROBE_CONSUMER, so when
+	 * function 0 is finally bound the core puts this device back on the
+	 * deferred probe list (device_links_driver_bound()) and the retry
+	 * observes DL_DEV_DRIVER_BOUND.  A retry that runs earlier simply
+	 * defers again, and since nothing is held across it, it cannot
+	 * deadlock against function 0's probe either - which is why this
+	 * path needs neither device_lock(func 0) nor any trylock/retry.
+	 *
+	 * The management PF must be bound to *this* driver, with its probe
+	 * completed.  The driver pointer check rejects func 0 on vfio-pci or
+	 * pci-stub (driver_override): those leave chip-global init never
+	 * performed, while links.status would look fine.  links.status is
+	 * the "bound and finished" indication rather than device_is_bound():
+	 * driver_bound() adds knode_driver before it sets DL_DEV_DRIVER_BOUND,
+	 * so device_is_bound() is already true while func 0 is still probing.
+	 */
+	if (READ_ONCE(mgt->dev.driver) != pdev->dev.driver ||
+	    READ_ONCE(mgt->dev.links.status) != DL_DEV_DRIVER_BOUND) {
+		if (READ_ONCE(mgt->dev.driver) &&
+		    READ_ONCE(mgt->dev.driver) != pdev->dev.driver)
+			dev_err_ratelimited(&pdev->dev,
+					    "management PF is bound to another driver, deferring probe\n");
+		else
+			dev_dbg(&pdev->dev,
+				"management PF not ready, deferring probe\n");
+		pci_dev_put(mgt);
+		return -EPROBE_DEFER;
+	}
+
+	/*
+	 * With the supplier bound and this consumer PROBING,
+	 * device_link_init_status() starts the link in DL_STATE_CONSUMER_PROBE:
+	 * that is the state device_links_driver_bound() expects when this probe
+	 * finishes, and it is what device_links_busy() reports to func 0's own
+	 * unbind, so func 0 cannot be released underneath this PF.
+	 */
+	link = device_link_add(&pdev->dev, &mgt->dev,
+			       DL_FLAG_AUTOPROBE_CONSUMER);
+	if (!link) {
+		dev_err(&pdev->dev,
+			"failed to create device link to management PF\n");
+		pci_dev_put(mgt);
+		return -ENOMEM;
+	}
+
+	/*
+	 * Only state that the pci_dev_get() above keeps alive may be read
+	 * here.  The managed link itself is owned by the driver core: it can
+	 * be purged and freed by an in-flight unbind, so the pointer returned
+	 * by device_link_add() is good for the NULL check only.
+	 *
+	 * The unbind race is still covered without reading link->status:
+	 * device_link_add() and device_links_busy() serialize on
+	 * device_links_write_lock(), so either the add completed first - its
+	 * link is CONSUMER_PROBE and device_links_unbind_consumers() waits for
+	 * this probe - and the re-read below sees the transition to
+	 * DL_DEV_UNBINDING, or the add landed after it and the re-read sees
+	 * DL_DEV_UNBINDING as well.  mgt->dev.driver additionally covers
+	 * function 0 being taken over by another driver.
+	 *
+	 * Keep the managed link on the deferral path rather than deleting it:
+	 * the consumer is registered, so device_link_put_kref() would only
+	 * WARN and leave it behind, and device_links_no_driver() plus
+	 * DL_FLAG_AUTOPROBE_CONSUMER re-queue this probe when func 0 binds.
+	 *
+	 * These reads are lock-free for the reason given above; a stale read
+	 * that misses a just-started unbind shrinks the race window from the
+	 * whole of nbl_remove() to a single memory access.
+	 */
+	if (READ_ONCE(mgt->dev.links.status) != DL_DEV_DRIVER_BOUND ||
+	    READ_ONCE(mgt->dev.driver) != pdev->dev.driver) {
+		dev_dbg(&pdev->dev,
+			"management PF is not usable, deferring probe\n");
+		pci_dev_put(mgt);
+		return -EPROBE_DEFER;
+	}
+
+	pci_dev_put(mgt);
+
+	return 0;
 }
 
 static int nbl_probe(struct pci_dev *pdev,
@@ -75,13 +237,38 @@ static int nbl_probe(struct pci_dev *pdev,
 	struct nbl_adapter *adapter;
 	int err;
 
+	/*
+	 * This driver is PF-only: QINFO map programming, the chip-global init
+	 * and the mailbox rings are all PF semantics, while a VF is driven
+	 * through its parent PF.  Reject here rather than relying on the
+	 * capability bits derived from the ID table: a VF whose device ID
+	 * matched nbl_id_table would get has_net set and reach
+	 * nbl_probe_chip_deps(), where (domain, bus, slot, func 0) is not the
+	 * owning PF (under ARI VFs sit at function 0x10 and above).
+	 */
+	if (pdev->is_virtfn) {
+		dev_err(dev, "Virtual function is not supported by this driver\n");
+		return -EOPNOTSUPP;
+	}
+
+	nbl_get_func_param(pdev, id->driver_data, &param);
+
+	/*
+	 * Resolve the chip-wide dependency before the device is enabled or
+	 * bus mastering is turned on: a sibling PF waiting for its
+	 * management PF is the common case here, and deferring before
+	 * either has been touched leaves nothing to unwind.
+	 */
+	err = nbl_probe_chip_deps(pdev, param.caps.has_ctrl);
+	if (err)
+		return err;
+
 	err = pcim_enable_device(pdev);
 	if (err) {
 		dev_err(&pdev->dev, "Failed to enable PCI dev, err=%d\n", err);
 		return err;
 	}
 
-	nbl_get_func_param(pdev, id->driver_data, &param);
 	/* never return fail when DMA_BIT_MASK(64) */
 	dma_set_mask_and_coherent(dev, DMA_BIT_MASK(64));
 
@@ -91,11 +278,12 @@ static int nbl_probe(struct pci_dev *pdev,
 	if (IS_ERR(adapter)) {
 		dev_err(dev, "Nbl adapter init fail: %pe\n", adapter);
 		err = PTR_ERR(adapter);
-		goto adapter_init_err;
+		goto out_clear_master;
 	}
 	pci_set_drvdata(pdev, adapter);
+
 	return 0;
-adapter_init_err:
+out_clear_master:
 	pci_clear_master(pdev);
 	return err;
 }

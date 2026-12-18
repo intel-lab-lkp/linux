@@ -2,13 +2,302 @@
 /*
  * Copyright (c) 2026 Nebula Matrix Limited.
  */
+#include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/pci.h>
 #include <linux/bits.h>
 #include <linux/io.h>
+#include <linux/spinlock.h>
+#include <linux/bitfield.h>
 #include "nbl_hw_leonis.h"
+#include "../../nbl_include/nbl_def_hw.h"
 
-/* Structure starts here, adding an op should not modify anything below */
+static void nbl_hw_read_mbx_regs(struct nbl_hw_mgt *hw_mgt, u64 reg, u32 *data,
+				 u32 len)
+{
+	u32 i;
+
+	if (len % 4)
+		return;
+	if (reg >= (u64)hw_mgt->mailbox_bar_size ||
+	    reg + len > (u64)hw_mgt->mailbox_bar_size) {
+		dev_err_once(hw_mgt->common->dev,
+			     "mbx read out of range: reg=0x%llx len=%u bar_size=%pa\n",
+			     reg, len, &hw_mgt->mailbox_bar_size);
+		return;
+	}
+	for (i = 0; i < len / 4; i++)
+		data[i] = nbl_mbx_rd32(hw_mgt, reg + i * sizeof(u32));
+}
+
+static void nbl_hw_write_mbx_regs(struct nbl_hw_mgt *hw_mgt, u64 reg,
+				  const u32 *data, u32 len)
+{
+	u32 i;
+
+	if (len % 4)
+		return;
+	if (reg >= (u64)hw_mgt->mailbox_bar_size ||
+	    reg + len > (u64)hw_mgt->mailbox_bar_size) {
+		dev_err_once(hw_mgt->common->dev,
+			     "mbx write out of range: reg=0x%llx len=%u bar_size=%pa\n",
+			     reg, len, &hw_mgt->mailbox_bar_size);
+		return;
+	}
+	for (i = 0; i < len / 4; i++)
+		nbl_mbx_wr32(hw_mgt, reg + i * sizeof(u32), data[i]);
+}
+
+/*
+ * Flush posted mailbox-BAR writes by reading back through the same
+ * BAR.
+ */
+static void nbl_hw_flush_mbx_write(struct nbl_hw_mgt *hw_mgt, u64 reg)
+{
+	u32 data;
+
+	nbl_hw_read_mbx_regs(hw_mgt, reg, &data, sizeof(data));
+}
+
+static void nbl_hw_rd_regs(struct nbl_hw_mgt *hw_mgt, u64 reg, u32 *data,
+			   u32 len)
+{
+	u32 size = len / 4;
+	u32 i;
+
+	if (len % 4)
+		return;
+	for (i = 0; i < size; i++)
+		data[i] = rd32(hw_mgt->hw_addr, reg + i * sizeof(u32));
+}
+
+static void nbl_hw_wr_regs(struct nbl_hw_mgt *hw_mgt, u64 reg, const u32 *data,
+			   u32 len)
+{
+	u32 size = len / 4;
+	u32 i;
+
+	if (len % 4)
+		return;
+	for (i = 0; i < size; i++)
+		wr32(hw_mgt->hw_addr, reg + i * sizeof(u32), data[i]);
+}
+
+static void nbl_hw_rd_regs_lock(struct nbl_hw_mgt *hw_mgt, u64 reg, u32 *data,
+				u32 len)
+{
+	u32 size = len / 4;
+	u32 i;
+
+	if (len % 4)
+		return;
+
+	spin_lock(&hw_mgt->reg_lock);
+
+	for (i = 0; i < size; i++)
+		data[i] = rd32(hw_mgt->hw_addr, reg + i * sizeof(u32));
+	spin_unlock(&hw_mgt->reg_lock);
+}
+
+void nbl_hw_update_mailbox_queue_tail_ptr(struct nbl_hw_mgt *hw_mgt,
+					  u16 tail_ptr, u8 txrx)
+{
+	/* local_qid 0 and 1 denote rx and tx queue respectively */
+	u32 local_qid = txrx;
+	u32 value = ((u32)tail_ptr << 16) | local_qid;
+
+	/* wmb for doorbell */
+	wmb();
+	nbl_mbx_wr32(hw_mgt, NBL_MAILBOX_NOTIFY_ADDR, value);
+}
+
+/*
+ * Assert QUEUE_RST on a QINFO cfg entry, in a write of its own.
+ *
+ * The entry is four dwords and the device may act on each one as it
+ * lands, while data[3] carries QUEUE_RST/QUEUE_EN and data[0..2] carry
+ * the ring base and size.  Writing a new base while QUEUE_EN is still
+ * set from the previous configuration would have the queue fetch at a
+ * half-updated address - IOVA 0, once data[0..2] have been cleared -
+ * so the reset always goes in first, on its own, and the remaining
+ * dwords are written afterwards.  This also covers a device that only
+ * commits the entry when data[3] lands.
+ */
+static void nbl_hw_reset_mailbox_qinfo(struct nbl_hw_mgt *hw_mgt, u64 reg)
+{
+	u32 rst = FIELD_PREP(NBL_MAILBOX_QINFO_CFG_QUEUE_RST_MASK, 1);
+
+	nbl_hw_write_mbx_regs(hw_mgt,
+			      reg + (MAILBOX_QINFO_CFG_TABLE_DWLEN - 1) *
+				    sizeof(u32),
+			      &rst, sizeof(rst));
+}
+
+/*
+ * Program one mailbox queue's QINFO cfg entry and verify that the write
+ * stuck.
+ *
+ * The entry carries the ring base, the size and QUEUE_EN.  Firmware
+ * reclaims it in the cleanup pass started by the 1 -> 0 transition of the
+ * driver_status bit, and that pass is asynchronous: after a kexec the
+ * probe-time clear can return before the pass has finished, so it may
+ * zero entries this function has just programmed.  The hardware exposes
+ * no cleanup-complete status, so a read-back is the only way to notice.
+ *
+ * Retrying is safe because the entry is a pure function of the arguments.
+ * A mismatch that survives the retries means the queue would never fetch,
+ * and nothing re-kicks the mailbox afterwards, so this fails the probe
+ * instead of leaving a dead control plane that only shows up as RPC
+ * timeouts on the sibling PFs.
+ */
+#define NBL_QINFO_CFG_VERIFY_RETRIES	3
+#define NBL_QINFO_CFG_VERIFY_MIN_US	1000
+#define NBL_QINFO_CFG_VERIFY_MAX_US	2000
+
+static int nbl_hw_config_mailbox_queue(struct nbl_hw_mgt *hw_mgt, u64 reg,
+				       dma_addr_t dma_addr, int size_bwid)
+{
+	/*
+	 * Only the fields written below are compared: DIF_ERR/PTR_ERR in
+	 * data[3] are hardware status, not something the driver programs.
+	 */
+	static const u32 verify_mask[MAILBOX_QINFO_CFG_TABLE_DWLEN] = {
+		~0u, ~0u,
+		NBL_MAILBOX_QINFO_CFG_QUEUE_SIZE_BWID_MASK,
+		NBL_MAILBOX_QINFO_CFG_QUEUE_RST_MASK |
+			NBL_MAILBOX_QINFO_CFG_QUEUE_EN_MASK,
+	};
+	struct nbl_mailbox_qinfo_cfg_table cfg_tbl;
+	struct nbl_mailbox_qinfo_cfg_table got = { };
+	u32 i, j;
+
+	cfg_tbl.data[0] = lower_32_bits(dma_addr);
+	cfg_tbl.data[1] = upper_32_bits(dma_addr);
+	cfg_tbl.data[2] = FIELD_PREP(NBL_MAILBOX_QINFO_CFG_QUEUE_SIZE_BWID_MASK,
+				     size_bwid);
+	cfg_tbl.data[3] = FIELD_PREP(NBL_MAILBOX_QINFO_CFG_QUEUE_RST_MASK, 0) |
+			  FIELD_PREP(NBL_MAILBOX_QINFO_CFG_QUEUE_EN_MASK, 1);
+
+	for (i = 0; i < NBL_QINFO_CFG_VERIFY_RETRIES; i++) {
+		/* Hold the queue in reset before base/size are reprogrammed */
+		nbl_hw_reset_mailbox_qinfo(hw_mgt, reg);
+		/*
+		 * data[0..2] land while QUEUE_RST is still set from the write
+		 * above; data[3] is written last and starts the queue on the
+		 * new ring.
+		 */
+		nbl_hw_write_mbx_regs(hw_mgt, reg, cfg_tbl.data,
+				      sizeof(cfg_tbl));
+		nbl_hw_read_mbx_regs(hw_mgt, reg, got.data, sizeof(got));
+
+		for (j = 0; j < MAILBOX_QINFO_CFG_TABLE_DWLEN; j++) {
+			if ((got.data[j] ^ cfg_tbl.data[j]) & verify_mask[j])
+				break;
+		}
+		if (j == MAILBOX_QINFO_CFG_TABLE_DWLEN)
+			return 0;
+
+		if (i + 1 < NBL_QINFO_CFG_VERIFY_RETRIES)
+			usleep_range(NBL_QINFO_CFG_VERIFY_MIN_US,
+				     NBL_QINFO_CFG_VERIFY_MAX_US);
+	}
+
+	dev_err(hw_mgt->common->dev,
+		"mailbox qinfo reg 0x%llx lost its programming: wrote %08x %08x %08x %08x, read %08x %08x %08x %08x\n",
+		reg, cfg_tbl.data[0], cfg_tbl.data[1], cfg_tbl.data[2],
+		cfg_tbl.data[3], got.data[0], got.data[1], got.data[2],
+		got.data[3]);
+
+	return -EIO;
+}
+
+int nbl_hw_config_mailbox_rxq(struct nbl_hw_mgt *hw_mgt,
+			      dma_addr_t dma_addr, int size_bwid)
+{
+	return nbl_hw_config_mailbox_queue(hw_mgt,
+					   NBL_MAILBOX_QINFO_CFG_RX_TABLE_ADDR,
+					   dma_addr, size_bwid);
+}
+
+int nbl_hw_config_mailbox_txq(struct nbl_hw_mgt *hw_mgt,
+			      dma_addr_t dma_addr, int size_bwid)
+{
+	return nbl_hw_config_mailbox_queue(hw_mgt,
+					   NBL_MAILBOX_QINFO_CFG_TX_TABLE_ADDR,
+					   dma_addr, size_bwid);
+}
+
+void nbl_hw_stop_mailbox_rxq(struct nbl_hw_mgt *hw_mgt)
+{
+	struct nbl_mailbox_qinfo_cfg_table cfg_tbl;
+
+	/*
+	 * Assert QUEUE_RST before data[0..2] are cleared: writing the
+	 * zeroed entry in one go would clear the ring base while QUEUE_EN
+	 * is still set.  The reset also clears QUEUE_EN, so what follows
+	 * lands on an already stopped queue.
+	 */
+	nbl_hw_reset_mailbox_qinfo(hw_mgt, NBL_MAILBOX_QINFO_CFG_RX_TABLE_ADDR);
+
+	/* Now drop the stale base and size, keeping QUEUE_RST asserted */
+	memset(&cfg_tbl, 0, sizeof(cfg_tbl));
+	cfg_tbl.data[3] = FIELD_PREP(NBL_MAILBOX_QINFO_CFG_QUEUE_RST_MASK, 1);
+	nbl_hw_write_mbx_regs(hw_mgt, NBL_MAILBOX_QINFO_CFG_RX_TABLE_ADDR,
+			      cfg_tbl.data, sizeof(cfg_tbl));
+	/* Ensure QUEUE_RST has reached the device before caller proceeds */
+	nbl_hw_flush_mbx_write(hw_mgt,
+			       NBL_MAILBOX_QINFO_CFG_RX_TABLE_ADDR);
+}
+
+void nbl_hw_stop_mailbox_txq(struct nbl_hw_mgt *hw_mgt)
+{
+	struct nbl_mailbox_qinfo_cfg_table cfg_tbl;
+
+	/*
+	 * Assert QUEUE_RST before data[0..2] are cleared: writing the
+	 * zeroed entry in one go would clear the ring base while QUEUE_EN
+	 * is still set.  The reset also clears QUEUE_EN, so what follows
+	 * lands on an already stopped queue.
+	 */
+	nbl_hw_reset_mailbox_qinfo(hw_mgt, NBL_MAILBOX_QINFO_CFG_TX_TABLE_ADDR);
+
+	/* Now drop the stale base and size, keeping QUEUE_RST asserted */
+	memset(&cfg_tbl, 0, sizeof(cfg_tbl));
+	cfg_tbl.data[3] = FIELD_PREP(NBL_MAILBOX_QINFO_CFG_QUEUE_RST_MASK, 1);
+	nbl_hw_write_mbx_regs(hw_mgt, NBL_MAILBOX_QINFO_CFG_TX_TABLE_ADDR,
+			      cfg_tbl.data, sizeof(cfg_tbl));
+	/* Ensure QUEUE_RST has reached the device before caller proceeds */
+	nbl_hw_flush_mbx_write(hw_mgt,
+			       NBL_MAILBOX_QINFO_CFG_TX_TABLE_ADDR);
+}
+
+void nbl_hw_get_host_pf_mask(struct nbl_hw_mgt *hw_mgt, u32 *pf_mask)
+{
+	nbl_hw_rd_regs_lock(hw_mgt, NBL_PCIE_HOST_K_PF_MASK_REG, pf_mask,
+			    sizeof(*pf_mask));
+}
+
+void nbl_hw_cfg_mailbox_qinfo(struct nbl_hw_mgt *hw_mgt, u16 func_id,
+			      u8 bus, u8 devid, u8 function)
+{
+	u32 data = 0;
+
+	spin_lock(&hw_mgt->reg_lock);
+	nbl_hw_rd_regs(hw_mgt, NBL_MAILBOX_QINFO_MAP_REG_ARR(func_id),
+		       &data, sizeof(data));
+	data &= ~(NBL_MAILBOX_QINFO_MAP_FUNCTION_MASK |
+		  NBL_MAILBOX_QINFO_MAP_DEVID_MASK |
+		  NBL_MAILBOX_QINFO_MAP_BUS_MASK |
+		  NBL_MAILBOX_QINFO_MAP_MSIX_IDX_MASK |
+		  NBL_MAILBOX_QINFO_MAP_MSIX_IDX_VALID_MASK);
+	data |= FIELD_PREP(NBL_MAILBOX_QINFO_MAP_FUNCTION_MASK, function) |
+	       FIELD_PREP(NBL_MAILBOX_QINFO_MAP_DEVID_MASK, devid) |
+	       FIELD_PREP(NBL_MAILBOX_QINFO_MAP_BUS_MASK, bus);
+	nbl_hw_wr_regs(hw_mgt, NBL_MAILBOX_QINFO_MAP_REG_ARR(func_id),
+		       &data, sizeof(data));
+	spin_unlock(&hw_mgt->reg_lock);
+}
+
 static struct nbl_hw_mgt *nbl_hw_setup_hw_mgt(struct nbl_common_info *common)
 {
 	struct device *dev = common->dev;
@@ -53,7 +342,7 @@ int nbl_hw_init_leonis(struct nbl_adapter *adapter)
 	hw_mgt = nbl_hw_setup_hw_mgt(common);
 	if (IS_ERR(hw_mgt)) {
 		ret = PTR_ERR(hw_mgt);
-		goto setup_mgt_fail;
+		return ret;
 	}
 	bar_mask = BIT(NBL_MEMORY_BAR) | BIT(NBL_MAILBOX_BAR);
 	ret = nbl_pcim_request_selected_bars(pdev, bar_mask, NBL_DRIVER_NAME);
@@ -61,14 +350,14 @@ int nbl_hw_init_leonis(struct nbl_adapter *adapter)
 		dev_err(&pdev->dev,
 			"Request memory bar failed, err = %d\n",
 			ret);
-		goto setup_mgt_fail;
+		return ret;
 	}
 
 	bar_len = pci_resource_len(pdev, NBL_MEMORY_BAR);
 	if (!(pci_resource_flags(pdev, NBL_MEMORY_BAR) & IORESOURCE_MEM)) {
 		dev_err(&pdev->dev, "MEMORY BAR is not memory resource\n");
 		ret = -EINVAL;
-		goto setup_mgt_fail;
+		return ret;
 	}
 	if (common->has_ctrl) {
 		/*
@@ -90,7 +379,7 @@ int nbl_hw_init_leonis(struct nbl_adapter *adapter)
 				"MEMORY BAR len %pa smaller than expected %pa\n",
 				&bar_len, &expect_sz);
 			ret = -EINVAL;
-			goto setup_mgt_fail;
+			return ret;
 		}
 		hw_size = PAGE_ALIGN_DOWN(NBL_MEM_BAR_TOTAL_SIZE -
 					  NBL_RDMA_NOTIFY_LEN);
@@ -103,7 +392,7 @@ int nbl_hw_init_leonis(struct nbl_adapter *adapter)
 				"MEMORY BAR len %pa too small for net only reg space\n",
 				&bar_len);
 			ret = -EINVAL;
-			goto setup_mgt_fail;
+			return ret;
 		}
 		hw_size = NBL_REG_NET_ONLY_LEN;
 		hw_mgt->hw_addr = pcim_iomap(pdev, NBL_MEMORY_BAR,
@@ -112,37 +401,36 @@ int nbl_hw_init_leonis(struct nbl_adapter *adapter)
 	if (!hw_mgt->hw_addr) {
 		dev_err(&pdev->dev, "MEMORY BAR pcim_iomap failed\n");
 		ret = -EIO;
-		goto setup_mgt_fail;
+		return ret;
 	}
 
 	bar_len = pci_resource_len(pdev, NBL_MAILBOX_BAR);
 	if (!(pci_resource_flags(pdev, NBL_MAILBOX_BAR) & IORESOURCE_MEM)) {
 		dev_err(&pdev->dev, "MAILBOX BAR is not memory resource\n");
 		ret = -EINVAL;
-		goto setup_mgt_fail;
+		return ret;
 	}
 	if (bar_len < NBL_BAR2_MAX_LEN) {
 		dev_err(&pdev->dev, "MAILBOX BAR length %pa too small\n",
 			&bar_len);
 		ret = -EINVAL;
-		goto setup_mgt_fail;
+		return ret;
 	}
 	hw_mgt->mailbox_bar_hw_addr = pcim_iomap(pdev, NBL_MAILBOX_BAR,
 						 bar_len);
 	if (!hw_mgt->mailbox_bar_hw_addr) {
 		dev_err(&pdev->dev, "MAILBOX BAR pcim_iomap failed\n");
 		ret = -EIO;
-		goto setup_mgt_fail;
+		return ret;
 	}
 
 	hw_mgt->mailbox_bar_size = bar_len;
+	spin_lock_init(&hw_mgt->reg_lock);
 
+	adapter->intf.hw_mgt = hw_mgt;
 	adapter->core.hw_mgt = hw_mgt;
 
 	return 0;
-
-setup_mgt_fail:
-	return ret;
 }
 
 void nbl_hw_remove_leonis(struct nbl_adapter *adapter)
