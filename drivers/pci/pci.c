@@ -1924,7 +1924,12 @@ struct pci_saved_state *pci_store_saved_state(struct pci_dev *dev)
 	cap = state->cap;
 	hlist_for_each_entry(tmp, &dev->saved_cap_space, next) {
 		size_t len = sizeof(struct pci_cap_saved_data) + tmp->cap.size;
-		memcpy(cap, &tmp->cap, len);
+
+		if (tmp->cap.cap_extended &&
+		    tmp->cap.cap_nr == PCI_EXT_CAP_ID_ERR)
+			pci_aer_store_saved_state(dev, cap, &tmp->cap);
+		else
+			memcpy(cap, &tmp->cap, len);
 		cap = (struct pci_cap_saved_data *)((u8 *)cap + len);
 	}
 	/* Empty cap_save terminates list */
@@ -1959,7 +1964,10 @@ int pci_load_saved_state(struct pci_dev *dev,
 		if (!tmp || tmp->cap.size != cap->size)
 			return -EINVAL;
 
-		memcpy(tmp->cap.data, cap->data, tmp->cap.size);
+		if (cap->cap_extended && cap->cap_nr == PCI_EXT_CAP_ID_ERR)
+			pci_aer_load_saved_state(dev, &tmp->cap, cap);
+		else
+			memcpy(tmp->cap.data, cap->data, tmp->cap.size);
 		cap = (struct pci_cap_saved_data *)((u8 *)cap +
 		       sizeof(struct pci_cap_saved_data) + cap->size);
 	}

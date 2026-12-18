@@ -8,6 +8,7 @@
 #include <linux/bitfield.h>
 #include <linux/pci.h>
 #include <linux/pci-p2pdma.h>
+#include <linux/string.h>
 #include <trace/events/pci.h>
 
 struct pcie_tlp_log;
@@ -894,6 +895,7 @@ static inline bool pci_dev_binding_disallowed(struct pci_dev *dev)
  * @id: Value from register PCI_ERR_ROOT_ERR_SRC
  * @severity: AER severity, 0-UNCOR Non-fatal, 1-UNCOR fatal, 2-COR
  * @root_ratelimit_print: Flag to log or not log the root's error. 0=NotLog/1=Log
+ * @filter_uncor_severity: Filter uncorrectable status bits by PCI_ERR_UNCOR_SEVER
  * @id_valid: Whether @id is a valid value.  Some Root Ports report an invalid
  *	Error Source ID, necessitating a search for the error-signaling device
  *	in the hierarchy below the Root Port.
@@ -919,7 +921,8 @@ struct aer_err_info {
 
 	unsigned int severity:2;
 	unsigned int root_ratelimit_print:1;
-	unsigned int __pad1:3;
+	unsigned int filter_uncor_severity:1;
+	unsigned int __pad1:2;
 	unsigned int id_valid:1;
 	unsigned int multi_error_valid:1;
 
@@ -1434,19 +1437,47 @@ void pci_aer_exit(struct pci_dev *dev);
 extern const struct attribute_group aer_stats_attr_group;
 extern const struct attribute_group aer_attr_group;
 void pci_aer_clear_fatal_status(struct pci_dev *dev);
+u32 pci_aer_root_err_cmd(struct pci_dev *dev);
 int pci_aer_clear_status(struct pci_dev *dev);
 int pci_aer_raw_clear_status(struct pci_dev *dev);
 void pci_save_aer_state(struct pci_dev *dev);
 void pci_restore_aer_state(struct pci_dev *dev);
+void pci_aer_store_saved_state(struct pci_dev *dev,
+			       struct pci_cap_saved_data *dst,
+			       const struct pci_cap_saved_data *src);
+void pci_aer_load_saved_state(struct pci_dev *dev,
+			      struct pci_cap_saved_data *dst,
+			      const struct pci_cap_saved_data *src);
+void pci_aer_mask_cor_error(struct pci_dev *dev, u32 bits);
 #else
 static inline void pci_no_aer(void) { }
 static inline void pci_aer_init(struct pci_dev *d) { }
 static inline void pci_aer_exit(struct pci_dev *d) { }
 static inline void pci_aer_clear_fatal_status(struct pci_dev *dev) { }
+static inline u32 pci_aer_root_err_cmd(struct pci_dev *dev)
+{
+	return PCI_ERR_ROOT_CMD_COR_EN | PCI_ERR_ROOT_CMD_NONFATAL_EN |
+	       PCI_ERR_ROOT_CMD_FATAL_EN;
+}
 static inline int pci_aer_clear_status(struct pci_dev *dev) { return -EINVAL; }
 static inline int pci_aer_raw_clear_status(struct pci_dev *dev) { return -EINVAL; }
 static inline void pci_save_aer_state(struct pci_dev *dev) { }
 static inline void pci_restore_aer_state(struct pci_dev *dev) { }
+static inline void pci_aer_store_saved_state(struct pci_dev *dev,
+					     struct pci_cap_saved_data *dst,
+					     const struct pci_cap_saved_data *src)
+{
+	memcpy(dst, src, sizeof(*src) + src->size);
+}
+
+static inline void pci_aer_load_saved_state(struct pci_dev *dev,
+					    struct pci_cap_saved_data *dst,
+					    const struct pci_cap_saved_data *src)
+{
+	memcpy(dst->data, src->data, dst->size);
+}
+
+static inline void pci_aer_mask_cor_error(struct pci_dev *dev, u32 bits) { }
 #endif
 
 #ifdef CONFIG_ACPI
