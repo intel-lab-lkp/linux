@@ -31,6 +31,7 @@
 
 #define OV8858_LINK_FREQ		360000000U
 #define OV8858_XVCLK_FREQ		24000000
+#define OV8858_XVCLK_FREQ_19_2		19200000
 
 #define OV8858_REG_SIZE_SHIFT		16
 #define OV8858_REG_ADDR_MASK		0xffff
@@ -39,6 +40,8 @@
 #define OV8858_REG_24BIT(n)		((3U << OV8858_REG_SIZE_SHIFT) | (n))
 
 #define OV8858_REG_SC_CTRL0100		OV8858_REG_8BIT(0x0100)
+#define OV8858_REG_PLL1_MULTI		OV8858_REG_8BIT(0x0302)
+#define OV8858_PLL1_MULTI_19_2		0x25
 #define OV8858_MODE_SW_STANDBY		0x0
 #define OV8858_MODE_STREAMING		0x1
 
@@ -105,6 +108,7 @@ struct ov8858_mode {
 
 struct ov8858 {
 	struct clk		*xvclk;
+	unsigned long		xvclk_freq;
 	struct gpio_desc	*reset_gpio;
 	struct gpio_desc	*pwdn_gpio;
 	struct regulator_bulk_data supplies[ARRAY_SIZE(ov8858_supply_names)];
@@ -1346,6 +1350,13 @@ static int ov8858_start_stream(struct ov8858 *ov8858,
 	if (ret)
 		return ret;
 
+	if (ov8858->xvclk_freq == OV8858_XVCLK_FREQ_19_2) {
+		ret = ov8858_write(ov8858, OV8858_REG_PLL1_MULTI,
+				   OV8858_PLL1_MULTI_19_2, NULL);
+		if (ret)
+			return ret;
+	}
+
 	/* 200 usec max to let PLL stabilize. */
 	fsleep(200);
 
@@ -1618,8 +1629,9 @@ static int ov8858_power_on(struct ov8858 *ov8858)
 	unsigned long delay_us;
 	int ret;
 
-	if (clk_get_rate(ov8858->xvclk) != OV8858_XVCLK_FREQ)
-		dev_warn(dev, "xvclk mismatched, modes are based on 24MHz\n");
+	if (ov8858->xvclk_freq != OV8858_XVCLK_FREQ &&
+	    ov8858->xvclk_freq != OV8858_XVCLK_FREQ_19_2)
+		dev_warn(dev, "xvclk mismatched, modes are based on 24MHz/19.2MHz\n");
 
 	ret = clk_prepare_enable(ov8858->xvclk);
 	if (ret < 0) {
@@ -1639,7 +1651,7 @@ static int ov8858_power_on(struct ov8858 *ov8858)
 	 * transaction, but a double sleep between the release of gpios
 	 * helps with sporadic failures observed at probe time.
 	 */
-	delay_us = DIV_ROUND_UP(8192, OV8858_XVCLK_FREQ / 1000 / 1000);
+	delay_us = DIV_ROUND_UP_ULL(8192ULL * 1000000ULL, ov8858->xvclk_freq);
 
 	gpiod_set_value_cansleep(ov8858->reset_gpio, 0);
 	fsleep(delay_us);
@@ -1882,6 +1894,10 @@ static int ov8858_probe(struct i2c_client *client)
 	if (IS_ERR(ov8858->xvclk))
 		return dev_err_probe(dev, PTR_ERR(ov8858->xvclk),
 				     "Failed to get xvclk\n");
+
+	ov8858->xvclk_freq = clk_get_rate(ov8858->xvclk);
+	if (!ov8858->xvclk_freq)
+		ov8858->xvclk_freq = OV8858_XVCLK_FREQ;
 
 	ov8858->reset_gpio = devm_gpiod_get_optional(dev, "reset",
 						     GPIOD_OUT_HIGH);
