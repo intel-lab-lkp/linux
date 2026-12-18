@@ -1,0 +1,48 @@
+drm drm-fixes 3d3d5cfa0ba6df7727b3bee40f444c0a16ef7d52
+	Merge tag 'amd-drm-fixes-7.4-2026-12-17' of https://gitlab.freedesktop.org/drm/amdgpu/kernel into drm-fixes
+drm-misc drm-misc-fixes 8664f995fb9ec71e2bd897cff12e015c50f26979
+	accel/amdxdna: Fix hwctx use-after-free in amdxdna_cmd_submit()
+drm-rust drm-rust-fixes 6628e7d4c6b25c8d18f1345e3a20d21829aae7e4
+	Linux 7.4-rc1
+drm-intel drm-intel-fixes cdf370cd9feb6407fd05af9b7161e6c931d3ba8d
+	drm/i915/perf: Remove sysfs group on OA config idr_alloc() failure
+drm-xe drm-xe-fixes d0147a1e569aabf0a50efd2df05ad276b45ff52a
+	drm/xe/guc: Reduce GuC log snapshot chunk size to 16 KiB
+drm-amdgpu drm-amdgpu-fixes ae2f68e630bd66053222e7b3400ceed79586b381
+	drm/amdgpu: clear ring backup pointer on init failure
+drm drm-next 43e52d5ab5d7e8ef6919de6e02f666e9716cdd01
+	Merge tag 'drm-misc-next-2026-12-12' of https://gitlab.freedesktop.org/drm/misc/kernel into drm-next
+drm-misc drm-misc-next-fixes b5d6504e05b40523f14e69c1f591fc4eaba58f0d
+	drm/nouveau/tegra: Add device tree compatible for GV11B
+drm-rust drm-rust-next-fixes a4c8dd96fdb1fce27ca86bbf060b4f0706393be4
+	nova-core: only bind to GPUs when explicitly requested
+drm-intel drm-intel-next-fixes 6628e7d4c6b25c8d18f1345e3a20d21829aae7e4
+	Linux 7.4-rc1
+drm-xe drm-xe-next-fixes 364c28ac3339f03c87cea4f22a672d9f45cb8a4e
+	drm/xe/ras: Skip page offline processing if page offline policy is disabled
+drm-amdgpu drm-amdgpu-next-fixes fbb201890156e04b062c4488d1b500de52367684
+	drm/amd/display: refresh cached HDMI FreeSync state
+drm-misc for-linux-next b5d6504e05b40523f14e69c1f591fc4eaba58f0d
+	drm/nouveau/tegra: Add device tree compatible for GV11B
+drm-rust for-linux-next a4c8dd96fdb1fce27ca86bbf060b4f0706393be4
+	nova-core: only bind to GPUs when explicitly requested
+drm-misc drm-misc-next bc1673beace7c40712458c6811c2a44363e57333
+	dma-buf: improve robustness of dma_fence_unwrap_for_each v2
+drm-rust drm-rust-next 562b7341939a5de390de1b340d1bd0ed825d9b0d
+	gpu: nova-core: firmware: delete the r570 bindings
+drm-intel drm-intel-next cc523b0b9a50a29cdefb23b51a53850df4def4e9
+	drm/i915: Track SSC in crtc_state
+drm-intel drm-intel-gt-next 6f3cc65969755a7ee1f4c9025c790d25faa0bbe2
+	drm/i915: Fix OOB access of reset_engine_count for compute class
+drm-xe drm-xe-next a361f80a32a3a205b42b95ae7bab792501609aee
+	drm/xe/debugfs: Read the CRI residencies at their offsets
+drm-amdgpu drm-amdgpu-next 1fe77ae4352dad3841cca7eba06b14d7e08d4147
+	drm/amdgpu: clear ring backup pointer on init failure
+drm-intel topic/core-for-CI 9fa2f96677178cdbfe83b7fc714c081312f482bf
+	Revert "lockdep: Enable PROVE_RAW_LOCK_NESTING with PROVE_LOCKING."
+drm-xe topic/xe-for-CI 2a3310be28182bbbe040fae6c8dfca24c1812c26
+	drm/xe/pvc: Add GuC firmware definition
+drm topic/drm-next-nouveau-r570 6cc6e08d4542473d79ea83d9123d9d35e9c01c92
+	drm/nouveau/kms: add support for GB20x
+drm topic/pci-vgaarb-rework 93d41424caf7569ab50092a922477e2a881232b4
+	PCI/VGA: pass a data pointer to be used in the decode callback (v2)
