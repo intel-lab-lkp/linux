@@ -7,6 +7,10 @@ config HYPERV_PVIOMMU
 	select GENERIC_PT
 	select IOMMU_PT
 	select IOMMU_PT_X86_64
+	select IOMMU_SVA
+	select MMU_NOTIFIER
+	select PCI_ATS
+	select PCI_PASID
 	default HYPERV
 	help
 	  Para-virtualized IOMMU driver for Linux guests running on

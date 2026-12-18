@@ -21,8 +21,9 @@
 
 #include "iommu.h"
 #include "../iommu-pages.h"
+#include "sva.h"
 
-static struct hv_iommu_dev *hv_iommu_device;
+struct hv_iommu_dev *hv_iommu_device;
 
 /*
  * Identity and blocking domains are static singletons: identity is a 1:1
@@ -48,26 +49,6 @@ static struct hv_iommu_domain hv_blocking_domain = {
 		.owner	= &hv_iommu_ops,
 	},
 };
-
-static inline bool hv_iommu_present(u64 cap)
-{
-	return cap & HV_IOMMU_CAP_PRESENT;
-}
-
-static inline bool hv_iommu_s1_domain_supported(u64 cap)
-{
-	return cap & HV_IOMMU_CAP_S1;
-}
-
-static inline bool hv_iommu_5lvl_supported(u64 cap)
-{
-	return cap & HV_IOMMU_CAP_S1_5LVL;
-}
-
-static inline bool hv_iommu_ats_supported(u64 cap)
-{
-	return cap & HV_IOMMU_CAP_ATS;
-}
 
 static int hv_create_device_domain(struct hv_iommu_domain *hv_domain)
 {
@@ -324,6 +305,8 @@ static struct iommu_device *hv_iommu_probe_device(struct device *dev)
 	if (ret || !(property.device_iommu & HV_DEVICE_IOMMU_ENABLED))
 		return ERR_PTR(-ENODEV);
 
+	hv_enable_pasid(to_pci_dev(dev));
+
 	return &hv_iommu_device->iommu;
 }
 
@@ -359,11 +342,15 @@ static int __init hv_initialize_static_domains(void)
 	if (ret)
 		return ret;
 
+	INIT_LIST_HEAD(&hv_identity_domain.pasid_dev_list);
+
 	/* Default stage-1 blocked domain */
 	ret = hv_create_configure_device_domain(&hv_blocking_domain,
 						&blocked_settings);
 	if (ret)
 		goto delete_identity_domain;
+
+	INIT_LIST_HEAD(&hv_blocking_domain.pasid_dev_list);
 
 	return 0;
 
@@ -474,12 +461,19 @@ static void hv_iommu_paging_domain_free(struct iommu_domain *domain)
 	kfree(hv_domain);
 }
 
+static int hv_blocking_set_dev_pasid(struct iommu_domain *domain, struct device *dev,
+			ioasid_t pasid, struct iommu_domain *old)
+{
+	return hv_remove_dev_pasid(to_pci_dev(dev), pasid);
+}
+
 static const struct iommu_domain_ops hv_iommu_identity_domain_ops = {
 	.attach_dev	= hv_iommu_attach_dev,
 };
 
 static const struct iommu_domain_ops hv_iommu_blocking_domain_ops = {
 	.attach_dev	= hv_iommu_blocking_attach_dev,
+	.set_dev_pasid	= hv_blocking_set_dev_pasid,
 };
 
 static const struct iommu_domain_ops hv_iommu_paging_domain_ops = {
@@ -507,6 +501,7 @@ static struct iommu_domain *hv_iommu_domain_alloc_paging(struct device *dev)
 		return ERR_PTR(-ENOMEM);
 
 	hv_domain->pt_iommu.nid = dev_to_node(dev);
+	INIT_LIST_HEAD(&hv_domain->pasid_dev_list);
 
 	cfg.common.hw_max_vasz_lg2 = hv_iommu_device->max_iova_width;
 	cfg.common.hw_max_oasz_lg2 = 52;
@@ -547,6 +542,7 @@ err_free:
 static struct iommu_ops hv_iommu_ops = {
 	.capable		  = hv_iommu_capable,
 	.domain_alloc_paging	  = hv_iommu_domain_alloc_paging,
+	.domain_alloc_sva	  = hv_iommu_domain_alloc_sva,
 	.probe_device		  = hv_iommu_probe_device,
 	.device_group		  = hv_iommu_device_group,
 	.get_resv_regions	  = hv_iommu_get_resv_regions,
@@ -586,9 +582,11 @@ hv_init_iommu_device(struct hv_iommu_dev *hv_iommu,
 		     struct hv_output_get_iommu_capabilities *hv_iommu_cap)
 {
 	ida_init(&hv_iommu->domain_ids);
+	raw_spin_lock_init(&hv_iommu->pasid_space_lock);
 
 	hv_iommu->cap = hv_iommu_cap->iommu_cap;
 	hv_iommu->max_iova_width = hv_iommu_cap->max_iova_width;
+	hv_iommu->max_pasid_width = hv_iommu_cap->max_pasid_width;
 	if (!hv_iommu_5lvl_supported(hv_iommu->cap) &&
 	    hv_iommu->max_iova_width > 48) {
 		pr_info("5-level paging not supported, limiting iova width to 48.\n");
@@ -598,6 +596,7 @@ hv_init_iommu_device(struct hv_iommu_dev *hv_iommu,
 	hv_iommu->first_domain = HV_DEVICE_DOMAIN_ID_DEFAULT + 1;
 	hv_iommu->last_domain = HV_DEVICE_DOMAIN_ID_NULL - 1;
 	hv_iommu->pgsize_bitmap = hv_iommu_cap->pgsize_bitmap;
+	hv_iommu->iommu.max_pasids = 1UL << hv_iommu_cap->max_pasid_width;
 	hv_iommu_device = hv_iommu;
 }
 
@@ -655,10 +654,16 @@ int __init hv_iommu_init(void)
 	if (ret)
 		goto err_free;
 
+	ret = hv_init_sva(hv_iommu);
+	if (ret) {
+		pr_err("init sva failed: %d\n", ret);
+		goto err_delete_static_domains;
+	}
+
 	ret = iommu_device_sysfs_add(&hv_iommu->iommu, NULL, NULL, "%s", "hv-iommu");
 	if (ret) {
 		pr_err("iommu_device_sysfs_add failed: %d\n", ret);
-		goto err_delete_static_domains;
+		goto err_deinit_sva;
 	}
 
 	ret = iommu_device_register(&hv_iommu->iommu, &hv_iommu_ops, NULL);
@@ -667,12 +672,15 @@ int __init hv_iommu_init(void)
 		goto err_sysfs_remove;
 	}
 
-	pr_info("initialized: %u-bit IOVA aperture, page-size bitmap %#llx\n",
-		hv_iommu->max_iova_width, hv_iommu->pgsize_bitmap);
+	pr_info("initialized: %u-bit IOVA, %u-bit PASIDs, pgsz bitmap %#llx\n",
+		hv_iommu->max_iova_width, hv_iommu->max_pasid_width,
+		hv_iommu->pgsize_bitmap);
 	return 0;
 
 err_sysfs_remove:
 	iommu_device_sysfs_remove(&hv_iommu->iommu);
+err_deinit_sva:
+	hv_deinit_sva(hv_iommu);
 err_delete_static_domains:
 	hv_delete_device_domain(&hv_blocking_domain);
 	hv_delete_device_domain(&hv_identity_domain);
