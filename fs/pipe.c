@@ -590,7 +590,7 @@ anon_pipe_read(struct kiocb *iocb, struct iov_iter *to)
 		wake_next_reader = true;
 		__pipe_lock(pipe);
 	}
-	if (pipe_is_empty(pipe))
+	if (!pipe_has_data(pipe))
 		wake_next_reader = false;
 	/* Consumed buffers may have refilled the pool; trim it and unlock. */
 	anon_pipe_trim_and_unlock(pipe);
