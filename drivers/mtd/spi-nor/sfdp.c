@@ -1398,9 +1398,9 @@ static int spi_nor_parse_sccr(struct spi_nor *nor,
 			ret = -ENOMEM;
 			goto out;
 		}
+		params->n_dice = 1;
 	}
 	params->vreg_offset[0] = dwords[SFDP_DWORD(1)];
-	params->n_dice = 1;
 
 	if (FIELD_GET(SCCR_DWORD22_OCTAL_DTR_EN_VOLATILE,
 		      dwords[SFDP_DWORD(22)]))
