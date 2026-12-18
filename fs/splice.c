@@ -920,7 +920,7 @@ static struct pipe_inode_info *splice_private_pipe(void)
 	if (likely(pipe))
 		return pipe;
 
-	pipe = alloc_pipe_info();
+	pipe = alloc_private_pipe_info();
 	if (!pipe)
 		return NULL;
 

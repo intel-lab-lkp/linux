@@ -14,6 +14,7 @@ static inline bool pipe_is_private(const struct pipe_inode_info *pipe)
 	return !pipe->files;
 }
 
+struct pipe_inode_info *alloc_private_pipe_info(void);
 void pipe_double_lock(struct pipe_inode_info *, struct pipe_inode_info *);
 void pipe_double_unlock(struct pipe_inode_info *, struct pipe_inode_info *);
 

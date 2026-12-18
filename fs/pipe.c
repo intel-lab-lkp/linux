@@ -869,11 +869,10 @@ bool pipe_is_unprivileged_user(void)
 	return !capable(CAP_SYS_RESOURCE) && !capable(CAP_SYS_ADMIN);
 }
 
-struct pipe_inode_info *alloc_pipe_info(void)
+static struct pipe_inode_info *__alloc_pipe_info(struct user_struct *user)
 {
 	struct pipe_inode_info *pipe;
 	unsigned long pipe_bufs = PIPE_DEF_BUFFERS;
-	struct user_struct *user = get_current_user();
 	unsigned long user_bufs;
 	unsigned int max_size = READ_ONCE(pipe_max_size);
 
@@ -884,15 +883,20 @@ struct pipe_inode_info *alloc_pipe_info(void)
 	if (pipe_bufs * PAGE_SIZE > max_size && !capable(CAP_SYS_RESOURCE))
 		pipe_bufs = max_size >> PAGE_SHIFT;
 
-	user_bufs = account_pipe_buffers(user, 0, pipe_bufs);
+	if (user) {
+		user_bufs = account_pipe_buffers(user, 0, pipe_bufs);
 
-	if (too_many_pipe_buffers_soft(user_bufs) && pipe_is_unprivileged_user()) {
-		user_bufs = account_pipe_buffers(user, pipe_bufs, PIPE_MIN_DEF_BUFFERS);
-		pipe_bufs = PIPE_MIN_DEF_BUFFERS;
+		if (too_many_pipe_buffers_soft(user_bufs) &&
+		    pipe_is_unprivileged_user()) {
+			user_bufs = account_pipe_buffers(user, pipe_bufs,
+							 PIPE_MIN_DEF_BUFFERS);
+			pipe_bufs = PIPE_MIN_DEF_BUFFERS;
+		}
+
+		if (too_many_pipe_buffers_hard(user_bufs) &&
+		    pipe_is_unprivileged_user())
+			goto out_revert_acct;
 	}
-
-	if (too_many_pipe_buffers_hard(user_bufs) && pipe_is_unprivileged_user())
-		goto out_revert_acct;
 
 	pipe->bufs = kzalloc_objs(struct pipe_buffer, pipe_bufs,
 				  GFP_KERNEL_ACCOUNT);
@@ -903,7 +907,7 @@ struct pipe_inode_info *alloc_pipe_info(void)
 		pipe->r_counter = pipe->w_counter = 1;
 		pipe->max_usage = pipe_bufs;
 		pipe->ring_size = pipe_bufs;
-		pipe->nr_accounted = pipe_bufs;
+		pipe->nr_accounted = user ? pipe_bufs : 0;
 		pipe->user = user;
 		mutex_init(&pipe->mutex);
 		lock_set_cmp_fn(&pipe->mutex, pipe_lock_cmp_fn, NULL);
@@ -911,11 +915,26 @@ struct pipe_inode_info *alloc_pipe_info(void)
 	}
 
 out_revert_acct:
-	(void) account_pipe_buffers(user, pipe_bufs, 0);
+	if (user)
+		(void) account_pipe_buffers(user, pipe_bufs, 0);
 	kfree(pipe);
 out_free_uid:
 	free_uid(user);
 	return NULL;
+}
+
+struct pipe_inode_info *alloc_pipe_info(void)
+{
+	return __alloc_pipe_info(get_current_user());
+}
+
+/*
+ * For the pipe that a task splices through on its own. It is empty between
+ * calls so it isn't charged to the user and the user's limits don't apply.
+ */
+struct pipe_inode_info *alloc_private_pipe_info(void)
+{
+	return __alloc_pipe_info(NULL);
 }
 
 void free_pipe_info(struct pipe_inode_info *pipe)
@@ -927,7 +946,9 @@ void free_pipe_info(struct pipe_inode_info *pipe)
 		watch_queue_clear(pipe->watch_queue);
 #endif
 
-	(void) account_pipe_buffers(pipe->user, pipe->nr_accounted, 0);
+	/* The private pipe of a task was never charged to anyone. */
+	if (pipe->user)
+		(void) account_pipe_buffers(pipe->user, pipe->nr_accounted, 0);
 	free_uid(pipe->user);
 	for (i = 0; i < pipe->ring_size; i++) {
 		struct pipe_buffer *buf = pipe->bufs + i;
