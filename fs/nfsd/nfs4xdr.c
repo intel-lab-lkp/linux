@@ -4319,7 +4319,6 @@ setup_notify_fhandle(struct dentry *dentry, struct nfs4_delegation *dp,
 		     struct nfsd_file *nf, struct nfsd4_fattr_args *args)
 {
 	struct nfs4_file *fi = dp->dl_stid.sc_file;
-	struct nfs4_client *clp = dp->dl_stid.sc_client;
 	int fileid_type, fsid_len, maxsize, flags = 0;
 	struct knfsd_fh *fhp = &args->fhandle;
 	struct inode *inode = d_inode(dentry);
@@ -4328,17 +4327,8 @@ setup_notify_fhandle(struct dentry *dentry, struct nfs4_delegation *dp,
 	struct fid *fid;
 	bool ret = false;
 
-	/*
-	 * drop_stid_export() can clear sc_export under cl_lock and drop its
-	 * reference when the delegation is admin-revoked, concurrently with
-	 * this callback. Grab our own reference under cl_lock so the export
-	 * can be neither NULL-raced nor freed while we encode.
-	 */
-	spin_lock(&clp->cl_lock);
-	exp = dp->dl_stid.sc_export;
-	if (exp)
-		exp_get(exp);
-	spin_unlock(&clp->cl_lock);
+	/* An admin revoke can drop the delegation's export during encoding. */
+	exp = nfs4_stid_get_export(&dp->dl_stid);
 
 	fsid_len = key_len(fi->fi_fhandle.fh_fsid_type);
 	fhp->fh_size = 4 + fsid_len;
