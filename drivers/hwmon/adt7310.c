@@ -143,8 +143,8 @@ static int adt7310_spi_probe(struct spi_device *spi)
 }
 
 static const struct spi_device_id adt7310_id[] = {
-	{ "adt7310", 0 },
-	{ "adt7320", 0 },
+	{ .name = "adt7310" },
+	{ .name = "adt7320" },
 	{}
 };
 MODULE_DEVICE_TABLE(spi, adt7310_id);
