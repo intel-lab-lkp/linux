@@ -70,17 +70,17 @@ struct sched_domain_shared {
 	union {
 		int	nr_idle_scan;
 		/*
-		 * Used during allocation to claim the sched_domain_shared
-		 * object at multiple levels.
+		 * Span weight used to claim this object during allocation.
+		 * Distinct overlapping spans (non-NUMA) have different weights.
 		 *
 		 * Note: between build and the first periodic LB tick, which
 		 * rewrites the union via update_idle_cpu_scan(), readers of
-		 * nr_idle_scan may observe the transient SD_* flag value as
-		 * the scan bound. The flag bits are small positive integers,
-		 * so the effect is just a slightly relaxed scan bound for one
+		 * nr_idle_scan may observe the transient span weight as
+		 * the scan bound. The span weight allows a full-domain scan,
+		 * so the effect is a potentially relaxed scan bound for one
 		 * window and self-heals on the first tick.
 		 */
-		int	alloc_flags;
+		int	alloc_weight;
 	};
 #ifdef CONFIG_SCHED_CACHE
 	unsigned long	util_avg;

@@ -2949,7 +2949,7 @@ static void adjust_numa_imbalance(struct sched_domain *sd_llc)
 }
 
 static void
-init_sched_domain_shared(struct s_data *d, struct sched_domain *sd, int flags)
+init_sched_domain_shared(struct s_data *d, struct sched_domain *sd)
 {
 	struct sched_domain_shared *sds = NULL;
 	int cpu;
@@ -2962,8 +2962,7 @@ init_sched_domain_shared(struct s_data *d, struct sched_domain *sd, int flags)
 	 * load balancing.
 	 *
 	 * Find the first CPU in sched_domain_span(sd) with an
-	 * unclaimed domain (!alloc_flags) or where the alloc_flag
-	 * matches the requested flag (SD_* flag)
+	 * unclaimed object (!alloc_weight) or one with the same span weight.
 	 *
 	 * If the domain only has single CPU, allow temporary overlap
 	 * in allocation since the domains will be degenerated later.
@@ -2971,9 +2970,9 @@ init_sched_domain_shared(struct s_data *d, struct sched_domain *sd, int flags)
 	for_each_cpu(cpu, sched_domain_span(sd)) {
 		sds = *per_cpu_ptr(d->sds, cpu);
 
-		if (!sds->alloc_flags ||
-		    sds->alloc_flags == flags) {
-			sds->alloc_flags = flags;
+		if (!sds->alloc_weight ||
+		    sds->alloc_weight == sd->span_weight) {
+			sds->alloc_weight = sd->span_weight;
 			sd->shared = sds;
 			break;
 		}
@@ -3030,7 +3029,7 @@ static bool claim_asym_sched_domain_shared(struct s_data *d, int cpu)
 	if (!sd_asym || (sd_asym->flags & SD_NUMA))
 		return false;
 
-	init_sched_domain_shared(d, sd_asym, SD_ASYM_CPUCAPACITY);
+	init_sched_domain_shared(d, sd_asym);
 	return true;
 }
 
@@ -3191,7 +3190,7 @@ build_sched_domains(const struct cpumask *cpu_map, struct sched_domain_attr *att
 			 * sd->shared and leaks the first reference.
 			 */
 			if (!sd->shared)
-				init_sched_domain_shared(&d, sd, SD_SHARE_LLC);
+				init_sched_domain_shared(&d, sd);
 
 			/*
 			 * In presence of higher domains, adjust the
