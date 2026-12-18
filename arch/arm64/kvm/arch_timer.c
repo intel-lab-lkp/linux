@@ -948,12 +948,6 @@ void kvm_timer_vcpu_put(struct kvm_vcpu *vcpu)
 
 	if (kvm_vcpu_is_blocking(vcpu))
 		kvm_timer_blocking(vcpu);
-
-	if (vgic_is_v5(vcpu->kvm)) {
-		set_timer_irq_phys_active(map.direct_vtimer, false);
-		if (map.direct_ptimer)
-			set_timer_irq_phys_active(map.direct_ptimer, false);
-	}
 }
 
 void kvm_timer_sync_nested(struct kvm_vcpu *vcpu)
@@ -1293,14 +1287,32 @@ static int timer_irq_set_vcpu_affinity(struct irq_data *d, void *vcpu)
 static int timer_irq_set_irqchip_state(struct irq_data *d,
 				       enum irqchip_irq_state which, bool val)
 {
-	bool passthrough = which != IRQCHIP_STATE_ACTIVE ||
-		!irqd_is_forwarded_to_vcpu(d) ||
-		(kvm_vgic_global_state.type == VGIC_V5 &&
-		 vgic_is_v3(kvm_get_running_vcpu()->kvm));
-
-	if (passthrough)
+	if (which != IRQCHIP_STATE_ACTIVE || !irqd_is_forwarded_to_vcpu(d))
 		return irq_chip_set_parent_state(d, which, val);
 
+	if (kvm_vgic_global_state.type == VGIC_V5 &&
+	    vgic_is_v3(kvm_get_running_vcpu()->kvm)) {
+		int ret;
+
+		/*
+		 * A GICv5 guest may have left the PPI disabled on
+		 * this CPU. Set its Active bit to val before setting
+		 * the enable bit (unmask) so the host can receive
+		 * timer interrupts for the GICv3 guest.
+		 */
+		ret = irq_chip_set_parent_state(d, which, val);
+		if (ret)
+			return ret;
+
+		irq_chip_unmask_parent(d);
+		return 0;
+	}
+
+	/*
+	 * Use the IRQ mask to emulate Active for the remaining
+	 * forwarded timers. This also suppresses host delivery for
+	 * timers using DVI on GICv5.
+	 */
 	if (val)
 		irq_chip_mask_parent(d);
 	else
