@@ -277,14 +277,8 @@ static void bnge_timer(struct timer_list *t)
 	    !test_bit(BNGE_STATE_OPEN, &bd->state))
 		return;
 
-	if (READ_ONCE(bd->link_info.phy_retry)) {
-		if (time_after(jiffies, READ_ONCE(bd->link_info.phy_retry_expires))) {
-			WRITE_ONCE(bd->link_info.phy_retry, false);
-			netdev_warn(bn->netdev, "failed to update PHY settings after maximum retries.\n");
-		} else {
-			bnge_queue_sp_work(bn, BNGE_UPDATE_PHY_SP_EVENT);
-		}
-	}
+	if (READ_ONCE(bd->link_info.phy_retry))
+		bnge_queue_sp_work(bn, BNGE_UPDATE_PHY_SP_EVENT);
 
 	if (BNGE_LINK_IS_UP(bd) && bn->stats_coal_ticks)
 		bnge_queue_sp_work(bn, BNGE_PERIODIC_STATS_SP_EVENT);
@@ -402,11 +396,16 @@ static void bnge_sp_task(struct work_struct *work)
 		bnge_accumulate_all_stats(bd);
 	}
 
-	if (test_and_clear_bit(BNGE_UPDATE_PHY_SP_EVENT, &bn->sp_event)) {
-		int rc;
-
-		rc = bnge_update_phy_setting(bn);
-		if (rc) {
+	if (test_and_clear_bit(BNGE_UPDATE_PHY_SP_EVENT, &bn->sp_event) &&
+	    READ_ONCE(bd->link_info.phy_retry)) {
+		/* End the retry here so the pending link events below can be
+		 * processed under the same netdev lock.
+		 */
+		if (time_after(jiffies, READ_ONCE(bd->link_info.phy_retry_expires))) {
+			WRITE_ONCE(bd->link_info.phy_retry, false);
+			netdev_warn(bn->netdev,
+				    "failed to update PHY settings after maximum retries\n");
+		} else if (bnge_update_phy_setting(bn)) {
 			netdev_warn(bn->netdev, "update PHY settings retry failed\n");
 		} else {
 			WRITE_ONCE(bd->link_info.phy_retry, false);
@@ -432,8 +431,16 @@ static void bnge_sp_task(struct work_struct *work)
 			netdev_err(bn->netdev, "SP task cannot update link (rc: %d)\n",
 				   rc);
 
-		if (speed_chng || cfg_chng)
-			bnge_init_ethtool_link_settings(bn);
+		if (speed_chng || cfg_chng) {
+			/* Keep the requested settings until the PHY retry
+			 * completes, then refresh them: put the event back.
+			 */
+			if (READ_ONCE(bd->link_info.phy_retry))
+				set_bit(BNGE_LINK_CFG_CHANGE_SP_EVENT,
+					&bn->sp_event);
+			else
+				bnge_init_ethtool_link_settings(bn);
+		}
 	}
 
 	if (test_and_clear_bit(BNGE_RX_NTP_FLTR_SP_EVENT, &bn->sp_event))
@@ -2716,7 +2723,7 @@ static int bnge_set_tpa(struct bnge_net *bn, bool set_tpa)
 	return 0;
 }
 
-static int bnge_init_chip(struct bnge_net *bn)
+static int bnge_apply_hw_settings(struct bnge_net *bn)
 {
 	struct bnge_vnic_info *vnic = &bn->vnic_info[BNGE_VNIC_DEFAULT];
 	struct bnge_dev *bd = bn->bd;
@@ -3160,72 +3167,38 @@ static void bnge_nq0_wq_to_napi(struct bnge_net *bn)
 	enable_irq(bnge_nq0_vector(bn));
 }
 
-static int bnge_open_core(struct bnge_net *bn)
+/* Take NQ0's IRQ and worker out of play while the open NQs are rebuilt.
+ * Undo with bnge_nq0_wq_to_napi() once NAPI is up, or with
+ * bnge_nq0_resume() if the bring-up fails.
+ */
+static void bnge_nq0_suspend(struct bnge_net *bn)
 {
-	struct bnge_nq_ring_info *nqr0 = &bn->bnq_array[0]->nq_ring;
-	struct bnge_dev *bd = bn->bd;
-	struct bnge_dev_mem dm = {};
-	unsigned int vector0;
-	int i, rc;
-
-	vector0 = bd->irq_tbl[nqr0->ring_struct.map_idx].vector;
-
-	netif_carrier_off(bn->netdev);
-
-	rc = bnge_hwrm_if_change(bd, true);
-	if (rc) {
-		netdev_err(bn->netdev, "bnge_hwrm_if_change err: %d\n", rc);
-		return rc;
-	}
-
-	bnge_get_ring_layout(bd, &dm.lay);
-	rc = bnge_dev_mem_build(bn, &dm);
-	if (rc) {
-		netdev_err(bn->netdev, "bnge_dev_mem_build err: %d\n", rc);
-		goto err_if_change;
-	}
-
-	disable_irq(vector0);
+	disable_irq(bnge_nq0_vector(bn));
 	cancel_work_sync(&bn->nq0_work);
 
-	/* Clear sp_event bits left by events seen while down. Nothing can set
-	 * them here: NQ0's IRQ is off, nq0_work is cancelled and the timer is
-	 * stopped. Link state is read again at the end of open.
+	/* Bring-up restarts stats polling and retries the PHY update. Keep
+	 * pending firmware link events for the service worker.
 	 */
-	WRITE_ONCE(bn->sp_event, 0);
+	clear_bit(BNGE_PERIODIC_STATS_SP_EVENT, &bn->sp_event);
+	clear_bit(BNGE_UPDATE_PHY_SP_EVENT, &bn->sp_event);
+}
 
-	/* NQ0 is quiet now, so it can take the CQs and stats of channel 0. */
-	bnge_dev_mem_publish(bn, &dm);
+/* Failed bring-up: hand NQ0 back to nq0_work. */
+static void bnge_nq0_resume(struct bnge_net *bn)
+{
+	/* Drop CQ notifications left by the failed bring-up; re-arms NQ0 */
+	bnge_nq0_poll(bn);
+	enable_irq(bnge_nq0_vector(bn));
+}
 
-	/* Direct recycling ties a page pool to the NAPI of its NQ. The rings
-	 * were built before they were published to the NQs, so it starts here.
-	 */
-	for (i = 0; i < bd->rx_nr_rings; i++)
-		bnge_enable_rx_page_pool(&bn->rx_ring[i]);
-
-	bn->tx_wake_thresh = max(bn->tx_ring_size / 2, BNGE_MIN_TX_DESC_CNT);
-	bnge_init_stats(bn);
-	bnge_init_vnics(bn);
-
-	bnge_init_napi(bn);
-	rc = bnge_request_irq(bn);
-	if (rc) {
-		netdev_err(bn->netdev, "bnge_request_irq err: %d\n", rc);
-		goto err_del_napi;
-	}
-
-	rc = bnge_init_chip(bn);
-	if (rc) {
-		netdev_err(bn->netdev, "bnge_init_chip err: %d\n", rc);
-		goto err_free_irq;
-	}
+static void bnge_enable_interface(struct bnge_net *bn)
+{
+	struct bnge_dev *bd = bn->bd;
 
 	bnge_enable_napi(bn);
 
-	rc = bnge_update_phy_setting(bn);
-	if (rc) {
-		netdev_warn(bn->netdev, "failed to update PHY settings (rc: %d)\n",
-			    rc);
+	if (bnge_update_phy_setting(bn)) {
+		netdev_warn(bn->netdev, "failed to update PHY settings\n");
 		WRITE_ONCE(bd->link_info.phy_retry_expires, jiffies + 5 * HZ);
 		WRITE_ONCE(bd->link_info.phy_retry, true);
 	} else {
@@ -3247,18 +3220,86 @@ static int bnge_open_core(struct bnge_net *bn)
 
 	bnge_hwrm_realloc_rss_ctx_vnic(bn);
 	bnge_cfg_usr_fltrs(bn);
+	/* The service worker may have left events pending while down. */
+	if (READ_ONCE(bn->sp_event))
+		__bnge_queue_sp_work(bn);
+}
 
+/* The part of the bring-up that needs the published memory: the NAPI contexts,
+ * the IRQs and the firmware rings, VNICs and filters. No layout memory is
+ * allocated here. What can still fail is the firmware, the IRQ requests, the
+ * real queue count and the small filter allocations. On failure the NAPI
+ * contexts and IRQs are released again, and the caller frees the memory.
+ */
+static int bnge_open_hw(struct bnge_net *bn)
+{
+	struct bnge_dev *bd = bn->bd;
+	int i, rc;
+
+	/* Direct recycling ties a page pool to the NAPI of its NQ. The rings
+	 * were built before they were published to the NQs, so it starts here.
+	 */
+	for (i = 0; i < bd->rx_nr_rings; i++)
+		bnge_enable_rx_page_pool(&bn->rx_ring[i]);
+
+	bn->tx_wake_thresh = max(bn->tx_ring_size / 2, BNGE_MIN_TX_DESC_CNT);
+	bnge_init_stats(bn);
+	bnge_init_vnics(bn);
+
+	bnge_init_napi(bn);
+	rc = bnge_request_irq(bn);
+	if (rc) {
+		netdev_err(bn->netdev, "bnge_request_irq err: %d\n", rc);
+		goto err_del_napi;
+	}
+
+	rc = bnge_apply_hw_settings(bn);
+	if (rc) {
+		netdev_err(bn->netdev, "bnge_apply_hw_settings err: %d\n", rc);
+		goto err_free_irq;
+	}
+
+	bnge_enable_interface(bn);
 	return 0;
 
 err_free_irq:
 	bnge_free_irq(bn);
 err_del_napi:
 	bnge_del_napi(bn);
+	return rc;
+}
+
+static int bnge_open_core(struct bnge_net *bn)
+{
+	struct bnge_dev *bd = bn->bd;
+	struct bnge_dev_mem dm = {};
+	int rc;
+
+	netif_carrier_off(bn->netdev);
+
+	rc = bnge_hwrm_if_change(bd, true);
+	if (rc) {
+		netdev_err(bn->netdev, "bnge_hwrm_if_change err: %d\n", rc);
+		return rc;
+	}
+
+	bnge_get_ring_layout(bd, &dm.lay);
+	rc = bnge_dev_mem_build(bn, &dm);
+	if (rc) {
+		netdev_err(bn->netdev, "bnge_dev_mem_build err: %d\n", rc);
+		goto err_if_change;
+	}
+
+	bnge_nq0_suspend(bn);
+	bnge_dev_mem_publish(bn, &dm);
+
+	rc = bnge_open_hw(bn);
+	if (!rc)
+		return 0;
+
 	bnge_dev_mem_unpublish(bn, &dm);
 	bnge_dev_mem_free(bn, &dm);
-	/* Drop CQ notifications left by the failed bring-up; re-arms NQ0 */
-	bnge_nq0_poll(bn);
-	enable_irq(vector0);
+	bnge_nq0_resume(bn);
 err_if_change:
 	bnge_hwrm_if_change(bd, false);
 	return rc;

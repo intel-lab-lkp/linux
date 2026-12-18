@@ -131,7 +131,8 @@ static int bnge_alloc_and_setup_vnic(struct bnge_net *bn,
 	}
 
 	/* If bnge_setup_vnic() fails, the VNIC allocated above is not freed
-	 * here; the caller (bnge_init_chip) unwinds via its err_out path.
+	 * here; the caller (bnge_apply_hw_settings) unwinds via its err_out
+	 * path.
 	 */
 	return bnge_setup_vnic(bn, vnic);
 }
