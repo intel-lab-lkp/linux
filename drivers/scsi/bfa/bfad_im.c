@@ -1200,7 +1200,8 @@ bfad_im_itnim_work_handler(struct work_struct *work)
 /*
  * Scsi_Host template entry, queue a SCSI command to the BFAD.
  */
-static enum scsi_qc_status bfad_im_queuecommand_lck(struct scsi_cmnd *cmnd)
+static enum scsi_qc_status bfad_im_queuecommand(struct Scsi_Host *h,
+						struct scsi_cmnd *cmnd)
 {
 	void (*done)(struct scsi_cmnd *) = scsi_done;
 	struct bfad_im_port_s *im_port =
@@ -1273,8 +1274,6 @@ out_fail_cmd:
 
 	return 0;
 }
-
-static DEF_SCSI_QCMD(bfad_im_queuecommand)
 
 void
 bfad_rport_online_wait(struct bfad_s *bfad)
