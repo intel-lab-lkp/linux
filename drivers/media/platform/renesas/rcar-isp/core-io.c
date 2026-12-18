@@ -503,20 +503,19 @@ struct risp_conf_dma_write_desc {
 	unsigned int count;
 };
 
-static int risp_conf_dma_prepare(void *priv, u32 offset, u32 value)
+static void risp_conf_dma_prepare(void *priv, u32 offset, u32 value)
 {
 	struct risp_conf_dma_write_desc *desc = priv;
 
-	/* Bounds check, the pairs follow the header in the buffer. */
-	if (desc->count >= RISP_IO_PARAMS_MAX_PAIRS)
-		return -ENOMEM;
+	/*
+	 * Bounds check, the pairs follow the header in the buffer. Pairs that
+	 * do not fit are counted but not stored, the caller checks the count.
+	 */
+	if (desc->count++ >= RISP_IO_PARAMS_MAX_PAIRS)
+		return;
 
 	(*desc->buf++) = desc->base | offset;
 	(*desc->buf++) = value;
-
-	desc->count++;
-
-	return 0;
 }
 
 static int risp_io_params_buffer_prepare(struct vb2_buffer *vb)
@@ -540,6 +539,10 @@ static int risp_io_params_buffer_prepare(struct vb2_buffer *vb)
 			   risp_conf_dma_prepare, &desc);
 	if (ret)
 		return ret;
+
+	/* The writer can not fail, check that all pairs fit in the buffer. */
+	if (desc.count > RISP_IO_PARAMS_MAX_PAIRS)
+		return -ENOMEM;
 
 	/* Fill params header. */
 	cpu_addr[0] = desc.count;
