@@ -1664,6 +1664,7 @@ static int pci_save_pcie_state(struct pci_dev *dev)
 {
 	int i = 0;
 	struct pci_cap_saved_state *save_state;
+	unsigned long flags;
 	u16 *cap;
 
 	if (!pci_is_pcie(dev))
@@ -1680,7 +1681,9 @@ static int pci_save_pcie_state(struct pci_dev *dev)
 	pcie_capability_read_word(dev, PCI_EXP_LNKCTL, &cap[i++]);
 	pcie_capability_read_word(dev, PCI_EXP_SLTCTL, &cap[i++]);
 	pcie_capability_read_word(dev, PCI_EXP_RTCTL,  &cap[i++]);
+	spin_lock_irqsave(&dev->pcie_cap_lock, flags);
 	pcie_capability_read_word(dev, PCI_EXP_DEVCTL2, &cap[i++]);
+	spin_unlock_irqrestore(&dev->pcie_cap_lock, flags);
 	pcie_capability_read_word(dev, PCI_EXP_LNKCTL2, &cap[i++]);
 	pcie_capability_read_word(dev, PCI_EXP_SLTCTL2, &cap[i++]);
 
@@ -1694,6 +1697,7 @@ static void pci_restore_pcie_state(struct pci_dev *dev)
 {
 	int i = 0;
 	struct pci_cap_saved_state *save_state;
+	unsigned long flags;
 	u16 *cap;
 
 	/*
@@ -1719,7 +1723,9 @@ static void pci_restore_pcie_state(struct pci_dev *dev)
 	pcie_capability_write_word(dev, PCI_EXP_LNKCTL, cap[i++]);
 	pcie_capability_write_word(dev, PCI_EXP_SLTCTL, cap[i++]);
 	pcie_capability_write_word(dev, PCI_EXP_RTCTL, cap[i++]);
+	spin_lock_irqsave(&dev->pcie_cap_lock, flags);
 	pcie_capability_write_word(dev, PCI_EXP_DEVCTL2, cap[i++]);
+	spin_unlock_irqrestore(&dev->pcie_cap_lock, flags);
 	pcie_capability_write_word(dev, PCI_EXP_LNKCTL2, cap[i++]);
 	pcie_capability_write_word(dev, PCI_EXP_SLTCTL2, cap[i++]);
 }
@@ -1740,6 +1746,40 @@ static void pcie_update_saved_devctl(struct pci_dev *dev, u16 clear, u16 set)
 
 	devctl = (u16 *)&save_state->cap.data[0];
 	*devctl = (*devctl & ~clear) | set;
+}
+
+/*
+ * Clear bits in PCI_EXP_DEVCTL2 in both hardware and the saved PCIe
+ * capability state under dev->pcie_cap_lock, serializing against
+ * pci_save_pcie_state(), pci_restore_pcie_state(), and concurrent RMW
+ * writers.  Device Control 2 is the fifth register saved by
+ * pci_save_pcie_state().
+ *
+ * Returns true if any bit in @clear was set in hardware and cleared.
+ */
+bool pcie_clear_devctl2_and_saved(struct pci_dev *dev, u16 clear)
+{
+	struct pci_cap_saved_state *save_state;
+	unsigned long flags;
+	bool cleared = false;
+	u16 ctl2;
+
+	save_state = pci_find_saved_cap(dev, PCI_CAP_ID_EXP);
+
+	spin_lock_irqsave(&dev->pcie_cap_lock, flags);
+	if (save_state && save_state->cap.size >= 5 * sizeof(u16)) {
+		u16 *cap = (u16 *)&save_state->cap.data[0];
+
+		cap[4] &= ~clear;
+	}
+	if (!pcie_capability_read_word(dev, PCI_EXP_DEVCTL2, &ctl2) &&
+	    !PCI_POSSIBLE_ERROR(ctl2) && (ctl2 & clear)) {
+		pcie_capability_write_word(dev, PCI_EXP_DEVCTL2, ctl2 & ~clear);
+		cleared = true;
+	}
+	spin_unlock_irqrestore(&dev->pcie_cap_lock, flags);
+
+	return cleared;
 }
 
 static int pci_save_pcix_state(struct pci_dev *dev)

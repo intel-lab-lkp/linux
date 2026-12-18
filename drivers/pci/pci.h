@@ -270,6 +270,7 @@ int pci_add_ext_cap_save_buffer(struct pci_dev *dev,
 struct pci_cap_saved_state *pci_find_saved_cap(struct pci_dev *dev, char cap);
 struct pci_cap_saved_state *pci_find_saved_ext_cap(struct pci_dev *dev,
 						   u16 cap);
+bool pcie_clear_devctl2_and_saved(struct pci_dev *dev, u16 clear);
 
 /*
  * Tag size for PCIe Requesters from "pci=pcie_tag_bits=": 8 or 10.
