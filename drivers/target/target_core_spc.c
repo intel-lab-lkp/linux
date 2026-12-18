@@ -2481,6 +2481,15 @@ spc_parse_cdb(struct se_cmd *cmd, unsigned int *size)
 		break;
 	case EXTENDED_COPY:
 		*size = get_unaligned_be32(&cdb[10]);
+		/*
+		 * The parameter list must come in a data-out buffer, otherwise
+		 * the write protection check in transport_lookup_cmd_lun() did
+		 * not apply to the command. The XCOPY worker parses
+		 * cmd->data_length bytes, so check that as well as the CDB.
+		 */
+		if ((*size || cmd->data_length) &&
+		    cmd->data_direction != DMA_TO_DEVICE)
+			return TCM_INVALID_FIELD_IN_COMMAND_IU;
 		cmd->execute_cmd = target_do_xcopy;
 		break;
 	case RECEIVE_COPY_RESULTS:
