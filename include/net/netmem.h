@@ -97,10 +97,15 @@ enum net_iov_type {
  * @owner:	the net_iov_area this net_iov belongs to, if any.
  * @type:	the type of the memory.  Different types of net_iovs are
  *		supported.
+ * @mp_hand_off: the memory provider takes the net_iov back at its last
+ *		put, see netmem_mp_hand_off().
+ * @mp_state:	state of the memory provider.
  */
 struct net_iov {
 	struct netmem_desc desc;
 	enum net_iov_type type;
+	u8 mp_hand_off;
+	u8 mp_state;
 	struct net_iov_area *owner;
 };
 
@@ -128,6 +133,8 @@ static inline void net_iov_init(struct net_iov *niov,
 {
 	niov->owner = owner;
 	niov->type = type;
+	niov->mp_hand_off = 0;
+	niov->mp_state = 0;
 }
 
 /* netmem */
@@ -188,6 +195,15 @@ static inline struct net_iov *netmem_to_net_iov(netmem_ref netmem)
 
 	DEBUG_NET_WARN_ON_ONCE(true);
 	return NULL;
+}
+
+/* A provider takes the netmem back at its last put, see
+ * &memory_provider_ops.hand_off. Never true for pages.
+ */
+static inline bool netmem_mp_hand_off(netmem_ref netmem)
+{
+	return netmem_is_net_iov(netmem) &&
+	       netmem_to_net_iov(netmem)->mp_hand_off;
 }
 
 static inline netmem_ref net_iov_to_netmem(struct net_iov *niov)
