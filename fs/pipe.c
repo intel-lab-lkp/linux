@@ -347,7 +347,7 @@ static unsigned int __pipe_reserve(struct pipe_inode_info *pipe, unsigned int nr
  * take. We leave a slot for each task that sleeps for space, up to half of
  * them.
  */
-static unsigned int pipe_fill_slots(const struct pipe_inode_info *pipe)
+unsigned int pipe_fill_slots(const struct pipe_inode_info *pipe)
 {
 	unsigned int free = pipe_free_slots(pipe);
 	unsigned int sleepers = pipe->space_waiters;
