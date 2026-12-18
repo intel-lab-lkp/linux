@@ -18,25 +18,22 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/falloc.h>
-#include <pthread.h>
 #include <stdint.h>
 #include <string.h>
 #include <unistd.h>
 #include <sys/mman.h>
-#include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
-#include <sys/uio.h>
 #include <linux/fuse.h>
 
 #include "../../kselftest_harness.h"
+#include "fuse_raw_server.h"
 
-#define FUSE_ROOT_ID	1
 #define FILE_INO	2	/* "file", the file being extended */
 #define SRC_INO		3	/* "src", copy_file_range() source */
-#define MAX_WRITE	(128 * 1024)
 #define BACKING_SIZE	(4 * 1024 * 1024)
 #define POLLUTE		0xee
+#define MNT		"/tmp/mnt"
 
 /* Called directly: the libc wrapper needs off64_t and a recent enough glibc. */
 static ssize_t sys_copy_file_range(int fd_in, int64_t *off_in, int fd_out,
@@ -53,244 +50,176 @@ struct backing_file {
 	uint64_t size;
 };
 
-/* Server-side state, shared with the responder thread. */
+/* Server-side state, shared with the handlers. */
 struct server {
-	int fd;
 	unsigned int copy_ops;			/* FUSE_COPY_FILE_RANGE* seen */
 	struct backing_file file[2];		/* FILE_INO, SRC_INO */
 };
 
-static struct backing_file *lookup_file(struct server *s, uint64_t nodeid)
+static struct server *server_of(struct fuse_raw_req *req)
 {
-	return &s->file[nodeid == SRC_INO];
+	return req->srv->priv;
 }
 
-static void reply(int fd, uint64_t unique, int error, void *data, size_t len)
+static struct backing_file *lookup_file(struct fuse_raw_req *req,
+					uint64_t nodeid)
 {
-	struct fuse_out_header oh = {
-		.len = sizeof(oh) + (data ? len : 0),
-		.error = error,
-		.unique = unique,
-	};
-	struct iovec iov[2] = { { &oh, sizeof(oh) }, { data, len } };
-
-	/* Errors here are teardown races (device closed on unmount); ignore. */
-	if (writev(fd, iov, data ? 2 : 1) < 0)
-		return;
+	return &server_of(req)->file[nodeid == SRC_INO];
 }
 
-static void fill_attr(struct fuse_attr *a, uint64_t ino, uint32_t mode,
-		      uint64_t size)
+static void do_getattr(struct fuse_raw_req *req)
 {
-	memset(a, 0, sizeof(*a));
-	a->ino = ino;
-	a->mode = mode;
-	a->nlink = 1;
-	a->size = size;
-	a->blksize = sysconf(_SC_PAGESIZE);
+	uint64_t nodeid = req->ih->nodeid;
+
+	if (nodeid == FUSE_ROOT_ID)
+		fuse_raw_reply_attr(req, nodeid, S_IFDIR | 0755, 0);
+	else
+		fuse_raw_reply_attr(req, nodeid, S_IFREG | 0644,
+				    lookup_file(req, nodeid)->size);
 }
 
-static void *server_thread(void *arg)
+static void do_lookup(struct fuse_raw_req *req)
 {
-	struct server *s = arg;
-	static char buf[MAX_WRITE + 4096];
+	/* Every name exists; "src" is the second file. */
+	uint64_t nodeid = strcmp(req->in, "src") ? FILE_INO : SRC_INO;
 
-	for (;;) {
-		ssize_t n = read(s->fd, buf, sizeof(buf));
-		struct fuse_in_header *ih = (void *)buf;
+	fuse_raw_reply_entry(req, nodeid, S_IFREG | 0644,
+			     lookup_file(req, nodeid)->size);
+}
 
-		if (n < 0) {
-			if (errno == EINTR || errno == EAGAIN)
-				continue;
-			return NULL;	/* device closed on unmount */
-		}
-		if (n < (ssize_t)sizeof(*ih))
-			continue;
+static void do_open(struct fuse_raw_req *req)
+{
+	/* Keep the cache across the write, but not direct I/O. */
+	fuse_raw_reply_open(req, FOPEN_KEEP_CACHE);
+}
 
-		switch (ih->opcode) {
-		case FUSE_INIT: {
-			struct fuse_init_in *in = (void *)(ih + 1);
-			struct fuse_init_out out = {0};
+static void do_read(struct fuse_raw_req *req)
+{
+	const struct fuse_read_in *in = req->in;
+	struct backing_file *f = lookup_file(req, req->ih->nodeid);
+	uint64_t off = in->offset;
+	uint32_t size = in->size;
 
-			/* No FUSE_WRITEBACK_CACHE: the exposed configuration. */
-			out.major = FUSE_KERNEL_VERSION;
-			out.minor = FUSE_KERNEL_MINOR_VERSION;
-			out.max_readahead = in->max_readahead;
-			out.max_write = MAX_WRITE;
-			out.max_background = 16;
-			out.congestion_threshold = 12;
-			out.flags = FUSE_MAX_PAGES;
-			out.max_pages = MAX_WRITE / sysconf(_SC_PAGESIZE);
-			reply(s->fd, ih->unique, 0, &out, sizeof(out));
-			break;
-		}
-		case FUSE_GETATTR: {
-			struct fuse_attr_out out = {0};
-			int root = ih->nodeid == FUSE_ROOT_ID;
+	if (off >= BACKING_SIZE)
+		size = 0;
+	else if (off + size > BACKING_SIZE)
+		size = BACKING_SIZE - off;
+	fuse_raw_reply(req, f->data + off, size);
+}
 
-			out.attr_valid = 3600;
-			fill_attr(&out.attr, ih->nodeid,
-				  root ? (S_IFDIR | 0755) : (S_IFREG | 0644),
-				  root ? 0 : lookup_file(s, ih->nodeid)->size);
-			reply(s->fd, ih->unique, 0, &out, sizeof(out));
-			break;
-		}
-		case FUSE_LOOKUP: {
-			const char *name = (const char *)(ih + 1);
-			struct fuse_entry_out out = {0};
-			uint64_t nodeid;
+static void do_write(struct fuse_raw_req *req)
+{
+	const struct fuse_write_in *in = req->in;
+	struct backing_file *f = lookup_file(req, req->ih->nodeid);
+	struct fuse_write_out out = {0};
+	uint64_t off = in->offset;
+	uint32_t size = in->size;
 
-			/* Every name exists; "src" is the second file. */
-			nodeid = strcmp(name, "src") ? FILE_INO : SRC_INO;
-			out.nodeid = nodeid;
-			out.attr_valid = 3600;
-			out.entry_valid = 3600;
-			fill_attr(&out.attr, nodeid, S_IFREG | 0644,
-				  lookup_file(s, nodeid)->size);
-			reply(s->fd, ih->unique, 0, &out, sizeof(out));
-			break;
-		}
-		case FUSE_OPEN:
-		case FUSE_OPENDIR: {
-			struct fuse_open_out out = {0};
+	if (off < BACKING_SIZE) {
+		uint32_t c = size;
 
-			/* Keep the cache across the write, but not direct I/O. */
-			out.open_flags = FOPEN_KEEP_CACHE;
-			reply(s->fd, ih->unique, 0, &out, sizeof(out));
-			break;
-		}
-		case FUSE_READ: {
-			struct fuse_read_in *in = (void *)(ih + 1);
-			struct backing_file *f = lookup_file(s, ih->nodeid);
-			uint64_t off = in->offset;
-			uint32_t size = in->size;
+		if (off + c > BACKING_SIZE)
+			c = BACKING_SIZE - off;
+		memcpy(f->data + off, in + 1, c);
+		if (off + c > f->size)
+			f->size = off + c;
+	}
+	out.size = size;
+	fuse_raw_reply(req, &out, sizeof(out));
+}
 
-			if (off >= BACKING_SIZE)
-				size = 0;
-			else if (off + size > BACKING_SIZE)
-				size = BACKING_SIZE - off;
-			reply(s->fd, ih->unique, 0, f->data + off, size);
-			break;
-		}
-		case FUSE_WRITE: {
-			struct fuse_write_in *in = (void *)(ih + 1);
-			struct backing_file *f = lookup_file(s, ih->nodeid);
-			struct fuse_write_out out = {0};
-			uint64_t off = in->offset;
-			uint32_t size = in->size;
+static void do_setattr(struct fuse_raw_req *req)
+{
+	const struct fuse_setattr_in *in = req->in;
+	struct backing_file *f = lookup_file(req, req->ih->nodeid);
 
-			if (off < BACKING_SIZE) {
-				uint32_t c = size;
+	if ((in->valid & FATTR_SIZE) && in->size <= BACKING_SIZE) {
+		if (in->size > f->size)
+			memset(f->data + f->size, 0, in->size - f->size);
+		f->size = in->size;
+	}
+	fuse_raw_reply_attr(req, req->ih->nodeid, S_IFREG | 0644, f->size);
+}
 
-				if (off + c > BACKING_SIZE)
-					c = BACKING_SIZE - off;
-				memcpy(f->data + off, in + 1, c);
-				if (off + c > f->size)
-					f->size = off + c;
-			}
-			out.size = size;
-			reply(s->fd, ih->unique, 0, &out, sizeof(out));
-			break;
-		}
-		case FUSE_SETATTR: {
-			struct fuse_setattr_in *in = (void *)(ih + 1);
-			struct backing_file *f = lookup_file(s, ih->nodeid);
-			struct fuse_attr_out out = {0};
+static void do_fallocate(struct fuse_raw_req *req)
+{
+	const struct fuse_fallocate_in *in = req->in;
+	struct backing_file *f = lookup_file(req, req->ih->nodeid);
+	uint64_t end = in->offset + in->length;
 
-			if ((in->valid & FATTR_SIZE) && in->size <= BACKING_SIZE) {
-				if (in->size > f->size)
-					memset(f->data + f->size, 0,
-					       in->size - f->size);
-				f->size = in->size;
-			}
-			out.attr_valid = 3600;
-			fill_attr(&out.attr, ih->nodeid, S_IFREG | 0644, f->size);
-			reply(s->fd, ih->unique, 0, &out, sizeof(out));
-			break;
-		}
-		case FUSE_FALLOCATE: {
-			struct fuse_fallocate_in *in = (void *)(ih + 1);
-			struct backing_file *f = lookup_file(s, ih->nodeid);
-			uint64_t end = in->offset + in->length;
+	/* Only plain (size-extending) fallocate is used here. */
+	if (!(in->mode & FALLOC_FL_KEEP_SIZE) &&
+	    end <= BACKING_SIZE && end > f->size) {
+		memset(f->data + f->size, 0, end - f->size);
+		f->size = end;
+	}
+	fuse_raw_reply_ok(req);
+}
 
-			/* Only plain (size-extending) fallocate is used here. */
-			if (!(in->mode & FALLOC_FL_KEEP_SIZE) &&
-			    end <= BACKING_SIZE && end > f->size) {
-				memset(f->data + f->size, 0, end - f->size);
-				f->size = end;
-			}
-			reply(s->fd, ih->unique, 0, NULL, 0);
-			break;
-		}
-		case FUSE_COPY_FILE_RANGE:
-		case FUSE_COPY_FILE_RANGE_64: {
-			struct fuse_copy_file_range_in *in = (void *)(ih + 1);
-			struct backing_file *src = lookup_file(s, ih->nodeid);
-			struct backing_file *dst;
-			struct fuse_copy_file_range_out out64 = {0};
-			struct fuse_write_out out = {0};
-			uint64_t off_in = in->off_in;
-			uint64_t off_out = in->off_out;
-			uint64_t len = in->len;
+/* FUSE_COPY_FILE_RANGE and FUSE_COPY_FILE_RANGE_64 */
+static void do_copy_file_range(struct fuse_raw_req *req)
+{
+	const struct fuse_copy_file_range_in *in = req->in;
+	struct backing_file *src = lookup_file(req, req->ih->nodeid);
+	struct backing_file *dst = lookup_file(req, in->nodeid_out);
+	struct fuse_copy_file_range_out out64 = {0};
+	struct fuse_write_out out = {0};
+	uint64_t off_in = in->off_in;
+	uint64_t off_out = in->off_out;
+	uint64_t len = in->len;
 
-			dst = lookup_file(s, in->nodeid_out);
-			s->copy_ops++;
-			if (off_in >= BACKING_SIZE || off_out >= BACKING_SIZE) {
-				len = 0;
-			} else {
-				if (off_in + len > BACKING_SIZE)
-					len = BACKING_SIZE - off_in;
-				if (off_out + len > BACKING_SIZE)
-					len = BACKING_SIZE - off_out;
-				/* The hole left behind stays zero. */
-				memmove(dst->data + off_out, src->data + off_in,
-					len);
-				if (off_out + len > dst->size)
-					dst->size = off_out + len;
-			}
-			if (ih->opcode == FUSE_COPY_FILE_RANGE) {
-				out.size = len;
-				reply(s->fd, ih->unique, 0, &out, sizeof(out));
-			} else {
-				out64.bytes_copied = len;
-				reply(s->fd, ih->unique, 0, &out64,
-				      sizeof(out64));
-			}
-			break;
-		}
-		case FUSE_FLUSH:
-		case FUSE_RELEASE:
-		case FUSE_RELEASEDIR:
-		case FUSE_FSYNC:
-		case FUSE_ACCESS:
-			reply(s->fd, ih->unique, 0, NULL, 0);
-			break;
-		case FUSE_FORGET:
-			break;
-		default:
-			reply(s->fd, ih->unique, -ENOSYS, NULL, 0);
-			break;
-		}
+	server_of(req)->copy_ops++;
+	if (off_in >= BACKING_SIZE || off_out >= BACKING_SIZE) {
+		len = 0;
+	} else {
+		if (off_in + len > BACKING_SIZE)
+			len = BACKING_SIZE - off_in;
+		if (off_out + len > BACKING_SIZE)
+			len = BACKING_SIZE - off_out;
+		/* The hole left behind stays zero. */
+		memmove(dst->data + off_out, src->data + off_in, len);
+		if (off_out + len > dst->size)
+			dst->size = off_out + len;
+	}
+	if (req->ih->opcode == FUSE_COPY_FILE_RANGE) {
+		out.size = len;
+		fuse_raw_reply(req, &out, sizeof(out));
+	} else {
+		out64.bytes_copied = len;
+		fuse_raw_reply(req, &out64, sizeof(out64));
 	}
 }
 
+static const fuse_raw_handler ops[FUSE_RAW_NR_OPCODES] = {
+	[FUSE_LOOKUP]			= do_lookup,
+	[FUSE_GETATTR]			= do_getattr,
+	[FUSE_SETATTR]			= do_setattr,
+	[FUSE_OPEN]			= do_open,
+	[FUSE_READ]			= do_read,
+	[FUSE_WRITE]			= do_write,
+	[FUSE_RELEASE]			= fuse_raw_reply_ok,
+	[FUSE_FSYNC]			= fuse_raw_reply_ok,
+	[FUSE_FLUSH]			= fuse_raw_reply_ok,
+	[FUSE_OPENDIR]			= do_open,
+	[FUSE_RELEASEDIR]		= fuse_raw_reply_ok,
+	[FUSE_ACCESS]			= fuse_raw_reply_ok,
+	[FUSE_FALLOCATE]		= do_fallocate,
+	[FUSE_COPY_FILE_RANGE]		= do_copy_file_range,
+	[FUSE_COPY_FILE_RANGE_64]	= do_copy_file_range,
+};
+
 FIXTURE(fuse)
 {
-	struct server *srv;
-	pthread_t thread;
-	char dir[64];
+	struct fuse_raw_server srv;
+	struct server *s;
 	long page;		/* runtime page size */
 	off_t eof;		/* mid-page EOF, page-relative */
 	int fd;			/* open test file */
 	char *map;		/* mmap of the EOF page */
-	int mounted;
 };
 
 FIXTURE_SETUP(fuse)
 {
-	char opts[128];
-	pthread_t t;
-
 	if (geteuid() != 0)
 		SKIP(return, "need root to mount fuse");
 
@@ -298,24 +227,17 @@ FIXTURE_SETUP(fuse)
 	self->fd = -1;
 	self->map = MAP_FAILED;
 
-	self->srv = mmap(NULL, sizeof(*self->srv), PROT_READ | PROT_WRITE,
-			 MAP_SHARED | MAP_ANONYMOUS, -1, 0);
-	ASSERT_NE(MAP_FAILED, self->srv);
+	self->s = mmap(NULL, sizeof(*self->s), PROT_READ | PROT_WRITE,
+		       MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	ASSERT_NE(MAP_FAILED, self->s);
 
-	self->srv->fd = open("/dev/fuse", O_RDWR);
-	ASSERT_GE(self->srv->fd, 0);
-
-	strcpy(self->dir, "/tmp/fuse_weof_XXXXXX");
-	ASSERT_NE(NULL, mkdtemp(self->dir));
-
-	snprintf(opts, sizeof(opts),
-		 "fd=%d,rootmode=40000,user_id=0,group_id=0",
-		 self->srv->fd);
-	ASSERT_EQ(0, mount("fuse", self->dir, "fuse", 0, opts));
-	self->mounted = 1;
-
-	ASSERT_EQ(0, pthread_create(&t, NULL, server_thread, self->srv));
-	self->thread = t;
+	self->srv.ops = ops;
+	self->srv.priv = self->s;
+	/* No FUSE_WRITEBACK_CACHE: the exposed configuration. */
+	self->srv.init_flags = FUSE_MAX_PAGES;
+	ASSERT_EQ(0, fuse_raw_unshare());
+	ASSERT_EQ(0, fuse_raw_open(&self->srv));
+	ASSERT_EQ(0, fuse_raw_mount(&self->srv, MNT, NULL));
 }
 
 FIXTURE_TEARDOWN(fuse)
@@ -324,15 +246,8 @@ FIXTURE_TEARDOWN(fuse)
 		munmap(self->map, self->page);
 	if (self->fd >= 0)
 		close(self->fd);
-	if (self->mounted)
-		umount2(self->dir, MNT_DETACH);
-	if (self->srv && self->srv != MAP_FAILED) {
-		if (self->srv->fd > 0)
-			close(self->srv->fd);
-		munmap(self->srv, sizeof(*self->srv));
-	}
-	if (self->dir[0])
-		rmdir(self->dir);
+	fuse_raw_umount(&self->srv);
+	munmap(self->s, sizeof(*self->s));
 }
 
 /*
@@ -347,7 +262,7 @@ static void pollute_eof_tail(struct __test_metadata *_metadata,
 	char path[128];
 	char *buf;
 
-	snprintf(path, sizeof(path), "%s/file", self->dir);
+	snprintf(path, sizeof(path), "%s/file", MNT);
 	self->fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0644);
 	ASSERT_GE(self->fd, 0);
 	self->eof = eof;
@@ -423,7 +338,7 @@ TEST_F(fuse, copy_file_range_extend)
 	pollute_eof_tail(_metadata, self);
 	off_out = 5 * self->page;
 
-	snprintf(path, sizeof(path), "%s/src", self->dir);
+	snprintf(path, sizeof(path), "%s/src", MNT);
 	src = open(path, O_RDWR | O_CREAT | O_TRUNC, 0644);
 	ASSERT_GE(src, 0);
 
@@ -439,7 +354,7 @@ TEST_F(fuse, copy_file_range_extend)
 	close(src);
 
 	/* A splice fallback would extend via the write path instead. */
-	ASSERT_NE(0u, self->srv->copy_ops);
+	ASSERT_NE(0u, self->s->copy_ops);
 
 	assert_tail_zeroed(_metadata, self);
 }
