@@ -379,12 +379,16 @@ static noinline int splice_confirm_tail(struct pipe_inode_info *pipe,
 
 /*
  * Take @bytes out of the claimed buffers at the tail of @pipe, which is locked.
- * The last one keeps what @bytes doesn't take of it. Returns whether the
- * writers have to be told about the space that this made.
+ * The last one keeps what @bytes doesn't take of it. Releasing a buffer takes
+ * longer than looking at one. So we drop the pipe lock after every
+ * PIPE_HOLD_RELEASE buffers and tell the writers about the space. The claim
+ * keeps the rest in the meantime. Returns whether the writers still have to be
+ * told about space that was made since then.
  */
-static bool __pipe_consume_claimed(struct pipe_inode_info *pipe, size_t bytes)
+static __always_inline bool
+__pipe_consume_claimed(struct pipe_inode_info *pipe, size_t bytes)
 {
-	unsigned int tail = pipe->tail;
+	unsigned int tail = pipe->tail, released = 0;
 	bool made_space = false;
 
 	while (bytes) {
@@ -400,10 +404,34 @@ static bool __pipe_consume_claimed(struct pipe_inode_info *pipe, size_t bytes)
 		pipe_buf_release(pipe, buf);
 		pipe->tail = ++tail;
 		/* The private pipe of a task isn't locked and has no writers. */
-		if (!pipe_is_private(pipe))
-			made_space = true;
+		if (pipe_is_private(pipe))
+			continue;
+		made_space = true;
+		if (++released == PIPE_HOLD_RELEASE && bytes) {
+			pipe_unlock(pipe);
+			wakeup_pipe_writers(pipe);
+			pipe_lock(pipe);
+			released = 0;
+			made_space = false;
+		}
 	}
 	return made_space;
+}
+
+/*
+ * Returns the end of what one lock hold feeds. That's PIPE_HOLD_RELEASE buffers
+ * from @tail, up to where the splice ends. The private pipe of a task isn't
+ * locked and is fed in one go.
+ */
+static inline unsigned int splice_feed_end(const struct pipe_inode_info *pipe,
+					   const struct splice_desc *sd,
+					   unsigned int tail)
+{
+	unsigned int nr = pipe_occupancy(sd->end, tail);
+
+	if (!pipe_is_private(pipe))
+		nr = min(nr, PIPE_HOLD_RELEASE);
+	return tail + nr;
 }
 
 /**
@@ -429,8 +457,8 @@ static bool __pipe_consume_claimed(struct pipe_inode_info *pipe, size_t bytes)
 static int splice_from_pipe_feed(struct pipe_inode_info *pipe, struct splice_desc *sd,
 			  splice_actor *actor)
 {
-	unsigned int head = sd->end;
 	unsigned int tail = pipe->tail;
+	unsigned int head = splice_feed_end(pipe, sd, tail);
 	int ret;
 
 	while (!pipe_empty(head, tail)) {
@@ -473,6 +501,15 @@ static int splice_from_pipe_feed(struct pipe_inode_info *pipe, struct splice_des
 
 		if (!sd->total_len)
 			return 0;
+	}
+
+	/*
+	 * The splice takes more than one lock hold feeds. Let other tasks at
+	 * the pipe before splice_from_pipe_next() looks at it again.
+	 */
+	if (unlikely(!pipe_empty(sd->end, head))) {
+		splice_unlock(pipe, sd);
+		pipe_lock(pipe);
 	}
 
 	return 1;
@@ -2139,6 +2176,11 @@ static int splice_pipe_to_pipe(struct pipe_inode_info *ipipe,
 	int ret = 0;
 	bool input_wakeup = false;
 
+	/*
+	 * Both pipes stay locked for all of it so we only move this much per
+	 * call.
+	 */
+	len = min_t(size_t, len, PIPE_HOLD_BUFS * PAGE_SIZE);
 
 retry:
 	ret = splice_lock_pipes(ipipe, opipe, flags);
@@ -2252,6 +2294,11 @@ static ssize_t link_pipe(struct pipe_inode_info *ipipe,
 	unsigned int i_tail, o_tail;
 	ssize_t ret = 0;
 
+	/*
+	 * Both pipes stay locked for all of it so we only move this much per
+	 * call.
+	 */
+	len = min_t(size_t, len, PIPE_HOLD_BUFS * PAGE_SIZE);
 retry:
 	ret = splice_lock_pipes(ipipe, opipe, flags);
 	if (ret)

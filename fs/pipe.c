@@ -2565,6 +2565,11 @@ static int pipe_shrink_wait(struct pipe_inode_info *pipe, unsigned int arg,
 		 */
 		claimed = pipe->claimed == PIPE_CLAIM_HANDOFF ? 0 : pipe->claimed;
 		/*
+		 * A claim still counts the buffers that its consumer has taken
+		 * out in the meantime.
+		 */
+		claimed = min(claimed, usage);
+		/*
 		 * There is nothing to wait for if the ring is big enough as it
 		 * is or still too small without the claimed buffers.
 		 */
