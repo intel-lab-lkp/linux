@@ -50,6 +50,9 @@
  */
 #define PIPE_MIN_DEF_BUFFERS 2
 
+/* The pages of a write(). */
+#define PIPE_PAGE_GFP		(GFP_HIGHUSER | __GFP_ACCOUNT)
+
 /*
  * The max size that a non-root user is allowed to grow the pipe. Can
  * be set by root in /proc/sys/fs/pipe-max-size
@@ -234,7 +237,7 @@ static void anon_pipe_prefill_and_lock(struct pipe_inode_info *pipe, size_t len)
 	}
 
 	while (n < need) {
-		struct page *page = alloc_page(GFP_HIGHUSER | __GFP_ACCOUNT);
+		struct page *page = alloc_page(PIPE_PAGE_GFP);
 
 		if (!page)
 			break;
@@ -286,7 +289,7 @@ static struct page *anon_pipe_get_page(struct pipe_inode_info *pipe)
 		return page;
 
 	/* FWIW: This is called with pipe->mutex held */
-	return alloc_page(GFP_HIGHUSER | __GFP_ACCOUNT);
+	return alloc_page(PIPE_PAGE_GFP);
 }
 
 static void anon_pipe_put_page(struct pipe_inode_info *pipe,
@@ -1136,6 +1139,25 @@ struct pipe_write_state {
 	bool wake_next_writer;	/* it was woken up exclusively */
 };
 
+/* Drop the pipe lock during a write and do the wakeups that are due. */
+static void pipe_write_unlock(struct pipe_write_state *wr)
+{
+	struct pipe_inode_info *pipe = wr->pipe;
+	/* No one but us adds to the pipe while we hold the lock. */
+	bool wake_readers = wr->was_empty && !pipe_is_empty(pipe);
+	bool pass_on = wr->wake_next_writer && !pipe_is_full(pipe);
+
+	__pipe_unlock(pipe);
+	if (wake_readers) {
+		wake_up_interruptible_sync_poll(&pipe->rd_wait, EPOLLIN | EPOLLRDNORM);
+		kill_fasync(&pipe->fasync_readers, SIGIO, POLL_IN);
+	}
+	if (pass_on) {
+		wr->wake_next_writer = false;
+		wake_up_interruptible_sync_poll(&pipe->wr_wait, EPOLLOUT | EPOLLWRNORM);
+	}
+}
+
 /*
  * A write to a pipe without readers gets SIGPIPE unless the caller opted out.
  */
@@ -1163,7 +1185,7 @@ static inline void anon_pipe_buf_init(struct pipe_buffer *buf, struct file *filp
 }
 
 /* The last buffer of @pipe, which isn't empty, if it takes @len more bytes. */
-static struct pipe_buffer *
+static __always_inline struct pipe_buffer *
 anon_pipe_merge_buf(struct pipe_inode_info *pipe, size_t len)
 {
 	struct pipe_buffer *buf = pipe_buf(pipe, pipe->head - 1);
@@ -1173,6 +1195,270 @@ anon_pipe_merge_buf(struct pipe_inode_info *pipe, size_t len)
 	    pipe_buf_confirm(pipe, buf))
 		return NULL;
 	return buf;
+}
+
+/*
+ * Add @nr buffers with the @bytes in @pages to @pipe, which has space for them.
+ * All pages but the last one are full.
+ */
+static void anon_pipe_add_pages(struct pipe_inode_info *pipe, struct file *filp,
+				struct page **pages, unsigned int nr, size_t bytes)
+{
+	unsigned int head = pipe->head, i;
+
+	for (i = 0; i < nr; i++) {
+		size_t len = min_t(size_t, bytes, PAGE_SIZE);
+
+		anon_pipe_buf_init(pipe_buf(pipe, head + i), filp, pages[i], len);
+		bytes -= len;
+	}
+	pipe->head = head + nr;
+}
+
+/*
+ * Add the @len bytes in @page to the last buffer of @pipe, or in their own
+ * buffer if that leaves space for the @nr buffers behind them. Returns false if
+ * neither works. @page is still ours in that case.
+ */
+static bool anon_pipe_add_merge(struct pipe_inode_info *pipe, struct file *filp,
+				struct page *page, size_t len, unsigned int nr)
+{
+	struct pipe_buffer *buf = NULL;
+
+	if (!pipe_is_empty(pipe))
+		buf = anon_pipe_merge_buf(pipe, len);
+	if (buf) {
+		memcpy_page(buf->page, buf->offset + buf->len, page, 0, len);
+		buf->len += len;
+		anon_pipe_put_page(pipe, page);
+		return true;
+	}
+	if (pipe_free_slots(pipe) <= nr)
+		return false;
+	anon_pipe_add_pages(pipe, filp, &page, 1, len);
+	return true;
+}
+
+/*
+ * Add what @pipe has space for under this lock hold. The first @merge bytes go
+ * to @mbuf, the last buffer, and the rest into pages of the pool. If the pool
+ * runs out we allocate the pages here. We copy with page faults disabled and no
+ * one sees the new buffers before the head is stored at the end. Returns false
+ * if the memory needs a page fault or a page can't be had. Nothing went in
+ * then.
+ */
+static __always_inline bool anon_pipe_write_locked(struct pipe_write_state *wr,
+						   struct pipe_buffer *mbuf,
+						   size_t merge)
+{
+	struct pipe_inode_info *pipe = wr->pipe;
+	struct iov_iter *from = wr->from;
+	unsigned int head = pipe->head;
+	size_t copied, len, bytes = 0;
+
+	if (mbuf) {
+		bytes = copy_folio_from_iter_atomic(page_folio(mbuf->page),
+						    mbuf->offset + mbuf->len,
+						    merge, from);
+		if (unlikely(bytes < merge))
+			goto undo;
+	}
+	while (iov_iter_count(from) &&
+	       !pipe_full(head, pipe->tail, pipe->max_usage)) {
+		struct page *page = anon_pipe_get_page(pipe);
+
+		if (unlikely(!page))
+			goto undo;
+		len = min_t(size_t, PAGE_SIZE, iov_iter_count(from));
+		copied = copy_folio_from_iter_atomic(page_folio(page), 0,
+						     len, from);
+		bytes += copied;
+		if (unlikely(copied < PAGE_SIZE && iov_iter_count(from))) {
+			anon_pipe_put_page(pipe, page);
+			goto undo;
+		}
+		anon_pipe_buf_init(pipe_buf(pipe, head++), wr->filp, page, copied);
+	}
+
+	if (mbuf)
+		mbuf->len += merge;
+	if (head != pipe->head)
+		pipe->head = head;
+	wr->ret += bytes;
+	return true;
+
+undo:
+	/* No one has seen it so the pages go back to the pool or are freed. */
+	while (head != pipe->head)
+		pipe_buf_release(pipe, pipe_buf(pipe, --head));
+	iov_iter_revert(from, bytes);
+	return false;
+}
+
+/* What a write copies without the pipe lock. */
+struct pipe_write_batch {
+	struct page *stack[PIPE_DEF_BUFFERS];
+	struct page **pages;	/* @stack, or an array for a bigger reservation */
+	struct page *mpage;	/* the merge bytes, in their own page */
+	unsigned int nr;	/* pages that have a slot */
+	unsigned int got;	/* pages in @pages */
+	unsigned int n;		/* pages that were copied in full */
+	size_t bytes;		/* what the @n pages hold */
+};
+
+/*
+ * Reserve the slots that the rest of the write needs and take the pages that
+ * the pool has for them, with the pipe locked. Returns what was reserved.
+ *
+ * A write that fits goes in whole so we leave no slot for the tasks that sleep
+ * for space. The merge bytes only get a slot if one is left over.
+ */
+static unsigned int anon_pipe_write_reserve(struct pipe_write_state *wr,
+					    struct pipe_write_batch *b,
+					    size_t merge)
+{
+	struct pipe_inode_info *pipe = wr->pipe;
+	unsigned int reserved, nr;
+
+	nr = DIV_ROUND_UP(iov_iter_count(wr->from) - merge, PAGE_SIZE);
+	reserved = __pipe_reserve(pipe, min(nr + !!merge, pipe_free_slots(pipe)));
+	b->nr = min(nr, reserved);
+	b->pages = b->stack;
+	b->mpage = NULL;
+	b->got = 0;
+	b->n = 0;
+	b->bytes = 0;
+	while (b->got < min_t(unsigned int, b->nr, ARRAY_SIZE(b->stack)) &&
+	       pipe->prealloc.count)
+		b->stack[b->got++] = anon_pipe_prealloc_pop(&pipe->prealloc);
+	return reserved;
+}
+
+/*
+ * Copy without the pipe lock. The first @merge bytes go into their own page and
+ * the rest into a page for each slot. Returns why it stopped early if it did.
+ */
+static int anon_pipe_write_copy(struct pipe_write_state *wr,
+				struct pipe_write_batch *b, size_t merge)
+{
+	struct iov_iter *from = wr->from;
+	size_t copied, len;
+	int error = 0;
+
+	/* Up to PIPE_HOLD_BUFS pages, see __pipe_reserve(). */
+	if (b->nr > ARRAY_SIZE(b->stack)) {
+		b->pages = kmalloc_objs(*b->pages, b->nr, GFP_KERNEL_ACCOUNT);
+		if (b->pages) {
+			memcpy(b->pages, b->stack, b->got * sizeof(*b->pages));
+		} else {
+			b->pages = b->stack;
+			error = -ENOMEM;
+		}
+	}
+
+	if (!error && merge) {
+		b->mpage = alloc_page(PIPE_PAGE_GFP);
+		if (!b->mpage) {
+			error = -ENOMEM;
+		} else {
+			copied = copy_page_from_iter(b->mpage, 0, merge, from);
+			if (copied != merge) {
+				iov_iter_revert(from, copied);
+				put_page(b->mpage);
+				b->mpage = NULL;
+				error = -EFAULT;
+			}
+		}
+	}
+	while (!error && b->n < b->nr) {
+		if (b->n == b->got) {
+			b->pages[b->got] = alloc_page(PIPE_PAGE_GFP);
+			if (!b->pages[b->got]) {
+				error = -ENOMEM;
+				break;
+			}
+			b->got++;
+		}
+		len = min_t(size_t, PAGE_SIZE, iov_iter_count(from));
+		copied = copy_page_from_iter(b->pages[b->n], 0, len, from);
+		if (copied < PAGE_SIZE && iov_iter_count(from)) {
+			/* A page that can't be had in full isn't written. */
+			iov_iter_revert(from, copied);
+			error = -EFAULT;
+			break;
+		}
+		b->bytes += copied;
+		b->n++;
+	}
+	while (b->got > b->n)
+		put_page(b->pages[--b->got]);
+	return error;
+}
+
+/*
+ * Add what was copied to the pipe, which is locked again. The merge bytes go to
+ * the last buffer if it still takes them or into their own buffer, and the
+ * pages go behind them. Returns false if there is no space for the merge bytes
+ * after all. None of it went in then.
+ */
+static bool anon_pipe_write_commit(struct pipe_write_state *wr,
+				   struct pipe_write_batch *b, size_t merge)
+{
+	struct pipe_inode_info *pipe = wr->pipe;
+
+	if (b->mpage) {
+		if (!anon_pipe_add_merge(pipe, wr->filp, b->mpage, merge, b->n)) {
+			iov_iter_revert(wr->from, merge + b->bytes);
+			put_page(b->mpage);
+			while (b->n)
+				put_page(b->pages[--b->n]);
+			return false;
+		}
+		wr->ret += merge;
+	}
+	if (b->n) {
+		anon_pipe_add_pages(pipe, wr->filp, b->pages, b->n, b->bytes);
+		wr->ret += b->bytes;
+	}
+	return true;
+}
+
+/*
+ * The write goes on without the pipe lock. We reserve the slots that the rest
+ * needs, copy into our own pages and add them in one go, the first @merge bytes
+ * to the last buffer if it still takes them. We do that for memory that needs a
+ * page fault, after anon_pipe_write_locked() put nothing in.
+ */
+static noinline int anon_pipe_write_unlocked(struct pipe_write_state *wr,
+					     size_t merge)
+{
+	struct pipe_inode_info *pipe = wr->pipe;
+	struct pipe_write_batch b __uninitialized;
+	unsigned int reserved;
+	int error;
+
+	reserved = anon_pipe_write_reserve(wr, &b, merge);
+	pipe_write_unlock(wr);
+	/* Readers can keep the pipe from filling up and the write going. */
+	cond_resched();
+
+	error = anon_pipe_write_copy(wr, &b, merge);
+
+	/* The reservation has to go back no matter what happened. */
+	__pipe_lock(pipe);
+	pipe_unreserve(pipe, reserved);
+	wr->was_empty = pipe_is_empty(pipe);
+	/* The write goes on like one that doesn't fit then. */
+	if (!anon_pipe_write_commit(wr, &b, merge))
+		error = 0;
+	if (reserved)
+		pipe_end_reserve(pipe);
+
+	if (b.pages != b.stack)
+		kfree(b.pages);
+	if (error && !wr->ret)
+		wr->ret = error;
+	return error;
 }
 
 static ssize_t
@@ -1185,9 +1471,9 @@ anon_pipe_write(struct kiocb *iocb, struct iov_iter *from)
 		.filp	= filp,
 		.from	= from,
 	};
-	unsigned int head;
 	size_t total_len = iov_iter_count(from);
-	ssize_t chars;
+	struct pipe_buffer *mbuf = NULL;
+	size_t merge;
 
 	/*
 	 * Reject writing to watch queue pipes before the point where we lock
@@ -1208,12 +1494,6 @@ anon_pipe_write(struct kiocb *iocb, struct iov_iter *from)
 	anon_pipe_prefill_and_lock(pipe, total_len);
 
 	/*
-	 * The buffers we add are only seen once @head is stored in the pipe.
-	 * That is done when we are through or have to wait for space.
-	 */
-	head = pipe->head;
-
-	/*
 	 * We look for readers now and after each wait for space. If the last
 	 * reader goes away while we copy we still finish a write that there is
 	 * space for.
@@ -1231,60 +1511,27 @@ anon_pipe_write(struct kiocb *iocb, struct iov_iter *from)
 	 * page-aligns the rest of the writes for large writes
 	 * spanning multiple pages.
 	 */
-	wr.was_empty = pipe_empty(head, pipe->tail);
-	chars = total_len & (PAGE_SIZE-1);
-	if (chars && !wr.was_empty) {
-		struct pipe_buffer *buf = anon_pipe_merge_buf(pipe, chars);
-
-		if (buf) {
-			wr.ret = copy_page_from_iter(buf->page,
-						     buf->offset + buf->len,
-						     chars, from);
-			if (unlikely(wr.ret < chars)) {
-				wr.ret = -EFAULT;
-				goto out;
-			}
-
-			buf->len += wr.ret;
-			if (!iov_iter_count(from))
-				goto out;
-		}
+	wr.was_empty = pipe_is_empty(pipe);
+	merge = total_len & (PAGE_SIZE - 1);
+	if (merge) {
+		if (!wr.was_empty)
+			mbuf = anon_pipe_merge_buf(pipe, merge);
+		if (!mbuf)
+			merge = 0;
 	}
 
 	for (;;) {
-		if (!pipe_full(head, pipe->tail, pipe->max_usage)) {
-			struct page *page;
-			size_t len;
-			int copied;
+		int error = 0;
 
-			page = anon_pipe_get_page(pipe);
-			if (unlikely(!page)) {
-				if (!wr.ret)
-					wr.ret = -ENOMEM;
-				break;
-			}
-
-			len = min_t(size_t, PAGE_SIZE, iov_iter_count(from));
-			copied = copy_page_from_iter(page, 0, len, from);
-			if (unlikely(copied < PAGE_SIZE && iov_iter_count(from))) {
-				anon_pipe_put_page(pipe, page);
-				if (!wr.ret)
-					wr.ret = -EFAULT;
-				break;
-			}
-
-			anon_pipe_buf_init(pipe_buf(pipe, head), filp, page, copied);
-			head++;
-			wr.ret += copied;
-
-			if (!iov_iter_count(from))
-				break;
-
+		if (unlikely(!anon_pipe_write_locked(&wr, mbuf, merge)))
+			error = anon_pipe_write_unlocked(&wr, merge);
+		mbuf = NULL;
+		merge = 0;
+		if (error || !iov_iter_count(from))
+			break;
+		/* Readers can make space while a write copies without the lock. */
+		if (!pipe_is_full(pipe))
 			continue;
-		}
-
-		/* What went in so far can be read while we wait. */
-		pipe->head = head;
 
 		/* Wait for buffer space to become available. */
 		if ((filp->f_flags & O_NONBLOCK) ||
@@ -1315,8 +1562,7 @@ anon_pipe_write(struct kiocb *iocb, struct iov_iter *from)
 		/* Top up what the reads that made space left in the pool. */
 		anon_pipe_prefill_and_lock(pipe, iov_iter_count(from));
 		pipe->space_waiters--;
-		head = pipe->head;
-		wr.was_empty = pipe_empty(head, pipe->tail);
+		wr.was_empty = pipe_is_empty(pipe);
 		wr.wake_next_writer = true;
 		if (anon_pipe_no_readers(pipe, iocb)) {
 			if (!wr.ret)
@@ -1325,12 +1571,6 @@ anon_pipe_write(struct kiocb *iocb, struct iov_iter *from)
 		}
 	}
 out:
-	/*
-	 * A merge needs no new head so keep the cacheline of head and tail
-	 * clean.
-	 */
-	if (head != pipe->head)
-		pipe->head = head;
 	if (pipe_is_full(pipe))
 		wr.wake_next_writer = false;
 	anon_pipe_trim_and_unlock(pipe);
