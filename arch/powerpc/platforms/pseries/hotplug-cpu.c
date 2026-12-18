@@ -259,6 +259,7 @@ static int pseries_add_processor(struct device_node *np)
 		BUG_ON(cpu_present(cpu));
 		set_cpu_present(cpu, true);
 		set_hard_smp_processor_id(cpu, be32_to_cpu(*intserv++));
+		set_cpu_numa_node(cpu, node);
 	}
 
 	/* Record the newly used CPU ids for the associate node. */
@@ -316,6 +317,7 @@ static void pseries_remove_processor(struct device_node *np)
 			set_cpu_present(cpu, false);
 			set_hard_smp_processor_id(cpu, -1);
 			update_numa_cpu_lookup_table(cpu, -1);
+			set_cpu_numa_node(cpu, -1);
 			break;
 		}
 		if (cpu >= nr_cpu_ids)
