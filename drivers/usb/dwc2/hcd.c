@@ -131,20 +131,38 @@ static void dwc2_gusbcfg_init(struct dwc2_hsotg *hsotg)
 	dwc2_writel(hsotg, usbcfg, GUSBCFG);
 }
 
+/* Caller must hold vbus_supply_lock, also across the related HPRT0_PWR update. */
 static int dwc2_vbus_supply_init(struct dwc2_hsotg *hsotg)
 {
-	if (hsotg->vbus_supply)
-		return regulator_enable(hsotg->vbus_supply);
+	int ret;
 
-	return 0;
+	lockdep_assert_held(&hsotg->vbus_supply_lock);
+
+	if (!hsotg->vbus_supply || hsotg->vbus_supply_enabled)
+		return 0;
+
+	ret = regulator_enable(hsotg->vbus_supply);
+	if (!ret)
+		hsotg->vbus_supply_enabled = true;
+
+	return ret;
 }
 
+/* Caller must hold vbus_supply_lock, also across the related HPRT0_PWR update. */
 static int dwc2_vbus_supply_exit(struct dwc2_hsotg *hsotg)
 {
-	if (hsotg->vbus_supply)
-		return regulator_disable(hsotg->vbus_supply);
+	int ret;
 
-	return 0;
+	lockdep_assert_held(&hsotg->vbus_supply_lock);
+
+	if (!hsotg->vbus_supply || !hsotg->vbus_supply_enabled)
+		return 0;
+
+	ret = regulator_disable(hsotg->vbus_supply);
+	if (!ret)
+		hsotg->vbus_supply_enabled = false;
+
+	return ret;
 }
 
 /**
@@ -3166,7 +3184,8 @@ static void dwc2_conn_id_status_change(struct work_struct *work)
 
 	/* B-Device connector (Device Mode) */
 	if (gotgctl & GOTGCTL_CONID_B) {
-		dwc2_vbus_supply_exit(hsotg);
+		scoped_guard(mutex, &hsotg->vbus_supply_lock)
+			dwc2_vbus_supply_exit(hsotg);
 		/* Wait for switch to device mode */
 		dev_dbg(hsotg->dev, "connId B\n");
 		if (hsotg->bus_suspended) {
@@ -3447,12 +3466,12 @@ static int dwc2_hcd_hub_control(struct dwc2_hsotg *hsotg, u16 typereq,
 		case USB_PORT_FEAT_POWER:
 			dev_dbg(hsotg->dev,
 				"ClearPortFeature USB_PORT_FEAT_POWER\n");
-			hprt0 = dwc2_read_hprt0(hsotg);
-			pwr = hprt0 & HPRT0_PWR;
-			hprt0 &= ~HPRT0_PWR;
-			dwc2_writel(hsotg, hprt0, HPRT0);
-			if (pwr)
+			scoped_guard(mutex, &hsotg->vbus_supply_lock) {
+				hprt0 = dwc2_read_hprt0(hsotg);
+				hprt0 &= ~HPRT0_PWR;
+				dwc2_writel(hsotg, hprt0, HPRT0);
 				dwc2_vbus_supply_exit(hsotg);
+			}
 			break;
 
 		case USB_PORT_FEAT_INDICATOR:
@@ -3655,12 +3674,14 @@ static int dwc2_hcd_hub_control(struct dwc2_hsotg *hsotg, u16 typereq,
 		case USB_PORT_FEAT_POWER:
 			dev_dbg(hsotg->dev,
 				"SetPortFeature - USB_PORT_FEAT_POWER\n");
-			hprt0 = dwc2_read_hprt0(hsotg);
-			pwr = hprt0 & HPRT0_PWR;
-			hprt0 |= HPRT0_PWR;
-			dwc2_writel(hsotg, hprt0, HPRT0);
-			if (!pwr)
-				dwc2_vbus_supply_init(hsotg);
+			scoped_guard(mutex, &hsotg->vbus_supply_lock) {
+				hprt0 = dwc2_read_hprt0(hsotg);
+				pwr = hprt0 & HPRT0_PWR;
+				hprt0 |= HPRT0_PWR;
+				dwc2_writel(hsotg, hprt0, HPRT0);
+				if (!pwr)
+					dwc2_vbus_supply_init(hsotg);
+			}
 			break;
 
 		case USB_PORT_FEAT_RESET:
@@ -3694,6 +3715,7 @@ static int dwc2_hcd_hub_control(struct dwc2_hsotg *hsotg, u16 typereq,
 			/* ??? Original driver does this */
 			dwc2_writel(hsotg, 0, PCGCTL);
 
+			mutex_lock(&hsotg->vbus_supply_lock);
 			hprt0 = dwc2_read_hprt0(hsotg);
 			pwr = hprt0 & HPRT0_PWR;
 			/* Clear suspend bit if resetting from suspend state */
@@ -3712,6 +3734,7 @@ static int dwc2_hcd_hub_control(struct dwc2_hsotg *hsotg, u16 typereq,
 				if (!pwr)
 					dwc2_vbus_supply_init(hsotg);
 			}
+			mutex_unlock(&hsotg->vbus_supply_lock);
 
 			/* Clear reset bit in 10ms (FS/LS) or 50ms (HS) */
 			msleep(50);
@@ -4269,6 +4292,9 @@ static int _dwc2_hcd_start(struct usb_hcd *hcd)
 
 	dev_dbg(hsotg->dev, "DWC OTG HCD START\n");
 
+	/* Keep HPRT0_PWR set by dwc2_hcd_reinit() in sync with VBUS. */
+	guard(mutex)(&hsotg->vbus_supply_lock);
+
 	spin_lock_irqsave(&hsotg->lock, flags);
 	hsotg->lx_state = DWC2_L0;
 	hcd->state = HC_STATE_RUNNING;
@@ -4312,7 +4338,6 @@ static void _dwc2_hcd_stop(struct usb_hcd *hcd)
 {
 	struct dwc2_hsotg *hsotg = dwc2_hcd_to_hsotg(hcd);
 	unsigned long flags;
-	u32 hprt0;
 
 	/* Turn off all host-specific interrupts */
 	dwc2_disable_host_interrupts(hsotg);
@@ -4320,8 +4345,10 @@ static void _dwc2_hcd_stop(struct usb_hcd *hcd)
 	/* Wait for interrupt processing to finish */
 	synchronize_irq(hcd->irq);
 
+	/* Keep HPRT0_PWR cleared by dwc2_hcd_stop() in sync with VBUS. */
+	guard(mutex)(&hsotg->vbus_supply_lock);
+
 	spin_lock_irqsave(&hsotg->lock, flags);
-	hprt0 = dwc2_read_hprt0(hsotg);
 	/* Ensure hcd is disconnected */
 	dwc2_hcd_disconnect(hsotg, true);
 	dwc2_hcd_stop(hsotg);
@@ -4330,9 +4357,7 @@ static void _dwc2_hcd_stop(struct usb_hcd *hcd)
 	clear_bit(HCD_FLAG_HW_ACCESSIBLE, &hcd->flags);
 	spin_unlock_irqrestore(&hsotg->lock, flags);
 
-	/* keep balanced supply init/exit by checking HPRT0_PWR */
-	if (hprt0 & HPRT0_PWR)
-		dwc2_vbus_supply_exit(hsotg);
+	dwc2_vbus_supply_exit(hsotg);
 
 	usleep_range(1000, 3000);
 }
@@ -4421,6 +4446,9 @@ static int _dwc2_hcd_resume(struct usb_hcd *hcd)
 	unsigned long flags;
 	u32 hprt0;
 	int ret = 0;
+
+	/* Keep the HPRT0_PWR update below in sync with VBUS. */
+	guard(mutex)(&hsotg->vbus_supply_lock);
 
 	spin_lock_irqsave(&hsotg->lock, flags);
 
