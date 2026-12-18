@@ -4194,17 +4194,9 @@ static void ntfs_inode_rollback_enlarge(struct inode *vi,
 	read_lock_irqsave(&ni->size_lock, flags);
 	current_data_size = ni->data_size;
 	read_unlock_irqrestore(&ni->size_lock, flags);
-	if (current_data_size == new_data_size) {
-		/* Free only what the write allocated. */
-		s64 keep = max(old_data_size, old_alloc_size);
-
-		if (ni->allocated_size > keep)
-			rollback_err = __ntfs_attr_truncate_vfs(ni, keep,
-					keep);
-		if (!rollback_err && ni->data_size != old_data_size)
-			rollback_err = ntfs_attr_set_data_size(ni,
-					old_data_size);
-	}
+	if (current_data_size == new_data_size)
+		rollback_err = ntfs_attr_trim_size(ni, old_data_size,
+				old_alloc_size);
 	mutex_unlock(&mrec_ni->mrec_lock);
 	if (rollback_err) {
 		/* The sizes may be inconsistent now. */
