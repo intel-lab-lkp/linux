@@ -447,8 +447,7 @@ static void iris_hfi_gen1_session_ftb_done(struct iris_inst *inst, void *packet)
 			if (!(iter->attr & BUF_ATTR_QUEUED))
 				continue;
 
-			found = (iter->index == output_tag &&
-				iter->data_offset == offset);
+			found = iter->device_addr == uncom_pkt->packet_buffer;
 
 			if (found) {
 				buf = iter;
@@ -473,6 +472,8 @@ static void iris_hfi_gen1_session_ftb_done(struct iris_inst *inst, void *packet)
 
 	if (buf->type == BUF_DPB) {
 		buf->attr &= ~BUF_ATTR_QUEUED;
+		if (buf->buffer_size < inst->buffers[BUF_DPB].size)
+			iris_destroy_internal_buffer(inst, buf);
 		return;
 	}
 
