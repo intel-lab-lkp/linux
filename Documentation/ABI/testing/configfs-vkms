@@ -164,6 +164,16 @@ Description:
 	DRM_COLOR_YCBCR_LIMITED_RANGE, 2 -
 	DRM_COLOR_YCBCR_FULL_RANGE.
 
+What:		/sys/kernel/config/vkms/<device>/planes/<plane>/supported_formats
+Date:		Nov 2025
+Contact:	dri-devel@lists.freedesktop.org
+Description:
+	List of supported formats for this plane. To add a new
+	item, write its fourcc code prefixed with '+'. To remove,
+	use '-' prefix. Use '+*' to add all formats supported by
+	the driver, '-*' to remove all. Reading returns the
+	supported formats, one fourcc code per line.
+
 What:		/sys/kernel/config/vkms/<device>/planes/<plane>/possible_crtcs
 Date:		Nov 2025
 Contact:	dri-devel@lists.freedesktop.org
