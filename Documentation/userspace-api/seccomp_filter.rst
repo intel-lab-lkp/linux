@@ -146,10 +146,13 @@ In precedence order, they are:
 	appear to return the value that the tracer puts in the return value
 	register.
 
-	The seccomp check will not be run again after the tracer is
-	notified.  (This means that seccomp-based sandboxes MUST NOT
-	allow use of ptrace, even of other sandboxed processes, without
-	extreme care; ptracers can use this mechanism to escape.)
+	Unless the tracer skips the system call, the filters are run again
+	after the tracer is notified, on the system call as the tracer left
+	it.  Their result is acted on as usual, except that
+	``SECCOMP_RET_TRACE`` then allows the system call, without notifying
+	the tracer again.  (This means that seccomp-based sandboxes that
+	allow use of ptrace, even if only of other sandboxed processes,
+	should not rely on ``SECCOMP_RET_TRACE`` to block a system call.)
 
 ``SECCOMP_RET_LOG``:
 	Results in the system call being executed after it is logged. This
