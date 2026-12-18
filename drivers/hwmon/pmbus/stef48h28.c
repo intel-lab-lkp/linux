@@ -52,15 +52,16 @@ static const struct i2c_device_id stef48h28_id[] = {
 };
 MODULE_DEVICE_TABLE(i2c, stef48h28_id);
 
-static const struct of_device_id __maybe_unused stef48h28_of_match[] = {
+static const struct of_device_id stef48h28_of_match[] = {
 	{.compatible = "st,stef48h28"},
 	{}
 };
+MODULE_DEVICE_TABLE(of, stef48h28_of_match);
 
 static struct i2c_driver stef48h28_driver = {
 	.driver = {
 			.name = "stef48h28",
-			.of_match_table = of_match_ptr(stef48h28_of_match),
+			.of_match_table = stef48h28_of_match,
 			},
 	.probe = stef48h28_probe,
 	.id_table = stef48h28_id,

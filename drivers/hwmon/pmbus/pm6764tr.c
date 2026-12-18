@@ -53,16 +53,17 @@ static const struct i2c_device_id pm6764tr_id[] = {
 };
 MODULE_DEVICE_TABLE(i2c, pm6764tr_id);
 
-static const struct of_device_id __maybe_unused pm6764tr_of_match[] = {
+static const struct of_device_id pm6764tr_of_match[] = {
 	{.compatible = "st,pm6764tr"},
 	{}
 };
+MODULE_DEVICE_TABLE(of, pm6764tr_of_match);
 
 /* This is the driver that will be inserted */
 static struct i2c_driver pm6764tr_driver = {
 	.driver = {
 		   .name = "pm6764tr",
-		   .of_match_table = of_match_ptr(pm6764tr_of_match),
+		   .of_match_table = pm6764tr_of_match,
 		   },
 	.probe = pm6764tr_probe,
 	.id_table = pm6764tr_id,

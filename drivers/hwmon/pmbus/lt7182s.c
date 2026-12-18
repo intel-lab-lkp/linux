@@ -175,15 +175,16 @@ static const struct i2c_device_id lt7182s_id[] = {
 };
 MODULE_DEVICE_TABLE(i2c, lt7182s_id);
 
-static const struct of_device_id __maybe_unused lt7182s_of_match[] = {
+static const struct of_device_id lt7182s_of_match[] = {
 	{ .compatible = "adi,lt7182s" },
 	{}
 };
+MODULE_DEVICE_TABLE(of, lt7182s_of_match);
 
 static struct i2c_driver lt7182s_driver = {
 	.driver = {
 		.name = "lt7182s",
-		.of_match_table = of_match_ptr(lt7182s_of_match),
+		.of_match_table = lt7182s_of_match,
 	},
 	.probe = lt7182s_probe,
 	.id_table = lt7182s_id,
