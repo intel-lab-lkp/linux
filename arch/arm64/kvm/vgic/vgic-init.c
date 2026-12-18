@@ -72,6 +72,7 @@ int kvm_vgic_create(struct kvm *kvm, u32 type)
 {
 	struct kvm_vcpu *vcpu;
 	unsigned long i;
+	int max_vcpus;
 	int ret;
 
 	/*
@@ -130,15 +131,16 @@ int kvm_vgic_create(struct kvm *kvm, u32 type)
 		goto out_unlock;
 	ret = 0;
 
+	max_vcpus = kvm->max_vcpus;
 	switch (type) {
 	case KVM_DEV_TYPE_ARM_VGIC_V2:
-		kvm->max_vcpus = VGIC_V2_MAX_CPUS;
+		max_vcpus = VGIC_V2_MAX_CPUS;
 		break;
 	case KVM_DEV_TYPE_ARM_VGIC_V3:
-		kvm->max_vcpus = VGIC_V3_MAX_CPUS;
+		max_vcpus = VGIC_V3_MAX_CPUS;
 		break;
 	case KVM_DEV_TYPE_ARM_VGIC_V5:
-		kvm->max_vcpus = kvm_vgic_global_state.max_gicv5_vcpus;
+		max_vcpus = kvm_vgic_global_state.max_gicv5_vcpus;
 		break;
 	}
 
@@ -149,13 +151,13 @@ int kvm_vgic_create(struct kvm *kvm, u32 type)
 	 * creates them.
 	 */
 	kvm_for_each_vcpu(i, vcpu, kvm) {
-		if (vcpu->vcpu_id >= kvm->max_vcpus) {
+		if (vcpu->vcpu_id >= max_vcpus) {
 			ret = -E2BIG;
 			goto out_unlock;
 		}
 	}
 
-	if (atomic_read(&kvm->online_vcpus) > kvm->max_vcpus) {
+	if (atomic_read(&kvm->online_vcpus) > max_vcpus) {
 		ret = -E2BIG;
 		goto out_unlock;
 	}
@@ -219,6 +221,7 @@ int kvm_vgic_create(struct kvm *kvm, u32 type)
 		kvm_timer_init_vm(kvm);
 	}
 
+	kvm->max_vcpus = max_vcpus;
 	goto out_unlock;
 
 out_free_private_irqs:
