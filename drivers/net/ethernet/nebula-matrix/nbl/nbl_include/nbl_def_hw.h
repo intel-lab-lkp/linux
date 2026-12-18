@@ -11,6 +11,9 @@
 struct nbl_hw_mgt;
 struct nbl_adapter;
 
+int nbl_hw_init_module(struct nbl_hw_mgt *hw_mgt, u8 eth_speed, u8 eth_num);
+void nbl_hw_deinit_module(struct nbl_hw_mgt *hw_mgt);
+
 void nbl_hw_cfg_msix_map(struct nbl_hw_mgt *hw_mgt, u16 func_id, bool valid,
 			 dma_addr_t dma_addr, u8 bus, u8 devid, u8 function);
 void nbl_hw_cfg_msix_info(struct nbl_hw_mgt *hw_mgt, u16 func_id, bool valid,
