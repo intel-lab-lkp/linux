@@ -740,6 +740,9 @@ static struct rq *find_lock_later_rq(struct task_struct *task, struct rq *rq);
 static inline bool dl_task_can_offline_migrate(struct rq *rq,
 					       struct task_struct *p)
 {
+	/* Don't migrate tasks currently running or donating */
+	if (task_on_cpu(rq, p) || task_current_donor(rq, p))
+		return false;
 	/*
 	 * Here we also check cpumask_test_cpu() because
 	 * the task might be proxy-migrated outside of its
@@ -747,6 +750,13 @@ static inline bool dl_task_can_offline_migrate(struct rq *rq,
 	 */
 	return !is_migration_disabled(p) ||
 	       !cpumask_test_cpu(cpu_of(rq), p->cpus_ptr);
+}
+
+static inline bool dl_task_offline_stale(struct rq *rq, struct task_struct *p)
+{
+	return task_rq(p) != rq || !task_on_rq_queued(p) ||
+	       !dl_task(p) || !p->dl.dl_throttled ||
+	       !dl_task_can_offline_migrate(rq, p);
 }
 
 static struct rq *dl_task_offline_migration(struct rq *rq, struct task_struct *p)
@@ -785,8 +795,7 @@ static struct rq *dl_task_offline_migration(struct rq *rq, struct task_struct *p
 	 * Both find_lock_later_rq() and double_lock_balance() may have dropped
 	 * rq lock so double check the task state is valid before continuing.
 	 */
-	if (unlikely(task_rq(p) != rq || !task_on_rq_queued(p) ||
-		     !dl_task(p) || !p->dl.dl_throttled)) {
+	if (unlikely(dl_task_offline_stale(rq, p))) {
 		double_unlock_balance(rq, later_rq);
 		return NULL;
 	}
