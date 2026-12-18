@@ -293,6 +293,39 @@ out_free:
 EXPORT_SYMBOL_GPL(nvme_dhchap_psk_create);
 
 /**
+ * nvme_dhchap_lookup_key - lookup a pre-provisioned DH-HMAC-CHAP key
+ * @key_id: key serial of the key
+ *
+ * Looks up the key with serial @key_id and checks whether it is
+ * a valid DH-HMAC-CHAP key.
+ *
+ * Returns the key with a reference held or an error pointer on failure.
+ */
+struct key *nvme_dhchap_lookup_key(key_serial_t key_id)
+{
+	key_ref_t keyref;
+	struct key *key;
+	int ret;
+
+	keyref = lookup_user_key(key_id, 0, KEY_NEED_SEARCH);
+	if (IS_ERR(keyref)) {
+		pr_debug("dhchap key %08x not found\n", key_id);
+		return ERR_CAST(keyref);
+	}
+	key = key_ref_to_ptr(keyref);
+	down_read(&key->sem);
+	ret = nvme_dhchap_validate_key(key);
+	up_read(&key->sem);
+	if (ret) {
+		pr_debug("dhchap key %08x invalid\n", key_id);
+		key_put(key);
+		return ERR_PTR(ret);
+	}
+	return key;
+}
+EXPORT_SYMBOL_GPL(nvme_dhchap_lookup_key);
+
+/**
  * nvme_dhchap_psk_hash - return the hmac number
  * @key: key to use
  *

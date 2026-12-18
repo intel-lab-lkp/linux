@@ -20,7 +20,7 @@
 #include "nvmet.h"
 
 static void nvmet_auth_update_key(struct nvmet_host *host, bool set_ctrl,
-				 struct key *new_key)
+				  struct key *new_key, bool new_generated)
 {
 	struct key *old_key = NULL;
 
@@ -31,6 +31,7 @@ static void nvmet_auth_update_key(struct nvmet_host *host, bool set_ctrl,
 				return;
 		}
 		host->dhchap_ctrl_key = key_get(new_key);
+		host->dhchap_ctrl_key_generated = new_generated;
 	} else {
 		if (host->dhchap_key) {
 			old_key = host->dhchap_key;
@@ -38,6 +39,7 @@ static void nvmet_auth_update_key(struct nvmet_host *host, bool set_ctrl,
 				return;
 		}
 		host->dhchap_key = key_get(new_key);
+		host->dhchap_key_generated = new_generated;
 	}
 	if (old_key) {
 		pr_debug("%s: drop %s key %08x\n", __func__,
@@ -48,30 +50,40 @@ static void nvmet_auth_update_key(struct nvmet_host *host, bool set_ctrl,
 
 void nvmet_auth_clear_key(struct nvmet_host *host)
 {
-	nvmet_auth_update_key(host, false, NULL);
-	nvmet_auth_update_key(host, true, NULL);
+	nvmet_auth_update_key(host, false, NULL, false);
+	nvmet_auth_update_key(host, true, NULL, false);
 }
 
 int nvmet_auth_set_key(struct nvmet_host *host, const char *secret,
 		       bool set_ctrl)
 {
+	key_serial_t key_id;
+	bool generated;
 	struct key *key;
 	size_t len;
 
 	if (!secret || !strlen(secret)) {
 		down_write(&nvmet_config_sem);
-		nvmet_auth_update_key(host, set_ctrl, NULL);
+		nvmet_auth_update_key(host, set_ctrl, NULL,
+				      false);
 		up_write(&nvmet_config_sem);
 		return 0;
 	}
-	len = strcspn(secret, "\n");
-	key = nvme_dhchap_psk_create(secret, len);
+	if (!kstrtos32(secret, 0, &key_id) && key_id > 0) {
+		/* Pre-provisioned key */
+		key = nvme_dhchap_lookup_key(key_id);
+		generated = false;
+	} else {
+		len = strcspn(secret, "\n");
+		key = nvme_dhchap_psk_create(secret, len);
+		generated = true;
+	}
 	if (IS_ERR(key)) {
 		pr_debug("%s: invalid key specification\n", __func__);
 		return PTR_ERR(key);
 	}
 	down_write(&nvmet_config_sem);
-	nvmet_auth_update_key(host, set_ctrl, key);
+	nvmet_auth_update_key(host, set_ctrl, key, generated);
 	up_write(&nvmet_config_sem);
 	key_put(key);
 	return 0;
@@ -193,6 +205,10 @@ u8 nvmet_setup_auth(struct nvmet_ctrl *ctrl, struct nvmet_sq *sq, bool reset)
 
 	if (!host->dhchap_key) {
 		pr_debug("No authentication provided\n");
+		key_put(ctrl->host_key);
+		ctrl->host_key = NULL;
+		key_put(ctrl->ctrl_key);
+		ctrl->ctrl_key = NULL;
 		goto out_unlock;
 	}
 	host_key = key_get(host->dhchap_key);
