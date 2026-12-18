@@ -771,10 +771,13 @@ static int br_vlan_add_existing(struct net_bridge *br,
 
 	if (becomes_brentry) {
 		/* It was only kept for port vlans, now make it real */
-		err = br_fdb_add_local(br, NULL, br->dev->dev_addr, vlan->vid);
-		if (err) {
-			br_err(br, "failed to insert local address into bridge forwarding table\n");
-			goto err_fdb_insert;
+		if (!br_opt_get(br, BROPT_FDB_LOCAL_VLAN_0)) {
+			err = br_fdb_add_local(br, NULL, br->dev->dev_addr,
+					       vlan->vid);
+			if (err) {
+				br_err(br, "failed to insert local address into bridge forwarding table\n");
+				goto err_fdb_insert;
+			}
 		}
 
 		refcount_inc(&vlan->refcnt);
