@@ -563,8 +563,7 @@ static void splice_from_pipe_end(struct pipe_inode_info *pipe, struct splice_des
  * Description:
  *    This function does little more than loop over the pipe and call
  *    @actor to do the actual moving of a single struct pipe_buffer to
- *    the desired destination. See pipe_to_file, pipe_to_sendmsg, or
- *    pipe_to_user.
+ *    the desired destination. See pipe_to_null or pipe_to_sg.
  *
  */
 ssize_t __splice_from_pipe(struct pipe_inode_info *pipe, struct splice_desc *sd,
@@ -1701,11 +1700,101 @@ static size_t vmsplice_link_pages(struct pipe_inode_info *pipe,
 	return total;
 }
 
-static int pipe_to_user(struct pipe_inode_info *pipe, struct pipe_buffer *buf,
-			struct splice_desc *sd)
+static bool vmsplice_feed_user_consume(struct pipe_inode_info *pipe,
+				       struct splice_desc *sd, size_t len)
 {
-	int n = copy_page_to_iter(buf->page, buf->offset, sd->len, sd->u.data);
-	return n == sd->len ? n : -EFAULT;
+	struct pipe_buffer *buf = pipe_buf(pipe, pipe->tail);
+
+	buf->offset += len;
+	buf->len -= len;
+
+	sd->num_spliced += len;
+	sd->pos += len;
+	sd->total_len -= len;
+
+	if (buf->len)
+		return false;
+	pipe_buf_release(pipe, buf);
+	pipe->tail++;
+	sd->need_wakeup = true;
+	return true;
+}
+
+/* Copy a batch without the pipe lock. Returns like vmsplice_feed_user(). */
+static noinline int vmsplice_feed_user_unlocked(struct pipe_inode_info *pipe,
+						struct splice_desc *sd)
+{
+	struct pipe_buffer bufs[PIPE_DEF_BUFFERS] __uninitialized;
+	unsigned int copied, nr, i;
+
+	nr = pipe_claim_tail(pipe, sd->total_len, sd->end, bufs);
+	/* Wake the writers for the space made so far like read() does. */
+	pipe_unlock(pipe);
+	if (sd->need_wakeup) {
+		pipe_wake_writers(pipe);
+		sd->need_wakeup = false;
+	}
+	copied = pipe_copy_claimed(bufs, nr, sd->u.data);
+	pipe_lock(pipe);
+
+	/* The ring may be a different one now. */
+	for (i = 0; i < copied; i++) {
+		/* Only the last buffer of a batch can have data left. */
+		if (!vmsplice_feed_user_consume(pipe, sd, bufs[i].len) &&
+		    WARN_ON_ONCE(i + 1 < copied))
+			break;
+	}
+	pipe_unclaim(pipe);
+	if (copied < nr)
+		return -EFAULT;
+	return sd->total_len ? 1 : 0;
+}
+
+/*
+ * splice_from_pipe_feed() for user memory. A page fault there is taken
+ * without the pipe lock.
+ */
+static int vmsplice_feed_user(struct pipe_inode_info *pipe,
+			      struct splice_desc *sd)
+{
+	bool unlocked = false;
+
+	/* Up to where the pipe ended when the splice started to take. */
+	while (!pipe_empty(sd->end, pipe->tail)) {
+		struct pipe_buffer *buf = pipe_buf(pipe, pipe->tail);
+		size_t len = min_t(size_t, buf->len, sd->total_len);
+		size_t copied = 0;
+		int ret;
+
+		if (!len)
+			return 0;
+
+		ret = pipe_buf_confirm(pipe, buf);
+		if (unlikely(ret)) {
+			if (ret == -ENODATA)
+				ret = 0;
+			return ret;
+		}
+
+		/* Memory that needed a page fault once likely needs more. */
+		if (likely(!unlocked))
+			copied = pipe_buf_copy_nofault(buf, len, sd->u.data);
+		if (unlikely(copied < len)) {
+			/* Copy this buffer and more without the pipe lock. */
+			iov_iter_revert(sd->u.data, copied);
+			unlocked = true;
+			ret = vmsplice_feed_user_unlocked(pipe, sd);
+			if (ret <= 0)
+				return ret;
+			continue;
+		}
+
+		vmsplice_feed_user_consume(pipe, sd, len);
+		if (!sd->total_len)
+			return 0;
+	}
+
+	return 1;
 }
 
 /*
@@ -1730,8 +1819,18 @@ static ssize_t vmsplice_to_user(struct file *file, struct iov_iter *iter,
 
 	if (sd.total_len) {
 		pipe_lock(pipe);
-		ret = __splice_from_pipe(pipe, &sd, pipe_to_user);
+
+		splice_from_pipe_begin(&sd);
+		do {
+			ret = splice_from_pipe_next(pipe, &sd);
+			if (ret > 0)
+				ret = vmsplice_feed_user(pipe, &sd);
+		} while (ret > 0);
+		splice_from_pipe_end(pipe, &sd);
 		pipe_unlock(pipe);
+
+		if (sd.num_spliced)
+			ret = sd.num_spliced;
 	}
 
 	if (ret > 0)
@@ -1834,7 +1933,8 @@ static ssize_t vmsplice_to_pipe(struct file *file, struct iov_iter *iter,
  *	- Lots of nasty vm tricks, that are neither fast nor flexible (it
  *	  has restriction limitations on both ends of the pipe).
  *
- * Currently we punt and implement it as a normal copy, see pipe_to_user().
+ * Currently we punt and implement it as a normal copy, see
+ * vmsplice_feed_user().
  *
  */
 SYSCALL_DEFINE4(vmsplice, int, fd, const struct iovec __user *, uiov,
