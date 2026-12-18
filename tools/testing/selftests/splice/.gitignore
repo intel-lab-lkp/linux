@@ -2,4 +2,5 @@
 default_file_splice_read
 splice_file
 splice_read
+splice_sink
 splice_socket

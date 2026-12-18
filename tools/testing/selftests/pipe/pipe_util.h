@@ -84,4 +84,26 @@ static inline void sigalrm(int sig)
 {
 }
 
+/*
+ * Write until @fd takes no more. A terminal hands what it took to its line
+ * discipline a moment later and has space again. So wait and try again until
+ * a pass adds nothing.
+ */
+static inline void fill_fd(int fd)
+{
+	char buf[4096];
+	int fl = fcntl(fd, F_GETFL);
+	bool more;
+
+	memset(buf, 'f', sizeof(buf));
+	fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+	do {
+		more = false;
+		while (write(fd, buf, sizeof(buf)) > 0)
+			more = true;
+		usleep(50 * 1000);
+	} while (more);
+	fcntl(fd, F_SETFL, fl);
+}
+
 #endif /* PIPE_UTIL_H */
