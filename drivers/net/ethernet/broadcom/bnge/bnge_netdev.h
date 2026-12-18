@@ -323,8 +323,7 @@ struct bnge_net {
 	u32			hash_seed;
 	u64			toeplitz_prefix;
 
-	/* Lives from probe to remove. bnq_array[0] points to it. */
-	struct bnge_nq_info		*nq0;
+	/* Live from probe to remove. bnq_array[0] is NQ0. */
 	struct bnge_nq_info		**bnq_array;
 
 	struct bnge_rx_ring_info	*rx_ring;

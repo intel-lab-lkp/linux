@@ -352,7 +352,7 @@ static void bnge_get_ethtool_stats(struct net_device *dev,
 	u32 tpa_stats;
 	u32 i, j = 0;
 
-	if (!bn->bnq_array) {
+	if (!test_bit(BNGE_STATE_OPEN, &bd->state)) {
 		j += bnge_get_num_ring_stats(bd);
 		goto skip_ring_stats;
 	}

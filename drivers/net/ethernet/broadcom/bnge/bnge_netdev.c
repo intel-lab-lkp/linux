@@ -589,6 +589,47 @@ err_free_nqs:
 	return rc;
 }
 
+/* Allocate the NQ pointer array and the NQ structs, NQ0 (bnq_array[0])
+ * included. They live from probe to remove; their descriptor memory is
+ * allocated per open. Keeping them means a handler never meets a freed context.
+ */
+static int bnge_build_nq_array(struct bnge_net *bn)
+{
+	int i, size, arr_size, nq_max;
+	struct bnge_dev *bd = bn->bd;
+	void *bnq;
+
+	/* Keep an NQ for every vector L2 may ever use, so that a channel
+	 * change never has to create one. bnge_max_nqs() is the ceiling L2 can
+	 * reach, so only the SR-IOV path, which changes the vector pool, ever
+	 * re-creates these. Only the first bd->nq_nr_rings are in use.
+	 */
+	nq_max = bnge_max_nqs(bd);
+	arr_size = L1_CACHE_ALIGN(sizeof(struct bnge_nq_info *) * nq_max);
+	size = L1_CACHE_ALIGN(sizeof(struct bnge_nq_info));
+	bnq = kvzalloc(arr_size + size * nq_max, GFP_KERNEL);
+	if (!bnq)
+		return -ENOMEM;
+
+	bn->bnq_array = bnq;
+	bnq += arr_size;
+	for (i = 0; i < nq_max; i++) {
+		bn->bnq_array[i] = bnq;
+		bn->bnq_array[i]->index = i;
+		bn->bnq_array[i]->bn = bn;
+		bn->bnq_array[i]->nq_ring.ring_struct.fw_ring_id =
+			INVALID_HW_RING_ID_32BIT;
+		bnq += size;
+	}
+	return 0;
+}
+
+static void bnge_destroy_nq_array(struct bnge_net *bn)
+{
+	kvfree(bn->bnq_array);
+	bn->bnq_array = NULL;
+}
+
 static void bnge_free_cp_rings(struct bnge_net *bn)
 {
 	struct bnge_dev *bd = bn->bd;
@@ -1215,16 +1256,16 @@ static int bnge_init_ring_grps(struct bnge_net *bn)
 	}
 	/* NQ0 stays allocated in FW across open/close */
 	bn->grp_info[0].nq_fw_ring_id =
-		(u16)bn->nq0->nq_ring.ring_struct.fw_ring_id;
+		(u16)bn->bnq_array[0]->nq_ring.ring_struct.fw_ring_id;
 
 	return 0;
 }
 
 static void bnge_nq0_clear_rings(struct bnge_net *bn)
 {
-	bn->nq0->rx_ring = NULL;
-	memset(bn->nq0->tx_ring, 0, sizeof(bn->nq0->tx_ring));
-	bn->nq0->events = 0;
+	bn->bnq_array[0]->rx_ring = NULL;
+	memset(bn->bnq_array[0]->tx_ring, 0, sizeof(bn->bnq_array[0]->tx_ring));
+	bn->bnq_array[0]->events = 0;
 }
 
 static void bnge_free_core(struct bnge_net *bn)
@@ -1248,34 +1289,28 @@ static void bnge_free_core(struct bnge_net *bn)
 	kfree(bn->rx_ring);
 	bn->rx_ring = NULL;
 	bnge_nq0_clear_rings(bn);
-	kfree(bn->bnq_array);
-	bn->bnq_array = NULL;
 }
 
 static int bnge_alloc_core(struct bnge_net *bn)
 {
 	struct bnge_dev *bd = bn->bd;
-	int i, j, size, arr_size;
+	int i, j;
 	int rc = -ENOMEM;
-	void *bnq;
 
-	arr_size = L1_CACHE_ALIGN(sizeof(struct bnge_nq_info *) *
-			bd->nq_nr_rings);
-	size = L1_CACHE_ALIGN(sizeof(struct bnge_nq_info));
-	bnq = kzalloc(arr_size +
-		      size * (bd->nq_nr_rings - BNGE_FIRST_OPEN_NQ),
-		      GFP_KERNEL);
-	if (!bnq)
-		return rc;
-
-	bn->bnq_array = bnq;
-	bnq += arr_size;
-	bn->bnq_array[0] = bn->nq0;
+	/* The NQ structs persist across open and close (bnge_build_nq_array()).
+	 * Start each data NQ from a clean state so a value left from the last
+	 * open -- above all the NQ consumer index -- cannot carry over.
+	 */
 	bnge_for_each_open_nq(i, bd) {
-		bn->bnq_array[i] = bnq;
-		bn->bnq_array[i]->index = i;
-		bn->bnq_array[i]->bn = bn;
-		bnq += size;
+		struct bnge_nq_info *bnq = bn->bnq_array[i];
+
+		memset(&bnq->nq_ring, 0, sizeof(bnq->nq_ring));
+		bnq->nq_ring.ring_struct.fw_ring_id = INVALID_HW_RING_ID_32BIT;
+		bnq->rx_ring = NULL;
+		memset(bnq->tx_ring, 0, sizeof(bnq->tx_ring));
+		bnq->events = 0;
+		bnq->in_reset = false;
+		bnq->tx_fault = false;
 	}
 
 	bn->rx_ring = kzalloc_objs(struct bnge_rx_ring_info, bd->rx_nr_rings);
@@ -1390,8 +1425,6 @@ err_free_rx_ring:
 	bn->rx_ring = NULL;
 err_free_bnq:
 	bnge_nq0_clear_rings(bn);
-	kfree(bn->bnq_array);
-	bn->bnq_array = NULL;
 	return rc;
 }
 
@@ -1424,14 +1457,11 @@ static void bnge_db_cq(struct bnge_net *bn, struct bnge_db_info *db, u32 idx)
 		    DB_RING_IDX(db, idx), db->doorbell);
 }
 
-static int bnge_cp_num_to_irq_num(struct bnge_net *bn, int n)
+/* IRQ vector of NQ @bnq. */
+static unsigned int bnge_nq_vector(struct bnge_net *bn,
+				   struct bnge_nq_info *bnq)
 {
-	struct bnge_nq_info *bnq = bn->bnq_array[n];
-	struct bnge_nq_ring_info *nqr;
-
-	nqr = &bnq->nq_ring;
-
-	return nqr->ring_struct.map_idx;
+	return bn->bd->irq_tbl[bnq->nq_ring.ring_struct.map_idx].vector;
 }
 
 static void bnge_init_cp_rings(struct bnge_net *bn)
@@ -2259,9 +2289,9 @@ static void bnge_disable_int(struct bnge_net *bn)
 	struct bnge_dev *bd = bn->bd;
 	int i;
 
-	if (!bn->bnq_array)
-		return;
-
+	/* The NQ structs persist; the per-ring fw_ring_id check below skips
+	 * any NQ that has no firmware ring, so no bnq_array guard is needed.
+	 */
 	for (i = 0; i < bd->nq_nr_rings; i++) {
 		struct bnge_nq_info *bnq = bn->bnq_array[i];
 		struct bnge_nq_ring_info *nqr;
@@ -2281,11 +2311,8 @@ static void bnge_disable_int_sync(struct bnge_net *bn)
 	int i;
 
 	bnge_disable_int(bn);
-	for (i = 0; i < bd->nq_nr_rings; i++) {
-		int map_idx = bnge_cp_num_to_irq_num(bn, i);
-
-		synchronize_irq(bd->irq_tbl[map_idx].vector);
-	}
+	for (i = 0; i < bd->nq_nr_rings; i++)
+		synchronize_irq(bnge_nq_vector(bn, bn->bnq_array[i]));
 }
 
 static void bnge_enable_int(struct bnge_net *bn)
@@ -2611,15 +2638,17 @@ static void bnge_free_cpu_rmap(struct bnge_net *bn)
 	free_irq_cpu_rmap(rmap);
 }
 
+/* IRQ vector of NQ0. NQ0 always owns the same slot, so this never changes. */
+static unsigned int bnge_nq0_vector(struct bnge_net *bn)
+{
+	return bnge_nq_vector(bn, bn->bnq_array[0]);
+}
+
 static void bnge_nq0_seed_cpu_rmap(struct bnge_net *bn)
 {
+	unsigned int vector = bnge_nq0_vector(bn);
 	const struct cpumask *mask;
-	unsigned int vector;
-	u16 map_idx;
 	int rc;
-
-	map_idx = bn->nq0->nq_ring.ring_struct.map_idx;
-	vector = bn->bd->irq_tbl[map_idx].vector;
 
 	mutex_lock(&bn->rmap_lock);
 	/* Prefer the mask reported by the notifier. The IRQ core may still
@@ -2719,7 +2748,7 @@ static int bnge_nq_request_irq(struct bnge_net *bn, struct bnge_nq_info *bnq)
 	int rc;
 
 	irq = &bd->irq_tbl[map_idx];
-	handler = bnq == bn->nq0 ? bnge_nq0_msix : bnge_msix;
+	handler = !bnq->index ? bnge_nq0_msix : bnge_msix;
 	bnge_irq_set_nq_name(bd, irq, bnq->index);
 	rc = request_irq(irq->vector, handler, 0, irq->name, bnq);
 	if (rc) {
@@ -2734,7 +2763,7 @@ static int bnge_nq_request_irq(struct bnge_net *bn, struct bnge_nq_info *bnq)
 	 * NQ0 is requested at probe, when it has no rx_ring yet, and its
 	 * notifier must exist from then on.
 	 */
-	if (bnq->rx_ring || bnq == bn->nq0)
+	if (bnq->rx_ring || !bnq->index)
 		bnge_register_irq_notifier(bn, irq);
 
 	bnge_irq_set_affinity(bd, irq, bnq->index);
@@ -2915,14 +2944,10 @@ static void bnge_init_napi(struct bnge_net *bn)
 	int i;
 
 	for (i = 0; i < bd->nq_nr_rings; i++) {
-		int map_idx;
-
 		bnq = bn->bnq_array[i];
-		map_idx = bnq->nq_ring.ring_struct.map_idx;
 		netif_napi_add_config_locked(bn->netdev, &bnq->napi,
 					     bnge_napi_poll, bnq->index);
-		netif_napi_set_irq_locked(&bnq->napi,
-					  bd->irq_tbl[map_idx].vector);
+		netif_napi_set_irq_locked(&bnq->napi, bnge_nq_vector(bn, bnq));
 	}
 }
 
@@ -2948,40 +2973,35 @@ static void bnge_del_napi(struct bnge_net *bn)
 
 static int bnge_nq0_init(struct bnge_net *bn)
 {
-	struct bnge_nq_ring_info *nqr;
+	struct bnge_nq_ring_info *nqr0;
 	struct bnge_dev *bd = bn->bd;
-	struct bnge_nq_info *bnq;
+	struct bnge_nq_info *bnq0;
 	int rc;
 
 	/* NQ0 helpers hard-code NQ index 0 */
 	BUILD_BUG_ON(BNGE_FIRST_OPEN_NQ != 1);
 
-	bnq = kzalloc_obj(*bnq);
-	if (!bnq)
-		return -ENOMEM;
-
-	bnq->bn = bn;
-	bnq->index = 0;
-	bn->nq0 = bnq;
-	nqr = &bnq->nq_ring;
+	/* The struct comes from bnge_build_nq_array() and lives from probe. */
+	bnq0 = bn->bnq_array[0];
+	nqr0 = &bnq0->nq_ring;
 
 	/* NQ0 always sits at irq_tbl[0], independent of the aux vector count.
 	 * Its ring size is fixed here; a later change to bn->cp_* must
 	 * re-create NQ0.
 	 */
-	rc = bnge_alloc_nq(bn, bnq);
+	rc = bnge_alloc_nq(bn, bnq0);
 	if (rc)
-		goto err_free_bnq;
+		return rc;
 
-	rc = bnge_nq_request_irq(bn, bnq);
+	rc = bnge_nq_request_irq(bn, bnq0);
 	if (rc)
 		goto err_free_nq;
 
-	rc = bnge_hwrm_nq_alloc(bn, bnq);
+	rc = bnge_hwrm_nq_alloc(bn, bnq0);
 	if (rc)
 		goto err_free_irq;
 
-	rc = bnge_hwrm_set_async_event_cr(bd, nqr->ring_struct.fw_ring_id);
+	rc = bnge_hwrm_set_async_event_cr(bd, nqr0->ring_struct.fw_ring_id);
 	if (rc) {
 		bnge_err(bd, "Failed to set async event completion ring: %d\n",
 			 rc);
@@ -2993,37 +3013,32 @@ static int bnge_nq0_init(struct bnge_net *bn)
 	 * This is the first arm, so keep it last: the unwind above does not
 	 * cancel nq0_work.
 	 */
-	BNGE_DB_NQ_ARM(bd, &nqr->nq_db, nqr->nq_raw_cons);
+	BNGE_DB_NQ_ARM(bd, &nqr0->nq_db, nqr0->nq_raw_cons);
 	return 0;
 
 err_free_hwrm:
-	bnge_hwrm_nq_free(bn, bnq);
+	bnge_hwrm_nq_free(bn, bnq0);
 err_free_irq:
-	bnge_nq_free_irq(bn, bnq);
+	bnge_nq_free_irq(bn, bnq0);
 err_free_nq:
-	bnge_free_nq(bn, bnq);
-err_free_bnq:
-	kfree(bnq);
-	bn->nq0 = NULL;
+	bnge_free_nq(bn, bnq0);
 	return rc;
 }
 
 static void bnge_nq0_quiesce(struct bnge_net *bn)
 {
-	bnge_nq_free_irq(bn, bn->nq0);
+	bnge_nq_free_irq(bn, bn->bnq_array[0]);
 	cancel_work_sync(&bn->nq0_work);
 }
 
 static void bnge_nq0_uninit(struct bnge_net *bn)
 {
-	struct bnge_nq_info *bnq = bn->nq0;
+	struct bnge_nq_info *bnq = bn->bnq_array[0];
 
 	bnge_nq0_quiesce(bn);
 
 	bnge_hwrm_nq_free(bn, bnq);
 	bnge_free_nq(bn, bnq);
-	kfree(bnq);
-	bn->nq0 = NULL;
 }
 
 static int bnge_init_nic(struct bnge_net *bn)
@@ -3119,16 +3134,13 @@ static int bnge_hwrm_if_change(struct bnge_dev *bd, bool up)
  */
 static void bnge_nq0_wq_to_napi(struct bnge_net *bn)
 {
-	struct bnge_nq_ring_info *nqr = &bn->nq0->nq_ring;
-	struct bnge_dev *bd = bn->bd;
-
 	set_bit(BNGE_STATE_NQ0_NAPI, &bn->state);
-	enable_irq(bd->irq_tbl[nqr->ring_struct.map_idx].vector);
+	enable_irq(bnge_nq0_vector(bn));
 }
 
 static int bnge_open_core(struct bnge_net *bn)
 {
-	struct bnge_nq_ring_info *nqr0 = &bn->nq0->nq_ring;
+	struct bnge_nq_ring_info *nqr0 = &bn->bnq_array[0]->nq_ring;
 	struct bnge_dev *bd = bn->bd;
 	unsigned int vector0;
 	int rc;
@@ -3417,11 +3429,7 @@ static void bnge_save_ring_stats(struct bnge_net *bn)
  */
 static void bnge_nq0_napi_to_wq(struct bnge_net *bn)
 {
-	struct bnge_nq_ring_info *nqr = &bn->nq0->nq_ring;
-	struct bnge_dev *bd = bn->bd;
-	unsigned int vector;
-
-	vector = bd->irq_tbl[nqr->ring_struct.map_idx].vector;
+	unsigned int vector = bnge_nq0_vector(bn);
 
 	disable_irq(vector);
 	/* Nothing should be pending; cancel so bnge_nq0_poll() below cannot
@@ -3500,7 +3508,8 @@ static void bnge_get_queue_stats_rx(struct net_device *dev, int i,
 	struct bnge_nq_ring_info *nqr;
 	u64 *sw;
 
-	if (!bn->bnq_array)
+	/* The NQ structs persist across close; read stats only while open. */
+	if (!test_bit(BNGE_STATE_OPEN, &bn->bd->state))
 		return;
 
 	nqr = &bn->bnq_array[i]->nq_ring;
@@ -3528,7 +3537,7 @@ static void bnge_get_queue_stats_tx(struct net_device *dev, int i,
 	struct bnge_nq_info *bnq;
 	u64 *sw;
 
-	if (!bn->tx_ring)
+	if (!test_bit(BNGE_STATE_OPEN, &bn->bd->state))
 		return;
 
 	bnq = bn->tx_ring[bn->tx_ring_map[i]].bnq;
@@ -4030,10 +4039,16 @@ int bnge_netdev_alloc(struct bnge_dev *bd, int max_irqs)
 
 	netdev->request_ops_lock = true;
 
+	rc = bnge_build_nq_array(bn);
+	if (rc) {
+		bnge_err(bd, "NQ setup failed rc: %d\n", rc);
+		goto err_free_port_stats;
+	}
+
 	rc = bnge_nq0_init(bn);
 	if (rc) {
 		bnge_err(bd, "NQ0 init failed rc: %d\n", rc);
-		goto err_free_port_stats;
+		goto err_destroy_nq_array;
 	}
 
 	rc = register_netdev(netdev);
@@ -4046,6 +4061,8 @@ int bnge_netdev_alloc(struct bnge_dev *bd, int max_irqs)
 
 err_uninit_nq0:
 	bnge_nq0_uninit(bn);
+err_destroy_nq_array:
+	bnge_destroy_nq_array(bn);
 err_free_port_stats:
 	bnge_free_port_stats(bn);
 err_free_nq0_wq:
@@ -4070,6 +4087,7 @@ void bnge_netdev_free(struct bnge_dev *bd)
 
 	/* NQ0 can queue sp_task; destroy it before the timer and workqueue */
 	bnge_nq0_uninit(bn);
+	bnge_destroy_nq_array(bn);
 	destroy_workqueue(bn->nq0_wq);
 
 	bnge_free_ntp_fltrs(bn, false);

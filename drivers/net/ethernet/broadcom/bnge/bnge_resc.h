@@ -82,6 +82,7 @@ bool bnge_rss_ctx_capable(struct bnge_dev *bd);
 int bnge_reserve_nq(struct bnge_dev *bd);
 int bnge_reserve_resources(struct bnge_dev *bd);
 void bnge_disable_roce(struct bnge_dev *bd);
+u16 bnge_max_nqs(struct bnge_dev *bd);
 void bnge_irq_set_nq_name(struct bnge_dev *bd, struct bnge_irq *irq, int nq_id);
 int bnge_aux_alloc_msix(struct bnge_dev *bd);
 

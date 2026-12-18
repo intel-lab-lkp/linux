@@ -50,6 +50,16 @@ static u16 bnge_l2_nq_limit(struct bnge_dev *bd)
 	return vectors > hold ? vectors - hold : 0;
 }
 
+/* Number of NQ structures to keep: the most NQs L2 can ever use. RoCE holds
+ * some vectors now, but gives them back when it unloads or is disabled, so
+ * the structures are sized for all of them. An NQ that is not in use has no
+ * IRQ, no memory and no ring map.
+ */
+u16 bnge_max_nqs(struct bnge_dev *bd)
+{
+	return bnge_avail_vectors(bd);
+}
+
 /* NQ0 owns slot 0. The data NQs are anchored at the top of the usable
  * vectors, so RoCE grows up from slot 1 and L2 grows down without either
  * having to move an IRQ the other already holds.

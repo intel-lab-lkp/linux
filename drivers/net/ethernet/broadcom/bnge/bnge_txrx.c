@@ -1419,15 +1419,15 @@ poll_done:
  */
 void bnge_nq0_poll(struct bnge_net *bn)
 {
-	struct bnge_nq_ring_info *nqr = &bn->nq0->nq_ring;
-	u32 raw_cons = nqr->nq_raw_cons;
+	struct bnge_nq_ring_info *nqr0 = &bn->bnq_array[0]->nq_ring;
+	u32 raw_cons = nqr0->nq_raw_cons;
 
 	while (1) {
 		u32 cons = RING_CMP(bn, raw_cons);
 		struct nqe_cn *nqcmp;
 		u16 type;
 
-		nqcmp = &nqr->desc_ring[CP_RING(cons)][CP_IDX(cons)];
+		nqcmp = &nqr0->desc_ring[CP_RING(cons)][CP_IDX(cons)];
 		if (!NQ_CMP_VALID(bn, nqcmp, raw_cons))
 			break;
 
@@ -1442,9 +1442,9 @@ void bnge_nq0_poll(struct bnge_net *bn)
 		raw_cons = NEXT_RAW_CMP(raw_cons);
 	}
 
-	nqr->has_more_work = 0;
-	nqr->nq_raw_cons = raw_cons;
-	BNGE_DB_NQ_ARM(bn->bd, &nqr->nq_db, raw_cons);
+	nqr0->has_more_work = 0;
+	nqr0->nq_raw_cons = raw_cons;
+	BNGE_DB_NQ_ARM(bn->bd, &nqr0->nq_db, raw_cons);
 }
 
 void bnge_nq0_work(struct work_struct *work)
