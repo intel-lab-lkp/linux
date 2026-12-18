@@ -6,7 +6,6 @@
 #include "abi/guc_actions_sriov_abi.h"
 #include "abi/guc_messages_abi.h"
 
-#include "xe_gt_sriov_pf_config.h"
 #include "xe_gt_sriov_pf_helpers.h"
 #include "xe_gt_sriov_pf_monitor.h"
 #include "xe_gt_sriov_printk.h"
@@ -56,9 +55,8 @@ static int pf_handle_vf_threshold_event(struct xe_gt *gt, u32 vfid, u32 threshol
 		return -ENOTCONN;
 	}
 
-	xe_gt_sriov_dbg(gt, "%s exceeded threshold %u %s\n",
-			origin, xe_gt_sriov_pf_config_get_threshold(gt, vfid, e),
-			xe_guc_klv_key_to_string(threshold));
+	xe_gt_sriov_dbg(gt, "%s exceeded threshold %s\n",
+			origin, xe_guc_klv_key_to_string(threshold));
 
 	pf_update_event_counter(gt, vfid, e);
 
