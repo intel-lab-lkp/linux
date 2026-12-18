@@ -5,7 +5,7 @@
     (c) 2005 Hans J. Koch
 
 */
-
+#define SAA6588_VERSION "0.1.1"
 
 #include <linux/module.h>
 #include <linux/kernel.h>
@@ -45,6 +45,7 @@ MODULE_DESCRIPTION("v4l2 driver module for SAA6588 RDS decoder");
 MODULE_AUTHOR("Hans J. Koch <koch@hjk-az.de>");
 
 MODULE_LICENSE("GPL");
+MODULE_VERSION(SAA6588_VERSION);
 
 /* ---------------------------------------------------------------------- */
 
@@ -429,6 +430,11 @@ static int saa6588_s_tuner(struct v4l2_subdev *sd, const struct v4l2_tuner *vt)
 	return 0;
 }
 
+static int saa6588_s_frequency(struct v4l2_subdev *sd, const struct v4l2_frequency *freq)
+{
+	return saa6588_s_tuner(sd, NULL);
+}
+
 /* ----------------------------------------------------------------------- */
 
 static const struct v4l2_subdev_core_ops saa6588_core_ops = {
@@ -436,6 +442,7 @@ static const struct v4l2_subdev_core_ops saa6588_core_ops = {
 };
 
 static const struct v4l2_subdev_tuner_ops saa6588_tuner_ops = {
+	.s_frequency = saa6588_s_frequency,
 	.g_tuner = saa6588_g_tuner,
 	.s_tuner = saa6588_s_tuner,
 };

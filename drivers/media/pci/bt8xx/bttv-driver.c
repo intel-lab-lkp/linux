@@ -48,7 +48,7 @@
 
 #include <media/i2c/saa6588.h>
 
-#define BTTV_VERSION "0.9.19"
+#define BTTV_VERSION "0.9.20"
 
 unsigned int bttv_num;			/* number of Bt848s in use */
 struct bttv *bttvs[BTTV_MAX];
