@@ -23,6 +23,7 @@ struct mlx5e_rx_res {
 	struct {
 		struct mlx5e_rqt direct_rqt;
 		struct mlx5e_tir direct_tir;
+		struct mlx5e_tir arfs_tir[MLX5E_RX_RES_NUM_ARFS_TT];
 	} *channels;
 
 	struct {
@@ -30,6 +31,74 @@ struct mlx5e_rx_res {
 		struct mlx5e_tir tir;
 	} ptp;
 };
+
+/* arfs_tir[] is indexed by traffic type: the aRFS traffic types must be the
+ * first entries of enum mlx5_traffic_types.
+ */
+static_assert(MLX5_TT_IPV4_TCP == 0 && MLX5_TT_IPV6_TCP == 1 &&
+	      MLX5_TT_IPV4_UDP == 2 && MLX5_TT_IPV6_UDP == 3);
+
+static bool mlx5e_rx_res_is_arfs_tt(enum mlx5_traffic_types tt)
+{
+	return (unsigned int)tt < MLX5E_RX_RES_NUM_ARFS_TT;
+}
+
+static bool mlx5e_rx_res_has_arfs_tirs(struct mlx5e_rx_res *res)
+{
+	return res->features & MLX5E_RX_RES_FEATURE_ARFS;
+}
+
+static void mlx5e_rx_res_arfs_build_rss(struct mlx5e_rx_res *res,
+					struct mlx5e_tir_builder *builder,
+					enum mlx5_traffic_types tt)
+{
+	struct mlx5e_rss_params_traffic_type rss_tt;
+	struct mlx5e_rss_params_hash rss_hash;
+
+	rss_hash = mlx5e_rss_get_hash(res->rss[0]);
+	rss_tt = mlx5e_rss_get_default_tt_config(tt);
+	rss_tt.rx_hash_fields = mlx5e_rss_get_hash_fields(res->rss[0], tt);
+	mlx5e_tir_builder_build_rss(builder, &rss_hash, &rss_tt, false);
+}
+
+/* Re-apply rss[0]'s hash function, key and fields for traffic type @tt to
+ * that type's aRFS TIR on all channels. No-op if @tt has no aRFS TIRs.
+ */
+static int mlx5e_rx_res_arfs_tirs_update_hash(struct mlx5e_rx_res *res,
+					      enum mlx5_traffic_types tt)
+{
+	struct mlx5e_tir_builder *builder;
+	int err, final_err = 0;
+	unsigned int ix;
+
+	if (!mlx5e_rx_res_has_arfs_tirs(res) || !mlx5e_rx_res_is_arfs_tt(tt))
+		return 0;
+
+	builder = mlx5e_tir_builder_alloc(true);
+	if (!builder) {
+		mlx5_core_warn(res->mdev,
+			       "Failed to update hash of aRFS TIRs, tt %d: err = %d\n",
+			       tt, -ENOMEM);
+		return -ENOMEM;
+	}
+
+	mlx5e_rx_res_arfs_build_rss(res, builder, tt);
+
+	for (ix = 0; ix < res->max_nch; ix++) {
+		struct mlx5e_tir *tir = &res->channels[ix].arfs_tir[tt];
+
+		err = mlx5e_tir_modify(tir, builder);
+		if (err) {
+			mlx5_core_warn(res->mdev,
+				       "Failed to update hash of aRFS TIR %#x for channel %u, tt %d: err = %d\n",
+				       mlx5e_tir_get_tirn(tir), ix, tt, err);
+			final_err = final_err ? : err;
+		}
+	}
+
+	mlx5e_tir_builder_free(builder);
+	return final_err;
+}
 
 /* API for rx_res_rss_* */
 
@@ -252,7 +321,9 @@ int mlx5e_rx_res_rss_set_rxfh(struct mlx5e_rx_res *res, u32 rss_idx,
 			      const bool *symmetric)
 {
 	u32 *vhca_ids = get_vhca_ids(res, 0);
+	enum mlx5_traffic_types tt;
 	struct mlx5e_rss *rss;
+	int err, final_err = 0;
 
 	if (rss_idx >= MLX5E_MAX_NUM_RSS)
 		return -EINVAL;
@@ -261,8 +332,17 @@ int mlx5e_rx_res_rss_set_rxfh(struct mlx5e_rx_res *res, u32 rss_idx,
 	if (!rss)
 		return -ENOENT;
 
-	return mlx5e_rss_set_rxfh(rss, indir, key, hfunc, symmetric,
-				  res->rss_rqns, vhca_ids, res->rss_nch);
+	err = mlx5e_rss_set_rxfh(rss, indir, key, hfunc, symmetric,
+				 res->rss_rqns, vhca_ids, res->rss_nch);
+	if (err || rss_idx != 0 || !(key || hfunc || symmetric))
+		return err;
+
+	/* aRFS TIRs hash like rss[0]; keep them in sync. */
+	for (tt = 0; tt < MLX5E_RX_RES_NUM_ARFS_TT; tt++) {
+		err = mlx5e_rx_res_arfs_tirs_update_hash(res, tt);
+		final_err = final_err ? : err;
+	}
+	return final_err;
 }
 
 int mlx5e_rx_res_rss_get_hash_fields(struct mlx5e_rx_res *res, u32 rss_idx,
@@ -284,6 +364,7 @@ int mlx5e_rx_res_rss_set_hash_fields(struct mlx5e_rx_res *res, u32 rss_idx,
 				     enum mlx5_traffic_types tt, u8 rx_hash_fields)
 {
 	struct mlx5e_rss *rss;
+	int err;
 
 	if (rss_idx >= MLX5E_MAX_NUM_RSS)
 		return -EINVAL;
@@ -292,7 +373,12 @@ int mlx5e_rx_res_rss_set_hash_fields(struct mlx5e_rx_res *res, u32 rss_idx,
 	if (!rss)
 		return -ENOENT;
 
-	return mlx5e_rss_set_hash_fields(rss, tt, rx_hash_fields);
+	err = mlx5e_rss_set_hash_fields(rss, tt, rx_hash_fields);
+	if (err || rss_idx != 0)
+		return err;
+
+	/* aRFS TIRs hash like rss[0]; keep them in sync. */
+	return mlx5e_rx_res_arfs_tirs_update_hash(res, tt);
 }
 
 int mlx5e_rx_res_rss_cnt(struct mlx5e_rx_res *res)
@@ -480,6 +566,75 @@ static void mlx5e_rx_res_channels_destroy(struct mlx5e_rx_res *res)
 	kvfree(res->channels);
 }
 
+static void mlx5e_rx_res_arfs_tirs_destroy(struct mlx5e_rx_res *res,
+					   unsigned int nch)
+{
+	unsigned int ix;
+	int tt;
+
+	if (!mlx5e_rx_res_has_arfs_tirs(res))
+		return;
+
+	for (ix = 0; ix < nch; ix++)
+		for (tt = 0; tt < MLX5E_RX_RES_NUM_ARFS_TT; tt++)
+			mlx5e_tir_destroy(&res->channels[ix].arfs_tir[tt]);
+}
+
+/* Per channel and per aRFS traffic type, create a TIR that points to the
+ * channel's direct RQT and hashes with rss[0]'s parameters. Packets steered
+ * by aRFS then carry the same skb->hash as on the RSS path.
+ */
+static int mlx5e_rx_res_arfs_tirs_init(struct mlx5e_rx_res *res)
+{
+	bool inner_ft_support = res->features & MLX5E_RX_RES_FEATURE_INNER_FT;
+	bool self_lb_blk = res->features & MLX5E_RX_RES_FEATURE_SELF_LB_BLOCK;
+	const struct mlx5e_packet_merge_param *merge = &res->pkt_merge_param;
+	u32 tdn = res->mdev->mlx5e_res.hw_objs.td.tdn;
+	struct mlx5e_tir_builder *builder;
+	unsigned int ix;
+	int err = 0;
+	int tt;
+
+	if (!mlx5e_rx_res_has_arfs_tirs(res))
+		return 0;
+
+	builder = mlx5e_tir_builder_alloc(false);
+	if (!builder)
+		return -ENOMEM;
+
+	for (ix = 0; ix < res->max_nch; ix++) {
+		u32 rqtn = mlx5e_rqt_get_rqtn(&res->channels[ix].direct_rqt);
+		struct mlx5e_tir *tirs = res->channels[ix].arfs_tir;
+
+		for (tt = 0; tt < MLX5E_RX_RES_NUM_ARFS_TT; tt++) {
+			mlx5e_tir_builder_build_rqt(builder, tdn, rqtn,
+						    inner_ft_support);
+			mlx5e_tir_builder_build_packet_merge(builder, merge);
+			mlx5e_tir_builder_build_self_lb_block(builder,
+							      self_lb_blk,
+							      self_lb_blk);
+			mlx5e_rx_res_arfs_build_rss(res, builder, tt);
+
+			err = mlx5e_tir_init(&tirs[tt], builder, res->mdev,
+					     true);
+			mlx5e_tir_builder_clear(builder);
+			if (err) {
+				mlx5_core_warn(res->mdev,
+					       "Failed to create an aRFS TIR: err = %d, ix = %u, tt = %d\n",
+					       err, ix, tt);
+				while (--tt >= 0)
+					mlx5e_tir_destroy(&tirs[tt]);
+				mlx5e_rx_res_arfs_tirs_destroy(res, ix);
+				goto out;
+			}
+		}
+	}
+
+out:
+	mlx5e_tir_builder_free(builder);
+	return err;
+}
+
 static void mlx5e_rx_res_ptp_destroy(struct mlx5e_rx_res *res)
 {
 	mlx5e_tir_destroy(&res->ptp.tir);
@@ -516,13 +671,25 @@ mlx5e_rx_res_create(struct mlx5_core_dev *mdev, enum mlx5e_rx_res_features featu
 	if (err)
 		goto err_rss_destroy;
 
+	/* aRFS TIRs are optional: without them aRFS rules use the direct
+	 * TIRs, as before.
+	 */
+	err = mlx5e_rx_res_arfs_tirs_init(res);
+	if (err) {
+		mlx5_core_warn(mdev,
+			       "Failed to create aRFS TIRs, err = %d; aRFS will use direct TIRs\n",
+			       err);
+		res->features &= ~MLX5E_RX_RES_FEATURE_ARFS;
+	}
+
 	err = mlx5e_rx_res_ptp_init(res);
 	if (err)
-		goto err_channels_destroy;
+		goto err_arfs_tirs_destroy;
 
 	return res;
 
-err_channels_destroy:
+err_arfs_tirs_destroy:
+	mlx5e_rx_res_arfs_tirs_destroy(res, res->max_nch);
 	mlx5e_rx_res_channels_destroy(res);
 err_rss_destroy:
 	__mlx5e_rx_res_rss_destroy(res, 0);
@@ -534,6 +701,7 @@ err_rx_res_free:
 void mlx5e_rx_res_destroy(struct mlx5e_rx_res *res)
 {
 	mlx5e_rx_res_ptp_destroy(res);
+	mlx5e_rx_res_arfs_tirs_destroy(res, res->max_nch);
 	mlx5e_rx_res_channels_destroy(res);
 	mlx5e_rx_res_rss_destroy_all(res);
 	mlx5e_rx_res_free(res);
@@ -547,6 +715,15 @@ unsigned int mlx5e_rx_res_get_max_nch(struct mlx5e_rx_res *res)
 u32 mlx5e_rx_res_get_tirn_direct(struct mlx5e_rx_res *res, unsigned int ix)
 {
 	return mlx5e_tir_get_tirn(&res->channels[ix].direct_tir);
+}
+
+u32 mlx5e_rx_res_get_tirn_arfs(struct mlx5e_rx_res *res, unsigned int ix,
+			       enum mlx5_traffic_types tt)
+{
+	if (!mlx5e_rx_res_has_arfs_tirs(res) || !mlx5e_rx_res_is_arfs_tt(tt))
+		return mlx5e_rx_res_get_tirn_direct(res, ix);
+
+	return mlx5e_tir_get_tirn(&res->channels[ix].arfs_tir[tt]);
 }
 
 u32 mlx5e_rx_res_get_tirn_rss(struct mlx5e_rx_res *res, enum mlx5_traffic_types tt)
@@ -675,7 +852,7 @@ int mlx5e_rx_res_packet_merge_set_param(struct mlx5e_rx_res *res,
 					struct mlx5e_packet_merge_param *pkt_merge_param)
 {
 	struct mlx5e_tir_builder *builder;
-	int err, final_err;
+	int tt, err, final_err;
 	unsigned int ix;
 
 	builder = mlx5e_tir_builder_alloc(true);
@@ -707,6 +884,23 @@ int mlx5e_rx_res_packet_merge_set_param(struct mlx5e_rx_res *res,
 				       mlx5e_tir_get_tirn(&res->channels[ix].direct_tir), ix, err);
 			if (!final_err)
 				final_err = err;
+		}
+
+		if (!mlx5e_rx_res_has_arfs_tirs(res))
+			continue;
+
+		for (tt = 0; tt < MLX5E_RX_RES_NUM_ARFS_TT; tt++) {
+			struct mlx5e_tir *tir = &res->channels[ix].arfs_tir[tt];
+
+			err = mlx5e_tir_modify(tir, builder);
+			if (err) {
+				mlx5_core_warn(res->mdev,
+					       "Failed to update packet merge state of aRFS TIR %#x for channel %u: err = %d\n",
+					       mlx5e_tir_get_tirn(tir),
+					       ix, err);
+				if (!final_err)
+					final_err = err;
+			}
 		}
 	}
 
