@@ -252,6 +252,17 @@ static void pcie_clear_recovery_status(struct pci_dev *dev,
 		pci_aer_clear_fatal_status(dev);
 }
 
+#if IS_ENABLED(CONFIG_PCIE_AER_SYSFS_KUNIT_TEST)
+void pci_aer_test_clear_recovery_status(struct pci_dev *dev, bool frozen,
+					bool clear_fatal_aer)
+{
+	pcie_clear_recovery_status(dev,
+				   frozen ? pci_channel_io_frozen :
+					    pci_channel_io_normal,
+				   clear_fatal_aer);
+}
+#endif
+
 pci_ers_result_t pcie_do_recovery(struct pci_dev *dev,
 		pci_channel_state_t state,
 		pci_ers_result_t (*reset_subordinates)(struct pci_dev *pdev))

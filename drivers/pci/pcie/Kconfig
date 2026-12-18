@@ -140,3 +140,15 @@ config PCIE_PTM
 config PCIE_EDR
 	def_bool y
 	depends on PCIE_DPC && ACPI
+
+config PCIE_AER_SYSFS_KUNIT_TEST
+	bool "KUnit tests for PCIe AER configuration sysfs" if !KUNIT_ALL_TESTS
+	depends on PCIEAER && PCI_MSI && SYSFS && KUNIT=y
+	default KUNIT_ALL_TESTS
+	help
+	  This builds KUnit tests for the PCIe AER configuration sysfs
+	  attributes.  Tests cover visibility gating, RsvdP preservation,
+	  Undefined bit 0 handling, AER IRQ enable/disable lifecycle, and
+	  saved AER capability state synchronization.
+
+	  If unsure, say N.
