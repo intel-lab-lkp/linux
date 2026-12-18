@@ -692,6 +692,7 @@ static int __sched rt_mutex_adjust_prio_chain(struct task_struct *task,
 {
 	struct rt_mutex_waiter *waiter, *top_waiter = orig_waiter;
 	struct rt_mutex_waiter *prerequeue_top_waiter;
+	bool dl_walk;
 	int ret = 0, depth = 0;
 	struct rt_mutex_base *lock;
 	bool detect_deadlock;
@@ -801,11 +802,21 @@ static int __sched rt_mutex_adjust_prio_chain(struct task_struct *task,
 		detect_deadlock = false;
 
 	/*
+	 * A task boosted by a deadline task runs on the parameters of its
+	 * donor, dl.pi_se, and passes that donor down the chain. The donor
+	 * can change while the priority and the deadline of the task stay
+	 * the same, and the checks below cannot see it. Until deadline
+	 * inheritance is reworked, do not stop the walk early at a task
+	 * with a deadline priority: walk to the end of the chain.
+	 */
+	dl_walk = dl_prio(task->prio);
+
+	/*
 	 * Drop out, when the task has no waiters. Note,
 	 * top_waiter can be NULL, when we are in the deboosting
 	 * mode!
 	 */
-	if (top_waiter) {
+	if (top_waiter && !dl_walk) {
 		if (!task_has_pi_waiters(task))
 			goto out_unlock_pi;
 		/*
@@ -829,7 +840,8 @@ static int __sched rt_mutex_adjust_prio_chain(struct task_struct *task,
 	 * enabled we continue, but stop the requeueing in the chain
 	 * walk.
 	 */
-	if (rt_waiter_node_equal(&waiter->tree, task_to_waiter_node(task))) {
+	if (rt_waiter_node_equal(&waiter->tree, task_to_waiter_node(task)) &&
+	    !dl_walk) {
 		if (!detect_deadlock)
 			goto out_unlock_pi;
 		else
