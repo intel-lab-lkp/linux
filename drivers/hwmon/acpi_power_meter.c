@@ -1057,9 +1057,10 @@ static int __init enable_cap_knobs(const struct dmi_system_id *d)
 
 static const struct dmi_system_id pm_dmi_table[] __initconst = {
 	{
-		enable_cap_knobs, "IBM Active Energy Manager",
-		{
-			DMI_MATCH(DMI_SYS_VENDOR, "IBM")
+		.callback = enable_cap_knobs,
+		.ident = "IBM Active Energy Manager",
+		.matches = {
+			DMI_MATCH(DMI_SYS_VENDOR, "IBM"),
 		},
 	},
 	{}

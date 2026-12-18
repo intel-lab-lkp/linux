@@ -1159,35 +1159,57 @@ static int applesmc_dmi_match(const struct dmi_system_id *id)
  * So we need to put "Apple MacBook Pro" before "Apple MacBook".
  */
 static const struct dmi_system_id applesmc_whitelist[] __initconst = {
-	{ applesmc_dmi_match, "Apple MacBook Air", {
-	  DMI_MATCH(DMI_BOARD_VENDOR, "Apple"),
-	  DMI_MATCH(DMI_PRODUCT_NAME, "MacBookAir") },
+	{
+		.callback = applesmc_dmi_match,
+		.ident = "Apple MacBook Air",
+		.matches = {
+			DMI_MATCH(DMI_BOARD_VENDOR, "Apple"),
+			DMI_MATCH(DMI_PRODUCT_NAME, "MacBookAir"),
+		},
+	}, {
+		.callback = applesmc_dmi_match,
+		.ident = "Apple MacBook Pro",
+		.matches = {
+			DMI_MATCH(DMI_BOARD_VENDOR, "Apple"),
+			DMI_MATCH(DMI_PRODUCT_NAME, "MacBookPro"),
+		},
+	}, {
+		.callback = applesmc_dmi_match,
+		.ident = "Apple MacBook",
+		.matches = {
+			DMI_MATCH(DMI_BOARD_VENDOR, "Apple"),
+			DMI_MATCH(DMI_PRODUCT_NAME, "MacBook"),
+		},
+	}, {
+		.callback = applesmc_dmi_match,
+		.ident = "Apple Macmini",
+		.matches = {
+			DMI_MATCH(DMI_BOARD_VENDOR, "Apple"),
+			DMI_MATCH(DMI_PRODUCT_NAME, "Macmini"),
+		},
+	}, {
+		.callback = applesmc_dmi_match,
+		.ident = "Apple MacPro",
+		.matches = {
+			DMI_MATCH(DMI_BOARD_VENDOR, "Apple"),
+			DMI_MATCH(DMI_PRODUCT_NAME, "MacPro"),
+		},
+	}, {
+		.callback = applesmc_dmi_match,
+		.ident = "Apple iMac",
+		.matches = {
+			DMI_MATCH(DMI_BOARD_VENDOR, "Apple"),
+			DMI_MATCH(DMI_PRODUCT_NAME, "iMac"),
+		},
+	}, {
+		.callback = applesmc_dmi_match,
+		.ident = "Apple Xserve",
+		.matches = {
+			DMI_MATCH(DMI_BOARD_VENDOR, "Apple"),
+			DMI_MATCH(DMI_PRODUCT_NAME, "Xserve"),
+		},
 	},
-	{ applesmc_dmi_match, "Apple MacBook Pro", {
-	  DMI_MATCH(DMI_BOARD_VENDOR, "Apple"),
-	  DMI_MATCH(DMI_PRODUCT_NAME, "MacBookPro") },
-	},
-	{ applesmc_dmi_match, "Apple MacBook", {
-	  DMI_MATCH(DMI_BOARD_VENDOR, "Apple"),
-	  DMI_MATCH(DMI_PRODUCT_NAME, "MacBook") },
-	},
-	{ applesmc_dmi_match, "Apple Macmini", {
-	  DMI_MATCH(DMI_BOARD_VENDOR, "Apple"),
-	  DMI_MATCH(DMI_PRODUCT_NAME, "Macmini") },
-	},
-	{ applesmc_dmi_match, "Apple MacPro", {
-	  DMI_MATCH(DMI_BOARD_VENDOR, "Apple"),
-	  DMI_MATCH(DMI_PRODUCT_NAME, "MacPro") },
-	},
-	{ applesmc_dmi_match, "Apple iMac", {
-	  DMI_MATCH(DMI_BOARD_VENDOR, "Apple"),
-	  DMI_MATCH(DMI_PRODUCT_NAME, "iMac") },
-	},
-	{ applesmc_dmi_match, "Apple Xserve", {
-	  DMI_MATCH(DMI_BOARD_VENDOR, "Apple"),
-	  DMI_MATCH(DMI_PRODUCT_NAME, "Xserve") },
-	},
-	{ .ident = NULL }
+	{ }
 };
 MODULE_DEVICE_TABLE(dmi, applesmc_whitelist);
 
