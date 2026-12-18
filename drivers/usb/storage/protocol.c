@@ -29,8 +29,10 @@
 
 #include <linux/highmem.h>
 #include <linux/export.h>
+#include <linux/usb.h>
 #include <scsi/scsi.h>
 #include <scsi/scsi_cmnd.h>
+#include <asm/byteorder.h>
 
 #include "usb.h"
 #include "protocol.h"
@@ -85,10 +87,24 @@ void usb_stor_ufi_command(struct scsi_cmnd *srb, struct us_data *us)
 		srb->cmnd[4] = 36;
 		break;
 
-		/* again, for MODE_SENSE_10, we get the minimum (8) */
+		/* Handle MODE SENSE allocation length compatibility. */
 	case MODE_SENSE_10:
-		srb->cmnd[7] = 0;
-		srb->cmnd[8] = 8;
+		if (le16_to_cpu(us->pusb_dev->descriptor.idVendor) == 0x0644 &&
+		    le16_to_cpu(us->pusb_dev->descriptor.idProduct) == 0x0000 &&
+		    le16_to_cpu(us->pusb_dev->descriptor.bcdDevice) == 0x0200) {
+			/*
+			 * TEAC UF000x ignores the upper byte of
+			 * the MODE SENSE allocation length.
+			 */
+			if (srb->cmnd[7]) {
+				srb->cmnd[7] = 0;
+				srb->cmnd[8] = 0xff;
+			}
+		} else {
+			/* Preserve legacy UFI behavior. */
+			srb->cmnd[7] = 0;
+			srb->cmnd[8] = 8;
+		}
 		break;
 
 		/* for REQUEST_SENSE, UFI devices only ever return 18 bytes */
