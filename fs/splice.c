@@ -781,17 +781,16 @@ ssize_t splice_to_socket(struct pipe_inode_info *pipe, struct file *out,
 
 	splice_from_pipe_begin(&sd);
 	while (sd.total_len) {
-		unsigned int head, tail, bc = 0;
+		unsigned int tail, bc = 0;
 		size_t remain = sd.total_len;
 
 		ret = splice_from_pipe_next(pipe, &sd);
 		if (ret <= 0)
 			break;
 
-		head = pipe->head;
 		tail = pipe->tail;
 
-		while (!pipe_empty(head, tail)) {
+		while (!pipe_empty(sd.end, tail)) {
 			struct pipe_buffer *buf = pipe_buf(pipe, tail);
 			size_t seg;
 
@@ -822,43 +821,38 @@ ssize_t splice_to_socket(struct pipe_inode_info *pipe, struct file *out,
 		msg.msg_flags = MSG_SPLICE_PAGES;
 		if (flags & SPLICE_F_MORE)
 			msg.msg_flags |= MSG_MORE;
-		if (remain && pipe_occupancy(pipe->head, tail) > 0)
+		if (remain && pipe_occupancy(sd.end, tail) > 0)
 			msg.msg_flags |= MSG_MORE;
 		if (out->f_flags & O_NONBLOCK)
 			msg.msg_flags |= MSG_DONTWAIT;
 
 		iov_iter_bvec(&msg.msg_iter, ITER_SOURCE, bvec, bc,
 			      sd.total_len - remain);
+
+		/*
+		 * The socket can take a long time so don't keep the pipe locked
+		 * for it.
+		 */
+		pipe_claim(pipe, tail - pipe->tail);
+		splice_unlock(pipe, &sd);
 		ret = sock_sendmsg(sock, &msg);
-		if (ret <= 0)
+		pipe_lock(pipe);
+
+		if (ret <= 0) {
+			pipe_unclaim(pipe);
 			break;
+		}
 
 		sd.num_spliced += ret;
 		sd.total_len -= ret;
-		tail = pipe->tail;
-		while (ret > 0) {
-			struct pipe_buffer *buf = pipe_buf(pipe, tail);
-			size_t seg = min_t(size_t, ret, buf->len);
 
-			buf->offset += seg;
-			buf->len -= seg;
-			ret -= seg;
-
-			if (!buf->len) {
-				pipe_buf_release(pipe, buf);
-				tail++;
-			}
-		}
-
-		if (tail != pipe->tail) {
-			pipe->tail = tail;
-			if (!pipe_is_private(pipe))
-				sd.need_wakeup = true;
-		}
+		/* Take out what was sent. A short send leaves the rest. */
+		if (__pipe_consume_claimed(pipe, ret))
+			sd.need_wakeup = true;
+		pipe_unclaim(pipe);
 	}
 
-	pipe_unlock(pipe);
-	splice_from_pipe_end(pipe, &sd);
+	splice_unlock(pipe, &sd);
 	return sd.num_spliced ?: ret;
 }
 #endif
