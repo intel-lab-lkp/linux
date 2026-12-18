@@ -1055,8 +1055,16 @@ static int omap_i2c_xfer_msg(struct i2c_adapter *adap,
 		return -EIO;
 	}
 
-	if (omap->cmd_err & OMAP_I2C_STAT_AL)
+	if (omap->cmd_err & OMAP_I2C_STAT_AL) {
+		/*
+		 * No longer master, start over from a known state. BB is 0
+		 * after a reset, so only do this if the next transfer waits
+		 * for the bus to be free, as another master may be using it.
+		 */
+		if (omap->rev > OMAP_I2C_REV_ON_3430_3530)
+			omap_i2c_reinit(omap, polling);
 		return -EAGAIN;
+	}
 
 	if (omap->cmd_err & OMAP_I2C_STAT_NACK) {
 		if (msg->flags & I2C_M_IGNORE_NAK)
