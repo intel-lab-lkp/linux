@@ -630,6 +630,7 @@ static int vcc_probe(struct vio_dev *vdev, const struct vio_device_id *id)
 	port->domain = kstrdup(domain, GFP_KERNEL);
 	if (!port->domain) {
 		rv = -ENOMEM;
+		mdesc_release(hp);
 		goto unreg_tty;
 	}
 
