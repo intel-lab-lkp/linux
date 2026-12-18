@@ -90,27 +90,39 @@ static inline __be16 vlan_proto(const struct sk_buff *skb)
 		return 0;
 }
 
-static inline bool is_vlan_ip(const struct sk_buff *skb, const struct net *net)
+static inline bool is_vlan_enabled(const struct sk_buff *skb,
+				   const struct net *net)
 {
 	struct brnf_net *brnet = net_generic(net, brnf_net_id);
+	struct net_bridge_port *port = NULL;
 
-	return vlan_proto(skb) == htons(ETH_P_IP) && brnet->filter_vlan_tagged;
+	if (brnet->filter_vlan_tagged)
+		return true;
+
+	if (skb->dev)
+		port = br_port_get_rcu(skb->dev);
+
+	if (port && port->br)
+		return br_opt_get(port->br, BROPT_VLAN_ENABLED) &&
+		       br_vlan_proto(port->br) == skb->vlan_proto;
+
+	return false;
+}
+
+static inline bool is_vlan_ip(const struct sk_buff *skb, const struct net *net)
+{
+	return vlan_proto(skb) == htons(ETH_P_IP) && is_vlan_enabled(skb, net);
 }
 
 static inline bool is_vlan_ipv6(const struct sk_buff *skb,
 				const struct net *net)
 {
-	struct brnf_net *brnet = net_generic(net, brnf_net_id);
-
-	return vlan_proto(skb) == htons(ETH_P_IPV6) &&
-	       brnet->filter_vlan_tagged;
+	return vlan_proto(skb) == htons(ETH_P_IPV6) && is_vlan_enabled(skb, net);
 }
 
 static inline bool is_vlan_arp(const struct sk_buff *skb, const struct net *net)
 {
-	struct brnf_net *brnet = net_generic(net, brnf_net_id);
-
-	return vlan_proto(skb) == htons(ETH_P_ARP) && brnet->filter_vlan_tagged;
+	return vlan_proto(skb) == htons(ETH_P_ARP) && is_vlan_enabled(skb, net);
 }
 
 static inline __be16 pppoe_proto(const struct sk_buff *skb)
