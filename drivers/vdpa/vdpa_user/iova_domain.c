@@ -110,11 +110,25 @@ void vduse_domain_clear_map(struct vduse_iova_domain *domain,
 	spin_unlock(&domain->iotlb_lock);
 }
 
+static void vduse_domain_unmap_bounce_page(struct vduse_iova_domain *domain,
+					   u64 iova, u64 size)
+{
+	struct vduse_bounce_map *map;
+	u64 last = iova + size - 1;
+
+	while (iova <= last) {
+		map = &domain->bounce_maps[iova >> BOUNCE_MAP_SHIFT];
+		map->orig_phys = INVALID_PHYS_ADDR;
+		iova += BOUNCE_MAP_SIZE;
+	}
+}
+
 static int vduse_domain_map_bounce_page(struct vduse_iova_domain *domain,
 					 u64 iova, u64 size, u64 paddr)
 {
 	struct vduse_bounce_map *map, *head_map;
 	struct page *tmp_page;
+	u64 start = iova;
 	u64 last = iova + size - 1;
 
 	while (iova <= last) {
@@ -136,7 +150,7 @@ static int vduse_domain_map_bounce_page(struct vduse_iova_domain *domain,
 			if (!head_map->bounce_page) {
 				tmp_page = alloc_page(GFP_ATOMIC | __GFP_ZERO);
 				if (!tmp_page)
-					return -ENOMEM;
+					goto err_unmap;
 				if (cmpxchg(&head_map->bounce_page, NULL, tmp_page))
 					__free_page(tmp_page);
 			}
@@ -147,19 +161,11 @@ static int vduse_domain_map_bounce_page(struct vduse_iova_domain *domain,
 		iova += BOUNCE_MAP_SIZE;
 	}
 	return 0;
-}
 
-static void vduse_domain_unmap_bounce_page(struct vduse_iova_domain *domain,
-					   u64 iova, u64 size)
-{
-	struct vduse_bounce_map *map;
-	u64 last = iova + size - 1;
-
-	while (iova <= last) {
-		map = &domain->bounce_maps[iova >> BOUNCE_MAP_SHIFT];
-		map->orig_phys = INVALID_PHYS_ADDR;
-		iova += BOUNCE_MAP_SIZE;
-	}
+err_unmap:
+	if (iova != start)
+		vduse_domain_unmap_bounce_page(domain, start, iova - start);
+	return -ENOMEM;
 }
 
 static unsigned int offset_in_bounce_page(dma_addr_t addr)
