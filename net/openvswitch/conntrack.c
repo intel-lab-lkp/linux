@@ -1076,6 +1076,18 @@ int ovs_ct_execute(struct net *net, struct sk_buff *skb,
 					      info->family, skb);
 		if (err)
 			return err;
+
+		/* Reassembly took the first fragment's geometry; the cached
+		 * offset and the key's L2 protocol may no longer match.
+		 */
+		nh_ofs = skb_mac_header_was_set(skb) ?
+			 skb->data - skb_mac_header(skb) : 0;
+		if (!!nh_ofs !=
+		    (ovs_key_mac_proto(key) == MAC_PROTO_ETHERNET)) {
+			ovs_kfree_skb_reason(skb,
+					     OVS_DROP_FRAG_MAC_PROTO_MISMATCH);
+			return -EINVAL;
+		}
 	}
 
 	if (info->commit)
