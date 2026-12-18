@@ -55,6 +55,7 @@ struct qcom_cpufreq_match_data {
 			   struct qcom_cpufreq_drv *drv);
 	const char **pd_names;
 	unsigned int num_pd_names;
+	bool pd_optional;
 };
 
 struct qcom_cpufreq_drv_cpu {
@@ -446,6 +447,13 @@ static const struct qcom_cpufreq_match_data match_data_kryo = {
 	.get_version = qcom_cpufreq_kryo_name_version,
 };
 
+static const struct qcom_cpufreq_match_data match_data_msm8996 = {
+	.get_version = qcom_cpufreq_kryo_name_version,
+	.pd_names = (const char *[]) { "cpr" },
+	.num_pd_names = 1,
+	.pd_optional = true,
+};
+
 static const struct qcom_cpufreq_match_data match_data_krait = {
 	.get_version = qcom_cpufreq_krait_name_version,
 };
@@ -556,13 +564,15 @@ static int qcom_cpufreq_probe(struct platform_device *pdev)
 		if (config.supported_hw) {
 			drv->cpus[cpu].opp_token = dev_pm_opp_set_config(cpu_dev, &config);
 			if (drv->cpus[cpu].opp_token < 0) {
-				ret = drv->cpus[cpu].opp_token;
-				dev_err(cpu_dev, "Failed to set OPP config\n");
+				ret = dev_err_probe(cpu_dev, drv->cpus[cpu].opp_token,
+						    "Failed to set OPP config\n");
 				goto free_opp;
 			}
 		}
 
-		if (drv->data->pd_names) {
+		if (drv->data->pd_names &&
+		    (!drv->data->pd_optional ||
+		     of_property_present(cpu_dev->of_node, "power-domain-names"))) {
 			struct dev_pm_domain_attach_data attach_data = {
 				.pd_names = drv->data->pd_names,
 				.num_pd_names = drv->data->num_pd_names,
@@ -631,9 +641,9 @@ static struct platform_driver qcom_cpufreq_driver = {
 };
 
 static const struct of_device_id qcom_cpufreq_match_list[] __initconst __maybe_unused = {
-	{ .compatible = "qcom,apq8096", .data = &match_data_kryo },
+	{ .compatible = "qcom,apq8096", .data = &match_data_msm8996 },
 	{ .compatible = "qcom,msm8909", .data = &match_data_msm8909 },
-	{ .compatible = "qcom,msm8996", .data = &match_data_kryo },
+	{ .compatible = "qcom,msm8996", .data = &match_data_msm8996 },
 	{ .compatible = "qcom,qcs404", .data = &match_data_qcs404 },
 	{ .compatible = "qcom,ipq5210", .data = &match_data_kryo },
 	{ .compatible = "qcom,ipq5332", .data = &match_data_kryo },
