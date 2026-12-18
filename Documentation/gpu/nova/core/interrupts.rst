@@ -583,7 +583,8 @@ GMC replies match on command ID and sequence number, and GMC events arriving
 during a wait go to the caller's handler; unclaimed replies and unknown command
 IDs are logged at warning level, and other GMC events are dropped.
 
-The RPC sequence number takes no part in the match.
+RPC replies match on function code and sequence number, whereas unsolicited
+events match on function code alone.
 
 The read pointer advances past every valid element, whether it matched or was
 an event. An element that fails framing or message-header validation, or
