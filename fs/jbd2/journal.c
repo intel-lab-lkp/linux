@@ -58,6 +58,7 @@ MODULE_PARM_DESC(jbd2_debug, "Debugging level for jbd2");
 EXPORT_SYMBOL(jbd2_journal_extend);
 EXPORT_SYMBOL(jbd2_journal_stop);
 EXPORT_SYMBOL(jbd2_journal_lock_updates);
+EXPORT_SYMBOL(jbd2_journal_trylock_updates);
 EXPORT_SYMBOL(jbd2_journal_unlock_updates);
 EXPORT_SYMBOL(jbd2_journal_get_write_access);
 EXPORT_SYMBOL(jbd2_journal_get_create_access);
@@ -699,7 +700,8 @@ int jbd2_log_wait_commit(journal_t *journal, tid_t tid)
  * Start a fast commit. If there's an ongoing fast or full commit wait for
  * it to complete. Returns 0 if a new fast commit was started. Returns -EALREADY
  * if a fast commit is not needed, either because there's an already a commit
- * going on or this tid has already been committed. Returns -EINVAL if no jbd2
+ * going on or this tid has already been committed. Returns -EAGAIN if a
+ * journal update barrier is active. Returns -EINVAL if no jbd2
  * commit has yet been performed, or none since the journal was last marked
  * empty.
  */
@@ -741,6 +743,19 @@ int jbd2_fc_begin_commit(journal_t *journal, tid_t tid)
 		finish_wait(&journal->j_fc_wait, &wait);
 		return -EALREADY;
 	}
+
+	/*
+	 * Check j_blocked after ongoing commits so concurrent fast commits
+	 * still wait on j_fc_wait while an active fast commit holds the
+	 * barrier. Otherwise someone else holds jbd2_journal_lock_updates();
+	 * bail out before setting JBD2_FAST_COMMIT_ONGOING to avoid
+	 * deadlocking with it.
+	 */
+	if (journal->j_blocked) {
+		write_unlock(&journal->j_state_lock);
+		return -EAGAIN;
+	}
+
 	journal->j_flags |= JBD2_FAST_COMMIT_ONGOING;
 	write_unlock(&journal->j_state_lock);
 

@@ -57,8 +57,9 @@
  *     deleted while it is being flushed.
  * [2] Flush data buffers to disk and clear "EXT4_STATE_FC_FLUSHING_DATA"
  *     state.
- * [3] Lock the journal by calling jbd2_journal_lock_updates(). This ensures
- *     that all the existing handles finish and no new handles can start.
+ * [3] Try to lock the journal by calling jbd2_journal_trylock_updates(). This
+ *     ensures that all the existing handles finish and no new handles can
+ *     start, falling back to a full commit if another barrier is active.
  * [4] Mark all the fast commit eligible inodes as undergoing fast commit by
  *     setting "EXT4_STATE_FC_COMMITTING" state, and snapshot the inode state
  *     needed for log writing.
@@ -1404,8 +1405,17 @@ static int ext4_fc_perform_commit(journal_t *journal, tid_t commit_tid)
 		return ret;
 	}
 
-	/* Step 4: Mark all inodes as being committed. */
-	jbd2_journal_lock_updates(journal);
+	/*
+	 * Step 4: Mark all inodes as being committed. Use trylock here because
+	 * JBD2_FAST_COMMIT_ONGOING blocks kjournald2; waiting for an active
+	 * journal update barrier would deadlock with a barrier holder waiting
+	 * in jbd2_journal_flush().
+	 */
+	ret = jbd2_journal_trylock_updates(journal);
+	if (ret) {
+		kvfree(inodes);
+		return ret;
+	}
 	lock_start = ktime_get();
 	/*
 	 * The journal is now locked. No more handles can start and all the
@@ -1616,8 +1626,10 @@ restart_fc:
 		 * Commit couldn't start. Just update stats and perform a
 		 * full commit.
 		 */
-		ext4_fc_update_stats(sb, EXT4_FC_STATUS_FAILED, 0, 0,
-				commit_tid);
+		ext4_fc_update_stats(sb,
+				     ret == -EAGAIN ? EXT4_FC_STATUS_INELIGIBLE :
+						      EXT4_FC_STATUS_FAILED,
+				     0, 0, commit_tid);
 		return jbd2_complete_transaction(journal, commit_tid);
 	}
 

@@ -847,17 +847,7 @@ void jbd2_journal_wait_updates(journal_t *journal)
 	}
 }
 
-/**
- * jbd2_journal_lock_updates () - establish a transaction barrier.
- * @journal:  Journal to establish a barrier on.
- *
- * This locks out any further updates from being started, and blocks
- * until all existing updates have completed, returning only once the
- * journal is in a quiescent state with no updates running.
- *
- * The journal lock should not be held on entry.
- */
-void jbd2_journal_lock_updates(journal_t *journal)
+static int __jbd2_journal_lock_updates(journal_t *journal, bool trylock)
 {
 	might_sleep();
 	jbd2_might_wait_for_commit(journal);
@@ -865,6 +855,8 @@ void jbd2_journal_lock_updates(journal_t *journal)
 	write_lock(&journal->j_state_lock);
 	while (journal->j_blocked) {
 		write_unlock(&journal->j_state_lock);
+		if (trylock)
+			return -EAGAIN;
 		wait_event(journal->j_wait_transaction_locked,
 			   !READ_ONCE(journal->j_blocked));
 		write_lock(&journal->j_state_lock);
@@ -883,6 +875,37 @@ void jbd2_journal_lock_updates(journal_t *journal)
 	jbd2_journal_wait_updates(journal);
 
 	write_unlock(&journal->j_state_lock);
+	return 0;
+}
+
+/**
+ * jbd2_journal_lock_updates () - establish a transaction barrier.
+ * @journal:  Journal to establish a barrier on.
+ *
+ * This locks out any further updates from being started, and blocks
+ * until all existing updates have completed, returning only once the
+ * journal is in a quiescent state with no updates running.
+ *
+ * The journal lock should not be held on entry.
+ */
+void jbd2_journal_lock_updates(journal_t *journal)
+{
+	__jbd2_journal_lock_updates(journal, false);
+}
+
+/**
+ * jbd2_journal_trylock_updates() - try to establish a transaction barrier.
+ * @journal:  Journal to establish a barrier on.
+ *
+ * Like jbd2_journal_lock_updates(), but returns -EAGAIN immediately if
+ * another transaction barrier is already active. Once the barrier is
+ * acquired, this still sleeps until existing updates complete.
+ *
+ * Return: 0 on success, or -EAGAIN if the journal is already blocked.
+ */
+int jbd2_journal_trylock_updates(journal_t *journal)
+{
+	return __jbd2_journal_lock_updates(journal, true);
 }
 
 /**
