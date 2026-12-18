@@ -5701,7 +5701,7 @@ static void statmount_propagate_from(struct kstatmount *s)
 
 	s->sm.mask |= STATMOUNT_PROPAGATE_FROM;
 	if (IS_MNT_SLAVE(m))
-		s->sm.propagate_from = get_dominating_id(m, &current->fs->root);
+		s->sm.propagate_from = get_dominating_id(m, &s->root);
 }
 
 static int statmount_mnt_root(struct kstatmount *s, struct seq_file *seq)
