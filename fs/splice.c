@@ -61,12 +61,14 @@ static noinline void pipe_clear_nowait(struct file *file)
  * is a page cache page, IO may be in flight.
  */
 static int page_cache_pipe_buf_confirm(struct pipe_inode_info *pipe,
-				       struct pipe_buffer *buf)
+				       struct pipe_buffer *buf, bool nonblock)
 {
 	struct folio *folio = page_folio(buf->page);
 	int err;
 
 	if (!folio_test_uptodate(folio)) {
+		if (nonblock)
+			return -EAGAIN;
 		folio_lock(folio);
 
 		/*

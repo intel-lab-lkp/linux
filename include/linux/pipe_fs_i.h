@@ -160,9 +160,11 @@ struct pipe_buf_operations {
 	 * and that the contents are good. If the pages in the pipe belong
 	 * to a file system, we may need to wait for IO completion in this
 	 * hook. Returns 0 for good, or a negative error value in case of
-	 * error.  If not present all pages are considered good.
+	 * error.  If not present all pages are considered good.  With
+	 * @nonblock it returns -EAGAIN instead of waiting.
 	 */
-	int (*confirm)(struct pipe_inode_info *, struct pipe_buffer *);
+	int (*confirm)(struct pipe_inode_info *pipe, struct pipe_buffer *buf,
+		       bool nonblock);
 
 	/*
 	 * When the contents of this pipe buffer has been completely
@@ -340,7 +342,22 @@ static inline int pipe_buf_confirm(struct pipe_inode_info *pipe,
 {
 	if (!buf->ops->confirm)
 		return 0;
-	return buf->ops->confirm(pipe, buf);
+	return buf->ops->confirm(pipe, buf, false);
+}
+
+/**
+ * pipe_buf_try_confirm - verify contents of the pipe buffer without waiting
+ * @pipe:	the pipe that the buffer belongs to
+ * @buf:	the buffer to confirm
+ *
+ * Return: what pipe_buf_confirm() returns, or -EAGAIN if that would wait.
+ */
+static inline int pipe_buf_try_confirm(struct pipe_inode_info *pipe,
+				       struct pipe_buffer *buf)
+{
+	if (!buf->ops->confirm)
+		return 0;
+	return buf->ops->confirm(pipe, buf, true);
 }
 
 /* Differs from PIPE_BUF in that PIPE_SIZE is the length of the actual
