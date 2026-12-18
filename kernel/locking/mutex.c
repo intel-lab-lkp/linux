@@ -1241,8 +1241,11 @@ ww_mutex_lock(struct ww_mutex *lock, struct ww_acquire_ctx *ctx)
 	might_sleep();
 
 	if (__mutex_trylock_fast(&lock->base)) {
-		if (ctx)
+		if (ctx) {
+			if (ctx->acquired == 0)
+				ctx->wounded = 0;
 			ww_mutex_set_context_fastpath(lock, ctx);
+		}
 		return 0;
 	}
 
