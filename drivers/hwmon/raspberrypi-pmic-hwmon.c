@@ -279,7 +279,7 @@ static int rpi_pmic_probe(struct platform_device *pdev)
 }
 
 static const struct platform_device_id rpi_pmic_id[] = {
-	{ "raspberrypi-pmic-hwmon", },
+	{ .name = "raspberrypi-pmic-hwmon" },
 	{ }
 };
 MODULE_DEVICE_TABLE(platform, rpi_pmic_id);
