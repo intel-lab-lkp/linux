@@ -1659,6 +1659,18 @@ first_visible_lease(struct inode *inode, struct file_lease *new_fl, unsigned int
 	return NULL;
 }
 
+/*
+ * lease-break-time can be any int. Multiply in unsigned long and cap the
+ * result at MAX_JIFFY_OFFSET so that it stays a valid timeout.
+ */
+static unsigned long lease_break_jiffies(void)
+{
+	int secs = READ_ONCE(lease_break_time);
+
+	if (secs <= 0)
+		return 0;
+	return min_t(unsigned long, secs, MAX_JIFFY_OFFSET / HZ) * HZ;
+}
 
 /**
  * __break_lease	-	revoke all outstanding leases on file
@@ -1681,7 +1693,7 @@ int __break_lease(struct inode *inode, unsigned int flags)
 	unsigned int type;
 	LIST_HEAD(dispose);
 	bool want_write = !(flags & LEASE_BREAK_OPEN_RDONLY);
-	int error = 0;
+	long error = 0;
 
 	trace_break_lease(inode, flags);
 
@@ -1708,9 +1720,9 @@ int __break_lease(struct inode *inode, unsigned int flags)
 	if (!first_visible_lease(inode, new_fl, flags))
 		goto out;
 
-	break_time = 0;
-	if (lease_break_time > 0) {
-		break_time = jiffies + lease_break_time * HZ;
+	break_time = lease_break_jiffies();
+	if (break_time) {
+		break_time += jiffies;
 		if (break_time == 0)
 			break_time++;	/* so that 0 means no break time */
 	}
@@ -1749,8 +1761,8 @@ restart:
 	break_time = fl->fl_break_time;
 	if (break_time != 0) {
 		if (time_after(jiffies, break_time)) {
-			fl->fl_break_time = jiffies + lease_break_time * HZ;
-			break_time = lease_break_time * HZ;
+			break_time = lease_break_jiffies();
+			fl->fl_break_time = jiffies + break_time;
 		} else
 			break_time -= jiffies;
 	} else
