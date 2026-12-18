@@ -206,12 +206,25 @@ int c4iw_fill_res_cm_id_entry(struct sk_buff *msg,
 	iw_cm_id = rdma_iw_cm_id(cm_id);
 	if (!iw_cm_id)
 		return 0;
-	epcp = (struct c4iw_ep_common *)iw_cm_id->provider_data;
-	if (!epcp)
+
+	/*
+	 * The ep may be freed concurrently: provider_data is cleared before
+	 * the ep is released and the ep is freed via kfree_rcu(), so only
+	 * use it if a reference can be taken under RCU.
+	 */
+	rcu_read_lock();
+	epcp = READ_ONCE(iw_cm_id->provider_data);
+	if (!epcp || !kref_get_unless_zero(&epcp->kref)) {
+		rcu_read_unlock();
 		return 0;
+	}
+	rcu_read_unlock();
+
 	uep = kzalloc_obj(*uep);
-	if (!uep)
+	if (!uep) {
+		c4iw_put_ep(epcp);
 		return 0;
+	}
 
 	table_attr = nla_nest_start_noflag(msg, RDMA_NLDEV_ATTR_DRIVER);
 	if (!table_attr)
@@ -222,11 +235,13 @@ int c4iw_fill_res_cm_id_entry(struct sk_buff *msg,
 	if (epcp->state == LISTEN) {
 		uep->lep = *(struct c4iw_listen_ep *)epcp;
 		mutex_unlock(&epcp->mutex);
+		c4iw_put_ep(epcp);
 		listen_ep = &uep->lep;
 		epcp = &listen_ep->com;
 	} else {
 		uep->ep = *(struct c4iw_ep *)epcp;
 		mutex_unlock(&epcp->mutex);
+		c4iw_put_ep(epcp);
 		ep = &uep->ep;
 		epcp = &ep->com;
 	}
@@ -263,8 +278,11 @@ int c4iw_fill_res_cm_id_entry(struct sk_buff *msg,
 
 err_cancel_table:
 	nla_nest_cancel(msg, table_attr);
+	kfree(uep);
+	return -EMSGSIZE;
 err_free_uep:
 	kfree(uep);
+	c4iw_put_ep(epcp);
 	return -EMSGSIZE;
 }
 

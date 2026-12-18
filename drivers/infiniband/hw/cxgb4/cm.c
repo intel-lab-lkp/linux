@@ -149,6 +149,11 @@ static DEFINE_SPINLOCK(timeout_lock);
 
 static void deref_cm_id(struct c4iw_ep_common *epc)
 {
+	/*
+	 * Hide the ep from c4iw_fill_res_cm_id_entry(). Do it before
+	 * rem_ref(), which may free the cm_id.
+	 */
+	WRITE_ONCE(epc->cm_id->provider_data, NULL);
 	epc->cm_id->rem_ref(epc->cm_id);
 	epc->cm_id = NULL;
 	set_bit(CM_ID_DEREFED, &epc->history);
@@ -411,7 +416,8 @@ void _c4iw_free_ep(struct kref *kref)
 	if (!skb_queue_empty(&ep->com.ep_skb_list))
 		skb_queue_purge(&ep->com.ep_skb_list);
 	c4iw_put_wr_wait(ep->com.wr_waitp);
-	kfree(ep);
+	/* c4iw_fill_res_cm_id_entry() may still read the kref under RCU */
+	kfree_rcu(ep, com.rcu);
 }
 
 static void release_ep_resources(struct c4iw_ep *ep)
@@ -3101,6 +3107,7 @@ int c4iw_reject_cr(struct iw_cm_id *cm_id, const void *pdata, u8 pdata_len)
 	mutex_lock(&ep->com.mutex);
 	if (ep->com.state != MPA_REQ_RCVD) {
 		mutex_unlock(&ep->com.mutex);
+		WRITE_ONCE(cm_id->provider_data, NULL);
 		c4iw_put_ep(&ep->com);
 		return -ECONNRESET;
 	}
@@ -3113,6 +3120,7 @@ int c4iw_reject_cr(struct iw_cm_id *cm_id, const void *pdata, u8 pdata_len)
 
 	stop_ep_timer(ep);
 	c4iw_ep_disconnect(ep, abort != 0, GFP_KERNEL);
+	WRITE_ONCE(cm_id->provider_data, NULL);
 	c4iw_put_ep(&ep->com);
 	return 0;
 }
@@ -3228,6 +3236,7 @@ err_out:
 	mutex_unlock(&ep->com.mutex);
 	if (abort)
 		c4iw_ep_disconnect(ep, 1, GFP_KERNEL);
+	WRITE_ONCE(cm_id->provider_data, NULL);
 	c4iw_put_ep(&ep->com);
 	return err;
 }

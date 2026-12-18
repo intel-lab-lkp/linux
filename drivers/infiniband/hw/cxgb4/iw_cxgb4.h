@@ -887,6 +887,7 @@ struct c4iw_ep_common {
 	struct c4iw_wr_wait *wr_waitp;
 	unsigned long flags;
 	unsigned long history;
+	struct rcu_head rcu;
 };
 
 struct c4iw_listen_ep {
