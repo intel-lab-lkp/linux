@@ -399,6 +399,65 @@ static void cqhci_off(struct mmc_host *mmc)
 	mmc->cqe_on = false;
 }
 
+/* As long as sdhci_panic_prepare() waits for an I/O in flight: 500 ms */
+#define CQHCI_PANIC_OFF_TRIES 50000
+
+/*
+ * Switch the CQE off in panic context, see cqhci_off(). It takes no lock and
+ * reads no time, as a stopped CPU may hold the lock or be updating the
+ * timekeeper. The part that belongs to the host driver, which ->disable()
+ * does in cqhci_off(), is done by its ->panic_disable(). Without it the CQE
+ * cannot be switched off here, as ->disable() may do more than the host
+ * controller library, and -EOPNOTSUPP is returned.
+ *
+ * While a recovery is in progress mmc->cqe_on is already clear, but tasks may
+ * still be queued in the card, so that case is handled as well.
+ */
+static int cqhci_panic_off(struct mmc_host *mmc)
+{
+	struct cqhci_host *cq_host = mmc->cqe_private;
+	bool was_on = mmc->cqe_on;
+	int i;
+
+	if (!cq_host->enabled)
+		return 0;
+
+	if (!was_on && !cq_host->recovery_halt && !cq_host->qcnt)
+		return 0;
+
+	if (!cq_host->ops->panic_disable)
+		return -EOPNOTSUPP;
+
+	/* Tasks that are still queued have to be discarded in the card */
+	mmc->panic_cqe_tasks = cq_host->qcnt > 0;
+
+	cq_host->ops->panic_disable(mmc);
+
+	/*
+	 * Look at the hardware, not at recovery_halt, which is set before the
+	 * recovery work halts the CQE.
+	 */
+	if (!cqhci_halted(cq_host)) {
+		cqhci_writel(cq_host, cqhci_readl(cq_host, CQHCI_CTL) | CQHCI_HALT,
+			     CQHCI_CTL);
+
+		for (i = 0; i < CQHCI_PANIC_OFF_TRIES; i++) {
+			if (cqhci_halted(cq_host))
+				break;
+			udelay(10);
+		}
+		if (i == CQHCI_PANIC_OFF_TRIES)
+			return -EBUSY;
+	}
+
+	if (was_on && cq_host->ops->post_disable)
+		cq_host->ops->post_disable(mmc);
+
+	mmc->cqe_on = false;
+
+	return 0;
+}
+
 static void cqhci_disable(struct mmc_host *mmc)
 {
 	struct cqhci_host *cq_host = mmc->cqe_private;
@@ -1128,6 +1187,7 @@ static const struct mmc_cqe_ops cqhci_cqe_ops = {
 	.cqe_request = cqhci_request,
 	.cqe_post_req = cqhci_post_req,
 	.cqe_off = cqhci_off,
+	.cqe_panic_off = cqhci_panic_off,
 	.cqe_wait_for_idle = cqhci_wait_for_idle,
 	.cqe_timeout = cqhci_timeout,
 	.cqe_recovery_start = cqhci_recovery_start,
