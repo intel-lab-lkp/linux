@@ -2855,6 +2855,16 @@ int sched_rt_can_attach(struct task_group *tg, struct task_struct *tsk)
 #endif /* !CONFIG_RT_GROUP_SCHED */
 
 #ifdef CONFIG_SYSCTL
+static void sched_rt_proc_warning(void)
+{
+	const char *msg =
+		"sched_rt_{period,runtime}_us controls on SCHED_DEADLINE admission control and\n"
+		"it has been disabled.\n"
+		"RT throttling is done by the fair server, see /sys/kernel/debug/sched/fair_server/cpuX/{period,runtime}\n";
+
+	pr_warn_once("%s", msg);
+}
+
 static int sched_rt_global_validate(void)
 {
 	if ((sysctl_sched_rt_runtime != RUNTIME_INF) &&
@@ -2863,10 +2873,13 @@ static int sched_rt_global_validate(void)
 			NSEC_PER_USEC > max_rt_runtime)))
 		return -EINVAL;
 
-#ifdef CONFIG_RT_GROUP_SCHED
-	if (!rt_group_sched_enabled())
+	if (!rt_group_sched_enabled()) {
+		if (sysctl_sched_rt_runtime < 0)
+			sched_rt_proc_warning();
 		return 0;
+	}
 
+#ifdef CONFIG_RT_GROUP_SCHED
 	scoped_guard(mutex, &rt_constraints_mutex)
 		return __rt_schedulable(NULL, 0, 0);
 #endif
