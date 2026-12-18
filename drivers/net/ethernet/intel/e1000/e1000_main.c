@@ -3933,7 +3933,14 @@ static bool e1000_clean_tx_irq(struct e1000_adapter *adapter,
 				jiffies,
 				eop_desc->upper.fields.status);
 			e1000_dump(adapter);
-			netif_stop_queue(netdev);
+
+			/* The hang is reported again on every watchdog run,
+			 * but stop the queue only once: stopping it again
+			 * would also restart the Tx timeout, so dev_watchdog()
+			 * would never reset the adapter.
+			 */
+			if (!netif_queue_stopped(netdev))
+				netif_stop_queue(netdev);
 		}
 	}
 	adapter->total_tx_bytes += total_tx_bytes;
