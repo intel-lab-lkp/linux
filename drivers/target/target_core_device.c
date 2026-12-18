@@ -65,7 +65,7 @@ transport_lookup_cmd_lun(struct se_cmd *se_cmd)
 				     se_cmd->data_length);
 
 		if ((se_cmd->data_direction == DMA_TO_DEVICE) &&
-		    deve->lun_access_ro) {
+		    READ_ONCE(deve->lun_access_ro)) {
 			pr_err("TARGET_CORE[%s]: Detected WRITE_PROTECTED LUN"
 				" Access for 0x%08llx\n",
 				se_cmd->se_tfo->fabric_name,
@@ -188,7 +188,7 @@ bool target_lun_is_rdonly(struct se_cmd *cmd)
 
 	rcu_read_lock();
 	deve = target_nacl_find_deve(se_sess->se_node_acl, cmd->orig_fe_lun);
-	ret = deve && deve->lun_access_ro;
+	ret = deve && READ_ONCE(deve->lun_access_ro);
 	rcu_read_unlock();
 
 	return ret;
@@ -252,7 +252,7 @@ void core_update_device_list_access(
 	mutex_lock(&nacl->lun_entry_mutex);
 	deve = target_nacl_find_deve(nacl, mapped_lun);
 	if (deve)
-		deve->lun_access_ro = lun_access_ro;
+		WRITE_ONCE(deve->lun_access_ro, lun_access_ro);
 	mutex_unlock(&nacl->lun_entry_mutex);
 }
 
@@ -466,7 +466,10 @@ void core_disable_device_list_for_node(
 
 	hlist_del_rcu(&orig->link);
 	clear_bit(DEF_PR_REG_ACTIVE, &orig->deve_flags);
-	orig->lun_access_ro = false;
+	/*
+	 * Leave lun_access_ro alone: RCU readers can still find orig until the
+	 * grace period ends, and must keep honouring its write protection.
+	 */
 	orig->creation_time = 0;
 	orig->attach_count--;
 	/*

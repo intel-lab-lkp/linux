@@ -124,7 +124,7 @@ static int target_fabric_mappedlun_link(
 	rcu_read_lock();
 	deve = target_nacl_find_deve(lacl->se_lun_nacl, lacl->mapped_lun);
 	if (deve)
-		lun_access_ro = deve->lun_access_ro;
+		lun_access_ro = READ_ONCE(deve->lun_access_ro);
 	else
 		lun_access_ro =
 			(se_tpg->se_tpg_tfo->tpg_check_prod_mode_write_protect(
@@ -168,7 +168,7 @@ static ssize_t target_fabric_mappedlun_write_protect_show(
 	rcu_read_lock();
 	deve = target_nacl_find_deve(se_nacl, lacl->mapped_lun);
 	if (deve) {
-		len = sprintf(page, "%d\n", deve->lun_access_ro);
+		len = sprintf(page, "%d\n", READ_ONCE(deve->lun_access_ro));
 	}
 	rcu_read_unlock();
 
