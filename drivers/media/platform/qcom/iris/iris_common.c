@@ -187,14 +187,32 @@ static void iris_flush_deferred_buffers(struct iris_inst *inst,
 	}
 }
 
-static void iris_kill_session(struct iris_inst *inst)
+void iris_session_close(struct iris_inst *inst)
 {
 	const struct iris_hfi_session_ops *hfi_ops = inst->hfi_session_ops;
+	bool wait_for_response = true;
+	int ret;
 
+	if (inst->state == IRIS_INST_DEINIT)
+		return;
+
+	reinit_completion(&inst->completion);
+
+	ret = hfi_ops->session_close(inst);
+	if (ret)
+		wait_for_response = false;
+
+	if (wait_for_response)
+		iris_wait_for_session_response(inst, false);
+}
+
+static void iris_kill_session(struct iris_inst *inst)
+{
 	if (!inst->session_id)
 		return;
 
-	hfi_ops->session_close(inst);
+	iris_session_close(inst);
+	inst->fw_boot = 0;
 	iris_inst_change_state(inst, IRIS_INST_ERROR);
 }
 

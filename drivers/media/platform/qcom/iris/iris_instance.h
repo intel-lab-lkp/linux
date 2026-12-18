@@ -44,6 +44,7 @@ struct iris_hfi_session_ops;
  * @retired_dpbs: DPBs returned by the firmware that it may still read as references
  * @fw_min_count: minimnum count of buffers needed by fw
  * @state: instance state
+ * @fw_boot: firmware boot the session was opened on, 0 if there is none
  * @sub_state: instance sub state
  * @once_per_session_set: boolean to set once per session property
  * @defer_capture_setup: wait for the first sequence change before setting up capture
@@ -96,6 +97,7 @@ struct iris_inst {
 	struct list_head		retired_dpbs;
 	u32				fw_min_count;
 	enum iris_inst_state		state;
+	u32				fw_boot;
 	enum iris_inst_sub_state	sub_state;
 	bool				once_per_session_set;
 	bool				defer_capture_setup;

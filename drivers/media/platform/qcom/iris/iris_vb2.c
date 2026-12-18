@@ -133,8 +133,14 @@ int iris_vb2_queue_setup(struct vb2_queue *q,
 	if (!inst->once_per_session_set) {
 		inst->once_per_session_set = true;
 
+		mutex_lock(&core->lock);
+		inst->fw_boot = core->fw_boot;
+		mutex_unlock(&core->lock);
+
 		ret = inst->hfi_session_ops->session_open(inst);
 		if (ret) {
+			inst->fw_boot = 0;
+			iris_inst_change_state(inst, IRIS_INST_ERROR);
 			ret = -EINVAL;
 			dev_err(core->dev, "session open failed\n");
 			goto unlock;
