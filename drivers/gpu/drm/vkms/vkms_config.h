@@ -22,6 +22,8 @@
  * @connectors: List of connectors configured for the device
  * @lock: Protects the whole configuration (lists and item fields) against
  *        concurrent access from the configfs, debugfs and DRM paths
+ * @dev_lock: Serializes vkms_create and vkms_destroy without locking the whole
+ *            configuration. Mandatory lock order: @dev_lock then @lock.
  * @dev: Used to store the current VKMS device. Only set when the device is instantiated.
  */
 struct vkms_config {
@@ -31,6 +33,7 @@ struct vkms_config {
 	struct list_head encoders;
 	struct list_head connectors;
 	struct mutex lock;
+	struct mutex dev_lock;
 	struct vkms_device *dev;
 };
 

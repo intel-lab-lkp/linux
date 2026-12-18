@@ -295,6 +295,30 @@ int vkms_create(struct vkms_config *config);
 void vkms_destroy(struct vkms_config *config);
 
 /**
+ * vkms_create_locked() - Create a device from a configuration, dev_lock held
+ * @config: Config used to configure the new device
+ *
+ * Same as vkms_create(), but the caller must hold @config->dev_lock for the
+ * whole duration of the call. This lets configfs attribute stores serialize
+ * their read of @config->dev against device creation, so they can never
+ * observe @dev->enabled == true while @config->dev is still NULL.
+ *
+ * Returns:
+ * 0 on success or an error.
+ */
+int vkms_create_locked(struct vkms_config *config);
+
+/**
+ * vkms_destroy_locked() - Destroy a device, dev_lock held
+ * @config: Config from which the device was created
+ *
+ * Same as vkms_destroy(), but the caller must hold @config->dev_lock for the
+ * whole duration of the call, so that configfs attribute stores holding
+ * @config->dev_lock cannot use a device that is being torn down.
+ */
+void vkms_destroy_locked(struct vkms_config *config);
+
+/**
  * vkms_crtc_init() - Initialize a CRTC for VKMS
  * @dev: DRM device associated with the VKMS buffer
  * @primary: primary plane to attach to the CRTC

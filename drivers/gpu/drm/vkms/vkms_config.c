@@ -28,6 +28,7 @@ struct vkms_config *vkms_config_create(const char *dev_name)
 	INIT_LIST_HEAD(&config->encoders);
 	INIT_LIST_HEAD(&config->connectors);
 	mutex_init(&config->lock);
+	mutex_init(&config->dev_lock);
 
 	return config;
 }
@@ -132,6 +133,7 @@ void vkms_config_destroy(struct vkms_config *config)
 		vkms_config_destroy_connector(connector_cfg);
 
 	mutex_destroy(&config->lock);
+	mutex_destroy(&config->dev_lock);
 	kfree_const(config->dev_name);
 	kfree(config);
 }

@@ -153,12 +153,13 @@ static int vkms_modeset_init(struct vkms_device *vkmsdev)
 	return vkms_output_init(vkmsdev);
 }
 
-int vkms_create(struct vkms_config *config)
+static int __vkms_create(struct vkms_config *config)
 {
 	int ret;
 	struct faux_device *fdev;
 	struct vkms_device *vkms_device;
 	const char *dev_name;
+	size_t num_crtcs;
 
 	dev_name = vkms_config_get_device_name(config);
 	fdev = faux_device_create(dev_name, NULL, NULL);
@@ -192,8 +193,10 @@ int vkms_create(struct vkms_config *config)
 	if (ret)
 		goto out_devres;
 
-	ret = drm_vblank_init(&vkms_device->drm,
-			      vkms_config_get_num_crtcs(config));
+	scoped_guard(mutex, &config->lock)
+		num_crtcs = vkms_config_get_num_crtcs(vkms_device->config);
+
+	ret = drm_vblank_init(&vkms_device->drm, num_crtcs);
 	if (ret) {
 		DRM_ERROR("Failed to vblank\n");
 		goto out_devres;
@@ -215,6 +218,17 @@ out_devres:
 out_unregister:
 	faux_device_destroy(fdev);
 	return ret;
+}
+
+int vkms_create(struct vkms_config *config)
+{
+	scoped_guard(mutex, &config->dev_lock)
+		return __vkms_create(config);
+}
+
+int vkms_create_locked(struct vkms_config *config)
+{
+	return __vkms_create(config);
 }
 
 static int __init vkms_init(void)
@@ -245,7 +259,7 @@ static int __init vkms_init(void)
 	return 0;
 }
 
-void vkms_destroy(struct vkms_config *config)
+static void __vkms_destroy(struct vkms_config *config)
 {
 	struct faux_device *fdev;
 
@@ -262,6 +276,17 @@ void vkms_destroy(struct vkms_config *config)
 	faux_device_destroy(fdev);
 
 	config->dev = NULL;
+}
+
+void vkms_destroy(struct vkms_config *config)
+{
+	scoped_guard(mutex, &config->dev_lock)
+		__vkms_destroy(config);
+}
+
+void vkms_destroy_locked(struct vkms_config *config)
+{
+	__vkms_destroy(config);
 }
 
 static void __exit vkms_exit(void)

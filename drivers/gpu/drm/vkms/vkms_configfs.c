@@ -705,19 +705,27 @@ static ssize_t device_enabled_store(struct config_item *item, const char *page,
 	if (kstrtobool(page, &enabled))
 		return -EINVAL;
 
-	scoped_guard(mutex, &dev->config->lock) {
-		if (!dev->enabled && enabled) {
-			if (!vkms_config_is_valid(dev->config))
+	scoped_guard(mutex, &dev->config->dev_lock) {
+		scoped_guard(mutex, &dev->config->lock) {
+			if (dev->enabled == enabled)
+				return (ssize_t)count;
+
+			if (!dev->enabled && !vkms_config_is_valid(dev->config))
 				return -EINVAL;
 
-			ret = vkms_create(dev->config);
-			if (ret)
-				return ret;
-		} else if (dev->enabled && !enabled) {
-			vkms_destroy(dev->config);
+			dev->enabled = enabled;
 		}
 
-		dev->enabled = enabled;
+		if (enabled) {
+			ret = vkms_create_locked(dev->config);
+			if (ret) {
+				scoped_guard(mutex, &dev->config->lock)
+					dev->enabled = false;
+				return ret;
+			}
+		} else {
+			vkms_destroy_locked(dev->config);
+		}
 	}
 
 	return (ssize_t)count;
