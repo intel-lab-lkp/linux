@@ -41,5 +41,6 @@ $(OUTPUT)/fuse_readdir_long_name_test: fuse_common.c fuse_readdir_long_name_test
 
 $(OUTPUT)/atomic_open_test: fuse_raw_server.c atomic_open_test.c
 $(OUTPUT)/write_extend_eof_test: fuse_raw_server.c write_extend_eof_test.c
+$(OUTPUT)/writeback_short_write_test: fuse_raw_server.c writeback_short_write_test.c
 
 EXTRA_CLEAN := fuse_common.o
