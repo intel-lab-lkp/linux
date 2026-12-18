@@ -1394,7 +1394,7 @@ int test_uname(void)
 int test_mmap_munmap(void)
 {
 	int ret, fd, i, page_size;
-	void *mem;
+	void *mem, *mem2;
 	size_t file_size, length, mem_length;
 	off_t offset, pa_offset;
 	struct stat stat_buf;
@@ -1443,12 +1443,13 @@ int test_mmap_munmap(void)
 		goto end;
 	}
 
-	mem = mremap(mem, mem_length, mem_length * 2, MREMAP_MAYMOVE, 0);
-	if (mem == MAP_FAILED) {
+	mem2 = mremap(mem, mem_length, mem_length * 2, MREMAP_MAYMOVE, 0);
+	if (mem2 == MAP_FAILED) {
 		munmap(mem, mem_length);
 		ret = 1;
 		goto end;
 	}
+	mem = mem2;
 
 	ret = munmap(mem, mem_length * 2);
 
