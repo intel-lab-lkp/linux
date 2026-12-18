@@ -33,7 +33,7 @@ static ssize_t field##_show(struct device *dev,				\
 	udev = to_usb_device(dev);					\
 	rc = usb_lock_device_interruptible(udev);			\
 	if (rc < 0)							\
-		return -EINTR;						\
+		return -ERESTARTSYS;					\
 	actconfig = udev->actconfig;					\
 	if (actconfig)							\
 		rc = sysfs_emit(buf, format_string,			\
@@ -59,7 +59,7 @@ static ssize_t bMaxPower_show(struct device *dev,
 	udev = to_usb_device(dev);
 	rc = usb_lock_device_interruptible(udev);
 	if (rc < 0)
-		return -EINTR;
+		return -ERESTARTSYS;
 	actconfig = udev->actconfig;
 	if (actconfig)
 		rc = sysfs_emit(buf, "%dmA\n", usb_get_max_power(udev, actconfig));
@@ -78,7 +78,7 @@ static ssize_t configuration_show(struct device *dev,
 	udev = to_usb_device(dev);
 	rc = usb_lock_device_interruptible(udev);
 	if (rc < 0)
-		return -EINTR;
+		return -ERESTARTSYS;
 	actconfig = udev->actconfig;
 	if (actconfig && actconfig->string)
 		rc = sysfs_emit(buf, "%s\n", actconfig->string);
@@ -101,7 +101,7 @@ static ssize_t bConfigurationValue_store(struct device *dev,
 		return -EINVAL;
 	rc = usb_lock_device_interruptible(udev);
 	if (rc < 0)
-		return -EINTR;
+		return -ERESTARTSYS;
 	value = usb_set_configuration(udev, config);
 	usb_unlock_device(udev);
 	return (value < 0) ? value : count;
@@ -131,7 +131,7 @@ static ssize_t  name##_show(struct device *dev,				\
 	udev = to_usb_device(dev);					\
 	retval = usb_lock_device_interruptible(udev);			\
 	if (retval < 0)							\
-		return -EINTR;						\
+		return -ERESTARTSYS;					\
 	retval = sysfs_emit(buf, "%s\n", udev->name);			\
 	usb_unlock_device(udev);					\
 	return retval;							\
@@ -280,7 +280,7 @@ static ssize_t avoid_reset_quirk_store(struct device *dev,
 		return -EINVAL;
 	rc = usb_lock_device_interruptible(udev);
 	if (rc < 0)
-		return -EINTR;
+		return -ERESTARTSYS;
 	if (val)
 		udev->quirks |= USB_QUIRK_RESET;
 	else
@@ -335,7 +335,7 @@ static ssize_t persist_store(struct device *dev, struct device_attribute *attr,
 
 	rc = usb_lock_device_interruptible(udev);
 	if (rc < 0)
-		return -EINTR;
+		return -ERESTARTSYS;
 	udev->persist_enabled = !!value;
 	usb_unlock_device(udev);
 	return count;
@@ -461,7 +461,7 @@ static ssize_t level_store(struct device *dev, struct device_attribute *attr,
 
 	rv = usb_lock_device_interruptible(udev);
 	if (rv < 0)
-		return -EINTR;
+		return -ERESTARTSYS;
 
 	if (len == sizeof on_string - 1 &&
 			strncmp(buf, on_string, len) == 0)
@@ -503,7 +503,7 @@ static ssize_t usb2_hardware_lpm_store(struct device *dev,
 
 	ret = usb_lock_device_interruptible(udev);
 	if (ret < 0)
-		return -EINTR;
+		return -ERESTARTSYS;
 
 	ret = kstrtobool(buf, &value);
 
@@ -580,7 +580,7 @@ static ssize_t usb3_hardware_lpm_u1_show(struct device *dev,
 
 	rc = usb_lock_device_interruptible(udev);
 	if (rc < 0)
-		return -EINTR;
+		return -ERESTARTSYS;
 
 	if (udev->usb3_lpm_u1_enabled)
 		p = "enabled";
@@ -602,7 +602,7 @@ static ssize_t usb3_hardware_lpm_u2_show(struct device *dev,
 
 	rc = usb_lock_device_interruptible(udev);
 	if (rc < 0)
-		return -EINTR;
+		return -ERESTARTSYS;
 
 	if (udev->usb3_lpm_u2_enabled)
 		p = "enabled";
@@ -906,7 +906,7 @@ bos_descriptors_read(struct file *filp, struct kobject *kobj,
 
 	rc = usb_lock_device_interruptible(udev);
 	if (rc < 0)
-		return -EINTR;
+		return -ERESTARTSYS;
 	bos = udev->bos;
 	if (bos) {
 		desc = bos->desc;
@@ -1192,7 +1192,7 @@ static ssize_t supports_autosuspend_show(struct device *dev,
 
 	s = device_lock_interruptible(dev);
 	if (s < 0)
-		return -EINTR;
+		return -ERESTARTSYS;
 	/* Devices will be autosuspended even when an interface isn't claimed */
 	s = (!dev->driver || to_usb_driver(dev->driver)->supports_autosuspend);
 	device_unlock(dev);
