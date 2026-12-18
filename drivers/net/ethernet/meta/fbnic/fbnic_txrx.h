@@ -81,6 +81,7 @@ struct fbnic_net;
 
 struct fbnic_pkt_buff {
 	struct xdp_buff buff;
+	netmem_ref head;
 	ktime_t hwtstamp;
 	bool add_frag_failed;
 };
@@ -183,6 +184,13 @@ extern const struct netdev_queue_mgmt_ops fbnic_queue_mgmt_ops;
 static inline u16 fbnic_bd_page_count(const struct fbnic_ring *bdq)
 {
 	return 1U << bdq->bd_page_shift;
+}
+
+static inline u32 fbnic_bdq_pages(u32 hpq_size, u32 ppq_size)
+{
+	u32 shift = ilog2(PAGE_SIZE / FBNIC_BD_PAGE_SIZE);
+
+	return (hpq_size >> shift) + (ppq_size >> shift);
 }
 
 netdev_tx_t fbnic_xmit_frame(struct sk_buff *skb, struct net_device *dev);
