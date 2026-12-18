@@ -2234,27 +2234,38 @@ FIXTURE_TEARDOWN(TRACE_syscall)
 	teardown_trace_fixture(_metadata, self->tracer);
 }
 
+static void expect_ENOSYS(struct __test_metadata *_metadata, long nr)
+{
+	errno = 0;
+	EXPECT_EQ(-1, syscall(nr));
+	EXPECT_EQ(errno, ENOSYS);
+}
+
 TEST(negative_ENOSYS)
 {
 #if defined(__arm__)
-	SKIP(return, "arm32 does not support calling syscall -1");
+	SKIP(return, "arm32 raises SIGILL for untraced negative syscalls");
 #endif
 	/*
 	 * There should be no difference between an "internal" skip
 	 * and userspace asking for syscall "-1".
 	 */
-	errno = 0;
-	EXPECT_EQ(-1, syscall(-1));
-	EXPECT_EQ(errno, ENOSYS);
+	expect_ENOSYS(_metadata, -1);
 	/* And no difference for "still not valid but not -1". */
-	errno = 0;
-	EXPECT_EQ(-1, syscall(-101));
-	EXPECT_EQ(errno, ENOSYS);
+	expect_ENOSYS(_metadata, -101);
 }
 
 TEST_F(TRACE_syscall, negative_ENOSYS)
 {
-	negative_ENOSYS(_metadata);
+	expect_ENOSYS(_metadata, -1);
+}
+
+TEST_F(TRACE_syscall, other_negative_ENOSYS)
+{
+#if defined(__arm__)
+	SKIP(return, "arm32 raises SIGILL for negative syscalls other than -1");
+#endif
+	expect_ENOSYS(_metadata, -101);
 }
 
 TEST_F(TRACE_syscall, syscall_allowed)
