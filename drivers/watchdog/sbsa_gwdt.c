@@ -114,12 +114,13 @@ MODULE_PARM_DESC(timeout,
  * action refers to action taken when watchdog gets WS0
  * 0 = skip
  * 1 = panic
- * defaults to skip (0)
+ * defaults to skip (0), except on the MediaTek implementation, where the
+ * firmware expects the two stages mode, see sbsa_gwdt_default_action().
  */
-static int action;
+static int action = -1;
 module_param(action, int, 0);
 MODULE_PARM_DESC(action, "after watchdog gets WS0 interrupt, do: "
-		 "0 = skip(*)  1 = panic");
+		 "0 = skip  1 = panic (default: 1 on MediaTek, 0 otherwise)");
 
 static bool nowayout = WATCHDOG_NOWAYOUT;
 module_param(nowayout, bool, S_IRUGO);
@@ -240,12 +241,24 @@ static int sbsa_gwdt_keepalive(struct watchdog_device *wdd)
 	return 0;
 }
 
-static void sbsa_gwdt_get_version(struct watchdog_device *wdd)
+/*
+ * The MediaTek firmware takes WS0 as a secure interrupt and treats it as a
+ * system event that also wakes the system from sleep. In the single stage
+ * mode WS0 asserts in normal operation, on every refresh cycle with the WS0
+ * race workaround, so that mode is not usable as a default there.
+ */
+static int sbsa_gwdt_default_action(u32 iidr)
+{
+	u32 impl = (iidr >> SBSA_GWDT_IMPL_SHIFT) & SBSA_GWDT_IMPL_MASK;
+
+	return impl == SBSA_GWDT_IMPL_MEDIATEK;
+}
+
+static void sbsa_gwdt_get_version(struct watchdog_device *wdd, u32 iidr)
 {
 	struct sbsa_gwdt *gwdt = watchdog_get_drvdata(wdd);
-	int iidr, ver, rev, impl;
+	int ver, rev, impl;
 
-	iidr = readl(gwdt->control_base + SBSA_GWDT_W_IIDR);
 	ver = (iidr >> SBSA_GWDT_VERSION_SHIFT) & SBSA_GWDT_VERSION_MASK;
 	rev = (iidr >> SBSA_GWDT_REVISION_SHIFT) & SBSA_GWDT_REVISION_MASK;
 	impl = (iidr >> SBSA_GWDT_IMPL_SHIFT) & SBSA_GWDT_IMPL_MASK;
@@ -307,7 +320,7 @@ static int sbsa_gwdt_probe(struct platform_device *pdev)
 	struct watchdog_device *wdd;
 	struct sbsa_gwdt *gwdt;
 	int ret, irq;
-	u32 status;
+	u32 status, iidr;
 	bool early_action;
 
 	gwdt = devm_kzalloc_obj(dev, *gwdt);
@@ -349,6 +362,11 @@ static int sbsa_gwdt_probe(struct platform_device *pdev)
 	if (status & SBSA_GWDT_WCS_EN)
 		set_bit(WDOG_HW_RUNNING, &wdd->status);
 
+	/* The mode decides about the WS0 interrupt, so settle the default first */
+	iidr = readl(cf_base + SBSA_GWDT_W_IIDR);
+	if (action < 0)
+		action = sbsa_gwdt_default_action(iidr);
+
 	if (action) {
 		irq = platform_get_irq(pdev, 0);
 		if (irq < 0) {
@@ -371,7 +389,7 @@ static int sbsa_gwdt_probe(struct platform_device *pdev)
 			dev_warn(dev, "falling back to single stage mode.\n");
 	}
 
-	sbsa_gwdt_get_version(wdd);
+	sbsa_gwdt_get_version(wdd, iidr);
 	if (gwdt->version == 0)
 		wdd->max_hw_heartbeat_ms = U32_MAX / gwdt->clk * 1000;
 	else
