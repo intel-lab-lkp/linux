@@ -112,6 +112,14 @@ void pipe_double_lock(struct pipe_inode_info *pipe1,
 	pipe_lock(pipe2);
 }
 
+/* Unlock the two pipes that pipe_double_lock() locked. */
+void pipe_double_unlock(struct pipe_inode_info *pipe1,
+			struct pipe_inode_info *pipe2)
+{
+	pipe_unlock(pipe1);
+	pipe_unlock(pipe2);
+}
+
 static struct page *anon_pipe_prealloc_pop(struct anon_pipe_prealloc *prealloc)
 {
 	if (!prealloc->count)
