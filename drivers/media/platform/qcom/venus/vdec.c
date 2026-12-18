@@ -573,33 +573,24 @@ vdec_decoder_cmd(struct file *file, void *fh, struct v4l2_decoder_cmd *cmd)
 		fdata.buffer_type = HFI_BUFFER_INPUT;
 		fdata.flags |= HFI_BUFFERFLAG_EOS;
 
-		/* Send NULL EOS addr for only IRIS2 (SM8250),for firmware <= 1.0.87.
-		 * SC7280 also reports "1.0.<hash>" parsed as 1.0.0; restricting to IRIS2
-		 * avoids misapplying this quirk and breaking VP9 decode on SC7280.
+		/*
+		 * Firmware may validate the address of the EOS buffer,
+		 * so hand it a real one rather than a made-up address.
 		 */
-
-		if (IS_IRIS2(inst->core) && is_fw_rev_or_older(inst->core, 1, 0, 87)) {
-			fdata.device_addr = 0;
-		} else {
-			/*
-			 * Firmware may validate the address of the EOS buffer,
-			 * so hand it a real one rather than a made-up address.
-			 */
+		if (!inst->eos_va) {
+			inst->eos_va = dma_alloc_attrs(inst->core->dev,
+						       VDEC_EOS_BUF_SIZE,
+						       &inst->eos_da,
+						       GFP_KERNEL,
+						       DMA_ATTR_NO_KERNEL_MAPPING);
 			if (!inst->eos_va) {
-				inst->eos_va = dma_alloc_attrs(inst->core->dev,
-							       VDEC_EOS_BUF_SIZE,
-							       &inst->eos_da,
-							       GFP_KERNEL,
-							       DMA_ATTR_NO_KERNEL_MAPPING);
-				if (!inst->eos_va) {
-					ret = -ENOMEM;
-					goto unlock;
-				}
+				ret = -ENOMEM;
+				goto unlock;
 			}
-
-			fdata.device_addr = inst->eos_da;
-			fdata.alloc_len = VDEC_EOS_BUF_SIZE;
 		}
+
+		fdata.device_addr = inst->eos_da;
+		fdata.alloc_len = VDEC_EOS_BUF_SIZE;
 
 		ret = hfi_session_process_buf(inst, &fdata);
 
@@ -749,19 +740,6 @@ static int vdec_set_properties(struct venus_inst *inst)
 	return 0;
 }
 
-static int vdec_set_work_route(struct venus_inst *inst)
-{
-	u32 ptype = HFI_PROPERTY_PARAM_WORK_ROUTE;
-	struct hfi_video_work_route wr;
-
-	if (!(IS_IRIS2(inst->core) || IS_IRIS2_1(inst->core)))
-		return 0;
-
-	wr.video_work_route = inst->core->res->num_vpp_pipes;
-
-	return hfi_session_set_property(inst, ptype, &wr);
-}
-
 #define is_ubwc_fmt(fmt) (!!((fmt) & HFI_COLOR_FORMAT_UBWC_BASE))
 #define is_10bit_ubwc_fmt(fmt) (!!((fmt) & HFI_COLOR_FORMAT_10_BIT_BASE & \
 				 HFI_COLOR_FORMAT_UBWC_BASE))
@@ -794,8 +772,8 @@ static int vdec_output_conf(struct venus_inst *inst)
 	if (width > 1920 && height > ALIGN(1080, 32))
 		ubwc = true;
 
-	/* For Venus v4/v6 UBWC format is mandatory */
-	if (IS_V4(core) || IS_V6(core))
+	/* For Venus v4 UBWC format is mandatory */
+	if (IS_V4(core))
 		ubwc = true;
 
 	ret = venus_helper_get_out_fmts(inst, inst->fmt_cap->pixfmt, &out_fmt,
@@ -830,10 +808,6 @@ static int vdec_output_conf(struct venus_inst *inst)
 	if (ret)
 		return ret;
 
-	ret = venus_helper_set_format_constraints(inst);
-	if (ret)
-		return ret;
-
 	if (inst->dpb_fmt) {
 		ret = venus_helper_set_multistream(inst, false, true);
 		if (ret)
@@ -850,7 +824,7 @@ static int vdec_output_conf(struct venus_inst *inst)
 			return ret;
 	}
 
-	if (IS_V3(core) || IS_V4(core) || IS_V6(core)) {
+	if (IS_V3(core) || IS_V4(core)) {
 		ret = venus_helper_get_bufreq(inst, HFI_BUFFER_OUTPUT, &bufreq);
 		if (ret)
 			return ret;
@@ -1187,10 +1161,6 @@ static int vdec_start_output(struct venus_inst *inst)
 	inst->next_buf_last = false;
 
 	ret = vdec_set_properties(inst);
-	if (ret)
-		return ret;
-
-	ret = vdec_set_work_route(inst);
 	if (ret)
 		return ret;
 
@@ -1551,11 +1521,6 @@ static void vdec_event_change(struct venus_inst *inst,
 		inst->crop.height = ev_data->height;
 	}
 
-	inst->fw_min_cnt = ev_data->buf_count;
-	/* overwriting this to 11 for vp9 due to fw bug */
-	if (inst->hfi_codec == HFI_VIDEO_CODEC_VP9)
-		inst->fw_min_cnt = 11;
-
 	inst->out_width = ev_data->width;
 	inst->out_height = ev_data->height;
 
@@ -1665,7 +1630,6 @@ static void vdec_inst_init(struct venus_inst *inst)
 	inst->crop.top = 0;
 	inst->crop.width = inst->width;
 	inst->crop.height = inst->height;
-	inst->fw_min_cnt = 8;
 	inst->out_width = frame_width_min(inst);
 	inst->out_height = frame_height_min(inst);
 	inst->fps = 30;

@@ -22,7 +22,6 @@
 static void event_seq_changed(struct venus_core *core, struct venus_inst *inst,
 			      struct hfi_msg_event_notify_pkt *pkt)
 {
-	enum hfi_version ver = core->res->hfi_version;
 	struct hfi_event_data event = {0};
 	int num_properties_changed;
 	struct hfi_framesize *frame_sz;
@@ -30,9 +29,7 @@ static void event_seq_changed(struct venus_core *core, struct venus_inst *inst,
 	struct hfi_bit_depth *pixel_depth;
 	struct hfi_pic_struct *pic_struct;
 	struct hfi_colour_space *colour_info;
-	struct hfi_buffer_requirements *bufreq;
 	struct hfi_extradata_input_crop *crop;
-	struct hfi_dpb_counts *dpb_count;
 	u32 ptype, rem_bytes;
 	u32 size_read = 0;
 	u8 *data_ptr;
@@ -123,8 +120,6 @@ static void event_seq_changed(struct venus_core *core, struct venus_inst *inst,
 			if (rem_bytes < sizeof(struct hfi_buffer_requirements))
 				goto error;
 
-			bufreq = (struct hfi_buffer_requirements *)data_ptr;
-			event.buf_count = hfi_bufreq_get_count_min(bufreq, ver);
 			size_read = sizeof(struct hfi_buffer_requirements);
 			break;
 		case HFI_INDEX_EXTRADATA_INPUT_CROP:
@@ -142,8 +137,6 @@ static void event_seq_changed(struct venus_core *core, struct venus_inst *inst,
 			if (rem_bytes < sizeof(struct hfi_dpb_counts))
 				goto error;
 
-			dpb_count = (struct hfi_dpb_counts *)data_ptr;
-			event.buf_count = dpb_count->fw_min_cnt;
 			size_read = sizeof(struct hfi_dpb_counts);
 			break;
 		default:
@@ -283,12 +276,7 @@ static void hfi_sys_init_done(struct venus_core *core, struct venus_inst *inst,
 
 done:
 	core->error = error;
-	/*
-	 * Since core_init could ask for the firmware version to be validated,
-	 * completion might have to wait until the version is retrieved.
-	 */
-	if (!core->res->min_fw)
-		complete(&core->done);
+	complete(&core->done);
 }
 
 static void
@@ -339,10 +327,6 @@ done:
 	if (!IS_ERR(smem_tbl_ptr) && smem_blk_sz >= SMEM_IMG_OFFSET_VENUS + VER_STR_SZ)
 		memcpy(smem_tbl_ptr + SMEM_IMG_OFFSET_VENUS,
 		       img_ver, VER_STR_SZ);
-
-	/* core_init could have had to wait for a version check */
-	if (core->res->min_fw)
-		complete(&core->done);
 }
 
 static void hfi_sys_property_info(struct venus_core *core,

@@ -54,16 +54,6 @@ struct bw_tbl {
 	u32 peak_10bit;
 };
 
-enum vpu_version {
-	VPU_VERSION_AR50,
-	VPU_VERSION_AR50_LITE,
-	VPU_VERSION_IRIS1,
-#if (!IS_ENABLED(CONFIG_VIDEO_QCOM_IRIS))
-	VPU_VERSION_IRIS2,
-	VPU_VERSION_IRIS2_1,
-#endif
-};
-
 struct firmware_version {
 	u32 major;
 	u32 minor;
@@ -80,7 +70,6 @@ struct venus_resources {
 	unsigned int bw_tbl_dec_size;
 	const struct reg_val *reg_tbl;
 	unsigned int reg_tbl_size;
-	const struct hfi_ubwc_config *ubwc_conf;
 	const char * const clks[VIDC_CLKS_NUM_MAX];
 	unsigned int clks_num;
 	const char * const vcodec_clks[VIDC_VCODEC_CLKS_NUM_MAX];
@@ -97,8 +86,6 @@ struct venus_resources {
 	const char * const resets[VIDC_RESETS_NUM_MAX];
 	unsigned int resets_num;
 	enum hfi_version hfi_version;
-	enum vpu_version vpu_version;
-	u8 num_vpp_pipes;
 	u32 max_load;
 	unsigned int vmem_id;
 	u32 vmem_size;
@@ -110,7 +97,6 @@ struct venus_resources {
 	const char *fwname;
 	const char *enc_nodename;
 	const char *dec_nodename;
-	const struct firmware_version *min_fw;
 };
 
 enum venus_fmt {
@@ -146,8 +132,6 @@ struct venus_format {
  * @cpu_cs_base:	IO memory cpu_cs base address
  * @cpu_ic_base:	IO memory cpu_ic base address
  * @wrapper_base:	IO memory wrapper base address
- * @wrapper_tz_base:	IO memory wrapper TZ base address
- * @aon_base:	AON base address
  * @irq:		Venus irq
  * @clks:	an array of struct clk pointers
  * @vcodec_clks: an array of vcodec struct clk pointers
@@ -202,8 +186,6 @@ struct venus_core {
 	void __iomem *cpu_cs_base;
 	void __iomem *cpu_ic_base;
 	void __iomem *wrapper_base;
-	void __iomem *wrapper_tz_base;
-	void __iomem *aon_base;
 	int irq;
 	struct clk *clks[VIDC_CLKS_NUM_MAX];
 	struct clk *vcodec_clks[VIDC_VCODEC_CLKS_NUM_MAX];
@@ -275,7 +257,6 @@ struct venc_controls {
 	u32 bitrate;
 	u32 bitrate_peak;
 	u32 rc_enable;
-	u32 const_quality;
 	u32 frame_skip_mode;
 	u32 layer_bitrate;
 
@@ -415,7 +396,6 @@ enum venus_inst_modes {
  * @width:	current capture width
  * @height:	current capture height
  * @crop:	current crop rectangle
- * @fw_min_cnt:	 firmware minimum buffer count
  * @out_width:	current output width
  * @out_height:	current output height
  * @colorspace:	current color space
@@ -488,7 +468,6 @@ struct venus_inst {
 	u32 width;
 	u32 height;
 	struct v4l2_rect crop;
-	u32 fw_min_cnt;
 	u32 out_width;
 	u32 out_height;
 	u32 colorspace;
@@ -543,27 +522,7 @@ struct venus_inst {
 #define IS_V1(core)	((core)->res->hfi_version == HFI_VERSION_1XX)
 #define IS_V3(core)	((core)->res->hfi_version == HFI_VERSION_3XX)
 #define IS_V4(core)	((core)->res->hfi_version == HFI_VERSION_4XX)
-#if (!IS_ENABLED(CONFIG_VIDEO_QCOM_IRIS))
-#define IS_V6(core)	((core)->res->hfi_version == HFI_VERSION_6XX)
-#else
-#define IS_V6(core)	(((void)(core), 0))
-#endif
 
-#define IS_AR50(core)		((core)->res->vpu_version == VPU_VERSION_AR50)
-#define IS_AR50_LITE(core)	((core)->res->vpu_version == VPU_VERSION_AR50_LITE)
-#define IS_IRIS1(core)		((core)->res->vpu_version == VPU_VERSION_IRIS1)
-#if (!IS_ENABLED(CONFIG_VIDEO_QCOM_IRIS))
-#define IS_IRIS2(core)		((core)->res->vpu_version == VPU_VERSION_IRIS2)
-#define IS_IRIS2_1(core)	((core)->res->vpu_version == VPU_VERSION_IRIS2_1)
-#else
-#define IS_IRIS2(core)		(((void)(core), 0))
-#define IS_IRIS2_1(core)	(((void)(core), 0))
-#endif
-
-static inline bool is_lite(struct venus_core *core)
-{
-	return IS_AR50_LITE(core);
-}
 
 #define ctrl_to_inst(ctrl)	\
 	container_of((ctrl)->handler, struct venus_inst, ctrl_handler)
@@ -598,14 +557,6 @@ is_fw_rev_or_newer(struct venus_core *core, u32 vmajor, u32 vminor, u32 vrev)
 	return ((core)->venus_ver.major == vmajor &&
 		(core)->venus_ver.minor == vminor &&
 		(core)->venus_ver.rev >= vrev);
-}
-
-static inline bool
-is_fw_rev_or_older(struct venus_core *core, u32 vmajor, u32 vminor, u32 vrev)
-{
-	return ((core)->venus_ver.major == vmajor &&
-		(core)->venus_ver.minor == vminor &&
-		(core)->venus_ver.rev <= vrev);
 }
 
 void venus_close_common(struct venus_inst *inst, struct file *filp);

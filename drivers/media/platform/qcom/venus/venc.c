@@ -827,23 +827,11 @@ static int venc_set_properties(struct venus_inst *inst)
 	else if (ctr->bitrate_mode == V4L2_MPEG_VIDEO_BITRATE_MODE_CBR)
 		rate_control = ctr->frame_skip_mode ? HFI_RATE_CONTROL_CBR_VFR :
 						      HFI_RATE_CONTROL_CBR_CFR;
-	else if (ctr->bitrate_mode == V4L2_MPEG_VIDEO_BITRATE_MODE_CQ)
-		rate_control = HFI_RATE_CONTROL_CQ;
 
 	ptype = HFI_PROPERTY_PARAM_VENC_RATE_CONTROL;
 	ret = hfi_session_set_property(inst, ptype, &rate_control);
 	if (ret)
 		return ret;
-
-	if (rate_control == HFI_RATE_CONTROL_CQ && ctr->const_quality) {
-		struct hfi_heic_frame_quality quality = {};
-
-		ptype = HFI_PROPERTY_CONFIG_HEIC_FRAME_QUALITY;
-		quality.frame_quality = ctr->const_quality;
-		ret = hfi_session_set_property(inst, ptype, &quality);
-		if (ret)
-			return ret;
-	}
 
 	if (!ctr->layer_bitrate) {
 		if (!ctr->bitrate)
@@ -901,8 +889,7 @@ static int venc_set_properties(struct venus_inst *inst)
 	if (ret)
 		return ret;
 
-	if (inst->core->res->hfi_version == HFI_VERSION_4XX ||
-	    inst->core->res->hfi_version == HFI_VERSION_6XX) {
+	if (inst->core->res->hfi_version == HFI_VERSION_4XX) {
 		ptype = HFI_PROPERTY_PARAM_VENC_SESSION_QP_RANGE_V2;
 
 		if (inst->fmt_cap->pixfmt == V4L2_PIX_FMT_HEVC) {

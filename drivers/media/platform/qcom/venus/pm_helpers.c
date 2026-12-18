@@ -40,31 +40,11 @@ static int core_clks_get(struct venus_core *core)
 
 static int core_clks_enable(struct venus_core *core)
 {
-	const struct freq_tbl *freq_tbl = core->res->freq_tbl;
-	unsigned int freq_tbl_size = core->res->freq_tbl_size;
 	const struct venus_resources *res = core->res;
-	struct device *dev = core->dev;
-	unsigned long freq = 0;
-	struct dev_pm_opp *opp;
 	unsigned int i;
 	int ret;
 
-	opp = dev_pm_opp_find_freq_ceil(dev, &freq);
-	if (IS_ERR(opp)) {
-		if (!freq_tbl)
-			return -ENODEV;
-		freq = freq_tbl[freq_tbl_size - 1].freq;
-	} else {
-		dev_pm_opp_put(opp);
-	}
-
 	for (i = 0; i < res->clks_num; i++) {
-		if (IS_V6(core) || (IS_V4(core) && is_lite(core))) {
-			ret = clk_set_rate(core->clks[i], freq);
-			if (ret)
-				goto err;
-		}
-
 		ret = clk_prepare_enable(core->clks[i]);
 		if (ret)
 			goto err;
@@ -678,16 +658,12 @@ static int poweron_coreid(struct venus_core *core, unsigned int coreid_mask)
 static inline int power_save_mode_enable(struct venus_inst *inst,
 					 bool enable)
 {
-	struct venc_controls *enc_ctr = &inst->controls.enc;
 	const u32 ptype = HFI_PROPERTY_CONFIG_VENC_PERF_MODE;
 	u32 venc_mode;
 	int ret = 0;
 
 	if (inst->session_type != VIDC_SESSION_TYPE_ENC)
 		return 0;
-
-	if (enc_ctr->bitrate_mode == V4L2_MPEG_VIDEO_BITRATE_MODE_CQ)
-		enable = false;
 
 	venc_mode = enable ? HFI_VENC_PERFMODE_POWER_SAVE :
 		HFI_VENC_PERFMODE_MAX_QUALITY;
@@ -1325,7 +1301,6 @@ const struct venus_pm_ops *venus_pm_get(enum hfi_version version)
 	case HFI_VERSION_3XX:
 		return &pm_ops_v3;
 	case HFI_VERSION_4XX:
-	case HFI_VERSION_6XX:
 		return &pm_ops_v4;
 	}
 

@@ -127,7 +127,6 @@
  * HFI_DOMAIN_BASE_COMMON + HFI_ARCH_OX_OFFSET + 0x1000
  */
 #define HFI_PROPERTY_PARAM_BUFFER_COUNT_ACTUAL				0x201001
-#define HFI_PROPERTY_PARAM_UNCOMPRESSED_PLANE_ACTUAL_CONSTRAINTS_INFO	0x201002
 #define HFI_PROPERTY_PARAM_INTERLACE_FORMAT_SUPPORTED			0x201003
 #define HFI_PROPERTY_PARAM_CHROMA_SITE					0x201004
 #define HFI_PROPERTY_PARAM_EXTRA_DATA_HEADER_CONFIG			0x201005
@@ -232,7 +231,6 @@
 #define HFI_RATE_CONTROL_VBR_CFR		0x1000003
 #define HFI_RATE_CONTROL_CBR_VFR		0x1000004
 #define HFI_RATE_CONTROL_CBR_CFR		0x1000005
-#define HFI_RATE_CONTROL_CQ			0x1000008
 
 #define HFI_VIDEO_CODEC_H264			0x00000002
 #define HFI_VIDEO_CODEC_H263			0x00000004
@@ -396,14 +394,11 @@
 #define HFI_BUFFER_INTERNAL_PERSIST		0x4
 #define HFI_BUFFER_INTERNAL_PERSIST_1		0x5
 #define HFI_BUFFER_INTERNAL_SCRATCH(ver)	\
-	(((ver) == HFI_VERSION_4XX ||		\
-	(ver) == HFI_VERSION_6XX) ? 0x6 : 0x1000001)
+	(((ver) == HFI_VERSION_4XX) ? 0x6 : 0x1000001)
 #define HFI_BUFFER_INTERNAL_SCRATCH_1(ver)	\
-	(((ver) == HFI_VERSION_4XX ||		\
-	(ver) == HFI_VERSION_6XX) ? 0x7 : 0x1000005)
+	(((ver) == HFI_VERSION_4XX) ? 0x7 : 0x1000005)
 #define HFI_BUFFER_INTERNAL_SCRATCH_2(ver)	\
-	(((ver) == HFI_VERSION_4XX ||		\
-	(ver) == HFI_VERSION_6XX) ? 0x8 : 0x1000006)
+	(((ver) == HFI_VERSION_4XX) ? 0x8 : 0x1000006)
 #define HFI_BUFFER_EXTRADATA_INPUT(ver)		\
 	(((ver) == HFI_VERSION_4XX) ? 0xc : 0x1000002)
 #define HFI_BUFFER_EXTRADATA_OUTPUT(ver)	\
@@ -450,7 +445,6 @@
 #define HFI_PROPERTY_PARAM_MVC_BUFFER_LAYOUT			0x100f
 #define HFI_PROPERTY_PARAM_MAX_SESSIONS_SUPPORTED		0x1010
 #define HFI_PROPERTY_PARAM_WORK_MODE				0x1015
-#define HFI_PROPERTY_PARAM_WORK_ROUTE				0x1017
 
 /*
  * HFI_PROPERTY_CONFIG_COMMON_START
@@ -491,7 +485,7 @@
 #define HFI_PROPERTY_PARAM_VENC_SESSION_QP_RANGE		0x2005008
 /*
  * Note: HFI_PROPERTY_PARAM_VENC_SESSION_QP_RANGE_V2 is
- * specific to HFI_VERSION_6XX and HFI_VERSION_4XX only
+ * specific to HFI_VERSION_4XX only
  */
 #define HFI_PROPERTY_PARAM_VENC_SESSION_QP_RANGE_V2		0x2005009
 #define HFI_PROPERTY_PARAM_VENC_MPEG4_TIME_RESOLUTION		0x2005009
@@ -542,7 +536,6 @@
 #define HFI_PROPERTY_CONFIG_VENC_HIER_P_ENH_LAYER		0x200600b
 #define HFI_PROPERTY_CONFIG_VENC_LTRPERIOD			0x200600c
 #define HFI_PROPERTY_CONFIG_VENC_PERF_MODE			0x200600e
-#define HFI_PROPERTY_CONFIG_HEIC_FRAME_QUALITY			0x2006014
 
 /*
  * HFI_PROPERTY_PARAM_VPE_COMMON_START
@@ -560,7 +553,6 @@ enum hfi_version {
 	HFI_VERSION_1XX,
 	HFI_VERSION_3XX,
 	HFI_VERSION_4XX,
-	HFI_VERSION_6XX,
 };
 
 struct hfi_buffer_info {
@@ -632,25 +624,6 @@ struct hfi_capabilities {
 struct hfi_debug_config {
 	u32 config;
 	u32 mode;
-};
-
-struct hfi_ubwc_config {
-	u32 size;
-	u32 packet_type;
-	struct {
-		u32 max_channel_override : 1;
-		u32 mal_length_override : 1;
-		u32 hb_override : 1;
-		u32 bank_swzl_level_override : 1;
-		u32 bank_spreading_override : 1;
-		u32 reserved : 27;
-		} override_bit_info;
-	u32 max_channels;
-	u32 mal_length;
-	u32 highest_bank_bit;
-	u32 bank_swzl_level;
-	u32 bank_spreading;
-	u32 reserved[2];
 };
 
 struct hfi_enable {
@@ -809,11 +782,6 @@ struct hfi_quality_vs_speed {
 	u32 quality_vs_speed;
 };
 
-struct hfi_heic_frame_quality {
-	u32 frame_quality;
-	u32 reserved[3];
-};
-
 struct hfi_quantization {
 	u32 qp_i;
 	u32 qp_p;
@@ -913,10 +881,6 @@ struct hfi_videocores_usage_type {
 
 struct hfi_video_work_mode {
 	u32 video_work_mode;
-};
-
-struct hfi_video_work_route {
-	u32 video_work_route;
 };
 
 struct hfi_h264_vui_timing_info {
@@ -1023,12 +987,6 @@ struct hfi_uncompressed_plane_actual_info {
 	u32 buffer_type;
 	u32 num_planes;
 	struct hfi_uncompressed_plane_actual plane_format[2];
-};
-
-struct hfi_uncompressed_plane_actual_constraints_info {
-	u32 buffer_type;
-	u32 num_planes;
-	struct hfi_uncompressed_plane_constraints plane_format[2];
 };
 
 struct hfi_codec_supported {

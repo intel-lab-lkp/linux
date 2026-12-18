@@ -329,24 +329,13 @@ static const unsigned int intbuf_types_4xx[] = {
 	HFI_BUFFER_INTERNAL_PERSIST_1,
 };
 
-static const unsigned int intbuf_types_6xx[] = {
-	HFI_BUFFER_INTERNAL_SCRATCH(HFI_VERSION_6XX),
-	HFI_BUFFER_INTERNAL_SCRATCH_1(HFI_VERSION_6XX),
-	HFI_BUFFER_INTERNAL_SCRATCH_2(HFI_VERSION_6XX),
-	HFI_BUFFER_INTERNAL_PERSIST,
-	HFI_BUFFER_INTERNAL_PERSIST_1,
-};
-
 int venus_helper_intbufs_alloc(struct venus_inst *inst)
 {
 	const unsigned int *intbuf;
 	size_t arr_sz, i;
 	int ret;
 
-	if (IS_V6(inst->core)) {
-		arr_sz = ARRAY_SIZE(intbuf_types_6xx);
-		intbuf = intbuf_types_6xx;
-	} else if (IS_V4(inst->core)) {
+	if (IS_V4(inst->core)) {
 		arr_sz = ARRAY_SIZE(intbuf_types_4xx);
 		intbuf = intbuf_types_4xx;
 	} else {
@@ -544,7 +533,7 @@ static bool is_dynamic_bufmode(struct venus_inst *inst)
 	 * v4 doesn't send BUFFER_ALLOC_MODE_SUPPORTED property and supports
 	 * dynamic buffer mode by default for HFI_BUFFER_OUTPUT/OUTPUT2.
 	 */
-	if (IS_V4(core) || IS_V6(core))
+	if (IS_V4(core))
 		return true;
 
 	caps = venus_caps_by_codec(core, inst->hfi_codec, inst->session_type);
@@ -616,74 +605,15 @@ static u32 to_hfi_raw_fmt(u32 v4l2_fmt)
 	return 0;
 }
 
-static int platform_get_bufreq(struct venus_inst *inst, u32 buftype,
-			       struct hfi_buffer_requirements *req)
-{
-	enum hfi_version version = inst->core->res->hfi_version;
-	const struct hfi_platform *hfi_plat;
-	struct hfi_plat_buffers_params params;
-	bool is_dec = inst->session_type == VIDC_SESSION_TYPE_DEC;
-	struct venc_controls *enc_ctr = &inst->controls.enc;
-
-	hfi_plat = hfi_platform_get(version);
-
-	if (!hfi_plat || !hfi_plat->bufreq)
-		return -EINVAL;
-
-	params.version = version;
-	params.num_vpp_pipes = inst->core->res->num_vpp_pipes;
-
-	if (is_dec) {
-		params.width = inst->width;
-		params.height = inst->height;
-		params.out_width = inst->out_width;
-		params.out_height = inst->out_height;
-		params.codec = inst->fmt_out->pixfmt;
-		params.hfi_color_fmt = to_hfi_raw_fmt(inst->fmt_cap->pixfmt);
-		params.dec.max_mbs_per_frame = mbs_per_frame_max(inst);
-		params.dec.buffer_size_limit = 0;
-		params.dec.is_secondary_output =
-			inst->opb_buftype == HFI_BUFFER_OUTPUT2;
-		if (params.dec.is_secondary_output)
-			params.hfi_dpb_color_fmt = inst->dpb_fmt;
-		params.dec.is_interlaced =
-			inst->pic_struct != HFI_INTERLACE_FRAME_PROGRESSIVE;
-	} else {
-		params.width = inst->out_width;
-		params.height = inst->out_height;
-		params.codec = inst->fmt_cap->pixfmt;
-		params.hfi_color_fmt = to_hfi_raw_fmt(inst->fmt_out->pixfmt);
-		params.enc.work_mode = VIDC_WORK_MODE_2;
-		params.enc.rc_type = HFI_RATE_CONTROL_OFF;
-		if (enc_ctr->bitrate_mode == V4L2_MPEG_VIDEO_BITRATE_MODE_CQ)
-			params.enc.rc_type = HFI_RATE_CONTROL_CQ;
-		params.enc.num_b_frames = enc_ctr->num_b_frames;
-		params.enc.is_tenbit = inst->bit_depth == VIDC_BITDEPTH_10;
-	}
-
-	return hfi_plat->bufreq(&params, inst->session_type, buftype, req);
-}
-
 int venus_helper_get_bufreq(struct venus_inst *inst, u32 type,
 			    struct hfi_buffer_requirements *req)
 {
 	u32 ptype = HFI_PROPERTY_CONFIG_BUFFER_REQUIREMENTS;
-	enum hfi_version ver = inst->core->res->hfi_version;
 	union hfi_get_property hprop;
 	unsigned int i;
 	int ret;
 
 	memset(req, 0, sizeof(*req));
-
-	if (type == HFI_BUFFER_OUTPUT || type == HFI_BUFFER_OUTPUT2)
-		hfi_bufreq_set_count_min(req, ver, inst->fw_min_cnt);
-
-	ret = platform_get_bufreq(inst, type, req);
-	if (!ret) {
-		if (type == HFI_BUFFER_OUTPUT || type == HFI_BUFFER_OUTPUT2)
-			inst->fw_min_cnt = hfi_bufreq_get_count_min(req, ver);
-		return 0;
-	}
 
 	ret = hfi_session_get_property(inst, ptype, &hprop);
 	if (ret)
@@ -1177,7 +1107,7 @@ int venus_helper_set_work_mode(struct venus_inst *inst)
 	struct hfi_video_work_mode wm;
 	u32 mode;
 
-	if (!IS_V4(inst->core) && !IS_V6(inst->core))
+	if (!IS_V4(inst->core))
 		return 0;
 
 	mode = venus_helper_get_work_mode(inst);
@@ -1185,34 +1115,6 @@ int venus_helper_set_work_mode(struct venus_inst *inst)
 	return hfi_session_set_property(inst, ptype, &wm);
 }
 EXPORT_SYMBOL_GPL(venus_helper_set_work_mode);
-
-int venus_helper_set_format_constraints(struct venus_inst *inst)
-{
-	const u32 ptype = HFI_PROPERTY_PARAM_UNCOMPRESSED_PLANE_ACTUAL_CONSTRAINTS_INFO;
-	struct hfi_uncompressed_plane_actual_constraints_info pconstraint;
-
-	if (!IS_V6(inst->core))
-		return 0;
-
-	if (inst->opb_fmt == HFI_COLOR_FORMAT_NV12_UBWC ||
-	    inst->opb_fmt == HFI_COLOR_FORMAT_YUV420_TP10_UBWC)
-		return 0;
-
-	pconstraint.buffer_type = HFI_BUFFER_OUTPUT2;
-	pconstraint.num_planes = 2;
-	pconstraint.plane_format[0].stride_multiples = 128;
-	pconstraint.plane_format[0].max_stride = 8192;
-	pconstraint.plane_format[0].min_plane_buffer_height_multiple = 32;
-	pconstraint.plane_format[0].buffer_alignment = 256;
-
-	pconstraint.plane_format[1].stride_multiples = 128;
-	pconstraint.plane_format[1].max_stride = 8192;
-	pconstraint.plane_format[1].min_plane_buffer_height_multiple = 16;
-	pconstraint.plane_format[1].buffer_alignment = 256;
-
-	return hfi_session_set_property(inst, ptype, &pconstraint);
-}
-EXPORT_SYMBOL_GPL(venus_helper_set_format_constraints);
 
 int venus_helper_set_num_bufs(struct venus_inst *inst, unsigned int input_bufs,
 			      unsigned int output_bufs,

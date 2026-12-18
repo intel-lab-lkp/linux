@@ -380,10 +380,7 @@ static void venus_soft_int(struct venus_hfi_device *hdev)
 	void __iomem *cpu_ic_base = hdev->core->cpu_ic_base;
 	u32 clear_bit;
 
-	if (IS_V6(hdev->core) || (IS_V4(hdev->core) && is_lite(hdev->core)))
-		clear_bit = BIT(CPU_IC_SOFTINT_H2A_SHIFT_V6);
-	else
-		clear_bit = BIT(CPU_IC_SOFTINT_H2A_SHIFT);
+	clear_bit = BIT(CPU_IC_SOFTINT_H2A_SHIFT);
 
 	writel(clear_bit, cpu_ic_base + CPU_IC_SOFTINT);
 }
@@ -473,13 +470,7 @@ static int venus_boot_core(struct venus_hfi_device *hdev)
 	void __iomem *wrapper_base = hdev->core->wrapper_base;
 	int ret = 0;
 
-	if (IS_IRIS2(hdev->core) || IS_IRIS2_1(hdev->core)) {
-		mask_val = readl(wrapper_base + WRAPPER_INTR_MASK);
-		mask_val &= ~(WRAPPER_INTR_MASK_A2HWD_BASK_V6 |
-			      WRAPPER_INTR_MASK_A2HCPU_MASK);
-	} else {
-		mask_val = WRAPPER_INTR_MASK_A2HVCODEC_MASK;
-	}
+	mask_val = WRAPPER_INTR_MASK_A2HVCODEC_MASK;
 
 	writel(mask_val, wrapper_base + WRAPPER_INTR_MASK);
 	if (IS_V1(hdev->core))
@@ -500,13 +491,6 @@ static int venus_boot_core(struct venus_hfi_device *hdev)
 
 	if (count >= max_tries)
 		ret = -ETIMEDOUT;
-
-	if (IS_IRIS2(hdev->core) || IS_IRIS2_1(hdev->core) || IS_AR50_LITE(hdev->core)) {
-		writel(0x1, cpu_cs_base + CPU_CS_H2XSOFTINTEN_V6);
-
-		if (!IS_AR50_LITE(hdev->core))
-			writel(0x0, cpu_cs_base + CPU_CS_X2RPMH_V6);
-	}
 
 	return ret;
 }
@@ -564,48 +548,9 @@ static int venus_halt_axi(struct venus_hfi_device *hdev)
 {
 	void __iomem *wrapper_base = hdev->core->wrapper_base;
 	void __iomem *vbif_base = hdev->core->vbif_base;
-	void __iomem *cpu_cs_base = hdev->core->cpu_cs_base;
-	void __iomem *aon_base = hdev->core->aon_base;
 	struct device *dev = hdev->core->dev;
 	u32 val;
-	u32 mask_val;
 	int ret;
-
-	if (IS_AR50_LITE(hdev->core))
-		return 0;
-
-	if (IS_IRIS2(hdev->core) || IS_IRIS2_1(hdev->core)) {
-		writel(0x3, cpu_cs_base + CPU_CS_X2RPMH_V6);
-
-		if (IS_IRIS2_1(hdev->core))
-			goto skip_aon_mvp_noc;
-
-		writel(0x1, aon_base + AON_WRAPPER_MVP_NOC_LPI_CONTROL);
-		ret = readl_poll_timeout(aon_base + AON_WRAPPER_MVP_NOC_LPI_STATUS,
-					 val,
-					 val & BIT(0),
-					 POLL_INTERVAL_US,
-					 VBIF_AXI_HALT_ACK_TIMEOUT_US);
-		if (ret)
-			return -ETIMEDOUT;
-
-skip_aon_mvp_noc:
-		mask_val = (BIT(2) | BIT(1) | BIT(0));
-		writel(mask_val, wrapper_base + WRAPPER_DEBUG_BRIDGE_LPI_CONTROL_V6);
-
-		writel(0x00, wrapper_base + WRAPPER_DEBUG_BRIDGE_LPI_CONTROL_V6);
-		ret = readl_poll_timeout(wrapper_base + WRAPPER_DEBUG_BRIDGE_LPI_STATUS_V6,
-					 val,
-					 val == 0,
-					 POLL_INTERVAL_US,
-					 VBIF_AXI_HALT_ACK_TIMEOUT_US);
-
-		if (ret) {
-			dev_err(dev, "DBLP Release: lpi_status %x\n", val);
-			return -ETIMEDOUT;
-		}
-		return 0;
-	}
 
 	if (IS_V4(hdev->core)) {
 		val = readl(wrapper_base + WRAPPER_CPU_AXI_HALT);
@@ -910,24 +855,6 @@ static int venus_sys_set_power_control(struct venus_hfi_device *hdev,
 	return venus_iface_cmdq_write(hdev, pkt, false);
 }
 
-static int venus_sys_set_ubwc_config(struct venus_hfi_device *hdev)
-{
-	struct hfi_sys_set_property_pkt *pkt;
-	u8 packet[IFACEQ_VAR_SMALL_PKT_SIZE];
-	const struct venus_resources *res = hdev->core->res;
-	int ret;
-
-	pkt = (struct hfi_sys_set_property_pkt *)packet;
-
-	pkt_sys_ubwc_config(pkt, res->ubwc_conf);
-
-	ret = venus_iface_cmdq_write(hdev, pkt, false);
-	if (ret)
-		return ret;
-
-	return 0;
-}
-
 static int venus_get_queue_size(struct venus_hfi_device *hdev,
 				unsigned int index)
 {
@@ -946,7 +873,6 @@ static int venus_get_queue_size(struct venus_hfi_device *hdev,
 static int venus_sys_set_default_properties(struct venus_hfi_device *hdev)
 {
 	struct device *dev = hdev->core->dev;
-	const struct venus_resources *res = hdev->core->res;
 	int ret;
 
 	ret = venus_sys_set_debug(hdev, venus_fw_debug);
@@ -964,13 +890,6 @@ static int venus_sys_set_default_properties(struct venus_hfi_device *hdev)
 	if (ret)
 		dev_warn(dev, "setting hw power collapse ON failed (%d)\n",
 			 ret);
-
-	/* For specific venus core, it is mandatory to set the UBWC configuration */
-	if (res->ubwc_conf) {
-		ret = venus_sys_set_ubwc_config(hdev);
-		if (ret)
-			dev_warn(dev, "setting ubwc config failed (%d)\n", ret);
-	}
 
 	return ret;
 }
@@ -1144,25 +1063,13 @@ static irqreturn_t venus_isr(struct venus_core *core)
 
 	status = readl(wrapper_base + WRAPPER_INTR_STATUS);
 
-	if (IS_AR50_LITE(core)) {
-		if (status & WRAPPER_INTR_STATUS_A2H_MASK ||
-		    status & WRAPPER_INTR_STATUS_A2HWD_MASK_V4_LITE ||
-		    status & CPU_CS_SCIACMDARG0_INIT_IDLE_MSG_MASK)
-			hdev->irq_status = status;
-	} else if (IS_IRIS2(core) || IS_IRIS2_1(core)) {
-		if (status & WRAPPER_INTR_STATUS_A2H_MASK ||
-		    status & WRAPPER_INTR_STATUS_A2HWD_MASK_V6 ||
-		    status & CPU_CS_SCIACMDARG0_INIT_IDLE_MSG_MASK)
-			hdev->irq_status = status;
-	} else {
-		if (status & WRAPPER_INTR_STATUS_A2H_MASK ||
-		    status & WRAPPER_INTR_STATUS_A2HWD_MASK ||
-		    status & CPU_CS_SCIACMDARG0_INIT_IDLE_MSG_MASK)
-			hdev->irq_status = status;
-	}
+	if (status & WRAPPER_INTR_STATUS_A2H_MASK ||
+	    status & WRAPPER_INTR_STATUS_A2HWD_MASK ||
+	    status & CPU_CS_SCIACMDARG0_INIT_IDLE_MSG_MASK)
+		hdev->irq_status = status;
+
 	writel(1, cpu_cs_base + CPU_CS_A2HSOFTINTCLR);
-	if (!(IS_IRIS2(core) || IS_IRIS2_1(core) || IS_AR50_LITE(core)))
-		writel(status, wrapper_base + WRAPPER_INTR_CLEAR);
+	writel(status, wrapper_base + WRAPPER_INTR_CLEAR);
 
 	return IRQ_WAKE_THREAD;
 }
@@ -1542,14 +1449,10 @@ static int venus_suspend_1xx(struct venus_core *core)
 static bool venus_cpu_and_video_core_idle(struct venus_hfi_device *hdev)
 {
 	void __iomem *wrapper_base = hdev->core->wrapper_base;
-	void __iomem *wrapper_tz_base = hdev->core->wrapper_tz_base;
 	void __iomem *cpu_cs_base = hdev->core->cpu_cs_base;
 	u32 ctrl_status, cpu_status;
 
-	if (IS_IRIS2(hdev->core) || IS_IRIS2_1(hdev->core) || IS_AR50_LITE(hdev->core))
-		cpu_status = readl(wrapper_tz_base + WRAPPER_TZ_CPU_STATUS_V6);
-	else
-		cpu_status = readl(wrapper_base + WRAPPER_CPU_STATUS);
+	cpu_status = readl(wrapper_base + WRAPPER_CPU_STATUS);
 	ctrl_status = readl(cpu_cs_base + CPU_CS_SCIACMDARG0);
 
 	if (cpu_status & WRAPPER_CPU_STATUS_WFI &&
@@ -1562,14 +1465,10 @@ static bool venus_cpu_and_video_core_idle(struct venus_hfi_device *hdev)
 static bool venus_cpu_idle_and_pc_ready(struct venus_hfi_device *hdev)
 {
 	void __iomem *wrapper_base = hdev->core->wrapper_base;
-	void __iomem *wrapper_tz_base = hdev->core->wrapper_tz_base;
 	void __iomem *cpu_cs_base = hdev->core->cpu_cs_base;
 	u32 ctrl_status, cpu_status;
 
-	if (IS_IRIS2(hdev->core) || IS_IRIS2_1(hdev->core) || IS_AR50_LITE(hdev->core))
-		cpu_status = readl(wrapper_tz_base + WRAPPER_TZ_CPU_STATUS_V6);
-	else
-		cpu_status = readl(wrapper_base + WRAPPER_CPU_STATUS);
+	cpu_status = readl(wrapper_base + WRAPPER_CPU_STATUS);
 	ctrl_status = readl(cpu_cs_base + CPU_CS_SCIACMDARG0);
 
 	if (cpu_status & WRAPPER_CPU_STATUS_WFI &&
@@ -1649,7 +1548,7 @@ power_off:
 
 static int venus_suspend(struct venus_core *core)
 {
-	if (IS_V3(core) || IS_V4(core) || IS_V6(core))
+	if (IS_V3(core) || IS_V4(core))
 		return venus_suspend_3xx(core);
 
 	return venus_suspend_1xx(core);

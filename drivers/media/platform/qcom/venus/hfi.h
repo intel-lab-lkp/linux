@@ -70,7 +70,6 @@ struct hfi_event_data {
 	u32 pic_struct;
 	u32 colour_space;
 	u32 entropy_mode;
-	u32 buf_count;
 	struct {
 		u32 left, top;
 		u32 width, height;
