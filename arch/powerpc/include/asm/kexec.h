@@ -218,7 +218,7 @@ static inline void crash_send_ipi(void (*crash_ipi_callback)(struct pt_regs *))
 static inline void ppc_crash_update_fdt(struct kimage *image, void *arg) { }
 #endif /* CONFIG_CRASH_DUMP */
 
-#if defined(CONFIG_KEXEC_FILE) || defined(CONFIG_CRASH_DUMP)
+#ifdef CONFIG_KEXEC_FILE
 int update_cpus_node(void *fdt);
 #endif
 

@@ -450,7 +450,7 @@ static int __init export_htab_values(void)
 late_initcall(export_htab_values);
 #endif /* CONFIG_PPC_64S_HASH_MMU */
 
-#if defined(CONFIG_KEXEC_FILE) || defined(CONFIG_CRASH_DUMP)
+#if defined(CONFIG_KEXEC_FILE) || defined(CONFIG_CRASH_HOTPLUG)
 /**
  * add_node_props - Reads node properties from device node structure and add
  *                  them to fdt.
@@ -477,7 +477,9 @@ static int add_node_props(void *fdt, int node_offset, const struct device_node *
 	}
 	return ret;
 }
+#endif /* CONFIG_KEXEC_FILE || CONFIG_CRASH_HOTPLUG */
 
+#ifdef CONFIG_KEXEC_FILE
 /**
  * update_cpus_node - Update cpus node of flattened device tree using of_root
  *                    device node.
@@ -558,7 +560,7 @@ out:
 	of_node_put(dn);
 	return ret;
 }
-#endif /* CONFIG_KEXEC_FILE || CONFIG_CRASH_DUMP */
+#endif /* CONFIG_KEXEC_FILE */
 
 #ifdef CONFIG_CRASH_HOTPLUG
 /**
