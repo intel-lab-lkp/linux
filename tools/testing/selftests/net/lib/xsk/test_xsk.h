@@ -31,7 +31,6 @@
 #define USLEEP_MAX			10000
 
 #define MAX_SKB_FRAGS_PATH "/proc/sys/net/core/max_skb_frags"
-#define SMP_CACHE_BYTES_PATH "/sys/devices/system/cpu/cpu0/cache/index0/coherency_line_size"
 
 extern bool opt_verbose;
 /* The smallest test packet, set by xsk_set_flow() */
@@ -133,7 +132,6 @@ struct xsk_caps {
 	u32 flags;
 	u32 xdp_zc_max_segs;
 	u32 max_skb_frags;
-	u32 umem_tailroom;
 	u32 tx_max_pending;
 	u8 mac[ETH_ALEN];
 };

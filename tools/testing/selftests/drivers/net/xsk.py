@@ -20,9 +20,7 @@ network namespace of its own. Each case runs with the local endpoint
 receiving in SKB and in DRV mode, e.g. test_xsk.drv_SEND_RECEIVE. The cases
 in VETH_XFAIL cannot pass over veth and are expected failures without being
 run. Only the initial network namespace has the net.core.max_skb_frags
-sysctl, so the remote endpoint assumes the default of 17. The cases in
-TAILROOM_CASES size the UMEM tailroom of each endpoint by its own value, so
-they are expected failures if the sysctl is not 17.
+sysctl, so the remote endpoint assumes the default of 17.
 
 With NETIF, the local endpoint runs in zero-copy mode once in each role that
 a case lists, e.g. test_xsk.rx_SEND_RECEIVE. It binds to the last queue of
@@ -97,9 +95,6 @@ VETH_XFAIL = {
     (None, "HW_SW_MIN_RING_SIZE"): "veth has no HW rings",
     (None, "HW_SW_MAX_RING_SIZE"): "veth has no HW rings",
 }
-# Cases not in VETH_XFAIL that size the UMEM tailroom by
-# net.core.max_skb_frags.
-TAILROOM_CASES = ("STAT_RX_DROPPED",)
 
 
 @dataclass
@@ -170,10 +165,6 @@ def _setup_veth(case):
 
     reason = VETH_XFAIL.get((case.mode, case.name),
                             VETH_XFAIL.get((None, case.name)))
-    if not reason and case.name in TAILROOM_CASES and \
-       max_skb_frags != DEFAULT_SKB_FRAGS:
-        reason = (f"the remote endpoint takes max_skb_frags as "
-                  f"{DEFAULT_SKB_FRAGS}, not {max_skb_frags}")
     if reason:
         raise KsftXfailEx(reason)
     # An skb takes a descriptor for its linear part and one per frag.

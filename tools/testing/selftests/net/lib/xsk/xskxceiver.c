@@ -519,7 +519,6 @@ static int setup_peer(struct ifobject *local, struct ifobject *shadow,
 
 int main(int argc, char **argv)
 {
-	u32 cache_line_size, max_frags, umem_tailroom;
 	struct ifobject *ifobj_tx, *ifobj_rx;
 	const struct test_spec *test_to_run;
 	struct ifobject *shadow_ifobj;
@@ -527,6 +526,7 @@ int main(int argc, char **argv)
 	struct xsk_peer *peer = NULL;
 	struct test_spec test = {};
 	int ret = TEST_FAILURE;
+	u32 max_frags;
 	u32 caps;
 	int err;
 
@@ -546,12 +546,6 @@ int main(int argc, char **argv)
 	/* Line-buffer stdout so verdicts reach a capturing launcher live. */
 	ksft_print_header();
 
-	cache_line_size = read_procfs_val(SMP_CACHE_BYTES_PATH);
-	if (!cache_line_size) {
-		ksft_print_msg("Can't get SMP_CACHE_BYTES from system, using default (64)\n");
-		cache_line_size = 64;
-	}
-
 	max_frags = read_procfs_val(MAX_SKB_FRAGS_PATH);
 	if (!max_frags) {
 		ksft_print_msg("Can't get MAX_SKB_FRAGS from system, using default (17)\n");
@@ -559,13 +553,6 @@ int main(int argc, char **argv)
 	}
 	ifobj_tx->caps.max_skb_frags = max_frags;
 	ifobj_rx->caps.max_skb_frags = max_frags;
-
-	/* 48 bytes is a part of skb_shared_info w/o frags array;
-	 * 16 bytes is sizeof(skb_frag_t)
-	 */
-	umem_tailroom = ALIGN(48 + (max_frags * 16), cache_line_size);
-	ifobj_tx->caps.umem_tailroom = umem_tailroom;
-	ifobj_rx->caps.umem_tailroom = umem_tailroom;
 
 	test_to_run = find_test(opt_run_test);
 	if (!test_to_run) {
