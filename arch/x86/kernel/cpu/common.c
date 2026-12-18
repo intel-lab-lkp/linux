@@ -2537,6 +2537,7 @@ void store_cpu_caps(struct cpuinfo_x86 *curr_info)
 	/* Copy all capability leafs and pick up the synthetic ones. */
 	memcpy(&curr_info->x86_capability, &boot_cpu_data.x86_capability,
 	       sizeof(curr_info->x86_capability));
+	memcpy(&curr_info->cpuid, &boot_cpu_data.cpuid, sizeof(curr_info->cpuid));
 
 	/* Get the hardware CPUID leafs */
 	get_cpu_cap(curr_info);
