@@ -3203,7 +3203,19 @@ EXPORT_SYMBOL_FOR_KVM_INTERNAL(kvm_apic_has_interrupt);
 
 int kvm_apic_accept_pic_intr(struct kvm_vcpu *vcpu)
 {
-	u32 lvt0 = kvm_lapic_get_reg(vcpu->arch.apic, APIC_LVT0);
+	u32 lvt0;
+
+	/*
+	 * Never accept PIC interrupts for a vCPU with a protected APIC, e.g. a
+	 * TDX vCPU, as KVM can't inject ExtINT into such a vCPU.  Accepting the
+	 * interrupt would let userspace "inject" an IRQ that is never
+	 * delivered, leaving a stale interrupt.injected that blocks all
+	 * subsequent NMIs.
+	 */
+	if (vcpu->arch.apic->guest_apic_protected)
+		return 0;
+
+	lvt0 = kvm_lapic_get_reg(vcpu->arch.apic, APIC_LVT0);
 
 	if (!kvm_apic_hw_enabled(vcpu->arch.apic))
 		return 1;
