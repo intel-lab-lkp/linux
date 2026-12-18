@@ -3,6 +3,8 @@
 #define _FS_PIPE_H
 
 #include <linux/pipe_fs_i.h>
+#include <linux/uaccess.h>
+#include <linux/uio.h>
 
 /*
  * The pipe that a task splices through on its own, see splice_private_pipe().
@@ -59,10 +61,49 @@ static inline unsigned int pipe_end(const struct pipe_inode_info *pipe,
 	return end;
 }
 
+/*
+ * Copy @len bytes of @buf to @to without taking a page fault, for a copy with
+ * the pipe locked. Returns how many were copied.
+ *
+ * copy_page_to_iter_nofault() would check every buffer for hardened usercopy,
+ * this never did.
+ */
+static __always_inline size_t
+pipe_buf_copy_nofault(const struct pipe_buffer *buf, size_t len,
+		      struct iov_iter *to)
+{
+	size_t copied;
+
+	pagefault_disable();
+	copied = copy_page_to_iter(buf->page, buf->offset, len, to);
+	pagefault_enable();
+	return copied;
+}
+
+/*
+ * Copy @len bytes at @from to @to without taking a page fault, for a copy with
+ * the pipe locked. Returns how many were copied.
+ */
+static __always_inline size_t
+pipe_copy_to_iter_nofault(const void *from, size_t len, struct iov_iter *to)
+{
+	size_t copied;
+
+	pagefault_disable();
+	copied = copy_to_iter(from, len, to);
+	pagefault_enable();
+	return copied;
+}
+
 void pipe_claim(struct pipe_inode_info *pipe, unsigned int nr);
 void pipe_unclaim(struct pipe_inode_info *pipe);
 int __must_check pipe_double_wait_unclaimed(struct pipe_inode_info *ipipe,
 					    struct pipe_inode_info *opipe);
+unsigned int pipe_claim_tail(struct pipe_inode_info *pipe, size_t total,
+			     unsigned int head, struct pipe_buffer *bufs);
+unsigned int pipe_copy_claimed(const struct pipe_buffer *bufs, unsigned int nr,
+			       struct iov_iter *to);
+void pipe_wake_writers(struct pipe_inode_info *pipe);
 
 /* The maximum number of slots that a reservation takes. */
 #define PIPE_HOLD_BUFS		256
