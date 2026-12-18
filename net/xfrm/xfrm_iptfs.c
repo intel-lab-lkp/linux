@@ -10,6 +10,7 @@
 #include <linux/kernel.h>
 #include <linux/icmpv6.h>
 #include <linux/skbuff_ref.h>
+#include <net/dst_metadata.h>
 #include <net/gro.h>
 #include <net/icmp.h>
 #include <net/ip6_route.h>
@@ -1727,6 +1728,14 @@ static int iptfs_input(struct xfrm_state *x, struct sk_buff *skb)
 	struct list_head freelist, list;
 	struct xfrm_iptfs_data *xtfs = x->mode_data;
 	struct sk_buff *next;
+
+	/* This packet, or a partial inner packet copied from it, can wait for
+	 * the drop timer until after its network namespace is freed, and its
+	 * route points into that namespace.  IP-TFS does not use the route,
+	 * and xfrm_input() drops it from the inner packets anyway: drop it now.
+	 */
+	if (skb_valid_dst(skb))
+		skb_dst_drop(skb);
 
 	/* Fast path for no reorder window. */
 	if (xtfs->cfg.reorder_win_size == 0) {
