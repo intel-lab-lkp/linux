@@ -6,8 +6,11 @@
 #include <linux/fcntl.h>
 #include <linux/fs.h>
 
-/* The seals that each kind of file takes. */
-#define OFD_SEALS_FILE		0
+/*
+ * The seals that each kind of file takes.  A directory takes none, because
+ * openat(fd, ".") gives a new open file that would not have them.
+ */
+#define OFD_SEALS_FILE		F_OFD_SEAL_REOPEN
 #define OFD_SEALS_DIR		0
 #define OFD_SEALS_SOCK		OFD_SEALS_FILE
 

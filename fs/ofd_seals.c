@@ -54,6 +54,13 @@ int file_add_seals(struct file *file, unsigned int seals)
 	if (seals & ~known)
 		return -EINVAL;
 
+	/*
+	 * Opening the file again gives an open file without seals, so the other
+	 * seals need F_OFD_SEAL_REOPEN.
+	 */
+	if (seals)
+		seals |= F_OFD_SEAL_REOPEN & known;
+
 	guard(spinlock)(&file->f_lock);
 	WRITE_ONCE(file->f_seals, file->f_seals | seals);
 	return 0;

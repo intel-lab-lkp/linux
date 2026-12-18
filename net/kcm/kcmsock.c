@@ -16,6 +16,7 @@
 #include <linux/module.h>
 #include <linux/net.h>
 #include <linux/netdevice.h>
+#include <linux/ofd_seals.h>
 #include <linux/poll.h>
 #include <linux/rculist.h>
 #include <linux/skbuff.h>
@@ -1588,6 +1589,9 @@ static int kcm_ioctl(struct socket *sock, unsigned int cmd, unsigned long arg)
 	}
 	case SIOCKCMCLONE: {
 		struct kcm_clone info;
+
+		if (file_sealed(sock->file, F_OFD_SEAL_REOPEN))
+			return -EPERM;
 
 		FD_PREPARE(fdf, 0, kcm_clone(sock));
 		if (fdf->fd < 0)
