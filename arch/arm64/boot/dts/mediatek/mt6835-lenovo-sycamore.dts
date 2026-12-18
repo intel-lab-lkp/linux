@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+/*
+ * Motorola Moto Pad (2026) (XT2575, Lenovo codename "sycamore").
+ *
+ * Copyright (c) 2026 Haipeng Lin <jimmie.lin@gmail.com>
+ */
+
+/dts-v1/;
+
+#include "mt6835.dtsi"
+
+/ {
+	model = "Motorola Moto Pad (2026) (XT2575)";
+	compatible = "lenovo,sycamore", "mediatek,mt6835";
+	chassis-type = "tablet";
+
+	/* 8 GiB. This node is updated by the bootloader at boot. */
+	memory@40000000 {
+		device_type = "memory";
+		reg = <0 0x40000000 2 0>;
+	};
+};
