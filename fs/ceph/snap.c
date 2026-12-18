@@ -1044,7 +1044,7 @@ void ceph_handle_snap(struct ceph_mds_client *mdsc,
 	int mds = session->s_mds;
 	u64 split;
 	int op;
-	int trace_len;
+	u32 trace_len;
 	struct ceph_snap_realm *realm = NULL;
 	void *p = msg->front.iov_base;
 	void *e = p + msg->front.iov_len;
@@ -1070,7 +1070,7 @@ void ceph_handle_snap(struct ceph_mds_client *mdsc,
 	trace_len = le32_to_cpu(h->trace_len);
 	p += sizeof(*h);
 
-	doutc(cl, "from mds%d op %s split %llx tracelen %d\n", mds,
+	doutc(cl, "from mds%d op %s split %llx tracelen %u\n", mds,
 	      ceph_snap_op_name(op), split, trace_len);
 
 	/*
@@ -1085,6 +1085,10 @@ void ceph_handle_snap(struct ceph_mds_client *mdsc,
 	ceph_decode_skip_n(&p, e,
 			   array_size(num_split_realms, sizeof(*split_realms)),
 			   bad_lists);
+
+	/* the trace fills the rest of the message */
+	if (trace_len != e - p)
+		goto bad_lists;
 
 	down_write(&mdsc->snap_rwsem);
 	locked_rwsem = 1;
