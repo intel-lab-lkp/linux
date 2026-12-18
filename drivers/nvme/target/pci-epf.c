@@ -180,6 +180,7 @@ struct nvmet_pci_epf_ctrl {
 	size_t				mps_mask;
 
 	unsigned int			mdts;
+	unsigned int			max_sgl_segments;
 
 	struct delayed_work		poll_cc;
 	struct delayed_work		poll_sqs;
@@ -1020,6 +1021,7 @@ static int nvmet_pci_epf_iod_parse_sgl_segments(struct nvmet_pci_epf_ctrl *ctrl,
 	struct nvme_sgl_desc seg = cmd->common.dptr.sgl;
 	struct nvme_sgl_desc *sgls = NULL;
 	int n = 0, i, nr_sgls;
+	unsigned int nr_segments = 0;
 	int ret;
 
 	/*
@@ -1033,6 +1035,12 @@ static int nvmet_pci_epf_iod_parse_sgl_segments(struct nvmet_pci_epf_ctrl *ctrl,
 	}
 
 	while (seg.length) {
+		if (++nr_segments > ctrl->max_sgl_segments) {
+			iod->status = NVME_SC_SGL_INVALID_COUNT |
+				NVME_STATUS_DNR;
+			return -EIO;
+		}
+
 		sgls = nvmet_pci_epf_get_sgl_segment(ctrl, &seg, &nr_sgls);
 		if (!sgls) {
 			iod->status = NVME_SC_INTERNAL | NVME_STATUS_DNR;
@@ -2037,6 +2045,8 @@ static int nvmet_pci_epf_create_ctrl(struct nvmet_pci_epf *nvme_epf,
 	mutex_init(&ctrl->irq_lock);
 	ctrl->nvme_epf = nvme_epf;
 	ctrl->mdts = nvme_epf->mdts_kb * SZ_1K;
+	/* Allow one SGL segment per byte of the maximum transfer. */
+	ctrl->max_sgl_segments = ctrl->mdts;
 	INIT_DELAYED_WORK(&ctrl->poll_cc, nvmet_pci_epf_poll_cc_work);
 	INIT_DELAYED_WORK(&ctrl->poll_sqs, nvmet_pci_epf_poll_sqs_work);
 
