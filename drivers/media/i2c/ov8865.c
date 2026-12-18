@@ -338,6 +338,7 @@
 /* MIPI */
 
 #define OV8865_MIPI_CTRL0_REG			0x4800
+#define OV8865_MIPI_CTRL0_CLK_LANE_GATE	BIT(5)
 #define OV8865_MIPI_CTRL1_REG			0x4801
 #define OV8865_MIPI_CTRL2_REG			0x4802
 #define OV8865_MIPI_CTRL3_REG			0x4803
@@ -1514,7 +1515,13 @@ static int ov8865_mipi_configure(struct ov8865_sensor *sensor)
 	 * but it's unclear how. This value seems to generally work
 	 * while the default value was found to cause transmission errors.
 	 */
-	return ov8865_write(sensor, OV8865_MIPI_PCLK_PERIOD_REG, 0x16);
+	ret = ov8865_write(sensor, OV8865_MIPI_PCLK_PERIOD_REG, 0x16);
+	if (ret)
+		return ret;
+
+	/* Non-continuous clock: CSIS never syncs with a free-running clock lane. */
+	ret = ov8865_write(sensor, OV8865_MIPI_CTRL0_REG, OV8865_MIPI_CTRL0_CLK_LANE_GATE);
+	return ret;
 }
 
 static int ov8865_black_level_configure(struct ov8865_sensor *sensor)
