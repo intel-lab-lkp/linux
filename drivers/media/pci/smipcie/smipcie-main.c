@@ -681,6 +681,10 @@ static int smi_fe_init(struct smi_port *port)
 	struct dvb_adapter *adap = &port->dvb_adapter;
 	u8 mac_ee[16];
 
+	ret = smi_read_eeprom(&dev->i2c_bus[0], 0xc0, mac_ee, 16);
+	if (ret != 2)
+		return ret < 0 ? ret : -EIO;
+
 	dev_dbg(&port->dev->pci_dev->dev,
 		"%s: port %d, fe_type = %d\n",
 		__func__, port->idx, port->fe_type);
@@ -709,7 +713,6 @@ static int smi_fe_init(struct smi_port *port)
 		return ret;
 	}
 	/* init MAC.*/
-	ret = smi_read_eeprom(&dev->i2c_bus[0], 0xc0, mac_ee, 16);
 	dev_info(&port->dev->pci_dev->dev,
 		"%s port %d MAC: %pM\n", dev->info->name,
 		port->idx, mac_ee + (port->idx)*8);
