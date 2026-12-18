@@ -398,6 +398,7 @@ void nvmet_disable_port(struct nvmet_port *port)
 
 	ops = port->tr_ops;
 	port->enabled = false;
+	nvmet_port_del_ctrls(port, nvmet_disc_subsys);
 	ops->remove_port(port);
 	port->tr_ops = NULL;
 	module_put(ops->owner);
