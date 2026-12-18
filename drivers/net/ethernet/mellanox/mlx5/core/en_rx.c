@@ -2166,6 +2166,26 @@ static void mlx5e_mpwrq_linear_prefetch(struct mlx5e_rq *rq,
 		prefetchw(va + SKB_DATA_ALIGN(headroom + cqe_bcnt));
 }
 
+/* Look up the WQE again from the CQE, so the XDP path keeps nothing
+ * extra live across the program run.
+ */
+static void mlx5e_release_provider_page(struct mlx5e_rq *rq,
+					struct mlx5e_frag_page *frag_page,
+					u32 head_offset)
+{
+	u16 wqe_id = be16_to_cpu(rq->mxbuf.cqe->wqe_id);
+	struct mlx5e_mpw_info *wi;
+
+	if (head_offset + BIT(rq->mpwqe.log_stride_sz) <
+	    BIT(rq->mpwqe.page_shift))
+		return;
+
+	wi = mlx5e_get_mpw_info(rq, wqe_id);
+	mlx5e_page_release_fragmented(rq->page_pool, frag_page);
+	__set_bit(frag_page - wi->alloc_units.frag_pages,
+		  wi->skip_release_bitmap);
+}
+
 static struct sk_buff *
 mlx5e_skb_from_cqe_mpwrq_linear(struct mlx5e_rq *rq, struct mlx5e_mpw_info *wi,
 				struct mlx5_cqe64 *cqe, u16 cqe_bcnt, u32 head_offset,
@@ -2213,6 +2233,15 @@ mlx5e_skb_from_cqe_mpwrq_linear(struct mlx5e_rq *rq, struct mlx5e_mpw_info *wi,
 		if (mlx5e_xdp_handle(rq, prog, mxbuf)) {
 			if (__test_and_clear_bit(MLX5E_RQ_FLAG_XDP_XMIT, rq->flags))
 				frag_page->frags++;
+			/* The device is done with a provider page after its
+			 * last stride. Letting go of it now, before the socket
+			 * drops its references, gives the chunk back on the
+			 * packet's descriptor rather than an empty one.
+			 */
+			if (static_branch_unlikely(&xsk_mp_key) &&
+			    netmem_is_net_iov(frag_page->netmem))
+				mlx5e_release_provider_page(rq, frag_page,
+							    head_offset);
 			return NULL; /* page/packet was consumed by XDP */
 		}
 
