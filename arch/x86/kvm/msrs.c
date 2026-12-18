@@ -927,9 +927,13 @@ static fastpath_t __handle_fastpath_wrmsr(struct kvm_vcpu *vcpu, u32 msr, u64 da
 	if (!kvm_pmu_is_fastpath_emulation_allowed(vcpu))
 		return EXIT_FASTPATH_NONE;
 
+	/* All fastpath MSRs are contingent on an in-kernel local APIC. */
+	if (!lapic_in_kernel(vcpu))
+		return EXIT_FASTPATH_NONE;
+
 	switch (msr) {
 	case APIC_BASE_MSR + (APIC_ICR >> 4):
-		if (!lapic_in_kernel(vcpu) || !apic_x2apic_mode(vcpu->arch.apic) ||
+		if (!apic_x2apic_mode(vcpu->arch.apic) ||
 		    kvm_x2apic_icr_write_fast(vcpu->arch.apic, data))
 			return EXIT_FASTPATH_NONE;
 		break;
