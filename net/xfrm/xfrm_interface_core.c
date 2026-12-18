@@ -791,7 +791,8 @@ static int xfrmi_dev_init(struct net_device *dev)
 	dev->hw_features |= XFRMI_FEATURES;
 
 	if (phydev) {
-		dev->needed_headroom = phydev->needed_headroom;
+		dev->needed_headroom =
+			ip_tunnel_limit_headroom(phydev->needed_headroom);
 		dev->needed_tailroom = phydev->needed_tailroom;
 
 		if (is_zero_ether_addr(dev->dev_addr))
