@@ -250,7 +250,7 @@ vkms_config_get_device_name(struct vkms_config *config)
  * vkms_config_get_num_crtcs() - Return the number of CRTCs in the configuration
  * @config: Configuration to get the number of CRTCs from
  */
-static inline size_t vkms_config_get_num_crtcs(struct vkms_config *config)
+static inline size_t vkms_config_get_num_crtcs(const struct vkms_config *config)
 {
 	return list_count_nodes(&config->crtcs);
 }
