@@ -25,14 +25,28 @@ static const u32 iris_fmts_ar50_dec[] = {
 	V4L2_PIX_FMT_VP9,
 };
 
-static const char * const iris_pmdomain_table_ar50[] = { "venus", "vcodec0" };
+static const struct iris_power_domain_data iris_ctrl_ar50 = {
+	.pd_names = (const char *[]) {
+		"venus",
+	},
+	.pd_cnt = 1,
+	.clk_names = (const char *[]) {
+		"core", "iface", "bus",
+	},
+	.clk_cnt = 3,
+};
 
-static const struct platform_clk_data iris_clk_table_ar50[] = {
-	{IRIS_CTRL_CLK,   "core"         },
-	{IRIS_AHB_CLK,    "iface"        },
-	{IRIS_AXI_CLK,    "bus"          },
-	{IRIS_HW_CLK,     "vcodec0_core" },
-	{IRIS_HW_AHB_CLK, "vcodec0_bus"  },
+static const struct iris_power_domain_data iris_vcodec_ar50[] = {
+	{
+		.pd_names = (const char *[]) {
+			"vcodec0",
+		},
+		.pd_cnt = 1,
+		.clk_names = (const char *[]) {
+			"vcodec0_core", "vcodec0_bus",
+		},
+		.clk_cnt = 2,
+	},
 };
 
 static const char * const iris_opp_clk_table_ar50[] = {
@@ -81,12 +95,10 @@ const struct iris_platform_data sc7180_data = {
 	.icc_tbl_size = ARRAY_SIZE(sc7180_icc_table),
 	.bw_tbl_dec = sc7180_bw_table_dec,
 	.bw_tbl_dec_size = ARRAY_SIZE(sc7180_bw_table_dec),
-	.pmdomain_tbl = iris_pmdomain_table_ar50,
-	.pmdomain_tbl_size = ARRAY_SIZE(iris_pmdomain_table_ar50),
+	.ctrl_data = &iris_ctrl_ar50,
+	.vcodec_data = iris_vcodec_ar50,
 	.opp_pd_tbl = sc7180_opp_pd_table,
 	.opp_pd_tbl_size = ARRAY_SIZE(sc7180_opp_pd_table),
-	.clk_tbl = iris_clk_table_ar50,
-	.clk_tbl_size = ARRAY_SIZE(iris_clk_table_ar50),
 	.opp_clk_tbl = iris_opp_clk_table_ar50,
 	/* Upper bound of DMA address range */
 	.dma_mask = 0xe0000000 - 1,
