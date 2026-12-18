@@ -416,7 +416,8 @@ static int ci_hdrc_alloc_dma_aligned_buffer(struct urb *urb, gfp_t mem_flags)
 {
 	struct ci_hdrc_dma_aligned_buffer *temp;
 
-	if (urb->num_sgs || urb->sg || urb->transfer_buffer_length == 0)
+	if (urb->num_sgs || urb->sg || urb->transfer_buffer_length == 0
+	    || (urb->transfer_flags & URB_NO_TRANSFER_DMA_MAP))
 		return 0;
 	if (IS_ALIGNED((uintptr_t)urb->transfer_buffer, 4)
 	    && IS_ALIGNED(urb->transfer_buffer_length, 4))
