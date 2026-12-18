@@ -540,6 +540,16 @@ static int panfrost_device_runtime_resume(struct device *dev)
 		}
 	}
 
+	ret = panfrost_devfreq_runtime_resume(pfdev);
+	if (ret) {
+		dev_err(dev, "Failed to restore the GPU operating point: %d\n", ret);
+		if (pfdev->comp->pm_features & BIT(GPU_PM_RT)) {
+			panfrost_clks_disable(pfdev, true);
+			reset_control_assert(pfdev->rstc);
+		}
+		return ret;
+	}
+
 	panfrost_device_reset(pfdev, true);
 	panfrost_devfreq_resume(pfdev);
 
@@ -549,11 +559,20 @@ static int panfrost_device_runtime_resume(struct device *dev)
 static int panfrost_device_runtime_suspend(struct device *dev)
 {
 	struct panfrost_device *pfdev = dev_get_drvdata(dev);
+	int ret;
 
 	if (!panfrost_jm_is_idle(pfdev))
 		return -EBUSY;
 
 	panfrost_devfreq_suspend(pfdev);
+
+	ret = panfrost_devfreq_runtime_suspend(pfdev);
+	if (ret) {
+		dev_err(dev, "Failed to set the GPU suspend operating point: %d\n", ret);
+		panfrost_devfreq_resume(pfdev);
+		return ret;
+	}
+
 	panfrost_jm_suspend_irq(pfdev);
 	panfrost_mmu_suspend_irq(pfdev);
 	panfrost_gpu_suspend_irq(pfdev);

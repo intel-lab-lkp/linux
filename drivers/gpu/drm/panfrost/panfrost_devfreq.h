@@ -5,6 +5,7 @@
 #define __PANFROST_DEVFREQ_H__
 
 #include <linux/devfreq.h>
+#include <linux/mutex.h>
 #include <linux/spinlock.h>
 #include <linux/ktime.h>
 
@@ -22,6 +23,14 @@ struct panfrost_devfreq {
 	unsigned long current_frequency;
 	unsigned long fast_rate;
 
+	/*
+	 * Protect current_frequency and rt_low_opp: while the GPU is runtime
+	 * suspended at its lowest operating point (rt_low_opp), the rate
+	 * requested by devfreq is only recorded, and set at runtime resume.
+	 */
+	struct mutex rt_lock;
+	bool rt_low_opp;
+
 	ktime_t busy_time;
 	ktime_t idle_time;
 	ktime_t time_last_update;
@@ -38,6 +47,8 @@ void panfrost_devfreq_fini(struct panfrost_device *pfdev);
 
 void panfrost_devfreq_resume(struct panfrost_device *pfdev);
 void panfrost_devfreq_suspend(struct panfrost_device *pfdev);
+int panfrost_devfreq_runtime_suspend(struct panfrost_device *pfdev);
+int panfrost_devfreq_runtime_resume(struct panfrost_device *pfdev);
 
 void panfrost_devfreq_record_busy(struct panfrost_devfreq *devfreq);
 void panfrost_devfreq_record_idle(struct panfrost_devfreq *devfreq);
