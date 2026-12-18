@@ -601,6 +601,22 @@ void dwc2_force_dr_mode(struct dwc2_hsotg *hsotg)
 }
 
 /**
+ * dwc2_clear_lost_state() - Clear software state made stale by register loss
+ * @hsotg: Programming view of DWC_otg controller
+ *
+ * Must be called with the spinlock held.
+ */
+void dwc2_clear_lost_state(struct dwc2_hsotg *hsotg)
+{
+	hsotg->hibernated = 0;
+	hsotg->in_ppd = 0;
+	hsotg->bus_suspended = false;
+	hsotg->gr_backup.valid = false;
+	hsotg->dr_backup.valid = false;
+	hsotg->hr_backup.valid = false;
+}
+
+/**
  * dwc2_uphy_set_suspend() - Suspend or resume the legacy USB PHY
  * @hsotg: Programming view of the DWC_otg controller
  * @suspend: True to suspend the PHY, false to resume it

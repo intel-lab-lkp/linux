@@ -235,10 +235,9 @@ void dwc2_drd_resume(struct dwc2_hsotg *hsotg)
 	u32 gintsts, gintmsk;
 	enum usb_role role;
 
-	if (hsotg->role_sw) {
-		/* Keep the role stable until both GOTGCTL and GUSBCFG are restored. */
-		guard(mutex)(&hsotg->role_sw_lock);
+	lockdep_assert_held(&hsotg->role_sw_lock);
 
+	if (hsotg->role_sw) {
 		role = dwc2_ovr_init(hsotg, hsotg->role_sw_role);
 
 		dev_dbg(hsotg->dev, "resuming %s-session valid\n",
