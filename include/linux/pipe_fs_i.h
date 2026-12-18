@@ -81,10 +81,14 @@ struct anon_pipe_prealloc {
  *
  * PIPE_PSEUDO_EDGETRIGGER: has an EPOLLET consumer, enable per-write wakeups
  * PIPE_RESERVE_WAITERS: a resize waits for a reservation to be given back
+ * PIPE_NOSPACE: a task was told that there is no space
+ * PIPE_ASYNC_NOSPACE: the same, and the write end wants SIGIO
  */
 enum pipe_flags {
 	PIPE_PSEUDO_EDGETRIGGER,
 	PIPE_RESERVE_WAITERS,
+	PIPE_NOSPACE,
+	PIPE_ASYNC_NOSPACE,
 };
 
 /**

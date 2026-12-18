@@ -19,6 +19,8 @@ void pipe_double_lock(struct pipe_inode_info *, struct pipe_inode_info *);
 void pipe_double_unlock(struct pipe_inode_info *, struct pipe_inode_info *);
 unsigned int pipe_reserve(struct pipe_inode_info *pipe, unsigned int nr);
 void pipe_unreserve(struct pipe_inode_info *pipe, unsigned int nr);
+void pipe_end_reserve(struct pipe_inode_info *pipe);
+void pipe_set_nospace(struct pipe_inode_info *pipe);
 
 /* The maximum number of slots that a reservation takes. */
 #define PIPE_HOLD_BUFS		256

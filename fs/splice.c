@@ -1217,8 +1217,10 @@ static int wait_for_space(struct pipe_inode_info *pipe, unsigned flags)
 		}
 		if (!pipe_is_full(pipe))
 			return 0;
-		if (flags & SPLICE_F_NONBLOCK)
+		if (flags & SPLICE_F_NONBLOCK) {
+			pipe_set_nospace(pipe);
 			return -EAGAIN;
+		}
 		if (signal_pending(current))
 			return -ERESTARTSYS;
 		pipe_wait_writable(pipe);
@@ -1646,6 +1648,20 @@ static int splice_lock_pipes(struct pipe_inode_info *ipipe,
 }
 
 /*
+ * A splice between two pipes stops short or didn't move anything. If that was
+ * because @opipe has no space we leave a mark so that the task that makes space
+ * tells us.
+ */
+static ssize_t splice_pipe_stop(struct pipe_inode_info *opipe,
+				unsigned int o_head, unsigned int o_tail,
+				ssize_t ret)
+{
+	if (pipe_full(o_head, o_tail, opipe->max_usage))
+		pipe_set_nospace(opipe);
+	return ret ?: -EAGAIN;
+}
+
+/*
  * Splice contents of ipipe to opipe.
  */
 static int splice_pipe_to_pipe(struct pipe_inode_info *ipipe,
@@ -1689,12 +1705,9 @@ retry:
 		 */
 		if (pipe_empty(i_head, i_tail) ||
 		    pipe_full(o_head, o_tail, opipe->max_usage)) {
-			/* Already processed some buffers, break */
-			if (ret)
-				break;
-
-			if (flags & SPLICE_F_NONBLOCK) {
-				ret = -EAGAIN;
+			/* Already processed some buffers or can't wait, break */
+			if (ret || (flags & SPLICE_F_NONBLOCK)) {
+				ret = splice_pipe_stop(opipe, o_head, o_tail, ret);
 				break;
 			}
 
@@ -1802,11 +1815,8 @@ retry:
 		 */
 		if (pipe_empty(i_head, i_tail) ||
 		    pipe_full(o_head, o_tail, opipe->max_usage)) {
-			if (ret)
-				break;
-
-			if (flags & SPLICE_F_NONBLOCK) {
-				ret = -EAGAIN;
+			if (ret || (flags & SPLICE_F_NONBLOCK)) {
+				ret = splice_pipe_stop(opipe, o_head, o_tail, ret);
 				break;
 			}
 
