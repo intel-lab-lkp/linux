@@ -938,6 +938,9 @@ static fastpath_t __handle_fastpath_wrmsr(struct kvm_vcpu *vcpu, u32 msr, u64 da
 			return EXIT_FASTPATH_NONE;
 		break;
 	case MSR_IA32_TSC_DEADLINE:
+		if (!guest_cpu_cap_has(vcpu, X86_FEATURE_TSC_DEADLINE_TIMER))
+			return EXIT_FASTPATH_NONE;
+
 		kvm_set_lapic_tscdeadline_msr(vcpu, data);
 		break;
 	default:
