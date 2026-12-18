@@ -2709,6 +2709,37 @@ static void bnge_nq0_seed_cpu_rmap(struct bnge_net *bn)
 }
 #endif
 
+/* Drop the affinity hint and its mask. It must go before free_irq(). */
+static void bnge_irq_clear_affinity(struct bnge_irq *irq)
+{
+	if (!irq->have_cpumask)
+		return;
+
+	irq_update_affinity_hint(irq->vector, NULL);
+	free_cpumask_var(irq->cpu_mask);
+	irq->have_cpumask = 0;
+}
+
+/* Pin the IRQ to a CPU local to the device and remember the mask so it can
+ * be released again by bnge_irq_clear_affinity().
+ */
+static void bnge_irq_set_affinity(struct bnge_dev *bd, struct bnge_irq *irq,
+				  int cpu_idx)
+{
+	int numa_node = dev_to_node(&bd->pdev->dev);
+
+	if (!zalloc_cpumask_var(&irq->cpu_mask, GFP_KERNEL)) {
+		bnge_warn(bd, "No affinity hint mask, IRQ = %d\n", irq->vector);
+		return;
+	}
+
+	irq->have_cpumask = 1;
+	cpumask_set_cpu(cpumask_local_spread(cpu_idx, numa_node),
+			irq->cpu_mask);
+	if (irq_set_affinity_and_hint(irq->vector, irq->cpu_mask))
+		bnge_warn(bd, "Set affinity failed, IRQ = %d\n", irq->vector);
+}
+
 static void bnge_nq_free_irq(struct bnge_net *bn, struct bnge_nq_info *bnq)
 {
 	struct bnge_irq *irq;
@@ -2722,11 +2753,7 @@ static void bnge_nq_free_irq(struct bnge_net *bn, struct bnge_nq_info *bnq)
 		 * rmap.
 		 */
 		bnge_release_irq_notifier(irq);
-		if (irq->have_cpumask) {
-			irq_update_affinity_hint(irq->vector, NULL);
-			free_cpumask_var(irq->cpu_mask);
-			irq->have_cpumask = 0;
-		}
+		bnge_irq_clear_affinity(irq);
 		free_irq(irq->vector, bnq);
 	}
 
@@ -2758,19 +2785,7 @@ static int bnge_nq_request_irq(struct bnge_net *bn, struct bnge_nq_info *bnq)
 	if (bnq->rx_ring || bnq == bn->nq0)
 		bnge_register_irq_notifier(bn, irq);
 
-	if (zalloc_cpumask_var(&irq->cpu_mask, GFP_KERNEL)) {
-		int numa_node = dev_to_node(&bd->pdev->dev);
-
-		irq->have_cpumask = 1;
-		cpumask_set_cpu(cpumask_local_spread(bnq->index, numa_node),
-				irq->cpu_mask);
-		if (irq_set_affinity_and_hint(irq->vector, irq->cpu_mask))
-			bnge_warn(bd, "Set affinity failed, IRQ = %d\n",
-				  irq->vector);
-	} else {
-		bnge_warn(bd, "No affinity hint mask, IRQ = %d\n",
-			  irq->vector);
-	}
+	bnge_irq_set_affinity(bd, irq, bnq->index);
 	return 0;
 }
 
