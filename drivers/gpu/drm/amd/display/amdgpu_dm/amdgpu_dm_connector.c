@@ -2162,7 +2162,8 @@ STATIC_IFN_KUNIT void handle_edid_mgmt(struct amdgpu_dm_connector *aconnector)
 	 * In case of headless boot with force on for DP managed connector
 	 * Those settings have to be != 0 to get initial modeset
 	 */
-	if (link->connector_signal == SIGNAL_TYPE_DISPLAY_PORT) {
+	if (link->connector_signal == SIGNAL_TYPE_DISPLAY_PORT &&
+	    link->type == dc_connection_none) {
 		link->verified_link_cap.lane_count = LANE_COUNT_FOUR;
 		link->verified_link_cap.link_rate = LINK_RATE_HIGH2;
 	}
