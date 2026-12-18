@@ -182,21 +182,83 @@ static int rzg2l_du_instance_init(struct device *dev, struct drm_device *ddev)
 }
 
 /* -----------------------------------------------------------------------------
- * Platform driver
+ * DRM device
  */
 
 struct rzg2l_du_drm {
 	struct drm_device ddev;
 };
 
-static void rzg2l_du_remove(struct platform_device *pdev)
+static int rzg2l_du_drm_init(struct device *dev)
 {
-	struct drm_device *ddev = platform_get_drvdata(pdev);
+	struct rzg2l_du_drm *rzgdrm;
+	struct drm_device *ddev;
+	int ret;
+
+	rzgdrm = devm_drm_dev_alloc(dev, &rzg2l_du_driver,
+				    struct rzg2l_du_drm, ddev);
+	if (IS_ERR(rzgdrm))
+		return PTR_ERR(rzgdrm);
+
+	ddev = &rzgdrm->ddev;
+
+	ret = rzg2l_du_modeset_init_drm(ddev);
+	if (ret < 0)
+		goto error;
+
+	ret = rzg2l_du_instance_init(dev, ddev);
+	if (ret < 0)
+		goto error;
+
+	ret = rzg2l_du_modeset_init_finish(ddev);
+	if (ret < 0)
+		goto error_fini;
+
+	/*
+	 * Register the DRM device with the core and the connectors with
+	 * sysfs.
+	 */
+	ret = drm_dev_register(ddev, 0);
+	if (ret)
+		goto error_fini;
+
+	dev_set_drvdata(dev, ddev);
+
+	drm_info(ddev, "Device %s probed\n", dev_name(dev));
+
+	drm_client_setup(ddev, NULL);
+
+	return 0;
+
+error_fini:
+	drm_kms_helper_poll_fini(ddev);
+error:
+	/*
+	 * Don't use dev_err_probe(), as it would overwrite the probe deferral
+	 * reason recorded while initializing the DRM/KMS objects.
+	 */
+	if (ret != -EPROBE_DEFER)
+		dev_err(dev, "failed to initialize DRM/KMS (%d)\n", ret);
+
+	return ret;
+}
+
+static void rzg2l_du_drm_fini(struct device *dev)
+{
+	struct drm_device *ddev = dev_get_drvdata(dev);
 
 	drm_dev_unregister(ddev);
 	drm_atomic_helper_shutdown(ddev);
-
 	drm_kms_helper_poll_fini(ddev);
+}
+
+/* -----------------------------------------------------------------------------
+ * Platform driver
+ */
+
+static void rzg2l_du_remove(struct platform_device *pdev)
+{
+	rzg2l_du_drm_fini(&pdev->dev);
 }
 
 static void rzg2l_du_shutdown(struct platform_device *pdev)
@@ -206,7 +268,6 @@ static void rzg2l_du_shutdown(struct platform_device *pdev)
 
 static int rzg2l_du_probe(struct platform_device *pdev)
 {
-	struct rzg2l_du_drm *rzgdrm;
 	int ret;
 
 	if (drm_firmware_drivers_only())
@@ -216,51 +277,7 @@ static int rzg2l_du_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
-	rzgdrm = devm_drm_dev_alloc(&pdev->dev, &rzg2l_du_driver,
-				    struct rzg2l_du_drm, ddev);
-	if (IS_ERR(rzgdrm))
-		return PTR_ERR(rzgdrm);
-
-	/* DRM/KMS objects */
-	ret = rzg2l_du_modeset_init_drm(&rzgdrm->ddev);
-	if (ret < 0)
-		goto error;
-
-	ret = rzg2l_du_instance_init(&pdev->dev, &rzgdrm->ddev);
-	if (ret < 0)
-		goto error;
-
-	ret = rzg2l_du_modeset_init_finish(&rzgdrm->ddev);
-	if (ret < 0)
-		goto error_fini;
-
-	/*
-	 * Register the DRM device with the core and the connectors with
-	 * sysfs.
-	 */
-	ret = drm_dev_register(&rzgdrm->ddev, 0);
-	if (ret)
-		goto error_fini;
-
-	platform_set_drvdata(pdev, &rzgdrm->ddev);
-
-	drm_info(&rzgdrm->ddev, "Device %s probed\n", dev_name(&pdev->dev));
-
-	drm_client_setup(&rzgdrm->ddev, NULL);
-
-	return 0;
-
-error_fini:
-	drm_kms_helper_poll_fini(&rzgdrm->ddev);
-error:
-	/*
-	 * Don't use dev_err_probe(), as it would overwrite the probe deferral
-	 * reason recorded while initializing the DRM/KMS objects.
-	 */
-	if (ret != -EPROBE_DEFER)
-		dev_err(&pdev->dev, "failed to initialize DRM/KMS (%d)\n", ret);
-
-	return ret;
+	return rzg2l_du_drm_init(&pdev->dev);
 }
 
 static struct platform_driver rzg2l_du_platform_driver = {
