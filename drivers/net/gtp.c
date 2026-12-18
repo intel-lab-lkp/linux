@@ -478,8 +478,16 @@ static int gtp0_send_echo_resp(struct gtp_dev *gtp, struct sk_buff *skb)
 
 	seq = gtp0->seq;
 
+	/* Make sure we have a private writable head and enough headroom for
+	 * the new IPv4 and UDP headers as well as the larger echo response.
+	 */
+	if (skb_cow(skb, sizeof(struct iphdr) + sizeof(struct gtp_ie)))
+		return -1;
+
 	/* pull GTP and UDP headers */
-	skb_pull_data(skb, sizeof(struct gtp0_header) + sizeof(struct udphdr));
+	if (!skb_pull_data(skb, sizeof(struct gtp0_header) +
+				sizeof(struct udphdr)))
+		return -1;
 
 	gtp_pkt = skb_push(skb, sizeof(struct gtp0_packet));
 	memset(gtp_pkt, 0, sizeof(struct gtp0_packet));
@@ -674,6 +682,10 @@ static int gtp1u_send_echo_resp(struct gtp_dev *gtp, struct sk_buff *skb)
 	struct flowi4 fl4;
 	struct iphdr *iph;
 
+	if (!pskb_may_pull(skb, sizeof(struct udphdr) +
+				sizeof(struct gtp1_header_long)))
+		return -1;
+
 	gtp1u = (struct gtp1_header_long *)(skb->data + sizeof(struct udphdr));
 
 	/* 3GPP TS 29.281 5.1 - For the Echo Request, Echo Response,
@@ -681,6 +693,12 @@ static int gtp1u_send_echo_resp(struct gtp_dev *gtp, struct sk_buff *skb)
 	 * messages, the S flag shall be set to 1 and TEID shall be set to 0.
 	 */
 	if (!(gtp1u->flags & GTP1_F_SEQ) || gtp1u->tid)
+		return -1;
+
+	/* Make sure we have a private writable head and enough headroom for
+	 * the new IPv4 and UDP headers as well as the larger echo response.
+	 */
+	if (skb_cow(skb, sizeof(struct iphdr) + sizeof(struct gtp_ie)))
 		return -1;
 
 	/* pull GTP and UDP headers */
