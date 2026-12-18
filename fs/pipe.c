@@ -789,6 +789,48 @@ anon_pipe_consume(struct pipe_read_state *rd, struct pipe_buffer *buf,
 	return tail;
 }
 
+#ifdef CONFIG_WATCH_QUEUE
+/*
+ * A watch queue has lost notifications so tell the reader first. Returns false
+ * if the read is over.
+ */
+static noinline bool __anon_pipe_read_loss(struct pipe_read_state *rd)
+{
+	struct watch_notification n;
+
+	if (rd->total_len < 8) {
+		if (rd->ret == 0)
+			rd->ret = -ENOBUFS;
+		return false;
+	}
+
+	n.type = WATCH_TYPE_META;
+	n.subtype = WATCH_META_LOSS_NOTIFICATION;
+	n.info = watch_sizeof(n);
+	if (copy_to_iter(&n, sizeof(n), rd->to) != sizeof(n)) {
+		if (rd->ret == 0)
+			rd->ret = -EFAULT;
+		return false;
+	}
+	rd->ret += sizeof(n);
+	rd->total_len -= sizeof(n);
+	rd->pipe->note_loss = false;
+	return true;
+}
+
+static __always_inline bool anon_pipe_read_loss(struct pipe_read_state *rd)
+{
+	if (likely(!rd->pipe->note_loss))
+		return true;
+	return __anon_pipe_read_loss(rd);
+}
+#else
+static inline bool anon_pipe_read_loss(struct pipe_read_state *rd)
+{
+	return true;
+}
+#endif
+
 static ssize_t
 anon_pipe_read(struct kiocb *iocb, struct iov_iter *to)
 {
@@ -819,29 +861,8 @@ anon_pipe_read(struct kiocb *iocb, struct iov_iter *to)
 		unsigned int head = smp_load_acquire(&pipe->head);
 		unsigned int tail = pipe->tail;
 
-#ifdef CONFIG_WATCH_QUEUE
-		if (pipe->note_loss) {
-			struct watch_notification n;
-
-			if (rd.total_len < 8) {
-				if (rd.ret == 0)
-					rd.ret = -ENOBUFS;
-				break;
-			}
-
-			n.type = WATCH_TYPE_META;
-			n.subtype = WATCH_META_LOSS_NOTIFICATION;
-			n.info = watch_sizeof(n);
-			if (copy_to_iter(&n, sizeof(n), to) != sizeof(n)) {
-				if (rd.ret == 0)
-					rd.ret = -EFAULT;
-				break;
-			}
-			rd.ret += sizeof(n);
-			rd.total_len -= sizeof(n);
-			pipe->note_loss = false;
-		}
-#endif
+		if (!anon_pipe_read_loss(&rd))
+			break;
 
 		if (!pipe_empty(head, tail) && !pipe_claimed(pipe)) {
 			struct pipe_buffer *buf = pipe_buf(pipe, tail);
