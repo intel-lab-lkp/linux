@@ -3,6 +3,7 @@
  * Copyright © 2026 Intel Corporation
  */
 
+#include "intel_display.h"
 #include "intel_display_core.h"
 #include "intel_display_types.h"
 #include "intel_pipelock.h"
@@ -66,4 +67,11 @@ bool intel_pipelock_connector_possible(const struct intel_connector *connector)
 	return HAS_PIPELOCK(display) && connector->base.has_tile &&
 		connector->base.connector_type == DRM_MODE_CONNECTOR_DisplayPort &&
 		!connector->mst.dp;
+}
+
+bool intel_pipelock_enabled(const struct intel_crtc_state *crtc_state)
+{
+	struct intel_display *display = to_intel_display(crtc_state);
+
+	return HAS_PIPELOCK(display) && intel_crtc_in_sync_group(crtc_state);
 }
