@@ -137,27 +137,37 @@ Last but not least, create one or more connectors::
 
   sudo mkdir /config/vkms/my-vkms/connectors/connector0
 
-Connectors have 7 configurable attribute:
+Connectors have 8 configurable attributes, plus the "parent" and
+"possible_encoders" symlink groups:
 
 - status: Connection status: 1 connected, 2 disconnected, 3 unknown (same values
   as those exposed by the "status" property of a connector)
 - type: Type of connector. Same values as exposed by the "type" field in drm_connector.
-- supported_colorspaces: Supported colorspaces values for HDMI, DP and eDP connectors.
-  If supported_colorspaces is not 0, the HDR_OUTPUT_METADATA will also be created.
-  Value is a bitfield, 0x1 = NO_DATA, 0x2 = SMPTE_170M_YCC... see enum drm_colorspace
-  for full list.
+- supported_colorspaces: Read-only bitmask of the supported colorspaces, derived from
+  the connector type: the full HDMI range for HDMI-A/HDMI-B connectors, the full DP
+  range for DisplayPort/eDP connectors, 0 otherwise. Value is a bitfield,
+  0x1 = NO_DATA, 0x2 = SMPTE_170M_YCC... see enum drm_colorspace for full list.
 - edid_enabled: Enable or not EDID for this connector. Some connectors may not have an
   EDID but just a list of modes, this attribute allows to disable EDID property.
 - edid: Content of the EDID. Ignored if edid_enabled is not set
 - dynamic: Set to 1 while configuring the device to create a dynamic connector. A dynamic
   connector can be used to emulate DP MST connectors.
 - enabled: For dynamic connector, set it to 1 to create the connector, 0 to remove it.
+- port_id: Port number of the connector (0-255), used together with parent to build
+  the MST PATH property.
+
+The HDR_OUTPUT_METADATA property is always created for every connector.
 
 To finish the configuration, link the different pipeline items::
 
   sudo ln -s /config/vkms/my-vkms/crtcs/crtc0 /config/vkms/my-vkms/planes/plane0/possible_crtcs
   sudo ln -s /config/vkms/my-vkms/crtcs/crtc0 /config/vkms/my-vkms/encoders/encoder0/possible_crtcs
   sudo ln -s /config/vkms/my-vkms/encoders/encoder0 /config/vkms/my-vkms/connectors/connector0/possible_encoders
+
+To emulate DP MST, link a connector to a parent connector (the parent/child
+relationship is exposed through the PATH property)::
+
+  sudo ln -s /config/vkms/my-vkms/connectors/connector0 /config/vkms/my-vkms/connectors/connector1/parent/connector0
 
 Since at least one primary plane is required, make sure to set the right type::
 

@@ -449,6 +449,10 @@ static inline void vkms_config_edid_put(struct vkms_config_edid *edid)
 	if (edid)
 		kref_put(&edid->refcount, vkms_config_edid_release);
 }
+
+int vkms_config_connector_set_edid(struct vkms_config_connector *connector_cfg,
+				   const u8 *edid, unsigned int len);
+
 /**
  * vkms_config_connector_attach_parent - Attach a connector to a parent connector
  * @connector_cfg: Connector to attach
@@ -534,10 +538,6 @@ vkms_config_connector_set_port_id(struct vkms_config_connector *connector_cfg,
 {
 	connector_cfg->port_id = port_id;
 }
-
-
-int vkms_config_connector_set_edid(struct vkms_config_connector *connector_cfg,
-				   const u8 *edid, unsigned int len);
 
 
 /**
