@@ -586,5 +586,35 @@ int nbl_disp_init(struct nbl_adapter *adapter)
 
 void nbl_disp_remove(struct nbl_adapter *adapter)
 {
-	/* Dispatch structures are allocated via devm */
+	/*
+	 * Dispatch structures are devm-allocated and freed at detach.
+	 *
+	 * The five responders registered by nbl_disp_setup_msg() live in the
+	 * channel layer's handler xarray and are never unregistered here; the
+	 * xarray itself is destroyed later, by nbl_chan_remove_common().
+	 *
+	 * What keeps them from being entered is the queue teardown, which
+	 * happens earlier: nbl_dev_remove() - the first step of
+	 * nbl_core_remove() - calls nbl_chan_teardown_queue(), which sets
+	 * shutdn, resets the RX queue and joins the clean worker that is the
+	 * only context responders run in.  So by the time
+	 * nbl_res_remove_leonis() stops the interrupt layer and clears
+	 * res_mgt->intr_mgt, no responder can start, and one that started
+	 * before the teardown has already returned, because the worker was
+	 * joined.
+	 *
+	 * Note the order of the remaining steps: nbl_chan_remove_common()
+	 * runs after nbl_res_remove_leonis(), so the handler nodes outlive
+	 * intr_mgt.  That is fine - and it is why an empty xarray is not
+	 * what the safety argument rests on.
+	 *
+	 * The failure path in nbl_core_init() reaches the same order
+	 * (out_clear_master -> nbl_disp_remove -> nbl_res_remove_leonis ->
+	 * nbl_chan_remove_common) and is safe for the same reason.  The
+	 * queue is only marked active by a successful
+	 * nbl_chan_setup_queue(), so a failure at or before it leaves
+	 * nothing running; the only step after it,
+	 * nbl_dev_setup_ctrl_dev(), calls nbl_dev_remove_common_dev() on
+	 * failure, which tears the queue down.
+	 */
 }

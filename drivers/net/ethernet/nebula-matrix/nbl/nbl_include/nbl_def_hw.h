@@ -39,8 +39,9 @@ int nbl_hw_config_mailbox_txq(struct nbl_hw_mgt *hw_mgt,
 			      dma_addr_t dma_addr, int size_bwid);
 void nbl_hw_stop_mailbox_rxq(struct nbl_hw_mgt *hw_mgt);
 void nbl_hw_stop_mailbox_txq(struct nbl_hw_mgt *hw_mgt);
-void nbl_hw_cfg_mailbox_qinfo(struct nbl_hw_mgt *hw_mgt, u16 func_id,
-			      u8 bus, u8 devid, u8 function);
+void nbl_hw_sync_fw_cleanup(void);
+int nbl_hw_cfg_mailbox_qinfo(struct nbl_hw_mgt *hw_mgt, u16 func_id,
+			     u8 bus, u8 devid, u8 function);
 void nbl_hw_set_mailbox_irq(struct nbl_hw_mgt *hw_mgt, u16 func_id,
 			    bool en_msix, u16 gvec);
 
@@ -68,9 +69,6 @@ void nbl_hw_set_mailbox_irq(struct nbl_hw_mgt *hw_mgt, u16 func_id,
  * describes a contiguous set of PFs starting at PF0.
  */
 void nbl_hw_get_host_pf_mask(struct nbl_hw_mgt *hw_mgt, u32 *pf_mask);
-
-void nbl_hw_cfg_mailbox_qinfo(struct nbl_hw_mgt *hw_mgt, u16 func_id,
-			      u8 bus, u8 devid, u8 function);
 
 int nbl_hw_init_leonis(struct nbl_adapter *adapter);
 void nbl_hw_remove_leonis(struct nbl_adapter *adapter);

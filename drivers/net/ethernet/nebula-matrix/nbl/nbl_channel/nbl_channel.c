@@ -257,12 +257,13 @@ static int nbl_chan_config_queue(struct nbl_channel_mgt *chan_mgt,
 	return nbl_hw_config_mailbox_rxq(p, addr, size_bwid);
 }
 
-void nbl_chan_cfg_qinfo_map_table(struct nbl_channel_mgt *chan_mgt,
-				  u8 bus, u8 devid)
+int nbl_chan_cfg_qinfo_map_table(struct nbl_channel_mgt *chan_mgt,
+				 u8 bus, u8 devid)
 {
 	struct nbl_hw_mgt *p = chan_mgt->hw_mgt;
 	u32 pf_mask = 0;
 	u8 func_id;
+	int ret;
 
 	/*
 	 * k_pf_mask rule: bit N == 0 means PF#N enabled, bit N == 1 masked out.
@@ -273,13 +274,22 @@ void nbl_chan_cfg_qinfo_map_table(struct nbl_channel_mgt *chan_mgt,
 	 * (0xfe/0xfc/0xf0).  nbl_res_init_pf_num() enforces that before
 	 * nbl_dev_setup_chan_qinfo() reaches this op, so no second check is
 	 * done here.
+	 *
+	 * Each op call also verifies the entry it programmed; the first
+	 * mismatch is propagated so the probe can fail instead of running
+	 * on routing that firmware has already reclaimed.
 	 */
 	nbl_hw_get_host_pf_mask(p, &pf_mask);
 	for (func_id = 0; func_id < NBL_MAX_PF; func_id++) {
-		if (!(pf_mask & (1 << func_id)))
-			nbl_hw_cfg_mailbox_qinfo(p, func_id, bus, devid,
-						 func_id);
+		if (!(pf_mask & (1 << func_id))) {
+			ret = nbl_hw_cfg_mailbox_qinfo(p, func_id, bus,
+						       devid, func_id);
+			if (ret)
+				return ret;
+		}
 	}
+
+	return 0;
 }
 
 /*

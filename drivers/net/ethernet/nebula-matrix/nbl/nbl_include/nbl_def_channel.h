@@ -149,8 +149,8 @@ int nbl_chan_send_ack(struct nbl_channel_mgt *chan_mgt,
 		      struct nbl_chan_ack_info *chan_ack);
 int nbl_chan_register_msg(struct nbl_channel_mgt *chan_mgt, u16 msg_type,
 			  nbl_chan_resp func, void *callback_priv);
-void nbl_chan_cfg_qinfo_map_table(struct nbl_channel_mgt *chan_mgt,
-				  u8 bus, u8 devid);
+int nbl_chan_cfg_qinfo_map_table(struct nbl_channel_mgt *chan_mgt,
+				 u8 bus, u8 devid);
 bool nbl_chan_check_queue_exist(struct nbl_channel_mgt *chan_mgt,
 				u8 chan_type);
 int nbl_chan_setup_queue(struct nbl_channel_mgt *chan_mgt, u8 chan_type);

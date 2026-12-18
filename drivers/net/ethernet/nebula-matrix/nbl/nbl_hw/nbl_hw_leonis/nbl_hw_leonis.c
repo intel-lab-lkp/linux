@@ -908,6 +908,21 @@ static void nbl_hw_clear_stale_status(struct nbl_hw_mgt *hw_mgt)
 }
 
 /*
+ * One more bounded wait for the same cleanup pass, as close as possible
+ * to the registers it reclaims.  nbl_hw_clear_stale_status() waits only
+ * from the probe that drives the driver_status 1 -> 0 transition, and a
+ * probe can inherit that transition instead of performing it: a kexec
+ * leaves the bit set but the board words valid, and an unbind runs the
+ * transition and its wait itself.  The caller decides whether that is the
+ * case - it knows whether the board words had to be re-read - so this
+ * helper only owns the delay, and is not a duplicate of the wait above.
+ */
+void nbl_hw_sync_fw_cleanup(void)
+{
+	usleep_range(NBL_FW_CLEANUP_SYNC_MIN_US, NBL_FW_CLEANUP_SYNC_MAX_US);
+}
+
+/*
  * Firmware brings the chip up at power-up, but the chip-wide datapath
  * registers this programs (SHAPING, DSCH, USTORE/DSTORE, DVN/UVN, UQM,
  * PADPT) are not part of that: the driver owns them from here until chip
@@ -1276,25 +1291,67 @@ static void nbl_hw_get_real_bus(struct nbl_hw_mgt *hw_mgt, u8 *bus)
 	*bus = FIELD_GET(NBL_PCIE_BUS_MASK, data);
 }
 
-void nbl_hw_cfg_mailbox_qinfo(struct nbl_hw_mgt *hw_mgt, u16 func_id,
-			      u8 bus, u8 devid, u8 function)
-{
-	u32 data = 0;
+/*
+ * Program one mailbox QINFO routing entry and verify that the write stuck.
+ *
+ * Firmware reclaims these entries on the 1 -> 0 transition of the
+ * driver_status bit, and that pass is asynchronous: after a kexec the
+ * probe-time clear can return before the pass has finished, so the pass
+ * may zero the entry this function just wrote.  The hardware exposes no
+ * cleanup-complete status, so the only way to notice is a read-back.
+ *
+ * The read-back happens inside the same locked read-modify-write as the
+ * write, so another CPU writer cannot observe a half-programmed entry.
+ * Retrying is safe because the entry is a pure function of the
+ * arguments, and a pass that has already walked past this entry lets
+ * the rewrite stick.  A mismatch that survives the retries means the
+ * inter-PF mailbox would misroute, so report it and fail the probe
+ * rather than leave the caller with a dead mailbox that only shows up
+ * as RPC timeouts on the sibling PFs.
+ */
+#define NBL_QINFO_MAP_VERIFY_RETRIES	3
+#define NBL_QINFO_MAP_VERIFY_MIN_US	1000
+#define NBL_QINFO_MAP_VERIFY_MAX_US	2000
 
-	spin_lock(&hw_mgt->reg_lock);
-	nbl_hw_rd_regs(hw_mgt, NBL_MAILBOX_QINFO_MAP_REG_ARR(func_id),
-		       &data, sizeof(data));
-	data &= ~(NBL_MAILBOX_QINFO_MAP_FUNCTION_MASK |
-		  NBL_MAILBOX_QINFO_MAP_DEVID_MASK |
-		  NBL_MAILBOX_QINFO_MAP_BUS_MASK |
-		  NBL_MAILBOX_QINFO_MAP_MSIX_IDX_MASK |
-		  NBL_MAILBOX_QINFO_MAP_MSIX_IDX_VALID_MASK);
-	data |= FIELD_PREP(NBL_MAILBOX_QINFO_MAP_FUNCTION_MASK, function) |
-	       FIELD_PREP(NBL_MAILBOX_QINFO_MAP_DEVID_MASK, devid) |
-	       FIELD_PREP(NBL_MAILBOX_QINFO_MAP_BUS_MASK, bus);
-	nbl_hw_wr_regs(hw_mgt, NBL_MAILBOX_QINFO_MAP_REG_ARR(func_id),
-		       &data, sizeof(data));
-	spin_unlock(&hw_mgt->reg_lock);
+int nbl_hw_cfg_mailbox_qinfo(struct nbl_hw_mgt *hw_mgt, u16 func_id,
+			     u8 bus, u8 devid, u8 function)
+{
+	u32 mask = NBL_MAILBOX_QINFO_MAP_FUNCTION_MASK |
+		   NBL_MAILBOX_QINFO_MAP_DEVID_MASK |
+		   NBL_MAILBOX_QINFO_MAP_BUS_MASK |
+		   NBL_MAILBOX_QINFO_MAP_MSIX_IDX_MASK |
+		   NBL_MAILBOX_QINFO_MAP_MSIX_IDX_VALID_MASK;
+	u32 want = FIELD_PREP(NBL_MAILBOX_QINFO_MAP_FUNCTION_MASK, function) |
+		   FIELD_PREP(NBL_MAILBOX_QINFO_MAP_DEVID_MASK, devid) |
+		   FIELD_PREP(NBL_MAILBOX_QINFO_MAP_BUS_MASK, bus);
+	u32 data = 0;
+	u32 got = 0;
+	int i;
+
+	for (i = 0; i < NBL_QINFO_MAP_VERIFY_RETRIES; i++) {
+		spin_lock(&hw_mgt->reg_lock);
+		nbl_hw_rd_regs(hw_mgt, NBL_MAILBOX_QINFO_MAP_REG_ARR(func_id),
+			       &data, sizeof(data));
+		data = (data & ~mask) | want;
+		nbl_hw_wr_regs(hw_mgt, NBL_MAILBOX_QINFO_MAP_REG_ARR(func_id),
+			       &data, sizeof(data));
+		nbl_hw_rd_regs(hw_mgt, NBL_MAILBOX_QINFO_MAP_REG_ARR(func_id),
+			       &got, sizeof(got));
+		spin_unlock(&hw_mgt->reg_lock);
+
+		if ((got & mask) == want)
+			return 0;
+
+		if (i + 1 < NBL_QINFO_MAP_VERIFY_RETRIES)
+			usleep_range(NBL_QINFO_MAP_VERIFY_MIN_US,
+				     NBL_QINFO_MAP_VERIFY_MAX_US);
+	}
+
+	dev_err(hw_mgt->common->dev,
+		"qinfo %u (bdf %u:%u.%u) mismatch, read 0x%08x\n",
+		func_id, bus, devid, function, got);
+
+	return -EIO;
 }
 
 /*
@@ -1464,11 +1521,29 @@ int nbl_hw_init_leonis(struct nbl_adapter *adapter)
 	spin_lock_init(&hw_mgt->reg_lock);
 
 	/*
-	 * Clear a stale driver_status now, while this is the only register
-	 * access this probe has done: the firmware cleanup the 1 -> 0
-	 * transition starts reclaims the mailbox QINFO routing and qinfo
-	 * registers that nbl_dev_init() programs later, so it must not be
-	 * deferred to init_module(); see nbl_hw_clear_stale_status().
+	 * The TX/RX QINFO entries carry a ring base, a size and QUEUE_EN, and
+	 * they survive a kexec or an unload that never reached deinit_module()
+	 * - there is no .shutdown callback.  Until nbl_dev_init() reprograms
+	 * them, a stale entry still points at DMA memory this kernel may
+	 * already have reallocated, and Bus Master Enable is the only thing
+	 * keeping the device from walking it.  Quiesce both queues here,
+	 * ahead of the pci_set_master() in nbl_core_init() and before the
+	 * stale driver_status clear below starts an asynchronous firmware
+	 * pass: this is MMIO only, so it does not need bus mastering.  The
+	 * stop helpers assert QUEUE_RST first, then drop the ring base and
+	 * flush the write with a read-back.
+	 */
+	nbl_hw_stop_mailbox_txq(hw_mgt);
+	nbl_hw_stop_mailbox_rxq(hw_mgt);
+
+	/*
+	 * Clear a stale driver_status now, before nbl_dev_init() programs
+	 * the QINFO routing: the firmware cleanup the 1 -> 0 transition
+	 * starts reclaims that routing and the qinfo registers, so the
+	 * clear must not be deferred to init_module().  This PF's own
+	 * QINFO entries have already been quiesced above, so the pass
+	 * cannot resume a stale queue while it runs; see
+	 * nbl_hw_clear_stale_status().
 	 */
 	nbl_hw_clear_stale_status(hw_mgt);
 
