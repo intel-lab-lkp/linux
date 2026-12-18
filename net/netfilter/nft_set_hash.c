@@ -199,7 +199,7 @@ static void nft_rhash_activate(const struct net *net, const struct nft_set *set,
 {
 	struct nft_rhash_elem *he = nft_elem_priv_cast(elem_priv);
 
-	nft_clear(net, &he->ext);
+	nft_set_elem_clear(net, &he->ext);
 }
 
 static void nft_rhash_flush(const struct net *net,
@@ -706,7 +706,7 @@ static void nft_hash_activate(const struct net *net, const struct nft_set *set,
 {
 	struct nft_hash_elem *he = nft_elem_priv_cast(elem_priv);
 
-	nft_clear(net, &he->ext);
+	nft_set_elem_clear(net, &he->ext);
 }
 
 static void nft_hash_flush(const struct net *net,

@@ -5983,7 +5983,7 @@ static int nft_mapelem_activate(const struct nft_ctx *ctx,
 	if (nft_set_elem_active(ext, iter->genmask))
 		return 0;
 
-	nft_clear(ctx->net, ext);
+	nft_set_elem_clear(ctx->net, ext);
 	nft_setelem_data_activate(ctx->net, set, elem_priv);
 
 	return 0;
@@ -6001,7 +6001,7 @@ static void nft_map_catchall_activate(const struct nft_ctx *ctx,
 		if (nft_set_elem_active(ext, genmask))
 			continue;
 
-		nft_clear(ctx->net, ext);
+		nft_set_elem_clear(ctx->net, ext);
 		nft_setelem_data_activate(ctx->net, set, catchall->elem);
 	}
 }
@@ -7083,7 +7083,7 @@ static void nft_setelem_activate(struct net *net, struct nft_set *set,
 	struct nft_set_ext *ext = nft_set_elem_ext(set, elem_priv);
 
 	if (nft_setelem_is_catchall(set, elem_priv)) {
-		nft_clear(net, ext);
+		nft_set_elem_clear(net, ext);
 	} else {
 		set->ops->activate(net, set, elem_priv);
 	}
@@ -7131,7 +7131,7 @@ static int nft_setelem_catchall_deactivate(const struct net *net,
 
 	list_for_each_entry(catchall, &set->catchall_list, list) {
 		ext = nft_set_elem_ext(set, catchall->elem);
-		if (!nft_is_active_next(net, ext) ||
+		if (!nft_set_elem_active(ext, nft_genmask_next(net)) ||
 		    __nft_set_elem_expired(ext, tstamp) ||
 		    nft_set_elem_is_dead(ext))
 			continue;

@@ -179,7 +179,7 @@ static void nft_bitmap_activate(const struct net *net,
 	nft_bitmap_location(set, nft_set_ext_key(&be->ext), &idx, &off);
 	/* Enter 11 state. */
 	priv->bitmap[idx] |= (genmask << off);
-	nft_clear(net, &be->ext);
+	nft_set_elem_clear(net, &be->ext);
 }
 
 static void nft_bitmap_flush(const struct net *net,

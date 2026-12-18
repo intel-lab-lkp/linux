@@ -1545,6 +1545,14 @@ void nft_trace_notify(const struct nft_pktinfo *pkt,
 #define MODULE_ALIAS_NFT_OBJ(type) \
 	MODULE_ALIAS("nft-obj-" __stringify(type))
 
+#if defined(__LITTLE_ENDIAN_BITFIELD)
+#define NFT_SET_ELEM_GENMASK_SHIFT	0
+#elif defined(__BIG_ENDIAN_BITFIELD)
+#define NFT_SET_ELEM_GENMASK_SHIFT	(BITS_PER_LONG - BITS_PER_BYTE)
+#else
+#error
+#endif
+
 #if IS_ENABLED(CONFIG_NF_TABLES)
 
 /*
@@ -1605,32 +1613,40 @@ static inline u8 nft_genmask_cur(const struct net *net)
 
 /*
  * Set element transaction helpers
+ *
+ * The packet path and asynchronous GC can set the dead bit without
+ * commit_mutex. Update the generation bits atomically to preserve it.
  */
 
 static inline bool nft_set_elem_active(const struct nft_set_ext *ext,
 				       u8 genmask)
 {
-	return !(ext->genmask & genmask);
+	return !(READ_ONCE(ext->genmask) & genmask);
 }
 
 static inline void nft_set_elem_change_active(const struct net *net,
 					      const struct nft_set *set,
 					      struct nft_set_ext *ext)
 {
-	ext->genmask ^= nft_genmask_next(net);
+	unsigned long *word = (unsigned long *)ext;
+
+	BUILD_BUG_ON(offsetof(struct nft_set_ext, genmask) != 0);
+	change_bit(NFT_SET_ELEM_GENMASK_SHIFT + nft_gencursor_next(net), word);
+}
+
+static inline void nft_set_elem_clear(const struct net *net,
+				      struct nft_set_ext *ext)
+{
+	unsigned long *word = (unsigned long *)ext;
+
+	BUILD_BUG_ON(offsetof(struct nft_set_ext, genmask) != 0);
+	clear_bit(NFT_SET_ELEM_GENMASK_SHIFT + nft_gencursor_next(net), word);
 }
 
 #endif /* IS_ENABLED(CONFIG_NF_TABLES) */
 
 #define NFT_SET_ELEM_DEAD_MASK	(1 << 2)
-
-#if defined(__LITTLE_ENDIAN_BITFIELD)
-#define NFT_SET_ELEM_DEAD_BIT	2
-#elif defined(__BIG_ENDIAN_BITFIELD)
-#define NFT_SET_ELEM_DEAD_BIT	(BITS_PER_LONG - BITS_PER_BYTE + 2)
-#else
-#error
-#endif
+#define NFT_SET_ELEM_DEAD_BIT	(NFT_SET_ELEM_GENMASK_SHIFT + 2)
 
 static inline void nft_set_elem_dead(struct nft_set_ext *ext)
 {

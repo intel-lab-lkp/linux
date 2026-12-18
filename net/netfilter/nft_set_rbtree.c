@@ -725,7 +725,7 @@ static void nft_rbtree_activate(const struct net *net,
 {
 	struct nft_rbtree_elem *rbe = nft_elem_priv_cast(elem_priv);
 
-	nft_clear(net, &rbe->ext);
+	nft_set_elem_clear(net, &rbe->ext);
 }
 
 static struct nft_rbtree_elem *

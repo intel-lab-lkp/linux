@@ -1899,7 +1899,7 @@ static void nft_pipapo_activate(const struct net *net,
 {
 	struct nft_pipapo_elem *e = nft_elem_priv_cast(elem_priv);
 
-	nft_clear(net, &e->ext);
+	nft_set_elem_clear(net, &e->ext);
 }
 
 /**
