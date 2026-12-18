@@ -226,9 +226,37 @@ release_lock:
  *
  * Return: maximum number of allowed filters
  */
-u32 ice_ntuple_get_max_fltr_cnt(struct ice_hw *hw)
+static u32 ice_ntuple_get_max_fltr_cnt(struct ice_hw *hw)
 {
 	return ice_get_fdir_cnt_all(hw) + READ_ONCE(hw->acl_max_fltr);
+}
+
+/**
+ * ice_ntuple_get_tbl_size - get the size of the ntuple rule location table
+ * @hw: hardware structure containing filter information
+ *
+ * FDir rules may occupy locations in the ACL-sized part of the table, which
+ * is lost when the ACL table cannot be recreated after a reset. Never report
+ * a size below the highest location in use, so that GRXCLSRLCNT, GRXCLSRLALL
+ * and the add path agree.
+ *
+ * Context: caller must hold hw->fdir_fltr_lock.
+ * Return: number of valid rule locations
+ */
+u32 ice_ntuple_get_tbl_size(struct ice_hw *hw)
+{
+	struct ice_ntuple_fltr *last;
+	u32 size;
+
+	lockdep_assert_held(&hw->fdir_fltr_lock);
+
+	size = ice_ntuple_get_max_fltr_cnt(hw);
+	last = list_last_entry_or_null(&hw->fdir_list_head,
+				       struct ice_ntuple_fltr, fltr_node);
+	if (last)
+		size = max(size, last->fltr_id + 1);
+
+	return size;
 }
 
 /**
@@ -247,10 +275,9 @@ ice_get_fdir_fltr_ids(struct ice_hw *hw, struct ethtool_rxnfc *cmd,
 	unsigned int cnt = 0;
 	int val = 0;
 
-	/* report max rule count */
-	cmd->data = ice_ntuple_get_max_fltr_cnt(hw);
-
 	mutex_lock(&hw->fdir_fltr_lock);
+
+	cmd->data = ice_ntuple_get_tbl_size(hw);
 
 	list_for_each_entry(f_rule, &hw->fdir_list_head, fltr_node) {
 		if (cnt == cmd->rule_cnt) {
@@ -436,11 +463,18 @@ void ice_acl_rem_flow(struct ice_hw *hw, enum ice_fltr_ptype flow)
 	if (!prof || !prof->seg)
 		return;
 
-	err = ice_flow_rem_prof(hw, ICE_BLK_ACL, prof->prof_id);
-	if (err) {
-		dev_err(ice_hw_to_dev(hw), "Could not remove ACL profile, flow type %d\n",
-			flow);
-		return;
+	/* If the SW profile is already gone (e.g. cleared by reset and not
+	 * replayed), only the stale seg remains to be dropped. Check this
+	 * explicitly: -ENOENT from ice_flow_rem_prof() can also come from a
+	 * failed removal that left the profile in place.
+	 */
+	if (ice_flow_prof_exists(hw, ICE_BLK_ACL, prof->prof_id)) {
+		err = ice_flow_rem_prof(hw, ICE_BLK_ACL, prof->prof_id);
+		if (err) {
+			dev_err(ice_hw_to_dev(hw), "Could not remove ACL profile, flow type %d\n",
+				flow);
+			return;
+		}
 	}
 
 	kfree(prof->seg);
@@ -518,6 +552,68 @@ void ice_fdir_replay_flows(struct ice_hw *hw)
 			}
 		}
 	}
+}
+
+/**
+ * ice_acl_replay_flows - replay HW ACL flow profiles
+ * @hw: pointer to HW instance
+ *
+ * Caller must hold hw->fdir_fltr_lock.
+ *
+ * Return: 0 on success, negative on the first flow profile that failed to
+ * replay (all flow types are still attempted)
+ */
+int ice_acl_replay_flows(struct ice_hw *hw)
+{
+	int status = 0;
+
+	lockdep_assert_held(&hw->fdir_fltr_lock);
+
+	if (!hw->acl_prof)
+		return 0;
+
+	for (enum ice_fltr_ptype flow = ICE_FLTR_PTYPE_NONF_NONE;
+	     flow < ICE_FLTR_PTYPE_MAX; flow++) {
+		struct ice_flow_prof *hw_prof;
+		struct ice_acl_hw_prof *prof;
+		int err;
+
+		prof = hw->acl_prof[flow];
+		if (!prof || !prof->seg)
+			continue;
+
+		/* Filters of this flow type did not survive the reset (e.g.
+		 * removed while the AdminQ was unusable during an external
+		 * reset); drop the stale profile association instead of
+		 * recreating an unused one, so it doesn't leak a profile/
+		 * scenario slot and block a later input-set change for this
+		 * flow type.
+		 */
+		if (!hw->acl_fltr_cnt[flow]) {
+			kfree(prof->seg);
+			prof->seg = NULL;
+			continue;
+		}
+
+		err = ice_flow_add_prof(hw, ICE_BLK_ACL, ICE_FLOW_RX,
+					prof->seg, 1, false, &hw_prof);
+		if (err) {
+			dev_err(ice_hw_to_dev(hw), "Could not replay ACL, flow type %d\n",
+				flow);
+			/* This profile's HW state (and HW profile ID) is
+			 * gone; invalidate it so a later flow type does not
+			 * reuse its stale state.
+			 */
+			kfree(prof->seg);
+			prof->seg = NULL;
+			if (!status)
+				status = err;
+			continue;
+		}
+		prof->prof_id = hw_prof->id;
+	}
+
+	return status;
 }
 
 /**
@@ -1828,6 +1924,28 @@ static int ice_del_acl_ethtool(struct ice_hw *hw, struct ice_ntuple_fltr *fltr)
 }
 
 /**
+ * ice_acl_del_all_fltrs - Delete all ACL filters from the filter list
+ * @vsi: the VSI being changed
+ *
+ * This function needs to be called while holding hw->fdir_fltr_lock
+ */
+void ice_acl_del_all_fltrs(struct ice_vsi *vsi)
+{
+	struct ice_ntuple_fltr *f_rule, *tmp;
+	struct ice_hw *hw = &vsi->back->hw;
+
+	list_for_each_entry_safe(f_rule, tmp, &hw->fdir_list_head, fltr_node) {
+		if (!f_rule->acl_fltr)
+			continue;
+
+		ice_del_acl_ethtool(hw, f_rule);
+		ice_ntuple_update_cntrs(hw, f_rule, false);
+		list_del(&f_rule->fltr_node);
+		kfree(f_rule);
+	}
+}
+
+/**
  * ice_vsi_manage_fdir - turn on/off flow director
  * @vsi: the VSI being changed
  * @ena: boolean value indicating if this is an enable or disable request
@@ -1855,6 +1973,32 @@ void ice_vsi_manage_fdir(struct ice_vsi *vsi, bool ena)
 		     flow++)
 			if (hw->fdir_prof[flow])
 				ice_fdir_rem_flow(hw, ICE_BLK_FD, flow);
+
+release_lock:
+	mutex_unlock(&hw->fdir_fltr_lock);
+}
+
+/**
+ * ice_vsi_manage_acl - turn on/off ACL
+ * @vsi: the VSI being changed
+ * @ena: boolean value indicating if this is an enable or disable request
+ */
+void ice_vsi_manage_acl(struct ice_vsi *vsi, bool ena)
+{
+	struct ice_pf *pf = vsi->back;
+	struct ice_hw *hw = &pf->hw;
+
+	if (ena) {
+		set_bit(ICE_FLAG_ACL_ENA, pf->flags);
+		return;
+	}
+
+	mutex_lock(&hw->fdir_fltr_lock);
+	if (!test_and_clear_bit(ICE_FLAG_ACL_ENA, pf->flags))
+		goto release_lock;
+
+	ice_acl_del_all_fltrs(vsi);
+	ice_acl_rem_flows(hw);
 
 release_lock:
 	mutex_unlock(&hw->fdir_fltr_lock);
@@ -2002,7 +2146,9 @@ int ice_del_ntuple_ethtool(struct ice_vsi *vsi, struct ethtool_rxnfc *cmd)
 	struct ice_hw *hw = &pf->hw;
 	int val;
 
-	if (!test_bit(ICE_FLAG_FD_ENA, pf->flags) && !pf->hw.acl_tbl)
+	if (!test_bit(ICE_FLAG_FD_ENA, pf->flags) &&
+	    !(test_bit(ICE_FLAG_ACL_ENA, pf->flags) &&
+	      READ_ONCE(hw->acl_max_fltr)))
 		return -EOPNOTSUPP;
 
 	/* Do not delete filters during reset */
@@ -2016,6 +2162,60 @@ int ice_del_ntuple_ethtool(struct ice_vsi *vsi, struct ethtool_rxnfc *cmd)
 	mutex_unlock(&hw->fdir_fltr_lock);
 
 	return val;
+}
+
+/**
+ * ice_is_acl_filter - Check if it's a FD or ACL filter
+ * @fsp: pointer to ethtool Rx flow specification
+ *
+ * If any field of the provided filter is using a partial mask then this is
+ * an ACL filter.
+ *
+ * Return: true if ACL filter, false otherwise
+ */
+static bool ice_is_acl_filter(struct ethtool_rx_flow_spec *fsp)
+{
+	struct ethtool_tcpip4_spec *tcp_ip4_spec;
+	struct ethtool_usrip4_spec *usr_ip4_spec;
+
+	switch (fsp->flow_type & ~FLOW_EXT) {
+	case TCP_V4_FLOW:
+	case UDP_V4_FLOW:
+	case SCTP_V4_FLOW:
+		tcp_ip4_spec = &fsp->m_u.tcp_ip4_spec;
+
+		if (tcp_ip4_spec->ip4src &&
+		    tcp_ip4_spec->ip4src != htonl(ICE_FULL_IPV4_ADDR_MASK))
+			return true;
+
+		if (tcp_ip4_spec->ip4dst &&
+		    tcp_ip4_spec->ip4dst != htonl(ICE_FULL_IPV4_ADDR_MASK))
+			return true;
+
+		if (tcp_ip4_spec->psrc &&
+		    tcp_ip4_spec->psrc != htons(ICE_FULL_PORT_MASK))
+			return true;
+
+		if (tcp_ip4_spec->pdst &&
+		    tcp_ip4_spec->pdst != htons(ICE_FULL_PORT_MASK))
+			return true;
+
+		break;
+	case IPV4_USER_FLOW:
+		usr_ip4_spec = &fsp->m_u.usr_ip4_spec;
+
+		if (usr_ip4_spec->ip4src &&
+		    usr_ip4_spec->ip4src != htonl(ICE_FULL_IPV4_ADDR_MASK))
+			return true;
+
+		if (usr_ip4_spec->ip4dst &&
+		    usr_ip4_spec->ip4dst != htonl(ICE_FULL_IPV4_ADDR_MASK))
+			return true;
+
+		break;
+	}
+
+	return false;
 }
 
 /**
@@ -2236,7 +2436,9 @@ int ice_add_ntuple_ethtool(struct ice_vsi *vsi, struct ethtool_rxnfc *cmd)
 	hw = &pf->hw;
 	dev = ice_pf_to_dev(pf);
 
-	if (!test_bit(ICE_FLAG_FD_ENA, pf->flags) && !pf->hw.acl_tbl)
+	if (!test_bit(ICE_FLAG_FD_ENA, pf->flags) &&
+	    !(test_bit(ICE_FLAG_ACL_ENA, pf->flags) &&
+	      READ_ONCE(hw->acl_max_fltr)))
 		return -EOPNOTSUPP;
 
 	/* Do not program filters during reset */
@@ -2253,11 +2455,29 @@ int ice_add_ntuple_ethtool(struct ice_vsi *vsi, struct ethtool_rxnfc *cmd)
 	if (fsp->flow_type & FLOW_MAC_EXT)
 		return -EINVAL;
 
-	max_location = ice_ntuple_get_max_fltr_cnt(hw);
+	mutex_lock(&hw->fdir_fltr_lock);
+	max_location = ice_ntuple_get_tbl_size(hw);
+	mutex_unlock(&hw->fdir_fltr_lock);
 	if (fsp->location >= max_location) {
 		dev_err(dev, "Failed to add filter. The number of ntuple filters or provided location exceed max %d.\n",
 			max_location);
 		return -ENOSPC;
+	}
+
+	/* ACL filter */
+	if (test_bit(ICE_FLAG_ACL_ENA, pf->flags) &&
+	    READ_ONCE(hw->acl_max_fltr) && ice_is_acl_filter(fsp)) {
+		/* The ACL programming path does not honor flex byte
+		 * (user-def) constraints. Routing a flex filter to ACL would
+		 * silently drop the flex match and offload a much broader
+		 * rule than requested, so reject it explicitly instead.
+		 */
+		if (userdata.flex_fltr) {
+			dev_err(dev, "Failed to add filter. Flex byte (user-def) filters cannot be offloaded to ACL.\n");
+			return -EOPNOTSUPP;
+		}
+
+		return ice_acl_add_rule_ethtool(vsi, cmd);
 	}
 
 	/* Only fdir filters below */
@@ -2273,9 +2493,16 @@ int ice_add_ntuple_ethtool(struct ice_vsi *vsi, struct ethtool_rxnfc *cmd)
 		goto free_input;
 
 	mutex_lock(&hw->fdir_fltr_lock);
-	/* FDir may have been torn down since the unlocked check above */
+	/* FDir may have been torn down, or a reset started, since the
+	 * unlocked checks above
+	 */
 	if (!test_bit(ICE_FLAG_FD_ENA, pf->flags)) {
 		ret = -EOPNOTSUPP;
+		goto release_lock;
+	}
+
+	if (ice_is_reset_in_progress(pf->state)) {
+		ret = -EBUSY;
 		goto release_lock;
 	}
 
@@ -2317,6 +2544,23 @@ int ice_add_ntuple_ethtool(struct ice_vsi *vsi, struct ethtool_rxnfc *cmd)
 	input->cnt_ena = ICE_FXD_FLTR_QW0_STAT_ENA_PKTS;
 	input->fdid_prio = ICE_FXD_FLTR_QW1_FDID_PRI_THREE;
 	input->comp_report = ICE_FXD_FLTR_QW0_COMP_REPORT_SW_FAIL;
+
+	/* Program the FDir rule before removing the ACL rule it replaces,
+	 * so that a failure leaves the ACL rule in place.
+	 */
+	if (old_fltr && old_fltr->acl_fltr) {
+		ret = ice_fdir_write_all_fltr(pf, input, true);
+		if (ret) {
+			ice_fdir_write_all_fltr(pf, input, false);
+			goto release_lock;
+		}
+
+		ret = ice_ntuple_update_list_entry(pf, input, fsp->location);
+		if (ret)
+			ice_fdir_write_all_fltr(pf, input, false);
+
+		goto release_lock;
+	}
 
 	/* input struct is added to the HW filter list */
 	ret = ice_ntuple_update_list_entry(pf, input, fsp->location);

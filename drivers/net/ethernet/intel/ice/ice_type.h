@@ -1028,6 +1028,14 @@ struct ice_hw {
 	 * lockless readers use it instead of dereferencing acl_tbl
 	 */
 	u16 acl_max_fltr;
+/* Maximum number of ACL HW profiles */
+#define ICE_ACL_MAX_PROF		128
+	/* Bitmap of HW ACL profile IDs this PF has associated a scenario
+	 * with (set in ice_flow_acl_set_xtrct_seq(), cleared once
+	 * disassociated); narrows the rebuild-time profile reset scan to
+	 * the IDs this PF actually used instead of scanning every ID.
+	 */
+	DECLARE_BITMAP(acl_hw_prof_assoc, ICE_ACL_MAX_PROF);
 
 	/* dvm boost update information */
 	struct ice_dvm_table dvm_upd;

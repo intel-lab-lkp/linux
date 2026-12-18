@@ -1576,32 +1576,25 @@ ice_flow_acl_is_prof_in_use(const struct ice_aqc_acl_prof_generic_frmt *buf)
 }
 
 /**
- * ice_flow_acl_disassoc_scen - Disassociate the scenario from the profile
+ * ice_flow_acl_reset_prof_assoc - disassociate this PF from an ACL profile
  * @hw: pointer to the hardware structure
- * @prof: pointer to flow profile
+ * @prof_id: ACL HW profile ID
  *
- * Disassociate the scenario from the profile for the PF of the VSI. If no
- * PF uses the profile afterwards, also reset its shared range checker and
- * extraction sequence state.
+ * Clear this PF's scenario association in the given ACL HW profile ID. If
+ * no PF's scenario slot is set afterwards, also reset its extraction
+ * sequence. The ACL profile table is device-wide, with one scenario slot
+ * per PF in every entry. The ID is dedicated to the PF that allocated it,
+ * so another PF's slot can only be stale, but serialize the
+ * query-modify-program sequence so it does not interleave with a sibling
+ * PF's update of the same entry.
  *
  * Return: 0 on success, negative on failure
  */
-static int ice_flow_acl_disassoc_scen(struct ice_hw *hw,
-				      struct ice_flow_prof *prof)
+static int ice_flow_acl_reset_prof_assoc(struct ice_hw *hw, u8 prof_id)
 {
 	struct ice_aqc_acl_prof_generic_frmt buf = {};
-	int err = 0;
-	u8 prof_id;
+	int err;
 
-	err = ice_flow_get_hw_prof(hw, ICE_BLK_ACL, prof->id, &prof_id);
-	if (err)
-		return err;
-
-	/* The ACL profile table is device-wide, with one scenario slot per
-	 * PF in every entry; serialize the query-modify-program sequence
-	 * so it does not interleave with a sibling PF's update of the same
-	 * entry.
-	 */
 	err = ice_acquire_change_lock(hw, ICE_RES_WRITE);
 	if (err)
 		return err;
@@ -1616,13 +1609,15 @@ static int ice_flow_acl_disassoc_scen(struct ice_hw *hw,
 	 * the profile as in use.
 	 */
 	if (!ice_flow_acl_is_prof_in_use(&buf) ||
-	    buf.pf_scenario_num[hw->pf_id] == ICE_ACL_INVALID_SCEN)
+	    buf.pf_scenario_num[hw->pf_id] == ICE_ACL_INVALID_SCEN) {
+		clear_bit(prof_id, hw->acl_hw_prof_assoc);
 		goto out;
+	}
 
 	/* Clear scenario for this PF */
 	buf.pf_scenario_num[hw->pf_id] = ICE_ACL_INVALID_SCEN;
 
-	/* Reset shared state if the profile is no longer used by any PF */
+	/* Reset the extraction sequence once no PF's slot is set */
 	if (!ice_flow_acl_is_prof_in_use(&buf)) {
 		memset(buf.byte_selection, 0, sizeof(buf.byte_selection));
 		memset(buf.word_selection, 0, sizeof(buf.word_selection));
@@ -1630,10 +1625,104 @@ static int ice_flow_acl_disassoc_scen(struct ice_hw *hw,
 	}
 
 	err = ice_aq_program_acl_prof_xtrct(hw, prof_id, &buf, NULL);
+	if (!err)
+		clear_bit(prof_id, hw->acl_hw_prof_assoc);
 
 out:
 	ice_release_change_lock(hw);
 	return err;
+}
+
+/**
+ * ice_flow_acl_disassoc_scen - Disassociate the scenario from the profile
+ * @hw: pointer to the hardware structure
+ * @prof: pointer to flow profile
+ *
+ * Disassociate the scenario from the profile for the PF of the VSI. If no
+ * PF's scenario slot is set afterwards, also reset its extraction
+ * sequence.
+ *
+ * Return: 0 on success, negative on failure
+ */
+static int ice_flow_acl_disassoc_scen(struct ice_hw *hw,
+				      struct ice_flow_prof *prof)
+{
+	u8 prof_id;
+	int err;
+
+	err = ice_flow_get_hw_prof(hw, ICE_BLK_ACL, prof->id, &prof_id);
+	if (err)
+		return err;
+
+	return ice_flow_acl_reset_prof_assoc(hw, prof_id);
+}
+
+/**
+ * ice_flow_acl_reset_prof_id - reset this PF's association for one profile
+ * @hw: pointer to the hardware structure
+ * @prof_id: ACL HW profile ID to reset
+ *
+ * Clear this PF's scenario association in the given ACL HW profile ID.
+ * The profile entry survives a PF reset; its extraction sequence is only
+ * reset once no PF's scenario slot is set in it.
+ */
+static void ice_flow_acl_reset_prof_id(struct ice_hw *hw, u8 prof_id)
+{
+	int err = ice_flow_acl_reset_prof_assoc(hw, prof_id);
+
+	if (err)
+		ice_debug(hw, ICE_DBG_ACL, "Could not reset profile %u, status: %d\n",
+			  prof_id, err);
+}
+
+/**
+ * ice_flow_acl_reset_pf_profs - reset this PF's ACL HW profile state
+ * @hw: pointer to the hardware structure
+ *
+ * Clear this PF's scenario association in every ACL HW profile ID. Used at
+ * probe time, where hw->acl_prof[] has no bookkeeping yet of which profile
+ * IDs a previous driver/FW state may have left associated with this PF
+ * (e.g. after a crash, kdump, or stale FW state), so every ID must be
+ * queried.
+ *
+ * Stop once a device-wide reset is signalled: no AdminQ command is sent
+ * until the reset handler clears hw->reset_ongoing, which it cannot do
+ * while the scan runs (fdir_fltr_lock is held, or the caller is the reset
+ * handler itself), so each remaining ID would only fail, possibly after
+ * polling for the change lock until its timeout.
+ */
+void ice_flow_acl_reset_pf_profs(struct ice_hw *hw)
+{
+	for (u8 prof_id = 0; prof_id < ICE_ACL_MAX_PROF; prof_id++) {
+		if (hw->reset_ongoing)
+			break;
+		ice_flow_acl_reset_prof_id(hw, prof_id);
+	}
+}
+
+/**
+ * ice_flow_acl_reset_pf_profs_in_use - reset only this PF's used ACL profiles
+ * @hw: pointer to the hardware structure
+ *
+ * Same effect as ice_flow_acl_reset_pf_profs(), but only for the profile
+ * IDs recorded in hw->acl_hw_prof_assoc as actually associated by this PF,
+ * instead of unconditionally scanning all ICE_ACL_MAX_PROF IDs. Intended
+ * for the reset/rebuild path, where hw->acl_hw_prof_assoc survives the
+ * reset and still records which profile IDs this PF associated pre-reset;
+ * limiting the scan there cuts down on FW change-lock acquisitions and the
+ * resulting cross-PF contention on a shared FW resource. Like
+ * ice_flow_acl_reset_pf_profs(), stops once a device-wide reset is
+ * signalled.
+ */
+void ice_flow_acl_reset_pf_profs_in_use(struct ice_hw *hw)
+{
+	u8 prof_id;
+
+	for_each_set_bit(prof_id, hw->acl_hw_prof_assoc, ICE_ACL_MAX_PROF) {
+		if (hw->reset_ongoing)
+			break;
+		ice_flow_acl_reset_prof_id(hw, prof_id);
+	}
 }
 
 /**
@@ -1904,6 +1993,8 @@ static int ice_flow_acl_set_xtrct_seq(struct ice_hw *hw,
 	/* Update the current PF */
 	buf.pf_scenario_num[hw->pf_id] = (u8)prof->cfg.scen->id;
 	err = ice_aq_program_acl_prof_xtrct(hw, prof_id, &buf, NULL);
+	if (!err)
+		set_bit(prof_id, hw->acl_hw_prof_assoc);
 
 out:
 	ice_release_change_lock(hw);
@@ -2105,6 +2196,25 @@ ice_flow_add_prof(struct ice_hw *hw, enum ice_block blk, enum ice_flow_dir dir,
 }
 
 /**
+ * ice_flow_prof_exists - check whether a flow profile is present
+ * @hw: pointer to the HW struct
+ * @blk: classification stage
+ * @prof_id: unique ID of the flow profile to look up
+ *
+ * Return: true if a flow profile with @prof_id is on @blk's profile list
+ */
+bool ice_flow_prof_exists(struct ice_hw *hw, enum ice_block blk, u64 prof_id)
+{
+	bool found;
+
+	mutex_lock(&hw->fl_profs_locks[blk]);
+	found = !!ice_flow_find_prof_id(hw, blk, prof_id);
+	mutex_unlock(&hw->fl_profs_locks[blk]);
+
+	return found;
+}
+
+/**
  * ice_flow_rem_prof - Remove a flow profile and all entries associated with it
  * @hw: pointer to the HW struct
  * @blk: the block for which the flow profile is to be removed
@@ -2150,7 +2260,10 @@ out:
  * Walks hw->fl_profs[ICE_BLK_ACL] under hw->fl_profs_locks[ICE_BLK_ACL] and
  * removes every profile associated with @scen_id, so the list walk and the
  * per-entry removal are covered by a single critical section instead of
- * ice_flow_rem_prof()'s own per-call lock/unlock.
+ * ice_flow_rem_prof()'s own per-call lock/unlock. Every matching profile is
+ * attempted even if an earlier one fails, so the scenario can still be torn
+ * down below; any profile whose removal fails has its (about to be invalid)
+ * scenario pointer cleared so nothing dereferences it afterwards.
  *
  * Return: 0 on success, or the last error encountered while removing a
  * profile.
@@ -2163,15 +2276,22 @@ int ice_flow_rem_acl_scen_profs(struct ice_hw *hw, u16 scen_id)
 	mutex_lock(&hw->fl_profs_locks[ICE_BLK_ACL]);
 
 	list_for_each_entry_safe(p, tmp, &hw->fl_profs[ICE_BLK_ACL], l_entry) {
+		int err;
+
 		if (!p->cfg.scen || p->cfg.scen->id != scen_id)
 			continue;
 
 		/* p becomes invalid after the call if it succeeds */
-		status = ice_flow_rem_prof_sync(hw, ICE_BLK_ACL, p);
-		if (status) {
+		err = ice_flow_rem_prof_sync(hw, ICE_BLK_ACL, p);
+		if (err) {
 			ice_debug(hw, ICE_DBG_ACL, "ice_flow_rem_prof_sync failed. status: %d\n",
-				  status);
-			break;
+				  err);
+			status = err;
+			/* The scenario is still torn down below; drop this
+			 * profile's now-stale scenario pointer so nothing
+			 * dereferences it once the scenario is freed.
+			 */
+			p->cfg.scen = NULL;
 		}
 	}
 
@@ -2712,6 +2832,14 @@ int ice_flow_add_entry(struct ice_hw *hw, enum ice_block blk, u64 prof_id,
 		goto out_unlock;
 	}
 
+	/* ice_flow_rem_acl_scen_profs() clears cfg.scen of a profile it
+	 * failed to remove while tearing down that profile's scenario
+	 */
+	if (blk == ICE_BLK_ACL && !prof->cfg.scen) {
+		status = -EINVAL;
+		goto out_unlock;
+	}
+
 	/* Allocate memory for the entry being added and associate
 	 * the VSI to the found flow profile
 	 */
@@ -2867,25 +2995,22 @@ ice_flow_rem_entries_by_id(struct ice_hw *hw, enum ice_block blk,
 }
 
 /**
- * ice_flow_free_prof_entries - free all flow entries of a flow profile
+ * ice_flow_free_prof_entries - free all flow entries of a profile in SW only
  * @hw: pointer to the HW struct
- * @blk: classification stage
  * @prof: flow profile whose entries are freed
  *
- * Used when the profile itself is being freed regardless of the HW state
- * (reset or teardown). The SW state of an entry is released even if its HW
- * removal fails, e.g. because the AdminQ is unavailable during a reset.
+ * Used when the profile itself is being freed as part of a reset or driver
+ * teardown, where the HW state is discarded anyway: the reset wipes it or
+ * the ACL table is deallocated, and ice_acl_init_tbl() invalidates every row
+ * of a newly allocated ACL table. So the entries are not removed from HW;
+ * the AQ commands would fail during a reset or be redundant otherwise.
  */
-void ice_flow_free_prof_entries(struct ice_hw *hw, enum ice_block blk,
-				struct ice_flow_prof *prof)
+void ice_flow_free_prof_entries(struct ice_hw *hw, struct ice_flow_prof *prof)
 {
 	struct ice_flow_entry *e, *t;
 
 	mutex_lock(&prof->entries_lock);
 	list_for_each_entry_safe(e, t, &prof->entries, l_entry) {
-		if (!ice_flow_rem_entry_sync(hw, blk, e))
-			continue;
-
 		list_del(&e->l_entry);
 		kfree(e->entry);
 		kfree(e->acts);

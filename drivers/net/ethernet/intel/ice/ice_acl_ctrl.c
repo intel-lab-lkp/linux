@@ -963,6 +963,45 @@ void ice_acl_destroy_tbl(struct ice_hw *hw)
 }
 
 /**
+ * ice_acl_free_tbl_sw - Free only the SW state of the ACL table
+ * @hw: pointer to the HW struct
+ *
+ * Used when the table's FW-assigned IDs are no longer valid to use in AQ
+ * commands (e.g. after a device-wide reset already wiped FW ACL state).
+ * Safe to call without sending AQ commands only because the caller has
+ * already emptied fl_profs[ICE_BLK_ACL] (e.g. via ice_clear_hw_tbls() in
+ * ice_prepare_for_reset()); ice_flow_rem_acl_scen_profs() itself can still
+ * send AQ commands otherwise. Drops any flow profile's now-stale scenario
+ * pointer, then frees every scenario and the table itself.
+ */
+void ice_acl_free_tbl_sw(struct ice_hw *hw)
+{
+	struct ice_acl_scen *pos_scen, *tmp_scen;
+
+	if (!hw->acl_tbl)
+		return;
+
+	WRITE_ONCE(hw->acl_max_fltr, 0);
+
+	list_for_each_entry_safe(pos_scen, tmp_scen, &hw->acl_tbl->scens,
+				 list_entry) {
+		int err;
+
+		err = ice_flow_rem_acl_scen_profs(hw, pos_scen->id);
+		if (err)
+			ice_debug(hw, ICE_DBG_ACL, "ice_flow_rem_acl_scen_profs failed. status: %d\n",
+				  err);
+
+		ice_acl_commit_partition(hw, pos_scen, true);
+		list_del(&pos_scen->list_entry);
+		kfree(pos_scen);
+	}
+
+	kfree(hw->acl_tbl);
+	hw->acl_tbl = NULL;
+}
+
+/**
  * ice_acl_add_entry - Add a flow entry to ACL scenario
  * @hw: pointer to the HW struct
  * @scen: scenario to add the entry to

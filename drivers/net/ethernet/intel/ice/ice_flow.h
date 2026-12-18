@@ -531,6 +531,7 @@ int
 ice_flow_add_prof(struct ice_hw *hw, enum ice_block blk, enum ice_flow_dir dir,
 		  struct ice_flow_seg_info *segs, u8 segs_cnt,
 		  bool symm, struct ice_flow_prof **prof);
+bool ice_flow_prof_exists(struct ice_hw *hw, enum ice_block blk, u64 prof_id);
 int ice_flow_rem_prof(struct ice_hw *hw, enum ice_block blk, u64 prof_id);
 int ice_flow_rem_acl_scen_profs(struct ice_hw *hw, u16 scen_id);
 u64 ice_flow_find_entry(struct ice_hw *hw, enum ice_block blk, u64 entry_id);
@@ -546,8 +547,7 @@ int ice_flow_rem_entry(struct ice_hw *hw, enum ice_block blk, u64 entry_h);
 int
 ice_flow_rem_entries_by_id(struct ice_hw *hw, enum ice_block blk,
 			   u64 entry_id, u64 keep_h);
-void ice_flow_free_prof_entries(struct ice_hw *hw, enum ice_block blk,
-				struct ice_flow_prof *prof);
+void ice_flow_free_prof_entries(struct ice_hw *hw, struct ice_flow_prof *prof);
 void
 ice_flow_set_fld(struct ice_flow_seg_info *seg, enum ice_flow_field fld,
 		 u16 val_loc, u16 mask_loc, u16 last_loc, bool range);
@@ -556,6 +556,8 @@ ice_flow_add_fld_raw(struct ice_flow_seg_info *seg, u16 off, u8 len,
 		     u16 val_loc, u16 mask_loc);
 int ice_flow_rem_vsi_prof(struct ice_hw *hw, u16 vsi_handle, u64 prof_id);
 void ice_rem_vsi_rss_list(struct ice_hw *hw, u16 vsi_handle);
+void ice_flow_acl_reset_pf_profs(struct ice_hw *hw);
+void ice_flow_acl_reset_pf_profs_in_use(struct ice_hw *hw);
 int ice_replay_rss_cfg(struct ice_hw *hw, u16 vsi_handle);
 int ice_set_rss_cfg_symm(struct ice_hw *hw, struct ice_vsi *vsi, bool symm);
 int ice_add_avf_rss_cfg(struct ice_hw *hw, struct ice_vsi *vsi,

@@ -2058,7 +2058,7 @@ void ice_free_flow_profs(struct ice_hw *hw, u8 blk_idx)
 
 	mutex_lock(&hw->fl_profs_locks[blk_idx]);
 	list_for_each_entry_safe(p, tmp, &hw->fl_profs[blk_idx], l_entry) {
-		ice_flow_free_prof_entries(hw, (enum ice_block)blk_idx, p);
+		ice_flow_free_prof_entries(hw, p);
 
 		list_del(&p->l_entry);
 

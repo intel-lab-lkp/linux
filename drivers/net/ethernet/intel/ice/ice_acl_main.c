@@ -126,6 +126,8 @@ static int ice_acl_set_ip4_usr_seg(struct ice_flow_seg_info *seg,
  * @pf: ice PF structure
  * @fsp: pointer to ethtool Rx flow specification
  *
+ * Caller must hold hw->fdir_fltr_lock.
+ *
  * Return: 0 on success and negative values for failure
  */
 static int ice_acl_prof_add_ethtool(struct ice_pf *pf,
@@ -137,6 +139,8 @@ static int ice_acl_prof_add_ethtool(struct ice_pf *pf,
 	enum ice_fltr_ptype fltr_type;
 	struct ice_hw *hw = &pf->hw;
 	int err;
+
+	lockdep_assert_held(&hw->fdir_fltr_lock);
 
 	if (!hw->acl_prof)
 		return -EOPNOTSUPP;
@@ -238,6 +242,97 @@ static void ice_acl_set_act_fwd_queue(struct ice_flow_action *action,
 	action->acl_act.mdid = ICE_RX_MDID_DST_Q;
 	action->acl_act.prio = ICE_ACL_ACT_PRIO;
 	action->acl_act.value = cpu_to_le16(queue_index);
+}
+
+/**
+ * ice_acl_has_fwd_fltr_beyond - check for ACL forward-to-queue rules
+ * @hw: pointer to the hardware structure
+ * @nq: number of queues owned by the main VSI's first traffic class
+ *
+ * Context: caller must hold hw->fdir_fltr_lock.
+ * Return: true if an ACL filter directs to a queue index >= @nq
+ */
+bool ice_acl_has_fwd_fltr_beyond(struct ice_hw *hw, u16 nq)
+{
+	struct ice_ntuple_fltr *rule;
+
+	lockdep_assert_held(&hw->fdir_fltr_lock);
+
+	list_for_each_entry(rule, &hw->fdir_list_head, fltr_node) {
+		if (!rule->acl_fltr)
+			continue;
+
+		if (rule->dest_ctl !=
+		    ICE_FLTR_PRGM_DESC_DEST_DIRECT_PKT_QINDEX)
+			continue;
+
+		if (rule->orig_q_index >= nq)
+			return true;
+	}
+
+	return false;
+}
+
+/**
+ * ice_acl_replay_fltrs - replay ACL filters from the SW filter list
+ * @pf: board private structure
+ *
+ * Reprograms ACL TCAM entries after a reset using data preserved in the
+ * SW filter list. Relies on ice_acl_replay_flows() having been called first
+ * to restore the flow profiles.
+ *
+ * Caller must hold hw->fdir_fltr_lock.
+ *
+ * Return: 0 on success, negative on the first filter that failed to replay
+ * (all filters are still attempted)
+ */
+int ice_acl_replay_fltrs(struct ice_pf *pf)
+{
+	struct ice_vsi *vsi = ice_get_main_vsi(pf);
+	struct ice_ntuple_fltr *f_rule;
+	struct ice_hw *hw = &pf->hw;
+	int status = 0;
+
+	lockdep_assert_held(&hw->fdir_fltr_lock);
+
+	if (!vsi)
+		return 0;
+
+	list_for_each_entry(f_rule, &hw->fdir_list_head, fltr_node) {
+		struct ice_flow_action acts[ICE_ACL_NUM_ACT];
+		struct ice_acl_hw_prof *hw_prof;
+		u64 entry_h = 0;
+		int err;
+
+		if (!f_rule->acl_fltr)
+			continue;
+
+		if (!hw->acl_prof || !hw->acl_prof[f_rule->flow_type] ||
+		    !hw->acl_prof[f_rule->flow_type]->seg)
+			continue;
+
+		hw_prof = hw->acl_prof[f_rule->flow_type];
+
+		memset(&acts, 0, sizeof(acts));
+		if (f_rule->dest_ctl == ICE_FLTR_PRGM_DESC_DEST_DROP_PKT)
+			ice_acl_set_act_drop(&acts[0]);
+		else
+			ice_acl_set_act_fwd_queue(&acts[0],
+						  f_rule->orig_q_index);
+
+		err = ice_flow_add_entry(hw, ICE_BLK_ACL, hw_prof->prof_id,
+					 f_rule->fltr_id, vsi->idx,
+					 ICE_FLOW_PRIO_NORMAL, f_rule, acts,
+					 ICE_ACL_NUM_ACT, &entry_h);
+		if (err) {
+			dev_warn(ice_pf_to_dev(pf), "Could not reprogram filter %u, status %d\n",
+				 f_rule->fltr_id, err);
+			if (!status)
+				status = err;
+		}
+	}
+
+	return status;
 }
 
 /**
@@ -430,6 +525,7 @@ int ice_acl_add_rule_ethtool(struct ice_vsi *vsi, struct ethtool_rxnfc *cmd)
 	dev = ice_pf_to_dev(pf);
 
 	fsp = (struct ethtool_rx_flow_spec *)&cmd->fs;
+	flow = ice_ethtool_flow_to_fltr(fsp->flow_type & ~FLOW_EXT);
 
 	/* ACL key does not include VLAN fields; refuse instead of silently
 	 * offloading a broader rule than requested.
@@ -439,10 +535,6 @@ int ice_acl_add_rule_ethtool(struct ice_vsi *vsi, struct ethtool_rxnfc *cmd)
 		dev_info(dev, "Failed to add filter. VLAN match is not supported for ACL filters.\n");
 		return -EOPNOTSUPP;
 	}
-
-	err = ice_acl_prof_add_ethtool(pf, fsp);
-	if (err)
-		return err;
 
 	/* Add new rule */
 	input = kzalloc_obj(*input);
@@ -465,16 +557,27 @@ int ice_acl_add_rule_ethtool(struct ice_vsi *vsi, struct ethtool_rxnfc *cmd)
 		goto free_input;
 	}
 
-	/* Hold fdir_fltr_lock across the whole find/add/update/remove
-	 * sequence so a reset cannot free ACL flow entries out from under
-	 * this path while it still holds their handles.
+	/* Hold fdir_fltr_lock across the whole prof-add/find/add/update/
+	 * remove sequence so a reset cannot destroy/recreate hw->acl_tbl,
+	 * its scenarios or acl_prof[]->seg out from under this path while
+	 * it still holds their handles.
 	 */
 	mutex_lock(&hw->fdir_fltr_lock);
+
+	if (!test_bit(ICE_FLAG_ACL_ENA, pf->flags) || !hw->acl_tbl ||
+	    ice_is_reset_in_progress(pf->state)) {
+		err = -EBUSY;
+		goto unlock;
+	}
+
+	err = ice_acl_prof_add_ethtool(pf, fsp);
+	if (err)
+		goto unlock;
 
 	if (ice_acl_is_dup_fltr(hw, input)) {
 		dev_info(dev, "Failed to add filter. Rule overlaps an existing ACL or FDir rule of the same flow type.\n");
 		err = -EINVAL;
-		goto unlock;
+		goto rem_prof;
 	}
 
 	memset(&acts, 0, sizeof(acts));
@@ -486,7 +589,6 @@ int ice_acl_add_rule_ethtool(struct ice_vsi *vsi, struct ethtool_rxnfc *cmd)
 		 */
 		ice_acl_set_act_fwd_queue(&acts[0], input->orig_q_index);
 
-	flow = ice_ethtool_flow_to_fltr(fsp->flow_type & ~FLOW_EXT);
 	hw_prof = hw->acl_prof[flow];
 
 	/* Look up existing HW entry before adding/replacing, so we can
@@ -510,7 +612,7 @@ int ice_acl_add_rule_ethtool(struct ice_vsi *vsi, struct ethtool_rxnfc *cmd)
 				 input, acts, ICE_ACL_NUM_ACT, &entry_h);
 	if (err) {
 		dev_err(dev, "Could not add flow entry %d\n", flow);
-		goto unlock;
+		goto rem_prof;
 	}
 
 	input->acl_fltr = true;
@@ -530,9 +632,12 @@ int ice_acl_add_rule_ethtool(struct ice_vsi *vsi, struct ethtool_rxnfc *cmd)
 	 * already points at the new entry, so do not unwind on failure.
 	 * An AdminQ failure here leaves the stale entry tracked in the
 	 * profile (same ID, TCAM slot still allocated) and possibly still
-	 * matching with its old action; it is retried on the next update or
-	 * delete of this location, and freed when the flow type's profile
-	 * is removed or on reset. Warn so the user knows.
+	 * matching with its old action. It is retried when the ACL rule at
+	 * this location is next updated, deleted or replaced, or, once a
+	 * Flow Director filter has taken the location over, only when an ACL
+	 * rule is added at it again. Otherwise it is removed together with
+	 * its profile (e.g. NTUPLE disabled) or freed on reset. Warn so the
+	 * user knows.
 	 */
 	err = ice_flow_rem_entries_by_id(hw, ICE_BLK_ACL, fsp->location,
 					 entry_h);
@@ -558,6 +663,15 @@ del_entry:
 	 */
 	if (entry_h != old_entry_h)
 		ice_flow_rem_entry(hw, ICE_BLK_ACL, entry_h);
+
+rem_prof:
+	/* Remove the flow profile association just created by
+	 * ice_acl_prof_add_ethtool() if this is the only (about to fail)
+	 * filter of this flow type, so it doesn't leak a profile/scenario
+	 * association for a flow type with no filters.
+	 */
+	if (!hw->acl_fltr_cnt[flow])
+		ice_acl_rem_flow(hw, flow);
 
 unlock:
 	mutex_unlock(&hw->fdir_fltr_lock);

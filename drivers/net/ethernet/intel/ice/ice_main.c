@@ -18,6 +18,7 @@
 #include "ice_sf_eth.h"
 #include "ice_hwmon.h"
 #include "ice_acl.h"
+#include "ice_acl_main.h"
 /* Including ice_trace.h with CREATE_TRACE_POINTS defined will generate the
  * ice tracepoint functions. This must be done exactly once across the
  * ice driver.
@@ -610,6 +611,27 @@ skip:
 	 */
 	mutex_lock(&hw->fdir_fltr_lock);
 	ice_clear_hw_tbls(hw);
+
+	if (hw->acl_tbl) {
+		/* The IDs are only valid until the reset. Device-wide
+		 * resets wipe FW ACL state anyway, so only SW state needs
+		 * dropping. FW also reclaims this PF's ACL table and
+		 * scenario on PFR, but while the AdminQ is alive tear them
+		 * down properly before the PFR, while the IDs are still
+		 * owned by this PF. ice_clear_hw_tbls() above already freed
+		 * the ACL flow profiles without disassociating them, so
+		 * first clear this PF's scenario slot in the HW profile
+		 * IDs it associated, before the scenario ID is released
+		 * and can be handed out to another PF.
+		 */
+		if (reset_type == ICE_RESET_PFR &&
+		    ice_check_sq_alive(hw, &hw->adminq)) {
+			ice_flow_acl_reset_pf_profs_in_use(hw);
+			ice_acl_destroy_tbl(hw);
+		} else {
+			ice_acl_free_tbl_sw(hw);
+		}
+	}
 	mutex_unlock(&hw->fdir_fltr_lock);
 	/* disable the VSIs and their queues that are not already DOWN */
 	set_bit(ICE_VSI_REBUILD_PENDING, ice_get_main_vsi(pf)->state);
@@ -3973,6 +3995,9 @@ static void ice_set_pf_caps(struct ice_pf *pf)
 				       func_caps->fd_fltr_best_effort);
 	}
 
+	/* ACL is always initially available */
+	set_bit(ICE_FLAG_ACL_ENA, pf->flags);
+
 	clear_bit(ICE_FLAG_PTP_SUPPORTED, pf->flags);
 	if (func_caps->common_cap.ieee_1588)
 		set_bit(ICE_FLAG_PTP_SUPPORTED, pf->flags);
@@ -4360,10 +4385,13 @@ static int ice_send_version(struct ice_pf *pf)
 /**
  * ice_acl_create_hw - create ACL HW table and scenario
  * @pf: ptr to PF device
+ * @full_prof_scan: if true, reset every ACL HW profile ID's association
+ *		    for this PF; if false, reset only the profile IDs
+ *		    recorded in hw->acl_hw_prof_assoc as used by this PF
  *
  * Return: 0 on success, negative on error
  */
-static int ice_acl_create_hw(struct ice_pf *pf)
+static int ice_acl_create_hw(struct ice_pf *pf, bool full_prof_scan)
 {
 	struct ice_acl_tbl_params params = {};
 	struct ice_hw *hw = &pf->hw;
@@ -4395,6 +4423,40 @@ static int ice_acl_create_hw(struct ice_pf *pf)
 	params.entry_act_pairs = 1;
 	params.concurr = false;
 	params.num_dep_tbls = 0;
+
+	/* Clear this PF's scenario association from its ACL HW profile IDs.
+	 * The device-wide ACL profile table survives a PF reset, and a
+	 * profile's extraction sequence is only reset once no PF's scenario
+	 * slot is set in it. Do this before creating the table/scenario
+	 * below: the scrub does not depend on either, and a stale slot
+	 * must not be left behind for sibling PFs if table or scenario
+	 * creation then fails.
+	 *
+	 * At probe there is no SW bookkeeping yet of which profile IDs a
+	 * previous driver instance (crash, kdump, unclean unload) may have
+	 * left associated with this PF, so every ID must be scanned. At
+	 * rebuild, hw->acl_hw_prof_assoc still records the IDs this PF
+	 * actually associated pre-reset, so the scan is narrowed to those:
+	 * ice_prepare_for_reset() frees this PF's ACL flow profiles in SW
+	 * (ice_clear_hw_tbls()) before the table is destroyed, so they are
+	 * never disassociated the normal way. A PFR with a live AdminQ
+	 * scrubs them there already, but a PFR with a dead AdminQ or a
+	 * failed disassociation leaves stale associations that only the
+	 * bitmap can find. Device-wide resets clear the profile table along
+	 * with the rest of the FW ACL state, so the recorded IDs are then
+	 * either clear or already re-associated by a sibling PF; only this
+	 * PF's own slot is ever modified, so neither case is disturbed.
+	 *
+	 * Each ID is scanned under its own change-lock acquisition instead
+	 * of one lock held across the whole scan: a scan of all 128 IDs
+	 * plus their programming AQs is not guaranteed to fit under the
+	 * FW's change-lock hold timeout, and holding it that long would
+	 * also block sibling PFs' profile updates for its duration.
+	 */
+	if (full_prof_scan)
+		ice_flow_acl_reset_pf_profs(hw);
+	else
+		ice_flow_acl_reset_pf_profs_in_use(hw);
 
 	err = ice_acl_create_tbl(hw, &params);
 	if (err)
@@ -4437,18 +4499,38 @@ static int ice_init_acl(struct ice_pf *pf)
 	struct ice_hw *hw = &pf->hw;
 	int err;
 
-	hw->acl_prof = devm_kzalloc_objs(dev, *hw->acl_prof,
-					 ICE_FLTR_PTYPE_MAX);
-	if (!hw->acl_prof)
-		return -ENOMEM;
-
 	/* The netdev is already registered by the time this runs, so a
 	 * concurrent ethtool ACL add may race table/scenario creation; it
 	 * rechecks hw->acl_tbl under fdir_fltr_lock, so hold the same lock
-	 * here across creation and the error unwind.
+	 * here across the hw->acl_prof store, creation and the error
+	 * unwind, so ice_rebuild()'s locked `if (hw->acl_prof)` check can't
+	 * race the store.
+	 *
+	 * The service task already runs, so a reset may be in progress.
+	 * Every ice_prepare_for_reset() caller sets a reset-in-progress bit
+	 * before it drops hw->acl_tbl under this lock, and the bit stays set
+	 * until ice_rebuild() has returned or the reset has failed, in which
+	 * case no rebuild follows and the next reset frees the table again.
+	 * Creating the table in that window would leave a table whose FW IDs
+	 * do not survive the reset for ice_rebuild() to trip over, so leave
+	 * ACL disabled instead.
 	 */
 	mutex_lock(&hw->fdir_fltr_lock);
-	err = ice_acl_create_hw(pf);
+
+	if (ice_is_reset_in_progress(pf->state)) {
+		dev_warn(dev, "Reset in progress, ACL not initialized\n");
+		err = -EBUSY;
+		goto unlock;
+	}
+
+	hw->acl_prof = devm_kzalloc_objs(dev, *hw->acl_prof,
+					 ICE_FLTR_PTYPE_MAX);
+	if (!hw->acl_prof) {
+		err = -ENOMEM;
+		goto unlock;
+	}
+
+	err = ice_acl_create_hw(pf, true);
 	if (err)
 		goto free_acl_prof;
 	mutex_unlock(&hw->fdir_fltr_lock);
@@ -4458,6 +4540,7 @@ static int ice_init_acl(struct ice_pf *pf)
 free_acl_prof:
 	devm_kfree(dev, hw->acl_prof);
 	hw->acl_prof = NULL;
+unlock:
 	mutex_unlock(&hw->fdir_fltr_lock);
 
 	return err;
@@ -4469,14 +4552,33 @@ free_acl_prof:
  */
 static void ice_deinit_acl(struct ice_pf *pf)
 {
+	struct ice_vsi *vsi = ice_get_main_vsi(pf);
 	struct device *dev = ice_pf_to_dev(pf);
 	struct ice_hw *hw = &pf->hw;
+
+	/* Skip if a failed devlink reinit already destroyed the lock;
+	 * nothing can have been added to the ACL state afterwards, since
+	 * the netdev stays unregistered.
+	 */
+	if (!test_bit(ICE_FLAG_FDIR_LOCK_INITED, pf->flags))
+		return;
+
+	/* Entries have to be removed while flow profiles still exist, since
+	 * ice_del_acl_ethtool() looks the flow entry up through them. Hold
+	 * fdir_fltr_lock across the whole teardown so a concurrent reset
+	 * (which rebuilds the ACL table under the same lock) cannot race
+	 * with unload freeing this same state.
+	 */
+	mutex_lock(&hw->fdir_fltr_lock);
+
+	if (vsi)
+		ice_acl_del_all_fltrs(vsi);
 
 	ice_acl_rem_flows(hw);
 	ice_acl_destroy_tbl(hw);
 
 	if (!hw->acl_prof)
-		return;
+		goto unlock;
 
 	for (int i = 0; i < ICE_FLTR_PTYPE_MAX; i++) {
 		struct ice_acl_hw_prof *hw_prof = hw->acl_prof[i];
@@ -4490,6 +4592,9 @@ static void ice_deinit_acl(struct ice_pf *pf)
 
 	devm_kfree(dev, hw->acl_prof);
 	hw->acl_prof = NULL;
+
+unlock:
+	mutex_unlock(&hw->fdir_fltr_lock);
 }
 
 /**
@@ -5301,11 +5406,14 @@ void ice_unload(struct ice_pf *pf)
 	ice_deinit_features(pf);
 	ice_tc_indir_block_unregister(vsi);
 	ice_unregister_netdev(vsi);
-	/* ACL state is used by ethtool ntuple ops and ndo_set_features
-	 * under rtnl only; unregister_netdev() fences those, ice_unload()
-	 * does not hold rtnl. Tear ACL down only after that, regardless
-	 * of Safe Mode: the PF may have entered it after ACL was
-	 * initialized. No-op if ice_init_acl() did not run.
+	/* ethtool ntuple ops and ndo_set_features use ACL state under
+	 * rtnl; unregister_netdev() fences those, ice_unload() does not
+	 * hold rtnl. The service task is still running here, so its
+	 * reset path is not fenced; ice_deinit_acl() serializes with the
+	 * ACL part of it on fdir_fltr_lock. Tear ACL down only after
+	 * unregister_netdev(), regardless of Safe Mode: the PF may have
+	 * entered it after ACL was initialized. No-op if ice_init_acl()
+	 * did not run.
 	 */
 	ice_deinit_acl(pf);
 	/* Free the FDir filters ice_deinit_features() skipped in Safe Mode
@@ -6707,6 +6815,7 @@ ice_set_features(struct net_device *netdev, netdev_features_t features)
 		bool ena = !!(features & NETIF_F_NTUPLE);
 
 		ice_vsi_manage_fdir(vsi, ena);
+		ice_vsi_manage_acl(vsi, ena);
 		ena ? ice_init_arfs(vsi) : ice_clear_arfs(vsi);
 	}
 
@@ -8005,6 +8114,46 @@ static void ice_rebuild(struct ice_pf *pf, enum ice_reset_req reset_type)
 		ice_rebuild_arfs(pf);
 	}
 
+	mutex_lock(&hw->fdir_fltr_lock);
+	if (hw->acl_prof) {
+		/* The stale HW table SW state left by the reset was already
+		 * dropped in ice_prepare_for_reset(); hold fdir_fltr_lock
+		 * across the hw->acl_prof check, recreating the HW
+		 * table/scenario and replaying flow profiles from preserved
+		 * SW state, so a concurrent ethtool ACL add cannot race the
+		 * check or see half-rebuilt state. Rebuild regardless of
+		 * ICE_FLAG_ACL_ENA, since replaying while ntuple is disabled
+		 * is already a no-op, and this keeps HW state consistent
+		 * with the preserved SW state for whenever it is
+		 * re-enabled.
+		 *
+		 * hw->acl_tbl is always NULL here: ice_prepare_for_reset()
+		 * for this reset already freed it, and ice_init_acl() does
+		 * not create a table while a reset is in progress.
+		 *
+		 * If the DDP package reload failed and the PF entered Safe
+		 * Mode, ACL cannot be used (probe skips ACL init in Safe
+		 * Mode too), so only drop the preserved SW state.
+		 */
+		if (ice_is_safe_mode(pf)) {
+			err = -EOPNOTSUPP;
+		} else if (!ice_acl_create_hw(pf, false)) {
+			err = ice_acl_replay_flows(hw);
+			if (!err)
+				err = ice_acl_replay_fltrs(pf);
+		} else {
+			err = -EIO;
+		}
+
+		if (err) {
+			dev_err(dev, "Failed to rebuild ACL\n");
+			if (vsi)
+				ice_acl_del_all_fltrs(vsi);
+			ice_acl_rem_flows(hw);
+		}
+	}
+	mutex_unlock(&hw->fdir_fltr_lock);
+
 	if (vsi && vsi->netdev)
 		netif_device_attach(vsi->netdev);
 
@@ -9123,6 +9272,8 @@ static void ice_remove_q_channels(struct ice_vsi *vsi, bool rem_fltr)
 
 		mutex_lock(&hw->fdir_fltr_lock);
 		ice_fdir_del_all_fltrs(vsi);
+		ice_acl_del_all_fltrs(vsi);
+		ice_acl_rem_flows(hw);
 		mutex_unlock(&hw->fdir_fltr_lock);
 	}
 
@@ -9387,6 +9538,17 @@ static int ice_setup_tc_mqprio_qdisc(struct net_device *netdev, void *type_data)
 			dev_err(dev, "Custom Tx scheduler feature enabled, can't configure ADQ\n");
 			return -EBUSY;
 		}
+
+		mutex_lock(&pf->hw.fdir_fltr_lock);
+		ret = ice_acl_has_fwd_fltr_beyond(&pf->hw,
+						  mqprio_qopt->qopt.offset[0] +
+						  mqprio_qopt->qopt.count[0]);
+		mutex_unlock(&pf->hw.fdir_fltr_lock);
+		if (ret) {
+			netdev_err(netdev, "ACL ntuple filters direct to queues outside TC0; delete them before configuring ADQ\n");
+			return -EBUSY;
+		}
+
 		ret = ice_tear_down_devlink_rate_tree(pf);
 		if (ret)
 			return ret;
@@ -9397,6 +9559,7 @@ static int ice_setup_tc_mqprio_qdisc(struct net_device *netdev, void *type_data)
 				   ret);
 			return ret;
 		}
+
 		memcpy(&vsi->mqprio_qopt, mqprio_qopt, sizeof(*mqprio_qopt));
 		set_bit(ICE_FLAG_TC_MQPRIO, pf->flags);
 		/* don't assume state of hw_tc_offload during driver load
