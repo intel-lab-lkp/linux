@@ -128,7 +128,7 @@ static unsigned long _get_val(const struct clk_div_table *table,
 	if (flags & CLK_DIVIDER_MAX_AT_ZERO)
 		return (div == clk_div_mask(width) + 1) ? 0 : div;
 	if (flags & CLK_DIVIDER_EVEN_INTEGERS)
-		return (div >> 1) - 1;
+		return (div - 1) / 2;
 	if (table)
 		return  _get_table_val(table, div);
 	return div - 1;
@@ -300,6 +300,9 @@ static bool _is_best_div(unsigned long rate, unsigned long now,
 static unsigned long _next_div(const struct clk_div_table *table,
 			       unsigned long div, unsigned long flags)
 {
+	if (flags & CLK_DIVIDER_EVEN_INTEGERS)
+		return div + 2;
+
 	div++;
 
 	if (flags & CLK_DIVIDER_POWER_OF_TWO)
@@ -332,8 +335,14 @@ static unsigned long clk_divider_bestdiv(struct clk_hw *hw, struct clk_hw *paren
 		if (parent_rate / rate >= maxdiv)
 			return maxdiv;
 
+		/* Model an even divisor as a fixed /2 followed by a divider. */
+		if (flags & CLK_DIVIDER_EVEN_INTEGERS)
+			parent_rate = _get_div_round_up(parent_rate, 2);
+
 		bestdiv = _div_round(table, parent_rate, rate, flags);
 		bestdiv = bestdiv == 0 ? 1 : bestdiv;
+		if (flags & CLK_DIVIDER_EVEN_INTEGERS)
+			bestdiv *= 2;
 		bestdiv = bestdiv > maxdiv ? maxdiv : bestdiv;
 		return bestdiv;
 	}

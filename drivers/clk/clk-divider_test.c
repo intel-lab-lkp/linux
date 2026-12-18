@@ -152,15 +152,14 @@ static struct kunit_suite clk_divider_bestdiv_test_suite = {
 };
 
 /*
- * Register a fixed-rate parent at @parent_rate and a 3-bit divider (/1 to
- * /8) using @fake_reg as its register, and return a consumer clk for the
- * divider.
+ * Register a fixed-rate parent at @parent_rate and a 3-bit divider using
+ * @fake_reg as its register, and return a consumer clk for the divider.
  */
 static struct clk *clk_divider_large_rate_init(struct kunit *test,
 					       u32 *fake_reg,
 					       unsigned long parent_rate,
 					       unsigned long flags,
-					       u8 div_flags)
+					       unsigned long div_flags)
 {
 	struct clk_hw *parent_hw, *div_hw;
 	struct clk *clk;
@@ -311,6 +310,23 @@ static void clk_divider_large_rate_round_max_pow2(struct kunit *test)
 					 CLK_DIVIDER_POWER_OF_TWO);
 }
 
+static void clk_divider_even_round_and_set_rate(struct kunit *test)
+{
+	struct clk *clk;
+	u32 *fake_reg;
+
+	fake_reg = kunit_kzalloc(test, sizeof(*fake_reg), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, fake_reg);
+
+	clk = clk_divider_large_rate_init(test, fake_reg, PARENT_RATE_1GHZ,
+					  0, CLK_DIVIDER_EVEN_INTEGERS);
+
+	/* /5 is unavailable, so use /6 to stay below 200 MHz. */
+	KUNIT_EXPECT_EQ(test, clk_round_rate(clk, 200 * MEGA), 166666667);
+	KUNIT_ASSERT_EQ(test, clk_set_rate(clk, 200 * MEGA), 0);
+	KUNIT_EXPECT_EQ(test, clk_get_rate(clk), 166666667);
+}
+
 static struct kunit_case clk_divider_large_rate_test_cases[] = {
 	KUNIT_CASE(clk_divider_large_rate_round_up),
 	KUNIT_CASE(clk_divider_large_rate_round_closest),
@@ -319,6 +335,7 @@ static struct kunit_case clk_divider_large_rate_test_cases[] = {
 	KUNIT_CASE(clk_divider_large_rate_round_max_10ghz),
 	KUNIT_CASE(clk_divider_large_rate_round_max_closest),
 	KUNIT_CASE(clk_divider_large_rate_round_max_pow2),
+	KUNIT_CASE(clk_divider_even_round_and_set_rate),
 	{}
 };
 
