@@ -66,6 +66,7 @@
 #include <linux/u64_stats_sync.h>
 #include <net/netlink.h>
 #include <linux/if_vlan.h>
+#include <linux/sctp.h>
 #include <net/gso.h>
 #include <net/pkt_sched.h>
 #include <net/sch_priv.h>
@@ -1423,8 +1424,35 @@ static u32 cake_overhead(struct cake_sched_data *q, const struct sk_buff *skb)
 
 	WRITE_ONCE(q->avg_netoff, cake_ewma(q->avg_netoff, off << 16, 8));
 
-	if (segs == 1)
-		return cake_calc_overhead(q, len, off);
+	/* One packet. A GSO skb that holds only its headers can have
+	 * gso_segs 0, and qdisc_pkt_len() then leaves those headers out.
+	 */
+	if (segs <= 1)
+		return cake_calc_overhead(q, segs ? len : skb->len, off);
+
+	/* SCTP: each skb on the frag list is one packet, sent behind the
+	 * headers in the head. An skb whose head holds more than those
+	 * headers, or that has no frag list, cannot be split into those
+	 * packets and is charged as the one buffer it is.
+	 */
+	if (shinfo->gso_size == GSO_BY_FRAGS) {
+		const struct sk_buff *frag;
+		u32 hdr = skb->len, adjlen = 0;
+
+		if (skb->encapsulation)
+			hdr_len = skb_inner_transport_offset(skb);
+		else
+			hdr_len = skb_transport_offset(skb);
+		hdr_len += sizeof(struct sctphdr);
+		skb_walk_frags(skb, frag)
+			hdr -= frag->len;
+		if (!skb_has_frag_list(skb) || hdr != hdr_len)
+			return cake_calc_overhead(q, skb->len, off);
+
+		skb_walk_frags(skb, frag)
+			adjlen += cake_calc_overhead(q, hdr + frag->len, off);
+		return adjlen;
+	}
 
 	/* borrowed from qdisc_pkt_len_segs_init() */
 	if (!skb->encapsulation)
