@@ -5411,6 +5411,11 @@ static struct bpf_insn *bpf_insn_prepare_dump(const struct bpf_prog *prog,
 			continue;
 		}
 
+		if (BPF_CLASS(code) == BPF_STX && BPF_MODE(code) == BPF_PROBE_ATOMIC) {
+			insns[i].code = BPF_STX | BPF_SIZE(code) | BPF_ATOMIC;
+			continue;
+		}
+
 		if (code != (BPF_LD | BPF_IMM | BPF_DW))
 			continue;
 
