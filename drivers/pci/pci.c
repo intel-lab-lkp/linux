@@ -3567,7 +3567,6 @@ void pci_free_cap_save_buffers(struct pci_dev *dev)
  */
 void pci_configure_ari(struct pci_dev *dev)
 {
-	u32 cap;
 	struct pci_dev *bridge;
 
 	if (pcie_ari_disabled || !pci_is_pcie(dev) || dev->devfn)
@@ -3577,8 +3576,7 @@ void pci_configure_ari(struct pci_dev *dev)
 	if (!bridge)
 		return;
 
-	pcie_capability_read_dword(bridge, PCI_EXP_DEVCAP2, &cap);
-	if (!(cap & PCI_EXP_DEVCAP2_ARI))
+	if (!(bridge->devcap2 & PCI_EXP_DEVCAP2_ARI))
 		return;
 
 	if (pci_find_ext_capability(dev, PCI_EXT_CAP_ID_ARI)) {
@@ -3758,7 +3756,7 @@ void pci_acs_init(struct pci_dev *dev)
 int pci_enable_atomic_ops_to_root(struct pci_dev *dev, u32 cap_mask)
 {
 	struct pci_dev *root, *bridge;
-	u32 cap, ctl2;
+	u32 ctl2;
 
 	/*
 	 * Per PCIe r7.0, sec 7.5.3.16, the AtomicOp Requester Enable bit
@@ -3803,8 +3801,7 @@ int pci_enable_atomic_ops_to_root(struct pci_dev *dev, u32 cap_mask)
 		return -EINVAL;
 	}
 
-	pcie_capability_read_dword(root, PCI_EXP_DEVCAP2, &cap);
-	if ((cap & cap_mask) != cap_mask)
+	if ((root->devcap2 & cap_mask) != cap_mask)
 		return -EINVAL;
 
 	bridge = pci_upstream_bridge(dev);
@@ -3820,9 +3817,7 @@ int pci_enable_atomic_ops_to_root(struct pci_dev *dev, u32 cap_mask)
 
 		/* All switch ports need to route AtomicOps */
 		case PCI_EXP_TYPE_DOWNSTREAM:
-			pcie_capability_read_dword(bridge, PCI_EXP_DEVCAP2,
-						   &cap);
-			if (!(cap & PCI_EXP_DEVCAP2_ATOMIC_ROUTE))
+			if (!(bridge->devcap2 & PCI_EXP_DEVCAP2_ATOMIC_ROUTE))
 				return -EINVAL;
 			break;
 		}
