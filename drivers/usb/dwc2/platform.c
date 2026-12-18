@@ -684,6 +684,7 @@ static int __maybe_unused dwc2_suspend(struct device *dev)
 		is_device_mode = !(dwc2->gr_backup.gintsts & GINTSTS_CURMODE_HOST);
 	else
 		is_device_mode = dwc2_is_device_mode(dwc2);
+	dwc2->suspended_in_device_mode = is_device_mode;
 	if (is_device_mode)
 		dwc2_hsotg_suspend(dwc2);
 
@@ -736,7 +737,7 @@ static int __maybe_unused dwc2_suspend(struct device *dev)
 static int __maybe_unused dwc2_resume(struct device *dev)
 {
 	struct dwc2_hsotg *dwc2 = dev_get_drvdata(dev);
-	bool lost;
+	bool lost, role_changed;
 	int ret = 0;
 
 	if (!dwc2->ll_hw_enabled)
@@ -806,6 +807,8 @@ static int __maybe_unused dwc2_resume(struct device *dev)
 	 * controller must be reinitialized.
 	 */
 	lost = !(dwc2_readl(dwc2, GUSBCFG) & GUSBCFG_TOUTCAL_MASK);
+	role_changed = lost && dwc2->dr_mode == USB_DR_MODE_OTG &&
+		       dwc2->suspended_in_device_mode != dwc2_is_device_mode(dwc2);
 	if (lost) {
 		/* Drop stale low-power state before any sleeping recovery step. */
 		scoped_guard(spinlock_irqsave, &dwc2->lock)
@@ -813,6 +816,14 @@ static int __maybe_unused dwc2_resume(struct device *dev)
 
 		/* The PHY may have been suspended in host or device mode. */
 		dwc2_uphy_set_suspend(dwc2, false);
+
+		if (role_changed) {
+			/* Clean up the old role before initializing the new one. */
+			if (dwc2->suspended_in_device_mode)
+				dwc2_hsotg_role_lost(dwc2);
+			else
+				dwc2_hcd_role_lost(dwc2);
+		}
 
 		if (dwc2->dr_mode == USB_DR_MODE_PERIPHERAL)
 			ret = dwc2_phy_init(dwc2, true);
