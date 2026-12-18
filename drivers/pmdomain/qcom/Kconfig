@@ -39,6 +39,24 @@ config QCOM_CPR3_GFX
 	  in step with it, and lowers it further in closed loop when the
 	  controller clocks and interrupt are described.
 
+config QCOM_CPR3_CPU
+	tristate "Qualcomm Core Power Reduction v3 (CPU) driver"
+	depends on ARCH_QCOM || COMPILE_TEST
+	depends on HAS_IOMEM
+	depends on QCOM_SMEM
+	default MSM_GCC_8996
+	select MFD_SYSCON
+	select PM_GENERIC_DOMAINS
+	select PM_GENERIC_DOMAINS_OF
+	select PM_OPP
+	select QCOM_CPR_COMMON
+	help
+	  Say Y here to enable support for the CPR3 driver for the CPU power
+	  rail on MSM8996-family SoCs. It scales the rail shared by both CPU
+	  clusters and the CPU bus fabric in a software closed loop, starting
+	  from the fused open-loop voltages, and switches the array power mux
+	  and the memory accelerator around their threshold voltages.
+
 config QCOM_CPR4_GFX
 	tristate "Qualcomm Core Power Reduction v4 (GFX) driver"
 	depends on ARCH_QCOM || COMPILE_TEST
