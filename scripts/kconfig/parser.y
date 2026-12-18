@@ -504,14 +504,9 @@ static int transitional_check_sanity(const struct menu *menu)
 	if (!menu->sym || !(menu->sym->flags & SYMBOL_TRANS))
 		return 0;
 
-	/* Check for depends and visible conditions. */
-	if ((menu->dep && !expr_is_yes(menu->dep)) ||
-	    (menu->visibility && !expr_is_yes(menu->visibility))) {
-		fprintf(stderr, "%s:%d: error: %s",
-			menu->filename, menu->lineno,
-			"transitional symbols can only have help sections\n");
-		return -1;
-	}
+	if (menu->dep)
+		menu_warn(menu, "dependencies will not affect transitional '%s'",
+			  menu->sym->name);
 
 	/* Check for any property other than "help". */
 	for (prop = menu->sym->prop; prop; prop = prop->next) {
@@ -593,15 +588,30 @@ void conf_parse(const char *name)
 		menu_add_prompt(P_MENU, "Main menu", NULL);
 	}
 
+	menu_for_each_entry(menu) {
+		if (transitional_check_sanity(menu))
+			yynerrs++;
+	}
+
 	yynerrs += menu_finalize();
+
+	/*
+	 * The dependencies of transitional options have been necessary for
+	 * proper submenu rendering of subsequent entries. Now clear them,
+	 * because dependencies have no effect on transitional options.
+	 */
+	menu_for_each_entry(menu) {
+		if (!menu->sym || !(menu->sym->flags & SYMBOL_TRANS))
+			continue;
+
+		menu->dep = NULL;
+		menu->sym->dir_dep.expr = NULL;
+	}
 
 	menu_for_each_entry(menu) {
 		struct menu *child;
 
 		if (menu->sym && sym_check_deps(menu->sym))
-			yynerrs++;
-
-		if (transitional_check_sanity(menu))
 			yynerrs++;
 
 		if (menu->sym && sym_is_choice(menu->sym)) {

@@ -34,7 +34,7 @@ config BAD_DEPENDS
 	transitional
 	depends on OTHER_SYMBOL
 	help
-	  This transitional symbol illegally has a depends.
+	  Dependencies do nothing on transitional symbols.
 
 config BAD_RANGE
 	int

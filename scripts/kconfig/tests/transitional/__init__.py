@@ -9,11 +9,13 @@ This tests that:
 - NEW_* options with defaults from transitional symbols are not prompted
 - All Kconfig types work correctly: bool, tristate, string, hex, int
 - User-set NEW values take precedence over conflicting OLD transitional values
+- Dependencies are ignored
 """
 
 def test(conf):
     # Run olddefconfig to process the migration with the initial config
     assert conf.olddefconfig(dot_config='initial_config') == 0
+    assert not conf.stderr
 
     # Check that the configuration matches expected output
     assert conf.config_contains('expected_config')

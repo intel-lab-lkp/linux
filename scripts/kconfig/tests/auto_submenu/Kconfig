@@ -18,9 +18,17 @@ config A0_0
 	  Submenus are created recursively.
 	  This should be a submenu of A0.
 
+if A
+
+config OLD_A
+	bool
+	transitional
+	help
+	  OLD_A should not be rendered in the submenu of A, but later entry A1
+	  should be.
+
 config A1
 	bool "A1"
-	depends on A
 	default y
 	help
 	  This should line up with A0.
@@ -38,6 +46,8 @@ config A1_1
 	bool "A1_1"
 
 endchoice
+
+endif # A
 
 config B
 	bool "B"

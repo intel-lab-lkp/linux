@@ -265,6 +265,7 @@ applicable everywhere (see syntax).
   - Is processed normally during configuration (values are read and used)
   - Can be referenced in default expressions of other symbols
   - Is not written to new .config files
+  - Dependencies are possible for submenu rendering, but otherwise ignored
   - Cannot have any other properties (it is a pass-through option)
 
   Example migration from OLD_NAME to NEW_NAME::

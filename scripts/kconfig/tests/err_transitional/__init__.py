@@ -2,8 +2,9 @@
 """
 Test that transitional symbols with invalid properties are rejected.
 
-Transitional symbols can only have help sections. Any other properties
-(default, select, depends, etc.) should cause a parser error.
+Transitional symbols should only have help sections. 'depends on' should
+cause a warning. Any other properties (default, select, etc.) should cause
+a parser error.
 """
 
 def test(conf):
