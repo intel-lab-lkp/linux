@@ -8,6 +8,7 @@
 #define pr_fmt(fmt) "CRED: " fmt
 
 #include <linux/export.h>
+#include <linux/cookie.h>
 #include <linux/cred.h>
 #include <linux/slab.h>
 #include <linux/sched.h>
@@ -224,6 +225,15 @@ error:
 }
 EXPORT_SYMBOL(prepare_creds);
 
+DEFINE_COOKIE(process_cookie);
+
+/* For a new process, or a new program in one. */
+static void set_process_cookie(struct cred *new)
+{
+	guard(preempt)();
+	new->process_cookie = gen_cookie_next(&process_cookie);
+}
+
 /*
  * Prepare credentials for current to perform an execve()
  * - The caller must hold ->cred_guard_mutex
@@ -245,6 +255,8 @@ struct cred *prepare_exec_creds(void)
 	key_put(new->process_keyring);
 	new->process_keyring = NULL;
 #endif
+
+	set_process_cookie(new);
 
 	new->suid = new->fsuid = new->euid;
 	new->sgid = new->fsgid = new->egid;
@@ -315,6 +327,9 @@ int copy_creds(struct task_struct *p, u64 clone_flags)
 		new->process_keyring = NULL;
 	}
 #endif
+
+	if (!(clone_flags & CLONE_THREAD))
+		set_process_cookie(new);
 
 	p->cred = p->real_cred = get_cred(new);
 	inc_rlimit_ucounts(task_ucounts(p), UCOUNT_RLIMIT_NPROC, 1);
