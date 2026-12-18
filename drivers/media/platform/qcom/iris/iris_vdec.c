@@ -497,7 +497,7 @@ static bool iris_vdec_held_buffers_fit(struct iris_inst *inst)
 	return true;
 }
 
-static int iris_vdec_setup_pending_capture(struct iris_inst *inst)
+int iris_vdec_setup_pending_capture(struct iris_inst *inst)
 {
 	int ret;
 
