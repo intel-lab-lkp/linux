@@ -54,11 +54,13 @@ int backing_dev_start(struct dm_pcache *pcache)
 	struct pcache_backing_dev *backing_dev = &pcache->backing_dev;
 	int ret;
 
+	backing_dev->dev_size = bdev_nr_sectors(backing_dev->dm_dev->bdev);
+	if (!backing_dev->dev_size || pcache->ti->len > backing_dev->dev_size)
+		return -EINVAL;
+
 	ret = backing_dev_init(pcache);
 	if (ret)
 		return ret;
-
-	backing_dev->dev_size = bdev_nr_sectors(backing_dev->dm_dev->bdev);
 
 	return 0;
 }

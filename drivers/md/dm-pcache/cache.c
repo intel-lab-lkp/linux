@@ -311,12 +311,15 @@ err:
 static int cache_init_req_keys(struct pcache_cache *cache, u32 n_paral)
 {
 	struct dm_pcache *pcache = CACHE_TO_PCACHE(cache);
-	u32 n_subtrees;
+	u64 n_subtrees;
 	int ret;
 	u32 i, cpu;
 
 	/* Calculate number of cache trees based on the device size */
-	n_subtrees = DIV_ROUND_UP(cache->dev_size << SECTOR_SHIFT, PCACHE_CACHE_SUBTREE_SIZE);
+	n_subtrees = DIV_ROUND_UP_ULL(cache->dev_size,
+				      PCACHE_CACHE_SUBTREE_SIZE >> SECTOR_SHIFT);
+	if (!n_subtrees || n_subtrees > U32_MAX)
+		return -EINVAL;
 	ret = cache_tree_init(cache, &cache->req_key_tree, n_subtrees);
 	if (ret)
 		goto err;
