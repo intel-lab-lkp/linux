@@ -158,6 +158,12 @@ run_one()
 			tap_prefix >&4) 3>&1) |
 			(read xs; exit $xs)) 4>>"$logfile"
 		rc=$?
+		# A test that timed out may have been killed in the middle of
+		# printing a line. Terminate it, so that what is printed next
+		# doesn't end up on that line.
+		if [ "$rc" -eq "$timeout_rc" ]; then
+			echo "#" >> "$logfile"
+		fi
 		if [ -n "$per_test_timing" ]; then
 			elapsed=$(($(uptime_cs) - start))
 			ktap_print_msg "$(printf 'time: %d.%02ds' \
