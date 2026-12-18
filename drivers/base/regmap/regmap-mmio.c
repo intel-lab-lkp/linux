@@ -409,7 +409,6 @@ static struct regmap_mmio_context *regmap_mmio_gen_context(struct device *dev,
 					void __iomem *regs,
 					const struct regmap_config *config)
 {
-	struct regmap_mmio_context *ctx;
 	int min_stride;
 	int ret;
 
@@ -430,7 +429,7 @@ static struct regmap_mmio_context *regmap_mmio_gen_context(struct device *dev,
 	if (config->use_relaxed_mmio && config->io_port)
 		return ERR_PTR(-EINVAL);
 
-	ctx = kzalloc_obj(*ctx);
+	struct regmap_mmio_context *ctx __free(kfree) = kzalloc_obj(*ctx);
 	if (!ctx)
 		return ERR_PTR(-ENOMEM);
 
@@ -482,8 +481,7 @@ static struct regmap_mmio_context *regmap_mmio_gen_context(struct device *dev,
 			}
 			break;
 		default:
-			ret = -EINVAL;
-			goto err_free;
+			return ERR_PTR(-EINVAL);
 		}
 		break;
 	case REGMAP_ENDIAN_BIG:
@@ -520,36 +518,29 @@ static struct regmap_mmio_context *regmap_mmio_gen_context(struct device *dev,
 			}
 			break;
 		default:
-			ret = -EINVAL;
-			goto err_free;
+			return ERR_PTR(-EINVAL);
 		}
 		break;
 	default:
-		ret = -EINVAL;
-		goto err_free;
+		return ERR_PTR(-EINVAL);
 	}
 
 	if (clk_id == NULL)
-		return ctx;
+		return_ptr(ctx);
 
 	ctx->clk = clk_get(dev, clk_id);
 	if (IS_ERR(ctx->clk)) {
 		ret = PTR_ERR(ctx->clk);
-		goto err_free;
+		return ERR_PTR(ret);
 	}
 
 	ret = clk_prepare(ctx->clk);
 	if (ret < 0) {
 		clk_put(ctx->clk);
-		goto err_free;
+		return ERR_PTR(ret);
 	}
 
-	return ctx;
-
-err_free:
-	kfree(ctx);
-
-	return ERR_PTR(ret);
+	return_ptr(ctx);
 }
 
 struct regmap *__regmap_init_mmio_clk(struct device *dev, const char *clk_id,
