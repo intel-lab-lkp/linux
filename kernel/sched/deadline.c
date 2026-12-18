@@ -2331,6 +2331,16 @@ static enum hrtimer_restart inactive_task_timer(struct hrtimer *timer)
 	if (dl_server(dl_se))
 		goto no_task;
 
+	/*
+	 * Leave a deadline task alone once dl_non_contending is clear, even
+	 * if it is dying. Its last dequeue needs its parameters to remove
+	 * its bandwidth. While this handler waited for the rq lock, a wakeup
+	 * or a change of parameters cleared the flag, or the task came back
+	 * into the class, which it left with the flag clear.
+	 */
+	if (dl_task(p) && !dl_se->dl_non_contending)
+		goto unlock;
+
 	if (!dl_task(p) || READ_ONCE(p->__state) == TASK_DEAD) {
 		struct dl_bw *dl_b = dl_bw_of(task_cpu(p));
 
