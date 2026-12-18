@@ -358,6 +358,26 @@ static inline void splice_unlock(struct pipe_inode_info *pipe,
 }
 
 /*
+ * Confirm the buffer at the tail of @pipe without the pipe lock as that may
+ * wait. @pipe is locked when we are called and the buffer is claimed in the
+ * meantime.
+ */
+static noinline int splice_confirm_tail(struct pipe_inode_info *pipe,
+					struct splice_desc *sd)
+{
+	/* We use a copy as the ring may be resized in the meantime. */
+	struct pipe_buffer buf = *pipe_buf(pipe, pipe->tail);
+	int ret;
+
+	pipe_claim(pipe, 1);
+	splice_unlock(pipe, sd);
+	ret = pipe_buf_confirm(pipe, &buf);
+	pipe_lock(pipe);
+	pipe_unclaim(pipe);
+	return ret;
+}
+
+/*
  * Take @bytes out of the claimed buffers at the tail of @pipe, which is locked.
  * The last one keeps what @bytes doesn't take of it. Returns whether the
  * writers have to be told about the space that this made.
@@ -409,7 +429,7 @@ static bool __pipe_consume_claimed(struct pipe_inode_info *pipe, size_t bytes)
 static int splice_from_pipe_feed(struct pipe_inode_info *pipe, struct splice_desc *sd,
 			  splice_actor *actor)
 {
-	unsigned int head = pipe->head;
+	unsigned int head = sd->end;
 	unsigned int tail = pipe->tail;
 	int ret;
 
@@ -420,11 +440,15 @@ static int splice_from_pipe_feed(struct pipe_inode_info *pipe, struct splice_des
 		if (sd->len > sd->total_len)
 			sd->len = sd->total_len;
 
-		ret = pipe_buf_confirm(pipe, buf);
-		if (unlikely(ret)) {
-			if (ret == -ENODATA)
-				ret = 0;
-			return ret;
+		if (unlikely(pipe_buf_try_confirm(pipe, buf))) {
+			ret = splice_confirm_tail(pipe, sd);
+			if (ret) {
+				if (ret == -ENODATA)
+					ret = 0;
+				return ret;
+			}
+			/* The ring may be a different one now. */
+			buf = pipe_buf(pipe, tail);
 		}
 
 		ret = actor(pipe, buf, sd);
@@ -620,26 +644,29 @@ ssize_t splice_from_pipe(struct pipe_inode_info *pipe, struct file *out,
 
 /* The buffers at the tail of a pipe that a splice writes out in one go. */
 struct splice_batch {
-	unsigned int nr;	/* segments */
-	unsigned int tail;	/* behind the last buffer */
-	size_t len;		/* bytes in the segments */
+	unsigned int nr;		/* segments */
+	unsigned int tail;		/* behind the last buffer */
+	size_t len;			/* bytes in the segments */
+	bool confirm;			/* @first has to be confirmed */
+	struct pipe_buffer first;	/* a copy of the first buffer then */
 };
 
 /*
  * Note in @bvec what the buffers at the tail of @pipe hold, for a write of up
  * to @sd->total_len bytes that ends at @sd->end. We take up to @max segments
- * and skip zero-length buffers. Returns the error of a buffer that can't be
- * confirmed. @b has the buffers before that one in that case.
+ * and skip zero-length buffers. A buffer that has to wait to be confirmed can
+ * only be the first one. @b has a copy of it for splice_batch_unlock() in that
+ * case.
  */
-static __always_inline int
+static __always_inline void
 splice_batch_fill(struct pipe_inode_info *pipe, const struct splice_desc *sd,
 		  struct splice_batch *b, struct bio_vec *bvec,
 		  unsigned int max)
 {
 	unsigned int tail = pipe->tail, n;
 	size_t left = sd->total_len;
-	int ret = 0;
 
+	b->confirm = false;
 	for (n = 0; !pipe_empty(sd->end, tail) && left && n < max; tail++) {
 		struct pipe_buffer *buf = pipe_buf(pipe, tail);
 		size_t this_len = buf->len;
@@ -649,9 +676,16 @@ splice_batch_fill(struct pipe_inode_info *pipe, const struct splice_desc *sd,
 			continue;
 		this_len = min(this_len, left);
 
-		ret = pipe_buf_confirm(pipe, buf);
-		if (unlikely(ret))
-			break;
+		/*
+		 * A buffer that has to wait to be confirmed can only be the
+		 * first one.
+		 */
+		if (unlikely(pipe_buf_try_confirm(pipe, buf))) {
+			if (n)
+				break;
+			b->first = *buf;
+			b->confirm = true;
+		}
 
 		bvec_set_page(&bvec[n], buf->page, this_len, buf->offset);
 		left -= this_len;
@@ -660,7 +694,20 @@ splice_batch_fill(struct pipe_inode_info *pipe, const struct splice_desc *sd,
 	b->nr = n;
 	b->tail = tail;
 	b->len = sd->total_len - left;
-	return ret;
+}
+
+/*
+ * Claim the buffers of @b and drop the pipe lock for the write. We do the
+ * wakeup that is due for the splice. A first buffer that has to wait to be
+ * confirmed is confirmed here. Returns 0 if the batch can be written.
+ */
+static __always_inline int
+splice_batch_unlock(struct pipe_inode_info *pipe, struct splice_desc *sd,
+		    struct splice_batch *b)
+{
+	pipe_claim(pipe, b->tail - pipe->tail);
+	splice_unlock(pipe, sd);
+	return b->confirm ? pipe_buf_confirm(pipe, &b->first) : 0;
 }
 
 /**
@@ -702,7 +749,7 @@ iter_file_splice_write(struct pipe_inode_info *pipe, struct file *out,
 
 	splice_from_pipe_begin(&sd);
 	while (sd.total_len) {
-		struct splice_batch b;
+		struct splice_batch b __uninitialized;
 		struct kiocb kiocb;
 		struct iov_iter from;
 
@@ -721,13 +768,7 @@ iter_file_splice_write(struct pipe_inode_info *pipe, struct file *out,
 		}
 
 		/* build the vector */
-		ret = splice_batch_fill(pipe, &sd, &b, array, nbufs);
-		if (unlikely(ret)) {
-			if (ret == -ENODATA)
-				ret = 0;
-			goto done;
-		}
-
+		splice_batch_fill(pipe, &sd, &b, array, nbufs);
 		iov_iter_bvec(&from, ITER_SOURCE, array, b.nr, b.len);
 		init_sync_kiocb(&kiocb, out);
 		kiocb.ki_pos = sd.pos;
@@ -736,9 +777,11 @@ iter_file_splice_write(struct pipe_inode_info *pipe, struct file *out,
 		 * The write can take a long time so don't keep the pipe locked
 		 * for it.
 		 */
-		pipe_claim(pipe, b.tail - pipe->tail);
-		splice_unlock(pipe, &sd);
-		ret = out->f_op->write_iter(&kiocb, &from);
+		ret = splice_batch_unlock(pipe, &sd, &b);
+		if (likely(!ret))
+			ret = out->f_op->write_iter(&kiocb, &from);
+		else if (ret == -ENODATA)
+			ret = 0;
 		pipe_lock(pipe);
 
 		sd.pos = kiocb.ki_pos;
@@ -762,7 +805,6 @@ iter_file_splice_write(struct pipe_inode_info *pipe, struct file *out,
 			sd.need_wakeup = true;
 		pipe_unclaim(pipe);
 	}
-done:
 	kfree(array);
 	splice_from_pipe_end(pipe, &sd);
 
@@ -806,19 +848,13 @@ ssize_t splice_to_socket(struct pipe_inode_info *pipe, struct file *out,
 
 	splice_from_pipe_begin(&sd);
 	while (sd.total_len) {
-		struct splice_batch b;
+		struct splice_batch b __uninitialized;
 
 		ret = splice_from_pipe_next(pipe, &sd);
 		if (ret <= 0)
 			break;
 
-		/* What comes before a buffer that can't be confirmed is sent. */
-		ret = splice_batch_fill(pipe, &sd, &b, bvec, ARRAY_SIZE(bvec));
-		if (!b.nr) {
-			if (ret == -ENODATA)
-				ret = 0;
-			break;
-		}
+		splice_batch_fill(pipe, &sd, &b, bvec, ARRAY_SIZE(bvec));
 
 		msg.msg_flags = MSG_SPLICE_PAGES;
 		if (flags & SPLICE_F_MORE)
@@ -834,9 +870,11 @@ ssize_t splice_to_socket(struct pipe_inode_info *pipe, struct file *out,
 		 * The socket can take a long time so don't keep the pipe locked
 		 * for it.
 		 */
-		pipe_claim(pipe, b.tail - pipe->tail);
-		splice_unlock(pipe, &sd);
-		ret = sock_sendmsg(sock, &msg);
+		ret = splice_batch_unlock(pipe, &sd, &b);
+		if (likely(!ret))
+			ret = sock_sendmsg(sock, &msg);
+		else if (ret == -ENODATA)
+			ret = 0;
 		pipe_lock(pipe);
 
 		if (ret <= 0) {
