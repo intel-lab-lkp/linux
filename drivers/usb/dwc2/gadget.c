@@ -3466,6 +3466,8 @@ void dwc2_hsotg_core_init_disconnected(struct dwc2_hsotg *hsotg,
 		}
 	}
 
+	dwc2_phy_init(hsotg, true);
+
 	/*
 	 * we must now enable ep0 ready for host detection and then
 	 * set configuration.
@@ -3488,8 +3490,6 @@ void dwc2_hsotg_core_init_disconnected(struct dwc2_hsotg *hsotg,
 	if (hsotg->params.otg_caps.srp_support)
 		usbcfg |= GUSBCFG_SRPCAP;
 	dwc2_writel(hsotg, usbcfg, GUSBCFG);
-
-	dwc2_phy_init(hsotg, true);
 
 	if (!is_usb_reset) {
 		dwc2_set_bit(hsotg, DCTL, DCTL_SFTDISCON);
