@@ -539,6 +539,7 @@ void vgic_its_debug_destroy(struct kvm_device *dev);
 
 void __vgic_load(struct kvm_vcpu *vcpu, bool exiting_wfi);
 void __vgic_put(struct kvm_vcpu *vcpu, bool entering_wfi);
+void __vgic_reload(struct kvm *kvm);
 
 #define kvm_vgic_load(v)	__vgic_load(v, false);
 #define kvm_vgic_put(v)		__vgic_put(v, false);

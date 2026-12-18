@@ -1262,6 +1262,9 @@ static int check_vcpu_requests(struct kvm_vcpu *vcpu)
 		if (kvm_test_request(KVM_REQ_VM_DEAD, vcpu))
 			return -EIO;
 
+		/* The halt path consumes this when blocked. Clear it otherwise. */
+		kvm_check_request(KVM_REQ_UNBLOCK, vcpu);
+
 		if (kvm_check_request(KVM_REQ_SLEEP, vcpu))
 			kvm_vcpu_sleep(vcpu);
 
