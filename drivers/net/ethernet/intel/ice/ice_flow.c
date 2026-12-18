@@ -1521,6 +1521,26 @@ ice_flow_find_prof_id(struct ice_hw *hw, enum ice_block blk, u64 prof_id)
 }
 
 /**
+ * ice_dealloc_flow_entry - Deallocate flow entry memory
+ * @hw: pointer to the HW struct
+ * @entry: flow entry to be removed
+ *
+ * Frees @entry's own SW-side allocations and @entry itself. Does not
+ * touch the flow profile or scenario @entry was part of; callers are
+ * responsible for unlinking @entry from those first.
+ */
+static void
+ice_dealloc_flow_entry(struct ice_hw *hw, struct ice_flow_entry *entry)
+{
+	if (!entry)
+		return;
+
+	kfree(entry->entry);
+	kfree(entry->acts);
+	devm_kfree(ice_hw_to_dev(hw), entry);
+}
+
+/**
  * ice_flow_get_hw_prof - return the HW profile for a specific profile ID handle
  * @hw: pointer to the HW struct
  * @blk: classification stage
@@ -1754,10 +1774,7 @@ static int ice_flow_rem_entry_sync(struct ice_hw *hw, enum ice_block blk,
 	}
 
 	list_del(&entry->l_entry);
-
-	kfree(entry->entry);
-	kfree(entry->acts);
-	devm_kfree(ice_hw_to_dev(hw), entry);
+	ice_dealloc_flow_entry(hw, entry);
 
 	return 0;
 }
@@ -2759,9 +2776,7 @@ static int ice_flow_acl_add_scen_entry_sync(struct ice_hw *hw,
 		 * handle remains valid for deletion.
 		 */
 		exist->id = e->id;
-		kfree(e->entry);
-		kfree(e->acts);
-		devm_kfree(ice_hw_to_dev(hw), e);
+		ice_dealloc_flow_entry(hw, e);
 		*entry = exist;
 	}
 out:
@@ -2894,11 +2909,8 @@ int ice_flow_add_entry(struct ice_hw *hw, enum ice_block blk, u64 prof_id,
 out_unlock:
 	mutex_unlock(&hw->fl_profs_locks[blk]);
 
-	if (status && e) {
-		kfree(e->entry);
-		kfree(e->acts);
-		devm_kfree(ice_hw_to_dev(hw), e);
-	}
+	if (status && e)
+		ice_dealloc_flow_entry(hw, e);
 
 	return status;
 }
@@ -3012,9 +3024,7 @@ void ice_flow_free_prof_entries(struct ice_hw *hw, struct ice_flow_prof *prof)
 	mutex_lock(&prof->entries_lock);
 	list_for_each_entry_safe(e, t, &prof->entries, l_entry) {
 		list_del(&e->l_entry);
-		kfree(e->entry);
-		kfree(e->acts);
-		devm_kfree(ice_hw_to_dev(hw), e);
+		ice_dealloc_flow_entry(hw, e);
 	}
 	mutex_unlock(&prof->entries_lock);
 }
