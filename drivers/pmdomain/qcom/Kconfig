@@ -21,6 +21,22 @@ config QCOM_CPR
 	  To compile this driver as a module, choose M here: the module will
 	  be called qcom-cpr
 
+config QCOM_CPR3_GFX
+	tristate "Qualcomm Core Power Reduction v3 (GFX) driver"
+	depends on (ARCH_QCOM || COMPILE_TEST) && HAS_IOMEM
+	depends on QCOM_SMEM
+	default MSM_MMCC_8996
+	select MFD_SYSCON
+	select PM_GENERIC_DOMAINS
+	select PM_GENERIC_DOMAINS_OF
+	select PM_OPP
+	select QCOM_CPR_COMMON
+	help
+	  Say Y here to enable support for the CPR3 controller of the GPU
+	  rail on MSM8996 and MSM8996Pro. It sets the GFX supply voltage of
+	  each GPU performance level from the open-loop voltages fused into
+	  the part, keeping the memory accelerator setting in step with it.
+
 config QCOM_CPRH
 	tristate "Qualcomm Core Power Reduction Hardened (CPRh) support"
 	depends on (ARCH_QCOM || COMPILE_TEST) && HAS_IOMEM
