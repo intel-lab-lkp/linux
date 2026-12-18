@@ -2523,6 +2523,7 @@ int nfsd_nl_cache_flush_doit(struct sk_buff *skb, struct genl_info *info)
 {
 	struct net *net = genl_info_net(info);
 	struct nfsd_net *nn = net_generic(net, nfsd_net_id);
+	bool purge_file_cache = false;
 	u32 mask = ~0U;
 
 	if (info->attrs[NFSD_A_CACHE_FLUSH_MASK])
@@ -2532,13 +2533,17 @@ int nfsd_nl_cache_flush_doit(struct sk_buff *skb, struct genl_info *info)
 
 	if ((mask & NFSD_CACHE_TYPE_SVC_EXPORT) &&
 	    nn->svc_export_cache)
-		cache_purge(nn->svc_export_cache);
+		cache_flush_and_purge(nn->svc_export_cache);
 
 	if ((mask & NFSD_CACHE_TYPE_EXPKEY) &&
-	    nn->svc_expkey_cache)
-		cache_purge(nn->svc_expkey_cache);
+	    nn->svc_expkey_cache) {
+		cache_flush_and_purge(nn->svc_expkey_cache);
+		purge_file_cache = true;
+	}
 
 	mutex_unlock(&nn->nfsd_mutex);
+	if (purge_file_cache)
+		nfsd_file_cache_purge(net);
 
 	return 0;
 }
