@@ -683,6 +683,8 @@ static int vkms_config_show(struct seq_file *m, void *data)
 
 		vkms_config_for_each_connector(vkmsdev->config, connector_cfg) {
 			seq_puts(m, "connector:\n");
+			seq_printf(m, "\tenabled=%s\n",
+				   str_enabled_disabled(vkms_config_connector_is_enabled(connector_cfg)));
 			seq_printf(m, "\tstatus=%s\n",
 				   drm_get_connector_status_name(vkms_config_connector_get_status(connector_cfg)));
 			seq_printf(m, "\ttype=%s\n",
@@ -697,6 +699,8 @@ static int vkms_config_show(struct seq_file *m, void *data)
 				   edid ? (int)edid->edid_len : 0
 			);
 			vkms_config_edid_put(edid);
+			seq_printf(m, "\tdynamic=%s\n",
+				   str_true_false(vkms_config_connector_is_dynamic(connector_cfg)));
 		}
 	}
 
@@ -1056,6 +1060,8 @@ struct vkms_config_connector *vkms_config_create_connector(struct vkms_config *c
 	connector_cfg->config = config;
 	connector_cfg->status = connector_status_connected;
 	vkms_config_connector_set_type(connector_cfg, DRM_MODE_CONNECTOR_VIRTUAL);
+	vkms_config_connector_set_dynamic(connector_cfg, false);
+	vkms_config_connector_set_enabled(connector_cfg, true);
 	xa_init_flags(&connector_cfg->possible_encoders, XA_FLAGS_ALLOC);
 	/* refcnt starts at 1: this reference is owned by config->connectors */
 	kref_init(&connector_cfg->refcnt);
