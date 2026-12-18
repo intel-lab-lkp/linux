@@ -115,9 +115,12 @@ USB, and in APIs including this host side API, gadget APIs, usb character
 devices and debugfs interfaces. That file is itself included by
 ``include/linux/usb/ch9.h``, which also contains declarations of a few
 utility routines for manipulating these data types; the implementations
-are in ``drivers/usb/common/common.c``.
+are in ``drivers/usb/common/common.c`` and ``drivers/usb/common/of.c``.
 
 .. kernel-doc:: drivers/usb/common/common.c
+   :export:
+
+.. kernel-doc:: drivers/usb/common/of.c
    :export:
 
 In addition, some functions useful for creating debugging output are
