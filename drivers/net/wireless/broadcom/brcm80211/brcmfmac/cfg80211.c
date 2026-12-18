@@ -760,7 +760,8 @@ static int brcmf_cfg80211_request_ap_if(struct brcmf_if *ifp)
 					 &iface_create_ver);
 	if (err) {
 		brcmf_err("fail to get supported version, err=%d\n", err);
-		return -EOPNOTSUPP;
+		/* Old firmware: use the legacy bsscfg:ssid path below. */
+		iface_create_ver = 0;
 	}
 
 	switch (iface_create_ver) {
