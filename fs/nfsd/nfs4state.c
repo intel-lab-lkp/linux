@@ -2062,10 +2062,9 @@ static struct nfs4_stid *find_one_sb_stid(struct nfs4_client *clp,
 }
 
 /*
- * Release the export reference an admin-revoked stateid holds,
- * so the svc_export (and its vfsmount) is not pinned until the
- * client issues FREE_STATEID.  sc_export is no longer consulted
- * once SC_STATUS_ADMIN_REVOKED is set.
+ * Keep an admin-revoked stateid awaiting FREE_STATEID, or a closed NFSv4.0
+ * open stateid retained for CLOSE replay, from pinning the export's vfsmount.
+ * Hold cl_lock to read sc_export where this function can run concurrently.
  */
 static void drop_stid_export(struct nfs4_client *clp,
 			     struct nfs4_stid *stid)
@@ -6155,10 +6154,10 @@ move_to_close_lru(struct nfs4_ol_stateid *s, struct net *net)
 	 * We know that we hold one reference via nfsd4_close, and another
 	 * "persistent" reference for the client. If the refcount is higher
 	 * than 2, then there are still calls in progress that are using this
-	 * stateid. We can't put the sc_file reference until they are finished.
-	 * Wait for the refcount to drop to 2. Since it has been unhashed,
-	 * there should be no danger of the refcount going back up again at
-	 * this point.
+	 * stateid. We can't put the sc_file or sc_export references until they
+	 * are finished. Wait for the refcount to drop to 2. Since it has been
+	 * unhashed, there should be no danger of the refcount going back up
+	 * again at this point.
 	 * Some threads with a reference might be waiting for rp_locked,
 	 * so tell them to stop waiting.
 	 */
@@ -6170,6 +6169,7 @@ move_to_close_lru(struct nfs4_ol_stateid *s, struct net *net)
 		put_nfs4_file(s->st_stid.sc_file);
 		s->st_stid.sc_file = NULL;
 	}
+	drop_stid_export(s->st_stid.sc_client, &s->st_stid);
 
 	spin_lock(&nn->client_lock);
 	last = oo->oo_last_closed_stid;
