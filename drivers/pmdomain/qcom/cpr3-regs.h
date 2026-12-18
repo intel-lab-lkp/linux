@@ -25,6 +25,7 @@
 
 #define CPR3_REG_CPR_STATUS			0x8
 #define CPR3_CPR_STATUS_BUSY			BIT(0)
+#define CPR3_CPR_STATUS_PAGE_IS_AGE		BIT(1)
 
 /* Absent on controllers supporting HW closed loop, but for CPR4 APSS */
 #define CPR3_REG_CPR_TIMER_AUTO_CONT		0xc
@@ -34,7 +35,10 @@
 #define CPR3_CPR_STEP_QUOT_MAX			GENMASK(11, 6)
 
 #define CPR3_REG_GCNT(ro)			(0xa0 + 0x4 * (ro))
+#define CPR3_REG_SENSOR_BYPASS_WRITE(bank)	(0xe0 + 0x4 * (bank))
 #define CPR3_REG_PD_THROTTLE			0xe8
+#define CPR3_REG_SENSOR_MASK_WRITE(bank)	(0x120 + 0x4 * (bank))
+#define CPR3_REG_SENSOR_MASK_READ(bank)		(0x140 + 0x4 * (bank))
 #define CPR3_REG_SENSOR_OWNER(sensor)		(0x200 + 0x4 * (sensor))
 
 #define CPR3_REG_LAST_MEASUREMENT		0x7f8

@@ -12,6 +12,7 @@
 #include <linux/init.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
+#include <linux/iopoll.h>
 #include <linux/kernel.h>
 #include <linux/list.h>
 #include <linux/mfd/syscon.h>
@@ -25,6 +26,7 @@
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
 #include <linux/slab.h>
+#include <linux/sort.h>
 #include <linux/string.h>
 
 #include "cpr-common.h"
@@ -446,6 +448,7 @@ void cpr3_loop_init(struct cpr3_loop *loop, void __iomem *base,
 	/* GCNT == 0 means one reference clock cycle */
 	temp = (u64)desc->clock_rate * desc->sensor_time;
 	gcnt = DIV_ROUND_UP_ULL(temp, NSEC_PER_SEC) - 1;
+	loop->gcnt = gcnt;
 	for (i = 0; i < CPR3_RO_COUNT; i++)
 		if (ro_used & BIT(i))
 			cpr3_write(loop, CPR3_REG_GCNT(i), gcnt);
@@ -627,6 +630,194 @@ void cpr3_loop_ack(struct cpr3_loop *loop, bool up, bool stepped,
 	cpr3_loop_cont(loop, stepped);
 }
 EXPORT_SYMBOL_GPL(cpr3_loop_ack);
+
+#define CPR3_AGING_ITERATIONS		16
+#define CPR3_AGING_FILTER		3
+#define CPR3_AGING_TIMEOUT_US		5000
+
+static int cpr3_loop_wait_idle(struct cpr3_loop *loop)
+{
+	u32 sts;
+
+	return read_poll_timeout(readl, sts, !(sts & CPR3_CPR_STATUS_BUSY),
+				 100, CPR3_AGING_TIMEOUT_US, true,
+				 loop->base + CPR3_REG_CPR_STATUS);
+}
+
+static int cpr3_cmp_int(const void *a, const void *b)
+{
+	return *(const int *)a - *(const int *)b;
+}
+
+static unsigned int cpr3_loop_num_sensors(const struct cpr3_loop_desc *desc)
+{
+	unsigned int t, n = 0;
+
+	for (t = 0; t < desc->num_threads; t++)
+		n = max_t(unsigned int, n, desc->threads[t].sensor_last + 1);
+
+	return n;
+}
+
+static unsigned int cpr3_loop_sensor_owner(const struct cpr3_loop_desc *desc,
+					   unsigned int sensor)
+{
+	unsigned int t;
+
+	for (t = 0; t < desc->num_threads; t++)
+		if (sensor >= desc->threads[t].sensor_first &&
+		    sensor <= desc->threads[t].sensor_last)
+			return t;
+
+	return 0;
+}
+
+/**
+ * cpr3_loop_measure_aging() - measure the aging of the silicon
+ * @loop:      loop state, with the loop stopped
+ * @aging:     aging sensor parameters
+ * @quot_diff: measured quotient difference of the aging sensor ROs
+ *
+ * The aging sensor compares a stressed RO with a reference one. Each
+ * CONT_CMD NACK runs one measurement on thread 0 with only the aging sensor
+ * left, and the extremes of the results are dropped before averaging them,
+ * like the vendor driver does. The rail must be at the aging reference
+ * voltage. The loop is left stopped, with its configuration restored.
+ *
+ * Return: 0 on success, -EAGAIN if the sensor is masked, -EBUSY if too few
+ * measurements completed, or another negative error code
+ */
+int cpr3_loop_measure_aging(struct cpr3_loop *loop,
+			    const struct cpr3_aging_desc *aging, int *quot_diff)
+{
+	const struct cpr3_loop_desc *desc = loop->desc;
+	unsigned int bank = aging->sensor / 32, nbanks, i, count = 0;
+	unsigned int sensors = cpr3_loop_num_sensors(desc);
+	int results[CPR3_AGING_ITERATIONS];
+	u32 gcnt, gcnt_restore[2], val;
+	int sum = 0, ret;
+
+	if (cpr3_read(loop, CPR3_REG_SENSOR_MASK_READ(bank)) &
+	    BIT(aging->sensor % 32))
+		return -EAGAIN;
+
+	nbanks = DIV_ROUND_UP(sensors, 32);
+	gcnt = loop->gcnt * aging->gcnt_scale / 1000;
+	gcnt_restore[0] = cpr3_read(loop, CPR3_REG_GCNT(0));
+	gcnt_restore[1] = cpr3_read(loop, CPR3_REG_GCNT(1));
+
+	cpr3_write(loop, CPR3_REG_IRQ_EN,
+		   CPR3_IRQ_UP | CPR3_IRQ_DOWN | CPR3_IRQ_MID);
+	cpr3_write(loop, CPR3_REG_SENSOR_OWNER(aging->sensor), 0);
+	cpr3_write(loop, CPR3_REG_GCNT(0), gcnt);
+	cpr3_write(loop, CPR3_REG_GCNT(1), gcnt);
+	cpr3_write(loop, CPR3_REG_RO_MASK(0), 0);
+
+	for (i = 0; i < nbanks; i++) {
+		u32 mask = GENMASK(min(31U, sensors - 1 - i * 32), 0);
+
+		if (i == bank)
+			mask &= ~BIT(aging->sensor % 32);
+		cpr3_write(loop, CPR3_REG_SENSOR_MASK_WRITE(i), mask);
+		cpr3_write(loop, CPR3_REG_SENSOR_BYPASS_WRITE(i),
+			   i < CPR3_AGING_BANKS ? aging->bypass_mask[i] : 0);
+	}
+
+	if (desc->up_down_delay) {
+		cpr3_write(loop, CPR3_REG_CPR_TIMER_MID_CONT, 0);
+		cpr3_write(loop, CPR3_REG_CPR_TIMER_UP_DN_CONT, 0);
+	} else {
+		cpr3_write(loop, CPR3_REG_CPR_TIMER_AUTO_CONT, 0);
+	}
+
+	val = cpr3_read(loop, CPR3_REG_CPR_CTL);
+	val &= ~(CPR3_CPR_CTL_COUNT_MODE | CPR3_CPR_CTL_COUNT_REPEAT);
+	val |= FIELD_PREP(CPR3_CPR_CTL_COUNT_MODE,
+			  CPR3_CPR_CTL_COUNT_MODE_ALL_AT_ONCE_MIN);
+	cpr3_write(loop, CPR3_REG_CPR_CTL, val);
+	cpr3_loop_enable(loop, true);
+
+	ret = cpr3_loop_wait_idle(loop);
+	if (ret)
+		goto restore;
+
+	val = cpr3_read(loop, CPR3_REG_CPR_CTL);
+	val &= ~CPR3_CPR_CTL_COUNT_MODE;
+	val |= FIELD_PREP(CPR3_CPR_CTL_COUNT_MODE,
+			  CPR3_CPR_CTL_COUNT_MODE_ALL_AT_ONCE_AGE);
+	cpr3_write(loop, CPR3_REG_CPR_CTL, val);
+
+	for (i = 0; i < CPR3_AGING_ITERATIONS; i++) {
+		u32 res, qmin, qmax;
+
+		cpr3_write(loop, CPR3_REG_CONT_CMD, CPR3_CONT_CMD_NACK);
+		ret = cpr3_loop_wait_idle(loop);
+		if (ret)
+			goto restore;
+
+		if (!(cpr3_read(loop, CPR3_REG_CPR_STATUS) &
+		      CPR3_CPR_STATUS_PAGE_IS_AGE))
+			continue;
+
+		/* Scale the quotients to the gate count of the fused value */
+		res = cpr3_read(loop, CPR3_REG_RESULT1(0));
+		qmin = FIELD_GET(CPR3_RESULT1_QUOT_MIN, res) *
+		       (loop->gcnt + 1) / (gcnt + 1);
+		qmax = FIELD_GET(CPR3_RESULT1_QUOT_MAX, res) *
+		       (loop->gcnt + 1) / (gcnt + 1);
+
+		if (FIELD_GET(CPR3_RESULT1_RO_MAX, res) == 1)
+			results[count++] = qmax - qmin;
+		else
+			results[count++] = qmin - qmax;
+	}
+
+	if (count <= 2 * CPR3_AGING_FILTER) {
+		ret = -EBUSY;
+		goto restore;
+	}
+
+	sort(results, count, sizeof(*results), cpr3_cmp_int, NULL);
+	for (i = CPR3_AGING_FILTER; i < count - CPR3_AGING_FILTER; i++)
+		sum += results[i];
+	*quot_diff = sum / (int)(count - 2 * CPR3_AGING_FILTER);
+
+restore:
+	cpr3_loop_enable(loop, false);
+	cpr3_write(loop, CPR3_REG_IRQ_EN, loop->irq_en);
+	cpr3_write(loop, CPR3_REG_RO_MASK(0), loop->ro_mask[0]);
+	cpr3_write(loop, CPR3_REG_GCNT(0), gcnt_restore[0]);
+	cpr3_write(loop, CPR3_REG_GCNT(1), gcnt_restore[1]);
+
+	val = div_u64((u64)desc->clock_rate * desc->loop_time, NSEC_PER_SEC);
+	if (desc->up_down_delay) {
+		cpr3_write(loop, CPR3_REG_CPR_TIMER_MID_CONT, val);
+		cpr3_write(loop, CPR3_REG_CPR_TIMER_UP_DN_CONT,
+			   div_u64((u64)desc->clock_rate * desc->up_down_delay,
+				   NSEC_PER_SEC));
+	} else {
+		cpr3_write(loop, CPR3_REG_CPR_TIMER_AUTO_CONT, val);
+	}
+
+	for (i = 0; i < nbanks; i++) {
+		cpr3_write(loop, CPR3_REG_SENSOR_MASK_WRITE(i), 0);
+		cpr3_write(loop, CPR3_REG_SENSOR_BYPASS_WRITE(i), 0);
+	}
+
+	val = cpr3_read(loop, CPR3_REG_CPR_CTL);
+	val &= ~(CPR3_CPR_CTL_COUNT_MODE | CPR3_CPR_CTL_COUNT_REPEAT);
+	val |= FIELD_PREP(CPR3_CPR_CTL_COUNT_MODE, desc->count_mode) |
+	       FIELD_PREP(CPR3_CPR_CTL_COUNT_REPEAT, desc->count_repeat);
+	cpr3_write(loop, CPR3_REG_CPR_CTL, val);
+
+	cpr3_write(loop, CPR3_REG_SENSOR_OWNER(aging->sensor),
+		   cpr3_loop_sensor_owner(desc, aging->sensor));
+	cpr3_write(loop, CPR3_REG_IRQ_CLEAR,
+		   CPR3_IRQ_UP | CPR3_IRQ_DOWN | CPR3_IRQ_MID);
+
+	return ret;
+}
+EXPORT_SYMBOL_GPL(cpr3_loop_measure_aging);
 
 MODULE_DESCRIPTION("Core Power Reduction (CPR) common");
 MODULE_LICENSE("GPL");

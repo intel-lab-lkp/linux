@@ -206,10 +206,12 @@ struct cpr3_loop_desc {
  * @irq_en:  armed step requests
  * @ro_mask: per thread programmed RO mask
  * @quot:    per thread programmed target quotients
+ * @gcnt:    gate count of the measurements
  */
 struct cpr3_loop {
 	void __iomem *base;
 	const struct cpr3_loop_desc *desc;
+	u32 gcnt;
 	bool on;
 	u32 irq_en;
 	u32 ro_mask[CPR3_LOOP_MAX_THREADS];
@@ -231,3 +233,20 @@ void cpr3_loop_arm(struct cpr3_loop *loop, bool can_up, bool can_down);
 enum cpr3_loop_request cpr3_loop_request(struct cpr3_loop *loop);
 void cpr3_loop_ack(struct cpr3_loop *loop, bool up, bool stepped,
 		   bool can_up, bool can_down);
+
+#define CPR3_AGING_BANKS	2
+
+/**
+ * struct cpr3_aging_desc - CPR3 aging sensor parameters
+ * @sensor:      the aging sensor
+ * @bypass_mask: per bank sensors to bypass while measuring
+ * @gcnt_scale:  per mille scaling of the gate count while measuring
+ */
+struct cpr3_aging_desc {
+	unsigned int sensor;
+	u32 bypass_mask[CPR3_AGING_BANKS];
+	unsigned int gcnt_scale;
+};
+
+int cpr3_loop_measure_aging(struct cpr3_loop *loop,
+			    const struct cpr3_aging_desc *aging, int *quot_diff);
