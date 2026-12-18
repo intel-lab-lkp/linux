@@ -227,14 +227,20 @@ static void anon_pipe_prefill_and_lock(struct pipe_inode_info *pipe, size_t len)
 /*
  * Called with pipe->mutex held. Trim the pool down to PIPE_PREALLOC_KEEP under
  * the lock, drop it, then free the excess outside the critical section.
+ *
+ * We don't trim the pool while a task sleeps for space. A writer that sleeps
+ * for space is woken up next and takes the pages that a read has put into the
+ * pool. The pool is trimmed once no task sleeps for space anymore.
  */
 static void anon_pipe_trim_and_unlock(struct pipe_inode_info *pipe)
 {
 	struct page *excess[PIPE_PREALLOC_MAX] __uninitialized;
 	unsigned int nexcess = 0;
 
-	while (pipe->prealloc.count > PIPE_PREALLOC_KEEP)
-		excess[nexcess++] = anon_pipe_prealloc_pop(&pipe->prealloc);
+	if (likely(!pipe->space_waiters)) {
+		while (pipe->prealloc.count > PIPE_PREALLOC_KEEP)
+			excess[nexcess++] = anon_pipe_prealloc_pop(&pipe->prealloc);
+	}
 	__pipe_unlock(pipe);
 
 	while (nexcess)
@@ -773,7 +779,7 @@ anon_pipe_write(struct kiocb *iocb, struct iov_iter *from)
 			wake_up_interruptible_sync_poll(&pipe->rd_wait, EPOLLIN | EPOLLRDNORM);
 		kill_fasync(&pipe->fasync_readers, SIGIO, POLL_IN);
 		wait_event_interruptible_exclusive(pipe->wr_wait, pipe_writable(pipe));
-		/* The read that made space has trimmed the pool. */
+		/* Top up what the reads that made space left in the pool. */
 		anon_pipe_prefill_and_lock(pipe, iov_iter_count(from));
 		pipe->space_waiters--;
 		was_empty = pipe_is_empty(pipe);

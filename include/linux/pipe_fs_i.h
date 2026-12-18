@@ -66,7 +66,8 @@ union pipe_index {
  *
  * Each pipe keeps a small bounded pool of preallocated pages to reduce
  * allocation overhead during writes. The pool is bounded at PIPE_PREALLOC_MAX
- * and trimmed down to PIPE_PREALLOC_KEEP after a write completes.
+ * and trimmed down to PIPE_PREALLOC_KEEP when a read or a write completes
+ * unless a task sleeps for space.
  */
 struct anon_pipe_prealloc {
 	/* Before @pages so it doesn't share a cacheline with pipe->bufs. */
