@@ -1419,6 +1419,28 @@ nfs4_put_stid(struct nfs4_stid *s)
 		put_nfs4_file(fp);
 }
 
+/**
+ * nfs4_stid_get_export - take a reference on a stateid's export
+ * @stid: stateid on which the caller holds a reference
+ *
+ * Context: Takes and releases the client's cl_lock. Does not sleep.
+ *
+ * Return: the svc_export, which the caller releases with exp_put(), or
+ * NULL if @stid does not have one
+ */
+struct svc_export *nfs4_stid_get_export(struct nfs4_stid *stid)
+{
+	struct nfs4_client *clp = stid->sc_client;
+	struct svc_export *exp;
+
+	spin_lock(&clp->cl_lock);
+	exp = stid->sc_export;
+	if (exp)
+		exp_get(exp);
+	spin_unlock(&clp->cl_lock);
+	return exp;
+}
+
 void
 nfs4_inc_and_copy_stateid(stateid_t *dst, struct nfs4_stid *stid)
 {
@@ -7232,8 +7254,7 @@ nfs4_set_delegation(struct nfsd4_open *open,
 	 */
 	nfs4_delegation_record_grant_slot(dp, cstate);
 
-	if (stp->st_stid.sc_export)
-		dp->dl_stid.sc_export = exp_get(stp->st_stid.sc_export);
+	dp->dl_stid.sc_export = nfs4_stid_get_export(&stp->st_stid);
 
 	fl = nfs4_alloc_init_lease(dp, 0);
 	if (!fl)
