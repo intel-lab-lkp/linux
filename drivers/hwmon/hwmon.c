@@ -62,6 +62,11 @@ struct hwmon_device_attribute {
 	container_of_const(d, struct hwmon_device_attribute, dev_attr)
 #define to_dev_attr(a) container_of_const(a, struct device_attribute, attr)
 
+/* for in-kernel usage */
+struct hwmon_device_attribute_ext {
+	struct hwmon_device *hwdev;
+	const struct hwmon_device_attribute *hattr;
+};
 /*
  * Thermal zone information
  */
@@ -837,6 +842,136 @@ void hwmon_unlock(struct device *dev)
 }
 EXPORT_SYMBOL_GPL(hwmon_unlock);
 
+struct hwmon_device_attribute_ext *hwmon_get_attribute(struct device *dev, int index,
+						       enum hwmon_sensor_types type,
+						       u32 attr)
+{
+	struct fwnode_reference_args hwmonspec;
+	struct fwnode_handle *fwnode;
+	struct device *hdev;
+	struct hwmon_device *hwmon_dev;
+	const struct attribute *const *attrs;
+	int err;
+
+	if (is_string_attr(type, attr))
+		return ERR_PTR(-EINVAL);
+
+	/* we do not mess with 64bit for now */
+	if (type == hwmon_energy64)
+		return ERR_PTR(-EINVAL);
+
+	if (!dev)
+		return ERR_PTR(-ENOENT);
+
+	fwnode = dev_fwnode(dev);
+	if (!fwnode)
+		return ERR_PTR(-ENOENT);
+
+	err = fwnode_property_get_reference_args(fwnode, "hwmon-sensors",
+						 "#hwmon-sensor-cells", 0,
+						 index, &hwmonspec);
+	if (err)
+		return ERR_PTR(err);
+
+	hdev = class_find_device_by_fwnode(&hwmon_class, hwmonspec.fwnode);
+	if (!hdev) {
+		fwnode_handle_put(hwmonspec.fwnode);
+		return ERR_PTR(-EPROBE_DEFER);
+	}
+
+	hwmon_dev = to_hwmon_device(hdev);
+	if (!hwmon_dev->chip) {
+		err = -EINVAL;
+		goto err_put;
+	}
+
+	index = 0;
+
+	if (hwmonspec.nargs)
+		index = hwmonspec.args[0];
+
+	for (attrs = hwmon_dev->group.attrs_const; *attrs; attrs++) {
+		const struct device_attribute *dattr = to_dev_attr(*attrs);
+		const struct hwmon_device_attribute *hattr = to_hwmon_attr(dattr);
+		struct hwmon_device_attribute_ext *ext;
+
+		if (hattr->type != type)
+			continue;
+
+		if (hattr->index != index)
+			continue;
+
+		if (hattr->attr != attr)
+			continue;
+
+		if (!hattr->ops)
+			continue;
+
+		if (!hattr->ops->read)
+			continue;
+
+		ext = kzalloc_obj(*ext);
+		if (!ext) {
+			err = -ENOMEM;
+			goto err_put;
+		}
+
+		ext->hwdev = hwmon_dev;
+		ext->hattr = hattr;
+		return ext;
+	}
+
+	err = -ENOENT;
+err_put:
+	put_device(hdev);
+	return ERR_PTR(err);
+}
+EXPORT_SYMBOL_NS_GPL(hwmon_get_attribute, "HMWON_CONSUMER");
+
+void hwmon_release_attribute(struct hwmon_device_attribute_ext *ext)
+{
+	put_device(&ext->hwdev->dev);
+	kfree(ext);
+}
+EXPORT_SYMBOL_NS_GPL(hwmon_release_attribute, "HWMON_CONSUMER");
+
+static void devm_hwmon_release_attribute(void *ext)
+{
+	hwmon_release_attribute(ext);
+}
+
+struct hwmon_device_attribute_ext *devm_hwmon_get_attribute(struct device *dev,
+							    int index, enum hwmon_sensor_types type,
+							    u32 attr)
+{
+	struct hwmon_device_attribute_ext *ext = hwmon_get_attribute(dev, index, type, attr);
+	int err;
+
+	if (IS_ERR(ext))
+		return ext;
+
+	err = devm_add_action_or_reset(dev, devm_hwmon_release_attribute, ext);
+	if (err)
+		return ERR_PTR(err);
+
+	return ext;
+}
+EXPORT_SYMBOL_NS_GPL(devm_hwmon_get_attribute, "HWMON_CONSUMER");
+
+int hwmon_read_attribute(struct hwmon_device_attribute_ext *ext, long *val)
+{
+	struct hwmon_device *hwdev = ext->hwdev;
+	const struct hwmon_device_attribute *hattr = ext->hattr;
+
+	guard(mutex)(&hwdev->lock);
+	if (!hwdev->chip)
+		return -ENODEV;
+
+	return hwdev->chip->ops->read(&ext->hwdev->dev, hattr->type,
+				      hattr->attr, hattr->index, val);
+}
+EXPORT_SYMBOL_NS_GPL(hwmon_read_attribute, "HWMON_CONSUMER");
+
 static int hwmon_num_channel_attrs(const struct hwmon_channel_info *info)
 {
 	int i, n;
@@ -1147,6 +1282,7 @@ EXPORT_SYMBOL_GPL(hwmon_device_register);
 void hwmon_device_unregister(struct device *dev)
 {
 	int id;
+	struct hwmon_device *hwdev = to_hwmon_device(dev);
 
 	if (likely(sscanf(dev_name(dev), HWMON_ID_FORMAT, &id) == 1)) {
 		device_unregister(dev);
@@ -1154,6 +1290,14 @@ void hwmon_device_unregister(struct device *dev)
 	} else
 		dev_dbg(dev->parent,
 			"hwmon_device_unregister() failed: bad class ID!\n");
+
+	/*
+	 * Avoid any device attribute read via hwmon-sensors fwnode
+	 * after removal of parent device. Thermal sensor can be expected
+	 * to be teared down here, so no trouble there.
+	 */
+	guard(mutex)(&hwdev->lock);
+	hwdev->chip = NULL;
 }
 EXPORT_SYMBOL_GPL(hwmon_device_unregister);
 

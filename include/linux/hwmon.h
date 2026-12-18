@@ -17,6 +17,7 @@
 
 struct device;
 struct attribute_group;
+struct hwmon_device_attribute_ext;
 
 enum hwmon_sensor_types {
 	hwmon_chip,
@@ -506,6 +507,33 @@ int hwmon_notify_event(struct device *dev, enum hwmon_sensor_types type,
 
 char *hwmon_sanitize_name(const char *name);
 char *devm_hwmon_sanitize_name(struct device *dev, const char *name);
+
+/**
+ * hwmon_get_attribute() - get an attribute for in kernel usage
+ * @dev: Pointer to consumer device
+ * @index: index in hwmon-sensors fwnode array
+ * @type: sensor type requested
+ * @attr: attribute to be read out, no string or u64 attributes supported
+ *
+ * Returns a handle to the requested attribute or error
+ */
+struct hwmon_device_attribute_ext *
+hwmon_get_attribute(struct device *dev, int index,
+		    enum hwmon_sensor_types type,
+		    u32 attr);
+
+/**
+ * devm_hwmon_get_attribute() - Resource managed version of
+ *				hwmon_get_attribute()
+ */
+struct hwmon_device_attribute_ext *
+devm_hwmon_get_attribute(struct device *dev, int index,
+			 enum hwmon_sensor_types type,
+			 u32 attr);
+
+void hwmon_release_attribute(struct hwmon_device_attribute_ext *ext);
+
+int hwmon_read_attribute(struct hwmon_device_attribute_ext *ext, long *val);
 
 void hwmon_lock(struct device *dev);
 void hwmon_unlock(struct device *dev);
