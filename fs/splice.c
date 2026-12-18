@@ -1886,10 +1886,10 @@ static int ipipe_prep(struct pipe_inode_info *pipe, unsigned int flags)
 }
 
 /*
- * Wait for data in @ipipe and for space in @opipe if we can and lock both
- * pipes. If we found space with the lock of @opipe held we count as sleeping
- * for it until both pipes are locked. Returns 0 with both pipes locked or an
- * appropriate error with neither.
+ * Wait for data in @ipipe and for space in @opipe if we can, lock both pipes
+ * and wait for a claim on @ipipe to go away. If we found space with the lock of
+ * @opipe held we count as sleeping for it until both pipes are locked. Returns
+ * 0 with both pipes locked or an appropriate error with neither.
  */
 static int splice_lock_pipes(struct pipe_inode_info *ipipe,
 			     struct pipe_inode_info *opipe, unsigned int flags)
@@ -1927,7 +1927,9 @@ static int splice_lock_pipes(struct pipe_inode_info *ipipe,
 	pipe_double_lock(ipipe, opipe);
 	if (counted)
 		opipe->space_waiters--;
-	return 0;
+	if (flags & SPLICE_F_NONBLOCK)
+		return 0;
+	return pipe_double_wait_unclaimed(ipipe, opipe);
 }
 
 /*
@@ -1984,9 +1986,9 @@ retry:
 
 		/*
 		 * Cannot make any progress, because either the input
-		 * pipe is empty or the output pipe is full.
+		 * pipe is empty or claimed or the output pipe is full.
 		 */
-		if (pipe_empty(i_head, i_tail) ||
+		if (pipe_empty(i_head, i_tail) || pipe_claimed(ipipe) ||
 		    pipe_full(o_head, o_tail, opipe->max_usage)) {
 			/* Already processed some buffers or can't wait, break */
 			if (ret || (flags & SPLICE_F_NONBLOCK)) {
@@ -2093,10 +2095,10 @@ retry:
 			break;
 
 		/*
-		 * If we have iterated all input buffers or run out of
-		 * output room, break.
+		 * If we have iterated all input buffers, they are claimed or
+		 * we have run out of output room, break.
 		 */
-		if (pipe_empty(i_head, i_tail) ||
+		if (pipe_empty(i_head, i_tail) || pipe_claimed(ipipe) ||
 		    pipe_full(o_head, o_tail, opipe->max_usage)) {
 			if (ret || (flags & SPLICE_F_NONBLOCK)) {
 				ret = splice_pipe_stop(opipe, o_head, o_tail, ret);

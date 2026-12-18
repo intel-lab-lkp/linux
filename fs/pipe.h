@@ -22,6 +22,13 @@ unsigned int pipe_reserve(struct pipe_inode_info *pipe, unsigned int nr);
 void pipe_unreserve(struct pipe_inode_info *pipe, unsigned int nr);
 void pipe_end_reserve(struct pipe_inode_info *pipe);
 void pipe_set_nospace(struct pipe_inode_info *pipe);
+bool __pipe_claimed(struct pipe_inode_info *pipe);
+
+/* Is the tail of @pipe claimed? If so, leave a mark for pipe_unclaim(). */
+static inline bool pipe_claimed(struct pipe_inode_info *pipe)
+{
+	return unlikely(READ_ONCE(pipe->claimed)) && __pipe_claimed(pipe);
+}
 
 /*
  * Does @pipe have data that can be taken out? Without the pipe lock that's only
@@ -29,8 +36,13 @@ void pipe_set_nospace(struct pipe_inode_info *pipe);
  */
 static inline bool pipe_has_data(struct pipe_inode_info *pipe)
 {
-	return !pipe_is_empty_lockless(pipe);
+	return !pipe_is_empty_lockless(pipe) && !pipe_claimed(pipe);
 }
+
+void pipe_claim(struct pipe_inode_info *pipe, unsigned int nr);
+void pipe_unclaim(struct pipe_inode_info *pipe);
+int __must_check pipe_double_wait_unclaimed(struct pipe_inode_info *ipipe,
+					    struct pipe_inode_info *opipe);
 
 /* The maximum number of slots that a reservation takes. */
 #define PIPE_HOLD_BUFS		256
