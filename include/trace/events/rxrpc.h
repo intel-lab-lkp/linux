@@ -1761,6 +1761,7 @@ TRACE_EVENT(rxrpc_timer_expired,
 		      __entry->call)
 	    );
 
+#ifdef CONFIG_AF_RXRPC_INJECT_LOSS
 TRACE_EVENT(rxrpc_rx_lose,
 	    TP_PROTO(struct rxrpc_skb_priv *sp),
 
@@ -1782,6 +1783,13 @@ TRACE_EVENT(rxrpc_rx_lose,
 		      __entry->hdr.type <= 15 ?
 		      __print_symbolic(__entry->hdr.type, rxrpc_pkts) : "?UNK")
 	    );
+#else
+/*
+ * Due to the use of IS_ENABLED() this is still visible when
+ * the config is disabled.
+ */
+#define trace_rxrpc_rx_lose(sp) do { } while (0)
+#endif /* CONFIG_AF_RXRPC_INJECT_LOSS */
 
 TRACE_EVENT(rxrpc_propose_ack,
 	    TP_PROTO(struct rxrpc_call *call, enum rxrpc_propose_ack_trace why,
@@ -2812,6 +2820,7 @@ TRACE_EVENT(rxrpc_rack_timer,
 		      ktime_to_us(__entry->delay))
 	    );
 
+#ifdef CONFIG_RXGK
 TRACE_EVENT(rxrpc_rxgk_rekey,
 	    TP_PROTO(struct rxrpc_connection *conn,
 		     unsigned int current_key, unsigned int requested_key),
@@ -2835,6 +2844,7 @@ TRACE_EVENT(rxrpc_rxgk_rekey,
 		      __entry->current_key,
 		      __entry->requested_key)
 	    );
+#endif /* CONFIG_RXGK */
 
 #undef EM
 #undef E_
