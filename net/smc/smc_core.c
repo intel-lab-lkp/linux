@@ -1276,6 +1276,7 @@ static void smc_buf_unuse(struct smc_connection *conn,
 /* remove a finished connection from its link group */
 void smc_conn_free(struct smc_connection *conn)
 {
+	struct smc_sock *smc = container_of(conn, struct smc_sock, conn);
 	struct smc_link_group *lgr = conn->lgr;
 
 	if (!lgr || conn->freed)
@@ -1284,7 +1285,14 @@ void smc_conn_free(struct smc_connection *conn)
 		 */
 		return;
 
+	/*
+	 * smc_cdc_msg_recv() processes a CDC message under this lock. A message
+	 * that came first is done now and any later one is ignored so nothing
+	 * looks at the buffers when they are given back below.
+	 */
+	spin_lock_bh(&smc->sk.sk_lock.slock);
 	conn->freed = 1;
+	spin_unlock_bh(&smc->sk.sk_lock.slock);
 	if (!smc_conn_lgr_valid(conn))
 		/* Connection has already unregistered from
 		 * link group.

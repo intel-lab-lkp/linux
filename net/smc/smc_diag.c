@@ -112,9 +112,6 @@ static int __smc_diag_dump(struct sock *sk, struct sk_buff *skb,
 		struct smc_connection *conn = &smc->conn;
 		struct smc_diag_conninfo cinfo = {
 			.token = conn->alert_token_local,
-			.sndbuf_size = conn->sndbuf_desc ?
-				conn->sndbuf_desc->len : 0,
-			.rmbe_size = conn->rmb_desc ? conn->rmb_desc->len : 0,
 			.peer_rmbe_size = conn->peer_rmbe_size,
 
 			.rx_prod.wrap = conn->local_rx_ctrl.prod.wrap,
@@ -142,6 +139,16 @@ static int __smc_diag_dump(struct sock *sk, struct sk_buff *skb,
 			.tx_fin.wrap = conn->tx_curs_fin.wrap,
 			.tx_fin.count = conn->tx_curs_fin.count,
 		};
+
+		/* smc_conn_free() gives the buffers back or frees them */
+		spin_lock_bh(&sk->sk_lock.slock);
+		if (!conn->freed) {
+			if (conn->sndbuf_desc)
+				cinfo.sndbuf_size = conn->sndbuf_desc->len;
+			if (conn->rmb_desc)
+				cinfo.rmbe_size = conn->rmb_desc->len;
+		}
+		spin_unlock_bh(&sk->sk_lock.slock);
 
 		if (nla_put(skb, SMC_DIAG_CONNINFO, sizeof(cinfo), &cinfo) < 0)
 			goto errout;
@@ -181,7 +188,10 @@ static int __smc_diag_dump(struct sock *sk, struct sk_buff *skb,
 		copy_to_smcdgid(&smcd_gid, &smcd->dibs->gid);
 		dinfo.my_gid = smcd_gid.gid;
 		dinfo.my_gid_ext = smcd_gid.gid_ext;
-		dinfo.token = conn->rmb_desc->token;
+		spin_lock_bh(&sk->sk_lock.slock);
+		if (!conn->freed)
+			dinfo.token = conn->rmb_desc->token;
+		spin_unlock_bh(&sk->sk_lock.slock);
 		dinfo.peer_token = conn->peer_token;
 
 		if (nla_put(skb, SMC_DIAG_DMBINFO, sizeof(dinfo), &dinfo) < 0)
