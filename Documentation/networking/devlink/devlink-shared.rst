@@ -45,6 +45,7 @@ The following functions are provided for managing shared devlink instances:
 * ``devlink_shd_get()``: Get or create a shared devlink instance identified by a string ID
 * ``devlink_shd_put()``: Release a reference on a shared devlink instance
 * ``devlink_shd_get_priv()``: Get private data from shared devlink instance
+* ``devlink_shd()``: Get the shared devlink instance a devlink instance belongs to
 
 Initialization Flow
 -------------------
