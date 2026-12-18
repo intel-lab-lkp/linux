@@ -27,6 +27,7 @@ ALL_TESTS="
 	test_d_sharing
 	test_q_no_sharing
 	test_q_sharing
+	test_q_sharing_existing_vlan
 	test_addr_set
 "
 
@@ -364,6 +365,27 @@ test_q_no_sharing()
 test_q_sharing()
 {
 	do_test_sharing 1
+}
+
+test_q_sharing_existing_vlan()
+{
+	in_defer_scope check_fdb_local_vlan_0_support || return
+
+	RET=0
+
+	adf_ip_link_add br address "$bMAC" type bridge vlan_filtering 1 \
+		vlan_default_pvid 0 fdb_local_vlan_0 1 &&
+		adf_ip_link_set_master "$swp1" br &&
+		adf_bridge_vlan_add dev "$swp1" vid 2 &&
+		adf_bridge_vlan_add dev br vid 2 self
+	check_err $? "Failed to configure bridge and VLAN 2"
+
+	if ((RET == 0)); then
+		check_mac_presence 0 br 0
+		check_mac_presence 1 br 2
+	fi
+
+	log_test "802.1q, FDB sharing when adding an existing VLAN"
 }
 
 adf_addr_set_bridge_create()
