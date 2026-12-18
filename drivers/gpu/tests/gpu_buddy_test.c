@@ -1689,6 +1689,196 @@ static void gpu_test_buddy_alloc_range_clear_guard(struct kunit *test)
 	gpu_buddy_fini(&mm);
 }
 
+static void gpu_test_buddy_mixed_dirty_ranges(struct kunit *test)
+{
+	const u64 chunk = SZ_1M, mm_size = 32 * SZ_1M;
+	struct gpu_buddy_block *block;
+	struct gpu_dirty_range range;
+	struct gpu_buddy mm;
+	u64 expected[][2] = {
+		{  8 * chunk,  9 * chunk },
+		{ 10 * chunk, 12 * chunk },
+		{ 13 * chunk, 14 * chunk },
+		{ 15 * chunk, 16 * chunk },
+	};
+	LIST_HEAD(blocks);
+	LIST_HEAD(clear_tmp);
+	LIST_HEAD(dirty_tmp);
+	unsigned int i, n;
+	u64 clear_before;
+
+	KUNIT_ASSERT_FALSE_MSG(test, gpu_buddy_init(&mm, mm_size, chunk),
+			       "buddy_init failed\n");
+
+	/*
+	 * Start fully clear, then dirty specific runs around and inside the
+	 * naturally aligned 8 MiB block [8M, 16M):
+	 *   [ 7M,  9M) dirty  (straddles left boundary)
+	 *   [ 9M, 10M) clear
+	 *   [10M, 12M) dirty  (interior)
+	 *   [12M, 13M) clear
+	 *   [13M, 14M) dirty  (interior)
+	 *   [14M, 15M) clear
+	 *   [15M, 17M) dirty  (straddles right boundary)
+	 */
+	gpu_buddy_reset_clear(&mm, true);
+	KUNIT_ASSERT_EQ(test, gpu_buddy_clear_avail(&mm), mm_size);
+
+	KUNIT_ASSERT_FALSE(test, gpu_buddy_alloc_blocks(&mm, 7 * chunk, 9 * chunk,
+							2 * chunk, chunk, &dirty_tmp,
+							GPU_BUDDY_RANGE_ALLOCATION));
+	KUNIT_ASSERT_FALSE(test, gpu_buddy_alloc_blocks(&mm, 10 * chunk, 12 * chunk,
+							2 * chunk, chunk, &dirty_tmp,
+							GPU_BUDDY_RANGE_ALLOCATION));
+	KUNIT_ASSERT_FALSE(test, gpu_buddy_alloc_blocks(&mm, 13 * chunk, 14 * chunk,
+							chunk, chunk, &dirty_tmp,
+							GPU_BUDDY_RANGE_ALLOCATION));
+	KUNIT_ASSERT_FALSE(test, gpu_buddy_alloc_blocks(&mm, 15 * chunk, 17 * chunk,
+							2 * chunk, chunk, &dirty_tmp,
+							GPU_BUDDY_RANGE_ALLOCATION));
+	gpu_buddy_free_list(&mm, &dirty_tmp, 0);
+
+	/* 7 MiB dirty across 32 MiB -> 25 MiB clear */
+	KUNIT_EXPECT_EQ(test, gpu_buddy_clear_avail(&mm), mm_size - 7 * chunk);
+
+	/* Allocate mixed block [8M, 16M) with CLEAR_ALLOCATION */
+	KUNIT_ASSERT_FALSE(test, gpu_buddy_alloc_blocks(&mm, 8 * chunk, 16 * chunk,
+							8 * chunk, 8 * chunk, &blocks,
+							GPU_BUDDY_RANGE_ALLOCATION |
+							GPU_BUDDY_CLEAR_ALLOCATION));
+	KUNIT_ASSERT_TRUE(test, list_is_singular(&blocks));
+	block = list_first_entry(&blocks, struct gpu_buddy_block, link);
+	KUNIT_EXPECT_FALSE(test, gpu_buddy_block_is_clear(block));
+
+	/* Verify detached dirty ranges match exactly (left, 2 interior, right) */
+	n = 0;
+	gpu_buddy_for_each_dirty_range(&mm, block, &range) {
+		KUNIT_ASSERT_LT(test, n, ARRAY_SIZE(expected));
+		KUNIT_EXPECT_EQ(test, range.start, expected[n][0]);
+		KUNIT_EXPECT_EQ(test, range.end, expected[n][1]);
+		n++;
+	}
+	KUNIT_EXPECT_EQ(test, n, ARRAY_SIZE(expected));
+
+	/* [8M, 16M) consumed 3M clear and 5M dirty; 2M dirty remains outside */
+	KUNIT_EXPECT_EQ(test, gpu_buddy_clear_avail(&mm), mm_size - 8 * chunk - 2 * chunk);
+
+	/* Releasing dirty ranges early falls back to whole-block iteration */
+	gpu_buddy_block_free_dirty_ranges(block);
+	n = 0;
+	gpu_buddy_for_each_dirty_range(&mm, block, &range) {
+		KUNIT_EXPECT_EQ(test, range.start, 8 * chunk);
+		KUNIT_EXPECT_EQ(test, range.end, 16 * chunk);
+		n++;
+	}
+	KUNIT_EXPECT_EQ(test, n, 1U);
+
+	gpu_buddy_free_list(&mm, &blocks, GPU_BUDDY_CLEARED);
+
+	/* Fully clear block yields 0 dirty ranges */
+	KUNIT_ASSERT_FALSE(test, gpu_buddy_alloc_blocks(&mm, 0, 4 * chunk,
+							4 * chunk, 4 * chunk, &clear_tmp,
+							GPU_BUDDY_RANGE_ALLOCATION |
+							GPU_BUDDY_CLEAR_ALLOCATION));
+	block = list_first_entry(&clear_tmp, struct gpu_buddy_block, link);
+	KUNIT_EXPECT_TRUE(test, gpu_buddy_block_is_clear(block));
+	n = 0;
+	gpu_buddy_for_each_dirty_range(&mm, block, &range)
+		n++;
+	KUNIT_EXPECT_EQ(test, n, 0U);
+	gpu_buddy_free_list(&mm, &clear_tmp, GPU_BUDDY_CLEARED);
+
+	/*
+	 * Trimming a mixed block preserves partial-clear ranges on both the
+	 * kept blocks and the trimmed-off remainder.
+	 * Setup [0, 4M): [0, 1M) dirty, [1M, 3M) clear, [3M, 4M) clear.
+	 */
+	gpu_buddy_reset_clear(&mm, true);
+	KUNIT_ASSERT_FALSE(test, gpu_buddy_alloc_blocks(&mm, 0, chunk,
+							chunk, chunk, &dirty_tmp,
+							GPU_BUDDY_RANGE_ALLOCATION));
+	gpu_buddy_free_list(&mm, &dirty_tmp, 0);
+
+	/* Allocate mixed [0, 4M) and trim to [0, 3M) */
+	KUNIT_ASSERT_FALSE(test, gpu_buddy_alloc_blocks(&mm, 0, 4 * chunk,
+							4 * chunk, 4 * chunk, &blocks,
+							GPU_BUDDY_RANGE_ALLOCATION |
+							GPU_BUDDY_CLEAR_ALLOCATION));
+	KUNIT_ASSERT_FALSE(test, gpu_buddy_block_trim(&mm, NULL, 3 * chunk, &blocks));
+
+	/* Expect [0, 2M) mixed (dirty [0, 1M)) and [2M, 3M) fully clear */
+	i = 0;
+	list_for_each_entry(block, &blocks, link) {
+		if (i == 0) {
+			KUNIT_EXPECT_EQ(test, gpu_buddy_block_offset(block), 0ULL);
+			KUNIT_EXPECT_EQ(test, gpu_buddy_block_size(&mm, block), 2 * chunk);
+			KUNIT_EXPECT_FALSE(test, gpu_buddy_block_is_clear(block));
+			n = 0;
+			gpu_buddy_for_each_dirty_range(&mm, block, &range) {
+				KUNIT_EXPECT_EQ(test, range.start, 0ULL);
+				KUNIT_EXPECT_EQ(test, range.end, chunk);
+				n++;
+			}
+			KUNIT_EXPECT_EQ(test, n, 1U);
+		} else {
+			KUNIT_EXPECT_EQ(test, gpu_buddy_block_offset(block), 2 * chunk);
+			KUNIT_EXPECT_EQ(test, gpu_buddy_block_size(&mm, block), chunk);
+			KUNIT_EXPECT_TRUE(test, gpu_buddy_block_is_clear(block));
+		}
+		i++;
+	}
+	KUNIT_EXPECT_EQ(test, i, 2U);
+	/* Trimmed-off [3M, 4M) plus [4M, 32M) are all still clear (29 MiB) */
+	KUNIT_EXPECT_EQ(test, gpu_buddy_clear_avail(&mm), mm_size - 3 * chunk);
+	gpu_buddy_free_list(&mm, &blocks, GPU_BUDDY_CLEARED);
+
+	/*
+	 * Non-clear allocation of a mixed block skips attaching dirty extents
+	 * and yields the whole block.
+	 */
+	KUNIT_ASSERT_FALSE(test, gpu_buddy_alloc_blocks(&mm, 0, chunk,
+							chunk, chunk, &dirty_tmp,
+							GPU_BUDDY_RANGE_ALLOCATION));
+	gpu_buddy_free_list(&mm, &dirty_tmp, 0);
+
+	/* Verify rollback on partial failure preserves clear_avail */
+	clear_before = gpu_buddy_clear_avail(&mm);
+	KUNIT_EXPECT_EQ(test,
+			gpu_buddy_alloc_blocks(&mm, 0, mm_size, mm_size + chunk,
+					       chunk, &blocks,
+					       GPU_BUDDY_CLEAR_ALLOCATION),
+			-EINVAL);
+	KUNIT_EXPECT_EQ(test, gpu_buddy_clear_avail(&mm), clear_before);
+
+	/* Partial failure after allocating a mixed block (reserve 16M, ask 20M) */
+	KUNIT_ASSERT_FALSE(test, gpu_buddy_alloc_blocks(&mm, 16 * chunk, mm_size,
+							16 * chunk, 16 * chunk, &clear_tmp,
+							GPU_BUDDY_RANGE_ALLOCATION));
+	clear_before = gpu_buddy_clear_avail(&mm);
+	KUNIT_EXPECT_EQ(test,
+			gpu_buddy_alloc_blocks(&mm, 0, mm_size, 20 * chunk,
+					       4 * chunk, &blocks,
+					       GPU_BUDDY_CLEAR_ALLOCATION),
+			-ENOSPC);
+	KUNIT_EXPECT_EQ(test, gpu_buddy_clear_avail(&mm), clear_before);
+	gpu_buddy_free_list(&mm, &clear_tmp, GPU_BUDDY_CLEARED);
+
+	KUNIT_ASSERT_FALSE(test, gpu_buddy_alloc_blocks(&mm, 0, 4 * chunk,
+							4 * chunk, 4 * chunk, &blocks,
+							GPU_BUDDY_RANGE_ALLOCATION));
+	block = list_first_entry(&blocks, struct gpu_buddy_block, link);
+	n = 0;
+	gpu_buddy_for_each_dirty_range(&mm, block, &range) {
+		KUNIT_EXPECT_EQ(test, range.start, 0ULL);
+		KUNIT_EXPECT_EQ(test, range.end, 4 * chunk);
+		n++;
+	}
+	KUNIT_EXPECT_EQ(test, n, 1U);
+	gpu_buddy_free_list(&mm, &blocks, 0);
+
+	gpu_buddy_fini(&mm);
+}
+
 static struct kunit_case gpu_buddy_tests[] = {
 	KUNIT_CASE(gpu_test_buddy_alloc_limit),
 	KUNIT_CASE(gpu_test_buddy_alloc_optimistic),
@@ -1699,6 +1889,7 @@ static struct kunit_case gpu_buddy_tests[] = {
 	KUNIT_CASE(gpu_test_buddy_alloc_range),
 	KUNIT_CASE(gpu_test_buddy_alloc_range_bias),
 	KUNIT_CASE(gpu_test_buddy_alloc_range_clear_guard),
+	KUNIT_CASE(gpu_test_buddy_mixed_dirty_ranges),
 	KUNIT_CASE_SLOW(gpu_test_buddy_fragmentation_performance),
 	KUNIT_CASE_SLOW(gpu_test_buddy_dirty_tracker_performance),
 	KUNIT_CASE(gpu_test_buddy_alloc_exceeds_max_order),
