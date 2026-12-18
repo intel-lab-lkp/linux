@@ -287,7 +287,6 @@ static u32 ice_ptp_tmr_cmd_to_port_reg(struct ice_hw *hw,
 	 */
 	switch (hw->mac_type) {
 	case ICE_MAC_E810:
-	case ICE_MAC_E830:
 		return ice_ptp_tmr_cmd_to_src_reg(hw, cmd) & TS_CMD_MASK_E810;
 	default:
 		break;
@@ -5207,23 +5206,6 @@ static void ice_ptp_write_direct_phc_time_e830(const struct ice_hw *hw,
 }
 
 /**
- * ice_ptp_port_cmd_e830 - Prepare all external PHYs for a timer command
- * @hw: pointer to HW struct
- * @cmd: Command to be sent to the port
- *
- * Prepare the external PHYs connected to this device for a timer sync
- * command.
- *
- * Return: 0 on success, negative error code when PHY write failed
- */
-static int ice_ptp_port_cmd_e830(struct ice_hw *hw, enum ice_ptp_tmr_cmd cmd)
-{
-	u32 val = ice_ptp_tmr_cmd_to_port_reg(hw, cmd);
-
-	return ice_write_phy_reg_e810(hw, E830_ETH_GLTSYN_CMD, val);
-}
-
-/**
  * ice_read_phy_tstamp_e830 - Read a PHY timestamp out of the external PHY
  * @hw: pointer to the HW struct
  * @idx: the timestamp index to read
@@ -5395,6 +5377,9 @@ int ice_ptp_one_port_cmd(struct ice_hw *hw, u8 configured_port,
  * some families this can be done in one shot, but for other families each
  * port must be configured individually.
  *
+ * This is a no-op for E830, which relies solely on the source MAC timer
+ * commands, without a separate port command register in the PHY.
+ *
  * Return:
  * * %0     - success
  * * %other - failed to write port command
@@ -5408,7 +5393,8 @@ static int ice_ptp_port_cmd(struct ice_hw *hw, enum ice_ptp_tmr_cmd cmd)
 	case ICE_MAC_E810:
 		return ice_ptp_port_cmd_e810(hw, cmd);
 	case ICE_MAC_E830:
-		return ice_ptp_port_cmd_e830(hw, cmd);
+		/* E830 sync PHYs automatically with no need for prep */
+		return 0;
 	default:
 		break;
 	}

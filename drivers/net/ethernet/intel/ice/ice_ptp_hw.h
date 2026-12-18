@@ -611,9 +611,6 @@ static inline u64 ice_get_base_incval(struct ice_hw *hw)
 /* E810 timer command register */
 #define E810_ETH_GLTSYN_CMD		0x03000344
 
-/* E830 timer command register */
-#define E830_ETH_GLTSYN_CMD		0x00088814
-
 /* E810 PHC time register */
 #define E830_GLTSYN_TIME_L(_tmr_idx)	(0x0008A000 + 0x1000 * (_tmr_idx))
 
