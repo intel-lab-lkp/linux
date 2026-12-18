@@ -69,9 +69,10 @@ union pipe_index {
  * and trimmed down to PIPE_PREALLOC_KEEP after a write completes.
  */
 struct anon_pipe_prealloc {
-	struct page *pages[PIPE_PREALLOC_MAX];
-
+	/* Before @pages so it doesn't share a cacheline with pipe->bufs. */
 	unsigned int __data_racy count;
+
+	struct page *pages[PIPE_PREALLOC_MAX];
 };
 
 /*
