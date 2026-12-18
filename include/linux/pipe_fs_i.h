@@ -277,6 +277,19 @@ static inline bool pipe_is_full_lockless(const struct pipe_inode_info *pipe)
 }
 
 /**
+ * pipe_buf_usage_lockless - The number of buffers without the pipe lock
+ * @pipe: the pipe
+ *
+ * Like pipe_is_empty_lockless(), for an estimate.
+ */
+static inline unsigned int pipe_buf_usage_lockless(const struct pipe_inode_info *pipe)
+{
+	union pipe_index idx = { .head_tail = READ_ONCE(pipe->head_tail) };
+
+	return pipe_occupancy(idx.head, idx.tail);
+}
+
+/**
  * pipe_buf_usage - Return how many pipe buffers are in use
  * @pipe: the pipe
  */

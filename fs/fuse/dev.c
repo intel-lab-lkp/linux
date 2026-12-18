@@ -1903,27 +1903,40 @@ static ssize_t fuse_dev_splice_write(struct pipe_inode_info *pipe,
 	if (!fud)
 		return -EPERM;
 
-	pipe_lock(pipe);
+	/* For what is in the pipe now, allocated without the pipe lock. */
+	count = pipe_buf_usage_lockless(pipe);
+	bufs = kvmalloc_objs(struct pipe_buffer, count);
 
-	/*
-	 * This doesn't wait for data but another task may still be at
-	 * the tail.
-	 */
-	ret = pipe_wait_unclaimed(pipe, flags & SPLICE_F_NONBLOCK);
-	if (ret)
-		return ret;
+	for (;;) {
+		pipe_lock(pipe);
 
-	head = pipe->head;
-	tail = pipe->tail;
-	count = pipe_occupancy(head, tail);
+		/*
+		 * This doesn't wait for data but another task may still be at
+		 * the tail.
+		 */
+		ret = pipe_wait_unclaimed(pipe, flags & SPLICE_F_NONBLOCK);
+		if (ret)
+			goto out_unlocked;
+
+		head = pipe->head;
+		tail = pipe->tail;
+		if (bufs && pipe_occupancy(head, tail) <= count)
+			break;
+
+		/*
+		 * It filled up in the meantime so allocate a bigger one and
+		 * check again.
+		 */
+		count = pipe_occupancy(head, tail);
+		pipe_unlock(pipe);
+		kvfree(bufs);
+		bufs = kvmalloc_objs(struct pipe_buffer, count);
+		if (!bufs)
+			return -ENOMEM;
+	}
+
 	/* Writers only wait for space if the pipe is full. */
 	was_full = pipe_full(head, tail, pipe->max_usage);
-
-	bufs = kvmalloc_objs(struct pipe_buffer, count);
-	if (!bufs) {
-		pipe_unlock(pipe);
-		return -ENOMEM;
-	}
 
 	nbuf = 0;
 	rem = 0;
@@ -1981,14 +1994,13 @@ out_free:
 			pipe_buf_release(pipe, buf);
 	}
 	pipe_unlock(pipe);
-
 	/* Like a read(), tell the writers about the buffers that were taken out. */
 	if (taken) {
 		if (was_full)
 			wake_up_interruptible_sync_poll(&pipe->wr_wait, EPOLLOUT | EPOLLWRNORM);
 		kill_fasync(&pipe->fasync_writers, SIGIO, POLL_OUT);
 	}
-
+out_unlocked:
 	kvfree(bufs);
 	return ret;
 }
