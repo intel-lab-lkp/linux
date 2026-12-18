@@ -424,8 +424,6 @@ xfs_iget_check_free_state(
 			xfs_warn(ip->i_mount,
 "Corruption detected! Free inode 0x%llx not marked free! (mode 0x%x)",
 				I_INO(ip), VFS_I(ip)->i_mode);
-			xfs_agno_mark_sick(ip->i_mount, XFS_INODE_TO_AGNO(ip),
-					XFS_SICK_AG_INOBT);
 			return -EFSCORRUPTED;
 		}
 
@@ -433,8 +431,6 @@ xfs_iget_check_free_state(
 			xfs_warn(ip->i_mount,
 "Corruption detected! Free inode 0x%llx has blocks allocated!",
 				I_INO(ip));
-			xfs_agno_mark_sick(ip->i_mount, XFS_INODE_TO_AGNO(ip),
-					XFS_SICK_AG_INOBT);
 			return -EFSCORRUPTED;
 		}
 		return 0;
@@ -602,6 +598,8 @@ out_skip:
 out_error:
 	spin_unlock(&ip->i_flags_lock);
 	rcu_read_unlock();
+	if (error == -EFSCORRUPTED)
+		xfs_ag_mark_sick(pag, XFS_SICK_AG_INOBT);
 	return error;
 
 out_inodegc_flush:
@@ -683,8 +681,11 @@ xfs_iget_cache_miss(
 	 * racing with unlinks.
 	 */
 	error = xfs_iget_check_free_state(ip, flags);
-	if (error)
+	if (error) {
+		if (error == -EFSCORRUPTED)
+			xfs_ag_mark_sick(pag, XFS_SICK_AG_INOBT);
 		goto out_destroy;
+	}
 
 	/*
 	 * Preload the radix tree so we can insert safely under the
