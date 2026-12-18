@@ -4238,7 +4238,8 @@ static int __maybe_unused tegra_xudc_suspend(struct device *dev)
 
 	if (!pm_runtime_status_suspended(dev)) {
 		/* Forcibly disconnect before powergating. */
-		tegra_xudc_device_mode_off(xudc);
+		if (xudc->current_device_mode)
+			tegra_xudc_device_mode_off(xudc);
 		tegra_xudc_deactivate(xudc);
 	}
 
