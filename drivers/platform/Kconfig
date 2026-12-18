@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-only
 config PLATFORM_PROFILE
 	tristate
-	depends on ACPI
 
 source "drivers/platform/mips/Kconfig"
 

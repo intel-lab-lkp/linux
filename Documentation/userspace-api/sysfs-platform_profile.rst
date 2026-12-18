@@ -69,6 +69,9 @@ To discover available profiles from the class interface the user can read the
 If a user wants to select a profile for a specific driver, they can do so
 by writing to the ``profile`` attribute of the driver's class device.
 
+The ``/sys/firmware/acpi`` interfaces only exist on systems with ACPI.
+Systems that boot with a devicetree only have the class devices.
+
 This will allow users to set different profiles for different drivers on the
 same system. If the selected profile by individual drivers differs the
 platform profile handler core will display the profile 'custom' to indicate

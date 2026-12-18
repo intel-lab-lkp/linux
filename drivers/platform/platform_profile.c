@@ -25,6 +25,12 @@ static DEFINE_MUTEX(profile_lock);
 static DEFINE_MUTEX(profile_registration_lock);
 static LIST_HEAD(profile_handlers);
 
+/*
+ * The legacy interface is /sys/firmware/acpi/platform_profile, so it is
+ * only there on systems with ACPI
+ */
+static struct kobject *legacy_kobj;
+
 struct platform_profile_handler {
 	struct list_head node;
 	const char *name;
@@ -218,6 +224,12 @@ static ssize_t profile_show(struct device *dev,
 	return sysfs_emit(buf, "%s\n", profile_names[profile]);
 }
 
+static void legacy_notify(void)
+{
+	if (legacy_kobj)
+		sysfs_notify(legacy_kobj, NULL, "platform_profile");
+}
+
 /**
  * profile_store - Set the profile for a class device
  * @dev: The device
@@ -243,7 +255,7 @@ static ssize_t profile_store(struct device *dev,
 			return ret;
 	}
 
-	sysfs_notify(acpi_kobj, NULL, "platform_profile");
+	legacy_notify();
 
 	return count;
 }
@@ -458,7 +470,7 @@ static ssize_t platform_profile_store(struct kobject *kobj,
 			return ret;
 	}
 
-	sysfs_notify(acpi_kobj, NULL, "platform_profile");
+	legacy_notify();
 
 	return count;
 }
@@ -484,6 +496,14 @@ static const struct attribute_group platform_profile_group = {
 	.is_visible = profile_class_is_visible,
 };
 
+static int legacy_update(void)
+{
+	if (!legacy_kobj)
+		return 0;
+
+	return sysfs_update_group(legacy_kobj, &platform_profile_group);
+}
+
 /**
  * platform_profile_notify - Notify class device and legacy sysfs interface
  * @dev: The class device
@@ -493,7 +513,7 @@ void platform_profile_notify(struct device *dev)
 	scoped_cond_guard(mutex_intr, return, &profile_lock) {
 		_notify_class_profile(dev, NULL);
 	}
-	sysfs_notify(acpi_kobj, NULL, "platform_profile");
+	legacy_notify();
 }
 EXPORT_SYMBOL_GPL(platform_profile_notify);
 
@@ -540,7 +560,7 @@ int platform_profile_cycle(void)
 			return err;
 	}
 
-	sysfs_notify(acpi_kobj, NULL, "platform_profile");
+	legacy_notify();
 
 	return 0;
 }
@@ -615,9 +635,9 @@ struct device *platform_profile_register(struct device *dev, const char *name,
 	scoped_guard(mutex, &profile_lock)
 		list_add_tail(&to_pprof_handler(ppdev)->node, &profile_handlers);
 
-	sysfs_notify(acpi_kobj, NULL, "platform_profile");
+	legacy_notify();
 
-	err = sysfs_update_group(acpi_kobj, &platform_profile_group);
+	err = legacy_update();
 	if (err)
 		goto cleanup_cur;
 
@@ -657,8 +677,8 @@ void platform_profile_remove(struct device *dev)
 	ida_free(&platform_profile_ida, pprof->minor);
 	device_unregister(&pprof->dev);
 
-	sysfs_notify(acpi_kobj, NULL, "platform_profile");
-	sysfs_update_group(acpi_kobj, &platform_profile_group);
+	legacy_notify();
+	legacy_update();
 }
 EXPORT_SYMBOL_GPL(platform_profile_remove);
 
@@ -706,23 +726,29 @@ static int __init platform_profile_init(void)
 {
 	int err;
 
-	if (acpi_disabled)
-		return -EOPNOTSUPP;
-
 	err = class_register(&platform_profile_class);
 	if (err)
 		return err;
 
-	err = sysfs_create_group(acpi_kobj, &platform_profile_group);
-	if (err)
+#ifdef CONFIG_ACPI
+	legacy_kobj = acpi_kobj;
+#endif
+	if (!legacy_kobj)
+		return 0;
+
+	err = sysfs_create_group(legacy_kobj, &platform_profile_group);
+	if (err) {
+		legacy_kobj = NULL;
 		class_unregister(&platform_profile_class);
+	}
 
 	return err;
 }
 
 static void __exit platform_profile_exit(void)
 {
-	sysfs_remove_group(acpi_kobj, &platform_profile_group);
+	if (legacy_kobj)
+		sysfs_remove_group(legacy_kobj, &platform_profile_group);
 	class_unregister(&platform_profile_class);
 }
 subsys_initcall(platform_profile_init);
