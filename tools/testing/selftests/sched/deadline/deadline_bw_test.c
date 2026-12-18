@@ -25,7 +25,8 @@
  * The CPUs that isolcpus="domain" isolates are in the default root
  * domain: the root domain of the isolated CPUs. The other CPUs are the
  * housekeeping CPUs, in the housekeeping root domain. The test leaves the
- * isolated CPUs out, and keeps its tasks off them.
+ * isolated CPUs out, and keeps its tasks off them, except for the deadline
+ * tasks of hotplug_dl_isolated(), which needs one.
  *
  * The cases of p_cases[] run with P, a partition root of the last
  * housekeeping CPU. P is made anew for each case. Making it rebuilds the
@@ -5417,6 +5418,243 @@ static int hotplug_server(void)
 	return KSFT_PASS;
 }
 
+static int read_online(int **cpus, int iso);
+
+/* The shared state of the hotplug cases below, after that of the others */
+#define HP_STATE	(mv_state + 32)
+
+static int dl_iso;	/* the isolated CPU of hotplug_dl_isolated() */
+static sem_t dl_wake;
+
+/* Make the calling thread SCHED_RR at @prio, on @cpu only. */
+static int rr_on(int cpu, int prio)
+{
+	struct sched_param sp = { .sched_priority = prio };
+	cpu_set_t set;
+
+	CPU_ZERO(&set);
+	CPU_SET(cpu, &set);
+	if (sched_setaffinity(0, sizeof(set), &set) ||
+	    sched_setscheduler(0, SCHED_RR, &sp))
+		return -errno;
+	return 0;
+}
+
+/* Spin on hp_cpu as a fair task, until the process is killed. */
+static void *fair_spinner(void *arg)
+{
+	cpu_set_t set;
+
+	CPU_ZERO(&set);
+	CPU_SET(hp_cpu, &set);
+	if (sched_setaffinity(0, sizeof(set), &set))
+		return NULL;
+	while (1)
+		;
+	return NULL;
+}
+
+/*
+ * Starve the fair tasks of hp_cpu with a SCHED_RR spinner for longer
+ * than the zero-laxity time of its fair server, so that the server is
+ * queued, then take hp_cpu offline and back online. Return 0, or -1.
+ *
+ * The spinner still runs during the offline, which waits for an RCU
+ * grace period first. On PREEMPT_RT that needs the rcuc kthread of
+ * hp_cpu, SCHED_FIFO 1 by default: a SCHED_RR spinner at 1 lets it run
+ * at the end of each time slice, where a higher priority would hang.
+ */
+static int hotplug_starved(void)
+{
+	atomic_int *st = HP_STATE;
+	int err = -1;
+	pid_t pid;
+
+	st[6] = 0;
+	pid = fork_child("the spinners of the CPU to take offline");
+	if (!pid) {
+		pthread_t t;
+
+		if (pthread_create(&t, NULL, fair_spinner, NULL) ||
+		    rr_on(hp_cpu, 1)) {
+			st[6] = -1;
+			_exit(KSFT_FAIL);
+		}
+		st[6] = 1;
+		while (1)
+			;
+	}
+	if (pid < 0)
+		return -1;
+	if (wait_for(1000, st[6] != 0) || st[6] < 0) {
+		ksft_print_msg("no SCHED_RR spinner on CPU %d\n", hp_cpu);
+	} else {
+		sleep_ns(1200 * NSEC_PER_MSEC);
+		err = cpu_online(hp_cpu, 0);
+		if (err)
+			ksft_print_msg("offline of CPU %d refused: %s\n", hp_cpu,
+				       strerror(-err));
+	}
+	reap(pid);
+	if (!err) {
+		err = cpu_online(hp_cpu, 1);
+		if (err)
+			ksft_print_msg("CPU %d cannot come back online: %s\n", hp_cpu,
+				       strerror(-err));
+	}
+	return err ? -1 : 0;
+}
+
+/* Keep dl_iso busy, as a deadline task of 60ms every 100ms, until told. */
+static void *dl_hog(void *arg)
+{
+	atomic_int *st = HP_STATE;
+	uint64_t end = now_ns() + 300 * NSEC_PER_MSEC;
+	cpu_set_t set;
+
+	CPU_ZERO(&set);
+	CPU_SET(dl_iso, &set);
+	if (sched_setaffinity(0, sizeof(set), &set) ||
+	    set_deadline(0, 60 * NSEC_PER_MSEC, PERIOD)) {
+		st[3] = -1;
+		return NULL;
+	}
+	st[3] = 1;
+	while (!st[4] && now_ns() < end)
+		;
+	return NULL;
+}
+
+/*
+ * Become a deadline task of 10ms every 200ms on dl_iso, allow hp_cpu too,
+ * and sleep. Once woken up, tell on which CPU it runs.
+ */
+static void *dl_wakee(void *arg)
+{
+	atomic_int *st = HP_STATE;
+	cpu_set_t set;
+
+	CPU_ZERO(&set);
+	CPU_SET(dl_iso, &set);
+	if (sched_setaffinity(0, sizeof(set), &set) ||
+	    set_deadline(0, 10 * NSEC_PER_MSEC, 2 * PERIOD)) {
+		st[0] = -2;	/* not allowed there: no test */
+		return NULL;
+	}
+	spin_ns(NSEC_PER_MSEC);
+	CPU_SET(hp_cpu, &set);
+	if (sched_setaffinity(0, sizeof(set), &set)) {
+		st[0] = -2;
+		return NULL;
+	}
+	st[2] = gettid_();
+	st[0] = 1;
+	sem_wait_sig(&dl_wake);
+	st[5] = sched_getcpu();
+	st[0] = 2;
+	return NULL;
+}
+
+/*
+ * Run dl_wakee() and dl_hog() in a child, and wake dl_wakee() up while
+ * dl_hog(), with an earlier deadline, runs on dl_iso. Return the CPU
+ * dl_wakee() woke up on, -2 if it cannot be a deadline task there, or -1.
+ */
+static int dl_wake_cpu(void)
+{
+	atomic_int *st = HP_STATE;
+	int cpu = -1;
+	pid_t pid;
+
+	st[0] = st[3] = st[4] = 0;
+	st[5] = -1;
+	pid = fork_child("a deadline task of an isolated CPU");
+	if (!pid) {
+		pthread_t w, h;
+
+		if (sem_init(&dl_wake, 0, 0) ||
+		    pthread_create(&w, NULL, dl_wakee, NULL))
+			_exit(KSFT_FAIL);
+		if (wait_for(5000, st[0] != 0) || st[0] < 0)
+			_exit(KSFT_FAIL);
+		if (wait_for(1000, proc_state_of(st[2]) == 'S') ||
+		    pthread_create(&h, NULL, dl_hog, NULL) ||
+		    wait_for(1000, st[3] != 0) || st[3] < 0) {
+			st[0] = -1;
+			_exit(KSFT_FAIL);
+		}
+		sem_post(&dl_wake);
+		wait_for(200, st[0] == 2);
+		st[4] = 1;
+		join(h);
+		join(w);
+		_exit(KSFT_PASS);
+	}
+	if (pid < 0)
+		return -1;
+	if (!wait_for(2000, st[0] == 2 || st[0] < 0))
+		cpu = st[0] == 2 ? st[5] : st[0] == -2 ? -2 : -1;
+	reap(pid);
+	return cpu;
+}
+
+/*
+ * A CPU runs tasks for a while after its runqueue goes offline, and
+ * before it comes back online: cpuhp/N, ksoftirqd, per-CPU kworkers. If
+ * its fair server is queued then, inc_dl_deadline() and dec_dl_deadline()
+ * must not write the CPU into the cpupri and cpudl of def_root_domain,
+ * where the runqueue is attached. Once the CPU is back in the housekeeping
+ * root domain, nothing takes such entries out.
+ *
+ * Starve the fair tasks of hp_cpu before its offline, so that the server
+ * is queued. Then check the cpudl of def_root_domain with a deadline task
+ * allowed on an isolated CPU and on hp_cpu. Woken up on the isolated CPU,
+ * which runs a deadline task with an earlier deadline, it must not be
+ * sent to hp_cpu, in another root domain. With a stale entry of hp_cpu in
+ * that cpudl, find_later_rq() picks hp_cpu, until the deadline of the
+ * entry, a server period after the CPU came back.
+ *
+ * Needs isolcpus=domain, for a task allowed on both CPUs.
+ */
+static int hotplug_dl_isolated(void)
+{
+	int *iso = NULL, niso, round, cpu;
+
+	if (ext_switched_all()) {
+		ksft_print_msg("a hotplug can end the sched_ext scheduler\n");
+		return KSFT_SKIP;
+	}
+	niso = read_online(&iso, 1);
+	if (niso <= 0) {
+		ksft_print_msg("needs a CPU isolated by isolcpus=domain\n");
+		free(iso);
+		return KSFT_SKIP;
+	}
+	dl_iso = iso[0];
+	free(iso);
+	cpu = dl_wake_cpu();
+	if (cpu == -2) {
+		ksft_print_msg("no deadline task on isolated CPU %d\n", dl_iso);
+		return KSFT_SKIP;
+	}
+	if (cpu != dl_iso) {
+		ksft_print_msg("before any hotplug, the deadline task of CPU %d woke on CPU %d\n",
+			       dl_iso, cpu);
+		return cpu < 0 ? KSFT_FAIL : KSFT_SKIP;
+	}
+	for (round = 0; round < 3; round++) {
+		if (hotplug_starved())
+			return KSFT_FAIL;
+		cpu = dl_wake_cpu();
+		if (cpu != dl_iso) {
+			ksft_print_msg("round %d: the deadline task of CPU %d woke on CPU %d\n",
+				       round, dl_iso, cpu);
+			return KSFT_FAIL;
+		}
+	}
+	return KSFT_PASS;
+}
+
 /* Return whether @cpu is in @list, a CPU list as sysfs prints it. */
 static int in_cpu_list(const char *list, int cpu)
 {
@@ -5542,6 +5780,7 @@ static const struct hp_case {
 } hp_cases[] = {
 	{ "hotplug_refused", hotplug_refused },
 	{ "hotplug_server", hotplug_server },
+	{ "hotplug_dl_isolated", hotplug_dl_isolated },
 };
 
 #define N_HP_CASES	((int)ARRAY_SIZE(hp_cases))
