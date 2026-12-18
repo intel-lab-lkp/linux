@@ -355,6 +355,35 @@ static inline void splice_unlock(struct pipe_inode_info *pipe,
 	}
 }
 
+/*
+ * Take @bytes out of the claimed buffers at the tail of @pipe, which is locked.
+ * The last one keeps what @bytes doesn't take of it. Returns whether the
+ * writers have to be told about the space that this made.
+ */
+static bool __pipe_consume_claimed(struct pipe_inode_info *pipe, size_t bytes)
+{
+	unsigned int tail = pipe->tail;
+	bool made_space = false;
+
+	while (bytes) {
+		struct pipe_buffer *buf = pipe_buf(pipe, tail);
+
+		if (bytes < buf->len) {
+			buf->offset += bytes;
+			buf->len -= bytes;
+			break;
+		}
+		bytes -= buf->len;
+		buf->len = 0;
+		pipe_buf_release(pipe, buf);
+		pipe->tail = ++tail;
+		/* The private pipe of a task isn't locked and has no writers. */
+		if (!pipe_is_private(pipe))
+			made_space = true;
+	}
+	return made_space;
+}
+
 /**
  * splice_from_pipe_feed - feed available data from a pipe to a file
  * @pipe:	pipe to splice from
@@ -703,24 +732,9 @@ iter_file_splice_write(struct pipe_inode_info *pipe, struct file *out,
 		sd.total_len -= ret;
 		*ppos = sd.pos;
 
-		/* dismiss the fully eaten buffers, adjust the partial one */
-		tail = pipe->tail;
-		while (ret) {
-			struct pipe_buffer *buf = pipe_buf(pipe, tail);
-			if (ret >= buf->len) {
-				ret -= buf->len;
-				buf->len = 0;
-				pipe_buf_release(pipe, buf);
-				tail++;
-				pipe->tail = tail;
-				if (!pipe_is_private(pipe))
-					sd.need_wakeup = true;
-			} else {
-				buf->offset += ret;
-				buf->len -= ret;
-				ret = 0;
-			}
-		}
+		/* Take out what was written. A short write leaves the rest. */
+		if (__pipe_consume_claimed(pipe, ret))
+			sd.need_wakeup = true;
 		pipe_unclaim(pipe);
 	}
 done:
