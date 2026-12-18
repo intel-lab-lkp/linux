@@ -663,24 +663,6 @@ void nfs_delegated_ctime_raise(struct inode *inode,
 }
 EXPORT_SYMBOL_GPL(nfs_delegated_ctime_raise);
 
-static void nfs_set_timestamps_to_ts(struct inode *inode, struct iattr *attr)
-{
-	unsigned int cache_flags = 0;
-
-	if (attr->ia_valid & ATTR_MTIME_SET) {
-		/* The stamp is always after the old ctime */
-		inode_set_ctime_to_ts(inode, nfs_delegated_stamp(inode));
-		inode_set_mtime_to_ts(inode, attr->ia_mtime);
-		inode_maybe_inc_iversion(inode, true);
-		cache_flags |= NFS_INO_INVALID_CTIME | NFS_INO_INVALID_MTIME;
-	}
-	if (attr->ia_valid & ATTR_ATIME) {
-		inode_set_atime_to_ts(inode, attr->ia_atime);
-		cache_flags |= NFS_INO_INVALID_ATIME;
-	}
-	NFS_I(inode)->cache_validity &= ~cache_flags;
-}
-
 static void nfs_update_atime(struct inode *inode)
 {
 	inode_update_time(inode, FS_UPD_ATIME, 0);
@@ -732,8 +714,6 @@ nfs_setattr(const struct mnt_idmap *idmap, struct dentry *dentry,
 	struct nfs_fattr *fattr;
 	loff_t oldsize;
 	int error = 0;
-	kuid_t task_uid = current_fsuid();
-	kuid_t owner_uid = inode->i_uid;
 
 	nfs_inc_stats(inode, NFSIOS_VFSSETATTR);
 
@@ -756,21 +736,19 @@ nfs_setattr(const struct mnt_idmap *idmap, struct dentry *dentry,
 			attr->ia_valid &= ~ATTR_SIZE;
 	}
 
-	if (nfs_have_delegated_mtime(inode) && attr->ia_valid & ATTR_MTIME) {
+	if (nfs_have_delegated_mtime(inode) && attr->ia_valid & ATTR_MTIME &&
+	    !(attr->ia_valid & (ATTR_MTIME_SET | ATTR_ATIME_SET))) {
+		/*
+		 * Stamp the current time locally. An explicit time goes to
+		 * the server in the SETATTR instead: the server moves
+		 * delegated timestamps only forward, and not past its own
+		 * clock, so a time set only here could be lost.
+		 */
 		spin_lock(&inode->i_lock);
-		if (attr->ia_valid & ATTR_MTIME_SET) {
-			if (uid_eq(task_uid, owner_uid)) {
-				nfs_set_timestamps_to_ts(inode, attr);
-				attr->ia_valid &= ~(ATTR_MTIME|ATTR_MTIME_SET|
-						ATTR_ATIME|ATTR_ATIME_SET);
-			}
-		} else {
-			if (attr->ia_valid & ATTR_MTIME)
-				nfs_update_mtime(inode);
-			if (attr->ia_valid & ATTR_ATIME)
-				nfs_update_atime(inode);
-			attr->ia_valid &= ~(ATTR_MTIME|ATTR_ATIME);
-		}
+		nfs_update_mtime(inode);
+		if (attr->ia_valid & ATTR_ATIME)
+			nfs_update_atime(inode);
+		attr->ia_valid &= ~(ATTR_MTIME|ATTR_ATIME);
 		spin_unlock(&inode->i_lock);
 	} else if (nfs_have_delegated_atime(inode) &&
 		   attr->ia_valid & ATTR_ATIME &&
