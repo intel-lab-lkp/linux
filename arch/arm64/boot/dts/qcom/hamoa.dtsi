@@ -6262,7 +6262,7 @@
 
 			qcom,pdc-ranges = <0 480 42>, <42 251 5>,
 					  <47 522 52>, <99 609 32>,
-					  <131 717 12>, <143 816 19>;
+					  <131 717 12>, <143 816 20>;
 			#interrupt-cells = <2>;
 			interrupt-parent = <&intc>;
 			interrupt-controller;
