@@ -395,10 +395,13 @@ int nbl_chan_teardown_queue(struct nbl_channel_mgt *chan_mgt,
 	 * base has just been cleared.  Joining it first makes the stop
 	 * below the last access to the RX side.
 	 *
-	 * Nothing can be queued once Step 1 has run: both queue_work()
-	 * sites (the sender's ACK poll and the worker's own self-requeue)
-	 * check shutdn and clean_task under state_lock, and Step 1 cleared
-	 * both.
+	 * Nothing can be queued once Step 1 has run: the sender's ACK poll
+	 * and the worker's own self-requeue both check shutdn and clean_task
+	 * under state_lock, and Step 1 cleared both.  The mailbox hardirq
+	 * (nbl_dev_clean_mailbox()) is a third queue_work() site that checks
+	 * neither - it cannot take state_lock - so it is covered from above:
+	 * nbl_dev_stop() frees the IRQ before this teardown runs, and the
+	 * nbl_dev_start() rollback does the same on err_free_irq.
 	 */
 	if (task)
 		cancel_work_sync(task);
