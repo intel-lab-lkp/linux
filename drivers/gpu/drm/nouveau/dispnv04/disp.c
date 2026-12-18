@@ -35,6 +35,24 @@
 
 #include <nvif/if0004.h>
 
+#ifdef CONFIG_PPC_PMAC
+#include <asm/pmac_feature.h>
+#endif
+
+/* Apple GPUs whose panel backlight is a PWM in NV_PBUS_DEBUG_DUALHEAD_CTL. */
+bool
+nv04_display_has_apple_backlight(struct drm_device *dev)
+{
+#ifdef __powerpc__
+	struct pci_dev *pdev = to_pci_dev(dev->dev);
+
+	return pdev->device == 0x0174 || pdev->device == 0x0179 ||
+	       pdev->device == 0x0189 || pdev->device == 0x0329;
+#else
+	return false;
+#endif
+}
+
 struct nouveau_connector *
 nv04_encoder_get_connector(struct nouveau_encoder *encoder)
 {
@@ -73,6 +91,15 @@ nv04_display_fini(struct drm_device *dev, bool runtime, bool suspend)
 
 	if (!suspend)
 		return;
+
+	/*
+	 * The VBIOS init tables, which run on resume, reset the backlight
+	 * PWM that Open Firmware programmed. Save it to restore on resume.
+	 */
+	if (nv04_display_has_apple_backlight(dev))
+		disp->saved_backlight_pwm =
+			nvif_rd32(&drm->client.device.object,
+				  NV_PBUS_DEBUG_DUALHEAD_CTL);
 
 	/* Un-pin FB and cursors so they'll be evicted to system memory. */
 	list_for_each_entry(crtc, &dev->mode_config.crtc_list, head) {
@@ -125,6 +152,10 @@ nv04_display_init(struct drm_device *dev, bool resume, bool runtime)
 
 	if (!resume)
 		return 0;
+
+	if (nv04_display_has_apple_backlight(dev))
+		nvif_wr32(&drm->client.device.object, NV_PBUS_DEBUG_DUALHEAD_CTL,
+			  disp->saved_backlight_pwm);
 
 	/* Re-pin FB/cursors. */
 	list_for_each_entry(crtc, &dev->mode_config.crtc_list, head) {
@@ -302,6 +333,16 @@ nv04_display_create(struct drm_device *dev)
 		nv_encoder->enc_save(&nv_encoder->base.base);
 
 	nouveau_overlay_init(dev);
+
+#ifdef CONFIG_PPC_PMAC
+	/*
+	 * PMAC_MB_MAY_SLEEP boards only offer PMU sleep once the video driver
+	 * says it can restore the display. Resume has only been tested on the
+	 * NV34M.
+	 */
+	if (to_pci_dev(dev->dev)->device == 0x0329)
+		pmac_call_feature(PMAC_FTR_DEVICE_CAN_WAKE, NULL, 0, 1);
+#endif
 
 	return 0;
 }
