@@ -8,6 +8,7 @@
 #include <linux/cleanup.h>
 #include <linux/dev_printk.h>
 #include <linux/device.h>
+#include <linux/dmi.h>
 #include <linux/leds.h>
 #include <linux/module.h>
 #include <linux/wmi.h>
@@ -42,9 +43,29 @@ enum hotkey_set_feature {
 
 #define LSH_ACPI_LED_MAX 2
 
+/*
+ * Firmware on some Ideapad models implements the mic-mute LED through the
+ * WMI SET_FEATURE command, but returns 0 from GET_SUPPORT for the mic-mute
+ * LED version query.
+ */
+#define LSH_QUIRK_MICMUTE_LED	BIT(0)
+
+static const struct dmi_system_id lsh_wmi_dmi_quirks[] = {
+	{
+		/* Lenovo Yoga Slim 7 Carbon 13IRP8 */
+		.matches = {
+			DMI_MATCH(DMI_SYS_VENDOR, "LENOVO"),
+			DMI_MATCH(DMI_PRODUCT_NAME, "83AY"),
+		},
+		.driver_data = (void *)LSH_QUIRK_MICMUTE_LED,
+	},
+	{}
+};
+
 struct lenovo_super_hotkey_wmi_private {
 	struct led_classdev cdev[LSH_ACPI_LED_MAX];
 	struct wmi_device *led_wdev;
+	unsigned long quirks;
 };
 
 enum mute_led_type {
@@ -102,6 +123,7 @@ static int lenovo_super_hotkey_wmi_led_init(enum mute_led_type led_type, struct 
 	struct acpi_buffer input;
 	int led_version, err = 0;
 	unsigned int wmiarg;
+	bool force_micmute_led;
 	acpi_status status;
 
 	switch (led_type) {
@@ -131,13 +153,16 @@ static int lenovo_super_hotkey_wmi_led_init(enum mute_led_type led_type, struct 
 	 * Output parameters define: 0 means mute LED is not supported, Non-zero means
 	 * mute LED can be supported.
 	 */
-	if (led_version == 0)
-		return 0;
+	force_micmute_led = led_type == MIC_MUTE && led_version == 0 &&
+			    (wpriv->quirks & LSH_QUIRK_MICMUTE_LED);
 
+	if (led_version == 0 && !force_micmute_led)
+		return 0;
 
 	switch (led_type) {
 	case MIC_MUTE:
-		if (led_version != WMI_LUD_SUPPORT_MICMUTE_LED_VER) {
+		if (led_version != WMI_LUD_SUPPORT_MICMUTE_LED_VER &&
+		    !force_micmute_led) {
 			pr_warn("The MIC_MUTE LED of this device isn't supported.\n");
 			return 0;
 		}
@@ -190,10 +215,15 @@ static int lenovo_super_hotkey_wmi_leds_setup(struct device *dev)
 static int lenovo_super_hotkey_wmi_probe(struct wmi_device *wdev, const void *context)
 {
 	struct lenovo_super_hotkey_wmi_private *wpriv;
+	const struct dmi_system_id *dmi_id;
 
 	wpriv = devm_kzalloc_obj(&wdev->dev, *wpriv);
 	if (!wpriv)
 		return -ENOMEM;
+
+	dmi_id = dmi_first_match(lsh_wmi_dmi_quirks);
+	if (dmi_id)
+		wpriv->quirks = (unsigned long)dmi_id->driver_data;
 
 	dev_set_drvdata(&wdev->dev, wpriv);
 	wpriv->led_wdev = wdev;
