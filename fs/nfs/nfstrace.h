@@ -1091,15 +1091,15 @@ DEFINE_NFS_FOLIO_EVENT_DONE(nfs_writepages_done);
 DECLARE_EVENT_CLASS(nfs_write_congestion_event,
 		TP_PROTO(
 			const struct nfs_client *clp,
-			long inflight,
-			long limit
+			s64 inflight,
+			s64 limit
 		),
 
 		TP_ARGS(clp, inflight, limit),
 
 		TP_STRUCT__entry(
-			__field(long, inflight)
-			__field(long, limit)
+			__field(s64, inflight)
+			__field(s64, limit)
 			__string(dstaddr, clp->cl_hostname)
 			__field(bool, ds)
 		),
@@ -1112,7 +1112,7 @@ DECLARE_EVENT_CLASS(nfs_write_congestion_event,
 		),
 
 		TP_printk(
-			"dstaddr=%s%s inflight=%ld limit=%ld",
+			"dstaddr=%s%s inflight=%lld limit=%lld",
 			__get_str(dstaddr), __entry->ds ? " (DS)" : "",
 			__entry->inflight, __entry->limit
 		)
@@ -1122,8 +1122,8 @@ DECLARE_EVENT_CLASS(nfs_write_congestion_event,
 	DEFINE_EVENT(nfs_write_congestion_event, name, \
 			TP_PROTO( \
 				const struct nfs_client *clp, \
-				long inflight, \
-				long limit \
+				s64 inflight, \
+				s64 limit \
 			), \
 			TP_ARGS(clp, inflight, limit))
 
@@ -1159,8 +1159,8 @@ TRACE_EVENT(nfs_write_congestion_wait,
 			const struct nfs_client *clp,
 			const struct inode *inode,
 			const struct writeback_control *wbc,
-			long inflight,
-			long limit
+			s64 inflight,
+			s64 limit
 		),
 
 		TP_ARGS(clp, inode, wbc, inflight, limit),
@@ -1171,8 +1171,8 @@ TRACE_EVENT(nfs_write_congestion_wait,
 			__field(u64, fileid)
 			__field(int, sync_mode)
 			__field(unsigned int, wbc_flags)
-			__field(long, inflight)
-			__field(long, limit)
+			__field(s64, inflight)
+			__field(s64, limit)
 			__string(dstaddr, clp->cl_hostname)
 			__field(bool, ds)
 		),
@@ -1191,7 +1191,7 @@ TRACE_EVENT(nfs_write_congestion_wait,
 
 		TP_printk(
 			"fileid=%02x:%02x:%llu fhandle=0x%08x sync_mode=%s "
-			"wbc_flags=0x%x (%s) dstaddr=%s%s inflight=%ld limit=%ld",
+			"wbc_flags=0x%x (%s) dstaddr=%s%s inflight=%lld limit=%lld",
 			MAJOR(__entry->dev), MINOR(__entry->dev),
 			(unsigned long long)__entry->fileid,
 			__entry->fhandle,
@@ -1208,7 +1208,7 @@ TRACE_EVENT(nfs_write_congestion_wait_done,
 			const struct nfs_client *clp,
 			const struct inode *inode,
 			const struct writeback_control *wbc,
-			long inflight,
+			s64 inflight,
 			ktime_t start,
 			int error
 		),
@@ -1222,7 +1222,7 @@ TRACE_EVENT(nfs_write_congestion_wait_done,
 			__field(int, sync_mode)
 			__field(unsigned int, wbc_flags)
 			__field(int, error)
-			__field(long, inflight)
+			__field(s64, inflight)
 			__field(s64, elapsed)
 			__string(dstaddr, clp->cl_hostname)
 			__field(bool, ds)
@@ -1244,7 +1244,7 @@ TRACE_EVENT(nfs_write_congestion_wait_done,
 		TP_printk(
 			"error=%d fileid=%02x:%02x:%llu fhandle=0x%08x "
 			"sync_mode=%s wbc_flags=0x%x (%s) dstaddr=%s%s "
-			"inflight=%ld elapsed=%lldus",
+			"inflight=%lld elapsed=%lldus",
 			__entry->error,
 			MAJOR(__entry->dev), MINOR(__entry->dev),
 			(unsigned long long)__entry->fileid,

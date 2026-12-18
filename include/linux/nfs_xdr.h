@@ -1694,6 +1694,8 @@ struct nfs_pgio_header {
 	u32			ds_commit_idx;	/* ds index if ds_clp is set */
 	u32			pgio_mirror_idx;/* mirror index in pgio layer */
 	struct nfs4_deviceid_node *ds_dev;	/* device node ref held across the I/O */
+	struct nfs_client	*wcong_clp;	/* client charged for this WRITE */
+	unsigned int		wcong_bytes;	/* bytes charged to wcong_clp */
 };
 
 struct nfs_mds_commit_info {

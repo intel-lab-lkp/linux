@@ -712,6 +712,7 @@ static void nfs_pgio_data_destroy(struct nfs_pgio_header *hdr)
  */
 void nfs_pgio_header_free(struct nfs_pgio_header *hdr)
 {
+	nfs_write_congestion_uncharge(hdr);
 	nfs_pgio_data_destroy(hdr);
 	hdr->rw_ops->rw_free_header(hdr);
 }
@@ -808,6 +809,9 @@ int nfs_initiate_pgio(struct rpc_clnt *clnt, struct nfs_pgio_header *hdr,
 		(unsigned long long)hdr->inode->i_ino,
 		hdr->args.count,
 		(unsigned long long)hdr->args.offset);
+
+	/* The hdr may be freed as soon as the I/O is started */
+	nfs_write_congestion_charge(hdr);
 
 	if (localio) {
 		int ret = nfs_local_doio(NFS_SERVER(hdr->inode)->nfs_client,
