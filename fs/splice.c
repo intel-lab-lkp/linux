@@ -722,50 +722,25 @@ EXPORT_SYMBOL(iter_file_splice_write);
 ssize_t splice_to_socket(struct pipe_inode_info *pipe, struct file *out,
 			 loff_t *ppos, size_t len, unsigned int flags)
 {
+	struct splice_desc sd = {
+		.total_len = len,
+		.flags = flags,
+	};
 	struct socket *sock = sock_from_file(out);
 	struct bio_vec bvec[16];
 	struct msghdr msg = {};
 	ssize_t ret = 0;
-	size_t spliced = 0;
-	bool need_wakeup = false;
 
 	pipe_lock(pipe);
 
-	while (len > 0) {
+	splice_from_pipe_begin(&sd);
+	while (sd.total_len) {
 		unsigned int head, tail, bc = 0;
-		size_t remain = len;
+		size_t remain = sd.total_len;
 
-		/*
-		 * Check for signal early to make process killable when there
-		 * are always buffers available
-		 */
-		ret = -ERESTARTSYS;
-		if (signal_pending(current))
+		ret = splice_from_pipe_next(pipe, &sd);
+		if (ret <= 0)
 			break;
-
-		while (pipe_is_empty(pipe)) {
-			ret = 0;
-			if (!pipe->writers)
-				goto out;
-
-			if (spliced)
-				goto out;
-
-			ret = -EAGAIN;
-			if (flags & SPLICE_F_NONBLOCK)
-				goto out;
-
-			ret = -ERESTARTSYS;
-			if (signal_pending(current))
-				goto out;
-
-			if (need_wakeup) {
-				wakeup_pipe_writers(pipe);
-				need_wakeup = false;
-			}
-
-			pipe_wait_readable(pipe);
-		}
 
 		head = pipe->head;
 		tail = pipe->tail;
@@ -807,13 +782,13 @@ ssize_t splice_to_socket(struct pipe_inode_info *pipe, struct file *out,
 			msg.msg_flags |= MSG_DONTWAIT;
 
 		iov_iter_bvec(&msg.msg_iter, ITER_SOURCE, bvec, bc,
-			      len - remain);
+			      sd.total_len - remain);
 		ret = sock_sendmsg(sock, &msg);
 		if (ret <= 0)
 			break;
 
-		spliced += ret;
-		len -= ret;
+		sd.num_spliced += ret;
+		sd.total_len -= ret;
 		tail = pipe->tail;
 		while (ret > 0) {
 			struct pipe_buffer *buf = pipe_buf(pipe, tail);
@@ -832,15 +807,13 @@ ssize_t splice_to_socket(struct pipe_inode_info *pipe, struct file *out,
 		if (tail != pipe->tail) {
 			pipe->tail = tail;
 			if (pipe->files)
-				need_wakeup = true;
+				sd.need_wakeup = true;
 		}
 	}
 
-out:
 	pipe_unlock(pipe);
-	if (need_wakeup)
-		wakeup_pipe_writers(pipe);
-	return spliced ?: ret;
+	splice_from_pipe_end(pipe, &sd);
+	return sd.num_spliced ?: ret;
 }
 #endif
 
