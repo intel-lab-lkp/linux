@@ -813,6 +813,7 @@ struct nfs4_file {
 	struct nfsd_file	*fi_rdeleg_file;
 	int			fi_delegees;
 	struct knfsd_fh		fi_fhandle;
+	struct blocked_delegations *fi_blocked_delegations;
 	u32			fi_deleg_hash;
 	bool			fi_deleg_hash_valid;
 	bool			fi_had_conflict;
