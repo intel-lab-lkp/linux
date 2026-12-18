@@ -10669,7 +10669,7 @@ int netif_xdp_propagate(struct net_device *dev, struct netdev_bpf *bpf)
 			return -EBUSY;
 		}
 
-		if (dev_get_min_mp_channel_count(dev)) {
+		if (dev_mp_blocks_xdp(dev)) {
 			NL_SET_ERR_MSG(bpf->extack,
 				       "unable to propagate XDP to device using memory provider");
 			return -EBUSY;
@@ -10750,7 +10750,7 @@ static int dev_xdp_install(struct net_device *dev, enum bpf_xdp_mode mode,
 				       "unable to install XDP to device using tcp-data-split");
 			return -EBUSY;
 		}
-		if (dev_get_min_mp_channel_count(dev)) {
+		if (dev_mp_blocks_xdp(dev)) {
 			NL_SET_ERR_MSG(extack,
 				       "unable to install XDP to device using memory provider");
 			return -EBUSY;
@@ -11174,6 +11174,25 @@ err_out:
 	if (old_prog)
 		bpf_prog_put(old_prog);
 	return err;
+}
+
+/* Native XDP runs next to AF_XDP memory providers only, see
+ * &pp_memory_provider_params.xsk
+ */
+bool dev_mp_blocks_xdp(const struct net_device *dev)
+{
+	const struct pp_memory_provider_params *p;
+	unsigned int i;
+
+	netdev_assert_locked_ops_compat(dev);
+
+	for (i = 0; i < dev->real_num_rx_queues; i++) {
+		p = &dev->_rx[i].mp_params;
+		if (p->mp_ops && !p->xsk)
+			return true;
+	}
+
+	return false;
 }
 
 u32 dev_get_min_mp_channel_count(const struct net_device *dev)

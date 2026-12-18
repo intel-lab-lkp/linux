@@ -131,6 +131,13 @@ Driver RX Requirements
    circulation times, such as when userspace holds a reference in zerocopy
    scenarios.
 
+8. A driver that lets the AF_XDP memory provider back its queues sets
+   PP_FLAG_ALLOW_XSK_NETMEM. Such a queue needs no tcp-data-split. Its buffers
+   are unreadable to the driver as in item 5, and reach only the XDP program
+   of the queue, which reads them through the UMEM, and its AF_XDP socket. The
+   driver lets one context at a time use them, as the comment of the flag in
+   include/net/page_pool/types.h describes.
+
 Driver TX Requirements
 ======================
 

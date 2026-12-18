@@ -249,7 +249,7 @@ int xp_assign_dev(struct xsk_buff_pool *pool,
 		goto err_unreg_pool;
 	}
 
-	if (dev_get_min_mp_channel_count(netdev)) {
+	if (dev_mp_blocks_xdp(netdev)) {
 		err = -EBUSY;
 		goto err_unreg_pool;
 	}

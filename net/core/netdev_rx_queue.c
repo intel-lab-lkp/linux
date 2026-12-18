@@ -88,6 +88,51 @@ bool netif_rxq_has_unreadable_mp(struct net_device *dev, unsigned int rxq_idx)
 }
 EXPORT_SYMBOL(netif_rxq_has_unreadable_mp);
 
+/**
+ * netif_rxq_has_xsk_mp() - whether an AF_XDP memory provider backs an RX queue
+ * @dev: device of the queue
+ * @rxq_idx: RX queue of @dev itself, not of a lease
+ *
+ * The page pools of the queue that allow it take the provider, see
+ * %PP_FLAG_ALLOW_XSK_NETMEM. They are created under the instance lock,
+ * which the caller holds, so they agree with the answer.
+ *
+ * Return: true if the queue has an AF_XDP memory provider, see
+ * &pp_memory_provider_params.xsk.
+ */
+bool netif_rxq_has_xsk_mp(struct net_device *dev, unsigned int rxq_idx)
+{
+	netdev_assert_locked(dev);
+
+	if (rxq_idx >= dev->real_num_rx_queues)
+		return false;
+
+	return __netif_get_rx_queue(dev, rxq_idx)->mp_params.xsk;
+}
+EXPORT_SYMBOL(netif_rxq_has_xsk_mp);
+
+/**
+ * dev_has_xsk_mp() - whether an AF_XDP memory provider backs a queue of @dev
+ * @dev: device whose RX queues to check
+ *
+ * Context: the ops lock of @dev, see netdev_lock_ops()
+ * Return: true if an RX queue of @dev has an AF_XDP memory provider, see
+ * &pp_memory_provider_params.xsk.
+ */
+bool dev_has_xsk_mp(const struct net_device *dev)
+{
+	unsigned int i;
+
+	netdev_assert_locked_ops(dev);
+	for (i = 0; i < dev->real_num_rx_queues; i++) {
+		if (dev->_rx[i].mp_params.xsk)
+			return true;
+	}
+
+	return false;
+}
+EXPORT_SYMBOL(dev_has_xsk_mp);
+
 bool netif_rxq_has_mp(struct net_device *dev, unsigned int rxq_idx)
 {
 	if (rxq_idx < dev->real_num_rx_queues)
@@ -184,18 +229,13 @@ int netdev_rx_queue_restart(struct net_device *dev, unsigned int rxq_idx)
 }
 EXPORT_SYMBOL_NS_GPL(netdev_rx_queue_restart, "NETDEV_INTERNAL");
 
-static int __netif_mp_open_rxq(struct net_device *dev, unsigned int rxq_idx,
-			       const struct pp_memory_provider_params *p,
-			       struct netlink_ext_ack *extack)
+/* Providers other than AF_XDP serve the payload to the stack and leave the
+ * headers in pages of the driver, which needs header split and keeps native
+ * XDP off
+ */
+static int netif_mp_check_hds(struct net_device *dev,
+			      struct netlink_ext_ack *extack)
 {
-	const struct netdev_queue_mgmt_ops *qops = dev->queue_mgmt_ops;
-	struct netdev_queue_config qcfg[2];
-	struct netdev_rx_queue *rxq;
-	int ret;
-
-	if (!qops)
-		return -EOPNOTSUPP;
-
 	if (dev->cfg->hds_config != ETHTOOL_TCP_DATA_SPLIT_ENABLED) {
 		NL_SET_ERR_MSG(extack, "tcp-data-split is disabled");
 		return -EINVAL;
@@ -208,6 +248,28 @@ static int __netif_mp_open_rxq(struct net_device *dev, unsigned int rxq_idx,
 		NL_SET_ERR_MSG(extack, "unable to custom memory provider to device with XDP program attached");
 		return -EEXIST;
 	}
+
+	return 0;
+}
+
+static int __netif_mp_open_rxq(struct net_device *dev, unsigned int rxq_idx,
+			       const struct pp_memory_provider_params *p,
+			       struct netlink_ext_ack *extack)
+{
+	const struct netdev_queue_mgmt_ops *qops = dev->queue_mgmt_ops;
+	struct netdev_queue_config qcfg[2];
+	struct netdev_rx_queue *rxq;
+	int ret;
+
+	if (!qops)
+		return -EOPNOTSUPP;
+
+	/* An AF_XDP provider backs whole packets and needs the program */
+	if (!p->xsk) {
+		ret = netif_mp_check_hds(dev, extack);
+		if (ret)
+			return ret;
+	}
 	if (p->rx_page_size && !(qops->supported_params & QCFG_RX_PAGE_SIZE)) {
 		NL_SET_ERR_MSG(extack, "device does not support: rx_page_size");
 		return -EOPNOTSUPP;
@@ -219,7 +281,12 @@ static int __netif_mp_open_rxq(struct net_device *dev, unsigned int rxq_idx,
 		return -EEXIST;
 	}
 #ifdef CONFIG_XDP_SOCKETS
-	if (rxq->pool) {
+	/* An AF_XDP socket registers its pool at the queue before it binds
+	 * its provider, and the registration fails while the queue has
+	 * another pool. So for an AF_XDP memory provider, the pool is that
+	 * of its own socket.
+	 */
+	if (rxq->pool && !p->xsk) {
 		NL_SET_ERR_MSG(extack, "designated queue already in use by AF_XDP");
 		return -EBUSY;
 	}

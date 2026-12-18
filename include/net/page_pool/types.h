@@ -31,8 +31,30 @@
  */
 #define PP_FLAG_ALLOW_UNREADABLE_NETMEM BIT(3)
 
+/*
+ * Allow the AF_XDP memory provider of a queue to back the pool, see
+ * &pp_memory_provider_params.xsk. The driver registers the pool as the
+ * memory model of the RX queue, sets up XDP buffers with xdp_prepare_buff()
+ * at xdp_netmem_address() of their head, and puts heads back by netmem, not
+ * by address.
+ *
+ * Such a provider takes no lock, so the driver also lets one context at a
+ * time use the buffers of the queue: its NAPI, or an operation that runs
+ * only while that NAPI cannot use the rings of the queue, as a queue
+ * restart under the instance lock of the device, or an error recovery
+ * that the driver keeps apart from queue restarts. It fills and drains the
+ * rings only then, and fills them outside the NAPI only under the instance
+ * lock. It runs the NAPI once after the queue starts, so that its refill
+ * can ask for a wakeup, and lets the buffers leave the driver only to the
+ * AF_XDP socket of the queue, as the core turns XDP_PASS and XDP_TX of
+ * them into drops.
+ */
+#define PP_FLAG_ALLOW_XSK_NETMEM BIT(4)
+
 #define PP_FLAG_ALL		(PP_FLAG_DMA_MAP | PP_FLAG_DMA_SYNC_DEV | \
-				 PP_FLAG_SYSTEM_POOL | PP_FLAG_ALLOW_UNREADABLE_NETMEM)
+				 PP_FLAG_SYSTEM_POOL | \
+				 PP_FLAG_ALLOW_UNREADABLE_NETMEM | \
+				 PP_FLAG_ALLOW_XSK_NETMEM)
 
 /* Index limit to stay within PP_DMA_INDEX_BITS for DMA indices */
 #define PP_DMA_INDEX_LIMIT XA_LIMIT(1, BIT(PP_DMA_INDEX_BITS) - 1)
@@ -82,7 +104,7 @@ struct pp_alloc_cache {
  * @netdev:	netdev this pool will serve (leave as NULL if none or multiple)
  * @queue_idx:	queue idx this page_pool is being created for.
  * @flags:	PP_FLAG_DMA_MAP, PP_FLAG_DMA_SYNC_DEV, PP_FLAG_SYSTEM_POOL,
- *		PP_FLAG_ALLOW_UNREADABLE_NETMEM.
+ *		PP_FLAG_ALLOW_UNREADABLE_NETMEM, PP_FLAG_ALLOW_XSK_NETMEM.
  */
 struct page_pool_params {
 	struct_group_tagged(page_pool_params_fast, fast,
@@ -171,6 +193,12 @@ struct pp_memory_provider_params {
 	void *mp_priv;
 	const struct memory_provider_ops *mp_ops;
 	u32 rx_page_size;
+	/* Set when an AF_XDP socket binds the provider to the queue. The
+	 * provider then backs whole packets, and only the XDP program of the
+	 * queue consumes them, so the queue needs no header split and runs
+	 * native XDP.
+	 */
+	u8 xsk;
 };
 
 struct page_pool {
