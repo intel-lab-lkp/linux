@@ -540,8 +540,11 @@ static irqreturn_t ioc3_interrupt(int irq, void *dev_id)
 	readl(&regs->eisr);				/* Flush */
 
 	if (eisr & (EISR_RXOFLO | EISR_RXBUFOFLO | EISR_RXMEMERR |
-		    EISR_RXPARERR | EISR_TXBUFUFLO | EISR_TXMEMERR))
+		    EISR_RXPARERR | EISR_TXBUFUFLO | EISR_TXMEMERR)) {
+		/* The reset freed the buffers these RX/TX events refer to */
 		ioc3_error(dev_id, eisr);
+		return IRQ_HANDLED;
+	}
 	if (eisr & EISR_RXTIMERINT)
 		ioc3_rx(dev_id);
 	if (eisr & EISR_TXEXPLICIT)
@@ -720,7 +723,7 @@ static void ioc3_init(struct net_device *dev)
 
 	timer_delete_sync(&ip->ioc3_timer);	/* Kill if running	*/
 
-	writel(EMCR_RST, &regs->emcr);		/* Reset		*/
+	writel(EMCR_RST, &regs->emcr);		/* Reset, clears EISR	*/
 	readl(&regs->emcr);			/* Flush WB		*/
 	udelay(4);				/* Give it time ...	*/
 	writel(0, &regs->emcr);
