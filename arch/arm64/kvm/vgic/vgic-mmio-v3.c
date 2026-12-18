@@ -934,7 +934,7 @@ static int vgic_v3_alloc_redist_region(struct kvm *kvm, uint32_t index,
 					struct vgic_redist_region, list);
 
 		/* Don't mix single region and discrete redist regions */
-		if (!count && rdreg->count)
+		if ((!count && rdreg->count) || (count && !rdreg->count))
 			return -EINVAL;
 
 		if (!count)
