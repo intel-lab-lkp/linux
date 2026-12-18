@@ -10005,6 +10005,13 @@ static int ath11k_mac_op_sta_state(struct ieee80211_hw *hw,
 		spin_unlock_bh(&ar->ab->base_lock);
 		mutex_unlock(&ar->ab->tbl_mtx_lock);
 
+		/* The data path takes the station from peer->sta under
+		 * base_lock and passes it to mac80211 after the unlock, in
+		 * softirq context. mac80211 frees the station when this
+		 * returns, so wait until those users are done with it.
+		 */
+		synchronize_net();
+
 		ath11k_cfr_decrement_peer_count(ar, arsta);
 	} else if (old_state == IEEE80211_STA_AUTH &&
 		   new_state == IEEE80211_STA_ASSOC &&
