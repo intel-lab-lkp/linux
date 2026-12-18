@@ -66,6 +66,8 @@ struct rockchip_domain_info {
 };
 
 struct rockchip_pmu_info {
+	bool chain_status_inverted;
+
 	u32 pwr_offset;
 	u32 status_offset;
 	u32 req_offset;
@@ -557,6 +559,9 @@ static bool rockchip_pmu_domain_is_chain_on(struct rockchip_pm_domain *pd)
 
 	regmap_read(pmu->regmap,
 		    pmu->info->chain_status_offset + pd->info->mem_offset, &val);
+
+	if (pmu->info->chain_status_inverted)
+		return !(val & pd->info->mem_status_mask);
 
 	/* 1'b1: power on, 1'b0: power off */
 	return val & pd->info->mem_status_mask;
