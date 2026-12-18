@@ -2410,6 +2410,33 @@ static void gfs2_set_alloc_start(struct gfs2_rbm *rbm,
 	}
 }
 
+static int gfs2_inode_in_cache_match(struct inode *inode, u64 hashval,
+				     void *data)
+{
+	bool *found = data;
+
+	if (GFS2_I(inode)->i_no_addr != hashval)
+		return 0;
+
+	spin_lock(&inode->i_lock);
+	if (!(inode_state_read(inode) &
+	      (I_NEW | I_CREATING | I_FREEING | I_WILL_FREE))) {
+		*found = true;
+		spin_unlock(&inode->i_lock);
+		return -1;
+	}
+	spin_unlock(&inode->i_lock);
+	return 0;
+}
+
+static bool gfs2_inode_in_cache(struct super_block *sb, u64 no_addr)
+{
+	bool found = false;
+
+	find_inode_nowait(sb, no_addr, gfs2_inode_in_cache_match, &found);
+	return found;
+}
+
 /**
  * gfs2_alloc_blocks - Allocate one or more blocks of data and/or a dinode
  * @ip: the inode to allocate the block for
@@ -2451,8 +2478,14 @@ int gfs2_alloc_blocks(struct gfs2_inode *ip, u64 *bn, unsigned int *nblocks,
 		goto rgrp_error;
 	}
 
-	gfs2_alloc_extent(&rbm, dinode, nblocks);
 	block = gfs2_rbm_to_block(&rbm);
+	if (dinode && gfs2_inode_in_cache(sdp->sd_vfs, block)) {
+		fs_warn(sdp, "dinode block %llu already in inode cache\n",
+			(unsigned long long)block);
+		goto rgrp_error;
+	}
+
+	gfs2_alloc_extent(&rbm, dinode, nblocks);
 	rbm.rgd->rd_last_alloc = block - rbm.rgd->rd_data0;
 	if (!dinode) {
 		ip->i_goal = block + *nblocks - 1;
