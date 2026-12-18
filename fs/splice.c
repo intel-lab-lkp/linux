@@ -1728,6 +1728,7 @@ static noinline int vmsplice_feed_user_unlocked(struct pipe_inode_info *pipe,
 {
 	struct pipe_buffer bufs[PIPE_DEF_BUFFERS] __uninitialized;
 	unsigned int copied, nr, i;
+	int error;
 
 	nr = pipe_claim_tail(pipe, sd->total_len, sd->end, bufs);
 	/* Wake the writers for the space made so far like read() does. */
@@ -1736,7 +1737,7 @@ static noinline int vmsplice_feed_user_unlocked(struct pipe_inode_info *pipe,
 		pipe_wake_writers(pipe);
 		sd->need_wakeup = false;
 	}
-	copied = pipe_copy_claimed(bufs, nr, sd->u.data);
+	copied = pipe_copy_claimed(pipe, bufs, nr, sd->u.data, &error);
 	pipe_lock(pipe);
 
 	/* The ring may be a different one now. */
@@ -1747,14 +1748,16 @@ static noinline int vmsplice_feed_user_unlocked(struct pipe_inode_info *pipe,
 			break;
 	}
 	pipe_unclaim(pipe);
-	if (copied < nr)
-		return -EFAULT;
+	if (error == -ENODATA)
+		return 0;
+	if (error)
+		return error;
 	return sd->total_len ? 1 : 0;
 }
 
 /*
- * splice_from_pipe_feed() for user memory. A page fault there is taken
- * without the pipe lock.
+ * splice_from_pipe_feed() for user memory. A page fault there and waiting for
+ * a buffer to be confirmed happen without the pipe lock.
  */
 static int vmsplice_feed_user(struct pipe_inode_info *pipe,
 			      struct splice_desc *sd)
@@ -1771,15 +1774,8 @@ static int vmsplice_feed_user(struct pipe_inode_info *pipe,
 		if (!len)
 			return 0;
 
-		ret = pipe_buf_confirm(pipe, buf);
-		if (unlikely(ret)) {
-			if (ret == -ENODATA)
-				ret = 0;
-			return ret;
-		}
-
 		/* Memory that needed a page fault once likely needs more. */
-		if (likely(!unlocked))
+		if (likely(!unlocked && !pipe_buf_try_confirm(pipe, buf)))
 			copied = pipe_buf_copy_nofault(buf, len, sd->u.data);
 		if (unlikely(copied < len)) {
 			/* Copy this buffer and more without the pipe lock. */
