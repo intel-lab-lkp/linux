@@ -692,8 +692,6 @@ static int isp_pipeline_enable(struct isp_pipeline *pipe,
 
 	pipe->do_propagation = false;
 
-	mutex_lock(&isp->media_dev.graph_mutex);
-
 	entity = &pipe->output->video.entity;
 	while (1) {
 		pad = &entity->pads[0];
@@ -708,10 +706,8 @@ static int isp_pipeline_enable(struct isp_pipeline *pipe,
 		subdev = media_entity_to_v4l2_subdev(entity);
 
 		ret = v4l2_subdev_call(subdev, video, s_stream, mode);
-		if (ret < 0 && ret != -ENOIOCTLCMD) {
-			mutex_unlock(&isp->media_dev.graph_mutex);
+		if (ret < 0 && ret != -ENOIOCTLCMD)
 			return ret;
-		}
 
 		if (subdev == &isp->isp_ccdc.subdev) {
 			v4l2_subdev_call(&isp->isp_aewb.subdev, video,
@@ -727,8 +723,6 @@ static int isp_pipeline_enable(struct isp_pipeline *pipe,
 		if (subdev->dev != isp->dev)
 			break;
 	}
-
-	mutex_unlock(&isp->media_dev.graph_mutex);
 
 	return 0;
 }
