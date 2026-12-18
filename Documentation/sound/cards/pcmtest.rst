@@ -20,7 +20,7 @@ At this moment the driver can do the following things:
 	* Report wrong change results from a mixer control
 
 It supports up to 8 substreams and 4 channels. Also it supports both interleaved and
-non-interleaved access modes.
+non-interleaved access modes, with read/write and with mmap.
 
 Also, this driver can check the playback stream for containing the predefined pattern,
 which is used in the corresponding selftest (alsa/test-pcmtest-driver.c) to check the PCM
