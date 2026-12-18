@@ -45,7 +45,9 @@
 			{ BIT(NFS_INO_LAYOUTCOMMIT), "NEED_LAYOUTCOMMIT" }, \
 			{ BIT(NFS_INO_LAYOUTCOMMITTING), "LAYOUTCOMMIT" }, \
 			{ BIT(NFS_INO_LAYOUTSTATS), "LAYOUTSTATS" }, \
-			{ BIT(NFS_INO_ODIRECT), "ODIRECT" })
+			{ BIT(NFS_INO_ODIRECT), "ODIRECT" }, \
+			{ BIT(NFS_INO_FLUSH_ASYNC), "FLUSH_ASYNC" }, \
+			{ BIT(NFS_INO_FLUSH_ASYNC_AGAIN), "FLUSH_ASYNC_AGAIN" })
 
 #define nfs_show_wb_flags(v) \
 	__print_flags(v, "|", \
@@ -1129,6 +1131,7 @@ DECLARE_EVENT_CLASS(nfs_write_congestion_event,
 
 DEFINE_NFS_WRITE_CONGESTION_EVENT(nfs_write_congestion_on);
 DEFINE_NFS_WRITE_CONGESTION_EVENT(nfs_write_congestion_off);
+DEFINE_NFS_WRITE_CONGESTION_EVENT(nfs_write_congestion_stop);
 
 TRACE_DEFINE_ENUM(WB_SYNC_NONE);
 TRACE_DEFINE_ENUM(WB_SYNC_ALL);
@@ -1261,13 +1264,15 @@ TRACE_DEFINE_ENUM(NFS_WCONG_SKIP_SIGNAL);
 TRACE_DEFINE_ENUM(NFS_WCONG_SKIP_WB_ERROR);
 TRACE_DEFINE_ENUM(NFS_WCONG_SKIP_SEND_ERROR);
 TRACE_DEFINE_ENUM(NFS_WCONG_SKIP_INTEGRITY);
+TRACE_DEFINE_ENUM(NFS_WCONG_SKIP_NOWAIT);
 
 #define show_nfs_wcong_skip_reason(reason) \
 	__print_symbolic(reason, \
 			{ NFS_WCONG_SKIP_SIGNAL, "SIGNAL" }, \
 			{ NFS_WCONG_SKIP_WB_ERROR, "WB_ERROR" }, \
 			{ NFS_WCONG_SKIP_SEND_ERROR, "SEND_ERROR" }, \
-			{ NFS_WCONG_SKIP_INTEGRITY, "INTEGRITY" })
+			{ NFS_WCONG_SKIP_INTEGRITY, "INTEGRITY" }, \
+			{ NFS_WCONG_SKIP_NOWAIT, "NOWAIT" })
 
 TRACE_EVENT(nfs_write_congestion_skip,
 		TP_PROTO(
@@ -1319,6 +1324,48 @@ TRACE_EVENT(nfs_write_congestion_skip,
 			__entry->inflight
 		)
 );
+
+DECLARE_EVENT_CLASS(nfs_flush_async_event,
+		TP_PROTO(
+			const struct inode *inode,
+			int error
+		),
+
+		TP_ARGS(inode, error),
+
+		TP_STRUCT__entry(
+			__field(dev_t, dev)
+			__field(u32, fhandle)
+			__field(u64, fileid)
+			__field(int, error)
+		),
+
+		TP_fast_assign(
+			__entry->dev = inode->i_sb->s_dev;
+			__entry->fileid = inode->i_ino;
+			__entry->fhandle = nfs_fhandle_hash(NFS_FH(inode));
+			__entry->error = error < 0 ? error : 0;
+		),
+
+		TP_printk(
+			"fileid=%02x:%02x:%llu fhandle=0x%08x error=%d",
+			MAJOR(__entry->dev), MINOR(__entry->dev),
+			(unsigned long long)__entry->fileid,
+			__entry->fhandle,
+			__entry->error
+		)
+);
+
+#define DEFINE_NFS_FLUSH_ASYNC_EVENT(name) \
+	DEFINE_EVENT(nfs_flush_async_event, name, \
+			TP_PROTO( \
+				const struct inode *inode, \
+				int error \
+			), \
+			TP_ARGS(inode, error))
+
+DEFINE_NFS_FLUSH_ASYNC_EVENT(nfs_flush_async_queue);
+DEFINE_NFS_FLUSH_ASYNC_EVENT(nfs_flush_async_done);
 
 DECLARE_EVENT_CLASS(nfs_kiocb_event,
 		TP_PROTO(

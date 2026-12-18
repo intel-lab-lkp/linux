@@ -75,7 +75,11 @@ WRITEs handled locally by LOCALIO. Once that count exceeds the limit,
 the client instance is marked congested, and a process writing back
 dirty data to it waits after its next WRITE until the count falls to
 three quarters of the limit. This applies to writeback by the flusher
-threads as well as to fsync(), close() and sync(). Data that the client
+threads as well as to fsync(), close() and sync(). The exception is
+close() of a file under an NFSv4 write delegation whose space_limit lets
+the client keep the data cached: it starts writeback without waiting,
+and once the server is congested it hands the remaining dirty data to a
+background work item, which is throttled as usual. Data that the client
 is still gathering into a WRITE is not counted, and O_DIRECT writes are
 neither counted nor throttled. Writeback of a single page that the
 client starts itself, for example before it reads the page, writes to
