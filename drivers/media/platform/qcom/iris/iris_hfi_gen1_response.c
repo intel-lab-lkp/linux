@@ -204,13 +204,14 @@ static void iris_hfi_gen1_event_seq_changed(struct iris_inst *inst,
 	iris_hfi_gen1_read_changed_params(inst, pkt);
 
 	if (inst->state != IRIS_INST_ERROR && !(inst->sub_state & IRIS_INST_SUB_FIRST_IPSC)) {
-
 		flush_pkt.shdr.hdr.size = sizeof(struct hfi_session_flush_pkt);
 		flush_pkt.shdr.hdr.pkt_type = HFI_CMD_SESSION_FLUSH;
 		flush_pkt.shdr.session_id = inst->session_id;
 		flush_pkt.flush_type = HFI_FLUSH_OUTPUT;
-		if (!iris_hfi_queue_cmd_write(inst, &flush_pkt, flush_pkt.shdr.hdr.size))
+		if (!iris_hfi_queue_cmd_write(inst, &flush_pkt, flush_pkt.shdr.hdr.size)) {
+			reinit_completion(&inst->flush_completion);
 			inst->flush_responses_pending++;
+		}
 	}
 
 	iris_vdec_src_change(inst);
@@ -466,6 +467,11 @@ static void iris_hfi_gen1_session_ftb_done(struct iris_inst *inst, void *packet)
 	}
 	if (!found)
 		goto error;
+
+	if (buf->type == BUF_DPB) {
+		buf->attr &= ~BUF_ATTR_QUEUED;
+		return;
+	}
 
 	buf->data_offset = offset;
 	buf->data_size = filled_len;
@@ -741,7 +747,7 @@ static void iris_hfi_gen1_handle_response(struct iris_core *core, void *response
 
 			if (pkt_info->pkt == HFI_MSG_SESSION_FLUSH) {
 				if (!(--inst->flush_responses_pending))
-					complete(&inst->flush_completion);
+					complete_all(&inst->flush_completion);
 			} else {
 				complete(&inst->completion);
 			}

@@ -553,6 +553,22 @@ int iris_vdec_start_cmd(struct iris_inst *inst)
 
 	if (inst->sub_state & IRIS_INST_SUB_DRC &&
 	    inst->sub_state & IRIS_INST_SUB_DRC_LAST) {
+		if (inst->flush_responses_pending) {
+			ret = iris_wait_for_session_response(inst, true);
+			if (ret)
+				return ret;
+
+			if (!iris_drc_pending(inst) || inst->state == IRIS_INST_INIT ||
+			    inst->state == IRIS_INST_ERROR)
+				return -EBUSY;
+		}
+
+		if (inst->state == IRIS_INST_STREAMING) {
+			ret = iris_queue_dequeued_internal_buffers(inst, BUF_DPB);
+			if (ret)
+				return ret;
+		}
+
 		vb2_clear_last_buffer_dequeued(dst_vq);
 		clear_sub_state = IRIS_INST_SUB_DRC | IRIS_INST_SUB_DRC_LAST;
 
