@@ -472,6 +472,42 @@ static bool valid_connector_possible_encoders(const struct vkms_config *config)
 	return true;
 }
 
+static bool valid_connector_colorspaces(const struct vkms_config *config)
+{
+	struct drm_device *dev = config->dev ? &config->dev->drm : NULL;
+	struct vkms_config_connector *connector_cfg;
+
+	vkms_config_for_each_connector(config, connector_cfg) {
+		u32 colorspaces = vkms_config_connector_get_supported_colorspaces(connector_cfg);
+		u32 supported_colorspaces;
+
+		if (!colorspaces)
+			continue;
+
+		switch (connector_cfg->type) {
+		case DRM_MODE_CONNECTOR_HDMIA:
+		case DRM_MODE_CONNECTOR_HDMIB:
+			supported_colorspaces = DRM_MODE_HDMI_COLORSPACES;
+			break;
+		case DRM_MODE_CONNECTOR_DisplayPort:
+		case DRM_MODE_CONNECTOR_eDP:
+			supported_colorspaces = DRM_MODE_DP_COLORSPACES;
+			break;
+		default:
+			drm_info(dev,
+				 "Colorspaces are only supported on HDMI, DisplayPort and eDP connectors\n");
+			return false;
+		}
+
+		if (colorspaces & ~supported_colorspaces) {
+			drm_info(dev, "Colorspace value contains invalid bits\n");
+			return false;
+		}
+	}
+
+	return true;
+}
+
 bool vkms_config_is_valid(const struct vkms_config *config)
 {
 	struct drm_device *dev = config->dev ? &config->dev->drm : NULL;
@@ -547,6 +583,9 @@ bool vkms_config_is_valid(const struct vkms_config *config)
 		return false;
 
 	if (!valid_connector_possible_encoders(config))
+		return false;
+
+	if (!valid_connector_colorspaces(config))
 		return false;
 
 	return true;
@@ -647,6 +686,10 @@ static int vkms_config_show(struct seq_file *m, void *data)
 				   drm_get_connector_status_name(vkms_config_connector_get_status(connector_cfg)));
 			seq_printf(m, "\ttype=%s\n",
 				   drm_get_connector_type_name(vkms_config_connector_get_type(connector_cfg)));
+			seq_puts(m, "\tsupported colorspaces=");
+			show_bitfield(m, vkms_config_connector_get_supported_colorspaces(connector_cfg),
+				      drm_get_colorspace_name);
+			seq_puts(m, "\n");
 		}
 	}
 
@@ -1040,6 +1083,27 @@ void vkms_config_connector_put(struct vkms_config_connector *connector_cfg)
 	kref_put(&connector_cfg->refcnt, vkms_config_connector_release);
 }
 EXPORT_SYMBOL_IF_KUNIT(vkms_config_connector_put);
+
+void vkms_config_connector_set_type(struct vkms_config_connector *connector_cfg,
+				   int type)
+{
+	connector_cfg->type = type;
+
+	switch (type) {
+	case DRM_MODE_CONNECTOR_HDMIA:
+	case DRM_MODE_CONNECTOR_HDMIB:
+		connector_cfg->supported_colorspaces = DRM_MODE_HDMI_COLORSPACES;
+		break;
+	case DRM_MODE_CONNECTOR_DisplayPort:
+	case DRM_MODE_CONNECTOR_eDP:
+		connector_cfg->supported_colorspaces = DRM_MODE_DP_COLORSPACES;
+		break;
+	default:
+		connector_cfg->supported_colorspaces = 0;
+		break;
+	}
+}
+EXPORT_SYMBOL_IF_KUNIT(vkms_config_connector_set_type);
 
 void vkms_config_destroy_connector(struct vkms_config_connector *connector_cfg)
 {

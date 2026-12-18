@@ -155,6 +155,10 @@ struct vkms_config_encoder {
  * @type: Store the type of connector using DRM_MODE_CONNECTOR_* values
  * @config: The vkms_config this connector belongs to
  * @status: Status (connected, disconnected...) of the connector
+ * @supported_colorspaces: Bitmask of all the supported colorspaces. Values
+ *                         are the sames as ones accepted by
+ *                         drm_mode_create_hdmi_colorspace_property() and
+ *                         drm_mode_create_dp_colorspace_property()
  * @possible_encoders: Array of encoders that can be used with this connector
  * @unlinked: Set when the connector was unlinked from config->connectors
  *            by vkms_config_destroy_connector()
@@ -172,6 +176,7 @@ struct vkms_config_connector {
 
 	int type;
 	enum drm_connector_status status;
+	u32 supported_colorspaces;
 	struct xarray possible_encoders;
 	bool unlinked;
 
@@ -296,6 +301,31 @@ DEFINE_FREE(vkms_config_put, struct vkms_config *, if (_T) vkms_config_put(_T));
 void vkms_config_destroy(struct vkms_config *config);
 
 /**
+ * vkms_config_connector_set_supported_colorspaces() - Set the supported colorspaces for a connector
+ * @connector_cfg: Connector configuration to modify
+ * @supported_colorspaces: Bitmask of supported colorspaces (DRM_MODE_COLORIMETRY_*)
+ */
+static inline void
+vkms_config_connector_set_supported_colorspaces(struct vkms_config_connector *connector_cfg,
+						u32 supported_colorspaces)
+{
+	connector_cfg->supported_colorspaces = supported_colorspaces;
+}
+
+/**
+ * vkms_config_connector_get_supported_colorspaces() - Get the supported colorspaces for a connector
+ * @connector_cfg: Connector configuration to query
+ *
+ * Returns:
+ * Bitmask of supported colorspaces (DRM_MODE_COLORIMETRY_*)
+ */
+static inline u32
+vkms_config_connector_get_supported_colorspaces(const struct vkms_config_connector *connector_cfg)
+{
+	return connector_cfg->supported_colorspaces;
+}
+
+/**
  * vkms_config_get_device_name() - Return the name of the device
  * @config: Configuration to get the device name from
  *
@@ -410,13 +440,12 @@ vkms_config_connector_get_type(const struct vkms_config_connector *connector_cfg
  * vkms_config_connector_set_type() - Set the connector type
  * @connector_cfg: Connector to set the type to
  * @type: New connector type
+ *
+ * Setting the type also derives supported_colorspaces: the full HDMI range
+ * for HDMI connectors, the full DP range for DisplayPort/eDP, none otherwise.
  */
-static inline void
-vkms_config_connector_set_type(struct vkms_config_connector *connector_cfg,
-			       int type)
-{
-	connector_cfg->type = type;
-}
+void vkms_config_connector_set_type(struct vkms_config_connector *connector_cfg,
+				    int type);
 
 /*
  * vkms_config_plane_get_default_rotation() - Get the default rotation for a plane

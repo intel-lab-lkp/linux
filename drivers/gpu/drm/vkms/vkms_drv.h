@@ -251,11 +251,15 @@ struct vkms_config_plane;
  * @drm: Base device in DRM
  * @faux_dev: Associated faux device
  * @config: Configuration used in this VKMS device
+ * @hdmi_colorspace_property: Shared colorspace property for HDMI connectors
+ * @dp_colorspace_property: Shared colorspace property for DP connectors
  */
 struct vkms_device {
 	struct drm_device drm;
 	struct faux_device *faux_dev;
 	const struct vkms_config *config;
+	struct drm_property *hdmi_colorspace_property;
+	struct drm_property *dp_colorspace_property;
 };
 
 /*

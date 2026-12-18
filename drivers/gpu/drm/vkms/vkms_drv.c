@@ -156,6 +156,25 @@ static int vkms_modeset_init(struct vkms_device *vkmsdev)
 	return vkms_output_init(vkmsdev);
 }
 
+static struct drm_property *vkms_create_colorspace_property(struct drm_device *dev,
+							   u32 supported_colorspaces)
+{
+	struct drm_prop_enum_list enum_list[DRM_MODE_COLORIMETRY_COUNT];
+	u32 colorspaces = supported_colorspaces | BIT(DRM_MODE_COLORIMETRY_DEFAULT);
+	int i, len = 0;
+
+	for (i = 0; i < DRM_MODE_COLORIMETRY_COUNT; i++) {
+		if (!(colorspaces & BIT(i)))
+			continue;
+		enum_list[len].type = i;
+		enum_list[len].name = drm_get_colorspace_name(i);
+		len++;
+	}
+
+	return drm_property_create_enum(dev, DRM_MODE_PROP_ENUM, "Colorspace",
+					enum_list, len);
+}
+
 static int __vkms_create(struct vkms_config *config)
 {
 	int ret;
@@ -211,6 +230,16 @@ static int __vkms_create(struct vkms_config *config)
 	}
 
 	vkms_config_register_debugfs(vkms_device);
+
+	vkms_device->hdmi_colorspace_property = vkms_create_colorspace_property(&vkms_device->drm,
+						DRM_MODE_HDMI_COLORSPACES);
+	vkms_device->dp_colorspace_property = vkms_create_colorspace_property(&vkms_device->drm,
+					      DRM_MODE_DP_COLORSPACES);
+	if (!vkms_device->hdmi_colorspace_property ||
+	    !vkms_device->dp_colorspace_property) {
+		ret = -ENOMEM;
+		goto out_devres;
+	}
 
 	ret = drm_dev_register(&vkms_device->drm, 0);
 	if (ret)

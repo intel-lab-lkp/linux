@@ -76,6 +76,43 @@ static void vkms_connector_static_cfg_release(struct drm_device *dev, void *res)
 	vkms_config_connector_put(connector->cfg);
 }
 
+/**
+ * vkms_connector_init - Common initialization for all vkms connectors
+ * @connector: Already allocated connector
+ * @connector_cfg: Configuration to apply
+ *
+ * Returns: 0 on success, errno on error
+ */
+static int __must_check vkms_connector_init(struct vkms_connector *connector,
+					    struct vkms_config_connector *connector_cfg)
+{
+	int ret = 0;
+
+	if (vkms_config_connector_get_supported_colorspaces(connector_cfg) &&
+	    (connector_cfg->type == DRM_MODE_CONNECTOR_HDMIA ||
+	     connector_cfg->type == DRM_MODE_CONNECTOR_HDMIB ||
+	     connector_cfg->type == DRM_MODE_CONNECTOR_DisplayPort ||
+	     connector_cfg->type == DRM_MODE_CONNECTOR_eDP)) {
+		struct vkms_device *vkmsdev = drm_device_to_vkms_device(connector->base.dev);
+
+		bool hdmi = connector_cfg->type == DRM_MODE_CONNECTOR_HDMIA ||
+			    connector_cfg->type == DRM_MODE_CONNECTOR_HDMIB;
+		connector->base.colorspace_property = hdmi ?
+			vkmsdev->hdmi_colorspace_property :
+			vkmsdev->dp_colorspace_property;
+
+		ret = drm_connector_attach_colorspace_property(&connector->base);
+		if (ret) {
+			connector->base.colorspace_property = NULL;
+
+			return ret;
+		}
+	}
+	drm_connector_attach_hdr_output_metadata_property(&connector->base);
+
+	return 0;
+}
+
 struct vkms_connector *vkms_connector_init_static(struct vkms_device *vkmsdev,
 						  struct vkms_config_connector *connector_cfg)
 {
@@ -89,6 +126,10 @@ struct vkms_connector *vkms_connector_init_static(struct vkms_device *vkmsdev,
 
 	ret = drmm_connector_init(dev, &connector->base, &vkms_connector_funcs,
 				  vkms_config_connector_get_type(connector_cfg), NULL);
+	if (ret)
+		return ERR_PTR(ret);
+
+	ret = vkms_connector_init(connector, connector_cfg);
 	if (ret)
 		return ERR_PTR(ret);
 
