@@ -1470,6 +1470,19 @@ void i40e_clean_rx_ring(struct i40e_ring *rx_ring)
 	if (!rx_ring->rx_bi)
 		return;
 
+	/* Return the buffer of a multi-buffer packet whose remaining
+	 * descriptors were never processed.  i40e_clean_rx_irq() can exit
+	 * mid-packet ("if (!size) break") and keeps the state across polls
+	 * by design; after this function frees the ring buffers the armed
+	 * xdp_buff would point into freed memory, so drop it first.
+	 * xdp_return_buff() consumes the pending handoff references so the
+	 * slot drain below returns the pages exactly once.
+	 */
+	if (rx_ring->xdp_ctx.xdp.data) {
+		xdp_return_buff(&rx_ring->xdp_ctx.xdp);
+		rx_ring->xdp_ctx.xdp.data = NULL;
+	}
+
 	if (xdp_rxq_info_is_reg(&rx_ring->xdp_rxq))
 		xdp_rxq_info_unreg(&rx_ring->xdp_rxq);
 
