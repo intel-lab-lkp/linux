@@ -1415,6 +1415,41 @@ revert:
 	goto out;
 }
 
+static void veth_tx_timeout(struct net_device *dev, unsigned int txqueue)
+{
+	struct netdev_queue *txq = netdev_get_tx_queue(dev, txqueue);
+	struct veth_priv *priv = netdev_priv(dev);
+	unsigned long napi_state = 0;
+	struct net_device *rcv;
+	bool masked = false;
+	unsigned long xoff;
+
+	xoff = READ_ONCE(txq->state) & QUEUE_STATE_ANY_XOFF;
+
+	rcu_read_lock();
+	rcv = rcu_dereference(priv->peer);
+	if (rcv && txqueue < rcv->real_num_rx_queues) {
+		struct veth_priv *rcv_priv = netdev_priv(rcv);
+		struct veth_rq *rq = &rcv_priv->rq[txqueue];
+
+		if (rcu_access_pointer(rq->napi)) {
+			masked = READ_ONCE(rq->rx_notify_masked);
+			napi_state = READ_ONCE(rq->xdp_napi.state);
+			/* Recover lost NAPI wakeup if rx_notify_masked stuck */
+			if (!(napi_state & NAPIF_STATE_SCHED))
+				veth_napi_schedule(rq);
+		}
+	}
+	rcu_read_unlock();
+
+	netdev_err(dev,
+		   "veth backpressure stalled(n:%ld) TXQ(%u) masked:%d state:%#lx xoff:%#lx\n",
+		   atomic_long_read(&txq->trans_timeout), txqueue,
+		   masked, napi_state, xoff);
+
+	netif_tx_wake_queue(txq);
+}
+
 static int veth_open(struct net_device *dev)
 {
 	struct veth_priv *priv = netdev_priv(dev);
@@ -1753,6 +1788,7 @@ static const struct net_device_ops veth_netdev_ops = {
 	.ndo_bpf		= veth_xdp,
 	.ndo_xdp_xmit		= veth_ndo_xdp_xmit,
 	.ndo_get_peer_dev	= veth_peer_dev,
+	.ndo_tx_timeout		= veth_tx_timeout,
 };
 
 static const struct xdp_metadata_ops veth_xdp_metadata_ops = {
