@@ -6258,6 +6258,14 @@ pci_ers_result_t amdgpu_pci_error_detected(struct pci_dev *pdev, pci_channel_sta
 	case pci_channel_io_perm_failure:
 		/* Permanent error, prepare for device removal */
 		dev_info(adev->dev, "pci_channel_io_perm_failure: state(%d)!!\n", state);
+		/*
+		 * Still set if the recovery failed and neither slot_reset() nor
+		 * resume() released the reset lock taken in the frozen case.
+		 */
+		if (adev->pcie_reset_ctx.reset_prepared) {
+			amdgpu_device_unlock_reset_domain(adev->reset_domain);
+			adev->pcie_reset_ctx.reset_prepared = false;
+		}
 		return PCI_ERS_RESULT_DISCONNECT;
 	}
 
