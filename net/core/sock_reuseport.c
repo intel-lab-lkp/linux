@@ -187,6 +187,19 @@ static struct sock_reuseport *__reuseport_alloc(unsigned int max_socks)
 	return reuse;
 }
 
+static unsigned short reuseport_compute_score(struct sock *sk)
+{
+	unsigned short score = 0;
+
+	if (sk->sk_family == AF_INET)
+		score |= REUSEPORT_SCORE_IPV4;
+
+	if (sk->sk_bound_dev_if)
+		score |= REUSEPORT_SCORE_IFINDEX;
+
+	return score;
+}
+
 int reuseport_alloc(struct sock *sk, bool bind_inany)
 {
 	struct sock_reuseport *reuse;
@@ -215,6 +228,8 @@ int reuseport_alloc(struct sock *sk, bool bind_inany)
 		 */
 		if (bind_inany)
 			reuse->bind_inany = bind_inany;
+
+		reuse->score = reuseport_compute_score(sk);
 		goto out;
 	}
 
@@ -235,6 +250,7 @@ int reuseport_alloc(struct sock *sk, bool bind_inany)
 	reuse->bind_inany = bind_inany;
 	reuse->socks[0] = sk;
 	reuse->num_socks = 1;
+	reuse->score = reuseport_compute_score(sk);
 	reuseport_get_incoming_cpu(sk, reuse);
 	rcu_assign_pointer(sk->sk_reuseport_cb, reuse);
 
@@ -280,6 +296,7 @@ static struct sock_reuseport *reuseport_grow(struct sock_reuseport *reuse)
 	more_reuse->bind_inany = reuse->bind_inany;
 	more_reuse->has_conns = reuse->has_conns;
 	more_reuse->incoming_cpu = reuse->incoming_cpu;
+	more_reuse->score = reuse->score;
 
 	memcpy(more_reuse->socks, reuse->socks,
 	       reuse->num_socks * sizeof(struct sock *));
@@ -400,6 +417,7 @@ static int reuseport_resurrect(struct sock *sk, struct sock_reuseport *old_reuse
 
 		reuse->reuseport_id = id;
 		reuse->bind_inany = bind_inany;
+		reuse->score = reuseport_compute_score(sk);
 	} else {
 		/* Move sk from the old group to the new one if
 		 * - all the other listeners in the old group were close()d or
