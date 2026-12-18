@@ -1,0 +1,113 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0
+# description: event tracing - concurrent static_call and jump_label batching
+# requires: set_event function_graph:tracer
+
+do_reset() {
+	reset_tracer || :
+	echo > set_event || :
+	clear_trace || :
+}
+
+fail() { #msg
+	echo "$1"
+	exit_fail
+}
+
+DD_CTL="/proc/dynamic_debug/control"
+if [ ! -w "$DD_CTL" ]; then
+	echo "$DD_CTL not writable"
+	exit_unsupported
+fi
+
+dd_prefix=
+for p in drivers/base/ drivers/acpi/ kernel/ fs/ net/; do
+	if awk -v pfx="$p" '!/^#/ && index($1, pfx) == 1 && $NF !~ /^class:/ { found=1; exit } END { exit !found }' "$DD_CTL"; then
+		dd_prefix=$p
+		break
+	fi
+done
+if [ -z "$dd_prefix" ]; then
+	dd_prefix=$(awk '!/^#/ && $NF !~ /^class:/ {
+		sub(/:.*/, "", $1); sub(/[^\/]+$/, "", $1); print $1; exit
+	}' "$DD_CTL")
+fi
+if [ -z "$dd_prefix" ]; then
+	echo "no dynamic_debug callsites"
+	exit_unsupported
+fi
+
+saved_dd=$(awk -v pfx="$dd_prefix" '
+	!/^#/ && index($1, pfx) == 1 && $3 ~ /p/ && $NF !~ /^class:/ {
+		print "file " $1 " +p"
+	}' "$DD_CTL")
+
+# Stress concurrent static_call_batch() (via set_event) and
+# static_call_update() (via function_graph) against jump_label
+# static_key_batch() (via dynamic_debug).
+cleanup() {
+	if [ -n "${pid_sc:-}" ]; then
+		kill "$pid_sc" 2>/dev/null || :
+		wait "$pid_sc" 2>/dev/null || :
+		pid_sc=
+	fi
+	if [ -n "${pid_dd:-}" ]; then
+		kill "$pid_dd" 2>/dev/null || :
+		wait "$pid_dd" 2>/dev/null || :
+		pid_dd=
+	fi
+	echo "file ${dd_prefix}* -p" > "$DD_CTL" 2>/dev/null || :
+	if [ -n "$saved_dd" ]; then
+		printf '%s\n' "$saved_dd" | while IFS= read -r q; do
+			echo "$q" > "$DD_CTL" 2>/dev/null || :
+		done
+	fi
+	do_reset
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
+
+(
+	i=0
+	while [ "$i" -lt 6 ]; do
+		echo '*:*' > set_event
+		echo > set_event
+		echo function_graph > current_tracer
+		echo nop > current_tracer
+		i=$((i + 1))
+	done
+) &
+pid_sc=$!
+
+(
+	i=0
+	while [ "$i" -lt 6 ]; do
+		echo "file ${dd_prefix}* +p" > "$DD_CTL"
+		echo "file ${dd_prefix}* -p" > "$DD_CTL"
+		i=$((i + 1))
+	done
+) &
+pid_dd=$!
+
+rc=0
+wait "$pid_sc" || rc=$?
+pid_sc=
+wait "$pid_dd" || rc=$?
+pid_dd=
+if [ "$rc" -ne 0 ]; then
+	fail "background worker failed ($rc)"
+fi
+
+# Verify mass event enable armed events and clear_events disarms them.
+echo '*:*' > set_event
+count=$(wc -l < set_event)
+if [ "$count" -eq 0 ]; then
+	fail "set_event empty after enable"
+fi
+echo > set_event
+count=$(wc -l < set_event)
+if [ "$count" -ne 0 ]; then
+	fail "set_event not empty after clear"
+fi
+
+exit 0
