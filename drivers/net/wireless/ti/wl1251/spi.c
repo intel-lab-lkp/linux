@@ -298,25 +298,18 @@ static int wl1251_spi_probe(struct spi_device *spi)
 
 	irq_set_irq_type(wl->irq, IRQ_TYPE_EDGE_RISING);
 
-	wl->vio = devm_regulator_get(&spi->dev, "vio");
-	if (IS_ERR(wl->vio)) {
-		ret = PTR_ERR(wl->vio);
-		wl1251_error("vio regulator missing: %d", ret);
+	ret = devm_regulator_get_enable(&spi->dev, "vio");
+	if (ret) {
+		wl1251_error("failed to enable vio regulator: %d", ret);
 		goto out_free;
 	}
 
-	ret = regulator_enable(wl->vio);
+	ret = wl1251_init_ieee80211(wl);
 	if (ret)
 		goto out_free;
 
-	ret = wl1251_init_ieee80211(wl);
-	if (ret)
-		goto disable_regulator;
-
 	return 0;
 
-disable_regulator:
-	regulator_disable(wl->vio);
 out_free:
 	ieee80211_free_hw(hw);
 
@@ -328,7 +321,6 @@ static void wl1251_spi_remove(struct spi_device *spi)
 	struct wl1251 *wl = spi_get_drvdata(spi);
 
 	wl1251_free_hw(wl);
-	regulator_disable(wl->vio);
 }
 
 static struct spi_driver wl1251_spi_driver = {
