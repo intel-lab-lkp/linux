@@ -80,14 +80,14 @@ bool ath9k_hw_usb_gen_fill_eeprom(struct ath_hw *ah, u16 *eep_data,
 				  int eep_start_loc, int size)
 {
 	int i = 0, j, addr;
-	u32 addrdata[8];
-	u32 data[8];
+	u32 addrdata[ATH9K_MULTI_READ_MAX];
+	u32 data[ATH9K_MULTI_READ_MAX];
 
 	for (addr = 0; addr < size; addr++) {
 		addrdata[i] = AR5416_EEPROM_OFFSET +
 			((addr + eep_start_loc) << AR5416_EEPROM_S);
 		i++;
-		if (i == 8) {
+		if (i == ATH9K_MULTI_READ_MAX) {
 			if (REG_READ_MULTI(ah, addrdata, data, i))
 				return false;
 
