@@ -3813,6 +3813,13 @@ static int rbd_request_lock(struct rbd_device *rbd_dev)
 				goto e_inval;
 			}
 
+			if (len < sizeof(u32)) {
+				rbd_warn(rbd_dev,
+					 "malformed ResponseMessage: v%u len %u",
+					 struct_v, len);
+				goto e_inval;
+			}
+
 			ret = ceph_decode_32(&p);
 		}
 	}
