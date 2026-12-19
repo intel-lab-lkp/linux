@@ -11878,12 +11878,6 @@ L:	linux-input@vger.kernel.org
 S:	Maintained
 F:	drivers/hid/hid-hp.c
 
-HID HYPERX DRIVER
-M:	Benjamin Blume <benjaminblume@posteo.de>
-L:	linux-input@vger.kernel.org
-S:	Maintained
-F:	drivers/hid/hid-hyperx.c
-
 HID LOGITECH DRIVERS
 R:	Filipe Laíns <lains@riseup.net>
 L:	linux-input@vger.kernel.org
