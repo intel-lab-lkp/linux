@@ -899,7 +899,7 @@ static void __init kho_reserve_bootmem(void)
 	size = max_nr_bootmem * sizeof(*kho_bootmem);
 	kho_bootmem = memblock_alloc(size, PAGE_SIZE);
 	if (!kho_bootmem) {
-		pr_err("Failed to reserve bootmem array\n");
+		pr_warn("Failed to reserve bootmem array\n");
 		goto err_disable_kho;
 	}
 
@@ -909,14 +909,14 @@ static void __init kho_reserve_bootmem(void)
 	 */
 	if (kho_reserve_bootmem_area(bootmem_size_lowmem, ARCH_LOW_ADDRESS_LIMIT,
 				     NUMA_NO_NODE)) {
-		pr_err("Failed to reserve lowmem bootmem\n");
+		pr_warn("Failed to reserve lowmem bootmem\n");
 		goto err_free_bootmem_desc;
 	}
 
 	/* reserve large contiguous area for allocations without nid */
 	if (kho_reserve_bootmem_area(bootmem_size_global,
 				     MEMBLOCK_ALLOC_ACCESSIBLE, NUMA_NO_NODE)) {
-		pr_err("Failed to reserve global bootmem\n");
+		pr_warn("Failed to reserve global bootmem\n");
 		goto err_free_bootmem_areas;
 	}
 
@@ -927,7 +927,7 @@ static void __init kho_reserve_bootmem(void)
 	for_each_node_state(nid, N_MEMORY) {
 		if (kho_reserve_bootmem_area(bootmem_size_node[nid],
 					     MEMBLOCK_ALLOC_ACCESSIBLE, nid)) {
-			pr_err("Failed to reserve nid %d bootmem\n", nid);
+			pr_warn("Failed to reserve nid %d bootmem\n", nid);
 			goto err_free_bootmem_areas;
 		}
 	}
