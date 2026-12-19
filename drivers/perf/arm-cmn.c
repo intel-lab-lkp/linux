@@ -321,6 +321,7 @@ struct arm_cmn_node {
 
 	/* XP properties really, but replicated to children for convenience */
 	u8 dtm;
+	u8 dtm_count;
 	s8 dtc;
 	u8 portid_bits:4;
 	u8 deviceid_bits:4;
@@ -2006,8 +2007,12 @@ static int arm_cmn_event_init(struct perf_event *event)
 		if (eventid != CMN_WP_UP && eventid != CMN_WP_DOWN)
 			return -EINVAL;
 		/* ...but the DTM may depend on which port we're watching */
-		if (cmn->multi_dtm)
+		if (cmn->multi_dtm) {
 			hw->dtm_offset = CMN_EVENT_WP_DEV_SEL(event) / 2;
+			/* An XP carries at most three DTMs */
+			if (hw->dtm_offset > 2)
+				return -EINVAL;
+		}
 		hw->wp_idx = arm_cmn_alloc_wp_idx();
 		if (!hw->wp_idx)
 			return -ENOMEM;
@@ -2035,6 +2040,10 @@ static int arm_cmn_event_init(struct perf_event *event)
 			hw->dn++;
 			continue;
 		}
+		if (CMN_EVENT_TYPE(event) == CMN_TYPE_WP &&
+		    hw->dtm_offset >= dn->dtm_count)
+			return -EINVAL;
+
 		hw->num_dns++;
 		if (dn->dtc < 0)
 			memset(hw->dtc_idx, 0, cmn->num_dtcs);
@@ -2666,6 +2675,8 @@ static int arm_cmn_discover(struct arm_cmn *cmn, unsigned int rgn_offset)
 			arm_cmn_init_dtm(dtm++, xp, 1);
 		if (cmn->multi_dtm && (xp_ports > 0xf))
 			arm_cmn_init_dtm(dtm++, xp, 2);
+
+		xp->dtm_count = dtm - cmn->dtms - xp->dtm;
 
 		cmn->ports_used |= xp_ports;
 
