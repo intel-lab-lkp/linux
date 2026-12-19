@@ -237,5 +237,16 @@ const struct ast_vbios_enhtable *ast_vbios_find_mode(const struct ast_device *as
 			best_vmode = vmode;
 	}
 
+	/*
+	 * The CRTC gets programmed with the timings of the table entry. Don't
+	 * return an entry that is slower than the display mode. The mode would
+	 * be displayed at a lower refresh rate than the one that userspace
+	 * selected. Entries can be 1 Hz below the refresh rate that DRM
+	 * calculates for the same mode, such as 72 Hz for 73 Hz or 84 Hz for
+	 * 85 Hz.
+	 */
+	if (best_vmode && refresh_rate > best_vmode->refresh_rate + 1)
+		return NULL;
+
 	return best_vmode;
 }
