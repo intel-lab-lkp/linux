@@ -63,6 +63,36 @@ static void xhci_priv_plat_start(struct usb_hcd *hcd)
 		priv->plat_start(hcd);
 }
 
+static void xhci_priv_reset_prepare(struct usb_hcd *hcd)
+{
+	struct xhci_plat_priv *priv = hcd_to_xhci_priv(hcd);
+
+	if (priv->reset_prepare)
+		priv->reset_prepare(hcd);
+}
+
+static void xhci_priv_reset_asserted(struct usb_hcd *hcd)
+{
+	struct xhci_plat_priv *priv = hcd_to_xhci_priv(hcd);
+
+	if (priv->reset_asserted)
+		priv->reset_asserted(hcd);
+}
+
+static void xhci_priv_reset_done(struct usb_hcd *hcd)
+{
+	struct xhci_plat_priv *priv = hcd_to_xhci_priv(hcd);
+
+	if (priv->reset_done)
+		priv->reset_done(hcd);
+}
+
+static const struct xhci_reset_ops xhci_plat_reset_ops = {
+	.reset_prepare	= xhci_priv_reset_prepare,
+	.reset_asserted	= xhci_priv_reset_asserted,
+	.reset_done	= xhci_priv_reset_done,
+};
+
 static int xhci_priv_init_quirk(struct usb_hcd *hcd)
 {
 	struct xhci_plat_priv *priv = hcd_to_xhci_priv(hcd);
@@ -271,6 +301,8 @@ int xhci_plat_probe(struct platform_device *pdev, struct device *sysdev, const s
 
 	/* imod_interval is the interrupt moderation value in nanoseconds. */
 	xhci->imod_interval = 40000;
+
+	xhci->reset_ops = &xhci_plat_reset_ops;
 
 	/* Iterate over all parent nodes for finding quirks */
 	for (tmpdev = &pdev->dev; tmpdev; tmpdev = tmpdev->parent) {

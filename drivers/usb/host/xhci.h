@@ -1504,6 +1504,20 @@ struct xhci_hub {
 	u8			min_rev;
 };
 
+/**
+ * struct xhci_reset_ops - platform hooks around USBCMD.HCRST
+ * @reset_prepare: called before the reset is asserted
+ * @reset_asserted: called right after the reset is asserted
+ * @reset_done: called once the reset has completed or timed out
+ *
+ * All hooks are optional and must not sleep.
+ */
+struct xhci_reset_ops {
+	void (*reset_prepare)(struct usb_hcd *hcd);
+	void (*reset_asserted)(struct usb_hcd *hcd);
+	void (*reset_done)(struct usb_hcd *hcd);
+};
+
 /* There is one xhci_hcd structure per controller */
 struct xhci_hcd {
 	struct usb_hcd *main_hcd;
@@ -1679,6 +1693,8 @@ struct xhci_hcd {
 	struct dentry		*debugfs_slots;
 	struct list_head	regset_list;
 
+	const struct xhci_reset_ops *reset_ops;
+
 	void			*dbc;
 	/* platform-specific data -- must come last */
 	unsigned long		priv[] __aligned(sizeof(s64));
@@ -1790,6 +1806,24 @@ static inline bool xhci_link_chain_quirk(struct xhci_hcd *xhci, enum xhci_ring_t
 {
 	return (xhci->quirks & XHCI_LINK_TRB_QUIRK) ||
 	       (type == TYPE_ISOC && (xhci->quirks & (XHCI_AMD_0x96_HOST | XHCI_NEC_HOST)));
+}
+
+static inline void xhci_reset_prepare(struct xhci_hcd *xhci)
+{
+	if (xhci->reset_ops && xhci->reset_ops->reset_prepare)
+		xhci->reset_ops->reset_prepare(xhci_to_hcd(xhci));
+}
+
+static inline void xhci_reset_asserted(struct xhci_hcd *xhci)
+{
+	if (xhci->reset_ops && xhci->reset_ops->reset_asserted)
+		xhci->reset_ops->reset_asserted(xhci_to_hcd(xhci));
+}
+
+static inline void xhci_reset_done(struct xhci_hcd *xhci)
+{
+	if (xhci->reset_ops && xhci->reset_ops->reset_done)
+		xhci->reset_ops->reset_done(xhci_to_hcd(xhci));
 }
 
 /* xHCI debugging */

@@ -24,6 +24,9 @@ struct xhci_plat_priv {
 	int (*resume_quirk)(struct usb_hcd *);
 	int (*post_resume_quirk)(struct usb_hcd *);
 	int (*update_device)(struct usb_hcd *hcd, struct usb_device *udev);
+	void (*reset_prepare)(struct usb_hcd *hcd);
+	void (*reset_asserted)(struct usb_hcd *hcd);
+	void (*reset_done)(struct usb_hcd *hcd);
 };
 
 #define hcd_to_xhci_priv(h) ((struct xhci_plat_priv *)hcd_to_xhci(h)->priv)

@@ -198,10 +198,14 @@ int xhci_reset(struct xhci_hcd *xhci, u64 timeout_us)
 		return -EBUSY;
 	}
 
+	xhci_reset_prepare(xhci);
+
 	xhci_dbg_trace(xhci, trace_xhci_dbg_init, "// Reset the HC");
 	command = readl(&xhci->op_regs->command);
 	command |= CMD_RESET;
 	writel(command, &xhci->op_regs->command);
+
+	xhci_reset_asserted(xhci);
 
 	/* Existing Intel xHCI controllers require a delay of 1 mS,
 	 * after setting the CMD_RESET bit, and before accessing any
@@ -214,6 +218,7 @@ int xhci_reset(struct xhci_hcd *xhci, u64 timeout_us)
 		udelay(1000);
 
 	ret = xhci_handshake(&xhci->op_regs->command, CMD_RESET, 0, timeout_us);
+	xhci_reset_done(xhci);
 	if (ret)
 		return ret;
 
