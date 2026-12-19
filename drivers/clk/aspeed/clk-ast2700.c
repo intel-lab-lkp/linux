@@ -798,8 +798,11 @@ static int ast2700_clk_enable(struct clk_hw *hw)
 	struct clk_gate *gate = to_clk_gate(hw);
 	u32 clk = BIT(gate->bit_idx);
 
-	if (readl(gate->reg) & clk)
+	if (readl(gate->reg) & clk) {
 		writel(clk, gate->reg + 0x04);
+		/* Dummy read to ensure the clock ungate transfer completes */
+		readl(gate->reg);
+	}
 
 	return 0;
 }
