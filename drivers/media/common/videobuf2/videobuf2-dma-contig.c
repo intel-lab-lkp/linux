@@ -44,6 +44,13 @@ struct vb2_dc_buf {
 
 	struct vb2_buffer		*vb;
 	bool				non_coherent_mem;
+
+	/*
+	 * Set for new non-coherent MMAP buffers, which have not been synced
+	 * for the device yet: the first ->prepare() syncs them even if
+	 * userspace passed V4L2_BUF_FLAG_NO_CACHE_CLEAN.
+	 */
+	bool				needs_initial_sync;
 };
 
 /*********************************************/
@@ -126,7 +133,7 @@ static void vb2_dc_prepare(void *buf_priv)
 	struct sg_table *sgt = buf->dma_sgt;
 
 	/* This takes care of DMABUF and user-enforced cache sync hint */
-	if (buf->vb->skip_cache_sync_on_prepare)
+	if (buf->vb->skip_cache_sync_on_prepare && !buf->needs_initial_sync)
 		return;
 
 	if (!buf->non_coherent_mem)
@@ -138,6 +145,7 @@ static void vb2_dc_prepare(void *buf_priv)
 
 	/* For both USERPTR and non-coherent MMAP */
 	dma_sync_sgtable_for_device(buf->dev, sgt, buf->dma_dir);
+	buf->needs_initial_sync = false;
 }
 
 static void vb2_dc_finish(void *buf_priv)
@@ -220,6 +228,7 @@ static int vb2_dc_alloc_non_coherent(struct vb2_dc_buf *buf)
 		return -ENOMEM;
 
 	buf->dma_addr = sg_dma_address(buf->dma_sgt->sgl);
+	buf->needs_initial_sync = true;
 
 	/*
 	 * For non-coherent buffers the kernel mapping is created on demand
