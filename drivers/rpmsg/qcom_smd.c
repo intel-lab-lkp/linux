@@ -12,6 +12,7 @@
 #include <linux/of_irq.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
+#include <linux/pm_wakeirq.h>
 #include <linux/regmap.h>
 #include <linux/sched.h>
 #include <linux/sizes.h>
@@ -1428,6 +1429,20 @@ static int qcom_smd_parse_edge(struct device *dev,
 
 	edge->irq = irq;
 
+	/*
+	 * Treat the SMD edge interrupt as a wakeup source, but keep it
+	 * disabled by default so userspace can selectively enable wakeup
+	 * per edge (e.g. modem edge for incoming calls and SMS without
+	 * waking on noisy DSP or RPM edges).
+	 */
+	device_set_wakeup_capable(dev, true);
+	ret = dev_pm_set_wake_irq(dev, irq);
+	if (ret) {
+		dev_err(dev, "failed to set smd wake irq\n");
+		device_set_wakeup_capable(dev, false);
+		goto put_node;
+	}
+
 	return 0;
 
 put_node:
@@ -1519,6 +1534,7 @@ struct qcom_smd_edge *qcom_smd_register_edge(struct device *parent,
 	return edge;
 
 unregister_dev:
+	dev_pm_clear_wake_irq(&edge->dev);
 	if (!IS_ERR_OR_NULL(edge->mbox_chan))
 		mbox_free_channel(edge->mbox_chan);
 
@@ -1542,6 +1558,7 @@ void qcom_smd_unregister_edge(struct qcom_smd_edge *edge)
 {
 	int ret;
 
+	dev_pm_clear_wake_irq(&edge->dev);
 	disable_irq(edge->irq);
 	cancel_work_sync(&edge->scan_work);
 	cancel_work_sync(&edge->state_work);
