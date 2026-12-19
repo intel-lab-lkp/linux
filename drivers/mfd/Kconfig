@@ -292,6 +292,17 @@ config MFD_AXP20X_RSB
 	  components like regulators or the PEK (Power Enable Key) under the
 	  corresponding menus.
 
+config MFD_CDCE6214
+	tristate "TI CDCE6214 clock generator"
+	depends on I2C
+	select MFD_SIMPLE_MFD_I2C
+	help
+	  Say yes here to add support for the TI CDCE6214 clock generator.
+
+	  This driver provides common support for accessing the device.
+	  The clock driver (COMMON_CLK_CDCE6214) and the pin configuration
+	  driver (PINCTRL_CDCE6214) must be enabled to use the clocks and pins.
+
 config MFD_CGBC
 	tristate "Congatec Board Controller"
 	select MFD_CORE

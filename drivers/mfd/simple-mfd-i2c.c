@@ -105,6 +105,24 @@ static const struct simple_mfd_data spacemit_p1 = {
 	.mfd_cell_size = ARRAY_SIZE(spacemit_p1_cells),
 };
 
+static const struct regmap_config cdce6214_regmap_config = {
+	.reg_bits = 16,
+	.val_bits = 16,
+	.reg_stride = 1,
+	.max_register = 0x0055,
+};
+
+static const struct mfd_cell cdce6214_cells[] = {
+	{ .name = "cdce6214-pinctrl", },
+	{ .name = "cdce6214-clk", },
+};
+
+static const struct simple_mfd_data ti_cdce6214 = {
+	.regmap_config = &cdce6214_regmap_config,
+	.mfd_cell = cdce6214_cells,
+	.mfd_cell_size = ARRAY_SIZE(cdce6214_cells),
+};
+
 static const struct of_device_id simple_mfd_i2c_of_match[] = {
 	{ .compatible = "delta,tn48m-cpld" },
 	{ .compatible = "fsl,ls1028aqds-fpga" },
@@ -115,6 +133,7 @@ static const struct of_device_id simple_mfd_i2c_of_match[] = {
 	{ .compatible = "maxim,max5978", .data = &maxim_max5970 },
 	{ .compatible = "maxim,max77705-battery", .data = &maxim_mon_max77705 },
 	{ .compatible = "spacemit,p1", .data = &spacemit_p1 },
+	{ .compatible = "ti,cdce6214", .data = &ti_cdce6214 },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, simple_mfd_i2c_of_match);
