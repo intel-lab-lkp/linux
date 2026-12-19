@@ -545,6 +545,8 @@ struct tcpm_port {
 	struct hrtimer vdm_discovery_timer;
 	struct kthread_work vdm_discovery_work;
 	bool vdm_discovery_armed;
+	/* Discover Identity waits for the Source to set Rp to SinkTxOk */
+	bool vdm_discovery_wait_sink_tx_ok;
 	bool state_machine_running;
 	/* Set to true when VDM State Machine has following actions. */
 	bool vdm_sm_running;
@@ -1781,11 +1783,13 @@ static void mod_vdm_discovery_cancel_delayed_work(struct tcpm_port *port)
 {
 	hrtimer_cancel(&port->vdm_discovery_timer);
 	port->vdm_discovery_armed = false;
+	port->vdm_discovery_wait_sink_tx_ok = false;
 }
 
 static void mod_vdm_discovery_delayed_work(struct tcpm_port *port, unsigned int delay_ms)
 {
 	port->vdm_discovery_armed = true;
+	port->vdm_discovery_wait_sink_tx_ok = false;
 
 	if (delay_ms) {
 		hrtimer_start(&port->vdm_discovery_timer, ms_to_ktime(delay_ms), HRTIMER_MODE_REL);
@@ -3005,8 +3009,18 @@ static void vdm_run_state_machine(struct tcpm_port *port)
 				res = tcpm_ams_start(port, DISCOVER_IDENTITY);
 				if (res == -EAGAIN) {
 					port->vdo_data[0] = 0;
-					mod_vdm_discovery_delayed_work(port,
-							SEND_DISCOVERY_VDM_RETRY_MS);
+					/*
+					 * A Source may keep Rp at SinkTxNG for
+					 * as long as it likes: retry when it
+					 * moves to SinkTxOk, not every 100 ms.
+					 */
+					if (port->pwr_role == TYPEC_SINK &&
+					    port->negotiated_rev >= PD_REV30 &&
+					    !tcpm_sink_tx_ok(port))
+						port->vdm_discovery_wait_sink_tx_ok = true;
+					else
+						mod_vdm_discovery_delayed_work(port,
+								SEND_DISCOVERY_VDM_RETRY_MS);
 				}
 				break;
 			case CMD_DISCOVER_SVID:
@@ -6742,6 +6756,9 @@ static void _tcpm_cc_change(struct tcpm_port *port, enum typec_cc_status cc1,
 			tcpm_set_current_limit(port,
 					       tcpm_get_current_limit(port),
 					       5000);
+		else if (port->vdm_discovery_wait_sink_tx_ok &&
+			 tcpm_sink_tx_ok(port))
+			mod_vdm_discovery_delayed_work(port, 0);
 		break;
 
 	case AUDIO_ACC_ATTACHED:
