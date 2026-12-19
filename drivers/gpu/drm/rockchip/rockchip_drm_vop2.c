@@ -2065,6 +2065,61 @@ static int vop2_crtc_atomic_check_gamma(struct vop2_video_port *vp,
 	return 0;
 }
 
+static int vop2_crtc_atomic_check_dclk(struct vop2_video_port *vp,
+				       struct drm_crtc *crtc,
+				       struct drm_atomic_commit *state,
+				       struct drm_crtc_state *crtc_state)
+{
+	struct vop2 *vop2 = vp->vop2;
+	struct rockchip_crtc_state *vcstate = to_rockchip_crtc_state(crtc_state);
+	struct drm_encoder *encoder;
+	long request_rate = 0, round_rate;
+
+	if (!crtc_state->enable || !drm_atomic_crtc_needs_modeset(crtc_state))
+		return 0;
+
+	if (vcstate->output_type != DRM_MODE_CONNECTOR_HDMIA &&
+	    vcstate->output_type != DRM_MODE_CONNECTOR_DisplayPort)
+		return 0;
+
+	/*
+	 * When the HDMI PLL is available, we assumed that any frequencies can be obtained.
+	 * Otherwise, use the system CRU and check if the frequency is available.
+	 */
+	if (vop2->pll_hdmiphy0 || vop2->pll_hdmiphy1) {
+		struct clk *pll_hdmiphy;
+
+		pll_hdmiphy = vop2_hdmi_phy_get_parent(vop2, crtc, state, crtc_state);
+		if (pll_hdmiphy)
+			return 0;
+	}
+
+	drm_for_each_encoder_mask(encoder, crtc->dev, crtc_state->encoder_mask) {
+		struct rockchip_encoder *rkencoder = to_rockchip_encoder(encoder);
+
+		request_rate = vop2->ops->get_dclk_rate(vp, rkencoder->crtc_endpoint_id,
+							crtc_state);
+	}
+
+	if (crtc_state->adjusted_mode.flags & DRM_MODE_FLAG_DBLCLK)
+		request_rate *= 2;
+
+	if (!request_rate)
+		return -EINVAL;
+
+	round_rate = clk_round_rate(vp->dclk, request_rate);
+	if (round_rate < 0)
+		return -EINVAL;
+	if (abs(round_rate - request_rate) > request_rate / 200) {
+		drm_dbg(vp->vop2->drm,
+			"round rate %ld differs from request rate %ld by more than 0.5%%\n",
+			round_rate, request_rate);
+		return -EINVAL;
+	}
+
+	return 0;
+}
+
 static int vop2_crtc_atomic_check(struct drm_crtc *crtc,
 				  struct drm_atomic_commit *state)
 {
@@ -2073,6 +2128,10 @@ static int vop2_crtc_atomic_check(struct drm_crtc *crtc,
 	int nplanes = 0;
 	struct drm_crtc_state *crtc_state = drm_atomic_get_new_crtc_state(state, crtc);
 	int ret;
+
+	ret = vop2_crtc_atomic_check_dclk(vp, crtc, state, crtc_state);
+	if (ret)
+		return ret;
 
 	ret = vop2_crtc_atomic_check_gamma(vp, crtc, state, crtc_state);
 	if (ret)
