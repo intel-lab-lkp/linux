@@ -144,11 +144,11 @@ static void *vb2_dma_sg_alloc(struct vb2_buffer *vb, struct device *dev,
 
 	sgt = &buf->sg_table;
 	/*
-	 * No need to sync to the device, this will happen later when the
-	 * prepare() memop is called.
+	 * Sync to the device here: the pages were zeroed through the CPU
+	 * cache, and ->prepare() skips the sync when userspace passes
+	 * V4L2_BUF_FLAG_NO_CACHE_CLEAN.
 	 */
-	if (dma_map_sgtable(buf->dev, sgt, buf->dma_dir,
-			    DMA_ATTR_SKIP_CPU_SYNC))
+	if (dma_map_sgtable(buf->dev, sgt, buf->dma_dir, 0))
 		goto fail_map;
 
 	buf->handler.refcount = &buf->refcount;
