@@ -353,7 +353,7 @@ static bool ivpu_gem_is_mmappable(struct drm_gem_object *obj)
 	if (drm_gem_is_imported(obj))
 		return obj->dma_buf;
 
-	return true;
+	return ivpu_bo_is_mappable(to_ivpu_bo(obj));
 }
 
 static int ivpu_gem_mmap(struct drm_gem_object *obj, struct vm_area_struct *vma)
