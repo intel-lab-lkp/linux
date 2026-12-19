@@ -9085,9 +9085,18 @@ int kvm_arch_vcpu_ioctl_get_mpstate(struct kvm_vcpu *vcpu,
 	vcpu_load(vcpu);
 	kvm_vcpu_srcu_read_lock(vcpu);
 
-	r = kvm_apic_accept_events(vcpu);
-	if (r < 0)
-		goto out;
+	/*
+	 * Don't process INIT/SIPI while an instruction is waiting for userspace
+	 * to complete it: doing so can synthesize a nested VM-Exit, and the
+	 * completion, which runs first thing on the next KVM_RUN, would then run
+	 * in L1's context instead of L2's.  KVM_RUN processes the events after
+	 * the completion, and a latched INIT is reported by KVM_GET_VCPU_EVENTS.
+	 */
+	if (!vcpu->arch.complete_userspace_io) {
+		r = kvm_apic_accept_events(vcpu);
+		if (r < 0)
+			goto out;
+	}
 	r = 0;
 
 	if ((vcpu->arch.mp_state == KVM_MP_STATE_HALTED ||
