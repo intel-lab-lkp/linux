@@ -2089,6 +2089,15 @@ bool fuse_mount_remove(struct fuse_mount *fm)
 		last = true;
 	up_write(&fc->killsb);
 
+	/*
+	 * The last mount aborts the connection and waits for all requests.
+	 * Any other mount must still wait for the release requests holding one
+	 * of its inodes, e.g. those that readahead delayed past close.
+	 */
+	if (!last)
+		wait_var_event(&fm->num_release,
+			       !atomic_read_acquire(&fm->num_release));
+
 	return last;
 }
 EXPORT_SYMBOL_GPL(fuse_mount_remove);
