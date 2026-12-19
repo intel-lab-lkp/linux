@@ -335,6 +335,13 @@ static void lru_gen_refault(struct folio *folio, void *shadow)
 		}
 		/* Refault is also promotion, cap the refs like folio_inc_lru_refs */
 		__folio_set_lru_refs(folio, min(refs, LRU_REFS_PROTECTED));
+	} else if (!refs && !type) {
+		/*
+		 * A recent refault is one access, as in the classic LRU,
+		 * but without activation.  One ref is not workingset, so
+		 * this swap-in is not counted in PSI; the next one is.
+		 */
+		__folio_set_lru_refs(folio, LRU_REFS_REFERENCED);
 	}
 
 	if (lru_refs_is_workingset(refs))

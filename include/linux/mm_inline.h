@@ -358,8 +358,16 @@ static inline void folio_pageout_cap_refs(struct folio *folio)
 		return;
 
 	refs = folio_lru_refs(folio);
-	__folio_set_lru_refs(folio, lru_refs_is_workingset(refs) ?
-			     LRU_REFS_WORKINGSET : 0);
+	/*
+	 * Keep the workingset classification for an anon folio used since
+	 * its last pageout.  No generation test: a read fault keeps the
+	 * swap slot, so the folio is added to the oldest generation.
+	 */
+	if (lru_refs_is_workingset(refs) ||
+	    (!folio_is_file_lru(folio) && refs >= LRU_REFS_REFERENCED))
+		__folio_set_lru_refs(folio, LRU_REFS_WORKINGSET);
+	else
+		__folio_set_lru_refs(folio, 0);
 }
 
 #ifdef CONFIG_LRU_GEN
