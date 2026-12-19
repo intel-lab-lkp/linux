@@ -53,6 +53,13 @@ struct vb2_dma_sg_buf {
 	struct dma_buf_attachment	*db_attach;
 
 	struct vb2_buffer		*vb;
+
+	/*
+	 * Set by vb2_dma_sg_alloc(): the pages were zeroed through the CPU
+	 * cache, so the first ->prepare() syncs them even if userspace
+	 * passed V4L2_BUF_FLAG_NO_CACHE_CLEAN.
+	 */
+	bool				needs_initial_sync;
 };
 
 static void vb2_dma_sg_put(void *buf_priv);
@@ -155,6 +162,7 @@ static void *vb2_dma_sg_alloc(struct vb2_buffer *vb, struct device *dev,
 	buf->handler.put = vb2_dma_sg_put;
 	buf->handler.arg = buf;
 	buf->vb = vb;
+	buf->needs_initial_sync = true;
 
 	refcount_set(&buf->refcount, 1);
 
@@ -203,10 +211,11 @@ static void vb2_dma_sg_prepare(void *buf_priv)
 	struct vb2_dma_sg_buf *buf = buf_priv;
 	struct sg_table *sgt = buf->dma_sgt;
 
-	if (buf->vb->skip_cache_sync_on_prepare)
+	if (buf->vb->skip_cache_sync_on_prepare && !buf->needs_initial_sync)
 		return;
 
 	dma_sync_sgtable_for_device(buf->dev, sgt, buf->dma_dir);
+	buf->needs_initial_sync = false;
 }
 
 static void vb2_dma_sg_finish(void *buf_priv)
