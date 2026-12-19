@@ -8667,11 +8667,10 @@ mpt3sas_base_attach(struct MPT3SAS_ADAPTER *ioc)
 		}
 	}
 	r = _base_make_ioc_operational(ioc);
-	if (r == -EAGAIN) {
+	if (r == -EAGAIN)
 		r = _base_make_ioc_operational(ioc);
-		if (r)
-			goto out_free_resources;
-	}
+	if (r)
+		goto out_free_resources;
 
 	/*
 	 * Copy current copy of IOCFacts in prev_fw_facts
