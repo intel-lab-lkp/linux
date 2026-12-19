@@ -1387,6 +1387,8 @@ static void sync_point_perfmon_sample_pre(struct etnaviv_gpu *gpu,
 	sync_point_perfmon_sample(gpu, event, ETNA_PM_PROCESS_PRE);
 
 	mutex_unlock(&gpu->lock);
+
+	etnaviv_submit_put(event->submit);
 }
 
 static void sync_point_perfmon_sample_post(struct etnaviv_gpu *gpu,
@@ -1412,6 +1414,8 @@ static void sync_point_perfmon_sample_post(struct etnaviv_gpu *gpu,
 
 		*pmr->bo_vma = pmr->sequence;
 	}
+
+	etnaviv_submit_put(event->submit);
 }
 
 
@@ -1490,7 +1494,6 @@ static void sync_point_worker(struct work_struct *work)
 	u32 addr = gpu_read(gpu, VIVS_FE_DMA_ADDRESS);
 
 	event->sync_point(gpu, event);
-	etnaviv_submit_put(event->submit);
 	event_free(gpu, gpu->sync_point_event);
 
 	/* restart FE last to avoid GPU and IRQ racing against this worker */
@@ -1754,6 +1757,14 @@ static int etnaviv_gpu_hw_resume(struct etnaviv_gpu *gpu)
 	return 0;
 }
 
+static void sync_point_clock_change(struct etnaviv_gpu *gpu,
+				    struct etnaviv_event *event)
+{
+	mutex_lock(&gpu->lock);
+	etnaviv_gpu_update_clock(gpu);
+	mutex_unlock(&gpu->lock);
+}
+
 static int
 etnaviv_gpu_cooling_get_max_state(struct thermal_cooling_device *cdev,
 				  unsigned long *state)
@@ -1779,6 +1790,8 @@ etnaviv_gpu_cooling_set_cur_state(struct thermal_cooling_device *cdev,
 				  unsigned long state)
 {
 	struct etnaviv_gpu *gpu = cdev->devdata;
+	unsigned int event;
+	int ret;
 
 	mutex_lock(&gpu->lock);
 	if (state == gpu->freq_scale) {
@@ -1787,9 +1800,34 @@ etnaviv_gpu_cooling_set_cur_state(struct thermal_cooling_device *cdev,
 	}
 
 	gpu->freq_scale = state;
-	/* a suspended or not yet reset GPU picks up freq_scale later */
-	if (gpu->state >= ETNA_GPU_STATE_RESET)
+
+	/*
+	 * A suspended, not yet reset or faulted GPU picks up freq_scale with
+	 * the next resume or reset. A running GPU changes the clock in a sync
+	 * point between jobs, as a job that runs across a clock change can
+	 * hang the GPU.
+	 */
+	if (gpu->state == ETNA_GPU_STATE_INITIALIZED)
 		etnaviv_gpu_update_clock(gpu);
+	if (gpu->state != ETNA_GPU_STATE_RUNNING) {
+		mutex_unlock(&gpu->lock);
+		return 0;
+	}
+	mutex_unlock(&gpu->lock);
+
+	/* can wait for a sync point or a runtime suspend, both take the lock */
+	ret = event_alloc(gpu, 1, &event);
+	if (ret)
+		return ret;
+
+	mutex_lock(&gpu->lock);
+	if (gpu->state == ETNA_GPU_STATE_RUNNING) {
+		gpu->event[event].sync_point = &sync_point_clock_change;
+		etnaviv_sync_point_queue(gpu, event);
+	} else {
+		/* a resume or reset since the unlock has applied freq_scale */
+		event_free(gpu, event);
+	}
 	mutex_unlock(&gpu->lock);
 
 	return 0;
