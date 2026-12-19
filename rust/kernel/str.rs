@@ -615,13 +615,22 @@ impl RawFormatter {
 }
 
 impl fmt::Write for RawFormatter {
+    // Keep the ASCII write separate so the compiler can replace a one-byte copy with a store.
+    fn write_char(&mut self, c: char) -> fmt::Result {
+        if c.is_ascii() {
+            self.write_str(c.encode_utf8(&mut [0; 1]))
+        } else {
+            self.write_str(c.encode_utf8(&mut [0; 4]))
+        }
+    }
+
     fn write_str(&mut self, s: &str) -> fmt::Result {
         // `pos` value after writing `len` bytes. This does not have to be bounded by `end`, but we
         // don't want it to wrap around to 0.
         let pos_new = self.pos.saturating_add(s.len());
 
         // Amount that we can copy. `saturating_sub` ensures we get 0 if `pos` goes past `end`.
-        let len_to_copy = core::cmp::min(pos_new, self.end).saturating_sub(self.pos);
+        let len_to_copy = s.len().min(self.end.saturating_sub(self.pos));
 
         if len_to_copy > 0 {
             // SAFETY: If `len_to_copy` is non-zero, then we know `pos` has not gone past `end`
