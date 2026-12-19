@@ -184,6 +184,10 @@ static int i2c_nuvoton_wait_for_stat(struct tpm_chip *chip, u8 mask, u8 value,
 			return 0;
 
 		disable_irq(priv->irq);
+		if (priv->intrs != cur_intrs) {
+			enable_irq(priv->irq);
+			return 0;
+		}
 		if (rc < 0)
 			return rc;
 	} else {
