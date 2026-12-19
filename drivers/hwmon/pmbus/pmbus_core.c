@@ -3033,6 +3033,33 @@ static void pmbus_init_wp(struct i2c_client *client, struct pmbus_data *data)
 	}
 }
 
+static void pmbus_init_page(struct i2c_client *client, struct pmbus_data *data)
+{
+	int ret;
+
+	pmbus_wait(client);
+	ret = i2c_smbus_read_byte_data(client, PMBUS_PAGE);
+	pmbus_update_ts(client, 0);
+	if (ret == 0) {
+		data->currpage = 0;
+		return;
+	}
+	if (ret < 0)
+		return;
+
+	pmbus_wait(client);
+	ret = i2c_smbus_write_byte_data(client, PMBUS_PAGE, 0);
+	pmbus_update_ts(client, PMBUS_OP_WRITE | PMBUS_OP_PAGE_CHANGE);
+	if (ret < 0)
+		return;
+
+	pmbus_wait(client);
+	ret = i2c_smbus_read_byte_data(client, PMBUS_PAGE);
+	pmbus_update_ts(client, 0);
+	if (ret == 0)
+		data->currpage = 0;
+}
+
 static int pmbus_init_common(struct i2c_client *client, struct pmbus_data *data,
 			     struct pmbus_driver_info *info)
 {
@@ -3040,10 +3067,22 @@ static int pmbus_init_common(struct i2c_client *client, struct pmbus_data *data,
 	int page, ret, vout_mv;
 
 	/*
-	 * Figure out if PEC is enabled before accessing any other register.
-	 * Make sure PEC is disabled, will be enabled later if needed.
+	 * Make sure PEC is disabled until page 0 is selected and
+	 * PMBUS_CAPABILITY is read.
 	 */
 	client->flags &= ~I2C_CLIENT_PEC;
+
+	/*
+	 * Ensure page 0 is selected before reading capability, status,
+	 * write protect, or revision registers. Devices left on a non-zero
+	 * or broadcast page (such as PMBUS_PAGE = 0xff) may return 0xff/0xffff
+	 * for these registers and fail PEC reads, while still accepting a
+	 * non-PEC PMBUS_PAGE write.
+	 */
+	if (!(info->func[0] & PMBUS_PAGE_VIRTUAL) &&
+	    (!info->pages || info->pages > 1 ||
+	     (data->flags & PMBUS_FORCE_PAGE_CHANGE)))
+		pmbus_init_page(client, data);
 
 	/* Enable PEC if the controller and bus supports it */
 	if (!(data->flags & PMBUS_NO_CAPABILITY)) {
