@@ -184,6 +184,7 @@ enum cdns_i2c_slave_state {
  * @clk_guard:		Clock change that reserved the controller
  * @clk_lock:		Serializes divider updates with clock gating and restore
  * @clk_users:		Clock enables held by runtime PM and atomic transfers
+ * @clk_change_pending:	Clock change waiting for POST or ABORT
  * @xfer_active:		Master transfer in progress
  * @reset:		Reset control for the device
  * @quirks:		flag for broken hold bit usage in r1p10
@@ -218,6 +219,7 @@ struct cdns_i2c {
 	struct clk_notifier_guard clk_guard;
 	raw_spinlock_t clk_lock;
 	unsigned int clk_users;
+	bool clk_change_pending;
 	bool xfer_active;
 	struct reset_control *reset;
 	u32 quirks;
@@ -317,7 +319,7 @@ static int cdns_i2c_begin_xfer(struct cdns_i2c *id)
 {
 	guard(raw_spinlock_irqsave)(&id->clk_lock);
 
-	if (id->xfer_active)
+	if (id->clk_change_pending || id->xfer_active)
 		return -EAGAIN;
 
 	id->xfer_active = true;
@@ -1441,6 +1443,7 @@ static int cdns_i2c_clk_notifier_cb(struct notifier_block *nb, unsigned long
 			if (id->xfer_active ||
 			    !clk_notifier_prepare(&id->clk_guard, ndata))
 				return NOTIFY_STOP;
+			id->clk_change_pending = true;
 		}
 
 		if (input_clk > ndata->old_rate)
@@ -1448,6 +1451,8 @@ static int cdns_i2c_clk_notifier_cb(struct notifier_block *nb, unsigned long
 		else
 			ret = cdns_i2c_calc_divs(&fscl, input_clk, &div_a, &div_b);
 		if (ret) {
+			scoped_guard(raw_spinlock_irqsave, &id->clk_lock)
+				id->clk_change_pending = false;
 			clk_notifier_complete(&id->clk_guard, ndata);
 			dev_warn(id->adap.dev.parent,
 					"clock rate change rejected\n");
@@ -1457,14 +1462,21 @@ static int cdns_i2c_clk_notifier_cb(struct notifier_block *nb, unsigned long
 		return NOTIFY_OK;
 	}
 	case POST_RATE_CHANGE:
-		if (clk_notifier_complete(&id->clk_guard, ndata) ||
-		    !clk_notifier_is_prepared(&id->clk_guard, ndata))
+		if (clk_notifier_complete(&id->clk_guard, ndata)) {
 			cdns_i2c_setclk(ndata->new_rate, id);
+			scoped_guard(raw_spinlock_irqsave, &id->clk_lock)
+				id->clk_change_pending = false;
+		} else if (!clk_notifier_is_prepared(&id->clk_guard, ndata)) {
+			cdns_i2c_setclk(ndata->new_rate, id);
+		}
 		return NOTIFY_OK;
 	case ABORT_RATE_CHANGE:
-		if (clk_notifier_complete(&id->clk_guard, ndata) &&
-		    ndata->new_rate > ndata->old_rate)
-			cdns_i2c_setclk(ndata->old_rate, id);
+		if (clk_notifier_complete(&id->clk_guard, ndata)) {
+			if (ndata->new_rate > ndata->old_rate)
+				cdns_i2c_setclk(ndata->old_rate, id);
+			scoped_guard(raw_spinlock_irqsave, &id->clk_lock)
+				id->clk_change_pending = false;
+		}
 		return NOTIFY_OK;
 	default:
 		return NOTIFY_DONE;
