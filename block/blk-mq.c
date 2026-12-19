@@ -2507,9 +2507,10 @@ void blk_mq_delay_run_hw_queues(struct request_queue *q, unsigned long msecs)
 		 * If there is already a run_work pending, leave the
 		 * pending delay untouched. Otherwise, a hctx can stall
 		 * if another hctx is re-delaying the other's work
-		 * before the work executes.
+		 * before the work executes. A run without delay can't
+		 * extend a pending delay, so let it through.
 		 */
-		if (delayed_work_pending(&hctx->run_work))
+		if (msecs && delayed_work_pending(&hctx->run_work))
 			continue;
 		/*
 		 * Dispatch from this hctx either if there's no hctx preferred
