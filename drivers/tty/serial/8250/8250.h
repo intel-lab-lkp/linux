@@ -13,6 +13,7 @@
 #include <linux/serial_8250.h>
 #include <linux/serial_core.h>
 #include <linux/tty.h>
+#include <linux/workqueue.h>
 
 #include "../serial_mctrl_gpio.h"
 
@@ -52,17 +53,25 @@ struct uart_8250_dma {
 
 	size_t			rx_size;
 	size_t			tx_size;
+	size_t			tx_offset;
+	u8			*tx_spare;
 
 	struct uart_8250_port	*port;
-	struct work_struct	tx_flush_work;
+	struct delayed_work	tx_flush_work;
+	struct ktermios		old_termios;
 
 	unsigned char		tx_running;
 	unsigned char		tx_err;
 	unsigned char		rx_running;
 	/* Protected by the UART port lock. */
 	bool			tx_terminating;
+	bool			tx_retry;
 	bool			tx_paused_for_flush;
+	bool			setting_termios;
+	bool			termios_pending;
+	bool			old_termios_valid;
 	bool			shutting_down;
+	bool			tx_flushed;
 };
 
 /* Suspend and live port reconfiguration retain the receiving tty. */
@@ -407,7 +416,9 @@ static inline int is_omap1510_8250(struct uart_8250_port *pt)
 #ifdef CONFIG_SERIAL_8250_DMA
 extern int serial8250_tx_dma(struct uart_8250_port *);
 extern void serial8250_tx_dma_flush(struct uart_8250_port *);
-void serial8250_tx_dma_callback(void *param);
+int serial8250_tx_dma_submit(struct uart_8250_port *p, struct dma_async_tx_descriptor *desc);
+void serial8250_tx_dma_sync_buffer(struct uart_8250_port *p,
+				   struct scatterlist *sgl, unsigned int nents);
 extern int serial8250_rx_dma(struct uart_8250_port *);
 extern void serial8250_rx_dma_flush(struct uart_8250_port *);
 extern int serial8250_request_dma(struct uart_8250_port *);

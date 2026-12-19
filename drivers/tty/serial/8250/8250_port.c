@@ -2793,6 +2793,57 @@ static unsigned int serial8250_get_baud_rate(struct uart_port *port,
 }
 
 /*
+ * Check before a variant changes its clock or CTS mode. Flushing the FIFO
+ * still switches buffers immediately, but delay cancellation until the
+ * variant has finished programming the divisor. Otherwise a failed stop
+ * can leave an unpaused DMA transfer targeting the divisor latch.
+ */
+static bool serial8250_begin_termios(struct uart_8250_port *up,
+				    const struct ktermios **old)
+{
+	struct uart_8250_dma *dma = up->dma;
+
+	if (!dma)
+		return true;
+
+	guard(uart_port_lock_irqsave)(&up->port);
+	if (dma->shutting_down)
+		return false;
+	/* A pending full update will also pick up the new UART clock. */
+	if (!old && dma->termios_pending)
+		return false;
+	if (dma->tx_terminating && !dma->tx_paused_for_flush) {
+		/* Later requests replace settings that were never programmed. */
+		if (!dma->termios_pending)
+			dma->old_termios_valid = false;
+		if (old && *old && !dma->old_termios_valid) {
+			dma->old_termios = **old;
+			dma->old_termios_valid = true;
+		}
+		dma->termios_pending = true;
+		return false;
+	}
+	if (dma->termios_pending && dma->old_termios_valid)
+		*old = &dma->old_termios;
+	dma->setting_termios = true;
+	return true;
+}
+
+static void serial8250_end_termios(struct uart_8250_port *up)
+{
+	struct uart_8250_dma *dma = up->dma;
+
+	if (!dma)
+		return;
+
+	guard(uart_port_lock_irqsave)(&up->port);
+	dma->setting_termios = false;
+	dma->termios_pending = false;
+	if (dma->tx_flushed && dma->tx_running)
+		serial8250_tx_dma_flush(up);
+}
+
+/*
  * Note in order to avoid the tty port mutex deadlock don't use the next method
  * within the uart port callbacks. Primarily it's supposed to be utilized to
  * handle a sudden reference clock rate change.
@@ -2815,7 +2866,10 @@ void serial8250_update_uartclk(struct uart_port *port, unsigned int uartclk)
 		if (!tty_port_initialized(tport))
 			return;
 
-		serial8250_do_set_termios(port, &tty->termios, NULL);
+		if (serial8250_begin_termios(up_to_u8250p(port), NULL)) {
+			serial8250_do_set_termios(port, &tty->termios, NULL);
+			serial8250_end_termios(up_to_u8250p(port));
+		}
 
 		return;
 	}
@@ -2970,28 +3024,11 @@ static void serial8250_set_fcr(struct uart_port *port, struct ktermios *termios)
 	serial_port_out(port, UART_FCR, up->fcr);
 }
 
-/* Keep the settings still used by the UART when DMA prevents a change. */
-static void serial8250_restore_termios(struct ktermios *termios,
-				       const struct ktermios *old)
-{
-	tcflag_t mask = IGNBRK | BRKINT | IGNPAR | PARMRK | INPCK | IXON | IXOFF | IXANY;
-
-	if (!old)
-		return;
-
-	tty_termios_copy_hw(termios, old);
-	termios->c_cflag = (termios->c_cflag & HUPCL) | (old->c_cflag & ~HUPCL);
-	termios->c_iflag = (termios->c_iflag & ~mask) | (old->c_iflag & mask);
-	termios->c_cc[VSTART] = old->c_cc[VSTART];
-	termios->c_cc[VSTOP] = old->c_cc[VSTOP];
-}
-
 void
 serial8250_do_set_termios(struct uart_port *port, struct ktermios *termios,
 		          const struct ktermios *old)
 {
 	struct uart_8250_port *up = up_to_u8250p(port);
-	struct uart_8250_dma *dma;
 	unsigned int baud, quot, frac = 0;
 	unsigned long flags;
 	u8 lcr;
@@ -3008,12 +3045,6 @@ serial8250_do_set_termios(struct uart_port *port, struct ktermios *termios,
 	 */
 	scoped_guard(serial8250_rpm, up) {
 		uart_port_lock_irqsave(port, &flags);
-		dma = up->dma;
-		if (dma && dma->tx_terminating && !dma->tx_paused_for_flush) {
-			uart_port_unlock_irqrestore(port, flags);
-			serial8250_restore_termios(termios, old);
-			return;
-		}
 
 		up->lcr = lcr;
 		serial8250_set_trigger_for_slow_speed(port, termios, baud);
@@ -3044,10 +3075,16 @@ static void
 serial8250_set_termios(struct uart_port *port, struct ktermios *termios,
 		       const struct ktermios *old)
 {
+	struct uart_8250_port *up = up_to_u8250p(port);
+
+	if (!serial8250_begin_termios(up, &old))
+		return;
+
 	if (port->set_termios)
 		port->set_termios(port, termios, old);
 	else
 		serial8250_do_set_termios(port, termios, old);
+	serial8250_end_termios(up);
 }
 
 void serial8250_do_set_ldisc(struct uart_port *port, struct ktermios *termios)

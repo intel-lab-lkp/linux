@@ -295,6 +295,56 @@ static void uart_change_line_settings(struct tty_struct *tty, struct uart_state 
 	}
 }
 
+static void uart_update_b0(struct tty_struct *tty, struct uart_port *uport,
+			   unsigned int old_cflag)
+{
+	unsigned int cflag = tty->termios.c_cflag;
+
+	if ((old_cflag & CBAUD) != B0 && (cflag & CBAUD) == B0) {
+		uart_clear_mctrl(uport, TIOCM_RTS | TIOCM_DTR);
+	} else if ((old_cflag & CBAUD) == B0 && (cflag & CBAUD) != B0) {
+		unsigned int mask = TIOCM_DTR;
+
+		if (!(cflag & CRTSCTS) || !tty_throttled(tty))
+			mask |= TIOCM_RTS;
+		uart_set_mctrl(uport, mask);
+	}
+}
+
+/**
+ * uart_try_reapply_termios - retry programming after asynchronous TX stop
+ * @port: live UART whose shutdown drains the caller
+ *
+ * Use the latest settings, including any custom divisor, and recalculate
+ * CTS after the driver programs flow control. Shutdown may already hold
+ * the port mutex while waiting for this worker, so never wait for it here.
+ *
+ * Return: false if the caller should retry later.
+ */
+bool uart_try_reapply_termios(struct uart_port *port)
+{
+	struct uart_state *state = port->state;
+	struct tty_port *tport = &state->port;
+
+	scoped_guard(tty_port_tty, tport) {
+		struct tty_struct *tty = scoped_tty();
+
+		scoped_cond_guard(rwsem_write_try, return false, &tty->termios_rwsem) {
+			scoped_cond_guard(mutex_try, return false, &tport->mutex) {
+				if (tty_port_initialized(tport) && !(port->flags & UPF_DEAD)) {
+					unsigned int cflag = tty->termios.c_cflag;
+
+					uart_change_line_settings(tty, state, NULL);
+					/* Baud validation can restore B0. */
+					uart_update_b0(tty, port, cflag);
+				}
+			}
+		}
+	}
+	return true;
+}
+EXPORT_SYMBOL_GPL(uart_try_reapply_termios);
+
 static int uart_alloc_xmit_buf(struct tty_port *port)
 {
 	struct uart_state *state = container_of(port, struct uart_state, port);
@@ -1876,20 +1926,7 @@ static void uart_set_termios(struct tty_struct *tty,
 		return;
 
 	uart_change_line_settings(tty, state, old_termios);
-	/* reload cflag from termios; port driver may have overridden flags */
-	cflag = tty->termios.c_cflag;
-
-	/* Handle transition to B0 status */
-	if (((old_termios->c_cflag & CBAUD) != B0) && ((cflag & CBAUD) == B0))
-		uart_clear_mctrl(uport, TIOCM_RTS | TIOCM_DTR);
-	/* Handle transition away from B0 status */
-	else if (((old_termios->c_cflag & CBAUD) == B0) && ((cflag & CBAUD) != B0)) {
-		unsigned int mask = TIOCM_DTR;
-
-		if (!(cflag & CRTSCTS) || !tty_throttled(tty))
-			mask |= TIOCM_RTS;
-		uart_set_mctrl(uport, mask);
-	}
+	uart_update_b0(tty, uport, old_termios->c_cflag);
 }
 
 /*
