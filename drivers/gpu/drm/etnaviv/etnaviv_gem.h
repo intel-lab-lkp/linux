@@ -93,6 +93,7 @@ struct etnaviv_gem_submit {
 	struct drm_sched_job sched_job;
 	struct kref refcount;
 	struct etnaviv_file_private *ctx;
+	struct etnaviv_job_history *job_history;
 	struct etnaviv_gpu *gpu;
 	struct etnaviv_iommu_context *mmu_context, *prev_mmu_context;
 	struct dma_fence *out_fence;

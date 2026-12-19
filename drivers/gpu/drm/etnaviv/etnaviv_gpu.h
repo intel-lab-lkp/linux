@@ -86,6 +86,9 @@ enum etnaviv_sec_mode {
 struct etnaviv_event {
 	struct dma_fence *fence;
 	struct etnaviv_gem_submit *submit;
+	struct etnaviv_job_history *job_history;
+	u64 start_ns;
+	u32 user_fence;
 
 	void (*sync_point)(struct etnaviv_gpu *gpu, struct etnaviv_event *event);
 };
