@@ -90,6 +90,9 @@ struct pvr_queue {
 	/** @node: Used to add the queue to the active/idle queue list. */
 	struct list_head node;
 
+	/** @reset_node: Used to add the queue to the resetting queue list. */
+	struct list_head reset_node;
+
 	/**
 	 * @in_flight_job_count: Number of jobs submitted to the CCCB that
 	 * have not been processed yet.

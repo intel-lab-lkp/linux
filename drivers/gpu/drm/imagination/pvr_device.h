@@ -236,6 +236,12 @@ struct pvr_device {
 		/** @queues.lock: Lock protecting access to the active/idle
 		 *  lists. */
 		struct mutex lock;
+
+		/**
+		 * @queues.resetting: Queues stopped by a hard reset. Protected
+		 *  by @reset_sem, held for writing.
+		 */
+		struct list_head resetting;
 	} queues;
 
 	/**
