@@ -92,11 +92,22 @@ static void dw8250_set_divisor(struct uart_port *p, unsigned int baud,
 void dw8250_do_set_termios(struct uart_port *p, struct ktermios *termios,
 			   const struct ktermios *old)
 {
-	p->status &= ~UPSTAT_AUTOCTS;
-	if (termios->c_cflag & CRTSCTS)
-		p->status |= UPSTAT_AUTOCTS;
+	struct uart_8250_port *up = up_to_u8250p(p);
 
 	serial8250_do_set_termios(p, termios, old);
+
+	/*
+	 * With auto flow control enabled the UART does not interrupt on CTS
+	 * changes, so CTS must be left to the hardware. Without it (no
+	 * UART_CAP_AFE, or AFE left off by serial8250_set_afe()) the serial
+	 * core has to handle CTS in software.
+	 */
+	scoped_guard(uart_port_lock_irqsave, p) {
+		if (up->mcr & UART_MCR_AFE)
+			p->status |= UPSTAT_AUTOCTS;
+		else
+			p->status &= ~UPSTAT_AUTOCTS;
+	}
 
 	/* Filter addresses which have 9th bit set */
 	p->ignore_status_mask |= DW_UART_LSR_ADDR_RCVD;
