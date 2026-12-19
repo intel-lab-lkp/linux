@@ -5314,6 +5314,11 @@ static void __ieee80211_rx_handle_8023(struct ieee80211_hw *hw,
 	rx.skb = skb;
 	rx.local = local;
 	rx.list = list;
+	/*
+	 * The driver puts the TID into skb->priority, as ieee80211_parse_qos()
+	 * does on the native path; the MSDU count of the station is per TID.
+	 */
+	rx.seqno_idx = skb->priority < IEEE80211_NUM_UPS ? skb->priority : 0;
 
 	I802_DEBUG_INC(local->dot11ReceivedFragmentCount);
 
