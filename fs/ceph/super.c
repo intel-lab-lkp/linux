@@ -930,6 +930,9 @@ static struct ceph_fs_client *create_fs_client(struct ceph_mount_options *fsopt,
 	fsc->cap_wq = alloc_workqueue("ceph-cap", WQ_PERCPU, 1);
 	if (!fsc->cap_wq)
 		goto fail_inode_wq;
+	fsc->aio_dirty_wq = alloc_workqueue("ceph-aio-dirty", WQ_UNBOUND, 0);
+	if (!fsc->aio_dirty_wq)
+		goto fail_cap_wq;
 
 	hash_init(fsc->async_unlink_conflict);
 	spin_lock_init(&fsc->async_unlink_conflict_lock);
@@ -940,6 +943,8 @@ static struct ceph_fs_client *create_fs_client(struct ceph_mount_options *fsopt,
 
 	return fsc;
 
+fail_cap_wq:
+	destroy_workqueue(fsc->cap_wq);
 fail_inode_wq:
 	destroy_workqueue(fsc->inode_wq);
 fail_client:
@@ -956,6 +961,7 @@ static void flush_fs_workqueues(struct ceph_fs_client *fsc)
 {
 	flush_workqueue(fsc->inode_wq);
 	flush_workqueue(fsc->cap_wq);
+	flush_workqueue(fsc->aio_dirty_wq);
 }
 
 static void destroy_fs_client(struct ceph_fs_client *fsc)
@@ -969,6 +975,7 @@ static void destroy_fs_client(struct ceph_fs_client *fsc)
 	ceph_mdsc_destroy(fsc);
 	destroy_workqueue(fsc->inode_wq);
 	destroy_workqueue(fsc->cap_wq);
+	destroy_workqueue(fsc->aio_dirty_wq);
 
 	destroy_mount_options(fsc->mount_options);
 

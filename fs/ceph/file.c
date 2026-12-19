@@ -1309,6 +1309,10 @@ struct ceph_aio_request {
 	atomic_t pending_reqs;
 	struct timespec64 mtime;
 	struct ceph_cap_flush *prealloc_cf;
+	/* completed requests whose pages are dirtied in dirty_work */
+	spinlock_t dirty_lock;
+	struct list_head dirty_reqs;
+	struct work_struct dirty_work;
 };
 
 struct ceph_aio_work {
@@ -1362,6 +1366,62 @@ static void ceph_aio_complete(struct inode *inode,
 
 	ceph_free_cap_flush(aio_req->prealloc_cf);
 	kfree(aio_req);
+}
+
+/*
+ * Dirtying a page cache folio takes its lock, which writeback holds
+ * until it has the reply of its OSD request.  That reply may have to be
+ * read by the messenger worker that runs the completion of this read,
+ * so the folios are dirtied in a work then.
+ */
+static bool ceph_aio_dirty_may_block(struct ceph_aio_request *aio_req,
+				     struct ceph_osd_data *osd_data)
+{
+	int i;
+
+	if (!aio_req->should_dirty)
+		return false;
+	for (i = 0; i < osd_data->num_bvecs; i++) {
+		struct folio *folio = bvec_folio(&osd_data->bvec_pos.bvecs[i]);
+
+		if (!folio_test_anon(folio))
+			return true;
+	}
+	return false;
+}
+
+static void ceph_aio_finish_req(struct ceph_osd_request *req)
+{
+	struct ceph_aio_request *aio_req = req->r_priv;
+	struct ceph_osd_data *osd_data = osd_req_op_extent_osd_data(req, 0);
+	struct inode *inode = req->r_inode;
+
+	put_bvecs(osd_data->bvec_pos.bvecs, osd_data->num_bvecs,
+		  aio_req->should_dirty, aio_req->pinned);
+	ceph_osdc_put_request(req);
+	ceph_aio_complete(inode, aio_req);
+}
+
+static void ceph_aio_dirty_work(struct work_struct *work)
+{
+	struct ceph_aio_request *aio_req =
+		container_of(work, struct ceph_aio_request, dirty_work);
+	struct ceph_osd_request *req, *tmp;
+	LIST_HEAD(reqs);
+
+	spin_lock(&aio_req->dirty_lock);
+	list_splice_init(&aio_req->dirty_reqs, &reqs);
+	spin_unlock(&aio_req->dirty_lock);
+
+	/*
+	 * The last request frees aio_req: it is not touched after the
+	 * loop.  The work is queued only by the request that finds the
+	 * list empty, so it is not pending again by then.
+	 */
+	list_for_each_entry_safe(req, tmp, &reqs, r_private_item) {
+		list_del_init(&req->r_private_item);
+		ceph_aio_finish_req(req);
+	}
 }
 
 static void ceph_aio_complete_req(struct ceph_osd_request *req)
@@ -1446,15 +1506,23 @@ static void ceph_aio_complete_req(struct ceph_osd_request *req)
 		}
 	}
 
-	put_bvecs(osd_data->bvec_pos.bvecs, osd_data->num_bvecs,
-		  aio_req->should_dirty, aio_req->pinned);
-	ceph_osdc_put_request(req);
-
 	if (rc < 0)
 		cmpxchg(&aio_req->error, 0, rc);
 
-	ceph_aio_complete(inode, aio_req);
-	return;
+	if (ceph_aio_dirty_may_block(aio_req, osd_data)) {
+		bool first;
+
+		spin_lock(&aio_req->dirty_lock);
+		first = list_empty(&aio_req->dirty_reqs);
+		list_add_tail(&req->r_private_item, &aio_req->dirty_reqs);
+		spin_unlock(&aio_req->dirty_lock);
+		if (first)
+			queue_work(ceph_inode_to_fs_client(inode)->aio_dirty_wq,
+				   &aio_req->dirty_work);
+		return;
+	}
+
+	ceph_aio_finish_req(req);
 }
 
 static void ceph_aio_retry_work(struct work_struct *work)
@@ -1641,6 +1709,10 @@ ceph_direct_read_write(struct kiocb *iocb, struct iov_iter *iter,
 				aio_req->should_dirty = should_dirty;
 				aio_req->pinned = pinned;
 				INIT_LIST_HEAD(&aio_req->osd_reqs);
+				spin_lock_init(&aio_req->dirty_lock);
+				INIT_LIST_HEAD(&aio_req->dirty_reqs);
+				INIT_WORK(&aio_req->dirty_work,
+					  ceph_aio_dirty_work);
 				if (write) {
 					aio_req->mtime = mtime;
 					swap(aio_req->prealloc_cf, *pcf);
