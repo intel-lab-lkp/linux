@@ -14,20 +14,25 @@ description: |
 
 properties:
   compatible:
-    enum:
-      - microchip,mcp3001
-      - microchip,mcp3002
-      - microchip,mcp3004
-      - microchip,mcp3008
-      - microchip,mcp3201
-      - microchip,mcp3202
-      - microchip,mcp3204
-      - microchip,mcp3208
-      - microchip,mcp3301
-      - microchip,mcp3550-50
-      - microchip,mcp3550-60
-      - microchip,mcp3551
-      - microchip,mcp3553
+    oneOf:
+      - enum:
+          - microchip,mcp3001
+          - microchip,mcp3002
+          - microchip,mcp3004
+          - microchip,mcp3008
+          - microchip,mcp3201
+          - microchip,mcp3202
+          - microchip,mcp3204
+          - microchip,mcp3208
+          - microchip,mcp3301
+          - microchip,mcp3302
+          - microchip,mcp3550-50
+          - microchip,mcp3550-60
+          - microchip,mcp3551
+          - microchip,mcp3553
+      - items:
+          - const: microchip,mcp3304
+          - const: microchip,mcp3302
 
   reg:
     maxItems: 1
