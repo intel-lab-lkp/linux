@@ -782,6 +782,18 @@ int rxe_requester(struct rxe_qp *qp)
 		goto err;
 	}
 
+	/* A length sum past the port's maximum message size is a Local
+	 * Length Error (IBTA spec 11.6.2): complete the wqe with
+	 * IB_WC_LOC_LEN_ERR and let the error path place the QP in the
+	 * error state, so the wqes behind it flush (Table 83).
+	 */
+	if (unlikely(wqe->dma.length > RXE_PORT_MAX_MSG_SZ)) {
+		rxe_dbg_qp(qp,
+			   "message length exceeds the port maximum (local length error)\n");
+		wqe->status = IB_WC_LOC_LEN_ERR;
+		goto err;
+	}
+
 	if (rxe_wqe_is_fenced(qp, wqe)) {
 		qp->req.wait_fence = 1;
 		goto exit;
