@@ -1284,9 +1284,10 @@ static int cudbg_get_payload_range(struct adapter *padap, u8 mem_type,
 static int cudbg_memory_read(struct cudbg_init *pdbg_init, int win,
 			     int mtype, u32 addr, u32 len, void *hbuf)
 {
-	u32 win_pf, memoffset, mem_aperture, mem_base;
+	u32 win_pf, mem_aperture, mem_base;
 	struct adapter *adap = pdbg_init->adap;
-	u32 pos, offset, resid;
+	u64 memoffset, maddr, pos;
+	u32 offset, resid;
 	u32 *res_buf;
 	u64 *buf;
 	int ret;
@@ -1307,16 +1308,16 @@ static int cudbg_memory_read(struct cudbg_init *pdbg_init, int win,
 	if (ret)
 		return ret;
 
-	addr = addr + memoffset;
+	maddr = (u64)addr + memoffset;
 	win_pf = is_t4(adap->params.chip) ? 0 : PFNUM_V(adap->pf);
 
-	pos = addr & ~(mem_aperture - 1);
-	offset = addr - pos;
+	pos = maddr & ~((u64)mem_aperture - 1);
+	offset = maddr - pos;
 
 	/* Set up initial PCI-E Memory Window to cover the start of our
 	 * transfer.
 	 */
-	t4_memory_update_win(adap, win, pos | win_pf);
+	t4_pcie_mem_access_offset_write(adap, pos, win, win_pf);
 
 	/* Transfer data from the adapter */
 	while (len > 0) {
@@ -1331,7 +1332,7 @@ static int cudbg_memory_read(struct cudbg_init *pdbg_init, int win,
 		if (offset == mem_aperture) {
 			pos += mem_aperture;
 			offset = 0;
-			t4_memory_update_win(adap, win, pos | win_pf);
+			t4_pcie_mem_access_offset_write(adap, pos, win, win_pf);
 		}
 	}
 
@@ -1349,7 +1350,7 @@ static int cudbg_memory_read(struct cudbg_init *pdbg_init, int win,
 		if (offset == mem_aperture) {
 			pos += mem_aperture;
 			offset = 0;
-			t4_memory_update_win(adap, win, pos | win_pf);
+			t4_pcie_mem_access_offset_write(adap, pos, win, win_pf);
 		}
 	}
 
