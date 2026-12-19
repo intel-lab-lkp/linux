@@ -319,20 +319,9 @@ static int solo_queue_setup(struct vb2_queue *q,
 	return 0;
 }
 
-static int solo_start_streaming(struct vb2_queue *q, unsigned int count)
+static void solo_return_all_buffers(struct solo_dev *solo_dev,
+				    enum vb2_buffer_state state)
 {
-	struct solo_dev *solo_dev = vb2_get_drv_priv(q);
-
-	solo_dev->sequence = 0;
-	return solo_start_thread(solo_dev);
-}
-
-static void solo_stop_streaming(struct vb2_queue *q)
-{
-	struct solo_dev *solo_dev = vb2_get_drv_priv(q);
-
-	solo_stop_thread(solo_dev);
-
 	spin_lock(&solo_dev->slock);
 	while (!list_empty(&solo_dev->vidq_active)) {
 		struct solo_vb2_buf *buf = list_entry(
@@ -340,9 +329,30 @@ static void solo_stop_streaming(struct vb2_queue *q)
 				struct solo_vb2_buf, list);
 
 		list_del(&buf->list);
-		vb2_buffer_done(&buf->vb.vb2_buf, VB2_BUF_STATE_ERROR);
+		vb2_buffer_done(&buf->vb.vb2_buf, state);
 	}
 	spin_unlock(&solo_dev->slock);
+}
+
+static int solo_start_streaming(struct vb2_queue *q, unsigned int count)
+{
+	struct solo_dev *solo_dev = vb2_get_drv_priv(q);
+	int ret;
+
+	solo_dev->sequence = 0;
+	ret = solo_start_thread(solo_dev);
+	if (ret)
+		solo_return_all_buffers(solo_dev, VB2_BUF_STATE_QUEUED);
+
+	return ret;
+}
+
+static void solo_stop_streaming(struct vb2_queue *q)
+{
+	struct solo_dev *solo_dev = vb2_get_drv_priv(q);
+
+	solo_stop_thread(solo_dev);
+	solo_return_all_buffers(solo_dev, VB2_BUF_STATE_ERROR);
 	INIT_LIST_HEAD(&solo_dev->vidq_active);
 }
 

@@ -705,11 +705,33 @@ static void solo_ring_stop(struct solo_dev *solo_dev)
 	solo_irq_off(solo_dev, SOLO_IRQ_ENCODER);
 }
 
+static void solo_enc_return_all_buffers(struct solo_enc_dev *solo_enc,
+					enum vb2_buffer_state state)
+{
+	while (!list_empty(&solo_enc->vidq_active)) {
+		struct solo_vb2_buf *buf = list_entry(
+				solo_enc->vidq_active.next,
+				struct solo_vb2_buf, list);
+
+		list_del(&buf->list);
+		vb2_buffer_done(&buf->vb.vb2_buf, state);
+	}
+}
+
 static int solo_enc_start_streaming(struct vb2_queue *q, unsigned int count)
 {
 	struct solo_enc_dev *solo_enc = vb2_get_drv_priv(q);
+	unsigned long flags;
+	int ret;
 
-	return solo_enc_on(solo_enc);
+	ret = solo_enc_on(solo_enc);
+	if (ret) {
+		spin_lock_irqsave(&solo_enc->av_lock, flags);
+		solo_enc_return_all_buffers(solo_enc, VB2_BUF_STATE_QUEUED);
+		spin_unlock_irqrestore(&solo_enc->av_lock, flags);
+	}
+
+	return ret;
 }
 
 static void solo_enc_stop_streaming(struct vb2_queue *q)
@@ -719,14 +741,7 @@ static void solo_enc_stop_streaming(struct vb2_queue *q)
 
 	spin_lock_irqsave(&solo_enc->av_lock, flags);
 	solo_enc_off(solo_enc);
-	while (!list_empty(&solo_enc->vidq_active)) {
-		struct solo_vb2_buf *buf = list_entry(
-				solo_enc->vidq_active.next,
-				struct solo_vb2_buf, list);
-
-		list_del(&buf->list);
-		vb2_buffer_done(&buf->vb.vb2_buf, VB2_BUF_STATE_ERROR);
-	}
+	solo_enc_return_all_buffers(solo_enc, VB2_BUF_STATE_ERROR);
 	spin_unlock_irqrestore(&solo_enc->av_lock, flags);
 }
 
