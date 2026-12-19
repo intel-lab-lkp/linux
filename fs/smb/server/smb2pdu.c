@@ -1047,6 +1047,8 @@ static size_t smb2_query_info_rsp_bound(const struct smb_version_values *vals,
 
 	if (req->InfoType == SMB2_O_INFO_FILESYSTEM) {
 		switch (req->FileInfoClass) {
+		case FS_ATTRIBUTE_INFORMATION:
+		case FS_VOLUME_INFORMATION:
 		case FS_DEVICE_INFORMATION:
 		case FS_SIZE_INFORMATION:
 		case FS_FULL_SIZE_INFORMATION:
@@ -1066,6 +1068,7 @@ static size_t smb2_query_info_rsp_bound(const struct smb_version_values *vals,
 	case FILE_BASIC_INFORMATION:
 	case FILE_STANDARD_INFORMATION:
 	case FILE_ALIGNMENT_INFORMATION:
+	case FILE_ALTERNATE_NAME_INFORMATION:
 	case FILE_INTERNAL_INFORMATION:
 	case FILE_NETWORK_OPEN_INFORMATION:
 	case FILE_EA_INFORMATION:
