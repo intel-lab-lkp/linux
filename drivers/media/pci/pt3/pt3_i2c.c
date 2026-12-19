@@ -101,7 +101,7 @@ static void put_stop(struct pt3_i2cbuf *cbuf)
 
 
 /* translates msgs to internal commands for bit-banging */
-static void translate(struct pt3_i2cbuf *cbuf, struct i2c_msg *msgs, int num)
+static int translate(struct pt3_i2cbuf *cbuf, struct i2c_msg *msgs, int num)
 {
 	int i, j;
 	bool rd;
@@ -116,11 +116,16 @@ static void translate(struct pt3_i2cbuf *cbuf, struct i2c_msg *msgs, int num)
 		else
 			for (j = 0; j < msgs[i].len; j++)
 				put_byte_write(cbuf, msgs[i].buf[j]);
+		if (cbuf->num_cmds / 2 >= ARRAY_SIZE(cbuf->data))
+			return -EOPNOTSUPP;
 	}
 	if (num > 0) {
 		put_stop(cbuf);
 		put_end(cbuf);
 	}
+	if (cbuf->num_cmds / 2 > ARRAY_SIZE(cbuf->data))
+		return -EOPNOTSUPP;
+	return 0;
 }
 
 static int wait_i2c_result(struct pt3_board *pt3, u32 *result, int max_wait)
@@ -193,8 +198,11 @@ pt3_i2c_master_xfer(struct i2c_adapter *adap, struct i2c_msg *msgs, int num)
 {
 	struct pt3_board *pt3;
 	struct pt3_i2cbuf *cbuf;
-	int i;
+	int i, ret;
 	void __iomem *p;
+
+	if (!num)
+		return 0;
 
 	pt3 = i2c_get_adapdata(adap);
 	cbuf = pt3->i2c_buf;
@@ -207,9 +215,11 @@ pt3_i2c_master_xfer(struct i2c_adapter *adap, struct i2c_msg *msgs, int num)
 			return -EINVAL;
 		}
 
-	translate(cbuf, msgs, num);
+	ret = translate(cbuf, msgs, num);
+	if (ret < 0)
+		return ret;
 	memcpy_toio(pt3->regs[1] + PT3_I2C_BASE + PT3_CMD_ADDR_NORMAL / 2,
-			cbuf->data, cbuf->num_cmds);
+			cbuf->data, cbuf->num_cmds / 2);
 
 	if (send_i2c_cmd(pt3, PT3_CMD_ADDR_NORMAL) < 0)
 		return -EIO;
