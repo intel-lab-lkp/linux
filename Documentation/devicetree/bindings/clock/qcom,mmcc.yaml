@@ -42,6 +42,10 @@ properties:
     description:
       Regulator supply for the GPU_GX GDSC
 
+  power-domains:
+    items:
+      - description: CX power domain
+
 required:
   - compatible
   - '#power-domain-cells'
