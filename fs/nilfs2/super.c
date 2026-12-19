@@ -1180,14 +1180,12 @@ static int nilfs_reconfigure(struct fs_context *fc)
 			goto ignore_opts;
 		}
 
-		sb->s_flags &= ~SB_RDONLY;
-
 		root = NILFS_I(d_inode(sb->s_root))->i_root;
 		err = nilfs_attach_log_writer(sb, root);
-		if (err) {
-			sb->s_flags |= SB_RDONLY;
+		if (err)
 			goto ignore_opts;
-		}
+
+		sb->s_flags &= ~SB_RDONLY;
 
 		down_write(&nilfs->ns_sem);
 		nilfs_setup_super(sb, true);

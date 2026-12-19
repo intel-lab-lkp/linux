@@ -341,7 +341,8 @@ static void nilfs_transaction_lock(struct super_block *sb,
 {
 	struct nilfs_transaction_info *cur_ti = current->journal_info;
 	struct the_nilfs *nilfs = sb->s_fs_info;
-	struct nilfs_sc_info *sci = nilfs->ns_writer;
+	/* Pairs with smp_store_release() in nilfs_attach_log_writer() */
+	struct nilfs_sc_info *sci = smp_load_acquire(&nilfs->ns_writer);
 
 	WARN_ON(cur_ti);
 	ti->ti_flags = NILFS_TI_WRITER;
@@ -2320,7 +2321,8 @@ static void nilfs_segctor_wakeup(struct nilfs_sc_info *sci, int err, bool force)
 int nilfs_construct_segment(struct super_block *sb)
 {
 	struct the_nilfs *nilfs = sb->s_fs_info;
-	struct nilfs_sc_info *sci = nilfs->ns_writer;
+	/* Pairs with smp_store_release() in nilfs_attach_log_writer() */
+	struct nilfs_sc_info *sci = smp_load_acquire(&nilfs->ns_writer);
 	struct nilfs_transaction_info *ti;
 
 	if (sb_rdonly_any(sb) || unlikely(!sci))
@@ -2351,7 +2353,8 @@ int nilfs_construct_dsync_segment(struct super_block *sb, struct inode *inode,
 				  loff_t start, loff_t end)
 {
 	struct the_nilfs *nilfs = sb->s_fs_info;
-	struct nilfs_sc_info *sci = nilfs->ns_writer;
+	/* Pairs with smp_store_release() in nilfs_attach_log_writer() */
+	struct nilfs_sc_info *sci = smp_load_acquire(&nilfs->ns_writer);
 	struct nilfs_inode_info *ii;
 	struct nilfs_transaction_info ti;
 	int err = 0;
@@ -2515,7 +2518,8 @@ int nilfs_clean_segments(struct super_block *sb, struct nilfs_argv *argv,
 			 void **kbufs)
 {
 	struct the_nilfs *nilfs = sb->s_fs_info;
-	struct nilfs_sc_info *sci = nilfs->ns_writer;
+	/* Pairs with smp_store_release() in nilfs_attach_log_writer() */
+	struct nilfs_sc_info *sci = smp_load_acquire(&nilfs->ns_writer);
 	struct nilfs_transaction_info ti;
 	int err;
 	size_t i, nfreesegs = argv[4].v_nmembs;
@@ -2881,16 +2885,24 @@ int nilfs_attach_log_writer(struct super_block *sb, struct nilfs_root *root)
 	if (unlikely(!sci))
 		return -ENOMEM;
 
-	nilfs->ns_writer = sci;
 	t = kthread_create(nilfs_segctor_thread, sci, "segctord");
 	if (IS_ERR(t)) {
 		err = PTR_ERR(t);
 		nilfs_err(sb, "error %d creating segctord thread", err);
-		nilfs_detach_log_writer(sb);
+		nilfs_put_root(sci->sc_root);
+		kfree(sci);
 		return err;
 	}
 	sci->sc_task = t;
 	timer_setup(&sci->sc_timer, nilfs_construction_timeout, 0);
+
+	down_write(&nilfs->ns_segctor_sem);
+	/*
+	 * Publish a fully initialized writer; pairs with
+	 * smp_load_acquire() in lockless readers of ns_writer.
+	 */
+	smp_store_release(&nilfs->ns_writer, sci);
+	up_write(&nilfs->ns_segctor_sem);
 
 	wake_up_process(sci->sc_task);
 	return 0;
