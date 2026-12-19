@@ -581,7 +581,7 @@ static void __fput_deferred(struct file *file)
 	}
 
 	if (llist_add(&file->f_llist, &delayed_fput_list))
-		schedule_delayed_work(&delayed_fput_work, 1);
+		queue_delayed_work(system_dfl_wq, &delayed_fput_work, 1);
 }
 
 void fput(struct file *file)
