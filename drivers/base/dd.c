@@ -1108,7 +1108,7 @@ out_unlock:
 	put_device(dev);
 }
 
-static int __device_attach(struct device *dev, bool allow_async)
+static int __device_attach(struct device *dev, bool allow_async, bool autoprobe)
 {
 	int ret = 0;
 	bool async = false;
@@ -1128,7 +1128,7 @@ static int __device_attach(struct device *dev, bool allow_async)
 			device_set_driver(dev, NULL);
 			ret = 0;
 		}
-	} else {
+	} else if (autoprobe) {
 		struct device_attach_data data = {
 			.dev = dev,
 			.check_async = allow_async,
@@ -1184,23 +1184,23 @@ out_unlock:
  */
 int device_attach(struct device *dev)
 {
-	return __device_attach(dev, false);
+	return __device_attach(dev, false, true);
 }
 EXPORT_SYMBOL_GPL(device_attach);
 
 void device_initial_probe(struct device *dev)
 {
 	struct subsys_private *sp = bus_to_subsys(dev->bus);
+	bool autoprobe;
 	int ret;
 
 	if (!sp)
 		return;
 
-	if (sp->drivers_autoprobe) {
-		ret = __device_attach(dev, true);
-		if (ret == 2)
-			__device_attach(dev, false);
-	}
+	autoprobe = sp->drivers_autoprobe;
+	ret = __device_attach(dev, true, autoprobe);
+	if (ret == 2)
+		__device_attach(dev, false, autoprobe);
 
 	subsys_put(sp);
 }
