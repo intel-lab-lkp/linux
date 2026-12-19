@@ -26,6 +26,7 @@
 /* PCIe specific config registers */
 #define PCIE_CFG0			0x0
 #define APP_LTSSM_ENABLE		BIT(7)
+#define APPS_PM_XMT_TURNOFF		BIT(12)
 
 #define PCIE_CFG_STATUS12		0x30
 #define IS_SMLH_LINK_UP(x)		((x) & (1 << 6))
@@ -368,6 +369,8 @@ static int meson_pcie_host_init(struct dw_pcie_rp *pp)
 	}
 
 	pp->bridge->ops = &meson_pci_ops;
+	/* With suspend_poweroff, endpoints are always reset in suspend */
+	pp->bridge->broken_l1ss_resume = pp->suspend_poweroff;
 
 	meson_set_max_rd_req_size(mp, MAX_READ_REQ_SIZE);
 
@@ -382,9 +385,24 @@ static void meson_pcie_host_deinit(struct dw_pcie_rp *pp)
 	meson_pcie_power_off(mp);
 }
 
+static int meson_pcie_pme_turn_off(struct dw_pcie_rp *pp)
+{
+	struct meson_pcie *mp = to_meson_pcie(to_dw_pcie_from_pp(pp));
+	u32 val;
+
+	val = meson_cfg_readl(mp, PCIE_CFG0);
+	meson_cfg_writel(mp, val | APPS_PM_XMT_TURNOFF, PCIE_CFG0);
+	/* Keep the set and the clear from arriving back to back */
+	meson_cfg_readl(mp, PCIE_CFG0);
+	meson_cfg_writel(mp, val, PCIE_CFG0);
+
+	return 0;
+}
+
 static const struct dw_pcie_host_ops meson_pcie_host_ops = {
 	.init = meson_pcie_host_init,
 	.deinit = meson_pcie_host_deinit,
+	.pme_turn_off = meson_pcie_pme_turn_off,
 };
 
 static const struct dw_pcie_ops dw_pcie_ops = {
@@ -409,6 +427,9 @@ static int meson_pcie_probe(struct platform_device *pdev)
 	pci->ops = &dw_pcie_ops;
 	pci->pp.ops = &meson_pcie_host_ops;
 	pci->num_lanes = 1;
+
+	/* Genpd switches the controller's power domain off in suspend */
+	pci->pp.suspend_poweroff = !!dev->pm_domain;
 
 	mp->phy = devm_phy_get(dev, "pcie");
 	if (IS_ERR(mp->phy)) {
@@ -458,6 +479,40 @@ static void meson_pcie_remove(struct platform_device *pdev)
 	dw_pcie_host_deinit(&mp->pci.pp);
 }
 
+static int meson_pcie_suspend_noirq(struct device *dev)
+{
+	struct meson_pcie *mp = dev_get_drvdata(dev);
+
+	return dw_pcie_suspend_noirq(&mp->pci, false);
+}
+
+static int meson_pcie_resume_noirq(struct device *dev)
+{
+	struct meson_pcie *mp = dev_get_drvdata(dev);
+
+	return dw_pcie_resume_noirq(&mp->pci);
+}
+
+/*
+ * Stop the controller even when D3cold is not possible, so that the
+ * hibernation image never holds a running controller.
+ */
+static int meson_pcie_freeze_noirq(struct device *dev)
+{
+	struct meson_pcie *mp = dev_get_drvdata(dev);
+
+	return dw_pcie_suspend_noirq(&mp->pci, true);
+}
+
+static const struct dev_pm_ops meson_pcie_pm_ops = {
+	.suspend_noirq = pm_sleep_ptr(meson_pcie_suspend_noirq),
+	.resume_noirq = pm_sleep_ptr(meson_pcie_resume_noirq),
+	.freeze_noirq = pm_sleep_ptr(meson_pcie_freeze_noirq),
+	.thaw_noirq = pm_sleep_ptr(meson_pcie_resume_noirq),
+	.poweroff_noirq = pm_sleep_ptr(meson_pcie_suspend_noirq),
+	.restore_noirq = pm_sleep_ptr(meson_pcie_resume_noirq),
+};
+
 static const struct of_device_id meson_pcie_of_match[] = {
 	{
 		.compatible = "amlogic,axg-pcie",
@@ -475,6 +530,7 @@ static struct platform_driver meson_pcie_driver = {
 	.driver = {
 		.name = "meson-pcie",
 		.of_match_table = meson_pcie_of_match,
+		.pm = pm_sleep_ptr(&meson_pcie_pm_ops),
 	},
 };
 
