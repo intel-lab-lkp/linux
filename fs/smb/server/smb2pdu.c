@@ -1059,10 +1059,10 @@ static size_t smb2_query_info_rsp_bound(const struct smb_version_values *vals,
 		/* POSIX info checks the output limit before copying the name. */
 		return hdr_len + min_t(size_t, SMB311_POSIX_QINFO_FIXED_SIZE + path_len,
 				       le32_to_cpu(req->OutputBufferLength));
+	case FILE_FULL_EA_INFORMATION:
 	case FILE_STREAM_INFORMATION:
 		return hdr_len + min(le32_to_cpu(req->OutputBufferLength),
 				     vals->max_trans_size);
-	case FILE_FULL_EA_INFORMATION:
 	case FILE_NORMALIZED_NAME_INFORMATION:
 		return 0;
 	default:
