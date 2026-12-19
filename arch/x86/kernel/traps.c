@@ -448,7 +448,7 @@ noinstr bool handle_bug(struct pt_regs *regs)
 		break;
 
 	case BUG_UD1_UBSAN:
-		if (IS_ENABLED(CONFIG_UBSAN_TRAP)) {
+		if (IS_ENABLED(CONFIG_UBSAN_ANY_TRAP)) {
 			pr_crit("%s at %pS\n",
 				report_ubsan_failure(ud_imm),
 				(void *)regs->ip);

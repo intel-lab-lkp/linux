@@ -13,9 +13,16 @@ menuconfig UBSAN
 
 if UBSAN
 
+config UBSAN_ANY_TRAP
+	bool
+	help
+	  Selected by UBSAN_TRAP and by the options that make a single
+	  Sanitizer trap, to build the code that reports which one failed.
+
 config UBSAN_TRAP
 	bool "Abort on Sanitizer warnings (smaller kernel but less verbose)"
 	depends on !COMPILE_TEST
+	select UBSAN_ANY_TRAP
 	help
 	  Building kernels with Sanitizer features enabled tends to grow
 	  the kernel size by around 5%, due to adding all the debugging
@@ -34,6 +41,16 @@ config UBSAN_TRAP
 	  determine whether an Oops was caused by UBSAN or to figure
 	  out the details of a UBSAN violation. It makes the kernel log
 	  output less useful for bug reports.
+
+	  This option makes every enabled Sanitizer trap. To have only some
+	  of them trap, say N here and enable their own options, such as
+	  UBSAN_BOUNDS_TRAP. Those need Clang, or GCC 13 or later.
+
+config CC_HAS_SANITIZE_TRAP
+	def_bool $(cc-option,-fsanitize-trap=undefined)
+	help
+	  The -fsanitize-trap= option chooses which Sanitizers trap. GCC
+	  before version 13 can only make all of them trap, or none.
 
 config CC_HAS_UBSAN_BOUNDS_STRICT
 	def_bool $(cc-option,-fsanitize=bounds-strict)
@@ -78,13 +95,14 @@ config UBSAN_ARRAY_BOUNDS
 	  the correct options in Makefile.ubsan.
 
 config UBSAN_LOCAL_BOUNDS
-	def_bool UBSAN_ARRAY_BOUNDS && UBSAN_TRAP
+	def_bool UBSAN_ARRAY_BOUNDS && (UBSAN_TRAP || UBSAN_BOUNDS_TRAP)
 	help
 	  This option enables Clang's -fsanitize=local-bounds which traps
 	  when an access through a pointer that is derived from an object
 	  of a statically-known size, where an added offset (which may not
 	  be known statically) is out-of-bounds. Since this option is
-	  trap-only, it depends on CONFIG_UBSAN_TRAP.
+	  trap-only, it depends on CONFIG_UBSAN_TRAP or
+	  CONFIG_UBSAN_BOUNDS_TRAP.
 
 config UBSAN_SHIFT
 	bool "Perform checking for bit-shift overflows"
@@ -159,6 +177,51 @@ config UBSAN_ALIGNMENT
 	  This option enables the check of unaligned memory accesses.
 	  Enabling this option on architectures that support unaligned
 	  accesses may produce a lot of false positives.
+
+if CC_HAS_SANITIZE_TRAP && !UBSAN_TRAP && !COMPILE_TEST
+
+config UBSAN_BOUNDS_TRAP
+	bool "Abort on out of bounds array indexes"
+	depends on UBSAN_BOUNDS
+	select UBSAN_ANY_TRAP
+	help
+	  Trap on an out of bounds array index, instead of warning and then
+	  performing the access. With Clang, this also enables
+	  UBSAN_LOCAL_BOUNDS. See UBSAN_TRAP for the trade-offs.
+
+config UBSAN_SHIFT_TRAP
+	bool "Abort on bit-shift overflows"
+	depends on UBSAN_SHIFT
+	select UBSAN_ANY_TRAP
+	help
+	  Trap on a bit-shift overflow, instead of warning. See UBSAN_TRAP
+	  for the trade-offs.
+
+config UBSAN_DIV_ZERO_TRAP
+	bool "Abort on integer divide-by-zero"
+	depends on UBSAN_DIV_ZERO
+	select UBSAN_ANY_TRAP
+	help
+	  Trap on an integer division by zero, instead of warning. See
+	  UBSAN_TRAP for the trade-offs.
+
+config UBSAN_BOOL_TRAP
+	bool "Abort on non-boolean values used as boolean"
+	depends on UBSAN_BOOL
+	select UBSAN_ANY_TRAP
+	help
+	  Trap on loading a boolean that is neither 0 nor 1, instead of
+	  warning. See UBSAN_TRAP for the trade-offs.
+
+config UBSAN_ENUM_TRAP
+	bool "Abort on out of bounds enum values"
+	depends on UBSAN_ENUM
+	select UBSAN_ANY_TRAP
+	help
+	  Trap on loading a value outside the range of its enum, instead of
+	  warning. See UBSAN_TRAP for the trade-offs.
+
+endif	# if CC_HAS_SANITIZE_TRAP && !UBSAN_TRAP && !COMPILE_TEST
 
 config TEST_UBSAN
 	tristate "Module for testing for undefined behavior detection"

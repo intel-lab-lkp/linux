@@ -414,6 +414,17 @@ static void lkdtm_OVERFLOW_UNSIGNED(void)
 	ignored = value;
 }
 
+static void pr_expected_bounds_config(void)
+{
+	if (!IS_ENABLED(CONFIG_UBSAN_BOUNDS))
+		pr_expected_config(CONFIG_UBSAN_BOUNDS);
+	else if (IS_ENABLED(CONFIG_UBSAN_TRAP) ||
+		 !IS_ENABLED(CONFIG_CC_HAS_SANITIZE_TRAP))
+		pr_expected_config(CONFIG_UBSAN_TRAP);
+	else
+		pr_expected_config(CONFIG_UBSAN_BOUNDS_TRAP);
+}
+
 /* Intentionally using unannotated flex array definition. */
 struct array_bounds_flex_array {
 	int one;
@@ -460,10 +471,7 @@ static void lkdtm_ARRAY_BOUNDS(void)
 	kfree(not_checked);
 	kfree(checked);
 	pr_err("FAIL: survived array bounds overflow!\n");
-	if (IS_ENABLED(CONFIG_UBSAN_BOUNDS))
-		pr_expected_config(CONFIG_UBSAN_TRAP);
-	else
-		pr_expected_config(CONFIG_UBSAN_BOUNDS);
+	pr_expected_bounds_config();
 }
 
 struct lkdtm_cb_fam {
@@ -502,10 +510,8 @@ static void lkdtm_FAM_BOUNDS(void)
 	if (!IS_ENABLED(CONFIG_CC_HAS_COUNTED_BY))
 		pr_warn("This is expected since this %s was built with a compiler that does not support __counted_by\n",
 			lkdtm_kernel_info);
-	else if (IS_ENABLED(CONFIG_UBSAN_BOUNDS))
-		pr_expected_config(CONFIG_UBSAN_TRAP);
 	else
-		pr_expected_config(CONFIG_UBSAN_BOUNDS);
+		pr_expected_bounds_config();
 }
 
 struct lkdtm_extra {
@@ -577,10 +583,8 @@ static void lkdtm_PTR_BOUNDS(void)
 	if (!IS_ENABLED(CONFIG_CC_HAS_COUNTED_BY_PTR))
 		pr_warn("This is expected since this %s was built with a compiler that does not support __counted_by_ptr\n",
 			lkdtm_kernel_info);
-	else if (IS_ENABLED(CONFIG_UBSAN_BOUNDS))
-		pr_expected_config(CONFIG_UBSAN_TRAP);
 	else
-		pr_expected_config(CONFIG_UBSAN_BOUNDS);
+		pr_expected_bounds_config();
 }
 
 static void lkdtm_CORRUPT_LIST_ADD(void)

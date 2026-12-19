@@ -1096,7 +1096,7 @@ int kasan_brk_handler(struct pt_regs *regs, unsigned long esr)
 }
 #endif
 
-#ifdef CONFIG_UBSAN_TRAP
+#ifdef CONFIG_UBSAN_ANY_TRAP
 int ubsan_brk_handler(struct pt_regs *regs, unsigned long esr)
 {
 	die(report_ubsan_failure(esr & UBSAN_BRK_MASK), regs, esr);
