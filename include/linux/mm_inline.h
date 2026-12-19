@@ -341,6 +341,27 @@ static __always_inline bool folio_test_workingset(const struct folio *folio)
 	return lru_refs_is_workingset(folio_lru_refs(folio));
 }
 
+/**
+ * folio_pageout_cap_refs - Cap the refs of an isolated folio before pageout.
+ * @folio: the folio, isolated from the LRU
+ *
+ * For MGLRU, drop refs below LRU_REFS_WORKINGSET and cap the rest at it: the
+ * caller suggests the folio is cold, so the eviction shadow should not record
+ * its hotness in the high tier counters, but the workingset classification is
+ * preserved for memory PSI.
+ */
+static inline void folio_pageout_cap_refs(struct folio *folio)
+{
+	unsigned int refs;
+
+	if (!lru_gen_enabled())
+		return;
+
+	refs = folio_lru_refs(folio);
+	__folio_set_lru_refs(folio, lru_refs_is_workingset(refs) ?
+			     LRU_REFS_WORKINGSET : 0);
+}
+
 #ifdef CONFIG_LRU_GEN
 static inline bool lru_refs_is_active(unsigned int refs)
 {

@@ -386,20 +386,6 @@ static void madvise_cold_prep_folio(struct folio *folio)
 	}
 }
 
-static void madvise_pageout_prep_folio(struct folio *folio)
-{
-	unsigned int refs = folio_lru_refs(folio);
-
-	/*
-	 * For MGLRU, clear refs below LRU_REFS_WORKINGSET and cap
-	 * the rest at it: MADV suggests the folio is cold, so the eviction shadow
-	 * should not record its hotness in the high tier counters, but
-	 * the workingset classification is preserved for PSI.
-	 */
-	if (lru_gen_enabled())
-		__folio_set_lru_refs(folio, refs >= LRU_REFS_WORKINGSET ? LRU_REFS_WORKINGSET : 0);
-}
-
 static int madvise_cold_or_pageout_pte_range(pmd_t *pmd,
 				unsigned long addr, unsigned long end,
 				struct mm_walk *walk)
@@ -477,7 +463,7 @@ static int madvise_cold_or_pageout_pte_range(pmd_t *pmd,
 		madvise_cold_prep_folio(folio);
 		if (pageout) {
 			if (folio_isolate_lru(folio)) {
-				madvise_pageout_prep_folio(folio);
+				folio_pageout_cap_refs(folio);
 				if (folio_test_unevictable(folio))
 					folio_putback_lru(folio);
 				else
@@ -585,7 +571,7 @@ restart:
 		madvise_cold_prep_folio(folio);
 		if (pageout) {
 			if (folio_isolate_lru(folio)) {
-				madvise_pageout_prep_folio(folio);
+				folio_pageout_cap_refs(folio);
 				if (folio_test_unevictable(folio))
 					folio_putback_lru(folio);
 				else
