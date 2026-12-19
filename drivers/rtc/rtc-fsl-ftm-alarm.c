@@ -211,8 +211,11 @@ static int ftm_rtc_set_alarm(struct device *dev, struct rtc_wkalrm *alm)
 
 	ftm_clean_alarm(rtc);
 	cycle = (alm_time - ktime_get_real_seconds()) * rtc->alarm_freq;
+	if (!cycle)
+		return -ETIME;
+
 	if (cycle > MAX_COUNT_VAL) {
-		pr_err("Out of alarm range {0~262} seconds.\n");
+		pr_err("Out of alarm range {1~262} seconds.\n");
 		return -ERANGE;
 	}
 
