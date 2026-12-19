@@ -374,10 +374,10 @@ static int __macronix_30lfxg18ac_rw_otp(struct mtd_info *mtd,
 					u_char *buf, bool write)
 {
 	struct nand_chip *nand;
-	size_t bytes_handled;
+	size_t bytes_handled = 0;
 	off_t offs_in_page;
 	u64 page;
-	int ret;
+	int ret, cleanup;
 
 	nand = mtd_to_nand(mtd);
 	nand_get_device(nand);
@@ -390,7 +390,6 @@ static int __macronix_30lfxg18ac_rw_otp(struct mtd_info *mtd,
 	page = offs_in_flash;
 	/* 'page' will be result of division. */
 	offs_in_page = do_div(page, MACRONIX_30LFXG18AC_OTP_PAGE_SIZE);
-	bytes_handled = 0;
 
 	while (bytes_handled < len &&
 	       page < MACRONIX_30LFXG18AC_OTP_PAGES) {
@@ -415,21 +414,20 @@ static int __macronix_30lfxg18ac_rw_otp(struct mtd_info *mtd,
 		page++;
 	}
 
-	*retlen = bytes_handled;
-
 out_otp:
+	*retlen = bytes_handled;
 	if (ret)
 		dev_err(&mtd->dev, "failed to perform OTP IO: %i\n", ret);
 
-	ret = macronix_30lfxg18ac_otp_disable(nand);
-	if (ret)
+	cleanup = macronix_30lfxg18ac_otp_disable(nand);
+	if (cleanup)
 		dev_err(&mtd->dev, "failed to leave OTP mode after %s\n",
 			write ? "write" : "read");
 
 	nand_deselect_target(nand);
 	nand_release_device(nand);
 
-	return ret;
+	return ret ?: cleanup;
 }
 
 static int macronix_30lfxg18ac_write_otp(struct mtd_info *mtd, loff_t to,
