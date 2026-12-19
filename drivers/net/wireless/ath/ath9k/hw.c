@@ -1903,7 +1903,8 @@ int ath9k_hw_reset(struct ath_hw *ah, struct ath9k_channel *chan,
 	if (!ath9k_hw_setpower(ah, ATH9K_PM_AWAKE))
 		return -EIO;
 
-	if (ah->curchan && !ah->chip_fullsleep)
+	if (ah->curchan && !ah->chip_fullsleep &&
+	    !(fastcc && AR_SREV_9271(ah)))
 		ath9k_hw_getnf(ah, ah->curchan);
 
 	ah->caldata = caldata;
