@@ -305,7 +305,8 @@ static u32 iwl_mvm_get_inject_tx_rate(struct iwl_mvm *mvm,
 
 		result = RATE_MCS_MOD_TYPE_VHT;
 		result |= u32_encode_bits(mcs, RATE_VHT_MCS_RATE_CODE_MSK);
-		result |= u32_encode_bits(nss, RATE_MCS_NSS_MSK);
+		if (nss > 1)
+			result |= RATE_MCS_NSS_MSK;
 		if (rate->flags & IEEE80211_TX_RC_SHORT_GI)
 			result |= RATE_MCS_SGI_MSK;
 		if (rate->flags & IEEE80211_TX_RC_40_MHZ_WIDTH)
