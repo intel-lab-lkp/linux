@@ -204,6 +204,11 @@ impl DmaMappedSgt {
         dev: &Device<Bound>,
         dir: dma::DataDirection,
     ) -> Result<Self> {
+        // DMA_NONE is intended for debugging purposes only.
+        if dir == dma::DataDirection::None {
+            return Err(EINVAL);
+        }
+
         // SAFETY:
         // - `dev.as_raw()` is a valid pointer to a `struct device`, which is guaranteed to be
         //   bound to a driver for the duration of this call.
@@ -411,6 +416,10 @@ where
     ///   The ownership of this entity is moved into the new [`SGTable<Owned>`].
     /// * `dir`: The [`dma::DataDirection`] of the DMA transfer.
     /// * `flags`: Allocation flags for internal allocations (e.g., [`GFP_KERNEL`]).
+    ///
+    /// # Errors
+    ///
+    /// `EINVAL` if `dir` is [`dma::DataDirection::None`].
     ///
     /// # Examples
     ///
