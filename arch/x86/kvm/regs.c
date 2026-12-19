@@ -561,10 +561,12 @@ static bool kvm_is_valid_sregs(struct kvm_vcpu *vcpu, struct kvm_sregs *sregs)
 			return false;
 	} else {
 		/*
-		 * Not in 64-bit mode: EFER.LMA is clear and the code
-		 * segment cannot be 64-bit.
+		 * Not in 64-bit mode: EFER.LMA is clear.  CS.L is ignored
+		 * outside 64-bit mode, but the guest can load it (e.g. via
+		 * RSM or a nested VM-Enter), and KVM_GET_SREGS reports it, so
+		 * don't reject it.
 		 */
-		if (sregs->efer & EFER_LMA || sregs->cs.l)
+		if (sregs->efer & EFER_LMA)
 			return false;
 	}
 
