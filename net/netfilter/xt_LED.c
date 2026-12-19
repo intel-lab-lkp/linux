@@ -11,6 +11,7 @@
 #include <linux/slab.h>
 #include <linux/leds.h>
 #include <linux/mutex.h>
+#include <net/net_namespace.h>
 
 #include <linux/netfilter/xt_LED.h>
 
@@ -96,6 +97,9 @@ static int led_tg_check(const struct xt_tgchk_param *par)
 	struct xt_led_info *ledinfo = par->targinfo;
 	struct xt_led_info_internal *ledinternal;
 	int err;
+
+	if (!net_eq(par->net, &init_net))
+		return -EOPNOTSUPP;
 
 	/* Bail out if empty string or not a string at all. */
 	if (ledinfo->id[0] == '\0' ||
