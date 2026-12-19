@@ -232,7 +232,10 @@ static int cistpl_funce(struct mmc_card *card, struct sdio_func *func,
 
 /* Known TPL_CODEs table for CIS tuples */
 static const struct cis_tpl cis_tpl_list[] = {
+	{	0x01,	0,	/* cistpl_device */	},
 	{	0x15,	3,	cistpl_vers_1		},
+	{	0x1a,	0,	/* cistpl_config */	},
+	{	0x1b,	0,	/* cistpl_cftable_entry */},
 	{	0x20,	4,	cistpl_manfid		},
 	{	0x21,	2,	/* cistpl_funcid */	},
 	{	0x22,	0,	cistpl_funce		},
