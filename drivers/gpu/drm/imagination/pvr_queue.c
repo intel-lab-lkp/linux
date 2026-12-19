@@ -1473,6 +1473,11 @@ void pvr_queue_destroy(struct pvr_queue *queue, bool cleanup_queue_entity)
 	kfree(queue);
 }
 
+static void pvr_queue_destroy_wq(struct drm_device *drm_dev, void *wq)
+{
+	destroy_workqueue(wq);
+}
+
 /**
  * pvr_queue_device_init() - Device-level initialization of queue related fields.
  * @pvr_dev: The device to initialize.
@@ -1497,7 +1502,9 @@ int pvr_queue_device_init(struct pvr_device *pvr_dev)
 	if (!pvr_dev->sched_wq)
 		return -ENOMEM;
 
-	return 0;
+	/* Jobs can be released until the last file is closed. */
+	return drmm_add_action_or_reset(from_pvr_device(pvr_dev), pvr_queue_destroy_wq,
+					pvr_dev->sched_wq);
 }
 
 /**
@@ -1508,5 +1515,5 @@ int pvr_queue_device_init(struct pvr_device *pvr_dev)
  */
 void pvr_queue_device_fini(struct pvr_device *pvr_dev)
 {
-	destroy_workqueue(pvr_dev->sched_wq);
+	drain_workqueue(pvr_dev->sched_wq);
 }

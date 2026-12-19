@@ -21,9 +21,9 @@
 #include <linux/types.h>
 #include <uapi/drm/pvr_drm.h>
 
-static void pvr_job_release(struct kref *kref)
+static void pvr_job_release_worker(struct work_struct *work)
 {
-	struct pvr_job *job = container_of(kref, struct pvr_job, ref_count);
+	struct pvr_job *job = container_of(work, struct pvr_job, release_work);
 
 	xa_erase(&job->pvr_dev->job_ids, job->id);
 
@@ -37,6 +37,18 @@ static void pvr_job_release(struct kref *kref)
 
 	kfree(job->cmd);
 	kfree(job);
+}
+
+/*
+ * Releasing a job takes reset_sem and waits for the FW. The IRQ thread can't
+ * do that, nor can anyone holding reset_sem, so leave it to a work item.
+ */
+static void pvr_job_release(struct kref *kref)
+{
+	struct pvr_job *job = container_of(kref, struct pvr_job, ref_count);
+
+	INIT_WORK(&job->release_work, pvr_job_release_worker);
+	queue_work(job->pvr_dev->sched_wq, &job->release_work);
 }
 
 /**

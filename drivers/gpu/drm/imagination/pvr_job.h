@@ -8,6 +8,7 @@
 
 #include <linux/kref.h>
 #include <linux/types.h>
+#include <linux/workqueue.h>
 
 #include <drm/drm_gem.h>
 #include <drm/gpu_scheduler.h>
@@ -33,6 +34,9 @@ struct pvr_job {
 
 	/** @ref_count: Refcount for job. */
 	struct kref ref_count;
+
+	/** @release_work: Work item releasing the job. */
+	struct work_struct release_work;
 
 	/** @type: Type of job. */
 	enum drm_pvr_job_type type;

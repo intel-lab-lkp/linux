@@ -357,6 +357,28 @@ err_unlock:
 	return err;
 }
 
+static void pvr_free_list_release(struct kref *ref_count);
+
+static void
+pvr_free_list_release_worker(struct work_struct *work)
+{
+	struct pvr_free_list *free_list =
+		container_of(work, struct pvr_free_list, release_work);
+
+	pvr_free_list_release(&free_list->ref_count);
+}
+
+/* As for a job, the IRQ thread can't release a free list. */
+static void
+pvr_free_list_release_async(struct kref *ref_count)
+{
+	struct pvr_free_list *free_list =
+		container_of(ref_count, struct pvr_free_list, ref_count);
+
+	INIT_WORK(&free_list->release_work, pvr_free_list_release_worker);
+	queue_work(free_list->pvr_dev->sched_wq, &free_list->release_work);
+}
+
 void pvr_free_list_process_grow_req(struct pvr_device *pvr_dev,
 				    struct rogue_fwif_fwccb_cmd_freelist_gs_data *req)
 {
@@ -386,7 +408,7 @@ void pvr_free_list_process_grow_req(struct pvr_device *pvr_dev,
 	resp->delta_pages = grow_pages;
 	resp->new_pages = free_list->current_pages + free_list->ready_pages;
 	resp->ready_pages = free_list->ready_pages;
-	pvr_free_list_put(free_list);
+	kref_put(&free_list->ref_count, pvr_free_list_release_async);
 
 	WARN_ON(pvr_kccb_send_cmd(pvr_dev, &resp_cmd, NULL));
 }
@@ -601,7 +623,7 @@ pvr_free_list_reconstruct(struct pvr_device *pvr_dev, u32 freelist_id)
 
 	mutex_unlock(&free_list->lock);
 
-	pvr_free_list_put(free_list);
+	kref_put(&free_list->ref_count, pvr_free_list_release_async);
 }
 
 void

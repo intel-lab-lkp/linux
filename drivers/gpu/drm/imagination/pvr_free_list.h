@@ -9,6 +9,7 @@
 #include <linux/list.h>
 #include <linux/mutex.h>
 #include <linux/types.h>
+#include <linux/workqueue.h>
 #include <linux/xarray.h>
 #include <uapi/drm/pvr_drm.h>
 
@@ -47,6 +48,9 @@ struct pvr_free_list_node {
 struct pvr_free_list {
 	/** @ref_count: Reference count of object. */
 	struct kref ref_count;
+
+	/** @release_work: Work item for a release from the IRQ thread. */
+	struct work_struct release_work;
 
 	/** @pvr_dev: Pointer to device that owns this object. */
 	struct pvr_device *pvr_dev;
