@@ -633,8 +633,9 @@ static int tegra_try_coded_fmt(struct file *file, void *priv,
 	struct v4l2_pix_format_mplane *pix_mp = &f->fmt.pix_mp;
 	struct tegra_ctx *ctx = file_to_tegra_ctx(file);
 	const struct tegra_vde_soc *soc = ctx->vde->soc;
-	int size = pix_mp->plane_fmt[0].sizeimage;
+	unsigned int size = pix_mp->plane_fmt[0].sizeimage;
 	const struct tegra_coded_fmt_desc *desc;
+	unsigned int min_size;
 
 	desc = tegra_find_coded_fmt_desc(ctx, pix_mp->pixelformat);
 	if (!desc) {
@@ -646,7 +647,14 @@ static int tegra_try_coded_fmt(struct file *file, void *priv,
 				       &pix_mp->height,
 				       &desc->frmsize);
 
-	pix_mp->plane_fmt[0].sizeimage = max(ALIGN(size, SXE_BUFFER), SZ_2M);
+	/* half of a raw 4:2:0 frame by default, never below 256 KiB */
+	min_size = ALIGN(pix_mp->width * pix_mp->height * 3 / 4, SXE_BUFFER);
+	min_size = max_t(unsigned int, min_size, SZ_256K);
+
+	/* cap requests at 8 MiB, more than a raw frame at 1920x2032 */
+	size = clamp_t(unsigned int, size, min_size, SZ_8M);
+
+	pix_mp->plane_fmt[0].sizeimage = ALIGN(size, SXE_BUFFER);
 	pix_mp->field = V4L2_FIELD_NONE;
 	pix_mp->num_planes = 1;
 
@@ -690,6 +698,15 @@ static int tegra_s_coded_fmt(struct file *file, void *priv,
 	desc = tegra_find_coded_fmt_desc(ctx, f->fmt.pix_mp.pixelformat);
 	if (!desc)
 		return -EINVAL;
+
+	/*
+	 * OUTPUT buffers that are already allocated keep their size across
+	 * a resolution change, so keep the sizeimage they were allocated
+	 * with.
+	 */
+	if (vb2_is_busy(vq))
+		f->fmt.pix_mp.plane_fmt[0].sizeimage =
+			ctx->coded_fmt.fmt.pix_mp.plane_fmt[0].sizeimage;
 
 	ctx->coded_fmt_desc = desc;
 	ctx->coded_fmt = *f;
