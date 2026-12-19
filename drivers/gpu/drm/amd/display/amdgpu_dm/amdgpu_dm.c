@@ -89,6 +89,7 @@
 #include <drm/drm_privacy_screen_consumer.h>
 #include <drm/display/drm_dp_mst_helper.h>
 #include <drm/display/drm_hdmi_helper.h>
+#include <drm/display/drm_scdc_helper.h>
 #include <drm/drm_atomic.h>
 #include <drm/drm_atomic_uapi.h>
 #include <drm/drm_atomic_helper.h>
@@ -1944,6 +1945,186 @@ void amdgpu_dm_apply_delay_after_dpcd_poweroff(struct amdgpu_device *adev,
 }
 EXPORT_IF_KUNIT(amdgpu_dm_apply_delay_after_dpcd_poweroff);
 
+/* Pause between two link checks while a sink with frl_wake_timeout_ms is silent */
+#define AMDGPU_DM_FRL_WAKE_RECHECK_MS 1000
+
+/*
+ * Limit for the wait at boot. Until the boot detection is done, the GPU has
+ * no DRM device, so the boot splash and the display manager wait as well.
+ * Plymouth, for example, falls back to text mode after 8 s by default.
+ */
+#define AMDGPU_DM_FRL_WAKE_BOOT_MS 3000
+
+/*
+ * Whether another check could bring the link up to the FRL rate that its sink
+ * advertises. The caller holds dc_lock, because dc_link_detect() replaces the
+ * sink and the committed streams under it, and uses the same DDC bus.
+ */
+static bool dm_frl_should_wait(const struct dc_link *link)
+{
+	const struct amdgpu_dm_connector *aconnector = link->priv;
+	const struct dc_state *state = link->dc->current_state;
+	unsigned int i;
+	u8 version;
+
+	if (!aconnector || !link->local_sink ||
+	    !link->local_sink->edid_caps.panel_patch.frl_wake_timeout_ms ||
+	    link->frl_flags.force_frl_rate ||
+	    link->frl_verified_link_cap.frl_link_rate >=
+	    link->frl_reported_link_cap.frl_link_rate)
+		return false;
+
+	/*
+	 * DC drives FRL on one HDMI link at a time. While another link has an
+	 * FRL stream, DC links this sink without FRL training, so waiting can't
+	 * help.
+	 */
+	for (i = 0; state && i < state->stream_count; i++) {
+		if (state->streams[i]->link != link &&
+		    dc_is_hdmi_frl_signal(state->streams[i]->signal))
+			return false;
+	}
+
+	/*
+	 * A sink in standby can keep HPD high and its EDID readable, but leave
+	 * SCDC silent. DC then reads SCDC sink version 0 and links the sink
+	 * without FRL training as well. The sink can stay in standby for hours,
+	 * so don't wait for it.
+	 */
+	return drm_scdc_readb(&aconnector->i2c->base, SCDC_SINK_VERSION,
+			      &version) == 0 && version;
+}
+
+static bool dm_frl_wait_allowed(struct amdgpu_device *adev)
+{
+	/*
+	 * A suspend and a GPU reset both wait for the hotplug work to finish,
+	 * and a shutdown removes the DDC buses that the next check would use.
+	 */
+	return !adev->shutdown && !adev->in_suspend && !amdgpu_in_reset(adev);
+}
+
+/*
+ * How long to wait for a sink with the frl_wake_timeout_ms panel patch. At
+ * boot, AMDGPU_DM_FRL_WAKE_BOOT_MS limits the wait.
+ */
+STATIC_IFN_KUNIT unsigned int dm_frl_wake_timeout_ms(const struct dc_sink *sink,
+						     enum dc_detect_reason reason)
+{
+	unsigned int timeout_ms = sink->edid_caps.panel_patch.frl_wake_timeout_ms;
+
+	if (reason == DETECT_REASON_BOOT)
+		return min(timeout_ms, AMDGPU_DM_FRL_WAKE_BOOT_MS);
+
+	return timeout_ms;
+}
+EXPORT_IF_KUNIT(dm_frl_wake_timeout_ms);
+
+/**
+ * amdgpu_dm_frl_wake_wait_ms() - How long to check an FRL link again for a slow sink
+ * @adev: amdgpu device
+ * @link: link that dc_link_detect() has just checked
+ * @reason: reason for that check
+ * @detected: result of that check
+ *
+ * Some HDMI 2.1 sinks raise HPD seconds before they answer FRL link training,
+ * so dc_link_detect() settles for a lower FRL rate, or for TMDS, until the next
+ * hotplug. After a hotplug wait on this connector ran out, this returns 0 until
+ * a check reaches the advertised rate again: a cable that can't carry that rate
+ * costs one wait, not one per hotplug. The caller holds dc_lock and calls this
+ * right after dc_link_detect().
+ *
+ * Return: how long amdgpu_dm_wait_for_frl_sink() should wait, in ms, or 0.
+ */
+unsigned int amdgpu_dm_frl_wake_wait_ms(struct amdgpu_device *adev,
+					struct dc_link *link,
+					enum dc_detect_reason reason, bool detected)
+{
+	struct amdgpu_dm_connector *aconnector = link->priv;
+
+	if (!detected || !aconnector || !link->local_sink ||
+	    !dm_frl_wait_allowed(adev))
+		return 0;
+
+	if (link->frl_verified_link_cap.frl_link_rate >=
+	    link->frl_reported_link_cap.frl_link_rate) {
+		aconnector->frl_wake_gave_up = false;
+		return 0;
+	}
+
+	if (aconnector->frl_wake_gave_up || !dm_frl_should_wait(link))
+		return 0;
+
+	return dm_frl_wake_timeout_ms(link->local_sink, reason);
+}
+EXPORT_IF_KUNIT(amdgpu_dm_frl_wake_wait_ms);
+
+/**
+ * amdgpu_dm_wait_for_frl_sink() - Check an FRL link again until a slow sink answers
+ * @adev: amdgpu device
+ * @link: link that dc_link_detect() has just checked
+ * @reason: reason for that check, passed again to each new check
+ * @detected: result of that check
+ * @wait_ms: what amdgpu_dm_frl_wake_wait_ms() returned for that check
+ *
+ * This runs dc_link_detect() again every second for up to @wait_ms, until the
+ * link trains at the advertised rate. It holds a runtime PM reference:
+ * userspace still sees the connector as disconnected, so the GPU could
+ * otherwise runtime suspend in the middle of the wait. It never blocks on
+ * dc_lock, which a GPU reset holds while it waits for the hotplug work. The
+ * caller must not hold dc_lock, and should tell userspace about the sink only
+ * afterwards, so that userspace sets the mode once.
+ *
+ * Return: the result of the last dc_link_detect() call.
+ */
+bool amdgpu_dm_wait_for_frl_sink(struct amdgpu_device *adev,
+				 struct dc_link *link,
+				 enum dc_detect_reason reason, bool detected,
+				 unsigned int wait_ms)
+{
+	struct amdgpu_dm_connector *aconnector = link->priv;
+	struct device *dev = adev_to_drm(adev)->dev;
+	unsigned long timeout = jiffies + msecs_to_jiffies(wait_ms);
+	bool wait = wait_ms > 0;
+	bool checked = false;
+
+	if (!wait)
+		return detected;
+
+	pm_runtime_get_noresume(dev);
+
+	while (wait) {
+		msleep(AMDGPU_DM_FRL_WAKE_RECHECK_MS);
+		if (!dm_frl_wait_allowed(adev))
+			break;
+
+		if (!time_before(jiffies, timeout)) {
+			if (checked && reason != DETECT_REASON_BOOT)
+				aconnector->frl_wake_gave_up = true;
+			break;
+		}
+
+		if (!mutex_trylock(&adev->dm.dc_lock))
+			continue;
+
+		drm_dbg_driver(adev_to_drm(adev),
+			       "Link %d at FRL rate %d below sink rate %d, checking again\n",
+			       link->link_index,
+			       link->frl_verified_link_cap.frl_link_rate,
+			       link->frl_reported_link_cap.frl_link_rate);
+		dc_exit_ips_for_hw_access(adev->dm.dc);
+		detected = dc_link_detect(link, reason);
+		wait = detected && dm_frl_should_wait(link);
+		mutex_unlock(&adev->dm.dc_lock);
+		checked = true;
+	}
+
+	pm_runtime_put_autosuspend(dev);
+
+	return detected;
+}
+EXPORT_IF_KUNIT(amdgpu_dm_wait_for_frl_sink);
+
 /**
  * amdgpu_dm_dump_links_and_sinks - Debug dump of all DC links and their sinks
  * @adev: amdgpu device pointer
@@ -2714,11 +2895,16 @@ static int amdgpu_dm_initialize_drm_device(struct amdgpu_device *adev)
 			amdgpu_dm_update_connector_after_detect(aconnector);
 		} else {
 			bool ret = false;
+			unsigned int frl_wait_ms;
 
 			mutex_lock(&dm->dc_lock);
 			dc_exit_ips_for_hw_access(dm->dc);
 			ret = dc_link_detect(link, DETECT_REASON_BOOT);
+			frl_wait_ms = amdgpu_dm_frl_wake_wait_ms(adev, link,
+								 DETECT_REASON_BOOT, ret);
 			mutex_unlock(&dm->dc_lock);
+			ret = amdgpu_dm_wait_for_frl_sink(adev, link, DETECT_REASON_BOOT, ret,
+							  frl_wait_ms);
 
 			if (ret) {
 				amdgpu_dm_update_connector_after_detect(aconnector);

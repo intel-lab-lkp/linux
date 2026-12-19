@@ -255,6 +255,26 @@ static void dm_test_apply_edid_quirks_unknown_noop(struct kunit *test)
 	KUNIT_EXPECT_FALSE(test, edid_caps.panel_patch.remove_sink_ext_caps);
 	KUNIT_EXPECT_FALSE(test, edid_caps.panel_patch.disable_colorimetry);
 	KUNIT_EXPECT_FALSE(test, link->wa_flags.skip_phy_ssc_reduction);
+	KUNIT_EXPECT_EQ(test, edid_caps.panel_patch.frl_wake_timeout_ms, 0U);
+}
+
+/**
+ * dm_test_apply_edid_quirks_frl_wake_timeout - Test Samsung QE65Q80T FRL wake quirk
+ * @test: The KUnit test context
+ */
+static void dm_test_apply_edid_quirks_frl_wake_timeout(struct kunit *test)
+{
+	u32 freesync_on_id = drm_edid_encode_panel_id('S', 'A', 'M', 0x7003);
+	u32 freesync_off_id = drm_edid_encode_panel_id('S', 'A', 'M', 0x7004);
+	struct dc_edid_caps freesync_on = {0};
+	struct dc_edid_caps freesync_off = {0};
+	struct dc_link *link = dm_test_quirk_link(test);
+
+	apply_edid_quirks(link, dm_test_edid_with_panel_id(test, freesync_on_id), &freesync_on);
+	apply_edid_quirks(link, dm_test_edid_with_panel_id(test, freesync_off_id), &freesync_off);
+
+	KUNIT_EXPECT_EQ(test, freesync_on.panel_patch.frl_wake_timeout_ms, 15000U);
+	KUNIT_EXPECT_EQ(test, freesync_off.panel_patch.frl_wake_timeout_ms, 15000U);
 }
 
 /**
@@ -4904,6 +4924,7 @@ static struct kunit_case amdgpu_dm_helpers_test_cases[] = {
 	KUNIT_CASE(dm_test_apply_edid_quirks_unknown_noop),
 	KUNIT_CASE(dm_test_apply_edid_quirks_disable_second_tile),
 	KUNIT_CASE(dm_test_apply_edid_quirks_force_freesync_min_60),
+	KUNIT_CASE(dm_test_apply_edid_quirks_frl_wake_timeout),
 	/* dm_helpers_parse_edid_caps */
 	KUNIT_CASE(dm_test_parse_edid_caps_null_edid),
 	KUNIT_CASE(dm_test_parse_edid_caps_null_caps),
