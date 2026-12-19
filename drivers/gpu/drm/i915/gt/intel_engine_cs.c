@@ -1574,6 +1574,7 @@ int intel_engine_resume(struct intel_engine_cs *engine)
 {
 	intel_engine_apply_workarounds(engine);
 	intel_engine_apply_whitelist(engine);
+	intel_gsc_idle_msg_enable(engine);
 
 	return engine->resume(engine);
 }

@@ -17,7 +17,7 @@
 #include "shmem_utils.h"
 #include "intel_gt_regs.h"
 
-static void intel_gsc_idle_msg_enable(struct intel_engine_cs *engine)
+void intel_gsc_idle_msg_enable(struct intel_engine_cs *engine)
 {
 	struct drm_i915_private *i915 = engine->i915;
 
