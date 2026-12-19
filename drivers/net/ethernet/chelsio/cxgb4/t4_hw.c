@@ -4727,6 +4727,8 @@ void t4_cim_read_pif_la(struct adapter *adap, u32 *pif_req, u32 *pif_rsp,
 	int i, j;
 	u32 cfg, val, req, rsp;
 
+	/* CIM_DEBUGCFG is saved, used as the read pointer and restored */
+	mutex_lock(&adap->cim_lock);
 	cfg = t4_read_reg(adap, CIM_DEBUGCFG_A);
 	if (cfg & LADBGEN_F)
 		t4_write_reg(adap, CIM_DEBUGCFG_A, cfg ^ LADBGEN_F);
@@ -4752,6 +4754,7 @@ void t4_cim_read_pif_la(struct adapter *adap, u32 *pif_req, u32 *pif_rsp,
 		rsp = (rsp + 2) & PILADBGRDPTR_M;
 	}
 	t4_write_reg(adap, CIM_DEBUGCFG_A, cfg);
+	mutex_unlock(&adap->cim_lock);
 }
 
 void t4_cim_read_ma_la(struct adapter *adap, u32 *ma_req, u32 *ma_rsp)
@@ -4759,6 +4762,8 @@ void t4_cim_read_ma_la(struct adapter *adap, u32 *ma_req, u32 *ma_rsp)
 	u32 cfg;
 	int i, j, idx;
 
+	/* CIM_DEBUGCFG is saved, used as the read pointer and restored */
+	mutex_lock(&adap->cim_lock);
 	cfg = t4_read_reg(adap, CIM_DEBUGCFG_A);
 	if (cfg & LADBGEN_F)
 		t4_write_reg(adap, CIM_DEBUGCFG_A, cfg ^ LADBGEN_F);
@@ -4773,6 +4778,7 @@ void t4_cim_read_ma_la(struct adapter *adap, u32 *ma_req, u32 *ma_rsp)
 		}
 	}
 	t4_write_reg(adap, CIM_DEBUGCFG_A, cfg);
+	mutex_unlock(&adap->cim_lock);
 }
 
 void t4_ulprx_read_la(struct adapter *adap, u32 *la_buf)
@@ -14538,22 +14544,6 @@ out:
 	return ret;
 }
 
-/*
- *	t4_read_cim_ibq - read the contents of a CIM inbound queue
- *	@adap: the adapter
- *	@qid: the queue index
- *	@data: where to store the queue contents
- *	@n: capacity of @data in 32-bit words
- *
- *	Reads the contents of the selected CIM queue starting at address 0 up
- *	to the capacity of @data.  @n must be a multiple of 4.  Returns < 0 on
- *	error and the number of 32-bit words actually read on success.
- */
-int t4_read_cim_ibq(struct adapter *adap, unsigned int qid, u32 *data, size_t n)
-{
-	return t4_read_cim_ibq_core(adap, 0, qid, data, n);
-}
-
 static int t4_read_cim_obq_data_core(struct adapter *adap, u8 coreid, u32 addr,
 				     u32 *data)
 {
@@ -14617,22 +14607,6 @@ int t4_read_cim_obq_core(struct adapter *adap, u8 coreid, u32 qid, u32 *data,
 out:
 	mutex_unlock(&adap->cim_lock);
 	return ret;
-}
-
-/*
- * t4_read_cim_obq - read the contents of a CIM outbound queue
- * @adap: the adapter
- * @qid: the queue index
- * @data: where to store the queue contents
- * @n: capacity of @data in 32-bit words
- *
- * Reads the contents of the selected CIM queue starting at address 0 up
- * to the capacity of @data.  @n must be a multiple of 4.  Returns < 0 on
- * error and the number of 32-bit words actually read on success.
- */
-int t4_read_cim_obq(struct adapter *adap, unsigned int qid, u32 *data, size_t n)
-{
-	return t4_read_cim_obq_core(adap, 0, qid, data, n);
 }
 
 static int __t4_cim_read_core(struct adapter *adap, u8 group, u8 coreid,
@@ -14738,49 +14712,6 @@ static int __t4_cim_write_core(struct adapter *adap, u8 group, u8 coreid,
 	return ret;
 }
 
-/**
- *	t4_cim_write - write a block into CIM internal address space
- *	@adap: the adapter
- *	@addr: the start address within the CIM address space
- *	@n: number of words to write
- *	@valp: set of values to write
- *
- *	Writes a block of 4-byte words into the CIM intenal address space.
- */
-int t4_cim_write(struct adapter *adap, unsigned int addr, unsigned int n,
-		 const unsigned int *valp)
-{
-	return t4_cim_write_core(adap, 0, 0, addr, n, valp);
-}
-
-/**
- *      t4_cim_write_core - write a block into CIM internal address space
- *      of a control register group on specific core.
- *      @adap: the adapter
- *      @group: the control register group to select for write
- *      @coreid: the uP coreid
- *      @addr: the start address within the CIM address space
- *      @n: number of words to write
- *      @valp: set of values to write
- *
- *      Writes a block of 4-byte words into the CIM internal address space
- *      of a control register @group on a specific @coreid.
- *
- *      Return: 0 on success, -EBUSY if the CIM host access is busy, or
- *      a negative error code if an access times out.
- */
-int t4_cim_write_core(struct adapter *adap, u8 group, u8 coreid,
-		      unsigned int addr, unsigned int n,
-		      const unsigned int *valp)
-{
-	int ret;
-
-	mutex_lock(&adap->cim_lock);
-	ret = __t4_cim_write_core(adap, group, coreid, addr, n, valp);
-	mutex_unlock(&adap->cim_lock);
-	return ret;
-}
-
 static int __t4_cim_read_la_core(struct adapter *adap, u8 coreid,
 				 u32 *la_buf, u32 *wrptr)
 {
@@ -14851,21 +14782,6 @@ restart:
 	}
 
 	return ret;
-}
-
-/**
- *	t4_cim_read_la - read CIM LA capture buffer
- *	@adap: the adapter
- *	@la_buf: where to store the LA data
- *	@wrptr: the HW write pointer within the capture buffer
- *
- *	Reads the contents of the CIM LA buffer with the most recent entry at
- *	the end	of the returned data and with the entry at @wrptr first.
- *	We try to leave the LA in the running state we find it in.
- */
-int t4_cim_read_la(struct adapter *adap, u32 *la_buf, unsigned int *wrptr)
-{
-	return t4_cim_read_la_core(adap, 0, la_buf, wrptr);
 }
 
 /**

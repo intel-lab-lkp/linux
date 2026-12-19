@@ -1309,7 +1309,7 @@ static int cudbg_read_cim_ibq(struct cudbg_init *pdbg_init,
 	cim_ibq_buff->qid = qid;
 	cim_ibq_buff->coreid = coreid;
 
-	/* t4_read_cim_ibq will return no. of read words or error */
+	/* t4_read_cim_ibq_core will return no. of read words or error */
 	no_of_read_words = t4_read_cim_ibq_core(padap, coreid, qid,
 						cim_ibq_buff->data,
 						qsize / sizeof(u32));
@@ -1516,7 +1516,7 @@ static int cudbg_read_cim_obq(struct cudbg_init *pdbg_init,
 	cim_obq_buff->qid = qid;
 	cim_obq_buff->coreid = coreid;
 
-	/* t4_read_cim_obq will return no. of read words or error */
+	/* t4_read_cim_obq_core will return no. of read words or error */
 	no_of_read_words = t4_read_cim_obq_core(padap, coreid, qid,
 						cim_obq_buff->data,
 						qsize / sizeof(u32));
