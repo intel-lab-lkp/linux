@@ -563,10 +563,17 @@ bare metal hypervisor it will:
    nested virtual machine, so that the nested hypervisor's secrets are not
    exposed to the nested virtual machine;
 
- - Flush the L1D cache on every switch from the nested virtual machine to
-   the nested hypervisor; this is a complex operation, and flushing the L1D
-   cache avoids that the bare metal hypervisor's secrets are exposed to the
-   nested virtual machine;
+ - Treat a switch from the nested virtual machine to the nested hypervisor
+   like any other VMEXIT handled by the bare metal hypervisor: with the
+   'always' L1D flush mode the L1D cache is flushed before the nested
+   hypervisor runs again; with the default 'cond' mode it is flushed only
+   if the switch went through one of the code paths that always request a
+   flush (e.g. the instruction emulator, an interrupt, or rescheduling of
+   the vCPU), so the bare metal hypervisor's address space layout may be
+   exposed to the nested hypervisor, as described for the 'cond' mode
+   above.  Data that the switch brings into the L1D cache is not exposed to
+   the nested virtual machine, because the next switch back to it flushes
+   the L1D cache;
 
  - Instruct the nested hypervisor to not perform any L1D cache flush. This
    is an optimization to avoid double L1D flushing.
