@@ -1324,6 +1324,12 @@ static void __init legacy_pll_init(struct device_node *np, int idx)
 	if (!subclks)
 		return;
 
+	if (count < 0 || count > 4) {
+		pr_err("%s: bad clock-output-names of node %pOFn\n",
+		       __func__, np);
+		goto err_clks;
+	}
+
 	onecell_data = kmalloc_obj(*onecell_data);
 	if (!onecell_data)
 		goto err_clks;
