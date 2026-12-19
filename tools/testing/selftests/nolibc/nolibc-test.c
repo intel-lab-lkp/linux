@@ -1040,19 +1040,19 @@ int test_file_stream_wsr(void)
 	errno = 0;
 	r = fwrite(dataout, 1, datasz, f);
 	if (r != datasz)
-		return -1;
+		goto err;
 
 	/* Attempt to read from the file without rewinding,
 	 * we should read 0 items.
 	 */
 	r = fread(datain, 1, datasz, f);
 	if (r)
-		return -1;
+		goto err;
 
 	/* Rewind the file to the start */
 	r = fseek(f, 0, SEEK_SET);
 	if (r)
-		return -1;
+		goto err;
 
 	/* Attempt to read back more than was written to
 	 * make sure we handle short reads properly.
@@ -1060,17 +1060,21 @@ int test_file_stream_wsr(void)
 	 */
 	r = fread(datain, 1, datasz + 1, f);
 	if (r != datasz)
-		return -1;
+		goto err;
 
 	/* Data we read should match the data we just wrote */
 	if (memcmp(datain, dataout, datasz) != 0)
-		return -1;
+		goto err;
 
 	r = fclose(f);
 	if (r)
 		return -1;
 
 	return 0;
+
+err:
+	fclose(f);
+	return -1;
 }
 
 enum fork_type {
