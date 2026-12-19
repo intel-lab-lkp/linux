@@ -2381,6 +2381,11 @@ int ena_com_dev_reset(struct ena_com_dev *ena_dev,
 		return -EINVAL;
 	}
 
+	/* The device reset reason field is only four bits wide. */
+	if (reset_reason > (ENA_REGS_DEV_CTL_RESET_REASON_MASK >>
+			    ENA_REGS_DEV_CTL_RESET_REASON_SHIFT))
+		reset_reason = ENA_REGS_RESET_GENERIC;
+
 	/* start reset */
 	reset_val = ENA_REGS_DEV_CTL_DEV_RESET_MASK;
 	reset_val |= (reset_reason << ENA_REGS_DEV_CTL_RESET_REASON_SHIFT) &
