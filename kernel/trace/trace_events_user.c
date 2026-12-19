@@ -2832,7 +2832,7 @@ static int user_seq_show(struct seq_file *m, void *p)
 	if (!group)
 		return -EINVAL;
 
-	mutex_lock(&group->reg_mutex);
+	mutex_lock(&event_mutex);
 
 	hash_for_each(group->register_table, i, user, node) {
 		status = user->status;
@@ -2854,7 +2854,7 @@ static int user_seq_show(struct seq_file *m, void *p)
 		active++;
 	}
 
-	mutex_unlock(&group->reg_mutex);
+	mutex_unlock(&event_mutex);
 
 	seq_putc(m, '\n');
 	seq_printf(m, "Active: %d\n", active);
