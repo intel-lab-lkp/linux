@@ -70,6 +70,9 @@ static void pseries_cpu_offline_self(void)
 	else
 		xics_teardown_cpu();
 
+	/* The VPA cannot be unregistered while a DTL is registered */
+	if (get_lppaca()->dtl_enable_mask)
+		unregister_dtl(hwcpu);
 	unregister_slb_shadow(hwcpu);
 	unregister_vpa(hwcpu);
 	rtas_stop_self();
