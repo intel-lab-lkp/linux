@@ -270,6 +270,8 @@ struct vop2_video_port {
  * implement the proper behaviour of different variants.
  */
 struct vop2_ops {
+	unsigned long (*get_dclk_rate)(struct vop2_video_port *vp, int ep_id,
+				       struct drm_crtc_state *crtc_state);
 	unsigned long (*setup_intf_mux)(struct vop2_video_port *vp, int ep_id, u32 polflags);
 	void (*setup_bg_dly)(struct vop2_video_port *vp);
 	void (*setup_overlay)(struct vop2_video_port *vp);
