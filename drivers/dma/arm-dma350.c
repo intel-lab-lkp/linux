@@ -261,6 +261,8 @@ struct d350_desc {
 	size_t ncmds;
 	size_t bytes;
 	u8 tsz;
+	dma_addr_t buf_addr;
+	bool cyclic;
 	struct d350_hw_cmd cmds[] __counted_by(ncmds);
 };
 
@@ -702,6 +704,65 @@ err_unmap:
 	return NULL;
 }
 
+static struct dma_async_tx_descriptor *
+d350_prep_dma_cyclic(struct dma_chan *dchan, dma_addr_t buf_addr,
+		     size_t buf_len, size_t period_len,
+		     enum dma_transfer_direction direction, unsigned long flags)
+{
+	struct d350_chan *dch = to_d350_chan(dchan);
+	struct d350_desc setup = { .direction = direction };
+	struct d350_desc *desc;
+	enum dma_slave_buswidth width;
+	enum ch_ctrl_donetype donetype;
+	dma_addr_t dev_dma_addr;
+	dma_addr_t end;
+	size_t periods;
+	size_t period;
+	u32 maxburst;
+
+	if (!buf_len || !period_len || buf_len % period_len ||
+	    buf_len > U32_MAX || !is_slave_direction(direction))
+		return NULL;
+	periods = buf_len / period_len;
+	if (periods > D350_MAX_CMDS ||
+	    check_add_overflow(buf_addr, (dma_addr_t)buf_len, &end) ||
+	    upper_32_bits(buf_addr) != upper_32_bits(end))
+		return NULL;
+	if (d350_slave_params(dch, &setup, &dev_dma_addr, &width, &maxburst))
+		return NULL;
+	if (!IS_ALIGNED(buf_addr | dev_dma_addr | period_len, width))
+		goto err_unmap;
+
+	desc = d350_alloc_desc(dch, periods, true);
+	if (!desc)
+		goto err_unmap;
+	desc->direction = direction;
+	desc->config = setup.config;
+	desc->dev_addr = setup.dev_addr;
+	desc->mapped = true;
+	desc->bytes = buf_len;
+	desc->cyclic = true;
+	desc->buf_addr = buf_addr;
+	donetype = flags & DMA_PREP_INTERRUPT ?
+		CH_CTRL_DONETYPE_CMD : CH_CTRL_DONETYPE_NONE;
+
+	for (period = 0; period < periods; period++) {
+		dma_addr_t mem = buf_addr + period * period_len;
+		dma_addr_t next = desc->cmds[(period + 1) % periods].dma;
+
+		d350_fill_slave_cmd(dch, desc, desc->cmds[period].cmd, mem,
+				    dev_dma_addr, period_len, true, next,
+				    direction, width, maxburst, donetype);
+	}
+	desc->slave = *desc->cmds[0].cmd;
+
+	return vchan_tx_prep(&dch->vc, &desc->vd, flags);
+
+err_unmap:
+	d350_unmap_peripheral(dch, &setup);
+	return NULL;
+}
+
 static struct dma_async_tx_descriptor *d350_prep_memcpy(struct dma_chan *chan,
 		dma_addr_t dest, dma_addr_t src, size_t len, unsigned long flags)
 {
@@ -934,8 +995,24 @@ static u32 d350_desc_bytes(struct d350_desc *desc)
 	return desc->bytes;
 }
 
+static bool d350_get_cyclic_residue(struct d350_chan *dch, u32 *residue)
+{
+	struct d350_desc *desc = dch->desc;
+	u32 reg = desc->direction == DMA_MEM_TO_DEV ? CH_SRCADDR : CH_DESADDR;
+	u32 offset;
+
+	/* Preparation keeps the whole buffer, including its end, in one window. */
+	offset = readl(dch->base + reg) - lower_32_bits(desc->buf_addr);
+	if (offset > desc->bytes)
+		return false;
+	*residue = desc->bytes - offset;
+	return true;
+}
+
 static bool d350_get_active_residue(struct d350_chan *dch, u32 *residue)
 {
+	if (dch->desc->cyclic)
+		return d350_get_cyclic_residue(dch, residue);
 	if (dch->desc->ncmds)
 		return d350_get_sg_residue(dch, residue);
 
@@ -1090,7 +1167,7 @@ static irqreturn_t d350_irq(int irq, void *data)
 	struct d350_chan *dch = data;
 	struct virt_dma_desc *vd;
 	struct d350_desc *desc;
-	u32 residue;
+	u32 residue = 0;
 	u32 ch_status;
 	u32 irq_status;
 	u32 errinfo = 0;
@@ -1121,26 +1198,34 @@ static irqreturn_t d350_irq(int irq, void *data)
 
 	vd = &desc->vd;
 	if (irq_status & CH_STAT_INTR_ERR) {
-		if (errinfo & (CH_ERRINFO_AXIRDPOISERR | CH_ERRINFO_AXIRDRESPERR))
-			vd->tx_result.result = DMA_TRANS_READ_FAILED;
-		else if (errinfo & CH_ERRINFO_AXIWRRESPERR)
-			vd->tx_result.result = DMA_TRANS_WRITE_FAILED;
-		else
-			vd->tx_result.result = DMA_TRANS_ABORTED;
-
-		/* Fault state has no guaranteed precise residue. */
+		/* Fault/forced-writeback state has no guaranteed precise residue. */
 		residue = d350_desc_bytes(desc);
-		vd->tx_result.residue = residue;
+		if (!desc->cyclic) {
+			if (errinfo & (CH_ERRINFO_AXIRDPOISERR | CH_ERRINFO_AXIRDRESPERR))
+				vd->tx_result.result = DMA_TRANS_READ_FAILED;
+			else if (errinfo & CH_ERRINFO_AXIWRRESPERR)
+				vd->tx_result.result = DMA_TRANS_WRITE_FAILED;
+			else
+				vd->tx_result.result = DMA_TRANS_ABORTED;
+			vd->tx_result.residue = residue;
+		}
 		dch->status = DMA_ERROR;
 		dch->residue = residue;
 		dch->desc = NULL;
-		vchan_cookie_complete(vd);
+		if (desc->cyclic)
+			vchan_terminate_vdesc(vd);
+		else
+			vchan_cookie_complete(vd);
 	} else {
-		dch->status = DMA_COMPLETE;
-		dch->residue = 0;
-		dch->desc = NULL;
-		vchan_cookie_complete(vd);
-		d350_start_next(dch);
+		if (desc->cyclic) {
+			vchan_cyclic_callback(vd);
+		} else {
+			dch->status = DMA_COMPLETE;
+			dch->residue = 0;
+			dch->desc = NULL;
+			vchan_cookie_complete(vd);
+			d350_start_next(dch);
+		}
 	}
 
 	return IRQ_HANDLED;
@@ -1234,6 +1319,7 @@ static int d350_probe(struct platform_device *pdev)
 	dma_cap_set(DMA_MEMCPY, dmac->dma.cap_mask);
 	dmac->dma.device_prep_dma_memcpy = d350_prep_memcpy;
 	dmac->dma.device_prep_slave_sg = d350_prep_slave_sg;
+	dmac->dma.device_prep_dma_cyclic = d350_prep_dma_cyclic;
 	dmac->dma.device_pause = d350_pause;
 	dmac->dma.device_resume = d350_resume;
 	dmac->dma.device_terminate_all = d350_terminate_all;
@@ -1294,6 +1380,7 @@ static int d350_probe(struct platform_device *pdev)
 
 		if (d350_slave_supported(dch)) {
 			dma_cap_set(DMA_SLAVE, dmac->dma.cap_mask);
+			dma_cap_set(DMA_CYCLIC, dmac->dma.cap_mask);
 			dmac->dma.directions |= BIT(DMA_MEM_TO_DEV) |
 						BIT(DMA_DEV_TO_MEM);
 		}
