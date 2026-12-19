@@ -152,6 +152,9 @@ struct ast_connector {
 	struct drm_connector base;
 
 	enum drm_connector_status physical_status;
+
+	/* HDMI transmitter behind the VGA output, on the DDC bus */
+	bool has_it66121;
 };
 
 static inline struct ast_connector *
