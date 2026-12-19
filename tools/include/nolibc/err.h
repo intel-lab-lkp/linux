@@ -18,15 +18,19 @@ static __attribute__((unused))
 void vwarn(const char *fmt, va_list args)
 {
 	fprintf(stderr, "%s: ", program_invocation_short_name);
-	vfprintf(stderr, fmt, args);
-	fprintf(stderr, ": %m\n");
+	if (fmt) {
+		vfprintf(stderr, fmt, args);
+		fprintf(stderr, ": ");
+	}
+	fprintf(stderr, "%m\n");
 }
 
 static __attribute__((unused))
 void vwarnx(const char *fmt, va_list args)
 {
 	fprintf(stderr, "%s: ", program_invocation_short_name);
-	vfprintf(stderr, fmt, args);
+	if (fmt)
+		vfprintf(stderr, fmt, args);
 	fprintf(stderr, "\n");
 }
 
