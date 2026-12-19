@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/usb/nvidia,shield-portable-controller.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: NVIDIA SHIELD Portable built-in controller
+
+maintainers:
+  - Alexandre Hamamdjian <azkali.limited@gmail.com>
+
+description:
+  The buttons and sticks of the NVIDIA SHIELD Portable are read by a
+  microcontroller wired to one of the USB host ports of the SoC. Its reset
+  line is driven by a GPIO.
+
+allOf:
+  - $ref: usb-device.yaml#
+
+properties:
+  compatible:
+    const: usb955,7203
+
+  reg: true
+
+  reset-gpios:
+    maxItems: 1
+
+required:
+  - compatible
+  - reg
+  - reset-gpios
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    usb {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        gamepad@1 {
+            compatible = "usb955,7203";
+            reg = <1>;
+            reset-gpios = <&gpio 60 GPIO_ACTIVE_LOW>;
+        };
+    };
