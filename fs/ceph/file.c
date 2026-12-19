@@ -2461,6 +2461,7 @@ static ssize_t ceph_write_iter(struct kiocb *iocb, struct iov_iter *from)
 	ssize_t count, written = 0;
 	int err, want = 0, got;
 	bool direct_lock = false;
+	bool map_valid;
 	u32 map_flags;
 	u64 pool_flags;
 	loff_t pos;
@@ -2478,6 +2479,31 @@ static ssize_t ceph_write_iter(struct kiocb *iocb, struct iov_iter *from)
 
 	if ((iocb->ki_flags & (IOCB_DIRECT | IOCB_APPEND)) == IOCB_DIRECT)
 		direct_lock = true;
+
+	/*
+	 * The FULL flags of an invalid osdmap may be stale, so do not fail
+	 * the write on them below.  If they say full, wait for the full
+	 * map that replaces it first, so that a write to a pool that is
+	 * still full gets -ENOSPC.  If it does not come in time, go on
+	 * rather than fail the write: its OSD requests are held back
+	 * until the map is valid anyway.  The map is rarely invalid, so
+	 * look at it without osdc->lock first.
+	 */
+	if (unlikely(READ_ONCE(osdc->osdmap_invalid))) {
+		down_read(&osdc->lock);
+		map_valid = !osdc->osdmap_invalid;
+		map_flags = osdc->osdmap->flags;
+		pool_flags = ceph_pg_pool_flags(osdc->osdmap,
+						ci->i_layout.pool_id);
+		up_read(&osdc->lock);
+		if (!map_valid && ((map_flags & CEPH_OSDMAP_FULL) ||
+				   (pool_flags & CEPH_POOL_FLAG_FULL))) {
+			err = ceph_osdc_wait_map_valid(osdc,
+					fsc->client->options->mount_timeout);
+			if (err && err != -ETIMEDOUT)
+				goto out_unlocked;
+		}
+	}
 
 retry_snap:
 	err = direct_lock ? ceph_start_io_direct(inode) :
@@ -2509,12 +2535,14 @@ retry_snap:
 		goto out;
 	}
 
+	/* the FULL flags of an invalid map may be stale, see above */
 	down_read(&osdc->lock);
+	map_valid = !osdc->osdmap_invalid;
 	map_flags = osdc->osdmap->flags;
 	pool_flags = ceph_pg_pool_flags(osdc->osdmap, ci->i_layout.pool_id);
 	up_read(&osdc->lock);
-	if ((map_flags & CEPH_OSDMAP_FULL) ||
-	    (pool_flags & CEPH_POOL_FLAG_FULL)) {
+	if (map_valid && ((map_flags & CEPH_OSDMAP_FULL) ||
+			  (pool_flags & CEPH_POOL_FLAG_FULL))) {
 		err = -ENOSPC;
 		goto out;
 	}
