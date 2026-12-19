@@ -659,6 +659,16 @@ static ssize_t ext4_dio_write_iter(struct kiocb *iocb, struct iov_iter *from)
 	count = ret;
 
 	if (extend) {
+		/*
+		 * Persist any pending zeroed EOF block before allocating or
+		 * converting written extents past i_disksize, so that
+		 * ext4_handle_inode_extension() can advance i_disksize before
+		 * removing the inode from the orphan list.
+		 */
+		ret = ext4_iomap_sync_zeroed_eof(inode, 0, LLONG_MAX);
+		if (ret)
+			goto out;
+
 		handle = ext4_journal_start(inode, EXT4_HT_INODE, 2);
 		if (IS_ERR(handle)) {
 			ret = PTR_ERR(handle);

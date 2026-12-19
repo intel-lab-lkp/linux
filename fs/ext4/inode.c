@@ -4973,7 +4973,7 @@ static int ext4_block_zero_range(struct inode *inode,
  *    Defer the update. The file size will be updated to i_size by the
  *    end_io handler once the ongoing pending I/O completes.
  *
- *  - Insert range and collapse range operations:
+ *  - Insert range, collapse range, and extending direct I/O operations:
  *    Wait synchronously for the relevant I/O to complete before updating
  *    i_disksize.
  */
