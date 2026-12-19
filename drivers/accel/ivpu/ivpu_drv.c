@@ -954,11 +954,23 @@ static const struct pci_error_handlers ivpu_drv_pci_err = {
 	.reset_done = ivpu_pm_reset_done_cb,
 };
 
+static void ivpu_pci_shutdown(struct pci_dev *pdev)
+{
+	struct ivpu_device *vdev = pci_get_drvdata(pdev);
+
+	ivpu_jobs_abort_all(vdev);
+	ivpu_pm_disable_recovery(vdev);
+	ivpu_pm_disable(vdev);
+	ivpu_prepare_for_reset(vdev);
+	ivpu_shutdown(vdev);
+}
+
 static struct pci_driver ivpu_pci_driver = {
 	.name = KBUILD_MODNAME,
 	.id_table = ivpu_pci_ids,
 	.probe = ivpu_probe,
 	.remove = ivpu_remove,
+	.shutdown = ivpu_pci_shutdown,
 	.driver = {
 		.pm = &ivpu_drv_pci_pm,
 	},
