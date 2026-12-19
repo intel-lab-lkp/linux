@@ -3,14 +3,19 @@
 // Arm DMA-350 driver
 
 #include <linux/bitfield.h>
+#include <linux/bitops.h>
+#include <linux/byteorder/generic.h>
+#include <linux/cache.h>
 #include <linux/cleanup.h>
 #include <linux/dma-mapping.h>
 #include <linux/dmaengine.h>
+#include <linux/dmapool.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/slab.h>
 
 #include "dmaengine.h"
 #include "virt-dma.h"
@@ -51,6 +56,9 @@
 
 /* Engineering wait budget, not a hardware response-time limit. */
 #define D350_STOP_TIMEOUT_US	10000
+
+/* Bound atomic preparation work and command metadata. */
+#define D350_MAX_CMDS		256
 
 #define CH_STATUS		0x04
 #define CH_STAT_RESUMEWAIT	BIT(21)
@@ -178,11 +186,45 @@ enum ch_cfg_memattr {
 	MEMATTR_WB = 0xff
 };
 
+/* Register-update words in the order selected by the slave header. */
+struct d350_slave_cmd {
+	__le32 header;
+	__le32 ctrl;
+	__le64 src_addr;
+	__le64 dst_addr;
+	__le32 xsize;
+	__le32 xsizehi;
+	__le32 src_transcfg;
+	__le32 dst_transcfg;
+	__le32 xaddrinc;
+	__le32 trigincfg;
+	__le64 link_addr;
+} __packed;
+
+/* An empty command changes only CTRL and the next-command pointer. */
+struct d350_bridge_cmd {
+	__le32 header;
+	__le32 ctrl;
+	__le64 link_addr;
+} __packed;
+
+struct d350_hw_cmd {
+	struct d350_slave_cmd *cmd;
+	dma_addr_t dma;
+	struct d350_bridge_cmd *bridge;
+	dma_addr_t bridge_dma;
+};
+
 struct d350_desc {
 	struct virt_dma_desc vd;
-	u32 command[16];
+	union {
+		u32 command[16];
+		struct d350_slave_cmd slave;
+	};
+	size_t ncmds;
 	size_t bytes;
 	u8 tsz;
+	struct d350_hw_cmd cmds[] __counted_by(ncmds);
 };
 
 struct d350_chan {
@@ -197,6 +239,7 @@ struct d350_chan {
 	bool has_trig;
 	bool has_wrap;
 	bool coherent;
+	struct dma_pool *cmd_pool;
 };
 
 struct d350 {
@@ -211,14 +254,76 @@ static inline struct d350_chan *to_d350_chan(struct dma_chan *chan)
 	return container_of(chan, struct d350_chan, vc.chan);
 }
 
+static inline struct d350 *d350_chan_to_dmac(struct d350_chan *dch)
+{
+	return container_of(dch->vc.chan.device, struct d350, dma);
+}
+
 static inline struct d350_desc *to_d350_desc(struct virt_dma_desc *vd)
 {
 	return container_of(vd, struct d350_desc, vd);
 }
 
+static void d350_free_cmds(struct d350_chan *dch, struct d350_desc *desc)
+{
+	size_t i;
+
+	for (i = 0; i < desc->ncmds; i++) {
+		if (desc->cmds[i].cmd)
+			dma_pool_free(dch->cmd_pool, desc->cmds[i].cmd,
+				      desc->cmds[i].dma);
+		if (desc->cmds[i].bridge)
+			dma_pool_free(dch->cmd_pool, desc->cmds[i].bridge,
+				      desc->cmds[i].bridge_dma);
+	}
+}
+
+static struct d350_desc *d350_alloc_desc(struct d350_chan *dch,
+					 size_t ncmds, bool ring)
+{
+	struct d350_desc *desc;
+	size_t i;
+
+	if (ncmds > D350_MAX_CMDS)
+		return NULL;
+
+	desc = kzalloc_flex(*desc, cmds, ncmds, GFP_NOWAIT);
+	if (!desc)
+		return NULL;
+	desc->ncmds = ncmds;
+	for (i = 0; i < ncmds; i++) {
+		struct d350_hw_cmd *hw = &desc->cmds[i];
+
+		/* The first linear command is loaded directly from CPU memory. */
+		if (ring || i) {
+			hw->cmd = dma_pool_alloc(dch->cmd_pool, GFP_NOWAIT,
+						 &hw->dma);
+			if (!hw->cmd)
+				goto err_free;
+		}
+		if (!ring && i + 1 < ncmds) {
+			hw->bridge = dma_pool_alloc(dch->cmd_pool, GFP_NOWAIT,
+						    &hw->bridge_dma);
+			if (!hw->bridge)
+				goto err_free;
+		}
+	}
+
+	return desc;
+
+err_free:
+	d350_free_cmds(dch, desc);
+	kfree(desc);
+	return NULL;
+}
+
 static void d350_desc_free(struct virt_dma_desc *vd)
 {
-	kfree(to_d350_desc(vd));
+	struct d350_desc *desc = to_d350_desc(vd);
+	struct d350_chan *dch = to_d350_chan(vd->tx.chan);
+
+	d350_free_cmds(dch, desc);
+	kfree(desc);
 }
 
 static struct dma_async_tx_descriptor *d350_prep_memcpy(struct dma_chan *chan,
@@ -230,7 +335,7 @@ static struct dma_async_tx_descriptor *d350_prep_memcpy(struct dma_chan *chan,
 	u16 xsizehi;
 	u32 *cmd;
 
-	desc = kzalloc_obj(*desc, GFP_NOWAIT);
+	desc = d350_alloc_desc(dch, 0, false);
 	if (!desc)
 		return NULL;
 
@@ -271,7 +376,7 @@ static struct dma_async_tx_descriptor *d350_prep_memset(struct dma_chan *chan,
 	u16 xsizehi;
 	u32 *cmd;
 
-	desc = kzalloc_obj(*desc, GFP_NOWAIT);
+	desc = d350_alloc_desc(dch, 0, false);
 	if (!desc)
 		return NULL;
 
@@ -657,7 +762,7 @@ static int d350_probe(struct platform_device *pdev)
 	writel_relaxed(reg | INTREN_ANYCHINTR_EN,
 		       base + DMANSECCTRL + NSEC_CTRL);
 
-	/* Would be nice to have per-channel caps for this... */
+	/* Advertise memset only if every usable channel supports wrap. */
 	memset = true;
 	for (int i = 0; i < nchan; i++) {
 		struct d350_chan *dch = &dmac->channels[i];
@@ -690,6 +795,12 @@ static int d350_probe(struct platform_device *pdev)
 		writel_relaxed(reg, dch->base + CH_LINKATTR);
 
 		dch->coherent = coherent;
+		dch->cmd_pool = dmam_pool_create("dma350-cmd", dev,
+						 sizeof(struct d350_slave_cmd),
+						 SMP_CACHE_BYTES, 0);
+		if (!dch->cmd_pool)
+			return -ENOMEM;
+
 		dch->vc.desc_free = d350_desc_free;
 		vchan_init(&dch->vc, &dmac->dma);
 	}
