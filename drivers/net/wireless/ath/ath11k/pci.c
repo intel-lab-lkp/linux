@@ -1197,6 +1197,7 @@ static void ath11k_pci_remove(struct pci_dev *pdev)
 	}
 
 	set_bit(ATH11K_FLAG_UNREGISTERING, &ab->dev_flags);
+	ath11k_core_recovery_cancel(ab);
 
 	cancel_work_sync(&ab->reset_work);
 	cancel_work_sync(&ab->dump_work);
@@ -1231,6 +1232,7 @@ static void ath11k_pci_shutdown(struct pci_dev *pdev)
 	spin_lock_bh(&ab->base_lock);
 	set_bit(ATH11K_FLAG_UNREGISTERING, &ab->dev_flags);
 	spin_unlock_bh(&ab->base_lock);
+	ath11k_core_recovery_cancel(ab);
 
 	cancel_work_sync(&ab->reset_work);
 	cancel_work_sync(&ab->dump_work);

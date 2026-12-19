@@ -3231,6 +3231,10 @@ static void ath11k_qmi_driver_event_work(struct work_struct *work)
 				set_bit(ATH11K_FLAG_QMI_FAIL, &ab->dev_flags);
 			break;
 		case ATH11K_QMI_EVENT_SERVER_EXIT:
+			/* before the driver calls of a restart fail on it */
+			if (!ab->is_reset)
+				ath11k_core_restart_reconfiguring(ab);
+
 			set_bit(ATH11K_FLAG_CRASH_FLUSH, &ab->dev_flags);
 			set_bit(ATH11K_FLAG_RECOVERY, &ab->dev_flags);
 
@@ -3262,6 +3266,7 @@ static void ath11k_qmi_driver_event_work(struct work_struct *work)
 			if (test_bit(ATH11K_FLAG_REGISTERED, &ab->dev_flags)) {
 				if (ab->is_reset)
 					ath11k_hal_dump_srng_stats(ab);
+				ath11k_core_recovery_start(ab);
 				queue_work(ab->workqueue, &ab->restart_work);
 				break;
 			}

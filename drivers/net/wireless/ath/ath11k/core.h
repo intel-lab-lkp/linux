@@ -673,6 +673,16 @@ struct ath11k {
 	u8 mac_addr[ETH_ALEN];
 	struct ath11k_he ar_he;
 	enum ath11k_state state;
+	/*
+	 * The firmware crashed during the mac80211 restart of this radio and
+	 * another restart was queued before this was set. Until that restart
+	 * starts the radio, its WMI commands fail, see ath11k_wmi_cmd_send(),
+	 * except those that set up the firmware after a crash.
+	 * Set on a radio that is off, a restart gave up without the recovery
+	 * that halts what the superseded one set up. Written under data_lock
+	 * with the changes of state to and from ATH11K_STATE_RESTARTED.
+	 */
+	bool restart_again;
 	bool supports_6ghz;
 	struct {
 		struct completion started;
@@ -1024,7 +1034,18 @@ struct ath11k_base {
 	struct ath11k_soc_dp_stats soc_stats;
 
 	unsigned long dev_flags;
-	struct completion driver_recovery;
+	/*
+	 * Firmware stops seen by ath11k_core_restart_reconfiguring(), their
+	 * count when the firmware came back for the recovery being set up,
+	 * and their count when the last recovery ended, with whether it
+	 * failed; under base_lock. recovery_wq is woken when a recovery ends
+	 * and when the device is removed.
+	 */
+	wait_queue_head_t recovery_wq;
+	u32 fw_down_count;
+	u32 recovery_fw_down_count;
+	u32 recovered_fw_down_count;
+	bool recovery_failed;
 	struct workqueue_struct *workqueue;
 	struct work_struct restart_work;
 	struct work_struct update_11d_work;
@@ -1296,6 +1317,11 @@ void ath11k_core_free_bdf(struct ath11k_base *ab, struct ath11k_board_data *bd);
 int ath11k_core_check_dt(struct ath11k_base *ath11k);
 int ath11k_core_check_smbios(struct ath11k_base *ab);
 void ath11k_core_halt(struct ath11k *ar);
+void ath11k_core_restart_reconfiguring(struct ath11k_base *ab);
+u32 ath11k_core_recovery_start(struct ath11k_base *ab);
+u32 ath11k_core_fw_down_count(struct ath11k_base *ab);
+bool ath11k_core_fw_recovered(struct ath11k_base *ab, u32 *down, bool *back);
+void ath11k_core_recovery_cancel(struct ath11k_base *ab);
 void ath11k_core_reset_radio_done(struct ath11k *ar);
 int ath11k_core_resume_early(struct ath11k_base *ab);
 int ath11k_core_resume(struct ath11k_base *ab);

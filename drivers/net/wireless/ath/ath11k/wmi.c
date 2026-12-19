@@ -303,8 +303,14 @@ err_pull:
 	return ret;
 }
 
-int ath11k_wmi_cmd_send(struct ath11k_pdev_wmi *wmi, struct sk_buff *skb,
-			u32 cmd_id)
+/*
+ * Sends without the gate of ath11k_wmi_cmd_send(): for the commands with
+ * which the driver sets up a firmware that has come up, WMI init, the
+ * hardware mode and the DMA ring configuration. No mac80211 restart sends
+ * them, so the next one does not send them again either.
+ */
+static int ath11k_wmi_setup_cmd_send(struct ath11k_pdev_wmi *wmi,
+				     struct sk_buff *skb, u32 cmd_id)
 {
 	struct ath11k_wmi_base *wmi_ab = wmi->wmi_ab;
 	int ret = -EOPNOTSUPP;
@@ -342,6 +348,25 @@ int ath11k_wmi_cmd_send(struct ath11k_pdev_wmi *wmi, struct sk_buff *skb,
 			    cmd_id);
 
 	return ret;
+}
+
+int ath11k_wmi_cmd_send(struct ath11k_pdev_wmi *wmi, struct sk_buff *skb,
+			u32 cmd_id)
+{
+	struct ath11k_base *ab = wmi->wmi_ab->ab;
+	struct ath11k *ar = ab->pdevs[wmi - ab->wmi_ab.wmi].ar;
+
+	/*
+	 * A radio whose mac80211 restart a firmware crash superseded does not
+	 * reach the firmware until the next restart starts it: what it set
+	 * up there would have no host state after the recovery halted it.
+	 * The setup of the firmware itself goes through
+	 * ath11k_wmi_setup_cmd_send().
+	 */
+	if (ar && READ_ONCE(ar->restart_again))
+		return -ESHUTDOWN;
+
+	return ath11k_wmi_setup_cmd_send(wmi, skb, cmd_id);
 }
 
 static int ath11k_pull_svc_ready_ext(struct ath11k_pdev_wmi *wmi_handle,
@@ -4360,7 +4385,7 @@ static int ath11k_init_cmd_send(struct ath11k_pdev_wmi *wmi,
 		}
 	}
 
-	ret = ath11k_wmi_cmd_send(wmi, skb, WMI_INIT_CMDID);
+	ret = ath11k_wmi_setup_cmd_send(wmi, skb, WMI_INIT_CMDID);
 	if (ret) {
 		ath11k_warn(ab, "failed to send WMI_INIT_CMDID\n");
 		dev_kfree_skb(skb);
@@ -4454,7 +4479,8 @@ int ath11k_wmi_set_hw_mode(struct ath11k_base *ab,
 	cmd->pdev_id = WMI_PDEV_ID_SOC;
 	cmd->hw_mode_index = mode;
 
-	ret = ath11k_wmi_cmd_send(&wmi_ab->wmi[0], skb, WMI_PDEV_SET_HW_MODE_CMDID);
+	ret = ath11k_wmi_setup_cmd_send(&wmi_ab->wmi[0], skb,
+					WMI_PDEV_SET_HW_MODE_CMDID);
 	if (ret) {
 		ath11k_warn(ab, "failed to send WMI_PDEV_SET_HW_MODE_CMDID\n");
 		dev_kfree_skb(skb);
@@ -4599,8 +4625,9 @@ int ath11k_wmi_pdev_dma_ring_cfg(struct ath11k *ar,
 	cmd->num_resp_per_event	= param->num_resp_per_event;
 	cmd->event_timeout_ms	= param->event_timeout_ms;
 
-	ret = ath11k_wmi_cmd_send(ar->wmi, skb,
-				  WMI_PDEV_DMA_RING_CFG_REQ_CMDID);
+	/* sent while the firmware is set up, see ath11k_wmi_setup_cmd_send() */
+	ret = ath11k_wmi_setup_cmd_send(ar->wmi, skb,
+					WMI_PDEV_DMA_RING_CFG_REQ_CMDID);
 	if (ret) {
 		ath11k_warn(ar->ab,
 			    "failed to send dma ring cfg req wmi cmd\n");

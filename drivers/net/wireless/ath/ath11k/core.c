@@ -2416,6 +2416,158 @@ static void ath11k_update_11d(struct work_struct *work)
 	}
 }
 
+/**
+ * ath11k_core_restart_reconfiguring() - restart the radios that mac80211 is
+ * restarting when the firmware goes down
+ * @ab: device
+ *
+ * Called on a firmware crash before anything fails because of it. A radio in
+ * ATH11K_STATE_RESTARTED is being reconfigured by mac80211 for an earlier
+ * crash, against the firmware that is now gone. Request another restart for
+ * it, which supersedes the running one and starts once the firmware is back.
+ */
+void ath11k_core_restart_reconfiguring(struct ath11k_base *ab)
+{
+	struct ath11k *ar;
+	bool restart;
+	int i;
+
+	/*
+	 * Before the radios are registered no recovery follows a stop: the
+	 * firmware that comes back is set up as on probe.
+	 */
+	if (!test_bit(ATH11K_FLAG_REGISTERED, &ab->dev_flags))
+		return;
+
+	/*
+	 * A radio that ath11k_mac_op_start() restarts waits for the recovery
+	 * from this stop now, and one that went on before it restarts again.
+	 */
+	spin_lock_bh(&ab->base_lock);
+	ab->fw_down_count++;
+	spin_unlock_bh(&ab->base_lock);
+
+	for (i = 0; i < ab->num_radios; i++) {
+		ar = ab->pdevs[i].ar;
+		if (!ar)
+			continue;
+
+		/* queued before anyone can see restart_again set */
+		spin_lock_bh(&ar->data_lock);
+		restart = ar->state == ATH11K_STATE_RESTARTED &&
+			  !ar->restart_again;
+		if (restart) {
+			WRITE_ONCE(ar->restart_again, true);
+			ieee80211_restart_hw(ar->hw);
+		}
+		spin_unlock_bh(&ar->data_lock);
+
+		if (restart)
+			ath11k_err(ab, "firmware crashed while radio %d was restarting\n",
+				   i);
+	}
+}
+
+/**
+ * ath11k_core_recovery_start() - note that the firmware is back for a recovery
+ * @ab: device
+ *
+ * Called before the recovery that ath11k_core_post_reconfigure_recovery() ends
+ * starts to set up the firmware that came back. A stop of that firmware seen
+ * by ath11k_core_restart_reconfiguring() from then on keeps the recovery from
+ * letting the radios that wait for it go on.
+ *
+ * Return: the count of firmware stops that the recovery ends
+ */
+u32 ath11k_core_recovery_start(struct ath11k_base *ab)
+{
+	u32 down;
+
+	spin_lock_bh(&ab->base_lock);
+	down = ab->fw_down_count;
+	ab->recovery_fw_down_count = down;
+	spin_unlock_bh(&ab->base_lock);
+
+	return down;
+}
+
+/*
+ * The radios waiting in ath11k_mac_op_start() for the recovery that started
+ * at @down go on, unless the firmware went down again since: they wait for
+ * the recovery from that stop then.
+ */
+static void ath11k_core_recovery_end(struct ath11k_base *ab, u32 down,
+				     bool back)
+{
+	spin_lock_bh(&ab->base_lock);
+	if (down == ab->fw_down_count) {
+		ab->recovered_fw_down_count = down;
+		ab->recovery_failed = !back;
+	}
+	spin_unlock_bh(&ab->base_lock);
+
+	wake_up_all(&ab->recovery_wq);
+}
+
+/**
+ * ath11k_core_fw_down_count() - count of firmware stops
+ * @ab: device
+ *
+ * Return: the stops seen by ath11k_core_restart_reconfiguring()
+ */
+u32 ath11k_core_fw_down_count(struct ath11k_base *ab)
+{
+	u32 down;
+
+	spin_lock_bh(&ab->base_lock);
+	down = ab->fw_down_count;
+	spin_unlock_bh(&ab->base_lock);
+
+	return down;
+}
+
+/**
+ * ath11k_core_fw_recovered() - test whether the last firmware stop is recovered
+ * @ab: device
+ * @down: set to the count of firmware stops
+ * @back: set to whether the recovery brought the firmware back
+ *
+ * A device that is being removed has no recovery to wait for, and its
+ * firmware does not come back.
+ *
+ * Return: true if no recovery is left to wait for
+ */
+bool ath11k_core_fw_recovered(struct ath11k_base *ab, u32 *down, bool *back)
+{
+	bool ended;
+
+	spin_lock_bh(&ab->base_lock);
+	*down = ab->fw_down_count;
+	ended = ab->recovered_fw_down_count == *down;
+	*back = ended && !ab->recovery_failed;
+	spin_unlock_bh(&ab->base_lock);
+
+	if (test_bit(ATH11K_FLAG_UNREGISTERING, &ab->dev_flags)) {
+		*back = false;
+		return true;
+	}
+
+	return ended;
+}
+EXPORT_SYMBOL(ath11k_core_fw_recovered);
+
+/**
+ * ath11k_core_recovery_cancel() - end the waits for a recovery on removal
+ * @ab: device
+ *
+ * Called once ATH11K_FLAG_UNREGISTERING is set: no recovery ends after it.
+ */
+void ath11k_core_recovery_cancel(struct ath11k_base *ab)
+{
+	wake_up_all(&ab->recovery_wq);
+}
+EXPORT_SYMBOL(ath11k_core_recovery_cancel);
+
 void ath11k_core_pre_reconfigure_recovery(struct ath11k_base *ab)
 {
 	struct ath11k *ar;
@@ -2460,8 +2612,6 @@ void ath11k_core_pre_reconfigure_recovery(struct ath11k_base *ab)
 
 	wake_up(&ab->wmi_ab.tx_credits_wq);
 	wake_up(&ab->peer_mapping_wq);
-
-	reinit_completion(&ab->driver_recovery);
 }
 
 /*
@@ -2478,11 +2628,17 @@ static int ath11k_core_post_reconfigure_recovery(struct ath11k_base *ab,
 	for (i = 0; i < ab->num_radios; i++) {
 		pdev = &ab->pdevs[i];
 		ar = pdev->ar;
-		if (!ar || ar->state == ATH11K_STATE_OFF)
+		if (!ar || (ar->state == ATH11K_STATE_OFF &&
+			    !READ_ONCE(ar->restart_again)))
 			continue;
 
 		mutex_lock(&ar->conf_mutex);
 
+		/*
+		 * What a restart superseded by a crash set up belongs to the
+		 * firmware that is gone; the radio does not reach the new one
+		 * before the next restart starts it, see restart_again.
+		 */
 		switch (ar->state) {
 		case ATH11K_STATE_ON:
 			ar->state = ATH11K_STATE_RESTARTING;
@@ -2490,14 +2646,34 @@ static int ath11k_core_post_reconfigure_recovery(struct ath11k_base *ab,
 			ieee80211_restart_hw(ar->hw);
 			break;
 		case ATH11K_STATE_OFF:
+			if (ar->restart_again) {
+				ath11k_core_halt(ar);
+				spin_lock_bh(&ar->data_lock);
+				WRITE_ONCE(ar->restart_again, false);
+				spin_unlock_bh(&ar->data_lock);
+				break;
+			}
 			ath11k_warn(ab,
 				    "cannot restart radio %d that hasn't been started\n",
 				    i);
 			break;
 		case ATH11K_STATE_RESTARTING:
+			if (ar->restart_again)
+				ath11k_core_halt(ar);
 			break;
 		case ATH11K_STATE_RESTARTED:
-			ar->state = ATH11K_STATE_WEDGED;
+			/*
+			 * A restart superseded by another one has not ended
+			 * yet; the next one restarts the radio.
+			 */
+			spin_lock_bh(&ar->data_lock);
+			if (!ar->restart_again)
+				ar->state = ATH11K_STATE_WEDGED;
+			spin_unlock_bh(&ar->data_lock);
+			if (ar->state == ATH11K_STATE_RESTARTED) {
+				ath11k_core_halt(ar);
+				break;
+			}
 			fallthrough;
 		case ATH11K_STATE_WEDGED:
 			ath11k_warn(ab,
@@ -2520,7 +2696,6 @@ static int ath11k_core_post_reconfigure_recovery(struct ath11k_base *ab,
 
 		mutex_unlock(&ar->conf_mutex);
 	}
-	complete(&ab->driver_recovery);
 
 	return restarting;
 }
@@ -2631,7 +2806,13 @@ static void ath11k_core_restart(struct work_struct *work)
 {
 	struct ath11k_base *ab = container_of(work, struct ath11k_base, restart_work);
 	bool is_reset;
+	u32 down;
 	int ret;
+
+	/* the recovery of the firmware that came back for this run */
+	spin_lock_bh(&ab->base_lock);
+	down = ab->recovery_fw_down_count;
+	spin_unlock_bh(&ab->base_lock);
 
 	ret = ath11k_core_reconfigure_on_crash(ab);
 	if (ret) {
@@ -2640,6 +2821,8 @@ static void ath11k_core_restart(struct work_struct *work)
 		spin_lock_bh(&ab->base_lock);
 		ath11k_core_reset_fail(ab);
 		spin_unlock_bh(&ab->base_lock);
+		/* the radios waiting for it go on and fail */
+		ath11k_core_recovery_end(ab, down, false);
 		return;
 	}
 
@@ -2665,6 +2848,7 @@ static void ath11k_core_restart(struct work_struct *work)
 			ath11k_core_reset_end(ab);
 	} else {
 		ath11k_core_post_reconfigure_recovery(ab, false);
+		ath11k_core_recovery_end(ab, down, true);
 	}
 
 	complete(&ab->restart_completed);
@@ -2675,6 +2859,7 @@ static void ath11k_core_reset(struct work_struct *work)
 	struct ath11k_base *ab = container_of(work, struct ath11k_base, reset_work);
 	int reset_count, fail_cont_count, radios;
 	long time_left;
+	u32 down;
 
 	if (!(test_bit(ATH11K_FLAG_REGISTERED, &ab->dev_flags))) {
 		ath11k_warn(ab, "ignore reset dev flags 0x%lx\n", ab->dev_flags);
@@ -2742,7 +2927,11 @@ static void ath11k_core_reset(struct work_struct *work)
 	ath11k_core_pre_reconfigure_recovery(ab);
 
 	reinit_completion(&ab->reconfigure_complete);
+	/* the radios do not wait for the firmware in a reset */
+	down = ath11k_core_recovery_start(ab);
 	radios = ath11k_core_post_reconfigure_recovery(ab, true);
+
+	ath11k_core_recovery_end(ab, down, true);
 
 	if (radios) {
 		ath11k_dbg(ab, ATH11K_DBG_BOOT, "waiting recovery start...\n");
@@ -2905,7 +3094,8 @@ struct ath11k_base *ath11k_core_alloc(struct device *dev, size_t priv_size,
 	if (!ab)
 		return NULL;
 
-	init_completion(&ab->driver_recovery);
+	/* no firmware stop is counted yet, so none waits for a recovery */
+	init_waitqueue_head(&ab->recovery_wq);
 
 	ab->workqueue = create_singlethread_workqueue("ath11k_wq");
 	if (!ab->workqueue)

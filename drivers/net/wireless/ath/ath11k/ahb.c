@@ -1272,15 +1272,20 @@ err_core_free:
 static void ath11k_ahb_remove_prepare(struct ath11k_base *ab)
 {
 	unsigned long left;
+	bool back;
+	u32 down;
 
 	if (test_bit(ATH11K_FLAG_RECOVERY, &ab->dev_flags)) {
-		left = wait_for_completion_timeout(&ab->driver_recovery,
-						   ATH11K_AHB_RECOVERY_TIMEOUT);
+		left = wait_event_timeout(ab->recovery_wq,
+					  ath11k_core_fw_recovered(ab, &down,
+								   &back),
+					  ATH11K_AHB_RECOVERY_TIMEOUT);
 		if (!left)
 			ath11k_warn(ab, "failed to receive recovery response completion\n");
 	}
 
 	set_bit(ATH11K_FLAG_UNREGISTERING, &ab->dev_flags);
+	ath11k_core_recovery_cancel(ab);
 	cancel_work_sync(&ab->restart_work);
 	cancel_work_sync(&ab->qmi.event_work);
 }
