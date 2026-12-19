@@ -13895,6 +13895,15 @@ S:	Maintained
 T:	git git://linuxtv.org/media.git
 F:	drivers/media/pci/intel/ivsc/
 
+INTEL WMI NUC LED DRIVER
+M:	David Lechner <dlechner@baylibre.com>
+L:	linux-leds@vger.kernel.org
+L:	platform-driver-x86@vger.kernel.org
+S:	Maintained
+F:	Documentation/leds/leds-intel-wmi-nuc.rst
+F:	Documentation/wmi/devices/intel-wmi-nuc-led.rst
+F:	drivers/platform/x86/intel/wmi/nuc-led.c
+
 INTEL WMI SLIM BOOTLOADER (SBL) FIRMWARE UPDATE DRIVER
 S:	Orphan
 W:	https://slimbootloader.github.io/security/firmware-update.html

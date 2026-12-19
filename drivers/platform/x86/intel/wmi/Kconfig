@@ -6,6 +6,19 @@
 config INTEL_WMI
 	bool
 
+config INTEL_WMI_NUC_LED
+	tristate "Intel NUC LED WMI driver"
+	depends on ACPI_WMI
+	depends on LEDS_CLASS_MULTICOLOR
+	select INTEL_WMI
+	help
+	  Say Y here to control the power button LED and the ring LED of the
+	  Intel NUC Kit NUC6CAY. Each LED must be set to "SW control" in the
+	  BIOS setup to be controlled by this driver.
+
+	  To compile this driver as a module, choose M here: the module will
+	  be called intel-wmi-nuc-led.
+
 config INTEL_WMI_SBL_FW_UPDATE
 	tristate "Intel WMI Slim Bootloader firmware update signaling driver"
 	depends on ACPI_WMI
