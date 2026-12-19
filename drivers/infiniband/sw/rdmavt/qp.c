@@ -2922,7 +2922,8 @@ void rvt_ruc_loopback(struct rvt_qp *sqp)
 	qp = rvt_lookup_qpn(ib_to_rvt(sqp->ibqp.device), rvp,
 			    sqp->remote_qpn);
 
-	spin_lock_irqsave(&sqp->s_lock, flags);
+	spin_lock_irqsave(&sqp->r_lock, flags);
+	spin_lock(&sqp->s_lock);
 
 	/* Return if we are already busy processing a work request. */
 	if ((sqp->s_flags & (RVT_S_BUSY | RVT_S_ANY_WAIT)) ||
@@ -2954,7 +2955,8 @@ again:
 		if (++sqp->s_cur >= sqp->s_size)
 			sqp->s_cur = 0;
 	}
-	spin_unlock_irqrestore(&sqp->s_lock, flags);
+	spin_unlock(&sqp->s_lock);
+	spin_unlock_irqrestore(&sqp->r_lock, flags);
 
 	if (!qp) {
 		send_status = loopback_qp_drop(rvp, sqp);
@@ -3123,13 +3125,12 @@ do_write:
 
 send_comp:
 	spin_unlock_irqrestore(&qp->r_lock, flags);
-	spin_lock_irqsave(&sqp->s_lock, flags);
+	spin_lock_irqsave(&sqp->r_lock, flags);
+	spin_lock(&sqp->s_lock);
 	rvp->n_loop_pkts++;
 flush_send:
 	sqp->s_rnr_retry = sqp->s_rnr_retry_cnt;
-	spin_lock(&sqp->r_lock);
 	rvt_send_complete(sqp, wqe, send_status);
-	spin_unlock(&sqp->r_lock);
 	if (local_ops) {
 		atomic_dec(&sqp->local_ops_pending);
 		local_ops = 0;
@@ -3152,7 +3153,8 @@ rnr_nak:
 	if (sqp->s_rnr_retry_cnt < 7)
 		sqp->s_rnr_retry--;
 	spin_unlock_irqrestore(&qp->r_lock, flags);
-	spin_lock_irqsave(&sqp->s_lock, flags);
+	spin_lock_irqsave(&sqp->r_lock, flags);
+	spin_lock(&sqp->s_lock);
 	if (!(ib_rvt_state_ops[sqp->state] & RVT_PROCESS_RECV_OK))
 		goto clr_busy;
 	rvt_add_rnr_timer(sqp, qp->r_min_rnr_timer <<
@@ -3182,19 +3184,17 @@ err:
 serr:
 	spin_unlock_irqrestore(&qp->r_lock, flags);
 serr_no_r_lock:
-	spin_lock_irqsave(&sqp->s_lock, flags);
-	spin_lock(&sqp->r_lock);
+	spin_lock_irqsave(&sqp->r_lock, flags);
+	spin_lock(&sqp->s_lock);
 	rvt_send_complete(sqp, wqe, send_status);
-	spin_unlock(&sqp->r_lock);
 	if (sqp->ibqp.qp_type == IB_QPT_RC) {
 		int lastwqe;
 
-		spin_lock(&sqp->r_lock);
 		lastwqe = rvt_error_qp(sqp, IB_WC_WR_FLUSH_ERR);
-		spin_unlock(&sqp->r_lock);
 
 		sqp->s_flags &= ~RVT_S_BUSY;
-		spin_unlock_irqrestore(&sqp->s_lock, flags);
+		spin_unlock(&sqp->s_lock);
+		spin_unlock_irqrestore(&sqp->r_lock, flags);
 		if (lastwqe) {
 			struct ib_event ev;
 
@@ -3208,7 +3208,8 @@ serr_no_r_lock:
 clr_busy:
 	sqp->s_flags &= ~RVT_S_BUSY;
 unlock:
-	spin_unlock_irqrestore(&sqp->s_lock, flags);
+	spin_unlock(&sqp->s_lock);
+	spin_unlock_irqrestore(&sqp->r_lock, flags);
 done:
 	rcu_read_unlock();
 }
