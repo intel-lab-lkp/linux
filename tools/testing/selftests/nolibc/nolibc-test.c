@@ -1299,10 +1299,9 @@ int test_uname(void)
 		return 1;
 
 	r = read(fd, osrelease, sizeof(osrelease));
+	close(fd);
 	if (r == -1)
 		return 1;
-
-	close(fd);
 
 	if (osrelease[r - 1] == '\n')
 		r--;
