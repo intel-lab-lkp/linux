@@ -3227,6 +3227,64 @@ out_writepages:
 	return ret;
 }
 
+/*
+ * Discard dirty folios on forced shutdown so they become reclaimable.
+ * Called from ext4_writepages() with s_writepages_rwsem held.
+ */
+static void ext4_shutdown_writepages(struct address_space *mapping,
+				     struct writeback_control *wbc)
+{
+	struct inode *inode = mapping->host;
+	struct folio *folio = NULL;
+	int iter_err = 0;
+
+	while ((folio = writeback_iter(mapping, wbc, folio, &iter_err))) {
+		struct buffer_head *head = folio_buffers(folio);
+		bool has_delalloc = false;
+
+		/* Clear data=journal flag so ext4_release_folio() can free it. */
+		if (folio_test_checked(folio))
+			folio_clear_checked(folio);
+
+		if (head) {
+			struct buffer_head *bh = head;
+
+			do {
+				clear_buffer_dirty(bh);
+				if (buffer_delay(bh)) {
+					clear_buffer_delay(bh);
+					clear_buffer_mapped(bh);
+					has_delalloc = true;
+				}
+				bh = bh->b_this_page;
+			} while (bh != head);
+		}
+
+		if (has_delalloc) {
+			ext4_lblk_t lblk = folio_pos(folio) >> inode->i_blkbits;
+			ext4_lblk_t len = folio_size(folio) >> inode->i_blkbits;
+
+			/*
+			 * Drop non-shrinkable EXT4_ES_DELAYED extents and
+			 * release delayed space reservations while the fd
+			 * remains open.
+			 */
+			down_write(&EXT4_I(inode)->i_data_sem);
+			ext4_es_remove_extent(inode, lblk, len);
+			up_write(&EXT4_I(inode)->i_data_sem);
+		}
+
+		/*
+		 * Record -EIO before ending writeback so concurrent waiters
+		 * see the error; cycle writeback state to clear xarray tags.
+		 */
+		mapping_set_error(mapping, -EIO);
+		__folio_start_writeback(folio, false);
+		folio_unlock(folio);
+		folio_end_writeback(folio);
+	}
+}
+
 static int ext4_writepages(struct address_space *mapping,
 			   struct writeback_control *wbc)
 {
@@ -3239,9 +3297,24 @@ static int ext4_writepages(struct address_space *mapping,
 	int ret;
 	int alloc_ctx;
 
+	/*
+	 * On forced shutdown, reads already return -EIO so dirty folios cannot
+	 * be read out for backup; proceed to discard them so they can be
+	 * reclaimed. Under EMERGENCY_RO, keep them pinned for user recovery.
+	 */
 	ret = ext4_emergency_state(sb);
-	if (unlikely(ret))
-		return ret;
+	if (unlikely(ret)) {
+		if (!ext4_forced_shutdown(sb) ||
+		    !mapping->nrpages ||
+		    !mapping_tagged(mapping, PAGECACHE_TAG_DIRTY))
+			return ret;
+
+		alloc_ctx = ext4_writepages_down_read(sb);
+		if (!ext4_inode_buffered_iomap(mapping->host))
+			ext4_shutdown_writepages(mapping, wbc);
+		ext4_writepages_up_read(sb, alloc_ctx);
+		return -EIO;
+	}
 
 	alloc_ctx = ext4_writepages_down_read(sb);
 	ret = ext4_do_writepages(&mpd);
