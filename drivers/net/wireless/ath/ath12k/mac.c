@@ -8100,6 +8100,15 @@ int ath12k_mac_op_sta_state(struct ieee80211_hw *hw,
 			ath12k_hw_warn(ah, "unable to move link sta %d of sta %pM from state %d to %d",
 				       link_id, arsta->addr, old_state, new_state);
 
+			/*
+			 * mac80211 moves the station down whatever is
+			 * returned, and frees it after NONE -> NOTEXIST.
+			 * Go on with the other links and the removal of
+			 * the station below; the warning says what failed.
+			 */
+			if (new_state < old_state)
+				continue;
+
 			if (old_state == IEEE80211_STA_NOTEXIST &&
 			    new_state == IEEE80211_STA_NONE)
 				goto free_unassign_link;
