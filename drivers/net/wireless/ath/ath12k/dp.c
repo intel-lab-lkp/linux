@@ -1161,7 +1161,7 @@ static void ath12k_dp_cleanup(struct ath12k_base *ab)
 	ath12k_dp_rx_reo_cmd_list_cleanup(ab);
 
 	for (i = 0; i < ab->hw_params->max_tx_ring; i++) {
-		kfree(dp->tx_ring[i].tx_status);
+		kvfree(dp->tx_ring[i].tx_status);
 		dp->tx_ring[i].tx_status = NULL;
 	}
 
@@ -1598,7 +1598,7 @@ static int ath12k_dp_setup(struct ath12k_base *ab)
 		dp->tx_ring[i].tx_status_head = 0;
 		dp->tx_ring[i].tx_status_tail =
 			ath12k_dp_tx_comp_ring_size(dp_params) - 1;
-		dp->tx_ring[i].tx_status = kmalloc(size, GFP_KERNEL);
+		dp->tx_ring[i].tx_status = kvzalloc(size, GFP_KERNEL);  /* TB710FU: order-8 ENOMEM on resume reinit */
 		if (!dp->tx_ring[i].tx_status) {
 			ret = -ENOMEM;
 			/* FIXME: The allocated tx status is not freed
