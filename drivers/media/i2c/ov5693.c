@@ -1095,6 +1095,19 @@ static const struct v4l2_subdev_pad_ops ov5693_pad_ops = {
 	.get_frame_interval = ov5693_get_frame_interval,
 };
 
+static int ov5693_init_state(struct v4l2_subdev *sd,
+			     struct v4l2_subdev_state *state)
+{
+	*v4l2_subdev_state_get_crop(state, 0) = ov5693_default_crop;
+	*v4l2_subdev_state_get_format(state, 0) = ov5693_default_fmt;
+
+	return 0;
+}
+
+static const struct v4l2_subdev_internal_ops ov5693_internal_ops = {
+	.init_state = ov5693_init_state,
+};
+
 static const struct v4l2_subdev_ops ov5693_ops = {
 	.video = &ov5693_video_ops,
 	.pad = &ov5693_pad_ops,
@@ -1336,6 +1349,7 @@ static int ov5693_probe(struct i2c_client *client)
 		return dev_err_probe(&client->dev, ret,
 				     "Error fetching regulators\n");
 
+	ov5693->sd.internal_ops = &ov5693_internal_ops;
 	ov5693->sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
 	ov5693->pad.flags = MEDIA_PAD_FL_SOURCE;
 	ov5693->sd.entity.function = MEDIA_ENT_F_CAM_SENSOR;
