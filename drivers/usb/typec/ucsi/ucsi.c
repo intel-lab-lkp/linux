@@ -67,14 +67,12 @@ int ucsi_sync_control_common(struct ucsi *ucsi, u64 command, u32 *cci,
 			     size_t msg_out_size)
 {
 	bool ack = UCSI_COMMAND(command) == UCSI_ACK_CC_CI;
+	int pending = ack ? ACK_PENDING : COMMAND_PENDING;
+	bool prev_unacked = false;
 	int ret;
 
-	if (ack)
-		set_bit(ACK_PENDING, &ucsi->flags);
-	else
-		set_bit(COMMAND_PENDING, &ucsi->flags);
-
 	reinit_completion(&ucsi->complete);
+	set_bit(pending, &ucsi->flags);
 
 	if (msg_out && msg_out_size) {
 		if (!ucsi->ops->write_message_out) {
@@ -87,19 +85,37 @@ int ucsi_sync_control_common(struct ucsi *ucsi, u64 command, u32 *cci,
 			goto out_clear_bit;
 	}
 
+	if (!ack)
+		prev_unacked = test_and_set_bit(COMMAND_UNACKED, &ucsi->flags);
+
 	ret = ucsi->ops->async_control(ucsi, command);
 	if (ret)
 		goto out_clear_bit;
 
 	if (!wait_for_completion_timeout(&ucsi->complete,
-					 msecs_to_jiffies(UCSI_TIMEOUT_MS)))
-		ret = -ETIMEDOUT;
+					 msecs_to_jiffies(UCSI_TIMEOUT_MS))) {
+		u32 done = ack ? UCSI_CCI_ACK_COMPLETE :
+				 UCSI_CCI_COMMAND_COMPLETE;
+		u32 polled_cci;
+
+		/* The completion notification may have been lost */
+		if (test_bit(pending, &ucsi->flags) && !prev_unacked &&
+		    !(ucsi->quirks & UCSI_NO_TIMEOUT_POLL) &&
+		    !ucsi->ops->poll_cci(ucsi, &polled_cci) &&
+		    (polled_cci & done))
+			ucsi_notify_common(ucsi, polled_cci);
+
+		/* A notifier that claimed the bit is about to complete() */
+		if (test_and_clear_bit(pending, &ucsi->flags))
+			ret = -ETIMEDOUT;
+		else
+			wait_for_completion(&ucsi->complete);
+	}
 
 out_clear_bit:
-	if (ack)
-		clear_bit(ACK_PENDING, &ucsi->flags);
-	else
-		clear_bit(COMMAND_PENDING, &ucsi->flags);
+	clear_bit(pending, &ucsi->flags);
+	if (ack && !ret)
+		clear_bit(COMMAND_UNACKED, &ucsi->flags);
 
 	if (!ret && cci)
 		ret = ucsi->ops->read_cci(ucsi, cci);
@@ -1696,6 +1712,8 @@ static int ucsi_reset_ppm(struct ucsi *ucsi)
 		}
 
 	} while (!(cci & UCSI_CCI_RESET_COMPLETE));
+
+	clear_bit(COMMAND_UNACKED, &ucsi->flags);
 
 out:
 	mutex_unlock(&ucsi->ppm_lock);

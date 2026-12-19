@@ -63,7 +63,10 @@ struct dentry;
  * struct ucsi_operations - UCSI I/O operations
  * @read_version: Read implemented UCSI version
  * @read_cci: Read CCI register
- * @poll_cci: Read CCI register while polling with notifications disabled
+ * @poll_cci: Read CCI register, forcing a sync with the PPM. Used while
+ *	      polling with notifications disabled, and to check for a command
+ *	      completion whose notification was not delivered, unless
+ *	      UCSI_NO_TIMEOUT_POLL is set
  * @read_message_in: Read message data from UCSI
  * @write_message_out: Write message data to UCSI
  * @sync_control: Blocking control operation
@@ -504,6 +507,7 @@ struct ucsi {
 #define EVENT_PENDING	0
 #define COMMAND_PENDING	1
 #define ACK_PENDING	2
+#define COMMAND_UNACKED	3	/* CCI may hold a stale COMMAND_COMPLETE */
 	struct completion complete;
 
 	unsigned long quirks;
@@ -512,6 +516,7 @@ struct ucsi {
 
 /* USB4 connection can imply that USB communication is supported */
 #define UCSI_USB4_IMPLIES_USB	BIT(2)
+#define UCSI_NO_TIMEOUT_POLL	BIT(3)	/* ->poll_cci() consumes events */
 };
 
 #define UCSI_MAX_DATA_LENGTH(u) (((u)->version < UCSI_VERSION_2_0) ? 0x10 : 0xff)

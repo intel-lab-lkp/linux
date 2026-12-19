@@ -703,6 +703,8 @@ static int itepd_probe(struct i2c_client *client)
 				     "ucsi_create failed\n");
 
 	ucsi_set_drvdata(itepd->ucsi, itepd);
+	/* poll_cci() acks the alert the IRQ thread would handle */
+	itepd->ucsi->quirks |= UCSI_NO_TIMEOUT_POLL;
 
 	ret = request_threaded_irq(client->irq, NULL, itepd_irq_thread_fn,
 				   IRQF_ONESHOT, dev_name(dev), itepd);
