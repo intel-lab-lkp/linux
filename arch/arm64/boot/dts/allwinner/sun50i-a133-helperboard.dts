@@ -26,6 +26,13 @@
 		stdout-path = "serial0:115200n8";
 	};
 
+	speaker_amp: audio-amplifier {
+		compatible = "simple-audio-amplifier";
+		enable-gpios = <&pio 1 7 GPIO_ACTIVE_HIGH>;	/* PB7 */
+		VCC-supply = <&reg_vdd5v>;
+		sound-name-prefix = "Speaker Amp";
+	};
+
 	leds {
 		compatible = "gpio-leds";
 
@@ -47,6 +54,10 @@
 };
 
 &ehci1 {
+	status = "okay";
+};
+
+&codec {
 	status = "okay";
 };
 
@@ -125,6 +136,26 @@
 
 &rgmii0_pins {
 	drive-strength = <30>;
+};
+
+&sound {
+	simple-audio-card,name = "HelperBoard A133";
+	simple-audio-card,aux-devs = <&speaker_amp>;
+	simple-audio-card,widgets = "Headphone", "Headphone Jack",
+				    "Microphone", "Headset Microphone",
+				    "Microphone", "Internal Microphone",
+				    "Speaker", "Internal Speaker";
+	simple-audio-card,routing = "Headphone Jack", "HPOUTL",
+				    "Headphone Jack", "HPOUTR",
+				    "Speaker Amp INL", "LINEOUT",
+				    "Speaker Amp INR", "LINEOUT",
+				    "Internal Speaker", "Speaker Amp OUTL",
+				    "Internal Speaker", "Speaker Amp OUTR",
+				    "Internal Microphone", "MBIAS",
+				    "MIC1", "Internal Microphone",
+				    "Headset Microphone", "HBIAS",
+				    "MIC2", "Headset Microphone";
+	status = "okay";
 };
 
 &uart0 {

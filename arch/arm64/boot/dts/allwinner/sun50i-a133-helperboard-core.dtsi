@@ -19,6 +19,11 @@
 	};
 };
 
+&codec {
+	avcc-supply = <&reg_aldo1>;
+	cpvin-supply = <&reg_eldo1>;
+};
+
 &cpu0 {
 	cpu-supply = <&reg_dcdc2>;
 };
