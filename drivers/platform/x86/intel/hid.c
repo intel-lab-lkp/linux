@@ -176,6 +176,21 @@ static const struct dmi_system_id button_array_table[] = {
 };
 
 /*
+ * On these platforms the firmware sends no power button press (0xCE) for a
+ * short tap, only the release (0xCF).
+ */
+static const struct dmi_system_id power_button_tap_table[] = {
+	{
+		.ident = "Acer Predator Atlas 8",
+		.matches = {
+			DMI_MATCH(DMI_SYS_VENDOR, "Acer"),
+			DMI_MATCH(DMI_PRODUCT_NAME, "Predator PA08-I51"),
+		},
+	},
+	{ }
+};
+
+/*
  * Some convertible use the intel-hid ACPI interface to report SW_TABLET_MODE,
  * these need to be compared via a DMI based authorization list because some
  * models have unreliable VGBS return which could cause incorrect
@@ -251,6 +266,9 @@ struct intel_hid_priv {
 	struct input_dev *array;
 	struct input_dev *switches;
 	bool wakeup_mode;
+	bool power_tap;
+	bool power_down;
+	bool power_woke;
 };
 
 #define HID_EVENT_FILTER_UUID	"eeec56b3-4442-408f-a792-4edd4d758054"
@@ -478,10 +496,19 @@ static int intel_hid_pl_freeze_handler(struct device *device)
 
 static int intel_hid_pl_resume_handler(struct device *device)
 {
+	struct intel_hid_priv *priv = dev_get_drvdata(device);
+
 	intel_hid_pm_complete(device);
 
-	if (!pm_suspend_no_platform())
+	if (!pm_suspend_no_platform()) {
+		/* Releases sent while the notifications were off were lost */
+		scoped_guard(mutex, &priv->mutex) {
+			priv->power_down = false;
+			priv->power_woke = false;
+		}
+
 		intel_hid_set_enable(device, true);
+	}
 
 	intel_button_array_enable(device, true);
 	return 0;
@@ -617,8 +644,23 @@ static void notify_handler(acpi_handle handle, u32 event, void *context)
 		 * send notifies with the power button event code to this
 		 * device object on power button actions while suspended.
 		 */
-		if (event == 0xce)
+		if (event == 0xce) {
+			/* A new press; its release (0xCF) is not a tap */
+			priv->power_down = false;
+			priv->power_woke = true;
 			goto wakeup;
+		}
+
+		if (event == 0xcf) {
+			/* A tap too short for the firmware to send 0xCE */
+			bool tap = priv->power_tap && !priv->power_down &&
+				   !priv->power_woke;
+
+			priv->power_down = false;
+			priv->power_woke = false;
+			if (tap)
+				goto wakeup;
+		}
 
 		/*
 		 * Some devices send (duplicate) tablet-mode events when moved
@@ -681,9 +723,24 @@ wakeup:
 	 * press (0xCE), so that user space can tell a long press from a short
 	 * one.
 	 */
-	if (priv->array && (event == 0xce || event == 0xcf)) {
-		sparse_keymap_report_event(priv->array, 0xce, event == 0xce,
-					   false);
+	if (priv->array && event == 0xce) {
+		priv->power_down = true;
+		priv->power_woke = false;
+		sparse_keymap_report_event(priv->array, 0xce, 1, false);
+		return;
+	}
+
+	if (priv->array && event == 0xcf) {
+		if (priv->power_down) {
+			priv->power_down = false;
+			sparse_keymap_report_event(priv->array, 0xce, 0, false);
+		} else if (priv->power_woke) {
+			/* The release of the press that woke the system */
+			priv->power_woke = false;
+		} else if (priv->power_tap) {
+			/* A tap too short for the firmware to send 0xCE */
+			sparse_keymap_report_event(priv->array, 0xce, 1, true);
+		}
 		return;
 	}
 
@@ -791,6 +848,9 @@ static int intel_hid_probe(struct platform_device *device)
 		if (err)
 			pr_err("Failed to setup Intel 5 button array hotkeys\n");
 	}
+
+	priv->power_tap = priv->array &&
+			  dmi_check_system(power_button_tap_table);
 
 	/* Setup switches for devices that we know VGBS return correctly */
 	if (enable_sw_tablet_mode == TABLET_SW_AT_PROBE) {
