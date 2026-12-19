@@ -4438,6 +4438,18 @@ static void rbd_watch_cb(void *arg, u64 notify_id, u64 cookie,
 			return;
 		}
 
+		/*
+		 * struct_v 1 carries just the notify op, while struct_v 2+
+		 * also carries the client id.
+		 */
+		if (len < sizeof(notify_op) ||
+		    (struct_v >= 2 &&
+		     len < sizeof(notify_op) + 2 * sizeof(u64))) {
+			rbd_warn(rbd_dev, "malformed NotifyMessage: v%u len %u",
+				 struct_v, len);
+			return;
+		}
+
 		notify_op = ceph_decode_32(&p);
 	} else {
 		/* legacy notification for header updates */
