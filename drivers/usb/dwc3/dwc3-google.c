@@ -8,18 +8,21 @@
 
 #include <linux/bitfield.h>
 #include <linux/clk.h>
+#include <linux/delay.h>
 #include <linux/iopoll.h>
 #include <linux/irq.h>
 #include <linux/kernel.h>
 #include <linux/mfd/syscon.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/phy/phy-google-usb.h>
 #include <linux/platform_device.h>
 #include <linux/pm_domain.h>
 #include <linux/regmap.h>
 #include <linux/reset.h>
 #include "core.h"
 #include "glue.h"
+#include "io.h"
 
 /* HOST CFG registers */
 #define HC_STATUS_OFFSET 0x0
@@ -69,6 +72,7 @@ struct dwc3_google {
 	int			hs_pme_irq;
 	int			ss_pme_irq;
 	bool			is_usb2only;
+	bool			usb3_susphy;
 	bool			is_hibernation;
 };
 
@@ -358,6 +362,64 @@ static void dwc3_google_program_usb2only(struct dwc3_google *google)
 		     google->usbint_cfg_offset + USBCS_TOP_CTRL_CFG1_OFFSET, reg);
 }
 
+static bool dwc3_google_needs_reset_wa(struct dwc3 *dwc)
+{
+	struct dwc3_google *google = to_dwc3_google(dwc);
+
+	return !google->is_usb2only && DWC3_VER_IS_WITHIN(DWC31, ANY, 210A);
+}
+
+static void dwc3_google_soft_reset_prepare(struct dwc3 *dwc)
+{
+	struct dwc3_google *google = to_dwc3_google(dwc);
+	struct phy *usb3_phy = dwc->usb3_generic_phy[0];
+	int ret;
+
+	if (!dwc3_google_needs_reset_wa(dwc))
+		return;
+
+	google->usb3_susphy = dwc3_readl(dwc, DWC3_GUSB3PIPECTL(0)) &
+			      DWC3_GUSB3PIPECTL_SUSPHY;
+	dwc3_enable_usb3_susphy(dwc, false);
+	google_usb3_phy_set_ss_rxdet_disable_override(usb3_phy, true);
+
+	/* Give the usb3 phy time to exit P3/P4 before accessing its registers */
+	mdelay(2);
+
+	ret = google_usb3_phy_mplla_force_off(usb3_phy);
+	if (ret)
+		dev_err(google->dev, "failed to force the MPLLA off: %d\n", ret);
+}
+
+static void dwc3_google_soft_reset_asserted(struct dwc3 *dwc)
+{
+	if (!dwc3_google_needs_reset_wa(dwc))
+		return;
+
+	/* Wait 2ms to ensure the controller completes an internal handshake */
+	mdelay(2);
+
+	google_usb3_phy_mplla_override_release(dwc->usb3_generic_phy[0]);
+}
+
+static void dwc3_google_soft_reset_done(struct dwc3 *dwc)
+{
+	struct dwc3_google *google = to_dwc3_google(dwc);
+
+	if (!dwc3_google_needs_reset_wa(dwc))
+		return;
+
+	google_usb3_phy_set_ss_rxdet_disable_override(dwc->usb3_generic_phy[0],
+						      false);
+	dwc3_enable_usb3_susphy(dwc, google->usb3_susphy);
+}
+
+static const struct dwc3_glue_ops dwc3_google_glue_ops = {
+	.soft_reset_prepare = dwc3_google_soft_reset_prepare,
+	.soft_reset_asserted = dwc3_google_soft_reset_asserted,
+	.soft_reset_done = dwc3_google_soft_reset_done,
+};
+
 static int dwc3_google_probe(struct platform_device *pdev)
 {
 	struct dwc3_probe_data	probe_data = {};
@@ -440,6 +502,8 @@ static int dwc3_google_probe(struct platform_device *pdev)
 	probe_data.dwc = &google->dwc;
 	probe_data.res = res;
 	probe_data.ignore_clocks_and_resets = true;
+	google->dwc.glue_ops = &dwc3_google_glue_ops;
+
 	ret = dwc3_core_probe(&probe_data);
 	if (ret)  {
 		ret = dev_err_probe(dev, ret, "failed to register DWC3 Core\n");

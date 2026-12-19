@@ -237,6 +237,7 @@ config USB_DWC3_APPLE
 
 config USB_DWC3_GOOGLE
 	tristate "Google Platform"
+	depends on PHY_GOOGLE_USB || !PHY_GOOGLE_USB
 	help
 	  Support the DesignWare Core USB3 IP found on Google Tensor SoCs,
 	  starting with the G5 generation (Laguna). This driver includes
