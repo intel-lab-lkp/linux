@@ -17,7 +17,7 @@ config TREE_RCU
 	  smaller systems.
 
 config PREEMPT_RCU
-	bool "Force preemptible RCU" if RCU_EXPERT && !PREEMPT_RT && PREEMPT_LAZY
+	bool
 	default y if (PREEMPT || PREEMPT_RT || PREEMPT_DYNAMIC)
 	select TREE_RCU
 	help
@@ -27,13 +27,7 @@ config PREEMPT_RCU
 	  is also required.  It also scales down nicely to
 	  smaller systems.
 
-	  Manual control of this Kconfig option is permitted for
-	  kernels built with lazy preemption but not full preemption.
-	  This permits users to build kernels with PREEMPT_DYNAMIC,
-	  but also with the lower-cost (but higher-latency) RCU readers
-	  from !PREEMPT_RCU.
-
-	  Take the default if you are unsure.
+	  Select this option if you are unsure.
 
 config TINY_RCU
 	bool
