@@ -20,6 +20,7 @@
 #include <linux/export.h>
 #include <linux/hardirq.h>
 #include <linux/irqflags.h>
+#include <linux/lockdep.h>
 #include <linux/math.h>
 #include <linux/overflow.h>
 #include <linux/percpu.h>
@@ -316,10 +317,17 @@ struct rcu_txn_local_cpu {
 
 static DEFINE_PER_CPU(struct rcu_txn_local_cpu, rcu_txn_local_cpu);
 
-/* Put @ld on top of @list. */
+/*
+ * Put @ld on top of @list.
+ *
+ * The lists of a pool change only on its CPU, with interrupts disabled.  An
+ * interrupt that changed them in the middle of a change would lose a
+ * descriptor, or give it twice.
+ */
 static void rcu_txn_local_push(struct rcu_txn_local_list *list,
 			       struct rcu_txn_local_desc *ld)
 {
+	lockdep_assert_irqs_disabled();
 	if (!list->head)
 		list->tail = ld;
 	ld->next = list->head;
@@ -332,6 +340,7 @@ rcu_txn_local_pop(struct rcu_txn_local_list *list)
 {
 	struct rcu_txn_local_desc *ld = list->head;
 
+	lockdep_assert_irqs_disabled();
 	if (ld)
 		list->head = ld->next;
 	return ld;
@@ -344,6 +353,7 @@ rcu_txn_local_pop(struct rcu_txn_local_list *list)
 static void rcu_txn_local_splice(struct rcu_txn_local_list *to,
 				 struct rcu_txn_local_list *from)
 {
+	lockdep_assert_irqs_disabled();
 	if (!from->head)
 		return;
 	if (!to->head)
@@ -415,6 +425,7 @@ __rcu_txn_local_queue(struct rcu_txn_local_cpu *lc)
 {
 	unsigned int i;
 
+	lockdep_assert_irqs_disabled();
 	for (i = 0; i < RCU_TXN_LOCAL_BATCHES; i++) {
 		struct rcu_txn_local_batch *b = &lc->batch[i];
 
@@ -426,6 +437,40 @@ __rcu_txn_local_queue(struct rcu_txn_local_cpu *lc)
 	}
 	return NULL;
 }
+
+#if IS_ENABLED(CONFIG_KUNIT)
+/* A KUnit test may set a function to call in rcu_txn_local_call_rcu(). */
+static void (*rcu_txn_local_window_fn)(void *arg);
+static void *rcu_txn_local_window_arg;
+
+/* See rcu_txn_internal.h. */
+void __rcu_txn_local_set_window_hook(void (*fn)(void *arg), void *arg)
+{
+	if (fn) {
+		rcu_txn_local_window_arg = arg;
+		/* Pairs with the load-acquire of rcu_txn_local_window(). */
+		smp_store_release(&rcu_txn_local_window_fn, fn);
+		return;
+	}
+	WRITE_ONCE(rcu_txn_local_window_fn, NULL);
+	/* The old function runs with preemption disabled.  Wait for it. */
+	synchronize_rcu();
+}
+EXPORT_SYMBOL_IF_KUNIT(__rcu_txn_local_set_window_hook);
+
+static void rcu_txn_local_window(void)
+{
+	/* Pairs with the store-release of the function above. */
+	void (*fn)(void *arg) = smp_load_acquire(&rcu_txn_local_window_fn);
+
+	if (unlikely(fn))
+		fn(rcu_txn_local_window_arg);
+}
+#else
+static void rcu_txn_local_window(void)
+{
+}
+#endif
 
 /*
  * Call __rcu_txn_local_queue() unless every batch is queued.  In a burst of
@@ -468,9 +513,12 @@ rcu_txn_local_queue(struct rcu_txn_local_cpu *lc)
  */
 static void rcu_txn_local_call_rcu(struct rcu_txn_local_batch *b)
 {
-	/* Not lazy: a pool waits for these. */
-	if (b)
+	if (b) {
+		/* A KUnit test may act here, as an interrupt would. */
+		rcu_txn_local_window();
+		/* Not lazy: a pool waits for these. */
 		call_rcu_hurry(&b->rcu, rcu_txn_local_batch_done);
+	}
 }
 
 /*
@@ -505,6 +553,7 @@ rcu_txn_local_take(struct rcu_txn_local_cpu *lc,
 {
 	unsigned int i;
 
+	lockdep_assert_irqs_disabled();
 	*queued = NULL;
 	if (unlikely(!lc->ready))
 		rcu_txn_local_build(lc);
@@ -658,6 +707,36 @@ void __rcu_txn_local_retire(struct rcu_txn_desc *desc)
 	rcu_txn_local_call_rcu(queued);
 }
 EXPORT_SYMBOL_IF_KUNIT(__rcu_txn_local_retire);
+
+/* Return the length of @list.  Stop counting past a pool's size. */
+static unsigned int rcu_txn_local_len(struct rcu_txn_local_list *list)
+{
+	struct rcu_txn_local_desc *ld;
+	unsigned int n = 0;
+
+	for (ld = list->head; ld && n <= RCU_TXN_LOCAL_POOL; ld = ld->next)
+		n++;
+	return n;
+}
+
+/* See rcu_txn_internal.h. */
+unsigned int __rcu_txn_local_count(void)
+{
+	struct rcu_txn_local_cpu *lc;
+	unsigned long flags;
+	unsigned int n, i;
+
+	local_irq_save(flags);
+	lc = this_cpu_ptr(&rcu_txn_local_cpu);
+	if (unlikely(!lc->ready))
+		rcu_txn_local_build(lc);
+	n = rcu_txn_local_len(&lc->free) + rcu_txn_local_len(&lc->settled);
+	for (i = 0; i < RCU_TXN_LOCAL_BATCHES; i++)
+		n += rcu_txn_local_len(&lc->batch[i].descs);
+	local_irq_restore(flags);
+	return n;
+}
+EXPORT_SYMBOL_IF_KUNIT(__rcu_txn_local_count);
 
 /* The steals of every pool so far. */
 unsigned long __rcu_txn_local_steals(void)
