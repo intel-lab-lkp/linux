@@ -87,17 +87,10 @@ static void core_clks_disable(struct venus_core *core)
 		clk_disable_unprepare(core->clks[i]);
 }
 
-static int core_clks_set_rate(struct venus_core *core, unsigned long freq)
+static int vcodec_clks_set_rate(struct venus_core *core, unsigned long freq)
 {
 	const struct venus_resources *res = core->res;
 	int ret, i;
-
-	ret = dev_pm_opp_set_rate(core->dev, freq);
-	if (ret)
-		return ret;
-
-	if (!res->vcodec_clks_num)
-		goto set_rates;
 
 	for (i = 0; i < res->vcodec_clks_num; i++) {
 		ret = clk_set_rate(core->vcodec_clks[i], freq);
@@ -105,16 +98,30 @@ static int core_clks_set_rate(struct venus_core *core, unsigned long freq)
 			return ret;
 	}
 
-set_rates:
 	ret = clk_set_rate(core->vcodec0_clks[0], freq);
 	if (ret)
 		return ret;
 
-	ret = clk_set_rate(core->vcodec1_clks[0], freq);
+	return clk_set_rate(core->vcodec1_clks[0], freq);
+}
+
+static int core_clks_set_rate(struct venus_core *core, unsigned long freq)
+{
+	int ret;
+
+	if (freq < clk_get_rate(core->clks[0])) {
+		ret = vcodec_clks_set_rate(core, freq);
+		if (ret)
+			return ret;
+
+		return dev_pm_opp_set_rate(core->dev, freq);
+	}
+
+	ret = dev_pm_opp_set_rate(core->dev, freq);
 	if (ret)
 		return ret;
 
-	return 0;
+	return vcodec_clks_set_rate(core, freq);
 }
 
 static int vcodec_clks_get(struct venus_core *core, struct device *dev,
