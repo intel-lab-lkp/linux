@@ -288,6 +288,8 @@ enum ath12k_dev_flags {
 	ATH12K_FLAG_FTM_SEGMENTED,
 	ATH12K_FLAG_FIXED_MEM_REGION,
 	ATH12K_FLAG_MULTI_MSI_VECTORS,
+	/* the firmware of the reset in progress is back */
+	ATH12K_FLAG_RESET_FW_READY,
 };
 
 struct ath12k_tx_conf {
@@ -816,6 +818,13 @@ struct ath12k_hw {
 	struct mutex hw_mutex;
 	enum ath12k_hw_state state;
 
+	/*
+	 * Done once the mac80211 restart that ath12k_core_restart() requested
+	 * for this hw has reached ath12k_mac_op_start() or
+	 * ath12k_mac_op_stop(). Under hw_mutex.
+	 */
+	struct completion restart_started;
+
 	/* protects survey[] shared across radios of this hw. */
 	spinlock_t survey_lock;
 	struct survey_info survey[ATH12K_NUM_CHANS];
@@ -1309,7 +1318,7 @@ int ath12k_core_fetch_regdb(struct ath12k_base *ab, struct ath12k_board_data *bd
 int ath12k_core_check_dt(struct ath12k_base *ath12k);
 int ath12k_core_check_smbios(struct ath12k_base *ab);
 void ath12k_core_halt(struct ath12k *ar);
-void ath12k_core_reset_done(struct ath12k_base *ab);
+void ath12k_core_reset_end(struct ath12k_base *ab);
 int ath12k_core_resume_early(struct ath12k_base *ab);
 int ath12k_core_resume(struct ath12k_base *ab);
 int ath12k_core_suspend(struct ath12k_base *ab);

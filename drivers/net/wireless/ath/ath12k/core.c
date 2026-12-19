@@ -1742,28 +1742,82 @@ static void ath12k_core_post_reconfigure_recovery(struct ath12k_base *ab)
 	complete(&ab->driver_recovery);
 }
 
-/**
- * ath12k_core_reset_done() - end a reset started by ath12k_core_reset()
- * @ab: device
- *
- * Called once every radio of @ab that the reset restarted has reported
- * its mac80211 restart complete, or by the restart work when the device
- * is not registered.
+/*
+ * Ends a reset started by ath12k_core_reset(), under base_lock. A reset
+ * raises reset_count under base_lock too: one that finds the count down
+ * finds is_reset clear, and one that does not is woken by the end.
  */
-void ath12k_core_reset_done(struct ath12k_base *ab)
+static void ath12k_core_reset_done(struct ath12k_base *ab, bool ok)
 {
-	ab->is_reset = false;
-	atomic_set(&ab->fail_cont_count, 0);
+	lockdep_assert_held(&ab->base_lock);
 
-	/*
-	 * A reset that starts once reset_count is down sets is_reset; order
-	 * the stores above before it. Pairs with the atomic_inc_return() in
-	 * ath12k_core_reset().
-	 */
-	smp_mb__before_atomic();
+	ab->is_reset = false;
+	if (ok) {
+		atomic_set(&ab->fail_cont_count, 0);
+	} else {
+		ab->reset_fail_timeout = jiffies + ATH12K_RESET_FAIL_TIMEOUT_HZ;
+		atomic_inc(&ab->fail_cont_count);
+	}
 	atomic_dec(&ab->reset_count);
 	complete(&ab->reset_complete);
-	ath12k_dbg(ab, ATH12K_DBG_BOOT, "reset success\n");
+	ath12k_dbg(ab, ATH12K_DBG_BOOT, "reset %s\n",
+		   ok ? "success" : "failed");
+}
+
+/**
+ * ath12k_core_reset_end() - end a reset whose radios are back
+ * @ab: device
+ *
+ * Called once every radio of @ab that the reset restarted has reported its
+ * mac80211 restart complete. Ends the reset if its firmware is back and no
+ * reset that started since has ended it as failed: a reset ends under
+ * base_lock, by whoever clears ATH12K_FLAG_RESET_FW_READY or, for a reset
+ * that a new one replaces, by the new one.
+ */
+void ath12k_core_reset_end(struct ath12k_base *ab)
+{
+	spin_lock_bh(&ab->base_lock);
+	if (test_and_clear_bit(ATH12K_FLAG_RESET_FW_READY, &ab->dev_flags))
+		ath12k_core_reset_done(ab, true);
+	spin_unlock_bh(&ab->base_lock);
+}
+
+/*
+ * Ends the reset in progress, if any, as failed. Neither its radios nor its
+ * restart work end it afterwards.
+ */
+static void ath12k_core_reset_fail(struct ath12k_base *ab)
+{
+	lockdep_assert_held(&ab->base_lock);
+
+	if (!ab->is_reset)
+		return;
+
+	clear_bit(ATH12K_FLAG_RESET_FW_READY, &ab->dev_flags);
+	ath12k_core_reset_done(ab, false);
+}
+
+/*
+ * The group does not start without a device whose firmware cannot be set
+ * up again: the reset of each device of the group failed, also of one that
+ * waits for that device.
+ */
+static void ath12k_core_hw_group_reset_fail(struct ath12k_hw_group *ag)
+{
+	struct ath12k_base *ab;
+	int i;
+
+	lockdep_assert_held(&ag->mutex);
+
+	for (i = 0; i < ag->num_devices; i++) {
+		ab = ag->ab[i];
+		if (!ab)
+			continue;
+
+		spin_lock_bh(&ab->base_lock);
+		ath12k_core_reset_fail(ab);
+		spin_unlock_bh(&ab->base_lock);
+	}
 }
 
 static void ath12k_core_restart(struct work_struct *work)
@@ -1776,12 +1830,21 @@ static void ath12k_core_restart(struct work_struct *work)
 	ret = ath12k_core_reconfigure_on_crash(ab);
 	if (ret) {
 		ath12k_err(ab, "failed to reconfigure driver on crash recovery\n");
+		mutex_lock(&ag->mutex);
+		ath12k_core_hw_group_reset_fail(ag);
+		mutex_unlock(&ag->mutex);
 		return;
 	}
 
 	if (ab->is_reset) {
-		if (!test_bit(ATH12K_FLAG_REGISTERED, &ab->dev_flags))
-			ath12k_core_reset_done(ab);
+		spin_lock_bh(&ab->base_lock);
+		if (!test_bit(ATH12K_FLAG_REGISTERED, &ab->dev_flags)) {
+			ath12k_core_reset_done(ab, true);
+		} else {
+			/* the reset ends once mac80211 restarted the radios */
+			set_bit(ATH12K_FLAG_RESET_FW_READY, &ab->dev_flags);
+		}
+		spin_unlock_bh(&ab->base_lock);
 
 		mutex_lock(&ag->mutex);
 
@@ -1792,7 +1855,13 @@ static void ath12k_core_restart(struct work_struct *work)
 
 		for (i = 0; i < ag->num_hw; i++) {
 			ah = ath12k_ag_to_ah(ag, i);
+
+			/* see ath12k_core_wait_restart_started() */
+			mutex_lock(&ah->hw_mutex);
+			if (ah->state == ATH12K_HW_STATE_RESTARTING)
+				reinit_completion(&ah->restart_started);
 			ieee80211_restart_hw(ah->hw);
+			mutex_unlock(&ah->hw_mutex);
 		}
 
 		mutex_unlock(&ag->mutex);
@@ -1800,6 +1869,25 @@ static void ath12k_core_restart(struct work_struct *work)
 
 exit_restart:
 	complete(&ab->restart_completed);
+}
+
+/*
+ * A mac80211 restart that ath12k_core_restart() requested runs from a work
+ * of its own. Wait until each has reached the driver: from there mac80211
+ * holds the wiphy lock until the restart is over, and the reset, which takes
+ * it, halts the hw only after that. Each such hw is open, so mac80211 either
+ * starts it or stops it.
+ */
+static void ath12k_core_wait_restart_started(struct ath12k_hw_group *ag)
+{
+	struct ath12k_hw *ah;
+	int i;
+
+	for (i = 0; i < ag->num_hw; i++) {
+		ah = ath12k_ag_to_ah(ag, i);
+		if (ah)
+			wait_for_completion(&ah->restart_started);
+	}
 }
 
 static void ath12k_core_reset(struct work_struct *work)
@@ -1826,38 +1914,78 @@ static void ath12k_core_reset(struct work_struct *work)
 	    time_before(jiffies, ab->reset_fail_timeout))
 		return;
 
+	/* under base_lock, as a reset ends, see ath12k_core_reset_done() */
+	spin_lock_bh(&ab->base_lock);
+	reinit_completion(&ab->reset_complete);
 	reset_count = atomic_inc_return(&ab->reset_count);
+	spin_unlock_bh(&ab->base_lock);
 
-	if (reset_count > 1) {
+	if (reset_count > 1 &&
+	    test_and_clear_bit(ATH12K_FLAG_RESET_FW_READY, &ab->dev_flags)) {
+		/*
+		 * The firmware that the previous reset brought back crashed
+		 * while mac80211 restarted the radios. That reset is over and
+		 * failed; this one ends it below and replaces it once the
+		 * restart work that brought the firmware back has finished.
+		 * Clearing the flag keeps its radios from ending it first.
+		 */
+		ath12k_err(ab, "firmware crashed again during recovery\n");
+	} else if (reset_count > 1) {
 		/* Sometimes it happened another reset worker before the previous one
 		 * completed, then the second reset worker will destroy the previous one,
 		 * thus below is to avoid that.
 		 */
 		ath12k_warn(ab, "already resetting count %d\n", reset_count);
 
-		reinit_completion(&ab->reset_complete);
 		time_left = wait_for_completion_timeout(&ab->reset_complete,
 							ATH12K_RESET_TIMEOUT_HZ);
-		if (time_left) {
+		/*
+		 * The previous reset ended and brought the firmware back. It
+		 * covered this crash unless that firmware has crashed again
+		 * since.
+		 */
+		if (time_left && !atomic_read(&ab->fail_cont_count) &&
+		    !test_bit(ATH12K_FLAG_CRASH_FLUSH, &ab->dev_flags)) {
 			ath12k_dbg(ab, ATH12K_DBG_BOOT, "to skip reset\n");
 			atomic_dec(&ab->reset_count);
 			return;
 		}
-
-		ab->reset_fail_timeout = jiffies + ATH12K_RESET_FAIL_TIMEOUT_HZ;
-		/* Record the continuous recovery fail count when recovery failed*/
-		fail_cont_count = atomic_inc_return(&ab->fail_cont_count);
 	}
+
+	/*
+	 * A restart work already queued for the previous reset can still run:
+	 * the firmware crashed again while it ran, the reset did not end in
+	 * time, or it ended the reset itself. Let it finish before this reset
+	 * sets its state. The flag cleared below no longer belongs to a reset
+	 * in progress, so a late reconfig_complete() of the previous reset
+	 * cannot end this one.
+	 */
+	flush_work(&ab->restart_work);
+
+	/*
+	 * A previous reset that has not ended by now failed. It is ended here,
+	 * which counts the failure and drops its reset_count.
+	 */
+	spin_lock_bh(&ab->base_lock);
+	ath12k_core_reset_fail(ab);
+	spin_unlock_bh(&ab->base_lock);
+
+	ath12k_core_wait_restart_started(ag);
 
 	ath12k_dbg(ab, ATH12K_DBG_BOOT, "reset starting\n");
 
 	ab->is_reset = true;
-	atomic_set(&ab->recovery_count, 0);
 
 	ath12k_coredump_collect(ab);
 	ath12k_core_pre_reconfigure_recovery(ab);
 
 	ath12k_core_post_reconfigure_recovery(ab);
+	/*
+	 * Only now: post_reconfigure_recovery() took the wiphy lock of each
+	 * hw, so a hw still finishing the restart of a replaced reset has
+	 * counted already.
+	 */
+	atomic_set(&ab->recovery_count, 0);
 
 	ath12k_dbg(ab, ATH12K_DBG_BOOT, "waiting recovery start...\n");
 

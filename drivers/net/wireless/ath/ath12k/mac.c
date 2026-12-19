@@ -10104,6 +10104,9 @@ int ath12k_mac_op_start(struct ieee80211_hw *hw)
 
 	guard(mutex)(&ah->hw_mutex);
 
+	/* a reset waits for a requested restart to get here */
+	complete_all(&ah->restart_started);
+
 	switch (ah->state) {
 	case ATH12K_HW_STATE_OFF:
 		ah->state = ATH12K_HW_STATE_ON;
@@ -10266,6 +10269,9 @@ void ath12k_mac_op_stop(struct ieee80211_hw *hw, bool suspend)
 	ath12k_drain_tx(ah);
 
 	mutex_lock(&ah->hw_mutex);
+
+	/* a requested restart of a hw closed meanwhile ends here */
+	complete_all(&ah->restart_started);
 
 	ah->state = ATH12K_HW_STATE_OFF;
 
@@ -13791,6 +13797,18 @@ ath12k_mac_op_reconfig_complete(struct ieee80211_hw *hw,
 	ah->state = ATH12K_HW_STATE_ON;
 	ieee80211_wake_queues(hw);
 
+	/*
+	 * The firmware crashed again during this restart. The hardware is up
+	 * like a running one, and the reset queued for the crash restarts it.
+	 */
+	for_each_ar(ah, ar, i) {
+		if (test_bit(ATH12K_FLAG_CRASH_FLUSH, &ar->ab->dev_flags)) {
+			ath12k_err(ar->ab, "firmware crashed while pdev %d was restarting\n",
+				   ar->pdev->pdev_id);
+			return;
+		}
+	}
+
 	for_each_ar(ah, ar, i) {
 		ab = ar->ab;
 
@@ -13816,7 +13834,7 @@ ath12k_mac_op_reconfig_complete(struct ieee80211_hw *hw,
 			 * the recovery has to be done for each radio
 			 */
 			if (recovery_count == ab->num_radios)
-				ath12k_core_reset_done(ab);
+				ath12k_core_reset_end(ab);
 		}
 
 		list_for_each_entry(arvif, &ar->arvifs, list) {
@@ -15699,6 +15717,8 @@ static struct ath12k_hw *ath12k_mac_hw_allocate(struct ath12k_hw_group *ag,
 	ah->num_radio = num_pdev_map;
 
 	mutex_init(&ah->hw_mutex);
+	init_completion(&ah->restart_started);
+	complete_all(&ah->restart_started);
 	init_completion(&ah->peer_ml_id_done);
 
 	spin_lock_init(&ah->survey_lock);
