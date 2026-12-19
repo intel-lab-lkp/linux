@@ -38,9 +38,12 @@ static int
 mtrr_file_add(unsigned long base, unsigned long size,
 	      unsigned int type, bool increment, struct file *file, int page)
 {
-	unsigned int *fcount = FILE_FCOUNT(file);
+	struct seq_file *seq = file->private_data;
+	unsigned int *fcount;
 	int reg, max;
 
+	guard(mutex)(&seq->lock);
+	fcount = FILE_FCOUNT(file);
 	max = num_var_ranges;
 	if (fcount == NULL) {
 		fcount = kcalloc(max, sizeof(*fcount), GFP_KERNEL);
@@ -64,9 +67,12 @@ static int
 mtrr_file_del(unsigned long base, unsigned long size,
 	      struct file *file, int page)
 {
-	unsigned int *fcount = FILE_FCOUNT(file);
+	struct seq_file *seq = file->private_data;
+	unsigned int *fcount;
 	int reg;
 
+	guard(mutex)(&seq->lock);
+	fcount = FILE_FCOUNT(file);
 	if (!page) {
 		if ((base & (PAGE_SIZE - 1)) || (size & (PAGE_SIZE - 1)))
 			return -EINVAL;
