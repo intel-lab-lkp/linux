@@ -1087,12 +1087,14 @@ static size_t smb2_query_info_rsp_bound(const struct smb_version_values *vals,
 		/* POSIX info checks the output limit before copying the name. */
 		return hdr_len + min_t(size_t, SMB311_POSIX_QINFO_FIXED_SIZE + path_len,
 				       le32_to_cpu(req->OutputBufferLength));
+	case FILE_NORMALIZED_NAME_INFORMATION:
+		if (!compound)
+			return min_payload;
+		fallthrough;
 	case FILE_FULL_EA_INFORMATION:
 	case FILE_STREAM_INFORMATION:
 		return hdr_len + min(le32_to_cpu(req->OutputBufferLength),
 				     vals->max_trans_size);
-	case FILE_NORMALIZED_NAME_INFORMATION:
-		return 0;
 	default:
 		return compound ? 0 : min_payload;
 	}
@@ -7719,6 +7721,41 @@ static void get_file_alignment_info(struct smb2_query_info_rsp *rsp,
 		cpu_to_le32(sizeof(struct smb2_file_alignment_info));
 }
 
+/* Convert directly into the reply when the UTF-16 terminator also fits. */
+static int smb2_encode_query_name(struct ksmbd_work *work, const char *name,
+				  void *dst, size_t avail, struct kvec *name_iov)
+{
+	__le16 *tmp __free(kfree) = NULL;
+	size_t len = strlen(name);
+	int ret;
+
+	if ((len + 1) * sizeof(*tmp) > avail) {
+		if (!name_iov)
+			return -EINVAL;
+		tmp = kmalloc_objs(*tmp, len + 1, KSMBD_DEFAULT_GFP);
+		if (!tmp)
+			return -ENOMEM;
+	}
+
+	ret = smbConvertToUTF16(tmp ?: dst, name, len, work->conn->local_nls, 0);
+	if (ret < 0)
+		return ret;
+
+	ret *= sizeof(*tmp);
+	if (!tmp)
+		return ret;
+
+	/* A multibyte name or one that fits without the NUL can stay inline. */
+	if (ret > avail) {
+		name_iov->iov_base = no_free_ptr(tmp);
+		name_iov->iov_len = ret;
+	} else {
+		memcpy(dst, tmp, ret);
+	}
+
+	return ret;
+}
+
 static int get_file_all_info(struct ksmbd_work *work,
 			     struct smb2_query_info_rsp *rsp,
 			     struct ksmbd_file *fp,
@@ -7862,11 +7899,14 @@ out:
 
 static int get_file_normalized_name_info(struct ksmbd_work *work,
 					 struct smb2_query_info_rsp *rsp,
-					 struct ksmbd_file *fp)
+					 struct ksmbd_file *fp,
+					 struct kvec *name_iov)
 {
-	struct smb2_file_name_info *file_info;
-	char *filename, *normalized, *stream_name;
-	int buf_free_len, conv_len, filename_len;
+	char *normalized __free(kfree) = NULL;
+	struct smb2_file_name_info *file_info = (void *)rsp->Buffer;
+	char *filename, *stream_name;
+	const char *name;
+	int buf_free_len, conv_len;
 
 	if (work->conn->dialect < SMB311_PROT_ID) {
 		rsp->hdr.Status = STATUS_NOT_SUPPORTED;
@@ -7877,33 +7917,27 @@ static int get_file_normalized_name_info(struct ksmbd_work *work,
 					  &fp->filp->f_path);
 	if (IS_ERR(filename))
 		return PTR_ERR(filename);
-	if (filename[0] == '\\')
-		memmove(filename, filename + 1, strlen(filename));
-
+	name = filename + (filename[0] == '\\');
 	stream_name = smb2_get_normalized_stream_name(fp);
-	normalized = kasprintf(KSMBD_DEFAULT_GFP, "%s%s%s", filename,
-			      stream_name ? ":" : "",
-			      stream_name ? stream_name : "");
-	kfree(stream_name);
-	kfree(filename);
-	if (!normalized)
-		return -ENOMEM;
-
-	filename_len = strlen(normalized);
-	buf_free_len = smb2_resp_buf_len(work, sizeof(*rsp) +
-					 sizeof(*file_info));
-	if (buf_free_len < 0 ||
-	    (size_t)buf_free_len < (filename_len + 1) * sizeof(__le16)) {
-		kfree(normalized);
-		return -EINVAL;
+	if (stream_name) {
+		normalized = kasprintf(KSMBD_DEFAULT_GFP, "%s:%s", name, stream_name);
+		kfree(stream_name);
+		kfree(filename);
+		if (!normalized)
+			return -ENOMEM;
+		name = normalized;
+	} else {
+		normalized = filename;
 	}
 
-	file_info = (struct smb2_file_name_info *)rsp->Buffer;
-	conv_len = smbConvertToUTF16((__le16 *)file_info->FileName,
-				     normalized, filename_len,
-				     work->conn->local_nls, 0);
-	kfree(normalized);
-	conv_len *= 2;
+	buf_free_len = smb2_resp_buf_len(work, sizeof(*rsp) + sizeof(*file_info));
+	if (buf_free_len < 0)
+		return -EINVAL;
+
+	conv_len = smb2_encode_query_name(work, name, file_info->FileName,
+					  buf_free_len, name_iov);
+	if (conv_len < 0)
+		return conv_len;
 	file_info->FileNameLength = cpu_to_le32(conv_len);
 	rsp->OutputBufferLength = cpu_to_le32(sizeof(*file_info) + conv_len);
 	return 0;
@@ -8409,7 +8443,7 @@ static int smb2_get_info_file(struct ksmbd_work *work,
 		get_file_alternate_info(work, rsp, fp, work->response_buf);
 		break;
 	case FILE_NORMALIZED_NAME_INFORMATION:
-		rc = get_file_normalized_name_info(work, rsp, fp);
+		rc = get_file_normalized_name_info(work, rsp, fp, &name_iov);
 		break;
 
 	case FILE_STREAM_INFORMATION:
@@ -8462,8 +8496,10 @@ static int smb2_get_info_file(struct ksmbd_work *work,
 		rc = -EOPNOTSUPP;
 	}
 	if (!rc) {
+		unsigned int output_len = le32_to_cpu(rsp->OutputBufferLength);
+
 		req_output_len = le32_to_cpu(req->OutputBufferLength);
-		fixed_len = le32_to_cpu(rsp->OutputBufferLength);
+		fixed_len = output_len;
 		switch (fileinfoclass) {
 		case FILE_ALL_INFORMATION:
 			fixed_len = FILE_ALL_INFORMATION_SIZE;
@@ -8480,6 +8516,9 @@ static int smb2_get_info_file(struct ksmbd_work *work,
 			break;
 		}
 		rc = buffer_check_err(req_output_len, fixed_len, rsp);
+		/* A truncated reply still reports the full FileNameLength. */
+		if (!rc && name_iov.iov_base && output_len > req_output_len)
+			name_iov.iov_len -= output_len - req_output_len;
 	}
 	ksmbd_fd_put(work, fp);
 
@@ -8489,12 +8528,25 @@ iov_pin_out:
 
 		/* OutputBufferLength includes the pathname carried in name_iov. */
 		inline_len -= name_iov.iov_len;
+		if (name_iov.iov_len &&
+		    (work->next_smb2_rcv_hdr_off || req->hdr.NextCommand)) {
+			/* Keep the truncated name inline for compound padding. */
+			int avail = smb2_resp_buf_len(work, sizeof(*rsp) + inline_len);
+
+			if (avail < 0 || name_iov.iov_len > avail) {
+				kfree(name_iov.iov_base);
+				return -EINVAL;
+			}
+			memcpy(rsp->Buffer + inline_len, name_iov.iov_base, name_iov.iov_len);
+			inline_len += name_iov.iov_len;
+			name_iov.iov_len = 0;
+		}
 		rc = ksmbd_iov_pin_rsp_read(work, rsp,
 					    offsetof(struct smb2_query_info_rsp, Buffer) +
 					    inline_len, name_iov.iov_base,
 					    name_iov.iov_len, NULL);
 	}
-	if (rc)
+	if (name_iov.iov_base && (rc || !name_iov.iov_len))
 		kfree(name_iov.iov_base);
 	return rc;
 }
