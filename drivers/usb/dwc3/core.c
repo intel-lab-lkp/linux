@@ -2326,6 +2326,7 @@ int dwc3_core_probe(const struct dwc3_probe_data *data)
 {
 	struct dwc3		*dwc = data->dwc;
 	struct device		*dev = dwc->dev;
+	bool			rpm_enabled = pm_runtime_enabled(dev);
 	struct resource		dwc_res;
 	unsigned int		hw_mode;
 	void __iomem		*regs;
@@ -2431,11 +2432,14 @@ int dwc3_core_probe(const struct dwc3_probe_data *data)
 	mutex_init(&dwc->mutex);
 	mutex_init(&dwc->connect_mutex);
 
-	pm_runtime_get_noresume(dev);
-	pm_runtime_set_active(dev);
+	if (!rpm_enabled) {
+		pm_runtime_get_noresume(dev);
+		pm_runtime_set_active(dev);
+	}
 	pm_runtime_use_autosuspend(dev);
 	pm_runtime_set_autosuspend_delay(dev, DWC3_DEFAULT_AUTOSUSPEND_DELAY);
-	pm_runtime_enable(dev);
+	if (!rpm_enabled)
+		pm_runtime_enable(dev);
 
 	pm_runtime_forbid(dev);
 
@@ -2487,10 +2491,13 @@ err_free_event_buffers:
 	dwc3_free_event_buffers(dwc);
 err_allow_rpm:
 	pm_runtime_allow(dev);
-	pm_runtime_disable(dev);
+	if (!rpm_enabled)
+		pm_runtime_disable(dev);
 	pm_runtime_dont_use_autosuspend(dev);
-	pm_runtime_set_suspended(dev);
-	pm_runtime_put_noidle(dev);
+	if (!rpm_enabled) {
+		pm_runtime_set_suspended(dev);
+		pm_runtime_put_noidle(dev);
+	}
 err_disable_clks:
 	dwc3_clk_disable(dwc);
 err_assert_reset:
