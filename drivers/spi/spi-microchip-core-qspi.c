@@ -164,7 +164,7 @@ static int mchp_coreqspi_set_mode(struct mchp_coreqspi *qspi, const struct spi_m
 	return 0;
 }
 
-static void mchp_coreqspi_set_cs(struct spi_device *spi, bool enable)
+static void mchp_coreqspi_set_cs(struct spi_device *spi, bool level)
 {
 	struct mchp_coreqspi *qspi = spi_controller_get_devdata(spi->controller);
 	u32 val;
@@ -172,7 +172,7 @@ static void mchp_coreqspi_set_cs(struct spi_device *spi, bool enable)
 	val = readl(qspi->regs + REG_DIRECT_ACCESS);
 
 	val &= ~DIRECT_ACCESS_OP_SSEL;
-	val |= !enable << DIRECT_ACCESS_OP_SSEL_SHIFT;
+	val |= level << DIRECT_ACCESS_OP_SSEL_SHIFT;
 
 	writel(val, qspi->regs + REG_DIRECT_ACCESS);
 }
@@ -508,7 +508,7 @@ static int mchp_coreqspi_exec_op(struct spi_mem *mem, const struct spi_mem_op *o
 
 	reinit_completion(&qspi->data_completion);
 	mchp_coreqspi_config_op(qspi, op);
-	mchp_coreqspi_set_cs(mem->spi, true);
+	mchp_coreqspi_set_cs(mem->spi, false);
 	if (op->cmd.opcode) {
 		qspi->txbuf = &opcode;
 		qspi->rxbuf = NULL;
@@ -549,7 +549,7 @@ static int mchp_coreqspi_exec_op(struct spi_mem *mem, const struct spi_mem_op *o
 		err = -ETIMEDOUT;
 
 error:
-	mchp_coreqspi_set_cs(mem->spi, false);
+	mchp_coreqspi_set_cs(mem->spi, true);
 	mutex_unlock(&qspi->op_lock);
 	mchp_coreqspi_disable_ints(qspi);
 
