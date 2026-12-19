@@ -1043,7 +1043,7 @@ static size_t smb2_ioctl_rsp_bound(const struct smb_version_values *vals,
 	}
 }
 
-/* Return the reply bound without the RFC1002 prefix, or 0 if unknown. */
+/* Return the reply bound without the RFC1002 prefix. */
 static size_t smb2_query_info_rsp_bound(const struct smb_version_values *vals,
 					const struct smb2_query_info_req *req,
 					bool compound)
@@ -1065,38 +1065,11 @@ static size_t smb2_query_info_rsp_bound(const struct smb_version_values *vals,
 		return hdr_len + min_t(size_t, sd_len, le32_to_cpu(req->OutputBufferLength));
 	}
 
-	if (req->InfoType == SMB2_O_INFO_FILESYSTEM) {
-		switch (req->FileInfoClass) {
-		case FS_ATTRIBUTE_INFORMATION:
-		case FS_VOLUME_INFORMATION:
-		case FS_DEVICE_INFORMATION:
-		case FS_SIZE_INFORMATION:
-		case FS_FULL_SIZE_INFORMATION:
-		case FS_OBJECT_ID_INFORMATION:
-		case FS_SECTOR_SIZE_INFORMATION:
-		case FS_CONTROL_INFORMATION:
-		case FS_POSIX_INFORMATION:
-			return min_payload;
-		}
-	}
-
+	/* Filesystem information and unsupported types fit a small reply. */
 	if (req->InfoType != SMB2_O_INFO_FILE)
-		return compound ? 0 : min_payload;
+		return min_payload;
 
 	switch (req->FileInfoClass) {
-	case FILE_ACCESS_INFORMATION:
-	case FILE_BASIC_INFORMATION:
-	case FILE_STANDARD_INFORMATION:
-	case FILE_ALIGNMENT_INFORMATION:
-	case FILE_ALTERNATE_NAME_INFORMATION:
-	case FILE_INTERNAL_INFORMATION:
-	case FILE_NETWORK_OPEN_INFORMATION:
-	case FILE_EA_INFORMATION:
-	case FILE_POSITION_INFORMATION:
-	case FILE_MODE_INFORMATION:
-	case FILE_COMPRESSION_INFORMATION:
-	case FILE_ATTRIBUTE_TAG_INFORMATION:
-		return min_payload;
 	case FILE_ALL_INFORMATION:
 		/* The entire pathname is converted before checking the limit. */
 		return hdr_len + offsetof(struct smb2_file_all_info, FileName) + path_len;
@@ -1116,7 +1089,8 @@ static size_t smb2_query_info_rsp_bound(const struct smb_version_values *vals,
 		return hdr_len + min(le32_to_cpu(req->OutputBufferLength),
 				     vals->max_trans_size);
 	default:
-		return compound ? 0 : min_payload;
+		/* All other classes return fixed or short data, or an error. */
+		return min_payload;
 	}
 }
 
@@ -1206,7 +1180,7 @@ static size_t smb2_rsp_bound(const struct smb_version_values *vals,
 		if (len < *req_size)
 			return compound ? 0 : min_payload;
 		bound = smb2_query_info_rsp_bound(vals, req, compound);
-		return bound ? max(min_payload, bound) : 0;
+		return max(min_payload, bound);
 	}
 	default:
 		return 0;
