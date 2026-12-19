@@ -132,10 +132,26 @@
 #include <linux/compiler.h>
 #include <linux/errno.h>
 #include <linux/gfp_types.h>
+#include <linux/preempt.h>
 #include <linux/rcupdate.h>
 #include <linux/stddef.h>
 #include <linux/string.h>
 #include <linux/types.h>
+
+#ifdef CONFIG_DEBUG_RCU_TXN
+#include <asm/current.h>
+#endif
+
+/*
+ * RCU_TXN_WARN_ON() is a WARN_ON() that is built with CONFIG_DEBUG_RCU_TXN
+ * only, like the other contract checks below.  It reports every occurrence.  A
+ * once-only warning would hide the violations of every user but the first.
+ */
+#ifdef CONFIG_DEBUG_RCU_TXN
+# define RCU_TXN_WARN_ON(cond)	WARN_ON(cond)
+#else
+# define RCU_TXN_WARN_ON(cond)	BUILD_BUG_ON_INVALID(cond)
+#endif
 
 /*
  * First capacity of an unreserved handle.  With its header, such a descriptor
@@ -261,6 +277,11 @@ struct rcu_txn {
 	gfp_t gfp;			/* for the descriptor */
 	enum rcu_txn_state state;
 	bool disjoint;			/* declared slot-disjoint */
+#ifdef CONFIG_DEBUG_RCU_TXN
+	/* Task and context level that initialized and must drive the handle. */
+	struct task_struct *owner;
+	unsigned char owner_ctx;	/* an enum rcu_txn_ctx */
+#endif
 };
 
 /*
@@ -284,6 +305,19 @@ struct rcu_txn {
 static inline bool rcu_txn_is_proxy(const void *v, unsigned long tag)
 {
 	return ((unsigned long)v & tag) == tag;
+}
+
+/*
+ * Return true if @v, loaded from a slot transacted under @tag, holds an
+ * installed proxy.  Unlike rcu_txn_is_proxy(), return false under a zero
+ * tag.  Every value carries all the bits of a zero tag, so no value can
+ * be told apart as a proxy.  A zero tag is legal on a slot that no proxy
+ * is installed to, such as the slot of a single-record commit.  The
+ * checks must not warn there.
+ */
+static inline bool __rcu_txn_holds_proxy(const void *v, unsigned long tag)
+{
+	return tag && rcu_txn_is_proxy(v, tag);
 }
 
 /*
@@ -452,6 +486,128 @@ static inline void __rcu_txn_record_settle(struct rcu_txn_record *r)
 }
 
 /*
+ * CONFIG_DEBUG_RCU_TXN: checks of the single-writer contract.
+ *
+ * Writers must exclude each other.  The commit has no compare-and-swap at
+ * install, no conflict detection and no abort.  So two writers on one slot
+ * corrupt it, and a default build does not detect it.  There is also no
+ * per-structure object in which to record an owner.  So the checks use the
+ * two objects that exist:
+ *
+ *   - the handle.  Its owner is the task and the context level that
+ *     initialized it.  The levels are task, softirq, hardirq and NMI.
+ *     Every later call must run in that task, at that level: reserve,
+ *     record, record_chain, load, commit and cancel.  So an interrupt
+ *     handler must not drive the handle of the task that it interrupted.
+ *
+ *   - the slot.  Another writer shows in what the slot holds.  The comment
+ *     of each __rcu_txn_excl_slot_*() helper says what the slot must hold
+ *     at its step.  The helpers of install and settle are in
+ *     lib/rcu_txn_internal.h.
+ *
+ *     The slot checks are best effort.  A check only sees what the slot
+ *     holds when it loads the slot.  A store by another writer after that
+ *     load, and before the commit's own store, is not reported.  The option
+ *     does not turn the commit's stores into compare-and-swaps.  A debug
+ *     build would then order them more strongly than a default build, and
+ *     could hide an ordering bug.
+ *
+ * A violation warns.  The owner check and most slot checks name the handle
+ * or the slot in their report.  The other checks are plain WARN_ON()s, which
+ * give the file and line only.  Without the option there is no check, and
+ * the handle has no owner fields.
+ */
+
+#ifdef CONFIG_DEBUG_RCU_TXN
+
+/* The context levels of a CPU.  Each one can interrupt those before it. */
+enum rcu_txn_ctx {
+	RCU_TXN_CTX_TASK,
+	RCU_TXN_CTX_SOFTIRQ,
+	RCU_TXN_CTX_HARDIRQ,
+	RCU_TXN_CTX_NMI,
+	RCU_TXN_NR_CTX
+};
+
+/* Return the context level of the caller. */
+static inline enum rcu_txn_ctx __rcu_txn_ctx(void)
+{
+	if (in_nmi())
+		return RCU_TXN_CTX_NMI;
+	if (in_hardirq())
+		return RCU_TXN_CTX_HARDIRQ;
+	if (in_serving_softirq())
+		return RCU_TXN_CTX_SOFTIRQ;
+	return RCU_TXN_CTX_TASK;
+}
+
+static inline void __rcu_txn_excl_claim(struct rcu_txn *t)
+{
+	t->owner = current;
+	t->owner_ctx = __rcu_txn_ctx();
+}
+
+static inline void __rcu_txn_excl_owner(const struct rcu_txn *t,
+					const char *what)
+{
+	WARN(t->owner != current || t->owner_ctx != __rcu_txn_ctx(),
+	     "rcu_txn %p: %s in a task or at a context level other than the one that initialized the handle -- one transaction is driven end to end by one task, at one context level\n",
+	     t, what);
+}
+
+/*
+ * @slot must hold no proxy when it is recorded or installed to.  A proxy there
+ * is another writer's, in the middle of its commit.  At install, it can also
+ * be this transaction's own: it then recorded the slot twice.
+ */
+static inline void __rcu_txn_excl_slot_free(void __rcu **slot,
+					    unsigned long tag, const char *what)
+{
+	void *v = rcu_access_pointer(*slot);
+
+	WARN(__rcu_txn_holds_proxy(v, tag),
+	     "rcu_txn: slot %p already holds an installed proxy (%p) at %s: another writer is mid-transaction on it, or this transaction recorded the slot twice\n",
+	     slot, v, what);
+}
+
+/*
+ * @r's slot must still hold the recorded old value.  A single-record commit
+ * installs no proxy, so this is its only slot check at commit.
+ */
+static inline void __rcu_txn_excl_slot_unchanged(struct rcu_txn_record *r,
+						 const char *what)
+{
+	void *v = rcu_access_pointer(*r->slot);
+
+	WARN(v != r->ptr[0],
+	     "rcu_txn: slot %p holds %p at %s, but %p was recorded as its old value: a concurrent writer changed it, or this transaction recorded the slot twice\n",
+	     r->slot, v, what, r->ptr[0]);
+}
+
+#else	/* !CONFIG_DEBUG_RCU_TXN */
+
+static inline void __rcu_txn_excl_claim(struct rcu_txn *t)
+{
+}
+
+static inline void __rcu_txn_excl_owner(const struct rcu_txn *t,
+					const char *what)
+{
+}
+
+static inline void __rcu_txn_excl_slot_free(void __rcu **slot,
+					    unsigned long tag, const char *what)
+{
+}
+
+static inline void __rcu_txn_excl_slot_unchanged(struct rcu_txn_record *r,
+						 const char *what)
+{
+}
+
+#endif	/* CONFIG_DEBUG_RCU_TXN */
+
+/*
  * Writer side
  * ===========
  *
@@ -471,6 +627,7 @@ static inline void rcu_txn_init(struct rcu_txn *t, gfp_t gfp)
 	memset(t, 0, sizeof(*t));
 	t->state = RCU_TXN_PREPARE;
 	t->gfp = gfp;
+	__rcu_txn_excl_claim(t);
 }
 
 /*
@@ -510,6 +667,7 @@ static inline bool rcu_txn_reserve(struct rcu_txn *t, unsigned int cap)
 		WARN_ON_ONCE(t->state != RCU_TXN_OOM);
 		return false;
 	}
+	__rcu_txn_excl_owner(t, "reserve()");
 	if (t->records && cap <= t->cap)
 		return true;		/* already large enough */
 	return __rcu_txn_resize(t, cap);
@@ -597,7 +755,7 @@ bool __rcu_txn_grow(struct rcu_txn *t);
  * back from its final target to an intermediate one.  After the flip, the
  * first settle stores the first record's new target over the second proxy.
  * If the second record was computed from the committed value, the first edit
- * is also lost.
+ * is also lost.  CONFIG_DEBUG_RCU_TXN warns about it at commit.
  *
  * Call this before commit().  On a handle in the OOM state it does nothing.
  *
@@ -616,6 +774,11 @@ static inline bool rcu_txn_record(struct rcu_txn *t, void __rcu **slot,
 		WARN_ON_ONCE(t->state != RCU_TXN_OOM);
 		return false;
 	}
+	/* Neither value may look like a proxy under @tag. */
+	RCU_TXN_WARN_ON(__rcu_txn_holds_proxy(old_ptr, tag));
+	RCU_TXN_WARN_ON(__rcu_txn_holds_proxy(new_ptr, tag));
+	__rcu_txn_excl_owner(t, "record()");
+	__rcu_txn_excl_slot_free(slot, tag, "record()");
 	if (unlikely(t->nr == t->cap) && !__rcu_txn_grow(t))
 		return false;			/* OOM, now sticky */
 	r = &t->records[t->nr++];
@@ -670,7 +833,8 @@ static inline bool rcu_txn_record(struct rcu_txn *t, void __rcu **slot,
  * adjacent nodes of a list does.
  *
  * Recording a slot twice on such a handle breaks the rule of rcu_txn_record(),
- * with the consequence stated there.
+ * with the consequence stated there.  CONFIG_DEBUG_RCU_TXN warns about it at
+ * the offending rcu_txn_load() or rcu_txn_record_chain().
  *
  * Call after init and before the first record().  On a handle whose reserve()
  * failed it does nothing: the failure is sticky, and commit() reports it.
@@ -685,16 +849,40 @@ static inline void rcu_txn_declare_disjoint(struct rcu_txn *t)
 	t->disjoint = true;
 }
 
+/*
+ * On a handle declared disjoint, warn when a load or a record targets a slot
+ * that the transaction has already recorded.  The load would return the
+ * committed value where its caller expects the pending one, and the record
+ * would install a second proxy on the slot.
+ */
+#ifdef CONFIG_DEBUG_RCU_TXN
+static inline void __rcu_txn_disjoint_check(const struct rcu_txn *t,
+					    void __rcu **slot, const char *what)
+{
+	WARN(t->disjoint && __rcu_txn_scan(t, slot),
+	     "rcu_txn %p: slot %p is already recorded at %s, on a handle declared disjoint\n",
+	     t, slot, what);
+}
+#else
+static inline void __rcu_txn_disjoint_check(const struct rcu_txn *t,
+					    void __rcu **slot, const char *what)
+{
+}
+#endif
+
 /**
  * rcu_txn_load() - load a slot as the transaction will leave it
  * @t: the handle
  * @slot: the slot
- * @tag: the slot's proxy tag.  Not used: the caller excludes other writers, so
- *       the slot holds no proxy to recognize.
+ * @tag: the slot's proxy tag, used by the debug checks only
  *
  * Return the pending new value of the transaction's record for @slot, if it
  * has one.  Otherwise return the slot's current value.  A handle declared
  * disjoint always returns the current value.
+ *
+ * CONFIG_DEBUG_RCU_TXN checks that an unrecorded slot holds no proxy under
+ * @tag.  A proxy there is another writer's.  This writer's earlier
+ * transactions settled before their commit() returned.
  *
  * Context: The caller excludes other writers of @slot.
  * Return: the pending or the current value of @slot, as described above.
@@ -705,6 +893,7 @@ static inline void *rcu_txn_load(struct rcu_txn *t, void __rcu **slot,
 	struct rcu_txn_record *r;
 	void *v;
 
+	__rcu_txn_excl_owner(t, "load()");
 	/* A consumed handle has no record left: it reads committed values. */
 	WARN_ON_ONCE(t->state == RCU_TXN_DONE);
 	if (!t->disjoint) {
@@ -712,7 +901,9 @@ static inline void *rcu_txn_load(struct rcu_txn *t, void __rcu **slot,
 		if (r)
 			return r->ptr[1];	/* our own pending write */
 	}
+	__rcu_txn_disjoint_check(t, slot, "load()");
 	v = rcu_dereference_protected(*slot, 1);
+	RCU_TXN_WARN_ON(__rcu_txn_holds_proxy(v, tag));
 	return v;
 }
 
@@ -729,6 +920,11 @@ static inline bool __rcu_txn_chain(struct rcu_txn *t, void __rcu **slot,
 	r = __rcu_txn_scan(t, slot);
 	if (!r)
 		return rcu_txn_record(t, slot, old_ptr, new_ptr, tag);
+	RCU_TXN_WARN_ON(r->tag != tag);
+	/* The caller must have read its own write. */
+	RCU_TXN_WARN_ON(r->ptr[1] != old_ptr);
+	/* A tagged value would pass for a proxy once committed. */
+	RCU_TXN_WARN_ON(__rcu_txn_holds_proxy(new_ptr, tag));
 	r->ptr[1] = new_ptr;		/* committed old preserved */
 	return true;
 }
@@ -749,7 +945,7 @@ static inline bool __rcu_txn_chain(struct rcu_txn *t, void __rcu **slot,
  *
  * When it updates a record, @old_ptr should be that record's pending value.
  * A different @old_ptr means that the caller computed @new_ptr from a stale
- * read.
+ * read.  CONFIG_DEBUG_RCU_TXN warns about it.
  *
  * Context: As rcu_txn_record().
  * Return: As rcu_txn_record().
@@ -763,7 +959,9 @@ static inline bool rcu_txn_record_chain(struct rcu_txn *t, void __rcu **slot,
 		WARN_ON_ONCE(t->state != RCU_TXN_OOM);
 		return false;
 	}
+	__rcu_txn_excl_owner(t, "record_chain()");
 	if (t->disjoint) {		/* no slot repeats: skip the lookup */
+		__rcu_txn_disjoint_check(t, slot, "record_chain()");
 		return rcu_txn_record(t, slot, old_ptr, new_ptr, tag);
 	}
 	return __rcu_txn_chain(t, slot, old_ptr, new_ptr, tag);
@@ -801,6 +999,7 @@ static inline bool __rcu_txn_oom(const struct rcu_txn *t)
  */
 static inline void rcu_txn_cancel(struct rcu_txn *t)
 {
+	__rcu_txn_excl_owner(t, "cancel()");
 	/* A consumed handle must be initialized again before reuse. */
 	if (WARN_ON_ONCE(t->state == RCU_TXN_DONE))
 		return;
@@ -838,6 +1037,7 @@ static inline int rcu_txn_commit(struct rcu_txn *t)
 {
 	const unsigned int nr = t->nr;
 
+	__rcu_txn_excl_owner(t, "commit()");
 	/* A consumed handle must be initialized again before reuse. */
 	if (WARN_ON_ONCE(t->state == RCU_TXN_DONE))
 		return -EINVAL;
@@ -850,6 +1050,7 @@ static inline int rcu_txn_commit(struct rcu_txn *t)
 			struct rcu_txn_record *r = &t->records[0];
 
 			/* One record: its settle store is the whole commit. */
+			__rcu_txn_excl_slot_unchanged(r, "commit");
 			__rcu_txn_record_settle(r);
 		}
 		__rcu_txn_release_desc(t);

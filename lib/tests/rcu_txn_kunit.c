@@ -11,6 +11,7 @@
 #include <linux/cache.h>
 #include <linux/rcu_txn.h>
 #include <linux/rcupdate.h>
+#include <linux/sched/task.h>
 #include <linux/string.h>
 
 #include "../rcu_txn_internal.h"	/* the steps of a commit */
@@ -549,6 +550,460 @@ static void rcu_txn_test_consumed_handle(struct kunit *test)
 	KUNIT_EXPECT_PTR_EQ(test, rcu_access_pointer(slot), T(1));
 }
 
+/*
+ * CONFIG_DEBUG_RCU_TXN
+ *
+ * The cases below check that the debug checks report each way to break the
+ * contract.  They also check that a correct transaction does not warn.
+ *
+ * Each violation is staged in one task.  For a writer/writer race, the test
+ * stores by hand what a real race would leave in the slot: the other
+ * writer's proxy or its committed value.  For the owner checks, it sets the
+ * owner fields of the handle by hand.
+ *
+ * Three cases trip their checks through rcu_txn_commit():
+ *
+ * - debug_single_record_changed: the check of a single-record commit;
+ * - debug_commit_install_changed: the install check;
+ * - debug_commit_duplicate_slot: the duplicate-slot, install and settle
+ *   checks.
+ *
+ * The other cases on install, settle and a duplicate slot call the check
+ * helper of that step directly.  The two tag cases call
+ * __rcu_txn_record_install() directly.
+ */
+
+static void need_debug(struct kunit *test)
+{
+	if (!IS_ENABLED(CONFIG_DEBUG_RCU_TXN))
+		kunit_skip(test, "CONFIG_DEBUG_RCU_TXN is off");
+}
+
+#ifdef CONFIG_DEBUG_RCU_TXN
+static void set_owner(struct rcu_txn *t, struct task_struct *task)
+{
+	t->owner = task;
+}
+
+/* Set the context level of @t's owner: hardirq, or task. */
+static void set_owner_ctx(struct rcu_txn *t, bool hardirq)
+{
+	t->owner_ctx = hardirq ? RCU_TXN_CTX_HARDIRQ : RCU_TXN_CTX_TASK;
+}
+#else
+static void set_owner(struct rcu_txn *t, struct task_struct *task)
+{
+}
+
+static void set_owner_ctx(struct rcu_txn *t, bool hardirq)
+{
+}
+#endif
+
+/*
+ * Install a proxy into @slot by hand, as a writer stopped between its install
+ * and its flip leaves it.
+ */
+static void install_by_hand(struct rcu_txn_group *group,
+			    struct rcu_txn_record *rec, void __rcu **slot,
+			    void *old_ptr, void *new_ptr)
+{
+	__rcu_txn_group_init(group);
+	__rcu_txn_record_set(rec, slot, old_ptr, new_ptr, TAG);
+	__rcu_txn_record_install(group, rec);
+}
+
+/* A well-formed single-writer transaction trips nothing. */
+static void rcu_txn_test_debug_control(struct kunit *test)
+{
+	void __rcu *a = RCU_INITIALIZER(T(0));
+	void __rcu *b = RCU_INITIALIZER(T(0));
+	struct rcu_txn txn;
+	unsigned int i;
+
+	need_debug(test);
+	kunit_warning_suppress(test) {
+		for (i = 0; i < 100; i++) {
+			void *to = T(1 + i), *from = T(i);
+
+			rcu_txn_init(&txn, GFP_KERNEL);
+			rcu_txn_record(&txn, &a, from, to, TAG);
+			rcu_txn_record_chain(&txn, &b,
+					     rcu_txn_load(&txn, &b, TAG), to,
+					     TAG);
+			KUNIT_EXPECT_EQ(test, rcu_txn_commit(&txn), 0);
+		}
+		KUNIT_EXPECT_SUPPRESSED_WARNING_COUNT(test, 0);
+	}
+	KUNIT_EXPECT_PTR_EQ(test, rcu_access_pointer(a), T(100));
+	KUNIT_EXPECT_PTR_EQ(test, rcu_access_pointer(b), T(100));
+}
+
+/* A handle driven by a task other than the one that initialized it. */
+static void rcu_txn_test_debug_owner(struct kunit *test)
+{
+	void __rcu *slot = RCU_INITIALIZER(T(0));
+	struct rcu_txn txn;
+
+	need_debug(test);
+	rcu_txn_init(&txn, GFP_KERNEL);
+	set_owner(&txn, &init_task);	/* as if another task initialized it */
+	kunit_warning_suppress(test) {
+		rcu_txn_record(&txn, &slot, T(0), T(1), TAG);
+		KUNIT_EXPECT_SUPPRESSED_WARNING_COUNT(test, 1);
+	}
+	set_owner(&txn, current);
+	rcu_txn_cancel(&txn);
+}
+
+/*
+ * A handle driven at a context level other than the one that initialized it.
+ * The task is the same.
+ */
+static void rcu_txn_test_debug_owner_ctx(struct kunit *test)
+{
+	void __rcu *slot = RCU_INITIALIZER(T(0));
+	struct rcu_txn txn;
+
+	need_debug(test);
+	rcu_txn_init(&txn, GFP_KERNEL);
+	set_owner_ctx(&txn, true);	/* as if a hardirq initialized it */
+	kunit_warning_suppress(test) {
+		rcu_txn_record(&txn, &slot, T(0), T(1), TAG);
+		KUNIT_EXPECT_SUPPRESSED_WARNING_COUNT(test, 1);
+	}
+	set_owner_ctx(&txn, false);
+	rcu_txn_cancel(&txn);
+}
+
+/* Record a slot that holds another writer's proxy. */
+static void rcu_txn_test_debug_record_over_proxy(struct kunit *test)
+{
+	void __rcu *slot = RCU_INITIALIZER(T(0));
+	struct rcu_txn_group group;
+	struct rcu_txn_record rec;
+	struct rcu_txn txn;
+
+	need_debug(test);
+	install_by_hand(&group, &rec, &slot, T(0), T(1));
+	rcu_txn_init(&txn, GFP_KERNEL);
+	kunit_warning_suppress(test) {
+		rcu_txn_record(&txn, &slot, T(1), T(2), TAG);
+		KUNIT_EXPECT_SUPPRESSED_WARNING_COUNT(test, 1);
+	}
+	rcu_txn_cancel(&txn);
+}
+
+/*
+ * Install onto a slot that holds another writer's proxy.  The slot was
+ * recorded before that proxy was installed.  Both install checks warn: the
+ * slot holds a proxy, and not the recorded old value.
+ */
+static void rcu_txn_test_debug_install_over_proxy(struct kunit *test)
+{
+	void __rcu *slot = RCU_INITIALIZER(T(0));
+	struct rcu_txn_record rec, other;
+	struct rcu_txn_group group;
+
+	need_debug(test);
+	__rcu_txn_record_set(&rec, &slot, T(0), T(2), TAG);
+	install_by_hand(&group, &other, &slot, T(0), T(1));
+	kunit_warning_suppress(test) {
+		__rcu_txn_excl_slot_installable(&rec);
+		KUNIT_EXPECT_SUPPRESSED_WARNING_COUNT(test, 2);
+	}
+}
+
+/*
+ * Another writer committed on the slot between our record() and our install:
+ * see __rcu_txn_excl_slot_installable().
+ */
+static void rcu_txn_test_debug_install_over_settled(struct kunit *test)
+{
+	void __rcu *slot = RCU_INITIALIZER(T(0));
+	struct rcu_txn_record rec;
+
+	need_debug(test);
+	__rcu_txn_record_set(&rec, &slot, T(0), T(1), TAG);
+	rcu_assign_pointer(slot, T(2));	/* another writer committed 0 -> 2 */
+	kunit_warning_suppress(test) {
+		__rcu_txn_excl_slot_installable(&rec);
+		KUNIT_EXPECT_SUPPRESSED_WARNING_COUNT(test, 1);
+	}
+}
+
+/* Our proxy is gone by the time we settle: another writer overwrote it. */
+static void rcu_txn_test_debug_settle_clobbered(struct kunit *test)
+{
+	void __rcu *slot = RCU_INITIALIZER(T(0));
+	struct rcu_txn_group group;
+	struct rcu_txn_record rec;
+
+	need_debug(test);
+	/* Stands for our install. */
+	install_by_hand(&group, &rec, &slot, T(0), T(1));
+	rcu_assign_pointer(slot, T(2));	/* another writer overwrites it */
+	kunit_warning_suppress(test) {
+		__rcu_txn_excl_slot_ours(&rec);
+		KUNIT_EXPECT_SUPPRESSED_WARNING_COUNT(test, 1);
+	}
+}
+
+/*
+ * Another writer changed the slot between our record() and our single-record
+ * commit: see __rcu_txn_excl_slot_unchanged().
+ */
+static void rcu_txn_test_debug_single_record_changed(struct kunit *test)
+{
+	void __rcu *slot = RCU_INITIALIZER(T(0));
+	struct rcu_txn txn;
+
+	need_debug(test);
+	rcu_txn_init(&txn, GFP_KERNEL);
+	rcu_txn_record(&txn, &slot, T(0), T(1), TAG);
+	rcu_assign_pointer(slot, T(2));	/* another writer changed it */
+	kunit_warning_suppress(test) {
+		rcu_txn_commit(&txn);
+		KUNIT_EXPECT_SUPPRESSED_WARNING_COUNT(test, 1);
+	}
+}
+
+/*
+ * As debug_install_over_settled, but through rcu_txn_commit().  Another writer
+ * committed on the first of two recorded slots.  The install check warns once.
+ * The commit still publishes both records.
+ */
+static void rcu_txn_test_debug_commit_install_changed(struct kunit *test)
+{
+	void __rcu *a = RCU_INITIALIZER(T(0));
+	void __rcu *b = RCU_INITIALIZER(T(1));
+	struct rcu_txn txn;
+
+	need_debug(test);
+	rcu_txn_init(&txn, GFP_KERNEL);
+	rcu_txn_record(&txn, &a, T(0), T(10), TAG);
+	rcu_txn_record(&txn, &b, T(1), T(11), TAG);
+	rcu_assign_pointer(a, T(2));	/* another writer committed 0 -> 2 */
+	kunit_warning_suppress(test) {
+		KUNIT_EXPECT_EQ(test, rcu_txn_commit(&txn), 0);
+		KUNIT_EXPECT_SUPPRESSED_WARNING_COUNT(test, 1);
+	}
+	KUNIT_EXPECT_PTR_EQ(test, rcu_access_pointer(a), T(10));
+	KUNIT_EXPECT_PTR_EQ(test, rcu_access_pointer(b), T(11));
+}
+
+/* One slot recorded twice, not adjacently: see rcu_txn_record(). */
+static void rcu_txn_test_debug_duplicate_slot(struct kunit *test)
+{
+	void __rcu *a = RCU_INITIALIZER(T(0));
+	void __rcu *b = RCU_INITIALIZER(T(1));
+	struct rcu_txn_record recs[3];
+
+	need_debug(test);
+	__rcu_txn_record_set(&recs[0], &a, T(0), T(10), TAG);
+	__rcu_txn_record_set(&recs[1], &b, T(1), T(11), TAG);
+	__rcu_txn_record_set(&recs[2], &a, T(10), T(12), TAG);
+	kunit_warning_suppress(test) {
+		__rcu_txn_assert_distinct_slots(recs, ARRAY_SIZE(recs));
+		KUNIT_EXPECT_SUPPRESSED_WARNING_COUNT(test, 1);
+	}
+}
+
+/*
+ * As debug_duplicate_slot, but through rcu_txn_commit().  rcu_txn_record()
+ * accepts a second record of slot a.  The commit warns five times:
+ *
+ * - The duplicate-slot check warns once.
+ * - The install of the second record finds the proxy of the first one.  Both
+ *   install checks warn.
+ * - The settle of the first record finds the proxy of the second one.  The
+ *   settle of the second record finds the new value of the first one.  The
+ *   settle check warns both times.
+ *
+ * The slots are settled in record order, so slot a ends with the new value of
+ * its second record.
+ */
+static void rcu_txn_test_debug_commit_duplicate_slot(struct kunit *test)
+{
+	void __rcu *a = RCU_INITIALIZER(T(0));
+	void __rcu *b = RCU_INITIALIZER(T(1));
+	struct rcu_txn txn;
+
+	need_debug(test);
+	rcu_txn_init(&txn, GFP_KERNEL);
+	rcu_txn_record(&txn, &a, T(0), T(10), TAG);
+	rcu_txn_record(&txn, &b, T(1), T(11), TAG);
+	rcu_txn_record(&txn, &a, T(10), T(12), TAG);
+	kunit_warning_suppress(test) {
+		KUNIT_EXPECT_EQ(test, rcu_txn_commit(&txn), 0);
+		KUNIT_EXPECT_SUPPRESSED_WARNING_COUNT(test, 5);
+	}
+	KUNIT_EXPECT_PTR_EQ(test, rcu_access_pointer(a), T(12));
+	KUNIT_EXPECT_PTR_EQ(test, rcu_access_pointer(b), T(11));
+}
+
+/* record() warns about an old or a new value that carries the slot's tag. */
+static void rcu_txn_test_debug_tagged_value(struct kunit *test)
+{
+	void *tagged = (void *)((unsigned long)T(1) | TAG);
+	void __rcu *slot = RCU_INITIALIZER(T(0));
+	struct rcu_txn txn;
+
+	need_debug(test);
+	rcu_txn_init(&txn, GFP_KERNEL);
+	kunit_warning_suppress(test) {
+		rcu_txn_record(&txn, &slot, T(0), tagged, TAG);
+		KUNIT_EXPECT_SUPPRESSED_WARNING_COUNT(test, 1);
+	}
+	rcu_txn_cancel(&txn);
+
+	rcu_txn_init(&txn, GFP_KERNEL);
+	kunit_warning_suppress(test) {
+		rcu_txn_record(&txn, &slot, tagged, T(2), TAG);
+		KUNIT_EXPECT_SUPPRESSED_WARNING_COUNT(test, 1);
+	}
+	rcu_txn_cancel(&txn);
+}
+
+/* A proxy cannot be installed under a zero tag: nothing would mark it. */
+static void rcu_txn_test_debug_install_zero_tag(struct kunit *test)
+{
+	void __rcu *slot = RCU_INITIALIZER(T(0));
+	struct rcu_txn_group group;
+	struct rcu_txn_record rec;
+
+	need_debug(test);
+	__rcu_txn_group_init(&group);
+	__rcu_txn_record_set(&rec, &slot, T(0), T(1), 0);
+	kunit_warning_suppress(test) {
+		__rcu_txn_record_install(&group, &rec);
+		KUNIT_EXPECT_SUPPRESSED_WARNING_COUNT(test, 1);
+	}
+}
+
+/*
+ * A tag must be within RCU_TXN_TAG_MASK.  No bit of it may be set in the
+ * record's address.
+ */
+static void rcu_txn_test_debug_install_bad_tag(struct kunit *test)
+{
+	void __rcu *slot = RCU_INITIALIZER(T(0));
+	struct rcu_txn_group group;
+	struct rcu_txn_record rec;
+	unsigned long addr = (unsigned long)&rec;
+	unsigned long bit;
+
+	need_debug(test);
+	__rcu_txn_group_init(&group);
+
+	/* A bit above the mask, clear in the record's address. */
+	for (bit = RCU_TXN_TAG_MASK + 1; addr & bit; bit <<= 1)
+		;
+	KUNIT_ASSERT_NE(test, bit, 0);
+	__rcu_txn_record_set(&rec, &slot, T(0), T(1), bit);
+	kunit_warning_suppress(test) {
+		__rcu_txn_record_install(&group, &rec);
+		KUNIT_EXPECT_SUPPRESSED_WARNING_COUNT(test, 1);
+	}
+
+	/*
+	 * The lowest bit set in the record's address.  A record is aligned,
+	 * so this bit is above the mask as well: both checks warn.
+	 */
+	bit = addr & -addr;
+	__rcu_txn_record_set(&rec, &slot, T(0), T(1), bit);
+	kunit_warning_suppress(test) {
+		__rcu_txn_record_install(&group, &rec);
+		KUNIT_EXPECT_SUPPRESSED_WARNING_COUNT(test, 2);
+	}
+}
+
+/*
+ * record_chain() updates a record.  It warns about a tag other than the
+ * record's, and about a new value that carries the tag.
+ */
+static void rcu_txn_test_debug_chain_tag(struct kunit *test)
+{
+	void *tagged = (void *)((unsigned long)T(2) | TAG);
+	void __rcu *slot = RCU_INITIALIZER(T(0));
+	struct rcu_txn txn;
+
+	need_debug(test);
+	rcu_txn_init(&txn, GFP_KERNEL);
+	rcu_txn_record_chain(&txn, &slot, T(0), T(1), TAG);
+	kunit_warning_suppress(test) {
+		rcu_txn_record_chain(&txn, &slot, T(1), T(2), 2UL);
+		KUNIT_EXPECT_SUPPRESSED_WARNING_COUNT(test, 1);
+	}
+	rcu_txn_cancel(&txn);
+
+	rcu_txn_init(&txn, GFP_KERNEL);
+	rcu_txn_record_chain(&txn, &slot, T(0), T(1), TAG);
+	kunit_warning_suppress(test) {
+		rcu_txn_record_chain(&txn, &slot, T(1), tagged, TAG);
+		KUNIT_EXPECT_SUPPRESSED_WARNING_COUNT(test, 1);
+	}
+	rcu_txn_cancel(&txn);
+}
+
+/*
+ * On a handle declared disjoint, load and record a slot that is already
+ * recorded.  Both warn: see __rcu_txn_disjoint_check().
+ */
+static void rcu_txn_test_debug_disjoint(struct kunit *test)
+{
+	void __rcu *slot = RCU_INITIALIZER(T(0));
+	struct rcu_txn txn;
+
+	need_debug(test);
+	rcu_txn_init(&txn, GFP_KERNEL);
+	rcu_txn_declare_disjoint(&txn);
+	rcu_txn_record_chain(&txn, &slot, T(0), T(1), TAG);
+	kunit_warning_suppress(test) {
+		KUNIT_EXPECT_PTR_EQ(test, rcu_txn_load(&txn, &slot, TAG), T(0));
+		KUNIT_EXPECT_SUPPRESSED_WARNING_COUNT(test, 1);
+	}
+	kunit_warning_suppress(test) {
+		rcu_txn_record_chain(&txn, &slot, T(0), T(2), TAG);
+		KUNIT_EXPECT_SUPPRESSED_WARNING_COUNT(test, 1);
+	}
+	rcu_txn_cancel(&txn);
+}
+
+/* record_chain() warns about an old value that is not the pending one. */
+static void rcu_txn_test_debug_stale_chain(struct kunit *test)
+{
+	void __rcu *slot = RCU_INITIALIZER(T(0));
+	struct rcu_txn txn;
+
+	need_debug(test);
+	rcu_txn_init(&txn, GFP_KERNEL);
+	rcu_txn_record_chain(&txn, &slot, T(0), T(1), TAG);
+	kunit_warning_suppress(test) {
+		rcu_txn_record_chain(&txn, &slot, T(0), T(2), TAG);
+		KUNIT_EXPECT_SUPPRESSED_WARNING_COUNT(test, 1);
+	}
+	rcu_txn_cancel(&txn);
+}
+
+/* load() finds another writer's proxy in a slot it has not recorded. */
+static void rcu_txn_test_debug_load_proxy(struct kunit *test)
+{
+	void __rcu *slot = RCU_INITIALIZER(T(0));
+	struct rcu_txn_group group;
+	struct rcu_txn_record rec;
+	struct rcu_txn txn;
+
+	need_debug(test);
+	install_by_hand(&group, &rec, &slot, T(0), T(1));
+	rcu_txn_init(&txn, GFP_KERNEL);
+	kunit_warning_suppress(test) {
+		rcu_txn_load(&txn, &slot, TAG);
+		KUNIT_EXPECT_SUPPRESSED_WARNING_COUNT(test, 1);
+	}
+	rcu_txn_cancel(&txn);
+}
+
 static struct kunit_case rcu_txn_test_cases[] = {
 	KUNIT_CASE(rcu_txn_test_single_record),
 	KUNIT_CASE(rcu_txn_test_multi_record),
@@ -564,6 +1019,24 @@ static struct kunit_case rcu_txn_test_cases[] = {
 	KUNIT_CASE(rcu_txn_test_ryw_chain),
 	KUNIT_CASE(rcu_txn_test_disjoint),
 	KUNIT_CASE(rcu_txn_test_consumed_handle),
+	KUNIT_CASE(rcu_txn_test_debug_control),
+	KUNIT_CASE(rcu_txn_test_debug_owner),
+	KUNIT_CASE(rcu_txn_test_debug_owner_ctx),
+	KUNIT_CASE(rcu_txn_test_debug_record_over_proxy),
+	KUNIT_CASE(rcu_txn_test_debug_install_over_proxy),
+	KUNIT_CASE(rcu_txn_test_debug_install_over_settled),
+	KUNIT_CASE(rcu_txn_test_debug_settle_clobbered),
+	KUNIT_CASE(rcu_txn_test_debug_single_record_changed),
+	KUNIT_CASE(rcu_txn_test_debug_commit_install_changed),
+	KUNIT_CASE(rcu_txn_test_debug_duplicate_slot),
+	KUNIT_CASE(rcu_txn_test_debug_commit_duplicate_slot),
+	KUNIT_CASE(rcu_txn_test_debug_tagged_value),
+	KUNIT_CASE(rcu_txn_test_debug_install_zero_tag),
+	KUNIT_CASE(rcu_txn_test_debug_install_bad_tag),
+	KUNIT_CASE(rcu_txn_test_debug_chain_tag),
+	KUNIT_CASE(rcu_txn_test_debug_disjoint),
+	KUNIT_CASE(rcu_txn_test_debug_stale_chain),
+	KUNIT_CASE(rcu_txn_test_debug_load_proxy),
 	{}
 };
 
