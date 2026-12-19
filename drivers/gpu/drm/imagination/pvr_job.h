@@ -35,6 +35,9 @@ struct pvr_job {
 	/** @ref_count: Refcount for job. */
 	struct kref ref_count;
 
+	/** @reset_count: Value of &pvr_device.reset_count when the FW got the job. */
+	unsigned int reset_count;
+
 	/** @release_work: Work item releasing the job. */
 	struct work_struct release_work;
 

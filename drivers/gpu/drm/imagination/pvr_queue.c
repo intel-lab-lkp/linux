@@ -674,6 +674,7 @@ static void pvr_queue_submit_job_to_cccb(struct pvr_job *job)
 	 */
 	atomic_inc(&queue->in_flight_job_count);
 	pvr_queue_update_active_state(queue);
+	job->reset_count = job->pvr_dev->reset_count;
 
 	xa_for_each(&job->base.dependencies, index, fence) {
 		jfence = to_pvr_queue_job_fence(fence);
@@ -866,6 +867,7 @@ pvr_queue_timedout_job(struct drm_sched_job *s_job)
 {
 	struct drm_gpu_scheduler *sched = s_job->sched;
 	struct pvr_queue *queue = container_of(sched, struct pvr_queue, scheduler);
+	struct pvr_job *bad_job = container_of(s_job, struct pvr_job, base);
 	struct pvr_device *pvr_dev = queue->ctx->pvr_dev;
 	struct pvr_job *job;
 	u32 job_count = 0;
@@ -874,6 +876,22 @@ pvr_queue_timedout_job(struct drm_sched_job *s_job)
 		return DRM_GPU_SCHED_STAT_NO_HANG;
 
 	dev_err(sched->dev, "Job timeout\n");
+
+	/* Keep a hard reset from stopping or starting the queue meanwhile. */
+	down_read(&pvr_dev->reset_sem);
+
+	if (bad_job->reset_count != pvr_dev->reset_count) {
+		/*
+		 * The job is lost, but the reset didn't see it: the scheduler
+		 * had already taken it off pending_list.
+		 */
+		atomic_set(&queue->ctx->faulty, 1);
+		dma_fence_set_error(bad_job->done_fence, -ECANCELED);
+		dma_fence_signal(bad_job->done_fence);
+		up_read(&pvr_dev->reset_sem);
+
+		return DRM_GPU_SCHED_STAT_NO_HANG;
+	}
 
 	/* Before we stop the scheduler, make sure the queue is out of any list, so
 	 * any call to pvr_queue_update_active_state_locked() that might happen
@@ -912,6 +930,8 @@ pvr_queue_timedout_job(struct drm_sched_job *s_job)
 	mutex_unlock(&pvr_dev->queues.lock);
 
 	drm_sched_start(sched, 0);
+
+	up_read(&pvr_dev->reset_sem);
 
 	return DRM_GPU_SCHED_STAT_RESET;
 }
@@ -1410,6 +1430,8 @@ void pvr_queue_device_pre_reset(struct pvr_device *pvr_dev)
 	list_for_each_entry(queue, &pvr_dev->queues.active, node)
 		pvr_queue_stop(queue, NULL);
 	mutex_unlock(&pvr_dev->queues.lock);
+
+	pvr_dev->reset_count++;
 }
 
 void pvr_queue_device_post_reset(struct pvr_device *pvr_dev)
