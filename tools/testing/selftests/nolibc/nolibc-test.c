@@ -832,8 +832,10 @@ static int test_dirent(void)
 	while (1) {
 		errno = 0;
 		ret = readdir_r(dir, &dirent, &result);
-		if (ret != 0)
+		if (ret != 0) {
+			closedir(dir);
 			return 1;
+		}
 		if (!result)
 			break;
 
@@ -843,8 +845,10 @@ static int test_dirent(void)
 			cmdline++;
 	}
 
-	if (errno)
+	if (errno) {
+		closedir(dir);
 		return 1;
+	}
 
 	ret = closedir(dir);
 	if (ret)
