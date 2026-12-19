@@ -23,7 +23,14 @@ struct serial_port_device {
 	struct device dev;
 	struct uart_port *port;
 	unsigned int tx_enabled:1;
+	unsigned int tx_pm_ready:1;	/* resume inspected the queue under the port lock */
+	unsigned int tx_restart:1;	/* CTS resumed driver-owned output */
 };
+
+static inline bool uart_xmit_can_start(const struct uart_port *port)
+{
+	return port->state->xmit_ready;
+}
 
 int serial_base_ctrl_init(void);
 void serial_base_ctrl_exit(void);
