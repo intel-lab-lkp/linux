@@ -954,16 +954,6 @@
 				      "dsi1pll",
 				      "dsi1pllbyte",
 				      "hdmipll";
-			assigned-clocks = <&mmcc MMPLL9_PLL>,
-					  <&mmcc MMPLL1_PLL>,
-					  <&mmcc MMPLL3_PLL>,
-					  <&mmcc MMPLL4_PLL>,
-					  <&mmcc MMPLL5_PLL>;
-			assigned-clock-rates = <624000000>,
-					       <810000000>,
-					       <1040000000>,
-					       <960000000>,
-					       <825000000>;
 		};
 
 		mdss: display-subsystem@900000 {
