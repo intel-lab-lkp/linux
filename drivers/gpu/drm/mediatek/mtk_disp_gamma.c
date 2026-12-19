@@ -124,9 +124,18 @@ void mtk_gamma_set(struct device *dev, struct drm_crtc_state *state)
 	struct drm_color_lut *lut;
 	unsigned int i;
 
-	/* If there's no gamma lut there's nothing to do here. */
-	if (!state->gamma_lut)
+	if (!state->gamma_lut) {
+		cfg_val = readl(gamma->regs + DISP_GAMMA_CFG);
+		cfg_val &= ~GAMMA_LUT_EN;
+		if (!gamma->data->has_dither) {
+			cfg_val &= ~GAMMA_LUT_TYPE;
+			cfg_val |= GAMMA_RELAY_MODE;
+		} else if (!(cfg_val & GAMMA_DITHERING)) {
+			cfg_val |= GAMMA_RELAY_MODE;
+		}
+		writel(cfg_val, gamma->regs + DISP_GAMMA_CFG);
 		return;
+	}
 
 	num_lut_banks = gamma->data->lut_size / gamma->data->lut_bank_size;
 	lut = (struct drm_color_lut *)state->gamma_lut->data;
