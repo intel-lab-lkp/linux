@@ -3480,12 +3480,17 @@ static int ab8500_charger_usb_notifier_call(struct notifier_block *nb,
 	 * Fix the PHY driver to properly notify the desired current.
 	 * Also broadcast microampere and not milliampere.
 	 */
-	unsigned mA = *((unsigned *)power);
+	unsigned int mA;
 
 	if (event != USB_EVENT_VBUS) {
 		dev_dbg(di->dev, "not a standard host, returning\n");
 		return NOTIFY_DONE;
 	}
+
+	if (!power)
+		return NOTIFY_DONE;
+
+	mA = *((unsigned int *)power);
 
 	/* TODO: State is fabricate  here. See if charger really needs USB
 	 * state or if mA is enough
