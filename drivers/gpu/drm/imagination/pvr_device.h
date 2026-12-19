@@ -337,6 +337,9 @@ struct pvr_device {
 	/** @sched_wq: Workqueue for schedulers. */
 	struct workqueue_struct *sched_wq;
 
+	/** @fw_restart_work: Work item for the soft reset requested by the FW. */
+	struct work_struct fw_restart_work;
+
 	/**
 	 * @ctx_list_lock: Lock to be held when accessing the context list in
 	 *  struct pvr_file.

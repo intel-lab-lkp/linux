@@ -272,6 +272,14 @@ static void pvr_device_safety_irq_init(struct pvr_device *pvr_dev)
 		num_ecc_rams > 0 || PVR_HAS_FEATURE(pvr_dev, watchdog_timer);
 }
 
+static void
+pvr_fw_restart_worker(struct work_struct *work)
+{
+	struct pvr_device *pvr_dev = container_of(work, struct pvr_device, fw_restart_work);
+
+	pvr_power_reset(pvr_dev, false);
+}
+
 /**
  * pvr_device_irq_init() - Initialise IRQ required by a PowerVR device
  * @pvr_dev: Target PowerVR device.
@@ -288,6 +296,7 @@ pvr_device_irq_init(struct pvr_device *pvr_dev)
 	struct platform_device *plat_dev = to_platform_device(drm_dev->dev);
 
 	init_waitqueue_head(&pvr_dev->kccb.rtn_q);
+	INIT_WORK(&pvr_dev->fw_restart_work, pvr_fw_restart_worker);
 
 	pvr_device_safety_irq_init(pvr_dev);
 
@@ -317,6 +326,9 @@ pvr_device_irq_init(struct pvr_device *pvr_dev)
 static void
 pvr_device_irq_fini(struct pvr_device *pvr_dev)
 {
+	/* The IRQ handler queues fw_restart_work, so stop it first. */
+	disable_irq(pvr_dev->irq);
+	cancel_work_sync(&pvr_dev->fw_restart_work);
 	free_irq(pvr_dev->irq, pvr_dev);
 }
 

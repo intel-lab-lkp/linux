@@ -143,7 +143,8 @@ process_fwccb_command(struct pvr_device *pvr_dev, struct rogue_fwif_fwccb_cmd *c
 
 	switch (cmd->cmd_type) {
 	case ROGUE_FWIF_FWCCB_CMD_REQUEST_GPU_RESTART:
-		pvr_power_reset(pvr_dev, false);
+		/* A hard reset waits for this handler with reset_sem held. */
+		queue_work(pvr_dev->sched_wq, &pvr_dev->fw_restart_work);
 		break;
 
 	case ROGUE_FWIF_FWCCB_CMD_FREELISTS_RECONSTRUCTION:
