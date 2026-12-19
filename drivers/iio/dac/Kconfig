@@ -318,11 +318,12 @@ config AD5755
 	  module will be called ad5755.
 
 config AD5758
-	tristate "Analog Devices AD5758 DAC driver"
+	tristate "Analog Devices AD5758 and AD5413 DAC driver"
 	depends on SPI_MASTER
+	select CRC8
 	help
-	  Say yes here to build support for Analog Devices AD5758 single channel
-	  Digital to Analog Converter.
+	  Say yes here to build support for Analog Devices AD5758 and AD5413
+	  single channel Digital to Analog Converters.
 
 	  To compile this driver as a module, choose M here: the
 	  module will be called ad5758.
