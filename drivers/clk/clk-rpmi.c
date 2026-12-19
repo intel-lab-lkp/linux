@@ -243,6 +243,9 @@ static int rpmi_clk_get_supported_rates(u32 clkid, struct rpmi_clk *rpmi_clk)
 	if (rpmi_clk->type == RPMI_CLK_DISCRETE) {
 		rate_discrete = (struct rpmi_clk_rate_discrete *)resp->rates;
 
+		if (le32_to_cpu(resp->returned) > RPMI_CLK_DISCRETE_MAX_NUM_RATES)
+			return -EINVAL;
+
 		for (rateidx = 0; rateidx < le32_to_cpu(resp->returned); rateidx++) {
 			rpmi_clk->rates->discrete[rateidx] =
 				rpmi_clkrate_u64(le32_to_cpu(rate_discrete[rateidx].hi),
@@ -273,6 +276,10 @@ static int rpmi_clk_get_supported_rates(u32 clkid, struct rpmi_clk *rpmi_clk)
 			if (resp->status)
 				return rpmi_to_linux_error(le32_to_cpu(resp->status));
 			if (!le32_to_cpu(resp->returned))
+				return -EINVAL;
+
+			if (clk_rate_idx + le32_to_cpu(resp->returned) >
+				RPMI_CLK_DISCRETE_MAX_NUM_RATES)
 				return -EINVAL;
 
 			for (j = 0; j < le32_to_cpu(resp->returned); j++) {
