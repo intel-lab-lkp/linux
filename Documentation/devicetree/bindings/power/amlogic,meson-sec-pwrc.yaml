@@ -20,6 +20,7 @@ properties:
     enum:
       - amlogic,meson-a1-pwrc
       - amlogic,meson-s4-pwrc
+      - amlogic,meson-sc2-pwrc
       - amlogic,a4-pwrc
       - amlogic,a5-pwrc
       - amlogic,a9-pwrc
