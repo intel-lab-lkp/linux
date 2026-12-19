@@ -1004,6 +1004,37 @@ static void smb2_update_lock_sequence(struct ksmbd_work *work,
 /* Bound the sizing pass since dispatch also walks the compound. */
 #define KSMBD_COMPOUND_SCAN_LIMIT	4
 
+static size_t smb2_ioctl_rsp_bound(const struct smb_version_values *vals,
+				   const struct smb2_ioctl_req *req)
+{
+	size_t hdr_len = offsetof(struct smb2_ioctl_rsp, Buffer);
+
+	switch (le32_to_cpu(req->CtlCode)) {
+	case FSCTL_GET_COMPRESSION:
+	case FSCTL_SET_COMPRESSION:
+	case FSCTL_CREATE_OR_GET_OBJECT_ID:
+	case FSCTL_VALIDATE_NEGOTIATE_INFO:
+	case FSCTL_SRV_REQUEST_RESUME_KEY:
+	case FSCTL_SRV_COPYCHUNK:
+	case FSCTL_SRV_COPYCHUNK_WRITE:
+	case FSCTL_SET_SPARSE:
+	case FSCTL_SET_ZERO_DATA:
+	case FSCTL_FILE_LEVEL_TRIM:
+	case FSCTL_DUPLICATE_EXTENTS_TO_FILE:
+		/* The largest fixed result is the object ID buffer. */
+		return hdr_len + sizeof(struct file_object_buf_type1_ioctl_rsp);
+	case FSCTL_SRV_ENUM_SNAPS:
+	case FSCTL_PIPE_TRANSCEIVE:
+	case FSCTL_QUERY_NETWORK_INTERFACE_INFO:
+	case FSCTL_QUERY_ALLOCATED_RANGES:
+	case FSCTL_GET_REPARSE_POINT:
+		return hdr_len + min(le32_to_cpu(req->MaxOutputResponse),
+				     vals->max_trans_size);
+	default:
+		return 0;
+	}
+}
+
 /* Return the reply bound without the RFC1002 prefix, or 0 if unknown. */
 static size_t smb2_query_info_rsp_bound(const struct smb_version_values *vals,
 					const struct smb2_query_info_req *req,
@@ -1082,23 +1113,8 @@ static size_t smb2_rsp_bound(const struct smb_version_values *vals,
 		*req_size = sizeof(*req);
 		if (len < *req_size)
 			return 0;
-		/* These FSCTLs return at most a 64-byte object ID buffer. */
-		switch (le32_to_cpu(req->CtlCode)) {
-		case FSCTL_GET_COMPRESSION:
-		case FSCTL_SET_COMPRESSION:
-		case FSCTL_CREATE_OR_GET_OBJECT_ID:
-		case FSCTL_VALIDATE_NEGOTIATE_INFO:
-		case FSCTL_SRV_REQUEST_RESUME_KEY:
-		case FSCTL_SRV_COPYCHUNK:
-		case FSCTL_SRV_COPYCHUNK_WRITE:
-		case FSCTL_SET_SPARSE:
-		case FSCTL_SET_ZERO_DATA:
-		case FSCTL_FILE_LEVEL_TRIM:
-		case FSCTL_DUPLICATE_EXTENTS_TO_FILE:
-			return min_payload;
-		default:
-			return 0;
-		}
+		bound = smb2_ioctl_rsp_bound(vals, req);
+		return bound ? max(min_payload, bound) : 0;
 	}
 	case SMB2_QUERY_DIRECTORY: {
 		const struct smb2_query_directory_req *req = (const void *)hdr;
