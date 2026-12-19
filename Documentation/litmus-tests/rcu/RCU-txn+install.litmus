@@ -1,0 +1,95 @@
+C RCU-txn+install
+
+(*
+ * Result: Never
+ *
+ * The install of a proxy publishes its record.  A reader that finds the
+ * proxy in the slot reads the record's group, the selector's initial 0 and
+ * the record's old target.  It never reads what was there before.
+ *
+ * The reader is rcu_txn_dereference().  It loads the slot and tests the
+ * value.  For a proxy, it enters a resolve section and loads the slot
+ * again, with a load-acquire.  It resolves what the slot holds then.  See
+ * __rcu_txn_resolve_slow().  A resolve section is an atomic SRCU read-side
+ * critical section with interrupts disabled.  herd7 has no interrupts, so
+ * it is a plain SRCU one here.
+ *
+ * The record is modeled by three variables.  rg holds its group, which is
+ * the address of the selector.  ro and rn hold its old and new targets.
+ * When the slot holds the proxy, it holds the address of rg.  The reader's
+ * tag test compares the loaded value with that address.  Before the writer
+ * runs, each of these variables holds garbage: junk, or jv for the
+ * selector.
+ *
+ * The reader resolves the proxy as __rcu_txn_proxy_resolve() does.  It
+ * loads the proxy's group, then the selector through it with a
+ * load-acquire, then the target that the selector picks.  Each load of the
+ * record depends on the address of the proxy.  The loads of the group and
+ * of the target are plain, as in the code.  Litmus C has no arrays or
+ * structures, so the model uses stand-ins:
+ *
+ *  - The selector holds the address of the chosen target, &ro for 0 and
+ *    &rn for 1, not an index.  The flip stores &rn.
+ *  - "r2 + (r0 - r0)" is the address of proxy->ptr[selector].  It depends
+ *    on the selector and, as in the code, on the proxy.
+ *  - Every pointer is declared "int *", as herd7 accepts only one "*" in
+ *    the initial state.
+ *  - junk points to jv.  A reader that loads junk as the group still loads
+ *    its selector from a valid address.
+ *
+ * The writer sets the selector and the record with plain stores, as in the
+ * code.
+ *)
+
+{
+int jv = 9;
+int *junk = &jv;
+int *sel = &jv;
+int *rg = &junk;
+int *ro = &junk;
+int *rn = &junk;
+int o = 1;
+int n = 1;
+int *a = &o;
+}
+
+P0(int **a, int **rg, int **ro, int **rn, int **sel, int *o, int *n)
+{
+	*sel = ro;			// __rcu_txn_group_init()
+	*ro = o;			// __rcu_txn_record_set()
+	*rn = n;
+	*rg = sel;			// __rcu_txn_record_install(): r->group,
+	rcu_assign_pointer(*a, rg);	// then the proxy
+}
+
+P1(int **a, int **rg, struct srcu_struct *s)
+{
+	int *v;
+	int *r0;
+	int *r1;
+	int *r2;
+	int *r3;
+	int *t;
+	int idx;
+
+	rcu_read_lock();
+	v = rcu_dereference(*a);
+	if (v == rg) {			// a proxy
+		idx = srcu_read_lock(s);	// enter the resolve section
+		r0 = smp_load_acquire(a);	// load the slot again
+		if (r0 == rg) {
+			r1 = *r0;			// proxy->group
+			r2 = smp_load_acquire(r1);	// group->selector
+			r3 = r2 + (r0 - r0);		// &proxy->ptr[selector]
+			t = *r3;			// proxy->ptr[selector]
+		} else {
+			t = r0;
+		}
+		srcu_read_unlock(s, idx);	// leave it
+	} else {
+		t = v;
+	}
+	rcu_read_unlock();
+}
+
+exists (1:r0=rg /\ (1:r1=junk \/ 1:r2=jv \/ 1:t=junk))

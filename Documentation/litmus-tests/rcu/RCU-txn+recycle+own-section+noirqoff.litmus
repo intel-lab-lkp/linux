@@ -1,0 +1,78 @@
+C RCU-txn+recycle+own-section+noirqoff
+
+(*
+ * Result: Sometimes DATARACE
+ *
+ * The resolve section does not disable interrupts.  It is then no RCU
+ * read-side critical section, and the reader holds none from its caller.
+ * The grace period of the batch does not wait for the reader.  The owning
+ * CPU can reuse the descriptor while the reader is still within its
+ * resolve section.  The reader can read the record reused.  herd7 also
+ * reports a data race between the reuse and the reader.
+ *
+ * Error injection into RCU-txn+recycle+own-section.  The rest is the same.
+ *)
+
+{
+int jv = 9;
+int *junk = &jv;
+int *sel = &ro;
+int o = 1;
+int n = 1;
+int *rg = &sel;
+int *ro = &o;
+int *rn = &n;
+int *a = &rg;
+int done = 0;
+}
+
+P0(int **a, int **sel, int **rn, int *n, int *done)
+{
+	smp_store_release(sel, rn);	// flip
+	rcu_assign_pointer(*a, n);	// settle, then call_rcu_hurry()
+	synchronize_rcu();		// the callback runs
+	smp_store_release(done, 1);	// the batch is done
+}
+
+P1(int **a, int **rg, struct srcu_struct *s)
+{
+	int *v;
+	int *r0;
+	int *r1;
+	int *r2;
+	int *r3;
+	int *t;
+	int idx;
+
+	v = READ_ONCE(*a);		// no RCU read-side critical section
+	if (v == rg) {
+						// interrupts left enabled
+		idx = srcu_read_lock(s);	// enter the resolve section
+		r0 = smp_load_acquire(a);	// load the slot again
+		if (r0 == rg) {
+			r1 = *r0;			// proxy->group
+			r2 = smp_load_acquire(r1);	// group->selector
+			r3 = r2 + (r0 - r0);		// &proxy->ptr[selector]
+			t = *r3;			// proxy->ptr[selector]
+		} else {
+			t = r0;
+		}
+		srcu_read_unlock(s, idx);	// leave it
+	} else {
+		t = v;
+	}
+}
+
+P2(int **rg, int **ro, int **rn, int **junk, int *done)
+{
+	int r0;
+
+	r0 = smp_load_acquire(done);	// rcu_txn_local_reap()
+	if (r0) {			// RCU_TXN_BATCH_DONE
+		*rg = junk;		// reuse
+		*ro = junk;
+		*rn = junk;
+	}
+}
+
+exists (1:r0=rg /\ (1:r1=junk \/ 1:t=junk))

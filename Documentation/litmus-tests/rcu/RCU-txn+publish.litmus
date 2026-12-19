@@ -1,0 +1,81 @@
+C RCU-txn+publish
+
+(*
+ * Result: Never
+ *
+ * A transaction publishes a new object, end to end.  The writer builds the
+ * object, initializes the record and installs the proxy.  Then it flips the
+ * selector and settles the slot.  A reader that finds the proxy reads the
+ * record initialized.  A reader that reaches the object reads it built.  It
+ * may reach the object through the proxy, or in the slot once settled.
+ *
+ * Slot a switches from NULL to the new object n.  The writer builds n by
+ * storing 1 to it.  The record is rg, ro and rn.  Its initial garbage and
+ * the reader are those of RCU-txn+install.
+ *
+ * This test has no variant without the flip's store-release.  The object
+ * is built before the install.  For a reader that finds the proxy, the
+ * install's store-release is enough: it reads the object built.  So the
+ * result would still be Never.  The flip's store-release orders the
+ * installs of a transaction before its selector.  This matters for a
+ * reader that resolves several slots of the transaction: see
+ * RCU-txn+monotonic+dep+once-flip.
+ *)
+
+{
+int jv = 9;
+int *junk = &jv;
+int *sel = &jv;
+int *rg = &junk;
+int *ro = &junk;
+int *rn = &junk;
+int n = 0;
+int *a = 0;
+}
+
+P0(int **a, int **rg, int **ro, int **rn, int **sel, int *n)
+{
+	WRITE_ONCE(*n, 1);		// build the new object
+	*sel = ro;			// __rcu_txn_group_init()
+	*ro = NULL;			// __rcu_txn_record_set()
+	*rn = n;
+	*rg = sel;			// __rcu_txn_record_install(): r->group,
+	rcu_assign_pointer(*a, rg);	// then the proxy
+	smp_store_release(sel, rn);	// __rcu_txn_group_commit()
+	rcu_assign_pointer(*a, n);	// __rcu_txn_record_settle()
+}
+
+P1(int **a, int **rg, struct srcu_struct *s)
+{
+	int *v;
+	int *r0;
+	int *r1;
+	int *r2;
+	int *r3;
+	int *t;
+	int d;
+	int idx;
+
+	rcu_read_lock();
+	v = rcu_dereference(*a);
+	if (v == rg) {
+		idx = srcu_read_lock(s);	// enter the resolve section
+		r0 = smp_load_acquire(a);	// load the slot again
+		if (r0 == rg) {
+			r1 = *r0;			// proxy->group
+			r2 = smp_load_acquire(r1);	// group->selector
+			r3 = r2 + (r0 - r0);		// &proxy->ptr[selector]
+			t = *r3;			// proxy->ptr[selector]
+		} else {
+			t = r0;
+		}
+		srcu_read_unlock(s, idx);	// leave it
+	} else {
+		t = v;
+	}
+	if (t)
+		d = READ_ONCE(*t);
+	rcu_read_unlock();
+}
+
+exists ((1:r0=rg /\ (1:r1=junk \/ 1:r2=jv \/ 1:t=junk)) \/ (1:t=n /\ 1:d=0))

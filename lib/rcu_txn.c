@@ -46,6 +46,8 @@
  * __rcu_txn_synchronize_resolve().  The readers of the domain are NMI-safe.
  *
  * What a section protects is in "Readers and reclaim", in <linux/rcu_txn.h>.
+ * RCU-txn+steal.litmus, in Documentation/litmus-tests/rcu/, checks that a
+ * reader within a resolve section never reads a record that a steal took back.
  */
 DEFINE_STATIC_SRCU_ATOMIC(rcu_txn_resolve_srcu);
 
@@ -247,6 +249,10 @@ EXPORT_SYMBOL_IF_KUNIT(__rcu_txn_synchronize_resolve);
  * - The sections in flight.  If one began before the grace period, the wait
  *   flips the index and checks the counters again.  It spins with udelay()
  *   between checks: srcu_retry_check_delay, 5 us by default.
+ *
+ * RCU-txn+steal.litmus and RCU-txn+recycle.litmus, in
+ * Documentation/litmus-tests/rcu/, check that a reader never reads a
+ * descriptor that a steal or a reap gave back for reuse.
  */
 
 /*
@@ -390,7 +396,8 @@ static void rcu_txn_local_batch_done(struct rcu_head *rcu)
 	/*
 	 * This runs a grace period after the settles of the batch's
 	 * descriptors.  Store-release (D) pairs with the load-acquire (C) of
-	 * rcu_txn_local_reap().
+	 * rcu_txn_local_reap().  The pair orders the plain stores of a reuse
+	 * after this grace period: see RCU-txn+recycle+once-mark.litmus.
 	 */
 	smp_store_release(&b->state, RCU_TXN_BATCH_DONE);
 }

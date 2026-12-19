@@ -1,0 +1,86 @@
+C RCU-txn+recycle+own-section
+
+(*
+ * Result: Never
+ *
+ * As RCU-txn+recycle, but the reader loads the slot outside any RCU
+ * read-side critical section.  The resolve section does not rely on one
+ * from its caller.  It is an RCU read-side critical section of its own,
+ * because srcu_read_lock_atomic_irqsave() disables interrupts.  So the
+ * grace period of the batch still waits for it.  A reader never reads the
+ * record reused.
+ *
+ * herd7 has no interrupts.  The rcu_read_lock() and rcu_read_unlock()
+ * around the resolve section stand for the interrupts disabled, then
+ * enabled again.  The reader uses only the value loaded within the resolve
+ * section.  The first load only tells it whether the slot holds a proxy.
+ *
+ * The result relies on the interrupts disabled within the resolve section:
+ * see RCU-txn+recycle+own-section+noirqoff.  The rest is as described in
+ * RCU-txn+recycle.
+ *)
+
+{
+int jv = 9;
+int *junk = &jv;
+int *sel = &ro;
+int o = 1;
+int n = 1;
+int *rg = &sel;
+int *ro = &o;
+int *rn = &n;
+int *a = &rg;
+int done = 0;
+}
+
+P0(int **a, int **sel, int **rn, int *n, int *done)
+{
+	smp_store_release(sel, rn);	// flip
+	rcu_assign_pointer(*a, n);	// settle, then call_rcu_hurry()
+	synchronize_rcu();		// the callback runs
+	smp_store_release(done, 1);	// the batch is done
+}
+
+P1(int **a, int **rg, struct srcu_struct *s)
+{
+	int *v;
+	int *r0;
+	int *r1;
+	int *r2;
+	int *r3;
+	int *t;
+	int idx;
+
+	v = READ_ONCE(*a);		// no RCU read-side critical section
+	if (v == rg) {
+		rcu_read_lock();		// interrupts disabled
+		idx = srcu_read_lock(s);	// enter the resolve section
+		r0 = smp_load_acquire(a);	// load the slot again
+		if (r0 == rg) {
+			r1 = *r0;			// proxy->group
+			r2 = smp_load_acquire(r1);	// group->selector
+			r3 = r2 + (r0 - r0);		// &proxy->ptr[selector]
+			t = *r3;			// proxy->ptr[selector]
+		} else {
+			t = r0;
+		}
+		srcu_read_unlock(s, idx);	// leave it
+		rcu_read_unlock();		// interrupts enabled again
+	} else {
+		t = v;
+	}
+}
+
+P2(int **rg, int **ro, int **rn, int **junk, int *done)
+{
+	int r0;
+
+	r0 = smp_load_acquire(done);	// rcu_txn_local_reap()
+	if (r0) {			// RCU_TXN_BATCH_DONE
+		*rg = junk;		// reuse
+		*ro = junk;
+		*rn = junk;
+	}
+}
+
+exists (1:r0=rg /\ (1:r1=junk \/ 1:t=junk))

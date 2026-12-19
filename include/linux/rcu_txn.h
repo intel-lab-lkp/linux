@@ -118,7 +118,8 @@
  *    and restores them when it ends, so it is also an RCU read-side critical
  *    section.  The reader reads the descriptor only within the section.  So
  *    the protection of the descriptor does not depend on the caller's own
- *    critical section.
+ *    critical section.  RCU-txn+recycle+own-section.litmus, in
+ *    Documentation/litmus-tests/rcu/, shows this protection.
  *    This needs RCU to watch the CPU: a reader must not resolve from the idle
  *    loop, or from a CPU that RCU sees as offline.  Any other context may
  *    resolve, NMI included.

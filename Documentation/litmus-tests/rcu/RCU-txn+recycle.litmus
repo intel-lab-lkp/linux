@@ -1,0 +1,96 @@
+C RCU-txn+recycle
+
+(*
+ * Result: Never
+ *
+ * A descriptor that is not stolen goes back to its CPU's pool a grace
+ * period after its settle.  The pool puts its settled descriptors in a
+ * batch, and calls call_rcu_hurry() once for the batch.  The callback may
+ * run on another CPU, as with rcu_nocbs.  It only marks the batch done.
+ * The owning CPU reuses the descriptors once it finds this mark.  A reader
+ * resolves the proxy within a resolve section, as in RCU-txn+steal.  It
+ * never reads the record reused.
+ *
+ * The record's proxy is installed in slot a when the writer starts, and
+ * the selector holds 0.  call_rcu_hurry() is not in the model.  P0 is the
+ * writer, then the callback: it flips and settles, waits for the grace
+ * period itself, then marks the batch done.  P2 is a later
+ * rcu_txn_init_local() on the owning CPU.  If it finds the batch done, it
+ * stores junk into the record, as a new transaction may.  These are plain
+ * stores, as in the code.
+ *
+ * The result relies on the grace period: see RCU-txn+recycle+nosync.  It
+ * also relies on how the batch is marked.  The callback marks the batch
+ * with a store-release, and the owning CPU loads the mark with a
+ * load-acquire.  This pair orders the plain stores of the reuse after the
+ * grace period: see RCU-txn+recycle+once-mark.
+ *
+ * The reader loads the record with plain loads, as in the code.  herd7
+ * takes rcu_read_unlock() as the bound of these loads, and the mark
+ * carries the order to the owning CPU: see RCU+sync+handoff.
+ *)
+
+{
+int jv = 9;
+int *junk = &jv;
+int *sel = &ro;
+int o = 1;
+int n = 1;
+int *rg = &sel;
+int *ro = &o;
+int *rn = &n;
+int *a = &rg;
+int done = 0;
+}
+
+P0(int **a, int **sel, int **rn, int *n, int *done)
+{
+	smp_store_release(sel, rn);	// flip
+	rcu_assign_pointer(*a, n);	// settle, then call_rcu_hurry()
+	synchronize_rcu();		// the callback runs
+	smp_store_release(done, 1);	// the batch is done
+}
+
+P1(int **a, int **rg, struct srcu_struct *s)
+{
+	int *v;
+	int *r0;
+	int *r1;
+	int *r2;
+	int *r3;
+	int *t;
+	int idx;
+
+	rcu_read_lock();
+	v = rcu_dereference(*a);
+	if (v == rg) {
+		idx = srcu_read_lock(s);	// enter the resolve section
+		r0 = smp_load_acquire(a);	// load the slot again
+		if (r0 == rg) {
+			r1 = *r0;			// proxy->group
+			r2 = smp_load_acquire(r1);	// group->selector
+			r3 = r2 + (r0 - r0);		// &proxy->ptr[selector]
+			t = *r3;			// proxy->ptr[selector]
+		} else {
+			t = r0;
+		}
+		srcu_read_unlock(s, idx);	// leave it
+	} else {
+		t = v;
+	}
+	rcu_read_unlock();
+}
+
+P2(int **rg, int **ro, int **rn, int **junk, int *done)
+{
+	int r0;
+
+	r0 = smp_load_acquire(done);	// rcu_txn_local_reap()
+	if (r0) {			// RCU_TXN_BATCH_DONE
+		*rg = junk;		// reuse
+		*ro = junk;
+		*rn = junk;
+	}
+}
+
+exists (1:r0=rg /\ (1:r1=junk \/ 1:t=junk))

@@ -91,6 +91,117 @@ RCU+sync+handoff+after.litmus
     critical section that begins after it.  This holds even when a
     process other than the one that waited does the store.
 
+The RCU-txn tests model RCU pseudo-transactions (include/linux/rcu_txn.h).
+A reader resolves a proxy as rcu_txn_dereference() does: it enters a
+resolve section, then loads the slot again with a load-acquire.  It loads
+the record through the proxy, as __rcu_txn_proxy_resolve() does: see
+RCU-txn+install.  The loads of the group and of the target are plain, and
+the load of the selector is a load-acquire.  Some tests differ from this:
+
+  - The RCU-txn+monotonic+* and RCU-txn+list+step-back* tests resolve two
+    slots whose records share one selector.  Their reader branches on the
+    selector, then loads the old or the new target from the record, not
+    through the proxy.  To keep herd7 fast, it has no resolve section, and
+    it loads its second slot once.  The header of RCU-txn+monotonic+dep
+    says why the result still holds.
+  - RCU-txn+steal+reuse and RCU-txn+reuse+monotonic resolve slot a only.
+    Their reader loads slot b without resolving it.  It must find the
+    proxy or the new target there.
+  - The +noreload variants drop the second load on purpose.
+
+RCU-txn+install.litmus
+    Demonstrates that the install of an RCU pseudo-transaction
+    (include/linux/rcu_txn.h) publishes its record: a reader that finds a
+    proxy reads the record initialized.
+
+RCU-txn+monotonic+dep.litmus
+RCU-txn+monotonic+acquire.litmus
+RCU-txn+monotonic+rmb.litmus
+    Demonstrate that the slots of one RCU pseudo-transaction resolve old,
+    then new.  They never resolve new, then old.  The reader orders its
+    two loads in one of three ways:
+     - the second load depends on the first (+dep);
+     - the reader loads the first slot as rcu_txn_dereference_acquire()
+       does: a load-acquire, then rcu_txn_resolve() (+acquire);
+     - the reader calls smp_rmb() between its two rcu_txn_dereference()
+       (+rmb).
+
+RCU-txn+monotonic+dep+rev.litmus
+    As RCU-txn+monotonic+dep, but the writer records the two slots in
+    the other order.
+
+RCU-txn+list+step-back.litmus
+    Demonstrates that a reader of an rcu_txn_list never skips a node that
+    is being inserted.  The reader steps forward onto the node, forward
+    again onto its successor, then back.  It comes back to the inserted
+    node, not to its predecessor.  The test has the shape of
+    RCU-txn+monotonic+dep, with the names of a list.
+    NOTE: herd7 took 5 to 7 minutes on each of the +monotonic+dep* and
+    +list+step-back* tests, in testing.
+
+RCU-txn+sync+free.litmus
+RCU-txn+sync+free+section.litmus
+    Demonstrate that a reader never reads the record of an RCU
+    pseudo-transaction once it is freed after a grace period.  The reader
+    reads the record within a resolve section only.  In +section, the
+    reader has no other RCU read-side critical section.
+
+RCU-txn+publish.litmus
+RCU-txn+remove.litmus
+    Demonstrate RCU pseudo-transactions end to end, with the writer doing
+    every step.  A reader sees the record initialized and a published
+    object built.  It never reads a removed object or the record once they
+    are freed after a grace period.
+
+RCU-txn+steal.litmus
+RCU-txn+steal+reuse.litmus
+    Demonstrate that a reader never reads the record of a local
+    transaction's descriptor once it is stolen and reused.  A pool
+    steals its descriptors back when it runs out.  A steal does not wait
+    for a grace period.  It waits for the resolve sections in flight.  In
+    +reuse, a second transaction reuses the descriptor and installs the
+    same proxy in slot a again.
+
+RCU-txn+recycle.litmus
+    Demonstrates that a reader never reads the record of a local
+    transaction's descriptor once its CPU reuses it.  The descriptor goes
+    back to the pool of its CPU a grace period after its settle.
+
+RCU-txn+recycle+own-section.litmus
+    The same, with a reader that holds no RCU read-side critical section
+    around the resolve section.  The resolve section is an RCU read-side
+    critical section of its own, because it disables interrupts.  herd7
+    has no interrupts, so rcu_read_lock() stands for them.
+
+RCU-txn+reuse+monotonic.litmus
+    Demonstrates that a transaction on a reused descriptor still resolves
+    old, then new.  The selector of the descriptor holds 1 from its
+    earlier transaction.  The writer stores 0 to it again before the
+    install.
+
+RCU-txn+*+once-*.litmus
+RCU-txn+monotonic+unordered.litmus
+RCU-txn+remove+nolock.litmus
+RCU-txn+remove+nosync.litmus
+RCU-txn+sync+free+nosync.litmus
+RCU-txn+sync+free+section+noreload.litmus
+RCU-txn+steal+noreload.litmus
+RCU-txn+steal+nosync.litmus
+RCU-txn+steal+reuse+nosync.litmus
+RCU-txn+recycle+nosync.litmus
+RCU-txn+recycle+own-section+noirqoff.litmus
+    Error injection into the above RCU-txn tests.  Each variant drops one
+    ordering, or one step, that its test relies on.  herd7 then finds the
+    outcome possible.  This shows that the model catches the missing
+    ordering or step.  Two variants drop more than one.
+    RCU-txn+recycle+once-mark drops a pair: the store-release that marks
+    a batch of descriptors done, and the load-acquire of that mark.  This
+    pair orders the plain stores of the reuse after the grace period.
+    RCU-txn+monotonic+unordered drops every order between the reader's
+    two slots: the dependency, the smp_rmb() and the load-acquire of the
+    first load.  Where a variant lets a plain store to the record run
+    while a reader reads the record, herd7 also reports a data race.
+
 SRCU (/srcu directory)
 ----------------------
 

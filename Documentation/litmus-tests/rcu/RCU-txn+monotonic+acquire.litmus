@@ -1,0 +1,90 @@
+C RCU-txn+monotonic+acquire
+
+(*
+ * Result: Never
+ *
+ * As RCU-txn+monotonic+dep, but the reader loads slot b independently of
+ * slot a.  It orders its loads with load-acquires.  It loads slot a with a
+ * load-acquire and passes the value to rcu_txn_resolve().  If the value is
+ * a proxy, rcu_txn_resolve() loads the slot again, with a load-acquire as
+ * well.  If the slot still holds the proxy, the reader loads the selector
+ * with a load-acquire.  So each load that decides slot a's target is
+ * ordered before the load of slot b.
+ *
+ * The transaction, the records and what the reader leaves out are those of
+ * RCU-txn+monotonic+dep.
+ *)
+
+{
+int sel = 0;
+int aold = 0;
+int bold = 0;
+int bnew = 0;
+int *b = &bold;
+int *a = &aold;
+int *rag = &sel;
+int *rao = &aold;
+int *ran = &b;
+int *rbg = &sel;
+int *rbo = &bold;
+int *rbn = &bnew;
+}
+
+P0(int **a, int **b, int **rag, int **rbg, int *sel, int *bnew)
+{
+	rcu_assign_pointer(*a, rag);	// install
+	rcu_assign_pointer(*b, rbg);
+	smp_store_release(sel, 1);	// flip
+	rcu_assign_pointer(*a, b);	// settle: a now points to b's node
+	rcu_assign_pointer(*b, bnew);
+}
+
+P1(int **a, int **b, int **rag, int **rao, int **ran,
+   int **rbg, int **rbo, int **rbn)
+{
+	int *v;
+	int *r0;
+	int *r1;
+	int r2;
+	int *ta;
+	int *s0;
+	int *s1;
+	int s2;
+	int *tb;
+
+	rcu_read_lock();
+	v = smp_load_acquire(a);
+	if (v == rag) {
+		r0 = smp_load_acquire(a);
+		if (r0 == rag) {
+			r1 = *r0;
+			r2 = smp_load_acquire(r1);
+			if (r2) {
+				ta = *ran;
+			} else {
+				ta = *rao;
+			}
+		} else {
+			ta = r0;
+		}
+	} else {
+		ta = v;
+	}
+	if (ta == b) {
+		s0 = smp_load_acquire(b);
+		if (s0 == rbg) {
+			s1 = *s0;
+			s2 = smp_load_acquire(s1);
+			if (s2) {
+				tb = *rbn;
+			} else {
+				tb = *rbo;
+			}
+		} else {
+			tb = s0;
+		}
+	}
+	rcu_read_unlock();
+}
+
+exists (1:ta=b /\ 1:tb=bold)

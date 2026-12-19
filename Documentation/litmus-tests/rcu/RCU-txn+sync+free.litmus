@@ -1,0 +1,69 @@
+C RCU-txn+sync+free
+
+(*
+ * Result: Never
+ *
+ * A record outlives every reader that may read it.  rcu_txn_commit() frees
+ * the descriptor with kfree_rcu() after the settle.  A reader loads a slot
+ * and resolves it within one RCU read-side critical section.  Such a reader
+ * never reads the freed record.
+ *
+ * The record is rg, ro and rn, and the reader is the one of the code (see
+ * RCU-txn+install).  The record is installed when the writer starts.  After
+ * the flip, the settle and a grace period, the writer stores junk into the
+ * record.  The allocator may do this once kfree_rcu() has run.
+ *)
+
+{
+int jv = 9;
+int *junk = &jv;
+int *sel = &ro;
+int o = 1;
+int n = 1;
+int *rg = &sel;
+int *ro = &o;
+int *rn = &n;
+int *a = &rg;
+}
+
+P0(int **a, int **rg, int **ro, int **rn, int **sel, int *n, int **junk)
+{
+	smp_store_release(sel, rn);	// flip
+	rcu_assign_pointer(*a, n);	// settle
+	synchronize_rcu();		// kfree_rcu() of the descriptor
+	*rg = junk;
+	*ro = junk;
+	*rn = junk;
+}
+
+P1(int **a, int **rg, struct srcu_struct *s)
+{
+	int *v;
+	int *r0;
+	int *r1;
+	int *r2;
+	int *r3;
+	int *t;
+	int idx;
+
+	rcu_read_lock();
+	v = rcu_dereference(*a);
+	if (v == rg) {
+		idx = srcu_read_lock(s);	// enter the resolve section
+		r0 = smp_load_acquire(a);	// load the slot again
+		if (r0 == rg) {
+			r1 = *r0;			// proxy->group
+			r2 = smp_load_acquire(r1);	// group->selector
+			r3 = r2 + (r0 - r0);		// &proxy->ptr[selector]
+			t = *r3;			// proxy->ptr[selector]
+		} else {
+			t = r0;
+		}
+		srcu_read_unlock(s, idx);	// leave it
+	} else {
+		t = v;
+	}
+	rcu_read_unlock();
+}
+
+exists (1:r0=rg /\ (1:r1=junk \/ 1:t=junk))

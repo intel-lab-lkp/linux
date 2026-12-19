@@ -375,6 +375,18 @@ Run it with::
 		--kconfig_add CONFIG_DEBUG_ATOMIC_SLEEP=y \
 		'rcu_txn*'
 
+The litmus tests ``Documentation/litmus-tests/rcu/RCU-txn+*.litmus`` check
+memory ordering with the Linux kernel memory model.  They cover a commit,
+resolve sections, the reuse of a descriptor and ``rcu_txn_list``.
+``Documentation/litmus-tests/README`` describes them and their
+error-injection variants.  herd7 takes several minutes on some of them,
+longer than the default timeout of one minute.
+Install herd7 as ``tools/memory-model/README`` says, then run::
+
+	cd tools/memory-model
+	scripts/checktheselitmus.sh --timeout 1h -- \
+		../../Documentation/litmus-tests/rcu/RCU-txn+*.litmus
+
 API
 ===
 

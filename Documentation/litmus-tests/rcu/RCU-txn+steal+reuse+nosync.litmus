@@ -1,0 +1,86 @@
+C RCU-txn+steal+reuse+nosync
+
+(*
+ * Result: Sometimes DATARACE
+ *
+ * The steal does not wait for the resolve sections in flight.  A reader
+ * within a section on the first transaction's proxy reads the records of
+ * the second one.  It resolves slot a to the second transaction's new
+ * target before slot b holds its proxy.  herd7 also reports a data race
+ * between the second transaction's plain stores and the reader.
+ *
+ * Error injection into RCU-txn+steal+reuse.  The rest is the same.
+ *)
+
+{
+int *sel = &rao;
+int x1 = 0;
+int aold = 0;
+int bold = 0;
+int bnew = 0;
+int *b = &bold;
+int *rag = &sel;
+int *rao = &x1;
+int *ran = &aold;
+int *rbg = &sel;
+int *rbo = &x1;
+int *rbn = &x1;
+int *a = &rag;
+}
+
+P0(int **a, int **b, int **rag, int **rao, int **ran, int **rbg,
+   int **rbo, int **rbn, int **sel, int *aold, int *bold, int *bnew,
+   struct srcu_struct *s)
+{
+	smp_store_release(sel, ran);	// first transaction: flip
+	rcu_assign_pointer(*a, aold);	// settle, then retire to the pool
+					// no wait
+	*sel = rao;			// __rcu_txn_group_init()
+	*rao = aold;			// __rcu_txn_record_set()
+	*ran = b;
+	*rbo = bold;
+	*rbn = bnew;
+	*rag = sel;			// install
+	rcu_assign_pointer(*a, rag);
+	*rbg = sel;
+	rcu_assign_pointer(*b, rbg);
+	smp_store_release(sel, ran);	// flip
+	rcu_assign_pointer(*a, b);	// settle: a now points to b's node
+	rcu_assign_pointer(*b, bnew);
+}
+
+P1(int **a, int **b, int **rag, struct srcu_struct *s)
+{
+	int *v;
+	int *r0;
+	int *r1;
+	int *r2;
+	int *r3;
+	int *ta;
+	int *s0;
+	int idx;
+
+	rcu_read_lock();
+	v = rcu_dereference(*a);
+	if (v == rag) {
+		idx = srcu_read_lock(s);	// enter the resolve section
+		r0 = smp_load_acquire(a);	// load the slot again
+		if (r0 == rag) {
+			r1 = *r0;			// proxy->group
+			r2 = smp_load_acquire(r1);	// group->selector
+			r3 = r2 + (r0 - r0);		// &proxy->ptr[selector]
+			ta = *r3;			// proxy->ptr[selector]
+		} else {
+			ta = r0;
+		}
+		srcu_read_unlock(s, idx);	// leave it
+	} else {
+		ta = v;
+	}
+	if (ta == b) {
+		s0 = rcu_dereference(*ta);	// slot b, not resolved
+	}
+	rcu_read_unlock();
+}
+
+exists (1:ta=b /\ 1:s0=bold)
