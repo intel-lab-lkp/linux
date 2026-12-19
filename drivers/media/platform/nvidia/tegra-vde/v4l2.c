@@ -385,6 +385,12 @@ static int tegra_queue_init(void *priv,
 	dst_vq->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_COPY;
 	dst_vq->type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
 	dst_vq->io_modes = VB2_DMABUF | VB2_MMAP;
+	/*
+	 * Without the SMMU, buffers are write-combined and need no cache
+	 * sync, and dma_alloc_noncontiguous() would reject their DMA
+	 * attributes for V4L2_MEMORY_FLAG_NON_COHERENT.
+	 */
+	dst_vq->allow_cache_hints = !!vde->domain;
 	dst_vq->lock = &vde->v4l2_lock;
 	dst_vq->dma_attrs = dma_attrs;
 	dst_vq->mem_ops = mem_ops;
