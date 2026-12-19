@@ -2863,7 +2863,7 @@ int nand_monolithic_read_page_raw(struct nand_chip *chip, u8 *buf,
 	if (ret)
 		return ret;
 
-	if (buf != chip->data_buf)
+	if (buf != read_buf)
 		memcpy(buf, read_buf, mtd->writesize);
 
 	return 0;
@@ -6301,11 +6301,17 @@ static int nand_scan_tail(struct nand_chip *chip)
 
 	case NAND_ECC_ENGINE_TYPE_NONE:
 		pr_warn("NAND_ECC_ENGINE_TYPE_NONE selected by board driver. This is not recommended!\n");
-		ecc->read_page = nand_read_page_raw;
-		ecc->write_page = nand_write_page_raw;
+		/*
+		 * A raw callback alone says nothing about normal page I/O.
+		 * Only use monolithic transfers when explicitly requested.
+		 */
+		if (ecc->read_page != nand_monolithic_read_page_raw)
+			ecc->read_page = nand_read_page_raw;
+		if (ecc->write_page != nand_monolithic_write_page_raw)
+			ecc->write_page = nand_write_page_raw;
+		ecc->read_page_raw = ecc->read_page;
+		ecc->write_page_raw = ecc->write_page;
 		ecc->read_oob = nand_read_oob_std;
-		ecc->read_page_raw = nand_read_page_raw;
-		ecc->write_page_raw = nand_write_page_raw;
 		ecc->write_oob = nand_write_oob_std;
 		ecc->size = mtd->writesize;
 		ecc->bytes = 0;
