@@ -126,6 +126,7 @@ static void afs_next_locker(struct afs_vnode *vnode, int error)
 			list_del_init(&p->fl_u.afs.link);
 			p->fl_u.afs.state = error;
 			locks_wake_up(p);
+			continue;
 		}
 
 		/* Select the next locker to hand off to. */
