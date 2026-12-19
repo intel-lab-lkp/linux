@@ -575,8 +575,8 @@ static void walk_shadow_page_lockless_begin(struct kvm_vcpu *vcpu)
 		kvm_tdp_mmu_walk_lockless_begin();
 	} else {
 		/*
-		 * Prevent page table teardown by making any free-er wait during
-		 * kvm_flush_remote_tlbs() IPI to all active vcpus.
+		 * Prevent page table teardown by making the free-er wait via
+		 * kvm_flush_remote_tlbs_sync() for the lockless walk to end.
 		 */
 		local_irq_disable();
 
@@ -2877,15 +2877,12 @@ static void kvm_mmu_commit_zap_page(struct kvm *kvm,
 		return;
 
 	/*
-	 * We need to make sure everyone sees our modifications to
-	 * the page tables and see changes to vcpu->mode here. The barrier
-	 * in the kvm_flush_remote_tlbs() achieves this. This pairs
-	 * with vcpu_enter_guest and walk_shadow_page_lockless_begin/end.
-	 *
-	 * In addition, kvm_flush_remote_tlbs waits for all vcpus to exit
-	 * guest mode and/or lockless shadow page table walks.
+	 * Publish page table modifications and wait for vCPUs that were
+	 * reading shadow page tables locklessly before freeing the pages.
+	 * kvm_flush_remote_tlbs_sync() waits when it falls back to a request
+	 * and also waits for lockless walkers after an arch remote TLB flush.
 	 */
-	kvm_flush_remote_tlbs(kvm);
+	kvm_flush_remote_tlbs_sync(kvm);
 
 	list_for_each_entry_safe(sp, nsp, invalid_list, link) {
 		WARN_ON_ONCE(!sp->role.invalid || sp->root_count);
