@@ -312,6 +312,7 @@ struct ptp_ocp_sma_connector {
 	u8	default_fcn;
 	struct dpll_pin		   *dpll_pin;
 	struct dpll_pin_properties dpll_prop;
+	struct dpll_pin_frequency dpll_freqs[ARRAY_SIZE(ptp_ocp_sma_freq)];
 	dpll_tracker		   tracker;
 };
 
@@ -1489,6 +1490,12 @@ ptp_ocp_select_name_from_val(const struct ocp_selector *tbl, int val)
 		if (tbl[i].value == val)
 			return tbl[i].name;
 	return NULL;
+}
+
+static bool
+ptp_ocp_sma_has_default_input(const struct ocp_selector *tbl, int sma_nr)
+{
+	return sma_nr == 1 && ptp_ocp_select_name_from_val(tbl, 0);
 }
 
 static int
@@ -3008,9 +3015,60 @@ ptp_ocp_sma_adva_set_inputs(struct ptp_ocp *bp, int sma_nr, u32 val)
 	return 0;
 }
 
+static bool
+ptp_ocp_sma_adva_has_freq(struct ptp_ocp *bp, int sma_nr,
+			  enum ptp_ocp_sma_mode mode, u64 frequency)
+{
+	struct ptp_ocp_sma_connector *sma = &bp->sma[sma_nr - 1];
+	const struct ocp_selector *tbl = bp->sma_op->tbl[mode];
+	const struct ocp_selector *sel;
+
+	if (sma->fixed_dir && mode != sma->mode)
+		return false;
+
+	for (sel = tbl; sel->name; sel++) {
+		if (sel->frequency != frequency)
+			continue;
+		if (sma->fixed_fcn && sel->value != sma->default_fcn)
+			continue;
+		if (mode == SMA_MODE_IN && !sel->value &&
+		    !ptp_ocp_sma_has_default_input(tbl, sma_nr))
+			continue;
+		return true;
+	}
+
+	return false;
+}
+
+static void ptp_ocp_sma_adva_init(struct ptp_ocp *bp)
+{
+	int i, j;
+
+	ptp_ocp_sma_fb_init(bp);
+
+	/* DPLL properties are fixed at registration, not per direction. */
+	for (i = 0; i < OCP_SMA_NUM; i++) {
+		struct ptp_ocp_sma_connector *sma = &bp->sma[i];
+		struct dpll_pin_properties *prop = &sma->dpll_prop;
+		int count = 0;
+
+		for (j = 0; j < ARRAY_SIZE(ptp_ocp_sma_freq); j++) {
+			u64 freq = ptp_ocp_sma_freq[j].min;
+
+			if (ptp_ocp_sma_adva_has_freq(bp, i + 1, SMA_MODE_IN,
+						      freq) ||
+			    ptp_ocp_sma_adva_has_freq(bp, i + 1, SMA_MODE_OUT,
+						      freq))
+				sma->dpll_freqs[count++] = ptp_ocp_sma_freq[j];
+		}
+		prop->freq_supported = count ? sma->dpll_freqs : NULL;
+		prop->freq_supported_num = count;
+	}
+}
+
 static const struct ocp_sma_op ocp_adva_sma_op = {
 	.tbl		= { ptp_ocp_adva_sma_in, ptp_ocp_adva_sma_out },
-	.init		= ptp_ocp_sma_fb_init,
+	.init		= ptp_ocp_sma_adva_init,
 	.get		= ptp_ocp_sma_fb_get,
 	.set_inputs	= ptp_ocp_sma_adva_set_inputs,
 	.set_output	= ptp_ocp_sma_adva_set_output,
@@ -3018,7 +3076,7 @@ static const struct ocp_sma_op ocp_adva_sma_op = {
 
 static const struct ocp_sma_op ocp_adva_x1_sma_op = {
 	.tbl		= { ptp_ocp_adva_x1_sma_in, ptp_ocp_adva_x1_sma_out },
-	.init		= ptp_ocp_sma_fb_init,
+	.init		= ptp_ocp_sma_adva_init,
 	.get		= ptp_ocp_sma_fb_get,
 	.set_inputs	= ptp_ocp_sma_adva_set_inputs,
 	.set_output	= ptp_ocp_sma_adva_set_output,
@@ -3390,12 +3448,6 @@ sma_parse_inputs(const struct ocp_selector * const tbl[], const char *buf,
 out:
 	argv_free(argv);
 	return ret;
-}
-
-static bool
-ptp_ocp_sma_has_default_input(const struct ocp_selector *tbl, int sma_nr)
-{
-	return sma_nr == 1 && ptp_ocp_select_name_from_val(tbl, 0);
 }
 
 static ssize_t
