@@ -1743,7 +1743,7 @@ TRACE_EVENT(afs_rotate,
 		    __field(unsigned int,		op)
 		    __field(unsigned int,		flags)
 		    __field(unsigned int,		extra)
-		    __field(unsigned short,		iteration)
+		    __field(unsigned int,		iteration)
 		    __field(short,			server_index)
 		    __field(short,			addr_index)
 		    __field(enum afs_rotate_trace,	reason)

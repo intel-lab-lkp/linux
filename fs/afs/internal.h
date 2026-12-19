@@ -942,7 +942,7 @@ struct afs_operation {
 	s32			call_abort_code; /* Abort code from single call */
 	short			call_error;	/* Error from single call */
 	short			server_index;	/* Current server */
-	short			nr_iterations;	/* Number of server iterations */
+	unsigned int		nr_iterations;	/* Number of server iterations */
 	signed char		addr_index;	/* Current address */
 	bool			call_responded;	/* T if the current address responded */
 

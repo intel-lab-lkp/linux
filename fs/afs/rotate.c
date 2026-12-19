@@ -173,7 +173,7 @@ bool afs_select_fileserver(struct afs_operation *op)
 		return false;
 	}
 
-	if (op->nr_iterations == 0)
+	if (!op->server_list)
 		goto start;
 
 	WRITE_ONCE(op->estate->addresses->addrs[op->addr_index].last_error, error);
