@@ -3842,21 +3842,15 @@ void update_rq_avg_idle(struct rq *rq)
 }
 
 #ifdef CONFIG_SCHED_PROXY_EXEC
-static void zap_balance_callbacks(struct rq *rq);
-
-static inline void proxy_reset_donor(struct rq *rq)
+static inline void __proxy_reset_idle_donor(struct rq *rq)
 {
-	WARN_ON_ONCE(rq->donor == rq->curr);
+	put_prev_set_next_task(rq, rq->donor, rq->idle);
+	rq_set_donor(rq, rq->idle);
+}
 
-	put_prev_set_next_task(rq, rq->donor, rq->curr);
-	/*
-	 * A pick that dropped the rq lock checks next_class after relocking to
-	 * catch a higher class wakeup, see rq_modified_above(). Don't lower it.
-	 */
-	if (sched_class_above(rq->curr->sched_class, rq->next_class))
-		rq->next_class = rq->curr->sched_class;
-	rq_set_donor(rq, rq->curr);
-	zap_balance_callbacks(rq);
+static inline void proxy_reset_idle_donor(struct rq *rq)
+{
+	__proxy_reset_idle_donor(rq);
 	resched_curr(rq);
 }
 
@@ -3901,12 +3895,13 @@ static inline bool proxy_needs_return(struct rq *rq, struct task_struct *p)
 	 * Dequeue @p from its scheduling class before resetting rq->donor.
 	 * In particular, sched_ext needs to end the donor's running session
 	 * and clear SCX_TASK_QUEUED before put_prev_task_scx() is called by
-	 * proxy_reset_donor(); otherwise it would reenqueue the blocked donor.
+	 * proxy_reset_idle_donor(); otherwise it would reenqueue the blocked
+	 * donor.
 	 *
 	 * Keep on_rq set until all donor references have been replaced.
 	 */
 	if (task_current_donor(rq, p))
-		proxy_reset_donor(rq);
+		proxy_reset_idle_donor(rq);
 
 	if (dequeued)
 		__block_task(rq, p);
@@ -6941,9 +6936,8 @@ static inline void proxy_set_task_cpu(struct task_struct *p, int cpu)
 
 static inline struct task_struct *proxy_resched_idle(struct rq *rq)
 {
-	put_prev_set_next_task(rq, rq->donor, rq->idle);
+	__proxy_reset_idle_donor(rq);
 	rq->next_class = &idle_sched_class;
-	rq_set_donor(rq, rq->idle);
 	set_tsk_need_resched(rq->idle);
 	return rq->idle;
 }
@@ -6987,7 +6981,7 @@ void sched_proxy_block_task(struct rq *rq, struct task_struct *p)
 		return;
 
 	if (task_current_donor(rq, p))
-		proxy_reset_donor(rq);
+		proxy_reset_idle_donor(rq);
 
 	if (!p->se.sched_delayed)
 		block_task(rq, p, state);
