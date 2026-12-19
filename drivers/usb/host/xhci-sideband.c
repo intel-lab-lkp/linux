@@ -18,47 +18,47 @@ static struct sg_table *
 xhci_ring_to_sgtable(struct xhci_sideband *sb, struct xhci_ring *ring)
 {
 	struct xhci_segment *seg;
-	struct sg_table	*sgt;
-	unsigned int n_pages;
-	struct page **pages;
+	struct scatterlist *sg;
+	struct sg_table *sgt;
 	struct device *dev;
-	size_t sz;
-	int i;
-
-	dev = xhci_to_hcd(sb->xhci)->self.sysdev;
-	sz = ring->num_segs * TRB_SEGMENT_SIZE;
-	n_pages = PAGE_ALIGN(sz) >> PAGE_SHIFT;
-	pages = kvmalloc_objs(struct page *, n_pages);
-	if (!pages)
-		return NULL;
-
-	sgt = kzalloc_obj(*sgt);
-	if (!sgt) {
-		kvfree(pages);
-		return NULL;
-	}
+	unsigned int i;
 
 	seg = ring->first_seg;
-	if (!seg)
-		goto err;
-	/*
-	 * Rings can potentially have multiple segments, create an array that
-	 * carries page references to allocated segments.  Utilize the
-	 * sg_alloc_table_from_pages() to create the sg table, and to ensure
-	 * that page links are created.
-	 */
-	for (i = 0; i < ring->num_segs; i++) {
-		dma_get_sgtable(dev, sgt, seg->trbs, seg->dma,
-				TRB_SEGMENT_SIZE);
-		pages[i] = sg_page(sgt->sgl);
-		sg_free_table(sgt);
-		seg = seg->next;
+	if (!seg || !ring->num_segs)
+		return NULL;
+
+	dev = xhci_to_hcd(sb->xhci)->self.sysdev;
+	sgt = kzalloc_obj(*sgt);
+	if (!sgt)
+		return NULL;
+
+	if (sg_alloc_table(sgt, ring->num_segs, GFP_KERNEL)) {
+		kfree(sgt);
+		return NULL;
 	}
 
-	if (sg_alloc_table_from_pages(sgt, pages, n_pages, 0, sz, GFP_KERNEL))
-		goto err;
+	/*
+	 * Rings can potentially have multiple segments. Populate one
+	 * scatterlist entry per segment with its page, sub-page offset, and
+	 * TRB_SEGMENT_SIZE length so non-4K PAGE_SIZE kernels preserve
+	 * exact segment boundaries.
+	 */
+	for_each_sgtable_sg(sgt, sg, i) {
+		struct sg_table seg_sgt = {};
+		int ret;
 
-	kvfree(pages);
+		ret = dma_get_sgtable(dev, &seg_sgt, seg->trbs, seg->dma,
+				      TRB_SEGMENT_SIZE);
+		if (ret || !seg_sgt.sgl) {
+			if (!ret)
+				sg_free_table(&seg_sgt);
+			goto err;
+		}
+		sg_set_page(sg, sg_page(seg_sgt.sgl), TRB_SEGMENT_SIZE,
+			    offset_in_page(seg->trbs));
+		sg_free_table(&seg_sgt);
+		seg = seg->next;
+	}
 
 	/*
 	 * Save first segment dma address to sg dma_address field for the sideband
@@ -69,7 +69,7 @@ xhci_ring_to_sgtable(struct xhci_sideband *sb, struct xhci_ring *ring)
 	return sgt;
 
 err:
-	kvfree(pages);
+	sg_free_table(sgt);
 	kfree(sgt);
 
 	return NULL;
