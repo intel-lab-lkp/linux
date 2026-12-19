@@ -170,6 +170,7 @@ struct hv_netvsc_packet {
 };
 
 #define NETVSC_HASH_KEYLEN 40
+extern const u8 netvsc_hash_key[NETVSC_HASH_KEYLEN];
 
 struct netvsc_device_info {
 	unsigned char mac_adr[ETH_ALEN];

@@ -52,7 +52,7 @@ struct rndis_request {
 	u8 request_ext[RNDIS_EXT_LEN];
 };
 
-static const u8 netvsc_hash_key[NETVSC_HASH_KEYLEN] = {
+const u8 netvsc_hash_key[NETVSC_HASH_KEYLEN] = {
 	0x6d, 0x5a, 0x56, 0xda, 0x25, 0x5b, 0x0e, 0xc2,
 	0x41, 0x67, 0x25, 0x3d, 0x43, 0xa3, 0x8f, 0xb0,
 	0xd0, 0xca, 0x2b, 0xcb, 0xae, 0x7b, 0x30, 0xb4,
@@ -1491,6 +1491,8 @@ struct netvsc_device *rndis_filter_device_add(struct hv_device *dev,
 	rndis_device = get_rndis_device();
 	if (!rndis_device)
 		return ERR_PTR(-ENODEV);
+
+	memcpy(rndis_device->rss_key, device_info->rss_key, NETVSC_HASH_KEYLEN);
 
 	/* Let the inner driver handle this first to create the netvsc channel
 	 * NOTE! Once the channel is created, we may get a receive callback
