@@ -287,6 +287,22 @@ static void meson_set_max_rd_req_size(struct meson_pcie *mp, int size)
 	dw_pcie_writel_dbi(pci, offset + PCI_EXP_DEVCTL, val);
 }
 
+static void meson_set_l0s_exit_latency(struct meson_pcie *mp)
+{
+	struct dw_pcie *pci = &mp->pci;
+	u8 offset = dw_pcie_get_pcie_cap(pci);
+	u32 val;
+
+	dw_pcie_dbi_ro_wr_en(pci);
+
+	/* 2us to 4us: 255 FTS take 2us at 5 GT/s */
+	val = dw_pcie_readl_dbi(pci, offset + PCI_EXP_LNKCAP);
+	FIELD_MODIFY(PCI_EXP_LNKCAP_L0SEL, &val, 0x6);
+	dw_pcie_writel_dbi(pci, offset + PCI_EXP_LNKCAP, val);
+
+	dw_pcie_dbi_ro_wr_dis(pci);
+}
+
 static int meson_pcie_start_link(struct dw_pcie *pci)
 {
 	struct meson_pcie *mp = to_meson_pcie(pci);
@@ -346,6 +362,7 @@ static int meson_pcie_host_init(struct dw_pcie_rp *pp)
 	pp->bridge->ops = &meson_pci_ops;
 
 	meson_set_max_rd_req_size(mp, MAX_READ_REQ_SIZE);
+	meson_set_l0s_exit_latency(mp);
 
 	return 0;
 }
@@ -373,6 +390,9 @@ static int meson_pcie_probe(struct platform_device *pdev)
 	pci = &mp->pci;
 	pci->dev = dev;
 	pci->ops = &dw_pcie_ops;
+	/* With the default N_FTS of 44 the link can drop with L0s and L1 on */
+	pci->n_fts[0] = 255; /* Gen1 */
+	pci->n_fts[1] = 255; /* Gen2 */
 	pci->pp.ops = &meson_pcie_host_ops;
 	pci->num_lanes = 1;
 
