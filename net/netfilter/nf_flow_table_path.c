@@ -10,6 +10,7 @@
 #include <linux/netfilter/nf_tables.h>
 #include <net/ip.h>
 #include <net/inet_dscp.h>
+#include <net/xfrm.h>
 #include <net/netfilter/nf_tables.h>
 #include <net/netfilter/nf_tables_core.h>
 #include <net/netfilter/nf_conntrack_core.h>
@@ -269,6 +270,62 @@ static int nft_dev_forward_path(const struct nft_pktinfo *pkt,
 	return 0;
 }
 
+/* Look up the xfrm policy for the packets of this direction as they leave the
+ * box: with the addresses and ports after NAT, like nf_xfrm_me_harder() does
+ * for each packet. Consumes the reference on dst.
+ */
+static struct dst_entry *nft_flow_xfrm_lookup(const struct nft_pktinfo *pkt,
+					      const struct nf_conn *ct,
+					      struct dst_entry *dst,
+					      enum ip_conntrack_dir dir)
+{
+#ifdef CONFIG_XFRM
+	const struct nf_conntrack_tuple *tuple = &ct->tuplehash[!dir].tuple;
+	struct flowi fl = {
+		.flowi_oif	= dst->dev->ifindex,
+		.flowi_mark	= pkt->skb->mark,
+		.flowi_proto	= tuple->dst.protonum,
+	};
+	struct dst_entry *path = dst;
+	union flowi_uli *uli;
+
+	if (dst_xfrm(dst))
+		path = ((struct xfrm_dst *)dst)->route;
+
+	switch (nft_pf(pkt)) {
+	case NFPROTO_IPV4:
+		fl.u.ip4.saddr = tuple->dst.u3.ip;
+		fl.u.ip4.daddr = tuple->src.u3.ip;
+		uli = &fl.u.ip4.uli;
+		break;
+	case NFPROTO_IPV6:
+		fl.u.ip6.saddr = tuple->dst.u3.in6;
+		fl.u.ip6.daddr = tuple->src.u3.in6;
+		uli = &fl.u.ip6.uli;
+		break;
+	default:
+		return dst;
+	}
+
+	switch (tuple->dst.protonum) {
+	case IPPROTO_TCP:
+	case IPPROTO_UDP:
+		uli->ports.sport = tuple->dst.u.all;
+		uli->ports.dport = tuple->src.u.all;
+		break;
+	}
+
+	if (path != dst) {
+		dst_hold(path);
+		dst_release(dst);
+	}
+
+	return xfrm_lookup(nft_net(pkt), path, &fl, NULL, 0);
+#else
+	return dst;
+#endif
+}
+
 int nft_flow_route(const struct nft_pktinfo *pkt, const struct nf_conn *ct,
 		   struct nf_flow_route *route, enum ip_conntrack_dir dir,
 		   struct nft_flowtable *ft)
@@ -304,6 +361,18 @@ int nft_flow_route(const struct nft_pktinfo *pkt, const struct nf_conn *ct,
 
 	nf_route(nft_net(pkt), &other_dst, &fl, false, nft_pf(pkt));
 	if (!other_dst) {
+		dst_release(this_dst);
+		return -ENOENT;
+	}
+
+	this_dst = nft_flow_xfrm_lookup(pkt, ct, this_dst, dir);
+	if (IS_ERR(this_dst)) {
+		dst_release(other_dst);
+		return -ENOENT;
+	}
+
+	other_dst = nft_flow_xfrm_lookup(pkt, ct, other_dst, !dir);
+	if (IS_ERR(other_dst)) {
 		dst_release(this_dst);
 		return -ENOENT;
 	}
