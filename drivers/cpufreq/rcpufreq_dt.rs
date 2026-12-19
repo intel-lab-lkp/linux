@@ -22,22 +22,22 @@ use kernel::{
     sync::Arc,
 };
 
-/// Finds exact supply name from the OF node.
-fn find_supply_name_exact(dev: &Device, name: &str) -> Option<CString> {
-    let prop_name = CString::try_from_fmt(fmt!("{name}-supply")).ok()?;
-    dev.fwnode()?
-        .property_present(&prop_name)
-        .then(|| CString::try_from_fmt(fmt!("{name}")).ok())
-        .flatten()
-}
-
 /// Finds supply name for the CPU from DT.
 fn find_supply_names(dev: &Device, cpu: cpu::CpuId) -> Option<KVec<CString>> {
+    let node = dev.fwnode()?;
+    let find = |prop: &CStr, name: &CStr| {
+        if node.property_present(prop) {
+            CString::try_from(name).ok()
+        } else {
+            None
+        }
+    };
+
     // Try "cpu0" for older DTs, fallback to "cpu".
     (cpu.as_u32() == 0)
-        .then(|| find_supply_name_exact(dev, "cpu0"))
+        .then(|| find(c"cpu0-supply", c"cpu0"))
         .flatten()
-        .or_else(|| find_supply_name_exact(dev, "cpu"))
+        .or_else(|| find(c"cpu-supply", c"cpu"))
         .and_then(|name| kernel::kvec![name].ok())
 }
 
