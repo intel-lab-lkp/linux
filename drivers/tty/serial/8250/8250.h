@@ -21,9 +21,12 @@ struct uart_8250_dma {
 	int (*tx_dma)(struct uart_8250_port *p);
 	int (*rx_dma)(struct uart_8250_port *p);
 	bool (*use_rx_pio)(struct uart_8250_port *p);
+	int (*flush_rx_dma)(struct uart_8250_port *p);
 	void (*prepare_tx_dma)(struct uart_8250_port *p);
 	void (*finish_tx_dma)(struct uart_8250_port *p);
 	void (*prepare_rx_dma)(struct uart_8250_port *p);
+	void (*finish_rx_dma)(struct uart_8250_port *p);
+	void (*rx_recovered)(struct uart_8250_port *p);
 
 	/* Filter function */
 	dma_filter_fn		fn;
@@ -59,9 +62,14 @@ struct uart_8250_dma {
 	struct uart_8250_port	*port;
 	struct delayed_work	tx_flush_work;
 	struct ktermios		old_termios;
+	struct delayed_work	rx_flush_work;
+	unsigned long		rx_pause_deadline;
+	unsigned long		rx_retry_delay;
+	u8			rx_ier_mask;
 
 	unsigned char		tx_running;
 	unsigned char		tx_err;
+	/* RX DMA may access the FIFO; independent of callback retirement. */
 	unsigned char		rx_running;
 	/* Protected by the UART port lock. */
 	bool			tx_terminating;
@@ -72,6 +80,12 @@ struct uart_8250_dma {
 	bool			old_termios_valid;
 	bool			shutting_down;
 	bool			tx_flushed;
+	bool			rx_terminating;
+	/* Keep RX masked until the pending flush is retired. */
+	bool			rx_pause_pending;
+	bool			rx_clear_pending;
+	bool			rx_tx_pending;
+	bool			rx_err;
 };
 
 /* Suspend and live port reconfiguration retain the receiving tty. */
@@ -171,6 +185,30 @@ static inline void serial_out(struct uart_8250_port *up, int offset, int value)
 	up->port.serial_out(&up->port, offset, value);
 }
 
+static inline bool serial8250_rx_dma_running(struct uart_8250_port *up)
+{
+	return up->dma && up->dma->rx_running;
+}
+
+static inline bool serial8250_rx_dma_recovering(struct uart_8250_port *up)
+{
+	return up->dma &&
+	       (up->dma->rx_pause_pending ||
+		((up->dma->rx_err || up->dma->rx_running) && up->dma->rx_terminating));
+}
+
+/* Keep the desired enables in up->ier while RX DMA recovery masks hardware. */
+static inline void serial8250_out_IER(struct uart_8250_port *up, u8 ier)
+{
+	lockdep_assert_held_once(&up->port.lock);
+
+	if (up->dma && up->dma->shutting_down)
+		ier = 0;
+	else if (serial8250_rx_dma_recovering(up))
+		ier &= ~(UART_IER_RDI | UART_IER_RLSI | UART_IER_RTOIE | up->dma->rx_ier_mask);
+	serial_out(up, UART_IER, ier);
+}
+
 /**
  *	serial_lsr_in - Read LSR register and preserve flags across reads
  *	@up:	uart 8250 port
@@ -232,7 +270,7 @@ static inline void serial8250_mask_rx(struct uart_8250_port *up)
 
 	guard(serial8250_rpm)(up);
 	up->ier &= ~(UART_IER_RLSI | UART_IER_RDI);
-	serial_out(up, UART_IER, up->ier);
+	serial8250_out_IER(up, up->ier);
 }
 
 static inline u32 serial_dl_read(struct uart_8250_port *up)
@@ -253,7 +291,7 @@ static inline void serial8250_set_THRI(struct uart_8250_port *up)
 	if (up->ier & UART_IER_THRI)
 		return;
 	up->ier |= UART_IER_THRI;
-	serial_out(up, UART_IER, up->ier);
+	serial8250_out_IER(up, up->ier);
 
 	/* Some UARTs miss the interrupt if THRE is already asserted. */
 	if ((up->bugs & UART_BUG_TXEN) && (serial_lsr_in(up) & UART_LSR_THRE))
@@ -268,7 +306,7 @@ static inline bool serial8250_clear_THRI(struct uart_8250_port *up)
 	if (!(up->ier & UART_IER_THRI))
 		return false;
 	up->ier &= ~UART_IER_THRI;
-	serial_out(up, UART_IER, up->ier);
+	serial8250_out_IER(up, up->ier);
 	return true;
 }
 
@@ -420,7 +458,7 @@ int serial8250_tx_dma_submit(struct uart_8250_port *p, struct dma_async_tx_descr
 void serial8250_tx_dma_sync_buffer(struct uart_8250_port *p,
 				   struct scatterlist *sgl, unsigned int nents);
 extern int serial8250_rx_dma(struct uart_8250_port *);
-extern void serial8250_rx_dma_flush(struct uart_8250_port *);
+int serial8250_rx_dma_flush(struct uart_8250_port *p);
 extern int serial8250_request_dma(struct uart_8250_port *);
 extern void serial8250_release_dma(struct uart_8250_port *);
 
@@ -511,7 +549,12 @@ static inline int serial8250_rx_dma(struct uart_8250_port *p)
 {
 	return -1;
 }
-static inline void serial8250_rx_dma_flush(struct uart_8250_port *p) { }
+
+static inline int serial8250_rx_dma_flush(struct uart_8250_port *p)
+{
+	return 0;
+}
+
 static inline int serial8250_request_dma(struct uart_8250_port *p)
 {
 	return -1;
@@ -536,7 +579,8 @@ static inline bool serial8250_em485_tx_busy(struct uart_8250_port *p)
 	lockdep_assert_held_once(&port->lock);
 
 	if ((p->em485 && (!p->em485->tx_stopped || p->em485->active_timer)) ||
-	    serial8250_tx_dma_running(p) || (p->ier & UART_IER_THRI))
+	    (p->dma && p->dma->rx_tx_pending) || serial8250_tx_dma_running(p) ||
+	    (p->ier & UART_IER_THRI))
 		return true;
 
 	if (!port->state || !tty_port_initialized(&port->state->port) ||

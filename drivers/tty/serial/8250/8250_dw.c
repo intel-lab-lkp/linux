@@ -93,9 +93,15 @@ struct dw8250_data {
 
 	unsigned int		uart_16550_compatible:1;
 	unsigned int		in_idle:1;
-	unsigned int		lcr_pending:1;
 
 	u8			no_int_count;
+
+	/* Register updates deferred until DMA releases the UART. */
+	struct delayed_work	restore_work;
+	unsigned int		divisor_pending:1;
+	unsigned int		lcr_pending:1;
+	unsigned int		quot;
+	unsigned int		quot_frac;
 };
 
 static inline struct dw8250_data *to_dw8250_data(struct dw8250_port_data *data)
@@ -127,7 +133,7 @@ static void dw8250_idle_exit(struct uart_port *p)
 	if (up->capabilities & UART_CAP_FIFO)
 		serial_port_out(p, UART_FCR, up->fcr);
 	serial_port_out(p, UART_MCR, up->mcr);
-	serial_port_out(p, UART_IER, up->ier);
+	serial8250_out_IER(up, up->ier);
 
 	/* DMA Rx is restarted by IRQ handler as needed. */
 	if (up->dma)
@@ -162,16 +168,17 @@ static int dw8250_idle_enter(struct uart_port *p)
 	if (d->uart_16550_compatible)
 		return 0;
 
+	/* Do not reset the FIFO while RX DMA still owns it. */
+	if (serial8250_rx_dma_running(up) && serial8250_rx_dma_flush(up))
+		return -EBUSY;
+
 	d->in_idle = 1;
 
 	/* Prevent triggering interrupt from RBR filling */
 	serial_port_out(p, UART_IER, 0);
 
-	if (up->dma) {
-		serial8250_rx_dma_flush(up);
-		if (serial8250_tx_dma_running(up))
-			serial8250_tx_dma_pause(up);
-	}
+	if (serial8250_tx_dma_running(up))
+		serial8250_tx_dma_pause(up);
 
 	/*
 	 * Wait until Tx becomes empty + one extra frame time to ensure all bits
@@ -214,35 +221,70 @@ static int dw8250_idle_enter(struct uart_port *p)
 static void dw8250_set_divisor(struct uart_port *p, unsigned int baud,
 			       unsigned int quot, unsigned int quot_frac)
 {
+	struct dw8250_data *d = to_dw8250_data(p->private_data);
 	struct uart_8250_port *up = up_to_u8250p(p);
 	int ret;
 
 	ret = dw8250_idle_enter(p);
 	if (ret < 0)
-		return;
+		goto defer;
 
 	serial_port_out(p, UART_LCR, up->lcr | UART_LCR_DLAB);
-	if (!(serial_port_in(p, UART_LCR) & UART_LCR_DLAB))
-		goto idle_failed;
+	if (!(serial_port_in(p, UART_LCR) & UART_LCR_DLAB)) {
+		dw8250_idle_exit(p);
+		goto defer;
+	}
 
 	dw8250_set_divisor_dlf(p, quot_frac);
 	serial_dl_write(up, quot);
+	d->divisor_pending = false;
 	serial_port_out(p, UART_LCR, up->lcr);
 
-idle_failed:
 	dw8250_idle_exit(p);
+	return;
+
+defer:
+	/* A failed replay must retain the latest request for the next retry. */
+	if (d->divisor_pending || serial8250_rx_dma_recovering(up) ||
+	    (up->dma && up->dma->tx_terminating)) {
+		d->quot = quot;
+		d->quot_frac = quot_frac;
+		d->divisor_pending = true;
+	}
 }
 
+/* Either channel can be the last one to release the FIFO. */
 static void dw8250_restore_pending(struct uart_8250_port *up)
 {
 	struct uart_port *p = &up->port;
 	struct dw8250_data *d = to_dw8250_data(p->private_data);
 
+	if (up->tx_shutdown || serial8250_rx_dma_recovering(up) ||
+	    serial8250_tx_dma_running(up))
+		return;
+
+	if (d->divisor_pending)
+		dw8250_set_divisor(p, 0, d->quot, d->quot_frac);
 	if (d->lcr_pending) {
 		serial_port_out(p, UART_LCR, up->lcr);
 		if (!((serial_port_in(p, UART_LCR) ^ up->lcr) & ~UART_LCR_SPAR))
 			d->lcr_pending = false;
 	}
+
+	/* BUSY can outlast the final DMA callback on an otherwise idle port. */
+	if (d->divisor_pending || d->lcr_pending)
+		queue_delayed_work(system_freezable_wq, &d->restore_work, msecs_to_jiffies(100));
+}
+
+static void dw8250_restore_work(struct work_struct *work)
+{
+	struct dw8250_data *d = container_of(to_delayed_work(work), struct dw8250_data,
+					       restore_work);
+	struct uart_8250_port *up = d->data.dma.port;
+
+	guard(serial8250_rpm)(up);
+	guard(uart_port_lock_irqsave)(&up->port);
+	dw8250_restore_pending(up);
 }
 
 /*
@@ -273,8 +315,8 @@ static void dw8250_check_lcr(struct uart_port *p, unsigned int offset, u32 value
 	if (ret < 0) {
 		struct uart_8250_port *up = up_to_u8250p(p);
 
-		/* Break control cannot wait for an unpaused TX cancellation. */
-		if (value == up->lcr && up->dma && up->dma->tx_terminating)
+		if (value == up->lcr && (serial8250_rx_dma_recovering(up) ||
+					 (up->dma && up->dma->tx_terminating)))
 			d->lcr_pending = true;
 		goto write_err;
 	}
@@ -432,9 +474,9 @@ static void dw8250_quirk_ier_kick(struct uart_port *p)
 	if (!(lsr & UART_LSR_THRE))
 		return;
 
-	serial_port_out(p, UART_IER, up->ier | UART_IER_THRI);
+	serial8250_out_IER(up, up->ier | UART_IER_THRI);
 	serial_port_in(p, UART_LCR);		/* safe, no side-effects */
-	serial_port_out(p, UART_IER, up->ier);
+	serial8250_out_IER(up, up->ier);
 }
 
 static int dw8250_handle_irq(struct uart_port *p)
@@ -471,6 +513,9 @@ static int dw8250_handle_irq(struct uart_port *p)
 
 	d->no_int_count = 0;
 
+	if (up->dma && up->dma->shutting_down)
+		return 1;
+
 	/*
 	 * There are ways to get Designware-based UARTs into a state where
 	 * they are asserting UART_IIR_RX_TIMEOUT but there is no actual
@@ -478,10 +523,11 @@ static int dw8250_handle_irq(struct uart_port *p)
 	 * read.  If we don't do this then the "RX TIMEOUT" interrupt will
 	 * fire forever.
 	 *
-	 * This problem has only been observed so far when not in DMA mode
-	 * so we limit the workaround only to non-DMA mode.
+	 * Only read the FIFO when DMA no longer owns it, including PIO fallback
+	 * after a DMA error.
 	 */
-	if (!(quirks & DW_UART_QUIRK_SKIP_EMPTY_FIFO_READ) && !up->dma && rx_timeout) {
+	if (!(quirks & DW_UART_QUIRK_SKIP_EMPTY_FIFO_READ) &&
+	    !serial8250_rx_dma_running(up) && rx_timeout) {
 		status = serial_lsr_in(up);
 
 		/*
@@ -493,16 +539,6 @@ static int dw8250_handle_irq(struct uart_port *p)
 		 */
 		if (!(status & (UART_LSR_DR | UART_LSR_BI)))
 			serial_port_in(p, d->data.srbr);
-	}
-
-	/* Manually stop the Rx DMA transfer when acting as flow controller */
-	if (quirks & DW_UART_QUIRK_IS_DMA_FC && up->dma && up->dma->rx_running && rx_timeout) {
-		status = serial_lsr_in(up);
-
-		if (status & (UART_LSR_DR | UART_LSR_BI)) {
-			dw8250_writel_ext(p, RZN1_UART_RDMACR, 0);
-			dw8250_writel_ext(p, DW_UART_DMASA, 1);
-		}
 	}
 
 	serial8250_handle_irq_locked(p, iir);
@@ -624,6 +660,13 @@ static void dw8250_prepare_rx_dma(struct uart_8250_port *p)
 	dw8250_writel_ext(up, RZN1_UART_RDMACR, val);
 }
 
+/* Stop requests from the UART when it acts as the DMA flow controller. */
+static void dw8250_finish_rx_dma(struct uart_8250_port *p)
+{
+	dw8250_writel_ext(&p->port, RZN1_UART_RDMACR, 0);
+	dw8250_writel_ext(&p->port, DW_UART_DMASA, 1);
+}
+
 static int dw8250_ier_mask_startup(struct uart_port *p)
 {
 	struct dw8250_data *d = to_dw8250_data(p->private_data);
@@ -675,6 +718,7 @@ static void dw8250_quirks(struct uart_port *p, struct dw8250_data *data)
 		data->data.dma.rxconf.device_fc = 1;
 		data->data.dma.prepare_tx_dma = dw8250_prepare_tx_dma;
 		data->data.dma.prepare_rx_dma = dw8250_prepare_rx_dma;
+		data->data.dma.finish_rx_dma = dw8250_finish_rx_dma;
 	}
 	if (quirks & DW_UART_QUIRK_APMC0D08) {
 		p->iotype = UPIO_MEM32;
@@ -682,8 +726,10 @@ static void dw8250_quirks(struct uart_port *p, struct dw8250_data *data)
 		p->serial_in = dw8250_serial_in32;
 		data->uart_16550_compatible = true;
 	}
-	if (data->pdata->ier_mask)
+	if (data->pdata->ier_mask) {
+		data->data.dma.rx_ier_mask = data->pdata->ier_mask;
 		p->startup = dw8250_ier_mask_startup;
+	}
 }
 
 static void dw8250_reset_control_assert(void *data)
@@ -695,7 +741,11 @@ static void dw8250_shutdown(struct uart_port *port)
 {
 	struct dw8250_data *d = to_dw8250_data(port->private_data);
 
+	/* tx_shutdown prevents the DMA callbacks from queuing another replay. */
+	cancel_delayed_work_sync(&d->restore_work);
 	serial8250_do_shutdown(port);
+	d->divisor_pending = false;
+	d->lcr_pending = false;
 	d->no_int_count = 0;
 }
 
@@ -908,19 +958,20 @@ static int dw8250_probe(struct platform_device *pdev)
 
 	data->uart_16550_compatible = device_property_read_bool(dev, "snps,uart-16550-compatible");
 
+	INIT_DELAYED_WORK(&data->restore_work, dw8250_restore_work);
+	p->shutdown = dw8250_shutdown;
+	data->data.dma.rx_recovered = dw8250_restore_pending;
+	data->data.dma.finish_tx_dma = dw8250_restore_pending;
 	data->pdata = device_get_match_data(p->dev);
 	if (data->pdata)
 		dw8250_quirks(p, data);
 
 	/* If the Busy Functionality is not implemented, don't handle it */
-	if (data->uart_16550_compatible) {
+	if (data->uart_16550_compatible)
 		p->handle_irq = NULL;
-	} else if (data->pdata) {
+	else if (data->pdata)
 		p->handle_irq = dw8250_handle_irq;
-		p->shutdown = dw8250_shutdown;
-	}
 
-	data->data.dma.finish_tx_dma = dw8250_restore_pending;
 	dw8250_setup_dma_filter(p, data);
 
 	if (data->pdata && data->pdata->setup)
