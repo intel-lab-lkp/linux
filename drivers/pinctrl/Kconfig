@@ -188,6 +188,16 @@ config PINCTRL_BM1880
 	help
 	  Pinctrl driver for Bitmain BM1880 SoC.
 
+config PINCTRL_CDCE6214
+	tristate "TI CDCE6214 pin configuration support"
+	depends on MFD_CDCE6214 && OF
+	select GENERIC_PINCONF
+	help
+	  Pin configuration support for the TI CDCE6214 clock generator.
+	  It sets the signal type of the reference inputs and clock
+	  outputs, the crystal load capacitance and bias current, and the
+	  CMOS output mode.
+
 config PINCTRL_CY8C95X0
 	tristate "Cypress CY8C95X0 I2C pinctrl and GPIO driver"
 	depends on I2C
