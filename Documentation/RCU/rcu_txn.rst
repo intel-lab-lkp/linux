@@ -325,9 +325,19 @@ entries, newest first.  Lookups run under RCU alone, and mark the entries
 they find.  Before an eviction, the marked entries at the tail get a second
 chance: they move to the front.
 
-Each change is one transaction over both structures.  ``rcu_txn_cache_mutex``
-excludes its writers with a single mutex.  ``CONFIG_SAMPLE_RCU_TXN`` builds
-it.
+``rcu_txn_cache_mutex`` excludes its writers with a single mutex.  Each
+change is one transaction over both structures.
+
+``rcu_txn_cache_node_lock`` gives every node a spinlock instead.  A writer
+finds the nodes of its operation under RCU, locks them in address order, and
+checks that they did not change.  Deletions and updates of entries that are
+not neighbours then run in parallel.  Insertions still meet at the head of
+the list.  Each transaction is small enough to be a local one, so it cannot
+fail.
+
+The comment at the top of each file describes the sample.
+
+``CONFIG_SAMPLE_RCU_TXN`` builds both.
 
 Debugging
 =========

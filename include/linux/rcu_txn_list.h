@@ -174,6 +174,8 @@
  *   - the node that it is anchored on;
  *   - the neighbours of both.
  *
+ * samples/rcu_txn/rcu_txn_cache_node_lock.c locks this way.
+ *
  * Each operation has two forms.  An _rcu form runs in a local transaction:
  * see rcu_txn_init_local().  It allocates nothing, so it cannot fail for want
  * of memory, even on a teardown path.  A _prepare form records into a
