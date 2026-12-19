@@ -42,6 +42,9 @@ int intel_lpss_probe(struct device *dev,
 		     const struct intel_lpss_platform_info *info);
 void intel_lpss_remove(struct device *dev);
 
+int intel_lpss_register_dummy_irq_handler(struct device *dev,
+					  const struct intel_lpss_platform_info *info);
+
 extern const struct dev_pm_ops intel_lpss_pm_ops;
 
 #endif /* __MFD_INTEL_LPSS_H */

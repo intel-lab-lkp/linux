@@ -427,6 +427,24 @@ int intel_lpss_probe(struct device *dev,
 	intel_lpss_ltr_expose(lpss);
 	intel_lpss_debugfs_add(lpss);
 
+	/*
+	 * The dummy IRQ handler has to be registered before any of the MFD
+	 * child device drivers registers its own IRQ handler. Otherwise
+	 * the interrupt storm, caused by a GPIO configured in Direct IRQ
+	 * mode on the same line, makes the kernel disable that IRQ line.
+	 *
+	 * See https://bugzilla.kernel.org/show_bug.cgi?id=219799 for details.
+	 *
+	 * It is limited to the I²C host controllers because all of the faulty
+	 * cases observed so far are with I²C connected devices, such as
+	 * touchpads.
+	 */
+	if (lpss->type == LPSS_DEV_I2C) {
+		ret = intel_lpss_register_dummy_irq_handler(dev, info);
+		if (ret)
+			goto err_remove_ltr;
+	}
+
 	if (intel_lpss_has_idma(lpss)) {
 		ret = mfd_add_devices(dev, lpss->devid, &intel_lpss_idma64_cell,
 				      1, info->mem, info->irq, NULL);
