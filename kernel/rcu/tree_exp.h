@@ -804,8 +804,24 @@ static void rcu_exp_handler(void *unused)
 		return;
 	}
 
-	// Fourth and finally, negative nesting depth should not happen.
-	WARN_ON_ONCE(1);
+	/*
+	 * Fourth and finally, negative nesting depth should not happen,
+	 * but if some buggy code has invoked an unpaired rcu_read_unlock(),
+	 * the task is not in a reader.  Warn, and then handle it like the
+	 * zero-depth case above, but via rcu_preempt_deferred_qs(), which
+	 * also cleans up any other pending ->rcu_read_unlock_special state.
+	 * Simply returning would leave this CPU's ->expmask bit set with
+	 * nothing left to clear it, because the IPI is not resent, so the
+	 * expedited grace period would never end.
+	 */
+	WARN_ONCE(1, "rcu: %s/%d has negative RCU nesting depth %d\n",
+		  t->comm, t->pid, depth);
+	WRITE_ONCE(rdp->cpu_no_qs.b.exp, true);
+	if (!(preempt_count() & (PREEMPT_MASK | SOFTIRQ_MASK)) ||
+	    rcu_is_cpu_rrupt_from_idle())
+		rcu_preempt_deferred_qs(t);
+	else
+		rcu_exp_need_qs();
 }
 
 /*
