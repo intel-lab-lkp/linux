@@ -812,6 +812,10 @@ static const struct of_device_id s4_pll_clkc_match_table[] = {
 		.compatible = "amlogic,s4-pll-clkc",
 		.data = &s4_pll_clkc_data,
 	},
+	{
+		.compatible = "amlogic,sc2-pll-clkc",
+		.data = &s4_pll_clkc_data,
+	},
 	{}
 };
 MODULE_DEVICE_TABLE(of, s4_pll_clkc_match_table);
