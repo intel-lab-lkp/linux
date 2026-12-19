@@ -212,6 +212,15 @@ static int pvr_vm_bind_op_exec(struct pvr_vm_bind_op *bind_op)
 	return -EINVAL;
 }
 
+static void pvr_vm_bind_op_sync(struct pvr_vm_bind_op *op)
+{
+	pvr_mmu_op_context_sync(op->mmu_op_ctx);
+
+	/* Unmaps should be flushed immediately. Map flushes can be deferred. */
+	if (op->type == PVR_VM_BIND_TYPE_UNMAP)
+		pvr_mmu_flush_exec(op->vm_ctx->pvr_dev, true);
+}
+
 static void pvr_vm_bind_op_fini(struct pvr_vm_bind_op *bind_op)
 {
 	drm_gpuvm_bo_put(bind_op->gpuvm_bo);
@@ -733,6 +742,7 @@ pvr_vm_map(struct pvr_vm_context *vm_ctx, struct pvr_gem_object *pvr_obj,
 		goto err_cleanup;
 
 	err = pvr_vm_bind_op_exec(&bind_op);
+	pvr_vm_bind_op_sync(&bind_op);
 
 	drm_gpuvm_exec_unlock(&vm_exec);
 
@@ -789,6 +799,7 @@ pvr_vm_unmap_obj_locked(struct pvr_vm_context *vm_ctx,
 		goto err_cleanup;
 
 	err = pvr_vm_bind_op_exec(&bind_op);
+	pvr_vm_bind_op_sync(&bind_op);
 
 	drm_gpuvm_exec_unlock(&vm_exec);
 
