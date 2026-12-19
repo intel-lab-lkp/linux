@@ -6750,6 +6750,8 @@ static int ath11k_mac_op_start(struct ieee80211_hw *hw)
 
 err:
 	ar->state = ATH11K_STATE_OFF;
+	/* a restart that failed leaves the radio off */
+	ath11k_core_reset_radio_done(ar);
 	mutex_unlock(&ar->conf_mutex);
 
 	return ret;
@@ -6771,6 +6773,11 @@ static void ath11k_mac_op_stop(struct ieee80211_hw *hw, bool suspend)
 			   ret);
 
 	clear_bit(ATH11K_CAC_RUNNING, &ar->dev_flags);
+	/*
+	 * A radio that mac80211 stops before the restart of a reset is over
+	 * does not report from ath11k_mac_op_reconfig_complete().
+	 */
+	ath11k_core_reset_radio_done(ar);
 	ar->state = ATH11K_STATE_OFF;
 	mutex_unlock(&ar->conf_mutex);
 
@@ -9258,8 +9265,6 @@ ath11k_mac_op_reconfig_complete(struct ieee80211_hw *hw,
 				enum ieee80211_reconfig_type reconfig_type)
 {
 	struct ath11k *ar = hw->priv;
-	struct ath11k_base *ab = ar->ab;
-	int recovery_count;
 	struct ath11k_vif *arvif;
 
 	if (reconfig_type != IEEE80211_RECONFIG_TYPE_RESTART)
@@ -9277,29 +9282,7 @@ ath11k_mac_op_reconfig_complete(struct ieee80211_hw *hw,
 		    ar->alpha2[0] != 0 && ar->alpha2[1] != 0)
 			ath11k_reg_set_cc(ar);
 
-		if (ab->is_reset) {
-			recovery_count = atomic_inc_return(&ab->recovery_count);
-			ath11k_dbg(ab, ATH11K_DBG_BOOT,
-				   "recovery count %d\n", recovery_count);
-			/* When there are multiple radios in an SOC,
-			 * the recovery has to be done for each radio
-			 */
-			if (recovery_count == ab->num_radios) {
-				ab->is_reset = false;
-				atomic_set(&ab->fail_cont_count, 0);
-
-				/*
-				 * A reset that starts once reset_count is
-				 * down sets is_reset; order the stores above
-				 * before it. Pairs with the
-				 * atomic_inc_return() in ath11k_core_reset().
-				 */
-				smp_mb__before_atomic();
-				atomic_dec(&ab->reset_count);
-				complete(&ab->reset_complete);
-				ath11k_dbg(ab, ATH11K_DBG_BOOT, "reset success\n");
-			}
-		}
+		ath11k_core_reset_radio_done(ar);
 		if (ar->ab->hw_params.support_fw_mac_sequence) {
 			list_for_each_entry(arvif, &ar->arvifs, list) {
 				if (arvif->is_up && arvif->vdev_type == WMI_VDEV_TYPE_STA)

@@ -2464,11 +2464,16 @@ void ath11k_core_pre_reconfigure_recovery(struct ath11k_base *ab)
 	reinit_completion(&ab->driver_recovery);
 }
 
-static void ath11k_core_post_reconfigure_recovery(struct ath11k_base *ab)
+/*
+ * Returns the number of radios whose mac80211 restart reports back. In a
+ * reset, each of them reports to it, see ath11k_core_reset_radio_done().
+ */
+static int ath11k_core_post_reconfigure_recovery(struct ath11k_base *ab,
+						 bool reset)
 {
 	struct ath11k *ar;
 	struct ath11k_pdev *pdev;
-	int i;
+	int i, restarting = 0;
 
 	for (i = 0; i < ab->num_radios; i++) {
 		pdev = &ab->pdevs[i];
@@ -2504,27 +2509,163 @@ static void ath11k_core_post_reconfigure_recovery(struct ath11k_base *ab)
 			break;
 		}
 
+		if (ar->state == ATH11K_STATE_RESTARTING ||
+		    ar->state == ATH11K_STATE_RESTARTED) {
+			restarting++;
+			if (reset) {
+				ar->reset_counted = true;
+				atomic_inc(&ab->reset_radios);
+			}
+		}
+
 		mutex_unlock(&ar->conf_mutex);
 	}
 	complete(&ab->driver_recovery);
+
+	return restarting;
+}
+
+/*
+ * Ends a reset started by ath11k_core_reset(). A reset ends under base_lock,
+ * and the restart work sets ATH11K_FLAG_RESET_FW_READY under it only while a
+ * reset is in progress, so each reset ends once. A reset raises reset_count
+ * under base_lock too: one that finds the count down finds is_reset clear,
+ * and one that does not is woken by the end.
+ */
+static void ath11k_core_reset_done(struct ath11k_base *ab, bool ok)
+{
+	lockdep_assert_held(&ab->base_lock);
+
+	ab->is_reset = false;
+	if (ok) {
+		atomic_set(&ab->fail_cont_count, 0);
+	} else {
+		ab->reset_fail_timeout = jiffies + ATH11K_RESET_FAIL_TIMEOUT_HZ;
+		atomic_inc(&ab->fail_cont_count);
+	}
+	atomic_dec(&ab->reset_count);
+	complete(&ab->reset_complete);
+	ath11k_dbg(ab, ATH11K_DBG_BOOT, "reset %s\n",
+		   ok ? "success" : "failed");
+}
+
+/*
+ * A reset ends once each radio that it counted has reported back and its
+ * firmware is back. The last radio to report and the restart work that
+ * brings the firmware back both get here; the one that clears the flag
+ * ends the reset.
+ */
+static void ath11k_core_reset_end(struct ath11k_base *ab)
+{
+	spin_lock_bh(&ab->base_lock);
+	if (test_and_clear_bit(ATH11K_FLAG_RESET_FW_READY, &ab->dev_flags))
+		ath11k_core_reset_done(ab, true);
+	spin_unlock_bh(&ab->base_lock);
+}
+
+/*
+ * Ends the reset in progress, if any, as failed. Neither its radios nor its
+ * restart work end it afterwards.
+ */
+static void ath11k_core_reset_fail(struct ath11k_base *ab)
+{
+	lockdep_assert_held(&ab->base_lock);
+
+	if (!ab->is_reset)
+		return;
+
+	clear_bit(ATH11K_FLAG_RESET_FW_READY, &ab->dev_flags);
+	ath11k_core_reset_done(ab, false);
+}
+
+/**
+ * ath11k_core_reset_radio_done() - report a radio to the reset that counted it
+ * @ar: radio
+ *
+ * Called under conf_mutex when the mac80211 restart of the radio is over:
+ * it completed, it failed and left the radio off, or mac80211 stopped the
+ * radio. Does nothing for a radio that no reset in progress counted.
+ */
+void ath11k_core_reset_radio_done(struct ath11k *ar)
+{
+	struct ath11k_base *ab = ar->ab;
+
+	lockdep_assert_held(&ar->conf_mutex);
+
+	if (!ar->reset_counted)
+		return;
+
+	ar->reset_counted = false;
+	ath11k_dbg(ab, ATH11K_DBG_BOOT, "reset radio %d done\n", ar->pdev_idx);
+
+	/*
+	 * Before the flag is tested under base_lock, under which the restart
+	 * work sets it before it reads the count: one of the two sees the
+	 * other.
+	 */
+	if (atomic_dec_and_test(&ab->reset_radios))
+		ath11k_core_reset_end(ab);
+}
+
+/*
+ * A radio that an earlier reset counted no longer reports to it once this
+ * returns: its report would count toward the reset that starts.
+ */
+static void ath11k_core_reset_uncount(struct ath11k_base *ab)
+{
+	struct ath11k *ar;
+	int i;
+
+	for (i = 0; i < ab->num_radios; i++) {
+		ar = ab->pdevs[i].ar;
+		if (!ar)
+			continue;
+
+		mutex_lock(&ar->conf_mutex);
+		ar->reset_counted = false;
+		mutex_unlock(&ar->conf_mutex);
+	}
 }
 
 static void ath11k_core_restart(struct work_struct *work)
 {
 	struct ath11k_base *ab = container_of(work, struct ath11k_base, restart_work);
+	bool is_reset;
 	int ret;
 
 	ret = ath11k_core_reconfigure_on_crash(ab);
 	if (ret) {
 		ath11k_err(ab, "failed to reconfigure driver on crash recovery\n");
+		/* the firmware of a reset is not back: the reset failed */
+		spin_lock_bh(&ab->base_lock);
+		ath11k_core_reset_fail(ab);
+		spin_unlock_bh(&ab->base_lock);
 		return;
 	}
 
-	if (ab->is_reset)
+	/*
+	 * The radio that reconfigure_complete wakes can end the reset and
+	 * clear is_reset before a second read. A reset that has ended does
+	 * not get the flag.
+	 */
+	spin_lock_bh(&ab->base_lock);
+	is_reset = ab->is_reset;
+	if (is_reset)
+		set_bit(ATH11K_FLAG_RESET_FW_READY, &ab->dev_flags);
+	spin_unlock_bh(&ab->base_lock);
+
+	if (is_reset) {
 		complete_all(&ab->reconfigure_complete);
 
-	if (!ab->is_reset)
-		ath11k_core_post_reconfigure_recovery(ab);
+		/*
+		 * Every radio that the reset counted has reported back before
+		 * the firmware was, or it counted none.
+		 */
+		if (!atomic_read(&ab->reset_radios))
+			ath11k_core_reset_end(ab);
+	} else {
+		ath11k_core_post_reconfigure_recovery(ab, false);
+	}
 
 	complete(&ab->restart_completed);
 }
@@ -2532,7 +2673,7 @@ static void ath11k_core_restart(struct work_struct *work)
 static void ath11k_core_reset(struct work_struct *work)
 {
 	struct ath11k_base *ab = container_of(work, struct ath11k_base, reset_work);
-	int reset_count, fail_cont_count;
+	int reset_count, fail_cont_count, radios;
 	long time_left;
 
 	if (!(test_bit(ATH11K_FLAG_REGISTERED, &ab->dev_flags))) {
@@ -2552,7 +2693,11 @@ static void ath11k_core_reset(struct work_struct *work)
 	    time_before(jiffies, ab->reset_fail_timeout))
 		return;
 
+	/* under base_lock, as a reset ends, see ath11k_core_reset_done() */
+	spin_lock_bh(&ab->base_lock);
+	reinit_completion(&ab->reset_complete);
 	reset_count = atomic_inc_return(&ab->reset_count);
+	spin_unlock_bh(&ab->base_lock);
 
 	if (reset_count > 1) {
 		/* Sometimes it happened another reset worker before the previous one
@@ -2561,37 +2706,49 @@ static void ath11k_core_reset(struct work_struct *work)
 		 */
 		ath11k_warn(ab, "already resetting count %d\n", reset_count);
 
-		reinit_completion(&ab->reset_complete);
 		time_left = wait_for_completion_timeout(&ab->reset_complete,
 							ATH11K_RESET_TIMEOUT_HZ);
 
-		if (time_left) {
+		/* the previous reset ended and brought the firmware back */
+		if (time_left && !atomic_read(&ab->fail_cont_count)) {
 			ath11k_dbg(ab, ATH11K_DBG_BOOT, "to skip reset\n");
 			atomic_dec(&ab->reset_count);
 			return;
 		}
-
-		ab->reset_fail_timeout = jiffies + ATH11K_RESET_FAIL_TIMEOUT_HZ;
-		/* Record the continuous recovery fail count when recovery failed*/
-		atomic_inc(&ab->fail_cont_count);
 	}
 
 	ath11k_dbg(ab, ATH11K_DBG_BOOT, "reset starting\n");
+	/*
+	 * A restart work still running reads the reset state that this reset
+	 * sets up: let it finish with the state of the reset it belongs to,
+	 * or of none.
+	 */
+	flush_work(&ab->restart_work);
+	/*
+	 * An earlier reset that has not ended by now failed. It is ended here,
+	 * which counts the failure and drops its reset_count, and its radios
+	 * do not report to this one.
+	 */
+	spin_lock_bh(&ab->base_lock);
+	ath11k_core_reset_fail(ab);
+	spin_unlock_bh(&ab->base_lock);
+	ath11k_core_reset_uncount(ab);
 
 	ab->is_reset = true;
-	atomic_set(&ab->recovery_count, 0);
+	atomic_set(&ab->reset_radios, 0);
 	reinit_completion(&ab->recovery_start);
 
 	ath11k_coredump_collect(ab);
 	ath11k_core_pre_reconfigure_recovery(ab);
 
 	reinit_completion(&ab->reconfigure_complete);
-	ath11k_core_post_reconfigure_recovery(ab);
+	radios = ath11k_core_post_reconfigure_recovery(ab, true);
 
-	ath11k_dbg(ab, ATH11K_DBG_BOOT, "waiting recovery start...\n");
-
-	time_left = wait_for_completion_timeout(&ab->recovery_start,
-						ATH11K_RECOVER_START_TIMEOUT_HZ);
+	if (radios) {
+		ath11k_dbg(ab, ATH11K_DBG_BOOT, "waiting recovery start...\n");
+		wait_for_completion_timeout(&ab->recovery_start,
+					    ATH11K_RECOVER_START_TIMEOUT_HZ);
+	}
 
 	ath11k_hif_power_down(ab, false);
 	ath11k_hif_power_up(ab);
