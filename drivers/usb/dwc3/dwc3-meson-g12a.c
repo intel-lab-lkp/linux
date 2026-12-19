@@ -755,12 +755,6 @@ static int dwc3_meson_g12a_probe(struct platform_device *pdev)
 	if (ret)
 		goto err_rearm;
 
-	if (priv->vbus) {
-		ret = regulator_enable(priv->vbus);
-		if (ret)
-			goto err_rearm;
-	}
-
 	/* Get dr_mode */
 	priv->otg_mode = usb_get_dr_mode(dev);
 
@@ -768,6 +762,12 @@ static int dwc3_meson_g12a_probe(struct platform_device *pdev)
 		priv->otg_phy_mode = PHY_MODE_USB_DEVICE;
 	else
 		priv->otg_phy_mode = PHY_MODE_USB_HOST;
+
+	if (priv->vbus && priv->otg_phy_mode == PHY_MODE_USB_HOST) {
+		ret = regulator_enable(priv->vbus);
+		if (ret)
+			goto err_rearm;
+	}
 
 	ret = priv->drvdata->usb_init(priv);
 	if (ret)
@@ -819,7 +819,7 @@ err_phys_exit:
 		phy_exit(priv->phys[i]);
 
 err_disable_regulator:
-	if (priv->vbus)
+	if (priv->vbus && priv->otg_phy_mode == PHY_MODE_USB_HOST)
 		regulator_disable(priv->vbus);
 
 err_rearm:
@@ -857,6 +857,9 @@ static void dwc3_meson_g12a_remove(struct platform_device *pdev)
 		phy_power_off(priv->phys[i]);
 		phy_exit(priv->phys[i]);
 	}
+
+	if (priv->vbus && priv->otg_phy_mode == PHY_MODE_USB_HOST)
+		regulator_disable(priv->vbus);
 
 	pm_runtime_disable(dev);
 	pm_runtime_put_noidle(dev);
