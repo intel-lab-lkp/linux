@@ -5572,7 +5572,13 @@ void intel_guc_submission_print_context_info(struct intel_guc *guc,
 
 	xa_lock_irqsave(&guc->context_lookup, flags);
 	xa_for_each(&guc->context_lookup, index, ce) {
+		bool do_put;
+
 		GEM_BUG_ON(intel_context_is_child(ce));
+
+		do_put = kref_get_unless_zero(&ce->ref);
+		if (do_put)
+			xa_unlock_irqrestore(&guc->context_lookup, flags);
 
 		guc_log_context(p, ce);
 		guc_log_context_priority(p, ce);
@@ -5605,6 +5611,11 @@ void intel_guc_submission_print_context_info(struct intel_guc *guc,
 
 			for_each_child(ce, child)
 				guc_log_context(p, child);
+		}
+
+		if (do_put) {
+			intel_context_put(ce);
+			xa_lock_irqsave(&guc->context_lookup, flags);
 		}
 	}
 	xa_unlock_irqrestore(&guc->context_lookup, flags);
