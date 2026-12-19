@@ -1130,6 +1130,7 @@ free_workqueues:
 err:
 	CX18_ERR("Error %d on initialization\n", retval);
 
+	v4l2_ctrl_handler_free(&cx->cxhdl.hdl);
 	v4l2_device_unregister(&cx->v4l2_dev);
 	kfree(cx);
 	return retval;
@@ -1293,6 +1294,7 @@ static void cx18_remove(struct pci_dev *pci_dev)
 			kfree(cx->vbi.sliced_mpeg_data[i]);
 
 	v4l2_ctrl_handler_free(&cx->av_state.hdl);
+	v4l2_ctrl_handler_free(&cx->cxhdl.hdl);
 
 	CX18_INFO("Removed %s\n", cx->card_name);
 
