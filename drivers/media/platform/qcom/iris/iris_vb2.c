@@ -6,6 +6,7 @@
 #include <media/videobuf2-dma-contig.h>
 #include <media/v4l2-event.h>
 #include <media/v4l2-mem2mem.h>
+#include <linux/pm_runtime.h>
 
 #include "iris_common.h"
 #include "iris_instance.h"
@@ -295,8 +296,16 @@ void iris_vb2_buf_queue(struct vb2_buffer *vb2)
 	struct v4l2_m2m_ctx *m2m_ctx;
 	struct iris_inst *inst;
 	int ret = 0;
+	int pm_ret;
 
 	inst = vb2_get_drv_priv(vb2->vb2_queue);
+
+	/* Runtime suspend waits for the IRQ thread, which may need inst->lock. */
+	pm_ret = pm_runtime_resume_and_get(inst->core->dev);
+	if (pm_ret < 0) {
+		v4l2_m2m_buf_done(vbuf, VB2_BUF_STATE_ERROR);
+		return;
+	}
 
 	mutex_lock(&inst->lock);
 	if (inst->state == IRIS_INST_ERROR) {
@@ -346,4 +355,5 @@ exit:
 		v4l2_m2m_buf_done(vbuf, VB2_BUF_STATE_ERROR);
 	}
 	mutex_unlock(&inst->lock);
+	pm_runtime_put_autosuspend(inst->core->dev);
 }
