@@ -3630,6 +3630,7 @@ static void nfs4_close_done(struct rpc_task *task, void *data)
 			goto out_release;
 		case -NFS4ERR_ADMIN_REVOKED:
 		case -NFS4ERR_STALE_STATEID:
+		case -ESTALE:
 		case -NFS4ERR_EXPIRED:
 			nfs4_free_revoked_stateid(server,
 					&calldata->arg.stateid,
@@ -6793,6 +6794,7 @@ static void nfs4_delegreturn_done(struct rpc_task *task, void *calldata)
 		break;
 	case -NFS4ERR_ADMIN_REVOKED:
 	case -NFS4ERR_DELEG_REVOKED:
+	case -ESTALE:
 	case -NFS4ERR_EXPIRED:
 		nfs4_free_revoked_stateid(data->res.server,
 				data->args.stateid,
@@ -7163,6 +7165,7 @@ static void nfs4_locku_done(struct rpc_task *task, void *data)
 				break;
 			fallthrough;
 		case -NFS4ERR_ADMIN_REVOKED:
+		case -ESTALE:
 		case -NFS4ERR_EXPIRED:
 			nfs4_free_revoked_stateid(calldata->server,
 					&calldata->arg.stateid,
