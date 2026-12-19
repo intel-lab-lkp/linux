@@ -1196,7 +1196,7 @@ void device_initial_probe(struct device *dev)
 	if (!sp)
 		return;
 
-	if (sp->drivers_autoprobe) {
+	if (sp->drivers_autoprobe || dev->driver) {
 		ret = __device_attach(dev, true);
 		if (ret == 2)
 			__device_attach(dev, false);
