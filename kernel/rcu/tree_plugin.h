@@ -419,6 +419,25 @@ void __rcu_read_lock(void)
 EXPORT_SYMBOL_GPL(__rcu_read_lock);
 
 /*
+ * An rcu_read_unlock() without a matching rcu_read_lock() has driven
+ * ->rcu_read_lock_nesting negative.  Unless CONFIG_PROVE_LOCKING is set,
+ * nothing else notices this until a later scheduling-clock interrupt or
+ * expedited-grace-period IPI happens to sample the counter, by which time
+ * the offending call site is long gone.  Complain here instead, so that
+ * the backtrace names the unbalanced caller (or, if the extra unlock was
+ * nested inside another reader, the outermost reader that contains it),
+ * and clamp the count to zero: the task cannot be in a reader any more,
+ * and a negative count would otherwise block expedited grace periods.
+ */
+static int __cold rcu_read_unlock_underflow(struct task_struct *t, int rrln)
+{
+	WARN_ONCE(1, "rcu: unbalanced rcu_read_unlock() by %s/%d, nesting %d, resetting to 0\n",
+		  t->comm, t->pid, rrln);
+	rcu_preempt_depth_set(0);
+	return 0;
+}
+
+/*
  * Preemptible RCU implementation for rcu_read_unlock().
  * Decrement ->rcu_read_lock_nesting.  If the result is zero (outermost
  * rcu_read_unlock()) and ->rcu_read_unlock_special is non-zero, then
@@ -428,18 +447,19 @@ EXPORT_SYMBOL_GPL(__rcu_read_lock);
 void __rcu_read_unlock(void)
 {
 	struct task_struct *t = current;
+	int rrln;
 
 	barrier();  // critical section before exit code.
-	if (rcu_preempt_read_exit() == 0) {
+	rrln = rcu_preempt_read_exit();
+	if (unlikely(rrln < 0))
+		rrln = rcu_read_unlock_underflow(t, rrln);
+	if (rrln == 0) {
 		barrier();  // critical-section exit before .s check.
 		if (unlikely(READ_ONCE(t->rcu_read_unlock_special.s)))
 			rcu_read_unlock_special(t);
 	}
-	if (IS_ENABLED(CONFIG_PROVE_LOCKING)) {
-		int rrln = rcu_preempt_depth();
-
-		WARN_ON_ONCE(rrln < 0 || rrln > RCU_NEST_PMAX);
-	}
+	if (IS_ENABLED(CONFIG_PROVE_LOCKING))
+		WARN_ON_ONCE(rcu_preempt_depth() > RCU_NEST_PMAX);
 }
 EXPORT_SYMBOL_GPL(__rcu_read_unlock);
 
