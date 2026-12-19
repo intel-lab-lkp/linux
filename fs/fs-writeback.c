@@ -2670,6 +2670,9 @@ static int dirtytime_interval_handler(const struct ctl_table *table, int write,
 	return ret;
 }
 
+/* dirtytime_expire_interval * HZ must fit in an int */
+static const int dirtytime_expire_max = INT_MAX / HZ;
+
 static const struct ctl_table vm_fs_writeback_table[] = {
 	{
 		.procname	= "dirtytime_expire_seconds",
@@ -2678,6 +2681,7 @@ static const struct ctl_table vm_fs_writeback_table[] = {
 		.mode		= 0644,
 		.proc_handler	= dirtytime_interval_handler,
 		.extra1		= SYSCTL_ZERO,
+		.extra2		= (void *)&dirtytime_expire_max,
 	},
 };
 
