@@ -1005,7 +1005,8 @@ static void smb2_update_lock_sequence(struct ksmbd_work *work,
 #define KSMBD_COMPOUND_SCAN_LIMIT	4
 
 /* Return the reply bound without the RFC1002 prefix, or 0 if unknown. */
-static size_t smb2_query_info_rsp_bound(const struct smb2_query_info_req *req,
+static size_t smb2_query_info_rsp_bound(const struct smb_version_values *vals,
+					const struct smb2_query_info_req *req,
 					bool compound)
 {
 	size_t hdr_len = offsetof(struct smb2_query_info_rsp, Buffer);
@@ -1028,6 +1029,8 @@ static size_t smb2_query_info_rsp_bound(const struct smb2_query_info_req *req,
 		return hdr_len + min_t(size_t, SMB311_POSIX_QINFO_FIXED_SIZE + path_len,
 				       le32_to_cpu(req->OutputBufferLength));
 	case FILE_STREAM_INFORMATION:
+		return hdr_len + min(le32_to_cpu(req->OutputBufferLength),
+				     vals->max_trans_size);
 	case FILE_FULL_EA_INFORMATION:
 	case FILE_NORMALIZED_NAME_INFORMATION:
 		return 0;
@@ -1097,9 +1100,10 @@ static size_t smb2_rsp_bound(const struct smb_version_values *vals,
 		const struct smb2_query_info_req *req = (const void *)hdr;
 
 		*req_size = sizeof(*req);
-		if (compound && len < *req_size)
-			return 0;
-		bound = smb2_query_info_rsp_bound(req, compound);
+		/* A short standalone request only needs an error reply. */
+		if (len < *req_size)
+			return compound ? 0 : min_payload;
+		bound = smb2_query_info_rsp_bound(vals, req, compound);
 		return bound ? max(min_payload, bound) : 0;
 	}
 	default:
