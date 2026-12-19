@@ -1094,7 +1094,7 @@ cifs_has_mand_locks(struct cifsInodeInfo *cinode)
 	struct cifs_fid_locks *cur;
 	bool has_locks = false;
 
-	down_read(&cinode->lock_sem);
+	down_read_nested(&cinode->lock_sem, SINGLE_DEPTH_NESTING);
 	list_for_each_entry(cur, &cinode->llist, llist) {
 		if (!list_empty(&cur->locks)) {
 			has_locks = true;
@@ -3568,6 +3568,7 @@ cifs_writev(struct kiocb *iocb, struct iov_iter *from)
 	struct cifsInodeInfo *cinode = CIFS_I(inode);
 	struct TCP_Server_Info *server = tlink_tcon(cfile->tlink)->ses->server;
 	struct cifs_sb_info *cifs_sb = CIFS_SB(inode);
+	bool check_brl = cifs_sb_flags(cifs_sb) & CIFS_MOUNT_NOPOSIXBRL;
 	ssize_t rc;
 
 	rc = netfs_start_io_write(inode);
@@ -3578,16 +3579,17 @@ cifs_writev(struct kiocb *iocb, struct iov_iter *from)
 	 * We need to hold the sem to be sure nobody modifies lock list
 	 * with a brlock that prevents writing.
 	 */
-	down_read(&cinode->lock_sem);
+	if (check_brl)
+		down_read(&cinode->lock_sem);
 
 	rc = generic_write_checks(iocb, from);
 	if (rc <= 0)
 		goto out;
 
-	if ((cifs_sb_flags(cifs_sb) & CIFS_MOUNT_NOPOSIXBRL) &&
-	    (cifs_find_lock_conflict(cfile, iocb->ki_pos, iov_iter_count(from),
-				     server->vals->exclusive_lock_type, 0,
-				     NULL, CIFS_WRITE_OP))) {
+	if (check_brl &&
+	    cifs_find_lock_conflict(cfile, iocb->ki_pos, iov_iter_count(from),
+				    server->vals->exclusive_lock_type, 0,
+				    NULL, CIFS_WRITE_OP)) {
 		rc = -EACCES;
 		goto out;
 	}
@@ -3596,7 +3598,8 @@ cifs_writev(struct kiocb *iocb, struct iov_iter *from)
 	cifs_update_i_blocks_after_write(iocb, rc);
 
 out:
-	up_read(&cinode->lock_sem);
+	if (check_brl)
+		up_read(&cinode->lock_sem);
 	netfs_end_io_write(inode);
 	if (rc > 0)
 		rc = generic_write_sync(iocb, rc);
