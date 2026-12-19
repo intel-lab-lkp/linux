@@ -197,7 +197,8 @@ bool afs_select_fileserver(struct afs_operation *op)
 		error = afs_update_volume_state(op);
 		if (error != 0) {
 			if (error == 1) {
-				afs_sleep_and_retry(op);
+				if (!afs_sleep_and_retry(op))
+					goto failed;
 				goto restart_from_beginning;
 			}
 			afs_op_set_error(op, error);
@@ -685,7 +686,8 @@ no_more_servers:
 	 */
 	trace_afs_rotate(op, afs_rotate_trace_no_more_servers, 0);
 	if (op->flags & AFS_OPERATION_VBUSY) {
-		afs_sleep_and_retry(op);
+		if (!afs_sleep_and_retry(op))
+			goto failed;
 		op->flags &= ~AFS_OPERATION_VBUSY;
 		goto restart_from_beginning;
 	}
