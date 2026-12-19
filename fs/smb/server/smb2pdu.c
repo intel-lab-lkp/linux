@@ -1001,8 +1001,8 @@ static void smb2_update_lock_sequence(struct ksmbd_work *work,
 #define SMB311_POSIX_QINFO_FIXED_SIZE \
 	(sizeof(struct smb311_posix_qinfo) + 32 + sizeof(__le32))
 
-/* Bound the sizing pass since dispatch also walks the compound. */
-#define KSMBD_COMPOUND_SCAN_LIMIT	4
+/* Cover CREATE, QUERY_INFO, GET_REPARSE_POINT, WSL EA query and CLOSE. */
+#define KSMBD_COMPOUND_SCAN_LIMIT	5
 
 static size_t smb2_ioctl_rsp_bound(const struct smb_version_values *vals,
 				   const struct smb2_ioctl_req *req)
