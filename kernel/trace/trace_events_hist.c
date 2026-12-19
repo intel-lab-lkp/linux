@@ -6563,6 +6563,13 @@ static bool existing_hist_update_only(char *glob,
 	if (hist_data->attrs->name) {
 		named_data = find_named_trigger(hist_data->attrs->name);
 		if (named_data) {
+			struct hist_trigger_data *named_hist = named_data->private_data;
+
+			if (named_hist->event_file->tr != tr &&
+			    (named_hist->n_vars || named_hist->n_var_refs)) {
+				ret = -EINVAL;
+				goto out;
+			}
 			if (!hist_trigger_match(data, named_data, named_data,
 						true))
 				goto out;
