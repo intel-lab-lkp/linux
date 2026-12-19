@@ -183,6 +183,7 @@ static int masq_inet_event(struct notifier_block *this,
 			   void *ptr)
 {
 	const struct in_ifaddr *ifa = ptr;
+	const struct in_ifaddr *other;
 	const struct in_device *idev;
 	const struct net_device *dev;
 	union nf_inet_addr addr;
@@ -199,9 +200,14 @@ static int masq_inet_event(struct notifier_block *this,
 	if (idev->dead)
 		return NOTIFY_DONE;
 
+	in_dev_for_each_ifa_rtnl(other, idev) {
+		if (other->ifa_local == ifa->ifa_local)
+			return NOTIFY_DONE;
+	}
+
 	memset(&addr, 0, sizeof(addr));
 
-	addr.ip = ifa->ifa_address;
+	addr.ip = ifa->ifa_local;
 
 	dev = idev->dev;
 	nf_nat_masq_schedule(dev_net(idev->dev), &addr, dev->ifindex,
