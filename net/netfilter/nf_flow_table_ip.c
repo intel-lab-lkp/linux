@@ -16,6 +16,7 @@
 #include <net/ip6_route.h>
 #include <net/ip6_tunnel.h>
 #include <net/neighbour.h>
+#include <net/xfrm.h>
 #include <net/netfilter/nf_flow_table.h>
 #include <net/netfilter/nf_conntrack_acct.h>
 /* For layer 4 checksum field offset. */
@@ -472,6 +473,25 @@ nf_flow_offload_lookup(struct nf_flowtable_ctx *ctx,
 	return flow_offload_lookup(flow_table, &tuple);
 }
 
+/* As in ip_forward() and ip6_forward(), where the packet has its route: the
+ * policies can be for one output device only.
+ */
+static bool nf_flow_xfrm_policy_check(const struct flow_offload_tuple *tuple,
+				      struct sk_buff *skb,
+				      unsigned short family)
+{
+	bool ret;
+
+	if (!tuple->dst_cache || skb_dst(skb))
+		return xfrm_policy_check(NULL, XFRM_POLICY_FWD, skb, family);
+
+	skb_dst_set_noref(skb, tuple->dst_cache);
+	ret = xfrm_policy_check(NULL, XFRM_POLICY_FWD, skb, family);
+	skb_dst_drop(skb);
+
+	return ret;
+}
+
 static int nf_flow_offload_forward(struct nf_flowtable_ctx *ctx,
 				   struct nf_flowtable *flow_table,
 				   struct flow_offload_tuple_rhash *tuplehash,
@@ -501,6 +521,13 @@ static int nf_flow_offload_forward(struct nf_flowtable_ctx *ctx,
 		flow_offload_teardown(flow);
 		return 0;
 	}
+
+	/* Leave it to ip_forward() to drop the packet, which also knows about
+	 * disable_policy. The policy check looks at IPCB.
+	 */
+	memset(IPCB(skb), 0, sizeof(struct inet_skb_parm));
+	if (!nf_flow_xfrm_policy_check(&tuplehash->tuple, skb, AF_INET))
+		return 0;
 
 	if (skb_ensure_writable(skb, thoff + ctx->hdrsize))
 		return -1;
@@ -1130,6 +1157,12 @@ static int nf_flow_offload_ipv6_forward(struct nf_flowtable_ctx *ctx,
 		flow_offload_teardown(flow);
 		return 0;
 	}
+
+	/* Leave it to ip6_forward() to drop the packet, which also knows about
+	 * disable_policy.
+	 */
+	if (!nf_flow_xfrm_policy_check(&tuplehash->tuple, skb, AF_INET6))
+		return 0;
 
 	if (skb_ensure_writable(skb, thoff + ctx->hdrsize))
 		return -1;
