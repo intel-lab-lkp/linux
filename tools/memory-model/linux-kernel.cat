@@ -164,6 +164,7 @@ let rec rcu-order = rcu-gp | srcu-gp |
 let rcu-fence = po ; rcu-order ; po?
 let fence = fence | rcu-fence
 let strong-fence = strong-fence | rcu-fence
+let nonrw-fence = nonrw-fence | rcu-fence
 
 (* rb orders instructions just as pb does *)
 let rb = prop ; rcu-fence ; hb* ; pb* ; [Marked]

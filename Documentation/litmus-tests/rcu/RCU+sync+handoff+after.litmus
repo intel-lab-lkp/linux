@@ -1,0 +1,57 @@
+C RCU+sync+handoff+after
+
+(*
+ * Result: Never
+ *
+ * This litmus test demonstrates that a plain store that precedes a grace
+ * period does not race with a plain load in an RCU read-side critical
+ * section that begins after it.  This holds even when the store is done by
+ * a process other than the one that waited for the grace period.  It is
+ * the other direction of RCU+sync+handoff.
+ *
+ * P0 stores to x.  Then it sets a mark with a store-release.  P1 loads the
+ * mark with a load-acquire.  If it finds the mark set, it waits for a grace
+ * period, then sets a flag.
+ *
+ * P2 loads the flag, then loads x with a plain load if the flag is set.
+ * If P2 found the flag set, its critical section began after the grace
+ * period began, so after the store of P0.  So the grace period bounds this
+ * load, and P2 cannot miss the store of P0.
+ *)
+
+{
+int x = 0;
+int flag = 0;
+int done = 0;
+}
+
+P0(int *x, int *done)
+{
+	*x = 1;
+	smp_store_release(done, 1);
+}
+
+P1(int *done, int *flag)
+{
+	int r0;
+
+	r0 = smp_load_acquire(done);
+	if (r0) {
+		synchronize_rcu();
+		WRITE_ONCE(*flag, 1);
+	}
+}
+
+P2(int *x, int *flag)
+{
+	int r0;
+	int r1 = 1;
+
+	rcu_read_lock();
+	r0 = READ_ONCE(*flag);
+	if (r0)
+		r1 = *x;
+	rcu_read_unlock();
+}
+
+exists (1:r0=1 /\ 2:r0=1 /\ 2:r1=0)
