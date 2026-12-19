@@ -213,9 +213,8 @@ static struct ctl_table svcrdma_parm_table[] = {
 
 static void svc_rdma_proc_cleanup(void)
 {
-	if (!svcrdma_table_header)
-		return;
-	unregister_sysctl_table(svcrdma_table_header);
+	if (svcrdma_table_header)
+		unregister_sysctl_table(svcrdma_table_header);
 	svcrdma_table_header = NULL;
 
 	percpu_counter_destroy(&svcrdma_stat_write);
@@ -246,7 +245,7 @@ static int svc_rdma_proc_init(void)
 
 	svcrdma_table_header = register_sysctl("sunrpc/svc_rdma",
 					       svcrdma_parm_table);
-	if (!svcrdma_table_header)
+	if (IS_ENABLED(CONFIG_SYSCTL) && !svcrdma_table_header)
 		goto err_write;
 
 	return 0;
