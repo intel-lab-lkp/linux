@@ -22,6 +22,9 @@ void rxe_dealloc(struct ib_device *ib_dev)
 {
 	struct rxe_dev *rxe = container_of(ib_dev, struct rxe_dev, ib_dev);
 
+	/* safety net for paths that never called dellink (e.g. rmmod) */
+	rxe_ns_detach(rxe);
+
 	rxe_pool_cleanup(&rxe->uc_pool);
 	rxe_pool_cleanup(&rxe->pd_pool);
 	rxe_pool_cleanup(&rxe->ah_pool);
@@ -235,10 +238,6 @@ static int rxe_newlink(const char *ibdev_name, struct net_device *ndev)
 		err = -EEXIST;
 		goto err;
 	}
-
-	err = rxe_net_init(ndev);
-	if (err)
-		return err;
 
 	err = rxe_net_add(ibdev_name, ndev);
 	if (err) {

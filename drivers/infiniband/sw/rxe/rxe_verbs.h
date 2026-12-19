@@ -461,6 +461,10 @@ struct rxe_dev {
 	atomic64_t		stats_counters[RXE_NUM_OF_COUNTERS];
 
 	struct rxe_port		port;
+
+	/* per-netns UDP socket membership, protected by rxe_ns_mutex */
+	struct net		*ns_net;
+	struct list_head	ns_node;
 };
 
 static inline void rxe_counter_inc(struct rxe_dev *rxe, enum rxe_counters index)

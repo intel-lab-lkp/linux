@@ -7,6 +7,7 @@
 #include <linux/skbuff.h>
 #include <linux/if_arp.h>
 #include <linux/netdevice.h>
+#include <linux/rtnetlink.h>
 #include <linux/if.h>
 #include <linux/if_vlan.h>
 #include <net/udp_tunnel.h>
@@ -18,10 +19,6 @@
 #include "rxe_net.h"
 #include "rxe_loc.h"
 #include "rxe_ns.h"
-
-#ifndef SK_REF_FOR_TUNNEL
-#define SK_REF_FOR_TUNNEL	2
-#endif
 
 #ifdef CONFIG_DEBUG_LOCK_ALLOC
 /*
@@ -141,7 +138,10 @@ static struct dst_entry *rxe_find_route6(struct rxe_qp *qp,
 	memcpy(&fl6.daddr, daddr, sizeof(*daddr));
 	fl6.flowi6_proto = IPPROTO_UDP;
 
-	ndst = ip6_dst_lookup_flow(net, rxe_ns_pernet_sk6(net), &fl6, NULL);
+	/* the per-net socket is only valid inside the rcu read section */
+	rcu_read_lock();
+	ndst = ip6_dst_lookup_flow(net, rxe_ns_pernet_sk6_rcu(net), &fl6, NULL);
+	rcu_read_unlock();
 	if (IS_ERR(ndst)) {
 		rxe_dbg_qp(qp, "no route to %pI6\n", daddr);
 		return NULL;
@@ -256,8 +256,7 @@ drop:
 	return 0;
 }
 
-static struct socket *rxe_setup_udp_tunnel(struct net *net, __be16 port,
-					   bool ipv6)
+struct socket *rxe_setup_udp_tunnel(struct net *net, __be16 port, bool ipv6)
 {
 	int err;
 	struct socket *sock;
@@ -286,12 +285,6 @@ static struct socket *rxe_setup_udp_tunnel(struct net *net, __be16 port,
 	setup_udp_tunnel_sock(net, sock->sk, &tnl_cfg);
 
 	return sock;
-}
-
-static void rxe_release_udp_tunnel(struct sock *sk)
-{
-	if (sk)
-		udp_tunnel_sock_release(sk);
 }
 
 static void prepare_udp_hdr(struct sk_buff *skb, __be16 src_port,
@@ -647,6 +640,7 @@ const char *rxe_parent_name(struct rxe_dev *rxe, unsigned int port_num)
 
 int rxe_net_add(const char *ibdev_name, struct net_device *ndev)
 {
+	struct net *net, *new_net;
 	int err;
 	struct rxe_dev *rxe = NULL;
 
@@ -654,50 +648,90 @@ int rxe_net_add(const char *ibdev_name, struct net_device *ndev)
 	if (!rxe)
 		return -ENOMEM;
 
+	INIT_LIST_HEAD(&rxe->ns_node);
+
+	/*
+	 * nldev_newlink() calls here without rtnl_lock(), so ndev's
+	 * namespace is not otherwise stable against a concurrent
+	 * __dev_change_net_namespace().  Resolve it and attach under RTNL
+	 * so the two cannot interleave.  Keep a temporary reference only
+	 * while the device is being created: rxe_ns_attach() must not make
+	 * the namespace permanently refcounted by the device, or
+	 * cleanup_net() could never run while an rxe device exists.
+	 */
+	rtnl_lock();
+	net = dev_net(ndev);
+	if (!maybe_get_net(net)) {
+		rtnl_unlock();
+		err = -ENODEV;
+		goto err_dealloc;
+	}
+	err = rxe_ns_attach(rxe, net);
+	rtnl_unlock();
+	if (err) {
+		put_net(net);
+		goto err_dealloc;
+	}
+
 	ib_mark_name_assigned_by_user(&rxe->ib_dev);
 
 	err = rxe_add(rxe, ndev->mtu, ibdev_name, ndev);
 	if (err) {
-		ib_dealloc_device(&rxe->ib_dev);
-		return err;
+		rxe_ns_detach(rxe);
+		put_net(net);
+		goto err_dealloc;
 	}
+
+	/*
+	 * rxe_add() can call ib_get_eth_speed(), which takes RTNL itself,
+	 * so RTNL cannot be held across it.  If ndev was moved before rxe
+	 * became visible to the NETDEV_UNREGISTER notifier, the attach
+	 * above still refers to the old namespace.  Recheck under RTNL
+	 * once the device is registered; if it moved, move the socket
+	 * membership to the new namespace.  A move after registration is
+	 * handled by rxe_notify() -> rxe_net_del() in the usual way (it
+	 * clears rxe->ns_net before this check observes it).  The compare
+	 * uses rxe_ns_has_moved() so rxe->ns_net is read under
+	 * rxe_ns_mutex; rxe_ns_detach() from the dellink path does not hold
+	 * RTNL.
+	 */
+	rtnl_lock();
+	new_net = dev_net(ndev);
+	if (rxe_ns_has_moved(rxe, new_net)) {
+		if (!maybe_get_net(new_net)) {
+			rtnl_unlock();
+			put_net(net);
+			ib_unregister_device_queued(&rxe->ib_dev);
+			return -ENODEV;
+		}
+		rxe_ns_detach(rxe);
+		err = rxe_ns_attach(rxe, new_net);
+		rtnl_unlock();
+		put_net(new_net);
+		put_net(net);
+		if (err) {
+			ib_unregister_device_queued(&rxe->ib_dev);
+			return err;
+		}
+		return 0;
+	}
+	rtnl_unlock();
+	put_net(net);
 
 	return 0;
+
+err_dealloc:
+	ib_dealloc_device(&rxe->ib_dev);
+	return err;
 }
 
-static void rxe_sock_put(struct sock *sk,
-					void (*set_sk)(struct net *, struct sock *),
-					struct net *net)
-{
-	if (refcount_read(&sk->sk_refcnt) > SK_REF_FOR_TUNNEL) {
-		__sock_put(sk);
-	} else {
-		set_sk(net, NULL);
-		rxe_release_udp_tunnel(sk);
-	}
-}
-
+/*
+ * Called from dellink, NETDEV_UNREGISTER and rxe_dealloc, possibly concurrently
+ * for the same device; rxe_ns_detach() makes this exactly-once.
+ */
 void rxe_net_del(struct ib_device *dev)
 {
-	struct net_device *ndev;
-	struct sock *sk;
-	struct net *net;
-
-	ndev = ib_device_get_netdev(dev, 1);
-	if (!ndev)
-		return;
-
-	net = dev_net(ndev);
-
-	sk = rxe_ns_pernet_sk4(net);
-	if (sk)
-		rxe_sock_put(sk, rxe_ns_pernet_set_sk4, net);
-
-	sk = rxe_ns_pernet_sk6(net);
-	if (sk)
-		rxe_sock_put(sk, rxe_ns_pernet_set_sk6, net);
-
-	dev_put(ndev);
+	rxe_ns_detach(container_of(dev, struct rxe_dev, ib_dev));
 }
 
 static void rxe_port_event(struct rxe_dev *rxe,
@@ -812,56 +846,6 @@ static struct notifier_block rxe_net_notifier = {
 	.notifier_call = rxe_notify,
 };
 
-static int rxe_net_ipv4_init(struct net *net)
-{
-	struct sock *sk;
-	struct socket *sock;
-
-	sk = rxe_ns_pernet_sk4(net);
-	if (sk) {
-		sock_hold(sk);
-		return 0;
-	}
-
-	sock = rxe_setup_udp_tunnel(net, htons(ROCE_V2_UDP_DPORT), false);
-	if (IS_ERR(sock)) {
-		pr_err("Failed to create IPv4 UDP tunnel\n");
-		return -1;
-	}
-	rxe_ns_pernet_set_sk4(net, sock->sk);
-
-	return 0;
-}
-
-static int rxe_net_ipv6_init(struct net *net)
-{
-#if IS_ENABLED(CONFIG_IPV6)
-	struct sock *sk;
-	struct socket *sock;
-
-	sk = rxe_ns_pernet_sk6(net);
-	if (sk) {
-		sock_hold(sk);
-		return 0;
-	}
-
-	sock = rxe_setup_udp_tunnel(net, htons(ROCE_V2_UDP_DPORT), true);
-	if (PTR_ERR(sock) == -EAFNOSUPPORT) {
-		pr_warn("IPv6 is not supported, can not create a UDPv6 socket\n");
-		return 0;
-	}
-
-	if (IS_ERR(sock)) {
-		pr_err("Failed to create IPv6 UDP tunnel\n");
-		return -1;
-	}
-
-	rxe_ns_pernet_set_sk6(net, sock->sk);
-
-#endif
-	return 0;
-}
-
 int rxe_register_notifier(void)
 {
 	int err;
@@ -878,31 +862,4 @@ int rxe_register_notifier(void)
 void rxe_net_exit(void)
 {
 	unregister_netdevice_notifier(&rxe_net_notifier);
-}
-
-int rxe_net_init(struct net_device *ndev)
-{
-	struct net *net;
-	struct sock *sk;
-	int err;
-
-	net = dev_net(ndev);
-
-	err = rxe_net_ipv4_init(net);
-	if (err)
-		return err;
-
-	err = rxe_net_ipv6_init(net);
-	if (err)
-		goto err_out;
-
-	return 0;
-
-err_out:
-	/* If ipv6 error, release ipv4 resource */
-	sk = rxe_ns_pernet_sk4(net);
-	if (sk)
-		rxe_sock_put(sk, rxe_ns_pernet_set_sk4, net);
-
-	return err;
 }
