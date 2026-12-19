@@ -747,7 +747,7 @@ int ath11k_wow_op_suspend(struct ieee80211_hw *hw,
 	ath11k_dp_stop_shadow_timers(ar->ab);
 
 	ath11k_hif_irq_disable(ar->ab);
-	ath11k_hif_ce_irq_disable(ar->ab);
+	ath11k_hif_wow_ce_irq_disable(ar->ab);
 
 	ret = ath11k_hif_suspend(ar->ab);
 	if (ret) {
@@ -790,7 +790,7 @@ int ath11k_wow_op_resume(struct ieee80211_hw *hw)
 		goto exit;
 	}
 
-	ath11k_hif_ce_irq_enable(ar->ab);
+	ath11k_hif_wow_ce_irq_enable(ar->ab);
 	ath11k_hif_irq_enable(ar->ab);
 
 	ret = ath11k_dp_rx_pktlog_start(ar->ab);

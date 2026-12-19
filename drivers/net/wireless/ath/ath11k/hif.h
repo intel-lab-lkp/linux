@@ -30,6 +30,8 @@ struct ath11k_hif_ops {
 				u32 *msi_addr_hi);
 	void (*ce_irq_enable)(struct ath11k_base *ab);
 	void (*ce_irq_disable)(struct ath11k_base *ab);
+	void (*wow_ce_irq_enable)(struct ath11k_base *ab);
+	void (*wow_ce_irq_disable)(struct ath11k_base *ab);
 	void (*get_ce_msi_idx)(struct ath11k_base *ab, u32 ce_id, u32 *msi_idx);
 	void (*coredump_download)(struct ath11k_base *ab);
 };
@@ -44,6 +46,23 @@ static inline void ath11k_hif_ce_irq_disable(struct ath11k_base *ab)
 {
 	if (ab->hif.ops->ce_irq_disable)
 		ab->hif.ops->ce_irq_disable(ab);
+}
+
+/* A WoW suspend keeps the CE that wakes the host armed on a bus that has one */
+static inline void ath11k_hif_wow_ce_irq_enable(struct ath11k_base *ab)
+{
+	if (ab->hif.ops->wow_ce_irq_enable)
+		ab->hif.ops->wow_ce_irq_enable(ab);
+	else
+		ath11k_hif_ce_irq_enable(ab);
+}
+
+static inline void ath11k_hif_wow_ce_irq_disable(struct ath11k_base *ab)
+{
+	if (ab->hif.ops->wow_ce_irq_disable)
+		ab->hif.ops->wow_ce_irq_disable(ab);
+	else
+		ath11k_hif_ce_irq_disable(ab);
 }
 
 static inline int ath11k_hif_start(struct ath11k_base *ab)
