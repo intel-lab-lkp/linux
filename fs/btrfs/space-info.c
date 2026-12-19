@@ -897,6 +897,22 @@ static void flush_space(struct btrfs_space_info *space_info, u64 num_bytes,
 		break;
 	case ALLOC_CHUNK:
 	case ALLOC_CHUNK_FORCE:
+		/*
+		 * Once the space_info is full, btrfs_chunk_alloc() returns 0
+		 * or -ENOSPC without allocating, with or without force, and
+		 * both are ignored below. Joining here would start a new
+		 * transaction just for that, and the COMMIT_TRANS state then
+		 * commits it. On zoned filesystems every such commit turns the
+		 * tree blocks it COWs into zone_unusable space, so a failing
+		 * ticket would consume the metadata space that is left.
+		 */
+		spin_lock(&space_info->lock);
+		if (space_info->full) {
+			spin_unlock(&space_info->lock);
+			break;
+		}
+		spin_unlock(&space_info->lock);
+
 		trans = btrfs_join_transaction(root);
 		if (IS_ERR(trans)) {
 			ret = PTR_ERR(trans);
