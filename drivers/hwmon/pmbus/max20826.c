@@ -784,6 +784,9 @@ static int max20826_setup(struct max20826 *st)
 	if (ret < 0)
 		return ret;
 
+	if (st->client_b)
+		info->func[RAIL_A] |= PMBUS_PAGE_VIRTUAL;
+
 	ret = max20826_set_vout_interface(st, st->client, RAIL_A);
 	if (ret < 0)
 		return ret;
@@ -834,6 +837,9 @@ static int max20826_setup(struct max20826 *st)
 				     PMBUS_HAVE_TEMP | PMBUS_HAVE_STATUS_TEMP |
 				     PMBUS_HAVE_STATUS_INPUT | PMBUS_HAVE_PIN | PMBUS_HAVE_POUT |
 				     PMBUS_PHASE_VIRTUAL;
+
+		if (st->client_b)
+			info->func[RAIL_B] |= PMBUS_PAGE_VIRTUAL;
 
 		if (IS_ENABLED(CONFIG_SENSORS_MAX20826_REGULATOR))
 			info->num_regulators = 2;
