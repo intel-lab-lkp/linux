@@ -44,6 +44,7 @@ struct cudbg_entity_hdr {
 	u8 reserved1[2];
 	u32 next_ext_offset; /* pointer to next extended entity meta data */
 	u32 reserved[5];
+	u8 per_core_flag;    /* entity is repeated in the next record */
 };
 
 struct cudbg_ver_hdr {

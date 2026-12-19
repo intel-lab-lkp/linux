@@ -27,8 +27,8 @@ static const struct cxgb4_collect_entity cxgb4_collect_hw_dump[] = {
 	{ CUDBG_CIM_IBQ_TP0, cudbg_collect_cim_ibq_tp0 },
 	{ CUDBG_CIM_IBQ_TP1, cudbg_collect_cim_ibq_tp1 },
 	{ CUDBG_CIM_IBQ_ULP, cudbg_collect_cim_ibq_ulp },
-	{ CUDBG_CIM_IBQ_SGE0, cudbg_collect_cim_ibq_sge0 },
-	{ CUDBG_CIM_IBQ_SGE1, cudbg_collect_cim_ibq_sge1 },
+	{ CUDBG_CIM_IBQ_SGE, cudbg_collect_cim_ibq_sge },
+	{ CUDBG_CIM_IBQ_PCIE, cudbg_collect_cim_ibq_pcie },
 	{ CUDBG_CIM_IBQ_NCSI, cudbg_collect_cim_ibq_ncsi },
 	{ CUDBG_CIM_OBQ_ULP0, cudbg_collect_cim_obq_ulp0 },
 	{ CUDBG_CIM_OBQ_ULP1, cudbg_collect_cim_obq_ulp1 },
@@ -64,16 +64,77 @@ static const struct cxgb4_collect_entity cxgb4_collect_hw_dump[] = {
 	{ CUDBG_UP_CIM_INDIRECT, cudbg_collect_up_cim_indirect },
 	{ CUDBG_PBT_TABLE, cudbg_collect_pbt_tables },
 	{ CUDBG_HMA_INDIRECT, cudbg_collect_hma_indirect },
+	{ CUDBG_CIM_IBQ_TP2, cudbg_collect_cim_ibq_tp2 },
+	{ CUDBG_CIM_IBQ_TP3, cudbg_collect_cim_ibq_tp3 },
+	{ CUDBG_CIM_IBQ_IPC1, cudbg_collect_cim_ibq_ipc1 },
+	{ CUDBG_CIM_IBQ_IPC2, cudbg_collect_cim_ibq_ipc2 },
+	{ CUDBG_CIM_IBQ_IPC3, cudbg_collect_cim_ibq_ipc3 },
+	{ CUDBG_CIM_IBQ_IPC4, cudbg_collect_cim_ibq_ipc4 },
+	{ CUDBG_CIM_IBQ_IPC5, cudbg_collect_cim_ibq_ipc5 },
+	{ CUDBG_CIM_IBQ_IPC6, cudbg_collect_cim_ibq_ipc6 },
+	{ CUDBG_CIM_IBQ_IPC7, cudbg_collect_cim_ibq_ipc7 },
+	{ CUDBG_CIM_OBQ_IPC1, cudbg_collect_cim_obq_ipc1 },
+	{ CUDBG_CIM_OBQ_IPC2, cudbg_collect_cim_obq_ipc2 },
+	{ CUDBG_CIM_OBQ_IPC3, cudbg_collect_cim_obq_ipc3 },
+	{ CUDBG_CIM_OBQ_IPC4, cudbg_collect_cim_obq_ipc4 },
+	{ CUDBG_CIM_OBQ_IPC5, cudbg_collect_cim_obq_ipc5 },
+	{ CUDBG_CIM_OBQ_IPC6, cudbg_collect_cim_obq_ipc6 },
+	{ CUDBG_CIM_OBQ_IPC7, cudbg_collect_cim_obq_ipc7 },
 };
 
 static const struct cxgb4_collect_entity cxgb4_collect_flash_dump[] = {
 	{ CUDBG_FLASH, cudbg_collect_flash },
 };
 
+/* uP core state collected again, in its own record, for every additional
+ * uP core.  The viewer follows per_core_flag to the next record.
+ */
+static const struct cxgb4_collect_entity cxgb4_collect_core_dump[] = {
+	{ CUDBG_DEV_LOG, cudbg_collect_fw_devlog },
+	{ CUDBG_CIM_LA, cudbg_collect_cim_la },
+	{ CUDBG_CIM_QCFG, cudbg_collect_cim_qcfg },
+	{ CUDBG_CIM_IBQ_TP0, cudbg_collect_cim_ibq_tp0 },
+	{ CUDBG_CIM_IBQ_TP1, cudbg_collect_cim_ibq_tp1 },
+	{ CUDBG_CIM_IBQ_TP2, cudbg_collect_cim_ibq_tp2 },
+	{ CUDBG_CIM_IBQ_TP3, cudbg_collect_cim_ibq_tp3 },
+	{ CUDBG_CIM_IBQ_ULP, cudbg_collect_cim_ibq_ulp },
+	{ CUDBG_CIM_IBQ_SGE, cudbg_collect_cim_ibq_sge },
+	{ CUDBG_CIM_IBQ_IPC1, cudbg_collect_cim_ibq_ipc1 },
+	{ CUDBG_CIM_OBQ_ULP0, cudbg_collect_cim_obq_ulp0 },
+	{ CUDBG_CIM_OBQ_ULP1, cudbg_collect_cim_obq_ulp1 },
+	{ CUDBG_CIM_OBQ_ULP2, cudbg_collect_cim_obq_ulp2 },
+	{ CUDBG_CIM_OBQ_ULP3, cudbg_collect_cim_obq_ulp3 },
+	{ CUDBG_CIM_OBQ_SGE, cudbg_collect_cim_obq_sge },
+	{ CUDBG_CIM_OBQ_RXQ0, cudbg_collect_obq_sge_rx_q0 },
+	{ CUDBG_CIM_OBQ_IPC1, cudbg_collect_cim_obq_ipc1 },
+};
+
+static bool cxgb4_cudbg_is_core_entity(u32 entity)
+{
+	u32 i;
+
+	for (i = 0; i < ARRAY_SIZE(cxgb4_collect_core_dump); i++)
+		if (cxgb4_collect_core_dump[i].entity == entity)
+			return true;
+
+	return false;
+}
+
+static u32 cxgb4_cudbg_record_hdr_size(void)
+{
+	return sizeof(struct cudbg_hdr) +
+	       sizeof(struct cudbg_entity_hdr) * CUDBG_MAX_ENTITY;
+}
+
+static u32 cxgb4_cudbg_num_cores(struct adapter *adap)
+{
+	return clamp_t(u32, adap->params.num_up_cores, 1, MAX_UP_CORES);
+}
+
 u32 cxgb4_get_dump_length(struct adapter *adap, u32 flag)
 {
 	u32 i, entity;
-	u32 len = 0;
+	u64 len = 0;
 	u32 wsize;
 
 	if (flag & CXGB4_ETH_DUMP_HW) {
@@ -92,6 +153,19 @@ u32 cxgb4_get_dump_length(struct adapter *adap, u32 flag)
 
 	if (flag & CXGB4_ETH_DUMP_FLASH)
 		len += adap->params.sf_size;
+
+	if ((flag & CXGB4_ETH_DUMP_HW) && cxgb4_cudbg_num_cores(adap) > 1) {
+		u32 core_len = cxgb4_cudbg_record_hdr_size();
+
+		for (i = 0; i < ARRAY_SIZE(cxgb4_collect_core_dump); i++) {
+			entity = cxgb4_collect_core_dump[i].entity;
+			core_len += cudbg_get_entity_length(adap, entity);
+		}
+		len += (u64)core_len * (cxgb4_cudbg_num_cores(adap) - 1);
+	}
+
+	/* The dump length is a u32: do not let large T7 memories wrap it */
+	len = min_t(u64, len, U32_MAX);
 
 	/* If compression is enabled, a smaller destination buffer is enough */
 	wsize = cudbg_get_workspace_size();
@@ -133,6 +207,7 @@ static void cxgb4_cudbg_collect_entity(struct cudbg_init *pdbg_init,
 		entity_hdr->hdr_flags = ret;
 		entity_hdr->sys_err = cudbg_err.sys_err;
 		entity_hdr->sys_warn = cudbg_err.sys_warn;
+		entity_hdr->per_core_flag = cxgb4_cudbg_is_core_entity(e->entity);
 		total_size += entity_hdr->size;
 	}
 
@@ -158,6 +233,47 @@ static int cudbg_alloc_compress_buff(struct cudbg_init *pdbg_init)
 static void cudbg_free_compress_buff(struct cudbg_init *pdbg_init)
 {
 	vfree(pdbg_init->compress_buff);
+}
+
+/* Append one record per additional uP core after record 0.  Each record
+ * has its own cudbg_hdr and entity table and holds only the per-core
+ * entities.  Returns the total length of the appended records.
+ */
+static u32 cxgb4_cudbg_collect_cores(struct cudbg_init *pdbg_init,
+				     struct cudbg_hdr *hdr0, u32 offset,
+				     u32 size)
+{
+	u32 hdr_size = cxgb4_cudbg_record_hdr_size();
+	struct adapter *adap = pdbg_init->adap;
+	u32 start = offset;
+	u8 coreid;
+
+	for (coreid = 1; coreid < cxgb4_cudbg_num_cores(adap); coreid++) {
+		struct cudbg_buffer dbg_buff = { 0 };
+		void *rec = (u8 *)hdr0 + offset;
+		struct cudbg_hdr *hdr = rec;
+		u32 rec_size = hdr_size;
+
+		if (size - offset < hdr_size)
+			break;
+
+		memset(rec, 0, hdr_size);
+		memcpy(hdr, hdr0, sizeof(*hdr));
+		dbg_buff.data = rec;
+		dbg_buff.size = size - offset;
+		dbg_buff.offset = hdr_size;
+
+		pdbg_init->coreid = coreid;
+		cxgb4_cudbg_collect_entity(pdbg_init, &dbg_buff,
+					   cxgb4_collect_core_dump,
+					   ARRAY_SIZE(cxgb4_collect_core_dump),
+					   rec, &rec_size);
+		hdr->data_len = rec_size;
+		offset += rec_size;
+	}
+	pdbg_init->coreid = 0;
+
+	return offset - start;
 }
 
 int cxgb4_cudbg_collect(struct adapter *adap, void *buf, u32 *buf_size,
@@ -237,8 +353,13 @@ int cxgb4_cudbg_collect(struct adapter *adap, void *buf, u32 *buf_size,
 					   buf,
 					   &total_size);
 
-	cudbg_free_compress_buff(&cudbg_init);
 	cudbg_hdr->data_len = total_size;
+
+	if (flag & CXGB4_ETH_DUMP_HW)
+		total_size += cxgb4_cudbg_collect_cores(&cudbg_init, cudbg_hdr,
+							total_size, size);
+
+	cudbg_free_compress_buff(&cudbg_init);
 	if (cudbg_init.compress_type != CUDBG_COMPRESSION_NONE)
 		*buf_size = size;
 	else
@@ -266,8 +387,8 @@ int cxgb4_cudbg_vmcore_add_dump(struct adapter *adap)
 	struct vmcoredd_data *data = &adap->vmcoredd;
 	u32 len;
 
-	len = sizeof(struct cudbg_hdr) +
-	      sizeof(struct cudbg_entity_hdr) * CUDBG_MAX_ENTITY;
+	/* One header per uP core record; the core count is not known yet */
+	len = cxgb4_cudbg_record_hdr_size() * MAX_UP_CORES;
 	len += CUDBG_DUMP_BUFF_SIZE;
 
 	data->size = len;
