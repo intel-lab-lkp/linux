@@ -4979,9 +4979,8 @@ static int ath11k_station_disassoc(struct ath11k *ar,
 
 	if (!sta->wme) {
 		arvif->num_legacy_stations--;
-		ret = ath11k_recalc_rtscts_prot(arvif);
-		if (ret)
-			return ret;
+		/* warns on failure; the keys are cleared in any case */
+		ath11k_recalc_rtscts_prot(arvif);
 	}
 
 	ret = ath11k_clear_peer_keys(arvif, sta->addr);
@@ -7984,6 +7983,54 @@ static int ath11k_mac_start_vdev_delay(struct ieee80211_hw *hw,
 	return 0;
 }
 
+/* Delete the BSS peer that ath11k_mac_station_remove() left for after the
+ * vdev stop, if the vdev did stop.
+ */
+static void ath11k_mac_deferred_peer_delete(struct ath11k_vif *arvif,
+					    bool vdev_stopped)
+{
+	u8 *addr = arvif->deferred_peer_addr;
+	struct ath11k *ar = arvif->ar;
+	struct ath11k_base *ab = ar->ab;
+	struct ath11k_peer *peer;
+	int ret;
+
+	lockdep_assert_held(&ar->conf_mutex);
+
+	if (!arvif->deferred_peer_delete)
+		return;
+
+	arvif->deferred_peer_delete = false;
+
+	if (!vdev_stopped) {
+		ath11k_warn(ab, "vdev %i not stopped, peer %pM not deleted\n",
+			    arvif->vdev_id, addr);
+	} else {
+		ret = ath11k_peer_delete(ar, arvif->vdev_id, addr);
+		if (!ret)
+			return;
+
+		ath11k_warn(ab, "failed to delete peer %pM after vdev %i stop: %d\n",
+			    addr, arvif->vdev_id, ret);
+	}
+
+	/*
+	 * The station is gone: drop what the host keeps of its peer, as
+	 * ath11k_mac_op_sta_state() does for a peer that failed to go.
+	 */
+	mutex_lock(&ab->tbl_mtx_lock);
+	spin_lock_bh(&ab->base_lock);
+	peer = ath11k_peer_find(ab, arvif->vdev_id, addr);
+	if (peer) {
+		ath11k_peer_rhash_delete(ab, peer);
+		list_del(&peer->list);
+		kfree(peer);
+		ar->num_peers--;
+	}
+	spin_unlock_bh(&ab->base_lock);
+	mutex_unlock(&ab->tbl_mtx_lock);
+}
+
 static int ath11k_mac_stop_vdev_early(struct ieee80211_hw *hw,
 				      struct ieee80211_vif *vif)
 {
@@ -8530,6 +8577,7 @@ ath11k_mac_op_unassign_vif_chanctx(struct ieee80211_hw *hw,
 		return;
 	}
 
+	ret = 0;
 	if (arvif->is_started) {
 		ret = ath11k_mac_vdev_stop(arvif);
 		if (ret)
@@ -8538,6 +8586,8 @@ ath11k_mac_op_unassign_vif_chanctx(struct ieee80211_hw *hw,
 
 		arvif->is_started = false;
 	}
+
+	ath11k_mac_deferred_peer_delete(arvif, !ret);
 
 	if (ab->hw_params.vdev_start_delay &&
 	    arvif->vdev_type == WMI_VDEV_TYPE_MONITOR)
@@ -9908,27 +9958,44 @@ static int ath11k_mac_station_remove(struct ath11k *ar,
 {
 	struct ath11k_base *ab = ar->ab;
 	struct ath11k_vif *arvif = ath11k_vif_to_arvif(vif);
-	int ret;
+	struct ath11k_peer *peer;
+	int ret = 0;
 
 	if (ab->hw_params.vdev_start_delay &&
 	    arvif->is_started &&
 	    arvif->vdev_type != WMI_VDEV_TYPE_AP) {
 		ret = ath11k_mac_stop_vdev_early(ar->hw, vif);
-		if (ret) {
+		if (ret)
 			ath11k_warn(ab, "failed to do early vdev stop: %d\n", ret);
-			return ret;
-		}
 	}
 
 	ath11k_dp_peer_cleanup(ar, arvif->vdev_id, sta->addr);
 
-	ret = ath11k_peer_delete(ar, arvif->vdev_id, sta->addr);
-	if (ret)
-		ath11k_warn(ab, "Failed to delete peer: %pM for VDEV: %d\n",
-			    sta->addr, arvif->vdev_id);
-	else
-		ath11k_dbg(ab, ATH11K_DBG_MAC, "Removed peer: %pM for VDEV: %d\n",
-			   sta->addr, arvif->vdev_id);
+	/*
+	 * The firmware needs the BSS peer to handle a vdev stop. If the early
+	 * stop failed while the firmware is up, the peer is deleted after the
+	 * stop in ath11k_mac_op_unassign_vif_chanctx(). Until then it stays
+	 * without the station, which mac80211 frees once this returns. A
+	 * firmware that is down has no peers left to delete.
+	 */
+	if (ret && ret != -ESHUTDOWN) {
+		ether_addr_copy(arvif->deferred_peer_addr, sta->addr);
+		arvif->deferred_peer_delete = true;
+
+		spin_lock_bh(&ab->base_lock);
+		peer = ath11k_peer_find(ab, arvif->vdev_id, sta->addr);
+		if (peer && peer->sta == sta)
+			peer->sta = NULL;
+		spin_unlock_bh(&ab->base_lock);
+	} else {
+		ret = ath11k_peer_delete(ar, arvif->vdev_id, sta->addr);
+		if (ret)
+			ath11k_warn(ab, "Failed to delete peer: %pM for VDEV: %d\n",
+				    sta->addr, arvif->vdev_id);
+		else
+			ath11k_dbg(ab, ATH11K_DBG_MAC, "Removed peer: %pM for VDEV: %d\n",
+				   sta->addr, arvif->vdev_id);
+	}
 
 	ath11k_mac_dec_num_stations(arvif, sta);
 	ath11k_mac_station_cleanup(sta);
@@ -10070,6 +10137,14 @@ static int ath11k_mac_op_sta_state(struct ieee80211_hw *hw,
 			ath11k_warn(ar->ab, "Failed to disassociate station: %pM\n",
 				    sta->addr);
 	}
+
+	/*
+	 * mac80211 moves the station down whatever is returned, and warns
+	 * if the driver fails such a change. The host side is torn down above
+	 * in any case, and the warning says what the firmware failed.
+	 */
+	if (new_state < old_state)
+		ret = 0;
 
 	mutex_unlock(&ar->conf_mutex);
 	return ret;

@@ -416,6 +416,9 @@ struct ath11k_vif {
 	struct ath11k_rekey_data rekey_data;
 	u32 num_stations;
 	bool reinstall_group_keys;
+	/* BSS peer whose firmware delete waits for the next vdev stop */
+	u8 deferred_peer_addr[ETH_ALEN];
+	bool deferred_peer_delete;
 
 	struct ath11k_reg_tpc_power_info reg_tpc_info;
 
