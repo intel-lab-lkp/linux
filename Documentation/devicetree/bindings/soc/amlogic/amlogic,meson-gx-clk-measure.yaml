@@ -36,9 +36,23 @@ properties:
   reg:
     maxItems: 1
 
+  clocks:
+    items:
+      - description: bus clock of the measurer registers
+
 required:
   - compatible
   - reg
+
+allOf:
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: amlogic,t7-clk-measure
+    then:
+      required:
+        - clocks
 
 unevaluatedProperties: false
 
