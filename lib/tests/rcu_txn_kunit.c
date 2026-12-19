@@ -1487,6 +1487,562 @@ static void rcu_txn_test_resolve_reuse_delayed(struct kunit *test)
 	KUNIT_EXPECT_GT(test, proxies, 0);
 }
 
+/*
+ * Local transactions
+ * ==================
+ *
+ * A local handle takes its descriptor from its CPU's pool.  After a commit
+ * that installed proxies, the descriptor is free again a grace period
+ * later, or earlier if a steal takes it back.  After a cancel, it is free
+ * at once.  See lib/rcu_txn.c.
+ */
+
+/* In a local handle, commit slot i from REUSE_V(i, k - 1) to REUSE_V(i, k). */
+static void local_commit(void __rcu **slot, unsigned long k)
+{
+	struct rcu_txn txn;
+	int i;
+
+	rcu_txn_init_local(&txn);
+	/* Each round records the slots the other way round. */
+	for (i = 0; i < 2; i++) {
+		int j = (k & 1) ? 1 - i : i;
+
+		rcu_txn_record(&txn, &slot[j], REUSE_V(j, k - 1),
+			       REUSE_V(j, k), TAG);
+	}
+	rcu_txn_commit(&txn);
+}
+
+/*
+ * Leave this CPU's pool with each descriptor free, or in a batch whose callback
+ * ran.  Earlier tests may have left settled descriptors in no batch: a commit
+ * queues them, with its own.  The caller keeps to its CPU.
+ */
+static void local_drain(void)
+{
+	void __rcu *d[2];
+
+	RCU_INIT_POINTER(d[0], REUSE_V(0, 0));
+	RCU_INIT_POINTER(d[1], REUSE_V(1, 0));
+	rcu_barrier();
+	local_commit(d, 1);
+	rcu_barrier();
+}
+
+/*
+ * A local handle runs with preemption disabled, and its commit or cancel
+ * enables it again.  RCU_TXN_LOCAL_CAP records fit.  The address of each
+ * record has the tag bits clear.
+ */
+static void rcu_txn_test_local_commit(struct kunit *test)
+{
+	void __rcu *slots[RCU_TXN_LOCAL_CAP];
+	void __rcu *s[2];
+	int count = preempt_count(), within[3];
+	struct rcu_txn txn;
+	bool all_recorded, aligned;
+	int err[3];
+
+	RCU_INIT_POINTER(s[0], REUSE_V(0, 0));
+	RCU_INIT_POINTER(s[1], REUSE_V(1, 0));
+
+	/* Two records: the descriptor waits for the readers of its proxies. */
+	rcu_txn_init_local(&txn);
+	within[0] = preempt_count();
+	rcu_txn_record(&txn, &s[0], REUSE_V(0, 0), REUSE_V(0, 1), TAG);
+	rcu_txn_record(&txn, &s[1], REUSE_V(1, 0), REUSE_V(1, 1), TAG);
+	err[0] = rcu_txn_commit(&txn);
+	KUNIT_EXPECT_EQ(test, preempt_count(), count);
+
+	/* One record, then a cancel: the descriptor goes back at once. */
+	rcu_txn_init_local(&txn);
+	within[1] = preempt_count();
+	rcu_txn_record(&txn, &s[0], REUSE_V(0, 1), REUSE_V(0, 2), TAG);
+	err[1] = rcu_txn_commit(&txn);
+	KUNIT_EXPECT_EQ(test, preempt_count(), count);
+	rcu_txn_init_local(&txn);
+	rcu_txn_record(&txn, &s[1], REUSE_V(1, 1), T(0), TAG);
+	rcu_txn_cancel(&txn);
+	KUNIT_EXPECT_EQ(test, preempt_count(), count);
+
+	/* As many records as a local handle holds. */
+	rcu_txn_init_local(&txn);
+	within[2] = preempt_count();
+	aligned = txn.cap == RCU_TXN_LOCAL_CAP && records_aligned(&txn);
+	all_recorded = record_all(&txn, slots, RCU_TXN_LOCAL_CAP);
+	err[2] = rcu_txn_commit(&txn);
+	KUNIT_EXPECT_EQ(test, preempt_count(), count);
+
+	KUNIT_EXPECT_EQ(test, err[0], 0);
+	KUNIT_EXPECT_EQ(test, err[1], 0);
+	KUNIT_EXPECT_EQ(test, err[2], 0);
+	KUNIT_EXPECT_TRUE(test, all_recorded);
+	KUNIT_EXPECT_TRUE(test, aligned);
+	KUNIT_EXPECT_TRUE(test, all_settled(slots, RCU_TXN_LOCAL_CAP));
+	KUNIT_EXPECT_PTR_EQ(test, rcu_access_pointer(s[0]), REUSE_V(0, 2));
+	KUNIT_EXPECT_PTR_EQ(test, rcu_access_pointer(s[1]), REUSE_V(1, 1));
+	if (IS_ENABLED(CONFIG_PREEMPT_COUNT)) {
+		KUNIT_EXPECT_EQ(test, within[0], count + 1);
+		KUNIT_EXPECT_EQ(test, within[1], count + 1);
+		KUNIT_EXPECT_EQ(test, within[2], count + 1);
+	}
+}
+
+/*
+ * A local handle does not grow.  A record past RCU_TXN_LOCAL_CAP warns and
+ * makes the handle OOM, and so does a reserve.  Its commit then publishes
+ * nothing.
+ */
+static void rcu_txn_test_local_over_cap(struct kunit *test)
+{
+	void __rcu *slots[RCU_TXN_LOCAL_CAP + 1];
+	int count = preempt_count(), err[2];
+	struct rcu_txn txn;
+	bool recorded, reserved;
+	unsigned int i;
+
+	kunit_warning_suppress(test) {
+		rcu_txn_init_local(&txn);
+		recorded = record_all(&txn, slots, RCU_TXN_LOCAL_CAP + 1);
+		err[0] = rcu_txn_commit(&txn);
+		EXPECT_ONE_WARNING(test);
+	}
+	KUNIT_EXPECT_FALSE(test, recorded);
+	KUNIT_EXPECT_EQ(test, err[0], -ENOMEM);
+	for (i = 0; i <= RCU_TXN_LOCAL_CAP; i++)
+		KUNIT_EXPECT_PTR_EQ(test, rcu_access_pointer(slots[i]), T(i));
+	KUNIT_EXPECT_EQ(test, preempt_count(), count);
+
+	kunit_warning_suppress(test) {
+		rcu_txn_init_local(&txn);
+		reserved = rcu_txn_reserve(&txn, RCU_TXN_LOCAL_CAP + 1);
+		err[1] = rcu_txn_commit(&txn);
+		EXPECT_ONE_WARNING(test);
+	}
+	KUNIT_EXPECT_FALSE(test, reserved);
+	KUNIT_EXPECT_EQ(test, err[1], -ENOMEM);
+	KUNIT_EXPECT_EQ(test, preempt_count(), count);
+}
+
+/*
+ * A context may hold one local handle at a time.  CONFIG_DEBUG_RCU_TXN warns
+ * when the task opens a second one.  Both handles still commit.  A handle
+ * opened after both commits does not warn.
+ */
+static void rcu_txn_test_local_debug_second(struct kunit *test)
+{
+	struct rcu_txn txn[2];
+	void __rcu *s[2];
+	int err[2];
+
+	need_debug(test);
+	RCU_INIT_POINTER(s[0], T(0));
+	RCU_INIT_POINTER(s[1], T(1));
+	kunit_warning_suppress(test) {
+		rcu_txn_init_local(&txn[0]);
+		rcu_txn_init_local(&txn[1]);
+		rcu_txn_record(&txn[0], &s[0], T(0), T(10), TAG);
+		rcu_txn_record(&txn[1], &s[1], T(1), T(11), TAG);
+		err[1] = rcu_txn_commit(&txn[1]);
+		err[0] = rcu_txn_commit(&txn[0]);
+		KUNIT_EXPECT_SUPPRESSED_WARNING_COUNT(test, 1);
+	}
+	kunit_warning_suppress(test) {
+		rcu_txn_init_local(&txn[0]);
+		rcu_txn_cancel(&txn[0]);
+		KUNIT_EXPECT_SUPPRESSED_WARNING_COUNT(test, 0);
+	}
+	KUNIT_EXPECT_EQ(test, err[0], 0);
+	KUNIT_EXPECT_EQ(test, err[1], 0);
+	KUNIT_EXPECT_PTR_EQ(test, rcu_access_pointer(s[0]), T(10));
+	KUNIT_EXPECT_PTR_EQ(test, rcu_access_pointer(s[1]), T(11));
+}
+
+/*
+ * Commits spaced by grace periods find their descriptors back without a
+ * steal.  Each burst takes half its CPU's pool.  A burst leaves most of its
+ * descriptors settled, in no batch.  The next burst queues them, so they are
+ * free one burst after that.  Before each burst, rcu_barrier() has run the
+ * callbacks of the previous one.
+ */
+static void rcu_txn_test_local_recycle(struct kunit *test)
+{
+	unsigned long k = 0, steals;
+	void __rcu *s[2];
+	int round, i;
+
+	RCU_INIT_POINTER(s[0], REUSE_V(0, 0));
+	RCU_INIT_POINTER(s[1], REUSE_V(1, 0));
+
+	migrate_disable();
+	local_drain();
+	steals = __rcu_txn_local_steals();
+	for (round = 0; round < 3; round++) {
+		for (i = 0; i < RCU_TXN_LOCAL_POOL / 2; i++)
+			local_commit(s, ++k);
+		rcu_barrier();
+	}
+	steals = __rcu_txn_local_steals() - steals;
+	migrate_enable();
+
+	KUNIT_EXPECT_EQ(test, steals, 0);
+	KUNIT_EXPECT_PTR_EQ(test, rcu_access_pointer(s[0]), REUSE_V(0, k));
+	KUNIT_EXPECT_PTR_EQ(test, rcu_access_pointer(s[1]), REUSE_V(1, k));
+}
+
+/* Record both slots in @txn, an open local handle, and commit it. */
+static void local_commit_open(struct rcu_txn *txn, void __rcu **slot,
+			      unsigned long k)
+{
+	int i;
+
+	for (i = 0; i < 2; i++)
+		rcu_txn_record(txn, &slot[i], REUSE_V(i, k - 1), REUSE_V(i, k),
+			       TAG);
+	rcu_txn_commit(txn);
+}
+
+/*
+ * The free list of a pool is a stack.  rcu_txn_init_local() takes the
+ * descriptor that came back last:
+ *
+ * - Two cancels put back A, then B.  The next two handles get B, then A.
+ * - The batch of B is done, and the pool takes it back.  The next handle gets
+ *   B, before the older free descriptors.
+ * - C, then D, are settled and go in one batch.  The batch is done, and the
+ *   pool takes it back.  The next two handles get D, then C.
+ *
+ * The task holds two local handles at a time, to take two descriptors.
+ * CONFIG_DEBUG_RCU_TXN warns about each second handle: four times.
+ */
+static void rcu_txn_test_local_order(struct kunit *test)
+{
+	unsigned int warnings = IS_ENABLED(CONFIG_DEBUG_RCU_TXN) ? 4 : 0;
+	struct rcu_txn_desc *a, *b, *c, *d, *got[5];
+	unsigned long flags, k = 0;
+	struct rcu_txn txn[2];
+	void __rcu *s[2];
+
+	RCU_INIT_POINTER(s[0], REUSE_V(0, 0));
+	RCU_INIT_POINTER(s[1], REUSE_V(1, 0));
+
+	migrate_disable();
+	local_drain();
+	kunit_warning_suppress(test) {
+		rcu_txn_init_local(&txn[0]);
+		rcu_txn_init_local(&txn[1]);
+		a = txn[0].desc;
+		b = txn[1].desc;
+		rcu_txn_cancel(&txn[0]);
+		rcu_txn_cancel(&txn[1]);
+		rcu_txn_init_local(&txn[0]);
+		rcu_txn_init_local(&txn[1]);
+		got[0] = txn[0].desc;
+		got[1] = txn[1].desc;
+
+		/*
+		 * No grace period ends while interrupts are disabled.  So B
+		 * and A each go in a batch, and both batches stay queued.  C
+		 * and D then stay settled.
+		 */
+		local_irq_save(flags);
+		local_commit_open(&txn[0], s, ++k);
+		local_commit_open(&txn[1], s, ++k);
+		rcu_txn_init_local(&txn[0]);
+		rcu_txn_init_local(&txn[1]);
+		c = txn[0].desc;
+		d = txn[1].desc;
+		local_commit_open(&txn[0], s, ++k);
+		local_commit_open(&txn[1], s, ++k);
+		local_irq_restore(flags);
+		rcu_barrier();
+
+		/* This queues C and D in the batch of B, and takes B back. */
+		rcu_txn_init_local(&txn[0]);
+		got[2] = txn[0].desc;
+		rcu_txn_cancel(&txn[0]);
+		rcu_barrier();
+
+		/* This commit queues B in the batch of C and D. */
+		rcu_txn_init_local(&txn[0]);
+		local_commit_open(&txn[0], s, ++k);
+		rcu_txn_init_local(&txn[0]);
+		rcu_txn_init_local(&txn[1]);
+		got[3] = txn[0].desc;
+		got[4] = txn[1].desc;
+		rcu_txn_cancel(&txn[0]);
+		rcu_txn_cancel(&txn[1]);
+		KUNIT_EXPECT_SUPPRESSED_WARNING_COUNT(test, warnings);
+	}
+	migrate_enable();
+
+	KUNIT_EXPECT_PTR_NE(test, a, b);
+	KUNIT_EXPECT_PTR_NE(test, c, d);
+	KUNIT_EXPECT_PTR_EQ(test, got[0], b);
+	KUNIT_EXPECT_PTR_EQ(test, got[1], a);
+	KUNIT_EXPECT_PTR_EQ(test, got[2], b);
+	KUNIT_EXPECT_PTR_EQ(test, got[3], d);
+	KUNIT_EXPECT_PTR_EQ(test, got[4], c);
+	KUNIT_EXPECT_PTR_EQ(test, rcu_access_pointer(s[0]), REUSE_V(0, k));
+	KUNIT_EXPECT_PTR_EQ(test, rcu_access_pointer(s[1]), REUSE_V(1, k));
+}
+
+/*
+ * A burst of commits on one CPU, faster than grace periods end, steals the
+ * descriptors back.  It steals about once per pool's worth.
+ */
+static void rcu_txn_test_local_steal(struct kunit *test)
+{
+	unsigned long k, steals;
+	void __rcu *s[2];
+
+	RCU_INIT_POINTER(s[0], REUSE_V(0, 0));
+	RCU_INIT_POINTER(s[1], REUSE_V(1, 0));
+
+	migrate_disable();
+	steals = __rcu_txn_local_steals();
+	for (k = 1; k <= 8 * RCU_TXN_LOCAL_POOL; k++)
+		local_commit(s, k);
+	steals = __rcu_txn_local_steals() - steals;
+	migrate_enable();
+
+	kunit_info(test, "%lu steals\n", steals);
+	KUNIT_EXPECT_GT(test, steals, 0);
+	KUNIT_EXPECT_PTR_EQ(test, rcu_access_pointer(s[0]),
+			    REUSE_V(0, 8 * RCU_TXN_LOCAL_POOL));
+	KUNIT_EXPECT_PTR_EQ(test, rcu_access_pointer(s[1]),
+			    REUSE_V(1, 8 * RCU_TXN_LOCAL_POOL));
+}
+
+/*
+ * A steal waits for a resolve section that holds a proxy of the descriptor
+ * it takes back.  If the pool reused the descriptor before the section ends,
+ * the proxy would resolve to a target of a later round.  A steal that does
+ * not wait would do that, and so would a reuse before the grace period.
+ *
+ * CPU 0 is the CPU of rcu_txn_test_local_steal_waits(), the writer.  CPU 1
+ * is another CPU, where steal_park_fn() runs as the reader.  D is the local
+ * descriptor of round 1, and s[0] is one of its two slots.  The writer first
+ * runs local_drain(), so that no batch is queued.  __rcu_txn_local_retire()
+ * then moves D to a batch of its own.  The reader runs its section with
+ * interrupts disabled, so the section also holds off the grace period that D
+ * waits for.  So the writer can only get D back by a steal.
+ *
+ *   CPU 0 (writer)                                CPU 1 (reader)
+ *   rcu_txn_init_local(): takes D
+ *   __rcu_txn_record_install()
+ *     s[0] = proxy to a record of D
+ *                                                 __rcu_txn_resolve_enter()
+ *                                                 v = smp_load_acquire(&s[0])
+ *                                                   v is the proxy
+ *   __rcu_txn_group_commit()
+ *   __rcu_txn_record_settle()
+ *     s[0] = REUSE_V(0, 1)
+ *   __rcu_txn_local_retire(D)
+ *   local_commit(), 2 * RCU_TXN_LOCAL_POOL times
+ *     rcu_txn_local_steal(): takes D back
+ *       __rcu_txn_synchronize_resolve()
+ *         spins
+ *                                                 __rcu_txn_proxy_resolve(v)
+ *                                                   returns REUSE_V(0, 1)
+ *                                                 __rcu_txn_resolve_exit()
+ *         returns
+ *     the next commits reuse D
+ */
+struct steal_park {
+	void __rcu **slot;
+	int holding;		/* the section is open, the proxy loaded */
+	void *loaded;
+	void *resolved;
+};
+
+static int steal_park_fn(void *arg)
+{
+	struct steal_park *sp = arg;
+	unsigned long flags;
+	int idx;
+	u64 start;
+	void *v;
+
+	local_irq_save(flags);
+	idx = __rcu_txn_resolve_enter();
+	/* A load-acquire, as in __rcu_txn_resolve_slow(). */
+	v = unrcu_pointer(smp_load_acquire(sp->slot));
+	/* Pairs with the test's load-acquire. */
+	smp_store_release(&sp->holding, 1);
+	start = local_clock();
+	while (local_clock() - start < PARK_HOLD_NS)
+		cpu_relax();
+	sp->loaded = v;
+	if (rcu_txn_is_proxy(v, TAG))
+		v = __rcu_txn_proxy_resolve(__rcu_txn_untag(v, TAG));
+	sp->resolved = v;
+	__rcu_txn_resolve_exit(idx);
+	local_irq_restore(flags);
+
+	set_current_state(TASK_INTERRUPTIBLE);
+	while (!kthread_should_stop()) {
+		schedule();
+		set_current_state(TASK_INTERRUPTIBLE);
+	}
+	__set_current_state(TASK_RUNNING);
+	return 0;
+}
+
+static void rcu_txn_test_local_steal_waits(struct kunit *test)
+{
+	struct steal_park sp = { };
+	struct task_struct *task;
+	unsigned long k, steals;
+	struct rcu_txn txn;
+	void __rcu *s[2];
+	void *proxy;
+	unsigned int cpu;
+	int i;
+
+	RCU_INIT_POINTER(s[0], REUSE_V(0, 0));
+	RCU_INIT_POINTER(s[1], REUSE_V(1, 0));
+	sp.slot = &s[0];
+
+	/* The test commits here, the reader on another CPU. */
+	migrate_disable();
+	cpu = cpumask_any_but(cpu_online_mask, smp_processor_id());
+	if (cpu >= nr_cpu_ids) {
+		migrate_enable();
+		kunit_skip(test, "needs two CPUs online");
+	}
+	task = kthread_create(steal_park_fn, &sp, "rcu_txn_park");
+	if (IS_ERR(task)) {
+		migrate_enable();
+		KUNIT_FAIL(test, "cannot create the kthread");
+		return;
+	}
+	kthread_bind(task, cpu);
+	/* Round 1's descriptor then goes into a batch of its own. */
+	local_drain();
+
+	/* Round 1, by hand: keep the proxies until the reader holds one. */
+	rcu_txn_init_local(&txn);
+	rcu_txn_record(&txn, &s[0], REUSE_V(0, 0), REUSE_V(0, 1), TAG);
+	rcu_txn_record(&txn, &s[1], REUSE_V(1, 0), REUSE_V(1, 1), TAG);
+	for (i = 0; i < 2; i++)
+		__rcu_txn_record_install(&txn.desc->group, &txn.records[i]);
+	proxy = rcu_access_pointer(s[0]);
+	wake_up_process(task);
+	/* Pairs with the store-release of steal_park_fn(). */
+	while (!smp_load_acquire(&sp.holding))
+		cpu_relax();
+	__rcu_txn_group_commit(&txn.desc->group);
+	for (i = 0; i < 2; i++)
+		__rcu_txn_record_settle(&txn.records[i]);
+	__rcu_txn_local_retire(txn.desc);
+	__rcu_txn_done(&txn);
+
+	/* Then commit twice what the pool holds: steal, and reuse each one. */
+	steals = __rcu_txn_local_steals();
+	for (k = 2; k < 2 + 2 * RCU_TXN_LOCAL_POOL; k++)
+		local_commit(s, k);
+	steals = __rcu_txn_local_steals() - steals;
+	migrate_enable();
+	kthread_stop(task);
+
+	KUNIT_EXPECT_GT(test, steals, 0);
+	KUNIT_EXPECT_PTR_EQ(test, sp.loaded, proxy);
+	/* Selector flipped: round 1's new target, not a later round's. */
+	KUNIT_EXPECT_PTR_EQ(test, sp.resolved, REUSE_V(0, 1));
+}
+
+/*
+ * Commit as local_commit() does, but by hand.  Keep each round's proxies
+ * installed for a while before and after the flip, as reuse_round() does.  The
+ * readers then resolve many of them.  The descriptor then goes back to its
+ * pool, as rcu_txn_commit() would put it there.
+ */
+static void local_round(struct reuse *ru, unsigned long k)
+{
+	struct rcu_txn txn;
+	int i;
+
+	rcu_txn_init_local(&txn);
+	for (i = 0; i < 2; i++) {
+		int j = (k & 1) ? 1 - i : i;
+
+		rcu_txn_record(&txn, &ru->slot[j], REUSE_V(j, k - 1),
+			       REUSE_V(j, k), TAG);
+	}
+	for (i = 0; i < 2; i++)
+		__rcu_txn_record_install(&txn.desc->group, &txn.records[i]);
+	udelay(1);
+	__rcu_txn_group_commit(&txn.desc->group);
+	udelay(1);
+	for (i = 0; i < 2; i++)
+		__rcu_txn_record_settle(&txn.records[i]);
+	__rcu_txn_local_retire(txn.desc);
+	__rcu_txn_done(&txn);
+}
+
+/*
+ * Reuse descriptors stolen back, against concurrent readers.  This is
+ * rcu_txn_test_resolve_reuse() through a pool.  It runs more commits within a
+ * grace period than the pool holds.
+ */
+#define LOCAL_REUSE_ROUNDS	REUSE_ROUNDS
+
+static void rcu_txn_test_local_reuse(struct kunit *test)
+{
+	unsigned long steals = __rcu_txn_local_steals();
+	long proxies;
+
+	if (num_online_cpus() < 2)
+		kunit_skip(test, "needs two CPUs online");
+	proxies = reuse_test(test, local_round, LOCAL_REUSE_ROUNDS);
+	steals = __rcu_txn_local_steals() - steals;
+	kunit_info(test, "%lu steals\n", steals);
+	/* The readers raced the commits, and descriptors stolen back. */
+	KUNIT_EXPECT_GT(test, proxies, 0);
+	KUNIT_EXPECT_GT(test, steals, 0);
+}
+
+/*
+ * Run local handles under a raw spinlock with interrupts off, and under a bit
+ * spinlock.  The run must steal at least once.  Check that neither
+ * call_rcu_hurry() nor the steal's busy-wait takes a sleeping lock.  On
+ * PREEMPT_RT, lockdep would report one.
+ */
+static void rcu_txn_test_local_atomic(struct kunit *test)
+{
+	static DEFINE_RAW_SPINLOCK(raw_lock);
+	bool tainted = test_taint(TAINT_WARN);
+	unsigned long k = 0, steals;
+	struct hlist_bl_head bucket;
+	int locks = debug_locks;
+	unsigned long flags;
+	void __rcu *s[2];
+	int i;
+
+	INIT_HLIST_BL_HEAD(&bucket);
+	RCU_INIT_POINTER(s[0], REUSE_V(0, 0));
+	RCU_INIT_POINTER(s[1], REUSE_V(1, 0));
+
+	steals = __rcu_txn_local_steals();
+	raw_spin_lock_irqsave(&raw_lock, flags);
+	for (i = 0; i < 4 * RCU_TXN_LOCAL_POOL; i++)
+		local_commit(s, ++k);
+	raw_spin_unlock_irqrestore(&raw_lock, flags);
+	expect_no_report(test, tainted, locks);
+
+	hlist_bl_lock(&bucket);
+	for (i = 0; i < 4 * RCU_TXN_LOCAL_POOL; i++)
+		local_commit(s, ++k);
+	hlist_bl_unlock(&bucket);
+	expect_no_report(test, tainted, locks);
+
+	KUNIT_EXPECT_GT(test, __rcu_txn_local_steals() - steals, 0);
+	KUNIT_EXPECT_PTR_EQ(test, rcu_access_pointer(s[0]), REUSE_V(0, k));
+	KUNIT_EXPECT_PTR_EQ(test, rcu_access_pointer(s[1]), REUSE_V(1, k));
+}
+
 static struct kunit_case rcu_txn_test_cases[] = {
 	KUNIT_CASE(rcu_txn_test_single_record),
 	KUNIT_CASE(rcu_txn_test_multi_record),
@@ -1525,6 +2081,15 @@ static struct kunit_case rcu_txn_test_cases[] = {
 	KUNIT_CASE(rcu_txn_test_resolve_wait),
 	KUNIT_CASE_SLOW(rcu_txn_test_resolve_reuse),
 	KUNIT_CASE_SLOW(rcu_txn_test_resolve_reuse_delayed),
+	KUNIT_CASE(rcu_txn_test_local_commit),
+	KUNIT_CASE(rcu_txn_test_local_over_cap),
+	KUNIT_CASE(rcu_txn_test_local_debug_second),
+	KUNIT_CASE(rcu_txn_test_local_recycle),
+	KUNIT_CASE(rcu_txn_test_local_order),
+	KUNIT_CASE(rcu_txn_test_local_steal),
+	KUNIT_CASE(rcu_txn_test_local_steal_waits),
+	KUNIT_CASE_SLOW(rcu_txn_test_local_reuse),
+	KUNIT_CASE(rcu_txn_test_local_atomic),
 	{}
 };
 

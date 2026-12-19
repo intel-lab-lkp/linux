@@ -74,6 +74,23 @@ void __rcu_txn_set_resolve_delay(unsigned int us);
  */
 void __rcu_txn_synchronize_resolve(void);
 
+/*
+ * The number of descriptors in a CPU's pool, for local transactions.  It
+ * covers the open handles of every context of that CPU, and the descriptors
+ * that wait for a grace period.  See "Local transactions" in lib/rcu_txn.c.
+ */
+#define RCU_TXN_LOCAL_POOL	64
+
+/*
+ * Give a local handle's descriptor back to its pool.  All its proxies must be
+ * settled.  The descriptor is free again a grace period later, or earlier if a
+ * steal takes it back.
+ */
+void __rcu_txn_local_retire(struct rcu_txn_desc *desc);
+
+/* Return the number of steals so far, summed over every CPU. */
+unsigned long __rcu_txn_local_steals(void);
+
 static inline void __rcu_txn_group_init(struct rcu_txn_group *group)
 {
 	group->selector = 0;

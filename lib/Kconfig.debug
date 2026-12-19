@@ -2902,9 +2902,10 @@ config DEBUG_RCU_TXN
 	  comment in that header.
 
 	  This adds two owner fields to every transaction handle.  It adds a
-	  pairwise scan of the records to every commit of two records or more.
-	  On a handle declared disjoint, it also scans the records at every
-	  load and record_chain.
+	  pairwise scan of the records to every commit of two records or
+	  more.  On a handle declared disjoint, it also scans the records at
+	  every load and record_chain.  It counts the open local handles of
+	  each context on each CPU.
 
 	  Say N unless you are debugging a user of RCU pseudo-transactions.
 

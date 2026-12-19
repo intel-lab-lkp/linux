@@ -69,8 +69,11 @@
  * load.  On weakly-ordered hardware, its two loads may be reordered.  It
  * can find the new target in N->prev, and then the old target in N->next.
  *
- * The selector never goes back from 1 to 0.  It is one word, written once
- * (0 -> 1).
+ * The selector never goes back from 1 to 0 for the readers of a
+ * transaction.  It is one word, written once (0 -> 1).  A descriptor of a
+ * pool is reused, and its selector is then set to 0 again.  No reader of the
+ * earlier transaction can still reach it by then: see "Readers and reclaim".
+ * To readers, it is a new object.
  *
  * Store-release / load-acquire pairs
  * ----------------------------------
@@ -131,15 +134,22 @@
  * Once a commit has settled every slot it installed a proxy in, its descriptor
  * can be reclaimed in either of two ways:
  *
- *   - After a grace period, as rcu_txn_commit() does with kfree_rcu().  The
- *     grace period waits for the resolve sections in flight, because each is
- *     an RCU read-side critical section.
+ *   - After a grace period.  rcu_txn_commit() frees an allocated descriptor
+ *     with kfree_rcu().  A local handle's descriptor goes back to its pool.
+ *     The pool reuses it once a callback queued with call_rcu_hurry() ran.  In
+ *     both cases, the grace period waits for the resolve sections in flight,
+ *     because each is an RCU read-side critical section.
  *
- *   - Once a call to __rcu_txn_synchronize_resolve() made after the settle
- *     returns, without a grace period.  It waits for the resolve sections in
- *     flight with synchronize_srcu_atomic().  The sections are short, so this
- *     wait spins and its caller need not sleep.  This function is internal
- *     to lib/: see lib/rcu_txn_internal.h and lib/rcu_txn.c.
+ *   - Without an RCU grace period, by a steal.  A pool with no free
+ *     descriptor takes back the descriptors that wait for a grace period.
+ *     It reuses them once a call to __rcu_txn_synchronize_resolve(), made
+ *     after their settle, returns.  That call waits for a grace period of the
+ *     SRCU domain of the resolve sections, with synchronize_srcu_atomic().
+ *     The sections are short, so this grace period ends much sooner than an
+ *     RCU one, and its caller spins without sleeping.  The function is
+ *     internal to lib/: see lib/rcu_txn_internal.h.  See "Local
+ *     transactions" in lib/rcu_txn.c for the steal and for what its wait
+ *     costs.
  *
  * Allocation
  * ----------
@@ -162,6 +172,10 @@
  * the allocator cannot be called there.  On PREEMPT_RT, this also holds
  * under a bit spinlock.  So code that may run on PREEMPT_RT also reserves
  * before it takes a bit spinlock.
+ *
+ * A transaction of at most RCU_TXN_LOCAL_CAP records that must not fail is
+ * initialized with rcu_txn_init_local() instead.  Its descriptor comes from
+ * its CPU's pool.  See rcu_txn_init_local() in lib/rcu_txn.c for its limits.
  */
 
 #include <linux/bug.h>
@@ -239,6 +253,14 @@
  *   - test the return value of each record(), and stop at the first failure;
  *   - update its own data only after commit() has returned 0.
  *
+ * A local handle allocates nothing.  It still enters the OOM state on a bug of
+ * its caller, with a warning: see rcu_txn_init_local().  The bugs are:
+ *
+ *   - a record or a reserve beyond RCU_TXN_LOCAL_CAP;
+ *   - an rcu_txn_init_local() from NMI;
+ *   - an rcu_txn_init_local() on a CPU whose open local handles hold its
+ *     whole pool.
+ *
  * Each record carries its own tag: see rcu_txn_record().
  */
 
@@ -314,6 +336,7 @@ struct rcu_txn {
 	gfp_t gfp;			/* for the descriptor */
 	enum rcu_txn_state state;
 	bool disjoint;			/* declared slot-disjoint */
+	bool local;			/* see rcu_txn_init_local() */
 #ifdef CONFIG_DEBUG_RCU_TXN
 	/* Task and context level that initialized and must drive the handle. */
 	struct task_struct *owner;
@@ -664,6 +687,12 @@ static inline void rcu_txn_init(struct rcu_txn *t, gfp_t gfp)
 	__rcu_txn_excl_claim(t);
 }
 
+/* A local transaction holds at most this many records. */
+#define RCU_TXN_LOCAL_CAP	8
+
+/* See lib/rcu_txn.c. */
+void rcu_txn_init_local(struct rcu_txn *t);
+
 /*
  * Move the handle's records to a new descriptor holding at least @cap of them.
  * PREPARE only.  Return false if it cannot allocate.  The handle is then in
@@ -710,20 +739,28 @@ static inline bool rcu_txn_reserve(struct rcu_txn *t, unsigned int cap)
 /* Free a descriptor that installed no proxy: see lib/rcu_txn.c. */
 void __rcu_txn_free_desc(struct rcu_txn_desc *desc);
 
+/* Put a local descriptor that installed no proxy back in its pool. */
+void __rcu_txn_local_put(struct rcu_txn_desc *desc);
+
 /*
  * Release the handle's descriptor, if it has one.  None of its proxies was
- * installed, so no grace period is owed.  The free is still deferred: see
- * __rcu_txn_free_desc().
+ * installed, so no grace period is owed.  A local handle puts its
+ * descriptor back in its pool at once.  Any other descriptor is still
+ * freed late: see __rcu_txn_free_desc().
  */
 static inline void __rcu_txn_release_desc(struct rcu_txn *t)
 {
-	if (t->desc)
+	if (!t->desc)
+		return;
+	if (t->local)
+		__rcu_txn_local_put(t->desc);
+	else
 		__rcu_txn_free_desc(t->desc);
 }
 
 /*
  * Mark the handle consumed by commit() or by cancel().  It no longer owns a
- * descriptor.  It must be initialized again before it is reused.
+ * descriptor.  A local handle enables preemption again.
  */
 static inline void __rcu_txn_done(struct rcu_txn *t)
 {
@@ -731,6 +768,8 @@ static inline void __rcu_txn_done(struct rcu_txn *t)
 	t->records = NULL;
 	t->nr = 0;
 	t->state = RCU_TXN_DONE;
+	if (t->local)
+		preempt_enable();
 }
 
 /*
@@ -1018,8 +1057,9 @@ static inline bool __rcu_txn_oom(const struct rcu_txn *t)
  * @t: the handle
  *
  * Drop the records.  Nothing is published.  The descriptor is freed as
- * described at __rcu_txn_free_desc(), in lib/rcu_txn.c.  cancel() consumes
- * the handle.
+ * described at __rcu_txn_free_desc(), in lib/rcu_txn.c.  A local handle's
+ * descriptor goes back to its pool instead, and preemption is enabled again.
+ * cancel() consumes the handle.
  *
  * A handle must end in commit() or in cancel().  A handle that is merely
  * dropped leaks its descriptor.  A handle in the OOM state may be cancelled
@@ -1042,11 +1082,13 @@ static inline void rcu_txn_cancel(struct rcu_txn *t)
 }
 
 /*
- * Install, commit and settle the first @nr records of @desc.  Then free @desc
- * after a grace period.  This is the commit of a transaction of two records
- * or more, which installs proxies.
+ * Install, commit and settle the first @nr records of @desc.  Then free
+ * @desc after a grace period.  This is the commit of a transaction of two
+ * records or more, which installs proxies.  If @local, @desc is a local
+ * handle's, and goes back to its pool instead.
  */
-void __rcu_txn_commit_desc(struct rcu_txn_desc *desc, unsigned int nr);
+void __rcu_txn_commit_desc(struct rcu_txn_desc *desc, unsigned int nr,
+			   bool local);
 
 /**
  * rcu_txn_commit() - commit a transaction
@@ -1057,15 +1099,17 @@ void __rcu_txn_commit_desc(struct rcu_txn_desc *desc, unsigned int nr);
  * the whole commit.  An empty transaction publishes nothing.  commit()
  * consumes the handle.
  *
- * The descriptor is always freed with kfree_rcu().  With two or more records,
- * a reader may still hold a proxy until then.
+ * The descriptor is freed with kfree_rcu(), whatever the number of records.
+ * A local handle's descriptor goes back to its pool instead: see
+ * rcu_txn_init_local().
  *
  * Context: The caller excludes other writers of the recorded slots.  Does not
  * sleep, and may be called under a raw or a bit spinlock.  Any context but
  * NMI: it may call kfree_rcu().
  * Return: 0 on success.  -ENOMEM if a reserve() or a record() of this
- * transaction failed: nothing is published then.  -EINVAL, with a warning,
- * if the handle was already consumed.
+ * transaction failed: nothing is published then.  A local handle also
+ * returns -ENOMEM after one of the bugs listed at rcu_txn_init_local().
+ * -EINVAL, with a warning, if the handle was already consumed.
  */
 static inline int rcu_txn_commit(struct rcu_txn *t)
 {
@@ -1089,7 +1133,7 @@ static inline int rcu_txn_commit(struct rcu_txn *t)
 		}
 		__rcu_txn_release_desc(t);
 	} else {
-		__rcu_txn_commit_desc(t->desc, nr);
+		__rcu_txn_commit_desc(t->desc, nr, t->local);
 	}
 	__rcu_txn_done(t);
 	return 0;
