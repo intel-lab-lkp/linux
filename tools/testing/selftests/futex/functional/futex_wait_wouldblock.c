@@ -4,8 +4,7 @@
  *   Copyright © International Business Machines  Corp., 2009
  *
  * DESCRIPTION
- *      Test if FUTEX_WAIT op returns -EWOULDBLOCK if the futex value differs
- *      from the expected one.
+ *      Test EWOULDBLOCK for mismatched futex waits and contended PI trylocks.
  *
  * AUTHOR
  *      Gowrishankar <gowrishankar.m@in.ibm.com>
@@ -17,6 +16,7 @@
 
 #include <errno.h>
 #include <getopt.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -78,6 +78,52 @@ TEST(futex_waitv_wouldblock)
 		EXPECT_EQ(errno, EWOULDBLOCK)
 			TH_LOG("futex_waitv returned unexpected errno: %d", errno);
 	}
+}
+
+struct trylock_args {
+	futex_t word;
+	int ret;
+};
+
+static int trylock_pi(futex_t *word)
+{
+	int ret;
+
+	ret = futex(word, FUTEX_TRYLOCK_PI, 0, NULL, NULL, 0, FUTEX_PRIVATE_FLAG);
+	return ret == -1 ? -errno : ret;
+}
+
+static void *contender(void *arg)
+{
+	struct trylock_args *args = arg;
+
+	args->ret = trylock_pi(&args->word);
+	return NULL;
+}
+
+TEST(futex_trylock_pi_wouldblock)
+{
+	struct trylock_args args = { .word = FUTEX_INITIALIZER };
+	unsigned int tid = syscall(SYS_gettid);
+	pthread_t thread;
+
+	ASSERT_EQ(trylock_pi(&args.word), 0);
+	ASSERT_EQ(args.word, tid);
+
+	/* The contender must return before the owner releases the lock. */
+	ASSERT_EQ(pthread_create(&thread, NULL, contender, &args), 0);
+	ASSERT_EQ(pthread_join(thread, NULL), 0);
+	EXPECT_EQ(args.ret, -EWOULDBLOCK);
+
+	/* A failed trylock may set FUTEX_WAITERS but must preserve the owner. */
+	EXPECT_EQ(args.word & ~FUTEX_WAITERS, tid);
+	ASSERT_EQ(futex_unlock_pi(&args.word, FUTEX_PRIVATE_FLAG), 0);
+	ASSERT_EQ(args.word, 0U);
+
+	ASSERT_EQ(trylock_pi(&args.word), 0);
+	EXPECT_EQ(args.word, tid);
+	ASSERT_EQ(futex_unlock_pi(&args.word, FUTEX_PRIVATE_FLAG), 0);
+	EXPECT_EQ(args.word, 0U);
 }
 
 TEST_HARNESS_MAIN
