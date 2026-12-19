@@ -160,6 +160,15 @@ else
 		"timerlat TOOL -T 2 --bpf-action $testdir/bpf/bpf_action_map.o" \
 		1 "BPF actions are not supported in tracefs-only mode"
 fi
+
+# Signal cleanup tests
+set_timeout 10s
+check "cleanup on SIGTERM" \
+	"timerlat top -q -c 0" 124
+set_timeout_signal 10s INT
+check "cleanup on SIGINT" \
+	"timerlat top -q -c 0" 124
+set_timeout 2m
 done
 
 test_end

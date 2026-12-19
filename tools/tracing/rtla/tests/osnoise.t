@@ -108,4 +108,13 @@ check_top_hist "with trace output at end" \
 check_top_q_hist "action with no threshold" \
 	"osnoise TOOL -d 1s --on-threshold shell,command='echo BAD'" 0 "" "BAD"
 
+# Signal cleanup tests
+set_timeout 10s
+check "cleanup on SIGTERM" \
+	"osnoise top -q -c 0" 124
+set_timeout_signal 10s INT
+check "cleanup on SIGINT" \
+	"osnoise top -q -c 0" 124
+set_timeout 2m
+
 test_end
