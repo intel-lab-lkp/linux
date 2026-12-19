@@ -349,7 +349,10 @@ struct inode *alloc_inode(struct super_block *sb)
 				return NULL;
 		}
 		inode->free_inode = ops->free_inode;
-		i_callback(&inode->i_rcu);
+		if (ops->free_inode)
+			call_rcu(&inode->i_rcu, i_callback);
+		else
+			i_callback(&inode->i_rcu);
 		return NULL;
 	}
 
