@@ -1724,11 +1724,12 @@ void *pci_alloc_p2pmem(struct pci_dev *pdev, size_t size)
 	/*
 	 * Pairs with synchronize_rcu() in pci_p2pdma_release() to
 	 * ensure pdev->p2pdma is non-NULL for the duration of the
-	 * read-lock.
+	 * read-lock.  A provider registered with pcim_p2pdma_init()
+	 * has no pool to allocate from.
 	 */
 	rcu_read_lock();
 	p2pdma = rcu_dereference(pdev->p2pdma);
-	if (unlikely(!p2pdma))
+	if (unlikely(!p2pdma || !p2pdma->pool))
 		goto out;
 
 	ret = (void *)gen_pool_alloc_owner(p2pdma->pool, size, (void **) &ref);
@@ -1776,7 +1777,7 @@ pci_bus_addr_t pci_p2pmem_virt_to_bus(struct pci_dev *pdev, void *addr)
 		return 0;
 
 	p2pdma = rcu_dereference_protected(pdev->p2pdma, 1);
-	if (!p2pdma)
+	if (!p2pdma || !p2pdma->pool)
 		return 0;
 
 	/*
