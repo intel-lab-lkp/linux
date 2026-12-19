@@ -15,6 +15,7 @@
 #include <linux/reset.h>
 #include <linux/suspend.h>
 #include <linux/bitfield.h>
+#include <linux/platform_data/x86/apple.h>
 
 #include "xhci.h"
 #include "xhci-trace.h"
@@ -252,6 +253,26 @@ static int xhci_pci_reinit(struct xhci_hcd *xhci, struct pci_dev *pdev)
 	return 0;
 }
 
+#ifdef CONFIG_ACPI
+static bool xhci_apple_has_sdcard_power(struct pci_dev *pdev)
+{
+	return acpi_has_method(ACPI_HANDLE(&pdev->dev), "SPWR");
+}
+
+static void xhci_apple_sdcard_power(struct pci_dev *pdev, bool on)
+{
+	acpi_status status;
+
+	status = acpi_execute_simple_method(ACPI_HANDLE(&pdev->dev), "SPWR", on);
+	if (ACPI_FAILURE(status))
+		dev_warn(&pdev->dev, "failed to switch SD card reader %s\n",
+			 on ? "on" : "off");
+}
+#else
+static inline bool xhci_apple_has_sdcard_power(struct pci_dev *pdev) { return false; }
+static inline void xhci_apple_sdcard_power(struct pci_dev *pdev, bool on) { }
+#endif
+
 static void xhci_pci_quirks(struct device *dev, struct xhci_hcd *xhci)
 {
 	struct pci_dev                  *pdev = to_pci_dev(dev);
@@ -372,6 +393,11 @@ static void xhci_pci_quirks(struct device *dev, struct xhci_hcd *xhci)
 		xhci->quirks |= XHCI_SPURIOUS_REBOOT;
 		xhci->quirks |= XHCI_SPURIOUS_WAKEUP;
 	}
+	/* Apple internal SD card reader wedges if left powered across S3 */
+	if (pdev->vendor == PCI_VENDOR_ID_INTEL &&
+	    x86_apple_machine &&
+	    xhci_apple_has_sdcard_power(pdev))
+		xhci->quirks |= XHCI_APPLE_SDCARD_POWER;
 	if (pdev->vendor == PCI_VENDOR_ID_INTEL &&
 		(pdev->device == PCI_DEVICE_ID_INTEL_SUNRISEPOINT_LP_XHCI ||
 		 pdev->device == PCI_DEVICE_ID_INTEL_SUNRISEPOINT_H_XHCI ||
@@ -856,6 +882,10 @@ static int xhci_pci_suspend(struct usb_hcd *hcd, bool do_wakeup)
 	if (ret && (xhci->quirks & XHCI_SSIC_PORT_UNUSED))
 		xhci_ssic_port_unused_quirk(hcd, false);
 
+	if (!ret && (xhci->quirks & XHCI_APPLE_SDCARD_POWER) &&
+	    pm_suspend_in_progress())
+		xhci_apple_sdcard_power(pdev, false);
+
 	return ret;
 }
 
@@ -894,6 +924,13 @@ static int xhci_pci_resume(struct usb_hcd *hcd, pm_message_t msg)
 
 	if (xhci->quirks & XHCI_PME_STUCK_QUIRK)
 		xhci_pme_quirk(hcd);
+
+	if (xhci->quirks & XHCI_APPLE_SDCARD_POWER) {
+		/* Left powered across hibernation, power cycle it */
+		if (power_lost)
+			xhci_apple_sdcard_power(pdev, false);
+		xhci_apple_sdcard_power(pdev, true);
+	}
 
 	return xhci_resume(xhci, power_lost, is_auto_resume);
 }
