@@ -52,11 +52,6 @@
 #define TCB_SMAC_SEL_M		0xffULL
 #define TCB_SMAC_SEL_V(x)	((x) << TCB_SMAC_SEL_S)
 
-#define TCB_T_FLAGS_W		1
-#define TCB_T_FLAGS_S		0
-#define TCB_T_FLAGS_M		0xffffffffffffffffULL
-#define TCB_T_FLAGS_V(x)	((__u64)(x) << TCB_T_FLAGS_S)
-
 #define TF_DROP_S		22
 #define TF_DIRECT_STEER_S	23
 #define TF_LPBK_S		59
@@ -141,4 +136,12 @@
 #define TF_NON_OFFLOAD_V(x)	((x) << TF_NON_OFFLOAD_S)
 #define TF_NON_OFFLOAD_F	TF_NON_OFFLOAD_V(1)
 
+#define TF_RECV_TSTMP_S    53
+#define TF_RECV_TSTMP_V(x) ((__u64)(x) << TF_RECV_TSTMP_S)
+
+#define TF_PEND_CTL1_S    56
+#define TF_PEND_CTL1_V(x) ((__u64)(x) << TF_PEND_CTL1_S)
+
+#define TF_PEND_CTL2_S    57
+#define TF_PEND_CTL2_V(x) ((__u64)(x) << TF_PEND_CTL2_S)
 #endif /* __T4_TCB_H */
