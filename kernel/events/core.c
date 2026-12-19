@@ -2485,7 +2485,7 @@ event_sched_out(struct perf_event *event, struct perf_event_context *ctx)
 	perf_pmu_disable(event->pmu);
 
 	event->pmu->del(event, 0);
-	event->oncpu = -1;
+	WRITE_ONCE(event->oncpu, -1);
 
 	if (event->pending_disable) {
 		event->pending_disable = 0;
@@ -2852,7 +2852,7 @@ event_sched_in(struct perf_event *event, struct perf_event_context *ctx)
 
 	if (event->pmu->add(event, PERF_EF_START)) {
 		perf_event_set_state(event, PERF_EVENT_STATE_INACTIVE);
-		event->oncpu = -1;
+		WRITE_ONCE(event->oncpu, -1);
 		ret = -EAGAIN;
 		goto out;
 	}
@@ -12385,8 +12385,19 @@ static enum hrtimer_restart perf_swevent_hrtimer(struct hrtimer *hrtimer)
 
 	event = container_of(hrtimer, struct perf_event, hw.hrtimer);
 
-	if (event->state != PERF_EVENT_STATE_ACTIVE ||
-	    event->hw.state & PERF_HES_STOPPED)
+	if (READ_ONCE(event->state) != PERF_EVENT_STATE_ACTIVE)
+		return HRTIMER_NORESTART;
+
+	/*
+	 * Orders the ->state and ->oncpu loads such that if we see
+	 * ACTIVE we must also see the right ->oncpu.
+	 *
+	 * Matches the smp_wmb() from event_sched_in().
+	 */
+	smp_rmb();
+
+	if (READ_ONCE(event->oncpu) != smp_processor_id() ||
+	    READ_ONCE(event->hw.state) & PERF_HES_STOPPED)
 		return HRTIMER_NORESTART;
 
 	event->pmu->read(event);
@@ -12433,13 +12444,13 @@ static void perf_swevent_cancel_hrtimer(struct perf_event *event)
 
 	/*
 	 * Careful: this function can be triggered in the hrtimer handler,
-	 * for cpu-clock events, so hrtimer_cancel() would cause a
-	 * deadlock.
+	 * from NMI context (when a hardware sibling throttles the group),
+	 * or from a tracepoint/kprobe sibling while cpu_base->lock is held.
 	 *
-	 * So use hrtimer_try_to_cancel() to try to stop the hrtimer,
-	 * and the cpu-clock handler also sets the PERF_HES_STOPPED flag,
-	 * which guarantees that perf_swevent_hrtimer() will stop the
-	 * hrtimer once it sees the PERF_HES_STOPPED flag.
+	 * Use hrtimer_try_to_cancel() only when not throttled; on throttle
+	 * (hwc->interrupts == MAX_INTERRUPTS), PERF_HES_STOPPED stops
+	 * perf_swevent_hrtimer() and ->del() cancels any armed hrtimer on
+	 * sched-out.
 	 */
 	if (is_sampling_event(event) && (hwc->interrupts != MAX_INTERRUPTS)) {
 		ktime_t remaining = hrtimer_get_remaining(&hwc->hrtimer);
@@ -12495,14 +12506,14 @@ static void cpu_clock_event_update(struct perf_event *event)
 
 static void cpu_clock_event_start(struct perf_event *event, int flags)
 {
-	event->hw.state = 0;
+	WRITE_ONCE(event->hw.state, 0);
 	local64_set(&event->hw.prev_count, local_clock());
 	perf_swevent_start_hrtimer(event);
 }
 
 static void cpu_clock_event_stop(struct perf_event *event, int flags)
 {
-	event->hw.state = PERF_HES_STOPPED;
+	WRITE_ONCE(event->hw.state, PERF_HES_STOPPED);
 	perf_swevent_cancel_hrtimer(event);
 	if (flags & PERF_EF_UPDATE)
 		cpu_clock_event_update(event);
@@ -12520,6 +12531,8 @@ static int cpu_clock_event_add(struct perf_event *event, int flags)
 static void cpu_clock_event_del(struct perf_event *event, int flags)
 {
 	cpu_clock_event_stop(event, PERF_EF_UPDATE);
+	if (is_sampling_event(event))
+		hrtimer_try_to_cancel(&event->hw.hrtimer);
 }
 
 static void cpu_clock_event_read(struct perf_event *event)
@@ -12576,14 +12589,14 @@ static void task_clock_event_update(struct perf_event *event, u64 now)
 
 static void task_clock_event_start(struct perf_event *event, int flags)
 {
-	event->hw.state = 0;
+	WRITE_ONCE(event->hw.state, 0);
 	local64_set(&event->hw.prev_count, event->ctx->time.time);
 	perf_swevent_start_hrtimer(event);
 }
 
 static void task_clock_event_stop(struct perf_event *event, int flags)
 {
-	event->hw.state = PERF_HES_STOPPED;
+	WRITE_ONCE(event->hw.state, PERF_HES_STOPPED);
 	perf_swevent_cancel_hrtimer(event);
 	if (flags & PERF_EF_UPDATE)
 		task_clock_event_update(event, event->ctx->time.time);
@@ -12601,6 +12614,8 @@ static int task_clock_event_add(struct perf_event *event, int flags)
 static void task_clock_event_del(struct perf_event *event, int flags)
 {
 	task_clock_event_stop(event, PERF_EF_UPDATE);
+	if (is_sampling_event(event))
+		hrtimer_try_to_cancel(&event->hw.hrtimer);
 }
 
 static void task_clock_event_read(struct perf_event *event)
