@@ -127,13 +127,11 @@ static int flow_offload_fill_route(struct flow_offload *flow,
 
 	switch (route->tuple[dir].xmit_type) {
 	case FLOW_OFFLOAD_XMIT_DIRECT:
-		if (route->tuple[!dir].in.num_tuns) {
-			flow_tuple->dst_cache = dst;
-			flow_tuple->dst_cookie =
-				flow_offload_dst_cookie(flow_tuple);
-		} else {
-			dst_release(dst);
-		}
+		/* Not only tunnels need the dst: the gc checks it to notice
+		 * that the route or the xfrm policies changed.
+		 */
+		flow_tuple->dst_cache = dst;
+		flow_tuple->dst_cookie = flow_offload_dst_cookie(flow_tuple);
 		memcpy(flow_tuple->out.h_dest, route->tuple[dir].out.h_dest,
 		       ETH_ALEN);
 		memcpy(flow_tuple->out.h_source, route->tuple[dir].out.h_source,
