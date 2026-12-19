@@ -7,6 +7,7 @@
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of_device.h>
+#include <linux/pm.h>
 #include <linux/property.h>
 #include <linux/soc/qcom/pdr.h>
 #include <linux/usb/typec_mux.h>
@@ -77,6 +78,7 @@ struct pmic_glink_ucsi {
 	spinlock_t state_lock;
 	bool ucsi_registered;
 	bool pd_running;
+	bool suspended;
 
 	u8 read_buf[UCSI_BUF_V2_SIZE];
 };
@@ -295,11 +297,26 @@ static void pmic_glink_ucsi_write_ack(struct pmic_glink_ucsi *ucsi, const void *
 	complete(&ucsi->write_ack);
 }
 
+static bool pmic_glink_ucsi_is_suspended(struct pmic_glink_ucsi *ucsi)
+{
+	unsigned long flags;
+	bool suspended;
+
+	spin_lock_irqsave(&ucsi->state_lock, flags);
+	suspended = ucsi->suspended;
+	spin_unlock_irqrestore(&ucsi->state_lock, flags);
+
+	return suspended;
+}
+
 static void pmic_glink_ucsi_notify(struct work_struct *work)
 {
 	struct pmic_glink_ucsi *ucsi = container_of(work, struct pmic_glink_ucsi, notify_work);
 	u32 cci;
 	int ret;
+
+	if (pmic_glink_ucsi_is_suspended(ucsi))
+		return;
 
 	ret = pmic_glink_ucsi_read(ucsi->ucsi, UCSI_CCI, &cci, sizeof(cci));
 	if (ret) {
@@ -315,14 +332,21 @@ static void pmic_glink_ucsi_register(struct work_struct *work)
 	struct pmic_glink_ucsi *ucsi = container_of(work, struct pmic_glink_ucsi, register_work);
 	unsigned long flags;
 	bool pd_running;
+	int ret;
+
+	if (pmic_glink_ucsi_is_suspended(ucsi))
+		return;
 
 	spin_lock_irqsave(&ucsi->state_lock, flags);
 	pd_running = ucsi->pd_running;
 	spin_unlock_irqrestore(&ucsi->state_lock, flags);
 
 	if (!ucsi->ucsi_registered && pd_running) {
-		ucsi_register(ucsi->ucsi);
-		ucsi->ucsi_registered = true;
+		ret = ucsi_register(ucsi->ucsi);
+		if (ret)
+			dev_err(ucsi->dev, "failed to register UCSI: %d\n", ret);
+		else
+			ucsi->ucsi_registered = true;
 	} else if (ucsi->ucsi_registered && !pd_running) {
 		ucsi_unregister(ucsi->ucsi);
 		ucsi->ucsi_registered = false;
@@ -342,7 +366,8 @@ static void pmic_glink_ucsi_callback(const void *data, size_t len, void *priv)
 		pmic_glink_ucsi_write_ack(ucsi, data, len);
 		break;
 	case UC_UCSI_USBC_NOTIFY_IND:
-		schedule_work(&ucsi->notify_work);
+		if (!pmic_glink_ucsi_is_suspended(ucsi))
+			schedule_work(&ucsi->notify_work);
 		break;
 	}
 }
@@ -351,11 +376,16 @@ static void pmic_glink_ucsi_pdr_notify(void *priv, int state)
 {
 	struct pmic_glink_ucsi *ucsi = priv;
 	unsigned long flags;
+	bool pd_running, registered, schedule;
 
 	spin_lock_irqsave(&ucsi->state_lock, flags);
 	ucsi->pd_running = (state == SERVREG_SERVICE_STATE_UP);
+	pd_running = ucsi->pd_running;
+	registered = ucsi->ucsi_registered;
+	schedule = !ucsi->suspended && pd_running != registered;
 	spin_unlock_irqrestore(&ucsi->state_lock, flags);
-	schedule_work(&ucsi->register_work);
+	if (schedule)
+		schedule_work(&ucsi->register_work);
 }
 
 static void pmic_glink_ucsi_destroy(void *data)
@@ -482,6 +512,47 @@ static void pmic_glink_ucsi_remove(struct auxiliary_device *adev)
 	}
 }
 
+static int pmic_glink_ucsi_suspend(struct device *dev)
+{
+	struct pmic_glink_ucsi *ucsi = dev_get_drvdata(dev);
+	unsigned long flags;
+
+	spin_lock_irqsave(&ucsi->state_lock, flags);
+	ucsi->suspended = true;
+	spin_unlock_irqrestore(&ucsi->state_lock, flags);
+
+	cancel_work_sync(&ucsi->notify_work);
+	cancel_work_sync(&ucsi->register_work);
+
+	if (ucsi->ucsi_registered) {
+		ucsi_unregister(ucsi->ucsi);
+		ucsi->ucsi_registered = false;
+	}
+
+	return 0;
+}
+
+static int pmic_glink_ucsi_resume(struct device *dev)
+{
+	struct pmic_glink_ucsi *ucsi = dev_get_drvdata(dev);
+	unsigned long flags;
+	bool schedule;
+
+	spin_lock_irqsave(&ucsi->state_lock, flags);
+	ucsi->suspended = false;
+	schedule = ucsi->pd_running && !ucsi->ucsi_registered;
+	spin_unlock_irqrestore(&ucsi->state_lock, flags);
+	if (schedule)
+		schedule_work(&ucsi->register_work);
+
+	return 0;
+}
+
+static const struct dev_pm_ops pmic_glink_ucsi_pm_ops = {
+	.suspend = pmic_glink_ucsi_suspend,
+	.resume = pmic_glink_ucsi_resume,
+};
+
 static const struct auxiliary_device_id pmic_glink_ucsi_id_table[] = {
 	{ .name = "pmic_glink.ucsi", },
 	{},
@@ -492,6 +563,9 @@ static struct auxiliary_driver pmic_glink_ucsi_driver = {
 	.name = "pmic_glink_ucsi",
 	.probe = pmic_glink_ucsi_probe,
 	.remove = pmic_glink_ucsi_remove,
+	.driver = {
+		.pm = &pmic_glink_ucsi_pm_ops,
+	},
 	.id_table = pmic_glink_ucsi_id_table,
 };
 
