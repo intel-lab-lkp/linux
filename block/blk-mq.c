@@ -3301,14 +3301,18 @@ blk_status_t blk_insert_cloned_request(struct request *rq)
 	if (blk_integrity_rq(rq) && rq->bio) {
 		unsigned short max_int_segs = queue_max_integrity_segments(q);
 
-		rq->nr_integrity_segments =
-			blk_rq_count_integrity_sg(rq->q, rq->bio);
-		if (rq->nr_integrity_segments > max_int_segs) {
+		unsigned int segs = 0;
+		struct bio *bio;
+
+		__rq_for_each_bio(bio, rq)
+			segs += blk_rq_count_integrity_sg(rq->q, bio);
+		if (segs > max_int_segs) {
 			printk(KERN_ERR "%s: over max integrity segments limit. (%u > %u)\n",
-				__func__, rq->nr_integrity_segments,
+				__func__, segs,
 				max_int_segs);
 			return BLK_STS_IOERR;
 		}
+		rq->nr_integrity_segments = segs;
 	}
 
 	if (q->disk && should_fail_request(q->disk->part0, blk_rq_bytes(rq)))
