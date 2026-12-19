@@ -54,6 +54,7 @@ struct is31fl32xx_led_data {
 	struct led_classdev cdev;
 	u8 channel; /* 1-based, max priv->cdef->channels */
 	u32 max_microamp;
+	struct fwnode_handle *fwnode;
 	struct is31fl32xx_priv *priv;
 };
 
@@ -440,7 +441,6 @@ static int is31fl32xx_parse_dt(struct device *dev,
 	priv->pwm_22khz = device_property_read_bool(dev, "issi,22khz-pwm");
 
 	device_for_each_child_node_scoped(dev, child) {
-		struct led_init_data init_data = {};
 		struct is31fl32xx_led_data *led_data =
 			&priv->leds[priv->num_leds];
 		const struct is31fl32xx_led_data *other_led_data;
@@ -462,21 +462,37 @@ static int is31fl32xx_parse_dt(struct device *dev,
 			return -EINVAL;
 		}
 
-		init_data.fwnode = child;
-
-		ret = devm_led_classdev_register_ext(dev, &led_data->cdev,
-						     &init_data);
-		if (ret) {
-			dev_err(dev, "Failed to register LED for %pfwP: %d\n",
-				child, ret);
-			return ret;
-		}
-
+		led_data->fwnode = child;
 		priv->num_leds++;
 	}
 
 	return 0;
 }
+
+static int is31fl32xx_register_leds(struct device *dev,
+				    struct is31fl32xx_priv *priv)
+{
+	int i;
+
+	for (i = 0; i < priv->num_leds; i++) {
+		struct is31fl32xx_led_data *led_data = &priv->leds[i];
+		struct led_init_data init_data = {};
+		int ret;
+
+		init_data.fwnode = led_data->fwnode;
+
+		ret = devm_led_classdev_register_ext(dev, &led_data->cdev,
+						     &init_data);
+		if (ret) {
+			dev_err(dev, "Failed to register LED for %pfwP: %d\n",
+				led_data->fwnode, ret);
+			return ret;
+		}
+	}
+
+	return 0;
+}
+
 static const struct is31fl32xx_chipdef is31fl3236_cdef = {
 	.channels				= 36,
 	.shutdown_reg				= 0x00,
@@ -618,6 +634,10 @@ static int is31fl32xx_probe(struct i2c_client *client)
 		return ret;
 
 	ret = is31fl32xx_init_regs(priv);
+	if (ret)
+		return ret;
+
+	ret = is31fl32xx_register_leds(dev, priv);
 	if (ret)
 		return ret;
 
