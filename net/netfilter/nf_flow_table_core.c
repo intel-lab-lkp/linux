@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
+#include <linux/atomic.h>
+#include <linux/etherdevice.h>
 #include <linux/kernel.h>
 #include <linux/init.h>
 #include <linux/module.h>
@@ -134,6 +136,7 @@ static int flow_offload_fill_route(struct flow_offload *flow,
 		} else {
 			dst_release(dst);
 		}
+		flow->src_ifindex[dir] = route->tuple[dir].out.src_ifindex;
 		memcpy(flow_tuple->out.h_dest, route->tuple[dir].out.h_dest,
 		       ETH_ALEN);
 		memcpy(flow_tuple->out.h_source, route->tuple[dir].out.h_source,
@@ -466,9 +469,43 @@ nf_flow_table_iterate(struct nf_flowtable *flow_table,
 	return err;
 }
 
-static bool nf_flow_custom_gc(struct nf_flowtable *flow_table,
-			      const struct flow_offload *flow)
+static bool nf_flow_src_mac_changed(struct flow_offload *flow, u32 genid)
 {
+	struct net *net = nf_ct_net(flow->ct);
+	const struct flow_offload_tuple *tuple;
+	const struct net_device *dev;
+	int dir;
+
+	if (flow->src_genid == genid ||
+	    (!flow->src_ifindex[0] && !flow->src_ifindex[1]))
+		return false;
+
+	/* A bridge or VLAN can supply the address of a lower port.
+	 * The rhashtable walk keeps the devices alive under RCU.
+	 */
+	for (dir = 0; dir < FLOW_OFFLOAD_DIR_MAX; dir++) {
+		tuple = &flow->tuplehash[dir].tuple;
+		if (tuple->xmit_type != FLOW_OFFLOAD_XMIT_DIRECT)
+			continue;
+
+		dev = dev_get_by_index_rcu(net, flow->src_ifindex[dir]);
+		if (!dev || !ether_addr_equal(tuple->out.h_source, dev->dev_addr))
+			return true;
+	}
+
+	/* An event during the check must trigger another pass. */
+	flow->src_genid = genid;
+	return false;
+}
+
+static bool nf_flow_custom_gc(struct nf_flowtable *flow_table,
+			      struct flow_offload *flow, u32 genid)
+{
+	if (flow->type == NF_FLOW_OFFLOAD_ROUTE &&
+	    !test_bit(NF_FLOW_TEARDOWN, &flow->flags) &&
+	    nf_flow_src_mac_changed(flow, genid))
+		return true;
+
 	return flow_table->type->gc && flow_table->type->gc(flow);
 }
 
@@ -589,7 +626,7 @@ static void nf_flow_offload_gc_step(struct nf_flowtable *flow_table,
 		    nf_ct_is_dying(flow->ct) ||
 		    !nf_flow_dst_check(&flow->tuplehash[FLOW_OFFLOAD_DIR_ORIGINAL].tuple) ||
 		    !nf_flow_dst_check(&flow->tuplehash[FLOW_OFFLOAD_DIR_REPLY].tuple) ||
-		    nf_flow_custom_gc(flow_table, flow)) {
+		    nf_flow_custom_gc(flow_table, flow, *(u32 *)data)) {
 			flow_offload_teardown(flow);
 			teardown = true;
 		} else {
@@ -617,7 +654,10 @@ static void nf_flow_offload_gc_step(struct nf_flowtable *flow_table,
 
 void nf_flow_table_gc_run(struct nf_flowtable *flow_table)
 {
-	nf_flow_table_iterate(flow_table, nf_flow_offload_gc_step, NULL);
+	struct net *net = read_pnet(&flow_table->net);
+	u32 genid = atomic_read_acquire(&net->flow_src_genid);
+
+	nf_flow_table_iterate(flow_table, nf_flow_offload_gc_step, &genid);
 }
 
 static void nf_flow_offload_work_gc(struct work_struct *work)
@@ -734,6 +774,7 @@ int nf_flow_table_init(struct nf_flowtable *flowtable)
 			   &flowtable->gc_work, HZ);
 
 	mutex_lock(&flowtable_lock);
+	atomic_inc(&read_pnet(&flowtable->net)->ft.users);
 	list_add(&flowtable->list, &flowtables);
 	mutex_unlock(&flowtable_lock);
 
@@ -800,6 +841,7 @@ void nf_flow_table_free(struct nf_flowtable *flow_table)
 {
 	mutex_lock(&flowtable_lock);
 	list_del(&flow_table->list);
+	atomic_dec(&read_pnet(&flow_table->net)->ft.users);
 	mutex_unlock(&flowtable_lock);
 
 	cancel_delayed_work_sync(&flow_table->gc_work);
