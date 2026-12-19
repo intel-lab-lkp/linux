@@ -14,6 +14,10 @@ fi
 nr_hugepgs=$(cat /proc/sys/vm/nr_hugepages)
 MNT=$(mktemp -d) || exit 1
 function exit_cleanup() {
+  # A cgroup cannot be removed while a task is still in it.
+  wait
+  # cleanup() is not defined until CGROUP_ROOT has been set.
+  declare -F cleanup >/dev/null && cleanup >/dev/null
   umount "$MNT" 2>/dev/null || true
   rmdir "$MNT" 2>/dev/null || true
   echo "$nr_hugepgs" > /proc/sys/vm/nr_hugepages

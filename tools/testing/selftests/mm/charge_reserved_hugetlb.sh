@@ -19,6 +19,14 @@ fi
 nr_hugepgs=$(cat /proc/sys/vm/nr_hugepages)
 huge_mnt=$(mktemp -d) || exit 1
 function exit_cleanup() {
+  set +e
+  # cleanup() is not defined until cgroup_path has been set.
+  if declare -F cleanup >/dev/null; then
+    # A cgroup cannot be removed while a task is still in it.
+    killall -2 write_to_hugetlbfs 2>/dev/null
+    wait
+    cleanup >/dev/null 2>&1
+  fi
   umount "$huge_mnt" 2>/dev/null  || true
   rmdir "$huge_mnt" 2>/dev/null || true
   echo "$nr_hugepgs" > /proc/sys/vm/nr_hugepages
