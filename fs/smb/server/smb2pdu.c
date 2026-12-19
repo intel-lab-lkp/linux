@@ -1033,9 +1033,9 @@ static size_t smb2_query_info_rsp_bound(u8 info_type, u8 file_info_class)
  * On success, *req_size is the minimum request size. The reply bound
  * must satisfy the space check in is_chained_smb2_message().
  */
-static size_t smb2_chained_rsp_bound(const struct smb_version_values *vals,
-				     const struct smb2_hdr *hdr,
-				     unsigned int len, unsigned int *req_size)
+static size_t smb2_rsp_bound(const struct smb_version_values *vals,
+			     const struct smb2_hdr *hdr,
+			     unsigned int len, unsigned int *req_size)
 {
 	size_t min_payload = smb2_min_rsp_size(vals, hdr->Command) - sizeof(__be32);
 	size_t bound;
@@ -1050,6 +1050,16 @@ static size_t smb2_chained_rsp_bound(const struct smb_version_values *vals,
 	case SMB2_CLOSE:
 		*req_size = sizeof(struct smb2_close_req);
 		break;
+	case SMB2_QUERY_DIRECTORY: {
+		const struct smb2_query_directory_req *req = (const void *)hdr;
+
+		*req_size = sizeof(*req);
+		if (len < *req_size)
+			return 0;
+		bound = offsetof(struct smb2_query_directory_rsp, Buffer) +
+			min(le32_to_cpu(req->OutputBufferLength), vals->max_trans_size);
+		return max(min_payload, bound);
+	}
 	case SMB2_QUERY_INFO: {
 		const struct smb2_query_info_req *req = (const void *)hdr;
 
@@ -1089,8 +1099,7 @@ static size_t smb2_compound_rsp_size(struct ksmbd_work *work, size_t large_sz)
 		    hdr->StructureSize != SMB2_HEADER_STRUCTURE_SIZE)
 			return large_sz;
 
-		rsp_size = smb2_chained_rsp_bound(work->conn->vals, hdr, len,
-						  &req_size);
+		rsp_size = smb2_rsp_bound(work->conn->vals, hdr, len, &req_size);
 		if (!rsp_size)
 			return large_sz;
 
@@ -1125,7 +1134,7 @@ int smb2_allocate_rsp_buf(struct ksmbd_work *work)
 	size_t sz = smb2_min_rsp_size(vals, hdr->Command), pad_sz = 0;
 	int cmd = le16_to_cpu(hdr->Command);
 
-	if (cmd == SMB2_IOCTL_HE || cmd == SMB2_QUERY_DIRECTORY_HE)
+	if (cmd == SMB2_IOCTL_HE)
 		sz = large_sz;
 
 	if (cmd == SMB2_QUERY_INFO_HE) {
@@ -1156,6 +1165,12 @@ int smb2_allocate_rsp_buf(struct ksmbd_work *work)
 		 * Leave room for the padding. kvzalloc() zeroes it.
 		 */
 		pad_sz = ALIGN(sz - sizeof(__be32), 8) - (sz - sizeof(__be32));
+	} else if (cmd == SMB2_QUERY_DIRECTORY_HE) {
+		unsigned int len = get_rfc1002_len(work->request_buf);
+		unsigned int req_size;
+		size_t bound = smb2_rsp_bound(vals, hdr, len, &req_size);
+
+		sz = bound ? sizeof(__be32) + bound : large_sz;
 	}
 
 	work->response_buf = kvzalloc(sz + pad_sz, KSMBD_DEFAULT_GFP);
