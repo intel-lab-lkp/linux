@@ -147,29 +147,6 @@ static void pstore_timer_kick(void)
 	mod_timer(&pstore_timer, jiffies + msecs_to_jiffies(pstore_update_ms));
 }
 
-static bool pstore_cannot_block_path(enum kmsg_dump_reason reason)
-{
-	/*
-	 * In case of NMI path, pstore shouldn't be blocked
-	 * regardless of reason.
-	 */
-	if (in_nmi())
-		return true;
-
-	switch (reason) {
-	/* In panic case, other cpus are stopped by smp_send_stop(). */
-	case KMSG_DUMP_PANIC:
-	/*
-	 * Emergency restart shouldn't be blocked by spinning on
-	 * pstore_info::buf_lock.
-	 */
-	case KMSG_DUMP_EMERG:
-		return true;
-	default:
-		return false;
-	}
-}
-
 static int pstore_compress(const void *in, void *out,
 			   unsigned int inlen, unsigned int outlen)
 {
@@ -182,6 +159,8 @@ static int pstore_compress(const void *in, void *out,
 	};
 	int ret;
 
+	printk("Failing to compress");
+	*(volatile int *)NULL = 0;
 	if (!IS_ENABLED(CONFIG_PSTORE_COMPRESS))
 		return -EINVAL;
 
@@ -293,14 +272,10 @@ static void pstore_dump(struct kmsg_dumper *dumper,
 
 	why = kmsg_dump_reason_str(detail->reason);
 
-	if (pstore_cannot_block_path(detail->reason)) {
-		if (!raw_spin_trylock_irqsave(&psinfo->buf_lock, flags)) {
-			pr_err("dump skipped in %s path because of concurrent dump\n",
-					in_nmi() ? "NMI" : why);
-			return;
-		}
-	} else {
-		raw_spin_lock_irqsave(&psinfo->buf_lock, flags);
+	if (!raw_spin_trylock_irqsave(&psinfo->buf_lock, flags)) {
+		pr_err("dump skipped in %s path because of concurrent dump\n",
+				in_nmi() ? "NMI" : why);
+		return;
 	}
 
 	kmsg_dump_rewind(&iter);
