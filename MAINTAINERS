@@ -14267,6 +14267,14 @@ S:	Maintained
 F:	Documentation/filesystems/isofs.rst
 F:	fs/isofs/
 
+IT5570 AMI EC HWMON DRIVER
+M:	Stefan Kerkmann <s.kerkmann@pengutronix.de>
+R:	kernel@pengutronix.de
+L:	linux-hwmon@vger.kernel.org
+S:	Maintained
+F:	Documentation/hwmon/it5570_ami_ec.rst
+F:	drivers/hwmon/it5570_ami_ec.c
+
 IT5570 AMI WMI DRIVER
 M:	Stefan Kerkmann <s.kerkmann@pengutronix.de>
 R:	kernel@pengutronix.de

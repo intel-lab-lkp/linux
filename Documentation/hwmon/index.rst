@@ -111,6 +111,7 @@ Hardware Monitoring Kernel Drivers
    ir36021
    isl28022
    isl68137
+   it5570_ami_ec
    it87
    jc42
    k10temp
