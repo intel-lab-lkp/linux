@@ -38,6 +38,7 @@
 #define IMX208_EXPOSURE_STEP		1
 #define IMX208_EXPOSURE_DEFAULT		0x190
 #define IMX208_EXPOSURE_MAX		65535
+#define IMX208_EXPOSURE_MAX_MARGIN	8
 
 /* Analog gain control */
 #define IMX208_REG_ANALOG_GAIN		0x0204
@@ -282,6 +283,7 @@ struct imx208 {
 	struct v4l2_ctrl *pixel_rate;
 	struct v4l2_ctrl *vblank;
 	struct v4l2_ctrl *hblank;
+	struct v4l2_ctrl *exposure;
 	struct v4l2_ctrl *vflip;
 	struct v4l2_ctrl *hflip;
 
@@ -431,11 +433,28 @@ static int imx208_update_digital_gain(struct imx208 *imx208, u32 len, u32 val)
 	return imx208_write_reg(imx208, IMX208_REG_B_DIGITAL_GAIN, 2, val);
 }
 
+/* The exposure can be at most the frame length minus a margin */
+static int imx208_update_exposure_range(struct imx208 *imx208, s32 vblank)
+{
+	s64 exposure_max = imx208->cur_mode->height + vblank -
+			   IMX208_EXPOSURE_MAX_MARGIN;
+
+	return __v4l2_ctrl_modify_range(imx208->exposure, IMX208_EXPOSURE_MIN,
+					exposure_max, IMX208_EXPOSURE_STEP,
+					IMX208_EXPOSURE_DEFAULT);
+}
+
 static int imx208_set_ctrl(struct v4l2_ctrl *ctrl)
 {
 	struct imx208 *imx208 =
 		container_of(ctrl->handler, struct imx208, ctrl_handler);
 	int ret;
+
+	if (ctrl->id == V4L2_CID_VBLANK) {
+		ret = imx208_update_exposure_range(imx208, ctrl->val);
+		if (ret)
+			return ret;
+	}
 
 	/*
 	 * Applying V4L2 control value only happens
@@ -585,6 +604,7 @@ static int imx208_set_pad_format(struct v4l2_subdev *sd,
 	s64 h_blank;
 	s64 pixel_rate;
 	s64 link_freq;
+	int ret = 0;
 
 	mutex_lock(&imx208->imx208_mx);
 
@@ -610,6 +630,7 @@ static int imx208_set_pad_format(struct v4l2_subdev *sd,
 					 IMX208_VTS_MAX - imx208->cur_mode->height,
 					 1, vblank_def);
 		__v4l2_ctrl_s_ctrl(imx208->vblank, vblank_def);
+		ret = imx208_update_exposure_range(imx208, vblank_def);
 		h_blank =
 			link_freq_configs[mode->link_freq_index].pixels_per_line
 			 - imx208->cur_mode->width;
@@ -619,7 +640,7 @@ static int imx208_set_pad_format(struct v4l2_subdev *sd,
 
 	mutex_unlock(&imx208->imx208_mx);
 
-	return 0;
+	return ret;
 }
 
 static int imx208_identify_module(struct imx208 *imx208)
@@ -886,10 +907,12 @@ static int imx208_init_controls(struct imx208 *imx208)
 	if (imx208->hblank)
 		imx208->hblank->flags |= V4L2_CTRL_FLAG_READ_ONLY;
 
-	exposure_max = imx208->cur_mode->vts_def - 8;
-	v4l2_ctrl_new_std(ctrl_hdlr, &imx208_ctrl_ops, V4L2_CID_EXPOSURE,
-			  IMX208_EXPOSURE_MIN, exposure_max,
-			  IMX208_EXPOSURE_STEP, IMX208_EXPOSURE_DEFAULT);
+	exposure_max = imx208->cur_mode->vts_def - IMX208_EXPOSURE_MAX_MARGIN;
+	imx208->exposure = v4l2_ctrl_new_std(ctrl_hdlr, &imx208_ctrl_ops,
+					     V4L2_CID_EXPOSURE,
+					     IMX208_EXPOSURE_MIN, exposure_max,
+					     IMX208_EXPOSURE_STEP,
+					     IMX208_EXPOSURE_DEFAULT);
 
 	imx208->hflip = v4l2_ctrl_new_std(ctrl_hdlr, &imx208_ctrl_ops,
 					  V4L2_CID_HFLIP, 0, 1, 1, 0);
