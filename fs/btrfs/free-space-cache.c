@@ -1628,6 +1628,7 @@ again:
 			goto again;
 		} else {
 			u64 old_end = info->bytes + info->offset;
+			enum btrfs_trim_state trim_state = info->trim_state;
 
 			info->bytes = offset - info->offset;
 			ret = link_free_space(ctl, info);
@@ -1649,7 +1650,7 @@ again:
 			ret = __btrfs_add_free_space(block_group,
 						     offset + bytes,
 						     old_end - (offset + bytes),
-						     info->trim_state);
+						     trim_state);
 			WARN_ON(ret);
 			return ret;
 		}
