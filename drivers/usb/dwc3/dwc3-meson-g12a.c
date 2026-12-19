@@ -255,6 +255,7 @@ struct dwc3_meson_g12a {
 	struct phy		*phys[PHY_COUNT];
 	enum usb_dr_mode	otg_mode;
 	enum phy_mode		otg_phy_mode;
+	int			irq;
 	unsigned int		usb2_ports;
 	unsigned int		usb3_ports;
 	struct regulator	*vbus;
@@ -596,6 +597,8 @@ static int dwc3_meson_g12a_otg_init(struct platform_device *pdev,
 						IRQF_ONESHOT, pdev->name, priv);
 		if (ret)
 			return ret;
+
+		priv->irq = irq;
 	}
 
 	/* Setup OTG mode corresponding to the ID pin */
@@ -834,6 +837,14 @@ static void dwc3_meson_g12a_remove(struct platform_device *pdev)
 	struct dwc3_meson_g12a *priv = platform_get_drvdata(pdev);
 	struct device *dev = &pdev->dev;
 	int i;
+
+	/*
+	 * The OTG ID irq handler reads the glue registers and touches the
+	 * PHYs, so free it before disabling the clocks and tearing down the
+	 * PHYs.
+	 */
+	if (priv->irq > 0)
+		devm_free_irq(dev, priv->irq, priv);
 
 	usb_role_switch_unregister(priv->role_switch);
 
