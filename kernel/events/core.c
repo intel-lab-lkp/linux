@@ -12385,8 +12385,9 @@ static enum hrtimer_restart perf_swevent_hrtimer(struct hrtimer *hrtimer)
 
 	event = container_of(hrtimer, struct perf_event, hw.hrtimer);
 
-	if (event->state != PERF_EVENT_STATE_ACTIVE ||
-	    event->hw.state & PERF_HES_STOPPED)
+	if (READ_ONCE(event->state) != PERF_EVENT_STATE_ACTIVE ||
+	    READ_ONCE(event->hw.state) & PERF_HES_STOPPED ||
+	    READ_ONCE(event->oncpu) != smp_processor_id())
 		return HRTIMER_NORESTART;
 
 	event->pmu->read(event);
@@ -12441,10 +12442,12 @@ static void perf_swevent_cancel_hrtimer(struct perf_event *event)
 	 * which guarantees that perf_swevent_hrtimer() will stop the
 	 * hrtimer once it sees the PERF_HES_STOPPED flag.
 	 */
-	if (is_sampling_event(event) && (hwc->interrupts != MAX_INTERRUPTS)) {
-		ktime_t remaining = hrtimer_get_remaining(&hwc->hrtimer);
-		local64_set(&hwc->period_left, ktime_to_ns(remaining));
+	if (is_sampling_event(event)) {
+		if (hwc->interrupts != MAX_INTERRUPTS) {
+			ktime_t remaining = hrtimer_get_remaining(&hwc->hrtimer);
 
+			local64_set(&hwc->period_left, ktime_to_ns(remaining));
+		}
 		hrtimer_try_to_cancel(&hwc->hrtimer);
 	}
 }
