@@ -480,18 +480,21 @@ static int cafe_pci_probe(struct pci_dev *pdev,
 	struct mcam_camera *mcam;
 	struct v4l2_async_connection *asd;
 	struct i2c_client *i2c_dev;
+	char sensor_id[I2C_NAME_SIZE];
 
 	/*
 	 * Start putting together one of our big camera structures.
 	 */
 	ret = -ENOMEM;
-	cam = kzalloc_obj(struct cafe_camera);
+	cam = devm_kzalloc(&pdev->dev, sizeof(*cam), GFP_KERNEL);
 	if (cam == NULL)
 		goto out;
 	pci_set_drvdata(pdev, cam);
 	cam->pdev = pdev;
 	mcam = &cam->mcam;
 	mcam->chip_id = MCAM_CAFE;
+	/* Probe can call mccic_shutdown() before the sensor binds. */
+	INIT_LIST_HEAD(&mcam->vdev.fh_list);
 	spin_lock_init(&mcam->dev_lock);
 	init_waitqueue_head(&cam->smbus_wait);
 	mcam->plat_power_up = cafe_ctlr_power_up;
@@ -508,7 +511,7 @@ static int cafe_pci_probe(struct pci_dev *pdev,
 	 */
 	ret = pci_enable_device(pdev);
 	if (ret)
-		goto out_free;
+		goto out;
 	pci_set_master(pdev);
 
 	ret = -EIO;
@@ -555,8 +558,12 @@ static int cafe_pci_probe(struct pci_dev *pdev,
 	if (ret)
 		goto out_v4l2_device_unregister;
 
-	clkdev_create(mcam->mclk, "xclk", "%d-%04x",
-		i2c_adapter_id(cam->i2c_adapter), ov7670_info.addr);
+	snprintf(sensor_id, sizeof(sensor_id), "%d-%04x",
+		 i2c_adapter_id(cam->i2c_adapter), ov7670_info.addr);
+	ret = devm_clk_hw_register_clkdev(&pdev->dev, &mcam->mclk_hw,
+					  "xclk", sensor_id);
+	if (ret)
+		goto out_mccic_shutdown;
 
 	i2c_dev = i2c_new_client_device(cam->i2c_adapter, &ov7670_info);
 	if (IS_ERR(i2c_dev)) {
@@ -580,8 +587,6 @@ out_iounmap:
 	pci_iounmap(pdev, mcam->regs);
 out_disable:
 	pci_disable_device(pdev);
-out_free:
-	kfree(cam);
 out:
 	return ret;
 }
@@ -610,7 +615,6 @@ static void cafe_pci_remove(struct pci_dev *pdev)
 	}
 	cafe_shutdown(cam);
 	pci_disable_device(pdev);
-	kfree(cam);
 }
 
 
