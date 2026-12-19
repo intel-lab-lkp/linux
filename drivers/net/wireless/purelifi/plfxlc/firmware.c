@@ -12,10 +12,18 @@
 static int send_vendor_request(struct usb_device *udev, int request,
 			       unsigned char *buffer, int buffer_size)
 {
-	return usb_control_msg(udev,
-			       usb_rcvctrlpipe(udev, 0),
-			       request, 0xC0, 0, 0,
-			       buffer, buffer_size, PLF_USB_TIMEOUT);
+	int r;
+
+	r = usb_control_msg(udev,
+			    usb_rcvctrlpipe(udev, 0),
+			    request, 0xC0, 0, 0,
+			    buffer, buffer_size, PLF_USB_TIMEOUT);
+	if (r < 0)
+		return r;
+	if (r != buffer_size)
+		return -EIO;
+
+	return 0;
 }
 
 static int send_vendor_command(struct usb_device *udev, int request,
@@ -62,14 +70,16 @@ int plfxlc_download_fpga(struct usb_interface *intf)
 		dev_err(&intf->dev, "request_firmware failed (%d)\n", r);
 		goto error;
 	}
-	fpga_dmabuff = kmalloc(PLF_FPGA_STATUS_LEN, GFP_KERNEL);
+	fpga_dmabuff = kzalloc(PLF_FPGA_STATUS_LEN, GFP_KERNEL);
 
 	if (!fpga_dmabuff) {
 		r = -ENOMEM;
 		goto error_free_fw;
 	}
-	send_vendor_request(udev, PLF_VNDR_FPGA_SET_REQ,
-			    fpga_dmabuff, PLF_FPGA_STATUS_LEN);
+	r = send_vendor_request(udev, PLF_VNDR_FPGA_SET_REQ,
+				fpga_dmabuff, PLF_FPGA_STATUS_LEN);
+	if (r)
+		goto error_free_fw;
 
 	send_vendor_command(udev, PLF_VNDR_FPGA_SET_CMD, NULL, 0);
 
@@ -119,8 +129,10 @@ int plfxlc_download_fpga(struct usb_interface *intf)
 	}
 	memset(fpga_dmabuff, 0xff, PLF_FPGA_STATE_LEN);
 
-	send_vendor_request(udev, PLF_VNDR_FPGA_STATE_REQ, fpga_dmabuff,
-			    PLF_FPGA_STATE_LEN);
+	r = send_vendor_request(udev, PLF_VNDR_FPGA_STATE_REQ, fpga_dmabuff,
+				PLF_FPGA_STATE_LEN);
+	if (r)
+		goto error_free_fw;
 
 	dev_dbg(&intf->dev, "%*ph\n", 8, fpga_dmabuff);
 
@@ -238,39 +250,48 @@ int plfxlc_upload_mac_and_serial(struct usb_interface *intf,
 	struct usb_device *udev = interface_to_usbdev(intf);
 	unsigned long long firmware_version;
 	unsigned char *dma_buffer = NULL;
+	int r;
 
-	dma_buffer = kmalloc(PLF_SERIAL_LEN, GFP_KERNEL);
+	dma_buffer = kzalloc(PLF_SERIAL_LEN, GFP_KERNEL);
 	if (!dma_buffer)
 		return -ENOMEM;
 
 	BUILD_BUG_ON(ETH_ALEN > PLF_SERIAL_LEN);
 	BUILD_BUG_ON(PLF_FW_VER_LEN > PLF_SERIAL_LEN);
 
-	send_vendor_request(udev, PLF_MAC_VENDOR_REQUEST, dma_buffer,
-			    ETH_ALEN);
+	r = send_vendor_request(udev, PLF_MAC_VENDOR_REQUEST, dma_buffer,
+				ETH_ALEN);
+	if (r)
+		goto out;
 
 	memcpy(hw_address, dma_buffer, ETH_ALEN);
 
-	send_vendor_request(udev, PLF_SERIAL_NUMBER_VENDOR_REQUEST,
-			    dma_buffer, PLF_SERIAL_LEN);
+	r = send_vendor_request(udev, PLF_SERIAL_NUMBER_VENDOR_REQUEST,
+				dma_buffer, PLF_SERIAL_LEN);
+	if (r)
+		goto out;
 
-	send_vendor_request(udev, PLF_SERIAL_NUMBER_VENDOR_REQUEST,
-			    dma_buffer, PLF_SERIAL_LEN);
+	r = send_vendor_request(udev, PLF_SERIAL_NUMBER_VENDOR_REQUEST,
+				dma_buffer, PLF_SERIAL_LEN);
+	if (r)
+		goto out;
 
 	memcpy(serial_number, dma_buffer, PLF_SERIAL_LEN);
 
 	memset(dma_buffer, 0x00, PLF_SERIAL_LEN);
 
-	send_vendor_request(udev, PLF_FIRMWARE_VERSION_VENDOR_REQUEST,
-			    (unsigned char *)dma_buffer, PLF_FW_VER_LEN);
+	r = send_vendor_request(udev, PLF_FIRMWARE_VERSION_VENDOR_REQUEST,
+				dma_buffer, PLF_FW_VER_LEN);
+	if (r)
+		goto out;
 
 	memcpy(&firmware_version, dma_buffer, PLF_FW_VER_LEN);
 
 	dev_info(&intf->dev, "Firmware Version: %llu\n", firmware_version);
-	kfree(dma_buffer);
-
 	dev_dbg(&intf->dev, "Mac: %pM\n", hw_address);
 
-	return 0;
+out:
+	kfree(dma_buffer);
+	return r;
 }
 
