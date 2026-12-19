@@ -1816,6 +1816,33 @@ static bool vop2_hdmi_phy_pll_usable(struct drm_atomic_commit *state,
 	return rate && rate <= HDMI_2_0_TMDS_CHAR_RATE_MAX_HZ;
 }
 
+static inline struct clk *vop2_hdmi_phy_get_parent(struct vop2 *vop2,
+						   struct drm_crtc *crtc,
+						   struct drm_atomic_commit *state,
+						   struct drm_crtc_state *crtc_state)
+{
+	struct clk *pll_hdmiphy = NULL;
+	struct drm_encoder *encoder;
+
+	drm_for_each_encoder_mask(encoder, crtc->dev, crtc_state->encoder_mask) {
+		struct rockchip_encoder *rkencoder = to_rockchip_encoder(encoder);
+
+		if (rkencoder->crtc_endpoint_id == ROCKCHIP_VOP2_EP_HDMI0)
+			pll_hdmiphy = vop2->pll_hdmiphy0;
+		else if (rkencoder->crtc_endpoint_id == ROCKCHIP_VOP2_EP_HDMI1)
+			pll_hdmiphy = vop2->pll_hdmiphy1;
+		else
+			continue;
+
+		if (pll_hdmiphy && !vop2_hdmi_phy_pll_usable(state, encoder))
+			pll_hdmiphy = NULL;
+
+		break;
+	}
+
+	return pll_hdmiphy;
+}
+
 static void vop2_crtc_atomic_enable(struct drm_crtc *crtc,
 				    struct drm_atomic_commit *state)
 {
@@ -1972,22 +1999,7 @@ static void vop2_crtc_atomic_enable(struct drm_crtc *crtc,
 	if (vop2->pll_hdmiphy0 || vop2->pll_hdmiphy1) {
 		struct clk *pll_hdmiphy = NULL;
 
-		drm_for_each_encoder_mask(encoder, crtc->dev, crtc_state->encoder_mask) {
-			struct rockchip_encoder *rkencoder = to_rockchip_encoder(encoder);
-
-			if (rkencoder->crtc_endpoint_id == ROCKCHIP_VOP2_EP_HDMI0)
-				pll_hdmiphy = vop2->pll_hdmiphy0;
-			else if (rkencoder->crtc_endpoint_id == ROCKCHIP_VOP2_EP_HDMI1)
-				pll_hdmiphy = vop2->pll_hdmiphy1;
-			else
-				continue;
-
-			if (pll_hdmiphy && !vop2_hdmi_phy_pll_usable(state, encoder))
-				pll_hdmiphy = NULL;
-
-			break;
-		}
-
+		pll_hdmiphy = vop2_hdmi_phy_get_parent(vop2, crtc, state, crtc_state);
 		if (pll_hdmiphy) {
 			ret = clk_set_parent(vp->dclk, pll_hdmiphy);
 			if (ret < 0)
