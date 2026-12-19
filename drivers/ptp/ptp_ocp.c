@@ -3488,7 +3488,8 @@ ptp_ocp_sma_store_val(struct ptp_ocp *bp, int val, enum ptp_ocp_sma_mode mode, i
 
 	sma->disabled = !!(val & SMA_DISABLE);
 
-	if (mode != sma->mode) {
+	/* Disabling must clear a stale route in the other direction too. */
+	if (sma->disabled || mode != sma->mode) {
 		if (mode == SMA_MODE_IN)
 			ptp_ocp_sma_set_output(bp, sma_nr, 0);
 		else
