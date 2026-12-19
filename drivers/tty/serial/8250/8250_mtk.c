@@ -17,6 +17,7 @@
 #include <linux/pm_runtime.h>
 #include <linux/serial_8250.h>
 #include <linux/serial_reg.h>
+#include <linux/slab.h>
 #include <linux/console.h>
 #include <linux/dma-mapping.h>
 #include <linux/tty.h>
@@ -65,6 +66,7 @@ enum dma_rx_status {
 	DMA_RX_START = 0,
 	DMA_RX_RUNNING = 1,
 	DMA_RX_SHUTDOWN = 2,
+	DMA_RX_PIO,
 };
 #endif
 
@@ -77,6 +79,10 @@ struct mtk8250_data {
 	struct uart_8250_dma	*dma;
 #ifdef CONFIG_SERIAL_8250_DMA
 	enum dma_rx_status	rx_status;
+	unsigned int		rx_delivered;
+	struct delayed_work	rx_retry;
+	unsigned long		rx_retry_delay;
+	u8			rx_masked;
 #endif
 	int			rx_wakeup_irq;
 };
@@ -91,77 +97,246 @@ enum {
 #ifdef CONFIG_SERIAL_8250_DMA
 static void mtk8250_rx_dma(struct uart_8250_port *up);
 
+/* APDMA has no per-character status. Never tag an arbitrary ring byte. */
+static void mtk8250_rx_status(struct uart_8250_port *up)
+{
+	u16 status = up->lsr_saved_flags;
+
+	up->lsr_saved_flags &= ~UART_LSR_BRK_ERROR_BITS;
+	if (status & UART_LSR_BI) {
+		up->port.icount.brk++;
+		uart_handle_break(&up->port);
+	} else if (status & UART_LSR_PE) {
+		up->port.icount.parity++;
+	} else if (status & UART_LSR_FE) {
+		up->port.icount.frame++;
+	}
+	if (status & UART_LSR_OE)
+		up->port.icount.overrun++;
+}
+
+static void mtk8250_mask_rx_irq(struct uart_8250_port *up)
+{
+	struct mtk8250_data *data = up->port.private_data;
+
+	data->rx_masked |= up->ier & (UART_IER_RDI | UART_IER_RLSI);
+	up->ier &= ~data->rx_masked;
+	serial_out(up, UART_IER, serial_in(up, UART_IER) & ~data->rx_masked);
+}
+
+static void mtk8250_restore_rx_irq(struct uart_8250_port *up)
+{
+	struct mtk8250_data *data = up->port.private_data;
+
+	if (!data->rx_masked)
+		return;
+	if (!up->rx_stopped) {
+		up->ier |= data->rx_masked;
+		serial_out(up, UART_IER, serial_in(up, UART_IER) | data->rx_masked);
+	}
+	data->rx_masked = 0;
+}
+
+static void mtk8250_rx_drain(struct uart_8250_port *up)
+{
+	struct uart_8250_dma *dma = up->dma;
+	struct mtk8250_data *data = up->port.private_data;
+	struct tty_port *tty_port = &up->port.state->port;
+	struct dma_tx_state state;
+	unsigned int copied, total, pending, cnt;
+	u8 *buf = dma->rx_buf;
+
+	lockdep_assert_held_once(&up->port.lock);
+
+	dmaengine_tx_status(dma->rxchan, dma->rx_cookie, &state);
+	if (state.residue > dma->rx_size)
+		return;
+	total = dma->rx_size - state.residue;
+
+	/* The same descriptor can span several PIO intervals. */
+	if (total <= data->rx_delivered)
+		return;
+	pending = total - data->rx_delivered;
+	data->rx_delivered = total;
+	if (up->port.ignore_status_mask & UART_LSR_DR) {
+		data->rx_pos = (data->rx_pos + pending) % MTK_UART_RX_SIZE;
+		return;
+	}
+
+	cnt = min_t(unsigned int, pending, MTK_UART_RX_SIZE - data->rx_pos);
+	copied = tty_insert_flip_string(tty_port, buf + data->rx_pos, cnt);
+	if (pending > cnt)
+		copied += tty_insert_flip_string(tty_port, buf, pending - cnt);
+	data->rx_pos = (data->rx_pos + pending) % MTK_UART_RX_SIZE;
+	up->port.icount.rx += copied;
+
+	tty_flip_buffer_push(tty_port);
+}
+
 static void mtk8250_dma_rx_complete(void *param)
 {
 	struct uart_8250_port *up = param;
 	struct uart_8250_dma *dma = up->dma;
 	struct mtk8250_data *data = up->port.private_data;
-	struct tty_port *tty_port = &up->port.state->port;
-	struct dma_tx_state state;
-	int copied, total, cnt;
-	unsigned char *ptr;
-	unsigned long flags;
+
+	guard(uart_port_lock_check_sysrq_irqsave)(&up->port);
 
 	if (data->rx_status == DMA_RX_SHUTDOWN)
 		return;
-
-	uart_port_lock_irqsave(&up->port, &flags);
-
-	dmaengine_tx_status(dma->rxchan, dma->rx_cookie, &state);
-	total = dma->rx_size - state.residue;
-	cnt = total;
-
-	if ((data->rx_pos + cnt) > dma->rx_size)
-		cnt = dma->rx_size - data->rx_pos;
-
-	ptr = (unsigned char *)(data->rx_pos + dma->rx_buf);
-	copied = tty_insert_flip_string(tty_port, ptr, cnt);
-	data->rx_pos += cnt;
-
-	if (total > cnt) {
-		ptr = (unsigned char *)(dma->rx_buf);
-		cnt = total - cnt;
-		copied += tty_insert_flip_string(tty_port, ptr, cnt);
-		data->rx_pos = cnt;
-	}
-
-	up->port.icount.rx += copied;
-
-	tty_flip_buffer_push(tty_port);
-
-	mtk8250_rx_dma(up);
-
-	uart_port_unlock_irqrestore(&up->port, flags);
+	if (data->rx_status == DMA_RX_RUNNING)
+		mtk8250_rx_status(up);
+	mtk8250_rx_drain(up);
+	dma->rx_cookie = 0;
+	if (data->rx_status == DMA_RX_RUNNING)
+		mtk8250_rx_dma(up);
 }
 
 static void mtk8250_rx_dma(struct uart_8250_port *up)
 {
 	struct uart_8250_dma *dma = up->dma;
+	struct mtk8250_data *data = up->port.private_data;
 	struct dma_async_tx_descriptor	*desc;
+
+	if (up->rx_stopped)
+		return;
+
+	/* A PIO interval can leave a descriptor posted with requests off. */
+	if (dma->rx_cookie)
+		goto enable;
 
 	desc = dmaengine_prep_slave_single(dma->rxchan, dma->rx_addr,
 					   dma->rx_size, DMA_DEV_TO_MEM,
 					   DMA_PREP_INTERRUPT | DMA_CTRL_ACK);
 	if (!desc) {
-		pr_err("failed to prepare rx slave single\n");
-		return;
+		dev_err_ratelimited(up->port.dev, "failed to prepare RX DMA\n");
+		goto retry;
 	}
 
 	dmaengine_desc_set_callback(desc, mtk8250_dma_rx_complete, NULL, up);
 
 	dma->rx_cookie = dmaengine_submit(desc);
+	if (dma_submit_error(dma->rx_cookie))
+		goto retry;
 
+	data->rx_delivered = 0;
 	dma_async_issue_pending(dma->rxchan);
+enable:
+	mtk8250_restore_rx_irq(up);
+	data->rx_retry_delay = 0;
+	if (data->rx_status == DMA_RX_START) {
+		serial_out(up, MTK_UART_DMA_EN,
+			   MTK_UART_DMA_EN_RX | MTK_UART_DMA_EN_TX);
+		data->rx_status = DMA_RX_RUNNING;
+	}
+	return;
+
+retry:
+	/* A stopped ring can leave a level interrupt asserted until rearm. */
+	if (data->rx_status == DMA_RX_RUNNING)
+		mtk8250_mask_rx_irq(up);
+	dma->rx_cookie = 0;
+	data->rx_retry_delay = min(data->rx_retry_delay ?
+		data->rx_retry_delay * 2 : msecs_to_jiffies(10), HZ);
+	mod_delayed_work(system_freezable_wq, &data->rx_retry,
+			 data->rx_retry_delay);
 }
 
-static void mtk8250_dma_enable(struct uart_8250_port *up)
+static void mtk8250_rx_retry(struct work_struct *work)
+{
+	struct mtk8250_data *data = container_of(to_delayed_work(work),
+						 struct mtk8250_data, rx_retry);
+	struct uart_8250_port *up = data->dma->port;
+
+	guard(uart_port_lock_irqsave)(&up->port);
+	if ((data->rx_status == DMA_RX_START || data->rx_status == DMA_RX_RUNNING) &&
+	    !up->dma->rx_cookie)
+		mtk8250_rx_dma(up);
+}
+
+static bool mtk8250_use_rx_pio(struct uart_8250_port *up)
+{
+	struct mtk8250_data *data = up->port.private_data;
+
+	/* A failed rearm does not switch the UART to PIO. */
+	lockdep_assert_held_once(&up->port.lock);
+	if (up->rx_stopped)
+		return false;
+	if (data->rx_status == DMA_RX_RUNNING)
+		mtk8250_rx_status(up);
+
+	return data->rx_status == DMA_RX_START || data->rx_status == DMA_RX_PIO;
+}
+
+static bool mtk8250_needs_pio(struct uart_port *port, const struct ktermios *termios)
+{
+	return uart_console(port) || !(termios->c_cflag & CREAD) ||
+	       (termios->c_iflag & (IGNBRK | BRKINT | PARMRK | INPCK | IGNPAR));
+}
+
+static void mtk8250_rx_mode(struct uart_8250_port *up, bool pio)
+{
+	struct mtk8250_data *data = up->port.private_data;
+
+	lockdep_assert_held_once(&up->port.lock);
+	if (!up->dma || !up->dma->rxchan || data->rx_status == DMA_RX_SHUTDOWN)
+		return;
+
+	if (pio) {
+		if (data->rx_status == DMA_RX_RUNNING) {
+			/*
+			 * Gate requests before sampling the ring. Bytes can
+			 * precede the DMA IRQ and must precede any RBR reads.
+			 */
+			serial_out(up, MTK_UART_DMA_EN, MTK_UART_DMA_EN_TX);
+			serial_in(up, MTK_UART_DMA_EN);
+			mtk8250_rx_status(up);
+			if (up->dma->rx_cookie)
+				mtk8250_rx_drain(up);
+		}
+		data->rx_status = DMA_RX_PIO;
+		mtk8250_restore_rx_irq(up);
+	} else if (data->rx_status == DMA_RX_PIO) {
+		data->rx_status = DMA_RX_START;
+		mtk8250_rx_dma(up);
+	}
+}
+
+/*
+ * APDMA takes the first TX descriptor's address as the base of a full
+ * UART_XMIT_SIZE ring. On resume even an empty FIFO can have a nonzero
+ * output offset. Rebase it before mapping, preserving any unsent bytes.
+ */
+static int mtk8250_realign_tx(struct uart_port *port)
+{
+	struct tty_port *tport = &port->state->port;
+	u8 *buf;
+	unsigned int count;
+
+	scoped_guard(uart_port_lock_irqsave, port) {
+		if (kfifo_is_empty(&tport->xmit_fifo)) {
+			kfifo_reset(&tport->xmit_fifo);
+			return 0;
+		}
+	}
+
+	buf = kmalloc(UART_XMIT_SIZE, GFP_KERNEL);
+	if (!buf)
+		return -ENOMEM;
+
+	scoped_guard(uart_port_lock_irqsave, port) {
+		count = kfifo_out_peek(&tport->xmit_fifo, buf, UART_XMIT_SIZE);
+		kfifo_reset(&tport->xmit_fifo);
+		kfifo_in(&tport->xmit_fifo, buf, count);
+	}
+	kfree(buf);
+	return 0;
+}
+
+static int mtk8250_dma_enable(struct uart_8250_port *up)
 {
 	struct uart_8250_dma *dma = up->dma;
 	struct mtk8250_data *data = up->port.private_data;
-	int lcr = serial_in(up, UART_LCR);
-
-	if (data->rx_status != DMA_RX_START)
-		return;
+	int ret, lcr;
 
 	dma->rxconf.src_port_window_size	= dma->rx_size;
 	dma->rxconf.src_addr				= dma->rx_addr;
@@ -169,44 +344,61 @@ static void mtk8250_dma_enable(struct uart_8250_port *up)
 	dma->txconf.dst_port_window_size	= UART_XMIT_SIZE;
 	dma->txconf.dst_addr				= dma->tx_addr;
 
+	ret = dmaengine_slave_config(dma->rxchan, &dma->rxconf);
+	if (ret)
+		return ret;
+	ret = dmaengine_slave_config(dma->txchan, &dma->txconf);
+	if (ret)
+		return ret;
+
+	guard(uart_port_lock_irqsave)(&up->port);
+	lcr = serial_in(up, UART_LCR);
 	serial_out(up, UART_FCR, UART_FCR_ENABLE_FIFO | UART_FCR_CLEAR_RCVR |
 		UART_FCR_CLEAR_XMIT);
-	serial_out(up, MTK_UART_DMA_EN,
-		   MTK_UART_DMA_EN_RX | MTK_UART_DMA_EN_TX);
 
 	serial_out(up, UART_LCR, UART_LCR_CONF_MODE_B);
 	serial_out(up, MTK_UART_EFR, UART_EFR_ECB);
 	serial_out(up, UART_LCR, lcr);
 
-	if (dmaengine_slave_config(dma->rxchan, &dma->rxconf) != 0)
-		pr_err("failed to configure rx dma channel\n");
-	if (dmaengine_slave_config(dma->txchan, &dma->txconf) != 0)
-		pr_err("failed to configure tx dma channel\n");
-
-	data->rx_status = DMA_RX_RUNNING;
+	/* A failed first RX submission leaves TX working and RX in PIO. */
+	serial_out(up, MTK_UART_DMA_EN, MTK_UART_DMA_EN_TX);
+	data->rx_retry_delay = 0;
 	data->rx_pos = 0;
-	mtk8250_rx_dma(up);
+	data->rx_masked = 0;
+	dma->rx_cookie = 0;
+	data->rx_status = DMA_RX_PIO;
+	return 0;
 }
 #endif
 
 static int mtk8250_startup(struct uart_port *port)
 {
+	int ret;
 #ifdef CONFIG_SERIAL_8250_DMA
 	struct uart_8250_port *up = up_to_u8250p(port);
 	struct mtk8250_data *data = port->private_data;
 
-	/* disable DMA for console */
-	if (uart_console(port))
-		up->dma = NULL;
-
 	if (up->dma) {
-		data->rx_status = DMA_RX_START;
-		kfifo_reset(&port->state->port.xmit_fifo);
+		/* A previous open may have left DMA requests enabled. */
+		serial_out(up, MTK_UART_DMA_EN, 0);
+		data->rx_status = DMA_RX_PIO;
+		/* As with channel allocation failure, keep the port usable in PIO. */
+		if (!uart_console(port) && mtk8250_realign_tx(port))
+			up->dma = NULL;
 	}
 #endif
 	memset(&port->icount, 0, sizeof(port->icount));
 
-	return serial8250_do_startup(port);
+	ret = serial8250_do_startup(port);
+#ifdef CONFIG_SERIAL_8250_DMA
+	/* Only startup acquires channels; console setup and polling do not. */
+	if (!ret && up->dma) {
+		ret = mtk8250_dma_enable(up);
+		if (ret)
+			serial8250_do_shutdown(port);
+	}
+#endif
+	return ret;
 }
 
 static void mtk8250_shutdown(struct uart_port *port)
@@ -216,8 +408,11 @@ static void mtk8250_shutdown(struct uart_port *port)
 	int irq = data->rx_wakeup_irq;
 
 #ifdef CONFIG_SERIAL_8250_DMA
-	if (up->dma)
-		data->rx_status = DMA_RX_SHUTDOWN;
+	if (data->dma) {
+		scoped_guard(uart_port_lock_irqsave, port)
+			data->rx_status = DMA_RX_SHUTDOWN;
+		cancel_delayed_work_sync(&data->rx_retry);
+	}
 #endif
 
 	serial8250_do_shutdown(port);
@@ -319,17 +514,6 @@ mtk8250_set_termios(struct uart_port *port, struct ktermios *termios,
 	unsigned long flags;
 	int mode;
 
-#ifdef CONFIG_SERIAL_8250_DMA
-	if (up->dma) {
-		if (uart_console(port)) {
-			devm_kfree(up->port.dev, up->dma);
-			up->dma = NULL;
-		} else {
-			mtk8250_dma_enable(up);
-		}
-	}
-#endif
-
 	/*
 	 * Store the requested baud rate before calling the generic 8250
 	 * set_termios method. Standard 8250 port expects bauds to be
@@ -341,6 +525,13 @@ mtk8250_set_termios(struct uart_port *port, struct ktermios *termios,
 	 */
 	baud = tty_termios_baud_rate(termios);
 
+#ifdef CONFIG_SERIAL_8250_DMA
+	/* Gate RX before installing masks that require byte-level status. */
+	if (mtk8250_needs_pio(port, termios)) {
+		guard(uart_port_lock_irqsave)(port);
+		mtk8250_rx_mode(up, true);
+	}
+#endif
 	serial8250_do_set_termios(port, termios, NULL);
 
 	tty_termios_encode_baud_rate(termios, baud, baud);
@@ -417,6 +608,10 @@ mtk8250_set_termios(struct uart_port *port, struct ktermios *termios,
 	else
 		mode = MTK_UART_FC_NONE;
 
+#ifdef CONFIG_SERIAL_8250_DMA
+	if (!mtk8250_needs_pio(port, termios))
+		mtk8250_rx_mode(up, false);
+#endif
 	mtk8250_set_flow_ctrl(up, mode);
 
 	if (uart_console(port))
@@ -507,6 +702,8 @@ static int mtk8250_probe_of(struct platform_device *pdev, struct uart_port *p,
 			return -ENOMEM;
 
 		data->dma->fn = mtk8250_dma_filter;
+		INIT_DELAYED_WORK(&data->rx_retry, mtk8250_rx_retry);
+		data->dma->use_rx_pio = mtk8250_use_rx_pio;
 		data->dma->rx_size = MTK_UART_RX_SIZE;
 		data->dma->rxconf.src_maxburst = MTK_UART_RX_TRIGGER;
 		data->dma->txconf.dst_maxburst = MTK_UART_TX_TRIGGER;

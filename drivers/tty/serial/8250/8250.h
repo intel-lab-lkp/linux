@@ -17,6 +17,7 @@
 struct uart_8250_dma {
 	int (*tx_dma)(struct uart_8250_port *p);
 	int (*rx_dma)(struct uart_8250_port *p);
+	bool (*use_rx_pio)(struct uart_8250_port *p);
 	void (*prepare_tx_dma)(struct uart_8250_port *p);
 	void (*prepare_rx_dma)(struct uart_8250_port *p);
 
@@ -47,6 +48,8 @@ struct uart_8250_dma {
 
 	size_t			rx_size;
 	size_t			tx_size;
+
+	struct uart_8250_port	*port;
 
 	unsigned char		tx_running;
 	unsigned char		tx_err;
@@ -191,6 +194,16 @@ void serial8250_rpm_get(struct uart_8250_port *p);
 void serial8250_rpm_put(struct uart_8250_port *p);
 DEFINE_GUARD(serial8250_rpm, struct uart_8250_port *,
 	     serial8250_rpm_get(_T), serial8250_rpm_put(_T));
+
+/* Throttle, overrun backoff and half duplex only mask RX temporarily. */
+static inline void serial8250_mask_rx(struct uart_8250_port *up)
+{
+	lockdep_assert_held_once(&up->port.lock);
+
+	guard(serial8250_rpm)(up);
+	up->ier &= ~(UART_IER_RLSI | UART_IER_RDI);
+	serial_out(up, UART_IER, up->ier);
+}
 
 static inline u32 serial_dl_read(struct uart_8250_port *up)
 {
