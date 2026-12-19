@@ -695,7 +695,11 @@ static inline void rcu_txn_init(struct rcu_txn *t, gfp_t gfp)
 	__rcu_txn_excl_claim(t);
 }
 
-/* A local transaction holds at most this many records. */
+/*
+ * The most records a local transaction can hold.  The largest operation of
+ * <linux/rcu_txn_list.h>, a move, records six.  The two spare records let a
+ * caller compose one more edit of two records with it, such as an add.
+ */
 #define RCU_TXN_LOCAL_CAP	8
 
 /* See lib/rcu_txn.c. */

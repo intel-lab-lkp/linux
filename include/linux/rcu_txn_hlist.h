@@ -9,6 +9,8 @@
 
 /*
  * rcu_txn_hlist: an RCU list with a single-pointer head, shaped like hlist.
+ * It is the counterpart of <linux/rcu_txn_list.h> for hash buckets.  Its
+ * head is one pointer, half the size of a sentinel-node head.
  *
  * Its edits are recorded into a transaction of <linux/rcu_txn.h>.  The commit
  * switches all of them with one store, on one bucket or on many.  The edits
@@ -31,7 +33,8 @@
  *
  * Readers walk forward only.  They load pprev only to test
  * rcu_txn_hlist_unhashed().  So each operation has exactly one
- * reader-visible edge: the next slot it re-points.
+ * reader-visible edge: the next slot it re-points.  This is where the hlist
+ * differs from <linux/rcu_txn_list.h>, whose prev is reader-visible.
  *
  * A node in no chain has a NULL pprev, as hlist_unhashed() expects.  This
  * holds for a fresh node after rcu_txn_hlist_node_init().  It also holds for
