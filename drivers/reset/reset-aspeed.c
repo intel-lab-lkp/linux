@@ -182,6 +182,8 @@ static int aspeed_reset_deassert(struct reset_controller_dev *rcdev, unsigned lo
 		guard(spinlock_irqsave)(&rc->lock);
 		writel(readl(reg_offset) | rc->info->signal[id].bit, reg_offset);
 	}
+	/* Dummy read to ensure the reset clear transfer completes */
+	readl(reg_offset);
 
 	return 0;
 }
