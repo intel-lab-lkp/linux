@@ -1789,6 +1789,7 @@ struct rtl8xxxu_cfo_tracking {
 #define RTL8XXXU_BC_MC_MACID	0
 #define RTL8XXXU_BC_MC_MACID1	1
 #define RTL8XXXU_MAX_SEC_CAM_NUM	64
+#define RTL8XXXU_NUM_DEFAULT_KEYS	4
 
 struct rtl8xxxu_hw_feature {
 	u8 max_bw;
