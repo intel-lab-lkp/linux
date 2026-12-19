@@ -39,10 +39,8 @@ struct nvmem_device {
 	struct nvmem_operations __rcu *ops;
 	void *priv;
 #if IS_ENABLED(CONFIG_NVMEM_SYSFS)
+	struct kobject		*cells_dir;
 	bool			sysfs_cells_populated;
-	struct attribute_group	sysfs_group;
-	struct bin_attribute	*sysfs_attrs;
-	const struct bin_attribute **sysfs_pattrs;
 #endif /* CONFIG_NVMEM_SYSFS */
 };
 
