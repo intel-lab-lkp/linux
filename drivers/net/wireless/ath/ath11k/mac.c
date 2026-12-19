@@ -9958,7 +9958,6 @@ static int ath11k_mac_station_remove(struct ath11k *ar,
 {
 	struct ath11k_base *ab = ar->ab;
 	struct ath11k_vif *arvif = ath11k_vif_to_arvif(vif);
-	struct ath11k_peer *peer;
 	int ret = 0;
 
 	if (ab->hw_params.vdev_start_delay &&
@@ -9975,18 +9974,12 @@ static int ath11k_mac_station_remove(struct ath11k *ar,
 	 * The firmware needs the BSS peer to handle a vdev stop. If the early
 	 * stop failed while the firmware is up, the peer is deleted after the
 	 * stop in ath11k_mac_op_unassign_vif_chanctx(). Until then it stays
-	 * without the station, which mac80211 frees once this returns. A
+	 * without the station, see ath11k_mac_op_sta_pre_rcu_remove(). A
 	 * firmware that is down has no peers left to delete.
 	 */
 	if (ret && ret != -ESHUTDOWN) {
 		ether_addr_copy(arvif->deferred_peer_addr, sta->addr);
 		arvif->deferred_peer_delete = true;
-
-		spin_lock_bh(&ab->base_lock);
-		peer = ath11k_peer_find(ab, arvif->vdev_id, sta->addr);
-		if (peer && peer->sta == sta)
-			peer->sta = NULL;
-		spin_unlock_bh(&ab->base_lock);
 	} else {
 		ret = ath11k_peer_delete(ar, arvif->vdev_id, sta->addr);
 		if (ret)
@@ -10001,6 +9994,28 @@ static int ath11k_mac_station_remove(struct ath11k *ar,
 	ath11k_mac_station_cleanup(sta);
 
 	return ret;
+}
+
+/*
+ * The RX and TX completion paths and the WMI peer power save event take
+ * peer->sta under base_lock and use it after dropping the lock, in softirq
+ * context or under rcu_read_lock(). Clear it before the grace period that
+ * mac80211 waits for between this call and freeing the station.
+ */
+static void ath11k_mac_op_sta_pre_rcu_remove(struct ieee80211_hw *hw,
+					     struct ieee80211_vif *vif,
+					     struct ieee80211_sta *sta)
+{
+	struct ath11k *ar = hw->priv;
+	struct ath11k_base *ab = ar->ab;
+	struct ath11k_peer *peer;
+
+	spin_lock_bh(&ab->base_lock);
+	list_for_each_entry(peer, &ab->peers, list) {
+		if (peer->sta == sta)
+			peer->sta = NULL;
+	}
+	spin_unlock_bh(&ab->base_lock);
 }
 
 static int ath11k_mac_op_sta_state(struct ieee80211_hw *hw,
@@ -10047,12 +10062,17 @@ static int ath11k_mac_op_sta_state(struct ieee80211_hw *hw,
 
 		mutex_lock(&ar->ab->tbl_mtx_lock);
 		spin_lock_bh(&ar->ab->base_lock);
+		/*
+		 * peer->sta is cleared already; the peer left for the delete
+		 * after the vdev stop is not one that failed to go.
+		 */
 		peer = ath11k_peer_find(ar->ab, arvif->vdev_id, sta->addr);
-		if (peer && peer->sta == sta) {
+		if (peer && !(arvif->deferred_peer_delete &&
+			      ether_addr_equal(arvif->deferred_peer_addr,
+					       sta->addr))) {
 			ath11k_warn(ar->ab, "Found peer entry %pM n vdev %i after it was supposedly removed\n",
 				    vif->addr, arvif->vdev_id);
 			ath11k_peer_rhash_delete(ar->ab, peer);
-			peer->sta = NULL;
 			list_del(&peer->list);
 			kfree(peer);
 			ar->num_peers--;
@@ -10167,6 +10187,7 @@ static const struct ieee80211_ops ath11k_ops = {
 	.set_key                        = ath11k_mac_op_set_key,
 	.set_rekey_data	                = ath11k_mac_op_set_rekey_data,
 	.sta_state                      = ath11k_mac_op_sta_state,
+	.sta_pre_rcu_remove		= ath11k_mac_op_sta_pre_rcu_remove,
 	.sta_set_4addr                  = ath11k_mac_op_sta_set_4addr,
 	.sta_set_txpwr			= ath11k_mac_op_sta_set_txpwr,
 	.link_sta_rc_update		= ath11k_mac_op_sta_rc_update,
