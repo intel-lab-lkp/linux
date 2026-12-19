@@ -14,6 +14,8 @@
  * Before that store, every slot of the set resolves to its old target.  After
  * it, every slot resolves to its new one.  "Before" and "after" hold only for
  * loads that the reader orders: see "Ordering" below.
+ * Documentation/RCU/rcu_txn.rst says when to use them, and describes the
+ * data structures built on them.
  *
  * The slots are the edges of the data structure that an update re-points.
  * The writer records each slot with its old and new targets.
