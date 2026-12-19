@@ -61,7 +61,7 @@ static struct dw_dma_slave lpt0_rx_param = { .src_id = 3 };
 
 static void pxa2xx_spi_pci_clk_unregister(void *clk)
 {
-	clk_unregister(clk);
+	clk_unregister_fixed_rate(clk);
 }
 
 static int pxa2xx_spi_pci_clk_register(struct pci_dev *dev, struct ssp_device *ssp,
