@@ -120,7 +120,7 @@ static int nf_flow_rule_match(struct nf_flow_match *match,
 
 	mask->meta.ingress_ifindex = 0xffffffff;
 
-	if (tuple->encap_num > 0 && !(tuple->in_vlan_ingress & BIT(0)) &&
+	if (tuple->encap_num > 0 &&
 	    tuple->encap[0].proto == htons(ETH_P_8021Q)) {
 		NF_FLOW_DISSECTOR(match, FLOW_DISSECTOR_KEY_VLAN, vlan);
 		nf_flow_rule_vlan_match(&key->vlan, &mask->vlan,
@@ -129,7 +129,7 @@ static int nf_flow_rule_match(struct nf_flow_match *match,
 		vlan_encap = true;
 	}
 
-	if (tuple->encap_num > 1 && !(tuple->in_vlan_ingress & BIT(1)) &&
+	if (tuple->encap_num > 1 &&
 	    tuple->encap[1].proto == htons(ETH_P_8021Q)) {
 		if (vlan_encap) {
 			NF_FLOW_DISSECTOR(match, FLOW_DISSECTOR_KEY_CVLAN,
@@ -701,9 +701,6 @@ nf_flow_rule_route_common(struct net *net, const struct flow_offload *flow,
 	for (i = 0; i < tuple->encap_num; i++) {
 		struct flow_action_entry *entry;
 
-		if (tuple->in_vlan_ingress & BIT(i))
-			continue;
-
 		if (tuple->encap[i].proto == htons(ETH_P_8021Q)) {
 			entry = flow_action_entry_next(flow_rule);
 			if (!entry)
@@ -716,9 +713,6 @@ nf_flow_rule_route_common(struct net *net, const struct flow_offload *flow,
 
 	for (i = 0; i < other_tuple->encap_num; i++) {
 		struct flow_action_entry *entry;
-
-		if (other_tuple->in_vlan_ingress & BIT(i))
-			continue;
 
 		entry = flow_action_entry_next(flow_rule);
 		if (!entry)
