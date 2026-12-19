@@ -828,7 +828,7 @@ int ath9k_tx_init(struct ath9k_htc_priv *priv)
 
 void ath9k_tx_cleanup(struct ath9k_htc_priv *priv)
 {
-
+	timer_shutdown_sync(&priv->tx.cleanup_timer);
 }
 
 bool ath9k_htc_txq_setup(struct ath9k_htc_priv *priv, int subtype)
