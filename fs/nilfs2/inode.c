@@ -305,6 +305,7 @@ struct inode *nilfs_new_inode(struct inode *dir, umode_t mode)
 	ii->i_state = BIT(NILFS_I_NEW);
 	ii->i_type = NILFS_I_TYPE_NORMAL;
 	ii->i_root = root;
+	nilfs_get_root(root);
 
 	err = nilfs_ifile_create_inode(root->ifile, &ino, &bh);
 	if (unlikely(err))
@@ -506,7 +507,7 @@ static int nilfs_iget_set(struct inode *inode, void *opaque)
 	NILFS_I(inode)->i_cno = args->cno;
 	NILFS_I(inode)->i_root = args->root;
 	NILFS_I(inode)->i_type = args->type;
-	if (args->root && args->ino == NILFS_ROOT_INO)
+	if (args->root && args->ino != NILFS_IFILE_INO)
 		nilfs_get_root(args->root);
 	return 0;
 }
@@ -824,8 +825,13 @@ static void nilfs_clear_inode(struct inode *inode)
 
 	if (!(ii->i_type & NILFS_I_TYPE_BTNC))
 		nilfs_detach_btree_node_cache(inode);
+}
 
-	if (ii->i_root && inode->i_ino == NILFS_ROOT_INO)
+static void nilfs_put_inode_root(struct inode *inode)
+{
+	struct nilfs_inode_info *ii = NILFS_I(inode);
+
+	if (ii->i_root && inode->i_ino != NILFS_IFILE_INO)
 		nilfs_put_root(ii->i_root);
 }
 
@@ -841,6 +847,7 @@ void nilfs_evict_inode(struct inode *inode)
 		truncate_inode_pages_final(&inode->i_data);
 		clear_inode(inode);
 		nilfs_clear_inode(inode);
+		nilfs_put_inode_root(inode);
 		return;
 	}
 	nilfs_transaction_begin(sb, &ti, 0); /* never fails */
@@ -861,6 +868,7 @@ void nilfs_evict_inode(struct inode *inode)
 		clear_inode(inode);
 		nilfs_clear_inode(inode);
 		nilfs_transaction_abort(sb);
+		nilfs_put_inode_root(inode);
 		return;
 	}
 
@@ -876,6 +884,7 @@ void nilfs_evict_inode(struct inode *inode)
 	nilfs_clear_inode(inode);
 
 	nilfs_transaction_commit(sb);
+	nilfs_put_inode_root(inode);
 }
 
 int nilfs_setattr(const struct mnt_idmap *idmap, struct dentry *dentry,
