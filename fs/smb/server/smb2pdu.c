@@ -1059,6 +1059,9 @@ static size_t smb2_rsp_bound(const struct smb_version_values *vals,
 	case SMB2_SET_INFO:
 		*req_size = sizeof(struct smb2_set_info_req);
 		break;
+	case SMB2_WRITE:
+		*req_size = sizeof(struct smb2_write_req);
+		break;
 	case SMB2_CLOSE:
 		*req_size = sizeof(struct smb2_close_req);
 		break;
