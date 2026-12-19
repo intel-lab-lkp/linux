@@ -4,22 +4,131 @@
  *
  * Copyright (C) 2026 Mathieu Desnoyers <mathieu.desnoyers@efficios.com>
  *
- * The inline paths are in <linux/rcu_txn.h>.  What lives here is what
- * allocates a transaction's descriptor, and the commit that installs proxies.
+ * The inline paths are in <linux/rcu_txn.h>.  This file holds the code that
+ * allocates a transaction's descriptor.  It also holds the commit that installs
+ * proxies, and the resolve sections in which readers read them.
  */
 
+#include <kunit/visibility.h>
 #include <linux/align.h>
 #include <linux/bug.h>
 #include <linux/cache.h>
+#include <linux/delay.h>
 #include <linux/export.h>
+#include <linux/hardirq.h>
+#include <linux/irqflags.h>
 #include <linux/math.h>
 #include <linux/overflow.h>
 #include <linux/rcu_txn.h>
 #include <linux/rcupdate.h>
 #include <linux/slab.h>
+#include <linux/srcu.h>
 #include <linux/string.h>
 
 #include "rcu_txn_internal.h"
+
+/*
+ * Resolve sections
+ * ================
+ *
+ * The resolve sections have their own atomic SRCU domain.  With it, a wait
+ * for the sections in flight can run with interrupts disabled, or under a raw
+ * spinlock.  synchronize_srcu_atomic() allows this because every section
+ * disables interrupts.  The wait also disables interrupts itself: see
+ * __rcu_txn_synchronize_resolve().  The readers of the domain are NMI-safe.
+ *
+ * What a section protects is in "Readers and reclaim", in <linux/rcu_txn.h>.
+ */
+DEFINE_STATIC_SRCU_ATOMIC(rcu_txn_resolve_srcu);
+
+/* See rcu_txn_internal.h. */
+int __rcu_txn_resolve_enter(void)
+{
+	lockdep_assert_irqs_disabled();
+	return srcu_read_lock_atomic(&rcu_txn_resolve_srcu);
+}
+EXPORT_SYMBOL_IF_KUNIT(__rcu_txn_resolve_enter);
+
+/* See rcu_txn_internal.h. */
+void __rcu_txn_resolve_exit(int idx)
+{
+	lockdep_assert_irqs_disabled();
+	srcu_read_unlock_atomic(&rcu_txn_resolve_srcu, idx);
+}
+EXPORT_SYMBOL_IF_KUNIT(__rcu_txn_resolve_exit);
+
+#if IS_ENABLED(CONFIG_KUNIT)
+/* A KUnit test may delay a reader before it enters its resolve section. */
+static unsigned int rcu_txn_resolve_delay_us;
+
+/* See rcu_txn_internal.h. */
+void __rcu_txn_set_resolve_delay(unsigned int us)
+{
+	WRITE_ONCE(rcu_txn_resolve_delay_us, us);
+}
+EXPORT_SYMBOL_IF_KUNIT(__rcu_txn_set_resolve_delay);
+
+static void rcu_txn_resolve_delay(void)
+{
+	unsigned int us = READ_ONCE(rcu_txn_resolve_delay_us);
+
+	if (unlikely(us))
+		udelay(us);
+}
+#else
+static void rcu_txn_resolve_delay(void)
+{
+}
+#endif
+
+/* See <linux/rcu_txn.h>. */
+void *__rcu_txn_resolve_slow(void __rcu **slot, unsigned long tag)
+{
+	unsigned long flags;
+	void *v;
+	int idx;
+
+	RCU_LOCKDEP_WARN(!rcu_is_watching(),
+			 "rcu_txn: resolve while RCU is not watching");
+	rcu_txn_resolve_delay();
+	idx = srcu_read_lock_atomic_irqsave(&rcu_txn_resolve_srcu, flags);
+	/*
+	 * The caller's proxy may be stale: see "Readers and reclaim" in
+	 * <linux/rcu_txn.h>.  Load the slot again, and resolve what it holds.
+	 *
+	 * The load is an acquire for rcu_txn_dereference_acquire().  Its own
+	 * load-acquire was of the first load, which found the proxy.  If the
+	 * slot is settled now, this load-acquire orders the caller's later
+	 * loads after it.  A proxy gets the same from the load-acquire (A) of
+	 * its selector.
+	 */
+	v = unrcu_pointer(smp_load_acquire(slot));
+	if (rcu_txn_is_proxy(v, tag))
+		v = __rcu_txn_proxy_resolve(__rcu_txn_untag(v, tag));
+	srcu_read_unlock_atomic_irqrestore(&rcu_txn_resolve_srcu, idx, flags);
+	return v;
+}
+EXPORT_SYMBOL_GPL(__rcu_txn_resolve_slow);
+
+/* See rcu_txn_internal.h. */
+void __rcu_txn_synchronize_resolve(void)
+{
+	unsigned long flags;
+
+	/* An NMI would wait for the section it interrupted. */
+	WARN_ON_ONCE(in_nmi());
+	/*
+	 * The callers of synchronize_srcu_atomic() on one domain take turns.
+	 * One drives a grace period, and the others spin until it ends.  This
+	 * wait may be called from an interrupt handler.  A handler that
+	 * interrupted the driving caller on its own CPU would spin forever.
+	 * So every wait runs with interrupts disabled.
+	 */
+	local_irq_save(flags);
+	synchronize_srcu_atomic(&rcu_txn_resolve_srcu);
+	local_irq_restore(flags);
+}
+EXPORT_SYMBOL_IF_KUNIT(__rcu_txn_synchronize_resolve);
 
 /*
  * Allocate a transaction descriptor for at least @cap records, with its flip

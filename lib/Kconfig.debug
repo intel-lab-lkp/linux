@@ -2915,10 +2915,10 @@ config RCU_TXN_KUNIT_TEST
 	default KUNIT_ALL_TESTS
 	help
 	  This builds the KUnit test suite of the single-writer RCU
-	  pseudo-transactions defined in include/linux/rcu_txn.h.  It tests
-	  the commit of a transaction as readers observe it, and the
-	  lifecycle of a transaction handle, including the use of a consumed
-	  handle.
+	  pseudo-transactions defined in include/linux/rcu_txn.h.  It tests the
+	  commit of a transaction as readers observe it, and the lifecycle of
+	  a transaction handle, including the use of a consumed handle.  Its
+	  slow cases run readers and writers on several CPUs.
 
 	  If unsure, say N.
 

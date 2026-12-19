@@ -8,12 +8,71 @@
 #define _LIB_RCU_TXN_INTERNAL_H
 
 /*
- * The steps of a commit that installs proxies: see __rcu_txn_commit_desc() in
- * rcu_txn.c.  The KUnit tests include this as well, to stage a transaction
- * between two steps.
+ * The steps of a commit that installs proxies, and the resolve sections that
+ * proxies are read in.  See __rcu_txn_commit_desc() in rcu_txn.c.  The KUnit
+ * tests include this as well.  They stage a transaction between two steps,
+ * and hold resolve sections open.
  */
 
 #include <linux/rcu_txn.h>
+
+/*
+ * Resolve a proxy to its current target.
+ *
+ * The selector is read with a load-acquire, even though it indexes
+ * proxy->ptr[] directly and so gives an address dependency.  The dependency
+ * is not enough, for two reasons.  The reader's later loads need not depend
+ * on the target.  And as the selector is 0 or 1, a compiler may turn the
+ * index into a branch.
+ *
+ * @proxy must come from a load-acquire of its slot, within the same resolve
+ * section as this call.  That load orders the loads below after it.  What
+ * else orders them is described under "Store-release / load-acquire pairs" at
+ * the top of <linux/rcu_txn.h>.
+ */
+static inline void *__rcu_txn_proxy_resolve(const struct rcu_txn_record *proxy)
+{
+	unsigned long sel;
+
+	/*
+	 * Load-acquire (A) pairs with the store-release (B) of
+	 * __rcu_txn_group_commit().  It also orders the load of the target.
+	 */
+	sel = smp_load_acquire(&proxy->group->selector);
+	return proxy->ptr[sel];
+}
+
+/*
+ * Resolve sections: see lib/rcu_txn.c.  The KUnit tests hold sections open
+ * with these two.
+ */
+
+/*
+ * Enter a resolve section.  Interrupts must be disabled.  Return its SRCU
+ * index.
+ */
+int __rcu_txn_resolve_enter(void);
+
+/* Leave the section of @idx, which __rcu_txn_resolve_enter() returned. */
+void __rcu_txn_resolve_exit(int idx);
+
+/*
+ * Make every reader that resolves a proxy wait @us microseconds before it
+ * enters its resolve section.  This widens the window between the reader's
+ * first load of the slot and its section.  A reader that resolved a value
+ * loaded in that window would then often read a reused record.  0 removes
+ * the delay.  This exists only with CONFIG_KUNIT.
+ */
+void __rcu_txn_set_resolve_delay(unsigned int us);
+
+/*
+ * Wait for the resolve sections in flight, without sleeping.  On return, no
+ * reader still reads a record whose slot was settled before the call.  A
+ * reader may still hold the tagged pointer it loaded earlier.  It never
+ * dereferences it.  Call this from any context except NMI and a resolve
+ * section.  It disables interrupts while it waits.
+ */
+void __rcu_txn_synchronize_resolve(void);
 
 static inline void __rcu_txn_group_init(struct rcu_txn_group *group)
 {
@@ -54,7 +113,11 @@ static inline void __rcu_txn_record_install(struct rcu_txn_group *group,
 	 */
 	RCU_TXN_WARN_ON((unsigned long)r & r->tag);
 	r->group = group;
-	/* Store-release of slot pairs with rcu_dereference(). */
+	/*
+	 * Store-release of slot pairs with the load-acquire of the slot in
+	 * __rcu_txn_resolve_slow().  A reader dereferences only the proxy
+	 * that this load returns.
+	 */
 	rcu_assign_pointer(*r->slot, (void *)((unsigned long)r | r->tag));
 }
 
