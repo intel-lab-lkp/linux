@@ -1583,8 +1583,8 @@ void ucsi_connector_change(struct ucsi *ucsi, u8 num)
 {
 	struct ucsi_connector *con;
 
-	if (!(ucsi->ntfy & UCSI_ENABLE_NTFY_CONNECTOR_CHANGE)) {
-		dev_dbg(ucsi->dev, "Early connector change event\n");
+	if (!(READ_ONCE(ucsi->ntfy) & UCSI_ENABLE_NTFY_CONNECTOR_CHANGE)) {
+		dev_dbg(ucsi->dev, "Early or late connector change event\n");
 		return;
 	}
 
@@ -2185,7 +2185,7 @@ static int ucsi_init(struct ucsi *ucsi)
 	if (ret < 0)
 		goto err_unregister;
 
-	ucsi->ntfy = ntfy;
+	WRITE_ONCE(ucsi->ntfy, ntfy);
 
 	mutex_lock(&ucsi->ppm_lock);
 	ret = ucsi->ops->read_cci(ucsi, &cci);
@@ -2474,8 +2474,11 @@ void ucsi_unregister(struct ucsi *ucsi)
 
 	ucsi_debugfs_unregister(ucsi);
 
-	/* Disable notifications */
+	/* Disable notifications and stop connector change dispatch */
+	mutex_lock(&ucsi->ppm_lock);
+	WRITE_ONCE(ucsi->ntfy, 0);
 	ucsi->ops->async_control(ucsi, cmd);
+	mutex_unlock(&ucsi->ppm_lock);
 
 	if (!ucsi->connector)
 		return;
