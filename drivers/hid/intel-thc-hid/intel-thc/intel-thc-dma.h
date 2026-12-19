@@ -6,6 +6,7 @@
 
 #include <linux/bits.h>
 #include <linux/dma-mapping.h>
+#include <linux/mutex.h>
 #include <linux/sizes.h>
 #include <linux/time64.h>
 #include <linux/types.h>
@@ -84,11 +85,18 @@ struct thc_prd_table {
 
 #define PRD_TABLE_SIZE	sizeof(struct thc_prd_table)
 
+enum thc_dma_state {
+	THC_DMA_NONE = 0,
+	THC_DMA_ENABLED,
+	THC_DMA_STARTED,
+};
+
 /**
  * struct thc_dma_configuration - THC DMA configure
  * @dma_channel: DMA channel for current DMA configuration
  * @prd_tbls_dma_handle: DMA buffer handle
  * @dir: Direction of DMA for this config
+ * @state: DMA channel state: none, enabled, or started
  * @prd_tbls: PRD tables for current DMA
  * @sgls: Array of pointers to scatter-gather lists
  * @sgls_nent_pages: Number of pages per scatter-gather list
@@ -104,7 +112,7 @@ struct thc_dma_configuration {
 	enum thc_dma_channel dma_channel;
 	dma_addr_t prd_tbls_dma_handle;
 	enum dma_data_direction dir;
-	bool is_enabled;
+	enum thc_dma_state state;
 
 	struct thc_prd_table *prd_tbls;
 	struct scatterlist *sgls[PRD_TABLES_NUM];
@@ -123,6 +131,8 @@ struct thc_dma_configuration {
  * struct thc_dma_context - THC DMA context
  * @thc_dma_configuration: Array of all THC Channel configures
  * @use_write_interrupts: Indicate TxDMA using interrupt or polling
+ * @prd_lock: Keeps the DMA read path off the tables while they are
+ *            rebuilt, armed, stopped or released
  * @rx_max_size_en: Temp flag to indicate THC I2C Rx max input size control feature
  *                  enabled or not, only be used during SWDMA operation.
  * @rx_int_delay_en: Temp flag to indicate THC I2C Rx interrupt delay feature
@@ -131,6 +141,9 @@ struct thc_dma_configuration {
 struct thc_dma_context {
 	struct thc_dma_configuration dma_config[MAX_THC_DMA_CHANNEL];
 	u8 use_write_interrupts;
+
+	/* Taken inside the bus lock, never the other way round. */
+	struct mutex prd_lock;
 
 	bool rx_max_size_en;
 	bool rx_int_delay_en;
