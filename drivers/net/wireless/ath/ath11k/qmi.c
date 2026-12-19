@@ -3231,6 +3231,12 @@ static void ath11k_qmi_driver_event_work(struct work_struct *work)
 				set_bit(ATH11K_FLAG_QMI_FAIL, &ab->dev_flags);
 			break;
 		case ATH11K_QMI_EVENT_SERVER_EXIT:
+			/*
+			 * On AHB this is the only report of a crash, also of
+			 * one during the mac80211 restart of a reset.
+			 */
+			ath11k_core_reset_fw_down(ab);
+
 			/* before the driver calls of a restart fail on it */
 			if (!ab->is_reset)
 				ath11k_core_restart_reconfiguring(ab);

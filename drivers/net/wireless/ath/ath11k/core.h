@@ -1318,6 +1318,7 @@ int ath11k_core_check_dt(struct ath11k_base *ath11k);
 int ath11k_core_check_smbios(struct ath11k_base *ab);
 void ath11k_core_halt(struct ath11k *ar);
 void ath11k_core_restart_reconfiguring(struct ath11k_base *ab);
+void ath11k_core_reset_fw_down(struct ath11k_base *ab);
 u32 ath11k_core_recovery_start(struct ath11k_base *ab);
 u32 ath11k_core_fw_down_count(struct ath11k_base *ab);
 bool ath11k_core_fw_recovered(struct ath11k_base *ab, u32 *down, bool *back);

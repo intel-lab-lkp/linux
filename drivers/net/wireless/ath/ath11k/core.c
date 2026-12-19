@@ -2467,6 +2467,7 @@ void ath11k_core_restart_reconfiguring(struct ath11k_base *ab)
 				   i);
 	}
 }
+EXPORT_SYMBOL(ath11k_core_restart_reconfiguring);
 
 /**
  * ath11k_core_recovery_start() - note that the firmware is back for a recovery
@@ -2754,6 +2755,26 @@ static void ath11k_core_reset_fail(struct ath11k_base *ab)
 }
 
 /**
+ * ath11k_core_reset_fw_down() - end a reset whose firmware went down
+ * @ab: device
+ *
+ * Called when the firmware goes down. If it is the firmware that the reset
+ * in progress brought back, while mac80211 restarts the radios, the reset
+ * failed: end it, so that the crash is recovered as one outside a reset.
+ * The reset powers down the firmware that it replaces before that firmware
+ * is back, so its own power cycle does not end it.
+ */
+void ath11k_core_reset_fw_down(struct ath11k_base *ab)
+{
+	spin_lock_bh(&ab->base_lock);
+	if (test_and_clear_bit(ATH11K_FLAG_RESET_FW_READY, &ab->dev_flags)) {
+		ath11k_err(ab, "firmware crashed again during recovery\n");
+		ath11k_core_reset_fail(ab);
+	}
+	spin_unlock_bh(&ab->base_lock);
+}
+
+/**
  * ath11k_core_reset_radio_done() - report a radio to the reset that counted it
  * @ar: radio
  *
@@ -2884,7 +2905,21 @@ static void ath11k_core_reset(struct work_struct *work)
 	reset_count = atomic_inc_return(&ab->reset_count);
 	spin_unlock_bh(&ab->base_lock);
 
-	if (reset_count > 1) {
+	if (reset_count > 1 &&
+	    test_and_clear_bit(ATH11K_FLAG_RESET_FW_READY, &ab->dev_flags)) {
+		/*
+		 * The firmware that the previous reset brought back crashed,
+		 * or a reset was requested through debugfs, while mac80211
+		 * restarted the radios. That reset is over and failed; this
+		 * one ends it below and replaces it once the restart work that
+		 * brought the firmware back has finished. Clearing the flag
+		 * keeps its radios from ending it first.
+		 */
+		if (test_bit(ATH11K_FLAG_CRASH_FLUSH, &ab->dev_flags))
+			ath11k_err(ab, "firmware crashed again during recovery\n");
+		else
+			ath11k_info(ab, "reset requested during recovery\n");
+	} else if (reset_count > 1) {
 		/* Sometimes it happened another reset worker before the previous one
 		 * completed, then the second reset worker will destroy the previous one,
 		 * thus below is to avoid that.
@@ -2894,8 +2929,13 @@ static void ath11k_core_reset(struct work_struct *work)
 		time_left = wait_for_completion_timeout(&ab->reset_complete,
 							ATH11K_RESET_TIMEOUT_HZ);
 
-		/* the previous reset ended and brought the firmware back */
-		if (time_left && !atomic_read(&ab->fail_cont_count)) {
+		/*
+		 * The previous reset ended and brought the firmware back. It
+		 * covered this crash unless that firmware has crashed again
+		 * since.
+		 */
+		if (time_left && !atomic_read(&ab->fail_cont_count) &&
+		    !test_bit(ATH11K_FLAG_CRASH_FLUSH, &ab->dev_flags)) {
 			ath11k_dbg(ab, ATH11K_DBG_BOOT, "to skip reset\n");
 			atomic_dec(&ab->reset_count);
 			return;
@@ -2922,15 +2962,22 @@ static void ath11k_core_reset(struct work_struct *work)
 	ab->is_reset = true;
 	atomic_set(&ab->reset_radios, 0);
 	reinit_completion(&ab->recovery_start);
+	/* before a restart requested below can wait for it */
+	reinit_completion(&ab->reconfigure_complete);
 
 	ath11k_coredump_collect(ab);
+	/* a radio that mac80211 is still restarting is restarted again */
+	ath11k_core_restart_reconfiguring(ab);
 	ath11k_core_pre_reconfigure_recovery(ab);
 
-	reinit_completion(&ab->reconfigure_complete);
-	/* the radios do not wait for the firmware in a reset */
+	/*
+	 * The radios wait for the firmware on reconfigure_complete in a
+	 * reset; the recovery ended below lets them go on to that wait.
+	 */
 	down = ath11k_core_recovery_start(ab);
 	radios = ath11k_core_post_reconfigure_recovery(ab, true);
 
+	/* once each radio is counted and its conf_mutex is free again */
 	ath11k_core_recovery_end(ab, down, true);
 
 	if (radios) {

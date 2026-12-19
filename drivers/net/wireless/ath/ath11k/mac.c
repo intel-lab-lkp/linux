@@ -6625,7 +6625,10 @@ static void ath11k_mac_wait_reconfigure(struct ath11k_base *ab)
  * whose restart was superseded by a crash is restarted while the firmware is
  * still down. Wait for the recovery of the last firmware stop before this
  * restart talks to the firmware, and set @down to the count of stops it
- * ended. Returns false if the firmware does not come back.
+ * ended. In a reset, that recovery ends before the power cycle; wait for the
+ * firmware then too. Both waits are outside conf_mutex, which the recovery
+ * takes to count this radio. Returns false if the firmware does not come
+ * back.
  */
 static bool ath11k_mac_wait_fw_recovery(struct ath11k *ar, u32 *down)
 {
@@ -6633,9 +6636,8 @@ static bool ath11k_mac_wait_fw_recovery(struct ath11k *ar, u32 *down)
 	enum ath11k_state state = READ_ONCE(ar->state);
 	bool back;
 
-	if (ab->is_reset ||
-	    (state != ATH11K_STATE_RESTARTING &&
-	     state != ATH11K_STATE_RESTARTED)) {
+	if (state != ATH11K_STATE_RESTARTING &&
+	    state != ATH11K_STATE_RESTARTED) {
 		*down = ath11k_core_fw_down_count(ab);
 		return true;
 	}
@@ -6644,6 +6646,9 @@ static bool ath11k_mac_wait_fw_recovery(struct ath11k *ar, u32 *down)
 				ath11k_core_fw_recovered(ab, down, &back),
 				ATH11K_RECONFIGURE_TIMEOUT_HZ))
 		return false;
+
+	if (back)
+		ath11k_mac_wait_reconfigure(ab);
 
 	return back;
 }
@@ -6698,8 +6703,6 @@ static int ath11k_mac_op_start(struct ieee80211_hw *hw)
 		ar->state = ATH11K_STATE_RESTARTED;
 		spin_unlock_bh(&ar->data_lock);
 		restarting = true;
-
-		ath11k_mac_wait_reconfigure(ab);
 
 		/*
 		 * A crash after the wait that found the radio RESTARTING has
@@ -9409,6 +9412,7 @@ ath11k_mac_op_reconfig_complete(struct ieee80211_hw *hw,
 				enum ieee80211_reconfig_type reconfig_type)
 {
 	struct ath11k *ar = hw->priv;
+	struct ath11k_base *ab = ar->ab;
 	struct ath11k_vif *arvif;
 	bool recovered;
 
@@ -9430,6 +9434,18 @@ ath11k_mac_op_reconfig_complete(struct ieee80211_hw *hw,
 					ATH11K_STATE_RESTARTING;
 	spin_unlock_bh(&ar->data_lock);
 
+	/*
+	 * The firmware crashed again after the move to on above, so no restart
+	 * that supersedes this one was requested. The radio is on like one
+	 * running when the firmware crashed: its queues stay stopped until the
+	 * recovery of the crash restarts it.
+	 */
+	if (recovered && test_bit(ATH11K_FLAG_CRASH_FLUSH, &ab->dev_flags)) {
+		ath11k_err(ab, "firmware crashed while pdev %d was restarting\n",
+			   ar->pdev->pdev_id);
+		goto out;
+	}
+
 	if (recovered) {
 		ath11k_warn(ar->ab, "pdev %d successfully recovered\n",
 			    ar->pdev->pdev_id);
@@ -9448,6 +9464,7 @@ ath11k_mac_op_reconfig_complete(struct ieee80211_hw *hw,
 		}
 	}
 
+out:
 	mutex_unlock(&ar->conf_mutex);
 }
 
