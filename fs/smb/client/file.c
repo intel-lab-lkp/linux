@@ -2550,6 +2550,7 @@ cifs_push_posix_locks(struct cifsFileInfo *cfile)
 		lck->length = length;
 		lck->type = type;
 		lck->offset = flock->fl_start;
+		el = el->next;
 	}
 	spin_unlock(&flctx->flc_lock);
 
