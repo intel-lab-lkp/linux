@@ -344,6 +344,26 @@ static enum drm_gem_object_status ivpu_gem_status(struct drm_gem_object *obj)
 	return status;
 }
 
+static bool ivpu_gem_is_mmappable(struct drm_gem_object *obj)
+{
+	/*
+	 * Imported BOs are mapped through obj->dma_buf. Userptr BOs are imported
+	 * without one, so there is nothing to forward the mapping to.
+	 */
+	if (drm_gem_is_imported(obj))
+		return obj->dma_buf;
+
+	return true;
+}
+
+static int ivpu_gem_mmap(struct drm_gem_object *obj, struct vm_area_struct *vma)
+{
+	if (!ivpu_gem_is_mmappable(obj))
+		return -EINVAL;
+
+	return drm_gem_shmem_object_mmap(obj, vma);
+}
+
 static const struct drm_gem_object_funcs ivpu_gem_funcs = {
 	.free = ivpu_gem_bo_free,
 	.open = ivpu_gem_bo_open,
@@ -353,7 +373,7 @@ static const struct drm_gem_object_funcs ivpu_gem_funcs = {
 	.get_sg_table = drm_gem_shmem_object_get_sg_table,
 	.vmap = drm_gem_shmem_object_vmap,
 	.vunmap = drm_gem_shmem_object_vunmap,
-	.mmap = drm_gem_shmem_object_mmap,
+	.mmap = ivpu_gem_mmap,
 	.status = ivpu_gem_status,
 	.vm_ops = &drm_gem_shmem_vm_ops,
 };
@@ -500,7 +520,10 @@ int ivpu_bo_info_ioctl(struct drm_device *dev, void *data, struct drm_file *file
 
 	ivpu_bo_lock(bo);
 	args->flags = bo->flags;
-	args->mmap_offset = drm_vma_node_offset_addr(&obj->vma_node);
+	if (ivpu_gem_is_mmappable(obj))
+		args->mmap_offset = drm_vma_node_offset_addr(&obj->vma_node);
+	else
+		args->mmap_offset = 0;
 	args->vpu_addr = bo->vpu_addr;
 	args->size = obj->size;
 	ivpu_bo_unlock(bo);
