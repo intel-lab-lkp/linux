@@ -184,8 +184,10 @@ static int pwm_fan_power_off(struct pwm_fan_ctx *ctx, bool force_disable)
 				    state,
 				    &enable_regulator);
 
-	if (force_disable)
+	if (force_disable) {
 		state->enabled = false;
+		enable_regulator = false;
+	}
 	state->duty_cycle = 0;
 	ret = pwm_apply_might_sleep(ctx->pwm, state);
 	if (ret) {
