@@ -8,6 +8,17 @@ like to know when a security bug is found so that it can be fixed and
 disclosed as quickly as possible. If you are a maintainer and received
 a report, there is a section dedicated to you below.
 
+Key points (tl;dr)
+------------------
+* Always verify findings against Documentation/process/threat-model.rst
+* Always verify findings against mainline (i.e. Linus's tree on kernel.org)
+* Always include a patch (in git-am format) when sending LLM-assisted reports
+* Always send reports in plain text
+* Always CC maintainers
+* Never send exploit information to a public list
+* Never CC the security team when sending messages to a public list
+* Make sure to read the rest of this document
+
 What qualifies as a security bug
 --------------------------------
 
