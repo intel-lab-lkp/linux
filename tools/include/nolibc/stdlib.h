@@ -438,12 +438,26 @@ char *u64toa(uint64_t in)
 	return itoa_buffer;
 }
 
+static __inline__ bool __nolibc_strtox_mul_overflow(uintmax_t val, int base, uintmax_t *res)
+{
+/* Clang emits a __multi3() libcall for __builtin_mul_overflow() here. */
+#if defined(__sparc__) && defined(__arch64__) && defined(__clang__)
+	if ((val >> 32) * base >= 1ULL << 32)
+		return true;
+
+	*res = val * base;
+	return false;
+#else
+	return __builtin_mul_overflow(val, base, res);
+#endif
+}
+
 static __attribute__((unused))
 uintmax_t __strtox(const char *nptr, char **endptr, int base, intmax_t lower_limit, uintmax_t upper_limit)
 {
 	const char signed_ = lower_limit != 0;
 	unsigned char neg = 0, overflow = 0;
-	uintmax_t val = 0, limit, old_val;
+	uintmax_t val = 0, limit;
 	char c;
 
 	if (base < 0 || base > 36) {
@@ -493,12 +507,12 @@ uintmax_t __strtox(const char *nptr, char **endptr, int base, intmax_t lower_lim
 			goto out;
 
 		nptr++;
-		old_val = val;
-		val *= base;
-		val += c;
-
-		if (val > limit || val < old_val)
-			overflow = 1;
+		if (!overflow)
+			overflow = __nolibc_strtox_mul_overflow(val, base, &val);
+		if (!overflow)
+			overflow = __builtin_add_overflow(val, c, &val);
+		if (!overflow)
+			overflow = val > limit;
 	}
 
 out:
