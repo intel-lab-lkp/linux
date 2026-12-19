@@ -2695,19 +2695,27 @@ int ceph_fsync(struct file *file, loff_t start, loff_t end, int datasync)
 	struct ceph_inode_info *ci = ceph_inode(inode);
 	struct ceph_client *cl = ceph_inode_to_client(inode);
 	u64 flush_tid;
-	int ret, err;
+	int ret, err, wb_err;
 	int dirty;
 
 	doutc(cl, "%p %llx.%llx%s\n", inode, ceph_vinop(inode),
 	      datasync ? " datasync" : "");
 
-	ret = file_write_and_wait_range(file, start, end);
+	/*
+	 * A writeback error is consumed when it is returned: report it
+	 * over any other error, or a restart after a signal returns 0.
+	 */
+	wb_err = file_write_and_wait_range(file, start, end);
+	ret = wb_err;
 	if (datasync)
 		goto out;
 
-	ret = ceph_wait_on_async_create(inode);
-	if (ret)
+	err = ceph_wait_on_async_create(inode);
+	if (err) {
+		if (!ret)
+			ret = err;
 		goto out;
+	}
 
 	dirty = try_flush_caps(inode, &flush_tid);
 	doutc(cl, "dirty caps are %s\n", ceph_cap_string(dirty));
@@ -2724,11 +2732,11 @@ int ceph_fsync(struct file *file, loff_t start, loff_t end, int datasync)
 					caps_are_flushed(inode, flush_tid));
 	}
 
-	if (err < 0)
+	if (err < 0 && !ret)
 		ret = err;
 
 	err = file_check_and_advance_wb_err(file);
-	if (err < 0)
+	if (err < 0 && !wb_err)
 		ret = err;
 out:
 	doutc(cl, "%p %llx.%llx%s result=%d\n", inode, ceph_vinop(inode),
