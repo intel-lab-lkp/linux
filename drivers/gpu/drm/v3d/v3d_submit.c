@@ -1025,7 +1025,8 @@ v3d_get_extensions(struct drm_file *file_priv,
 
 		if (copy_from_user(&ext, user_ext, sizeof(ext))) {
 			drm_dbg(&v3d->drm, "Failed to copy submit extension\n");
-			return -EFAULT;
+			ret = -EFAULT;
+			goto fail;
 		}
 
 		switch (ext.id) {
@@ -1052,16 +1053,24 @@ v3d_get_extensions(struct drm_file *file_priv,
 			break;
 		default:
 			drm_dbg(&v3d->drm, "Unknown V3D extension ID: %d\n", ext.id);
-			return -EINVAL;
+			ret = -EINVAL;
+			goto fail;
 		}
 
 		if (ret)
-			return ret;
+			goto fail;
 
 		user_ext = u64_to_user_ptr(ext.next);
 	}
 
 	return 0;
+
+fail:
+	v3d_submit_put_post_deps(NULL, se);
+	se->out_syncs = NULL;
+	se->out_sync_count = 0;
+
+	return ret;
 }
 
 /**
