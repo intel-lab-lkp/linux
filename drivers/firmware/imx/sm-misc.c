@@ -34,10 +34,25 @@ static const char * const rst_imx94[] = {
 	"sm_err", "fusa_sreco", "pmic", "unused", "unused", "unused", "por",
 };
 
+struct rst_reason_map {
+	const char * const *names;
+	size_t count;
+};
+
+static const struct rst_reason_map rst_imx95_map = {
+	.names = rst_imx95,
+	.count = ARRAY_SIZE(rst_imx95),
+};
+
+static const struct rst_reason_map rst_imx94_map = {
+	.names = rst_imx94,
+	.count = ARRAY_SIZE(rst_imx94),
+};
+
 static const struct of_device_id allowlist[] = {
-	{ .compatible = "fsl,imx952", .data = rst_imx95 },
-	{ .compatible = "fsl,imx95", .data = rst_imx95 },
-	{ .compatible = "fsl,imx94", .data = rst_imx94 },
+	{ .compatible = "fsl,imx952", .data = &rst_imx95_map },
+	{ .compatible = "fsl,imx95", .data = &rst_imx95_map },
+	{ .compatible = "fsl,imx94", .data = &rst_imx94_map },
 	{ /* Sentinel */ }
 };
 
@@ -101,28 +116,38 @@ static void scmi_imx_misc_put(void *p)
 	debugfs_remove((struct dentry *)p);
 }
 
+static const char *rst_reason_name(const struct rst_reason_map *rst, u8 reason)
+{
+	if (reason >= rst->count)
+		return "unknown";
+
+	return rst->names[reason];
+}
+
 static int scmi_imx_misc_get_reason(struct scmi_device *sdev)
 {
 	struct scmi_imx_misc_reset_reason boot, shutdown;
-	const char **rst;
+	const struct rst_reason_map *rst;
 	bool system = true;
 	int ret;
 
 	if (!of_machine_device_match(allowlist))
 		return 0;
 
-	rst = (const char **)of_machine_get_match_data(allowlist);
+	rst = (const struct rst_reason_map *)of_machine_get_match_data(allowlist);
 
 	ret = imx_misc_ctrl_ops->misc_reset_reason(ph, system, &boot, &shutdown, NULL);
 	if (!ret) {
 		if (boot.valid)
 			dev_info(&sdev->dev, "%s Boot reason: %s, origin: %d, errid: %d\n",
-				 system ? "SYS" : "LM", rst[boot.reason],
+				 system ? "SYS" : "LM",
+				 rst_reason_name(rst, boot.reason),
 				 boot.orig_valid ? boot.origin : -1,
 				 boot.err_valid ? boot.errid : -1);
 		if (shutdown.valid)
 			dev_info(&sdev->dev, "%s shutdown reason: %s, origin: %d, errid: %d\n",
-				 system ? "SYS" : "LM", rst[shutdown.reason],
+				 system ? "SYS" : "LM",
+				 rst_reason_name(rst, shutdown.reason),
 				 shutdown.orig_valid ? shutdown.origin : -1,
 				 shutdown.err_valid ? shutdown.errid : -1);
 	} else {
@@ -134,12 +159,14 @@ static int scmi_imx_misc_get_reason(struct scmi_device *sdev)
 	if (!ret) {
 		if (boot.valid)
 			dev_info(&sdev->dev, "%s Boot reason: %s, origin: %d, errid: %d\n",
-				 system ? "SYS" : "LM", rst[boot.reason],
+				 system ? "SYS" : "LM",
+				 rst_reason_name(rst, boot.reason),
 				 boot.orig_valid ? boot.origin : -1,
 				 boot.err_valid ? boot.errid : -1);
 		if (shutdown.valid)
 			dev_info(&sdev->dev, "%s shutdown reason: %s, origin: %d, errid: %d\n",
-				 system ? "SYS" : "LM", rst[shutdown.reason],
+				 system ? "SYS" : "LM",
+				 rst_reason_name(rst, shutdown.reason),
 				 shutdown.orig_valid ? shutdown.origin : -1,
 				 shutdown.err_valid ? shutdown.errid : -1);
 	} else {
