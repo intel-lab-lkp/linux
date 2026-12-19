@@ -263,11 +263,14 @@ static int erdma_probe_dev(struct pci_dev *pdev)
 	dev->pdev = pdev;
 
 	bars = pci_select_bars(pdev, IORESOURCE_MEM);
-	err = pci_request_selected_regions(pdev, bars, DRV_MODULE_NAME);
-	if (bars != ERDMA_BAR_MASK || err) {
-		err = err ? err : -EINVAL;
+	if (bars != ERDMA_BAR_MASK) {
+		err = -EINVAL;
 		goto err_ib_device_release;
 	}
+
+	err = pci_request_selected_regions(pdev, bars, DRV_MODULE_NAME);
+	if (err)
+		goto err_ib_device_release;
 
 	dev->func_bar_addr = pci_resource_start(pdev, ERDMA_FUNC_BAR);
 	dev->func_bar_len = pci_resource_len(pdev, ERDMA_FUNC_BAR);
