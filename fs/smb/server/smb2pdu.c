@@ -1010,6 +1010,14 @@ static size_t smb2_ioctl_rsp_bound(const struct smb_version_values *vals,
 	size_t hdr_len = offsetof(struct smb2_ioctl_rsp, Buffer);
 
 	switch (le32_to_cpu(req->CtlCode)) {
+	case FSCTL_DFS_GET_REFERRALS:
+	case FSCTL_DFS_GET_REFERRALS_EX:
+	case FSCTL_PIPE_WAIT:
+	case FSCTL_LMR_REQUEST_RESILIENCY:
+	case FSCTL_SET_INTEGRITY_INFORMATION:
+	case FSCTL_SET_REPARSE_POINT:
+		/* These requests currently return only an SMB2 error. */
+		return hdr_len;
 	case FSCTL_GET_COMPRESSION:
 	case FSCTL_SET_COMPRESSION:
 	case FSCTL_CREATE_OR_GET_OBJECT_ID:
