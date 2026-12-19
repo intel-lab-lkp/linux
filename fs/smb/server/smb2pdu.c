@@ -1126,8 +1126,30 @@ static size_t smb2_rsp_bound(const struct smb_version_values *vals,
 	size_t bound;
 
 	switch (hdr->Command) {
+	case SMB2_LOGOFF:
+		*req_size = sizeof(struct smb2_logoff_req);
+		break;
+	case SMB2_TREE_CONNECT:
+		*req_size = sizeof(struct smb2_tree_connect_req);
+		break;
+	case SMB2_TREE_DISCONNECT:
+		*req_size = sizeof(struct smb2_tree_disconnect_req);
+		break;
 	case SMB2_CREATE:
 		*req_size = sizeof(struct smb2_create_req);
+		break;
+	case SMB2_FLUSH:
+		*req_size = sizeof(struct smb2_flush_req);
+		break;
+	case SMB2_LOCK:
+		*req_size = sizeof(struct smb2_lock_req);
+		break;
+	case SMB2_ECHO:
+		*req_size = sizeof(struct smb2_echo_req);
+		break;
+	case SMB2_OPLOCK_BREAK:
+		/* Both oplock and lease acknowledgements fit a small reply. */
+		*req_size = sizeof(struct smb2_oplock_break);
 		break;
 	case SMB2_SET_INFO:
 		*req_size = sizeof(struct smb2_set_info_req);
