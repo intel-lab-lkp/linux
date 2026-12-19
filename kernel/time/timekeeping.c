@@ -1775,21 +1775,15 @@ static int __timekeeping_inject_offset(struct tk_data *tkd, const struct timespe
 		tk_xtime_add(tks, ts);
 		tk_set_wall_to_mono(tks, timespec64_sub(tks->wall_to_monotonic, *ts));
 	} else {
-		struct tk_read_base *tkr_mono = &tks->tkr_mono;
-		ktime_t now, offs;
-
-		tk_update_ktime_data(tks);
-		/* Get the current time */
-		now = ktime_add_ns(tkr_mono->base, timekeeping_get_ns(tkr_mono));
-		/* Add the relative offset change */
-		offs = ktime_add(tks->offs_aux, timespec64_to_ktime(*ts));
-
-		/* Prevent that the resulting time becomes negative */
-		if (ktime_add(now, offs) < 0) {
+		/* Make sure the proposed value is valid */
+		tmp = timespec64_add(tk_xtime(tks), tks->monotonic_to_aux);
+		tmp = timespec64_add(tmp, *ts);
+		if (!timespec64_valid_settod(&tmp)) {
 			timekeeping_restore_shadow(tkd);
 			return -EINVAL;
 		}
-		tk_update_aux_offs(tks, offs);
+
+		tk_update_aux_offs(tks, ktime_add(tks->offs_aux, timespec64_to_ktime(*ts)));
 	}
 
 	timekeeping_update_from_shadow(tkd, TK_UPDATE_ALL);
