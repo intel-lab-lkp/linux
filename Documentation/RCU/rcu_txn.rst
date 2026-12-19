@@ -316,6 +316,19 @@ of the ``_rcu`` operation.
 	bug of the caller leaves it without a descriptor.  It then reports
 	through ``CHECK_DATA_CORRUPTION()`` and leaves the list unchanged.
 
+Samples
+=======
+
+``samples/rcu_txn/`` holds a cache.  A hash table of ``rcu_txn_hlist``
+buckets finds its entries by key.  An ``rcu_txn_list`` keeps the same
+entries, newest first.  Lookups run under RCU alone, and mark the entries
+they find.  Before an eviction, the marked entries at the tail get a second
+chance: they move to the front.
+
+Each change is one transaction over both structures.  ``rcu_txn_cache_mutex``
+excludes its writers with a single mutex.  ``CONFIG_SAMPLE_RCU_TXN`` builds
+it.
+
 Debugging
 =========
 
