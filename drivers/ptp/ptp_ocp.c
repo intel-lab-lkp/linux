@@ -332,6 +332,8 @@ struct ocp_sma_op {
 	u32 (*get)(struct ptp_ocp *bp, int sma_nr);
 	int (*set_inputs)(struct ptp_ocp *bp, int sma_nr, u32 val);
 	int (*set_output)(struct ptp_ocp *bp, int sma_nr, u32 val);
+	/* A single selector encodes both direction and route. */
+	int (*set_mux)(struct ptp_ocp *bp, int sma_nr, u32 val);
 };
 
 #define OCP_CAP_BASIC	BIT(0)
@@ -3236,8 +3238,7 @@ static const struct ocp_sma_op ocp_art_sma_op = {
 	.tbl		= { ptp_ocp_art_sma_in, ptp_ocp_art_sma_out },
 	.init		= ptp_ocp_art_sma_init,
 	.get		= ptp_ocp_art_sma_get,
-	.set_inputs	= ptp_ocp_art_sma_set,
-	.set_output	= ptp_ocp_art_sma_set,
+	.set_mux	= ptp_ocp_art_sma_set,
 };
 
 /* ART specific board initializers; last "resource" registered. */
@@ -3462,6 +3463,7 @@ static int
 ptp_ocp_sma_store_val(struct ptp_ocp *bp, int val, enum ptp_ocp_sma_mode mode, int sma_nr)
 {
 	struct ptp_ocp_sma_connector *sma = &bp->sma[sma_nr - 1];
+	int err;
 
 	lockdep_assert_held(&bp->sma_lock);
 	if (sma->fixed_dir && (mode != sma->mode || val & SMA_DISABLE))
@@ -3470,6 +3472,17 @@ ptp_ocp_sma_store_val(struct ptp_ocp *bp, int val, enum ptp_ocp_sma_mode mode, i
 	if (sma->fixed_fcn) {
 		if (val != sma->default_fcn)
 			return -EOPNOTSUPP;
+		return 0;
+	}
+
+	if (bp->sma_op->set_mux) {
+		if (val & SMA_DISABLE)
+			return -EOPNOTSUPP;
+		err = bp->sma_op->set_mux(bp, sma_nr, val);
+		if (err)
+			return err;
+		sma->mode = mode;
+		sma->disabled = false;
 		return 0;
 	}
 
@@ -5882,6 +5895,37 @@ static int ptp_ocp_dpll_direction_get(const struct dpll_pin *pin,
 	return 0;
 }
 
+static int
+ptp_ocp_sma_set_mux_direction(struct ptp_ocp *bp, int sma_nr,
+			      enum ptp_ocp_sma_mode mode)
+{
+	struct ptp_ocp_sma_connector *sma = &bp->sma[sma_nr - 1];
+	const struct ocp_selector *tbl;
+	u64 frequency;
+	int val;
+	int err;
+
+	lockdep_assert_held(&bp->sma_lock);
+	val = bp->sma_op->get(bp, sma_nr);
+	for (tbl = bp->sma_op->tbl[sma->mode]; tbl->name; tbl++)
+		if (val == tbl->value)
+			break;
+	if (!tbl->name || !tbl->frequency)
+		return -EOPNOTSUPP;
+	frequency = tbl->frequency;
+
+	/* Keep the nominal frequency when choosing the new route. */
+	for (tbl = bp->sma_op->tbl[mode]; tbl->name; tbl++) {
+		if (tbl->frequency != frequency)
+			continue;
+		err = ptp_ocp_sma_store_val(bp, tbl->value, mode, sma_nr);
+		if (err != -EOPNOTSUPP)
+			return err;
+	}
+
+	return -EOPNOTSUPP;
+}
+
 static int ptp_ocp_dpll_direction_set(const struct dpll_pin *pin,
 				      void *pin_priv,
 				      const struct dpll_device *dpll,
@@ -5902,6 +5946,8 @@ static int ptp_ocp_dpll_direction_set(const struct dpll_pin *pin,
 		err = -EOPNOTSUPP;
 	else if (mode == sma->mode)
 		err = 0;
+	else if (bp->sma_op->set_mux)
+		err = ptp_ocp_sma_set_mux_direction(bp, sma_nr + 1, mode);
 	else
 		err = ptp_ocp_sma_store_val(bp, 0, mode, sma_nr + 1);
 	mutex_unlock(&bp->sma_lock);
