@@ -32,17 +32,22 @@ static int panfrost_devfreq_target(struct device *dev, unsigned long *freq,
 				   u32 flags)
 {
 	struct panfrost_device *pfdev = dev_get_drvdata(dev);
+	struct panfrost_devfreq *pfdevfreq = &pfdev->pfdevfreq;
 	struct dev_pm_opp *opp;
-	int err;
+	int err = 0;
 
 	opp = devfreq_recommended_opp(dev, freq, flags);
 	if (IS_ERR(opp))
 		return PTR_ERR(opp);
 	dev_pm_opp_put(opp);
 
-	err = dev_pm_opp_set_rate(dev, *freq);
+	mutex_lock(&pfdevfreq->rt_lock);
+	/* At the lowest OPP while runtime suspended: set at runtime resume */
+	if (!pfdevfreq->rt_low_opp)
+		err = dev_pm_opp_set_rate(dev, *freq);
 	if (!err)
-		pfdev->pfdevfreq.current_frequency = *freq;
+		pfdevfreq->current_frequency = *freq;
+	mutex_unlock(&pfdevfreq->rt_lock);
 
 	return err;
 }
@@ -126,6 +131,10 @@ int panfrost_devfreq_init(struct panfrost_device *pfdev)
 	struct thermal_cooling_device *cooling;
 	struct panfrost_devfreq *pfdevfreq = &pfdev->pfdevfreq;
 	unsigned long freq = ULONG_MAX;
+
+	ret = devm_mutex_init(dev, &pfdevfreq->rt_lock);
+	if (ret)
+		return ret;
 
 	if (pfdev->comp->num_supplies > 1) {
 		/*
@@ -226,11 +235,23 @@ int panfrost_devfreq_init(struct panfrost_device *pfdev)
 void panfrost_devfreq_fini(struct panfrost_device *pfdev)
 {
 	struct panfrost_devfreq *pfdevfreq = &pfdev->pfdevfreq;
+	int ret;
 
 	if (pfdevfreq->cooling) {
 		devfreq_cooling_unregister(pfdevfreq->cooling);
 		pfdevfreq->cooling = NULL;
 	}
+
+	/*
+	 * The power domain is switched off after the driver is unbound or
+	 * fails to probe, and switched on again at the next bind: leave the
+	 * GPU at its lowest operating point for that too, devfreq only
+	 * records the rate it asks for from now on.
+	 */
+	ret = panfrost_devfreq_runtime_suspend(pfdev);
+	if (ret)
+		DRM_DEV_ERROR(pfdev->base.dev,
+			      "Couldn't set the lowest OPP: %d\n", ret);
 }
 
 void panfrost_devfreq_resume(struct panfrost_device *pfdev)
@@ -253,6 +274,58 @@ void panfrost_devfreq_suspend(struct panfrost_device *pfdev)
 		return;
 
 	devfreq_suspend_device(pfdevfreq->devfreq);
+}
+
+/*
+ * The power domain of the GPU is switched off and on around the runtime PM
+ * callbacks, with the GPU clock at its current rate, and some SoCs fail to
+ * power the domain up when that rate is high: the Rockchip PX30 reports
+ * "failed to get ack on domain 'gpu'" and the next GPU register access ends
+ * with an SError. On them, put the GPU at its lowest operating point while it
+ * is runtime suspended.
+ */
+int panfrost_devfreq_runtime_suspend(struct panfrost_device *pfdev)
+{
+	struct panfrost_devfreq *pfdevfreq = &pfdev->pfdevfreq;
+	struct device *dev = pfdev->base.dev;
+	unsigned long freq = 0;
+	struct dev_pm_opp *opp;
+	int ret;
+
+	if (!pfdevfreq->devfreq ||
+	    !(pfdev->comp->pm_features & BIT(GPU_PM_RT_LOW_OPP)))
+		return 0;
+
+	opp = dev_pm_opp_find_freq_ceil(dev, &freq);
+	if (IS_ERR(opp))
+		return PTR_ERR(opp);
+
+	mutex_lock(&pfdevfreq->rt_lock);
+	ret = dev_pm_opp_set_opp(dev, opp);
+	if (!ret)
+		pfdevfreq->rt_low_opp = true;
+	mutex_unlock(&pfdevfreq->rt_lock);
+
+	dev_pm_opp_put(opp);
+
+	return ret;
+}
+
+int panfrost_devfreq_runtime_resume(struct panfrost_device *pfdev)
+{
+	struct panfrost_devfreq *pfdevfreq = &pfdev->pfdevfreq;
+	int ret = 0;
+
+	mutex_lock(&pfdevfreq->rt_lock);
+	if (pfdevfreq->rt_low_opp) {
+		ret = dev_pm_opp_set_rate(pfdev->base.dev,
+					  pfdevfreq->current_frequency);
+		if (!ret)
+			pfdevfreq->rt_low_opp = false;
+	}
+	mutex_unlock(&pfdevfreq->rt_lock);
+
+	return ret;
 }
 
 void panfrost_devfreq_record_busy(struct panfrost_devfreq *pfdevfreq)
