@@ -292,11 +292,25 @@ static inline bool is_mirror_sptep(tdp_ptep_t sptep)
 	return is_mirror_sp(sptep_to_sp(rcu_dereference(sptep)));
 }
 
+/*
+ * Host MMIO mappings are tracked per root only for TDP MMU roots, whose page
+ * tables are never shared with other roots.  Shadow MMU page tables (legacy
+ * shadow paging, nested TDP) are looked up by gfn+role and linked into every
+ * root that walks to them, i.e. a root can reach a host MMIO SPTE that was
+ * created while a different root was active, and nothing propagates the
+ * per-root flag when an existing child is linked.  Track host MMIO VM-wide for
+ * shadow MMU roots (and for "special" roots, which have no kvm_mmu_page).
+ */
+static inline bool kvm_mmu_root_tracks_host_mmio(struct kvm_mmu_page *root)
+{
+	return root && root->tdp_mmu_page;
+}
+
 static inline bool kvm_vcpu_can_access_host_mmio(struct kvm_vcpu *vcpu)
 {
 	struct kvm_mmu_page *root = root_to_sp(vcpu->arch.mmu->root.hpa);
 
-	if (root)
+	if (kvm_mmu_root_tracks_host_mmio(root))
 		return READ_ONCE(root->has_mapped_host_mmio);
 
 	return READ_ONCE(vcpu->kvm->arch.has_mapped_host_mmio);

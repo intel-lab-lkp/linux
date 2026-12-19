@@ -144,7 +144,7 @@ static void kvm_track_host_mmio_mapping(struct kvm_vcpu *vcpu)
 {
 	struct kvm_mmu_page *root = root_to_sp(vcpu->arch.mmu->root.hpa);
 
-	if (root)
+	if (kvm_mmu_root_tracks_host_mmio(root))
 		WRITE_ONCE(root->has_mapped_host_mmio, true);
 	else
 		WRITE_ONCE(vcpu->kvm->arch.has_mapped_host_mmio, true);
