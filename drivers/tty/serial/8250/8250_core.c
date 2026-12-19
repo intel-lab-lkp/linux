@@ -349,6 +349,11 @@ struct uart_8250_port *serial8250_get_port(int line)
 static inline void serial8250_apply_quirks(struct uart_8250_port *up)
 {
 	up->port.quirks |= skip_txen_test ? UPQ_NO_TXEN_TEST : 0;
+	if (up->rs485_start_tx &&
+	    (up->port.rs485_term_gpio || up->port.rs485_rx_during_tx_gpio))
+		up->port.quirks |= UPQ_RS485_GPIO_AFTER_CONFIG;
+	else
+		up->port.quirks &= ~UPQ_RS485_GPIO_AFTER_CONFIG;
 }
 
 struct uart_8250_port *serial8250_setup_port(int index)
@@ -640,10 +645,13 @@ EXPORT_SYMBOL(serial8250_suspend_port);
  *	@up: serial port
  *
  *	Resume one serial port.
+ *
+ *	Return: 0 on success or a negative error from uart_resume_port().
  */
-void serial8250_resume_port(struct uart_8250_port *up)
+int serial8250_resume_port(struct uart_8250_port *up)
 {
 	struct uart_port *port = &up->port;
+	int ret;
 
 	up->canary = 0;
 
@@ -656,7 +664,7 @@ void serial8250_resume_port(struct uart_8250_port *up)
 		serial_port_out(port, UART_LCR, 0);
 		port->uartclk = 921600*16;
 	}
-	uart_resume_port(&serial8250_reg, port);
+	ret = uart_resume_port(&serial8250_reg, port);
 
 	if (uart_console(port)) {
 
@@ -669,6 +677,8 @@ void serial8250_resume_port(struct uart_8250_port *up)
 		if (up->msr_saved_flags)
 			serial8250_modem_status(up);
 	}
+
+	return ret;
 }
 EXPORT_SYMBOL(serial8250_resume_port);
 
@@ -781,6 +791,9 @@ static int __serial8250_register_8250_port(struct uart_8250_port *uart,
 	uart->port.rs485_config	= up->port.rs485_config;
 	uart->port.rs485_supported = up->port.rs485_supported;
 	uart->port.rs485	= up->port.rs485;
+	uart->port.rs485_configuring = false;
+	uart->port.rs485_gpio_failed = false;
+	uart->port.rs485_gpio_flags = 0;
 	uart->rs485_start_tx	= up->rs485_start_tx;
 	uart->rs485_stop_tx	= up->rs485_stop_tx;
 	uart->lsr_save_mask	= up->lsr_save_mask;

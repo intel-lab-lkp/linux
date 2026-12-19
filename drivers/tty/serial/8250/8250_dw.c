@@ -972,9 +972,7 @@ static int dw8250_resume(struct device *dev)
 {
 	struct dw8250_data *data = dev_get_drvdata(dev);
 
-	serial8250_resume_port(data->data.uport);
-
-	return 0;
+	return serial8250_resume_port(data->data.uport);
 }
 
 static int dw8250_runtime_suspend(struct device *dev)

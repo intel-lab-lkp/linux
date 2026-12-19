@@ -58,6 +58,7 @@ static void uart_change_pm(struct uart_state *state,
 			   enum uart_pm_state pm_state);
 
 static void uart_port_shutdown(struct tty_port *port);
+static int uart_rs485_config(struct uart_port *port);
 
 static int uart_dcd_enabled(struct uart_port *uport)
 {
@@ -319,6 +320,16 @@ static int uart_port_startup(struct tty_struct *tty, struct uart_state *state,
 	 * Make sure the device is in D0 state.
 	 */
 	uart_change_pm(state, UART_PM_STATE_ON);
+
+	/* Retry a failed initial pin setup before enabling the port. */
+	if (uport->rs485_gpio_failed) {
+		retval = uart_rs485_config(uport);
+		if (retval) {
+			if (!uart_console(uport))
+				uart_change_pm(state, UART_PM_STATE_OFF);
+			return retval;
+		}
+	}
 
 	retval = uart_alloc_xmit_buf(&state->port);
 	if (retval)
@@ -1445,40 +1456,56 @@ static void uart_sanitize_serial_rs485(struct uart_port *port, struct serial_rs4
 	memset(rs485->padding1, 0, sizeof(rs485->padding1));
 }
 
-static void uart_set_rs485_termination(struct uart_port *port,
-				       const struct serial_rs485 *rs485)
+static int uart_set_rs485_gpios(struct uart_port *port, u32 flags,
+				bool set_term, bool set_rx, bool sleep)
 {
-	if (!(rs485->flags & SER_RS485_ENABLED))
-		return;
+	int ret = 0, err = 0;
 
-	gpiod_set_value_cansleep(port->rs485_term_gpio,
-				 !!(rs485->flags & SER_RS485_TERMINATE_BUS));
-}
+	if (set_term && port->rs485_term_gpio) {
+		bool value = flags & SER_RS485_TERMINATE_BUS;
 
-static void uart_set_rs485_rx_during_tx(struct uart_port *port,
-					const struct serial_rs485 *rs485)
-{
-	if (!(rs485->flags & SER_RS485_ENABLED))
-		return;
+		ret = sleep ? gpiod_set_value_cansleep(port->rs485_term_gpio, value) :
+			      gpiod_set_value(port->rs485_term_gpio, value);
+	}
+	if (set_rx && port->rs485_rx_during_tx_gpio) {
+		bool value = flags & SER_RS485_RX_DURING_TX;
 
-	gpiod_set_value_cansleep(port->rs485_rx_during_tx_gpio,
-				 !!(rs485->flags & SER_RS485_RX_DURING_TX));
+		err = sleep ? gpiod_set_value_cansleep(port->rs485_rx_during_tx_gpio, value) :
+			      gpiod_set_value(port->rs485_rx_during_tx_gpio, value);
+	}
+	return ret ?: err;
 }
 
 static int uart_rs485_config(struct uart_port *port)
 {
 	struct serial_rs485 *rs485 = &port->rs485;
+	bool deferred = port->quirks & UPQ_RS485_GPIO_AFTER_CONFIG;
+	u32 flags;
 	int ret;
 
-	if (!(rs485->flags & SER_RS485_ENABLED))
+	if (!(rs485->flags & SER_RS485_ENABLED) && !port->rs485_gpio_failed)
 		return 0;
 
 	uart_sanitize_serial_rs485(port, rs485);
-	uart_set_rs485_termination(port, rs485);
-	uart_set_rs485_rx_during_tx(port, rs485);
-
-	scoped_guard(uart_port_lock_irqsave, port)
+	flags = (rs485->flags & SER_RS485_ENABLED) ? rs485->flags : 0;
+	if (deferred) {
+		guard(uart_port_lock_irqsave)(port);
+		port->rs485_configuring = true;
+	}
+	ret = uart_set_rs485_gpios(port, flags, true, true, true);
+	scoped_guard(uart_port_lock_irqsave, port) {
+		if (deferred) {
+			if (!ret)
+				ret = port->rs485_config(port, NULL, rs485);
+			/* Keep the requested mode for retry, not a partial rollback. */
+			if (!ret)
+				port->rs485_gpio_flags = flags;
+			port->rs485_gpio_failed = ret;
+			port->rs485_configuring = ret;
+			return ret;
+		}
 		ret = port->rs485_config(port, NULL, rs485);
+	}
 	if (ret) {
 		memset(rs485, 0, sizeof(*rs485));
 		/* unset GPIOs */
@@ -1503,10 +1530,27 @@ static int uart_get_rs485_config(struct uart_port *port,
 	return 0;
 }
 
+static void uart_finish_rs485_config(struct uart_port *port)
+{
+	guard(uart_port_lock_irqsave)(port);
+
+	/* CTS and runtime PM can request TX while the pins are being updated. */
+	port->rs485_configuring = false;
+
+	if (port->flags & UPF_DEAD)
+		return;
+	if (port->x_char || (!uart_tx_stopped(port) &&
+			     !kfifo_is_empty(&port->state->port.xmit_fifo)))
+		uart_port_start_tx(port);
+}
+
 static int uart_set_rs485_config(struct tty_struct *tty, struct uart_port *port,
 			 struct serial_rs485 __user *rs485_user)
 {
 	struct serial_rs485 rs485;
+	bool defer_gpios, gpio_sleep = false, set_gpios, finish_gpios = false;
+	bool set_term = false, set_rx = false;
+	u32 gpio_flags;
 	int ret;
 
 	if (!(port->rs485_supported.flags & SER_RS485_ENABLED))
@@ -1519,10 +1563,34 @@ static int uart_set_rs485_config(struct tty_struct *tty, struct uart_port *port,
 	if (ret)
 		return ret;
 	uart_sanitize_serial_rs485(port, &rs485);
-	uart_set_rs485_termination(port, &rs485);
-	uart_set_rs485_rx_during_tx(port, &rs485);
+	gpio_flags = (rs485.flags & SER_RS485_ENABLED) ? rs485.flags : 0;
+
+	/* A busy rejection cannot undo a GPIO transition during TX. */
+	defer_gpios = port->quirks & UPQ_RS485_GPIO_AFTER_CONFIG;
+	set_gpios = !defer_gpios && (rs485.flags & SER_RS485_ENABLED);
+	if (set_gpios)
+		uart_set_rs485_gpios(port, rs485.flags, true, true, true);
 
 	scoped_guard(uart_port_lock_irqsave, port) {
+		if (defer_gpios &&
+		    ((rs485.flags & SER_RS485_ENABLED) || port->rs485_gpio_failed)) {
+			u32 changed = port->rs485_gpio_flags ^ gpio_flags;
+
+			/* A failed update must reconcile both pins before TX resumes. */
+			if (port->rs485_gpio_failed)
+				changed = SER_RS485_TERMINATE_BUS | SER_RS485_RX_DURING_TX;
+
+			set_term = port->rs485_term_gpio && (changed & SER_RS485_TERMINATE_BUS);
+			set_rx = port->rs485_rx_during_tx_gpio &&
+				 (changed & SER_RS485_RX_DURING_TX);
+			gpio_sleep = (set_term && gpiod_cansleep(port->rs485_term_gpio)) ||
+				     (set_rx && gpiod_cansleep(port->rs485_rx_during_tx_gpio));
+
+			/* Console output bypasses the start_tx() fence. */
+			if (gpio_sleep && uart_console(port))
+				return -EOPNOTSUPP;
+		}
+
 		ret = port->rs485_config(port, &tty->termios, &rs485);
 		if (!ret) {
 			port->rs485 = rs485;
@@ -1530,16 +1598,38 @@ static int uart_set_rs485_config(struct tty_struct *tty, struct uart_port *port,
 			/* Reset RTS and other mctrl lines when disabling RS485 */
 			if (!(rs485.flags & SER_RS485_ENABLED))
 				port->ops->set_mctrl(port, port->mctrl);
+
+			if (defer_gpios &&
+			    ((rs485.flags & SER_RS485_ENABLED) || port->rs485_gpio_failed)) {
+				/* A failed pin write leaves the new mode fenced from TX. */
+				port->rs485_configuring = true;
+				if (!gpio_sleep) {
+					ret = uart_set_rs485_gpios(port, gpio_flags, set_term,
+								   set_rx, false);
+					port->rs485_gpio_failed = ret;
+					finish_gpios = !ret;
+				}
+			}
 		}
 	}
-	if (ret) {
+	if (ret && set_gpios) {
 		/* restore old GPIO settings */
 		gpiod_set_value_cansleep(port->rs485_term_gpio,
 			!!(port->rs485.flags & SER_RS485_TERMINATE_BUS));
 		gpiod_set_value_cansleep(port->rs485_rx_during_tx_gpio,
 			!!(port->rs485.flags & SER_RS485_RX_DURING_TX));
-		return ret;
 	}
+	if (!ret && gpio_sleep) {
+		ret = uart_set_rs485_gpios(port, gpio_flags, set_term, set_rx, true);
+		port->rs485_gpio_failed = ret;
+		finish_gpios = !ret;
+	}
+	if (finish_gpios) {
+		port->rs485_gpio_flags = gpio_flags;
+		uart_finish_rs485_config(port);
+	}
+	if (ret)
+		return ret;
 
 	if (copy_to_user(rs485_user, &port->rs485, sizeof(port->rs485)))
 		return -EFAULT;
@@ -2416,7 +2506,7 @@ int uart_suspend_port(struct uart_driver *drv, struct uart_port *uport)
 		return 0;
 	}
 
-	uport->suspended = 1;
+	WRITE_ONCE(uport->suspended, 1);
 
 	if (tty_port_initialized(port)) {
 		const struct uart_ops *ops = uport->ops;
@@ -2479,7 +2569,7 @@ int uart_resume_port(struct uart_driver *drv, struct uart_port *uport)
 		return 0;
 	}
 	put_device(tty_dev);
-	uport->suspended = 0;
+	WRITE_ONCE(uport->suspended, 0);
 
 	/*
 	 * Re-enable the console device after suspending.
@@ -2526,7 +2616,16 @@ int uart_resume_port(struct uart_driver *drv, struct uart_port *uport)
 			if (ret == 0) {
 				if (tty)
 					uart_change_line_settings(tty, state, NULL);
-				uart_rs485_config(uport);
+				ret = uart_rs485_config(uport);
+				if (ret && (uport->quirks & UPQ_RS485_GPIO_AFTER_CONFIG)) {
+					/* Pair the successful startup with a shutdown. */
+					tty_port_set_initialized(port, true);
+					uart_shutdown(tty, state);
+					/* The console has already resumed independently. */
+					if (!uart_console(uport))
+						uart_change_pm(state, UART_PM_STATE_OFF);
+					return ret;
+				}
 				scoped_guard(uart_port_lock_irq, uport) {
 					if (!(uport->rs485.flags & SER_RS485_ENABLED))
 						ops->set_mctrl(uport, uport->mctrl);
@@ -2656,7 +2755,8 @@ uart_configure_port(struct uart_driver *drv, struct uart_state *state,
 				port->ops->set_mctrl(port, port->mctrl);
 		}
 
-		uart_rs485_config(port);
+		if (uart_rs485_config(port))
+			dev_err(port->dev, "failed to configure RS-485\n");
 
 		if (uart_console(port))
 			console_unlock();
@@ -3753,6 +3853,7 @@ int uart_get_rs485_mode(struct uart_port *port)
 	if (IS_ERR(desc))
 		return dev_err_probe(dev, PTR_ERR(desc), "Cannot get rs485-rx-during-tx-gpios\n");
 	port->rs485_rx_during_tx_gpio = desc;
+	port->rs485_gpio_flags = rs485conf->flags & SER_RS485_RX_DURING_TX;
 	if (port->rs485_rx_during_tx_gpio)
 		port->rs485_supported.flags |= SER_RS485_RX_DURING_TX;
 
