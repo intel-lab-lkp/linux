@@ -187,7 +187,7 @@ static void mtk8250_dma_rx_complete(void *param)
 		mtk8250_rx_status(up);
 	mtk8250_rx_drain(up);
 	dma->rx_cookie = 0;
-	if (data->rx_status == DMA_RX_RUNNING)
+	if (data->rx_status == DMA_RX_RUNNING && !dma->shutting_down)
 		mtk8250_rx_dma(up);
 }
 
