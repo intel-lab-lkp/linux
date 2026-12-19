@@ -905,9 +905,11 @@ static int btrfs_dev_replace_finishing(struct btrfs_fs_info *fs_info,
 	 */
 	ret = btrfs_start_delalloc_roots(fs_info, LONG_MAX, false);
 	if (ret) {
-		/* Stays started/resumable; keep both denied. */
-		mutex_unlock(&dev_replace->lock_finishing_cancel_unmount);
-		return ret;
+		if (!scrub_ret)
+			scrub_ret = ret;
+		mutex_lock(&fs_devices->device_list_mutex);
+		mutex_lock(&fs_info->chunk_mutex);
+		goto update_state;
 	}
 	btrfs_wait_ordered_roots(fs_info, U64_MAX, NULL);
 
@@ -919,9 +921,11 @@ static int btrfs_dev_replace_finishing(struct btrfs_fs_info *fs_info,
 	while (1) {
 		trans = btrfs_start_transaction(root, 0);
 		if (IS_ERR(trans)) {
-			/* Stays started/resumable; keep both denied. */
-			mutex_unlock(&dev_replace->lock_finishing_cancel_unmount);
-			return PTR_ERR(trans);
+			if (!scrub_ret)
+				scrub_ret = PTR_ERR(trans);
+			mutex_lock(&fs_devices->device_list_mutex);
+			mutex_lock(&fs_info->chunk_mutex);
+			goto update_state;
 		}
 		ret = btrfs_commit_transaction(trans);
 		WARN_ON(ret);
@@ -939,6 +943,7 @@ static int btrfs_dev_replace_finishing(struct btrfs_fs_info *fs_info,
 		}
 	}
 
+update_state:
 	down_write(&dev_replace->rwsem);
 	dev_replace->replace_state =
 		scrub_ret ? BTRFS_IOCTL_DEV_REPLACE_STATE_CANCELED
@@ -970,6 +975,16 @@ error:
 		up_write(&dev_replace->rwsem);
 		mutex_unlock(&fs_info->chunk_mutex);
 		mutex_unlock(&fs_devices->device_list_mutex);
+
+		/*
+		 * We're going to wipe the target device. So commit the canceled
+		 * state first, or the next mount will still try to find the
+		 * target device and fail.
+		 */
+		trans = btrfs_start_transaction(root, 0);
+		if (!IS_ERR(trans))
+			btrfs_commit_transaction(trans);
+
 		btrfs_rm_dev_replace_blocked(fs_info);
 		if (tgt_device)
 			btrfs_destroy_dev_replace_tgtdev(tgt_device, true);
