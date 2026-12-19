@@ -1990,9 +1990,12 @@ int test_malloc(void)
 	free(array2);
 
 	/* The contents must be contiguous now. */
-	for (idx = 0; idx < sz_array3; idx++)
-		if (array3[idx] != (int)idx)
+	for (idx = 0; idx < sz_array3; idx++) {
+		if (array3[idx] != (int)idx) {
+			free(array3);
 			return 6;
+		}
+	}
 
 	free(array3);
 	return 0;
