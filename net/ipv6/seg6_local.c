@@ -262,8 +262,14 @@ static bool decap_and_validate(struct sk_buff *skb, int proto)
 		return false;
 
 #ifdef CONFIG_IPV6_SEG6_HMAC
-	if (srh && !seg6_hmac_validate_skb(skb, srh))
+	if (!srh) {
+		struct inet6_dev *idev = __in6_dev_get(skb->dev);
+
+		if (!idev || READ_ONCE(idev->cnf.seg6_require_hmac) > 0)
+			return false;
+	} else if (!seg6_hmac_validate_skb(skb, srh)) {
 		return false;
+	}
 #endif
 
 	if (ipv6_find_hdr(skb, &off, proto, NULL, NULL) < 0)
@@ -868,8 +874,14 @@ static int end_flv8986_core(struct sk_buff *skb, struct seg6_local_lwt *slwt)
 	srhoff = srh ? ((unsigned char *)srh - skb->data) : 0;
 	pinfo = seg6_get_srh_pktinfo(srh);
 #ifdef CONFIG_IPV6_SEG6_HMAC
-	if (srh && !seg6_hmac_validate_skb(skb, srh))
+	if (!srh) {
+		struct inet6_dev *idev = __in6_dev_get(skb->dev);
+
+		if (!idev || READ_ONCE(idev->cnf.seg6_require_hmac) > 0)
+			goto drop;
+	} else if (!seg6_hmac_validate_skb(skb, srh)) {
 		goto drop;
+	}
 #endif
 	flvmask = finfo->flv_ops;
 	if (unlikely(flvmask & ~SEG6_LOCAL_FLV8986_SUPP_OPS)) {
