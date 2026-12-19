@@ -1544,7 +1544,7 @@ static int
 vpfe_get_subdev_input_index(struct vpfe_device *vpfe,
 			    int *subdev_index,
 			    int *subdev_input_index,
-			    int app_input_index)
+			    unsigned int app_input_index)
 {
 	int i, j = 0;
 
