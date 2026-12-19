@@ -571,16 +571,13 @@ static inline void cls_parse_isr(struct jsm_board *brd, uint port)
 			spin_lock_irqsave(&ch->ch_lock, flags);
 			ch->ch_flags |= (CH_TX_FIFO_EMPTY | CH_TX_FIFO_LWM);
 			spin_unlock_irqrestore(&ch->ch_lock, flags);
-			cls_copy_data_from_queue_to_uart(ch);
 		}
 
-		/*
-		 * CTS/RTS change of state:
-		 * Don't need to do anything, the cls_parse_modem
-		 * below will grab the updated modem signals.
-		 */
+		guard(uart_port_lock)(&ch->uart_port);
+		if (isr & UART_IIR_THRI)
+			cls_copy_data_from_queue_to_uart(ch);
 
-		/* Parse any modem signal changes */
+		/* Serialize the MSR read and cached levels with cls_param(). */
 		cls_parse_modem(ch, readb(&ch->ch_cls_uart->msr));
 	}
 }

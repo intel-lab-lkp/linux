@@ -361,6 +361,7 @@ config SERIAL_DZ_CONSOLE
 config SERIAL_ZS
 	tristate "DECstation Z85C30 serial support"
 	depends on MACH_DECSTATION
+	select IRQ_WORK
 	select SERIAL_CORE
 	default y
 	help

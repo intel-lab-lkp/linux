@@ -61,6 +61,7 @@
 
 #define ASCOPT_CSIZE		0x3
 #define TXFIFO_FL		1
+#define TXFIFO_SIZE		16
 #define RXFIFO_FL		1
 #define ASCCLC_DISS		0x2
 #define ASCCLC_RMCMASK		0x0000FF00
@@ -152,11 +153,12 @@ lqasc_start_tx(struct uart_port *port)
 	struct ltq_uart_port *ltq_port = to_ltq_uart_port(port);
 	u8 ch;
 
-	guard(spinlock_irqsave)(&ltq_port->lock);
-
-	uart_port_tx(port, ch,
-		lqasc_tx_ready(port),
-		writeb(ch, port->membase + LTQ_ASC_TBUF));
+	/* Drop the hardware lock before the helper notifies the line discipline. */
+	spin_lock(&ltq_port->lock);
+	uart_port_tx_limited(port, ch, TXFIFO_SIZE,
+			     lqasc_tx_ready(port),
+			     writeb(ch, port->membase + LTQ_ASC_TBUF),
+			     spin_unlock(&ltq_port->lock));
 }
 
 static void
@@ -236,7 +238,8 @@ lqasc_tx_int(int irq, void *_port)
 	scoped_guard(spinlock_irqsave, &ltq_port->lock)
 		__raw_writel(ASC_IRNCR_TIR, port->membase + LTQ_ASC_IRNCR);
 
-	lqasc_start_tx(port);
+	scoped_guard(uart_port_lock, port)
+		lqasc_start_tx(port);
 
 	return IRQ_HANDLED;
 }
@@ -837,7 +840,7 @@ static int lqasc_probe(struct platform_device *pdev)
 	port->iotype	= SERIAL_IO_MEM;
 	port->flags	= UPF_BOOT_AUTOCONF | UPF_IOREMAP;
 	port->ops	= &lqasc_pops;
-	port->fifosize	= 16;
+	port->fifosize	= TXFIFO_SIZE;
 	port->type	= PORT_LTQ_ASC;
 	port->line	= line;
 	port->dev	= &pdev->dev;

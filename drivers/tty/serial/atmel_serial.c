@@ -37,6 +37,8 @@
 #include <asm/ioctls.h>
 
 #define PDC_BUFFER_SIZE		512
+/* Maximum number of PIO RX characters processed with interrupts off. */
+#define ATMEL_PIO_RX_BATCH	32
 /* Revisit: We should calculate this based on the actual port settings */
 #define PDC_RX_TIMEOUT		(3 * 10)		/* 3 bytes */
 
@@ -624,10 +626,10 @@ static void atmel_start_rx(struct uart_port *port)
 
 	if (atmel_use_pdc_rx(port)) {
 		/* enable PDC controller */
+		atmel_uart_writel(port, ATMEL_PDC_PTCR, ATMEL_PDC_RXTEN);
 		atmel_uart_writel(port, ATMEL_US_IER,
 				  ATMEL_US_ENDRX | ATMEL_US_TIMEOUT |
 				  port->read_status_mask);
-		atmel_uart_writel(port, ATMEL_PDC_PTCR, ATMEL_PDC_RXTEN);
 	} else {
 		atmel_uart_writel(port, ATMEL_US_IER, ATMEL_US_RXRDY);
 	}
@@ -836,9 +838,10 @@ static void atmel_tx_chars(struct uart_port *port)
 	bool pending;
 	u8 ch;
 
-	pending = uart_port_tx(port, ch,
-		atmel_uart_readl(port, ATMEL_US_CSR) & ATMEL_US_TXRDY,
-		atmel_uart_write_char(port, ch));
+	/* A non-FIFO UART can fill both its idle shifter and holding register. */
+	pending = uart_port_tx_limited(port, ch, max(atmel_port->fifo_size, 2U),
+				       atmel_uart_readl(port, ATMEL_US_CSR) & ATMEL_US_TXRDY,
+				       atmel_uart_write_char(port, ch), ({}));
 	if (pending) {
 		/* we still have characters to transmit, so we should continue
 		 * transmitting them when TX is ready, regardless of
@@ -939,11 +942,8 @@ static void atmel_tx_dma(struct uart_port *port)
 		 * and it is one page... Just adjust
 		 * offsets and lengths. Since it is a circular buffer,
 		 * we have to transmit till the end, and then the rest.
-		 * Take the port lock to get a
-		 * consistent xmit buffer state.
 		 */
-		tx_len = kfifo_out_linear(&tport->xmit_fifo, &tail,
-				UART_XMIT_SIZE);
+		tx_len = kfifo_out_linear(&tport->xmit_fifo, &tail, UART_XMIT_SIZE);
 
 		if (atmel_port->fifo_size) {
 			/* multi data mode */
@@ -989,8 +989,8 @@ static void atmel_tx_dma(struct uart_port *port)
 			return;
 		}
 
-		dma_sync_single_for_device(port->dev, atmel_port->tx_phys,
-					   UART_XMIT_SIZE, DMA_TO_DEVICE);
+		dma_sync_single_range_for_device(port->dev, atmel_port->tx_phys,
+						 tail, tx_len, DMA_TO_DEVICE);
 
 		atmel_port->desc_tx = desc;
 		dmaengine_desc_set_callback(desc, atmel_complete_tx_dma, NULL, atmel_port);
@@ -1104,18 +1104,19 @@ static void atmel_rx_from_dma(struct uart_port *port)
 	struct dma_chan *chan = atmel_port->chan_rx;
 	struct dma_tx_state state;
 	enum dma_status dmastat;
-	size_t count;
-
+	size_t count, received = 0;
 
 	/* Reset the UART timeout early so that we don't miss one */
-	atmel_uart_writel(port, ATMEL_US_CR, ATMEL_US_STTTO);
+	scoped_guard(uart_port_lock_irqsave, port)
+		atmel_uart_writel(port, ATMEL_US_CR, ATMEL_US_STTTO);
 	dmastat = dmaengine_tx_status(chan,
 				atmel_port->cookie_rx,
 				&state);
 	/* Restart a new tasklet if DMA status is error */
 	if (dmastat == DMA_ERROR) {
 		dev_dbg(port->dev, "Get residue error, restart tasklet\n");
-		atmel_uart_writel(port, ATMEL_US_IER, ATMEL_US_TIMEOUT);
+		scoped_guard(uart_port_lock_irqsave, port)
+			atmel_uart_writel(port, ATMEL_US_IER, ATMEL_US_TIMEOUT);
 		atmel_tasklet_schedule(atmel_port, &atmel_port->tasklet_rx);
 		return;
 	}
@@ -1150,7 +1151,7 @@ static void atmel_rx_from_dma(struct uart_port *port)
 
 		tty_insert_flip_string(tport, ring->buf + ring->tail, count);
 		ring->tail = 0;
-		port->icount.rx += count;
+		received += count;
 	}
 
 	/* Finally we read data from tail to head */
@@ -1162,7 +1163,7 @@ static void atmel_rx_from_dma(struct uart_port *port)
 		if (ring->head >= ATMEL_SERIAL_RX_SIZE)
 			ring->head = 0;
 		ring->tail = ring->head;
-		port->icount.rx += count;
+		received += count;
 	}
 
 	/* USART retrieves ownership of RX DMA buffer */
@@ -1171,6 +1172,8 @@ static void atmel_rx_from_dma(struct uart_port *port)
 
 	tty_flip_buffer_push(tport);
 
+	guard(uart_port_lock_irqsave)(port);
+	port->icount.rx += received;
 	atmel_uart_writel(port, ATMEL_US_IER, ATMEL_US_TIMEOUT);
 }
 
@@ -1369,6 +1372,8 @@ atmel_handle_status(struct uart_port *port, unsigned int pending,
 
 		if (status_change & (ATMEL_US_RI | ATMEL_US_DSR
 					| ATMEL_US_DCD | ATMEL_US_CTS)) {
+			guard(uart_port_lock)(port);
+
 			/* TODO: All reads to CSR will clear these interrupts! */
 			if (status_change & ATMEL_US_RI)
 				port->icount.rng++;
@@ -1457,13 +1462,9 @@ static void atmel_tx_pdc(struct uart_port *port)
 	if (!kfifo_is_empty(&tport->xmit_fifo) && !uart_tx_stopped(port)) {
 		unsigned int count, tail;
 
-		dma_sync_single_for_device(port->dev,
-					   pdc->dma_addr,
-					   pdc->dma_size,
-					   DMA_TO_DEVICE);
-
-		count = kfifo_out_linear(&tport->xmit_fifo, &tail,
-				UART_XMIT_SIZE);
+		count = kfifo_out_linear(&tport->xmit_fifo, &tail, UART_XMIT_SIZE);
+		dma_sync_single_range_for_device(port->dev, pdc->dma_addr,
+						 tail, count, DMA_TO_DEVICE);
 		pdc->ofs = count;
 
 		atmel_uart_writel(port, ATMEL_PDC_TPR, pdc->dma_addr + tail);
@@ -1501,15 +1502,17 @@ static int atmel_prepare_tx_pdc(struct uart_port *port)
 	return 0;
 }
 
-static void atmel_rx_from_ring(struct uart_port *port)
+static void atmel_rx_ring_batch(struct uart_port *port, struct circ_buf *ring)
 {
-	struct atmel_uart_port *atmel_port = to_atmel_uart_port(port);
-	struct circ_buf *ring = &atmel_port->rx_ring;
-	unsigned int status;
-	u8 flg;
+	guard(uart_port_lock_check_sysrq_irqsave)(port);
 
-	while (ring->head != ring->tail) {
+	for (unsigned int i = 0; i < ATMEL_PIO_RX_BATCH; i++) {
 		struct atmel_uart_char c;
+		unsigned int status;
+		u8 flg;
+
+		if (READ_ONCE(ring->head) == ring->tail)
+			break;
 
 		/* Make sure c is loaded after head. */
 		smp_rmb();
@@ -1553,13 +1556,19 @@ static void atmel_rx_from_ring(struct uart_port *port)
 				flg = TTY_FRAME;
 		}
 
-
-		if (uart_handle_sysrq_char(port, c.ch))
-			continue;
+		if (uart_prepare_sysrq_char(port, c.ch))
+			break;
 
 		uart_insert_char(port, status, ATMEL_US_OVRE, c.ch, flg);
 	}
+}
 
+static void atmel_rx_from_ring(struct uart_port *port)
+{
+	struct circ_buf *ring = &to_atmel_uart_port(port)->rx_ring;
+
+	while (READ_ONCE(ring->head) != ring->tail)
+		atmel_rx_ring_batch(port, ring);
 	tty_flip_buffer_push(&port->state->port);
 }
 
@@ -1588,10 +1597,12 @@ static void atmel_rx_from_pdc(struct uart_port *port)
 	unsigned int head;
 	unsigned int tail;
 	unsigned int count;
+	unsigned int received = 0;
 
 	do {
 		/* Reset the UART timeout early so that we don't miss one */
-		atmel_uart_writel(port, ATMEL_US_CR, ATMEL_US_STTTO);
+		scoped_guard(uart_port_lock_irqsave, port)
+			atmel_uart_writel(port, ATMEL_US_CR, ATMEL_US_STTTO);
 
 		pdc = &atmel_port->pdc_rx[rx_idx];
 		head = atmel_uart_readl(port, ATMEL_PDC_RPR) - pdc->dma_addr;
@@ -1627,7 +1638,7 @@ static void atmel_rx_from_pdc(struct uart_port *port)
 			dma_sync_single_for_device(port->dev, pdc->dma_addr,
 					pdc->dma_size, DMA_FROM_DEVICE);
 
-			port->icount.rx += count;
+			received += count;
 			pdc->ofs = head;
 		}
 
@@ -1636,6 +1647,8 @@ static void atmel_rx_from_pdc(struct uart_port *port)
 		 * the next one contains any additional data.
 		 */
 		if (head >= pdc->dma_size) {
+			guard(uart_port_lock_irqsave)(port);
+
 			pdc->ofs = 0;
 			atmel_uart_writel(port, ATMEL_PDC_RNPR, pdc->dma_addr);
 			atmel_uart_writel(port, ATMEL_PDC_RNCR, pdc->dma_size);
@@ -1647,8 +1660,12 @@ static void atmel_rx_from_pdc(struct uart_port *port)
 
 	tty_flip_buffer_push(tport);
 
-	atmel_uart_writel(port, ATMEL_US_IER,
-			  ATMEL_US_ENDRX | ATMEL_US_TIMEOUT);
+	guard(uart_port_lock_irqsave)(port);
+	port->icount.rx += received;
+	/* Half-duplex TX may have stopped RX while we copied the data. */
+	if (atmel_uart_readl(port, ATMEL_PDC_PTSR) & ATMEL_PDC_RXTEN)
+		atmel_uart_writel(port, ATMEL_US_IER,
+				  ATMEL_US_ENDRX | ATMEL_US_TIMEOUT);
 }
 
 static int atmel_prepare_rx_pdc(struct uart_port *port)
@@ -1700,10 +1717,8 @@ static void atmel_tasklet_rx_func(struct tasklet_struct *t)
 							  tasklet_rx);
 	struct uart_port *port = &atmel_port->uart;
 
-	/* The interrupt handler does not take the lock */
-	uart_port_lock(port);
+	/* Only this tasklet consumes the ring; shutdown drains it before free. */
 	atmel_port->schedule_rx(port);
-	uart_port_unlock(port);
 }
 
 static void atmel_tasklet_tx_func(struct tasklet_struct *t)
@@ -1712,10 +1727,9 @@ static void atmel_tasklet_tx_func(struct tasklet_struct *t)
 							  tasklet_tx);
 	struct uart_port *port = &atmel_port->uart;
 
-	/* The interrupt handler does not take the lock */
-	uart_port_lock(port);
+	guard(uart_port_lock_irqsave)(port);
+
 	atmel_port->schedule_tx(port);
-	uart_port_unlock(port);
 }
 
 static void atmel_init_property(struct atmel_uart_port *atmel_port,
@@ -1939,6 +1953,7 @@ static int atmel_startup(struct uart_port *port)
 	timer_setup(&atmel_port->uart_timer, atmel_uart_timer_callback, 0);
 
 	if (atmel_use_pdc_rx(port)) {
+		atmel_uart_writel(port, ATMEL_PDC_PTCR, ATMEL_PDC_RXTEN);
 		/* set UART timeout */
 		if (!atmel_port->has_hw_timer) {
 			mod_timer(&atmel_port->uart_timer,
@@ -1952,8 +1967,6 @@ static int atmel_startup(struct uart_port *port)
 			atmel_uart_writel(port, ATMEL_US_IER,
 					  ATMEL_US_ENDRX | ATMEL_US_TIMEOUT);
 		}
-		/* enable PDC controller */
-		atmel_uart_writel(port, ATMEL_PDC_PTCR, ATMEL_PDC_RXTEN);
 	} else if (atmel_use_dma_rx(port)) {
 		/* set UART timeout */
 		if (!atmel_port->has_hw_timer) {
