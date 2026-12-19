@@ -611,17 +611,28 @@ int __init early_serial_setup(struct uart_port *port)
 	return 0;
 }
 
+static void serial8250_resume_msr_work(struct uart_8250_port *up)
+{
+	guard(uart_port_lock_irq)(&up->port);
+
+	up->console_msr_work_allow = true;
+	if (up->msr_saved_flags)
+		serial8250_modem_status(up);
+}
+
 /**
  *	serial8250_suspend_port - suspend one serial port
  *	@up: serial port
  *
  *	Suspend one serial port.
  */
-void serial8250_suspend_port(struct uart_8250_port *up)
+int serial8250_suspend_port(struct uart_8250_port *up)
 {
 	struct uart_port *port = &up->port;
+	bool console = uart_console(port);
+	int ret;
 
-	if (uart_console(port)) {
+	if (console) {
 		/* No irq_work may be queued when suspending */
 		scoped_guard(uart_port_lock_irq, port)
 			up->console_msr_work_allow = false;
@@ -636,7 +647,12 @@ void serial8250_suspend_port(struct uart_8250_port *up)
 		}
 	}
 
-	uart_suspend_port(&serial8250_reg, port);
+	ret = uart_suspend_port(&serial8250_reg, port);
+	if (ret && console) {
+		up->canary = 0;
+		serial8250_resume_msr_work(up);
+	}
+	return ret;
 }
 EXPORT_SYMBOL(serial8250_suspend_port);
 
@@ -666,17 +682,8 @@ int serial8250_resume_port(struct uart_8250_port *up)
 	}
 	ret = uart_resume_port(&serial8250_reg, port);
 
-	if (uart_console(port)) {
-
-		guard(uart_port_lock_irq)(port);
-
-		/* irq_work allowed again */
-		up->console_msr_work_allow = true;
-
-		/* Handle any pending MSR changes */
-		if (up->msr_saved_flags)
-			serial8250_modem_status(up);
-	}
+	if (uart_console(port))
+		serial8250_resume_msr_work(up);
 
 	return ret;
 }
@@ -710,6 +717,13 @@ static bool serial8250_match_port(const struct uart_port *port1,
 		return false;
 }
 
+static bool serial8250_slot_unused(unsigned int line)
+{
+	struct uart_port *port = &serial8250_ports[line].port;
+
+	return port->type == PORT_UNKNOWN && !serial8250_dma_busy(port);
+}
+
 static struct uart_8250_port *serial8250_find_match_or_unused(const struct uart_port *port)
 {
 	int i;
@@ -723,8 +737,8 @@ static struct uart_8250_port *serial8250_find_match_or_unused(const struct uart_
 
 	/* try line number first if still available */
 	i = port->line;
-	if (i < nr_uarts && serial8250_ports[i].port.type == PORT_UNKNOWN &&
-			serial8250_ports[i].port.iobase == 0)
+	if (i < nr_uarts && serial8250_slot_unused(i) &&
+	    serial8250_ports[i].port.iobase == 0)
 		return &serial8250_ports[i];
 	/*
 	 * We didn't find a matching entry, so look for the first
@@ -732,7 +746,7 @@ static struct uart_8250_port *serial8250_find_match_or_unused(const struct uart_
 	 * used (indicated by zero iobase).
 	 */
 	for (i = 0; i < nr_uarts; i++)
-		if (serial8250_ports[i].port.type == PORT_UNKNOWN &&
+		if (serial8250_slot_unused(i) &&
 		    serial8250_ports[i].port.iobase == 0)
 			return &serial8250_ports[i];
 
@@ -741,7 +755,7 @@ static struct uart_8250_port *serial8250_find_match_or_unused(const struct uart_
 	 * doesn't have a real port associated with it.
 	 */
 	for (i = 0; i < nr_uarts; i++)
-		if (serial8250_ports[i].port.type == PORT_UNKNOWN)
+		if (serial8250_slot_unused(i))
 			return &serial8250_ports[i];
 
 	return NULL;
@@ -764,16 +778,9 @@ static void serial_8250_overrun_backoff_work(struct work_struct *work)
 }
 
 static int __serial8250_register_8250_port(struct uart_8250_port *uart,
-					   const struct uart_8250_port *up)
+					   const struct uart_8250_port *up, bool cons_flow)
 {
-	bool cons_flow;
 	int ret;
-
-	/* Preserve specified console flow control. */
-	cons_flow = uart_cons_flow_enabled(&uart->port);
-
-	if (uart->port.dev)
-		uart_remove_one_port(&serial8250_reg, &uart->port);
 
 	uart->port.ctrl_id	= up->port.ctrl_id;
 	uart->port.port_id	= up->port.port_id;
@@ -916,24 +923,28 @@ static int __serial8250_register_8250_port(struct uart_8250_port *uart,
  *	serial8250_register_8250_port - register a serial port
  *	@up: serial port template
  *
- *	Configure the serial port specified by the request. If the
- *	port exists and is in use, it is hung up and unregistered
- *	first.
+ *	Configure the serial port specified by the request. Refuse to
+ *	replace a port with DMA resources in use. Otherwise hang up and
+ *	unregister an existing port first.
  *
  *	The port is then probed and if necessary the IRQ is autodetected
  *	If this fails an error is returned.
  *
- *	On success the port is ready to use and the line number is returned.
+ *	Return: the registered port on success or an error pointer on failure.
  */
 struct uart_8250_port *serial8250_register_8250_port(const struct uart_8250_port *up)
 {
 	struct uart_8250_port *uart;
+	bool cons_flow;
 	int ret;
 
 	if (up->port.uartclk == 0)
 		return ERR_PTR(-EINVAL);
 
 	guard(mutex)(&serial_mutex);
+
+	if (serial8250_dma_busy(&up->port))
+		return ERR_PTR(-EBUSY);
 
 	uart = serial8250_find_match_or_unused(&up->port);
 	if (!uart) {
@@ -951,7 +962,30 @@ struct uart_8250_port *serial8250_register_8250_port(const struct uart_8250_port
 	if (uart->port.type == PORT_8250_CIR)
 		return ERR_PTR(-ENODEV);
 
-	ret = __serial8250_register_8250_port(uart, up);
+	/* Preserve specified console flow control. */
+	cons_flow = uart_cons_flow_enabled(&uart->port);
+	if (uart->port.dev) {
+		if (serial8250_dma_busy(&uart->port))
+			return ERR_PTR(-EBUSY);
+		if (uart->port.port_dev) {
+			scoped_guard(mutex, &uart->port.state->port.mutex) {
+				/* Do not remove an open DMA port before it has stopped. */
+				if (serial8250_dma_busy(&uart->port) ||
+				    (uart->dma && uart->dma->ctx))
+					return ERR_PTR(-EBUSY);
+				/* Exclude both open and ioctl-driven restarts. */
+				uart->port.flags |= UPF_DEAD;
+			}
+		}
+		uart_remove_one_port(&serial8250_reg, &uart->port);
+		if (serial8250_dma_busy(&uart->port)) {
+			uart->port.dev = NULL;
+			uart->gpios = NULL;
+			return ERR_PTR(-EBUSY);
+		}
+	}
+
+	ret = __serial8250_register_8250_port(uart, up, cons_flow);
 	if (ret < 0) {
 		uart->port.dev = NULL;
 		uart->gpios = NULL;
@@ -962,17 +996,8 @@ struct uart_8250_port *serial8250_register_8250_port(const struct uart_8250_port
 }
 EXPORT_SYMBOL(serial8250_register_8250_port);
 
-/**
- *	serial8250_unregister_port - remove a 16x50 serial port at runtime
- *	@uart: port
- *
- *	Remove one serial port.  This may not be called from interrupt
- *	context.  We hand the port back to the our control.
- */
-void serial8250_unregister_port(struct uart_8250_port *uart)
+static void __serial8250_unregister_port(struct uart_8250_port *uart)
 {
-	guard(mutex)(&serial_mutex);
-
 	/* Hang up the port before freeing timers used by its shutdown path. */
 	uart_remove_one_port(&serial8250_reg, &uart->port);
 
@@ -982,6 +1007,7 @@ void serial8250_unregister_port(struct uart_8250_port *uart)
 	}
 
 	uart->gpios = NULL;
+	uart->dma = NULL;
 	uart->port.get_divisor = NULL;
 	uart->port.set_divisor = NULL;
 	/* The fallback port must use the generic RX trigger handlers. */
@@ -1000,6 +1026,26 @@ void serial8250_unregister_port(struct uart_8250_port *uart)
 	} else {
 		uart->port.dev = NULL;
 	}
+}
+
+/**
+ *	serial8250_unregister_port - remove a 16x50 serial port at runtime
+ *	@uart: port
+ *
+ *	Remove one serial port.  This may not be called from interrupt
+ *	context.  We hand the port back to the our control.
+ */
+void serial8250_unregister_port(struct uart_8250_port *uart)
+{
+	struct device *dev;
+
+	scoped_guard(mutex, &serial_mutex) {
+		dev = uart->port.dev;
+		__serial8250_unregister_port(uart);
+	}
+
+	/* Removal may now drop managed clocks and assert reset. */
+	serial8250_dma_wait(dev);
 }
 EXPORT_SYMBOL(serial8250_unregister_port);
 

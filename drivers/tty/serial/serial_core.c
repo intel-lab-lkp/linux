@@ -378,6 +378,32 @@ static int uart_alloc_xmit_buf(struct tty_port *port)
 	return 0;
 }
 
+static u8 *uart_take_xmit_buf(struct tty_port *port)
+{
+	u8 *buf = port->xmit_buf;
+
+	port->xmit_buf = NULL;
+	INIT_KFIFO(port->xmit_fifo);
+	return buf;
+}
+
+/**
+ * uart_xmit_detach - take ownership of TX storage still in use by DMA
+ * @port: UART being shut down
+ *
+ * If shutdown cannot stop DMA, discard queued output and keep the old
+ * storage out of both the close and resume paths. The caller must kfree()
+ * the returned buffer after DMA has stopped and the mapping is released.
+ *
+ * Context: driver's shutdown callback with @port->lock held.
+ */
+u8 *uart_xmit_detach(struct uart_port *port)
+{
+	lockdep_assert_held_once(&port->lock);
+	return uart_take_xmit_buf(&port->state->port);
+}
+EXPORT_SYMBOL_GPL(uart_xmit_detach);
+
 static void uart_free_xmit_buf(struct tty_port *port)
 {
 	struct uart_state *state = container_of(port, struct uart_state, port);
@@ -394,12 +420,15 @@ static void uart_free_xmit_buf(struct tty_port *port)
 	uport = uart_port_ref_lock(state, &flags);
 	if (uport)
 		uport->x_char = 0;
-	xmit_buf = port->xmit_buf;
-	port->xmit_buf = NULL;
-	INIT_KFIFO(port->xmit_fifo);
+	xmit_buf = uart_take_xmit_buf(port);
 	uart_port_unlock_deref(uport, flags);
 
 	kfree(xmit_buf);
+}
+
+static bool uart_shutdown_pending(struct uart_port *uport)
+{
+	return uport->ops->shutdown_pending && uport->ops->shutdown_pending(uport);
 }
 
 /*
@@ -412,6 +441,9 @@ static int uart_port_startup(struct tty_struct *tty, struct uart_state *state,
 	struct uart_port *uport = uart_port_check(state);
 	int retval;
 
+	/* Even a configuration-only open must wait for hardware release. */
+	if (uart_shutdown_pending(uport))
+		return -EBUSY;
 	if (uport->type == PORT_UNKNOWN)
 		return 1;
 
@@ -1040,9 +1072,9 @@ static int uart_set_info(struct tty_struct *tty, struct tty_port *port,
 
 	/*
 	 * TTY_IO_ERROR is also set on a port that could not be started, and
-	 * this is how such a port is configured. Only refuse a hung up port.
+	 * this is how such a port is configured. Exclude hangup and removal.
 	 */
-	if (!uport || !tty_port_active(port))
+	if (!uport || (uport->flags & UPF_DEAD) || !tty_port_active(port))
 		return -EIO;
 
 	new_port = new_info->port;
@@ -1128,6 +1160,8 @@ static int uart_set_info(struct tty_struct *tty, struct tty_port *port,
 		 * port/type/irq combination.
 		 */
 		uart_shutdown(tty, state);
+		if (uart_shutdown_pending(uport))
+			return -EBUSY;
 	}
 
 	if (change_port) {
@@ -1300,14 +1334,16 @@ static int uart_do_autoconfig(struct tty_struct *tty, struct uart_state *state)
 	 */
 	scoped_cond_guard(mutex_intr, return -ERESTARTSYS, &port->mutex) {
 		uport = uart_port_check(state);
-		/* As in uart_set_info(), only refuse a hung up port. */
-		if (!uport || !tty_port_active(port))
+		/* As in uart_set_info(), exclude hangup and removal. */
+		if (!uport || (uport->flags & UPF_DEAD) || !tty_port_active(port))
 			return -EIO;
 
 		if (tty_port_users(port) != 1)
 			return -EBUSY;
 
 		uart_shutdown(tty, state);
+		if (uart_shutdown_pending(uport))
+			return -EBUSY;
 
 		/*
 		 * If we already have a port type configured,
@@ -2583,6 +2619,9 @@ int uart_suspend_port(struct uart_driver *drv, struct uart_port *uport)
 
 	guard(mutex)(&port->mutex);
 
+	if (uart_shutdown_pending(uport))
+		return -EBUSY;
+
 	tty_dev = device_find_child(&uport->port_dev->dev, &match, serial_match_port);
 	if (tty_dev && device_may_wakeup(tty_dev)) {
 		enable_irq_wake(uport->irq);
@@ -2638,6 +2677,18 @@ int uart_suspend_port(struct uart_driver *drv, struct uart_port *uport)
 
 		ops->shutdown(uport);
 		uport->mctrl = mctrl;
+		if (uart_shutdown_pending(uport)) {
+			/*
+			 * A failed suspend has no matching resume. Hang up the
+			 * dead session so blocked I/O wakes and the tty can be
+			 * reopened after cleanup. Hangup takes port->mutex.
+			 */
+			uart_shutdown(port->tty, state);
+			tty_port_tty_hangup(port, false);
+			WRITE_ONCE(uport->suspended, 0);
+			uart_change_pm(state, UART_PM_STATE_OFF);
+			return -EBUSY;
+		}
 	}
 
 	/*
@@ -2713,7 +2764,10 @@ int uart_resume_port(struct uart_driver *drv, struct uart_port *uport)
 			/* Protected by port mutex for now */
 			struct tty_struct *tty = port->tty;
 
-			ret = ops->startup(uport);
+			/* Shutdown may have detached a still-mapped TX buffer. */
+			ret = port->xmit_buf ? 0 : uart_alloc_xmit_buf(port);
+			if (!ret)
+				ret = ops->startup(uport);
 			if (ret == 0) {
 				if (tty)
 					uart_change_line_settings(tty, state, NULL);

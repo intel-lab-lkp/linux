@@ -534,6 +534,9 @@ static void omap_8250_pm(struct uart_port *port, unsigned int state,
 	struct uart_8250_port *up = up_to_u8250p(port);
 	u8 efr;
 
+	if (port->ops->shutdown_pending(port))
+		return;
+
 	guard(serial8250_rpm)(up);
 	/* Synchronize UART_IER access against the console. */
 	guard(uart_port_lock_irq)(port);
@@ -816,6 +819,7 @@ static void omap_8250_shutdown(struct uart_port *port)
 	struct uart_8250_port *up = up_to_u8250p(port);
 	struct omap8250_priv *priv = port->private_data;
 	bool keep_rx = serial8250_keep_rx(port);
+	bool dma_released;
 
 	guard(serial8250_rpm)(up);
 
@@ -851,16 +855,19 @@ static void omap_8250_shutdown(struct uart_port *port)
 		serial_out(up, UART_OMAP_IER2, serial_in(up, UART_OMAP_IER2) &
 			   ~UART_OMAP_IER2_RHR_IT_DIS);
 
-	serial8250_release_dma(up);
+	dma_released = serial8250_release_dma(up);
 	up->dma = NULL;
 
 	serial8250_em485_finish_shutdown(up);
 
-	/* Serialize the final FIFO reset with console writes. */
+	/* DMA may still own the FIFO, but break must end on either path. */
 	guard(uart_port_lock_irqsave)(port);
-	if (up->lcr & UART_LCR_SBC)
-		serial_out(up, UART_LCR, up->lcr & ~UART_LCR_SBC);
-	serial_out(up, UART_FCR, UART_FCR_CLEAR_RCVR | UART_FCR_CLEAR_XMIT);
+	if (up->lcr & UART_LCR_SBC) {
+		up->lcr &= ~UART_LCR_SBC;
+		serial_out(up, UART_LCR, up->lcr);
+	}
+	if (dma_released)
+		serial_out(up, UART_FCR, UART_FCR_CLEAR_RCVR | UART_FCR_CLEAR_XMIT);
 }
 
 static void omap_8250_throttle(struct uart_port *port)
@@ -1126,7 +1133,7 @@ static int omap_8250_rx_dma(struct uart_8250_port *p)
 	if (!desc)
 		return -EBUSY;
 
-	dmaengine_desc_set_callback(desc, serial8250_rx_dma_callback, NULL, p);
+	dmaengine_desc_set_callback(desc, serial8250_rx_dma_callback, NULL, dma->ctx);
 
 	dma->rx_cookie = dmaengine_submit(desc);
 	if (dma_submit_error(dma->rx_cookie))
@@ -1737,7 +1744,11 @@ static int omap8250_suspend(struct device *dev)
 		return err;
 	}
 
-	serial8250_suspend_port(up);
+	err = serial8250_suspend_port(up);
+	if (err) {
+		pinctrl_select_default_state(dev);
+		return err;
+	}
 
 	err = pm_runtime_resume_and_get(dev);
 	if (err)

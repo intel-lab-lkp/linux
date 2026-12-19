@@ -1346,8 +1346,8 @@ void serial8250_em485_stop_tx(struct uart_8250_port *p, bool toggle_ier)
 			if (!p->rx_stopped && !p->rx_throttled)
 				p->ier |= UART_IER_RLSI | UART_IER_RDI;
 			serial8250_out_IER(p, p->ier);
-		} else {
-			/* The console clears its own IER and never uses DMA. */
+		} else if (!p->tx_shutdown || uart_console(&p->port)) {
+			/* Console output survives close and does not use DMA. */
 			serial8250_clear_and_reinit_fifos(p);
 		}
 	}
@@ -2507,6 +2507,10 @@ static int serial8250_startup(struct uart_port *port)
 	struct uart_8250_port *up = up_to_u8250p(port);
 	int ret;
 
+	/* Even PIO must not race an old transfer on this UART. */
+	if (serial8250_dma_busy(port))
+		return -EBUSY;
+
 	if (port->startup)
 		ret = port->startup(port);
 	else
@@ -2585,6 +2589,7 @@ void serial8250_do_shutdown(struct uart_port *port)
 {
 	struct uart_8250_port *up = up_to_u8250p(port);
 	bool keep_rx = serial8250_keep_rx(port);
+	bool dma_released;
 	u32 lcr;
 
 	serial8250_rpm_get(up);
@@ -2605,35 +2610,40 @@ void serial8250_do_shutdown(struct uart_port *port)
 
 	synchronize_irq(port->irq);
 
-	if (up->dma)
-		serial8250_release_dma(up);
-
+	/* A failed stop leaves the FIFO and data registers owned by DMA. */
+	dma_released = serial8250_release_dma(up);
 	serial8250_em485_finish_shutdown(up);
 
 	scoped_guard(uart_port_lock_irqsave, port) {
-		if (port->flags & UPF_FOURPORT) {
-			/* reset interrupts on the AST Fourport board */
-			inb((port->iobase & 0xfe0) | 0x1f);
-			port->mctrl |= TIOCM_OUT1;
-		} else
-			port->mctrl &= ~TIOCM_OUT2;
+		up->lcr &= ~UART_LCR_SBC;
+		if (dma_released) {
+			if (port->flags & UPF_FOURPORT) {
+				/* reset interrupts on the AST Fourport board */
+				inb((port->iobase & 0xfe0) | 0x1f);
+				port->mctrl |= TIOCM_OUT1;
+			} else {
+				port->mctrl &= ~TIOCM_OUT2;
+			}
 
-		serial8250_set_mctrl(port, port->mctrl);
+			serial8250_set_mctrl(port, port->mctrl);
 
-		/* Disable break condition */
-		lcr = serial_port_in(port, UART_LCR);
-		lcr &= ~UART_LCR_SBC;
-		serial_port_out(port, UART_LCR, lcr);
-
-		/* A console write can still start after the RS-485 drain. */
-		serial8250_clear_fifos(up);
+			/* Even an LCR write can trigger FIFO recovery on DW. */
+			lcr = serial_port_in(port, UART_LCR);
+			serial_port_out(port, UART_LCR, lcr & ~UART_LCR_SBC);
+			serial8250_clear_fifos(up);
+			serial_port_in(port, UART_RX);
+		} else {
+			/*
+			 * Only change the break bit. Even when the stop failed,
+			 * the hardware must not keep sending break after close.
+			 * Do not reset FIFOs or read data registers owned by DMA.
+			 */
+			lcr = serial_port_in(port, UART_LCR);
+			if (lcr & UART_LCR_SBC)
+				serial_port_out(port, UART_LCR,
+						lcr & ~UART_LCR_SBC);
+		}
 	}
-
-	/*
-	 * Read data port to reset things, and then unlink from
-	 * the IRQ chain.
-	 */
-	serial_port_in(port, UART_RX);
 	/*
 	 * LCR writes on DW UART can trigger late (unmaskable) IRQs.
 	 * Handle them before releasing the handler.
@@ -3153,7 +3163,8 @@ void serial8250_do_pm(struct uart_port *port, unsigned int state,
 {
 	struct uart_8250_port *p = up_to_u8250p(port);
 
-	serial8250_set_sleep(p, state != 0);
+	if (!serial8250_dma_busy(port))
+		serial8250_set_sleep(p, state != 0);
 }
 EXPORT_SYMBOL(serial8250_do_pm);
 
@@ -3318,6 +3329,9 @@ static int do_serial8250_set_rxtrig(struct tty_port *port, u16 bytes)
 	if (!(up->capabilities & UART_CAP_FIFO) || uport->fifosize <= 1)
 		return -EINVAL;
 
+	if (serial8250_dma_busy(uport))
+		return -EBUSY;
+
 	rxtrig = bytes_to_fcr_rxtrig(up, bytes);
 	if (rxtrig < 0)
 		return rxtrig;
@@ -3381,6 +3395,9 @@ static void serial8250_config_port(struct uart_port *port, int flags)
 	struct uart_8250_port *up = up_to_u8250p(port);
 	int ret;
 
+	if (serial8250_dma_busy(port))
+		return;
+
 	/*
 	 * Find the region that we can probe for.  This in turn
 	 * tells us whether we can probe for the type of port.
@@ -3442,6 +3459,7 @@ static const struct uart_ops serial8250_pops = {
 	.enable_ms	= serial8250_enable_ms,
 	.break_ctl	= serial8250_break_ctl,
 	.startup	= serial8250_startup,
+	.shutdown_pending = serial8250_dma_busy,
 	.shutdown	= serial8250_shutdown,
 	.flush_buffer	= serial8250_flush_buffer,
 	.set_termios	= serial8250_set_termios,

@@ -189,7 +189,7 @@ static inline struct uart_8250_port *up_to_u8250p(struct uart_port *up)
 
 struct uart_8250_port *serial8250_register_8250_port(const struct uart_8250_port *);
 void serial8250_unregister_port(struct uart_8250_port *);
-void serial8250_suspend_port(struct uart_8250_port *);
+int serial8250_suspend_port(struct uart_8250_port *up);
 int serial8250_resume_port(struct uart_8250_port *);
 
 int early_serial_setup(struct uart_port *port);

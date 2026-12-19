@@ -203,6 +203,13 @@ struct gpio_desc;
  *	Locking: port_sem taken.
  *	Interrupts: caller dependent.
  *
+ * @shutdown_pending: ``bool ()(const struct uart_port *port)``
+ *
+ *	Return true while a previous shutdown still owns hardware resources
+ *	that preclude startup, reconfiguration and system suspend.
+ *
+ *	Locking: caller holds tty_port->mutex
+ *
  * @flush_buffer: ``void ()(struct uart_port *port)``
  *
  *	Flush any write buffers, reset any DMA state and stop any ongoing DMA
@@ -389,6 +396,7 @@ struct uart_ops {
 	void		(*break_ctl)(struct uart_port *, int ctl);
 	int		(*startup)(struct uart_port *);
 	void		(*shutdown)(struct uart_port *);
+	bool		(*shutdown_pending)(const struct uart_port *port);
 	void		(*flush_buffer)(struct uart_port *);
 	void		(*set_termios)(struct uart_port *, struct ktermios *new,
 				       const struct ktermios *old);
@@ -933,6 +941,7 @@ static inline void uart_write_wakeup_if_needed(struct uart_port *port)
 		uart_write_wakeup(port);
 }
 
+u8 *uart_xmit_detach(struct uart_port *port);
 
 /**
  * enum UART_TX_FLAGS -- flags for uart_port_tx_flags()

@@ -29,6 +29,7 @@ struct uart_8250_dma {
 	void (*rx_recovered)(struct uart_8250_port *p);
 	/* Completion processing with the port lock held. */
 	void (*rx_complete)(struct uart_8250_port *p);
+	struct serial8250_dma_ctx *ctx;
 
 	/* Filter function */
 	dma_filter_fn		fn;
@@ -81,6 +82,8 @@ struct uart_8250_dma {
 	bool			termios_pending;
 	bool			old_termios_valid;
 	bool			shutting_down;
+	/* Do not recover an LCR write by resetting a DMA-owned FIFO. */
+	bool			stop_failed;
 	bool			tx_flushed;
 	bool			rx_terminating;
 	/* Keep RX masked until the pending flush is retired. */
@@ -463,7 +466,9 @@ void serial8250_tx_dma_sync_buffer(struct uart_8250_port *p,
 extern int serial8250_rx_dma(struct uart_8250_port *);
 int serial8250_rx_dma_flush(struct uart_8250_port *p);
 extern int serial8250_request_dma(struct uart_8250_port *);
-extern void serial8250_release_dma(struct uart_8250_port *);
+bool serial8250_dma_busy(const struct uart_port *port);
+void serial8250_dma_wait(struct device *dev);
+bool serial8250_release_dma(struct uart_8250_port *p);
 
 static inline void serial8250_do_prepare_tx_dma(struct uart_8250_port *p)
 {
@@ -562,7 +567,9 @@ static inline int serial8250_request_dma(struct uart_8250_port *p)
 {
 	return -1;
 }
-static inline void serial8250_release_dma(struct uart_8250_port *p) { }
+static inline bool serial8250_release_dma(struct uart_8250_port *p) { return true; }
+static inline bool serial8250_dma_busy(const struct uart_port *port) { return false; }
+static inline void serial8250_dma_wait(struct device *dev) { }
 
 static inline bool serial8250_tx_dma_running(struct uart_8250_port *p)
 {

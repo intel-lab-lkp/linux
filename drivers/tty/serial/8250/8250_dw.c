@@ -100,6 +100,7 @@ struct dw8250_data {
 	struct delayed_work	restore_work;
 	unsigned int		divisor_pending:1;
 	unsigned int		lcr_pending:1;
+	unsigned int		break_clear_failed:1;
 	unsigned int		quot;
 	unsigned int		quot_frac;
 };
@@ -296,6 +297,7 @@ static void dw8250_restore_work(struct work_struct *work)
 static void dw8250_check_lcr(struct uart_port *p, unsigned int offset, u32 value)
 {
 	struct dw8250_data *d = to_dw8250_data(p->private_data);
+	struct uart_8250_port *up = up_to_u8250p(p);
 	u32 lcr;
 	int ret;
 
@@ -307,6 +309,17 @@ static void dw8250_check_lcr(struct uart_port *p, unsigned int offset, u32 value
 	/* Make sure LCR write wasn't ignored */
 	if ((value & ~UART_LCR_SPAR) == (lcr & ~UART_LCR_SPAR))
 		return;
+
+	/*
+	 * Never enter the FIFO-clearing recovery path after a DMA stop
+	 * failure. Try the shadow break register if this UART has one.
+	 */
+	if (up->dma && up->dma->stop_failed) {
+		if (!(value & UART_LCR_SBC) && d->data.srbr != UART_RX)
+			dw8250_writel_ext(p, DW_UART_SBCR, 0);
+		d->break_clear_failed = !!(serial_port_in(p, UART_LCR) & UART_LCR_SBC);
+		return;
+	}
 
 	if (d->in_idle)
 		goto write_err;
@@ -743,7 +756,11 @@ static void dw8250_shutdown(struct uart_port *port)
 
 	/* tx_shutdown prevents the DMA callbacks from queuing another replay. */
 	cancel_delayed_work_sync(&d->restore_work);
+	d->break_clear_failed = false;
 	serial8250_do_shutdown(port);
+	if (d->break_clear_failed)
+		dev_warn_ratelimited(port->dev,
+				     "break remains asserted after failed DMA shutdown\n");
 	d->divisor_pending = false;
 	d->lcr_pending = false;
 	d->no_int_count = 0;
@@ -1014,9 +1031,7 @@ static int dw8250_suspend(struct device *dev)
 {
 	struct dw8250_data *data = dev_get_drvdata(dev);
 
-	serial8250_suspend_port(data->data.uport);
-
-	return 0;
+	return serial8250_suspend_port(data->data.uport);
 }
 
 static int dw8250_resume(struct device *dev)
