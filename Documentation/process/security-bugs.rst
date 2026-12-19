@@ -76,9 +76,9 @@ information is helpful.  The following information are absolutely necessary in
     kernel.org (such as distro kernels) are meaningless to maintainers and
     will not be processed.  A significant part of reports are for bugs that
     have already been fixed, so it is extremely important that vulnerabilities
-    are verified on recent versions (development tree or latest stable
-    version), at least by verifying that the code has not changed since the
-    version where it was detected.
+    are verified against current mainline (or even maintainer fixes trees like
+    net or tip/urgent), at least by verifying that the code has not changed
+    since the version where it was detected.
 
   * **description of the problem**: a detailed description of the problem, with
     traces showing its manifestation, and why you consider that the observed
