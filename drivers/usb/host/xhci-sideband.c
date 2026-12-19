@@ -28,6 +28,9 @@ xhci_ring_to_sgtable(struct xhci_sideband *sb, struct xhci_ring *ring)
 	dev = xhci_to_hcd(sb->xhci)->self.sysdev;
 	sz = ring->num_segs * TRB_SEGMENT_SIZE;
 	n_pages = PAGE_ALIGN(sz) >> PAGE_SHIFT;
+	/* Ensure one page entry per segment even when PAGE_SIZE > TRB_SEGMENT_SIZE */
+	if (n_pages < ring->num_segs)
+		n_pages = ring->num_segs;
 	pages = kvmalloc_objs(struct page *, n_pages);
 	if (!pages)
 		return NULL;
@@ -48,8 +51,12 @@ xhci_ring_to_sgtable(struct xhci_sideband *sb, struct xhci_ring *ring)
 	 * that page links are created.
 	 */
 	for (i = 0; i < ring->num_segs; i++) {
-		dma_get_sgtable(dev, sgt, seg->trbs, seg->dma,
-				TRB_SEGMENT_SIZE);
+		int ret;
+
+		ret = dma_get_sgtable(dev, sgt, seg->trbs, seg->dma,
+				      TRB_SEGMENT_SIZE);
+		if (ret || !sgt->sgl)
+			goto err;
 		pages[i] = sg_page(sgt->sgl);
 		sg_free_table(sgt);
 		seg = seg->next;
