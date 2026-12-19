@@ -762,7 +762,7 @@ static long isst_if_clos_assoc(void __user *argp)
 		if (copy_from_user(&clos_assoc, ptr, sizeof(clos_assoc)))
 			return -EFAULT;
 
-		if (clos_assoc.clos > SST_MAX_CLOS)
+		if (assoc_cmds.get_set && clos_assoc.clos > SST_MAX_CLOS)
 			return -EINVAL;
 
 		if (clos_assoc.socket_id >= topology_max_packages())
