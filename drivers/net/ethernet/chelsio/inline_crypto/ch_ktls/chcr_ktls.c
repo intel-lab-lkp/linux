@@ -386,7 +386,7 @@ static void chcr_ktls_dev_del(struct net_device *netdev,
 
 	/* clear tid */
 	if (tx_info->tid != -1) {
-		cxgb4_remove_tid(&tx_info->adap->tids, tx_info->tx_chan,
+		cxgb4_remove_tid(&tx_info->adap->tids, tx_info->port_id,
 				 tx_info->tid, tx_info->ip_family);
 
 		xa_erase_bh(&u_ctx->tid_list, tx_info->tid);
@@ -574,7 +574,7 @@ free_tid:
 				   &sk->sk_v6_rcv_saddr,
 				   1);
 #endif
-	cxgb4_remove_tid(&tx_info->adap->tids, tx_info->tx_chan,
+	cxgb4_remove_tid(&tx_info->adap->tids, tx_info->port_id,
 			 tx_info->tid, tx_info->ip_family);
 
 	xa_erase_bh(&u_ctx->tid_list, tx_info->tid);
@@ -670,7 +670,7 @@ static int chcr_ktls_cpl_act_open_rpl(struct adapter *adap,
 	if (tx_info->pending_close) {
 		spin_unlock(&tx_info->lock);
 		if (!status) {
-			cxgb4_remove_tid(&tx_info->adap->tids, tx_info->tx_chan,
+			cxgb4_remove_tid(&tx_info->adap->tids, tx_info->port_id,
 					 tid, tx_info->ip_family);
 		}
 		kvfree(tx_info);
@@ -2174,7 +2174,7 @@ static void clear_conn_resources(struct chcr_ktls_info *tx_info)
 
 	/* clear tid */
 	if (tx_info->tid != -1)
-		cxgb4_remove_tid(&tx_info->adap->tids, tx_info->tx_chan,
+		cxgb4_remove_tid(&tx_info->adap->tids, tx_info->port_id,
 				 tx_info->tid, tx_info->ip_family);
 }
 

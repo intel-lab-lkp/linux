@@ -1762,13 +1762,15 @@ EXPORT_SYMBOL(cxgb4_free_stid);
 
 /*
  * Populate a TID_RELEASE WR.  Caller must properly size the skb.
+ * @port is the port whose control queues are used.
  */
-static void mk_tid_release(struct sk_buff *skb, unsigned int chan,
-			   unsigned int tid)
+static void mk_tid_release(const struct adapter *adap, struct sk_buff *skb,
+			   unsigned int port, unsigned int tid)
 {
 	struct cpl_tid_release *req;
 
-	set_wr_txq(skb, CPL_PRIORITY_SETUP, chan);
+	set_wr_txq(skb, CPL_PRIORITY_SETUP,
+		   cxgb4_tid_ctrlq_idx(adap, port, tid));
 	req = __skb_put(skb, sizeof(*req));
 	INIT_TP_WR(req, tid);
 	OPCODE_TID(req) = htonl(MK_OPCODE_TID(CPL_TID_RELEASE, tid));
@@ -1778,7 +1780,7 @@ static void mk_tid_release(struct sk_buff *skb, unsigned int chan,
  * Queue a TID release request and if necessary schedule a work queue to
  * process it.
  */
-static void cxgb4_queue_tid_release(struct tid_info *t, unsigned int chan,
+static void cxgb4_queue_tid_release(struct tid_info *t, unsigned int port,
 				    unsigned int tid)
 {
 	struct adapter *adap = container_of(t, struct adapter, tids);
@@ -1786,8 +1788,8 @@ static void cxgb4_queue_tid_release(struct tid_info *t, unsigned int chan,
 
 	spin_lock_bh(&adap->tid_release_lock);
 	*p = adap->tid_release_head;
-	/* Low 2 bits encode the Tx channel number */
-	adap->tid_release_head = (void **)((uintptr_t)p | chan);
+	/* Low 2 bits encode the port number */
+	adap->tid_release_head = (void **)((uintptr_t)p | port);
 	if (!adap->tid_release_task_busy) {
 		adap->tid_release_task_busy = true;
 		cxgb4_work_queue(adap, &adap->tid_release_task);
@@ -1808,8 +1810,9 @@ static void process_tid_release_list(struct work_struct *work)
 	spin_lock_bh(&adap->tid_release_lock);
 	while (adap->tid_release_head) {
 		void **p = adap->tid_release_head;
-		unsigned int chan = (uintptr_t)p & 3;
-		p = (void *)p - chan;
+		unsigned int port = (uintptr_t)p & 3;
+
+		p = (void *)p - port;
 
 		adap->tid_release_head = *p;
 		*p = NULL;
@@ -1819,7 +1822,8 @@ static void process_tid_release_list(struct work_struct *work)
 					 GFP_KERNEL)))
 			schedule_timeout_uninterruptible(1);
 
-		mk_tid_release(skb, chan, p - adap->tids.tid_tab);
+		mk_tid_release(adap, skb, port,
+			       p - adap->tids.tid_tab + adap->tids.tid_base);
 		t4_ofld_send(adap, skb);
 		spin_lock_bh(&adap->tid_release_lock);
 	}
@@ -1829,9 +1833,10 @@ static void process_tid_release_list(struct work_struct *work)
 
 /*
  * Release a TID and inform HW.  If we are unable to allocate the release
- * message we defer to a work queue.
+ * message we defer to a work queue.  @port is the port whose control
+ * queues carry the release.
  */
-void cxgb4_remove_tid(struct tid_info *t, unsigned int chan, unsigned int tid,
+void cxgb4_remove_tid(struct tid_info *t, unsigned int port, unsigned int tid,
 		      unsigned short family)
 {
 	struct adapter *adap = container_of(t, struct adapter, tids);
@@ -1860,10 +1865,10 @@ void cxgb4_remove_tid(struct tid_info *t, unsigned int chan, unsigned int tid,
 
 	skb = alloc_skb(sizeof(struct cpl_tid_release), GFP_ATOMIC);
 	if (likely(skb)) {
-		mk_tid_release(skb, chan, tid);
+		mk_tid_release(adap, skb, port, tid);
 		t4_ofld_send(adap, skb);
 	} else
-		cxgb4_queue_tid_release(t, chan, tid);
+		cxgb4_queue_tid_release(t, port, tid);
 }
 EXPORT_SYMBOL(cxgb4_remove_tid);
 
@@ -5222,6 +5227,10 @@ static int adap_init0(struct adapter *adap, int vpd_skip)
 	if (caps_cmd.ofldcaps)
 		adap->params.offload = 1;
 
+	/* Set below if TID based queue selection is in use */
+	adap->params.tid_qid_sel_mask = 0;
+	adap->params.tid_qid_sel_shift = 0;
+
 	if (caps_cmd.ofldcaps ||
 	    (caps_cmd.niccaps & htons(FW_CAPS_CONFIG_NIC_HASHFILTER)) ||
 	    (caps_cmd.niccaps & htons(FW_CAPS_CONFIG_NIC_ETHOFLD))) {
@@ -5260,6 +5269,35 @@ static int adap_init0(struct adapter *adap, int vpd_skip)
 		adap->vres.ddp.start = val[3];
 		adap->vres.ddp.size = val[4] - val[3] + 1;
 		adap->params.ofldq_wr_cred = val[5];
+
+		/* On T7 with multiple uP cores, each TID is owned by one core
+		 * group and TID bound work requests must be sent on an egress
+		 * queue of that group.
+		 */
+		if (CHELSIO_CHIP_VERSION(adap->params.chip) >= CHELSIO_T7 &&
+		    adap->params.num_up_cores > 1) {
+			params[0] = FW_PARAM_DEV(TID_QID_SEL_MASK);
+			ret = t4_query_params(adap, adap->mbox, adap->pf, 0, 1,
+					      params, val);
+			if (!ret && val[0]) {
+				u32 shift = ffs(val[0]) - 1;
+				u32 groups = val[0] >> shift;
+
+				/* Control queues are allocated num_up_cores per
+				 * port: the mask must be contiguous and select
+				 * at most num_up_cores groups.
+				 */
+				if ((groups & (groups + 1)) ||
+				    groups >= adap->params.num_up_cores) {
+					dev_warn(adap->pdev_dev,
+						 "ignoring TID_QID_SEL_MASK %#x for %u uP cores\n",
+						 val[0], adap->params.num_up_cores);
+				} else {
+					adap->params.tid_qid_sel_mask = val[0];
+					adap->params.tid_qid_sel_shift = shift;
+				}
+			}
+		}
 
 		if (caps_cmd.niccaps & htons(FW_CAPS_CONFIG_NIC_HASHFILTER)) {
 			init_hash_filter(adap);

@@ -246,7 +246,7 @@ int cxgb4_alloc_stid(struct tid_info *t, int family, void *data);
 int cxgb4_alloc_sftid(struct tid_info *t, int family, void *data);
 void cxgb4_free_atid(struct tid_info *t, unsigned int atid);
 void cxgb4_free_stid(struct tid_info *t, unsigned int stid, int family);
-void cxgb4_remove_tid(struct tid_info *t, unsigned int qid, unsigned int tid,
+void cxgb4_remove_tid(struct tid_info *t, unsigned int port, unsigned int tid,
 		      unsigned short family);
 struct in6_addr;
 

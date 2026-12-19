@@ -67,7 +67,7 @@ config CHELSIO_T3
 	  will be called cxgb3.
 
 config CHELSIO_T4
-	tristate "Chelsio Communications T4/T5/T6 Ethernet support"
+	tristate "Chelsio Communications T4/T5/T6/T7 Ethernet support"
 	depends on PCI && (TLS || TLS=n)
 	depends on PTP_1588_CLOCK_OPTIONAL
 	select FW_LOADER
@@ -75,8 +75,8 @@ config CHELSIO_T4
 	select ZLIB_DEFLATE
 	help
 	  This driver supports Chelsio T4, T5 & T6 based gigabit, 10Gb Ethernet
-	  adapter and T5/T6 based 40Gb and T6 based 25Gb, 50Gb and 100Gb
-	  Ethernet adapters.
+	  adapter, T5/T6 based 40Gb, T6 based 25Gb, 50Gb and 100Gb, and T7
+	  based 200Gb and 400Gb Ethernet adapters.
 
 	  For general information about Chelsio and our products, visit
 	  our website at <http://www.chelsio.com>.
@@ -90,7 +90,7 @@ config CHELSIO_T4
 	  will be called cxgb4.
 
 config CHELSIO_T4_DCB
-	bool "Data Center Bridging (DCB) Support for Chelsio T4/T5/T6 cards"
+	bool "Data Center Bridging (DCB) Support for Chelsio T4/T5/T6/T7 cards"
 	default n
 	depends on CHELSIO_T4 && DCB
 	help

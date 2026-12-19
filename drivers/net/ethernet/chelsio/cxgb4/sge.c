@@ -3124,8 +3124,10 @@ static inline int uld_send(struct adapter *adap, struct sk_buff *skb,
 	unsigned int idx = skb_txq(skb);
 
 	if (unlikely(is_ctrl_pkt(skb))) {
-		/* Single ctrl queue is a requirement for LE workaround path */
-		if (adap->tids.nsftids)
+		/* Single ctrl queue is a requirement for LE workaround path,
+		 * unless the queue is selected by the TID's uP core group.
+		 */
+		if (adap->tids.nsftids && !adap->params.tid_qid_sel_mask)
 			idx = 0;
 		return ctrl_xmit(&adap->sge.ctrlq[idx], skb);
 	}

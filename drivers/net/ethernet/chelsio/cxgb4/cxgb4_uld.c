@@ -105,6 +105,21 @@ static int uldrx_handler(struct sge_rspq *q, const __be64 *rsp,
 	return 0;
 }
 
+/* Free the first @n Rx queues of @rxq_info and their MSI-X entries */
+static void free_uld_rxqs(struct adapter *adap,
+			  struct sge_uld_rxq_info *rxq_info, unsigned int n)
+{
+	struct sge_ofld_rxq *q = rxq_info->uldrxq;
+
+	for ( ; n; n--, q++) {
+		if (q->rspq.desc)
+			free_rspq_fl(adap, &q->rspq,
+				     q->fl.size ? &q->fl : NULL);
+		if (q->msix)
+			cxgb4_free_msix_idx_in_bmap(adap, q->msix->idx);
+	}
+}
+
 static int alloc_uld_rxqs(struct adapter *adap,
 			  struct sge_uld_rxq_info *rxq_info, bool lro)
 {
@@ -159,15 +174,26 @@ static int alloc_uld_rxqs(struct adapter *adap,
 	}
 	return 0;
 freeout:
-	q = rxq_info->uldrxq;
-	for ( ; i; i--, q++) {
-		if (q->rspq.desc)
-			free_rspq_fl(adap, &q->rspq,
-				     q->fl.size ? &q->fl : NULL);
-		if (q->msix)
-			cxgb4_free_msix_idx_in_bmap(adap, q->msix->idx);
-	}
+	free_uld_rxqs(adap, rxq_info, i);
 	return err;
+}
+
+/* Route the completions of all control queues of @port to @cmplqid.
+ * Control queues are allocated num_up_cores per port.
+ */
+static int uld_set_ctrlq_cmplqid(struct adapter *adap, int port, u32 cmplqid)
+{
+	struct sge *s = &adap->sge;
+	int k, idx, ret = 0;
+
+	for (k = 0; k < adap->params.num_up_cores; k++) {
+		idx = port * adap->params.num_up_cores + k;
+		ret = t4_sge_mod_ctrl_txq(adap, s->ctrlq[idx].q.cntxt_id,
+					  cmplqid);
+		if (ret)
+			break;
+	}
+	return ret;
 }
 
 static int
@@ -182,20 +208,20 @@ setup_sge_queues_uld(struct adapter *adap, unsigned int uld_type, bool lro)
 
 	/* Tell uP to route control queue completions to rdma rspq */
 	if (adap->flags & CXGB4_FULL_INIT_DONE && uld_type == CXGB4_ULD_RDMA) {
-		struct sge *s = &adap->sge;
-		unsigned int cmplqid;
-		u32 param, cmdop;
-
-		cmdop = FW_PARAMS_PARAM_DMAQ_EQ_CMPLIQID_CTRL;
 		for_each_port(adap, i) {
-			cmplqid = rxq_info->uldrxq[i].rspq.cntxt_id;
-			param = (FW_PARAMS_MNEM_V(FW_PARAMS_MNEM_DMAQ) |
-				 FW_PARAMS_PARAM_X_V(cmdop) |
-				 FW_PARAMS_PARAM_YZ_V(s->ctrlq[i].q.cntxt_id));
-			ret = t4_set_params(adap, adap->mbox, adap->pf,
-					    0, 1, &param, &cmplqid);
+			ret = uld_set_ctrlq_cmplqid(adap, i,
+						    rxq_info->uldrxq[i].rspq.cntxt_id);
+			if (ret)
+				goto unwind;
 		}
 	}
+	return 0;
+
+unwind:
+	/* Point the control queues updated so far back to the default */
+	for ( ; i >= 0; i--)
+		uld_set_ctrlq_cmplqid(adap, i, 0);
+	free_uld_rxqs(adap, rxq_info, rxq_info->nrxq + rxq_info->nciq);
 	return ret;
 }
 
@@ -214,18 +240,10 @@ static void free_sge_queues_uld(struct adapter *adap, unsigned int uld_type)
 	struct sge_uld_rxq_info *rxq_info = adap->sge.uld_rxq_info[uld_type];
 
 	if (adap->flags & CXGB4_FULL_INIT_DONE && uld_type == CXGB4_ULD_RDMA) {
-		struct sge *s = &adap->sge;
-		u32 param, cmdop, cmplqid = 0;
 		int i;
 
-		cmdop = FW_PARAMS_PARAM_DMAQ_EQ_CMPLIQID_CTRL;
-		for_each_port(adap, i) {
-			param = (FW_PARAMS_MNEM_V(FW_PARAMS_MNEM_DMAQ) |
-				 FW_PARAMS_PARAM_X_V(cmdop) |
-				 FW_PARAMS_PARAM_YZ_V(s->ctrlq[i].q.cntxt_id));
-			t4_set_params(adap, adap->mbox, adap->pf,
-				      0, 1, &param, &cmplqid);
-		}
+		for_each_port(adap, i)
+			uld_set_ctrlq_cmplqid(adap, i, 0);
 	}
 
 	if (rxq_info->nciq)
@@ -732,6 +750,16 @@ static void cxgb4_uld_alloc_resources(struct adapter *adap,
 		return;
 	if (type == CXGB4_ULD_ISCSIT && is_t4(adap->params.chip))
 		return;
+	/* With more than one uP core, control queues are allocated per core
+	 * and TIDs belong to core groups.  The in-tree ULDs still select
+	 * their control and Tx queues by port, so do not attach them.
+	 */
+	if (adap->params.num_up_cores > 1) {
+		dev_info(adap->pdev_dev,
+			 "ULD type %d not supported with %u uP cores\n",
+			 type, adap->params.num_up_cores);
+		return;
+	}
 	ret = cfg_queues_uld(adap, type, p);
 	if (ret)
 		goto out;
