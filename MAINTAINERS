@@ -14267,6 +14267,14 @@ S:	Maintained
 F:	Documentation/filesystems/isofs.rst
 F:	fs/isofs/
 
+IT5570 AMI WMI DRIVER
+M:	Stefan Kerkmann <s.kerkmann@pengutronix.de>
+R:	kernel@pengutronix.de
+L:	platform-driver-x86@vger.kernel.org
+S:	Maintained
+F:	Documentation/wmi/devices/it5570_ami_wmi.rst
+F:	drivers/platform/x86/it5570_ami_wmi.c
+
 IT87 HARDWARE MONITORING DRIVER
 M:	Jean Delvare <jdelvare@suse.com>
 L:	linux-hwmon@vger.kernel.org

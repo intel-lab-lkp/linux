@@ -1006,6 +1006,25 @@ config INTEL_SCU_IPC_UTIL
 	  low level access for debug work and updating the firmware. Say
 	  N unless you will be doing this on an Intel MID platform.
 
+config IT5570_AMI_WMI
+	tristate "ITE IT5570 AMI WMI Driver"
+	depends on ACPI_WMI
+	depends on DMI
+	select ACPI_PLATFORM_PROFILE
+	help
+	  This driver provides platform support for power profile
+	  switching through the AMI Aptio WMI interface on boards using
+	  the ITE IT5570 embedded controller.
+
+	  Supported boards are the GMKTec NucBox EVO-T1, NucBox EVO-X2,
+	  EVO-X2S, NucBox K8, NucBox K9, NucBox K12, NucBox K15 and
+	  M6 Ultra, as well as the Six United AXB35-02 and its rebrands
+	  Bosgame BeyondMax Series, FEVM FAEX9 and CORSAIR AI WORKSTATION
+	  300.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called it5570_ami_wmi.
+
 source "drivers/platform/x86/siemens/Kconfig"
 
 config SILICOM_PLATFORM
