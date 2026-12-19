@@ -1364,6 +1364,8 @@ static void remove_event_file_dir(struct trace_event_file *file)
 	eventfs_remove_dir(file->ei);
 	list_del(&file->list);
 	remove_subsystem(file->system);
+	if (test_and_clear_bit(EVENT_FILE_FL_FILTERED_BIT, &file->flags))
+		trace_buffered_event_disable();
 	free_event_filter(file->filter);
 	file->flags |= EVENT_FILE_FL_FREED;
 	event_file_put(file);
