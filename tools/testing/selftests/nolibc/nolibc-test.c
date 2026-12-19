@@ -1033,8 +1033,10 @@ int test_file_stream_wsr(void)
 		return -1;
 
 	f = fdopen(fd, "w+");
-	if (!f)
+	if (!f) {
+		close(fd);
 		return -1;
+	}
 
 	errno = 0;
 	r = fwrite(dataout, 1, datasz, f);
