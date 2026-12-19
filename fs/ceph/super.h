@@ -571,6 +571,9 @@ struct ceph_netfs_request_data {
 
 	/* Set it if the request is a random read miss, not readahead */
 	bool file_ra_random;
+
+	/* Set it if read without Fc: see ceph_folio_may_be_stale() */
+	bool no_fc;
 };
 
 static inline struct ceph_inode_info *
