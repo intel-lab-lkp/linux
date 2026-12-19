@@ -1054,8 +1054,7 @@ static u64 get_writepages_data_length(struct inode *inode,
  * If we get a write error, mark the mapping for error, but still adjust the
  * dirty page accounting (i.e., folio is no longer dirty).
  */
-static int write_folio_nounlock(struct folio *folio,
-		struct writeback_control *wbc)
+static int write_folio_nounlock(struct folio *folio)
 {
 	struct page *page;
 	struct inode *inode = folio->mapping->host;
@@ -1074,6 +1073,8 @@ static int write_folio_nounlock(struct folio *folio,
 	bool caching = ceph_is_cache_enabled(inode);
 	struct page *bounce_page = NULL;
 	u32 alloc_hint_flags = READ_ONCE(fsc->mount_options->alloc_hint_flags);
+	/* the caller has no wbc, which a redirty needs */
+	struct writeback_control wbc = {};
 
 	doutc(cl, "%llx.%llx folio %p idx %lu\n", ceph_vinop(inode), folio,
 	      folio->index);
@@ -1095,7 +1096,7 @@ static int write_folio_nounlock(struct folio *folio,
 		/* we should only noop if called by kswapd */
 		WARN_ON(!(current->flags & PF_MEMALLOC));
 		ceph_put_snap_context(oldest);
-		folio_redirty_for_writepage(wbc, folio);
+		folio_redirty_for_writepage(&wbc, folio);
 		return 0;
 	}
 	ceph_put_snap_context(oldest);
@@ -1142,7 +1143,7 @@ static int write_folio_nounlock(struct folio *folio,
 				    ceph_wbc.truncate_seq,
 				    ceph_wbc.truncate_size, true);
 	if (IS_ERR(req)) {
-		folio_redirty_for_writepage(wbc, folio);
+		folio_redirty_for_writepage(&wbc, folio);
 		if (atomic_long_dec_return(&fsc->writeback_count) <
 				CONGESTION_OFF_THRESH(fsc->mount_options->congestion_kb))
 			fsc->write_congested = false;
@@ -1165,7 +1166,7 @@ static int write_folio_nounlock(struct folio *folio,
 						    CEPH_FSCRYPT_BLOCK_SIZE, 0,
 						    GFP_NOFS);
 		if (IS_ERR(bounce_page)) {
-			folio_redirty_for_writepage(wbc, folio);
+			folio_redirty_for_writepage(&wbc, folio);
 			folio_end_writeback(folio);
 			ceph_osdc_put_request(req);
 			if (atomic_long_dec_return(&fsc->writeback_count) <
@@ -1200,14 +1201,11 @@ static int write_folio_nounlock(struct folio *folio,
 		err = len;
 
 	if (err < 0) {
-		struct writeback_control tmp_wbc;
-		if (!wbc)
-			wbc = &tmp_wbc;
 		if (err == -ERESTARTSYS) {
 			/* killed by SIGKILL */
 			doutc(cl, "%llx.%llx interrupted page %p\n",
 			      ceph_vinop(inode), folio);
-			folio_redirty_for_writepage(wbc, folio);
+			folio_redirty_for_writepage(&wbc, folio);
 			folio_end_writeback(folio);
 			if (atomic_long_dec_return(&fsc->writeback_count) <
 					CONGESTION_OFF_THRESH(fsc->mount_options->congestion_kb))
@@ -1219,7 +1217,6 @@ static int write_folio_nounlock(struct folio *folio,
 		doutc(cl, "%llx.%llx setting mapping error %d %p\n",
 		      ceph_vinop(inode), err, folio);
 		mapping_set_error(&inode->i_data, err);
-		wbc->pages_skipped++;
 	} else {
 		doutc(cl, "%llx.%llx cleaned page %p\n",
 		      ceph_vinop(inode), folio);
@@ -2321,7 +2318,7 @@ ceph_find_incompatible(struct folio *folio)
 		doutc(cl, " %llx.%llx folio %p snapc %p not current, but oldest\n",
 		      ceph_vinop(inode), folio, snapc);
 		if (folio_clear_dirty_for_io(folio)) {
-			int r = write_folio_nounlock(folio, NULL);
+			int r = write_folio_nounlock(folio);
 			if (r < 0)
 				return ERR_PTR(r);
 		}
@@ -2987,7 +2984,7 @@ retry_caps:
 		folio_unlock(folio);
 
 		if (IS_ERR(snapc)) {
-			ret = VM_FAULT_SIGBUS;
+			ret = vmf_error(PTR_ERR(snapc));
 			break;
 		}
 
