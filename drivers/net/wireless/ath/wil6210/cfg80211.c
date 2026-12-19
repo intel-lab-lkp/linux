@@ -2817,7 +2817,11 @@ struct wil6210_priv *wil_cfg80211_init(struct device *dev)
 
 	/* default monitor channel */
 	ch = wiphy->bands[NL80211_BAND_60GHZ]->channels;
-	cfg80211_chandef_create(&wil->monitor_chandef, ch, NL80211_CHAN_NO_HT);
+	wil->monitor_chandef = (struct cfg80211_chan_def) {
+		.chan = ch,
+		.width = NL80211_CHAN_WIDTH_20_NOHT,
+		.center_freq1 = ch->center_freq,
+	};
 
 	return wil;
 }
