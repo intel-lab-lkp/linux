@@ -1043,19 +1043,44 @@ static size_t smb2_query_info_rsp_bound(const struct smb_version_values *vals,
 	size_t hdr_len = offsetof(struct smb2_query_info_rsp, Buffer);
 	/* Both pathnames come from the PATH_MAX-byte d_path() buffer. */
 	size_t path_len = PATH_MAX * sizeof(__le16);
-	size_t default_bound = compound ? 0 : MAX_CIFS_SMALL_BUFFER_SIZE - sizeof(__be32);
+	size_t min_payload = MAX_CIFS_SMALL_BUFFER_SIZE - sizeof(__be32);
+
+	if (req->InfoType == SMB2_O_INFO_FILESYSTEM) {
+		switch (req->FileInfoClass) {
+		case FS_DEVICE_INFORMATION:
+		case FS_SIZE_INFORMATION:
+		case FS_FULL_SIZE_INFORMATION:
+		case FS_OBJECT_ID_INFORMATION:
+		case FS_SECTOR_SIZE_INFORMATION:
+		case FS_CONTROL_INFORMATION:
+		case FS_POSIX_INFORMATION:
+			return min_payload;
+		}
+	}
 
 	if (req->InfoType != SMB2_O_INFO_FILE)
-		return default_bound;
+		return compound ? 0 : min_payload;
 
 	switch (req->FileInfoClass) {
+	case FILE_ACCESS_INFORMATION:
+	case FILE_BASIC_INFORMATION:
+	case FILE_STANDARD_INFORMATION:
+	case FILE_ALIGNMENT_INFORMATION:
+	case FILE_INTERNAL_INFORMATION:
+	case FILE_NETWORK_OPEN_INFORMATION:
+	case FILE_EA_INFORMATION:
+	case FILE_POSITION_INFORMATION:
+	case FILE_MODE_INFORMATION:
+	case FILE_COMPRESSION_INFORMATION:
+	case FILE_ATTRIBUTE_TAG_INFORMATION:
+		return min_payload;
 	case FILE_ALL_INFORMATION:
 		/* The entire pathname is converted before checking the limit. */
 		return hdr_len + offsetof(struct smb2_file_all_info, FileName) + path_len;
 	case SMB_FIND_FILE_POSIX_INFO:
 		/* Standalone replies can send a long pathname in a separate iov. */
 		if (!compound)
-			return default_bound;
+			return min_payload;
 		/* POSIX info checks the output limit before copying the name. */
 		return hdr_len + min_t(size_t, SMB311_POSIX_QINFO_FIXED_SIZE + path_len,
 				       le32_to_cpu(req->OutputBufferLength));
@@ -1066,7 +1091,7 @@ static size_t smb2_query_info_rsp_bound(const struct smb_version_values *vals,
 	case FILE_NORMALIZED_NAME_INFORMATION:
 		return 0;
 	default:
-		return default_bound;
+		return compound ? 0 : min_payload;
 	}
 }
 
