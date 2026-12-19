@@ -871,13 +871,25 @@ find_cifs_entry(const unsigned int xid, struct cifs_tcon *tcon, loff_t pos,
 	return rc;
 }
 
-static bool emit_cached_dirents(struct cached_dirents *cde,
+static void emit_cached_dirents(struct cached_dirents *cde,
 				struct dir_context *ctx)
 {
 	struct cached_dirent *dirent;
 	bool rc;
 
-	list_for_each_entry(dirent, &cde->entries, entry) {
+	dirent = list_last_entry_or_null(&cde->entries, struct cached_dirent, entry);
+	if (!dirent || ctx->pos > dirent->pos)
+		return;
+
+	/*
+	 * Readers share the hint.  If a seek or another reader put it
+	 * ahead of the requested position, restart at the head.
+	 */
+	dirent = READ_ONCE(cde->resume);
+	if (!dirent || ctx->pos < dirent->pos)
+		dirent = list_first_entry(&cde->entries, struct cached_dirent, entry);
+
+	list_for_each_entry_from(dirent, &cde->entries, entry) {
 		/*
 		 * Skip all early entries prior to the current lseek()
 		 * position.
@@ -900,11 +912,12 @@ static bool emit_cached_dirents(struct cached_dirents *cde,
 		rc = dir_emit(ctx, dirent->name, dirent->namelen,
 			      dirent->fattr.cf_uniqueid,
 			      dirent->fattr.cf_dtype);
-		if (!rc)
-			return rc;
+		if (!rc) {
+			WRITE_ONCE(cde->resume, dirent);
+			return;
+		}
 		ctx->pos++;
 	}
-	return true;
 }
 
 static void update_cached_dirents_count(struct cached_dirents *cde,
@@ -928,6 +941,8 @@ static void finished_cached_dirents_count(struct cached_dirents *cde,
 	if (ctx->pos != cde->pos)
 		return;
 
+	/* No more entries may be appended once readers see this list. */
+	cde->file = NULL;
 	cde->is_valid = 1;
 }
 
@@ -1133,31 +1148,27 @@ int cifs_readdir(struct file *file, struct dir_context *ctx)
 	}
 
 	rc = open_cached_dir(xid, tcon, full_path, cifs_sb, false, &cfid);
-	cifs_put_tlink(tlink);
 	if (rc)
 		goto cache_not_found;
 
 	mutex_lock(&cfid->dirents.de_mutex);
 	/*
-	 * If this was reading from the start of the directory
-	 * we need to initialize scanning and storing the
-	 * directory content.
+	 * Only the first scan may populate this cache.  The builder
+	 * drops its file pointer on completion, but pos stays nonzero.
 	 */
-	if (ctx->pos == 0 && cfid->dirents.file == NULL) {
+	if (ctx->pos == 0 && !cfid->dirents.pos) {
 		cfid->dirents.file = file;
 		cfid->dirents.pos = 2;
 	}
 	/*
-	 * If we already have the entire directory cached then
-	 * we can just serve the cache.
+	 * Once complete, the list is immutable.  Invalidation prevents
+	 * new lookups but leaves the entries in place until the last
+	 * reference to cfid is dropped.
 	 */
 	if (cfid->dirents.is_valid) {
-		if (!dir_emit_dots(file, ctx)) {
-			mutex_unlock(&cfid->dirents.de_mutex);
-			goto rddir2_exit;
-		}
-		emit_cached_dirents(&cfid->dirents, ctx);
 		mutex_unlock(&cfid->dirents.de_mutex);
+		if (dir_emit_dots(file, ctx))
+			emit_cached_dirents(&cfid->dirents, ctx);
 		goto rddir2_exit;
 	}
 	mutex_unlock(&cfid->dirents.de_mutex);
@@ -1273,6 +1284,7 @@ int cifs_readdir(struct file *file, struct dir_context *ctx)
 rddir2_exit:
 	if (cfid)
 		close_cached_dir(cfid);
+	cifs_put_tlink(tlink);
 	free_dentry_path(page);
 	free_xid(xid);
 	return rc;
