@@ -5891,18 +5891,19 @@ static int ptp_ocp_dpll_direction_set(const struct dpll_pin *pin,
 {
 	struct ptp_ocp_sma_connector *sma = pin_priv;
 	struct ptp_ocp *bp = dpll_priv;
-	enum ptp_ocp_sma_mode mode;
 	int sma_nr = (sma - bp->sma);
+	enum ptp_ocp_sma_mode mode;
 	int err;
 
+	mode = direction == DPLL_PIN_DIRECTION_INPUT ? SMA_MODE_IN :
+						      SMA_MODE_OUT;
 	mutex_lock(&bp->sma_lock);
-	if (sma->fixed_dir) {
+	if (sma->fixed_dir)
 		err = -EOPNOTSUPP;
-	} else {
-		mode = direction == DPLL_PIN_DIRECTION_INPUT ?
-				    SMA_MODE_IN : SMA_MODE_OUT;
+	else if (mode == sma->mode)
+		err = 0;
+	else
 		err = ptp_ocp_sma_store_val(bp, 0, mode, sma_nr + 1);
-	}
 	mutex_unlock(&bp->sma_lock);
 	return err;
 }
