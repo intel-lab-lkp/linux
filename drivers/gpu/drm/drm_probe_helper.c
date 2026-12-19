@@ -147,12 +147,17 @@ static int drm_helper_probe_add_cmdline_mode(struct drm_connector *connector)
 {
 	struct drm_cmdline_mode *cmdline_mode;
 	struct drm_display_mode *mode;
+	bool match_interlace = true;
 
 	cmdline_mode = &connector->cmdline_mode;
 	if (!cmdline_mode->specified)
 		return 0;
 
-	/* Only add a GTF mode if we find no matching probed modes */
+	/*
+	 * Only create a mode if no probed mode matches. Prefer a probed mode
+	 * whose interlace flag matches the video= mode, then accept either.
+	 */
+again:
 	list_for_each_entry(mode, &connector->probed_modes, head) {
 		if (mode->hdisplay != cmdline_mode->xres ||
 		    mode->vdisplay != cmdline_mode->yres)
@@ -164,9 +169,18 @@ static int drm_helper_probe_add_cmdline_mode(struct drm_connector *connector)
 				continue;
 		}
 
+		if (match_interlace &&
+		    !!(mode->flags & DRM_MODE_FLAG_INTERLACE) != cmdline_mode->interlace)
+			continue;
+
 		/* Mark the matching mode as being preferred by the user */
 		mode->type |= DRM_MODE_TYPE_USERDEF;
 		return 0;
+	}
+
+	if (match_interlace) {
+		match_interlace = false;
+		goto again;
 	}
 
 	mode = drm_mode_create_from_cmdline_mode(connector->dev,
