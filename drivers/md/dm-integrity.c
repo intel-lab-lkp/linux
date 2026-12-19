@@ -3913,6 +3913,21 @@ static bool dm_integrity_may_recalc_dirty_bitmap(struct dm_integrity_c *ic)
 	return true;
 }
 
+static bool dm_integrity_recalc_sector_unaligned(struct dm_integrity_c *ic)
+{
+	if (!(ic->sb->flags & cpu_to_le32(SB_FLAG_RECALCULATING)))
+		return false;
+
+	if (ic->reset_recalculate_flag &&
+	    !((ic->sb->flags & cpu_to_le32(SB_FLAG_DIRTY_BITMAP)) &&
+	      ic->mode != 'B' &&
+	      (!ic->internal_hash || dm_integrity_disable_recalculate(ic))))
+		return false;
+
+	return (le64_to_cpu(ic->sb->recalc_sector) &
+		(ic->sectors_per_block - 1)) != 0;
+}
+
 static void dm_integrity_resume(struct dm_target *ti)
 {
 	struct dm_integrity_c *ic = ti->private;
@@ -3954,7 +3969,17 @@ static void dm_integrity_resume(struct dm_target *ti)
 		goto skip_writes;
 	}
 
+	if (unlikely(dm_integrity_recalc_sector_unaligned(ic))) {
+		memcpy(ic->sb, ic->sb_copy, sizeof(struct superblock));
+		DMERR("Corrupted superblock, recalc_sector is not aligned to block_size");
+		dm_integrity_io_error(ic, "superblock check", -EINVAL);
+		goto skip_writes;
+	}
+
 	if ((ic->sb->flags & flags) != flags) {
+		if ((flags & cpu_to_le32(SB_FLAG_RECALCULATING)) &&
+		    !(ic->sb->flags & cpu_to_le32(SB_FLAG_RECALCULATING)))
+			ic->sb->recalc_sector = cpu_to_le64(0);
 		ic->sb->flags |= flags;
 		r = sync_rw_sb(ic, REQ_OP_WRITE | REQ_FUA);
 		if (unlikely(r))
@@ -5427,6 +5452,12 @@ try_smaller_buffer:
 	    dm_integrity_disable_recalculate(ic)) {
 		ti->error = "Recalculating with HMAC is disabled for security reasons - if you really need it, use the argument \"legacy_recalculate\"";
 		r = -EOPNOTSUPP;
+		goto bad;
+	}
+
+	if (ic->mode != 'R' && dm_integrity_recalc_sector_unaligned(ic)) {
+		ti->error = "Corrupted superblock, recalc_sector is not aligned to block_size";
+		r = -EINVAL;
 		goto bad;
 	}
 
