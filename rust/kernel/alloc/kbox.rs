@@ -97,8 +97,8 @@ use pin_init::ZeroableOption;
 ///
 /// # Invariants
 ///
-/// `self.0` is always properly aligned and either points to memory allocated with `A` or, for
-/// zero-sized types, is a dangling, well aligned pointer.
+/// `self.0` is always aligned to `A::MIN_ALIGN` as well as `T`, and either points to memory
+/// allocated with `A` or, for zero-sized values, is a dangling pointer.
 #[repr(transparent)]
 #[derive(core::marker::CoercePointee)]
 pub struct Box<#[pointee] T: ?Sized, A: Allocator>(NonNull<T>, PhantomData<A>);
@@ -172,7 +172,8 @@ where
     /// aligned for and holds a valid `T`. The caller passes ownership of the allocation to the
     /// `Box`.
     ///
-    /// For ZSTs, `raw` must be a dangling, well aligned pointer.
+    /// For ZSTs and empty slices, `raw` must be a dangling pointer aligned to both `T` and
+    /// `A::MIN_ALIGN`.
     #[inline]
     pub const unsafe fn from_raw(raw: *mut T) -> Self {
         // INVARIANT: Validity of `raw` is guaranteed by the safety preconditions of this function.
@@ -274,8 +275,9 @@ where
         let layout = Layout::new::<MaybeUninit<T>>();
         let ptr = A::alloc(layout, flags, NumaNode::NO_NODE)?;
 
-        // INVARIANT: `ptr` is either a dangling pointer or points to memory allocated with `A`,
-        // which is sufficient in size and alignment for storing a `T`.
+        // INVARIANT: By the guarantees of `A::alloc`, `ptr` is aligned to `A::MIN_ALIGN` as well
+        // as `T`, and is either a dangling pointer or points to memory allocated with `A` of
+        // sufficient size.
         Ok(Box(ptr.cast(), PhantomData))
     }
 
@@ -366,7 +368,16 @@ where
         E: From<AllocError>,
         E: From<E2>,
     {
-        let mut buffer = super::Vec::<T, A>::with_capacity(len, flags)?;
+        let mut buffer = if len == 0 || core::mem::size_of::<T>() == 0 {
+            let ptr = super::dangling_from_layout::<A>(Layout::new::<T>())
+                .cast()
+                .as_ptr();
+            // SAFETY: For `len == 0` or zero-sized types, `ptr` is a dangling, well-aligned
+            // pointer and `length` and `capacity` are zero.
+            unsafe { super::Vec::<T, A>::from_raw_parts(ptr, 0, 0) }
+        } else {
+            super::Vec::<T, A>::with_capacity(len, flags)?
+        };
         for i in 0..len {
             let ptr = buffer.spare_capacity_mut().as_mut_ptr().cast();
             // SAFETY:
@@ -377,7 +388,7 @@ where
 
             // SAFETY:
             // - `i + 1 <= len`, hence we don't exceed the capacity, due to the call to
-            //   `with_capacity()` above.
+            //   `with_capacity()` above (or `usize::MAX` capacity for zero-sized types).
             // - The new value at index buffer.len() + 1 is the only element being added here, and
             //   it has been initialized above by `raw_try_init(ptr, i)`.
             unsafe { buffer.inc_len(1) };
@@ -386,8 +397,10 @@ where
         let (ptr, _, _) = buffer.into_raw_parts();
         let slice = core::ptr::slice_from_raw_parts_mut(ptr, len);
 
-        // SAFETY: `slice` points to an allocation allocated with `A` (`buffer`) and holds a valid
-        // `[T]`.
+        // SAFETY:
+        // - For non-empty slices of non-ZSTs, `slice` points to an allocation allocated with `A`
+        //   (`buffer`) and holds a valid `[T]`.
+        // - Otherwise, `slice` is a dangling pointer aligned to both `T` and `A::MIN_ALIGN`.
         Ok(Pin::from(unsafe { Box::from_raw(slice) }))
     }
 
@@ -503,8 +516,8 @@ where
     }
 }
 
-// SAFETY: The pointer returned by `into_foreign` comes from a well aligned
-// pointer to `T` allocated by `A`.
+// SAFETY: By the type invariant of `Box`, the pointer returned by `into_foreign` is always
+// aligned to `max(align_of::<T>(), A::MIN_ALIGN) == Self::FOREIGN_ALIGN`.
 unsafe impl<T, A> ForeignOwnable for Box<T, A>
 where
     A: Allocator,
@@ -548,8 +561,8 @@ where
     }
 }
 
-// SAFETY: The pointer returned by `into_foreign` comes from a well aligned
-// pointer to `T` allocated by `A`.
+// SAFETY: By the type invariant of `Box`, the pointer returned by `into_foreign` is always
+// aligned to `max(align_of::<T>(), A::MIN_ALIGN) == Self::FOREIGN_ALIGN`.
 unsafe impl<T, A> ForeignOwnable for Pin<Box<T, A>>
 where
     A: Allocator,

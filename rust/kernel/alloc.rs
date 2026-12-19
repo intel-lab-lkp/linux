@@ -181,8 +181,9 @@ pub unsafe trait Allocator {
     ///
     /// # Guarantees
     ///
-    /// Any pointer allocated by this allocator is guaranteed to be aligned to `MIN_ALIGN` even if
-    /// the requested layout has a smaller alignment.
+    /// - `MIN_ALIGN` is a power of two.
+    /// - Any pointer allocated by this allocator, including for zero-sized layouts, is guaranteed
+    ///   to be aligned to `MIN_ALIGN` even if the requested layout has a smaller alignment.
     const MIN_ALIGN: usize;
 
     /// Allocate memory based on `layout`, `flags` and `nid`.
@@ -197,7 +198,7 @@ pub unsafe trait Allocator {
     /// When the return value is `Ok(ptr)`, then `ptr` is
     /// - valid for reads and writes for `layout.size()` bytes, until it is passed to
     ///   [`Allocator::free`] or [`Allocator::realloc`],
-    /// - aligned to `layout.align()`,
+    /// - aligned to `max(layout.align(), Self::MIN_ALIGN)`,
     ///
     /// Additionally, `Flags` are honored as documented in
     /// <https://docs.kernel.org/core-api/mm-api.html#mm-api-gfp-flags>.
@@ -280,10 +281,11 @@ pub unsafe trait Allocator {
     }
 }
 
-/// Returns a properly aligned dangling pointer from the given `layout`.
-pub(crate) fn dangling_from_layout(layout: Layout) -> NonNull<u8> {
-    let ptr = layout.align() as *mut u8;
+/// Returns a properly aligned dangling pointer from the given `layout` for allocator `A`.
+pub(crate) fn dangling_from_layout<A: Allocator>(layout: Layout) -> NonNull<u8> {
+    let align = core::cmp::max(layout.align(), A::MIN_ALIGN);
+    let ptr = core::ptr::without_provenance_mut(align);
 
-    // SAFETY: `layout.align()` (and hence `ptr`) is guaranteed to be non-zero.
+    // SAFETY: `layout.align()` (and hence `align` and `ptr`) is guaranteed to be non-zero.
     unsafe { NonNull::new_unchecked(ptr) }
 }

@@ -88,11 +88,12 @@ impl ReallocFunc {
     ///
     /// # Guarantees
     ///
-    /// This method has the same guarantees as `Allocator::realloc`. Additionally
+    /// This method has the same guarantees as [`Allocator::realloc`] for allocator `A`.
+    /// Additionally:
     /// - it accepts any pointer to a valid memory allocation allocated by this function.
     /// - memory allocated by this function remains valid until it is passed to this function.
     #[inline]
-    unsafe fn call(
+    unsafe fn call<A: Allocator>(
         &self,
         ptr: Option<NonNull<u8>>,
         layout: Layout,
@@ -126,7 +127,7 @@ impl ReallocFunc {
         };
 
         let ptr = if size == 0 {
-            crate::alloc::dangling_from_layout(layout)
+            crate::alloc::dangling_from_layout::<A>(layout)
         } else {
             NonNull::new(raw_ptr).ok_or(AllocError)?
         };
@@ -164,7 +165,7 @@ unsafe impl Allocator for Kmalloc {
         let layout = Kmalloc::aligned_layout(layout);
 
         // SAFETY: `ReallocFunc::call` has the same safety requirements as `Allocator::realloc`.
-        unsafe { ReallocFunc::KREALLOC.call(ptr, layout, old_layout, flags, nid) }
+        unsafe { ReallocFunc::KREALLOC.call::<Self>(ptr, layout, old_layout, flags, nid) }
     }
 }
 
@@ -236,7 +237,7 @@ unsafe impl Allocator for Vmalloc {
     ) -> Result<NonNull<[u8]>, AllocError> {
         // SAFETY: If not `None`, `ptr` is guaranteed to point to valid memory, which was previously
         // allocated with this `Allocator`.
-        unsafe { ReallocFunc::VREALLOC.call(ptr, layout, old_layout, flags, nid) }
+        unsafe { ReallocFunc::VREALLOC.call::<Self>(ptr, layout, old_layout, flags, nid) }
     }
 }
 
@@ -261,7 +262,7 @@ unsafe impl Allocator for KVmalloc {
 
         // SAFETY: If not `None`, `ptr` is guaranteed to point to valid memory, which was previously
         // allocated with this `Allocator`.
-        unsafe { ReallocFunc::KVREALLOC.call(ptr, layout, old_layout, flags, nid) }
+        unsafe { ReallocFunc::KVREALLOC.call::<Self>(ptr, layout, old_layout, flags, nid) }
     }
 }
 
@@ -269,8 +270,18 @@ unsafe impl Allocator for KVmalloc {
 #[macros::kunit_tests(rust_allocator)]
 mod tests {
     use super::*;
-    use core::mem::MaybeUninit;
-    use kernel::prelude::*;
+    use core::{
+        mem::MaybeUninit,
+        pin::Pin, //
+    };
+    use kernel::{
+        prelude::*,
+        types::ForeignOwnable,
+        xarray::{
+            AllocKind,
+            XArray, //
+        }, //
+    };
 
     #[test]
     fn test_alignment() -> Result {
@@ -317,6 +328,48 @@ mod tests {
 
         let ta = TestAlign::<LargeAlignBlob, KVmalloc>::new()?;
         assert!(ta.is_aligned_to(8192));
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_zst_alignment() -> Result {
+        #[repr(align(8192))]
+        struct LargeAlignZst;
+
+        fn check_foreign_align<T: ForeignOwnable>(value: T) {
+            let ptr = value.into_foreign();
+            assert_eq!(ptr as usize % T::FOREIGN_ALIGN, 0);
+
+            // SAFETY: `ptr` was returned by `into_foreign` above and has not been reclaimed.
+            unsafe { drop(T::from_foreign(ptr)) };
+        }
+
+        check_foreign_align(KBox::new((), GFP_KERNEL)?);
+        check_foreign_align(VBox::new((), GFP_KERNEL)?);
+        check_foreign_align(KVBox::new((), GFP_KERNEL)?);
+
+        let pinned: Pin<KBox<()>> = KBox::new((), GFP_KERNEL)?.into();
+        check_foreign_align(pinned);
+
+        check_foreign_align(KBox::new(LargeAlignZst, GFP_KERNEL)?);
+        check_foreign_align(VBox::new(LargeAlignZst, GFP_KERNEL)?);
+        check_foreign_align(KVBox::new(LargeAlignZst, GFP_KERNEL)?);
+
+        let empty_slice: Pin<KBox<[u8]>> =
+            KBox::pin_slice::<_, _, Error, _>(|_i| Ok::<u8, Error>(0), 0, GFP_KERNEL)?;
+        assert_eq!(empty_slice.as_ptr() as usize % Kmalloc::MIN_ALIGN, 0);
+
+        let zst_slice: Pin<KBox<[()]>> =
+            KBox::pin_slice::<_, _, Error, _>(|_i| Ok::<(), Error>(()), 4, GFP_KERNEL)?;
+        assert_eq!(zst_slice.as_ptr() as usize % Kmalloc::MIN_ALIGN, 0);
+
+        let xa = KBox::pin_init(XArray::<KBox<()>>::new(AllocKind::Alloc1), GFP_KERNEL)?;
+        let mut guard = xa.lock();
+        assert!(guard
+            .store(0, KBox::new((), GFP_KERNEL)?, GFP_KERNEL)
+            .is_ok());
+        assert!(guard.get(0).is_some());
 
         Ok(())
     }
