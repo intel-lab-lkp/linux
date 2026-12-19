@@ -13,6 +13,7 @@
 #include <linux/dev_printk.h>
 #include <linux/moduleparam.h>
 #include <linux/mutex.h>
+#include <linux/overflow.h>
 #include <linux/platform_device.h>
 #include <linux/time.h>
 #include <linux/types.h>
@@ -124,7 +125,7 @@ MODULE_PARM_DESC(mux_buf_sz_pkts,
 static u32 vidtv_bridge_mux_buf_sz_for_mux_rate(void)
 {
 	u32 max_elapsed_time_msecs =  VIDTV_MAX_SLEEP_USECS / USEC_PER_MSEC;
-	u32 mux_buf_sz = mux_buf_sz_pkts * TS_PACKET_LEN;
+	u32 mux_buf_sz;
 	u32 nbytes_expected;
 
 	nbytes_expected = mux_rate_kbytes_sec;
@@ -188,10 +189,13 @@ static int vidtv_start_streaming(struct vidtv_dvb *dvb)
 		return 0;
 	}
 
-	if (mux_buf_sz_pkts)
-		mux_buf_sz = mux_buf_sz_pkts;
-	else
+	if (mux_buf_sz_pkts) {
+		if (check_mul_overflow(mux_buf_sz_pkts, TS_PACKET_LEN,
+				       &mux_buf_sz))
+			return -EINVAL;
+	} else {
 		mux_buf_sz = vidtv_bridge_mux_buf_sz_for_mux_rate();
+	}
 
 	mux_args.mux_buf_sz  = mux_buf_sz;
 
