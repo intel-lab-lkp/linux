@@ -79,20 +79,23 @@ bool seg6_validate_srh(struct ipv6_sr_hdr *srh, int len, bool reduced)
 struct ipv6_sr_hdr *seg6_get_srh(struct sk_buff *skb, int flags)
 {
 	struct ipv6_sr_hdr *srh;
-	int len, srhoff = 0;
+	int len, ret, srhoff = 0;
 
-	if (ipv6_find_hdr(skb, &srhoff, IPPROTO_ROUTING, NULL, &flags) < 0)
+	ret = ipv6_find_hdr(skb, &srhoff, IPPROTO_ROUTING, NULL, &flags);
+	if (ret == -ENOENT)
 		return NULL;
+	if (ret < 0)
+		return ERR_PTR(ret);
 
 	if (!pskb_may_pull(skb, srhoff + sizeof(*srh)))
-		return NULL;
+		return ERR_PTR(-EINVAL);
 
 	srh = (struct ipv6_sr_hdr *)(skb->data + srhoff);
 
 	len = (srh->hdrlen + 1) << 3;
 
 	if (!pskb_may_pull(skb, srhoff + len))
-		return NULL;
+		return ERR_PTR(-EINVAL);
 
 	/* note that pskb_may_pull may change pointers in header;
 	 * for this reason it is necessary to reload them when needed.
@@ -100,7 +103,7 @@ struct ipv6_sr_hdr *seg6_get_srh(struct sk_buff *skb, int flags)
 	srh = (struct ipv6_sr_hdr *)(skb->data + srhoff);
 
 	if (!seg6_validate_srh(srh, len, true))
-		return NULL;
+		return ERR_PTR(-EINVAL);
 
 	return srh;
 }
@@ -121,7 +124,7 @@ void seg6_icmp_srh(struct sk_buff *skb, struct inet6_skb_parm *opt)
 	skb_reset_network_header(skb);
 
 	srh = seg6_get_srh(skb, 0);
-	if (!srh)
+	if (IS_ERR_OR_NULL(srh))
 		goto out;
 
 	if (srh->type != IPV6_SRCRT_TYPE_4)

@@ -7128,6 +7128,8 @@ static void bpf_update_srh_state(struct sk_buff *skb)
 
 	/* Behind a decapsulation this is a header that nobody has looked at */
 	srh_state->srh = seg6_get_srh(skb, 0);
+	if (IS_ERR(srh_state->srh))
+		srh_state->srh = NULL;
 	if (srh_state->srh) {
 		srh_state->hdrlen = srh_state->srh->hdrlen << 3;
 		srh_state->valid = true;
