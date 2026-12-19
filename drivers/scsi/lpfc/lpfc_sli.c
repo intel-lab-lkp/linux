@@ -12900,6 +12900,7 @@ lpfc_sli_abort_taskmgmt(struct lpfc_vport *vport, struct lpfc_sli_ring *pring,
 	int sum, i, ret_val;
 	unsigned long iflags;
 	struct lpfc_sli_ring *pring_s4 = NULL;
+	struct lpfc_queue *io_wq;
 	u16 ulp_context, iotag, cqid = LPFC_WQE_CQ_ID_DEFAULT;
 	bool ia;
 
@@ -12922,7 +12923,17 @@ lpfc_sli_abort_taskmgmt(struct lpfc_vport *vport, struct lpfc_sli_ring *pring,
 
 		/* Guard against IO completion being called at same time */
 		lpfc_cmd = container_of(iocbq, struct lpfc_io_buf, cur_iocbq);
-		spin_lock(&lpfc_cmd->buf_lock);
+		if (!spin_trylock(&lpfc_cmd->buf_lock)) {
+			/* buf_lock nests outside hbalock, let its holder go */
+			spin_unlock_irqrestore(&phba->hbalock, iflags);
+			usleep_range(10, 20);
+			spin_lock_irqsave(&phba->hbalock, iflags);
+			if (test_bit(HBA_IOQ_FLUSH, &phba->hba_flag) ||
+			    (phba->sli.sli_flag & LPFC_QUEUE_FREE_INIT))
+				break;
+			i--;
+			continue;
+		}
 
 		if (!lpfc_cmd->pCmd) {
 			spin_unlock(&lpfc_cmd->buf_lock);
@@ -12930,8 +12941,8 @@ lpfc_sli_abort_taskmgmt(struct lpfc_vport *vport, struct lpfc_sli_ring *pring,
 		}
 
 		if (phba->sli_rev == LPFC_SLI_REV4) {
-			pring_s4 =
-			    phba->sli4_hba.hdwq[iocbq->hba_wqidx].io_wq->pring;
+			io_wq = phba->sli4_hba.hdwq[iocbq->hba_wqidx].io_wq;
+			pring_s4 = io_wq ? io_wq->pring : NULL;
 			if (!pring_s4) {
 				spin_unlock(&lpfc_cmd->buf_lock);
 				continue;
