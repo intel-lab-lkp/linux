@@ -1005,11 +1005,20 @@ struct dwc3_scratchpad_array {
  *		  drd_work so that it does not run during system sleep
  * @pre_run_stop: Notify run stop enable/disable information to glue
  * @post_phy_registration: Called directly after PHY got registered
+ * @soft_reset_prepare: Called before DCTL.CSFTRST or USBCMD.HCRST is set
+ * @soft_reset_asserted: Called right after the reset is asserted
+ * @soft_reset_done: Called once the reset has completed or timed out
+ *
+ * The soft reset ops must not sleep and may be called before the PHYs are
+ * powered on.
  */
 struct dwc3_glue_ops {
 	void	(*pre_set_role)(struct dwc3 *dwc, enum usb_role role);
 	void	(*pre_run_stop)(struct dwc3 *dwc, bool is_on);
 	int	(*post_phy_registration)(struct dwc3 *dwc);
+	void	(*soft_reset_prepare)(struct dwc3 *dwc);
+	void	(*soft_reset_asserted)(struct dwc3 *dwc);
+	void	(*soft_reset_done)(struct dwc3 *dwc);
 };
 
 /**
@@ -1696,6 +1705,24 @@ static inline int dwc3_post_phy_registration(struct dwc3 *dwc)
 	if (dwc->glue_ops && dwc->glue_ops->post_phy_registration)
 		return dwc->glue_ops->post_phy_registration(dwc);
 	return 0;
+}
+
+static inline void dwc3_soft_reset_prepare(struct dwc3 *dwc)
+{
+	if (dwc->glue_ops && dwc->glue_ops->soft_reset_prepare)
+		dwc->glue_ops->soft_reset_prepare(dwc);
+}
+
+static inline void dwc3_soft_reset_asserted(struct dwc3 *dwc)
+{
+	if (dwc->glue_ops && dwc->glue_ops->soft_reset_asserted)
+		dwc->glue_ops->soft_reset_asserted(dwc);
+}
+
+static inline void dwc3_soft_reset_done(struct dwc3 *dwc)
+{
+	if (dwc->glue_ops && dwc->glue_ops->soft_reset_done)
+		dwc->glue_ops->soft_reset_done(dwc);
 }
 
 #if IS_ENABLED(CONFIG_USB_DWC3_HOST) || IS_ENABLED(CONFIG_USB_DWC3_DUAL_ROLE)
