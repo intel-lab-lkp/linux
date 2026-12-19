@@ -10,13 +10,19 @@ The protobuf wire format is simple enough that the few messages needed are
 encoded by hand below, which avoids a dependency on the protobuf package and
 generated bindings. The field numbers in this file are taken from the .proto
 files under protos/perfetto/trace/ in the Perfetto repository and are stable.
+
+Perfetto reads zstd and gzip compressed traces natively, so the trace is
+compressed with whichever the Python standard library has (zstd since 3.14).
 """
 from __future__ import annotations
 
 import argparse
 import html
+import gzip
 import http
 import http.server
+import importlib
+import io
 import os
 import pathlib
 import sys
@@ -28,9 +34,28 @@ import webbrowser
 from collections.abc import Hashable
 from dataclasses import dataclass, field
 from enum import IntEnum
-from typing import IO, Dict, Optional, Tuple
+from types import ModuleType
+from typing import IO, Dict, Optional, Tuple, Union
 
 import perf
+
+# zstd in the standard library, available since Python 3.14. Imported by name so
+# that the script also type checks with older versions.
+try:
+    ZSTD: Optional[ModuleType] = importlib.import_module('compression.zstd')
+except ImportError:
+    ZSTD = None
+
+# Levels that compress traces close to the maximum at a fraction of its cost.
+ZSTD_LEVEL = 9
+GZIP_LEVEL = 6
+
+# The default trace file name, extended with the compression's file extension.
+DEFAULT_OUTPUT = 'perf.pftrace'
+COMPRESSION_EXTENSIONS = {'zstd': '.zst', 'gzip': '.gz', 'none': ''}
+
+# What the trace is written to: the output file, or a compressor writing to it.
+TraceOutput = Union[IO[bytes], io.BufferedIOBase]
 
 # The only port that the Content Security Policy of ui.perfetto.dev allows
 # fetching traces from.
@@ -396,7 +421,7 @@ class Sequence:
 class PerfettoWriter:
     """Writes perf samples to a Perfetto trace file."""
 
-    def __init__(self, out: IO[bytes]) -> None:
+    def __init__(self, out: TraceOutput) -> None:
         self.out = out
         self.session: Optional[perf.session] = None
         self.sequences: Dict[str, Sequence] = {}
@@ -531,19 +556,38 @@ class PerfettoWriter:
                            varint_field(TracePacketField.TIMESTAMP_CLOCK_ID, clock))
 
 
-def convert(input_path: str, out: IO[bytes]) -> Tuple[int, int]:
-    """Converts a perf.data file to a Perfetto trace written to out.
+def open_output(raw: IO[bytes], compression: str) -> TraceOutput:
+    """Returns a file that compresses what is written to it into raw."""
+    if compression == 'zstd':
+        assert ZSTD is not None
+        out: io.BufferedIOBase = ZSTD.ZstdFile(raw, mode='wb', level=ZSTD_LEVEL)
+        return out
+    if compression == 'gzip':
+        # No file name or time in the header, so the output is reproducible.
+        return gzip.GzipFile(filename='', mode='wb', fileobj=raw,
+                             compresslevel=GZIP_LEVEL, mtime=0)
+    return raw
+
+
+def convert(input_path: str, raw: IO[bytes], compression: str) -> Tuple[int, int]:
+    """Converts a perf.data file to a Perfetto trace written to raw.
 
     Returns the number of samples written and the number skipped."""
-    writer = PerfettoWriter(out)
-    session = perf.session(perf.data(input_path), sample=writer.process_sample)
-    writer.session = session
+    out = open_output(raw, compression)
     try:
-        session.process_events()
-        writer.finish()
+        writer = PerfettoWriter(out)
+        session = perf.session(perf.data(input_path), sample=writer.process_sample)
+        writer.session = session
+        try:
+            session.process_events()
+            writer.finish()
+        finally:
+            # Break the reference cycle through the bound method callback.
+            writer.session = None
     finally:
-        # Break the reference cycle through the bound method callback.
-        writer.session = None
+        if out is not raw:
+            # Flushes the compressor, without closing raw.
+            out.close()
     return writer.nr_samples, writer.nr_skipped
 
 
@@ -610,12 +654,12 @@ def open_in_ui(trace: IO[bytes], trace_path: str, origin: str) -> None:
 
 
 def write_trace(args: argparse.Namespace, trace: IO[bytes],
-                tmp_path: str) -> bool:
+                tmp_path: str, compression: str) -> bool:
     """Converts the input to trace and renames it from tmp_path to the output.
 
     Returns whether that succeeded."""
     try:
-        nr_samples, nr_skipped = convert(args.input, trace)
+        nr_samples, nr_skipped = convert(args.input, trace, compression)
     except (OSError, TypeError, ValueError) as err:
         # The perf module reports events it cannot handle as TypeError or ValueError.
         print(f'Failed to convert {args.input}: {err}', file=sys.stderr)
@@ -640,13 +684,28 @@ def main() -> int:
         description='Convert perf.data to a Perfetto trace and open it in the Perfetto UI')
     parser.add_argument('-i', '--input', default='perf.data',
                         help='perf.data file to read (default: perf.data)')
-    parser.add_argument('-o', '--output', default='perf.pftrace',
-                        help='Perfetto trace file to write (default: perf.pftrace)')
+    parser.add_argument('-o', '--output',
+                        help=f'Perfetto trace file to write (default: {DEFAULT_OUTPUT} '
+                        'with the extension of the compression)')
+    parser.add_argument('-c', '--compression', default='auto',
+                        choices=['auto', *COMPRESSION_EXTENSIONS],
+                        help='compression of the trace; auto is zstd if Python has it '
+                        '(3.14 or later), else gzip (default: auto)')
     parser.add_argument('-n', '--no-open', action='store_true',
                         help='only write the trace, do not open it in the Perfetto UI')
     parser.add_argument('--origin', default='https://ui.perfetto.dev',
                         help='Perfetto UI to open the trace in (default: https://ui.perfetto.dev)')
     args = parser.parse_args()
+
+    compression = args.compression
+    if compression == 'auto':
+        compression = 'zstd' if ZSTD is not None else 'gzip'
+    elif compression == 'zstd' and ZSTD is None:
+        print('zstd compression needs Python 3.14 or later, use --compression gzip',
+              file=sys.stderr)
+        return 1
+    if args.output is None:
+        args.output = DEFAULT_OUTPUT + COMPRESSION_EXTENSIONS[compression]
 
     # Convert to a temporary file next to the output, which replaces the output
     # only once the conversion has succeeded. Like perf.data, only its owner can
@@ -660,7 +719,7 @@ def main() -> int:
     with open(fd, 'w+b') as trace:
         written = False
         try:
-            written = write_trace(args, trace, tmp_path)
+            written = write_trace(args, trace, tmp_path, compression)
         finally:
             if not written:
                 os.unlink(tmp_path)
