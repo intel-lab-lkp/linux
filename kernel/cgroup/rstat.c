@@ -141,6 +141,7 @@ static void __css_process_update_tree(struct cgroup_subsys_state *css, int cpu)
 	while (true) {
 		struct css_rstat_cpu *rstatc = css_rstat_cpu(css, cpu);
 		struct cgroup_subsys_state *parent = css->parent;
+		struct cgroup_subsys_state *next;
 		struct css_rstat_cpu *prstatc;
 
 		/*
@@ -156,8 +157,17 @@ static void __css_process_update_tree(struct cgroup_subsys_state *css, int cpu)
 			break;
 		}
 
+		/*
+		 * Insert at the head. The old head, if any, is now pointed
+		 * to by @css, so update its back link.
+		 */
 		prstatc = css_rstat_cpu(parent, cpu);
-		rstatc->updated_next = prstatc->updated_children;
+		next = prstatc->updated_children;
+		if (next != parent)
+			css_rstat_cpu(next, cpu)->updated_pprev =
+				&rstatc->updated_next;
+		rstatc->updated_next = next;
+		rstatc->updated_pprev = &prstatc->updated_children;
 		prstatc->updated_children = css;
 
 		css = parent;
@@ -257,6 +267,10 @@ next_level:
 				grandchild->rstat_flush_next = ghead;
 				ghead = grandchild;
 			}
+			/*
+			 * The whole sibling list is consumed, so there is
+			 * no need to fix up ->updated_pprev of the others.
+			 */
 			child = crstatc->updated_next;
 			crstatc->updated_next = NULL;
 		}
@@ -268,6 +282,24 @@ next_level:
 		goto next_level;
 	}
 	return head;
+}
+
+/*
+ * Find the pointer to @root on @parent's updated_children list by walking it.
+ * Only used if ->updated_pprev turns out to be inconsistent.
+ */
+static struct cgroup_subsys_state **
+css_rstat_find_pprev(struct cgroup_subsys_state *root,
+		     struct cgroup_subsys_state *parent, int cpu)
+{
+	struct cgroup_subsys_state **nextp;
+
+	nextp = &css_rstat_cpu(parent, cpu)->updated_children;
+	while (*nextp != root) {
+		WARN_ON_ONCE(*nextp == parent);
+		nextp = &css_rstat_cpu(*nextp, cpu)->updated_next;
+	}
+	return nextp;
 }
 
 /**
@@ -287,6 +319,7 @@ next_level:
  * child css's if not empty. Whereas updated_next is like a sibling link
  * within the children list and terminated by the parent css. An exception
  * here is the css root whose updated_next can be self terminated.
+ * updated_pprev is the back link which makes unlinking @root O(1).
  */
 static struct cgroup_subsys_state *css_rstat_updated_list(
 		struct cgroup_subsys_state *root, int cpu)
@@ -301,24 +334,23 @@ static struct cgroup_subsys_state *css_rstat_updated_list(
 		return NULL;
 
 	/*
-	 * Unlink @root from its parent. As the updated_children list is
-	 * singly linked, we have to walk it to find the removal point.
+	 * Unlink @root from its parent. ->updated_pprev points at whatever
+	 * points at @root, the parent's ->updated_children or the previous
+	 * sibling's ->updated_next, so this doesn't have to walk the list,
+	 * which can be long if base stats of the siblings are seldom read.
 	 */
 	parent = root->parent;
 	if (parent) {
-		struct css_rstat_cpu *prstatc;
-		struct cgroup_subsys_state **nextp;
+		struct cgroup_subsys_state **pprev = rstatc->updated_pprev;
+		struct cgroup_subsys_state *next = rstatc->updated_next;
 
-		prstatc = css_rstat_cpu(parent, cpu);
-		nextp = &prstatc->updated_children;
-		while (*nextp != root) {
-			struct css_rstat_cpu *nrstatc;
+		/* Should never happen, but don't write through a bad link */
+		if (WARN_ON_ONCE(!pprev || *pprev != root))
+			pprev = css_rstat_find_pprev(root, parent, cpu);
 
-			nrstatc = css_rstat_cpu(*nextp, cpu);
-			WARN_ON_ONCE(*nextp == parent);
-			nextp = &nrstatc->updated_next;
-		}
-		*nextp = rstatc->updated_next;
+		*pprev = next;
+		if (next != parent)
+			css_rstat_cpu(next, cpu)->updated_pprev = pprev;
 	}
 
 	rstatc->updated_next = NULL;
