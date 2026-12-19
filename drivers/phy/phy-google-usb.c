@@ -8,6 +8,7 @@
 #include <linux/bitfield.h>
 #include <linux/cleanup.h>
 #include <linux/clk.h>
+#include <linux/delay.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
 #include <linux/kernel.h>
@@ -16,6 +17,7 @@
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/phy/phy.h>
+#include <linux/phy/phy-google-usb.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
 #include <linux/regmap.h>
@@ -60,11 +62,25 @@
 #define TCA_CTRLSYNCMODE_CFG1_OFFSET 0x24
 #define TCA_CTRLSYNCMODE_CFG1_XA_TIMEOUT_VAL GENMASK(19, 0)
 #define TCA_CTRLSYNCMODE_CFG1_XA_TIMEOUT_VAL_100MS 0x1e85
+#define TCA_CTRLSYNCMODE_DBG2_OFFSET 0x30
+#define TCA_CTRLSYNCMODE_DBG2_CTRL_IF_OVRRD_EN GENMASK(11, 0)
+#define TCA_CTRLSYNCMODE_DBG2_CTRL_IF_OVRRD_VAL GENMASK(27, 16)
+#define CTRL_IF_OVRRD_SS_RXDET_DISABLE BIT(3)
 #define TCA_PSTATE_0_OFFSET 0x50
 #define TCA_PSTATE_0_UPCS_LANE0_PHYSTATUS BIT(8)
 
+/* USB3_CORE */
+#define SUP_DIG_MPLLA_OVRD_IN_0_OFFSET 0x12
+#define SUP_DIG_MPLLA_OVRD_IN_0_MPLLA_EN_OVRD_VAL BIT(0)
+#define SUP_DIG_MPLLA_OVRD_IN_0_MPLLA_EN_OVRD_EN BIT(1)
+
+#define SUP_DIG_ASIC_OUT_0_OFFSET 0x98
+#define SUP_DIG_ASIC_OUT_0_MPLLA_STATE BIT(1)
+
 #define GPHY_TCA_DELAY_US 10
 #define GPHY_TCA_TIMEOUT_US 110000
+#define GPHY_MPLLA_DELAY_US 10
+#define GPHY_MPLLA_TIMEOUT_US 10000
 
 enum google_usb_phy_id {
 	GOOGLE_USB2_PHY,
@@ -158,6 +174,7 @@ struct google_usb_phy {
 	unsigned int usb2_cfg_offset;
 	void __iomem *usbdp_top_base;
 	void __iomem *usb3_tca_base;
+	void __iomem *usb3_core_base;
 	struct google_usb_phy_instance *insts;
 	/*
 	 * Protect phy registers from concurrent access, specifically via
@@ -223,6 +240,22 @@ static int wait_tca_xa_ack(struct google_usb_phy *gphy)
 		dev_err(gphy->dev, "tca xa_ack timeout, ret=%d\n", ret);
 
 	return ret;
+}
+
+static void set_ss_rxdet_disable_override(struct google_usb_phy *gphy, bool ovrd_en)
+{
+	u32 reg;
+
+	reg = readl(gphy->usb3_tca_base + TCA_CTRLSYNCMODE_DBG2_OFFSET);
+	if (ovrd_en)
+		reg |= FIELD_PREP(TCA_CTRLSYNCMODE_DBG2_CTRL_IF_OVRRD_EN,
+				  CTRL_IF_OVRRD_SS_RXDET_DISABLE);
+	else
+		reg &= ~FIELD_PREP(TCA_CTRLSYNCMODE_DBG2_CTRL_IF_OVRRD_EN,
+				   CTRL_IF_OVRRD_SS_RXDET_DISABLE);
+	reg &= ~FIELD_PREP(TCA_CTRLSYNCMODE_DBG2_CTRL_IF_OVRRD_VAL,
+			   CTRL_IF_OVRRD_SS_RXDET_DISABLE);
+	writel(reg, gphy->usb3_tca_base + TCA_CTRLSYNCMODE_DBG2_OFFSET);
 }
 
 static int program_tca_locked(struct google_usb_phy *gphy)
@@ -392,6 +425,12 @@ static int google_usb3_phy_init(struct phy *_phy)
 	set_pmgt_ref_clk_req_n(gphy, true);
 	struct google_usb_phy *pmgt_ref_clk_req_dev __free(pmgt_ref_clk_req_n) = gphy;
 
+	/*
+	 * STAR 6887553: mask Type-C requests until the first controller soft
+	 * reset has completed
+	 */
+	set_ss_rxdet_disable_override(gphy, true);
+
 	ret = clk_bulk_prepare_enable(inst->num_clks, inst->clks);
 	if (ret)
 		return ret;
@@ -471,6 +510,107 @@ static const struct phy_ops google_usb3_phy_ops = {
 	.exit		= google_usb3_phy_exit,
 	.power_on	= google_usb3_phy_power_on,
 };
+
+/**
+ * google_usb3_phy_set_ss_rxdet_disable_override - control ss_rxdet_disable override
+ * @_phy: initialized USB3 PHY
+ * @ovrd_en: true to override ss_rxdet_disable to 0, false to release it
+ *
+ * Part of the Synopsys STAR 6887553 workaround. Hold enabled across a
+ * controller soft reset to mask TCA requests.
+ *
+ * Context: Any context.
+ * Return: 0 on success or if @_phy is NULL.
+ */
+int google_usb3_phy_set_ss_rxdet_disable_override(struct phy *_phy, bool ovrd_en)
+{
+	struct google_usb_phy_instance *inst;
+	struct google_usb_phy *gphy;
+
+	if (!_phy)
+		return 0;
+
+	inst = phy_get_drvdata(_phy);
+	gphy = inst->parent;
+
+	set_ss_rxdet_disable_override(gphy, ovrd_en);
+
+	return 0;
+}
+EXPORT_SYMBOL_GPL(google_usb3_phy_set_ss_rxdet_disable_override);
+
+/**
+ * google_usb3_phy_mplla_force_off - force the ComboPHY MPLLA off
+ * @_phy: initialized USB3 PHY
+ *
+ * Part of the Synopsys STAR 6887553 workaround. Call before asserting the
+ * soft reset and undo with google_usb3_phy_mplla_override_release().
+ *
+ * Context: Any context.
+ * Return: 0 on success or if @_phy is NULL, or -ETIMEDOUT on timeout.
+ */
+int google_usb3_phy_mplla_force_off(struct phy *_phy)
+{
+	struct google_usb_phy_instance *inst;
+	struct google_usb_phy *gphy;
+	u16 reg;
+	int ret;
+
+	if (!_phy)
+		return 0;
+
+	inst = phy_get_drvdata(_phy);
+	gphy = inst->parent;
+
+	reg = readw(gphy->usb3_core_base + SUP_DIG_MPLLA_OVRD_IN_0_OFFSET);
+	reg &= ~SUP_DIG_MPLLA_OVRD_IN_0_MPLLA_EN_OVRD_VAL;
+	reg |= SUP_DIG_MPLLA_OVRD_IN_0_MPLLA_EN_OVRD_EN;
+	writew(reg, gphy->usb3_core_base + SUP_DIG_MPLLA_OVRD_IN_0_OFFSET);
+
+	ret = readw_poll_timeout_atomic(gphy->usb3_core_base + SUP_DIG_ASIC_OUT_0_OFFSET,
+					reg, !(reg & SUP_DIG_ASIC_OUT_0_MPLLA_STATE),
+					GPHY_MPLLA_DELAY_US, GPHY_MPLLA_TIMEOUT_US);
+	if (ret) {
+		dev_err(gphy->dev, "wait for mplla off timed out\n");
+		return ret;
+	}
+
+	/* Let the MPLLA settle before the controller reset is asserted */
+	udelay(10);
+
+	return 0;
+}
+EXPORT_SYMBOL_GPL(google_usb3_phy_mplla_force_off);
+
+/**
+ * google_usb3_phy_mplla_override_release - hand the MPLLA back to the ComboPHY
+ * @_phy: initialized USB3 PHY
+ *
+ * Part of the workaround for Synopsys STAR 6887553. The DWC3 glue calls this
+ * once the controller soft reset has been initiated.
+ *
+ * Context: Any context.
+ * Return: 0 on success or if @_phy is NULL.
+ */
+int google_usb3_phy_mplla_override_release(struct phy *_phy)
+{
+	struct google_usb_phy_instance *inst;
+	struct google_usb_phy *gphy;
+	u16 reg;
+
+	if (!_phy)
+		return 0;
+
+	inst = phy_get_drvdata(_phy);
+	gphy = inst->parent;
+
+	reg = readw(gphy->usb3_core_base + SUP_DIG_MPLLA_OVRD_IN_0_OFFSET);
+	reg &= ~SUP_DIG_MPLLA_OVRD_IN_0_MPLLA_EN_OVRD_EN;
+	writew(reg, gphy->usb3_core_base + SUP_DIG_MPLLA_OVRD_IN_0_OFFSET);
+
+	return 0;
+}
+EXPORT_SYMBOL_GPL(google_usb3_phy_mplla_override_release);
 
 static struct phy *google_usb_phy_xlate(struct device *dev,
 					const struct of_phandle_args *args)
@@ -569,6 +709,12 @@ static int google_usb_phy_probe(struct platform_device *pdev)
 	if (IS_ERR(gphy->usbdp_top_base))
 		return dev_err_probe(dev, PTR_ERR(gphy->usbdp_top_base),
 				    "invalid usbdp top\n");
+
+	gphy->usb3_core_base = devm_platform_ioremap_resource_byname(pdev,
+								     "usb3_core");
+	if (IS_ERR(gphy->usb3_core_base))
+		return dev_err_probe(dev, PTR_ERR(gphy->usb3_core_base),
+				    "invalid usb3 core\n");
 
 	gphy->usb3_tca_base = devm_platform_ioremap_resource_byname(pdev,
 								    "usb3_tca");
