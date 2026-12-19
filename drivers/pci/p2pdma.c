@@ -156,14 +156,12 @@ static int p2pmem_alloc_mmap(struct file *filp, struct kobject *kobj,
 		set_page_count(page, 1);
 		ret = vm_insert_page(vma, vaddr, page);
 		if (ret) {
-			gen_pool_free(p2pdma->pool, (uintptr_t)kaddr, len);
-
 			/*
-			 * Reset the page count. We don't use put_page()
-			 * because we don't want to trigger the
-			 * p2pdma_folio_free() path.
+			 * Reset the count before the pool can hand the page out
+			 * again. put_page() would call p2pdma_folio_free().
 			 */
 			set_page_count(page, 0);
+			gen_pool_free(p2pdma->pool, (uintptr_t)kaddr, len);
 			percpu_ref_put(ref);
 			return ret;
 		}
