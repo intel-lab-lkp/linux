@@ -3488,6 +3488,40 @@ static int igb_set_priv_flags(struct net_device *netdev, u32 priv_flags)
 	return 0;
 }
 
+/**
+ * igb_get_eth_phy_stats - report standard PHY statistics
+ * @netdev: network interface device structure
+ * @phy_stats: ethtool structure to fill with the PHY statistics
+ *
+ * Refresh the adapter statistics and report the symbol error counter
+ * through the standard ethtool PHY statistics group, so it can be read
+ * with `ethtool --statistics <ifname> --groups eth-phy`.
+ *
+ * Fields that are not set here are left untouched, so they stay
+ * ETHTOOL_STAT_NOT_SET and are not exposed to user space.
+ */
+static void igb_get_eth_phy_stats(struct net_device *netdev,
+				  struct ethtool_eth_phy_stats *phy_stats)
+{
+	struct igb_adapter *adapter = netdev_priv(netdev);
+	struct e1000_hw *hw = &adapter->hw;
+
+	if (phy_stats->src != ETHTOOL_MAC_STATS_SRC_AGGREGATE)
+		return;
+
+	/* SYMERRS is only valid with the internal copper PHY. In
+	 * SerDes/SGMII/1000BASE-KX modes the statistics are in SCVPC.
+	 */
+	if (hw->phy.media_type != e1000_media_type_copper ||
+	    hw->dev_spec._82575.sgmii_active)
+		return;
+
+	spin_lock(&adapter->stats64_lock);
+	igb_update_stats(adapter);
+	phy_stats->SymbolErrorDuringCarrier = adapter->stats.symerrs;
+	spin_unlock(&adapter->stats64_lock);
+}
+
 static const struct ethtool_ops igb_ethtool_ops = {
 	.supported_coalesce_params = ETHTOOL_COALESCE_USECS,
 	.get_drvinfo		= igb_get_drvinfo,
@@ -3533,6 +3567,7 @@ static const struct ethtool_ops igb_ethtool_ops = {
 	.set_priv_flags		= igb_set_priv_flags,
 	.get_link_ksettings	= igb_get_link_ksettings,
 	.set_link_ksettings	= igb_set_link_ksettings,
+	.get_eth_phy_stats	= igb_get_eth_phy_stats,
 };
 
 void igb_set_ethtool_ops(struct net_device *netdev)
