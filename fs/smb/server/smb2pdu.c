@@ -1045,6 +1045,18 @@ static size_t smb2_query_info_rsp_bound(const struct smb_version_values *vals,
 	size_t path_len = PATH_MAX * sizeof(__le16);
 	size_t min_payload = MAX_CIFS_SMALL_BUFFER_SIZE - sizeof(__be32);
 
+	if (req->InfoType == SMB2_O_INFO_SECURITY) {
+		size_t sd_len = sizeof(struct smb_ntsd) + 2 * sizeof(struct smb_sid);
+
+		/* Only a following header needs to skip the separate descriptor iov. */
+		if (!req->hdr.NextCommand)
+			return min_payload;
+		/* build_sec_desc() can add a DACL but never a SACL. */
+		if (le32_to_cpu(req->AdditionalInformation) & DACL_SECINFO)
+			sd_len += U16_MAX;
+		return hdr_len + min_t(size_t, sd_len, le32_to_cpu(req->OutputBufferLength));
+	}
+
 	if (req->InfoType == SMB2_O_INFO_FILESYSTEM) {
 		switch (req->FileInfoClass) {
 		case FS_ATTRIBUTE_INFORMATION:
