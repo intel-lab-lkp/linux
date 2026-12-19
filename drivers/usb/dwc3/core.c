@@ -125,7 +125,7 @@ static int dwc3_get_dr_mode(struct dwc3 *dwc)
 	return 0;
 }
 
-static void __dwc3_enable_susphy(struct dwc3 *dwc, bool enable)
+static void __dwc3_enable_usb3_susphy(struct dwc3 *dwc, bool enable)
 {
 	u32 reg;
 	int i;
@@ -141,6 +141,20 @@ static void __dwc3_enable_susphy(struct dwc3 *dwc, bool enable)
 
 		dwc3_writel(dwc, DWC3_GUSB3PIPECTL(i), reg);
 	}
+}
+
+void dwc3_enable_usb3_susphy(struct dwc3 *dwc, bool enable)
+{
+	guard(spinlock_irqsave)(&dwc->lock);
+
+	__dwc3_enable_usb3_susphy(dwc, enable);
+}
+EXPORT_SYMBOL_GPL(dwc3_enable_usb3_susphy);
+
+static void dwc3_enable_usb2_susphy(struct dwc3 *dwc, bool enable)
+{
+	u32 reg;
+	int i;
 
 	for (i = 0; i < dwc->num_usb2_ports; i++) {
 		reg = dwc3_readl(dwc, DWC3_GUSB2PHYCFG(i));
@@ -151,6 +165,12 @@ static void __dwc3_enable_susphy(struct dwc3 *dwc, bool enable)
 
 		dwc3_writel(dwc, DWC3_GUSB2PHYCFG(i), reg);
 	}
+}
+
+static void __dwc3_enable_susphy(struct dwc3 *dwc, bool enable)
+{
+	__dwc3_enable_usb3_susphy(dwc, enable);
+	dwc3_enable_usb2_susphy(dwc, enable);
 }
 
 void dwc3_enable_susphy(struct dwc3 *dwc, bool enable)

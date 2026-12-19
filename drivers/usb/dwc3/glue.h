@@ -164,6 +164,16 @@ void dwc3_gadget_exit(struct dwc3 *dwc);
 void dwc3_enable_susphy(struct dwc3 *dwc, bool enable);
 
 /**
+ * dwc3_enable_usb3_susphy - Control SUSPHY for all USB3 ports
+ * @dwc: Pointer to DWC3 controller context
+ * @enable: True to enable SUSPHY, false to disable
+ *
+ * Enables or disables the USB3 PHY SUSPEND for all available ports.
+ * It takes dwc->lock internally.
+ */
+void dwc3_enable_usb3_susphy(struct dwc3 *dwc, bool enable);
+
+/**
  * dwc3_set_prtcap - Set the USB controller PRTCAP mode
  * @dwc: Pointer to DWC3 controller context
  * @mode: Target mode, must be one of DWC3_GCTL_PRTCAP_{HOST,DEVICE,OTG}
