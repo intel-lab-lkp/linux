@@ -536,11 +536,23 @@ static void dw_mci_start_command(struct dw_mci *host,
 		dw_mci_set_cto(host);
 }
 
-static inline void send_stop_abort(struct dw_mci *host, struct mmc_data *data)
+/*
+ * Returns true if a stop/abort command was sent.
+ *
+ * dw_mci_prep_stop_abort() leaves host->stop_cmdr at 0 for data commands
+ * that have no stop/abort command, e.g. CMD8 (SEND_EXT_CSD), SD CMD6 or
+ * ACMD51. host->stop_abort is all zeroes then, so sending it would issue
+ * CMD0 (GO_IDLE_STATE) and reset the card.
+ */
+static inline bool send_stop_abort(struct dw_mci *host, struct mmc_data *data)
 {
 	struct mmc_command *stop = &host->stop_abort;
 
+	if (!host->stop_cmdr)
+		return false;
+
 	dw_mci_start_command(host, stop, host->stop_cmdr);
+	return true;
 }
 
 /* DMA interface functions */
@@ -2101,10 +2113,24 @@ static void dw_mci_work_func(struct work_struct *t)
 					continue;
 				}
 
-				send_stop_abort(host, data);
+				if (send_stop_abort(host, data)) {
+					dw_mci_stop_dma(host);
+					state = STATE_SENDING_STOP;
+					break;
+				}
+
+				/*
+				 * No stop/abort command was sent, so no command
+				 * complete will follow. Do the cleanup that
+				 * STATE_SENDING_STOP would do and end the
+				 * request here.
+				 */
 				dw_mci_stop_dma(host);
-				state = STATE_SENDING_STOP;
-				break;
+				dw_mci_reset(host);
+				dw_mci_stop_fault_timer(host);
+				host->data = NULL;
+				dw_mci_request_end(host, mrq);
+				goto unlock;
 			}
 
 			if (!cmd->data || err) {
