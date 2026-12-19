@@ -502,20 +502,22 @@ int hid_haptic_init(struct hid_device *hdev,
 	}
 
 	ff = dev->ff;
-	ff->private = haptic;
 	ff->upload = hid_haptic_upload_effect;
 	ff->playback = hid_haptic_playback;
 	ff->erase = hid_haptic_erase;
-	ff->destroy = hid_haptic_destroy;
 	if (!try_module_get(THIS_MODULE)) {
 		dev_err(&hdev->dev, "Failed to increase module count.\n");
+		ret = -ENODEV;
 		goto input_free;
 	}
 	if (!get_device(&hdev->dev)) {
 		dev_err(&hdev->dev, "Failed to get hdev device.\n");
 		module_put(THIS_MODULE);
+		ret = -ENODEV;
 		goto input_free;
 	}
+	ff->private = haptic;
+	ff->destroy = hid_haptic_destroy;
 	return 0;
 
 input_free:
@@ -523,7 +525,6 @@ input_free:
 	/* Restore dev flush and event */
 	dev->flush = flush;
 	dev->event = event;
-	return ret;
 stop_buffer_free:
 	kfree(haptic->stop_effect.report_buf);
 	haptic->stop_effect.report_buf = NULL;
