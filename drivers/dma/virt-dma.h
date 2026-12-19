@@ -47,6 +47,8 @@ static inline struct device *vchan_chan_dev(struct virt_dma_chan *vc)
 }
 
 void vchan_dma_desc_free_list(struct virt_dma_chan *vc, struct list_head *head);
+struct virt_dma_desc *vchan_find_queued_desc(struct virt_dma_chan *vc,
+					     dma_cookie_t cookie);
 void vchan_init(struct virt_dma_chan *vc, struct dma_device *dmadev);
 struct virt_dma_desc *vchan_find_desc(struct virt_dma_chan *, dma_cookie_t);
 extern dma_cookie_t vchan_tx_submit(struct dma_async_tx_descriptor *);

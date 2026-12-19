@@ -76,6 +76,30 @@ struct virt_dma_desc *vchan_find_desc(struct virt_dma_chan *vc,
 }
 EXPORT_SYMBOL_GPL(vchan_find_desc);
 
+/**
+ * vchan_find_queued_desc - find an issued or submitted cookie
+ * @vc: virtual channel, with vc->lock held
+ * @cookie: cookie to find
+ *
+ * Unlike vchan_find_desc(), this also returns work not yet issued. Callers
+ * must not assume a returned descriptor has active hardware state.
+ */
+struct virt_dma_desc *vchan_find_queued_desc(struct virt_dma_chan *vc,
+					     dma_cookie_t cookie)
+{
+	struct virt_dma_desc *vd = vchan_find_desc(vc, cookie);
+
+	if (vd)
+		return vd;
+
+	list_for_each_entry(vd, &vc->desc_submitted, node)
+		if (vd->tx.cookie == cookie)
+			return vd;
+
+	return NULL;
+}
+EXPORT_SYMBOL_GPL(vchan_find_queued_desc);
+
 /*
  * This tasklet handles the completion of a DMA descriptor by
  * calling its callback and freeing it.
