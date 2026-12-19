@@ -1612,10 +1612,13 @@ static int user_event_validate(struct user_event *user, void *data, int len)
 		offset = loc & 0xffff;
 		size = loc >> 16;
 
-		if (likely(validator->flags & VALIDATOR_REL))
+		if (likely(validator->flags & VALIDATOR_REL)) {
 			pos += offset + sizeof(loc);
-		else
+		} else {
+			if (unlikely(size && offset < sizeof(struct trace_entry)))
+				return -EFAULT;
 			pos = data + offset;
+		}
 
 		pos += size;
 
@@ -1623,7 +1626,7 @@ static int user_event_validate(struct user_event *user, void *data, int len)
 			return -EFAULT;
 
 		if (likely(validator->flags & VALIDATOR_ENSURE_NULL))
-			if (unlikely(*(char *)(pos - 1) != '\0'))
+			if (unlikely(!size || *(char *)(pos - 1) != '\0'))
 				return -EFAULT;
 	}
 
