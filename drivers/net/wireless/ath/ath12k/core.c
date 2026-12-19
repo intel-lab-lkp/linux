@@ -1690,12 +1690,13 @@ static void ath12k_update_11d(struct work_struct *work)
 	}
 }
 
-static void ath12k_core_post_reconfigure_recovery(struct ath12k_base *ab)
+/* Returns the number of radios of @ab whose mac80211 restart reports back */
+static int ath12k_core_post_reconfigure_recovery(struct ath12k_base *ab)
 {
 	struct ath12k_hw_group *ag = ab->ag;
 	struct ath12k_hw *ah;
 	struct ath12k *ar;
-	int i, j;
+	int i, j, restarting = 0;
 
 	for (i = 0; i < ag->num_hw; i++) {
 		ah = ath12k_ag_to_ah(ag, i);
@@ -1735,11 +1736,20 @@ static void ath12k_core_post_reconfigure_recovery(struct ath12k_base *ab)
 			break;
 		}
 
+		if (ah->state == ATH12K_HW_STATE_RESTARTING) {
+			for_each_ar(ah, ar, j) {
+				if (ar->ab == ab)
+					restarting++;
+			}
+		}
+
 		mutex_unlock(&ah->hw_mutex);
 		wiphy_unlock(ah->hw->wiphy);
 	}
 
 	complete(&ab->driver_recovery);
+
+	return restarting;
 }
 
 /*
@@ -1814,10 +1824,53 @@ static void ath12k_core_hw_group_reset_fail(struct ath12k_hw_group *ag)
 		if (!ab)
 			continue;
 
+		ab->reset_fw_back = false;
 		spin_lock_bh(&ab->base_lock);
 		ath12k_core_reset_fail(ab);
 		spin_unlock_bh(&ab->base_lock);
 	}
+}
+
+/*
+ * Whether each device of @ag in a reset has its firmware back, and none
+ * waits to have its hw restarted.
+ */
+static bool ath12k_core_hw_group_reset_fw_back(struct ath12k_hw_group *ag)
+{
+	struct ath12k_base *ab;
+	int i;
+
+	lockdep_assert_held(&ag->mutex);
+
+	for (i = 0; i < ag->num_devices; i++) {
+		ab = ag->ab[i];
+		if (ab && READ_ONCE(ab->is_reset) && !ab->reset_fw_back)
+			return false;
+	}
+
+	return true;
+}
+
+/* Marks the reset of @ab, if its firmware is back, before the hw restart */
+static void ath12k_core_reset_restart_hw(struct ath12k_base *ab)
+{
+	lockdep_assert_held(&ab->ag->mutex);
+
+	if (!ab->reset_fw_back)
+		return;
+
+	ab->reset_fw_back = false;
+
+	/* No radio reports back to end a reset that restarted none */
+	spin_lock_bh(&ab->base_lock);
+	if (!test_bit(ATH12K_FLAG_REGISTERED, &ab->dev_flags) ||
+	    !ab->reset_radios) {
+		ath12k_core_reset_done(ab, true);
+	} else {
+		/* the reset ends once mac80211 restarted the radios */
+		set_bit(ATH12K_FLAG_RESET_FW_READY, &ab->dev_flags);
+	}
+	spin_unlock_bh(&ab->base_lock);
 }
 
 static void ath12k_core_restart(struct work_struct *work)
@@ -1837,20 +1890,22 @@ static void ath12k_core_restart(struct work_struct *work)
 	}
 
 	if (ab->is_reset) {
-		spin_lock_bh(&ab->base_lock);
-		if (!test_bit(ATH12K_FLAG_REGISTERED, &ab->dev_flags)) {
-			ath12k_core_reset_done(ab, true);
-		} else {
-			/* the reset ends once mac80211 restarted the radios */
-			set_bit(ATH12K_FLAG_RESET_FW_READY, &ab->dev_flags);
-		}
-		spin_unlock_bh(&ab->base_lock);
-
 		mutex_lock(&ag->mutex);
 
-		if (!ath12k_core_hw_group_start_ready(ag)) {
+		ab->reset_fw_back = true;
+		if (!ath12k_core_hw_group_start_ready(ag) ||
+		    !ath12k_core_hw_group_reset_fw_back(ag)) {
 			mutex_unlock(&ag->mutex);
 			goto exit_restart;
+		}
+
+		/*
+		 * The last device of the group to come back restarts the hw
+		 * of all, once, and marks the reset of each before that.
+		 */
+		for (i = 0; i < ag->num_devices; i++) {
+			if (ag->ab[i])
+				ath12k_core_reset_restart_hw(ag->ab[i]);
 		}
 
 		for (i = 0; i < ag->num_hw; i++) {
@@ -1962,6 +2017,13 @@ static void ath12k_core_reset(struct work_struct *work)
 	 */
 	flush_work(&ab->restart_work);
 
+	ath12k_dbg(ab, ATH12K_DBG_BOOT, "reset starting\n");
+
+	/*
+	 * Under ag->mutex: the restart work of another device of the group
+	 * may mark the reset of this one, or restart the hw.
+	 */
+	mutex_lock(&ag->mutex);
 	/*
 	 * A previous reset that has not ended by now failed. It is ended here,
 	 * which counts the failure and drops its reset_count.
@@ -1969,17 +2031,16 @@ static void ath12k_core_reset(struct work_struct *work)
 	spin_lock_bh(&ab->base_lock);
 	ath12k_core_reset_fail(ab);
 	spin_unlock_bh(&ab->base_lock);
+	ab->reset_fw_back = false;
+	ab->is_reset = true;
+	mutex_unlock(&ag->mutex);
 
 	ath12k_core_wait_restart_started(ag);
-
-	ath12k_dbg(ab, ATH12K_DBG_BOOT, "reset starting\n");
-
-	ab->is_reset = true;
 
 	ath12k_coredump_collect(ab);
 	ath12k_core_pre_reconfigure_recovery(ab);
 
-	ath12k_core_post_reconfigure_recovery(ab);
+	ab->reset_radios = ath12k_core_post_reconfigure_recovery(ab);
 	/*
 	 * Only now: post_reconfigure_recovery() took the wiphy lock of each
 	 * hw, so a hw still finishing the restart of a replaced reset has

@@ -1097,6 +1097,10 @@ struct ath12k_base {
 	struct work_struct reset_work;
 	atomic_t reset_count;
 	atomic_t recovery_count;
+	/* radios of this device restarted by the current ath12k_core_reset() */
+	int reset_radios;
+	/* firmware back from a reset, hw not restarted yet; under ag->mutex */
+	bool reset_fw_back;
 	bool is_reset;
 	struct completion reset_complete;
 	/* continuous recovery fail count */
