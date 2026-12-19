@@ -2513,9 +2513,10 @@ cifs_push_posix_locks(struct cifsFileInfo *cfile)
 	INIT_LIST_HEAD(&locks_to_send);
 
 	/*
-	 * Allocating count locks is enough because no FL_POSIX locks can be
-	 * added to the list while we are holding cinode->lock_sem that
-	 * protects locking operations of this inode.
+	 * Allocate slots for the snapshot count.  When called from
+	 * cifs_relock_file() (uncached state, where unlocks update flc_posix
+	 * without lock_sem), a concurrent unlock can still shrink flc_posix
+	 * before the fill loop; any unused trailing entries are freed below.
 	 */
 	for (i = 0; i < count; i++) {
 		lck = kmalloc_obj(struct lock_to_push);
@@ -2553,6 +2554,14 @@ cifs_push_posix_locks(struct cifsFileInfo *cfile)
 		el = el->next;
 	}
 	spin_unlock(&flctx->flc_lock);
+
+	while (el != &locks_to_send) {
+		struct list_head *next = el->next;
+
+		list_del(el);
+		kfree(list_entry(el, struct lock_to_push, llist));
+		el = next;
+	}
 
 	list_for_each_entry_safe(lck, tmp, &locks_to_send, llist) {
 		int stored_rc;
