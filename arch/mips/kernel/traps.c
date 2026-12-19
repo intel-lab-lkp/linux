@@ -449,7 +449,7 @@ static const struct exception_table_entry *search_dbe_tables(unsigned long addr)
 asmlinkage void do_be(struct pt_regs *regs)
 {
 	const int field = 2 * sizeof(unsigned long);
-	const struct exception_table_entry *fixup = NULL;
+	const struct exception_table_entry *entry = NULL;
 	int data = regs->cp0_cause & 4;
 	int action = MIPS_BE_FATAL;
 	enum ctx_state prev_state;
@@ -457,13 +457,13 @@ asmlinkage void do_be(struct pt_regs *regs)
 	prev_state = exception_enter();
 	/* XXX For now.	 Fixme, this searches the wrong table ...  */
 	if (data && !user_mode(regs))
-		fixup = search_dbe_tables(exception_epc(regs));
+		entry = search_dbe_tables(exception_epc(regs));
 
-	if (fixup)
+	if (entry)
 		action = MIPS_BE_FIXUP;
 
 	if (board_be_handler)
-		action = board_be_handler(regs, fixup != NULL);
+		action = board_be_handler(regs, entry != NULL);
 	else
 		mips_cm_error_report();
 
@@ -471,8 +471,8 @@ asmlinkage void do_be(struct pt_regs *regs)
 	case MIPS_BE_DISCARD:
 		goto out;
 	case MIPS_BE_FIXUP:
-		if (fixup) {
-			regs->cp0_epc = fixup->nextinsn;
+		if (entry) {
+			regs->cp0_epc = entry->fixup;
 			goto out;
 		}
 		break;

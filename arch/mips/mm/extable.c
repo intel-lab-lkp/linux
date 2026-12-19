@@ -12,11 +12,11 @@
 
 int fixup_exception(struct pt_regs *regs)
 {
-	const struct exception_table_entry *fixup;
+	const struct exception_table_entry *entry;
 
-	fixup = search_exception_tables(exception_epc(regs));
-	if (fixup) {
-		regs->cp0_epc = fixup->nextinsn;
+	entry = search_exception_tables(exception_epc(regs));
+	if (entry) {
+		regs->cp0_epc = entry->fixup;
 
 		return 1;
 	}
