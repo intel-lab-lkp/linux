@@ -1149,11 +1149,10 @@ int smb2_allocate_rsp_buf(struct ksmbd_work *work)
 		    req->FileInfoClass == FILE_ALL_INFORMATION)
 			sz = min(large_sz, sizeof(__be32) +
 				 smb2_query_info_rsp_bound(req->InfoType, req->FileInfoClass));
-		else if ((req->InfoType == SMB2_O_INFO_FILE &&
-			  (req->FileInfoClass == FILE_FULL_EA_INFORMATION ||
-			   req->FileInfoClass == FILE_NORMALIZED_NAME_INFORMATION ||
-			   req->FileInfoClass == FILE_STREAM_INFORMATION)) ||
-			 req->InfoType == SMB2_O_INFO_SECURITY)
+		else if (req->InfoType == SMB2_O_INFO_FILE &&
+			 (req->FileInfoClass == FILE_FULL_EA_INFORMATION ||
+			  req->FileInfoClass == FILE_NORMALIZED_NAME_INFORMATION ||
+			  req->FileInfoClass == FILE_STREAM_INFORMATION))
 			sz = large_sz;
 	}
 
@@ -8829,7 +8828,8 @@ release_acl:
 		goto err_out;
 
 	/* A compound response pads the descriptor to 8 bytes in this buffer */
-	if (!IS_ALIGNED(secdesclen, 8)) {
+	if ((work->next_smb2_rcv_hdr_off || req->hdr.NextCommand) &&
+	    !IS_ALIGNED(secdesclen, 8)) {
 		void *padded = kvrealloc(pntsd, ALIGN(secdesclen, 8),
 					 KSMBD_DEFAULT_GFP);
 
