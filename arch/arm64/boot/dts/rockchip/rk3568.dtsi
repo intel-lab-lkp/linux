@@ -151,6 +151,7 @@
 		clocks = <&pmucru CLK_PCIE30PHY_REF_M>, <&pmucru CLK_PCIE30PHY_REF_N>,
 			 <&cru PCLK_PCIE30PHY>;
 		clock-names = "refclk_m", "refclk_n", "pclk";
+		firmware-name = "rockchip/pcie3-t22-c8g2-1.6.3-202a-p7.fw";
 		resets = <&cru SRST_PCIE30PHY>;
 		reset-names = "phy";
 		rockchip,phy-grf = <&pcie30_phy_grf>;
