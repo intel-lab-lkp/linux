@@ -874,6 +874,11 @@ ivpu_job_prepare_bos_for_submit(struct drm_file *file, struct ivpu_job *job, u32
 			ivpu_dbg(vdev, IOCTL, "Preemption buffer cannot be mappable\n");
 			return -EINVAL;
 		}
+		/* Imported and userptr BOs stay CPU accessible regardless of BO flags */
+		if (drm_gem_is_imported(&preempt_bo->base.base)) {
+			ivpu_dbg(vdev, IOCTL, "Preemption buffer cannot be imported\n");
+			return -EINVAL;
+		}
 		job->primary_preempt_buf = preempt_bo;
 	}
 
