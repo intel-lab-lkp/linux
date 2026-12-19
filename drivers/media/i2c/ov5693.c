@@ -653,33 +653,6 @@ static int ov5693_sw_reset(struct ov5693_device *ov5693)
 	return ret;
 }
 
-static int ov5693_sensor_init(struct ov5693_device *ov5693)
-{
-	int ret;
-
-	ret = ov5693_sw_reset(ov5693);
-	if (ret)
-		return dev_err_probe(ov5693->dev, ret,
-				     "software reset error\n");
-
-	ret = cci_multi_reg_write(ov5693->regmap, ov5693_global_regs,
-				  ARRAY_SIZE(ov5693_global_regs), NULL);
-	if (ret)
-		return dev_err_probe(ov5693->dev, ret,
-				     "global settings error\n");
-
-	ret = ov5693_mode_configure(ov5693);
-	if (ret)
-		return dev_err_probe(ov5693->dev, ret,
-				     "mode configure error\n");
-
-	ret = ov5693_enable_streaming(ov5693, false);
-	if (ret)
-		dev_err(ov5693->dev, "stop streaming error\n");
-
-	return ret;
-}
-
 static void ov5693_sensor_powerdown(struct ov5693_device *ov5693)
 {
 	gpiod_set_value_cansleep(ov5693->reset, 1);
@@ -735,27 +708,8 @@ static int __maybe_unused ov5693_sensor_resume(struct device *dev)
 {
 	struct v4l2_subdev *sd = dev_get_drvdata(dev);
 	struct ov5693_device *ov5693 = to_ov5693_sensor(sd);
-	int ret;
 
-	mutex_lock(&ov5693->lock);
-
-	ret = ov5693_sensor_powerup(ov5693);
-	if (ret)
-		goto out_unlock;
-
-	ret = ov5693_sensor_init(ov5693);
-	if (ret) {
-		dev_err(dev, "ov5693 sensor init failure\n");
-		goto err_power;
-	}
-
-	goto out_unlock;
-
-err_power:
-	ov5693_sensor_powerdown(ov5693);
-out_unlock:
-	mutex_unlock(&ov5693->lock);
-	return ret;
+	return ov5693_sensor_powerup(ov5693);
 }
 
 static int ov5693_detect(struct ov5693_device *ov5693)
@@ -1005,11 +959,28 @@ static int ov5693_s_stream(struct v4l2_subdev *sd, int enable)
 			return ret;
 
 		mutex_lock(&ov5693->lock);
-		ret = __v4l2_ctrl_handler_setup(&ov5693->ctrls.handler);
+		ret = ov5693_sw_reset(ov5693);
 		if (ret) {
-			mutex_unlock(&ov5693->lock);
-			goto err_power_down;
+			dev_err(ov5693->dev, "software reset error\n");
+			goto err_unlock;
 		}
+
+		ret = cci_multi_reg_write(ov5693->regmap, ov5693_global_regs,
+					  ARRAY_SIZE(ov5693_global_regs), NULL);
+		if (ret) {
+			dev_err(ov5693->dev, "global settings error\n");
+			goto err_unlock;
+		}
+
+		ret = ov5693_mode_configure(ov5693);
+		if (ret) {
+			dev_err(ov5693->dev, "mode configure error\n");
+			goto err_unlock;
+		}
+
+		ret = __v4l2_ctrl_handler_setup(&ov5693->ctrls.handler);
+		if (ret)
+			goto err_unlock;
 
 		ret = ov5693_enable_streaming(ov5693, true);
 		mutex_unlock(&ov5693->lock);
@@ -1025,6 +996,8 @@ static int ov5693_s_stream(struct v4l2_subdev *sd, int enable)
 		pm_runtime_put(ov5693->dev);
 
 	return 0;
+err_unlock:
+	mutex_unlock(&ov5693->lock);
 err_power_down:
 	pm_runtime_put_noidle(ov5693->dev);
 	return ret;
