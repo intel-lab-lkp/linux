@@ -524,9 +524,13 @@ static void __iomem *arm_ni_get_pmusel(struct arm_ni *ni, void __iomem *unit_bas
 
 static int arm_ni_init_cd(struct arm_ni *ni, struct arm_ni_node *node, u64 res_start)
 {
-	struct arm_ni_cd *cd = ni->cds + node->id;
+	struct arm_ni_cd *cd;
 	const char *name;
 
+	if (node->id >= ni->num_cds)
+		return -EINVAL;
+
+	cd = ni->cds + node->id;
 	cd->id = node->id;
 	cd->num_units = node->num_components;
 	cd->units = devm_kcalloc(ni->dev, cd->num_units, sizeof(*(cd->units)), GFP_KERNEL);
@@ -746,7 +750,8 @@ static int arm_ni_probe(struct platform_device *pdev)
 				arm_ni_probe_domain(base + reg, &cd);
 				ret = arm_ni_init_cd(ni, &cd, res->start);
 				if (ret) {
-					ni->cds[cd.id].pmu_base = NULL;
+					if (cd.id < ni->num_cds)
+						ni->cds[cd.id].pmu_base = NULL;
 					arm_ni_remove(pdev);
 					return ret;
 				}
