@@ -2953,7 +2953,9 @@ static int nand_read_page_swecc(struct nand_chip *chip, uint8_t *buf,
 	uint8_t *ecc_code = chip->ecc.code_buf;
 	unsigned int max_bitflips = 0;
 
-	chip->ecc.read_page_raw(chip, buf, 1, page);
+	ret = chip->ecc.read_page_raw(chip, buf, 1, page);
+	if (ret < 0)
+		return ret;
 
 	for (i = 0; eccsteps; eccsteps--, i += eccbytes, p += eccsize)
 		chip->ecc.calculate(chip, p, &ecc_calc[i]);
@@ -3551,11 +3553,10 @@ read_retry:
 
 			if (mtd->ecc_stats.failed - ecc_stats.failed) {
 				if (retry_mode + 1 < chip->read_retries) {
-					retry_mode++;
-					ret = nand_setup_read_retry(chip,
-							retry_mode);
+					ret = nand_setup_read_retry(chip, retry_mode + 1);
 					if (ret < 0)
 						break;
+					retry_mode++;
 
 					/* Reset ecc_stats; retry */
 					mtd->ecc_stats = ecc_stats;
@@ -3582,9 +3583,9 @@ read_retry:
 		/* Reset to retry mode 0 */
 		if (retry_mode) {
 			ret = nand_setup_read_retry(chip, 0);
+			retry_mode = 0;
 			if (ret < 0)
 				break;
-			retry_mode = 0;
 		}
 
 		if (!readlen)
@@ -3603,10 +3604,18 @@ read_retry:
 			nand_select_target(chip, chipnr);
 		}
 	}
+
+	/* Preserve the read error if restoring the default threshold fails. */
+	if (retry_mode && nand_setup_read_retry(chip, 0) < 0)
+		pr_warn_ratelimited("failed to restore NAND read retry mode\n");
+
 	nand_deselect_target(chip);
 
-	if (WARN_ON_ONCE(chip->cont_read.ongoing))
+	if (chip->cont_read.ongoing) {
+		/* A transfer error can end the loop before the last page. */
+		WARN_ON_ONCE(ret >= 0);
 		chip->cont_read.ongoing = false;
+	}
 
 	ops->retlen = ops->len - (size_t) readlen;
 	if (oob)
