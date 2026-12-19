@@ -8,16 +8,24 @@
 #include <linux/input.h>
 #include <linux/hid.h>
 #include <linux/module.h>
+#include <linux/platform_profile.h>
+#include <linux/workqueue.h>
 
 #include "hid-ids.h"
 
 #define QUIRK_TOUCHPAD_ON_OFF_REPORT		BIT(0)
+#define QUIRK_ACER_PROFILE_CYCLE		BIT(1)
+
+struct ite_drvdata {
+	unsigned long quirks;
+	struct work_struct profile_cycle_work;
+};
 
 static const __u8 *ite_report_fixup(struct hid_device *hdev, __u8 *rdesc, unsigned int *rsize)
 {
 
-	const struct hid_device_id *id = hid_get_drvdata(hdev);
-	unsigned long quirks = id->driver_data;
+	struct ite_drvdata *drvdata = hid_get_drvdata(hdev);
+	unsigned long quirks = drvdata->quirks;
 
 	if (quirks & QUIRK_TOUCHPAD_ON_OFF_REPORT) {
 		/* For Acer Aspire Switch 10 SW5-012 keyboard-dock */
@@ -46,8 +54,8 @@ static int ite_input_mapping(struct hid_device *hdev,
 		int *max)
 {
 
-	const struct hid_device_id *id = hid_get_drvdata(hdev);
-	unsigned long quirks = id->driver_data;
+	struct ite_drvdata *drvdata = hid_get_drvdata(hdev);
+	unsigned long quirks = drvdata->quirks;
 
 	if ((quirks & QUIRK_TOUCHPAD_ON_OFF_REPORT) &&
 	    (usage->hid & HID_USAGE_PAGE) == 0x00880000) {
@@ -63,6 +71,24 @@ static int ite_input_mapping(struct hid_device *hdev,
 		}
 		return -1;
 	}
+
+	return 0;
+}
+
+static void ite_profile_cycle_work(struct work_struct *work)
+{
+	if (IS_REACHABLE(CONFIG_ACPI_PLATFORM_PROFILE))
+		platform_profile_cycle();
+}
+
+static int ite_raw_event(struct hid_device *hdev, struct hid_report *report,
+			 u8 *data, int size)
+{
+	struct ite_drvdata *drvdata = hid_get_drvdata(hdev);
+
+	if ((drvdata->quirks & QUIRK_ACER_PROFILE_CYCLE) &&
+	    report->id == 0x04 && size >= 2 && data[1] == 0x85)
+		schedule_work(&drvdata->profile_cycle_work);
 
 	return 0;
 }
@@ -95,15 +121,36 @@ static int ite_event(struct hid_device *hdev, struct hid_field *field,
 
 static int ite_probe(struct hid_device *hdev, const struct hid_device_id *id)
 {
+	struct ite_drvdata *drvdata;
 	int ret;
 
-	hid_set_drvdata(hdev, (void *)id);
+	drvdata = devm_kzalloc_obj(&hdev->dev, *drvdata);
+	if (!drvdata)
+		return -ENOMEM;
+
+	drvdata->quirks = id->driver_data;
+	INIT_WORK(&drvdata->profile_cycle_work, ite_profile_cycle_work);
+	hid_set_drvdata(hdev, drvdata);
 
 	ret = hid_open_report(hdev);
 	if (ret)
 		return ret;
 
-	return hid_hw_start(hdev, HID_CONNECT_DEFAULT);
+	ret = hid_hw_start(hdev, HID_CONNECT_DEFAULT);
+	if (ret) {
+		cancel_work_sync(&drvdata->profile_cycle_work);
+		return ret;
+	}
+
+	return 0;
+}
+
+static void ite_remove(struct hid_device *hdev)
+{
+	struct ite_drvdata *drvdata = hid_get_drvdata(hdev);
+
+	hid_hw_stop(hdev);
+	cancel_work_sync(&drvdata->profile_cycle_work);
 }
 
 static const struct hid_device_id ite_devices[] = {
@@ -129,6 +176,8 @@ static const struct hid_device_id ite_devices[] = {
 		     USB_VENDOR_ID_SYNAPTICS,
 		     USB_DEVICE_ID_SYNAPTICS_ACER_SWITCH5_017),
 	  .driver_data = QUIRK_TOUCHPAD_ON_OFF_REPORT },
+	{ HID_I2C_DEVICE(I2C_VENDOR_ID_ACER, I2C_DEVICE_ID_ACER_174B),
+	  .driver_data = QUIRK_ACER_PROFILE_CYCLE },
 	{ }
 };
 MODULE_DEVICE_TABLE(hid, ite_devices);
@@ -137,8 +186,10 @@ static struct hid_driver ite_driver = {
 	.name = "itetech",
 	.id_table = ite_devices,
 	.probe = ite_probe,
+	.remove = ite_remove,
 	.report_fixup = ite_report_fixup,
 	.input_mapping = ite_input_mapping,
+	.raw_event = ite_raw_event,
 	.event = ite_event,
 };
 module_hid_driver(ite_driver);
