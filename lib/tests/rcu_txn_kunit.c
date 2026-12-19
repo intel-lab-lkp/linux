@@ -20,6 +20,7 @@
 #include <linux/module.h>
 #include <linux/panic.h>
 #include <linux/rcu_txn.h>
+#include <linux/rcu_txn_hlist.h>
 #include <linux/rcupdate.h>
 #include <linux/sched.h>
 #include <linux/sched/clock.h>
@@ -1035,6 +1036,511 @@ static void rcu_txn_test_debug_load_proxy(struct kunit *test)
 		KUNIT_EXPECT_SUPPRESSED_WARNING_COUNT(test, 1);
 	}
 	rcu_txn_cancel(&txn);
+}
+
+/*
+ * <linux/rcu_txn_hlist.h>
+ */
+
+struct hn {
+	struct rcu_txn_hlist_node node;
+	int key;
+};
+
+/* Freed with the test: a removed node stays valid for any reader. */
+static struct rcu_txn_hlist_node *hn_new(struct kunit *test, int key)
+{
+	struct hn *n = kunit_kzalloc(test, sizeof(*n), GFP_KERNEL);
+
+	KUNIT_ASSERT_NOT_NULL(test, n);
+	n->key = key;
+	rcu_txn_hlist_node_init(&n->node);
+	return &n->node;
+}
+
+/* Build the list @keys by prepending in reverse. */
+static void hlist_build(struct kunit *test, struct rcu_txn_hlist_head *head,
+			const int *keys, int nr)
+{
+	int i;
+
+	for (i = nr - 1; i >= 0; i--)
+		rcu_txn_hlist_add_head_rcu(hn_new(test, keys[i]), head);
+}
+
+/* The test is the chain's only writer, and owns every node until it ends. */
+static struct rcu_txn_hlist_node *hlist_find(struct rcu_txn_hlist_head *head,
+					     int key)
+{
+	struct hn *n;
+
+	rcu_txn_hlist_for_each_entry_rcu(n, head, node, true)
+		if (n->key == key)
+			return &n->node;
+	return NULL;
+}
+
+/*
+ * Check that the forward walk gives @want.  Also check that each node's pprev
+ * points to the slot that points to the node.  That slot is &head->first for
+ * the first node, and &prev->next for the others.  The forward walk does not
+ * see a wrong pprev, but the next edit uses it.  Hence the separate check.
+ */
+static void hlist_expect(struct kunit *test, struct rcu_txn_hlist_head *head,
+			 const int *want, int nr)
+{
+	struct rcu_txn_hlist_node __rcu **slot = &head->first;
+	struct rcu_txn_hlist_node *p;
+	int i = 0;
+
+	rcu_txn_hlist_for_each_rcu(p, head, true) {
+		if (i < nr)
+			KUNIT_EXPECT_EQ(test,
+					container_of(p, struct hn, node)->key,
+					want[i]);
+		KUNIT_EXPECT_PTR_EQ(test, rcu_access_pointer(p->pprev), slot);
+		slot = &p->next;
+		i++;
+	}
+	KUNIT_EXPECT_EQ(test, i, nr);
+}
+
+static void rcu_txn_test_hlist_add(struct kunit *test)
+{
+	static const int keys[] = { 1, 2, 3 };
+	static const int behind[] = { 1, 2, 9, 3 };
+	static const int before[] = { 1, 8, 2, 9, 3 };
+	struct rcu_txn_hlist_head head = RCU_TXN_HLIST_HEAD_INIT;
+	struct rcu_txn_hlist_node *fresh = hn_new(test, 0);
+
+	KUNIT_EXPECT_TRUE(test, rcu_txn_hlist_empty(&head, true));
+	KUNIT_EXPECT_TRUE(test, rcu_txn_hlist_unhashed(fresh, true));
+	hlist_build(test, &head, keys, ARRAY_SIZE(keys));
+	hlist_expect(test, &head, keys, ARRAY_SIZE(keys));
+	fresh = hlist_find(&head, 2);
+	KUNIT_EXPECT_FALSE(test, rcu_txn_hlist_unhashed(fresh, true));
+
+	rcu_txn_hlist_add_behind_rcu(hn_new(test, 9), hlist_find(&head, 2));
+	hlist_expect(test, &head, behind, ARRAY_SIZE(behind));
+
+	rcu_txn_hlist_add_before_rcu(hn_new(test, 8), hlist_find(&head, 2));
+	hlist_expect(test, &head, before, ARRAY_SIZE(before));
+}
+
+static void rcu_txn_test_hlist_del(struct kunit *test)
+{
+	static const int keys[] = { 1, 2, 3, 4, 5 };
+	static const int middle[] = { 1, 2, 4, 5 };
+	static const int ends[] = { 2, 4 };
+	struct rcu_txn_hlist_head head = RCU_TXN_HLIST_HEAD_INIT;
+	struct rcu_txn_hlist_node *removed;
+
+	hlist_build(test, &head, keys, ARRAY_SIZE(keys));
+	removed = hlist_find(&head, 3);
+	rcu_txn_hlist_del_rcu(removed);
+	hlist_expect(test, &head, middle, ARRAY_SIZE(middle));
+	/* A reader standing on the removed node still reaches the chain. */
+	KUNIT_EXPECT_PTR_EQ(test, rcu_txn_hlist_next_check(removed, true),
+			    hlist_find(&head, 4));
+	KUNIT_EXPECT_TRUE(test, rcu_txn_hlist_unhashed(removed, true));
+
+	rcu_txn_hlist_del_rcu(hlist_find(&head, 1));	/* first */
+	rcu_txn_hlist_del_rcu(hlist_find(&head, 5));	/* last */
+	hlist_expect(test, &head, ends, ARRAY_SIZE(ends));
+}
+
+static void rcu_txn_test_hlist_replace(struct kunit *test)
+{
+	static const int keys[] = { 1, 2, 3 };
+	static const int want[] = { 1, 22, 3 };
+	struct rcu_txn_hlist_head head = RCU_TXN_HLIST_HEAD_INIT;
+	struct rcu_txn_hlist_node *old;
+
+	hlist_build(test, &head, keys, ARRAY_SIZE(keys));
+	old = hlist_find(&head, 2);
+	rcu_txn_hlist_replace_rcu(old, hn_new(test, 22));
+	hlist_expect(test, &head, want, ARRAY_SIZE(want));
+	KUNIT_EXPECT_TRUE(test, rcu_txn_hlist_unhashed(old, true));
+}
+
+/*
+ * Compose edits of neighbouring nodes of one bucket.  This is why the
+ * _prepare forms read their own writes.
+ */
+
+/* Delete the adjacent 2 and 3 from 1..5 in one transaction. */
+static void rcu_txn_test_hlist_compose_adjacent_del(struct kunit *test)
+{
+	static const int keys[] = { 1, 2, 3, 4, 5 };
+	static const int want[] = { 1, 4, 5 };
+	struct rcu_txn_hlist_head head = RCU_TXN_HLIST_HEAD_INIT;
+	struct rcu_txn_hlist_node *e2, *e3;
+	struct rcu_txn txn;
+
+	hlist_build(test, &head, keys, ARRAY_SIZE(keys));
+	e2 = hlist_find(&head, 2);
+	e3 = hlist_find(&head, 3);
+	rcu_txn_init(&txn, GFP_KERNEL);
+	rcu_txn_hlist_del_prepare(&txn, e2);
+	rcu_txn_hlist_del_prepare(&txn, e3);	/* the neighbour of e2 */
+	/* The records: &1->next (chained), and the pprev of 2, 3 and 4. */
+	KUNIT_EXPECT_EQ(test, txn.nr, 4);
+	KUNIT_EXPECT_EQ(test, rcu_txn_commit(&txn), 0);
+	hlist_expect(test, &head, want, ARRAY_SIZE(want));
+}
+
+/* Delete 2 and insert 9 into the same gap, behind 1, in one transaction. */
+static void rcu_txn_test_hlist_compose_del_and_add(struct kunit *test)
+{
+	static const int keys[] = { 1, 2, 3 };
+	static const int want[] = { 1, 9, 3 };
+	struct rcu_txn_hlist_head head = RCU_TXN_HLIST_HEAD_INIT;
+	struct rcu_txn_hlist_node *e1, *e2;
+	struct rcu_txn txn;
+
+	hlist_build(test, &head, keys, ARRAY_SIZE(keys));
+	e1 = hlist_find(&head, 1);
+	e2 = hlist_find(&head, 2);
+	rcu_txn_init(&txn, GFP_KERNEL);
+	rcu_txn_hlist_del_prepare(&txn, e2);
+	rcu_txn_hlist_add_behind_prepare(&txn, hn_new(test, 9), e1);
+	KUNIT_EXPECT_EQ(test, rcu_txn_commit(&txn), 0);
+	hlist_expect(test, &head, want, ARRAY_SIZE(want));
+}
+
+/* Three consecutive deletes in one transaction: &1->next is chained twice. */
+static void rcu_txn_test_hlist_compose_triple_del(struct kunit *test)
+{
+	static const int keys[] = { 1, 2, 3, 4, 5 };
+	static const int want[] = { 1, 5 };
+	struct rcu_txn_hlist_head head = RCU_TXN_HLIST_HEAD_INIT;
+	struct rcu_txn_hlist_node *e[3];
+	struct rcu_txn txn;
+	int i;
+
+	hlist_build(test, &head, keys, ARRAY_SIZE(keys));
+	for (i = 0; i < ARRAY_SIZE(e); i++)
+		e[i] = hlist_find(&head, i + 2);	/* 2, 3, 4 */
+	rcu_txn_init(&txn, GFP_KERNEL);
+	for (i = 0; i < ARRAY_SIZE(e); i++)
+		rcu_txn_hlist_del_prepare(&txn, e[i]);
+	KUNIT_EXPECT_EQ(test, rcu_txn_commit(&txn), 0);
+	hlist_expect(test, &head, want, ARRAY_SIZE(want));
+}
+
+/*
+ * On 1 -> 2 -> 3, insert 9 behind 1, then delete 1.  The fresh node 9
+ * inherits &1->next as the slot that points to it.  The delete then removes
+ * the node that holds that slot.  add_behind must have recorded &9->next as
+ * 2's pprev.  del(1) must then re-point head->first to the pending 9, not to
+ * the committed 2.  It must also record &head->first as 9's pprev.
+ *
+ * A wrong pprev for 2 leaves the forward order intact here.  Only the pprev
+ * check catches it.
+ */
+static void rcu_txn_test_hlist_compose_add_then_del_host(struct kunit *test)
+{
+	static const int keys[] = { 1, 2, 3 };
+	static const int want[] = { 9, 2, 3 };
+	struct rcu_txn_hlist_head head = RCU_TXN_HLIST_HEAD_INIT;
+	struct rcu_txn_hlist_node *e1;
+	struct rcu_txn txn;
+
+	hlist_build(test, &head, keys, ARRAY_SIZE(keys));
+	e1 = hlist_find(&head, 1);
+	rcu_txn_init(&txn, GFP_KERNEL);
+	rcu_txn_hlist_add_behind_prepare(&txn, hn_new(test, 9), e1);
+	rcu_txn_hlist_del_prepare(&txn, e1);
+	KUNIT_EXPECT_EQ(test, rcu_txn_commit(&txn), 0);
+	hlist_expect(test, &head, want, ARRAY_SIZE(want));
+}
+
+/*
+ * On 1 -> 2 -> 3, delete 1, then insert 9 before 2.  add_before loads 2's
+ * pending pprev.  It is &head->first, which del(1) recorded.  Reading 2's
+ * committed pprev, &1->next, instead would link 9 behind the removed node 1.
+ * The bucket would then hold 2, 3, without 9.
+ */
+static void rcu_txn_test_hlist_compose_del_then_add_before(struct kunit *test)
+{
+	static const int keys[] = { 1, 2, 3 };
+	static const int want[] = { 9, 2, 3 };
+	struct rcu_txn_hlist_head head = RCU_TXN_HLIST_HEAD_INIT;
+	struct rcu_txn_hlist_node *e1, *e2;
+	struct rcu_txn txn;
+
+	hlist_build(test, &head, keys, ARRAY_SIZE(keys));
+	e1 = hlist_find(&head, 1);
+	e2 = hlist_find(&head, 2);
+	rcu_txn_init(&txn, GFP_KERNEL);
+	rcu_txn_hlist_del_prepare(&txn, e1);
+	rcu_txn_hlist_add_before_prepare(&txn, hn_new(test, 9), e2);
+	KUNIT_EXPECT_EQ(test, rcu_txn_commit(&txn), 0);
+	hlist_expect(test, &head, want, ARRAY_SIZE(want));
+}
+
+/*
+ * Two buckets in one transaction: a node leaves one bucket and its copy
+ * enters the other.  One commit switches the edges of both buckets.  This
+ * test has no reader.  It checks both chains after the commit.  "Read side"
+ * in <linux/rcu_txn_hlist.h> says how a lookup finds the key during such a
+ * move.
+ */
+static void rcu_txn_test_hlist_move(struct kunit *test)
+{
+	static const int keys[] = { 1, 2, 3 };
+	static const int from[] = { 1, 3 };
+	static const int to[] = { 2 };
+	struct rcu_txn_hlist_head a = RCU_TXN_HLIST_HEAD_INIT;
+	struct rcu_txn_hlist_head b = RCU_TXN_HLIST_HEAD_INIT;
+	struct rcu_txn txn;
+
+	hlist_build(test, &a, keys, ARRAY_SIZE(keys));
+	rcu_txn_init(&txn, GFP_KERNEL);
+	rcu_txn_hlist_del_prepare(&txn, hlist_find(&a, 2));
+	rcu_txn_hlist_add_head_prepare(&txn, hn_new(test, 2), &b);
+	/* The two forward edges, and the pprev of both 2s and of 3. */
+	KUNIT_EXPECT_EQ(test, txn.nr, 5);
+	KUNIT_EXPECT_EQ(test, rcu_txn_commit(&txn), 0);
+	hlist_expect(test, &a, from, ARRAY_SIZE(from));
+	hlist_expect(test, &b, to, ARRAY_SIZE(to));
+}
+
+/*
+ * One _prepare alone.  A delete makes three records: its forward edge, the
+ * successor's pprev and its own pprev.  Its commit installs proxies.
+ * The removed node is unhashed from the commit on, not before.
+ */
+static void rcu_txn_test_hlist_prepare_alone(struct kunit *test)
+{
+	static const int keys[] = { 1, 2, 3 };
+	static const int want[] = { 1, 3 };
+	struct rcu_txn_hlist_head head = RCU_TXN_HLIST_HEAD_INIT;
+	struct rcu_txn_hlist_node *e2;
+	struct rcu_txn txn;
+
+	hlist_build(test, &head, keys, ARRAY_SIZE(keys));
+	e2 = hlist_find(&head, 2);
+	rcu_txn_init(&txn, GFP_KERNEL);
+	rcu_txn_hlist_del_prepare(&txn, e2);
+	KUNIT_EXPECT_EQ(test, txn.nr, 3);
+	KUNIT_EXPECT_FALSE(test, rcu_txn_hlist_unhashed(e2, true));
+	KUNIT_EXPECT_EQ(test, rcu_txn_commit(&txn), 0);
+	hlist_expect(test, &head, want, ARRAY_SIZE(want));
+	KUNIT_EXPECT_TRUE(test, rcu_txn_hlist_unhashed(e2, true));
+}
+
+/*
+ * Make every kind of edit in one transaction over 1..5:
+ * del(2), add_behind(9, 1), replace(4, 44) and add_before(8, 5).
+ * The last one re-points the slot that the replace gave to 5.  That slot is
+ * inside the fresh node 44.  So add_before loads 5's pending pprev to find it.
+ */
+static void hlist_prepare_mixed(struct kunit *test, struct rcu_txn *txn,
+				struct rcu_txn_hlist_head *head)
+{
+	struct rcu_txn_hlist_node *e1 = hlist_find(head, 1);
+	struct rcu_txn_hlist_node *e2 = hlist_find(head, 2);
+	struct rcu_txn_hlist_node *e4 = hlist_find(head, 4);
+	struct rcu_txn_hlist_node *e5 = hlist_find(head, 5);
+
+	rcu_txn_hlist_del_prepare(txn, e2);
+	rcu_txn_hlist_add_behind_prepare(txn, hn_new(test, 9), e1);
+	rcu_txn_hlist_replace_prepare(txn, e4, hn_new(test, 44));
+	rcu_txn_hlist_add_before_prepare(txn, hn_new(test, 8), e5);
+}
+
+static void rcu_txn_test_hlist_compose_mixed(struct kunit *test)
+{
+	static const int keys[] = { 1, 2, 3, 4, 5 };
+	static const int want[] = { 1, 9, 3, 44, 8, 5 };
+	struct rcu_txn_hlist_head head = RCU_TXN_HLIST_HEAD_INIT;
+	struct rcu_txn txn;
+
+	hlist_build(test, &head, keys, ARRAY_SIZE(keys));
+	rcu_txn_init(&txn, GFP_KERNEL);
+	hlist_prepare_mixed(test, &txn, &head);
+	KUNIT_EXPECT_EQ(test, rcu_txn_commit(&txn), 0);
+	hlist_expect(test, &head, want, ARRAY_SIZE(want));
+}
+
+/*
+ * Cancel the same transaction.  Nothing was written outside it.  So the chain
+ * and every pprev are as they were.  A later single update then finds the
+ * pprev it relies on.  The nodes that the adds and the replace would have
+ * hashed are still unhashed.
+ */
+static void rcu_txn_test_hlist_cancel(struct kunit *test)
+{
+	static const int keys[] = { 1, 2, 3, 4, 5 };
+	static const int want[] = { 1, 2, 4, 5 };
+	struct rcu_txn_hlist_head head = RCU_TXN_HLIST_HEAD_INIT;
+	struct rcu_txn_hlist_node *n7, *n8, *n44;
+	struct rcu_txn txn;
+
+	hlist_build(test, &head, keys, ARRAY_SIZE(keys));
+	rcu_txn_init(&txn, GFP_KERNEL);
+	hlist_prepare_mixed(test, &txn, &head);
+	rcu_txn_cancel(&txn);
+	hlist_expect(test, &head, keys, ARRAY_SIZE(keys));
+
+	n7 = hn_new(test, 7);
+	n8 = hn_new(test, 8);
+	n44 = hn_new(test, 44);
+	rcu_txn_init(&txn, GFP_KERNEL);
+	rcu_txn_hlist_add_head_prepare(&txn, n7, &head);
+	rcu_txn_hlist_add_before_prepare(&txn, n8, hlist_find(&head, 5));
+	rcu_txn_hlist_replace_prepare(&txn, hlist_find(&head, 4), n44);
+	rcu_txn_cancel(&txn);
+	KUNIT_EXPECT_TRUE(test, rcu_txn_hlist_unhashed(n7, true));
+	KUNIT_EXPECT_TRUE(test, rcu_txn_hlist_unhashed(n8, true));
+	KUNIT_EXPECT_TRUE(test, rcu_txn_hlist_unhashed(n44, true));
+	hlist_expect(test, &head, keys, ARRAY_SIZE(keys));
+
+	rcu_txn_hlist_del_rcu(hlist_find(&head, 3));
+	hlist_expect(test, &head, want, ARRAY_SIZE(want));
+}
+
+/*
+ * Run out of memory after two edits.  The test sets the sticky state by
+ * hand, as a failed record() leaves it.  commit() reports it and publishes
+ * nothing.  The edits recorded before the failure change no pprev either:
+ * the node they would have added stays unhashed.
+ */
+static void rcu_txn_test_hlist_oom(struct kunit *test)
+{
+	static const int keys[] = { 1, 2, 3, 4, 5 };
+	struct rcu_txn_hlist_head head = RCU_TXN_HLIST_HEAD_INIT;
+	struct rcu_txn_hlist_node *e1, *e2, *e4, *n9, *n44;
+	struct rcu_txn txn;
+
+	hlist_build(test, &head, keys, ARRAY_SIZE(keys));
+	e1 = hlist_find(&head, 1);
+	e2 = hlist_find(&head, 2);
+	e4 = hlist_find(&head, 4);
+	n9 = hn_new(test, 9);
+	n44 = hn_new(test, 44);
+	rcu_txn_init(&txn, GFP_KERNEL);
+	rcu_txn_hlist_del_prepare(&txn, e2);
+	rcu_txn_hlist_add_behind_prepare(&txn, n9, e1);
+	txn.state = RCU_TXN_OOM;
+	rcu_txn_hlist_replace_prepare(&txn, e4, n44);
+	KUNIT_EXPECT_EQ(test, rcu_txn_commit(&txn), -ENOMEM);
+	KUNIT_EXPECT_TRUE(test, rcu_txn_hlist_unhashed(n9, true));
+	KUNIT_EXPECT_TRUE(test, rcu_txn_hlist_unhashed(n44, true));
+	hlist_expect(test, &head, keys, ARRAY_SIZE(keys));
+}
+
+/*
+ * Run out of memory, then anchor edits on a node that the transaction added
+ * after the failure.  The add recorded nothing, so the node still reads as
+ * unhashed.  That is not a caller bug: each edit is skipped without a
+ * warning, and commit() reports -ENOMEM.
+ */
+static void rcu_txn_test_hlist_oom_anchor(struct kunit *test)
+{
+	static const int keys[] = { 1, 2, 3 };
+	struct rcu_txn_hlist_head head = RCU_TXN_HLIST_HEAD_INIT;
+	struct rcu_txn_hlist_node *n9, *n10, *n11, *n12;
+	struct rcu_txn txn;
+
+	hlist_build(test, &head, keys, ARRAY_SIZE(keys));
+	n9 = hn_new(test, 9);
+	n10 = hn_new(test, 10);
+	n11 = hn_new(test, 11);
+	n12 = hn_new(test, 12);
+	rcu_txn_init(&txn, GFP_KERNEL);
+	txn.state = RCU_TXN_OOM;
+	kunit_warning_suppress(test) {
+		rcu_txn_hlist_add_head_prepare(&txn, n9, &head);
+		rcu_txn_hlist_add_behind_prepare(&txn, n10, n9);
+		rcu_txn_hlist_add_before_prepare(&txn, n11, n9);
+		rcu_txn_hlist_replace_prepare(&txn, n9, n12);
+		rcu_txn_hlist_del_prepare(&txn, n9);
+		KUNIT_EXPECT_SUPPRESSED_WARNING_COUNT(test, 0);
+	}
+	KUNIT_EXPECT_EQ(test, rcu_txn_commit(&txn), -ENOMEM);
+	KUNIT_EXPECT_TRUE(test, rcu_txn_hlist_unhashed(n9, true));
+	KUNIT_EXPECT_TRUE(test, rcu_txn_hlist_unhashed(n10, true));
+	KUNIT_EXPECT_TRUE(test, rcu_txn_hlist_unhashed(n11, true));
+	KUNIT_EXPECT_TRUE(test, rcu_txn_hlist_unhashed(n12, true));
+	hlist_expect(test, &head, keys, ARRAY_SIZE(keys));
+}
+
+/*
+ * Single updates anchored on an unhashed node.  Each one warns once and does
+ * nothing, with or without CONFIG_DEBUG_RCU_TXN.
+ */
+static void rcu_txn_test_hlist_rcu_unhashed(struct kunit *test)
+{
+	static const int keys[] = { 1, 2, 3 };
+	static const int want[] = { 1, 3 };
+	struct rcu_txn_hlist_head head = RCU_TXN_HLIST_HEAD_INIT;
+	struct rcu_txn_hlist_node *e2, *n9;
+
+	/* CHECK_DATA_CORRUPTION() is then a BUG. */
+	if (IS_ENABLED(CONFIG_BUG_ON_DATA_CORRUPTION))
+		kunit_skip(test, "CONFIG_BUG_ON_DATA_CORRUPTION is on");
+	hlist_build(test, &head, keys, ARRAY_SIZE(keys));
+	e2 = hlist_find(&head, 2);
+	n9 = hn_new(test, 9);
+	rcu_txn_hlist_del_rcu(e2);
+	kunit_warning_suppress(test) {
+		rcu_txn_hlist_del_rcu(e2);		/* a second delete */
+		KUNIT_EXPECT_SUPPRESSED_WARNING_COUNT(test, 1);
+		rcu_txn_hlist_replace_rcu(e2, n9);
+		KUNIT_EXPECT_SUPPRESSED_WARNING_COUNT(test, 2);
+		rcu_txn_hlist_add_behind_rcu(n9, e2);
+		KUNIT_EXPECT_SUPPRESSED_WARNING_COUNT(test, 3);
+		rcu_txn_hlist_add_before_rcu(n9, e2);
+		KUNIT_EXPECT_SUPPRESSED_WARNING_COUNT(test, 4);
+	}
+	hlist_expect(test, &head, want, ARRAY_SIZE(want));
+	KUNIT_EXPECT_PTR_EQ(test, rcu_txn_hlist_next_check(e2, true),
+			    hlist_find(&head, 3));
+	KUNIT_EXPECT_TRUE(test, rcu_txn_hlist_unhashed(e2, true));
+	KUNIT_EXPECT_TRUE(test, rcu_txn_hlist_unhashed(n9, true));
+	KUNIT_EXPECT_NULL(test, rcu_txn_hlist_next_check(n9, true));
+}
+
+/*
+ * Edits anchored on a node that the same transaction deleted.  The anchor's
+ * pending pprev is NULL.  Each edit warns once and records nothing, with or
+ * without CONFIG_DEBUG_RCU_TXN.  The delete still commits.
+ */
+static void rcu_txn_test_hlist_ghost_anchor(struct kunit *test)
+{
+	static const int keys[] = { 1, 2, 3 };
+	static const int want[] = { 1, 3 };
+	struct rcu_txn_hlist_head head = RCU_TXN_HLIST_HEAD_INIT;
+	struct rcu_txn_hlist_node *e2, *n9;
+	struct rcu_txn txn;
+	unsigned int nr;
+
+	/* CHECK_DATA_CORRUPTION() is then a BUG. */
+	if (IS_ENABLED(CONFIG_BUG_ON_DATA_CORRUPTION))
+		kunit_skip(test, "CONFIG_BUG_ON_DATA_CORRUPTION is on");
+	hlist_build(test, &head, keys, ARRAY_SIZE(keys));
+	e2 = hlist_find(&head, 2);
+	n9 = hn_new(test, 9);
+	rcu_txn_init(&txn, GFP_KERNEL);
+	rcu_txn_hlist_del_prepare(&txn, e2);
+	nr = txn.nr;
+	kunit_warning_suppress(test) {
+		rcu_txn_hlist_add_behind_prepare(&txn, n9, e2);
+		KUNIT_EXPECT_SUPPRESSED_WARNING_COUNT(test, 1);
+		rcu_txn_hlist_add_before_prepare(&txn, n9, e2);
+		KUNIT_EXPECT_SUPPRESSED_WARNING_COUNT(test, 2);
+		rcu_txn_hlist_replace_prepare(&txn, e2, n9);
+		KUNIT_EXPECT_SUPPRESSED_WARNING_COUNT(test, 3);
+		rcu_txn_hlist_del_prepare(&txn, e2);	/* a second delete */
+		KUNIT_EXPECT_SUPPRESSED_WARNING_COUNT(test, 4);
+	}
+	KUNIT_EXPECT_EQ(test, txn.nr, nr);
+	KUNIT_EXPECT_EQ(test, rcu_txn_commit(&txn), 0);
+	hlist_expect(test, &head, want, ARRAY_SIZE(want));
+	KUNIT_EXPECT_TRUE(test, rcu_txn_hlist_unhashed(e2, true));
+	KUNIT_EXPECT_TRUE(test, rcu_txn_hlist_unhashed(n9, true));
 }
 
 /*
@@ -3523,6 +4029,22 @@ static struct kunit_case rcu_txn_test_cases[] = {
 	KUNIT_CASE(rcu_txn_test_debug_disjoint),
 	KUNIT_CASE(rcu_txn_test_debug_stale_chain),
 	KUNIT_CASE(rcu_txn_test_debug_load_proxy),
+	KUNIT_CASE(rcu_txn_test_hlist_add),
+	KUNIT_CASE(rcu_txn_test_hlist_del),
+	KUNIT_CASE(rcu_txn_test_hlist_replace),
+	KUNIT_CASE(rcu_txn_test_hlist_compose_adjacent_del),
+	KUNIT_CASE(rcu_txn_test_hlist_compose_del_and_add),
+	KUNIT_CASE(rcu_txn_test_hlist_compose_triple_del),
+	KUNIT_CASE(rcu_txn_test_hlist_compose_add_then_del_host),
+	KUNIT_CASE(rcu_txn_test_hlist_compose_del_then_add_before),
+	KUNIT_CASE(rcu_txn_test_hlist_move),
+	KUNIT_CASE(rcu_txn_test_hlist_prepare_alone),
+	KUNIT_CASE(rcu_txn_test_hlist_compose_mixed),
+	KUNIT_CASE(rcu_txn_test_hlist_cancel),
+	KUNIT_CASE(rcu_txn_test_hlist_oom),
+	KUNIT_CASE(rcu_txn_test_hlist_oom_anchor),
+	KUNIT_CASE(rcu_txn_test_hlist_rcu_unhashed),
+	KUNIT_CASE(rcu_txn_test_hlist_ghost_anchor),
 	KUNIT_CASE(rcu_txn_test_commit_atomic),
 	KUNIT_CASE(rcu_txn_test_resolve_nest),
 	KUNIT_CASE(rcu_txn_test_resolve_wait),
