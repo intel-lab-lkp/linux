@@ -139,6 +139,17 @@ static struct clk_alpha_pll_postdiv mmpll1 = {
 	},
 };
 
+static const struct alpha_pll_config mmpll2_config = {
+	.l = 0x14,
+	.alpha = 0x55555600,
+	.alpha_hi = 0xd5,
+	.config_ctl_val = 0x4001051b,
+	.alpha_en_mask = BIT(24),
+	.vco_val = 0x2 << 20,
+	.vco_mask = 0x3 << 20,
+	.main_output_mask = 0x1,
+};
+
 static struct clk_alpha_pll mmpll2_early = {
 	.offset = 0x4100,
 	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_DEFAULT],
@@ -167,6 +178,17 @@ static struct clk_alpha_pll_postdiv mmpll2 = {
 		.ops = &clk_alpha_pll_postdiv_ops,
 		.flags = CLK_SET_RATE_PARENT,
 	},
+};
+
+static const struct alpha_pll_config mmpll3_config = {
+	.l = 0x36,
+	.alpha = 0xaaaaab00,
+	.alpha_hi = 0x2a,
+	.config_ctl_val = 0x4001051b,
+	.alpha_en_mask = BIT(24),
+	.vco_val = 0x1 << 20,
+	.vco_mask = 0x3 << 20,
+	.main_output_mask = 0x1,
 };
 
 static struct clk_alpha_pll mmpll3_early = {
@@ -199,6 +221,15 @@ static struct clk_alpha_pll_postdiv mmpll3 = {
 	},
 };
 
+static const struct alpha_pll_config mmpll4_config = {
+	.l = 0x32,
+	.config_ctl_val = 0x4289,
+	.alpha_en_mask = BIT(24),
+	.vco_val = 0x0 << 20,
+	.vco_mask = 0x3 << 20,
+	.main_output_mask = 0x1,
+};
+
 static struct clk_alpha_pll mmpll4_early = {
 	.offset = 0x90,
 	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_DEFAULT],
@@ -227,6 +258,16 @@ static struct clk_alpha_pll_postdiv mmpll4 = {
 		.ops = &clk_alpha_pll_postdiv_ops,
 		.flags = CLK_SET_RATE_PARENT,
 	},
+};
+
+static const struct alpha_pll_config mmpll5_config = {
+	.l = 0x2a,
+	.alpha_hi = 0xf8,
+	.config_ctl_val = 0x4001051b,
+	.alpha_en_mask = BIT(24),
+	.vco_val = 0x2 << 20,
+	.vco_mask = 0x3 << 20,
+	.main_output_mask = 0x1,
 };
 
 static struct clk_alpha_pll mmpll5_early = {
@@ -259,6 +300,17 @@ static struct clk_alpha_pll_postdiv mmpll5 = {
 	},
 };
 
+static const struct alpha_pll_config mmpll8_config = {
+	.l = 0x1b,
+	.alpha = 0x55555600,
+	.alpha_hi = 0xb5,
+	.config_ctl_val = 0x4001051b,
+	.alpha_en_mask = BIT(24),
+	.vco_val = 0x2 << 20,
+	.vco_mask = 0x3 << 20,
+	.main_output_mask = 0x1,
+};
+
 static struct clk_alpha_pll mmpll8_early = {
 	.offset = 0x4130,
 	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_DEFAULT],
@@ -287,6 +339,16 @@ static struct clk_alpha_pll_postdiv mmpll8 = {
 		.ops = &clk_alpha_pll_postdiv_ops,
 		.flags = CLK_SET_RATE_PARENT,
 	},
+};
+
+static const struct alpha_pll_config mmpll9_config = {
+	.l = 0x20,
+	.alpha_hi = 0x80,
+	.config_ctl_val = 0x4289,
+	.alpha_en_mask = BIT(24),
+	.vco_val = 0x0 << 20,
+	.vco_mask = 0x3 << 20,
+	.main_output_mask = 0x1,
 };
 
 static struct clk_alpha_pll mmpll9_early = {
@@ -3610,6 +3672,21 @@ static const struct of_device_id mmcc_msm8996_match_table[] = {
 };
 MODULE_DEVICE_TABLE(of, mmcc_msm8996_match_table);
 
+#define MMPLL_MODE_LOCK_DET	BIT(31)
+
+static void mmcc_msm8996_pll_configure(struct clk_alpha_pll *pll,
+				       struct regmap *regmap,
+				       const struct alpha_pll_config *config)
+{
+	u32 mode;
+
+	if (!regmap_read(regmap, pll->offset, &mode) &&
+	    (mode & MMPLL_MODE_LOCK_DET))
+		return;
+
+	clk_alpha_pll_configure(pll, regmap, config);
+}
+
 static int mmcc_msm8996_probe(struct platform_device *pdev)
 {
 	struct regmap *regmap;
@@ -3622,6 +3699,13 @@ static int mmcc_msm8996_probe(struct platform_device *pdev)
 	regmap_update_bits(regmap, 0x50d8, BIT(31), 0);
 	/* Disable the NoC FSM for mmss_mmagic_cfg_ahb_clk */
 	regmap_update_bits(regmap, 0x5054, BIT(15), 0);
+
+	mmcc_msm8996_pll_configure(&mmpll2_early, regmap, &mmpll2_config);
+	mmcc_msm8996_pll_configure(&mmpll3_early, regmap, &mmpll3_config);
+	mmcc_msm8996_pll_configure(&mmpll4_early, regmap, &mmpll4_config);
+	mmcc_msm8996_pll_configure(&mmpll5_early, regmap, &mmpll5_config);
+	mmcc_msm8996_pll_configure(&mmpll8_early, regmap, &mmpll8_config);
+	mmcc_msm8996_pll_configure(&mmpll9_early, regmap, &mmpll9_config);
 
 	return qcom_cc_really_probe(&pdev->dev, &mmcc_msm8996_desc, regmap);
 }
