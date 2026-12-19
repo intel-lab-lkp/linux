@@ -3051,7 +3051,7 @@ static int pmbus_init_common(struct i2c_client *client, struct pmbus_data *data,
 		ret = i2c_smbus_read_byte_data(client, PMBUS_CAPABILITY);
 		pmbus_update_ts(client, 0);
 
-		if (ret >= 0 && (ret & PB_CAPABILITY_ERROR_CHECK)) {
+		if (ret >= 0 && ret != 0xff && (ret & PB_CAPABILITY_ERROR_CHECK)) {
 			if (i2c_check_functionality(client->adapter, I2C_FUNC_SMBUS_PEC))
 				client->flags |= I2C_CLIENT_PEC;
 		}
