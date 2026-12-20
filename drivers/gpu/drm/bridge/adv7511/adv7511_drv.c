@@ -1245,6 +1245,16 @@ static int adv7511_probe(struct i2c_client *i2c)
 	if (ret)
 		return ret;
 
+	/*
+	 * Defer before the ancillary I2C devices are created: their binding
+	 * would retrigger deferred probing and loop while the host is missing.
+	 */
+	if (adv7511->info->has_dsi &&
+	    !of_find_mipi_dsi_host_by_node(adv7511->host_node)) {
+		ret = dev_err_probe(dev, -EPROBE_DEFER, "failed to find dsi host\n");
+		goto err_of_node_put;
+	}
+
 	ret = adv7511_init_regulators(adv7511);
 	if (ret) {
 		dev_err_probe(dev, ret, "failed to init regulators\n");
