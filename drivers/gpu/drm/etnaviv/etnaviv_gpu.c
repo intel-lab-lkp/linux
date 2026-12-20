@@ -522,6 +522,9 @@ static void etnaviv_gpu_update_clock(struct etnaviv_gpu *gpu)
 		etnaviv_gpu_load_clock(gpu, clock);
 	}
 
+	gpu->applied_scale = gpu->freq_scale;
+	WRITE_ONCE(gpu->clock_change_pending, false);
+
 	/*
 	 * Choose number of wait cycles to target a ~30us (1/32768) max latency
 	 * until new work is picked up by the FE when it polls in the idle loop.
@@ -1387,6 +1390,8 @@ static void sync_point_perfmon_sample_pre(struct etnaviv_gpu *gpu,
 	sync_point_perfmon_sample(gpu, event, ETNA_PM_PROCESS_PRE);
 
 	mutex_unlock(&gpu->lock);
+
+	etnaviv_submit_put(event->submit);
 }
 
 static void sync_point_perfmon_sample_post(struct etnaviv_gpu *gpu,
@@ -1412,6 +1417,16 @@ static void sync_point_perfmon_sample_post(struct etnaviv_gpu *gpu,
 
 		*pmr->bo_vma = pmr->sequence;
 	}
+
+	etnaviv_submit_put(event->submit);
+}
+
+static void sync_point_clock_change(struct etnaviv_gpu *gpu,
+				    struct etnaviv_event *event)
+{
+	mutex_lock(&gpu->lock);
+	etnaviv_gpu_update_clock(gpu);
+	mutex_unlock(&gpu->lock);
 }
 
 
@@ -1420,7 +1435,8 @@ struct dma_fence *etnaviv_gpu_submit(struct etnaviv_gem_submit *submit)
 {
 	struct etnaviv_gpu *gpu = submit->gpu;
 	struct dma_fence *gpu_fence;
-	unsigned int i, nr_events = 1, event[3];
+	unsigned int i, nr_events = 1, event[4];
+	bool clock_change;
 	int ret;
 
 	/*
@@ -1432,6 +1448,15 @@ struct dma_fence *etnaviv_gpu_submit(struct etnaviv_gem_submit *submit)
 	 */
 	if (submit->nr_pmrs)
 		nr_events = 3;
+
+	/*
+	 * A clock change needs a sync point in front of the job. The flag is
+	 * checked again under the lock, a change that comes later waits for the
+	 * next submit.
+	 */
+	clock_change = READ_ONCE(gpu->clock_change_pending);
+	if (clock_change)
+		nr_events++;
 
 	ret = event_alloc(gpu, nr_events, event);
 	if (ret) {
@@ -1455,6 +1480,18 @@ struct dma_fence *etnaviv_gpu_submit(struct etnaviv_gem_submit *submit)
 	if (submit->prev_mmu_context)
 		etnaviv_iommu_context_put(submit->prev_mmu_context);
 	submit->prev_mmu_context = etnaviv_iommu_context_get(gpu->mmu_context);
+
+	if (clock_change) {
+		unsigned int clock_event = event[nr_events - 1];
+
+		if (gpu->clock_change_pending) {
+			gpu->event[clock_event].sync_point = &sync_point_clock_change;
+			etnaviv_sync_point_queue(gpu, clock_event);
+			WRITE_ONCE(gpu->clock_change_pending, false);
+		} else {
+			event_free(gpu, clock_event);
+		}
+	}
 
 	if (submit->nr_pmrs) {
 		gpu->event[event[1]].sync_point = &sync_point_perfmon_sample_pre;
@@ -1489,7 +1526,6 @@ static void sync_point_worker(struct work_struct *work)
 	u32 addr = gpu_read(gpu, VIVS_FE_DMA_ADDRESS);
 
 	event->sync_point(gpu, event);
-	etnaviv_submit_put(event->submit);
 	event_free(gpu, gpu->sync_point_event);
 
 	/* restart FE last to avoid GPU and IRQ racing against this worker */
@@ -1791,8 +1827,14 @@ etnaviv_gpu_cooling_set_cur_state(struct thermal_cooling_device *cdev,
 	}
 
 	gpu->freq_scale = state;
-	/* a suspended or not yet reset GPU picks up freq_scale later */
-	if (gpu->state >= ETNA_GPU_STATE_RESET)
+
+	/*
+	 * A job that runs across a clock change can hang the GPU. Unless the
+	 * FE is not started yet, the next resume, reset or submit applies
+	 * freq_scale.
+	 */
+	WRITE_ONCE(gpu->clock_change_pending, state != gpu->applied_scale);
+	if (gpu->state == ETNA_GPU_STATE_INITIALIZED)
 		etnaviv_gpu_update_clock(gpu);
 	mutex_unlock(&gpu->lock);
 
