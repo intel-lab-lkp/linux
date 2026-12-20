@@ -127,10 +127,84 @@ static int mtk_mib_entry_read(struct mtk_ppe *ppe, u16 index, u64 *bytes, u64 *p
 	return 0;
 }
 
+/* The cache is idle once it reads idle three times running; a single read
+ * can fall between two of its accesses.
+ */
+static int mtk_ppe_cache_wait_idle(struct mtk_ppe *ppe)
+{
+	int retry, i;
+
+	for (retry = 0; retry < 10; retry++) {
+		for (i = 0; i < 3; i++)
+			if (ppe_r32(ppe, MTK_PPE_CACHE_DBG) &
+			    MTK_PPE_CACHE_DBG_BUSY)
+				break;
+		if (i == 3)
+			return 0;
+		udelay(10);
+	}
+
+	return -ETIMEDOUT;
+}
+
+/* Line 0 of the cache is reserved and must not hold an entry: give it a tag
+ * no entry has, in the locked state. Clearing the cache releases it.
+ */
+static void mtk_ppe_cache_lock_reserved_line(struct mtk_ppe *ppe)
+{
+	u32 tag = mtk_is_netsys_v2_or_greater(ppe->eth) ? 0x7fff : 0x3fff;
+	u32 val;
+
+	ppe_m32(ppe, MTK_PPE_CACHE_LINE_RW,
+		MTK_PPE_CACHE_LINE_RW_LINE | MTK_PPE_CACHE_LINE_RW_OFFSET,
+		FIELD_PREP(MTK_PPE_CACHE_LINE_RW_LINE, 0) |
+		FIELD_PREP(MTK_PPE_CACHE_LINE_RW_OFFSET,
+			   MTK_PPE_CACHE_LINE_OFFSET_TAG));
+	ppe_clear(ppe, MTK_PPE_CACHE_CTL, MTK_PPE_CACHE_CTL_DATA_SEL);
+	ppe_w32(ppe, MTK_PPE_CACHE_WDATA,
+		FIELD_PREP(MTK_PPE_CACHE_WDATA_TAG, tag) |
+		FIELD_PREP(MTK_PPE_CACHE_WDATA_STATE, MTK_PPE_CACHE_STATE_LOCK));
+	ppe_m32(ppe, MTK_PPE_CACHE_CTL, MTK_PPE_CACHE_CTL_CMD,
+		FIELD_PREP(MTK_PPE_CACHE_CTL_CMD, MTK_PPE_CACHE_CMD_WRITE));
+	ppe_set(ppe, MTK_PPE_CACHE_CTL, MTK_PPE_CACHE_CTL_REQ);
+
+	if (readl_poll_timeout_atomic(ppe->base + MTK_PPE_CACHE_CTL, val,
+				      !(val & MTK_PPE_CACHE_CTL_REQ),
+				      10, MTK_PPE_WAIT_TIMEOUT_US))
+		dev_err(ppe->dev, "PPE cache line write timed out");
+}
+
+/* Drop every entry the PPE holds in its cache. The PPE must not be using the
+ * cache meanwhile: it stops handling flows, and the cache must go idle first.
+ */
 static void mtk_ppe_cache_clear(struct mtk_ppe *ppe)
 {
+	u32 flow_cfg, tb_cfg, cache_ctl;
+
+	flow_cfg = ppe_r32(ppe, MTK_PPE_FLOW_CFG);
+	ppe_w32(ppe, MTK_PPE_FLOW_CFG, flow_cfg & ~MTK_PPE_FLOW_CFG_TYPES);
+	udelay(100);
+
+	if (mtk_ppe_cache_wait_idle(ppe)) {
+		dev_err_ratelimited(ppe->dev, "PPE cache busy, not cleared");
+		goto out;
+	}
+
+	tb_cfg = ppe_r32(ppe, MTK_PPE_TB_CFG);
+	ppe_clear(ppe, MTK_PPE_TB_CFG, MTK_PPE_TB_CFG_SCAN_MODE);
+	cache_ctl = ppe_r32(ppe, MTK_PPE_CACHE_CTL);
+	ppe_clear(ppe, MTK_PPE_CACHE_CTL, MTK_PPE_CACHE_CTL_EN);
+
 	ppe_set(ppe, MTK_PPE_CACHE_CTL, MTK_PPE_CACHE_CTL_CLEAR);
 	ppe_clear(ppe, MTK_PPE_CACHE_CTL, MTK_PPE_CACHE_CTL_CLEAR);
+	mtk_ppe_cache_lock_reserved_line(ppe);
+
+	ppe_m32(ppe, MTK_PPE_CACHE_CTL, MTK_PPE_CACHE_CTL_EN,
+		cache_ctl & MTK_PPE_CACHE_CTL_EN);
+	ppe_m32(ppe, MTK_PPE_TB_CFG, MTK_PPE_TB_CFG_SCAN_MODE,
+		tb_cfg & MTK_PPE_TB_CFG_SCAN_MODE);
+out:
+	ppe_w32(ppe, MTK_PPE_FLOW_CFG, flow_cfg);
 }
 
 static void mtk_ppe_cache_enable(struct mtk_ppe *ppe, bool enable)
@@ -1038,8 +1112,6 @@ void mtk_ppe_start(struct mtk_ppe *ppe)
 	ppe_w32(ppe, MTK_PPE_IP_PROTO_CHK,
 		MTK_PPE_IP_PROTO_CHK_IPV4 | MTK_PPE_IP_PROTO_CHK_IPV6);
 
-	mtk_ppe_cache_enable(ppe, true);
-
 	val = MTK_PPE_FLOW_CFG_IP6_3T_ROUTE |
 	      MTK_PPE_FLOW_CFG_IP6_5T_ROUTE |
 	      MTK_PPE_FLOW_CFG_IP6_6RD |
@@ -1088,6 +1160,11 @@ void mtk_ppe_start(struct mtk_ppe *ppe)
 	ppe_w32(ppe, MTK_PPE_GLO_CFG, val);
 
 	ppe_w32(ppe, MTK_PPE_DEFAULT_CPU_PORT, 0);
+
+	/* the cache may not complete the lock of its reserved line until the
+	 * PPE is enabled
+	 */
+	mtk_ppe_cache_enable(ppe, true);
 
 	if (mtk_is_netsys_v2_or_greater(ppe->eth)) {
 		ppe_w32(ppe, MTK_PPE_DEFAULT_CPU_PORT1, 0xcb777);
