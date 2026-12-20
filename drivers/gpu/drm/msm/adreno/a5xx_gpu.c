@@ -1563,6 +1563,7 @@ static void a5xx_gpu_state_get_hlsq_regs(struct msm_gpu *gpu,
 
 	if (a5xx_crashdumper_run(gpu, &dumper)) {
 		kfree(a5xx_state->hlsqregs);
+		a5xx_state->hlsqregs = NULL;
 		msm_gem_kernel_put(dumper.bo, gpu->vm);
 		return;
 	}
