@@ -519,4 +519,48 @@ TEST_F(acl_cache_onoff, test_acl_cache_invalidation)
 	TH_LOG("Invalidation through FUSE_NOTIFY_INVAL_INODE: OK");
 }
 
+/*
+ * The mount owner is not the inode owner. A daemon handling permissions
+ * must see the ACL change. With POSIX ACLs the kernel checks ownership
+ * before forwarding it. Check both the syscall and the daemon's state.
+ */
+TEST_F(acl_cache_onoff, non_owner_set_acl)
+{
+	struct stat st;
+	size_t stored;
+	bool matches;
+	int ret, err;
+
+	if (!geteuid())
+		SKIP(return, "run as an unprivileged mount owner");
+
+	pthread_mutex_lock(&g_ds.lock);
+	g_ds.uid = 0;
+	pthread_mutex_unlock(&g_ds.lock);
+
+	ASSERT_EQ(lstat(self->pathname, &st), 0);
+	ASSERT_NE(st.st_uid, geteuid());
+
+	ret = lsetxattr(self->pathname, "system.posix_acl_access",
+			acl_a, sizeof(acl_a), 0);
+	err = errno;
+	if (ret < 0 && err == EOPNOTSUPP && !variant->cache)
+		SKIP(return, "ACL passthrough unavailable on this mount");
+
+	pthread_mutex_lock(&g_ds.lock);
+	stored = g_ds.acl_size;
+	matches = stored == sizeof(acl_a) && !memcmp(g_ds.acl, acl_a, stored);
+	pthread_mutex_unlock(&g_ds.lock);
+
+	if (variant->cache) {
+		EXPECT_EQ(ret, -1);
+		EXPECT_EQ(err, EPERM);
+		EXPECT_EQ(stored, 0);
+	} else {
+		EXPECT_EQ(ret, 0)
+			TH_LOG("lsetxattr: %s", strerror(err));
+		EXPECT_TRUE(matches);
+	}
+}
+
 TEST_HARNESS_MAIN
