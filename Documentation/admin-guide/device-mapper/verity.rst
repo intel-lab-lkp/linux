@@ -169,9 +169,12 @@ root_hash_sig_key_desc <key_description>
     can no longer be turned off.
 
 try_verify_in_tasklet
-    If verity hashes are in cache and the IO size does not exceed the limit,
-    verify data blocks in bottom half instead of workqueue. This option can
-    reduce IO latency. The size limits can be configured via
+    For I/O within the size limit, dm-verity may verify data blocks
+    inline at I/O completion or in softirq context. This can reduce latency
+    when the required hash blocks are cached. On a cache miss, verification
+    falls back to the target's workqueue.
+
+    The size limits can be configured via
     /sys/module/dm_verity/parameters/use_bh_bytes. The four parameters
     correspond to limits for IOPRIO_CLASS_NONE, IOPRIO_CLASS_RT,
     IOPRIO_CLASS_BE and IOPRIO_CLASS_IDLE in turn.
@@ -320,6 +323,26 @@ The full specification of kernel parameters and on-disk metadata format
 is available at the cryptsetup project's wiki page
 
   https://gitlab.com/cryptsetup/cryptsetup/wikis/DMVerity
+
+Workqueue tuning
+================
+
+For each dm-verity target, ``max_active`` limits how many work items can
+be active per CPU on its workqueue. Data block verification and hash
+tree prefetch queued there share this limit. Verification that completes
+inline or in softirq context with ``try_verify_in_tasklet`` is outside
+this limit.
+
+With sysfs enabled, use the mapped device's major and minor numbers to
+find its workqueues. For example, to check the limits for ``dm-0``::
+
+  # dev=$(cat /sys/block/dm-0/dev)
+  # grep -H . /sys/bus/workqueue/devices/kverityd-"$dev"-*/max_active
+
+The numeric suffix can change when the target is recreated. During a
+table reload, both old and new workqueues may appear. Check the paths
+again after switching tables. To adjust the limit, write a positive
+integer to the selected ``max_active`` file.
 
 Status
 ======
