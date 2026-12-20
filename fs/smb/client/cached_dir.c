@@ -794,9 +794,7 @@ static void free_cached_dir(struct cached_fid *cfid)
 	dput(cfid->dentry);
 	cfid->dentry = NULL;
 
-	/*
-	 * Delete all cached dirent names
-	 */
+	kvfree(cfid->dirents.index);
 	list_for_each_entry_safe(dirent, q, &cfid->dirents.entries, entry) {
 		list_del(&dirent->entry);
 		kfree(dirent->name);
