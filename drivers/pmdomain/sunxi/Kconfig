@@ -31,3 +31,15 @@ config SUN55I_PCK600
 	  Say y to enable the PCK-600 power domain driver. This is required
 	  to enable power to certain peripherals, such as the display and
 	  video engines.
+
+config SUN60I_MSI_LITE
+	bool "Allwinner A733 MSI-Lite MBUS power domain driver"
+	depends on ARCH_SUNXI || COMPILE_TEST
+	depends on PM
+	default ARCH_SUNXI && ARM64
+	select PM_GENERIC_DOMAINS
+	help
+	  Say y to enable the Allwinner A733 MSI-Lite power domain driver.
+	  This driver manages the AHB and MBUS bridge clocks and resets for
+	  peripherals behind the MSI-Lite interconnects, such as USB and
+	  Ethernet.
