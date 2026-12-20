@@ -10,6 +10,7 @@
 
 #include <linux/key.h>
 #include <linux/errno.h>
+#include <linux/cache.h>
 
 #ifdef CONFIG_KEYS
 
@@ -163,6 +164,11 @@ struct key_type {
 	/* internal fields */
 	struct list_head	link;		/* link in types list */
 	struct lock_class_key	lock_class;	/* key->sem lock class */
+	struct {
+		atomic_t	nr_keys;	/* Keys and restrictions */
+		atomic_t	gc_pending;	/* Unreferenced keys pending GC */
+		unsigned long	gc_busy;	/* Serialize flushes of this type */
+	} ____cacheline_aligned_in_smp;
 } __randomize_layout;
 
 extern struct key_type key_type_keyring;

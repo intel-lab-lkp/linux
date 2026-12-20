@@ -178,7 +178,7 @@ static void keyring_index_free(struct key *keyring)
 
 	rcu_assign_pointer(keyring->index, NULL);
 	/* rhashtable_destroy() may sleep, so defer via rcu_work. */
-	queue_rcu_work(system_dfl_wq, &index->rcu_work);
+	queue_rcu_work(key_gc_wq, &index->rcu_work);
 }
 
 static DEFINE_RWLOCK(keyring_name_lock);
@@ -493,6 +493,9 @@ struct key *keyring_alloc(const char *description, kuid_t uid, kgid_t gid,
 	if (!IS_ERR(keyring)) {
 		ret = key_instantiate_and_link(keyring, NULL, 0, dest, NULL);
 		if (ret < 0) {
+			if (restrict_link && restrict_link->keytype)
+				atomic_dec_return_release(&restrict_link->keytype->nr_keys);
+			keyring->restrict_link = NULL;
 			key_put(keyring);
 			keyring = ERR_PTR(ret);
 		}
@@ -939,6 +942,8 @@ int keyring_restrict(key_ref_t keyring_ref, const char *type,
 	} else if (keyring_detect_restriction_cycle(keyring, restrict_link)) {
 		ret = -EDEADLK;
 	} else {
+		if (restrict_link && restrict_link->keytype)
+			atomic_inc(&restrict_link->keytype->nr_keys);
 		keyring->restrict_link = restrict_link;
 		notify_key(keyring, NOTIFY_KEY_SETATTR, 0);
 	}
@@ -1715,12 +1720,14 @@ void keyring_restriction_gc(struct key *keyring, struct key_type *dead_type)
 	down_write(&keyring->sem);
 
 	keyres = keyring->restrict_link;
+	if (keyres->keytype == dead_type) {
+		keyres->check = restrict_link_reject;
 
-	keyres->check = restrict_link_reject;
-
-	key_put(keyres->key);
-	keyres->key = NULL;
-	keyres->keytype = NULL;
+		key_put(keyres->key);
+		keyres->key = NULL;
+		atomic_dec_return_release(&dead_type->nr_keys);
+		keyres->keytype = NULL;
+	}
 
 	up_write(&keyring->sem);
 

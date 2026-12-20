@@ -5,6 +5,7 @@
  * Written by David Howells (dhowells@redhat.com)
  */
 
+#include <linux/mutex.h>
 #include <linux/slab.h>
 #include <linux/security.h>
 #include <keys/keyring-type.h>
@@ -28,6 +29,9 @@ static struct {
 } key_gc_work = {
 	.work = __WORK_INITIALIZER(key_gc_work.work, key_garbage_collector),
 };
+
+static LIST_HEAD(key_gc_graveyard);
+static DEFINE_MUTEX(key_gc_lock);
 
 /*
  * Delay between key revocation/expiry in seconds
@@ -165,6 +169,9 @@ static noinline void key_gc_unused_keys(struct list_head *keys)
 	while (!list_empty(keys) && chunk--) {
 		struct key *key =
 			list_entry(keys->next, struct key, graveyard_link);
+		struct key_type *type = key->type;
+		struct key_type *restrict_type =
+			key->restrict_link ? key->restrict_link->keytype : NULL;
 		short state = key->state;
 
 		list_del(&key->graveyard_link);
@@ -178,8 +185,8 @@ static noinline void key_gc_unused_keys(struct list_head *keys)
 #endif
 
 		/* Throw away the key data if the key is instantiated */
-		if (state == KEY_IS_POSITIVE && key->type->destroy)
-			key->type->destroy(key);
+		if (state == KEY_IS_POSITIVE && type->destroy)
+			type->destroy(key);
 
 		security_key_free(key);
 
@@ -193,8 +200,112 @@ static noinline void key_gc_unused_keys(struct list_head *keys)
 
 		memzero_explicit(key, sizeof(*key));
 		kmem_cache_free(key_jar, key);
+		if (restrict_type)
+			atomic_dec_return_release(&restrict_type->nr_keys);
+		atomic_dec_return_release(&type->nr_keys);
+		atomic_dec_return_release(&type->gc_pending);
 	}
 }
+
+static int key_gc_reap(struct key_type *type)
+{
+	struct key *key, *tmp;
+	struct rb_node *cursor;
+	int detached = 0;
+	LIST_HEAD(graveyard);
+
+	if (!atomic_read_acquire(&type->gc_pending))
+		return 0;
+
+	wait_on_bit_lock(&type->gc_busy, 0, TASK_UNINTERRUPTIBLE);
+	mutex_lock(&key_gc_lock);
+
+	list_for_each_entry_safe(key, tmp, &key_gc_graveyard, graveyard_link) {
+		if (key->type == type) {
+			list_move_tail(&key->graveyard_link, &graveyard);
+			detached++;
+		}
+	}
+
+	if (detached < atomic_read_acquire(&type->gc_pending)) {
+		unsigned int chunk = KEY_GC_CHUNK_SIZE;
+
+		spin_lock(&key_serial_lock);
+		cursor = rb_first(&key_serial_tree);
+		while (cursor) {
+			key = rb_entry(cursor, struct key, serial_node);
+			cursor = rb_next(cursor);
+
+			if (key->type == type &&
+			    !test_bit_acquire(KEY_FLAG_USER_ALIVE, &key->flags)) {
+				if (key_gc_work.cursor == &key->serial_node)
+					key_gc_work.cursor = cursor;
+				rb_erase(&key->serial_node, &key_serial_tree);
+				list_add_tail(&key->graveyard_link, &graveyard);
+				detached++;
+				if (detached >=
+				    atomic_read_acquire(&type->gc_pending))
+					break;
+			}
+
+			if (cursor && (!--chunk || spin_is_contended(&key_serial_lock) ||
+				       need_resched())) {
+				chunk = KEY_GC_CHUNK_SIZE;
+				spin_unlock(&key_serial_lock);
+				cond_resched();
+				spin_lock(&key_serial_lock);
+			}
+		}
+		spin_unlock(&key_serial_lock);
+	}
+
+	mutex_unlock(&key_gc_lock);
+
+	if (!list_empty(&graveyard)) {
+		synchronize_rcu();
+		while (!list_empty(&graveyard)) {
+			key_gc_unused_keys(&graveyard);
+			cond_resched();
+		}
+	}
+
+	clear_and_wake_up_bit(0, &type->gc_busy);
+	return detached;
+}
+
+/**
+ * __key_gc_flush - Drain deferred keyring releases and collect unused keys
+ * @types: NULL-terminated array of key types to collect
+ *
+ * Live references are not waited on. May sleep.
+ */
+void __key_gc_flush(struct key_type * const *types)
+{
+	struct key_type * const *p;
+	int remaining, reaped;
+
+	for (p = types; *p; p++)
+		if (atomic_read_acquire(&(*p)->nr_keys))
+			break;
+	if (!*p)
+		return;
+
+	rcu_barrier();
+	flush_workqueue(key_gc_wq);
+
+	/* Bound nested keyring teardown even if new keyrings keep arriving. */
+	remaining = atomic_read(&key_type_keyring.nr_keys);
+	while (remaining > 0) {
+		reaped = key_gc_reap(&key_type_keyring);
+		if (!reaped)
+			break;
+		remaining -= reaped;
+	}
+	for (p = types; *p; p++)
+		if (*p != &key_type_keyring)
+			key_gc_reap(*p);
+}
+EXPORT_SYMBOL_GPL(__key_gc_flush);
 
 /*
  * Garbage collector for unused keys.
@@ -205,11 +316,11 @@ static noinline void key_gc_unused_keys(struct list_head *keys)
  */
 static void key_garbage_collector(struct work_struct *work)
 {
-	static LIST_HEAD(graveyard);
 	typeof(key_gc_work) *gc = &key_gc_work;
 #define KEY_GC_REAP_AGAIN	0x01	/* - Need another cycle */
 #define KEY_GC_REAPING_LINKS	0x02	/* - We need to reap links */
 #define KEY_GC_DESTROYING	0x04	/* - We need to destroy keys */
+#define KEY_GC_SCANNING		0x08	/* - Scan in progress */
 #define KEY_GC_REAPING_DEAD_1	0x10	/* - We need to mark dead keys */
 #define KEY_GC_REAPING_DEAD_2	0x20	/* - We need to reap dead key links */
 #define KEY_GC_REAPING_DEAD_3	0x40	/* - We need to reap dead keys */
@@ -222,9 +333,11 @@ static void key_garbage_collector(struct work_struct *work)
 
 	kenter("[%lx,%x]", key_gc_flags, gc->state);
 
+	mutex_lock(&key_gc_lock);
+
 	if (gc->state & KEY_GC_DESTROYING)
 		goto destroy_keys;
-	if (gc->cursor) {
+	if (gc->state & KEY_GC_SCANNING) {
 		spin_lock(&key_serial_lock);
 		goto continue_scanning;
 	}
@@ -246,17 +359,20 @@ static void key_garbage_collector(struct work_struct *work)
 
 	gc->end = TIME64_MAX;
 
-	/* As only this function is permitted to remove things from the key
-	 * serial tree, if cursor is non-NULL then it will always point to a
-	 * valid node in the tree - even if lock got dropped.
+	/* Only holders of key_gc_lock remove entries from key_serial_tree,
+	 * so a non-NULL cursor remains valid when key_serial_lock is dropped.
 	 */
 	spin_lock(&key_serial_lock);
 	gc->cursor = rb_first(&key_serial_tree);
+	if (gc->cursor)
+		gc->state |= KEY_GC_SCANNING;
 
 continue_scanning:
 	while (gc->cursor && chunk) {
 		key = rb_entry(gc->cursor, struct key, serial_node);
 		gc->cursor = rb_next(gc->cursor);
+		if (!gc->cursor)
+			gc->state &= ~KEY_GC_SCANNING;
 		chunk--;
 
 		if (!test_bit_acquire(KEY_FLAG_USER_ALIVE, &key->flags)) {
@@ -272,7 +388,9 @@ continue_scanning:
 				goto skip_dead_key;
 			} else if (key->type == &key_type_keyring &&
 				   key->restrict_link) {
-				goto found_restricted_keyring;
+				if (refcount_inc_not_zero(&key->usage))
+					goto found_restricted_keyring;
+				goto wait_unreferenced_key;
 			}
 		}
 
@@ -297,9 +415,13 @@ continue_scanning:
 				goto found_keyring;
 		}
 
-		if (unlikely(gc->state & KEY_GC_REAPING_DEAD_3))
-			if (key->type == key_gc_dead_keytype)
-				goto destroy_dead_key;
+		if (unlikely(gc->state & KEY_GC_REAPING_DEAD_3)) {
+			if (key->type == key_gc_dead_keytype) {
+				if (refcount_inc_not_zero(&key->usage))
+					goto destroy_dead_key;
+				goto wait_unreferenced_key;
+			}
+		}
 
 	skip_dead_key:
 		if (spin_is_contended(&key_serial_lock) || need_resched())
@@ -307,10 +429,12 @@ continue_scanning:
 	}
 
 contended:
+	if (!gc->cursor)
+		gc->state &= ~KEY_GC_SCANNING;
 	spin_unlock(&key_serial_lock);
 
 maybe_resched:
-	if (gc->cursor) {
+	if (gc->state & KEY_GC_SCANNING) {
 		if (!chunk) {
 			queue_work(key_gc_wq, &key_gc_work.work);
 			goto out;
@@ -341,23 +465,25 @@ maybe_resched:
 	}
 
 	if (unlikely(gc->state & KEY_GC_REAPING_DEAD_2) ||
-	    !list_empty(&graveyard)) {
+	    !list_empty(&key_gc_graveyard)) {
 		/* Make sure that all pending keyring payload destructions are
 		 * fulfilled and that people aren't now looking at dead or
 		 * dying keys that they don't have a reference upon or a link
 		 * to.
 		 */
 		kdebug("gc sync");
+		mutex_unlock(&key_gc_lock);
 		synchronize_rcu();
+		mutex_lock(&key_gc_lock);
 	}
 
 	gc->state |= KEY_GC_DESTROYING;
 
 destroy_keys:
-	if (!list_empty(&graveyard)) {
+	if (!list_empty(&key_gc_graveyard)) {
 		kdebug("gc keys");
-		key_gc_unused_keys(&graveyard);
-		if (!list_empty(&graveyard)) {
+		key_gc_unused_keys(&key_gc_graveyard);
+		if (!list_empty(&key_gc_graveyard)) {
 			queue_work(key_gc_wq, &key_gc_work.work);
 			goto out;
 		}
@@ -387,8 +513,16 @@ destroy_keys:
 	    test_bit(KEY_GC_REAP_REQUESTED, &key_gc_flags))
 		queue_work(key_gc_wq, &key_gc_work.work);
 out:
+	mutex_unlock(&key_gc_lock);
 	kleave(" [end %x]", gc->state);
 	return;
+
+	/* Wait for an in-flight final key_put() to finish clearing USER_ALIVE. */
+wait_unreferenced_key:
+	spin_unlock(&key_serial_lock);
+	while (test_bit_acquire(KEY_FLAG_USER_ALIVE, &key->flags))
+		cpu_relax();
+	spin_lock(&key_serial_lock);
 
 	/* We found an unreferenced key - once we've removed it from the tree,
 	 * we can safely drop the lock.
@@ -398,7 +532,7 @@ found_unreferenced_key:
 	rb_erase(&key->serial_node, &key_serial_tree);
 	spin_unlock(&key_serial_lock);
 
-	list_add_tail(&key->graveyard_link, &graveyard);
+	list_add_tail(&key->graveyard_link, &key_gc_graveyard);
 	gc->state |= KEY_GC_REAP_AGAIN;
 	goto maybe_resched;
 
@@ -408,6 +542,7 @@ found_unreferenced_key:
 found_restricted_keyring:
 	spin_unlock(&key_serial_lock);
 	keyring_restriction_gc(key, key_gc_dead_keytype);
+	key_put(key);
 	goto maybe_resched;
 
 	/* We found a keyring and we need to check the payload for links to
@@ -427,10 +562,13 @@ destroy_dead_key:
 	spin_unlock(&key_serial_lock);
 	kdebug("destroy key %d", key->serial);
 	down_write(&key->sem);
+	atomic_inc(&key_type_dead.nr_keys);
+	atomic_dec_return_release(&key_gc_dead_keytype->nr_keys);
 	key->type = &key_type_dead;
 	if (key_gc_dead_keytype->destroy)
 		key_gc_dead_keytype->destroy(key);
 	memset(&key->payload, KEY_DESTROY, sizeof(key->payload));
 	up_write(&key->sem);
+	key_put(key);
 	goto maybe_resched;
 }
