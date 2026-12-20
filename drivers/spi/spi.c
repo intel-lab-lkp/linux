@@ -386,11 +386,8 @@ new_device_store(struct device *dev, struct device_attribute *attr,
 	strscpy(spi->modalias, modalias, sizeof(spi->modalias));
 
 	/*
-	 * Set driver_override so that the device binds to the driver
-	 * named by modalias regardless of whether that driver's
-	 * id_table contains a matching entry.  This is needed because
-	 * some drivers (e.g. spidev) deliberately omit generic names
-	 * from their id_table.
+	 * Restrict binding to the named driver. Drivers like spidev also
+	 * need the override because they omit their name from id_table.
 	 */
 	status = device_set_driver_override(&spi->dev, modalias);
 	if (status) {
@@ -561,7 +558,16 @@ static int spi_match_device(struct device *dev, const struct device_driver *drv)
 	const struct spi_driver	*sdrv = to_spi_driver(drv);
 	int ret;
 
-	/* Check override first, and if set, only use the named driver */
+	/*
+	 * new_device sets both the modalias and the override to the driver
+	 * name. If the driver already matches, the override only restricts
+	 * driver selection; it does not force an otherwise invalid match.
+	 */
+	if (streq(spi->modalias, drv->name) &&
+	    (!sdrv->id_table || spi_match_id(sdrv->id_table, spi->modalias)))
+		return !device_driver_override_excludes(dev, drv);
+
+	/* Otherwise, check the override before normal bus matching. */
 	ret = device_match_driver_override(dev, drv);
 	if (ret >= 0)
 		return ret;

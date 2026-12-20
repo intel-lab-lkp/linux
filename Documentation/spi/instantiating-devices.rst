@@ -40,9 +40,8 @@ device (a string), the chip select number, and optionally
   <modalias> <chip_select> [<max_speed_hz> [<mode>]]
 
 The modalias is set both as the device's ``modalias`` field and as its
-``driver_override``. This ensures that the device binds to the named
-driver directly, bypassing the normal bus matching logic (OF, ACPI,
-and ``id_table``). This is necessary because drivers like ``spidev``
+``driver_override``. This restricts binding to the named driver.
+Drivers like ``spidev`` also need the override because they
 deliberately exclude generic names from their ``id_table``.
 
 If ``max_speed_hz`` is omitted or 0, ``spi_setup()`` clamps it to
