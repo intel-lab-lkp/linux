@@ -6,8 +6,10 @@
 #include <linux/i2c-mux.h>
 #include <linux/mfd/syscon.h>
 #include <linux/mutex.h>
+#include <linux/of_address.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
+#include <linux/string.h>
 #include <linux/unaligned.h>
 
 enum rtl9300_bus_freq {
@@ -66,13 +68,15 @@ struct rtl9300_i2c_drv_data {
 	struct rtl9300_i2c_reg_field field_desc[F_NUM_FIELDS];
 	int (*select_scl)(struct rtl9300_i2c *i2c, u8 scl);
 	int (*config_chan)(struct rtl9300_i2c *i2c, struct rtl9300_i2c_chan *chan);
-	void (*config_clock)(u32 clock_freq, struct rtl9300_i2c_chan *chan);
+	int (*config_clock)(u32 clock_freq, struct rtl9300_i2c_chan *chan);
 	int (*misc_init)(struct rtl9300_i2c *i2c);
 	u32 rd_reg;
 	u32 wd_reg;
 	u8 max_nchan;
 	u8 max_data_len;
 	u8 reg_addr_8bit_len;
+	/* The controller node itself represents the bus, without SDA children. */
+	bool direct_bus;
 };
 
 #define RTL9300_I2C_MUX_NCHAN	8
@@ -136,6 +140,41 @@ struct rtl9300_i2c_xfer {
 #define RTL9607_I2C_IND_CMD				0x10
 #define RTL9607_I2C_IND_RD				0x18
 #define RTL9607_REG_ADDR_8BIT_LEN			0
+
+#define RTL9330_I2C_MST_CTRL				0x10
+#define RTL9330_I2C_MST_MEMADDR_CTRL			0x20
+#define RTL9330_I2C_MST_CTRL0(n)			(0x1004 + 4 * (n))
+#define RTL9330_I2C_MST_CTRL1(n)			(0x1014 + 4 * (n))
+#define RTL9330_I2C_MST_MEMADDR(n)			(0x1024 + 4 * (n))
+#define RTL9330_I2C_MST_DATA(n)				(0x1034 + 16 * (n))
+
+enum rtl9330_i2c_resource {
+	RTL9330_I2C_RES_CTRL0,
+	RTL9330_I2C_RES_CTRL1,
+	RTL9330_I2C_RES_MEMADDR,
+	RTL9330_I2C_RES_DATA,
+	RTL9330_I2C_NUM_RESOURCES,
+};
+
+static const u64 rtl9330_i2c_master_regs[][RTL9330_I2C_NUM_RESOURCES] = {
+	/* ctrl0, ctrl1, memaddr, data */
+	{
+		RTL9330_I2C_MST_CTRL0(0), RTL9330_I2C_MST_CTRL1(0),
+		RTL9330_I2C_MST_MEMADDR(0), RTL9330_I2C_MST_DATA(0),
+	},
+	{
+		RTL9330_I2C_MST_CTRL0(1), RTL9330_I2C_MST_CTRL1(1),
+		RTL9330_I2C_MST_MEMADDR(1), RTL9330_I2C_MST_DATA(1),
+	},
+	{
+		RTL9330_I2C_MST_CTRL0(2), RTL9330_I2C_MST_CTRL1(2),
+		RTL9330_I2C_MST_MEMADDR(2), RTL9330_I2C_MST_DATA(2),
+	},
+	{
+		RTL9330_I2C_MST_CTRL0(3), RTL9330_I2C_MST_CTRL1(3),
+		RTL9330_I2C_MST_MEMADDR(3), RTL9330_I2C_MST_DATA(3),
+	},
+};
 
 static int rtl9300_i2c_reg_addr_set(struct rtl9300_i2c *i2c, u32 reg, u16 len)
 {
@@ -209,7 +248,7 @@ static int rtl9607_i2c_config_chan(struct rtl9300_i2c *i2c, struct rtl9300_i2c_c
 	return 0;
 }
 
-static void rtl9300_i2c_config_clock(u32 clock_freq, struct rtl9300_i2c_chan *chan)
+static int rtl9300_i2c_config_clock(u32 clock_freq, struct rtl9300_i2c_chan *chan)
 {
 	struct rtl9300_i2c *i2c = chan->i2c;
 
@@ -231,13 +270,42 @@ static void rtl9300_i2c_config_clock(u32 clock_freq, struct rtl9300_i2c_chan *ch
 			 chan->sda_num, clock_freq);
 		break;
 	}
+
+	return 0;
 }
 
-static void rtl9607_i2c_config_clock(u32 clock_freq, struct rtl9300_i2c_chan *chan)
+static int rtl9330_i2c_config_chan(struct rtl9300_i2c *i2c, struct rtl9300_i2c_chan *chan)
+{
+	return regmap_field_write(i2c->fields[F_CLK_DIV], chan->clk_div);
+}
+
+static int rtl9330_i2c_config_clock(u32 clock_freq, struct rtl9300_i2c_chan *chan)
+{
+	switch (clock_freq) {
+	case RTL9300_I2C_MAX_SLOW_FREQ:
+		chan->clk_div = 0;
+		break;
+	case I2C_MAX_STANDARD_MODE_FREQ:
+		chan->clk_div = 1;
+		break;
+	case I2C_MAX_FAST_MODE_FREQ:
+		chan->clk_div = 2;
+		break;
+	default:
+		return dev_err_probe(chan->i2c->dev, -EINVAL,
+				     "Unsupported clock-frequency %u\n", clock_freq);
+	}
+
+	return 0;
+}
+
+static int rtl9607_i2c_config_clock(u32 clock_freq, struct rtl9300_i2c_chan *chan)
 {
 	struct rtl9300_i2c *i2c = chan->i2c;
 
 	chan->clk_div = clk_get_rate(i2c->clk) / clock_freq - 1;
+
+	return 0;
 }
 
 static int rtl9300_i2c_read(struct rtl9300_i2c *i2c, u8 *buf, u8 len)
@@ -465,6 +533,42 @@ static int rtl9607_i2c_init(struct rtl9300_i2c *i2c)
 	return regmap_field_write(i2c->fields[F_EXT_SCK_5MS], 1);
 }
 
+static int rtl9330_i2c_init(struct rtl9300_i2c *i2c)
+{
+	struct device *dev = i2c->dev;
+	struct device_node *np = dev->of_node;
+	u64 regs[RTL9330_I2C_NUM_RESOURCES], size;
+	u32 expected_size;
+	int ret, i;
+
+	if (of_n_addr_cells(np) != 1 || of_n_size_cells(np) != 1)
+		return dev_err_probe(dev, -EINVAL, "Invalid parent address or size cells\n");
+
+	if (of_property_count_u32_elems(np, "reg") != 2 * RTL9330_I2C_NUM_RESOURCES)
+		return dev_err_probe(dev, -EINVAL, "Invalid number of register ranges\n");
+
+	/* Keep switch-core-relative offsets for the parent's regmap. */
+	for (i = 0; i < RTL9330_I2C_NUM_RESOURCES; i++) {
+		expected_size = i == RTL9330_I2C_RES_DATA ?
+				RTL9300_I2C_MAX_DATA_LEN : sizeof(u32);
+		ret = of_property_read_reg(np, i, &regs[i], &size);
+		if (ret || size != expected_size)
+			return dev_err_probe(dev, -EINVAL, "Invalid register range %d\n", i);
+	}
+
+	for (i = 0; i < ARRAY_SIZE(rtl9330_i2c_master_regs); i++) {
+		if (memcmp(regs, rtl9330_i2c_master_regs[i], sizeof(regs)))
+			continue;
+
+		i2c->rd_reg = rtl9330_i2c_master_regs[i][RTL9330_I2C_RES_DATA];
+		i2c->wd_reg = i2c->rd_reg;
+
+		return rtl9300_i2c_init(i2c);
+	}
+
+	return dev_err_probe(dev, -EINVAL, "Invalid master register layout\n");
+}
+
 static int rtl9300_i2c_add_adapter(struct rtl9300_i2c *i2c,
 				   struct rtl9300_i2c_chan *chan,
 				   struct device_node *node, u32 sda_num)
@@ -481,7 +585,9 @@ static int rtl9300_i2c_add_adapter(struct rtl9300_i2c *i2c,
 
 	chan->sda_num = sda_num;
 	chan->i2c = i2c;
-	drv_data->config_clock(clock_freq, chan);
+	ret = drv_data->config_clock(clock_freq, chan);
+	if (ret)
+		return ret;
 
 	adap->owner = THIS_MODULE;
 	adap->algo = &rtl9300_i2c_algo;
@@ -490,7 +596,10 @@ static int rtl9300_i2c_add_adapter(struct rtl9300_i2c *i2c,
 	adap->dev.parent = dev;
 	i2c_set_adapdata(adap, chan);
 	adap->dev.of_node = node;
-	snprintf(adap->name, sizeof(adap->name), "%s SDA%d\n", dev_name(dev), sda_num);
+	if (drv_data->direct_bus)
+		snprintf(adap->name, sizeof(adap->name), "%s", dev_name(dev));
+	else
+		snprintf(adap->name, sizeof(adap->name), "%s SDA%d\n", dev_name(dev), sda_num);
 
 	return devm_i2c_add_adapter(dev, adap);
 }
@@ -533,7 +642,7 @@ static int rtl9300_i2c_probe(struct platform_device *pdev)
 	platform_set_drvdata(pdev, i2c);
 
 	drv_data = device_get_match_data(i2c->dev);
-	if (device_get_child_node_count(dev) > drv_data->max_nchan)
+	if (!drv_data->direct_bus && device_get_child_node_count(dev) > drv_data->max_nchan)
 		return dev_err_probe(dev, -EINVAL, "Too many channels\n");
 
 	i2c->rd_reg = i2c->reg_base + drv_data->rd_reg;
@@ -555,6 +664,9 @@ static int rtl9300_i2c_probe(struct platform_device *pdev)
 	ret = drv_data->misc_init(i2c);
 	if (ret)
 		return ret;
+
+	if (drv_data->direct_bus)
+		return rtl9300_i2c_add_adapter(i2c, &i2c->chans[0], dev->of_node, 0);
 
 	i = 0;
 	for_each_child_of_node_scoped(dev->of_node, child) {
@@ -632,6 +744,28 @@ static const struct rtl9300_i2c_drv_data rtl9310_i2c_drv_data = {
 	.reg_addr_8bit_len = RTL9300_REG_ADDR_8BIT_LEN,
 };
 
+static const struct rtl9300_i2c_drv_data rtl9330_i2c_drv_data = {
+	.field_desc = {
+		[F_CLK_DIV]		= MST_REG_FIELD(RTL9330_I2C_MST_CTRL, 18, 20),
+		[F_DEV_ADDR]		= MST_REG_FIELD(RTL9330_I2C_MST_CTRL, 11, 17),
+		[F_MEM_ADDR_WIDTH]	= MST_REG_FIELD(RTL9330_I2C_MST_CTRL, 9, 10),
+		[F_DATA_WIDTH]		= MST_REG_FIELD(RTL9330_I2C_MST_CTRL, 5, 8),
+		[F_RD_MODE]		= MST_REG_FIELD(RTL9330_I2C_MST_CTRL, 4, 4),
+		[F_RWOP]		= MST_REG_FIELD(RTL9330_I2C_MST_CTRL, 2, 2),
+		[F_I2C_FAIL]		= MST_REG_FIELD(RTL9330_I2C_MST_CTRL, 1, 1),
+		[F_I2C_TRIG]		= MST_REG_FIELD(RTL9330_I2C_MST_CTRL, 0, 0),
+		[F_BUSY]		= MST_REG_FIELD(RTL9330_I2C_MST_CTRL, 0, 0),
+		[F_MEM_ADDR]		= MST_REG_FIELD(RTL9330_I2C_MST_MEMADDR_CTRL, 0, 23),
+	},
+	.config_chan = rtl9330_i2c_config_chan,
+	.config_clock = rtl9330_i2c_config_clock,
+	.misc_init = rtl9330_i2c_init,
+	.max_nchan = 1,
+	.max_data_len = RTL9300_I2C_MAX_DATA_LEN,
+	.reg_addr_8bit_len = RTL9300_REG_ADDR_8BIT_LEN,
+	.direct_bus = true,
+};
+
 static const struct rtl9300_i2c_drv_data rtl9607_i2c_drv_data = {
 	.field_desc = {
 		[F_SCL_SEL]		= GLB_REG_FIELD(RTL9607_IO_MODE_EN, 13, 14),
@@ -666,6 +800,7 @@ static const struct of_device_id i2c_rtl9300_dt_ids[] = {
 	{ .compatible = "realtek,rtl9311-i2c", .data = &rtl9310_i2c_drv_data },
 	{ .compatible = "realtek,rtl9312-i2c", .data = &rtl9310_i2c_drv_data },
 	{ .compatible = "realtek,rtl9313-i2c", .data = &rtl9310_i2c_drv_data },
+	{ .compatible = "realtek,rtl9330-i2c", .data = &rtl9330_i2c_drv_data },
 	{ .compatible = "realtek,rtl9607-i2c", .data = &rtl9607_i2c_drv_data },
 	{}
 };
