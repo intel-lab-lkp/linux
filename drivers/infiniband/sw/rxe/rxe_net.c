@@ -650,7 +650,7 @@ int rxe_net_add(const char *ibdev_name, struct net_device *ndev)
 	int err;
 	struct rxe_dev *rxe = NULL;
 
-	rxe = ib_alloc_device(rxe_dev, ib_dev);
+	rxe = ib_alloc_device_with_net(rxe_dev, ib_dev, dev_net(ndev));
 	if (!rxe)
 		return -ENOMEM;
 
