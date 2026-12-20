@@ -7181,7 +7181,8 @@ static int rtl8xxxu_get_free_sec_cam(struct ieee80211_hw *hw)
 {
 	struct rtl8xxxu_priv *priv = hw->priv;
 
-	return find_first_zero_bit(priv->cam_map, priv->fops->max_sec_cam_num);
+	return find_next_zero_bit(priv->cam_map, priv->fops->max_sec_cam_num,
+				  RTL8XXXU_NUM_DEFAULT_KEYS);
 }
 
 static int rtl8xxxu_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
@@ -7239,9 +7240,16 @@ static int rtl8xxxu_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
 	switch (cmd) {
 	case SET_KEY:
 
-		retval = rtl8xxxu_get_free_sec_cam(hw);
-		if (retval < 0)
-			return -EOPNOTSUPP;
+		if (vif->type == NL80211_IFTYPE_STATION &&
+		    !(key->flags & IEEE80211_KEY_FLAG_PAIRWISE)) {
+			retval = key->keyidx;
+			if (test_bit(retval, priv->cam_map))
+				return -EOPNOTSUPP;
+		} else {
+			retval = rtl8xxxu_get_free_sec_cam(hw);
+			if (retval >= priv->fops->max_sec_cam_num)
+				return -EOPNOTSUPP;
+		}
 
 		key->hw_key_idx = retval;
 
