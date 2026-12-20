@@ -281,7 +281,8 @@ static void lima_sched_build_error_task_list(struct lima_sched_task *task)
 	struct lima_dump_chunk *chunk;
 	struct lima_dump_chunk_pid *pid_chunk;
 	struct lima_dump_chunk_buffer *buffer_chunk;
-	u32 size, task_size, mem_size;
+	u64 size;
+	u32 task_size, mem_size;
 	int i;
 	struct iosys_map map;
 	int ret;
@@ -307,6 +308,10 @@ static void lima_sched_build_error_task_list(struct lima_sched_task *task)
 		size += sizeof(struct lima_dump_chunk);
 		size += bo->heap_size ? bo->heap_size : lima_bo_size(bo);
 	}
+
+	if (dev->dump.size + size + sizeof(struct lima_dump_task) +
+	    sizeof(*et) > INT_MAX)
+		goto out;
 
 	task_size = size + sizeof(struct lima_dump_task);
 	mem_size = task_size + sizeof(*et);
