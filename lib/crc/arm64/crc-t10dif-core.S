@@ -74,6 +74,7 @@
 	init_crc	.req	w0
 	buf		.req	x1
 	len		.req	x2
+	byteshift_ptr	.req	x4
 	fold_consts_ptr	.req	x5
 
 	fold_consts	.req	v10
@@ -86,6 +87,7 @@
 	t8		.req	v22
 
 	perm		.req	v27
+	bswap_mask	.req	v28
 
 	.macro		pmull16x64_p64, a16, b64, c64
 	pmull2		\c64\().1q, \a16\().2d, \b64\().2d
@@ -181,13 +183,11 @@ SYM_FUNC_END(__pmull_p8_16x64)
 
 	pmull16x64_\p	fold_consts, \reg1, v8
 
-	rev64		v11.16b, v11.16b
-	rev64		v12.16b, v12.16b
+	tbl		v11.16b, {v11.16b}, bswap_mask.16b
 
 	pmull16x64_\p	fold_consts, \reg2, v9
 
-	ext		v11.16b, v11.16b, v11.16b, #8
-	ext		v12.16b, v12.16b, v12.16b, #8
+	tbl		v12.16b, {v12.16b}, bswap_mask.16b
 
 	eor		\reg1\().16b, \reg1\().16b, v8.16b
 	eor		\reg2\().16b, \reg2\().16b, v9.16b
@@ -207,6 +207,14 @@ SYM_FUNC_END(__pmull_p8_16x64)
 
 	.macro		crc_t10dif_pmull, p
 
+	// bswap_mask = {0xf, 0xe, ..., 0x0}, the tbl indices for reversing
+	// the bytes of a vector. The first 16 bytes of .Lbyteshift_table are
+	// {0xff, 0xfe, ..., 0xf0}, so load from that and clear high nibble.
+	adr_l		byteshift_ptr, .Lbyteshift_table
+	movi		v8.16b, #0xf
+	ld1		{bswap_mask.16b}, [byteshift_ptr]
+	and		bswap_mask.16b, bswap_mask.16b, v8.16b
+
 	// For sizes less than 256 bytes, we can't fold 128 bytes at a time.
 	cmp		len, #256
 	b.lt		.Lless_than_256_bytes_\@
@@ -220,22 +228,14 @@ SYM_FUNC_END(__pmull_p8_16x64)
 	ldp		q4, q5, [buf, #0x40]
 	ldp		q6, q7, [buf, #0x60]
 	add		buf, buf, #0x80
-	rev64		v0.16b, v0.16b
-	rev64		v1.16b, v1.16b
-	rev64		v2.16b, v2.16b
-	rev64		v3.16b, v3.16b
-	rev64		v4.16b, v4.16b
-	rev64		v5.16b, v5.16b
-	rev64		v6.16b, v6.16b
-	rev64		v7.16b, v7.16b
-	ext		v0.16b, v0.16b, v0.16b, #8
-	ext		v1.16b, v1.16b, v1.16b, #8
-	ext		v2.16b, v2.16b, v2.16b, #8
-	ext		v3.16b, v3.16b, v3.16b, #8
-	ext		v4.16b, v4.16b, v4.16b, #8
-	ext		v5.16b, v5.16b, v5.16b, #8
-	ext		v6.16b, v6.16b, v6.16b, #8
-	ext		v7.16b, v7.16b, v7.16b, #8
+	tbl		v0.16b, {v0.16b}, bswap_mask.16b
+	tbl		v1.16b, {v1.16b}, bswap_mask.16b
+	tbl		v2.16b, {v2.16b}, bswap_mask.16b
+	tbl		v3.16b, {v3.16b}, bswap_mask.16b
+	tbl		v4.16b, {v4.16b}, bswap_mask.16b
+	tbl		v5.16b, {v5.16b}, bswap_mask.16b
+	tbl		v6.16b, {v6.16b}, bswap_mask.16b
+	tbl		v7.16b, {v7.16b}, bswap_mask.16b
 
 	// XOR the first 16 data *bits* with the initial CRC value.
 	movi		v8.16b, #0
@@ -288,8 +288,7 @@ SYM_FUNC_END(__pmull_p8_16x64)
 	pmull16x64_\p	fold_consts, v7, v8
 	eor		v7.16b, v7.16b, v8.16b
 	ldr		q0, [buf], #16
-	rev64		v0.16b, v0.16b
-	ext		v0.16b, v0.16b, v0.16b, #8
+	tbl		v0.16b, {v0.16b}, bswap_mask.16b
 	eor		v7.16b, v7.16b, v0.16b
 	subs		len, len, #16
 	b.ge		.Lfold_16_bytes_loop_\@
@@ -310,13 +309,11 @@ SYM_FUNC_END(__pmull_p8_16x64)
 	// v0 = last 16 original data bytes
 	add		buf, buf, len
 	ldr		q0, [buf, #-16]
-	rev64		v0.16b, v0.16b
-	ext		v0.16b, v0.16b, v0.16b, #8
+	tbl		v0.16b, {v0.16b}, bswap_mask.16b
 
 	// v1 = high order part of second chunk: v7 left-shifted by 'len' bytes.
-	adr_l		x4, .Lbyteshift_table + 16
-	sub		x4, x4, len
-	ld1		{v2.16b}, [x4]
+	sub		byteshift_ptr, byteshift_ptr, len
+	ldr		q2, [byteshift_ptr, #16]
 	tbl		v1.16b, {v7.16b}, v2.16b
 
 	// v3 = first chunk: v7 right-shifted by '16-len' bytes.
@@ -343,8 +340,7 @@ SYM_FUNC_END(__pmull_p8_16x64)
 
 	// Load the first 16 data bytes.
 	ldr		q7, [buf], #0x10
-	rev64		v7.16b, v7.16b
-	ext		v7.16b, v7.16b, v7.16b, #8
+	tbl		v7.16b, {v7.16b}, bswap_mask.16b
 
 	// XOR the first 16 data *bits* with the initial CRC value.
 	movi		v0.16b, #0
@@ -381,8 +377,7 @@ SYM_FUNC_START(crc_t10dif_pmull_p8)
 
 	crc_t10dif_pmull p8
 
-	rev64		v7.16b, v7.16b
-	ext		v7.16b, v7.16b, v7.16b, #8
+	tbl		v7.16b, {v7.16b}, bswap_mask.16b
 	str		q7, [x3]
 
 	frame_pop
