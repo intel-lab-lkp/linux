@@ -634,7 +634,9 @@ void cx18_vb_timeout(struct timer_list *t)
 	 * Return all of the buffers in error state, so the vbi/vid inode
 	 * can return from blocking.
 	 */
+	spin_lock_bh(&s->vb_lock);
 	cx18_clear_queue(s, VB2_BUF_STATE_ERROR);
+	spin_unlock_bh(&s->vb_lock);
 }
 
 void cx18_stop_capture(struct cx18_stream *s, int gop_end)

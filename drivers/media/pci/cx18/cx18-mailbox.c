@@ -158,7 +158,7 @@ static void cx18_mdl_send_to_vb2(struct cx18_stream *s, struct cx18_mdl *mdl)
 		return;
 
 	/* Acquire a vb2 buffer, clone to and release it */
-	spin_lock(&s->vb_lock);
+	spin_lock_bh(&s->vb_lock);
 	if (list_empty(&s->vb_capture))
 		goto out;
 
@@ -198,7 +198,7 @@ static void cx18_mdl_send_to_vb2(struct cx18_stream *s, struct cx18_mdl *mdl)
 	mod_timer(&s->vb_timeout, msecs_to_jiffies(2000) + jiffies);
 
 out:
-	spin_unlock(&s->vb_lock);
+	spin_unlock_bh(&s->vb_lock);
 }
 
 static void cx18_mdl_send_to_alsa(struct cx18 *cx, struct cx18_stream *s,
