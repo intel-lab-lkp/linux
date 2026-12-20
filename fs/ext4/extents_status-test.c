@@ -452,13 +452,13 @@ static void test_es_bitfield_written_and_unwritten_encoding(struct kunit *test)
 static void test_es_bitfield_delayed_and_hole_encoding(struct kunit *test)
 {
 	struct extent_status es = {};
-	/* 59-bit physical block field (64 - 5 status bits) all ones */
-	const ext4_fsblk_t max_59bit_pblk = 0x07ffffffffffffffULL;
+	/* 58-bit physical block field (64 - 6 status bits) all ones */
+	const ext4_fsblk_t max_pblk = ~ES_MASK;
 
 	ext4_es_store_pblock_status(&es, ~0ULL, EXTENT_STATUS_DELAYED);
 	KUNIT_EXPECT_TRUE(test, ext4_es_is_delayed(&es));
 	KUNIT_EXPECT_FALSE(test, ext4_es_is_mapped(&es));
-	KUNIT_EXPECT_EQ(test, ext4_es_pblock(&es), max_59bit_pblk);
+	KUNIT_EXPECT_EQ(test, ext4_es_pblock(&es), max_pblk);
 	KUNIT_EXPECT_EQ(test, ext4_es_show_pblock(&es), 0ULL);
 
 	ext4_es_store_pblock_status(&es, 0ULL, EXTENT_STATUS_HOLE);
@@ -472,7 +472,7 @@ test_es_bitfield_referenced_and_pblock_update_preserve_state(struct kunit *test)
 {
 	struct extent_status es = {};
 	const ext4_fsblk_t initial_pblk = 0x123456789abcULL;
-	const ext4_fsblk_t updated_pblk = 0x07ffffffffffffffULL;
+	const ext4_fsblk_t updated_pblk = ~ES_MASK;
 
 	ext4_es_store_pblock_status(&es, initial_pblk, EXTENT_STATUS_WRITTEN);
 

@@ -529,6 +529,9 @@ static inline bool ext4_es_must_keep(struct extent_status *es)
 	if (ext4_es_is_delayed(es))
 		return true;
 
+	if (ext4_es_is_convert_pending(es))
+		return true;
+
 	return false;
 }
 
@@ -937,7 +940,8 @@ void ext4_es_insert_extent(struct inode *inode, ext4_lblk_t lblk,
 	revise_pending = sbi->s_cluster_ratio > 1 &&
 			 test_opt(inode->i_sb, DELALLOC) &&
 			 (status & (EXTENT_STATUS_WRITTEN |
-				    EXTENT_STATUS_UNWRITTEN));
+				    EXTENT_STATUS_UNWRITTEN |
+				    EXTENT_STATUS_CONVERT_PENDING));
 retry:
 	if (err1 && !es1)
 		es1 = __es_alloc_extent(true);
@@ -1074,6 +1078,15 @@ unlock:
 	 */
 	if (status == EXTENT_STATUS_HOLE &&
 	    ext4_es_type(&chkes) == EXTENT_STATUS_DELAYED)
+		return;
+
+	/*
+	 * An ondisk unwritten extent is allowed to conflict with
+	 * convert_pending since the latter signifies an ondisk unwritten extent
+	 * about to be converted to written due to endio.
+	 */
+	if (status == EXTENT_STATUS_UNWRITTEN &&
+	    ext4_es_type(&chkes) == EXTENT_STATUS_CONVERT_PENDING)
 		return;
 
 	ext4_warning_inode(inode,
