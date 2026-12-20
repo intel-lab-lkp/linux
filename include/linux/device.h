@@ -907,6 +907,8 @@ static inline bool device_has_driver_override(struct device *dev)
 	return !!dev->driver_override.name;
 }
 
+bool device_driver_override_excludes(struct device *dev,
+				     const struct device_driver *drv);
 int device_match_driver_override(struct device *dev,
 				 const struct device_driver *drv);
 

@@ -615,6 +615,34 @@ static int __init allow_driver_override_setup(char *str)
 }
 __setup("allow_driver_override", allow_driver_override_setup);
 
+static int __device_match_driver_override(struct device *dev,
+					  const struct device_driver *drv)
+{
+	guard(spinlock)(&dev->driver_override.lock);
+
+	if (!dev->driver_override.name)
+		return -1;
+
+	return streq(dev->driver_override.name, drv->name);
+}
+
+/**
+ * device_driver_override_excludes() - Check if driver_override excludes a driver
+ * @dev: device to check
+ * @drv: driver that matches @dev without an override
+ *
+ * Use this only to filter drivers that already match under normal bus
+ * matching rules. To match a driver based on driver_override, buses must
+ * use device_match_driver_override(), which enforces the override policy.
+ *
+ * Return: %true if driver_override names a different driver, %false otherwise.
+ */
+bool device_driver_override_excludes(struct device *dev,
+				     const struct device_driver *drv)
+{
+	return __device_match_driver_override(dev, drv) == 0;
+}
+
 /**
  * device_match_driver_override() - Match a driver against the device's driver_override.
  * @dev: device to check
@@ -627,31 +655,31 @@ __setup("allow_driver_override", allow_driver_override_setup);
 int device_match_driver_override(struct device *dev,
 				 const struct device_driver *drv)
 {
-	guard(spinlock)(&dev->driver_override.lock);
-	if (dev->driver_override.name) {
-		int ret = !strcmp(dev->driver_override.name, drv->name);
+	int ret;
 
-		if (ret && !drv->support_driver_override) {
-			if (allow_driver_override) {
-				add_taint_module(drv->owner,
-						 TAINT_DRIVER_OVERRIDE, LOCKDEP_STILL_OK);
-			} else {
-				/*
-				 * If you hit this warning and you need to
-				 * quickly workaround this check, boot with
-				 * allow_driver_override on the kernel
-				 * commandline. The right fix is to set the
-				 * driver's .support_driver_override property.
-				 */
-				dev_warn(dev, "Denied matching to %s via driver override.\n",
-					 drv->name);
-				return 0;
-			}
-		}
-
+	ret = __device_match_driver_override(dev, drv);
+	if (ret <= 0)
 		return ret;
+
+	if (!drv->support_driver_override) {
+		if (allow_driver_override) {
+			add_taint_module(drv->owner,
+					 TAINT_DRIVER_OVERRIDE, LOCKDEP_STILL_OK);
+		} else {
+			/*
+			 * If you hit this warning and you need to
+			 * quickly workaround this check, boot with
+			 * allow_driver_override on the kernel
+			 * commandline. The right fix is to set the
+			 * driver's .support_driver_override property.
+			 */
+			dev_warn(dev, "Denied matching to %s via driver override.\n",
+				 drv->name);
+			return 0;
+		}
 	}
-	return -1;
+
+	return ret;
 }
 EXPORT_SYMBOL_GPL(device_match_driver_override);
 
