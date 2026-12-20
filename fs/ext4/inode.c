@@ -876,16 +876,6 @@ create_retry:
 		goto out;
 
 found:
-	if (retval > 0 && map->m_flags & EXT4_MAP_MAPPED) {
-		ret = check_block_validity(inode, map);
-		if (ret != 0)
-			goto out;
-	}
-
-	/* If it is only a block(s) look up */
-	if ((flags & EXT4_GET_BLOCKS_CREATE) == 0)
-		return retval;
-
 	/*
 	 * Returns if the blocks have already allocated
 	 *
@@ -893,6 +883,12 @@ found:
 	 * ext4_ext_map_blocks() returns with buffer head unmapped
 	 */
 	if (retval > 0) {
+		ret = check_block_validity(inode, map);
+		if (ret != 0)
+			goto out;
+
+		if (!(flags & EXT4_GET_BLOCKS_CREATE))
+			goto out;
 		/*
 		 * If we need to convert written extent to unwritten or
 		 * convert unwritten extent to written, continue and do
@@ -905,12 +901,12 @@ found:
 		    (flags & EXT4_GET_BLOCKS_UNWRIT_EXT) &&
 		    !(flags & EXT4_GET_BLOCKS_CONVERT)) {
 			/* Contains EXT4_GET_BLOCKS_CREATE - mark mapped. */
-			ret = check_block_validity(inode, map);
-			if (!ret)
-				map->m_flags |= EXT4_MAP_MAPPED;
+			map->m_flags |= EXT4_MAP_MAPPED;
 			goto out;
 		}
 	} else if (retval == 0) {
+		if (!(flags & EXT4_GET_BLOCKS_CREATE))
+			goto out;
 		/*
 		 * Do not allocate blocks for holes in the context of
 		 * data submission path.
