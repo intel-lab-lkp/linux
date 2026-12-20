@@ -6,6 +6,7 @@
 #include <asm/csr.h>
 #include <asm/sbi.h>
 #include <asm/kvm_nacl.h>
+#include <asm/kvm_vcpu_pmu.h>
 #include <asm/kvm_vcpu_sbi.h>
 #include <asm/kvm_vcpu_sbi_sse.h>
 
@@ -583,6 +584,23 @@ int kvm_sbi_sse_inject_event(struct kvm_vcpu *vcpu, u32 event_id)
 	return sbi_err_map_linux_errno(ret);
 }
 
+bool kvm_sbi_sse_inject_event_hardirq(struct kvm_vcpu *vcpu, u32 event_id)
+{
+	struct kvm_sbi_sse_event *event;
+
+	event = kvm_sbi_sse_event_get(vcpu, event_id);
+	if (IS_ERR(event) || sse_event_is_global(event))
+		return false;
+
+	if (READ_ONCE(event->state) < SBI_SSE_STATE_ENABLED)
+		return false;
+
+	WRITE_ONCE(event->pending, 1);
+	sse_event_request_inject(vcpu);
+
+	return true;
+}
+
 static int sbi_sse_event_access_attr_buf(struct kvm_vcpu *vcpu, gpa_t ga,
 					 size_t size, bool read, u8 *attrs)
 {
@@ -1119,6 +1137,12 @@ static int kvm_sbi_sse_events_init(void)
 			kvm_sbi_sse_events_exit();
 			return ret;
 		}
+	}
+
+	ret = kvm_riscv_pmu_sse_register_overflow_event();
+	if (ret && ret != -EEXIST) {
+		kvm_sbi_sse_events_exit();
+		return ret;
 	}
 
 	return 0;

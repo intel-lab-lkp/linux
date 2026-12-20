@@ -45,6 +45,7 @@ struct kvm_sbi_sse_event_ops {
 #if IS_ENABLED(CONFIG_RISCV_SBI_SSE)
 
 int kvm_sbi_sse_inject_event(struct kvm_vcpu *vcpu, u32 event_id);
+bool kvm_sbi_sse_inject_event_hardirq(struct kvm_vcpu *vcpu, u32 event_id);
 void kvm_sbi_sse_process_pending_events(struct kvm_vcpu *vcpu);
 int kvm_sbi_sse_add_event(u32 event_id, struct kvm_sbi_sse_event_ops *ops, void *priv);
 
@@ -53,6 +54,11 @@ int kvm_sbi_sse_add_event(u32 event_id, struct kvm_sbi_sse_event_ops *ops, void 
 static inline int kvm_sbi_sse_inject_event(struct kvm_vcpu *vcpu, u32 event_id)
 {
 	return SBI_ERR_NOT_SUPPORTED;
+}
+
+static inline bool kvm_sbi_sse_inject_event_hardirq(struct kvm_vcpu *vcpu, u32 event_id)
+{
+	return false;
 }
 
 static inline void kvm_sbi_sse_process_pending_events(struct kvm_vcpu *vcpu) {}

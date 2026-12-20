@@ -19,6 +19,7 @@
 #include <asm/kvm_isa.h>
 #include <asm/kvm_vcpu_sbi.h>
 #include <asm/kvm_vcpu_pmu.h>
+#include <asm/kvm_vcpu_sbi_sse.h>
 #include <asm/sbi.h>
 
 #define kvm_pmu_num_counters(pmu) ((pmu)->num_hw_ctrs + (pmu)->num_fw_ctrs)
@@ -329,7 +330,8 @@ static void kvm_riscv_pmu_overflow(struct perf_event *perf_event,
 	perf_event->hw.sample_period = period;
 
 	set_bit(pmc->idx, kvpmu->pmc_overflown);
-	kvm_riscv_vcpu_set_interrupt(vcpu, IRQ_PMU_OVF);
+	if (!kvm_sbi_sse_inject_event_hardirq(vcpu, SBI_SSE_EVENT_LOCAL_PMU_OVERFLOW))
+		kvm_riscv_vcpu_set_interrupt(vcpu, IRQ_PMU_OVF);
 
 	rpmu->pmu.start(perf_event, PERF_EF_RELOAD);
 }
@@ -918,6 +920,39 @@ void kvm_riscv_vcpu_pmu_init(struct kvm_vcpu *vcpu)
 	}
 
 	kvpmu->init_done = true;
+}
+
+/*
+ * Support check for the SSE LOCAL_PMU_OVERFLOW event: the event is only
+ * usable when the host provides hardware counters with privilege mode
+ * filtering for this vcpu (kvm_riscv_vcpu_pmu_init() succeeded) and the
+ * PMU SBI extension is enabled for this vcpu. Evaluated once per vcpu
+ * when its configuration is frozen (first run, process context); the
+ * result is latched in the SSE event and read locklessly by the hardirq
+ * overflow path.
+ */
+static bool kvm_pmu_sse_overflow_is_supported(void *priv, struct kvm_vcpu *vcpu)
+{
+	struct kvm_pmu *kvpmu = vcpu_to_pmu(vcpu);
+
+	if (!kvpmu->init_done)
+		return false;
+
+	if (vcpu->arch.sbi_context.ext_status[KVM_RISCV_SBI_EXT_PMU] !=
+	    KVM_RISCV_SBI_EXT_STATUS_ENABLED)
+		return false;
+
+	return true;
+}
+
+static struct kvm_sbi_sse_event_ops kvm_pmu_sse_overflow_ops = {
+	.is_supported = kvm_pmu_sse_overflow_is_supported,
+};
+
+int kvm_riscv_pmu_sse_register_overflow_event(void)
+{
+	return kvm_sbi_sse_add_event(SBI_SSE_EVENT_LOCAL_PMU_OVERFLOW,
+				     &kvm_pmu_sse_overflow_ops, NULL);
 }
 
 void kvm_riscv_vcpu_pmu_deinit(struct kvm_vcpu *vcpu)
