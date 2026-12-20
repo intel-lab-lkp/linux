@@ -152,7 +152,10 @@ static void kirkwood_disable_mbus_error_propagation(void)
 	void __iomem *cpu_config;
 
 	cpu_config = ioremap(CPU_CONFIG_PHYS, 4);
+	if (WARN_ON(!cpu_config))
+		return;
 	writel(readl(cpu_config) & ~CPU_CONFIG_ERROR_PROP, cpu_config);
+	iounmap(cpu_config);
 }
 
 static struct of_dev_auxdata auxdata[] __initdata = {
