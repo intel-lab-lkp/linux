@@ -1364,6 +1364,8 @@ static int __init r9a06g032_clocks_probe(struct platform_device *pdev)
 							parent_name, 0,
 							d->ffc.mul,
 							d->ffc.div);
+			if (IS_ERR(clk))
+				clk = NULL;
 			break;
 		case K_GATE:
 			clk = r9a06g032_register_gate(clocks, parent_name, d);
