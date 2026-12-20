@@ -47,6 +47,10 @@
 #include <keys/request_key_auth-type.h>
 #include <linux/module.h>
 #include <linux/user_namespace.h>
+#include <linux/mutex.h>
+#include <linux/ratelimit.h>
+#include <linux/sched.h>
+#include <linux/workqueue.h>
 
 #include "internal.h"
 #include "netns.h"
@@ -57,6 +61,12 @@
 
 static const struct cred *id_resolver_cache;
 static struct key_type key_type_id_resolver_legacy;
+
+/* Serializes new idmap admission with deferred idmap cache clearing. */
+static DEFINE_MUTEX(nfs_idmap_cache_mutex);
+static atomic_t nfs_idmap_users = ATOMIC_INIT(0);
+static void nfs_idmap_clear_workfn(struct work_struct *work);
+static DECLARE_WORK(nfs_idmap_clear_work, nfs_idmap_clear_workfn);
 
 struct idmap_legacy_upcalldata {
 	struct rpc_pipe_msg pipe_msg;
@@ -242,6 +252,7 @@ failed_put_cred:
 
 void nfs_idmap_quit(void)
 {
+	cancel_work_sync(&nfs_idmap_clear_work);
 	key_revoke(id_resolver_cache->thread_keyring);
 	unregister_key_type(&key_type_id_resolver);
 	unregister_key_type(&key_type_id_resolver_legacy);
@@ -469,6 +480,11 @@ nfs_idmap_new(struct nfs_client *clp)
 	if (error)
 		goto err_destroy_pipe;
 
+	if (IS_MODULE(CONFIG_NFS_V4) && IS_ENABLED(CONFIG_MODULE_UNLOAD)) {
+		mutex_lock(&nfs_idmap_cache_mutex);
+		atomic_inc(&nfs_idmap_users);
+		mutex_unlock(&nfs_idmap_cache_mutex);
+	}
 	clp->cl_idmap = idmap;
 	return 0;
 err_destroy_pipe:
@@ -477,6 +493,21 @@ err:
 	put_user_ns(idmap->user_ns);
 	kfree(idmap);
 	return error;
+}
+
+static void nfs_idmap_clear_workfn(struct work_struct *work)
+{
+	struct key *keyring = id_resolver_cache->thread_keyring;
+
+	mutex_lock(&nfs_idmap_cache_mutex);
+	if (atomic_read(&nfs_idmap_users)) {
+		mutex_unlock(&nfs_idmap_cache_mutex);
+		return;
+	}
+	keyring_clear(keyring);
+	mutex_unlock(&nfs_idmap_cache_mutex);
+
+	key_gc_flush(&key_type_id_resolver, &key_type_id_resolver_legacy);
 }
 
 void
@@ -493,6 +524,24 @@ nfs_idmap_delete(struct nfs_client *clp)
 	rpc_destroy_pipe_data(idmap->idmap_pipe);
 	put_user_ns(idmap->user_ns);
 	kfree(idmap);
+
+	if (IS_MODULE(CONFIG_NFS_V4) && IS_ENABLED(CONFIG_MODULE_UNLOAD) &&
+	    atomic_dec_and_test(&nfs_idmap_users)) {
+#ifdef CONFIG_KEYS_REQUEST_CACHE
+		struct key *key = current->cached_requested_key;
+
+		if (key && (key->type == &key_type_id_resolver ||
+			    key->type == &key_type_id_resolver_legacy)) {
+			current->cached_requested_key = NULL;
+			key_put(key);
+		}
+#endif
+		queue_work(system_dfl_long_wq, &nfs_idmap_clear_work);
+		if (!(current->flags &
+		      (PF_WQ_WORKER | PF_MEMALLOC | PF_MEMALLOC_NOFS |
+		       PF_MEMALLOC_NOIO)))
+			flush_work(&nfs_idmap_clear_work);
+	}
 }
 
 static int nfs_idmap_prepare_message(char *desc, struct idmap *idmap,
