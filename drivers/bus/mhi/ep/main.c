@@ -1587,10 +1587,10 @@ err_destroy_wq:
 	destroy_workqueue(mhi_cntrl->wq);
 err_destroy_ring_item_cache:
 	kmem_cache_destroy(mhi_cntrl->ring_item_cache);
-err_destroy_ev_ring_el_cache:
-	kmem_cache_destroy(mhi_cntrl->ev_ring_el_cache);
 err_destroy_tre_buf_cache:
 	kmem_cache_destroy(mhi_cntrl->tre_buf_cache);
+err_destroy_ev_ring_el_cache:
+	kmem_cache_destroy(mhi_cntrl->ev_ring_el_cache);
 err_free_cmd:
 	kfree(mhi_cntrl->mhi_cmd);
 err_free_ch:
