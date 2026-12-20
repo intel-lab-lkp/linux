@@ -2,6 +2,7 @@
 /* Copyright(c) 2019-2020  Realtek Corporation
  */
 #include <linux/ip.h>
+#include <linux/of.h>
 #include <linux/sort.h>
 #include <linux/udp.h>
 
@@ -6559,6 +6560,30 @@ static int rtw89_core_set_supported_band(struct rtw89_dev *rtwdev)
 	return 0;
 }
 
+static void rtw89_core_apply_freq_limits(struct rtw89_dev *rtwdev)
+{
+	struct wiphy *wiphy = rtwdev->hw->wiphy;
+	struct ieee80211_supported_band *sband;
+	int band, chan;
+
+	if (!of_property_present(rtwdev->dev->of_node, "ieee80211-freq-limit"))
+		return;
+
+	wiphy_read_of_freq_limits(wiphy);
+	for (band = 0; band < NUM_NL80211_BANDS; band++) {
+		sband = wiphy->bands[band];
+		if (!sband)
+			continue;
+
+		for (chan = 0; chan < sband->n_channels; chan++) {
+			if (!(sband->channels[chan].flags & IEEE80211_CHAN_DISABLED))
+				break;
+		}
+		if (chan == sband->n_channels)
+			wiphy->bands[band] = NULL;
+	}
+}
+
 static void rtw89_core_ppdu_sts_init(struct rtw89_dev *rtwdev)
 {
 	int i;
@@ -7689,6 +7714,8 @@ static int rtw89_core_register_hw(struct rtw89_dev *rtwdev)
 		rtw89_err(rtwdev, "failed to set supported band\n");
 		return ret;
 	}
+
+	rtw89_core_apply_freq_limits(rtwdev);
 
 	ret = rtw89_regd_setup(rtwdev);
 	if (ret) {
