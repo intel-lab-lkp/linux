@@ -127,6 +127,11 @@ config ASPEED_AST2700_INTC_TEST
 
 	  If unsure, say N.
 
+config AT550_IRQ
+	bool
+	depends on ARM
+	select IRQ_DOMAIN
+
 config ATMEL_AIC_IRQ
 	bool
 	select GENERIC_IRQ_CHIP
