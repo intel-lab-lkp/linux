@@ -237,6 +237,10 @@ static int affs_parse_param(struct fs_context *fc, struct fs_parameter *param)
 		affs_set_opt(ctx->mount_flags, SF_IMMUTABLE);
 		break;
 	case Opt_reserved:
+		if (result.uint_32 > INT_MAX) {
+			pr_warn("Invalid number of reserved blocks\n");
+			return -EINVAL;
+		}
 		ctx->reserved = result.uint_32;
 		break;
 	case Opt_root:
