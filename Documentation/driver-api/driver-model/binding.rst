@@ -109,6 +109,12 @@ a device's ``driver_override`` sysfs attribute.  When set, only a driver
 whose name matches the override will be considered during binding.  This
 bypasses all bus-specific matching (OF, ACPI, ID tables, etc.).
 
+By default, only drivers that set ``.support_driver_override = true``
+in their ``struct device_driver`` can match via an override.  Passing
+``allow_driver_override`` on the kernel command line permits overrides
+for drivers that have not opted in.  Such matches taint the kernel
+and the driver's module, if any, with ``TAINT_DRIVER_OVERRIDE`` (``Z``).
+
 The override may be cleared by writing an empty string, which returns
 the device to standard matching rules.  Writing to ``driver_override``
 does not automatically unbind the device from its current driver or
@@ -140,8 +146,8 @@ its own matching, using ``device_match_driver_override()``::
   }
 
 ``device_match_driver_override()`` returns > 0 if the override matches
-the given driver, 0 if the override is set but does not match, or < 0 if
-no override is set at all.
+the given driver and is allowed, 0 if the override is set but does not
+match or is denied, or < 0 if no override is set at all.
 
 Additional helpers are available:
 
