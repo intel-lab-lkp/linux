@@ -627,6 +627,7 @@ static int microchip_sgpio_get_ports(struct sgpio_priv *priv)
 		if (start > end || end >= SGPIO_BITS_PER_WORD) {
 			dev_err(dev, "Ill-formed port-range [%d:%d]\n",
 				start, end);
+			return -EINVAL;
 		}
 		priv->ports |= GENMASK(end, start);
 	}
