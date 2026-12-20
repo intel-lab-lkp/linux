@@ -30,6 +30,15 @@ OPTIONS for 'convert'
 --to-json::
 	Triggers JSON conversion. Specify the JSON filename to output.
 
+--to-pprof::
+	Triggers gzipped pprof (google/pprof profile.proto) conversion. Specify
+	the output filename (typically ending in .pb.gz), or '-' to write the
+	gzip stream to stdout. Samples are deduplicated and aggregated by stack.
+	Not compatible with --all or --tod.
+
+--symfs=<directory>[,layout]::
+	Look for files with symbols relative to this directory.
+
 --tod::
 	Convert time to wall clock time.
 

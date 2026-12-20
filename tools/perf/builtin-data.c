@@ -6,6 +6,7 @@
 #include "debug.h"
 #include <subcmd/parse-options.h>
 #include "data-convert.h"
+#include "util/symbol.h"
 #include "util/util.h"
 
 typedef int (*data_cmd_fn_t)(int argc, const char **argv);
@@ -30,6 +31,7 @@ static const char *data_usage[] = {
 
 static const char *to_json;
 static const char *to_ctf;
+static const char *to_pprof;
 static struct perf_data_convert_opts opts = {
 	.force = false,
 	.all = false,
@@ -41,6 +43,10 @@ static const struct option data_options[] = {
 		OPT_STRING('i', "input", &input_name, "file", "input file name"),
 		OPT_STRING(0, "to-json", &to_json, NULL, "Convert to JSON format"),
 		OPT_STRING(0, "to-ctf", &to_ctf, NULL, "Convert to CTF format"),
+		OPT_STRING(0, "to-pprof", &to_pprof, NULL,
+			   "Convert to gzipped pprof (profile.proto) format"),
+		OPT_CALLBACK(0, "symfs", NULL, "directory[,layout]", SYMFS_HELP,
+			     symbol__config_symfs),
 		OPT_BOOLEAN(0, "tod", &opts.tod, "Convert time to wall clock time"),
 		OPT_BOOLEAN('f', "force", &opts.force, "don't complain, do it"),
 		OPT_BOOLEAN(0, "all", &opts.all, "Convert all events"),
@@ -51,6 +57,7 @@ static const struct option data_options[] = {
 
 static int cmd_data_convert(int argc, const char **argv)
 {
+	int nr_formats;
 
 	argc = parse_options(argc, argv, data_options,
 			     data_usage, 0);
@@ -59,17 +66,27 @@ static int cmd_data_convert(int argc, const char **argv)
 		return -1;
 	}
 
-	if (to_json && to_ctf) {
-		pr_err("You cannot specify both --to-ctf and --to-json.\n");
+	nr_formats = !!to_json + !!to_ctf + !!to_pprof;
+	if (nr_formats > 1) {
+		pr_err("You can specify only one of --to-ctf, --to-json, or --to-pprof.\n");
 		return -1;
 	}
-	if (!to_json && !to_ctf) {
-		pr_err("You must specify one of --to-ctf or --to-json.\n");
+	if (nr_formats == 0) {
+		pr_err("You must specify one of --to-ctf, --to-json, or --to-pprof.\n");
 		return -1;
 	}
 
 	if (to_json)
 		return bt_convert__perf2json(input_name, to_json, &opts);
+
+	if (to_pprof) {
+#ifdef HAVE_ZLIB_SUPPORT
+		return bt_convert__perf2pprof(input_name, to_pprof, &opts);
+#else
+		pr_err("The pprof converter requires zlib support (built with NO_ZLIB=1).\n");
+		return -1;
+#endif
+	}
 
 	if (to_ctf) {
 #if defined(HAVE_BABELTRACE2_CTF_WRITER_SUPPORT) && defined(HAVE_LIBTRACEEVENT)
