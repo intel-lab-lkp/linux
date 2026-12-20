@@ -52,6 +52,13 @@
 
 /* HSIC0 & HSIC1 */
 #define EXYNOS_5250_HSICPHYCTRL1			0x10
+#define EXYNOS_7420_HSICPHYTUNE1			0x14
+#define EXYNOS_7420_HSICPHYTUNE1_TXSRTUNE_MASK		GENMASK(7, 4)
+#define EXYNOS_7420_HSICPHYTUNE1_TXSRTUNE_DEFAULT	(0x3 << 4)
+#define EXYNOS_7420_HSICPHYTUNE1_TXPRDTUNE_MASK		GENMASK(3, 2)
+#define EXYNOS_7420_HSICPHYTUNE1_TXPRDTUNE_DEFAULT	(0x2 << 2)
+#define EXYNOS_7420_HSICPHYTUNE1_TXRPUTUNE_MASK		GENMASK(1, 0)
+#define EXYNOS_7420_HSICPHYTUNE1_TXRPUTUNE_DEFAULT	0x2
 #define EXYNOS_5250_HSICPHYCTRL2			0x20
 
 #define EXYNOS_5250_HSICPHYCTRLX_REFCLKSEL_MASK		(0x3 << 23)
@@ -115,11 +122,18 @@
 #define EXYNOS_5250_USBOTGSYS_SIDDQ_UOTG		BIT(1)
 #define EXYNOS_5250_USBOTGSYS_FORCE_SUSPEND		BIT(0)
 
+/* Exynos7420 overcurrent control */
+#define EXYNOS_7420_HOSTOVRCURCTL			0x58
+#define EXYNOS_7420_HOSTOVRCURCTL_OVERCUR_SEL		BIT(1)
+#define EXYNOS_7420_HOSTOVRCURCTL_OVER_CURRENT		BIT(0)
+
 /* Isolation, configured in the power management unit */
 #define EXYNOS_5250_USB_ISOL_OTG_OFFSET		0x704
 #define EXYNOS_5250_USB_ISOL_HOST_OFFSET	0x708
 #define EXYNOS_5420_USB_ISOL_HOST_OFFSET	0x70C
 #define EXYNOS_5250_USB_ISOL_ENABLE		BIT(0)
+#define EXYNOS_7420_USB_ISOL_HSIC_OFFSET	0x704
+#define EXYNOS_7420_USB_ISOL_HSIC_ENABLE	BIT(1)
 
 /* Mode switch register */
 #define EXYNOS_5250_MODE_SWITCH_OFFSET		0x230
@@ -415,4 +429,113 @@ const struct samsung_usb2_phy_config exynos5420_usb2_phy_config = {
 	.num_phys		= ARRAY_SIZE(exynos5420_phys),
 	.phys			= exynos5420_phys,
 	.rate_to_clk		= exynos5250_rate_to_clk,
+};
+
+static int exynos7420_hsic_power_on(struct samsung_usb2_phy_instance *inst)
+{
+	struct samsung_usb2_phy_driver *drv = inst->drv;
+	u32 val;
+	int ret;
+
+	/* Bit 0 in the same register controls the USB3 PHY. */
+	ret = regmap_set_bits(drv->reg_pmu, EXYNOS_7420_USB_ISOL_HSIC_OFFSET,
+			      EXYNOS_7420_USB_ISOL_HSIC_ENABLE);
+	if (ret)
+		return ret;
+
+	fsleep(10);
+
+	/* The internal HSIC link has no external overcurrent input. */
+	val = readl(drv->reg_phy + EXYNOS_7420_HOSTOVRCURCTL);
+	val |= EXYNOS_7420_HOSTOVRCURCTL_OVERCUR_SEL |
+	       EXYNOS_7420_HOSTOVRCURCTL_OVER_CURRENT;
+	writel(val, drv->reg_phy + EXYNOS_7420_HOSTOVRCURCTL);
+
+	val = readl(drv->reg_phy + EXYNOS_5250_HOSTPHYCTRL0);
+	val &= ~EXYNOS_5250_HOSTPHYCTRL0_PHYSWRSTALL;
+	writel(val, drv->reg_phy + EXYNOS_5250_HOSTPHYCTRL0);
+
+	val = readl(drv->reg_phy + EXYNOS_5250_HSICPHYCTRL1);
+	val &= ~(EXYNOS_5250_HSICPHYCTRLX_REFCLKSEL_MASK |
+		 EXYNOS_5250_HSICPHYCTRLX_REFCLKDIV_MASK |
+		 EXYNOS_5250_HSICPHYCTRLX_SIDDQ |
+		 EXYNOS_5250_HSICPHYCTRLX_FORCESLEEP |
+		 EXYNOS_5250_HSICPHYCTRLX_FORCESUSPEND |
+		 EXYNOS_5250_HSICPHYCTRLX_PHYSWRST);
+	val |= EXYNOS_5250_HSICPHYCTRLX_REFCLKSEL_DEFAULT |
+	       EXYNOS_5250_HSICPHYCTRLX_REFCLKDIV_12;
+	writel(val, drv->reg_phy + EXYNOS_5250_HSICPHYCTRL1);
+
+	val = readl(drv->reg_phy + EXYNOS_5250_HOSTEHCICTRL);
+	val |= EXYNOS_5250_HOSTEHCICTRL_ENAINCRXALIGN |
+	       EXYNOS_5250_HOSTEHCICTRL_ENAINCR4 |
+	       EXYNOS_5250_HOSTEHCICTRL_ENAINCR8 |
+	       EXYNOS_5250_HOSTEHCICTRL_ENAINCR16;
+	writel(val, drv->reg_phy + EXYNOS_5250_HOSTEHCICTRL);
+
+	val = readl(drv->reg_phy + EXYNOS_7420_HSICPHYTUNE1);
+	val &= ~(EXYNOS_7420_HSICPHYTUNE1_TXSRTUNE_MASK |
+		 EXYNOS_7420_HSICPHYTUNE1_TXPRDTUNE_MASK |
+		 EXYNOS_7420_HSICPHYTUNE1_TXRPUTUNE_MASK);
+	val |= EXYNOS_7420_HSICPHYTUNE1_TXSRTUNE_DEFAULT |
+	       EXYNOS_7420_HSICPHYTUNE1_TXPRDTUNE_DEFAULT |
+	       EXYNOS_7420_HSICPHYTUNE1_TXRPUTUNE_DEFAULT;
+	writel(val, drv->reg_phy + EXYNOS_7420_HSICPHYTUNE1);
+
+	fsleep(50);
+
+	return 0;
+}
+
+static int exynos7420_hsic_power_off(struct samsung_usb2_phy_instance *inst)
+{
+	struct samsung_usb2_phy_driver *drv = inst->drv;
+	void __iomem *host = drv->reg_phy + EXYNOS_5250_HOSTPHYCTRL0;
+	void __iomem *hsic = drv->reg_phy + EXYNOS_5250_HSICPHYCTRL1;
+	u32 host_ctrl = readl(host);
+	u32 hsic_ctrl = readl(hsic);
+	int ret;
+
+	writel(host_ctrl | EXYNOS_5250_HOSTPHYCTRL0_PHYSWRSTALL, host);
+	writel(hsic_ctrl | EXYNOS_5250_HSICPHYCTRLX_SIDDQ |
+	       EXYNOS_5250_HSICPHYCTRLX_FORCESLEEP |
+	       EXYNOS_5250_HSICPHYCTRLX_FORCESUSPEND, hsic);
+
+	ret = regmap_clear_bits(drv->reg_pmu, EXYNOS_7420_USB_ISOL_HSIC_OFFSET,
+				EXYNOS_7420_USB_ISOL_HSIC_ENABLE);
+	if (ret) {
+		/* The PHY core retains the power reference on error. */
+		writel(hsic_ctrl, hsic);
+		writel(host_ctrl, host);
+	}
+
+	return ret;
+}
+
+/* Set the HSIC PLL rate before programming its 48 MHz divider. */
+static const struct samsung_usb2_phy_clk exynos7420_hsic_clks[] = {
+	{ "ahb" },
+	{ "ahb2axi" },
+	{ "axius" },
+	{ "hsic", 480 * MHZ },
+	{ "usbhost", 48 * MHZ },
+	{ "freeclk", 60 * MHZ },
+	{ "phyclk", 60 * MHZ },
+};
+
+static const struct samsung_usb2_common_phy exynos7420_phys[] = {
+	{
+		.label		= "hsic",
+		.id		= 0,
+		.power_on	= exynos7420_hsic_power_on,
+		.power_off	= exynos7420_hsic_power_off,
+	},
+};
+
+const struct samsung_usb2_phy_config exynos7420_usb2_phy_config = {
+	.extra_clks		= exynos7420_hsic_clks,
+	.num_extra_clks		= ARRAY_SIZE(exynos7420_hsic_clks),
+	.ref_rate		= 12 * MHZ,
+	.num_phys		= ARRAY_SIZE(exynos7420_phys),
+	.phys			= exynos7420_phys,
 };
