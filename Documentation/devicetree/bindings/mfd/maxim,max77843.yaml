@@ -27,6 +27,20 @@ properties:
   reg:
     maxItems: 1
 
+  charger:
+    type: object
+    $ref: /schemas/power/supply/power-supply.yaml#
+    unevaluatedProperties: false
+    description:
+      Wired charger sub-device of the MAX77843 PMIC.
+
+    properties:
+      compatible:
+        const: maxim,max77843-charger
+
+    required:
+      - compatible
+
   extcon:
     $ref: /schemas/extcon/maxim,max77843.yaml
 
@@ -71,6 +85,10 @@ examples:
             interrupt-parent = <&gpa1>;
             interrupts = <5 IRQ_TYPE_EDGE_FALLING>;
             reg = <0x66>;
+
+            charger {
+                compatible = "maxim,max77843-charger";
+            };
 
             extcon {
                 compatible = "maxim,max77843-muic";
