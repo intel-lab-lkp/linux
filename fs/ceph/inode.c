@@ -507,22 +507,13 @@ static int frag_tree_split_cmp(const void *l, const void *r)
 				 le32_to_cpu(rs->frag));
 }
 
-static bool is_frag_child(u32 f, struct ceph_inode_frag *frag)
-{
-	if (!frag)
-		return f == ceph_frag_make(0, 0);
-	if (ceph_frag_bits(f) != ceph_frag_bits(frag->frag) + frag->split_by)
-		return false;
-	return ceph_frag_contains_value(frag->frag, ceph_frag_value(f));
-}
-
 static int ceph_fill_fragtree(struct inode *inode,
 			      struct ceph_frag_tree_head *fragtree,
 			      struct ceph_mds_reply_dirfrag *dirinfo)
 {
 	struct ceph_client *cl = ceph_inode_to_client(inode);
 	struct ceph_inode_info *ci = ceph_inode(inode);
-	struct ceph_inode_frag *frag, *prev_frag = NULL;
+	struct ceph_inode_frag *frag;
 	struct rb_node *rb_node;
 	unsigned i, split_by, nsplits;
 	u32 id;
@@ -587,12 +578,10 @@ static int ceph_fill_fragtree(struct inode *inode,
 				break;
 			}
 			rb_node = rb_next(rb_node);
-			/* delete stale split/leaf node */
-			if (frag->split_by > 0 ||
-			    !is_frag_child(frag->frag, prev_frag)) {
+			/* delete stale split node */
+			if (frag->split_by > 0) {
 				rb_erase(&frag->node, &ci->i_fragtree);
-				if (frag->split_by > 0)
-					ci->i_fragtree_nsplits--;
+				ci->i_fragtree_nsplits--;
 				kfree(frag);
 			}
 			frag = NULL;
@@ -606,17 +595,32 @@ static int ceph_fill_fragtree(struct inode *inode,
 			ci->i_fragtree_nsplits++;
 		frag->split_by = split_by;
 		doutc(cl, " frag %x split by %d\n", frag->frag, frag->split_by);
-		prev_frag = frag;
 	}
 	while (rb_node) {
 		frag = rb_entry(rb_node, struct ceph_inode_frag, node);
 		rb_node = rb_next(rb_node);
-		/* delete stale split/leaf node */
-		if (frag->split_by > 0 ||
-		    !is_frag_child(frag->frag, prev_frag)) {
+		/* delete stale split node */
+		if (frag->split_by > 0) {
 			rb_erase(&frag->node, &ci->i_fragtree);
-			if (frag->split_by > 0)
-				ci->i_fragtree_nsplits--;
+			ci->i_fragtree_nsplits--;
+			kfree(frag);
+		}
+	}
+	/*
+	 * Delete the leaf nodes that are no longer leaves of the new
+	 * tree.  A leaf has to be checked against the whole tree, not
+	 * against the split handled just before it: in an uneven tree
+	 * the parent of a leaf is not always the previous split.
+	 */
+	rb_node = rb_first(&ci->i_fragtree);
+	while (rb_node) {
+		frag = rb_entry(rb_node, struct ceph_inode_frag, node);
+		rb_node = rb_next(rb_node);
+		if (frag->split_by > 0)
+			continue;
+		if (__ceph_choose_frag(ci, ceph_frag_value(frag->frag),
+				       NULL, NULL) != frag->frag) {
+			rb_erase(&frag->node, &ci->i_fragtree);
 			kfree(frag);
 		}
 	}
