@@ -453,22 +453,23 @@ static u32 dw_mci_prep_stop_abort(struct dw_mci *host, struct mmc_command *cmd)
 	cmdr = cmd->opcode;
 	memset(stop, 0, sizeof(struct mmc_command));
 
-	if (cmdr == MMC_READ_SINGLE_BLOCK ||
-	    cmdr == MMC_READ_MULTIPLE_BLOCK ||
-	    cmdr == MMC_WRITE_BLOCK ||
-	    cmdr == MMC_WRITE_MULTIPLE_BLOCK ||
-	    mmc_op_tuning(cmdr) ||
-	    cmdr == MMC_GEN_CMD) {
-		stop->opcode = MMC_STOP_TRANSMISSION;
-		stop->arg = 0;
-		stop->flags = MMC_RSP_R1B | MMC_CMD_AC;
-	} else if (cmdr == SD_IO_RW_EXTENDED) {
+	/*
+	 * Send a stop/abort command for every data command, not only for
+	 * those that strictly need one. After a data error the controller
+	 * may not raise DTO while data is left in the FIFO; a command with
+	 * SDMMC_CMD_STOP set flushes the data path. It also keeps the command
+	 * register value non-zero: a zero value would send CMD0 and reset
+	 * the card.
+	 */
+	if (cmdr == SD_IO_RW_EXTENDED) {
 		stop->opcode = SD_IO_RW_DIRECT;
 		stop->arg |= (1 << 31) | (0 << 28) | (SDIO_CCCR_ABORT << 9) |
 			     ((cmd->arg >> 28) & 0x7);
 		stop->flags = MMC_RSP_SPI_R5 | MMC_RSP_R5 | MMC_CMD_AC;
 	} else {
-		return 0;
+		stop->opcode = MMC_STOP_TRANSMISSION;
+		stop->arg = 0;
+		stop->flags = MMC_RSP_R1B | MMC_CMD_AC;
 	}
 
 	cmdr = stop->opcode | SDMMC_CMD_STOP |
