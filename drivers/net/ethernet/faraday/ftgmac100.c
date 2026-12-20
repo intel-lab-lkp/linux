@@ -218,6 +218,8 @@ static void ftgmac100_write_mac_addr(struct ftgmac100 *priv, const u8 *mac)
 
 	iowrite32(maddr, priv->base + FTGMAC100_OFFSET_MAC_MADR);
 	iowrite32(laddr, priv->base + FTGMAC100_OFFSET_MAC_LADR);
+	/* Flush posted MMIO writes before any subsequent clock gate or reset */
+	ioread32(priv->base + FTGMAC100_OFFSET_MAC_LADR);
 }
 
 static int ftgmac100_initial_mac(struct ftgmac100 *priv)
@@ -1826,6 +1828,10 @@ static int ftgmac100_setup_clk(struct ftgmac100 *priv)
 	if (IS_ERR(clk))
 		return PTR_ERR(clk);
 	priv->clk = clk;
+
+	/* Restore non-random MAC address cleared by clock-coupled reset */
+	if (priv->netdev->addr_assign_type != NET_ADDR_RANDOM)
+		ftgmac100_write_mac_addr(priv, priv->netdev->dev_addr);
 
 	/* Aspeed specifies a 100MHz clock is required for up to
 	 * 1000Mbit link speeds. As NCSI is limited to 100Mbit, 25MHz
