@@ -226,9 +226,11 @@ static void __init of_cpu_clk_setup(struct device_node *node)
 
 	return;
 bail_out:
-	kfree(clks);
-	while(ncpus--)
+	while (ncpus--) {
+		clk_unregister(clks[ncpus]);
 		kfree(cpuclk[ncpus].clk_name);
+	}
+	kfree(clks);
 clks_out:
 	kfree(cpuclk);
 cpuclk_out:
