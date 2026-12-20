@@ -581,9 +581,9 @@ static int sunxi_mc_smp_cpu_kill(unsigned int l_cpu)
 		goto out;
 
 	/* wait for cluster L2 WFI */
-	ret = readl_poll_timeout(cpucfg_base + CPUCFG_CX_STATUS(cluster), reg,
-				 reg & CPUCFG_CX_STATUS_STANDBYWFIL2,
-				 POLL_USEC, TIMEOUT_USEC);
+	ret = readl_poll_timeout_atomic(cpucfg_base + CPUCFG_CX_STATUS(cluster),
+					reg, reg & CPUCFG_CX_STATUS_STANDBYWFIL2,
+					POLL_USEC, TIMEOUT_USEC);
 	if (ret) {
 		/*
 		 * Ignore timeout on the cluster. Leaving the cluster on
