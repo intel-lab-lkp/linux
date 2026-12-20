@@ -22,6 +22,7 @@
 #include "etnaviv_flop_reset.h"
 #include "etnaviv_gpu.h"
 #include "etnaviv_gem.h"
+#include "etnaviv_job_history.h"
 #include "etnaviv_mmu.h"
 #include "etnaviv_perfmon.h"
 #include "etnaviv_sched.h"
@@ -523,7 +524,7 @@ static void etnaviv_gpu_update_clock(struct etnaviv_gpu *gpu, u32 flags,
 			     gpu->base_rate_shader >> gpu->freq_scale);
 		/* a rate read back may call firmware, do it only on a change */
 		if (!gpu->core_rate || scaled)
-			gpu->core_rate = clk_get_rate(gpu->clk_core);
+			WRITE_ONCE(gpu->core_rate, clk_get_rate(gpu->clk_core));
 	} else {
 		unsigned int fscale = 1 << (6 - gpu->freq_scale);
 		u32 clock = gpu_read(gpu, VIVS_HI_CLOCK_CONTROL);
@@ -532,7 +533,8 @@ static void etnaviv_gpu_update_clock(struct etnaviv_gpu *gpu, u32 flags,
 		clock |= VIVS_HI_CLOCK_CONTROL_FSCALE_VAL(fscale);
 		etnaviv_gpu_load_clock(gpu, clock);
 		end_ns = ktime_get_ns();
-		gpu->core_rate = gpu->base_rate_core >> gpu->freq_scale;
+		WRITE_ONCE(gpu->core_rate,
+			   gpu->base_rate_core >> gpu->freq_scale);
 	}
 
 	if (rate_before != gpu->core_rate)
@@ -1301,6 +1303,7 @@ static void event_free(struct etnaviv_gpu *gpu, unsigned int event)
 		dev_warn(gpu->dev, "event %u is already marked as free",
 			 event);
 	} else {
+		etnaviv_job_history_put(gpu->event[event].job_history);
 		clear_bit(event, gpu->event_bitmap);
 		complete(&gpu->event_free);
 	}
@@ -1520,6 +1523,15 @@ struct dma_fence *etnaviv_gpu_submit(struct etnaviv_gem_submit *submit)
 		etnaviv_sync_point_queue(gpu, event[1]);
 	}
 
+	if (submit->job_history) {
+		struct etnaviv_event *job_event = &gpu->event[event[0]];
+
+		job_event->job_history =
+			etnaviv_job_history_get(submit->job_history);
+		job_event->start_ns = ktime_get_ns();
+		job_event->user_fence = submit->out_fence_id;
+	}
+
 	gpu->event[event[0]].fence = gpu_fence;
 	submit->cmdbuf.user_size = submit->cmdbuf.size - 8;
 	etnaviv_buffer_queue(gpu, submit->exec_state, submit->mmu_context,
@@ -1645,6 +1657,23 @@ static void dump_mmu_fault(struct etnaviv_gpu *gpu)
 	}
 }
 
+static void etnaviv_event_record(const struct etnaviv_event *event,
+				 unsigned long core_rate, ktime_t now)
+{
+	struct drm_etnaviv_job_record record;
+
+	if (!event->job_history)
+		return;
+
+	record = (struct drm_etnaviv_job_record){
+		.start_ns = event->start_ns,
+		.end_ns = ktime_to_ns(now),
+		.core_rate = core_rate,
+		.fence = event->user_fence,
+	};
+	etnaviv_job_history_add(event->job_history, &record);
+}
+
 static irqreturn_t irq_handler(int irq, void *data)
 {
 	struct etnaviv_gpu *gpu = data;
@@ -1653,6 +1682,8 @@ static irqreturn_t irq_handler(int irq, void *data)
 	u32 intr = gpu_read(gpu, VIVS_HI_INTR_ACKNOWLEDGE);
 
 	if (intr != 0) {
+		/* read before a sync point worker queued below changes it */
+		unsigned long core_rate = READ_ONCE(gpu->core_rate);
 		ktime_t now = ktime_get();
 		int event;
 
@@ -1703,6 +1734,8 @@ static irqreturn_t irq_handler(int irq, void *data)
 			 */
 			if (fence_after(fence->seqno, gpu->completed_fence))
 				gpu->completed_fence = fence->seqno;
+			/* a reader that waited for the fence finds the record */
+			etnaviv_event_record(&gpu->event[event], core_rate, now);
 			dma_fence_signal_timestamp(fence, now);
 
 			event_free(gpu, event);
@@ -1964,7 +1997,7 @@ static void etnaviv_gpu_unbind(struct device *dev, struct device *master,
 	gpu->drm = NULL;
 	xa_destroy(&gpu->user_fences);
 
-	gpu->core_rate = 0;
+	WRITE_ONCE(gpu->core_rate, 0);
 
 	mutex_unlock(&gpu->lock);
 }

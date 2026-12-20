@@ -265,6 +265,51 @@ struct drm_etnaviv_pm_signal {
 	char  name[64];   /* out, name of domain */
 };
 
+/*
+ * The kernel records the jobs of a file that are done, per pipe. The core
+ * clock only changes between jobs, so a job runs at a single rate. Userspace
+ * that converts GPU cycle counts to time finds its job by the fence.
+ *
+ * A record is written before the out fence of the job signals, so a reader
+ * that waited for the fence finds it. A job that hangs or does not run has
+ * no record.
+ *
+ * Recording starts with the first DRM_IOCTL_ETNAVIV_JOB_HISTORY call of a
+ * file for a pipe, a call with count 0 only starts it. The kernel keeps the
+ * last 256 records.
+ *
+ * DRM_IOCTL_ETNAVIV_JOB_HISTORY returns the records after since_seq, oldest
+ * first. It can return fewer than requested even if more exist, call it again
+ * until the last returned seq reaches last_seq. A reader that fell behind
+ * sees a gap between since_seq and the first seq returned. Jobs that are done
+ * in the same interrupt have the same end_ns and no defined order.
+ *
+ * record_size is the stride of the records array, at least the size of the
+ * record below and at most 4096. So that the record can grow, the kernel
+ * copies the smaller of record_size and its own record size to each element,
+ * sets the rest of a larger element to zero and returns the copied size in
+ * record_size.
+ */
+struct drm_etnaviv_job_record {
+	__u64 seq;         /* increments by one per record, starts at 1 */
+	__u64 start_ns;    /* CLOCK_MONOTONIC when the job was queued to the GPU */
+	__u64 end_ns;      /* CLOCK_MONOTONIC when the job was done */
+	__u64 core_rate;   /* core clock rate during the job in Hz */
+	__u32 fence;       /* fence returned by DRM_IOCTL_ETNAVIV_GEM_SUBMIT */
+	__u32 flags;       /* out, zero */
+	__u64 reserved[2]; /* out, zero */
+};
+
+struct drm_etnaviv_job_history {
+	__u32 pipe;        /* in */
+	__u32 count;       /* in, capacity of records, out, records returned */
+	__u32 record_size; /* in, stride of records, out, bytes written each */
+	__u32 flags;       /* in, must be zero */
+	__u64 since_seq;   /* in, return records with seq > since_seq */
+	__u64 last_seq;    /* out, newest record */
+	__u64 records;     /* in, pointer to struct drm_etnaviv_job_record */
+};
+
 #define DRM_ETNAVIV_GET_PARAM          0x00
 /* placeholder:
 #define DRM_ETNAVIV_SET_PARAM          0x01
@@ -279,7 +324,8 @@ struct drm_etnaviv_pm_signal {
 #define DRM_ETNAVIV_GEM_WAIT           0x09
 #define DRM_ETNAVIV_PM_QUERY_DOM       0x0a
 #define DRM_ETNAVIV_PM_QUERY_SIG       0x0b
-#define DRM_ETNAVIV_NUM_IOCTLS         0x0c
+#define DRM_ETNAVIV_JOB_HISTORY        0x0c
+#define DRM_ETNAVIV_NUM_IOCTLS         0x0d
 
 #define DRM_IOCTL_ETNAVIV_GET_PARAM    DRM_IOWR(DRM_COMMAND_BASE + DRM_ETNAVIV_GET_PARAM, struct drm_etnaviv_param)
 #define DRM_IOCTL_ETNAVIV_GEM_NEW      DRM_IOWR(DRM_COMMAND_BASE + DRM_ETNAVIV_GEM_NEW, struct drm_etnaviv_gem_new)
@@ -292,6 +338,7 @@ struct drm_etnaviv_pm_signal {
 #define DRM_IOCTL_ETNAVIV_GEM_WAIT     DRM_IOW(DRM_COMMAND_BASE + DRM_ETNAVIV_GEM_WAIT, struct drm_etnaviv_gem_wait)
 #define DRM_IOCTL_ETNAVIV_PM_QUERY_DOM DRM_IOWR(DRM_COMMAND_BASE + DRM_ETNAVIV_PM_QUERY_DOM, struct drm_etnaviv_pm_domain)
 #define DRM_IOCTL_ETNAVIV_PM_QUERY_SIG DRM_IOWR(DRM_COMMAND_BASE + DRM_ETNAVIV_PM_QUERY_SIG, struct drm_etnaviv_pm_signal)
+#define DRM_IOCTL_ETNAVIV_JOB_HISTORY  DRM_IOWR(DRM_COMMAND_BASE + DRM_ETNAVIV_JOB_HISTORY, struct drm_etnaviv_job_history)
 
 #if defined(__cplusplus)
 }

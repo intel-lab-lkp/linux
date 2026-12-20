@@ -16,6 +16,7 @@
 #include "etnaviv_drv.h"
 #include "etnaviv_gpu.h"
 #include "etnaviv_gem.h"
+#include "etnaviv_job_history.h"
 #include "etnaviv_perfmon.h"
 #include "etnaviv_sched.h"
 
@@ -398,6 +399,8 @@ static void submit_cleanup(struct kref *kref)
 
 	put_pid(submit->pid);
 
+	etnaviv_job_history_put(submit->job_history);
+
 	kfree(submit->pmrs);
 	kfree(submit);
 }
@@ -527,6 +530,7 @@ int etnaviv_ioctl_gem_submit(struct drm_device *dev, void *data,
 		goto err_submit_put;
 
 	submit->ctx = file->driver_priv;
+	submit->job_history = etnaviv_job_history_lookup(ctx, args->pipe);
 	submit->mmu_context = etnaviv_iommu_context_get(submit->ctx->mmu);
 	submit->exec_state = args->exec_state;
 	submit->flags = args->flags;

@@ -10,6 +10,7 @@ etnaviv-y := \
 	etnaviv_gem.o \
 	etnaviv_gpu.o \
 	etnaviv_hwdb.o \
+	etnaviv_job_history.o \
 	etnaviv_iommu_v2.o \
 	etnaviv_iommu.o \
 	etnaviv_mmu.o \
