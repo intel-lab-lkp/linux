@@ -3353,7 +3353,7 @@ static int em_store_sreg(struct x86_emulate_ctxt *ctxt, int segment)
 		return emulate_gp(ctxt, 0);
 
 	ctxt->dst.val = get_segment_selector(ctxt, segment);
-	if (ctxt->dst.bytes == 4 && ctxt->dst.type == OP_MEM)
+	if (ctxt->dst.type == OP_MEM)
 		ctxt->dst.bytes = 2;
 	return X86EMUL_CONTINUE;
 }
