@@ -1264,8 +1264,14 @@ static int migrate_folio_unmap(struct folio *src, struct folio *dst,
 		 * inserting a page into the page table), but it's not
 		 * worth waiting for I/O.
 		 */
-		if (mode == MIGRATE_SYNC_LIGHT && !folio_test_uptodate(src))
-			goto out;
+		if (mode == MIGRATE_SYNC_LIGHT) {
+			if (!folio_test_uptodate(src))
+				goto out;
+			if (folio_test_writeback(src)) {
+				rc = -EBUSY;
+				goto out;
+			}
+		}
 
 		folio_lock(src);
 	}
