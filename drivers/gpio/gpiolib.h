@@ -44,6 +44,8 @@ struct fwnode_handle;
  * implying that they cannot be used from atomic context
  * @base: GPIO base in the DEPRECATED global Linux GPIO numberspace, assigned
  * at device creation time.
+ * @bank_id: bank identifier for multi-bank controllers sharing a firmware node
+ * @has_bank_id: true when @bank_id is valid
  * @label: a descriptive name for the GPIO device, such as the part number
  * or name of the IP component in a System on Chip.
  * @data: per-instance data assigned by the driver
@@ -75,7 +77,9 @@ struct gpio_device {
 	spinlock_t		desc_lock;
 	unsigned int		base;
 	u16			ngpio;
+	u16			bank_id;
 	bool			can_sleep;
+	bool			has_bank_id;
 	const char		*label;
 	void			*data;
 	struct list_head        list;
@@ -282,6 +286,9 @@ int gpiochip_add_hog(struct gpio_chip *gc, struct fwnode_handle *fwnode);
 int gpiochip_get_ngpios(struct gpio_chip *gc, struct device *dev);
 struct gpio_desc *gpiochip_get_desc(struct gpio_chip *gc, unsigned int hwnum);
 const char *gpiod_get_label(struct gpio_desc *desc);
+struct gpio_device *
+gpio_device_find_by_fwnode_and_bank(const struct fwnode_handle *fwnode,
+				    u16 bank_id);
 
 /* With descriptor prefix */
 

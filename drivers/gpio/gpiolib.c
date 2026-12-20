@@ -308,6 +308,20 @@ int gpio_device_get_base(struct gpio_device *gdev)
 EXPORT_SYMBOL_GPL(gpio_device_get_base);
 
 /**
+ * gpio_device_get_bank_id() - Get the bank ID of this GPIO device
+ * @gdev: GPIO device
+ *
+ * Returns:
+ * Non-negative bank ID if the driver registered this GPIO device with an
+ * explicit bank ID, or -ENOENT otherwise.
+ */
+int gpio_device_get_bank_id(struct gpio_device *gdev)
+{
+	return gdev->has_bank_id ? gdev->bank_id : -ENOENT;
+}
+EXPORT_SYMBOL_GPL(gpio_device_get_bank_id);
+
+/**
  * gpio_device_get_label() - Get the label of this GPIO device
  * @gdev: GPIO device
  *
@@ -1199,6 +1213,9 @@ int gpiochip_add_data_with_key(struct gpio_chip *gc, void *data,
 	int base = 0;
 	int ret;
 
+	if (gc->bank_id && !gc->has_bank_id)
+		return -EINVAL;
+
 	gdev = kzalloc_obj(*gdev);
 	if (!gdev)
 		return -ENOMEM;
@@ -1254,6 +1271,8 @@ int gpiochip_add_data_with_key(struct gpio_chip *gc, void *data,
 	}
 
 	gdev->can_sleep = gc->can_sleep;
+	gdev->bank_id = gc->bank_id;
+	gdev->has_bank_id = gc->has_bank_id;
 	rwlock_init(&gdev->line_state_lock);
 	RAW_INIT_NOTIFIER_HEAD(&gdev->line_state_notifier);
 	BLOCKING_INIT_NOTIFIER_HEAD(&gdev->device_notifier);
@@ -1567,6 +1586,46 @@ struct gpio_device *gpio_device_find_by_fwnode(const struct fwnode_handle *fwnod
 	return gpio_device_find((void *)fwnode, gpio_chip_match_by_fwnode);
 }
 EXPORT_SYMBOL_GPL(gpio_device_find_by_fwnode);
+
+struct gpio_fwnode_bank_match {
+	const struct fwnode_handle *fwnode;
+	u16 bank_id;
+};
+
+static int gpio_chip_match_by_fwnode_and_bank(struct gpio_chip *gc,
+					      const void *data)
+{
+	const struct gpio_fwnode_bank_match *m = data;
+
+	if (!gc->gpiodev->has_bank_id || gc->gpiodev->bank_id != m->bank_id)
+		return 0;
+
+	return gpio_chip_match_by_fwnode(gc, m->fwnode);
+}
+
+/**
+ * gpio_device_find_by_fwnode_and_bank() - find a GPIO device by fwnode and
+ *                                         explicit bank ID
+ * @fwnode: Firmware node to look up
+ * @bank_id: Bank ID to match
+ *
+ * This function may sleep.
+ *
+ * Returns:
+ * Reference to the matching GPIO device or NULL. The returned reference must
+ * be released with gpio_device_put().
+ */
+struct gpio_device *
+gpio_device_find_by_fwnode_and_bank(const struct fwnode_handle *fwnode,
+				    u16 bank_id)
+{
+	struct gpio_fwnode_bank_match match = {
+		.fwnode = fwnode,
+		.bank_id = bank_id,
+	};
+
+	return gpio_device_find(&match, gpio_chip_match_by_fwnode_and_bank);
+}
 
 /**
  * gpio_device_get() - Increase the reference count of this GPIO device

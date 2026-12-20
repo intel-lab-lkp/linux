@@ -388,6 +388,10 @@ struct gpio_irq_chip {
  * @offset: when multiple gpio chips belong to the same device this
  *	can be used as offset within the device so friendly names can
  *	be properly assigned.
+ * @bank_id: bank identifier for controllers registering multiple gpio_chips
+ *	on a single firmware node; valid only when @has_bank_id is true.
+ *	Drivers should use gpiochip_set_bank_id() to set it.
+ * @has_bank_id: flag indicating whether @bank_id is valid.
  * @names: if set, must be an array of strings to use as alternative
  *      names for the GPIOs in this chip. Any entry in the array
  *      may be NULL if there is no alias for the GPIO, however the
@@ -462,8 +466,10 @@ struct gpio_chip {
 	int			base;
 	u16			ngpio;
 	u16			offset;
+	u16			bank_id;
 	const char		*const *names;
 	bool			can_sleep;
+	bool			has_bank_id;
 
 #ifdef CONFIG_GPIOLIB_IRQCHIP
 	/*
@@ -525,6 +531,12 @@ struct gpio_chip {
 			const struct of_phandle_args *gpiospec, u32 *flags);
 #endif /* CONFIG_OF_GPIO */
 };
+
+static inline void gpiochip_set_bank_id(struct gpio_chip *gc, u16 bank_id)
+{
+	gc->bank_id = bank_id;
+	gc->has_bank_id = true;
+}
 
 char *gpiochip_dup_line_label(struct gpio_chip *gc, unsigned int offset);
 
@@ -832,6 +844,7 @@ struct gpio_device *gpiod_to_gpio_device(struct gpio_desc *desc);
 
 /* struct gpio_device getters */
 int gpio_device_get_base(struct gpio_device *gdev);
+int gpio_device_get_bank_id(struct gpio_device *gdev);
 const char *gpio_device_get_label(struct gpio_device *gdev);
 
 struct gpio_device *gpio_device_find_by_label(const char *label);
@@ -866,6 +879,12 @@ static inline struct gpio_device *gpiod_to_gpio_device(struct gpio_desc *desc)
 }
 
 static inline int gpio_device_get_base(struct gpio_device *gdev)
+{
+	WARN_ON(1);
+	return -ENODEV;
+}
+
+static inline int gpio_device_get_bank_id(struct gpio_device *gdev)
 {
 	WARN_ON(1);
 	return -ENODEV;
