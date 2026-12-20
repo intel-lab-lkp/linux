@@ -68,6 +68,18 @@ config PINCTRL_MESON_S4
 	select PINCTRL_MESON_AXG_PMX
 	default ARCH_MESON
 
+config PINCTRL_MESON_SC2
+	tristate "Amlogic SC2 SoC pinctrl driver"
+	depends on ARM64 || COMPILE_TEST
+	select PINCTRL_MESON_AXG_PMX
+	default ARCH_MESON
+	help
+	  This is the driver for the pin controller and GPIO lines of the
+	  peripherals power domain of the Amlogic SC2 SoC family (S905X4).
+	  Most peripherals of these SoCs depend on it for their pin
+	  configuration. Say Y here if you are building a kernel for an
+	  SC2 based board.
+
 config PINCTRL_AMLOGIC_A4
 	bool "AMLOGIC pincontrol"
 	depends on ARM64 || COMPILE_TEST
