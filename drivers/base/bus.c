@@ -639,7 +639,7 @@ int device_match_driver_override(struct device *dev,
 				/*
 				 * If you hit this warning and you need to
 				 * quickly workaround this check, boot with
-				 * allow_driver_override=1 on the kernel
+				 * allow_driver_override on the kernel
 				 * commandline. The right fix is to set the
 				 * driver's .support_driver_override property.
 				 */
