@@ -1651,6 +1651,10 @@ tools_build: headers
 	$(Q)$(MAKE) -f $(srctree)/tools/Makefile.kbuild; ret=$$?; \
 	$(MAKE) -f $(srctree)/tools/Makefile.kbuild __tools_report && exit $$ret
 
+ifdef CONFIG_TOOLS_BUILD
+all: tools_build
+endif
+
 # ---------------------------------------------------------------------------
 # Kernel selftest
 

@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-only
 #
 # Builds the userspace programs selected in tools/Kconfig for the target.
-# Invoked by "make tools_build". Each program is built by its own build
-# system, the way it is built standalone, into $(objtree)/tools-build/.
+# Invoked by "make tools_build", which "make all" runs when CONFIG_TOOLS_BUILD
+# is set. Each program is built by its own build system, the way it is built
+# standalone, into $(objtree)/tools-build/.
 
 PHONY := __tools_build
 __tools_build:

@@ -12,9 +12,12 @@ menuconfig TOOLS_BUILD
 	depends on TOOLS_BUILD_ABI
 	depends on TOOLS_BUILD_GLIBC
 	help
-	  Build the selected programs under tools/ for the target with
+	  Build the selected programs under tools/ for the target together
+	  with the kernel, as part of "make all", or alone with
 	  "make tools_build". Each program is built by its own build system
-	  into tools-build/ in the object tree.
+	  into tools-build/ in the object tree. The tools then always match
+	  the kernel they were built with, and a change that breaks one of
+	  them shows up in the same build that compiles the kernel.
 
 	  This needs a compiler that can link glibc programs for the target,
 	  and is currently limited to x86_64 and arm64.
