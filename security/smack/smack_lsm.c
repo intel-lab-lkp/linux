@@ -2629,8 +2629,7 @@ static int smack_netlbl_add(struct sock *sk)
 	struct smack_known *skp = ssp->smk_out;
 	int rc;
 
-	local_bh_disable();
-	bh_lock_sock_nested(sk);
+	lock_sock(sk);
 
 	rc = netlbl_sock_setattr(sk, sk->sk_family, &skp->smk_netlabel,
 				 netlbl_sk_lock_check(sk));
@@ -2644,8 +2643,7 @@ static int smack_netlbl_add(struct sock *sk)
 		break;
 	}
 
-	bh_unlock_sock(sk);
-	local_bh_enable();
+	release_sock(sk);
 
 	return rc;
 }
@@ -2659,7 +2657,7 @@ static int smack_netlbl_add(struct sock *sk)
 static int smack_netlbl_delete(struct sock *sk)
 {
 	struct socket_smack *ssp = smack_sock(sk);
-	int rc;
+	int rc = 0;
 
 	/*
 	 * Take the label off the socket if one is set.
@@ -2667,15 +2665,14 @@ static int smack_netlbl_delete(struct sock *sk)
 	if (ssp->smk_state != SMK_NETLBL_LABELED)
 		return 0;
 
-	local_bh_disable();
-	bh_lock_sock_nested(sk);
-	rc = netlbl_sock_delattr(sk);
-	bh_unlock_sock(sk);
-	local_bh_enable();
-	if (rc)
-		return rc;
-	ssp->smk_state = SMK_NETLBL_UNLABELED;
-	return 0;
+	lock_sock(sk);
+	if (ssp->smk_state == SMK_NETLBL_LABELED) {
+		rc = netlbl_sock_delattr(sk);
+		if (!rc)
+			ssp->smk_state = SMK_NETLBL_UNLABELED;
+	}
+	release_sock(sk);
+	return rc;
 }
 
 /**
@@ -2696,6 +2693,7 @@ static int smk_ipv4_check(struct sock *sk, struct sockaddr_in *sap)
 	struct smack_known *hkp;
 	struct socket_smack *ssp = smack_sock(sk);
 	struct smk_audit_info ad;
+	bool clear = false;
 
 	rcu_read_lock();
 	hkp = smack_ipv4host_label(sap);
@@ -2715,9 +2713,16 @@ static int smk_ipv4_check(struct sock *sk, struct sockaddr_in *sap)
 		 * Clear the socket netlabel if it's set.
 		 */
 		if (!rc)
-			rc = smack_netlbl_delete(sk);
+			clear = true;
 	}
 	rcu_read_unlock();
+
+	/*
+	 * smack_netlbl_delete() takes the socket lock and may sleep, so it
+	 * must not be called under rcu_read_lock().
+	 */
+	if (clear)
+		rc = smack_netlbl_delete(sk);
 
 	return rc;
 }
