@@ -3409,6 +3409,10 @@ static int ext4_split_extent_zeroout(handle_t *handle, struct inode *inode,
 			pblk = ext4_ext_pblock(ex);
 			err = ext4_issue_zeroout(handle, inode, lblk, pblk,
 						 len);
+			trace_ext4_extent_zeroout(inode, ee_block, ee_len,
+						  ext4_ext_pblock(ex),
+						  is_unwrit, lblk, pblk, len,
+						  err);
 			if (err)
 				/* ZEROOUT failed, just return original error */
 				return err;
@@ -3421,6 +3425,10 @@ static int ext4_split_extent_zeroout(handle_t *handle, struct inode *inode,
 			pblk = ext4_ext_pblock(ex) + (map_end - ee_block);
 			err = ext4_issue_zeroout(handle, inode, lblk, pblk,
 						 len);
+			trace_ext4_extent_zeroout(inode, ee_block, ee_len,
+						  ext4_ext_pblock(ex),
+						  is_unwrit, lblk, pblk, len,
+						  err);
 			if (err)
 				/* ZEROOUT failed, just return original error */
 				return err;
@@ -3440,6 +3448,9 @@ static int ext4_split_extent_zeroout(handle_t *handle, struct inode *inode,
 		len = map->m_len;
 		pblk = ext4_ext_pblock(ex) + (map->m_lblk - ee_block);
 		err = ext4_issue_zeroout(handle, inode, lblk, pblk, len);
+		trace_ext4_extent_zeroout(inode, ee_block, ee_len,
+					  ext4_ext_pblock(ex), is_unwrit,
+					  lblk, pblk, len, err);
 		if (err)
 			/* ZEROOUT failed, just return original error */
 			return err;
@@ -3537,6 +3548,9 @@ static struct ext4_ext_path *ext4_split_extent(handle_t *handle,
 		if (IS_ERR(path))
 			goto try_zeroout;
 	}
+
+	trace_ext4_extent_split(inode, map, ee_block, ee_len, flags,
+				unwritten);
 
 	goto success;
 
@@ -3920,6 +3934,9 @@ static struct ext4_ext_path *ext4_split_convert_extents(handle_t *handle,
 	ee_block = le32_to_cpu(ex->ee_block);
 	ee_len = ext4_ext_get_actual_len(ex);
 
+	trace_ext4_split_convert_enter(inode, map, ee_block, ee_len, flags,
+				       ext4_ext_is_unwritten(ex));
+
 	/* No split needed */
 	if (ee_block == map->m_lblk && ee_len == map->m_len)
 		goto convert;
@@ -3952,6 +3969,8 @@ convert:
 	 * Conversion is already handled in case of zeroout
 	 */
 	if (!did_zeroout) {
+		bool old_unwrit = ext4_ext_is_unwritten(ex);
+
 		err = ext4_ext_get_access(handle, inode, path + depth);
 		if (err)
 			goto err;
@@ -3975,6 +3994,10 @@ convert:
 		if (err)
 			goto err;
 		ex = &converted_ex;
+
+		trace_ext4_extent_convert(inode, map, le32_to_cpu(ex->ee_block),
+				ext4_ext_get_actual_len(ex), ext4_ext_pblock(ex),
+				old_unwrit, ext4_ext_is_unwritten(ex), flags);
 	}
 
 	/* Lets update the extent status tree after conversion */
