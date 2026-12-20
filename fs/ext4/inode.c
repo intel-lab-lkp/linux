@@ -7179,13 +7179,37 @@ int ext4_setattr(const struct mnt_idmap *idmap, struct dentry *dentry,
 
 	if (i_uid_needs_update(idmap, attr, inode) ||
 	    i_gid_needs_update(idmap, attr, inode)) {
+		struct ext4_tcred tc;
 		handle_t *handle;
 
-		/* (user+group)*(old+new) structure, inode write (sb,
-		 * inode block, ? - but truncate inode update has it) */
+		/* only the ids that change: new entry, old entry */
+		ext4_tcred_init(&tc, inode->i_sb);
+		ext4_tcred_inode(&tc, NULL, inode);
+		if (i_uid_needs_update(idmap, attr, inode)) {
+			ext4_tcred_quota(&tc, USRQUOTA,
+				from_kuid(&init_user_ns,
+					  from_vfsuid(idmap,
+						      i_user_ns(inode),
+						      attr->ia_vfsuid)),
+				EXT4_TCRED_QUOTA_INIT);
+			ext4_tcred_quota(&tc, USRQUOTA,
+					 i_uid_read(inode),
+					 EXT4_TCRED_QUOTA_DEL);
+		}
+		if (i_gid_needs_update(idmap, attr, inode)) {
+			ext4_tcred_quota(&tc, GRPQUOTA,
+				from_kgid(&init_user_ns,
+					  from_vfsgid(idmap,
+						      i_user_ns(inode),
+						      attr->ia_vfsgid)),
+				EXT4_TCRED_QUOTA_INIT);
+			ext4_tcred_quota(&tc, GRPQUOTA,
+					 i_gid_read(inode),
+					 EXT4_TCRED_QUOTA_DEL);
+		}
 		handle = ext4_journal_start(inode, EXT4_HT_QUOTA,
-			(EXT4_MAXQUOTAS_INIT_BLOCKS(inode->i_sb) +
-			 EXT4_MAXQUOTAS_DEL_BLOCKS(inode->i_sb)) + 3);
+					    ext4_tcred_total(&tc));
+		ext4_tcred_fini(&tc);
 		if (IS_ERR(handle)) {
 			error = PTR_ERR(handle);
 			goto err_out;

@@ -3088,20 +3088,25 @@ extern int ext4fs_dirhash(const struct inode *dir, const char *name, int len,
 
 /* ialloc.c */
 extern int ext4_mark_inode_used(struct super_block *sb, int ino);
+struct ext4_tcred;
 extern struct inode *__ext4_new_inode(const struct mnt_idmap *, handle_t *,
 				      struct inode *, umode_t,
 				      const struct qstr *qstr, __u32 goal,
 				      uid_t *owner, __u32 i_flags,
 				      int handle_type, unsigned int line_no,
-				      int nblocks);
+				      int nblocks, struct ext4_tcred *tc);
 
 #define ext4_new_inode(handle, dir, mode, qstr, goal, owner, i_flags)          \
 	__ext4_new_inode(&nop_mnt_idmap, (handle), (dir), (mode), (qstr),      \
-			 (goal), (owner), i_flags, 0, 0, 0)
+			 (goal), (owner), i_flags, 0, 0, 0, NULL)
 #define ext4_new_inode_start_handle(idmap, dir, mode, qstr, goal, owner, \
 				    type, nblocks)		    \
 	__ext4_new_inode((idmap), NULL, (dir), (mode), (qstr), (goal), (owner), \
-			 0, (type), __LINE__, (nblocks))
+			 0, (type), __LINE__, (nblocks), NULL)
+/* start the handle with the credits declared in @tc plus the new inode */
+#define ext4_new_inode_start_handle_tc(idmap, dir, mode, qstr, type, tc)   \
+	__ext4_new_inode((idmap), NULL, (dir), (mode), (qstr), 0, NULL,      \
+			 0, (type), __LINE__, 0, (tc))
 
 
 extern void ext4_free_inode(handle_t *, struct inode *);

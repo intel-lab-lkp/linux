@@ -527,6 +527,7 @@ struct ext4_tcred {
 	unsigned short		 etc_maxobjs;
 	struct ext4_tcred_obj	*etc_objs;	/* etc_iobjs or allocated */
 	unsigned short		 etc_nqids;
+	const void		*etc_new_key;	/* key of inode being created */
 	struct ext4_tcred_obj	 etc_iobjs[EXT4_TCRED_OBJS];
 	struct ext4_tcred_qid	 etc_qids[EXT4_TCRED_QIDS];
 };

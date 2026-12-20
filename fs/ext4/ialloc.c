@@ -989,6 +989,48 @@ static int ext4_xattr_credits_for_new_inode(struct inode *dir, mode_t mode,
 }
 
 /*
+ * Declare the allocation of @inode, its owner's quota and the xattrs set
+ * at creation, as ext4_xattr_credits_for_new_inode() counts them.  The
+ * caller names the new inode with etc_new_key in its own declarations.
+ */
+static int ext4_tcred_new_inode(struct ext4_tcred *tc, struct inode *dir,
+				struct inode *inode, mode_t mode, bool encrypt)
+{
+	const void *key = tc->etc_new_key ?: inode;
+
+	ext4_tcred_inode_alloc(tc, key);
+	ext4_tcred_quota_inode(tc, inode, EXT4_TCRED_QUOTA_UPDATE);
+#ifdef CONFIG_EXT4_FS_POSIX_ACL
+	{
+		struct posix_acl *p = get_inode_acl(dir, ACL_TYPE_DEFAULT);
+
+		if (IS_ERR(p))
+			return PTR_ERR(p);
+		if (p) {
+			size_t acl_size = p->a_count * sizeof(ext4_acl_entry);
+
+			ext4_tcred_xattr_set(tc, key, NULL, acl_size, true);
+			if (S_ISDIR(mode))
+				ext4_tcred_xattr_set(tc, key, NULL, acl_size,
+						     true);
+			posix_acl_release(p);
+		}
+	}
+#endif
+#ifdef CONFIG_SECURITY
+	/* security xattrs are assumed to be at most 1KiB */
+	ext4_tcred_xattr_set(tc, key, NULL, 1024, true);
+#ifdef CONFIG_INTEGRITY
+	ext4_tcred_xattr_set(tc, key, NULL, 1024, true);
+#endif
+#endif
+	if (encrypt)
+		ext4_tcred_xattr_set(tc, key, NULL,
+				     FSCRYPT_SET_CONTEXT_MAX_SIZE, true);
+	return 0;
+}
+
+/*
  * There are two policies for allocating an inode.  If the new inode is
  * a directory, then a forward search is made for a block group with both
  * free space and a low directory-to-inode ratio; if that fails, then of
@@ -1003,7 +1045,7 @@ struct inode *__ext4_new_inode(const struct mnt_idmap *idmap,
 			       umode_t mode, const struct qstr *qstr,
 			       __u32 goal, uid_t *owner, __u32 i_flags,
 			       int handle_type, unsigned int line_no,
-			       int nblocks)
+			       int nblocks, struct ext4_tcred *tc)
 {
 	struct super_block *sb;
 	struct buffer_head *inode_bitmap_bh = NULL;
@@ -1023,7 +1065,7 @@ struct inode *__ext4_new_inode(const struct mnt_idmap *idmap,
 
 	KUNIT_STATIC_STUB_REDIRECT(__ext4_new_inode, idmap, handle, dir, mode,
 				   qstr, goal, owner, i_flags, handle_type,
-				   line_no, nblocks);
+				   line_no, nblocks, tc);
 
 	/* Cannot create files in a deleted directory */
 	if (!dir || !dir->i_nlink)
@@ -1078,13 +1120,22 @@ struct inode *__ext4_new_inode(const struct mnt_idmap *idmap,
 		goto out;
 
 	if (!handle && sbi->s_journal && !(i_flags & EXT4_EA_INODE_FL)) {
-		ret2 = ext4_xattr_credits_for_new_inode(dir, mode, encrypt);
+		if (tc)
+			ret2 = ext4_tcred_new_inode(tc, dir, inode, mode,
+						    encrypt);
+		else
+			ret2 = ext4_xattr_credits_for_new_inode(dir, mode,
+								encrypt);
 		if (ret2 < 0) {
 			err = ret2;
 			goto out;
 		}
-		nblocks += ret2;
+		if (!tc)
+			nblocks += ret2;
 	}
+	/* also without a journal, where the handle needs a nonzero count */
+	if (tc && !handle)
+		nblocks = ext4_tcred_total(tc);
 
 	if (!goal)
 		goal = sbi->s_inode_goal;

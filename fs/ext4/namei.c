@@ -2664,22 +2664,38 @@ static int ext4_add_nondir(handle_t *handle,
  * If the create succeeds, we fill in the inode information
  * with d_instantiate().
  */
+/*
+ * Declare the credits to add a new inode named @dentry to @dir: the new
+ * directory entry and its quota charge.  __ext4_new_inode() declares the
+ * inode itself, its quota and its initial xattrs, under @dentry as key.
+ */
+static void ext4_tcred_new_entry(struct ext4_tcred *tc, struct inode *dir,
+				 struct dentry *dentry)
+{
+	ext4_tcred_init(tc, dir->i_sb);
+	tc->etc_new_key = dentry;
+	ext4_tcred_dir_add(tc, NULL, dir);
+	ext4_tcred_quota_inode(tc, dir, EXT4_TCRED_QUOTA_UPDATE);
+}
+
 static int ext4_create(const struct mnt_idmap *idmap, struct inode *dir,
 		       struct dentry *dentry, umode_t mode)
 {
+	struct ext4_tcred tc;
 	handle_t *handle;
 	struct inode *inode;
-	int err, credits, retries = 0;
+	int err, retries = 0;
 
 	err = dquot_initialize(dir);
 	if (err)
 		return err;
 
-	credits = (EXT4_DATA_TRANS_BLOCKS(dir->i_sb) +
-		   EXT4_INDEX_EXTRA_TRANS_BLOCKS + 3);
 retry:
-	inode = ext4_new_inode_start_handle(idmap, dir, mode, &dentry->d_name,
-					    0, NULL, EXT4_HT_DIR, credits);
+	ext4_tcred_new_entry(&tc, dir, dentry);
+	inode = ext4_new_inode_start_handle_tc(idmap, dir, mode,
+					       &dentry->d_name,
+					       EXT4_HT_DIR, &tc);
+	ext4_tcred_fini(&tc);
 	handle = ext4_journal_current_handle();
 	err = PTR_ERR(inode);
 	if (!IS_ERR(inode)) {
@@ -2702,19 +2718,21 @@ retry:
 static int ext4_mknod(const struct mnt_idmap *idmap, struct inode *dir,
 		      struct dentry *dentry, umode_t mode, dev_t rdev)
 {
+	struct ext4_tcred tc;
 	handle_t *handle;
 	struct inode *inode;
-	int err, credits, retries = 0;
+	int err, retries = 0;
 
 	err = dquot_initialize(dir);
 	if (err)
 		return err;
 
-	credits = (EXT4_DATA_TRANS_BLOCKS(dir->i_sb) +
-		   EXT4_INDEX_EXTRA_TRANS_BLOCKS + 3);
 retry:
-	inode = ext4_new_inode_start_handle(idmap, dir, mode, &dentry->d_name,
-					    0, NULL, EXT4_HT_DIR, credits);
+	ext4_tcred_new_entry(&tc, dir, dentry);
+	inode = ext4_new_inode_start_handle_tc(idmap, dir, mode,
+					       &dentry->d_name,
+					       EXT4_HT_DIR, &tc);
+	ext4_tcred_fini(&tc);
 	handle = ext4_journal_current_handle();
 	err = PTR_ERR(inode);
 	if (!IS_ERR(inode)) {
@@ -2851,9 +2869,10 @@ EXPORT_SYMBOL_FOR_EXT4_TEST(ext4_init_new_dir);
 static struct dentry *ext4_mkdir(const struct mnt_idmap *idmap, struct inode *dir,
 				 struct dentry *dentry, umode_t mode)
 {
+	struct ext4_tcred tc;
 	handle_t *handle;
 	struct inode *inode;
-	int err, err2 = 0, credits, retries = 0;
+	int err, err2 = 0, retries = 0;
 
 	if (EXT4_DIR_LINK_MAX(dir))
 		return ERR_PTR(-EMLINK);
@@ -2862,12 +2881,14 @@ static struct dentry *ext4_mkdir(const struct mnt_idmap *idmap, struct inode *di
 	if (err)
 		return ERR_PTR(err);
 
-	credits = (EXT4_DATA_TRANS_BLOCKS(dir->i_sb) +
-		   EXT4_INDEX_EXTRA_TRANS_BLOCKS + 3);
 retry:
-	inode = ext4_new_inode_start_handle(idmap, dir, mode,
-					    &dentry->d_name,
-					    0, NULL, EXT4_HT_DIR, credits);
+	ext4_tcred_new_entry(&tc, dir, dentry);
+	/* the new directory's first block */
+	ext4_tcred_map(&tc, dentry, NULL, 1, 1, 1);
+	inode = ext4_new_inode_start_handle_tc(idmap, dir, mode,
+					       &dentry->d_name,
+					       EXT4_HT_DIR, &tc);
+	ext4_tcred_fini(&tc);
 	handle = ext4_journal_current_handle();
 	err = PTR_ERR(inode);
 	if (IS_ERR(inode))
@@ -2992,6 +3013,7 @@ EXPORT_SYMBOL_FOR_EXT4_TEST(ext4_empty_dir);
 
 static int ext4_rmdir(struct inode *dir, struct dentry *dentry)
 {
+	struct ext4_tcred tc;
 	int retval;
 	struct inode *inode;
 	struct buffer_head *bh;
@@ -3028,8 +3050,12 @@ static int ext4_rmdir(struct inode *dir, struct dentry *dentry)
 	if (!ext4_empty_dir(inode))
 		goto end_rmdir;
 
+	ext4_tcred_init(&tc, dir->i_sb);
+	ext4_tcred_dir_del(&tc, NULL, dir);
+	ext4_tcred_orphan(&tc, NULL, inode);
 	handle = ext4_journal_start(dir, EXT4_HT_DIR,
-				    EXT4_DATA_TRANS_BLOCKS(dir->i_sb));
+				    ext4_tcred_total(&tc));
+	ext4_tcred_fini(&tc);
 	if (IS_ERR(handle)) {
 		retval = PTR_ERR(handle);
 		handle = NULL;
@@ -3085,6 +3111,7 @@ int __ext4_unlink(struct inode *dir, const struct qstr *d_name,
 		  struct inode *inode,
 		  struct dentry *dentry /* NULL during fast_commit recovery */)
 {
+	struct ext4_tcred tc;
 	int retval = -ENOENT;
 	struct buffer_head *bh;
 	struct ext4_dir_entry_2 *de = NULL;
@@ -3114,8 +3141,15 @@ int __ext4_unlink(struct inode *dir, const struct qstr *d_name,
 			goto out_bh;
 	}
 
+	ext4_tcred_init(&tc, dir->i_sb);
+	ext4_tcred_dir_del(&tc, NULL, dir);
+	if (inode->i_nlink <= 1)
+		ext4_tcred_orphan(&tc, NULL, inode);
+	else
+		ext4_tcred_inode(&tc, NULL, inode);
 	handle = ext4_journal_start(dir, EXT4_HT_DIR,
-				    EXT4_DATA_TRANS_BLOCKS(dir->i_sb));
+				    ext4_tcred_total(&tc));
+	ext4_tcred_fini(&tc);
 	if (IS_ERR(handle)) {
 		retval = PTR_ERR(handle);
 		goto out_bh;
@@ -3220,10 +3254,10 @@ out:
 static int ext4_symlink(const struct mnt_idmap *idmap, struct inode *dir,
 			struct dentry *dentry, const char *symname)
 {
+	struct ext4_tcred tc;
 	handle_t *handle;
 	struct inode *inode;
 	int err, len = strlen(symname);
-	int credits;
 	struct fscrypt_str disk_link;
 	int retries = 0;
 
@@ -3240,18 +3274,16 @@ static int ext4_symlink(const struct mnt_idmap *idmap, struct inode *dir,
 	if (err)
 		return err;
 
-	/*
-	 * EXT4_INDEX_EXTRA_TRANS_BLOCKS for addition of entry into the
-	 * directory. +3 for inode, inode bitmap, group descriptor allocation.
-	 * EXT4_DATA_TRANS_BLOCKS for the data block allocation and
-	 * modification.
-	 */
-	credits = EXT4_DATA_TRANS_BLOCKS(dir->i_sb) +
-		  EXT4_INDEX_EXTRA_TRANS_BLOCKS + 3;
 retry:
-	inode = ext4_new_inode_start_handle(idmap, dir, S_IFLNK|S_IRWXUGO,
-					    &dentry->d_name, 0, NULL,
-					    EXT4_HT_DIR, credits);
+	ext4_tcred_new_entry(&tc, dir, dentry);
+	/* the block of a slow symlink */
+	if (disk_link.len > EXT4_N_BLOCKS * 4)
+		ext4_tcred_map(&tc, dentry, NULL, 1, 1, 1);
+	inode = ext4_new_inode_start_handle_tc(idmap, dir,
+					       S_IFLNK | S_IRWXUGO,
+					       &dentry->d_name,
+					       EXT4_HT_DIR, &tc);
+	ext4_tcred_fini(&tc);
 	handle = ext4_journal_current_handle();
 	if (IS_ERR(inode)) {
 		if (handle)
@@ -3314,12 +3346,21 @@ out_retry:
 int __ext4_link(struct inode *dir, struct inode *inode,
 		const struct qstr *d_name, struct dentry *dentry)
 {
+	struct ext4_tcred tc;
 	handle_t *handle;
 	int err, retries = 0;
 retry:
+	ext4_tcred_init(&tc, dir->i_sb);
+	ext4_tcred_dir_add(&tc, NULL, dir);
+	ext4_tcred_quota_inode(&tc, dir, EXT4_TCRED_QUOTA_UPDATE);
+	/* linking an O_TMPFILE inode takes it off the orphan list */
+	if (inode->i_nlink == 0)
+		ext4_tcred_orphan(&tc, NULL, inode);
+	else
+		ext4_tcred_inode(&tc, NULL, inode);
 	handle = ext4_journal_start(dir, EXT4_HT_DIR,
-		(EXT4_DATA_TRANS_BLOCKS(dir->i_sb) +
-		 EXT4_INDEX_EXTRA_TRANS_BLOCKS) + 1);
+				    ext4_tcred_total(&tc));
+	ext4_tcred_fini(&tc);
 	if (IS_ERR(handle))
 		return PTR_ERR(handle);
 
@@ -3613,23 +3654,19 @@ static void ext4_update_dir_count(handle_t *handle, struct ext4_renament *ent)
 
 static struct inode *ext4_whiteout_for_rename(const struct mnt_idmap *idmap,
 					      struct ext4_renament *ent,
-					      int credits, handle_t **h)
+					      handle_t **h,
+					      struct ext4_tcred *tc)
 {
 	struct inode *wh;
 	handle_t *handle;
 	int retries = 0;
 
-	/*
-	 * for inode block, sb block, group summaries,
-	 * and inode bitmap
-	 */
-	credits += (EXT4_MAXQUOTAS_TRANS_BLOCKS(ent->dir->i_sb) +
-		    EXT4_XATTR_TRANS_BLOCKS + 4);
 retry:
-	wh = ext4_new_inode_start_handle(idmap, ent->dir,
-					 S_IFCHR | WHITEOUT_MODE,
-					 &ent->dentry->d_name, 0, NULL,
-					 EXT4_HT_DIR, credits);
+	/* __ext4_new_inode() declares the whiteout inode itself */
+	wh = ext4_new_inode_start_handle_tc(idmap, ent->dir,
+					    S_IFCHR | WHITEOUT_MODE,
+					    &ent->dentry->d_name,
+					    EXT4_HT_DIR, tc);
 
 	handle = ext4_journal_current_handle();
 	if (IS_ERR(wh)) {
@@ -3672,7 +3709,7 @@ static int ext4_rename(const struct mnt_idmap *idmap, struct inode *old_dir,
 	int force_reread;
 	int retval;
 	struct inode *whiteout = NULL;
-	int credits;
+	struct ext4_tcred tc;
 	u8 old_file_type;
 
 	if (new.inode && new.inode->i_nlink == 0) {
@@ -3735,16 +3772,27 @@ static int ext4_rename(const struct mnt_idmap *idmap, struct inode *old_dir,
 	if (new.inode && !test_opt(new.dir->i_sb, NO_AUTO_DA_ALLOC))
 		ext4_alloc_da_blocks(old.inode);
 
-	credits = (2 * EXT4_DATA_TRANS_BLOCKS(old.dir->i_sb) +
-		   EXT4_INDEX_EXTRA_TRANS_BLOCKS + 2);
+	ext4_tcred_init(&tc, old.dir->i_sb);
+	ext4_tcred_dir_del(&tc, NULL, old.dir);
+	ext4_tcred_dir_add(&tc, NULL, new.dir);
+	ext4_tcred_quota_inode(&tc, new.dir, EXT4_TCRED_QUOTA_UPDATE);
+	ext4_tcred_inode(&tc, NULL, old.inode);
+	/* ".." of a directory moved to another parent */
+	if (S_ISDIR(old.inode->i_mode))
+		ext4_tcred_map(&tc, NULL, old.inode, 0, 0, 1);
+	if (new.inode)
+		ext4_tcred_orphan(&tc, NULL, new.inode);
 	if (!(flags & RENAME_WHITEOUT)) {
-		handle = ext4_journal_start(old.dir, EXT4_HT_DIR, credits);
+		handle = ext4_journal_start(old.dir, EXT4_HT_DIR,
+					    ext4_tcred_total(&tc));
+		ext4_tcred_fini(&tc);
 		if (IS_ERR(handle)) {
 			retval = PTR_ERR(handle);
 			goto release_bh;
 		}
 	} else {
-		whiteout = ext4_whiteout_for_rename(idmap, &old, credits, &handle);
+		whiteout = ext4_whiteout_for_rename(idmap, &old, &handle, &tc);
+		ext4_tcred_fini(&tc);
 		if (IS_ERR(whiteout)) {
 			retval = PTR_ERR(whiteout);
 			goto release_bh;

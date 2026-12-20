@@ -405,7 +405,8 @@ static struct inode *__ext4_new_inode_stub(const struct mnt_idmap *idmap,
 					   const struct qstr *qstr,
 					   __u32 goal, uid_t *owner,
 					   __u32 i_flags, int handle_type,
-					   unsigned int line_no, int nblocks)
+					   unsigned int line_no, int nblocks,
+					   struct ext4_tcred *tc)
 {
 	struct kunit *test = kunit_get_current_test();
 	struct xattr_test_ctx *ctx = test->priv;
