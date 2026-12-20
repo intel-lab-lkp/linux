@@ -546,6 +546,42 @@
 			status = "disabled";
 		};
 
+		msi_lite1: power-controller@4026000 {
+			compatible = "allwinner,sun60i-a733-msi-lite";
+			reg = <0x04026000 0x1000>;
+			clocks = <&ccu CLK_BUS_MSI_LITE1>,
+				 <&ccu CLK_MBUS_STORE>;
+			clock-names = "ahb", "mbus";
+			resets = <&ccu RST_BUS_MSI_LITE1_AHB>,
+				 <&ccu RST_BUS_MSI_LITE1_MBUS>;
+			reset-names = "ahb", "mbus";
+			#power-domain-cells = <0>;
+		};
+
+		msi_lite2: power-controller@4400000 {
+			compatible = "allwinner,sun60i-a733-msi-lite";
+			reg = <0x04400000 0x1000>;
+			clocks = <&ccu CLK_BUS_MSI_LITE2>,
+				 <&ccu CLK_MBUS_MSI_LITE2>;
+			clock-names = "ahb", "mbus";
+			resets = <&ccu RST_BUS_MSI_LITE2_AHB>,
+				 <&ccu RST_BUS_MSI_LITE2_MBUS>;
+			reset-names = "ahb", "mbus";
+			#power-domain-cells = <0>;
+		};
+
+		msi_lite0: power-controller@4600000 {
+			compatible = "allwinner,sun60i-a733-msi-lite";
+			reg = <0x04600000 0x1000>;
+			clocks = <&ccu CLK_BUS_MSI_LITE0>,
+				 <&ccu CLK_MBUS_MSI_LITE0>;
+			clock-names = "ahb", "mbus";
+			resets = <&ccu RST_BUS_MSI_LITE0_AHB>,
+				 <&ccu RST_BUS_MSI_LITE0_MBUS>;
+			reset-names = "ahb", "mbus";
+			#power-domain-cells = <0>;
+		};
+
 		r_ccu: clock-controller@7010000 {
 			compatible = "allwinner,sun60i-a733-r-ccu";
 			reg = <0x07010000 0x250>;
