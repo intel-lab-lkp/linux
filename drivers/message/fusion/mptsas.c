@@ -125,7 +125,7 @@ static void mptsas_send_link_status_event(struct fw_event_work *fw_event);
 static struct mptsas_portinfo	*mptsas_find_portinfo_by_sas_address
 		(MPT_ADAPTER *ioc, u64 sas_address);
 static void mptsas_expander_delete(MPT_ADAPTER *ioc,
-		struct mptsas_portinfo *port_info, u8 force);
+		struct mptsas_portinfo *port_info, u8 force, bool locked);
 static void mptsas_send_expander_event(struct fw_event_work *fw_event);
 static void mptsas_not_responding_devices(MPT_ADAPTER *ioc);
 static void mptsas_scan_sas_topology(MPT_ADAPTER *ioc);
@@ -420,7 +420,7 @@ mptsas_find_portinfo_by_handle(MPT_ADAPTER *ioc, u16 handle)
 }
 
 /**
- *	mptsas_find_portinfo_by_sas_address - find and return portinfo for
+ *	__mptsas_find_portinfo_by_sas_address - find and return portinfo for
  *		this sas_address
  *	@ioc: Pointer to MPT_ADAPTER structure
  *	@sas_address: expander sas address
@@ -430,7 +430,7 @@ mptsas_find_portinfo_by_handle(MPT_ADAPTER *ioc, u16 handle)
  *	Return: %NULL if not found.
  **/
 static struct mptsas_portinfo *
-mptsas_find_portinfo_by_sas_address(MPT_ADAPTER *ioc, u64 sas_address)
+__mptsas_find_portinfo_by_sas_address(MPT_ADAPTER *ioc, u64 sas_address)
 {
 	struct mptsas_portinfo *port_info, *rc = NULL;
 	int i;
@@ -440,7 +440,6 @@ mptsas_find_portinfo_by_sas_address(MPT_ADAPTER *ioc, u64 sas_address)
 	    ioc->hba_port_num_phy))
 		return ioc->hba_port_info;
 
-	mutex_lock(&ioc->sas_topology_mutex);
 	list_for_each_entry(port_info, &ioc->sas_topology, list)
 		for (i = 0; i < port_info->num_phys; i++)
 			if (port_info->phy_info[i].identify.sas_address ==
@@ -449,8 +448,18 @@ mptsas_find_portinfo_by_sas_address(MPT_ADAPTER *ioc, u64 sas_address)
 				goto out;
 			}
  out:
-	mutex_unlock(&ioc->sas_topology_mutex);
 	return rc;
+}
+
+static struct mptsas_portinfo *
+mptsas_find_portinfo_by_sas_address(MPT_ADAPTER *ioc, u64 sas_address)
+{
+	struct mptsas_portinfo *port_info;
+
+	mutex_lock(&ioc->sas_topology_mutex);
+	port_info = __mptsas_find_portinfo_by_sas_address(ioc, sas_address);
+	mutex_unlock(&ioc->sas_topology_mutex);
+	return port_info;
 }
 
 /*
@@ -3477,10 +3486,11 @@ mptsas_expander_event_add(MPT_ADAPTER *ioc,
  * @ioc: Pointer to MPT_ADAPTER structure
  * @parent: the parent port_info object
  * @expander: the expander port_info object
+ * @locked: the caller holds the sas_topology_mutex
  **/
 static void
 mptsas_delete_expander_siblings(MPT_ADAPTER *ioc, struct mptsas_portinfo
-    *parent, struct mptsas_portinfo *expander)
+    *parent, struct mptsas_portinfo *expander, bool locked)
 {
 	struct mptsas_phyinfo *phy_info;
 	struct mptsas_portinfo *port_info;
@@ -3505,8 +3515,12 @@ mptsas_delete_expander_siblings(MPT_ADAPTER *ioc, struct mptsas_portinfo
 		    MPI_SAS_DEVICE_INFO_EDGE_EXPANDER ||
 		    rphy->identify.device_type ==
 		    MPI_SAS_DEVICE_INFO_FANOUT_EXPANDER) {
-			port_info = mptsas_find_portinfo_by_sas_address(ioc,
-			    rphy->identify.sas_address);
+			if (locked)
+				port_info = __mptsas_find_portinfo_by_sas_address(ioc,
+				    rphy->identify.sas_address);
+			else
+				port_info = mptsas_find_portinfo_by_sas_address(ioc,
+				    rphy->identify.sas_address);
 			if (!port_info)
 				continue;
 			if (port_info == parent) /* backlink rphy */
@@ -3515,7 +3529,7 @@ mptsas_delete_expander_siblings(MPT_ADAPTER *ioc, struct mptsas_portinfo
 			Delete this expander even if the expdevpage is exists
 			because the parent expander is already deleted
 			*/
-			mptsas_expander_delete(ioc, port_info, 1);
+			mptsas_expander_delete(ioc, port_info, 1, locked);
 		}
 	}
 }
@@ -3526,11 +3540,12 @@ mptsas_delete_expander_siblings(MPT_ADAPTER *ioc, struct mptsas_portinfo
  *	@ioc: Pointer to MPT_ADAPTER structure
  *	@port_info: expander port_info struct
  *	@force: Flag to forcefully delete the expander
+ *	@locked: the caller holds the sas_topology_mutex
  *
  **/
 
 static void mptsas_expander_delete(MPT_ADAPTER *ioc,
-		struct mptsas_portinfo *port_info, u8 force)
+		struct mptsas_portinfo *port_info, u8 force, bool locked)
 {
 
 	struct mptsas_portinfo *parent;
@@ -3565,7 +3580,7 @@ static void mptsas_expander_delete(MPT_ADAPTER *ioc,
 	    port_info->phy_info[0].identify.sas_address;
 	parent = mptsas_find_portinfo_by_handle(ioc,
 	    port_info->phy_info[0].identify.handle_parent);
-	mptsas_delete_expander_siblings(ioc, parent, port_info);
+	mptsas_delete_expander_siblings(ioc, parent, port_info, locked);
 	if (!parent)
 		goto out;
 
@@ -3653,7 +3668,7 @@ mptsas_send_expander_event(struct fw_event_work *fw_event)
 			mptsas_expander_event_add(ioc, expander_data);
 	} else if (expander_data->ReasonCode ==
 	    MPI_EVENT_SAS_EXP_RC_NOT_RESPONDING)
-		mptsas_expander_delete(ioc, port_info, 0);
+		mptsas_expander_delete(ioc, port_info, 0, false);
 
 	mptsas_free_fw_event(ioc, fw_event);
 }
@@ -3904,7 +3919,7 @@ retry_page:
 		}
 
 		if (!found_expander) {
-			mptsas_expander_delete(ioc, port_info, 0);
+			mptsas_expander_delete(ioc, port_info, 0, true);
 			goto redo_expander_scan;
 		}
 	}
