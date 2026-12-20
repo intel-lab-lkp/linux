@@ -1380,6 +1380,7 @@ STATIC_IFN_KUNIT void handle_hpd_irq_helper(struct amdgpu_dm_connector *aconnect
 	struct dc *dc = aconnector->dc_link->ctx->dc;
 	bool ret = false;
 	bool debounce_required = false;
+	unsigned int frl_wait_ms;
 
 	if (adev->dm.disable_hpd_irq)
 		return;
@@ -1452,8 +1453,11 @@ STATIC_IFN_KUNIT void handle_hpd_irq_helper(struct amdgpu_dm_connector *aconnect
 			mutex_lock(&adev->dm.dc_lock);
 		dc_exit_ips_for_hw_access(dc);
 		ret = dc_link_detect(aconnector->dc_link, reason);
+		frl_wait_ms = amdgpu_dm_frl_wake_wait_ms(adev, aconnector->dc_link, reason, ret);
 		if (!amdgpu_in_reset(adev))
 			mutex_unlock(&adev->dm.dc_lock);
+		ret = amdgpu_dm_wait_for_frl_sink(adev, aconnector->dc_link, reason, ret,
+						  frl_wait_ms);
 		if (ret) {
 			/* w/a delay for certain panels */
 			amdgpu_dm_apply_delay_after_dpcd_poweroff(adev, aconnector->dc_sink);

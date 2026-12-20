@@ -184,6 +184,7 @@ struct dc_panel_patch {
 	unsigned int vsdb_rcc_wa;
 	unsigned int delay_hdmi_link_training;
 	unsigned int skip_frl_pre_training;
+	unsigned int frl_wake_timeout_ms;
 	unsigned int skip_avmute;
 	unsigned int skip_audio_sab_check;
 	unsigned int mst_start_top_delay;

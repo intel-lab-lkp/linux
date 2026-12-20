@@ -6,7 +6,9 @@
  */
 
 #include <kunit/test.h>
+#include <linux/i2c.h>
 #include <linux/pci.h>
+#include <linux/pm_runtime.h>
 #include <drm/drm_atomic.h>
 #include <drm/drm_blend.h>
 #include <drm/drm_connector.h>
@@ -31,6 +33,7 @@
 #include "amd_shared.h"
 #include "amdgpu.h"
 #include "amdgpu_mode.h"
+#include "amdgpu_reset.h"
 #include "atom.h"
 #include "amdgpu_dm.h"
 #include "amdgpu_dm_audio.h"
@@ -1262,6 +1265,494 @@ static void dm_test_apply_delay_nonzero_wait(struct kunit *test)
 
 	sink->edid_caps.panel_patch.wait_after_dpcd_poweroff_ms = 1;
 	amdgpu_dm_apply_delay_after_dpcd_poweroff(adev, sink);
+}
+
+/* Tests for amdgpu_dm_frl_wake_wait_ms() and amdgpu_dm_wait_for_frl_sink() */
+
+/* A device that is neither suspending, resetting nor shutting down */
+static struct amdgpu_device *dm_test_frl_wake_adev(struct kunit *test)
+{
+	struct amdgpu_device *adev = dm_kunit_alloc_adev(test);
+
+	adev->reset_domain = kunit_kzalloc(test, sizeof(*adev->reset_domain), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, adev->reset_domain);
+	mutex_init(&adev->dm.dc_lock);
+
+	return adev;
+}
+
+/*
+ * A link on @dc with a connector. Its sink has the FRL wake panel patch and
+ * trained below the rate it advertises.
+ */
+static struct dc_link *dm_test_frl_wake_link(struct kunit *test, struct dc *dc)
+{
+	struct dc_link *link = dm_kunit_alloc_link(test);
+	struct amdgpu_dm_connector *aconnector;
+	struct dc_sink *sink;
+
+	aconnector = kunit_kzalloc(test, sizeof(*aconnector), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, aconnector);
+
+	sink = kunit_kzalloc(test, sizeof(*sink), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, sink);
+
+	sink->edid_caps.panel_patch.frl_wake_timeout_ms = 15000;
+	sink->edid_caps.max_frl_rate = 5;
+	sink->sink_signal = SIGNAL_TYPE_HDMI_TYPE_A;
+	link->local_sink = sink;
+	link->frl_reported_link_cap.frl_link_rate = HDMI_FRL_LINK_RATE_10GBPS;
+	link->frl_verified_link_cap.frl_link_rate = HDMI_FRL_LINK_RATE_6GBPS;
+	link->priv = aconnector;
+	link->dc = dc;
+	dc->links[dc->link_count++] = link;
+
+	return link;
+}
+
+/* Call amdgpu_dm_frl_wake_wait_ms() as the callers do, with dc_lock held */
+static unsigned int dm_test_frl_wake_wait_ms(struct amdgpu_device *adev,
+					     struct dc_link *link,
+					     enum dc_detect_reason reason,
+					     bool detected)
+{
+	unsigned int wait_ms;
+
+	mutex_lock(&adev->dm.dc_lock);
+	wait_ms = amdgpu_dm_frl_wake_wait_ms(adev, link, reason, detected);
+	mutex_unlock(&adev->dm.dc_lock);
+
+	return wait_ms;
+}
+
+/* A fake DDC bus that answers SCDC reads and counts them */
+struct dm_test_frl_ddc {
+	struct amdgpu_i2c_adapter i2c;
+	/* SCDC sink version that a read returns, or the error of a NAK */
+	int version;
+	unsigned int reads;
+};
+
+static int dm_test_frl_ddc_xfer(struct i2c_adapter *adap, struct i2c_msg *msgs,
+				int num)
+{
+	struct dm_test_frl_ddc *ddc = container_of(adap, struct dm_test_frl_ddc, i2c.base);
+
+	ddc->reads++;
+	if (ddc->version < 0)
+		return ddc->version;
+
+	/* drm_scdc_readb() writes the offset, then reads one byte */
+	if (num != 2 || !(msgs[1].flags & I2C_M_RD) || msgs[1].len != 1)
+		return -EINVAL;
+
+	msgs[1].buf[0] = ddc->version;
+	return num;
+}
+
+static const struct i2c_algorithm dm_test_frl_ddc_algo = {
+	.master_xfer = dm_test_frl_ddc_xfer,
+};
+
+static void dm_test_frl_ddc_lock_bus(struct i2c_adapter *adap, unsigned int flags)
+{
+	rt_mutex_lock(&adap->bus_lock);
+}
+
+static int dm_test_frl_ddc_trylock_bus(struct i2c_adapter *adap, unsigned int flags)
+{
+	return rt_mutex_trylock(&adap->bus_lock);
+}
+
+static void dm_test_frl_ddc_unlock_bus(struct i2c_adapter *adap, unsigned int flags)
+{
+	rt_mutex_unlock(&adap->bus_lock);
+}
+
+static const struct i2c_lock_operations dm_test_frl_ddc_lock_ops = {
+	.lock_bus = dm_test_frl_ddc_lock_bus,
+	.trylock_bus = dm_test_frl_ddc_trylock_bus,
+	.unlock_bus = dm_test_frl_ddc_unlock_bus,
+};
+
+/*
+ * Give the connector of @link a DDC bus that answers SCDC reads with
+ * @version, or fails them with @version if it is negative. The bus stays
+ * unregistered, so nothing outside the test can use it.
+ */
+static struct dm_test_frl_ddc *dm_test_frl_wake_ddc(struct kunit *test,
+						    struct dc_link *link,
+						    int version)
+{
+	struct amdgpu_dm_connector *aconnector = link->priv;
+	struct dm_test_frl_ddc *ddc;
+
+	ddc = kunit_kzalloc(test, sizeof(*ddc), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, ddc);
+
+	ddc->version = version;
+	ddc->i2c.base.algo = &dm_test_frl_ddc_algo;
+	ddc->i2c.base.lock_ops = &dm_test_frl_ddc_lock_ops;
+	rt_mutex_init(&ddc->i2c.base.bus_lock);
+	rt_mutex_init(&ddc->i2c.base.mux_lock);
+	aconnector->i2c = &ddc->i2c;
+
+	return ddc;
+}
+
+/**
+ * dm_test_frl_wake_wait_ms_not_detected - Test a failed check gets no wait
+ * @test: The KUnit test context
+ */
+static void dm_test_frl_wake_wait_ms_not_detected(struct kunit *test)
+{
+	struct amdgpu_device *adev = dm_test_frl_wake_adev(test);
+	struct dc *dc = dm_kunit_alloc_dc_with_ctx(test);
+	struct dc_link *link = dm_test_frl_wake_link(test, dc);
+
+	KUNIT_EXPECT_EQ(test, dm_test_frl_wake_wait_ms(adev, link, DETECT_REASON_HPD, false), 0U);
+}
+
+/**
+ * dm_test_frl_wake_wait_ms_no_sink - Test a link without a sink gets no wait
+ * @test: The KUnit test context
+ */
+static void dm_test_frl_wake_wait_ms_no_sink(struct kunit *test)
+{
+	struct amdgpu_device *adev = dm_test_frl_wake_adev(test);
+	struct dc *dc = dm_kunit_alloc_dc_with_ctx(test);
+	struct dc_link *link = dm_test_frl_wake_link(test, dc);
+
+	link->local_sink = NULL;
+	KUNIT_EXPECT_EQ(test, dm_test_frl_wake_wait_ms(adev, link, DETECT_REASON_HPD, true), 0U);
+}
+
+/**
+ * dm_test_frl_wake_wait_ms_no_patch - Test a sink without the panel patch gets no wait
+ * @test: The KUnit test context
+ */
+static void dm_test_frl_wake_wait_ms_no_patch(struct kunit *test)
+{
+	struct amdgpu_device *adev = dm_test_frl_wake_adev(test);
+	struct dc *dc = dm_kunit_alloc_dc_with_ctx(test);
+	struct dc_link *link = dm_test_frl_wake_link(test, dc);
+
+	link->local_sink->edid_caps.panel_patch.frl_wake_timeout_ms = 0;
+	KUNIT_EXPECT_EQ(test, dm_test_frl_wake_wait_ms(adev, link, DETECT_REASON_HPD, true), 0U);
+}
+
+/**
+ * dm_test_frl_wake_wait_ms_no_frl_rate - Test a sink without FRL in its EDID gets no wait
+ * @test: The KUnit test context
+ *
+ * The rate that the link advertises can be left from an earlier sink.
+ */
+static void dm_test_frl_wake_wait_ms_no_frl_rate(struct kunit *test)
+{
+	struct amdgpu_device *adev = dm_test_frl_wake_adev(test);
+	struct dc *dc = dm_kunit_alloc_dc_with_ctx(test);
+	struct dc_link *link = dm_test_frl_wake_link(test, dc);
+
+	link->local_sink->edid_caps.max_frl_rate = 0;
+	KUNIT_EXPECT_EQ(test, dm_test_frl_wake_wait_ms(adev, link, DETECT_REASON_HPD, true), 0U);
+}
+
+/**
+ * dm_test_frl_wake_wait_ms_at_sink_rate - Test a link at the sink's rate gets no wait
+ * @test: The KUnit test context
+ *
+ * Reaching the advertised rate also clears an earlier timeout of the connector.
+ */
+static void dm_test_frl_wake_wait_ms_at_sink_rate(struct kunit *test)
+{
+	struct amdgpu_device *adev = dm_test_frl_wake_adev(test);
+	struct dc *dc = dm_kunit_alloc_dc_with_ctx(test);
+	struct dc_link *link = dm_test_frl_wake_link(test, dc);
+	struct amdgpu_dm_connector *aconnector = link->priv;
+
+	aconnector->frl_wake_gave_up = true;
+	link->frl_verified_link_cap.frl_link_rate = HDMI_FRL_LINK_RATE_10GBPS;
+	KUNIT_EXPECT_EQ(test, dm_test_frl_wake_wait_ms(adev, link, DETECT_REASON_HPD, true), 0U);
+	KUNIT_EXPECT_FALSE(test, aconnector->frl_wake_gave_up);
+}
+
+/**
+ * dm_test_frl_wake_wait_ms_other_frl_stream - Test an FRL stream on another link prevents a wait
+ * @test: The KUnit test context
+ *
+ * DC then links the sink without FRL training, so the SCDC check doesn't run.
+ */
+static void dm_test_frl_wake_wait_ms_other_frl_stream(struct kunit *test)
+{
+	struct amdgpu_device *adev = dm_test_frl_wake_adev(test);
+	struct dc *dc = dm_kunit_alloc_dc_with_ctx(test);
+	struct dc_link *link = dm_test_frl_wake_link(test, dc);
+	struct dm_test_frl_ddc *ddc = dm_test_frl_wake_ddc(test, link, 1);
+	struct dc_stream_state *stream;
+
+	dc->current_state = dm_kunit_alloc_dc_state(test);
+	KUNIT_ASSERT_NOT_NULL(test, dc->current_state);
+
+	stream = kunit_kzalloc(test, sizeof(*stream), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, stream);
+
+	stream->link = dm_kunit_alloc_link(test);
+	stream->signal = SIGNAL_TYPE_HDMI_FRL;
+	dc->current_state->streams[dc->current_state->stream_count++] = stream;
+
+	KUNIT_EXPECT_EQ(test, dm_test_frl_wake_wait_ms(adev, link, DETECT_REASON_HPD, true), 0U);
+	KUNIT_EXPECT_EQ(test, ddc->reads, 0U);
+}
+
+/**
+ * dm_test_frl_wake_wait_ms_suspend - Test a suspend in progress prevents a wait
+ * @test: The KUnit test context
+ */
+static void dm_test_frl_wake_wait_ms_suspend(struct kunit *test)
+{
+	struct amdgpu_device *adev = dm_test_frl_wake_adev(test);
+	struct dc *dc = dm_kunit_alloc_dc_with_ctx(test);
+	struct dc_link *link = dm_test_frl_wake_link(test, dc);
+
+	adev->in_suspend = true;
+	KUNIT_EXPECT_EQ(test, dm_test_frl_wake_wait_ms(adev, link, DETECT_REASON_HPD, true), 0U);
+}
+
+/**
+ * dm_test_frl_wake_wait_ms_gpu_reset - Test a GPU reset in progress prevents a wait
+ * @test: The KUnit test context
+ */
+static void dm_test_frl_wake_wait_ms_gpu_reset(struct kunit *test)
+{
+	struct amdgpu_device *adev = dm_test_frl_wake_adev(test);
+	struct dc *dc = dm_kunit_alloc_dc_with_ctx(test);
+	struct dc_link *link = dm_test_frl_wake_link(test, dc);
+
+	atomic_set(&adev->reset_domain->in_gpu_reset, 1);
+	KUNIT_EXPECT_EQ(test, dm_test_frl_wake_wait_ms(adev, link, DETECT_REASON_HPD, true), 0U);
+}
+
+/**
+ * dm_test_frl_wake_wait_ms_shutdown - Test a shutdown in progress prevents a wait
+ * @test: The KUnit test context
+ */
+static void dm_test_frl_wake_wait_ms_shutdown(struct kunit *test)
+{
+	struct amdgpu_device *adev = dm_test_frl_wake_adev(test);
+	struct dc *dc = dm_kunit_alloc_dc_with_ctx(test);
+	struct dc_link *link = dm_test_frl_wake_link(test, dc);
+
+	adev->shutdown = true;
+	KUNIT_EXPECT_EQ(test, dm_test_frl_wake_wait_ms(adev, link, DETECT_REASON_HPD, true), 0U);
+}
+
+/**
+ * dm_test_frl_wake_wait_ms_gave_up - Test a connector whose wait ran out gets no wait
+ * @test: The KUnit test context
+ */
+static void dm_test_frl_wake_wait_ms_gave_up(struct kunit *test)
+{
+	struct amdgpu_device *adev = dm_test_frl_wake_adev(test);
+	struct dc *dc = dm_kunit_alloc_dc_with_ctx(test);
+	struct dc_link *link = dm_test_frl_wake_link(test, dc);
+	struct dm_test_frl_ddc *ddc = dm_test_frl_wake_ddc(test, link, 1);
+	struct amdgpu_dm_connector *aconnector = link->priv;
+
+	aconnector->frl_wake_gave_up = true;
+	KUNIT_EXPECT_EQ(test, dm_test_frl_wake_wait_ms(adev, link, DETECT_REASON_HPD, true), 0U);
+	KUNIT_EXPECT_EQ(test, ddc->reads, 0U);
+	KUNIT_EXPECT_TRUE(test, aconnector->frl_wake_gave_up);
+}
+
+/**
+ * dm_test_frl_wake_wait_ms_scdc_silent - Test a sink with silent SCDC gets no wait
+ * @test: The KUnit test context
+ *
+ * A sink in standby can keep HPD high and its EDID readable, but leave SCDC
+ * reads unanswered.
+ */
+static void dm_test_frl_wake_wait_ms_scdc_silent(struct kunit *test)
+{
+	struct amdgpu_device *adev = dm_test_frl_wake_adev(test);
+	struct dc *dc = dm_kunit_alloc_dc_with_ctx(test);
+	struct dc_link *link = dm_test_frl_wake_link(test, dc);
+	struct dm_test_frl_ddc *ddc = dm_test_frl_wake_ddc(test, link, -ENXIO);
+
+	KUNIT_EXPECT_EQ(test, dm_test_frl_wake_wait_ms(adev, link, DETECT_REASON_HPD, true), 0U);
+	KUNIT_EXPECT_EQ(test, ddc->reads, 1U);
+}
+
+/**
+ * dm_test_frl_wake_wait_ms_scdc_version_zero - Test SCDC sink version 0 gets no wait
+ * @test: The KUnit test context
+ *
+ * DC links a sink that reports SCDC sink version 0 without FRL training.
+ */
+static void dm_test_frl_wake_wait_ms_scdc_version_zero(struct kunit *test)
+{
+	struct amdgpu_device *adev = dm_test_frl_wake_adev(test);
+	struct dc *dc = dm_kunit_alloc_dc_with_ctx(test);
+	struct dc_link *link = dm_test_frl_wake_link(test, dc);
+	struct dm_test_frl_ddc *ddc = dm_test_frl_wake_ddc(test, link, 0);
+
+	KUNIT_EXPECT_EQ(test, dm_test_frl_wake_wait_ms(adev, link, DETECT_REASON_HPD, true), 0U);
+	KUNIT_EXPECT_EQ(test, ddc->reads, 1U);
+}
+
+/**
+ * dm_test_frl_wake_wait_ms_scdc_answers - Test a sink that answers SCDC gets a wait
+ * @test: The KUnit test context
+ *
+ * A hotplug gets the panel patch's full time, the boot check 3 s.
+ */
+static void dm_test_frl_wake_wait_ms_scdc_answers(struct kunit *test)
+{
+	struct amdgpu_device *adev = dm_test_frl_wake_adev(test);
+	struct dc *dc = dm_kunit_alloc_dc_with_ctx(test);
+	struct dc_link *link = dm_test_frl_wake_link(test, dc);
+	struct dm_test_frl_ddc *ddc = dm_test_frl_wake_ddc(test, link, 1);
+
+	KUNIT_EXPECT_EQ(test, dm_test_frl_wake_wait_ms(adev, link, DETECT_REASON_HPD, true),
+			15000U);
+	KUNIT_EXPECT_EQ(test, dm_test_frl_wake_wait_ms(adev, link, DETECT_REASON_BOOT, true),
+			3000U);
+	KUNIT_EXPECT_EQ(test, ddc->reads, 2U);
+}
+
+/* Tests for dm_frl_wake_timeout_ms() */
+
+/**
+ * dm_test_frl_wake_timeout_ms_hotplug - Test a hotplug check gets the panel patch's full time
+ * @test: The KUnit test context
+ */
+static void dm_test_frl_wake_timeout_ms_hotplug(struct kunit *test)
+{
+	struct dc_sink *sink;
+
+	sink = kunit_kzalloc(test, sizeof(*sink), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, sink);
+
+	sink->edid_caps.panel_patch.frl_wake_timeout_ms = 15000;
+	KUNIT_EXPECT_EQ(test, dm_frl_wake_timeout_ms(sink, DETECT_REASON_HPD), 15000U);
+}
+
+/**
+ * dm_test_frl_wake_timeout_ms_boot - Test the boot check waits 3 s at most
+ * @test: The KUnit test context
+ */
+static void dm_test_frl_wake_timeout_ms_boot(struct kunit *test)
+{
+	struct dc_sink *sink;
+
+	sink = kunit_kzalloc(test, sizeof(*sink), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, sink);
+
+	sink->edid_caps.panel_patch.frl_wake_timeout_ms = 15000;
+	KUNIT_EXPECT_EQ(test, dm_frl_wake_timeout_ms(sink, DETECT_REASON_BOOT), 3000U);
+
+	sink->edid_caps.panel_patch.frl_wake_timeout_ms = 1000;
+	KUNIT_EXPECT_EQ(test, dm_frl_wake_timeout_ms(sink, DETECT_REASON_BOOT), 1000U);
+}
+
+/**
+ * dm_test_wait_for_frl_sink_no_wait - Test a wait time of 0 returns at once
+ * @test: The KUnit test context
+ */
+static void dm_test_wait_for_frl_sink_no_wait(struct kunit *test)
+{
+	struct amdgpu_device *adev = dm_test_frl_wake_adev(test);
+	struct dc *dc = dm_kunit_alloc_dc_with_ctx(test);
+	struct dc_link *link = dm_test_frl_wake_link(test, dc);
+	unsigned long start = jiffies;
+
+	KUNIT_EXPECT_TRUE(test, amdgpu_dm_wait_for_frl_sink(adev, link, DETECT_REASON_HPD,
+							    true, 0));
+	KUNIT_EXPECT_FALSE(test, amdgpu_dm_wait_for_frl_sink(adev, link, DETECT_REASON_HPD,
+							     false, 0));
+	KUNIT_EXPECT_LT(test, jiffies_to_msecs(jiffies - start), 1000U);
+}
+
+/**
+ * dm_test_wait_for_frl_sink_suspend - Test a suspend ends the wait after the pause
+ * @test: The KUnit test context
+ *
+ * The wait stops before it checks the fake link again and returns false, so
+ * the caller doesn't update the connector. The connector doesn't count it as
+ * a timeout, and the wait gives back its runtime PM reference.
+ */
+static void dm_test_wait_for_frl_sink_suspend(struct kunit *test)
+{
+	struct amdgpu_device *adev = dm_test_frl_wake_adev(test);
+	struct dc *dc = dm_kunit_alloc_dc_with_ctx(test);
+	struct dc_link *link = dm_test_frl_wake_link(test, dc);
+	struct amdgpu_dm_connector *aconnector = link->priv;
+	struct device *dev = adev_to_drm(adev)->dev;
+	unsigned long start = jiffies;
+
+	KUNIT_ASSERT_EQ(test, pm_runtime_set_active(dev), 0);
+	KUNIT_ASSERT_EQ(test, devm_pm_runtime_enable(dev), 0);
+	adev->in_suspend = true;
+	KUNIT_EXPECT_FALSE(test, amdgpu_dm_wait_for_frl_sink(adev, link, DETECT_REASON_HPD, true,
+							     15000));
+	KUNIT_EXPECT_GE(test, jiffies_to_msecs(jiffies - start), 1000U);
+	KUNIT_EXPECT_LT(test, jiffies_to_msecs(jiffies - start), 15000U);
+	KUNIT_EXPECT_FALSE(test, aconnector->frl_wake_gave_up);
+#ifdef CONFIG_PM
+	KUNIT_EXPECT_EQ(test, atomic_read(&dev->power.usage_count), 0);
+#endif
+}
+
+/**
+ * dm_test_wait_for_frl_sink_runtime_suspended - Test no wait while the GPU runtime suspends
+ * @test: The KUnit test context
+ *
+ * pm_runtime_get_if_active() fails, so the wait returns the first result at
+ * once and takes no runtime PM reference.
+ */
+static void dm_test_wait_for_frl_sink_runtime_suspended(struct kunit *test)
+{
+	struct amdgpu_device *adev = dm_test_frl_wake_adev(test);
+	struct dc *dc = dm_kunit_alloc_dc_with_ctx(test);
+	struct dc_link *link = dm_test_frl_wake_link(test, dc);
+	struct device *dev = adev_to_drm(adev)->dev;
+	unsigned long start = jiffies;
+
+	if (!IS_ENABLED(CONFIG_PM))
+		kunit_skip(test, "runtime PM needs CONFIG_PM");
+
+	KUNIT_ASSERT_EQ(test, pm_runtime_set_suspended(dev), 0);
+	KUNIT_ASSERT_EQ(test, devm_pm_runtime_enable(dev), 0);
+	KUNIT_EXPECT_TRUE(test, amdgpu_dm_wait_for_frl_sink(adev, link, DETECT_REASON_HPD, true,
+							    15000));
+	KUNIT_EXPECT_LT(test, jiffies_to_msecs(jiffies - start), 1000U);
+#ifdef CONFIG_PM
+	KUNIT_EXPECT_EQ(test, atomic_read(&dev->power.usage_count), 0);
+#endif
+}
+
+/**
+ * dm_test_wait_for_frl_sink_busy_lock - Test a busy dc_lock skips checks but doesn't block
+ * @test: The KUnit test context
+ *
+ * A GPU reset holds dc_lock while it waits for the hotplug work. The wait
+ * skips the check at 1 s and ends, because another pause would end after its
+ * 1.5 s limit. It doesn't count as a timeout, because no check ran.
+ */
+static void dm_test_wait_for_frl_sink_busy_lock(struct kunit *test)
+{
+	struct amdgpu_device *adev = dm_test_frl_wake_adev(test);
+	struct dc *dc = dm_kunit_alloc_dc_with_ctx(test);
+	struct dc_link *link = dm_test_frl_wake_link(test, dc);
+	struct amdgpu_dm_connector *aconnector = link->priv;
+	unsigned long start = jiffies;
+
+	mutex_lock(&adev->dm.dc_lock);
+	KUNIT_EXPECT_TRUE(test, amdgpu_dm_wait_for_frl_sink(adev, link, DETECT_REASON_HPD, true,
+							    1500));
+	mutex_unlock(&adev->dm.dc_lock);
+
+	KUNIT_EXPECT_GE(test, jiffies_to_msecs(jiffies - start), 1000U);
+	KUNIT_EXPECT_FALSE(test, aconnector->frl_wake_gave_up);
 }
 
 /*
@@ -5528,6 +6019,26 @@ static struct kunit_case amdgpu_dm_tests[] = {
 	KUNIT_CASE(dm_test_apply_delay_null_sink),
 	KUNIT_CASE(dm_test_apply_delay_zero_wait),
 	KUNIT_CASE(dm_test_apply_delay_nonzero_wait),
+	/* amdgpu_dm_frl_wake_wait_ms, dm_frl_wake_timeout_ms, amdgpu_dm_wait_for_frl_sink */
+	KUNIT_CASE(dm_test_frl_wake_wait_ms_not_detected),
+	KUNIT_CASE(dm_test_frl_wake_wait_ms_no_sink),
+	KUNIT_CASE(dm_test_frl_wake_wait_ms_no_patch),
+	KUNIT_CASE(dm_test_frl_wake_wait_ms_no_frl_rate),
+	KUNIT_CASE(dm_test_frl_wake_wait_ms_at_sink_rate),
+	KUNIT_CASE(dm_test_frl_wake_wait_ms_other_frl_stream),
+	KUNIT_CASE(dm_test_frl_wake_wait_ms_suspend),
+	KUNIT_CASE(dm_test_frl_wake_wait_ms_gpu_reset),
+	KUNIT_CASE(dm_test_frl_wake_wait_ms_shutdown),
+	KUNIT_CASE(dm_test_frl_wake_wait_ms_gave_up),
+	KUNIT_CASE(dm_test_frl_wake_wait_ms_scdc_silent),
+	KUNIT_CASE(dm_test_frl_wake_wait_ms_scdc_version_zero),
+	KUNIT_CASE(dm_test_frl_wake_wait_ms_scdc_answers),
+	KUNIT_CASE(dm_test_frl_wake_timeout_ms_hotplug),
+	KUNIT_CASE(dm_test_frl_wake_timeout_ms_boot),
+	KUNIT_CASE(dm_test_wait_for_frl_sink_no_wait),
+	KUNIT_CASE(dm_test_wait_for_frl_sink_suspend),
+	KUNIT_CASE(dm_test_wait_for_frl_sink_runtime_suspended),
+	KUNIT_CASE(dm_test_wait_for_frl_sink_busy_lock),
 	/* dm_vblank_get_counter / dm_crtc_get_scanoutpos with a stream */
 	KUNIT_CASE(dm_test_vblank_get_counter_unmapped_stream),
 	KUNIT_CASE(dm_test_crtc_get_scanoutpos_unmapped_stream),
