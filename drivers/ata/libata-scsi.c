@@ -1831,12 +1831,45 @@ enum scsi_timeout_action ata_scsi_requeue_deferred_qc(struct ata_port *ap,
 	return action;
 }
 
+/*
+ * Run the queues of all PMP links other than @link, which just completed a
+ * command, if the port is idle and a command was refused with ATA_DEFER_PORT.
+ * Nothing else reruns them when a command completes on @link, so the refused
+ * command would have to wait until blk-mq retries it after
+ * BLK_MQ_RESOURCE_DELAY.
+ *
+ * Start with the link after @link. If no link has reserved the port through
+ * excl_link, the first queue usually gets it, so a fixed order could starve the
+ * last links.
+ */
+static void ata_scsi_run_deferred_links(struct ata_link *link)
+{
+	struct ata_port *ap = link->ap;
+	struct scsi_device *sdev;
+	int i, pmp;
+
+	if (likely(!(ap->pflags & ATA_PFLAG_PORT_DEFERRED)) ||
+	    ap->nr_active_links)
+		return;
+
+	ap->pflags &= ~ATA_PFLAG_PORT_DEFERRED;
+
+	for (i = 1; i < ap->nr_pmp_links; i++) {
+		pmp = (link->pmp + i) % ap->nr_pmp_links;
+		sdev = ap->pmp_link[pmp].device[0].sdev;
+		if (sdev)
+			blk_mq_run_hw_queues(sdev->request_queue, true);
+	}
+}
+
 static void ata_scsi_schedule_deferred_qc(struct ata_link *link)
 {
 	struct ata_queued_cmd *qc = link->deferred_qc;
 	struct ata_port *ap = link->ap;
 
 	lockdep_assert_held(ap->lock);
+
+	ata_scsi_run_deferred_links(link);
 
 	/*
 	 * If we have a deferred qc, then qc_defer() is defined and we can use
@@ -1958,7 +1991,14 @@ static int ata_scsi_qc_issue(struct ata_port *ap, struct ata_queued_cmd *qc)
 		ret = SCSI_MLQUEUE_DEVICE_BUSY;
 		goto free_qc;
 	case ATA_DEFER_PORT:
-		ret = SCSI_MLQUEUE_HOST_BUSY;
+		/*
+		 * Do not return SCSI_MLQUEUE_HOST_BUSY: until all active
+		 * commands have completed in the SCSI layer, it would also
+		 * block the link that is using the port and the queues run by
+		 * ata_scsi_run_deferred_links().
+		 */
+		ap->pflags |= ATA_PFLAG_PORT_DEFERRED;
+		ret = SCSI_MLQUEUE_DEVICE_BUSY;
 		goto free_qc;
 	default:
 		WARN_ON_ONCE(1);
@@ -2014,8 +2054,8 @@ free_qc:
  *	spin_lock_irqsave(host lock)
  *
  *	RETURNS:
- *	0 on success, SCSI_ML_QUEUE_DEVICE_BUSY or SCSI_MLQUEUE_HOST_BUSY if the
- *	command needs to be deferred.
+ *	0 on success, SCSI_MLQUEUE_DEVICE_BUSY if the command needs to be
+ *	deferred.
  */
 static int ata_scsi_translate(struct ata_device *dev, struct scsi_cmnd *cmd,
 			      ata_xlat_func_t xlat_func, struct ata_port *ap)
