@@ -341,6 +341,7 @@ static long kvm_pmu_create_perf_event(struct kvm_pmc *pmc, struct perf_event_att
 	struct perf_event *event;
 
 	kvm_pmu_release_perf_event(pmc);
+	pmc->started = false;
 	attr->config = kvm_pmu_get_perf_event_config(eidx, evtdata);
 	if (flags & SBI_PMU_CFG_FLAG_CLEAR_VALUE) {
 		//TODO: Do we really want to clear the value in hardware counter
@@ -360,8 +361,10 @@ static long kvm_pmu_create_perf_event(struct kvm_pmc *pmc, struct perf_event_att
 	}
 
 	pmc->perf_event = event;
-	if (flags & SBI_PMU_CFG_FLAG_AUTO_START)
-		perf_event_enable(pmc->perf_event);
+	if (flags & SBI_PMU_CFG_FLAG_AUTO_START) {
+		perf_event_enable(event);
+		pmc->started = true;
+	}
 
 	return 0;
 }
@@ -932,6 +935,7 @@ void kvm_riscv_vcpu_pmu_deinit(struct kvm_vcpu *vcpu)
 	for_each_set_bit(i, kvpmu->pmc_in_use, RISCV_KVM_MAX_COUNTERS) {
 		pmc = &kvpmu->pmc[i];
 		pmc->counter_val = 0;
+		pmc->started = false;
 		kvm_pmu_release_perf_event(pmc);
 		pmc->event_idx = SBI_PMU_EVENT_IDX_INVALID;
 	}
