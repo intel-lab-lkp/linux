@@ -822,8 +822,10 @@ int mwifiex_ret_802_11_associate(struct mwifiex_private *priv,
 
 	/* Add the ra_list here for infra mode as there will be only 1 ra
 	   always */
+	spin_lock_bh(&priv->wmm.ra_list_spinlock);
 	mwifiex_ralist_add(priv,
 			   priv->curr_bss_params.bss_descriptor.mac_address);
+	spin_unlock_bh(&priv->wmm.ra_list_spinlock);
 
 	if (!netif_carrier_ok(priv->netdev))
 		netif_carrier_on(priv->netdev);
