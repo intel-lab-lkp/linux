@@ -3822,9 +3822,6 @@ static void walk_update_folio(struct lru_gen_mm_walk *walk, struct vm_area_struc
 	int new_gen, old_gen, old_refs, new_refs, type;
 	unsigned int flags = LRU_REF_MAPPED;
 
-	if (!folio)
-		return;
-
 	if (dirty && !folio_test_dirty(folio) &&
 	    !(folio_test_anon(folio) && folio_test_swapbacked(folio) &&
 	      !folio_test_swapcache(folio)))
