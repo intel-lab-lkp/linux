@@ -4867,6 +4867,7 @@ static int rbd_dev_v1_header_info(struct rbd_device *rbd_dev,
 	u32 snap_count = 0;
 	u64 names_size = 0;
 	u32 want_count;
+	u64 want_names_size;
 	int ret;
 
 	/*
@@ -4904,10 +4905,11 @@ static int rbd_dev_v1_header_info(struct rbd_device *rbd_dev,
 			goto out;
 		}
 
-		names_size = le64_to_cpu(ondisk->snap_names_len);
 		want_count = snap_count;
+		want_names_size = names_size;
 		snap_count = le32_to_cpu(ondisk->snap_count);
-	} while (snap_count != want_count);
+		names_size = le64_to_cpu(ondisk->snap_names_len);
+	} while (snap_count != want_count || names_size != want_names_size);
 
 	ret = rbd_header_from_disk(header, ondisk, first_time);
 out:
