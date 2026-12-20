@@ -53,7 +53,16 @@ static void __init sh73a0_smp_prepare_cpus(unsigned int max_cpus)
 
 	/* Map the reset vector (in headsmp.S) */
 	ap = ioremap(AP_BASE, PAGE_SIZE);
+	if (WARN_ON(!ap)) {
+		release_mem_region(0, SZ_4K);
+		return;
+	}
 	sysc = ioremap(SYSC_BASE, PAGE_SIZE);
+	if (WARN_ON(!sysc)) {
+		iounmap(ap);
+		release_mem_region(0, SZ_4K);
+		return;
+	}
 	writel(0, ap + APARMBAREA);      /* 4k */
 	writel(__pa(shmobile_boot_vector), sysc + SBAR);
 	iounmap(sysc);
