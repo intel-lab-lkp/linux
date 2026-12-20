@@ -52,11 +52,12 @@ Todolist:
 .. toctree::
    :maxdepth: 1
 
+   perf-security
+
 Todolist:
 
 *   hw-vuln/index
 *   LSM/index
-*   perf-security
 
 
 内核启动
