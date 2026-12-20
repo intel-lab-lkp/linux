@@ -3571,9 +3571,6 @@ try_zeroout:
 	if (orig_err != -ENOSPC && orig_err != -EDQUOT && orig_err != -ENOMEM)
 		goto out_orig_err;
 
-	/* zeroout fallback disabled temporarily, return the original err */
-	goto out_orig_err;
-
 	/* we can't zeroout? just return the original err */
 	if (!(split_flag & EXT4_EXT_MAY_ZEROOUT))
 		goto out_orig_err;
@@ -3828,9 +3825,6 @@ ext4_ext_convert_to_initialized(handle_t *handle, struct inode *inode,
 	 */
 	split_map.m_lblk = map->m_lblk;
 	split_map.m_len = map->m_len;
-
-	/* zeroout disabled temporarily */
-	max_zeroout = 0;
 
 	if (max_zeroout && (*allocated > split_map.m_len)) {
 		if (*allocated <= max_zeroout) {
