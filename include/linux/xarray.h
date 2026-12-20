@@ -192,6 +192,17 @@ static inline bool xa_is_zero(const void *entry)
 }
 
 /**
+ * xa_zero_to_null() - Convert an internal zero entry into a NULL pointer.
+ * @entry: XArray entry.
+ *
+ * Return: %NULL if @entry is a zero entry, @entry otherwise.
+ */
+static inline void *xa_zero_to_null(void *entry)
+{
+	return xa_is_zero(entry) ? NULL : entry;
+}
+
+/**
  * xa_is_err() - Report whether an XArray operation returned an error
  * @entry: Result from calling an XArray function
  *
