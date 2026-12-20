@@ -86,6 +86,10 @@ struct controller {
 	unsigned long mmio_size;
 	void __iomem *creg;
 	struct timer_list poll_timer;
+	spinlock_t irq_lock;		/* serializes shpc_isr() and teardown */
+	bool poll_mode;
+	bool releasing;
+	bool irq_disabled;
 };
 
 /* Define AMD SHPC ID  */

@@ -268,7 +268,7 @@ static inline int shpc_wait_cmd(struct controller *ctrl)
 	unsigned long timeout = msecs_to_jiffies(1000);
 	int rc;
 
-	if (shpchp_poll_mode)
+	if (ctrl->poll_mode)
 		rc = shpc_poll_ctrl_busy(ctrl);
 	else
 		rc = wait_event_interruptible_timeout(ctrl->queue,
@@ -538,10 +538,15 @@ void shpchp_release_ctlr(struct controller *ctrl)
 {
 	int i;
 	u32 slot_reg, serr_int;
+	unsigned long flags;
 
 	/*
-	 * Mask event interrupts and SERRs of all slots
+	 * Mask event interrupts and SERRs of all slots and stop slot event
+	 * dispatch while serialized with shpc_isr(). Keep CMD_INTR_PENDING
+	 * active in interrupt mode so cleanup_slots() can finish commands.
 	 */
+	spin_lock_irqsave(&ctrl->irq_lock, flags);
+	ctrl->releasing = true;
 	for (i = 0; i < ctrl->num_slots; i++) {
 		slot_reg = shpc_readl(ctrl, SLOT_REG(i));
 		slot_reg |= (PRSNT_CHANGE_INTR_MASK | ISO_PFAULT_INTR_MASK |
@@ -551,21 +556,30 @@ void shpchp_release_ctlr(struct controller *ctrl)
 		slot_reg &= ~SLOT_REG_RSVDZ_MASK;
 		shpc_writel(ctrl, SLOT_REG(i), slot_reg);
 	}
+	spin_unlock_irqrestore(&ctrl->irq_lock, flags);
+
+	if (ctrl->poll_mode)
+		timer_shutdown_sync(&ctrl->poll_timer);
+	else
+		synchronize_irq(ctrl->pci_dev->irq);
 
 	cleanup_slots(ctrl);
 
 	/*
-	 * Mask SERR and System Interrupt generation
+	 * Mask SERR and System Interrupt generation while serialized with
+	 * shpc_isr(), then flush the posted write before freeing the IRQ.
 	 */
+	spin_lock_irqsave(&ctrl->irq_lock, flags);
+	ctrl->irq_disabled = true;
 	serr_int = shpc_readl(ctrl, SERR_INTR_ENABLE);
 	serr_int |= (GLOBAL_INTR_MASK  | GLOBAL_SERR_MASK |
 		     COMMAND_INTR_MASK | ARBITER_SERR_MASK);
 	serr_int &= ~SERR_INTR_RSVDZ_MASK;
 	shpc_writel(ctrl, SERR_INTR_ENABLE, serr_int);
+	shpc_readl(ctrl, SERR_INTR_ENABLE);
+	spin_unlock_irqrestore(&ctrl->irq_lock, flags);
 
-	if (shpchp_poll_mode)
-		timer_delete(&ctrl->poll_timer);
-	else {
+	if (!ctrl->poll_mode) {
 		free_irq(ctrl->pci_dev->irq, ctrl);
 		pci_disable_msi(ctrl->pci_dev);
 	}
@@ -750,16 +764,26 @@ static irqreturn_t shpc_isr(int irq, void *dev_id)
 {
 	struct controller *ctrl = (struct controller *)dev_id;
 	u32 serr_int, slot_reg, intr_loc, intr_loc2;
+	unsigned long flags;
 	int hp_slot;
+
+	spin_lock_irqsave(&ctrl->irq_lock, flags);
+
+	if (ctrl->irq_disabled) {
+		spin_unlock_irqrestore(&ctrl->irq_lock, flags);
+		return IRQ_NONE;
+	}
 
 	/* Check to see if it was our interrupt */
 	intr_loc = shpc_readl(ctrl, INTR_LOC);
-	if (!intr_loc)
+	if (!intr_loc) {
+		spin_unlock_irqrestore(&ctrl->irq_lock, flags);
 		return IRQ_NONE;
+	}
 
 	ctrl_dbg(ctrl, "%s: intr_loc = %x\n", __func__, intr_loc);
 
-	if (!shpchp_poll_mode) {
+	if (!ctrl->poll_mode) {
 		/*
 		 * Mask Global Interrupt Mask - see implementation
 		 * note on p. 139 of SHPC spec rev 1.0
@@ -798,29 +822,33 @@ static irqreturn_t shpc_isr(int irq, void *dev_id)
 		ctrl_dbg(ctrl, "Slot %x with intr, slot register = %x\n",
 			 hp_slot, slot_reg);
 
-		if (slot_reg & MRL_CHANGE_DETECTED)
-			shpchp_handle_switch_change(hp_slot, ctrl);
+		if (!ctrl->releasing) {
+			if (slot_reg & MRL_CHANGE_DETECTED)
+				shpchp_handle_switch_change(hp_slot, ctrl);
 
-		if (slot_reg & BUTTON_PRESS_DETECTED)
-			shpchp_handle_attention_button(hp_slot, ctrl);
+			if (slot_reg & BUTTON_PRESS_DETECTED)
+				shpchp_handle_attention_button(hp_slot, ctrl);
 
-		if (slot_reg & PRSNT_CHANGE_DETECTED)
-			shpchp_handle_presence_change(hp_slot, ctrl);
+			if (slot_reg & PRSNT_CHANGE_DETECTED)
+				shpchp_handle_presence_change(hp_slot, ctrl);
 
-		if (slot_reg & (ISO_PFAULT_DETECTED | CON_PFAULT_DETECTED))
-			shpchp_handle_power_fault(hp_slot, ctrl);
+			if (slot_reg & (ISO_PFAULT_DETECTED | CON_PFAULT_DETECTED))
+				shpchp_handle_power_fault(hp_slot, ctrl);
+		}
 
 		/* Clear all slot events */
 		slot_reg &= ~SLOT_REG_RSVDZ_MASK;
 		shpc_writel(ctrl, SLOT_REG(hp_slot), slot_reg);
 	}
  out:
-	if (!shpchp_poll_mode) {
+	if (!ctrl->poll_mode) {
 		/* Unmask Global Interrupt Mask */
 		serr_int = shpc_readl(ctrl, SERR_INTR_ENABLE);
 		serr_int &= ~(GLOBAL_INTR_MASK | SERR_INTR_RSVDZ_MASK);
 		shpc_writel(ctrl, SERR_INTR_ENABLE, serr_int);
 	}
+
+	spin_unlock_irqrestore(&ctrl->irq_lock, flags);
 
 	return IRQ_HANDLED;
 }
@@ -951,6 +979,7 @@ int shpc_init(struct controller *ctrl, struct pci_dev *pdev)
 
 	mutex_init(&ctrl->crit_sect);
 	mutex_init(&ctrl->cmd_lock);
+	spin_lock_init(&ctrl->irq_lock);
 
 	/* Setup wait queue */
 	init_waitqueue_head(&ctrl->queue);
@@ -987,7 +1016,9 @@ int shpc_init(struct controller *ctrl, struct pci_dev *pdev)
 		shpc_writel(ctrl, SLOT_REG(hp_slot), slot_reg);
 	}
 
-	if (shpchp_poll_mode) {
+	ctrl->poll_mode = READ_ONCE(shpchp_poll_mode);
+
+	if (ctrl->poll_mode) {
 		/* Install interrupt polling timer. Start with 10 sec delay */
 		timer_setup(&ctrl->poll_timer, int_poll_timeout, 0);
 		start_int_poll_timer(ctrl, 10);
@@ -1028,7 +1059,7 @@ int shpc_init(struct controller *ctrl, struct pci_dev *pdev)
 			      CON_PFAULT_INTR_MASK | SLOT_REG_RSVDZ_MASK);
 		shpc_writel(ctrl, SLOT_REG(hp_slot), slot_reg);
 	}
-	if (!shpchp_poll_mode) {
+	if (!ctrl->poll_mode) {
 		/* Unmask all general input interrupts and SERR */
 		tempdword = shpc_readl(ctrl, SERR_INTR_ENABLE);
 		tempdword &= ~(GLOBAL_INTR_MASK | COMMAND_INTR_MASK |
