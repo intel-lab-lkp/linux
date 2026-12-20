@@ -180,7 +180,7 @@ static int mlxbf3_pmx_get_groups(struct pinctrl_dev *pctldev,
 				 unsigned int * const num_groups)
 {
 	*groups = mlxbf3_pmx_funcs[selector].groups;
-	*num_groups = MLXBF3_MAX_GPIO_PINS;
+	*num_groups = mlxbf3_pmx_funcs[selector].ngroups;
 
 	return 0;
 }
