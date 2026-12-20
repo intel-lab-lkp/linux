@@ -72,6 +72,7 @@ struct tpm2_auth {
 	struct aes_enckey aes_key;
 	/* saved session attributes: */
 	u8 attrs;
+	bool has_rhandle;
 	__be32 ordinal;
 
 	/* Command handle Names in the order used to compute cpHash. */
@@ -173,8 +174,8 @@ EXPORT_SYMBOL_GPL(tpm2_read_public);
  *
  * Return: 0 on success or ``-EIO`` on failure.
  */
-int tpm_buf_append_name(struct tpm_chip *chip, u32 handle, u8 *name,
-			u16 name_size)
+int tpm_buf_append_name(struct tpm_chip *chip, u32 handle,
+			const void *name, u16 name_size)
 {
 	struct tpm_buf *buf = tpm_chip_buf(chip);
 #ifdef CONFIG_TCG_TPM2_HMAC
@@ -217,8 +218,8 @@ err:
 }
 EXPORT_SYMBOL_GPL(tpm_buf_append_name);
 
-void tpm_buf_append_auth(struct tpm_chip *chip, u8 *passphrase,
-			 int passphrase_len)
+static void tpm_buf_append_auth(struct tpm_chip *chip, const u8 *passphrase,
+				int passphrase_len)
 {
 	struct tpm_buf *buf = tpm_chip_buf(chip);
 	const struct tpm_header *head = (const void *)buf->data;
@@ -273,26 +274,13 @@ void tpm_buf_append_auth(struct tpm_chip *chip, u8 *passphrase,
  * @passphrase: The session authority (NULL if none)
  * @passphrase_len: The length of the session authority (0 if none)
  *
- * This fills in a session structure in the TPM command buffer, except
- * for the HMAC which cannot be computed until the command buffer is
- * complete.  The type of session is controlled by the @attributes,
- * the main ones of which are TPM2_SA_CONTINUE_SESSION which means the
- * session won't terminate after tpm_buf_check_hmac_response(),
- * TPM2_SA_DECRYPT which means this buffers first parameter should be
- * encrypted with a session key and TPM2_SA_ENCRYPT, which means the
- * response buffer's first parameter needs to be decrypted (confusing,
- * but the defines are written from the point of view of the TPM).
- *
- * Any session appended by this command must be finalized by calling
- * tpm_buf_fill_hmac_session() otherwise the HMAC will be incorrect
- * and the TPM will reject the command.
- *
- * As with most tpm_buf operations, success is assumed because failure
- * will be caused by an incorrect programming model and indicated by a
- * kernel message.
+ * Reserve space for the HMAC. tpm_transmit_cmd() computes it after all
+ * command parameters have been appended and verifies the response HMAC.
+ * TPM2_SA_DECRYPT encrypts the first command parameter and TPM2_SA_ENCRYPT
+ * decrypts the first response parameter.
  */
 void tpm_buf_append_hmac_session(struct tpm_chip *chip, u8 attributes,
-				 u8 *passphrase, int passphrase_len)
+				 const u8 *passphrase, int passphrase_len)
 {
 #ifdef CONFIG_TCG_TPM2_HMAC
 	struct tpm_buf *buf = tpm_chip_buf(chip);
@@ -301,12 +289,17 @@ void tpm_buf_append_hmac_session(struct tpm_chip *chip, u8 attributes,
 	u32 len;
 #endif
 
-	if (!tpm2_chip_auth(chip)) {
+	if (!IS_ENABLED(CONFIG_TCG_TPM2_HMAC)) {
 		tpm_buf_append_auth(chip, passphrase, passphrase_len);
 		return;
 	}
 
 #ifdef CONFIG_TCG_TPM2_HMAC
+	buf->flags |= TPM_BUF_HMAC;
+	auth = chip->auth;
+	if (!auth)
+		return;
+
 	/* The first write to /dev/tpm{rm0} will flush the session. */
 	attributes |= TPM2_SA_CONTINUE_SESSION;
 
@@ -317,7 +310,6 @@ void tpm_buf_append_hmac_session(struct tpm_chip *chip, u8 attributes,
 	while (passphrase && passphrase_len > 0 && passphrase[passphrase_len - 1] == '\0')
 		passphrase_len--;
 
-	auth = chip->auth;
 	auth->attrs = attributes;
 	auth->passphrase_len = passphrase_len;
 	if (passphrase_len)
@@ -328,6 +320,7 @@ void tpm_buf_append_hmac_session(struct tpm_chip *chip, u8 attributes,
 		len = get_unaligned_be32(&buf->data[auth->session]);
 		if (4 + len + auth->session != tpm_buf_length(buf)) {
 			WARN(1, "session length mismatch, cannot append");
+			buf->flags |= TPM_BUF_INVALID;
 			return;
 		}
 
@@ -543,7 +536,7 @@ int tpm_buf_fill_hmac_session(struct tpm_chip *chip)
 	struct hmac_sha256_ctx hctx;
 
 	if (!auth)
-		goto err;
+		return -EIO;
 
 	/* save the command code in BE format */
 	auth->ordinal = head->ordinal;
@@ -557,6 +550,7 @@ int tpm_buf_fill_hmac_session(struct tpm_chip *chip)
 	}
 
 	attrs = chip->cc_attrs_tbl[i];
+	auth->has_rhandle = attrs & BIT(TPM2_CC_ATTR_RHANDLE);
 
 	handles = tpm2_cmd_handles(attrs);
 	if (handles > AUTH_MAX_NAMES)
@@ -646,78 +640,41 @@ err:
 	tpm2_end_auth_session(chip);
 	return -EIO;
 }
-EXPORT_SYMBOL(tpm_buf_fill_hmac_session);
 
 /**
  * tpm_buf_check_hmac_response() - check the TPM return HMAC for correctness
  * @chip: the TPM chip structure
- * @rc: the return code from tpm_transmit_cmd
+ * @rc: transport or TPM status
  *
- * If @rc is non zero, the buffer may not contain an actual return, so @rc
- * is passed through as the return and the session cleaned up and
- * de-allocated if required (this is required if
- * TPM2_SA_CONTINUE_SESSION was not specified as a session flag).
- *
- * If @rc is zero, the response HMAC is computed against the returned
- * buffer and matched to the TPM one in the session area.  If there is a
- * mismatch, an error is logged and -EINVAL returned.
- *
- * The reason for this is that the command issue and HMAC check
- * sequence should look like:
- *
- *	rc = tpm_transmit_cmd(...);
- *	rc = tpm_buf_check_hmac_response(chip, rc);
- *	if (rc)
- *		...
- *
- * Which is easily layered into the current contrl flow.
- *
- * Returns: 0 on success or an error.
+ * Return: The original error, or the result of verifying the response.
  */
 int tpm_buf_check_hmac_response(struct tpm_chip *chip, int rc)
 {
 	struct tpm_buf *buf = tpm_chip_buf(chip);
 	struct tpm_header *head = (struct tpm_header *)buf->data;
 	struct tpm2_auth *auth = chip->auth;
-	off_t offset_s, offset_p;
-	u8 rphash[SHA256_DIGEST_SIZE];
-	u32 attrs, cc;
-	struct sha256_ctx sctx;
-	struct hmac_sha256_ctx hctx;
 	u16 tag = be16_to_cpu(head->tag);
+	u8 rphash[SHA256_DIGEST_SIZE];
+	struct hmac_sha256_ctx hctx;
+	off_t offset_s, offset_p;
+	struct sha256_ctx sctx;
 	u8 session_attrs;
 	u32 parm_len;
 	u16 len;
-	int i, handles;
+	int i;
 
-	if (!auth)
-		return rc;
-
-	cc = be32_to_cpu(auth->ordinal);
-
-	if (auth->session >= TPM_HEADER_SIZE) {
-		WARN(1, "tpm session not filled correctly\n");
-		goto out;
-	}
-
-	if (rc != 0)
-		/* pass non success rc through and close the session */
+	if (rc)
 		goto out;
 
 	rc = -EINVAL;
+	if (WARN_ON_ONCE(auth->session >= TPM_HEADER_SIZE))
+		goto out;
 	if (tag != TPM2_ST_SESSIONS) {
 		dev_err(&chip->dev, "TPM: HMAC response check has no sessions tag\n");
 		goto out;
 	}
 
-	i = tpm2_find_cc(chip, cc);
-	if (i < 0)
-		goto out;
-	attrs = chip->cc_attrs_tbl[i];
-	handles = (attrs >> TPM2_CC_ATTR_RHANDLE) & 1;
-
-	/* point to area beyond handles */
-	offset_s = TPM_HEADER_SIZE + handles * 4;
+	offset_s = TPM_HEADER_SIZE + (auth->has_rhandle ? sizeof(u32) : 0);
 	if (!tpm_buf_read_u32(buf, &offset_s, &parm_len) ||
 	    parm_len > tpm_buf_length(buf) - offset_s)
 		goto out;
@@ -820,17 +777,13 @@ int tpm_buf_check_hmac_response(struct tpm_chip *chip, int rc)
 
 	return rc;
 }
-EXPORT_SYMBOL(tpm_buf_check_hmac_response);
 
 /**
  * tpm2_end_auth_session() - kill the allocated auth session
  * @chip: the TPM chip structure
  *
- * ends the session started by tpm2_start_auth_session and frees all
- * the resources.  Under normal conditions,
- * tpm_buf_check_hmac_response() will correctly end the session if
- * required, so this function is only for use in error legs that will
- * bypass the normal invocation of tpm_buf_check_hmac_response().
+ * Flush the session started by tpm2_start_auth_session() and free its
+ * resources. Do nothing if there is no active session.
  */
 void tpm2_end_auth_session(struct tpm_chip *chip)
 {
