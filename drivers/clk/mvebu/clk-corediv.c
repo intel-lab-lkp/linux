@@ -132,6 +132,11 @@ static unsigned long clk_corediv_recalc_rate(struct clk_hw *hwclk,
 
 	reg = readl(corediv->reg + soc_desc->ratio_offset);
 	div = (reg >> desc->offset) & desc->mask;
+
+	/* 0 is not a valid ratio: report the undivided rate, don't divide */
+	if (!div)
+		return parent_rate;
+
 	return parent_rate / div;
 }
 

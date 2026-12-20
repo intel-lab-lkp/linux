@@ -53,6 +53,11 @@ static unsigned long clk_cpu_recalc_rate(struct clk_hw *hwclk,
 
 	reg = readl(cpuclk->reg_base + SYS_CTRL_CLK_DIVIDER_VALUE_OFFSET);
 	div = (reg >> (cpuclk->cpu * 8)) & SYS_CTRL_CLK_DIVIDER_MASK;
+
+	/* 0 is not a valid ratio: report the undivided rate, don't divide */
+	if (!div)
+		return parent_rate;
+
 	return parent_rate / div;
 }
 
