@@ -746,6 +746,14 @@ static int nvme_tcp_handle_c2h_data(struct nvme_tcp_queue *queue,
 		return -EIO;
 	}
 
+	if (unlikely(le32_to_cpu(pdu->data_offset) != req->data_recvd)) {
+		dev_err(queue->ctrl->ctrl.device,
+			"queue %d tag %#x unexpected data offset %u, expected %u\n",
+			nvme_tcp_queue_id(queue), rq->tag,
+			le32_to_cpu(pdu->data_offset), req->data_recvd);
+		return -EPROTO;
+	}
+
 	queue->data_remaining = le32_to_cpu(pdu->data_length);
 
 	if (pdu->hdr.flags & NVME_TCP_F_DATA_SUCCESS &&
