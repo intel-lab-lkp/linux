@@ -68,11 +68,46 @@ static int show_console_dev(struct seq_file *m, void *v)
 	return 0;
 }
 
+/*
+ * The console shown as the head may be behind another head by now, hence
+ * @head_id. @in_order only holds until the lock is dropped.
+ */
+struct consoles_iter {
+	u64 bound;
+	u64 head_id;
+	bool in_order;
+};
+
+static bool c_pending(const struct consoles_iter *iter,
+		      const struct console *con)
+{
+	return con->list_id && con->list_id != iter->head_id &&
+	       con->list_id < iter->bound;
+}
+
+static struct console *c_find(struct consoles_iter *iter)
+{
+	struct console *con, *next = NULL;
+	u64 last = U64_MAX;
+
+	iter->in_order = true;
+	for_each_console(con) {
+		if (!c_pending(iter, con))
+			continue;
+		if (con->list_id > last)
+			iter->in_order = false;
+		last = con->list_id;
+		if (!next || con->list_id > next->list_id)
+			next = con;
+	}
+
+	return next;
+}
+
 static void *c_start(struct seq_file *m, loff_t *pos)
 	__acquires(&console_mutex)
 {
-	struct console *con;
-	loff_t off = 0;
+	struct consoles_iter *iter = m->private;
 
 	/*
 	 * Hold the console_list_lock to guarantee safe traversal of the
@@ -80,19 +115,37 @@ static void *c_start(struct seq_file *m, loff_t *pos)
 	 * place to store the SRCU cookie.
 	 */
 	console_list_lock();
-	for_each_console(con)
-		if (off++ == *pos)
-			break;
 
-	return con;
+	if (*pos)
+		return c_find(iter);
+
+	iter->bound = U64_MAX;
+	iter->head_id = 0;
+	return hlist_entry_safe(console_list.first, struct console, node);
 }
 
 static void *c_next(struct seq_file *m, void *v, loff_t *pos)
 {
+	struct consoles_iter *iter = m->private;
 	struct console *con = v;
+	struct console *next = con;
+
+	if (*pos)
+		iter->bound = con->list_id;
+	else
+		iter->head_id = con->list_id;
+
+	if (*pos && iter->in_order) {
+		hlist_for_each_entry_continue(next, node)
+			if (c_pending(iter, next))
+				break;
+	} else {
+		next = c_find(iter);
+	}
 
 	++*pos;
-	return hlist_entry_safe(con->node.next, struct console, node);
+	iter->bound = next ? next->list_id + 1 : 0;
+	return next;
 }
 
 static void c_stop(struct seq_file *m, void *v)
@@ -110,7 +163,8 @@ static const struct seq_operations consoles_op = {
 
 static int __init proc_consoles_init(void)
 {
-	proc_create_seq("consoles", 0, NULL, &consoles_op);
+	proc_create_seq_private("consoles", 0, NULL, &consoles_op,
+				sizeof(struct consoles_iter), NULL);
 	return 0;
 }
 fs_initcall(proc_consoles_init);
