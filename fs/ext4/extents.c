@@ -3229,6 +3229,7 @@ static struct ext4_ext_path *ext4_split_extent_at(handle_t *handle,
 	struct ext4_extent *ex2 = NULL;
 	unsigned int ee_len, depth;
 	int err = 0, insert_err = 0, is_unwrit = 0;
+	bool ex_changed = false;
 
 	/* Do not cache extents that are in the process of being modified. */
 	flags |= EXT4_EX_NOCACHE;
@@ -3261,6 +3262,8 @@ static struct ext4_ext_path *ext4_split_extent_at(handle_t *handle,
 	ex->ee_len = cpu_to_le16(split - ee_block);
 	if (is_unwrit)
 		ext4_ext_mark_unwritten(ex);
+
+	ex_changed = true;
 
 	/*
 	 * path may lead to new leaf, not to original leaf any more
@@ -3319,13 +3322,15 @@ static struct ext4_ext_path *ext4_split_extent_at(handle_t *handle,
 fix_extent_len:
 	ex->ee_len = orig_ex.ee_len;
 	err = ext4_ext_dirty(handle, inode, path + path->p_depth);
+	if (!err)
+		ex_changed = false;
 out:
 	if (err || insert_err) {
 		ext4_free_ext_path(path);
 		path = err ? ERR_PTR(err) : ERR_PTR(insert_err);
 	}
 out_path:
-	if (IS_ERR(path))
+	if (IS_ERR(path) && ex_changed)
 		/* Remove all remaining potentially stale extents. */
 		ext4_es_remove_extent(inode, ee_block, ee_len);
 	ext4_ext_show_leaf(inode, path);
