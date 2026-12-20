@@ -1644,7 +1644,7 @@ static int wsa883x_probe(struct sdw_slave *pdev,
 	wsa883x_reset_deassert(wsa883x);
 	ret = devm_add_action_or_reset(dev, wsa883x_reset_assert, wsa883x);
 	if (ret)
-		return ret;
+		goto err;
 
 	wsa883x->regmap = devm_regmap_init_sdw(pdev, &wsa883x_regmap_config);
 	if (IS_ERR(wsa883x->regmap)) {
@@ -1660,9 +1660,11 @@ static int wsa883x_probe(struct sdw_slave *pdev,
 							     wsa883x,
 							     &wsa883x_hwmon_chip_info,
 							     NULL);
-		if (IS_ERR(hwmon))
-			return dev_err_probe(dev, PTR_ERR(hwmon),
-					     "Failed to register hwmon sensor\n");
+		if (IS_ERR(hwmon)) {
+			ret = dev_err_probe(dev, PTR_ERR(hwmon),
+					    "Failed to register hwmon sensor\n");
+			goto err;
+		}
 	}
 
 	pm_runtime_set_autosuspend_delay(dev, 3000);
