@@ -39,6 +39,7 @@
 #include <linux/param.h>
 #include <linux/pnp.h>
 #include <linux/sched.h>
+#include <linux/workqueue.h>
 #include <linux/io.h>		/* outb, outb_p			*/
 #include <media/v4l2-device.h>
 #include <media/v4l2-ioctl.h>
@@ -72,7 +73,7 @@ struct cadet {
 	int tunestat;
 	int sigstrength;
 	wait_queue_head_t read_queue;
-	struct timer_list readtimer;
+	struct delayed_work readwork;
 	u8 rdsin, rdsout, rdsstat;
 	unsigned char rdsbuf[RDS_BUFFER];
 	struct mutex lock;
@@ -282,12 +283,17 @@ static bool cadet_has_rds_data(struct cadet *dev)
 }
 
 
-static void cadet_handler(struct timer_list *t)
+static void cadet_handler(struct work_struct *work)
 {
-	struct cadet *dev = timer_container_of(dev, t, readtimer);
+	struct cadet *dev = container_of(work, struct cadet, readwork.work);
+	bool ready = false;
 
 	/* Service the RDS fifo */
 	if (mutex_trylock(&dev->lock)) {
+		if (!dev->rdsstat) {
+			mutex_unlock(&dev->lock);
+			return;
+		}
 		outb(0x3, dev->io);       /* Select RDS Decoder Control */
 		if ((inb(dev->io + 1) & 0x20) != 0)
 			pr_err("cadet: RDS fifo overflow\n");
@@ -298,29 +304,28 @@ static void cadet_handler(struct timer_list *t)
 			if (dev->rdsin + 1 != dev->rdsout)
 				dev->rdsin++;
 		}
+		ready = dev->rdsin != dev->rdsout;
 		mutex_unlock(&dev->lock);
 	}
 
 	/*
 	 * Service pending read
 	 */
-	if (cadet_has_rds_data(dev))
+	if (ready)
 		wake_up_interruptible(&dev->read_queue);
 
 	/*
 	 * Clean up and exit
 	 */
-	dev->readtimer.expires = jiffies + msecs_to_jiffies(50);
-	add_timer(&dev->readtimer);
+	if (READ_ONCE(dev->rdsstat))
+		schedule_delayed_work(&dev->readwork, msecs_to_jiffies(50));
 }
 
 static void cadet_start_rds(struct cadet *dev)
 {
-	dev->rdsstat = 1;
+	WRITE_ONCE(dev->rdsstat, 1);
 	outb(0x80, dev->io);        /* Select RDS fifo */
-	timer_setup(&dev->readtimer, cadet_handler, 0);
-	dev->readtimer.expires = jiffies + msecs_to_jiffies(50);
-	add_timer(&dev->readtimer);
+	schedule_delayed_work(&dev->readwork, msecs_to_jiffies(50));
 }
 
 static ssize_t cadet_read(struct file *file, char __user *data, size_t count, loff_t *ppos)
@@ -471,8 +476,8 @@ static int cadet_release(struct file *file)
 
 	mutex_lock(&dev->lock);
 	if (v4l2_fh_is_singular_file(file) && dev->rdsstat) {
-		timer_delete_sync(&dev->readtimer);
-		dev->rdsstat = 0;
+		WRITE_ONCE(dev->rdsstat, 0);
+		cancel_delayed_work_sync(&dev->readwork);
 	}
 	v4l2_fh_release(file);
 	mutex_unlock(&dev->lock);
@@ -486,7 +491,8 @@ static __poll_t cadet_poll(struct file *file, struct poll_table_struct *wait)
 	__poll_t res = v4l2_ctrl_poll(file, wait);
 
 	poll_wait(file, &dev->read_queue, wait);
-	if (dev->rdsstat == 0 && (req_events & (EPOLLIN | EPOLLRDNORM))) {
+	if (READ_ONCE(dev->rdsstat) == 0 &&
+	    (req_events & (EPOLLIN | EPOLLRDNORM))) {
 		mutex_lock(&dev->lock);
 		if (dev->rdsstat == 0)
 			cadet_start_rds(dev);
@@ -595,6 +601,7 @@ static int __init cadet_init(void)
 
 	strscpy(v4l2_dev->name, "cadet", sizeof(v4l2_dev->name));
 	mutex_init(&dev->lock);
+	INIT_DELAYED_WORK(&dev->readwork, cadet_handler);
 
 	/* If a probe was requested then probe ISAPnP first (safest) */
 	if (io < 0)
