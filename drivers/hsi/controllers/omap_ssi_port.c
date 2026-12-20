@@ -169,13 +169,18 @@ static void ssi_process_errqueue(struct work_struct *work)
 	struct omap_ssi_port *omap_port;
 	struct list_head *head, *tmp;
 	struct hsi_msg *msg;
+	LIST_HEAD(list);
 
 	omap_port = container_of(work, struct omap_ssi_port, errqueue_work.work);
 
-	list_for_each_safe(head, tmp, &omap_port->errqueue) {
+	spin_lock_bh(&omap_port->lock);
+	list_splice_tail_init(&omap_port->errqueue, &list);
+	spin_unlock_bh(&omap_port->lock);
+
+	list_for_each_safe(head, tmp, &list) {
 		msg = list_entry(head, struct hsi_msg, link);
-		msg->complete(msg);
 		list_del(head);
+		msg->complete(msg);
 	}
 }
 
@@ -560,11 +565,13 @@ static int ssi_flush(struct hsi_client *cl)
 		ssi_flush_queue(&omap_port->rxqueue[i], NULL);
 	}
 	ssi_flush_queue(&omap_port->brkqueue, NULL);
+	ssi_flush_queue(&omap_port->errqueue, NULL);
 
 	/* Resume SSI communication */
 	pinctrl_pm_select_default_state(omap_port->pdev);
 
 	spin_unlock_bh(&omap_port->lock);
+	flush_delayed_work(&omap_port->errqueue_work);
 	pm_runtime_put_autosuspend(omap_port->pdev);
 
 	return 0;
@@ -663,6 +670,7 @@ static void ssi_cleanup_queues(struct hsi_client *cl)
 	u32 tmp;
 
 	ssi_flush_queue(&omap_port->brkqueue, cl);
+	ssi_flush_queue(&omap_port->errqueue, cl);
 	if (list_empty(&omap_port->brkqueue))
 		status |= SSI_BREAKDETECTED;
 
@@ -779,6 +787,7 @@ static int ssi_release(struct hsi_client *cl)
 		WARN_ON(omap_port->wk_refcount != 0);
 	}
 	spin_unlock_bh(&omap_port->lock);
+	flush_delayed_work(&omap_port->errqueue_work);
 	pm_runtime_put_sync(omap_port->pdev);
 
 	return 0;
@@ -1062,6 +1071,7 @@ static void ssi_queues_init(struct omap_ssi_port *omap_port)
 		INIT_LIST_HEAD(&omap_port->rxqueue[ch]);
 	}
 	INIT_LIST_HEAD(&omap_port->brkqueue);
+	INIT_LIST_HEAD(&omap_port->errqueue);
 }
 
 static int ssi_port_get_iomem(struct platform_device *pd,
@@ -1216,9 +1226,14 @@ static void ssi_port_remove(struct platform_device *pd)
 	ssi_debug_remove_port(port);
 #endif
 
-	cancel_delayed_work_sync(&omap_port->errqueue_work);
-
 	hsi_port_unregister_clients(port);
+
+	tasklet_disable(&omap_ssi->gdd_tasklet);
+	tasklet_enable(&omap_ssi->gdd_tasklet);
+	cancel_delayed_work_sync(&omap_port->errqueue_work);
+	spin_lock_bh(&omap_port->lock);
+	ssi_flush_queue(&omap_port->errqueue, NULL);
+	spin_unlock_bh(&omap_port->lock);
 
 	port->async	= hsi_dummy_msg;
 	port->setup	= hsi_dummy_cl;
