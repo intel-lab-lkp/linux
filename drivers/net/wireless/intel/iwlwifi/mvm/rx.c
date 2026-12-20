@@ -457,7 +457,6 @@ void iwl_mvm_rx_rx_mpdu(struct iwl_mvm *mvm, struct napi_struct *napi,
 		if (ieee80211_is_data(hdr->frame_control))
 			iwl_mvm_rx_csum(sta, skb, rx_pkt_status);
 	}
-	rcu_read_unlock();
 
 	/* set the preamble flag if appropriate */
 	if (phy_info->phy_flags & cpu_to_le16(RX_RES_PHY_FLAGS_SHORT_PREAMBLE))
@@ -516,6 +515,7 @@ void iwl_mvm_rx_rx_mpdu(struct iwl_mvm *mvm, struct napi_struct *napi,
 			 "Invalid rate flags 0x%x, band %d,\n",
 			 rate_n_flags, rx_status->band)) {
 			kfree_skb(skb);
+			rcu_read_unlock();
 			return;
 		}
 		rx_status->rate_idx = rate;
@@ -539,6 +539,7 @@ void iwl_mvm_rx_rx_mpdu(struct iwl_mvm *mvm, struct napi_struct *napi,
 
 	iwl_mvm_pass_packet_to_mac80211(mvm, sta, napi, skb, hdr, len,
 					crypt_len, rxb);
+	rcu_read_unlock();
 }
 
 struct iwl_mvm_stat_data {
