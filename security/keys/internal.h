@@ -12,6 +12,7 @@
 #include <linux/wait_bit.h>
 #include <linux/cred.h>
 #include <linux/key-type.h>
+#include <linux/module.h>
 #include <linux/task_work.h>
 #include <linux/keyctl.h>
 #include <linux/refcount.h>
@@ -99,6 +100,13 @@ extern wait_queue_head_t request_key_conswq;
 extern void key_set_index_key(struct keyring_index_key *index_key);
 extern struct key_type *key_type_lookup(const char *type);
 extern void key_type_put(struct key_type *ktype);
+
+static inline bool key_type_try_get(struct key_type *type)
+{
+	struct module *owner = type->owner;
+
+	return !owner || (!module_is_coming(owner) && try_module_get(owner));
+}
 
 extern int __key_link_lock(struct key *keyring,
 			   const struct keyring_index_key *index_key);
