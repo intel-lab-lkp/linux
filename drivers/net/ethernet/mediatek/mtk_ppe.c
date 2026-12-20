@@ -648,7 +648,9 @@ __mtk_foe_entry_commit(struct mtk_ppe *ppe, struct mtk_foe_entry *entry,
 
 	dma_wmb();
 
-	mtk_ppe_cache_clear(ppe);
+	/* No cache flush: the slot was not bound, and the PPE takes up a
+	 * binding written over an unbound entry without one.
+	 */
 }
 
 void mtk_foe_entry_clear(struct mtk_ppe *ppe, struct mtk_flow_entry *entry)
