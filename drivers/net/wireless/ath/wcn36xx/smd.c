@@ -638,8 +638,23 @@ int wcn36xx_smd_start(struct wcn36xx *wcn)
 	}
 
 	for (i = 0; i < cfg_elements; i++) {
-		ret = put_cfg_tlv_u32(wcn, &len, cfg_vals[i].cfg_id,
-				      cfg_vals[i].value);
+		u32 value = cfg_vals[i].value;
+
+		/*
+		 * WCN3620 loses most incoming packets with the dynamic RA start
+		 * rate on and without PTA-only coexistence (as the WCN3610)
+		 */
+		if (wcn->rf_id == RF_IRIS_WCN3620 &&
+		    cfg_vals[i].cfg_id == WCN36XX_HAL_CFG_ENABLE_DYNAMIC_RA_START_RATE)
+			value = 0;
+
+		ret = put_cfg_tlv_u32(wcn, &len, cfg_vals[i].cfg_id, value);
+		if (ret)
+			goto out;
+	}
+	if (wcn->rf_id == RF_IRIS_WCN3620) {
+		ret = put_cfg_tlv_u32(wcn, &len,
+				      WCN36XX_HAL_CFG_BTC_EXECUTION_MODE, 2);
 		if (ret)
 			goto out;
 	}
