@@ -93,8 +93,8 @@ static void afiucv_hs_fin(struct sock *sk)
  * @mask:	the AF_IUCV_PEND_* bits to apply
  *
  * A socket closed meanwhile takes none. The test is SOCK_ZAPPED, since
- * __iucv_sock_close() leaves IUCV_BOUND as it is. A socket whose SYN could
- * not be sent after all takes no reply to it.
+ * __iucv_sock_close() leaves IUCV_BOUND as it is. A socket that has no SYN
+ * out takes no reply to one.
  *
  * Context: Process context, under sk_lock.slock.
  */
@@ -106,7 +106,7 @@ static void afiucv_hs_apply(struct sock *sk, u8 mask)
 	iucv->hs_pending &= ~pending;
 	if (sock_flag(sk, SOCK_ZAPPED))
 		return;
-	if (!iucv->syn_sent)
+	if (!READ_ONCE(iucv->syn_sent))
 		pending &= ~AF_IUCV_PEND_SYNREPLY;
 	if ((pending & AF_IUCV_PEND_SYNACK) && sk->sk_state == IUCV_BOUND)
 		afiucv_hs_synack(sk, iucv->hs_pending_window);
@@ -930,8 +930,8 @@ static int iucv_sock_connect(struct socket *sock, struct sockaddr_unsized *addr,
 
 	lock_sock(sk);
 
-	/* A HiperSockets socket sends one SYN: wait for the reply to it */
-	if (iucv->syn_sent) {
+	/* The SYN is out: wait for the reply to it */
+	if (READ_ONCE(iucv->syn_sent)) {
 		err = 0;
 		if (memcmp(iucv->dst_user_id, sa->siucv_user_id, 8) ||
 		    memcmp(iucv->dst_name, sa->siucv_name, 8))
@@ -1819,7 +1819,7 @@ static int iucv_sock_setsockopt(struct socket *sock, int level, int optname,
 		switch (sk->sk_state) {
 		case IUCV_BOUND:
 			/* the SYN gave the peer msglimit as its window */
-			if (iucv->syn_sent) {
+			if (READ_ONCE(iucv->syn_sent)) {
 				rc = -EINVAL;
 				break;
 			}
@@ -2339,7 +2339,7 @@ static int afiucv_hs_callback_rx(struct sock *sk, struct sk_buff *skb)
  * as it is. A frame finds such a socket only if it was looked up before
  * close() cleared hs_dev. A SYN is one outside IUCV_LISTEN; a full accept
  * queue is not tested here. A SYN|ACK or SYN|FIN is one outside IUCV_BOUND
- * or for a socket that sent no SYN.
+ * or for a socket that has no SYN out.
  * A FIN, data, SHT or WIN frame is one unless the socket is connected or a
  * recorded SYN|ACK is about to connect it. Data, SHT and WIN are strays too
  * once the peer's FIN is recorded: the socket stays IUCV_CONNECTED until
@@ -2743,6 +2743,14 @@ static void afiucv_hs_callback_txnotify(struct sock *sk, enum iucv_tx_notify n)
 		if (sk->sk_state == IUCV_CONNECTED) {
 			sk->sk_state = IUCV_DISCONN;
 			sk->sk_state_change(sk);
+		} else if ((n == TX_NOTIFY_UNREACHABLE ||
+			    n == TX_NOTIFY_DELAYED_UNREACHABLE) &&
+			   sk->sk_state == IUCV_BOUND) {
+			/* An IUCV_BOUND socket has sent nothing but its SYN.
+			 * Forget a SYN that is reported unreachable: the next
+			 * connect() sends another.
+			 */
+			WRITE_ONCE(iucv->syn_sent, false);
 		}
 		/* Counted when the device reported the frame as pending.
 		 * Taken down after the state change: a sender woken here
