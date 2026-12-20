@@ -2566,11 +2566,16 @@ static int
 ptp_ocp_signal_enable(void *priv, u32 req, bool enable)
 {
 	struct ptp_ocp_ext_src *ext = priv;
-	struct signal_reg __iomem *reg = ext->mem;
-	struct ptp_ocp *bp = ext->bp;
+	struct signal_reg __iomem *reg;
+	struct ptp_ocp *bp;
 	struct timespec64 ts;
 	int gen;
 
+	if (!ext)
+		return -ENODEV;
+
+	reg = ext->mem;
+	bp = ext->bp;
 	gen = ext->info->index - 1;
 
 	iowrite32(0, &reg->intr_mask);
@@ -3676,6 +3681,9 @@ signal_store(struct device *dev, struct device_attribute *attr,
 	int gen = (uintptr_t)ea->var;
 	int argc, err;
 	char **argv;
+
+	if (!bp->signal_out[gen])
+		return -ENODEV;
 
 	argv = argv_split(GFP_KERNEL, buf, &argc);
 	if (!argv)
@@ -5354,12 +5362,16 @@ gpio_output_map(char *buf, struct ptp_ocp *bp, u16 map[][2], u16 bit)
 static void
 _signal_summary_show(struct seq_file *s, struct ptp_ocp *bp, int nr)
 {
-	struct signal_reg __iomem *reg = bp->signal_out[nr]->mem;
+	struct signal_reg __iomem *reg;
 	struct ptp_ocp_signal *signal = &bp->signal[nr];
 	char label[16];
 	bool on;
 	u32 val;
 
+	if (!bp->signal_out[nr])
+		return;
+
+	reg = bp->signal_out[nr]->mem;
 	on = signal->running;
 	sprintf(label, "GEN%d", nr + 1);
 	seq_printf(s, "%7s: %s, period:%llu duty:%d%% phase:%llu pol:%d",
