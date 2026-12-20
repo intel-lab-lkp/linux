@@ -34,6 +34,7 @@ int ivpu_pm_runtime_resume_cb(struct device *dev);
 
 void ivpu_pm_reset_prepare_cb(struct pci_dev *pdev);
 void ivpu_pm_reset_done_cb(struct pci_dev *pdev);
+void ivpu_pm_shutdown_cb(struct pci_dev *pdev);
 
 int __must_check ivpu_rpm_get(struct ivpu_device *vdev);
 void ivpu_rpm_put(struct ivpu_device *vdev);

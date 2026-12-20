@@ -401,6 +401,26 @@ void ivpu_pm_reset_done_cb(struct pci_dev *pdev)
 	ivpu_dbg(vdev, PM, "Post-reset done.\n");
 }
 
+void ivpu_pm_shutdown_cb(struct pci_dev *pdev)
+{
+	struct ivpu_device *vdev = pci_get_drvdata(pdev);
+
+	disable_work_sync(&vdev->pm->recovery_work);
+	atomic_set(&vdev->pm->reset_pending, 1);
+	pm_runtime_disable(vdev->drm.dev);
+
+	down_write(&vdev->pm->reset_lock);
+	ivpu_stop_job_timeout_detection(vdev);
+
+	if (!pm_runtime_status_suspended(vdev->drm.dev)) {
+		ivpu_prepare_for_reset(vdev);
+		ivpu_shutdown(vdev);
+		pm_runtime_set_suspended(vdev->drm.dev);
+	}
+
+	ivpu_jobs_abort_all(vdev);
+}
+
 void ivpu_pm_init(struct ivpu_device *vdev)
 {
 	struct device *dev = vdev->drm.dev;
