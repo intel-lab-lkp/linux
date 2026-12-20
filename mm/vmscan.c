@@ -4582,11 +4582,9 @@ static void lru_gen_age_node(struct pglist_data *pgdat, struct scan_control *sc)
 bool lru_gen_look_around(struct page_vma_mapped_walk *pvmw, unsigned int nr)
 {
 	int i;
-	bool dirty;
 	unsigned long start;
 	unsigned long end;
 	struct lru_gen_mm_walk *walk;
-	struct folio *last = NULL;
 	int young = nr;
 	pte_t *pte = pvmw->pte;
 	unsigned long addr = pvmw->address;
@@ -4662,20 +4660,10 @@ bool lru_gen_look_around(struct page_vma_mapped_walk *pvmw, unsigned int nr)
 		if (!test_and_clear_young_ptes_notify(vma, addr, pte, nr))
 			continue;
 
-		if (last != folio) {
-			walk_update_folio(walk, vma, lruvec, last, dirty);
-
-			last = folio;
-			dirty = false;
-		}
-
-		if (pte_dirty(ptent))
-			dirty = true;
+		walk_update_folio(walk, vma, lruvec, folio, pte_dirty(ptent));
 
 		young += nr;
 	}
-
-	walk_update_folio(walk, vma, lruvec, last, dirty);
 
 	lazy_mmu_mode_disable();
 
