@@ -10,8 +10,10 @@
 #include <linux/err.h>
 #include <linux/errno.h>
 #include <linux/export.h>
+#include <linux/fwnode.h>
 #include <linux/init.h>
 #include <linux/kernel.h>
+#include <linux/limits.h>
 #include <linux/printk.h>
 #include <linux/property.h>
 #include <linux/string.h>
@@ -23,14 +25,14 @@
 #include "gpiolib.h"
 #include "gpiolib-swnode.h"
 
-static struct gpio_device *swnode_get_gpio_device(struct fwnode_handle *fwnode)
+static struct gpio_device *
+swnode_get_gpio_device(const struct fwnode_reference_args *args,
+		       u64 *offset, u64 *flags)
 {
 	const struct software_node *gdev_node;
+	struct gpio_device *gdev;
 
-	gdev_node = to_software_node(fwnode);
-	if (!gdev_node)
-		goto fwnode_lookup;
-
+	gdev_node = to_software_node(args->fwnode);
 	/*
 	 * Check for a special node that identifies undefined GPIOs, this is
 	 * primarily used as a key for internal chip selects in SPI bindings.
@@ -39,8 +41,25 @@ static struct gpio_device *swnode_get_gpio_device(struct fwnode_handle *fwnode)
 	    gdev_node == &swnode_gpio_undefined)
 		return ERR_PTR(-ENOENT);
 
-fwnode_lookup:
-	return gpio_device_find_by_fwnode(fwnode) ?: ERR_PTR(-EPROBE_DEFER);
+	switch (args->nargs) {
+	case 2:
+		gdev = gpio_device_find_by_fwnode(args->fwnode);
+		*offset = args->args[0];
+		*flags = args->args[1];
+		break;
+	case 3:
+		if (args->args[0] > U16_MAX)
+			return ERR_PTR(-EINVAL);
+		gdev = gpio_device_find_by_fwnode_and_bank(args->fwnode,
+							   args->args[0]);
+		*offset = args->args[1];
+		*flags = args->args[2];
+		break;
+	default:
+		return ERR_PTR(-EINVAL);
+	}
+
+	return gdev ?: ERR_PTR(-EPROBE_DEFER);
 }
 
 static int swnode_gpio_get_reference(const struct fwnode_handle *fwnode,
@@ -48,19 +67,22 @@ static int swnode_gpio_get_reference(const struct fwnode_handle *fwnode,
 				     struct fwnode_reference_args *args)
 {
 	/*
-	 * We expect all swnode-described GPIOs have GPIO number and
-	 * polarity arguments, hence nargs is set to 2.
+	 * Pass 0 so software_node_get_reference_args() returns the stored
+	 * argument count (2 cells for offset/flags or 3 cells for
+	 * bank/offset/flags) without falling back to fwnode->secondary.
 	 */
-	return fwnode_property_get_reference_args(fwnode, propname, NULL, 2, idx, args);
+	return fwnode_call_int_op(fwnode, get_reference_args, propname,
+				  NULL, 0, idx, args);
 }
 
 struct gpio_desc *swnode_find_gpio(struct fwnode_handle *fwnode,
 				   const char *con_id, unsigned int idx,
 				   unsigned long *flags)
 {
+	struct fwnode_reference_args args = { };
 	const struct software_node *swnode;
-	struct fwnode_reference_args args;
 	struct gpio_desc *desc;
+	u64 offset, lflags;
 	char propname[32]; /* 32 is max size of property name */
 	int ret = 0;
 
@@ -88,13 +110,16 @@ struct gpio_desc *swnode_find_gpio(struct fwnode_handle *fwnode,
 	}
 
 	struct gpio_device *gdev __free(gpio_device_put) =
-					swnode_get_gpio_device(args.fwnode);
+				swnode_get_gpio_device(&args, &offset, &lflags);
 	fwnode_handle_put(args.fwnode);
 	if (IS_ERR(gdev))
 		return ERR_CAST(gdev);
 
-	desc = gpio_device_get_desc(gdev, args.args[0]);
-	*flags = args.args[1]; /* We expect native GPIO flags */
+	if (offset >= gdev->ngpio)
+		return ERR_PTR(-EINVAL);
+
+	desc = gpio_device_get_desc(gdev, offset);
+	*flags = lflags; /* We expect native GPIO flags */
 
 	pr_debug("%s: parsed '%s' property of node '%pfwP[%d]' - status (%d)\n",
 		 __func__, propname, fwnode, idx, PTR_ERR_OR_ZERO(desc));
