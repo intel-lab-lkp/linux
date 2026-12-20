@@ -35,6 +35,7 @@
 #define GPIO_TYPE_V2		(0x01000C2B)
 #define GPIO_TYPE_V2_1		(0x0101157C)
 #define GPIO_TYPE_V2_2		(0x010219C8)
+#define GPIO_TYPE_V2_7		(0x01074D2E)
 
 static const struct rockchip_gpio_regs gpio_regs_v1 = {
 	.port_dr = 0x00,
@@ -203,7 +204,7 @@ static int rockchip_gpio_set_debounce(struct gpio_chip *gc,
 	const struct rockchip_gpio_regs	*reg = bank->gpio_regs;
 	unsigned long flags, div_reg, freq;
 	bool div_debounce_support;
-	unsigned int cur_div_reg;
+	unsigned int cur_div_reg, divisor;
 	u64 div, max_debounce;
 
 	if (bank->gpio_type == GPIO_TYPE_V2 && !IS_ERR(bank->db_clk)) {
@@ -212,13 +213,19 @@ static int rockchip_gpio_set_debounce(struct gpio_chip *gc,
 		if (!freq)
 			return -EINVAL;
 
-		div = (u64)(GENMASK(23, 0) + 1) * 2 * USEC_PER_SEC;
+		/* GPIO V2.7 uses twice the clock rate instead of half. */
+		if (bank->version_id == GPIO_TYPE_V2_7)
+			divisor = USEC_PER_SEC / 2;
+		else
+			divisor = 2 * USEC_PER_SEC;
+
+		div = (u64)(GENMASK(23, 0) + 1) * divisor;
 		max_debounce = div64_u64(div, freq);
 		if (debounce > max_debounce)
 			return -EINVAL;
 
 		div = (u64)debounce * freq;
-		div_reg = DIV_ROUND_CLOSEST_ULL(div, 2 * USEC_PER_SEC);
+		div_reg = DIV_ROUND_CLOSEST_ULL(div, divisor);
 		div_reg = div_reg ? div_reg - 1 : 0;
 	} else {
 		div_debounce_support = false;
@@ -653,7 +660,7 @@ static void rockchip_clk_put(void *data)
 static int rockchip_get_bank_data(struct rockchip_pin_bank *bank)
 {
 	struct platform_device *pdev = to_platform_device(bank->dev);
-	int id = 0, ret;
+	int ret;
 
 	bank->reg_base = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(bank->reg_base))
@@ -668,12 +675,13 @@ static int rockchip_get_bank_data(struct rockchip_pin_bank *bank)
 	if (IS_ERR(bank->clk))
 		return PTR_ERR(bank->clk);
 
-	id = readl(bank->reg_base + gpio_regs_v2.version_id);
+	bank->version_id = readl(bank->reg_base + gpio_regs_v2.version_id);
 
-	switch (id) {
+	switch (bank->version_id) {
 	case GPIO_TYPE_V2:
 	case GPIO_TYPE_V2_1:
 	case GPIO_TYPE_V2_2:
+	case GPIO_TYPE_V2_7:
 		bank->gpio_regs = &gpio_regs_v2;
 		bank->gpio_type = GPIO_TYPE_V2;
 		bank->db_clk = of_clk_get(bank->of_node, 1);
@@ -692,7 +700,8 @@ static int rockchip_get_bank_data(struct rockchip_pin_bank *bank)
 		bank->gpio_type = GPIO_TYPE_V1;
 		break;
 	default:
-		dev_err(bank->dev, "unsupported version ID: 0x%08x\n", id);
+		dev_err(bank->dev, "unsupported version ID: 0x%08x\n",
+			bank->version_id);
 		return -ENODEV;
 	}
 
@@ -812,6 +821,7 @@ static void rockchip_gpio_remove(struct platform_device *pdev)
 
 static const struct of_device_id rockchip_gpio_match[] = {
 	{ .compatible = "rockchip,gpio-bank" },
+	{ .compatible = "rockchip,rk3572-gpio-bank" },
 	{ .compatible = "rockchip,rk3188-gpio-bank0" },
 	{ }
 };
