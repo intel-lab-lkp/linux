@@ -80,6 +80,7 @@ struct mlxbf2_gpio_param {
 	void __iomem *io;
 	struct resource *res;
 	struct mutex *lock;
+	unsigned int users;
 };
 
 static struct resource yu_arm_gpio_lock_res =
@@ -91,6 +92,20 @@ static struct mlxbf2_gpio_param yu_arm_gpio_lock_param = {
 	.res = &yu_arm_gpio_lock_res,
 	.lock = &yu_arm_gpio_lock_mutex,
 };
+
+static void mlxbf2_gpio_put_lock_res(void *data)
+{
+	struct resource *res = yu_arm_gpio_lock_param.res;
+
+	guard(mutex)(yu_arm_gpio_lock_param.lock);
+
+	if (--yu_arm_gpio_lock_param.users)
+		return;
+
+	iounmap(yu_arm_gpio_lock_param.io);
+	yu_arm_gpio_lock_param.io = NULL;
+	release_mem_region(res->start, resource_size(res));
+}
 
 /* Request memory region and map yu_arm_gpio_lock resource */
 static int mlxbf2_gpio_get_lock_res(struct platform_device *pdev)
@@ -109,19 +124,26 @@ static int mlxbf2_gpio_get_lock_res(struct platform_device *pdev)
 	res = yu_arm_gpio_lock_param.res;
 	size = resource_size(res);
 
-	if (!devm_request_mem_region(dev, res->start, size, res->name)) {
+	if (!request_mem_region(res->start, size, res->name)) {
 		ret = -EFAULT;
 		goto exit;
 	}
 
-	yu_arm_gpio_lock_param.io = devm_ioremap(dev, res->start, size);
-	if (!yu_arm_gpio_lock_param.io)
+	yu_arm_gpio_lock_param.io = ioremap(res->start, size);
+	if (!yu_arm_gpio_lock_param.io) {
+		release_mem_region(res->start, size);
 		ret = -ENOMEM;
+	}
 
 exit:
+	if (!ret)
+		yu_arm_gpio_lock_param.users++;
 	mutex_unlock(yu_arm_gpio_lock_param.lock);
 
-	return ret;
+	if (ret)
+		return ret;
+
+	return devm_add_action_or_reset(dev, mlxbf2_gpio_put_lock_res, NULL);
 }
 
 /*
