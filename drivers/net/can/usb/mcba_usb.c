@@ -884,6 +884,7 @@ static int mcba_usb_probe(struct usb_interface *intf,
 
 cleanup_unregister_candev:
 	unregister_candev(priv->netdev);
+	mcba_urb_unlink(priv);
 
 cleanup_free_candev:
 	free_candev(netdev);
