@@ -2237,10 +2237,15 @@ static int bitmap_load(struct mddev *mddev)
 	}
 	bitmap_close_sync(mddev);
 
-	if (mddev->degraded == 0
-	    || bitmap->events_cleared == mddev->events)
-		/* no need to keep dirty bits to optimise a
-		 * re-add of a missing device */
+	/*
+	 * Dirty bits tell where a missing device is out of date, keep them
+	 * for its re-add. Except if the bitmap is new: the array is new, or
+	 * the bitmap is being added to a running array (not MD_NOT_READY).
+	 * Then all bits are set and tell nothing.
+	 */
+	if (mddev->degraded == 0 ||
+	    (bitmap->events_cleared == mddev->events &&
+	     (!mddev->events || !test_bit(MD_NOT_READY, &mddev->flags))))
 		start = mddev->resync_offset;
 
 	mutex_lock(&mddev->bitmap_info.mutex);
