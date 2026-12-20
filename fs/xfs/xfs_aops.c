@@ -126,12 +126,12 @@ xfs_imap_valid(
 	    offset >= wpc->iomap.offset + wpc->iomap.length)
 		return false;
 	/*
-	 * If this is a COW mapping, it is sufficient to check that the mapping
-	 * covers the offset. Be careful to check this first because the caller
-	 * can revalidate a COW mapping without updating the data seqno.
+	 * A previous ioend can move this extent out of the COW fork.  If
+	 * those blocks have since been freed, the cached address can belong
+	 * to another file.  Revalidate after locking each folio.
 	 */
 	if (wpc->iomap.flags & IOMAP_F_SHARED)
-		return true;
+		return false;
 
 	/*
 	 * This is not a COW mapping. Check the sequence number of the data fork
@@ -181,9 +181,7 @@ xfs_map_blocks(
 	/*
 	 * COW fork blocks can overlap data fork blocks even if the blocks
 	 * aren't shared.  COW I/O always takes precedent, so we must always
-	 * check for overlap on reflink inodes unless the mapping is already a
-	 * COW one, or the COW fork hasn't changed from the last time we looked
-	 * at it.
+	 * check for overlap unless the COW fork hasn't changed.
 	 *
 	 * It's safe to check the COW fork if_seq here without the ILOCK because
 	 * we've indirectly protected against concurrent updates: writeback has
