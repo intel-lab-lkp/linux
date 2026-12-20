@@ -164,8 +164,13 @@ static int ftgmac100_reset_and_config_mac(struct ftgmac100 *priv)
 {
 	u32 maccr = 0;
 
-	/* Aspeed RMII needs SCU reset to clear status */
-	if (priv->is_aspeed && priv->netdev->phydev->interface == PHY_INTERFACE_MODE_RMII) {
+	/* Aspeed RMII needs SCU reset to clear status; skip when no reset
+	 * line exists or when this MAC hosts an embedded MDIO bus sharing
+	 * the MAC reset domain.
+	 */
+	if (priv->is_aspeed && priv->rst && !priv->mii_bus &&
+	    priv->netdev->phydev &&
+	    priv->netdev->phydev->interface == PHY_INTERFACE_MODE_RMII) {
 		int err;
 
 		err = reset_control_assert(priv->rst);
