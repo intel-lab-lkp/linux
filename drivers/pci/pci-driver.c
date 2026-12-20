@@ -609,8 +609,26 @@ static void pci_pm_default_resume(struct pci_dev *pci_dev)
 	pci_enable_wake(pci_dev, PCI_D0, false);
 }
 
+/*
+ * Firmware power-up methods may access devices below a bridge, which they
+ * find through its bus numbers, so put those back before powering it up.
+ */
+static void pci_pm_restore_busnrs(struct pci_dev *pci_dev)
+{
+	u32 saved, val;
+
+	if (pci_dev->hdr_type != PCI_HEADER_TYPE_BRIDGE || !pci_dev->state_saved)
+		return;
+
+	saved = pci_dev->saved_config_space[PCI_PRIMARY_BUS / 4];
+	pci_read_config_dword(pci_dev, PCI_PRIMARY_BUS, &val);
+	if (val != saved && !PCI_POSSIBLE_ERROR(val))
+		pci_write_config_dword(pci_dev, PCI_PRIMARY_BUS, saved);
+}
+
 static void pci_pm_default_resume_early(struct pci_dev *pci_dev)
 {
+	pci_pm_restore_busnrs(pci_dev);
 	pci_pm_power_up_and_verify_state(pci_dev);
 	pci_restore_state(pci_dev);
 	pci_pme_restore(pci_dev);
