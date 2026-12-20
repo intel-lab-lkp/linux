@@ -1537,10 +1537,12 @@ static void buf_cleanup(struct vb2_buffer *vb)
 static int start_streaming(struct vb2_queue *q, unsigned int count)
 {
 	int seqnr = 0;
+	unsigned long flags;
 	struct bttv_buffer *buf;
 	struct bttv *btv = vb2_get_drv_priv(q);
 
 	if (!check_alloc_btres_lock(btv, RESOURCE_VIDEO_STREAM)) {
+		spin_lock_irqsave(&btv->s_lock, flags);
 		if (btv->field_count)
 			seqnr++;
 		while (!list_empty(&btv->capture)) {
@@ -1551,6 +1553,7 @@ static int start_streaming(struct vb2_queue *q, unsigned int count)
 			vb2_buffer_done(&buf->vbuf.vb2_buf,
 					VB2_BUF_STATE_QUEUED);
 		}
+		spin_unlock_irqrestore(&btv->s_lock, flags);
 		return -EBUSY;
 	}
 	if (!vb2_is_streaming(&btv->vbiq)) {
