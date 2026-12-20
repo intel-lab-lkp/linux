@@ -9847,6 +9847,8 @@ static int sysfs_slab_add(struct kmem_cache *s)
 	struct kset *kset = cache_kset(s);
 	int unmergeable = slab_unmergeable(s);
 
+	kobject_init(&s->kobj, &slab_ktype);
+
 	if (!unmergeable && disable_higher_order_debug &&
 			(slub_debug & DEBUG_METADATA_FLAGS))
 		unmergeable = 1;
@@ -9870,7 +9872,7 @@ static int sysfs_slab_add(struct kmem_cache *s)
 	}
 
 	s->kobj.kset = kset;
-	err = kobject_init_and_add(&s->kobj, &slab_ktype, NULL, "%s", name);
+	err = kobject_add(&s->kobj, NULL, "%s", name);
 	/*
 	 * Intentionally skip kobject_put(). See commit 2420baa8e046
 	 * ("mm/slab: Allow cache creation to proceed even if sysfs
