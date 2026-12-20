@@ -5054,7 +5054,8 @@ static inline int throttled_hierarchy(struct cfs_rq *cfs_rq);
 static long __calc_smp_shares(struct cfs_rq *cfs_rq, long tg_shares, long shares_max)
 {
 	struct task_group *tg = cfs_rq->tg;
-	long tg_weight, load, shares;
+	long tg_weight, load;
+	s64 shares;
 
 	load = max(scale_load_down(cfs_rq->load.weight), cfs_rq->avg.load_avg);
 
@@ -5064,9 +5065,9 @@ static long __calc_smp_shares(struct cfs_rq *cfs_rq, long tg_shares, long shares
 	tg_weight -= cfs_rq->tg_load_avg_contrib;
 	tg_weight += load;
 
-	shares = (tg_shares * load);
+	shares = (s64)tg_shares * load;
 	if (tg_weight)
-		shares /= tg_weight;
+		shares = div64_long(shares, tg_weight);
 
 	/*
 	 * MIN_SHARES has to be unscaled here to support per-CPU partitioning
