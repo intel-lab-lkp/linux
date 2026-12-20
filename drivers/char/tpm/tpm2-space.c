@@ -209,7 +209,7 @@ static int tpm2_map_command(struct tpm_chip *chip, u32 attrs, u8 *cmd)
 	__be32 *handle;
 	int i;
 
-	nr_handles = (attrs >> TPM2_CC_ATTR_CHANDLES) & GENMASK(2, 0);
+	nr_handles = tpm2_cmd_handles(attrs);
 
 	handle = (__be32 *)&cmd[TPM_HEADER_SIZE];
 	for (i = 0; i < nr_handles; i++, handle++) {
@@ -226,7 +226,7 @@ static int tpm_find_and_validate_cc(struct tpm_chip *chip, const void *cmd,
 				    size_t len, u32 *cc_attrs)
 {
 	const struct tpm_header *header = cmd;
-	unsigned int nr_handles;
+	size_t handle_bytes;
 	u32 cc, attrs;
 	int i;
 
@@ -242,9 +242,8 @@ static int tpm_find_and_validate_cc(struct tpm_chip *chip, const void *cmd,
 	}
 
 	attrs = chip->cc_attrs_tbl[i];
-	nr_handles =
-		4 * ((attrs >> TPM2_CC_ATTR_CHANDLES) & GENMASK(2, 0));
-	if (len < TPM_HEADER_SIZE + 4 * nr_handles) {
+	handle_bytes = sizeof(u32) * tpm2_cmd_handles(attrs);
+	if (len < TPM_HEADER_SIZE + 4 * handle_bytes) {
 		dev_dbg(&chip->dev, "%s: insufficient command length %zu",
 			__func__, len);
 		return -EINVAL;
