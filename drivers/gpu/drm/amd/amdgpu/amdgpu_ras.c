@@ -5017,6 +5017,12 @@ void amdgpu_ras_pre_reset(struct amdgpu_device *adev,
 {
 	struct amdgpu_device *tmp_adev = NULL;
 
+	if (!device_list) {
+		if (amdgpu_uniras_enabled(adev))
+			amdgpu_ras_mgr_pre_reset(adev);
+		return;
+	}
+
 	list_for_each_entry(tmp_adev, device_list, reset_list) {
 		if (amdgpu_uniras_enabled(tmp_adev))
 			amdgpu_ras_mgr_pre_reset(tmp_adev);
@@ -5027,6 +5033,12 @@ void amdgpu_ras_post_reset(struct amdgpu_device *adev,
 					  struct list_head *device_list)
 {
 	struct amdgpu_device *tmp_adev = NULL;
+
+	if (!device_list) {
+		if (amdgpu_uniras_enabled(adev))
+			amdgpu_ras_mgr_post_reset(adev);
+		return;
+	}
 
 	list_for_each_entry(tmp_adev, device_list, reset_list) {
 		if (amdgpu_uniras_enabled(tmp_adev))

@@ -5541,18 +5541,6 @@ static void amdgpu_device_recovery_prepare(struct amdgpu_device *adev,
 	}
 }
 
-static void amdgpu_device_recovery_get_reset_lock(struct amdgpu_device *adev,
-						  struct list_head *device_list)
-{
-	struct amdgpu_device *tmp_adev = NULL;
-
-	if (list_empty(device_list))
-		return;
-	tmp_adev =
-		list_first_entry(device_list, struct amdgpu_device, reset_list);
-	amdgpu_device_lock_reset_domain(tmp_adev->reset_domain);
-}
-
 static void amdgpu_device_recovery_put_reset_lock(struct amdgpu_device *adev,
 						  struct list_head *device_list)
 {
@@ -5837,19 +5825,23 @@ int amdgpu_device_gpu_recover(struct amdgpu_device *adev,
 	reset_context->hive = hive;
 	INIT_LIST_HEAD(&device_list);
 
-	amdgpu_device_recovery_prepare(adev, &device_list, hive);
+	if (hive)
+		amdgpu_device_recovery_prepare(adev, &device_list, hive);
 
 	if (!amdgpu_sriov_vf(adev)) {
-		r = amdgpu_device_health_check(&device_list);
+		r = hive ? amdgpu_device_health_check(&device_list) :
+			   amdgpu_device_bus_status_check(adev);
 		if (r)
 			goto end_reset;
 	}
 
 	/* Cannot be called after locking reset domain */
-	amdgpu_ras_pre_reset(adev, &device_list);
+	amdgpu_ras_pre_reset(adev, hive ? &device_list : NULL);
 
 	/* We need to lock reset domain only once both for XGMI and single device */
-	amdgpu_device_recovery_get_reset_lock(adev, &device_list);
+	amdgpu_device_lock_reset_domain(adev->reset_domain);
+	if (!hive)
+		amdgpu_device_recovery_prepare(adev, &device_list, NULL);
 
 	/* unmap all the mappings of doorbell and framebuffer to prevent user space from
 	 * accessing them
@@ -5884,8 +5876,8 @@ post_resume:
 	if (r)
 		goto reset_unlock;
 reset_unlock:
-	amdgpu_device_recovery_put_reset_lock(adev, &device_list);
-	amdgpu_ras_post_reset(adev, &device_list);
+	amdgpu_device_unlock_reset_domain(adev->reset_domain);
+	amdgpu_ras_post_reset(adev, hive ? &device_list : NULL);
 end_reset:
 	if (hive) {
 		mutex_unlock(&hive->hive_lock);
@@ -6296,8 +6288,8 @@ pci_ers_result_t amdgpu_pci_error_detected(struct pci_dev *pdev, pci_channel_sta
 		memset(&reset_context, 0, sizeof(reset_context));
 		INIT_LIST_HEAD(&device_list);
 
+		amdgpu_device_lock_reset_domain(adev->reset_domain);
 		amdgpu_device_recovery_prepare(adev, &device_list, hive);
-		amdgpu_device_recovery_get_reset_lock(adev, &device_list);
 		amdgpu_device_halt_activities(adev, NULL, &reset_context, &device_list,
 					      hive, false);
 		adev->pcie_reset_ctx.reset_prepared = true;
