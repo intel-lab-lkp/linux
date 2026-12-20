@@ -544,6 +544,7 @@ static int asus_raw_event(struct hid_device *hdev,
 		struct hid_report *report, u8 *data, int size)
 {
 	struct asus_drvdata *drvdata = hid_get_drvdata(hdev);
+	bool has_input;
 	int ret;
 
 	if (size < 2) {
@@ -554,10 +555,13 @@ static int asus_raw_event(struct hid_device *hdev,
 	if (drvdata->battery && data[0] == BATTERY_REPORT_ID)
 		return asus_report_battery(drvdata, data, size);
 
-	if (drvdata->tp && data[0] == INPUT_REPORT_ID)
+	/* As in asus_probe(): input may be NULL, or freed if not claimed */
+	has_input = drvdata->input && (hdev->claimed & HID_CLAIMED_INPUT);
+
+	if (drvdata->tp && data[0] == INPUT_REPORT_ID && has_input)
 		return asus_report_input(drvdata, data, size);
 
-	if (drvdata->quirks & QUIRK_MEDION_E1239T)
+	if ((drvdata->quirks & QUIRK_MEDION_E1239T) && has_input)
 		return asus_e1239t_event(drvdata, data, size);
 
 	/*
