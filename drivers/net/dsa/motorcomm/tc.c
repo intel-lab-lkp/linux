@@ -1224,26 +1224,41 @@ static u16 yt921x_acl_activated_ports(const struct yt921x_priv *priv)
 	return mask;
 }
 
-static unsigned int
+static struct yt921x_acl_rule *
 yt921x_acl_find(const struct yt921x_priv *priv, enum tc_setup_type type,
-		unsigned long tag, u16 ports_mask)
+		unsigned long tag, u16 ports_mask, unsigned int *entidp,
+		bool *is_clonep)
 {
+	int shared_cnt = 0;
+
 	for (unsigned int blkid = 0; blkid < YT921X_ACL_BLK_NUM; blkid++) {
 		const struct yt921x_acl_blk *aclblk = priv->acl_blks[blkid];
 
 		if (!aclblk)
 			continue;
 
-		for (unsigned int i = 0; i < YT921X_ACL_ENT_PER_BLK; i++)
-			if (aclblk->rules[i] && aclblk->rules[i]->tag == tag &&
-			    aclblk->rules[i]->type == type &&
+		for (unsigned int i = 0; i < YT921X_ACL_ENT_PER_BLK; i++) {
+			struct yt921x_acl_rule *aclrule = aclblk->rules[i];
+
+			if (!aclrule)
+				continue;
+			if (aclrule->tag != tag || aclrule->type != type)
+				continue;
+			shared_cnt++;
+			if (ports_mask &&
 			    FIELD_GET(YT921X_ACL_KEYb_SPORTS_M,
-				      aclblk->rules[i]->entries[0].key[1]) ==
-			    ports_mask)
-				return YT921X_ACL_ENT_PER_BLK * blkid + i;
+				      aclrule->entries[0].key[1]) != ports_mask)
+				continue;
+
+			if (entidp)
+				*entidp = YT921X_ACL_ENT_PER_BLK * blkid + i;
+			if (is_clonep)
+				*is_clonep = shared_cnt > 1;
+			return aclrule;
+		}
 	}
 
-	return UINT_MAX;
+	return NULL;
 }
 
 static unsigned int
@@ -1381,14 +1396,13 @@ yt921x_acl_del(struct yt921x_priv *priv, enum tc_setup_type type,
 	int res;
 	int ret;
 
-	entid = yt921x_acl_find(priv, type, tag, ports_mask);
-	if (entid == UINT_MAX)
+	aclrule = yt921x_acl_find(priv, type, tag, ports_mask, &entid, NULL);
+	if (!aclrule)
 		return -ENOENT;
 
 	blkid = entid / YT921X_ACL_ENT_PER_BLK;
 	binid = entid % YT921X_ACL_ENT_PER_BLK;
 	aclblk = priv->acl_blks[blkid];
-	aclrule = aclblk->rules[binid];
 
 	aclblk->rules[binid] = NULL;
 	ret = yt921x_acl_commit(priv, entid, aclrule->mask);
