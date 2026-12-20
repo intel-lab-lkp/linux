@@ -131,6 +131,11 @@ static struct devfreq_dev_profile panthor_devfreq_profile = {
 	.get_cur_freq = panthor_devfreq_get_cur_freq,
 };
 
+static void panthor_devfreq_unregister_cooling(void *data)
+{
+	devfreq_cooling_unregister(data);
+}
+
 int panthor_devfreq_init(struct panthor_device *ptdev)
 {
 	/* There's actually 2 regulators (mali and sram), but the OPP core only
@@ -261,10 +266,18 @@ int panthor_devfreq_init(struct panthor_device *ptdev)
 	}
 
 	cooling = devfreq_cooling_em_register(pdevfreq->devfreq, NULL);
-	if (IS_ERR(cooling))
+	if (IS_ERR(cooling)) {
 		DRM_DEV_INFO(dev, "Failed to register cooling device\n");
+		return 0;
+	}
 
-	return 0;
+	/*
+	 * The devfreq device is device-managed: unregister the cooling device
+	 * with it, so a later probe failure or unbind does not leave the
+	 * thermal core holding a cooling device that points at a freed devfreq.
+	 */
+	return devm_add_action_or_reset(dev, panthor_devfreq_unregister_cooling,
+					cooling);
 }
 
 void panthor_devfreq_resume(struct panthor_device *ptdev)
