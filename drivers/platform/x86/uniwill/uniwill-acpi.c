@@ -3164,7 +3164,17 @@ static struct uniwill_device_descriptor x4sp4nal_descriptor __initdata = {
 };
 
 static struct uniwill_device_descriptor slimbook_executive_rpl_descriptor __initdata = {
-	.features = UNIWILL_FEATURE_BATTERY_CHARGE_LIMIT,
+	.features = UNIWILL_FEATURE_FN_LOCK |
+		    UNIWILL_FEATURE_SUPER_KEY |
+		    UNIWILL_FEATURE_BATTERY_CHARGE_LIMIT |
+		    UNIWILL_FEATURE_CPU_TEMP |
+		    UNIWILL_FEATURE_PRIMARY_FAN |
+		    UNIWILL_FEATURE_SECONDARY_FAN |
+		    UNIWILL_FEATURE_KEYBOARD_BACKLIGHT |
+		    UNIWILL_FEATURE_AC_AUTO_BOOT |
+		    UNIWILL_FEATURE_USB_POWERSHARE,
+	.kbd_led_single_color = true,
+	.kbd_led_max_brightness = 2,
 };
 
 static const struct dmi_system_id uniwill_dmi_table[] __initconst = {
