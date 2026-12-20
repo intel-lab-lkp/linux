@@ -385,6 +385,9 @@ struct pmu {
 	 */
 	int (*event_init)		(struct perf_event *event);
 
+	/* Optional group validation under ctx::mutex at install time. */
+	int (*validate_group)(struct perf_event *event);
+
 	/*
 	 * Notification that the event was mapped or unmapped.  Called
 	 * in the context of the mapping task.

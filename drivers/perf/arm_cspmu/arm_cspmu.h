@@ -162,6 +162,9 @@ struct arm_cspmu_hw_events {
 	/* The events that are active on the PMU for a given logical index. */
 	struct perf_event **events;
 
+	/* First validated event in a fake group-validation context. */
+	struct perf_event *anchor_event;
+
 	/*
 	 * Each bit indicates a logical counter is being used (or not) for an
 	 * event. If cycle counter is supported and there is a gap between
@@ -192,8 +195,12 @@ struct arm_cspmu_impl_ops {
 			      const struct perf_event *event);
 	void (*reset_ev_filter)(struct arm_cspmu *cspmu,
 				const struct perf_event *event);
+	/* Implementation specific event initialization */
+	int (*event_init)(struct perf_event *event);
+
 	/* Implementation specific event validation */
 	int (*validate_event)(struct arm_cspmu *cspmu,
+			      struct arm_cspmu_hw_events *hw_events,
 			      struct perf_event *event);
 	/* Hide/show unsupported events */
 	umode_t (*event_attr_is_visible)(struct kobject *kobj,

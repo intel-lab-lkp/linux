@@ -439,6 +439,11 @@ static u32 pcie_v2_pmu_event_filter(const struct perf_event *event)
 	const struct nv_cspmu_ctx *ctx =
 		to_nv_cspmu_ctx(to_arm_cspmu(event->pmu));
 
+	/* A resolved filter is always nonzero; zero means not initialized yet. */
+	filter = READ_ONCE(event->hw.config1);
+	if (filter)
+		return filter;
+
 	filter = event->attr.config1 & ctx->filter_mask;
 	if (filter != 0)
 		return filter;
@@ -446,7 +451,7 @@ static u32 pcie_v2_pmu_event_filter(const struct perf_event *event)
 	leader = event->group_leader;
 
 	/* Use leader's filter value if its BDF filtering is enabled. */
-	if (event != leader) {
+	if (event != leader && leader->pmu == event->pmu) {
 		lead_filter = pcie_v2_pmu_event_filter(leader);
 		lead_bdf = pcie_v2_pmu_bdf_val_en(lead_filter);
 		if (lead_bdf != 0)
@@ -457,7 +462,39 @@ static u32 pcie_v2_pmu_event_filter(const struct perf_event *event)
 	return ctx->filter_default_val;
 }
 
+static_assert(NV_PCIE_V2_FILTER_DEFAULT != 0);
+
+static int pcie_v2_pmu_event_init(struct perf_event *event)
+{
+	if (event->attr.config == ARM_CSPMU_EVT_CYCLES_DEFAULT)
+		return 0;
+
+	WRITE_ONCE(event->hw.config1, pcie_v2_pmu_event_filter(event));
+	return 0;
+}
+
+static int pcie_v2_pmu_validate_anchor(struct arm_cspmu *cspmu,
+				       struct arm_cspmu_hw_events *hw_events,
+				       u32 new_bdf)
+{
+	struct perf_event *anchor = hw_events->anchor_event;
+	u32 filter;
+
+	if (!anchor)
+		return 0;
+
+	filter = pcie_v2_pmu_event_filter(anchor);
+	if (new_bdf != pcie_v2_pmu_bdf_val_en(filter)) {
+		dev_err_ratelimited(cspmu->dev,
+				    "only one BDF value is supported\n");
+		return -EINVAL;
+	}
+
+	return 0;
+}
+
 static int pcie_v2_pmu_validate_event(struct arm_cspmu *cspmu,
+				   struct arm_cspmu_hw_events *hw_events,
 				   struct perf_event *new_ev)
 {
 	/*
@@ -473,9 +510,15 @@ static int pcie_v2_pmu_validate_event(struct arm_cspmu *cspmu,
 		return 0;
 
 	new_leader = new_ev->group_leader;
-
 	new_filter = pcie_v2_pmu_event_filter(new_ev);
-	new_lead_filter = pcie_v2_pmu_event_filter(new_leader);
+	if (new_leader->pmu == new_ev->pmu) {
+		new_lead_filter = pcie_v2_pmu_event_filter(new_leader);
+	} else if (is_software_event(new_leader)) {
+		/* Software leaders carry no PCIe filter; use the event's own value. */
+		new_lead_filter = new_filter;
+	} else {
+		return -EINVAL;
+	}
 
 	new_bdf = pcie_v2_pmu_bdf_val_en(new_filter);
 	new_lead_bdf = pcie_v2_pmu_bdf_val_en(new_lead_filter);
@@ -483,29 +526,40 @@ static int pcie_v2_pmu_validate_event(struct arm_cspmu *cspmu,
 	new_rp = FIELD_GET(NV_PCIE_V2_FILTER_PORT, new_filter);
 
 	if (new_rp != 0 && new_bdf != 0) {
-		dev_err(cspmu->dev,
-			"RP and BDF filtering are mutually exclusive\n");
+		dev_err_ratelimited(cspmu->dev,
+				    "RP and BDF filtering are mutually exclusive\n");
 		return -EINVAL;
 	}
 
 	if (new_bdf != new_lead_bdf) {
-		dev_err(cspmu->dev,
-			"sibling and leader BDF value should be equal\n");
+		dev_err_ratelimited(cspmu->dev,
+				    "sibling and leader BDF value should be equal\n");
 		return -EINVAL;
 	}
 
-	/* Compare BDF filter on existing events. */
-	idx = find_first_bit(cspmu->hw_events.used_ctrs,
-			     cspmu->cycle_counter_logical_idx);
+	if (!hw_events->events) {
+		if (is_software_event(new_leader))
+			return pcie_v2_pmu_validate_anchor(cspmu, hw_events,
+							   new_bdf);
+		return 0;
+	}
 
-	if (idx != cspmu->cycle_counter_logical_idx) {
-		struct perf_event *leader = cspmu->hw_events.events[idx]->group_leader;
+	/* Compare BDF filter on the first existing non-cycle event. */
+	idx = find_first_bit(hw_events->used_ctrs, cspmu->num_logical_ctrs);
+	if (idx == cspmu->cycle_counter_logical_idx)
+		idx = find_next_bit(hw_events->used_ctrs,
+				    cspmu->num_logical_ctrs, idx + 1);
 
-		const u32 lead_filter = pcie_v2_pmu_event_filter(leader);
-		const u32 lead_bdf = pcie_v2_pmu_bdf_val_en(lead_filter);
+	if (idx < cspmu->num_logical_ctrs) {
+		struct perf_event *existing_event = hw_events->events[idx];
 
-		if (new_lead_bdf != lead_bdf) {
-			dev_err(cspmu->dev, "only one BDF value is supported\n");
+		/* The existing event's group leader may be a software event. */
+		const u32 existing_filter = pcie_v2_pmu_event_filter(existing_event);
+		const u32 existing_bdf = pcie_v2_pmu_bdf_val_en(existing_filter);
+
+		if (new_lead_bdf != existing_bdf) {
+			dev_err_ratelimited(cspmu->dev,
+					    "only one BDF value is supported\n");
 			return -EINVAL;
 		}
 	}
@@ -640,12 +694,13 @@ static u64 pcie_tgt_pmu_dst_addr_mask(const struct perf_event *event)
 }
 
 static int pcie_tgt_pmu_validate_event(struct arm_cspmu *cspmu,
+				   struct arm_cspmu_hw_events *hw_events,
 				   struct perf_event *new_ev)
 {
 	u64 base, mask;
 	int idx;
 
-	if (!pcie_tgt_pmu_addr_en(new_ev))
+	if (!pcie_tgt_pmu_addr_en(new_ev) || !hw_events->events)
 		return 0;
 
 	/* Make sure there is a slot available for the address filter. */
@@ -714,8 +769,8 @@ static void pcie_tgt_pmu_set_ev_filter(struct arm_cspmu *cspmu,
 		idx = pcie_tgt_find_addr_idx(cspmu, base, mask, false);
 
 		if (idx < 0) {
-			dev_err(cspmu->dev,
-				"Unable to find a slot for address filtering\n");
+			dev_err_ratelimited(cspmu->dev,
+					    "Unable to find a slot for address filtering\n");
 			writel(0, cspmu->base0 + filter2_offset);
 			return;
 		}
@@ -754,8 +809,8 @@ static void pcie_tgt_pmu_reset_ev_filter(struct arm_cspmu *cspmu,
 	idx = pcie_tgt_find_addr_idx(cspmu, base, mask, true);
 
 	if (idx < 0) {
-		dev_err(cspmu->dev,
-			"Unable to find the address filter slot to reset\n");
+		dev_err_ratelimited(cspmu->dev,
+				    "Unable to find the address filter slot to reset\n");
 		return;
 	}
 
@@ -911,6 +966,7 @@ static const struct nv_cspmu_match nv_cspmu_match[] = {
 		.get_filter2 = nv_cspmu_event_filter2,
 	  },
 	  .ops = {
+		.event_init = pcie_v2_pmu_event_init,
 		.validate_event = pcie_v2_pmu_validate_event,
 		.reset_ev_filter = nv_cspmu_reset_ev_filter,
 	  }
@@ -1028,6 +1084,7 @@ static int nv_cspmu_init_ops(struct arm_cspmu *cspmu)
 	cspmu->impl.ctx = ctx;
 
 	/* NVIDIA specific callbacks. */
+	SET_OP(event_init, impl_ops, match, NULL);
 	SET_OP(validate_event, impl_ops, match, NULL);
 	SET_OP(event_type, impl_ops, match, NULL);
 	SET_OP(is_cycle_counter_event, impl_ops, match, NULL);
