@@ -24,6 +24,11 @@
 #define CREATE_TRACE_POINTS
 #include "trace.h"
 
+static inline bool kvm_riscv_vcpu_running(struct kvm_vcpu *vcpu)
+{
+	return !kvm_riscv_vcpu_stopped(vcpu) && !vcpu->arch.pause;
+}
+
 static DEFINE_PER_CPU(struct kvm_vcpu *, kvm_former_vcpu);
 
 void kvm_riscv_clear_former_vcpu(void)
@@ -708,12 +713,11 @@ static int kvm_riscv_check_vcpu_requests(struct kvm_vcpu *vcpu)
 	if (kvm_request_pending(vcpu)) {
 		if (kvm_check_request(KVM_REQ_SLEEP, vcpu)) {
 			kvm_vcpu_srcu_read_unlock(vcpu);
-			rcuwait_wait_event(wait,
-				(!kvm_riscv_vcpu_stopped(vcpu)) && (!vcpu->arch.pause),
-				TASK_INTERRUPTIBLE);
+			rcuwait_wait_event(wait, kvm_riscv_vcpu_running(vcpu),
+					   TASK_INTERRUPTIBLE);
 			kvm_vcpu_srcu_read_lock(vcpu);
 
-			if (kvm_riscv_vcpu_stopped(vcpu) || vcpu->arch.pause) {
+			if (!kvm_riscv_vcpu_running(vcpu)) {
 				/*
 				 * Awaken to handle a signal, request to
 				 * sleep again later.
