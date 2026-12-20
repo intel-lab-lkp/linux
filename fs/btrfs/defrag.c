@@ -959,7 +959,7 @@ static int defrag_collect_targets(struct btrfs_inode *inode,
 	while (cur < start + len) {
 		struct extent_map *em;
 		struct defrag_target_range *new;
-		bool next_mergeable = true;
+		struct defrag_target_range *last;
 		u64 range_len;
 
 		last_is_target = false;
@@ -1020,70 +1020,33 @@ static int defrag_collect_targets(struct btrfs_inode *inode,
 			goto next;
 
 		/*
-		 * For do_compress case, we want to compress all valid file
-		 * extents, thus no @extent_thresh or mergeable check.
+		 * For compression we want all valid extents. Otherwise skip
+		 * large extents and those already at their maximum capacity.
 		 */
-		if (do_compress)
-			goto add;
-
-		/* Skip too large extent */
-		if (em->len >= extent_thresh)
+		if (!do_compress && (em->len >= extent_thresh ||
+				     em->len >= get_extent_max_capacity(fs_info, em)))
 			goto next;
 
 		/*
-		 * Skip extents already at its max capacity, this is mostly for
-		 * compressed extents, which max cap is only 128K.
+		 * If we can extend the last target, there's no need to look up
+		 * the next extent. On a cache miss that requires a tree search.
 		 */
-		if (em->len >= get_extent_max_capacity(fs_info, em))
-			goto next;
-
-		/*
-		 * Normally there are no more extents after an inline one, thus
-		 * @next_mergeable will normally be false and not defragged.
-		 * So if an inline extent passed all above checks, just add it
-		 * for defrag, and be converted to regular extents.
-		 */
-		if (em->disk_bytenr == EXTENT_MAP_INLINE)
-			goto add;
-
-		next_mergeable = defrag_check_next_extent(&inode->vfs_inode, em,
-						extent_thresh, newer_than, locked);
-		if (!next_mergeable) {
-			struct defrag_target_range *last;
-
-			/* Empty target list, no way to merge with last entry */
-			if (list_empty(target_list))
-				goto next;
-			last = list_last_entry(target_list,
-					       struct defrag_target_range, list);
-			/* Not mergeable with last entry */
-			if (last->start + last->len != cur)
-				goto next;
-
-			/* Mergeable, fall through to add it to @target_list. */
-		}
-
-add:
-		last_is_target = true;
 		range_len = min(btrfs_extent_map_end(em), start + len) - cur;
-		/*
-		 * This one is a good target, check if it can be merged into
-		 * last range of the target list.
-		 */
-		if (!list_empty(target_list)) {
-			struct defrag_target_range *last;
-
-			last = list_last_entry(target_list,
-					       struct defrag_target_range, list);
-			ASSERT(last->start + last->len <= cur);
-			if (last->start + last->len == cur) {
-				/* Mergeable, enlarge the last entry */
-				last->len += range_len;
-				goto next;
-			}
-			/* Fall through to allocate a new entry */
+		last = list_last_entry_or_null(target_list, struct defrag_target_range, list);
+		ASSERT(!last || last->start + last->len <= cur);
+		if (last && last->start + last->len == cur) {
+			last->len += range_len;
+			last_is_target = true;
+			goto next;
 		}
 
+		/* Inline extents can be converted without a mergeable neighbour. */
+		if (!do_compress && em->disk_bytenr != EXTENT_MAP_INLINE &&
+		    !defrag_check_next_extent(&inode->vfs_inode, em, extent_thresh,
+					      newer_than, locked))
+			goto next;
+
+		last_is_target = true;
 		/* Allocate new defrag_target_range */
 		new = kmalloc_obj(*new, GFP_NOFS);
 		if (!new) {
