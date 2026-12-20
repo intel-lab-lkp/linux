@@ -324,9 +324,16 @@ static int atomisp_csi2_add_gpio_mappings(struct acpi_device *adev)
 		return -ENOMEM;
 	}
 
+	/*
+	 * Initialise the lookup list so cleanup can run after a parse_crs()
+	 * failure. The table is registered only on success.
+	 */
+	INIT_LIST_HEAD(&int3472->gpios.list);
+
 	ret = int3472_discrete_parse_crs(int3472);
 	if (ret) {
 		int3472_discrete_cleanup(int3472);
+		kfree(int3472->sensor_name);
 		kfree(int3472);
 	}
 
