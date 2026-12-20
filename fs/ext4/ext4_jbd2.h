@@ -459,4 +459,112 @@ static inline int ext4_journal_destroy(struct ext4_sb_info *sbi, journal_t *jour
 	return err;
 }
 
+/*
+ * Journal credit declaration.
+ *
+ * A caller that knows every change a handle will make declares them
+ * one by one into a struct ext4_tcred before it starts the handle, then
+ * starts the handle with ext4_tcred_total() credits.  The context
+ * remembers which shared metadata blocks have already been counted, so
+ * that a block modified by several declared operations is reserved
+ * once, as jbd2 will charge it only once:
+ *
+ * - the superblock, once per handle;
+ * - an inode table block, once per object and once per table block;
+ * - a quota entry, once per (type, id) at the largest change declared,
+ *   and the quota file inode once per quota type;
+ * - block and inode bitmaps and group descriptors, at most once per
+ *   group and once per descriptor block in the filesystem;
+ * - the old block of an inode's external xattr block, once per inode.
+ *
+ * Objects are named by a caller-supplied key, normally the inode, so
+ * that an inode that does not exist yet (being created in the same
+ * handle) can be declared before it is allocated.  Each ext4_tcred_*()
+ * call returns the credits it added, so callers can track them per
+ * operation.
+ *
+ * The object table starts in the context and is reallocated when a
+ * handle changes more objects than fit, up to EXT4_TCRED_OBJS_MAX; a
+ * caller that may declare that many calls ext4_tcred_fini() once it has
+ * the total.  An object that cannot be tracked is counted in full.
+ */
+#define EXT4_TCRED_OBJS		8
+#define EXT4_TCRED_OBJS_MAX	1024
+#define EXT4_TCRED_QIDS		12
+
+enum ext4_tcred_qop {
+	EXT4_TCRED_QUOTA_UPDATE	= 1,	/* change an existing quota entry */
+	EXT4_TCRED_QUOTA_DEL	= 2,	/* usage may drop to zero, as UPDATE */
+	EXT4_TCRED_QUOTA_INIT	= 3,	/* entry may have to be allocated */
+};
+
+struct ext4_tcred_obj {
+	const void	*eto_key;
+	u32		 eto_itb;	/* inode table block + 1, 0 if new */
+	u32		 eto_flags;	/* EXT4_TCO_* */
+};
+
+#define EXT4_TCO_INODE		0x01	/* inode table block counted */
+#define EXT4_TCO_XATTR_OLD	0x02	/* old xattr block counted */
+#define EXT4_TCO_ORPHAN		0x04	/* orphan list update counted */
+#define EXT4_TCO_QUOTA(type)	(0x10 << (type)) /* held entry counted */
+#define EXT4_TCO_USER		0x100	/* first flag for ext4_tcred_once() */
+
+struct ext4_tcred_qid {
+	u32	etq_id;
+	u8	etq_type;
+	u8	etq_op;
+};
+
+struct ext4_tcred {
+	struct super_block	*etc_sb;
+	unsigned int		 etc_credits;	/* deduplicated total */
+	unsigned int		 etc_bbitmaps;	/* block bitmap changes */
+	unsigned int		 etc_ibitmaps;	/* inode bitmap changes */
+	unsigned int		 etc_gdescs;	/* group descriptor changes */
+	unsigned int		 etc_qfiles;	/* quota file inodes counted */
+	unsigned short		 etc_nobjs;
+	unsigned short		 etc_maxobjs;
+	struct ext4_tcred_obj	*etc_objs;	/* etc_iobjs or allocated */
+	unsigned short		 etc_nqids;
+	struct ext4_tcred_obj	 etc_iobjs[EXT4_TCRED_OBJS];
+	struct ext4_tcred_qid	 etc_qids[EXT4_TCRED_QIDS];
+};
+
+void ext4_tcred_init(struct ext4_tcred *tc, struct super_block *sb);
+void ext4_tcred_fini(struct ext4_tcred *tc);
+unsigned int ext4_tcred_blocks(struct ext4_tcred *tc, unsigned int blocks);
+unsigned int ext4_tcred_groups(struct ext4_tcred *tc, unsigned int bbitmaps,
+			       unsigned int ibitmaps, unsigned int gdescs);
+unsigned int ext4_tcred_inode(struct ext4_tcred *tc, const void *key,
+			      struct inode *inode);
+bool ext4_tcred_once(struct ext4_tcred *tc, const void *key,
+		     struct inode *inode, unsigned int flag);
+unsigned int ext4_tcred_inode_alloc(struct ext4_tcred *tc, const void *key);
+unsigned int ext4_tcred_orphan(struct ext4_tcred *tc, const void *key,
+			       struct inode *inode);
+unsigned int ext4_tcred_quota(struct ext4_tcred *tc, int type, u32 id,
+			      enum ext4_tcred_qop op);
+bool ext4_tcred_quota_held(struct inode *inode, int type, u32 id);
+unsigned int ext4_tcred_quota_obj(struct ext4_tcred *tc, const void *key,
+				  struct inode *inode, int type);
+unsigned int ext4_tcred_quota_inode(struct ext4_tcred *tc,
+				    struct inode *inode,
+				    enum ext4_tcred_qop op);
+unsigned int ext4_tcred_map(struct ext4_tcred *tc, const void *key,
+			    struct inode *inode, unsigned int nblocks,
+			    unsigned int nextents, unsigned int jblocks);
+unsigned int ext4_tcred_xattr_set(struct ext4_tcred *tc, const void *key,
+				  struct inode *inode, size_t value_len,
+				  bool is_create);
+unsigned int ext4_tcred_dir_add(struct ext4_tcred *tc, const void *key,
+				struct inode *dir);
+unsigned int ext4_tcred_dir_del(struct ext4_tcred *tc, const void *key,
+				struct inode *dir);
+
+static inline unsigned int ext4_tcred_total(const struct ext4_tcred *tc)
+{
+	return tc->etc_credits;
+}
+
 #endif	/* _EXT4_JBD2_H */
