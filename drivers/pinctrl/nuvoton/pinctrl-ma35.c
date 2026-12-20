@@ -201,6 +201,14 @@ static int ma35_pinctrl_dt_node_to_map_func(struct pinctrl_dev *pctldev,
 		return -EINVAL;
 	}
 
+	for (i = 0; i < grp->grp.npins; i++) {
+		if (!pin_get_name(pctldev, grp->grp.pins[i])) {
+			dev_err(npctl->dev, "pin %u of group %s has no name\n",
+				grp->grp.pins[i], np->name);
+			return -EINVAL;
+		}
+	}
+
 	map_num += grp->grp.npins;
 	new_map = kzalloc_objs(*new_map, map_num);
 	if (!new_map)
