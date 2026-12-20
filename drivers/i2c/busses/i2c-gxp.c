@@ -126,8 +126,14 @@ static int gxp_i2c_master_xfer(struct i2c_adapter *adapter,
 	time_left = wait_for_completion_timeout(&drvdata->completion,
 						adapter->timeout);
 	ret = num - drvdata->msgs_remaining;
-	if (time_left == 0)
+	if (time_left == 0) {
+		writew(MASTER_EVT_CLR, drvdata->base + GXP_I2CMCMD);
+		drvdata->state = GXP_I2C_IDLE;
+		drvdata->curr_msg = NULL;
+		drvdata->buf = NULL;
+		drvdata->buf_remaining = 0;
 		return -ETIMEDOUT;
+	}
 
 	if (drvdata->state == GXP_I2C_ADDR_NACK)
 		return -ENXIO;
