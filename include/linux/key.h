@@ -219,7 +219,6 @@ struct key {
 #endif
 
 	unsigned long		flags;		/* status flags (change with bitops) */
-#define KEY_FLAG_DEAD		0	/* set if key type has been deleted */
 #define KEY_FLAG_REVOKED	1	/* set if key had been revoked */
 #define KEY_FLAG_IN_QUOTA	2	/* set if key consumes quota */
 #define KEY_FLAG_USER_CONSTRUCT	3	/* set if key is being constructed in userspace */

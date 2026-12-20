@@ -96,8 +96,8 @@ EXPORT_SYMBOL(key_task_permission);
  * @key: The key to be validated.
  *
  * Check that a key is valid, returning 0 if the key is okay, -ENOKEY if the
- * key is invalidated, -EKEYREVOKED if the key's type has been removed or if
- * the key has been revoked or -EKEYEXPIRED if the key has expired.
+ * key is invalidated, -EKEYREVOKED if the key has been revoked or
+ * -EKEYEXPIRED if the key has expired.
  */
 int key_validate(const struct key *key)
 {
@@ -108,8 +108,7 @@ int key_validate(const struct key *key)
 		return -ENOKEY;
 
 	/* check it's still accessible */
-	if (flags & ((1 << KEY_FLAG_REVOKED) |
-		     (1 << KEY_FLAG_DEAD)))
+	if (flags & (1 << KEY_FLAG_REVOKED))
 		return -EKEYREVOKED;
 
 	/* check it hasn't expired */
