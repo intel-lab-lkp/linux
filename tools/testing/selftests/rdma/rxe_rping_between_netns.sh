@@ -19,6 +19,12 @@ cleanup() {
     ip netns exec "$NS" rdma link del rxe0 2>/dev/null
     ip link delete "$VETH_B" 2>/dev/null
     ip netns del "$NS" 2>/dev/null
+    if [ -n "$OLD_MODE" ]; then
+        for _ in $(seq 1 50); do
+            rdma system set netns "$OLD_MODE" >/dev/null 2>&1 && break
+            sleep 0.1
+        done
+    fi
     modprobe -r rdma_rxe 2>/dev/null
 }
 trap cleanup EXIT
@@ -35,6 +41,16 @@ if ! modinfo rdma_rxe >/dev/null 2>&1; then
 fi
 
 modprobe rdma_rxe || { echo "Failed to load rdma_rxe"; exit 1; }
+
+OLD_MODE=$(rdma system show 2>/dev/null | sed -n 's/.*netns \([^ ]*\).*/\1/p')
+if [ -z "$OLD_MODE" ]; then
+    echo "SKIP: cannot read RDMA netns mode" >&2
+    exit $KSFT_SKIP
+fi
+if ! rdma system set netns exclusive >/dev/null 2>&1; then
+    echo "SKIP: rdma netns exclusive not supported" >&2
+    exit $KSFT_SKIP
+fi
 
 # --- Setup Network Topology ---
 echo "Setting up network namespace and veth pair..."
@@ -55,6 +71,14 @@ ip link set "$VETH_B" up
 echo "Creating RDMA links..."
 ip netns exec "$NS" rdma link add rxe0 type rxe netdev "$VETH_A"
 rdma link add rxe1 type rxe netdev "$VETH_B"
+if ! ip netns exec "$NS" rdma dev show rxe0 >/dev/null 2>&1; then
+    echo "FAILURE: rxe0 not in namespace" >&2
+    exit 1
+fi
+if rdma dev show rxe0 >/dev/null 2>&1; then
+    echo "FAILURE: rxe0 visible in init_net" >&2
+    exit 1
+fi
 
 # Verify UDP 4791 is listening
 check_port() {
