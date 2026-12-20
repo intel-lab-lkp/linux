@@ -220,7 +220,7 @@ static void __init of_cpu_clk_setup(struct device_node *node)
 			goto bail_out;
 		clks[cpu] = clk;
 	}
-	clk_data.clk_num = MAX_CPU;
+	clk_data.clk_num = ncpus;
 	clk_data.clks = clks;
 	of_clk_add_provider(node, of_clk_src_onecell_get, &clk_data);
 
