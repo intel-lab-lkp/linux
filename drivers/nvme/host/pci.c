@@ -4317,6 +4317,16 @@ static int nvme_simple_suspend(struct device *dev)
 	struct nvme_dev *ndev = pci_get_drvdata(to_pci_dev(dev));
 
 	/*
+	 * Give the host memory buffer back and free it. Otherwise it is saved
+	 * in the hibernation image and nvme_setup_host_mem() re-enables it
+	 * after restore with NVME_HOST_MEM_RETURN, although its contents are
+	 * those of snapshot time and the controller has used it, and the boot
+	 * kernel's buffer, since then.
+	 */
+	if (ndev->hmb && !nvme_set_host_mem(ndev, 0))
+		nvme_free_host_mem(ndev);
+
+	/*
 	 * Before a restore the controller is handed over to the image kernel
 	 * within milliseconds and nothing is mounted: disable it, but do not
 	 * request a normal shutdown.
