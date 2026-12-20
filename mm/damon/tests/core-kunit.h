@@ -2556,6 +2556,49 @@ static void damon_test_phys_addr_over_4g(struct kunit *test)
 #endif
 }
 
+static void damon_test_report_queue(struct kunit *test)
+{
+	struct damon_report_queue queue = {};
+	struct damon_report report = {
+		.type = DAMON_REPORT_TYPE_USER_REPORT,
+		.addr_range = { .start = 0, .end = 1 },
+	};
+	struct damon_addr_range first = report.addr_range;
+	struct damon_addr_range *last = &report.addr_range;
+	unsigned long first_at, last_at;
+	unsigned int i;
+
+	queue.reports = kunit_kzalloc(test,
+			4 * sizeof(*queue.reports), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, queue.reports);
+	for (i = 0; i < 4; i++)
+		seqcount_init(&queue.reports[i].seq);
+	queue.size = 4;
+
+	KUNIT_ASSERT_EQ(test, damon_submit_report_to(&queue, &report), 0);
+	first_at = report.jiffies;
+	KUNIT_EXPECT_TRUE(test, damon_report_exist_in(&queue, report.type,
+			&first, first_at));
+	KUNIT_EXPECT_FALSE(test, damon_report_exist_in(&queue, report.type,
+			&first, first_at + 1));
+	for (i = 0; i < queue.size; i++) {
+		report.addr_range.start = 10 + i;
+		report.addr_range.end = 11 + i;
+		KUNIT_ASSERT_EQ(test,
+				damon_submit_report_to(&queue, &report), 0);
+	}
+	last_at = report.jiffies;
+	KUNIT_EXPECT_FALSE(test, damon_report_exist_in(&queue, report.type,
+			&first, first_at));
+	KUNIT_EXPECT_TRUE(test, damon_report_exist_in(&queue, report.type,
+			last, last_at));
+
+	atomic_set(&queue.lock, 1);
+	KUNIT_EXPECT_EQ(test, damon_submit_report_to(&queue, &report),
+			-EBUSY);
+	atomic_set(&queue.lock, 0);
+}
+
 static struct kunit_case damon_test_cases[] = {
 	KUNIT_CASE(damon_test_target),
 	KUNIT_CASE(damon_test_regions),
@@ -2604,6 +2647,7 @@ static struct kunit_case damon_test_cases[] = {
 	KUNIT_CASE(damon_test_call),
 	KUNIT_CASE(damon_test_phys_addr),
 	KUNIT_CASE(damon_test_phys_addr_over_4g),
+	KUNIT_CASE(damon_test_report_queue),
 	{},
 };
 
