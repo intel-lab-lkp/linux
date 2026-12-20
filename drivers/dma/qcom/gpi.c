@@ -287,11 +287,6 @@ union __packed gpi_event {
 	struct __packed gpi_ere gpi_ere;
 };
 
-enum gpii_irq_settings {
-	DEFAULT_IRQ_SETTINGS,
-	MASK_IEOB_SETTINGS,
-};
-
 enum gpi_ev_state {
 	DEFAULT_EV_CH_STATE = 0,
 	EV_STATE_NOT_ALLOCATED = DEFAULT_EV_CH_STATE,
@@ -603,15 +598,53 @@ static void gpi_disable_interrupts(struct gpii *gpii)
 	gpii->configured_irq = false;
 }
 
+/*
+ * GPII only uses one EV ring per gpii so we can globally
+ * enable/disable the IEOB interrupt.
+ */
+static void gpi_enable_ieob_irq(struct gpii *gpii, bool enable)
+{
+	if (enable)
+		gpii->cntxt_type_irq_msk |= GPII_n_CNTXT_TYPE_IRQ_MSK_IEOB;
+	else
+		gpii->cntxt_type_irq_msk &= ~GPII_n_CNTXT_TYPE_IRQ_MSK_IEOB;
+
+	gpi_update_reg(gpii, GPII_n_CNTXT_TYPE_IRQ_MSK_OFFS(gpii->gpii_id),
+		       GPII_n_CNTXT_TYPE_IRQ_MSK_BMSK, gpii->cntxt_type_irq_msk);
+}
+
 /* configure and enable interrupts */
-static int gpi_config_interrupts(struct gpii *gpii, enum gpii_irq_settings settings, bool mask)
+static int gpi_config_interrupts(struct gpii *gpii)
 {
 	const u32 enable = (GPII_n_CNTXT_TYPE_IRQ_MSK_GENERAL |
-			      GPII_n_CNTXT_TYPE_IRQ_MSK_IEOB |
-			      GPII_n_CNTXT_TYPE_IRQ_MSK_GLOB |
-			      GPII_n_CNTXT_TYPE_IRQ_MSK_EV_CTRL |
-			      GPII_n_CNTXT_TYPE_IRQ_MSK_CH_CTRL);
+			    GPII_n_CNTXT_TYPE_IRQ_MSK_IEOB |
+			    GPII_n_CNTXT_TYPE_IRQ_MSK_GLOB |
+			    GPII_n_CNTXT_TYPE_IRQ_MSK_EV_CTRL |
+			    GPII_n_CNTXT_TYPE_IRQ_MSK_CH_CTRL);
 	int ret;
+
+	/* Keep interrupts masked in wired IRQ mode across devm_request_irq() */
+	gpi_update_reg(gpii, GPII_n_CNTXT_TYPE_IRQ_MSK_OFFS(gpii->gpii_id),
+		       GPII_n_CNTXT_TYPE_IRQ_MSK_BMSK, 0);
+	gpi_update_reg(gpii, GPII_n_CNTXT_SRC_IEOB_IRQ_MSK_OFFS(gpii->gpii_id),
+		       GPII_n_CNTXT_SRC_IEOB_IRQ_MSK_BMSK, 0);
+	gpi_update_reg(gpii, GPII_n_CNTXT_SRC_CH_IRQ_MSK_OFFS(gpii->gpii_id),
+		       GPII_n_CNTXT_SRC_CH_IRQ_MSK_BMSK, 0);
+	gpi_update_reg(gpii, GPII_n_CNTXT_SRC_EV_CH_IRQ_MSK_OFFS(gpii->gpii_id),
+		       GPII_n_CNTXT_SRC_EV_CH_IRQ_MSK_BMSK, 0);
+	gpi_update_reg(gpii, GPII_n_CNTXT_GLOB_IRQ_EN_OFFS(gpii->gpii_id),
+		       GPII_n_CNTXT_GPII_IRQ_EN_BMSK, 0);
+	gpi_update_reg(gpii, GPII_n_CNTXT_GPII_IRQ_EN_OFFS(gpii->gpii_id),
+		       GPII_n_CNTXT_GPII_IRQ_EN_BMSK, 0);
+	gpi_update_reg(gpii, GPII_n_CNTXT_MSI_BASE_LSB_OFFS(gpii->gpii_id), U32_MAX, 0);
+	gpi_update_reg(gpii, GPII_n_CNTXT_MSI_BASE_MSB_OFFS(gpii->gpii_id), U32_MAX, 0);
+	gpi_update_reg(gpii, GPII_n_CNTXT_SCRATCH_0_OFFS(gpii->gpii_id), U32_MAX, 0);
+	gpi_update_reg(gpii, GPII_n_CNTXT_SCRATCH_1_OFFS(gpii->gpii_id), U32_MAX, 0);
+	gpi_update_reg(gpii, GPII_n_CNTXT_INTSET_OFFS(gpii->gpii_id),
+		       GPII_n_CNTXT_INTSET_BMSK, 1);
+	gpi_update_reg(gpii, GPII_n_ERROR_LOG_OFFS(gpii->gpii_id), U32_MAX, 0);
+	gpi_read_reg(gpii, gpii->regs + GPII_n_CNTXT_TYPE_IRQ_MSK_OFFS(gpii->gpii_id));
+	gpii->cntxt_type_irq_msk = 0;
 
 	if (!gpii->configured_irq) {
 		ret = devm_request_irq(gpii->gpi_dev->dev, gpii->irq,
@@ -622,48 +655,30 @@ static int gpi_config_interrupts(struct gpii *gpii, enum gpii_irq_settings setti
 				gpii->irq, ret);
 			return ret;
 		}
+		gpii->configured_irq = true;
 	}
 
-	if (settings == MASK_IEOB_SETTINGS) {
-		/*
-		 * GPII only uses one EV ring per gpii so we can globally
-		 * enable/disable IEOB interrupt
-		 */
-		if (mask)
-			gpii->cntxt_type_irq_msk |= GPII_n_CNTXT_TYPE_IRQ_MSK_IEOB;
-		else
-			gpii->cntxt_type_irq_msk &= ~(GPII_n_CNTXT_TYPE_IRQ_MSK_IEOB);
-		gpi_update_reg(gpii, GPII_n_CNTXT_TYPE_IRQ_MSK_OFFS(gpii->gpii_id),
-			       GPII_n_CNTXT_TYPE_IRQ_MSK_BMSK, gpii->cntxt_type_irq_msk);
-	} else {
-		gpi_update_reg(gpii, GPII_n_CNTXT_TYPE_IRQ_MSK_OFFS(gpii->gpii_id),
-			       GPII_n_CNTXT_TYPE_IRQ_MSK_BMSK, enable);
-		gpi_update_reg(gpii, GPII_n_CNTXT_SRC_IEOB_IRQ_MSK_OFFS(gpii->gpii_id),
-			       GPII_n_CNTXT_SRC_IEOB_IRQ_MSK_BMSK,
-			       GPII_n_CNTXT_SRC_IEOB_IRQ_MSK_BMSK);
-		gpi_update_reg(gpii, GPII_n_CNTXT_SRC_CH_IRQ_MSK_OFFS(gpii->gpii_id),
-			       GPII_n_CNTXT_SRC_CH_IRQ_MSK_BMSK,
-			       GPII_n_CNTXT_SRC_CH_IRQ_MSK_BMSK);
-		gpi_update_reg(gpii, GPII_n_CNTXT_SRC_EV_CH_IRQ_MSK_OFFS(gpii->gpii_id),
-			       GPII_n_CNTXT_SRC_EV_CH_IRQ_MSK_BMSK,
-			       GPII_n_CNTXT_SRC_EV_CH_IRQ_MSK_BMSK);
-		gpi_update_reg(gpii, GPII_n_CNTXT_GLOB_IRQ_EN_OFFS(gpii->gpii_id),
-			       GPII_n_CNTXT_GPII_IRQ_EN_BMSK,
-			       GPII_n_CNTXT_GPII_IRQ_EN_BMSK);
-		gpi_update_reg(gpii, GPII_n_CNTXT_GPII_IRQ_EN_OFFS(gpii->gpii_id),
-			       GPII_n_CNTXT_GPII_IRQ_EN_BMSK, GPII_n_CNTXT_GPII_IRQ_EN_BMSK);
-		gpi_update_reg(gpii, GPII_n_CNTXT_MSI_BASE_LSB_OFFS(gpii->gpii_id), U32_MAX, 0);
-		gpi_update_reg(gpii, GPII_n_CNTXT_MSI_BASE_MSB_OFFS(gpii->gpii_id), U32_MAX, 0);
-		gpi_update_reg(gpii, GPII_n_CNTXT_SCRATCH_0_OFFS(gpii->gpii_id), U32_MAX, 0);
-		gpi_update_reg(gpii, GPII_n_CNTXT_SCRATCH_1_OFFS(gpii->gpii_id), U32_MAX, 0);
-		gpi_update_reg(gpii, GPII_n_CNTXT_INTSET_OFFS(gpii->gpii_id),
-			       GPII_n_CNTXT_INTSET_BMSK, 1);
-		gpi_update_reg(gpii, GPII_n_ERROR_LOG_OFFS(gpii->gpii_id), U32_MAX, 0);
+	gpi_update_reg(gpii, GPII_n_CNTXT_SRC_IEOB_IRQ_MSK_OFFS(gpii->gpii_id),
+		       GPII_n_CNTXT_SRC_IEOB_IRQ_MSK_BMSK,
+		       GPII_n_CNTXT_SRC_IEOB_IRQ_MSK_BMSK);
+	gpi_update_reg(gpii, GPII_n_CNTXT_SRC_CH_IRQ_MSK_OFFS(gpii->gpii_id),
+		       GPII_n_CNTXT_SRC_CH_IRQ_MSK_BMSK,
+		       GPII_n_CNTXT_SRC_CH_IRQ_MSK_BMSK);
+	gpi_update_reg(gpii, GPII_n_CNTXT_SRC_EV_CH_IRQ_MSK_OFFS(gpii->gpii_id),
+		       GPII_n_CNTXT_SRC_EV_CH_IRQ_MSK_BMSK,
+		       GPII_n_CNTXT_SRC_EV_CH_IRQ_MSK_BMSK);
+	gpi_update_reg(gpii, GPII_n_CNTXT_GLOB_IRQ_EN_OFFS(gpii->gpii_id),
+		       GPII_n_CNTXT_GPII_IRQ_EN_BMSK,
+		       GPII_n_CNTXT_GPII_IRQ_EN_BMSK);
+	gpi_update_reg(gpii, GPII_n_CNTXT_GPII_IRQ_EN_OFFS(gpii->gpii_id),
+		       GPII_n_CNTXT_GPII_IRQ_EN_BMSK, GPII_n_CNTXT_GPII_IRQ_EN_BMSK);
 
-		gpii->cntxt_type_irq_msk = enable;
-	}
+	gpii->cntxt_type_irq_msk = enable;
+	/* Ensure cntxt_type_irq_msk is visible before unmasking interrupts */
+	wmb();
+	gpi_update_reg(gpii, GPII_n_CNTXT_TYPE_IRQ_MSK_OFFS(gpii->gpii_id),
+		       GPII_n_CNTXT_TYPE_IRQ_MSK_BMSK, enable);
 
-	gpii->configured_irq = true;
 	return 0;
 }
 
@@ -739,7 +754,7 @@ static void gpi_process_ieob(struct gpii *gpii)
 {
 	gpi_write_reg(gpii, gpii->ieob_clr_reg, BIT(0));
 
-	gpi_config_interrupts(gpii, MASK_IEOB_SETTINGS, 0);
+	gpi_enable_ieob_irq(gpii, false);
 	tasklet_hi_schedule(&gpii->ev_task);
 }
 
@@ -1154,7 +1169,7 @@ static void gpi_ev_tasklet(unsigned long data)
 	gpi_process_events(gpii);
 
 	/* enable IEOB, switching back to interrupts */
-	gpi_config_interrupts(gpii, MASK_IEOB_SETTINGS, 1);
+	gpi_enable_ieob_irq(gpii, true);
 	read_unlock(&gpii->pm_lock);
 }
 
@@ -1939,7 +1954,7 @@ static int gpi_ch_init(struct gchan *gchan)
 	write_lock_irq(&gpii->pm_lock);
 	gpii->pm_state = PREPARE_HARDWARE;
 	write_unlock_irq(&gpii->pm_lock);
-	ret = gpi_config_interrupts(gpii, DEFAULT_IRQ_SETTINGS, 0);
+	ret = gpi_config_interrupts(gpii);
 	if (ret) {
 		dev_err(gpii->gpi_dev->dev, "error config. interrupts, ret:%d\n", ret);
 		goto error_config_int;
