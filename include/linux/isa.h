@@ -93,7 +93,7 @@ module_isa_driver_exit(__isa_driver)
 
 /**
  * max_num_isa_dev() - Maximum possible number registered of an ISA device
- * @__ida_dev_ext: ISA device address extent
+ * @__isa_dev_ext: ISA device address extent
  *
  * The highest base address possible for an ISA device is 0x3FF; this results in
  * 1024 possible base addresses. Dividing the number of possible base addresses
