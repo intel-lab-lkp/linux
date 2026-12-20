@@ -3337,6 +3337,37 @@ out_path:
 	return path;
 }
 
+/*
+ * Check whether the part of extent [ee_block, ee_block + ee_len) outside of the
+ * range in @map has any unwritten range that is pending conversion to written.
+ * Such ranges hold valid data and so must not be zeroed
+ */
+static bool ext4_ext_has_convert_pending(struct inode *inode,
+						 ext4_lblk_t ee_block,
+						 unsigned int ee_len,
+						 struct ext4_map_blocks *map)
+{
+	loff_t map_end = (loff_t) map->m_lblk + map->m_len;
+	loff_t ex_end = (loff_t) ee_block + ee_len;
+	uint64_t lblk, len;
+
+	/* Check left side */
+	lblk = ee_block;
+	len = map->m_lblk > ee_block ? map->m_lblk - ee_block : 0;
+	if (len > 0 && ext4_es_scan_range(inode, &ext4_es_is_convert_pending,
+					  lblk, lblk + len - 1))
+		return true;
+
+	/* Check right side */
+	lblk = map_end;
+	len = ex_end > map_end ? ex_end - map_end : 0;
+	if (len > 0 && ext4_es_scan_range(inode, &ext4_es_is_convert_pending,
+					  lblk, lblk + len - 1))
+		return true;
+
+	return false;
+}
+
 static int ext4_split_extent_zeroout(handle_t *handle, struct inode *inode,
 				     struct ext4_ext_path *path,
 				     struct ext4_map_blocks *map, int flags)
@@ -3353,6 +3384,9 @@ static int ext4_split_extent_zeroout(handle_t *handle, struct inode *inode,
 	ee_block = le32_to_cpu(ex->ee_block);
 	ee_len = ext4_ext_get_actual_len(ex);
 	is_unwrit = ext4_ext_is_unwritten(ex);
+
+	if (ext4_ext_has_convert_pending(inode, ee_block, ee_len, map))
+		return -EINVAL;
 
 	if (flags & EXT4_GET_BLOCKS_CONVERT) {
 		/*
@@ -3756,7 +3790,8 @@ ext4_ext_convert_to_initialized(handle_t *handle, struct inode *inode,
 	 * It is safe to convert extent to initialized via explicit
 	 * zeroout only if extent is fully inside i_size or new_size.
 	 */
-	if (ee_block + ee_len <= eof_block)
+	if (ee_block + ee_len <= eof_block &&
+	    !ext4_ext_has_convert_pending(inode, ee_block, ee_len, map))
 		max_zeroout = sbi->s_extent_max_zeroout_kb >>
 			(inode->i_sb->s_blocksize_bits - 10);
 
