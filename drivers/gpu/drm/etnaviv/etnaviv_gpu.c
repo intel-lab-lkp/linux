@@ -1516,6 +1516,10 @@ void etnaviv_gpu_recover_hang(struct etnaviv_gem_submit *submit)
 	if (pm_runtime_get_sync(gpu->dev) < 0)
 		goto pm_put;
 
+	/* the IRQ handler and a sync point free events, finish them first */
+	disable_irq(gpu->irq);
+	flush_work(&gpu->sync_point_work);
+
 	mutex_lock(&gpu->lock);
 
 	etnaviv_hw_reset(gpu);
@@ -1529,6 +1533,7 @@ void etnaviv_gpu_recover_hang(struct etnaviv_gem_submit *submit)
 	etnaviv_gpu_hw_init(gpu);
 
 	mutex_unlock(&gpu->lock);
+	enable_irq(gpu->irq);
 	pm_runtime_mark_last_busy(gpu->dev);
 pm_put:
 	pm_runtime_put_autosuspend(gpu->dev);
