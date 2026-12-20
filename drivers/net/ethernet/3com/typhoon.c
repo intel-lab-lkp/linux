@@ -1666,6 +1666,10 @@ typhoon_rx(struct typhoon *tp, struct basic_ring *rxRing, volatile __le32 * read
 	while (rxaddr != local_ready && budget > 0) {
 		rx = (struct rx_desc *) (rxRing->ringBase + rxaddr);
 		idx = rx->addr;
+		if (idx >= RXENT_ENTRIES) {
+			typhoon_inc_rx_index(&rxaddr, 1);
+			continue;
+		}
 		rxb = &tp->rxbuffers[idx];
 		skb = rxb->skb;
 		dma_addr = rxb->dma_addr;
@@ -1678,6 +1682,10 @@ typhoon_rx(struct typhoon *tp, struct basic_ring *rxRing, volatile __le32 * read
 		}
 
 		pkt_len = le16_to_cpu(rx->frameLen);
+		if (pkt_len > PKT_BUF_SZ) {
+			typhoon_recycle_rx_skb(tp, idx);
+			continue;
+		}
 
 		if (pkt_len < rx_copybreak &&
 		   (new_skb = netdev_alloc_skb(tp->dev, pkt_len + 2)) != NULL) {
