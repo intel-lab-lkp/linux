@@ -22,6 +22,7 @@
 #include <linux/spinlock.h>
 #include <linux/types.h>
 
+struct kmem_cache;
 struct list_lru;
 
 /*
@@ -1193,6 +1194,13 @@ struct xa_node {
 		unsigned long	marks[XA_MAX_MARKS][XA_MARK_LONGS];
 	};
 };
+
+/*
+ * The slab cache that the nodes of an XArray are allocated from and freed to.
+ * It is shared with the radix tree. The Rust XArray abstraction preallocates
+ * nodes from it.
+ */
+extern struct kmem_cache *radix_tree_node_cachep;
 
 void xa_dump(const struct xarray *);
 void xa_dump_node(const struct xa_node *);
