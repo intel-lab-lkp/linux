@@ -778,9 +778,8 @@ static int nvmf_parse_options(struct nvmf_ctrl_options *opts,
 				ret = -EINVAL;
 				goto out;
 			}
-			opts->discovery_nqn =
-				!(strcmp(opts->subsysnqn,
-					 NVME_DISC_SUBSYS_NAME));
+			if (!strcmp(opts->subsysnqn, NVME_DISC_SUBSYS_NAME))
+				opts->discovery_nqn = true;
 			break;
 		case NVMF_OPT_TRADDR:
 			p = match_strdup(args);
