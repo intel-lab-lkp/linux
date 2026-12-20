@@ -105,6 +105,8 @@ map:
 
 	/* setup reset vectors */
 	p = ioremap(RST, 0x63);
+	if (!p)
+		return;
 	bar = phys_to_sbar(res.start);
 	if (has_a15) {
 		writel_relaxed(bar, p + CA15BAR);
