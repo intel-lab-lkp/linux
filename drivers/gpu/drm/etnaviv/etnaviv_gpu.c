@@ -1236,6 +1236,13 @@ static int event_alloc(struct etnaviv_gpu *gpu, unsigned nr_events,
 		timeout = remaining;
 	}
 
+	for (i = 0; i < nr_events; i++) {
+		ret = pm_runtime_resume_and_get(gpu->dev);
+		if (ret)
+			goto out_rpm;
+		rpm_count++;
+	}
+
 	spin_lock(&gpu->event_spinlock);
 
 	for (i = 0; i < nr_events; i++) {
@@ -1247,13 +1254,6 @@ static int event_alloc(struct etnaviv_gpu *gpu, unsigned nr_events,
 	}
 
 	spin_unlock(&gpu->event_spinlock);
-
-	for (i = 0; i < nr_events; i++) {
-		ret = pm_runtime_resume_and_get(gpu->dev);
-		if (ret)
-			goto out_rpm;
-		rpm_count++;
-	}
 
 	return 0;
 
@@ -1431,7 +1431,6 @@ struct dma_fence *etnaviv_gpu_submit(struct etnaviv_gem_submit *submit)
 	ret = event_alloc(gpu, nr_events, event);
 	if (ret) {
 		DRM_ERROR("no free events\n");
-		pm_runtime_put_noidle(gpu->dev);
 		return NULL;
 	}
 
