@@ -93,6 +93,7 @@
 
 #define BQ27411_DEVICE_TYPE		0x0421
 #define BQ27541_DEVICE_TYPE		0x0541
+#define BQ27541_COMPAT_DEVICE_TYPE	0x7411
 
 #define BQ27XXX_RS			(20) /* Resistor sense mOhm */
 #define BQ27XXX_POWER_CONSTANT		(29200) /* 29.2 µV^2 * 1000 */
@@ -1204,6 +1205,11 @@ static int bq27xxx_battery_check_device_type(struct bq27xxx_device_info *di)
 		break;
 	case BQ27541_DEVICE_TYPE:
 		detected_chip = BQ27541;
+		break;
+	case BQ27541_COMPAT_DEVICE_TYPE:
+		detected_chip = BQ27541;
+		dev_warn(di->dev,
+			 "Non-genuine fuel gauge detected!\n");
 		break;
 	default:
 		dev_err(di->dev, "unrecognized DeviceType 0x%04x\n", ret);
