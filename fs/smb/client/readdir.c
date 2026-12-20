@@ -1133,7 +1133,6 @@ int cifs_readdir(struct file *file, struct dir_context *ctx)
 	}
 
 	rc = open_cached_dir(xid, tcon, full_path, cifs_sb, false, &cfid);
-	cifs_put_tlink(tlink);
 	if (rc)
 		goto cache_not_found;
 
@@ -1273,6 +1272,7 @@ int cifs_readdir(struct file *file, struct dir_context *ctx)
 rddir2_exit:
 	if (cfid)
 		close_cached_dir(cfid);
+	cifs_put_tlink(tlink);
 	free_dentry_path(page);
 	free_xid(xid);
 	return rc;
