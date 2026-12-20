@@ -71,7 +71,11 @@ impl auxiliary::Driver for NovaDriver {
     ) -> impl PinInit<Self::Data<'bound>, Error> + 'bound {
         try_pin_init!(Self::Data {
             reg <- {
-                let drm = drm::UnregisteredDevice::<Self>::new(adev, None, Ok(()))?;
+                let drm = drm::UnregisteredDevice::<Self>::new(
+                    adev,
+                    Some(drm::DeviceType::Discrete),
+                    Ok(()),
+                )?;
 
                 let reg_data = DrmRegData {
                     api: NovaCoreApi::of(adev)?,
