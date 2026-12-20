@@ -151,6 +151,7 @@ enum meson_soc_id {
 	MESON_SOC_G12A  = 0,
 	MESON_SOC_A1,
 	MESON_SOC_S4,
+	MESON_SOC_SC2,
 };
 
 struct phy_meson_g12a_usb2_priv {
@@ -222,9 +223,11 @@ static int phy_meson_g12a_usb2_init(struct phy *phy)
 	/*
 	 * The S4 shares the A1's MPLL programming: its stock "pll-setting-3"
 	 * (0xac5f69e5) is the G12A R18 value with MPLL_DCO_CLK_SEL (bit 13)
-	 * set, which is exactly what the A1 path adds here.
+	 * set, which is exactly what the A1 path adds here. The SC2 uses the
+	 * same value.
 	 */
-	if (priv->soc_id == MESON_SOC_A1 || priv->soc_id == MESON_SOC_S4)
+	if (priv->soc_id == MESON_SOC_A1 || priv->soc_id == MESON_SOC_S4 ||
+	    priv->soc_id == MESON_SOC_SC2)
 		value |= PHY_CTRL_R18_MPLL_DCO_CLK_SEL;
 
 	regmap_write(priv->regmap, PHY_CTRL_R18, value);
@@ -255,7 +258,7 @@ static int phy_meson_g12a_usb2_init(struct phy *phy)
 		value |= FIELD_PREP(PHY_CTRL_R20_USB2_EDGE_DRV_TRIM_1_0, 3);
 	regmap_write(priv->regmap, PHY_CTRL_R20, value);
 
-	if (priv->soc_id == MESON_SOC_G12A)
+	if (priv->soc_id == MESON_SOC_G12A || priv->soc_id == MESON_SOC_SC2)
 		regmap_write(priv->regmap, PHY_CTRL_R4,
 			     FIELD_PREP(PHY_CTRL_R4_CALIB_CODE_7_0, 0xf) |
 			     FIELD_PREP(PHY_CTRL_R4_CALIB_CODE_15_8, 0xf) |
@@ -296,7 +299,7 @@ static int phy_meson_g12a_usb2_init(struct phy *phy)
 		value |= FIELD_PREP(PHY_CTRL_R3_HSDIC_REF, 1);
 	regmap_write(priv->regmap, PHY_CTRL_R3, value);
 
-	if (priv->soc_id == MESON_SOC_G12A) {
+	if (priv->soc_id == MESON_SOC_G12A || priv->soc_id == MESON_SOC_SC2) {
 		/* Analog Settings */
 		regmap_write(priv->regmap, PHY_CTRL_R14, 0);
 		regmap_write(priv->regmap, PHY_CTRL_R13,
@@ -390,6 +393,10 @@ static const struct of_device_id phy_meson_g12a_usb2_of_match[] = {
 	{
 		.compatible = "amlogic,s4-usb2-phy",
 		.data = (void *)MESON_SOC_S4,
+	},
+	{
+		.compatible = "amlogic,sc2-usb2-phy",
+		.data = (void *)MESON_SOC_SC2,
 	},
 	{ /* Sentinel */ }
 };
