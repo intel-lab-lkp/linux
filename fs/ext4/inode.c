@@ -745,6 +745,9 @@ int ext4_map_create_blocks(handle_t *handle, struct inode *inode,
 
 	status = map->m_flags & EXT4_MAP_UNWRITTEN ?
 			EXTENT_STATUS_UNWRITTEN : EXTENT_STATUS_WRITTEN;
+	if (status == EXTENT_STATUS_UNWRITTEN &&
+	    flags & EXT4_GET_BLOCKS_CONVERT_PENDING)
+		status = EXTENT_STATUS_CONVERT_PENDING;
 	ext4_es_insert_extent(inode, map->m_lblk, map->m_len, map->m_pblk,
 			      status, flags & EXT4_GET_BLOCKS_DELALLOC_RESERVE);
 	map->m_seq = READ_ONCE(EXT4_I(inode)->i_es_seq);
@@ -796,7 +799,6 @@ int ext4_map_blocks(handle_t *handle, struct inode *inode,
 
 	KUNIT_STATIC_STUB_REDIRECT(ext4_map_blocks, handle, inode, map, flags);
 
-	map->m_flags = 0;
 	ext_debug(inode, "flag 0x%x, max_blocks %u, logical block %lu\n",
 		  flags, map->m_len, (unsigned long) map->m_lblk);
 
@@ -821,7 +823,9 @@ int ext4_map_blocks(handle_t *handle, struct inode *inode,
 	else
 		ext4_check_map_extents_env(inode);
 
-create_retry:
+retry:
+	map->m_flags = 0;
+	map->m_len = orig_mlen;
 	/* Lookup extent status tree firstly */
 	if (ext4_es_lookup_extent(inode, map->m_lblk, NULL, &es, &map->m_seq)) {
 		if (ext4_es_is_written(&es) || ext4_es_is_unwritten(&es)) {
@@ -887,7 +891,8 @@ found:
 		if (ret != 0)
 			goto out;
 
-		if (!(flags & EXT4_GET_BLOCKS_CREATE))
+		if (!(flags & (EXT4_GET_BLOCKS_CREATE |
+			       EXT4_GET_BLOCKS_CONVERT_PENDING)))
 			goto out;
 		/*
 		 * If we need to convert written extent to unwritten or
@@ -898,10 +903,28 @@ found:
 		    !(flags & EXT4_GET_BLOCKS_CONVERT_UNWRITTEN))
 			goto out;
 		if (map->m_flags & EXT4_MAP_UNWRITTEN &&
-		    (flags & EXT4_GET_BLOCKS_UNWRIT_EXT) &&
-		    !(flags & EXT4_GET_BLOCKS_CONVERT)) {
+		    (flags & (EXT4_GET_BLOCKS_UNWRIT_EXT |
+			      EXT4_GET_BLOCKS_CONVERT_PENDING) &&
+		     !(flags & EXT4_GET_BLOCKS_CONVERT))) {
+			/*
+			 * If the extent status tree changed since the lookup,
+			 * the mapping is stale and must be looked up again.
+			 */
+			if (flags & EXT4_GET_BLOCKS_CONVERT_PENDING) {
+				down_read(&EXT4_I(inode)->i_data_sem);
+				if (map->m_seq !=
+				    READ_ONCE(EXT4_I(inode)->i_es_seq)) {
+					up_read(&EXT4_I(inode)->i_data_sem);
+					goto retry;
+				}
+				ext4_es_mark_convert_pending(inode, map->m_lblk,
+						map->m_len, map->m_pblk);
+				up_read(&EXT4_I(inode)->i_data_sem);
+			}
+
 			/* Contains EXT4_GET_BLOCKS_CREATE - mark mapped. */
-			map->m_flags |= EXT4_MAP_MAPPED;
+			if (flags & EXT4_GET_BLOCKS_CREATE)
+				map->m_flags |= EXT4_MAP_MAPPED;
 			goto out;
 		}
 	} else if (retval == 0) {
@@ -944,9 +967,7 @@ found:
 	 */
 	if (map->m_seq != READ_ONCE(EXT4_I(inode)->i_es_seq)) {
 		up_write(&EXT4_I(inode)->i_data_sem);
-		map->m_flags = 0;
-		map->m_len = orig_mlen;
-		goto create_retry;
+		goto retry;
 	}
 	retval = ext4_map_create_blocks(handle, inode, map, flags);
 	up_write((&EXT4_I(inode)->i_data_sem));
