@@ -38,6 +38,9 @@ static bool illegal_handler_invoked;
 #define SBI_PMU_TEST_EVENTS	BIT(1)
 #define SBI_PMU_TEST_SNAPSHOT	BIT(2)
 #define SBI_PMU_TEST_OVERFLOW	BIT(3)
+#define SBI_PMU_TEST_STATE	BIT(4)
+#define SBI_PMU_TEST_ALL	(SBI_PMU_TEST_BASIC | SBI_PMU_TEST_EVENTS | \
+				 SBI_PMU_TEST_SNAPSHOT | SBI_PMU_TEST_OVERFLOW | SBI_PMU_TEST_STATE)
 
 #define SBI_PMU_OVERFLOW_IRQNUM_DEFAULT 5
 struct test_args {
@@ -661,11 +664,118 @@ static void test_vm_events_overflow(void *guest_code)
 	test_vm_destroy(vm);
 }
 
+static void guest_pmu_save(void)
+{
+	update_counter_info(get_num_counters());
+	snapshot_set_shmem(snapshot_gpa, 0);
+
+	/* Leave cycle running and instret stopped with a nonzero count. */
+	get_counter_index(0, BIT(0), SBI_PMU_CFG_FLAG_AUTO_START, SBI_PMU_HW_CPU_CYCLES);
+	get_counter_index(0, BIT(2), 0, SBI_PMU_HW_INSTRUCTIONS);
+	start_counter(2, SBI_PMU_START_FLAG_SET_INIT_VALUE, 100);
+	dummy_func_loop(10000);
+	stop_counter(2, 0);
+	GUEST_SYNC(0);
+}
+
+static void guest_pmu_restore(unsigned long cycles, unsigned long instret)
+{
+	struct riscv_pmu_snapshot_data *data = snapshot_gva;
+	unsigned long now = csr_read(CSR_CYCLE);
+
+	GUEST_ASSERT(now >= cycles);
+	dummy_func_loop(10000);
+	GUEST_ASSERT(csr_read(CSR_CYCLE) > now);
+	GUEST_ASSERT_EQ(csr_read(CSR_INSTRET), instret);
+
+	/* Use the restored binding and snapshot page without configuring either. */
+	start_counter(2, 0, 0);
+	dummy_func_loop(10000);
+	stop_counter(2, SBI_PMU_STOP_FLAG_TAKE_SNAPSHOT);
+	GUEST_ASSERT(READ_ONCE(data->ctr_values[0]) > instret);
+	GUEST_ASSERT_EQ(READ_ONCE(data->ctr_values[0]), csr_read(CSR_INSTRET));
+	GUEST_DONE();
+}
+
+static bool has_pmu_state(struct kvm_vcpu *vcpu)
+{
+	struct kvm_reg_list *list = vcpu_get_reg_list(vcpu);
+	bool found = false;
+	unsigned int i;
+
+	for (i = 0; i < list->n; i++) {
+		if (list->reg[i] == KVM_REG_RISCV_SBI_PMU_GLOBAL) {
+			found = true;
+			break;
+		}
+	}
+	free(list);
+	return found;
+}
+
+static void test_vm_pmu_state(void)
+{
+	struct kvm_riscv_sbi_pmu_state state;
+	struct kvm_riscv_pmu_event cycles, instret;
+	struct kvm_one_reg global = {
+		.id = KVM_REG_RISCV_SBI_PMU_GLOBAL, .addr = (u64)&state,
+	};
+	struct kvm_one_reg cycle_reg = {
+		.id = KVM_REG_RISCV_SBI_PMU_COUNTER(0), .addr = (u64)&cycles,
+	};
+	struct kvm_one_reg instret_reg = {
+		.id = KVM_REG_RISCV_SBI_PMU_COUNTER(2), .addr = (u64)&instret,
+	};
+	struct kvm_vcpu *vcpu;
+	struct kvm_vm *vm;
+	int ret;
+
+	vm = vm_create_with_one_vcpu(&vcpu, guest_pmu_save);
+	if (!has_pmu_state(vcpu)) {
+		test_vm_destroy(vm);
+		if ((SBI_PMU_TEST_ALL & ~targs.disabled_tests) == SBI_PMU_TEST_STATE)
+			ksft_exit_skip("SBI PMU state not available\n");
+		print_skip("SBI PMU state not available");
+		return;
+	}
+
+	test_vm_setup_snapshot_mem(vm, vcpu);
+	run_vcpu(vcpu);
+
+	vcpu_ioctl(vcpu, KVM_GET_ONE_REG, &global);
+	TEST_ASSERT_EQ(state.counter_mask, BIT(0) | BIT(2));
+	TEST_ASSERT_EQ(state.counter_started, BIT(0));
+	TEST_ASSERT_EQ(state.snapshot_addr, snapshot_gpa);
+	vcpu_ioctl(vcpu, KVM_GET_ONE_REG, &cycle_reg);
+	vcpu_ioctl(vcpu, KVM_GET_ONE_REG, &instret_reg);
+	TEST_ASSERT_EQ(cycles.event_idx, SBI_PMU_HW_CPU_CYCLES);
+	TEST_ASSERT_EQ(instret.event_idx, SBI_PMU_HW_INSTRUCTIONS);
+	TEST_ASSERT(cycles.value, "Auto-started counter did not advance");
+	TEST_ASSERT(instret.value >= 100, "Lost stopped counter value");
+	test_vm_destroy(vm);
+
+	vm = vm_create_with_one_vcpu(&vcpu, guest_pmu_restore);
+	test_vm_setup_snapshot_mem(vm, vcpu);
+	vcpu_args_set(vcpu, 2, cycles.value, instret.value);
+
+	/* GLOBAL must reject an incomplete restore and allow a full retry. */
+	vcpu_ioctl(vcpu, KVM_SET_ONE_REG, &cycle_reg);
+	ret = __vcpu_ioctl(vcpu, KVM_SET_ONE_REG, &global);
+	TEST_ASSERT(ret == -1 && errno == EINVAL, "Expected incomplete restore to fail");
+
+	vcpu_ioctl(vcpu, KVM_SET_ONE_REG, &cycle_reg);
+	vcpu_ioctl(vcpu, KVM_SET_ONE_REG, &instret_reg);
+	vcpu_ioctl(vcpu, KVM_SET_ONE_REG, &global);
+	run_vcpu(vcpu);
+	test_vm_destroy(vm);
+	pr_info("SBI PMU state restore test : PASS\n");
+}
+
 static void test_print_help(char *name)
 {
 	pr_info("Usage: %s [-h] [-t <test name>] [-n <number of LCOFI interrupt for overflow test>]\n",
 		name);
-	pr_info("\t-t: Test to run (default all). Available tests are 'basic', 'events', 'snapshot', 'overflow'\n");
+	pr_info("\t-t: Test to run (default all): basic, events, snapshot, overflow, state\n");
 	pr_info("\t-n: Number of LCOFI interrupt to trigger for each event in overflow test (default: %d)\n",
 		SBI_PMU_OVERFLOW_IRQNUM_DEFAULT);
 	pr_info("\t-h: print this help screen\n");
@@ -674,8 +784,7 @@ static void test_print_help(char *name)
 static bool parse_args(int argc, char *argv[])
 {
 	int opt;
-	int temp_disabled_tests = SBI_PMU_TEST_BASIC | SBI_PMU_TEST_EVENTS | SBI_PMU_TEST_SNAPSHOT |
-				  SBI_PMU_TEST_OVERFLOW;
+	int temp_disabled_tests = SBI_PMU_TEST_ALL;
 	int overflow_interrupts = 0;
 
 	while ((opt = getopt(argc, argv, "ht:n:")) != -1) {
@@ -689,6 +798,8 @@ static bool parse_args(int argc, char *argv[])
 				temp_disabled_tests &= ~SBI_PMU_TEST_SNAPSHOT;
 			else if (!strncmp("overflow", optarg, 8))
 				temp_disabled_tests &= ~SBI_PMU_TEST_OVERFLOW;
+			else if (!strcmp("state", optarg))
+				temp_disabled_tests &= ~SBI_PMU_TEST_STATE;
 			else
 				goto done;
 			targs.disabled_tests = temp_disabled_tests;
@@ -744,6 +855,9 @@ int main(int argc, char *argv[])
 		test_vm_events_overflow(test_pmu_events_overflow);
 		pr_info("SBI PMU event verification with overflow test : PASS\n");
 	}
+
+	if (!(targs.disabled_tests & SBI_PMU_TEST_STATE))
+		test_vm_pmu_state();
 
 	return 0;
 }
