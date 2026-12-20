@@ -281,6 +281,19 @@ void finalize_vcpu(struct kvm_vcpu *vcpu, struct vcpu_reg_list *c)
 
 		/* Try to enable the desired extension */
 		__vcpu_set_reg(vcpu, feature, 1);
+		if (s->feature_type == VCPU_FEATURE_SBI_EXT &&
+		    s->feature == KVM_RISCV_SBI_EXT_PMU) {
+			struct kvm_riscv_sbi_pmu_state pmu;
+
+			rc = __vcpu_get_reg(vcpu, KVM_REG_RISCV_SBI_PMU_GLOBAL, &pmu);
+			__TEST_REQUIRE(!rc, "No SBI PMU migration state");
+			TEST_ASSERT(pmu.num_hw_ctrs <= KVM_RISCV_PMU_MAX_HW_CTRS,
+				    "Invalid PMU counter count");
+			s->regs_n = 2;
+			for (int j = 0; j < pmu.num_hw_ctrs; j++)
+				if (j != 1)
+					s->regs[s->regs_n++] = KVM_REG_RISCV_SBI_PMU_COUNTER(j);
+		}
 
 skip:
 		/* Double check whether the desired extension was enabled */
@@ -812,6 +825,16 @@ void print_reg(const char *prefix, __u64 id)
 	TEST_ASSERT((id & KVM_REG_ARCH_MASK) == KVM_REG_RISCV,
 		    "%s: KVM_REG_RISCV missing in reg id: 0x%llx", prefix, id);
 
+	if (id == KVM_REG_RISCV_SBI_PMU_GLOBAL) {
+		printf("\tKVM_REG_RISCV_SBI_PMU_GLOBAL,\n");
+		return;
+	}
+
+	if ((id & ~0xffffULL) == KVM_REG_RISCV_SBI_PMU_COUNTER(0)) {
+		printf("\tKVM_REG_RISCV_SBI_PMU_COUNTER(%llu),\n", id & 0xffffULL);
+		return;
+	}
+
 	switch (id & KVM_REG_SIZE_MASK) {
 	case KVM_REG_SIZE_U32:
 		reg_size = "KVM_REG_SIZE_U32";
@@ -959,6 +982,12 @@ static __u64 sbi_base_regs[] = {
 	KVM_REG_RISCV | KVM_REG_SIZE_ULONG | KVM_REG_RISCV_SBI_EXT | KVM_REG_RISCV_SBI_SINGLE | KVM_RISCV_SBI_EXT_HSM,
 	KVM_REG_RISCV | KVM_REG_SIZE_ULONG | KVM_REG_RISCV_SBI_EXT | KVM_REG_RISCV_SBI_SINGLE | KVM_RISCV_SBI_EXT_EXPERIMENTAL,
 	KVM_REG_RISCV | KVM_REG_SIZE_ULONG | KVM_REG_RISCV_SBI_EXT | KVM_REG_RISCV_SBI_SINGLE | KVM_RISCV_SBI_EXT_VENDOR,
+};
+
+static __u64 sbi_pmu_regs[1 + KVM_RISCV_PMU_MAX_HW_CTRS] = {
+	KVM_REG_RISCV | KVM_REG_SIZE_ULONG | KVM_REG_RISCV_SBI_EXT |
+		KVM_REG_RISCV_SBI_SINGLE | KVM_RISCV_SBI_EXT_PMU,
+	KVM_REG_RISCV_SBI_PMU_GLOBAL,
 };
 
 static __u64 sbi_sta_regs[] = {
@@ -1225,7 +1254,7 @@ static struct vcpu_reg_list config_sbi_##ext = {		\
 
 KVM_SBI_EXT_SUBLIST_CONFIG(base, V01);
 KVM_SBI_EXT_SUBLIST_CONFIG(sta, STA);
-KVM_SBI_EXT_SIMPLE_CONFIG(pmu, PMU);
+KVM_SBI_EXT_SUBLIST_CONFIG(pmu, PMU);
 KVM_SBI_EXT_SIMPLE_CONFIG(dbcn, DBCN);
 KVM_SBI_EXT_SIMPLE_CONFIG(susp, SUSP);
 KVM_SBI_EXT_SIMPLE_CONFIG(mpxy, MPXY);
