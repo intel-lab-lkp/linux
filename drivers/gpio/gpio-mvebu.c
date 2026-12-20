@@ -1237,10 +1237,17 @@ static int mvebu_gpio_probe_syscon(struct platform_device *pdev,
 
 static void mvebu_gpio_remove_irq_domain(void *data)
 {
-	struct irq_domain *domain = data;
+	struct mvebu_gpio_chip *mvchip = data;
+	int i;
 
-	irq_domain_remove_generic_chips(domain);
-	irq_domain_remove(domain);
+	for (i = 0; i < ARRAY_SIZE(mvchip->bank_irq); i++) {
+		if (mvchip->bank_irq[i])
+			irq_set_chained_handler_and_data(mvchip->bank_irq[i],
+							 NULL, NULL);
+	}
+
+	irq_domain_remove_generic_chips(mvchip->domain);
+	irq_domain_remove(mvchip->domain);
 }
 
 static int mvebu_gpio_probe(struct platform_device *pdev)
@@ -1378,7 +1385,7 @@ static int mvebu_gpio_probe(struct platform_device *pdev)
 	}
 
 	err = devm_add_action_or_reset(&pdev->dev, mvebu_gpio_remove_irq_domain,
-				       mvchip->domain);
+				       mvchip);
 	if (err)
 		return err;
 
