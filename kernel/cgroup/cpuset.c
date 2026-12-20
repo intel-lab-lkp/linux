@@ -2743,6 +2743,29 @@ static void cpuset_change_task_nodemask(struct task_struct *tsk,
 
 static void *cpuset_being_rebound;
 
+/*
+ * Check if @task should handle the mm of its thread group: the leader if it
+ * is alive, or the first thread visited otherwise. @mm_done is the task whose
+ * mm was handled last.
+ */
+static bool task_handles_mm(struct task_struct *task,
+			    struct task_struct *mm_done)
+{
+	struct task_struct *leader;
+
+	lockdep_assert_cpuset_lock_held();
+
+	/* @leader may be released concurrently */
+	scoped_guard(rcu) {
+		leader = READ_ONCE(task->group_leader);
+		if (!(READ_ONCE(leader->flags) & PF_EXITING) &&
+		    READ_ONCE(leader->mm))
+			return task == leader;
+	}
+
+	return !mm_done || !same_thread_group(task, mm_done);
+}
+
 /**
  * cpuset_update_tasks_nodemask - Update the nodemasks of tasks in the cpuset.
  * @cs: the cpuset in which each task's mems_allowed mask needs to be changed
@@ -2762,6 +2785,7 @@ static void *cpuset_being_rebound;
 void cpuset_update_tasks_nodemask(struct cpuset *cs)
 {
 	static nodemask_t newmems;	/* protected by cpuset_mutex */
+	struct task_struct *mm_done = NULL;
 	struct css_task_iter it;
 	struct task_struct *task;
 
@@ -2785,13 +2809,18 @@ void cpuset_update_tasks_nodemask(struct cpuset *cs)
 
 		cpuset_change_task_nodemask(task, &newmems);
 
-		/* Rebind and migrate mm only for thread group leader */
-		if (!thread_group_leader(task))
+		/* Rebind and migrate mm only for the task that handles it */
+		if (!task_handles_mm(task, mm_done))
 			continue;
 
 		mm = get_task_mm(task);
 		if (!mm)
 			continue;
+
+		/* Pin @mm_done so that its signal_struct can't be reused */
+		if (mm_done)
+			put_task_struct(mm_done);
+		mm_done = get_task_struct(task);
 
 		migrate = is_memory_migrate(cs);
 
@@ -2807,6 +2836,8 @@ void cpuset_update_tasks_nodemask(struct cpuset *cs)
 			mmput(mm);
 	}
 	css_task_iter_end(&it);
+	if (mm_done)
+		put_task_struct(mm_done);
 
 	/*
 	 * All the tasks' nodemasks have been updated, update
@@ -3188,6 +3219,7 @@ static void clear_attach_data(struct llist_head *head, bool cancel)
 /* Called by cgroups to determine if a cpuset is usable; cpuset_mutex held */
 static int cpuset_can_attach(struct cgroup_taskset *tset)
 {
+	struct task_struct *mm_done = NULL;
 	struct cgroup_subsys_state *css;
 	struct cpuset *cs, *oldcs;
 	struct task_struct *task;
@@ -3210,13 +3242,13 @@ static int cpuset_can_attach(struct cgroup_taskset *tset)
 	 * 2) Disabling v2 cpuset controller will move all the tasks in child
 	 *    cpusets to the parent cpuset.
 	 *
-	 * In the former case, it is the mm setting of the group leader that
-	 * really matters. So attach_ctx.old_cs should track the oldcs of the
-	 * group leader. It falls back to the oldcs of the first task if there
-	 * is no group leader in the taskset. In the latter case, effective_mems
-	 * of child cpusets must always be a subset of the parent. So no real
-	 * page migration will be necessary no matter which child cpuset is
-	 * selected as attach_ctx.old_cs.
+	 * In the former case, it is the mm setting of the task that handles
+	 * the mm that really matters. So attach_ctx.old_cs should track the
+	 * oldcs of that task. It falls back to the oldcs of the first task if
+	 * there is no such task in the taskset. In the latter case,
+	 * effective_mems of child cpusets must always be a subset of the
+	 * parent. So no real page migration will be necessary no matter which
+	 * child cpuset is selected as attach_ctx.old_cs.
 	 *
 	 * For a v2 threaded subtree where cpuset isn't enabled in some of the
 	 * cgroups, it is possible that oldcs == cs for some of the tasks.
@@ -3248,9 +3280,11 @@ static int cpuset_can_attach(struct cgroup_taskset *tset)
 		if (ret)
 			goto out_unlock;
 
-		/* Update attach_ctx.old_cs to the latest group leader */
-		if (task == task->group_leader)
+		/* Track the oldcs of the task that handles the mm */
+		if (task_handles_mm(task, mm_done) && READ_ONCE(task->mm)) {
 			attach_ctx.old_cs = task_cs(task);
+			mm_done = task;
+		}
 
 		if (setsched_check) {
 			ret = security_task_setscheduler(task);
@@ -3310,7 +3344,8 @@ static void cpuset_cancel_attach(struct cgroup_taskset *tset)
 	mutex_unlock(&cpuset_mutex);
 }
 
-static void cpuset_attach_task(struct cpuset *cs, struct task_struct *task)
+static void cpuset_attach_task(struct cpuset *cs, struct task_struct *task,
+			       struct task_struct **mm_done)
 {
 	struct mm_struct *mm;
 
@@ -3333,17 +3368,18 @@ static void cpuset_attach_task(struct cpuset *cs, struct task_struct *task)
 	cpuset_change_task_nodemask(task, &attach_ctx.nodemask_to);
 	cpuset1_update_task_spread_flags(cs, task);
 
-	if ((task != task->group_leader) || !attach_ctx.mems_updated)
+	if (!attach_ctx.mems_updated || !task_handles_mm(task, *mm_done))
 		return;
 
 	/*
-	 * Change mm for threadgroup leader. This is expensive and may
+	 * Change mm for the task that handles it. This is expensive and may
 	 * sleep and should be moved outside migration path proper.
 	 */
 	mm = get_task_mm(task);
 	if (mm) {
 		struct cpuset *oldcs = attach_ctx.old_cs;
 
+		*mm_done = task;
 		mpol_rebind_mm(mm, &cs->effective_mems);
 
 		/*
@@ -3366,6 +3402,7 @@ static void cpuset_attach_task(struct cpuset *cs, struct task_struct *task)
 
 static void cpuset_attach(struct cgroup_taskset *tset)
 {
+	struct task_struct *mm_done = NULL;
 	struct task_struct *task;
 	struct cgroup_subsys_state *css;
 	struct cpuset *cs;
@@ -3400,7 +3437,7 @@ static void cpuset_attach(struct cgroup_taskset *tset)
 	}
 
 	cgroup_taskset_for_each(task, css, tset)
-		cpuset_attach_task(cs, task);
+		cpuset_attach_task(cs, task, &mm_done);
 
 	if (attach_ctx.task_work_queued)
 		schedule_flush_migrate_mm();
@@ -3827,6 +3864,8 @@ static void cpuset_cancel_fork(struct task_struct *task, struct css_set *cset)
  */
 static void cpuset_fork(struct task_struct *task)
 {
+	/* Only a new process handles its mm, not a new thread */
+	struct task_struct *mm_done = task;
 	struct cpuset *cs, *oldcs;
 
 	rcu_read_lock();
@@ -3865,7 +3904,7 @@ static void cpuset_fork(struct task_struct *task)
 	attach_ctx.cpus_updated = attach_ctx.mems_updated = true;
 	attach_ctx.task_work_queued = false;
 	attach_ctx.old_cs = oldcs;
-	cpuset_attach_task(cs, task);
+	cpuset_attach_task(cs, task, &mm_done);
 	if (attach_ctx.task_work_queued)
 		schedule_flush_migrate_mm();
 
