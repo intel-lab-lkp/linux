@@ -73,7 +73,7 @@ enum mmc_issue_type mmc_issue_type(struct mmc_queue *mq, struct request *req)
 static void __mmc_cqe_recovery_notifier(struct mmc_queue *mq)
 {
 	if (!mq->recovery_needed) {
-		mq->recovery_needed = true;
+		WRITE_ONCE(mq->recovery_needed, true);
 		schedule_work(&mq->recovery_work);
 	}
 }
@@ -140,6 +140,15 @@ static void mmc_mq_recovery_handler(struct work_struct *work)
 	struct request_queue *q = mq->queue;
 	struct mmc_host *host = mq->card->host;
 
+	if (host->cqe_enabled && !host->hsq_enabled) {
+		/*
+		 * Wait for any in-progress mmc_mq_queue_rq() to finish so
+		 * cqe_request() cannot race with CQE recovery or card reset.
+		 * Pairs with smp_store_release() in mmc_mq_queue_rq().
+		 */
+		wait_event(mq->wait, !smp_load_acquire(&mq->busy));
+	}
+
 	mmc_get_card(mq->card, &mq->ctx);
 
 	mq->in_recovery = true;
@@ -152,7 +161,7 @@ static void mmc_mq_recovery_handler(struct work_struct *work)
 	mq->in_recovery = false;
 
 	spin_lock_irq(&mq->lock);
-	mq->recovery_needed = false;
+	WRITE_ONCE(mq->recovery_needed, false);
 	spin_unlock_irq(&mq->lock);
 
 	if (host->hsq_enabled)
@@ -259,7 +268,7 @@ static blk_status_t mmc_mq_queue_rq(struct blk_mq_hw_ctx *hctx,
 
 	spin_lock_irq(&mq->lock);
 
-	if (mq->recovery_needed || mq->busy) {
+	if (mq->recovery_needed || READ_ONCE(mq->busy)) {
 		spin_unlock_irq(&mq->lock);
 		return BLK_STS_RESOURCE;
 	}
@@ -291,7 +300,7 @@ static blk_status_t mmc_mq_queue_rq(struct blk_mq_hw_ctx *hctx,
 	}
 
 	/* Parallel dispatch of requests is not supported at the moment */
-	mq->busy = true;
+	WRITE_ONCE(mq->busy, true);
 
 	mq->in_flight[issue_type] += 1;
 	get_card = (mmc_tot_in_flight(mq) == 1);
@@ -330,17 +339,33 @@ static blk_status_t mmc_mq_queue_rq(struct blk_mq_hw_ctx *hctx,
 
 	if (issued != MMC_REQ_STARTED) {
 		bool put_card = false;
+		bool wake;
 
 		spin_lock_irq(&mq->lock);
 		mq->in_flight[issue_type] -= 1;
 		if (mmc_tot_in_flight(mq) == 0)
 			put_card = true;
-		mq->busy = false;
+		/* Pairs with smp_load_acquire() in mmc_mq_recovery_handler() */
+		smp_store_release(&mq->busy, false);
+		wake = mq->recovery_needed;
 		spin_unlock_irq(&mq->lock);
+		if (unlikely(wake) && host->cqe_enabled && !host->hsq_enabled)
+			wake_up_all(&mq->wait);
 		if (put_card)
 			mmc_put_card(card, &mq->ctx);
 	} else {
-		WRITE_ONCE(mq->busy, false);
+		/* Pairs with smp_load_acquire() in mmc_mq_recovery_handler() */
+		smp_store_release(&mq->busy, false);
+		if (host->cqe_enabled && !host->hsq_enabled) {
+			/*
+			 * Ensure mq->busy is cleared before reading
+			 * mq->recovery_needed, pairing with wait_event() in
+			 * mmc_mq_recovery_handler().
+			 */
+			smp_mb();
+			if (unlikely(READ_ONCE(mq->recovery_needed)))
+				wake_up_all(&mq->wait);
+		}
 	}
 
 	return ret;
