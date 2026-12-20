@@ -75,10 +75,9 @@ enum tpm_duration {
 
 struct tpm_space {
 	u32 context_tbl[3];
-	u8 *context_buf;
 	u32 session_tbl[3];
+	u8 *context_buf;
 	u8 *session_buf;
-	u32 buf_size;
 };
 
 struct tpm_bios_log {
@@ -109,6 +108,7 @@ struct tpm_chip {
 	struct device dev;
 	struct cdev cdev;
 	struct cdev cdevs;
+	struct device *rm_dev;
 
 	/* A driver callback under ops cannot be run unless ops_sem is held
 	 * (sometimes implicitly, eg for the sysfs code). ops becomes null
