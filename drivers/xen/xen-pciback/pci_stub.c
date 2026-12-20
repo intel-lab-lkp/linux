@@ -1047,6 +1047,7 @@ static struct pci_driver xen_pcibk_pci_driver = {
 	.probe = pcistub_probe,
 	.remove = pcistub_remove,
 	.err_handler = &xen_pcibk_error_handler,
+	.driver.support_driver_override = true,
 };
 
 static inline int str_to_slot(const char *buf, int *domain, int *bus,
