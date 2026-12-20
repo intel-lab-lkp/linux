@@ -26,12 +26,15 @@ static void __init mediatek_timer_init(void)
 	    of_machine_is_compatible("mediatek,mt8127")) {
 		/* turn on GPT6 which ungates arch timer clocks */
 		gpt_base = ioremap(GPT6_CON_MT65xx, 0x04);
+		if (WARN_ON(!gpt_base))
+			goto out;
 
 		/* enable clock and set to free-run */
 		writel(GPT_ENABLE, gpt_base);
 		iounmap(gpt_base);
 	}
 
+out:
 	of_clk_init(NULL);
 	timer_probe();
 };
