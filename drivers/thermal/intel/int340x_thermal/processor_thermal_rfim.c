@@ -260,7 +260,7 @@ static ssize_t suffix##_store(struct device *dev,\
 	mask = GENMASK(mmio_regs[ret].shift + mmio_regs[ret].bits - 1, mmio_regs[ret].shift);\
 	reg_val = readl((void __iomem *) (proc_priv->mmio_base + mmio_regs[ret].offset));\
 	reg_val &= ~mask;\
-	reg_val |= (input << mmio_regs[ret].shift);\
+	reg_val |= (input << mmio_regs[ret].shift) & mask;\
 	writel(reg_val, (void __iomem *) (proc_priv->mmio_base + mmio_regs[ret].offset));\
 	return count;\
 }
