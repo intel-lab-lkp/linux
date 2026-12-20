@@ -241,12 +241,14 @@ static void cx25821_buffer_queue(struct vb2_buffer *vb)
 	struct cx25821_dev *dev = chan->dev;
 	struct cx25821_buffer *prev;
 	struct cx25821_dmaqueue *q = &dev->channels[chan->id].dma_vidq;
+	unsigned long flags;
 
 	buf->risc.cpu[1] = cpu_to_le32(buf->risc.dma + 12);
 	buf->risc.jmp[0] = cpu_to_le32(RISC_JUMP | RISC_CNT_INC);
 	buf->risc.jmp[1] = cpu_to_le32(buf->risc.dma + 12);
 	buf->risc.jmp[2] = cpu_to_le32(0); /* bits 63-32 */
 
+	spin_lock_irqsave(&dev->slock, flags);
 	if (list_empty(&q->active)) {
 		list_add_tail(&buf->queue, &q->active);
 	} else {
@@ -256,6 +258,7 @@ static void cx25821_buffer_queue(struct vb2_buffer *vb)
 		list_add_tail(&buf->queue, &q->active);
 		prev->risc.jmp[1] = cpu_to_le32(buf->risc.dma);
 	}
+	spin_unlock_irqrestore(&dev->slock, flags);
 }
 
 static int cx25821_start_streaming(struct vb2_queue *q, unsigned int count)
