@@ -554,11 +554,19 @@ static int asus_raw_event(struct hid_device *hdev,
 	if (drvdata->battery && data[0] == BATTERY_REPORT_ID)
 		return asus_report_battery(drvdata, data, size);
 
-	if (drvdata->tp && data[0] == INPUT_REPORT_ID)
+	if (drvdata->tp && data[0] == INPUT_REPORT_ID) {
+		/* As in asus_probe(): NULL, or freed if not claimed */
+		if (!drvdata->input || !(hdev->claimed & HID_CLAIMED_INPUT))
+			return 0;
 		return asus_report_input(drvdata, data, size);
+	}
 
-	if (drvdata->quirks & QUIRK_MEDION_E1239T)
+	if (drvdata->quirks & QUIRK_MEDION_E1239T) {
+		/* Without HID_CLAIMED_INPUT, the inputs are gone */
+		if (!(hdev->claimed & HID_CLAIMED_INPUT))
+			return 0;
 		return asus_e1239t_event(drvdata, data, size);
+	}
 
 	/*
 	 * Skip these report ID, the device emits a continuous stream associated
