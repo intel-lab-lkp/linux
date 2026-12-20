@@ -3849,13 +3849,11 @@ static bool walk_pte_range(pmd_t *pmd, unsigned long start, unsigned long end,
 			   struct mm_walk *args)
 {
 	int i;
-	bool dirty;
 	pte_t *pte;
 	spinlock_t *ptl;
 	unsigned long addr;
 	int total = 0;
 	int young = 0;
-	struct folio *last = NULL;
 	struct lru_gen_mm_walk *walk = args->private;
 	struct mem_cgroup *memcg = lruvec_memcg(walk->lruvec);
 	struct pglist_data *pgdat = lruvec_pgdat(walk->lruvec);
@@ -3908,22 +3906,11 @@ restart:
 		if (!test_and_clear_young_ptes_notify(args->vma, addr, cur_pte, nr))
 			continue;
 
-		if (last != folio) {
-			walk_update_folio(walk, args->vma, walk->lruvec, last, dirty);
-
-			last = folio;
-			dirty = false;
-		}
-
-		if (pte_dirty(ptent))
-			dirty = true;
+		walk_update_folio(walk, args->vma, walk->lruvec, folio, pte_dirty(ptent));
 
 		young += nr;
 		walk->mm_stats[MM_LEAF_YOUNG] += nr;
 	}
-
-	walk_update_folio(walk, args->vma, walk->lruvec, last, dirty);
-	last = NULL;
 
 	if (i < PTRS_PER_PTE && get_next_vma(PMD_MASK, PAGE_SIZE, args, &start, &end))
 		goto restart;
