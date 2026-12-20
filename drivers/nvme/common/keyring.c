@@ -66,7 +66,14 @@ static bool nvme_tls_psk_match(const struct key *key,
 	match_len = strlen(match_id);
 	pr_debug("%s: match '%s' '%s' len %zd\n",
 		 __func__, match_id, key->description, match_len);
-	return !memcmp(key->description, match_id, match_len);
+	if (memcmp(key->description, match_id, match_len))
+		return false;
+	/*
+	 * A version 1 identity continues with " <digest>"; anything else
+	 * after the match is a different NQN that merely starts the same way.
+	 */
+	return key->description[match_len] == '\0' ||
+	       key->description[match_len] == ' ';
 }
 
 static int nvme_tls_psk_match_preparse(struct key_match_data *match_data)
