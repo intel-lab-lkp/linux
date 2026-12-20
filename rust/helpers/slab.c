@@ -15,3 +15,10 @@ rust_helper_kvrealloc_node_align(const void *p, size_t size, unsigned long align
 {
 	return kvrealloc_node_align(p, size, align, flags, node);
 }
+
+__rust_helper void *
+rust_helper_kmem_cache_alloc_from_sheaf(struct kmem_cache *s, gfp_t gfp,
+					struct slab_sheaf *sheaf)
+{
+	return kmem_cache_alloc_from_sheaf(s, gfp, sheaf);
+}
