@@ -4082,8 +4082,8 @@ static const struct opcode group5[] = {
 };
 
 static const struct opcode group6[] = {
-	II(Prot | DstMem,	   em_sldt, sldt),
-	II(Prot | DstMem,	   em_str, str),
+	II(Prot | DstMem | Mov,	   em_sldt, sldt),
+	II(Prot | DstMem | Mov,	   em_str, str),
 	II(Prot | Priv | SrcMem16, em_lldt, lldt),
 	II(Prot | Priv | SrcMem16, em_ltr, ltr),
 	N, N, N, N,
