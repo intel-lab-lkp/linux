@@ -11,7 +11,6 @@
 #include <linux/vmalloc.h>
 #include <linux/xattr.h>
 #include <linux/posix_acl.h>
-#include <linux/random.h>
 #include <linux/sort.h>
 #include <linux/iversion.h>
 #include <linux/fscrypt.h>
@@ -524,9 +523,30 @@ static int ceph_fill_fragtree(struct inode *inode,
 	if (nsplits != ci->i_fragtree_nsplits) {
 		update = true;
 	} else if (nsplits) {
-		i = get_random_u32_below(nsplits);
-		id = le32_to_cpu(fragtree->splits[i].frag);
-		if (!__ceph_find_frag(ci, id))
+		/*
+		 * The same number of splits does not mean the same tree:
+		 * a fragment may have been merged and another one split,
+		 * or a fragment merged and split again by another width.
+		 * Compare the cached splits with the reply's in order, by
+		 * id and width; a split by 0 or a duplicate in the reply
+		 * then never matches.  The MDS sends the splits sorted, a
+		 * reply in another order is rebuilt, which sorts them.
+		 */
+		i = 0;
+		for (rb_node = rb_first(&ci->i_fragtree); rb_node;
+		     rb_node = rb_next(rb_node)) {
+			frag = rb_entry(rb_node, struct ceph_inode_frag, node);
+			if (frag->split_by == 0)
+				continue;
+			if (i == nsplits ||
+			    frag->frag != le32_to_cpu(fragtree->splits[i].frag) ||
+			    frag->split_by != le32_to_cpu(fragtree->splits[i].by)) {
+				update = true;
+				break;
+			}
+			i++;
+		}
+		if (i != nsplits)
 			update = true;
 	} else if (!RB_EMPTY_ROOT(&ci->i_fragtree)) {
 		rb_node = rb_first(&ci->i_fragtree);
