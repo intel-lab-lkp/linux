@@ -15,6 +15,7 @@
 #include <linux/overflow.h>
 #include <linux/perf/riscv_pmu.h>
 #include <linux/slab.h>
+#include <linux/sizes.h>
 #include <asm/csr.h>
 #include <asm/kvm_isa.h>
 #include <asm/kvm_vcpu_sbi.h>
@@ -382,6 +383,286 @@ static long kvm_pmu_create_perf_event(struct kvm_pmc *pmc, unsigned long flags,
 	}
 
 	return 0;
+}
+
+static bool pmu_migratable_event(unsigned int idx, u64 event)
+{
+	int fixed;
+
+	if (event & ~((u64)SBI_PMU_EVENT_IDX_MASK))
+		return false;
+
+	switch (get_event_type(event)) {
+	case SBI_PMU_EVENT_TYPE_HW:
+		if (!event || event >= SBI_PMU_HW_GENERAL_MAX)
+			return false;
+		break;
+	case SBI_PMU_EVENT_TYPE_CACHE:
+		if (get_event_code(event) > U8_MAX ||
+		    kvm_pmu_get_perf_event_config(event, 0) == U64_MAX)
+			return false;
+		break;
+	default:
+		return false;
+	}
+
+	fixed = kvm_pmu_get_fixed_pmc_index(event);
+	return fixed >= 0 ? idx == fixed : idx >= 3;
+}
+
+static u64 pmu_hw_width(struct kvm_pmu *pmu)
+{
+	return pmu->num_hw_ctrs > 3 ? pmu->pmc[3].cinfo.width : 0;
+}
+
+/* Pending imports have no perf resources and are invisible to GET_ONE_REG. */
+struct kvm_pmu_restore {
+	u64 mask;
+	struct kvm_riscv_pmu_event events[RISCV_KVM_MAX_HW_CTRS];
+};
+
+static bool pmu_counter_reg(struct kvm_pmu *pmu, unsigned long idx, unsigned long size)
+{
+	return idx != 1 && idx < pmu->num_hw_ctrs &&
+	       size == sizeof(struct kvm_riscv_pmu_event);
+}
+
+static int pmu_get_event(struct kvm_pmu *pmu, unsigned long idx,
+			 struct kvm_riscv_pmu_event *event)
+{
+	struct kvm_pmc *pmc = &pmu->pmc[idx];
+	u64 enabled, running;
+
+	*event = (struct kvm_riscv_pmu_event) { .value = pmc->counter_val };
+	if (!test_bit(idx, pmu->pmc_in_use))
+		return 0;
+	if (!pmc->perf_event || !pmu_migratable_event(idx, pmc->event_idx))
+		return -EOPNOTSUPP;
+
+	event->event_idx = pmc->event_idx;
+	event->event_data = pmc->event_data;
+	event->flags = pmc->filters;
+	event->value += perf_event_read_value(pmc->perf_event, &enabled, &running);
+	return 0;
+}
+
+int kvm_riscv_vcpu_pmu_get_state(struct kvm_vcpu *vcpu, unsigned long reg_num,
+				 unsigned long size, void *value)
+{
+	struct kvm_riscv_sbi_pmu_state *state = value;
+	struct kvm_pmu *pmu = vcpu_to_pmu(vcpu);
+	unsigned int i;
+
+	if (!IS_ENABLED(CONFIG_64BIT) || !pmu->init_done)
+		return -EINVAL;
+	if (pmu_counter_reg(pmu, reg_num, size))
+		return pmu_get_event(pmu, reg_num, value);
+	if (reg_num != KVM_RISCV_PMU_GLOBAL_IDX || size != sizeof(*state))
+		return -EINVAL;
+
+	*state = (struct kvm_riscv_sbi_pmu_state) {
+		.num_hw_ctrs = pmu->num_hw_ctrs,
+		.num_fw_ctrs = pmu->num_fw_ctrs,
+		.snapshot_addr = pmu->snapshot_addr,
+		.hw_width = pmu_hw_width(pmu),
+	};
+
+	/* SBI PMU STOP with RESET releases the binding but retains the count. */
+	for_each_clear_bit(i, pmu->pmc_in_use, pmu->num_hw_ctrs) {
+		if (i != 1 && pmu->pmc[i].counter_val)
+			state->counter_mask |= BIT_ULL(i);
+	}
+
+	for_each_set_bit(i, pmu->pmc_in_use, RISCV_KVM_MAX_COUNTERS) {
+		struct kvm_pmc *pmc = &pmu->pmc[i];
+
+		/* STOP retains the binding until the guest requests RESET. */
+		if (i >= pmu->num_hw_ctrs)
+			return -EOPNOTSUPP;
+		if (!pmc->perf_event || !pmu_migratable_event(i, pmc->event_idx))
+			return -EOPNOTSUPP;
+		state->counter_mask |= BIT_ULL(i);
+		if (pmc->started)
+			state->counter_started |= BIT_ULL(i);
+		if (test_bit(i, pmu->pmc_overflown))
+			state->counter_overflow |= BIT_ULL(i);
+	}
+
+	return 0;
+}
+
+static int pmu_stage_event(struct kvm_pmu *pmu, unsigned long idx,
+			   const struct kvm_riscv_pmu_event *event)
+{
+	struct kvm_pmu_restore *restore = pmu->restore;
+
+	if (!memchr_inv(event, 0, sizeof(*event))) {
+		if (restore)
+			restore->mask &= ~BIT_ULL(idx);
+		return 0;
+	}
+	if (!event->event_idx) {
+		if (event->event_data || event->flags)
+			return -EINVAL;
+	} else if (!pmu_migratable_event(idx, event->event_idx) ||
+		   (event->flags & ~PMU_FILTER_FLAGS)) {
+		return -EINVAL;
+	}
+
+	if (!restore) {
+		restore = kzalloc_obj(*restore, GFP_KERNEL_ACCOUNT);
+		if (!restore)
+			return -ENOMEM;
+		pmu->restore = restore;
+	}
+	restore->events[idx] = *event;
+	restore->mask |= BIT_ULL(idx);
+	return 0;
+}
+
+/* Import the existing page without clearing guest RAM as SET_SHMEM does. */
+static int pmu_read_snapshot(struct kvm_vcpu *vcpu, gpa_t addr,
+			     struct riscv_pmu_snapshot_data *data)
+{
+	struct kvm_memory_slot *slot;
+	gfn_t gfn = gpa_to_gfn(addr);
+	int ret = -EFAULT;
+
+	kvm_vcpu_srcu_read_lock(vcpu);
+	slot = kvm_vcpu_gfn_to_memslot(vcpu, gfn);
+	if (slot && !kvm_is_error_hva(gfn_to_hva_memslot(slot, gfn)))
+		ret = kvm_vcpu_read_guest(vcpu, addr, data, sizeof(*data));
+	kvm_vcpu_srcu_read_unlock(vcpu);
+	return ret;
+}
+
+static int pmu_install_state(struct kvm_vcpu *vcpu, const struct kvm_riscv_sbi_pmu_state *state,
+			     const struct kvm_pmu_restore *restore)
+{
+	struct kvm_pmu *pmu = vcpu_to_pmu(vcpu);
+	struct riscv_pmu_snapshot_data *data = NULL;
+	struct perf_event *events[RISCV_KVM_MAX_HW_CTRS];
+	unsigned long mask;
+	unsigned int idx, n = 0;
+	int ret;
+
+	if (state->num_hw_ctrs != pmu->num_hw_ctrs ||
+	    state->num_fw_ctrs != pmu->num_fw_ctrs ||
+	    state->hw_width != pmu_hw_width(pmu) ||
+	    state->reserved)
+		return -EINVAL;
+
+	/* Staged slots exclude time and all firmware counters. */
+	if (state->counter_mask != (restore ? restore->mask : 0) ||
+	    ((state->counter_started | state->counter_overflow) & ~state->counter_mask))
+		return -EINVAL;
+
+	mask = state->counter_started | state->counter_overflow;
+	for_each_set_bit(idx, &mask, pmu->num_hw_ctrs) {
+		if (!restore->events[idx].event_idx)
+			return -EINVAL;
+	}
+
+	if (state->snapshot_addr != INVALID_GPA) {
+		if (!IS_ALIGNED(state->snapshot_addr, SZ_4K))
+			return -EINVAL;
+		data = kmalloc_obj(*data, GFP_KERNEL_ACCOUNT);
+		if (!data)
+			return -ENOMEM;
+		ret = pmu_read_snapshot(vcpu, state->snapshot_addr, data);
+		if (ret) {
+			kfree(data);
+			return ret;
+		}
+	}
+
+	/* Allocate disabled events on the destination vCPU thread. */
+	mask = state->counter_mask;
+	for_each_set_bit(idx, &mask, pmu->num_hw_ctrs) {
+		const struct kvm_riscv_pmu_event *event = &restore->events[idx];
+		struct kvm_pmc *pmc = &pmu->pmc[idx];
+
+		if (!event->event_idx)
+			continue;
+
+		events[n] = kvm_pmu_alloc_event(pmc, event->flags, event->event_idx,
+						event->event_data, event->value);
+		if (IS_ERR(events[n])) {
+			ret = PTR_ERR(events[n]);
+			goto release_events;
+		}
+		n++;
+		/*
+		 * Pinned events can fail scheduling even after creation. Host
+		 * counting is excluded and the vCPU has not entered the guest.
+		 */
+		if (state->counter_started & BIT_ULL(pmc->idx)) {
+			perf_event_enable(events[n - 1]);
+			if (READ_ONCE(events[n - 1]->state) == PERF_EVENT_STATE_ERROR) {
+				ret = -ENOSPC;
+				goto release_events;
+			}
+		}
+	}
+
+	/* All checks and fallible operations precede replacement. */
+	kvm_riscv_vcpu_pmu_reset(vcpu);
+	pmu->snapshot_addr = state->snapshot_addr;
+	pmu->sdata = data;
+	n = 0;
+	for_each_set_bit(idx, &mask, pmu->num_hw_ctrs) {
+		const struct kvm_riscv_pmu_event *event = &restore->events[idx];
+		struct kvm_pmc *pmc = &pmu->pmc[idx];
+
+		pmc->counter_val = event->value;
+		if (!event->event_idx)
+			continue;
+
+		pmc->perf_event = events[n++];
+		pmc->event_idx = event->event_idx;
+		pmc->event_data = event->event_data;
+		pmc->filters = event->flags;
+		pmc->started = !!(state->counter_started & BIT_ULL(idx));
+		set_bit(idx, pmu->pmc_in_use);
+		/* The interrupt pending bit is restored separately through SIP. */
+		if (state->counter_overflow & BIT_ULL(idx))
+			set_bit(idx, pmu->pmc_overflown);
+	}
+	return 0;
+
+release_events:
+	while (n)
+		perf_event_release_kernel(events[--n]);
+	kfree(data);
+	return ret;
+}
+
+int kvm_riscv_vcpu_pmu_set_state(struct kvm_vcpu *vcpu, unsigned long reg_num,
+				 unsigned long size, const void *value)
+{
+	struct kvm_pmu *pmu = vcpu_to_pmu(vcpu);
+	struct kvm_pmu_restore *restore;
+	int ret = -EINVAL;
+
+	if (!IS_ENABLED(CONFIG_64BIT) || !pmu->init_done)
+		return -EINVAL;
+	if (vcpu->arch.ran_atleast_once)
+		return -EBUSY;
+
+	if (pmu_counter_reg(pmu, reg_num, size)) {
+		ret = pmu_stage_event(pmu, reg_num, value);
+		if (!ret)
+			return 0;
+	}
+
+	/* A failed import must never leave counters for a later attempt. */
+	restore = pmu->restore;
+	pmu->restore = NULL;
+	if (reg_num == KVM_RISCV_PMU_GLOBAL_IDX &&
+	    size == sizeof(struct kvm_riscv_sbi_pmu_state))
+		ret = pmu_install_state(vcpu, value, restore);
+	kfree(restore);
+	return ret;
 }
 
 int kvm_riscv_vcpu_pmu_incr_fw(struct kvm_vcpu *vcpu, unsigned long fid)
@@ -932,7 +1213,10 @@ void kvm_riscv_vcpu_pmu_deinit(struct kvm_vcpu *vcpu)
 	if (!kvpmu)
 		return;
 
-	for_each_set_bit(i, kvpmu->pmc_in_use, RISCV_KVM_MAX_COUNTERS) {
+	kfree(kvpmu->restore);
+	kvpmu->restore = NULL;
+	/* A full PMU reset also drops counts left by SBI PMU STOP with RESET. */
+	for (i = 0; i < kvm_pmu_num_counters(kvpmu); i++) {
 		pmc = &kvpmu->pmc[i];
 		pmc->counter_val = 0;
 		pmc->started = false;

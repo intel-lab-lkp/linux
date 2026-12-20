@@ -2923,6 +2923,78 @@ Following are the RISC-V D-extension registers:
   0x8020 0000 0600 0020 fcsr      Floating point control and status register
 ======================= ========= =============================================
 
+RISC-V SBI PMU registers are available on RV64 when the SBI PMU extension
+is enabled for the vCPU.
+
+=======================  =================================  ============
+Encoding                 Register                           Width (bits)
+=======================  =================================  ============
+0x8050 0000 0a02 <i:16>  KVM_REG_RISCV_SBI_PMU_COUNTER(i)   256
+0x8060 0000 0a02 ffff    KVM_REG_RISCV_SBI_PMU_GLOBAL       512
+=======================  =================================  ============
+
+KVM_GET_REG_LIST reports one COUNTER register per hardware counter,
+followed by GLOBAL. The list is independent of the events configured by
+the guest. The SBI counter index ``i`` ranges from 0 to ``num_hw_ctrs - 1``,
+excluding index 1 (time). Indices 0 and 2 correspond to cycle and instret.
+
+GLOBAL holds a ``struct kvm_riscv_sbi_pmu_state``. The source and
+destination must agree on ``num_hw_ctrs``, ``num_fw_ctrs`` and ``hw_width``.
+The hardware counter count includes the reserved time index. The firmware
+counter count is used only to check the layout. ``hw_width`` is the width
+of a programmable counter minus one, or zero if there are no programmable
+counters. The ``reserved`` field must be zero.
+
+COUNTER(i) holds a ``struct kvm_riscv_pmu_event``. The SBI event index and
+event data are in ``event_idx`` and ``event_data``. Only the SBI privilege
+filters SET_UINH (bit 5) and SET_SINH (bit 6) are valid in ``flags``.
+
+Stopping a counter retains its event binding. SBI_PMU_STOP_FLAG_RESET
+releases the binding but preserves the count for reuse unless the guest
+specifies SBI_PMU_CFG_FLAG_CLEAR_VALUE when configuring the counter again.
+An unbound counter has a zero ``event_idx`` and only ``value`` may be nonzero.
+
+Bit ``i`` of ``counter_mask`` selects a hardware counter with an event binding
+or a nonzero count. ``counter_started`` and ``counter_overflow`` identify
+running and overflowed counters, respectively. Both masks may only select
+bound counters in ``counter_mask``. All three masks must exclude time,
+firmware counters and indices outside the hardware counter range.
+
+To save PMU state, keep the source vCPU stopped while reading GLOBAL and
+each COUNTER selected by ``counter_mask``. Save and restore the pending PMU
+interrupt through the ``sip`` CSR independently of ``counter_overflow``.
+
+Only standard hardware and cache events can be migrated. Reading GLOBAL
+fails with EOPNOTSUPP if a raw or firmware event remains bound, even
+when the counter is stopped. The guest must release the binding first.
+
+Restore PMU state before the destination vCPU first runs. Subsequent
+KVM_SET_ONE_REG writes to these registers fail with EBUSY. If the guest
+registered a snapshot page, restore its contents at the 4 KiB-aligned
+GPA in ``snapshot_addr`` before writing GLOBAL. An all-ones address means
+that no page is registered.
+
+Write the selected COUNTER registers in any order. A nonzero record
+stages a counter for restore. An all-zero record removes it from the
+staged set. Removing the last counter leaves the restore pending.
+While a restore is pending, KVM_GET_ONE_REG returns the installed
+state and KVM_RUN fails with EINVAL.
+
+Write GLOBAL last, from the thread that will run the vCPU, even if
+``counter_mask`` is zero. KVM installs the complete PMU state for this
+vCPU in one operation. The write fails with EINVAL if the staged set
+does not match ``counter_mask`` exactly.
+
+A failed write leaves the installed state unchanged. KVM discards the
+staged records if COUNTER validation or GLOBAL installation fails. An
+error copying a record from userspace can leave earlier records staged.
+To retry the same restore, rewrite all selected COUNTER registers and
+then write GLOBAL.
+
+Disabling the SBI PMU extension discards both staged and installed state,
+including saved counts and the snapshot GPA. Re-enabling it preserves the
+layout and starts with all counters unbound and zero.
+
 LoongArch registers are mapped using the lower 32 bits. The upper 16 bits of
 that is the register group type.
 

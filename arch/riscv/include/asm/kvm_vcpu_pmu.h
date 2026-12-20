@@ -15,7 +15,7 @@
 
 #ifdef CONFIG_RISCV_PMU_SBI
 #define RISCV_KVM_MAX_FW_CTRS	32
-#define RISCV_KVM_MAX_HW_CTRS	32
+#define RISCV_KVM_MAX_HW_CTRS	KVM_RISCV_PMU_MAX_HW_CTRS
 #define RISCV_KVM_MAX_COUNTERS	(RISCV_KVM_MAX_HW_CTRS + RISCV_KVM_MAX_FW_CTRS)
 static_assert(RISCV_KVM_MAX_COUNTERS <= 64);
 
@@ -44,6 +44,7 @@ struct kvm_pmc {
 
 /* PMU data structure per vcpu */
 struct kvm_pmu {
+	struct kvm_pmu_restore *restore;
 	struct kvm_pmc pmc[RISCV_KVM_MAX_COUNTERS];
 	struct kvm_fw_event fw_event[RISCV_KVM_MAX_FW_CTRS];
 	/* Number of the virtual firmware counters available */
@@ -74,6 +75,10 @@ struct kvm_pmu {
 {.base = CSR_CYCLE,	.count = 32,	.func = kvm_riscv_vcpu_pmu_read_hpm },
 #endif
 
+int kvm_riscv_vcpu_pmu_get_state(struct kvm_vcpu *vcpu, unsigned long reg_num,
+				 unsigned long size, void *value);
+int kvm_riscv_vcpu_pmu_set_state(struct kvm_vcpu *vcpu, unsigned long reg_num,
+				 unsigned long size, const void *value);
 int kvm_riscv_vcpu_pmu_incr_fw(struct kvm_vcpu *vcpu, unsigned long fid);
 int kvm_riscv_vcpu_pmu_read_hpm(struct kvm_vcpu *vcpu, unsigned int csr_num,
 				unsigned long *val, unsigned long new_val,

@@ -342,6 +342,41 @@ struct kvm_riscv_sbi_fwft {
 #define KVM_REG_RISCV_SBI_FWFT_REG(name)	\
 		(offsetof(struct kvm_riscv_sbi_fwft, name) / sizeof(unsigned long))
 
+/*
+ * RV64 SBI PMU migration. Read GLOBAL for the layout and hardware counters
+ * with state to save. Firmware counter bits must be zero in all three masks.
+ * Write the corresponding COUNTER registers first, then write GLOBAL
+ * on the destination vCPU thread to validate and install the complete state.
+ * Only committed state is visible to GET_ONE_REG. Counter 1 is time.
+ */
+#define KVM_REG_RISCV_SBI_PMU		(0x2 << KVM_REG_RISCV_SUBTYPE_SHIFT)
+#define KVM_RISCV_PMU_MAX_HW_CTRS	32
+#define KVM_RISCV_PMU_GLOBAL_IDX	0xffff
+#define KVM_REG_RISCV_SBI_PMU_COUNTER(i) (KVM_REG_RISCV | KVM_REG_SIZE_U256 | \
+					  KVM_REG_RISCV_SBI_STATE | KVM_REG_RISCV_SBI_PMU | (i))
+#define KVM_REG_RISCV_SBI_PMU_GLOBAL	(KVM_REG_RISCV | KVM_REG_SIZE_U512 | \
+					 KVM_REG_RISCV_SBI_STATE | KVM_REG_RISCV_SBI_PMU | \
+					 KVM_RISCV_PMU_GLOBAL_IDX)
+
+/* An unbound counter has only a value. An all-zero record deselects it. */
+struct kvm_riscv_pmu_event {
+	__u64 event_idx;	/* Zero if there is no event binding */
+	__u64 event_data;
+	__u64 flags;		/* SBI privilege filters */
+	__u64 value;
+};
+
+struct kvm_riscv_sbi_pmu_state {
+	__u64 num_hw_ctrs;	/* Includes the reserved time index */
+	__u64 num_fw_ctrs;
+	__u64 snapshot_addr;	/* All ones if no snapshot page is registered */
+	__u64 counter_mask;	/* Bit i selects COUNTER(i) */
+	__u64 counter_started;
+	__u64 counter_overflow;
+	__u64 hw_width;		/* Programmable counter width minus one */
+	__u64 reserved;		/* Must be zero */
+};
+
 /* Device Control API: RISC-V AIA */
 #define KVM_DEV_RISCV_APLIC_ALIGN		0x1000
 #define KVM_DEV_RISCV_APLIC_SIZE		0x4000

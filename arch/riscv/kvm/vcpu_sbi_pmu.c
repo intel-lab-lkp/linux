@@ -90,9 +90,39 @@ static unsigned long kvm_sbi_ext_pmu_probe(struct kvm_vcpu *vcpu)
 	return kvpmu->init_done;
 }
 
+static unsigned long pmu_state_count(struct kvm_vcpu *vcpu)
+{
+	struct kvm_pmu *pmu = vcpu_to_pmu(vcpu);
+
+	/* Omit time and include the global register, regardless of usage. */
+	return IS_ENABLED(CONFIG_64BIT) && pmu->init_done ? pmu->num_hw_ctrs : 0;
+}
+
+static int pmu_state_id(struct kvm_vcpu *vcpu, int index, u64 *id)
+{
+	unsigned long count = pmu_state_count(vcpu);
+
+	if (index >= count)
+		return -ENOENT;
+
+	/* A VMM replaying the list in order commits the PMU state last. */
+	if (index == count - 1)
+		*id = KVM_REG_RISCV_SBI_PMU_GLOBAL;
+	else
+		*id = KVM_REG_RISCV_SBI_PMU_COUNTER(index ? index + 1 : 0);
+	return 0;
+}
+
 const struct kvm_vcpu_sbi_extension vcpu_sbi_ext_pmu = {
 	.extid_start = SBI_EXT_PMU,
 	.extid_end = SBI_EXT_PMU,
 	.handler = kvm_sbi_ext_pmu_handler,
 	.probe = kvm_sbi_ext_pmu_probe,
+	.reset = kvm_riscv_vcpu_pmu_reset,
+	.state_reg_subtype = KVM_REG_RISCV_SBI_PMU,
+	.max_state_reg_size = sizeof(struct kvm_riscv_sbi_pmu_state),
+	.get_state_reg_count = pmu_state_count,
+	.get_state_reg_id = pmu_state_id,
+	.get_state_reg = kvm_riscv_vcpu_pmu_get_state,
+	.set_state_reg = kvm_riscv_vcpu_pmu_set_state,
 };
