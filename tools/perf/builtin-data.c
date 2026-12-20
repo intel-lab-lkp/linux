@@ -47,6 +47,8 @@ static const struct option data_options[] = {
 			   "Convert to gzipped pprof (profile.proto) format"),
 		OPT_CALLBACK(0, "symfs", NULL, "directory[,layout]", SYMFS_HELP,
 			     symbol__config_symfs),
+		OPT_BOOLEAN(0, "lazy-load-symbols", &symbol_conf.lazy_load_symbols,
+			    "Read symbol names only when they are needed"),
 		OPT_BOOLEAN(0, "tod", &opts.tod, "Convert time to wall clock time"),
 		OPT_BOOLEAN('f', "force", &opts.force, "don't complain, do it"),
 		OPT_BOOLEAN(0, "all", &opts.all, "Convert all events"),

@@ -39,6 +39,10 @@ OPTIONS for 'convert'
 --symfs=<directory>[,layout]::
 	Look for files with symbols relative to this directory.
 
+--lazy-load-symbols::
+	Read symbol names only when they are needed instead of eagerly
+	loading full symbol tables for every DSO.
+
 --tod::
 	Convert time to wall clock time.
 
