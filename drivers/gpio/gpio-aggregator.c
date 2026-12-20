@@ -1660,6 +1660,7 @@ static struct platform_driver gpio_aggregator_driver = {
 		.name = DRV_NAME,
 		.groups = gpio_aggregator_groups,
 		.of_match_table = gpio_aggregator_dt_ids,
+		.support_driver_override = true,
 	},
 };
 
