@@ -621,10 +621,14 @@ int kvm_riscv_vcpu_sbi_ecall(struct kvm_vcpu *vcpu, struct kvm_run *run)
 
 	/*
 	 * When the SBI extension returns a Linux error code, it exits the ioctl
-	 * loop and forwards the error to userspace.
+	 * loop and forwards the error to userspace. When it sets
+	 * skip_regs_update, the guest is resumed as-is instead: keep running
+	 * the vcpu but skip the sepc/a0/a1 update.
 	 */
-	if (ret < 0) {
+	if (ret < 0 || sbi_ret.skip_regs_update) {
 		next_sepc = false;
+		if (sbi_ret.skip_regs_update)
+			ret = 1;
 		goto ecall_done;
 	}
 
@@ -650,7 +654,7 @@ ecall_done:
 	if (next_sepc)
 		cp->sepc += 4;
 	/* a1 should only be updated when we continue the ioctl loop */
-	if (!ext_is_v01 && ret == 1)
+	if (!ext_is_v01 && ret == 1 && !sbi_ret.skip_regs_update)
 		cp->a1 = sbi_ret.out_val;
 
 	return ret;

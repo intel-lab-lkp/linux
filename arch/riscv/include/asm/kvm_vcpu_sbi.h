@@ -33,6 +33,7 @@ struct kvm_vcpu_sbi_return {
 	unsigned long err_val;
 	struct kvm_cpu_trap *utrap;
 	bool uexit;
+	bool skip_regs_update;
 };
 
 struct kvm_vcpu_sbi_extension {
