@@ -2326,6 +2326,11 @@ static void __xfrm_policy_link(struct xfrm_policy *pol, int dir)
 
 	list_add(&pol->walk.all, &net->xfrm.policy_all);
 	WRITE_ONCE(net->xfrm.policy_count[dir], net->xfrm.policy_count[dir] + 1);
+	if ((dir == XFRM_POLICY_OUT ||
+	     dir == XFRM_POLICY_MAX + XFRM_POLICY_OUT) &&
+	    pol->selector.sport_mask)
+		WRITE_ONCE(net->xfrm.policy_out_sport_count,
+			   net->xfrm.policy_out_sport_count + 1);
 	xfrm_pol_hold(pol);
 }
 
@@ -2345,6 +2350,11 @@ static struct xfrm_policy *__xfrm_policy_unlink(struct xfrm_policy *pol,
 
 	list_del_init(&pol->walk.all);
 	WRITE_ONCE(net->xfrm.policy_count[dir], net->xfrm.policy_count[dir] - 1);
+	if ((dir == XFRM_POLICY_OUT ||
+	     dir == XFRM_POLICY_MAX + XFRM_POLICY_OUT) &&
+	    pol->selector.sport_mask)
+		WRITE_ONCE(net->xfrm.policy_out_sport_count,
+			   net->xfrm.policy_out_sport_count - 1);
 
 	return pol;
 }
@@ -4285,6 +4295,7 @@ static int __net_init xfrm_policy_init(struct net *net)
 		htab->dbits6 = 128;
 		htab->sbits6 = 128;
 	}
+	net->xfrm.policy_out_sport_count = 0;
 	net->xfrm.policy_hthresh.lbits4 = 32;
 	net->xfrm.policy_hthresh.rbits4 = 32;
 	net->xfrm.policy_hthresh.lbits6 = 128;

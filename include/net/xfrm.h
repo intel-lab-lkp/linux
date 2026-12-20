@@ -1120,6 +1120,28 @@ static inline struct dst_entry *xfrm_dst_child(const struct dst_entry *dst)
 	return NULL;
 }
 
+static inline bool xfrm_has_out_sport_policy(const struct net *net)
+{
+#ifdef CONFIG_XFRM
+	return READ_ONCE(net->xfrm.policy_out_sport_count) > 0;
+#else
+	return false;
+#endif
+}
+
+static inline bool xfrm_dst_has_sport_selector(const struct dst_entry *dst)
+{
+#ifdef CONFIG_XFRM
+	const struct dst_entry *iter;
+
+	for (iter = dst; iter && iter->xfrm; iter = xfrm_dst_child(iter)) {
+		if (iter->xfrm->sel.sport_mask)
+			return true;
+	}
+#endif
+	return false;
+}
+
 #ifdef CONFIG_XFRM
 static inline void xfrm_dst_set_child(struct xfrm_dst *xdst, struct dst_entry *child)
 {
