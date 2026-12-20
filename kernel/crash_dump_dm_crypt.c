@@ -475,15 +475,10 @@ static int __init configfs_dmcrypt_keys_init(void)
 	if (ret) {
 		pr_err("Error %d while registering subsystem %s\n", ret,
 		       config_keys_subsys.su_group.cg_item.ci_namebuf);
-		goto out_unregister;
+		return ret;
 	}
 
 	return 0;
-
-out_unregister:
-	configfs_unregister_subsystem(&config_keys_subsys);
-
-	return ret;
 }
 
 module_init(configfs_dmcrypt_keys_init);
