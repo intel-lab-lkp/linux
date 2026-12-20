@@ -29,6 +29,18 @@ nvmet_pr_find_registrant(struct nvmet_pr *pr, uuid_t *hostid)
 {
 	struct nvmet_pr_registrant *reg;
 
+	list_for_each_entry(reg, &pr->registrant_list, entry) {
+		if (uuid_equal(&reg->hostid, hostid))
+			return reg;
+	}
+	return NULL;
+}
+
+static struct nvmet_pr_registrant *
+nvmet_pr_find_registrant_rcu(struct nvmet_pr *pr, uuid_t *hostid)
+{
+	struct nvmet_pr_registrant *reg;
+
 	list_for_each_entry_rcu(reg, &pr->registrant_list, entry) {
 		if (uuid_equal(&reg->hostid, hostid))
 			return reg;
@@ -306,7 +318,7 @@ static u16 nvmet_pr_unregister(struct nvmet_req *req,
 	struct nvmet_pr_registrant *reg;
 
 	down(&pr->pr_sem);
-	list_for_each_entry_rcu(reg, &pr->registrant_list, entry) {
+	list_for_each_entry(reg, &pr->registrant_list, entry) {
 		if (uuid_equal(&reg->hostid, &ctrl->hostid)) {
 			if (ignore_key || reg->rkey == le64_to_cpu(d->crkey)) {
 				status = NVME_SC_SUCCESS;
@@ -375,7 +387,7 @@ static u16 nvmet_pr_replace(struct nvmet_req *req,
 	}
 
 	down(&pr->pr_sem);
-	list_for_each_entry_rcu(reg, &pr->registrant_list, entry) {
+	list_for_each_entry(reg, &pr->registrant_list, entry) {
 		if (uuid_equal(&reg->hostid, &ctrl->hostid)) {
 			if (ignore_key || reg->rkey == le64_to_cpu(d->crkey))
 				status = nvmet_pr_update_reg_attr(pr, reg,
@@ -707,7 +719,7 @@ static void nvmet_execute_pr_acquire(struct nvmet_req *req)
 
 	status = NVME_SC_RESERVATION_CONFLICT | NVME_STATUS_DNR;
 	down(&pr->pr_sem);
-	list_for_each_entry_rcu(reg, &pr->registrant_list, entry) {
+	list_for_each_entry(reg, &pr->registrant_list, entry) {
 		if (uuid_equal(&reg->hostid, &ctrl->hostid) &&
 		    reg->rkey == le64_to_cpu(d->crkey)) {
 			status = __nvmet_execute_pr_acquire(req, reg,
@@ -818,7 +830,7 @@ static void nvmet_execute_pr_release(struct nvmet_req *req)
 
 	status = NVME_SC_RESERVATION_CONFLICT | NVME_STATUS_DNR;
 	down(&pr->pr_sem);
-	list_for_each_entry_rcu(reg, &pr->registrant_list, entry) {
+	list_for_each_entry(reg, &pr->registrant_list, entry) {
 		if (uuid_equal(&reg->hostid, &ctrl->hostid) &&
 		    reg->rkey == le64_to_cpu(d->crkey)) {
 			status = __nvmet_execute_pr_release(req, reg,
@@ -999,14 +1011,14 @@ u16 nvmet_pr_check_cmd_access(struct nvmet_req *req)
 	case NVME_PR_WRITE_EXCLUSIVE_REG_ONLY:
 	case NVME_PR_WRITE_EXCLUSIVE_ALL_REGS:
 		if ((nvmet_is_req_write_cmd_group(req)) &&
-		    !nvmet_pr_find_registrant(pr, &ctrl->hostid))
+		    !nvmet_pr_find_registrant_rcu(pr, &ctrl->hostid))
 			status = NVME_SC_RESERVATION_CONFLICT | NVME_STATUS_DNR;
 		break;
 	case NVME_PR_EXCLUSIVE_ACCESS_REG_ONLY:
 	case NVME_PR_EXCLUSIVE_ACCESS_ALL_REGS:
 		if ((nvmet_is_req_read_cmd_group(req) ||
 		    nvmet_is_req_write_cmd_group(req)) &&
-		    !nvmet_pr_find_registrant(pr, &ctrl->hostid))
+		    !nvmet_pr_find_registrant_rcu(pr, &ctrl->hostid))
 			status = NVME_SC_RESERVATION_CONFLICT | NVME_STATUS_DNR;
 		break;
 	default:
