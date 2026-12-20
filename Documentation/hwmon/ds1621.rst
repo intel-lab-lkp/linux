@@ -82,9 +82,10 @@ of up to +/- 0.5 degrees even when compared against precise temperature
 readings. Be sure to have a high vs. low temperature limit gap of al least
 1.0 degree Celsius to avoid Tout "bouncing", though!
 
-The alarm bits are set when the high or low limits are met or exceeded and
-are reset by the module as soon as the respective temperature ranges are
-left.
+The alarm bits are set when the high or low limits are met or exceeded.
+A bit is cleared by the module when the corresponding alarm attribute is
+read and the temperature has returned to the valid range, so a transient
+alarm is reported at least once.
 
 The alarm registers are in no way suitable to find out about the actual
 status of Tout. They will only tell you about its history, whether or not
