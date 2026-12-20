@@ -64,6 +64,8 @@ struct kvm_vcpu_sbi_extension {
 	void (*validate)(struct kvm_vcpu *vcpu);
 
 	unsigned long state_reg_subtype;
+	/* Maximum state register size in bytes. Zero retains the u64 limit. */
+	unsigned long max_state_reg_size;
 	unsigned long (*get_state_reg_count)(struct kvm_vcpu *vcpu);
 	int (*get_state_reg_id)(struct kvm_vcpu *vcpu, int index, u64 *reg_id);
 	int (*get_state_reg)(struct kvm_vcpu *vcpu, unsigned long reg_num,

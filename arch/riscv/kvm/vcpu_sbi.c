@@ -450,8 +450,9 @@ skip_put_user:
 	return count;
 }
 
-static const struct kvm_vcpu_sbi_extension *kvm_vcpu_sbi_find_ext_withstate(struct kvm_vcpu *vcpu,
-									    unsigned long subtype)
+static const struct kvm_vcpu_sbi_extension *
+kvm_vcpu_sbi_find_ext_withstate(struct kvm_vcpu *vcpu, unsigned long subtype,
+				unsigned long size)
 {
 	struct kvm_vcpu_sbi_context *scontext = &vcpu->arch.sbi_context;
 	const struct kvm_riscv_sbi_extension_entry *entry;
@@ -464,12 +465,16 @@ static const struct kvm_vcpu_sbi_extension *kvm_vcpu_sbi_find_ext_withstate(stru
 
 		if (ext->get_state_reg_count &&
 		    ext->state_reg_subtype == subtype &&
+		    size <= (ext->max_state_reg_size ?: sizeof(u64)) &&
 		    scontext->ext_status[entry->ext_idx] == KVM_RISCV_SBI_EXT_STATUS_ENABLED)
 			return ext;
 	}
 
 	return NULL;
 }
+
+/* SBI state callbacks can access scalars or larger, naturally aligned records. */
+#define SBI_STATE_REG_MAX_SIZE	KVM_REG_SIZE(KVM_REG_SIZE_U512)
 
 int kvm_riscv_vcpu_set_reg_sbi(struct kvm_vcpu *vcpu, const struct kvm_one_reg *reg)
 {
@@ -480,40 +485,23 @@ int kvm_riscv_vcpu_set_reg_sbi(struct kvm_vcpu *vcpu, const struct kvm_one_reg *
 					    KVM_REG_RISCV_SBI_STATE);
 	const struct kvm_vcpu_sbi_extension *ext;
 	unsigned long reg_subtype;
-	void *reg_val;
-	u64 data64;
-	u32 data32;
-	u16 data16;
-	u8 data8;
+	unsigned long size = KVM_REG_SIZE(reg->id);
+	u64 reg_val[SBI_STATE_REG_MAX_SIZE / sizeof(u64)];
 
-	switch (KVM_REG_SIZE(reg->id)) {
-	case 1:
-		reg_val = &data8;
-		break;
-	case 2:
-		reg_val = &data16;
-		break;
-	case 4:
-		reg_val = &data32;
-		break;
-	case 8:
-		reg_val = &data64;
-		break;
-	default:
+	if (size > sizeof(reg_val))
 		return -EINVAL;
-	}
-
-	if (copy_from_user(reg_val, uaddr, KVM_REG_SIZE(reg->id)))
-		return -EFAULT;
 
 	reg_subtype = reg_num & KVM_REG_RISCV_SUBTYPE_MASK;
 	reg_num &= ~KVM_REG_RISCV_SUBTYPE_MASK;
 
-	ext = kvm_vcpu_sbi_find_ext_withstate(vcpu, reg_subtype);
+	ext = kvm_vcpu_sbi_find_ext_withstate(vcpu, reg_subtype, size);
 	if (!ext || !ext->set_state_reg)
 		return -EINVAL;
 
-	return ext->set_state_reg(vcpu, reg_num, KVM_REG_SIZE(reg->id), reg_val);
+	if (copy_from_user(reg_val, uaddr, size))
+		return -EFAULT;
+
+	return ext->set_state_reg(vcpu, reg_num, size, reg_val);
 }
 
 int kvm_riscv_vcpu_get_reg_sbi(struct kvm_vcpu *vcpu, const struct kvm_one_reg *reg)
@@ -525,42 +513,25 @@ int kvm_riscv_vcpu_get_reg_sbi(struct kvm_vcpu *vcpu, const struct kvm_one_reg *
 					    KVM_REG_RISCV_SBI_STATE);
 	const struct kvm_vcpu_sbi_extension *ext;
 	unsigned long reg_subtype;
-	void *reg_val;
-	u64 data64;
-	u32 data32;
-	u16 data16;
-	u8 data8;
+	unsigned long size = KVM_REG_SIZE(reg->id);
+	u64 reg_val[SBI_STATE_REG_MAX_SIZE / sizeof(u64)] = {};
 	int ret;
 
-	switch (KVM_REG_SIZE(reg->id)) {
-	case 1:
-		reg_val = &data8;
-		break;
-	case 2:
-		reg_val = &data16;
-		break;
-	case 4:
-		reg_val = &data32;
-		break;
-	case 8:
-		reg_val = &data64;
-		break;
-	default:
+	if (size > sizeof(reg_val))
 		return -EINVAL;
-	}
 
 	reg_subtype = reg_num & KVM_REG_RISCV_SUBTYPE_MASK;
 	reg_num &= ~KVM_REG_RISCV_SUBTYPE_MASK;
 
-	ext = kvm_vcpu_sbi_find_ext_withstate(vcpu, reg_subtype);
+	ext = kvm_vcpu_sbi_find_ext_withstate(vcpu, reg_subtype, size);
 	if (!ext || !ext->get_state_reg)
 		return -EINVAL;
 
-	ret = ext->get_state_reg(vcpu, reg_num, KVM_REG_SIZE(reg->id), reg_val);
+	ret = ext->get_state_reg(vcpu, reg_num, size, reg_val);
 	if (ret)
 		return ret;
 
-	if (copy_to_user(uaddr, reg_val, KVM_REG_SIZE(reg->id)))
+	if (copy_to_user(uaddr, reg_val, size))
 		return -EFAULT;
 
 	return 0;
