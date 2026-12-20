@@ -747,6 +747,7 @@ resume_decapped:
 			sp->olen = 0;
 		if (skb_valid_dst(skb))
 			skb_dst_drop(skb);
+		skb_clear_encap(skb);
 		if (async)
 			dev_put(dev);
 		gro_cells_receive(&gro_cells, skb);
