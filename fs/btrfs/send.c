@@ -94,6 +94,7 @@ struct clone_source {
 	u64 root_gen;
 	u64 size;
 	struct fs_path *path;
+	struct btrfs_path *extent_path;
 };
 
 #define SEND_MAX_NAME_CACHE_SIZE			256
@@ -5758,6 +5759,8 @@ static int prepare_clone_source(struct send_ctx *sctx, const struct clone_root *
 
 	if (src->path)
 		fs_path_reset(src->path);
+	if (src->extent_path)
+		btrfs_release_path(src->extent_path);
 	src->root = root;
 	src->ino = clone->ino;
 	src->root_bytenr = start;
@@ -5767,11 +5770,37 @@ static int prepare_clone_source(struct send_ctx *sctx, const struct clone_root *
 	return 0;
 }
 
+/*
+ * Searches with need_commit_sem leave a private copy of the leaf and no
+ * tree locks. When cloning consecutive extents, the exact source key is
+ * often in the next slot. Otherwise do the normal search, including the
+ * check for a covering extent in the previous slot in clone_range().
+ */
+static int find_clone_extent(const struct clone_root *clone, const struct btrfs_key *key,
+			     struct btrfs_path *path)
+{
+	struct extent_buffer *leaf = path->nodes[0];
+	int slot = path->slots[0] + 1;
+
+	if (leaf && slot < btrfs_header_nritems(leaf)) {
+		struct btrfs_key next;
+
+		btrfs_item_key_to_cpu(leaf, &next, slot);
+		if (btrfs_comp_cpu_keys(&next, key) == 0) {
+			path->slots[0] = slot;
+			return 0;
+		}
+	}
+
+	btrfs_release_path(path);
+	return btrfs_search_slot(NULL, clone->root, key, path, 0, 0);
+}
+
 static int clone_range(struct send_ctx *sctx, struct btrfs_path *dst_path,
 		       struct clone_root *clone_root, const u64 disk_byte,
 		       u64 data_offset, u64 offset, u64 len)
 {
-	BTRFS_PATH_AUTO_FREE(path);
+	struct btrfs_path *path = sctx->clone_src.extent_path;
 	struct btrfs_key key;
 	int ret;
 	u64 clone_src_i_size;
@@ -5795,9 +5824,12 @@ static int clone_range(struct send_ctx *sctx, struct btrfs_path *dst_path,
 	    len == sctx->send_root->fs_info->sectorsize)
 		return send_extent_data(sctx, dst_path, offset, len);
 
-	path = alloc_path_for_send();
-	if (!path)
-		return -ENOMEM;
+	if (!path) {
+		path = alloc_path_for_send();
+		if (!path)
+			return -ENOMEM;
+		sctx->clone_src.extent_path = path;
+	}
 
 	/*
 	 * There are inodes that have extents that lie behind its i_size. Don't
@@ -5833,7 +5865,7 @@ static int clone_range(struct send_ctx *sctx, struct btrfs_path *dst_path,
 	key.objectid = clone_root->ino;
 	key.type = BTRFS_EXTENT_DATA_KEY;
 	key.offset = clone_root->offset;
-	ret = btrfs_search_slot(NULL, clone_root->root, &key, path, 0, 0);
+	ret = find_clone_extent(clone_root, &key, path);
 	if (ret < 0)
 		return ret;
 	if (ret > 0 && path->slots[0] > 0) {
@@ -8356,6 +8388,7 @@ out:
 
 		kvfree(sctx->clone_roots);
 		fs_path_free(sctx->clone_src.path);
+		btrfs_free_path(sctx->clone_src.extent_path);
 		kfree(sctx->send_buf_pages);
 		kvfree(sctx->send_buf);
 		kvfree(sctx->verity_descriptor);
