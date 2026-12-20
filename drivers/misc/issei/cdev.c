@@ -226,20 +226,24 @@ static __poll_t issei_poll(struct file *file, poll_table *wait)
 
 	if (req_events & (EPOLLIN | EPOLLRDNORM)) {
 		poll_wait(file, &cl->read_wait, wait);
-		ret = issei_cl_check_read(cl);
-		if (ret == 1)
-			mask |= EPOLLIN | EPOLLRDNORM;
-		else if (ret < 0)
-			mask |= EPOLLERR;
+		scoped_guard(mutex, &idev->client_lock) {
+			ret = issei_cl_check_read(cl);
+			if (ret == 1)
+				mask |= EPOLLIN | EPOLLRDNORM;
+			else if (ret < 0)
+				mask |= EPOLLERR;
+		}
 	}
 
 	if (req_events & (EPOLLOUT | EPOLLWRNORM)) {
 		poll_wait(file, &cl->write_wait, wait);
-		ret = issei_cl_check_write(cl);
-		if (ret == 0)
-			mask |= EPOLLOUT | EPOLLWRNORM;
-		else if (ret < 0)
-			mask |= EPOLLERR;
+		scoped_guard(mutex, &idev->client_lock) {
+			ret = issei_cl_check_write(cl);
+			if (ret == 0)
+				mask |= EPOLLOUT | EPOLLWRNORM;
+			else if (ret < 0)
+				mask |= EPOLLERR;
+		}
 	}
 
 	return mask;
