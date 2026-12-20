@@ -95,15 +95,9 @@ static void kvm_riscv_reset_vcpu(struct kvm_vcpu *vcpu, bool kvm_sbi_reset)
 	unsigned long flags;
 	bool loaded;
 
-	/**
-	 * The preemption should be disabled here because it races with
-	 * kvm_sched_out/kvm_sched_in(called from preempt notifiers) which
-	 * also calls vcpu_load/put.
-	 */
-	get_cpu();
-	loaded = (vcpu->cpu != -1);
+	loaded = (kvm_get_running_vcpu() == vcpu);
 	if (loaded)
-		kvm_arch_vcpu_put(vcpu);
+		vcpu_put(vcpu);
 
 	vcpu->arch.last_exit_cpu = -1;
 
@@ -132,8 +126,7 @@ static void kvm_riscv_reset_vcpu(struct kvm_vcpu *vcpu, bool kvm_sbi_reset)
 
 	/* Reset the guest CSRs for hotplug usecase */
 	if (loaded)
-		kvm_arch_vcpu_load(vcpu, smp_processor_id());
-	put_cpu();
+		vcpu_load(vcpu);
 }
 
 int kvm_arch_vcpu_precreate(struct kvm *kvm, unsigned int id)
@@ -547,6 +540,14 @@ int kvm_arch_vcpu_ioctl_set_mpstate(struct kvm_vcpu *vcpu,
 {
 	int ret = 0;
 
+	if (mp_state->mp_state == KVM_MP_STATE_INIT_RECEIVED) {
+		if (!vcpu->kvm->arch.mp_state_reset)
+			return -EINVAL;
+
+		kvm_riscv_reset_vcpu(vcpu, false);
+		return 0;
+	}
+
 	spin_lock(&vcpu->arch.mp_state_lock);
 
 	switch (mp_state->mp_state) {
@@ -555,12 +556,6 @@ int kvm_arch_vcpu_ioctl_set_mpstate(struct kvm_vcpu *vcpu,
 		break;
 	case KVM_MP_STATE_STOPPED:
 		__kvm_riscv_vcpu_power_off(vcpu);
-		break;
-	case KVM_MP_STATE_INIT_RECEIVED:
-		if (vcpu->kvm->arch.mp_state_reset)
-			kvm_riscv_reset_vcpu(vcpu, false);
-		else
-			ret = -EINVAL;
 		break;
 	default:
 		ret = -EINVAL;
