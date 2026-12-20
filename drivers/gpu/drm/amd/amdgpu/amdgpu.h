@@ -934,6 +934,8 @@ struct amdgpu_device {
 #endif
 
 	struct mutex			benchmark_mutex;
+	/* serializes the amdgpu_preempt_ib debugfs test */
+	struct mutex			ib_preempt_mutex;
 
 	bool                            scpm_enabled;
 	uint32_t                        scpm_status;

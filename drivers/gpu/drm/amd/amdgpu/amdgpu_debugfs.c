@@ -2033,19 +2033,25 @@ static int amdgpu_debugfs_ib_preempt(void *data, u64 val)
 	    !ring->funcs->preempt_ib)
 		return -EINVAL;
 
-	/* the last preemption failed */
-	if (ring->trail_seq != le32_to_cpu(*ring->trail_fence_cpu_addr))
-		return -EBUSY;
-
 	length = ring->fence_drv.num_fences_mask + 1;
 	fences = kzalloc_objs(*fences, length);
 	if (!fences)
 		return -ENOMEM;
 
+	r = mutex_lock_killable(&adev->ib_preempt_mutex);
+	if (r)
+		goto pro_end;
+
 	/* Avoid accidently unparking the sched thread during GPU reset */
 	r = down_read_killable(&adev->reset_domain->sem);
 	if (r)
-		goto pro_end;
+		goto unlock_mutex;
+
+	/* the last preemption failed */
+	if (ring->trail_seq != le32_to_cpu(*ring->trail_fence_cpu_addr)) {
+		r = -EBUSY;
+		goto unlock;
+	}
 
 	/* stop the scheduler */
 	drm_sched_wqueue_stop(&ring->sched);
@@ -2084,7 +2090,11 @@ failure:
 	/* restart the scheduler */
 	drm_sched_wqueue_start(&ring->sched);
 
+unlock:
 	up_read(&adev->reset_domain->sem);
+
+unlock_mutex:
+	mutex_unlock(&adev->ib_preempt_mutex);
 
 pro_end:
 	kfree(fences);
