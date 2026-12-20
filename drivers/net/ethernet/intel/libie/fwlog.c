@@ -1032,13 +1032,16 @@ int libie_fwlog_init(struct libie_fwlog *fwlog, struct libie_fwlog_api *api)
 
 		/* read the current config from the FW and store it */
 		status = libie_aq_fwlog_get(fwlog, &fwlog->cfg);
-		if (status)
+		if (status) {
+			fwlog->supported = false;
 			return status;
+		}
 
 		fwlog->ring.rings = kzalloc_objs(*fwlog->ring.rings,
 						 LIBIE_FWLOG_RING_SIZE_DFLT);
 		if (!fwlog->ring.rings) {
 			dev_warn(&fwlog->pdev->dev, "Unable to allocate memory for FW log rings\n");
+			fwlog->supported = false;
 			return -ENOMEM;
 		}
 
@@ -1050,6 +1053,9 @@ int libie_fwlog_init(struct libie_fwlog *fwlog, struct libie_fwlog_api *api)
 			dev_warn(&fwlog->pdev->dev, "Unable to allocate memory for FW log ring data buffers\n");
 			libie_fwlog_free_ring_buffs(&fwlog->ring);
 			kfree(fwlog->ring.rings);
+			fwlog->ring.rings = NULL;
+			fwlog->ring.size = 0;
+			fwlog->supported = false;
 			return status;
 		}
 
@@ -1110,6 +1116,9 @@ EXPORT_SYMBOL_GPL(libie_fwlog_deinit);
 void libie_get_fwlog_data(struct libie_fwlog *fwlog, u8 *buf, u16 len)
 {
 	struct libie_fwlog_data *log;
+
+	if (!fwlog->ring.rings || !fwlog->ring.size)
+		return;
 
 	log = &fwlog->ring.rings[fwlog->ring.tail];
 
