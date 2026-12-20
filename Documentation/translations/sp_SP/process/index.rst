@@ -30,3 +30,4 @@
    submit-checklist
    howto
    maintainer-kvm-x86
+   coding-assistants
