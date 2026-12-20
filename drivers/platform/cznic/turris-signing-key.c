@@ -125,10 +125,18 @@ static struct key_type turris_signing_key_type = {
 
 static struct key *turris_signing_keyring;
 
-static void turris_signing_key_release(void *key)
+static void turris_signing_key_release(void *data)
 {
+	struct key *key = data;
+
 	key_unlink(turris_signing_keyring, key);
+	/* Drain signing operations and detach the device from surviving keys. */
+	down_write(&key->sem);
+	rcu_assign_keypointer(key, NULL);
+	up_write(&key->sem);
+	synchronize_rcu(); /* Wait for ->describe() readers. */
 	key_put(key);
+	key_gc_flush(&turris_signing_key_type);
 }
 
 int
@@ -158,10 +166,6 @@ static int turris_signing_key_init(void)
 {
 	int err;
 
-	err = register_key_type(&turris_signing_key_type);
-	if (err)
-		return err;
-
 	turris_signing_keyring = keyring_alloc(".turris-signing-keys",
 					       GLOBAL_ROOT_UID, GLOBAL_ROOT_GID, current_cred(),
 					       (KEY_POS_ALL & ~KEY_POS_SETATTR) | KEY_USR_VIEW |
@@ -171,10 +175,13 @@ static int turris_signing_key_init(void)
 					       NULL, NULL);
 	if (IS_ERR(turris_signing_keyring)) {
 		pr_err("Cannot allocate Turris keyring\n");
-
-		unregister_key_type(&turris_signing_key_type);
-
 		return PTR_ERR(turris_signing_keyring);
+	}
+
+	err = register_key_type(&turris_signing_key_type);
+	if (err) {
+		key_put(turris_signing_keyring);
+		return err;
 	}
 
 	return 0;
@@ -183,6 +190,7 @@ module_init(turris_signing_key_init);
 
 static void turris_signing_key_exit(void)
 {
+	key_revoke(turris_signing_keyring);
 	key_put(turris_signing_keyring);
 	unregister_key_type(&turris_signing_key_type);
 }
