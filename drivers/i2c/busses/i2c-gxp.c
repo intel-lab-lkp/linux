@@ -359,6 +359,9 @@ static bool gxp_i2c_slave_irq_handler(struct gxp_i2c_drvdata *drvdata)
 	u8 buf;
 	int ret;
 
+	if (!drvdata->slave)
+		return false;
+
 	value = readb(drvdata->base + GXP_I2CEVTERR);
 
 	/* Received start or stop event */
