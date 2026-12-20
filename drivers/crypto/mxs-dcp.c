@@ -432,13 +432,71 @@ static void dcp_wait_idle(struct dcp *sdcp)
 			 stat);
 }
 
+static int dcp_init_hw(struct dcp *sdcp)
+{
+	int i, ret;
+
+	/* Restart the DCP block. */
+	ret = stmp_reset_block(sdcp->base);
+	if (ret)
+		return ret;
+
+	/*
+	 * Initialize control register. The hardware has to save and restore
+	 * the contexts of the channels in memory, so that the state of the
+	 * hash can be saved and restored by the driver.
+	 */
+	writel(MXS_DCP_CTRL_GATHER_RESIDUAL_WRITES |
+	       MXS_DCP_CTRL_ENABLE_CONTEXT_SWITCHING | 0xf,
+	       sdcp->base + MXS_DCP_CTRL);
+
+	/* Enable all DCP DMA channels. */
+	writel(MXS_DCP_CHANNELCTRL_ENABLE_CHANNEL_MASK,
+	       sdcp->base + MXS_DCP_CHANNELCTRL);
+
+	writel(dcp_phys(sdcp, sdcp->coh->context), sdcp->base + MXS_DCP_CONTEXT);
+	for (i = 0; i < DCP_MAX_CHANS; i++)
+		writel(0xffffffff, sdcp->base + MXS_DCP_CH_N_STAT_CLR(i));
+	writel(0xffffffff, sdcp->base + MXS_DCP_STAT_CLR);
+
+	return 0;
+}
+
+/*
+ * Fail all requests being processed and reset the hardware, which stays in
+ * the error state otherwise. Called with the lock held.
+ */
+static void dcp_recover(struct dcp *sdcp, int err, struct dcp_done *done)
+{
+	int chan;
+
+	for (chan = 0; chan < DCP_MAX_CHANS; chan++) {
+		if (sdcp->chan[chan].ops)
+			dcp_chan_fail(sdcp, chan, err, done);
+	}
+
+	dcp_wait_idle(sdcp);
+
+	/*
+	 * The interrupt handler must not report a transfer finished before
+	 * the reset to the BH work after it. If the reset fails, the channels
+	 * stay disabled, the next transfers time out and it is tried again.
+	 */
+	spin_lock_irq(&sdcp->irq_lock);
+	if (dcp_init_hw(sdcp))
+		dev_err(sdcp->dev, "Failed reset\n");
+	sdcp->irq_stat = 0;
+	spin_unlock_irq(&sdcp->irq_lock);
+}
+
 static void mxs_dcp_done_work(struct work_struct *work)
 {
 	struct dcp *sdcp = container_of(work, struct dcp, done_work);
 	struct dcp_done done = { };
 	struct dcp_channel *ch;
+	unsigned int finished = 0;
 	uint32_t stat;
-	int chan, ret;
+	int chan, ret, err = 0;
 
 	spin_lock(&sdcp->lock);
 
@@ -447,16 +505,25 @@ static void mxs_dcp_done_work(struct work_struct *work)
 	sdcp->irq_stat = 0;
 	spin_unlock_irq(&sdcp->irq_lock);
 
+	/* No transfer is started before all channels have been checked. */
 	for (chan = 0; chan < DCP_MAX_CHANS; chan++) {
-		ch = &sdcp->chan[chan];
-		if (!ch->busy)
+		if (!sdcp->chan[chan].busy)
 			continue;
 
 		ret = dcp_chan_check(sdcp, chan, stat);
 		if (!ret)
-			dcp_chan_done(sdcp, chan, &done);
-		else if (ret != -EINPROGRESS)
-			dcp_chan_fail(sdcp, chan, ret, &done);
+			finished |= BIT(chan);
+		else if (ret != -EINPROGRESS && !err)
+			err = ret;
+	}
+
+	if (err) {
+		dcp_recover(sdcp, err, &done);
+	} else {
+		for (chan = 0; chan < DCP_MAX_CHANS; chan++) {
+			if (finished & BIT(chan))
+				dcp_chan_done(sdcp, chan, &done);
+		}
 	}
 
 	for (chan = 0; chan < DCP_MAX_CHANS; chan++) {
@@ -1283,7 +1350,7 @@ static int mxs_dcp_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct dcp *sdcp = NULL;
-	int i, ret;
+	int ret;
 	int dcp_vmi_irq, dcp_irq;
 
 	if (global_sdcp) {
@@ -1339,30 +1406,11 @@ static int mxs_dcp_probe(struct platform_device *pdev)
 	if (IS_ERR(sdcp->dcp_clk))
 		return PTR_ERR(sdcp->dcp_clk);
 
-	/* Restart the DCP block. */
-	ret = stmp_reset_block(sdcp->base);
+	ret = dcp_init_hw(sdcp);
 	if (ret) {
 		dev_err(dev, "Failed reset\n");
 		return ret;
 	}
-
-	/*
-	 * Initialize control register. The hardware has to save and restore
-	 * the contexts of the channels in memory, so that the state of the
-	 * hash can be saved and restored by the driver.
-	 */
-	writel(MXS_DCP_CTRL_GATHER_RESIDUAL_WRITES |
-	       MXS_DCP_CTRL_ENABLE_CONTEXT_SWITCHING | 0xf,
-	       sdcp->base + MXS_DCP_CTRL);
-
-	/* Enable all DCP DMA channels. */
-	writel(MXS_DCP_CHANNELCTRL_ENABLE_CHANNEL_MASK,
-	       sdcp->base + MXS_DCP_CHANNELCTRL);
-
-	writel(dcp_phys(sdcp, sdcp->coh->context), sdcp->base + MXS_DCP_CONTEXT);
-	for (i = 0; i < DCP_MAX_CHANS; i++)
-		writel(0xffffffff, sdcp->base + MXS_DCP_CH_N_STAT_CLR(i));
-	writel(0xffffffff, sdcp->base + MXS_DCP_STAT_CLR);
 
 	/* No interrupt can be pending after the reset of the block. */
 	ret = devm_request_irq(dev, dcp_vmi_irq, mxs_dcp_irq, 0,
