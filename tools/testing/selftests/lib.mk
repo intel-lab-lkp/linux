@@ -70,7 +70,9 @@ Q =
 msg =
 else
 Q = @
+ifeq ($(findstring s,$(firstword -$(MAKEFLAGS))),)
 msg = @printf '  %-8s%s %s%s\n' "$(1)" "$(if $(2), [$(2)])" "$(notdir $(3))" "$(if $(4), $(4))";
+endif
 MAKEFLAGS += --no-print-directory
 endif
 
