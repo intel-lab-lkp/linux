@@ -888,3 +888,47 @@ impl<T: Operations> PinnedDrop for Registration<'_, T> {
         };
     }
 }
+
+#[cfg(CONFIG_RUST_VFIO_PCI_KUNIT_TEST)]
+#[macros::kunit_tests(rust_kernel_vfio_pci)]
+mod tests {
+    use super::*;
+
+    const REGION_SIZE: i64 = 1 << bindings::VFIO_PCI_OFFSET_SHIFT;
+
+    #[test]
+    fn position_region_boundary() {
+        let mut raw = 2 * REGION_SIZE - 1;
+        let pos = Position { raw: &mut raw };
+
+        assert_eq!(pos.region_index(), 1);
+        assert_eq!(pos.region_offset(), REGION_SIZE as u64 - 1);
+
+        *pos.raw += 1;
+        assert_eq!(pos.region_index(), 2);
+        assert_eq!(pos.region_offset(), 0);
+    }
+
+    #[test]
+    fn position_retry_after_copy_fault() {
+        let start = REGION_SIZE + 7;
+        let mut raw = start;
+        let mut pos = Position { raw: &mut raw };
+
+        // The device read advanced the temporary position, but the user copy failed.
+        let failed: Result<usize> = pos.with_temporary(|next| {
+            *next.raw += 4;
+            Err(EFAULT)
+        });
+        assert_eq!(failed, Err(EFAULT));
+        assert_eq!(*pos.raw, start);
+
+        // A successful retry must account for the bytes exactly once.
+        let retry = pos.with_temporary(|next| {
+            *next.raw += 4;
+            Ok(4usize)
+        });
+        assert_eq!(retry, Ok(4));
+        assert_eq!(*pos.raw, start + 4);
+    }
+}

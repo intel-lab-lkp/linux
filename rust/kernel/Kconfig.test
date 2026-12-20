@@ -115,6 +115,18 @@ config RUST_BUG_KUNIT_TEST
 
 	  If unsure, say N.
 
+config RUST_VFIO_PCI_KUNIT_TEST
+	bool "KUnit tests for the Rust VFIO PCI API" if !KUNIT_ALL_TESTS
+	depends on RUST_VFIO_PCI_ABSTRACTIONS
+	default KUNIT_ALL_TESTS
+	help
+	  Test region decoding at the boundary between two VFIO PCI
+	  regions. Check that the file position is preserved when an
+	  operation fails and advances once on a successful retry.
+	  These tests do not require a physical PCI device.
+
+	  If unsure, say N.
+
 config RUST_TIME_KUNIT_TEST
 	bool "KUnit tests for the Rust time API" if !KUNIT_ALL_TESTS
 	default KUNIT_ALL_TESTS
