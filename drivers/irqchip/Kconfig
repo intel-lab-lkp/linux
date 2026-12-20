@@ -681,6 +681,7 @@ config STARFIVE_JHB100_INTC
 
 config ACLINT_SSWI
 	bool "RISC-V ACLINT S-mode IPI Interrupt Controller"
+	default THEAD_C900_ACLINT_SSWI
 	depends on RISCV
 	depends on SMP
 	select IRQ_DOMAIN_HIERARCHY
@@ -693,10 +694,12 @@ config ACLINT_SSWI
 
 	  If you don't know what to do here, say Y.
 
-# Backwards compatibility so oldconfig does not drop it.
 config THEAD_C900_ACLINT_SSWI
 	bool
-	select ACLINT_SSWI
+	transitional
+	help
+	  Transitional config for THEAD_C900_ACLINT_SSWI to ACLINT_SSWI
+	  migration.
 
 config EXYNOS_IRQ_COMBINER
 	bool "Samsung Exynos IRQ combiner support" if COMPILE_TEST
