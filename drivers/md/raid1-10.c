@@ -176,21 +176,53 @@ static inline void raid1_prepare_flush_writes(struct mddev *mddev)
 	mddev->bitmap_ops->unplug(mddev, current->bio_list == NULL);
 }
 
-static inline void flush_bio_list(struct mddev *mddev, struct bio *bio,
-				  wait_queue_head_t *wait)
+/* Has a member failed and the superblock does not record that yet? */
+static inline bool raid1_has_blocked_rdev(struct mddev *mddev)
 {
+	struct md_rdev *rdev;
+	bool blocked = false;
+
+	rcu_read_lock();
+	rdev_for_each_rcu(rdev, mddev) {
+		if (rdev->raid_disk >= 0 && test_bit(Blocked, &rdev->flags)) {
+			blocked = true;
+			break;
+		}
+	}
+	rcu_read_unlock();
+
+	return blocked;
+}
+
+/*
+ * Flush the bitmap, then submit the writes in @bios.
+ *
+ * A member that fails during the flush does not have the bits, and after a
+ * crash it would still be In_sync.  So if a member is blocked, leave the writes
+ * in @bios and return false.  The caller retries after the superblock update.
+ *
+ * @force: submit anyway.  The array is being frozen, and the superblock update
+ * may have to wait for that.
+ */
+static inline bool flush_bio_list(struct mddev *mddev, struct bio_list *bios,
+				  wait_queue_head_t *wait, bool force)
+{
+	struct bio *bio;
+
 	/* flush any pending bitmap writes to disk before proceeding w/ I/O */
 	raid1_prepare_flush_writes(mddev);
 	if (wq_has_sleeper(wait))
 		wake_up(wait);
 
-	while (bio) { /* submit pending writes */
-		struct bio *next = bio->bi_next;
+	if (!force && raid1_has_blocked_rdev(mddev))
+		return false;
 
+	while ((bio = bio_list_pop(bios))) { /* submit pending writes */
 		raid1_submit_write(bio);
-		bio = next;
 		cond_resched();
 	}
+
+	return true;
 }
 
 /*

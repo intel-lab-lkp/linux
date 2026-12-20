@@ -877,10 +877,11 @@ static void flush_pending_writes(struct r10conf *conf)
 	spin_lock_irq(&conf->device_lock);
 
 	if (conf->pending_bio_list.head) {
+		struct bio_list bios = conf->pending_bio_list;
 		struct blk_plug plug;
-		struct bio *bio;
+		bool done;
 
-		bio = bio_list_get(&conf->pending_bio_list);
+		bio_list_init(&conf->pending_bio_list);
 		spin_unlock_irq(&conf->device_lock);
 
 		/*
@@ -895,8 +896,18 @@ static void flush_pending_writes(struct r10conf *conf)
 		__set_current_state(TASK_RUNNING);
 
 		blk_start_plug(&plug);
-		flush_bio_list(conf->mddev, bio, &conf->wait_barrier);
+		done = flush_bio_list(conf->mddev, &bios, &conf->wait_barrier,
+				      READ_ONCE(conf->array_freeze_pending));
 		blk_finish_plug(&plug);
+
+		if (!done) {
+			/* a member is blocked: retry after the superblock update */
+			spin_lock_irq(&conf->device_lock);
+			bio_list_merge_head(&conf->pending_bio_list, &bios);
+			spin_unlock_irq(&conf->device_lock);
+			/* freeze_array() may have missed these writes */
+			wake_up_barrier(conf);
+		}
 	} else
 		spin_unlock_irq(&conf->device_lock);
 }
@@ -1079,21 +1090,21 @@ static void raid10_unplug(struct blk_plug_cb *cb, bool from_schedule)
 	struct raid1_plug_cb *plug = container_of(cb, struct raid1_plug_cb, cb);
 	struct mddev *mddev = plug->cb.data;
 	struct r10conf *conf = mddev->private;
-	struct bio *bio;
 
-	if (from_schedule) {
+	/*
+	 * If we aren't scheduling, we can do the write-out directly.  What
+	 * has to wait for a superblock update is left to the daemon thread.
+	 */
+	if (from_schedule ||
+	    !flush_bio_list(mddev, &plug->pending, &conf->wait_barrier,
+			    READ_ONCE(conf->array_freeze_pending))) {
 		spin_lock_irq(&conf->device_lock);
 		bio_list_merge(&conf->pending_bio_list, &plug->pending);
 		spin_unlock_irq(&conf->device_lock);
 		wake_up_barrier(conf);
 		md_wakeup_thread(mddev->thread);
-		kfree(plug);
-		return;
 	}
 
-	/* we aren't scheduling, so we can do the write-out directly. */
-	bio = bio_list_get(&plug->pending);
-	flush_bio_list(mddev, bio, &conf->wait_barrier);
 	kfree(plug);
 }
 
