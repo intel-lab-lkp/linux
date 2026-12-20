@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
- * Following copyright information was take from the original file
- * <include/linux/tpm.h> where the definitions were moved from:
+ * The following copyright information comes from <linux/tpm.h>,
+ * where these definitions originally appeared:
  *
  * Copyright (C) 2004,2007,2008 IBM Corporation
  *
@@ -21,8 +21,11 @@
 #ifndef __LINUX_TPM_BUF_H__
 #define __LINUX_TPM_BUF_H__
 
-#include <linux/types.h>
 #include <linux/bits.h>
+#include <linux/build_bug.h>
+#include <linux/stddef.h>
+#include <linux/tpm_command.h>
+#include <linux/types.h>
 
 enum tpm_buf_flags {
 	/* TPM2B format: */
@@ -40,15 +43,17 @@ struct tpm_buf {
 	u8 handles;
 	u16 length;
 	u16 capacity;
-	u8 data[];
-};
+	u8 data[TPM_BUFSIZE - 2 * sizeof(u8) - 2 * sizeof(u16)];
+} __aligned(4);
 
-void tpm_buf_init(struct tpm_buf *buf, u16 buf_size);
-void tpm_buf_init_sized(struct tpm_buf *buf, u16 buf_size);
+static_assert(sizeof(struct tpm_buf) == TPM_BUFSIZE);
+/* The first handle follows the 10-byte TPM header. */
+static_assert((offsetof(struct tpm_buf, data) + TPM_HEADER_SIZE) % sizeof(u32) == 0);
+
+void tpm_buf_init(struct tpm_buf *buf, u16 tag, u32 ordinal);
 void tpm_buf_reset(struct tpm_buf *buf, u16 tag, u32 ordinal);
-void tpm_buf_reset_sized(struct tpm_buf *buf);
-u16 tpm_buf_length(struct tpm_buf *buf);
-void tpm_buf_append(struct tpm_buf *buf, const u8 *new_data, u16 new_length);
+u16 tpm_buf_length(const struct tpm_buf *buf);
+void tpm_buf_append(struct tpm_buf *buf, const void *new_data, u16 new_length);
 void tpm_buf_append_u8(struct tpm_buf *buf, const u8 value);
 void tpm_buf_append_u16(struct tpm_buf *buf, const u16 value);
 void tpm_buf_append_u32(struct tpm_buf *buf, const u32 value);

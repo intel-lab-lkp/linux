@@ -314,31 +314,16 @@ static int TSS_checkhmac2(unsigned char *buffer,
 	return 0;
 }
 
-/*
- * For key specific tpm requests, we will generate and send our
- * own TPM command packets using the drivers send function.
- */
-static int trusted_tpm_send(struct tpm_buf *buf)
+static int trusted_tpm_send(const char *desc)
 {
+	struct tpm_buf *buf = tpm_chip_buf(chip);
 	int rc;
 
-	if (!chip)
-		return -ENODEV;
-
-	rc = tpm_try_get_ops(chip);
-	if (rc)
-		return rc;
-
 	dump_tpm_buf(buf->data);
-	rc = tpm_transmit_cmd(chip, buf, 4, "sending data");
+	rc = tpm_transmit_cmd(chip, 4, desc);
 	dump_tpm_buf(buf->data);
 
-	if (rc > 0)
-		/* TPM error */
-		rc = -EPERM;
-
-	tpm_put_ops(chip);
-	return rc;
+	return rc > 0 ? -EPERM : rc;
 }
 
 /*
@@ -358,9 +343,9 @@ static int pcrlock(const int pcrnum)
 /*
  * Create an object specific authorisation protocol (OSAP) session
  */
-static int osap(struct tpm_buf *tb, struct osapsess *s,
-		const unsigned char *key, uint16_t type, uint32_t handle)
+static int osap(struct osapsess *s, const u8 *key, u16 type, u32 handle)
 {
+	struct tpm_buf *tb = tpm_chip_buf(chip);
 	unsigned char enonce[TPM_NONCE_SIZE];
 	unsigned char ononce[TPM_NONCE_SIZE];
 	int ret;
@@ -372,20 +357,27 @@ static int osap(struct tpm_buf *tb, struct osapsess *s,
 	if (ret != TPM_NONCE_SIZE)
 		return -EIO;
 
-	tpm_buf_reset(tb, TPM_TAG_RQU_COMMAND, TPM_ORD_OSAP);
+	ret = tpm_try_get_ops(chip);
+	if (ret)
+		return ret;
+
+	tpm_buf_init(tb, TPM_TAG_RQU_COMMAND, TPM_ORD_OSAP);
 	tpm_buf_append_u16(tb, type);
 	tpm_buf_append_u32(tb, handle);
 	tpm_buf_append(tb, ononce, TPM_NONCE_SIZE);
 
-	ret = trusted_tpm_send(tb);
-	if (ret < 0)
+	ret = trusted_tpm_send("TPM_OSAP");
+	if (ret < 0) {
+		tpm_put_ops(chip);
 		return ret;
+	}
 
 	s->handle = LOAD32(tb->data, TPM_DATA_OFFSET);
 	memcpy(s->enonce, &(tb->data[TPM_DATA_OFFSET + sizeof(uint32_t)]),
 	       TPM_NONCE_SIZE);
 	memcpy(enonce, &(tb->data[TPM_DATA_OFFSET + sizeof(uint32_t) +
 				  TPM_NONCE_SIZE]), TPM_NONCE_SIZE);
+	tpm_put_ops(chip);
 	return TSS_rawhmac(s->secret, key, SHA1_DIGEST_SIZE, TPM_NONCE_SIZE,
 			   enonce, TPM_NONCE_SIZE, ononce, 0, 0);
 }
@@ -393,22 +385,23 @@ static int osap(struct tpm_buf *tb, struct osapsess *s,
 /*
  * Create an object independent authorisation protocol (oiap) session
  */
-static int oiap(struct tpm_buf *tb, uint32_t *handle, unsigned char *nonce)
+static int oiap(u32 *handle, u8 *nonce)
 {
+	struct tpm_buf *tb = tpm_chip_buf(chip);
 	int ret;
 
-	if (!chip)
-		return -ENODEV;
-
-	tpm_buf_reset(tb, TPM_TAG_RQU_COMMAND, TPM_ORD_OIAP);
-	ret = trusted_tpm_send(tb);
-	if (ret < 0)
+	ret = tpm_try_get_ops(chip);
+	if (ret)
 		return ret;
 
-	*handle = LOAD32(tb->data, TPM_DATA_OFFSET);
-	memcpy(nonce, &tb->data[TPM_DATA_OFFSET + sizeof(uint32_t)],
-	       TPM_NONCE_SIZE);
-	return 0;
+	tpm_buf_init(tb, TPM_TAG_RQU_COMMAND, TPM_ORD_OIAP);
+	ret = trusted_tpm_send("TPM_OIAP");
+	if (!ret) {
+		*handle = LOAD32(tb->data, TPM_DATA_OFFSET);
+		memcpy(nonce, &tb->data[TPM_DATA_OFFSET + sizeof(uint32_t)], TPM_NONCE_SIZE);
+	}
+	tpm_put_ops(chip);
+	return ret;
 }
 
 struct tpm_digests {
@@ -423,13 +416,11 @@ struct tpm_digests {
  * Have the TPM seal(encrypt) the trusted key, possibly based on
  * Platform Configuration Registers (PCRs). AUTH1 for sealing key.
  */
-static int tpm_seal(struct tpm_buf *tb, uint16_t keytype,
-		    uint32_t keyhandle, const unsigned char *keyauth,
-		    const unsigned char *data, uint32_t datalen,
-		    unsigned char *blob, uint32_t *bloblen,
-		    const unsigned char *blobauth,
-		    const unsigned char *pcrinfo, uint32_t pcrinfosize)
+static int tpm_seal(u16 keytype, u32 keyhandle, const u8 *keyauth,
+		    const u8 *data, u32 datalen, u8 *blob, u32 *bloblen,
+		    const u8 *blobauth, const u8 *pcrinfo, u32 pcrinfosize)
 {
+	struct tpm_buf *tb = tpm_chip_buf(chip);
 	struct osapsess sess;
 	struct tpm_digests *td;
 	unsigned char cont;
@@ -448,7 +439,7 @@ static int tpm_seal(struct tpm_buf *tb, uint16_t keytype,
 		return -ENOMEM;
 
 	/* get session for sealing key */
-	ret = osap(tb, &sess, keyauth, keytype, keyhandle);
+	ret = osap(&sess, keyauth, keytype, keyhandle);
 	if (ret < 0)
 		goto out;
 	dump_sess(&sess);
@@ -498,7 +489,11 @@ static int tpm_seal(struct tpm_buf *tb, uint16_t keytype,
 		goto out;
 
 	/* build and send the TPM request packet */
-	tpm_buf_reset(tb, TPM_TAG_RQU_AUTH1_COMMAND, TPM_ORD_SEAL);
+	ret = tpm_try_get_ops(chip);
+	if (ret)
+		goto out;
+
+	tpm_buf_init(tb, TPM_TAG_RQU_AUTH1_COMMAND, TPM_ORD_SEAL);
 	tpm_buf_append_u32(tb, keyhandle);
 	tpm_buf_append(tb, td->encauth, SHA1_DIGEST_SIZE);
 	tpm_buf_append_u32(tb, pcrinfosize);
@@ -510,9 +505,9 @@ static int tpm_seal(struct tpm_buf *tb, uint16_t keytype,
 	tpm_buf_append_u8(tb, cont);
 	tpm_buf_append(tb, td->pubauth, SHA1_DIGEST_SIZE);
 
-	ret = trusted_tpm_send(tb);
+	ret = trusted_tpm_send("TPM_Seal");
 	if (ret < 0)
-		goto out;
+		goto out_put;
 
 	/* calculate the size of the returned Blob */
 	sealinfosize = LOAD32(tb->data, TPM_DATA_OFFSET + sizeof(uint32_t));
@@ -531,6 +526,8 @@ static int tpm_seal(struct tpm_buf *tb, uint16_t keytype,
 		memcpy(blob, tb->data + TPM_DATA_OFFSET, storedsize);
 		*bloblen = storedsize;
 	}
+out_put:
+	tpm_put_ops(chip);
 out:
 	kfree_sensitive(td);
 	return ret;
@@ -539,12 +536,10 @@ out:
 /*
  * use the AUTH2_COMMAND form of unseal, to authorize both key and blob
  */
-static int tpm_unseal(struct tpm_buf *tb,
-		      uint32_t keyhandle, const unsigned char *keyauth,
-		      const unsigned char *blob, int bloblen,
-		      const unsigned char *blobauth,
-		      unsigned char *data, unsigned int *datalen)
+static int tpm_unseal(u32 keyhandle, const u8 *keyauth, const u8 *blob,
+		      int bloblen, const u8 *blobauth, u8 *data, u32 *datalen)
 {
+	struct tpm_buf *tb = tpm_chip_buf(chip);
 	unsigned char nonceodd[TPM_NONCE_SIZE];
 	unsigned char enonce1[TPM_NONCE_SIZE];
 	unsigned char enonce2[TPM_NONCE_SIZE];
@@ -557,12 +552,12 @@ static int tpm_unseal(struct tpm_buf *tb,
 	int ret;
 
 	/* sessions for unsealing key and data */
-	ret = oiap(tb, &authhandle1, enonce1);
+	ret = oiap(&authhandle1, enonce1);
 	if (ret < 0) {
 		pr_info("oiap failed (%d)\n", ret);
 		return ret;
 	}
-	ret = oiap(tb, &authhandle2, enonce2);
+	ret = oiap(&authhandle2, enonce2);
 	if (ret < 0) {
 		pr_info("oiap failed (%d)\n", ret);
 		return ret;
@@ -589,7 +584,11 @@ static int tpm_unseal(struct tpm_buf *tb,
 		return ret;
 
 	/* build and send TPM request packet */
-	tpm_buf_reset(tb, TPM_TAG_RQU_AUTH2_COMMAND, TPM_ORD_UNSEAL);
+	ret = tpm_try_get_ops(chip);
+	if (ret)
+		return ret;
+
+	tpm_buf_init(tb, TPM_TAG_RQU_AUTH2_COMMAND, TPM_ORD_UNSEAL);
 	tpm_buf_append_u32(tb, keyhandle);
 	tpm_buf_append(tb, blob, bloblen);
 	tpm_buf_append_u32(tb, authhandle1);
@@ -601,11 +600,9 @@ static int tpm_unseal(struct tpm_buf *tb,
 	tpm_buf_append_u8(tb, cont);
 	tpm_buf_append(tb, authdata2, SHA1_DIGEST_SIZE);
 
-	ret = trusted_tpm_send(tb);
-	if (ret < 0) {
-		pr_info("authhmac failed (%d)\n", ret);
-		return ret;
-	}
+	ret = trusted_tpm_send("TPM_Unseal");
+	if (ret < 0)
+		goto out_put;
 
 	*datalen = LOAD32(tb->data, TPM_DATA_OFFSET);
 	ret = TSS_checkhmac2(tb->data, ordinal, nonceodd,
@@ -616,10 +613,12 @@ static int tpm_unseal(struct tpm_buf *tb,
 			     0);
 	if (ret < 0) {
 		pr_info("TSS_checkhmac2 failed (%d)\n", ret);
-		return ret;
+		goto out_put;
 	}
 	memcpy(data, tb->data + TPM_DATA_OFFSET + sizeof(uint32_t), *datalen);
-	return 0;
+out_put:
+	tpm_put_ops(chip);
+	return ret;
 }
 
 /*
@@ -631,19 +630,12 @@ static int key_seal(struct trusted_key_payload *p,
 	struct trusted_key_tpm *private = o->private;
 	int ret;
 
-	struct tpm_buf *tb __free(kfree) = kzalloc(TPM_BUFSIZE, GFP_KERNEL);
-	if (!tb)
-		return -ENOMEM;
-
-	tpm_buf_init(tb, TPM_BUFSIZE);
-
 	/* include migratable flag at end of sealed key */
 	p->key[p->key_len] = p->migratable;
 
-	ret = tpm_seal(tb, o->keytype, private->keyhandle, private->keyauth,
+	ret = tpm_seal(o->keytype, private->keyhandle, private->keyauth,
 		       p->key, p->key_len + 1, p->blob, &p->blob_len,
-		       private->blobauth, private->pcrinfo,
-		       private->pcrinfo_len);
+		       private->blobauth, private->pcrinfo, private->pcrinfo_len);
 	if (ret < 0)
 		pr_info("srkseal failed (%d)\n", ret);
 
@@ -659,13 +651,7 @@ static int key_unseal(struct trusted_key_payload *p,
 	struct trusted_key_tpm *private = o->private;
 	int ret;
 
-	struct tpm_buf *tb __free(kfree) = kzalloc(TPM_BUFSIZE, GFP_KERNEL);
-	if (!tb)
-		return -ENOMEM;
-
-	tpm_buf_init(tb, TPM_BUFSIZE);
-
-	ret = tpm_unseal(tb, private->keyhandle, private->keyauth, p->blob,
+	ret = tpm_unseal(private->keyhandle, private->keyauth, p->blob,
 			 p->blob_len, private->blobauth, p->key, &p->key_len);
 	if (ret < 0)
 		pr_info("srkunseal failed (%d)\n", ret);

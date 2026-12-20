@@ -574,8 +574,10 @@ int st33zp24_pm_resume(struct device *dev)
 				&tpm_dev->read_queue, false);
 	} else {
 		ret = tpm_pm_resume(dev);
-		if (!ret)
+		if (!ret && !tpm_try_get_ops(chip)) {
 			tpm1_do_selftest(chip);
+			tpm_put_ops(chip);
+		}
 	}
 	return ret;
 }

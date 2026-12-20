@@ -14,7 +14,6 @@
  */
 
 #include <linux/poll.h>
-#include <linux/slab.h>
 #include <linux/mutex.h>
 #include <linux/spinlock.h>
 #include <linux/freezer.h>
@@ -318,18 +317,13 @@ unsigned long tpm1_calc_ordinal_duration(struct tpm_chip *chip, u32 ordinal)
  */
 static int tpm1_startup(struct tpm_chip *chip)
 {
-	struct tpm_buf *buf __free(kfree) = NULL;
+	struct tpm_buf *buf = tpm_chip_buf(chip);
 
 	dev_info(&chip->dev, "starting up the TPM manually\n");
 
-	buf = kzalloc(TPM_BUFSIZE, GFP_KERNEL);
-	if (!buf)
-		return -ENOMEM;
-
-	tpm_buf_init(buf, TPM_BUFSIZE);
-	tpm_buf_reset(buf, TPM_TAG_RQU_COMMAND, TPM_ORD_STARTUP);
+	tpm_buf_init(buf, TPM_TAG_RQU_COMMAND, TPM_ORD_STARTUP);
 	tpm_buf_append_u16(buf, TPM_ST_CLEAR);
-	return tpm_transmit_cmd(chip, buf, 0, "attempting to start the TPM");
+	return tpm_transmit_cmd(chip, 0, "TPM_Startup");
 }
 
 int tpm1_get_timeouts(struct tpm_chip *chip)
@@ -346,7 +340,7 @@ int tpm1_get_timeouts(struct tpm_chip *chip)
 			return rc;
 
 		rc = tpm1_getcap(chip, TPM_CAP_PROP_TIS_TIMEOUT, &cap,
-				 "attempting to determine the timeouts",
+				 "TPM_GetCapability(TPM_CAP_PROP_TIS_TIMEOUT)",
 				 sizeof(cap.timeout));
 	}
 
@@ -408,8 +402,7 @@ int tpm1_get_timeouts(struct tpm_chip *chip)
 	chip->timeout_d = usecs_to_jiffies(timeout_eff[3]);
 
 	rc = tpm1_getcap(chip, TPM_CAP_PROP_TIS_DURATION, &cap,
-			 "attempting to determine the durations",
-			  sizeof(cap.duration));
+			 "TPM_GetCapability(TPM_CAP_PROP_TIS_DURATION)", sizeof(cap.duration));
 	if (rc)
 		return rc;
 
@@ -452,32 +445,24 @@ int tpm1_get_timeouts(struct tpm_chip *chip)
 	return 0;
 }
 
-int tpm1_pcr_extend(struct tpm_chip *chip, u32 pcr_idx, const u8 *hash,
-		    const char *log_msg)
+int tpm1_pcr_extend(struct tpm_chip *chip, u32 pcr_idx, const u8 *hash)
 {
-	struct tpm_buf *buf __free(kfree) = kzalloc(TPM_BUFSIZE, GFP_KERNEL);
-	if (!buf)
-		return -ENOMEM;
+	struct tpm_buf *buf = tpm_chip_buf(chip);
 
-	tpm_buf_init(buf, TPM_BUFSIZE);
-	tpm_buf_reset(buf, TPM_TAG_RQU_COMMAND, TPM_ORD_PCR_EXTEND);
+	tpm_buf_init(buf, TPM_TAG_RQU_COMMAND, TPM_ORD_PCR_EXTEND);
 	tpm_buf_append_u32(buf, pcr_idx);
 	tpm_buf_append(buf, hash, TPM_DIGEST_SIZE);
 
-	return tpm_transmit_cmd(chip, buf, TPM_DIGEST_SIZE, log_msg);
+	return tpm_transmit_cmd(chip, TPM_DIGEST_SIZE, "TPM_Extend");
 }
 
 ssize_t tpm1_getcap(struct tpm_chip *chip, u32 subcap_id, cap_t *cap,
 		    const char *desc, size_t min_cap_length)
 {
+	struct tpm_buf *buf = tpm_chip_buf(chip);
 	int rc;
 
-	struct tpm_buf *buf __free(kfree) = kzalloc(TPM_BUFSIZE, GFP_KERNEL);
-	if (!buf)
-		return -ENOMEM;
-
-	tpm_buf_init(buf, TPM_BUFSIZE);
-	tpm_buf_reset(buf, TPM_TAG_RQU_COMMAND, TPM_ORD_GET_CAP);
+	tpm_buf_init(buf, TPM_TAG_RQU_COMMAND, TPM_ORD_GET_CAP);
 
 	if (subcap_id == TPM_CAP_VERSION_1_1 ||
 	    subcap_id == TPM_CAP_VERSION_1_2) {
@@ -494,7 +479,7 @@ ssize_t tpm1_getcap(struct tpm_chip *chip, u32 subcap_id, cap_t *cap,
 		tpm_buf_append_u32(buf, subcap_id);
 	}
 
-	rc = tpm_transmit_cmd(chip, buf, min_cap_length, desc);
+	rc = tpm_transmit_cmd(chip, min_cap_length, desc);
 	if (!rc)
 		*cap = *(cap_t *)&buf->data[TPM_HEADER_SIZE + 4];
 
@@ -514,26 +499,20 @@ EXPORT_SYMBOL_GPL(tpm1_getcap);
  */
 int tpm1_get_random(struct tpm_chip *chip, u8 *dest, size_t max)
 {
+	u32 num_bytes = min_t(u32, max, TPM_MAX_RNG_DATA);
+	struct tpm_buf *buf = tpm_chip_buf(chip);
 	struct tpm1_get_random_out *out;
-	struct tpm_buf *buf __free(kfree) = NULL;
-	u32 num_bytes =  min_t(u32, max, TPM_MAX_RNG_DATA);
-	u32 total = 0;
 	int retries = 5;
+	u32 total = 0;
 	u32 recd;
 	int rc;
 
-	buf = kzalloc(TPM_BUFSIZE, GFP_KERNEL);
-	if (!buf)
-		return -ENOMEM;
-
-	tpm_buf_init(buf, TPM_BUFSIZE);
-	tpm_buf_reset(buf, TPM_TAG_RQU_COMMAND, TPM_ORD_GET_RANDOM);
+	tpm_buf_init(buf, TPM_TAG_RQU_COMMAND, TPM_ORD_GET_RANDOM);
 
 	do {
 		tpm_buf_append_u32(buf, num_bytes);
 
-		rc = tpm_transmit_cmd(chip, buf, sizeof(out->rng_data_len),
-				      "attempting get random");
+		rc = tpm_transmit_cmd(chip, sizeof(out->rng_data_len), "TPM_GetRandom");
 		if (rc) {
 			if (rc > 0)
 				rc = -EIO;
@@ -566,18 +545,13 @@ int tpm1_get_random(struct tpm_chip *chip, u8 *dest, size_t max)
 
 int tpm1_pcr_read(struct tpm_chip *chip, u32 pcr_idx, u8 *res_buf)
 {
+	struct tpm_buf *buf = tpm_chip_buf(chip);
 	int rc;
 
-	struct tpm_buf *buf __free(kfree) = kzalloc(TPM_BUFSIZE, GFP_KERNEL);
-	if (!buf)
-		return -ENOMEM;
-
-	tpm_buf_init(buf, TPM_BUFSIZE);
-	tpm_buf_reset(buf, TPM_TAG_RQU_COMMAND, TPM_ORD_PCR_READ);
+	tpm_buf_init(buf, TPM_TAG_RQU_COMMAND, TPM_ORD_PCR_READ);
 	tpm_buf_append_u32(buf, pcr_idx);
 
-	rc = tpm_transmit_cmd(chip, buf, TPM_DIGEST_SIZE,
-			      "attempting to read a pcr value");
+	rc = tpm_transmit_cmd(chip, TPM_DIGEST_SIZE, "TPM_PcrRead");
 	if (rc)
 		return rc;
 
@@ -598,13 +572,10 @@ int tpm1_pcr_read(struct tpm_chip *chip, u32 pcr_idx, u8 *res_buf)
  */
 static int tpm1_continue_selftest(struct tpm_chip *chip)
 {
-	struct tpm_buf *buf __free(kfree) = kzalloc(TPM_BUFSIZE, GFP_KERNEL);
-	if (!buf)
-		return -ENOMEM;
+	struct tpm_buf *buf = tpm_chip_buf(chip);
 
-	tpm_buf_init(buf, TPM_BUFSIZE);
-	tpm_buf_reset(buf, TPM_TAG_RQU_COMMAND, TPM_ORD_CONTINUE_SELFTEST);
-	return tpm_transmit_cmd(chip, buf, 0, "continue selftest");
+	tpm_buf_init(buf, TPM_TAG_RQU_COMMAND, TPM_ORD_CONTINUE_SELFTEST);
+	return tpm_transmit_cmd(chip, 0, "TPM_ContinueSelfTest");
 }
 
 /**
@@ -716,25 +687,20 @@ out:
  */
 int tpm1_pm_suspend(struct tpm_chip *chip, u32 tpm_suspend_pcr)
 {
+	struct tpm_buf *buf = tpm_chip_buf(chip);
 	u8 dummy_hash[TPM_DIGEST_SIZE] = { 0 };
 	unsigned int try;
-	struct tpm_buf *buf __free(kfree) = NULL;
 	int rc;
 
 	/* for buggy tpm, flush pcrs with extend to selected dummy */
 	if (tpm_suspend_pcr)
-		rc = tpm1_pcr_extend(chip, tpm_suspend_pcr, dummy_hash,
-				     "extending dummy pcr before suspend");
-	buf = kzalloc(TPM_BUFSIZE, GFP_KERNEL);
-	if (!buf)
-		return -ENOMEM;
+		rc = tpm1_pcr_extend(chip, tpm_suspend_pcr, dummy_hash);
 
-	tpm_buf_init(buf, TPM_BUFSIZE);
-	tpm_buf_reset(buf, TPM_TAG_RQU_COMMAND, TPM_ORD_SAVESTATE);
+	tpm_buf_init(buf, TPM_TAG_RQU_COMMAND, TPM_ORD_SAVESTATE);
 
 	/* now do the actual savestate */
 	for (try = 0; try < TPM_RETRY; try++) {
-		rc = tpm_transmit_cmd(chip, buf, 0, NULL);
+		rc = tpm_transmit_cmd(chip, 0, NULL);
 		/*
 		 * If the TPM indicates that it is too busy to respond to
 		 * this command then retry before giving up.  It can take

@@ -167,11 +167,13 @@ EXPORT_SYMBOL_GPL(tpm_try_get_ops);
  * tpm_put_ops() - Release a ref to the tpm_chip
  * @chip: Chip to put
  *
- * This is the opposite pair to tpm_try_get_ops(). After this returns chip may
+ * This is the opposite pair to tpm_try_get_ops(). Wipe chip->buf, which may
+ * hold secrets from the last command or response. After this returns chip may
  * be kfree'd.
  */
 void tpm_put_ops(struct tpm_chip *chip)
 {
+	memzero_explicit(&chip->buf, sizeof(chip->buf));
 	tpm_chip_stop(chip);
 	mutex_unlock(&chip->tpm_mutex);
 	up_read(&chip->ops_sem);

@@ -12,6 +12,7 @@
  *
  * sysfs filesystem inspection interface to the TPM
  */
+
 #include <linux/device.h>
 #include "tpm.h"
 
@@ -32,30 +33,23 @@ struct tpm_readpubek_out {
 static ssize_t pubek_show(struct device *dev, struct device_attribute *attr,
 			  char *buf)
 {
-	struct tpm_readpubek_out *out;
-	int i;
-	char *str = buf;
 	struct tpm_chip *chip = to_tpm_chip(dev);
+	struct tpm_readpubek_out *out;
+	struct tpm_buf *tpm_buf;
 	char anti_replay[20];
-	struct tpm_buf *tpm_buf __free(kfree) = NULL;
+	char *str = buf;
+	int i;
 
 	memset(&anti_replay, 0, sizeof(anti_replay));
 
 	if (tpm_try_get_ops(chip))
 		return 0;
 
-	tpm_buf = kzalloc(TPM_BUFSIZE, GFP_KERNEL);
-	if (!tpm_buf) {
-		tpm_put_ops(chip);
-		return 0;
-	}
-
-	tpm_buf_init(tpm_buf, TPM_BUFSIZE);
-	tpm_buf_reset(tpm_buf, TPM_TAG_RQU_COMMAND, TPM_ORD_READPUBEK);
+	tpm_buf = tpm_chip_buf(chip);
+	tpm_buf_init(tpm_buf, TPM_TAG_RQU_COMMAND, TPM_ORD_READPUBEK);
 	tpm_buf_append(tpm_buf, anti_replay, sizeof(anti_replay));
 
-	if (tpm_transmit_cmd(chip, tpm_buf, READ_PUBEK_RESULT_MIN_BODY_SIZE,
-			     "attempting to read the PUBEK")) {
+	if (tpm_transmit_cmd(chip, READ_PUBEK_RESULT_MIN_BODY_SIZE, "TPM_ReadPubek")) {
 		tpm_put_ops(chip);
 		return 0;
 	}
@@ -96,8 +90,7 @@ static ssize_t pcrs_show(struct device *dev, struct device_attribute *attr,
 		return 0;
 
 	if (tpm1_getcap(chip, TPM_CAP_PROP_PCR, &cap,
-			"attempting to determine the number of PCRS",
-			sizeof(cap.num_pcrs))) {
+			"TPM_GetCapability(TPM_CAP_PROP_PCR)", sizeof(cap.num_pcrs))) {
 		tpm_put_ops(chip);
 		return 0;
 	}
@@ -129,8 +122,7 @@ static ssize_t enabled_show(struct device *dev, struct device_attribute *attr,
 		return 0;
 
 	if (tpm1_getcap(chip, TPM_CAP_FLAG_PERM, &cap,
-			"attempting to determine the permanent enabled state",
-			sizeof(cap.perm_flags)))
+			"TPM_GetCapability(TPM_CAP_FLAG_PERM)", sizeof(cap.perm_flags)))
 		goto out_ops;
 
 	rc = sprintf(buf, "%d\n", !cap.perm_flags.disable);
@@ -151,8 +143,7 @@ static ssize_t active_show(struct device *dev, struct device_attribute *attr,
 		return 0;
 
 	if (tpm1_getcap(chip, TPM_CAP_FLAG_PERM, &cap,
-			"attempting to determine the permanent active state",
-			sizeof(cap.perm_flags)))
+			"TPM_GetCapability(TPM_CAP_FLAG_PERM)", sizeof(cap.perm_flags)))
 		goto out_ops;
 
 	rc = sprintf(buf, "%d\n", !cap.perm_flags.deactivated);
@@ -173,8 +164,7 @@ static ssize_t owned_show(struct device *dev, struct device_attribute *attr,
 		return 0;
 
 	if (tpm1_getcap(to_tpm_chip(dev), TPM_CAP_PROP_OWNER, &cap,
-			"attempting to determine the owner state",
-			sizeof(cap.owned)))
+			"TPM_GetCapability(TPM_CAP_PROP_OWNER)", sizeof(cap.owned)))
 		goto out_ops;
 
 	rc = sprintf(buf, "%d\n", cap.owned);
@@ -195,8 +185,7 @@ static ssize_t temp_deactivated_show(struct device *dev,
 		return 0;
 
 	if (tpm1_getcap(to_tpm_chip(dev), TPM_CAP_FLAG_VOL, &cap,
-			"attempting to determine the temporary state",
-			sizeof(cap.stclear_flags)))
+			"TPM_GetCapability(TPM_CAP_FLAG_VOL)", sizeof(cap.stclear_flags)))
 		goto out_ops;
 
 	rc = sprintf(buf, "%d\n", cap.stclear_flags.deactivated);
@@ -219,7 +208,7 @@ static ssize_t caps_show(struct device *dev, struct device_attribute *attr,
 		return 0;
 
 	if (tpm1_getcap(chip, TPM_CAP_PROP_MANUFACTURER, &cap,
-			"attempting to determine the manufacturer",
+			"TPM_GetCapability(TPM_CAP_PROP_MANUFACTURER)",
 			sizeof(cap.manufacturer_id)))
 		goto out_ops;
 
@@ -228,16 +217,14 @@ static ssize_t caps_show(struct device *dev, struct device_attribute *attr,
 
 	/* TPM 1.2 */
 	if (!tpm1_getcap(chip, TPM_CAP_VERSION_1_2, &cap,
-			 "attempting to determine the 1.2 version",
-			 sizeof(cap.version2))) {
+			 "TPM_GetCapability(TPM_CAP_VERSION_1_2)", sizeof(cap.version2))) {
 		version = &cap.version2.version;
 		goto out_print;
 	}
 
 	/* TPM 1.1 */
 	if (tpm1_getcap(chip, TPM_CAP_VERSION_1_1, &cap,
-			"attempting to determine the 1.1 version",
-			sizeof(cap.version1))) {
+			"TPM_GetCapability(TPM_CAP_VERSION_1_1)", sizeof(cap.version1))) {
 		goto out_ops;
 	}
 

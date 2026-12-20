@@ -292,9 +292,8 @@ ssize_t tpm_transmit(struct tpm_chip *chip, u8 *buf, size_t bufsiz)
 }
 
 /**
- * tpm_transmit_cmd - send a tpm command to the device
+ * tpm_transmit_cmd - send a TPM command to the device
  * @chip:			a TPM chip to use
- * @buf:			a TPM command buffer
  * @min_rsp_body_length:	minimum expected length of response body
  * @desc:			command description used in the error message
  *
@@ -303,22 +302,22 @@ ssize_t tpm_transmit(struct tpm_chip *chip, u8 *buf, size_t bufsiz)
  * * -errno	- A system error
  * * TPM_RC	- A TPM error
  */
-ssize_t tpm_transmit_cmd(struct tpm_chip *chip, struct tpm_buf *buf,
-			 size_t min_rsp_body_length, const char *desc)
+ssize_t tpm_transmit_cmd(struct tpm_chip *chip, size_t min_rsp_body_length, const char *desc)
 {
-	const struct tpm_header *header = (struct tpm_header *)buf->data;
-	int err;
+	struct tpm_buf *buf = tpm_chip_buf(chip);
+	const struct tpm_header *header;
 	ssize_t len;
+	int err;
 
-	len = tpm_transmit(chip, buf->data, buf->capacity);
-	if (len <  0)
+	len = tpm_transmit(chip, buf->data, sizeof(buf->data));
+	if (len < 0)
 		return len;
 
+	header = (const struct tpm_header *)buf->data;
 	err = be32_to_cpu(header->return_code);
 	if (err != 0 && err != TPM_ERR_DISABLED && err != TPM_ERR_DEACTIVATED
 	    && err != TPM2_RC_TESTING && desc)
-		dev_err(&chip->dev, "A TPM error (%d) occurred %s\n", err,
-			desc);
+		dev_err(&chip->dev, "%s: TPM error %d\n", desc, err);
 	if (err)
 		return err;
 
@@ -436,8 +435,7 @@ int tpm_pcr_extend(struct tpm_chip *chip, u32 pcr_idx,
 		goto out;
 	}
 
-	rc = tpm1_pcr_extend(chip, pcr_idx, digests[0].digest,
-			     "attempting extend a PCR value");
+	rc = tpm1_pcr_extend(chip, pcr_idx, digests[0].digest);
 
 out:
 	tpm_put_ops(chip);
@@ -474,8 +472,9 @@ int tpm_pm_suspend(struct device *dev)
 
 	rc = tpm_try_get_ops(chip);
 	if (rc) {
-		/* Can be safely set out of locks, as no action cannot race: */
+		mutex_lock(&chip->tpm_mutex);
 		chip->flags |= TPM_CHIP_FLAG_SUSPENDED;
+		mutex_unlock(&chip->tpm_mutex);
 		goto out;
 	}
 
@@ -516,6 +515,7 @@ int tpm_pm_resume(struct device *dev)
 	if (chip == NULL)
 		return -ENODEV;
 
+	guard(mutex)(&chip->tpm_mutex);
 	chip->flags &= ~TPM_CHIP_FLAG_SUSPENDED;
 
 	return 0;
