@@ -234,6 +234,7 @@ static int mlxbf2_gpio_direction_output(struct gpio_chip *chip,
 	if (ret < 0)
 		return ret;
 
+	gpio_generic_chip_set(&gs->chip, offset, value);
 	writel(BIT(offset), gs->gpio_io + YU_GPIO_MODE1_CLEAR);
 	writel(BIT(offset), gs->gpio_io + YU_GPIO_MODE0_SET);
 
