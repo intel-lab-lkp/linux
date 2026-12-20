@@ -1353,10 +1353,20 @@ static int __init r9a06g032_clocks_probe(struct platform_device *pdev)
 
 	for (i = 0; i < ARRAY_SIZE(r9a06g032_clocks); ++i) {
 		const struct r9a06g032_clkdesc *d = &r9a06g032_clocks[i];
-		const char *parent_name = d->source ?
-			__clk_get_name(clocks->data.clks[d->source - 1]) :
-			__clk_get_name(mclk);
+		const char *parent_name;
 		struct clk *clk = NULL;
+
+		if (d->source) {
+			struct clk *parent = clocks->data.clks[d->source - 1];
+
+			if (IS_ERR_OR_NULL(parent)) {
+				clocks->data.clks[d->index] = parent;
+				continue;
+			}
+			parent_name = __clk_get_name(parent);
+		} else {
+			parent_name = __clk_get_name(mclk);
+		}
 
 		switch (d->type) {
 		case K_FFC:
