@@ -13,6 +13,7 @@
 #include <linux/string.h>
 #include <linux/keyctl.h>
 #include <linux/key-type.h>
+#include <linux/ratelimit.h>
 #include <uapi/linux/posix_acl.h>
 #include <linux/posix_acl.h>
 #include <linux/posix_acl_xattr.h>
@@ -537,6 +538,12 @@ got_valid_id:
 		fattr->cf_gid = fgid;
 
 	return 0;
+}
+
+struct key_type *cifs_idmap_clear_cache(void)
+{
+	keyring_clear(root_cred->thread_keyring);
+	return &cifs_idmap_key_type;
 }
 
 int
