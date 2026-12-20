@@ -1854,8 +1854,18 @@ static void e1000_diag_test(struct net_device *netdev,
 		e1000e_reset(adapter);
 
 		clear_bit(__E1000_TESTING, &adapter->state);
-		if (if_running)
-			e1000e_open(netdev);
+		if (if_running) {
+			int err = e1000e_open(netdev);
+
+			if (err) {
+				e_err("Failed to reopen interface after offline test: %d\n",
+				      err);
+				eth_test->flags |= ETH_TEST_FL_FAILED;
+				if (adapter->flags & FLAG_HAS_AMT)
+					e1000e_release_hw_control(adapter);
+				netif_close(netdev);
+			}
+		}
 	} else {
 		/* Online tests */
 
