@@ -317,6 +317,7 @@ struct rockchip_drv {
  * @gpio_chip: gpiolib chip
  * @grange: gpio range
  * @slock: spinlock for the gpio bank
+ * @version_id: raw GPIO hardware version ID
  * @toggle_edge_mode: bit mask to toggle (falling/rising) edge mode
  * @recalced_mask: bit mask to indicate a need to recalulate the mask
  * @route_mask: bits describing the routing pins of per bank
@@ -348,6 +349,7 @@ struct rockchip_pin_bank {
 	raw_spinlock_t			slock;
 	const struct rockchip_gpio_regs	*gpio_regs;
 	u32				gpio_type;
+	u32				version_id;
 	u32				toggle_edge_mode;
 	u32				recalced_mask;
 	u32				route_mask;
