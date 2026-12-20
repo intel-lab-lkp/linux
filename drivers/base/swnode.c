@@ -571,6 +571,8 @@ software_node_get_reference_args(const struct fwnode_handle *fwnode,
 			return error;
 
 		nargs = nargs_prop_val;
+	} else if (!nargs) {
+		nargs = ref->nargs;
 	}
 
 	if (nargs > NR_FWNODE_REFERENCE_ARGS)
