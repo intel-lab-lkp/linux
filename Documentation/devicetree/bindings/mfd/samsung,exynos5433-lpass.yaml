@@ -12,17 +12,20 @@ maintainers:
 
 properties:
   compatible:
-    const: samsung,exynos5433-lpass
+    enum:
+      - samsung,exynos5433-lpass
+      - samsung,exynos7420-lpass
 
   '#address-cells':
     const: 1
 
   clocks:
-    maxItems: 1
+    minItems: 1
+    maxItems: 2
 
   clock-names:
-    items:
-      - const: sfr0_ctrl
+    minItems: 1
+    maxItems: 2
 
   power-domains:
     maxItems: 1
@@ -30,7 +33,7 @@ properties:
   ranges: true
 
   reg:
-    minItems: 2
+    minItems: 1
     maxItems: 2
 
   '#size-cells':
@@ -55,6 +58,34 @@ required:
   - reg
   - '#size-cells'
 
+allOf:
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: samsung,exynos5433-lpass
+    then:
+      properties:
+        reg:
+          minItems: 2
+        clocks:
+          maxItems: 1
+        clock-names:
+          items:
+            - const: sfr0_ctrl
+    else:
+      properties:
+        reg:
+          maxItems: 1
+        clocks:
+          items:
+            - description: Audio DMA controller bus clock
+            - description: Audio SRAM controller bus clock
+        clock-names:
+          items:
+            - const: dmac
+            - const: sramc
+
 additionalProperties: false
 
 examples:
@@ -65,12 +96,12 @@ examples:
     audio-subsystem@11400000 {
         compatible = "samsung,exynos5433-lpass";
         reg = <0x11400000 0x100>, <0x11500000 0x08>;
+        ranges;
         clocks = <&cmu_aud CLK_PCLK_SFR0_CTRL>;
         clock-names = "sfr0_ctrl";
         power-domains = <&pd_aud>;
         #address-cells = <1>;
         #size-cells = <1>;
-        ranges;
 
         dma-controller@11420000 {
             compatible = "arm,pl330", "arm,primecell";
@@ -97,8 +128,8 @@ examples:
                      <&cmu_aud CLK_SCLK_I2S_BCLK>;
             clock-names = "iis", "i2s_opclk0", "i2s_opclk1";
             #clock-cells = <1>;
-            pinctrl-names = "default";
             pinctrl-0 = <&i2s0_bus>;
+            pinctrl-names = "default";
             power-domains = <&pd_aud>;
             #sound-dai-cells = <1>;
         };
@@ -110,8 +141,19 @@ examples:
             clocks = <&cmu_aud CLK_PCLK_AUD_UART>,
                      <&cmu_aud CLK_SCLK_AUD_UART>;
             clock-names = "uart", "clk_uart_baud0";
-            pinctrl-names = "default";
             pinctrl-0 = <&uart_aud_bus>;
+            pinctrl-names = "default";
             power-domains = <&pd_aud>;
         };
+    };
+
+  - |
+    audio-subsystem@11400000 {
+        compatible = "samsung,exynos7420-lpass";
+        reg = <0x11400000 0x100>;
+        ranges;
+        clocks = <&dmac_clk>, <&sramc_clk>;
+        clock-names = "dmac", "sramc";
+        #address-cells = <1>;
+        #size-cells = <1>;
     };
