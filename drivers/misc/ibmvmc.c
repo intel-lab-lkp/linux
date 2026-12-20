@@ -1036,7 +1036,7 @@ static unsigned int ibmvmc_poll(struct file *file, poll_table *wait)
  *	0 - Success
  *	Non-zero - Failure
  */
-static ssize_t ibmvmc_write(struct file *file, const char *buffer,
+static ssize_t ibmvmc_write(struct file *file, const char __user *buffer,
 			    size_t count, loff_t *ppos)
 {
 	struct inode *inode;
@@ -1044,12 +1044,9 @@ static ssize_t ibmvmc_write(struct file *file, const char *buffer,
 	struct ibmvmc_file_session *session;
 	struct crq_server_adapter *adapter;
 	struct ibmvmc_hmc *hmc;
-	unsigned char *buf;
 	unsigned long flags;
-	size_t bytes;
-	const char *p = buffer;
-	size_t c = count;
-	int ret = 0;
+	void *kbuf = NULL;
+	ssize_t ret = 0;
 
 	session = file->private_data;
 	if (!session)
@@ -1058,6 +1055,22 @@ static ssize_t ibmvmc_write(struct file *file, const char *buffer,
 	hmc = session->hmc;
 	if (!hmc)
 		return -EIO;
+
+	if (count > READ_ONCE(ibmvmc.max_mtu)) {
+		spin_lock_irqsave(&hmc->lock, flags);
+		if (hmc->state != ibmhmc_state_free && hmc->adapter)
+			dev_warn(hmc->adapter->dev,
+				 "invalid buffer size 0x%lx\n",
+				 (unsigned long)count);
+		spin_unlock_irqrestore(&hmc->lock, flags);
+		return -EIO;
+	}
+
+	if (count > 0) {
+		kbuf = memdup_user(buffer, count);
+		if (IS_ERR(kbuf))
+			return PTR_ERR(kbuf);
+	}
 
 	spin_lock_irqsave(&hmc->lock, flags);
 	if (hmc->state == ibmhmc_state_free) {
@@ -1107,21 +1120,16 @@ static ssize_t ibmvmc_write(struct file *file, const char *buffer,
 		ret = -EIO;
 		goto out;
 	}
-	buf = vmc_buffer->real_addr_local;
-
-	while (c > 0) {
-		bytes = min_t(size_t, c, vmc_buffer->size);
-
-		bytes -= copy_from_user(buf, p, bytes);
-		if (!bytes) {
-			ret = -EFAULT;
-			goto out;
-		}
-		c -= bytes;
-		p += bytes;
-	}
-	if (p == buffer)
+	if (count > vmc_buffer->size) {
+		dev_warn(adapter->dev, "invalid buffer size 0x%lx\n",
+			 (unsigned long)count);
+		ret = -EIO;
 		goto out;
+	}
+	if (!count)
+		goto out;
+
+	memcpy(vmc_buffer->real_addr_local, kbuf, count);
 
 	inode = file_inode(file);
 	inode_set_mtime_to_ts(inode, inode_set_ctime_current(inode));
@@ -1135,12 +1143,13 @@ static ssize_t ibmvmc_write(struct file *file, const char *buffer,
 		goto out;
 	}
 	vmc_buffer = NULL;
-	ret = p - buffer;
+	ret = count;
  out:
 	if (vmc_buffer)
 		vmc_buffer->free = 1;
 	spin_unlock_irqrestore(&hmc->lock, flags);
-	return (ssize_t)(ret);
+	kfree(kbuf);
+	return ret;
 }
 
 /**
