@@ -166,6 +166,7 @@ struct etnaviv_gpu {
 	bool clock_change_pending;
 	unsigned int fe_waitcycles;
 	unsigned long base_rate_core;
+	unsigned long core_rate;
 	unsigned long base_rate_shader;
 };
 
