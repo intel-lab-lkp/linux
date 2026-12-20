@@ -1003,9 +1003,12 @@ error:
 	 * again.
 	 */
 	resv_used += pending;
-	if (resv_used)
+	if (resv_used) {
 		ext4_da_update_reserve_space(inode, resv_used,
 					     delalloc_reserve_used);
+		resv_used = 0;
+		pending = 0;
+	}
 
 	if (err1 || err2 || err3 < 0)
 		goto retry;
