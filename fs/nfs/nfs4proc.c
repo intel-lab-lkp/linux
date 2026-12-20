@@ -3347,6 +3347,21 @@ static int _nfs4_do_setattr(struct inode *inode,
 	/* Servers should only apply open mode checks for file size changes */
 	truncate = (arg->iap->ia_valid & ATTR_SIZE) ? true : false;
 	if (!truncate) {
+		/*
+		 * An explicit time setattr must reach the server as a
+		 * plain SETATTR.  If a delegated-timestamps delegation
+		 * (RFC 9754) is held, return it first so that the return
+		 * flush carries the pre-setattr I/O-driven times, instead
+		 * of re-sending the explicit values through the TIME_DELEG
+		 * window check, where a future time would be clamped and
+		 * overwrite the value just applied.
+		 */
+		if (nfs_have_delegated_mtime(inode) &&
+		    (arg->iap->ia_valid & (ATTR_MTIME_SET | ATTR_ATIME_SET))) {
+			status = __nfs4_inode_return_delegation(inode);
+			if (status)
+				return status;
+		}
 		nfs4_inode_make_writeable(inode);
 		goto zero_stateid;
 	}

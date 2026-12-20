@@ -808,7 +808,7 @@ void nfs_inode_evict_delegation(struct inode *inode)
 }
 
 /**
- * nfs4_inode_return_delegation - synchronously return a delegation
+ * __nfs4_inode_return_delegation - synchronously return a delegation
  * @inode: inode to process
  *
  * This routine will always flush any dirty data to disk on the
@@ -817,21 +817,36 @@ void nfs_inode_evict_delegation(struct inode *inode)
  *
  * Returns zero on success, or a negative errno value.
  */
-void nfs4_inode_return_delegation(struct inode *inode)
+int __nfs4_inode_return_delegation(struct inode *inode)
 {
 	struct nfs_inode *nfsi = NFS_I(inode);
 	struct nfs_delegation *delegation;
+	int err;
 
 	delegation = nfs_start_delegation_return(nfsi);
 	if (!delegation)
-		return;
+		return 0;
 
 	/* Synchronous recall of any application leases */
 	break_lease(inode, O_WRONLY | O_RDWR);
 	if (S_ISREG(inode->i_mode))
 		nfs_wb_all(inode);
-	nfs_end_delegation_return(inode, delegation, true);
+	err = nfs_end_delegation_return(inode, delegation, true);
 	nfs_put_delegation(delegation);
+	return err;
+}
+
+/**
+ * nfs4_inode_return_delegation - synchronously return a delegation
+ * @inode: inode to process
+ *
+ * Wrapper that discards the return status of
+ * __nfs4_inode_return_delegation() for callers that do not care,
+ * such as nfs_rpc_ops.return_delegation.
+ */
+void nfs4_inode_return_delegation(struct inode *inode)
+{
+	__nfs4_inode_return_delegation(inode);
 }
 
 /**
