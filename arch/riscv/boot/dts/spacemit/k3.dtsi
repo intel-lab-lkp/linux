@@ -1474,6 +1474,8 @@
 					      <&cpu2_intc 3>, <&cpu3_intc 3>,
 					      <&cpu4_intc 3>, <&cpu5_intc 3>,
 					      <&cpu6_intc 3>, <&cpu7_intc 3>;
+			/* Not used: the M-mode IMSIC provides the IPIs */
+			status = "reserved";
 		};
 
 		aclint_mtimer: timer@f1814000 {
@@ -1495,6 +1497,8 @@
 					      <&cpu2_intc 1>, <&cpu3_intc 1>,
 					      <&cpu4_intc 1>, <&cpu5_intc 1>,
 					      <&cpu6_intc 1>, <&cpu7_intc 1>;
+			/* Not used: the IMSIC provides the IPIs */
+			status = "reserved";
 		};
 	};
 };
