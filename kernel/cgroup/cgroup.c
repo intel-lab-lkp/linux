@@ -4162,9 +4162,13 @@ static ssize_t cgroup_max_depth_write(struct kernfs_open_file *of,
 static int cgroup_events_show(struct seq_file *seq, void *v)
 {
 	struct cgroup *cgrp = seq_css(seq)->cgroup;
+	unsigned int flags;
+
+	/* a snapshot, the freezer flags change under css_set_lock */
+	flags = data_race(cgrp->freezer.flags);
 
 	seq_printf(seq, "populated %d\n", cgroup_is_populated(cgrp));
-	seq_printf(seq, "frozen %d\n", test_bit(CGRP_FROZEN, &cgrp->flags));
+	seq_printf(seq, "frozen %d\n", !!(flags & CGRP_FROZEN));
 
 	return 0;
 }
@@ -4218,8 +4222,12 @@ static int cgroup_core_local_stat_show(struct seq_file *seq, void *v)
 	do {
 		sequence = read_seqcount_begin(&cgrp->freezer.freeze_seq);
 		freeze_time = cgrp->freezer.frozen_nsec;
-		/* Add in current freezer interval if the cgroup is freezing. */
-		if (test_bit(CGRP_FREEZE, &cgrp->flags))
+		/*
+		 * Add in current freezer interval if the cgroup is freezing.
+		 * CGRP_FREEZING changes inside freeze_seq, the other freezer
+		 * flags don't.
+		 */
+		if (data_race(cgrp->freezer.flags) & CGRP_FREEZING)
 			freeze_time += (ktime_get_ns() -
 					cgrp->freezer.freeze_start_nsec);
 	} while (read_seqcount_retry(&cgrp->freezer.freeze_seq, sequence));
@@ -4520,8 +4528,12 @@ bool cgroup_psi_enabled(void)
 static int cgroup_freeze_show(struct seq_file *seq, void *v)
 {
 	struct cgroup *cgrp = seq_css(seq)->cgroup;
+	unsigned int flags;
 
-	seq_printf(seq, "%d\n", READ_ONCE(cgrp->freezer.freeze));
+	/* a snapshot, the freezer flags change under css_set_lock */
+	flags = data_race(cgrp->freezer.flags);
+
+	seq_printf(seq, "%d\n", !!(flags & CGRP_FREEZING_SELF));
 
 	return 0;
 }
@@ -6448,23 +6460,21 @@ static struct cgroup *cgroup_create(struct cgroup *parent, const char *name,
 	spin_lock_irq(&css_set_lock);
 
 	/*
-	 * New cgroup inherits effective freeze counter, and if the parent has
-	 * to be frozen, the child has too. cgroup_freeze() doesn't hold
-	 * cgroup_mutex: inherit and become visible to its descendant walk in
-	 * the same css_set_lock section, so that the walk either sees the new
-	 * cgroup or the new cgroup sees the parent's new state.
+	 * If the parent has to be frozen, the new cgroup has too.
+	 * cgroup_freeze() doesn't hold cgroup_mutex: inherit and become
+	 * visible to its descendant walk in the same css_set_lock section, so
+	 * that the walk either sees the new cgroup or the new cgroup sees the
+	 * parent's new state.
 	 */
-	cgrp->freezer.e_freeze = parent->freezer.e_freeze;
-	if (cgrp->freezer.e_freeze) {
+	if (parent->freezer.flags & CGRP_FREEZING) {
 		/*
-		 * Set the CGRP_FREEZE flag, so when a process will be
+		 * Set CGRP_FREEZING_PARENT, so when a process will be
 		 * attached to the child cgroup, it will become frozen.
 		 * At this point the new cgroup is unpopulated, so we can
 		 * consider it frozen immediately.
 		 */
-		set_bit(CGRP_FREEZE, &cgrp->flags);
+		cgrp->freezer.flags = CGRP_FREEZING_PARENT | CGRP_FROZEN;
 		cgrp->freezer.freeze_start_nsec = ktime_get_ns();
-		set_bit(CGRP_FROZEN, &cgrp->flags);
 	}
 
 	for (i = 0; i < level; i++) {
@@ -6476,7 +6486,7 @@ static struct cgroup *cgroup_create(struct cgroup *parent, const char *name,
 		 * frozen descendant, but their state can't change because of
 		 * this.
 		 */
-		if (cgrp->freezer.e_freeze)
+		if (cgrp->freezer.flags & CGRP_FROZEN)
 			tcgrp->freezer.nr_frozen_descendants++;
 	}
 
@@ -6785,7 +6795,7 @@ static int cgroup_destroy_locked(struct cgroup *cgrp)
 		 * If the dying cgroup is frozen, decrease frozen descendants
 		 * counters of ancestor cgroups.
 		 */
-		if (test_bit(CGRP_FROZEN, &cgrp->flags))
+		if (cgrp->freezer.flags & CGRP_FROZEN)
 			tcgrp->freezer.nr_frozen_descendants--;
 	}
 
@@ -7508,7 +7518,7 @@ void cgroup_post_fork(struct task_struct *child,
 	__releases(&cgroup_threadgroup_rwsem) __releases(&cgroup_mutex)
 {
 	bool kill_raced = false;
-	unsigned long cgrp_flags = 0;
+	bool freezing = false;
 	bool kill = false;
 	struct cgroup_subsys *ss;
 	struct css_set *cset;
@@ -7524,11 +7534,11 @@ void cgroup_post_fork(struct task_struct *child,
 		struct cgroup *parent_cgrp = task_dfl_cgroup(current);
 
 		if (kargs->cgrp) {
-			cgrp_flags = kargs->cgrp->flags;
+			freezing = kargs->cgrp->freezer.flags & CGRP_FREEZING;
 			/* a move from the parent's cgroup, see cgroup_kill() */
 			cgroup_subtree_migrated(parent_cgrp, kargs->cgrp);
 		} else {
-			cgrp_flags = cset->dfl_cgrp->flags;
+			freezing = cset->dfl_cgrp->freezer.flags & CGRP_FREEZING;
 		}
 
 		/*
@@ -7549,7 +7559,7 @@ void cgroup_post_fork(struct task_struct *child,
 	}
 
 	if (!(child->flags & PF_KTHREAD)) {
-		if (unlikely(test_bit(CGRP_FREEZE, &cgrp_flags))) {
+		if (unlikely(freezing)) {
 			/*
 			 * If the cgroup has to be frozen, the new task has
 			 * too. Let's set the JOBCTL_TRAP_FREEZE jobctl bit to
@@ -7642,7 +7652,7 @@ static void do_cgroup_task_dead(struct task_struct *tsk)
 
 	WARN_ON_ONCE(cgroup_task_frozen(tsk));
 	if (unlikely(!(tsk->flags & PF_KTHREAD) &&
-		     test_bit(CGRP_FREEZE, &task_dfl_cgroup(tsk)->flags)))
+		     (task_dfl_cgroup(tsk)->freezer.flags & CGRP_FREEZING)))
 		cgroup_update_frozen(task_dfl_cgroup(tsk));
 
 	spin_unlock_irqrestore(&css_set_lock, flags);
