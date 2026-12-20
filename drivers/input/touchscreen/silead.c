@@ -239,32 +239,63 @@ sync:
 	return true;
 }
 
+static int silead_ts_read(struct i2c_client *client, u8 reg,
+			  void *buf, size_t len)
+{
+	struct i2c_msg msgs[] = {
+		{
+			.addr = client->addr,
+			.len = sizeof(reg),
+			.buf = &reg,
+		},
+		{
+			.addr = client->addr,
+			.flags = I2C_M_RD,
+			.len = len,
+			.buf = buf,
+		},
+	};
+	int ret;
+
+	ret = i2c_transfer(client->adapter, msgs, ARRAY_SIZE(msgs));
+	if (ret != ARRAY_SIZE(msgs))
+		return ret < 0 ? ret : -EIO;
+
+	return 0;
+}
+
+static int silead_ts_write(struct i2c_client *client,
+			   const void *buf, size_t len)
+{
+	int ret;
+
+	ret = i2c_master_send(client, buf, len);
+	if (ret < 0)
+		return ret;
+	if (ret != len)
+		return -EIO;
+
+	return 0;
+}
+
+static int silead_ts_write_reg(struct i2c_client *client, u8 reg, u8 val)
+{
+	u8 buf[] = { reg, val };
+
+	return silead_ts_write(client, buf, sizeof(buf));
+}
+
 static void silead_ts_read_data(struct i2c_client *client)
 {
 	struct silead_ts_data *data = i2c_get_clientdata(client);
 	struct input_dev *input = data->input;
 	struct device *dev = &client->dev;
 	u8 *bufp, buf[SILEAD_TS_DATA_LEN];
-	u8 reg = SILEAD_REG_DATA;
-	struct i2c_msg msgs[] = {
-		{
-			.addr = client->addr,
-			.len = 1,
-			.buf = &reg,
-		},
-		{
-			.addr = client->addr,
-			.flags = I2C_M_RD,
-			.len = SILEAD_TS_DATA_LEN,
-			.buf = buf,
-		},
-	};
 	int touch_nr, softbutton, error, i;
 	bool softbutton_pressed = false;
 
-	error = i2c_transfer(client->adapter, msgs, ARRAY_SIZE(msgs));
-	if (error != ARRAY_SIZE(msgs)) {
-		error = error < 0 ? error : -EIO;
+	error = silead_ts_read(client, SILEAD_REG_DATA, buf, sizeof(buf));
+	if (error) {
 		dev_err(dev, "Data read error %d\n", error);
 		return;
 	}
@@ -330,26 +361,23 @@ static int silead_ts_init(struct i2c_client *client)
 {
 	int error;
 
-	error = i2c_smbus_write_byte_data(client, SILEAD_REG_RESET,
-					  SILEAD_CMD_RESET);
+	error = silead_ts_write_reg(client, SILEAD_REG_RESET, SILEAD_CMD_RESET);
 	if (error)
 		goto i2c_write_err;
 	usleep_range(SILEAD_CMD_SLEEP_MIN, SILEAD_CMD_SLEEP_MAX);
 
-	error = i2c_smbus_write_byte_data(client, SILEAD_REG_TOUCH_NR,
-					  SILEAD_MAX_FINGERS);
+	error = silead_ts_write_reg(client, SILEAD_REG_TOUCH_NR,
+				    SILEAD_MAX_FINGERS);
 	if (error)
 		goto i2c_write_err;
 	usleep_range(SILEAD_CMD_SLEEP_MIN, SILEAD_CMD_SLEEP_MAX);
 
-	error = i2c_smbus_write_byte_data(client, SILEAD_REG_CLOCK,
-					  SILEAD_CLOCK);
+	error = silead_ts_write_reg(client, SILEAD_REG_CLOCK, SILEAD_CLOCK);
 	if (error)
 		goto i2c_write_err;
 	usleep_range(SILEAD_CMD_SLEEP_MIN, SILEAD_CMD_SLEEP_MAX);
 
-	error = i2c_smbus_write_byte_data(client, SILEAD_REG_RESET,
-					  SILEAD_CMD_START);
+	error = silead_ts_write_reg(client, SILEAD_REG_RESET, SILEAD_CMD_START);
 	if (error)
 		goto i2c_write_err;
 	usleep_range(SILEAD_CMD_SLEEP_MIN, SILEAD_CMD_SLEEP_MAX);
@@ -365,20 +393,17 @@ static int silead_ts_reset(struct i2c_client *client)
 {
 	int error;
 
-	error = i2c_smbus_write_byte_data(client, SILEAD_REG_RESET,
-					  SILEAD_CMD_RESET);
+	error = silead_ts_write_reg(client, SILEAD_REG_RESET, SILEAD_CMD_RESET);
 	if (error)
 		goto i2c_write_err;
 	usleep_range(SILEAD_CMD_SLEEP_MIN, SILEAD_CMD_SLEEP_MAX);
 
-	error = i2c_smbus_write_byte_data(client, SILEAD_REG_CLOCK,
-					  SILEAD_CLOCK);
+	error = silead_ts_write_reg(client, SILEAD_REG_CLOCK, SILEAD_CLOCK);
 	if (error)
 		goto i2c_write_err;
 	usleep_range(SILEAD_CMD_SLEEP_MIN, SILEAD_CMD_SLEEP_MAX);
 
-	error = i2c_smbus_write_byte_data(client, SILEAD_REG_POWER,
-					  SILEAD_CMD_START);
+	error = silead_ts_write_reg(client, SILEAD_REG_POWER, SILEAD_CMD_START);
 	if (error)
 		goto i2c_write_err;
 	usleep_range(SILEAD_CMD_SLEEP_MIN, SILEAD_CMD_SLEEP_MAX);
@@ -394,7 +419,7 @@ static int silead_ts_startup(struct i2c_client *client)
 {
 	int error;
 
-	error = i2c_smbus_write_byte_data(client, SILEAD_REG_RESET, 0x00);
+	error = silead_ts_write_reg(client, SILEAD_REG_RESET, 0x00);
 	if (error) {
 		dev_err(&client->dev, "Startup error %d\n", error);
 		return error;
@@ -465,10 +490,12 @@ static int silead_ts_load_fw(struct i2c_client *client)
 	fw_data = (struct silead_fw_data *)fw->data;
 
 	for (i = 0; i < fw_size; i++) {
-		error = i2c_smbus_write_i2c_block_data(client,
-						       fw_data[i].offset,
-						       4,
-						       (u8 *)&fw_data[i].val);
+		u8 buf[1 + sizeof(fw_data->val)];
+
+		buf[0] = fw_data[i].offset;
+		memcpy(&buf[1], &fw_data[i].val, sizeof(fw_data->val));
+
+		error = silead_ts_write(client, buf, sizeof(buf));
 		if (error) {
 			dev_err(dev, "Firmware load error %d\n", error);
 			break;
@@ -484,9 +511,9 @@ static u32 silead_ts_get_status(struct i2c_client *client)
 	int error;
 	__le32 status;
 
-	error = i2c_smbus_read_i2c_block_data(client, SILEAD_REG_STATUS,
-					      sizeof(status), (u8 *)&status);
-	if (error < 0) {
+	error = silead_ts_read(client, SILEAD_REG_STATUS,
+			       &status, sizeof(status));
+	if (error) {
 		dev_err(&client->dev, "Status read error %d\n", error);
 		return error;
 	}
@@ -500,9 +527,9 @@ static int silead_ts_get_id(struct i2c_client *client)
 	__le32 chip_id;
 	int error;
 
-	error = i2c_smbus_read_i2c_block_data(client, SILEAD_REG_ID,
-					      sizeof(chip_id), (u8 *)&chip_id);
-	if (error < 0)
+	error = silead_ts_read(client, SILEAD_REG_ID,
+			       &chip_id, sizeof(chip_id));
+	if (error)
 		return error;
 
 	data->chip_id = le32_to_cpu(chip_id);
@@ -664,10 +691,7 @@ static int silead_ts_probe(struct i2c_client *client)
 	struct device *dev = &client->dev;
 	int error;
 
-	if (!i2c_check_functionality(client->adapter,
-				     I2C_FUNC_I2C |
-				     I2C_FUNC_SMBUS_READ_I2C_BLOCK |
-				     I2C_FUNC_SMBUS_WRITE_I2C_BLOCK)) {
+	if (!i2c_check_functionality(client->adapter, I2C_FUNC_I2C)) {
 		dev_err(dev, "I2C functionality check failed\n");
 		return -ENXIO;
 	}
