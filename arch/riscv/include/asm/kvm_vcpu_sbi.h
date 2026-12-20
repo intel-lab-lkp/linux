@@ -9,6 +9,8 @@
 #ifndef __RISCV_KVM_VCPU_SBI_H__
 #define __RISCV_KVM_VCPU_SBI_H__
 
+struct kvm;
+
 #define KVM_SBI_IMPID 3
 
 #define KVM_SBI_VERSION_MAJOR 3
@@ -63,6 +65,22 @@ struct kvm_vcpu_sbi_extension {
 	/* Allow the extension to correct its parameters before the first run */
 	void (*validate)(struct kvm_vcpu *vcpu);
 
+	/*
+	 * Global init/exit functions called once during KVM init/teardown.
+	 * These might be used if the SBI extensions need to allocate or
+	 * register global (not per-vcpu) resources.
+	 */
+	int (*global_init)(void);
+	void (*global_exit)(void);
+
+	/*
+	 * Per-VM init/destroy functions called during VM creation/destruction.
+	 * These might be used if the SBI extensions need to allocate per-VM
+	 * (not per-vcpu) resources.
+	 */
+	int (*init_vm)(struct kvm *kvm);
+	void (*destroy_vm)(struct kvm *kvm);
+
 	unsigned long state_reg_subtype;
 	unsigned long (*get_state_reg_count)(struct kvm_vcpu *vcpu);
 	int (*get_state_reg_id)(struct kvm_vcpu *vcpu, int index, u64 *reg_id);
@@ -97,6 +115,10 @@ void kvm_riscv_vcpu_sbi_init(struct kvm_vcpu *vcpu);
 void kvm_riscv_vcpu_sbi_deinit(struct kvm_vcpu *vcpu);
 void kvm_riscv_vcpu_sbi_reset(struct kvm_vcpu *vcpu);
 void kvm_riscv_vcpu_sbi_validate(struct kvm_vcpu *vcpu);
+int kvm_riscv_sbi_ext_init(void);
+void kvm_riscv_sbi_ext_exit(void);
+int kvm_riscv_sbi_ext_init_vm(struct kvm *kvm);
+void kvm_riscv_sbi_ext_destroy_vm(struct kvm *kvm);
 
 #ifdef CONFIG_RISCV_SBI_V01
 extern const struct kvm_vcpu_sbi_extension vcpu_sbi_ext_v01;

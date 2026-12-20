@@ -141,6 +141,7 @@ static void kvm_riscv_teardown(void)
 	kvm_riscv_aia_exit();
 	kvm_riscv_nacl_exit();
 	kvm_riscv_v_exit();
+	kvm_riscv_sbi_ext_exit();
 	kvm_unregister_perf_callbacks();
 }
 
@@ -165,9 +166,13 @@ static int __init riscv_kvm_init(void)
 		return -ENODEV;
 	}
 
+	rc = kvm_riscv_sbi_ext_init();
+	if (rc)
+		return rc;
+
 	rc = kvm_riscv_nacl_init();
 	if (rc && rc != -ENODEV)
-		return rc;
+		goto err_sbi_ext_exit;
 
 	kvm_riscv_gstage_mode_detect();
 	switch (kvm_riscv_gstage_max_pgd_levels) {
@@ -184,17 +189,15 @@ static int __init riscv_kvm_init(void)
 		str = "Sv57x4";
 		break;
 	default:
-		kvm_riscv_nacl_exit();
-		return -ENODEV;
+		rc = -ENODEV;
+		goto err_nacl_exit;
 	}
 
 	kvm_riscv_gstage_vmid_detect();
 
 	rc = kvm_riscv_aia_init();
-	if (rc && rc != -ENODEV) {
-		kvm_riscv_nacl_exit();
-		return rc;
-	}
+	if (rc && rc != -ENODEV)
+		goto err_nacl_exit;
 
 	kvm_info("hypervisor extension available\n");
 
@@ -263,6 +266,12 @@ err_unregister_cpu_pm:
 		cpu_pm_unregister_notifier(&kvm_riscv_cpu_pm_nb);
 err_teardown:
 	kvm_riscv_teardown();
+	return rc;
+
+err_nacl_exit:
+	kvm_riscv_nacl_exit();
+err_sbi_ext_exit:
+	kvm_riscv_sbi_ext_exit();
 	return rc;
 }
 module_init(riscv_kvm_init);

@@ -753,3 +753,79 @@ void kvm_riscv_vcpu_sbi_validate(struct kvm_vcpu *vcpu)
 		ext->validate(vcpu);
 	}
 }
+
+int kvm_riscv_sbi_ext_init(void)
+{
+	int i, ret;
+
+	for (i = 0; i < ARRAY_SIZE(sbi_ext); i++) {
+		const struct kvm_vcpu_sbi_extension *ext = sbi_ext[i].ext_ptr;
+
+		if (!ext->global_init)
+			continue;
+
+		ret = ext->global_init();
+		if (ret) {
+			for (i--; i >= 0; i--) {
+				const struct kvm_vcpu_sbi_extension *e =
+					sbi_ext[i].ext_ptr;
+
+				if (e->global_init && e->global_exit)
+					e->global_exit();
+			}
+			return ret;
+		}
+	}
+
+	return 0;
+}
+
+void kvm_riscv_sbi_ext_exit(void)
+{
+	int i;
+
+	for (i = ARRAY_SIZE(sbi_ext) - 1; i >= 0; i--) {
+		const struct kvm_vcpu_sbi_extension *ext = sbi_ext[i].ext_ptr;
+
+		if (ext->global_exit)
+			ext->global_exit();
+	}
+}
+
+int kvm_riscv_sbi_ext_init_vm(struct kvm *kvm)
+{
+	int i, ret;
+
+	for (i = 0; i < ARRAY_SIZE(sbi_ext); i++) {
+		const struct kvm_vcpu_sbi_extension *ext = sbi_ext[i].ext_ptr;
+
+		if (!ext->init_vm)
+			continue;
+
+		ret = ext->init_vm(kvm);
+		if (ret) {
+			for (i--; i >= 0; i--) {
+				const struct kvm_vcpu_sbi_extension *e =
+					sbi_ext[i].ext_ptr;
+
+				if (e->init_vm && e->destroy_vm)
+					e->destroy_vm(kvm);
+			}
+			return ret;
+		}
+	}
+
+	return 0;
+}
+
+void kvm_riscv_sbi_ext_destroy_vm(struct kvm *kvm)
+{
+	int i;
+
+	for (i = ARRAY_SIZE(sbi_ext) - 1; i >= 0; i--) {
+		const struct kvm_vcpu_sbi_extension *ext = sbi_ext[i].ext_ptr;
+
+		if (ext->destroy_vm)
+			ext->destroy_vm(kvm);
+	}
+}

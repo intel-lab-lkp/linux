@@ -42,6 +42,12 @@ int kvm_arch_init_vm(struct kvm *kvm, unsigned long type)
 		return r;
 	}
 
+	r = kvm_riscv_sbi_ext_init_vm(kvm);
+	if (r) {
+		kvm_riscv_mmu_free_pgd(kvm);
+		return r;
+	}
+
 	kvm_riscv_aia_init_vm(kvm);
 
 	kvm_riscv_guest_timer_init(kvm);
@@ -56,6 +62,8 @@ void kvm_arch_destroy_vm(struct kvm *kvm)
 	kvm_riscv_aia_destroy_vm(kvm);
 
 	kvm_mmu_free_memory_cache(&kvm->arch.pgd_split_page_cache);
+
+	kvm_riscv_sbi_ext_destroy_vm(kvm);
 }
 
 int kvm_vm_ioctl_irq_line(struct kvm *kvm, struct kvm_irq_level *irql,
