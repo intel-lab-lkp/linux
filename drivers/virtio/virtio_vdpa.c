@@ -534,6 +534,7 @@ static void virtio_vdpa_remove(struct vdpa_device *vdpa)
 static struct vdpa_driver virtio_vdpa_driver = {
 	.driver = {
 		.name	= "virtio_vdpa",
+		.support_driver_override = true,
 	},
 	.probe	= virtio_vdpa_probe,
 	.remove = virtio_vdpa_remove,
