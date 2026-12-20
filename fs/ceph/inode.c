@@ -661,10 +661,23 @@ struct inode *ceph_alloc_inode(struct super_block *sb)
 
 	ci->i_max_bytes = 0;
 	ci->i_max_files = 0;
+	ci->i_files = 0;
+	ci->i_subdirs = 0;
+	ci->i_rbytes = 0;
+	ci->i_rfiles = 0;
+	ci->i_rsubdirs = 0;
+	ci->i_rsnaps = 0;
+	memset(&ci->i_rctime, 0, sizeof(ci->i_rctime));
+	memset(&ci->i_snap_btime, 0, sizeof(ci->i_snap_btime));
+	ci->i_dir_pin = -ENODATA;
 	ci->i_subvolume_id = CEPH_SUBVOLUME_ID_NONE;
 
 	memset(&ci->i_dir_layout, 0, sizeof(ci->i_dir_layout));
 	memset(&ci->i_cached_layout, 0, sizeof(ci->i_cached_layout));
+	ci->i_layout.stripe_unit = 0;
+	ci->i_layout.stripe_count = 0;
+	ci->i_layout.object_size = 0;
+	ci->i_layout.pool_id = -1;
 	RCU_INIT_POINTER(ci->i_layout.pool_ns, NULL);
 
 	ci->i_fragtree = RB_ROOT;
