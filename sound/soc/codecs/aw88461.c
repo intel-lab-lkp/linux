@@ -45,11 +45,22 @@
 #define AW88461_I2SSR_48KHZ	8
 #define AW88461_MUTE_VOL	1023
 #define AW88461_VOL_MIN_DB	(-9623)	/* 0.01 dB units */
+#define AW88461_FADE_STEP	64
 #define AW88461_NOISE_GATE	BIT(0)
 #define AW88461_PLL_LOCK		(BIT(4) | BIT(0))
 #define AW88461_BOOST_READY	BIT(9)
 #define AW88461_SWITCHING	BIT(8)
 #define AW88461_FAULTS		(BIT(11) | BIT(3) | BIT(1))
+
+enum aw88461_delay_us {
+	AW88461_100_US		= 100,
+	AW88461_500_US		= 500,
+	AW88461_1000_US		= 1000,
+	AW88461_2000_US		= 2000,
+	AW88461_10000_US	= 10000,
+	AW88461_20000_US	= 20000,
+	AW88461_100000_US	= 100000,
+};
 
 struct aw88461 {
 	struct aw_device aw_dev;
@@ -92,7 +103,7 @@ static int aw88461_apply_seq(struct aw88461 *amp)
 	ret = regmap_write(map, AW88461_ID, AW88461_SOFT_RESET);
 	if (ret)
 		return ret;
-	usleep_range(1000, 1200);
+	usleep_range(AW88461_1000_US, AW88461_1000_US + 200);
 	for (i = 0; i < amp->seq_len; i += 4) {
 		address = get_unaligned_le16(amp->seq + i);
 		value = get_unaligned_le16(amp->seq + i + 2);
@@ -164,9 +175,9 @@ static int aw88461_recover(struct aw88461 *amp, unsigned int status)
 	if (!amp->reset)
 		return aw88461_down(amp, -EIO);
 	aw88461_reset(amp);
-	usleep_range(1000, 1200);
+	usleep_range(AW88461_1000_US, AW88461_1000_US + 200);
 	gpiod_set_value_cansleep(amp->reset, 0);
-	usleep_range(2000, 2500);
+	usleep_range(AW88461_2000_US, AW88461_2000_US + 500);
 	amp->powered = false;
 	if (aw88461_apply_seq(amp))
 		return -EIO;
@@ -186,7 +197,7 @@ static int aw88461_set_volume(struct aw88461 *amp, unsigned int attenuation)
 static int aw88461_fade(struct aw88461 *amp, int from, int to,
 			unsigned int delay_us)
 {
-	int step = from < to ? 64 : -64;
+	int step = from < to ? AW88461_FADE_STEP : -AW88461_FADE_STEP;
 	int ret;
 
 	while (from != to) {
@@ -212,17 +223,17 @@ static int aw88461_stop(struct aw88461 *amp)
 	if (ret)
 		return aw88461_down(amp, ret);
 	ret = aw88461_fade(amp, AW88461_MUTE_VOL - amp->volume,
-			   AW88461_MUTE_VOL, 500);
+			   AW88461_MUTE_VOL, AW88461_500_US);
 	if (ret)
 		return aw88461_down(amp, ret);
 	ret = regmap_update_bits(map, AW88461_SYSCTRL, AW88461_HMUTE, AW88461_HMUTE);
 	if (ret)
 		return aw88461_down(amp, ret);
-	usleep_range(10000, 10500);
+	usleep_range(AW88461_10000_US, AW88461_10000_US + 500);
 	ret = regmap_update_bits(map, AW88461_SYSCTRL, AW88461_TXEN, 0);
 	if (ret)
 		return aw88461_down(amp, ret);
-	usleep_range(1000, 1200);
+	usleep_range(AW88461_1000_US, AW88461_1000_US + 200);
 	ret = regmap_update_bits(map, AW88461_SYSCTRL,
 				 AW88461_AMPPD | AW88461_PWDN,
 				 AW88461_AMPPD | AW88461_PWDN);
@@ -246,12 +257,12 @@ static int aw88461_start(struct aw88461 *amp)
 	if (ret)
 		goto down;
 	amp->powered = true;
-	usleep_range(2000, 2200);
+	usleep_range(AW88461_2000_US, AW88461_2000_US + 200);
 	ret = regmap_read_poll_timeout(map, AW88461_SYSST, status,
 				       (status & AW88461_PLL_LOCK) == AW88461_PLL_LOCK ||
 				       (status & AW88461_FAULTS) ||
 				       !aw88461_active(amp),
-				       2000, 100000);
+				       AW88461_2000_US, AW88461_100000_US);
 	if (ret) {
 		dev_err(amp->aw_dev.dev, "PLL lock failed: %d, status %#x\n", ret, status);
 		goto down;
@@ -269,7 +280,7 @@ static int aw88461_start(struct aw88461 *amp)
 	ret = regmap_update_bits(map, AW88461_SYSCTRL, AW88461_AMPPD, 0);
 	if (ret)
 		goto down;
-	usleep_range(1000, 1200);
+	usleep_range(AW88461_1000_US, AW88461_1000_US + 200);
 	ret = regmap_read(map, AW88461_NGCTRL3, &noise_gate);
 	if (ret)
 		goto down;
@@ -280,7 +291,7 @@ static int aw88461_start(struct aw88461 *amp)
 				       (status & ready) == ready ||
 				       (status & AW88461_FAULTS) ||
 				       !aw88461_active(amp),
-				       2000, 20000);
+				       AW88461_2000_US, AW88461_20000_US);
 	if (ret) {
 		dev_err(amp->aw_dev.dev, "amplifier ready failed: %d, status %#x\n", ret, status);
 		goto down;
@@ -300,7 +311,7 @@ static int aw88461_start(struct aw88461 *amp)
 	if (ret)
 		goto down;
 	ret = aw88461_fade(amp, AW88461_MUTE_VOL,
-			   AW88461_MUTE_VOL - amp->volume, 100);
+			   AW88461_MUTE_VOL - amp->volume, AW88461_100_US);
 	if (ret)
 		goto down;
 	return 0;
@@ -633,9 +644,9 @@ static int aw88461_probe(struct i2c_client *client)
 	ret = devm_add_action_or_reset(&client->dev, aw88461_reset, amp);
 	if (ret)
 		return ret;
-	usleep_range(1000, 1200);
+	usleep_range(AW88461_1000_US, AW88461_1000_US + 200);
 	gpiod_set_value_cansleep(amp->reset, 0);
-	usleep_range(2000, 2500);
+	usleep_range(AW88461_2000_US, AW88461_2000_US + 500);
 	ret = regmap_read(amp->aw_dev.regmap, AW88461_ID, &id);
 	if (ret)
 		return ret;
