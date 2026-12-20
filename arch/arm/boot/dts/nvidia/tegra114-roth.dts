@@ -45,6 +45,7 @@
 
 				power-supply = <&vdd_lcd>;
 				backlight = <&backlight>;
+				reset-gpios = <&gpio TEGRA_GPIO(H, 3) GPIO_ACTIVE_LOW>;
 			};
 		};
 	};
