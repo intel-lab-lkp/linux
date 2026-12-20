@@ -57,6 +57,32 @@ config TOOLS_BUILD_IIO
 	help
 	  Build tools/iio (lsiio, iio_event_monitor, iio_generic_buffer).
 
+config TOOLS_BUILD_PERF
+	bool "perf"
+	help
+	  Build tools/perf. As in a standalone perf build, optional
+	  features are enabled when the libraries they need are installed.
+
+# What perf does not build without, unless it is built with MINIMAL=1
+config TOOLS_BUILD_PERF_LIBS
+	def_bool $(success,command -v $(CROSS_COMPILE)pkg-config || command -v pkg-config) && \
+		 $(success,echo 'int main(void) { return 0; }' | $(CC) $(CLANG_FLAGS) $(USERCFLAGS) $(USERLDFLAGS) $(m64-flag) `$(CROSS_COMPILE)pkg-config --cflags --libs libtraceevent 2>/dev/null || pkg-config --cflags --libs libtraceevent` -include libelf.h -include trace-seq.h -x c - -o /dev/null -lelf) && \
+		 $(success,p=`command -v python3-config || command -v python-config || command -v python2-config` && ${p%-config} -c 'import sys; sys.exit(sys.hexversion < 0x03090000)')
+
+config TOOLS_BUILD_PERF_MINIMAL
+	bool "Build perf with all optional features disabled" if TOOLS_BUILD_PERF_LIBS && !COMPILE_TEST
+	depends on TOOLS_BUILD_PERF
+	default !TOOLS_BUILD_PERF_LIBS || COMPILE_TEST
+	help
+	  Build perf with MINIMAL=1, which turns off every optional
+	  feature, so that the result does not depend on which libraries
+	  the build machine has installed. This is always on when
+	  pkg-config, libelf or libtraceevent is missing for the target,
+	  or python-config and Python 3.9 on the build machine, as perf
+	  does not build without them otherwise, and with COMPILE_TEST,
+	  which keeps build tests such as allmodconfig the same on every
+	  machine.
+
 config TOOLS_BUILD_SPI
 	bool "SPI tools"
 	help
