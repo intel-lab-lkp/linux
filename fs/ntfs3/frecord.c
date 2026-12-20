@@ -1122,7 +1122,7 @@ static int ni_insert_attr(struct ntfs_inode *ni, enum ATTR_TYPE type,
 		}
 	}
 
-	if (!is_mft || type != ATTR_DATA || svcn) {
+	if (!is_mft || type != ATTR_DATA || name_len || svcn) {
 		/* This ATTRIB will be external. */
 		err = ni_ins_attr_ext(ni, NULL, type, name, name_len, asize,
 				      svcn, name_off, false, ins_attr, ins_mi,
@@ -1131,7 +1131,7 @@ static int ni_insert_attr(struct ntfs_inode *ni, enum ATTR_TYPE type,
 	}
 
 	/*
-	 * Here we have: "is_mft && type == ATTR_DATA && !svcn"
+	 * Here we have: "is_mft && type == ATTR_DATA && !name_len && !svcn"
 	 *
 	 * The first chunk of the $MFT::Data ATTRIB must be the base record.
 	 * Evict as many other attributes as possible.
