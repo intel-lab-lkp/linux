@@ -37,6 +37,8 @@ struct kvm_pmc {
 	bool started;
 	/* Monitoring event ID */
 	unsigned long event_idx;
+	u64 event_data;
+	unsigned long filters;
 	struct kvm_vcpu *vcpu;
 };
 

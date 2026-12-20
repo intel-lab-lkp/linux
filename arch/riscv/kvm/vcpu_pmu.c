@@ -38,15 +38,15 @@ static enum perf_hw_id hw_event_perf_map[SBI_PMU_HW_GENERAL_MAX] = {
 	[SBI_PMU_HW_REF_CPU_CYCLES] = PERF_COUNT_HW_REF_CPU_CYCLES,
 };
 
-static u64 kvm_pmu_get_sample_period(struct kvm_pmc *pmc)
+static u64 kvm_pmu_get_sample_period(struct kvm_pmc *pmc, u64 value)
 {
 	u64 counter_val_mask = GENMASK(pmc->cinfo.width, 0);
 	u64 sample_period;
 
-	if (!pmc->counter_val)
+	if (!value)
 		sample_period = counter_val_mask;
 	else
-		sample_period = (-pmc->counter_val) & counter_val_mask;
+		sample_period = (-value) & counter_val_mask;
 
 	return sample_period;
 }
@@ -334,33 +334,48 @@ static void kvm_riscv_pmu_overflow(struct perf_event *perf_event,
 	rpmu->pmu.start(perf_event, PERF_EF_RELOAD);
 }
 
-static long kvm_pmu_create_perf_event(struct kvm_pmc *pmc, struct perf_event_attr *attr,
-				      unsigned long flags, unsigned long eidx,
-				      unsigned long evtdata)
+#define PMU_FILTER_FLAGS (SBI_PMU_CFG_FLAG_SET_UINH | SBI_PMU_CFG_FLAG_SET_SINH)
+
+static struct perf_event *kvm_pmu_alloc_event(struct kvm_pmc *pmc, unsigned long flags,
+					      unsigned long eidx, u64 evtdata, u64 value)
+{
+	struct perf_event_attr attr = {
+		.type = kvm_pmu_get_perf_event_type(eidx),
+		.size = sizeof(attr),
+		.config = kvm_pmu_get_perf_event_config(eidx, evtdata),
+		.config1 = RISCV_PMU_CONFIG1_GUEST_EVENTS,
+		.pinned = true,
+		.disabled = true,
+		.exclude_host = true,
+		.exclude_hv = true,
+		.exclude_user = !!(flags & SBI_PMU_CFG_FLAG_SET_UINH),
+		.exclude_kernel = !!(flags & SBI_PMU_CFG_FLAG_SET_SINH),
+		.sample_period = kvm_pmu_get_sample_period(pmc, value),
+	};
+
+	return perf_event_create_kernel_counter(&attr, -1, current,
+						kvm_riscv_pmu_overflow, pmc);
+}
+
+static long kvm_pmu_create_perf_event(struct kvm_pmc *pmc, unsigned long flags,
+				      unsigned long eidx, unsigned long evtdata)
 {
 	struct perf_event *event;
 
 	kvm_pmu_release_perf_event(pmc);
 	pmc->started = false;
-	attr->config = kvm_pmu_get_perf_event_config(eidx, evtdata);
-	if (flags & SBI_PMU_CFG_FLAG_CLEAR_VALUE) {
-		//TODO: Do we really want to clear the value in hardware counter
+	if (flags & SBI_PMU_CFG_FLAG_CLEAR_VALUE)
 		pmc->counter_val = 0;
-	}
 
-	/*
-	 * Set the default sample_period for now. The guest specified value
-	 * will be updated in the start call.
-	 */
-	attr->sample_period = kvm_pmu_get_sample_period(pmc);
-
-	event = perf_event_create_kernel_counter(attr, -1, current, kvm_riscv_pmu_overflow, pmc);
+	event = kvm_pmu_alloc_event(pmc, flags, eidx, evtdata, pmc->counter_val);
 	if (IS_ERR(event)) {
 		pr_debug("kvm pmu event creation failed for eidx %lx: %ld\n", eidx, PTR_ERR(event));
 		return PTR_ERR(event);
 	}
 
 	pmc->perf_event = event;
+	pmc->event_data = evtdata;
+	pmc->filters = flags & PMU_FILTER_FLAGS;
 	if (flags & SBI_PMU_CFG_FLAG_AUTO_START) {
 		perf_event_enable(event);
 		pmc->started = true;
@@ -637,7 +652,8 @@ int kvm_riscv_vcpu_pmu_ctr_start(struct kvm_vcpu *vcpu, unsigned long ctr_base,
 				sbiret = SBI_ERR_ALREADY_STARTED;
 				continue;
 			}
-			perf_event_period(pmc->perf_event, kvm_pmu_get_sample_period(pmc));
+			perf_event_period(pmc->perf_event,
+					  kvm_pmu_get_sample_period(pmc, pmc->counter_val));
 			perf_event_enable(pmc->perf_event);
 			pmc->started = true;
 		} else {
@@ -758,24 +774,8 @@ int kvm_riscv_vcpu_pmu_ctr_cfg_match(struct kvm_vcpu *vcpu, unsigned long ctr_ba
 	long ret;
 	bool is_fevent;
 	unsigned long event_code;
-	u32 etype = kvm_pmu_get_perf_event_type(eidx);
 	struct kvm_pmu *kvpmu = vcpu_to_pmu(vcpu);
 	struct kvm_pmc *pmc = NULL;
-	struct perf_event_attr attr = {
-		.type = etype,
-		.size = sizeof(struct perf_event_attr),
-		.pinned = true,
-		.disabled = true,
-		/*
-		 * It should never reach here if the platform doesn't support the sscofpmf
-		 * extension as mode filtering won't work without it.
-		 */
-		.exclude_host = true,
-		.exclude_hv = true,
-		.exclude_user = !!(flags & SBI_PMU_CFG_FLAG_SET_UINH),
-		.exclude_kernel = !!(flags & SBI_PMU_CFG_FLAG_SET_SINH),
-		.config1 = RISCV_PMU_CONFIG1_GUEST_EVENTS,
-	};
 
 	if (kvm_pmu_validate_counter_mask(kvpmu, ctr_base, ctr_mask) < 0) {
 		sbiret = SBI_ERR_INVALID_PARAM;
@@ -815,7 +815,7 @@ int kvm_riscv_vcpu_pmu_ctr_cfg_match(struct kvm_vcpu *vcpu, unsigned long ctr_ba
 		if (flags & SBI_PMU_CFG_FLAG_AUTO_START)
 			kvpmu->fw_event[event_code].started = true;
 	} else {
-		ret = kvm_pmu_create_perf_event(pmc, &attr, flags, eidx, evtdata);
+		ret = kvm_pmu_create_perf_event(pmc, flags, eidx, evtdata);
 		if (ret) {
 			sbiret = SBI_ERR_NOT_SUPPORTED;
 			goto out;
