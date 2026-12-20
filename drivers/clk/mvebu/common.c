@@ -206,8 +206,13 @@ static struct clk *clk_gating_get_src(
 		return ERR_PTR(-EINVAL);
 
 	for (n = 0; n < ctrl->num_gates; n++) {
-		struct clk_gate *gate =
-			to_clk_gate(__clk_get_hw(ctrl->gates[n]));
+		struct clk_gate *gate;
+
+		/* Skip a gate that failed to register */
+		if (IS_ERR(ctrl->gates[n]))
+			continue;
+
+		gate = to_clk_gate(__clk_get_hw(ctrl->gates[n]));
 		if (clkspec->args[0] == gate->bit_idx)
 			return ctrl->gates[n];
 	}
