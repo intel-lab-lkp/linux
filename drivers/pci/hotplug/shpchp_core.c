@@ -127,11 +127,15 @@ void cleanup_slots(struct controller *ctrl)
 {
 	struct slot *slot, *next;
 
+	list_for_each_entry(slot, &ctrl->slot_list, slot_list) {
+		pci_hp_deregister(&slot->hotplug_slot);
+		flush_workqueue(slot->wq);
+		cancel_delayed_work_sync(&slot->work);
+		destroy_workqueue(slot->wq);
+	}
+
 	list_for_each_entry_safe(slot, next, &ctrl->slot_list, slot_list) {
 		list_del(&slot->slot_list);
-		cancel_delayed_work(&slot->work);
-		destroy_workqueue(slot->wq);
-		pci_hp_deregister(&slot->hotplug_slot);
 		kfree(slot);
 	}
 }
@@ -282,13 +286,11 @@ static int shpc_probe(struct pci_dev *pdev, const struct pci_device_id *ent)
 
 	rc = shpchp_create_ctrl_files(ctrl);
 	if (rc)
-		goto err_cleanup_slots;
+		goto err_out_release_ctlr;
 
 	pdev->shpc_managed = 1;
 	return 0;
 
-err_cleanup_slots:
-	cleanup_slots(ctrl);
 err_out_release_ctlr:
 	shpchp_release_ctlr(ctrl);
 err_out_free_ctrl:
