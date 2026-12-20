@@ -3925,10 +3925,8 @@ static void walk_pmd_range_locked(pud_t *pud, unsigned long addr, struct vm_area
 				  struct mm_walk *args, unsigned long *bitmap, unsigned long *first)
 {
 	int i;
-	bool dirty;
 	pmd_t *pmd;
 	spinlock_t *ptl;
-	struct folio *last = NULL;
 	struct lru_gen_mm_walk *walk = args->private;
 	struct mem_cgroup *memcg = lruvec_memcg(walk->lruvec);
 	struct pglist_data *pgdat = lruvec_pgdat(walk->lruvec);
@@ -3984,22 +3982,12 @@ static void walk_pmd_range_locked(pud_t *pud, unsigned long addr, struct vm_area
 		if (!pmdp_test_and_clear_young_notify(vma, addr, pmd + i))
 			goto next;
 
-		if (last != folio) {
-			walk_update_folio(walk, vma, walk->lruvec, last, dirty);
-
-			last = folio;
-			dirty = false;
-		}
-
-		if (pmd_dirty(pmd[i]))
-			dirty = true;
+		walk_update_folio(walk, vma, walk->lruvec, folio, pmd_dirty(pmd[i]));
 
 		walk->mm_stats[MM_LEAF_YOUNG]++;
 next:
 		i = i > MIN_LRU_BATCH ? 0 : find_next_bit(bitmap, MIN_LRU_BATCH, i) + 1;
 	} while (i <= MIN_LRU_BATCH);
-
-	walk_update_folio(walk, vma, walk->lruvec, last, dirty);
 
 	lazy_mmu_mode_disable();
 	spin_unlock(ptl);
