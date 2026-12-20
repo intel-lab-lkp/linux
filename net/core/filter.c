@@ -3463,6 +3463,8 @@ static int bpf_skb_net_hdr_pop(struct sk_buff *skb, u32 off, u32 len)
 		if (skb->encapsulation &&
 		    (s16)skb_inner_transport_offset(skb) < (int)off)
 			skb_set_inner_transport_header(skb, off);
+		if (!skb->encapsulation)
+			skb_clear_encap(skb);
 	}
 
 	return ret;
