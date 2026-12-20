@@ -560,7 +560,10 @@ static int imx_mmdc_probe(struct platform_device *pdev)
 	}
 
 	mmdc_base = of_iomap(np, 0);
-	WARN_ON(!mmdc_base);
+	if (WARN_ON(!mmdc_base)) {
+		clk_disable_unprepare(mmdc_ipg_clk);
+		return -ENOMEM;
+	}
 
 	reg = mmdc_base + MMDC_MDMISC;
 	/* Get ddr type */
