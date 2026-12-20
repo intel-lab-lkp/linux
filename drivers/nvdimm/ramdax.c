@@ -272,6 +272,7 @@ static struct platform_driver ramdax_driver = {
 	.remove = ramdax_remove,
 	.driver = {
 		.name = "ramdax",
+		.support_driver_override = true,
 	},
 };
 
