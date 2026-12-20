@@ -565,6 +565,9 @@ static int ntfs_init_ads_node(struct inode *inode, const __le16 *ads_name,
 			return -ENOENT;
 		}
 
+		if (ntfs_is_meta_file(sbi, nb->mi.rno))
+			return -EINVAL;
+
 		/* Create new ADS. */
 		err = ni_insert_resident(nb, 0, ATTR_DATA, ads_name, ads_len,
 					 &attr, NULL, NULL);
