@@ -40,7 +40,9 @@ properties:
           - amlogic,meson-g12a-usb-ctrl
           - amlogic,meson-a1-usb-ctrl
       - items:
-          - const: amlogic,meson-s4-usb-ctrl
+          - enum:
+              - amlogic,meson-s4-usb-ctrl
+              - amlogic,sc2-usb-ctrl
           - const: amlogic,meson-g12a-usb-ctrl
 
   ranges: true
