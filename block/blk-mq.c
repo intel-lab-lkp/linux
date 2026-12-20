@@ -1057,6 +1057,9 @@ bool blk_update_request(struct request *req, blk_status_t error,
 		trace_block_rq_error(req, error, nr_bytes);
 	}
 
+	if (unlikely(error))
+		blk_zone_fail_request(req);
+
 	blk_account_io_completion(req, nr_bytes);
 
 	total_bytes = 0;
