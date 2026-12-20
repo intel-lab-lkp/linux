@@ -1,0 +1,59 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0
+# description: Uprobe events follow the original inode across file replacement
+# requires: uprobe_events readelf:program
+
+# Keep the name "sh" so that a BusyBox shell works through either link.
+bin=$TMPDIR/sh
+old=$TMPDIR/old/sh
+mkdir "$TMPDIR/old"
+cp -L /bin/sh "$bin"
+if ! "$bin" -c : || ! ln "$bin" "$old"; then
+	echo "Need an executable filesystem with hard links in TMPDIR"
+	exit_unsupported
+fi
+
+offset=$(get_elf_entry_offset "$bin")
+enable=events/uprobes/replace_test/enable
+
+remove_probe() {
+	echo 0 > "$enable"
+	echo '-:replace_test' >> uprobe_events
+}
+
+check_hit() {
+	clear_trace
+	"$1" -c :
+	grep -q 'replace_test:' trace
+}
+
+check_miss() {
+	clear_trace
+	"$1" -c :
+	test "$(grep -c 'replace_test:' trace)" = 0
+}
+
+echo "p:replace_test $bin:$offset" >> uprobe_events
+trap 'if [ -e "$enable" ]; then remove_probe; fi; clear_trace' EXIT
+echo 1 > "$enable"
+check_hit "$bin"
+check_hit "$old"
+
+# Replace the pathname with a byte-for-byte copy on a different inode.
+cp "$bin" "$TMPDIR/new"
+mv "$TMPDIR/new" "$bin"
+check_miss "$bin"
+check_hit "$old"
+
+# Re-enabling the event does not look up the path again.
+echo 0 > "$enable"
+echo 1 > "$enable"
+check_miss "$bin"
+check_hit "$old"
+
+# Defining the probe again must bind it to the replacement.
+remove_probe
+echo "p:replace_test $bin:$offset" >> uprobe_events
+echo 1 > "$enable"
+check_hit "$bin"
+check_miss "$old"

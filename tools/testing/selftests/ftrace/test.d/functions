@@ -238,3 +238,24 @@ get_mnt_options() {
 
 	echo "$opts"
 }
+
+# Convert the ELF entry point to a file offset for uprobes. For non-PIE
+# executables the entry address can be much larger than the file size.
+get_elf_entry_offset() {
+	local entry type offset vaddr phys filesz rest
+
+	entry=$(readelf -hW "$1" | awk '/Entry point/ {print $NF}')
+	entry=$(printf '%d' "$entry")
+	while read -r type offset vaddr phys filesz rest; do
+		[ "$type" = LOAD ] || continue
+		vaddr=$(printf '%d' "$vaddr")
+		filesz=$(printf '%d' "$filesz")
+		if [ "$entry" -ge "$vaddr" ] && [ "$entry" -lt "$((vaddr + filesz))" ]; then
+			printf '0x%x\n' "$((entry - vaddr + offset))"
+			return
+		fi
+	done << EOF
+$(readelf -lW "$1")
+EOF
+	return 1
+}
