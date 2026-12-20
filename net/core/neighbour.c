@@ -1614,9 +1614,21 @@ static void neigh_hh_init(struct neighbour *n)
 
 /* Slow and careful. */
 
+static bool neigh_network_offset_valid(const struct sk_buff *skb)
+{
+	const unsigned char *nh = skb_network_header(skb);
+
+	return skb->data >= skb->head && nh >= skb->data &&
+	       nh <= skb_end_pointer(skb) && skb->len >= skb->data_len &&
+	       (size_t)(nh - skb->data) <= skb_headlen(skb);
+}
+
 int neigh_resolve_output(struct neighbour *neigh, struct sk_buff *skb)
 {
 	int rc = 0;
+
+	if (unlikely(!neigh_network_offset_valid(skb)))
+		goto out_kfree_skb;
 
 	if (!neigh_event_send(neigh, skb)) {
 		int err;
@@ -1627,6 +1639,8 @@ int neigh_resolve_output(struct neighbour *neigh, struct sk_buff *skb)
 			neigh_hh_init(neigh);
 
 		do {
+			if (unlikely(!neigh_network_offset_valid(skb)))
+				goto out_kfree_skb;
 			__skb_pull(skb, skb_network_offset(skb));
 			seq = read_seqbegin(&neigh->ha_lock);
 			err = dev_hard_header(skb, dev, ntohs(skb->protocol),
@@ -1655,6 +1669,10 @@ int neigh_connected_output(struct neighbour *neigh, struct sk_buff *skb)
 	int err;
 
 	do {
+		if (unlikely(!neigh_network_offset_valid(skb))) {
+			err = -EINVAL;
+			break;
+		}
 		__skb_pull(skb, skb_network_offset(skb));
 		seq = read_seqbegin(&neigh->ha_lock);
 		err = dev_hard_header(skb, dev, ntohs(skb->protocol),
