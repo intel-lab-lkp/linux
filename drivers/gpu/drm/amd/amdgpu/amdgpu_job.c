@@ -57,8 +57,12 @@ static void amdgpu_job_core_dump(struct amdgpu_device *adev,
 
 	if (!amdgpu_sriov_vf(adev))
 		hive = amdgpu_get_xgmi_hive(adev);
-	if (hive)
-		mutex_lock(&hive->hive_lock);
+	if (!hive) {
+		amdgpu_job_do_core_dump(adev, job);
+		return;
+	}
+
+	mutex_lock(&hive->hive_lock);
 	/*
 	 * Reuse the logic in amdgpu_device_gpu_recover() to build list of
 	 * devices for code dump
@@ -79,10 +83,8 @@ static void amdgpu_job_core_dump(struct amdgpu_device *adev,
 	list_for_each_entry(tmp_adev, device_list_handle, reset_list)
 		amdgpu_job_do_core_dump(tmp_adev, job);
 
-	if (hive) {
-		mutex_unlock(&hive->hive_lock);
-		amdgpu_put_xgmi_hive(hive);
-	}
+	mutex_unlock(&hive->hive_lock);
+	amdgpu_put_xgmi_hive(hive);
 }
 
 static enum drm_gpu_sched_stat amdgpu_job_timedout(struct drm_sched_job *s_job)
