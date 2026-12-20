@@ -2985,6 +2985,20 @@ static inline void skb_reset_inner_headers(struct sk_buff *skb)
 	skb->inner_transport_header = skb->transport_header;
 }
 
+/*
+ * Invalidate the encapsulation state once the outer headers it describes are
+ * gone.  inner_protocol_type goes back to its zero value; a later
+ * encapsulation sets it again.  The inner header offsets are left alone, and
+ * callers that destroy the bytes they point to must reset them as well.
+ */
+static inline void skb_clear_encap(struct sk_buff *skb)
+{
+	skb->encapsulation = 0;
+	skb->encap_hdr_csum = 0;
+	skb->inner_protocol = 0;
+	skb->inner_protocol_type = ENCAP_TYPE_ETHER;
+}
+
 static inline int skb_mac_header_was_set(const struct sk_buff *skb)
 {
 	return skb->mac_header != (typeof(skb->mac_header))~0U;
