@@ -1521,17 +1521,17 @@ static int __init fnic_init_module(void)
 err_pci_register:
 	fc_release_transport(fnic_fc_transport);
 err_fc_transport:
+	if (pc_rscn_handling_feature_flag == PC_RSCN_HANDLING_FEATURE_ON)
+		destroy_workqueue(reset_fnic_work_queue);
+err_create_reset_fnic_workq:
 	destroy_workqueue(fnic_cmpl_queue);
 err_create_cmpl_workq:
 	destroy_workqueue(fnic_fip_queue);
 err_create_fip_workq:
-	if (pc_rscn_handling_feature_flag == PC_RSCN_HANDLING_FEATURE_ON)
-		destroy_workqueue(reset_fnic_work_queue);
-err_create_reset_fnic_workq:
-	kmem_cache_destroy(fdls_frame_recv_cache);
-err_create_fdls_frame_recv_cache:
 	destroy_workqueue(fnic_event_queue);
 err_create_fnic_workq:
+	kmem_cache_destroy(fdls_frame_recv_cache);
+err_create_fdls_frame_recv_cache:
 	kmem_cache_destroy(fdls_frame_elem_cache);
 err_create_fdls_frame_cache_elem:
 	kmem_cache_destroy(fdls_frame_cache);
