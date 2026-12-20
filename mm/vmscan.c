@@ -3792,7 +3792,7 @@ static unsigned long get_pmd_pfn(pmd_t pmd, struct vm_area_struct *vma, unsigned
 }
 
 static struct folio *get_pfn_folio(unsigned long pfn, struct mem_cgroup *memcg,
-				   struct pglist_data *pgdat)
+		struct pglist_data *pgdat, bool *cross_memcg)
 {
 	struct folio *folio = pfn_folio(pfn);
 
@@ -3802,8 +3802,7 @@ static struct folio *get_pfn_folio(unsigned long pfn, struct mem_cgroup *memcg,
 	if (folio_nid(folio) != pgdat->node_id)
 		return NULL;
 
-	if (folio_memcg(folio) != memcg)
-		folio = NULL;
+	*cross_memcg = folio_memcg(folio) != memcg;
 
 	return folio;
 }
@@ -3872,6 +3871,7 @@ static bool walk_pte_range(pmd_t *pmd, unsigned long start, unsigned long end,
 	lazy_mmu_mode_enable();
 restart:
 	for (i = pte_index(start), addr = start; addr != end; i += nr, addr += nr * PAGE_SIZE) {
+		bool cross_memcg;
 		unsigned long pfn;
 		struct folio *folio;
 		pte_t *cur_pte = pte + i;
@@ -3885,7 +3885,7 @@ restart:
 		if (pfn == -1)
 			continue;
 
-		folio = get_pfn_folio(pfn, memcg, pgdat);
+		folio = get_pfn_folio(pfn, memcg, pgdat, &cross_memcg);
 		if (!folio)
 			continue;
 
@@ -3901,7 +3901,8 @@ restart:
 		if (!test_and_clear_young_ptes_notify(args->vma, addr, cur_pte, nr))
 			continue;
 
-		walk_update_folio(walk, args->vma, walk->lruvec, folio, pte_dirty(ptent));
+		walk_update_folio(cross_memcg ? NULL : walk, args->vma, walk->lruvec,
+				  folio, pte_dirty(ptent));
 
 		young += nr;
 		walk->mm_stats[MM_LEAF_YOUNG] += nr;
@@ -3951,6 +3952,7 @@ static void walk_pmd_range_locked(pud_t *pud, unsigned long addr, struct vm_area
 	lazy_mmu_mode_enable();
 
 	do {
+		bool cross_memcg;
 		unsigned long pfn;
 		struct folio *folio;
 
@@ -3971,14 +3973,15 @@ static void walk_pmd_range_locked(pud_t *pud, unsigned long addr, struct vm_area
 		if (pfn == -1)
 			goto next;
 
-		folio = get_pfn_folio(pfn, memcg, pgdat);
+		folio = get_pfn_folio(pfn, memcg, pgdat, &cross_memcg);
 		if (!folio)
 			goto next;
 
 		if (!pmdp_test_and_clear_young_notify(vma, addr, pmd + i))
 			goto next;
 
-		walk_update_folio(walk, vma, walk->lruvec, folio, pmd_dirty(pmd[i]));
+		walk_update_folio(cross_memcg ? NULL : walk, vma, walk->lruvec,
+				  folio, pmd_dirty(pmd[i]));
 
 		walk->mm_stats[MM_LEAF_YOUNG]++;
 next:
@@ -4623,6 +4626,7 @@ bool lru_gen_look_around(struct page_vma_mapped_walk *pvmw, unsigned int nr)
 
 	for (i = 0, addr = start; addr != end;
 	     i += nr, pte += nr, addr += nr * PAGE_SIZE) {
+		bool cross_memcg;
 		unsigned long pfn;
 		pte_t ptent = ptep_get(pte);
 
@@ -4631,7 +4635,7 @@ bool lru_gen_look_around(struct page_vma_mapped_walk *pvmw, unsigned int nr)
 		if (pfn == -1)
 			continue;
 
-		folio = get_pfn_folio(pfn, memcg, pgdat);
+		folio = get_pfn_folio(pfn, memcg, pgdat, &cross_memcg);
 		if (!folio)
 			continue;
 
@@ -4645,7 +4649,8 @@ bool lru_gen_look_around(struct page_vma_mapped_walk *pvmw, unsigned int nr)
 		if (!test_and_clear_young_ptes_notify(vma, addr, pte, nr))
 			continue;
 
-		walk_update_folio(walk, vma, lruvec, folio, pte_dirty(ptent));
+		walk_update_folio(cross_memcg ? NULL : walk, vma, lruvec,
+				  folio, pte_dirty(ptent));
 
 		young += nr;
 	}
