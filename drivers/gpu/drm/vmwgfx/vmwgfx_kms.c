@@ -413,6 +413,7 @@ static void vmw_framebuffer_surface_destroy(struct drm_framebuffer *framebuffer)
 	struct vmw_surface *surf = vmw_user_object_surface(&vfbs->uo);
 
 	if (bo) {
+		ttm_bo_reserve(&bo->tbo, false, false, NULL);
 		vmw_bo_dirty_release(bo);
 		/*
 		 * bo->dirty is reference counted so it being NULL
@@ -422,6 +423,7 @@ static void vmw_framebuffer_surface_destroy(struct drm_framebuffer *framebuffer)
 		 */
 		if (!bo->dirty && surf && surf->res.dirty)
 			surf->res.func->dirty_free(&surf->res);
+		ttm_bo_unreserve(&bo->tbo);
 	}
 	drm_framebuffer_cleanup(framebuffer);
 	vmw_user_object_unref(&vfbs->uo);
@@ -580,7 +582,9 @@ static void vmw_framebuffer_bo_destroy(struct drm_framebuffer *framebuffer)
 	struct vmw_framebuffer_bo *vfbd =
 		vmw_framebuffer_to_vfbd(framebuffer);
 
+	ttm_bo_reserve(&vfbd->buffer->tbo, false, false, NULL);
 	vmw_bo_dirty_release(vfbd->buffer);
+	ttm_bo_unreserve(&vfbd->buffer->tbo);
 	drm_framebuffer_cleanup(framebuffer);
 	vmw_bo_unreference(&vfbd->buffer);
 
