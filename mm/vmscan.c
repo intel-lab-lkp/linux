@@ -3802,10 +3802,8 @@ static struct folio *get_pfn_folio(unsigned long pfn, struct mem_cgroup *memcg,
 	if (folio_nid(folio) != pgdat->node_id)
 		return NULL;
 
-	rcu_read_lock();
 	if (folio_memcg(folio) != memcg)
 		folio = NULL;
-	rcu_read_unlock();
 
 	return folio;
 }
@@ -3952,6 +3950,7 @@ static void walk_pmd_range_locked(pud_t *pud, unsigned long addr, struct vm_area
 	if (!spin_trylock(ptl))
 		goto done;
 
+	rcu_read_lock();
 	lazy_mmu_mode_enable();
 
 	do {
@@ -3990,6 +3989,7 @@ next:
 	} while (i <= MIN_LRU_BATCH);
 
 	lazy_mmu_mode_disable();
+	rcu_read_unlock();
 	spin_unlock(ptl);
 done:
 	*first = -1;
