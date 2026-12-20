@@ -9,6 +9,7 @@
 #include <linux/delay.h>
 #include <linux/freezer.h>
 #include <linux/kthread.h>
+#include <linux/math64.h>
 #include <linux/memcontrol.h>
 #include <linux/mm.h>
 #include <linux/pid.h>
@@ -3503,6 +3504,39 @@ phys_addr_t damon_phys_addr(unsigned long addr, unsigned long addr_unit)
 	return pa;
 }
 
+/*
+ * Basis points of @part out of @total, capped at 10000.
+ * Full-width multiply/divide keeps the result exact at the
+ * 9999/10000 boundary on 32-bit, where scaling both inputs
+ * down would round an unmet goal up to met.
+ */
+static unsigned long damos_ratio_bp(u64 part, u64 total)
+{
+	if (!total)
+		return 0;
+	if (part >= total)
+		return 10000;
+	return (unsigned long)mul_u64_u64_div_u64(part, 10000, total);
+}
+
+/* Like damos_ratio_bp(), but the result can exceed 10000. */
+static unsigned long damos_ratio_bp_uncapped(u64 part, u64 total)
+{
+	u64 quotient, remainder, scaled_remainder;
+	unsigned long result;
+
+	if (!total)
+		return 0;
+	quotient = div64_u64_rem(part, total, &remainder);
+	if (quotient > ULONG_MAX / 10000)
+		return ULONG_MAX;
+	scaled_remainder = mul_u64_u64_div_u64(remainder, 10000, total);
+	result = (unsigned long)quotient * 10000;
+	if (scaled_remainder > ULONG_MAX - result)
+		return ULONG_MAX;
+	return result + (unsigned long)scaled_remainder;
+}
+
 #ifdef CONFIG_NUMA
 static bool invalid_mem_node(int nid)
 {
@@ -3534,7 +3568,7 @@ static __kernel_ulong_t damos_get_node_mem_bp(
 		numerator = i.totalram - i.freeram;
 	else	/* DAMOS_QUOTA_NODE_MEM_FREE_BP */
 		numerator = i.freeram;
-	return mult_frac(numerator, 10000, i.totalram);
+	return damos_ratio_bp(numerator, i.totalram);
 }
 
 static unsigned long damos_get_node_memcg_used_bp(
@@ -3580,10 +3614,35 @@ static unsigned long damos_get_node_memcg_used_bp(
 		numerator = used_pages;
 	else	/* DAMOS_QUOTA_NODE_MEMCG_FREE_BP */
 		numerator = i.totalram - used_pages;
-	return mult_frac(numerator, 10000, i.totalram);
+	return damos_ratio_bp(numerator, i.totalram);
 }
 
 #ifdef CONFIG_DAMON_PADDR
+
+/*
+ * Address and target filters would bias the ratio across nodes.  Use the
+ * default of the last filter that participates in eligibility.
+ */
+static bool damos_eligible_filters_pass(struct damon_ctx *c,
+					struct damon_target *t,
+					struct damon_region *r, struct damos *s)
+{
+	struct damos_filter *filter;
+	bool pass = true;
+
+	damos_for_each_core_filter(filter, s) {
+		int err = 0;
+
+		if (filter->type == DAMOS_FILTER_TYPE_ADDR ||
+			filter->type == DAMOS_FILTER_TYPE_TARGET)
+			continue;
+		/* Addr filters are skipped, so no split error is possible. */
+		if (damos_filter_match(c, t, r, filter, c->min_region_sz, &err))
+			return filter->allow;
+		pass = !filter->allow;
+	}
+	return pass;
+}
 
 /*
  * damos_calc_eligible_bytes() - Calculate raw eligible bytes per node.
@@ -3592,9 +3651,10 @@ static unsigned long damos_get_node_memcg_used_bp(
  * @nid:	The target NUMA node id.
  * @total:	Output for total eligible bytes across all nodes.
  *
- * Iterates through each folio in eligible regions to accurately determine
- * which node the memory resides on. Returns eligible bytes on the specified
- * node and sets *total to the sum across all nodes.
+ * A region is eligible if it matches the access pattern of @s and passes its
+ * core filters other than addr and target.  Walk each folio in eligible regions
+ * to accurately determine which node the memory resides on.  Returns eligible
+ * bytes on the specified node and sets *total to the sum across all nodes.
  *
  * Note: This function requires damon_get_folio() from ops-common.c, which is
  * only available when CONFIG_DAMON_PADDR is enabled. It also requires the
@@ -3613,6 +3673,8 @@ static phys_addr_t damos_calc_eligible_bytes(struct damon_ctx *c,
 			phys_addr_t addr, end_addr;
 
 			if (!damos_access_pattern_eligible(r, s, c))
+				continue;
+			if (!damos_eligible_filters_pass(c, t, r, s))
 				continue;
 
 			/* Convert from core address units to physical bytes */
@@ -3677,12 +3739,7 @@ static unsigned long damos_get_node_eligible_mem_bp(struct damon_ctx *c,
 		return 0;
 
 	node_eligible = damos_calc_eligible_bytes(c, s, nid, &total_eligible);
-
-	if (!(unsigned long)total_eligible)
-		return 0;
-
-	return mult_frac((unsigned long)node_eligible, 10000,
-			(unsigned long)total_eligible);
+	return damos_ratio_bp(node_eligible, total_eligible);
 }
 #else /* CONFIG_DAMON_PADDR */
 static unsigned long damos_get_node_eligible_mem_bp(struct damon_ctx *c,
@@ -3725,8 +3782,8 @@ static unsigned int damos_get_in_active_mem_bp(bool active_ratio)
 		global_node_page_state(NR_LRU_BASE + LRU_INACTIVE_FILE);
 	total = max(active + inactive, 1);
 	if (active_ratio)
-		return mult_frac(active, 10000, total);
-	return mult_frac(inactive, 10000, total);
+		return damos_ratio_bp(active, total);
+	return damos_ratio_bp(inactive, total);
 }
 
 static unsigned int damos_hugepage_mem_bp(void)
@@ -3742,7 +3799,7 @@ static unsigned int damos_hugepage_mem_bp(void)
 	thp = global_node_page_state(NR_ANON_THPS) +
 				global_node_page_state(NR_SHMEM_THPS) +
 				global_node_page_state(NR_FILE_THPS);
-	return mult_frac(thp, 10000, total_pages - free_pages);
+	return damos_ratio_bp(thp, total_pages - free_pages);
 }
 
 static void damos_set_quota_goal_current_value(struct damon_ctx *c,
@@ -3808,7 +3865,8 @@ static unsigned long damos_quota_score(struct damon_ctx *c, struct damos *s)
 	damos_for_each_quota_goal(goal, quota) {
 		damos_set_quota_goal_current_value(c, s, goal);
 		highest_score = max(highest_score,
-				mult_frac(goal->current_value, 10000,
+				damos_ratio_bp_uncapped(
+					goal->current_value,
 					goal->target_value));
 	}
 

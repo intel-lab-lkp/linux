@@ -183,9 +183,21 @@ enum damos_action {
  * @DAMOS_QUOTA_NODE_MEMCG_FREE_BP:	MemFree ratio of a node for a cgroup.
  * @DAMOS_QUOTA_ACTIVE_MEM_BP:		Active to total LRU memory ratio.
  * @DAMOS_QUOTA_INACTIVE_MEM_BP:	Inactive to total LRU memory ratio.
- * @DAMOS_QUOTA_NODE_ELIGIBLE_MEM_BP:	Scheme access pattern-eligible memory
- *					ratio of a node in basis points
- *					(0-10000).
+ * @DAMOS_QUOTA_NODE_ELIGIBLE_MEM_BP:	Scheme access pattern and
+ *					core-filter-eligible memory
+ *					ratio of a node in basis
+ *					points (0-10000), excluding
+ *					addr, target and ops filters.
+ *					If no participating filter
+ *					matches, the opposite of the
+ *					last participating filter's
+ *					allow value is the default;
+ *					excluded filters do not set it.
+ *					Only LRU memory is counted
+ *					in both the numerator and
+ *					the denominator; hugetlb and
+ *					other non-LRU memory is
+ *					excluded from both.
  * @DAMOS_QUOTA_HUGEPAGE_MEM_BP:	Huge page to total used memory ratio.
  */
 enum damos_quota_goal_metric {

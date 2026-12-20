@@ -2000,6 +2000,243 @@ out:
 	damos_free_filter(f);
 }
 
+#if defined(CONFIG_NUMA) && defined(CONFIG_DAMON_PADDR)
+static void damos_test_eligible_core_filters(struct kunit *test)
+{
+#if defined(CONFIG_NUMA) && defined(CONFIG_DAMON_PADDR)
+	/* Ratio arithmetic must be exact, including on 32-bit. */
+	KUNIT_EXPECT_EQ(test, damos_ratio_bp(500000, 1000000),
+			5000UL);
+	KUNIT_EXPECT_EQ(test, damos_ratio_bp(0, 1000000), 0UL);
+	KUNIT_EXPECT_EQ(test, damos_ratio_bp(1000000, 1000000),
+			10000UL);
+	KUNIT_EXPECT_EQ(test, damos_ratio_bp(1, 0), 0UL);
+	KUNIT_EXPECT_EQ(test, damos_ratio_bp(0, 0), 0UL);
+	/* Inconsistent counters cap at 10000 bp. */
+	KUNIT_EXPECT_EQ(test, damos_ratio_bp(2000000, 1000000),
+			10000UL);
+	KUNIT_EXPECT_EQ(test,
+			damos_ratio_bp_uncapped(2000000, 1000000),
+			20000UL);
+	KUNIT_EXPECT_EQ(test, damos_ratio_bp_uncapped(1, 0), 0UL);
+	/* Scaling these down would round 9999 bp up to 10000. */
+	KUNIT_EXPECT_EQ(test, damos_ratio_bp(429496, 429497), 9999UL);
+	KUNIT_EXPECT_EQ(test,
+			damos_ratio_bp_uncapped(429496, 429497),
+			9999UL);
+	/* Uncapped score saturates instead of wrapping. */
+	KUNIT_EXPECT_EQ(test,
+			damos_ratio_bp_uncapped(ULONG_MAX, 9999),
+			ULONG_MAX);
+#if defined(CONFIG_64BIT) || defined(CONFIG_PHYS_ADDR_T_64BIT)
+	KUNIT_EXPECT_EQ(test,
+			damos_ratio_bp(3ULL << 32,
+				4ULL << 32),
+			7500UL);
+	KUNIT_EXPECT_EQ(test,
+			damos_ratio_bp(1ULL << 40,
+				3ULL << 40),
+			3333UL);
+#endif
+#endif /* CONFIG_NUMA && CONFIG_DAMON_PADDR */
+
+	struct damon_ctx *ctx;
+	struct damon_target *t;
+	struct damon_region *r;
+	struct damon_probe *p;
+	struct damos scheme = {};
+	struct damos_filter *addr_filter, *probe_filter, *ops_filter;
+	struct damos_filter target_filter = {
+		.type = DAMOS_FILTER_TYPE_TARGET,
+		.matching = true,
+	};
+	struct damos_filter age_filter = {
+		.type = DAMOS_FILTER_TYPE_AGE_MS,
+		.matching = true,
+		.allow = true,
+		.range_min = 20,
+		.range_max = 40,
+	};
+	int err = -1;
+
+	ctx = damon_new_ctx();
+	if (!ctx)
+		kunit_skip(test, "ctx alloc fail");
+	ctx->attrs.sample_interval = 1000;
+	ctx->attrs.aggr_interval = 10000;
+
+	p = damon_new_probe();
+	if (!p) {
+		damon_destroy_ctx(ctx);
+		kunit_skip(test, "probe alloc fail");
+	}
+	p->weight = 2;
+	damon_add_probe(ctx, p);
+
+	t = damon_new_target();
+	if (!t) {
+		damon_destroy_ctx(ctx);
+		kunit_skip(test, "target alloc fail");
+	}
+	damon_add_target(ctx, t);
+
+	r = damon_new_region(PAGE_SIZE, PAGE_SIZE * 2);
+	if (!r) {
+		damon_destroy_ctx(ctx);
+		kunit_skip(test, "region alloc fail");
+	}
+	r->probe_hits[0] = 1;
+	damon_add_region(r, t);
+
+	INIT_LIST_HEAD(&scheme.core_filters);
+	INIT_LIST_HEAD(&scheme.ops_filters);
+
+	KUNIT_EXPECT_TRUE(test,
+			damos_eligible_filters_pass(ctx, t, r, &scheme));
+
+	/* Address and target filters are ignored. */
+	addr_filter = damos_new_filter(DAMOS_FILTER_TYPE_ADDR, true, false);
+	if (!addr_filter) {
+		damon_destroy_ctx(ctx);
+		kunit_skip(test, "addr filter alloc fail");
+	}
+	addr_filter->addr_range = (struct damon_addr_range){
+		.start = 0, .end = PAGE_SIZE * 4,
+	};
+	KUNIT_EXPECT_TRUE(test, damos_filter_match(ctx, t, r,
+			addr_filter, ctx->min_region_sz, &err));
+	KUNIT_EXPECT_EQ(test, err, 0);
+	damos_add_filter(&scheme, addr_filter);
+	damos_add_filter(&scheme, &target_filter);
+	KUNIT_EXPECT_TRUE(test,
+			damos_eligible_filters_pass(ctx, t, r, &scheme));
+
+	/*
+	 * An ops filter alone must not affect eligibility.
+	 * allow=true discriminates: if it were evaluated as a
+	 * core filter, damos_filter_match() would not match it
+	 * and the default would reject the region.
+	 */
+	ops_filter = damos_new_filter(DAMOS_FILTER_TYPE_ANON, true, true);
+	if (!ops_filter) {
+		damos_destroy_filter(addr_filter);
+		damon_destroy_ctx(ctx);
+		kunit_skip(test, "ops filter alloc fail");
+	}
+	damos_add_filter(&scheme, ops_filter);
+	KUNIT_EXPECT_TRUE(test,
+			damos_eligible_filters_pass(ctx, t, r, &scheme));
+
+	/* Out-of-range region (wsum=2) fails allow [5, 10] filter. */
+	probe_filter = damos_new_filter(DAMOS_FILTER_TYPE_PROBE_HITS_WSUM,
+					true, true);
+	if (!probe_filter) {
+		damos_destroy_filter(ops_filter);
+		damos_destroy_filter(addr_filter);
+		damon_destroy_ctx(ctx);
+		kunit_skip(test, "probe filter alloc fail");
+	}
+	probe_filter->range_min = 5;
+	probe_filter->range_max = 10;
+	damos_add_filter(&scheme, probe_filter);
+	KUNIT_EXPECT_FALSE(test,
+			damos_eligible_filters_pass(ctx, t, r, &scheme));
+
+	/* In-range region (wsum=6) passes allow [5, 10] filter. */
+	r->probe_hits[0] = 3;
+	KUNIT_EXPECT_TRUE(test,
+			damos_eligible_filters_pass(ctx, t, r, &scheme));
+
+	/* Age 30 ms passes when the probe filter does not match. */
+	damos_add_filter(&scheme, &age_filter);
+	r->probe_hits[0] = 1;
+	r->age = 3;
+	KUNIT_EXPECT_TRUE(test,
+			damos_eligible_filters_pass(ctx, t, r, &scheme));
+	r->age = 5;
+	KUNIT_EXPECT_FALSE(test,
+			damos_eligible_filters_pass(ctx, t, r, &scheme));
+
+	age_filter.allow = false;
+	r->age = 3;
+	KUNIT_EXPECT_FALSE(test,
+			damos_eligible_filters_pass(ctx, t, r, &scheme));
+
+	/* A non-matching allow=false filter admits by default. */
+	r->age = 5;
+	KUNIT_EXPECT_TRUE(test,
+			damos_eligible_filters_pass(ctx, t, r, &scheme));
+
+	/* matching=false inverts the age range test. */
+	age_filter.matching = false;
+	age_filter.allow = true;
+	r->age = 3;
+	KUNIT_EXPECT_FALSE(test,
+			damos_eligible_filters_pass(ctx, t, r, &scheme));
+	r->age = 5;
+	KUNIT_EXPECT_TRUE(test,
+			damos_eligible_filters_pass(ctx, t, r, &scheme));
+	age_filter.matching = true;
+
+	/* First matching filter decides. */
+	probe_filter->allow = false;
+	r->probe_hits[0] = 3;
+	r->age = 3;
+	KUNIT_EXPECT_FALSE(test,
+			damos_eligible_filters_pass(ctx, t, r, &scheme));
+	probe_filter->allow = true;
+
+	/* Addr/target last: default still from last participating. */
+	list_del(&addr_filter->list);
+	list_del(&target_filter.list);
+	damos_add_filter(&scheme, addr_filter);
+	damos_add_filter(&scheme, &target_filter);
+	r->probe_hits[0] = 1;
+	r->age = 5;
+	KUNIT_EXPECT_FALSE(test,
+			damos_eligible_filters_pass(ctx, t, r, &scheme));
+	r->probe_hits[0] = 3;
+	r->age = 3;
+
+	/* End to end: 10000 bp when filters pass, else 0. */
+	{
+		/* Eligible bytes count only LRU folios. */
+		struct folio *folio = NULL;
+		unsigned long pfn;
+
+		for (pfn = 0; pfn < max_pfn && !folio; pfn++)
+			folio = damon_get_folio(pfn);
+		if (!folio)
+			kunit_info(test, "e2e ratio check skipped: no LRU folio\n");
+		else {
+			phys_addr_t phys = PFN_PHYS(folio_pfn(folio));
+			int nid = folio_nid(folio);
+
+			scheme.pattern.max_sz_region = ULONG_MAX;
+			scheme.pattern.max_nr_accesses = UINT_MAX;
+			scheme.pattern.max_age_region = UINT_MAX;
+			ctx->ops.id = DAMON_OPS_PADDR;
+			r->ar.start = phys;
+			r->ar.end = phys + PAGE_SIZE;
+			KUNIT_EXPECT_EQ(test, 10000ul,
+				damos_get_node_eligible_mem_bp(ctx,
+					&scheme, nid));
+			probe_filter->allow = false;
+			KUNIT_EXPECT_EQ(test, 0ul,
+				damos_get_node_eligible_mem_bp(ctx,
+					&scheme, nid));
+			probe_filter->allow = true;
+			folio_put(folio);
+		}
+	}
+
+	damos_destroy_filter(ops_filter);
+	damos_destroy_filter(probe_filter);
+	damos_destroy_filter(addr_filter);
+	damon_destroy_ctx(ctx);
+}
+#endif
+
 static unsigned long damos_test_apply_scheme_stub(struct damon_ctx *c,
 		struct damon_target *t, struct damon_region *r,
 		struct damos *s, unsigned long *sz_filter_passed)
@@ -2591,6 +2828,9 @@ static struct kunit_case damon_test_cases[] = {
 	KUNIT_CASE(damos_test_age_ms_filter_is_core),
 	KUNIT_CASE(damos_test_age_ms_filter_interval_changes),
 	KUNIT_CASE(damos_test_filter_out),
+#if defined(CONFIG_NUMA) && defined(CONFIG_DAMON_PADDR)
+	KUNIT_CASE(damos_test_eligible_core_filters),
+#endif
 	KUNIT_CASE(damos_test_apply_scheme_quota_sz),
 	KUNIT_CASE(damon_test_feed_loop_next_input),
 	KUNIT_CASE(damon_test_set_filters_default_reject),
