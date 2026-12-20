@@ -255,11 +255,17 @@ static int afiucv_hs_send(struct iucv_message *imsg, struct sock *sock,
 			phs_hdr->flags = phs_hdr->flags | AF_IUCV_FLAG_WIN;
 	}
 
+	/* Set before the transmit: the reply can be in before it returns */
+	if (flags == AF_IUCV_FLAG_SYN)
+		WRITE_ONCE(iucv->syn_sent, true);
+
 	atomic_inc(&iucv->skbs_in_xmit);
 	err = dev_queue_xmit(skb);
 	if (net_xmit_eval(err)) {
 		atomic_dec(&iucv->skbs_in_xmit);
 		atomic_add(confirm_recv, &iucv->msg_recv);
+		if (flags == AF_IUCV_FLAG_SYN)
+			WRITE_ONCE(iucv->syn_sent, false);
 	}
 	return net_xmit_eval(err);
 
@@ -770,6 +776,15 @@ static int iucv_sock_connect(struct socket *sock, struct sockaddr_unsized *addr,
 
 	lock_sock(sk);
 
+	/* A HiperSockets socket sends one SYN: wait for the reply to it */
+	if (iucv->syn_sent) {
+		err = 0;
+		if (memcmp(iucv->dst_user_id, sa->siucv_user_id, 8) ||
+		    memcmp(iucv->dst_name, sa->siucv_name, 8))
+			err = -EALREADY;
+		goto sent;
+	}
+
 	/* Set the destination information */
 	memcpy(iucv->dst_user_id, sa->siucv_user_id, 8);
 	memcpy(iucv->dst_name, sa->siucv_name, 8);
@@ -778,6 +793,7 @@ static int iucv_sock_connect(struct socket *sock, struct sockaddr_unsized *addr,
 		err = iucv_send_ctrl(sock->sk, AF_IUCV_FLAG_SYN);
 	else
 		err = afiucv_path_connect(sock, addr);
+sent:
 	if (err)
 		goto done;
 
@@ -1544,8 +1560,14 @@ static int iucv_sock_setsockopt(struct socket *sock, int level, int optname,
 		break;
 	case SO_MSGLIMIT:
 		switch (sk->sk_state) {
-		case IUCV_OPEN:
 		case IUCV_BOUND:
+			/* the SYN gave the peer msglimit as its window */
+			if (iucv->syn_sent) {
+				rc = -EINVAL;
+				break;
+			}
+			fallthrough;
+		case IUCV_OPEN:
 			if (val < 1 || val > U16_MAX)
 				rc = -EINVAL;
 			else
@@ -1947,7 +1969,8 @@ static int afiucv_hs_callback_synack(struct sock *sk, struct sk_buff *skb)
 {
 	struct iucv_sock *iucv = iucv_sk(sk);
 
-	if (!iucv || sk->sk_state != IUCV_BOUND) {
+	if (!iucv || sk->sk_state != IUCV_BOUND ||
+	    !READ_ONCE(iucv->syn_sent)) {
 		kfree_skb(skb);
 		return NET_RX_SUCCESS;
 	}
@@ -1968,7 +1991,8 @@ static int afiucv_hs_callback_synfin(struct sock *sk, struct sk_buff *skb)
 {
 	struct iucv_sock *iucv = iucv_sk(sk);
 
-	if (!iucv || sk->sk_state != IUCV_BOUND) {
+	if (!iucv || sk->sk_state != IUCV_BOUND ||
+	    !READ_ONCE(iucv->syn_sent)) {
 		kfree_skb(skb);
 		return NET_RX_SUCCESS;
 	}
