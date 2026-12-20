@@ -72,6 +72,7 @@ struct mmc_queue_req {
 	u8			ioc_count;
 	u8			retries;
 	u8			flags;
+	u32			cqe_reset_gen;
 };
 
 struct mmc_queue {
@@ -84,9 +85,12 @@ struct mmc_queue {
 	int			in_flight[MMC_ISSUE_MAX];
 	unsigned int		cqe_busy;
 #define MMC_CQE_DCMD_BUSY	BIT(0)
+	u32			cqe_reset_gen;
 	bool			busy;
 	bool			recovery_needed;
 	bool			in_recovery;
+	bool			cqe_reset_needed;
+	bool			cqe_reset_done;
 	bool			rw_wait;
 	bool			waiting;
 	struct work_struct	recovery_work;

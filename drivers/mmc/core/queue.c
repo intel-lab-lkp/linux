@@ -303,6 +303,7 @@ static blk_status_t mmc_mq_queue_rq(struct blk_mq_hw_ctx *hctx,
 	WRITE_ONCE(mq->busy, true);
 
 	mq->in_flight[issue_type] += 1;
+	req_to_mmc_queue_req(req)->cqe_reset_gen = mq->cqe_reset_gen;
 	get_card = (mmc_tot_in_flight(mq) == 1);
 	cqe_retune_ok = (mmc_cqe_qcnt(mq) == 1);
 
