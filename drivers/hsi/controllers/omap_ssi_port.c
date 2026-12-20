@@ -169,13 +169,18 @@ static void ssi_process_errqueue(struct work_struct *work)
 	struct omap_ssi_port *omap_port;
 	struct list_head *head, *tmp;
 	struct hsi_msg *msg;
+	LIST_HEAD(list);
 
 	omap_port = container_of(work, struct omap_ssi_port, errqueue_work.work);
 
-	list_for_each_safe(head, tmp, &omap_port->errqueue) {
+	spin_lock_bh(&omap_port->lock);
+	list_splice_tail_init(&omap_port->errqueue, &list);
+	spin_unlock_bh(&omap_port->lock);
+
+	list_for_each_safe(head, tmp, &list) {
 		msg = list_entry(head, struct hsi_msg, link);
-		msg->complete(msg);
 		list_del(head);
+		msg->complete(msg);
 	}
 }
 
@@ -1062,6 +1067,7 @@ static void ssi_queues_init(struct omap_ssi_port *omap_port)
 		INIT_LIST_HEAD(&omap_port->rxqueue[ch]);
 	}
 	INIT_LIST_HEAD(&omap_port->brkqueue);
+	INIT_LIST_HEAD(&omap_port->errqueue);
 }
 
 static int ssi_port_get_iomem(struct platform_device *pd,

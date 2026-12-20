@@ -192,10 +192,8 @@ static void ssi_gdd_complete(struct hsi_controller *ssi, unsigned int lch)
 		msg->status = HSI_STATUS_ERROR;
 		msg->actual_len = 0;
 		spin_lock(&omap_port->lock);
-		list_del(&msg->link); /* Dequeue msg */
+		list_move_tail(&msg->link, &omap_port->errqueue);
 		spin_unlock(&omap_port->lock);
-
-		list_add_tail(&msg->link, &omap_port->errqueue);
 		schedule_delayed_work(&omap_port->errqueue_work, 0);
 		return;
 	}
