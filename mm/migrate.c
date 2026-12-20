@@ -942,9 +942,7 @@ static bool buffer_migrate_lock_buffers(struct buffer_head *head,
 
 	do {
 		if (!trylock_buffer(bh)) {
-			if (mode == MIGRATE_ASYNC)
-				goto unlock;
-			if (mode == MIGRATE_SYNC_LIGHT && !buffer_uptodate(bh))
+			if (mode != MIGRATE_SYNC)
 				goto unlock;
 			lock_buffer(bh);
 		}
