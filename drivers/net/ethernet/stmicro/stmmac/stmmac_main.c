@@ -7316,9 +7316,6 @@ void stmmac_xdp_release(struct net_device *dev)
 	struct stmmac_priv *priv = netdev_priv(dev);
 	u8 chan;
 
-	/* Ensure tx function is not running */
-	netif_tx_disable(dev);
-
 	/* Disable NAPI process */
 	stmmac_disable_all_queues(priv);
 
@@ -7327,6 +7324,12 @@ void stmmac_xdp_release(struct net_device *dev)
 
 	/* Free the IRQ lines */
 	stmmac_free_irq(dev, REQ_IRQ_ERR_ALL, 0);
+
+	/* Ensure tx function is not running */
+	netif_tx_disable(dev);
+
+	/* Wait for in-flight XDP redirects */
+	synchronize_net();
 
 	/* Stop TX/RX DMA channels */
 	stmmac_stop_all_dma(priv);
