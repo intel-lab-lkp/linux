@@ -532,6 +532,7 @@ static int map_benchmark_platform_probe(struct platform_device *pdev)
 static struct platform_driver map_benchmark_platform_driver = {
 	.driver		= {
 		.name	= "dma_map_benchmark",
+		.support_driver_override = true,
 	},
 	.probe = map_benchmark_platform_probe,
 };
@@ -545,6 +546,7 @@ map_benchmark_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 static struct pci_driver map_benchmark_pci_driver = {
 	.name	= "dma_map_benchmark",
 	.probe	= map_benchmark_pci_probe,
+	.driver.support_driver_override = true,
 };
 
 static int __init map_benchmark_init(void)
