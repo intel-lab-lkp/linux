@@ -439,15 +439,32 @@ static u32 rtl9300_i2c_func(struct i2c_adapter *a)
 	       I2C_FUNC_SMBUS_I2C_BLOCK;
 }
 
+static u32 rtl9607_i2c_func(struct i2c_adapter *a)
+{
+	return I2C_FUNC_SMBUS_BYTE | I2C_FUNC_SMBUS_BYTE_DATA |
+	       I2C_FUNC_SMBUS_WORD_DATA;
+}
+
 static const struct i2c_algorithm rtl9300_i2c_algo = {
 	.smbus_xfer	= rtl9300_i2c_smbus_xfer,
 	.functionality	= rtl9300_i2c_func,
+};
+
+static const struct i2c_algorithm rtl9607_i2c_algo = {
+	.smbus_xfer	= rtl9300_i2c_smbus_xfer,
+	.functionality	= rtl9607_i2c_func,
 };
 
 static const struct i2c_adapter_quirks rtl9300_i2c_quirks = {
 	.flags		= I2C_AQ_NO_CLK_STRETCH | I2C_AQ_NO_ZERO_LEN,
 	.max_read_len	= 16,
 	.max_write_len	= 16,
+};
+
+static const struct i2c_adapter_quirks rtl9607_i2c_quirks = {
+	.flags		= I2C_AQ_NO_CLK_STRETCH | I2C_AQ_NO_ZERO_LEN,
+	.max_read_len	= RTL9607_I2C_MAX_DATA_LEN,
+	.max_write_len	= RTL9607_I2C_MAX_DATA_LEN,
 };
 
 static int rtl9300_i2c_init(struct rtl9300_i2c *i2c)
@@ -645,8 +662,8 @@ static const struct rtl9300_i2c_drv_data rtl9607_i2c_drv_data = {
 	.max_nchan = RTL9607_I2C_MUX_NCHAN,
 	.max_data_len = RTL9607_I2C_MAX_DATA_LEN,
 	.reg_addr_8bit_len = RTL9607_REG_ADDR_8BIT_LEN,
-	.algo = &rtl9300_i2c_algo,
-	.quirks = &rtl9300_i2c_quirks,
+	.algo = &rtl9607_i2c_algo,
+	.quirks = &rtl9607_i2c_quirks,
 };
 
 static const struct of_device_id i2c_rtl9300_dt_ids[] = {
