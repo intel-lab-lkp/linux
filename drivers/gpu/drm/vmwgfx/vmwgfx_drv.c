@@ -1643,6 +1643,8 @@ static int vmw_probe(struct pci_dev *pdev, const struct pci_device_id *ent)
 	if (ret)
 		goto out_error;
 
+	drm_dev_set_type(&vmw->drm, DRM_DEV_TYPE_VIRTUAL);
+
 	ret = drm_dev_register(&vmw->drm, 0);
 	if (ret)
 		goto out_unload;
