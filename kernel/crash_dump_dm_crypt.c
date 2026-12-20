@@ -388,7 +388,8 @@ static int build_keys_header(void)
 
 		if (!key->description) {
 			pr_warn("No key description for key %s\n", item->ci_name);
-			return -EINVAL;
+			r = -EINVAL;
+			goto err_free;
 		}
 
 		strscpy(keys_header->keys[i].key_desc, key->description,
@@ -397,13 +398,18 @@ static int build_keys_header(void)
 		if (r != 0) {
 			kexec_dprintk("Failed to read key %s\n",
 				      keys_header->keys[i].key_desc);
-			return r;
+			goto err_free;
 		}
 		i++;
 		kexec_dprintk("Found key: %s\n", item->ci_name);
 	}
 
 	return 0;
+
+err_free:
+	kvfree(keys_header);
+	keys_header = NULL;
+	return r;
 }
 
 int crash_load_dm_crypt_keys(struct kimage *image)
@@ -442,6 +448,7 @@ int crash_load_dm_crypt_keys(struct kimage *image)
 	if (r) {
 		pr_err("Failed to call kexec_add_buffer, ret=%d\n", r);
 		kvfree((void *)kbuf.buffer);
+		keys_header = NULL;
 		return r;
 	}
 	image->dm_crypt_keys_addr = kbuf.mem;
