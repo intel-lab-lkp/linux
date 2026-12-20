@@ -214,15 +214,18 @@ void liveupdate_flb_put_incoming(struct liveupdate_flb *flb)
 	struct liveupdate_flb_op_args args = {0};
 
 	scoped_guard(mutex, &private->incoming.lock) {
-		if (!refcount_dec_and_test(&private->incoming.count))
-			return;
-
-		if (private->incoming.retrieve_status <= 0) {
+		if (!private->incoming.retrieve_status) {
 			int err = luo_flb_retrieve_one(flb);
 
 			if (WARN_ON(err))
 				return;
 		}
+
+		if (!refcount_dec_and_test(&private->incoming.count))
+			return;
+
+		if (WARN_ON(private->incoming.retrieve_status < 0))
+			return;
 
 		args.flb = flb;
 		args.obj = private->incoming.obj;
