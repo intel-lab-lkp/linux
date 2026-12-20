@@ -418,7 +418,8 @@ static int pcipcwd_get_timeleft(int *time_left)
 
 	/* Read the time that's left before rebooting */
 	/* Note: if the board is not yet armed then we will read 0xFFFF */
-	send_command(CMD_READ_WATCHDOG_TIMEOUT, &msb, &lsb);
+	if (!send_command(CMD_READ_WATCHDOG_TIMEOUT, &msb, &lsb))
+		return -EIO;
 
 	*time_left = (msb << 8) + lsb;
 
