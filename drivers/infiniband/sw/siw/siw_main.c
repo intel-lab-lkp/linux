@@ -284,7 +284,7 @@ static struct siw_device *siw_device_create(struct net_device *netdev)
 	struct ib_device *base_dev;
 	int rv;
 
-	sdev = ib_alloc_device(siw_device, base_dev);
+	sdev = ib_alloc_device_with_net(siw_device, base_dev, dev_net(netdev));
 	if (!sdev)
 		return NULL;
 
