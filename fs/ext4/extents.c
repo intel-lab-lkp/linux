@@ -3416,6 +3416,8 @@ static int ext4_split_extent_zeroout(handle_t *handle, struct inode *inode,
 			if (err)
 				/* ZEROOUT failed, just return original error */
 				return err;
+
+			ext4_es_remove_extent(inode, lblk, len);
 		}
 
 		/* zeroout right */
@@ -3432,6 +3434,8 @@ static int ext4_split_extent_zeroout(handle_t *handle, struct inode *inode,
 			if (err)
 				/* ZEROOUT failed, just return original error */
 				return err;
+
+			ext4_es_remove_extent(inode, lblk, len);
 		}
 	} else if (flags & EXT4_GET_BLOCKS_CONVERT_UNWRITTEN) {
 		/*
@@ -3454,6 +3458,8 @@ static int ext4_split_extent_zeroout(handle_t *handle, struct inode *inode,
 		if (err)
 			/* ZEROOUT failed, just return original error */
 			return err;
+
+		ext4_es_remove_extent(inode, lblk, len);
 	} else {
 		/*
 		 * We no longer perform unwritten to unwritten splits in IO paths.
