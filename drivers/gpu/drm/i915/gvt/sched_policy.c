@@ -433,13 +433,6 @@ void intel_vgpu_start_schedule(struct intel_vgpu *vgpu)
 	mutex_unlock(&vgpu->gvt->sched_lock);
 }
 
-void intel_gvt_kick_schedule(struct intel_gvt *gvt)
-{
-	mutex_lock(&gvt->sched_lock);
-	intel_gvt_request_service(gvt, INTEL_GVT_REQUEST_EVENT_SCHED);
-	mutex_unlock(&gvt->sched_lock);
-}
-
 void intel_vgpu_stop_schedule(struct intel_vgpu *vgpu)
 {
 	struct intel_gvt_workload_scheduler *scheduler =
