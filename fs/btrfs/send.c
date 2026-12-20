@@ -82,7 +82,7 @@ struct clone_root {
 	u64 ino;
 	u64 offset;
 	u64 num_bytes;
-	bool found_ref;
+	bool is_send_root;
 };
 
 #define SEND_MAX_NAME_CACHE_SIZE			256
@@ -1249,8 +1249,8 @@ static int get_inode_path(struct btrfs_root *root,
 struct backref_ctx {
 	struct send_ctx *sctx;
 
-	/* number of total found references */
-	u64 found;
+	/* Best usable source for this extent, if any. */
+	struct clone_root *best;
 
 	/*
 	 * used for clones found in send_root. clones found behind cur_objectid
@@ -1296,12 +1296,13 @@ static int __clone_root_cmp_sort(const void *e1, const void *e2)
 
 /*
  * Called for every backref that is found for the current extent.
- * Results are collected in sctx->clone_roots->ino/offset.
+ * Keep the best source as we go, avoiding a scan of all clone roots.
  */
 static int iterate_backrefs(u64 ino, u64 offset, u64 num_bytes, u64 root_id,
 			    void *ctx_)
 {
 	struct backref_ctx *bctx = ctx_;
+	const struct clone_root *best = bctx->best;
 	struct clone_root *clone_root;
 
 	/* First check if the root is in the list of accepted clone sources */
@@ -1313,7 +1314,7 @@ static int iterate_backrefs(u64 ino, u64 offset, u64 num_bytes, u64 root_id,
 		return 0;
 
 	/* This is our own reference, bail out as we can't clone from it. */
-	if (clone_root->root == bctx->sctx->send_root &&
+	if (clone_root->is_send_root &&
 	    ino == bctx->cur_objectid &&
 	    offset == bctx->cur_offset)
 		return 0;
@@ -1322,7 +1323,7 @@ static int iterate_backrefs(u64 ino, u64 offset, u64 num_bytes, u64 root_id,
 	 * Make sure we don't consider clones from send_root that are
 	 * behind the current inode/offset.
 	 */
-	if (clone_root->root == bctx->sctx->send_root) {
+	if (clone_root->is_send_root) {
 		/*
 		 * If the source inode was not yet processed we can't issue a
 		 * clone operation, as the source extent does not exist yet at
@@ -1342,27 +1343,22 @@ static int iterate_backrefs(u64 ino, u64 offset, u64 num_bytes, u64 root_id,
 			return 0;
 	}
 
-	bctx->found++;
-	clone_root->found_ref = true;
-
 	/*
-	 * If the given backref refers to a file extent item with a larger
-	 * number of bytes than what we found before, use the new one so that
-	 * we clone more optimally and end up doing less writes and getting
-	 * less exclusive, non-shared extents at the destination.
+	 * Prefer the longest match. For equal lengths keep the first root
+	 * in the sorted clone_roots array and the first match in that root.
 	 */
-	if (num_bytes > clone_root->num_bytes) {
-		clone_root->ino = ino;
-		clone_root->offset = offset;
-		clone_root->num_bytes = num_bytes;
+	if (best && (num_bytes < best->num_bytes ||
+		     (num_bytes == best->num_bytes && clone_root >= best)))
+		return 0;
 
-		/*
-		 * Found a perfect candidate, so there's no need to continue
-		 * backref walking.
-		 */
-		if (num_bytes >= bctx->extent_len)
-			return BTRFS_ITERATE_EXTENT_INODES_STOP;
-	}
+	bctx->best = clone_root;
+	clone_root->ino = num_bytes ? ino : (u64)-1;
+	clone_root->offset = num_bytes ? offset : 0;
+	clone_root->num_bytes = num_bytes;
+
+	/* Stop walking as soon as we have a complete match. */
+	if (num_bytes && num_bytes >= bctx->extent_len)
+		return BTRFS_ITERATE_EXTENT_INODES_STOP;
 
 	return 0;
 }
@@ -1552,9 +1548,7 @@ static int find_extent_clone(struct send_ctx *sctx,
 	struct extent_buffer *eb = path->nodes[0];
 	struct backref_ctx backref_ctx = { 0 };
 	struct btrfs_backref_walk_ctx backref_walk_ctx = { 0 };
-	struct clone_root *cur_clone_root;
 	int compressed;
-	u32 i;
 
 	/*
 	 * With fallocate we can get prealloc extents beyond the inode's i_size,
@@ -1576,17 +1570,6 @@ static int find_extent_clone(struct send_ctx *sctx,
 
 	compressed = btrfs_file_extent_compression(eb, fi);
 	num_bytes = btrfs_file_extent_num_bytes(eb, fi);
-
-	/*
-	 * Setup the clone roots.
-	 */
-	for (i = 0; i < sctx->clone_roots_cnt; i++) {
-		cur_clone_root = sctx->clone_roots + i;
-		cur_clone_root->ino = (u64)-1;
-		cur_clone_root->offset = 0;
-		cur_clone_root->num_bytes = 0;
-		cur_clone_root->found_ref = false;
-	}
 
 	backref_ctx.sctx = sctx;
 	backref_ctx.cur_objectid = ino;
@@ -1657,42 +1640,11 @@ static int find_extent_clone(struct send_ctx *sctx,
 	}
 	up_read(&fs_info->commit_root_sem);
 
-	if (!backref_ctx.found)
+	if (!backref_ctx.best)
 		return -ENOENT;
 
-	cur_clone_root = NULL;
-	for (i = 0; i < sctx->clone_roots_cnt; i++) {
-		struct clone_root *clone_root = &sctx->clone_roots[i];
-
-		if (!clone_root->found_ref)
-			continue;
-
-		/*
-		 * Choose the root from which we can clone more bytes, to
-		 * minimize write operations and therefore have more extent
-		 * sharing at the destination (the same as in the source).
-		 */
-		if (!cur_clone_root ||
-		    clone_root->num_bytes > cur_clone_root->num_bytes) {
-			cur_clone_root = clone_root;
-
-			/*
-			 * We found an optimal clone candidate (any inode from
-			 * any root is fine), so we're done.
-			 */
-			if (clone_root->num_bytes >= backref_ctx.extent_len)
-				break;
-		}
-	}
-
-	if (cur_clone_root) {
-		*found = cur_clone_root;
-		ret = 0;
-	} else {
-		ret = -ENOENT;
-	}
-
-	return ret;
+	*found = backref_ctx.best;
+	return 0;
 }
 
 static int read_symlink(struct btrfs_root *root,
@@ -5294,7 +5246,7 @@ static int send_clone(struct send_ctx *sctx,
 	TLV_PUT_U64(sctx, BTRFS_SEND_A_CLONE_LEN, len);
 	TLV_PUT_PATH(sctx, BTRFS_SEND_A_PATH, cur_inode_path);
 
-	if (clone_root->root == sctx->send_root) {
+	if (clone_root->is_send_root) {
 		ret = get_inode_gen(sctx->send_root, clone_root->ino, &gen);
 		if (ret < 0)
 			goto out;
@@ -6010,7 +5962,7 @@ static int clone_range(struct send_ctx *sctx, struct btrfs_path *dst_path,
 		 * receiver to fail. So if we reach the current eof, bail out
 		 * and fallback to a regular write.
 		 */
-		if (clone_root->root == sctx->send_root &&
+		if (clone_root->is_send_root &&
 		    clone_root->ino == sctx->cur_ino &&
 		    clone_root->offset >= sctx->cur_inode_next_write_offset)
 			break;
@@ -8208,6 +8160,7 @@ long btrfs_ioctl_send(struct btrfs_root *send_root, const struct btrfs_ioctl_sen
 			spin_unlock(&clone_root->root_item_lock);
 
 			sctx->clone_roots[i].root = clone_root;
+			sctx->clone_roots[i].is_send_root = (clone_root == sctx->send_root);
 			clone_sources_to_rollback = i + 1;
 		}
 		kvfree(clone_sources_tmp);
@@ -8244,8 +8197,8 @@ long btrfs_ioctl_send(struct btrfs_root *send_root, const struct btrfs_ioctl_sen
 	 * is behind the current send position. This is checked while searching
 	 * for possible clone sources.
 	 */
-	sctx->clone_roots[sctx->clone_roots_cnt++].root =
-		btrfs_grab_root(sctx->send_root);
+	sctx->clone_roots[sctx->clone_roots_cnt].root = btrfs_grab_root(sctx->send_root);
+	sctx->clone_roots[sctx->clone_roots_cnt++].is_send_root = true;
 
 	/* We do a bsearch later */
 	sort(sctx->clone_roots, sctx->clone_roots_cnt,
