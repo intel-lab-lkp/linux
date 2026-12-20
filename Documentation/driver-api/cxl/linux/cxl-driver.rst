@@ -603,17 +603,17 @@ would result in 3 root decoders presenting in the root. ::
   # ls /sys/bus/cxl/devices/root0/decoder*
     decoder0.0  decoder0.1  decoder0.2
 
-  # cat /sys/bus/cxl/devices/decoder0.0/target_list start size
+  # (cd /sys/bus/cxl/devices/decoder0.0 && cat target_list start size)
     7
     0x100000000
     0x100000000
 
-  # cat /sys/bus/cxl/devices/decoder0.1/target_list start size
+  # (cd /sys/bus/cxl/devices/decoder0.1 && cat target_list start size)
     6
     0x200000000
     0x100000000
 
-  # cat /sys/bus/cxl/devices/decoder0.2/target_list start size
+  # (cd /sys/bus/cxl/devices/decoder0.2 && cat target_list start size)
     7,6
     0x300000000
     0x200000000
