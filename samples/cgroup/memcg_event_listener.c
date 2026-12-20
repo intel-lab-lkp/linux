@@ -37,6 +37,8 @@ struct memcg_counters {
 	long oom;
 	long oom_kill;
 	long oom_group_kill;
+	long sock_throttled;
+	bool has_sock_throttled;
 };
 
 struct memcg_events {
@@ -55,6 +57,8 @@ static void print_memcg_counters(const struct memcg_counters *counters)
 	printf("\toom: %ld\n", counters->oom);
 	printf("\toom_kill: %ld\n", counters->oom_kill);
 	printf("\toom_group_kill: %ld\n", counters->oom_group_kill);
+	if (counters->has_sock_throttled)
+		printf("\tsock_throttled: %ld\n", counters->sock_throttled);
 }
 
 static int get_memcg_counter(char *line, const char *name, long *counter)
@@ -98,7 +102,7 @@ static int get_memcg_counter(char *line, const char *name, long *counter)
 static int read_memcg_events(struct memcg_events *events, bool show_diff)
 {
 	FILE *fp = fopen(events->path, "re");
-	size_t i;
+	size_t i, nr_read;
 	int ret = 0;
 	bool any_new_events = false;
 	char *line = NULL;
@@ -140,6 +144,11 @@ static int read_memcg_events(struct memcg_events *events, bool show_diff)
 			.new = &new_counters.oom_group_kill,
 			.old = &counters->oom_group_kill,
 		},
+		{
+			.name = "sock_throttled",
+			.new = &new_counters.sock_throttled,
+			.old = &counters->sock_throttled,
+		},
 	};
 
 	if (!fp) {
@@ -171,7 +180,10 @@ static int read_memcg_events(struct memcg_events *events, bool show_diff)
 		}
 	}
 
-	for (i = 0; i < ARRAY_SIZE(map); ++i) {
+	/* Older kernels may omit trailing counters. */
+	nr_read = i;
+	counters->has_sock_throttled = nr_read == ARRAY_SIZE(map);
+	for (i = 0; i < nr_read; ++i) {
 		long diff;
 
 		if (*map[i].new > *map[i].old) {
