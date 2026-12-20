@@ -64,6 +64,16 @@ static void *squashfs_xz_comp_opts(struct squashfs_sb_info *msblk,
 			err = -EIO;
 			goto out;
 		}
+
+		/*
+		 * The decompressor allocates the whole dictionary at mount
+		 * time.  mksquashfs and gensquashfs do not write one larger
+		 * than SQUASHFS_FILE_MAX_SIZE, so reject anything larger.
+		 */
+		if (opts->dict_size > SQUASHFS_FILE_MAX_SIZE) {
+			err = -EIO;
+			goto out;
+		}
 	} else
 		/* use defaults */
 		opts->dict_size = max_t(int, msblk->block_size,
