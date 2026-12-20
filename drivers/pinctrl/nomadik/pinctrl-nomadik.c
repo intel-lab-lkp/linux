@@ -799,6 +799,11 @@ static int nmk_pinctrl_dt_subnode_to_map(struct pinctrl_dev *pctldev,
 
 		of_property_for_each_string(np, "pins", prop, pin) {
 			gpio_name = nmk_find_pin_name(pctldev, pin);
+			if (!gpio_name) {
+				dev_err(pctldev->dev, "unknown pin %s\n", pin);
+				ret = -EINVAL;
+				goto exit;
+			}
 
 			ret = nmk_dt_add_map_configs(map, reserved_maps,
 						     num_maps,
