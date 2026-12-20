@@ -4632,6 +4632,9 @@ int drbd_adm_net_opts(struct drbd_adm_ctx *adm_ctx)
 		connection->verify_tfm = crypto.verify_tfm;
 		crypto.verify_tfm = NULL;
 	}
+	/* Not installed while a resync or online verify is running */
+	crypto_free_shash(crypto.csums_tfm);
+	crypto_free_shash(crypto.verify_tfm);
 
 	crypto_free_shash(connection->integrity_tfm);
 	connection->integrity_tfm = crypto.integrity_tfm;
