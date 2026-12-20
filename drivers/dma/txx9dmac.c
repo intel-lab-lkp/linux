@@ -904,11 +904,24 @@ static int txx9dmac_terminate_all(struct dma_chan *chan)
 	list_splice_init(&dc->queue, &list);
 	list_splice_init(&dc->active_list, &list);
 
+	list_for_each_entry(desc, &list, desc_node) {
+		dma_descriptor_unmap(&desc->txd);
+		dma_cookie_complete(&desc->txd);
+	}
+
 	spin_unlock_bh(&dc->lock);
 
 	/* Flush all pending and queued descriptors */
-	list_for_each_entry_safe(desc, _desc, &list, desc_node)
-		txx9dmac_descriptor_complete(dc, desc);
+	list_for_each_entry_safe(desc, _desc, &list, desc_node) {
+		struct dmaengine_desc_callback cb;
+		struct dma_async_tx_descriptor *txd = &desc->txd;
+
+		list_del(&desc->desc_node);
+		dmaengine_desc_get_callback(txd, &cb);
+		dmaengine_desc_callback_invoke(&cb, NULL);
+		dma_run_dependencies(txd);
+		txx9dmac_desc_put(dc, desc);
+	}
 
 	return 0;
 }
