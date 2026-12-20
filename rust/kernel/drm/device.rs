@@ -73,6 +73,22 @@ macro_rules! drm_legacy_fields {
     }
 }
 
+/// Kind of device a [`Device`] drives.
+///
+/// Corresponds to the known variants of the C `enum drm_dev_type`. Exposed to userspace through
+/// the `"dev_type"` sysfs attribute when passed to [`UnregisteredDevice::new()`].
+#[repr(u32)]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum DeviceType {
+    /// An integrated device on the host SoC, for example an APU or SoC
+    /// GPU/accelerator.
+    Integrated = bindings::drm_dev_type_DRM_DEV_TYPE_INTEGRATED,
+    /// A discrete device separate from the host SoC.
+    Discrete = bindings::drm_dev_type_DRM_DEV_TYPE_DISCRETE,
+    /// A virtual or software-emulated device.
+    Virtual = bindings::drm_dev_type_DRM_DEV_TYPE_VIRTUAL,
+}
+
 /// A trait implemented by all possible contexts a [`Device`] can be used in.
 ///
 /// A [`Device`] can be in one of the following contexts:
@@ -200,9 +216,13 @@ impl<T: drm::Driver> UnregisteredDevice<T> {
 
     /// Create a new `UnregisteredDevice` for a `drm::Driver`.
     ///
+    /// `dev_type` specifies the optional [`DeviceType`] reported through the `"dev_type"` sysfs
+    /// attribute. Pass `None` if the driver does not report the device type.
+    ///
     /// This can be used to create a [`Registration`](kernel::drm::Registration).
     pub fn new(
         dev: &T::ParentDevice<device::Bound>,
+        dev_type: Option<DeviceType>,
         data: impl PinInit<T::Data, Error>,
     ) -> Result<Self> {
         // `__drm_dev_alloc` uses `kmalloc()` to allocate memory, hence ensure a `kmalloc()`
@@ -248,6 +268,12 @@ impl<T: drm::Driver> UnregisteredDevice<T> {
 
         // SAFETY: `drm_dev` is still private to this function.
         unsafe { (*drm_dev).driver = const { &Self::VTABLE } };
+
+        if let Some(dev_type) = dev_type {
+            // SAFETY: `drm_dev` is a valid pointer to an unregistered `struct drm_device`,
+            // still private to this function.
+            unsafe { bindings::drm_dev_set_type(drm_dev, dev_type as bindings::drm_dev_type) };
+        }
 
         // SAFETY: `raw_drm` is valid; no concurrent access before registration.
         unsafe { (*raw_drm.as_ptr()).registration_data = UnsafeCell::new(NonNull::dangling()) };
