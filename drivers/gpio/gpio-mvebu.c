@@ -1246,6 +1246,9 @@ static void mvebu_gpio_remove_irq_domain(void *data)
 							 NULL, NULL);
 	}
 
+	for (i = 0; i < mvchip->chip.ngpio; i++)
+		irq_dispose_mapping(irq_find_mapping(mvchip->domain, i));
+
 	irq_domain_remove_generic_chips(mvchip->domain);
 	irq_domain_remove(mvchip->domain);
 }
