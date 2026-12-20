@@ -1,0 +1,110 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Builds the userspace programs selected in tools/Kconfig for the target.
+# Invoked by "make tools_build". Each program is built by its own build
+# system, the way it is built standalone, into $(objtree)/tools-build/.
+
+PHONY := __tools_build
+__tools_build:
+
+include include/config/auto.conf
+
+abs_srctree := $(realpath $(srctree))
+toolsdir := $(abs_srctree)/tools
+outdir := $(CURDIR)/tools-build
+
+# kbuild's state and the user's compiler flags, from the environment or the
+# command line, would change how these build
+unexport srctree objtree srcroot VPATH building_out_of_srctree sub_make_done
+unexport CLANG_FLAGS INSTALL_HDR_PATH O
+unexport CFLAGS CPPFLAGS LDFLAGS EXTRA_CFLAGS EXTRA_LDFLAGS USERCFLAGS USERLDFLAGS
+space := $(subst ,, )
+overrides := $(subst \$(space),\@space@,$(MAKEOVERRIDES))
+MAKEOVERRIDES := $(subst \@space@,\$(space),$(filter-out O=% CFLAGS=% CPPFLAGS=% \
+	LDFLAGS=% EXTRA_CFLAGS=% EXTRA_LDFLAGS=% USERCFLAGS=% USERLDFLAGS=% \
+	$(if $(CONFIG_UML),ARCH=% SRCARCH=%),$(overrides)))
+
+# A UML kernel runs the programs of the architecture it is built on. The tools
+# are built for that architecture, as they do not know ARCH=um.
+ifdef CONFIG_UML
+override ARCH := $(HEADER_ARCH)
+override SRCARCH := $(HEADER_ARCH)
+export ARCH SRCARCH
+endif
+
+# The compiler CONFIG_CC_CAN_LINK was tested with. The tools take linker
+# flags from LDFLAGS.
+tools-cc := $(CC) $(USERCFLAGS) $(KBUILD_USERABI)
+ifneq ($(USERLDFLAGS),)
+override LDFLAGS := $(USERLDFLAGS)
+export LDFLAGS
+endif
+
+squote := '
+escsq = $(subst $(squote),'\$(squote)',$1)
+
+# $(call build,<directory in tools/>,<output directory>,<make arguments>,<files to check>,<CONFIG_ symbol>)
+# Builds in an empty directory when the make arguments, LDFLAGS or the
+# compiler changed, or when one of the files, or a file in one of the
+# directories, is newer than the last build. "make -n" only shows the build.
+#
+# The tools name files relative to their own directory, and compilers that
+# run in parallel write into each other's messages. What a tool prints on
+# stderr goes to a file next to its output directory, below the name of the
+# tool's directory, and __tools_report shows these files one after the
+# other when the tools are built. A file is kept and added to until it was
+# shown, so that an interrupted build does not lose what it holds.
+build-key = $(call escsq,-C $(toolsdir)/$(1) $(3) LDFLAGS=$(USERLDFLAGS) $(CONFIG_CC_VERSION_TEXT))
+dry-run := $(findstring n,$(firstword -$(MAKEFLAGS)))
+# GNU make before 4.4 locks stdout to synchronize its output, and can hang
+# when that is /dev/null.
+output-sync := $(if $(filter notintermediate,$(.FEATURES)),-Otarget)
+
+define build
+	+$(Q)$(if $(dry-run),,if [ "$$(cat $(2)/.tools_build 2>/dev/null)" != '$(build-key)' ] $(if $(4),|| \
+	   [ -n "$$(find $(4) -newer $(2)/.tools_build -type f -print -quit 2>/dev/null)" ]); then \
+		rm -rf $(2); \
+	fi;) \
+	mkdir -p $(2) && \
+	$(if $(dry-run),,{ [ -s $(2).tools_build.log ] || echo 'tools_build: tools/$(1):' > $(2).tools_build.log; } && \
+	exec 2>> $(2).tools_build.log &&) \
+	$(MAKE) $(output-sync) -C $(toolsdir)/$(1) $(3) && \
+	$(if $(dry-run),:,printf '%s' '$(build-key)' > $(2)/.tools_build) || \
+	{ echo >&2 "tools_build: tools/$(1) failed to build; set CONFIG_$(5)=n to skip it"; false; }
+endef
+
+# A file with nothing after its first line has nothing to show. A file is
+# removed once it was read and shown; failing to do that fails the build.
+PHONY += __tools_report
+__tools_report:
+	$(Q)[ -d $(outdir) ] || exit 0; set -f; \
+	logs=$$(find $(outdir) -name '*.tools_build.log') && \
+	logs=$$(printf '%s\n' $$logs | sort) || exit 1; ret=0; \
+	for log in $$logs; do \
+		size=$$(wc -c < "$$log") && header=$$(head -n 1 "$$log") || { ret=1; continue; }; \
+		[ $$((size)) -le $$(($${#header} + 1)) ] || cat "$$log" >&2 || { ret=1; continue; }; \
+		rm -f "$$log" || ret=1; \
+	done; exit $$ret
+
+# Programs in tools/<name>, which track their own header dependencies
+tools-$(CONFIG_TOOLS_BUILD_BOOTCONFIG)	+= bootconfig
+tools-$(CONFIG_TOOLS_BUILD_COUNTER)	+= counter
+tools-$(CONFIG_TOOLS_BUILD_DMA)		+= dma
+tools-$(CONFIG_TOOLS_BUILD_GPIO)	+= gpio
+tools-$(CONFIG_TOOLS_BUILD_HV)		+= hv
+tools-$(CONFIG_TOOLS_BUILD_IIO)		+= iio
+tools-$(CONFIG_TOOLS_BUILD_SPI)		+= spi
+tools-$(CONFIG_TOOLS_BUILD_USB)		+= usb
+
+tool-targets := $(addprefix tool-,$(tools-y))
+
+__tools_build: $(tool-targets)
+
+PHONY += $(tool-targets)
+$(tool-targets): tool-%: FORCE
+	$(call build,$*,$(outdir)/$*,O=$(outdir)/$* CC='$(call escsq,$(tools-cc))',,TOOLS_BUILD_$(shell echo $* | tr a-z A-Z))
+
+PHONY += FORCE
+FORCE:
+
+.PHONY: $(PHONY)

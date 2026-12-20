@@ -103,6 +103,11 @@ modules.order
 /tar-install/
 
 #
+# userspace tools (make tools_build)
+#
+/tools-build/
+
+#
 # pacman files (make pacman-pkg)
 #
 /*.pkg.*.sig
