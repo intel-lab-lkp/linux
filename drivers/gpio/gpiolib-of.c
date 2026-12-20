@@ -920,11 +920,7 @@ static int of_gpio_threecell_xlate(struct gpio_chip *gc,
 	if (WARN_ON(gpiospec->args_count != 3))
 		return -EINVAL;
 
-	/*
-	 * Check chip instance number, the driver responds with true if
-	 * this is the chip we are looking for.
-	 */
-	if (!gc->of_node_instance_match(gc, gpiospec->args[0]))
+	if (!gc->has_bank_id || gc->bank_id != gpiospec->args[0])
 		return -EINVAL;
 
 	if (gpiospec->args[1] >= gc->ngpio)
@@ -990,9 +986,9 @@ static int of_gpiochip_add_pin_range(struct gpio_chip *chip)
 		 * With multiple GPIO chips per node, check that this chip is the
 		 * right instance.
 		 */
-		if (chip->of_node_instance_match &&
+		if (chip->has_bank_id &&
 		    chip->of_gpio_n_cells == 3 &&
-		    !chip->of_node_instance_match(chip, pinspec.args[0]))
+		    chip->bank_id != pinspec.args[0])
 			continue;
 
 		/* Ignore ranges outside of this GPIO chip */
@@ -1077,7 +1073,7 @@ int of_gpiochip_add(struct gpio_chip *chip)
 
 	if (!chip->of_xlate) {
 		if (chip->of_gpio_n_cells == 3) {
-			if (!chip->of_node_instance_match)
+			if (!chip->has_bank_id)
 				return -EINVAL;
 			chip->of_xlate = of_gpio_threecell_xlate;
 		} else {
@@ -1108,12 +1104,4 @@ void of_gpiochip_remove(struct gpio_chip *chip)
 	}
 
 	of_node_put(np);
-}
-
-bool of_gpiochip_instance_match(struct gpio_chip *gc, unsigned int index)
-{
-	if (gc->of_node_instance_match)
-		return gc->of_node_instance_match(gc, index);
-
-	return false;
 }

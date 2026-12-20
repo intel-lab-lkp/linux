@@ -519,6 +519,7 @@ static int lpc32xx_gpio_probe(struct platform_device *pdev)
 
 	for (i = 0; i < ARRAY_SIZE(lpc32xx_gpiochip); i++) {
 		lpc32xx_gpiochip[i].chip.parent = &pdev->dev;
+		gpiochip_set_bank_id(&lpc32xx_gpiochip[i].chip, i);
 		if (pdev->dev.of_node) {
 			lpc32xx_gpiochip[i].chip.of_xlate = lpc32xx_of_xlate;
 			lpc32xx_gpiochip[i].chip.of_gpio_n_cells = 3;

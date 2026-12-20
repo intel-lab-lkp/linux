@@ -736,6 +736,7 @@ static int brcmstb_gpio_probe(struct platform_device *pdev)
 		}
 		gc->of_gpio_n_cells = 2;
 		gc->of_xlate = brcmstb_gpio_of_xlate;
+		gpiochip_set_bank_id(gc, bank->id);
 		/* not all ngpio lines are valid, will use bank width later */
 		gc->ngpio = MAX_GPIO_PER_BANK;
 		gc->offset = bank->id * MAX_GPIO_PER_BANK;

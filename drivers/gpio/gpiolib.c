@@ -2102,11 +2102,13 @@ static int gpiochip_irq_select(struct irq_domain *d, struct irq_fwspec *fwspec,
 	struct gpio_chip *gc = d->host_data;
 	unsigned int index = fwspec->param[0];
 
-	if (fwspec->param_count == 3 && is_of_node(fwnode))
-		return of_gpiochip_instance_match(gc, index);
+	if (!fwnode || d->fwnode != fwnode || d->bus_token != bus_token)
+		return 0;
 
-	/* Fallback for twocells */
-	return (fwnode && (d->fwnode == fwnode) && (d->bus_token == bus_token));
+	if (fwspec->param_count == 3 && is_of_node(fwnode))
+		return gc->has_bank_id && gc->bank_id == index;
+
+	return 1;
 }
 
 static const struct irq_domain_ops gpiochip_domain_ops = {
