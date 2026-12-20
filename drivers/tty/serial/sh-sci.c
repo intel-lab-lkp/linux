@@ -2226,6 +2226,8 @@ static int sci_request_irq(struct sci_port *port)
 				  port->irqstr[j], port);
 		if (unlikely(ret)) {
 			dev_err(up->dev, "Can't allocate %s IRQ\n", desc->desc);
+			kfree(port->irqstr[j]);
+			port->irqstr[j] = NULL;
 			goto out_noirq;
 		}
 	}
