@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 
 #define _GNU_SOURCE
+#define _TIME_BITS 64
 #define _LARGEFILE64_SOURCE
 #define _FILE_OFFSET_BITS 64
 
