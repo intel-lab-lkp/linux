@@ -566,7 +566,16 @@ static int ceph_fill_fragtree(struct inode *inode,
 	for (i = 0; i < nsplits; i++) {
 		id = le32_to_cpu(fragtree->splits[i].frag);
 		split_by = le32_to_cpu(fragtree->splits[i].by);
-		if (split_by == 0 || ceph_frag_bits(id) + split_by > 24) {
+		/*
+		 * split_by is unsigned: check it on its own first, or a
+		 * huge value wraps the sum below.  A split whose id has
+		 * value bits below its depth would never be reached by
+		 * __ceph_choose_frag().
+		 */
+		if (split_by == 0 || split_by > 24 ||
+		    ceph_frag_bits(id) + split_by > 24 ||
+		    id != ceph_frag_make(ceph_frag_bits(id),
+					 ceph_frag_value(id))) {
 			pr_err_client(cl, "%p %llx.%llx invalid split %d/%u, "
 			       "frag %x split by %d\n", inode,
 			       ceph_vinop(inode), i, nsplits, id, split_by);
