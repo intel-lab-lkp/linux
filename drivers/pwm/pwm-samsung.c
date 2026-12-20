@@ -455,7 +455,7 @@ static int pwm_samsung_apply(struct pwm_chip *chip, struct pwm_device *pwm,
 	if (err)
 		return err;
 
-	if (!pwm->state.enabled)
+	if (!enabled)
 		err = pwm_samsung_enable(chip, pwm);
 
 	return err;
