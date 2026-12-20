@@ -185,6 +185,9 @@ static struct phy *brcm_usb_phy_xlate(struct device *dev,
 	 * values 0 and 1 are for backward compatibility with
 	 * device tree nodes from older bootloaders.
 	 */
+	if (args->args_count < 1)
+		return ERR_PTR(-EINVAL);
+
 	switch (args->args[0]) {
 	case 0:
 	case PHY_TYPE_USB2:
