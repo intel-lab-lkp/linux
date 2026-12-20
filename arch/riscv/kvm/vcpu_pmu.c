@@ -385,6 +385,18 @@ static long kvm_pmu_create_perf_event(struct kvm_pmc *pmc, unsigned long flags,
 	return 0;
 }
 
+/* Export only the selector bits passed to perf for raw events. */
+static u64 pmu_event_data(u64 event, u64 data)
+{
+	switch (get_event_type(event)) {
+	case SBI_PMU_EVENT_TYPE_RAW:
+	case SBI_PMU_EVENT_TYPE_RAW_V2:
+		return kvm_pmu_get_perf_event_config(event, data);
+	default:
+		return data;
+	}
+}
+
 static bool pmu_migratable_event(unsigned int idx, u64 event)
 {
 	int fixed;
@@ -402,6 +414,9 @@ static bool pmu_migratable_event(unsigned int idx, u64 event)
 		    kvm_pmu_get_perf_event_config(event, 0) == U64_MAX)
 			return false;
 		break;
+	case SBI_PMU_EVENT_TYPE_RAW:
+	case SBI_PMU_EVENT_TYPE_RAW_V2:
+		return idx >= 3 && !get_event_code(event);
 	default:
 		return false;
 	}
@@ -440,7 +455,7 @@ static int pmu_get_event(struct kvm_pmu *pmu, unsigned long idx,
 		return -EOPNOTSUPP;
 
 	event->event_idx = pmc->event_idx;
-	event->event_data = pmc->event_data;
+	event->event_data = pmu_event_data(pmc->event_idx, pmc->event_data);
 	event->flags = pmc->filters;
 	event->value += perf_event_read_value(pmc->perf_event, &enabled, &running);
 	return 0;
@@ -505,6 +520,7 @@ static int pmu_stage_event(struct kvm_pmu *pmu, unsigned long idx,
 		if (event->event_data || event->flags)
 			return -EINVAL;
 	} else if (!pmu_migratable_event(idx, event->event_idx) ||
+		   pmu_event_data(event->event_idx, event->event_data) != event->event_data ||
 		   (event->flags & ~PMU_FILTER_FLAGS)) {
 		return -EINVAL;
 	}

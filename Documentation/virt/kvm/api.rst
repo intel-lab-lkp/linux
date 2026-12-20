@@ -2964,9 +2964,20 @@ To save PMU state, keep the source vCPU stopped while reading GLOBAL and
 each COUNTER selected by ``counter_mask``. Save and restore the pending PMU
 interrupt through the ``sip`` CSR independently of ``counter_overflow``.
 
-Only standard hardware and cache events can be migrated. Reading GLOBAL
-fails with EOPNOTSUPP if a raw or firmware event remains bound, even
-when the counter is stopped. The guest must release the binding first.
+Standard hardware, cache and raw events can be migrated. Reading GLOBAL
+fails with EOPNOTSUPP if a firmware event remains bound, even when the
+counter is stopped. The guest must release the binding first.
+
+Raw events require a programmable counter and a zero event code.
+KVM_GET_ONE_REG returns the effective selector in bits 47:0 of
+``event_data`` for SBI event type 2 and bits 55:0 for type 3.
+KVM_SET_ONE_REG rejects selectors with bits set outside these ranges.
+
+Raw selectors are implementation-defined. For each raw binding, including
+stopped counters, userspace must ensure that all harts on which the vCPU
+may run interpret the selector and filters consistently and support the
+required counting and overflow behaviour. Matching counter layouts alone
+cannot guarantee compatibility.
 
 Restore PMU state before the destination vCPU first runs. Subsequent
 KVM_SET_ONE_REG writes to these registers fail with EBUSY. If the guest
