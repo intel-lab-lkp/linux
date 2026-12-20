@@ -2744,6 +2744,14 @@ static void afiucv_hs_callback_txnotify(struct sock *sk, enum iucv_tx_notify n)
 			sk->sk_state = IUCV_DISCONN;
 			sk->sk_state_change(sk);
 		}
+		/* Counted when the device reported the frame as pending.
+		 * Taken down after the state change: a sender woken here
+		 * must not send behind the frame that failed.
+		 */
+		if ((n == TX_NOTIFY_DELAYED_UNREACHABLE ||
+		     n == TX_NOTIFY_DELAYED_GENERALERROR) &&
+		    atomic_dec_return(&iucv->pendings) <= 0)
+			iucv_sock_wake_msglim(sk);
 	}
 
 	if (sk->sk_state == IUCV_CLOSING) {
