@@ -660,6 +660,7 @@ struct inode *ceph_alloc_inode(struct super_block *sb)
 	RCU_INIT_POINTER(ci->i_layout.pool_ns, NULL);
 
 	ci->i_fragtree = RB_ROOT;
+	ci->i_fragtree_nsplits = 0;
 	mutex_init(&ci->i_fragtree_mutex);
 
 	ci->i_xattrs.blob = NULL;
