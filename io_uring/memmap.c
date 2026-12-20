@@ -299,6 +299,11 @@ static void *io_region_validate_mmap(struct io_ring_ctx *ctx,
 	return io_region_get_ptr(mr);
 }
 
+bool io_region_is_user_provided(const struct io_mapped_region *mr)
+{
+	return mr->flags & IO_REGION_F_USER_PROVIDED;
+}
+
 static void *io_uring_validate_mmap_request(struct file *file, loff_t pgoff)
 {
 	struct io_ring_ctx *ctx = file->private_data;
