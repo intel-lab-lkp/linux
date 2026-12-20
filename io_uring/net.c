@@ -1797,6 +1797,64 @@ void io_connect_bpf_populate(struct io_uring_bpf_ctx *bctx, struct io_kiocb *req
 	}
 }
 
+static void io_populate_sockaddr_bpf_ctx(struct io_uring_bpf_sockaddr *sctx,
+					 const struct sockaddr_storage *ss,
+					 int addr_len)
+{
+	u16 family;
+
+	/*
+	 * Callers pass the kernel-copied sockaddr length, already bounded
+	 * by sizeof(struct sockaddr_storage) (128 bytes).
+	 */
+	if (addr_len <= 0)
+		return;
+
+	/*
+	 * ADDR_PRESENT and addr_len describe the sockaddr copy used by
+	 * the request. AF_UNSPEC with a non-empty sockaddr still sets
+	 * ADDR_PRESENT, and filters must reject families they do not
+	 * understand rather than treating zero port/address as an
+	 * omitted address.
+	 */
+	sctx->flags = IO_URING_BPF_SOCKADDR_F_ADDR_PRESENT;
+	sctx->addr_len = addr_len;
+	if (addr_len < (int)sizeof(sa_family_t))
+		return;
+
+	family = ss->ss_family;
+	sctx->family = family;
+
+	if (family == AF_INET) {
+		const struct sockaddr_in *sin = (const struct sockaddr_in *)ss;
+
+		if (addr_len >= (int)sizeof(*sin)) {
+			sctx->port = sin->sin_port;
+			sctx->v4_addr = sin->sin_addr.s_addr;
+		}
+	} else if (family == AF_INET6) {
+		const struct sockaddr_in6 *sin6 = (const struct sockaddr_in6 *)ss;
+
+		if (addr_len >= SIN6_LEN_RFC2133) {
+			sctx->port = sin6->sin6_port;
+			memcpy(sctx->v6_addr, &sin6->sin6_addr,
+			       sizeof(sctx->v6_addr));
+		}
+	}
+}
+
+void io_send_bpf_populate(struct io_uring_bpf_ctx *bctx, struct io_kiocb *req)
+{
+	struct io_async_msghdr *iomsg = req->async_data;
+
+	/* Plain SEND without sqe->addr2 has no destination address. */
+	if (!iomsg || !iomsg->msg.msg_name)
+		return;
+
+	io_populate_sockaddr_bpf_ctx(&bctx->send, &iomsg->addr,
+				     iomsg->msg.msg_namelen);
+}
+
 int io_socket_prep(struct io_kiocb *req, const struct io_uring_sqe *sqe)
 {
 	struct io_socket *sock = io_kiocb_to_cmd(req, struct io_socket);
