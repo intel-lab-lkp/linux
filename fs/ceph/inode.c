@@ -384,8 +384,6 @@ static u32 __ceph_choose_frag(struct ceph_inode_info *ci, u32 v,
 	struct ceph_client *cl = ceph_inode_to_client(&ci->netfs.inode);
 	u32 t = ceph_frag_make(0, 0);
 	struct ceph_inode_frag *frag;
-	unsigned nway, i;
-	u32 n;
 
 	if (found)
 		*found = 0;
@@ -403,18 +401,15 @@ static u32 __ceph_choose_frag(struct ceph_inode_info *ci, u32 v,
 			break;
 		}
 
-		/* choose child */
-		nway = 1 << frag->split_by;
-		doutc(cl, "frag(%x) %x splits by %d (%d ways)\n", v, t,
-		      frag->split_by, nway);
-		for (i = 0; i < nway; i++) {
-			n = ceph_frag_make_child(t, frag->split_by, i);
-			if (ceph_frag_contains_value(n, v)) {
-				t = n;
-				break;
-			}
-		}
-		BUG_ON(i == nway);
+		/*
+		 * Choose the child that contains @v.  Split nodes are
+		 * only added with bits + split_by <= 24, so the child is
+		 * @v masked to the new depth; do not try every child, a
+		 * split by 24 has 16M of them.
+		 */
+		doutc(cl, "frag(%x) %x splits by %d\n", v, t,
+		      frag->split_by);
+		t = ceph_frag_make(ceph_frag_bits(t) + frag->split_by, v);
 	}
 	doutc(cl, "frag(%x) = %x\n", v, t);
 
