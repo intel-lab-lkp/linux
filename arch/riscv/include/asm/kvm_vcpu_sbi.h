@@ -66,6 +66,12 @@ struct kvm_vcpu_sbi_extension {
 	void (*validate)(struct kvm_vcpu *vcpu);
 
 	/*
+	 * Called once at the first run, when the vcpu configuration (ISA,
+	 * SBI extension state) is frozen and cannot change anymore.
+	 */
+	void (*vcpu_post_init)(struct kvm_vcpu *vcpu);
+
+	/*
 	 * Global init/exit functions called once during KVM init/teardown.
 	 * These might be used if the SBI extensions need to allocate or
 	 * register global (not per-vcpu) resources.
@@ -115,6 +121,7 @@ void kvm_riscv_vcpu_sbi_init(struct kvm_vcpu *vcpu);
 void kvm_riscv_vcpu_sbi_deinit(struct kvm_vcpu *vcpu);
 void kvm_riscv_vcpu_sbi_reset(struct kvm_vcpu *vcpu);
 void kvm_riscv_vcpu_sbi_validate(struct kvm_vcpu *vcpu);
+void kvm_riscv_vcpu_sbi_post_init(struct kvm_vcpu *vcpu);
 int kvm_riscv_sbi_ext_init(void);
 void kvm_riscv_sbi_ext_exit(void);
 int kvm_riscv_sbi_ext_init_vm(struct kvm *kvm);

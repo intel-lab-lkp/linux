@@ -754,6 +754,18 @@ void kvm_riscv_vcpu_sbi_validate(struct kvm_vcpu *vcpu)
 	}
 }
 
+void kvm_riscv_vcpu_sbi_post_init(struct kvm_vcpu *vcpu)
+{
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(sbi_ext); i++) {
+		const struct kvm_vcpu_sbi_extension *ext = sbi_ext[i].ext_ptr;
+
+		if (ext->vcpu_post_init)
+			ext->vcpu_post_init(vcpu);
+	}
+}
+
 int kvm_riscv_sbi_ext_init(void)
 {
 	int i, ret;
