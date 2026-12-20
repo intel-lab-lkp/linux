@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdbool.h>
+#include <sys/auxv.h>
 #include "kselftest.h"
 
 struct Statistics {
@@ -47,6 +48,29 @@ int ExtractStatistics(struct dl_phdr_info *info, size_t size, void *data)
 	return 1;  // Terminate dl_iterate_phdr.
 }
 
+/* AT_ENTRY describes the main executable even when it has PT_INTERP. */
+static void check_entry(unsigned long load_bias)
+{
+	ElfW(Ehdr) ehdr;
+	unsigned long entry, expected;
+	FILE *exe;
+
+	exe = fopen("/proc/self/exe", "rb");
+	if (!exe) {
+		ksft_test_result_skip("Cannot open /proc/self/exe: %s\n", strerror(errno));
+		return;
+	}
+
+	if (fread(&ehdr, sizeof(ehdr), 1, exe) != 1)
+		ksft_exit_fail_msg("Failed to read ELF header\n");
+	fclose(exe);
+
+	entry = getauxval(AT_ENTRY);
+	expected = load_bias + ehdr.e_entry;
+	ksft_test_result(entry == expected, "AT_ENTRY=%#lx, expected %#lx\n",
+			 entry, expected);
+}
+
 int main(int argc, char **argv)
 {
 	struct Statistics extracted = { };
@@ -57,7 +81,7 @@ int main(int argc, char **argv)
 	int ret;
 
 	ksft_print_header();
-	ksft_set_plan(4);
+	ksft_set_plan(5);
 
 	/* Dump maps file for debugging reference. */
 	maps = fopen("/proc/self/maps", "r");
@@ -101,5 +125,6 @@ int main(int argc, char **argv)
 	ksft_test_result(misalign == 0, "Load Address is %saligned (%#llx)\n",
 			 misalign ? "MIS" : "", misalign);
 
+	check_entry(extracted.load_address);
 	ksft_finished();
 }
