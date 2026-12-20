@@ -146,6 +146,27 @@ void cgroup_leave_frozen(bool always_leave)
  * Freeze or unfreeze the task by setting or clearing the JOBCTL_TRAP_FREEZE
  * jobctl bit.
  */
+/*
+ * Set or clear the freeze trap of @task. Called with siglock and css_set_lock
+ * held: cgroup_freezer_migrate_task() tests the bit under css_set_lock.
+ */
+static void cgroup_set_freeze_trap(struct task_struct *task, bool freeze)
+{
+	if (freeze)
+		task->jobctl |= JOBCTL_TRAP_FREEZE;
+	else
+		task->jobctl &= ~JOBCTL_TRAP_FREEZE;
+}
+
+/* Wake @task up to act on its freeze trap, with siglock held. */
+static void cgroup_wake_freeze_trap(struct task_struct *task, bool freeze)
+{
+	if (freeze)
+		signal_wake_up(task, false);
+	else
+		wake_up_process(task);
+}
+
 static void cgroup_freeze_task(struct task_struct *task, bool freeze)
 {
 	unsigned long flags;
@@ -154,64 +175,111 @@ static void cgroup_freeze_task(struct task_struct *task, bool freeze)
 	if (!lock_task_sighand(task, &flags))
 		return;
 
-	if (freeze) {
-		task->jobctl |= JOBCTL_TRAP_FREEZE;
-		signal_wake_up(task, false);
-	} else {
-		task->jobctl &= ~JOBCTL_TRAP_FREEZE;
-		wake_up_process(task);
-	}
+	cgroup_set_freeze_trap(task, freeze);
+	cgroup_wake_freeze_trap(task, freeze);
 
 	unlock_task_sighand(task, &flags);
 }
 
 /*
- * Freeze or unfreeze all tasks in the given cgroup.
+ * Set or clear CGRP_FREEZE on a cgroup whose effective freeze state changed.
+ * Read the clock here: a cgroup created during an unfreeze walk takes its
+ * freeze_start_nsec from the time it was created.
  */
-static void cgroup_do_freeze(struct cgroup *cgrp, bool freeze, u64 ts_nsec)
+static void cgroup_set_freeze(struct cgroup *cgrp, bool freeze)
 {
-	struct css_task_iter it;
-	struct task_struct *task;
+	u64 now = ktime_get_ns();
 
-	lockdep_assert_held(&cgroup_mutex);
+	lockdep_assert_held(&css_set_lock);
 
-	spin_lock_irq(&css_set_lock);
 	write_seqcount_begin(&cgrp->freezer.freeze_seq);
 	if (freeze) {
 		set_bit(CGRP_FREEZE, &cgrp->flags);
-		cgrp->freezer.freeze_start_nsec = ts_nsec;
+		cgrp->freezer.freeze_start_nsec = now;
 	} else {
 		clear_bit(CGRP_FREEZE, &cgrp->flags);
-		cgrp->freezer.frozen_nsec += (ts_nsec -
-			cgrp->freezer.freeze_start_nsec);
+		cgrp->freezer.frozen_nsec +=
+			now - cgrp->freezer.freeze_start_nsec;
 	}
 	write_seqcount_end(&cgrp->freezer.freeze_seq);
-	spin_unlock_irq(&css_set_lock);
+}
 
-	if (freeze)
+/*
+ * Update the state of @cgrp after a change of its freeze or of its parent's
+ * e_freeze. Return true if e_freeze changed.
+ */
+static bool cgroup_apply_freeze(struct cgroup *cgrp)
+{
+	bool e_freeze;
+
+	lockdep_assert_held(&css_set_lock);
+
+	e_freeze = cgrp->freezer.freeze ||
+		   cgroup_parent(cgrp)->freezer.e_freeze;
+	if (cgrp->freezer.e_freeze == e_freeze)
+		return false;
+
+	cgrp->freezer.e_freeze = e_freeze;
+	cgroup_set_freeze(cgrp, e_freeze);
+	if (e_freeze)
 		TRACE_CGROUP_PATH(freeze, cgrp);
 	else
 		TRACE_CGROUP_PATH(unfreeze, cgrp);
 
+	/*
+	 * Update the frozen state in the section that changes CGRP_FREEZE. A
+	 * fork or a migration that doesn't revisit the frozen state relies on a
+	 * cgroup without CGRP_FREEZE not being frozen. Tasks that freeze or
+	 * thaw later update it again.
+	 */
+	cgroup_update_frozen(cgrp);
+	return true;
+}
+
+/*
+ * Freeze or unfreeze all tasks in the given cgroup after its CGRP_FREEZE
+ * changed.
+ */
+static void cgroup_do_freeze(struct cgroup *cgrp)
+{
+	struct css_task_iter it;
+	struct task_struct *task;
+
 	css_task_iter_start(&cgrp->self, 0, &it);
 	while ((task = css_task_iter_next(&it))) {
+		unsigned long flags;
+		bool freeze;
+
 		/*
 		 * Ignore kernel threads here. Freezing cgroups containing
 		 * kthreads isn't supported.
 		 */
 		if (task->flags & PF_KTHREAD)
 			continue;
-		cgroup_freeze_task(task, freeze);
+
+		/*
+		 * Without cgroup_mutex, @task can have migrated since the
+		 * iterator returned it, and cgroup_freezer_migrate_task() has
+		 * already set it to its new cgroup's state. Set its trap for the
+		 * state of the cgroup it is in now, under css_set_lock. Wake it
+		 * up after dropping css_set_lock, still under siglock, so that
+		 * the wakeups of a big cgroup don't hold up forks, exits and
+		 * migrations elsewhere.
+		 */
+		spin_lock_irq(&css_set_lock);
+		if (!lock_task_sighand(task, &flags)) {
+			spin_unlock_irq(&css_set_lock);
+			continue;
+		}
+		freeze = test_bit(CGRP_FREEZE, &task_dfl_cgroup(task)->flags);
+		cgroup_set_freeze_trap(task, freeze);
+		spin_unlock(&css_set_lock);
+
+		cgroup_wake_freeze_trap(task, freeze);
+		unlock_task_sighand(task, &flags);
+		local_irq_enable();
 	}
 	css_task_iter_end(&it);
-
-	/*
-	 * Cgroup state should be revisited here to cover empty leaf cgroups
-	 * and cgroups which descendants are already in the desired state.
-	 */
-	spin_lock_irq(&css_set_lock);
-	cgroup_update_frozen(cgrp);
-	spin_unlock_irq(&css_set_lock);
 }
 
 /*
@@ -231,11 +299,18 @@ void cgroup_freezer_migrate_task(struct task_struct *task,
 
 	/*
 	 * It's not necessary to do changes if both of the src and dst cgroups
-	 * are not freezing and task is not frozen.
+	 * are not freezing and task is not frozen, unless the task still has
+	 * the freeze trap set: an unfreeze clears CGRP_FREEZE before it gets
+	 * to the tasks.
 	 */
 	if (!test_bit(CGRP_FREEZE, &src->flags) &&
 	    !test_bit(CGRP_FREEZE, &dst->flags) &&
-	    !task->frozen)
+	    !task->frozen &&
+	    /*
+	     * The trap bit is set and cleared under css_set_lock, but other
+	     * jobctl bits change under siglock alone.
+	     */
+	    !data_race(task->jobctl & JOBCTL_TRAP_FREEZE))
 		return;
 
 	/*
@@ -256,55 +331,101 @@ void cgroup_freezer_migrate_task(struct task_struct *task,
 	cgroup_freeze_task(task, test_bit(CGRP_FREEZE, &dst->flags));
 }
 
-void cgroup_freeze(struct cgroup *cgrp, bool freeze)
+/*
+ * Writers of cgroup.freeze hold neither cgroup_mutex nor a lock of their own.
+ * The walk sets each cgroup from its own setting and its parent's current
+ * state, and each task from the state of the cgroup it is in at that moment,
+ * all under css_set_lock. A walk that changes a cgroup goes on to its tasks and
+ * children, so interleaved walks end in the state that the final cgroup.freeze
+ * values call for.
+ */
+int cgroup_freeze(struct cgroup *cgrp, bool freeze)
 {
 	struct cgroup_subsys_state *css;
-	struct cgroup *parent;
-	struct cgroup *dsct;
 	bool applied = false;
-	u64 ts_nsec;
-	bool old_e;
-
-	lockdep_assert_held(&cgroup_mutex);
+	int ret = 0;
 
 	/*
-	 * Nothing changed? Just exit.
+	 * rmdir clears CSS_ONLINE under css_set_lock, so change the state of
+	 * @cgrp in the section that tests it: the write takes effect before the
+	 * cgroup is removed or fails. Nothing changed? Just exit.
 	 */
-	if (cgrp->freezer.freeze == freeze)
-		return;
-
-	cgrp->freezer.freeze = freeze;
-	ts_nsec = ktime_get_ns();
+	spin_lock_irq(&css_set_lock);
+	if (cgroup_is_dead(cgrp))
+		ret = -ENODEV;
+	if (ret || cgrp->freezer.freeze == freeze) {
+		spin_unlock_irq(&css_set_lock);
+		return ret;
+	}
+	WRITE_ONCE(cgrp->freezer.freeze, freeze);
+	applied = cgroup_apply_freeze(cgrp);
+	spin_unlock_irq(&css_set_lock);
 
 	/*
-	 * Propagate changes downwards the cgroup tree.
+	 * Propagate changes downwards the cgroup tree: set the state of each
+	 * cgroup, then of its tasks. A task that moves to a cgroup that the
+	 * walk hasn't reached gets that cgroup's old state and keeps it until
+	 * the walk gets there. That is a migration racing the freeze, and
+	 * either order is fine. New cgroups inherit e_freeze from their parent
+	 * under css_set_lock and become visible to this walk in the same
+	 * critical section, see cgroup_create(). Removed cgroups are skipped.
+	 * A cgroup removed during the walk only has exiting tasks, and
+	 * cgroup_update_frozen() leaves it alone.
 	 */
+	rcu_read_lock();
 	css_for_each_descendant_pre(css, &cgrp->self) {
-		dsct = css->cgroup;
+		struct cgroup *dsct = css->cgroup;
+		bool changed;
 
-		if (cgroup_is_dead(dsct))
+		/* a big subtree without tasks can take a while */
+		if (need_resched() && css_tryget(css)) {
+			rcu_read_unlock();
+			cond_resched();
+			rcu_read_lock();
+			css_put(css);
+		}
+
+		/*
+		 * Removed cgroups can stay on the children list for long.
+		 * CSS_ONLINE doesn't come back, so skip them without the lock.
+		 */
+		if (!data_race(css_is_online(css))) {
+			css = css_rightmost_descendant(css);
 			continue;
+		}
+
+		/* @cgrp changed above, in the section that tested it */
+		spin_lock_irq(&css_set_lock);
+		if (cgroup_is_dead(dsct))
+			changed = false;
+		else if (dsct == cgrp)
+			changed = applied;
+		else
+			changed = cgroup_apply_freeze(dsct);
+		spin_unlock_irq(&css_set_lock);
 
 		/*
 		 * e_freeze is affected by parent's e_freeze and dst's freeze.
 		 * If old e_freeze eq new e_freeze, no change, its children
 		 * will not be affected. So do nothing and skip the subtree
 		 */
-		old_e = dsct->freezer.e_freeze;
-		parent = cgroup_parent(dsct);
-		dsct->freezer.e_freeze = (dsct->freezer.freeze ||
-					  parent->freezer.e_freeze);
-		if (dsct->freezer.e_freeze == old_e) {
+		if (!changed) {
 			css = css_rightmost_descendant(css);
 			continue;
 		}
 
-		/*
-		 * Do change actual state: freeze or unfreeze.
-		 */
-		cgroup_do_freeze(dsct, freeze, ts_nsec);
-		applied = true;
+		/* do change actual state: freeze or unfreeze the tasks */
+		if (!cgroup_has_tasks(dsct) || !css_tryget_online(css))
+			continue;
+		rcu_read_unlock();
+
+		cgroup_do_freeze(dsct);
+		cond_resched();
+
+		rcu_read_lock();
+		css_put(css);
 	}
+	rcu_read_unlock();
 
 	/*
 	 * Even if the actual state hasn't changed, let's notify a user.
@@ -319,4 +440,6 @@ void cgroup_freeze(struct cgroup *cgrp, bool freeze)
 				  test_bit(CGRP_FROZEN, &cgrp->flags));
 		cgroup_file_notify(&cgrp->events_file);
 	}
+
+	return 0;
 }
