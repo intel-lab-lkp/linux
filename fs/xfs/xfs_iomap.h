@@ -12,9 +12,15 @@ struct xfs_inode;
 struct xfs_bmbt_irec;
 struct xfs_zone_alloc_ctx;
 
+/* Private state for buffered write mappings. */
+struct xfs_write_ctx {
+	struct xfs_zone_alloc_ctx	*ac;
+	bool				pquota_enospc;	/* project quota hit */
+};
+
 int xfs_iomap_write_direct(struct xfs_inode *ip, xfs_fileoff_t offset_fsb,
 		xfs_fileoff_t count_fsb, unsigned int flags,
-		struct xfs_bmbt_irec *imap, u64 *sequence);
+		struct xfs_bmbt_irec *imap, u64 *sequence, bool *pquota_enospc);
 int xfs_iomap_write_unwritten(struct xfs_inode *ip, xfs_off_t offset,
 		xfs_off_t count, bool update_isize, uint32_t bmapi_flags);
 xfs_fileoff_t xfs_iomap_eof_align_last_fsb(struct xfs_inode *ip,

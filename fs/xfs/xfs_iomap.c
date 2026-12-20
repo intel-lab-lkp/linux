@@ -271,7 +271,8 @@ xfs_iomap_write_direct(
 	xfs_fileoff_t		count_fsb,
 	unsigned int		flags,
 	struct xfs_bmbt_irec	*imap,
-	u64			*seq)
+	u64			*seq,
+	bool			*pquota_enospc)
 {
 	struct xfs_mount	*mp = ip->i_mount;
 	struct xfs_trans	*tp;
@@ -329,8 +330,8 @@ xfs_iomap_write_direct(
 		}
 	}
 
-	error = xfs_trans_alloc_inode(ip, &M_RES(mp)->tr_write, dblocks,
-			rblocks, force, &tp);
+	error = __xfs_trans_alloc_inode(ip, &M_RES(mp)->tr_write, dblocks,
+			rblocks, force, &tp, pquota_enospc);
 	if (error)
 		return error;
 
@@ -867,13 +868,14 @@ xfs_bmap_hw_atomic_write_possible(
 }
 
 static int
-xfs_direct_write_iomap_begin(
+__xfs_direct_write_iomap_begin(
 	struct inode		*inode,
 	loff_t			offset,
 	loff_t			length,
 	unsigned		flags,
 	struct iomap		*iomap,
-	struct iomap		*srcmap)
+	struct iomap		*srcmap,
+	bool			*pquota_enospc)
 {
 	struct xfs_inode	*ip = XFS_I(inode);
 	struct xfs_mount	*mp = ip->i_mount;
@@ -942,7 +944,8 @@ relock:
 		/* may drop and re-acquire the ilock */
 		error = xfs_reflink_allocate_cow(ip, &imap, &cmap, &shared,
 				&lockmode,
-				(flags & IOMAP_DIRECT) || IS_DAX(inode));
+				(flags & IOMAP_DIRECT) || IS_DAX(inode),
+				pquota_enospc);
 		if (error)
 			goto out_unlock;
 		if (shared) {
@@ -1032,7 +1035,7 @@ allocate_blocks:
 	xfs_iunlock(ip, lockmode);
 
 	error = xfs_iomap_write_direct(ip, offset_fsb, end_fsb - offset_fsb,
-			flags, &imap, &seq);
+			flags, &imap, &seq, pquota_enospc);
 	if (error)
 		return error;
 
@@ -1057,6 +1060,19 @@ out_unlock:
 	if (lockmode)
 		xfs_iunlock(ip, lockmode);
 	return error;
+}
+
+static int
+xfs_direct_write_iomap_begin(
+	struct inode		*inode,
+	loff_t			offset,
+	loff_t			length,
+	unsigned int		flags,
+	struct iomap		*iomap,
+	struct iomap		*srcmap)
+{
+	return __xfs_direct_write_iomap_begin(inode, offset, length, flags,
+			iomap, srcmap, NULL);
 }
 
 DEFINE_IOMAP_ITER_NEXT(xfs_direct_write_iomap_next,
@@ -1478,7 +1494,8 @@ xfs_bmapi_reserve_delalloc(
 	xfs_filblks_t		prealloc,
 	struct xfs_bmbt_irec	*got,
 	struct xfs_iext_cursor	*icur,
-	int			eof)
+	int			eof,
+	struct xfs_write_ctx	*ctx)
 {
 	struct xfs_mount	*mp = ip->i_mount;
 	struct xfs_ifork	*ifp = xfs_ifork_ptr(ip, whichfork);
@@ -1486,6 +1503,7 @@ xfs_bmapi_reserve_delalloc(
 	xfs_extlen_t		indlen;
 	uint64_t		fdblocks;
 	int			error;
+	bool			pquota_enospc;
 	xfs_fileoff_t		aoff;
 	bool			use_cowextszhint =
 					whichfork == XFS_COW_FORK && !prealloc;
@@ -1529,6 +1547,7 @@ retry:
 	 * allocated blocks already inside this loop.
 	 */
 	error = xfs_quota_reserve_blkres(ip, alen);
+	pquota_enospc = error == -ENOSPC;
 	if (error)
 		goto out;
 
@@ -1591,6 +1610,10 @@ out:
 			prealloc = 0;
 			goto retry;
 		}
+
+		/* Only the last reservation determines why the write failed. */
+		if (ctx)
+			ctx->pquota_enospc = pquota_enospc;
 	}
 	return error;
 }
@@ -1638,7 +1661,8 @@ xfs_zoned_buffered_write_iomap_begin(
 	struct iomap_iter	*iter =
 		container_of(iomap, struct iomap_iter, iomap);
 	struct address_space	*mapping = inode->i_mapping;
-	struct xfs_zone_alloc_ctx *ac = iter->private;
+	struct xfs_write_ctx	*ctx = iter->private;
+	struct xfs_zone_alloc_ctx *ac = ctx->ac;
 	struct xfs_inode	*ip = XFS_I(inode);
 	struct xfs_mount	*mp = ip->i_mount;
 	xfs_fileoff_t		offset_fsb = XFS_B_TO_FSBT(mp, offset);
@@ -1775,8 +1799,10 @@ restart:
 	}
 
 	error = xfs_quota_reserve_blkres(ip, count_fsb);
-	if (error)
+	if (error) {
+		ctx->pquota_enospc = error == -ENOSPC;
 		goto out_unlock;
+	}
 
 	indlen = xfs_bmap_worst_indlen(ip, count_fsb);
 	error = xfs_dec_fdblocks(mp, indlen, false);
@@ -1814,6 +1840,7 @@ xfs_buffered_write_iomap_begin(
 {
 	struct iomap_iter	*iter = container_of(iomap, struct iomap_iter,
 						     iomap);
+	struct xfs_write_ctx	*ctx = iter->private;
 	struct xfs_inode	*ip = XFS_I(inode);
 	struct xfs_mount	*mp = ip->i_mount;
 	xfs_fileoff_t		offset_fsb = XFS_B_TO_FSBT(mp, offset);
@@ -1839,8 +1866,9 @@ xfs_buffered_write_iomap_begin(
 
 	/* we can't use delayed allocations when using extent size hints */
 	if (xfs_get_extsz_hint(ip))
-		return xfs_direct_write_iomap_begin(inode, offset, count,
-				flags, iomap, srcmap);
+		return __xfs_direct_write_iomap_begin(inode, offset, count,
+				flags, iomap, srcmap,
+				ctx ? &ctx->pquota_enospc : NULL);
 
 	error = xfs_qm_dqattach(ip);
 	if (error)
@@ -2086,7 +2114,7 @@ xfs_buffered_write_iomap_begin(
 	if (allocfork == XFS_COW_FORK) {
 		error = xfs_bmapi_reserve_delalloc(ip, allocfork, offset_fsb,
 				end_fsb - offset_fsb, prealloc_blocks, &cmap,
-				&ccur, cow_eof);
+				&ccur, cow_eof, ctx);
 		if (error)
 			goto out_unlock;
 
@@ -2096,7 +2124,7 @@ xfs_buffered_write_iomap_begin(
 
 	error = xfs_bmapi_reserve_delalloc(ip, allocfork, offset_fsb,
 			end_fsb - offset_fsb, prealloc_blocks, &imap, &icur,
-			eof);
+			eof, ctx);
 	if (error)
 		goto out_unlock;
 
@@ -2147,11 +2175,12 @@ xfs_buffered_write_delalloc_punch(
 {
 	struct iomap_iter	*iter =
 		container_of(iomap, struct iomap_iter, iomap);
+	struct xfs_write_ctx	*ctx = iter->private;
 
 	xfs_bmap_punch_delalloc_range(XFS_I(inode),
 			(iomap->flags & IOMAP_F_SHARED) ?
 				XFS_COW_FORK : XFS_DATA_FORK,
-			offset, offset + length, iter->private);
+			offset, offset + length, ctx ? ctx->ac : NULL);
 }
 
 static int
@@ -2384,6 +2413,7 @@ xfs_zero_range(
 	bool			*did_zero)
 {
 	struct inode		*inode = VFS_I(ip);
+	struct xfs_write_ctx	ctx = { .ac = ac };
 
 	xfs_assert_ilocked(ip, XFS_IOLOCK_EXCL | XFS_MMAPLOCK_EXCL);
 
@@ -2392,7 +2422,7 @@ xfs_zero_range(
 				      xfs_dax_write_iomap_next);
 	return iomap_zero_range(inode, pos, len, did_zero,
 			xfs_buffered_write_iomap_next, &xfs_iomap_write_ops,
-			ac);
+			&ctx);
 }
 
 int
@@ -2403,11 +2433,12 @@ xfs_truncate_page(
 	bool			*did_zero)
 {
 	struct inode		*inode = VFS_I(ip);
+	struct xfs_write_ctx	ctx = { .ac = ac };
 
 	if (IS_DAX(inode))
 		return dax_truncate_page(inode, pos, did_zero,
 					xfs_dax_write_iomap_next);
 	return iomap_truncate_page(inode, pos, did_zero,
 			xfs_buffered_write_iomap_next, &xfs_iomap_write_ops,
-			ac);
+			&ctx);
 }

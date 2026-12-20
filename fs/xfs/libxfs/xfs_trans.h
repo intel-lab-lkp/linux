@@ -248,9 +248,9 @@ extern struct kmem_cache	*xfs_trans_cache;
 
 struct xfs_dquot;
 
-int xfs_trans_alloc_inode(struct xfs_inode *ip, struct xfs_trans_res *resv,
+int __xfs_trans_alloc_inode(struct xfs_inode *ip, struct xfs_trans_res *resv,
 		unsigned int dblocks, unsigned int rblocks, bool force,
-		struct xfs_trans **tpp);
+		struct xfs_trans **tpp, bool *pquota_enospc);
 int xfs_trans_reserve_more_inode(struct xfs_trans *tp, struct xfs_inode *ip,
 		unsigned int dblocks, unsigned int rblocks, bool force_quota);
 int xfs_trans_alloc_icreate(struct xfs_mount *mp, struct xfs_trans_res *resv,
@@ -263,6 +263,19 @@ int xfs_trans_alloc_ichange(struct xfs_inode *ip, struct xfs_dquot *udqp,
 int xfs_trans_alloc_dir(struct xfs_inode *dp, struct xfs_trans_res *resv,
 		struct xfs_inode *ip, unsigned int *dblocks,
 		struct xfs_trans **tpp, int *nospace_error);
+
+static inline int
+xfs_trans_alloc_inode(
+	struct xfs_inode	*ip,
+	struct xfs_trans_res	*resv,
+	unsigned int		dblocks,
+	unsigned int		rblocks,
+	bool			force,
+	struct xfs_trans	**tpp)
+{
+	return __xfs_trans_alloc_inode(ip, resv, dblocks, rblocks, force,
+			tpp, NULL);
+}
 
 static inline void
 xfs_trans_cancel(

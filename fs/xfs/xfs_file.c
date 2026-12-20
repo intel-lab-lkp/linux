@@ -1044,6 +1044,7 @@ xfs_file_buffered_write(
 	struct xfs_inode	*ip = XFS_I(inode);
 	ssize_t			ret;
 	bool			cleared_space = false;
+	struct xfs_write_ctx	ctx = { };
 	unsigned int		iolock;
 
 write_retry:
@@ -1059,26 +1060,30 @@ write_retry:
 	trace_xfs_file_buffered_write(iocb, from);
 	ret = iomap_file_buffered_write(iocb, from,
 			xfs_buffered_write_iomap_next, &xfs_iomap_write_ops,
-			NULL);
+			&ctx);
+
+	if (ret >= 0 || cleared_space)
+		goto out;
 
 	/*
-	 * If we hit a space limit, try to free up some lingering preallocated
-	 * space before returning an error. In the case of ENOSPC, first try to
-	 * write back all dirty inodes to free up some of the excess reserved
-	 * metadata space. This reduces the chances that the eofblocks scan
-	 * waits on dirty mappings. Since xfs_flush_inodes() is serialized, this
-	 * also behaves as a filter to prevent too many eofblocks scans from
-	 * running at the same time.  Use a synchronous scan to increase the
-	 * effectiveness of the scan.
+	 * Project quota failures also return ENOSPC.  Use the result of
+	 * the reservation to select quota reclaim before retrying.
 	 */
-	if (ret == -EDQUOT && !cleared_space) {
+	if (ret == -EDQUOT || (ret == -ENOSPC && ctx.pquota_enospc)) {
 		xfs_iunlock(ip, iolock);
 		xfs_blockgc_free_quota(ip, XFS_ICWALK_FLAG_SYNC);
 		cleared_space = true;
 		goto write_retry;
-	} else if (ret == -ENOSPC && !cleared_space) {
+	}
+
+	if (ret == -ENOSPC) {
 		struct xfs_icwalk	icw = {0};
 
+		/*
+		 * Write back dirty inodes to free excess metadata reservations
+		 * and avoid waiting on dirty mappings in the eofblocks scan.
+		 * Serializing writeback also limits concurrent scans.
+		 */
 		cleared_space = true;
 		xfs_flush_inodes(ip->i_mount);
 
@@ -1110,6 +1115,7 @@ xfs_file_buffered_write_zoned(
 	unsigned int		iolock = XFS_IOLOCK_EXCL;
 	bool			cleared_space = false;
 	struct xfs_zone_alloc_ctx ac = { };
+	struct xfs_write_ctx	ctx = { .ac = &ac };
 	ssize_t			ret;
 
 	ret = xfs_zoned_write_space_reserve(mp, iocb, from, XFS_ZR_GREEDY, &ac);
@@ -1140,8 +1146,8 @@ retry:
 	trace_xfs_file_buffered_write(iocb, from);
 	ret = iomap_file_buffered_write(iocb, from,
 			xfs_buffered_write_iomap_next, &xfs_iomap_write_ops,
-			&ac);
-	if (ret == -ENOSPC && !cleared_space) {
+			&ctx);
+	if (ret == -ENOSPC && !ctx.pquota_enospc && !cleared_space) {
 		/*
 		 * Kick off writeback to convert delalloc space and release the
 		 * usually too pessimistic indirect block reservations.
@@ -2090,8 +2096,10 @@ __xfs_write_fault(
 	} else if (IS_DAX(inode)) {
 		ret = xfs_dax_fault_locked(vmf, order, true);
 	} else {
+		struct xfs_write_ctx	ctx = { .ac = ac };
+
 		ret = iomap_page_mkwrite(vmf, xfs_buffered_write_iomap_next,
-				ac);
+				&ctx);
 	}
 	xfs_iunlock(ip, lock_mode);
 

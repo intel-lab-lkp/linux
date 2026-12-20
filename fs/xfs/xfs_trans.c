@@ -1069,15 +1069,19 @@ xfs_trans_roll(
  * The caller must ensure that the on-disk dquots attached to this inode have
  * already been allocated and initialized.  The caller is responsible for
  * releasing ILOCK_EXCL if a new transaction is returned.
+ *
+ * Set @pquota_enospc, if supplied, only if the final quota reservation
+ * failed with ENOSPC.  A transaction reservation can also return ENOSPC.
  */
 int
-xfs_trans_alloc_inode(
+__xfs_trans_alloc_inode(
 	struct xfs_inode	*ip,
 	struct xfs_trans_res	*resv,
 	unsigned int		dblocks,
 	unsigned int		rblocks,
 	bool			force,
-	struct xfs_trans	**tpp)
+	struct xfs_trans	**tpp,
+	bool			*pquota_enospc)
 {
 	struct xfs_trans	*tp;
 	struct xfs_mount	*mp = ip->i_mount;
@@ -1109,8 +1113,11 @@ retry:
 		retried = true;
 		goto retry;
 	}
-	if (error)
+	if (error) {
+		if (pquota_enospc && error == -ENOSPC)
+			*pquota_enospc = true;
 		goto out_cancel;
+	}
 
 	*tpp = tp;
 	return 0;
