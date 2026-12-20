@@ -244,6 +244,49 @@ static void cxlmd_release_nvdimm(void *_cxlmd)
 	put_device(&cxl_nvb->dev);
 }
 
+static int cxl_register_nvdimm(struct device *host,
+			       struct cxl_nvdimm_bridge *cxl_nvb,
+			       struct cxl_memdev *cxlmd)
+{
+	struct cxl_nvdimm *cxl_nvd;
+	struct device *dev;
+	int rc;
+
+	/*
+	 * Take the uport_dev lock to guard against race of nvdimm_bus object.
+	 * cxl_acpi_probe() registers the nvdimm_bus and is done under the
+	 * root port uport_dev lock.
+	 *
+	 * Take the cxl_nvb device lock to ensure that cxl_nvb driver is in a
+	 * consistent state. And the driver registers nvdimm_bus.
+	 */
+	guard(device)(cxl_nvb->port->uport_dev);
+	guard(device)(&cxl_nvb->dev);
+	if (!cxl_nvb->nvdimm_bus)
+		return -ENODEV;
+
+	cxl_nvd = cxl_nvdimm_alloc(cxl_nvb, cxlmd);
+	if (IS_ERR(cxl_nvd))
+		return PTR_ERR(cxl_nvd);
+	cxlmd->cxl_nvb = cxl_nvb;
+
+	dev = &cxl_nvd->dev;
+	rc = dev_set_name(dev, "pmem%d", cxlmd->id);
+	if (rc) {
+		put_device(dev);
+		return rc;
+	}
+
+	rc = device_add(dev);
+	if (rc) {
+		put_device(dev);
+		return rc;
+	}
+
+	dev_dbg(host, "register %s\n", dev_name(dev));
+	return 0;
+}
+
 /**
  * devm_cxl_add_nvdimm() - add a bridge between a cxl_memdev and an nvdimm
  * @host: host device for devm operations
@@ -256,57 +299,21 @@ int devm_cxl_add_nvdimm(struct device *host, struct cxl_port *port,
 			struct cxl_memdev *cxlmd)
 {
 	struct cxl_nvdimm_bridge *cxl_nvb;
-	struct cxl_nvdimm *cxl_nvd;
-	struct device *dev;
 	int rc;
 
 	cxl_nvb = cxl_find_nvdimm_bridge(port);
 	if (!cxl_nvb)
 		return -ENODEV;
 
-	/*
-	 * Take the uport_dev lock to guard against race of nvdimm_bus object.
-	 * cxl_acpi_probe() registers the nvdimm_bus and is done under the
-	 * root port uport_dev lock.
-	 *
-	 * Take the cxl_nvb device lock to ensure that cxl_nvb driver is in a
-	 * consistent state. And the driver registers nvdimm_bus.
-	 */
-	guard(device)(cxl_nvb->port->uport_dev);
-	guard(device)(&cxl_nvb->dev);
-	if (!cxl_nvb->nvdimm_bus) {
-		rc = -ENODEV;
-		goto err_alloc;
+	rc = cxl_register_nvdimm(host, cxl_nvb, cxlmd);
+	if (rc) {
+		cxlmd->cxl_nvb = NULL;
+		cxlmd->cxl_nvd = NULL;
+		put_device(&cxl_nvb->dev);
+		return rc;
 	}
-
-	cxl_nvd = cxl_nvdimm_alloc(cxl_nvb, cxlmd);
-	if (IS_ERR(cxl_nvd)) {
-		rc = PTR_ERR(cxl_nvd);
-		goto err_alloc;
-	}
-	cxlmd->cxl_nvb = cxl_nvb;
-
-	dev = &cxl_nvd->dev;
-	rc = dev_set_name(dev, "pmem%d", cxlmd->id);
-	if (rc)
-		goto err;
-
-	rc = device_add(dev);
-	if (rc)
-		goto err;
-
-	dev_dbg(host, "register %s\n", dev_name(dev));
 
 	/* @cxlmd carries a reference on @cxl_nvb until cxlmd_release_nvdimm */
 	return devm_add_action_or_reset(host, cxlmd_release_nvdimm, cxlmd);
-
-err:
-	put_device(dev);
-err_alloc:
-	cxlmd->cxl_nvb = NULL;
-	cxlmd->cxl_nvd = NULL;
-	put_device(&cxl_nvb->dev);
-
-	return rc;
 }
 EXPORT_SYMBOL_NS_GPL(devm_cxl_add_nvdimm, "CXL");
