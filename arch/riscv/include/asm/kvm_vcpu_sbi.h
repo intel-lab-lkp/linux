@@ -148,4 +148,7 @@ extern const struct kvm_vcpu_sbi_extension vcpu_sbi_ext_vendor;
 #ifdef CONFIG_RISCV_PMU_SBI
 extern const struct kvm_vcpu_sbi_extension vcpu_sbi_ext_pmu;
 #endif
+#ifdef CONFIG_RISCV_SBI_SSE
+extern const struct kvm_vcpu_sbi_extension vcpu_sbi_ext_sse;
+#endif
 #endif /* __RISCV_KVM_VCPU_SBI_H__ */

@@ -28,6 +28,14 @@ static const struct kvm_vcpu_sbi_extension vcpu_sbi_ext_pmu = {
 };
 #endif
 
+#ifndef CONFIG_RISCV_SBI_SSE
+static const struct kvm_vcpu_sbi_extension vcpu_sbi_ext_sse = {
+	.extid_start = -1UL,
+	.extid_end = -1UL,
+	.handler = NULL,
+};
+#endif
+
 struct kvm_riscv_sbi_extension_entry {
 	enum KVM_RISCV_SBI_EXT_ID ext_idx;
 	const struct kvm_vcpu_sbi_extension *ext_ptr;
@@ -85,6 +93,10 @@ static const struct kvm_riscv_sbi_extension_entry sbi_ext[] = {
 	{
 		.ext_idx = KVM_RISCV_SBI_EXT_MPXY,
 		.ext_ptr = &vcpu_sbi_ext_mpxy,
+	},
+	{
+		.ext_idx = KVM_RISCV_SBI_EXT_SSE,
+		.ext_ptr = &vcpu_sbi_ext_sse,
 	},
 	{
 		.ext_idx = KVM_RISCV_SBI_EXT_EXPERIMENTAL,
