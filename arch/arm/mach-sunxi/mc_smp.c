@@ -15,7 +15,6 @@
 #include <linux/cpu_pm.h>
 #include <linux/delay.h>
 #include <linux/io.h>
-#include <linux/iopoll.h>
 #include <linux/irqchip/arm-gic.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
@@ -581,17 +580,26 @@ static int sunxi_mc_smp_cpu_kill(unsigned int l_cpu)
 		goto out;
 
 	/* wait for cluster L2 WFI */
-	ret = readl_poll_timeout(cpucfg_base + CPUCFG_CX_STATUS(cluster), reg,
-				 reg & CPUCFG_CX_STATUS_STANDBYWFIL2,
-				 POLL_USEC, TIMEOUT_USEC);
-	if (ret) {
+	for (tries = 0; tries < count; tries++) {
+		reg = readl(cpucfg_base + CPUCFG_CX_STATUS(cluster));
+		if (reg & CPUCFG_CX_STATUS_STANDBYWFIL2)
+			break;
+
+		spin_unlock_irq(&boot_lock);
+		usleep_range(POLL_USEC / 2, POLL_USEC);
+		spin_lock_irq(&boot_lock);
+
+		if (!sunxi_mc_smp_cluster_is_down(cluster))
+			goto out;
+	}
+
+	if (tries >= count) {
 		/*
 		 * Ignore timeout on the cluster. Leaving the cluster on
 		 * will not affect system execution, just use a bit more
 		 * power. But returning an error here will only confuse
 		 * the user as the CPU has already been shutdown.
 		 */
-		ret = 0;
 		goto out;
 	}
 
