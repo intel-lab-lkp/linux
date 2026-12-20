@@ -154,6 +154,9 @@ static int lima_ioctl_gem_submit(struct drm_device *dev, void *data, struct drm_
 		goto out1;
 	}
 
+	strscpy(task->pname, ctx->pname, sizeof(task->pname));
+	task->pid = ctx->pid;
+
 	submit.pipe = args->pipe;
 	submit.bos = bos;
 	submit.lbos = (void *)bos + size;
