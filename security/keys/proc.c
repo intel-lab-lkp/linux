@@ -227,7 +227,7 @@ static int proc_keys_show(struct seq_file *m, void *v)
 		   key->serial,
 		   state != KEY_IS_UNINSTANTIATED ? 'I' : '-',
 		   showflag(flags, 'R', KEY_FLAG_REVOKED),
-		   showflag(flags, 'D', KEY_FLAG_DEAD),
+		   '-',
 		   showflag(flags, 'Q', KEY_FLAG_IN_QUOTA),
 		   showflag(flags, 'U', KEY_FLAG_USER_CONSTRUCT),
 		   state < 0 ? 'N' : '-',
