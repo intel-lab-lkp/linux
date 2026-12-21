@@ -1174,6 +1174,18 @@ static int x25_sendmsg(struct socket *sock, struct msghdr *msg, size_t len)
 	lock_sock(sk);
 	if (!skb)
 		goto out;
+
+	/*
+	 * The socket may have been disconnected via the backlog while
+	 * release_sock() processed pending BH packets (e.g. a
+	 * CLEAR_REQUEST calling x25_disconnect() which sets
+	 * x25->neighbour to NULL).  Re-check state before touching
+	 * neighbour.
+	 */
+	if (!x25->neighbour || sk->sk_state != TCP_ESTABLISHED) {
+		rc = -ENOTCONN;
+		goto out_kfree_skb;
+	}
 	X25_SKB_CB(skb)->flags = msg->msg_flags;
 
 	skb_reserve(skb, X25_MAX_L2_LEN + X25_EXT_MIN_LEN);
