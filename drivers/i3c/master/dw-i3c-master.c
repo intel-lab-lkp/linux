@@ -1474,18 +1474,18 @@ static void dw_i3c_master_handle_ibi_sir(struct dw_i3c_master *master,
 		goto err_drain;
 	}
 
+	if (dev->ibi->max_payload_len < len) {
+		dev_dbg_ratelimited(&master->base.dev,
+				    "IBI payload len %d greater than max %d\n",
+				    len, dev->ibi->max_payload_len);
+		goto err_drain;
+	}
+
 	data = i3c_dev_get_master_data(dev);
 	slot = i3c_generic_ibi_get_free_slot(data->ibi_pool);
 	if (!slot) {
 		dev_dbg_ratelimited(&master->base.dev,
 				    "No IBI slots available\n");
-		goto err_drain;
-	}
-
-	if (dev->ibi->max_payload_len < len) {
-		dev_dbg_ratelimited(&master->base.dev,
-				    "IBI payload len %d greater than max %d\n",
-				    len, dev->ibi->max_payload_len);
 		goto err_drain;
 	}
 
