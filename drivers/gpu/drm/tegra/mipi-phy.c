@@ -17,20 +17,20 @@ int mipi_dphy_timing_get_default(struct mipi_dphy_timing *timing,
 				 unsigned long period)
 {
 	timing->clkmiss = 0;
-	timing->clkpost = 70 + 52 * period;
-	timing->clkpre = 8;
-	timing->clkprepare = 65;
-	timing->clksettle = 95;
+	timing->clkpost = 70000 + 52 * period;
+	timing->clkpre = 8 * period;
+	timing->clkprepare = 65000;
+	timing->clksettle = 95000;
 	timing->clktermen = 0;
-	timing->clktrail = 80;
-	timing->clkzero = 260;
+	timing->clktrail = 80000;
+	timing->clkzero = 260000;
 	timing->dtermen = 0;
 	timing->eot = 0;
-	timing->hsexit = 120;
-	timing->hsprepare = 65 + 5 * period;
-	timing->hszero = 145 + 5 * period;
-	timing->hssettle = 85 + 6 * period;
-	timing->hsskip = 40;
+	timing->hsexit = 120000;
+	timing->hsprepare = 65000 + 5 * period;
+	timing->hszero = 145000 + 5 * period;
+	timing->hssettle = 85000 + 6 * period;
+	timing->hsskip = 40000;
 
 	/*
 	 * The MIPI D-PHY specification (Section 6.9, v1.2, Table 14, Page 40)
@@ -43,14 +43,14 @@ int mipi_dphy_timing_get_default(struct mipi_dphy_timing *timing,
 	 * not parameterize on anything other that period, so this code will
 	 * assumes that reverse-direction HS mode is supported and uses n = 4.
 	 */
-	timing->hstrail = max(4 * 8 * period, 60 + 4 * 4 * period);
+	timing->hstrail = max(4 * 8 * period, 60000 + 4 * 4 * period);
 
-	timing->init = 100000;
-	timing->lpx = 60;
+	timing->init = 100000000;
+	timing->lpx = 60000;
 	timing->taget = 5 * timing->lpx;
 	timing->tago = 4 * timing->lpx;
 	timing->tasure = 2 * timing->lpx;
-	timing->wakeup = 1000000;
+	timing->wakeup = 1000000000;
 
 	return 0;
 }
@@ -62,60 +62,60 @@ int mipi_dphy_timing_get_default(struct mipi_dphy_timing *timing,
 int mipi_dphy_timing_validate(struct mipi_dphy_timing *timing,
 			      unsigned long period)
 {
-	if (timing->clkmiss > 60)
+	if (timing->clkmiss > 60000)
 		return -EINVAL;
 
-	if (timing->clkpost < (60 + 52 * period))
+	if (timing->clkpost < (60000 + 52 * period))
 		return -EINVAL;
 
-	if (timing->clkpre < 8)
+	if (timing->clkpre < 8 * period)
 		return -EINVAL;
 
-	if (timing->clkprepare < 38 || timing->clkprepare > 95)
+	if (timing->clkprepare < 38000 || timing->clkprepare > 95000)
 		return -EINVAL;
 
-	if (timing->clksettle < 95 || timing->clksettle > 300)
+	if (timing->clksettle < 95000 || timing->clksettle > 300000)
 		return -EINVAL;
 
-	if (timing->clktermen > 38)
+	if (timing->clktermen > 38000)
 		return -EINVAL;
 
-	if (timing->clktrail < 60)
+	if (timing->clktrail < 60000)
 		return -EINVAL;
 
-	if (timing->clkprepare + timing->clkzero < 300)
+	if (timing->clkprepare + timing->clkzero < 300000)
 		return -EINVAL;
 
-	if (timing->dtermen > 35 + 4 * period)
+	if (timing->dtermen > 35000 + 4 * period)
 		return -EINVAL;
 
-	if (timing->eot > 105 + 12 * period)
+	if (timing->eot > 105000 + 12 * period)
 		return -EINVAL;
 
-	if (timing->hsexit < 100)
+	if (timing->hsexit < 100000)
 		return -EINVAL;
 
-	if (timing->hsprepare < 40 + 4 * period ||
-	    timing->hsprepare > 85 + 6 * period)
+	if (timing->hsprepare < 40000 + 4 * period ||
+	    timing->hsprepare > 85000 + 6 * period)
 		return -EINVAL;
 
-	if (timing->hsprepare + timing->hszero < 145 + 10 * period)
+	if (timing->hsprepare + timing->hszero < 145000 + 10 * period)
 		return -EINVAL;
 
-	if ((timing->hssettle < 85 + 6 * period) ||
-	    (timing->hssettle > 145 + 10 * period))
+	if ((timing->hssettle < 85000 + 6 * period) ||
+	    (timing->hssettle > 145000 + 10 * period))
 		return -EINVAL;
 
-	if (timing->hsskip < 40 || timing->hsskip > 55 + 4 * period)
+	if (timing->hsskip < 40000 || timing->hsskip > 55000 + 4 * period)
 		return -EINVAL;
 
-	if (timing->hstrail < max(8 * period, 60 + 4 * period))
+	if (timing->hstrail < max(8 * period, 60000 + 4 * period))
 		return -EINVAL;
 
-	if (timing->init < 100000)
+	if (timing->init < 100000000)
 		return -EINVAL;
 
-	if (timing->lpx < 50)
+	if (timing->lpx < 50000)
 		return -EINVAL;
 
 	if (timing->taget != 5 * timing->lpx)
@@ -127,7 +127,7 @@ int mipi_dphy_timing_validate(struct mipi_dphy_timing *timing,
 	if (timing->tasure < timing->lpx || timing->tasure > 2 * timing->lpx)
 		return -EINVAL;
 
-	if (timing->wakeup < 1000000)
+	if (timing->wakeup < 1000000000)
 		return -EINVAL;
 
 	return 0;
