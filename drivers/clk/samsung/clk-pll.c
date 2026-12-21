@@ -228,6 +228,10 @@ static unsigned long samsung_pll35xx_recalc_rate(struct clk_hw *hw,
 	pdiv = (pll_con >> PLL35XX_PDIV_SHIFT) & PLL35XX_PDIV_MASK;
 	sdiv = (pll_con >> PLL35XX_SDIV_SHIFT) & PLL35XX_SDIV_MASK;
 
+	/* A powered-down PLL may not have been programmed yet. */
+	if (!pdiv)
+		return 0;
+
 	fvco *= mdiv;
 	do_div(fvco, (pdiv << sdiv));
 
@@ -304,11 +308,22 @@ static int samsung_pll35xx_set_rate(struct clk_hw *hw, unsigned long drate,
 	return 0;
 }
 
+static int samsung_pll35xx_enable(struct clk_hw *hw)
+{
+	struct samsung_clk_pll *pll = to_clk_pll(hw);
+	u32 val = readl_relaxed(pll->con_reg);
+
+	if (!((val >> PLL35XX_PDIV_SHIFT) & PLL35XX_PDIV_MASK))
+		return -EINVAL;
+
+	return samsung_pll3xxx_enable(hw);
+}
+
 static const struct clk_ops samsung_pll35xx_clk_ops = {
 	.recalc_rate = samsung_pll35xx_recalc_rate,
 	.determine_rate = samsung_pll_determine_rate,
 	.set_rate = samsung_pll35xx_set_rate,
-	.enable = samsung_pll3xxx_enable,
+	.enable = samsung_pll35xx_enable,
 	.disable = samsung_pll3xxx_disable,
 };
 
