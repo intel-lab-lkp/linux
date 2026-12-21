@@ -1042,6 +1042,11 @@ static inline void mddev_unlock_and_resume(struct mddev *mddev)
 	mddev_resume(mddev);
 }
 
+static inline bool md_bitmap_has_backing(struct mddev *mddev)
+{
+	return mddev->bitmap_info.file || mddev->bitmap_info.offset;
+}
+
 struct mdu_array_info_s;
 struct mdu_disk_info_s;
 

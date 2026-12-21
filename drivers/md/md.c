@@ -1371,7 +1371,7 @@ struct super_type  {
  */
 int md_check_no_bitmap(struct mddev *mddev)
 {
-	if (!mddev->bitmap_info.file && !mddev->bitmap_info.offset)
+	if (!md_bitmap_has_backing(mddev))
 		return 0;
 	pr_warn("%s: bitmaps are not supported for %s\n",
 		mdname(mddev), mddev->pers->head.name);
@@ -6828,8 +6828,7 @@ int md_run(struct mddev *mddev)
 			(unsigned long long)pers->size(mddev, 0, 0) / 2);
 		err = -EINVAL;
 	}
-	if (err == 0 && pers->sync_request &&
-	    (mddev->bitmap_info.file || mddev->bitmap_info.offset)) {
+	if (err == 0 && pers->sync_request && md_bitmap_has_backing(mddev)) {
 		err = md_bitmap_create(mddev);
 		if (err)
 			pr_warn("%s: failed to create bitmap (%d)\n",
@@ -6894,8 +6893,7 @@ int md_run(struct mddev *mddev)
 	if (mddev->sb_flags)
 		md_update_sb(mddev, 0);
 
-	if (IS_ENABLED(CONFIG_MD_BITMAP) && !mddev->bitmap_info.file &&
-	    !mddev->bitmap_info.offset)
+	if (IS_ENABLED(CONFIG_MD_BITMAP) && !md_bitmap_has_backing(mddev))
 		md_bitmap_set_none(mddev);
 
 	md_new_event();
