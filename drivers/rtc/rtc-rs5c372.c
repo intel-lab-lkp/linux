@@ -908,19 +908,8 @@ static int rs5c372_probe(struct i2c_client *client)
 		goto exit;
 	}
 
-	dev_info(&client->dev, "%s found, %s\n",
-			({ char *s; switch (rs5c372->type) {
-			case rtc_r2025sd:	s = "r2025sd"; break;
-			case rtc_r2221tl:	s = "r2221tl"; break;
-			case rtc_r2223x:	s = "r2223x"; break;
-			case rtc_rs5c372a:	s = "rs5c372a"; break;
-			case rtc_rs5c372b:	s = "rs5c372b"; break;
-			case rtc_rv5c386:	s = "rv5c386"; break;
-			case rtc_rv5c387a:	s = "rv5c387a"; break;
-			default:		s = "chip"; break;
-			}; s;}),
-			rs5c372->time24 ? "24hr" : "am/pm"
-			);
+	dev_info(&client->dev, "%s found, %s\n", client->name,
+		 rs5c372->time24 ? "24hr" : "am/pm");
 
 	if (rs5c372->type == rtc_r2223x) {
 		bool eco = device_property_read_bool(&client->dev,
