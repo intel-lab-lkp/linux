@@ -670,6 +670,11 @@ int nfc_tm_activated(struct nfc_dev *dev, u32 protocol, u8 comm_mode,
 
 	device_lock(&dev->dev);
 
+	if (!dev->dev_up || dev->shutting_down) {
+		rc = -ENODEV;
+		goto out;
+	}
+
 	dev->polling = false;
 
 	if (gb != NULL) {

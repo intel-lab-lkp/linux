@@ -596,6 +596,7 @@ static int nci_close_device(struct nci_dev *ndev)
 	ndev->ops->close(ndev);
 
 	clear_bit(NCI_INIT, &ndev->flags);
+	skb_queue_purge(&ndev->rx_q);
 
 	/* Flush cmd and tx wq */
 	flush_workqueue(ndev->cmd_wq);
@@ -611,9 +612,6 @@ static int nci_close_device(struct nci_dev *ndev)
 	ndev->flags &= BIT(NCI_UNREG);
 
 	mutex_unlock(&ndev->req_lock);
-
-	/* rx_work may take req_lock via nci_deactivate_target */
-	flush_workqueue(ndev->rx_wq);
 
 	return 0;
 }
@@ -1328,6 +1326,9 @@ void nci_unregister_device(struct nci_dev *ndev)
 	set_bit(NCI_UNREG, &ndev->flags);
 
 	nci_close_device(ndev);
+
+	/* Flush rx_wq outside device_lock() and before destroying cmd_wq */
+	flush_workqueue(ndev->rx_wq);
 
 	destroy_workqueue(ndev->cmd_wq);
 	destroy_workqueue(ndev->rx_wq);
