@@ -133,8 +133,8 @@ MODULE_DEVICE_TABLE(of, rt1015p_device_id);
 
 #ifdef CONFIG_ACPI
 static const struct acpi_device_id rt1015p_acpi_match[] = {
-	{ "RTL1015", 0},
-	{ "RTL1019", 0},
+	{ .id = "RTL1015" },
+	{ .id = "RTL1019" },
 	{ },
 };
 MODULE_DEVICE_TABLE(acpi, rt1015p_acpi_match);

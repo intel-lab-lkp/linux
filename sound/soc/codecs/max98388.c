@@ -1005,7 +1005,7 @@ static const struct of_device_id max98388_of_match[] = {
 MODULE_DEVICE_TABLE(of, max98388_of_match);
 
 static const struct acpi_device_id max98388_acpi_match[] = {
-	{ "ADS8388", 0 },
+	{ .id = "ADS8388" },
 	{},
 };
 MODULE_DEVICE_TABLE(acpi, max98388_acpi_match);

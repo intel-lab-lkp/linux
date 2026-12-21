@@ -62,10 +62,10 @@ MODULE_DEVICE_TABLE(of, pcm512x_of_match);
 
 #ifdef CONFIG_ACPI
 static const struct acpi_device_id pcm512x_acpi_match[] = {
-	{ "104C5121", 0 },
-	{ "104C5122", 0 },
-	{ "104C5141", 0 },
-	{ "104C5142", 0 },
+	{ .id = "104C5121" },
+	{ .id = "104C5122" },
+	{ .id = "104C5141" },
+	{ .id = "104C5142" },
 	{ },
 };
 MODULE_DEVICE_TABLE(acpi, pcm512x_acpi_match);

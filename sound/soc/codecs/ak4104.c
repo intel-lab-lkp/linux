@@ -325,7 +325,7 @@ static const struct of_device_id ak4104_of_match[] = {
 MODULE_DEVICE_TABLE(of, ak4104_of_match);
 
 static const struct spi_device_id ak4104_id_table[] = {
-	{ "ak4104", 0 },
+	{ .name = "ak4104" },
 	{ }
 };
 MODULE_DEVICE_TABLE(spi, ak4104_id_table);

@@ -800,7 +800,7 @@ static const struct i2c_device_id es8323_i2c_id[] = {
 MODULE_DEVICE_TABLE(i2c, es8323_i2c_id);
 
 static const struct acpi_device_id es8323_acpi_match[] = {
-	{ "ESSX8323", 0 },
+	{ .id = "ESSX8323" },
 	{ }
 };
 MODULE_DEVICE_TABLE(acpi, es8323_acpi_match);

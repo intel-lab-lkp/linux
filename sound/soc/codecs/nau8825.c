@@ -2978,7 +2978,7 @@ MODULE_DEVICE_TABLE(of, nau8825_of_ids);
 
 #ifdef CONFIG_ACPI
 static const struct acpi_device_id nau8825_acpi_match[] = {
-	{ "10508825", 0 },
+	{ .id = "10508825" },
 	{},
 };
 MODULE_DEVICE_TABLE(acpi, nau8825_acpi_match);

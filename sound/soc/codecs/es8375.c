@@ -777,7 +777,7 @@ MODULE_DEVICE_TABLE(i2c, es8375_id);
 
 #ifdef CONFIG_ACPI
 static const struct acpi_device_id es8375_acpi_match[] = {
-	{"ESSX8375", 0},
+	{ .id = "ESSX8375" },
 	{},
 };
 

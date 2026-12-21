@@ -2014,7 +2014,7 @@ MODULE_DEVICE_TABLE(of, nau8821_of_ids);
 
 #ifdef CONFIG_ACPI
 static const struct acpi_device_id nau8821_acpi_match[] = {
-	{ "NVTN2020", 0 },
+	{ .id = "NVTN2020" },
 	{},
 };
 MODULE_DEVICE_TABLE(acpi, nau8821_acpi_match);

@@ -72,7 +72,7 @@ static const struct of_device_id cs42l42_of_match[] = {
 MODULE_DEVICE_TABLE(of, cs42l42_of_match);
 
 static const struct acpi_device_id cs42l42_acpi_match[] = {
-	{"10134242", 0,},
+	{ .id = "10134242" },
 	{}
 };
 MODULE_DEVICE_TABLE(acpi, cs42l42_acpi_match);

@@ -490,7 +490,7 @@ MODULE_DEVICE_TABLE(of, rt9123_device_id);
 
 #ifdef CONFIG_ACPI
 static const struct acpi_device_id rt9123_acpi_match[] = {
-	{ "RT9123", 0 },
+	{ .id = "RT9123" },
 	{}
 };
 MODULE_DEVICE_TABLE(acpi, rt9123_acpi_match);

@@ -1578,8 +1578,8 @@ MODULE_DEVICE_TABLE(of, wm8960_of_match);
 
 #if defined(CONFIG_ACPI)
 static const struct acpi_device_id wm8960_acpi_match[] = {
-	{ "1AEC8960", 0 }, /* Wolfson PCI ID + part ID */
-	{ "10138960", 0 }, /* Cirrus Logic PCI ID + part ID */
+	{ .id = "1AEC8960" }, /* Wolfson PCI ID + part ID */
+	{ .id = "10138960" }, /* Cirrus Logic PCI ID + part ID */
 	{ },
 };
 MODULE_DEVICE_TABLE(acpi, wm8960_acpi_match);

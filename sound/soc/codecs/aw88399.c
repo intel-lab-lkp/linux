@@ -806,7 +806,7 @@ MODULE_DEVICE_TABLE(i2c, aw88399_i2c_id);
 
 #ifdef CONFIG_ACPI
 static const struct acpi_device_id aw88399_acpi_match[] = {
-	{ "AWDZ8399", 0 },
+	{ .id = "AWDZ8399" },
 	{ },
 };
 MODULE_DEVICE_TABLE(acpi, aw88399_acpi_match);

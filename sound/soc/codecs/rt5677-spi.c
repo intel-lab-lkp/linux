@@ -636,7 +636,7 @@ MODULE_DEVICE_TABLE(acpi, rt5677_spi_acpi_id);
 #endif
 
 static const struct spi_device_id rt5677_spi_ids[] = {
-	{ "rt5677", 0 },
+	{ .name = "rt5677" },
 	{ },
 };
 MODULE_DEVICE_TABLE(spi, rt5677_spi_ids);

@@ -46,8 +46,8 @@ MODULE_DEVICE_TABLE(of, wm8804_of_match);
 
 #ifdef CONFIG_ACPI
 static const struct acpi_device_id wm8804_acpi_match[] = {
-	{ "1AEC8804", 0 }, /* Wolfson PCI ID + part ID */
-	{ "10138804", 0 }, /* Cirrus Logic PCI ID + part ID */
+	{ .id = "1AEC8804" }, /* Wolfson PCI ID + part ID */
+	{ .id = "10138804" }, /* Cirrus Logic PCI ID + part ID */
 	{ },
 };
 MODULE_DEVICE_TABLE(acpi, wm8804_acpi_match);

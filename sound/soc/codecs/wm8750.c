@@ -775,8 +775,8 @@ static int wm8750_spi_probe(struct spi_device *spi)
 }
 
 static const struct spi_device_id wm8750_spi_ids[] = {
-	{ "wm8750", 0 },
-	{ "wm8987", 0 },
+	{ .name = "wm8750" },
+	{ .name = "wm8987" },
 	{ },
 };
 MODULE_DEVICE_TABLE(spi, wm8750_spi_ids);

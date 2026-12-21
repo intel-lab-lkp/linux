@@ -176,7 +176,7 @@ static int cz_probe(struct platform_device *pdev)
 
 #ifdef CONFIG_ACPI
 static const struct acpi_device_id cz_audio_acpi_match[] = {
-	{ "AMDI1002", 0 },
+	{ .id = "AMDI1002" },
 	{},
 };
 MODULE_DEVICE_TABLE(acpi, cz_audio_acpi_match);

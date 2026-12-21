@@ -38,7 +38,7 @@ static int adau1372_spi_probe(struct spi_device *spi)
 }
 
 static const struct spi_device_id adau1372_spi_id[] = {
-	{ "adau1372", 0 },
+	{ .name = "adau1372" },
 	{ }
 };
 MODULE_DEVICE_TABLE(spi, adau1372_spi_id);

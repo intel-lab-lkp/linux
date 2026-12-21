@@ -2038,7 +2038,7 @@ static const struct of_device_id peb2466_of_match[] = {
 MODULE_DEVICE_TABLE(of, peb2466_of_match);
 
 static const struct spi_device_id peb2466_id_table[] = {
-	{ "peb2466", 0 },
+	{ .name = "peb2466" },
 	{ }
 };
 MODULE_DEVICE_TABLE(spi, peb2466_id_table);
