@@ -8368,6 +8368,48 @@ static void dequeue_hierarchy(struct task_struct *p, int flags)
 		update_cfs_rq_h_load(group_cfs_rq(se), se, cfs_rq);
 }
 
+#define WAKE_PAIR_MAX_NS	(500 * NSEC_PER_USEC)
+#define WAKE_PAIR_MIN_RUNS	16
+
+static inline bool wake_pair_enabled(void)
+{
+	return sched_smt_active() && !sched_asym_cpucap_active();
+}
+
+/*
+ * With low, the average follows the samples down quickly and up by at most
+ * 1/8 per sample; without it, up quickly and down by at most 1/16.
+ */
+static inline void wake_pair_avg(u32 *avg, u64 sample, bool low)
+{
+	s32 diff;
+
+	sample = min_t(u64, sample, WAKE_PAIR_MAX_NS);
+	if (!*avg) {
+		*avg = sample;
+		return;
+	}
+	diff = (s32)sample - (s32)*avg;
+	if (low ? diff < 0 : diff > 0)
+		*avg += diff / 2;
+	else
+		*avg += clamp_t(s32, diff, -(s32)*avg / 2, (s32)*avg) / 8;
+}
+
+/* @p blocks: account for the activation that just ended. */
+static void wake_pair_sleep(struct task_struct *p)
+{
+	u64 runtime = p->se.sum_exec_runtime;
+
+	/* The first activation after fork includes its setup: skip it. */
+	if (p->pair_last_runtime) {
+		wake_pair_avg(&p->pair_avg_run, runtime - p->pair_last_runtime, true);
+		if (p->pair_nr_runs < WAKE_PAIR_MIN_RUNS)
+			p->pair_nr_runs++;
+	}
+	p->pair_last_runtime = runtime;
+}
+
 /*
  * The part of dequeue_task_fair() that is needed to dequeue delayed tasks.
  *
@@ -8388,7 +8430,10 @@ static bool __dequeue_task(struct rq *rq, struct task_struct *p, int flags)
 	update_curr_eevdf(cfs_rq);
 	update_entity_lag(cfs_rq, se);
 
-	if (task_delayed) {
+    if (task_sleep && !task_delayed && wake_pair_enabled())
+        wake_pair_sleep(p);
+
+    if (task_delayed) {
 		WARN_ON_ONCE(!se->sched_delayed);
 	} else {
 		bool delay = task_sleep;

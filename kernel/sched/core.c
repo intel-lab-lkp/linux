@@ -4673,6 +4673,9 @@ static void __sched_fork(u64 clone_flags, struct task_struct *p)
 	p->se.sum_exec_runtime		= 0;
 	p->se.prev_sum_exec_runtime	= 0;
 	p->se.nr_migrations		= 0;
+	p->pair_last_runtime		= 0;
+	p->pair_avg_run			= 0;
+	p->pair_nr_runs			= 0;
 	p->pair_repeat			= 0;
 	p->se.vruntime			= 0;
 	p->se.vlag			= 0;
