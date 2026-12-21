@@ -64,10 +64,14 @@ void vp_modern_avq_done(struct virtqueue *vq)
 			 * In this case, set the size of command_specific_result
 			 * to 0.
 			 */
-			if (len < status_size)
+			if (len < status_size) {
 				cmd->result_sg_size = 0;
-			else
+			} else if (len - status_size > cmd->result_sg_capacity) {
+				cmd->result_sg_size = 0;
+				cmd->ret = -EIO;
+			} else {
 				cmd->result_sg_size = len - status_size;
+			}
 			complete(&cmd->completion);
 		}
 	} while (!virtqueue_enable_cb(vq));
@@ -129,13 +133,27 @@ int vp_modern_admin_cmd_exec(struct virtio_device *vdev,
 	struct scatterlist *sgs[VIRTIO_AVQ_SGS_MAX], hdr, stat;
 	struct virtio_pci_device *vp_dev = to_vp_device(vdev);
 	struct virtio_admin_cmd_status *va_status;
+	struct scatterlist *sg;
 	unsigned int out_num = 0, in_num = 0;
 	struct virtio_admin_cmd_hdr *va_hdr;
+	u64 result_sg_capacity = 0;
 	u16 status;
 	int ret;
 
 	if (!virtio_has_feature(vdev, VIRTIO_F_ADMIN_VQ))
 		return -EOPNOTSUPP;
+
+	cmd->ret = 0;
+	cmd->result_sg_size = 0;
+	cmd->result_sg_capacity = 0;
+	if (cmd->result_sg) {
+		for (sg = cmd->result_sg; sg; sg = sg_next(sg)) {
+			result_sg_capacity += sg->length;
+			if (result_sg_capacity > U32_MAX)
+				return -EOVERFLOW;
+		}
+		cmd->result_sg_capacity = result_sg_capacity;
+	}
 
 	va_status = kzalloc_obj(*va_status);
 	if (!va_status)
