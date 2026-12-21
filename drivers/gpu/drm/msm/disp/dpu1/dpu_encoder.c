@@ -2133,10 +2133,24 @@ void dpu_encoder_start_frame_done_timer(struct drm_encoder *drm_enc)
 {
 	struct dpu_encoder_virt *dpu_enc;
 	unsigned long timeout_ms;
+	unsigned int vrefresh;
 
 	dpu_enc = to_dpu_encoder_virt(drm_enc);
-	timeout_ms = DPU_ENCODER_FRAME_DONE_TIMEOUT_FRAMES * 1000 /
-			drm_mode_vrefresh(&drm_enc->crtc->state->adjusted_mode);
+	/*
+	 * The mode is not required to be one of the modes advertised by the
+	 * connector, and drm_mode_vrefresh() returns 0 for a degenerate mode
+	 * (e.g. a clock too low for the given totals). The timeout is only a
+	 * watchdog, so fall back to a sane value instead of dividing by zero.
+	 */
+	vrefresh = drm_mode_vrefresh(&drm_enc->crtc->state->adjusted_mode);
+	if (!vrefresh) {
+		DPU_ERROR("enc%d invalid vrefresh for mode %s\n",
+			  drm_enc->base.id,
+			  drm_enc->crtc->state->adjusted_mode.name);
+		vrefresh = 60;
+	}
+
+	timeout_ms = DPU_ENCODER_FRAME_DONE_TIMEOUT_FRAMES * 1000 / vrefresh;
 
 	atomic_set(&dpu_enc->frame_done_timeout_ms, timeout_ms);
 	mod_timer(&dpu_enc->frame_done_timer,
