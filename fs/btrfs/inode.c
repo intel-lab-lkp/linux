@@ -5244,12 +5244,14 @@ out:
 	return ret;
 }
 
-static int maybe_insert_hole(struct btrfs_inode *inode, u64 offset, u64 len)
+static int maybe_insert_hole(struct btrfs_inode *inode,
+			     const struct extent_map *em, u64 offset, u64 len)
 {
 	struct btrfs_root *root = inode->root;
 	struct btrfs_fs_info *fs_info = root->fs_info;
 	struct btrfs_trans_handle *trans;
 	struct btrfs_drop_extents_args drop_args = { 0 };
+	const bool no_holes = btrfs_fs_incompat(fs_info, NO_HOLES);
 	int ret;
 
 	/*
@@ -5257,8 +5259,11 @@ static int maybe_insert_hole(struct btrfs_inode *inode, u64 offset, u64 len)
 	 * Later, up in the call chain, either btrfs_set_inode_last_sub_trans()
 	 * or btrfs_update_inode() will be called, which guarantee that the next
 	 * fsync will know this inode was changed and needs to be logged.
+	 *
+	 * But if a truncate failed and left an extent past i_size, drop it, or
+	 * its data shows up again.
 	 */
-	if (btrfs_fs_incompat(fs_info, NO_HOLES))
+	if (no_holes && em->disk_bytenr == EXTENT_MAP_HOLE)
 		return 0;
 
 	/*
@@ -5281,7 +5286,9 @@ static int maybe_insert_hole(struct btrfs_inode *inode, u64 offset, u64 len)
 		return ret;
 	}
 
-	ret = btrfs_insert_hole_extent(trans, root, btrfs_ino(inode), offset, len);
+	if (!no_holes)
+		ret = btrfs_insert_hole_extent(trans, root, btrfs_ino(inode),
+					       offset, len);
 	if (unlikely(ret)) {
 		btrfs_abort_transaction(trans, ret);
 	} else {
@@ -5341,7 +5348,7 @@ int btrfs_cont_expand(struct btrfs_inode *inode, loff_t oldsize, loff_t size)
 		if (!(em->flags & EXTENT_FLAG_PREALLOC)) {
 			struct extent_map *hole_em;
 
-			ret = maybe_insert_hole(inode, cur_offset, hole_size);
+			ret = maybe_insert_hole(inode, em, cur_offset, hole_size);
 			if (ret)
 				break;
 
