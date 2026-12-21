@@ -642,6 +642,14 @@ static void guc_ct_change_state(struct xe_guc_ct *ct,
 	ct->g2h_outstanding = 0;
 
 	/*
+	 * No G2H is expected any more, so no G2H credit is reserved either.
+	 * xe_guc_ct_restart() keeps the CTB state, so return the credits here
+	 * or those reserved for the dropped G2H are lost for good.
+	 */
+	ct->ctbs.g2h.info.space = CIRC_SPACE(0, 0, CTB_G2H_BUFFER_DWORDS) -
+				  G2H_ROOM_BUFFER_DWORDS;
+
+	/*
 	 * WRITE_ONCE pairs with READ_ONCEs in xe_guc_ct_initialized and
 	 * xe_guc_ct_enabled.
 	 */
