@@ -2604,6 +2604,13 @@ skl_compute_ddb(struct intel_atomic_state *state)
 		ret = skl_ddb_add_affected_planes(state, crtc);
 		if (ret)
 			return ret;
+
+		/* Selective fetch is computed from all the planes of the pipe */
+		if (new_crtc_state->enable_psr2_sel_fetch) {
+			ret = intel_plane_add_affected(state, crtc);
+			if (ret)
+				return ret;
+		}
 	}
 
 	return 0;
