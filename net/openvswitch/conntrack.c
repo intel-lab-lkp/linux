@@ -445,6 +445,13 @@ static int ovs_ct_handle_fragments(struct net *net, struct sw_flow_key *key,
 				   u16 zone, int family, struct sk_buff *skb)
 {
 	struct ovs_skb_cb ovs_cb = *OVS_CB(skb);
+#ifdef CONFIG_NET_XGRESS
+	bool at_ingress = skb->tc_at_ingress;
+#endif
+#ifdef CONFIG_NET_EGRESS
+	bool skip_egress = skb->nf_skip_egress;
+#endif
+	u8 tc_depth = skb->tc_depth;
 	int err;
 
 	err = nf_ct_handle_fragments(net, skb, zone, family, &key->ip.proto, &ovs_cb.mru);
@@ -457,6 +464,14 @@ static int ovs_ct_handle_fragments(struct net *net, struct sw_flow_key *key,
 	ovs_flow_key_update_l3l4(skb, key);
 	key->ip.frag = OVS_FRAG_TYPE_NONE;
 	*OVS_CB(skb) = ovs_cb;
+	/* The skb now carries the first fragment's tc state. */
+	skb->tc_depth = tc_depth;
+#ifdef CONFIG_NET_XGRESS
+	skb->tc_at_ingress = at_ingress;
+#endif
+#ifdef CONFIG_NET_EGRESS
+	skb->nf_skip_egress = skip_egress;
+#endif
 
 	return 0;
 }
@@ -1076,6 +1091,17 @@ int ovs_ct_execute(struct net *net, struct sk_buff *skb,
 					      info->family, skb);
 		if (err)
 			return err;
+
+		/* Reassembly took the first fragment's geometry, and that
+		 * fragment may not have gone through the datapath: it may
+		 * have no MAC header at all, which later actions cannot work
+		 * with, or one of another length than the one the key was
+		 * extracted from.
+		 */
+		if (!skb_mac_header_was_set(skb) ||
+		    skb->data - skb_mac_header(skb) != nh_ofs)
+			goto frag_bad_mac;
+		skb->mac_len = nh_ofs;
 	}
 
 	if (info->commit)
@@ -1091,6 +1117,10 @@ int ovs_ct_execute(struct net *net, struct sk_buff *skb,
 	if (err)
 		ovs_kfree_skb_reason(skb, OVS_DROP_CONNTRACK);
 	return err;
+
+frag_bad_mac:
+	ovs_kfree_skb_reason(skb, OVS_DROP_FRAG_INVALID_MAC_HEADER);
+	return -EINVAL;
 }
 
 int ovs_ct_clear(struct sk_buff *skb, struct sw_flow_key *key)
