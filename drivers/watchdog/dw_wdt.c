@@ -21,6 +21,7 @@
 #include <linux/io.h>
 #include <linux/kernel.h>
 #include <linux/limits.h>
+#include <linux/math64.h>
 #include <linux/module.h>
 #include <linux/moduleparam.h>
 #include <linux/of.h>
@@ -77,7 +78,7 @@ enum dw_wdt_rmod {
 struct dw_wdt_timeout {
 	u32 top_val;
 	unsigned int sec;
-	unsigned int msec;
+	u32 ticks;
 };
 
 struct dw_wdt {
@@ -122,27 +123,25 @@ static void dw_wdt_update_mode(struct dw_wdt *dw_wdt, enum dw_wdt_rmod rmod)
 	dw_wdt->rmod = rmod;
 }
 
-static unsigned int dw_wdt_find_best_top(struct dw_wdt *dw_wdt,
-					 unsigned int timeout, u32 *top_val)
+static const struct dw_wdt_timeout *
+dw_wdt_find_best_top(struct dw_wdt *dw_wdt, unsigned int timeout)
 {
+	u64 ticks = (u64)timeout * dw_wdt->rate;
 	int idx;
 
 	/*
-	 * Find a TOP with timeout greater or equal to the requested number.
-	 * Note we'll select a TOP with maximum timeout if the requested
-	 * timeout couldn't be reached.
+	 * In IRQ mode it takes two TOP periods to reset the system. Compare
+	 * their full duration before rounding to seconds. Keep at least one
+	 * whole second per stage so the pretimeout cannot round down to zero.
 	 */
 	for (idx = 0; idx < DW_WDT_NUM_TOPS; ++idx) {
-		if (dw_wdt->timeouts[idx].sec >= timeout)
-			break;
+		const struct dw_wdt_timeout *top = &dw_wdt->timeouts[idx];
+
+		if (top->sec && (u64)top->ticks * dw_wdt->rmod >= ticks)
+			return top;
 	}
 
-	if (idx == DW_WDT_NUM_TOPS)
-		--idx;
-
-	*top_val = dw_wdt->timeouts[idx].top_val;
-
-	return dw_wdt->timeouts[idx].sec;
+	return &dw_wdt->timeouts[DW_WDT_NUM_TOPS - 1];
 }
 
 static unsigned int dw_wdt_get_min_timeout(struct dw_wdt *dw_wdt)
@@ -166,12 +165,12 @@ static unsigned int dw_wdt_get_max_timeout_ms(struct dw_wdt *dw_wdt)
 	struct dw_wdt_timeout *timeout = &dw_wdt->timeouts[DW_WDT_NUM_TOPS - 1];
 	u64 msec;
 
-	msec = (u64)timeout->sec * MSEC_PER_SEC + timeout->msec;
+	msec = div64_ul((u64)timeout->ticks * MSEC_PER_SEC, dw_wdt->rate);
 
 	return msec < UINT_MAX ? msec : UINT_MAX;
 }
 
-static unsigned int dw_wdt_get_timeout(struct dw_wdt *dw_wdt)
+static const struct dw_wdt_timeout *dw_wdt_get_top(struct dw_wdt *dw_wdt)
 {
 	int top_val = readl(dw_wdt->regs + WDOG_TIMEOUT_RANGE_REG_OFFSET) & 0xF;
 	int idx;
@@ -181,11 +180,7 @@ static unsigned int dw_wdt_get_timeout(struct dw_wdt *dw_wdt)
 			break;
 	}
 
-	/*
-	 * In IRQ mode due to the two stages counter, the actual timeout is
-	 * twice greater than the TOP setting.
-	 */
-	return dw_wdt->timeouts[idx].sec * dw_wdt->rmod;
+	return &dw_wdt->timeouts[idx];
 }
 
 static int dw_wdt_ping(struct watchdog_device *wdd)
@@ -201,21 +196,13 @@ static int dw_wdt_ping(struct watchdog_device *wdd)
 static int dw_wdt_set_timeout(struct watchdog_device *wdd, unsigned int top_s)
 {
 	struct dw_wdt *dw_wdt = to_dw_wdt(wdd);
-	unsigned int timeout;
+	const struct dw_wdt_timeout *top;
 	u32 top_val;
 
-	/*
-	 * Note IRQ mode being enabled means having a non-zero pre-timeout
-	 * setup. In this case we try to find a TOP as close to the half of the
-	 * requested timeout as possible since DW Watchdog IRQ mode is designed
-	 * in two stages way - first timeout rises the pre-timeout interrupt,
-	 * second timeout performs the system reset. So basically the effective
-	 * watchdog-caused reset happens after two watchdog TOPs elapsed.
-	 */
-	timeout = dw_wdt_find_best_top(dw_wdt, DIV_ROUND_UP(top_s, dw_wdt->rmod),
-				       &top_val);
+	top = dw_wdt_find_best_top(dw_wdt, top_s);
+	top_val = top->top_val;
 	if (dw_wdt->rmod == DW_WDT_RMOD_IRQ)
-		wdd->pretimeout = timeout;
+		wdd->pretimeout = top->sec;
 	else
 		wdd->pretimeout = 0;
 
@@ -238,7 +225,7 @@ static int dw_wdt_set_timeout(struct watchdog_device *wdd, unsigned int top_s)
 	 * wdd->max_hw_heartbeat_ms
 	 */
 	if (top_s * 1000 <= wdd->max_hw_heartbeat_ms)
-		wdd->timeout = timeout * dw_wdt->rmod;
+		wdd->timeout = div64_ul((u64)top->ticks * dw_wdt->rmod, dw_wdt->rate);
 	else
 		wdd->timeout = top_s;
 
@@ -322,19 +309,14 @@ static int dw_wdt_restart(struct watchdog_device *wdd,
 static unsigned int dw_wdt_get_timeleft(struct watchdog_device *wdd)
 {
 	struct dw_wdt *dw_wdt = to_dw_wdt(wdd);
-	unsigned int sec;
-	u32 val;
+	u64 ticks;
 
-	val = readl(dw_wdt->regs + WDOG_CURRENT_COUNT_REG_OFFSET);
-	sec = val / dw_wdt->rate;
+	ticks = readl(dw_wdt->regs + WDOG_CURRENT_COUNT_REG_OFFSET);
+	if (dw_wdt->rmod == DW_WDT_RMOD_IRQ &&
+	    !readl(dw_wdt->regs + WDOG_INTERRUPT_STATUS_REG_OFFSET))
+		ticks += dw_wdt_get_top(dw_wdt)->ticks;
 
-	if (dw_wdt->rmod == DW_WDT_RMOD_IRQ) {
-		val = readl(dw_wdt->regs + WDOG_INTERRUPT_STATUS_REG_OFFSET);
-		if (!val)
-			sec += wdd->pretimeout;
-	}
-
-	return sec;
+	return div64_ul(ticks, dw_wdt->rate);
 }
 
 static const struct watchdog_info dw_wdt_ident = {
@@ -462,20 +444,11 @@ static void dw_wdt_handle_tops(struct dw_wdt *dw_wdt, const u32 *tops)
 {
 	struct dw_wdt_timeout tout, *dst;
 	int val, tidx;
-	u64 msec;
 
-	/*
-	 * We walk over the passed TOPs array and calculate corresponding
-	 * timeouts in seconds and milliseconds. The milliseconds granularity
-	 * is needed to distinguish the TOPs with very close timeouts and to
-	 * set the watchdog max heartbeat setting further.
-	 */
 	for (val = 0; val < DW_WDT_NUM_TOPS; ++val) {
 		tout.top_val = val;
-		tout.sec = tops[val] / dw_wdt->rate;
-		msec = (u64)tops[val] * MSEC_PER_SEC;
-		do_div(msec, dw_wdt->rate);
-		tout.msec = msec - ((u64)tout.sec * MSEC_PER_SEC);
+		tout.ticks = tops[val];
+		tout.sec = tout.ticks / dw_wdt->rate;
 
 		/*
 		 * Find a suitable place for the current TOP in the timeouts
@@ -483,10 +456,7 @@ static void dw_wdt_handle_tops(struct dw_wdt *dw_wdt, const u32 *tops)
 		 */
 		for (tidx = 0; tidx < val; ++tidx) {
 			dst = &dw_wdt->timeouts[tidx];
-			if (tout.sec > dst->sec || (tout.sec == dst->sec &&
-			    tout.msec >= dst->msec))
-				continue;
-			else
+			if (tout.ticks < dst->ticks)
 				swap(*dst, tout);
 		}
 
@@ -676,7 +646,7 @@ static int dw_wdt_drv_probe(struct platform_device *pdev)
 	 * devicetree.
 	 */
 	if (dw_wdt_is_enabled(dw_wdt)) {
-		wdd->timeout = dw_wdt_get_timeout(dw_wdt);
+		wdd->timeout = dw_wdt_get_top(dw_wdt)->sec;
 		set_bit(WDOG_HW_RUNNING, &wdd->status);
 	} else {
 		wdd->timeout = DW_WDT_DEFAULT_SECONDS;
