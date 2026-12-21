@@ -234,8 +234,30 @@ static void switch_mode(struct hid_device *hdev, struct hid_haptic_device *hapti
 
 	/* send the report */
 	hid_hw_request(hdev, rep, HID_REQ_SET_REPORT);
-	mutex_unlock(&haptic->auto_trigger_mutex);
+	hid_hw_wait(hdev);
 	haptic->mode = mode;
+	mutex_unlock(&haptic->auto_trigger_mutex);
+}
+
+static bool is_host_mode_usage(u16 hid_usage)
+{
+	return hid_usage == (HID_HP_WAVEFORMPRESS & HID_USAGE) ||
+	       hid_usage == (HID_HP_WAVEFORMRELEASE & HID_USAGE);
+}
+
+static bool has_host_mode_effect(struct ff_device *ff, int skip_id)
+{
+	int i;
+
+	for (i = 0; i < ff->max_effects; i++) {
+		if (i == skip_id || !ff->effect_owners[i])
+			continue;
+		if (ff->effects[i].type == FF_HAPTIC &&
+		    is_host_mode_usage(ff->effects[i].u.haptic.hid_usage))
+			return true;
+	}
+
+	return false;
 }
 
 static int hid_haptic_upload_effect(struct input_dev *dev, struct ff_effect *effect,
@@ -245,7 +267,6 @@ static int hid_haptic_upload_effect(struct input_dev *dev, struct ff_effect *eff
 	struct ff_device *ff = dev->ff;
 	struct hid_haptic_device *haptic = ff->private;
 	int i, ordinal = 0;
-	bool switch_modes = false;
 
 	/* If vendor range, check vendor id and page */
 	if (effect->u.haptic.hid_usage >= (HID_HP_VENDORWAVEFORMMIN & HID_USAGE) &&
@@ -268,15 +289,19 @@ static int hid_haptic_upload_effect(struct input_dev *dev, struct ff_effect *eff
 	fill_effect_buf(haptic, &effect->u.haptic, &haptic->effect[effect->id],
 			ordinal);
 
-	if (effect->u.haptic.hid_usage == (HID_HP_WAVEFORMPRESS & HID_USAGE) ||
-			effect->u.haptic.hid_usage == (HID_HP_WAVEFORMRELEASE & HID_USAGE))
-		switch_modes = true;
-
-	/* If device is in autonomous mode, and the uploaded effect signals userspace
-	 * wants control of the device, change modes
+	/*
+	 * Switch to host-controlled mode when userspace uploads a press or
+	 * release waveform, and switch back to autonomous mode if updating an
+	 * effect removes the last press or release waveform.
 	 */
-	if (switch_modes && haptic->mode == HID_HAPTIC_MODE_DEVICE)
-		switch_mode(hdev, haptic, HID_HAPTIC_MODE_HOST);
+	if (is_host_mode_usage(effect->u.haptic.hid_usage)) {
+		if (haptic->mode == HID_HAPTIC_MODE_DEVICE)
+			switch_mode(hdev, haptic, HID_HAPTIC_MODE_HOST);
+	} else if (old && is_host_mode_usage(old->u.haptic.hid_usage) &&
+		   haptic->mode == HID_HAPTIC_MODE_HOST &&
+		   !has_host_mode_effect(ff, effect->id)) {
+		switch_mode(hdev, haptic, HID_HAPTIC_MODE_DEVICE);
+	}
 
 	return 0;
 }
@@ -342,37 +367,18 @@ static void effect_set_default(struct ff_effect *effect)
 
 static int hid_haptic_erase(struct input_dev *dev, int effect_id)
 {
-	struct hid_haptic_device *haptic = dev->ff->private;
+	struct ff_device *ff = dev->ff;
+	struct hid_haptic_device *haptic = ff->private;
 	struct hid_device *hdev = input_get_drvdata(dev);
 	struct ff_effect effect;
-	int ordinal;
 
 	effect_set_default(&effect);
+	fill_effect_buf(haptic, &effect.u.haptic, &haptic->effect[effect_id],
+			HID_HAPTIC_ORDINAL_WAVEFORMNONE);
 
-	if (effect.u.haptic.hid_usage == (HID_HP_WAVEFORMRELEASE & HID_USAGE)) {
-		ordinal = haptic->release_ordinal;
-		if (!ordinal) {
-			ordinal = HID_HAPTIC_ORDINAL_WAVEFORMNONE;
-			if (haptic->mode == HID_HAPTIC_MODE_HOST)
-				switch_mode(hdev, haptic, HID_HAPTIC_MODE_DEVICE);
-		} else
-			effect.u.haptic.hid_usage = HID_HP_WAVEFORMRELEASE & HID_USAGE;
-
-		fill_effect_buf(haptic, &effect.u.haptic, &haptic->effect[effect_id],
-				ordinal);
-	} else if (effect.u.haptic.hid_usage == (HID_HP_WAVEFORMPRESS & HID_USAGE)) {
-		ordinal = haptic->press_ordinal;
-		if (!ordinal) {
-			ordinal = HID_HAPTIC_ORDINAL_WAVEFORMNONE;
-			if (haptic->mode == HID_HAPTIC_MODE_HOST)
-				switch_mode(hdev, haptic, HID_HAPTIC_MODE_DEVICE);
-		}
-		else
-			effect.u.haptic.hid_usage = HID_HP_WAVEFORMPRESS & HID_USAGE;
-
-		fill_effect_buf(haptic, &effect.u.haptic, &haptic->effect[effect_id],
-				ordinal);
-	}
+	if (haptic->mode == HID_HAPTIC_MODE_HOST &&
+	    !has_host_mode_effect(ff, effect_id))
+		switch_mode(hdev, haptic, HID_HAPTIC_MODE_DEVICE);
 
 	return 0;
 }
