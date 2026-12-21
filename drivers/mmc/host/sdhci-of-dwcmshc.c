@@ -288,6 +288,9 @@
 /* CIT_NS for the JHB100 SoC */
 #define JHB100_CQHCI_CIT_NS		320
 
+/* CIT for Rockchip SoCs: 256 timer cycles at 24 MHz = ~10.66 us */
+#define RK35XX_CQHCI_CIT_NS		10666
+
 struct rk35xx_priv {
 	struct reset_control *reset;
 	u8 txclk_tapnum;
@@ -704,11 +707,6 @@ static void rk35xx_sdhci_cqe_pre_enable(struct mmc_host *mmc)
 	struct sdhci_pltfm_host *pltfm_host = sdhci_priv(host);
 	struct dwcmshc_priv *dwc_priv = sdhci_pltfm_priv(pltfm_host);
 	u32 reg;
-
-	/* Set Send Status Command Idle Timer to 10.66us (256 * 1 / 24) */
-	reg = sdhci_readl(host, dwc_priv->vendor_specific_area2 + CQHCI_SSC1);
-	reg = (reg & ~CQHCI_SSC1_CIT_MASK) | 0x0100;
-	sdhci_writel(host, reg, dwc_priv->vendor_specific_area2 + CQHCI_SSC1);
 
 	reg = sdhci_readl(host, dwc_priv->vendor_specific_area2 + CQHCI_CFG);
 	reg |= CQHCI_ENABLE;
@@ -2160,6 +2158,7 @@ static const struct rockchip_pltfm_data sdhci_dwcmshc_rk3568_pdata = {
 				   SDHCI_QUIRK2_CLOCK_DIV_ZERO_BROKEN,
 		},
 		.cqhci_host_ops = &rk35xx_cqhci_ops,
+		.cqhci_cit_ns = RK35XX_CQHCI_CIT_NS,
 		.init = dwcmshc_rk35xx_init,
 		.postinit = dwcmshc_rk35xx_postinit,
 	},
@@ -2176,6 +2175,7 @@ static const struct rockchip_pltfm_data sdhci_dwcmshc_rk3576_pdata = {
 				   SDHCI_QUIRK2_CLOCK_DIV_ZERO_BROKEN,
 		},
 		.cqhci_host_ops = &rk35xx_cqhci_ops,
+		.cqhci_cit_ns = RK35XX_CQHCI_CIT_NS,
 		.init = dwcmshc_rk35xx_init,
 		.postinit = dwcmshc_rk3576_postinit,
 	},
@@ -2192,6 +2192,7 @@ static const struct rockchip_pltfm_data sdhci_dwcmshc_rk3588_pdata = {
 				   SDHCI_QUIRK2_CLOCK_DIV_ZERO_BROKEN,
 		},
 		.cqhci_host_ops = &rk35xx_cqhci_ops,
+		.cqhci_cit_ns = RK35XX_CQHCI_CIT_NS,
 		.init = dwcmshc_rk35xx_init,
 		.postinit = dwcmshc_rk35xx_postinit,
 	},
