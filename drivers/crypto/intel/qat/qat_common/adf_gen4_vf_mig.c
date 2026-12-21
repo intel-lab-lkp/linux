@@ -357,6 +357,13 @@ static int adf_gen4_vfmig_load_etr_regs(struct adf_mstate_mgr *sub_mgr,
 	u32 pf_bank_nr;
 	int ret;
 
+	if (size < sizeof(struct adf_bank_state)) {
+		dev_dbg(&GET_DEV(accel_dev),
+			"Invalid size %u of regs for vf%d bank%d\n",
+			size, vf_bank_info->vf_nr, vf_bank_info->bank_nr);
+		return -EINVAL;
+	}
+
 	pf_bank_nr = vf_bank_info->bank_nr + vf_bank_info->vf_nr * hw_data->num_banks_per_vf;
 	ret = hw_data->bank_state_restore(accel_dev, pf_bank_nr,
 					  (struct adf_bank_state *)state);
