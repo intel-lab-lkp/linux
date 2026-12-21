@@ -324,24 +324,92 @@ static void vfio_pci_group_get_device_fd(struct vfio_pci_device *device,
 					 const char *bdf, const char *vf_token)
 {
 	__vfio_pci_group_get_device_fd(device, bdf, vf_token);
+
+	/*
+	 * With the iommufd compat container the device is attached to an iommufd
+	 * domain here. IOMMUs without iommufd support (e.g. the sPAPR TCE IOMMU)
+	 * refuse that with EOPNOTSUPP, which just means the mode is unusable.
+	 */
+	if (device->fd < 0 && errno == EOPNOTSUPP &&
+	    device->iommu->mode->container_path &&
+	    !strcmp(device->iommu->mode->container_path, "/dev/iommu")) {
+		fprintf(stderr, "VFIO_GROUP_GET_DEVICE_FD(%s) failed with %s: %s, skipping test.\n",
+			bdf, device->iommu->mode->name, strerror(errno));
+		exit(KSFT_SKIP);
+	}
+
 	VFIO_ASSERT_GE(device->fd, 0);
+}
+
+/*
+ * Return true if the container has an IOMMU driver. The container passes
+ * VFIO_IOMMU_GET_INFO, which has the ioctl number of
+ * VFIO_IOMMU_SPAPR_TCE_GET_INFO too, on to its driver, and fails it with
+ * EINVAL if there is none. Both structures start with argsz.
+ */
+static bool vfio_container_has_iommu(struct iommu *iommu)
+{
+	union {
+		struct vfio_iommu_type1_info type1;
+		struct vfio_iommu_spapr_tce_info spapr;
+		u8 buf[1024];
+	} info = {};
+
+	info.type1.argsz = sizeof(info);
+
+	return !ioctl(iommu->container_fd, VFIO_IOMMU_GET_INFO, &info);
 }
 
 void vfio_container_set_iommu(struct vfio_pci_device *device)
 {
 	struct iommu *iommu = device->iommu;
 	unsigned long iommu_type = iommu->mode->iommu_type;
-	int ret;
+	int ret, err;
 
 	ret = ioctl(iommu->container_fd, VFIO_CHECK_EXTENSION, iommu_type);
 	VFIO_ASSERT_GT(ret, 0, "VFIO IOMMU type %lu not supported\n", iommu_type);
 
 	/*
 	 * Allow multiple threads to race to set the IOMMU type on the
-	 * container. The first will succeed and the rest should fail
-	 * because the IOMMU type is already set.
+	 * container. The first will succeed and the rest fail with EINVAL
+	 * because the IOMMU type is already set (vfio_ioctl_set_iommu()).
+	 * An IOMMU driver returns EINVAL for a group that it cannot attach
+	 * as well, so accept EINVAL only if the container has an IOMMU driver
+	 * by now.
 	 */
-	(void)ioctl(iommu->container_fd, VFIO_SET_IOMMU, (void *)iommu_type);
+	ret = ioctl(iommu->container_fd, VFIO_SET_IOMMU, (void *)iommu_type);
+	err = ret ? errno : 0;
+	if (ret && !(err == EINVAL && vfio_container_has_iommu(iommu))) {
+		/*
+		 * The kernel tries every IOMMU driver and returns the error of
+		 * the last one that accepted the type but could not attach the
+		 * group:
+		 *
+		 *  - ENODEV: no driver accepted the type for this container.
+		 *  - EOPNOTSUPP: the driver cannot be used with the IOMMU of
+		 *    the group, e.g. Type1 on an sPAPR TCE IOMMU group, which
+		 *    cannot allocate the paging domain that Type1 needs.
+		 *  - EINVAL from sPAPR TCE v2: the group does not support
+		 *    dynamic DMA windows, which v2 requires
+		 *    (tce_iommu_attach_group()).
+		 *
+		 * These mean that the mode is not usable with this device:
+		 * skip the fixture variant. This only ends the test process of
+		 * the variant, and the harness does not run teardown for a
+		 * setup that has not completed, so the other variants still
+		 * run. Everything else, including EBUSY, is an unexpected
+		 * failure.
+		 */
+		if (err == ENODEV || err == EOPNOTSUPP ||
+		    (err == EINVAL && iommu_type == VFIO_SPAPR_TCE_v2_IOMMU)) {
+			fprintf(stderr, "VFIO_SET_IOMMU(%s) failed: %s, skipping test.\n",
+				iommu->mode->name, strerror(err));
+			exit(KSFT_SKIP);
+		}
+
+		VFIO_FAIL("VFIO_SET_IOMMU(%s) failed unexpectedly: %s\n",
+			  iommu->mode->name, strerror(err));
+	}
 }
 
 static void vfio_pci_container_setup(struct vfio_pci_device *device,

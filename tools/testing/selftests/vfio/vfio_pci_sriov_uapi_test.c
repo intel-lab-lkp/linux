@@ -163,6 +163,9 @@ TEST(failed_second_open_does_not_clobber_token)
 	struct iommu *iommu;
 	int ret;
 
+	if (!iommu_mode_supported(MODE_IOMMUFD))
+		SKIP(return, "iommufd not supported\n");
+
 	iommu = iommu_init(MODE_IOMMUFD);
 
 	/* Create and bind PF using UUID_1 */

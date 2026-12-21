@@ -45,6 +45,7 @@ const char *iommu_default_mode(void);
 
 /*
  * Initialize an IOMMU of mode @iommu_mode (or iommu_default_mode() if NULL).
+ * Skips the test if the mode is not supported by the running kernel.
  */
 struct iommu *iommu_init(const char *iommu_mode);
 void iommu_cleanup(struct iommu *iommu);

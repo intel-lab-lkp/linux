@@ -569,6 +569,13 @@ struct iommu *iommu_init(const char *iommu_mode)
 
 	iommu->mode = lookup_iommu_mode(iommu_mode);
 
+	if (!__iommu_mode_supported(iommu->mode)) {
+		fprintf(stderr, "IOMMU mode '%s' is not supported by this host, skipping test.\n",
+			iommu->mode->name);
+		free(iommu);
+		exit(KSFT_SKIP);
+	}
+
 	container_path = iommu->mode->container_path;
 	if (container_path) {
 		iommu->container_fd = open(container_path, O_RDWR);
