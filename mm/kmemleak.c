@@ -37,9 +37,10 @@
  *   scan_mutex is held. At the end of a scan, the gray_list is always empty.
  *   Note that the kmemleak_object.use_count is incremented when an object is
  *   added to the gray_list and therefore cannot be freed. This mutex also
- *   prevents multiple users of the "kmemleak" debugfs file together with
- *   modifications to the memory scanning parameters including the scan_thread
- *   pointer
+ *   prevents multiple users of the "kmemleak" debugfs file from running
+ *   concurrent scans or cleanups.
+ * - scan_thread_mutex (mutex): serializes starting and stopping scan_thread
+ *   without holding scan_mutex across kthread_stop().
  *
  * Locks and mutexes are acquired/nested in the following order:
  *
@@ -247,8 +248,10 @@ static unsigned long jiffies_scan_wait;
 static int nr_suspects;
 /* enables or disables the task stacks scanning */
 static int kmemleak_stack_scan = 1;
-/* protects the memory scanning, parameters and debug/kmemleak file access */
+/* protects the memory scanning and debug/kmemleak scan/clear operations */
 static DEFINE_MUTEX(scan_mutex);
+/* serializes start_scan_thread() and stop_scan_thread() */
+static DEFINE_MUTEX(scan_thread_mutex);
 /* setting kmemleak=on, will set this var, skipping the disable */
 static int kmemleak_skip_disable;
 /* If there are leaks that can be reported */
@@ -2192,11 +2195,13 @@ static int kmemleak_scan_thread(void *arg)
 
 /*
  * Start the automatic memory scanning thread. This function must be called
- * with the scan_mutex held.
+ * with scan_thread_mutex held.
  */
 static void start_scan_thread(void)
 {
-	if (scan_thread)
+	lockdep_assert_held(&scan_thread_mutex);
+
+	if (!READ_ONCE(kmemleak_enabled) || scan_thread)
 		return;
 	scan_thread = kthread_run(kmemleak_scan_thread, NULL, "kmemleak");
 	if (IS_ERR(scan_thread)) {
@@ -2206,10 +2211,13 @@ static void start_scan_thread(void)
 }
 
 /*
- * Stop the automatic memory scanning thread.
+ * Stop the automatic memory scanning thread. This function must be called
+ * with scan_thread_mutex held.
  */
 static void stop_scan_thread(void)
 {
+	lockdep_assert_held(&scan_thread_mutex);
+
 	if (scan_thread) {
 		kthread_stop(scan_thread);
 		scan_thread = NULL;
@@ -2401,6 +2409,45 @@ static ssize_t kmemleak_write(struct file *file, const char __user *user_buf,
 		return -EFAULT;
 	buf[buf_size] = 0;
 
+	if (strncmp(buf, "scan=", 5) == 0) {
+		ret = mutex_lock_interruptible(&scan_thread_mutex);
+		if (ret < 0)
+			return ret;
+
+		if (!READ_ONCE(kmemleak_enabled)) {
+			ret = -EPERM;
+		} else if (strncmp(buf, "scan=on", 7) == 0) {
+			start_scan_thread();
+		} else if (strncmp(buf, "scan=off", 8) == 0) {
+			stop_scan_thread();
+		} else {
+			unsigned int secs;
+			unsigned long msecs;
+
+			ret = kstrtouint(buf + 5, 0, &secs);
+			if (!ret) {
+				msecs = secs * MSEC_PER_SEC;
+				if (msecs > UINT_MAX)
+					msecs = UINT_MAX;
+
+				stop_scan_thread();
+				if (msecs) {
+					WRITE_ONCE(jiffies_scan_wait,
+						   msecs_to_jiffies(msecs));
+					start_scan_thread();
+				}
+			}
+		}
+
+		mutex_unlock(&scan_thread_mutex);
+		if (ret < 0)
+			return ret;
+
+		/* ignore the rest of the buffer, only one command at a time */
+		*ppos += size;
+		return size;
+	}
+
 	ret = mutex_lock_interruptible(&scan_mutex);
 	if (ret < 0)
 		return ret;
@@ -2424,28 +2471,7 @@ static ssize_t kmemleak_write(struct file *file, const char __user *user_buf,
 		kmemleak_stack_scan = 1;
 	else if (strncmp(buf, "stack=off", 9) == 0)
 		kmemleak_stack_scan = 0;
-	else if (strncmp(buf, "scan=on", 7) == 0)
-		start_scan_thread();
-	else if (strncmp(buf, "scan=off", 8) == 0)
-		stop_scan_thread();
-	else if (strncmp(buf, "scan=", 5) == 0) {
-		unsigned secs;
-		unsigned long msecs;
-
-		ret = kstrtouint(buf + 5, 0, &secs);
-		if (ret < 0)
-			goto out;
-
-		msecs = secs * MSEC_PER_SEC;
-		if (msecs > UINT_MAX)
-			msecs = UINT_MAX;
-
-		stop_scan_thread();
-		if (msecs) {
-			WRITE_ONCE(jiffies_scan_wait, msecs_to_jiffies(msecs));
-			start_scan_thread();
-		}
-	} else if (strncmp(buf, "scan", 4) == 0)
+	else if (strncmp(buf, "scan", 4) == 0)
 		kmemleak_scan();
 	else if (strncmp(buf, "dump=", 5) == 0)
 		ret = dump_str_object_info(buf + 5);
@@ -2497,7 +2523,9 @@ static void __kmemleak_do_cleanup(void)
  */
 static void kmemleak_do_cleanup(struct work_struct *work)
 {
+	mutex_lock(&scan_thread_mutex);
 	stop_scan_thread();
+	mutex_unlock(&scan_thread_mutex);
 
 	mutex_lock(&scan_mutex);
 	/*
@@ -2528,7 +2556,7 @@ static void kmemleak_disable(void)
 		return;
 
 	/* stop any memory operation tracing */
-	kmemleak_enabled = 0;
+	WRITE_ONCE(kmemleak_enabled, 0);
 
 	/* check whether it is too early for a kernel thread */
 	if (kmemleak_late_initialized)
@@ -2612,9 +2640,9 @@ static int __init kmemleak_late_init(void)
 	}
 
 	if (IS_ENABLED(CONFIG_DEBUG_KMEMLEAK_AUTO_SCAN)) {
-		mutex_lock(&scan_mutex);
+		mutex_lock(&scan_thread_mutex);
 		start_scan_thread();
-		mutex_unlock(&scan_mutex);
+		mutex_unlock(&scan_thread_mutex);
 	}
 
 	pr_info("Kernel memory leak detector initialized (mem pool available: %d)\n",
