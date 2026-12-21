@@ -12972,6 +12972,12 @@ S:	Maintained
 F:	Documentation/devicetree/bindings/iio/multiplexer/io-channel-mux.yaml
 F:	drivers/iio/multiplexer/iio-mux.c
 
+IIO RUST SUPPORT
+M:	Muchamad Coirul Anwar <muchamadcoirulanwar@gmail.com>
+S:	Maintained
+F:	rust/helpers/iio.c
+F:	rust/kernel/iio.rs
+
 IIO SCMI BASED DRIVER
 M:	Jyoti Bhayana <jbhayana@google.com>
 L:	linux-iio@vger.kernel.org
@@ -12996,6 +13002,8 @@ F:	drivers/iio/
 F:	drivers/staging/iio/
 F:	include/dt-bindings/iio/
 F:	include/linux/iio/
+F:	rust/helpers/iio.c
+F:	rust/kernel/iio.rs
 F:	tools/iio/
 
 IIO CORE KUNIT TESTS
