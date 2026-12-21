@@ -3814,7 +3814,7 @@ ssize_t cifs_strict_splice_read(struct file *in, loff_t *ppos,
 		}
 		if (cifs_find_lock_conflict(cfile, *ppos, len,
 					    server->vals->shared_lock_type,
-					    0, NULL, CIFS_READ_OP))
+					    0, NULL, NULL, CIFS_READ_OP))
 			rc = -EACCES;
 		else
 			rc = filemap_splice_read(in, ppos, pipe, len, flags);
