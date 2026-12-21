@@ -536,8 +536,8 @@ out3:
 	ssi_debug_remove_ctrl(ssi);
 #endif
 out2:
-	ssi_remove_controller(ssi);
 	pm_runtime_disable(&pd->dev);
+	ssi_remove_controller(ssi);
 out1:
 	platform_set_drvdata(pd, NULL);
 
@@ -551,13 +551,18 @@ static void ssi_remove(struct platform_device *pd)
 	/* cleanup of of_platform_populate() call */
 	device_for_each_child(&pd->dev, NULL, ssi_remove_ports);
 
+	/*
+	 * Removing the ports may have queued an idle request for the
+	 * controller; make sure no runtime PM callback can run once the
+	 * controller is torn down.
+	 */
+	pm_runtime_disable(&pd->dev);
+
 #ifdef CONFIG_DEBUG_FS
 	ssi_debug_remove_ctrl(ssi);
 #endif
 	ssi_remove_controller(ssi);
 	platform_set_drvdata(pd, NULL);
-
-	pm_runtime_disable(&pd->dev);
 }
 
 #ifdef CONFIG_PM
