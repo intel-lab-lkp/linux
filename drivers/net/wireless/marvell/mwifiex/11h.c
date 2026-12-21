@@ -263,10 +263,12 @@ int mwifiex_11h_handle_radar_detected(struct mwifiex_private *priv,
  * bss config structure, restart AP and indicate channel switch success
  * to cfg80211.
  */
-void mwifiex_dfs_chan_sw_work_queue(struct work_struct *work)
+void mwifiex_dfs_chan_sw_work_queue(struct wiphy *wiphy,
+				    struct wiphy_work *work)
 {
 	struct mwifiex_uap_bss_param *bss_cfg;
-	struct delayed_work *delayed_work = to_delayed_work(work);
+	struct wiphy_delayed_work *delayed_work =
+		container_of(work, struct wiphy_delayed_work, work);
 	struct mwifiex_private *priv =
 			container_of(delayed_work, struct mwifiex_private,
 				     dfs_chan_sw_work);
@@ -288,7 +290,5 @@ void mwifiex_dfs_chan_sw_work_queue(struct work_struct *work)
 
 	mwifiex_dbg(priv->adapter, MSG,
 		    "indicating channel switch completion to kernel\n");
-	wiphy_lock(priv->wdev.wiphy);
 	cfg80211_ch_switch_notify(priv->netdev, &priv->dfs_chandef, 0);
-	wiphy_unlock(priv->wdev.wiphy);
 }

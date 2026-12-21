@@ -673,8 +673,7 @@ struct mwifiex_private {
 	struct cfg80211_chan_def dfs_chandef;
 	struct workqueue_struct *dfs_cac_workqueue;
 	struct delayed_work dfs_cac_work;
-	struct workqueue_struct *dfs_chan_sw_workqueue;
-	struct delayed_work dfs_chan_sw_work;
+	struct wiphy_delayed_work dfs_chan_sw_work;
 	struct cfg80211_beacon_data beacon_after;
 	struct mwifiex_11h_intf_state state_11h;
 	struct mwifiex_ds_mem_rw mem_rw;
@@ -1647,7 +1646,8 @@ struct sk_buff *
 mwifiex_clone_skb_for_tx_status(struct mwifiex_private *priv,
 				struct sk_buff *skb, u8 flag, u64 *cookie);
 void mwifiex_dfs_cac_work_queue(struct work_struct *work);
-void mwifiex_dfs_chan_sw_work_queue(struct work_struct *work);
+void mwifiex_dfs_chan_sw_work_queue(struct wiphy *wiphy,
+				    struct wiphy_work *work);
 void mwifiex_abort_cac(struct mwifiex_private *priv);
 int mwifiex_stop_radar_detection(struct mwifiex_private *priv,
 				 struct cfg80211_chan_def *chandef);
