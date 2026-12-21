@@ -301,7 +301,42 @@ struct ceph_mds_session {
 	struct list_head  s_unsafe;   /* unsafe requests */
 	struct xarray	  s_delegated_inos;
 	atomic_t	  s_num_deleg_inos;
+
+	/* recovery steps check_new_map() leaves to s_recover_work */
+	unsigned long     s_recover_flags;
+	/* reconnects short of memory in this rank state, under mdsc->mutex */
+	unsigned int      s_reconnect_nomem;
+	struct work_struct s_recover_work;
 };
+
+/* s_recover_flags bits */
+#define CEPH_MDS_SESSION_RECOVER_RECONNECT	0 /* reconnect a restarted rank */
+#define CEPH_MDS_SESSION_RECOVER_TARGET		1 /* reconnect an export target */
+#define CEPH_MDS_SESSION_RECOVER_ACTIVE		2 /* the rank went active */
+#define CEPH_MDS_SESSION_RECOVER_STOPPED	3 /* the rank was stopped */
+/*
+ * Not a step but a state: the rank's address changed and no reconnect
+ * to the new address has been started yet.  Changed under mdsc->mutex.
+ * Unlike s_state, which a message still in flight on the old connection
+ * can change, only check_new_map(), send_mds_reconnect() and a forced
+ * close touch it.
+ */
+#define CEPH_MDS_SESSION_NEED_RECONNECT		4
+/*
+ * The last reconnect (owed or to an export target) failed in a way that
+ * retrying in the same rank state won't fix: too many caps and realms
+ * for the messages the MDS takes (-ENOSPC), a path that can't be built,
+ * ...: retry it only when the rank moves on, not on every map or tick.
+ * Changed under mdsc->mutex, like NEED_RECONNECT.
+ */
+#define CEPH_MDS_SESSION_RECONNECT_FAILED	5
+
+/*
+ * Every reconnect attempt resends unsafe requests and cap flushes, which
+ * keeps an MDS in up:reconnect waiting: retry one short of memory only so
+ * many times there.
+ */
+#define CEPH_RECONNECT_NOMEM_RETRIES		3
 
 /*
  * modes of choosing which MDS to send a request to
@@ -541,6 +576,19 @@ struct ceph_mds_client {
 						 excluding setfilelock requests */
 	struct rb_root         request_tree;  /* pending mds requests */
 	struct delayed_work    delayed_work;  /* delayed work */
+
+	/* runs each session's s_recover_work; WQ_MEM_RECLAIM like ceph-msgr */
+	struct workqueue_struct *recover_wq;
+	bool                    recover_stopped; /* under mutex: queue no more */
+	/*
+	 * Under mutex: stopped ranks whose old session still holds caps,
+	 * until its s_recover_work has removed them.  No new session to
+	 * such a rank: ceph_add_cap() would move an old cap onto it.
+	 */
+	unsigned long           stopped_ranks[BITS_TO_LONGS(CEPH_MAX_MDS)];
+	/* export targets to open once their stopped_ranks bit clears */
+	unsigned long           pending_targets[BITS_TO_LONGS(CEPH_MAX_MDS)];
+	bool                    sessions_closed; /* no new sessions */
 	unsigned long    last_renew_caps;  /* last time we renewed our caps */
 	struct list_head cap_delay_list;   /* caps with delayed release */
 	struct list_head cap_idle_delay_list;  /* caps of closed files */
@@ -635,6 +683,7 @@ int ceph_mdsc_wait_for_reset(struct ceph_mds_client *mdsc);
 
 extern int ceph_mdsc_init(struct ceph_fs_client *fsc);
 extern void ceph_mdsc_close_sessions(struct ceph_mds_client *mdsc);
+extern bool ceph_mdsc_msg_stale(struct ceph_mds_session *session);
 extern void ceph_mdsc_force_umount(struct ceph_mds_client *mdsc);
 extern void ceph_mdsc_destroy(struct ceph_fs_client *fsc);
 
