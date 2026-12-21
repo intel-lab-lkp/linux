@@ -222,7 +222,9 @@ static int hvpipe_rtas_recv_msg(char __user *buf, int size)
 	 * so that pipe is not blocked - this func is called
 	 * with NULL buf.
 	 */
+	mutex_lock(&rtas_ibm_receive_hvpipe_msg_lock);
 	ret = rtas_ibm_receive_hvpipe_msg(work_area, &srcID, &bytes_written);
+	mutex_unlock(&rtas_ibm_receive_hvpipe_msg_lock);
 	if (ret) {
 		pr_err("ibm,receive-hvpipe-msg failed with %d\n", ret);
 		goto out;
