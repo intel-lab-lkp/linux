@@ -132,8 +132,8 @@ static const unsigned char max_vals[] = {
 
 static const int NR_TYPES = ARRAY_SIZE(max_vals);
 
-static void kbd_bh(struct tasklet_struct *unused);
-static DECLARE_TASKLET_DISABLED(keyboard_tasklet, kbd_bh);
+static void keyboard_led_handler(struct work_struct *dummy);
+static DECLARE_WORK(keyboard_led_work, keyboard_led_handler);
 
 static struct input_handler kbd_handler;
 static DEFINE_SPINLOCK(kbd_event_lock);
@@ -396,7 +396,7 @@ static void put_queue_utf8(struct vc_data *vc, u32 value)
 /* FIXME: review locking for vt.c callers */
 static void set_leds(void)
 {
-	tasklet_schedule(&keyboard_tasklet);
+	queue_work(system_unbound_wq, &keyboard_led_work);
 }
 
 /*
@@ -1086,11 +1086,11 @@ static int kbd_led_trigger_activate(struct led_classdev *cdev)
 {
 	struct kbd_led_trigger *trigger =
 		container_of(cdev->trigger, struct kbd_led_trigger, trigger);
+	unsigned int local_led_state;
 
-	tasklet_disable(&keyboard_tasklet);
-	if (ledstate != -1U)
-		led_set_brightness(cdev, ledstate & trigger->mask ? LED_FULL : LED_OFF);
-	tasklet_enable(&keyboard_tasklet);
+	local_led_state = READ_ONCE(ledstate);
+	if (local_led_state != -1U)
+		led_set_brightness(cdev, local_led_state & trigger->mask ? LED_FULL : LED_OFF);
 
 	return 0;
 }
@@ -1198,7 +1198,7 @@ static void kbd_init_leds(void)
  */
 static unsigned char getledstate(void)
 {
-	return ledstate & 0xff;
+	return READ_ONCE(ledstate) & 0xff;
 }
 
 void setledstate(struct kbd_struct *kb, unsigned int led)
@@ -1292,14 +1292,14 @@ void vt_kbd_con_stop(unsigned int console)
 }
 
 /*
- * This is the tasklet that updates LED state of LEDs using standard
- * keyboard triggers. The reason we use tasklet is that we need to
+ * This is the workqueue function that updates LED state of LEDs using standard
+ * keyboard triggers. The reason we use workqueue is that we need to
  * handle the scenario when keyboard handler is not registered yet
  * but we already getting updates from the VT to update led state.
  */
-static void kbd_bh(struct tasklet_struct *unused)
+static void keyboard_led_handler(struct work_struct *dummy)
 {
-	unsigned int leds;
+	unsigned int leds, local_led_state;
 
 	scoped_guard(spinlock_irqsave, &led_lock) {
 		leds = getleds();
@@ -1307,13 +1307,14 @@ static void kbd_bh(struct tasklet_struct *unused)
 	}
 
 	if (vt_switch) {
-		ledstate = ~leds;
+		WRITE_ONCE(ledstate, ~leds);
 		vt_switch = false;
 	}
 
-	if (leds != ledstate) {
-		kbd_propagate_led_state(ledstate, leds);
-		ledstate = leds;
+	local_led_state = READ_ONCE(ledstate);
+	if (leds != local_led_state) {
+		kbd_propagate_led_state(local_led_state, leds);
+		WRITE_ONCE(ledstate, leds);
 	}
 }
 
@@ -1604,7 +1605,7 @@ static void kbd_event(struct input_handle *handle, unsigned int event_type,
 			kbd_keycode(event_code, value, kbd_is_hw_raw(handle->dev));
 	}
 
-	tasklet_schedule(&keyboard_tasklet);
+	queue_work(system_unbound_wq, &keyboard_led_work);
 	do_poke_blanked_console = 1;
 	schedule_console_callback();
 }
@@ -1675,12 +1676,11 @@ static void kbd_disconnect(struct input_handle *handle)
  */
 static void kbd_start(struct input_handle *handle)
 {
-	tasklet_disable(&keyboard_tasklet);
+	unsigned int local_led_state;
 
-	if (ledstate != -1U)
-		kbd_update_leds_helper(handle, &ledstate);
-
-	tasklet_enable(&keyboard_tasklet);
+	local_led_state = READ_ONCE(ledstate);
+	if (local_led_state != -1U)
+		kbd_update_leds_helper(handle, &local_led_state);
 }
 
 static const struct input_device_id kbd_ids[] = {
@@ -1730,8 +1730,7 @@ int __init kbd_init(void)
 	if (error)
 		return error;
 
-	tasklet_enable(&keyboard_tasklet);
-	tasklet_schedule(&keyboard_tasklet);
+	queue_work(system_unbound_wq, &keyboard_led_work);
 
 	return 0;
 }
