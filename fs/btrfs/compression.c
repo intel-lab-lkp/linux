@@ -21,6 +21,8 @@
 #include <linux/sched/mm.h>
 #include <linux/log2.h>
 #include <linux/shrinker.h>
+#include <linux/unroll.h>
+#include <linux/wordpart.h>
 #include "misc.h"
 #include "ctree.h"
 #include "fs.h"
@@ -1477,6 +1479,31 @@ static u32 byte_set_size(const struct heuristic_ws *ws)
 	return byte_set_size;
 }
 
+/*
+ * Consecutive copies of a byte, such as padding in fixed-size records,
+ * otherwise cause a chain of dependent updates to the same counter.
+ */
+static void count_bytes(struct heuristic_ws *ws)
+{
+	const u8 *data = ws->sample;
+	unsigned long word;
+	size_t i;
+
+	memset(ws->bucket, 0, sizeof(ws->bucket));
+	for (i = 0; i + sizeof(word) <= ws->sample_size; i += sizeof(word)) {
+		memcpy(&word, data + i, sizeof(word));
+		if (word == REPEAT_BYTE((u8)word)) {
+			ws->bucket[(u8)word].count += sizeof(word);
+			continue;
+		}
+		unrolled_full
+		for (u32 j = 0; j < sizeof(word); j++)
+			ws->bucket[data[i + j]].count++;
+	}
+	for (; i < ws->sample_size; i++)
+		ws->bucket[data[i]].count++;
+}
+
 static bool sample_repeated_patterns(struct heuristic_ws *ws)
 {
 	const u32 half_of_sample = ws->sample_size / 2;
@@ -1546,7 +1573,6 @@ int btrfs_compress_heuristic(struct btrfs_inode *inode, u64 start, u64 end)
 	struct list_head *ws_list = get_workspace(fs_info, 0, 0);
 	struct heuristic_ws *ws;
 	u32 i;
-	u8 byte;
 	int ret = 0;
 
 	ws = list_entry(ws_list, struct heuristic_ws, list);
@@ -1558,12 +1584,7 @@ int btrfs_compress_heuristic(struct btrfs_inode *inode, u64 start, u64 end)
 		goto out;
 	}
 
-	memset(ws->bucket, 0, sizeof(*ws->bucket)*BUCKET_SIZE);
-
-	for (i = 0; i < ws->sample_size; i++) {
-		byte = ws->sample[i];
-		ws->bucket[byte].count++;
-	}
+	count_bytes(ws);
 
 	i = byte_set_size(ws);
 	if (i < BYTE_SET_THRESHOLD) {
