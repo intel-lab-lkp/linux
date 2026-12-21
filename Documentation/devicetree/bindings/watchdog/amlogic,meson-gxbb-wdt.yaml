@@ -24,6 +24,7 @@ properties:
               - amlogic,a4-wdt
               - amlogic,c3-wdt
               - amlogic,s4-wdt
+              - amlogic,sc2-wdt
           - const: amlogic,t7-wdt
 
   reg:
