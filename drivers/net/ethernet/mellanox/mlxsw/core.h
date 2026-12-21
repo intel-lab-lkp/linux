@@ -622,7 +622,8 @@ struct mlxsw_linecard {
 	struct delayed_work status_event_to_dw;
 	u8 provisioned:1,
 	   ready:1,
-	   active:1;
+	   active:1,
+	   status_event_to_pending:1;
 	u16 hw_revision;
 	u16 ini_version;
 	struct mlxsw_linecard_bdev *bdev;

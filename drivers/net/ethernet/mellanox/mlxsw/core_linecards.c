@@ -42,8 +42,9 @@ static void
 mlxsw_linecard_status_event_to_schedule(struct mlxsw_linecard *linecard,
 					enum mlxsw_linecard_status_event_type status_event_type)
 {
-	cancel_delayed_work_sync(&linecard->status_event_to_dw);
+	cancel_delayed_work(&linecard->status_event_to_dw);
 	linecard->status_event_type_to = status_event_type;
+	linecard->status_event_to_pending = true;
 	mlxsw_core_schedule_dw(&linecard->status_event_to_dw,
 			       msecs_to_jiffies(MLXSW_LINECARD_STATUS_EVENT_TO));
 }
@@ -52,8 +53,10 @@ static void
 mlxsw_linecard_status_event_done(struct mlxsw_linecard *linecard,
 				 enum mlxsw_linecard_status_event_type status_event_type)
 {
-	if (linecard->status_event_type_to == status_event_type)
-		cancel_delayed_work_sync(&linecard->status_event_to_dw);
+	if (linecard->status_event_type_to == status_event_type) {
+		linecard->status_event_to_pending = false;
+		cancel_delayed_work(&linecard->status_event_to_dw);
+	}
 }
 
 static const char *
@@ -435,6 +438,8 @@ static int mlxsw_linecard_device_info_update(struct mlxsw_linecard *linecard)
 
 static void mlxsw_linecard_provision_fail(struct mlxsw_linecard *linecard)
 {
+	linecard->status_event_to_pending = false;
+	cancel_delayed_work(&linecard->status_event_to_dw);
 	linecard->provisioned = false;
 	linecard->ready = false;
 	linecard->active = false;
@@ -814,10 +819,14 @@ static void mlxsw_linecard_status_event_to_work(struct work_struct *work)
 			     status_event_to_dw.work);
 
 	mutex_lock(&linecard->lock);
+	if (!linecard->status_event_to_pending ||
+	    delayed_work_pending(&linecard->status_event_to_dw))
+		goto unlock;
 	dev_err(linecard->linecards->bus_info->dev, "linecard %u: Timeout reached waiting on %s status event",
 		linecard->slot_index,
 		mlxsw_linecard_status_event_type_name[linecard->status_event_type_to]);
 	mlxsw_linecard_provision_fail(linecard);
+unlock:
 	mutex_unlock(&linecard->lock);
 }
 
