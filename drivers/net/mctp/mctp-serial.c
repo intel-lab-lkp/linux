@@ -120,6 +120,7 @@ static void mctp_serial_tx_work(struct work_struct *work)
 	switch (dev->txstate) {
 	case STATE_START:
 		dev->txpos = 0;
+		dev->txstate = STATE_HEADER;
 		fallthrough;
 	case STATE_HEADER:
 		buf[0] = BYTE_FRAME;
@@ -151,6 +152,8 @@ static void mctp_serial_tx_work(struct work_struct *work)
 			if (dev->txpos == dev->txlen) {
 				dev->txstate = STATE_TRAILER;
 				dev->txpos = 0;
+			} else {
+				dev->txstate = STATE_DATA;
 			}
 		}
 
