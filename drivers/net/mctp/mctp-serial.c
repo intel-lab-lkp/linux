@@ -299,10 +299,7 @@ static void mctp_serial_push_header(struct mctp_serial *dev, u8 c)
 {
 	switch (dev->rxpos) {
 	case 0:
-		if (c == BYTE_FRAME)
-			dev->rxpos++;
-		else
-			dev->rxstate = STATE_ERR;
+		dev->rxstate = STATE_ERR;
 		break;
 	case 1:
 		if (c == MCTP_SERIAL_VERSION) {
@@ -351,6 +348,18 @@ static void mctp_serial_push_trailer(struct mctp_serial *dev, u8 c)
 
 static void mctp_serial_push(struct mctp_serial *dev, u8 c)
 {
+	/*
+	 * BYTE_FRAME is escaped inside the payload, so an unescaped
+	 * BYTE_FRAME outside STATE_TRAILER is a delimiter.  The two FCS
+	 * bytes in STATE_TRAILER are raw and may legitimately be 0x7e;
+	 * mctp_serial_push_trailer() handles them and the closing flag.
+	 */
+	if (c == BYTE_FRAME && dev->rxstate != STATE_TRAILER) {
+		dev->rxstate = STATE_HEADER;
+		dev->rxpos = 1;
+		return;
+	}
+
 	switch (dev->rxstate) {
 	case STATE_IDLE:
 		dev->rxstate = STATE_HEADER;
@@ -382,8 +391,6 @@ static void mctp_serial_push(struct mctp_serial *dev, u8 c)
 		break;
 
 	case STATE_ERR:
-		if (c == BYTE_FRAME)
-			dev->rxstate = STATE_IDLE;
 		break;
 
 	default:
@@ -560,6 +567,43 @@ static void test_next_chunk_len(struct kunit *test)
 	KUNIT_FAIL_AND_ABORT(test, "Ran out of chunks");
 }
 
+static void test_rx_delimiter_recovery(struct kunit *test)
+{
+	static const u8 fcs_delimiter[] = {
+		BYTE_FRAME, MCTP_SERIAL_VERSION, 0x01, 0x44, 0x7e, 0x17
+	};
+	static const u8 aborted_next[] = {
+		BYTE_FRAME, 0x42, BYTE_FRAME, MCTP_SERIAL_VERSION
+	};
+	static const u8 repeated_flags[] = {
+		BYTE_FRAME, BYTE_FRAME, MCTP_SERIAL_VERSION
+	};
+	struct mctp_serial dev;
+	size_t i;
+
+	memset(&dev, 0, sizeof(dev));
+	dev.rxstate = STATE_IDLE;
+	for (i = 0; i < sizeof(fcs_delimiter); i++)
+		mctp_serial_push(&dev, fcs_delimiter[i]);
+	KUNIT_EXPECT_EQ(test, dev.rxstate, STATE_TRAILER);
+	KUNIT_EXPECT_EQ(test, dev.rxpos, 2);
+	KUNIT_EXPECT_EQ(test, dev.rxfcs_rcvd, 0x7e17);
+
+	memset(&dev, 0, sizeof(dev));
+	dev.rxstate = STATE_IDLE;
+	for (i = 0; i < sizeof(aborted_next); i++)
+		mctp_serial_push(&dev, aborted_next[i]);
+	KUNIT_EXPECT_EQ(test, dev.rxstate, STATE_HEADER);
+	KUNIT_EXPECT_EQ(test, dev.rxpos, 2);
+
+	memset(&dev, 0, sizeof(dev));
+	dev.rxstate = STATE_IDLE;
+	for (i = 0; i < sizeof(repeated_flags); i++)
+		mctp_serial_push(&dev, repeated_flags[i]);
+	KUNIT_EXPECT_EQ(test, dev.rxstate, STATE_HEADER);
+	KUNIT_EXPECT_EQ(test, dev.rxpos, 2);
+}
+
 static struct test_chunk_tx chunk_tx_tests[] = {
 	{
 		.input_len = 5,
@@ -622,6 +666,7 @@ KUNIT_ARRAY_PARAM(chunk_tx, chunk_tx_tests, NULL);
 
 static struct kunit_case mctp_serial_test_cases[] = {
 	KUNIT_CASE_PARAM(test_next_chunk_len, chunk_tx_gen_params),
+	KUNIT_CASE(test_rx_delimiter_recovery),
 	{}
 };
 
