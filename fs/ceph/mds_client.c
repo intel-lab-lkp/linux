@@ -4228,6 +4228,17 @@ static void handle_reply(struct ceph_mds_session *session, struct ceph_msg *msg)
 	/* get request, session */
 	tid = le64_to_cpu(msg->hdr.tid);
 	mutex_lock(&mdsc->mutex);
+	/*
+	 * As in handle_session(): if the session has been torn down since
+	 * mds_dispatch() found it registered, its requests are sent again,
+	 * and an unsafe reply would put the request on the s_unsafe list
+	 * of the torn down session, where no safe reply ever takes it off.
+	 */
+	if (__verify_registered_session(mdsc, session) < 0) {
+		doutc(cl, "tid %llu on a torn down session mds%d\n", tid, mds);
+		mutex_unlock(&mdsc->mutex);
+		return;
+	}
 	req = lookup_get_request(mdsc, tid);
 	if (!req) {
 		doutc(cl, "on unknown tid %llu\n", tid);
@@ -4870,6 +4881,17 @@ static void handle_session(struct ceph_mds_session *session,
 
 skip_cap_auths:
 	mutex_lock(&mdsc->mutex);
+	/*
+	 * mds_dispatch() found the session registered, but it may have
+	 * been torn down since: drop the message, as mds_dispatch() would
+	 * now.  A CLOSE would unregister it a second time.
+	 */
+	if (__verify_registered_session(mdsc, session) < 0) {
+		doutc(cl, "mds%d %s on a torn down session\n", mds,
+		      ceph_session_op_name(op));
+		mutex_unlock(&mdsc->mutex);
+		goto fail;
+	}
 	if (op == CEPH_SESSION_OPEN) {
 		if (mdsc->s_cap_auths) {
 			for (i = 0; i < mdsc->s_cap_auths_num; i++) {
@@ -5012,6 +5034,14 @@ skip_cap_auths:
 		break;
 
 	case CEPH_SESSION_REJECT:
+		if (blocklisted)
+			mdsc->fsc->blocklisted = true;
+		/* as for the OPEN above */
+		if (session->s_state == CEPH_MDS_SESSION_CLOSED) {
+			doutc(cl, "mds%d reject of a torn down session\n",
+			      session->s_mds);
+			break;
+		}
 		WARN_ON(session->s_state != CEPH_MDS_SESSION_OPENING &&
 			session->s_state != CEPH_MDS_SESSION_RECONNECTING);
 		if (session->s_state == CEPH_MDS_SESSION_RECONNECTING)
@@ -5023,8 +5053,6 @@ skip_cap_auths:
 		session->s_state = CEPH_MDS_SESSION_REJECTED;
 		cleanup_session_requests(mdsc, session, false);
 		remove_session_caps(session);
-		if (blocklisted)
-			mdsc->fsc->blocklisted = true;
 		wake = 2; /* for good measure */
 		break;
 
