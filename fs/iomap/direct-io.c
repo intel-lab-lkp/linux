@@ -9,6 +9,7 @@
 #include <linux/pagemap.h>
 #include <linux/iomap.h>
 #include <linux/task_io_accounting_ops.h>
+#include <linux/pci-p2pdma.h>
 #include <linux/fserror.h>
 #include <linux/init.h>
 #include "internal.h"
@@ -587,9 +588,44 @@ out:
 	return ret;
 }
 
+static bool iomap_dio_hole_is_p2pdma(struct iomap_dio *dio, loff_t length)
+{
+	struct iov_iter *iter = dio->submit.iter;
+	struct iov_iter tmp_iter = *iter;
+	struct page **pages = NULL;
+	ssize_t ret;
+	size_t offset0;
+	bool is_p2p = false;
+
+	/* Extract pages, allowing P2PDMA pages */
+	ret = iov_iter_extract_pages(&tmp_iter, &pages, length, 1, ITER_ALLOW_P2PDMA, &offset0);
+	if (ret <= 0)
+		goto out_free_pages;
+
+	if (!is_pci_p2pdma_page(pages[0]))
+		goto out_free_pages;
+
+	is_p2p = true;
+
+out_free_pages:
+	if (pages) {
+		unpin_user_page(pages[0]);
+		kfree(pages);
+	}
+	return is_p2p;
+}
+
 static int iomap_dio_hole_iter(struct iomap_iter *iter, struct iomap_dio *dio)
 {
-	loff_t copied = iov_iter_zero(iomap_length(iter), dio->submit.iter);
+	loff_t length = iomap_length(iter);
+	loff_t copied = 0;
+
+	/* Check if the destination buffer is P2PDMA memory */
+	if (iomap_dio_hole_is_p2pdma(dio, length))
+		/* Use device engine for zero-fill */
+		copied = do_p2pdma_hole_iter(dio->submit.iter, length);
+	if (!copied)
+		copied = iov_iter_zero(length, dio->submit.iter);
 
 	if (dio->flags & IOMAP_DIO_FSBLOCK_ALIGNED) {
 		loff_t aligned_copied = round_down(copied,

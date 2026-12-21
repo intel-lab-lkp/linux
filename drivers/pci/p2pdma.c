@@ -26,6 +26,8 @@ struct pci_p2pdma {
 	bool p2pmem_published;
 	struct xarray map_types;
 	struct p2pdma_provider mem[PCI_STD_NUM_BARS];
+	/* device-side memory fill operation callback */
+	const struct p2pdma_ops *ops;
 };
 
 struct pci_p2pdma_pagemap {
@@ -37,6 +39,126 @@ static struct pci_p2pdma_pagemap *to_p2p_pgmap(struct dev_pagemap *pgmap)
 {
 	return container_of(pgmap, struct pci_p2pdma_pagemap, pgmap);
 }
+
+int pci_p2pdma_set_ops(struct pci_dev *pdev, const struct p2pdma_ops *ops)
+{
+	struct pci_p2pdma *p2pdma;
+
+	p2pdma = rcu_dereference_protected(pdev->p2pdma, 1);
+	if (!p2pdma)
+		return -ENODEV;
+	p2pdma->ops = ops;
+	return 0;
+}
+EXPORT_SYMBOL_GPL(pci_p2pdma_set_ops);
+
+int p2pdma_fill_memory(struct page *page, unsigned long offset,
+			size_t len, u8 value)
+{
+	struct dev_pagemap *pgmap;
+	struct pci_p2pdma_pagemap *p2p_pgmap;
+	struct pci_p2pdma *p2pdma;
+	struct p2pdma_provider *provider;
+	struct pci_dev *pdev;
+	const struct p2pdma_ops *ops;
+	int ret;
+
+	if (!IS_ENABLED(CONFIG_PCI_P2PDMA))
+		return -EOPNOTSUPP;
+
+	if (len == 0)
+		return 0;
+
+	/* Get dev_pagemap and the owning device */
+	pgmap = page_pgmap(page);
+	p2p_pgmap = to_p2p_pgmap(pgmap);
+	provider = p2p_pgmap->mem;
+	pdev = to_pci_dev(provider->owner);
+	p2pdma = rcu_dereference_protected(pdev->p2pdma, 1);
+	ops = p2pdma->ops;
+
+	ret = ops->fill_memory(provider->owner, page, offset, len, value);
+
+	return ret;
+}
+
+static bool device_could_do_p2pdma(struct page *page)
+{
+	struct dev_pagemap *pgmap;
+	struct pci_p2pdma_pagemap *p2p_pgmap;
+	struct pci_dev *pdev;
+
+	pgmap = page_pgmap(page);
+	p2p_pgmap = to_p2p_pgmap(pgmap);
+	pdev = to_pci_dev(p2p_pgmap->mem->owner);
+
+	if (!pdev->p2pdma->ops || !pdev->p2pdma->ops->fill_memory) {
+		WARN_ONCE(1, "p2pdma: dev %s doesn't support zero-filling, ops=NULL\n",
+					dev_name(&pdev->dev));
+		return false;
+	}
+	return true;
+}
+
+loff_t do_p2pdma_hole_iter(struct iov_iter *iter, loff_t length)
+{
+	bool will_pin = iov_iter_extract_will_pin(iter);
+	size_t offset0, remaining = length;
+	ssize_t extract_ret;
+	loff_t total = 0;
+	int i;
+
+	while (remaining > 0) {
+		struct page **pages = NULL;
+		size_t cumulative = 0;
+
+		extract_ret = iov_iter_extract_pages(iter, &pages, remaining,
+					UIO_MAXIOV, ITER_ALLOW_P2PDMA, &offset0);
+
+		if (extract_ret <= 0) {
+			kfree(pages);
+			break;
+		}
+
+		/* Calculate page count for this batch */
+		int nr_pages = DIV_ROUND_UP(extract_ret + offset0, PAGE_SIZE);
+
+		if (!device_could_do_p2pdma(pages[0])) {
+			if (will_pin)
+				unpin_user_pages(pages, nr_pages);
+			iov_iter_revert(iter, extract_ret);
+			kfree(pages);
+			break;
+		}
+
+		/* Call device fill for each page in the batch */
+		for (i = 0; i < nr_pages; i++) {
+			size_t full_len = (i == 0 && offset0 != 0) ? PAGE_SIZE - offset0 : PAGE_SIZE;
+			size_t this_len = min(full_len, (size_t)extract_ret - cumulative);
+			unsigned long page_off = (i == 0) ? offset0 : 0;
+
+			/* Call P2PDMA device fill API */
+			int rc = p2pdma_fill_memory(pages[i], page_off, this_len, 0);
+
+			if (rc < 0) {
+				if (will_pin)
+					unpin_user_pages(pages, nr_pages);
+				iov_iter_revert(iter, extract_ret);
+				kfree(pages);
+				return total;
+			}
+			cumulative += this_len;
+			remaining -= this_len;
+			total += this_len;
+		}
+		if (will_pin)
+			unpin_user_pages(pages, nr_pages);
+		kfree(pages);
+	}
+
+	return total;
+}
+EXPORT_SYMBOL_GPL(do_p2pdma_hole_iter);
 
 static ssize_t size_show(struct device *dev, struct device_attribute *attr,
 			 char *buf)

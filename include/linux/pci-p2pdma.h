@@ -28,6 +28,11 @@ struct p2pdma_provider {
 	u64 bus_offset;
 };
 
+struct p2pdma_ops {
+	int (*fill_memory)(struct device *dev, struct page *page,
+				unsigned long offset, size_t len, u8 value);
+};
+
 enum pci_p2pdma_map_type {
 	/*
 	 * PCI_P2PDMA_MAP_UNKNOWN: Used internally as an initial state before
@@ -88,6 +93,11 @@ ssize_t pci_p2pdma_enable_show(char *page, struct pci_dev *p2p_dev,
 			       bool use_p2pdma);
 enum pci_p2pdma_map_type pci_p2pdma_map_type(struct p2pdma_provider *provider,
 					     struct device *dev);
+loff_t do_p2pdma_hole_iter(struct iov_iter *iter, loff_t length);
+int p2pdma_fill_memory(struct page *page, unsigned long offset,
+			size_t len, u8 value);
+int pci_p2pdma_set_ops(struct pci_dev *pdev, const struct p2pdma_ops *ops);
+
 #else /* CONFIG_PCI_P2PDMA */
 static inline int pcim_p2pdma_init(struct pci_dev *pdev)
 {
@@ -153,6 +163,20 @@ static inline enum pci_p2pdma_map_type
 pci_p2pdma_map_type(struct p2pdma_provider *provider, struct device *dev)
 {
 	return PCI_P2PDMA_MAP_NOT_SUPPORTED;
+}
+static inline loff_t do_p2pdma_hole_iter(struct iov_iter *iter, loff_t length)
+{
+	return 0;
+}
+static inline int p2pdma_fill_memory(struct page *page, unsigned long offset,
+		size_t len, u8 value)
+{
+	return -EOPNOTSUPP;
+}
+static inline int pci_p2pdma_set_ops(struct pci_dev *pdev,
+		const struct p2pdma_ops *ops)
+{
+	return -EOPNOTSUPP;
 }
 #endif /* CONFIG_PCI_P2PDMA */
 
