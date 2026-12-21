@@ -336,8 +336,9 @@ static int k101_im2ba02_prepare(struct drm_panel *panel)
 powerdown:
 	gpiod_set_value(ctx->reset, 0);
 	msleep(50);
+	regulator_bulk_disable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
 
-	return regulator_bulk_disable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
+	return ret;
 }
 
 static int k101_im2ba02_enable(struct drm_panel *panel)
