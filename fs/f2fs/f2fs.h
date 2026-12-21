@@ -3818,6 +3818,12 @@ static inline int f2fs_compressed_file(struct inode *inode)
 		is_inode_flag_set(inode, FI_COMPRESSED_FILE);
 }
 
+static inline bool f2fs_is_compress_released(struct inode *inode)
+{
+	return f2fs_compressed_file(inode) &&
+		is_inode_flag_set(inode, FI_COMPRESS_RELEASED);
+}
+
 static inline bool f2fs_need_compress_data(struct inode *inode)
 {
 	int compress_mode = F2FS_OPTION(F2FS_I_SB(inode)).compress_mode;

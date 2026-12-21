@@ -163,7 +163,7 @@ static vm_fault_t f2fs_vm_page_mkwrite(struct vm_fault *vmf)
 	if (unlikely(IS_IMMUTABLE(inode)))
 		return VM_FAULT_SIGBUS;
 
-	if (is_inode_flag_set(inode, FI_COMPRESS_RELEASED)) {
+	if (f2fs_is_compress_released(inode)) {
 		err = -EIO;
 		goto out;
 	}
@@ -1063,8 +1063,7 @@ int f2fs_truncate_blocks(struct inode *inode, u64 from, bool lock)
 	 * For compressed file, after release compress blocks, don't allow write
 	 * direct, but we should allow write direct after truncate to zero.
 	 */
-	if (f2fs_compressed_file(inode) && !free_from
-			&& is_inode_flag_set(inode, FI_COMPRESS_RELEASED))
+	if (!free_from && f2fs_is_compress_released(inode))
 		clear_inode_flag(inode, FI_COMPRESS_RELEASED);
 
 	if (from != free_from) {
@@ -1266,9 +1265,9 @@ int f2fs_setattr(const struct mnt_idmap *idmap, struct dentry *dentry,
 			return -EPERM;
 		if (!f2fs_is_compress_backend_ready(inode))
 			return -EOPNOTSUPP;
-		if (is_inode_flag_set(inode, FI_COMPRESS_RELEASED) &&
-			!IS_ALIGNED(attr->ia_size,
-			F2FS_BLK_TO_BYTES(sbi, fi->i_cluster_size)))
+		if (f2fs_is_compress_released(inode) &&
+		    !IS_ALIGNED(attr->ia_size,
+				F2FS_BLK_TO_BYTES(sbi, fi->i_cluster_size)))
 			return -EINVAL;
 
 		if (f2fs_is_pinned_file(inode)) {
@@ -2368,6 +2367,17 @@ static long f2fs_fallocate(struct file *file, int mode,
 		goto out;
 	}
 
+	/*
+	 * A released compressed file has given up the blocks reserved for its
+	 * clusters.  Preallocating into it reserves blocks in those clusters
+	 * without the accounting F2FS_IOC_RESERVE_COMPRESS_BLOCKS maintains,
+	 * leaving i_compr_blocks stale, so refuse it like a write.
+	 */
+	if (f2fs_is_compress_released(inode)) {
+		ret = -EOPNOTSUPP;
+		goto out;
+	}
+
 	ret = file_modified(file);
 	if (ret)
 		goto out;
@@ -3334,8 +3344,8 @@ static int f2fs_defragment_range(struct f2fs_sb_info *sbi,
 				F2FS_BYTES_TO_BLK(sbi, range->start + range->len),
 				F2FS_BLK_ALIGN(sbi, i_size_read(inode)));
 
-	if (is_inode_flag_set(inode, FI_COMPRESS_RELEASED) ||
-		f2fs_is_atomic_file(inode)) {
+	if (f2fs_is_compress_released(inode) ||
+	    f2fs_is_atomic_file(inode)) {
 		err = -EINVAL;
 		goto unlock_out;
 	}
@@ -4817,8 +4827,7 @@ static int f2fs_reserve_compress_blocks(struct file *filp, unsigned long arg)
 
 	inode_lock(inode);
 
-	if (!f2fs_compressed_file(inode) ||
-		!is_inode_flag_set(inode, FI_COMPRESS_RELEASED)) {
+	if (!f2fs_is_compress_released(inode)) {
 		ret = -EINVAL;
 		goto unlock_inode;
 	}
@@ -5779,7 +5788,7 @@ static ssize_t f2fs_write_checks(struct kiocb *iocb, struct iov_iter *from)
 	if (IS_IMMUTABLE(inode))
 		return -EPERM;
 
-	if (is_inode_flag_set(inode, FI_COMPRESS_RELEASED))
+	if (f2fs_is_compress_released(inode))
 		return -EPERM;
 
 	count = generic_write_checks(iocb, from);
