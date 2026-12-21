@@ -649,7 +649,7 @@ static int gve_rx_append_frags(struct napi_struct *napi,
 }
 
 static int gve_xdp_tx_dqo(struct gve_priv *priv, struct gve_rx_ring *rx,
-			  struct xdp_buff *xdp)
+			  struct xdp_buff *xdp, bool is_zc)
 {
 	struct gve_tx_ring *tx;
 	struct xdp_frame *xdpf;
@@ -658,7 +658,7 @@ static int gve_xdp_tx_dqo(struct gve_priv *priv, struct gve_rx_ring *rx,
 
 	xdpf = xdp_convert_buff_to_frame(xdp);
 	if (unlikely(!xdpf)) {
-		if (rx->xsk_pool)
+		if (is_zc)
 			xsk_buff_free(xdp);
 		return -ENOSPC;
 	}
@@ -668,6 +668,10 @@ static int gve_xdp_tx_dqo(struct gve_priv *priv, struct gve_rx_ring *rx,
 	spin_lock(&tx->dqo_tx.xdp_lock);
 	err = gve_xdp_xmit_one_dqo(priv, tx, xdpf);
 	spin_unlock(&tx->dqo_tx.xdp_lock);
+
+	/* With zero-copy, xdpf is a copy: free it */
+	if (unlikely(err) && is_zc)
+		xdp_return_frame(xdpf);
 
 	return err;
 }
@@ -683,7 +687,7 @@ static void gve_xsk_done_dqo(struct gve_priv *priv, struct gve_rx_ring *rx,
 		xsk_buff_free(xdp);
 		break;
 	case XDP_TX:
-		if (unlikely(gve_xdp_tx_dqo(priv, rx, xdp)))
+		if (unlikely(gve_xdp_tx_dqo(priv, rx, xdp, true)))
 			goto err;
 		break;
 	case XDP_REDIRECT:
@@ -720,7 +724,7 @@ static void gve_xdp_done_dqo(struct gve_priv *priv, struct gve_rx_ring *rx,
 		gve_free_buffer(rx, buf_state);
 		break;
 	case XDP_TX:
-		err = gve_xdp_tx_dqo(priv, rx, xdp);
+		err = gve_xdp_tx_dqo(priv, rx, xdp, false);
 		if (unlikely(err))
 			goto err;
 		gve_reuse_buffer(rx, buf_state);
