@@ -49,4 +49,17 @@ kvm-riscv-h-y += vmid.o
 
 obj-$(CONFIG_KVM_PVM) += kvm-pvm.o
 
+kvm-pvm-y += pvm/ops.o
+kvm-pvm-y += pvm/pvm.o
 kvm-pvm-y += pvm/host_mmu.o
+kvm-pvm-y += pvm/switcher.o
+
+CFLAGS_pvm/asm-offsets.o := -I$(src)/pvm
+AFLAGS_pvm/switcher.o := -I$(obj)/pvm
+
+$(obj)/pvm/switcher.o: $(obj)/pvm/pvm_asm_offsets.h
+
+$(obj)/pvm/pvm_asm_offsets.h: $(obj)/pvm/asm-offsets.s FORCE
+	$(call filechk,offsets,__PVM_ASM_OFFSETS_H__)
+
+targets += pvm/asm-offsets.s pvm/pvm_asm_offsets.h

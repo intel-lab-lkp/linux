@@ -1097,6 +1097,38 @@ unsigned long pvm_active_satp(struct vcpu_pvm *v)
 	return SATP_SV39 | (root >> PAGE_SHIFT);
 }
 
+void pvm_shadow_invlpg_root(struct vcpu_pvm *v, unsigned long root_pa, unsigned long va)
+{
+	unsigned long *pt = (unsigned long *)pvm_pa_to_hva(root_pa);
+	int end_slot = (root_pa == v->user_root_pa) ? 256 : PVM_GUEST_SUP_SLOT_END;
+	unsigned long irqflags;
+	int l;
+
+	/* Never descend into host-aliased PGD slots on a guest TLB flush. */
+	if (((va >> 30) & 0x1ff) >= end_slot)
+		return;
+
+	raw_spin_lock_irqsave(&v->mmu_lock, irqflags);
+	for (l = 2; l > 0; l--) {
+		unsigned int idx = (va >> (12 + 9 * l)) & 0x1ff;
+		unsigned long pte = pt[idx];
+
+		if (!(pte & PVM_PTE_V)) {
+			raw_spin_unlock_irqrestore(&v->mmu_lock, irqflags);
+			return;
+		}
+		if (pte & PVM_PTE_LEAF) {
+			if (l == 1)
+				pvm_zap_l1_slot(v->vcpu.kvm, pt, idx);
+			raw_spin_unlock_irqrestore(&v->mmu_lock, irqflags);
+			return;
+		}
+		pt = (unsigned long *)pvm_pa_to_hva((pte >> 10) << 12);
+	}
+	pvm_zap_l0_slot(v->vcpu.kvm, pt, (va >> 12) & 0x1ff);
+	raw_spin_unlock_irqrestore(&v->mmu_lock, irqflags);
+}
+
 /*
  * Detach each PGD slot under mmu_lock, then free the detached subtree outside
  * the lock so concurrent WP walks or PTE insertions never touch freed pages.
