@@ -996,6 +996,7 @@ L:	linux-sunxi@lists.linux.dev
 S:	Maintained
 F:	Documentation/devicetree/bindings/mailbox/allwinner,sun55i-a523-msgbox.yaml
 F:	drivers/mailbox/sun55i*
+F:	drivers/mailbox/tests/sun55i_msgbox_kunit.c
 
 ALLWINNER SUN55I REMOTEPROC DRIVER
 M:	Tim Michals <tcmichals@gmail.com>
