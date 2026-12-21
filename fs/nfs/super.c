@@ -1075,6 +1075,13 @@ static void nfs_fill_super(struct super_block *sb, struct nfs_fs_context *ctx)
 		break;
 	case 4:
 		sb->s_iflags |= SB_I_NOUMASK;
+#if IS_ENABLED(CONFIG_NFS_V4)
+		if (server->attr_bitmask[0] & FATTR4_WORD0_ACL)
+			sb->s_iflags |= SB_I_NFS4ACL;
+		if ((server->attr_bitmask[1] & FATTR4_WORD1_DACL) &&
+		    (server->attr_bitmask[1] & FATTR4_WORD1_SACL))
+			sb->s_iflags |= SB_I_NFS41ACL;
+#endif
 		sb->s_time_gran = 1;
 		sb->s_time_min = S64_MIN;
 		sb->s_time_max = S64_MAX;
