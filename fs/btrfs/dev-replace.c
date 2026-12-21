@@ -79,6 +79,7 @@ int btrfs_init_dev_replace(struct btrfs_fs_info *fs_info)
 	BTRFS_PATH_AUTO_FREE(path);
 	int item_size;
 	struct btrfs_dev_replace_item *ptr;
+	struct btrfs_device *tgtdev;
 	u64 src_devid;
 
 	if (!dev_root)
@@ -154,18 +155,20 @@ no_valid_dev_replace_entry_found:
 	case BTRFS_IOCTL_DEV_REPLACE_STATE_NEVER_STARTED:
 	case BTRFS_IOCTL_DEV_REPLACE_STATE_FINISHED:
 	case BTRFS_IOCTL_DEV_REPLACE_STATE_CANCELED:
-		/*
-		 * We don't have an active replace item but if there is a
-		 * replace target, fail the mount.
-		 */
-		if (unlikely(btrfs_find_device(fs_info->fs_devices, &args))) {
-			btrfs_err(fs_info,
-"replace without active item, run 'device scan --forget' on the target device");
-			ret = -EUCLEAN;
-		} else {
-			dev_replace->srcdev = NULL;
-			dev_replace->tgtdev = NULL;
+		/* A leftover replace target, we can safely unlink it. */
+		tgtdev = btrfs_find_device(fs_info->fs_devices, &args);
+		if (tgtdev) {
+			if (unlikely(tgtdev->fs_devices->seeding)) {
+				btrfs_err(fs_info,
+				"invalid seed fs with replace target device");
+				return -EUCLEAN;
+			}
+			btrfs_warn(fs_info, "removing stale replace target device %s",
+				   btrfs_dev_name(tgtdev));
+			btrfs_free_stale_replace_tgtdev(tgtdev);
 		}
+		dev_replace->srcdev = NULL;
+		dev_replace->tgtdev = NULL;
 		break;
 	case BTRFS_IOCTL_DEV_REPLACE_STATE_STARTED:
 	case BTRFS_IOCTL_DEV_REPLACE_STATE_SUSPENDED:

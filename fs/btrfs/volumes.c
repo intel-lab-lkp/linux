@@ -1085,8 +1085,8 @@ static void __btrfs_free_extra_devids(struct btrfs_fs_devices *fs_devices,
 		}
 
 		/*
-		 * We have already validated the presence of BTRFS_DEV_REPLACE_DEVID,
-		 * in btrfs_init_dev_replace() so just continue.
+		 * BTRFS_DEV_REPLACE_DEVID is handled later in
+		 * btrfs_init_dev_replace(), once the replace item is read.
 		 */
 		if (device->devid == BTRFS_DEV_REPLACE_DEVID)
 			continue;
@@ -2599,29 +2599,65 @@ void btrfs_rm_dev_replace_free_srcdev(struct btrfs_device *srcdev)
 	mutex_unlock(&uuid_mutex);
 }
 
+static void unlink_replace_tgtdev(struct btrfs_device *tgtdev)
+{
+	struct btrfs_fs_devices *fs_devices = tgtdev->fs_info->fs_devices;
+
+	lockdep_assert_held(&fs_devices->device_list_mutex);
+
+	ASSERT(tgtdev->devid == BTRFS_DEV_REPLACE_DEVID);
+
+	/*
+	 * Replace target is never accounted in rw_devices nor added to
+	 * alloc_list. So only reduce open_devices and num_devices.
+	 */
+	if (tgtdev->bdev)
+		fs_devices->open_devices--;
+	fs_devices->num_devices--;
+
+	btrfs_assign_next_active_device(tgtdev, NULL);
+
+	list_del_rcu(&tgtdev->dev_list);
+}
+
 void btrfs_destroy_dev_replace_tgtdev(struct btrfs_device *tgtdev,
 				      bool allow_freeze)
 {
 	struct btrfs_fs_devices *fs_devices = tgtdev->fs_info->fs_devices;
 
 	mutex_lock(&fs_devices->device_list_mutex);
-
 	btrfs_sysfs_remove_device(tgtdev);
-
-	if (tgtdev->bdev)
-		fs_devices->open_devices--;
-
-	fs_devices->num_devices--;
-
-	btrfs_assign_next_active_device(tgtdev, NULL);
-
-	list_del_rcu(&tgtdev->dev_list);
-
+	unlink_replace_tgtdev(tgtdev);
 	mutex_unlock(&fs_devices->device_list_mutex);
 
 	btrfs_scratch_superblocks(tgtdev->fs_info, tgtdev);
 
 	btrfs_close_bdev(tgtdev, allow_freeze);
+	synchronize_rcu();
+	btrfs_free_device(tgtdev);
+}
+
+/*
+ * Remove a replace target device found at mount time without a running
+ * replace.
+ *
+ * Called before sysfs is set up, and the device never had its freeze denied.
+ */
+void btrfs_free_stale_replace_tgtdev(struct btrfs_device *tgtdev)
+{
+	struct btrfs_fs_info *fs_info = tgtdev->fs_info;
+	struct btrfs_fs_devices *fs_devices = fs_info->fs_devices;
+
+	mutex_lock(&uuid_mutex);
+	mutex_lock(&fs_devices->device_list_mutex);
+	unlink_replace_tgtdev(tgtdev);
+	mutex_unlock(&fs_devices->device_list_mutex);
+	mutex_unlock(&uuid_mutex);
+
+	if (test_bit(BTRFS_DEV_STATE_WRITEABLE, &tgtdev->dev_state))
+		btrfs_scratch_superblocks(fs_info, tgtdev);
+
+	btrfs_close_bdev(tgtdev, false);
 	synchronize_rcu();
 	btrfs_free_device(tgtdev);
 }
