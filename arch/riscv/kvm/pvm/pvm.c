@@ -40,6 +40,8 @@ void pvm_vcpu_refresh_sip(struct vcpu_pvm *v)
 	raw_spin_lock_irqsave(&v->sip_lock, flags);
 	__pvm_vcpu_refresh_sip(v);
 	raw_spin_unlock_irqrestore(&v->sip_lock, flags);
+	if (v->pvcs_enabled)
+		pvm_pvcs_update_ip(v, (v->v_sip & v->v_sie) != 0);
 }
 
 static void pvm_vcpu_set_timer_pending(struct vcpu_pvm *v, bool pending)
@@ -50,6 +52,7 @@ static void pvm_vcpu_set_timer_pending(struct vcpu_pvm *v, bool pending)
 	v->timer_pending = pending;
 	__pvm_vcpu_refresh_sip(v);
 	raw_spin_unlock_irqrestore(&v->sip_lock, flags);
+	pvm_pvcs_update_ip(v, (READ_ONCE(v->v_sip) & READ_ONCE(v->v_sie)) != 0);
 }
 
 static void pvm_vcpu_set_sw_ssip(struct vcpu_pvm *v, unsigned long val)
@@ -60,6 +63,7 @@ static void pvm_vcpu_set_sw_ssip(struct vcpu_pvm *v, unsigned long val)
 	v->sw_ssip = val & 0x2UL;
 	__pvm_vcpu_refresh_sip(v);
 	raw_spin_unlock_irqrestore(&v->sip_lock, flags);
+	pvm_pvcs_update_ip(v, (READ_ONCE(v->v_sip) & READ_ONCE(v->v_sie)) != 0);
 }
 
 static inline unsigned long tf_get(struct pvm_trap_frame *tf, int idx)
@@ -184,6 +188,7 @@ static void pvm_deliver_trap(struct vcpu_pvm *v, unsigned long cause, unsigned l
 	v->v_stval = tval;
 	v->v_sstatus = (v->v_sstatus & ~(SR_SPP | SR_SIE | SR_SPIE | SR_FS)) |
 		       spp | (sie ? SR_SPIE : 0) | fs;
+	pvm_pvcs_set_if(v, false);
 
 	if (v->mode == PVM_MODE_USER) {
 		v->mode = PVM_MODE_SUPERVISOR;
@@ -200,6 +205,10 @@ static int pvm_maybe_inject_irq(struct vcpu_pvm *v)
 	unsigned long pending = v->v_sip & v->v_sie;
 	int bit = -1;
 
+	if (v->pvcs_enabled) {
+		pvm_pvcs_sync_if(v);
+		pvm_pvcs_update_ip(v, pending != 0);
+	}
 	if (!pending)
 		return 0;
 	if (v->mode == PVM_MODE_SUPERVISOR && !(v->v_sstatus & SR_SIE))
@@ -215,6 +224,14 @@ static int pvm_maybe_inject_irq(struct vcpu_pvm *v)
 		return 0;
 
 	pvm_vcpu_refresh_sip(v);
+	if (v->pvcs_enabled) {
+		int rc = pvm_pvcs_deliver_event(v, (1UL << 63) | (unsigned long)bit, 0);
+
+		if (rc == -EAGAIN)
+			return -EAGAIN;
+		if (!rc)
+			return 1;
+	}
 	pvm_deliver_trap(v, (1UL << 63) | (unsigned long)bit, 0);
 	return 1;
 }
@@ -227,6 +244,8 @@ static unsigned long pvm_vcsr_read(struct vcpu_pvm *v, int csr, int *ok)
 	*ok = 1;
 	switch (csr) {
 	case 0x100:
+		if (v->pvcs_enabled)
+			pvm_pvcs_sync_if(v);
 		val = (v->v_sstatus & ~SR_SD) |
 		      (((v->v_sstatus & SR_FS) == SR_FS) ? SR_SD : 0);
 		break;
@@ -310,9 +329,13 @@ static void pvm_vcsr_write(struct vcpu_pvm *v, int csr, unsigned long val, int *
 			v->hctx.loaded_satp = 0;
 		}
 		v->v_sstatus = (v->v_sstatus & SR_UXL) | val;
+		if (v->pvcs_enabled)
+			pvm_pvcs_set_if(v, val & SR_SIE);
 		break;
 	case 0x104:
 		v->v_sie = val & 0x222;
+		if (v->pvcs_enabled)
+			pvm_pvcs_update_ip(v, (v->v_sip & v->v_sie) != 0);
 		break;
 	case 0x105:
 		v->v_stvec = val & ~2UL;
@@ -408,6 +431,7 @@ static bool pvm_emulate_priv_insn(struct vcpu_pvm *v, u32 insn)
 			unsigned long new_sie = (old & SR_SPIE) ? SR_SIE : 0;
 
 			v->v_sstatus = (old & ~(SR_SPP | SR_SIE | SR_SPIE)) | SR_SPIE | new_sie;
+			pvm_pvcs_set_if(v, new_sie);
 			tf->sepc = v->v_sepc;
 			if (to_user) {
 				v->mode = PVM_MODE_USER;
@@ -675,6 +699,7 @@ static void pvm_handle_sbi(struct vcpu_pvm *v)
 				unsigned long sl_flags;
 
 				raw_spin_lock_irqsave(&tv->sip_lock, sl_flags);
+				tv->pvcs_enabled = false;
 				tv->guest_idle = false;
 				tv->mmio_pending = false;
 				tv->need_gup = false;
@@ -699,6 +724,7 @@ static void pvm_handle_sbi(struct vcpu_pvm *v)
 				smp_store_release(&tv->mp_state, KVM_MP_STATE_RUNNABLE);
 				tv->hsm_starting = false;
 				raw_spin_unlock_irqrestore(&tv->sip_lock, sl_flags);
+					pvm_pvcs_update_ip(tv, false);
 			}
 			kvm_vcpu_kick(target);
 		} else if (fid == 1) { /* hart_stop */
@@ -1210,8 +1236,22 @@ unsigned long pvm_vcpu_trap_handler(struct vcpu_pvm *v, struct pvm_trap_frame *t
 
 	if (cause == 8) {
 		if (v->mode == PVM_MODE_SUPERVISOR) {
+			int hc = pvm_pvcs_hypercall(v);
+
+			if (hc == 2)
+				goto out_host;
+			if (hc == 1)
+				goto resume_guest;
 			pvm_handle_sbi(v);
 		} else {
+			if (v->pvcs_enabled) {
+				int rc = pvm_pvcs_deliver_event(v, 8, 0);
+
+				if (rc == -EAGAIN)
+					goto out_host;
+				if (!rc)
+					goto resume_guest;
+			}
 			pvm_deliver_trap(v, 8, 0);
 			goto resume_guest;
 		}
@@ -1222,24 +1262,51 @@ unsigned long pvm_vcpu_trap_handler(struct vcpu_pvm *v, struct pvm_trap_frame *t
 			unsigned long pa = pvm_guest_walk(v, tf->sepc, NULL, NULL);
 			unsigned long hva;
 
+			if (v->need_gup)
+				goto out_host;
 			if (pa != PVM_INVALID_GPA && !pvm_gpa_to_hva(v, pa, &hva, false) &&
 			    !((tf->sepc & (PAGE_SIZE - 1)) == PAGE_SIZE - 2))
 				insn = *(u32 *)hva;
 		}
 		if (!pvm_emulate_priv_insn(v, insn)) {
+			if (v->pvcs_enabled) {
+				int rc = pvm_pvcs_deliver_event(v, 2, insn);
+
+				if (rc == -EAGAIN)
+					goto out_host;
+				if (!rc)
+					goto resume_guest;
+			}
 			pvm_deliver_trap(v, 2, insn);
 			goto resume_guest;
 		}
 	} else if (cause == 12 || cause == 13 || cause == 15) {
 		if (!pvm_resolve_fault(v)) {
+			if (v->pvcs_enabled) {
+				int rc = pvm_pvcs_deliver_event(v, cause, tf->stval);
+
+				if (rc == -EAGAIN)
+					goto out_host;
+				if (!rc)
+					goto resume_guest;
+			}
 			pvm_deliver_trap(v, cause, tf->stval);
 			goto resume_guest;
 		}
 	} else {
+		if (v->pvcs_enabled) {
+			int rc = pvm_pvcs_deliver_event(v, cause, tf->stval);
+
+			if (rc == -EAGAIN)
+				goto out_host;
+			if (!rc)
+				goto resume_guest;
+		}
 		pvm_deliver_trap(v, cause, tf->stval);
 		goto resume_guest;
 	}
 
+out_host:
 	if (v->exit_to_host) {
 		local_irq_disable();
 		srcu_read_unlock(&v->vcpu.kvm->srcu, srcu_idx);
@@ -1247,6 +1314,8 @@ unsigned long pvm_vcpu_trap_handler(struct vcpu_pvm *v, struct pvm_trap_frame *t
 	}
 
 resume_guest:
+	if (v->pvcs_enabled)
+		pvm_pvcs_sync_if(v);
 	/*
 	 * Reflect emulated sstatus writes (FS, SUM, MXR) on U-mode re-entry.
 	 * Hardware SIE must stay 0 in the switcher and SPIE=1 on sret; guest
@@ -1371,6 +1440,8 @@ int pvm_vcpu_run(struct kvm_vcpu *vcpu)
 			break;
 		}
 		pvm_service_tlb_flush(v);
+		if (xchg(&v->pvcs_dirty, 0))
+			pvm_pvcs_mark_dirty(v);
 		if (READ_ONCE(v->mp_state) != KVM_MP_STATE_RUNNABLE) {
 			kvm_pvm_vcpu_block(vcpu);
 			if (need_resched())
@@ -1643,6 +1714,10 @@ out_signal:;
 			 * re-entering the guest.
 			 */
 			pvm_vcpu_refresh_sip(v);
+			if (v->pvcs_enabled) {
+				pvm_pvcs_sync_if(v);
+				pvm_pvcs_update_ip(v, (v->v_sip & v->v_sie) != 0);
+			}
 			if ((v->v_sip & v->v_sie) &&
 			    (v->mode == PVM_MODE_USER || (v->v_sstatus & SR_SIE))) {
 				v->guest_idle = false;
@@ -2114,10 +2189,17 @@ void pvm_vcpu_uninit_pvm(struct kvm_vcpu *vcpu)
 
 	hrtimer_cancel(&v->timer);
 	{
+		struct page *old_page;
 		unsigned long sl_flags;
 
 		raw_spin_lock_irqsave(&v->sip_lock, sl_flags);
+		old_page = v->pvcs_page;
+		v->pvcs_page = NULL;
+		v->pvcs_enabled = false;
+		v->pvcs_registered = false;
 		raw_spin_unlock_irqrestore(&v->sip_lock, sl_flags);
+		if (old_page)
+			put_page(old_page);
 	}
 	kvm_pvm_aia_vcpu_deinit(vcpu);
 	pvm_mmu_destroy_vcpu(v);
