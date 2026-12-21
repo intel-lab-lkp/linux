@@ -198,34 +198,17 @@ static inline void __mutex_clear_flag(struct mutex *lock, unsigned long flag)
 }
 
 /*
- * Add @waiter to the @lock wait_list and set the FLAG_WAITERS flag if it's
- * the first waiter.
- *
- * When @pos, @waiter is added before the waiter indicated by @pos. Otherwise
- * @waiter will be added to the tail of the list.
+ * Add @waiter to the tail of the @lock wait_list and set the FLAG_WAITERS
+ * flag if it's the first waiter.
  */
 static void
-__mutex_add_waiter(struct mutex *lock, struct mutex_waiter *waiter,
-		   struct mutex_waiter *pos)
+__mutex_add_waiter(struct mutex *lock, struct mutex_waiter *waiter)
 	__must_hold(&lock->wait_lock)
 {
 	struct mutex_waiter *first = lock->first_waiter;
 
 	hung_task_set_blocker(lock, BLOCKER_TYPE_MUTEX);
 	debug_mutex_add_waiter(lock, waiter, current);
-
-	if (pos) {
-		/*
-		 * Insert @waiter before @pos.
-		 */
-		list_add_tail(&waiter->list, &pos->list);
-		/*
-		 * If @pos == @first, then @waiter will be the new first.
-		 */
-		if (pos == first)
-			lock->first_waiter = waiter;
-		return;
-	}
 
 	if (first) {
 		list_add_tail(&waiter->list, &first->list);
@@ -677,7 +660,7 @@ __mutex_lock_common(struct mutex *lock, unsigned int state, unsigned int subclas
 
 	if (!use_ww_ctx) {
 		/* add waiting tasks to the end of the waitqueue (FIFO): */
-		__mutex_add_waiter(lock, &waiter, NULL);
+		__mutex_add_waiter(lock, &waiter);
 	} else {
 		/*
 		 * Add in stamp order, waking up waiters that must kill
