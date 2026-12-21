@@ -340,6 +340,8 @@ int adf_sysfs_init(struct adf_accel_dev *accel_dev)
 {
 	int ret;
 
+	init_rwsem(&accel_dev->sysfs.lock);
+
 	ret = devm_device_add_group(&GET_DEV(accel_dev), &qat_group);
 	if (ret) {
 		dev_err(&GET_DEV(accel_dev),
