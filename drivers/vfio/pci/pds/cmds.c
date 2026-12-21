@@ -4,6 +4,7 @@
 #include <linux/io.h>
 #include <linux/types.h>
 #include <linux/delay.h>
+#include <linux/overflow.h>
 
 #include <linux/pds/pds_common.h>
 #include <linux/pds/pds_core_if.h>
@@ -221,7 +222,7 @@ static int pds_vfio_dma_map_lm_file(struct device *dev,
 	lm_file->num_sge = lm_file->sg_table.nents;
 
 	/* alloc sgl */
-	sgl_size = lm_file->num_sge * sizeof(struct pds_lm_sg_elem);
+	sgl_size = array_size(lm_file->num_sge, sizeof(*sgl));
 	sgl = kzalloc(sgl_size, GFP_KERNEL);
 	if (!sgl) {
 		err = -ENOMEM;

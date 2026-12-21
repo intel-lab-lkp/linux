@@ -23,7 +23,7 @@ struct pds_vfio_lm_file {
 	struct sg_table sg_table;	/* SG table for backing pages */
 	struct pds_lm_sg_elem *sgl;	/* DMA mapping */
 	dma_addr_t sgl_addr;
-	u16 num_sge;
+	u32 num_sge;		/* Same width as sg_table.nents */
 	struct scatterlist *last_offset_sg;	/* Iterator */
 	unsigned int sg_last_entry;
 	unsigned long last_offset;

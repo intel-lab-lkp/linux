@@ -252,8 +252,8 @@ static int pds_vfio_get_save_file(struct pds_vfio_pci_device *pds_vfio)
 
 	dev_dbg(dev, "save status, size = %lld\n", size);
 
-	if (!size) {
-		dev_err(dev, "invalid state size\n");
+	if (!size || size > sizeof(union pds_lm_dev_state)) {
+		dev_err(dev, "invalid state size %llu\n", size);
 		return -EIO;
 	}
 
