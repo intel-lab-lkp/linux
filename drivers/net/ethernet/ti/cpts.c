@@ -198,8 +198,8 @@ static void cpts_update_cur_time(struct cpts *cpts, int match,
 	/* use spin_lock_irqsave() here as it has to run very fast */
 	spin_lock_irqsave(&cpts->lock, flags);
 	ptp_read_system_prets(sts);
-	cpts_write32(cpts, TS_PUSH, ts_push);
-	cpts_read32(cpts, ts_push);
+	writel(TS_PUSH, &cpts->reg->ts_push);
+	(void)readl(&cpts->reg->ts_push);
 	ptp_read_system_postts(sts);
 	spin_unlock_irqrestore(&cpts->lock, flags);
 
