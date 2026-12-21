@@ -56,6 +56,22 @@ static inline void isc_update_v4l2_ctrls(struct isc_device *isc)
 	v4l2_ctrl_s_ctrl(isc->gb_off_ctrl, ctrls->offset[ISC_HIS_CFG_MODE_GB]);
 }
 
+/* Same as isc_update_v4l2_ctrls(), but with the control handler lock held. */
+static inline void __isc_update_v4l2_ctrls(struct isc_device *isc)
+{
+	struct isc_ctrls *ctrls = &isc->ctrls;
+
+	__v4l2_ctrl_s_ctrl(isc->r_gain_ctrl, ctrls->gain[ISC_HIS_CFG_MODE_R]);
+	__v4l2_ctrl_s_ctrl(isc->b_gain_ctrl, ctrls->gain[ISC_HIS_CFG_MODE_B]);
+	__v4l2_ctrl_s_ctrl(isc->gr_gain_ctrl, ctrls->gain[ISC_HIS_CFG_MODE_GR]);
+	__v4l2_ctrl_s_ctrl(isc->gb_gain_ctrl, ctrls->gain[ISC_HIS_CFG_MODE_GB]);
+
+	__v4l2_ctrl_s_ctrl(isc->r_off_ctrl, ctrls->offset[ISC_HIS_CFG_MODE_R]);
+	__v4l2_ctrl_s_ctrl(isc->b_off_ctrl, ctrls->offset[ISC_HIS_CFG_MODE_B]);
+	__v4l2_ctrl_s_ctrl(isc->gr_off_ctrl, ctrls->offset[ISC_HIS_CFG_MODE_GR]);
+	__v4l2_ctrl_s_ctrl(isc->gb_off_ctrl, ctrls->offset[ISC_HIS_CFG_MODE_GB]);
+}
+
 static inline void isc_update_awb_ctrls(struct isc_device *isc)
 {
 	struct isc_ctrls *ctrls = &isc->ctrls;
@@ -1395,6 +1411,14 @@ static void isc_awb_work(struct work_struct *w)
 		return;
 
 	/*
+	 * ctrls->awb, gains and offsets are also changed by isc_s_awb_ctrl(),
+	 * which runs with the control handler lock held. Take the same lock so
+	 * that the one time white balance completion below cannot overwrite a
+	 * mode that userspace has just selected.
+	 */
+	v4l2_ctrl_lock(isc->awb_ctrl);
+
+	/*
 	 * only update if we have all the required histograms and controls
 	 * if awb has been disabled, we need to reset registers as well.
 	 */
@@ -1417,10 +1441,12 @@ static void isc_awb_work(struct work_struct *w)
 			dev_info(isc->dev,
 				 "Completed one time white-balance adjustment.\n");
 			/* update the v4l2 controls values */
-			isc_update_v4l2_ctrls(isc);
+			__isc_update_v4l2_ctrls(isc);
 			ctrls->awb = ISC_WB_NONE;
 		}
 	}
+	v4l2_ctrl_unlock(isc->awb_ctrl);
+
 	regmap_write(regmap, ISC_HIS_CFG + isc->offsets.his,
 		     hist_id | baysel | ISC_HIS_CFG_RAR);
 
