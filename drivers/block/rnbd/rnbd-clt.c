@@ -1072,7 +1072,7 @@ static bool rnbd_clt_dev_add_to_requeue(struct rnbd_clt_dev *dev,
 			/* Paired with rnbd_put_permit(). Set a bit first
 			 * and then observe the busy counter.
 			 */
-			smp_mb__before_atomic();
+			smp_mb__after_atomic();
 		}
 		if (atomic_read(&sess->busy)) {
 			list_add_tail(&q->requeue_list, &cpu_q->requeue_list);
