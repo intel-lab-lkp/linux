@@ -24325,6 +24325,7 @@ RME BABYFACE PRO DRIVER (PROPRIETARY MODE)
 M:	Ismaïl Bahloul <ismail@ismailbahloul.com>
 L:	linux-sound@vger.kernel.org
 S:	Maintained
+F:	Documentation/sound/cards/babyface-pro.rst
 F:	sound/usb/babyfacepro/
 
 RNBD BLOCK DRIVERS
