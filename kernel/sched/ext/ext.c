@@ -133,6 +133,17 @@ DEFINE_STATIC_KEY_FALSE(__scx_enabled);
 DEFINE_PERCPU_RWSEM(scx_fork_rwsem);
 static atomic_t scx_enable_state_var = ATOMIC_INIT(SCX_DISABLED);
 static DEFINE_RAW_SPINLOCK(scx_bypass_lock);
+
+/*
+ * PM bypass state. scx_pm_depth counts the PM cycles in progress, from their
+ * PREPARE to their POST notification. Use a counter because PM cycles can nest.
+ * scx_root is published under scx_pm_mutex, so that the published root holds
+ * the PM bypass iff scx_pm_depth is non-zero, even if the root is replaced
+ * during a PM cycle.
+ */
+static DEFINE_MUTEX(scx_pm_mutex);
+static int scx_pm_depth;
+
 static bool scx_init_task_enabled;
 static bool scx_task_switch_enabled;
 static bool scx_switching_all;
@@ -8825,8 +8836,16 @@ static void scx_root_enable_workfn(struct kthread_work *work)
 	/*
 	 * Make the scheduler instance visible. Must be inside cpus_read_lock().
 	 * See handle_hotplug().
+	 *
+	 * If a PM cycle is in progress, the PREPARE bypass was taken on the
+	 * previous root, if any. Take it on @sch while publishing it under
+	 * scx_pm_mutex, so that the last POST finds it held.
 	 */
-	rcu_assign_pointer(scx_root, sch);
+	scoped_guard (mutex, &scx_pm_mutex) {
+		rcu_assign_pointer(scx_root, sch);
+		if (scx_pm_depth)
+			scx_bypass(sch, true);
+	}
 
 	ret = scx_link_sched(sch);
 	if (ret) {
@@ -9956,28 +9975,34 @@ static int scx_pm_handler(struct notifier_block *nb, unsigned long event, void *
 		break;
 	}
 
-	guard(rcu)();
-
-	sch = rcu_dereference(scx_root);
-	if (!sch)
-		return NOTIFY_OK;
-
 	/*
 	 * SCX schedulers often have userspace components which are sometimes
 	 * involved in critial scheduling paths. PM operations involve freezing
 	 * userspace which can lead to scheduling misbehaviors including stalls.
 	 * Let's bypass while PM operations are in progress.
+	 *
+	 * PM cycles can nest, and the root can be replaced during a PM cycle. A
+	 * root published while scx_pm_depth is non-zero takes the PM bypass in
+	 * scx_root_enable_workfn(), so only the first PREPARE and the last POST
+	 * need to act on the root.
 	 */
+	guard(mutex)(&scx_pm_mutex);
+	guard(rcu)();
+
+	sch = rcu_dereference(scx_root);
+
 	switch (event) {
 	case PM_HIBERNATION_PREPARE:
 	case PM_SUSPEND_PREPARE:
 	case PM_RESTORE_PREPARE:
-		scx_bypass(sch, true);
+		if (!scx_pm_depth++ && sch)
+			scx_bypass(sch, true);
 		break;
 	case PM_POST_HIBERNATION:
 	case PM_POST_SUSPEND:
 	case PM_POST_RESTORE:
-		scx_bypass(sch, false);
+		if (!--scx_pm_depth && sch)
+			scx_bypass(sch, false);
 		break;
 	}
 
