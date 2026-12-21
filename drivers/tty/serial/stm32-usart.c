@@ -591,8 +591,7 @@ static int stm32_usart_rx_dma_start_or_resume(struct uart_port *port)
 	/* Push current DMA transaction in the pending queue */
 	ret = dma_submit_error(dmaengine_submit(desc));
 	if (ret) {
-		dmaengine_terminate_sync(stm32_port->rx_ch);
-		stm32_port->rx_dma_busy = false;
+		stm32_usart_rx_dma_terminate(stm32_port);
 		return ret;
 	}
 
