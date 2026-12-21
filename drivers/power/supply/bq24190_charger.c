@@ -167,8 +167,15 @@
  */
 
 /* REG00[2:0] (IINLIM) in uAh */
-static const int bq24190_isc_iinlim_values[] = {
+#define BQ24190_ISC_IINLIM_VALUES_LEN	8
+
+static const int bq24190_isc_iinlim_values[BQ24190_ISC_IINLIM_VALUES_LEN] = {
 	 100000,  150000,  500000,  900000, 1200000, 1500000, 2000000, 3000000
+};
+
+/* The BQ2429x step 4 is 1 A, not 1.2 A */
+static const int bq24296_isc_iinlim_values[BQ24190_ISC_IINLIM_VALUES_LEN] = {
+	 100000,  150000,  500000,  900000, 1000000, 1500000, 2000000, 3000000
 };
 
 /* REG02[7:2] (ICHG) in uAh */
@@ -248,6 +255,7 @@ struct bq24190_dev_info {
 
 struct bq24190_chip_info {
 	int ichg_array_size;
+	const int *iinlim_values;
 #ifdef CONFIG_REGULATOR
 	const struct regulator_desc *vbus_desc;
 #endif
@@ -1300,8 +1308,8 @@ static int bq24190_charger_get_iinlimit(struct bq24190_dev_info *bdi,
 	ret = bq24190_get_field_val(bdi, BQ24190_REG_ISC,
 			BQ24190_REG_ISC_IINLIM_MASK,
 			BQ24190_REG_ISC_IINLIM_SHIFT,
-			bq24190_isc_iinlim_values,
-			ARRAY_SIZE(bq24190_isc_iinlim_values), &iinlimit);
+			bdi->info->iinlim_values,
+			BQ24190_ISC_IINLIM_VALUES_LEN, &iinlimit);
 	if (ret < 0)
 		return ret;
 
@@ -1315,8 +1323,8 @@ static int bq24190_charger_set_iinlimit(struct bq24190_dev_info *bdi,
 	return bq24190_set_field_val(bdi, BQ24190_REG_ISC,
 			BQ24190_REG_ISC_IINLIM_MASK,
 			BQ24190_REG_ISC_IINLIM_SHIFT,
-			bq24190_isc_iinlim_values,
-			ARRAY_SIZE(bq24190_isc_iinlim_values), val->intval);
+			bdi->info->iinlim_values,
+			BQ24190_ISC_IINLIM_VALUES_LEN, val->intval);
 }
 
 static int bq24190_charger_get_batfet_ctrl(struct bq24190_dev_info *bdi,
@@ -2060,6 +2068,7 @@ static int bq24190_get_config(struct bq24190_dev_info *bdi)
 
 static const struct bq24190_chip_info bq24190_chip_info_tbl[] = {
 	[BQ24190] = {
+		.iinlim_values = bq24190_isc_iinlim_values,
 		.ichg_array_size = ARRAY_SIZE(bq24190_ccc_ichg_values),
 #ifdef CONFIG_REGULATOR
 		.vbus_desc = &bq24190_vbus_desc,
@@ -2071,6 +2080,7 @@ static const struct bq24190_chip_info bq24190_chip_info_tbl[] = {
 		.set_otg_vbus = bq24190_set_otg_vbus,
 	},
 	[BQ24192] = {
+		.iinlim_values = bq24190_isc_iinlim_values,
 		.ichg_array_size = ARRAY_SIZE(bq24190_ccc_ichg_values),
 #ifdef CONFIG_REGULATOR
 		.vbus_desc = &bq24190_vbus_desc,
@@ -2082,6 +2092,7 @@ static const struct bq24190_chip_info bq24190_chip_info_tbl[] = {
 		.set_otg_vbus = bq24190_set_otg_vbus,
 	},
 	[BQ24192i] = {
+		.iinlim_values = bq24190_isc_iinlim_values,
 		.ichg_array_size = ARRAY_SIZE(bq24190_ccc_ichg_values),
 #ifdef CONFIG_REGULATOR
 		.vbus_desc = &bq24190_vbus_desc,
@@ -2093,6 +2104,7 @@ static const struct bq24190_chip_info bq24190_chip_info_tbl[] = {
 		.set_otg_vbus = bq24190_set_otg_vbus,
 	},
 	[BQ24193] = {
+		.iinlim_values = bq24190_isc_iinlim_values,
 		.ichg_array_size = ARRAY_SIZE(bq24190_ccc_ichg_values),
 #ifdef CONFIG_REGULATOR
 		.vbus_desc = &bq24190_vbus_desc,
@@ -2104,6 +2116,7 @@ static const struct bq24190_chip_info bq24190_chip_info_tbl[] = {
 		.set_otg_vbus = bq24190_set_otg_vbus,
 	},
 	[BQ24196] = {
+		.iinlim_values = bq24190_isc_iinlim_values,
 		.ichg_array_size = ARRAY_SIZE(bq24190_ccc_ichg_values),
 #ifdef CONFIG_REGULATOR
 		.vbus_desc = &bq24190_vbus_desc,
@@ -2115,6 +2128,7 @@ static const struct bq24190_chip_info bq24190_chip_info_tbl[] = {
 		.set_otg_vbus = bq24190_set_otg_vbus,
 	},
 	[BQ24296] = {
+		.iinlim_values = bq24296_isc_iinlim_values,
 		.ichg_array_size = BQ24296_CCC_ICHG_VALUES_LEN,
 #ifdef CONFIG_REGULATOR
 		.vbus_desc = &bq24296_vbus_desc,
@@ -2126,6 +2140,7 @@ static const struct bq24190_chip_info bq24190_chip_info_tbl[] = {
 		.set_otg_vbus = bq24296_set_otg_vbus,
 	},
 	[BQ24297] = {
+		.iinlim_values = bq24296_isc_iinlim_values,
 		.ichg_array_size = BQ24296_CCC_ICHG_VALUES_LEN,
 #ifdef CONFIG_REGULATOR
 		.vbus_desc = &bq24296_vbus_desc,
