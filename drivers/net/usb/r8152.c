@@ -1372,7 +1372,7 @@ int get_registers(struct r8152 *tp, u16 value, u16 index, u16 size, void *data)
 	int ret;
 	void *tmp;
 
-	tmp = kmalloc(size, GFP_KERNEL);
+	tmp = kzalloc(size, GFP_KERNEL);
 	if (!tmp)
 		return -ENOMEM;
 
@@ -1420,6 +1420,10 @@ static int generic_ocp_read(struct r8152 *tp, u16 index, u16 size,
 {
 	u16 limit = 64;
 	int ret = 0;
+
+	/* Most callers ignore errors, so do not hand them stack contents */
+	if (data)
+		memset(data, 0, size);
 
 	if (test_bit(RTL8152_INACCESSIBLE, &tp->flags))
 		return -ENODEV;
