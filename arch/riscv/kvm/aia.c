@@ -35,6 +35,7 @@ EXPORT_SYMBOL_GPL(kvm_riscv_aia_nr_hgei);
 unsigned int kvm_riscv_aia_max_ids;
 DEFINE_STATIC_KEY_FALSE(kvm_riscv_aia_available);
 EXPORT_SYMBOL_GPL(kvm_riscv_aia_available);
+DEFINE_STATIC_KEY_FALSE(kvm_riscv_aia_sw_only);
 
 static inline unsigned long aia_hvictl_value(bool ext_irq_pending)
 {
@@ -781,4 +782,31 @@ void kvm_riscv_aia_exit(void)
 }
 EXPORT_SYMBOL_GPL(kvm_riscv_aia_exit);
 
+int kvm_riscv_aia_pvm_register(void)
+{
+	int rc;
+
+	/* Pure software AIA (EMUL mode): no HGEI hardware files on PVM hosts */
+	atomic_set(&kvm_riscv_aia_nr_hgei, 0);
+	kvm_riscv_aia_max_ids = IMSIC_MAX_ID;
+
+	rc = kvm_register_device_ops(&kvm_riscv_aia_device_ops,
+				     KVM_DEV_TYPE_RISCV_AIA);
+	if (rc)
+		return rc;
+	static_branch_enable(&kvm_riscv_aia_available);
+	static_branch_enable(&kvm_riscv_aia_sw_only);
+	return 0;
+}
+EXPORT_SYMBOL_GPL(kvm_riscv_aia_pvm_register);
+
+void kvm_riscv_aia_pvm_unregister(void)
+{
+	if (!kvm_riscv_aia_available())
+		return;
+	kvm_unregister_device_ops(KVM_DEV_TYPE_RISCV_AIA);
+	static_branch_disable(&kvm_riscv_aia_sw_only);
+	static_branch_disable(&kvm_riscv_aia_available);
+}
+EXPORT_SYMBOL_GPL(kvm_riscv_aia_pvm_unregister);
 

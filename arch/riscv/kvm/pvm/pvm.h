@@ -258,6 +258,9 @@ int pvm_vcpu_set_reg(struct kvm_vcpu *vcpu, const struct kvm_one_reg *reg);
 
 /* Virtual interrupt, timer, and AIA state */
 void pvm_vcpu_refresh_sip(struct vcpu_pvm *v);
+bool pvm_aia_is_csr(int csr);
+bool pvm_aia_vcsr_rmw(struct vcpu_pvm *v, int csr, unsigned long *old,
+		      unsigned long new_val, unsigned long wr_mask);
 
 /* Whitelist of ISA extensions actually virtualized by PVM */
 static const unsigned short pvm_isa_ext_whitelist[] = {

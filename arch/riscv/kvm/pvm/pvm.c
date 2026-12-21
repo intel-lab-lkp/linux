@@ -447,6 +447,30 @@ static bool pvm_emulate_priv_insn(struct vcpu_pvm *v, u32 insn)
 		bool write = true;
 
 		src = (funct3 & 4) ? (unsigned long)rs1 : tf_get(tf, rs1);
+		if (pvm_aia_is_csr(csr)) {
+			unsigned long wr_mask;
+			/* Single atomic RMW against the software IMSIC state */
+			switch (funct3 & 3) {
+			case 1:
+				wr_mask = -1UL;
+				new_val = src;
+				break;
+			case 2:
+				wr_mask = (rs1 == 0) ? 0 : src;
+				new_val = -1UL;
+				break;
+			default:
+				wr_mask = (rs1 == 0) ? 0 : src;
+				new_val = 0;
+				break;
+			}
+			if (!pvm_aia_vcsr_rmw(v, csr, &old, new_val, wr_mask))
+				return false;
+			tf_set(tf, rd, old);
+			tf->sepc += 4;
+			return true;
+		}
+
 		old = pvm_vcsr_read(v, csr, &ok);
 		if (!ok)
 			return false;
@@ -2118,11 +2142,17 @@ static int __init pvm_init(void)
 	r = kvm_riscv_backend_register(&kvm_riscv_pvm_ops);
 	if (r)
 		return r;
-	r = kvm_init(sizeof(struct vcpu_pvm), __alignof__(struct vcpu_pvm), THIS_MODULE);
+	r = kvm_riscv_aia_pvm_register();
 	if (r)
 		goto err_unregister;
+	r = kvm_init(sizeof(struct vcpu_pvm), __alignof__(struct vcpu_pvm), THIS_MODULE);
+	if (r)
+		goto err_aia_unreg;
+	pr_info("kvm-pvm: in-kernel AIA (APLIC + IMSIC EMUL) registered\n");
 	pr_info("kvm-pvm: RISC-V PVM backend registered\n");
 	return 0;
+err_aia_unreg:
+	kvm_riscv_aia_pvm_unregister();
 err_unregister:
 	kvm_riscv_backend_unregister(&kvm_riscv_pvm_ops);
 	return r;
@@ -2132,6 +2162,7 @@ module_init(pvm_init);
 static void __exit pvm_exit(void)
 {
 	kvm_exit();
+	kvm_riscv_aia_pvm_unregister();
 	kvm_riscv_backend_unregister(&kvm_riscv_pvm_ops);
 }
 module_exit(pvm_exit);

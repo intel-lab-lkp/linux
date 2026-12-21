@@ -51,6 +51,7 @@ obj-$(CONFIG_KVM_PVM) += kvm-pvm.o
 
 kvm-pvm-y += pvm/ops.o
 kvm-pvm-y += pvm/pvm.o
+kvm-pvm-y += pvm/aia_pvm.o
 kvm-pvm-y += pvm/host_mmu.o
 kvm-pvm-y += pvm/switcher.o
 
