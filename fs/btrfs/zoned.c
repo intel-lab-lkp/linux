@@ -2763,10 +2763,11 @@ int btrfs_zone_finish(struct btrfs_block_group *block_group)
  * Here nothing is left to write: the block group is read-only and empty,
  * relocation waited for its reservations and ordered extents, and
  * relocate_block_group() committed the transaction. So only wait for extent
- * buffer writeback and finish it as fully written. do_zone_finish(bg, false)
- * would take it read-only again, which for a system block group can allocate
- * a system chunk under ro_block_group_mutex and finish another block group to
- * activate it, taking the mutex again.
+ * buffer writeback and for a queued or running zone finish work, and finish
+ * the block group as fully written. do_zone_finish(bg, false) would take it
+ * read-only again, which for a system block group can allocate a system chunk
+ * under ro_block_group_mutex and finish another block group to activate it,
+ * taking the mutex again.
  */
 void btrfs_zone_finish_relocated(struct btrfs_block_group *block_group)
 {
@@ -2779,6 +2780,7 @@ void btrfs_zone_finish_relocated(struct btrfs_block_group *block_group)
 	if (block_group->flags & (BTRFS_BLOCK_GROUP_METADATA | BTRFS_BLOCK_GROUP_SYSTEM))
 		wait_eb_writebacks(block_group);
 
+	btrfs_zoned_flush_finish_work(block_group);
 	ret = do_zone_finish(block_group, true);
 	if (ret)
 		btrfs_warn(fs_info,
@@ -2967,6 +2969,33 @@ void btrfs_schedule_zone_finish_bg(struct btrfs_block_group *bg,
 	bg->last_eb = eb;
 	INIT_WORK(&bg->zone_finish_work, btrfs_zone_finish_endio_workfn);
 	queue_work(system_dfl_wq, &bg->zone_finish_work);
+}
+
+/*
+ * Wait for the zone finish work of a block group before the block group is
+ * removed. Unmount waits only for the works of the block groups in the tree.
+ */
+void btrfs_zoned_flush_finish_work(struct btrfs_block_group *bg)
+{
+	/* The work is initialized when it is queued the first time. */
+	if (bg->zone_finish_work.func)
+		flush_work(&bg->zone_finish_work);
+}
+
+/*
+ * Wait for the zone finish works of all block groups. Unmount calls this before
+ * it stops the workers and frees the block groups.
+ */
+void btrfs_zoned_flush_finish_works(struct btrfs_fs_info *fs_info)
+{
+	struct btrfs_block_group *bg;
+
+	if (!btrfs_is_zoned(fs_info))
+		return;
+
+	for (bg = btrfs_lookup_first_block_group(fs_info, 0); bg;
+	     bg = btrfs_next_block_group(bg))
+		btrfs_zoned_flush_finish_work(bg);
 }
 
 void btrfs_clear_data_reloc_bg(struct btrfs_block_group *bg)
@@ -3302,7 +3331,18 @@ int btrfs_reset_unused_block_groups(struct btrfs_space_info *space_info, u64 num
 			 */
 			if (!spin_trylock(&bg->lock))
 				continue;
-			if (btrfs_is_block_group_used(bg) || bg->zone_unusable < bg->length) {
+			/*
+			 * A queued or running zone_finish_work would finish the
+			 * zones after the reset. Nothing is left to write to an
+			 * unused block group, and no new work can be queued.
+			 * work_busy() is exact then: it reports the work from
+			 * queue_work() until the work function returns. The
+			 * work is initialized when it is queued the first time.
+			 */
+			if (btrfs_is_block_group_used(bg) ||
+			    bg->zone_unusable < bg->length ||
+			    (bg->zone_finish_work.func &&
+			     work_busy(&bg->zone_finish_work))) {
 				spin_unlock(&bg->lock);
 				continue;
 			}
