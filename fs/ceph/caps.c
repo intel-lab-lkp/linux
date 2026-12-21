@@ -716,6 +716,12 @@ void ceph_add_cap(struct inode *inode,
 
 	cap = __get_cap_for_mds(ci, mds);
 	if (!cap) {
+		spin_lock(&session->s_cap_lock);
+		/* torn down, see remove_session_caps() */
+		if (session->s_caps_removed) {
+			spin_unlock(&session->s_cap_lock);
+			return;
+		}
 		cap = *new_cap;
 		*new_cap = NULL;
 
@@ -730,7 +736,6 @@ void ceph_add_cap(struct inode *inode,
 
 		/* add to session cap list */
 		cap->session = session;
-		spin_lock(&session->s_cap_lock);
 		list_add_tail(&cap->session_caps, &session->s_caps);
 		session->s_nr_caps++;
 		atomic64_inc(&mdsc->metric.total_caps);
@@ -4499,6 +4504,7 @@ static void handle_cap_export(struct inode *inode, struct ceph_mds_caps *ex,
 	u32 t_issue_seq, t_mseq;
 	int target, issued;
 	int mds = session->s_mds;
+	bool replaced;
 
 	if (ph) {
 		t_cap_id = le64_to_cpu(ph->cap_id);
@@ -4565,6 +4571,9 @@ retry:
 		tcap = new_cap;
 		ceph_add_cap(inode, tsession, t_cap_id, issued, 0,
 			     t_issue_seq - 1, t_mseq, (u64)-1, flag, &new_cap);
+		/* added none because tsession was torn down? */
+		if (new_cap)
+			goto refused;
 
 		if (!list_empty(&ci->i_cap_flush_list) &&
 		    ci->i_auth_cap == tcap) {
@@ -4582,6 +4591,7 @@ retry:
 	up_read(&mdsc->snap_rwsem);
 	mutex_unlock(&session->s_mutex);
 
+open_target:
 	/* open target session */
 	tsession = ceph_mdsc_open_export_target_session(mdsc, target);
 	if (!IS_ERR(tsession)) {
@@ -4600,6 +4610,10 @@ retry:
 			ceph_put_mds_session(tsession);
 			return;
 		}
+		/* it may be reopened after its caps were removed */
+		mutex_lock(&mdsc->mutex);
+		__ceph_mdsc_readmit_caps(mdsc, tsession);
+		mutex_unlock(&mdsc->mutex);
 		new_cap = ceph_get_cap(mdsc, NULL);
 	} else if (ceph_sessions_torn_down(mdsc->fsc)) {
 		return;
@@ -4609,6 +4623,26 @@ retry:
 		target = -1;
 		mutex_lock(&session->s_mutex);
 	}
+	goto retry;
+
+refused:
+	spin_unlock(&ci->i_ceph_lock);
+	up_read(&mdsc->snap_rwsem);
+	mutex_unlock(&session->s_mutex);
+	mutex_unlock(&tsession->s_mutex);
+	replaced = !ceph_mdsc_session_registered(mdsc, tsession);
+	ceph_put_mds_session(tsession);
+	tsession = NULL;
+	ceph_put_cap(mdsc, new_cap);
+	new_cap = NULL;
+	if (ceph_sessions_torn_down(mdsc->fsc))
+		return;
+	/* unregistered: try its replacement */
+	if (replaced)
+		goto open_target;
+	/* e.g. rejected: as for target < 0 */
+	target = -1;
+	mutex_lock(&session->s_mutex);
 	goto retry;
 
 out_unlock:
