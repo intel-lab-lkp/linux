@@ -28,24 +28,11 @@ static struct dma_fence *dma_fence_chain_get_prev(struct dma_fence_chain *chain)
 	return prev;
 }
 
-/**
- * dma_fence_chain_walk - chain walking function
- * @fence: current chain node
- *
- * Walk the chain to the next node. Returns the next fence or NULL if we are at
- * the end of the chain. Garbage collects chain nodes which are already
- * signaled.
- */
-struct dma_fence *dma_fence_chain_walk(struct dma_fence *fence)
+static __always_inline struct dma_fence *
+dma_fence_chain_skip_signaled(struct dma_fence_chain *chain, unsigned int *budget)
 {
-	struct dma_fence_chain *chain, *prev_chain;
+	struct dma_fence_chain *prev_chain;
 	struct dma_fence *prev, *replacement, *tmp;
-
-	chain = to_dma_fence_chain(fence);
-	if (!chain) {
-		dma_fence_put(fence);
-		return NULL;
-	}
 
 	while ((prev = dma_fence_chain_get_prev(chain))) {
 
@@ -69,8 +56,53 @@ struct dma_fence *dma_fence_chain_walk(struct dma_fence *fence)
 		else
 			dma_fence_put(replacement);
 		dma_fence_put(prev);
+
+		if (budget && --(*budget) == 0)
+			return NULL;
 	}
 
+	return prev;
+}
+
+/**
+ * dma_fence_chain_prune - prune a batch of completed predecessors
+ * @fence: chain head, referenced by the caller
+ * @budget: maximum number of unlink attempts
+ *
+ * Stop at the first unsignaled predecessor. Count failed exchanges against
+ * the budget too, since another walker may be pruning the same chain.
+ * Unlike dma_fence_chain_walk(), this does not consume the reference.
+ *
+ * Return: true if the budget was exhausted and another pass may be useful.
+ * A zero budget or a non-chain fence does nothing and returns false.
+ */
+bool dma_fence_chain_prune(struct dma_fence *fence, unsigned int budget)
+{
+	struct dma_fence_chain *chain = to_dma_fence_chain(fence);
+
+	if (!chain || !budget)
+		return false;
+
+	dma_fence_put(dma_fence_chain_skip_signaled(chain, &budget));
+	return !budget;
+}
+EXPORT_SYMBOL_GPL(dma_fence_chain_prune);
+
+/**
+ * dma_fence_chain_walk - chain walking function
+ * @fence: current chain node
+ *
+ * Walk the chain to the next node. Returns the next fence or NULL if we are at
+ * the end of the chain. Garbage collects chain nodes which are already
+ * signaled.
+ */
+struct dma_fence *dma_fence_chain_walk(struct dma_fence *fence)
+{
+	struct dma_fence_chain *chain = to_dma_fence_chain(fence);
+	struct dma_fence *prev = NULL;
+
+	if (chain)
+		prev = dma_fence_chain_skip_signaled(chain, NULL);
 	dma_fence_put(fence);
 	return prev;
 }
