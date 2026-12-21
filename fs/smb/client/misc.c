@@ -9,9 +9,13 @@
 #include <linux/slab.h>
 #include <linux/ctype.h>
 #include <linux/mempool.h>
+#include <linux/mutex.h>
+#include <linux/sched.h>
 #include <linux/vmalloc.h>
+#include <linux/workqueue.h>
 #include "cifsglob.h"
 #include "cifsproto.h"
+#include "cifs_spnego.h"
 #include "cifs_debug.h"
 #include "smberr.h"
 #include "nterr.h"
@@ -32,6 +36,11 @@ struct tcon_list {
 	struct list_head entry;
 	struct cifs_tcon *tcon;
 };
+
+/* Serialize session admission with deferred idmap/SPNEGO cache clearing. */
+static DEFINE_MUTEX(cifs_session_mutex);
+static void cifs_cache_clear_workfn(struct work_struct *work);
+static DECLARE_WORK(cifs_cache_clear_work, cifs_cache_clear_workfn);
 
 /* The xid serves as a useful identifier for each incoming vfs request,
    in a similar way to the mid which is useful to track each sent smb,
@@ -74,7 +83,6 @@ sesInfoAlloc(void)
 
 	ret_buf = kzalloc_obj(struct cifs_ses);
 	if (ret_buf) {
-		atomic_inc(&sesInfoAllocCount);
 		spin_lock_init(&ret_buf->ses_lock);
 		ret_buf->ses_status = SES_NEW;
 		++ret_buf->ses_count;
@@ -86,8 +94,34 @@ sesInfoAlloc(void)
 		spin_lock_init(&ret_buf->chan_lock);
 		get_random_bytes(&ret_buf->enc_nonce_high,
 				 sizeof(ret_buf->enc_nonce_high));
+
+		mutex_lock(&cifs_session_mutex);
+		atomic_inc(&sesInfoAllocCount);
+		mutex_unlock(&cifs_session_mutex);
 	}
 	return ret_buf;
+}
+
+static void
+cifs_cache_clear_workfn(struct work_struct *work)
+{
+	struct key_type *idmap = NULL, *spnego = NULL;
+
+	mutex_lock(&cifs_session_mutex);
+	if (!atomic_read(&sesInfoAllocCount)) {
+		idmap = cifs_idmap_clear_cache();
+		spnego = cifs_spnego_clear_cache();
+	}
+	mutex_unlock(&cifs_session_mutex);
+
+	if (idmap && !atomic_read(&sesInfoAllocCount))
+		key_gc_flush(idmap, spnego);
+}
+
+void
+cifs_cancel_session_cache_clear(void)
+{
+	cancel_work_sync(&cifs_cache_clear_work);
 }
 
 void
@@ -101,7 +135,6 @@ sesInfoFree(struct cifs_ses *buf_to_free)
 	}
 
 	unload_nls(buf_to_free->local_nls);
-	atomic_dec(&sesInfoAllocCount);
 	kfree(buf_to_free->serverOS);
 	kfree(buf_to_free->serverDomain);
 	kfree(buf_to_free->serverNOS);
@@ -117,6 +150,21 @@ sesInfoFree(struct cifs_ses *buf_to_free)
 		kref_put(&iface->refcount, release_iface);
 	spin_unlock(&buf_to_free->iface_lock);
 	kfree_sensitive(buf_to_free);
+
+	if (IS_MODULE(CONFIG_CIFS) && IS_ENABLED(CONFIG_MODULE_UNLOAD)) {
+		key_drop_cached_request(&cifs_idmap_key_type);
+		if (IS_ENABLED(CONFIG_CIFS_UPCALL))
+			key_drop_cached_request(&cifs_spnego_key_type);
+	}
+
+	if (atomic_dec_and_test(&sesInfoAllocCount) &&
+	    IS_MODULE(CONFIG_CIFS) && IS_ENABLED(CONFIG_MODULE_UNLOAD)) {
+		queue_work(system_dfl_long_wq, &cifs_cache_clear_work);
+		if (!(current->flags &
+		      (PF_WQ_WORKER | PF_MEMALLOC | PF_MEMALLOC_NOFS |
+		       PF_MEMALLOC_NOIO)))
+			flush_work(&cifs_cache_clear_work);
+	}
 }
 
 struct cifs_tcon *

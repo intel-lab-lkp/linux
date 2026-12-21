@@ -114,7 +114,7 @@ cifs_idmap_key_vet_description(const char *description)
 	return 0;
 }
 
-static struct key_type cifs_idmap_key_type = {
+struct key_type cifs_idmap_key_type = {
 	.name        = "cifs.idmap",
 	.vet_description = cifs_idmap_key_vet_description,
 	.instantiate = cifs_idmap_key_instantiate,
@@ -537,6 +537,12 @@ got_valid_id:
 		fattr->cf_gid = fgid;
 
 	return 0;
+}
+
+struct key_type *cifs_idmap_clear_cache(void)
+{
+	keyring_clear(root_cred->thread_keyring);
+	return &cifs_idmap_key_type;
 }
 
 int

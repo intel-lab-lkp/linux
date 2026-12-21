@@ -200,6 +200,12 @@ out:
 	return spnego_key;
 }
 
+struct key_type *cifs_spnego_clear_cache(void)
+{
+	keyring_clear(spnego_cred->thread_keyring);
+	return &cifs_spnego_key_type;
+}
+
 int
 init_cifs_spnego(void)
 {
