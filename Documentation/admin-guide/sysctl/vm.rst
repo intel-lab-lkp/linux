@@ -438,7 +438,7 @@ zone[i]'s protection[j] is calculated by following expression::
     = (total sums of managed_pages from zone[i+1] to zone[j] on the node)
       / lowmem_reserve_ratio[i];
   (i = j):
-     (should not be protected. = 0;
+     (should not be protected. = 0)
   (i > j):
      (not necessary, but looks 0)
 
@@ -538,6 +538,13 @@ of kilobytes free.  The VM uses this number to compute a
 watermark[WMARK_MIN] value for each lowmem zone in the system.
 Each lowmem zone gets a number of reserved free pages based
 proportionally on its size.
+
+By default, the kernel sets this value based on the amount of lowmem
+and recalculates it on memory hotplug.  When Transparent Hugepage (THP)
+support is enabled through global or per-size controls, the kernel may
+also raise it to help keep pageblocks free and reduce fragmentation for
+THP allocations.  Once a value is written to this file, the kernel no
+longer adjusts it automatically.
 
 Some minimal amount of memory is needed to satisfy PF_MEMALLOC
 allocations; if you set this to lower than 1024KB, your system will
@@ -813,6 +820,9 @@ memory when killed.
 If this is set to non-zero, the OOM killer simply kills the task that
 triggered the out-of-memory condition.  This avoids the expensive
 tasklist scan.
+
+A task that is in the middle of a vfork() is an exception.  It runs on
+the memory of its parent, so the tasklist is scanned instead.
 
 If panic_on_oom is selected, it takes precedence over whatever value
 is used in oom_kill_allocating_task.
