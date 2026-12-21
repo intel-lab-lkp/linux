@@ -83,6 +83,7 @@ static int adf_mstate_preamble_def_checker(struct adf_mstate_preh *preamble,
 
 	if (preamble->magic != ADF_MSTATE_MAGIC ||
 	    preamble->version > ADF_MSTATE_VERSION ||
+	    preamble->preh_len < sizeof(*preamble) ||
 	    preamble->preh_len > mgr->size) {
 		pr_debug("QAT: LM - Invalid state (magic=%#x, version=%#x, hlen=%u), state_size=%u\n",
 			 preamble->magic, preamble->version, preamble->preh_len,
