@@ -25,7 +25,7 @@ static int aia_create(struct kvm_device *dev, u32 type)
 	if (irqchip_in_kernel(kvm))
 		return -EEXIST;
 
-	if (kvm_riscv_isa_check_host(SSAIA))
+	if (!kvm_riscv_aia_sw_only_enabled() && kvm_riscv_isa_check_host(SSAIA))
 		return -ENODEV;
 
 	ret = -EBUSY;
@@ -65,8 +65,14 @@ static int aia_config(struct kvm *kvm, unsigned long type,
 			switch (*nr) {
 			case KVM_DEV_RISCV_AIA_MODE_EMUL:
 				break;
-			case KVM_DEV_RISCV_AIA_MODE_HWACCEL:
 			case KVM_DEV_RISCV_AIA_MODE_AUTO:
+				/* Fall back to EMUL if no guest external interrupts exist */
+				if (!atomic_read(&kvm_riscv_aia_nr_hgei)) {
+					*nr = KVM_DEV_RISCV_AIA_MODE_EMUL;
+					break;
+				}
+				fallthrough;
+			case KVM_DEV_RISCV_AIA_MODE_HWACCEL:
 				/*
 				 * HW Acceleration and Auto modes only
 				 * supported on host with non-zero guest

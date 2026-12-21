@@ -176,5 +176,10 @@ void kvm_riscv_aia_enable(void);
 void kvm_riscv_aia_disable(void);
 int kvm_riscv_aia_init(void);
 void kvm_riscv_aia_exit(void);
+int kvm_riscv_aia_pvm_register(void);
+void kvm_riscv_aia_pvm_unregister(void);
+DECLARE_STATIC_KEY_FALSE(kvm_riscv_aia_sw_only);
+#define kvm_riscv_aia_sw_only_enabled() \
+	static_branch_unlikely(&kvm_riscv_aia_sw_only)
 
 #endif
