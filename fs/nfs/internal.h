@@ -808,6 +808,19 @@ static inline void nfs_iput_and_deactive(struct inode *inode)
 }
 
 /*
+ * The verifier of a dentry is the cache_change_attribute its parent
+ * directory had when the dentry was last validated. The directory bumps
+ * cache_change_attribute in steps of NFS_VERF_INC so the low bits are free
+ * to be used as tags in the copy that a dentry keeps.
+ *
+ * NFS_VERF_DELEGATED: validated while we held a delegation, so the dentry
+ *                     doesn't have to be looked up again after the
+ *                     directory changed.
+ */
+#define NFS_VERF_DELEGATED	1UL
+#define NFS_VERF_INC		4UL
+
+/*
  * ->d_fsdata of a root dentry is its devname. nfs_path() starts from it.
  * Call with ->d_lock held.
  */
