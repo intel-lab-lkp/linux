@@ -371,6 +371,8 @@ int btrfs_qgroup_trace_extent_post(struct btrfs_trans_handle *trans,
 				   u64 bytenr);
 int btrfs_qgroup_trace_extent(struct btrfs_trans_handle *trans, u64 bytenr,
 			      u64 num_bytes);
+void btrfs_qgroup_free_delayed_record(struct btrfs_trans_handle *trans,
+				      u64 bytenr);
 int btrfs_qgroup_trace_leaf_items(struct btrfs_trans_handle *trans,
 				  struct extent_buffer *eb);
 int btrfs_qgroup_trace_subtree(struct btrfs_trans_handle *trans,

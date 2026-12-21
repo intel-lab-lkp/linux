@@ -2214,6 +2214,24 @@ int btrfs_qgroup_trace_extent(struct btrfs_trans_handle *trans, u64 bytenr,
 	return btrfs_qgroup_trace_extent_post(trans, record, bytenr);
 }
 
+void btrfs_qgroup_free_delayed_record(struct btrfs_trans_handle *trans,
+				      u64 bytenr)
+{
+	struct xarray *dirty_extents =
+		&trans->transaction->delayed_refs.dirty_extents;
+	struct btrfs_qgroup_extent_record *record;
+
+	if (xa_empty(dirty_extents))
+		return;
+
+	record = xa_erase(dirty_extents,
+			  bytenr >> trans->fs_info->sectorsize_bits);
+	if (record) {
+		ulist_free(record->old_roots);
+		kfree(record);
+	}
+}
+
 /*
  * Inform qgroup to trace all leaf items of data
  *
