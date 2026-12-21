@@ -1304,6 +1304,10 @@ static void pbus_size_mem(struct pci_bus *bus, struct resource *b_res,
 	if (resource_assigned(b_res))
 		return;
 
+	if (realloc_head && !add_size && b_res->start &&
+	    !(b_res->flags & (IORESOURCE_UNSET | IORESOURCE_DISABLED)))
+		add_size = resource_size(b_res);
+
 	max_order = 0;
 	size = 0;
 
