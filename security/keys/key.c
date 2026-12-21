@@ -197,7 +197,7 @@ serial_exists:
  * @cred: The credentials specifying UID namespace.
  * @perm: The permissions mask of the new key.
  * @flags: Flags specifying quota properties.
- * @restrict_link: Optional link restriction for new keyrings.
+ * @restrict_link: Link restriction, or NULL. Must be NULL for non-keyrings.
  *
  * Allocate a key of the specified type with the attributes given.  The key is
  * returned in an uninstantiated state and the caller needs to instantiate the
@@ -234,6 +234,8 @@ struct key *key_alloc(struct key_type *type, const char *desc,
 
 	key = ERR_PTR(-EINVAL);
 	if (!desc || !*desc)
+		goto error;
+	if (restrict_link && type != &key_type_keyring)
 		goto error;
 
 	if (type->vet_description) {
@@ -322,6 +324,9 @@ struct key *key_alloc(struct key_type *type, const char *desc,
 	/* publish the key by giving it a serial number */
 	refcount_inc(&key->domain_tag->usage);
 	atomic_inc(&user->nkeys);
+	atomic_inc(&type->nr_keys);
+	if (restrict_link && restrict_link->keytype)
+		atomic_inc(&restrict_link->keytype->nr_keys);
 	key_alloc_serial(key);
 
 error:
@@ -741,6 +746,7 @@ void key_put(struct key *key)
 				spin_unlock_irqrestore(&key->user->lock, flags);
 			}
 			/* Mark key as safe for GC after key->user done. */
+			atomic_inc(&key->type->gc_pending);
 			clear_bit_unlock(KEY_FLAG_USER_ALIVE, &key->flags);
 			key_schedule_gc_work(false);
 		}
@@ -1367,8 +1373,9 @@ void __init key_init(void)
 			0, SLAB_HWCACHE_ALIGN | SLAB_PANIC | SLAB_NO_MERGE, NULL);
 
 	key_gc_wq = alloc_workqueue("key_gc", WQ_PERCPU, 0);
-	if (!key_gc_wq)
-		panic("Cannot create key_gc workqueue\n");
+	keyring_index_wq = alloc_workqueue("keyring_index", WQ_PERCPU, 0);
+	if (!key_gc_wq || !keyring_index_wq)
+		panic("Cannot create key garbage collection workqueues\n");
 
 	/* add the special key types */
 	list_add_tail(&key_type_keyring.link, &key_types_list);

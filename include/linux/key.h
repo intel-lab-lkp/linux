@@ -30,6 +30,7 @@ typedef int32_t key_serial_t;
 typedef uint32_t key_perm_t;
 
 struct key;
+struct key_type;
 struct net;
 
 #ifdef CONFIG_KEYS
@@ -261,7 +262,7 @@ struct key {
 
 	/* This is set on a keyring to restrict the addition of a link to a key
 	 * to it.  If this structure isn't provided then it is assumed that the
-	 * keyring is open to any addition.  It is ignored for non-keyring
+	 * keyring is open to any addition.  It must be NULL for non-keyring
 	 * keys. Only set this value using keyring_restrict(), keyring_alloc(),
 	 * or key_alloc().
 	 *
@@ -424,6 +425,9 @@ extern int restrict_link_reject(struct key *keyring,
 
 extern int keyring_clear(struct key *keyring);
 bool keyring_is_empty(const struct key *keyring);
+void __key_gc_flush(struct key_type * const *types);
+#define key_gc_flush(...) \
+	__key_gc_flush((struct key_type *[]){ __VA_ARGS__, NULL })
 
 extern key_ref_t keyring_search(key_ref_t keyring,
 				struct key_type *type,
@@ -511,6 +515,8 @@ extern void key_init(void);
 #define key_free_user_ns(ns)		do { } while(0)
 #define key_remove_domain(d)		do { } while(0)
 #define key_lookup(k)			NULL
+
+#define key_gc_flush(...)		do { } while (0)
 
 #endif /* CONFIG_KEYS */
 #endif /* __KERNEL__ */

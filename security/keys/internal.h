@@ -117,6 +117,7 @@ extern void __key_link_end(struct key *keyring,
 extern key_ref_t find_key_to_update(key_ref_t keyring_ref,
 				    const struct keyring_index_key *index_key);
 
+#define KEYRING_SEARCH_MAX_DEPTH	6
 struct keyring_search_context {
 	struct keyring_index_key index_key;
 	const struct cred	*cred;
@@ -172,6 +173,7 @@ extern void key_change_session_keyring(struct callback_head *twork);
 
 extern unsigned key_gc_delay;
 extern struct workqueue_struct *key_gc_wq;
+extern struct workqueue_struct *keyring_index_wq;
 extern void keyring_gc(struct key *keyring, time64_t limit);
 extern void keyring_restriction_gc(struct key *keyring,
 				   struct key_type *dead_type);
