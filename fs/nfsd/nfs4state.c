@@ -7084,7 +7084,7 @@ static int nfsd4_check_conflicting_opens(struct nfs4_client *clp,
 	 * clear any fi_fds[] entries before we see it decrement
 	 * i_writecount:
 	 */
-	smp_mb__after_atomic();
+	smp_rmb();
 
 	if (fp->fi_fds[O_WRONLY])
 		writes--;
