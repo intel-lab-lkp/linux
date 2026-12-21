@@ -191,8 +191,8 @@ static void mtk8250_dma_enable(struct uart_8250_port *up)
 
 static int mtk8250_startup(struct uart_port *port)
 {
-#ifdef CONFIG_SERIAL_8250_DMA
 	struct uart_8250_port *up = up_to_u8250p(port);
+#ifdef CONFIG_SERIAL_8250_DMA
 	struct mtk8250_data *data = port->private_data;
 
 	/* disable DMA for console */
@@ -204,6 +204,14 @@ static int mtk8250_startup(struct uart_port *port)
 		kfifo_reset(&port->state->port.xmit_fifo);
 	}
 #endif
+	/*
+	 * A previous owner (bootloader, or the kernel before a kexec) may have
+	 * left the port in DMA mode. Without DMA here the RX data and timeout
+	 * interrupts are then never raised: received bytes only make DMA
+	 * requests, and sit in the FIFO.
+	 */
+	if (!up->dma)
+		serial_out(up, MTK_UART_DMA_EN, 0);
 	memset(&port->icount, 0, sizeof(port->icount));
 
 	return serial8250_do_startup(port);
