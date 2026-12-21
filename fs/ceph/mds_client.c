@@ -4739,7 +4739,7 @@ static void handle_session(struct ceph_mds_session *session,
 	struct ceph_mds_client *mdsc = session->s_mdsc;
 	struct ceph_client *cl = mdsc->fsc->client;
 	int mds = session->s_mds;
-	bool closed_by_mds;
+	bool closed_by_mds, first_open;
 	int msg_version = le16_to_cpu(msg->hdr.version);
 	void *p = msg->front.iov_base;
 	void *end = p + msg->front.iov_len;
@@ -4961,6 +4961,7 @@ skip_cap_auths:
 			ceph_subvolume_metrics_enable(&mdsc->subvol_metrics, true);
 		else
 			ceph_subvolume_metrics_enable(&mdsc->subvol_metrics, false);
+		first_open = session->s_state == CEPH_MDS_SESSION_OPENING;
 		if (session->s_state == CEPH_MDS_SESSION_OPEN) {
 			pr_notice_client(cl, "mds%d is already opened\n",
 					 session->s_mds);
@@ -4975,9 +4976,13 @@ skip_cap_auths:
 		/*
 		 * The connection maybe broken and the session in client
 		 * side has been reinitialized, need to update the seq
-		 * anyway.
+		 * anyway.  The MDS counts what it sent on the session it
+		 * kept, and sends its count after what it sent on this
+		 * connection before the open, which we have counted too:
+		 * take its count on our first open, not only when we
+		 * counted none.
 		 */
-		if (!session->s_seq && seq)
+		if (seq && (first_open || !session->s_seq))
 			session->s_seq = seq;
 
 		wake = 1;
