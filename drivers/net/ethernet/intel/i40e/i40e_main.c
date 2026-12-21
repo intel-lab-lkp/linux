@@ -9686,7 +9686,7 @@ static void i40e_delete_invalid_filter(struct i40e_pf *pf,
 		pf->fd_udp6_filter_cnt--;
 		break;
 	case SCTP_V6_FLOW:
-		pf->fd_udp6_filter_cnt--;
+		pf->fd_sctp6_filter_cnt--;
 		break;
 	case IP_USER_FLOW:
 		switch (filter->ipl4_proto) {
