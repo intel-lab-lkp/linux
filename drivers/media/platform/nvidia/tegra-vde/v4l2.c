@@ -978,7 +978,7 @@ int tegra_vde_v4l2_init(struct tegra_vde *vde)
 						 MEDIA_ENT_F_PROC_VIDEO_DECODER);
 	if (err) {
 		dev_err(dev, "failed to register media controller: %d\n", err);
-		goto release_m2m;
+		goto unreg_video_device;
 	}
 
 	v4l2_info(&vde->v4l2_dev, "v4l2 device registered as /dev/video%d\n",
@@ -986,9 +986,9 @@ int tegra_vde_v4l2_init(struct tegra_vde *vde)
 
 	return 0;
 
-release_m2m:
-	v4l2_m2m_release(vde->m2m);
+unreg_video_device:
 	video_unregister_device(&vde->vdev);
+	v4l2_m2m_release(vde->m2m);
 unreg_v4l2:
 	v4l2_device_unregister(&vde->v4l2_dev);
 unreg_media_device:
@@ -1003,14 +1003,18 @@ clean_up_media_device:
 
 void tegra_vde_v4l2_deinit(struct tegra_vde *vde)
 {
+	media_device_unregister(&vde->mdev);
 	v4l2_m2m_unregister_media_controller(vde->m2m);
+	video_unregister_device(&vde->vdev);
+
+	/*
+	 * Stop new jobs from being started and wait for the running one,
+	 * whose completion work uses vde->m2m, before releasing it.
+	 */
+	v4l2_m2m_suspend(vde->m2m);
+	destroy_workqueue(vde->wq);
 	v4l2_m2m_release(vde->m2m);
 
-	video_unregister_device(&vde->vdev);
 	v4l2_device_unregister(&vde->v4l2_dev);
-
-	media_device_unregister(&vde->mdev);
 	media_device_cleanup(&vde->mdev);
-
-	destroy_workqueue(vde->wq);
 }
