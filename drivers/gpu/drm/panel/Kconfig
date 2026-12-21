@@ -598,6 +598,18 @@ config DRM_PANEL_LG_LH400WV3
 	  To compile this driver as a module, choose M here: the module will
 	  be called panel-lg-lh400wv3.
 
+config DRM_PANEL_LG_LH500WX1_SD03
+	tristate "LG LH500WX1-SD03 DSI panel"
+	depends on OF
+	depends on DRM_MIPI_DSI
+	depends on BACKLIGHT_CLASS_DEVICE
+	help
+	  Say Y here if you want to enable support for the LG LH500WX1-SD03
+	  5.0" 720x1280 MIPI DSI panel found in the NVIDIA SHIELD Portable.
+
+	  To compile this driver as a module, choose M here: the module will
+	  be called panel-lg-lh500wx1-sd03.
+
 config DRM_PANEL_LG_SW43408
 	tristate "LG SW43408 panel"
 	depends on GPIOLIB
