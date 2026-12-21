@@ -100,14 +100,26 @@ int bf_vendor_read(struct snd_usb_babyface *chip, u8 req, u16 idx, u8 *buf)
 				    0, idx, buf, 4, BF_CTL_TIMEOUT, GFP_KERNEL);
 }
 
-/* Sends the BF_REG_KEEPALIVE_SETTINGS word (PROTOCOL.md: "keepalive
- * 0x10 0x05CF wVal = host settings-state register" - a single shared
- * word, not independent per-setting writes).  The clock source is
- * Internal.
+/* Composes and sends the BF_REG_KEEPALIVE_SETTINGS word from every
+ * currently-tracked flag together (PROTOCOL.md: "keepalive 0x10 0x05CF
+ * wVal = host settings-state register" - a single shared word, not
+ * independent per-setting writes).  Clock source and Optical Out format
+ * are tracked today; the single call site this replaces (which used to
+ * hardcode 0x0001, i.e. "always Internal") is why this exists as its own
+ * function rather than an inline write at each call site - the next
+ * flag added to this word (EQ for Record, this driver's own upstream
+ * follow-up list) just OR's in here too, instead of every caller needing
+ * to remember every other bit.
  */
 int bf_settings_write(struct snd_usb_babyface *chip)
 {
-	return bf_vendor_write(chip, BF_REQ_KEEPALIVE, BF_SETTINGS_CLOCK_INTERNAL,
+	u16 w = chip->clock_optical ? BF_SETTINGS_CLOCK_OPTICAL :
+				       BF_SETTINGS_CLOCK_INTERNAL;
+
+	if (chip->optical_spdif)
+		w |= BF_SETTINGS_OPTICAL_SPDIF;
+
+	return bf_vendor_write(chip, BF_REQ_KEEPALIVE, w,
 			       BF_REG_KEEPALIVE_SETTINGS);
 }
 
@@ -193,6 +205,7 @@ int bf_pitch_write(struct snd_usb_babyface *chip, int pitch)
 int bf_cold_init(struct snd_usb_babyface *chip)
 {
 	const struct bf_rate *r;
+	u16 w;
 	int ret, i;
 
 	for (i = 0; i <= 0x3d; i++) {
@@ -225,8 +238,12 @@ int bf_cold_init(struct snd_usb_babyface *chip)
 	r = bf_rate_lookup(chip->rate);
 	if (!r)
 		return -EINVAL;
-	ret = bf_vendor_write(chip, BF_REQ_KEEPALIVE,
-			      (bf_rate_family(r) << 4) | BF_SETTINGS_CLOCK_INTERNAL,
+	w = (bf_rate_family(r) << 4) |
+	    (chip->clock_optical ? BF_SETTINGS_CLOCK_OPTICAL :
+				   BF_SETTINGS_CLOCK_INTERNAL);
+	if (chip->optical_spdif)
+		w |= BF_SETTINGS_OPTICAL_SPDIF;
+	ret = bf_vendor_write(chip, BF_REQ_KEEPALIVE, w,
 			      BF_REG_KEEPALIVE_INIT);
 	if (ret < 0)
 		return ret;
@@ -295,6 +312,63 @@ int babyface_restore_state(struct snd_usb_babyface *chip)
 	if (ret < 0)
 		return ret;
 	return bf_pitch_write(chip, chip->pitch);
+}
+
+/* Re-apply the state that sits on top of the masters and crosspoints
+ * (the routing flags, DIM) after a state restore.  MS,
+ * Trim and phase invert ride on the crosspoints themselves.  The write
+ * patterns mirror the corresponding _put() handlers.  Caller holds
+ * chip->mutex.
+ */
+int bf_state_apply_flags(struct snd_usb_babyface *chip)
+{
+	int out, ret, on_out = -1;
+
+	/* Loopback: the full 30-channel map from the cached state (the
+	 * single-active invariant keeps at most one pair at 0x0001).
+	 */
+	for (out = 0; out < 6; out++) {
+		if (chip->loopback[out]) {
+			on_out = out;
+			break;
+		}
+	}
+	ret = bf_loopback_write_map(chip, on_out, on_out >= 0);
+	if (ret < 0)
+		return ret;
+
+	ret = bf_vendor_write(chip, BF_REQ_PREAMP,
+			      (chip->linked ? 0x0400 : 0x0000) |
+			      (chip->an12 ? 0x1000 : 0x0000), 0x1000);
+	if (ret < 0)
+		return ret;
+	ret = bf_preamp_commit(chip);
+	if (ret < 0)
+		return ret;
+
+	ret = bf_vendor_write(chip, BF_REQ_CROSSPOINT, chip->fx_send, 0x0138);
+	if (ret < 0)
+		return ret;
+	ret = bf_vendor_write(chip, BF_REQ_CROSSPOINT, chip->fx_send, 0x0153);
+	if (ret < 0)
+		return ret;
+
+	/* An engaged MS processor, Trim and phase invert come back with
+	 * babyface_restore_state()'s crosspoint loop (bf_mono_cell), and at
+	 * probe all three are off: nothing is written behind the cache.
+	 */
+
+	/* Re-apply an engaged DIM.  bf_dim_apply() rebuilds dim_saved
+	 * from the Phones master, which is still zero on a fresh chip,
+	 * and keeps the mute state on top of the -20 dB step.
+	 */
+	if (chip->dim) {
+		ret = bf_dim_apply(chip, true);
+		if (ret < 0)
+			return ret;
+	}
+
+	return 0;
 }
 
 static bool babyface_capture_copy(struct snd_usb_babyface *chip,
@@ -1644,6 +1718,13 @@ static int babyface_probe(struct usb_interface *intf,
 		dev_err(&intf->dev, "default mixer restore failed: %d\n", err);
 		goto error;
 	}
+	/* The cold init cleared the flag registers as well. */
+	scoped_guard(mutex, &chip->mutex)
+		err = bf_state_apply_flags(chip);
+	if (err < 0) {
+		dev_err(&intf->dev, "flag restore failed: %d\n", err);
+		goto error;
+	}
 	/* Keep the allocation size independent of the active USB mode. */
 	urbsize = BF_WORDS_PER_FRAME * sizeof(u32) * chip->frames_per_urb;
 	chip->urbs_in = kcalloc(chip->nurbs, sizeof(*chip->urbs_in), GFP_KERNEL);
@@ -1705,6 +1786,12 @@ static int babyface_probe(struct usb_interface *intf,
 		goto error;
 	}
 
+	err = babyface_create_xwidths(chip);
+	if (err < 0) {
+		dev_err(&intf->dev, "width creation failed: %d\n", err);
+		goto error;
+	}
+
 	err = babyface_create_trim(chip);
 	if (err < 0) {
 		dev_err(&intf->dev, "phase/split/trim control creation failed: %d\n", err);
@@ -1714,6 +1801,12 @@ static int babyface_probe(struct usb_interface *intf,
 	err = babyface_create_preamp(chip);
 	if (err < 0) {
 		dev_err(&intf->dev, "preamp control creation failed: %d\n", err);
+		goto error;
+	}
+
+	err = babyface_create_flags(chip);
+	if (err < 0) {
+		dev_err(&intf->dev, "flag control creation failed: %d\n", err);
 		goto error;
 	}
 
