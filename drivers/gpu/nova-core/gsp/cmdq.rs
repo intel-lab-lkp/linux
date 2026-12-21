@@ -96,7 +96,7 @@ static_assert!((1u64 << u32::BITS) % cv!(MSGQ_NUM_PAGES => u64) == 0);
 /// This area of memory is to be shared between the driver and the GSP to exchange commands or
 /// messages.
 #[repr(C, align(0x1000))]
-#[derive(Debug)]
+#[derive(Debug, FromBytes, IntoBytes)]
 struct MsgqData {
     data: [[u8; GSP_PAGE_SIZE]; cv!(MSGQ_NUM_PAGES)],
 }
@@ -111,17 +111,20 @@ static_assert!(align_of::<MsgqData>() == GSP_PAGE_SIZE);
 ///
 /// The queue pointers are in BAR0 registers, so `tx` only contains the queue's geometry.
 #[repr(C)]
+#[derive(FromBytes, IntoBytes)]
 // There is no struct defined for this in the open-gpu-kernel-source headers.
 // Instead it is defined by code in `GspMsgQueuesInit()`.
 struct Msgq {
     /// The msgq TX header, which describes the queue to the GSP.
     tx: MsgqTxHeader,
+    _padding: [u8; GSP_PAGE_SIZE - size_of::<MsgqTxHeader>()],
     /// The message queue proper.
     msgq: MsgqData,
 }
 
 /// Structure shared between the driver and the GSP and containing the command and message queues.
 #[repr(C)]
+#[derive(FromBytes, IntoBytes)]
 struct GspMem {
     /// Self-mapping page table entries.
     ptes: PteArray<{ Self::PTE_ARRAY_SIZE }>,

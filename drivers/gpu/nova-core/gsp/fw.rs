@@ -122,6 +122,7 @@ impl GspFwHeapParams {
 /// Structure passed to the GSP bootloader, containing the framebuffer layout as well as the DMA
 /// addresses of the GSP bootloader and firmware.
 #[repr(transparent)]
+#[derive(FromBytes, IntoBytes)]
 pub(crate) struct GspFwWprMeta {
     inner: bindings::GspFwWprMeta,
 }
@@ -334,6 +335,7 @@ impl From<MsgFunction> for u32 {
 /// The memory allocated for the arguments must remain until the GSP sends the
 /// init_done RPC.
 #[repr(transparent)]
+#[derive(FromBytes, IntoBytes)]
 pub(crate) struct LibosMemoryRegionInitArgument {
     inner: bindings::LibosMemoryRegionInitArgument,
 }
@@ -385,6 +387,7 @@ const MSGQ_VERSION_MINOR: u16 = 0;
 ///
 /// The queue pointers are in BAR0 registers and not in this header.
 #[repr(transparent)]
+#[derive(FromBytes, IntoBytes)]
 pub(crate) struct MsgqTxHeader(bindings::msgqTxHeader);
 
 impl MsgqTxHeader {
@@ -758,7 +761,7 @@ const GSP_ARGUMENTS_FLAG_STACK_IN_DMEM: u64 = 0x02;
 
 /// Arguments for GSP startup.
 #[repr(transparent)]
-#[derive(Zeroable)]
+#[derive(Zeroable, FromBytes, IntoBytes)]
 pub(crate) struct GspArgumentsCached {
     inner: bindings::GSP_ARGUMENTS_CACHED,
 }
@@ -795,7 +798,7 @@ unsafe impl AsBytes for GspArgumentsCached {}
 /// must all be a multiple of GSP_PAGE_SIZE in size, so add padding to force it
 /// to that size.
 #[repr(C)]
-#[derive(Zeroable)]
+#[derive(Zeroable, FromBytes, IntoBytes)]
 pub(crate) struct GspArgumentsPadded {
     pub(crate) inner: GspArgumentsCached,
     _padding: [u8; GSP_PAGE_SIZE - core::mem::size_of::<bindings::GSP_ARGUMENTS_CACHED>()],
