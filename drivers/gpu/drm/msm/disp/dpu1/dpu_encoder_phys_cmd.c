@@ -348,6 +348,7 @@ static void dpu_encoder_phys_cmd_tearcheck_config(
 	struct drm_display_mode *mode;
 	bool tc_enable = true;
 	unsigned long vsync_hz;
+	int vrefresh;
 	struct dpu_kms *dpu_kms;
 
 	/*
@@ -384,8 +385,13 @@ static void dpu_encoder_phys_cmd_tearcheck_config(
 		return;
 	}
 
-	tc_cfg.vsync_count = vsync_hz /
-				(mode->vtotal * drm_mode_vrefresh(mode));
+	vrefresh = drm_mode_vrefresh(mode);
+	if (!vrefresh) {
+		DPU_DEBUG_CMDENC(cmd_enc, "invalid - vrefresh is 0\n");
+		return;
+	}
+
+	tc_cfg.vsync_count = vsync_hz / (mode->vtotal * vrefresh);
 
 	/*
 	 * Set the sync_cfg_height to twice vtotal so that if we lose a
