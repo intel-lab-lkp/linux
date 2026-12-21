@@ -475,11 +475,11 @@ static ssize_t pcr_value_show(struct device *dev,
  * pcr-<hash>, so it must not clash with any other names already
  * in the sysfs directory.
  */
-PCR_ATTR_BUILD(TPM_ALG_SHA1, sha1);
-PCR_ATTR_BUILD(TPM_ALG_SHA256, sha256);
-PCR_ATTR_BUILD(TPM_ALG_SHA384, sha384);
-PCR_ATTR_BUILD(TPM_ALG_SHA512, sha512);
-PCR_ATTR_BUILD(TPM_ALG_SM3_256, sm3);
+PCR_ATTR_BUILD(TCG_ALG_SHA1, sha1);
+PCR_ATTR_BUILD(TCG_ALG_SHA256, sha256);
+PCR_ATTR_BUILD(TCG_ALG_SHA384, sha384);
+PCR_ATTR_BUILD(TCG_ALG_SHA512, sha512);
+PCR_ATTR_BUILD(TCG_ALG_SM3_256, sm3);
 
 
 void tpm_sysfs_add_device(struct tpm_chip *chip)
@@ -499,19 +499,19 @@ void tpm_sysfs_add_device(struct tpm_chip *chip)
 	/* add one group for each bank hash */
 	for (i = 0; i < chip->nr_allocated_banks; i++) {
 		switch (chip->allocated_banks[i].alg_id) {
-		case TPM_ALG_SHA1:
+		case TCG_ALG_SHA1:
 			chip->groups[chip->groups_cnt++] = &pcr_group_sha1;
 			break;
-		case TPM_ALG_SHA256:
+		case TCG_ALG_SHA256:
 			chip->groups[chip->groups_cnt++] = &pcr_group_sha256;
 			break;
-		case TPM_ALG_SHA384:
+		case TCG_ALG_SHA384:
 			chip->groups[chip->groups_cnt++] = &pcr_group_sha384;
 			break;
-		case TPM_ALG_SHA512:
+		case TCG_ALG_SHA512:
 			chip->groups[chip->groups_cnt++] = &pcr_group_sha512;
 			break;
-		case TPM_ALG_SM3_256:
+		case TCG_ALG_SM3_256:
 			chip->groups[chip->groups_cnt++] = &pcr_group_sm3;
 			break;
 		default:
@@ -529,9 +529,7 @@ void tpm_sysfs_add_device(struct tpm_chip *chip)
 	}
 
 	/*
-	 * This will only trigger if someone has added an additional
-	 * hash to the tpm_algorithms enum without incrementing
-	 * TPM_MAX_HASHES.
+	 * Adding a new PCR hash algorithm here requires updating TPM_MAX_HASHES.
 	 */
 	WARN_ON(chip->groups_cnt > TPM_MAX_HASHES + 1);
 }
