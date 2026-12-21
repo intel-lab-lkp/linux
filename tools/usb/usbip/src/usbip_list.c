@@ -28,6 +28,7 @@
 #include "usbip_common.h"
 #include "usbip_network.h"
 #include "usbip.h"
+#include "utils.h"
 
 static const char usbip_list_usage_string[] =
 	"usbip list [-p|--parsable] <args>\n"
@@ -178,7 +179,6 @@ static int list_devices(bool parsable)
 	const char *busid;
 	char product_name[128];
 	int ret = -1;
-	const char *devpath;
 
 	/* Create libudev context. */
 	udev = udev_new();
@@ -200,12 +200,13 @@ static int list_devices(bool parsable)
 	udev_list_entry_foreach(dev_list_entry, devices) {
 		path = udev_list_entry_get_name(dev_list_entry);
 		dev = udev_device_new_from_syspath(udev, path);
+		if (!dev)
+			continue;
 
-		/* Ignore devices attached to vhci_hcd */
-		devpath = udev_device_get_devpath(dev);
-		if (strstr(devpath, USBIP_VHCI_DRV_NAME)) {
+		if (is_vhci_device(dev)) {
 			dbg("Skip the device %s already attached to %s\n",
-			    devpath, USBIP_VHCI_DRV_NAME);
+			    udev_device_get_devpath(dev), USBIP_VHCI_DRV_NAME);
+			udev_device_unref(dev);
 			continue;
 		}
 

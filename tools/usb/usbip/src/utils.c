@@ -12,6 +12,19 @@
 #include "utils.h"
 #include "sysfs_utils.h"
 
+bool is_vhci_device(struct udev_device *dev)
+{
+	struct udev_device *parent;
+	const char *driver;
+
+	parent = udev_device_get_parent_with_subsystem_devtype(dev, "platform", NULL);
+	if (!parent)
+		return false;
+
+	driver = udev_device_get_driver(parent);
+	return driver && !strcmp(driver, USBIP_VHCI_DRV_NAME);
+}
+
 int modify_match_busid(char *busid, int add)
 {
 	char attr_name[] = "match_busid";

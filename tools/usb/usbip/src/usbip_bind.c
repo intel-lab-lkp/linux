@@ -132,24 +132,25 @@ static int bind_device(char *busid)
 	int rc;
 	struct udev *udev;
 	struct udev_device *dev;
-	const char *devpath;
 
 	/* Check whether the device with this bus ID exists. */
 	udev = udev_new();
 	dev = udev_device_new_from_subsystem_sysname(udev, "usb", busid);
 	if (!dev) {
 		err("device with the specified bus ID does not exist");
+		udev_unref(udev);
 		return -1;
 	}
-	devpath = udev_device_get_devpath(dev);
-	udev_unref(udev);
 
-	/* If the device is already attached to vhci_hcd - bail out */
-	if (strstr(devpath, USBIP_VHCI_DRV_NAME)) {
+	if (is_vhci_device(dev)) {
 		err("bind loop detected: device: %s is attached to %s\n",
-		    devpath, USBIP_VHCI_DRV_NAME);
+		    udev_device_get_devpath(dev), USBIP_VHCI_DRV_NAME);
+		udev_device_unref(dev);
+		udev_unref(udev);
 		return -1;
 	}
+	udev_device_unref(dev);
+	udev_unref(udev);
 
 	rc = unbind_other(busid);
 	if (rc == UNBIND_ST_FAILED) {

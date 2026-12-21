@@ -7,6 +7,11 @@
 #ifndef __UTILS_H
 #define __UTILS_H
 
+#include <stdbool.h>
+
+struct udev_device;
+
+bool is_vhci_device(struct udev_device *dev);
 int modify_match_busid(char *busid, int add);
 
 #endif /* __UTILS_H */
