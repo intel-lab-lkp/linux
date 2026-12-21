@@ -287,6 +287,8 @@ struct aspeed_video_perf {
  *
  * version:		holds the version of aspeed SoC
  * res_work:		holds the delayed_work for res-detection if unlock
+ * hw_lock:		serializes mode detection and frame start between
+ *			res_work and the v4l2/vb2 paths
  * buffers:		holds the list of buffer queued from user
  * flags:		holds the state of video
  * sequence:		holds the last number of frame completed
@@ -323,6 +325,7 @@ struct aspeed_video {
 	struct vb2_queue queue;
 	struct video_device vdev;
 	struct mutex video_lock;	/* v4l2 and videobuf2 lock */
+	struct mutex hw_lock;
 
 	struct regmap *scu;
 	struct regmap *gfx;
@@ -1408,6 +1411,8 @@ static void aspeed_video_init_regs(struct aspeed_video *video)
 
 static void aspeed_video_start(struct aspeed_video *video)
 {
+	mutex_lock(&video->hw_lock);
+
 	aspeed_video_on(video);
 
 	aspeed_video_init_regs(video);
@@ -1417,6 +1422,8 @@ static void aspeed_video_start(struct aspeed_video *video)
 
 	/* Set timings since the device is being opened for the first time */
 	aspeed_video_update_timings(video, &video->detected_timings);
+
+	mutex_unlock(&video->hw_lock);
 }
 
 static void aspeed_video_stop(struct aspeed_video *video)
@@ -1546,6 +1553,8 @@ static int aspeed_video_set_input(struct file *file, void *fh, unsigned int i)
 		return -EINVAL;
 	}
 
+	mutex_lock(&video->hw_lock);
+
 	video->input = i;
 
 	if (video->version == 6) {
@@ -1564,6 +1573,8 @@ static int aspeed_video_set_input(struct file *file, void *fh, unsigned int i)
 	aspeed_video_get_resolution(video);
 	if (!video->v4l2_input_status)
 		aspeed_video_update_timings(video, &video->detected_timings);
+
+	mutex_unlock(&video->hw_lock);
 
 	return 0;
 }
@@ -1846,6 +1857,8 @@ static void aspeed_video_resolution_work(struct work_struct *work)
 	struct aspeed_video *video = container_of(dwork, struct aspeed_video,
 						  res_work);
 
+	mutex_lock(&video->hw_lock);
+
 	aspeed_video_on(video);
 
 	/* Exit early in case no clients remain */
@@ -1873,6 +1886,8 @@ static void aspeed_video_resolution_work(struct work_struct *work)
 	}
 
 done:
+	mutex_unlock(&video->hw_lock);
+
 	clear_bit(VIDEO_RES_CHANGE, &video->flags);
 	wake_up_interruptible_all(&video->wait);
 }
@@ -1966,9 +1981,10 @@ static int aspeed_video_start_streaming(struct vb2_queue *q,
 	video->perf.duration_max = 0;
 	video->perf.duration_min = 0xffffffff;
 
+	mutex_lock(&video->hw_lock);
 	aspeed_video_update_regs(video);
-
 	rc = aspeed_video_start_frame(video);
+	mutex_unlock(&video->hw_lock);
 	if (rc) {
 		aspeed_video_bufs_done(video, VB2_BUF_STATE_QUEUED);
 		return rc;
@@ -1983,7 +1999,9 @@ static void aspeed_video_stop_streaming(struct vb2_queue *q)
 	int rc;
 	struct aspeed_video *video = vb2_get_drv_priv(q);
 
+	mutex_lock(&video->hw_lock);
 	clear_bit(VIDEO_STREAMING, &video->flags);
+	mutex_unlock(&video->hw_lock);
 
 	rc = wait_event_timeout(video->wait,
 				!test_bit(VIDEO_FRAME_INPRG, &video->flags),
@@ -1995,11 +2013,15 @@ static void aspeed_video_stop_streaming(struct vb2_queue *q)
 		 * Need to force stop any DMA and try and get HW into a good
 		 * state for future calls to start streaming again.
 		 */
+		mutex_lock(&video->hw_lock);
+
 		aspeed_video_reset(video);
 
 		aspeed_video_init_regs(video);
 
 		aspeed_video_get_resolution(video);
+
+		mutex_unlock(&video->hw_lock);
 	}
 
 	aspeed_video_bufs_done(video, VB2_BUF_STATE_ERROR);
@@ -2018,9 +2040,11 @@ static void aspeed_video_buf_queue(struct vb2_buffer *vb)
 	list_add_tail(&avb->link, &video->buffers);
 	spin_unlock_irqrestore(&video->lock, flags);
 
+	mutex_lock(&video->hw_lock);
 	if (test_bit(VIDEO_STREAMING, &video->flags) &&
 	    !test_bit(VIDEO_FRAME_INPRG, &video->flags) && empty)
 		aspeed_video_start_frame(video);
+	mutex_unlock(&video->hw_lock);
 }
 
 static const struct vb2_ops aspeed_video_vb2_ops = {
@@ -2331,6 +2355,7 @@ static int aspeed_video_probe(struct platform_device *pdev)
 	video->dev = &pdev->dev;
 	spin_lock_init(&video->lock);
 	mutex_init(&video->video_lock);
+	mutex_init(&video->hw_lock);
 	init_waitqueue_head(&video->wait);
 	INIT_DELAYED_WORK(&video->res_work, aspeed_video_resolution_work);
 	INIT_LIST_HEAD(&video->buffers);
