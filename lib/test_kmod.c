@@ -20,6 +20,7 @@
 #include <linux/printk.h>
 #include <linux/kthread.h>
 #include <linux/sched.h>
+#include <linux/sched/task.h>
 #include <linux/fs.h>
 #include <linux/miscdevice.h>
 #include <linux/vmalloc.h>
@@ -350,18 +351,24 @@ static void test_dev_kmod_stop_tests(struct kmod_test_device *test_dev)
 {
 	struct test_config *config = &test_dev->config;
 	struct kmod_test_device_info *info;
+	struct task_struct *task;
 	unsigned int i;
 
 	dev_info(test_dev->dev, "Ending request_module() tests\n");
 
 	mutex_lock(&test_dev->thread_mutex);
 
-	for (i=0; i < config->num_threads; i++) {
+	for (i = 0; i < config->num_threads; i++) {
 		info = &test_dev->info[i];
-		if (info->task_sync && !IS_ERR(info->task_sync)) {
+		task = info->task_sync;
+		if (task && !IS_ERR(task)) {
+			get_task_struct(task);
+			mutex_unlock(&test_dev->thread_mutex);
 			dev_info(test_dev->dev,
 				 "Stopping still-running thread %i\n", i);
-			kthread_stop(info->task_sync);
+			kthread_stop(task);
+			put_task_struct(task);
+			mutex_lock(&test_dev->thread_mutex);
 		}
 
 		/*
@@ -373,6 +380,7 @@ static void test_dev_kmod_stop_tests(struct kmod_test_device *test_dev)
 		 */
 		if (info->task_sync && info->need_mod_put)
 			test_kmod_put_module(info);
+		info->task_sync = NULL;
 	}
 
 	mutex_unlock(&test_dev->thread_mutex);
