@@ -1678,19 +1678,22 @@ static u8 rbd_object_map_get(struct rbd_device *rbd_dev, u64 objno)
 
 static bool use_object_map(struct rbd_device *rbd_dev)
 {
+	if (!(rbd_dev->header.features & RBD_FEATURE_OBJECT_MAP) ||
+	    (rbd_dev->object_map_flags & RBD_FLAG_OBJECT_MAP_INVALID))
+		return false;
+
 	/*
 	 * An image mapped read-only can't use the object map -- it isn't
 	 * loaded because the header lock isn't acquired.  Someone else can
 	 * write to the image and update the object map behind our back.
 	 *
-	 * A snapshot can't be written to, so using the object map is always
-	 * safe.
+	 * A snapshot can't be written to, so using its object map is safe
+	 * but only if the image is standalone.  For a snapshot of a clone
+	 * the object map can be updated behind our back by copyups, hence
+	 * rbd_dev_image_probe() doesn't load it either.
 	 */
-	if (!rbd_is_snap(rbd_dev) && rbd_is_ro(rbd_dev))
-		return false;
-
-	return ((rbd_dev->header.features & RBD_FEATURE_OBJECT_MAP) &&
-		!(rbd_dev->object_map_flags & RBD_FLAG_OBJECT_MAP_INVALID));
+	return !rbd_is_ro(rbd_dev) ||
+	       (rbd_is_snap(rbd_dev) && rbd_dev->object_map);
 }
 
 static bool rbd_object_map_may_exist(struct rbd_device *rbd_dev, u64 objno)
@@ -6946,15 +6949,15 @@ static int rbd_dev_image_probe(struct rbd_device *rbd_dev, int depth)
 	if (ret)
 		goto err_out_probe;
 
-	if (rbd_is_snap(rbd_dev) &&
-	    (rbd_dev->header.features & RBD_FEATURE_OBJECT_MAP)) {
-		ret = rbd_object_map_load(rbd_dev);
+	if (rbd_dev->header.features & RBD_FEATURE_LAYERING) {
+		ret = rbd_dev_setup_parent(rbd_dev);
 		if (ret)
 			goto err_out_probe;
 	}
 
-	if (rbd_dev->header.features & RBD_FEATURE_LAYERING) {
-		ret = rbd_dev_setup_parent(rbd_dev);
+	if (rbd_is_snap(rbd_dev) && !rbd_dev->parent_overlap &&
+	    (rbd_dev->header.features & RBD_FEATURE_OBJECT_MAP)) {
+		ret = rbd_object_map_load(rbd_dev);
 		if (ret)
 			goto err_out_probe;
 	}
