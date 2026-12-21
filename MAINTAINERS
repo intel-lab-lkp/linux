@@ -1005,6 +1005,7 @@ L:	linux-sunxi@lists.linux.dev
 S:	Maintained
 F:	Documentation/devicetree/bindings/remoteproc/allwinner,sun55i-a523-rproc.yaml
 F:	drivers/remoteproc/sunxi_rproc*
+F:	drivers/remoteproc/tests/sunxi_rproc_kunit.c
 
 ALLWINNER THERMAL DRIVER
 M:	Vasily Khoruzhick <anarsoul@gmail.com>
