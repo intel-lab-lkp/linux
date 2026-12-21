@@ -449,6 +449,12 @@ static int comp_rx_data(struct mbo *mbo)
 			goto put_nd;
 		}
 
+		if (len - MEP_HDR_LEN < ETH_HLEN) {
+			dev->stats.rx_length_errors++;
+			ret = -EIO;
+			goto put_nd;
+		}
+
 		skb = dev_alloc_skb(len - MEP_HDR_LEN);
 	}
 
