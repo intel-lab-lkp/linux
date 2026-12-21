@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Tests for the dynamic DMA window (DDW) interface of the sPAPR TCE v2 IOMMU:
- * window discovery, creation and removal. The tests do not depend on each
- * other: every test that needs a dynamic window creates one and removes it
- * again before returning. The platform's default window is never removed.
+ * window discovery, creation and removal, and mapping into the windows with raw
+ * ioctls. The tests do not depend on each other: every test that needs a
+ * dynamic window creates one and removes it again before returning. The
+ * platform's default window is never removed.
  *
  * The tests need a PCI device in an IOMMU group of a PowerPC host that
  * provides the sPAPR TCE v2 IOMMU. They are skipped everywhere else, and the
@@ -12,6 +13,15 @@
  */
 #include <errno.h>
 #include <string.h>
+#include <unistd.h>
+
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+
+#include <linux/mman.h>
+#include <linux/overflow.h>
+#include <linux/sizes.h>
+#include <linux/vfio.h>
 
 #include <libvfio.h>
 
@@ -86,6 +96,48 @@ static const char *ddw_unavailable(const struct iommu_spapr *spapr)
 			SKIP(return, "%s\n", _why);			\
 	} while (0)
 
+/*
+ * Map and unmap with the raw VFIO ioctls. These tests are about the kernel's
+ * window handling, so they use the ioctls instead of the library's mapping
+ * helpers.
+ *
+ * The sPAPR TCE driver returns the result of its parameter checks as is, which
+ * can be 1 for a rejected IOVA or vaddr, with errno left alone.
+ */
+static int raw_ioctl(struct iommu *iommu, unsigned long cmd, void *args)
+{
+	int ret = ioctl(iommu->container_fd, cmd, args);
+
+	if (ret < 0)
+		return -errno;
+
+	return ret ? -EINVAL : 0;
+}
+
+static int raw_map(struct iommu *iommu, void *vaddr, u64 iova, u64 size)
+{
+	struct vfio_iommu_type1_dma_map args = {
+		.argsz = sizeof(args),
+		.flags = VFIO_DMA_MAP_FLAG_READ | VFIO_DMA_MAP_FLAG_WRITE,
+		.vaddr = (u64)vaddr,
+		.iova = iova,
+		.size = size,
+	};
+
+	return raw_ioctl(iommu, VFIO_IOMMU_MAP_DMA, &args);
+}
+
+static int raw_unmap(struct iommu *iommu, u64 iova, u64 size)
+{
+	struct vfio_iommu_type1_dma_unmap args = {
+		.argsz = sizeof(args),
+		.iova = iova,
+		.size = size,
+	};
+
+	return raw_ioctl(iommu, VFIO_IOMMU_UNMAP_DMA, &args);
+}
+
 /* Pick a page shift for a new window, preferring the smallest supported. */
 static u32 ddw_page_shift(const struct iommu_spapr *spapr)
 {
@@ -102,6 +154,22 @@ static u64 ddw_size(u32 page_shift)
 		return 0;
 
 	return 1ULL << min_t(u32, max_t(u32, page_shift + 8, 28), 62);
+}
+
+/*
+ * The kernel only maps memory that is backed by pages at least as large as the
+ * TCE page size. Anonymous memory is backed by base pages, so it can only be
+ * mapped into windows with a TCE page size up to the base page size.
+ */
+static bool ddw_anon_mappable(u32 page_shift)
+{
+	return (1UL << page_shift) <= (unsigned long)getpagesize();
+}
+
+/* The mapping size: aligned to the TCE and the base page size. */
+static u64 ddw_map_size(u32 page_shift)
+{
+	return max_t(u64, max_t(u64, SZ_64K, getpagesize()), 1ULL << page_shift);
 }
 
 TEST_F(vfio_spapr_ddw_test, default_window)
@@ -377,6 +445,61 @@ TEST(iova_bounds)
 	ASSERT_FALSE(iommu_spapr_iova_inside_window(&window, 0x110000, 0x10000));
 }
 
+TEST_F(vfio_spapr_ddw_test, iova_bounds_ioctl)
+{
+	struct iommu_spapr *spapr = self->spapr;
+	u32 page_shift;
+	u64 size, map_size, iova;
+	void *vaddr;
+
+	SKIP_IF_NO_DDW(self);
+
+	page_shift = ddw_page_shift(spapr);
+	if (!ddw_anon_mappable(page_shift))
+		SKIP(return, "No base pages for TCE page size 2^%u\n", page_shift);
+	size = ddw_size(page_shift);
+	map_size = ddw_map_size(page_shift);
+
+	ASSERT_EQ(0, iommu_spapr_ddw_create(self->iommu, page_shift, size,
+					    spapr->levels ?: 1));
+
+	vaddr = mmap(NULL, map_size, PROT_READ | PROT_WRITE,
+		     MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
+	ASSERT_NE(MAP_FAILED, vaddr);
+	ASSERT_EQ(0, vfio_iommu_spapr_register_memory(self->iommu, vaddr, map_size));
+
+	/*
+	 * Outside of the new window. The container picks the window from the
+	 * start IOVA of a request, so such a request is only refused if its
+	 * start is not inside the default window either. Leave out an address
+	 * that the platform put there, and one whose calculation would wrap
+	 * around.
+	 */
+	if (spapr->ddw.start >= map_size) {
+		iova = spapr->ddw.start - map_size;
+		if (!iommu_spapr_iova_inside_window(&spapr->default_window,
+						    iova, 1))
+			ASSERT_EQ(-ENXIO, raw_map(self->iommu, vaddr, iova, map_size));
+	}
+
+	if (!check_add_overflow(spapr->ddw.start, size, &iova) &&
+	    !iommu_spapr_iova_inside_window(&spapr->default_window, iova, 1))
+		ASSERT_EQ(-ENXIO, raw_map(self->iommu, vaddr, iova, map_size));
+
+	/* At the window start and ending at its last valid address. */
+	iova = spapr->ddw.start;
+	ASSERT_EQ(0, raw_map(self->iommu, vaddr, iova, map_size));
+	ASSERT_EQ(0, raw_unmap(self->iommu, iova, map_size));
+
+	iova = spapr->ddw.start + size - map_size;
+	ASSERT_EQ(0, raw_map(self->iommu, vaddr, iova, map_size));
+	ASSERT_EQ(0, raw_unmap(self->iommu, iova, map_size));
+
+	ASSERT_EQ(0, vfio_iommu_spapr_unregister_memory(self->iommu, vaddr, map_size));
+	ASSERT_EQ(0, munmap(vaddr, map_size));
+	ASSERT_EQ(0, iommu_spapr_ddw_remove(self->iommu));
+}
+
 TEST_F(vfio_spapr_ddw_test, repeated_create_remove)
 {
 	struct iommu_spapr *spapr = self->spapr;
@@ -399,6 +522,87 @@ TEST_F(vfio_spapr_ddw_test, repeated_create_remove)
 		ASSERT_FALSE(spapr->ddw.valid);
 		ASSERT_EQ(spapr->active, &spapr->default_window);
 	}
+}
+
+TEST_F(vfio_spapr_ddw_test, map_in_window)
+{
+	struct iommu_spapr *spapr = self->spapr;
+	u32 page_shift;
+	u64 size, map_size, iova;
+	void *vaddr;
+
+	SKIP_IF_NO_DDW(self);
+
+	page_shift = ddw_page_shift(spapr);
+	if (!ddw_anon_mappable(page_shift))
+		SKIP(return, "No base pages for TCE page size 2^%u\n", page_shift);
+	size = ddw_size(page_shift);
+	map_size = ddw_map_size(page_shift);
+
+	ASSERT_EQ(0, iommu_spapr_ddw_create(self->iommu, page_shift, size,
+					    spapr->levels ?: 1));
+
+	vaddr = mmap(NULL, map_size, PROT_READ | PROT_WRITE,
+		     MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
+	ASSERT_NE(MAP_FAILED, vaddr);
+
+	iova = spapr->ddw.start;
+
+	/*
+	 * Memory must be registered before it can be mapped. A v2 container is
+	 * only enabled by the first memory registration, so with nothing
+	 * registered yet the kernel refuses MAP_DMA with -EPERM. Once other
+	 * memory is registered, it is -EINVAL for memory that is not.
+	 */
+	ASSERT_EQ(-EPERM, raw_map(self->iommu, vaddr, iova, map_size));
+
+	ASSERT_EQ(0, vfio_iommu_spapr_register_memory(self->iommu, vaddr, map_size));
+	ASSERT_EQ(0, raw_map(self->iommu, vaddr, iova, map_size));
+	ASSERT_EQ(0, raw_unmap(self->iommu, iova, map_size));
+
+	ASSERT_EQ(0, vfio_iommu_spapr_unregister_memory(self->iommu, vaddr, map_size));
+	ASSERT_EQ(0, munmap(vaddr, map_size));
+
+	ASSERT_EQ(0, iommu_spapr_ddw_remove(self->iommu));
+	ASSERT_EQ(spapr->active, &spapr->default_window);
+}
+
+TEST_F(vfio_spapr_ddw_test, cleanup_order)
+{
+	struct iommu_spapr *spapr = self->spapr;
+	u32 page_shift;
+	u64 size, map_size;
+	void *vaddr;
+
+	SKIP_IF_NO_DDW(self);
+
+	page_shift = ddw_page_shift(spapr);
+	if (!ddw_anon_mappable(page_shift))
+		SKIP(return, "No base pages for TCE page size 2^%u\n", page_shift);
+	size = ddw_size(page_shift);
+	map_size = ddw_map_size(page_shift);
+
+	ASSERT_EQ(0, iommu_spapr_ddw_create(self->iommu, page_shift, size,
+					    spapr->levels ?: 1));
+
+	vaddr = mmap(NULL, map_size, PROT_READ | PROT_WRITE,
+		     MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
+	ASSERT_NE(MAP_FAILED, vaddr);
+	ASSERT_EQ(0, vfio_iommu_spapr_register_memory(self->iommu, vaddr, map_size));
+	ASSERT_EQ(0, raw_map(self->iommu, vaddr, spapr->ddw.start, map_size));
+
+	/*
+	 * Removing the window clears the mappings in it, so the memory can be
+	 * unregistered afterwards. Unregistering it while it is still mapped is
+	 * not tested: tce_iommu_unregister_pages() ignores the -EBUSY of its
+	 * second mm_iommu_put() and the ioctl succeeds.
+	 */
+	ASSERT_EQ(0, iommu_spapr_ddw_remove(self->iommu));
+	ASSERT_FALSE(spapr->ddw.valid);
+	ASSERT_EQ(spapr->active, &spapr->default_window);
+
+	ASSERT_EQ(0, vfio_iommu_spapr_unregister_memory(self->iommu, vaddr, map_size));
+	ASSERT_EQ(0, munmap(vaddr, map_size));
 }
 
 static bool is_bdf_str(const char *str)
