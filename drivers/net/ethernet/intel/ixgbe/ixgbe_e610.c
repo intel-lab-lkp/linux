@@ -1822,6 +1822,82 @@ no_autoneg:
 	hw->fc.current_mode = hw->fc.requested_mode;
 }
 
+bool ixgbe_is_phy_link_down(struct ixgbe_hw *hw)
+{
+	struct ixgbe_adapter *adapter = hw->back;
+
+	return (adapter->flags2 & IXGBE_FLAG2_LINK_DOWN_ON_CLOSE) &&
+	       !netif_running(adapter->netdev);
+}
+
+static void ixgbe_handle_phy_ena_bit(struct ixgbe_hw *hw,
+				     struct ixgbe_aci_cmd_set_phy_cfg_data *cfg)
+{
+	if (ixgbe_is_phy_link_down(hw))
+		cfg->caps &= ~IXGBE_ACI_PHY_ENA_LINK;
+	else
+		cfg->caps |= IXGBE_ACI_PHY_ENA_LINK;
+}
+
+/**
+ * ixgbe_disable_phy_link - force phy link to get down
+ * @hw: pointer to hardware structure
+ *
+ * Send 0x0601 with the IXGBE_ACI_PHY_ENA_LINK bit set down.
+ *
+ * Return: the exit code of the operation.
+ */
+int ixgbe_disable_phy_link(struct ixgbe_hw *hw)
+{
+	struct ixgbe_aci_cmd_get_phy_caps_data pcaps = {};
+	struct ixgbe_aci_cmd_set_phy_cfg_data pcfg = {};
+	int err;
+
+	err = ixgbe_aci_get_phy_caps(hw, false, IXGBE_ACI_REPORT_ACTIVE_CFG,
+				     &pcaps);
+	if (err)
+		return err;
+
+	ixgbe_copy_phy_caps_to_cfg(&pcaps, &pcfg);
+
+	pcfg.caps &= ~IXGBE_ACI_PHY_ENA_LINK;
+	pcfg.caps |= IXGBE_ACI_PHY_ENA_AUTO_LINK_UPDT;
+
+	return ixgbe_aci_set_phy_cfg(hw, &pcfg);
+}
+
+/**
+ * ixgbe_prepare_phy_link_for_wol - make sure the PHY link allows Wake-on-LAN
+ * @hw: pointer to hardware structure
+ *
+ * Return: 0 on success, -ENOLINK if link-down-on-close is enabled,
+ * other negative error code on failure.
+ */
+int ixgbe_prepare_phy_link_for_wol(struct ixgbe_hw *hw)
+{
+	struct ixgbe_aci_cmd_get_phy_caps_data pcaps = {};
+	struct ixgbe_aci_cmd_set_phy_cfg_data pcfg = {};
+	struct ixgbe_adapter *adapter = hw->back;
+	int err;
+
+	if (adapter->flags2 & IXGBE_FLAG2_LINK_DOWN_ON_CLOSE)
+		return -ENOLINK;
+
+	err = ixgbe_aci_get_phy_caps(hw, false, IXGBE_ACI_REPORT_ACTIVE_CFG,
+				     &pcaps);
+	if (err)
+		return err;
+
+	if (pcaps.caps & IXGBE_ACI_PHY_ENA_LINK)
+		return 0;
+
+	ixgbe_copy_phy_caps_to_cfg(&pcaps, &pcfg);
+
+	pcfg.caps |= IXGBE_ACI_PHY_ENA_LINK | IXGBE_ACI_PHY_ENA_AUTO_LINK_UPDT;
+
+	return ixgbe_aci_set_phy_cfg(hw, &pcfg);
+}
+
 /**
  * ixgbe_disable_rx_e610 - Disable RX unit
  * @hw: pointer to hardware structure
@@ -2028,8 +2104,8 @@ int ixgbe_setup_eee_e610(struct ixgbe_hw *hw, bool enable_eee)
 		return err;
 
 	ixgbe_copy_phy_caps_to_cfg(&phy_caps, &phy_cfg);
-	phy_cfg.caps |= (IXGBE_ACI_PHY_ENA_LINK |
-			IXGBE_ACI_PHY_ENA_AUTO_LINK_UPDT);
+	ixgbe_handle_phy_ena_bit(hw, &phy_cfg);
+	phy_cfg.caps |= IXGBE_ACI_PHY_ENA_AUTO_LINK_UPDT;
 
 	if (enable_eee) {
 		if (hw->phy.eee_speeds_advertised & IXGBE_LINK_SPEED_2_5GB_FULL)
@@ -2177,10 +2253,11 @@ int ixgbe_setup_phy_link_e610(struct ixgbe_hw *hw)
 	phy_type_high &= sup_phy_type_high;
 	pcfg.phy_type_high = cpu_to_le64(phy_type_high);
 
+	ixgbe_handle_phy_ena_bit(hw, &pcfg);
+
 	if (pcfg.phy_type_high != pcaps.phy_type_high ||
 	    pcfg.phy_type_low != pcaps.phy_type_low ||
 	    pcfg.caps != pcaps.caps) {
-		pcfg.caps |= IXGBE_ACI_PHY_ENA_LINK;
 		pcfg.caps |= IXGBE_ACI_PHY_ENA_AUTO_LINK_UPDT;
 
 		err = ixgbe_aci_set_phy_cfg(hw, &pcfg);
@@ -2221,11 +2298,12 @@ int ixgbe_set_phy_power_e610(struct ixgbe_hw *hw, bool on)
 	else
 		phy_cfg.caps |= IXGBE_ACI_PHY_ENA_LOW_POWER;
 
-	/* PHY is already in requested power mode. */
+	ixgbe_handle_phy_ena_bit(hw, &phy_cfg);
+
+	/* PHY is already in requested power and link state. */
 	if (phy_caps.caps == phy_cfg.caps)
 		return 0;
 
-	phy_cfg.caps |= IXGBE_ACI_PHY_ENA_LINK;
 	phy_cfg.caps |= IXGBE_ACI_PHY_ENA_AUTO_LINK_UPDT;
 
 	return ixgbe_aci_set_phy_cfg(hw, &phy_cfg);
