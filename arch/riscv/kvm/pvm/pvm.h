@@ -216,6 +216,9 @@ static inline struct vcpu_pvm *to_pvm(struct kvm_vcpu *vcpu)
 }
 
 /* host_mmu.c */
+DECLARE_PER_CPU(struct vcpu_pvm *, pvm_active_vcpu);
+int pvm_vcpu_init_pvm(struct kvm_vcpu *vcpu);
+void pvm_vcpu_uninit_pvm(struct kvm_vcpu *vcpu);
 int pvm_mmu_init_vcpu(struct vcpu_pvm *v);
 int pvm_map_leaf_seq(struct vcpu_pvm *v, unsigned long root_pa, unsigned long va,
 		     unsigned long hpa, unsigned long flags, int level,
@@ -246,9 +249,15 @@ unsigned long pvm_active_satp(struct vcpu_pvm *v);
 
 /* switcher.S */
 void pvm_switcher_enter(struct vcpu_pvm *v, unsigned long satp);
+unsigned long pvm_vcpu_trap_handler(struct vcpu_pvm *v, struct pvm_trap_frame *tf);
 
+/* pvm.c */
+int pvm_vcpu_run(struct kvm_vcpu *vcpu);
+int pvm_vcpu_get_reg(struct kvm_vcpu *vcpu, const struct kvm_one_reg *reg);
+int pvm_vcpu_set_reg(struct kvm_vcpu *vcpu, const struct kvm_one_reg *reg);
 
 /* Virtual interrupt, timer, and AIA state */
+void pvm_vcpu_refresh_sip(struct vcpu_pvm *v);
 
 /* Whitelist of ISA extensions actually virtualized by PVM */
 static const unsigned short pvm_isa_ext_whitelist[] = {
@@ -269,9 +278,24 @@ static const unsigned short pvm_isa_ext_whitelist[] = {
 };
 
 bool kvm_pvm_aia_initialized(struct kvm *kvm);
+int kvm_pvm_aia_rmw_imsic(struct kvm_vcpu *vcpu, unsigned long isel,
+			  unsigned long *val, unsigned long new_val,
+			  unsigned long wr_mask);
+void kvm_pvm_aia_vcpu_init(struct kvm_vcpu *vcpu);
+void kvm_pvm_aia_vcpu_deinit(struct kvm_vcpu *vcpu);
+int kvm_pvm_aia_get_csr(struct kvm_vcpu *vcpu, unsigned long reg_num, unsigned long *val);
+int kvm_pvm_aia_set_csr(struct kvm_vcpu *vcpu, unsigned long reg_num, unsigned long val);
+#ifdef CONFIG_FPU
+void pvm_fpu_save(struct __riscv_d_ext_state *s);
+void pvm_fpu_restore(struct __riscv_d_ext_state *s);
+#endif
 
+extern const struct kvm_riscv_ops kvm_riscv_pvm_ops;
 
+void kvm_pvm_vcpu_block(struct kvm_vcpu *vcpu);
+int kvm_pvm_io_bus_read(struct kvm_vcpu *vcpu, gpa_t addr, int len, void *val);
 void pvm_tf_to_regs(struct vcpu_pvm *v);
+int kvm_pvm_io_bus_write(struct kvm_vcpu *vcpu, gpa_t addr, int len, const void *val);
 
 int pvm_try_map_huge_roots(struct vcpu_pvm *v, unsigned long va, unsigned long gpa,
 			   unsigned long pte_flags, bool is_user_page,
@@ -281,6 +305,7 @@ void pvm_reap_init(struct kvm *kvm);
 void pvm_reap_destroy(struct kvm *kvm);
 void pvm_reap_try(struct kvm *kvm);
 
+void pvm_shadow_invlpg_root(struct vcpu_pvm *v, unsigned long root_pa, unsigned long va);
 void pvm_shadow_clear_guest_range(struct vcpu_pvm *v, unsigned long root_pa, int end_slot);
 
 #endif /* __KVM_RISCV_PVM_BACKEND_H */
