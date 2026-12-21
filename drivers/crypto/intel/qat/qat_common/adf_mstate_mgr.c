@@ -265,6 +265,12 @@ int adf_mstate_mgr_init_from_remote(struct adf_mstate_mgr *mgr, u8 *buf, u32 siz
 	int ret;
 
 	adf_mstate_mgr_init(mgr, buf, size);
+	if (size < sizeof(*pre)) {
+		pr_debug("QAT: LM - No room for a preamble in state_mgr (size=%u)\n",
+			 size);
+		return -EINVAL;
+	}
+
 	pre = (struct adf_mstate_preh *)(mgr->buf);
 
 	pr_debug("QAT: LM - Dump state preambles\n");
