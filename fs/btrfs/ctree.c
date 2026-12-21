@@ -626,7 +626,7 @@ static inline bool should_cow_block(struct btrfs_trans_handle *trans,
 		return true;
 
 	/* Ensure we can see the FORCE_COW bit. */
-	smp_mb__before_atomic();
+	smp_mb();
 	if (test_bit(BTRFS_ROOT_FORCE_COW, &root->state))
 		return true;
 
