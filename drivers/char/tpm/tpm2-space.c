@@ -194,13 +194,17 @@ static int tpm2_load_space(struct tpm_chip *chip)
 			space->session_tbl[i] = 0;
 			continue;
 		}
-		if (rc) {
-			tpm2_flush_space(chip);
+		if (rc)
 			return rc;
-		}
 		if (handle != space->session_tbl[i]) {
+			unsigned int j;
+
 			dev_warn(&chip->dev, "session restored to wrong handle\n");
-			tpm2_flush_space(chip);
+			for (j = 0; j < ARRAY_SIZE(space->session_tbl); j++)
+				if (space->session_tbl[j] == handle)
+					break;
+			if (j == ARRAY_SIZE(space->session_tbl))
+				tpm2_flush_context(chip, handle);
 			return -EFAULT;
 		}
 	}
@@ -506,13 +510,10 @@ static int tpm2_save_space(struct tpm_chip *chip)
 		rc = tpm2_save_context(chip, space->session_tbl[i],
 				       space->session_buf, space->buf_size,
 				       &offset);
-		if (rc == -ENOENT) {
-			/* handle error saving session, just forget it */
+		if (rc == -ENOENT)
 			space->session_tbl[i] = 0;
-		} else if (rc < 0) {
-			tpm2_flush_space(chip);
+		else if (rc)
 			return rc;
-		}
 	}
 
 	return 0;
