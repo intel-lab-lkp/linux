@@ -508,8 +508,8 @@ static void hwlat_hotplug_workfn(struct work_struct *dummy)
 	unsigned int cpu = smp_processor_id();
 
 	mutex_lock(&trace_types_lock);
-	mutex_lock(&hwlat_data.lock);
 	cpus_read_lock();
+	mutex_lock(&hwlat_data.lock);
 
 	if (!hwlat_busy || hwlat_data.thread_mode != MODE_PER_CPU)
 		goto out_unlock;
@@ -522,8 +522,8 @@ static void hwlat_hotplug_workfn(struct work_struct *dummy)
 	start_cpu_kthread(cpu);
 
 out_unlock:
-	cpus_read_unlock();
 	mutex_unlock(&hwlat_data.lock);
+	cpus_read_unlock();
 	mutex_unlock(&trace_types_lock);
 }
 
