@@ -275,6 +275,27 @@ struct sched_ext_entity {
 	 */
 	atomic64_t		slice_oob;
 
+#ifdef CONFIG_64BIT	/* BPF schedulers and BPF arena need a 64-bit kernel */
+	/*
+	 * Opaque value of the scheduler @p is on, typically an arena pointer
+	 * to its per-task context. The kernel never dereferences it. The
+	 * scheduler's ops.init_task() sets it in scx_init_task_args. It's kept
+	 * in @bpf_priv_oob until @p switches to the scheduler, and handed back
+	 * in scx_exit_task_args, also when @p never switched. Cleared before
+	 * ops.exit_task(). Any BPF program can read it, so a tracing program
+	 * can reach the context of the current task with a single load. A
+	 * lockless reader can race with ops.exit_task() and see a context
+	 * being freed or reused, as with any arena object.
+	 *
+	 * With sub-schedulers, @p may be on another scheduler. A reader
+	 * holding @p's locks compares scx_task_sched_id() with its
+	 * scx_bpf_sched_id(). The value and @p's scheduler change in separate
+	 * stores, so a lockless reader tags the value with its own id instead.
+	 */
+	u64			bpf_priv;
+	u64			bpf_priv_oob;
+#endif
+
 	/*
 	 * Sub-sched cap rejected reenq context, valid only while
 	 * %SCX_TASK_REENQ_CAP is set. @reenq_reason_caps is the SCX_CAP_* bits

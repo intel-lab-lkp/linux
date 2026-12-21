@@ -12,9 +12,22 @@
 
 #include "internal.h"
 
-/* Also without sub-scheds, as BPF's scx_task_sched_id() reads it */
+/*
+ * Also without sub-scheds, as BPF's scx_task_sched_id() reads it. @p's value
+ * for its old sched never reaches @sch, which gets what its ops.init_task()
+ * set.
+ */
 static inline void scx_set_task_sched(struct task_struct *p, struct scx_sched *sch)
 {
+#ifdef CONFIG_64BIT	/* only set from ops.init_task(), see there */
+	if (sch) {
+		/* Lockless readers may dereference the value */
+		smp_store_release(&p->scx.bpf_priv, p->scx.bpf_priv_oob);
+		p->scx.bpf_priv_oob = 0;
+	} else {
+		WRITE_ONCE(p->scx.bpf_priv, 0);
+	}
+#endif
 	rcu_assign_pointer(p->scx.sched, sch);
 }
 

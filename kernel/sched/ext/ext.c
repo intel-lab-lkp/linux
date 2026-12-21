@@ -4650,6 +4650,17 @@ int __scx_init_task(struct scx_sched *sch, struct task_struct *p,
 			ret = scx_ops_sanitize_err(sch, "init_task", ret);
 			return ret;
 		}
+
+#ifdef CONFIG_64BIT
+		/*
+		 * @p may still be on another sched, keep the value until @p
+		 * switches to @sch. Only one init is pending at a time, as
+		 * non-fork inits run under cgroup_mutex, or scx_enable_mutex
+		 * without cgroup support, and fork installs the value right
+		 * away.
+		 */
+		p->scx.bpf_priv_oob = args.bpf_priv;
+#endif
 	}
 
 	if (p->scx.disallow) {
@@ -4824,6 +4835,15 @@ void __scx_disable_and_exit_task(struct scx_sched *sch, struct task_struct *p)
 		return;
 	}
 
+#ifdef CONFIG_64BIT
+	/*
+	 * Hand @sch its value back and clear it first, so that lockless
+	 * readers can't find it once ops.exit_task() frees what it points to.
+	 */
+	args.bpf_priv = p->scx.bpf_priv;
+	WRITE_ONCE(p->scx.bpf_priv, 0);
+#endif
+
 	if (SCX_HAS_OP(sch, exit_task))
 		SCX_CALL_OP_TASK(sch, exit_task, task_rq(p), p, &args);
 
@@ -4845,6 +4865,15 @@ void scx_sub_init_cancel_task(struct scx_sched *sch, struct task_struct *p)
 
 	lockdep_assert_held(&p->pi_lock);
 	lockdep_assert_rq_held(task_rq(p));
+
+#ifdef CONFIG_64BIT
+	/*
+	 * @p won't switch to @sch. Hand @sch the value its ops.init_task() set.
+	 * p->scx.bpf_priv belongs to the sched @p is on.
+	 */
+	args.bpf_priv = p->scx.bpf_priv_oob;
+	p->scx.bpf_priv_oob = 0;
+#endif
 
 	/* @p was never associated with @sch, dispatch on the explicit @sch */
 	if (SCX_HAS_OP(sch, exit_task))
@@ -9211,6 +9240,9 @@ static s32 scx_enable(struct scx_enable_cmd *cmd, struct bpf_link *link)
 #include <linux/btf.h>
 
 static const struct btf_type *task_struct_type;
+static const struct btf_type *init_task_args_type;
+
+BTF_ID_LIST_SINGLE(scx_init_task_args_btf_ids, struct, scx_init_task_args)
 
 static bool bpf_scx_is_valid_access(int off, int size,
 				    enum bpf_access_type type,
@@ -9227,7 +9259,7 @@ static bool bpf_scx_is_valid_access(int off, int size,
 	return btf_ctx_access(off, size, type, prog, info);
 }
 
-/* common to both forms: only scx.disallow is writable */
+/* common to both forms: scx.disallow and ops.init_task()'s bpf_priv */
 static int bpf_scx_btf_struct_access_common(const struct bpf_reg_state *reg,
 					    int off, int size)
 {
@@ -9238,6 +9270,13 @@ static int bpf_scx_btf_struct_access_common(const struct bpf_reg_state *reg,
 	    off >= offsetof(struct task_struct, scx.disallow) &&
 	    off + size <= offsetofend(struct task_struct, scx.disallow))
 		return SCALAR_VALUE;
+
+#ifdef CONFIG_64BIT
+	if (t == init_task_args_type &&
+	    off >= offsetof(struct scx_init_task_args, bpf_priv) &&
+	    off + size <= offsetofend(struct scx_init_task_args, bpf_priv))
+		return SCALAR_VALUE;
+#endif
 
 	return -EACCES;
 }
@@ -9483,6 +9522,7 @@ static void bpf_scx_unreg(void *kdata, struct bpf_link *link)
 static int bpf_scx_init(struct btf *btf)
 {
 	task_struct_type = btf_type_by_id(btf, btf_tracing_ids[BTF_TRACING_TYPE_TASK]);
+	init_task_args_type = btf_type_by_id(btf, scx_init_task_args_btf_ids[0]);
 
 	return 0;
 }

@@ -488,6 +488,55 @@ static inline void scx_bpf_task_set_lazy_resched(struct task_struct *p, bool laz
 }
 
 /*
+ * v7.5: Add p->scx.bpf_priv. ops.init_task() sets the value in its args, and
+ * ops.exit_task() gets it back in its args.
+ */
+struct scx_init_task_args___bpf_priv {
+	u64 bpf_priv;
+} __attribute__((preserve_access_index));
+
+struct scx_exit_task_args___bpf_priv {
+	u64 bpf_priv;
+} __attribute__((preserve_access_index));
+
+/* From ops.init_task(), %false on kernels without p->scx.bpf_priv */
+static __always_inline bool
+scx_init_task_args_set_priv(struct scx_init_task_args *args, u64 priv)
+{
+	struct scx_init_task_args___bpf_priv *a = (void *)args;
+
+	if (!bpf_core_field_exists(a->bpf_priv))
+		return false;
+	a->bpf_priv = priv;
+	return true;
+}
+
+/* From ops.exit_task(), 0 on kernels without p->scx.bpf_priv */
+static __always_inline u64
+scx_exit_task_args_priv(const struct scx_exit_task_args *args)
+{
+	const struct scx_exit_task_args___bpf_priv *a = (const void *)args;
+
+	if (bpf_core_field_exists(a->bpf_priv))
+		return a->bpf_priv;
+	return 0;
+}
+
+struct sched_ext_entity___bpf_priv {
+	u64 bpf_priv;
+} __attribute__((preserve_access_index));
+
+/* p->scx.bpf_priv, or 0 on kernels without it */
+static __always_inline u64 scx_bpf_task_priv(const struct task_struct *p)
+{
+	struct sched_ext_entity___bpf_priv *scx = (void *)&p->scx;
+
+	if (bpf_core_field_exists(scx->bpf_priv))
+		return READ_ONCE(scx->bpf_priv);
+	return 0;
+}
+
+/*
  * v7.5: Add scx_bpf_sched_id(). Ids start at 1, increase monotonically and are
  * never reused. 0 means no scheduler, including on kernels without the kfunc.
  */
