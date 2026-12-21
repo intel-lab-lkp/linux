@@ -12975,6 +12975,7 @@ F:	drivers/iio/multiplexer/iio-mux.c
 IIO RUST SUPPORT
 M:	Muchamad Coirul Anwar <muchamadcoirulanwar@gmail.com>
 S:	Maintained
+F:	drivers/iio/*/*.rs
 F:	rust/helpers/iio.c
 F:	rust/kernel/iio.rs
 

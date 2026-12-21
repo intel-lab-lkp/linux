@@ -6,6 +6,17 @@
 
 menu "Linear and angular position sensors"
 
+config AS5600
+	tristate "ams AS5600 12-bit magnetic rotary position sensor"
+	depends on I2C=y && RUST
+	help
+	  Say Y here to build support for the ams AS5600 12-bit
+	  contactless magnetic rotary position sensor with I2C
+	  interface.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called as5600.
+
 config IQS624_POS
 	tristate "Azoteq IQS624/625 angular position sensors"
 	depends on MFD_IQS62X || COMPILE_TEST
