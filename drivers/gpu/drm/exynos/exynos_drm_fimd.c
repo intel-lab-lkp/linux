@@ -945,12 +945,12 @@ static void fimd_atomic_enable(struct exynos_drm_crtc *crtc)
 	if (!ctx->suspended)
 		return;
 
-	ctx->suspended = false;
-
 	if (pm_runtime_resume_and_get(ctx->dev) < 0) {
 		dev_warn(ctx->dev, "failed to enable FIMD device.\n");
 		return;
 	}
+
+	ctx->suspended = false;
 
 	/* if vblank was enabled status, enable it again. */
 	if (test_and_clear_bit(0, &ctx->irq_flags))
