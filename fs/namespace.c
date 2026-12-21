@@ -1362,7 +1362,8 @@ static struct mount *clone_mnt(struct mount *old, struct dentry *root,
 
 	mnt->mnt.mnt_flags = READ_ONCE(old->mnt.mnt_flags) &
 			     ~MNT_INTERNAL_FLAGS;
-	mnt->mnt_t_flags = old->mnt_t_flags & T_UNBINDABLE;
+	if (!(flag & CL_PRIVATE))
+		mnt->mnt_t_flags = old->mnt_t_flags & T_UNBINDABLE;
 
 	if (flag & (CL_SLAVE | CL_PRIVATE))
 		mnt->mnt_group_id = 0; /* not a peer of original */
@@ -2588,35 +2589,35 @@ struct vfsmount *clone_private_mount(const struct path *path)
 	struct mount *old_mnt = real_mount(path->mnt);
 	struct mount *new_mnt;
 
-	guard(namespace_shared)();
-
-	if (IS_MNT_UNBINDABLE(old_mnt))
-		return ERR_PTR(-EINVAL);
-
-	/*
-	 * Make sure the source mount is acceptable.
-	 * Anything mounted in our mount namespace is allowed.
-	 * Otherwise, it must be the root of an anonymous mount
-	 * namespace, and we need to make sure no namespace
-	 * loops get created.
-	 */
-	if (!check_mnt(old_mnt)) {
-		if (!anon_ns_root(old_mnt))
+	scoped_guard(namespace_shared) {
+		if (IS_MNT_UNBINDABLE(old_mnt))
 			return ERR_PTR(-EINVAL);
 
-		if (!check_for_nsfs_mounts(old_mnt))
+		/*
+		 * Make sure the source mount is acceptable.
+		 * Anything mounted in our mount namespace is allowed.
+		 * Otherwise, it must be the root of an anonymous mount
+		 * namespace, and we need to make sure no namespace
+		 * loops get created.
+		 */
+		if (!check_mnt(old_mnt)) {
+			if (!anon_ns_root(old_mnt))
+				return ERR_PTR(-EINVAL);
+
+			if (!check_for_nsfs_mounts(old_mnt))
+				return ERR_PTR(-EINVAL);
+		}
+
+		if (!ns_capable(old_mnt->mnt_ns->user_ns, CAP_SYS_ADMIN))
+			return ERR_PTR(-EPERM);
+
+		if (has_locked_children(old_mnt, path->dentry))
 			return ERR_PTR(-EINVAL);
 	}
 
-	if (!ns_capable(old_mnt->mnt_ns->user_ns, CAP_SYS_ADMIN))
-		return ERR_PTR(-EPERM);
-
-	if (has_locked_children(old_mnt, path->dentry))
-		return ERR_PTR(-EINVAL);
-
 	new_mnt = clone_mnt(old_mnt, path->dentry, CL_PRIVATE);
 	if (IS_ERR(new_mnt))
-		return ERR_PTR(-EINVAL);
+		return ERR_CAST(new_mnt);
 
 	/* Longterm mount to be removed by kern_unmount*() */
 	new_mnt->mnt_ns = MNT_NS_INTERNAL;
