@@ -10,6 +10,7 @@
 #include <linux/slab.h>
 #include <linux/etherdevice.h>
 #include <linux/rhashtable.h>
+#include <linux/ipv6.h>
 #include <net/rtnetlink.h>
 #include <net/net_namespace.h>
 #include <net/sock.h>
@@ -988,11 +989,23 @@ static int vxlan_process_vni_filter(struct vxlan_dev *vxlan,
 	}
 
 	cfg = rtnl_dereference(vxlan->cfg);
-	if (vxlan_addr_multicast(&group) && !cfg->remote_ifindex) {
-		NL_SET_ERR_MSG(extack,
-			       "Local interface required for multicast remote group");
-
-		return -EINVAL;
+	if (vxlan_addr_multicast(&group)) {
+		if (!cfg->remote_ifindex) {
+			NL_SET_ERR_MSG(extack,
+				       "Local interface required for multicast remote group");
+			return -EINVAL;
+		}
+#if IS_ENABLED(CONFIG_IPV6)
+		if (cmd == RTM_NEWTUNNEL && group.sa.sa_family == AF_INET6 &&
+		    (!ipv6_mod_enabled() ||
+		     ((vxlan->dev->flags & IFF_UP) &&
+		      !rtnl_dereference(vxlan->vn6_sock)))) {
+			NL_SET_ERR_MSG_ATTR(extack,
+					    vattrs[VXLAN_VNIFILTER_ENTRY_GROUP6],
+					    "IPv6 multicast group requires IPv6 support");
+			return -EAFNOSUPPORT;
+		}
+#endif
 	}
 
 	err = vxlan_vni_add_del(vxlan, vni_start, vni_end, &group, cmd,
