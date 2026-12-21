@@ -28,7 +28,11 @@
 #ifdef CONFIG_64BIT
 #define PAGE_OFFSET_L5		_AC(0xff60000000000000, UL)
 #define PAGE_OFFSET_L4		_AC(0xffffaf8000000000, UL)
+#ifdef CONFIG_PVM_GUEST
+#define PAGE_OFFSET_L3		_AC(0xffffffc000000000, UL)
+#else
 #define PAGE_OFFSET_L3		_AC(0xffffffd600000000, UL)
+#endif
 #define PAGE_OFFSET		kernel_map.page_offset
 #else
 #define PAGE_OFFSET		_AC(0xc0000000, UL)

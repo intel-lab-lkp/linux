@@ -29,6 +29,12 @@ enum fixed_addresses {
 	FIX_FDT_END,
 	FIX_FDT = FIX_FDT_END + FIX_FDT_SIZE / PAGE_SIZE - 1,
 
+#ifdef CONFIG_PVM_GUEST
+	/* PVCS occupies its own PMD below FIX_FDT, mapped using fixmap_pvcs_pte */
+	FIX_PVCS_END = FIX_FDT + (PMD_SIZE / PAGE_SIZE),
+	FIX_PVCS = FIX_PVCS_END - NR_CPUS + 1,
+#endif
+
 	/* Below fixmaps will be mapped using fixmap_pte */
 	FIX_PTE,
 	FIX_PMD,
@@ -37,7 +43,6 @@ enum fixed_addresses {
 	FIX_TEXT_POKE1,
 	FIX_TEXT_POKE0,
 	FIX_EARLYCON_MEM_BASE,
-
 	__end_of_permanent_fixed_addresses,
 	/*
 	 * Temporary boot-time mappings, used by early_ioremap(),

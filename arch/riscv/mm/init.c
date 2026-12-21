@@ -226,6 +226,20 @@ static void __init setup_bootmem(void)
 
 	vmlinux_start = __pa_symbol(&_start);
 
+	if (IS_ENABLED(CONFIG_PVM_GUEST)) {
+		BUILD_BUG_ON(VMALLOC_END > KERNEL_LINK_ADDR);
+		BUILD_BUG_ON(MODULES_END > BPF_JIT_REGION_START);
+		BUILD_BUG_ON(BPF_JIT_REGION_END > FIXADDR_START);
+		BUILD_BUG_ON(FIXADDR_START + FIXADDR_SIZE > FIXADDR_TOP);
+		BUILD_BUG_ON(PCI_IO_END > VMEMMAP_START);
+		BUILD_BUG_ON(NR_CPUS > PMD_SIZE / PAGE_SIZE);
+	}
+	if (IS_ENABLED(CONFIG_PVM_GUEST) &&
+	    (memblock_phys_mem_size() > KERN_VIRT_SIZE ||
+	     memblock_end_of_DRAM() - memblock_start_of_DRAM() > KERN_VIRT_SIZE))
+		panic("PVM guest supports at most %lu MiB of RAM\n",
+		      (unsigned long)(KERN_VIRT_SIZE >> 20));
+
 	memblock_enforce_memory_limit(memory_limit);
 
 	/*
@@ -355,6 +369,9 @@ struct pt_alloc_ops pt_ops __meminitdata;
 pgd_t swapper_pg_dir[PTRS_PER_PGD] __page_aligned_bss;
 pgd_t trampoline_pg_dir[PTRS_PER_PGD] __page_aligned_bss;
 static pte_t fixmap_pte[PTRS_PER_PTE] __page_aligned_bss;
+#ifdef CONFIG_PVM_GUEST
+static pte_t fixmap_pvcs_pte[PTRS_PER_PTE] __page_aligned_bss;
+#endif
 
 pgd_t early_pg_dir[PTRS_PER_PGD] __initdata __aligned(PAGE_SIZE);
 
@@ -385,6 +402,11 @@ void __set_fixmap(enum fixed_addresses idx, phys_addr_t phys, pgprot_t prot)
 
 	BUG_ON(idx <= FIX_HOLE || idx >= __end_of_fixed_addresses);
 
+#ifdef CONFIG_PVM_GUEST
+	if (idx > FIX_FDT && idx <= FIX_PVCS_END)
+		ptep = &fixmap_pvcs_pte[pte_index(addr)];
+	else
+#endif
 	ptep = &fixmap_pte[pte_index(addr)];
 
 	if (pgprot_val(prot))
@@ -841,6 +863,10 @@ static __init void set_satp_mode(uintptr_t dtb_pa)
 	u64 satp_mode_limit = min_not_zero(__pi_set_satp_mode_from_cmdline(dtb_pa),
 					   __pi_set_satp_mode_from_fdt(dtb_pa));
 
+	/* The PVM guest layout and shadow MMU use Sv39 */
+	if (IS_ENABLED(CONFIG_PVM_GUEST))
+		satp_mode_limit = SATP_MODE_39;
+
 	kernel_map.page_offset = PAGE_OFFSET_L5;
 
 	/* Fall back to SV48 if RISCV_ISA_SV57 isn't enabled */
@@ -1145,6 +1171,10 @@ asmlinkage void __init setup_vm(uintptr_t dtb_pa)
 				   (uintptr_t)fixmap_pmd, PUD_SIZE, PAGE_TABLE);
 	create_pmd_mapping(fixmap_pmd, FIXADDR_START,
 			   (uintptr_t)fixmap_pte, PMD_SIZE, PAGE_TABLE);
+#ifdef CONFIG_PVM_GUEST
+	create_pmd_mapping(fixmap_pmd, FIXADDR_START + PMD_SIZE,
+			   (uintptr_t)fixmap_pvcs_pte, PMD_SIZE, PAGE_TABLE);
+#endif
 	/* Setup trampoline PGD and PMD */
 	create_pgd_mapping(trampoline_pg_dir, kernel_map.virt_addr,
 			   trampoline_pgd_next, PGDIR_SIZE, PAGE_TABLE);
