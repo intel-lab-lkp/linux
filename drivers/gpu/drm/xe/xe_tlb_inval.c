@@ -267,7 +267,7 @@ static void xe_tlb_inval_reset_timeout(struct xe_tlb_inval *tlb_inval)
 {
 	lockdep_assert_held(&tlb_inval->pending_lock);
 
-	mod_delayed_work(system_wq, &tlb_inval->fence_tdr,
+	mod_delayed_work(tlb_inval->timeout_wq, &tlb_inval->fence_tdr,
 			 tlb_inval->ops->timeout_delay(tlb_inval));
 }
 
