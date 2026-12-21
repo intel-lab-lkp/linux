@@ -34,6 +34,7 @@
 #include <asm/tlbflush.h>
 #include <asm/sections.h>
 #include <asm/smp.h>
+#include <asm/pvm_pvcs.h>
 #include <uapi/asm/hwcap.h>
 #include <asm/vector.h>
 
@@ -239,6 +240,7 @@ asmlinkage __visible void smp_callin(void)
 
 	store_cpu_topology(curr_cpuid);
 	notify_cpu_starting(curr_cpuid);
+	pvm_cpu_init(curr_cpuid);
 
 	riscv_ipi_enable();
 

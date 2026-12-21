@@ -6,6 +6,7 @@
 #define COMPILE_OFFSETS
 
 #include <linux/kbuild.h>
+#include <uapi/asm/pvm_para.h>
 #include <linux/mm.h>
 #include <linux/sched.h>
 #include <linux/ftrace.h>
@@ -538,5 +539,20 @@ void asm_offsets(void)
 	DEFINE(SBI_EXT_FWFT_SET, SBI_EXT_FWFT_SET);
 	DEFINE(SBI_FWFT_SHADOW_STACK, SBI_FWFT_SHADOW_STACK);
 	DEFINE(SBI_FWFT_SET_FLAG_LOCK, SBI_FWFT_SET_FLAG_LOCK);
+#endif
+
+#ifdef CONFIG_PVM_GUEST
+	OFFSET(PVCS_EVENT_FLAGS, pvm_riscv_vcpu_struct, event_flags);
+	OFFSET(PVCS_SEPC, pvm_riscv_vcpu_struct, sepc);
+	OFFSET(PVCS_SSTATUS, pvm_riscv_vcpu_struct, sstatus);
+	OFFSET(PVCS_SP, pvm_riscv_vcpu_struct, sp);
+	OFFSET(PVCS_TP, pvm_riscv_vcpu_struct, tp);
+	OFFSET(PVCS_RA, pvm_riscv_vcpu_struct, ra);
+	OFFSET(PVCS_GP, pvm_riscv_vcpu_struct, gp);
+	OFFSET(PVCS_T0, pvm_riscv_vcpu_struct, t0);
+	OFFSET(PVCS_A0, pvm_riscv_vcpu_struct, a0);
+	OFFSET(PVCS_S0, pvm_riscv_vcpu_struct, s0);
+	OFFSET(PVCS_KERNEL_SP, pvm_riscv_vcpu_struct, kernel_sp);
+	OFFSET(PVCS_KERNEL_TP, pvm_riscv_vcpu_struct, kernel_tp);
 #endif
 }

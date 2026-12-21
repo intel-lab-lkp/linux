@@ -10,6 +10,9 @@
 #include <linux/mm_types.h>
 #include <asm/smp.h>
 #include <asm/errata_list.h>
+#ifdef CONFIG_PVM_GUEST
+#include <asm/pvm_pvcs.h>
+#endif
 
 #define FLUSH_TLB_MAX_SIZE      ((unsigned long)-1)
 #define FLUSH_TLB_NO_ASID       ((unsigned long)-1)
@@ -40,6 +43,12 @@ static inline void local_sinval_vma(unsigned long vma, unsigned long asid)
 
 static inline void local_flush_tlb_all(void)
 {
+#ifdef CONFIG_PVM_GUEST
+	if (READ_ONCE(pvm_pvcs_available) && pvm_pvcs_cpu_active()) {
+		pvm_local_flush_tlb_all();
+		return;
+	}
+#endif
 	__asm__ __volatile__ ("sfence.vma" : : : "memory");
 }
 
@@ -54,6 +63,12 @@ static inline void local_flush_tlb_all_asid(unsigned long asid)
 /* Flush one page from local TLB */
 static inline void local_flush_tlb_page(unsigned long addr)
 {
+#ifdef CONFIG_PVM_GUEST
+	if (READ_ONCE(pvm_pvcs_available) && pvm_pvcs_cpu_active()) {
+		pvm_local_flush_tlb_page(addr);
+		return;
+	}
+#endif
 	ALT_SFENCE_VMA_ADDR(addr);
 }
 

@@ -210,6 +210,7 @@ SYM_CODE_START(handle_exception)
 	/* Load the kernel shadow call stack pointer if coming from userspace */
 	scs_load_current_if_from_user s1, s5
 
+SYM_CODE_START(pvm_handle_exception_common)
 #ifdef CONFIG_RISCV_ISA_V_PREEMPTIVE
 	move a0, sp
 	call riscv_v_context_nesting_start
@@ -250,6 +251,15 @@ ASM_NOKPROBE(handle_exception)
  *  - ret_from_fork
  */
 SYM_CODE_START_NOALIGN(ret_from_exception)
+#ifdef CONFIG_PVM_GUEST
+	lw t0, TASK_TI_CPU_NUM(tp)
+	la t1, pvm_pvcs_actives
+	add t1, t1, t0
+	lbu t0, 0(t1)
+	beqz t0, 991f
+	tail pvm_ret_from_exception
+991:
+#endif
 	REG_L s0, PT_STATUS(sp)
 #ifdef CONFIG_RISCV_M_MODE
 	/* the MPP value is too large to be used as an immediate arg for addi */
