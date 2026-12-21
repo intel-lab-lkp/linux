@@ -235,12 +235,86 @@ static inline struct sk_buff *dequeue_head(struct fq_pie_flow *flow)
 	return skb;
 }
 
+/* Called from fq_pie_qdisc_dequeue() when the first flow of old_flows has
+ * no credit, and new_flows is empty.
+ *
+ * As long as no flow can be served, each round gives one quantum to every
+ * flow and leaves old_flows in the same order. When packets are much bigger
+ * than the quantum (for example inflated by a size table), thousands of such
+ * rounds can be needed. Add them all at once.
+ *
+ * An empty flow gets the credit it would have had when detached by the
+ * one-quantum loop. It stays in the list and is detached on its next visit.
+ *
+ * Returns true if deficits were changed, and the number of flows looked at
+ * in *scanned.
+ */
+static bool fq_pie_skip_rounds(const struct fq_pie_sched_data *q,
+			       unsigned int *scanned)
+{
+	u32 add = U32_MAX, quantum = q->quantum;
+	int max_deficit = INT_MIN;
+	struct fq_pie_flow *flow;
+	bool changed = false;
+	unsigned int n = 0;
+
+	list_for_each_entry(flow, &q->old_flows, flowchain) {
+		n++;
+		if (!flow->head)
+			continue;
+		if (flow->deficit > 0)
+			goto out;
+		max_deficit = max(max_deficit, flow->deficit);
+	}
+
+	/* All flows have the same quantum: the non-empty flow with the
+	 * highest deficit is the first one to get credit.
+	 */
+	if (max_deficit != INT_MIN)
+		add = DIV_ROUND_UP(1U - (u32)max_deficit, quantum) * quantum;
+
+	/* One quantum is a single round; let the normal loop do it. */
+	if (add == quantum)
+		goto out;
+
+	list_for_each_entry(flow, &q->old_flows, flowchain) {
+		int deficit = flow->deficit;
+
+		if (!flow->head) {
+			if (deficit > 0)
+				continue;
+			/* Only flows to be detached need a divide. */
+			if (add > (u32)-deficit) {
+				flow->deficit = deficit +
+					DIV_ROUND_UP(1U - (u32)deficit,
+						     quantum) * quantum;
+				changed = true;
+				continue;
+			}
+		}
+		flow->deficit = deficit + add;
+		changed = true;
+	}
+out:
+	*scanned = n;
+	return changed;
+}
+
+/* Number of visits to a flow of old_flows with no credit before
+ * fq_pie_skip_rounds() is tried: the scan runs on the 8th visit, after 7
+ * one-quantum refills.
+ */
+#define FQ_PIE_SKIP_ROUNDS_THRESH  8
+
 static struct sk_buff *fq_pie_qdisc_dequeue(struct Qdisc *sch)
 {
+	unsigned int next_scan = FQ_PIE_SKIP_ROUNDS_THRESH;
 	struct fq_pie_sched_data *q = qdisc_priv(sch);
 	struct sk_buff *skb = NULL;
 	struct fq_pie_flow *flow;
+	unsigned int visits = 0;
 	struct list_head *head;
+	bool servable = false;
 	u32 pkt_len;
 
 begin:
@@ -254,8 +328,20 @@ begin:
 	flow = list_first_entry(head, struct fq_pie_flow, flowchain);
 	/* Flow has exhausted all its credits */
 	if (flow->deficit <= 0) {
+		if (unlikely(head == &q->old_flows && !servable &&
+			     ++visits >= next_scan)) {
+			unsigned int scanned;
+			bool skipped = fq_pie_skip_rounds(q, &scanned);
+
+			/* Bound scans by the visits since the last scan. */
+			next_scan = visits + scanned;
+			if (skipped)
+				goto begin;
+		}
 		flow->deficit += q->quantum;
 		list_move_tail(&flow->flowchain, &q->old_flows);
+		if (flow->head && flow->deficit > 0)
+			servable = true;
 		goto begin;
 	}
 
