@@ -8,6 +8,7 @@
 #ifndef _SC_IPC_H
 #define _SC_IPC_H
 
+#include <linux/compiler_types.h>
 #include <linux/device.h>
 #include <linux/types.h>
 
@@ -35,6 +36,9 @@ struct imx_sc_rpc_msg {
 };
 
 #ifdef CONFIG_IMX_SCU
+int __imx_scu_call_rpc(struct imx_sc_ipc *ipc, void *msg, size_t max_size,
+		       bool have_resp);
+
 /*
  * This is an function to send an RPC message over an IPC channel.
  * It is called by client-side SCFW API function shims.
@@ -47,6 +51,12 @@ struct imx_sc_rpc_msg {
  * and returns the result in msg.
  */
 int imx_scu_call_rpc(struct imx_sc_ipc *ipc, void *msg, bool have_resp);
+#define imx_scu_call_rpc(ipc, msg, have_resp)				\
+({									\
+	void *__scu_msg = (msg);					\
+	__imx_scu_call_rpc(ipc, __scu_msg, __struct_size(__scu_msg),	\
+			   have_resp);					\
+})
 
 /*
  * This function gets the default ipc handle used by SCU
