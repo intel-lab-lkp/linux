@@ -281,12 +281,87 @@ static void drop_func(struct sk_buff *skb, void *ctx)
 	qdisc_qstats_drop(sch);
 }
 
+/* Called from __fq_codel_dequeue() when the first flow of old_flows has
+ * no credit, and new_flows is empty.
+ *
+ * As long as no flow can be served, each round gives one quantum to every
+ * flow and leaves old_flows in the same order. When packets are much bigger
+ * than the quantum (for example inflated by a size table), thousands of such
+ * rounds can be needed. Add them all at once.
+ *
+ * An empty flow gets the credit it would have had when detached by the
+ * one-quantum loop. It stays in the list and is detached on its next visit,
+ * which keeps the CoDel state reset in codel_dequeue().
+ *
+ * Returns true if deficits were changed, and the number of flows looked at
+ * in *scanned.
+ */
+static bool fq_codel_skip_rounds(const struct fq_codel_sched_data *q,
+				 unsigned int *scanned)
+{
+	u32 add = U32_MAX, quantum = q->quantum;
+	struct fq_codel_flow *flow;
+	int max_deficit = INT_MIN;
+	bool changed = false;
+	unsigned int n = 0;
+
+	list_for_each_entry(flow, &q->old_flows, flowchain) {
+		n++;
+		if (!flow->head)
+			continue;
+		if (flow->deficit > 0)
+			goto out;
+		max_deficit = max(max_deficit, flow->deficit);
+	}
+
+	/* All flows have the same quantum: the non-empty flow with the
+	 * highest deficit is the first one to get credit.
+	 */
+	if (max_deficit != INT_MIN)
+		add = DIV_ROUND_UP(1U - (u32)max_deficit, quantum) * quantum;
+
+	/* One quantum is a single round; let the normal loop do it. */
+	if (add == quantum)
+		goto out;
+
+	list_for_each_entry(flow, &q->old_flows, flowchain) {
+		int deficit = flow->deficit;
+
+		if (!flow->head) {
+			if (deficit > 0)
+				continue;
+			/* Only flows to be detached need a divide. */
+			if (add > (u32)-deficit) {
+				WRITE_ONCE(flow->deficit, deficit +
+					   DIV_ROUND_UP(1U - (u32)deficit,
+							quantum) * quantum);
+				changed = true;
+				continue;
+			}
+		}
+		WRITE_ONCE(flow->deficit, deficit + add);
+		changed = true;
+	}
+out:
+	*scanned = n;
+	return changed;
+}
+
+/* Number of visits to a flow of old_flows with no credit before
+ * fq_codel_skip_rounds() is tried: the scan runs on the 8th visit, after 7
+ * one-quantum refills.
+ */
+#define FQ_CODEL_SKIP_ROUNDS_THRESH  8
+
 static struct sk_buff *__fq_codel_dequeue(struct Qdisc *sch)
 {
+	unsigned int next_scan = FQ_CODEL_SKIP_ROUNDS_THRESH;
 	struct fq_codel_sched_data *q = qdisc_priv(sch);
-	struct sk_buff *skb;
 	struct fq_codel_flow *flow;
+	unsigned int visits = 0;
 	struct list_head *head;
+	bool servable = false;
+	struct sk_buff *skb;
 
 begin:
 	head = &q->new_flows;
@@ -298,8 +373,20 @@ begin:
 	flow = list_first_entry(head, struct fq_codel_flow, flowchain);
 
 	if (flow->deficit <= 0) {
+		if (unlikely(head == &q->old_flows && !servable &&
+			     ++visits >= next_scan)) {
+			unsigned int scanned;
+			bool skipped = fq_codel_skip_rounds(q, &scanned);
+
+			/* Bound scans by the visits since the last scan. */
+			next_scan = visits + scanned;
+			if (skipped)
+				goto begin;
+		}
 		WRITE_ONCE(flow->deficit, flow->deficit + q->quantum);
 		list_move_tail(&flow->flowchain, &q->old_flows);
+		if (flow->head && flow->deficit > 0)
+			servable = true;
 		goto begin;
 	}
 
@@ -309,10 +396,13 @@ begin:
 
 	if (!skb) {
 		/* force a pass through old_flows to prevent starvation */
-		if ((head == &q->new_flows) && !list_empty(&q->old_flows))
+		if (head == &q->new_flows && !list_empty(&q->old_flows)) {
 			list_move_tail(&flow->flowchain, &q->old_flows);
-		else
+		} else {
+			/* This positive flow was detached unserved. */
 			list_del_init(&flow->flowchain);
+			servable = false;
+		}
 		goto begin;
 	}
 	qdisc_bstats_update(sch, skb);
