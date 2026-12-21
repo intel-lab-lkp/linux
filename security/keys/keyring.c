@@ -1651,6 +1651,8 @@ dont_gc:
 	return;
 
 do_gc:
+	if (!refcount_inc_not_zero(&keyring->usage))
+		return;
 	down_write(&keyring->sem);
 	index = keyring_index_locked(keyring);
 	if (index) {
@@ -1667,9 +1669,11 @@ do_gc:
 			WRITE_ONCE(index->nr, index->nr - 1);
 			call_rcu(&link->rcu, keyring_link_free_rcu);
 		}
+		key_payload_reserve(keyring, index->nr * KEYQUOTA_LINK_BYTES);
 	}
 
 	up_write(&keyring->sem);
+	key_put(keyring);
 	kleave(" [gc]");
 }
 
