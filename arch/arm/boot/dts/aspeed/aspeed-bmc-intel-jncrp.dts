@@ -18,6 +18,25 @@
 		stdout-path = &uart5;
 	};
 
+	leds {
+		compatible = "gpio-leds";
+
+		led-identify {
+			default-state = "off";
+			gpios = <&gpio0 ASPEED_GPIO(B, 7) GPIO_ACTIVE_LOW>;
+		};
+
+		led-status-amber {
+			default-state = "off";
+			gpios = <&gpio0 ASPEED_GPIO(F, 7) GPIO_ACTIVE_LOW>;
+		};
+
+		led-status-green {
+			default-state = "keep";
+			gpios = <&gpio0 ASPEED_GPIO(F, 6) GPIO_ACTIVE_LOW>;
+		};
+	};
+
 	memory@80000000 {
 		device_type = "memory";
 		reg = <0x80000000 0x40000000>;
