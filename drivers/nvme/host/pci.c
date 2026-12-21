@@ -4303,8 +4303,23 @@ unfreeze:
 static int nvme_simple_suspend(struct device *dev)
 {
 	struct nvme_dev *ndev = pci_get_drvdata(to_pci_dev(dev));
+	int ret;
 
-	return nvme_disable_prepare_reset(ndev, true);
+	ret = nvme_disable_prepare_reset(ndev, true);
+	if (ret)
+		return ret;
+
+	/*
+	 * Free the host memory buffer, which the disabled controller no
+	 * longer uses. Otherwise it is saved in the hibernation image and
+	 * nvme_setup_host_mem() re-enables it after restore with
+	 * NVME_HOST_MEM_RETURN, although its contents are those of snapshot
+	 * time and the controller has used it, and the boot kernel's buffer,
+	 * since then.
+	 */
+	nvme_free_host_mem(ndev);
+	ndev->hmb = false;
+	return 0;
 }
 
 static int nvme_simple_resume(struct device *dev)
