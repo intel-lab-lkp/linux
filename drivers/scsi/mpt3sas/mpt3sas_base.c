@@ -599,24 +599,21 @@ eob_clone_chain:
 
 /**
  *  mpt3sas_remove_dead_ioc_func - kthread context to remove dead ioc
- * @arg: input argument, used to derive ioc
+ * @arg: input argument, used to derive pci_dev
  *
- * Return:
- * 0 if controller is removed from pci subsystem.
- * -1 for other case.
+ * Return: 0 on exit.
  */
 static int mpt3sas_remove_dead_ioc_func(void *arg)
 {
-	struct MPT3SAS_ADAPTER *ioc = (struct MPT3SAS_ADAPTER *)arg;
-	struct pci_dev *pdev;
+	struct pci_dev *pdev = arg;
 
-	if (!ioc)
-		return -1;
+	pci_lock_rescan_remove();
+	if (device_is_registered(&pdev->dev))
+		pci_stop_and_remove_bus_device(pdev);
+	pci_unlock_rescan_remove();
 
-	pdev = ioc->pdev;
-	if (!pdev)
-		return -1;
-	pci_stop_and_remove_bus_device_locked(pdev);
+	pci_dev_put(pdev);
+	module_put_and_kthread_exit(0);
 	return 0;
 }
 
@@ -703,6 +700,10 @@ _base_fault_reset_work(struct work_struct *work)
 
 
 	spin_lock_irqsave(&ioc->ioc_reset_in_progress_lock, flags);
+	if (ioc->remove_host) {
+		spin_unlock_irqrestore(&ioc->ioc_reset_in_progress_lock, flags);
+		return;
+	}
 	if ((ioc->shost_recovery && (ioc->ioc_coredump_loop == 0)) ||
 			ioc->pci_error_recovery)
 		goto rearm_timer;
@@ -710,6 +711,8 @@ _base_fault_reset_work(struct work_struct *work)
 
 	doorbell = mpt3sas_base_get_iocstate(ioc, 0);
 	if ((doorbell & MPI2_IOC_STATE_MASK) == MPI2_IOC_STATE_MASK) {
+		struct pci_dev *pdev;
+
 		ioc_err(ioc, "SAS host is non-operational !!!!\n");
 
 		/* It may be possible that EEH recovery can resolve some of
@@ -740,15 +743,25 @@ _base_fault_reset_work(struct work_struct *work)
 		 * take some time to execute.
 		 */
 		ioc->remove_host = 1;
-		/*Remove the Dead Host */
-		p = kthread_run(mpt3sas_remove_dead_ioc_func, ioc,
-		    "%s_dead_ioc_%d", ioc->driver_name, ioc->id);
-		if (IS_ERR(p))
+		/* Remove the Dead Host */
+		pdev = pci_dev_get(ioc->pdev);
+		if (!pdev)
+			return;
+		if (!try_module_get(THIS_MODULE)) {
+			pci_dev_put(pdev);
+			return;
+		}
+		p = kthread_run(mpt3sas_remove_dead_ioc_func, pdev,
+				"%s_dead_ioc_%d", ioc->driver_name, ioc->id);
+		if (IS_ERR(p)) {
+			module_put(THIS_MODULE);
+			pci_dev_put(pdev);
 			ioc_err(ioc, "%s: Running mpt3sas_dead_ioc thread failed !!!!\n",
 				__func__);
-		else
+		} else {
 			ioc_err(ioc, "%s: Running mpt3sas_dead_ioc thread success !!!!\n",
 				__func__);
+		}
 		return; /* don't rearm timer */
 	}
 
