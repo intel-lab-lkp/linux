@@ -20,10 +20,6 @@ typedef __compat_gid_t	__compat_gid32_t;
 #define compat_statfs		compat_statfs
 #define compat_ipc64_perm	compat_ipc64_perm
 
-#define _COMPAT_NSIG		128		/* Don't ask !$@#% ...	*/
-#define _COMPAT_NSIG_BPW	32
-typedef u32		compat_sigset_word;
-
 #define COMPAT_RLIM_INFINITY	0x7fffffffUL
 
 #include <asm-generic/compat.h>
