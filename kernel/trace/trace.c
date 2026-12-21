@@ -593,9 +593,11 @@ static void trace_array_cancel_autoremove(struct trace_array *tr)
 {
 	/*
 	 * Since this can be called inside trace_array_autoremove(),
-	 * it has to avoid deadlock of the workqueue.
+	 * avoid self-deadlock while still cancelling any pending re-queue.
 	 */
-	if (work_pending(&tr->autoremove_work))
+	if (current_work() == &tr->autoremove_work)
+		cancel_work(&tr->autoremove_work);
+	else
 		cancel_work_sync(&tr->autoremove_work);
 }
 
@@ -8924,7 +8926,6 @@ static int __remove_instance(struct trace_array *tr)
 			set_tracer_flag(tr, 1ULL << i, 0);
 	}
 
-	trace_array_cancel_autoremove(tr);
 	tracing_set_nop(tr);
 	clear_ftrace_function_probes(tr);
 	event_trace_del_tracer(tr);
@@ -8949,7 +8950,6 @@ static int __remove_instance(struct trace_array *tr)
 	free_cpumask_var(tr->tracing_cpumask);
 	kfree_const(tr->system_names);
 	kfree(tr->name);
-	kfree(tr);
 
 	return 0;
 }
@@ -8957,36 +8957,53 @@ static int __remove_instance(struct trace_array *tr)
 int trace_array_destroy(struct trace_array *this_tr)
 {
 	struct trace_array *tr;
+	int ret = -ENODEV;
 
 	if (!this_tr)
 		return -EINVAL;
 
-	guard(mutex)(&event_mutex);
-	guard(mutex)(&trace_types_lock);
+	scoped_guard(mutex, &event_mutex) {
+		guard(mutex)(&trace_types_lock);
 
-
-	/* Making sure trace array exists before destroying it. */
-	list_for_each_entry(tr, &ftrace_trace_arrays, list) {
-		if (tr == this_tr)
-			return __remove_instance(tr);
+		/* Making sure trace array exists before destroying it. */
+		list_for_each_entry(tr, &ftrace_trace_arrays, list) {
+			if (tr == this_tr) {
+				ret = __remove_instance(tr);
+				break;
+			}
+		}
 	}
 
-	return -ENODEV;
+	if (!ret) {
+		trace_array_cancel_autoremove(this_tr);
+		kfree(this_tr);
+	}
+
+	return ret;
 }
 EXPORT_SYMBOL_GPL(trace_array_destroy);
 
 static int instance_rmdir(const char *name)
 {
 	struct trace_array *tr;
+	int ret;
 
-	guard(mutex)(&event_mutex);
-	guard(mutex)(&trace_types_lock);
+	scoped_guard(mutex, &event_mutex) {
+		guard(mutex)(&trace_types_lock);
 
-	tr = trace_array_find(name);
-	if (!tr)
-		return -ENODEV;
+		tr = trace_array_find(name);
+		if (!tr)
+			return -ENODEV;
 
-	return __remove_instance(tr);
+		ret = __remove_instance(tr);
+	}
+
+	if (!ret) {
+		trace_array_cancel_autoremove(tr);
+		kfree(tr);
+	}
+
+	return ret;
 }
 
 static __init void create_trace_instances(struct dentry *d_tracer)
