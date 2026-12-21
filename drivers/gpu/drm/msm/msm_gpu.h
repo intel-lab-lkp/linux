@@ -58,6 +58,8 @@ struct msm_gpu_funcs {
 	 */
 	int (*ucode_load)(struct msm_gpu *gpu);
 
+	void (*ucode_unload)(struct msm_gpu *gpu);
+
 	int (*pm_suspend)(struct msm_gpu *gpu);
 	int (*pm_resume)(struct msm_gpu *gpu);
 	void (*submit)(struct msm_gpu *gpu, struct msm_gem_submit *submit);

@@ -133,6 +133,8 @@ err_put_rpm:
 	pm_runtime_put_sync_suspend(&pdev->dev);
 err_disable_rpm:
 	pm_runtime_disable(&pdev->dev);
+	if (gpu->funcs->ucode_unload)
+		gpu->funcs->ucode_unload(gpu);
 
 	return NULL;
 }

@@ -1058,47 +1058,65 @@ out:
 	return ret;
 }
 
-static int a6xx_ucode_load(struct msm_gpu *gpu)
+static void a6xx_ucode_unload(struct msm_gpu *gpu)
 {
 	struct adreno_gpu *adreno_gpu = to_adreno_gpu(gpu);
 	struct a6xx_gpu *a6xx_gpu = to_a6xx_gpu(adreno_gpu);
 
-	if (!a6xx_gpu->sqe_bo) {
-		a6xx_gpu->sqe_bo = adreno_fw_create_bo(gpu,
-			adreno_gpu->fw[ADRENO_FW_SQE], &a6xx_gpu->sqe_iova);
-
-		if (IS_ERR(a6xx_gpu->sqe_bo)) {
-			int ret = PTR_ERR(a6xx_gpu->sqe_bo);
-
-			a6xx_gpu->sqe_bo = NULL;
-			DRM_DEV_ERROR(&gpu->pdev->dev,
-				"Could not allocate SQE ucode: %d\n", ret);
-
-			return ret;
-		}
-
-		msm_gem_object_set_name(a6xx_gpu->sqe_bo, "sqefw");
-		if (!a6xx_ucode_check_version(a6xx_gpu, a6xx_gpu->sqe_bo)) {
-			msm_gem_unpin_iova(a6xx_gpu->sqe_bo, gpu->vm);
-			drm_gem_object_put(a6xx_gpu->sqe_bo);
-
-			a6xx_gpu->sqe_bo = NULL;
-			return -EPERM;
-		}
+	if (a6xx_gpu->sqe_bo) {
+		msm_gem_unpin_iova(a6xx_gpu->sqe_bo, gpu->vm);
+		drm_gem_object_put(a6xx_gpu->sqe_bo);
+		a6xx_gpu->sqe_bo = NULL;
 	}
 
-	if (!a6xx_gpu->aqe_bo && adreno_gpu->fw[ADRENO_FW_AQE]) {
+	if (a6xx_gpu->aqe_bo) {
+		msm_gem_unpin_iova(a6xx_gpu->aqe_bo, gpu->vm);
+		drm_gem_object_put(a6xx_gpu->aqe_bo);
+		a6xx_gpu->aqe_bo = NULL;
+	}
+
+	msm_gem_kernel_put(a6xx_gpu->shadow_bo, gpu->vm);
+	a6xx_gpu->shadow_bo = NULL;
+	a6xx_gpu->shadow = NULL;
+}
+
+static int a6xx_ucode_load(struct msm_gpu *gpu)
+{
+	struct adreno_gpu *adreno_gpu = to_adreno_gpu(gpu);
+	struct a6xx_gpu *a6xx_gpu = to_a6xx_gpu(adreno_gpu);
+	int ret;
+
+	a6xx_gpu->sqe_bo = adreno_fw_create_bo(gpu,
+		adreno_gpu->fw[ADRENO_FW_SQE], &a6xx_gpu->sqe_iova);
+
+	if (IS_ERR(a6xx_gpu->sqe_bo)) {
+		ret = PTR_ERR(a6xx_gpu->sqe_bo);
+
+		a6xx_gpu->sqe_bo = NULL;
+		DRM_DEV_ERROR(&gpu->pdev->dev,
+			"Could not allocate SQE ucode: %d\n", ret);
+
+		return ret;
+	}
+
+	msm_gem_object_set_name(a6xx_gpu->sqe_bo, "sqefw");
+	if (!a6xx_ucode_check_version(a6xx_gpu, a6xx_gpu->sqe_bo)) {
+		ret = -EPERM;
+		goto err;
+	}
+
+	if (adreno_gpu->fw[ADRENO_FW_AQE]) {
 		a6xx_gpu->aqe_bo = adreno_fw_create_bo(gpu,
 			adreno_gpu->fw[ADRENO_FW_AQE], &a6xx_gpu->aqe_iova);
 
 		if (IS_ERR(a6xx_gpu->aqe_bo)) {
-			int ret = PTR_ERR(a6xx_gpu->aqe_bo);
+			ret = PTR_ERR(a6xx_gpu->aqe_bo);
 
 			a6xx_gpu->aqe_bo = NULL;
 			DRM_DEV_ERROR(&gpu->pdev->dev,
 				"Could not allocate AQE ucode: %d\n", ret);
 
-			return ret;
+			goto err;
 		}
 
 		msm_gem_object_set_name(a6xx_gpu->aqe_bo, "aqefw");
@@ -1108,16 +1126,17 @@ static int a6xx_ucode_load(struct msm_gpu *gpu)
 	 * Expanded APRIV and targets that support WHERE_AM_I both need a
 	 * privileged buffer to store the RPTR shadow
 	 */
-	if ((adreno_gpu->base.hw_apriv || a6xx_gpu->has_whereami) &&
-	    !a6xx_gpu->shadow_bo) {
+	if (adreno_gpu->base.hw_apriv || a6xx_gpu->has_whereami) {
 		a6xx_gpu->shadow = msm_gem_kernel_new(gpu->dev,
 						      sizeof(u32) * gpu->nr_rings,
 						      MSM_BO_WC | MSM_BO_MAP_PRIV,
 						      gpu->vm, &a6xx_gpu->shadow_bo,
 						      &a6xx_gpu->shadow_iova);
 
-		if (IS_ERR(a6xx_gpu->shadow))
-			return PTR_ERR(a6xx_gpu->shadow);
+		if (IS_ERR(a6xx_gpu->shadow)) {
+			ret = PTR_ERR(a6xx_gpu->shadow);
+			goto err;
+		}
 
 		msm_gem_object_set_name(a6xx_gpu->shadow_bo, "shadow");
 	}
@@ -1127,12 +1146,18 @@ static int a6xx_ucode_load(struct msm_gpu *gpu)
 							 gpu->vm, &a6xx_gpu->pwrup_reglist_bo,
 							 &a6xx_gpu->pwrup_reglist_iova);
 
-	if (IS_ERR(a6xx_gpu->pwrup_reglist_ptr))
-		return PTR_ERR(a6xx_gpu->pwrup_reglist_ptr);
+	if (IS_ERR(a6xx_gpu->pwrup_reglist_ptr)) {
+		ret = PTR_ERR(a6xx_gpu->pwrup_reglist_ptr);
+		goto err;
+	}
 
 	msm_gem_object_set_name(a6xx_gpu->pwrup_reglist_bo, "pwrup_reglist");
 
 	return 0;
+
+err:
+	a6xx_ucode_unload(gpu);
+	return ret;
 }
 
 int a6xx_zap_shader_init(struct msm_gpu *gpu)
@@ -2364,17 +2389,7 @@ static void a6xx_destroy(struct msm_gpu *gpu)
 	struct adreno_gpu *adreno_gpu = to_adreno_gpu(gpu);
 	struct a6xx_gpu *a6xx_gpu = to_a6xx_gpu(adreno_gpu);
 
-	if (a6xx_gpu->sqe_bo) {
-		msm_gem_unpin_iova(a6xx_gpu->sqe_bo, gpu->vm);
-		drm_gem_object_put(a6xx_gpu->sqe_bo);
-	}
-
-	if (a6xx_gpu->aqe_bo) {
-		msm_gem_unpin_iova(a6xx_gpu->aqe_bo, gpu->vm);
-		drm_gem_object_put(a6xx_gpu->aqe_bo);
-	}
-
-	msm_gem_kernel_put(a6xx_gpu->shadow_bo, gpu->vm);
+	a6xx_ucode_unload(gpu);
 
 	a6xx_llc_slices_destroy(a6xx_gpu);
 
@@ -2840,6 +2855,7 @@ const struct adreno_gpu_funcs a6xx_gpu_funcs = {
 		.set_param = adreno_set_param,
 		.hw_init = a6xx_hw_init,
 		.ucode_load = a6xx_ucode_load,
+		.ucode_unload = a6xx_ucode_unload,
 		.pm_suspend = a6xx_gmu_pm_suspend,
 		.pm_resume = a6xx_gmu_pm_resume,
 		.recover = a6xx_recover,
@@ -2877,6 +2893,7 @@ const struct adreno_gpu_funcs a6xx_gmuwrapper_funcs = {
 		.set_param = adreno_set_param,
 		.hw_init = a6xx_hw_init,
 		.ucode_load = a6xx_ucode_load,
+		.ucode_unload = a6xx_ucode_unload,
 		.pm_suspend = a6xx_pm_suspend,
 		.pm_resume = a6xx_pm_resume,
 		.recover = a6xx_recover,
@@ -2911,6 +2928,7 @@ const struct adreno_gpu_funcs a7xx_gpu_funcs = {
 		.set_param = adreno_set_param,
 		.hw_init = a6xx_hw_init,
 		.ucode_load = a6xx_ucode_load,
+		.ucode_unload = a6xx_ucode_unload,
 		.pm_suspend = a6xx_gmu_pm_suspend,
 		.pm_resume = a6xx_gmu_pm_resume,
 		.recover = a6xx_recover,
@@ -2950,6 +2968,7 @@ const struct adreno_gpu_funcs a8xx_gpu_funcs = {
 		.set_param = adreno_set_param,
 		.hw_init = a8xx_hw_init,
 		.ucode_load = a6xx_ucode_load,
+		.ucode_unload = a6xx_ucode_unload,
 		.pm_suspend = a6xx_gmu_pm_suspend,
 		.pm_resume = a6xx_gmu_pm_resume,
 		.recover = a8xx_recover,
