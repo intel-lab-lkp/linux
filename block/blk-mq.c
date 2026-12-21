@@ -990,8 +990,11 @@ static void blk_complete_request(struct request *req)
 		if (blk_req_bio_is_zone_append(req, bio))
 			blk_zone_append_update_request_bio(req, bio);
 
-		if (!is_flush)
+		if (!is_flush) {
+			if (bio_zone_write_plugging(bio))
+				blk_zone_write_plug_bio_endio(bio);
 			bio_endio(bio);
+		}
 		bio = next;
 	} while (bio);
 
@@ -1089,6 +1092,16 @@ bool blk_update_request(struct request *req, blk_status_t error,
 		if (!bio->bi_iter.bi_size) {
 			if (blk_req_bio_is_zone_append(req, bio))
 				blk_zone_append_update_request_bio(req, bio);
+			/*
+			 * bio_endio() does nothing until the remaining count of
+			 * the bio drops to zero. Handle the end of a zone write
+			 * now, before the request unplugs the next bio. In a
+			 * flush sequence, do it after the whole sequence is
+			 * complete, unless the data write failed.
+			 */
+			if (bio_zone_write_plugging(bio) &&
+			    (!is_flush || bio->bi_status != BLK_STS_OK))
+				blk_zone_write_plug_bio_endio(bio);
 			if (!is_flush)
 				bio_endio(bio);
 		}
