@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Tests for the sPAPR TCE v2 IOMMU: discovery, creation and removal of dynamic
- * DMA windows (DDW), and mapping into them with raw ioctls and with the
- * library's helpers. The tests do not depend on each other: every test that
- * needs a dynamic window creates one and removes it again before returning. The
- * platform's default window is never removed.
+ * DMA windows (DDW), mapping into them with raw ioctls and with the library's
+ * helpers, and the error paths of those helpers. The tests do not depend on
+ * each other: every test that needs a dynamic window creates one and removes
+ * it again before returning. The platform's default window is never removed.
  *
  * The tests need a PCI device in an IOMMU group of a PowerPC host that
  * provides the sPAPR TCE v2 IOMMU. They are skipped everywhere else, and the
@@ -833,6 +833,335 @@ TEST_F(vfio_spapr_ddw_test, map_hugepage_in_window)
 
 	ASSERT_EQ(0, iommu_spapr_ddw_remove(self->iommu));
 	ASSERT_EQ(0, munmap(vaddr, 1ULL << page_shift));
+}
+
+/*
+ * The tests below cover the error paths of the library's map and unmap
+ * helpers. They run in the default window, so they do not need DDW support.
+ */
+
+/* Fail if memory is still registered: registering it again would be -EBUSY. */
+static int memory_not_registered(struct iommu *iommu, void *vaddr, u64 size)
+{
+	int ret = vfio_iommu_spapr_register_memory(iommu, vaddr, size);
+
+	if (ret)
+		return ret;
+
+	return vfio_iommu_spapr_unregister_memory(iommu, vaddr, size);
+}
+
+#define ASSERT_NOT_REGISTERED(_iommu, _vaddr, _size) \
+	ASSERT_EQ(0, memory_not_registered(_iommu, _vaddr, _size))
+
+TEST_F(vfio_spapr_ddw_test, map_overflow)
+{
+	struct iommu_spapr_window *window = &self->spapr->default_window;
+	struct dma_region region = {};
+	void *vaddr = mmap_anon(SZ_128K);
+
+	region.vaddr = vaddr;
+	region.size = SZ_128K;
+
+	/* The end address wraps around to 0. Userspace must reject the range. */
+	region.iova = ~0ULL & ~(u64)(SZ_64K - 1);
+	ASSERT_EQ(-EOVERFLOW, __iommu_map(self->iommu, &region));
+	ASSERT_EQ(-EOVERFLOW, __iommu_unmap(self->iommu, &region, NULL));
+
+	/* An unaligned range whose last address wraps around to exactly 0. */
+	region.iova = ~0ULL - SZ_128K + 2;
+	ASSERT_EQ(-EOVERFLOW, __iommu_map(self->iommu, &region));
+
+	/* A zero-length range is invalid, and not "inside" any window. */
+	region.iova = window->start;
+	region.size = 0;
+	ASSERT_EQ(-EINVAL, __iommu_map(self->iommu, &region));
+	ASSERT_EQ(-EINVAL, __iommu_unmap(self->iommu, &region, NULL));
+
+	/* A range larger than the window, and one past its end. */
+	region.size = window->size + SZ_64K;
+	ASSERT_EQ(-ENXIO, __iommu_map(self->iommu, &region));
+	region.size = SZ_128K;
+	region.iova = window->start + window->size;
+	ASSERT_EQ(-ENXIO, __iommu_map(self->iommu, &region));
+
+	/* Nothing was tracked or left registered by the failed attempts. */
+	ASSERT_TRUE(list_empty(&self->iommu->dma_regions));
+	ASSERT_FALSE(region.registered);
+	ASSERT_NOT_REGISTERED(self->iommu, vaddr, SZ_128K);
+
+	ASSERT_EQ(0, munmap(vaddr, SZ_128K));
+}
+
+TEST_F(vfio_spapr_ddw_test, map_error_preserved)
+{
+	struct iommu_spapr_window *window = &self->spapr->default_window;
+	struct dma_region region = {};
+	void *vaddr = mmap_anon(SZ_64K);
+
+	region.vaddr = vaddr;
+	region.size = SZ_64K;
+
+	/*
+	 * Inside the window, but not aligned to the 4K IOMMU page size: userspace
+	 * accepts it, registration succeeds and VFIO_IOMMU_MAP_DMA fails. The
+	 * errno of the map must survive the cleanup (unregistration) that
+	 * follows, which itself succeeds.
+	 */
+	region.iova = window->start + 1;
+	ASSERT_EQ(-EINVAL, __iommu_map(self->iommu, &region));
+
+	ASSERT_FALSE(region.registered);
+	ASSERT_TRUE(list_empty(&self->iommu->dma_regions));
+	ASSERT_NOT_REGISTERED(self->iommu, vaddr, SZ_64K);
+
+	ASSERT_EQ(0, munmap(vaddr, SZ_64K));
+}
+
+/*
+ * A failing REGISTER_MEMORY, MAP_DMA, UNMAP_DMA or UNREGISTER_MEMORY of the
+ * library cannot be injected, and the library does not leave a window between
+ * its registration and mapping for the test to change kernel state in. The
+ * combination "MAP_DMA fails, then UNREGISTER_MEMORY fails" is therefore not
+ * covered. What can be tested is the failure of UNREGISTER_MEMORY after a
+ * successful UNMAP_DMA, which the tests below provoke by unregistering the
+ * memory behind the library's back. That the library then retries successfully
+ * is shown by restoring the kernel's registration, not by clearing library
+ * state.
+ */
+TEST_F(vfio_spapr_ddw_test, unregister_failure_keeps_state)
+{
+	struct iommu_spapr_window *window = &self->spapr->default_window;
+	struct dma_region region = {};
+	void *vaddr = mmap_anon(SZ_64K);
+	u64 unmapped = ~0ULL;
+
+	region.vaddr = vaddr;
+	region.size = SZ_64K;
+	region.iova = window->start;
+
+	ASSERT_EQ(0, __iommu_map(self->iommu, &region));
+	ASSERT_TRUE(region.mapped);
+	ASSERT_TRUE(region.registered);
+	ASSERT_FALSE(list_empty(&self->iommu->dma_regions));
+
+	/*
+	 * Make the cleanup after a successful unmap fail without any error
+	 * injection: undo the kernel state behind the library's back so that
+	 * the library's own unregistration finds nothing to unregister.
+	 */
+	ASSERT_EQ(0, raw_unmap(self->iommu, region.iova, region.size));
+	ASSERT_EQ(0, vfio_iommu_spapr_unregister_memory(self->iommu, vaddr, SZ_64K));
+
+	/*
+	 * Invariant: the return value is the error of the failed unregistration
+	 * and the bytes of the successful unmap are reported all the same.
+	 */
+	ASSERT_EQ(-ENOENT, __iommu_unmap(self->iommu, &region, &unmapped));
+	ASSERT_EQ(SZ_64K, unmapped);
+
+	/*
+	 * Invariant: no longer mapped, and so not translated, but still
+	 * registered and tracked so that the cleanup can be retried.
+	 */
+	ASSERT_FALSE(region.mapped);
+	ASSERT_TRUE(region.registered);
+	ASSERT_FALSE(list_empty(&self->iommu->dma_regions));
+	ASSERT_NE(0, __iommu_hva2iova(self->iommu, vaddr, NULL));
+
+	/* A retry fails the same way and does not unmap, or count, again. */
+	unmapped = ~0ULL;
+	ASSERT_EQ(-ENOENT, __iommu_unmap(self->iommu, &region, &unmapped));
+	ASSERT_EQ(0, unmapped);
+	ASSERT_FALSE(region.mapped);
+	ASSERT_TRUE(region.registered);
+
+	/* Mapping a region that is still tracked would lose its registration. */
+	ASSERT_EQ(-EEXIST, __iommu_map(self->iommu, &region));
+	ASSERT_TRUE(region.registered);
+
+	/* Give the library the registration to remove, then the retry works. */
+	ASSERT_EQ(0, vfio_iommu_spapr_register_memory(self->iommu, vaddr, SZ_64K));
+	unmapped = ~0ULL;
+	ASSERT_EQ(0, __iommu_unmap(self->iommu, &region, &unmapped));
+	ASSERT_EQ(0, unmapped);
+	ASSERT_FALSE(region.registered);
+	ASSERT_TRUE(list_empty(&self->iommu->dma_regions));
+	ASSERT_NOT_REGISTERED(self->iommu, vaddr, SZ_64K);
+
+	ASSERT_EQ(0, munmap(vaddr, SZ_64K));
+}
+
+TEST_F(vfio_spapr_ddw_test, unmap_all_accounting_on_unregister_failure)
+{
+	struct iommu_spapr_window *window = &self->spapr->default_window;
+	struct dma_region regions[2] = {};
+	void *vaddr = mmap_anon(2 * SZ_64K);
+	u64 unmapped = ~0ULL;
+
+	regions[0].vaddr = vaddr;
+	regions[0].size = SZ_64K;
+	regions[0].iova = window->start;
+	ASSERT_EQ(0, __iommu_map(self->iommu, &regions[0]));
+
+	regions[1].vaddr = vaddr + SZ_64K;
+	regions[1].size = SZ_64K;
+	regions[1].iova = window->start + SZ_64K;
+	ASSERT_EQ(0, __iommu_map(self->iommu, &regions[1]));
+
+	/*
+	 * Make the unregistration of regions[0] fail by undoing it behind the
+	 * library's back. Regions are added at the head of the list, so
+	 * unmap_all visits regions[1] first and stops at regions[0].
+	 */
+	ASSERT_EQ(0, raw_unmap(self->iommu, regions[0].iova, regions[0].size));
+	ASSERT_EQ(0, vfio_iommu_spapr_unregister_memory(self->iommu, vaddr, SZ_64K));
+
+	/*
+	 * Invariant: the error of the failed unregistration is returned, and the
+	 * bytes of both regions are counted, including those of the region
+	 * whose unregistration failed after its unmap succeeded.
+	 */
+	ASSERT_EQ(-ENOENT, __iommu_unmap_all(self->iommu, &unmapped));
+	ASSERT_EQ(2 * SZ_64K, unmapped);
+
+	/* The region that was cleaned up completely is gone... */
+	ASSERT_FALSE(regions[1].mapped);
+	ASSERT_FALSE(regions[1].registered);
+	ASSERT_TRUE(list_empty(&regions[1].link));
+
+	/* ...the other one is unmapped and untranslated, but pending cleanup. */
+	ASSERT_FALSE(regions[0].mapped);
+	ASSERT_TRUE(regions[0].registered);
+	ASSERT_TRUE(list_is_singular(&self->iommu->dma_regions));
+	ASSERT_EQ(&regions[0].link, self->iommu->dma_regions.next);
+	ASSERT_NE(0, __iommu_hva2iova(self->iommu, vaddr, NULL));
+	ASSERT_NE(0, __iommu_hva2iova(self->iommu, vaddr + SZ_64K, NULL));
+
+	/* A retry fails again but does not count the unmapped bytes twice. */
+	unmapped = ~0ULL;
+	ASSERT_EQ(-ENOENT, __iommu_unmap_all(self->iommu, &unmapped));
+	ASSERT_EQ(0, unmapped);
+	ASSERT_TRUE(regions[0].registered);
+	ASSERT_TRUE(list_is_singular(&self->iommu->dma_regions));
+
+	/* Restore the registration the library expects, and the retry works. */
+	ASSERT_EQ(0, vfio_iommu_spapr_register_memory(self->iommu, vaddr, SZ_64K));
+	unmapped = ~0ULL;
+	ASSERT_EQ(0, __iommu_unmap_all(self->iommu, &unmapped));
+	ASSERT_EQ(0, unmapped);
+	ASSERT_FALSE(regions[0].registered);
+	ASSERT_TRUE(list_empty(&self->iommu->dma_regions));
+
+	ASSERT_NOT_REGISTERED(self->iommu, vaddr, 2 * SZ_64K);
+	ASSERT_EQ(0, munmap(vaddr, 2 * SZ_64K));
+}
+
+/* An independent unmap request, for memory the library did not register. */
+TEST_F(vfio_spapr_ddw_test, unmap_untracked_range)
+{
+	struct iommu_spapr_window *window = &self->spapr->default_window;
+	struct dma_region region = {};
+	void *vaddr = mmap_anon(SZ_64K);
+	u64 unmapped = 0;
+
+	region.vaddr = vaddr;
+	region.size = SZ_64K;
+	region.iova = window->start;
+
+	/*
+	 * Memory that is registered by someone else is not unregistered by an
+	 * unmap of a region that the library does not track. The kernel
+	 * accepts the unmap of a range that is not mapped.
+	 */
+	ASSERT_EQ(0, vfio_iommu_spapr_register_memory(self->iommu, vaddr, SZ_64K));
+	ASSERT_EQ(0, __iommu_unmap(self->iommu, &region, &unmapped));
+	ASSERT_EQ(SZ_64K, unmapped);
+	ASSERT_EQ(-EBUSY, vfio_iommu_spapr_register_memory(self->iommu, vaddr, SZ_64K));
+	ASSERT_EQ(0, vfio_iommu_spapr_unregister_memory(self->iommu, vaddr, SZ_64K));
+
+	/* The kernel's verdict reaches the caller, here for an unaligned size. */
+	region.size = 1;
+	ASSERT_EQ(-EINVAL, __iommu_unmap(self->iommu, &region, &unmapped));
+	ASSERT_EQ(0, unmapped);
+	ASSERT_TRUE(list_empty(&self->iommu->dma_regions));
+
+	ASSERT_EQ(0, munmap(vaddr, SZ_64K));
+}
+
+/*
+ * An independently constructed region that overlaps a tracked mapping would
+ * unmap in the kernel what the tracked region still reports as mapped. It is
+ * refused, and the tracked mapping and its registration are not disturbed.
+ */
+TEST_F(vfio_spapr_ddw_test, unmap_overlapping_untracked_range)
+{
+	struct iommu_spapr_window *window = &self->spapr->default_window;
+	struct dma_region tracked = {}, other = {};
+	void *vaddr = mmap_anon(2 * SZ_64K);
+	u64 unmapped = ~0ULL;
+
+	tracked.vaddr = vaddr;
+	tracked.size = 2 * SZ_64K;
+	tracked.iova = window->start;
+	ASSERT_EQ(0, __iommu_map(self->iommu, &tracked));
+
+	/* The second half of the tracked mapping, then the whole of it. */
+	other.vaddr = vaddr + SZ_64K;
+	other.size = SZ_64K;
+	other.iova = window->start + SZ_64K;
+	ASSERT_EQ(-EBUSY, __iommu_unmap(self->iommu, &other, &unmapped));
+	ASSERT_EQ(0, unmapped);
+
+	other = tracked;
+	other.link = (struct list_head){};
+	ASSERT_EQ(-EBUSY, __iommu_unmap(self->iommu, &other, &unmapped));
+	ASSERT_EQ(0, unmapped);
+
+	ASSERT_TRUE(tracked.mapped);
+	ASSERT_TRUE(tracked.registered);
+	ASSERT_TRUE(list_is_singular(&self->iommu->dma_regions));
+	ASSERT_EQ(tracked.iova, to_iova(self->device, vaddr));
+	ASSERT_EQ(tracked.iova + SZ_64K, to_iova(self->device, vaddr + SZ_64K));
+
+	/* A range next to it is not an overlap. */
+	other.vaddr = vaddr;
+	other.size = SZ_64K;
+	other.iova = window->start + 2 * SZ_64K;
+	ASSERT_EQ(0, __iommu_unmap(self->iommu, &other, NULL));
+
+	ASSERT_EQ(0, __iommu_unmap(self->iommu, &tracked, &unmapped));
+	ASSERT_EQ(2 * SZ_64K, unmapped);
+	ASSERT_TRUE(list_empty(&self->iommu->dma_regions));
+	ASSERT_NOT_REGISTERED(self->iommu, vaddr, 2 * SZ_64K);
+
+	ASSERT_EQ(0, munmap(vaddr, 2 * SZ_64K));
+}
+
+TEST_F(vfio_spapr_ddw_test, map_tracked_region_rejected)
+{
+	struct iommu_spapr_window *window = &self->spapr->default_window;
+	struct dma_region region = {};
+	void *vaddr = mmap_anon(SZ_64K);
+
+	region.vaddr = vaddr;
+	region.size = SZ_64K;
+	region.iova = window->start;
+
+	ASSERT_EQ(0, __iommu_map(self->iommu, &region));
+
+	/* The mapping and its registration are not disturbed. */
+	ASSERT_EQ(-EEXIST, __iommu_map(self->iommu, &region));
+	ASSERT_TRUE(region.mapped);
+	ASSERT_TRUE(region.registered);
+	ASSERT_TRUE(list_is_singular(&self->iommu->dma_regions));
+	ASSERT_EQ(region.iova, to_iova(self->device, vaddr));
+
+	ASSERT_EQ(0, __iommu_unmap(self->iommu, &region, NULL));
+	ASSERT_TRUE(list_empty(&self->iommu->dma_regions));
+	ASSERT_NOT_REGISTERED(self->iommu, vaddr, SZ_64K);
+
+	ASSERT_EQ(0, munmap(vaddr, SZ_64K));
 }
 
 static bool is_bdf_str(const char *str)
