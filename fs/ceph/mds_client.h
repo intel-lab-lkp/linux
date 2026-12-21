@@ -299,6 +299,14 @@ struct ceph_mds_session {
 
 	struct list_head  s_waiting;  /* waiting requests */
 	struct list_head  s_unsafe;   /* unsafe requests */
+
+	/*
+	 * Replies and forwards that came before the first
+	 * CEPH_SESSION_OPEN, when s_features was not known yet; handled
+	 * right after the open.  Both under mdsc->mutex.
+	 */
+	struct list_head  s_early_msgs;
+	bool		  s_opened;
 	struct xarray	  s_delegated_inos;
 	atomic_t	  s_num_deleg_inos;
 };
