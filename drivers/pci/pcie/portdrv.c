@@ -338,7 +338,6 @@ static int pcie_port_device_register(struct pci_dev *dev)
 	if (!capabilities)
 		return 0;
 
-	pci_set_master(dev);
 	/*
 	 * Initialize service irqs. Don't use service devices that
 	 * require interrupts if there is no way to generate them.
@@ -353,6 +352,8 @@ static int pcie_port_device_register(struct pci_dev *dev)
 			goto out;
 	}
 
+	pci_set_master(dev);
+
 	/* Allocate child services if any */
 	for (i = 0; i < PCIE_PORT_DEVICE_MAXSERVICES; i++) {
 		int service = 1 << i;
@@ -363,14 +364,9 @@ static int pcie_port_device_register(struct pci_dev *dev)
 	}
 
 out:
-	/*
-	 * With no child services, we shouldn't need bus mastering or any IRQ
-	 * vectors we allocated.
-	 */
-	if (!capabilities) {
+	/* With no child services, we shouldn't need IRQ vectors we allocated */
+	if (!capabilities)
 		pci_free_irq_vectors(dev);
-		pci_clear_master(dev);
-	}
 
 	return 0;
 }
