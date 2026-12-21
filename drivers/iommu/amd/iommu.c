@@ -1536,14 +1536,19 @@ static void amd_iommu_flush_dte_all(struct amd_iommu *iommu)
 
 /*
  * This function uses heavy locking and may disable irqs for some time. But
- * this is no issue because it is only called during resume.
+ * this is no issue because it is only called during IOMMU initialization and
+ * resume.
  */
 static void amd_iommu_flush_tlb_all(struct amd_iommu *iommu)
 {
 	u32 dom_id;
-	u16 last_bdf = iommu->pci_seg->last_bdf;
 
-	for (dom_id = 0; dom_id <= last_bdf; ++dom_id) {
+	/*
+	 * DomainIDs are allocated independently of DeviceIDs, and a kdump
+	 * kernel may inherit stale TLB entries for any DomainID, so the
+	 * entire ID space must be invalidated.
+	 */
+	for (dom_id = 0; dom_id < MAX_DOMAIN_ID; ++dom_id) {
 		struct iommu_cmd cmd;
 		build_inv_iommu_pages(&cmd, 0, U64_MAX,
 				      dom_id, IOMMU_NO_PASID,
