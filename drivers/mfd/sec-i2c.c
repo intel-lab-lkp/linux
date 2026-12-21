@@ -79,7 +79,7 @@ static bool s2mu005_volatile(struct device *dev, unsigned int reg)
 	}
 }
 
-static const struct regmap_config s2dos05_regmap_config = {
+static const struct regmap_config sec_8bit_regmap_config = {
 	.reg_bits = 8,
 	.val_bits = 8,
 };
@@ -186,13 +186,18 @@ static void sec_pmic_i2c_shutdown(struct i2c_client *i2c)
 }
 
 static const struct sec_pmic_i2c_platform_data s2dos05_data = {
-	.regmap_cfg = &s2dos05_regmap_config,
+	.regmap_cfg = &sec_8bit_regmap_config,
 	.device_type = S2DOS05
 };
 
 static const struct sec_pmic_i2c_platform_data s2mpa01_data = {
 	.regmap_cfg = &s2mpa01_regmap_config,
 	.device_type = S2MPA01,
+};
+
+static const struct sec_pmic_i2c_platform_data s2mpb02_data = {
+	.regmap_cfg = &sec_8bit_regmap_config,
+	.device_type = S2MPB02,
 };
 
 static const struct sec_pmic_i2c_platform_data s2mps11_data = {
@@ -238,6 +243,7 @@ static const struct sec_pmic_i2c_platform_data s5m8767_data = {
 static const struct of_device_id sec_pmic_i2c_of_match[] = {
 	{ .compatible = "samsung,s2dos05", .data = &s2dos05_data, },
 	{ .compatible = "samsung,s2mpa01-pmic", .data = &s2mpa01_data, },
+	{ .compatible = "samsung,s2mpb02", .data = &s2mpb02_data, },
 	{ .compatible = "samsung,s2mps11-pmic", .data = &s2mps11_data, },
 	{ .compatible = "samsung,s2mps13-pmic", .data = &s2mps13_data, },
 	{ .compatible = "samsung,s2mps14-pmic", .data = &s2mps14_data, },
