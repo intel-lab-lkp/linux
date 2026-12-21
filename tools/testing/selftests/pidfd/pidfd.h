@@ -160,6 +160,22 @@
 #define PIDFD_INFO_COREDUMP_CODE	(1UL << 7)
 #endif
 
+#ifndef PIDFD_INFO_SIZE_VER0
+#define PIDFD_INFO_SIZE_VER0		64 /* sizeof first published struct */
+#endif
+
+#ifndef PIDFD_INFO_SIZE_VER1
+#define PIDFD_INFO_SIZE_VER1		72 /* sizeof second published struct */
+#endif
+
+#ifndef PIDFD_INFO_SIZE_VER2
+#define PIDFD_INFO_SIZE_VER2		80 /* sizeof third published struct */
+#endif
+
+#ifndef PIDFD_INFO_SIZE_VER3
+#define PIDFD_INFO_SIZE_VER3		88 /* sizeof fourth published struct */
+#endif
+
 #ifndef PIDFD_COREDUMPED
 #define PIDFD_COREDUMPED	(1U << 0) /* Did crash and... */
 #endif
@@ -178,6 +194,10 @@
 
 #ifndef PIDFD_THREAD
 #define PIDFD_THREAD O_EXCL
+#endif
+
+#ifndef PIDFD_GETFD_NO_SHARED_FILES
+#define PIDFD_GETFD_NO_SHARED_FILES (1UL << 0) /* Fail if target shares caller's fd table */
 #endif
 
 struct pidfd_info {
@@ -199,6 +219,7 @@ struct pidfd_info {
 		__u32 coredump_mask;
 		__u32 coredump_signal;
 		__u32 coredump_code;
+		__u32 coredump_pad;
 	};
 	__u64 supported_mask;
 };

@@ -120,8 +120,7 @@ static int btrfs_truncate(struct btrfs_inode *inode, bool skip_writeback);
 
 static noinline int run_delalloc_cow(struct btrfs_inode *inode,
 				     struct folio *locked_folio, u64 start,
-				     u64 end, struct writeback_control *wbc,
-				     bool pages_dirty);
+				     u64 end, struct writeback_control *wbc);
 
 static int data_reloc_print_warning_inode(u64 inum, u64 offset, u64 num_bytes,
 					  u64 root, void *warn_ctx)
@@ -776,33 +775,29 @@ static inline void inode_should_defrag(struct btrfs_inode *inode,
 		btrfs_add_inode_defrag(inode, small_write);
 }
 
-static int extent_range_clear_dirty_for_io(struct btrfs_inode *inode, u64 start, u64 end)
+static void extent_range_check_write_protected(struct btrfs_inode *inode, u64 start, u64 end)
 {
 	pgoff_t index = start >> PAGE_SHIFT;
 	const pgoff_t end_index = end >> PAGE_SHIFT;
 	struct folio *folio;
-	int ret = 0;
+
+	if (!IS_ENABLED(CONFIG_BTRFS_DEBUG))
+		return;
 
 	while (index <= end_index) {
 		folio = filemap_get_folio(inode->vfs_inode.i_mapping, index);
+		/* Compression should have all involved folios still locked. */
 		if (IS_ERR(folio)) {
-			if (!ret)
-				ret = PTR_ERR(folio);
+			DEBUG_WARN(
+"missing a folio inside the compression range, index %lu start %llu end %llu",
+				   index, start, end);
 			index++;
 			continue;
 		}
-		/*
-		 * We are about to compress the folio, so it must not be mmap
-		 * writeable or we could corrupt the data as we attempt to
-		 * compress it.
-		 */
 		btrfs_check_folio_write_protected(folio);
-		btrfs_folio_clamp_clear_dirty(inode->root->fs_info, folio, start,
-					      end + 1 - start);
 		index = folio_next_index(folio);
 		folio_put(folio);
 	}
-	return ret;
 }
 
 static struct folio *compressed_bio_last_folio(struct compressed_bio *cb)
@@ -889,16 +884,7 @@ static void compress_file_range(struct btrfs_work *work)
 
 	inode_should_defrag(inode, start, end, end - start + 1, SZ_16K);
 
-	ret = extent_range_clear_dirty_for_io(inode, start, end);
-
-	/*
-	 * All the folios should have been locked thus no failure.
-	 *
-	 * And even if some folios are missing, btrfs_compress_bio()
-	 * would handle them correctly, so here just do an ASSERT() check for
-	 * early logic errors.
-	 */
-	ASSERT(ret == 0);
+	extent_range_check_write_protected(inode, start, end);
 
 	/*
 	 * We need to save i_size before now because it could change in between
@@ -1014,8 +1000,7 @@ static void submit_uncompressed_range(struct btrfs_inode *inode,
 	};
 
 	wbc_attach_fdatawrite_inode(&wbc, &inode->vfs_inode);
-	ret = run_delalloc_cow(inode, locked_folio, start, end,
-			       &wbc, false);
+	ret = run_delalloc_cow(inode, locked_folio, start, end, &wbc);
 	wbc_detach_inode(&wbc);
 	if (ret < 0) {
 		if (locked_folio)
@@ -1655,8 +1640,7 @@ static bool run_delalloc_compressed(struct btrfs_inode *inode,
  */
 static noinline int run_delalloc_cow(struct btrfs_inode *inode,
 				     struct folio *locked_folio, u64 start,
-				     u64 end, struct writeback_control *wbc,
-				     bool pages_dirty)
+				     u64 end, struct writeback_control *wbc)
 {
 	u64 done_offset = end;
 	int ret;
@@ -1667,7 +1651,7 @@ static noinline int run_delalloc_cow(struct btrfs_inode *inode,
 		if (ret)
 			return ret;
 		extent_write_locked_range(&inode->vfs_inode, locked_folio,
-					  start, done_offset, wbc, pages_dirty);
+					  start, done_offset, wbc);
 		start = done_offset + 1;
 	}
 
@@ -2443,7 +2427,7 @@ int btrfs_run_delalloc_range(struct btrfs_inode *inode, struct folio *locked_fol
 		return 1;
 
 	if (zoned)
-		return run_delalloc_cow(inode, locked_folio, start, end, wbc, true);
+		return run_delalloc_cow(inode, locked_folio, start, end, wbc);
 	else
 		return cow_file_range(inode, locked_folio, start, end, NULL, 0);
 }
@@ -4850,6 +4834,7 @@ out_undead:
 out_up_write:
 	up_write(&fs_info->subvol_sem);
 	if (!ret) {
+		drop_nlink(inode);
 		d_invalidate(dentry);
 		btrfs_prune_dentries(dest);
 		ASSERT(dest->send_in_progress == 0);
@@ -5061,6 +5046,22 @@ int btrfs_truncate_block(struct btrfs_inode *inode, u64 offset, u64 start, u64 e
 		need_truncate_tail = true;
 	if (!need_truncate_head && !need_truncate_tail)
 		goto out;
+
+	/*
+	 * Before zeroing the tail or head of the block, wait for any async
+	 * direct IO writes in progress to complete, otherwise if they complete
+	 * after we dirty the folio, they will trigger a warning when trying to
+	 * invalidate the page cache and call errseq_set() on the mapping (which
+	 * makes the next fsync fail with -EIO), because the folio is dirty:
+	 *
+	 * iomap_dio_complete()
+	 *    kiocb_invalidate_post_direct_write()
+	 *       invalidate_inode_pages2_range()
+	 *       dio_warn_stale_pagecache()
+	 *          --> calls errseq_set() making next fsync fail
+	 *          --> triggers warning
+	 */
+	inode_dio_wait(&inode->vfs_inode);
 
 	block_start = round_down(offset, blocksize);
 	block_end = block_start + blocksize - 1;
@@ -5433,7 +5434,7 @@ static int btrfs_setattr(const struct mnt_idmap *idmap, struct dentry *dentry,
 	struct btrfs_root *root = BTRFS_I(inode)->root;
 	int ret;
 
-	if (btrfs_root_readonly(root))
+	if (btrfs_root_readonly(root) || btrfs_fs_rdonly(root->fs_info))
 		return -EROFS;
 
 	ret = setattr_prepare(idmap, dentry, attr);
@@ -5607,6 +5608,14 @@ void btrfs_evict_inode(struct inode *inode)
 		goto out;
 
 	if (is_bad_inode(inode))
+		goto out;
+
+	/*
+	 * For a deleted subvolume we drop the link count to 0 and we don't need
+	 * to truncate items in its btree (which is dropped all at once).
+	 */
+	if (btrfs_ino(BTRFS_I(inode)) == BTRFS_FIRST_FREE_OBJECTID &&
+	    btrfs_root_refs(&root->root_item) == 0)
 		goto out;
 
 	if (test_bit(BTRFS_FS_LOG_RECOVERING, &fs_info->flags))
@@ -6058,7 +6067,7 @@ struct inode *btrfs_lookup_dentry(struct inode *dir, struct dentry *dentry)
 			return ERR_CAST(inode);
 
 		down_read(&fs_info->cleanup_work_sem);
-		if (!sb_rdonly(inode->vfs_inode.i_sb))
+		if (!btrfs_fs_rdonly(fs_info))
 			ret = btrfs_orphan_cleanup(sub_root);
 		up_read(&fs_info->cleanup_work_sem);
 		if (ret) {
@@ -6095,8 +6104,18 @@ static int btrfs_dentry_delete(const struct dentry *dentry)
 static struct dentry *btrfs_lookup(struct inode *dir, struct dentry *dentry,
 				   unsigned int flags)
 {
-	struct inode *inode = btrfs_lookup_dentry(dir, dentry);
+	struct inode *inode;
 
+	/*
+	 * The subvolume is deleted and d_invalidate() has detached the mounts
+	 * on the names below it. Don't hand out what those mounts covered, and
+	 * don't make a name that is still on disk look free with a negative
+	 * dentry either. Fail like a lookup in the dead root of the subvolume.
+	 */
+	if (btrfs_root_refs(&BTRFS_I(dir)->root->root_item) == 0)
+		return ERR_PTR(-ENOENT);
+
+	inode = btrfs_lookup_dentry(dir, dentry);
 	if (inode == ERR_PTR(-ENOENT))
 		inode = NULL;
 	return d_splice_alias(inode, dentry);
@@ -6223,7 +6242,11 @@ static loff_t btrfs_dir_llseek(struct file *file, loff_t offset, int whence)
 	if (ret)
 		return ret;
 
-	return generic_file_llseek(file, offset, whence);
+	/* nfsd's files are parked at LLONG_MAX, above s_maxbytes on 32-bit. */
+	return generic_file_llseek_size(file, offset, whence,
+					max(file_inode(file)->i_sb->s_maxbytes,
+					    dir_eof_pos(file)),
+					i_size_read(file_inode(file)));
 }
 
 struct dir_entry {
@@ -6306,6 +6329,22 @@ again:
 			continue;
 		di = btrfs_item_ptr(leaf, path->slots[0], struct btrfs_dir_item);
 		name_len = btrfs_dir_name_len(leaf, di);
+		/* An actor that doesn't sleep is fine with the path held. */
+		if (ctx->atomic) {
+			name_ptr = private->filldir_buf;
+			read_extent_buffer(leaf, name_ptr,
+					   (unsigned long)(di + 1), name_len);
+			ftype = btrfs_dir_flags_to_ftype(btrfs_dir_flags(leaf, di));
+			btrfs_dir_item_key_to_cpu(leaf, di, &location);
+			ctx->pos = found_key.offset;
+			if (!dir_emit(ctx, name_ptr, name_len, location.objectid,
+				      fs_ftype_to_dtype(ftype))) {
+				btrfs_release_path(path);
+				goto nopos;
+			}
+			ctx->pos++;
+			continue;
+		}
 		if ((total_len + sizeof(struct dir_entry) + name_len) >=
 		    PAGE_SIZE) {
 			btrfs_release_path(path);
@@ -6366,6 +6405,7 @@ again:
 		ctx->pos = LLONG_MAX;
 	else
 		ctx->pos = INT_MAX;
+	ctx->eof = true;
 nopos:
 	ret = 0;
 err:
@@ -6421,7 +6461,7 @@ static int btrfs_update_time(struct inode *inode, enum fs_update_time type,
 	struct btrfs_root *root = BTRFS_I(inode)->root;
 	int dirty;
 
-	if (btrfs_root_readonly(root))
+	if (btrfs_root_readonly(root) || btrfs_fs_rdonly(root->fs_info))
 		return -EROFS;
 	if (flags & IOCB_NOWAIT)
 		return -EAGAIN;
@@ -6654,11 +6694,20 @@ int btrfs_create_new_inode(struct btrfs_trans_handle *trans,
 
 	btrfs_set_inode_mapping_order(BTRFS_I(inode));
 	if (S_ISREG(inode->i_mode)) {
-		if (btrfs_test_opt(fs_info, NODATASUM))
-			BTRFS_I(inode)->flags |= BTRFS_INODE_NODATASUM;
-		if (btrfs_test_opt(fs_info, NODATACOW))
-			BTRFS_I(inode)->flags |= BTRFS_INODE_NODATACOW |
-				BTRFS_INODE_NODATASUM;
+		/*
+		 * If we inherited compression from the parent directory, it
+		 * takes precedence to nodatacow/nodatasum and we don't set
+		 * compression along with nodatacow/nodatasun, otherwise if a
+		 * user attempts to change some other attribute (say chattr +i),
+		 * it will fail at -EINVAL.
+		 */
+		if (!(BTRFS_I(inode)->flags & BTRFS_INODE_COMPRESS)) {
+			if (btrfs_test_opt(fs_info, NODATASUM))
+				BTRFS_I(inode)->flags |= BTRFS_INODE_NODATASUM;
+			if (btrfs_test_opt(fs_info, NODATACOW))
+				BTRFS_I(inode)->flags |= BTRFS_INODE_NODATACOW |
+					BTRFS_INODE_NODATASUM;
+		}
 		btrfs_update_inode_mapping_flags(BTRFS_I(inode));
 	}
 
@@ -9316,7 +9365,7 @@ static int btrfs_permission(const struct mnt_idmap *idmap,
 
 	if (mask & MAY_WRITE &&
 	    (S_ISREG(mode) || S_ISDIR(mode) || S_ISLNK(mode))) {
-		if (btrfs_root_readonly(root))
+		if (btrfs_root_readonly(root) || btrfs_fs_rdonly(root->fs_info))
 			return -EROFS;
 		if (BTRFS_I(inode)->flags & BTRFS_INODE_READONLY)
 			return -EACCES;
@@ -9477,9 +9526,9 @@ static ssize_t btrfs_encoded_read_inline(
 		ptr += iocb->ki_pos - extent_start;
 	}
 
-	tmp = kmalloc(count, GFP_NOFS);
+	tmp = kmalloc(count, nowait ? GFP_NOWAIT : GFP_NOFS);
 	if (!tmp)
-		return -ENOMEM;
+		return nowait ? -EAGAIN : -ENOMEM;
 
 	read_extent_buffer(leaf, tmp, ptr, count);
 	btrfs_release_path(path);
@@ -10044,6 +10093,16 @@ ssize_t btrfs_do_encoded_write(struct kiocb *iocb, struct iov_iter *from,
 		ret = PTR_ERR(ordered);
 		goto out_free_reserved;
 	}
+	/*
+	 * A fast fsync can't deal with encoded writes because it neither
+	 * dirties folios nor it waits for ordered extent completion (or finish
+	 * its IO only) before unlocking the inode.
+	 * The consequence is that it results in a race that can make the fast
+	 * fsync log file extent items with the incorrect csum items,
+	 * as the data may not reach disks, or the csum is not properly
+	 * generated yet.
+	 */
+	btrfs_set_inode_full_sync(inode);
 	btrfs_dec_block_group_reservations(fs_info, ins.objectid);
 
 	if (start + encoded->len > inode->vfs_inode.i_size)
@@ -10685,6 +10744,7 @@ static const struct inode_operations btrfs_dir_inode_operations = {
 };
 
 static const struct file_operations btrfs_dir_file_operations = {
+	.fop_flags	= FOP_DIR_EOF64,
 	.llseek		= btrfs_dir_llseek,
 	.read		= generic_read_dir,
 	.iterate_shared	= btrfs_real_readdir,

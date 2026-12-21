@@ -59,10 +59,10 @@ static int fuse_backing_id_alloc(struct fuse_conn *fc, struct fuse_backing *fb)
 	spin_lock(&fc->lock);
 	/* FIXME: xarray might be space inefficient */
 	id = idr_alloc_cyclic(&fc->backing_files_map, fb, 1, 0, GFP_ATOMIC);
-	spin_unlock(&fc->lock);
-	idr_preload_end();
 	if (id > 0)
 		fb->backing_id = id;
+	spin_unlock(&fc->lock);
+	idr_preload_end();
 
 	WARN_ON_ONCE(id == 0);
 	return id;
@@ -76,8 +76,6 @@ static struct fuse_backing *fuse_backing_id_remove(struct fuse_conn *fc,
 	spin_lock(&fc->lock);
 	fb = idr_remove(&fc->backing_files_map, id);
 	spin_unlock(&fc->lock);
-	if (fb)
-		fb->backing_id = 0;
 
 	return fb;
 }
@@ -109,7 +107,6 @@ int fuse_backing_close_64(struct fuse_conn *fc, u64 backing_id)
 		err = rhashtable_remove_fast(&fc->backing_64_ht, &fb->hash_node, fuse_backing_prm);
 		WARN_ON(err);
 	}
-	fb->backing_id = 0;
 	fuse_backing_put(fb);
 
 	return 0;
@@ -138,6 +135,9 @@ static int fuse_backing_open_file(struct fuse_conn *fc, struct fuse_backing *fb,
 	struct dax_device *daxdev;
 	int err;
 
+	if (inode->i_sb->s_flags & SB_KERNMOUNT)
+		return -EINVAL;
+
 	switch (inode->i_mode & S_IFMT) {
 	case S_IFREG:
 		/* TODO: relax CAP_SYS_ADMIN once backing files are visible to lsof */
@@ -146,6 +146,10 @@ static int fuse_backing_open_file(struct fuse_conn *fc, struct fuse_backing *fb,
 
 		if (inode->i_sb->s_stack_depth >= fc->max_stack_depth)
 			return -ELOOP;
+
+		err = file_check_backing(file, FMODE_PATH, 0);
+		if (err)
+			return err;
 
 		fb->type = FUSE_BACKING_PATH;
 		fb->path = file->f_path;

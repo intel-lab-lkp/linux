@@ -1081,7 +1081,7 @@ int bio_add_page(struct bio *bio, struct page *page,
 	if (bio->bi_vcnt > 0) {
 		struct bio_vec *bv = &bio->bi_io_vec[bio->bi_vcnt - 1];
 
-		if (!zone_device_pages_compatible(bv->bv_page, page))
+		if (!zone_device_pages_dma_compatible(bv->bv_page, page))
 			return 0;
 		if (zone_device_pages_have_same_pgmap(bv->bv_page, page) &&
 		    bvec_try_merge_page(bv, page, len, offset)) {
@@ -1962,6 +1962,8 @@ struct bio *bio_split(struct bio *bio, int sectors,
 
 	if (bio_flagged(bio, BIO_TRACE_COMPLETION))
 		bio_set_flag(split, BIO_TRACE_COMPLETION);
+	if (bio_flagged(bio, BIO_ERROR_INJECTED))
+		bio_set_flag(split, BIO_ERROR_INJECTED);
 
 	return split;
 }

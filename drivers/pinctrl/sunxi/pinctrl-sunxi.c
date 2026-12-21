@@ -388,7 +388,7 @@ static unsigned long *sunxi_pctrl_build_pin_config(struct device_node *node,
 	if (!configlen)
 		return NULL;
 
-	pinconfig = kcalloc(configlen, sizeof(*pinconfig), GFP_KERNEL);
+	pinconfig = kzalloc_objs(*pinconfig, configlen);
 	if (!pinconfig)
 		return ERR_PTR(-ENOMEM);
 
@@ -732,7 +732,8 @@ static int sunxi_pinctrl_set_io_bias_cfg(struct sunxi_pinctrl *pctl,
 	u32 val, reg;
 	int uV;
 
-	if (!pctl->desc->io_bias_cfg_variant)
+	if (pctl->desc->io_bias_cfg_variant == BIAS_VOLTAGE_NONE ||
+	    pctl->desc->io_bias_cfg_variant == BIAS_VOLTAGE_PIO_POW_AUTO)
 		return 0;
 
 	uV = regulator_get_voltage(supply);
@@ -1137,7 +1138,8 @@ static int sunxi_pinctrl_irq_request_resources(struct irq_data *d)
 	muxval = (readl(pctl->membase + reg) & mask) >> shift;
 
 	/* Change muxing to GPIO INPUT mode if at reset value */
-	if (pctl->flags & SUNXI_PINCTRL_NCAT2_REG_LAYOUT)
+	if (pctl->flags & (SUNXI_PINCTRL_NCAT2_REG_LAYOUT |
+			   SUNXI_PINCTRL_NCAT3_REG_LAYOUT))
 		disabled_mux = SUN4I_FUNC_DISABLED_NEW;
 	else
 		disabled_mux = SUN4I_FUNC_DISABLED_OLD;
@@ -1402,9 +1404,8 @@ static int sunxi_pinctrl_build_state(struct platform_device *pdev)
 	 * this means that the number of pins is the maximum group
 	 * number we will ever see.
 	 */
-	pctl->groups = devm_kcalloc(&pdev->dev,
-				    pctl->desc->npins, sizeof(*pctl->groups),
-				    GFP_KERNEL);
+	pctl->groups = devm_kzalloc_objs(&pdev->dev, *pctl->groups,
+					 pctl->desc->npins);
 	if (!pctl->groups)
 		return -ENOMEM;
 
@@ -1488,10 +1489,9 @@ static int sunxi_pinctrl_build_state(struct platform_device *pdev)
 
 			if (!func_item->groups) {
 				func_item->groups =
-					devm_kcalloc(&pdev->dev,
-						     func_item->ngroups,
-						     sizeof(*func_item->groups),
-						     GFP_KERNEL);
+					devm_kzalloc_objs(&pdev->dev,
+							  *func_item->groups,
+							  func_item->ngroups);
 				if (!func_item->groups) {
 					kfree(pctl->functions);
 					return -ENOMEM;
@@ -1605,7 +1605,7 @@ int sunxi_pinctrl_init_with_flags(struct platform_device *pdev,
 	int i, ret, last_pin, pin_idx, nbanks;
 	struct clk *clk;
 
-	pctl = devm_kzalloc(&pdev->dev, sizeof(*pctl), GFP_KERNEL);
+	pctl = devm_kzalloc_obj(&pdev->dev, *pctl);
 	if (!pctl)
 		return -ENOMEM;
 	platform_set_drvdata(pdev, pctl);
@@ -1643,10 +1643,8 @@ int sunxi_pinctrl_init_with_flags(struct platform_device *pdev,
 	else
 		pctl->pow_mod_sel_offset = PIO_POW_MOD_SEL_REG;
 
-	pctl->irq_array = devm_kcalloc(&pdev->dev,
-				       IRQ_PER_BANK * pctl->desc->irq_banks,
-				       sizeof(*pctl->irq_array),
-				       GFP_KERNEL);
+	pctl->irq_array = devm_kzalloc_objs(&pdev->dev, *pctl->irq_array,
+					    IRQ_PER_BANK * pctl->desc->irq_banks);
 	if (!pctl->irq_array)
 		return -ENOMEM;
 
@@ -1659,6 +1657,10 @@ int sunxi_pinctrl_init_with_flags(struct platform_device *pdev,
 	if (IS_ERR(clk))
 		return PTR_ERR(clk);
 
+	/* Select auto (01) for every bank, including shared VCC-IO. */
+	if (desc->io_bias_cfg_variant == BIAS_VOLTAGE_PIO_POW_AUTO)
+		writel(0x55555555, pctl->membase + pctl->pow_mod_sel_offset);
+
 	/*
 	 * Seed the output latch shadow from the hardware so pins the
 	 * bootloader left in output mode keep their state; see
@@ -1669,8 +1671,8 @@ int sunxi_pinctrl_init_with_flags(struct platform_device *pdev,
 	last_pin = pctl->desc->pins[pctl->desc->npins - 1].pin.number;
 	nbanks = DIV_ROUND_UP(last_pin + 1 - pctl->desc->pin_base,
 			      PINS_PER_BANK);
-	pctl->dat_shadow = devm_kcalloc(&pdev->dev, nbanks,
-					sizeof(*pctl->dat_shadow), GFP_KERNEL);
+	pctl->dat_shadow = devm_kzalloc_objs(&pdev->dev, *pctl->dat_shadow,
+					     nbanks);
 	if (!pctl->dat_shadow)
 		return -ENOMEM;
 
@@ -1687,9 +1689,7 @@ int sunxi_pinctrl_init_with_flags(struct platform_device *pdev,
 		return ret;
 	}
 
-	pins = devm_kcalloc(&pdev->dev,
-			    pctl->desc->npins, sizeof(*pins),
-			    GFP_KERNEL);
+	pins = devm_kzalloc_objs(&pdev->dev, *pins, pctl->desc->npins);
 	if (!pins)
 		return -ENOMEM;
 
@@ -1703,9 +1703,7 @@ int sunxi_pinctrl_init_with_flags(struct platform_device *pdev,
 		pins[pin_idx++] = pin->pin;
 	}
 
-	pctrl_desc = devm_kzalloc(&pdev->dev,
-				  sizeof(*pctrl_desc),
-				  GFP_KERNEL);
+	pctrl_desc = devm_kzalloc_obj(&pdev->dev, *pctrl_desc);
 	if (!pctrl_desc)
 		return -ENOMEM;
 
@@ -1732,7 +1730,7 @@ int sunxi_pinctrl_init_with_flags(struct platform_device *pdev,
 		return PTR_ERR(pctl->pctl_dev);
 	}
 
-	pctl->chip = devm_kzalloc(&pdev->dev, sizeof(*pctl->chip), GFP_KERNEL);
+	pctl->chip = devm_kzalloc_obj(&pdev->dev, *pctl->chip);
 	if (!pctl->chip)
 		return -ENOMEM;
 
@@ -1769,10 +1767,8 @@ int sunxi_pinctrl_init_with_flags(struct platform_device *pdev,
 			goto gpiochip_error;
 	}
 
-	pctl->irq = devm_kcalloc(&pdev->dev,
-				 pctl->desc->irq_banks,
-				 sizeof(*pctl->irq),
-				 GFP_KERNEL);
+	pctl->irq = devm_kzalloc_objs(&pdev->dev, *pctl->irq,
+				      pctl->desc->irq_banks);
 	if (!pctl->irq) {
 		ret = -ENOMEM;
 		goto gpiochip_error;

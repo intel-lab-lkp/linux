@@ -123,23 +123,19 @@ xfs_end_io_read(
 void
 xfs_ioend_submit_read(
 	struct inode		*inode,
-	struct bio		*bio,
-	loff_t			file_offset,
-	u16			ioend_flags)
+	struct bio		*bio)
 {
 	struct xfs_inode	*ip = XFS_I(inode);
-	struct xfs_mount	*mp = ip->i_mount;
-	struct iomap_ioend	*ioend;
+	struct iomap_ioend	*ioend = iomap_ioend_from_bio(bio);
 
-	ioend = iomap_init_ioend(inode, bio, file_offset, ioend_flags);
-	if ((ioend_flags & IOMAP_IOEND_DIRECT) &&
-	    READ_ONCE(mp->m_read_bounce) == XFS_READ_BOUNCE_ALWAYS) {
+	if ((ioend->io_flags & IOMAP_IOEND_DIRECT) &&
+	    READ_ONCE(ip->i_mount->m_read_bounce) == XFS_READ_BOUNCE_ALWAYS) {
 		iomap_bounce_read(ioend, bdev_logical_block_size(bio->bi_bdev),
 				xfs_bounce_submit_ioend);
 		return;
 	}
 
-	if (ioend_flags & IOMAP_IOEND_INTEGRITY)
+	if (ioend->io_flags & IOMAP_IOEND_INTEGRITY)
 		fs_bio_integrity_alloc(bio);
 	bio->bi_end_io = xfs_end_io_read;
 	bio_set_flag(bio, BIO_COMPLETE_IN_TASK);
@@ -237,7 +233,7 @@ xfs_end_ioend_write(
 	if (ioend->io_flags & IOMAP_IOEND_SHARED)
 		error = xfs_reflink_end_cow(ip, offset, size);
 	else if (ioend->io_flags & IOMAP_IOEND_UNWRITTEN)
-		error = xfs_iomap_write_unwritten(ip, offset, size, false);
+		error = xfs_iomap_write_unwritten(ip, offset, size, false, 0);
 
 	if (!error &&
 	    !(ioend->io_flags & IOMAP_IOEND_DIRECT) &&
