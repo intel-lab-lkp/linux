@@ -5837,6 +5837,39 @@ fail_restore:
 			session->s_state = old_state;
 	}
 	/*
+	 * Past up:reconnect the daemon denies any reconnect and closes the
+	 * session.  One that can't be built won't be either: do what that
+	 * CLOSE does, rather than leave the session RESTARTING, with every
+	 * request for the rank waiting on it until the rank restarts.
+	 */
+	if (was_needed && !unregistered &&
+	    test_bit(CEPH_MDS_SESSION_RECONNECT_FAILED,
+		     &session->s_recover_flags) &&
+	    ceph_mdsmap_get_state(mdsc->mdsmap, mds) >
+	    CEPH_MDS_STATE_RECONNECT) {
+		clear_bit(CEPH_MDS_SESSION_NEED_RECONNECT,
+			  &session->s_recover_flags);
+		clear_bit(CEPH_MDS_SESSION_RECONNECT_FAILED,
+			  &session->s_recover_flags);
+		ceph_get_mds_session(session);
+		__unregister_session(mdsc, session);
+		session->s_state = CEPH_MDS_SESSION_CLOSED;
+		mutex_unlock(&mdsc->mutex);
+		pr_info_client(cl, "mds%d reconnect failed, closing session\n",
+			       mds);
+		cleanup_session_requests(mdsc, session);
+		remove_session_caps(session);
+		wake_up_all(&mdsc->session_close_wq);
+		mutex_unlock(&session->s_mutex);
+
+		mutex_lock(&mdsc->mutex);
+		__wake_requests(mdsc, &session->s_waiting);
+		kick_requests(mdsc, mds);
+		mutex_unlock(&mdsc->mutex);
+		ceph_put_mds_session(session);
+		goto out_release;
+	}
+	/*
 	 * check_new_map() doesn't queue a reconnect for the maps it
 	 * handled while we were at it, as the bit was clear: retry for
 	 * them now rather than wait for the next one.  Without a newer
@@ -5853,6 +5886,7 @@ fail_restore:
 				      CEPH_MDS_SESSION_RECOVER_RECONNECT);
 	mutex_unlock(&mdsc->mutex);
 	mutex_unlock(&session->s_mutex);
+out_release:
 	ceph_pagelist_release(recon_state.pagelist);
 	if (err != -EAGAIN && err != -ENOENT)
 		pr_err_client(cl, "error %d preparing reconnect for mds%d\n",
