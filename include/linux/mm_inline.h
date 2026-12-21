@@ -529,8 +529,8 @@ static inline bool lru_gen_del_folio(struct lruvec *lruvec, struct folio *folio,
  *
  * Raise refs from 0 to LRU_REFS_REFERENCED and leave hotter folios
  * untouched. For a folio off the gen lists with MGLRU off, a plain
- * PG_referenced set. This replaces folio_set_referenced(), which corrupts
- * the MGLRU refs count, for paths that must stay cheap like GUP-fast: no
+ * PG_referenced set. A raw PG_referenced set corrupts the MGLRU refs
+ * count, so use this on paths that must stay cheap like GUP-fast: no
  * lruvec lookup, accounting or promotion. Use folio_mark_accessed()
  * everywhere else.
  */
