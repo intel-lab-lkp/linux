@@ -31,6 +31,7 @@
 #include <drm/drm_file.h>
 #include <drm/ttm/ttm_bo.h>
 #include <linux/sched/mm.h>
+#include <linux/workqueue.h>
 
 #include "amdgpu_sync.h"
 #include "amdgpu_ring.h"
@@ -334,6 +335,10 @@ struct amdgpu_vm {
 	atomic64_t		kfd_last_flushed_seq;
 	uint64_t		tlb_fence_context;
 	struct dma_fence	*last_tlb_inv;
+
+	/* Only the worker accesses the saved head until VM teardown. */
+	struct delayed_work	tlb_gc_work;
+	struct dma_fence	*tlb_gc_anchor;
 
 	/* How many times we had to re-generate the page tables */
 	uint64_t		generation;

@@ -30,6 +30,7 @@
 #include <linux/dma-fence-chain.h>
 #include <linux/interval_tree_generic.h>
 #include <linux/idr.h>
+#include <linux/jiffies.h>
 #include <linux/dma-buf.h>
 
 #include <drm/amdgpu_drm.h>
@@ -1010,6 +1011,53 @@ uint64_t amdgpu_vm_tlb_seq(struct amdgpu_vm *vm)
 	return tlb_seq;
 }
 
+/* Sample busy chains occasionally and give the older updates time to finish. */
+#define AMDGPU_VM_TLB_GC_INTERVAL	128
+#define AMDGPU_VM_TLB_GC_BATCH		256
+#define AMDGPU_VM_TLB_GC_DELAY		msecs_to_jiffies(8)
+
+static void amdgpu_vm_tlb_gc(struct work_struct *work)
+{
+	struct amdgpu_vm *vm = container_of(to_delayed_work(work),
+					    struct amdgpu_vm, tlb_gc_work);
+	struct dma_fence *anchor = vm->tlb_gc_anchor;
+	struct dma_fence_chain *chain;
+	struct dma_fence *head;
+
+	/* Resume at the same node until we reach a busy link or the end. */
+	if (anchor && dma_fence_chain_prune(anchor, AMDGPU_VM_TLB_GC_BATCH)) {
+		queue_delayed_work(system_dfl_long_wq, &vm->tlb_gc_work, 0);
+		return;
+	}
+
+	/*
+	 * The latest predecessor may still be busy on every update. Keep a
+	 * reference to this head so the next pass can start behind new work.
+	 * Stop sampling if the head has not moved.
+	 */
+	rcu_read_lock();
+	head = dma_fence_get_rcu_safe(&vm->last_seq_flush);
+	rcu_read_unlock();
+
+	chain = to_dma_fence_chain(head);
+	if (head != anchor && chain && rcu_access_pointer(chain->prev)) {
+		vm->tlb_gc_anchor = head;
+		/* Defer any concurrent kick from the submission path, too. */
+		mod_delayed_work(system_dfl_long_wq, &vm->tlb_gc_work,
+				 AMDGPU_VM_TLB_GC_DELAY);
+	} else {
+		vm->tlb_gc_anchor = NULL;
+		dma_fence_put(head);
+	}
+	dma_fence_put(anchor);
+}
+
+static void amdgpu_vm_tlb_gc_fini(struct amdgpu_vm *vm)
+{
+	disable_delayed_work_sync(&vm->tlb_gc_work);
+	dma_fence_put(vm->tlb_gc_anchor);
+}
+
 /**
  * amdgpu_vm_tlb_flush - prepare TLB flush
  *
@@ -1034,7 +1082,11 @@ amdgpu_vm_tlb_flush(struct amdgpu_vm_update_params *params,
 	rcu_assign_pointer(vm->last_seq_flush, dma_fence_get(&chain->base));
 
 	/* Unlink chain nodes which have already signaled and drop initial ref */
-	dma_fence_put(dma_fence_chain_walk(&chain->base));
+	prev = dma_fence_chain_walk(&chain->base);
+	if (prev && !(vm->tlb_seq % AMDGPU_VM_TLB_GC_INTERVAL) &&
+	    !delayed_work_pending(&vm->tlb_gc_work))
+		queue_delayed_work(system_dfl_long_wq, &vm->tlb_gc_work, 0);
+	dma_fence_put(prev);
 
 	/* Prepare a TLB flush fence to be attached to PTs */
 	/* The check for need_tlb_fence should be dropped once we
@@ -2680,6 +2732,8 @@ int amdgpu_vm_init(struct amdgpu_device *adev, struct amdgpu_vm *vm,
 	vm->last_update = dma_fence_get_stub();
 	vm->last_unlocked = dma_fence_get_stub();
 	vm->last_seq_flush = dma_fence_get_stub();
+	vm->tlb_gc_anchor = NULL;
+	INIT_DELAYED_WORK(&vm->tlb_gc_work, amdgpu_vm_tlb_gc);
 	vm->last_tlb_inv = dma_fence_get_stub();
 	vm->generation = amdgpu_vm_generation(adev, NULL);
 
@@ -2723,6 +2777,7 @@ error_free_root:
 	amdgpu_bo_unref(&root_bo);
 
 error_free_delayed:
+	amdgpu_vm_tlb_gc_fini(vm);
 	dma_fence_put(vm->last_update);
 	dma_fence_put(vm->last_seq_flush);
 	dma_fence_put(vm->last_tlb_inv);
@@ -2880,6 +2935,7 @@ void amdgpu_vm_fini(struct amdgpu_device *adev, struct amdgpu_vm *vm)
 	int i;
 
 	amdgpu_amdkfd_gpuvm_destroy_cb(adev, vm);
+	amdgpu_vm_tlb_gc_fini(vm);
 
 	root = amdgpu_bo_ref(vm->root.bo);
 	amdgpu_bo_reserve(root, true);
