@@ -10,6 +10,7 @@
 #include <linux/fs.h>
 #include <linux/mm.h>
 #include <linux/pagemap.h>
+#include <linux/sched/mm.h>
 #include <linux/slab.h>
 #include "internal.h"
 
@@ -512,14 +513,18 @@ bool netfs_write_collection(struct netfs_io_request *wreq)
 void netfs_write_collection_worker(struct work_struct *work)
 {
 	struct netfs_io_request *rreq = container_of(work, struct netfs_io_request, work);
+	unsigned int nofs;
 
 	netfs_see_request(rreq, netfs_rreq_trace_see_work);
 	if (netfs_check_rreq_in_progress(rreq)) {
+		/* See netfs_read_collection_worker(). */
+		nofs = memalloc_nofs_save();
 		if (netfs_write_collection(rreq))
 			/* Drop the ref from the IN_PROGRESS flag. */
 			netfs_put_request(rreq, netfs_rreq_trace_put_work_ip);
 		else
 			netfs_see_request(rreq, netfs_rreq_trace_see_work_complete);
+		memalloc_nofs_restore(nofs);
 	}
 }
 

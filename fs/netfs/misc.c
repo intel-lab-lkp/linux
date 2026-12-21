@@ -7,6 +7,7 @@
 
 #include <linux/swap.h>
 #include <linux/rmap.h>
+#include <linux/sched/mm.h>
 #include "internal.h"
 
 /*
@@ -306,6 +307,8 @@ static int netfs_collect_in_app(struct netfs_io_request *rreq,
 				bool (*collector)(struct netfs_io_request *rreq))
 {
 	bool need_collect = false, inactive = true, done = true;
+	unsigned int nofs;
+	bool collected;
 
 	if (!netfs_check_rreq_in_progress(rreq)) {
 		trace_netfs_rreq(rreq, netfs_rreq_trace_recollect);
@@ -337,7 +340,11 @@ static int netfs_collect_in_app(struct netfs_io_request *rreq,
 		return 0; /* Sleep */
 
 	__set_current_state(TASK_RUNNING);
-	if (collector(rreq)) {
+	/* See netfs_read_collection_worker(). */
+	nofs = memalloc_nofs_save();
+	collected = collector(rreq);
+	memalloc_nofs_restore(nofs);
+	if (collected) {
 		/* Drop the ref from the NETFS_RREQ_IN_PROGRESS flag. */
 		netfs_put_request(rreq, netfs_rreq_trace_put_work_ip);
 		return 1; /* Done */
