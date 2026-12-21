@@ -1156,7 +1156,7 @@ static int llbitmap_check_support(struct mddev *mddev)
 		return -EOPNOTSUPP;
 	}
 
-	if (mddev->bitmap_info.external) {
+	if (mddev->bitmap_info.external || mddev->bitmap_info.ext_bdev_file) {
 		pr_notice("md/llbitmap: %s: doesn't support external metadata\n",
 			  mdname(mddev));
 		return -EOPNOTSUPP;

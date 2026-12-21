@@ -344,6 +344,57 @@ static void md_bitmap_checkfree(struct bitmap_counts *bitmap, unsigned long page
 
 /* IO operations when bitmap is stored near all superblocks */
 
+static inline struct block_device *bitmap_ext_bdev(struct mddev *mddev)
+{
+	return mddev->bitmap_info.ext_bdev_file ?
+		file_bdev(mddev->bitmap_info.ext_bdev_file) : NULL;
+}
+
+static int bitmap_ext_read(struct block_device *bdev, sector_t sector,
+			   struct page *page, int size)
+{
+	struct bio_vec bvec;
+	struct bio bio;
+	int ret;
+
+	bio_init(&bio, bdev, &bvec, 1, REQ_OP_READ | REQ_SYNC);
+	bio.bi_iter.bi_sector = sector;
+	__bio_add_page(&bio, page,
+		       roundup(size, bdev_logical_block_size(bdev)), 0);
+	ret = submit_bio_wait(&bio);
+	bio_uninit(&bio);
+	return ret;
+}
+
+static void bitmap_ext_write_end(struct bio *bio)
+{
+	struct bitmap *bitmap = bio->bi_private;
+	struct mddev *mddev = bitmap->mddev;
+
+	if (bio->bi_status)
+		set_bit(BITMAP_WRITE_ERROR, &bitmap->flags);
+	bio_put(bio);
+	if (atomic_dec_and_test(&mddev->pending_writes))
+		wake_up(&mddev->sb_wait);
+}
+
+static void bitmap_ext_write(struct bitmap *bitmap, sector_t sector,
+			     struct page *page, unsigned int len)
+{
+	struct mddev *mddev = bitmap->mddev;
+	struct bio *bio;
+
+	bio = bio_alloc_bioset(bitmap_ext_bdev(mddev), 1,
+			       REQ_OP_WRITE | REQ_SYNC | REQ_PREFLUSH | REQ_FUA,
+			       GFP_NOIO, &mddev->sync_set);
+	bio->bi_iter.bi_sector = sector;
+	__bio_add_page(bio, page, len, 0);
+	bio->bi_private = bitmap;
+	bio->bi_end_io = bitmap_ext_write_end;
+	atomic_inc(&mddev->pending_writes);
+	submit_bio(bio);
+}
+
 /* choose a good rdev and read the page from there */
 static int read_sb_page(struct mddev *mddev, loff_t offset,
 		struct page *page, unsigned long index, int size)
@@ -352,6 +403,10 @@ static int read_sb_page(struct mddev *mddev, loff_t offset,
 	sector_t sector = mddev->bitmap_info.offset + offset +
 		index * (PAGE_SIZE / SECTOR_SIZE);
 	struct md_rdev *rdev;
+	struct block_device *bdev = bitmap_ext_bdev(mddev);
+
+	if (bdev)	/* have external bitmap. */
+		return bitmap_ext_read(bdev, sector, page, size);
 
 	rdev_for_each(rdev, mddev) {
 		u32 iosize = roundup(size, bdev_logical_block_size(rdev->bdev));
@@ -425,6 +480,19 @@ static unsigned int bitmap_io_size(unsigned int io_size, unsigned int opt_size,
 	return 0;
 }
 
+static unsigned int bitmap_last_page_size(struct bitmap_storage *store,
+					  unsigned long pg_index)
+{
+	unsigned int last;
+
+	/* we compare length (page numbers), not page offset. */
+	if ((pg_index - store->sb_index) != store->file_pages - 1)
+		return 0;
+
+	last = store->bytes & (PAGE_SIZE - 1);
+	return last ? last : PAGE_SIZE;
+}
+
 static int __write_sb_page(struct md_rdev *rdev, struct bitmap *bitmap,
 			   unsigned long pg_index, struct page *page)
 {
@@ -438,14 +506,12 @@ static int __write_sb_page(struct md_rdev *rdev, struct bitmap *bitmap,
 	unsigned int size = PAGE_SIZE;
 	unsigned int opt_size = PAGE_SIZE;
 	sector_t doff;
+	unsigned int last_page_size;
 
 	bdev = (rdev->meta_bdev) ? rdev->meta_bdev : rdev->bdev;
-	/* we compare length (page numbers), not page offset. */
-	if ((pg_index - store->sb_index) == num_pages - 1) {
-		unsigned int last_page_size = store->bytes & (PAGE_SIZE - 1);
 
-		if (last_page_size == 0)
-			last_page_size = PAGE_SIZE;
+	last_page_size = bitmap_last_page_size(store, pg_index);
+	if (last_page_size) {
 		size = roundup(last_page_size, bdev_logical_block_size(bdev));
 		opt_size = optimal_io_size(bdev, last_page_size, size);
 	}
@@ -486,7 +552,21 @@ static void write_sb_page(struct bitmap *bitmap, unsigned long pg_index,
 			  struct page *page, bool wait)
 {
 	struct mddev *mddev = bitmap->mddev;
+	struct block_device *bdev = bitmap_ext_bdev(mddev);
 
+	if (bdev) {
+		unsigned int last = bitmap_last_page_size(&bitmap->storage, pg_index);
+		unsigned int len = last ?
+			roundup(last, bdev_logical_block_size(bdev)) : PAGE_SIZE;
+
+		do {
+			bitmap_ext_write(bitmap,
+					 mddev->bitmap_info.offset +
+					 pg_index * (PAGE_SIZE / SECTOR_SIZE),
+					 page, len);
+		} while (wait && md_super_wait(mddev) < 0);
+		return;
+	}
 	do {
 		struct md_rdev *rdev = NULL;
 
@@ -826,7 +906,8 @@ static int md_bitmap_read_sb(struct bitmap *bitmap)
 	struct page *sb_page;
 	loff_t offset = 0;
 
-	if (!bitmap->storage.file && !bitmap->mddev->bitmap_info.offset) {
+	if (!bitmap->storage.file && !bitmap->mddev->bitmap_info.offset &&
+	    !bitmap->mddev->bitmap_info.ext_bdev_file) {
 		chunksize = 128 * 1024 * 1024;
 		daemon_sleep = 5 * HZ;
 		write_behind = 0;
@@ -1227,6 +1308,100 @@ static int md_bitmap_file_test_bit(struct bitmap *bitmap, sector_t block)
 	return set;
 }
 
+int md_bitmap_set_ext_bdev(struct mddev *mddev, const char *spec)
+{
+	struct block_device *bd;
+	struct md_rdev *rdev;
+	unsigned int maj, min;
+	sector_t bdev_sector;
+	const char *colon;
+	char major_str[16];
+	size_t major_len;
+	struct file *f;
+	dev_t dev;
+	int err;
+
+	colon = strchr(spec, ':');
+	if (!colon)
+		return -EINVAL;
+
+	major_len = colon - spec;
+	if (major_len == 0 || major_len >= sizeof(major_str))
+		return -EINVAL;
+
+	memcpy(major_str, spec, major_len);
+	major_str[major_len] = '\0';
+
+	err = kstrtouint(major_str, 10, &maj);
+	if (err)
+		return err;
+
+	err = kstrtouint(colon + 1, 10, &min);
+	if (err)
+		return err;
+
+	dev = MKDEV(maj, min);
+	if (maj != MAJOR(dev) || min != MINOR(dev))
+		return -EOVERFLOW;
+
+	f = bdev_file_open_by_dev(dev, BLK_OPEN_READ | BLK_OPEN_WRITE, mddev, NULL);
+	if (IS_ERR(f))
+		return PTR_ERR(f);
+	bd = file_bdev(f);
+	/*
+	 * Placing a bitmap on the following devices is prohibited:
+	 * - The device itself or any partitions within it.
+	 * - Other md devices.
+	 */
+	if (bd->bd_disk == mddev->gendisk || bd->bd_disk->fops == &md_fops) {
+		err = -EINVAL;
+		goto fail;
+	}
+	if (bdev_read_only(bd)) {
+		err = -EROFS;
+		goto fail;
+	}
+	if (bdev_logical_block_size(bd) > PAGE_SIZE) {
+		err = -EINVAL;
+		goto fail;
+	}
+	rdev_for_each(rdev, mddev) {
+		if (bdev_whole(rdev->bdev) == bdev_whole(bd)) {
+			err = -EBUSY;
+			goto fail;
+		}
+	}
+
+	bdev_sector = round_down(bdev_nr_sectors(file_bdev(f)),
+				 PAGE_SIZE >> SECTOR_SHIFT);
+	if (!bdev_sector) {
+		err = -ENOSPC;
+		goto fail;
+	}
+	mddev->bitmap_info.ext_bdev_file = f;
+	mddev->bitmap_info.offset = 0;
+	mddev->bitmap_info.space = min_t(sector_t, bdev_sector, U32_MAX);
+	return 0;
+fail:
+	fput(f);
+	return err;
+}
+
+void md_bitmap_clear_ext_bdev(struct mddev *mddev)
+{
+	struct file *f;
+
+	spin_lock(&mddev->lock);
+	f = mddev->bitmap_info.ext_bdev_file;
+	if (f) {
+		mddev->bitmap_info.ext_bdev_file = NULL;
+		mddev->bitmap_info.space = 0;
+	}
+	spin_unlock(&mddev->lock);
+	if (f)
+		fput(f);
+}
+
 /* this gets called when the md device is ready to unplug its underlying
  * (slave) device queues -- before we let any writes go down, we need to
  * sync the dirty pages of the bitmap file to disk */
@@ -1330,7 +1505,7 @@ static int md_bitmap_init_from_disk(struct bitmap *bitmap, sector_t start)
 	unsigned long i;
 	int ret;
 
-	if (!file && !mddev->bitmap_info.offset) {
+	if (!file && !mddev->bitmap_info.offset && !mddev->bitmap_info.ext_bdev_file) {
 		/* No permanent bitmap - fill with '1s'. */
 		store->filemap = NULL;
 		store->file_pages = 0;
@@ -1354,6 +1529,15 @@ static int md_bitmap_init_from_disk(struct bitmap *bitmap, sector_t start)
 		goto err;
 	}
 
+	if (bitmap_ext_bdev(mddev) &&
+	    bdev_nr_bytes(bitmap_ext_bdev(mddev)) < store->bytes) {
+		pr_warn("%s: bitmap device too small %llu < %lu\n",
+			bmname(bitmap),
+			(unsigned long long)bdev_nr_bytes(bitmap_ext_bdev(mddev)),
+			store->bytes);
+		ret = -ENOSPC;
+		goto err;
+	}
 	if (mddev_is_clustered(mddev))
 		node_offset = bitmap->cluster_slot * (DIV_ROUND_UP(store->bytes, PAGE_SIZE));
 
@@ -1446,7 +1630,8 @@ static void bitmap_write_all(struct mddev *mddev)
 	int i;
 	struct bitmap *bitmap = mddev->bitmap;
 
-	if (!bitmap || !bitmap->storage.filemap)
+	if (!bitmap || !bitmap->storage.filemap ||
+	    mddev->bitmap_info.ext_bdev_file)
 		return;
 
 	/* Only one copy, so nothing needed */
@@ -2430,7 +2615,7 @@ static int __bitmap_resize(struct bitmap *bitmap, sector_t blocks,
 
 	chunks = DIV_ROUND_UP_SECTOR_T(blocks, 1 << chunkshift);
 	memset(&store, 0, sizeof(store));
-	if (bitmap->mddev->bitmap_info.offset || bitmap->mddev->bitmap_info.file)
+	if (md_bitmap_has_backing(bitmap->mddev))
 		ret = md_bitmap_storage_alloc(&store, chunks,
 					      !bitmap->mddev->bitmap_info.external,
 					      mddev_is_clustered(bitmap->mddev)
@@ -2614,9 +2799,17 @@ static int bitmap_none_get_stats(void *data, struct md_bitmap_stats *stats)
 static ssize_t
 location_show(struct mddev *mddev, char *page)
 {
+	dev_t bd_dev = 0;
 	ssize_t len;
+
+	spin_lock(&mddev->lock);
+	if (mddev->bitmap_info.ext_bdev_file)
+		bd_dev = file_bdev(mddev->bitmap_info.ext_bdev_file)->bd_dev;
+	spin_unlock(&mddev->lock);
 	if (mddev->bitmap_info.file)
 		len = sprintf(page, "file");
+	else if (bd_dev)
+		len = sprintf(page, "dev:%u:%u", MAJOR(bd_dev), MINOR(bd_dev));
 	else if (mddev->bitmap_info.offset)
 		len = sprintf(page, "%+lld", (long long)mddev->bitmap_info.offset);
 	else
@@ -2643,8 +2836,7 @@ location_store(struct mddev *mddev, const char *buf, size_t len)
 		}
 	}
 
-	if (mddev->bitmap || mddev->bitmap_info.file ||
-	    mddev->bitmap_info.offset) {
+	if (mddev->bitmap || md_bitmap_has_backing(mddev)) {
 		/* bitmap already configured.  Only option is to clear it */
 		if (strncmp(buf, "none", 4) != 0) {
 			rv = -EBUSY;
@@ -2662,6 +2854,7 @@ location_store(struct mddev *mddev, const char *buf, size_t len)
 			mddev->bitmap_info.file = NULL;
 			fput(f);
 		}
+		md_bitmap_clear_ext_bdev(mddev);
 	} else {
 		/* No bitmap, OK to set a location */
 		long long offset;
@@ -2673,24 +2866,30 @@ location_store(struct mddev *mddev, const char *buf, size_t len)
 			rv = -EINVAL;
 			goto out;
 		} else {
-			if (buf[0] == '+')
-				rv = kstrtoll(buf+1, 10, &offset);
-			else
-				rv = kstrtoll(buf, 10, &offset);
-			if (rv)
-				goto out;
-			if (offset == 0) {
-				rv = -EINVAL;
-				goto out;
-			}
-			if (mddev->bitmap_info.external == 0 &&
-			    mddev->major_version == 0 &&
-			    offset != mddev->bitmap_info.default_offset) {
-				rv = -EINVAL;
-				goto out;
-			}
+			if (strncmp(buf, "dev:", 4) == 0) {
+				rv = md_bitmap_set_ext_bdev(mddev, buf + 4);
+				if (rv)
+					goto out;
+			} else {
+				if (buf[0] == '+')
+					rv = kstrtoll(buf + 1, 10, &offset);
+				else
+					rv = kstrtoll(buf, 10, &offset);
+				if (rv)
+					goto out;
+				if (offset == 0) {
+					rv = -EINVAL;
+					goto out;
+				}
+				if (mddev->bitmap_info.external == 0 &&
+				    mddev->major_version == 0 &&
+				    offset != mddev->bitmap_info.default_offset) {
+					rv = -EINVAL;
+					goto out;
+				}
 
-			mddev->bitmap_info.offset = offset;
+				mddev->bitmap_info.offset = offset;
+			}
 			md_bitmap_destroy_nosysfs(mddev);
 			mddev->bitmap_id = ID_BITMAP;
 			if (!mddev_set_bitmap_ops_nosysfs(mddev))
@@ -2732,12 +2931,14 @@ merge_err:
 load_err:
 	md_bitmap_destroy_nosysfs(mddev);
 create_err:
+	md_bitmap_clear_ext_bdev(mddev);
 	mddev->bitmap_info.offset = 0;
 	mddev->bitmap_id = ID_BITMAP_NONE;
 	if (!mddev_set_bitmap_ops_nosysfs(mddev))
 		rv = -ENOENT;
 	goto out;
 bitmap_err:
+	md_bitmap_clear_ext_bdev(mddev);
 	rv = -ENOENT;
 none_err:
 	mddev->bitmap_info.offset = 0;
@@ -2769,6 +2970,11 @@ space_store(struct mddev *mddev, const char *buf, size_t len)
 		return rv;
 
 	if (sectors == 0)
+		return -EINVAL;
+
+	/* an external bitmap device cannot hold more than its capacity */
+	if (mddev->bitmap_info.ext_bdev_file &&
+	    sectors > bdev_nr_sectors(file_bdev(mddev->bitmap_info.ext_bdev_file)))
 		return -EINVAL;
 
 	bitmap = mddev->bitmap;
@@ -2929,9 +3135,7 @@ static ssize_t metadata_show(struct mddev *mddev, char *page)
 
 static ssize_t metadata_store(struct mddev *mddev, const char *buf, size_t len)
 {
-	if (mddev->bitmap ||
-	    mddev->bitmap_info.file ||
-	    mddev->bitmap_info.offset)
+	if (mddev->bitmap || md_bitmap_has_backing(mddev))
 		return -EBUSY;
 	if (strncmp(buf, "external", 8) == 0)
 		mddev->bitmap_info.external = 1;

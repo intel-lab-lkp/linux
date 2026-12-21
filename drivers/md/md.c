@@ -837,6 +837,7 @@ EXPORT_SYMBOL_GPL(mddev_init);
 
 void mddev_destroy(struct mddev *mddev)
 {
+	md_bitmap_clear_ext_bdev(mddev);
 	bioset_exit(&mddev->bio_set);
 	bioset_exit(&mddev->sync_set);
 	bioset_exit(&mddev->io_clone_set);
@@ -1526,8 +1527,10 @@ static int super_90_validate(struct mddev *mddev, struct md_rdev *freshest, stru
 		mddev->raid_disks = sb->raid_disks;
 		mddev->dev_sectors = ((sector_t)sb->size) * 2;
 		mddev->events = ev1;
-		mddev->bitmap_info.offset = 0;
-		mddev->bitmap_info.space = 0;
+		if (!mddev->bitmap_info.ext_bdev_file) {
+			mddev->bitmap_info.offset = 0;
+			mddev->bitmap_info.space = 0;
+		}
 		/* bitmap can use 60 K after the 4K superblocks */
 		mddev->bitmap_info.default_offset = MD_SB_BYTES >> 9;
 		mddev->bitmap_info.default_space = 64*2 - (MD_SB_BYTES >> 9);
@@ -1569,7 +1572,8 @@ static int super_90_validate(struct mddev *mddev, struct md_rdev *freshest, stru
 		mddev->max_disks = MD_SB_DISKS;
 
 		if (sb->state & (1<<MD_SB_BITMAP_PRESENT) &&
-		    mddev->bitmap_info.file == NULL) {
+		    !mddev->bitmap_info.file &&
+		    !mddev->bitmap_info.ext_bdev_file) {
 			mddev->bitmap_info.offset =
 				mddev->bitmap_info.default_offset;
 			mddev->bitmap_info.space =
@@ -1695,7 +1699,8 @@ static void super_90_sync(struct mddev *mddev, struct md_rdev *rdev)
 	sb->layout = mddev->layout;
 	sb->chunk_size = mddev->chunk_sectors << 9;
 
-	if (mddev->bitmap && mddev->bitmap_info.file == NULL)
+	if (mddev->bitmap && !mddev->bitmap_info.file &&
+	    !mddev->bitmap_info.ext_bdev_file)
 		sb->state |= (1<<MD_SB_BITMAP_PRESENT);
 
 	sb->disks[0].state = (1<<MD_DISK_REMOVED);
@@ -2043,8 +2048,10 @@ static int super_1_validate(struct mddev *mddev, struct md_rdev *freshest, struc
 		mddev->raid_disks = le32_to_cpu(sb->raid_disks);
 		mddev->dev_sectors = le64_to_cpu(sb->size);
 		mddev->events = ev1;
-		mddev->bitmap_info.offset = 0;
-		mddev->bitmap_info.space = 0;
+		if (!mddev->bitmap_info.ext_bdev_file) {
+			mddev->bitmap_info.offset = 0;
+			mddev->bitmap_info.space = 0;
+		}
 		/* Default location for bitmap is 1K after superblock
 		 * using 3K - total of 4K
 		 */
@@ -2061,7 +2068,7 @@ static int super_1_validate(struct mddev *mddev, struct md_rdev *freshest, struc
 			mddev->logical_block_size = le32_to_cpu(sb->logical_block_size);
 
 		if ((le32_to_cpu(sb->feature_map) & MD_FEATURE_BITMAP_OFFSET) &&
-		    mddev->bitmap_info.file == NULL) {
+		    !mddev->bitmap_info.file && !mddev->bitmap_info.ext_bdev_file) {
 			mddev->bitmap_info.offset =
 				(__s32)le32_to_cpu(sb->bitmap_offset);
 			/* Metadata doesn't record how much space is available.
@@ -2267,7 +2274,8 @@ static void super_1_sync(struct mddev *mddev, struct md_rdev *rdev)
 	sb->data_offset = cpu_to_le64(rdev->data_offset);
 	sb->data_size = cpu_to_le64(rdev->sectors);
 
-	if (mddev->bitmap && mddev->bitmap_info.file == NULL) {
+	if (mddev->bitmap && !mddev->bitmap_info.file &&
+	    !mddev->bitmap_info.ext_bdev_file) {
 		sb->bitmap_offset = cpu_to_le32((__u32)mddev->bitmap_info.offset);
 		sb->feature_map = cpu_to_le32(MD_FEATURE_BITMAP_OFFSET);
 	}
@@ -2484,7 +2492,8 @@ super_1_allow_new_offset(struct md_rdev *rdev,
 	if (rdev->sb_start + (32+4)*2 > new_offset)
 		return 0;
 
-	if (md_bitmap_registered(mddev) && !mddev->bitmap_info.file) {
+	if (md_bitmap_registered(mddev) && !mddev->bitmap_info.file &&
+	    !mddev->bitmap_info.ext_bdev_file) {
 		struct md_bitmap_stats stats;
 		int err;
 
@@ -2596,6 +2605,12 @@ static int bind_rdev_to_array(struct md_rdev *rdev, struct mddev *mddev)
 
 	if (rdev_read_only(rdev) && mddev->pers)
 		return -EROFS;
+
+	/* bitmap? */
+	if (mddev->bitmap_info.ext_bdev_file &&
+	    bdev_whole(rdev->bdev) ==
+	    bdev_whole(file_bdev(mddev->bitmap_info.ext_bdev_file)))
+		return -EBUSY;
 
 	/* make sure rdev->sectors exceeds mddev->dev_sectors */
 	if (!test_bit(Journal, &rdev->flags) &&
@@ -4336,7 +4351,7 @@ bitmap_type_store(struct mddev *mddev, const char *buf, size_t len)
 
 	xa_lock(&md_submodule);
 
-	if (mddev->bitmap_ops) {
+	if (mddev->bitmap_ops || mddev->bitmap_info.ext_bdev_file) {
 		err = -EBUSY;
 		goto out;
 	}
@@ -6090,6 +6105,29 @@ lbs_store(struct mddev *mddev, const char *buf, size_t len)
 static struct md_sysfs_entry md_logical_block_size =
 __ATTR(logical_block_size, 0644, lbs_show, lbs_store);
 
+static ssize_t
+bitmap_dev_store(struct mddev *mddev, const char *buf, size_t len)
+{
+	int err;
+
+	err = mddev_lock(mddev);
+	if (err)
+		return err;
+	if (mddev->pers || md_bitmap_has_backing(mddev))
+		err = -EBUSY;
+	else if (mddev->bitmap_id == ID_LLBITMAP)
+		err = -EOPNOTSUPP;
+	else
+		err = md_bitmap_set_ext_bdev(mddev, buf);
+	if (!err)
+		mddev->bitmap_id = ID_BITMAP;
+	mddev_unlock(mddev);
+	return err ?: len;
+}
+
+static struct md_sysfs_entry md_bitmap_dev =
+__ATTR(bitmap_dev, 0200, null_show, bitmap_dev_store);
+
 static struct attribute *md_default_attrs[] = {
 	&md_level.attr,
 	&md_new_level.attr,
@@ -6112,6 +6150,7 @@ static struct attribute *md_default_attrs[] = {
 	&md_fail_last_dev.attr,
 	&md_serialize_policy.attr,
 	&md_logical_block_size.attr,
+	&md_bitmap_dev.attr,
 	NULL,
 };
 ATTRIBUTE_GROUPS(md_default);
@@ -6621,6 +6660,11 @@ int md_bitmap_create_nosysfs(struct mddev *mddev)
 	 */
 	mddev->bitmap_ops = NULL;
 
+	if (mddev->bitmap_info.ext_bdev_file) {
+		mddev->bitmap_id = orig_id;
+		return err;
+	}
+
 	sb_id = md_bitmap_get_id_from_sb(mddev);
 	if (sb_id == ID_BITMAP_NONE || sb_id == orig_id) {
 		mddev->bitmap_id = orig_id;
@@ -6900,6 +6944,7 @@ int md_run(struct mddev *mddev)
 	return 0;
 
 bitmap_abort:
+	md_bitmap_clear_ext_bdev(mddev);
 	mddev_detach(mddev);
 	if (mddev->private)
 		pers->free(mddev, mddev->private);
@@ -6923,6 +6968,7 @@ int do_md_run(struct mddev *mddev)
 		err = mddev->bitmap_ops->load(mddev);
 		if (err) {
 			md_bitmap_destroy(mddev);
+			md_bitmap_clear_ext_bdev(mddev);
 			goto out;
 		}
 	}
@@ -7065,6 +7111,7 @@ static void md_clean(struct mddev *mddev)
 	mddev->bitmap_info.daemon_sleep = 0;
 	mddev->bitmap_info.max_write_behind = 0;
 	mddev->bitmap_info.nodes = 0;
+	md_bitmap_clear_ext_bdev(mddev);
 }
 
 static void __md_stop_writes(struct mddev *mddev)
@@ -7434,7 +7481,8 @@ static int get_array_info(struct mddev *mddev, void __user *arg)
 	info.state         = 0;
 	if (mddev->in_sync)
 		info.state = (1<<MD_SB_CLEAN);
-	if (mddev->bitmap && mddev->bitmap_info.offset)
+	if (mddev->bitmap &&
+	    (mddev->bitmap_info.offset || mddev->bitmap_info.ext_bdev_file))
 		info.state |= (1<<MD_SB_BITMAP_PRESENT);
 	if (mddev_is_clustered(mddev))
 		info.state |= (1<<MD_SB_CLUSTERED);
@@ -7853,7 +7901,7 @@ static int set_bitmap_file(struct mddev *mddev, int fd)
 		struct inode *inode;
 		struct file *f;
 
-		if (mddev->bitmap || mddev->bitmap_info.file)
+		if (mddev->bitmap || mddev->bitmap_info.file || mddev->bitmap_info.ext_bdev_file)
 			return -EEXIST; /* cannot add when bitmap is present */
 
 		if (!IS_ENABLED(CONFIG_MD_BITMAP_FILE)) {
@@ -7892,8 +7940,12 @@ static int set_bitmap_file(struct mddev *mddev, int fd)
 		}
 		mddev->bitmap_info.file = f;
 		mddev->bitmap_info.offset = 0; /* file overrides offset */
-	} else if (mddev->bitmap == NULL)
-		return -ENOENT; /* cannot remove what isn't there */
+	} else {
+		if (mddev->bitmap == NULL)
+			return -ENOENT; /* cannot remove what isn't there */
+		if (mddev->bitmap_info.ext_bdev_file)
+			return -EBUSY;
+	}
 	err = 0;
 	if (mddev->pers) {
 		if (fd >= 0) {
@@ -8142,7 +8194,8 @@ static int update_array_info(struct mddev *mddev, mdu_array_info_t *info)
 	int state = 0;
 
 	/* calculate expected state,ignoring low bits */
-	if (mddev->bitmap && mddev->bitmap_info.offset)
+	if (mddev->bitmap &&
+	    (mddev->bitmap_info.offset || mddev->bitmap_info.ext_bdev_file))
 		state |= (1 << MD_SB_BITMAP_PRESENT);
 
 	if (mddev->major_version != info->major_version ||
@@ -8198,6 +8251,10 @@ static int update_array_info(struct mddev *mddev, mdu_array_info_t *info)
 			goto err;
 		}
 		if (mddev->recovery || mddev->sync_thread) {
+			rv = -EBUSY;
+			goto err;
+		}
+		if (mddev->bitmap_info.ext_bdev_file) {
 			rv = -EBUSY;
 			goto err;
 		}
