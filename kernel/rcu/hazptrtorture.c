@@ -732,6 +732,9 @@ hazptr_torture_stats(void *arg)
 	VERBOSE_TOROUT_STRING("hazptr_torture_stats task started");
 	do {
 		schedule_timeout_interruptible(stat_interval * HZ);
+		/* A shutdown wake can cut the sampling interval short. */
+		if (torture_must_stop())
+			break;
 		hazptr_torture_stats_print();
 		torture_shutdown_absorb("hazptr_torture_stats");
 	} while (!torture_must_stop());
@@ -804,6 +807,8 @@ hazptr_torture_cleanup(void)
 
 	torture_stop_kthread(hazptr_torture_do_pending, do_pending_task);
 	torture_stop_kthread(hazptr_torture_preempt, preempt_task);
+	/* The stats task uses writer_task for stall diagnostics. */
+	torture_stop_kthread(hazptr_torture_stats, stats_task);
 	torture_stop_kthread(hazptr_torture_writer, writer_task);
 
 	if (reader_tasks) {
@@ -813,8 +818,6 @@ hazptr_torture_cleanup(void)
 		kfree(reader_tasks);
 		reader_tasks = NULL;
 	}
-
-	torture_stop_kthread(hazptr_torture_stats, stats_task);
 
 	/* Do torture-type-specific cleanup operations.  */
 	if (cur_ops->cleanup != NULL)
