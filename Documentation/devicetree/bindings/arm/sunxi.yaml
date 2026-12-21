@@ -958,6 +958,11 @@ properties:
           - const: utoo,p66
           - const: allwinner,sun5i-a13
 
+      - description: WalnutPi 2B
+        items:
+          - const: walnutpi,walnutpi-2b
+          - const: allwinner,sun55i-t527
+
       - description: Wexler TAB7200
         items:
           - const: wexler,tab7200
