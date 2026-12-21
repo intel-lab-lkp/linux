@@ -63,26 +63,45 @@ static void adf_flush_pf2vf_resp_wq(void)
 		flush_workqueue(pf2vf_resp_wq);
 }
 
-static int adf_enable_sriov(struct adf_accel_dev *accel_dev)
+static void adf_init_vf_info(struct adf_accel_dev *accel_dev, int totalvfs)
 {
-	struct pci_dev *pdev = accel_to_pci_dev(accel_dev);
-	int totalvfs = pci_sriov_get_totalvfs(pdev);
-	struct adf_hw_device_data *hw_data = accel_dev->hw_device;
 	struct adf_accel_vf_info *vf_info;
 	int i;
 
 	for (i = 0, vf_info = accel_dev->pf.vf_info; i < totalvfs;
 	     i++, vf_info++) {
-		/* This ptr will be populated when VFs will be created */
 		vf_info->accel_dev = accel_dev;
 		vf_info->vf_nr = i;
-
 		mutex_init(&vf_info->pf2vf_lock);
 		mutex_init(&vf_info->pfvf_mig_lock);
 		ratelimit_state_init(&vf_info->vf2pf_ratelimit,
 				     ADF_VF2PF_RATELIMIT_INTERVAL,
 				     ADF_VF2PF_RATELIMIT_BURST);
 	}
+}
+
+static void adf_free_vf_info(struct adf_accel_dev *accel_dev, int totalvfs)
+{
+	struct adf_accel_vf_info *vf;
+	int i;
+
+	if (!accel_dev->pf.vf_info)
+		return;
+
+	for (i = 0, vf = accel_dev->pf.vf_info; i < totalvfs; i++, vf++) {
+		mutex_destroy(&vf->pf2vf_lock);
+		mutex_destroy(&vf->pfvf_mig_lock);
+	}
+
+	kfree(accel_dev->pf.vf_info);
+	accel_dev->pf.vf_info = NULL;
+}
+
+static int adf_enable_sriov(struct adf_accel_dev *accel_dev)
+{
+	struct pci_dev *pdev = accel_to_pci_dev(accel_dev);
+	int totalvfs = pci_sriov_get_totalvfs(pdev);
+	struct adf_hw_device_data *hw_data = accel_dev->hw_device;
 
 	/* Set Valid bits in AE Thread to PCIe Function Mapping */
 	if (hw_data->configure_iov_threads)
@@ -195,6 +214,7 @@ static int adf_do_enable_sriov(struct adf_accel_dev *accel_dev)
 	ret = -ENOMEM;
 	if (!accel_dev->pf.vf_info)
 		goto err_del_cfg;
+	adf_init_vf_info(accel_dev, totalvfs);
 
 	ret = adf_dev_up(accel_dev, false);
 	if (ret) {
@@ -217,8 +237,7 @@ static int adf_do_enable_sriov(struct adf_accel_dev *accel_dev)
 
 err_free_vf_info:
 	adf_dev_down(accel_dev);
-	kfree(accel_dev->pf.vf_info);
-	accel_dev->pf.vf_info = NULL;
+	adf_free_vf_info(accel_dev, totalvfs);
 	return ret;
 err_del_cfg:
 	adf_cfg_del_all_except(accel_dev, ADF_GENERAL_SEC);
@@ -256,8 +275,6 @@ void adf_disable_sriov(struct adf_accel_dev *accel_dev)
 {
 	struct adf_hw_device_data *hw_data = accel_dev->hw_device;
 	int totalvfs = pci_sriov_get_totalvfs(accel_to_pci_dev(accel_dev));
-	struct adf_accel_vf_info *vf;
-	int i;
 
 	if (!accel_dev->pf.vf_info)
 		return;
@@ -281,15 +298,8 @@ void adf_disable_sriov(struct adf_accel_dev *accel_dev)
 	if (hw_data->configure_iov_threads)
 		hw_data->configure_iov_threads(accel_dev, false);
 
-	for (i = 0, vf = accel_dev->pf.vf_info; i < totalvfs; i++, vf++) {
-		mutex_destroy(&vf->pf2vf_lock);
-		mutex_destroy(&vf->pfvf_mig_lock);
-	}
-
-	if (!test_bit(ADF_STATUS_RESTARTING, &accel_dev->status)) {
-		kfree(accel_dev->pf.vf_info);
-		accel_dev->pf.vf_info = NULL;
-	}
+	if (!test_bit(ADF_STATUS_RESTARTING, &accel_dev->status))
+		adf_free_vf_info(accel_dev, totalvfs);
 }
 EXPORT_SYMBOL_GPL(adf_disable_sriov);
 
