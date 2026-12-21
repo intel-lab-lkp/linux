@@ -244,13 +244,17 @@ bool coda_jpeg_check_buffer(struct coda_ctx *ctx, struct vb2_buffer *vb)
 	u16 soi, eoi;
 	int len, i;
 
+	len = vb2_get_plane_payload(vb, 0);
+	/* The buffer must at least hold the SOI and EOI markers */
+	if (len < 4)
+		return false;
+
 	soi = be16_to_cpup((__be16 *)vaddr);
 	if (soi != SOI_MARKER)
 		return false;
 
-	len = vb2_get_plane_payload(vb, 0);
 	vaddr += len - 2;
-	for (i = 0; i < 32; i++) {
+	for (i = 0; i < 32 && i <= len - 4; i++) {
 		eoi = be16_to_cpup((__be16 *)(vaddr - i));
 		if (eoi == EOI_MARKER) {
 			if (i > 0)
