@@ -970,16 +970,21 @@ static int vxlan_process_vni_filter(struct vxlan_dev *vxlan,
 		return -EINVAL;
 	}
 
+	memset(&group, 0, sizeof(group));
 	if (vattrs[VXLAN_VNIFILTER_ENTRY_GROUP]) {
 		group.sin.sin_addr.s_addr =
 			nla_get_in_addr(vattrs[VXLAN_VNIFILTER_ENTRY_GROUP]);
 		group.sa.sa_family = AF_INET;
 	} else if (vattrs[VXLAN_VNIFILTER_ENTRY_GROUP6]) {
+		if (!IS_ENABLED(CONFIG_IPV6)) {
+			NL_SET_ERR_MSG_ATTR(extack,
+					    vattrs[VXLAN_VNIFILTER_ENTRY_GROUP6],
+					    "IPv6 support not enabled in the kernel");
+			return -EPFNOSUPPORT;
+		}
 		group.sin6.sin6_addr =
 			nla_get_in6_addr(vattrs[VXLAN_VNIFILTER_ENTRY_GROUP6]);
 		group.sa.sa_family = AF_INET6;
-	} else {
-		memset(&group, 0, sizeof(group));
 	}
 
 	cfg = rtnl_dereference(vxlan->cfg);
