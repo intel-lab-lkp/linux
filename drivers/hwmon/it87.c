@@ -1827,6 +1827,18 @@ static ssize_t set_fan(struct device *dev, struct device_attribute *attr,
 	return count;
 }
 
+static void it87_write_fan_div(struct it87_data *data)
+{
+	u8 val;
+
+	val = it87_read_value(data, IT87_REG_FAN_DIV) & 0x80;
+	val |= (data->fan_div[0] & 0x07);
+	val |= (data->fan_div[1] & 0x07) << 3;
+	if (data->fan_div[2] == 3)
+		val |= 0x1 << 6;
+	it87_write_value(data, IT87_REG_FAN_DIV, val);
+}
+
 static ssize_t set_fan_div(struct device *dev, struct device_attribute *attr,
 			   const char *buf, size_t count)
 {
@@ -1835,7 +1847,6 @@ static ssize_t set_fan_div(struct device *dev, struct device_attribute *attr,
 	int nr = sensor_attr->index;
 	unsigned long val;
 	int min, err;
-	u8 old;
 
 	if (kstrtoul(buf, 10, &val) < 0)
 		return -EINVAL;
@@ -1843,8 +1854,6 @@ static ssize_t set_fan_div(struct device *dev, struct device_attribute *attr,
 	err = it87_lock(data);
 	if (err)
 		return err;
-
-	old = it87_read_value(data, IT87_REG_FAN_DIV);
 
 	/* Save fan min limit */
 	min = FAN_FROM_REG(data->fan[nr][1], DIV_FROM_REG(data->fan_div[nr]));
@@ -1860,12 +1869,7 @@ static ssize_t set_fan_div(struct device *dev, struct device_attribute *attr,
 		else
 			data->fan_div[nr] = 3;
 	}
-	val = old & 0x80;
-	val |= (data->fan_div[0] & 0x07);
-	val |= (data->fan_div[1] & 0x07) << 3;
-	if (data->fan_div[2] == 3)
-		val |= 0x1 << 6;
-	it87_write_value(data, IT87_REG_FAN_DIV, val);
+	it87_write_fan_div(data);
 
 	/* Restore fan min limit */
 	data->fan[nr][1] = FAN_TO_REG(min, DIV_FROM_REG(data->fan_div[nr]));
@@ -4256,6 +4260,61 @@ static void it87_resume_sio(struct platform_device *pdev)
 	superio_exit(data->sioaddr, has_noconf(data));
 }
 
+/*
+ * The chip can be reset during suspend. Restore the limits, temperature
+ * offsets, and beep settings from before. Do not restore the fan control
+ * settings, since the BIOS can set its own values before the driver resumes.
+ */
+static void it87_restore_settings(struct it87_data *data)
+{
+	int i;
+	u8 reg;
+
+	for (i = 0; i < NUM_VIN_LIMIT; i++) {
+		if (!(data->has_in & BIT(i)))
+			continue;
+		it87_write_value(data, IT87_REG_VIN_MIN(i), data->in[i][1]);
+		it87_write_value(data, IT87_REG_VIN_MAX(i), data->in[i][2]);
+	}
+
+	/* The fan limits depend on the clock dividers of older chips */
+	if ((data->has_fan & 0x07) && !has_16bit_fans(data))
+		it87_write_fan_div(data);
+
+	for (i = 0; i < NUM_FAN; i++) {
+		if (!(data->has_fan & BIT(i)))
+			continue;
+		it87_write_value(data, IT87_REG_FAN_MIN[i],
+				 data->fan[i][1] & 0xff);
+		if (has_16bit_fans(data))
+			it87_write_value(data, IT87_REG_FANX_MIN[i],
+					 data->fan[i][1] >> 8);
+	}
+
+	/* Bit 7 enables writing the temperature offsets */
+	reg = it87_read_value(data, IT87_REG_BEEP_ENABLE) & ~0x87;
+	it87_write_value(data, IT87_REG_BEEP_ENABLE,
+			 reg | (data->beeps & 0x87));
+
+	for (i = 0; i < data->num_temp_limit; i++) {
+		if (!(data->has_temp & BIT(i)))
+			continue;
+		it87_write_value(data, IT87_REG_TEMP_LOW[i], data->temp[i][1]);
+		it87_write_value(data, IT87_REG_TEMP_HIGH[i], data->temp[i][2]);
+		if (has_temp_offset(data) && (data->beeps & 0x80))
+			it87_write_value(data, IT87_REG_TEMP_OFFSET[i],
+					 data->temp[i][3]);
+	}
+}
+
+static int it87_suspend(struct device *dev)
+{
+	/* Update the settings to restore on resume, see it87_resume() */
+	it87_update_device(dev);
+
+	return 0;
+}
+
 static int it87_resume(struct device *dev)
 {
 	struct platform_device *pdev = to_platform_device(dev);
@@ -4275,6 +4334,10 @@ static int it87_resume(struct device *dev)
 	it87_check_tachometers_reset(pdev);
 	it87_check_tachometers_16bit_mode(pdev);
 
+	/* Without valid data, there is nothing to restore */
+	if (data->valid)
+		it87_restore_settings(data);
+
 	it87_start_monitoring(data);
 
 	/* force update */
@@ -4287,7 +4350,7 @@ static int it87_resume(struct device *dev)
 	return 0;
 }
 
-static DEFINE_SIMPLE_DEV_PM_OPS(it87_dev_pm_ops, NULL, it87_resume);
+static DEFINE_SIMPLE_DEV_PM_OPS(it87_dev_pm_ops, it87_suspend, it87_resume);
 
 static struct platform_driver it87_driver = {
 	.driver = {
