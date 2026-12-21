@@ -310,6 +310,7 @@ struct subtitle_part {
 	const char *text;
 };
 static LIST_HEAD(trail);
+static struct input_history hist;
 
 static struct subtitle_list *subtitles;
 static void set_subtitle(void)
@@ -381,6 +382,34 @@ static void show_help(struct menu *menu)
 	str_free(&help);
 }
 
+static void search_history_add(struct input_history *h, const char *str)
+{
+	int i;
+
+	if (!str || !*str)
+		return;
+
+	for (i = 0; i < h->len; i++) {
+		char *e = h->entries[i];
+
+		if (strcmp(str, h->entries[i]) != 0)
+			continue;
+
+		memmove(&h->entries[i], &h->entries[i + 1],
+			(h->len - i - 1) * sizeof(h->entries[0]));
+		h->entries[h->len - 1] = e;
+		return;
+	}
+	if (h->len == INPUT_HISTORY_MAX) {
+		free(h->entries[0]);
+		memmove(&h->entries[0], &h->entries[1],
+			(INPUT_HISTORY_MAX - 1) * sizeof(h->entries[0]));
+		h->len--;
+	}
+
+	h->entries[h->len++] = xstrdup(str);
+}
+
 static void search_conf(void)
 {
 	struct symbol **sym_arr;
@@ -400,9 +429,9 @@ static void search_conf(void)
 
 again:
 	dialog_clear();
-	dres = dialog_inputbox("Search Configuration Parameter",
-			      str_get(&title),
-			      10, 75, "");
+	dres = dialog_inputbox_hist("Search Configuration Parameter",
+				    str_get(&title),
+				    10, 75, "", &hist);
 	switch (dres) {
 	case 0:
 		break;
@@ -413,6 +442,8 @@ again:
 		str_free(&title);
 		return;
 	}
+
+	search_history_add(&hist, dialog_input_result);
 
 	/* strip the prefix if necessary */
 	dialog_input = dialog_input_result;
