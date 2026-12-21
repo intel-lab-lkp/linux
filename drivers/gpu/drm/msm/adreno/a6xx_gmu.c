@@ -2167,6 +2167,31 @@ void a6xx_gmu_ifpc_update(struct msm_gpu *gpu)
 	}
 }
 
+static void a6xx_gmu_clear_tcm_retention(struct a6xx_gpu *a6xx_gpu)
+{
+	struct adreno_gpu *adreno_gpu = &a6xx_gpu->base;
+	struct a6xx_gmu *gmu = &a6xx_gpu->gmu;
+	int ret;
+
+	ret = pm_runtime_resume_and_get(gmu->dev);
+	if (ret)
+		goto out;
+
+	ret = clk_bulk_prepare_enable(gmu->nr_clocks, gmu->clocks);
+	if (!ret) {
+		if (adreno_is_a7xx(adreno_gpu) || adreno_is_a8xx(adreno_gpu))
+			a6xx_cx_misc_write(a6xx_gpu, REG_A7XX_CX_MISC_TCM_RET_CNTL, 0);
+		else
+			gmu_write(gmu, REG_A6XX_GMU_GENERAL_7, 0);
+		clk_bulk_disable_unprepare(gmu->nr_clocks, gmu->clocks);
+	}
+
+	pm_runtime_put_sync(gmu->dev);
+out:
+	if (ret)
+		dev_warn(gmu->dev, "failed to clear the TCM retention: %d\n", ret);
+}
+
 static void a6xx_gmu_destroy(struct a6xx_gpu *a6xx_gpu)
 {
 	struct adreno_gpu *adreno_gpu = &a6xx_gpu->base;
@@ -2181,6 +2206,10 @@ static void a6xx_gmu_destroy(struct a6xx_gpu *a6xx_gpu)
 	gmu->initialized = false;
 
 	mutex_unlock(&gmu->lock);
+
+	if (!adreno_has_gmu_wrapper(adreno_gpu) &&
+	    !adreno_has_rgmu(adreno_gpu))
+		a6xx_gmu_clear_tcm_retention(a6xx_gpu);
 
 	pm_runtime_force_suspend(gmu->dev);
 
