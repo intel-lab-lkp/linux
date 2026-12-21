@@ -2419,12 +2419,20 @@ NOKPROBE_SYMBOL(recycle_rp_inst);
  */
 void kprobe_flush_task(struct task_struct *tk)
 {
+	struct kprobe_ctlblk *kcb;
 	struct kretprobe_instance *ri;
+	struct kprobe *saved_kp;
 	struct llist_node *node;
+	unsigned int saved_status;
 
 	/* Early boot, not yet initialized. */
 	if (unlikely(!kprobes_initialized))
 		return;
+
+	/* RCU callbacks can interrupt an active probe. */
+	saved_kp = kprobe_running();
+	kcb = get_kprobe_ctlblk();
+	saved_status = kcb->kprobe_status;
 
 	kprobe_busy_begin();
 
@@ -2436,7 +2444,9 @@ void kprobe_flush_task(struct task_struct *tk)
 		recycle_rp_inst(ri);
 	}
 
-	kprobe_busy_end();
+	__this_cpu_write(current_kprobe, saved_kp);
+	kcb->kprobe_status = saved_status;
+	preempt_enable();
 }
 NOKPROBE_SYMBOL(kprobe_flush_task);
 
