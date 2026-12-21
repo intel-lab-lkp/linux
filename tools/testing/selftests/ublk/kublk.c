@@ -2179,9 +2179,10 @@ int main(int argc, char *argv[])
 			/*
 			 * target requires every option must have argument
 			 */
-			if (argv[optind][0] == '-' || argv[optind - 1][0] != '-') {
-				fprintf(stderr, "every target option requires argument: %s %s\n",
-						argv[optind - 1], argv[optind]);
+			if (optind >= argc || argv[optind][0] == '-' ||
+			    argv[optind - 1][0] != '-') {
+				fprintf(stderr, "unknown option or missing argument: %s\n",
+					argv[optind - 1]);
 				exit(EXIT_FAILURE);
 			}
 
