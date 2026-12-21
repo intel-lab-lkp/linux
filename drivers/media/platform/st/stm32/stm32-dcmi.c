@@ -934,6 +934,19 @@ static void dcmi_stop_streaming(struct vb2_queue *vq)
 	/* Disable DCMI */
 	reg_clear(dcmi->regs, DCMI_CR, CR_ENABLE);
 
+	dcmi->state = STOPPED;
+
+	spin_unlock_irq(&dcmi->irqlock);
+
+	/*
+	 * The threaded handler drops irqlock in dcmi_process_frame() while it
+	 * still holds a pointer to the active buffer. Wait for it to finish
+	 * before handing the buffers back to vb2.
+	 */
+	synchronize_irq(dcmi->irq);
+
+	spin_lock_irq(&dcmi->irqlock);
+
 	/* Return all queued buffers to vb2 in ERROR state */
 	list_for_each_entry_safe(buf, node, &dcmi->buffers, list) {
 		list_del_init(&buf->list);
@@ -941,7 +954,6 @@ static void dcmi_stop_streaming(struct vb2_queue *vq)
 	}
 
 	dcmi->active = NULL;
-	dcmi->state = STOPPED;
 
 	spin_unlock_irq(&dcmi->irqlock);
 
