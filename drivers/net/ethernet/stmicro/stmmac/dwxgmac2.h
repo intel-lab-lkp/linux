@@ -11,6 +11,7 @@
 
 /* Misc */
 #define XGMAC_JUMBO_LEN			16368
+#define XGMAC_RX_ERR_THRESHOLD		16
 
 /* MAC Registers */
 #define XGMAC_TX_CONFIG			0x00000000
@@ -309,7 +310,9 @@
 #define XGMAC_MTL_RXQ_OPMODE(x)		(0x00001140 + (0x80 * (x)))
 #define XGMAC_RQS			GENMASK(25, 16)
 #define XGMAC_EHFC			BIT(7)
+#define XGMAC_DIS_TCP_EF		BIT(6)
 #define XGMAC_RSF			BIT(5)
+#define XGMAC_FEF			BIT(4)
 #define XGMAC_RTC			GENMASK(1, 0)
 #define XGMAC_MTL_RXQ_FLOW_CONTROL(x)	(0x00001150 + (0x80 * (x)))
 #define XGMAC_RFD			GENMASK(31, 17)
@@ -385,6 +388,7 @@
 #define XGMAC_RBUE			BIT(7)
 #define XGMAC_RIE			BIT(6)
 #define XGMAC_TBUE			BIT(2)
+#define XGMAC_TXSE			BIT(1)
 #define XGMAC_TIE			BIT(0)
 #define XGMAC_DMA_INT_DEFAULT_EN	(XGMAC_NIE | XGMAC_AIE | \
 					XGMAC_RIE | XGMAC_TIE)
@@ -448,6 +452,10 @@
 #define XGMAC_RDES3_RSV			BIT(26)
 #define XGMAC_RDES3_L34T		GENMASK(23, 20)
 #define XGMAC_RDES3_ET_LT		GENMASK(19, 16)
+#define XGMAC_RDES3_CRC_ERR		0x3
+#define XGMAC_RDES3_IPHD_CSUM_ERR	0x5
+#define XGMAC_RDES3_IPPD_CSUM_ERR	0x6
+#define XGMAC_RDES3_OVERFLOW	0x7
 #define XGMAC_L34T_IP4TCP		0x1
 #define XGMAC_L34T_IP4UDP		0x2
 #define XGMAC_L34T_IP6TCP		0x9

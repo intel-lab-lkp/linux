@@ -922,7 +922,7 @@ static int dwxgmac3_safety_feat_irq_status(struct net_device *ndev,
 	corr = false;
 	if (err) {
 		dwxgmac3_handle_mac_err(ndev, ioaddr, corr, stats);
-		ret |= !corr;
+		ret |= STMMAC_SAFETY_UNCORR;
 	}
 
 	err = (mtl & (XGMAC_MEUIS | XGMAC_MECIS)) ||
@@ -930,7 +930,10 @@ static int dwxgmac3_safety_feat_irq_status(struct net_device *ndev,
 	corr = (mtl & XGMAC_MECIS) || (dma & XGMAC_MSCIS);
 	if (err) {
 		dwxgmac3_handle_mtl_err(ndev, ioaddr, corr, stats);
-		ret |= !corr;
+		if ((mtl & XGMAC_MEUIS) || (dma & XGMAC_MSUIS))
+			ret |= STMMAC_SAFETY_UNCORR;
+		if (corr)
+			ret |= STMMAC_SAFETY_CORR;
 	}
 
 	/* DMA_DPP_Interrupt_Status is indicated by MCSIS bit in
@@ -941,7 +944,10 @@ static int dwxgmac3_safety_feat_irq_status(struct net_device *ndev,
 	corr = dma & XGMAC_DECIS;
 	if (err) {
 		dwxgmac3_handle_dma_err(ndev, ioaddr, corr, stats);
-		ret |= !corr;
+		if (dma & (XGMAC_DEUIS | XGMAC_MCSIS))
+			ret |= STMMAC_SAFETY_UNCORR;
+		if (corr)
+			ret |= STMMAC_SAFETY_CORR;
 	}
 
 	return ret;

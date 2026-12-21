@@ -53,7 +53,13 @@ static void dwxgmac2_dma_init_chan(struct stmmac_priv *priv,
 		value |= XGMAC_PBLx8;
 
 	writel(value, ioaddr + XGMAC_DMA_CH_CONTROL(chan));
-	writel(XGMAC_DMA_INT_DEFAULT_EN, ioaddr + XGMAC_DMA_CH_INT_EN(chan));
+
+	value = XGMAC_DMA_INT_DEFAULT_EN;
+
+	if (priv->plat->flags & STMMAC_FLAG_HAS_ERROR_UEVENT)
+		value |= XGMAC_FBE;
+
+	writel(value, ioaddr + XGMAC_DMA_CH_INT_EN(chan));
 }
 
 static void dwxgmac2_dma_init_rx_chan(struct stmmac_priv *priv,
@@ -181,6 +187,9 @@ static void dwxgmac2_dma_rx_mode(struct stmmac_priv *priv, void __iomem *ioaddr,
 		writel(flow, ioaddr + XGMAC_MTL_RXQ_FLOW_CONTROL(channel));
 	}
 
+	if (priv->plat->flags & STMMAC_FLAG_HAS_ERROR_UEVENT)
+		value |= XGMAC_DIS_TCP_EF | XGMAC_FEF;
+
 	writel(value, ioaddr + XGMAC_MTL_RXQ_OPMODE(channel));
 }
 
@@ -268,12 +277,33 @@ static void dwxgmac2_dma_start_tx(struct stmmac_priv *priv,
 	value = readl(ioaddr + XGMAC_TX_CONFIG);
 	value |= XGMAC_CONFIG_TE;
 	writel(value, ioaddr + XGMAC_TX_CONFIG);
+
+	if (priv->plat->flags & STMMAC_FLAG_HAS_ERROR_UEVENT) {
+		struct stmmac_channel *ch = &priv->channel[chan];
+		unsigned long flags;
+
+		writel(XGMAC_TPS, ioaddr + XGMAC_DMA_CH_STATUS(chan));
+		spin_lock_irqsave(&ch->lock, flags);
+		value = readl(ioaddr + XGMAC_DMA_CH_INT_EN(chan));
+		writel(value | XGMAC_TXSE, ioaddr + XGMAC_DMA_CH_INT_EN(chan));
+		spin_unlock_irqrestore(&ch->lock, flags);
+	}
 }
 
 static void dwxgmac2_dma_stop_tx(struct stmmac_priv *priv, void __iomem *ioaddr,
 				 u32 chan)
 {
 	u32 value;
+
+	if (priv->plat->flags & STMMAC_FLAG_HAS_ERROR_UEVENT) {
+		struct stmmac_channel *ch = &priv->channel[chan];
+		unsigned long flags;
+
+		spin_lock_irqsave(&ch->lock, flags);
+		value = readl(ioaddr + XGMAC_DMA_CH_INT_EN(chan));
+		writel(value & ~XGMAC_TXSE, ioaddr + XGMAC_DMA_CH_INT_EN(chan));
+		spin_unlock_irqrestore(&ch->lock, flags);
+	}
 
 	value = readl(ioaddr + XGMAC_DMA_CH_TX_CONTROL(chan));
 	value &= ~XGMAC_TXST;
@@ -331,10 +361,15 @@ static int dwxgmac2_dma_interrupt(struct stmmac_priv *priv,
 		}
 		if (unlikely(intr_status & XGMAC_TPS)) {
 			x->tx_process_stopped_irq++;
+			if ((priv->plat->flags & STMMAC_FLAG_HAS_ERROR_UEVENT) &&
+			    (intr_en & XGMAC_TXSE))
+				queue_work(priv->wq, &priv->uevent_work);
 			ret |= tx_hard_error;
 		}
 		if (unlikely(intr_status & XGMAC_FBE)) {
 			x->fatal_bus_error_irq++;
+			if (priv->plat->flags & STMMAC_FLAG_HAS_ERROR_UEVENT)
+				queue_work(priv->wq, &priv->uevent_work);
 			ret |= tx_hard_error;
 		}
 	}

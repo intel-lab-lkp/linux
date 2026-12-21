@@ -46,6 +46,39 @@ static int dwxgmac2_get_rx_status(struct stmmac_extra_stats *x,
 	return good_frame;
 }
 
+static int dwxgmac2_check_rx_err_status(struct stmmac_extra_stats *x,
+					struct dma_desc *p)
+{
+	unsigned int rdes3 = le32_to_cpu(p->des3);
+
+	if (unlikely(rdes3 & XGMAC_RDES3_CTXT))
+		return good_frame;
+
+	if (likely(!((rdes3 & XGMAC_RDES3_ES) && (rdes3 & XGMAC_RDES3_LD))))
+		return good_frame;
+
+	switch (FIELD_GET(XGMAC_RDES3_ET_LT, rdes3)) {
+	case XGMAC_RDES3_CRC_ERR:
+		x->rx_crc_errors++;
+		if (x->rx_crc_errors % XGMAC_RX_ERR_THRESHOLD == 0)
+			return rx_pkt_error;
+		break;
+	case XGMAC_RDES3_IPHD_CSUM_ERR:
+	case XGMAC_RDES3_IPPD_CSUM_ERR:
+		x->ipc_csum_error++;
+		if (x->ipc_csum_error % XGMAC_RX_ERR_THRESHOLD == 0)
+			return rx_pkt_error;
+		break;
+	case XGMAC_RDES3_OVERFLOW:
+		x->rx_gmac_overflow++;
+		if (x->rx_gmac_overflow % XGMAC_RX_ERR_THRESHOLD == 0)
+			return rx_pkt_error;
+		break;
+	}
+
+	return discard_frame;
+}
+
 static void dwxgmac2_set_tx_owner(struct dma_desc *p)
 {
 	p->des3 |= cpu_to_le32(XGMAC_TDES3_OWN);
@@ -367,6 +400,7 @@ static void dwxgmac2_set_tbs(struct dma_edesc *p, u32 sec, u32 nsec)
 const struct stmmac_desc_ops dwxgmac210_desc_ops = {
 	.tx_status = dwxgmac2_get_tx_status,
 	.rx_status = dwxgmac2_get_rx_status,
+	.check_rx_err_status = dwxgmac2_check_rx_err_status,
 	.set_tx_owner = dwxgmac2_set_tx_owner,
 	.set_rx_owner = dwxgmac2_set_rx_owner,
 	.get_rx_vlan_tci = dwxgmac2_wrback_get_rx_vlan_tci,

@@ -3153,7 +3153,13 @@ static bool stmmac_safety_feat_interrupt(struct stmmac_priv *priv)
 
 	ret = stmmac_safety_feat_irq_status(priv, priv->dev,
 			priv->ioaddr, priv->dma_cap.asp, &priv->sstats);
-	if (ret && (ret != -EINVAL)) {
+	if (ret < 0)
+		return false;
+
+	if (ret && (priv->plat->flags & STMMAC_FLAG_HAS_ERROR_UEVENT))
+		queue_work(priv->wq, &priv->uevent_work);
+
+	if (ret & STMMAC_SAFETY_UNCORR) {
 		stmmac_global_err(priv);
 		return true;
 	}
@@ -4420,6 +4426,26 @@ static int stmmac_release(struct net_device *dev)
 	stmmac_legacy_serdes_power_down(priv);
 	phylink_disconnect_phy(priv->phylink);
 	pm_runtime_put(priv->device);
+
+	return 0;
+}
+
+int stmmac_fusa_reset(struct net_device *dev, u32 *flags)
+{
+	int ret;
+
+	if (*flags != ETH_RESET_DEDICATED)
+		return -EOPNOTSUPP;
+
+	if (!netif_running(dev))
+		return -ENETDOWN;
+
+	stmmac_release(dev);
+	ret = stmmac_open(dev);
+	if (ret)
+		return ret;
+
+	*flags &= ~ETH_RESET_DEDICATED;
 
 	return 0;
 }
@@ -5728,6 +5754,7 @@ static int stmmac_rx_zc(struct stmmac_priv *priv, int limit, u32 queue)
 	struct bpf_prog *prog;
 	bool failure = false;
 	int xdp_status = 0;
+	int err_status = 0;
 
 	if (netif_msg_rx_status(priv)) {
 		void *rx_head = stmmac_get_rx_desc(priv, rx_q, 0);
@@ -5803,6 +5830,13 @@ read_again:
 			status = stmmac_rx_extended_status(priv, &priv->xstats,
 							   &rx_q->dma_erx[entry],
 							   status);
+		}
+
+		if (unlikely((status & discard_frame) &&
+			     (priv->plat->flags & STMMAC_FLAG_HAS_ERROR_UEVENT))) {
+			err_status = stmmac_check_rx_err_status(priv, &priv->xstats, p);
+			if (unlikely(err_status == rx_pkt_error))
+				queue_work(priv->wq, &priv->uevent_work);
 		}
 
 		if (unlikely(!error && (status & discard_frame))) {
@@ -5929,6 +5963,7 @@ static int stmmac_rx(struct stmmac_priv *priv, int limit, u32 queue)
 	struct stmmac_xdp_buff ctx;
 	bool fcs_stripped = false;
 	int xdp_status = 0;
+	int err_status = 0;
 	int bufsz;
 
 	dma_dir = page_pool_get_dma_dir(rx_q->page_pool);
@@ -6001,6 +6036,13 @@ read_again:
 			status = stmmac_rx_extended_status(priv, &priv->xstats,
 							   &rx_q->dma_erx[entry],
 							   status);
+		}
+
+		if (unlikely((status & discard_frame) &&
+			     (priv->plat->flags & STMMAC_FLAG_HAS_ERROR_UEVENT))) {
+			err_status = stmmac_check_rx_err_status(priv, &priv->xstats, p);
+			if (unlikely(err_status == rx_pkt_error))
+				queue_work(priv->wq, &priv->uevent_work);
 		}
 
 		if (unlikely(!error && (status & discard_frame))) {
@@ -7588,6 +7630,15 @@ static const struct net_device_ops stmmac_netdev_ops = {
 	.ndo_hwtstamp_set = stmmac_hwtstamp_set,
 };
 
+static void stmmac_uevent_task(struct work_struct *work)
+{
+	struct stmmac_priv *priv = container_of(work, struct stmmac_priv,
+			uevent_work);
+	char *envp[] = { "SAFETY_EVENT=FUSA_ERROR", NULL };
+
+	kobject_uevent_env(&priv->device->kobj, KOBJ_CHANGE, envp);
+}
+
 static void stmmac_reset_subtask(struct stmmac_priv *priv)
 {
 	if (!test_and_clear_bit(STMMAC_RESET_REQUESTED, &priv->state))
@@ -8164,6 +8215,7 @@ static int __stmmac_dvr_probe(struct device *device,
 	}
 
 	INIT_WORK(&priv->service_task, stmmac_service_task);
+	INIT_WORK(&priv->uevent_work, stmmac_uevent_task);
 
 	timer_setup(&priv->eee_ctrl_timer, stmmac_eee_ctrl_timer, 0);
 

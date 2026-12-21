@@ -1130,6 +1130,7 @@ static const struct ethtool_ops stmmac_ethtool_ops = {
 	.get_mm = stmmac_get_mm,
 	.set_mm = stmmac_set_mm,
 	.get_mm_stats = stmmac_get_mm_stats,
+	.reset = stmmac_fusa_reset,
 };
 
 void stmmac_set_ethtool_ops(struct net_device *netdev)

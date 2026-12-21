@@ -297,21 +297,27 @@ int dwmac5_safety_feat_irq_status(struct net_device *ndev,
 	corr = false;
 	if (err) {
 		dwmac5_handle_mac_err(ndev, ioaddr, corr, stats);
-		ret |= !corr;
+		ret |= STMMAC_SAFETY_UNCORR;
 	}
 
 	err = (mtl & (MEUIS | MECIS)) || (dma & (MSUIS | MSCIS));
 	corr = (mtl & MECIS) || (dma & MSCIS);
 	if (err) {
 		dwmac5_handle_mtl_err(ndev, ioaddr, corr, stats);
-		ret |= !corr;
+		if ((mtl & MEUIS) || (dma & MSUIS))
+			ret |= STMMAC_SAFETY_UNCORR;
+		if (corr)
+			ret |= STMMAC_SAFETY_CORR;
 	}
 
 	err = dma & (DEUIS | DECIS);
 	corr = dma & DECIS;
 	if (err) {
 		dwmac5_handle_dma_err(ndev, ioaddr, corr, stats);
-		ret |= !corr;
+		if (dma & DEUIS)
+			ret |= STMMAC_SAFETY_UNCORR;
+		if (corr)
+			ret |= STMMAC_SAFETY_CORR;
 	}
 
 	return ret;

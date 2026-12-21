@@ -255,6 +255,10 @@ struct stmmac_safety_stats {
 #define STMMAC_SAFETY_FEAT_SIZE	\
 	(sizeof(struct stmmac_safety_stats) / sizeof(unsigned long))
 
+/* Return bits for safety_feat_irq_status() */
+#define STMMAC_SAFETY_UNCORR	BIT(0)	/* uncorrectable error: reset needed */
+#define STMMAC_SAFETY_CORR	BIT(1)	/* correctable error: report only */
+
 /* CSR Frequency Access Defines*/
 #define CSR_F_20M	20000000
 #define CSR_F_35M	35000000
@@ -372,6 +376,7 @@ enum rx_frame_status {
 	llc_snap = 0x4,
 	dma_own = 0x8,
 	rx_not_ls = 0x10,
+	rx_pkt_error = 0x20,
 };
 
 /* Tx status */
