@@ -60,6 +60,8 @@ static void amdgpu_ualink_reset_peer_rings(struct amdgpu_device *adev,
 					   u32 remote_accel_id);
 static int amdgpu_ualink_ring_resync_ptrs(struct amdgpu_device *adev,
 					  u32 remote_accel_id);
+static bool amdgpu_ualink_is_vpod_peer(struct amdgpu_device *adev,
+				       u32 accel_id);
 
 #define STRIP_NPA(addr)						\
 	(((u64)(addr) & ~AMDGPU_UALINK_NPA_ADDR_GPUID_MASK))
@@ -114,10 +116,11 @@ static bool __check_ppod_info(struct amdgpu_device *adev,
 			ppod->size, AMDGPU_UALINK_ACCEL_MAX);
 		return false;
 	}
-	if (ppod->accel_id >= ppod->size) {
+	/* pPod size is a GPU count; accelerator IDs may be sparse. */
+	if (ppod->accel_id >= AMDGPU_UALINK_ACCEL_MAX) {
 		dev_dbg(adev->dev,
-			"Accelerator ID %u greater or equal pPod size %u\n",
-			ppod->accel_id, ppod->size);
+			"Accelerator ID %u out of range [0..%u)\n",
+			ppod->accel_id, AMDGPU_UALINK_ACCEL_MAX);
 		return false;
 	}
 
@@ -137,14 +140,21 @@ static bool __check_vpod_info(struct amdgpu_device *adev,
 			 vpod->size, ppod->size);
 		return false;
 	}
-	if (vpod->addr_mode >= AMDGPU_UALINK_ADDR_MODE_MAX) {
+
+	switch (vpod->addr_mode) {
+	case AMDGPU_UALINK_ADDR_MODE_SOURCE_ALIAS:
+		break;
+	case AMDGPU_UALINK_ADDR_MODE_SOURCE_IDENT:
 		dev_warn(adev->dev,
-			 "UALINK: invalid addr mode %u\n",
+			 "UALINK: source-identification addr mode is not supported\n");
+		return false;
+	default:
+		dev_warn(adev->dev, "UALINK: invalid addr mode %u\n",
 			 vpod->addr_mode);
 		return false;
 	}
-	weight =
-		bitmap_weight(vpod->active_accel_bits, AMDGPU_UALINK_ACCEL_MAX);
+
+	weight = bitmap_weight(vpod->active_accel_bits, AMDGPU_UALINK_ACCEL_MAX);
 	if (weight != vpod->size) {
 		dev_warn(adev->dev,
 			 "UALINK: vPod size doesn't match vpod_active_accels list: %u != %u\n",
@@ -923,9 +933,9 @@ check_ppod_state(struct amdgpu_device *adev,
 			setup->ppod.size, AMDGPU_UALINK_ACCEL_MAX);
 		return AMDGPU_UALINK_ACCEL_STATE_UNCONFIGURED;
 	}
-	if (setup->ppod.accel_id >= setup->ppod.size) {
-		dev_dbg(adev->dev, "Accelerator ID %u greater or equal pPod size %u\n",
-			setup->ppod.accel_id, setup->ppod.size);
+	if (setup->ppod.accel_id >= AMDGPU_UALINK_ACCEL_MAX) {
+		dev_dbg(adev->dev, "Accelerator ID %u out of range [0..%u)\n",
+			setup->ppod.accel_id, AMDGPU_UALINK_ACCEL_MAX);
 		return AMDGPU_UALINK_ACCEL_STATE_UNCONFIGURED;
 	}
 	return AMDGPU_UALINK_ACCEL_STATE_PPOD_CONFIGURED;
@@ -1078,7 +1088,7 @@ static void activate_accelerator(struct amdgpu_device *adev)
 
 static void deactivate_accelerator(struct amdgpu_device *adev)
 {
-	if (adev->ualink.info->accel_state < AMDGPU_UALINK_ACCEL_STATE_ACTIVE)
+	if (adev->ualink.info->accel_state != AMDGPU_UALINK_ACCEL_STATE_ACTIVE)
 		return;
 
 	dev_info(adev->dev,
@@ -1163,17 +1173,30 @@ static int __check_local_vpod_integrity(struct amdgpu_device *adev)
 			continue;
 
 		peer_info = peer_adev->ualink.info;
+		accel_id = peer_info->ppod.accel_id;
+		/* An errored peer's accel_id may have failed validation, in
+		 * which case its vPod membership is unknown: treat it as a
+		 * member.
+		 */
+		if (peer_info->accel_state == AMDGPU_UALINK_ACCEL_STATE_ERROR) {
+			if (accel_id >= AMDGPU_UALINK_ACCEL_MAX ||
+			    test_bit(accel_id, info->vpod.active_accel_bits)) {
+				dev_warn(adev->dev,
+					 "UALINK: integrity fail: errored peer accel_id=%u is or may be a vpod member\n",
+					 accel_id);
+				return -EINVAL;
+			}
+			continue;
+		}
 		/* peer device ppod not configured */
 		if (peer_info->accel_state <
 		    AMDGPU_UALINK_ACCEL_STATE_PPOD_CONFIGURED) {
 			dev_info(adev->dev,
 				 "UALINK: integrity EAGAIN: peer accel_id=%u not ppod-configured (accel_state=%d)\n",
-				 peer_info->ppod.accel_id,
-				 peer_info->accel_state);
+				 accel_id, peer_info->accel_state);
 			return -EAGAIN;
 		}
 
-		accel_id = peer_info->ppod.accel_id;
 		if (!test_bit(accel_id, info->vpod.active_accel_bits))
 			continue;
 		/* peer device vpod not configured */
@@ -1351,8 +1374,7 @@ static ssize_t ualink_vpod_config_commit_store(struct kobject *kobj,
 	if (info->vpod.id != AMDGPU_UALINK_VPOD_ID_INVALID &&
 	    !__check_vpod_info(adev, info)) {
 		dev_err(adev->dev,
-			"UALINK: vpod-commit __check_vpod_info() failed: %d\n",
-			r);
+			"UALINK: vpod-commit __check_vpod_info() failed\n");
 		return -EINVAL;
 	}
 
@@ -1528,10 +1550,10 @@ int ualink_ip_sw_init(struct amdgpu_ip_block *ip_block)
 	struct amdgpu_device *adev = ip_block->adev;
 	struct amdgpu_ualink_info *info;
 
-	info = kzalloc(sizeof(*info), GFP_KERNEL);
-	ppod_setup = kzalloc(sizeof(*ppod_setup), GFP_KERNEL);
-	vpod_config = kzalloc(sizeof(*vpod_config), GFP_KERNEL);
-	stations = kzalloc(sizeof(*stations), GFP_KERNEL);
+	info = kzalloc_obj(*info);
+	ppod_setup = kzalloc_obj(*ppod_setup);
+	vpod_config = kzalloc_obj(*vpod_config);
+	stations = kzalloc_obj(*stations);
 	if (!info || !ppod_setup || !vpod_config || !stations) {
 		kfree(info);
 		kfree(ppod_setup);
@@ -3549,7 +3571,7 @@ static void amdgpu_ualink_process_npa_req_msg(struct amdgpu_device *adev,
 		range_end = 0;
 	}
 
-	mm_node = kzalloc(sizeof(*mm_node), GFP_KERNEL);
+	mm_node = kzalloc_obj(*mm_node);
 	if (!mm_node) {
 		dev_warn(adev->dev,
 			"NPA-REQ: mm_node alloc failed handle:%llx:%llx\n",
@@ -3881,6 +3903,13 @@ int amdgpu_ualink_import_handle(struct drm_device *dev,
 		return amdgpu_ualink_local_import(adev, remote_acc_id,
 						  &handle, fd_out);
 
+	if (!amdgpu_ualink_is_vpod_peer(adev, remote_acc_id)) {
+		dev_dbg(adev->dev,
+			"IMPORT: remote AccId:%u is not in the vPod\n",
+			remote_acc_id);
+		return -EINVAL;
+	}
+
 	xa_lock(&adev->ualink.imp_xa);
 	imp_xa_node = xa_load(&adev->ualink.imp_xa, handle.handle_lo);
 
@@ -3920,7 +3949,7 @@ int amdgpu_ualink_import_handle(struct drm_device *dev,
 		 * to the NPA address.
 		 * First store the entry in the Xarray.
 		 */
-		imp_xa_node = kzalloc(sizeof(*imp_xa_node), GFP_KERNEL);
+		imp_xa_node = kzalloc_obj(*imp_xa_node);
 		if (!imp_xa_node) {
 			r = -ENOMEM;
 			goto out;
@@ -4024,7 +4053,7 @@ int amdgpu_ualink_export_handle(struct drm_device *dev, struct drm_file *filp,
 		/* If no ualink handle generated for BO, then generate one and
 		 * add it to the exporter Xarray.
 		 */
-		exp_xa_node = kzalloc(sizeof(*exp_xa_node), GFP_KERNEL);
+		exp_xa_node = kzalloc_obj(*exp_xa_node);
 		if (!exp_xa_node) {
 			dev_err(adev->dev, "Failed to allocate exp_xa_node\n");
 			r = -ENOMEM;
@@ -4489,6 +4518,18 @@ static inline u32 ualink_accel_id(struct amdgpu_device *adev)
 static inline enum amdgpu_ualink_addr_mode ualink_addr_mode(struct amdgpu_device *adev)
 {
 	return adev->ualink.info->vpod.addr_mode;
+}
+
+/*
+ * remote->peer[] (lock, scheduler entity, ring addresses and sizes) is only
+ * set up for members of the activation-time snapshot.
+ */
+static bool amdgpu_ualink_is_vpod_peer(struct amdgpu_device *adev,
+				       u32 accel_id)
+{
+	struct amdgpu_ualink_remote *remote = to_remote(adev);
+
+	return remote && test_bit(accel_id, remote->active_accel_bits);
 }
 
 /*
@@ -5175,7 +5216,7 @@ static int amdgpu_ualink_gart_map(struct amdgpu_device *adev, u64 npages,
 	dev_dbg(adev->dev, "npa 0x%llx npages 0x%llx\n", npa, npages);
 
 	if (npages > 1) {
-		dma_addr = kmalloc_array(npages, sizeof(*dma_addr), GFP_KERNEL);
+		dma_addr = kmalloc_objs(*dma_addr, npages);
 		if (!dma_addr)
 			return -ENOMEM;
 
@@ -6075,9 +6116,8 @@ static int amdgpu_ualink_remote_shootdown(struct amdgpu_device *adev,
 	struct amdgpu_ualink_ring *ring;
 	int r;
 
-	dev_dbg(adev->dev, "skip remote shootdown to remote_accel_id %u\n",
+	dev_dbg(adev->dev, "send remote shootdown to remote_accel_id %u\n",
 		remote_accel_id);
-	return 0;
 
 	peer = &remote->peer[remote_accel_id];
 	ring = &peer->shootdown;
@@ -6323,7 +6363,7 @@ int amdgpu_ualink_sw_init(struct amdgpu_device *adev)
 	struct amdgpu_ualink_remote *remote;
 	int r;
 
-	remote = kzalloc(sizeof(*remote), GFP_KERNEL);
+	remote = kzalloc_obj(*remote);
 	if (!remote)
 		return -ENOMEM;
 	adev->ualink.remote = remote;
@@ -6342,12 +6382,13 @@ int amdgpu_ualink_sw_init(struct amdgpu_device *adev)
 
 	r = amdgpu_ualink_peer_remote_init(adev);
 	if (r)
-		goto out_sdma_entities_fini;
+		goto out_peer_remote_fini;
 
 	dev_dbg(adev->dev, "ualink sw init succeed\n");
 	return 0;
 
-out_sdma_entities_fini:
+out_peer_remote_fini:
+	amdgpu_ualink_peer_remote_fini(adev);
 	amdgpu_ualink_sdma_entities_fini(adev);
 out_npa_unmap:
 	amdgpu_ualink_metadata_npa_unmapping(adev);

@@ -114,8 +114,9 @@ int exfat_write_inode(struct inode *inode, struct writeback_control *wbc)
 {
 	int ret;
 
-	if (unlikely(exfat_forced_shutdown(inode->i_sb)))
-		return -EIO;
+	ret = exfat_emergency_state(inode->i_sb);
+	if (unlikely(ret))
+		return ret;
 
 	mutex_lock(&EXFAT_SB(inode->i_sb)->s_lock);
 	ret = __exfat_write_inode(inode, wbc->sync_mode == WB_SYNC_ALL);
@@ -249,7 +250,7 @@ static int exfat_read_folio(struct file *file, struct folio *folio)
 		.ops = &exfat_iomap_bio_read_ops,
 	};
 
-	iomap_read_folio(&exfat_iomap_ops, &ctx, NULL);
+	iomap_read_folio(exfat_iomap_next, &ctx, NULL);
 	return 0;
 }
 
@@ -271,7 +272,7 @@ static void exfat_readahead(struct readahead_control *rac)
 	    valid_size < pos + readahead_length(rac))
 		return;
 
-	iomap_readahead(&exfat_iomap_ops, &ctx, NULL);
+	iomap_readahead(exfat_iomap_next, &ctx, NULL);
 }
 
 static int exfat_writepages(struct address_space *mapping,
@@ -282,9 +283,11 @@ static int exfat_writepages(struct address_space *mapping,
 		.wbc		= wbc,
 		.ops		= &exfat_writeback_ops,
 	};
+	int ret;
 
-	if (unlikely(exfat_forced_shutdown(mapping->host->i_sb)))
-		return -EIO;
+	ret = exfat_emergency_state(mapping->host->i_sb);
+	if (unlikely(ret))
+		return ret;
 
 	return iomap_writepages(&wpc);
 }
@@ -294,7 +297,7 @@ static sector_t exfat_aop_bmap(struct address_space *mapping, sector_t block)
 	sector_t blocknr;
 
 	inode_lock_shared(mapping->host);
-	blocknr = iomap_bmap(mapping, block, &exfat_iomap_ops);
+	blocknr = iomap_bmap(mapping, block, exfat_iomap_next);
 	inode_unlock_shared(mapping->host);
 	return blocknr;
 }
