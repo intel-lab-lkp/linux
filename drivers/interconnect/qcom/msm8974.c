@@ -1359,7 +1359,8 @@ static struct qcom_icc_node snoc_to_cnoc = {
 };
 
 static const u16 snoc_to_pnoc_links[] = {
-	MSM8974_PNOC_TO_SNOC
+	MSM8974_PNOC_TO_SNOC,
+	MSM8974_SNOC_TO_BIMC
 };
 
 static struct qcom_icc_node snoc_to_pnoc = {
