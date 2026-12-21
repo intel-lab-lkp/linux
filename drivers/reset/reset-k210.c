@@ -30,7 +30,7 @@ static inline int k210_rst_assert(struct reset_controller_dev *rcdev,
 {
 	struct k210_rst *ksr = to_k210_rst(rcdev);
 
-	return regmap_update_bits(ksr->map, K210_SYSCTL_PERI_RESET, BIT(id), 1);
+	return regmap_set_bits(ksr->map, K210_SYSCTL_PERI_RESET, BIT(id));
 }
 
 static inline int k210_rst_deassert(struct reset_controller_dev *rcdev,
@@ -38,7 +38,7 @@ static inline int k210_rst_deassert(struct reset_controller_dev *rcdev,
 {
 	struct k210_rst *ksr = to_k210_rst(rcdev);
 
-	return regmap_update_bits(ksr->map, K210_SYSCTL_PERI_RESET, BIT(id), 0);
+	return regmap_clear_bits(ksr->map, K210_SYSCTL_PERI_RESET, BIT(id));
 }
 
 static int k210_rst_reset(struct reset_controller_dev *rcdev,
