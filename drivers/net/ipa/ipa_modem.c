@@ -356,17 +356,16 @@ int ipa_modem_start(struct ipa *ipa)
 
 out_set_state:
 	if (ret)
-		atomic_set(&ipa->modem_state, IPA_MODEM_STATE_STOPPED);
+		atomic_set_release(&ipa->modem_state, IPA_MODEM_STATE_STOPPED);
 	else
-		atomic_set(&ipa->modem_state, IPA_MODEM_STATE_RUNNING);
-	smp_mb__after_atomic();
+		atomic_set_release(&ipa->modem_state, IPA_MODEM_STATE_RUNNING);
 
 	return ret;
 }
 
 int ipa_modem_stop(struct ipa *ipa)
 {
-	struct net_device *netdev = ipa->modem_netdev;
+	struct net_device *netdev;
 	enum ipa_modem_state state;
 
 	/* Only attempt to stop the modem if it's running */
@@ -382,6 +381,7 @@ int ipa_modem_stop(struct ipa *ipa)
 		return -EBUSY;
 
 	/* Clean up the netdev and endpoints if it was started */
+	netdev = ipa->modem_netdev;
 	if (netdev) {
 		struct ipa_priv *priv = netdev_priv(netdev);
 
@@ -398,8 +398,7 @@ int ipa_modem_stop(struct ipa *ipa)
 		free_netdev(netdev);
 	}
 
-	atomic_set(&ipa->modem_state, IPA_MODEM_STATE_STOPPED);
-	smp_mb__after_atomic();
+	atomic_set_release(&ipa->modem_state, IPA_MODEM_STATE_STOPPED);
 
 	return 0;
 }
