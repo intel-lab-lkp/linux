@@ -782,7 +782,6 @@ static int __kx022a_fifo_flush(struct iio_dev *idev, unsigned int samples,
 	struct kx022a_data *data = iio_priv(idev);
 	uint64_t sample_period;
 	int count, fifo_bytes;
-	bool renable = false;
 	int64_t tstamp;
 	int ret, i;
 
@@ -804,18 +803,6 @@ static int __kx022a_fifo_flush(struct iio_dev *idev, unsigned int samples,
 	 * case is at most one sample period.
 	 */
 	if (!irq) {
-		/*
-		 * We need to have the IRQ disabled or we risk of messing-up
-		 * the timestamps. If we are ran from IRQ, then the
-		 * IRQF_ONESHOT has us covered - but if we are ran by the
-		 * user-space read we need to disable the IRQ to be on a safe
-		 * side. We do this using synchronous disable so that if the
-		 * IRQ thread is being ran on other CPU we wait for it to be
-		 * finished.
-		 */
-		disable_irq(data->irq);
-		renable = true;
-
 		data->old_timestamp = data->timestamp;
 		data->timestamp = iio_get_time_ns(idev);
 	}
@@ -853,7 +840,7 @@ static int __kx022a_fifo_flush(struct iio_dev *idev, unsigned int samples,
 	ret = regmap_noinc_read(data->regmap, data->chip_info->buf_read,
 				data->fifo_buffer, fifo_bytes);
 	if (ret)
-		goto renable_out;
+		return ret;
 
 	for (i = 0; i < count; i++) {
 		__le16 *sam = &data->fifo_buffer[i * 3];
@@ -870,13 +857,7 @@ static int __kx022a_fifo_flush(struct iio_dev *idev, unsigned int samples,
 		tstamp += sample_period;
 	}
 
-	ret = count;
-
-renable_out:
-	if (renable)
-		enable_irq(data->irq);
-
-	return ret;
+	return count;
 }
 
 static int kx022a_fifo_flush(struct iio_dev *idev, unsigned int samples)
@@ -884,9 +865,16 @@ static int kx022a_fifo_flush(struct iio_dev *idev, unsigned int samples)
 	struct kx022a_data *data = iio_priv(idev);
 	int ret;
 
+	/*
+	 * Disable the IRQ before acquiring data->mutex so we neither race with
+	 * hardirq timestamp updates nor deadlock with kx022a_irq_thread_handler()
+	 * waiting on data->mutex.
+	 */
+	disable_irq(data->irq);
 	mutex_lock(&data->mutex);
 	ret = __kx022a_fifo_flush(idev, samples, false);
 	mutex_unlock(&data->mutex);
+	enable_irq(data->irq);
 
 	return ret;
 }
