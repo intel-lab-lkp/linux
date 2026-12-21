@@ -8,6 +8,11 @@
  */
 
 / {
+	cpus {
+		cpu@0 {
+			cpu0-supply = <&vcc>;
+		};
+	};
 
 	memory@0 {
 		device_type = "memory";
