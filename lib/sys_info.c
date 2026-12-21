@@ -160,7 +160,25 @@ static void __sys_info(unsigned long si_mask)
 		show_state_filter(TASK_UNINTERRUPTIBLE);
 }
 
+/**
+ * sys_info_adjust - dump system info with caller-adjusted bits
+ * @user_si_mask: subsystem-specific user-configured sys_info bitmask;
+ *                falls back to the global kernel_si_mask when 0
+ * @extra: additional SYS_INFO_* bits appended by the caller
+ * @exclude: SYS_INFO_* bits already handled by the caller to skip
+ *
+ * Resolve @user_si_mask against the global kernel_si_mask fallback first,
+ * then apply @extra and clear @exclude before dumping the resulting mask.
+ */
+void sys_info_adjust(unsigned long user_si_mask, unsigned long extra,
+		     unsigned long exclude)
+{
+	unsigned long si_mask = user_si_mask ? : READ_ONCE(kernel_si_mask);
+
+	__sys_info((si_mask | extra) & ~exclude);
+}
+
 void sys_info(unsigned long si_mask)
 {
-	__sys_info(si_mask ? : kernel_si_mask);
+	sys_info_adjust(si_mask, 0, 0);
 }
