@@ -21,7 +21,8 @@ seg6_require_hmac - INTEGER
 
 	* -1 - Ignore HMAC field
 	* 0 - Accept SR packets without HMAC, validate SR packets with HMAC
-	* 1 - Drop SR packets without HMAC, validate SR packets with HMAC
+	* 1 - Drop packets without a valid HMAC TLV (including packets
+	      without an SRH) and validate SR packets with HMAC
 
 	Default is 0.
 

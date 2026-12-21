@@ -186,7 +186,7 @@ bool seg6_hmac_validate_skb(struct sk_buff *skb, struct ipv6_sr_hdr *srh)
 	if (!idev)
 		return false;
 
-	tlv = seg6_get_tlv_hmac(srh);
+	tlv = srh ? seg6_get_tlv_hmac(srh) : NULL;
 
 	require_hmac = READ_ONCE(idev->cnf.seg6_require_hmac);
 	/* mandatory check but no tlv */

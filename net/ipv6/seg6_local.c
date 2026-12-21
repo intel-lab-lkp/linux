@@ -262,7 +262,7 @@ static bool decap_and_validate(struct sk_buff *skb, int proto)
 		return false;
 
 #ifdef CONFIG_IPV6_SEG6_HMAC
-	if (srh && !seg6_hmac_validate_skb(skb, srh))
+	if (!seg6_hmac_validate_skb(skb, srh))
 		return false;
 #endif
 
