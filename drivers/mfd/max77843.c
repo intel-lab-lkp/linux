@@ -24,7 +24,6 @@ static const struct mfd_cell max77843_devs[] = {
 		.of_compatible = "maxim,max77843-regulator",
 	}, {
 		.name = "max77843-charger",
-		.of_compatible = "maxim,max77843-charger"
 	}, {
 		.name = "max77843-fuelgauge",
 		.of_compatible = "maxim,max77843-fuelgauge",
