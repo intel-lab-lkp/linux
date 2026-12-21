@@ -6370,6 +6370,46 @@ static void pci_fixup_no_msi_no_pme(struct pci_dev *dev)
 DECLARE_PCI_FIXUP_FINAL(PCI_VENDOR_ID_PERICOM, 0x400e, pci_fixup_no_msi_no_pme);
 DECLARE_PCI_FIXUP_FINAL(PCI_VENDOR_ID_PERICOM, 0x400f, pci_fixup_no_msi_no_pme);
 
+/*
+ * Device [1022:14ed]
+ * When powered up from D3cold, the Root Port sets PME Status with its own
+ * Requester ID, sometimes with another such PME pending, and without an
+ * interrupt.  Nothing clears it, so the next runtime suspend wakes the port
+ * right away.  Clear those PMEs on resume, and leave others to the PME driver.
+ */
+#define STALE_ROOT_PME_TRIES	16
+
+static void pci_fixup_stale_root_pme(struct pci_dev *dev)
+{
+	u32 rtsta;
+	int i;
+
+	if (pci_pcie_type(dev) != PCI_EXP_TYPE_ROOT_PORT)
+		return;
+
+	for (i = 0; ; i++) {
+		pcie_capability_read_dword(dev, PCI_EXP_RTSTA, &rtsta);
+		if (PCI_POSSIBLE_ERROR(rtsta) ||
+		    !(rtsta & (PCI_EXP_RTSTA_PME | PCI_EXP_RTSTA_PENDING)))
+			return;
+
+		if ((rtsta & PCI_EXP_RTSTA_PME) &&
+		    FIELD_GET(PCI_EXP_RTSTA_PME_RQ_ID, rtsta) != pci_dev_id(dev))
+			return;
+
+		if (i == STALE_ROOT_PME_TRIES)
+			break;
+
+		if (rtsta & PCI_EXP_RTSTA_PME)
+			pcie_clear_root_pme_status(dev);
+		else
+			usleep_range(10, 20);
+	}
+
+	pci_dbg(dev, "Gave up clearing stale PMEs (%#010x)\n", rtsta);
+}
+DECLARE_PCI_FIXUP_RESUME(PCI_VENDOR_ID_AMD, 0x14ed, pci_fixup_stale_root_pme);
+
 static void apex_pci_fixup_class(struct pci_dev *pdev)
 {
 	pdev->class = (PCI_CLASS_SYSTEM_OTHER << 8) | pdev->class;
