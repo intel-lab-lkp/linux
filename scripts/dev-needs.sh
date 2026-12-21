@@ -3,6 +3,10 @@
 # Copyright (c) 2020, Google LLC. All rights reserved.
 # Author: Saravana Kannan <saravanak@google.com>
 
+# The use of sh instead of bash is intentional. This script
+# is intended for systems which may not have bash, even though
+# it isn't strictly POSIX-compliant.
+
 function help() {
 	cat << EOF
 Usage: $(basename $0) [-c|-d|-m|-f] [filter options] <list of devices>
