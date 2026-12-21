@@ -37,7 +37,6 @@
 #include <net/sock.h>
 #include <net/scm.h>
 
-#include <asm/compat-signal.h>
 #include <asm/sim.h>
 #include <linux/uaccess.h>
 #include <asm/mmu_context.h>

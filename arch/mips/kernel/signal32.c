@@ -15,14 +15,14 @@
 #include <linux/signal.h>
 #include <linux/syscalls.h>
 
-#include <asm/compat-signal.h>
 #include <linux/uaccess.h>
 #include <asm/unistd.h>
 #include <asm/syscalls.h>
 
 #include "signal-common.h"
 
-/* 32-bit compatibility types */
+static_assert(sizeof(compat_sigset_t) == sizeof(sigset_t));
+static_assert(_NSIG_WORDS == 2);
 
 typedef unsigned int __sighandler32_t;
 typedef void (*vfptr_t)(void);

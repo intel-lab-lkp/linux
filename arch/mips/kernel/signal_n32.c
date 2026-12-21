@@ -18,7 +18,6 @@
 #include <asm/abi.h>
 #include <asm/asm.h>
 #include <asm/cacheflush.h>
-#include <asm/compat-signal.h>
 #include <asm/sim.h>
 #include <linux/uaccess.h>
 #include <asm/ucontext.h>
@@ -59,7 +58,7 @@ asmlinkage void sysn32_rt_sigreturn(void)
 	frame = (struct rt_sigframe_n32 __user *)regs->regs[29];
 	if (!access_ok(frame, sizeof(*frame)))
 		goto badframe;
-	if (__copy_conv_sigset_from_user(&set, &frame->rs_uc.uc_sigmask))
+	if (get_compat_sigset(&set, &frame->rs_uc.uc_sigmask))
 		goto badframe;
 
 	set_current_blocked(&set);
@@ -105,7 +104,7 @@ static int setup_rt_frame_n32(void *sig_return, struct ksignal *ksig,
 	err |= __put_user(0, &frame->rs_uc.uc_link);
 	err |= __compat_save_altstack(&frame->rs_uc.uc_stack, regs->regs[29]);
 	err |= setup_sigcontext(regs, &frame->rs_uc.uc_mcontext);
-	err |= __copy_conv_sigset_to_user(&frame->rs_uc.uc_sigmask, set);
+	err |= put_compat_sigset(&frame->rs_uc.uc_sigmask, set, sizeof(compat_sigset_t));
 
 	if (err)
 		return -EFAULT;
