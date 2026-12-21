@@ -12,47 +12,34 @@
  */
 
 #include <linux/gfp.h>
+#include <linux/sizes.h>
 #include <linux/unaligned.h>
 #include "tpm.h"
 
-static void tpm2_flush_sessions(struct tpm_chip *chip, struct tpm_space *space)
+struct tpm_space_buffers {
+	u8 context[SZ_16K];
+	u8 session[SZ_16K];
+};
+
+void tpm2_space_flush(struct tpm_chip *chip, const struct tpm_space *space)
 {
 	int i;
 
-	for (i = 0; i < ARRAY_SIZE(space->session_tbl); i++) {
-		if (space->session_tbl[i])
-			tpm2_flush_context(chip, space->session_tbl[i]);
+	for (i = 0; i < ARRAY_SIZE(space->handles.session); i++) {
+		if (space->handles.session[i])
+			tpm2_flush_context(chip, space->handles.session[i]);
 	}
 }
 
-int tpm2_init_space(struct tpm_space *space, unsigned int buf_size)
+int tpm2_space_init(struct tpm_space *space)
 {
-	space->context_buf = kzalloc(buf_size, GFP_KERNEL);
-	if (!space->context_buf)
-		return -ENOMEM;
-
-	space->session_buf = kzalloc(buf_size, GFP_KERNEL);
-	if (space->session_buf == NULL) {
-		kfree(space->context_buf);
-		/* Prevent caller getting a dangling pointer. */
-		space->context_buf = NULL;
-		return -ENOMEM;
-	}
-
-	space->buf_size = buf_size;
-	return 0;
+	space->buffers = kvzalloc_obj(*space->buffers);
+	return space->buffers ? 0 : -ENOMEM;
 }
 
-void tpm2_del_space(struct tpm_chip *chip, struct tpm_space *space)
+void tpm2_space_free(struct tpm_space *space)
 {
-
-	if (tpm_try_get_ops(chip) == 0) {
-		tpm2_flush_sessions(chip, space);
-		tpm_put_ops(chip);
-	}
-
-	kfree(space->context_buf);
-	kfree(space->session_buf);
+	kvfree(space->buffers);
 }
 
 int tpm2_load_context(struct tpm_chip *chip, const u8 *buf,
@@ -149,11 +136,11 @@ void tpm2_flush_space(struct tpm_chip *chip)
 	struct tpm_space *space = &chip->work_space;
 	int i;
 
-	for (i = 0; i < ARRAY_SIZE(space->context_tbl); i++)
-		if (space->context_tbl[i] && ~space->context_tbl[i])
-			tpm2_flush_context(chip, space->context_tbl[i]);
+	for (i = 0; i < ARRAY_SIZE(space->handles.context); i++)
+		if (space->handles.context[i] && ~space->handles.context[i])
+			tpm2_flush_context(chip, space->handles.context[i]);
 
-	tpm2_flush_sessions(chip, space);
+	tpm2_space_flush(chip, space);
 }
 
 static int tpm2_load_space(struct tpm_chip *chip, const struct tpm_space *src)
@@ -163,43 +150,43 @@ static int tpm2_load_space(struct tpm_chip *chip, const struct tpm_space *src)
 	int i;
 	int rc;
 
-	for (i = 0, offset = 0; i < ARRAY_SIZE(space->context_tbl); i++) {
-		if (!space->context_tbl[i])
+	for (i = 0, offset = 0; i < ARRAY_SIZE(space->handles.context); i++) {
+		if (!space->handles.context[i])
 			continue;
 
 		/* sanity check, should never happen */
-		if (~space->context_tbl[i]) {
+		if (~space->handles.context[i]) {
 			dev_err(&chip->dev, "context table is inconsistent");
 			return -EFAULT;
 		}
 
-		rc = tpm2_load_context(chip, src->context_buf, &offset,
-				       &space->context_tbl[i]);
+		rc = tpm2_load_context(chip, src->buffers->context, &offset,
+				       &space->handles.context[i]);
 		if (rc)
 			return rc;
 	}
 
-	for (i = 0, offset = 0; i < ARRAY_SIZE(space->session_tbl); i++) {
+	for (i = 0, offset = 0; i < ARRAY_SIZE(space->handles.session); i++) {
 		u32 handle;
 
-		if (!space->session_tbl[i])
+		if (!space->handles.session[i])
 			continue;
 
-		rc = tpm2_load_context(chip, src->session_buf, &offset, &handle);
+		rc = tpm2_load_context(chip, src->buffers->session, &offset, &handle);
 		if (rc == -ENOENT) {
-			space->session_tbl[i] = 0;
+			space->handles.session[i] = 0;
 			continue;
 		}
 		if (rc)
 			return rc;
-		if (handle != space->session_tbl[i]) {
+		if (handle != space->handles.session[i]) {
 			unsigned int j;
 
 			dev_warn(&chip->dev, "session restored to wrong handle\n");
-			for (j = 0; j < ARRAY_SIZE(space->session_tbl); j++)
-				if (space->session_tbl[j] == handle)
+			for (j = 0; j < ARRAY_SIZE(space->handles.session); j++)
+				if (space->handles.session[j] == handle)
 					break;
-			if (j == ARRAY_SIZE(space->session_tbl))
+			if (j == ARRAY_SIZE(space->handles.session))
 				tpm2_flush_context(chip, handle);
 			return -EFAULT;
 		}
@@ -223,9 +210,9 @@ static int tpm2_map_command(struct tpm_chip *chip, u32 attrs, u8 *cmd)
 			continue;
 
 		slot = 0xFFFFFF - (handle & 0xFFFFFF);
-		if (slot >= ARRAY_SIZE(space->context_tbl) || !space->context_tbl[slot])
+		if (slot >= ARRAY_SIZE(space->handles.context) || !space->handles.context[slot])
 			return -EINVAL;
-		put_unaligned_be32(space->context_tbl[slot], p);
+		put_unaligned_be32(space->handles.context[slot], p);
 	}
 
 	return 0;
@@ -275,10 +262,7 @@ int tpm2_prepare_space(struct tpm_chip *chip, const struct tpm_space *space,
 	if (rc)
 		return rc;
 
-	memcpy(chip->work_space.context_tbl, space->context_tbl,
-	       sizeof(space->context_tbl));
-	memcpy(chip->work_space.session_tbl, space->session_tbl,
-	       sizeof(space->session_tbl));
+	chip->work_space.handles = space->handles;
 
 	rc = tpm2_load_space(chip, space);
 	if (rc)
@@ -301,14 +285,14 @@ static bool tpm2_add_session(struct tpm_chip *chip, u32 handle)
 	struct tpm_space *space = &chip->work_space;
 	int i;
 
-	for (i = 0; i < ARRAY_SIZE(space->session_tbl); i++)
-		if (space->session_tbl[i] == 0)
+	for (i = 0; i < ARRAY_SIZE(space->handles.session); i++)
+		if (space->handles.session[i] == 0)
 			break;
 
-	if (i == ARRAY_SIZE(space->session_tbl))
+	if (i == ARRAY_SIZE(space->handles.session))
 		return false;
 
-	space->session_tbl[i] = handle;
+	space->handles.session[i] = handle;
 	return true;
 }
 
@@ -316,17 +300,17 @@ static u32 tpm2_map_to_vhandle(struct tpm_space *space, u32 phandle, bool alloc)
 {
 	int i;
 
-	for (i = 0; i < ARRAY_SIZE(space->context_tbl); i++) {
+	for (i = 0; i < ARRAY_SIZE(space->handles.context); i++) {
 		if (alloc) {
-			if (!space->context_tbl[i]) {
-				space->context_tbl[i] = phandle;
+			if (!space->handles.context[i]) {
+				space->handles.context[i] = phandle;
 				break;
 			}
-		} else if (space->context_tbl[i] == phandle)
+		} else if (space->handles.context[i] == phandle)
 			break;
 	}
 
-	if (i == ARRAY_SIZE(space->context_tbl))
+	if (i == ARRAY_SIZE(space->handles.context))
 		return 0;
 
 	return TPM2_HT_TRANSIENT | (0xFFFFFF - i);
@@ -423,45 +407,46 @@ static int tpm2_map_response_body(struct tpm_chip *chip, u8 *rsp, size_t len)
 static int tpm2_save_space(struct tpm_chip *chip, struct tpm_space *dst)
 {
 	struct tpm_space *space = &chip->work_space;
+	struct tpm_space_buffers *buffers = space->buffers;
 	unsigned int context_size = 0;
 	unsigned int session_size = 0;
 	int i;
 	int rc;
 
-	for (i = 0; i < ARRAY_SIZE(space->context_tbl); i++) {
-		if (!(space->context_tbl[i] && ~space->context_tbl[i]))
+	for (i = 0; i < ARRAY_SIZE(space->handles.context); i++) {
+		if (!(space->handles.context[i] && ~space->handles.context[i]))
 			continue;
 
-		rc = tpm2_save_context(chip, space->context_tbl[i],
-				       space->context_buf, space->buf_size,
+		rc = tpm2_save_context(chip, space->handles.context[i],
+				       buffers->context, sizeof(buffers->context),
 				       &context_size);
 		if (rc == -ENOENT) {
-			space->context_tbl[i] = 0;
+			space->handles.context[i] = 0;
 			continue;
 		} else if (rc)
 			return rc;
 
-		tpm2_flush_context(chip, space->context_tbl[i]);
-		space->context_tbl[i] = ~0;
+		tpm2_flush_context(chip, space->handles.context[i]);
+		space->handles.context[i] = ~0;
 	}
 
-	for (i = 0; i < ARRAY_SIZE(space->session_tbl); i++) {
-		if (!space->session_tbl[i])
+	for (i = 0; i < ARRAY_SIZE(space->handles.session); i++) {
+		if (!space->handles.session[i])
 			continue;
 
-		rc = tpm2_save_context(chip, space->session_tbl[i],
-				       space->session_buf, space->buf_size,
+		rc = tpm2_save_context(chip, space->handles.session[i],
+				       buffers->session, sizeof(buffers->session),
 				       &session_size);
 		if (rc == -ENOENT)
-			space->session_tbl[i] = 0;
+			space->handles.session[i] = 0;
 		else if (rc)
 			return rc;
 	}
 
 	if (context_size)
-		memcpy(dst->context_buf, space->context_buf, context_size);
+		memcpy(dst->buffers->context, buffers->context, context_size);
 	if (session_size)
-		memcpy(dst->session_buf, space->session_buf, session_size);
+		memcpy(dst->buffers->session, buffers->session, session_size);
 
 	return 0;
 }
@@ -489,10 +474,7 @@ int tpm2_commit_space(struct tpm_chip *chip, struct tpm_space *space,
 
 	*bufsiz = be32_to_cpu(header->length);
 
-	memcpy(space->context_tbl, chip->work_space.context_tbl,
-	       sizeof(space->context_tbl));
-	memcpy(space->session_tbl, chip->work_space.session_tbl,
-	       sizeof(space->session_tbl));
+	space->handles = chip->work_space.handles;
 
 	return 0;
 
