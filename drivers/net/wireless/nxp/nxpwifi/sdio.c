@@ -383,6 +383,9 @@ nxpwifi_sdio_remove(struct sdio_func *func)
 	if (!card)
 		return;
 
+	/* Wait for a running reset or dump and block new ones */
+	disable_work_sync(&card->work);
+
 	wait_for_completion(&card->fw_done);
 
 	adapter = card->adapter;
@@ -456,15 +459,29 @@ static int nxpwifi_sdio_suspend(struct device *dev)
 	return ret;
 }
 
+/* card->work may destroy adapter->workqueue, so it must not run on it. */
+static void nxpwifi_sdio_queue_work(struct sdio_mmc_card *card, int bit)
+{
+	unsigned long *flags = &card->adapter->work_flags;
+
+	if (test_and_set_bit(bit, &card->work_flags))
+		return;
+
+	if (test_bit(NXPWIFI_SURPRISE_REMOVED, flags) ||
+	    test_bit(NXPWIFI_IS_CMD_TIMEDOUT, flags) ||
+	    test_bit(NXPWIFI_IS_SUSPENDED, flags))
+		return;
+
+	schedule_work(&card->work);
+}
+
 static void nxpwifi_sdio_coredump(struct device *dev)
 {
 	struct sdio_func *func = dev_to_sdio_func(dev);
 	struct sdio_mmc_card *card;
 
 	card = sdio_get_drvdata(func);
-	if (!test_and_set_bit(NXPWIFI_IFACE_WORK_DEVICE_DUMP,
-			      &card->work_flags))
-		nxpwifi_queue_work(card->adapter, &card->work);
+	nxpwifi_sdio_queue_work(card, NXPWIFI_IFACE_WORK_DEVICE_DUMP);
 }
 
 /* WLAN IDs */
@@ -2162,19 +2179,12 @@ static void nxpwifi_sdio_work(struct work_struct *work)
 /* Schedule SDIO card reset. */
 static void nxpwifi_sdio_card_reset(struct nxpwifi_adapter *adapter)
 {
-	struct sdio_mmc_card *card = adapter->card;
-
-	if (!test_and_set_bit(NXPWIFI_IFACE_WORK_CARD_RESET, &card->work_flags))
-		nxpwifi_queue_work(adapter, &card->work);
+	nxpwifi_sdio_queue_work(adapter->card, NXPWIFI_IFACE_WORK_CARD_RESET);
 }
 
 static void nxpwifi_sdio_device_dump(struct nxpwifi_adapter *adapter)
 {
-	struct sdio_mmc_card *card = adapter->card;
-
-	if (!test_and_set_bit(NXPWIFI_IFACE_WORK_DEVICE_DUMP,
-			      &card->work_flags))
-		nxpwifi_queue_work(adapter, &card->work);
+	nxpwifi_sdio_queue_work(adapter->card, NXPWIFI_IFACE_WORK_DEVICE_DUMP);
 }
 
 /* Dump SDIO function and scratch registers into drv_buf. */
