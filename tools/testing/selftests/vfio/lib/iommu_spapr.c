@@ -60,6 +60,75 @@ int vfio_iommu_spapr_tce_get_default(struct iommu *iommu,
 	return 0;
 }
 
+int vfio_iommu_spapr_tce_create_window(struct iommu *iommu, u32 page_shift,
+				       u64 size, u32 levels,
+				       struct iommu_spapr_window *window)
+{
+	struct vfio_iommu_spapr_tce_create args = {
+		.argsz = sizeof(args),
+		.page_shift = page_shift,
+		.window_size = size,
+		.levels = levels,
+	};
+
+	if (ioctl(iommu->container_fd, VFIO_IOMMU_SPAPR_TCE_CREATE, &args))
+		return -errno;
+
+	*window = (struct iommu_spapr_window){
+		.start = args.start_addr,
+		.size = size,
+		.page_shift = page_shift,
+		.valid = true,
+		.owned = true,
+	};
+
+	return 0;
+}
+
+int vfio_iommu_spapr_tce_remove_window(struct iommu *iommu, u64 start_addr)
+{
+	struct vfio_iommu_spapr_tce_remove args = {
+		.argsz = sizeof(args),
+		.start_addr = start_addr,
+	};
+
+	if (ioctl(iommu->container_fd, VFIO_IOMMU_SPAPR_TCE_REMOVE, &args))
+		return -errno;
+
+	return 0;
+}
+
+static int __vfio_iommu_spapr_register(struct iommu *iommu, unsigned long cmd,
+				       void *vaddr, u64 size)
+{
+	struct vfio_iommu_spapr_register_memory args = {
+		.argsz = sizeof(args),
+		.vaddr = (u64)vaddr,
+		.size = size,
+	};
+
+	if (ioctl(iommu->container_fd, cmd, &args))
+		return -errno;
+
+	return 0;
+}
+
+int vfio_iommu_spapr_register_memory(struct iommu *iommu, void *vaddr,
+				     u64 size)
+{
+	return __vfio_iommu_spapr_register(iommu,
+					   VFIO_IOMMU_SPAPR_REGISTER_MEMORY,
+					   vaddr, size);
+}
+
+int vfio_iommu_spapr_unregister_memory(struct iommu *iommu, void *vaddr,
+				       u64 size)
+{
+	return __vfio_iommu_spapr_register(iommu,
+					   VFIO_IOMMU_SPAPR_UNREGISTER_MEMORY,
+					   vaddr, size);
+}
+
 void iommu_spapr_init(struct iommu *iommu)
 {
 	static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -87,6 +156,97 @@ void iommu_spapr_init(struct iommu *iommu)
 	}
 
 	pthread_mutex_unlock(&lock);
+}
+
+u32 iommu_spapr_ddw_max_page_shift(const struct iommu *iommu)
+{
+	const struct iommu_spapr *spapr = &iommu->spapr;
+
+	if (!spapr->ddw_supported || !spapr->pgsizes)
+		return 0;
+
+	return 63 - __builtin_clzll(spapr->pgsizes);
+}
+
+int iommu_spapr_ddw_create(struct iommu *iommu, u32 page_shift, u64 size,
+			   u32 levels)
+{
+	struct iommu_spapr *spapr = &iommu->spapr;
+	struct iommu_spapr_window window;
+	u64 default_last, last;
+	int ret;
+
+	VFIO_ASSERT_TRUE(spapr->initialized, "sPAPR IOMMU is not initialized\n");
+
+	if (!spapr->ddw_supported)
+		return -EOPNOTSUPP;
+
+	/*
+	 * If the platform only supports 1 window in total, the default window
+	 * already occupies it, leaving no additional dynamic window available.
+	 * The default window is never removed to make room.
+	 */
+	if (spapr->max_windows <= 1)
+		return -ENOSPC;
+
+	/* Only one selftest-owned window at a time. */
+	if (spapr->ddw.valid)
+		return -EEXIST;
+
+	if (page_shift >= 64 || !(spapr->pgsizes & (1ULL << page_shift)))
+		return -EINVAL;
+
+	if (!size || size < (1ULL << page_shift))
+		return -EINVAL;
+
+	ret = vfio_iommu_spapr_tce_create_window(iommu, page_shift, size, levels,
+						 &window);
+	if (ret)
+		return ret;
+
+	/*
+	 * The kernel now owns a window on our behalf. Record it right away so
+	 * that it can be removed, whatever the checks below conclude.
+	 */
+	spapr->ddw = window;
+
+	if (!iommu_spapr_window_last(&window, &last) ||
+	    !iommu_spapr_window_last(&spapr->default_window, &default_last))
+		goto bad_window;
+
+	/* The new window must not overlap the platform's default window. */
+	if (window.start <= default_last && spapr->default_window.start <= last)
+		goto bad_window;
+
+	spapr->active = &spapr->ddw;
+	return 0;
+
+bad_window:
+	/* Hand the unusable window back; it is never made active. */
+	ret = vfio_iommu_spapr_tce_remove_window(iommu, window.start);
+	if (!ret)
+		spapr->ddw = (struct iommu_spapr_window){};
+
+	return ret ?: -EOVERFLOW;
+}
+
+int iommu_spapr_ddw_remove(struct iommu *iommu)
+{
+	struct iommu_spapr *spapr = &iommu->spapr;
+	int ret;
+
+	/* Only windows created by the selftest may be removed. */
+	if (!spapr->ddw.valid || !spapr->ddw.owned)
+		return -ENOENT;
+
+	ret = vfio_iommu_spapr_tce_remove_window(iommu, spapr->ddw.start);
+	if (ret)
+		return ret;
+
+	spapr->ddw = (struct iommu_spapr_window){};
+	spapr->active = &spapr->default_window;
+
+	return 0;
 }
 
 struct iommu_iova_range *iommu_spapr_iova_ranges(struct iommu *iommu,
