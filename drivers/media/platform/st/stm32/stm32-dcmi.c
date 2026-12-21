@@ -1527,11 +1527,13 @@ MODULE_DEVICE_TABLE(of, stm32_dcmi_of_match);
 static int dcmi_open(struct file *file)
 {
 	struct stm32_dcmi *dcmi = video_drvdata(file);
-	struct v4l2_subdev *sd = dcmi->source;
+	struct v4l2_subdev *sd;
 	int ret;
 
 	if (mutex_lock_interruptible(&dcmi->lock))
 		return -ERESTARTSYS;
+
+	sd = dcmi->source;
 
 	ret = v4l2_fh_open(file);
 	if (ret < 0)
@@ -1845,6 +1847,7 @@ static int dcmi_framesizes_init(struct stm32_dcmi *dcmi)
 static int dcmi_graph_notify_complete(struct v4l2_async_notifier *notifier)
 {
 	struct stm32_dcmi *dcmi = notifier_to_dcmi(notifier);
+	struct v4l2_subdev *source;
 	int ret;
 
 	/*
@@ -1852,47 +1855,55 @@ static int dcmi_graph_notify_complete(struct v4l2_async_notifier *notifier)
 	 * we search for the source subdevice
 	 * in order to expose it through V4L2 interface
 	 */
-	dcmi->source = media_entity_to_v4l2_subdev(dcmi_find_source(dcmi));
-	if (!dcmi->source) {
+	source = media_entity_to_v4l2_subdev(dcmi_find_source(dcmi));
+	if (!source) {
 		dev_err(dcmi->dev, "Source subdevice not found\n");
 		return -ENODEV;
 	}
+
+	/*
+	 * The video device is already registered, so serialize the format
+	 * setup below against open() and the ioctls.
+	 */
+	mutex_lock(&dcmi->lock);
+
+	dcmi->source = source;
 
 	dcmi->vdev->ctrl_handler = dcmi->source->ctrl_handler;
 
 	ret = dcmi_formats_init(dcmi);
 	if (ret) {
 		dev_err(dcmi->dev, "No supported mediabus format found\n");
-		return ret;
+		goto unlock;
 	}
 
 	ret = dcmi_framesizes_init(dcmi);
 	if (ret) {
 		dev_err(dcmi->dev, "Could not initialize framesizes\n");
-		return ret;
+		goto unlock;
 	}
 
 	ret = dcmi_get_sensor_bounds(dcmi, &dcmi->sd_bounds);
 	if (ret) {
 		dev_err(dcmi->dev, "Could not get sensor bounds\n");
-		return ret;
+		goto unlock;
 	}
 
 	ret = dcmi_set_default_fmt(dcmi);
 	if (ret) {
 		dev_err(dcmi->dev, "Could not set default format\n");
-		return ret;
+		goto unlock;
 	}
 
 	ret = devm_request_threaded_irq(dcmi->dev, dcmi->irq, dcmi_irq_callback,
 					dcmi_irq_thread, IRQF_ONESHOT,
 					dev_name(dcmi->dev), dcmi);
-	if (ret) {
+	if (ret)
 		dev_err(dcmi->dev, "Unable to request irq %d\n", dcmi->irq);
-		return ret;
-	}
 
-	return 0;
+unlock:
+	mutex_unlock(&dcmi->lock);
+	return ret;
 }
 
 static void dcmi_graph_notify_unbind(struct v4l2_async_notifier *notifier,
