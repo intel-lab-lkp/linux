@@ -850,9 +850,11 @@ static int tcf_ct_handle_fragments(struct net *net, struct sk_buff *skb,
 				   bool *skb_is_ours)
 {
 	enum ip_conntrack_info ctinfo;
+	bool at_ingress, skip_egress;
 	struct tc_skb_cb cb;
 	struct nf_conn *ct;
 	int err = 0;
+	u8 tc_depth;
 	bool frag;
 	u8 proto;
 
@@ -873,12 +875,18 @@ static int tcf_ct_handle_fragments(struct net *net, struct sk_buff *skb,
 		return 0;
 
 	cb = *tc_skb_cb(skb);
+	at_ingress = skb_at_tc_ingress(skb);
+	skip_egress = skb->nf_skip_egress;
+	tc_depth = skb->tc_depth;
 	err = nf_ct_handle_fragments(net, skb, zone, family, &proto, &cb.mru);
 	if (err)
 		return err;
 
 	*defrag = true;
 	*tc_skb_cb(skb) = cb;
+	skb->tc_at_ingress = at_ingress;
+	skb->nf_skip_egress = skip_egress;
+	skb->tc_depth = tc_depth;
 
 	return 0;
 }
