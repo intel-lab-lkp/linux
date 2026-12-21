@@ -3779,12 +3779,6 @@ int __cold open_ctree(struct super_block *sb, struct btrfs_fs_devices *fs_device
 		goto fail_cleaner;
 	}
 
-	/*
-	 * Starts a transaction, must be called after the transaction kthread
-	 * is initialized.
-	 */
-	btrfs_zoned_reserve_data_reloc_bg(fs_info);
-
 	ret = btrfs_read_qgroup_config(fs_info);
 	if (ret)
 		goto fail_trans_kthread;
@@ -3800,6 +3794,14 @@ int __cold open_ctree(struct super_block *sb, struct btrfs_fs_devices *fs_device
 		if (ret)
 			goto fail_qgroup;
 	}
+
+	/*
+	 * Starts a transaction, must be called after the transaction kthread
+	 * is initialized and after log replay: btrfs_replay_log() expects the
+	 * log root to belong to the transaction after the last committed one,
+	 * so no transaction may be started before it.
+	 */
+	btrfs_zoned_reserve_data_reloc_bg(fs_info);
 
 	fs_info->fs_root = btrfs_get_fs_root(fs_info, BTRFS_FS_TREE_OBJECTID, true);
 	if (IS_ERR(fs_info->fs_root)) {
