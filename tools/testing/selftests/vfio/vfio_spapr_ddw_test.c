@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Tests for the dynamic DMA window (DDW) interface of the sPAPR TCE v2 IOMMU:
- * window discovery, creation and removal, and mapping into the windows with raw
- * ioctls. The tests do not depend on each other: every test that needs a
- * dynamic window creates one and removes it again before returning. The
+ * Tests for the sPAPR TCE v2 IOMMU: discovery, creation and removal of dynamic
+ * DMA windows (DDW), and mapping into them with raw ioctls and with the
+ * library's helpers. The tests do not depend on each other: every test that
+ * needs a dynamic window creates one and removes it again before returning. The
  * platform's default window is never removed.
  *
  * The tests need a PCI device in an IOMMU group of a PowerPC host that
@@ -603,6 +603,236 @@ TEST_F(vfio_spapr_ddw_test, cleanup_order)
 
 	ASSERT_EQ(0, vfio_iommu_spapr_unregister_memory(self->iommu, vaddr, map_size));
 	ASSERT_EQ(0, munmap(vaddr, map_size));
+}
+
+static void *mmap_anon(size_t size)
+{
+	void *vaddr = mmap(NULL, size, PROT_READ | PROT_WRITE,
+			   MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
+
+	VFIO_ASSERT_NE(vaddr, MAP_FAILED);
+	return vaddr;
+}
+
+/*
+ * Map and unmap with the library helpers, which register the memory with the
+ * IOMMU as the sPAPR TCE v2 IOMMU requires. The variants run the same test in
+ * the platform's default window and in a window created by the selftest.
+ */
+FIXTURE(vfio_spapr_dma_map_test) {
+	struct iommu *iommu;
+	struct vfio_pci_device *device;
+	struct iova_allocator *iova_allocator;
+};
+
+FIXTURE_VARIANT(vfio_spapr_dma_map_test) {
+	const char *iommu_mode;
+	bool dynamic_window;
+};
+
+FIXTURE_VARIANT_ADD(vfio_spapr_dma_map_test, default_window) {
+	.iommu_mode = MODE_VFIO_SPAPR_TCE_V2_IOMMU,
+	.dynamic_window = false,
+};
+
+FIXTURE_VARIANT_ADD(vfio_spapr_dma_map_test, dynamic_window) {
+	.iommu_mode = MODE_VFIO_SPAPR_TCE_V2_IOMMU,
+	.dynamic_window = true,
+};
+
+FIXTURE_SETUP(vfio_spapr_dma_map_test)
+{
+	struct iommu_spapr *spapr;
+	u32 page_shift;
+
+	if (!device_bdf)
+		SKIP(return, "No BDF provided\n");
+
+	self->iommu = iommu_init(variant->iommu_mode);
+	self->device = vfio_pci_device_init(device_bdf, self->iommu);
+	spapr = &self->iommu->spapr;
+
+	if (variant->dynamic_window) {
+		if (!spapr->ddw_supported)
+			SKIP(return, "Dynamic DMA windows not supported\n");
+		if (spapr->max_windows <= 1)
+			SKIP(return, "No additional dynamic DMA window available\n");
+
+		page_shift = ddw_page_shift(spapr);
+		if (!ddw_anon_mappable(page_shift))
+			SKIP(return, "No base pages for TCE page size 2^%u\n", page_shift);
+		ASSERT_EQ(0, iommu_spapr_ddw_create(self->iommu, page_shift,
+						    ddw_size(page_shift),
+						    spapr->levels ?: 1));
+	}
+
+	self->iova_allocator = iova_allocator_init(self->iommu);
+}
+
+FIXTURE_TEARDOWN(vfio_spapr_dma_map_test)
+{
+	struct iommu_spapr *spapr = self->iommu ? &self->iommu->spapr : NULL;
+
+	if (self->iova_allocator)
+		iova_allocator_cleanup(self->iova_allocator);
+
+	if (spapr && spapr->ddw.valid)
+		EXPECT_EQ(0, iommu_spapr_ddw_remove(self->iommu));
+
+	vfio_pci_device_cleanup(self->device);
+	iommu_cleanup(self->iommu);
+}
+
+TEST_F(vfio_spapr_dma_map_test, map_unmap)
+{
+	struct iommu_spapr *spapr = &self->iommu->spapr;
+	const u32 shift = variant->dynamic_window ?
+			  ddw_page_shift(spapr) : SPAPR_DEFAULT_WINDOW_PAGE_SHIFT;
+	const u64 map_size = ddw_map_size(shift);
+	struct dma_region region = {};
+	u64 unmapped;
+	void *vaddr;
+
+	vaddr = mmap_anon(map_size);
+
+	region.vaddr = vaddr;
+	region.size = map_size;
+	region.iova = iova_allocator_alloc(self->iova_allocator, map_size);
+
+	/* The IOVA came from the window that the variant selected. */
+	ASSERT_TRUE(iommu_spapr_iova_inside_window(spapr->active, region.iova,
+						   region.size));
+
+	/* Registers the memory, then maps it. */
+	ASSERT_EQ(0, __iommu_map(self->iommu, &region));
+	ASSERT_TRUE(region.registered);
+	ASSERT_EQ(region.iova, to_iova(self->device, vaddr));
+
+	/* Unmaps, then unregisters the memory. */
+	ASSERT_EQ(0, __iommu_unmap(self->iommu, &region, &unmapped));
+	ASSERT_EQ(unmapped, region.size);
+	ASSERT_FALSE(region.registered);
+	ASSERT_NE(0, __to_iova(self->device, vaddr, NULL));
+
+	/* Nothing is left registered. */
+	ASSERT_EQ(0, vfio_iommu_spapr_register_memory(self->iommu, vaddr, map_size));
+	ASSERT_EQ(0, vfio_iommu_spapr_unregister_memory(self->iommu, vaddr, map_size));
+
+	ASSERT_EQ(0, munmap(vaddr, map_size));
+}
+
+TEST_F(vfio_spapr_dma_map_test, map_unmap_all)
+{
+	struct iommu_spapr *spapr = &self->iommu->spapr;
+	const u32 shift = variant->dynamic_window ?
+			  ddw_page_shift(spapr) : SPAPR_DEFAULT_WINDOW_PAGE_SHIFT;
+	const u64 map_size = ddw_map_size(shift);
+	struct dma_region regions[3] = {};
+	u64 unmapped;
+	void *vaddr;
+	int i;
+
+	vaddr = mmap_anon(ARRAY_SIZE(regions) * map_size);
+
+	for (i = 0; i < ARRAY_SIZE(regions); i++) {
+		regions[i].vaddr = vaddr + i * map_size;
+		regions[i].size = map_size;
+		regions[i].iova = iova_allocator_alloc(self->iova_allocator, map_size);
+		ASSERT_EQ(0, __iommu_map(self->iommu, &regions[i]));
+	}
+
+	ASSERT_EQ(0, __iommu_unmap_all(self->iommu, &unmapped));
+	ASSERT_EQ(unmapped, ARRAY_SIZE(regions) * map_size);
+	ASSERT_TRUE(list_empty(&self->iommu->dma_regions));
+
+	for (i = 0; i < ARRAY_SIZE(regions); i++)
+		ASSERT_FALSE(regions[i].registered);
+
+	ASSERT_EQ(0, munmap(vaddr, ARRAY_SIZE(regions) * map_size));
+}
+
+TEST_F(vfio_spapr_dma_map_test, repeated_map_unmap)
+{
+	struct iommu_spapr *spapr = &self->iommu->spapr;
+	const u32 shift = variant->dynamic_window ?
+			  ddw_page_shift(spapr) : SPAPR_DEFAULT_WINDOW_PAGE_SHIFT;
+	const u64 map_size = ddw_map_size(shift);
+	struct dma_region region = {};
+	void *vaddr;
+	int i;
+
+	vaddr = mmap_anon(map_size);
+
+	region.vaddr = vaddr;
+	region.size = map_size;
+	region.iova = iova_allocator_alloc(self->iova_allocator, map_size);
+
+	for (i = 0; i < 32; i++) {
+		ASSERT_EQ(0, __iommu_map(self->iommu, &region));
+		ASSERT_EQ(region.iova, to_iova(self->device, vaddr));
+		ASSERT_EQ(0, __iommu_unmap(self->iommu, &region, NULL));
+		ASSERT_FALSE(region.registered);
+	}
+
+	ASSERT_EQ(0, munmap(vaddr, map_size));
+}
+
+/*
+ * A window with a large TCE page size needs memory that is backed by pages at
+ * least as large (the kernel refuses to map smaller backing pages). Map
+ * hugetlb memory into such a window. The generic hugepage tests stay in the
+ * default window, which has a fixed small page size.
+ */
+TEST_F(vfio_spapr_ddw_test, map_hugepage_in_window)
+{
+	static const struct {
+		u32 shift;
+		int flag;
+	} sizes[] = {
+		{ 30, MAP_HUGE_1GB },
+		{ 24, MAP_HUGE_16MB },
+		{ 21, MAP_HUGE_2MB },
+	};
+	struct iommu_spapr *spapr = self->spapr;
+	struct dma_region region = {};
+	u64 unmapped, size;
+	void *vaddr = MAP_FAILED;
+	u32 page_shift = 0;
+	int i;
+
+	SKIP_IF_NO_DDW(self);
+
+	for (i = 0; i < ARRAY_SIZE(sizes); i++) {
+		if (!(spapr->pgsizes & (1ULL << sizes[i].shift)))
+			continue;
+
+		page_shift = sizes[i].shift;
+		vaddr = mmap(NULL, 1ULL << page_shift, PROT_READ | PROT_WRITE,
+			     MAP_ANONYMOUS | MAP_PRIVATE | MAP_HUGETLB |
+			     sizes[i].flag, -1, 0);
+		if (vaddr != MAP_FAILED)
+			break;
+	}
+
+	if (vaddr == MAP_FAILED)
+		SKIP(return, "No hugetlb size usable as TCE page size available\n");
+
+	size = 1ULL << max_t(u32, page_shift + 2, 28);
+	ASSERT_EQ(0, iommu_spapr_ddw_create(self->iommu, page_shift, size,
+					    spapr->levels ?: 1));
+
+	region.vaddr = vaddr;
+	region.size = 1ULL << page_shift;
+	region.iova = spapr->ddw.start;
+
+	ASSERT_EQ(0, __iommu_map(self->iommu, &region));
+	ASSERT_EQ(region.iova, to_iova(self->device, vaddr));
+	ASSERT_EQ(0, __iommu_unmap(self->iommu, &region, &unmapped));
+	ASSERT_EQ(unmapped, region.size);
+	ASSERT_FALSE(region.registered);
+
+	ASSERT_EQ(0, iommu_spapr_ddw_remove(self->iommu));
+	ASSERT_EQ(0, munmap(vaddr, 1ULL << page_shift));
 }
 
 static bool is_bdf_str(const char *str)
