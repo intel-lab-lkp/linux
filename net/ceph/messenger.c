@@ -611,6 +611,7 @@ void ceph_con_close(struct ceph_connection *con)
 	ceph_con_reset_protocol(con);
 	ceph_con_reset_session(con);
 	cancel_con(con);
+	WRITE_ONCE(con->gen, con->gen + 1);
 	mutex_unlock(&con->mutex);
 }
 EXPORT_SYMBOL(ceph_con_close);
@@ -1460,6 +1461,7 @@ void ceph_con_process_message(struct ceph_connection *con)
 		con->peer_name = msg->hdr.src;
 
 	con->in_seq++;
+	con->dispatch_gen = con->gen;
 	mutex_unlock(&con->mutex);
 
 	dout("===== %p %llu from %s%lld %d=%s len %d+%d+%d (%u %u %u) =====\n",

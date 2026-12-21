@@ -2843,6 +2843,7 @@ static int process_session_reset(struct ceph_connection *con,
 		ceph_pr_addr(&con->peer_addr));
 	ceph_con_reset_session(con);
 
+	con->dispatch_gen = con->gen;
 	mutex_unlock(&con->mutex);
 	if (con->ops->peer_reset)
 		con->ops->peer_reset(con);

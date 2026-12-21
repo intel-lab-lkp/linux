@@ -497,6 +497,15 @@ struct ceph_connection {
 
 	struct mutex mutex;
 
+	/*
+	 * Bumped by ceph_con_close() under #mutex.  #dispatch_gen is the
+	 * value it had when the message (or peer reset) being handed to
+	 * ops->dispatch (->peer_reset) was received: the connection worker
+	 * runs one at a time, so it's stable while that callback runs.
+	 */
+	u32 gen;
+	u32 dispatch_gen;
+
 	/* out queue */
 
 	/**
@@ -615,6 +624,16 @@ extern void ceph_con_open(struct ceph_connection *con,
 			  struct ceph_entity_addr *addr);
 extern bool ceph_con_opened(struct ceph_connection *con);
 extern void ceph_con_close(struct ceph_connection *con);
+
+/*
+ * Called from ops->dispatch or ops->peer_reset: true if the connection
+ * was closed (and perhaps reopened) after the message or reset was
+ * received, i.e. it is from the session that ceph_con_close() ended.
+ */
+static inline bool ceph_con_dispatch_stale(struct ceph_connection *con)
+{
+	return READ_ONCE(con->gen) != con->dispatch_gen;
+}
 extern void ceph_con_send(struct ceph_connection *con, struct ceph_msg *msg);
 
 extern void ceph_msg_revoke(struct ceph_msg *msg);

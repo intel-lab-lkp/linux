@@ -886,6 +886,7 @@ static int process_connect(struct ceph_connection *con)
 		prepare_read_connect(con);
 
 		/* Tell ceph about it. */
+		con->dispatch_gen = con->gen;
 		mutex_unlock(&con->mutex);
 		if (con->ops->peer_reset)
 			con->ops->peer_reset(con);
