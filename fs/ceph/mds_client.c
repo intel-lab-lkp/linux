@@ -7754,9 +7754,23 @@ void ceph_mdsc_force_umount(struct ceph_mds_client *mdsc)
 			 * ignored, nor a reconnect sent.  Unless a new map
 			 * has moved the rank meanwhile (RESTARTING): that
 			 * daemon is owed one.
+			 *
+			 * One that was owed already went with a connection
+			 * that a move closed, or that carries nothing since:
+			 * the REQUEST_CLOSE is dropped or not answered, and
+			 * an open would be too.  Drop the session as a CLOSE
+			 * would; the requests open a new one.
 			 */
 			mutex_lock(&mdsc->mutex);
 			if (session->s_state == CEPH_MDS_SESSION_CLOSING) {
+				if (test_bit(CEPH_MDS_SESSION_NEED_RECONNECT,
+					     &session->s_recover_flags) &&
+				    mdsc->sessions[mds] == session) {
+					__unregister_session(mdsc, session);
+					session->s_state =
+						CEPH_MDS_SESSION_CLOSED;
+					wake_up_all(&mdsc->session_close_wq);
+				}
 				clear_bit(CEPH_MDS_SESSION_NEED_RECONNECT,
 					  &session->s_recover_flags);
 				clear_bit(CEPH_MDS_SESSION_RECONNECT_FAILED,
