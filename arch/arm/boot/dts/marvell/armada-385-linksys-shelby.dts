@@ -142,3 +142,26 @@
 		};
 	};
 };
+
+&pciec {
+	pinctrl-names = "default";
+	pinctrl-0 = <&pcie_reset_pins>;
+};
+
+&pcie1 {
+	/* 5GHz radio */
+	reset-gpios = <&gpio1 14 GPIO_ACTIVE_LOW>;
+};
+
+&pcie2 {
+	/* 2.4GHz radio */
+	reset-gpios = <&gpio1 13 GPIO_ACTIVE_LOW>;
+};
+
+&pinctrl {
+	pcie_reset_pins: pcie-reset-pins {
+		/* mpp45: 2.4GHz radio reset, mpp46: 5GHz radio reset */
+		marvell,pins = "mpp45", "mpp46";
+		marvell,function = "gpio";
+	};
+};
