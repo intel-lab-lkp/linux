@@ -734,7 +734,7 @@ static int raw_to_mcelsius_v2(struct mtk_thermal *mt, int sensno, s32 raw)
 	s32 tmp;
 
 	if (raw == 0)
-		return 0;
+		return THERMAL_TEMP_INVALID;
 
 	raw &= 0xfff;
 	g_gain = 10000 + (((mt->adc_ge - 512) * 10000) >> 12);
