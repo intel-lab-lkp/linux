@@ -429,6 +429,12 @@ static unsigned int rk35xx_get_max_clock(struct sdhci_host *host)
 	return clk_round_rate(pltfm_host->clk, ULONG_MAX);
 }
 
+static unsigned int rk35xx_get_min_clock(struct sdhci_host *host)
+{
+	/* The external clock provider supplies 375 kHz for identification. */
+	return 375000;
+}
+
 static void dwcmshc_check_auto_cmd23(struct mmc_host *mmc,
 				     struct mmc_request *mrq)
 {
@@ -780,9 +786,8 @@ static void dwcmshc_rk3568_set_clock(struct sdhci_host *host, unsigned int clock
 		return;
 	}
 
-	/* Rockchip platform only support 375KHz for identify mode */
 	if (clock <= 400000)
-		clock = 375000;
+		clock = rk35xx_get_min_clock(host);
 
 	err = clk_set_rate(pltfm_host->clk, clock);
 	if (err)
@@ -2050,6 +2055,7 @@ static const struct sdhci_ops sdhci_dwcmshc_rk35xx_ops = {
 	.set_bus_width		= sdhci_set_bus_width,
 	.set_uhs_signaling	= dwcmshc_set_uhs_signaling,
 	.get_max_clock		= rk35xx_get_max_clock,
+	.get_min_clock		= rk35xx_get_min_clock,
 	.reset			= rk35xx_sdhci_reset,
 	.adma_write_desc	= dwcmshc_adma_write_desc,
 	.irq			= dwcmshc_cqe_irq_handler,
