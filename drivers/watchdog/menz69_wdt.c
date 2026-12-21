@@ -104,6 +104,7 @@ static int men_z069_probe(struct mcb_device *dev,
 {
 	struct men_z069_drv *drv;
 	struct resource *mem;
+	int ret;
 
 	drv = devm_kzalloc_obj(&dev->dev, struct men_z069_drv);
 	if (!drv)
@@ -130,7 +131,11 @@ static int men_z069_probe(struct mcb_device *dev,
 	drv->wdt.parent = &dev->dev;
 	mcb_set_drvdata(dev, drv);
 
-	return watchdog_register_device(&drv->wdt);
+	ret = watchdog_register_device(&drv->wdt);
+	if (ret)
+		mcb_release_mem(mem);
+
+	return ret;
 
 release_mem:
 	mcb_release_mem(mem);
