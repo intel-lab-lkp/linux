@@ -2713,6 +2713,14 @@ static int dwc3_resume_common(struct dwc3 *dwc, pm_message_t msg)
 			if (ret)
 				return ret;
 			dwc3_set_prtcap(dwc, DWC3_GCTL_PRTCAP_HOST, true);
+
+			/*
+			 * Give the usb3 port some time to leave RxDetect before
+			 * the xhci driver issues HCRST so a connected device in
+			 * U3 can receive a warm reset.
+			 */
+			if (dwc->num_usb3_ports)
+				fsleep(2000);
 			break;
 		}
 		/* Restore GUSB2PHYCFG bits that were modified in suspend */
