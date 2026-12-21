@@ -965,6 +965,7 @@ static int __init hazptr_torture_init(void)
 	return 0;
 
 unwind:
+	atomic_inc(&n_hazptr_torture_error);
 	torture_init_end();
 	hazptr_torture_cleanup();
 	if (shutdown_secs) {
