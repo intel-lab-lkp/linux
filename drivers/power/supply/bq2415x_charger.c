@@ -854,12 +854,12 @@ static void bq2415x_set_autotimer(struct bq2415x_device *bq, int state)
 {
 	mutex_lock(&bq2415x_timer_mutex);
 
-	if (bq->autotimer == state) {
+	if (READ_ONCE(bq->autotimer) == state) {
 		mutex_unlock(&bq2415x_timer_mutex);
 		return;
 	}
 
-	bq->autotimer = state;
+	WRITE_ONCE(bq->autotimer, state);
 
 	if (state) {
 		schedule_delayed_work(&bq->work, BQ2415X_TIMER_TIMEOUT * HZ);
@@ -881,7 +881,7 @@ static void bq2415x_timer_error(struct bq2415x_device *bq, const char *msg)
 	if (bq->automode > 0)
 		bq->automode = 0;
 	bq2415x_set_mode(bq, BQ2415X_MODE_OFF);
-	bq2415x_set_autotimer(bq, 0);
+	WRITE_ONCE(bq->autotimer, 0);
 }
 
 /* delayed work function for auto resetting chip timer */
@@ -905,7 +905,7 @@ static void bq2415x_timer_work(struct work_struct *work)
 		bq->charge_status = charge;
 	}
 
-	if (!bq->autotimer)
+	if (!READ_ONCE(bq->autotimer))
 		return;
 
 	ret = bq2415x_exec_command(bq, BQ2415X_TIMER_RESET);
@@ -1045,7 +1045,7 @@ static int bq2415x_power_supply_get_property(struct power_supply *psy,
 
 static void bq2415x_power_supply_exit(struct bq2415x_device *bq)
 {
-	bq->autotimer = 0;
+	WRITE_ONCE(bq->autotimer, 0);
 	if (bq->automode > 0)
 		bq->automode = 0;
 	cancel_delayed_work_sync(&bq->work);
@@ -1120,7 +1120,7 @@ static ssize_t bq2415x_sysfs_show_timer(struct device *dev,
 	if (bq->timer_error)
 		return sysfs_emit(buf, "%s\n", bq->timer_error);
 
-	if (bq->autotimer)
+	if (READ_ONCE(bq->autotimer))
 		return sysfs_emit(buf, "auto\n");
 	return sysfs_emit(buf, "off\n");
 }
