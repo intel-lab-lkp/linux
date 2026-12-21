@@ -2460,11 +2460,6 @@
 		no-map;
 	};
 
-	firmware_mem: firmware-region@b0000000 {
-		reg = <0x0 0xb0000000 0x0 0x800000>;
-		no-map;
-	};
-
 	hyptz_reserved_mem: hyptz-reserved@beb00000 {
 		reg = <0x0 0xbeb00000 0x0 0x11500000>;
 		no-map;
@@ -2854,16 +2849,6 @@
 		no-map;
 	};
 
-	firmware_logs_mem: firmware-logs@d0040000 {
-		reg = <0x0 0xd0040000 0x0 0x10000>;
-		no-map;
-	};
-
-	firmware_audio_mem: firmware-audio@d0050000 {
-		reg = <0x0 0xd0050000 0x0 0x4000>;
-		no-map;
-	};
-
 	firmware_camera_mem: firmware-camera@d0054000 {
 		no-map;
 		reg = <0x0 0xd0054000 0x0 0x2000>;
@@ -2874,38 +2859,8 @@
 		no-map;
 	};
 
-	firmware_quantum_test_mem: firmware-quantum-test@d00f0000 {
-		reg = <0x0 0xd00f0000 0x0 0x10000>;
-		no-map;
-	};
-
-	tags_mem: tags@d0100000 {
-		reg = <0x0 0xd0100000 0x0 0x1200000>;
-		no-map;
-	};
-
-	qtee_mem: qtee@d1300000 {
-		reg = <0x0 0xd1300000 0x0 0x500000>;
-		no-map;
-	};
-
-	deepsleep_backup_mem: deepsleep-backup@d1800000 {
-		reg = <0x0 0xd1800000 0x0 0x100000>;
-		no-map;
-	};
-
 	trusted_apps_mem: trusted-apps@d1900000 {
 		reg = <0x0 0xd1900000 0x0 0x3800000>;
-		no-map;
-	};
-
-	tz_stat_mem: tz-stat@db100000 {
-		reg = <0x0 0xdb100000 0x0 0x100000>;
-		no-map;
-	};
-
-	cpucp_fw_mem: cpucp-fw@db200000 {
-		reg = <0x0 0xdb200000 0x0 0x100000>;
 		no-map;
 	};
 };
