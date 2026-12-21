@@ -845,12 +845,15 @@ static void __nfs4_file_put_access(struct nfs4_file *fp, int oflag)
 	might_lock(&fp->fi_lock);
 
 	if (atomic_dec_and_lock(&fp->fi_access[oflag], &fp->fi_lock)) {
-		struct nfsd_file *f1 = NULL;
+		struct nfsd_file *f1;
 		struct nfsd_file *f2 = NULL;
 
-		swap(f1, fp->fi_fds[oflag]);
-		if (atomic_read(&fp->fi_access[1 - oflag]) == 0)
-			swap(f2, fp->fi_fds[O_RDWR]);
+		f1 = fp->fi_fds[oflag];
+		WRITE_ONCE(fp->fi_fds[oflag], NULL);
+		if (atomic_read(&fp->fi_access[1 - oflag]) == 0) {
+			f2 = fp->fi_fds[O_RDWR];
+			WRITE_ONCE(fp->fi_fds[O_RDWR], NULL);
+		}
 		spin_unlock(&fp->fi_lock);
 		if (f1)
 			nfsd_file_put(f1);
@@ -6882,7 +6885,7 @@ static __be32 nfs4_get_vfs_file(struct svc_rqst *rqstp, struct nfs4_file *fp,
 
 		spin_lock(&fp->fi_lock);
 		if (!fp->fi_fds[oflag]) {
-			fp->fi_fds[oflag] = nf;
+			WRITE_ONCE(fp->fi_fds[oflag], nf);
 			nf = NULL;
 		}
 	}
@@ -7015,9 +7018,9 @@ static int nfsd4_check_conflicting_opens(struct nfs4_client *clp,
 	 */
 	smp_rmb();
 
-	if (fp->fi_fds[O_WRONLY])
+	if (READ_ONCE(fp->fi_fds[O_WRONLY]))
 		writes--;
-	if (fp->fi_fds[O_RDWR])
+	if (READ_ONCE(fp->fi_fds[O_RDWR]))
 		writes--;
 	if (writes > 0)
 		return -EAGAIN; /* There may be non-NFSv4 writers */
