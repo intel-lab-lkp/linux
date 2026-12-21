@@ -6,3 +6,4 @@
 #
 
 obj-y	+= nb04/
+obj-y	+= nbxx/

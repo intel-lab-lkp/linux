@@ -28662,6 +28662,7 @@ M:	Werner Sembach <wse@tuxedocomputers.com>
 M:	Aaron Erhardt <aer@tuxedocomputers.com>
 L:	platform-driver-x86@vger.kernel.org
 S:	Supported
+F:	Documentation/hwmon/tuxedo_nbxx_acpi_tuxi.rst
 F:	drivers/platform/x86/tuxedo/
 
 TW5864 VIDEO4LINUX DRIVER
