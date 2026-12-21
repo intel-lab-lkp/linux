@@ -915,6 +915,10 @@ static int __init hazptr_torture_init(void)
 		nest_acquire = 0;
 	}
 	reader_tasks = kzalloc_objs(reader_tasks[0], nrealreaders);
+	if (!reader_tasks && nrealreaders) {
+		firsterr = -ENOMEM;
+		goto unwind;
+	}
 	for (i = 0; i < nrealreaders; i++) {
 		firsterr = torture_create_kthread(hazptr_torture_reader, (void *)i,
 						  reader_tasks[i]);
