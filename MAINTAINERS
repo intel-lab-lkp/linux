@@ -4784,8 +4784,11 @@ F:	block/bfq-*
 BITLAND EC DRIVER
 M:	Luis Felipe Domínguez Vega <ldominguezvega@gmail.com>
 L:	platform-driver-x86@vger.kernel.org
+L:	linux-hwmon@vger.kernel.org
 S:	Maintained
 F:	Documentation/admin-guide/laptops/bitland-ec.rst
+F:	Documentation/hwmon/bitland-ec-hwmon.rst
+F:	drivers/hwmon/bitland-ec-hwmon.c
 F:	drivers/platform/x86/bitland-ec.c
 F:	include/linux/platform_data/x86/bitland-ec.h
 

@@ -55,6 +55,7 @@ Hardware Monitoring Kernel Drivers
    axiado-tsadc
    bcm54140
    bel-pfe
+   bitland-ec-hwmon
    bpa-rs600
    cgbc-hwmon
    chipcap2

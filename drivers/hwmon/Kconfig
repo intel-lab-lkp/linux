@@ -2866,6 +2866,18 @@ config SENSORS_ASUS_EC
 	  This driver can also be built as a module. If so, the module
 	  will be called asus_ec_sensors.
 
+config SENSORS_BITLAND_EC
+	tristate "Bitland EC fans on the Lenovo ThinkBook 16p Gen 2"
+	depends on BITLAND_EC
+	help
+	  If you say yes here you get fan speed and PWM duty monitoring,
+	  and switching each fan between full speed and the EC fan curve,
+	  for the Bitland embedded controller of the Lenovo ThinkBook 16p
+	  Gen 2 (AMD).
+
+	  This driver can also be built as a module. If so, the module
+	  will be called bitland-ec-hwmon.
+
 config SENSORS_HONOR_FMI
 	tristate "HONOR FMI-XX fan monitor"
 	depends on X86 && ACPI
