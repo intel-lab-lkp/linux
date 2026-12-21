@@ -11,6 +11,7 @@
 #include <linux/blkdev.h>
 #include <linux/fcntl.h>
 #include <linux/async.h>
+#include <linux/workqueue.h>
 #include <linux/ndctl.h>
 #include <linux/sched.h>
 #include <linux/cpu.h>
@@ -476,10 +477,17 @@ static int nvdimm_bus_match(struct device *dev, const struct device_driver *drv)
 }
 
 static ASYNC_DOMAIN_EXCLUSIVE(nd_async_domain);
+static struct workqueue_struct *nd_async_wq;
+
+struct nd_async_work {
+	struct work_struct work;
+	struct device *dev;
+};
 
 void nd_synchronize(void)
 {
 	async_synchronize_full_domain(&nd_async_domain);
+	flush_workqueue(nd_async_wq);
 }
 EXPORT_SYMBOL_GPL(nd_synchronize);
 
@@ -497,9 +505,12 @@ static void nd_async_device_register(void *d, async_cookie_t cookie)
 		put_device(parent);
 }
 
-static void nd_async_device_unregister(void *d, async_cookie_t cookie)
+static void nd_async_device_unregister(struct work_struct *work)
 {
-	struct device *dev = d;
+	struct nd_async_work *aw = container_of(work, struct nd_async_work, work);
+	struct device *dev = aw->dev;
+
+	kfree(aw);
 
 	/* flush bus operations before delete */
 	nvdimm_bus_lock(dev);
@@ -555,7 +566,9 @@ void nd_device_unregister(struct device *dev, enum nd_async_mode mode)
 	bool killed;
 
 	switch (mode) {
-	case ND_ASYNC:
+	case ND_ASYNC: {
+		struct nd_async_work *aw;
+
 		/*
 		 * In the async case this is being triggered with the
 		 * device lock held and the unregistration work needs to
@@ -565,10 +578,13 @@ void nd_device_unregister(struct device *dev, enum nd_async_mode mode)
 		if (!kill_device(dev))
 			return;
 
+		aw = kmalloc_obj(*aw, GFP_KERNEL | __GFP_NOFAIL);
+		aw->dev = dev;
+		INIT_WORK(&aw->work, nd_async_device_unregister);
 		get_device(dev);
-		async_schedule_domain(nd_async_device_unregister, dev,
-				&nd_async_domain);
+		queue_work(nd_async_wq, &aw->work);
 		break;
+	}
 	case ND_SYNC:
 		/*
 		 * In the sync case the device is being unregistered due
@@ -1286,9 +1302,13 @@ int __init nvdimm_bus_init(void)
 {
 	int rc;
 
+	nd_async_wq = alloc_workqueue("nd_async", WQ_UNBOUND, 0);
+	if (!nd_async_wq)
+		return -ENOMEM;
+
 	rc = bus_register(&nvdimm_bus_type);
 	if (rc)
-		return rc;
+		goto err_bus;
 
 	rc = register_chrdev(0, "ndctl", &nvdimm_bus_fops);
 	if (rc < 0)
@@ -1318,6 +1338,8 @@ int __init nvdimm_bus_init(void)
 	unregister_chrdev(nvdimm_bus_major, "ndctl");
  err_bus_chrdev:
 	bus_unregister(&nvdimm_bus_type);
+ err_bus:
+	destroy_workqueue(nd_async_wq);
 
 	return rc;
 }
@@ -1325,6 +1347,7 @@ int __init nvdimm_bus_init(void)
 void nvdimm_bus_exit(void)
 {
 	driver_unregister(&nd_bus_driver.drv);
+	destroy_workqueue(nd_async_wq);
 	class_unregister(&nd_class);
 	unregister_chrdev(nvdimm_bus_major, "ndctl");
 	unregister_chrdev(nvdimm_major, "dimmctl");
