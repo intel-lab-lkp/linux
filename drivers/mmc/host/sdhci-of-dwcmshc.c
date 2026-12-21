@@ -900,6 +900,7 @@ enable_clk:
 	 * which matches the hardware's actual behavior.
 	 */
 	sdhci_enable_clk(host, 0);
+	host->mmc->actual_clock = clk_get_rate(pltfm_host->clk);
 }
 
 static void rk35xx_sdhci_reset(struct sdhci_host *host, u8 mask)
