@@ -188,7 +188,7 @@ static void bcm2836_arm_irqchip_ipi_send_mask(struct irq_data *d,
 	 * Ensure that stores to normal memory are visible to the
 	 * other CPUs before issuing the IPI.
 	 */
-	smp_wmb();
+	wmb();
 
 	for_each_cpu(cpu, mask)
 		writel_relaxed(BIT(d->hwirq), mailbox0_base + 16 * cpu);
