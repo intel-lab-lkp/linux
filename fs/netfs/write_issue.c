@@ -342,6 +342,8 @@ static int netfs_write_folio(struct netfs_io_request *wreq,
 	if (fpos >= i_size) {
 		/* mmap beyond eof. */
 		_debug("beyond eof");
+		if (wreq->origin == NETFS_WRITETHROUGH)
+			folio_clear_dirty_for_io(folio);
 		folio_start_writeback(folio);
 		folio_unlock(folio);
 		wreq->nr_group_rel += netfs_folio_written_back(folio);
@@ -410,6 +412,8 @@ static int netfs_write_folio(struct netfs_io_request *wreq,
 	if (streamw)
 		netfs_issue_write(wreq, cache);
 
+	if (wreq->origin == NETFS_WRITETHROUGH)
+		folio_clear_dirty_for_io(folio);
 	folio_start_writeback(folio);
 	folio_unlock(folio);
 
