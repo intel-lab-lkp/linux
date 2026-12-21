@@ -236,11 +236,20 @@ static void __init housekeeping_setup_type(enum hk_type type,
 	RCU_INIT_POINTER(housekeeping.cpumasks[type], mask);
 }
 
+static const struct cpumask * __init housekeeping_boot_mask(unsigned int boot_cpu)
+{
+	/* Which CPUs maxcpus= brings up depends on the bringup path */
+	if (setup_max_cpus < num_present_cpus())
+		return cpumask_of(boot_cpu);
+	return cpu_present_mask;
+}
+
 static int __init housekeeping_setup(char *str, unsigned long flags)
 {
 	cpumask_var_t non_housekeeping_mask, housekeeping_staging;
 	unsigned int first_cpu;
 	int boot_cpu = smp_processor_id();
+	const struct cpumask *boot_mask = housekeeping_boot_mask(boot_cpu);
 	int err = 0;
 
 	if ((flags & HK_FLAG_KERNEL_NOISE) && !(housekeeping.flags & HK_FLAG_KERNEL_NOISE)) {
@@ -261,12 +270,12 @@ static int __init housekeeping_setup(char *str, unsigned long flags)
 	cpumask_andnot(housekeeping_staging,
 		       cpu_possible_mask, non_housekeeping_mask);
 
-	first_cpu = cpumask_first_and(cpu_present_mask, housekeeping_staging);
-	if (first_cpu >= nr_cpu_ids || first_cpu >= setup_max_cpus) {
+	first_cpu = cpumask_first_and(boot_mask, housekeeping_staging);
+	if (first_cpu >= nr_cpu_ids) {
 		__cpumask_set_cpu(boot_cpu, housekeeping_staging);
 		__cpumask_clear_cpu(boot_cpu, non_housekeeping_mask);
 		if (!housekeeping.flags) {
-			pr_warn("Housekeeping: must include one present CPU, using boot CPU:%d\n",
+			pr_warn("Housekeeping: must include one present CPU brought up at boot, using boot CPU:%d\n",
 				boot_cpu);
 		}
 	} else if ((flags & HK_FLAG_DOMAIN) &&
@@ -320,9 +329,9 @@ static int __init housekeeping_setup(char *str, unsigned long flags)
 		 */
 		iter_flags = flags & (HK_FLAG_KERNEL_NOISE | HK_FLAG_DOMAIN);
 		first_cpu = (type == HK_TYPE_MAX || !iter_flags) ? 0 :
-			    cpumask_first_and_and(cpu_present_mask,
+			    cpumask_first_and_and(boot_mask,
 						  housekeeping_staging, housekeeping_cpumask(type));
-		if (first_cpu >= min(nr_cpu_ids, setup_max_cpus)) {
+		if (first_cpu >= nr_cpu_ids) {
 			pr_warn("Housekeeping: must include one present CPU "
 				"neither in nohz_full= nor in isolcpus=domain, "
 				"ignoring setting %s\n", str);
