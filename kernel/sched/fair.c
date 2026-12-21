@@ -1929,8 +1929,12 @@ void account_mm_sched(struct rq *rq, struct task_struct *p, s64 delta_exec)
 
 	mm_sched_llc = get_pref_llc(p, grp);
 
-	/* task not on rq accounted later in account_entity_enqueue() */
-	if (task_running_on_cpu(rq->cpu, p) &&
+	/*
+	 * Task not on rq accounted later in account_entity_enqueue().
+	 * Check p->se.on_rq too, since throttling can clear it while
+	 * p->on_rq remains set.
+	 */
+	if (task_running_on_cpu(rq->cpu, p) && p->se.on_rq &&
 	    READ_ONCE(p->preferred_llc) != mm_sched_llc) {
 		account_llc_dequeue(rq, p);
 		WRITE_ONCE(p->preferred_llc, mm_sched_llc);
