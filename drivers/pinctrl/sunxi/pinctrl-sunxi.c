@@ -1657,9 +1657,13 @@ int sunxi_pinctrl_init_with_flags(struct platform_device *pdev,
 	if (IS_ERR(clk))
 		return PTR_ERR(clk);
 
-	/* Select auto (01) for every bank, including shared VCC-IO. */
+	/*
+	 * Select auto (10) for every bank, including shared VCC-IO.
+	 * The manual's register definition is wrong. Follow the value
+	 * given in the "Power Configuration" section instead.
+	 */
 	if (desc->io_bias_cfg_variant == BIAS_VOLTAGE_PIO_POW_AUTO)
-		writel(0x55555555, pctl->membase + pctl->pow_mod_sel_offset);
+		writel(0xaaaaaaaa, pctl->membase + pctl->pow_mod_sel_offset);
 
 	/*
 	 * Seed the output latch shadow from the hardware so pins the
