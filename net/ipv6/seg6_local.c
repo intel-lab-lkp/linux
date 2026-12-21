@@ -232,7 +232,7 @@ static struct ipv6_sr_hdr *get_and_validate_srh(struct sk_buff *skb)
 	struct ipv6_sr_hdr *srh;
 
 	srh = seg6_get_srh(skb, IP6_FH_F_SKIP_RH);
-	if (!srh)
+	if (IS_ERR_OR_NULL(srh))
 		return NULL;
 
 	/* IP6_FH_F_SKIP_RH makes ipv6_find_hdr() check segments_left in place,
@@ -256,6 +256,8 @@ static bool decap_and_validate(struct sk_buff *skb, int proto)
 	unsigned int off = 0;
 
 	srh = seg6_get_srh(skb, 0);
+	if (IS_ERR(srh))
+		return false;
 	if (srh && srh->segments_left > 0)
 		return false;
 
@@ -859,6 +861,10 @@ static int end_flv8986_core(struct sk_buff *skb, struct seg6_local_lwt *slwt)
 	int srhoff;
 
 	srh = seg6_get_srh(skb, 0);
+	if (IS_ERR(srh)) {
+		err = PTR_ERR(srh);
+		goto drop;
+	}
 	srhoff = srh ? ((unsigned char *)srh - skb->data) : 0;
 	pinfo = seg6_get_srh_pktinfo(srh);
 #ifdef CONFIG_IPV6_SEG6_HMAC
