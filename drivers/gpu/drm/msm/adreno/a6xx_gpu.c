@@ -1078,6 +1078,11 @@ static void a6xx_ucode_unload(struct msm_gpu *gpu)
 	msm_gem_kernel_put(a6xx_gpu->shadow_bo, gpu->vm);
 	a6xx_gpu->shadow_bo = NULL;
 	a6xx_gpu->shadow = NULL;
+
+	msm_gem_kernel_put(a6xx_gpu->pwrup_reglist_bo, gpu->vm);
+	a6xx_gpu->pwrup_reglist_bo = NULL;
+	a6xx_gpu->pwrup_reglist_ptr = NULL;
+	a6xx_gpu->pwrup_reglist_emitted = false;
 }
 
 static int a6xx_ucode_load(struct msm_gpu *gpu)
