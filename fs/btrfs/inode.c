@@ -116,7 +116,7 @@ static const struct file_operations btrfs_dir_file_operations;
 static struct kmem_cache *btrfs_inode_cachep;
 
 static int btrfs_setsize(struct inode *inode, struct iattr *attr);
-static int btrfs_truncate(struct btrfs_inode *inode, bool skip_writeback);
+static int btrfs_truncate(struct btrfs_inode *inode, u64 old_size);
 
 static noinline int run_delalloc_cow(struct btrfs_inode *inode,
 				     struct folio *locked_folio, u64 start,
@@ -5460,8 +5460,10 @@ static int btrfs_setsize(struct inode *inode, struct iattr *attr)
 
 		inode_dio_wait(inode);
 
-		ret = btrfs_truncate(BTRFS_I(inode), newsize == oldsize);
+		ret = btrfs_truncate(BTRFS_I(inode), oldsize);
 		if (ret && inode->i_nlink) {
+			loff_t start = round_down(newsize, PAGE_SIZE);
+			struct folio *folio;
 			int ret2;
 
 			/*
@@ -5469,11 +5471,30 @@ static int btrfs_setsize(struct inode *inode, struct iattr *attr)
 			 * adjusted disk_i_size down as we removed extents, so
 			 * wait for disk_i_size to be stable and then update the
 			 * in-memory size to match.
+			 *
+			 * truncate_setsize() zeroed the folio past the new size,
+			 * and a racing read can have added zeroed folios after it,
+			 * so drop them, to have them read from disk again. Lock
+			 * out writes through mmap, they would be lost with them,
+			 * and new folios until the size is back.
 			 */
+			down_write(&BTRFS_I(inode)->i_mmap_lock);
 			ret2 = btrfs_wait_ordered_range(BTRFS_I(inode), 0, (u64)-1);
-			if (ret2)
+			if (ret2) {
+				up_write(&BTRFS_I(inode)->i_mmap_lock);
 				return ret2;
+			}
+			filemap_invalidate_lock(inode->i_mapping);
+			folio = filemap_get_folio(inode->i_mapping,
+						  newsize >> PAGE_SHIFT);
+			if (!IS_ERR(folio)) {
+				start = folio_pos(folio);
+				folio_put(folio);
+			}
+			truncate_inode_pages(inode->i_mapping, start);
 			i_size_write(inode, BTRFS_I(inode)->disk_i_size);
+			filemap_invalidate_unlock(inode->i_mapping);
+			up_write(&BTRFS_I(inode)->i_mmap_lock);
 		}
 	}
 
@@ -7862,7 +7883,7 @@ next:
 	clear_folio_extent_mapped(folio);
 }
 
-static int btrfs_truncate(struct btrfs_inode *inode, bool skip_writeback)
+static int btrfs_truncate(struct btrfs_inode *inode, u64 old_size)
 {
 	struct btrfs_truncate_control control = {
 		.inode = inode,
@@ -7883,7 +7904,7 @@ static int btrfs_truncate(struct btrfs_inode *inode, bool skip_writeback)
 	/* Our inode is locked and the i_size can't be changed concurrently. */
 	btrfs_assert_inode_locked(inode);
 
-	if (!skip_writeback) {
+	if (control.new_size != old_size) {
 		ret = btrfs_wait_ordered_range(inode, lock_start, (u64)-1);
 		if (ret)
 			return ret;
@@ -7960,7 +7981,14 @@ static int btrfs_truncate(struct btrfs_inode *inode, bool skip_writeback)
 		ret = btrfs_truncate_inode_items(trans, root, &control);
 
 		inode_sub_bytes(&inode->vfs_inode, control.sub_bytes);
-		btrfs_inode_safe_disk_i_size_write(inode, control.last_size);
+		/*
+		 * On an error btrfs_setsize() sets i_size to disk_i_size. Keep
+		 * it if nothing was deleted, and do not make the file larger
+		 * for deleted extents that were preallocated past its end.
+		 */
+		if (control.last_size != (u64)-1)
+			btrfs_inode_safe_disk_i_size_write(inode,
+							   min(control.last_size, old_size));
 
 		btrfs_unlock_extent(&inode->io_tree, lock_start, (u64)-1, &cached_state);
 
