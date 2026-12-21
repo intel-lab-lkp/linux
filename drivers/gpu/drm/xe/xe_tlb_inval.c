@@ -210,6 +210,23 @@ int xe_gt_tlb_inval_init_early(struct xe_gt *gt)
 }
 
 /**
+ * xe_tlb_inval_defer_cancel() - Defer signalling cancelled invalidations
+ * @tlb_inval: TLB invalidation client
+ *
+ * Mark the client so -ECANCELED invalidations stay on @pending_fences until
+ * xe_tlb_inval_reset() runs after the GT reset completes.
+ */
+void xe_tlb_inval_defer_cancel(struct xe_tlb_inval *tlb_inval)
+{
+	if (!tlb_inval->ops->initialized(tlb_inval))
+		return;
+
+	mutex_lock(&tlb_inval->seqno_lock);
+	tlb_inval->defer_cancel = true;
+	mutex_unlock(&tlb_inval->seqno_lock);
+}
+
+/**
  * xe_tlb_inval_reset() - TLB invalidation reset
  * @tlb_inval: TLB invalidation client
  *
@@ -234,6 +251,7 @@ void xe_tlb_inval_reset(struct xe_tlb_inval *tlb_inval)
 	 */
 
 	mutex_lock(&tlb_inval->seqno_lock);
+	tlb_inval->defer_cancel = false;
 	spin_lock_irq(&tlb_inval->pending_lock);
 	cancel_delayed_work(&tlb_inval->fence_tdr);
 	/*
@@ -318,11 +336,12 @@ static void xe_tlb_inval_fence_prep(struct xe_tlb_inval_fence *fence)
 	mutex_lock(&(__tlb_inval)->seqno_lock); 		\
 	xe_tlb_inval_fence_prep((__fence));			\
 	__ret = op((__tlb_inval), (__fence)->seqno, ##args);	\
-	if (__ret < 0)						\
+	if (__ret < 0 && !(__ret == -ECANCELED &&		\
+			   (__tlb_inval)->defer_cancel))	\
 		xe_tlb_inval_fence_signal_unlocked((__fence));	\
 	mutex_unlock(&(__tlb_inval)->seqno_lock);		\
 								\
-	/* Undelivered: fence already signalled, report done */	\
+	/* Undelivered: signalled now or deferred to reset */	\
 	(__ret == -ECANCELED || __ret == -ENOTRECOVERABLE) ? 0 : __ret;	\
 })
 

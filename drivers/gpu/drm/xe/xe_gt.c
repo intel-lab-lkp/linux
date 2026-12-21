@@ -996,11 +996,11 @@ static void gt_reset_worker(struct work_struct *w)
 	xe_uc_stop_prepare(&gt->uc);
 	xe_pagefault_reset(gt_to_xe(gt), gt);
 
+	xe_tlb_inval_defer_cancel(&gt->tlb_inval);
 	xe_uc_stop(&gt->uc);
 
-	xe_tlb_inval_reset(&gt->tlb_inval);
-
 	err = do_gt_reset(gt);
+	xe_tlb_inval_reset(&gt->tlb_inval);
 	if (err)
 		goto err_out;
 

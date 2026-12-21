@@ -104,6 +104,12 @@ struct xe_tlb_inval {
 	 */
 	int seqno_recv;
 	/**
+	 * @defer_cancel: defer signalling -ECANCELED fences until
+	 * xe_tlb_inval_reset() runs after the GT reset completes. Protected by
+	 * @seqno_lock.
+	 */
+	bool defer_cancel;
+	/**
 	 * @pending_fences: list of pending fences waiting TLB invaliations,
 	 * protected CT lock
 	 */
