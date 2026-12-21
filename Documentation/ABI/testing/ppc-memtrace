@@ -19,6 +19,13 @@ Description:	Write an integer containing the size in bytes of the memory
 		re-add memory to the kernel, echo 0 into this file (it will be
 		automatically onlined).
 
+		Writing to this file fails with EBUSY while any of the trace
+		files below is open or mmapped.
+
+		The kernel does not know whether the hardware trace macro is
+		running. Stop it before giving the memory back to the kernel,
+		otherwise it keeps writing into memory that is in use again.
+
 What:		/sys/kernel/debug/powerpc/memtrace/<node-id>
 Date:		Aug 2017
 KernelVersion:	4.14
@@ -44,3 +51,6 @@ KernelVersion:	4.14
 Contact:	linuxppc-dev@lists.ozlabs.org
 Description:	This is where the hardware trace macro will output the trace
 		it generates.
+
+		Opening this file fails with EBUSY while a write to the
+		enable file is setting up or tearing down the trace memory.
