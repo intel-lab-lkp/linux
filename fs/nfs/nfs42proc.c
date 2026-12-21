@@ -1640,6 +1640,10 @@ ssize_t nfs42_proc_getxattr(struct inode *inode, const char *name,
 			pages, np * PAGE_SIZE);
 		if (err >= 0)
 			break;
+		if (err == -ENOTSUPP) {
+			err = -EOPNOTSUPP;
+			break;
+		}
 		err = nfs4_handle_exception(NFS_SERVER(inode), err,
 				&exception);
 	} while (exception.retry);
@@ -1662,6 +1666,10 @@ int nfs42_proc_setxattr(struct inode *inode, const char *name,
 		err = _nfs42_proc_setxattr(inode, name, buf, buflen, flags);
 		if (!err)
 			break;
+		if (err == -ENOTSUPP) {
+			err = -EOPNOTSUPP;
+			break;
+		}
 		err = nfs4_handle_exception(NFS_SERVER(inode), err,
 				&exception);
 	} while (exception.retry);
@@ -1680,6 +1688,10 @@ ssize_t nfs42_proc_listxattrs(struct inode *inode, void *buf,
 		    cookiep, eofp);
 		if (err >= 0)
 			break;
+		if (err == -ENOTSUPP) {
+			err = -EOPNOTSUPP;
+			break;
+		}
 		err = nfs4_handle_exception(NFS_SERVER(inode), err,
 				&exception);
 	} while (exception.retry);
@@ -1696,6 +1708,10 @@ int nfs42_proc_removexattr(struct inode *inode, const char *name)
 		err = _nfs42_proc_removexattr(inode, name);
 		if (!err)
 			break;
+		if (err == -ENOTSUPP) {
+			err = -EOPNOTSUPP;
+			break;
+		}
 		err = nfs4_handle_exception(NFS_SERVER(inode), err,
 				&exception);
 	} while (exception.retry);
