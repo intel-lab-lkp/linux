@@ -496,7 +496,7 @@ static inline bool tls_offload_tx_resync_pending(struct sock *sk)
 	bool ret;
 
 	ret = test_bit(TLS_TX_SYNC_SCHED, &tls_ctx->flags);
-	smp_mb__after_atomic();
+	smp_rmb();
 	return ret;
 }
 
