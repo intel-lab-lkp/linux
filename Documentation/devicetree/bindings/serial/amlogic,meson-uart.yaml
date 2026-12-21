@@ -60,6 +60,7 @@ properties:
               - amlogic,s6-uart
               - amlogic,s7-uart
               - amlogic,s7d-uart
+              - amlogic,sc2-uart
               - amlogic,t7-uart
           - const: amlogic,meson-s4-uart
 
