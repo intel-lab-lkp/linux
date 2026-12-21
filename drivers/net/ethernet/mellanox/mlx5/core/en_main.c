@@ -6974,6 +6974,7 @@ err_destroy_netdev:
 err_devlink_port_unregister:
 	mlx5e_devlink_port_unregister(mlx5e_dev);
 err_devlink_unregister:
+	auxiliary_set_drvdata(adev, NULL);
 	mlx5e_destroy_devlink(mlx5e_dev);
 	return err;
 }
@@ -6992,9 +6993,11 @@ static int mlx5e_probe(struct auxiliary_device *adev,
 
 	actual_adev = mlx5_sd_get_adev(mdev, adev, edev->idx);
 	if (actual_adev) {
-		err = _mlx5e_probe(actual_adev);
-		if (err)
-			goto sd_cleanup;
+		if (!auxiliary_get_drvdata(actual_adev)) {
+			err = _mlx5e_probe(actual_adev);
+			if (err)
+				goto sd_cleanup;
+		}
 		mlx5_sd_put_adev(actual_adev, adev);
 	}
 	return 0;
@@ -7041,6 +7044,7 @@ static void _mlx5e_remove(struct auxiliary_device *adev)
 		priv->profile->cleanup(priv);
 	mlx5e_destroy_netdev(netdev);
 	mlx5e_devlink_port_unregister(mlx5e_dev);
+	auxiliary_set_drvdata(adev, NULL);
 	mlx5e_destroy_devlink(mlx5e_dev);
 }
 
