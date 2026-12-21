@@ -63,6 +63,7 @@
 #define NV_GENERIC_FILTER_ID_MASK    GENMASK_ULL(31, 0)
 
 #define NV_PRODID_MASK	(PMIIDR_PRODUCTID | PMIIDR_VARIANT | PMIIDR_REVISION)
+#define NV_PRODID_LEGACY_MASK	PMIIDR_PRODUCTID
 
 #define NV_FORMAT_NAME_GENERIC	0
 
@@ -810,7 +811,7 @@ static const struct nv_cspmu_match nv_cspmu_match[] = {
 	},
 	{
 	  .prodid = 0x10400000,
-	  .prodid_mask = NV_PRODID_MASK,
+	  .prodid_mask = NV_PRODID_LEGACY_MASK,
 	  .name_pattern = "nvidia_nvlink_c2c1_pmu_%u",
 	  .name_fmt = NAME_FMT_SOCKET,
 	  .template_ctx = {
@@ -828,7 +829,7 @@ static const struct nv_cspmu_match nv_cspmu_match[] = {
 	},
 	{
 	  .prodid = 0x10500000,
-	  .prodid_mask = NV_PRODID_MASK,
+	  .prodid_mask = NV_PRODID_LEGACY_MASK,
 	  .name_pattern = "nvidia_nvlink_c2c0_pmu_%u",
 	  .name_fmt = NAME_FMT_SOCKET,
 	  .template_ctx = {
@@ -846,7 +847,7 @@ static const struct nv_cspmu_match nv_cspmu_match[] = {
 	},
 	{
 	  .prodid = 0x10600000,
-	  .prodid_mask = NV_PRODID_MASK,
+	  .prodid_mask = NV_PRODID_LEGACY_MASK,
 	  .name_pattern = "nvidia_cnvlink_pmu_%u",
 	  .name_fmt = NAME_FMT_SOCKET,
 	  .template_ctx = {
@@ -864,6 +865,24 @@ static const struct nv_cspmu_match nv_cspmu_match[] = {
 	},
 	{
 	  .prodid = 0x2CF00000,
+	  .prodid_mask = NV_PRODID_MASK,
+	  .name_pattern = "nvidia_scf_pmu_%u",
+	  .name_fmt = NAME_FMT_SOCKET,
+	  .template_ctx = {
+		.event_attr = scf_pmu_event_attrs,
+		.format_attr = scf_pmu_format_attrs,
+		.filter_mask = 0x0,
+		.filter_default_val = 0x0,
+		.filter2_mask = 0x0,
+		.filter2_default_val = 0x0,
+		.get_filter = nv_cspmu_event_filter,
+		.get_filter2 = NULL,
+		.data = NULL,
+		.init_data = NULL
+	  },
+	},
+	{
+	  .prodid = 0x2CF7B000,
 	  .prodid_mask = NV_PRODID_MASK,
 	  .name_pattern = "nvidia_scf_pmu_%u",
 	  .name_fmt = NAME_FMT_SOCKET,
@@ -1001,25 +1020,56 @@ static char *nv_cspmu_format_name(const struct arm_cspmu *cspmu,
 			impl->name = default_op; \
 	} while (false)
 
+static bool nv_cspmu_product_has_exact_entry(u32 pmiidr)
+{
+	const struct nv_cspmu_match *match;
+
+	for (match = nv_cspmu_match; match->prodid; match++) {
+		if (match->prodid_mask == NV_PRODID_MASK &&
+		    FIELD_GET(PMIIDR_PRODUCTID, match->prodid) ==
+		    FIELD_GET(PMIIDR_PRODUCTID, pmiidr))
+			return true;
+	}
+
+	return false;
+}
+
+static const struct nv_cspmu_match *nv_cspmu_match_get(u32 pmiidr)
+{
+	const struct nv_cspmu_match *match;
+
+	for (match = nv_cspmu_match; match->prodid; match++) {
+		if (match->prodid_mask == NV_PRODID_MASK &&
+		    (match->prodid & NV_PRODID_MASK) ==
+		    (pmiidr & NV_PRODID_MASK))
+			return match;
+	}
+
+	/* Products with exact entries use generic for unknown versions. */
+	if (nv_cspmu_product_has_exact_entry(pmiidr))
+		return match;
+
+	for (match = nv_cspmu_match; match->prodid; match++) {
+		if (match->prodid_mask == NV_PRODID_LEGACY_MASK &&
+		    (match->prodid & NV_PRODID_LEGACY_MASK) ==
+		    (pmiidr & NV_PRODID_LEGACY_MASK))
+			return match;
+	}
+
+	/* The terminating entry is the generic implementation. */
+	return match;
+}
+
 static int nv_cspmu_init_ops(struct arm_cspmu *cspmu)
 {
 	struct nv_cspmu_ctx *ctx;
 	struct device *dev = cspmu->dev;
 	struct arm_cspmu_impl_ops *impl_ops = &cspmu->impl.ops;
-	const struct nv_cspmu_match *match = nv_cspmu_match;
+	const struct nv_cspmu_match *match = nv_cspmu_match_get(cspmu->impl.pmiidr);
 
 	ctx = devm_kzalloc_obj(dev, struct nv_cspmu_ctx);
 	if (!ctx)
 		return -ENOMEM;
-
-	/* Find matching PMU. */
-	for (; match->prodid; match++) {
-		const u32 prodid_mask = match->prodid_mask;
-
-		if ((match->prodid & prodid_mask) ==
-		    (cspmu->impl.pmiidr & prodid_mask))
-			break;
-	}
 
 	/* Initialize the context with the matched template. */
 	memcpy(ctx, &match->template_ctx, sizeof(struct nv_cspmu_ctx));
