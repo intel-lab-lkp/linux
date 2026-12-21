@@ -732,16 +732,94 @@ static struct fq_flow_head *fq_pband_head_select(struct fq_perband_flows *pband)
 	return pband->old_flows.first ? &pband->old_flows : NULL;
 }
 
+/* Called from fq_dequeue() when the first flow of pband->old_flows has
+ * no credit, and new_flows is empty.
+ *
+ * As long as no flow can be served, each round gives one quantum to every
+ * flow and leaves old_flows in the same order. When packets are much bigger
+ * than the quantum (for example inflated by a size table), thousands of such
+ * rounds can be needed. Add them all at once.
+ *
+ * An empty flow gets the credit it would have had when detached by the
+ * one-quantum loop. It stays in the list and is detached on its next visit.
+ *
+ * Returns true if credits were changed, and the number of flows looked at
+ * in *scanned.
+ */
+static bool fq_skip_rounds(const struct fq_sched_data *q,
+			   const struct fq_perband_flows *pband,
+			   unsigned int *scanned)
+{
+	u32 add = U32_MAX, quantum = q->quantum;
+	int max_credit = INT_MIN;
+	bool changed = false;
+	unsigned int n = 0;
+	struct fq_flow *f;
+
+	for (f = pband->old_flows.first; f; f = f->next) {
+		n++;
+		/* fq_flow_add_tail() would move f to another band. */
+		if (f->band != q->band_nr)
+			goto out;
+		if (!f->qlen)
+			continue;
+		if (f->credit > 0)
+			goto out;
+		max_credit = max(max_credit, f->credit);
+	}
+
+	/* All flows have the same quantum: the non-empty flow with the
+	 * highest credit is the first one to get credit.
+	 */
+	if (max_credit != INT_MIN)
+		add = DIV_ROUND_UP(1U - (u32)max_credit, quantum) * quantum;
+
+	/* One quantum is a single round; let the normal loop do it. */
+	if (add == quantum)
+		goto out;
+
+	for (f = pband->old_flows.first; f; f = f->next) {
+		int credit = f->credit;
+
+		if (!f->qlen) {
+			if (credit > 0)
+				continue;
+			/* Only flows to be detached need a divide. */
+			if (add > (u32)-credit) {
+				credit += DIV_ROUND_UP(1U - (u32)credit,
+						       quantum) * quantum;
+				f->credit = credit;
+				changed = true;
+				continue;
+			}
+		}
+		f->credit = credit + add;
+		changed = true;
+	}
+out:
+	*scanned = n;
+	return changed;
+}
+
+/* Number of visits to a flow of old_flows with no credit before
+ * fq_skip_rounds() is tried: the scan runs on the 8th visit, after 7
+ * one-quantum refills.
+ */
+#define FQ_SKIP_ROUNDS_THRESH  8
+
 static struct sk_buff *fq_dequeue(struct Qdisc *sch)
 {
 	struct fq_sched_data *q = qdisc_priv(sch);
 	u64 offload_horizon = fq_offload_horizon(sch, q);
+	unsigned int next_scan = FQ_SKIP_ROUNDS_THRESH;
 	struct fq_perband_flows *pband;
 	struct fq_flow_head *head;
 	u64 time_next_packet = 0;
+	unsigned int visits = 0;
+	bool servable = false;
 	struct sk_buff *skb;
-	struct fq_flow *f;
 	unsigned long rate;
+	struct fq_flow *f;
 	int retry;
 	u32 plen;
 	u64 now;
@@ -782,9 +860,21 @@ begin:
 	f = head->first;
 	retry = 0;
 	if (f->credit <= 0) {
+		if (unlikely(head == &pband->old_flows && !servable &&
+			     ++visits >= next_scan)) {
+			unsigned int scanned;
+			bool skipped = fq_skip_rounds(q, pband, &scanned);
+
+			/* Bound scans by the visits since the last scan. */
+			next_scan = visits + scanned;
+			if (skipped)
+				goto begin;
+		}
 		f->credit += q->quantum;
 		head->first = f->next;
 		fq_flow_add_tail(q, f, OLD_FLOW);
+		if (f->qlen && f->credit > 0 && f->band == q->band_nr)
+			servable = true;
 		goto begin;
 	}
 
@@ -797,6 +887,8 @@ begin:
 			head->first = f->next;
 			f->time_next_packet = time_next_packet;
 			fq_flow_set_throttled(q, f);
+			/* This positive flow left old_flows unserved. */
+			servable = false;
 			goto begin;
 		}
 		prefetch(&skb->end);
