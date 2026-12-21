@@ -892,7 +892,7 @@ struct cgroup_subsys {
 	unsigned int depends_on;
 
 	spinlock_t rstat_ss_lock;
-	struct llist_head __percpu *lhead; /* lockless update list head */
+	struct rstat_backlog __percpu *rstat_backlog;
 };
 
 extern struct percpu_rw_semaphore cgroup_threadgroup_rwsem;
