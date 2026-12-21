@@ -1818,7 +1818,7 @@ static int adm8211_probe(struct pci_dev *pdev,
 	if (err) {
 		printk(KERN_ERR "%s (adm8211): Cannot obtain PCI resources\n",
 		       pci_name(pdev));
-		return err; /* someone else grabbed it? don't disable it */
+		goto err_disable_pdev;
 	}
 
 	err = dma_set_mask_and_coherent(&pdev->dev, DMA_BIT_MASK(32));
