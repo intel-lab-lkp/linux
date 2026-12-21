@@ -2653,6 +2653,26 @@ static bool mds_wants_unused_file_caps(int issued, int mds_wanted, int want)
 }
 
 /*
+ * The same for a closed file, per cap, as ceph_check_caps() looks at
+ * it: Fc from one mds does not tell another one what we want.
+ *
+ * Caller holds i_ceph_lock
+ */
+static bool __ceph_mds_wants_unused_file_caps(struct ceph_inode_info *ci)
+{
+	struct rb_node *p;
+
+	for (p = rb_first(&ci->i_caps); p; p = rb_next(p)) {
+		struct ceph_cap *cap = rb_entry(p, struct ceph_cap, ci_node);
+
+		if (mds_wants_unused_file_caps(cap->issued, cap->mds_wanted,
+					       0))
+			return true;
+	}
+	return false;
+}
+
+/*
  * Swiss army knife function to examine currently used and wanted
  * versus held caps.  Release, flush, ack revoked caps to mds as
  * appropriate.
@@ -3013,6 +3033,19 @@ ack:
 
 		goto retry; /* retake i_ceph_lock and restart our cap scan. */
 	}
+
+	/*
+	 * A closed file that ceph_put_fmode() left alone as we held Fc, and
+	 * that no longer has it, maybe revoked before the file stopped
+	 * wanting its caps: the MDS may still have Fr in our 'wanted'.
+	 * Queue it for the idle check, as ceph_put_fmode() would have.
+	 */
+	if (S_ISREG(inode->i_mode) && !__ceph_is_file_opened(ci) &&
+	    !test_bit(CEPH_I_IDLE_CHECK_BIT, &ci->i_ceph_flags) &&
+	    __ceph_mds_wants_unused_file_caps(ci))
+		__cap_delay_requeue_idle(mdsc, ci,
+					 time_after(ci->i_last_rd, ci->i_last_wr) ?
+					 ci->i_last_rd : ci->i_last_wr);
 
 	/* periodically re-calculate caps wanted by open files */
 	if (__ceph_is_any_real_caps(ci) &&
@@ -5920,9 +5953,15 @@ void ceph_put_fmode(struct ceph_inode_info *ci, int fmode, int count)
 		 * the exclusive caps from us first when another client
 		 * looks at the file, e.g. stats a file we just created.
 		 * Check again after caps_wanted_delay_min instead.
+		 *
+		 * The same goes for a file the MDS still thinks we read:
+		 * it keeps the filelock in MIX, and a writer on another
+		 * client has no Fb, until ceph_check_caps() tells it we
+		 * don't (see mds_wants_unused_file_caps()).
 		 */
 		if (S_ISREG(ci->netfs.inode.i_mode) &&
-		    (__ceph_caps_issued(ci, NULL) & CEPH_CAP_ANY_WR))
+		    ((__ceph_caps_issued(ci, NULL) & CEPH_CAP_ANY_WR) ||
+		     __ceph_mds_wants_unused_file_caps(ci)))
 			__cap_delay_requeue_idle(mdsc, ci, jiffies);
 	}
 	spin_unlock(&ci->i_ceph_lock);
