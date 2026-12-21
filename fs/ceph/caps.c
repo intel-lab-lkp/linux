@@ -717,8 +717,9 @@ void ceph_add_cap(struct inode *inode,
 	cap = __get_cap_for_mds(ci, mds);
 	if (!cap) {
 		spin_lock(&session->s_cap_lock);
-		/* torn down, see remove_session_caps() */
-		if (session->s_caps_removed) {
+		/* torn down, see remove_session_caps(), or shut down */
+		if (session->s_caps_removed ||
+		    test_bit(CEPH_I_SHUTDOWN_BIT, &ci->i_ceph_flags)) {
 			spin_unlock(&session->s_cap_lock);
 			return;
 		}
@@ -4712,6 +4713,13 @@ static void handle_cap_import(struct ceph_mds_client *mdsc,
 	doutc(cl, " cap %llx.%llx import from peer %d piseq %u pmseq %u\n",
 	      ceph_vinop(inode), peer, piseq, pmseq);
 retry:
+	/* gets no cap, see ceph_add_cap(); also after dropping the lock */
+	if (test_bit(CEPH_I_SHUTDOWN_BIT, &ci->i_ceph_flags)) {
+		if (new_cap)
+			ceph_put_cap(mdsc, new_cap);
+		*target_cap = NULL;
+		return;
+	}
 	cap = __get_cap_for_mds(ci, mds);
 	if (!cap) {
 		if (!new_cap) {
@@ -5003,6 +5011,14 @@ void ceph_handle_caps(struct ceph_mds_session *session,
 		spin_lock(&ci->i_ceph_lock);
 		handle_cap_import(mdsc, inode, h, peer, session,
 				  &cap, &extra_info.issued);
+		if (!cap) {
+			spin_unlock(&ci->i_ceph_lock);
+			up_read(&mdsc->snap_rwsem);
+			if (realm)
+				ceph_put_snap_realm(mdsc, realm);
+			do_cap_release = true;
+			goto flush_cap_releases;
+		}
 		handle_cap_grant(inode, session, cap,
 				 h, msg->middle, &extra_info);
 		if (realm)
