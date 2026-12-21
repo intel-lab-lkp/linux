@@ -188,6 +188,8 @@ static void wb_queue_work(struct bdi_writeback *wb,
 	spin_lock_irq(&wb->work_lock);
 
 	if (test_bit(WB_registered, &wb->state)) {
+		if (list_empty(&wb->work_list))
+			WRITE_ONCE(wb->work_list_stamp, jiffies);
 		list_add_tail(&work->list, &wb->work_list);
 		mod_delayed_work(bdi_wq, &wb->dwork, 0);
 	} else
@@ -201,7 +203,7 @@ static bool wb_wait_for_completion_cb(struct wb_completion *done)
 	unsigned long timeout = sysctl_hung_task_timeout_secs;
 	unsigned long waited_secs = (jiffies - done->wait_start) / HZ;
 
-	done->progress_stamp = jiffies;
+	WRITE_ONCE(done->progress_stamp, jiffies ?: 1);
 	if (timeout && (waited_secs > timeout))
 		pr_info("INFO: The task %s:%d has been waiting for writeback "
 			"completion for more than %lu seconds.",
@@ -225,6 +227,37 @@ void wb_wait_for_completion(struct wb_completion *done)
 	done->wait_start = jiffies;
 	atomic_dec(&done->cnt);		/* put down the initial count */
 	wait_event(*done->waitq, wb_wait_for_completion_cb(done));
+}
+
+static void wb_wakeup_progress(struct wb_completion *done, unsigned long thresh)
+{
+	unsigned long stamp = done ? READ_ONCE(done->progress_stamp) : 0;
+
+	if (stamp && time_before(stamp, thresh))
+		wake_up_all(done->waitq);
+}
+
+static void wb_wakeup_queued_progress(struct bdi_writeback *wb,
+				      unsigned long now, unsigned long timeout)
+{
+	unsigned long wake_thresh = now - HZ * timeout / 4;
+	unsigned long next_stamp = now;
+	struct wb_writeback_work *qwork;
+
+	spin_lock_irq(&wb->work_lock);
+	list_for_each_entry(qwork, &wb->work_list, list) {
+		unsigned long stamp = qwork->done ?
+			READ_ONCE(qwork->done->progress_stamp) : 0;
+
+		if (!stamp)
+			continue;
+		if (time_before(stamp, wake_thresh))
+			wake_up_all(qwork->done->waitq);
+		else if (time_before(stamp, next_stamp))
+			next_stamp = stamp;
+	}
+	WRITE_ONCE(wb->work_list_stamp, next_stamp);
+	spin_unlock_irq(&wb->work_lock);
 }
 
 #ifdef CONFIG_CGROUP_WRITEBACK
@@ -2120,9 +2153,15 @@ static long writeback_sb_inodes(struct super_block *sb,
 		__writeback_single_inode(inode, &wbc);
 
 		/* Report progress to inform the hung task detector of the progress. */
-		if (work->done && work->done->progress_stamp && timeout &&
-		   (jiffies - work->done->progress_stamp) > HZ * timeout / 2)
-			wake_up_all(work->done->waitq);
+		if (timeout) {
+			unsigned long now = jiffies;
+			unsigned long thresh = now - HZ * timeout / 2;
+
+			wb_wakeup_progress(work->done, thresh);
+			if (!list_empty(&wb->work_list) &&
+			    time_before(READ_ONCE(wb->work_list_stamp), thresh))
+				wb_wakeup_queued_progress(wb, now, timeout);
+		}
 
 		wbc_detach_inode(&wbc);
 		work->nr_pages -= write_chunk - wbc.nr_to_write;
