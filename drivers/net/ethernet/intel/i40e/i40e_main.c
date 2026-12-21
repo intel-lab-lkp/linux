@@ -6870,7 +6870,7 @@ static int i40e_resume_port_tx(struct i40e_pf *pf)
  * i40e_suspend_port_tx - Suspend port Tx
  * @pf: PF struct
  *
- * Suspend a port's Tx and issue a PF reset in case of failure.
+ * Suspend a port's Tx.
  **/
 static int i40e_suspend_port_tx(struct i40e_pf *pf)
 {
@@ -6882,9 +6882,6 @@ static int i40e_suspend_port_tx(struct i40e_pf *pf)
 		dev_info(&pf->pdev->dev,
 			 "Suspend Port Tx failed, err %pe aq_err %s\n",
 			 ERR_PTR(ret), libie_aq_str(pf->hw.aq.asq_last_status));
-		/* Schedule PF reset to recover */
-		set_bit(__I40E_PF_RESET_REQUESTED, pf->state);
-		i40e_service_event_schedule(pf);
 	}
 
 	return ret;
@@ -7013,6 +7010,8 @@ int i40e_hw_dcb_config(struct i40e_pf *pf, struct i40e_dcbx_config *new_cfg)
 	 * and suspend port tx
 	 */
 	if (need_reconfig) {
+		bool dcb_ena = test_bit(I40E_FLAG_DCB_ENA, pf->flags);
+
 		/* Enable DCB tagging only when more than one TC */
 		if (new_numtc > 1)
 			set_bit(I40E_FLAG_DCB_ENA, pf->flags);
@@ -7023,8 +7022,14 @@ int i40e_hw_dcb_config(struct i40e_pf *pf, struct i40e_dcbx_config *new_cfg)
 		/* Reconfiguration needed quiesce all VSIs */
 		i40e_pf_quiesce_all_vsi(pf);
 		ret = i40e_suspend_port_tx(pf);
-		if (ret)
+		if (ret) {
+			clear_bit(__I40E_PORT_SUSPENDED, pf->state);
+			assign_bit(I40E_FLAG_DCB_ENA, pf->flags, dcb_ena);
+			/* Schedule PF reset to recover */
+			set_bit(__I40E_PF_RESET_REQUESTED, pf->state);
+			i40e_service_event_schedule(pf);
 			goto err;
+		}
 	}
 
 	/* Configure Port ETS Tx Scheduler */
