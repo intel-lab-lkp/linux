@@ -289,9 +289,32 @@ static bool spapr_range_overlaps_mapping(const struct iommu *iommu, u64 iova,
 	return false;
 }
 
+/* Check @region against the active window, see iommu_spapr_map(). */
+static int spapr_region_check(const struct iommu *iommu,
+			      const struct dma_region *region)
+{
+	u64 last;
+
+	if (!region->size)
+		return -EINVAL;
+
+	if (check_add_overflow(region->iova, region->size - 1, &last))
+		return -EOVERFLOW;
+
+	if (!iommu_spapr_iova_inside_window(iommu->spapr.active, region->iova,
+					    region->size))
+		return -ENXIO;
+
+	return 0;
+}
+
 int iommu_spapr_map(struct iommu *iommu, struct dma_region *region)
 {
 	int ret;
+
+	ret = spapr_region_check(iommu, region);
+	if (ret)
+		return ret;
 
 	/* __iommu_map() has rejected a tracked region, so this one is new. */
 	INIT_LIST_HEAD(&region->link);

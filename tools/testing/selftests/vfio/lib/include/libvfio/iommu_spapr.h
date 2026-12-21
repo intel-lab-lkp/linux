@@ -149,8 +149,10 @@ struct iommu_iova_range *iommu_spapr_iova_ranges(struct iommu *iommu,
 /*
  * Map @region into the active window. The memory of @region is registered
  * first, as required by the sPAPR TCE v2 IOMMU, and left unregistered again
- * if mapping fails. Returns 0 or -errno; the errno of the failing step is
- * returned.
+ * if mapping fails. A region that does not lie inside the active window is
+ * rejected before anything is registered: -EOVERFLOW if the range wraps around
+ * the address space, -ENXIO if it is outside the window and -EINVAL if it is
+ * empty. Returns 0 or -errno; the errno of the failing step is returned.
  */
 int iommu_spapr_map(struct iommu *iommu, struct dma_region *region);
 

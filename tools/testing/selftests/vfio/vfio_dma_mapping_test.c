@@ -290,6 +290,11 @@ TEST_F(vfio_dma_map_limit_test, overflow)
 	struct dma_region *region = &self->region;
 	int rc;
 
+	/*
+	 * A range that wraps around the IOVA space is rejected with -EOVERFLOW
+	 * by every IOMMU mode. The sPAPR TCE v2 kernel driver cannot tell it
+	 * apart from an unmapped range, so the library validates it first.
+	 */
 	region->iova = ~(iova_t)0 & ~(region->size - 1);
 	region->size = self->mmap_size;
 
