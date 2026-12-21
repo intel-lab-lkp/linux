@@ -42,28 +42,14 @@ static void sharp_wait_frames(struct sharp_panel *sharp, unsigned int frames)
 	msleep(1000 / (refresh / frames));
 }
 
-static int sharp_panel_write(struct sharp_panel *sharp, u16 offset, u8 value)
+static void sharp_panel_write(struct mipi_dsi_multi_context *dsi_ctx,
+			      u16 offset, u8 value)
 {
 	u8 payload[3] = { offset >> 8, offset & 0xff, value };
-	struct mipi_dsi_device *dsi = sharp->link1;
-	ssize_t err;
 
-	err = mipi_dsi_generic_write(dsi, payload, sizeof(payload));
-	if (err < 0) {
-		dev_err(&dsi->dev, "failed to write %02x to %04x: %zd\n",
-			value, offset, err);
-		return err;
-	}
-
-	err = mipi_dsi_dcs_nop(dsi);
-	if (err < 0) {
-		dev_err(&dsi->dev, "failed to send DCS nop: %zd\n", err);
-		return err;
-	}
-
-	usleep_range(10, 20);
-
-	return 0;
+	mipi_dsi_generic_write_multi(dsi_ctx, payload, sizeof(payload));
+	mipi_dsi_dcs_nop_multi(dsi_ctx);
+	mipi_dsi_usleep_range(dsi_ctx, 10, 20);
 }
 
 static __maybe_unused int sharp_panel_read(struct sharp_panel *sharp,
@@ -85,17 +71,15 @@ static __maybe_unused int sharp_panel_read(struct sharp_panel *sharp,
 static int sharp_panel_unprepare(struct drm_panel *panel)
 {
 	struct sharp_panel *sharp = to_sharp_panel(panel);
-	int err;
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = sharp->link1 };
 
 	sharp_wait_frames(sharp, 4);
 
-	err = mipi_dsi_dcs_set_display_off(sharp->link1);
-	if (err < 0)
-		dev_err(panel->dev, "failed to set display off: %d\n", err);
+	mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
 
-	err = mipi_dsi_dcs_enter_sleep_mode(sharp->link1);
-	if (err < 0)
-		dev_err(panel->dev, "failed to enter sleep mode: %d\n", err);
+	/* Reset error to continue power-down even if display off failed */
+	dsi_ctx.accum_err = 0;
+	mipi_dsi_dcs_enter_sleep_mode_multi(&dsi_ctx);
 
 	msleep(120);
 
@@ -104,43 +88,30 @@ static int sharp_panel_unprepare(struct drm_panel *panel)
 	return 0;
 }
 
-static int sharp_setup_symmetrical_split(struct mipi_dsi_device *left,
-					 struct mipi_dsi_device *right,
-					 const struct drm_display_mode *mode)
+static void sharp_setup_symmetrical_split(struct mipi_dsi_multi_context *dsi_ctx,
+					  struct mipi_dsi_device *right,
+					  const struct drm_display_mode *mode)
 {
-	int err;
+	struct mipi_dsi_multi_context right_ctx = { .dsi = right };
 
-	err = mipi_dsi_dcs_set_column_address(left, 0, mode->hdisplay / 2 - 1);
-	if (err < 0) {
-		dev_err(&left->dev, "failed to set column address: %d\n", err);
-		return err;
-	}
+	mipi_dsi_dcs_set_column_address_multi(dsi_ctx, 0,
+					      mode->hdisplay / 2 - 1);
+	mipi_dsi_dcs_set_page_address_multi(dsi_ctx, 0, mode->vdisplay - 1);
 
-	err = mipi_dsi_dcs_set_page_address(left, 0, mode->vdisplay - 1);
-	if (err < 0) {
-		dev_err(&left->dev, "failed to set page address: %d\n", err);
-		return err;
-	}
+	if (dsi_ctx->accum_err)
+		return;
 
-	err = mipi_dsi_dcs_set_column_address(right, mode->hdisplay / 2,
+	mipi_dsi_dcs_set_column_address_multi(&right_ctx, mode->hdisplay / 2,
 					      mode->hdisplay - 1);
-	if (err < 0) {
-		dev_err(&right->dev, "failed to set column address: %d\n", err);
-		return err;
-	}
+	mipi_dsi_dcs_set_page_address_multi(&right_ctx, 0, mode->vdisplay - 1);
 
-	err = mipi_dsi_dcs_set_page_address(right, 0, mode->vdisplay - 1);
-	if (err < 0) {
-		dev_err(&right->dev, "failed to set page address: %d\n", err);
-		return err;
-	}
-
-	return 0;
+	dsi_ctx->accum_err = right_ctx.accum_err;
 }
 
 static int sharp_panel_prepare(struct drm_panel *panel)
 {
 	struct sharp_panel *sharp = to_sharp_panel(panel);
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = sharp->link1 };
 	u8 format = MIPI_DCS_PIXEL_FMT_24BIT;
 	int err;
 
@@ -156,11 +127,7 @@ static int sharp_panel_prepare(struct drm_panel *panel)
 	 */
 	msleep(150);
 
-	err = mipi_dsi_dcs_exit_sleep_mode(sharp->link1);
-	if (err < 0) {
-		dev_err(panel->dev, "failed to exit sleep mode: %d\n", err);
-		goto poweroff;
-	}
+	mipi_dsi_dcs_exit_sleep_mode_multi(&dsi_ctx);
 
 	/*
 	 * The MIPI DCS specification mandates this delay only between the
@@ -172,24 +139,12 @@ static int sharp_panel_prepare(struct drm_panel *panel)
 	*/
 
 	/* set left-right mode */
-	err = sharp_panel_write(sharp, 0x1000, 0x2a);
-	if (err < 0) {
-		dev_err(panel->dev, "failed to set left-right mode: %d\n", err);
-		goto poweroff;
-	}
+	sharp_panel_write(&dsi_ctx, 0x1000, 0x2a);
 
 	/* enable command mode */
-	err = sharp_panel_write(sharp, 0x1001, 0x01);
-	if (err < 0) {
-		dev_err(panel->dev, "failed to enable command mode: %d\n", err);
-		goto poweroff;
-	}
+	sharp_panel_write(&dsi_ctx, 0x1001, 0x01);
 
-	err = mipi_dsi_dcs_set_pixel_format(sharp->link1, format);
-	if (err < 0) {
-		dev_err(panel->dev, "failed to set pixel format: %d\n", err);
-		goto poweroff;
-	}
+	mipi_dsi_dcs_set_pixel_format_multi(&dsi_ctx, format);
 
 	/*
 	 * TODO: The device supports both left-right and even-odd split
@@ -198,28 +153,19 @@ static int sharp_panel_prepare(struct drm_panel *panel)
 	 * put in place to communicate the configuration back to the DSI host
 	 * controller.
 	 */
-	err = sharp_setup_symmetrical_split(sharp->link1, sharp->link2,
-					    sharp->mode);
-	if (err < 0) {
-		dev_err(panel->dev, "failed to set up symmetrical split: %d\n",
-			err);
-		goto poweroff;
-	}
+	sharp_setup_symmetrical_split(&dsi_ctx, sharp->link2, sharp->mode);
 
-	err = mipi_dsi_dcs_set_display_on(sharp->link1);
-	if (err < 0) {
-		dev_err(panel->dev, "failed to set display on: %d\n", err);
-		goto poweroff;
+	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
+
+	if (dsi_ctx.accum_err) {
+		regulator_disable(sharp->supply);
+		return dsi_ctx.accum_err;
 	}
 
 	/* wait for 6 frames before continuing */
 	sharp_wait_frames(sharp, 6);
 
 	return 0;
-
-poweroff:
-	regulator_disable(sharp->supply);
-	return err;
 }
 
 static const struct drm_display_mode default_mode = {
