@@ -81,6 +81,11 @@ patternProperties:
     description: GENI serial engine based I2C controller.
     $ref: /schemas/i2c/qcom,i2c-geni-qcom.yaml#
 
+  "i3c@[0-9a-f]+$":
+    type: object
+    description: GENI serial engine based I3C controller.
+    $ref: /schemas/i3c/qcom,geni-i3c.yaml#
+
   "serial@[0-9a-f]+$":
     type: object
     description: GENI Serial Engine based UART Controller.
@@ -106,6 +111,7 @@ allOf:
 
       patternProperties:
         "spi@[0-9a-f]+$": false
+        "i3c@[0-9a-f]+$": false
         "serial@[0-9a-f]+$": false
     else:
       properties:

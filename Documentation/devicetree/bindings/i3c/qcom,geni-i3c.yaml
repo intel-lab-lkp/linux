@@ -1,0 +1,120 @@
+# SPDX-License-Identifier: GPL-2.0 OR BSD-2-Clause
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/i3c/qcom,geni-i3c.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Qualcomm Geni based QUP I3C Controller
+
+maintainers:
+  - Viken Dadhaniya <viken.dadhaniya@oss.qualcomm.com>
+
+description:
+  Qualcomm GENI-based I3C controller implementing an MIPI I3C bus master.
+  The controller supports SDR transfers in mixed bus mode with both I2C and
+  I3C target devices present on the same bus.
+
+  The controller consists of a GENI Serial Engine (SE) responsible for I3C
+  bus transactions and an associated dedicated IBI controller (IBI_C) block.
+  The IBI_C block is required for the firmware-defined I3C address phase. Its
+  manager interrupt is required; the optional GPII interrupt is reserved for
+  future In-Band Interrupt (IBI) and Hot-Join support.
+
+  I3C controller nodes must be child nodes of a GENI-based Qualcomm Universal
+  Peripheral(QUP) wrapper. Refer to the GENI QUP wrapper binding described in
+  Documentation/devicetree/bindings/soc/qcom/qcom,geni-se.yaml.
+
+allOf:
+  - $ref: i3c.yaml#
+  - $ref: /schemas/soc/qcom/qcom,se-common-props.yaml#
+
+properties:
+  compatible:
+    const: qcom,geni-i3c
+
+  reg:
+    items:
+      - description: SE (Serial Engine) register address space
+      - description: IBI controller (IBI_C) register address space
+
+  clocks:
+    maxItems: 1
+
+  interrupts-extended:
+    minItems: 2
+    items:
+      - description: Core Serial Engine (SE) IRQ
+      - description: IBI controller (IBI_C) manager IRQ
+      - description: Optional IBI controller (IBI_C) GPII IRQ
+
+  interconnects:
+    minItems: 2
+    maxItems: 3
+
+  interconnect-names:
+    minItems: 2
+    items:
+      - const: qup-core
+      - const: qup-config
+      - const: qup-memory
+
+  operating-points-v2: true
+
+  power-domains:
+    maxItems: 1
+
+  dmas:
+    maxItems: 2
+
+  dma-names:
+    items:
+      - const: tx
+      - const: rx
+
+required:
+  - compatible
+  - reg
+  - clocks
+  - interrupts-extended
+  - interconnects
+  - interconnect-names
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/interrupt-controller/arm-gic.h>
+    #include <dt-bindings/clock/qcom,kaanapali-gcc.h>
+    #include <dt-bindings/interconnect/qcom,kaanapali-rpmh.h>
+
+    soc {
+        #address-cells = <2>;
+        #size-cells = <2>;
+
+        geniqup@8c0000 {
+            compatible = "qcom,geni-se-qup";
+            reg = <0x0 0x008c0000 0x0 0x2000>;
+            clocks = <&gcc GCC_QUPV3_WRAP_2_M_AHB_CLK>,
+                     <&gcc GCC_QUPV3_WRAP_2_S_AHB_CLK>;
+            clock-names = "m-ahb", "s-ahb";
+            #address-cells = <2>;
+            #size-cells = <2>;
+            ranges;
+
+            i3c@880000 {
+                compatible = "qcom,geni-i3c";
+                reg = <0x0 0x00880000 0x0 0x4000>,
+                      <0x0 0x0ecb0000 0x0 0x10000>;
+                clocks = <&gcc GCC_QUPV3_WRAP2_S0_CLK>;
+                interrupts-extended = <&intc GIC_SPI 353 IRQ_TYPE_LEVEL_HIGH>,
+                                      <&pdc 63 IRQ_TYPE_LEVEL_HIGH>;
+                interconnects = <&clk_virt MASTER_QUP_CORE_2 &clk_virt SLAVE_QUP_CORE_2>,
+                                <&gem_noc MASTER_APPSS_PROC &config_noc SLAVE_QUP_2>,
+                                <&aggre_noc MASTER_QUP_2 &mc_virt SLAVE_EBI1>;
+                interconnect-names = "qup-core", "qup-config", "qup-memory";
+                #address-cells = <3>;
+                #size-cells = <0>;
+            };
+        };
+    };
+...
