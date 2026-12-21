@@ -374,7 +374,7 @@ static const struct i2c_device_id sta529_i2c_id[] = {
 MODULE_DEVICE_TABLE(i2c, sta529_i2c_id);
 
 static const struct of_device_id sta529_of_match[] = {
-	{ .compatible = "st,sta529", },
+	{ .compatible = "st,sta529" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, sta529_of_match);

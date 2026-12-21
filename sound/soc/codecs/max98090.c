@@ -2722,8 +2722,8 @@ static const struct dev_pm_ops max98090_pm = {
 
 #ifdef CONFIG_OF
 static const struct of_device_id max98090_of_match[] = {
-	{ .compatible = "maxim,max98090", },
-	{ .compatible = "maxim,max98091", },
+	{ .compatible = "maxim,max98090" },
+	{ .compatible = "maxim,max98091" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, max98090_of_match);

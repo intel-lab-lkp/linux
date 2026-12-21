@@ -395,7 +395,7 @@ static const struct of_device_id sti_sas_dev_match[] = {
 		.compatible = "st,stih407-sas-codec",
 		.data = &stih407_data,
 	},
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, sti_sas_dev_match);
 

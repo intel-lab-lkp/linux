@@ -131,7 +131,7 @@ static int loongson_i2s_plat_probe(struct platform_device *pdev)
 static const struct of_device_id loongson_i2s_ids[] = {
 	{ .compatible = "loongson,ls2k0300-i2s", .data = &ls2k0300_i2s_plat_config },
 	{ .compatible = "loongson,ls2k1000-i2s", .data = &ls2k1000_i2s_plat_config },
-	{ /* sentinel */ },
+	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, loongson_i2s_ids);
 

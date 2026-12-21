@@ -1088,7 +1088,7 @@ static const struct regmap_config sta32x_regmap = {
 
 #ifdef CONFIG_OF
 static const struct of_device_id st32x_dt_ids[] = {
-	{ .compatible = "st,sta32x", },
+	{ .compatible = "st,sta32x" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, st32x_dt_ids);

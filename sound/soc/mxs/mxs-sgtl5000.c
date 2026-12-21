@@ -175,7 +175,7 @@ static void mxs_sgtl5000_remove(struct platform_device *pdev)
 }
 
 static const struct of_device_id mxs_sgtl5000_dt_ids[] = {
-	{ .compatible = "fsl,mxs-audio-sgtl5000", },
+	{ .compatible = "fsl,mxs-audio-sgtl5000" },
 	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, mxs_sgtl5000_dt_ids);

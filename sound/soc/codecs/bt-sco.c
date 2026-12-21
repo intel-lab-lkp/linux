@@ -93,9 +93,9 @@ MODULE_DEVICE_TABLE(platform, bt_sco_driver_ids);
 
 #if defined(CONFIG_OF)
 static const struct of_device_id bt_sco_codec_of_match[] = {
-	{ .compatible = "delta,dfbmcs320", },
-	{ .compatible = "linux,bt-sco", },
-	{},
+	{ .compatible = "delta,dfbmcs320" },
+	{ .compatible = "linux,bt-sco" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, bt_sco_codec_of_match);
 #endif

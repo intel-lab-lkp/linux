@@ -664,7 +664,7 @@ static const struct tegra210_adx_soc_data soc_data_tegra264 = {
 static const struct of_device_id tegra210_adx_of_match[] = {
 	{ .compatible = "nvidia,tegra210-adx", .data = &soc_data_tegra210 },
 	{ .compatible = "nvidia,tegra264-adx", .data = &soc_data_tegra264 },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, tegra210_adx_of_match);
 

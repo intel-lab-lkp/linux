@@ -946,8 +946,8 @@ static int imx_card_probe(struct platform_device *pdev)
 }
 
 static const struct of_device_id imx_card_dt_ids[] = {
-	{ .compatible = "fsl,imx-audio-card", },
-	{ },
+	{ .compatible = "fsl,imx-audio-card" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, imx_card_dt_ids);
 

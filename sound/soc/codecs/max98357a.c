@@ -153,7 +153,7 @@ static int max98357a_platform_probe(struct platform_device *pdev)
 static const struct of_device_id max98357a_device_id[] = {
 	{ .compatible = "maxim,max98357a" },
 	{ .compatible = "maxim,max98360a" },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, max98357a_device_id);
 #endif
@@ -162,7 +162,7 @@ MODULE_DEVICE_TABLE(of, max98357a_device_id);
 static const struct acpi_device_id max98357a_acpi_match[] = {
 	{ .id = "MX98357A" },
 	{ .id = "MX98360A" },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(acpi, max98357a_acpi_match);
 #endif

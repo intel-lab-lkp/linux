@@ -638,10 +638,12 @@ static int graph_probe(struct platform_device *pdev)
 }
 
 static const struct of_device_id graph_of_match[] = {
-	{ .compatible = "audio-graph-card", },
-	{ .compatible = "audio-graph-scu-card",
-	  .data = (void *)DPCM_SELECTABLE },
-	{},
+	{ .compatible = "audio-graph-card" },
+	{
+		.compatible = "audio-graph-scu-card",
+		.data = (void *)DPCM_SELECTABLE,
+	},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, graph_of_match);
 

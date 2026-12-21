@@ -1075,13 +1075,12 @@ static const struct i2s_platform_data jh7110_i2srx_data = {
 };
 
 static const struct of_device_id dw_i2s_of_match[] = {
-	{ .compatible = "snps,designware-i2s",	 },
-	{ .compatible = "starfive,jh7110-i2stx0", .data = &jh7110_i2stx0_data, },
-	{ .compatible = "starfive,jh7110-i2stx1", .data = &jh7110_i2stx1_data,},
-	{ .compatible = "starfive,jh7110-i2srx", .data = &jh7110_i2srx_data,},
-	{},
+	{ .compatible = "snps,designware-i2s" },
+	{ .compatible = "starfive,jh7110-i2stx0", .data = &jh7110_i2stx0_data },
+	{ .compatible = "starfive,jh7110-i2stx1", .data = &jh7110_i2stx1_data },
+	{ .compatible = "starfive,jh7110-i2srx", .data = &jh7110_i2srx_data },
+	{ }
 };
-
 MODULE_DEVICE_TABLE(of, dw_i2s_of_match);
 #endif
 

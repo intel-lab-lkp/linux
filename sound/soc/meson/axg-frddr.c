@@ -382,7 +382,8 @@ static const struct of_device_id axg_frddr_of_match[] = {
 	}, {
 		.compatible = "amlogic,sm1-frddr",
 		.data = &sm1_frddr_match_data,
-	}, {}
+	},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, axg_frddr_of_match);
 

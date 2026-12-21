@@ -1174,7 +1174,7 @@ static void mt8173_afe_pcm_dev_remove(struct platform_device *pdev)
 }
 
 static const struct of_device_id mt8173_afe_pcm_dt_match[] = {
-	{ .compatible = "mediatek,mt8173-afe-pcm", },
+	{ .compatible = "mediatek,mt8173-afe-pcm" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, mt8173_afe_pcm_dt_match);

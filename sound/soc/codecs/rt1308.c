@@ -788,7 +788,7 @@ static const struct regmap_config rt1308_regmap = {
 
 #ifdef CONFIG_OF
 static const struct of_device_id rt1308_of_match[] = {
-	{ .compatible = "realtek,rt1308", },
+	{ .compatible = "realtek,rt1308" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, rt1308_of_match);

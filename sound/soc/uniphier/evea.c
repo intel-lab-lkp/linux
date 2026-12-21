@@ -549,8 +549,8 @@ static void evea_remove(struct platform_device *pdev)
 }
 
 static const struct of_device_id evea_of_match[] = {
-	{ .compatible = "socionext,uniphier-evea", },
-	{}
+	{ .compatible = "socionext,uniphier-evea" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, evea_of_match);
 

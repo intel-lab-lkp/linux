@@ -305,8 +305,8 @@ static const struct lpass_variant sc7180_data = {
 };
 
 static const struct of_device_id sc7180_lpass_cpu_device_id[] = {
-	{.compatible = "qcom,sc7180-lpass-cpu", .data = &sc7180_data},
-	{}
+	{ .compatible = "qcom,sc7180-lpass-cpu", .data = &sc7180_data },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, sc7180_lpass_cpu_device_id);
 

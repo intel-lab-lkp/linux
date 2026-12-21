@@ -426,7 +426,7 @@ static const struct qaif_variant shikra_qaif_data = {
 
 static const struct of_device_id shikra_qaif_cpu_device_id[] = {
 	{ .compatible = "qcom,shikra-qaif-cpu", .data = &shikra_qaif_data },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, shikra_qaif_cpu_device_id);
 

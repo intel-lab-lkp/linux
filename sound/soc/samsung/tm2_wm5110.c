@@ -652,7 +652,7 @@ static const struct dev_pm_ops tm2_pm_ops = {
 
 static const struct of_device_id tm2_of_match[] = {
 	{ .compatible = "samsung,tm2-audio" },
-	{ },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, tm2_of_match);
 

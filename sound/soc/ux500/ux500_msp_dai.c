@@ -743,8 +743,8 @@ static void ux500_msp_drv_remove(struct platform_device *pdev)
 }
 
 static const struct of_device_id ux500_msp_i2s_match[] = {
-	{ .compatible = "stericsson,ux500-msp-i2s", },
-	{},
+	{ .compatible = "stericsson,ux500-msp-i2s" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, ux500_msp_i2s_match);
 

@@ -1970,8 +1970,8 @@ static void cs35l36_i2c_remove(struct i2c_client *client)
 	regulator_bulk_disable(cs35l36->num_supplies, cs35l36->supplies);
 }
 static const struct of_device_id cs35l36_of_match[] = {
-	{.compatible = "cirrus,cs35l36"},
-	{},
+	{ .compatible = "cirrus,cs35l36" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, cs35l36_of_match);
 
@@ -1979,7 +1979,6 @@ static const struct i2c_device_id cs35l36_id[] = {
 	{ .name = "cs35l36" },
 	{ }
 };
-
 MODULE_DEVICE_TABLE(i2c, cs35l36_id);
 
 static struct i2c_driver cs35l36_i2c_driver = {

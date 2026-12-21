@@ -561,10 +561,10 @@ static int sc7180_snd_platform_probe(struct platform_device *pdev)
 }
 
 static const struct of_device_id sc7180_snd_device_id[]  = {
-	{.compatible = "google,sc7180-trogdor"},
-	{.compatible = "google,sc7180-coachz"},
-	{.compatible = "qcom,sc7180-qdsp6-sndcard"},
-	{},
+	{ .compatible = "google,sc7180-trogdor" },
+	{ .compatible = "google,sc7180-coachz" },
+	{ .compatible = "qcom,sc7180-qdsp6-sndcard" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, sc7180_snd_device_id);
 

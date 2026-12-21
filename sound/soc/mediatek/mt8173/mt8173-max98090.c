@@ -184,7 +184,7 @@ put_platform_node:
 }
 
 static const struct of_device_id mt8173_max98090_dt_match[] = {
-	{ .compatible = "mediatek,mt8173-max98090", },
+	{ .compatible = "mediatek,mt8173-max98090" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, mt8173_max98090_dt_match);

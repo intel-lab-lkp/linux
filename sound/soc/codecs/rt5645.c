@@ -3703,8 +3703,8 @@ MODULE_DEVICE_TABLE(i2c, rt5645_i2c_id);
 
 #ifdef CONFIG_OF
 static const struct of_device_id rt5645_of_match[] = {
-	{ .compatible = "realtek,rt5645", },
-	{ .compatible = "realtek,rt5650", },
+	{ .compatible = "realtek,rt5645" },
+	{ .compatible = "realtek,rt5650" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, rt5645_of_match);

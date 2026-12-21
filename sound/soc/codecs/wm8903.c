@@ -2218,8 +2218,8 @@ static void wm8903_i2c_remove(struct i2c_client *client)
 }
 
 static const struct of_device_id wm8903_of_match[] = {
-	{ .compatible = "wlf,wm8903", },
-	{},
+	{ .compatible = "wlf,wm8903" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, wm8903_of_match);
 

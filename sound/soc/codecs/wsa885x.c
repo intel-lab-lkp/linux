@@ -1514,13 +1514,13 @@ static const struct of_device_id wsa885x_dt_match[] = {
 	{
 		.compatible = "qcom,wsa8855",
 	},
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, wsa885x_dt_match);
 
 static const struct i2c_device_id wsa885x_id[] = {
 	{ .name = "wsa885x" },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(i2c, wsa885x_id);
 

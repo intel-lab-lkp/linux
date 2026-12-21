@@ -222,10 +222,9 @@ static void snd_rk_mc_remove(struct platform_device *pdev)
 }
 
 static const struct of_device_id rockchip_rt5645_of_match[] = {
-	{ .compatible = "rockchip,rockchip-audio-rt5645", },
-	{},
+	{ .compatible = "rockchip,rockchip-audio-rt5645" },
+	{ }
 };
-
 MODULE_DEVICE_TABLE(of, rockchip_rt5645_of_match);
 
 static struct platform_driver snd_rk_mc_driver = {

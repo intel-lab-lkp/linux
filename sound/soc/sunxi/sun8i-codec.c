@@ -1708,7 +1708,7 @@ static const struct sun8i_codec_quirks sun50i_a64_quirks = {
 static const struct of_device_id sun8i_codec_of_match[] = {
 	{ .compatible = "allwinner,sun8i-a33-codec", .data = &sun8i_a33_quirks },
 	{ .compatible = "allwinner,sun50i-a64-codec", .data = &sun50i_a64_quirks },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, sun8i_codec_of_match);
 

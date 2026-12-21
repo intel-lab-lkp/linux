@@ -528,7 +528,7 @@ static const struct of_device_id samsung_wm8994_of_match[] = {
 		.compatible = "samsung,aries-wm8994",
 		.data = &aries_variant,
 	},
-	{ /* sentinel */ },
+	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, samsung_wm8994_of_match);
 

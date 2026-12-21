@@ -229,8 +229,8 @@ put_platform_node:
 
 #ifdef CONFIG_OF
 static const struct of_device_id mt6797_mt6351_dt_match[] = {
-	{.compatible = "mediatek,mt6797-mt6351-sound",},
-	{}
+	{ .compatible = "mediatek,mt6797-mt6351-sound" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, mt6797_mt6351_dt_match);
 #endif

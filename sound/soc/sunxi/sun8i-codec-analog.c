@@ -819,7 +819,7 @@ static const struct of_device_id sun8i_codec_analog_of_match[] = {
 		.compatible = "allwinner,sun8i-v3s-codec-analog",
 		.data = &sun8i_v3s_quirks,
 	},
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, sun8i_codec_analog_of_match);
 

@@ -48,13 +48,13 @@ MODULE_DEVICE_TABLE(i2c, pcm512x_i2c_id);
 
 #if defined(CONFIG_OF)
 static const struct of_device_id pcm512x_of_match[] = {
-	{ .compatible = "ti,pcm5121", },
-	{ .compatible = "ti,pcm5122", },
-	{ .compatible = "ti,pcm5141", },
-	{ .compatible = "ti,pcm5142", },
-	{ .compatible = "ti,pcm5242", },
-	{ .compatible = "ti,tas5754", },
-	{ .compatible = "ti,tas5756", },
+	{ .compatible = "ti,pcm5121" },
+	{ .compatible = "ti,pcm5122" },
+	{ .compatible = "ti,pcm5141" },
+	{ .compatible = "ti,pcm5142" },
+	{ .compatible = "ti,pcm5242" },
+	{ .compatible = "ti,tas5754" },
+	{ .compatible = "ti,tas5756" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, pcm512x_of_match);
@@ -66,7 +66,7 @@ static const struct acpi_device_id pcm512x_acpi_match[] = {
 	{ .id = "104C5122" },
 	{ .id = "104C5141" },
 	{ .id = "104C5142" },
-	{ },
+	{ }
 };
 MODULE_DEVICE_TABLE(acpi, pcm512x_acpi_match);
 #endif

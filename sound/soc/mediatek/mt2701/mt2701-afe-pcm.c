@@ -1740,7 +1740,7 @@ static const struct mt2701_soc_variants mt2701_soc_v2 = {
 static const struct of_device_id mt2701_afe_pcm_dt_match[] = {
 	{ .compatible = "mediatek,mt2701-audio", .data = &mt2701_soc_v1 },
 	{ .compatible = "mediatek,mt7622-audio", .data = &mt2701_soc_v2 },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, mt2701_afe_pcm_dt_match);
 

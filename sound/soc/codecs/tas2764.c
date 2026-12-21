@@ -1056,7 +1056,7 @@ MODULE_DEVICE_TABLE(i2c, tas2764_i2c_id);
 static const struct of_device_id tas2764_of_match[] = {
 	{ .compatible = "ti,tas2764",  .data = (void *)DEVID_TAS2764 },
 	{ .compatible = "ti,sn012776", .data = (void *)DEVID_SN012776 },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, tas2764_of_match);
 #endif

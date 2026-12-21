@@ -220,8 +220,8 @@ static int bd28623_probe(struct platform_device *pdev)
 }
 
 static const struct of_device_id bd28623_of_match[] = {
-	{ .compatible = "rohm,bd28623", },
-	{}
+	{ .compatible = "rohm,bd28623" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, bd28623_of_match);
 

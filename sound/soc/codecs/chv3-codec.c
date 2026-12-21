@@ -23,7 +23,7 @@ static int chv3_codec_probe(struct platform_device *pdev)
 }
 
 static const struct of_device_id chv3_codec_of_match[] = {
-	{ .compatible = "google,chv3-codec", },
+	{ .compatible = "google,chv3-codec" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, chv3_codec_of_match);

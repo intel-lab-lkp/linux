@@ -391,7 +391,7 @@ static const struct dev_pm_ops tegra210_ope_pm_ops = {
 
 static const struct of_device_id tegra210_ope_of_match[] = {
 	{ .compatible = "nvidia,tegra210-ope" },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, tegra210_ope_of_match);
 

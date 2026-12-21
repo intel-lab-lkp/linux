@@ -809,10 +809,10 @@ static struct snd_soc_dai_driver intel_kmb_tdm_dai[] = {
 };
 
 static const struct of_device_id kmb_plat_of_match[] = {
-	{ .compatible = "intel,keembay-i2s", .data = &intel_kmb_i2s_dai},
-	{ .compatible = "intel,keembay-hdmi-i2s", .data = &intel_kmb_hdmi_dai},
-	{ .compatible = "intel,keembay-tdm", .data = &intel_kmb_tdm_dai},
-	{}
+	{ .compatible = "intel,keembay-i2s", .data = &intel_kmb_i2s_dai },
+	{ .compatible = "intel,keembay-hdmi-i2s", .data = &intel_kmb_hdmi_dai },
+	{ .compatible = "intel,keembay-tdm", .data = &intel_kmb_tdm_dai },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, kmb_plat_of_match);
 

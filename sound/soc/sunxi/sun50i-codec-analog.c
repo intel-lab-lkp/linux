@@ -540,7 +540,7 @@ static const struct of_device_id sun50i_codec_analog_of_match[] = {
 	{
 		.compatible = "allwinner,sun50i-a64-codec-analog",
 	},
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, sun50i_codec_analog_of_match);
 

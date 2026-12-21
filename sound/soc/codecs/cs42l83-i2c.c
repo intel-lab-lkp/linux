@@ -217,8 +217,8 @@ static const struct dev_pm_ops cs42l83_i2c_pm_ops = {
 };
 
 static const struct of_device_id cs42l83_of_match[] = {
-	{ .compatible = "cirrus,cs42l83", },
-	{}
+	{ .compatible = "cirrus,cs42l83" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, cs42l83_of_match);
 

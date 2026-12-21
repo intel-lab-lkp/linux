@@ -1154,7 +1154,7 @@ static const struct i2c_device_id rt1318_i2c_id[] = {
 MODULE_DEVICE_TABLE(i2c, rt1318_i2c_id);
 
 static const struct of_device_id rt1318_of_match[] = {
-	{ .compatible = "realtek,rt1318", },
+	{ .compatible = "realtek,rt1318" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, rt1318_of_match);

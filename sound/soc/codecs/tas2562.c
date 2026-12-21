@@ -786,10 +786,10 @@ static int tas2562_probe(struct i2c_client *client)
 
 #ifdef CONFIG_OF
 static const struct of_device_id tas2562_of_match[] = {
-	{ .compatible = "ti,tas2562", },
-	{ .compatible = "ti,tas2564", },
-	{ .compatible = "ti,tas2110", },
-	{ },
+	{ .compatible = "ti,tas2562" },
+	{ .compatible = "ti,tas2564" },
+	{ .compatible = "ti,tas2110" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, tas2562_of_match);
 #endif

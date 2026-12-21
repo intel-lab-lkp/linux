@@ -979,7 +979,7 @@ static const struct of_device_id es8311_of_match[] = {
 	{
 		.compatible = "everest,es8311",
 	},
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, es8311_of_match);
 

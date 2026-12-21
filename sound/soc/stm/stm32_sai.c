@@ -55,7 +55,7 @@ static const struct of_device_id stm32_sai_ids[] = {
 	{ .compatible = "st,stm32f4-sai", .data = (void *)&stm32_sai_conf_f4 },
 	{ .compatible = "st,stm32h7-sai", .data = (void *)&stm32_sai_conf_h7 },
 	{ .compatible = "st,stm32mp25-sai", .data = (void *)&stm32_sai_conf_mp25 },
-	{}
+	{ }
 };
 
 static int stm32_sai_pclk_disable(struct device *dev)
@@ -296,7 +296,6 @@ static int stm32_sai_resume(struct device *dev)
 static const struct dev_pm_ops stm32_sai_pm_ops = {
 	SYSTEM_SLEEP_PM_OPS(stm32_sai_suspend, stm32_sai_resume)
 };
-
 MODULE_DEVICE_TABLE(of, stm32_sai_ids);
 
 static struct platform_driver stm32_sai_driver = {

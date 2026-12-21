@@ -254,7 +254,7 @@ static int lochnagar_sc_probe(struct platform_device *pdev)
 
 static const struct of_device_id lochnagar_of_match[] = {
 	{ .compatible = "cirrus,lochnagar2-soundcard" },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, lochnagar_of_match);
 

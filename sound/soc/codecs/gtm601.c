@@ -89,7 +89,7 @@ static int gtm601_platform_probe(struct platform_device *pdev)
 static const struct of_device_id gtm601_codec_of_match[] = {
 	{ .compatible = "option,gtm601", .data = (void *)&gtm601_dai },
 	{ .compatible = "broadmobi,bm818", .data = (void *)&bm818_dai },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, gtm601_codec_of_match);
 

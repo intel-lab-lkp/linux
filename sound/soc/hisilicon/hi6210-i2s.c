@@ -594,7 +594,6 @@ static const struct of_device_id hi6210_i2s_dt_ids[] = {
 	{ .compatible = "hisilicon,hi6210-i2s" },
 	{ /* sentinel */ }
 };
-
 MODULE_DEVICE_TABLE(of, hi6210_i2s_dt_ids);
 
 static struct platform_driver hi6210_i2s_driver = {

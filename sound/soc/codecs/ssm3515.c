@@ -440,7 +440,7 @@ static int ssm3515_i2c_probe(struct i2c_client *client)
 
 static const struct of_device_id ssm3515_of_match[] = {
 	{ .compatible = "adi,ssm3515" },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, ssm3515_of_match);
 

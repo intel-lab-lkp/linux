@@ -1084,10 +1084,9 @@ static const struct dev_pm_ops cs53l30_runtime_pm = {
 };
 
 static const struct of_device_id cs53l30_of_match[] = {
-	{ .compatible = "cirrus,cs53l30", },
-	{},
+	{ .compatible = "cirrus,cs53l30" },
+	{ }
 };
-
 MODULE_DEVICE_TABLE(of, cs53l30_of_match);
 
 static const struct i2c_device_id cs53l30_id[] = {

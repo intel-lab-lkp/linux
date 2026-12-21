@@ -812,10 +812,10 @@ static int tas5720_probe(struct i2c_client *client)
 
 #if IS_ENABLED(CONFIG_OF)
 static const struct of_device_id tas5720_of_match[] = {
-	{ .compatible = "ti,tas5720", },
-	{ .compatible = "ti,tas5720a-q1", },
-	{ .compatible = "ti,tas5722", },
-	{ },
+	{ .compatible = "ti,tas5720" },
+	{ .compatible = "ti,tas5720a-q1" },
+	{ .compatible = "ti,tas5722" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, tas5720_of_match);
 #endif

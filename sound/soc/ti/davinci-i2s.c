@@ -923,7 +923,7 @@ static void davinci_i2s_remove(struct platform_device *pdev)
 
 static const struct of_device_id davinci_i2s_match[] = {
 	{ .compatible = "ti,da850-mcbsp" },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, davinci_i2s_match);
 

@@ -876,7 +876,7 @@ static int mxs_saif_probe(struct platform_device *pdev)
 }
 
 static const struct of_device_id mxs_saif_dt_ids[] = {
-	{ .compatible = "fsl,imx28-saif", },
+	{ .compatible = "fsl,imx28-saif" },
 	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, mxs_saif_dt_ids);

@@ -638,7 +638,7 @@ static int jz4725b_codec_probe(struct platform_device *pdev)
 }
 
 static const struct of_device_id jz4725b_codec_of_matches[] = {
-	{ .compatible = "ingenic,jz4725b-codec", },
+	{ .compatible = "ingenic,jz4725b-codec" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, jz4725b_codec_of_matches);

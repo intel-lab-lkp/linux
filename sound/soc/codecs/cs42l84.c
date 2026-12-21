@@ -1095,8 +1095,8 @@ static void cs42l84_i2c_remove(struct i2c_client *i2c_client)
 }
 
 static const struct of_device_id cs42l84_of_match[] = {
-	{ .compatible = "cirrus,cs42l84", },
-	{}
+	{ .compatible = "cirrus,cs42l84" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, cs42l84_of_match);
 

@@ -157,7 +157,7 @@ static struct snd_soc_dai_driver ak5386_dai = {
 
 #ifdef CONFIG_OF
 static const struct of_device_id ak5386_dt_ids[] = {
-	{ .compatible = "asahi-kasei,ak5386", },
+	{ .compatible = "asahi-kasei,ak5386" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, ak5386_dt_ids);

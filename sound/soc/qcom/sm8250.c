@@ -230,9 +230,8 @@ static const struct of_device_id snd_sm8250_dt_match[] = {
 	{ .compatible = "qcom,sdm660-sndcard", .data = "sdm660" },
 	{ .compatible = "qcom,sm8250-sndcard", .data = "sm8250" },
 	{ .compatible = "qcom,sm8350-sndcard", .data = "sm8350" },
-	{}
+	{ }
 };
-
 MODULE_DEVICE_TABLE(of, snd_sm8250_dt_match);
 
 static struct platform_driver snd_sm8250_driver = {

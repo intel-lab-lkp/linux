@@ -142,7 +142,7 @@ static int rt9123p_platform_probe(struct platform_device *pdev)
 #ifdef CONFIG_OF
 static const struct of_device_id rt9123p_device_id[] = {
 	{ .compatible = "richtek,rt9123p" },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, rt9123p_device_id);
 #endif
@@ -150,7 +150,7 @@ MODULE_DEVICE_TABLE(of, rt9123p_device_id);
 #ifdef CONFIG_ACPI
 static const struct acpi_device_id rt9123p_acpi_match[] = {
 	{ .id = "RT9123P" },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(acpi, rt9123p_acpi_match);
 #endif

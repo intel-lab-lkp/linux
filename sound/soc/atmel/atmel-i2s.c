@@ -614,7 +614,6 @@ static const struct of_device_id atmel_i2s_dt_ids[] = {
 
 	{ /* sentinel */ }
 };
-
 MODULE_DEVICE_TABLE(of, atmel_i2s_dt_ids);
 
 static int atmel_i2s_probe(struct platform_device *pdev)

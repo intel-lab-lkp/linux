@@ -2032,7 +2032,7 @@ failed:
 }
 
 static const struct of_device_id peb2466_of_match[] = {
-	{ .compatible = "infineon,peb2466", },
+	{ .compatible = "infineon,peb2466" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, peb2466_of_match);

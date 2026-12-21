@@ -24,23 +24,23 @@
 
 static const struct platform_device_id db1200_pids[] = {
 	{
-		.name		= "db1200-ac97",
-		.driver_data	= 0,
+		.name = "db1200-ac97",
+		.driver_data = 0,
 	}, {
-		.name		= "db1200-i2s",
-		.driver_data	= 1,
+		.name = "db1200-i2s",
+		.driver_data = 1,
 	}, {
-		.name		= "db1300-ac97",
-		.driver_data	= 2,
+		.name = "db1300-ac97",
+		.driver_data = 2,
 	}, {
-		.name		= "db1300-i2s",
-		.driver_data	= 3,
+		.name = "db1300-i2s",
+		.driver_data = 3,
 	}, {
-		.name		= "db1550-ac97",
-		.driver_data	= 4,
+		.name = "db1550-ac97",
+		.driver_data = 4,
 	}, {
-		.name		= "db1550-i2s",
-		.driver_data	= 5,
+		.name = "db1550-i2s",
+		.driver_data = 5,
 	},
 	{ }
 };

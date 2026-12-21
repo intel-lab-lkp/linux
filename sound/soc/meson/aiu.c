@@ -371,7 +371,7 @@ static const struct of_device_id aiu_of_match[] = {
 	{ .compatible = "amlogic,aiu-gxl", .data = &aiu_gxl_pdata },
 	{ .compatible = "amlogic,aiu-meson8", .data = &aiu_meson8_pdata },
 	{ .compatible = "amlogic,aiu-meson8b", .data = &aiu_meson8_pdata },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, aiu_of_match);
 

@@ -177,7 +177,7 @@ static int max9759_probe(struct platform_device *pdev)
 
 #ifdef CONFIG_OF
 static const struct of_device_id max9759_ids[] = {
-	{ .compatible = "maxim,max9759", },
+	{ .compatible = "maxim,max9759" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, max9759_ids);

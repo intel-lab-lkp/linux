@@ -3219,8 +3219,8 @@ static void mt8195_afe_pcm_dev_remove(struct platform_device *pdev)
 }
 
 static const struct of_device_id mt8195_afe_pcm_dt_match[] = {
-	{.compatible = "mediatek,mt8195-audio", },
-	{},
+	{ .compatible = "mediatek,mt8195-audio" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, mt8195_afe_pcm_dt_match);
 

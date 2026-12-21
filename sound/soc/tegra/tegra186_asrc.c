@@ -1132,7 +1132,7 @@ static const struct tegra_asrc_soc_data soc_data_tegra264 = {
 static const struct of_device_id tegra186_asrc_of_match[] = {
 	{ .compatible = "nvidia,tegra186-asrc", .data = &soc_data_tegra186 },
 	{ .compatible = "nvidia,tegra264-asrc", .data = &soc_data_tegra264 },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, tegra186_asrc_of_match);
 

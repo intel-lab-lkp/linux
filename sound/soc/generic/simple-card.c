@@ -771,10 +771,12 @@ static int simple_probe(struct platform_device *pdev)
 }
 
 static const struct of_device_id simple_of_match[] = {
-	{ .compatible = "simple-audio-card", },
-	{ .compatible = "simple-scu-audio-card",
-	  .data = (void *)DPCM_SELECTABLE },
-	{},
+	{ .compatible = "simple-audio-card" },
+	{
+		.compatible = "simple-scu-audio-card",
+		.data = (void *)DPCM_SELECTABLE,
+	},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, simple_of_match);
 

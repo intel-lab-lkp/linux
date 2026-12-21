@@ -1378,8 +1378,8 @@ static void mtk_btcvsd_snd_remove(struct platform_device *pdev)
 }
 
 static const struct of_device_id mtk_btcvsd_snd_dt_match[] = {
-	{ .compatible = "mediatek,mtk-btcvsd-snd", },
-	{},
+	{ .compatible = "mediatek,mtk-btcvsd-snd" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, mtk_btcvsd_snd_dt_match);
 

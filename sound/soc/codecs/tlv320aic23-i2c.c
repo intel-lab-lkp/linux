@@ -31,12 +31,11 @@ static const struct i2c_device_id tlv320aic23_id[] = {
 	{ .name = "tlv320aic23" },
 	{ }
 };
-
 MODULE_DEVICE_TABLE(i2c, tlv320aic23_id);
 
 #ifdef CONFIG_OF
 static const struct of_device_id tlv320aic23_of_match[] = {
-	{ .compatible = "ti,tlv320aic23", },
+	{ .compatible = "ti,tlv320aic23" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, tlv320aic23_of_match);

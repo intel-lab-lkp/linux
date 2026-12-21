@@ -1165,7 +1165,7 @@ static int rz_ssi_probe(struct platform_device *pdev)
 }
 
 static const struct of_device_id rz_ssi_of_match[] = {
-	{ .compatible = "renesas,rz-ssi", },
+	{ .compatible = "renesas,rz-ssi" },
 	{ /* Sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, rz_ssi_of_match);

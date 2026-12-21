@@ -38,11 +38,8 @@ struct atmel_classd {
 
 #ifdef CONFIG_OF
 static const struct of_device_id atmel_classd_of_match[] = {
-	{
-		.compatible = "atmel,sama5d2-classd",
-	}, {
-		/* sentinel */
-	}
+	{ .compatible = "atmel,sama5d2-classd" },
+	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, atmel_classd_of_match);
 

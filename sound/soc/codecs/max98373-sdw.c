@@ -832,8 +832,8 @@ static int max98373_sdw_probe(struct sdw_slave *slave,
 
 #if defined(CONFIG_OF)
 static const struct of_device_id max98373_of_match[] = {
-	{ .compatible = "maxim,max98373", },
-	{},
+	{ .compatible = "maxim,max98373" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, max98373_of_match);
 #endif
@@ -841,7 +841,7 @@ MODULE_DEVICE_TABLE(of, max98373_of_match);
 #ifdef CONFIG_ACPI
 static const struct acpi_device_id max98373_acpi_match[] = {
 	{ .id = "MX98373" },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(acpi, max98373_acpi_match);
 #endif

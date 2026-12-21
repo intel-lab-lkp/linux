@@ -862,7 +862,7 @@ static const struct of_device_id mt8183_da7219_max98357_dt_match[] = {
 		.compatible = "mediatek,mt8183_da7219_rt1015p",
 		.data = &mt8183_da7219_rt1015p_card,
 	},
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, mt8183_da7219_max98357_dt_match);
 #endif

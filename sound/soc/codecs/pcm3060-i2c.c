@@ -29,14 +29,14 @@ static int pcm3060_i2c_probe(struct i2c_client *i2c)
 
 static const struct i2c_device_id pcm3060_i2c_id[] = {
 	{ .name = "pcm3060" },
-	{ },
+	{ }
 };
 MODULE_DEVICE_TABLE(i2c, pcm3060_i2c_id);
 
 #ifdef CONFIG_OF
 static const struct of_device_id pcm3060_of_match[] = {
 	{ .compatible = "ti,pcm3060" },
-	{ },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, pcm3060_of_match);
 #endif /* CONFIG_OF */

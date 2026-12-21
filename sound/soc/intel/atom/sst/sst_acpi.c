@@ -405,9 +405,8 @@ static const struct acpi_device_id sst_acpi_ids[] = {
 	{ .id = "LPE0F28", .driver_data = (unsigned long)&snd_soc_acpi_intel_baytrail_machines },
 	{ .id = "80860F28", .driver_data = (unsigned long)&snd_soc_acpi_intel_baytrail_machines },
 	{ .id = "808622A8", .driver_data = (unsigned long)&snd_soc_acpi_intel_cherrytrail_machines },
-	{ },
+	{ }
 };
-
 MODULE_DEVICE_TABLE(acpi, sst_acpi_ids);
 
 static struct platform_driver sst_acpi_driver = {

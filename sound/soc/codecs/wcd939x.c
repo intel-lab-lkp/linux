@@ -3618,7 +3618,7 @@ static void wcd939x_remove(struct platform_device *pdev)
 static const struct of_device_id wcd939x_dt_match[] = {
 	{ .compatible = "qcom,wcd9390-codec" },
 	{ .compatible = "qcom,wcd9395-codec" },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, wcd939x_dt_match);
 #endif

@@ -668,7 +668,7 @@ static struct snd_soc_dai_driver adau1701_dai = {
 
 #ifdef CONFIG_OF
 static const struct of_device_id adau1701_dt_ids[] = {
-	{ .compatible = "adi,adau1701", },
+	{ .compatible = "adi,adau1701" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, adau1701_dt_ids);

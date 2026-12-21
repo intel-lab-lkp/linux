@@ -1467,8 +1467,8 @@ static const struct i2c_device_id tscs42xx_i2c_id[] = {
 MODULE_DEVICE_TABLE(i2c, tscs42xx_i2c_id);
 
 static const struct of_device_id tscs42xx_of_match[] = {
-	{ .compatible = "tempo,tscs42A1", },
-	{ .compatible = "tempo,tscs42A2", },
+	{ .compatible = "tempo,tscs42A1" },
+	{ .compatible = "tempo,tscs42A2" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, tscs42xx_of_match);

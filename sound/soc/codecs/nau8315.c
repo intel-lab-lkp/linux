@@ -137,7 +137,7 @@ static int nau8315_platform_probe(struct platform_device *pdev)
 static const struct of_device_id nau8315_device_id[] = {
 	{ .compatible = "nuvoton,nau8315" },
 	{ .compatible = "nuvoton,nau8318" },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, nau8315_device_id);
 #endif
@@ -146,7 +146,7 @@ MODULE_DEVICE_TABLE(of, nau8315_device_id);
 static const struct acpi_device_id nau8315_acpi_match[] = {
 	{ .id = "NVTN2010" },
 	{ .id = "NVTN2012" },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(acpi, nau8315_acpi_match);
 #endif

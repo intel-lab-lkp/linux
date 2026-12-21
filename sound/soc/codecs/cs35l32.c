@@ -555,8 +555,8 @@ static const struct dev_pm_ops cs35l32_runtime_pm = {
 };
 
 static const struct of_device_id cs35l32_of_match[] = {
-	{ .compatible = "cirrus,cs35l32", },
-	{},
+	{ .compatible = "cirrus,cs35l32" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, cs35l32_of_match);
 
@@ -565,7 +565,6 @@ static const struct i2c_device_id cs35l32_id[] = {
 	{ .name = "cs35l32" },
 	{ }
 };
-
 MODULE_DEVICE_TABLE(i2c, cs35l32_id);
 
 static struct i2c_driver cs35l32_i2c_driver = {

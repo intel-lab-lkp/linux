@@ -407,8 +407,8 @@ static const struct dev_pm_ops tegra20_spdif_pm_ops = {
 };
 
 static const struct of_device_id tegra20_spdif_of_match[] = {
-	{ .compatible = "nvidia,tegra20-spdif", },
-	{},
+	{ .compatible = "nvidia,tegra20-spdif" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, tegra20_spdif_of_match);
 

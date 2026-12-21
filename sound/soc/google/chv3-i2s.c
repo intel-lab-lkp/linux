@@ -318,7 +318,7 @@ static int chv3_i2s_probe(struct platform_device *pdev)
 
 static const struct of_device_id chv3_i2s_of_match[] = {
 	{ .compatible = "google,chv3-i2s" },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, chv3_i2s_of_match);
 

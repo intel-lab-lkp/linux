@@ -16,7 +16,7 @@
 #include "wm8731.h"
 
 static const struct of_device_id wm8731_of_match[] = {
-	{ .compatible = "wlf,wm8731", },
+	{ .compatible = "wlf,wm8731" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, wm8731_of_match);

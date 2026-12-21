@@ -301,7 +301,7 @@ put_node:
 }
 
 static const struct of_device_id mt8173_rt5650_rt5676_dt_match[] = {
-	{ .compatible = "mediatek,mt8173-rt5650-rt5676", },
+	{ .compatible = "mediatek,mt8173-rt5650-rt5676" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, mt8173_rt5650_rt5676_dt_match);

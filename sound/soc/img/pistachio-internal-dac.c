@@ -258,7 +258,7 @@ static const struct dev_pm_ops pistachio_internal_dac_pm_ops = {
 
 static const struct of_device_id pistachio_internal_dac_of_match[] = {
 	{ .compatible = "img,pistachio-internal-dac" },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, pistachio_internal_dac_of_match);
 

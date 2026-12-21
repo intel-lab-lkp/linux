@@ -4377,8 +4377,8 @@ static void rt5659_i2c_shutdown(struct i2c_client *client)
 
 #ifdef CONFIG_OF
 static const struct of_device_id rt5659_of_match[] = {
-	{ .compatible = "realtek,rt5658", },
-	{ .compatible = "realtek,rt5659", },
+	{ .compatible = "realtek,rt5658" },
+	{ .compatible = "realtek,rt5659" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, rt5659_of_match);

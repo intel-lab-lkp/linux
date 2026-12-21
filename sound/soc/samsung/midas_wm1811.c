@@ -761,7 +761,7 @@ put_cpu_dai_node:
 
 static const struct of_device_id midas_of_match[] = {
 	{ .compatible = "samsung,midas-audio" },
-	{ },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, midas_of_match);
 

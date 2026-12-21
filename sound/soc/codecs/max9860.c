@@ -743,7 +743,7 @@ static const struct i2c_device_id max9860_i2c_id[] = {
 MODULE_DEVICE_TABLE(i2c, max9860_i2c_id);
 
 static const struct of_device_id max9860_of_match[] = {
-	{ .compatible = "maxim,max9860", },
+	{ .compatible = "maxim,max9860" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, max9860_of_match);

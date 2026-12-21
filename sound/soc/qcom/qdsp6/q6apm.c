@@ -1038,7 +1038,7 @@ static int apm_callback(const struct gpr_resp_pkt *data, void *priv, int op)
 #ifdef CONFIG_OF
 static const struct of_device_id apm_device_id[]  = {
 	{ .compatible = "qcom,q6apm" },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, apm_device_id);
 #endif

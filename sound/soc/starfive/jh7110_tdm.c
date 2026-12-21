@@ -622,10 +622,9 @@ static void jh7110_tdm_dev_remove(struct platform_device *pdev)
 }
 
 static const struct of_device_id jh7110_tdm_of_match[] = {
-	{ .compatible = "starfive,jh7110-tdm", },
-	{}
+	{ .compatible = "starfive,jh7110-tdm" },
+	{ }
 };
-
 MODULE_DEVICE_TABLE(of, jh7110_tdm_of_match);
 
 static const struct dev_pm_ops jh7110_tdm_pm_ops = {

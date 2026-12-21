@@ -2019,9 +2019,8 @@ static const struct hda_device_id hdmi_list[] = {
 						   &intel_glk_drv_data),
 	HDA_CODEC_EXT_ENTRY(0x8086280d, 0x100000, "Geminilake HDMI",
 						   &intel_glk_drv_data),
-	{}
+	{ }
 };
-
 MODULE_DEVICE_TABLE(hdaudio, hdmi_list);
 
 static struct hdac_driver hdmi_driver = {

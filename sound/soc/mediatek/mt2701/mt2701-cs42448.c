@@ -409,8 +409,8 @@ static int mt2701_cs42448_machine_probe(struct platform_device *pdev)
 
 #ifdef CONFIG_OF
 static const struct of_device_id mt2701_cs42448_machine_dt_match[] = {
-	{.compatible = "mediatek,mt2701-cs42448-machine",},
-	{}
+	{ .compatible = "mediatek,mt2701-cs42448-machine" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, mt2701_cs42448_machine_dt_match);
 #endif

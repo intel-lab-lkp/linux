@@ -349,7 +349,7 @@ static const struct of_device_id g12a_toacodec_of_match[] = {
 		.compatible = "amlogic,s4-toacodec",
 		.data = &s4_toacodec_match_data,
 	},
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, g12a_toacodec_of_match);
 

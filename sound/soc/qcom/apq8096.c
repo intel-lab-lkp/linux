@@ -125,10 +125,9 @@ static int apq8096_platform_probe(struct platform_device *pdev)
 }
 
 static const struct of_device_id msm_snd_apq8096_dt_match[] = {
-	{.compatible = "qcom,apq8096-sndcard"},
-	{}
+	{ .compatible = "qcom,apq8096-sndcard" },
+	{ }
 };
-
 MODULE_DEVICE_TABLE(of, msm_snd_apq8096_dt_match);
 
 static struct platform_driver msm_snd_apq8096_driver = {

@@ -612,8 +612,8 @@ static void xtfpga_i2s_remove(struct platform_device *pdev)
 
 #ifdef CONFIG_OF
 static const struct of_device_id xtfpga_i2s_of_match[] = {
-	{ .compatible = "cdns,xtfpga-i2s", },
-	{},
+	{ .compatible = "cdns,xtfpga-i2s" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, xtfpga_i2s_of_match);
 #endif

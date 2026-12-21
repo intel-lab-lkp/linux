@@ -298,8 +298,8 @@ static const struct regmap_config ak4613_regmap_cfg = {
 };
 
 static const struct of_device_id ak4613_of_match[] = {
-	{ .compatible = "asahi-kasei,ak4613",	.data = &ak4613_regmap_cfg },
-	{},
+	{ .compatible = "asahi-kasei,ak4613", .data = &ak4613_regmap_cfg },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, ak4613_of_match);
 

@@ -1570,8 +1570,8 @@ MODULE_DEVICE_TABLE(i2c, wm8960_i2c_id);
 
 #if defined(CONFIG_OF)
 static const struct of_device_id wm8960_of_match[] = {
-       { .compatible = "wlf,wm8960", },
-       { }
+	{ .compatible = "wlf,wm8960" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, wm8960_of_match);
 #endif
@@ -1580,7 +1580,7 @@ MODULE_DEVICE_TABLE(of, wm8960_of_match);
 static const struct acpi_device_id wm8960_acpi_match[] = {
 	{ .id = "1AEC8960" }, /* Wolfson PCI ID + part ID */
 	{ .id = "10138960" }, /* Cirrus Logic PCI ID + part ID */
-	{ },
+	{ }
 };
 MODULE_DEVICE_TABLE(acpi, wm8960_acpi_match);
 #endif

@@ -818,7 +818,7 @@ static const struct i2c_device_id uda1380_i2c_id[] = {
 MODULE_DEVICE_TABLE(i2c, uda1380_i2c_id);
 
 static const struct of_device_id uda1380_of_match[] = {
-	{ .compatible = "nxp,uda1380", },
+	{ .compatible = "nxp,uda1380" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, uda1380_of_match);

@@ -1182,7 +1182,7 @@ static int alc5632_i2c_probe(struct i2c_client *client)
 
 #ifdef CONFIG_OF
 static const struct of_device_id alc5632_of_match[] = {
-	{ .compatible = "realtek,alc5632", },
+	{ .compatible = "realtek,alc5632" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, alc5632_of_match);

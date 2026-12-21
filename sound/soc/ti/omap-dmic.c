@@ -496,7 +496,7 @@ static int asoc_dmic_probe(struct platform_device *pdev)
 }
 
 static const struct of_device_id omap_dmic_of_match[] = {
-	{ .compatible = "ti,omap4-dmic", },
+	{ .compatible = "ti,omap4-dmic" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, omap_dmic_of_match);

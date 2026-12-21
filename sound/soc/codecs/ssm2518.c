@@ -800,7 +800,7 @@ static int ssm2518_i2c_probe(struct i2c_client *i2c)
 
 #ifdef CONFIG_OF
 static const struct of_device_id ssm2518_dt_ids[] = {
-	{ .compatible = "adi,ssm2518", },
+	{ .compatible = "adi,ssm2518" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, ssm2518_dt_ids);

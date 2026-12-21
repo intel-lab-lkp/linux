@@ -34,9 +34,9 @@ static const struct i2c_device_id ssm2602_i2c_id[] = {
 MODULE_DEVICE_TABLE(i2c, ssm2602_i2c_id);
 
 static const struct of_device_id ssm2602_of_match[] = {
-	{ .compatible = "adi,ssm2602", },
-	{ .compatible = "adi,ssm2603", },
-	{ .compatible = "adi,ssm2604", },
+	{ .compatible = "adi,ssm2602" },
+	{ .compatible = "adi,ssm2603" },
+	{ .compatible = "adi,ssm2604" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, ssm2602_of_match);

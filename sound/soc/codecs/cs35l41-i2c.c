@@ -26,7 +26,6 @@ static const struct i2c_device_id cs35l41_id_i2c[] = {
 	{ .name = "cs35l53" },
 	{ }
 };
-
 MODULE_DEVICE_TABLE(i2c, cs35l41_id_i2c);
 
 static int cs35l41_i2c_probe(struct i2c_client *client)
@@ -64,7 +63,7 @@ static void cs35l41_i2c_remove(struct i2c_client *client)
 static const struct of_device_id cs35l41_of_match[] = {
 	{ .compatible = "cirrus,cs35l40" },
 	{ .compatible = "cirrus,cs35l41" },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, cs35l41_of_match);
 #endif
@@ -72,7 +71,7 @@ MODULE_DEVICE_TABLE(of, cs35l41_of_match);
 #ifdef CONFIG_ACPI
 static const struct acpi_device_id cs35l41_acpi_match[] = {
 	{ .id = "CSC3541" }, /* Cirrus Logic PnP ID + part ID */
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(acpi, cs35l41_acpi_match);
 #endif

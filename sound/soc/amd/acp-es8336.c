@@ -297,7 +297,7 @@ static int st_es8336_probe(struct platform_device *pdev)
 #ifdef CONFIG_ACPI
 static const struct acpi_device_id st_audio_acpi_match[] = {
 	{ .id = "AMDI8336" },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(acpi, st_audio_acpi_match);
 #endif

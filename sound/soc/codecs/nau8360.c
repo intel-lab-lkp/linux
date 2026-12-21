@@ -2274,19 +2274,19 @@ static void nau8360_i2c_remove(struct i2c_client *client)
 
 static const struct i2c_device_id nau8360_i2c_ids[] = {
 	{ .name = "nau8360" },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(i2c, nau8360_i2c_ids);
 
 static const struct of_device_id nau8360_of_ids[] = {
 	{ .compatible = "nuvoton,nau8360" },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, nau8360_of_ids);
 
 static const struct acpi_device_id nau8360_acpi_match[] = {
 	{ .id = "NVTN2002" },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(acpi, nau8360_acpi_match);
 

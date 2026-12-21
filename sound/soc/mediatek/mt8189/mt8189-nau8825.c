@@ -1154,12 +1154,12 @@ static const struct mtk_soundcard_pdata mt8188_es8326_card = {
 };
 
 static const struct of_device_id mt8189_nau8825_dt_match[] = {
-	{.compatible = "mediatek,mt8189-nau8825", .data = &mt8189_nau8825_card,},
-	{.compatible = "mediatek,mt8189-rt5650", .data = &mt8189_rt5650_card,},
-	{.compatible = "mediatek,mt8189-rt5682s", .data = &mt8189_rt5682s_card,},
-	{.compatible = "mediatek,mt8189-rt5682i", .data = &mt8189_rt5682i_card,},
-	{.compatible = "mediatek,mt8189-es8326", .data = &mt8188_es8326_card,},
-	{}
+	{ .compatible = "mediatek,mt8189-nau8825", .data = &mt8189_nau8825_card },
+	{ .compatible = "mediatek,mt8189-rt5650", .data = &mt8189_rt5650_card },
+	{ .compatible = "mediatek,mt8189-rt5682s", .data = &mt8189_rt5682s_card },
+	{ .compatible = "mediatek,mt8189-rt5682i", .data = &mt8189_rt5682i_card },
+	{ .compatible = "mediatek,mt8189-es8326", .data = &mt8188_es8326_card },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, mt8189_nau8825_dt_match);
 

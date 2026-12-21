@@ -2220,8 +2220,8 @@ static int fsl_easrc_m2m_get_cap(struct fsl_asrc_m2m_cap *cap)
 }
 
 static const struct of_device_id fsl_easrc_dt_ids[] = {
-	{ .compatible = "fsl,imx8mn-easrc",},
-	{}
+	{ .compatible = "fsl,imx8mn-easrc" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, fsl_easrc_dt_ids);
 

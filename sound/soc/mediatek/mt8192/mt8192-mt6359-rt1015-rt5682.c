@@ -1222,7 +1222,7 @@ static const struct of_device_id mt8192_mt6359_dt_match[] = {
 		.compatible = RT1015P_RT5682S_OF_NAME,
 		.data = &mt8192_mt6359_rt1015p_rt5682s_pdata,
 	},
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, mt8192_mt6359_dt_match);
 #endif

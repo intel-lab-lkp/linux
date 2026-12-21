@@ -1719,7 +1719,6 @@ static const struct sdw_device_id wsa883x_swr_id[] = {
 	SDW_SLAVE_ENTRY(0x0217, 0x0202, 0),
 	{},
 };
-
 MODULE_DEVICE_TABLE(sdw, wsa883x_swr_id);
 
 static struct sdw_driver wsa883x_codec_driver = {

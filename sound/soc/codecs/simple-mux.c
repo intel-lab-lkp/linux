@@ -171,7 +171,7 @@ static int simple_mux_probe(struct platform_device *pdev)
 
 #ifdef CONFIG_OF
 static const struct of_device_id simple_mux_ids[] = {
-	{ .compatible = "simple-audio-mux", },
+	{ .compatible = "simple-audio-mux" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, simple_mux_ids);

@@ -319,7 +319,7 @@ static int ak4104_spi_probe(struct spi_device *spi)
 }
 
 static const struct of_device_id ak4104_of_match[] = {
-	{ .compatible = "asahi-kasei,ak4104", },
+	{ .compatible = "asahi-kasei,ak4104" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, ak4104_of_match);

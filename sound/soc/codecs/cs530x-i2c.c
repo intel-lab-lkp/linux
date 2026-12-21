@@ -35,7 +35,7 @@ static const struct of_device_id cs530x_of_match[] = {
 		.compatible = "cirrus,cs5308",
 		.data = (void *)CS5308,
 	},
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, cs530x_of_match);
 

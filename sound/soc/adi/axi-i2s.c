@@ -267,8 +267,8 @@ static int axi_i2s_probe(struct platform_device *pdev)
 }
 
 static const struct of_device_id axi_i2s_of_match[] = {
-	{ .compatible = "adi,axi-i2s-1.00.a", },
-	{},
+	{ .compatible = "adi,axi-i2s-1.00.a" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, axi_i2s_of_match);
 

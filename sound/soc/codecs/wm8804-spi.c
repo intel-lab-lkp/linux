@@ -30,7 +30,7 @@ static void wm8804_spi_remove(struct spi_device *spi)
 }
 
 static const struct of_device_id wm8804_of_match[] = {
-	{ .compatible = "wlf,wm8804", },
+	{ .compatible = "wlf,wm8804" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, wm8804_of_match);

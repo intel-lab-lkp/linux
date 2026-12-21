@@ -409,12 +409,11 @@ static const struct i2c_device_id max98371_i2c_id[] = {
 	{ .name = "max98371" },
 	{ }
 };
-
 MODULE_DEVICE_TABLE(i2c, max98371_i2c_id);
 
 #ifdef CONFIG_OF
 static const struct of_device_id max98371_of_match[] = {
-	{ .compatible = "maxim,max98371", },
+	{ .compatible = "maxim,max98371" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, max98371_of_match);

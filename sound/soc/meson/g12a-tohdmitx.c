@@ -237,8 +237,8 @@ static const struct regmap_config g12a_tohdmitx_regmap_cfg = {
 };
 
 static const struct of_device_id g12a_tohdmitx_of_match[] = {
-	{ .compatible = "amlogic,g12a-tohdmitx", },
-	{}
+	{ .compatible = "amlogic,g12a-tohdmitx" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, g12a_tohdmitx_of_match);
 

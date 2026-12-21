@@ -535,19 +535,31 @@ static const struct regmap_config rockchip_pdm_regmap_config = {
 };
 
 static const struct of_device_id rockchip_pdm_match[] = {
-	{ .compatible = "rockchip,pdm",
-	  .data = (void *)RK_PDM_RK3229 },
-	{ .compatible = "rockchip,px30-pdm",
-	  .data = (void *)RK_PDM_RK3308 },
-	{ .compatible = "rockchip,rk1808-pdm",
-	  .data = (void *)RK_PDM_RK3308 },
-	{ .compatible = "rockchip,rk3308-pdm",
-	  .data = (void *)RK_PDM_RK3308 },
-	{ .compatible = "rockchip,rk3568-pdm",
-	  .data = (void *)RK_PDM_RV1126 },
-	{ .compatible = "rockchip,rv1126-pdm",
-	  .data = (void *)RK_PDM_RV1126 },
-	{},
+	{
+		.compatible = "rockchip,pdm",
+		.data = (void *)RK_PDM_RK3229,
+	},
+	{
+		.compatible = "rockchip,px30-pdm",
+		.data = (void *)RK_PDM_RK3308,
+	},
+	{
+		.compatible = "rockchip,rk1808-pdm",
+		.data = (void *)RK_PDM_RK3308,
+	},
+	{
+		.compatible = "rockchip,rk3308-pdm",
+		.data = (void *)RK_PDM_RK3308,
+	},
+	{
+		.compatible = "rockchip,rk3568-pdm",
+		.data = (void *)RK_PDM_RV1126,
+	},
+	{
+		.compatible = "rockchip,rv1126-pdm",
+		.data = (void *)RK_PDM_RV1126,
+	},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, rockchip_pdm_match);
 

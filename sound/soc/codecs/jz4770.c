@@ -887,7 +887,7 @@ static int jz4770_codec_probe(struct platform_device *pdev)
 }
 
 static const struct of_device_id jz4770_codec_of_matches[] = {
-	{ .compatible = "ingenic,jz4770-codec", },
+	{ .compatible = "ingenic,jz4770-codec" },
 	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, jz4770_codec_of_matches);

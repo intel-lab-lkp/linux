@@ -368,10 +368,9 @@ static const struct dev_pm_ops cs4349_runtime_pm = {
 };
 
 static const struct of_device_id cs4349_of_match[] = {
-	{ .compatible = "cirrus,cs4349", },
-	{},
+	{ .compatible = "cirrus,cs4349" },
+	{ }
 };
-
 MODULE_DEVICE_TABLE(of, cs4349_of_match);
 
 static const struct i2c_device_id cs4349_i2c_id[] = {

@@ -335,7 +335,8 @@ static const struct of_device_id axg_toddr_of_match[] = {
 	}, {
 		.compatible = "amlogic,sm1-toddr",
 		.data = &sm1_toddr_match_data,
-	}, {}
+	},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, axg_toddr_of_match);
 

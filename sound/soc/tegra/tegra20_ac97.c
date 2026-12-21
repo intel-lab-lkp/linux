@@ -437,8 +437,8 @@ static void tegra20_ac97_platform_remove(struct platform_device *pdev)
 }
 
 static const struct of_device_id tegra20_ac97_of_match[] = {
-	{ .compatible = "nvidia,tegra20-ac97", },
-	{},
+	{ .compatible = "nvidia,tegra20-ac97" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, tegra20_ac97_of_match);
 

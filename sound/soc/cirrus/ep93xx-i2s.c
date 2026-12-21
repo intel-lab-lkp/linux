@@ -499,7 +499,7 @@ static int ep93xx_i2s_probe(struct platform_device *pdev)
 
 static const struct of_device_id ep93xx_i2s_of_ids[] = {
 	{ .compatible = "cirrus,ep9301-i2s" },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, ep93xx_i2s_of_ids);
 

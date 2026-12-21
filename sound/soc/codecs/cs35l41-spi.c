@@ -22,9 +22,8 @@ static const struct spi_device_id cs35l41_id_spi[] = {
 	{ .name = "cs35l41" },
 	{ .name = "cs35l51" },
 	{ .name = "cs35l53" },
-	{}
+	{ }
 };
-
 MODULE_DEVICE_TABLE(spi, cs35l41_id_spi);
 
 static int cs35l41_spi_probe(struct spi_device *spi)
@@ -66,7 +65,7 @@ static void cs35l41_spi_remove(struct spi_device *spi)
 static const struct of_device_id cs35l41_of_match[] = {
 	{ .compatible = "cirrus,cs35l40" },
 	{ .compatible = "cirrus,cs35l41" },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, cs35l41_of_match);
 #endif
@@ -75,7 +74,7 @@ MODULE_DEVICE_TABLE(of, cs35l41_of_match);
 static const struct acpi_device_id cs35l41_acpi_match[] = {
 	{ .id = "CSC3541" }, /* Cirrus Logic PnP ID + part ID */
 	{ .id = "CLSA3541" }, /* Cirrus Logic PnP ID + part ID */
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(acpi, cs35l41_acpi_match);
 #endif

@@ -1534,7 +1534,7 @@ static void dac33_i2c_remove(struct i2c_client *client)
 
 static const struct i2c_device_id tlv320dac33_i2c_id[] = {
 	{ .name = "tlv320dac33" },
-	{ },
+	{ }
 };
 MODULE_DEVICE_TABLE(i2c, tlv320dac33_i2c_id);
 

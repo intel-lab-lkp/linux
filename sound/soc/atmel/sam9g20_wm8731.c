@@ -195,7 +195,7 @@ static void at91sam9g20ek_audio_remove(struct platform_device *pdev)
 
 #ifdef CONFIG_OF
 static const struct of_device_id at91sam9g20ek_wm8731_dt_ids[] = {
-	{ .compatible = "atmel,at91sam9g20ek-wm8731-audio", },
+	{ .compatible = "atmel,at91sam9g20ek-wm8731-audio" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, at91sam9g20ek_wm8731_dt_ids);

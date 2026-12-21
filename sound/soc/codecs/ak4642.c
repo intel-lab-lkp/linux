@@ -671,10 +671,10 @@ static int ak4642_i2c_probe(struct i2c_client *i2c)
 }
 
 static const struct of_device_id ak4642_of_match[] = {
-	{ .compatible = "asahi-kasei,ak4642",	.data = &ak4642_drvdata},
-	{ .compatible = "asahi-kasei,ak4643",	.data = &ak4643_drvdata},
-	{ .compatible = "asahi-kasei,ak4648",	.data = &ak4648_drvdata},
-	{}
+	{ .compatible = "asahi-kasei,ak4642", .data = &ak4642_drvdata },
+	{ .compatible = "asahi-kasei,ak4643", .data = &ak4643_drvdata },
+	{ .compatible = "asahi-kasei,ak4648", .data = &ak4648_drvdata },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, ak4642_of_match);
 

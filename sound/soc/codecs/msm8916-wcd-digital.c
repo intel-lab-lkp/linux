@@ -1185,7 +1185,6 @@ static const struct of_device_id msm8916_wcd_digital_match_table[] = {
 	{ .compatible = "qcom,msm8916-wcd-digital-codec" },
 	{ }
 };
-
 MODULE_DEVICE_TABLE(of, msm8916_wcd_digital_match_table);
 
 static struct platform_driver msm8916_wcd_digital_driver = {

@@ -235,7 +235,7 @@ fail:
 }
 
 static const struct of_device_id imx_es8328_dt_ids[] = {
-	{ .compatible = "fsl,imx-audio-es8328", },
+	{ .compatible = "fsl,imx-audio-es8328" },
 	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, imx_es8328_dt_ids);

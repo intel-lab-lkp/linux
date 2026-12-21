@@ -267,8 +267,8 @@ static int omap_twl4030_probe(struct platform_device *pdev)
 }
 
 static const struct of_device_id omap_twl4030_of_match[] = {
-	{.compatible = "ti,omap-twl4030", },
-	{ },
+	{ .compatible = "ti,omap-twl4030" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, omap_twl4030_of_match);
 

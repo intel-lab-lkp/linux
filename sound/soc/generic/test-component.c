@@ -498,15 +498,15 @@ static const struct test_adata test_codec_nv	= { .is_cpu = 0, .cmp_v = 0, .dai_v
 static const struct test_adata test_codec_vn	= { .is_cpu = 0, .cmp_v = 1, .dai_v = 0, };
 
 static const struct of_device_id test_of_match[] = {
-	{ .compatible = "test-cpu",			.data = (void *)&test_cpu,    },
-	{ .compatible = "test-cpu-verbose",		.data = (void *)&test_cpu_vv, },
-	{ .compatible = "test-cpu-verbose-dai",		.data = (void *)&test_cpu_nv, },
-	{ .compatible = "test-cpu-verbose-component",	.data = (void *)&test_cpu_vn, },
-	{ .compatible = "test-codec",			.data = (void *)&test_codec,    },
-	{ .compatible = "test-codec-verbose",		.data = (void *)&test_codec_vv, },
-	{ .compatible = "test-codec-verbose-dai",	.data = (void *)&test_codec_nv, },
-	{ .compatible = "test-codec-verbose-component",	.data = (void *)&test_codec_vn, },
-	{},
+	{ .compatible = "test-cpu",			.data = (void *)&test_cpu },
+	{ .compatible = "test-cpu-verbose",		.data = (void *)&test_cpu_vv },
+	{ .compatible = "test-cpu-verbose-dai",		.data = (void *)&test_cpu_nv },
+	{ .compatible = "test-cpu-verbose-component",	.data = (void *)&test_cpu_vn },
+	{ .compatible = "test-codec",			.data = (void *)&test_codec },
+	{ .compatible = "test-codec-verbose",		.data = (void *)&test_codec_vv },
+	{ .compatible = "test-codec-verbose-dai",	.data = (void *)&test_codec_nv },
+	{ .compatible = "test-codec-verbose-component", .data = (void *)&test_codec_vn },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, test_of_match);
 

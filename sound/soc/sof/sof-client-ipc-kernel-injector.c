@@ -136,7 +136,7 @@ static void sof_msg_inject_remove(struct auxiliary_device *auxdev)
 
 static const struct auxiliary_device_id sof_msg_inject_client_id_table[] = {
 	{ .name = "snd_sof.kernel_injector" },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(auxiliary, sof_msg_inject_client_id_table);
 

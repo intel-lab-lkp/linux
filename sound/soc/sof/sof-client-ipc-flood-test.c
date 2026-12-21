@@ -356,7 +356,7 @@ static void sof_ipc_flood_remove(struct auxiliary_device *auxdev)
 
 static const struct auxiliary_device_id sof_ipc_flood_client_id_table[] = {
 	{ .name = "snd_sof.ipc_flood" },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(auxiliary, sof_ipc_flood_client_id_table);
 

@@ -17,7 +17,7 @@ static int adau7118_probe_hw(struct platform_device *pdev)
 
 static const struct of_device_id adau7118_of_match[] = {
 	{ .compatible = "adi,adau7118" },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, adau7118_of_match);
 

@@ -232,8 +232,8 @@ static int axi_spdif_probe(struct platform_device *pdev)
 }
 
 static const struct of_device_id axi_spdif_of_match[] = {
-	{ .compatible = "adi,axi-spdif-tx-1.00.a", },
-	{},
+	{ .compatible = "adi,axi-spdif-tx-1.00.a" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, axi_spdif_of_match);
 

@@ -492,8 +492,8 @@ static void tegra20_i2s_platform_remove(struct platform_device *pdev)
 }
 
 static const struct of_device_id tegra20_i2s_of_match[] = {
-	{ .compatible = "nvidia,tegra20-i2s", },
-	{},
+	{ .compatible = "nvidia,tegra20-i2s" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, tegra20_i2s_of_match);
 

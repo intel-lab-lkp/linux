@@ -1514,8 +1514,8 @@ MODULE_DEVICE_TABLE(i2c, es8326_i2c_id);
 
 #ifdef CONFIG_OF
 static const struct of_device_id es8326_of_match[] = {
-	{ .compatible = "everest,es8326", },
-	{}
+	{ .compatible = "everest,es8326" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, es8326_of_match);
 #endif
@@ -1523,7 +1523,7 @@ MODULE_DEVICE_TABLE(of, es8326_of_match);
 #ifdef CONFIG_ACPI
 static const struct acpi_device_id es8326_acpi_match[] = {
 	{ .id = "ESSX8326" },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(acpi, es8326_acpi_match);
 #endif

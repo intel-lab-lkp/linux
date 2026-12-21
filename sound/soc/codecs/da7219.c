@@ -1701,7 +1701,7 @@ static struct snd_soc_dai_driver da7219_dai = {
 
 #ifdef CONFIG_OF
 static const struct of_device_id da7219_of_match[] = {
-	{ .compatible = "dlg,da7219", },
+	{ .compatible = "dlg,da7219" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, da7219_of_match);
@@ -1709,7 +1709,7 @@ MODULE_DEVICE_TABLE(of, da7219_of_match);
 
 #ifdef CONFIG_ACPI
 static const struct acpi_device_id da7219_acpi_match[] = {
-	{ .id = "DLGS7219", },
+	{ .id = "DLGS7219" },
 	{ }
 };
 MODULE_DEVICE_TABLE(acpi, da7219_acpi_match);

@@ -2809,20 +2809,19 @@ static const struct dev_pm_ops cs43130_runtime_pm = {
 
 #if IS_ENABLED(CONFIG_OF)
 static const struct of_device_id cs43130_of_match[] = {
-	{.compatible = "cirrus,cs43130",},
-	{.compatible = "cirrus,cs4399",},
-	{.compatible = "cirrus,cs43131",},
-	{.compatible = "cirrus,cs43198",},
-	{},
+	{ .compatible = "cirrus,cs43130" },
+	{ .compatible = "cirrus,cs4399" },
+	{ .compatible = "cirrus,cs43131" },
+	{ .compatible = "cirrus,cs43198" },
+	{ }
 };
-
 MODULE_DEVICE_TABLE(of, cs43130_of_match);
 #endif
 
 #if IS_ENABLED(CONFIG_ACPI)
 static const struct acpi_device_id cs43130_acpi_match[] = {
 	{ .id = "CSC4399" },
-	{}
+	{ }
 };
 
 MODULE_DEVICE_TABLE(acpi, cs43130_acpi_match);

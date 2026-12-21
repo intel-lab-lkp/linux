@@ -381,7 +381,7 @@ static int sc7280_snd_platform_probe(struct platform_device *pdev)
 
 static const struct of_device_id sc7280_snd_device_id[]  = {
 	{ .compatible = "google,sc7280-herobrine" },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, sc7280_snd_device_id);
 

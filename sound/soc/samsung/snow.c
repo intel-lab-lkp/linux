@@ -233,10 +233,10 @@ static void snow_remove(struct platform_device *pdev)
 }
 
 static const struct of_device_id snow_of_match[] = {
-	{ .compatible = "google,snow-audio-max98090", },
-	{ .compatible = "google,snow-audio-max98091", },
-	{ .compatible = "google,snow-audio-max98095", },
-	{},
+	{ .compatible = "google,snow-audio-max98090" },
+	{ .compatible = "google,snow-audio-max98091" },
+	{ .compatible = "google,snow-audio-max98095" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, snow_of_match);
 

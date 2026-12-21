@@ -2059,8 +2059,8 @@ MODULE_DEVICE_TABLE(i2c, nau8824_i2c_ids);
 
 #ifdef CONFIG_OF
 static const struct of_device_id nau8824_of_ids[] = {
-	{ .compatible = "nuvoton,nau8824", },
-	{}
+	{ .compatible = "nuvoton,nau8824" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, nau8824_of_ids);
 #endif
@@ -2068,7 +2068,7 @@ MODULE_DEVICE_TABLE(of, nau8824_of_ids);
 #ifdef CONFIG_ACPI
 static const struct acpi_device_id nau8824_acpi_match[] = {
 	{ .id = "10508824" },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(acpi, nau8824_acpi_match);
 #endif

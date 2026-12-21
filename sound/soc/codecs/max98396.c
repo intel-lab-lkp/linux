@@ -1905,13 +1905,12 @@ static const struct i2c_device_id max98396_i2c_id[] = {
 	{ .name = "max98397", .driver_data = CODEC_TYPE_MAX98397 },
 	{ }
 };
-
 MODULE_DEVICE_TABLE(i2c, max98396_i2c_id);
 
 #if defined(CONFIG_OF)
 static const struct of_device_id max98396_of_match[] = {
-	{ .compatible = "adi,max98396", },
-	{ .compatible = "adi,max98397", },
+	{ .compatible = "adi,max98396" },
+	{ .compatible = "adi,max98397" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, max98396_of_match);
@@ -1921,7 +1920,7 @@ MODULE_DEVICE_TABLE(of, max98396_of_match);
 static const struct acpi_device_id max98396_acpi_match[] = {
 	{ .id = "ADS8396" },
 	{ .id = "ADS8397" },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(acpi, max98396_acpi_match);
 #endif

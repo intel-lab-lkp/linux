@@ -736,8 +736,8 @@ static const struct snd_soc_component_driver soc_component_dev_wm8750 = {
 };
 
 static const struct of_device_id wm8750_of_match[] = {
-	{ .compatible = "wlf,wm8750", },
-	{ .compatible = "wlf,wm8987", },
+	{ .compatible = "wlf,wm8750" },
+	{ .compatible = "wlf,wm8987" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, wm8750_of_match);
@@ -777,7 +777,7 @@ static int wm8750_spi_probe(struct spi_device *spi)
 static const struct spi_device_id wm8750_spi_ids[] = {
 	{ .name = "wm8750" },
 	{ .name = "wm8987" },
-	{ },
+	{ }
 };
 MODULE_DEVICE_TABLE(spi, wm8750_spi_ids);
 

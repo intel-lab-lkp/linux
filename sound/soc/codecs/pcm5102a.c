@@ -64,7 +64,7 @@ static void pcm5102a_remove(struct platform_device *pdev)
 }
 
 static const struct of_device_id pcm5102a_of_match[] = {
-	{ .compatible = "ti,pcm5102a", },
+	{ .compatible = "ti,pcm5102a" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, pcm5102a_of_match);

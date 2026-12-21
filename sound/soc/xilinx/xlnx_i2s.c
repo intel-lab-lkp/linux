@@ -161,9 +161,9 @@ static const struct snd_soc_component_driver xlnx_i2s_component = {
 };
 
 static const struct of_device_id xlnx_i2s_of_match[] = {
-	{ .compatible = "xlnx,i2s-transmitter-1.0", },
-	{ .compatible = "xlnx,i2s-receiver-1.0", },
-	{},
+	{ .compatible = "xlnx,i2s-transmitter-1.0" },
+	{ .compatible = "xlnx,i2s-receiver-1.0" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, xlnx_i2s_of_match);
 

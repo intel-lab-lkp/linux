@@ -74,7 +74,7 @@ static int ads117x_probe(struct platform_device *pdev)
 static const struct of_device_id ads117x_dt_ids[] = {
 	{ .compatible = "ti,ads1174" },
 	{ .compatible = "ti,ads1178" },
-	{ },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, ads117x_dt_ids);
 #endif

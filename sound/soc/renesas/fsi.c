@@ -1978,9 +1978,9 @@ static const struct fsi_core fsi2_core = {
 };
 
 static const struct of_device_id fsi_of_match[] = {
-	{ .compatible = "renesas,sh_fsi",	.data = &fsi1_core},
-	{ .compatible = "renesas,sh_fsi2",	.data = &fsi2_core},
-	{},
+	{ .compatible = "renesas,sh_fsi", .data = &fsi1_core },
+	{ .compatible = "renesas,sh_fsi2", .data = &fsi2_core },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, fsi_of_match);
 

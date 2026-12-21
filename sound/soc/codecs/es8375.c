@@ -778,16 +778,15 @@ MODULE_DEVICE_TABLE(i2c, es8375_id);
 #ifdef CONFIG_ACPI
 static const struct acpi_device_id es8375_acpi_match[] = {
 	{ .id = "ESSX8375" },
-	{},
+	{ }
 };
-
 MODULE_DEVICE_TABLE(acpi, es8375_acpi_match);
 #endif
 
 #ifdef CONFIG_OF
 static const struct of_device_id es8375_of_match[] = {
-	{.compatible = "everest,es8375",},
-	{}
+	{ .compatible = "everest,es8375" },
+	{ }
 };
 
 MODULE_DEVICE_TABLE(of, es8375_of_match);

@@ -690,7 +690,6 @@ static const struct of_device_id cv1800b_i2s_of_match[] = {
 	{ .compatible = "sophgo,cv1800b-i2s" },
 	{ /* sentinel */ }
 };
-
 MODULE_DEVICE_TABLE(of, cv1800b_i2s_of_match);
 
 static struct platform_driver cv1800b_i2s_driver = {

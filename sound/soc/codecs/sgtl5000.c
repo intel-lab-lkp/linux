@@ -1823,11 +1823,10 @@ static const struct i2c_device_id sgtl5000_id[] = {
 	{ .name = "sgtl5000" },
 	{ }
 };
-
 MODULE_DEVICE_TABLE(i2c, sgtl5000_id);
 
 static const struct of_device_id sgtl5000_dt_ids[] = {
-	{ .compatible = "fsl,sgtl5000", },
+	{ .compatible = "fsl,sgtl5000" },
 	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, sgtl5000_dt_ids);

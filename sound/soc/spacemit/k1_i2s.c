@@ -489,8 +489,8 @@ static int spacemit_i2s_probe(struct platform_device *pdev)
 }
 
 static const struct of_device_id spacemit_i2s_of_match[] = {
-	{ .compatible = "spacemit,k1-i2s", },
-	{ .compatible = "spacemit,k3-i2s", },
+	{ .compatible = "spacemit,k1-i2s" },
+	{ .compatible = "spacemit,k3-i2s" },
 	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, spacemit_i2s_of_match);

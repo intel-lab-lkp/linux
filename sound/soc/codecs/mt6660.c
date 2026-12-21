@@ -551,8 +551,8 @@ static const struct dev_pm_ops mt6660_dev_pm_ops = {
 };
 
 static const struct of_device_id mt6660_of_id[] = {
-	{ .compatible = "mediatek,mt6660",},
-	{},
+	{ .compatible = "mediatek,mt6660" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, mt6660_of_id);
 

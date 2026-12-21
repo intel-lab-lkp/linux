@@ -619,7 +619,7 @@ MODULE_DEVICE_TABLE(i2c, tda7419_i2c_id);
 
 static const struct of_device_id tda7419_of_match[] = {
 	{ .compatible = "st,tda7419" },
-	{ },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, tda7419_of_match);
 

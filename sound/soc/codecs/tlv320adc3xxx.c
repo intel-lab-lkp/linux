@@ -1505,9 +1505,9 @@ static void adc3xxx_i2c_remove(struct i2c_client *client)
 }
 
 static const struct of_device_id tlv320adc3xxx_of_match[] = {
-	{ .compatible = "ti,tlv320adc3001", },
-	{ .compatible = "ti,tlv320adc3101", },
-	{},
+	{ .compatible = "ti,tlv320adc3001" },
+	{ .compatible = "ti,tlv320adc3101" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, tlv320adc3xxx_of_match);
 

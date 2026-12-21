@@ -351,7 +351,7 @@ static int lpc32xx_i2s_probe(struct platform_device *pdev)
 
 static const struct of_device_id lpc32xx_i2s_match[] = {
 	{ .compatible = "nxp,lpc3220-i2s" },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, lpc32xx_i2s_match);
 

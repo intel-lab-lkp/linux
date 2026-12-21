@@ -492,7 +492,7 @@ MODULE_DEVICE_TABLE(i2c, ssm4567_i2c_ids);
 
 #ifdef CONFIG_OF
 static const struct of_device_id ssm4567_of_match[] = {
-	{ .compatible = "adi,ssm4567", },
+	{ .compatible = "adi,ssm4567" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, ssm4567_of_match);
@@ -502,7 +502,7 @@ MODULE_DEVICE_TABLE(of, ssm4567_of_match);
 
 static const struct acpi_device_id ssm4567_acpi_match[] = {
 	{ .id = "INT343B" },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(acpi, ssm4567_acpi_match);
 

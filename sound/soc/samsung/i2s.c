@@ -1722,7 +1722,7 @@ static const struct of_device_id exynos_i2s_match[] = {
 		.compatible = "tesla,fsd-i2s",
 		.data = &fsd_dai_type,
 	},
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, exynos_i2s_match);
 #endif

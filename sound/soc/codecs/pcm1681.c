@@ -303,7 +303,7 @@ static struct snd_soc_dai_driver pcm1681_dai = {
 
 #ifdef CONFIG_OF
 static const struct of_device_id pcm1681_dt_ids[] = {
-	{ .compatible = "ti,pcm1681", },
+	{ .compatible = "ti,pcm1681" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, pcm1681_dt_ids);

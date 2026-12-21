@@ -454,10 +454,9 @@ static int snd_rk_mc_probe(struct platform_device *pdev)
 }
 
 static const struct of_device_id rockchip_max98090_of_match[] = {
-	{ .compatible = "rockchip,rockchip-audio-max98090", },
-	{},
+	{ .compatible = "rockchip,rockchip-audio-max98090" },
+	{ }
 };
-
 MODULE_DEVICE_TABLE(of, rockchip_max98090_of_match);
 
 static struct platform_driver snd_rk_mc_driver = {

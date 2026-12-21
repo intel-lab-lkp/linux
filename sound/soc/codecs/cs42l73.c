@@ -1370,8 +1370,8 @@ err_reset:
 }
 
 static const struct of_device_id cs42l73_of_match[] = {
-	{ .compatible = "cirrus,cs42l73", },
-	{},
+	{ .compatible = "cirrus,cs42l73" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, cs42l73_of_match);
 
@@ -1379,7 +1379,6 @@ static const struct i2c_device_id cs42l73_id[] = {
 	{ .name = "cs42l73" },
 	{ }
 };
-
 MODULE_DEVICE_TABLE(i2c, cs42l73_id);
 
 static struct i2c_driver cs42l73_i2c_driver = {

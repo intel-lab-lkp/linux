@@ -223,7 +223,7 @@ static const struct snd_soc_component_driver soc_component_cs4341 = {
 };
 
 static const struct of_device_id cs4341_dt_ids[] = {
-	{ .compatible = "cirrus,cs4341a", },
+	{ .compatible = "cirrus,cs4341a" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, cs4341_dt_ids);
