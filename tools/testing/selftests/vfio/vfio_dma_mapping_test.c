@@ -141,6 +141,10 @@ TEST_F(vfio_dma_mapping_test, dma_map_unmap)
 	u64 unmapped;
 	int rc;
 
+	if (!iommu_iova_range_fits(self->iommu, size))
+		SKIP(return, "IOVA space too small for 0x%llx bytes\n",
+		     (unsigned long long)size);
+
 	region.vaddr = mmap(NULL, size, PROT_READ | PROT_WRITE, flags, -1, 0);
 
 	/* Skip the test if there aren't enough HugeTLB pages available. */

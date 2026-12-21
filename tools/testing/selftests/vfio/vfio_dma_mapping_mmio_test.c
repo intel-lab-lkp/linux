@@ -105,6 +105,10 @@ static void do_mmio_map_test(struct iommu *iommu,
 
 TEST_F(vfio_dma_mapping_mmio_test, map_full_bar)
 {
+	if (!iommu_iova_range_fits(self->iommu, self->bar->info.size))
+		SKIP(return, "IOVA space too small for BAR (size=0x%llx)",
+		     self->bar->info.size);
+
 	do_mmio_map_test(self->iommu, self->iova_allocator,
 			 self->bar->vaddr, self->bar->info.size);
 }
@@ -124,6 +128,9 @@ TEST_F(vfio_dma_mapping_mmio_test, map_bar_misaligned)
 	/* Limit size to bound test time for large BARs */
 	size_t size = min_t(size_t, self->bar->info.size, SZ_1G);
 	void *vaddr;
+
+	if (!iommu_iova_range_fits(self->iommu, size))
+		SKIP(return, "IOVA space too small for BAR (size=0x%zx)", size);
 
 	vaddr = mmap_reserve(size, SZ_1G, getpagesize());
 	vaddr = mmap(vaddr, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED,

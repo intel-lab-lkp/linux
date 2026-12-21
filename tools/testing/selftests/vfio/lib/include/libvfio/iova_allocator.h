@@ -17,6 +17,7 @@ struct iova_allocator {
 
 struct iova_allocator *iova_allocator_init(struct iommu *iommu);
 void iova_allocator_cleanup(struct iova_allocator *allocator);
+int __iova_allocator_alloc(struct iova_allocator *allocator, size_t size, iova_t *out_iova);
 iova_t iova_allocator_alloc(struct iova_allocator *allocator, size_t size);
 
 #endif /* SELFTESTS_VFIO_LIB_INCLUDE_LIBVFIO_IOVA_ALLOCATOR_H */

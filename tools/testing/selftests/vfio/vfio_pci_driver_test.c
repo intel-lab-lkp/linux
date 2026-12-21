@@ -86,6 +86,21 @@ FIXTURE_SETUP(vfio_pci_driver_test)
 
 	driver = &self->device->driver;
 
+	/*
+	 * Check that the allocator has enough space for the allocations made
+	 * below, in the same order and with the same sizes: the 1G memcpy
+	 * region, the driver's region and a 1G unmapped IOVA. Do that on a
+	 * copy so that the allocator itself is left as it is. The harness does
+	 * not run the teardown if the setup skips the test.
+	 */
+	struct iova_allocator test_alloc = *self->iova_allocator;
+
+	if (__iova_allocator_alloc(&test_alloc, SZ_1G, NULL) ||
+	    (driver->region.size &&
+	     __iova_allocator_alloc(&test_alloc, driver->region.size, NULL)) ||
+	    __iova_allocator_alloc(&test_alloc, SZ_1G, NULL))
+		SKIP(return, "IOVA space too small\n");
+
 	region_setup(self->iommu, self->iova_allocator, &self->memcpy_region, SZ_1G);
 	region_setup(self->iommu, self->iova_allocator, &driver->region,
 		     driver->region.size);

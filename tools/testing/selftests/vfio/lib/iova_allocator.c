@@ -49,20 +49,19 @@ void iova_allocator_cleanup(struct iova_allocator *allocator)
 	free(allocator);
 }
 
-iova_t iova_allocator_alloc(struct iova_allocator *allocator, size_t size)
+int __iova_allocator_alloc(struct iova_allocator *allocator, size_t size, iova_t *out_iova)
 {
-	VFIO_ASSERT_GT(size, 0, "Invalid size arg, zero\n");
+	if (!size || size > rounddown_pow_of_two(SIZE_MAX))
+		return -EINVAL;
 
-	VFIO_ASSERT_LE(size, rounddown_pow_of_two(SIZE_MAX),
-		       "Invalid size arg, too large (%zu)\n", size);
 	size = roundup_pow_of_two(size);
 
 	for (;;) {
 		struct iommu_iova_range *range;
 		iova_t iova, last;
 
-		VFIO_ASSERT_LT(allocator->range_idx, allocator->nranges,
-			       "IOVA allocator out of space\n");
+		if (allocator->range_idx >= allocator->nranges)
+			return -ENOSPC;
 
 		range = &allocator->ranges[allocator->range_idx];
 		iova = range->start + allocator->range_offset;
@@ -87,10 +86,25 @@ iova_t iova_allocator_alloc(struct iova_allocator *allocator, size_t size)
 			allocator->range_offset = last - range->start + 1;
 		}
 
-		return iova;
+		if (out_iova)
+			*out_iova = iova;
+
+		return 0;
 
 next_range:
 		allocator->range_idx++;
 		allocator->range_offset = 0;
 	}
+}
+
+iova_t iova_allocator_alloc(struct iova_allocator *allocator, size_t size)
+{
+	iova_t iova;
+	int ret;
+
+	ret = __iova_allocator_alloc(allocator, size, &iova);
+	VFIO_ASSERT_NE(ret, -EINVAL, "Invalid size arg (%zu)\n", size);
+	VFIO_ASSERT_EQ(ret, 0, "IOVA allocator out of space\n");
+
+	return iova;
 }

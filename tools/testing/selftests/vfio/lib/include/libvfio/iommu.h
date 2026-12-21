@@ -82,6 +82,13 @@ int vfio_iommu_unmap(struct iommu *iommu, struct dma_region *region,
 		     u64 *unmapped);
 
 /*
+ * Return true if one of the IOVA ranges of @iommu can hold @size bytes. Tests
+ * that allocate large IOVA regions can use this to skip on IOMMUs with a small
+ * IOVA space, e.g. the sPAPR default window.
+ */
+bool iommu_iova_range_fits(struct iommu *iommu, u64 size);
+
+/*
  * Return true if @region is on the list of regions that @iommu tracks. A region
  * is tracked from a successful map until it is unmapped and, for the sPAPR TCE
  * v2 IOMMU, unregistered. Only the address of @region is looked at.

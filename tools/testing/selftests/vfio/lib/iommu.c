@@ -481,6 +481,21 @@ struct iommu_iova_range *iommu_iova_ranges(struct iommu *iommu, u32 *nranges)
 	return ranges;
 }
 
+bool iommu_iova_range_fits(struct iommu *iommu, u64 size)
+{
+	struct iova_allocator *allocator = iova_allocator_init(iommu);
+	int ret;
+
+	/* Ask a fresh allocator, so that the size and alignment rules match. */
+	ret = __iova_allocator_alloc(allocator, size, NULL);
+	iova_allocator_cleanup(allocator);
+
+	VFIO_ASSERT_TRUE(!ret || ret == -ENOSPC,
+			 "Invalid IOVA size 0x%llx\n", (unsigned long long)size);
+
+	return !ret;
+}
+
 static u32 iommufd_ioas_alloc(int iommufd)
 {
 	struct iommu_ioas_alloc args = {
