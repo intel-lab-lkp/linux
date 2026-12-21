@@ -406,6 +406,7 @@ static int merge_tests(struct btrfs_trans_handle *trans,
 				 PTR_ERR(head));
 		else
 			test_err("failed to find delayed ref head");
+		ret = -EINVAL;
 		goto out;
 	}
 
@@ -456,6 +457,7 @@ static int merge_tests(struct btrfs_trans_handle *trans,
 				 PTR_ERR(head));
 		else
 			test_err("failed to find delayed ref head");
+		ret = -EINVAL;
 		goto out;
 	}
 
@@ -519,6 +521,7 @@ static int merge_tests(struct btrfs_trans_handle *trans,
 				 PTR_ERR(head));
 		else
 			test_err("failed to find delayed ref head");
+		ret = -EINVAL;
 		goto out;
 	}
 
