@@ -2902,26 +2902,6 @@ static u32 *dw_hdmi_bridge_atomic_get_input_bus_fmts(struct drm_bridge *bridge,
 	return input_fmts;
 }
 
-static int dw_hdmi_bridge_atomic_check(struct drm_bridge *bridge,
-				       struct drm_bridge_state *bridge_state,
-				       struct drm_crtc_state *crtc_state,
-				       struct drm_connector_state *conn_state)
-{
-	struct dw_hdmi *hdmi = bridge->driver_private;
-
-	hdmi->hdmi_data.enc_out_bus_format =
-			bridge_state->output_bus_cfg.format;
-
-	hdmi->hdmi_data.enc_in_bus_format =
-			bridge_state->input_bus_cfg.format;
-
-	dev_dbg(hdmi->dev, "input format 0x%04x, output format 0x%04x\n",
-		bridge_state->input_bus_cfg.format,
-		bridge_state->output_bus_cfg.format);
-
-	return 0;
-}
-
 static int dw_hdmi_bridge_attach(struct drm_bridge *bridge,
 				 struct drm_encoder *encoder,
 				 enum drm_bridge_attach_flags flags)
@@ -3012,12 +2992,25 @@ static void dw_hdmi_bridge_atomic_enable(struct drm_bridge *bridge,
 					 struct drm_atomic_commit *state)
 {
 	struct dw_hdmi *hdmi = bridge->driver_private;
+	struct drm_bridge_state *bridge_state;
 	struct drm_connector *connector;
 
 	connector = drm_atomic_get_new_connector_for_encoder(state,
 							     bridge->encoder);
+	bridge_state = drm_atomic_get_new_bridge_state(state, bridge);
 
 	mutex_lock(&hdmi->mutex);
+	/*
+	 * Latch the negotiated bus formats only once the state is committed.
+	 * Writing them from atomic_check would let a TEST_ONLY or later
+	 * rejected commit change the formats used by a hotplug poweron,
+	 * and races with dw_hdmi_setup(), which runs under hdmi->mutex only.
+	 */
+	hdmi->hdmi_data.enc_out_bus_format = bridge_state->output_bus_cfg.format;
+	hdmi->hdmi_data.enc_in_bus_format = bridge_state->input_bus_cfg.format;
+	dev_dbg(hdmi->dev, "input format 0x%04x, output format 0x%04x\n",
+		bridge_state->input_bus_cfg.format,
+		bridge_state->output_bus_cfg.format);
 	hdmi->disabled = false;
 	hdmi->curr_conn = connector;
 	dw_hdmi_update_power(hdmi);
@@ -3048,7 +3041,6 @@ static const struct drm_bridge_funcs dw_hdmi_bridge_funcs = {
 	.atomic_create_state = drm_atomic_helper_bridge_create_state,
 	.attach = dw_hdmi_bridge_attach,
 	.detach = dw_hdmi_bridge_detach,
-	.atomic_check = dw_hdmi_bridge_atomic_check,
 	.atomic_get_output_bus_fmts = dw_hdmi_bridge_atomic_get_output_bus_fmts,
 	.atomic_get_input_bus_fmts = dw_hdmi_bridge_atomic_get_input_bus_fmts,
 	.atomic_enable = dw_hdmi_bridge_atomic_enable,
