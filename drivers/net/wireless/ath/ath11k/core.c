@@ -2373,7 +2373,6 @@ void ath11k_core_halt(struct ath11k *ar)
 
 	ath11k_mac_scan_finish(ar);
 	ath11k_mac_peer_cleanup_all(ar);
-	cancel_delayed_work_sync(&ar->scan.timeout);
 	cancel_work_sync(&ar->channel_update_work);
 	cancel_work_sync(&ar->regd_update_work);
 	cancel_work_sync(&ab->update_11d_work);
@@ -2387,6 +2386,10 @@ void ath11k_core_halt(struct ath11k *ar)
 	spin_unlock_bh(&ar->data_lock);
 
 	idr_init(&ar->txmgmt_idr);
+
+	mutex_unlock(&ar->conf_mutex);
+	cancel_delayed_work_sync(&ar->scan.timeout);
+	mutex_lock(&ar->conf_mutex);
 }
 
 static void ath11k_update_11d(struct work_struct *work)
