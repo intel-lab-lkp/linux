@@ -413,7 +413,7 @@ struct tpm2_get_cap_out {
 struct tpm2_pcr_selection {
 	__be16 hash_alg;
 	u8 size_of_select;
-	u8 pcr_select[3];
+	u8 pcr_select[] __counted_by(size_of_select);
 } __packed;
 
 struct tpm2_context {

@@ -15,6 +15,8 @@
  * This device driver implements the TPM interface as defined in
  * the TCG TPM Interface Spec version 1.2, revision 1.0.
  */
+
+#include <linux/cleanup.h>
 #include <linux/init.h>
 #include <linux/module.h>
 #include <linux/moduleparam.h>
@@ -659,14 +661,12 @@ static void tpm_tis_update_durations(struct tpm_chip *chip,
 
 	/* Try to get a TPM version 1.2 or 1.1 TPM_CAP_VERSION_INFO */
 	rc = tpm1_getcap(chip, TPM_CAP_VERSION_1_2, &cap,
-			 "attempting to determine the 1.2 version",
-			 sizeof(cap.version2));
+			 "TPM_GetCapability(TPM_CAP_VERSION_1_2)", sizeof(cap.version2));
 	if (!rc) {
 		version = &cap.version2.version;
 	} else {
 		rc = tpm1_getcap(chip, TPM_CAP_VERSION_1_1, &cap,
-				 "attempting to determine the 1.1 version",
-				 sizeof(cap.version1));
+				 "TPM_GetCapability(TPM_CAP_VERSION_1_1)", sizeof(cap.version1));
 
 		if (rc)
 			goto out;
@@ -919,7 +919,8 @@ static void tpm_tis_gen_interrupt(struct tpm_chip *chip)
 	if (chip->flags & TPM_CHIP_FLAG_TPM2)
 		ret = tpm2_get_tpm_pt(chip, 0x100, &cap2, desc);
 	else
-		ret = tpm1_getcap(chip, TPM_CAP_PROP_TIS_TIMEOUT, &cap, desc, 0);
+		ret = tpm1_getcap(chip, TPM_CAP_PROP_TIS_TIMEOUT, &cap,
+				  "TPM_GetCapability(TPM_CAP_PROP_TIS_TIMEOUT)", 0);
 
 	if (ret)
 		chip->flags &= ~TPM_CHIP_FLAG_IRQ;
@@ -1371,6 +1372,7 @@ int tpm_tis_resume(struct device *dev)
 	struct tpm_chip *chip = dev_get_drvdata(dev);
 	int ret;
 
+	guard(mutex)(&chip->tpm_mutex);
 	ret = tpm_chip_start(chip);
 	if (ret)
 		return ret;
@@ -1386,10 +1388,7 @@ int tpm_tis_resume(struct device *dev)
 		tpm1_do_selftest(chip);
 
 	tpm_chip_stop(chip);
-
-	ret = tpm_pm_resume(dev);
-	if (ret)
-		return ret;
+	chip->flags &= ~TPM_CHIP_FLAG_SUSPENDED;
 
 	return 0;
 }

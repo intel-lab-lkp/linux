@@ -173,9 +173,9 @@ static int name_size(const u8 *name)
  */
 int tpm2_read_public(struct tpm_chip *chip, u32 handle, void *name)
 {
+	struct tpm_buf *buf = tpm_chip_buf(chip);
 	enum tpm2_mso_type mso = tpm2_handle_mso(handle);
 	off_t offset = TPM_HEADER_SIZE;
-	struct tpm_buf *buf __free(kfree) = NULL;
 	int rc, name_size_alg;
 
 	if (mso != TPM2_MSO_PERSISTENT && mso != TPM2_MSO_VOLATILE &&
@@ -184,15 +184,10 @@ int tpm2_read_public(struct tpm_chip *chip, u32 handle, void *name)
 		return sizeof(u32);
 	}
 
-	buf = kzalloc(TPM_BUFSIZE, GFP_KERNEL);
-	if (!buf)
-		return -ENOMEM;
-
-	tpm_buf_init(buf, TPM_BUFSIZE);
-	tpm_buf_reset(buf, TPM2_ST_NO_SESSIONS, TPM2_CC_READ_PUBLIC);
+	tpm_buf_init(buf, TPM2_ST_NO_SESSIONS, TPM2_CC_READ_PUBLIC);
 	tpm_buf_append_u32(buf, handle);
 
-	rc = tpm_transmit_cmd(chip, buf, 0, "TPM2_ReadPublic");
+	rc = tpm_transmit_cmd(chip, 0, "TPM2_ReadPublic");
 	if (rc)
 		return tpm_ret_to_err(rc);
 
@@ -226,7 +221,6 @@ EXPORT_SYMBOL_GPL(tpm2_read_public);
 /**
  * tpm_buf_append_name() - Append a handle and store TPM name
  * @chip:	TPM chip to use.
- * @buf:	TPM buffer containing the TPM command in-transit.
  * @handle:	TPM handle to be appended.
  * @name:	TPM name of the handle.
  * @name_size:	Size of the TPM name.
@@ -240,9 +234,10 @@ EXPORT_SYMBOL_GPL(tpm2_read_public);
  *
  * Return: 0 on success or ``-EIO`` on failure.
  */
-int tpm_buf_append_name(struct tpm_chip *chip, struct tpm_buf *buf,
-			u32 handle, u8 *name, u16 name_size)
+int tpm_buf_append_name(struct tpm_chip *chip, u32 handle, u8 *name,
+			u16 name_size)
 {
+	struct tpm_buf *buf = tpm_chip_buf(chip);
 #ifdef CONFIG_TCG_TPM2_HMAC
 	struct tpm2_auth *auth;
 	unsigned int slot;
@@ -283,9 +278,10 @@ err:
 }
 EXPORT_SYMBOL_GPL(tpm_buf_append_name);
 
-void tpm_buf_append_auth(struct tpm_chip *chip, struct tpm_buf *buf,
-			 u8 *passphrase, int passphrase_len)
+void tpm_buf_append_auth(struct tpm_chip *chip, u8 *passphrase,
+			 int passphrase_len)
 {
+	struct tpm_buf *buf = tpm_chip_buf(chip);
 	/* offset tells us where the sessions area begins */
 	int offset = buf->handles * 4 + TPM_HEADER_SIZE;
 	u32 len = 9 + passphrase_len;
@@ -311,7 +307,6 @@ void tpm_buf_append_auth(struct tpm_chip *chip, struct tpm_buf *buf,
 /**
  * tpm_buf_append_hmac_session() - Append a TPM session element
  * @chip: the TPM chip structure
- * @buf: The buffer to be appended
  * @attributes: The session attributes
  * @passphrase: The session authority (NULL if none)
  * @passphrase_len: The length of the session authority (0 if none)
@@ -334,18 +329,18 @@ void tpm_buf_append_auth(struct tpm_chip *chip, struct tpm_buf *buf,
  * will be caused by an incorrect programming model and indicated by a
  * kernel message.
  */
-void tpm_buf_append_hmac_session(struct tpm_chip *chip, struct tpm_buf *buf,
-				 u8 attributes, u8 *passphrase,
-				 int passphrase_len)
+void tpm_buf_append_hmac_session(struct tpm_chip *chip, u8 attributes,
+				 u8 *passphrase, int passphrase_len)
 {
 #ifdef CONFIG_TCG_TPM2_HMAC
+	struct tpm_buf *buf = tpm_chip_buf(chip);
 	u8 nonce[SHA256_DIGEST_SIZE];
 	struct tpm2_auth *auth;
 	u32 len;
 #endif
 
 	if (!tpm2_chip_auth(chip)) {
-		tpm_buf_append_auth(chip, buf, passphrase, passphrase_len);
+		tpm_buf_append_auth(chip, passphrase, passphrase_len);
 		return;
 	}
 
@@ -559,10 +554,9 @@ err_free_kpp:
 /**
  * tpm_buf_fill_hmac_session() - finalize the session HMAC
  * @chip: the TPM chip structure
- * @buf: The buffer to be appended
  *
  * This command must not be called until all of the parameters have
- * been appended to @buf otherwise the computed HMAC will be
+ * been appended to the command buffer otherwise the computed HMAC will be
  * incorrect.
  *
  * This function computes and fills in the session HMAC using the
@@ -572,8 +566,9 @@ err_free_kpp:
  *
  * Ends the authorization session on failure.
  */
-int tpm_buf_fill_hmac_session(struct tpm_chip *chip, struct tpm_buf *buf)
+int tpm_buf_fill_hmac_session(struct tpm_chip *chip)
 {
+	struct tpm_buf *buf = tpm_chip_buf(chip);
 	u32 cc, handles, val;
 	struct tpm2_auth *auth = chip->auth;
 	int i;
@@ -699,23 +694,22 @@ EXPORT_SYMBOL(tpm_buf_fill_hmac_session);
 /**
  * tpm_buf_check_hmac_response() - check the TPM return HMAC for correctness
  * @chip: the TPM chip structure
- * @buf: the original command buffer (which now contains the response)
  * @rc: the return code from tpm_transmit_cmd
  *
- * If @rc is non zero, @buf may not contain an actual return, so @rc
+ * If @rc is non zero, the buffer may not contain an actual return, so @rc
  * is passed through as the return and the session cleaned up and
  * de-allocated if required (this is required if
  * TPM2_SA_CONTINUE_SESSION was not specified as a session flag).
  *
  * If @rc is zero, the response HMAC is computed against the returned
- * @buf and matched to the TPM one in the session area.  If there is a
+ * buffer and matched to the TPM one in the session area.  If there is a
  * mismatch, an error is logged and -EINVAL returned.
  *
  * The reason for this is that the command issue and HMAC check
  * sequence should look like:
  *
  *	rc = tpm_transmit_cmd(...);
- *	rc = tpm_buf_check_hmac_response(&buf, auth, rc);
+ *	rc = tpm_buf_check_hmac_response(chip, rc);
  *	if (rc)
  *		...
  *
@@ -723,9 +717,9 @@ EXPORT_SYMBOL(tpm_buf_fill_hmac_session);
  *
  * Returns: 0 on success or an error.
  */
-int tpm_buf_check_hmac_response(struct tpm_chip *chip, struct tpm_buf *buf,
-				int rc)
+int tpm_buf_check_hmac_response(struct tpm_chip *chip, int rc)
 {
+	struct tpm_buf *buf = tpm_chip_buf(chip);
 	struct tpm_header *head = (struct tpm_header *)buf->data;
 	struct tpm2_auth *auth = chip->auth;
 	off_t offset_s, offset_p;
@@ -954,8 +948,7 @@ err:
  */
 int tpm2_start_auth_session(struct tpm_chip *chip)
 {
-	struct tpm_buf *buf __free(kfree) = NULL;
-	struct tpm2_auth *auth;
+	struct tpm_buf *buf = tpm_chip_buf(chip);
 	u32 null_key;
 	int rc;
 
@@ -964,26 +957,17 @@ int tpm2_start_auth_session(struct tpm_chip *chip)
 		return 0;
 	}
 
-	auth = kzalloc_obj(*auth);
+	struct tpm2_auth *auth __free(kfree_sensitive) = kzalloc_obj(*auth);
 	if (!auth)
 		return -ENOMEM;
 
 	rc = tpm2_load_null(chip, &null_key);
-	if (rc) {
-		kfree_sensitive(auth);
+	if (rc)
 		return rc;
-	}
 
 	auth->session = TPM_HEADER_SIZE;
 
-	buf = kzalloc(TPM_BUFSIZE, GFP_KERNEL);
-	if (!buf) {
-		kfree_sensitive(auth);
-		return -ENOMEM;
-	}
-
-	tpm_buf_init(buf, TPM_BUFSIZE);
-	tpm_buf_reset(buf, TPM2_ST_NO_SESSIONS, TPM2_CC_START_AUTH_SESS);
+	tpm_buf_init(buf, TPM2_ST_NO_SESSIONS, TPM2_CC_START_AUTH_SESS);
 	/* salt key handle */
 	tpm_buf_append_u32(buf, null_key);
 	/* bind key handle */
@@ -997,7 +981,6 @@ int tpm2_start_auth_session(struct tpm_chip *chip)
 	rc = tpm_buf_append_salt(buf, chip, auth);
 	if (rc) {
 		tpm2_flush_context(chip, null_key);
-		kfree_sensitive(auth);
 		return rc;
 	}
 	/* session type (HMAC, audit or policy) */
@@ -1013,18 +996,13 @@ int tpm2_start_auth_session(struct tpm_chip *chip)
 	/* hash algorithm for session */
 	tpm_buf_append_u16(buf, TPM_ALG_SHA256);
 
-	rc = tpm_ret_to_err(tpm_transmit_cmd(chip, buf, 0, "StartAuthSession"));
+	rc = tpm_ret_to_err(tpm_transmit_cmd(chip, 0, "TPM2_StartAuthSession"));
+	if (!rc)
+		rc = tpm2_parse_start_auth_session(auth, buf);
 	tpm2_flush_context(chip, null_key);
 
-	if (rc == TPM2_RC_SUCCESS)
-		rc = tpm2_parse_start_auth_session(auth, buf);
-
-	if (rc == TPM2_RC_SUCCESS) {
-		chip->auth = auth;
-		return 0;
-	}
-
-	kfree_sensitive(auth);
+	if (!rc)
+		chip->auth = no_free_ptr(auth);
 	return rc;
 }
 EXPORT_SYMBOL(tpm2_start_auth_session);
@@ -1064,14 +1042,9 @@ static int tpm2_parse_create_primary(struct tpm_chip *chip, struct tpm_buf *buf,
 	off_t offset_r = TPM_HEADER_SIZE, offset_t;
 	u16 len = TPM_HEADER_SIZE;
 	u32 total_len = be32_to_cpu(head->length);
-	u32 val, param_len, keyhandle;
+	u32 val, param_len;
 
-	keyhandle = tpm_buf_read_u32(buf, &offset_r);
-	if (handle)
-		*handle = keyhandle;
-	else
-		tpm2_flush_context(chip, keyhandle);
-
+	*handle = tpm_buf_read_u32(buf, &offset_r);
 	param_len = tpm_buf_read_u32(buf, &offset_r);
 	/*
 	 * param_len doesn't include the header, but all the other
@@ -1240,20 +1213,15 @@ static int tpm2_create_primary(struct tpm_chip *chip, u32 hierarchy,
 			       u32 *handle, u8 *name)
 {
 	struct tpm_buf *template __free(kfree) = NULL;
-	struct tpm_buf *buf __free(kfree) = NULL;
+	struct tpm_buf *buf = tpm_chip_buf(chip);
 	int rc;
-
-	buf = kzalloc(TPM_BUFSIZE, GFP_KERNEL);
-	if (!buf)
-		return -ENOMEM;
 
 	template = kzalloc(TPM_BUFSIZE, GFP_KERNEL);
 	if (!template)
 		return -ENOMEM;
 
-	tpm_buf_init(buf, TPM_BUFSIZE);
-	tpm_buf_reset(buf, TPM2_ST_SESSIONS, TPM2_CC_CREATE_PRIMARY);
-	tpm_buf_init_sized(template, TPM_BUFSIZE);
+	tpm_buf_init(buf, TPM2_ST_SESSIONS, TPM2_CC_CREATE_PRIMARY);
+	tpm_buf_init_sized(template);
 
 	/*
 	 * create the template.  Note: in order for userspace to
@@ -1324,8 +1292,7 @@ static int tpm2_create_primary(struct tpm_chip *chip, u32 hierarchy,
 	/* creation PCR (none) */
 	tpm_buf_append_u32(buf, 0);
 
-	rc = tpm_transmit_cmd(chip, buf, 0,
-			      "attempting to create NULL primary");
+	rc = tpm_transmit_cmd(chip, 0, "TPM2_CreatePrimary");
 
 	if (rc == TPM2_RC_SUCCESS)
 		rc = tpm2_parse_create_primary(chip, buf, handle, hierarchy,

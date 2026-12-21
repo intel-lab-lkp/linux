@@ -45,22 +45,18 @@ void tpm2_space_free(struct tpm_space *space)
 int tpm2_load_context(struct tpm_chip *chip, const u8 *buf,
 		      unsigned int *offset, u32 *handle)
 {
+	struct tpm_buf *tbuf = tpm_chip_buf(chip);
 	const struct tpm2_context *ctx;
 	unsigned int body_size;
 	int rc;
 
-	struct tpm_buf *tbuf __free(kfree) = kzalloc(TPM_BUFSIZE, GFP_KERNEL);
-	if (!tbuf)
-		return -ENOMEM;
-
-	tpm_buf_init(tbuf, TPM_BUFSIZE);
-	tpm_buf_reset(tbuf, TPM2_ST_NO_SESSIONS, TPM2_CC_CONTEXT_LOAD);
+	tpm_buf_init(tbuf, TPM2_ST_NO_SESSIONS, TPM2_CC_CONTEXT_LOAD);
 
 	ctx = (const struct tpm2_context *)&buf[*offset];
 	body_size = sizeof(*ctx) + be16_to_cpu(ctx->blob_size);
 	tpm_buf_append(tbuf, &buf[*offset], body_size);
 
-	rc = tpm_transmit_cmd(chip, tbuf, 4, NULL);
+	rc = tpm_transmit_cmd(chip, 4, NULL);
 	if (rc < 0) {
 		dev_warn(&chip->dev, "%s: failed with a system error %d\n",
 			 __func__, rc);
@@ -96,18 +92,14 @@ int tpm2_load_context(struct tpm_chip *chip, const u8 *buf,
 int tpm2_save_context(struct tpm_chip *chip, u32 handle, u8 *buf,
 		      unsigned int buf_size, unsigned int *offset)
 {
+	struct tpm_buf *tbuf = tpm_chip_buf(chip);
 	unsigned int body_size;
 	int rc;
 
-	struct tpm_buf *tbuf __free(kfree) = kzalloc(TPM_BUFSIZE, GFP_KERNEL);
-	if (!tbuf)
-		return -ENOMEM;
-
-	tpm_buf_init(tbuf, TPM_BUFSIZE);
-	tpm_buf_reset(tbuf, TPM2_ST_NO_SESSIONS, TPM2_CC_CONTEXT_SAVE);
+	tpm_buf_init(tbuf, TPM2_ST_NO_SESSIONS, TPM2_CC_CONTEXT_SAVE);
 	tpm_buf_append_u32(tbuf, handle);
 
-	rc = tpm_transmit_cmd(chip, tbuf, 0, NULL);
+	rc = tpm_transmit_cmd(chip, 0, NULL);
 	if (rc < 0) {
 		dev_warn(&chip->dev, "%s: failed with a system error %d\n",
 			 __func__, rc);

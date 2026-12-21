@@ -132,6 +132,7 @@ struct tpm_chip {
 	struct hwrng hwrng;
 
 	struct mutex tpm_mutex;	/* tpm is processing */
+	struct tpm_buf buf;
 
 	unsigned long timeout_a; /* jiffies */
 	unsigned long timeout_b; /* jiffies */
@@ -173,6 +174,20 @@ struct tpm_chip {
 	struct tpm2_auth *auth;
 #endif
 };
+
+/**
+ * tpm_chip_buf() - Return chip->buf
+ * @chip: TPM chip
+ *
+ * Hold chip->tpm_mutex while using chip->buf. Each command overwrites the
+ * previous response. tpm_put_ops() wipes chip->buf before unlocking.
+ *
+ * Return: A pointer to the chip's command and response buffer.
+ */
+static inline struct tpm_buf *tpm_chip_buf(struct tpm_chip *chip)
+{
+	return &chip->buf;
+}
 
 static inline enum tpm2_mso_type tpm2_handle_mso(u32 handle)
 {
@@ -246,8 +261,8 @@ static inline ssize_t tpm_ret_to_err(ssize_t ret)
 extern int tpm_is_tpm2(struct tpm_chip *chip);
 extern __must_check int tpm_try_get_ops(struct tpm_chip *chip);
 extern void tpm_put_ops(struct tpm_chip *chip);
-extern ssize_t tpm_transmit_cmd(struct tpm_chip *chip, struct tpm_buf *buf,
-				size_t min_rsp_body_length, const char *desc);
+ssize_t tpm_transmit_cmd(struct tpm_chip *chip, size_t min_rsp_body_length,
+			 const char *desc);
 extern int tpm_pcr_read(struct tpm_chip *chip, u32 pcr_idx,
 			struct tpm_digest *digest);
 extern int tpm_pcr_extend(struct tpm_chip *chip, u32 pcr_idx,
@@ -307,21 +322,19 @@ static inline struct tpm2_auth *tpm2_chip_auth(struct tpm_chip *chip)
 #endif
 }
 
-int tpm_buf_append_name(struct tpm_chip *chip, struct tpm_buf *buf,
-			u32 handle, u8 *name, u16 name_size);
-void tpm_buf_append_hmac_session(struct tpm_chip *chip, struct tpm_buf *buf,
-				 u8 attributes, u8 *passphrase,
-				 int passphraselen);
-void tpm_buf_append_auth(struct tpm_chip *chip, struct tpm_buf *buf,
-			 u8 *passphrase, int passphraselen);
+int tpm_buf_append_name(struct tpm_chip *chip, u32 handle, u8 *name,
+			u16 name_size);
+void tpm_buf_append_hmac_session(struct tpm_chip *chip, u8 attributes,
+				 u8 *passphrase, int passphraselen);
+void tpm_buf_append_auth(struct tpm_chip *chip, u8 *passphrase,
+			 int passphraselen);
 
 #ifdef CONFIG_TCG_TPM2_HMAC
 
 int tpm2_read_public(struct tpm_chip *chip, u32 handle, void *name);
 int tpm2_start_auth_session(struct tpm_chip *chip);
-int tpm_buf_fill_hmac_session(struct tpm_chip *chip, struct tpm_buf *buf);
-int tpm_buf_check_hmac_response(struct tpm_chip *chip, struct tpm_buf *buf,
-				int rc);
+int tpm_buf_fill_hmac_session(struct tpm_chip *chip);
+int tpm_buf_check_hmac_response(struct tpm_chip *chip, int rc);
 void tpm2_end_auth_session(struct tpm_chip *chip);
 #else
 #include <linux/unaligned.h>
@@ -338,15 +351,12 @@ static inline void tpm2_end_auth_session(struct tpm_chip *chip)
 {
 }
 
-static inline int tpm_buf_fill_hmac_session(struct tpm_chip *chip,
-					    struct tpm_buf *buf)
+static inline int tpm_buf_fill_hmac_session(struct tpm_chip *chip)
 {
 	return 0;
 }
 
-static inline int tpm_buf_check_hmac_response(struct tpm_chip *chip,
-					      struct tpm_buf *buf,
-					      int rc)
+static inline int tpm_buf_check_hmac_response(struct tpm_chip *chip, int rc)
 {
 	return rc;
 }

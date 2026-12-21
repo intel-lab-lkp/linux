@@ -395,25 +395,22 @@ static bool vtpm_proxy_tpm_req_canceled(struct tpm_chip  *chip, u8 status)
 
 static int vtpm_proxy_request_locality(struct tpm_chip *chip, int locality)
 {
-	int rc;
-	const struct tpm_header *header;
 	struct proxy_dev *proxy_dev = dev_get_drvdata(&chip->dev);
+	struct tpm_buf *buf = tpm_chip_buf(chip);
+	const struct tpm_header *header;
+	int rc;
 
-	struct tpm_buf *buf __free(kfree) = kzalloc(TPM_BUFSIZE, GFP_KERNEL);
-	if (!buf)
-		return -ENOMEM;
-
-	tpm_buf_init(buf, TPM_BUFSIZE);
 	if (chip->flags & TPM_CHIP_FLAG_TPM2)
-		tpm_buf_reset(buf, TPM2_ST_SESSIONS, TPM2_CC_SET_LOCALITY);
+		tpm_buf_init(buf, TPM2_ST_SESSIONS, TPM2_CC_SET_LOCALITY);
 	else
-		tpm_buf_reset(buf, TPM_TAG_RQU_COMMAND, TPM_ORD_SET_LOCALITY);
+		tpm_buf_init(buf, TPM_TAG_RQU_COMMAND, TPM_ORD_SET_LOCALITY);
 
 	tpm_buf_append_u8(buf, locality);
 
 	proxy_dev->state |= STATE_DRIVER_COMMAND;
 
-	rc = tpm_transmit_cmd(chip, buf, 0, "attempting to set locality");
+	rc = tpm_transmit_cmd(chip, 0, chip->flags & TPM_CHIP_FLAG_TPM2 ?
+			      "TPM2_SetLocality" : "TPM_SetLocality");
 
 	proxy_dev->state &= ~STATE_DRIVER_COMMAND;
 

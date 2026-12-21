@@ -3,114 +3,64 @@
  * Handling of TPM command and other buffers.
  */
 
-#include <linux/module.h>
-#include <linux/tpm_command.h>
-#include <linux/tpm_buf.h>
+#include "tpm.h"
 
-static void __tpm_buf_size_invariant(struct tpm_buf *buf, u16 buf_size)
-{
-	u32 buf_size_2 = (u32)buf->capacity + (u32)sizeof(*buf);
-
-	if (!buf->capacity) {
-		if (buf_size > TPM_BUFSIZE) {
-			WARN(1, "%s: size overflow: %u\n", __func__, buf_size);
-			buf->flags |= TPM_BUF_INVALID;
-		}
-	} else {
-		if (buf_size != buf_size_2) {
-			WARN(1, "%s: size mismatch: %u != %u\n", __func__,
-			     buf_size, buf_size_2);
-			buf->flags |= TPM_BUF_INVALID;
-		}
-	}
-}
-
-static void __tpm_buf_reset(struct tpm_buf *buf, u16 buf_size, u16 tag,
-			    u32 ordinal)
+static void __tpm_buf_reset(struct tpm_buf *buf, u16 tag, u32 ordinal)
 {
 	struct tpm_header *head = (struct tpm_header *)buf->data;
-
-	__tpm_buf_size_invariant(buf, buf_size);
 
 	if (buf->flags & TPM_BUF_INVALID)
 		return;
 
-	WARN_ON(tag != TPM_TAG_RQU_COMMAND && tag != TPM2_ST_NO_SESSIONS &&
+	WARN_ON(tag != TPM_TAG_RQU_COMMAND && tag != TPM_TAG_RQU_AUTH1_COMMAND &&
+		tag != TPM_TAG_RQU_AUTH2_COMMAND && tag != TPM2_ST_NO_SESSIONS &&
 		tag != TPM2_ST_SESSIONS && tag != 0);
 
 	buf->flags = 0;
 	buf->length = sizeof(*head);
-	buf->capacity = buf_size - sizeof(*buf);
+	buf->capacity = sizeof(buf->data);
 	buf->handles = 0;
 	head->tag = cpu_to_be16(tag);
 	head->length = cpu_to_be32(sizeof(*head));
 	head->ordinal = cpu_to_be32(ordinal);
 }
 
-static void __tpm_buf_reset_sized(struct tpm_buf *buf, u16 buf_size)
-{
-	__tpm_buf_size_invariant(buf, buf_size);
-
-	if (buf->flags & TPM_BUF_INVALID)
-		return;
-
-	buf->flags = TPM_BUF_TPM2B;
-	buf->length = 2;
-	buf->capacity = buf_size - sizeof(*buf);
-	buf->handles = 0;
-	buf->data[0] = 0;
-	buf->data[1] = 0;
-}
-
 /**
  * tpm_buf_init() - Initialize a TPM command
  * @buf:	A &tpm_buf
- * @buf_size:	Size of the buffer.
+ * @tag:	TPM command tag
+ * @ordinal:	A command ordinal
  */
-void tpm_buf_init(struct tpm_buf *buf, u16 buf_size)
+void tpm_buf_init(struct tpm_buf *buf, u16 tag, u32 ordinal)
 {
-	memset(buf, 0, buf_size);
-	__tpm_buf_reset(buf, buf_size, TPM_TAG_RQU_COMMAND, 0);
+	memset(buf, 0, sizeof(*buf));
+	__tpm_buf_reset(buf, tag, ordinal);
 }
 EXPORT_SYMBOL_GPL(tpm_buf_init);
 
 /**
  * tpm_buf_init_sized() - Initialize a sized buffer
  * @buf:	A &tpm_buf
- * @buf_size:	Size of the buffer.
  */
-void tpm_buf_init_sized(struct tpm_buf *buf, u16 buf_size)
+void tpm_buf_init_sized(struct tpm_buf *buf)
 {
-	memset(buf, 0, buf_size);
-	__tpm_buf_reset_sized(buf, buf_size);
+	memset(buf, 0, sizeof(*buf));
+	buf->flags = TPM_BUF_TPM2B;
+	buf->length = 2;
+	buf->capacity = sizeof(buf->data);
 }
-EXPORT_SYMBOL_GPL(tpm_buf_init_sized);
 
 /**
  * tpm_buf_reset() - Re-initialize a TPM command
  * @buf:	A &tpm_buf
- * @tag:	TPM_TAG_RQU_COMMAND, TPM2_ST_NO_SESSIONS or TPM2_ST_SESSIONS
+ * @tag:	TPM command tag
  * @ordinal:	A command ordinal
  */
 void tpm_buf_reset(struct tpm_buf *buf, u16 tag, u32 ordinal)
 {
-	u16 buf_size = buf->capacity + sizeof(*buf);
-
-	__tpm_buf_reset(buf, buf_size, tag, ordinal);
+	__tpm_buf_reset(buf, tag, ordinal);
 }
 EXPORT_SYMBOL_GPL(tpm_buf_reset);
-
-/**
- * tpm_buf_reset_sized() - Re-initialize a sized buffer
- * @buf:	A &tpm_buf
- */
-void tpm_buf_reset_sized(struct tpm_buf *buf)
-{
-	u16 buf_size = buf->capacity + sizeof(*buf);
-
-	__tpm_buf_reset_sized(buf, buf_size);
-}
-EXPORT_SYMBOL_GPL(tpm_buf_reset_sized);
 
 /**
  * tpm_buf_length() - Return the number of bytes consumed by the data
@@ -118,7 +68,7 @@ EXPORT_SYMBOL_GPL(tpm_buf_reset_sized);
  *
  * Return: The number of bytes consumed by the buffer
  */
-u16 tpm_buf_length(struct tpm_buf *buf)
+u16 tpm_buf_length(const struct tpm_buf *buf)
 {
 	return buf->length;
 }
@@ -130,21 +80,21 @@ EXPORT_SYMBOL_GPL(tpm_buf_length);
  * @new_data:	A data blob
  * @new_length:	Size of the appended data
  */
-void tpm_buf_append(struct tpm_buf *buf, const u8 *new_data, u16 new_length)
+void tpm_buf_append(struct tpm_buf *buf, const void *new_data, u16 new_length)
 {
-	u32 total_length = (u32)buf->length + (u32)new_length;
+	size_t total_length = buf->length + new_length;
 
 	if (buf->flags & TPM_BUF_INVALID)
 		return;
 
-	if (total_length > (u32)buf->capacity) {
+	if (total_length > buf->capacity) {
 		WARN(1, "tpm_buf: write overflow\n");
 		buf->flags |= TPM_BUF_INVALID;
 		return;
 	}
 
 	memcpy(&buf->data[buf->length], new_data, new_length);
-	buf->length += new_length;
+	buf->length = total_length;
 
 	if (buf->flags & TPM_BUF_TPM2B)
 		((__be16 *)buf->data)[0] = cpu_to_be16(buf->length - 2);
@@ -155,23 +105,23 @@ EXPORT_SYMBOL_GPL(tpm_buf_append);
 
 void tpm_buf_append_u8(struct tpm_buf *buf, const u8 value)
 {
-	tpm_buf_append(buf, &value, 1);
+	tpm_buf_append(buf, &value, sizeof(value));
 }
 EXPORT_SYMBOL_GPL(tpm_buf_append_u8);
 
 void tpm_buf_append_u16(struct tpm_buf *buf, const u16 value)
 {
-	__be16 value2 = cpu_to_be16(value);
+	__be16 value_be = cpu_to_be16(value);
 
-	tpm_buf_append(buf, (u8 *)&value2, 2);
+	tpm_buf_append(buf, &value_be, sizeof(value_be));
 }
 EXPORT_SYMBOL_GPL(tpm_buf_append_u16);
 
 void tpm_buf_append_u32(struct tpm_buf *buf, const u32 value)
 {
-	__be32 value2 = cpu_to_be32(value);
+	__be32 value_be = cpu_to_be32(value);
 
-	tpm_buf_append(buf, (u8 *)&value2, 4);
+	tpm_buf_append(buf, &value_be, sizeof(value_be));
 }
 EXPORT_SYMBOL_GPL(tpm_buf_append_u32);
 
