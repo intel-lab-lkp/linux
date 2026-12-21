@@ -2620,21 +2620,41 @@ static void unlink_replace_tgtdev(struct btrfs_device *tgtdev)
 	list_del_rcu(&tgtdev->dev_list);
 }
 
+/*
+ * Remove the replace target from the device list, so that later transaction
+ * commits no longer write superblocks to it.
+ */
+void btrfs_unlink_replace_tgtdev(struct btrfs_device *tgtdev)
+{
+	lockdep_assert_held(&tgtdev->fs_info->fs_devices->device_list_mutex);
+
+	btrfs_sysfs_remove_device(tgtdev);
+	unlink_replace_tgtdev(tgtdev);
+}
+
+/*
+ * Free a replace target already unlinked by btrfs_unlink_replace_tgtdev().
+ *
+ * @allow_freeze:	undo the freeze deny taken when the replace started or resumed
+ */
+void btrfs_free_replace_tgtdev(struct btrfs_device *tgtdev, bool allow_freeze)
+{
+	btrfs_close_bdev(tgtdev, allow_freeze);
+	synchronize_rcu();
+	btrfs_free_device(tgtdev);
+}
+
 void btrfs_destroy_dev_replace_tgtdev(struct btrfs_device *tgtdev,
 				      bool allow_freeze)
 {
 	struct btrfs_fs_devices *fs_devices = tgtdev->fs_info->fs_devices;
 
 	mutex_lock(&fs_devices->device_list_mutex);
-	btrfs_sysfs_remove_device(tgtdev);
-	unlink_replace_tgtdev(tgtdev);
+	btrfs_unlink_replace_tgtdev(tgtdev);
 	mutex_unlock(&fs_devices->device_list_mutex);
 
 	btrfs_scratch_superblocks(tgtdev->fs_info, tgtdev);
-
-	btrfs_close_bdev(tgtdev, allow_freeze);
-	synchronize_rcu();
-	btrfs_free_device(tgtdev);
+	btrfs_free_replace_tgtdev(tgtdev, allow_freeze);
 }
 
 /*
@@ -2656,10 +2676,7 @@ void btrfs_free_stale_replace_tgtdev(struct btrfs_device *tgtdev)
 
 	if (test_bit(BTRFS_DEV_STATE_WRITEABLE, &tgtdev->dev_state))
 		btrfs_scratch_superblocks(fs_info, tgtdev);
-
-	btrfs_close_bdev(tgtdev, false);
-	synchronize_rcu();
-	btrfs_free_device(tgtdev);
+	btrfs_free_replace_tgtdev(tgtdev, false);
 }
 
 /*

@@ -974,15 +974,30 @@ static int btrfs_dev_replace_finishing(struct btrfs_fs_info *fs_info,
 error:
 		up_write(&dev_replace->rwsem);
 		mutex_unlock(&fs_info->chunk_mutex);
+		btrfs_unlink_replace_tgtdev(tgt_device);
 		mutex_unlock(&fs_devices->device_list_mutex);
+
+		trans = btrfs_start_transaction(fs_info->tree_root, 0);
+		if (IS_ERR(trans))
+			ret = PTR_ERR(trans);
+		else
+			ret = btrfs_commit_transaction(trans);
 		btrfs_rm_dev_replace_blocked(fs_info);
-		if (tgt_device)
-			btrfs_destroy_dev_replace_tgtdev(tgt_device, true);
+		/*
+		 * Only wipe the target if the canceled state is committed,
+		 * otherwise the next mount will fail due to the missing
+		 * target device.
+		 */
+		if (!ret)
+			btrfs_scratch_superblocks(fs_info, tgt_device);
+		btrfs_free_replace_tgtdev(tgt_device, true);
 		/* The source stays a member; re-allow freezing it. */
 		if (src_device->bdev)
 			bdev_allow_freeze(src_device->bdev);
 		btrfs_rm_dev_replace_unblocked(fs_info);
 		mutex_unlock(&dev_replace->lock_finishing_cancel_unmount);
+		if (ret)
+			goto fs_error;
 
 		return scrub_ret;
 	}
