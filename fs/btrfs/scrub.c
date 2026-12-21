@@ -1317,8 +1317,10 @@ static void scrub_write_sectors(struct scrub_ctx *sctx, struct scrub_stripe *str
 	int sector_nr;
 
 	for_each_set_bit(sector_nr, &write_bitmap, stripe->nr_sectors) {
-		/* We should only writeback sectors covered by an extent. */
-		ASSERT(scrub_bitmap_test_bit_has_extent(stripe, sector_nr));
+		/* Only RAID56 dev-replace writes sectors without an extent. */
+		ASSERT(scrub_bitmap_test_bit_has_extent(stripe, sector_nr) ||
+		       (dev_replace &&
+			(stripe->bg->flags & BTRFS_BLOCK_GROUP_RAID56_MASK)));
 
 		/* Cannot merge with previous sector, submit the current one. */
 		if (bbio && sector_nr && !test_bit(sector_nr - 1, &write_bitmap)) {
@@ -1972,6 +1974,21 @@ static int flush_scrub_stripes(struct scrub_ctx *sctx)
 			has_extent = scrub_bitmap_read_has_extent(stripe);
 			error = scrub_bitmap_read_error(stripe);
 			bitmap_andnot(&good, &has_extent, &error, stripe->nr_sectors);
+			/*
+			 * P/Q also cover the sectors without an extent, copy
+			 * those that read without an IO error.
+			 */
+			if (stripe->bg->flags & BTRFS_BLOCK_GROUP_RAID56_MASK) {
+				unsigned long no_extent;
+
+				error = scrub_bitmap_read_io_error(stripe);
+				bitmap_complement(&no_extent, &has_extent,
+						  stripe->nr_sectors);
+				bitmap_andnot(&no_extent, &no_extent, &error,
+					      stripe->nr_sectors);
+				bitmap_or(&good, &good, &no_extent,
+					  stripe->nr_sectors);
+			}
 			scrub_write_sectors(sctx, stripe, good, true);
 		}
 	}
@@ -1994,6 +2011,24 @@ out:
 static void raid56_scrub_wait_endio(struct bio *bio)
 {
 	complete(bio->bi_private);
+}
+
+/* Add the filled stripe at @sctx->cur_stripe to the queue. */
+static int queue_filled_stripe(struct scrub_ctx *sctx)
+{
+	sctx->cur_stripe++;
+
+	/* We filled one group, submit it. */
+	if (sctx->cur_stripe % SCRUB_STRIPES_PER_GROUP == 0) {
+		const int first_slot = sctx->cur_stripe - SCRUB_STRIPES_PER_GROUP;
+
+		submit_initial_group_read(sctx, first_slot, SCRUB_STRIPES_PER_GROUP);
+	}
+
+	/* Last slot used, flush them all. */
+	if (sctx->cur_stripe == SCRUB_TOTAL_STRIPES)
+		return flush_scrub_stripes(sctx);
+	return 0;
 }
 
 static int queue_scrub_stripe(struct scrub_ctx *sctx, struct btrfs_block_group *bg,
@@ -2022,19 +2057,7 @@ static int queue_scrub_stripe(struct scrub_ctx *sctx, struct btrfs_block_group *
 	if (ret)
 		return ret;
 	*found_logical_ret = stripe->logical;
-	sctx->cur_stripe++;
-
-	/* We filled one group, submit it. */
-	if (sctx->cur_stripe % SCRUB_STRIPES_PER_GROUP == 0) {
-		const int first_slot = sctx->cur_stripe - SCRUB_STRIPES_PER_GROUP;
-
-		submit_initial_group_read(sctx, first_slot, SCRUB_STRIPES_PER_GROUP);
-	}
-
-	/* Last slot used, flush them all. */
-	if (sctx->cur_stripe == SCRUB_TOTAL_STRIPES)
-		return flush_scrub_stripes(sctx);
-	return 0;
+	return queue_filled_stripe(sctx);
 }
 
 /*
@@ -2259,6 +2282,65 @@ static int scrub_raid56_parity_stripe(struct scrub_ctx *sctx,
 	/* Now we can check and regenerate the P/Q stripe. */
 	return scrub_raid56_cached_parity(sctx, scrub_dev, map, full_stripe_start,
 					  &extent_bitmap);
+}
+
+/*
+ * Queue the data stripe at @logical of a RAID56 dev-replace.
+ *
+ * P/Q cover all sectors of the full stripe, also those without an extent.
+ * So copy the whole data stripe if any data stripe of the full stripe has an
+ * extent, else the target no longer matches P/Q.
+ */
+static int queue_raid56_replace_stripe(struct scrub_ctx *sctx,
+				       struct btrfs_block_group *bg,
+				       struct btrfs_device *dev,
+				       u64 logical, u64 physical,
+				       u64 full_stripe_start,
+				       u64 full_stripe_len)
+{
+	struct btrfs_fs_info *fs_info = sctx->fs_info;
+	struct scrub_stripe *stripe;
+	int ret;
+
+	ret = should_cancel_scrub(sctx);
+	if (ret < 0)
+		return ret;
+
+	if (atomic_read(&fs_info->scrub_pause_req))
+		scrub_blocked_if_needed(fs_info);
+
+	spin_lock(&bg->lock);
+	if (test_bit(BLOCK_GROUP_FLAG_REMOVED, &bg->runtime_flags)) {
+		spin_unlock(&bg->lock);
+		return 0;
+	}
+	spin_unlock(&bg->lock);
+
+	/* The caller filling the last slot flushed them all. */
+	ASSERT(sctx->cur_stripe < SCRUB_TOTAL_STRIPES);
+
+	stripe = &sctx->stripes[sctx->cur_stripe];
+	scrub_reset_stripe(stripe);
+	ret = scrub_find_fill_first_stripe(bg, &sctx->extent_path,
+					   &sctx->csum_path, dev, physical, 1,
+					   logical, BTRFS_STRIPE_LEN, stripe);
+	if (ret < 0)
+		return ret;
+	if (ret > 0) {
+		/* No extent in this data stripe, and the path is released. */
+		ret = find_first_extent_item(btrfs_extent_root(fs_info, bg->start),
+					     &sctx->extent_path, full_stripe_start,
+					     full_stripe_len);
+		if (ret)
+			return ret < 0 ? ret : 0;
+		stripe->logical = logical;
+		stripe->physical = physical;
+		stripe->dev = dev;
+		stripe->bg = bg;
+		stripe->mirror_num = 1;
+		set_bit(SCRUB_STRIPE_FLAG_INITIALIZED, &stripe->state);
+	}
+	return queue_filled_stripe(sctx);
 }
 
 /*
@@ -2523,8 +2605,15 @@ static noinline_for_stack int scrub_stripe(struct scrub_ctx *sctx,
 		 * We can reuse scrub_simple_mirror() here, as the repair part
 		 * is still based on @mirror_num.
 		 */
-		ret = scrub_simple_mirror(sctx, bg, logical, BTRFS_STRIPE_LEN,
-					  scrub_dev, physical, 1);
+		if (sctx->is_dev_replace)
+			ret = queue_raid56_replace_stripe(sctx, bg, scrub_dev,
+							  logical, physical,
+							  stripe_logical + chunk_logical,
+							  increment);
+		else
+			ret = scrub_simple_mirror(sctx, bg, logical,
+						  BTRFS_STRIPE_LEN, scrub_dev,
+						  physical, 1);
 		if (ret < 0)
 			goto out;
 next:
