@@ -452,7 +452,7 @@ static void css_rstat_flush_list(struct cgroup_subsys_state *head, int cpu)
  */
 __bpf_kfunc void css_rstat_flush(struct cgroup_subsys_state *css)
 {
-	int cpu;
+	int cpu, start;
 
 	/*
 	 * Since bpf programs can call this function, prevent access to
@@ -462,7 +462,10 @@ __bpf_kfunc void css_rstat_flush(struct cgroup_subsys_state *css)
 		return;
 
 	might_sleep();
-	for_each_possible_cpu(cpu) {
+
+	/* Stagger scans to reduce contention on per-CPU backlog locks. */
+	start = raw_smp_processor_id();
+	for_each_possible_cpu_wrap(cpu, start) {
 		struct rstat_backlog *backlog = ss_backlog_cpu(css->ss, cpu);
 		struct cgroup_subsys_state *head;
 
