@@ -175,6 +175,9 @@ static inline void superio_exit(int ioreg, bool noexit)
 #define IT8696E_DEVID 0x8696
 #define IT87952E_DEVID 0x8695
 
+/* Global configuration registers */
+#define IT87_EC_HWM_MIO_REG	0x24	/* MMIO configuration register */
+
 /* Logical device 4 (Environmental Monitor) registers */
 #define IT87_ACT_REG	0x30
 #define IT87_BASE_REG	0x60
@@ -199,6 +202,12 @@ static unsigned int force_id_cnt;
 /* ACPI resource conflicts are ignored if this parameter is set to 1 */
 static bool ignore_resource_conflict;
 
+/*
+ * MMIO use: -1 if ACPI claims the I/O ports, only on chips with FEAT_MMIO,
+ * 0 never, 1 whenever the BIOS enabled it, on all chips
+ */
+static int mmio = -1;
+
 /* Update battery voltage after every reading if true */
 static bool update_vbat;
 
@@ -215,6 +224,9 @@ static bool fix_pwm_polarity;
 
 /* Offset of EC registers from ISA base address */
 #define IT87_EC_OFFSET 5
+
+/* Size of the MMIO register window */
+#define IT87_MMIO_EXTENT 0x400
 
 /* Where are the ISA address/data registers relative to the EC base address */
 #define IT87_ADDR_REG_OFFSET 0
@@ -343,6 +355,7 @@ struct it87_devices {
 #define FEAT_FANCTL_ONOFF	BIT(23)	/* chip has FAN_CTL ON/OFF */
 #define FEAT_NEW_TEMPMAP	BIT(24)	/* PWM uses extended temp map */
 #define FEAT_11MV_ADC		BIT(25)
+#define FEAT_MMIO		BIT(26)	/* Chip supports MMIO */
 
 static const struct it87_devices it87_devices[] = {
 	[it87] = {
@@ -609,7 +622,7 @@ static const struct it87_devices it87_devices[] = {
 		.features = FEAT_NEWER_AUTOPWM | FEAT_12MV_ADC | FEAT_16BIT_FANS
 		  | FEAT_TEMP_OFFSET | FEAT_SIX_FANS | FEAT_IN7_INTERNAL
 		  | FEAT_SIX_PWM | FEAT_PWM_FREQ2 | FEAT_SIX_TEMP | FEAT_AVCC3
-		  | FEAT_NEW_TEMPMAP,
+		  | FEAT_NEW_TEMPMAP | FEAT_MMIO,
 		.reg_pwm = IT87_REG_PWM,
 		.num_temp_map = 7,
 		.smbus_bitmap = BIT(1) | BIT(2),
@@ -666,6 +679,7 @@ static const struct it87_devices it87_devices[] = {
 						     FEAT_11MV_ADC))
 #define has_fanctl_onoff(data)	((data)->features & FEAT_FANCTL_ONOFF)
 #define has_new_tempmap(data)	((data)->features & FEAT_NEW_TEMPMAP)
+#define has_mmio(data)		((data)->features & FEAT_MMIO)
 
 struct it87_sio_data {
 	int sioaddr;
@@ -704,6 +718,7 @@ struct it87_data {
 	u8 ec_special_config;	/* EC special config register restore value */
 
 	unsigned short addr;
+	void __iomem *mmio;	/* Remapped MMIO address if used */
 	const char *name;
 	struct mutex update_lock;
 	bool valid;		/* true if following fields are valid */
@@ -998,6 +1013,9 @@ static int smbus_enable(struct it87_data *data)
  */
 static int it87_read_value(struct it87_data *data, u8 reg)
 {
+	if (data->mmio)
+		return readb(data->mmio + reg);
+
 	outb_p(reg, data->addr + IT87_ADDR_REG_OFFSET);
 	return inb_p(data->addr + IT87_DATA_REG_OFFSET);
 }
@@ -1010,6 +1028,11 @@ static int it87_read_value(struct it87_data *data, u8 reg)
  */
 static void it87_write_value(struct it87_data *data, u8 reg, u8 value)
 {
+	if (data->mmio) {
+		writeb(value, data->mmio + reg);
+		return;
+	}
+
 	outb_p(reg, data->addr + IT87_ADDR_REG_OFFSET);
 	outb_p(value, data->addr + IT87_DATA_REG_OFFSET);
 }
@@ -2932,6 +2955,45 @@ static const struct attribute_group it87_group_auto_pwm = {
 };
 
 /*
+ * Return the MMIO address to use, or 0 to use the I/O ports.
+ *
+ * This does not apply to all chips. IT8790E, IT8792E, and IT87952E reportedly
+ * use a different interface and other address registers for MMIO. With
+ * mmio=1, FEAT_MMIO is not checked, and the user has to know that the chip
+ * supports it.
+ */
+static phys_addr_t __init it87_find_mmio(int sioaddr, unsigned short address,
+					 const struct it87_devices *config)
+{
+	u8 reg;
+
+	if (mmio != 1 && mmio != -1)
+		return 0;
+	if (mmio == -1 && !has_mmio(config))
+		return 0;
+
+	/* Bit 5 is set if the BIOS enabled MMIO */
+	reg = superio_inb(sioaddr, IT87_EC_HWM_MIO_REG);
+	if (!(reg & BIT(5)))
+		return 0;
+
+	/* With mmio=-1, only use MMIO if ACPI claims the I/O ports */
+	if (mmio == -1) {
+		if (ignore_resource_conflict)
+			return 0;
+		if (!acpi_check_region(address + IT87_EC_OFFSET,
+				       IT87_EC_EXTENT, DRVNAME))
+			return 0;
+	}
+
+	/*
+	 * Bits 3-0 of the register are bits 27-24 of the address, and bits 7-6
+	 * of the register are bits 21-20 of the address.
+	 */
+	return 0xf0000000 + ((reg & 0x0f) << 24) + ((reg & 0xc0) << 14);
+}
+
+/*
  * Original explanation:
  * On various Gigabyte AM4 boards (AB350, AX370), the second Super-IO chip
  * (IT8792E) needs to be in configuration mode before accessing the first
@@ -2954,6 +3016,7 @@ static const struct attribute_group it87_group_auto_pwm = {
  */
 /* SuperIO detection - will change isa_address if a chip is found */
 static int __init it87_find(int sioaddr, unsigned short *address,
+			    phys_addr_t *mmio_address,
 			    struct it87_sio_data *sio_data, int chip_cnt)
 {
 	int err;
@@ -3105,9 +3168,18 @@ static int __init it87_find(int sioaddr, unsigned short *address,
 	err = 0;
 	sio_data->sioaddr = sioaddr;
 	sio_data->revision = superio_inb(sioaddr, DEVREV) & 0x0f;
-	pr_info("Found %s chip at 0x%x, revision %d\n",
-		it87_devices[sio_data->type].model,
-		*address, sio_data->revision);
+
+	*mmio_address = it87_find_mmio(sioaddr, *address, config);
+	if (*mmio_address)
+		pr_info("Found %s chip at 0x%x [MMIO at %pa], revision %d\n",
+			it87_devices[sio_data->type].model, *address,
+			mmio_address, sio_data->revision);
+	else
+		pr_info("Found %s chip at 0x%x, revision %d\n",
+			it87_devices[sio_data->type].model,
+			*address, sio_data->revision);
+	if (mmio == 1 && !*mmio_address)
+		pr_info("MMIO not supported or not enabled by BIOS\n");
 
 	/* in7 (VSB or VCCH5V) is always internal on some chips */
 	if (has_in7_internal(config))
@@ -3548,7 +3620,8 @@ static int __init it87_find(int sioaddr, unsigned short *address,
 	if (dmi_data)
 		sio_data->skip_pwm |= dmi_data->skip_pwm;
 
-	if (config->smbus_bitmap) {
+	/* Keep SMBus enabled if MMIO is used */
+	if (config->smbus_bitmap && !*mmio_address) {
 		u8 reg;
 
 		superio_select(sioaddr, PME);
@@ -3779,6 +3852,7 @@ static int it87_probe(struct platform_device *pdev)
 {
 	struct it87_data *data;
 	struct resource *res;
+	void __iomem *mmio_base = NULL;
 	struct device *dev = &pdev->dev;
 	struct it87_sio_data *sio_data = dev_get_platdata(dev);
 	const struct it87_devices *chip;
@@ -3786,20 +3860,28 @@ static int it87_probe(struct platform_device *pdev)
 	struct device *hwmon_dev;
 	int err, i;
 
-	res = platform_get_resource(pdev, IORESOURCE_IO, 0);
-	if (!devm_request_region(&pdev->dev, res->start, IT87_EC_EXTENT,
-				 DRVNAME)) {
-		dev_err(dev, "Failed to request region 0x%lx-0x%lx\n",
-			(unsigned long)res->start,
-			(unsigned long)(res->start + IT87_EC_EXTENT - 1));
-		return -EBUSY;
+	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
+	if (res) {
+		mmio_base = devm_ioremap_resource(dev, res);
+		if (IS_ERR(mmio_base))
+			return PTR_ERR(mmio_base);
+	} else {
+		res = platform_get_resource(pdev, IORESOURCE_IO, 0);
+		if (!devm_request_region(dev, res->start, IT87_EC_EXTENT,
+					 DRVNAME)) {
+			dev_err(dev, "Failed to request region %pR\n", res);
+			return -EBUSY;
+		}
 	}
 
 	data = devm_kzalloc_obj(&pdev->dev, struct it87_data);
 	if (!data)
 		return -ENOMEM;
 
-	data->addr = res->start;
+	if (mmio_base)
+		data->mmio = mmio_base;
+	else
+		data->addr = res->start;
 	data->sioaddr = sio_data->sioaddr;
 	data->type = sio_data->type;
 	data->smbus_bitmap = sio_data->smbus_bitmap;
@@ -3851,6 +3933,8 @@ static int it87_probe(struct platform_device *pdev)
 	/* Now, we do the remaining detection. */
 	if ((it87_read_value(data, IT87_REG_CONFIG) & 0x80) ||
 	    it87_read_value(data, IT87_REG_CHIPID) != 0x90) {
+		if (data->mmio)
+			dev_err(dev, "Chip not accessible through MMIO\n");
 		smbus_enable(data);
 		return -ENODEV;
 	}
@@ -4026,16 +4110,24 @@ static struct platform_driver it87_driver = {
 };
 
 static int __init it87_device_add(int index, unsigned short address,
+				  phys_addr_t mmio_address,
 				  const struct it87_sio_data *sio_data)
 {
 	struct platform_device *pdev;
 	struct resource res = {
-		.start	= address + IT87_EC_OFFSET,
-		.end	= address + IT87_EC_OFFSET + IT87_EC_EXTENT - 1,
 		.name	= DRVNAME,
-		.flags	= IORESOURCE_IO,
 	};
 	int err;
+
+	if (mmio_address) {
+		res.start = mmio_address;
+		res.end = mmio_address + IT87_MMIO_EXTENT - 1;
+		res.flags = IORESOURCE_MEM;
+	} else {
+		res.start = address + IT87_EC_OFFSET;
+		res.end = address + IT87_EC_OFFSET + IT87_EC_EXTENT - 1;
+		res.flags = IORESOURCE_IO;
+	}
 
 	err = acpi_check_resource_conflict(&res);
 	if (err) {
@@ -4119,6 +4211,7 @@ static int __init sm_it87_init(void)
 	int sioaddr[2] = { REG_2E, REG_4E };
 	struct it87_sio_data sio_data;
 	unsigned short isa_address[2];
+	phys_addr_t mmio_address;
 	bool found = false;
 	int i, err;
 
@@ -4131,7 +4224,8 @@ static int __init sm_it87_init(void)
 	for (i = 0; i < ARRAY_SIZE(sioaddr); i++) {
 		memset(&sio_data, 0, sizeof(struct it87_sio_data));
 		isa_address[i] = 0;
-		err = it87_find(sioaddr[i], &isa_address[i], &sio_data, i);
+		err = it87_find(sioaddr[i], &isa_address[i], &mmio_address,
+				&sio_data, i);
 		if (err || isa_address[i] == 0)
 			continue;
 		/*
@@ -4141,7 +4235,8 @@ static int __init sm_it87_init(void)
 		if (i && isa_address[i] == isa_address[0])
 			break;
 
-		err = it87_device_add(i, isa_address[i], &sio_data);
+		err = it87_device_add(i, isa_address[i], mmio_address,
+				      &sio_data);
 		if (err)
 			goto exit_dev_unregister;
 
@@ -4185,6 +4280,9 @@ MODULE_PARM_DESC(force_id, "Override one or more detected device ID(s)");
 
 module_param(ignore_resource_conflict, bool, 0);
 MODULE_PARM_DESC(ignore_resource_conflict, "Ignore ACPI resource conflict");
+
+module_param(mmio, int, 0);
+MODULE_PARM_DESC(mmio, "Use MMIO (-1=if ACPI claims the I/O ports (default), same as 0 except on IT8696E, 0=never, 1=if enabled by BIOS, has to be supported by the chip)");
 
 module_param(update_vbat, bool, 0);
 MODULE_PARM_DESC(update_vbat, "Update vbat if set else return powerup value");
