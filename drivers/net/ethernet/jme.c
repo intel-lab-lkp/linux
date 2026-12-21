@@ -2172,7 +2172,7 @@ jme_stop_queue_if_full(struct jme_adapter *jme)
 	if (unlikely(atomic_read(&txring->nr_free) < (MAX_SKB_FRAGS+2))) {
 		netif_stop_queue(jme->dev);
 		netif_info(jme, tx_queued, jme->dev, "TX Queue Paused\n");
-		smp_wmb();
+		smp_mb__after_atomic();
 		if (atomic_read(&txring->nr_free)
 			>= (jme->tx_wake_threshold)) {
 			netif_wake_queue(jme->dev);
