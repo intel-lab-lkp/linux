@@ -91,6 +91,7 @@ int tpm2_load_context(struct tpm_chip *chip, u8 *buf,
 		 * flushed outside the space
 		 */
 		*handle = 0;
+		*offset += body_size;
 		return -ENOENT;
 	} else if (tpm2_rc_value(rc) == TPM2_RC_INTEGRITY) {
 		return -EINVAL;
@@ -190,9 +191,10 @@ static int tpm2_load_space(struct tpm_chip *chip)
 		rc = tpm2_load_context(chip, space->session_buf,
 				       &offset, &handle);
 		if (rc == -ENOENT) {
-			/* load failed, just forget session */
 			space->session_tbl[i] = 0;
-		} else if (rc) {
+			continue;
+		}
+		if (rc) {
 			tpm2_flush_space(chip);
 			return rc;
 		}
