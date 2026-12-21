@@ -5,6 +5,7 @@
 
 #include <linux/delay.h>
 #include <linux/iopoll.h>
+#include <linux/mutex.h>
 #include <linux/phy/phy.h>
 #include <drm/drm_print.h>
 
@@ -692,6 +693,7 @@ struct drm_dp_aux *msm_dp_aux_get(struct device *dev,
 			      void __iomem *aux_base)
 {
 	struct msm_dp_aux_private *aux;
+	int ret;
 
 	aux = devm_kzalloc_obj(dev, *aux);
 	if (!aux)
@@ -700,7 +702,9 @@ struct drm_dp_aux *msm_dp_aux_get(struct device *dev,
 	init_completion(&aux->comp);
 	aux->cmd_busy = false;
 	aux->is_edp = is_edp;
-	mutex_init(&aux->mutex);
+	ret = devm_mutex_init(dev, &aux->mutex);
+	if (ret)
+		return ERR_PTR(ret);
 
 	aux->dev = dev;
 	aux->phy = phy;
@@ -719,18 +723,4 @@ struct drm_dp_aux *msm_dp_aux_get(struct device *dev,
 	drm_dp_aux_init(&aux->msm_dp_aux);
 
 	return &aux->msm_dp_aux;
-}
-
-void msm_dp_aux_put(struct drm_dp_aux *msm_dp_aux)
-{
-	struct msm_dp_aux_private *aux;
-
-	if (!msm_dp_aux)
-		return;
-
-	aux = container_of(msm_dp_aux, struct msm_dp_aux_private, msm_dp_aux);
-
-	mutex_destroy(&aux->mutex);
-
-	devm_kfree(aux->dev, aux);
 }
