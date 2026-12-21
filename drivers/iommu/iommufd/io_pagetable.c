@@ -562,6 +562,13 @@ static int __iommu_read_and_clear_dirty(struct iova_bitmap *bitmap,
 	iopt_for_each_contig_area(&iter, area, arg->iopt, iova, last_iova) {
 		unsigned long last = min(last_iova, iopt_area_last_iova(area));
 
+		/*
+		 * DMABUF areas are revoked outside iova_rwsem and do not
+		 * support dirty tracking.
+		 */
+		if (iopt_is_dmabuf(area->pages))
+			return -EINVAL;
+
 		ret = ops->read_and_clear_dirty(domain, iter.cur_iova,
 						last - iter.cur_iova + 1, flags,
 						dirty);
@@ -673,7 +680,7 @@ static int iopt_clear_dirty_data(struct io_pagetable *iopt,
 
 	for (area = iopt_area_iter_first(iopt, 0, ULONG_MAX); area;
 	     area = iopt_area_iter_next(area, 0, ULONG_MAX)) {
-		if (!area->pages)
+		if (!area->pages || iopt_is_dmabuf(area->pages))
 			continue;
 
 		ret = ops->read_and_clear_dirty(domain, iopt_area_iova(area),
