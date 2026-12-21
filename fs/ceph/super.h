@@ -786,9 +786,9 @@ static inline u64 ceph_get_truncate_pagecache_size(const struct ceph_inode_info 
 					      * the deferred work completes
 					      */
 #define CEPH_I_EVICT_ON_FINAL_IPUT_BIT	(16) /* evict at the final iput() */
-#define CEPH_I_IDLE_CHECK_BIT		(17) /* closed while waiting to send a
-					      * cap message again; queue it for
-					      * the idle check after sending it
+#define CEPH_I_IDLE_CHECK_BIT		(17) /* the idle check of a closed
+					      * file is owed; queue it for that
+					      * again when queued elsewhere
 					      */
 
 #define CEPH_I_DIR_ORDERED		(1 << CEPH_I_DIR_ORDERED_BIT)

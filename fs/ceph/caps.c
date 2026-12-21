@@ -606,9 +606,16 @@ static void __cap_delay_requeue(struct ceph_mds_client *mdsc,
 	if (!mdsc->stopping) {
 		spin_lock(&mdsc->cap_delay_lock);
 		if (!list_empty(&ci->i_cap_delay_list)) {
+			/*
+			 * Not moved back after caps_wanted_delay_max when
+			 * the idle check of a closed file is still owed
+			 * (see __cap_delay_requeue_idle()).
+			 */
 			if ((ci->i_ceph_flags & CEPH_I_FLUSH) ||
 			    __ceph_caps_resend(ci) ||
-			    __ceph_kick_owed(ci))
+			    __ceph_kick_owed(ci) ||
+			    (test_bit(CEPH_I_IDLE_CHECK_BIT, &ci->i_ceph_flags) &&
+			     !__ceph_is_file_opened(ci)))
 				goto no_change;
 			list_del_init(&ci->i_cap_delay_list);
 		}
@@ -639,14 +646,21 @@ static void __cap_delay_requeue_idle(struct ceph_mds_client *mdsc,
 
 	if (mdsc->stopping)
 		return;
+	/*
+	 * The check is owed until it is done, or the file is opened again:
+	 * wherever the inode is queued meanwhile, ceph_check_caps() queues
+	 * it here again when it takes it off a list and finds the file
+	 * still wanting its caps.
+	 */
+	set_bit(CEPH_I_IDLE_CHECK_BIT, &ci->i_ceph_flags);
 	spin_lock(&mdsc->cap_delay_lock);
 	if (!list_empty(&ci->i_cap_delay_list)) {
-		if (__ceph_caps_resend(ci)) {
-			/* ceph_check_caps() queues it once it has sent that */
-			set_bit(CEPH_I_IDLE_CHECK_BIT, &ci->i_ceph_flags);
-			goto no_change;
-		}
-		if (ci->i_ceph_flags & CEPH_I_FLUSH)
+		/*
+		 * Queued to send a cap message again, or to flush the
+		 * dirty caps at the next run: ceph_check_caps() queues it
+		 * once it has done that.
+		 */
+		if (__ceph_caps_resend(ci) || (ci->i_ceph_flags & CEPH_I_FLUSH))
 			goto no_change;
 		list_del_init(&ci->i_cap_delay_list);
 	}
@@ -2619,6 +2633,26 @@ bool __ceph_should_report_size(struct ceph_inode_info *ci)
 }
 
 /*
+ * Does the mds still think we want to read or write a file that is no
+ * longer open here, or open but not read or written for
+ * caps_wanted_delay_max (see __ceph_caps_file_wanted())?  It counts
+ * every client wanting Fr or a write cap as a user of the file, so it
+ * keeps the filelock in MIX and no other client gets Fb or Fc back.
+ * This only looks at bits the mds was told about, so reopening an
+ * inode whose caps are still issued sends no update.
+ *
+ * Not while we hold Fc, though: before another client can get Fw, the
+ * mds has to revoke Fc from us, and our response tells it what we want.
+ * So reading many files does not cost a cap message per file.
+ */
+static bool mds_wants_unused_file_caps(int issued, int mds_wanted, int want)
+{
+	if (issued & CEPH_CAP_FILE_CACHE)
+		return false;
+	return mds_wanted & ~want & (CEPH_CAP_ANY_WR | CEPH_CAP_FILE_RD);
+}
+
+/*
  * Swiss army knife function to examine currently used and wanted
  * versus held caps.  Release, flush, ack revoked caps to mds as
  * appropriate.
@@ -2887,6 +2921,15 @@ retry:
 				goto ack;
 		}
 
+		/*
+		 * The caps we hold may all be ones we retain, but the mds
+		 * may still think we read or write the file.  Tell it.
+		 */
+		if (S_ISREG(inode->i_mode) &&
+		    mds_wants_unused_file_caps(cap->issued, cap->mds_wanted,
+					       want))
+			goto ack;
+
 		/* things we might delay */
 		if ((cap->issued & ~retain) == 0)
 			continue;     /* nope, all good */
@@ -2975,13 +3018,14 @@ ack:
 	if (__ceph_is_any_real_caps(ci) &&
 	    list_empty(&ci->i_cap_delay_list)) {
 		/*
-		 * The file was closed while the inode waited for a cap
-		 * message to be sent again (see __send_cap()), and
-		 * ceph_put_fmode() left it queued for that.  If the file
+		 * The idle check of a closed file is owed (see
+		 * __cap_delay_requeue_idle()), and the inode was queued
+		 * elsewhere meanwhile: to send a cap message again (see
+		 * __send_cap()), or to flush its dirty caps.  If the file
 		 * still wants its caps, because its last read or write is
 		 * not caps_wanted_delay_min old yet, queue it for the
-		 * check when it is, as ceph_put_fmode() would have done,
-		 * not after caps_wanted_delay_max.
+		 * check when it is, as ceph_put_fmode() did, not after
+		 * caps_wanted_delay_max.
 		 */
 		unsigned long last = time_after(ci->i_last_rd, ci->i_last_wr) ?
 				     ci->i_last_rd : ci->i_last_wr;
