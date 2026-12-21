@@ -130,13 +130,13 @@ static inline unsigned long read_ptevaddr_register (void)
 static inline void write_dtlb_entry (pte_t entry, int way)
 {
 	__asm__ __volatile__("wdtlb  %1, %0; dsync\n\t"
-			     : : "r" (way), "r" (entry) );
+			     : : "r" (way), "r" (entry) : "memory");
 }
 
 static inline void write_itlb_entry (pte_t entry, int way)
 {
 	__asm__ __volatile__("witlb  %1, %0; isync\n\t"
-	                     : : "r" (way), "r" (entry) );
+	                     : : "r" (way), "r" (entry) : "memory");
 }
 
 static inline void invalidate_page_directory (void)
