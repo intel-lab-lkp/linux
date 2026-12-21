@@ -10,6 +10,8 @@ use kernel::{
     prelude::*, //
 };
 
+use zerocopy_derive::Immutable;
+
 use crate::{
     firmware::tlv::{
         request_tlv, //
@@ -32,7 +34,7 @@ const FMC_SIG_SIZE: usize = 384;
 /// Structure to hold FMC signatures.
 ///
 /// C representation is used because this type is used for communication with the FSP.
-#[derive(Debug, Clone, Copy, Zeroable)]
+#[derive(Debug, Clone, Copy, Zeroable, IntoBytes, Immutable)]
 #[repr(C)]
 pub(crate) struct FmcSignatures {
     pub(crate) hash384: [u8; FMC_HASH_SIZE],

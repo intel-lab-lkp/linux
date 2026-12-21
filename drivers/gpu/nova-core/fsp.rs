@@ -21,11 +21,12 @@ use kernel::{
         Alignment, //
     },
     sizes::SizeConstants,
-    time::Delta,
-    transmute::{
-        AsBytes,
-        FromBytes, //
-    },
+    time::Delta, //
+};
+
+use zerocopy_derive::{
+    Immutable,
+    KnownLayout, //
 };
 
 use crate::{
@@ -108,7 +109,7 @@ pub(crate) enum VgpuMode {
 
 /// FSP command response payload (`NVDM_PAYLOAD_COMMAND_RESPONSE`).
 #[repr(C, packed)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, FromBytes, Immutable, KnownLayout)]
 struct NvdmPayloadCommandResponse {
     task_id: u32,
     command_nvdm_type: u32,
@@ -119,7 +120,7 @@ struct NvdmPayloadCommandResponse {
 ///
 /// Sent to FSP to query or modify a device configuration knob.
 #[repr(C, packed)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, IntoBytes, Immutable)]
 struct NvdmPayloadPrc {
     sub_message_id: u8,
     flags: u8,
@@ -139,12 +140,9 @@ impl NvdmPayloadPrc {
     }
 }
 
-// SAFETY: NvdmPayloadPrc is a packed C struct with only integral fields.
-unsafe impl AsBytes for NvdmPayloadPrc {}
-
 /// PRC response payload containing the knob state value.
 #[repr(C, packed)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, FromBytes, Immutable, KnownLayout)]
 struct NvdmPayloadPrcResponse {
     value_low: u8,
     value_high: u8,
@@ -173,17 +171,11 @@ impl TryFrom<NvdmPayloadPrcResponse> for VgpuMode {
 
 /// Common MCTP and NVDM headers shared by all FSP messages.
 #[repr(C, packed)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
 struct FspMessageHeader {
     mctp_header: MctpHeader,
     nvdm_header: NvdmHeader,
 }
-
-// SAFETY: FspMessageHeader is a packed C struct with only integral fields.
-unsafe impl AsBytes for FspMessageHeader {}
-
-// SAFETY: FspMessageHeader is a packed C struct with only integral fields.
-unsafe impl FromBytes for FspMessageHeader {}
 
 impl FspMessageHeader {
     /// Construct a standard FSP message header for the given NVDM type.
@@ -197,31 +189,25 @@ impl FspMessageHeader {
 
 /// Common FSP response header with MCTP, NVDM and command response payloads.
 #[repr(C, packed)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, FromBytes, Immutable, KnownLayout)]
 struct FspResponseHeader {
     header: FspMessageHeader,
     response: NvdmPayloadCommandResponse,
 }
 
-// SAFETY: FspResponseHeader is a packed C struct with only integral fields.
-unsafe impl FromBytes for FspResponseHeader {}
-
 /// Complete FSP PRC response including the knob state payload.
 #[repr(C, packed)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, FromBytes, Immutable, KnownLayout)]
 struct FspPrcResponse {
     header: FspResponseHeader,
     prc_data: NvdmPayloadPrcResponse,
 }
 
-// SAFETY: FspPrcResponse is a packed C struct with only integral fields.
-unsafe impl FromBytes for FspPrcResponse {}
-
 /// Trait implemented by types representing a message to send to FSP.
 ///
 /// This provides [`Fsp::send_sync_fsp`] with the information it needs to send
 /// a given message, following the same pattern as GSP's `CommandToGsp`.
-trait MessageToFsp: AsBytes {
+trait MessageToFsp: IntoBytes + zerocopy::Immutable {
     /// NVDM type identifying this message to FSP.
     const NVDM_TYPE: NvdmType;
 }
@@ -229,7 +215,7 @@ trait MessageToFsp: AsBytes {
 /// NVDM (NVIDIA Data Model) CoT (Chain of Trust) payload, the main
 /// message body sent to FSP for Chain of Trust boot.
 #[repr(C, packed)]
-#[derive(Clone, Copy, Zeroable)]
+#[derive(Clone, Copy, Zeroable, IntoBytes, Immutable)]
 struct NvdmPayloadCot {
     version: u16,
     size: u16,
@@ -244,7 +230,7 @@ struct NvdmPayloadCot {
 
 /// Complete FSP COT (Chain of Trust) message structure.
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, IntoBytes, Immutable)]
 struct FspCotMessage {
     header: FspMessageHeader,
     cot: NvdmPayloadCot,
@@ -311,13 +297,9 @@ impl FspCotMessage {
     }
 }
 
-// SAFETY: `FspCotMessage` is `#[repr(C)]` with no padding, so all of its
-// bytes are initialized.
-unsafe impl AsBytes for FspCotMessage {}
-
 /// Complete FSP PRC message.
 #[repr(C, packed)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, IntoBytes, Immutable)]
 struct FspPrcMessage {
     header: FspMessageHeader,
     prc: NvdmPayloadPrc,
@@ -332,9 +314,6 @@ impl FspPrcMessage {
         }
     }
 }
-
-// SAFETY: FspPrcMessage is a packed C struct with only integral fields.
-unsafe impl AsBytes for FspPrcMessage {}
 
 impl MessageToFsp for FspCotMessage {
     const NVDM_TYPE: NvdmType = NvdmType::Cot;
@@ -457,7 +436,7 @@ impl<'a> Fsp<'a> {
         })?;
 
         let (response, _) =
-            FspResponseHeader::from_bytes_prefix(&response_buf[..]).ok_or_else(|| {
+            FspResponseHeader::ref_from_prefix(&response_buf[..]).map_err(|_| {
                 dev_err!(dev, "FSP response too small: {}\n", response_buf.len());
                 EIO
             })?;
@@ -523,7 +502,7 @@ impl<'a> Fsp<'a> {
 
         let response_buf = self.send_sync_fsp(dev, &msg)?;
         let (prc_response, _) =
-            FspPrcResponse::from_bytes_prefix(&response_buf[..]).ok_or_else(|| {
+            FspPrcResponse::ref_from_prefix(&response_buf[..]).map_err(|_| {
                 dev_err!(dev, "PRC response too small: {}\n", response_buf.len());
                 EIO
             })?;
