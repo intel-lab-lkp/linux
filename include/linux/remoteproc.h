@@ -93,6 +93,10 @@ enum rsc_handling_status {
  * @panic:	optional callback to react to system panic, core will delay
  *		panic at least the returned number of milliseconds
  * @coredump:	  collect firmware dump after the subsystem is shutdown
+ * @release_fw:	optional function to release the resources acquired by the
+ *		parse_fw() and load() operations. It is called once after a
+ *		successful parse_fw(), when the remoteproc resources are
+ *		cleaned up on shutdown or on a boot failure.
  */
 struct rproc_ops {
 	int (*prepare)(struct rproc *rproc);
@@ -118,6 +122,7 @@ struct rproc_ops {
 	u64 (*get_boot_addr)(struct rproc *rproc, const struct firmware *fw);
 	unsigned long (*panic)(struct rproc *rproc);
 	void (*coredump)(struct rproc *rproc);
+	void (*release_fw)(struct rproc *rproc);
 };
 
 /**
@@ -261,6 +266,8 @@ enum rproc_features {
  * @elf_machine: firmware ELF machine
  * @cdev: character device of the rproc
  * @cdev_put_on_release: flag to indicate if remoteproc should be shutdown on @char_dev release
+ * @fw_release_pending: flag to indicate that the firmware resources acquired by
+ *			parse_fw() and load() must be released by release_fw()
  * @features: indicate remoteproc features
  */
 struct rproc {
@@ -306,6 +313,7 @@ struct rproc {
 	u16 elf_machine;
 	struct cdev cdev;
 	bool cdev_put_on_release;
+	bool fw_release_pending;
 	DECLARE_BITMAP(features, RPROC_MAX_FEATURES);
 };
 

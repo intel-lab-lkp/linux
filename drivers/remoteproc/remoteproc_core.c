@@ -1328,6 +1328,10 @@ void rproc_resource_cleanup(struct rproc *rproc)
 	device_for_each_child(&rproc->dev, NULL, rproc_unregister_vdev_pdev);
 
 	rproc_coredump_cleanup(rproc);
+
+	/* A detached remote processor still runs the loaded firmware */
+	if (rproc->state != RPROC_DETACHED)
+		rproc_release_fw(rproc);
 }
 EXPORT_SYMBOL(rproc_resource_cleanup);
 
@@ -1479,6 +1483,8 @@ static int rproc_fw_boot(struct rproc *rproc, const struct firmware *fw)
 	ret = rproc_parse_fw(rproc, fw);
 	if (ret)
 		goto unprepare_rproc;
+
+	rproc->fw_release_pending = true;
 
 	/* reset max_notifyid */
 	rproc->max_notifyid = -1;
