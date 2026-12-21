@@ -501,7 +501,7 @@ MODULE_DEVICE_TABLE(of, ssm4567_of_match);
 #ifdef CONFIG_ACPI
 
 static const struct acpi_device_id ssm4567_acpi_match[] = {
-	{ "INT343B", 0 },
+	{ .id = "INT343B" },
 	{},
 };
 MODULE_DEVICE_TABLE(acpi, ssm4567_acpi_match);

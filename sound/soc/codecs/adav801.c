@@ -14,7 +14,7 @@
 #include "adav80x.h"
 
 static const struct spi_device_id adav80x_spi_id[] = {
-	{ "adav801", 0 },
+	{ .name = "adav801" },
 	{ }
 };
 MODULE_DEVICE_TABLE(spi, adav80x_spi_id);

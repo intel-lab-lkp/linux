@@ -1480,7 +1480,7 @@ MODULE_DEVICE_TABLE(of, tlv320aic31xx_of_match);
 
 #ifdef CONFIG_ACPI
 static const struct acpi_device_id aic31xx_acpi_match[] = {
-	{ "10TI3100", 0 },
+	{ .id = "10TI3100" },
 	{ }
 };
 MODULE_DEVICE_TABLE(acpi, aic31xx_acpi_match);

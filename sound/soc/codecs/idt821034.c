@@ -1131,7 +1131,7 @@ static const struct of_device_id idt821034_of_match[] = {
 MODULE_DEVICE_TABLE(of, idt821034_of_match);
 
 static const struct spi_device_id idt821034_id_table[] = {
-	{ "idt821034", 0 },
+	{ .name = "idt821034" },
 	{ }
 };
 MODULE_DEVICE_TABLE(spi, idt821034_id_table);

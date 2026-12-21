@@ -1338,9 +1338,9 @@ static int adcx140_i2c_probe(struct i2c_client *i2c)
 }
 
 static const struct i2c_device_id adcx140_i2c_id[] = {
-	{ .name = "tlv320adc3140", .driver_data = 0 },
-	{ .name = "tlv320adc5140", .driver_data = 1 },
-	{ .name = "tlv320adc6140", .driver_data = 2 },
+	{ .name = "tlv320adc3140" },
+	{ .name = "tlv320adc5140" },
+	{ .name = "tlv320adc6140" },
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, adcx140_i2c_id);

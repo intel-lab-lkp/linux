@@ -438,7 +438,7 @@ MODULE_DEVICE_TABLE(of, ts3a227e_of_match);
 
 #ifdef CONFIG_ACPI
 static struct acpi_device_id ts3a227e_acpi_match[] = {
-	{ "104C227E", 0 },
+	{ .id = "104C227E" },
 	{},
 };
 MODULE_DEVICE_TABLE(acpi, ts3a227e_acpi_match);

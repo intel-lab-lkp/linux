@@ -622,7 +622,7 @@ static const struct of_device_id zl38_dt_ids[] = {
 MODULE_DEVICE_TABLE(of, zl38_dt_ids);
 
 static const struct spi_device_id zl38_spi_ids[] = {
-	{ "zl38060", 0 },
+	{ .name = "zl38060" },
 	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(spi, zl38_spi_ids);

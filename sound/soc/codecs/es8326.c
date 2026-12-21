@@ -1522,7 +1522,7 @@ MODULE_DEVICE_TABLE(of, es8326_of_match);
 
 #ifdef CONFIG_ACPI
 static const struct acpi_device_id es8326_acpi_match[] = {
-	{"ESSX8326", 0},
+	{ .id = "ESSX8326" },
 	{},
 };
 MODULE_DEVICE_TABLE(acpi, es8326_acpi_match);

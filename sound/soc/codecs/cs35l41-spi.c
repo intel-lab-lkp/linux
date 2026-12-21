@@ -18,10 +18,10 @@
 #include "cs35l41.h"
 
 static const struct spi_device_id cs35l41_id_spi[] = {
-	{ "cs35l40", 0 },
-	{ "cs35l41", 0 },
-	{ "cs35l51", 0 },
-	{ "cs35l53", 0 },
+	{ .name = "cs35l40" },
+	{ .name = "cs35l41" },
+	{ .name = "cs35l51" },
+	{ .name = "cs35l53" },
 	{}
 };
 
@@ -73,8 +73,8 @@ MODULE_DEVICE_TABLE(of, cs35l41_of_match);
 
 #ifdef CONFIG_ACPI
 static const struct acpi_device_id cs35l41_acpi_match[] = {
-	{ "CSC3541", 0 }, /* Cirrus Logic PnP ID + part ID */
-	{ "CLSA3541", 0 }, /* Cirrus Logic PnP ID + part ID */
+	{ .id = "CSC3541" }, /* Cirrus Logic PnP ID + part ID */
+	{ .id = "CLSA3541" }, /* Cirrus Logic PnP ID + part ID */
 	{},
 };
 MODULE_DEVICE_TABLE(acpi, cs35l41_acpi_match);

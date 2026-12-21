@@ -2821,7 +2821,7 @@ MODULE_DEVICE_TABLE(of, cs43130_of_match);
 
 #if IS_ENABLED(CONFIG_ACPI)
 static const struct acpi_device_id cs43130_acpi_match[] = {
-	{ "CSC4399", 0 },
+	{ .id = "CSC4399" },
 	{}
 };
 

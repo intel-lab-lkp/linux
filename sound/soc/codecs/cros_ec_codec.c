@@ -1062,7 +1062,7 @@ MODULE_DEVICE_TABLE(of, cros_ec_codec_of_match);
 
 #ifdef CONFIG_ACPI
 static const struct acpi_device_id cros_ec_codec_acpi_id[] = {
-	{ "GOOG0013", 0 },
+	{ .id = "GOOG0013" },
 	{ }
 };
 MODULE_DEVICE_TABLE(acpi, cros_ec_codec_acpi_id);

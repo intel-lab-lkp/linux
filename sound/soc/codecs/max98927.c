@@ -905,7 +905,7 @@ MODULE_DEVICE_TABLE(of, max98927_of_match);
 
 #ifdef CONFIG_ACPI
 static const struct acpi_device_id max98927_acpi_match[] = {
-	{ "MX98927", 0 },
+	{ .id = "MX98927" },
 	{},
 };
 MODULE_DEVICE_TABLE(acpi, max98927_acpi_match);

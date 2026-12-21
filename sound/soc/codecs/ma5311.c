@@ -2269,7 +2269,7 @@ static int ma5311_i2c_probe(struct i2c_client *client)
 }
 
 static const struct i2c_device_id ma5311_i2c_id[] = {
-	{ .name = "ma5311", .driver_data = 0 },
+	{ .name = "ma5311" },
 	{ }
 };
 

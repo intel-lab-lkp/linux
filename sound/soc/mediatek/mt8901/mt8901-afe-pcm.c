@@ -1901,7 +1901,7 @@ static int mt8901_afe_pcm_dev_probe(struct platform_device *pdev)
 
 /* ACPI HID of the MT8901 AFE */
 static const struct acpi_device_id mt8901_afe_acpi_match[] = {
-	{ "NVDA9022", 0 },
+	{ .id = "NVDA9022" },
 	{ }
 };
 MODULE_DEVICE_TABLE(acpi, mt8901_afe_acpi_match);

@@ -1692,7 +1692,7 @@ MODULE_DEVICE_TABLE(i2c, cx2072x_i2c_id);
 
 #ifdef CONFIG_ACPI
 static struct acpi_device_id cx2072x_acpi_match[] = {
-	{ "14F10720", 0 },
+	{ .id = "14F10720" },
 	{},
 };
 MODULE_DEVICE_TABLE(acpi, cx2072x_acpi_match);

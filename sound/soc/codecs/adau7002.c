@@ -103,7 +103,7 @@ MODULE_DEVICE_TABLE(of, adau7002_dt_ids);
 
 #ifdef CONFIG_ACPI
 static const struct acpi_device_id adau7002_acpi_match[] = {
-	{ "ADAU7002", 0 },
+	{ .id = "ADAU7002" },
 	{},
 };
 MODULE_DEVICE_TABLE(acpi, adau7002_acpi_match);
