@@ -74,6 +74,34 @@ environment variable, which can be useful when running all tests:
 	make -C tools/testing/selftests TARGETS=vfio install
 	tools/testing/selftests/kselftest_install/run_kselftest.sh -c vfio
 
+Selecting an IOMMU Mode
+-----------------------
+
+Tests that are replicated across IOMMU modes (see `Writing Tests`_) run one
+variant per mode. Variants whose mode is not supported by the running kernel
+are reported as skipped.
+
+Tests that use a single IOMMU mode pick one with ``iommu_default_mode()``. By
+default this is the first supported mode out of ``iommufd``,
+``vfio_type1v2_iommu`` and ``vfio_type1_iommu``. A specific mode
+can be requested with the ``VFIO_SELFTESTS_IOMMU_MODE`` environment variable:
+
+.. code-block:: sh
+
+    VFIO_SELFTESTS_IOMMU_MODE=vfio_type1_iommu \
+        tools/testing/selftests/vfio/vfio_pci_device_test 0000:01:00.0
+
+The iommufd modes are only supported if ``/dev/iommu`` can be opened and the
+kernel provides the VFIO device cdev interface (``CONFIG_VFIO_DEVICE_CDEV``),
+which is visible as ``vfio-dev`` in ``/proc/devices`` whether or not a device
+is bound to vfio-pci. Platforms that only provide the group interface, such as
+PowerPC with the sPAPR TCE IOMMU, skip them. The same
+goes for the ``iommufd_compat_*`` modes if the IOMMU does not support iommufd.
+
+A requested mode is never substituted by another one. If it is not supported
+by the running kernel the test is skipped, and if it is not a known mode name
+the test fails.
+
 Cleanup
 -------
 

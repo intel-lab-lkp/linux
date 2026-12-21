@@ -15,8 +15,6 @@ struct iommu_mode {
 	unsigned long iommu_type;
 };
 
-extern const char *default_iommu_mode;
-
 struct dma_region {
 	struct list_head link;
 	void *vaddr;
@@ -32,6 +30,22 @@ struct iommu {
 	struct list_head dma_regions;
 };
 
+/*
+ * Return true if the running kernel supports @iommu_mode. Fails the test if
+ * @iommu_mode is not a known mode.
+ */
+bool iommu_mode_supported(const char *iommu_mode);
+
+/*
+ * Return the IOMMU mode to use for tests that are not replicated across all
+ * modes. Honors $VFIO_SELFTESTS_IOMMU_MODE and otherwise picks the first
+ * supported mode. Skips the test if no suitable mode is supported.
+ */
+const char *iommu_default_mode(void);
+
+/*
+ * Initialize an IOMMU of mode @iommu_mode (or iommu_default_mode() if NULL).
+ */
 struct iommu *iommu_init(const char *iommu_mode);
 void iommu_cleanup(struct iommu *iommu);
 

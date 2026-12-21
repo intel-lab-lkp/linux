@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include <dirent.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <libgen.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -20,7 +22,15 @@
 #include "../../../kselftest.h"
 #include <libvfio.h>
 
-const char *default_iommu_mode = MODE_IOMMUFD;
+/*
+ * Backends considered by iommu_default_mode(), in order of preference. The
+ * first one the running kernel supports wins.
+ */
+static const char * const default_iommu_modes[] = {
+	MODE_IOMMUFD,
+	MODE_VFIO_TYPE1V2_IOMMU,
+	MODE_VFIO_TYPE1_IOMMU,
+};
 
 /* Reminder: Keep in sync with FIXTURE_VARIANT_ADD_ALL_IOMMU_MODES(). */
 static const struct iommu_mode iommu_modes[] = {
@@ -54,7 +64,7 @@ static const struct iommu_mode *lookup_iommu_mode(const char *iommu_mode)
 	int i;
 
 	if (!iommu_mode)
-		iommu_mode = default_iommu_mode;
+		iommu_mode = iommu_default_mode();
 
 	for (i = 0; i < ARRAY_SIZE(iommu_modes); i++) {
 		if (strcmp(iommu_mode, iommu_modes[i].name))
@@ -413,6 +423,138 @@ static u32 iommufd_ioas_alloc(int iommufd)
 
 	ioctl_assert(iommufd, IOMMU_IOAS_ALLOC, &args);
 	return args.out_ioas_id;
+}
+
+/*
+ * Open @path to probe for support. Only a missing node (ENOENT, ENODEV) means
+ * that the interface is not provided. Any other failure, e.g. EACCES or EMFILE,
+ * is a problem of the test environment and must not be mistaken for a lack of
+ * support.
+ */
+static int iommu_probe_open(const char *path)
+{
+	int fd = open(path, O_RDWR);
+
+	if (fd < 0 && (errno == ENOENT || errno == ENODEV))
+		return -1;
+
+	VFIO_ASSERT_GE(fd, 0, "open(%s) failed\n", path);
+	return fd;
+}
+
+static bool iommu_container_supported(const struct iommu_mode *mode)
+{
+	int fd, version, ret = 0;
+
+	fd = iommu_probe_open(mode->container_path);
+	if (fd < 0)
+		return false;
+
+	version = ioctl(fd, VFIO_GET_API_VERSION);
+	if (version == VFIO_API_VERSION)
+		ret = ioctl(fd, VFIO_CHECK_EXTENSION, mode->iommu_type);
+
+	close(fd);
+	return ret > 0;
+}
+
+/*
+ * Return true if the kernel registered the "vfio-dev" character device region,
+ * which it only does if it was built with the VFIO device cdev interface
+ * (CONFIG_VFIO_DEVICE_CDEV). Unlike the /dev/vfio/devices directory, which
+ * devtmpfs only creates while a cdev exists, this does not depend on whether
+ * a device is bound to vfio-pci.
+ */
+static bool vfio_cdev_supported(void)
+{
+	char *line = NULL;
+	size_t len = 0;
+	bool found = false;
+	FILE *f;
+
+	f = fopen("/proc/devices", "r");
+	VFIO_ASSERT_NOT_NULL(f, "fopen(/proc/devices) failed\n");
+
+	while (getline(&line, &len, f) >= 0) {
+		char *name = strchr(line, ' ');
+
+		if (name && !strncmp(name + 1, "vfio-dev", strlen("vfio-dev")) &&
+		    (name[1 + strlen("vfio-dev")] == '\n' ||
+		     name[1 + strlen("vfio-dev")] == '\0')) {
+			found = true;
+			break;
+		}
+	}
+
+	free(line);
+	fclose(f);
+	return found;
+}
+
+/*
+ * iommufd is only usable if the VFIO device cdev interface exists next to
+ * /dev/iommu. The kernel does not provide it where the group interface is the
+ * only one, e.g. with the sPAPR TCE IOMMU (VFIO_DEVICE_CDEV depends on
+ * !SPAPR_TCE_IOMMU), even though /dev/iommu can be opened there.
+ */
+static bool iommufd_supported(void)
+{
+	int fd = iommu_probe_open("/dev/iommu");
+
+	if (fd < 0)
+		return false;
+
+	close(fd);
+
+	return vfio_cdev_supported();
+}
+
+static bool __iommu_mode_supported(const struct iommu_mode *mode)
+{
+	if (mode->container_path)
+		return iommu_container_supported(mode);
+
+	return iommufd_supported();
+}
+
+/*
+ * Check whether the running kernel provides the interface backing @iommu_mode.
+ * An unknown mode name is a test configuration error and fails the test.
+ */
+bool iommu_mode_supported(const char *iommu_mode)
+{
+	return __iommu_mode_supported(lookup_iommu_mode(iommu_mode));
+}
+
+/*
+ * Return the IOMMU mode for tests that are not replicated across all modes.
+ *
+ * If $VFIO_SELFTESTS_IOMMU_MODE is set it is used as is, without falling back
+ * to another mode. Otherwise the first mode in default_iommu_modes[] that the
+ * host supports is used. Skip the test if the requested mode, or any mode when
+ * none was requested, is unsupported.
+ */
+const char *iommu_default_mode(void)
+{
+	const char *env = getenv("VFIO_SELFTESTS_IOMMU_MODE");
+	int i;
+
+	if (env) {
+		if (iommu_mode_supported(env))
+			return env;
+
+		fprintf(stderr, "IOMMU mode '%s' is not supported by this host, skipping test.\n",
+			env);
+		exit(KSFT_SKIP);
+	}
+
+	for (i = 0; i < ARRAY_SIZE(default_iommu_modes); i++) {
+		if (iommu_mode_supported(default_iommu_modes[i]))
+			return default_iommu_modes[i];
+	}
+
+	fprintf(stderr, "No supported IOMMU mode found, skipping test.\n");
+	exit(KSFT_SKIP);
 }
 
 struct iommu *iommu_init(const char *iommu_mode)
