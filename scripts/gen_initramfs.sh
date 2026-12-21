@@ -78,7 +78,15 @@ list_parse() {
 	if [ -z "$dep_list" -o -L "$1" ]; then
 		return
 	fi
-	echo "$1" | sed 's/:/\\:/g; s/$/ \\/' >> $dep_list
+	# Keep echo's escape handling for paths containing backslashes.
+	case "$1" in
+	*:*|*\\*)
+		echo "$1" | sed 's/:/\\:/g; s/$/ \\/' >> $dep_list
+		;;
+	*)
+		printf '%s \\\n' "$1" >> $dep_list
+		;;
+	esac
 }
 
 # for each file print a line in following format
@@ -86,9 +94,14 @@ list_parse() {
 # for links, devices etc the format differs. See gen_init_cpio for details
 parse() {
 	local location="$1"
-	local name="/${location#${srcdir}}"
-	# change '//' into '/'
-	name=$(echo "$name" | sed -e 's://*:/:g')
+	local name="${location#${srcdir}}"
+
+	# find may leave a leading slash after the normalized prefix.
+	case "$name" in
+	*\\*|*//*) name=$(echo "/$name" | sed -e 's://*:/:g') ;;
+	*) name="/${name#/}" ;;
+	esac
+
 	local mode="$2"
 	local uid="$3"
 	local gid="$4"
