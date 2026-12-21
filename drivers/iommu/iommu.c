@@ -3259,7 +3259,7 @@ static ssize_t iommu_group_store_type(struct iommu_group *group,
 	if (!capable(CAP_SYS_ADMIN) || !capable(CAP_SYS_RAWIO))
 		return -EACCES;
 
-	if (WARN_ON(!group) || !group->default_domain)
+	if (WARN_ON(!group))
 		return -EINVAL;
 
 	if (sysfs_streq(buf, "identity"))
@@ -3274,6 +3274,10 @@ static ssize_t iommu_group_store_type(struct iommu_group *group,
 		return -EINVAL;
 
 	mutex_lock(&group->mutex);
+	if (!group->default_domain) {
+		ret = -EINVAL;
+		goto out_unlock;
+	}
 	/* We can bring up a flush queue without tearing down the domain. */
 	if (req_type == IOMMU_DOMAIN_DMA_FQ &&
 	    group->default_domain->type == IOMMU_DOMAIN_DMA) {
