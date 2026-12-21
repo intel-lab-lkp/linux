@@ -264,18 +264,28 @@ void intel_soc_dts_iosf_interrupt_handler(struct intel_soc_dts_sensors *sensors)
 
 	status = iosf_mbi_read(BT_MBI_UNIT_PMC, MBI_REG_READ,
 			       SOC_DTS_OFFSET_PTMC, &ptmc_out);
+	if (status)
+		goto err_unlock;
+
 	ptmc_out |= SOC_DTS_PTMC_APIC_DEASSERT_BIT;
 	status = iosf_mbi_write(BT_MBI_UNIT_PMC, MBI_REG_WRITE,
 				SOC_DTS_OFFSET_PTMC, ptmc_out);
+	if (status)
+		goto err_unlock;
 
 	status = iosf_mbi_read(BT_MBI_UNIT_PMC, MBI_REG_READ,
 			       SOC_DTS_OFFSET_PTTSS, &sticky_out);
-	pr_debug("status %d PTTSS %x\n", status, sticky_out);
+	if (status)
+		goto err_unlock;
+
+	pr_debug("PTTSS %x\n", sticky_out);
 	if (sticky_out & SOC_DTS_TRIP_MASK) {
 		int i;
 		/* reset sticky bit */
 		status = iosf_mbi_write(BT_MBI_UNIT_PMC, MBI_REG_WRITE,
 					SOC_DTS_OFFSET_PTTSS, sticky_out);
+		if (status)
+			goto err_unlock;
 		spin_unlock_irqrestore(&sensors->intr_notify_lock, flags);
 
 		for (i = 0; i < SOC_MAX_DTS_SENSORS; ++i) {
@@ -285,6 +295,12 @@ void intel_soc_dts_iosf_interrupt_handler(struct intel_soc_dts_sensors *sensors)
 		}
 	} else
 		spin_unlock_irqrestore(&sensors->intr_notify_lock, flags);
+
+	return;
+
+err_unlock:
+	pr_debug("PTMC/PTTSS access failed: %d\n", status);
+	spin_unlock_irqrestore(&sensors->intr_notify_lock, flags);
 }
 EXPORT_SYMBOL_GPL(intel_soc_dts_iosf_interrupt_handler);
 
