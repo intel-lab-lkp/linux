@@ -22,10 +22,6 @@ use kernel::{
         KnownSize, //
     },
     sizes::SizeConstants,
-    transmute::{
-        AsBytes,
-        FromBytes, //
-    },
 };
 
 use zerocopy_derive::{
@@ -126,13 +122,6 @@ impl GspFwHeapParams {
 pub(crate) struct GspFwWprMeta {
     inner: bindings::GspFwWprMeta,
 }
-
-// SAFETY: Padding is explicit and does not contain uninitialized data.
-unsafe impl AsBytes for GspFwWprMeta {}
-
-// SAFETY: This struct only contains integer types for which all bit patterns
-// are valid.
-unsafe impl FromBytes for GspFwWprMeta {}
 
 type GspFwWprMetaBootResumeInfo = bindings::GspFwWprMeta__bindgen_ty_1;
 type GspFwWprMetaBootInfo = bindings::GspFwWprMeta__bindgen_ty_1__bindgen_ty_1;
@@ -340,15 +329,8 @@ pub(crate) struct LibosMemoryRegionInitArgument {
     inner: bindings::LibosMemoryRegionInitArgument,
 }
 
-// SAFETY: Padding is explicit and does not contain uninitialized data.
-unsafe impl AsBytes for LibosMemoryRegionInitArgument {}
-
-// SAFETY: This struct only contains integer types for which all bit patterns
-// are valid.
-unsafe impl FromBytes for LibosMemoryRegionInitArgument {}
-
 impl LibosMemoryRegionInitArgument {
-    pub(crate) fn new<'a, A: AsBytes + FromBytes + KnownSize + ?Sized>(
+    pub(crate) fn new<'a, A: IntoBytes + FromBytes + KnownSize + ?Sized>(
         name: &'static str,
         obj: &'a Coherent<'_, A>,
     ) -> impl Init<Self> + 'a {
@@ -405,9 +387,6 @@ impl MsgqTxHeader {
     }
 }
 
-// SAFETY: Padding is explicit and does not contain uninitialized data.
-unsafe impl AsBytes for MsgqTxHeader {}
-
 bitfield! {
     struct MsgHeaderVersion(u32) {
         31:24 major;
@@ -430,6 +409,7 @@ impl MsgHeaderVersion {
 ///
 /// Follows the [`QueueElementHeader`] in RPC messages.
 #[repr(transparent)]
+#[derive(FromBytes, IntoBytes, Immutable, KnownLayout)]
 pub(crate) struct RpcMessageHeader {
     inner: bindings::rpc_message_header_v,
 }
@@ -478,13 +458,6 @@ impl RpcMessageHeader {
             .map_err(|_| self.inner.function)
     }
 }
-
-// SAFETY: This struct only contains integer types, including inside its union, and a zero-sized
-// array. It has no padding.
-unsafe impl AsBytes for RpcMessageHeader {}
-
-// SAFETY: This struct only contains integer types for which all bit patterns are valid.
-unsafe impl FromBytes for RpcMessageHeader {}
 
 /// Header opening every element of the r000 GSP queues.
 ///
@@ -678,6 +651,7 @@ bitfield! {
 /// In a queue element, it follows the queue element header and precedes the payload of the
 /// command.
 #[repr(transparent)]
+#[derive(FromBytes, IntoBytes, Immutable, KnownLayout)]
 pub(crate) struct GmcApiHeader {
     inner: bindings::GMCAPI_HEADER,
 }
@@ -746,13 +720,6 @@ impl GmcApiHeader {
     }
 }
 
-// SAFETY: This struct only contains integer types, including inside its union, and a zero-sized
-// array. It has no padding.
-unsafe impl AsBytes for GmcApiHeader {}
-
-// SAFETY: This struct only contains integer types for which all bit patterns are valid.
-unsafe impl FromBytes for GmcApiHeader {}
-
 /// First word of `GSP_ARGUMENTS_CACHED`: `"GSP "` in ASCII.
 const GSP_ARGUMENTS_MAGIC_VALUE: u32 = 0x2050_5347;
 
@@ -791,9 +758,6 @@ impl GspArgumentsCached {
     }
 }
 
-// SAFETY: Padding is explicit and will not contain uninitialized data.
-unsafe impl AsBytes for GspArgumentsCached {}
-
 /// On Turing and GA100, the entries in the `LibosMemoryRegionInitArgument`
 /// must all be a multiple of GSP_PAGE_SIZE in size, so add padding to force it
 /// to that size.
@@ -823,13 +787,6 @@ impl GspArgumentsPadded {
         io_write!(this, .inner.inner.bindataArgs.size, u64::from_safe_cast(ucodes.size()));
     }
 }
-
-// SAFETY: Padding is explicit and will not contain uninitialized data.
-unsafe impl AsBytes for GspArgumentsPadded {}
-
-// SAFETY: This struct only contains integer types for which all bit patterns
-// are valid.
-unsafe impl FromBytes for GspArgumentsPadded {}
 
 /// Init arguments for the message queue.
 type MessageQueueInitArguments = bindings::MESSAGE_QUEUE_INIT_ARGUMENTS;
@@ -900,11 +857,6 @@ pub(crate) type GspFmcBootParams = bindings::GSP_FMC_BOOT_PARAMS;
 
 /// Magic value opening the ABI-stable `GSP_FMC_BOOT_PARAMS` header: `"FMC "` in ASCII.
 const GSP_FMC_BOOT_PARAMS_MAGIC: u32 = 0x2043_4d46;
-
-// SAFETY: Padding is explicit and will not contain uninitialized data.
-unsafe impl AsBytes for GspFmcBootParams {}
-// SAFETY: This struct only contains integer types for which all bit patterns are valid.
-unsafe impl FromBytes for GspFmcBootParams {}
 
 impl GspFmcBootParams {
     pub(crate) fn new(wpr_meta_addr: u64, libos_addr: u64) -> impl Init<Self> {

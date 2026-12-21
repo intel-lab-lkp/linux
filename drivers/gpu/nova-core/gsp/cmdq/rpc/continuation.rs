@@ -175,21 +175,12 @@ impl<C: CommandToGsp> CommandToGsp for SplitCommand<C> {
 mod tests {
     use super::*;
 
-    use kernel::transmute::{
-        AsBytes,
-        FromBytes, //
-    };
+    use zerocopy_derive::KnownLayout;
 
     /// Non-zero-sized command header for testing.
     #[repr(C)]
-    #[derive(Clone, Copy, Zeroable)]
+    #[derive(Clone, Copy, Zeroable, FromBytes, IntoBytes, KnownLayout)]
     struct TestHeader([u8; 64]);
-
-    // SAFETY: `TestHeader` is a plain array of bytes for which all bit patterns are valid.
-    unsafe impl FromBytes for TestHeader {}
-
-    // SAFETY: `TestHeader` is a plain array of bytes for which all bit patterns are valid.
-    unsafe impl AsBytes for TestHeader {}
 
     struct TestPayload {
         data: KVVec<u8>,

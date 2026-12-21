@@ -35,15 +35,9 @@ use kernel::{
         Instant,
         Monotonic, //
     },
-    transmute::{
-        AsBytes,
-        FromBytes, //
-    },
 };
 
 use pin_init::pin_init_scope;
-
-use zerocopy::FromBytes as _;
 
 use crate::{
     driver::Bar0,
@@ -141,14 +135,6 @@ struct GspMem {
 impl GspMem {
     const PTE_ARRAY_SIZE: usize = GSP_PAGE_SIZE / size_of::<u64>();
 }
-
-// SAFETY: These structs don't meet the no-padding requirements of AsBytes but
-// that is not a problem because they are not used outside the kernel.
-unsafe impl AsBytes for GspMem {}
-
-// SAFETY: These structs don't meet the no-padding requirements of FromBytes but
-// that is not a problem because they are not used outside the kernel.
-unsafe impl FromBytes for GspMem {}
 
 /// Shared GSP queue memory and BAR0 pointer state.
 ///
