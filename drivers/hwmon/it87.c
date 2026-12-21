@@ -261,6 +261,13 @@ static bool fix_pwm_polarity;
 #define IT87_REG_FAN_16BIT     0x0c
 
 /*
+ * IT87_REG_FAN_16BIT bits which enable the low limits of temp1 to temp4 on
+ * IT8696E. Older chips do not use bit 0 for temp4. On them, bits 0 to 2 are
+ * reserved, or select 16-bit mode for fan1 to fan3.
+ */
+static const u8 IT87_TEMP_LOW_ENABLE[] = { BIT(3), BIT(6), BIT(7), BIT(0) };
+
+/*
  * Monitors:
  * - up to 13 voltage (0 to 7, battery, avcc, 10 to 12)
  * - up to 6 temp (1 to 6)
@@ -375,6 +382,7 @@ struct it87_devices {
 #define FEAT_NEW_TEMPMAP	BIT(24)	/* PWM uses extended temp map */
 #define FEAT_11MV_ADC		BIT(25)
 #define FEAT_MMIO		BIT(26)	/* Chip supports MMIO */
+#define FEAT_TEMP_LOW_ENABLE	BIT(27)	/* Low limits of temp1-4 need enable */
 
 static const struct it87_devices it87_devices[] = {
 	[it87] = {
@@ -665,7 +673,7 @@ static const struct it87_devices it87_devices[] = {
 		.features = FEAT_NEWER_AUTOPWM | FEAT_12MV_ADC | FEAT_16BIT_FANS
 		  | FEAT_TEMP_OFFSET | FEAT_SIX_FANS | FEAT_IN7_INTERNAL
 		  | FEAT_SIX_PWM | FEAT_PWM_FREQ2 | FEAT_SIX_TEMP | FEAT_AVCC3
-		  | FEAT_NEW_TEMPMAP | FEAT_MMIO,
+		  | FEAT_NEW_TEMPMAP | FEAT_MMIO | FEAT_TEMP_LOW_ENABLE,
 		.reg_pwm = IT87_REG_PWM,
 		.num_temp_map = 7,
 		.num_temp_limit = 6,
@@ -725,6 +733,8 @@ static const struct it87_devices it87_devices[] = {
 #define has_fanctl_onoff(data)	((data)->features & FEAT_FANCTL_ONOFF)
 #define has_new_tempmap(data)	((data)->features & FEAT_NEW_TEMPMAP)
 #define has_mmio(data)		((data)->features & FEAT_MMIO)
+#define has_temp_low_enable(data) \
+				((data)->features & FEAT_TEMP_LOW_ENABLE)
 
 struct it87_sio_data {
 	int sioaddr;
@@ -3815,6 +3825,30 @@ static void it87_check_limit_regs(struct it87_data *data)
 	}
 }
 
+/*
+ * On some chips, low temperature limits only trigger alarms if this is enabled.
+ * The limits default to 127 C, which would then always trigger an alarm. Change
+ * such limits to -128 C, which no reading can be below, before enabling them.
+ */
+static void it87_enable_temp_low_limits(struct it87_data *data)
+{
+	int i, reg;
+	u8 enable = 0;
+
+	if (!has_temp_low_enable(data))
+		return;
+
+	for (i = 0; i < ARRAY_SIZE(IT87_TEMP_LOW_ENABLE); i++) {
+		reg = it87_read_value(data, IT87_REG_TEMP_LOW[i]);
+		if (reg == 0x7f)
+			it87_write_value(data, IT87_REG_TEMP_LOW[i], 0x80);
+		enable |= IT87_TEMP_LOW_ENABLE[i];
+	}
+
+	reg = it87_read_value(data, IT87_REG_FAN_16BIT);
+	it87_write_value(data, IT87_REG_FAN_16BIT, reg | enable);
+}
+
 /* Check if voltage monitors are reset manually or by some reason */
 static void it87_check_voltage_monitors_reset(struct it87_data *data)
 {
@@ -3899,6 +3933,7 @@ static void it87_init_device(struct platform_device *pdev)
 	}
 
 	it87_check_limit_regs(data);
+	it87_enable_temp_low_limits(data);
 
 	/*
 	 * Temperature channels are not forcibly enabled, as they can be
@@ -4235,6 +4270,7 @@ static int it87_resume(struct device *dev)
 
 	it87_check_pwm(dev);
 	it87_check_limit_regs(data);
+	it87_enable_temp_low_limits(data);
 	it87_check_voltage_monitors_reset(data);
 	it87_check_tachometers_reset(pdev);
 	it87_check_tachometers_16bit_mode(pdev);
