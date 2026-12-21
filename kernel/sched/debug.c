@@ -1503,6 +1503,10 @@ void proc_sched_show_task(struct task_struct *p, struct pid_namespace *ns,
 	__P(nr_switches);
 	__PS("nr_voluntary_switches", p->nvcsw);
 	__PS("nr_involuntary_switches", p->nivcsw);
+	P(pair_repeat);
+	P(pair_nr_runs);
+	PN(pair_avg_run);
+	PN(pair_avg_overlap);
 
 	P(se.load.weight);
 	P(se.avg.load_sum);
