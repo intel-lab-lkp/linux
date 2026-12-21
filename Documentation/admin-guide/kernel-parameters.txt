@@ -1991,8 +1991,8 @@ Kernel parameters
 	hazptrtorture.nreaders= [KNL]
 			Number of hazard-pointer reader kthreads, each
 			of which repeatedly acquires and releases hazard
-			pointers.  If the value is zero, one reader
-			is spawned.  If the value is less than zero,
+			pointers.  If the value is zero, no reader
+			kthreads are spawned.  If the value is less than zero,
 			the absolute value is multiplied by the number
 			of online CPUs at initialization time.
 

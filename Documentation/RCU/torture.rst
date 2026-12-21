@@ -304,6 +304,86 @@ the following summary at the end of the run on a 12-CPU system::
     TREE09 ------- 752238 GPs (139.303/s) [rcu: g13075057 f0x0 ] n_max_cbs: 99011
 
 
+Directed hazard-pointer tests
+=============================
+
+Run these commands from the kernel source directory with GNU awk
+available as ``awk``. The examples use these two variables.
+
+.. code-block:: sh
+
+    kvm=tools/testing/selftests/rcutorture/bin/kvm.sh
+    stack=hazptrtorture.torture_type=hazptr-stack
+
+The default run uses the scenarios in the hazptr ``CFLIST``.
+``torture.sh`` also includes hazptr and accepts ``--configs-hazptr``.
+
+.. code-block:: sh
+
+    "$kvm" --torture hazptr
+
+For directed runs, reuse ``PREEMPT`` and select the workload with
+boot arguments. The zero-reader case exercises writer synchronization
+on its own. With four readers, readers acquire published objects while
+the writer replaces them and waits for hazard pointers to the old
+objects to clear.
+
+.. code-block:: sh
+
+    (
+        for readers in 0 4; do
+            "$kvm" --torture hazptr --configs PREEMPT --cpus 4 --duration 45s \
+                --bootargs "$stack hazptrtorture.nreaders=$readers" || exit $?
+        done
+    )
+
+To force hazard-pointer acquisition into the overflow list, use
+``CONFIG_HAZPTR_ACQUIRE_FORCE_SLOWPATH``.
+
+.. code-block:: sh
+
+    "$kvm" --torture hazptr --configs PREEMPT --cpus 4 --duration 45s \
+        --kconfig CONFIG_HAZPTR_ACQUIRE_FORCE_SLOWPATH=y \
+        --bootargs "$stack hazptrtorture.nreaders=4"
+
+Enable lockdep to check locking as readers add and remove backup
+slots and the writer scans the overflow lists. Override both lockdep
+options disabled by the ``PREEMPT`` fragment. Use the default heap
+context to exercise deferred releases.
+
+.. code-block:: sh
+
+    lockdep="CONFIG_DEBUG_LOCK_ALLOC=y CONFIG_PROVE_LOCKING=y"
+    "$kvm" --torture hazptr --configs PREEMPT --cpus 4 --duration 45s \
+        --kconfig "CONFIG_HAZPTR_ACQUIRE_FORCE_SLOWPATH=y $lockdep" \
+        --bootargs "hazptrtorture.nreaders=4 hazptrtorture.defer_modulus=7"
+
+Check the guest kernel's ``.config`` for the requested options. In
+``console.log``, look for ``End of test: SUCCESS`` and verify the test
+name, ``nreaders`` and ``nwriters`` on that line.
+
+In the final statistics for the heap example,
+``reldefer`` and ``relundefer`` should be equal and nonzero. A test
+with a writer must complete at least one synchronization. If readers
+are also enabled, the final ``Reader Pipe`` histogram must contain at
+least one sample across all readers. A sample in bucket zero counts.
+
+For a larger guest, set both the CPU budget and the kernel's
+``CONFIG_NR_CPUS`` limit. This example requests 128 CPUs. Set
+``cpus=256`` on a host with sufficient CPUs to try 256.
+
+.. code-block:: sh
+
+    cpus=128
+    "$kvm" --torture hazptr --configs PREEMPT --cpus "$cpus" --duration 45s \
+        --kconfig "CONFIG_NR_CPUS=$cpus" \
+        --bootargs "$stack"
+
+For local tests, the runner caps the CPU budget at the host's online
+CPU count. Check the ``-smp`` value in ``qemu-cmd`` and the number of
+CPUs brought online in ``console.log``.
+
+
 Checking NMI coverage
 =====================
 

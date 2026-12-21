@@ -86,6 +86,7 @@ function doyesno () {
 usage () {
 	echo "Usage: $scriptname optional arguments:"
 	echo "       --compress-concurrency concurrency"
+	echo "       --configs-hazptr \"config-file list w/ repeat factor (2*PREEMPT)\""
 	echo "       --configs-rcutorture \"config-file list w/ repeat factor (3*TINY01)\""
 	echo "       --configs-locktorture \"config-file list w/ repeat factor (10*LOCK01)\""
 	echo "       --configs-scftorture \"config-file list w/ repeat factor (2*CFLIST)\""
