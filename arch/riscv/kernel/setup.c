@@ -29,6 +29,7 @@
 #include <asm/cacheflush.h>
 #include <asm/cpufeature.h>
 #include <asm/early_ioremap.h>
+#include <asm/pvm_pvcs.h>
 #include <asm/pgtable.h>
 #include <asm/setup.h>
 #include <asm/set_memory.h>
@@ -345,7 +346,7 @@ void __init setup_arch(char **cmdline_p)
 #ifdef CONFIG_SMP
 	setup_smp();
 #endif
-
+	pvm_guest_init();
 	if (!acpi_disabled) {
 		acpi_init_rintc_map();
 		acpi_map_cpus_to_nodes();

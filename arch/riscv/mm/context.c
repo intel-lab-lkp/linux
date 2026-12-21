@@ -16,6 +16,7 @@
 #include <asm/cacheflush.h>
 #include <asm/mmu_context.h>
 #include <asm/switch_to.h>
+#include <asm/pvm_pvcs.h>
 
 #ifdef CONFIG_MMU
 
@@ -189,9 +190,9 @@ static void set_mm_asid(struct mm_struct *mm, unsigned int cpu)
 	raw_spin_unlock_irqrestore(&context_lock, flags);
 
 switch_mm_fast:
-	csr_write(CSR_SATP, virt_to_pfn(mm->pgd) |
-		  (cntx2asid(cntx) << SATP_ASID_SHIFT) |
-		  satp_mode);
+	pvm_write_satp(virt_to_pfn(mm->pgd) |
+		       (cntx2asid(cntx) << SATP_ASID_SHIFT) |
+		       satp_mode);
 
 	if (need_flush_tlb)
 		local_flush_tlb_all();
@@ -200,7 +201,7 @@ switch_mm_fast:
 static void set_mm_noasid(struct mm_struct *mm)
 {
 	/* Switch the page table and blindly nuke entire local TLB */
-	csr_write(CSR_SATP, virt_to_pfn(mm->pgd) | satp_mode);
+	pvm_write_satp(virt_to_pfn(mm->pgd) | satp_mode);
 	local_flush_tlb_all_asid(0);
 }
 
@@ -227,6 +228,11 @@ static inline void set_mm(struct mm_struct *prev,
 static int __init asids_init(void)
 {
 	unsigned long asid_bits, old;
+
+#ifdef CONFIG_PVM_GUEST
+	if ((READ_ONCE(pvm_pvcs_available) && pvm_pvcs_cpu_active()))
+		return 0;
+#endif
 
 	/* Figure-out number of ASID bits in HW */
 	old = csr_read(CSR_SATP);
