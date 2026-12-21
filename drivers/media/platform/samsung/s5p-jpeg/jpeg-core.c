@@ -762,6 +762,22 @@ static int get_byte(struct s5p_jpeg_buffer *buf);
 static int get_word_be(struct s5p_jpeg_buffer *buf, unsigned int *word);
 static void skip(struct s5p_jpeg_buffer *buf, long len);
 
+/*
+ * Set up @buf to read @size bytes at @offset of the source buffer, without
+ * going past its payload.
+ */
+static void exynos4_jpeg_buffer_init(struct s5p_jpeg_buffer *buf,
+				     struct vb2_buffer *vb,
+				     unsigned long offset, unsigned long size)
+{
+	unsigned long payload = vb2_get_plane_payload(vb, 0);
+
+	offset = min(offset, payload);
+	buf->size = min(size, payload - offset);
+	buf->data = (unsigned long)vb2_plane_vaddr(vb, 0) + offset;
+	buf->curr = 0;
+}
+
 static void exynos4_jpeg_parse_decode_h_tbl(struct s5p_jpeg_ctx *ctx)
 {
 	struct s5p_jpeg *jpeg = ctx->jpeg;
@@ -770,21 +786,15 @@ static void exynos4_jpeg_parse_decode_h_tbl(struct s5p_jpeg_ctx *ctx)
 	unsigned int word;
 	int c, x, components;
 
-	jpeg_buffer.size = 2; /* Ls */
-	jpeg_buffer.data =
-		(unsigned long)vb2_plane_vaddr(&vb->vb2_buf, 0) + ctx->out_q.sos + 2;
-	jpeg_buffer.curr = 0;
+	/* Ls */
+	exynos4_jpeg_buffer_init(&jpeg_buffer, &vb->vb2_buf,
+				 ctx->out_q.sos + 2, 2);
 
 	if (get_word_be(&jpeg_buffer, &word))
 		return;
 
-	if (word < 2)
-		jpeg_buffer.size = 0;
-	else
-		jpeg_buffer.size = (long)word - 2;
-
-	jpeg_buffer.data += 2;
-	jpeg_buffer.curr = 0;
+	exynos4_jpeg_buffer_init(&jpeg_buffer, &vb->vb2_buf,
+				 ctx->out_q.sos + 4, word < 2 ? 0 : word - 2);
 
 	components = get_byte(&jpeg_buffer);
 	if (components == -1)
@@ -811,10 +821,9 @@ static void exynos4_jpeg_parse_huff_tbl(struct s5p_jpeg_ctx *ctx)
 	int c, i, n, j;
 
 	for (j = 0; j < ctx->out_q.dht.n; ++j) {
-		jpeg_buffer.size = ctx->out_q.dht.len[j];
-		jpeg_buffer.data = (unsigned long)vb2_plane_vaddr(&vb->vb2_buf, 0) +
-				   ctx->out_q.dht.marker[j];
-		jpeg_buffer.curr = 0;
+		exynos4_jpeg_buffer_init(&jpeg_buffer, &vb->vb2_buf,
+					 ctx->out_q.dht.marker[j],
+					 ctx->out_q.dht.len[j]);
 
 		word = 0;
 		while (jpeg_buffer.curr < jpeg_buffer.size) {
@@ -868,10 +877,8 @@ static void exynos4_jpeg_parse_decode_q_tbl(struct s5p_jpeg_ctx *ctx)
 	struct s5p_jpeg_buffer jpeg_buffer;
 	int c, x, components;
 
-	jpeg_buffer.size = ctx->out_q.sof_len;
-	jpeg_buffer.data =
-		(unsigned long)vb2_plane_vaddr(&vb->vb2_buf, 0) + ctx->out_q.sof;
-	jpeg_buffer.curr = 0;
+	exynos4_jpeg_buffer_init(&jpeg_buffer, &vb->vb2_buf, ctx->out_q.sof,
+				 ctx->out_q.sof_len);
 
 	skip(&jpeg_buffer, 5); /* P, Y, X */
 	components = get_byte(&jpeg_buffer);
@@ -901,10 +908,9 @@ static void exynos4_jpeg_parse_q_tbl(struct s5p_jpeg_ctx *ctx)
 	int c, i, j;
 
 	for (j = 0; j < ctx->out_q.dqt.n; ++j) {
-		jpeg_buffer.size = ctx->out_q.dqt.len[j];
-		jpeg_buffer.data = (unsigned long)vb2_plane_vaddr(&vb->vb2_buf, 0) +
-				   ctx->out_q.dqt.marker[j];
-		jpeg_buffer.curr = 0;
+		exynos4_jpeg_buffer_init(&jpeg_buffer, &vb->vb2_buf,
+					 ctx->out_q.dqt.marker[j],
+					 ctx->out_q.dqt.len[j]);
 
 		word = 0;
 		while (jpeg_buffer.size - jpeg_buffer.curr >= 65) {
