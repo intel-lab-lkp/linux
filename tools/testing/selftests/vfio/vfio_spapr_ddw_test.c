@@ -1164,6 +1164,145 @@ TEST_F(vfio_spapr_ddw_test, map_tracked_region_rejected)
 	ASSERT_EQ(0, munmap(vaddr, SZ_64K));
 }
 
+/*
+ * Pick an address that no window of the container contains, for a removal
+ * that the kernel must refuse. The kernel removes the window that contains the
+ * address, whichever it is, so the address must not lie in the default window
+ * either, which the platform may allow to be removed. Address 0 is left out as
+ * well: with a pending default window the kernel takes it for a request for
+ * that window and returns success. Returns false if there is no such address.
+ */
+static bool ddw_outside_address(const struct iommu_spapr *spapr, u64 *addr)
+{
+	const struct iommu_spapr_window *ddw = &spapr->ddw;
+	u64 cand[2];
+	int i;
+
+	/*
+	 * Just above the window, and one window size below its start, unless
+	 * that wraps around.
+	 */
+	if (check_add_overflow(ddw->start, ddw->size, &cand[0]))
+		cand[0] = 0;
+	cand[1] = ddw->start >= ddw->size ? ddw->start - ddw->size : 0;
+
+	for (i = 0; i < ARRAY_SIZE(cand); i++) {
+		if (!cand[i] ||
+		    iommu_spapr_iova_inside_window(&spapr->default_window, cand[i], 1) ||
+		    iommu_spapr_iova_inside_window(ddw, cand[i], 1))
+			continue;
+
+		*addr = cand[i];
+		return true;
+	}
+
+	return false;
+}
+
+TEST_F(vfio_spapr_ddw_test, remove_failure_keeps_ownership)
+{
+	struct iommu_spapr *spapr = self->spapr;
+	struct iommu_spapr_window saved, current;
+	u32 page_shift;
+	u64 bogus;
+	int ret;
+
+	SKIP_IF_NO_DDW(self);
+
+	page_shift = ddw_page_shift(spapr);
+	ASSERT_EQ(0, iommu_spapr_ddw_create(self->iommu, page_shift,
+					    ddw_size(page_shift),
+					    spapr->levels ?: 1));
+	saved = spapr->ddw;
+
+	if (!ddw_outside_address(spapr, &bogus)) {
+		ASSERT_EQ(0, iommu_spapr_ddw_remove(self->iommu));
+		SKIP(return, "No address outside of both windows\n");
+	}
+
+	/*
+	 * Make the library ask the kernel to remove a window that does not
+	 * exist, which fails, by pointing it at the wrong address. Put the
+	 * address back before anything is asserted, so that a failing
+	 * assertion leaves the teardown with the real window. If the kernel
+	 * did remove something, the library has dropped its own bookkeeping
+	 * and there is nothing to put back.
+	 */
+	spapr->ddw.start = bogus;
+	ret = iommu_spapr_ddw_remove(self->iommu);
+	if (ret)
+		spapr->ddw.start = saved.start;
+
+	ASSERT_EQ(-EINVAL, ret);
+
+	/* The window is still live, so it stays owned and active. */
+	ASSERT_TRUE(spapr->ddw.valid);
+	ASSERT_TRUE(spapr->ddw.owned);
+	ASSERT_EQ(saved.start, spapr->ddw.start);
+	ASSERT_EQ(saved.size, spapr->ddw.size);
+	ASSERT_EQ(saved.page_shift, spapr->ddw.page_shift);
+	ASSERT_EQ(spapr->active, &spapr->ddw);
+	ASSERT_TRUE(spapr->default_window.valid);
+	ASSERT_FALSE(spapr->default_window.owned);
+
+	/* The kernel still reports the platform default window unchanged. */
+	ASSERT_EQ(0, vfio_iommu_spapr_tce_get_default(self->iommu, &current));
+	ASSERT_EQ(spapr->default_window.start, current.start);
+	ASSERT_EQ(spapr->default_window.size, current.size);
+
+	/* The removal works with the right address, and only once. */
+	ASSERT_EQ(0, iommu_spapr_ddw_remove(self->iommu));
+	ASSERT_FALSE(spapr->ddw.valid);
+	ASSERT_EQ(spapr->active, &spapr->default_window);
+	ASSERT_EQ(-EINVAL, vfio_iommu_spapr_tce_remove_window(self->iommu, saved.start));
+}
+
+TEST_F(vfio_spapr_ddw_test, failed_create_keeps_active_window)
+{
+	struct iommu_spapr *spapr = self->spapr;
+	struct iommu_spapr_window current;
+	struct iommu_iova_range *ranges;
+	u32 page_shift, nranges;
+	u64 size;
+
+	SKIP_IF_NO_DDW(self);
+
+	page_shift = ddw_page_shift(spapr);
+	size = ddw_size(page_shift);
+
+	/*
+	 * A window size that is not a power of two. The library passes it on,
+	 * and the PowerNV and pseries window code of the kernel both reject it
+	 * with -EINVAL. The request stays small, unlike an unsupported size.
+	 */
+	ASSERT_EQ(-EINVAL, iommu_spapr_ddw_create(self->iommu, page_shift,
+						  size + (1ULL << page_shift),
+						  spapr->levels ?: 1));
+
+	ASSERT_FALSE(spapr->ddw.valid);
+	ASSERT_FALSE(spapr->ddw.owned);
+	ASSERT_EQ(spapr->active, &spapr->default_window);
+
+	/* The kernel still reports the platform default window unchanged. */
+	ASSERT_EQ(0, vfio_iommu_spapr_tce_get_default(self->iommu, &current));
+	ASSERT_EQ(spapr->default_window.start, current.start);
+	ASSERT_EQ(spapr->default_window.size, current.size);
+
+	/* IOVA allocation still comes from the default window. */
+	ranges = iommu_iova_ranges(self->iommu, &nranges);
+	ASSERT_NE(NULL, ranges);
+	ASSERT_EQ(1, nranges);
+	ASSERT_EQ(ranges[0].start, spapr->default_window.start);
+	ASSERT_EQ(ranges[0].last,
+		  spapr->default_window.start + spapr->default_window.size - 1);
+	free(ranges);
+
+	/* The platform is unharmed: a valid request still works. */
+	ASSERT_EQ(0, iommu_spapr_ddw_create(self->iommu, page_shift, size,
+					    spapr->levels ?: 1));
+	ASSERT_EQ(0, iommu_spapr_ddw_remove(self->iommu));
+}
+
 static bool is_bdf_str(const char *str)
 {
 	unsigned int s, b, d, f;
