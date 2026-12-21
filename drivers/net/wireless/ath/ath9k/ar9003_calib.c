@@ -102,7 +102,8 @@ static bool ar9003_hw_per_calibration(struct ath_hw *ah,
 			cur_caldata->calPostProc(ah, numChains);
 
 			/* Calibration has finished. */
-			caldata->CalValid |= cur_caldata->calType;
+			if (caldata)
+				caldata->CalValid |= cur_caldata->calType;
 			currCal->calState = CAL_DONE;
 			return true;
 		} else {
@@ -112,7 +113,7 @@ static bool ar9003_hw_per_calibration(struct ath_hw *ah,
 			 */
 			ar9003_hw_setup_calibration(ah, currCal);
 		}
-	} else if (!(caldata->CalValid & cur_caldata->calType)) {
+	} else if (caldata && !(caldata->CalValid & cur_caldata->calType)) {
 		/* If current cal is marked invalid in channel, kick it off */
 		ath9k_hw_reset_calibration(ah, currCal);
 	}

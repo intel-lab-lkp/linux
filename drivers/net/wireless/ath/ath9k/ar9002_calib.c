@@ -100,7 +100,8 @@ static bool ar9002_hw_per_calibration(struct ath_hw *ah,
 				}
 
 				currCal->calData->calPostProc(ah, numChains);
-				caldata->CalValid |= currCal->calData->calType;
+				if (caldata)
+					caldata->CalValid |= currCal->calData->calType;
 				currCal->calState = CAL_DONE;
 				iscaldone = true;
 			} else {
@@ -115,7 +116,8 @@ static bool ar9002_hw_per_calibration(struct ath_hw *ah,
 			currCal->calState = CAL_WAITING;	/* Try later */
 			iscaldone = true;
 		}
-	} else if (!(caldata->CalValid & currCal->calData->calType)) {
+	} else if (caldata &&
+		   !(caldata->CalValid & currCal->calData->calType)) {
 		ath9k_hw_reset_calibration(ah, currCal);
 	}
 
