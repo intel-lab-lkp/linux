@@ -165,7 +165,7 @@ static void cxl_mbox_sanitize_work(struct work_struct *work)
 		mds->security.sanitize_active = false;
 
 		dev_dbg(cxlds->dev, "Sanitization operation ended\n");
-	} else {
+	} else if (mds->security.sanitize_node) {
 		int timeout = mds->security.poll_tmo_secs + 10;
 
 		mds->security.poll_tmo_secs = min(15 * 60, timeout);
@@ -245,6 +245,10 @@ static int __cxl_pci_mbox_send_cmd(struct cxl_mailbox *cxl_mbox,
 		if (mbox_cmd->opcode != CXL_MBOX_OP_GET_HEALTH_INFO)
 			return -EBUSY;
 	}
+
+	if (mbox_cmd->opcode == CXL_MBOX_OP_SANITIZE &&
+	    !mds->security.sanitize_node)
+		return -ENXIO;
 
 	cmd_reg = FIELD_PREP(CXLDEV_MBOX_CMD_COMMAND_OPCODE_MASK,
 			     mbox_cmd->opcode);

@@ -1316,7 +1316,8 @@ int devm_cxl_sanitize_setup_notifier(struct device *host,
 {
 	struct cxl_dev_state *cxlds = cxlmd->cxlds;
 	struct cxl_memdev_state *mds = to_cxl_memdev_state(cxlds);
-	struct kernfs_node *sec;
+	struct cxl_mailbox *cxl_mbox = &cxlds->cxl_mbox;
+	struct kernfs_node *sec, *state;
 
 	if (!test_bit(CXL_SEC_ENABLED_SANITIZE, mds->security.enabled_cmds))
 		return 0;
@@ -1328,10 +1329,14 @@ int devm_cxl_sanitize_setup_notifier(struct device *host,
 	sec = sysfs_get_dirent(cxlmd->dev.kobj.sd, "security");
 	if (!sec)
 		return -ENOENT;
-	mds->security.sanitize_node = sysfs_get_dirent(sec, "state");
+	state = sysfs_get_dirent(sec, "state");
 	sysfs_put(sec);
-	if (!mds->security.sanitize_node)
+	if (!state)
 		return -ENOENT;
+
+	mutex_lock(&cxl_mbox->mbox_mutex);
+	mds->security.sanitize_node = state;
+	mutex_unlock(&cxl_mbox->mbox_mutex);
 
 	return devm_add_action_or_reset(host, sanitize_teardown_notifier, mds);
 }
