@@ -627,6 +627,9 @@ static inline void blk_zone_append_update_request_bio(struct request *rq,
 						      struct bio *bio)
 {
 }
+static inline void blk_zone_write_plug_bio_endio(struct bio *bio)
+{
+}
 static inline void blk_zone_bio_endio(struct bio *bio)
 {
 }
