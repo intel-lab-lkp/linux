@@ -209,9 +209,10 @@ for it is allocated by the VMM, consumes up to about 0.4% of system
 memory and needs to be supplied to the TDX module when the TDX module is
 first loaded.
 
-Dynamic PAMT is an add-on feature that allows a VMM to dynamically
+Dynamic PAMT is a TDX module feature that allows a VMM to dynamically
 allocate the part of the PAMT which tracks 4KB pages. This reduces the
-amount of memory that TDX consumes while TDs are not in use.
+amount of memory that TDX consumes when fewer pages are actually tracked
+by the TDX module, such as when TDs are not in use.
 
 When Dynamic PAMT is in use, dmesg shows it like::
 
