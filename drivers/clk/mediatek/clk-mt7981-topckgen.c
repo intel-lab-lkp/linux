@@ -97,7 +97,7 @@ static const struct mtk_fixed_factor top_divs[] = {
 	FACTOR(CLK_TOP_USB_FRMCNT, "usb_frmcnt", "usb_frmcnt_sel", 1, 1),
 };
 
-static const char * const nfi1x_parents[] __initconst = {
+static const char * const nfi1x_parents[] = {
 	"cb_cksq_40m",
 	"cb_mm_d4",
 	"net1_d8_d2",
@@ -108,7 +108,7 @@ static const char * const nfi1x_parents[] __initconst = {
 	"cb_m_d8"
 };
 
-static const char * const spinfi_parents[] __initconst = {
+static const char * const spinfi_parents[] = {
 	"cksq_40m_d2",
 	"cb_cksq_40m",
 	"net1_d5_d4",
@@ -119,7 +119,7 @@ static const char * const spinfi_parents[] __initconst = {
 	"cb_m_d8"
 };
 
-static const char * const spi_parents[] __initconst = {
+static const char * const spi_parents[] = {
 	"cb_cksq_40m",
 	"cb_m_d2",
 	"cb_mm_d4",
@@ -130,13 +130,13 @@ static const char * const spi_parents[] __initconst = {
 	"net1_d8_d4"
 };
 
-static const char * const uart_parents[] __initconst = {
+static const char * const uart_parents[] = {
 	"cb_cksq_40m",
 	"cb_m_d8",
 	"m_d8_d2"
 };
 
-static const char * const pwm_parents[] __initconst = {
+static const char * const pwm_parents[] = {
 	"cb_cksq_40m",
 	"net1_d8_d2",
 	"net1_d5_d4",
@@ -145,21 +145,21 @@ static const char * const pwm_parents[] __initconst = {
 	"cb_rtc_32k"
 };
 
-static const char * const i2c_parents[] __initconst = {
+static const char * const i2c_parents[] = {
 	"cb_cksq_40m",
 	"net1_d5_d4",
 	"cb_m_d4",
 	"net1_d8_d4"
 };
 
-static const char * const pextp_tl_ck_parents[] __initconst = {
+static const char * const pextp_tl_ck_parents[] = {
 	"cb_cksq_40m",
 	"net1_d5_d4",
 	"cb_m_d4",
 	"cb_rtc_32k"
 };
 
-static const char * const emmc_208m_parents[] __initconst = {
+static const char * const emmc_208m_parents[] = {
 	"cb_cksq_40m",
 	"cb_m_d2",
 	"cb_net2_d4",
@@ -169,55 +169,55 @@ static const char * const emmc_208m_parents[] __initconst = {
 	"cb_mm_d6"
 };
 
-static const char * const emmc_400m_parents[] __initconst = {
+static const char * const emmc_400m_parents[] = {
 	"cb_cksq_40m",
 	"cb_net2_d2",
 	"cb_mm_d2",
 	"cb_net2_d4"
 };
 
-static const char * const csw_f26m_parents[] __initconst = {
+static const char * const csw_f26m_parents[] = {
 	"cksq_40m_d2",
 	"m_d8_d2"
 };
 
-static const char * const dramc_md32_parents[] __initconst = {
+static const char * const dramc_md32_parents[] = {
 	"cb_cksq_40m",
 	"cb_m_d2",
 	"cb_wedmcu_208m"
 };
 
-static const char * const sysaxi_parents[] __initconst = {
+static const char * const sysaxi_parents[] = {
 	"cb_cksq_40m",
 	"net1_d8_d2"
 };
 
-static const char * const sysapb_parents[] __initconst = {
+static const char * const sysapb_parents[] = {
 	"cb_cksq_40m",
 	"m_d3_d2"
 };
 
-static const char * const arm_db_main_parents[] __initconst = {
+static const char * const arm_db_main_parents[] = {
 	"cb_cksq_40m",
 	"cb_net2_d6"
 };
 
-static const char * const ap2cnn_host_parents[] __initconst = {
+static const char * const ap2cnn_host_parents[] = {
 	"cb_cksq_40m",
 	"net1_d8_d4"
 };
 
-static const char * const netsys_parents[] __initconst = {
+static const char * const netsys_parents[] = {
 	"cb_cksq_40m",
 	"cb_mm_d2"
 };
 
-static const char * const netsys_500m_parents[] __initconst = {
+static const char * const netsys_500m_parents[] = {
 	"cb_cksq_40m",
 	"cb_net1_d5"
 };
 
-static const char * const netsys_mcu_parents[] __initconst = {
+static const char * const netsys_mcu_parents[] = {
 	"cb_cksq_40m",
 	"cb_mm_720m",
 	"cb_net1_d4",
@@ -225,23 +225,23 @@ static const char * const netsys_mcu_parents[] __initconst = {
 	"cb_m_416m"
 };
 
-static const char * const netsys_2x_parents[] __initconst = {
+static const char * const netsys_2x_parents[] = {
 	"cb_cksq_40m",
 	"cb_net2_800m",
 	"cb_mm_720m"
 };
 
-static const char * const sgm_325m_parents[] __initconst = {
+static const char * const sgm_325m_parents[] = {
 	"cb_cksq_40m",
 	"cb_sgm_325m"
 };
 
-static const char * const sgm_reg_parents[] __initconst = {
+static const char * const sgm_reg_parents[] = {
 	"cb_cksq_40m",
 	"cb_net2_d4"
 };
 
-static const char * const eip97b_parents[] __initconst = {
+static const char * const eip97b_parents[] = {
 	"cb_cksq_40m",
 	"cb_net1_d5",
 	"cb_m_416m",
@@ -249,39 +249,39 @@ static const char * const eip97b_parents[] __initconst = {
 	"net1_d5_d2"
 };
 
-static const char * const aud_parents[] __initconst = {
+static const char * const aud_parents[] = {
 	"cb_cksq_40m",
 	"cb_apll2_196m"
 };
 
-static const char * const a1sys_parents[] __initconst = {
+static const char * const a1sys_parents[] = {
 	"cb_cksq_40m",
 	"apll2_d4"
 };
 
-static const char * const aud_l_parents[] __initconst = {
+static const char * const aud_l_parents[] = {
 	"cb_cksq_40m",
 	"cb_apll2_196m",
 	"m_d8_d2"
 };
 
-static const char * const a_tuner_parents[] __initconst = {
+static const char * const a_tuner_parents[] = {
 	"cb_cksq_40m",
 	"apll2_d4",
 	"m_d8_d2"
 };
 
-static const char * const u2u3_parents[] __initconst = {
+static const char * const u2u3_parents[] = {
 	"cb_cksq_40m",
 	"m_d8_d2"
 };
 
-static const char * const u2u3_sys_parents[] __initconst = {
+static const char * const u2u3_sys_parents[] = {
 	"cb_cksq_40m",
 	"net1_d5_d4"
 };
 
-static const char * const usb_frmcnt_parents[] __initconst = {
+static const char * const usb_frmcnt_parents[] = {
 	"cb_cksq_40m",
 	"cb_mm_d3_d5"
 };
