@@ -20,7 +20,6 @@
 #include <drm/drm_atomic.h>
 #include <drm/drm_atomic_helper.h>
 #include <drm/drm_bridge.h>
-#include <drm/drm_of.h>
 #include <drm/drm_probe_helper.h>
 
 #include "rzg3l_lvds_regs.h"
@@ -223,7 +222,7 @@ static int rzg3l_lvds_probe(struct platform_device *pdev)
 	if (ret)
 		return dev_err_probe(dev, ret, "Failed to enable Runtime PM\n");
 
-	lvds->bridge.next_bridge = devm_drm_of_get_bridge(dev, dev->of_node, 1, 0);
+	lvds->bridge.next_bridge = of_drm_get_bridge_by_endpoint(dev->of_node, 1, 0);
 	if (IS_ERR(lvds->bridge.next_bridge))
 		return dev_err_probe(dev, PTR_ERR(lvds->bridge.next_bridge),
 				     "Failed to get next bridge\n");
