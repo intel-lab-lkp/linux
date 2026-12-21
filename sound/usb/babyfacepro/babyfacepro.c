@@ -1252,6 +1252,18 @@ static int babyface_pcm_hw_params(struct snd_pcm_substream *subs,
 		dev_dbg(&chip->dev->dev, "rate %u Hz (alt %u)\n",
 			chip->rate, chip->alt);
 	}
+	/* The DSP EQ coefficients depend on fs: re-upload them.  A failure
+	 * does not fail the stream, which is already re-pointed: it is
+	 * retried at the next hw_params.
+	 */
+	if (new_rate || chip->eq_stale) {
+		ret = bf_eq_reupload(chip);
+		chip->eq_stale = ret < 0;
+		if (ret < 0)
+			dev_warn(&chip->dev->dev,
+				 "EQ upload at %u Hz failed: %d\n",
+				 chip->rate, ret);
+	}
 	/* The first direction to be set up chooses the URB size and count
 	 * from its period; the other one then needs a period at least as
 	 * long, in whole URBs.  Another application must fit the session
@@ -1750,6 +1762,8 @@ static int babyface_probe(struct usb_interface *intf,
 		}
 	}
 
+	bf_eq_defaults(chip);
+
 	/* The 0x16 clear zeroed the mixer registers: apply the factory
 	 * default routing to keep the outputs live out of the box.  alsactl
 	 * restores the user's settings once the card is registered.
@@ -1766,6 +1780,7 @@ static int babyface_probe(struct usb_interface *intf,
 		dev_err(&intf->dev, "flag restore failed: %d\n", err);
 		goto error;
 	}
+
 	/* Keep the allocation size independent of the active USB mode. */
 	urbsize = BF_WORDS_PER_FRAME * sizeof(u32) * chip->frames_per_urb;
 	chip->urbs_in = kcalloc(chip->nurbs, sizeof(*chip->urbs_in), GFP_KERNEL);
@@ -1865,6 +1880,29 @@ static int babyface_probe(struct usb_interface *intf,
 	 * resume does not reopen it, since alsactl does not restore then.
 	 */
 	chip->panel_start = jiffies;
+	chip->panel_restore = true;
+
+	/* The DSP coefficient stream (EQ, bulk ep 0x0A) lives on interface
+	 * 1, which has a single altsetting (alt 0) already active in the
+	 * default configuration - the endpoint is scheduled, no
+	 * SET_INTERFACE or interface claim is needed (the earlier
+	 * -EAGAIN was the on-stack transfer buffer, and SET_INTERFACE on
+	 * interface 1 wedged the iface-5 audio stream - playback URBs
+	 * never completed).
+	 */
+	err = babyface_create_eq(chip);
+	if (err < 0) {
+		dev_err(&intf->dev, "EQ control creation failed: %d\n", err);
+		goto error;
+	}
+	/* bf_cold_init() does not clear the DSP EQ, so a reload would leave
+	 * the previous filters running while the controls read Off.  Send
+	 * the four strips as they now are (off), as a rate change does.
+	 */
+	scoped_guard(mutex, &chip->mutex)
+		err = bf_eq_reupload(chip);
+	if (err < 0)
+		dev_warn(&intf->dev, "EQ reset failed: %d\n", err);
 
 	err = snd_card_register(chip->card);
 	if (err < 0) {
@@ -1972,7 +2010,14 @@ static int bf_resume_locked(struct snd_usb_babyface *chip)
 	err = babyface_restore_state(chip);
 	if (err < 0)
 		return err;
-	return bf_state_apply_flags(chip);
+	err = bf_state_apply_flags(chip);
+	if (err < 0)
+		return err;
+	/* The device lost its DSP across the suspend; the bulk EQ uploads
+	 * are not part of the register state re-applied above, so re-send
+	 * them.
+	 */
+	return bf_eq_reupload(chip);
 }
 
 static int babyface_resume(struct usb_interface *intf)

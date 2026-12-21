@@ -8,13 +8,14 @@
  * INTERRUPT endpoints (interface 5, ep 0x01 OUT / 0x82 IN).
  * Isochronous transfers are rejected there with EINVAL, and
  * snd-usb-audio has no interrupt-PCM path, so this driver is
- * standalone (snd-usb-caiaq-style interrupt streaming) instead of an
+ * standalone, with interrupt URBs of its own, instead of an
  * snd-usb-audio quirk.
  *
  * babyfacepro.c holds the card lifecycle, the PCM stream and the
- * mixer-state persistence across re-probes and resume;
+ * mixer-state replay on resume (a probe writes the defaults, and
+ * alsactl restores the user's settings);
  * babyfacepro-ctl.c holds the ALSA control surface - the hardware
- * mixer and the front panel.
+ * mixer, the front panel and the DSP EQ.
  *
  * The protocol (vendor requests + 14x32-bit frame layout) was
  * reverse-engineered from Windows captures and validated on hardware -
@@ -322,6 +323,21 @@ struct bf_source {
 #define BF_SRC_STEREO			4
 #define BF_WIDTH_STEREO			100	/* width: +1.00, plain stereo */
 
+/* One analog-input strip of the DSP EQ (babyfacepro-ctl.c). */
+struct bf_eq_channel {
+	bool on;		/* EQ engaged (else identity blocks) */
+	s32 slope_db;		/* low-cut slope 6/12/18/24 (0 = off) */
+	s32 lc_hz;		/* low-cut freq, 0 = off */
+	u32 lc_raw;		/* cached 0x38 word */
+	u8 slope;		/* cached slope byte (2^n - 1) */
+	s32 band_type[3];	/* 0 off, 1 bell, 2 low shelf, 3 high shelf */
+	s32 band_freq[3];	/* Hz */
+	s32 band_q[3];		/* Q x 100 */
+	s32 band_gain[3];	/* dB x 10 */
+	s32 words[3][4];	/* cached c0..c3 */
+	s32 shared;		/* cached c4 (shared by the slots) */
+};
+
 struct snd_usb_babyface {
 	struct snd_card *card;
 	struct snd_pcm *pcm;
@@ -489,6 +505,10 @@ struct snd_usb_babyface {
 	struct snd_kcontrol *panel_select_kctl[3]; /* per IN pair, likewise */
 	struct snd_kcontrol *dim_press_kctl;
 	u32 dim_press_count;		/* front-panel DIM presses, wraps */
+
+	/* DSP EQ (babyfacepro-ctl.c) - 4 analog-input strips, params kept in state */
+	struct bf_eq_channel eq[4];
+	bool eq_stale;			/* the last EQ upload failed: retry */
 };
 
 struct bf_rate {
@@ -542,5 +562,8 @@ int babyface_create_panel(struct snd_usb_babyface *chip);
 void babyface_panel_start(struct snd_usb_babyface *chip);
 void babyface_panel_stop(struct snd_usb_babyface *chip);
 void babyface_panel_work(struct work_struct *work);
+int bf_eq_reupload(struct snd_usb_babyface *chip);
+void bf_eq_defaults(struct snd_usb_babyface *chip);
+int babyface_create_eq(struct snd_usb_babyface *chip);
 
 #endif /* __BABYFACEPRO_H */
