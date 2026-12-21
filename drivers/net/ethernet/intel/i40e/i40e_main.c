@@ -11084,20 +11084,35 @@ static void i40e_rebuild(struct i40e_pf *pf, bool reinit, bool lock_acquired)
 	i40e_add_filter_to_drop_tx_flow_control_frames(&pf->hw,
 						       pf->main_vsi_seid);
 
-	/* restart the VSIs that were rebuilt and running before the reset */
-	i40e_pf_unquiesce_all_vsi(pf);
-
-	/* Release the RTNL lock before we start resetting VFs */
-	if (!lock_acquired)
-		rtnl_unlock();
-
-	/* Restore promiscuous settings */
+	/* Restore promiscuous settings. Do it before the filter sync below,
+	 * which sets multicast promiscuous mode for IFF_ALLMULTI.
+	 */
 	ret = i40e_set_promiscuous(pf, pf->cur_promisc);
 	if (ret)
 		dev_warn(&pf->pdev->dev,
 			 "Failed to restore promiscuous setting: %s, err %pe aq_err %s\n",
 			 pf->cur_promisc ? "on" : "off",
 			 ERR_PTR(ret), libie_aq_str(pf->hw.aq.asq_last_status));
+
+	/* i40e_add_vsi() only marked the MAC filters of the rebuilt VSIs as
+	 * new. Program them before restarting the VSIs instead of leaving it
+	 * to the service task, as the HW drops frames for a VSI without them.
+	 * Skip the VF VSIs, which i40e_reset_all_vfs() re-creates below.
+	 */
+	i40e_pf_for_each_vsi(pf, v, vsi) {
+		if (vsi->type == I40E_VSI_SRIOV ||
+		    test_bit(__I40E_VSI_RELEASING, vsi->state))
+			continue;
+		if (i40e_sync_vsi_filters(vsi))
+			set_bit(__I40E_MACVLAN_SYNC_PENDING, pf->state);
+	}
+
+	/* restart the VSIs that were rebuilt and running before the reset */
+	i40e_pf_unquiesce_all_vsi(pf);
+
+	/* Release the RTNL lock before we start resetting VFs */
+	if (!lock_acquired)
+		rtnl_unlock();
 
 	i40e_reset_all_vfs(pf, true);
 
