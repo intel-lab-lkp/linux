@@ -516,24 +516,24 @@ static noinline_for_stack int do_select(int n, fd_set_bits *fds, struct timespec
 		inp = fds->in; outp = fds->out; exp = fds->ex;
 		rinp = fds->res_in; routp = fds->res_out; rexp = fds->res_ex;
 
-		for (i = 0; i < n; ++rinp, ++routp, ++rexp) {
-			unsigned long in, out, ex, all_bits, bit = 1, j;
+		for (i = 0; i < n; i += BITS_PER_LONG, ++rinp, ++routp, ++rexp) {
+			unsigned long in, out, ex, all_bits;
 			unsigned long res_in = 0, res_out = 0, res_ex = 0;
 			__poll_t mask;
 
 			in = *inp++; out = *outp++; ex = *exp++;
 			all_bits = in | out | ex;
-			if (all_bits == 0) {
-				i += BITS_PER_LONG;
+			if (!all_bits)
 				continue;
-			}
 
-			for (j = 0; j < BITS_PER_LONG; ++j, ++i, bit <<= 1) {
-				if (i >= n)
+			while (all_bits) {
+				unsigned int fd = i + __ffs(all_bits);
+				unsigned long bit = all_bits & -all_bits;
+
+				if (fd >= n)
 					break;
-				if (!(bit & all_bits))
-					continue;
-				mask = select_poll_one(i, wait, in, out, bit,
+				all_bits &= all_bits - 1;
+				mask = select_poll_one(fd, wait, in, out, bit,
 						       busy_flag);
 				if ((mask & POLLIN_SET) && (in & bit)) {
 					res_in |= bit;
