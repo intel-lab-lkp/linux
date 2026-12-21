@@ -119,11 +119,12 @@ static int get_power_status(struct hotplug_slot *hotplug_slot, u8 *value)
 {
 	struct controller *ctrl = to_ctrl(hotplug_slot);
 	struct pci_dev *pdev = ctrl->pcie->port;
+	int ret;
 
 	pci_config_pm_runtime_get(pdev);
-	pciehp_get_power_status(ctrl, value);
+	ret = pciehp_get_power_status(ctrl, value);
 	pci_config_pm_runtime_put(pdev);
-	return 0;
+	return ret;
 }
 
 static int get_latch_status(struct hotplug_slot *hotplug_slot, u8 *value)

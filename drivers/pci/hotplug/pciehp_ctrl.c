@@ -317,6 +317,7 @@ void pciehp_handle_presence_or_link_change(struct controller *ctrl, u32 events)
 static int __pciehp_enable_slot(struct controller *ctrl)
 {
 	u8 getstatus = 0;
+	int ret;
 
 	if (MRL_SENS(ctrl)) {
 		pciehp_get_latch_status(ctrl, &getstatus);
@@ -328,7 +329,9 @@ static int __pciehp_enable_slot(struct controller *ctrl)
 	}
 
 	if (POWER_CTRL(ctrl)) {
-		pciehp_get_power_status(ctrl, &getstatus);
+		ret = pciehp_get_power_status(ctrl, &getstatus);
+		if (ret)
+			return ret;
 		if (getstatus) {
 			ctrl_info(ctrl, "Slot(%s): Already enabled\n",
 				  slot_name(ctrl));
@@ -361,9 +364,12 @@ static int pciehp_enable_slot(struct controller *ctrl)
 static int __pciehp_disable_slot(struct controller *ctrl, bool safe_removal)
 {
 	u8 getstatus = 0;
+	int ret;
 
 	if (POWER_CTRL(ctrl)) {
-		pciehp_get_power_status(ctrl, &getstatus);
+		ret = pciehp_get_power_status(ctrl, &getstatus);
+		if (ret)
+			return ret;
 		if (!getstatus) {
 			ctrl_info(ctrl, "Slot(%s): Already disabled\n",
 				  slot_name(ctrl));

@@ -176,7 +176,7 @@ void pcie_enable_interrupt(struct controller *ctrl);
 void pcie_disable_interrupt(struct controller *ctrl);
 int pciehp_power_on_slot(struct controller *ctrl);
 void pciehp_power_off_slot(struct controller *ctrl);
-void pciehp_get_power_status(struct controller *ctrl, u8 *status);
+int pciehp_get_power_status(struct controller *ctrl, u8 *status);
 
 #define INDICATOR_NOOP -1	/* Leave indicator unchanged */
 void pciehp_set_indicators(struct controller *ctrl, int pwr, int attn);
