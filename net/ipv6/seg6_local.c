@@ -498,15 +498,41 @@ drop:
 	return err;
 }
 
+#ifdef CONFIG_IPV6_SEG6_HMAC
+static int seg6_next_csid_hmac_check(struct sk_buff *skb)
+{
+	struct ipv6_sr_hdr *srh;
+
+	srh = seg6_get_srh(skb, 0);
+	if (IS_ERR(srh)) {
+		kfree_skb_reason(skb, SKB_DROP_REASON_NOT_SPECIFIED);
+		return PTR_ERR(srh);
+	}
+	if (!seg6_hmac_validate_skb(skb, srh)) {
+		kfree_skb_reason(skb, SKB_DROP_REASON_NOT_SPECIFIED);
+		return -EINVAL;
+	}
+	return 0;
+}
+#endif
+
 static int end_next_csid_core(struct sk_buff *skb, struct seg6_local_lwt *slwt)
 {
 	const struct seg6_flavors_info *finfo = &slwt->flv_info;
 	struct in6_addr *daddr = &ipv6_hdr(skb)->daddr;
 	enum skb_drop_reason reason;
+#ifdef CONFIG_IPV6_SEG6_HMAC
+	int err;
+#endif
 
 	if (seg6_next_csid_is_arg_zero(daddr, finfo))
 		return input_action_end_core(skb, slwt);
 
+#ifdef CONFIG_IPV6_SEG6_HMAC
+	err = seg6_next_csid_hmac_check(skb);
+	if (err)
+		return err;
+#endif
 	/* update DA */
 	reason = seg6_next_csid_advance_arg(skb, finfo);
 	if (reason) {
@@ -555,10 +581,18 @@ static int end_x_next_csid_core(struct sk_buff *skb,
 	const struct seg6_flavors_info *finfo = &slwt->flv_info;
 	struct in6_addr *daddr = &ipv6_hdr(skb)->daddr;
 	enum skb_drop_reason reason;
+#ifdef CONFIG_IPV6_SEG6_HMAC
+	int err;
+#endif
 
 	if (seg6_next_csid_is_arg_zero(daddr, finfo))
 		return input_action_end_x_core(skb, slwt);
 
+#ifdef CONFIG_IPV6_SEG6_HMAC
+	err = seg6_next_csid_hmac_check(skb);
+	if (err)
+		return err;
+#endif
 	/* update DA */
 	reason = seg6_next_csid_advance_arg(skb, finfo);
 	if (reason) {
