@@ -630,8 +630,11 @@ static ssize_t current_master_show(struct device *dev,
 	ssize_t ret;
 
 	i3c_bus_normaluse_lock(i3cbus);
-	ret = sysfs_emit(buf, "%d-%llx\n", i3cbus->id,
-		      i3cbus->cur_master->info.pid);
+	if (i3cbus->cur_master)
+		ret = sysfs_emit(buf, "%d-%llx\n", i3cbus->id,
+				 i3cbus->cur_master->info.pid);
+	else
+		ret = -ENODEV;
 	i3c_bus_normaluse_unlock(i3cbus);
 
 	return ret;
@@ -716,16 +719,20 @@ static ssize_t hotjoin_store(struct device *dev, struct device_attribute *attr,
 			     const char *buf, size_t count)
 {
 	struct i3c_bus *i3cbus = dev_to_i3cbus(dev);
+	struct i3c_master_controller *master;
 	int ret;
 	bool res;
-
-	if (!i3cbus->cur_master)
-		return -EINVAL;
 
 	if (kstrtobool(buf, &res))
 		return -EINVAL;
 
-	ret = i3c_set_hotjoin(i3cbus->cur_master->common.master, res);
+	i3c_bus_normaluse_lock(i3cbus);
+	master = i3cbus->cur_master ? i3cbus->cur_master->common.master : NULL;
+	i3c_bus_normaluse_unlock(i3cbus);
+	if (!master)
+		return -EINVAL;
+
+	ret = i3c_set_hotjoin(master, res);
 	if (ret)
 		return ret;
 
@@ -774,7 +781,11 @@ static ssize_t hotjoin_show(struct device *dev, struct device_attribute *da, cha
 	ssize_t ret;
 
 	i3c_bus_normaluse_lock(i3cbus);
-	ret = sysfs_emit(buf, "%d\n", i3cbus->cur_master->common.master->hotjoin);
+	if (i3cbus->cur_master)
+		ret = sysfs_emit(buf, "%d\n",
+				 i3cbus->cur_master->common.master->hotjoin);
+	else
+		ret = -ENODEV;
 	i3c_bus_normaluse_unlock(i3cbus);
 
 	return ret;
@@ -2566,7 +2577,7 @@ static int i3c_master_bus_init(struct i3c_master_controller *master)
 	 * The master device should have been instantiated in ->bus_init(),
 	 * complain if this was not the case.
 	 */
-	if (!master->this) {
+	if (!master->this || !master->bus.cur_master) {
 		dev_err(&master->dev,
 			"master_set_info() was not called in ->bus_init()\n");
 		ret = -EINVAL;
