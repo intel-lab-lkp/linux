@@ -4535,7 +4535,8 @@ void ntfs_release_delalloc_evicted(struct ntfs_inode *ni)
  * them failed before it dirtied any folio over them, so that writeback will
  * never allocate them.  Runs that are not delalloc (anymore) are left alone.
  * Delalloc runs are stored as holes on disk, so the mapping pairs need no
- * update.
+ * update.  A run that cannot be dropped stays delalloc over clean folios, so
+ * set NInoDelallocPartial() to have writeback zero its clusters.
  *
  * The caller holds the mrec_lock of the base inode and the runlist lock for
  * writing.
@@ -4553,6 +4554,7 @@ void ntfs_attr_punch_delalloc(struct ntfs_inode *ni, s64 start_vcn, s64 len)
 	if (err) {
 		ntfs_error(ni->vol->sb,
 			   "Failed to map the runlist to drop delalloc runs: %d", err);
+		NInoSetDelallocPartial(ni);
 		return;
 	}
 
@@ -4574,6 +4576,7 @@ void ntfs_attr_punch_delalloc(struct ntfs_inode *ni, s64 start_vcn, s64 len)
 			ntfs_error(ni->vol->sb,
 				   "Failed to drop delalloc run at vcn 0x%llx: %ld",
 				   vcn, PTR_ERR(new_rl));
+			NInoSetDelallocPartial(ni);
 			break;
 		}
 		kvfree(punch_rl);
