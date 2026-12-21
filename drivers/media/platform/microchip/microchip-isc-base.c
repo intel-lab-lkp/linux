@@ -1383,6 +1383,7 @@ static void isc_awb_work(struct work_struct *w)
 	u32 baysel;
 	unsigned long flags;
 	u32 min, max;
+	bool update_wb = false;
 	int ret;
 
 	if (ctrls->hist_stat != HIST_ENABLED)
@@ -1399,7 +1400,7 @@ static void isc_awb_work(struct work_struct *w)
 	if (hist_id != ISC_HIS_CFG_MODE_B) {
 		hist_id++;
 	} else {
-		isc_wb_update(ctrls);
+		update_wb = true;
 		hist_id = ISC_HIS_CFG_MODE_GR;
 	}
 
@@ -1417,6 +1418,13 @@ static void isc_awb_work(struct work_struct *w)
 	 * mode that userspace has just selected.
 	 */
 	v4l2_ctrl_lock(isc->awb_ctrl);
+
+	/*
+	 * AWB may have been turned off while this histogram was in flight.
+	 * Do not replace the manual gains and offsets with computed ones.
+	 */
+	if (update_wb && ctrls->awb != ISC_WB_NONE)
+		isc_wb_update(ctrls);
 
 	/*
 	 * only update if we have all the required histograms and controls
