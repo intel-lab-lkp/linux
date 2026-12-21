@@ -665,8 +665,6 @@ static void decon_unbind(struct device *dev, struct device *master,
 {
 	struct decon_context *ctx = dev_get_drvdata(dev);
 
-	decon_atomic_disable(ctx->crtc);
-
 	if (ctx->encoder)
 		exynos_dpi_remove(ctx->encoder);
 
