@@ -160,7 +160,12 @@ static int cougar_bind_shared_data(struct hid_device *hdev,
 				   struct cougar *cougar)
 {
 	struct cougar_shared *shared;
-	int error = 0;
+	int error;
+
+	error = devm_add_action_or_reset(&hdev->dev,
+					 cougar_remove_shared_data, cougar);
+	if (error)
+		return error;
 
 	mutex_lock(&cougar_udev_list_lock);
 
@@ -178,12 +183,6 @@ static int cougar_bind_shared_data(struct hid_device *hdev,
 	}
 
 	cougar->shared = shared;
-
-	error = devm_add_action_or_reset(&hdev->dev, cougar_remove_shared_data, cougar);
-	if (error) {
-		mutex_unlock(&cougar_udev_list_lock);
-		return error;
-	}
 
 out:
 	mutex_unlock(&cougar_udev_list_lock);
