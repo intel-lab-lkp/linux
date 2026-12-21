@@ -1594,12 +1594,25 @@ static int hisi_acc_vfio_pci_probe(struct pci_dev *pdev, const struct pci_device
 
 	pf_qm = hisi_acc_get_pf_qm(pdev);
 	if (pf_qm && pf_qm->ver >= QM_HW_V3) {
-		func_len = pci_resource_len(pdev, VFIO_PCI_BAR2_REGION_INDEX) >> 1;
 		drv_mode = hisi_acc_vf_get_drv_mode(pf_qm);
-		if (drv_mode == HW_ACC_MIG_VF_CTRL && func_len < PAGE_SIZE)
-			pci_warn(pdev, "migration not supported on 64KB pages with QM_HW_V3\n");
-		else
-			ops = &hisi_acc_vfio_pci_migrn_ops;
+		if (drv_mode == HW_ACC_MIG_VF_CTRL) {
+			func_len = pci_resource_len(pdev, VFIO_PCI_BAR2_REGION_INDEX) >> 1;
+			/*
+			 * The guest accesses the functional part of BAR2
+			 * with 16-byte load/store instructions, which KVM
+			 * cannot emulate through an MMIO exit and which
+			 * require an mmap of the BAR.  The VFIO core only
+			 * maps the functional part if it is aligned to the
+			 * host page size.  Refuse the device instead of
+			 * exposing a mapping the guest cannot use.
+			 */
+			if (!IS_ALIGNED(func_len, PAGE_SIZE)) {
+				pci_err(pdev, "BAR2 does not support MMIO emulation, refusing device\n");
+				return -EINVAL;
+			}
+		}
+
+		ops = &hisi_acc_vfio_pci_migrn_ops;
 	}
 
 	hisi_acc_vdev = vfio_alloc_device(hisi_acc_vf_core_device,
