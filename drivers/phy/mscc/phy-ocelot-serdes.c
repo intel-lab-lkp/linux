@@ -507,9 +507,14 @@ static int serdes_probe(struct platform_device *pdev)
 	if (IS_ERR(ctrl->regs)) {
 		/* Fall back to using IORESOURCE_REG, if possible */
 		res = platform_get_resource(pdev, IORESOURCE_REG, 0);
-		if (res)
+		if (res) {
 			ctrl->regs = dev_get_regmap(ctrl->dev->parent,
 						    res->name);
+			if (!ctrl->regs)
+				return dev_err_probe(&pdev->dev, -ENODEV,
+						     "no %s regmap on the parent\n",
+						     res->name);
+		}
 	}
 
 	if (IS_ERR(ctrl->regs))
