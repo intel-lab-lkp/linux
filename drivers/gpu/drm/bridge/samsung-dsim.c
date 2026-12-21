@@ -74,6 +74,8 @@
  * Rev. 2, 07/2022 Page 3058
  * The i.MX 8M Plus Applications Processor Reference Manual,
  * Rev. 1, 06/2021 Page 5436
+ * The i.MX 7 Dual Applications Processor Reference Manual,
+ * Rev. 1, 01/2018 Page 4376
  * all claims this bit is 'HseDisableMode' with the definition
  * 0 = Disables transfer
  * 1 = Enables transfer
@@ -460,6 +462,24 @@ static const unsigned int imx8mm_dsim_reg_values[] = {
 	[PHYTIMING_HS_TRAIL] = DSIM_PHYTIMING2_HS_TRAIL(0x0b),
 };
 
+static const unsigned int imx7d_dsim_reg_values[] = {
+	[RESET_TYPE] = DSIM_SWRST,
+	[PLL_TIMER] = 500,
+	[STOP_STATE_CNT] = 0xf,
+	[PHYCTRL_ULPS_EXIT] = DSIM_PHYCTRL_ULPS_EXIT(0x190),
+	[PHYCTRL_VREG_LP] = 0,
+	[PHYCTRL_SLEW_UP] = 0,
+	[PHYTIMING_LPX] = DSIM_PHYTIMING_LPX(0x06),
+	[PHYTIMING_HS_EXIT] = DSIM_PHYTIMING_HS_EXIT(0x0b),
+	[PHYTIMING_CLK_PREPARE] = DSIM_PHYTIMING1_CLK_PREPARE(0x07),
+	[PHYTIMING_CLK_ZERO] = DSIM_PHYTIMING1_CLK_ZERO(0x26),
+	[PHYTIMING_CLK_POST] = DSIM_PHYTIMING1_CLK_POST(0x0d),
+	[PHYTIMING_CLK_TRAIL] = DSIM_PHYTIMING1_CLK_TRAIL(0x08),
+	[PHYTIMING_HS_PREPARE] = DSIM_PHYTIMING2_HS_PREPARE(0x08),
+	[PHYTIMING_HS_ZERO] = DSIM_PHYTIMING2_HS_ZERO(0x0d),
+	[PHYTIMING_HS_TRAIL] = DSIM_PHYTIMING2_HS_TRAIL(0x0b),
+};
+
 static const struct samsung_dsim_driver_data exynos3_dsi_driver_data = {
 	.reg_ofs = exynos_reg_ofs,
 	.plltmr_reg = 0x50,
@@ -677,6 +697,36 @@ static const struct samsung_dsim_driver_data imx8mm_dsi_driver_data = {
 	.min_freq = 1050,
 };
 
+static const struct samsung_dsim_driver_data imx7d_dsi_driver_data = {
+	.reg_values = imx7d_dsim_reg_values,
+	.reg_ofs = exynos5433_reg_ofs,
+	.plltmr_reg = 0xa0,
+	.has_legacy_status_reg = 1,
+	.has_clklane_stop = 1,
+	.clk_data = exynos4_clk_bulk_data,
+	.num_clks = ARRAY_SIZE(exynos4_clk_bulk_data),
+	.wait_for_hdr_fifo = 1,
+	.wait_for_reset = 0,
+	.num_bits_resol = 12,
+	.video_mode_bit = 25,
+	.pll_stable_bit = 31,
+	.esc_clken_bit = 28,
+	.byte_clken_bit = 24,
+	.tx_req_hsclk_bit = 31,
+	.lane_esc_clk_bit = 19,
+	.lane_esc_data_offset = 20,
+	.pll_p_offset = 14,
+	.pll_m_offset = 4,
+	.pll_s_offset = 1,
+	.pll_fin_min = 6,
+	.pll_fin_max = 12,
+	.m_min = 25,
+	.m_max = 125,
+	.max_freq = 750,
+	.min_freq = 38,
+	.main_vsa_offset = 22,
+};
+
 static const struct samsung_dsim_driver_data *
 samsung_dsim_types[DSIM_TYPE_COUNT] = {
 	[DSIM_TYPE_EXYNOS3250] = &exynos3_dsi_driver_data,
@@ -687,6 +737,7 @@ samsung_dsim_types[DSIM_TYPE_COUNT] = {
 	[DSIM_TYPE_EXYNOS7870] = &exynos7870_dsi_driver_data,
 	[DSIM_TYPE_IMX8MM] = &imx8mm_dsi_driver_data,
 	[DSIM_TYPE_IMX8MP] = &imx8mm_dsi_driver_data,
+	[DSIM_TYPE_IMX7D] = &imx7d_dsi_driver_data,
 };
 
 static inline struct samsung_dsim *host_to_dsi(struct mipi_dsi_host *h)
@@ -937,9 +988,10 @@ static void samsung_dsim_set_phy_ctrl(struct samsung_dsim *dsi)
 
 	/*
 	 * TODO:
-	 * The tech Applications Processor manuals for i.MX8M Mini, Nano,
-	 * and Plus don't state what the definition of the PHYTIMING
-	 * bits are beyond their address and bit position.
+	 * The tech Applications Processor manuals for i.MX7D,
+	 * i.MX8M Mini, Nano, and Plus don't state what
+	 * the definition of the PHYTIMING bits are beyond
+	 * their address and bit position.
 	 * After reviewing NXP's downstream code, it appears
 	 * that the various PHYTIMING registers take the number
 	 * of cycles and use various dividers on them.  This
@@ -1773,14 +1825,17 @@ static int samsung_dsim_atomic_check(struct drm_bridge *bridge,
 	 * 13.6.3.5.2 RGB interface
 	 * i.MX 8M Nano Applications Processor Reference Manual Rev. 2, 07/2022
 	 * 13.6.2.7.2 RGB interface
-	 * both claim "Vsync, Hsync, and VDEN are active high signals.", the
+	 * The i.MX 7 Dual Applications Processor Reference Manual, Rev. 1, 01/2018
+	 * 13.4.3.8.2 RGB interface
+	 * all claim "Vsync, Hsync, and VDEN are active high signals.", the
 	 * LCDIF must generate inverted HS/VS/DE signals, i.e. active LOW.
 	 *
 	 * The i.MX8M Plus glue logic between LCDIFv3 and DSIM does not
 	 * implement the same behavior, therefore LCDIFv3 must generate
 	 * HS/VS/DE signals active HIGH.
 	 */
-	if (dsi->plat_data->hw_type == DSIM_TYPE_IMX8MM) {
+	if (dsi->plat_data->hw_type == DSIM_TYPE_IMX8MM ||
+	    dsi->plat_data->hw_type == DSIM_TYPE_IMX7D) {
 		adjusted_mode->flags |= (DRM_MODE_FLAG_NHSYNC | DRM_MODE_FLAG_NVSYNC);
 		adjusted_mode->flags &= ~(DRM_MODE_FLAG_PHSYNC | DRM_MODE_FLAG_PVSYNC);
 	} else if (dsi->plat_data->hw_type == DSIM_TYPE_IMX8MP) {
@@ -2184,8 +2239,9 @@ int samsung_dsim_probe(struct platform_device *pdev)
 	dsi->bridge.of_node = dev->of_node;
 	dsi->bridge.type = DRM_MODE_CONNECTOR_DSI;
 
-	/* DE_LOW: i.MX8M Mini/Nano LCDIF-DSIM glue logic inverts HS/VS/DE */
-	if (dsi->plat_data->hw_type == DSIM_TYPE_IMX8MM)
+	/* DE_LOW: i.MX8M Mini/Nano and i.MX7D LCDIF-DSIM glue logic inverts HS/VS/DE */
+	if (dsi->plat_data->hw_type == DSIM_TYPE_IMX8MM ||
+	    dsi->plat_data->hw_type == DSIM_TYPE_IMX7D)
 		dsi->bridge.timings = &samsung_dsim_bridge_timings_de_low;
 	else
 		dsi->bridge.timings = &samsung_dsim_bridge_timings_de_high;
@@ -2293,7 +2349,16 @@ static const struct samsung_dsim_plat_data samsung_dsim_imx8mp_pdata = {
 	.host_ops = &generic_dsim_host_ops,
 };
 
+static const struct samsung_dsim_plat_data samsung_dsim_imx7d_pdata = {
+	.hw_type = DSIM_TYPE_IMX7D,
+	.host_ops = &generic_dsim_host_ops,
+};
+
 static const struct of_device_id samsung_dsim_of_match[] = {
+	{
+		.compatible = "fsl,imx7d-mipi-dsim",
+		.data = &samsung_dsim_imx7d_pdata,
+	},
 	{
 		.compatible = "fsl,imx8mm-mipi-dsim",
 		.data = &samsung_dsim_imx8mm_pdata,
