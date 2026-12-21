@@ -937,7 +937,7 @@ static int bch_dirty_init_thread(void *arg)
 			else {
 				atomic_set(&state->enough, 1);
 				/* Update state->enough earlier */
-				smp_mb__after_atomic();
+				smp_mb();
 				goto out;
 			}
 			skip_nr--;
@@ -1020,7 +1020,7 @@ retry_lock:
 
 	for (i = 0; i < state.total_threads; i++) {
 		/* Fetch latest state.enough earlier */
-		smp_mb__before_atomic();
+		smp_mb();
 		if (atomic_read(&state.enough))
 			break;
 
