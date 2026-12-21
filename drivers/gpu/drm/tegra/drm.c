@@ -1184,8 +1184,6 @@ static int host1x_drm_probe(struct host1x_device *dev)
 	drm->mode_config.funcs = &tegra_drm_mode_config_funcs;
 	drm->mode_config.helper_private = &tegra_drm_mode_config_helpers;
 
-	drm_kms_helper_poll_init(drm);
-
 	err = host1x_device_init(dev);
 	if (err < 0)
 		goto poll;
@@ -1249,6 +1247,8 @@ static int host1x_drm_probe(struct host1x_device *dev)
 	if (err)
 		goto hub;
 
+	drm_kms_helper_poll_init(drm);
+
 	/*
 	 * Only take over from a potential firmware framebuffer if any CRTCs
 	 * have been registered. This must not be a fatal error because there
@@ -1279,6 +1279,8 @@ static int host1x_drm_probe(struct host1x_device *dev)
 	return 0;
 
 hub:
+	drm_kms_helper_poll_fini(drm);
+
 	if (tegra->hub)
 		tegra_display_hub_cleanup(tegra->hub);
 device:
@@ -1291,7 +1293,6 @@ device:
 
 	host1x_device_exit(dev);
 poll:
-	drm_kms_helper_poll_fini(drm);
 	drm_mode_config_cleanup(drm);
 domain:
 	if (tegra->domain)
