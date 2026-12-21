@@ -932,10 +932,37 @@ static void sctp_ulpq_reap_ordered(struct sctp_ulpq *ulpq, __u16 sid)
 	}
 }
 
-/* Skip over an SSN. This is used during the processing of
- * Forwared TSN chunk to skip over the abandoned ordered data
+/* Free the fragments of skipped ordered messages that arrived before the
+ * FORWARD TSN, above its cumulative TSN: those below the next expected SSN
+ * of their stream.  They can't be reassembled, and once their late
+ * fragments move the cumulative TSN past them, nothing else frees them.
+ * The queue is sorted by TSN, so this walks all of it: call it once per
+ * FORWARD TSN, after sctp_ulpq_skip() for each of its entries, and only
+ * if one of them skipped something.
  */
-void sctp_ulpq_skip(struct sctp_ulpq *ulpq, __u16 sid, __u16 ssn)
+void sctp_ulpq_reasm_flush_skipped(struct sctp_ulpq *ulpq)
+{
+	struct sctp_stream *stream = &ulpq->asoc->stream;
+	struct sk_buff *pos, *tmp;
+
+	skb_queue_walk_safe(&ulpq->reasm, pos, tmp) {
+		struct sctp_ulpevent *event = sctp_skb2event(pos);
+
+		if (event->msg_flags & SCTP_DATA_UNORDERED ||
+		    !SSN_lt(event->ssn,
+			    sctp_ssn_peek(stream, in, event->stream)))
+			continue;
+
+		__skb_unlink(pos, &ulpq->reasm);
+		sctp_ulpevent_free(event);
+	}
+}
+
+/* Skip over an SSN. This is used during the processing of
+ * Forward TSN chunk to skip over the abandoned ordered data.
+ * Returns whether the stream moved past it.
+ */
+bool sctp_ulpq_skip(struct sctp_ulpq *ulpq, __u16 sid, __u16 ssn)
 {
 	struct sctp_stream *stream;
 
@@ -944,15 +971,18 @@ void sctp_ulpq_skip(struct sctp_ulpq *ulpq, __u16 sid, __u16 ssn)
 
 	/* Is this an old SSN?  If so ignore. */
 	if (SSN_lt(ssn, sctp_ssn_peek(stream, in, sid)))
-		return;
+		return false;
 
 	/* Mark that we are no longer expecting this SSN or lower. */
 	sctp_ssn_skip(stream, in, sid, ssn);
+	sctp_stream_in(stream, sid)->skip_mid = ssn;
+	sctp_stream_in(stream, sid)->skip_valid = 1;
 
 	/* Go find any other chunks that were waiting for
 	 * ordering and deliver them if needed.
 	 */
 	sctp_ulpq_reap_ordered(ulpq, sid);
+	return true;
 }
 
 __u16 sctp_ulpq_renege_list(struct sctp_ulpq *ulpq, struct sk_buff_head *list,
