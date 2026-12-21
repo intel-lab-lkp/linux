@@ -10,6 +10,10 @@ LIBVFIO_C += sysfs.c
 LIBVFIO_C += vfio_pci_device.c
 LIBVFIO_C += vfio_pci_driver.c
 
+ifneq (,$(filter powerpc ppc64 ppc64le,$(ARCH)))
+LIBVFIO_C += iommu_spapr.c
+endif
+
 ifeq ($(ARCH:x86_64=x86),x86)
 LIBVFIO_C += drivers/ioat/ioat.c
 LIBVFIO_C += drivers/dsa/dsa.c

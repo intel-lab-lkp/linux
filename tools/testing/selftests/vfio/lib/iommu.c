@@ -45,6 +45,11 @@ static const struct iommu_mode iommu_modes[] = {
 		.iommu_type = VFIO_TYPE1v2_IOMMU,
 	},
 	{
+		.name = MODE_VFIO_SPAPR_TCE_V2_IOMMU,
+		.container_path = "/dev/vfio/vfio",
+		.iommu_type = VFIO_SPAPR_TCE_v2_IOMMU,
+	},
+	{
 		.name = MODE_IOMMUFD_COMPAT_TYPE1,
 		.container_path = "/dev/iommu",
 		.iommu_type = VFIO_TYPE1_IOMMU,
@@ -395,6 +400,8 @@ struct iommu_iova_range *iommu_iova_ranges(struct iommu *iommu, u32 *nranges)
 
 	if (iommu->iommufd)
 		ranges = iommufd_iova_ranges(iommu, nranges);
+	else if (iommu_is_spapr(iommu))
+		ranges = iommu_spapr_iova_ranges(iommu, nranges);
 	else
 		ranges = vfio_iommu_iova_ranges(iommu, nranges);
 

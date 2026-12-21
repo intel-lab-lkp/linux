@@ -410,6 +410,8 @@ void vfio_container_set_iommu(struct vfio_pci_device *device)
 		VFIO_FAIL("VFIO_SET_IOMMU(%s) failed unexpectedly: %s\n",
 			  iommu->mode->name, strerror(err));
 	}
+
+	iommu_spapr_init(iommu);
 }
 
 static void vfio_pci_container_setup(struct vfio_pci_device *device,

@@ -4,8 +4,10 @@
 
 #include <linux/list.h>
 #include <linux/types.h>
+#include <linux/vfio.h>
 
 #include <libvfio/assert.h>
+#include <libvfio/iommu_spapr.h>
 
 typedef u64 iova_t;
 
@@ -28,7 +30,13 @@ struct iommu {
 	int iommufd;
 	u32 ioas_id;
 	struct list_head dma_regions;
+	struct iommu_spapr spapr;
 };
+
+static inline bool iommu_is_spapr(const struct iommu *iommu)
+{
+	return iommu->mode->iommu_type == VFIO_SPAPR_TCE_v2_IOMMU;
+}
 
 /*
  * Return true if the running kernel supports @iommu_mode. Fails the test if
@@ -80,6 +88,7 @@ struct iommu_iova_range *iommu_iova_ranges(struct iommu *iommu, u32 *nranges);
 #define MODE_VFIO_TYPE1V2_IOMMU "vfio_type1v2_iommu"
 #define MODE_IOMMUFD_COMPAT_TYPE1 "iommufd_compat_type1"
 #define MODE_IOMMUFD_COMPAT_TYPE1V2 "iommufd_compat_type1v2"
+#define MODE_VFIO_SPAPR_TCE_V2_IOMMU "vfio_spapr_tce_v2_iommu"
 #define MODE_IOMMUFD "iommufd"
 
 /*
