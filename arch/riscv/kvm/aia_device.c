@@ -559,6 +559,7 @@ int kvm_riscv_vcpu_aia_update(struct kvm_vcpu *vcpu)
 	/* Update the IMSIC HW state before entering guest mode */
 	return kvm_riscv_vcpu_aia_imsic_update(vcpu);
 }
+EXPORT_SYMBOL_GPL(kvm_riscv_vcpu_aia_update);
 
 void kvm_riscv_vcpu_aia_reset(struct kvm_vcpu *vcpu)
 {
@@ -575,6 +576,7 @@ void kvm_riscv_vcpu_aia_reset(struct kvm_vcpu *vcpu)
 	/* Reset the IMSIC context */
 	kvm_riscv_vcpu_aia_imsic_reset(vcpu);
 }
+EXPORT_SYMBOL_GPL(kvm_riscv_vcpu_aia_reset);
 
 void kvm_riscv_vcpu_aia_init(struct kvm_vcpu *vcpu)
 {
@@ -594,6 +596,7 @@ void kvm_riscv_vcpu_aia_init(struct kvm_vcpu *vcpu)
 	vaia->imsic_addr = KVM_RISCV_AIA_UNDEF_ADDR;
 	vaia->hart_index = vcpu->vcpu_idx;
 }
+EXPORT_SYMBOL_GPL(kvm_riscv_vcpu_aia_init);
 
 void kvm_riscv_vcpu_aia_deinit(struct kvm_vcpu *vcpu)
 {
@@ -604,6 +607,7 @@ void kvm_riscv_vcpu_aia_deinit(struct kvm_vcpu *vcpu)
 	/* Cleanup IMSIC context */
 	kvm_riscv_vcpu_aia_imsic_cleanup(vcpu);
 }
+EXPORT_SYMBOL_GPL(kvm_riscv_vcpu_aia_deinit);
 
 int kvm_riscv_aia_inject_msi_by_id(struct kvm *kvm, u32 hart_index,
 				   u32 guest_index, u32 iid)
@@ -654,6 +658,7 @@ int kvm_riscv_aia_inject_msi(struct kvm *kvm, struct kvm_msi *msi)
 	toff = target & (IMSIC_MMIO_PAGE_SZ - 1);
 	return kvm_riscv_vcpu_aia_imsic_inject(vcpu, g, toff, iid);
 }
+EXPORT_SYMBOL_GPL(kvm_riscv_aia_inject_msi);
 
 int kvm_riscv_aia_inject_irq(struct kvm *kvm, unsigned int irq, bool level)
 {
@@ -664,6 +669,7 @@ int kvm_riscv_aia_inject_irq(struct kvm *kvm, unsigned int irq, bool level)
 	/* Inject interrupt level change in APLIC */
 	return kvm_riscv_aia_aplic_inject(kvm, irq, level);
 }
+EXPORT_SYMBOL_GPL(kvm_riscv_aia_inject_irq);
 
 void kvm_riscv_aia_init_vm(struct kvm *kvm)
 {
@@ -690,6 +696,7 @@ void kvm_riscv_aia_init_vm(struct kvm *kvm)
 	aia->nr_guest_bits = 0;
 	aia->aplic_addr = KVM_RISCV_AIA_UNDEF_ADDR;
 }
+EXPORT_SYMBOL_GPL(kvm_riscv_aia_init_vm);
 
 void kvm_riscv_aia_destroy_vm(struct kvm *kvm)
 {
@@ -705,3 +712,4 @@ void kvm_riscv_aia_destroy_vm(struct kvm *kvm)
 	/* Cleanup APLIC context */
 	kvm_riscv_aia_aplic_cleanup(kvm);
 }
+EXPORT_SYMBOL_GPL(kvm_riscv_aia_destroy_vm);

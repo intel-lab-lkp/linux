@@ -9,6 +9,8 @@
 #include <linux/errno.h>
 #include <linux/err.h>
 #include <linux/kvm_host.h>
+#include <asm/kvm_riscv_ops.h>
+#include "h_ops.h"
 #include <asm/sbi.h>
 #include <asm/kvm_vcpu_timer.h>
 #include <asm/kvm_vcpu_sbi.h>
@@ -44,7 +46,7 @@ static int kvm_sbi_ext_v01_handler(struct kvm_vcpu *vcpu, struct kvm_run *run,
 		ret = kvm_riscv_vcpu_timer_next_event(vcpu, next_cycle);
 		break;
 	case SBI_EXT_0_1_CLEAR_IPI:
-		ret = kvm_riscv_vcpu_unset_interrupt(vcpu, IRQ_VS_SOFT);
+		ret = kvm_h_vcpu_unset_interrupt(vcpu, IRQ_VS_SOFT);
 		break;
 	case SBI_EXT_0_1_SEND_IPI:
 		if (cp->a0) {
@@ -56,13 +58,13 @@ static int kvm_sbi_ext_v01_handler(struct kvm_vcpu *vcpu, struct kvm_run *run,
 				rvcpu = kvm_get_vcpu_by_id(vcpu->kvm, i);
 				if (!rvcpu)
 					continue;
-				ret = kvm_riscv_vcpu_set_interrupt(rvcpu, IRQ_VS_SOFT);
+				ret = kvm_h_vcpu_set_interrupt(rvcpu, IRQ_VS_SOFT);
 				if (ret < 0)
 					break;
 			}
 		} else {
 			kvm_for_each_vcpu(i, rvcpu, kvm) {
-				ret = kvm_riscv_vcpu_set_interrupt(rvcpu, IRQ_VS_SOFT);
+				ret = kvm_h_vcpu_set_interrupt(rvcpu, IRQ_VS_SOFT);
 				if (ret < 0)
 					break;
 			}

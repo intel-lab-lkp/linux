@@ -16,6 +16,8 @@
 #include <linux/sched/signal.h>
 #include <linux/fs.h>
 #include <linux/kvm_host.h>
+#include <asm/kvm_riscv_ops.h>
+#include "h_ops.h"
 #include <asm/cacheflush.h>
 #include <asm/kvm_mmu.h>
 #include <asm/kvm_nacl.h>
@@ -36,33 +38,6 @@ void kvm_riscv_clear_former_vcpu(void)
 	 */
 	__this_cpu_write(kvm_former_vcpu, NULL);
 }
-
-const struct kvm_stats_desc kvm_vcpu_stats_desc[] = {
-	KVM_GENERIC_VCPU_STATS(),
-	STATS_DESC_COUNTER(VCPU, ecall_exit_stat),
-	STATS_DESC_COUNTER(VCPU, wfi_exit_stat),
-	STATS_DESC_COUNTER(VCPU, wrs_exit_stat),
-	STATS_DESC_COUNTER(VCPU, mmio_exit_user),
-	STATS_DESC_COUNTER(VCPU, mmio_exit_kernel),
-	STATS_DESC_COUNTER(VCPU, csr_exit_user),
-	STATS_DESC_COUNTER(VCPU, csr_exit_kernel),
-	STATS_DESC_COUNTER(VCPU, signal_exits),
-	STATS_DESC_COUNTER(VCPU, exits),
-	STATS_DESC_COUNTER(VCPU, instr_illegal_exits),
-	STATS_DESC_COUNTER(VCPU, load_misaligned_exits),
-	STATS_DESC_COUNTER(VCPU, store_misaligned_exits),
-	STATS_DESC_COUNTER(VCPU, load_access_exits),
-	STATS_DESC_COUNTER(VCPU, store_access_exits),
-};
-
-const struct kvm_stats_header kvm_vcpu_stats_header = {
-	.name_size = KVM_STATS_NAME_SIZE,
-	.num_desc = ARRAY_SIZE(kvm_vcpu_stats_desc),
-	.id_offset = sizeof(struct kvm_stats_header),
-	.desc_offset = sizeof(struct kvm_stats_header) + KVM_STATS_NAME_SIZE,
-	.data_offset = sizeof(struct kvm_stats_header) + KVM_STATS_NAME_SIZE +
-		       sizeof(kvm_vcpu_stats_desc),
-};
 
 static void kvm_riscv_vcpu_context_reset(struct kvm_vcpu *vcpu,
 					 bool kvm_sbi_reset)
@@ -103,7 +78,7 @@ static void kvm_riscv_reset_vcpu(struct kvm_vcpu *vcpu, bool kvm_sbi_reset)
 	get_cpu();
 	loaded = (vcpu->cpu != -1);
 	if (loaded)
-		kvm_arch_vcpu_put(vcpu);
+		kvm_h_vcpu_put(vcpu);
 
 	vcpu->arch.last_exit_cpu = -1;
 
@@ -134,11 +109,11 @@ static void kvm_riscv_reset_vcpu(struct kvm_vcpu *vcpu, bool kvm_sbi_reset)
 
 	/* Reset the guest CSRs for hotplug usecase */
 	if (loaded)
-		kvm_arch_vcpu_load(vcpu, smp_processor_id());
+		kvm_h_vcpu_load(vcpu, smp_processor_id());
 	put_cpu();
 }
 
-int kvm_arch_vcpu_precreate(struct kvm *kvm, unsigned int id)
+int kvm_h_vcpu_precreate(struct kvm *kvm, unsigned int id)
 {
 	if (kvm_riscv_aia_initialized(kvm))
 		return -EBUSY;
@@ -146,7 +121,7 @@ int kvm_arch_vcpu_precreate(struct kvm *kvm, unsigned int id)
 	return 0;
 }
 
-int kvm_arch_vcpu_create(struct kvm_vcpu *vcpu)
+int kvm_h_vcpu_create(struct kvm_vcpu *vcpu)
 {
 	int rc;
 
@@ -200,7 +175,7 @@ int kvm_arch_vcpu_create(struct kvm_vcpu *vcpu)
 	return 0;
 }
 
-void kvm_arch_vcpu_postcreate(struct kvm_vcpu *vcpu)
+void kvm_h_vcpu_postcreate(struct kvm_vcpu *vcpu)
 {
 	/**
 	 * vcpu with id 0 is the designated boot cpu.
@@ -211,7 +186,7 @@ void kvm_arch_vcpu_postcreate(struct kvm_vcpu *vcpu)
 		kvm_riscv_vcpu_power_off(vcpu);
 }
 
-void kvm_arch_vcpu_destroy(struct kvm_vcpu *vcpu)
+void kvm_h_vcpu_destroy(struct kvm_vcpu *vcpu)
 {
 	kvm_riscv_vcpu_sbi_deinit(vcpu);
 
@@ -230,35 +205,35 @@ void kvm_arch_vcpu_destroy(struct kvm_vcpu *vcpu)
 	kvm_riscv_vcpu_free_vector_context(vcpu);
 }
 
-int kvm_cpu_has_pending_timer(struct kvm_vcpu *vcpu)
+int kvm_h_cpu_has_pending_timer(struct kvm_vcpu *vcpu)
 {
 	return kvm_riscv_vcpu_timer_pending(vcpu);
 }
 
-int kvm_arch_vcpu_runnable(struct kvm_vcpu *vcpu)
+int kvm_h_vcpu_runnable(struct kvm_vcpu *vcpu)
 {
-	return (kvm_riscv_vcpu_has_interrupts(vcpu, -1ULL) &&
+	return (kvm_h_vcpu_has_interrupts(vcpu, -1ULL) &&
 		!kvm_riscv_vcpu_stopped(vcpu) && !vcpu->arch.pause);
 }
 
-bool kvm_arch_vcpu_in_kernel(struct kvm_vcpu *vcpu)
+bool kvm_h_vcpu_in_kernel(struct kvm_vcpu *vcpu)
 {
 	return (vcpu->arch.guest_context.sstatus & SR_SPP) ? true : false;
 }
 
 #ifdef CONFIG_GUEST_PERF_EVENTS
-unsigned long kvm_arch_vcpu_get_ip(struct kvm_vcpu *vcpu)
+unsigned long kvm_h_vcpu_get_ip(struct kvm_vcpu *vcpu)
 {
 	return vcpu->arch.guest_context.sepc;
 }
 #endif
 
-vm_fault_t kvm_arch_vcpu_fault(struct kvm_vcpu *vcpu, struct vm_fault *vmf)
+vm_fault_t kvm_h_vcpu_fault(struct kvm_vcpu *vcpu, struct vm_fault *vmf)
 {
 	return VM_FAULT_SIGBUS;
 }
 
-long kvm_arch_vcpu_unlocked_ioctl(struct file *filp, unsigned int ioctl,
+long kvm_h_vcpu_unlocked_ioctl(struct file *filp, unsigned int ioctl,
 				  unsigned long arg)
 {
 	struct kvm_vcpu *vcpu = filp->private_data;
@@ -271,15 +246,15 @@ long kvm_arch_vcpu_unlocked_ioctl(struct file *filp, unsigned int ioctl,
 			return -EFAULT;
 
 		if (irq.irq == KVM_INTERRUPT_SET)
-			return kvm_riscv_vcpu_set_interrupt(vcpu, IRQ_VS_EXT);
+			return kvm_h_vcpu_set_interrupt(vcpu, IRQ_VS_EXT);
 		else
-			return kvm_riscv_vcpu_unset_interrupt(vcpu, IRQ_VS_EXT);
+			return kvm_h_vcpu_unset_interrupt(vcpu, IRQ_VS_EXT);
 	}
 
 	return -ENOIOCTLCMD;
 }
 
-long kvm_arch_vcpu_ioctl(struct file *filp,
+long kvm_h_vcpu_ioctl(struct file *filp,
 			 unsigned int ioctl, unsigned long arg)
 {
 	struct kvm_vcpu *vcpu = filp->private_data;
@@ -326,40 +301,40 @@ long kvm_arch_vcpu_ioctl(struct file *filp,
 	return r;
 }
 
-int kvm_arch_vcpu_ioctl_get_sregs(struct kvm_vcpu *vcpu,
+int kvm_h_vcpu_get_sregs(struct kvm_vcpu *vcpu,
 				  struct kvm_sregs *sregs)
 {
 	return -EINVAL;
 }
 
-int kvm_arch_vcpu_ioctl_set_sregs(struct kvm_vcpu *vcpu,
+int kvm_h_vcpu_set_sregs(struct kvm_vcpu *vcpu,
 				  struct kvm_sregs *sregs)
 {
 	return -EINVAL;
 }
 
-int kvm_arch_vcpu_ioctl_get_fpu(struct kvm_vcpu *vcpu, struct kvm_fpu *fpu)
+int kvm_h_vcpu_get_fpu(struct kvm_vcpu *vcpu, struct kvm_fpu *fpu)
 {
 	return -EINVAL;
 }
 
-int kvm_arch_vcpu_ioctl_set_fpu(struct kvm_vcpu *vcpu, struct kvm_fpu *fpu)
+int kvm_h_vcpu_set_fpu(struct kvm_vcpu *vcpu, struct kvm_fpu *fpu)
 {
 	return -EINVAL;
 }
 
-int kvm_arch_vcpu_ioctl_translate(struct kvm_vcpu *vcpu,
+int kvm_h_vcpu_translate(struct kvm_vcpu *vcpu,
 				  struct kvm_translation *tr)
 {
 	return -EINVAL;
 }
 
-int kvm_arch_vcpu_ioctl_get_regs(struct kvm_vcpu *vcpu, struct kvm_regs *regs)
+int kvm_h_vcpu_get_regs(struct kvm_vcpu *vcpu, struct kvm_regs *regs)
 {
 	return -EINVAL;
 }
 
-int kvm_arch_vcpu_ioctl_set_regs(struct kvm_vcpu *vcpu, struct kvm_regs *regs)
+int kvm_h_vcpu_set_regs(struct kvm_vcpu *vcpu, struct kvm_regs *regs)
 {
 	return -EINVAL;
 }
@@ -430,7 +405,7 @@ void kvm_riscv_vcpu_sync_interrupts(struct kvm_vcpu *vcpu)
 	kvm_riscv_vcpu_timer_sync(vcpu);
 }
 
-int kvm_riscv_vcpu_set_interrupt(struct kvm_vcpu *vcpu, unsigned int irq)
+int kvm_h_vcpu_set_interrupt(struct kvm_vcpu *vcpu, unsigned int irq)
 {
 	unsigned long flags;
 
@@ -458,7 +433,7 @@ int kvm_riscv_vcpu_set_interrupt(struct kvm_vcpu *vcpu, unsigned int irq)
 	return 0;
 }
 
-int kvm_riscv_vcpu_unset_interrupt(struct kvm_vcpu *vcpu, unsigned int irq)
+int kvm_h_vcpu_unset_interrupt(struct kvm_vcpu *vcpu, unsigned int irq)
 {
 	unsigned long flags;
 
@@ -484,7 +459,7 @@ int kvm_riscv_vcpu_unset_interrupt(struct kvm_vcpu *vcpu, unsigned int irq)
 	return 0;
 }
 
-bool kvm_riscv_vcpu_has_interrupts(struct kvm_vcpu *vcpu, u64 mask)
+bool kvm_h_vcpu_has_interrupts(struct kvm_vcpu *vcpu, u64 mask)
 {
 	unsigned long flags;
 	unsigned long ie;
@@ -536,7 +511,7 @@ bool kvm_riscv_vcpu_stopped(struct kvm_vcpu *vcpu)
 	return READ_ONCE(vcpu->arch.mp_state.mp_state) == KVM_MP_STATE_STOPPED;
 }
 
-int kvm_arch_vcpu_ioctl_get_mpstate(struct kvm_vcpu *vcpu,
+int kvm_h_vcpu_get_mpstate(struct kvm_vcpu *vcpu,
 				    struct kvm_mp_state *mp_state)
 {
 	*mp_state = READ_ONCE(vcpu->arch.mp_state);
@@ -544,7 +519,7 @@ int kvm_arch_vcpu_ioctl_get_mpstate(struct kvm_vcpu *vcpu,
 	return 0;
 }
 
-int kvm_arch_vcpu_ioctl_set_mpstate(struct kvm_vcpu *vcpu,
+int kvm_h_vcpu_set_mpstate(struct kvm_vcpu *vcpu,
 				    struct kvm_mp_state *mp_state)
 {
 	int ret = 0;
@@ -573,7 +548,7 @@ int kvm_arch_vcpu_ioctl_set_mpstate(struct kvm_vcpu *vcpu,
 	return ret;
 }
 
-int kvm_arch_vcpu_ioctl_set_guest_debug(struct kvm_vcpu *vcpu,
+int kvm_h_vcpu_set_guest_debug(struct kvm_vcpu *vcpu,
 					struct kvm_guest_debug *dbg)
 {
 	if (dbg->control & KVM_GUESTDBG_ENABLE)
@@ -585,7 +560,7 @@ int kvm_arch_vcpu_ioctl_set_guest_debug(struct kvm_vcpu *vcpu,
 	return 0;
 }
 
-void kvm_arch_vcpu_load(struct kvm_vcpu *vcpu, int cpu)
+void kvm_h_vcpu_load(struct kvm_vcpu *vcpu, int cpu)
 {
 	void *nsh;
 	struct kvm_vcpu_csr *csr = &vcpu->arch.guest_csr;
@@ -657,7 +632,7 @@ csr_restore_done:
 	vcpu->cpu = cpu;
 }
 
-void kvm_arch_vcpu_put(struct kvm_vcpu *vcpu)
+void kvm_h_vcpu_put(struct kvm_vcpu *vcpu)
 {
 	void *nsh;
 	struct kvm_vcpu_csr *csr = &vcpu->arch.guest_csr;
@@ -812,7 +787,7 @@ static void noinstr kvm_riscv_vcpu_enter_exit(struct kvm_vcpu *vcpu,
 	/*
 	 * We save trap CSRs (such as SEPC, SCAUSE, STVAL, HTVAL, and
 	 * HTINST) here because we do local_irq_enable() after this
-	 * function in kvm_arch_vcpu_ioctl_run() which can result in
+	 * function in kvm_h_vcpu_run() which can result in
 	 * an interrupt immediately after local_irq_enable() and can
 	 * potentially change trap CSRs.
 	 */
@@ -890,7 +865,7 @@ static void noinstr kvm_riscv_vcpu_enter_exit(struct kvm_vcpu *vcpu,
 	kvm_riscv_vcpu_swap_in_host_state(vcpu);
 }
 
-int kvm_arch_vcpu_ioctl_run(struct kvm_vcpu *vcpu)
+int kvm_h_vcpu_run(struct kvm_vcpu *vcpu)
 {
 	int ret;
 	struct kvm_cpu_trap trap;

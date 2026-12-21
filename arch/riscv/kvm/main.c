@@ -10,6 +10,8 @@
 #include <linux/err.h>
 #include <linux/module.h>
 #include <linux/kvm_host.h>
+#include <asm/kvm_riscv_ops.h>
+#include "h_ops.h"
 #include <linux/cpu_pm.h>
 #include <asm/cpufeature.h>
 #include <asm/kvm_mmu.h>
@@ -40,7 +42,7 @@ static void kvm_riscv_setup_vendor_features(void)
 	}
 }
 
-long kvm_arch_dev_ioctl(struct file *filp,
+long kvm_h_dev_ioctl(struct file *filp,
 			unsigned int ioctl, unsigned long arg)
 {
 	return -EINVAL;
@@ -75,7 +77,7 @@ static void kvm_riscv_csr_cleanup(void)
 	kvm_riscv_clear_former_vcpu();
 }
 
-int kvm_arch_enable_virtualization_cpu(void)
+int kvm_h_enable_virtualization_cpu(void)
 {
 	int rc;
 
@@ -91,7 +93,7 @@ int kvm_arch_enable_virtualization_cpu(void)
 	return 0;
 }
 
-void kvm_arch_disable_virtualization_cpu(void)
+void kvm_h_disable_virtualization_cpu(void)
 {
 	kvm_riscv_aia_disable();
 	kvm_riscv_csr_cleanup();
@@ -165,9 +167,13 @@ static int __init riscv_kvm_init(void)
 		return -ENODEV;
 	}
 
+	rc = kvm_riscv_backend_register(&kvm_riscv_h_ops);
+	if (rc)
+		return rc;
+
 	rc = kvm_riscv_nacl_init();
 	if (rc && rc != -ENODEV)
-		return rc;
+		goto err_unregister_backend;
 
 	kvm_riscv_gstage_mode_detect();
 	switch (kvm_riscv_gstage_max_pgd_levels) {
@@ -184,17 +190,15 @@ static int __init riscv_kvm_init(void)
 		str = "Sv57x4";
 		break;
 	default:
-		kvm_riscv_nacl_exit();
-		return -ENODEV;
+		rc = -ENODEV;
+		goto err_exit_nacl;
 	}
 
 	kvm_riscv_gstage_vmid_detect();
 
 	rc = kvm_riscv_aia_init();
-	if (rc && rc != -ENODEV) {
-		kvm_riscv_nacl_exit();
-		return rc;
-	}
+	if (rc && rc != -ENODEV)
+		goto err_exit_nacl;
 
 	kvm_info("hypervisor extension available\n");
 
@@ -263,6 +267,10 @@ err_unregister_cpu_pm:
 		cpu_pm_unregister_notifier(&kvm_riscv_cpu_pm_nb);
 err_teardown:
 	kvm_riscv_teardown();
+err_exit_nacl:
+	kvm_riscv_nacl_exit();
+err_unregister_backend:
+	kvm_riscv_backend_unregister(&kvm_riscv_h_ops);
 	return rc;
 }
 module_init(riscv_kvm_init);
@@ -276,5 +284,9 @@ static void __exit riscv_kvm_exit(void)
 		cpu_pm_unregister_notifier(&kvm_riscv_cpu_pm_nb);
 
 	kvm_riscv_teardown();
+	kvm_riscv_backend_unregister(&kvm_riscv_h_ops);
 }
 module_exit(riscv_kvm_exit);
+
+MODULE_LICENSE("GPL");
+MODULE_DESCRIPTION("RISC-V Hypervisor extension KVM backend");

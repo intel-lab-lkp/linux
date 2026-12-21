@@ -31,8 +31,10 @@ static DEFINE_PER_CPU(struct aia_hgei_control, aia_hgei);
 static int hgei_parent_irq;
 
 atomic_t kvm_riscv_aia_nr_hgei;
+EXPORT_SYMBOL_GPL(kvm_riscv_aia_nr_hgei);
 unsigned int kvm_riscv_aia_max_ids;
 DEFINE_STATIC_KEY_FALSE(kvm_riscv_aia_available);
+EXPORT_SYMBOL_GPL(kvm_riscv_aia_available);
 
 static inline unsigned long aia_hvictl_value(bool ext_irq_pending)
 {
@@ -78,6 +80,8 @@ void kvm_riscv_vcpu_aia_sync_interrupts(struct kvm_vcpu *vcpu)
 	if (kvm_riscv_aia_available())
 		csr->vsieh = ncsr_read(CSR_VSIEH);
 }
+EXPORT_SYMBOL_GPL(kvm_riscv_vcpu_aia_flush_interrupts);
+EXPORT_SYMBOL_GPL(kvm_riscv_vcpu_aia_sync_interrupts);
 #endif
 
 bool kvm_riscv_vcpu_aia_has_interrupts(struct kvm_vcpu *vcpu, u64 mask)
@@ -111,6 +115,7 @@ bool kvm_riscv_vcpu_aia_has_interrupts(struct kvm_vcpu *vcpu, u64 mask)
 
 	return kvm_riscv_vcpu_aia_imsic_has_interrupt(vcpu);
 }
+EXPORT_SYMBOL_GPL(kvm_riscv_vcpu_aia_has_interrupts);
 
 void kvm_riscv_vcpu_aia_update_hvip(struct kvm_vcpu *vcpu)
 {
@@ -124,6 +129,7 @@ void kvm_riscv_vcpu_aia_update_hvip(struct kvm_vcpu *vcpu)
 #endif
 	ncsr_write(CSR_HVICTL, aia_hvictl_value(!!(csr->hvip & BIT(IRQ_VS_EXT))));
 }
+EXPORT_SYMBOL_GPL(kvm_riscv_vcpu_aia_update_hvip);
 
 void kvm_riscv_vcpu_aia_load(struct kvm_vcpu *vcpu, int cpu)
 {
@@ -159,6 +165,7 @@ void kvm_riscv_vcpu_aia_load(struct kvm_vcpu *vcpu, int cpu)
 	if (kvm_riscv_aia_initialized(vcpu->kvm))
 		kvm_riscv_vcpu_aia_imsic_load(vcpu, cpu);
 }
+EXPORT_SYMBOL_GPL(kvm_riscv_vcpu_aia_load);
 
 void kvm_riscv_vcpu_aia_put(struct kvm_vcpu *vcpu)
 {
@@ -194,6 +201,7 @@ void kvm_riscv_vcpu_aia_put(struct kvm_vcpu *vcpu)
 #endif
 	}
 }
+EXPORT_SYMBOL_GPL(kvm_riscv_vcpu_aia_put);
 
 int kvm_riscv_vcpu_aia_get_csr(struct kvm_vcpu *vcpu,
 			       unsigned long reg_num,
@@ -215,6 +223,7 @@ int kvm_riscv_vcpu_aia_get_csr(struct kvm_vcpu *vcpu,
 
 	return 0;
 }
+EXPORT_SYMBOL_GPL(kvm_riscv_vcpu_aia_get_csr);
 
 int kvm_riscv_vcpu_aia_set_csr(struct kvm_vcpu *vcpu,
 			       unsigned long reg_num,
@@ -248,6 +257,7 @@ int kvm_riscv_vcpu_aia_set_csr(struct kvm_vcpu *vcpu,
 
 	return 0;
 }
+EXPORT_SYMBOL_GPL(kvm_riscv_vcpu_aia_set_csr);
 
 int kvm_riscv_vcpu_aia_rmw_topei(struct kvm_vcpu *vcpu,
 				 unsigned int csr_num,
@@ -266,6 +276,7 @@ int kvm_riscv_vcpu_aia_rmw_topei(struct kvm_vcpu *vcpu,
 	return kvm_riscv_vcpu_aia_imsic_rmw(vcpu, KVM_RISCV_AIA_IMSIC_TOPEI,
 					    val, new_val, wr_mask);
 }
+EXPORT_SYMBOL_GPL(kvm_riscv_vcpu_aia_rmw_topei);
 
 /*
  * External IRQ priority always read-only zero. This means default
@@ -431,6 +442,7 @@ int kvm_riscv_vcpu_aia_rmw_ireg(struct kvm_vcpu *vcpu, unsigned int csr_num,
 	/* We can't handle it here so redirect to user space */
 	return KVM_INSN_EXIT_TO_USER_SPACE;
 }
+EXPORT_SYMBOL_GPL(kvm_riscv_vcpu_aia_rmw_ireg);
 
 int kvm_riscv_aia_alloc_hgei(int cpu, struct kvm_vcpu *owner,
 			     void __iomem **hgei_va, phys_addr_t *hgei_pa)
@@ -578,6 +590,7 @@ void kvm_riscv_aia_pm_exit(void)
 	if (__riscv_isa_extension_available(NULL, RISCV_ISA_EXT_SSCOFPMF))
 		csr_set(CSR_HVIEN, BIT(IRQ_PMU_OVF));
 }
+EXPORT_SYMBOL_GPL(kvm_riscv_aia_pm_exit);
 
 void kvm_riscv_aia_pm_enter(void)
 {
@@ -594,6 +607,7 @@ void kvm_riscv_aia_pm_enter(void)
 	hgctrl = this_cpu_ptr(&aia_hgei);
 	hgctrl->saved_hgeie = csr_read(CSR_HGEIE);
 }
+EXPORT_SYMBOL_GPL(kvm_riscv_aia_pm_enter);
 
 void kvm_riscv_aia_enable(void)
 {
@@ -658,6 +672,7 @@ void kvm_riscv_aia_enable(void)
 	if (__riscv_isa_extension_available(NULL, RISCV_ISA_EXT_SSCOFPMF))
 		csr_set(CSR_HVIEN, BIT(IRQ_PMU_OVF));
 }
+EXPORT_SYMBOL_GPL(kvm_riscv_aia_enable);
 
 void kvm_riscv_aia_disable(void)
 {
@@ -710,6 +725,7 @@ void kvm_riscv_aia_disable(void)
 
 	put_cpu_ptr(&aia_hgei);
 }
+EXPORT_SYMBOL_GPL(kvm_riscv_aia_disable);
 
 int kvm_riscv_aia_init(void)
 {
@@ -749,6 +765,7 @@ int kvm_riscv_aia_init(void)
 
 	return 0;
 }
+EXPORT_SYMBOL_GPL(kvm_riscv_aia_init);
 
 void kvm_riscv_aia_exit(void)
 {
@@ -760,4 +777,8 @@ void kvm_riscv_aia_exit(void)
 
 	/* Cleanup the HGEI state */
 	aia_hgei_exit();
+	static_branch_disable(&kvm_riscv_aia_available);
 }
+EXPORT_SYMBOL_GPL(kvm_riscv_aia_exit);
+
+

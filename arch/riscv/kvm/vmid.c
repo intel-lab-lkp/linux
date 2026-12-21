@@ -13,6 +13,8 @@
 #include <linux/module.h>
 #include <linux/smp.h>
 #include <linux/kvm_host.h>
+#include <asm/kvm_riscv_ops.h>
+#include "h_ops.h"
 #include <asm/csr.h>
 #include <asm/kvm_mmu.h>
 #include <asm/kvm_tlb.h>

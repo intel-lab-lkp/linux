@@ -11,6 +11,8 @@
 #include <linux/overflow.h>
 #include <linux/smp.h>
 #include <linux/kvm_host.h>
+#include <asm/kvm_riscv_ops.h>
+#include "h_ops.h"
 #include <asm/cacheflush.h>
 #include <asm/csr.h>
 #include <asm/cpufeature.h>
@@ -550,7 +552,7 @@ void kvm_riscv_hfence_vvma_all(struct kvm *kvm,
 			    KVM_REQ_HFENCE_VVMA_ALL, &data);
 }
 
-int kvm_arch_flush_remote_tlbs_range(struct kvm *kvm, gfn_t gfn, u64 nr_pages)
+int kvm_h_flush_remote_tlbs_range(struct kvm *kvm, gfn_t gfn, u64 nr_pages)
 {
 	kvm_riscv_hfence_gvma_vmid_gpa(kvm, -1UL, 0,
 				       gfn << PAGE_SHIFT, nr_pages << PAGE_SHIFT,

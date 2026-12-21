@@ -7,6 +7,8 @@
  */
 
 #include <linux/kvm_host.h>
+#include <asm/kvm_riscv_ops.h>
+#include "h_ops.h"
 #include <asm/csr.h>
 #include <asm/insn-def.h>
 #include <asm/kvm_mmu.h>
