@@ -1464,6 +1464,7 @@ enum {
 	IFLA_VXLAN_LABEL_POLICY, /* IPv6 flow label policy; ifla_vxlan_label_policy */
 	IFLA_VXLAN_RESERVED_BITS,
 	IFLA_VXLAN_MC_ROUTE,
+	IFLA_VXLAN_GBP_SRC, /* GBP source; ifla_vxlan_gbp_src */
 	__IFLA_VXLAN_MAX
 };
 #define IFLA_VXLAN_MAX	(__IFLA_VXLAN_MAX - 1)
@@ -1486,6 +1487,13 @@ enum ifla_vxlan_label_policy {
 	VXLAN_LABEL_INHERIT = 1,
 	__VXLAN_LABEL_END,
 	VXLAN_LABEL_MAX = __VXLAN_LABEL_END - 1,
+};
+
+enum ifla_vxlan_gbp_src {
+	VXLAN_GBP_SRC_NONE = 0,
+	VXLAN_GBP_SRC_MARK = 1,
+	__VXLAN_GBP_SRC_END,
+	VXLAN_GBP_SRC_MAX = __VXLAN_GBP_SRC_END - 1,
 };
 
 /* GENEVE section */

@@ -2500,6 +2500,8 @@ void vxlan_xmit_one(struct sk_buff *skb, struct net_device *dev,
 			if (info->options_len < sizeof(*md))
 				goto drop;
 			md = ip_tunnel_info_opts(info);
+		} else if (cfg->gbp_src == VXLAN_GBP_SRC_MARK) {
+			md->gbp = skb->mark;
 		}
 		ttl = info->key.ttl;
 		tos = info->key.tos;
@@ -3554,6 +3556,8 @@ static const struct nla_policy vxlan_policy[IFLA_VXLAN_MAX + 1] = {
 	[IFLA_VXLAN_LABEL_POLICY]       = NLA_POLICY_MAX(NLA_U32, VXLAN_LABEL_MAX),
 	[IFLA_VXLAN_RESERVED_BITS] = NLA_POLICY_EXACT_LEN(sizeof(struct vxlanhdr)),
 	[IFLA_VXLAN_MC_ROUTE]		= NLA_POLICY_MAX(NLA_U8, 1),
+	[IFLA_VXLAN_GBP_SRC]		= NLA_POLICY_MAX(NLA_U32,
+							 VXLAN_GBP_SRC_MAX),
 };
 
 static int vxlan_validate(struct nlattr *tb[], struct nlattr *data[],
@@ -3945,6 +3949,14 @@ static int vxlan_config_validate(struct net *src_net, struct vxlan_config *conf,
 		return -EINVAL;
 	}
 
+	if (conf->gbp_src &&
+	    (conf->flags & (VXLAN_F_GBP | VXLAN_F_COLLECT_METADATA)) !=
+	    (VXLAN_F_GBP | VXLAN_F_COLLECT_METADATA)) {
+		NL_SET_ERR_MSG(extack,
+			       "GBP source needs GBP and collect metadata mode");
+		return -EINVAL;
+	}
+
 	if (conf->remote_ifindex) {
 		struct net_device *lowerdev;
 
@@ -4293,6 +4305,8 @@ static int vxlan_nl2conf(struct nlattr *tb[], struct nlattr *data[],
 			     IPV6_FLOWLABEL_MASK;
 	if (data[IFLA_VXLAN_LABEL_POLICY])
 		conf->label_policy = nla_get_u32(data[IFLA_VXLAN_LABEL_POLICY]);
+	if (data[IFLA_VXLAN_GBP_SRC])
+		conf->gbp_src = nla_get_u32(data[IFLA_VXLAN_GBP_SRC]);
 
 	if (data[IFLA_VXLAN_LEARNING]) {
 		err = vxlan_nl2flag(conf, data, IFLA_VXLAN_LEARNING,
@@ -4710,6 +4724,7 @@ static size_t vxlan_get_size(const struct net_device *dev)
 		nla_total_size(sizeof(__u8)) +	/* IFLA_VXLAN_DF */
 		nla_total_size(sizeof(__be32)) + /* IFLA_VXLAN_LABEL */
 		nla_total_size(sizeof(__u32)) +  /* IFLA_VXLAN_LABEL_POLICY */
+		nla_total_size(sizeof(__u32)) +  /* IFLA_VXLAN_GBP_SRC */
 		nla_total_size(sizeof(__u8)) +	/* IFLA_VXLAN_LEARNING */
 		nla_total_size(sizeof(__u8)) +	/* IFLA_VXLAN_PROXY */
 		nla_total_size(sizeof(__u8)) +	/* IFLA_VXLAN_RSC */
@@ -4821,6 +4836,11 @@ static int vxlan_fill_info(struct sk_buff *skb, const struct net_device *dev)
 
 	if (cfg->flags & VXLAN_F_GBP &&
 	    nla_put_flag(skb, IFLA_VXLAN_GBP))
+		goto nla_put_failure;
+
+	if ((cfg->flags & (VXLAN_F_GBP | VXLAN_F_COLLECT_METADATA)) ==
+	    (VXLAN_F_GBP | VXLAN_F_COLLECT_METADATA) &&
+	    nla_put_u32(skb, IFLA_VXLAN_GBP_SRC, cfg->gbp_src))
 		goto nla_put_failure;
 
 	if (cfg->flags & VXLAN_F_GPE &&

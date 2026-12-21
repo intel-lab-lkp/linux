@@ -222,6 +222,7 @@ struct vxlan_config {
 	u8				ttl;
 	__be32				label;
 	enum ifla_vxlan_label_policy	label_policy;
+	enum ifla_vxlan_gbp_src		gbp_src;
 	u32				flags;
 	unsigned long			age_interval;
 	unsigned int			addrmax;
