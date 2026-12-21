@@ -299,7 +299,7 @@ out:
 static bool key_gc_needed(struct key_type * const *types)
 {
 	for (; *types; types++)
-		if (atomic_read_acquire(&(*types)->nr_keys))
+		if (key_type_in_use(*types))
 			return true;
 	return false;
 }

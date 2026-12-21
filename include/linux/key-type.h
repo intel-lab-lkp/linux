@@ -173,6 +173,11 @@ struct key_type {
 
 extern struct key_type key_type_keyring;
 
+/* Includes restrictions and keys awaiting destruction. */
+static inline bool key_type_in_use(const struct key_type *type)
+{
+	return atomic_read_acquire(&type->nr_keys) != 0;
+}
 extern int register_key_type(struct key_type *ktype);
 extern void unregister_key_type(struct key_type *ktype);
 

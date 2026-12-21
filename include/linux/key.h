@@ -429,6 +429,12 @@ void __key_gc_flush(struct key_type * const *types);
 #define key_gc_flush(...) \
 	__key_gc_flush((struct key_type *[]){ __VA_ARGS__, NULL })
 
+#ifdef CONFIG_KEYS_REQUEST_CACHE
+void key_drop_cached_request(const struct key_type *type);
+#else
+static inline void key_drop_cached_request(const struct key_type *type) {}
+#endif
+
 extern key_ref_t keyring_search(key_ref_t keyring,
 				struct key_type *type,
 				const char *description,

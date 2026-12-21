@@ -47,6 +47,20 @@ static void cache_requested_key(struct key *key)
 #endif
 }
 
+#ifdef CONFIG_KEYS_REQUEST_CACHE
+/* Drop the current task's reference before flushing a key type. */
+void key_drop_cached_request(const struct key_type *type)
+{
+	struct key *key = current->cached_requested_key;
+
+	if (key && key->type == type) {
+		current->cached_requested_key = NULL;
+		key_put(key);
+	}
+}
+EXPORT_SYMBOL_GPL(key_drop_cached_request);
+#endif
+
 /**
  * complete_request_key - Complete the construction of a key.
  * @authkey: The authorisation key.
