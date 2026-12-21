@@ -4986,8 +4986,10 @@ static void break_stripe_batch_list(struct stripe_head *head_sh,
 		for (i = 0; i < sh->disks; i++) {
 			if (test_and_clear_bit(R5_Overlap, &sh->dev[i].flags))
 				wake_up_bit(&sh->dev[i].flags, R5_Overlap);
-			sh->dev[i].flags = READ_ONCE(head_sh->dev[i].flags) &
-				(~((1 << R5_WriteError) | (1 << R5_Overlap)));
+			set_mask_bits(&sh->dev[i].flags,
+				      ~(BIT(R5_WriteError) | BIT(R5_Overlap)),
+				      READ_ONCE(head_sh->dev[i].flags) &
+				      ~(BIT(R5_WriteError) | BIT(R5_Overlap)));
 		}
 		sh->batch_head = NULL;
 		spin_unlock_irq(&sh->stripe_lock);
