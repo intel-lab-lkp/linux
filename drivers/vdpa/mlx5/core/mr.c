@@ -120,14 +120,14 @@ static u64 map_start(struct vhost_iotlb_map *map, struct mlx5_vdpa_direct_mr *mr
 	return max_t(u64, map->start, mr->start);
 }
 
-static u64 map_end(struct vhost_iotlb_map *map, struct mlx5_vdpa_direct_mr *mr)
+static u64 map_last(struct vhost_iotlb_map *map, struct mlx5_vdpa_direct_mr *mr)
 {
-	return min_t(u64, map->last + 1, mr->end);
+	return min_t(u64, map->last, mr->end - 1);
 }
 
 static u64 maplen(struct vhost_iotlb_map *map, struct mlx5_vdpa_direct_mr *mr)
 {
-	return map_end(map, mr) - map_start(map, mr);
+	return map_last(map, mr) - map_start(map, mr) + 1;
 }
 
 #define MLX5_VDPA_INVALID_START_ADDR ((u64)-1)
