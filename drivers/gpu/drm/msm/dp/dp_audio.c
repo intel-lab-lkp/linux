@@ -363,15 +363,3 @@ struct msm_dp_audio *msm_dp_audio_get(struct platform_device *pdev,
 error:
 	return ERR_PTR(rc);
 }
-
-void msm_dp_audio_put(struct msm_dp_audio *msm_dp_audio)
-{
-	struct msm_dp_audio_private *audio;
-
-	if (!msm_dp_audio)
-		return;
-
-	audio = container_of(msm_dp_audio, struct msm_dp_audio_private, msm_dp_audio);
-
-	devm_kfree(&audio->pdev->dev, audio);
-}

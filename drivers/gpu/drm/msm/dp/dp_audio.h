@@ -36,15 +36,6 @@ struct msm_dp_audio {
 struct msm_dp_audio *msm_dp_audio_get(struct platform_device *pdev,
 			      void __iomem *link_base);
 
-/**
- * msm_dp_audio_put()
- *
- * Cleans the msm_dp_audio instance.
- *
- * @msm_dp_audio: an instance of msm_dp_audio.
- */
-void msm_dp_audio_put(struct msm_dp_audio *msm_dp_audio);
-
 int msm_dp_audio_prepare(struct drm_bridge *bridge,
 			 struct drm_connector *connector,
 			 struct hdmi_codec_daifmt *daifmt,

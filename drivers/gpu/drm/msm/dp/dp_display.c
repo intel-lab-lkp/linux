@@ -547,11 +547,6 @@ static int msm_dp_irq_hpd_handle(struct msm_dp_display_private *dp)
 	return rc;
 }
 
-static void msm_dp_display_deinit_sub_modules(struct msm_dp_display_private *dp)
-{
-	msm_dp_audio_put(dp->audio);
-}
-
 static int msm_dp_init_sub_modules(struct msm_dp_display_private *dp)
 {
 	int rc = 0;
@@ -1345,37 +1340,30 @@ static int msm_dp_display_probe(struct platform_device *pdev)
 
 	rc = devm_pm_runtime_enable(&pdev->dev);
 	if (rc)
-		goto err;
+		return rc;
 
 	rc = msm_dp_display_request_irq(dp);
 	if (rc)
-		goto err;
+		return rc;
 
 	if (dp->msm_dp_display.is_edp) {
 		rc = devm_of_dp_aux_populate_bus(dp->aux, msm_dp_auxbus_done_probe);
 		if (rc) {
 			DRM_ERROR("eDP auxbus population failed, rc=%d\n", rc);
-			goto err;
+			return rc;
 		}
 	} else {
 		rc = msm_dp_display_probe_tail(&pdev->dev);
 		if (rc)
-			goto err;
+			return rc;
 	}
 
-	return rc;
-
-err:
-	msm_dp_display_deinit_sub_modules(dp);
 	return rc;
 }
 
 static void msm_dp_display_remove(struct platform_device *pdev)
 {
-	struct msm_dp_display_private *dp = dev_get_dp_display_private(&pdev->dev);
-
 	component_del(&pdev->dev, &msm_dp_display_comp_ops);
-	msm_dp_display_deinit_sub_modules(dp);
 }
 
 static int msm_dp_pm_runtime_suspend(struct device *dev)
