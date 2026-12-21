@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * An I2C driver for Ricoh RS5C372, R2025S/D and RV5C38[67] RTCs
+ * An I2C driver for Ricoh RS5C372, R2025S/D and RV5C38[67] RTCs,
+ * and the compatible ROHM BU9873
  *
  * Copyright (C) 2005 Pavel Mironchik <pmironchik@optifacio.net>
  * Copyright (C) 2006 Tower Technologies
@@ -67,6 +68,7 @@
 
 enum rtc_type {
 	rtc_undef = 0,
+	rtc_bu9873,
 	rtc_r2025sd,
 	rtc_r2221tl,
 	rtc_r2223x,
@@ -77,6 +79,7 @@ enum rtc_type {
 };
 
 static const struct i2c_device_id rs5c372_id[] = {
+	{ .name = "bu9873", .driver_data = rtc_bu9873 },
 	{ .name = "r2025sd", .driver_data = rtc_r2025sd },
 	{ .name = "r2221tl", .driver_data = rtc_r2221tl },
 	{ .name = "r2223x", .driver_data = rtc_r2223x },
@@ -89,6 +92,10 @@ static const struct i2c_device_id rs5c372_id[] = {
 MODULE_DEVICE_TABLE(i2c, rs5c372_id);
 
 static const __maybe_unused struct of_device_id rs5c372_of_match[] = {
+	{
+		.compatible = "rohm,bu9873",
+		.data = (void *)rtc_bu9873
+	},
 	{
 		.compatible = "ricoh,r2025sd",
 		.data = (void *)rtc_r2025sd
@@ -777,6 +784,7 @@ static int rs5c_oscillator_setup(struct rs5c372 *rs5c372)
 
 	/* use 24hr mode */
 	switch (rs5c372->type) {
+	case rtc_bu9873:
 	case rtc_rs5c372a:
 	case rtc_rs5c372b:
 		buf[1] |= RS5C372_CTRL2_24;
@@ -872,9 +880,11 @@ static int rs5c372_probe(struct i2c_client *client)
 
 	/* clock may be set for am/pm or 24 hr time */
 	switch (rs5c372->type) {
+	case rtc_bu9873:
 	case rtc_rs5c372a:
 	case rtc_rs5c372b:
-		/* alarm uses ALARM_A; and nINTRA on 372a, nINTR on 372b.
+		/* alarm uses ALARM_A; and nINTRA on 372a, nINTR on 372b,
+		 * INTRB on bu9873.
 		 * so does periodic irq, except some 327a modes.
 		 */
 		if (rs5c372->regs[RS5C_REG_CTRL2] & RS5C372_CTRL2_24)
