@@ -31,6 +31,7 @@
 #define AP_QUEUE_IN_USE "in use"
 
 #define AP_RESET_INTERVAL		20	/* Reset sleep interval (20ms)		*/
+#define VFIOAP_RESET_TIMEOUT		2000	/* Max wait for reset to complete (2s)	*/
 
 static int vfio_ap_mdev_reset_queues(struct ap_matrix_mdev *matrix_mdev);
 static int vfio_ap_mdev_reset_qlist(struct list_head *qlist);
@@ -1971,6 +1972,38 @@ static int apq_status_check(int apqn, struct ap_queue_status *status)
 	}
 }
 
+/*
+ * Record the status of a ZAPQ and act on it.
+ *
+ * Returns true if the ZAPQ was accepted (or is still pending) and the caller
+ * must verify completion with TAPQ. Returns false if the outcome is final and
+ * the AQIC resources have already been dealt with; q->reset_status holds the
+ * ZAPQ status so the queue is not passable.
+ */
+static bool vfio_ap_zapq_status_check(struct vfio_ap_queue *q,
+				      struct ap_queue_status status)
+{
+	memcpy(&q->reset_status, &status, sizeof(status));
+	switch (status.response_code) {
+	case AP_RESPONSE_NORMAL:
+	case AP_RESPONSE_RESET_IN_PROGRESS:
+	case AP_RESPONSE_BUSY:
+	case AP_RESPONSE_STATE_CHANGE_IN_PROGRESS:
+		return true;
+	case AP_RESPONSE_DECONFIGURED:
+	case AP_RESPONSE_CHECKSTOPPED:
+	case AP_RESPONSE_Q_NOT_AVAIL:
+		vfio_ap_free_aqic_resources(q);
+		return false;
+	default:
+		WARN(true,
+		     "PQAP/ZAPQ for %02x.%04x failed with invalid rc=%u\n",
+		     AP_QID_CARD(q->apqn), AP_QID_QUEUE(q->apqn),
+		     status.response_code);
+		return false;
+	}
+}
+
 #define WAIT_MSG "Waited %dms for reset of queue %02x.%04x (%u, %u, %u)"
 
 static void apq_reset_check(struct work_struct *reset_work)
@@ -2002,6 +2035,28 @@ static void apq_reset_check(struct work_struct *reset_work)
 			vfio_ap_free_aqic_resources(q);
 			return;
 		}
+		if (ret == 0 &&
+		    q->reset_status.response_code == AP_RESPONSE_NORMAL) {
+			/* Tapq rc is 0, and the last zapq was accepted. */
+			memcpy(&q->reset_status, &status, sizeof(status));
+			if (q->saved_isc != VFIO_AP_ISC_INVALID)
+				vfio_ap_free_aqic_resources(q);
+			return;
+		}
+		if (elapsed >= VFIOAP_RESET_TIMEOUT) {
+			/*
+			 * Reset timed out. The queue could still be active so
+			 * leak AQIC resources rather than risk wild DMA write.
+			 */
+			pr_warn_ratelimited("Reset timed out for APQN %02x.%04x: leaking NIB page to prevent host crash\n",
+					    AP_QID_CARD(q->apqn),
+					    AP_QID_QUEUE(q->apqn));
+			memcpy(&q->reset_status, &status, sizeof(status));
+			if (!q->reset_status.response_code)
+				/* Record BUSY status so queue is not passable. */
+				q->reset_status.response_code = AP_RESPONSE_BUSY;
+			return;
+		}
 		if (ret == -EBUSY) {
 			pr_notice_ratelimited(WAIT_MSG, elapsed,
 					      AP_QID_CARD(q->apqn),
@@ -2009,19 +2064,18 @@ static void apq_reset_check(struct work_struct *reset_work)
 					      status.response_code,
 					      status.queue_empty,
 					      status.irq_enabled);
-		} else {
-			if (q->reset_status.response_code == AP_RESPONSE_RESET_IN_PROGRESS ||
-			    q->reset_status.response_code == AP_RESPONSE_BUSY ||
-			    q->reset_status.response_code == AP_RESPONSE_STATE_CHANGE_IN_PROGRESS ||
-			    ret == -EAGAIN) {
-				status = ap_zapq(q->apqn, 0);
-				memcpy(&q->reset_status, &status, sizeof(status));
-				continue;
-			}
-			if (q->saved_isc != VFIO_AP_ISC_INVALID)
-				vfio_ap_free_aqic_resources(q);
-			break;
+			continue;
 		}
+
+		/*
+		 * ret == -EAGAIN, or ret == 0 and our previous ZAPQ was rejected.
+		 * because the queue was busy and is now available. That means
+		 * whatever condition was blocking our last zapq has cleared, and
+		 * we're free to try again.
+		 */
+		status = ap_zapq(q->apqn, 0);
+		if (!vfio_ap_zapq_status_check(q, status))
+			return;
 	}
 }
 
@@ -2032,28 +2086,9 @@ static void vfio_ap_mdev_reset_queue(struct vfio_ap_queue *q)
 	if (!q)
 		return;
 	status = ap_zapq(q->apqn, 0);
-	memcpy(&q->reset_status, &status, sizeof(status));
-	switch (status.response_code) {
-	case AP_RESPONSE_NORMAL:
-	case AP_RESPONSE_RESET_IN_PROGRESS:
-	case AP_RESPONSE_BUSY:
-	case AP_RESPONSE_STATE_CHANGE_IN_PROGRESS:
-		/*
-		 * Let's verify whether the ZAPQ completed successfully on a work queue.
-		 */
+	if (vfio_ap_zapq_status_check(q, status))
+		/* Verify whether the ZAPQ completed successfully on a work queue. */
 		queue_work(system_long_wq, &q->reset_work);
-		break;
-	case AP_RESPONSE_DECONFIGURED:
-	case AP_RESPONSE_CHECKSTOPPED:
-	case AP_RESPONSE_Q_NOT_AVAIL:
-		vfio_ap_free_aqic_resources(q);
-		break;
-	default:
-		WARN(true,
-		     "PQAP/ZAPQ for %02x.%04x failed with invalid rc=%u\n",
-		     AP_QID_CARD(q->apqn), AP_QID_QUEUE(q->apqn),
-		     status.response_code);
-	}
 }
 
 static int vfio_ap_mdev_reset_queues(struct ap_matrix_mdev *matrix_mdev)
