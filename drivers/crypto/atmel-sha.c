@@ -60,6 +60,7 @@
 #define SHA_FLAGS_RESTORE	BIT(25)
 #define SHA_FLAGS_IDATAR0	BIT(26)
 #define SHA_FLAGS_WAIT_DATARDY	BIT(27)
+#define SHA_FLAGS_ASYNC		BIT(28)
 
 #define SHA_OP_INIT	0
 #define SHA_OP_UPDATE	1
@@ -283,14 +284,26 @@ static inline void atmel_sha_write(struct atmel_sha_dev *dd,
 static inline int atmel_sha_complete(struct atmel_sha_dev *dd, int err)
 {
 	struct ahash_request *req = dd->req;
-
-	dd->flags &= ~(SHA_FLAGS_BUSY | SHA_FLAGS_FINAL | SHA_FLAGS_CPU |
-		       SHA_FLAGS_DMA_READY | SHA_FLAGS_OUTPUT_READY |
-		       SHA_FLAGS_DUMP_REG);
+	struct atmel_sha_reqctx *ctx = ahash_request_ctx(req);
+	unsigned long flags;
+	bool is_async, force_complete;
 
 	clk_disable(dd->iclk);
 
-	if ((dd->is_async || dd->force_complete) && req->base.complete)
+	is_async = dd->is_async;
+	force_complete = dd->force_complete;
+	if (is_async)
+		ctx->flags |= SHA_FLAGS_ASYNC;
+	else
+		ctx->flags &= ~SHA_FLAGS_ASYNC;
+
+	spin_lock_irqsave(&dd->lock, flags);
+	dd->flags &= ~(SHA_FLAGS_BUSY | SHA_FLAGS_FINAL | SHA_FLAGS_CPU |
+		       SHA_FLAGS_DMA_READY | SHA_FLAGS_OUTPUT_READY |
+		       SHA_FLAGS_DUMP_REG);
+	spin_unlock_irqrestore(&dd->lock, flags);
+
+	if ((is_async || force_complete) && req->base.complete)
 		ahash_request_complete(req, err);
 
 	/* handle new request */
@@ -2123,9 +2136,10 @@ struct atmel_sha_authenc_reqctx {
 static void atmel_sha_authenc_complete(void *data, int err)
 {
 	struct ahash_request *req = data;
-	struct atmel_sha_authenc_reqctx *authctx  = ahash_request_ctx(req);
+	struct atmel_sha_authenc_reqctx *authctx = ahash_request_ctx(req);
+	bool is_async = authctx->base.flags & SHA_FLAGS_ASYNC;
 
-	authctx->cb(authctx->aes_dev, err, authctx->base.dd->is_async);
+	authctx->cb(authctx->aes_dev, err, is_async);
 }
 
 static int atmel_sha_authenc_start(struct atmel_sha_dev *dd)
