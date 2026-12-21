@@ -1994,7 +1994,7 @@ static int bch_btree_check_thread(void *arg)
 				 */
 				atomic_set(&check_state->enough, 1);
 				/* Update check_state->enough earlier */
-				smp_mb__after_atomic();
+				smp_mb();
 				goto out;
 			}
 			skip_nr--;
@@ -2084,7 +2084,7 @@ int bch_btree_check(struct cache_set *c)
 	 */
 	for (i = 0; i < check_state.total_threads; i++) {
 		/* fetch latest check_state.enough earlier */
-		smp_mb__before_atomic();
+		smp_mb();
 		if (atomic_read(&check_state.enough))
 			break;
 
