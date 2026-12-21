@@ -21,6 +21,7 @@
 #include <linux/netfs.h>
 #include <linux/fscache.h>
 #include <linux/hashtable.h>
+#include <linux/llist.h>
 
 #include <linux/ceph/libceph.h>
 #include "crypto.h"
@@ -171,6 +172,13 @@ struct ceph_fs_client {
 
 	struct workqueue_struct *inode_wq;
 	struct workqueue_struct *cap_wq;
+
+	/*
+	 * points to ceph_inode_info.i_iput_node; each pending inode
+	 * put owns one inode reference
+	 */
+	struct llist_head iput_list;
+	struct work_struct iput_work;
 
 	DECLARE_HASHTABLE(async_unlink_conflict, CEPH_ASYNC_CREATE_CONFLICT_BITS);
 	spinlock_t async_unlink_conflict_lock;
@@ -542,6 +550,9 @@ struct ceph_inode_info {
 
 	struct work_struct i_work;
 	unsigned long  i_work_mask;
+
+	/* hook for ceph_fs_client.iput_list */
+	struct llist_node i_iput_node;
 
 #ifdef CONFIG_FS_ENCRYPTION
 	struct fscrypt_inode_info *i_crypt_info;
@@ -1249,6 +1260,10 @@ static inline void ceph_queue_flush_snaps(struct inode *inode)
 {
 	ceph_queue_inode_work(inode, CEPH_I_WORK_FLUSH_SNAPS);
 }
+
+void ceph_iput_async(struct inode *inode);
+void ceph_iput_work(struct work_struct *work);
+void ceph_flush_inode_workqueue(struct ceph_fs_client *fsc);
 
 extern int ceph_try_to_choose_auth_mds(struct inode *inode, int mask);
 int __ceph_do_getattr(struct inode *inode, struct folio *locked_folio,

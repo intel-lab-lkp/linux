@@ -1834,7 +1834,7 @@ retry_lookup:
 			if (inode_state_read_once(in) & I_NEW)
 				discard_new_inode(in);
 			else
-				iput(in);
+				ceph_iput_async(in);
 			goto done;
 		}
 		if (inode_state_read_once(in) & I_NEW)
@@ -2014,7 +2014,7 @@ done:
 		if (inode_state_read_once(parent_dir) & I_NEW)
 			iget_failed(parent_dir);
 		else
-			iput(parent_dir);
+			ceph_iput_async(parent_dir);
 	}
 	doutc(cl, "done err=%d\n", err);
 	return err;
@@ -2059,7 +2059,7 @@ static int readdir_prepopulate_inodes_only(struct ceph_mds_request *req,
 			unlock_new_inode(in);
 		}
 
-		iput(in);
+		ceph_iput_async(in);
 	}
 
 	return err;
@@ -2267,7 +2267,7 @@ retry_lookup:
 					ihold(in);
 					discard_new_inode(in);
 				}
-				iput(in);
+				ceph_iput_async(in);
 			}
 			d_drop(dn);
 			err = ret;
@@ -2280,7 +2280,7 @@ retry_lookup:
 			if (ceph_security_xattr_deadlock(in)) {
 				doutc(cl, " skip splicing dn %p to inode %p"
 				      " (security xattr deadlock)\n", dn, in);
-				iput(in);
+				ceph_iput_async(in);
 				skipped++;
 				goto next_item;
 			}
@@ -2351,6 +2351,73 @@ void ceph_queue_inode_work(struct inode *inode, int work_bit)
 		      inode, ceph_vinop(inode), ci->i_work_mask);
 		iput(inode);
 	}
+}
+
+void ceph_iput_work(struct work_struct *work)
+{
+	struct ceph_fs_client *fsc = container_of(work, struct ceph_fs_client,
+					       iput_work);
+	struct llist_node *head;
+
+	while ((head = llist_del_all(&fsc->iput_list))) {
+		struct ceph_inode_info *ci, *next;
+
+		llist_for_each_entry_safe(ci, next, head, i_iput_node) {
+			/* hand off the reference so slow evictions can run in parallel */
+			if (!queue_work(fsc->inode_wq, &ci->i_work)) {
+				/*
+				 * Pending work may finish before we put our reference.
+				 * Defer again if ours has become the last one.
+				 */
+				ceph_iput_async(&ci->netfs.inode);
+			}
+
+			cond_resched();
+		}
+	}
+}
+
+void ceph_flush_inode_workqueue(struct ceph_fs_client *fsc)
+{
+	/* the inode work may defer more puts */
+	do {
+		/* submit pending iput() calls */
+		flush_work(&fsc->iput_work);
+
+		/* ... and the inode work they have queued */
+		flush_workqueue(fsc->inode_wq);
+	} while (!llist_empty(&fsc->iput_list));
+}
+
+/*
+ * Queue an asynchronous iput() call in a worker thread.  Use this
+ * instead of iput() in contexts where evicting the inode is unsafe.
+ * For example, inode eviction may cause deadlocks in
+ * inode_wait_for_writeback() (when called from within writeback) or
+ * in netfs_wait_for_outstanding_io() (when called from within the
+ * Ceph messenger).
+ */
+void ceph_iput_async(struct inode *inode)
+{
+	struct ceph_fs_client *fsc;
+	struct ceph_inode_info *ci;
+
+	if (unlikely(!inode))
+		return;
+
+	if (likely(atomic_add_unless(&inode->i_count, -1, 1)))
+		/* somebody else is holding another reference -
+		 * nothing left to do for us
+		 */
+		return;
+
+	fsc = ceph_inode_to_fs_client(inode);
+	ci = ceph_inode(inode);
+	doutc(fsc->client, "%p %llx.%llx\n", inode, ceph_vinop(inode));
+
+	/* donate our reference to the iput_list */
+	if (llist_add(&ci->i_iput_node, &fsc->iput_list))
+		queue_work(fsc->inode_wq, &fsc->iput_work);
 }
 
 static void ceph_do_invalidate_pages(struct inode *inode)

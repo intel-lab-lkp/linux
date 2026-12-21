@@ -452,7 +452,7 @@ out_inode:
 		if ((inode_state_read_once(dir) & I_NEW))
 			discard_new_inode(dir);
 		else
-			iput(dir);
+			ceph_iput_async(dir);
 	}
 	return ret;
 }

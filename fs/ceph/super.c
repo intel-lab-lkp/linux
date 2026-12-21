@@ -918,6 +918,8 @@ static struct ceph_fs_client *create_fs_client(struct ceph_mount_options *fsopt,
 
 	atomic_long_set(&fsc->writeback_count, 0);
 	fsc->write_congested = false;
+	init_llist_head(&fsc->iput_list);
+	INIT_WORK(&fsc->iput_work, ceph_iput_work);
 
 	err = -ENOMEM;
 	/*
@@ -954,8 +956,10 @@ fail:
 
 static void flush_fs_workqueues(struct ceph_fs_client *fsc)
 {
-	flush_workqueue(fsc->inode_wq);
+	ceph_flush_inode_workqueue(fsc);
 	flush_workqueue(fsc->cap_wq);
+	/* cap unlink work can add more inodes to iput_list */
+	ceph_flush_inode_workqueue(fsc);
 }
 
 static void destroy_fs_client(struct ceph_fs_client *fsc)
@@ -1693,6 +1697,8 @@ static void ceph_kill_sb(struct super_block *s)
 	}
 
 	mdsc->stopping = CEPH_MDSC_STOPPING_FLUSHED;
+	/* drain inode references from last message/IO handlers */
+	flush_fs_workqueues(fsc);
 	kill_anon_super(s);
 
 	fsc->client->extra_mon_dispatch = NULL;
@@ -1722,7 +1728,7 @@ int ceph_force_reconnect(struct super_block *sb)
 
 	/* Make sure all page caches get invalidated.
 	 * see remove_session_caps_cb() */
-	flush_workqueue(fsc->inode_wq);
+	ceph_flush_inode_workqueue(fsc);
 
 	/* In case that we were blocklisted. This also reset
 	 * all mon/osd connections */
