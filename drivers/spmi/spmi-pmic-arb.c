@@ -106,6 +106,9 @@ enum pmic_arb_channel {
 #define PMIC_ARB_PPID_MASK		GENMASK(11, 0)
 #define PMIC_ARB_V8_PPID_MASK		GENMASK(12, 0)
 
+#define PMIC_ARB_PPID_SID_MASK		GENMASK(12, 8)
+#define PMIC_ARB_PPID_PER_MASK		GENMASK(7, 0)
+
 /* interrupt enable bit */
 #define SPMI_PIC_ACC_ENABLE_BIT		BIT(0)
 
@@ -726,6 +729,30 @@ static void cleanup_irq(struct spmi_pmic_arb_bus *bus, u16 apid, int id)
 	writel_relaxed(irq_mask, pmic_arb->ver_ops->irq_clear(bus, apid));
 }
 
+static void pmic_arb_clear_stale_irqs(struct spmi_pmic_arb_bus *bus, u16 apid,
+				      u32 clear)
+{
+	struct spmi_pmic_arb *pmic_arb = bus->pmic_arb;
+	const struct pmic_arb_ver_ops *ver_ops = pmic_arb->ver_ops;
+	u16 ppid = bus->apid_data[apid].ppid;
+	u8 sid = FIELD_GET(PMIC_ARB_PPID_SID_MASK, ppid);
+	u8 per = FIELD_GET(PMIC_ARB_PPID_PER_MASK, ppid);
+	unsigned long status;
+	unsigned long id;
+
+	status = readl_relaxed(ver_ops->irq_status(bus, apid))
+		   & PMIC_ARB_PPID_PER_MASK;
+	status &= ~clear;
+	for_each_set_bit(id, &status, BITS_PER_BYTE) {
+		if (!irq_find_mapping(bus->domain,
+				      spec_to_hwirq(sid, per, id, apid)))
+			clear |= BIT(id);
+	}
+
+	if (clear)
+		writel_relaxed(clear, ver_ops->irq_clear(bus, apid));
+}
+
 static int periph_interrupt(struct spmi_pmic_arb_bus *bus, u16 apid)
 {
 	struct spmi_pmic_arb *pmic_arb = bus->pmic_arb;
@@ -956,6 +983,7 @@ static int qpnpint_irq_domain_activate(struct irq_domain *domain,
 	buf = BIT(irq);
 	qpnpint_spmi_write(d, QPNPINT_REG_EN_CLR, &buf, 1);
 	qpnpint_spmi_write(d, QPNPINT_REG_LATCHED_CLR, &buf, 1);
+	pmic_arb_clear_stale_irqs(bus, apid, buf);
 
 	return 0;
 }
