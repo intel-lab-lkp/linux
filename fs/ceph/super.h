@@ -240,6 +240,7 @@ struct ceph_cap {
 	};
 	u32 seq, issue_seq, mseq;
 	u32 cap_gen;      /* active/stale cycle */
+	bool resend;      /* cap message not allocated, send it again */
 	unsigned long last_used;
 	struct list_head caps_item;
 };
@@ -254,6 +255,7 @@ struct ceph_cap_flush {
 	int caps;
 	bool wake; /* wake up flush waiters when finish ? */
 	bool is_capsnap; /* true means capsnap */
+	bool unsent; /* its cap message is not queued yet, see __send_cap() */
 	struct list_head g_list; // global
 	struct list_head i_list; // per inode
 	struct ceph_inode_info *ci;
@@ -784,6 +786,10 @@ static inline u64 ceph_get_truncate_pagecache_size(const struct ceph_inode_info 
 					      * the deferred work completes
 					      */
 #define CEPH_I_EVICT_ON_FINAL_IPUT_BIT	(16) /* evict at the final iput() */
+#define CEPH_I_IDLE_CHECK_BIT		(17) /* closed while waiting to send a
+					      * cap message again; queue it for
+					      * the idle check after sending it
+					      */
 
 #define CEPH_I_DIR_ORDERED		(1 << CEPH_I_DIR_ORDERED_BIT)
 #define CEPH_I_FLUSH			(1 << CEPH_I_FLUSH_BIT)
