@@ -11594,28 +11594,42 @@ S:	Maintained
 F:	Documentation/networking/device_drivers/ethernet/google/gve.rst
 F:	drivers/net/ethernet/google
 
-GOOGLE TENSOR SoC SUPPORT
+GOOGLE TENSOR (EXYNOS) SoC SUPPORT
 M:	Peter Griffin <peter.griffin@linaro.org>
 R:	André Draszik <andre.draszik@linaro.org>
 R:	Tudor Ambarus <tudor.ambarus@linaro.org>
 L:	linux-arm-kernel@lists.infradead.org (moderated for non-subscribers)
 L:	linux-samsung-soc@vger.kernel.org
 S:	Maintained
-P:	Documentation/process/maintainer-soc-clean-dts.rst
 C:	irc://irc.oftc.net/pixel6-kernel-dev
+P:	Documentation/process/maintainer-soc-clean-dts.rst
+F:	Documentation/devicetree/bindings/arm/google.yaml
 F:	Documentation/devicetree/bindings/clock/google,gs101-clock.yaml
-F:	Documentation/devicetree/bindings/phy/google,lga-usb-phy.yaml
+F:	Documentation/devicetree/bindings/nvmem/google,gs101-otp.yaml
 F:	Documentation/devicetree/bindings/soc/google/google,gs101-pmu-intr-gen.yaml
-F:	Documentation/devicetree/bindings/usb/google,lga-dwc3.yaml
 F:	arch/arm64/boot/dts/exynos/google/
-F:	arch/arm64/boot/dts/google/
 F:	drivers/clk/samsung/clk-gs101.c
-F:	drivers/phy/phy-google-usb.c
-F:	drivers/soc/samsung/gs101-pmu.c
 F:	drivers/phy/samsung/phy-gs101-ufs.c
-F:	drivers/usb/dwc3/dwc3-google.c
+F:	drivers/soc/samsung/gs101-pmu.c
 F:	include/dt-bindings/clock/google,gs101*
+K:	(?i:gs101)
+
+GOOGLE TENSOR SoC SUPPORT
+M:	Peter Griffin <peter.griffin@linaro.org>
+R:	André Draszik <andre.draszik@linaro.org>
+R:	Tudor Ambarus <tudor.ambarus@linaro.org>
+L:	linux-arm-kernel@lists.infradead.org (moderated for non-subscribers)
+L:	google-soc@lists.linux.dev
+S:	Maintained
+P:	Documentation/process/maintainer-soc-clean-dts.rst
+F:	Documentation/devicetree/bindings/arm/google.yaml
+F:	Documentation/devicetree/bindings/phy/google,lga-usb-phy.yaml
+F:	Documentation/devicetree/bindings/usb/google,lga-dwc3.yaml
+F:	arch/arm64/boot/dts/google/
+F:	drivers/phy/phy-google-usb.c
+F:	drivers/usb/dwc3/dwc3-google.c
 K:	[gG]oogle.?[tT]ensor
+K:	google,lga
 
 GPD FAN DRIVER
 M:	Cryolitia PukNgae <cryolitia@uniontech.com>
