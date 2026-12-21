@@ -2409,7 +2409,7 @@ static int ceph_netfs_check_write_begin(struct file *file, uoff_t pos, unsigned 
  * Returns 1 with *@foliop locked, 0 if the folio has to be read as
  * usual, or an error.
  */
-static int ceph_write_begin_noread(struct file *file,
+static int ceph_write_begin_noread(const struct kiocb *iocb, struct file *file,
 				   struct address_space *mapping, loff_t pos,
 				   unsigned int len, struct folio **foliop,
 				   struct ceph_dirty_range **drp)
@@ -2427,9 +2427,8 @@ static int ceph_write_begin_noread(struct file *file,
 			return 0;
 	}
 	for (;;) {
-		folio = __filemap_get_folio(mapping, pos >> PAGE_SHIFT,
-					    FGP_WRITEBEGIN,
-					    mapping_gfp_mask(mapping));
+		folio = write_begin_get_folio(iocb, mapping, pos >> PAGE_SHIFT,
+					      len);
 		if (IS_ERR(folio))
 			return PTR_ERR(folio);
 		offset = offset_in_folio(folio, pos);
@@ -2500,8 +2499,8 @@ static int ceph_write_begin(const struct kiocb *iocb,
 
 		r = 0;
 		if (lazy)
-			r = ceph_write_begin_noread(file, mapping, pos, len,
-						    foliop, &dr);
+			r = ceph_write_begin_noread(iocb, file, mapping, pos,
+						    len, foliop, &dr);
 		if (!r)
 			r = netfs_write_begin(iocb, &ci->netfs, file,
 					      inode->i_mapping, pos, len,
