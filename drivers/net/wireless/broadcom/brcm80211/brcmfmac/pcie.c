@@ -7,6 +7,7 @@
 #include <linux/module.h>
 #include <linux/firmware.h>
 #include <linux/pci.h>
+#include <linux/suspend.h>
 #include <linux/vmalloc.h>
 #include <linux/delay.h>
 #include <linux/interrupt.h>
@@ -3060,7 +3061,7 @@ static int brcmf_pcie_pm_enter_D3(struct device *dev)
 	brcmf_dbg(PCIE, "Enter\n");
 
 	bus = dev_get_drvdata(dev);
-	/* Not running: probing it again failed. */
+	/* Not running: taken down for hibernation, or a probe failed. */
 	if (!bus)
 		return 0;
 	devinfo = bus->bus_priv.pcie->devinfo;
@@ -3099,7 +3100,7 @@ static int brcmf_pcie_pm_leave_D3(struct device *dev)
 	brcmf_dbg(PCIE, "Enter\n");
 
 	bus = dev_get_drvdata(dev);
-	/* Not running: probing it again failed. */
+	/* Not running: taken down for hibernation, or a probe failed. */
 	if (!bus)
 		return 0;
 	devinfo = bus->bus_priv.pcie->devinfo;
@@ -3134,10 +3135,97 @@ cleanup:
 }
 
 
+static struct pci_driver brcmf_pciedrvr;
+
+/* Boards whose chip stays powered while the system is hibernated and does
+ * not come back from it, see brcmf_pcie_pm_freeze().
+ */
+static const struct pci_device_id brcmf_pcie_hib_reset_devices[] = {
+	/* MacBookPro14,3 */
+	{ PCI_DEVICE_SUB(BRCM_PCIE_VENDOR_ID_BROADCOM,
+			 BRCM_PCIE_43602_DEVICE_ID, PCI_VENDOR_ID_APPLE,
+			 0x0173) },
+	{ /* end: all zeroes */ }
+};
+
+static bool brcmf_pcie_hib_reset(struct pci_dev *pdev)
+{
+	return pci_match_id(brcmf_pcie_hib_reset_devices, pdev);
+}
+
+static int brcmf_pcie_hib_reprobe_one(struct device *dev, void *data)
+{
+	int err;
+
+	if (READ_ONCE(dev->driver) != &brcmf_pciedrvr.driver ||
+	    !brcmf_pcie_hib_reset(to_pci_dev(dev)))
+		return 0;	/* the driver is checked again under the lock */
+
+	device_lock(dev);
+	if (dev->driver == &brcmf_pciedrvr.driver && !dev_get_drvdata(dev)) {
+		err = brcmf_pcie_probe(to_pci_dev(dev), NULL);
+		if (err)
+			dev_err(dev, "probe after hibernation failed, err=%d\n",
+				err);
+	}
+	device_unlock(dev);
+
+	return 0;
+}
+
+static void brcmf_pcie_hib_reprobe(struct work_struct *work)
+{
+	/* Walk the bus, not the driver's device list: an unbind takes the
+	 * device out of that list under the device lock and waits for any
+	 * walk to let go of it.
+	 */
+	bus_for_each_dev(&pci_bus_type, NULL, NULL, brcmf_pcie_hib_reprobe_one);
+}
+
+static DECLARE_WORK(brcmf_pcie_hib_work, brcmf_pcie_hib_reprobe);
+
+/* On the boards listed in brcmf_pcie_hib_reset_devices, the chip stays
+ * powered while the system is hibernated, and its firmware does not survive
+ * that: the chip then reads all ones, and neither a hot resume nor a new
+ * probe brings it back. Take the device down before the snapshot instead,
+ * as an unbind does, which resets the chip, and probe it again once the
+ * hibernation has finished or failed. Until then the device has no driver
+ * data, and the suspend and resume callbacks, which hybrid sleep also
+ * calls and .restore also uses, leave it alone. Other devices keep the D3
+ * handshake.
+ */
+static int brcmf_pcie_pm_freeze(struct device *dev)
+{
+	struct pci_dev *pdev = to_pci_dev(dev);
+
+	if (!brcmf_pcie_hib_reset(pdev))
+		return brcmf_pcie_pm_enter_D3(dev);
+
+	brcmf_dbg(PCIE, "Enter\n");
+
+	if (dev_get_drvdata(dev))
+		brcmf_pcie_remove(pdev);
+
+	return 0;
+}
+
+static int brcmf_pcie_pm_notify(struct notifier_block *nb,
+				unsigned long action, void *data)
+{
+	if (action == PM_POST_HIBERNATION || action == PM_POST_RESTORE)
+		queue_work(system_freezable_wq, &brcmf_pcie_hib_work);
+
+	return NOTIFY_DONE;
+}
+
+static struct notifier_block brcmf_pcie_pm_nb = {
+	.notifier_call = brcmf_pcie_pm_notify,
+};
+
 static const struct dev_pm_ops brcmf_pciedrvr_pm = {
 	.suspend = brcmf_pcie_pm_enter_D3,
 	.resume = brcmf_pcie_pm_leave_D3,
-	.freeze = brcmf_pcie_pm_enter_D3,
+	.freeze = brcmf_pcie_pm_freeze,
 	.restore = brcmf_pcie_pm_leave_D3,
 };
 
@@ -3213,13 +3301,28 @@ static struct pci_driver brcmf_pciedrvr = {
 
 int brcmf_pcie_register(void)
 {
+	int err;
+
 	brcmf_dbg(PCIE, "Enter\n");
-	return pci_register_driver(&brcmf_pciedrvr);
+
+	err = pci_register_driver(&brcmf_pciedrvr);
+#ifdef CONFIG_PM
+	if (!err) {
+		err = register_pm_notifier(&brcmf_pcie_pm_nb);
+		if (err)
+			pci_unregister_driver(&brcmf_pciedrvr);
+	}
+#endif
+	return err;
 }
 
 
 void brcmf_pcie_exit(void)
 {
 	brcmf_dbg(PCIE, "Enter\n");
+#ifdef CONFIG_PM
+	unregister_pm_notifier(&brcmf_pcie_pm_nb);
+	cancel_work_sync(&brcmf_pcie_hib_work);
+#endif
 	pci_unregister_driver(&brcmf_pciedrvr);
 }
