@@ -1235,19 +1235,23 @@ static int anx78xx_i2c_probe(struct i2c_client *client)
 	/* Map slave addresses of ANX7814 */
 	i2c_addresses = device_get_match_data(&client->dev);
 	for (i = 0; i < I2C_NUM_ADDRESSES; i++) {
-		struct i2c_client *i2c_dummy;
+		struct i2c_client *i2c = client;
 
-		i2c_dummy = i2c_new_dummy_device(client->adapter,
-						 i2c_addresses[i] >> 1);
-		if (IS_ERR(i2c_dummy)) {
-			err = PTR_ERR(i2c_dummy);
-			DRM_ERROR("Failed to reserve I2C bus %02x: %d\n",
-				  i2c_addresses[i], err);
-			goto err_unregister_i2c;
+		/* The device's own address needs no dummy client */
+		if (i2c_addresses[i] >> 1 != client->addr) {
+			i2c = i2c_new_dummy_device(client->adapter,
+						   i2c_addresses[i] >> 1);
+			if (IS_ERR(i2c)) {
+				err = PTR_ERR(i2c);
+				DRM_ERROR("Failed to reserve I2C bus %02x: %d\n",
+					  i2c_addresses[i], err);
+				goto err_unregister_i2c;
+			}
+
+			anx78xx->i2c_dummy[i] = i2c;
 		}
 
-		anx78xx->i2c_dummy[i] = i2c_dummy;
-		anx78xx->map[i] = devm_regmap_init_i2c(anx78xx->i2c_dummy[i],
+		anx78xx->map[i] = devm_regmap_init_i2c(i2c,
 						       &anx78xx_regmap_config);
 		if (IS_ERR(anx78xx->map[i])) {
 			err = PTR_ERR(anx78xx->map[i]);
