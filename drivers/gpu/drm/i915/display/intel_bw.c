@@ -18,6 +18,7 @@
 #include "intel_dram.h"
 #include "intel_mchbar.h"
 #include "intel_parent.h"
+#include "intel_pmdemand.h"
 #include "skl_watermark.h"
 
 struct intel_bw_state {
@@ -1404,6 +1405,13 @@ int intel_bw_atomic_check(struct intel_atomic_state *state)
 	ret = intel_bw_check_data_rate(state, &changed);
 	if (ret)
 		return ret;
+
+	if (intel_pmdemand_fw_params_pending(state)) {
+		new_bw_state = intel_atomic_get_bw_state(state);
+		if (IS_ERR(new_bw_state))
+			return PTR_ERR(new_bw_state);
+		changed = true;
+	}
 
 	old_bw_state = intel_atomic_get_old_bw_state(state);
 	new_bw_state = intel_atomic_get_new_bw_state(state);

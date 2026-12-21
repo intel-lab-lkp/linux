@@ -35,5 +35,7 @@ void intel_pmdemand_program_dbuf(struct intel_display *display,
 void intel_pmdemand_pre_plane_update(struct intel_atomic_state *state);
 void intel_pmdemand_post_plane_update(struct intel_atomic_state *state);
 int intel_pmdemand_atomic_check(struct intel_atomic_state *state);
+bool intel_pmdemand_fw_params_pending(struct intel_atomic_state *state);
+int intel_pmdemand_add_crtcs_for_fw_params(struct intel_atomic_state *state);
 
 #endif /* __INTEL_PMDEMAND_H__ */

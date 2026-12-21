@@ -300,6 +300,9 @@ static bool intel_pmdemand_needs_update(struct intel_atomic_state *state)
 	const struct intel_crtc_state *new_crtc_state, *old_crtc_state;
 	struct intel_crtc *crtc;
 
+	if (intel_pmdemand_fw_params_pending(state))
+		return true;
+
 	if (intel_bw_pmdemand_needs_update(state))
 		return true;
 
@@ -314,6 +317,65 @@ static bool intel_pmdemand_needs_update(struct intel_atomic_state *state)
 			return true;
 
 	return intel_pmdemand_connector_needs_update(state);
+}
+
+/*
+ * Firmware may leave PM Demand at its max (QCLK GV BW 0xffff keeps SAGV
+ * off). Those values can only be lowered by a serialized commit (all
+ * CRTCs in the state), otherwise the current register value acts as a
+ * floor. If the firmware lit pipe is taken over without such a commit,
+ * the firmware values stay until the next suspend/resume.
+ */
+bool intel_pmdemand_fw_params_pending(struct intel_atomic_state *state)
+{
+	struct intel_display *display = to_intel_display(state);
+
+	return HAS_PMDEMAND(display) && !state->internal &&
+		READ_ONCE(display->pmdemand.fw_params) &&
+		intel_atomic_global_state_is_serialized(state);
+}
+
+/* Pull all CRTCs into the first userspace modeset to replace them. */
+int intel_pmdemand_add_crtcs_for_fw_params(struct intel_atomic_state *state)
+{
+	struct intel_display *display = to_intel_display(state);
+	struct intel_crtc *crtc;
+	int ret;
+
+	if (!HAS_PMDEMAND(display) || state->internal ||
+	    !state->base.allow_modeset ||
+	    !READ_ONCE(display->pmdemand.fw_params))
+		return 0;
+
+	/*
+	 * Don't pull in another pipe still lit by firmware, that would
+	 * force a modeset on it. Retry once userspace has taken it over.
+	 */
+	for_each_intel_crtc(display, crtc) {
+		const struct intel_crtc_state *crtc_state;
+
+		if (intel_atomic_get_new_crtc_state(state, crtc))
+			continue;
+
+		ret = drm_modeset_lock(&crtc->base.mutex,
+				       state->base.acquire_ctx);
+		if (ret)
+			return ret;
+
+		crtc_state = to_intel_crtc_state(crtc->base.state);
+		if (crtc_state->hw.active && crtc_state->inherited)
+			return 0;
+	}
+
+	for_each_intel_crtc(display, crtc) {
+		struct intel_crtc_state *crtc_state =
+			intel_atomic_get_crtc_state(&state->base, crtc);
+
+		if (IS_ERR(crtc_state))
+			return PTR_ERR(crtc_state);
+	}
+
+	return 0;
 }
 
 int intel_pmdemand_atomic_check(struct intel_atomic_state *state)
@@ -445,6 +507,8 @@ intel_pmdemand_init_pmdemand_params(struct intel_display *display,
 		pmdemand_state->params.scalers =
 			REG_FIELD_GET(XELPDP_PMDEMAND_SCALERS_MASK, reg2);
 	}
+
+	WRITE_ONCE(display->pmdemand.fw_params, true);
 
 unlock:
 	mutex_unlock(&display->pmdemand.lock);
@@ -672,4 +736,9 @@ void intel_pmdemand_post_plane_update(struct intel_atomic_state *state)
 
 	intel_pmdemand_program_params(display, new_pmdemand_state, NULL,
 				      intel_atomic_global_state_is_serialized(state));
+
+	/* Keep retrying while SAGV is still blocked (e.g. pipe still inherited) */
+	if (intel_atomic_global_state_is_serialized(state) &&
+	    new_pmdemand_state->params.qclk_gv_bw != U16_MAX)
+		WRITE_ONCE(display->pmdemand.fw_params, false);
 }

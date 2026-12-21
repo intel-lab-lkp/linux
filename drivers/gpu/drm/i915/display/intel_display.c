@@ -6620,6 +6620,10 @@ int intel_atomic_check(struct drm_device *dev,
 	if (!intel_display_driver_check_access(display))
 		return -ENODEV;
 
+	ret = intel_pmdemand_add_crtcs_for_fw_params(state);
+	if (ret)
+		return ret;
+
 	for_each_oldnew_intel_crtc_in_state(state, crtc, old_crtc_state, new_crtc_state) {
 		/*
 		 * crtc's state no longer considered to be inherited

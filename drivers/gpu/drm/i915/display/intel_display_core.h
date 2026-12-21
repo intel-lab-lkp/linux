@@ -569,6 +569,9 @@ struct intel_display {
 		/* mutex to protect pmdemand programming sequence */
 		struct mutex lock;
 
+		/* params still hold the values left by firmware */
+		bool fw_params;
+
 		struct intel_global_obj obj;
 	} pmdemand;
 
