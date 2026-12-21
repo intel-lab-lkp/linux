@@ -160,7 +160,6 @@ static int cougar_bind_shared_data(struct hid_device *hdev,
 				   struct cougar *cougar)
 {
 	struct cougar_shared *shared;
-	int error = 0;
 
 	mutex_lock(&cougar_udev_list_lock);
 
@@ -168,8 +167,8 @@ static int cougar_bind_shared_data(struct hid_device *hdev,
 	if (!shared) {
 		shared = kzalloc_obj(*shared);
 		if (!shared) {
-			error = -ENOMEM;
-			goto out;
+			mutex_unlock(&cougar_udev_list_lock);
+			return -ENOMEM;
 		}
 
 		kref_init(&shared->kref);
@@ -178,16 +177,10 @@ static int cougar_bind_shared_data(struct hid_device *hdev,
 	}
 
 	cougar->shared = shared;
-
-	error = devm_add_action_or_reset(&hdev->dev, cougar_remove_shared_data, cougar);
-	if (error) {
-		mutex_unlock(&cougar_udev_list_lock);
-		return error;
-	}
-
-out:
 	mutex_unlock(&cougar_udev_list_lock);
-	return error;
+
+	return devm_add_action_or_reset(&hdev->dev, cougar_remove_shared_data,
+					cougar);
 }
 
 static int cougar_probe(struct hid_device *hdev,
