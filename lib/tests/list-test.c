@@ -1029,6 +1029,44 @@ static void hlist_test_move_list(struct kunit *test)
 
 }
 
+static void hlist_test_splice_init(struct kunit *test)
+{
+	struct hlist_node a, b, c;
+	HLIST_HEAD(from);
+	HLIST_HEAD(to);
+
+	hlist_add_head(&a, &from);
+	hlist_add_behind(&b, &a);
+	hlist_add_head(&c, &to);
+
+	hlist_splice_init(&from, &b, &to);
+
+	/* [to] -> a -> b -> c */
+	KUNIT_EXPECT_TRUE(test, hlist_empty(&from));
+	KUNIT_EXPECT_PTR_EQ(test, to.first, &a);
+	KUNIT_EXPECT_PTR_EQ(test, a.pprev, &to.first);
+	KUNIT_EXPECT_PTR_EQ(test, a.next, &b);
+	KUNIT_EXPECT_PTR_EQ(test, b.pprev, &a.next);
+	KUNIT_EXPECT_PTR_EQ(test, b.next, &c);
+	KUNIT_EXPECT_PTR_EQ(test, c.pprev, &b.next);
+	KUNIT_EXPECT_PTR_EQ(test, c.next, NULL);
+}
+
+static void hlist_test_splice_init_empty_target(struct kunit *test)
+{
+	struct hlist_node a;
+	HLIST_HEAD(from);
+	HLIST_HEAD(to);
+
+	hlist_add_head(&a, &from);
+	hlist_splice_init(&from, &a, &to);
+
+	KUNIT_EXPECT_TRUE(test, hlist_empty(&from));
+	KUNIT_EXPECT_PTR_EQ(test, to.first, &a);
+	KUNIT_EXPECT_PTR_EQ(test, a.pprev, &to.first);
+	KUNIT_EXPECT_PTR_EQ(test, a.next, NULL);
+}
+
 static void hlist_test_entry(struct kunit *test)
 {
 	struct hlist_test_struct test_struct;
@@ -1210,6 +1248,8 @@ static struct kunit_case hlist_test_cases[] = {
 	KUNIT_CASE(hlist_test_is_singular_node),
 	KUNIT_CASE(hlist_test_empty),
 	KUNIT_CASE(hlist_test_move_list),
+	KUNIT_CASE(hlist_test_splice_init),
+	KUNIT_CASE(hlist_test_splice_init_empty_target),
 	KUNIT_CASE(hlist_test_entry),
 	KUNIT_CASE(hlist_test_entry_safe),
 	KUNIT_CASE(hlist_test_for_each),
