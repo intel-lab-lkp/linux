@@ -138,15 +138,16 @@ static int mtk_pconf_set_ies_smt(struct mtk_pinctrl *pctl, unsigned pin,
 	else
 		offset = pctl->devdata->smt_offset;
 
-	bit = BIT(offset & pctl->devdata->mode_mask);
+	bit = BIT(pin & pctl->devdata->mode_mask);
+	reg_addr = mtk_get_port(pctl, pin) + offset;
 
-	if (value)
-		reg_addr = SET_ADDR(mtk_get_port(pctl, pin) + offset, pctl);
-	else
-		reg_addr = CLR_ADDR(mtk_get_port(pctl, pin) + offset, pctl);
-
-	regmap_write(mtk_get_regmap(pctl, pin), reg_addr, bit);
-	return 0;
+	/*
+	 * Read-modify-write the register itself: on MT8135, the only SoC
+	 * that takes this path, the IES/SMT +port_align "set" alias stores
+	 * the written value instead of OR-ing it in.
+	 */
+	return regmap_update_bits(mtk_get_regmap(pctl, pin), reg_addr, bit,
+				  value ? bit : 0);
 }
 
 int mtk_pconf_spec_set_ies_smt_range(struct regmap *regmap,
