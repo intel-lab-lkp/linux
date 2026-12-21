@@ -336,6 +336,8 @@ static struct fscache_cookie *fscache_alloc_cookie(
 	if (!cookie)
 		return NULL;
 	fscache_stat(&fscache_n_cookies);
+	INIT_LIST_HEAD(&cookie->commit_link);
+	INIT_LIST_HEAD(&cookie->proc_link);
 
 	cookie->volume		= volume;
 	cookie->advice		= advice;
@@ -359,7 +361,6 @@ static struct fscache_cookie *fscache_alloc_cookie(
 	refcount_set(&cookie->ref, 1);
 	cookie->debug_id = atomic_inc_return(&fscache_cookie_debug_id);
 	spin_lock_init(&cookie->lock);
-	INIT_LIST_HEAD(&cookie->commit_link);
 	INIT_WORK(&cookie->work, fscache_cookie_worker);
 	__fscache_set_cookie_state(cookie, FSCACHE_COOKIE_STATE_QUIESCENT);
 
