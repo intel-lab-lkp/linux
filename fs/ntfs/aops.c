@@ -20,14 +20,21 @@ static void ntfs_iomap_read_end_io(struct bio *bio)
 {
 	int error = blk_status_to_errno(bio->bi_status);
 	struct folio_iter iter;
+	struct ntfs_inode *ni = NULL;
+	unsigned long flags;
+	s64 init_size;
 
 	bio_for_each_folio_all(iter, bio) {
 		struct folio *folio = iter.folio;
-		struct ntfs_inode *ni = NTFS_I(folio->mapping->host);
-		s64 init_size;
 		loff_t pos = folio_pos(folio);
 
-		init_size = ni->initialized_size;
+		/* One bio carries one inode's folios, and they stay locked. */
+		if (ni != NTFS_I(folio->mapping->host)) {
+			ni = NTFS_I(folio->mapping->host);
+			read_lock_irqsave(&ni->size_lock, flags);
+			init_size = ni->initialized_size;
+			read_unlock_irqrestore(&ni->size_lock, flags);
+		}
 		if (pos + iter.offset < init_size &&
 		    pos + iter.offset + iter.length > init_size)
 			folio_zero_segment(folio, offset_in_folio(folio, init_size),
