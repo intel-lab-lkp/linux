@@ -153,6 +153,7 @@ struct etnaviv_gpu {
 
 	struct etnaviv_iommu_context *mmu_context;
 	unsigned int flush_seq;
+	bool mmu_global_ref;
 
 	/* Power Control: */
 	struct clk *clk_bus;

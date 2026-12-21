@@ -491,6 +491,7 @@ int etnaviv_iommu_global_init(struct etnaviv_gpu *gpu)
 		}
 
 		priv->mmu_global->use++;
+		gpu->mmu_global_ref = true;
 		return 0;
 	}
 
@@ -523,6 +524,7 @@ int etnaviv_iommu_global_init(struct etnaviv_gpu *gpu)
 		global->ops = &etnaviv_iommuv2_ops;
 
 	priv->mmu_global = global;
+	gpu->mmu_global_ref = true;
 
 	return 0;
 
@@ -539,8 +541,10 @@ void etnaviv_iommu_global_fini(struct etnaviv_gpu *gpu)
 	struct etnaviv_drm_private *priv = gpu->drm->dev_private;
 	struct etnaviv_iommu_global *global = priv->mmu_global;
 
-	if (!global)
+	if (!global || !gpu->mmu_global_ref)
 		return;
+
+	gpu->mmu_global_ref = false;
 
 	if (--global->use > 0)
 		return;
