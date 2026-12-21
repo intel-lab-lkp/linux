@@ -91,6 +91,8 @@ static unsigned int slic_next_compl_idx(struct slic_device *sdev)
 		return SLIC_INVALID_STAT_DESC_IDX;
 
 	idx = (le32_to_cpu(stat->hnd) & 0xffff) - 1;
+	if (idx >= SLIC_NUM_TX_DESCS)
+		idx = SLIC_SKIP_STAT_DESC_IDX;
 	/* reset desc */
 	stat->hnd = 0;
 	stat->status = 0;
@@ -356,6 +358,12 @@ static void slic_xmit_complete(struct slic_device *sdev)
 		idx = slic_next_compl_idx(sdev);
 		if (idx == SLIC_INVALID_STAT_DESC_IDX)
 			break;
+
+		if (unlikely(idx == SLIC_SKIP_STAT_DESC_IDX)) {
+			if (net_ratelimit())
+				netdev_warn(dev, "invalid tx completion idx\n");
+			continue;
+		}
 
 		txq->done_idx = idx;
 		buff = &txq->txbuffs[idx];
