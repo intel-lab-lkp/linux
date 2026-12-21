@@ -315,8 +315,8 @@ static int cpu_update_split_mode(void *data)
 	if (this_cpu_ptr(&split_state)->master) {
 		/* Wait for all cpus to finish before we touch subcores_per_core */
 		for_each_present_cpu(cpu) {
-			if (cpu >= setup_max_cpus)
-				break;
+			if (!paca_ptrs[cpu]->cpu_start)
+				continue;
 
 			while(per_cpu(split_state, cpu).step < SYNC_STEP_FINISHED)
 				barrier();
@@ -420,7 +420,7 @@ static int subcore_init(void)
 {
 	struct device *dev_root;
 	unsigned pvr_ver;
-	int rc = 0;
+	int cpu, rc = 0;
 
 	pvr_ver = PVR_VER(mfspr(SPRN_PVR));
 
@@ -431,11 +431,15 @@ static int subcore_init(void)
 		return 0;
 
 	/*
-	 * We need all threads in a core to be present to split/unsplit so
-         * continue only if max_cpus are aligned to threads_per_core.
+	 * We need all threads in a core to be started to split/unsplit so
+	 * continue only if each core was started in full or not at all.
+	 * cpu_start is set when a CPU is started and never cleared.
 	 */
-	if (setup_max_cpus % threads_per_core)
-		return 0;
+	for_each_present_cpu(cpu) {
+		if (paca_ptrs[cpu]->cpu_start !=
+		    paca_ptrs[cpu_first_thread_sibling(cpu)]->cpu_start)
+			return 0;
+	}
 
 	BUG_ON(!alloc_cpumask_var(&cpu_offline_mask, GFP_KERNEL));
 
