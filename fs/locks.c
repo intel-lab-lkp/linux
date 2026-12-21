@@ -465,6 +465,9 @@ static void locks_move_blocks(struct file_lock *new, struct file_lock *fl)
 	list_for_each_entry(f, &new->c.flc_blocked_requests,
 			    c.flc_blocked_member)
 		f->c.flc_blocker = &new->c;
+	/* The summary of the list moves along with it. */
+	new->c.flc_blocked_flags = fl->c.flc_blocked_flags;
+	fl->c.flc_blocked_flags = 0;
 	spin_unlock(&blocked_lock_lock);
 }
 
@@ -752,8 +755,12 @@ static void locks_delete_global_blocked(struct file_lock_core *waiter)
  */
 static void __locks_unlink_block(struct file_lock_core *waiter)
 {
+	struct file_lock_core *blocker = waiter->flc_blocker;
+
 	locks_delete_global_blocked(waiter);
 	list_del_init(&waiter->flc_blocked_member);
+	if (blocker && list_empty(&blocker->flc_blocked_requests))
+		blocker->flc_blocked_flags = 0;
 }
 
 static void __locks_wake_up_blocks(struct file_lock_core *blocker)
@@ -838,6 +845,87 @@ int locks_delete_block(struct file_lock *waiter)
 }
 EXPORT_SYMBOL(locks_delete_block);
 
+/*
+ * ->flc_blocked_flags summarises the requests on ->flc_blocked_requests while
+ * that list is not empty:
+ *
+ *   FLC_BLOCKED_WRITER  a request for a write lock was queued
+ *   FLC_BLOCKED_MIXED   requests with more than one owner were queued
+ *
+ * The flags are only ever set, and are cleared when the list becomes empty, so
+ * they may describe requests that are gone again. They are protected by
+ * blocked_lock_lock.
+ */
+
+/*
+ * Whether a conflict between @flc1 and @flc2 is ruled out because they have the
+ * same owner: POSIX and OFD locks with the same ->flc_owner never conflict,
+ * and so flock locks on the same file. This does not apply to leases.
+ */
+static bool locks_same_owner(struct file_lock_core *flc1,
+			     struct file_lock_core *flc2)
+{
+	if (flc1->flc_flags & FL_FLOCK)
+		return flc1->flc_file == flc2->flc_file;
+	if (flc1->flc_flags & (FL_POSIX | FL_OFDLCK))
+		return flc1->flc_owner == flc2->flc_owner;
+	return false;
+}
+
+/*
+ * Whether @waiter may conflict with a request on the non-empty
+ * ->flc_blocked_requests list of @blocker. False is exact, true only means
+ * that the list has to be walked.
+ *
+ * Must be called with blocked_lock_lock held.
+ */
+static bool locks_may_be_blocked(struct file_lock_core *blocker,
+				 struct file_lock_core *waiter)
+{
+	struct file_lock_core *flc;
+	unsigned char flags = blocker->flc_blocked_flags;
+
+	lockdep_assert_held(&blocked_lock_lock);
+
+	/* Two read locks never conflict. */
+	if (waiter->flc_type != F_WRLCK && !(flags & FLC_BLOCKED_WRITER))
+		return false;
+
+	if (flags & FLC_BLOCKED_MIXED)
+		return true;
+
+	/* Every request on the list has the owner of the first one. */
+	flc = list_first_entry(&blocker->flc_blocked_requests,
+			       struct file_lock_core, flc_blocked_member);
+	return !locks_same_owner(flc, waiter);
+}
+
+/*
+ * Record @waiter, which was just added to the ->flc_blocked_requests list of
+ * @blocker, in the summary of that list.
+ *
+ * Must be called with blocked_lock_lock held.
+ */
+static void locks_note_blocked(struct file_lock_core *blocker,
+			       struct file_lock_core *waiter)
+{
+	struct file_lock_core *flc;
+
+	lockdep_assert_held(&blocked_lock_lock);
+
+	if (waiter->flc_type == F_WRLCK)
+		blocker->flc_blocked_flags |= FLC_BLOCKED_WRITER;
+
+	if (blocker->flc_blocked_flags & FLC_BLOCKED_MIXED)
+		return;
+
+	/* @waiter is the only request on the list: start the summary anew. */
+	flc = list_first_entry(&blocker->flc_blocked_requests,
+			       struct file_lock_core, flc_blocked_member);
+	if (flc != waiter && !locks_same_owner(flc, waiter))
+		blocker->flc_blocked_flags |= FLC_BLOCKED_MIXED;
+}
+
 /* Insert waiter into blocker's block list.
  * We use a circular list so that processes can be easily woken up in
  * the order they blocked. The documentation doesn't require this but
@@ -862,14 +950,25 @@ static void __locks_insert_block(struct file_lock_core *blocker,
 
 	BUG_ON(!list_empty(&waiter->flc_blocked_member));
 new_blocker:
+	/*
+	 * Requests that don't conflict with each other all end up on the same
+	 * list, so walking it for each of them is quadratic once many of them
+	 * queue up behind the same lock. Walk it only when the new waiter may
+	 * conflict with something on it.
+	 */
+	if (list_empty(&blocker->flc_blocked_requests) ||
+	    !locks_may_be_blocked(blocker, waiter))
+		goto add;
 	list_for_each_entry(flc, &blocker->flc_blocked_requests, flc_blocked_member)
 		if (conflict(flc, waiter)) {
 			blocker =  flc;
 			goto new_blocker;
 		}
+add:
 	waiter->flc_blocker = blocker;
 	list_add_tail(&waiter->flc_blocked_member,
 		      &blocker->flc_blocked_requests);
+	locks_note_blocked(blocker, waiter);
 
 	if ((blocker->flc_flags & (FL_POSIX|FL_OFDLCK)) == FL_POSIX)
 		locks_insert_global_blocked(waiter);

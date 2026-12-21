@@ -24,6 +24,14 @@
 #define FL_CLOSE_POSIX (FL_POSIX | FL_CLOSE)
 
 /*
+ * Flags for file_lock_core::flc_blocked_flags, a summary of the requests on
+ * ->flc_blocked_requests that lets locks.c skip walking that list when a new
+ * waiter cannot conflict with any of them.
+ */
+#define FLC_BLOCKED_WRITER	BIT(0)	/* a write lock was requested */
+#define FLC_BLOCKED_MIXED	BIT(1)	/* requests of several owners */
+
+/*
  * Special return value from posix_lock_file() and vfs_lock_file() for
  * asynchronous locking.
  */
@@ -117,6 +125,7 @@ struct file_lock_core {
 	fl_owner_t flc_owner;
 	unsigned int flc_flags;
 	unsigned char flc_type;
+	unsigned char flc_blocked_flags;	/* FLC_BLOCKED_* */
 	pid_t flc_pid;
 	int flc_link_cpu;		/* what cpu's list is this on? */
 	wait_queue_head_t flc_wait;
