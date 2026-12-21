@@ -4813,6 +4813,10 @@ bool intel_psr_use_trans_push(const struct intel_crtc_state *crtc_state)
 {
 	struct intel_display *display = to_intel_display(crtc_state);
 
+	/* FIXME the DSBs of the joined pipes are not synchronized for the trans push */
+	if (crtc_state->joiner_pipes)
+		return false;
+
 	return HAS_PSR_TRANS_PUSH_FRAME_CHANGE(display) && crtc_state->has_psr;
 }
 
