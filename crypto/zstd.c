@@ -255,7 +255,7 @@ static int zstd_decompress(struct acomp_req *req)
 	struct acomp_walk walk;
 	zstd_in_buffer inbuf;
 	struct zstd_ctx *ctx;
-	size_t pending_bytes;
+	size_t pending_bytes = 0;
 	int ret;
 
 	s = crypto_acomp_lock_stream_bh(&zstd_streams);
@@ -272,6 +272,13 @@ static int zstd_decompress(struct acomp_req *req)
 			inbuf.size = scur;
 			inbuf.src = walk.src.virt.addr;
 		} else {
+			/*
+			 * zstd_decompress_stream() returns zero only when
+			 * a frame has been fully decoded. A pending frame
+			 * means that the input was truncated.
+			 */
+			if (pending_bytes)
+				ret = -EINVAL;
 			break;
 		}
 
