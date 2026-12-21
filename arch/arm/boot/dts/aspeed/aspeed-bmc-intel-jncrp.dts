@@ -300,6 +300,25 @@
 	status = "okay";
 };
 
+&spi1 {
+	pinctrl-0 = <&pinctrl_spi1_default>, <&pinctrl_spi1cs1_default>,
+		    <&pinctrl_qspi1_default>;
+	pinctrl-names = "default";
+
+	status = "okay";
+
+	flash@0 {
+		compatible = "jedec,spi-nor";
+		reg = <0>;
+		label = "bios";
+		spi-max-frequency = <25000000>;
+		spi-rx-bus-width = <2>;
+		spi-tx-bus-width = <2>;
+
+		status = "okay";
+	};
+};
+
 &uart1 {
 	status = "okay";
 };
