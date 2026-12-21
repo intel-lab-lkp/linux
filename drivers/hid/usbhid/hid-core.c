@@ -984,6 +984,10 @@ static void hid_free_buffers(struct usb_device *dev, struct hid_device *hid)
 	usb_free_coherent(dev, usbhid->bufsize, usbhid->outbuf, usbhid->outbuf_dma);
 	kfree(usbhid->cr);
 	usb_free_coherent(dev, usbhid->bufsize, usbhid->ctrlbuf, usbhid->ctrlbuf_dma);
+	usbhid->inbuf = NULL;
+	usbhid->outbuf = NULL;
+	usbhid->cr = NULL;
+	usbhid->ctrlbuf = NULL;
 }
 
 static int usbhid_parse(struct hid_device *hid)
@@ -1221,6 +1225,7 @@ static int usbhid_start(struct hid_device *hid)
 	return 0;
 
 fail:
+	clear_bit(HID_STARTED, &usbhid->iofl);
 	usb_free_urb(usbhid->urbin);
 	usb_free_urb(usbhid->urbout);
 	usb_free_urb(usbhid->urbctrl);
@@ -1239,14 +1244,17 @@ static void usbhid_stop(struct hid_device *hid)
 	if (WARN_ON(!usbhid))
 		return;
 
+	mutex_lock(&usbhid->mutex);
+
+	if (!test_and_clear_bit(HID_STARTED, &usbhid->iofl)) {
+		mutex_unlock(&usbhid->mutex);
+		return;
+	}
+
 	if (hid->quirks & HID_QUIRK_ALWAYS_POLL) {
 		clear_bit(HID_IN_POLLING, &usbhid->iofl);
 		usbhid->intf->needs_remote_wakeup = 0;
 	}
-
-	mutex_lock(&usbhid->mutex);
-
-	clear_bit(HID_STARTED, &usbhid->iofl);
 
 	spin_lock_irq(&usbhid->lock);	/* Sync with error and led handlers */
 	set_bit(HID_DISCONNECTED, &usbhid->iofl);
