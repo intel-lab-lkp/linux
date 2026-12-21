@@ -340,6 +340,13 @@ nfsd4_decode_acl(struct nfsd4_compoundargs *argp, struct nfs4_acl **acl)
 		 * going on:
 		 */
 		return nfserr_fbig;
+	/*
+	 * A decoded ACE is larger than 20 bytes, so a large enough request
+	 * would otherwise ask kmalloc() for more than it can give.
+	 */
+	if (count > (KMALLOC_MAX_SIZE - sizeof(struct svcxdr_tmpbuf) -
+		     sizeof(struct nfs4_acl)) / sizeof(struct nfs4_ace))
+		return nfserr_fbig;
 
 	*acl = svcxdr_tmpalloc(argp, nfs4_acl_bytes(count));
 	if (*acl == NULL)
