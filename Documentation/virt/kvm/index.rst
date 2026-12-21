@@ -11,6 +11,7 @@ KVM
    devices/index
 
    arm/index
+   riscv/index
    s390/index
    ppc-pv
    x86/index
