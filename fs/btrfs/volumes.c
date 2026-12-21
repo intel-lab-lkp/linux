@@ -2857,6 +2857,94 @@ static void btrfs_rollback_sprout(struct btrfs_fs_info *fs_info,
 }
 
 /*
+ * Undo the in-memory chunks that init_first_rw_device() created for a sprout
+ * device which is about to be released.
+ *
+ * Those chunks are set up in memory only, so that the allocation cannot fail
+ * with -ENOSPC against the read-only seed block groups.  If a later step fails,
+ * nothing else records them: the chunk maps and their block groups stay
+ * published, and releasing the device without undoing both leaves
+ * fs_info->mapping_tree referencing freed memory.  At unmount
+ * btrfs_mapping_tree_free() takes device->alloc_state.lock through a dangling
+ * stripe->dev pointer.
+ *
+ * This must run after btrfs_end_transaction(): __btrfs_end_transaction() calls
+ * btrfs_create_pending_block_groups(), which looks these maps up.  The block
+ * groups are left in place and released by btrfs_free_block_groups() at unmount;
+ * only the maps, which nothing else records, are removed here.
+ */
+static void cleanup_sprout_chunks(struct btrfs_fs_info *fs_info,
+				  struct btrfs_device *device)
+{
+	lockdep_assert_held(&fs_info->chunk_mutex);
+
+	for (;;) {
+		struct btrfs_chunk_map *map = NULL;
+		struct btrfs_block_group *bg;
+		struct rb_node *node;
+		bool found = false;
+		bool bg_owns_map = false;
+
+		/*
+		 * Take a reference on the map while dropping mapping_tree_lock:
+		 * chunk_mutex does not exclude every mapping tree removal (e.g.
+		 * btrfs_unfreeze_block_group()), and we must not touch map after
+		 * that lock is released without holding one.
+		 */
+		read_lock(&fs_info->mapping_tree_lock);
+		node = rb_first_cached(&fs_info->mapping_tree);
+		while (node) {
+			map = rb_entry(node, struct btrfs_chunk_map, rb_node);
+			for (int i = 0; i < map->num_stripes; i++) {
+				if (map->stripes[i].dev == device) {
+					refcount_inc(&map->refs);
+					found = true;
+					break;
+				}
+			}
+			if (found)
+				break;
+			node = rb_next(node);
+		}
+		read_unlock(&fs_info->mapping_tree_lock);
+
+		if (!found)
+			break;
+
+		/*
+		 * On a zoned filesystem the block group holds a reference to
+		 * this map in ->physical_map.  Leave that reference alone: the
+		 * map stays alive until the block group is freed at unmount,
+		 * and we must not clear ->physical_map on a live block group
+		 * (btrfs_zone_activate() dereferences it).  Drop only the tree
+		 * reference in that case.
+		 */
+		bg = btrfs_lookup_block_group(fs_info, map->start);
+		if (bg) {
+			bg_owns_map = (bg->physical_map == map);
+			btrfs_put_block_group(bg);
+		}
+
+		/*
+		 * Erase the map only if it is still in the tree; a concurrent
+		 * removal may have beaten us to it.
+		 */
+		write_lock(&fs_info->mapping_tree_lock);
+		if (!RB_EMPTY_NODE(&map->rb_node)) {
+			rb_erase_cached(&map->rb_node, &fs_info->mapping_tree);
+			RB_CLEAR_NODE(&map->rb_node);
+			btrfs_chunk_map_device_clear_bits(map, CHUNK_ALLOCATED);
+			write_unlock(&fs_info->mapping_tree_lock);
+			if (!bg_owns_map)
+				btrfs_free_chunk_map(map);	/* tree ref */
+		} else {
+			write_unlock(&fs_info->mapping_tree_lock);
+		}
+		btrfs_free_chunk_map(map);		/* our lookup ref */
+	}
+}
+
+/*
  * Store the expected generation for seed devices in device items.
  */
 static int btrfs_finish_sprout(struct btrfs_trans_handle *trans)
@@ -3232,6 +3320,16 @@ error_unwind_device:
 error_trans:
 	if (trans)
 		btrfs_end_transaction(trans);
+
+	/*
+	 * Drop the in-memory sprout chunk maps only after the transaction is
+	 * ended: btrfs_create_pending_block_groups() above still needs them.
+	 */
+	if (seeding_dev) {
+		mutex_lock(&fs_info->chunk_mutex);
+		cleanup_sprout_chunks(fs_info, device);
+		mutex_unlock(&fs_info->chunk_mutex);
+	}
 error_free_zone:
 	btrfs_destroy_dev_zone_info(device);
 error_free_device:
