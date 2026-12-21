@@ -149,6 +149,7 @@ config SND_SOC_ALL_CODECS
 	imply SND_SOC_MAX98357A
 	imply SND_SOC_MAX98371
 	imply SND_SOC_MAX98504
+	imply SND_SOC_MAX98505
 	imply SND_SOC_MAX98520
 	imply SND_SOC_MAX9867
 	imply SND_SOC_MAX98925
@@ -1459,6 +1460,17 @@ config SND_SOC_MAX98371
 config SND_SOC_MAX98504
 	tristate "Maxim MAX98504 speaker amplifier"
 	depends on I2C
+
+config SND_SOC_MAX98505
+	tristate "Maxim MAX98505 speaker amplifier"
+	depends on I2C
+	select REGMAP_I2C
+	help
+	  Say Y or M here to enable support for the Maxim Integrated MAX98505
+	  Class-D mono speaker amplifier with an integrated boost converter
+	  and I2S playback. The control interface uses I2C.
+
+	  If built as a module, it will be called snd-soc-max98505.
 
 config SND_SOC_MAX9867
 	tristate "Maxim MAX9867 CODEC"
