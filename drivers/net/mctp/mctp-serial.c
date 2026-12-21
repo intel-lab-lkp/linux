@@ -216,14 +216,20 @@ static void mctp_serial_tx_work(struct work_struct *work)
 			}
 		}
 		break;
+	case STATE_IDLE:
+		break;
 	default:
 		netdev_err_once(dev->netdev, "invalid tx state %d\n",
 				dev->txstate);
 	}
 
-	if (dev->txstate == STATE_DONE) {
-		dev->netdev->stats.tx_packets++;
-		dev->netdev->stats.tx_bytes += dev->txlen;
+	if (dev->txstate == STATE_DONE || dev->txstate == STATE_ERR) {
+		if (dev->txstate == STATE_ERR) {
+			dev->netdev->stats.tx_errors++;
+		} else {
+			dev->netdev->stats.tx_packets++;
+			dev->netdev->stats.tx_bytes += dev->txlen;
+		}
 		dev->txlen = 0;
 		dev->txpos = 0;
 		clear_bit(TTY_DO_WRITE_WAKEUP, &dev->tty->flags);
@@ -254,9 +260,9 @@ static netdev_tx_t mctp_serial_tx(struct sk_buff *skb, struct net_device *ndev)
 	dev->txpos = 0;
 	dev->txlen = skb->len;
 	dev->txstate = STATE_START;
+	set_bit(TTY_DO_WRITE_WAKEUP, &dev->tty->flags);
 	spin_unlock_irqrestore(&dev->lock, flags);
 
-	set_bit(TTY_DO_WRITE_WAKEUP, &dev->tty->flags);
 	schedule_work(&dev->tx_work);
 
 out:
