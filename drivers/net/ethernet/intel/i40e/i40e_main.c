@@ -7799,8 +7799,8 @@ static void i40e_free_macvlan_channels(struct i40e_vsi *vsi)
 	list_for_each_entry_safe(ch, ch_tmp, &vsi->macvlan_list, list) {
 		struct i40e_vsi *parent_vsi;
 
+		i40e_reset_ch_rings(vsi, ch);
 		if (i40e_is_channel_macvlan(ch)) {
-			i40e_reset_ch_rings(vsi, ch);
 			clear_bit(ch->fwd->bit_no, vsi->fwd_bitmask);
 			netdev_unbind_sb_channel(vsi->netdev, ch->fwd->netdev);
 			netdev_set_sb_channel(ch->fwd->netdev, 0);
