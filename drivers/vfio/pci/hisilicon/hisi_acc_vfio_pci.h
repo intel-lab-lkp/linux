@@ -120,6 +120,8 @@ struct hisi_acc_vf_migration_file {
 	struct file *filp;
 	struct mutex lock;
 	bool disabled;
+	/* The match data written to this file passed vf_qm_check_match() */
+	bool match_done;
 
 	struct hisi_acc_vf_core_device *hisi_acc_vdev;
 	struct acc_vf_data vf_data;
@@ -128,7 +130,6 @@ struct hisi_acc_vf_migration_file {
 
 struct hisi_acc_vf_core_device {
 	struct vfio_pci_core_device core_device;
-	u8 match_done;
 	bool set_reset_flag;
 	/*
 	 * io_base is only valid when dev_opened is true,
