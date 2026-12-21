@@ -309,6 +309,8 @@ ssize_t tpm_transmit_cmd(struct tpm_chip *chip, size_t min_rsp_body_length, cons
 	ssize_t len;
 	int err;
 
+	if (buf->flags & TPM_BUF_INVALID)
+		return -E2BIG;
 	len = tpm_transmit(chip, buf->data, sizeof(buf->data));
 	if (len < 0)
 		return len;
