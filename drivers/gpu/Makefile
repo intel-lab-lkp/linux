@@ -57,8 +57,10 @@ $(obj)/nova-core/nova_core_exports.o: private cmd_gensymtypes_c = \
 		$(obj)/nova-core/nova_core.o
 endif
 
-# Output nova-core's crate metadata for use by nova-drm at compile time.
+# Output nova-core's crate metadata for use by nova-drm at compile time, and
+# allow deriving zerocopy's `IntoBytes` on `#[repr(C)]` unions in GSP bindings.
 RUSTFLAGS_nova-core/nova_core.o += \
+	--cfg zerocopy_derive_union_into_bytes \
 	--emit=metadata=$(objtree)/$(obj)/nova-core/libnova_core.rmeta
 
 # Allow nova-drm to import nova-core's types.
