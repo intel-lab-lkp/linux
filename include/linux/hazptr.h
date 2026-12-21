@@ -197,7 +197,7 @@ void *__hazptr_try_acquire(struct hazptr_ctx *ctx, void * const *addr_p, struct 
 {
 	void *early_addr, *addr;
 
-	if (unlikely(slot->addr))
+	if (IS_ENABLED(CONFIG_HAZPTR_ACQUIRE_FORCE_SLOWPATH) || unlikely(slot->addr))
 		return NULL;
 	early_addr = READ_ONCE(*addr_p);	/* Early load. */
 	WRITE_ONCE(slot->addr, early_addr);	/* Store B */
