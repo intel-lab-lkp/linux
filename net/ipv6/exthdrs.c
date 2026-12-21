@@ -374,6 +374,7 @@ static int ipv6_srh_rcv(struct sk_buff *skb, struct inet6_dev *idev)
 	struct net *net = dev_net(skb->dev);
 	struct ipv6_sr_hdr *hdr;
 	struct in6_addr *addr;
+	int max_last_entry;
 	int accept_seg6;
 
 	hdr = (struct ipv6_sr_hdr *)skb_transport_header(skb);
@@ -421,6 +422,19 @@ looped_back:
 		opt->nhoff = (&hdr->nexthdr) - skb_network_header(skb);
 
 		return 1;
+	}
+
+	/* RFC 8754, section 4.3.1.1: the segment list must fit in the SRH
+	 * and Segments Left must not exceed Last Entry + 1.
+	 */
+	max_last_entry = (hdr->hdrlen >> 1) - 1;
+	if (hdr->first_segment > max_last_entry ||
+	    hdr->segments_left > hdr->first_segment + 1) {
+		__IP6_INC_STATS(net, idev, IPSTATS_MIB_INHDRERRORS);
+		icmpv6_param_prob(skb, ICMPV6_HDR_FIELD,
+				  &hdr->segments_left -
+				  skb_network_header(skb));
+		return -1;
 	}
 
 	if (hdr->segments_left >= (hdr->hdrlen >> 1)) {
