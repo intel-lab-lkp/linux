@@ -11,25 +11,23 @@
 
 #include "tb.h"
 
-static acpi_status tb_acpi_add_link(acpi_handle handle, u32 level, void *data,
-				    void **ret)
+static struct pci_dev *tb_acpi_tunneled_pcie_port(struct acpi_device *adev,
+						  struct tb_nhi *nhi)
 {
-	struct acpi_device *adev = acpi_fetch_acpi_dev(handle);
 	struct fwnode_handle *fwnode;
-	struct tb_nhi *nhi = data;
-	struct device *dev = NULL;
+	struct device *dev;
 	struct pci_dev *pdev;
 
-	if (!adev)
-		return AE_OK;
-
-	fwnode = fwnode_find_reference(acpi_fwnode_handle(adev), "usb4-host-interface", 0);
+	fwnode = fwnode_find_reference(acpi_fwnode_handle(adev),
+				       "usb4-host-interface", 0);
 	if (IS_ERR(fwnode))
-		return AE_OK;
+		return NULL;
 
 	/* It needs to reference this NHI */
-	if (dev_fwnode(nhi->dev) != fwnode)
-		goto out_put;
+	if (dev_fwnode(nhi->dev) != fwnode) {
+		fwnode_handle_put(fwnode);
+		return NULL;
+	}
 
 	/*
 	 * Ignore USB3 ports here as USB core will set up device links between
@@ -38,44 +36,64 @@ static acpi_status tb_acpi_add_link(acpi_handle handle, u32 level, void *data,
 	 * isn't bound yet.
 	 */
 	dev = acpi_bus_get_primary_device(adev);
-	if (!dev || !dev_is_pci(dev))
-		goto out_put;
+	fwnode_handle_put(fwnode);
+	if (!dev)
+		return NULL;
 
 	/* Check that this matches a PCIe root/downstream port. */
+	if (!dev_is_pci(dev)) {
+		put_device(dev);
+		return NULL;
+	}
+
 	pdev = to_pci_dev(dev);
 	if (pci_is_pcie(pdev) &&
 	    (pci_pcie_type(pdev) == PCI_EXP_TYPE_ROOT_PORT ||
-	     pci_pcie_type(pdev) == PCI_EXP_TYPE_DOWNSTREAM)) {
-		const struct device_link *link;
+	     pci_pcie_type(pdev) == PCI_EXP_TYPE_DOWNSTREAM))
+		return pdev;
 
-		/*
-		 * Make them both active first to make sure the NHI does
-		 * not runtime suspend before the consumer. The
-		 * pm_runtime_put() below then allows the consumer to
-		 * runtime suspend again (which then allows NHI runtime
-		 * suspend too now that the device link is established).
-		 */
-		pm_runtime_get_sync(&pdev->dev);
+	put_device(dev);
+	return NULL;
+}
 
-		link = device_link_add(&pdev->dev, nhi->dev,
-				       DL_FLAG_AUTOREMOVE_SUPPLIER |
-				       DL_FLAG_RPM_ACTIVE |
-				       DL_FLAG_PM_RUNTIME);
-		if (link) {
-			dev_dbg(nhi->dev, "created link from %s\n",
-				dev_name(&pdev->dev));
-			*(bool *)ret = true;
-		} else {
-			dev_warn(nhi->dev, "device link creation from %s failed\n",
-				 dev_name(&pdev->dev));
-		}
+static acpi_status tb_acpi_add_link(acpi_handle handle, u32 level, void *data,
+				    void **ret)
+{
+	struct acpi_device *adev = acpi_fetch_acpi_dev(handle);
+	struct tb_nhi *nhi = data;
+	const struct device_link *link;
+	struct pci_dev *pdev;
 
-		pm_runtime_put(&pdev->dev);
+	if (!adev)
+		return AE_OK;
+
+	pdev = tb_acpi_tunneled_pcie_port(adev, nhi);
+	if (!pdev)
+		return AE_OK;
+
+	/*
+	 * Make them both active first to make sure the NHI does not runtime
+	 * suspend before the consumer. The pm_runtime_put() below then allows
+	 * the consumer to runtime suspend again (which then allows NHI runtime
+	 * suspend too now that the device link is established).
+	 */
+	pm_runtime_get_sync(&pdev->dev);
+
+	link = device_link_add(&pdev->dev, nhi->dev,
+			       DL_FLAG_AUTOREMOVE_SUPPLIER |
+			       DL_FLAG_RPM_ACTIVE |
+			       DL_FLAG_PM_RUNTIME);
+	if (link) {
+		dev_dbg(nhi->dev, "created link from %s\n",
+			dev_name(&pdev->dev));
+		*(bool *)ret = true;
+	} else {
+		dev_warn(nhi->dev, "device link creation from %s failed\n",
+			 dev_name(&pdev->dev));
 	}
 
-out_put:
-	put_device(dev);
-	fwnode_handle_put(fwnode);
+	pm_runtime_put(&pdev->dev);
+	put_device(&pdev->dev);
 	return AE_OK;
 }
 
