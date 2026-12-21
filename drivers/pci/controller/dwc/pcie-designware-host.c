@@ -247,6 +247,25 @@ void dw_pcie_mask_msi(struct dw_pcie_rp *pp)
 }
 EXPORT_SYMBOL_GPL(dw_pcie_mask_msi);
 
+/**
+ * dw_pcie_unmask_msi - Restore the chained MSI parent interrupt handler(s)
+ * @pp: DWC PCIe RP private data
+ *
+ * Counterpart of dw_pcie_mask_msi(). Re-attach the chained MSI handler(s)
+ * to the parent IRQ line(s).
+ */
+void dw_pcie_unmask_msi(struct dw_pcie_rp *pp)
+{
+	u32 ctrl;
+
+	for (ctrl = 0; ctrl < MAX_MSI_CTRLS; ctrl++) {
+		if (pp->msi_irq[ctrl] > 0)
+			irq_set_chained_handler_and_data(pp->msi_irq[ctrl],
+							 dw_chained_msi_isr, pp);
+	}
+}
+EXPORT_SYMBOL_GPL(dw_pcie_unmask_msi);
+
 void dw_pcie_free_msi(struct dw_pcie_rp *pp)
 {
 	dw_pcie_mask_msi(pp);
