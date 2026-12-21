@@ -118,6 +118,7 @@ TEST_PROGS := \
 	test_neigh.sh \
 	test_so_rcv.sh \
 	test_vxlan_fdb_changelink.sh \
+	test_vxlan_gbp_src.sh \
 	test_vxlan_mdb.sh \
 	test_vxlan_nh.sh \
 	test_vxlan_nolocalbypass.sh \
