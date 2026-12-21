@@ -172,9 +172,9 @@ struct dw_hdmi {
 	bool bridge_is_on;		/* indicates the bridge is on */
 	bool rxsense;			/* rxsense state */
 	u8 phy_mask;			/* desired phy int mask settings */
-	u8 mc_clkdis;			/* clock disable register */
+	u8 mc_clkdis;			/* clock disable reg, audio_lock */
 
-	spinlock_t audio_lock;
+	spinlock_t audio_lock;		/* also protects mc_clkdis */
 	struct mutex audio_mutex;
 	unsigned int sample_iec958;
 	unsigned int sample_non_pcm;
@@ -2178,6 +2178,12 @@ static void dw_hdmi_enable_video_path(struct dw_hdmi *hdmi)
 	hdmi_writeb(hdmi, 0x16, HDMI_FC_CH1PREAM);
 	hdmi_writeb(hdmi, 0x21, HDMI_FC_CH2PREAM);
 
+	/*
+	 * mc_clkdis is shared with the audio enable/disable callbacks,
+	 * which run under audio_lock only.
+	 */
+	spin_lock_irq(&hdmi->audio_lock);
+
 	/* Enable pixel clock and tmds data path */
 	hdmi->mc_clkdis |= HDMI_MC_CLKDIS_HDCPCLK_DISABLE |
 			   HDMI_MC_CLKDIS_CSCCLK_DISABLE |
@@ -2204,6 +2210,8 @@ static void dw_hdmi_enable_video_path(struct dw_hdmi *hdmi)
 		hdmi_writeb(hdmi, HDMI_MC_FLOWCTRL_FEED_THROUGH_OFF_CSC_BYPASS,
 			    HDMI_MC_FLOWCTRL);
 	}
+
+	spin_unlock_irq(&hdmi->audio_lock);
 }
 
 /* Workaround to clear the overflow condition */
@@ -2318,7 +2326,9 @@ static int dw_hdmi_setup(struct dw_hdmi *hdmi,
 
 		/* HDMI Initialization Step E - Configure audio */
 		hdmi_clk_regenerator_update_pixel_clock(hdmi);
+		spin_lock_irq(&hdmi->audio_lock);
 		hdmi_enable_audio_clk(hdmi, hdmi->audio_enable);
+		spin_unlock_irq(&hdmi->audio_lock);
 	}
 
 	/* not for DVI mode */
@@ -3273,16 +3283,20 @@ static int dw_hdmi_detect_phy(struct dw_hdmi *hdmi)
 static void dw_hdmi_cec_enable(struct dw_hdmi *hdmi)
 {
 	mutex_lock(&hdmi->mutex);
+	spin_lock_irq(&hdmi->audio_lock);
 	hdmi->mc_clkdis &= ~HDMI_MC_CLKDIS_CECCLK_DISABLE;
 	hdmi_writeb(hdmi, hdmi->mc_clkdis, HDMI_MC_CLKDIS);
+	spin_unlock_irq(&hdmi->audio_lock);
 	mutex_unlock(&hdmi->mutex);
 }
 
 static void dw_hdmi_cec_disable(struct dw_hdmi *hdmi)
 {
 	mutex_lock(&hdmi->mutex);
+	spin_lock_irq(&hdmi->audio_lock);
 	hdmi->mc_clkdis |= HDMI_MC_CLKDIS_CECCLK_DISABLE;
 	hdmi_writeb(hdmi, hdmi->mc_clkdis, HDMI_MC_CLKDIS);
+	spin_unlock_irq(&hdmi->audio_lock);
 	mutex_unlock(&hdmi->mutex);
 }
 
