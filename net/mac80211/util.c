@@ -1959,11 +1959,15 @@ int ieee80211_reconfig(struct ieee80211_local *local)
 	 * In case of hw_restart during suspend (without wowlan),
 	 * cancel restart work, as we are reconfiguring the device
 	 * anyway.
-	 * Note that restart_work is scheduled on a frozen workqueue,
-	 * so we can't deadlock in this case.
+	 * Use cancel_work() rather than cancel_work_sync(): during
+	 * real suspend restart_work is on a frozen workqueue, while
+	 * debugfs reset calls this under rtnl_lock()/wiphy_lock()
+	 * without freezing workqueues and would deadlock waiting on an
+	 * active restart_work.  Any in-flight restart_work will see
+	 * local->in_reconfig cleared once we release the locks.
 	 */
 	if (suspended && local->in_reconfig && !reconfig_due_to_wowlan)
-		cancel_work_sync(&local->restart_work);
+		cancel_work(&local->restart_work);
 
 	local->started = false;
 
