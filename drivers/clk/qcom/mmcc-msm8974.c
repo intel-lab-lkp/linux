@@ -2162,7 +2162,7 @@ static struct clk_branch mmss_s0_axi_clk = {
 		.hw.init = &(struct clk_init_data){
 			.name = "mmss_s0_axi_clk",
 			.parent_hws = (const struct clk_hw*[]){
-				&mmss_axi_clk_src.clkr.hw
+				&mmss_mmssnoc_axi_clk.clkr.hw
 			},
 			.num_parents = 1,
 			.ops = &clk_branch2_ops,
