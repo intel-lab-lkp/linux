@@ -143,6 +143,14 @@ struct btrfs_eb_write_context {
 	struct extent_buffer *eb;
 	/* Block group @eb resides in. Only used for zoned mode. */
 	struct btrfs_block_group *zoned_bg;
+	/*
+	 * Zoned mode: the active metadata and system block groups as of the
+	 * last flush of them in btree_writepages(), with a reference held.
+	 */
+	struct btrfs_block_group *flushed_meta_bg;
+	struct btrfs_block_group *flushed_system_bg;
+	/* Set when an extent buffer was submitted for writeback. */
+	bool submitted;
 };
 
 static inline unsigned long offset_in_eb_folio(const struct extent_buffer *eb,

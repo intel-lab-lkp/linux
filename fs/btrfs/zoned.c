@@ -2210,6 +2210,7 @@ static bool check_bg_is_active(struct btrfs_eb_write_context *ctx,
 	struct btrfs_block_group *block_group = ctx->zoned_bg;
 	struct btrfs_fs_info *fs_info = block_group->fs_info;
 
+again:
 	if (test_bit(BLOCK_GROUP_FLAG_ZONE_IS_ACTIVE, &block_group->runtime_flags))
 		return true;
 
@@ -2241,7 +2242,12 @@ static bool check_bg_is_active(struct btrfs_eb_write_context *ctx,
 					return false;
 			}
 
-			/* Pivot active metadata/system block group. */
+			/*
+			 * Pivot active metadata/system block group. Hold our own
+			 * reference, as another writer can drop the one of
+			 * *active_bg while the lock is released.
+			 */
+			btrfs_get_block_group(tgt);
 			btrfs_zoned_meta_io_unlock(fs_info);
 			wait_eb_writebacks(tgt);
 			do_zone_finish(tgt, true);
@@ -2250,6 +2256,26 @@ static bool check_bg_is_active(struct btrfs_eb_write_context *ctx,
 				btrfs_put_block_group(tgt);
 				*active_bg = NULL;
 			}
+			btrfs_put_block_group(tgt);
+
+			/*
+			 * Another writer may have activated our block group,
+			 * written @ctx->eb and even finished the block group
+			 * while the lock was released. Do not activate it
+			 * again; the caller skips the extent buffer.
+			 */
+			if (block_group->meta_write_pointer != ctx->eb->start)
+				return false;
+
+			/*
+			 * Another writer may have pivoted to some other block
+			 * group while the lock was released. Start over from
+			 * that state, so we neither overwrite its *active_bg
+			 * (leaking a reference) nor activate a block group that
+			 * is not tracked.
+			 */
+			if (*active_bg)
+				goto again;
 		}
 		if (!btrfs_zone_activate(block_group))
 			return false;

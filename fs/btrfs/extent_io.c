@@ -2575,6 +2575,7 @@ static int write_meta_extent_buffer(struct btrfs_eb_write_context *ctx,
 		btrfs_schedule_zone_finish_bg(ctx->zoned_bg, eb);
 		ctx->zoned_bg->meta_write_pointer += eb->len;
 	}
+	ctx->submitted = true;
 	write_one_eb(eb, wbc);
 	return 0;
 }
@@ -2626,6 +2627,52 @@ static void flush_active_meta_bg(struct address_space *mapping,
 	}
 }
 
+static void put_flushed_meta_bgs(struct btrfs_eb_write_context *ctx)
+{
+	if (ctx->flushed_meta_bg)
+		btrfs_put_block_group(ctx->flushed_meta_bg);
+	if (ctx->flushed_system_bg)
+		btrfs_put_block_group(ctx->flushed_system_bg);
+	ctx->flushed_meta_bg = NULL;
+	ctx->flushed_system_bg = NULL;
+}
+
+/*
+ * Flush the active metadata and system block groups, and remember them, so
+ * active_meta_bgs_changed() can tell whether another writer changed them while
+ * zoned_meta_io_lock was released.
+ *
+ * Return: true if any extent buffer was submitted for writeback.
+ */
+static bool flush_active_meta_bgs(struct address_space *mapping,
+				  struct writeback_control *wbc,
+				  struct btrfs_eb_write_context *ctx)
+{
+	struct btrfs_fs_info *fs_info = inode_to_fs_info(mapping->host);
+
+	put_flushed_meta_bgs(ctx);
+	ctx->flushed_meta_bg = fs_info->active_meta_bg;
+	ctx->flushed_system_bg = fs_info->active_system_bg;
+	if (ctx->flushed_meta_bg)
+		btrfs_get_block_group(ctx->flushed_meta_bg);
+	if (ctx->flushed_system_bg)
+		btrfs_get_block_group(ctx->flushed_system_bg);
+
+	ctx->submitted = false;
+	if (ctx->flushed_meta_bg)
+		flush_active_meta_bg(mapping, wbc, ctx, ctx->flushed_meta_bg);
+	if (ctx->flushed_system_bg)
+		flush_active_meta_bg(mapping, wbc, ctx, ctx->flushed_system_bg);
+	return ctx->submitted;
+}
+
+static bool active_meta_bgs_changed(const struct btrfs_fs_info *fs_info,
+				    const struct btrfs_eb_write_context *ctx)
+{
+	return ctx->flushed_meta_bg != fs_info->active_meta_bg ||
+	       ctx->flushed_system_bg != fs_info->active_system_bg;
+}
+
 int btree_writepages(struct address_space *mapping, struct writeback_control *wbc)
 {
 	struct btrfs_eb_write_context ctx = { .wbc = wbc };
@@ -2669,14 +2716,8 @@ int btree_writepages(struct address_space *mapping, struct writeback_control *wb
 	 * transaction commit with -EAGAIN.
 	 */
 	if (btrfs_is_zoned(fs_info) && wbc->sync_mode == WB_SYNC_ALL &&
-	    !wbc->for_sync) {
-		if (fs_info->active_meta_bg)
-			flush_active_meta_bg(mapping, wbc, &ctx,
-					     fs_info->active_meta_bg);
-		if (fs_info->active_system_bg)
-			flush_active_meta_bg(mapping, wbc, &ctx,
-					     fs_info->active_system_bg);
-	}
+	    !wbc->for_sync)
+		flush_active_meta_bgs(mapping, wbc, &ctx);
 retry:
 	if (wbc->sync_mode == WB_SYNC_ALL)
 		buffer_tree_tag_for_writeback(fs_info, index, end);
@@ -2688,6 +2729,28 @@ retry:
 			ctx.eb = eb;
 
 			ret = write_meta_extent_buffer(&ctx, wbc);
+			/*
+			 * Zoned: the active block groups may have dirty extent
+			 * buffers that the flush above did not cover, e.g. when
+			 * another writer made another block group active while
+			 * zoned_meta_io_lock was released, here or for an earlier
+			 * extent buffer. A transaction commit cannot pivot away
+			 * from such a block group and gets -EAGAIN. Flush the
+			 * active block groups again and retry if the flush
+			 * submitted an extent buffer or they changed. Stop if
+			 * neither happened. This does not wait for a zone finish
+			 * that another writer has in progress.
+			 */
+			while (ret == -EAGAIN) {
+				bool changed = active_meta_bgs_changed(fs_info, &ctx);
+				bool submitted = flush_active_meta_bgs(mapping, wbc, &ctx);
+
+				if (!changed && !submitted &&
+				    !active_meta_bgs_changed(fs_info, &ctx))
+					break;
+				ctx.eb = eb;
+				ret = write_meta_extent_buffer(&ctx, wbc);
+			}
 			if (ret == -EBUSY) {
 				ret = 0;
 			} else if (ret) {
@@ -2719,6 +2782,7 @@ retry:
 
 	if (ctx.zoned_bg)
 		btrfs_put_block_group(ctx.zoned_bg);
+	put_flushed_meta_bgs(&ctx);
 	btrfs_zoned_meta_io_unlock(fs_info);
 	return ret;
 }
