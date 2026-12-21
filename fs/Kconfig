@@ -427,4 +427,13 @@ config FDTABLE_KUNIT_TEST
 	  This builds the fdtable KUnit tests, which tests various aspects
 	  of the fdtable structure and allocation.
 
+config DCACHE_KUNIT_TEST
+	bool "KUnit test for the dcache" if !KUNIT_ALL_TESTS
+	depends on KUNIT=y
+	default KUNIT_ALL_TESTS
+	help
+	  This builds the dcache KUnit tests. They test how references to
+	  dentries are taken and dropped, what happens to a dentry without
+	  references and that the reference count can't overflow.
+
 endmenu
