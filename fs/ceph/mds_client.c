@@ -7061,16 +7061,19 @@ static void delayed_work(struct work_struct *work)
 			continue;
 
 		/*
-		 * a reconnect that failed without a newer map to retry it;
-		 * only while the MDS waits for it, a failure that persists
-		 * must not turn into a reconnect every tick: only one that
-		 * was short of memory, a few times
+		 * a reconnect that failed without a newer map to retry it; a
+		 * failure that persists must not turn into a reconnect every
+		 * tick: only one that was short of memory, in up:reconnect a
+		 * few times.  Also once the rank is past up:reconnect: the MDS
+		 * then closes the session, which ends the requests waiting
+		 * for it.
 		 */
 		if (test_bit(CEPH_MDS_SESSION_NEED_RECONNECT,
 			     &s->s_recover_flags) &&
-		    ceph_mdsmap_get_state(mdsc->mdsmap, i) ==
+		    ceph_mdsmap_get_state(mdsc->mdsmap, i) >=
 		    CEPH_MDS_STATE_RECONNECT &&
-		    reconnect_retry_in_state(s, CEPH_MDS_STATE_RECONNECT))
+		    reconnect_retry_in_state(s,
+				ceph_mdsmap_get_state(mdsc->mdsmap, i)))
 			queue_session_recover(s,
 					CEPH_MDS_SESSION_RECOVER_RECONNECT);
 		/*
