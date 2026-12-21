@@ -1,7 +1,7 @@
 .. SPDX-License-Identifier: GPL-2.0
 
 ===========================================
-Uso dos Módulos de Segurança do Linux (LSM)
+Uso dos módulos de segurança do Linux (LSM)
 ===========================================
 
 O framework dos Módulos de Segurança do Linux (LSM - Linux Security Module)

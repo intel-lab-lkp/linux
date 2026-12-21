@@ -1,6 +1,6 @@
 .. SPDX-License-Identifier: GPL-2.0
 
-Declaração de Aplicação do Kernel Linux
+Declaração de aplicação do kernel Linux
 ---------------------------------------
 
 Como desenvolvedores do kernel Linux, temos um grande interesse em como nosso

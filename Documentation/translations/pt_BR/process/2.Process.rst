@@ -14,7 +14,7 @@ para manter o desenvolvimento acontecendo de forma fluida. Uma
 compreensão sólida de como o processo funciona é necessária para ser uma
 parte eficaz dele.
 
-A Visão Geral
+A visão geral
 -------------
 
 O kernel Linux usa um modelo de desenvolvimento de lançamento contínuo
@@ -144,7 +144,7 @@ Não há planos conhecidos para suporte de longo prazo para nenhum lançamento
 futuro específico.
 
 
-O Ciclo de Vida de um Patch
+O ciclo de vida de um patch
 ---------------------------
 
 Os patches não vão diretamente do teclado do desenvolvedor para o kernel
@@ -217,7 +217,7 @@ empregadores) é tentar reduzir todo o processo a uma única etapa de
 "integração no mainline". Essa abordagem invariavelmente leva à frustração
 de todos os envolvidos.
 
-Como os patches entram no Kernel
+Como os patches entram no kernel
 --------------------------------
 
 Existe exatamente uma pessoa que pode integrar patches no repositório do

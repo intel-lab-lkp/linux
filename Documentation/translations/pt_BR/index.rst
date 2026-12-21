@@ -3,7 +3,7 @@
 
 
 =========================================
-Documentação do Kernel Linux em Português
+Documentação do kernel Linux em português
 =========================================
 
 .. raw:: latex

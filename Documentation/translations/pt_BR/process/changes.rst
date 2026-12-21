@@ -2,7 +2,7 @@
 
 
 
-Requisitos mínimos para compilar o Kernel
+Requisitos mínimos para compilar o kernel
 ++++++++++++++++++++++++++++++++++++++++++
 
 Introdução
@@ -15,7 +15,7 @@ Este documento é originalmente baseado no meu arquivo 'Changes' para os kernels
 2.0.x e portanto, deve créditos às mesmas pessoas que aquele arquivo (Jared
 Mauch, Axel Boldt, Alessandro Sigala e inúmeros outros usuários em toda a rede).
 
-Requisitos Mínimos Atuais
+Requisitos mínimos atuais
 ****************************
 
 Atualize para pelo **menos** estas revisões de software antes de pensar que
@@ -70,7 +70,7 @@ xfsprogs               2.6.0            xfs_db -V
 
 .. [#f1] O Sphinx é necessário apenas para gerar a documentação do Kernel.
 
-Compilação do Kernel
+Compilação do kernel
 *********************
 
 GCC
@@ -338,7 +338,7 @@ Mudanças gerais
 Caso você tenha necessidades avançadas de configuração de rede, você deve
 provavelmente considerar o uso das ferramentas de rede do iproute2.
 
-Filtro de Pacotes / NAT
+Filtro de pacotes / NAT
 ------------------------
 
 O código de filtragem de pacotes e NAT utiliza as mesmas ferramentas da série
@@ -394,7 +394,7 @@ eventos de machine check quando opção CONFIG_X86_MCE está ativada. Eventos de
 machine check são erros relatados pela CPU. O processamento desses eventos é
 fortemente recomendado.
 
-Documentação do Kernel
+Documentação do kernel
 ***********************
 
 Sphinx

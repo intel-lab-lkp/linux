@@ -1,7 +1,7 @@
 .. SPDX-License-Identifier: GPL-2.0
 
 =======================================
-Adicionando uma Nova Chamada de Sistema
+Adicionando uma nova chamada de sistema
 =======================================
 
 Este documento descreve o que está envolvido na adição de uma nova chamada de
@@ -10,7 +10,7 @@ submissão em
 :ref:`Documentation/translations/pt_BR/process/submitting-patches.rst <pt_BR_submittingpatches>`.
 
 
-Alternativas às Chamadas de Sistema
+Alternativas às chamadas de sistema
 -----------------------------------
 
 A primeira coisa a se considerar ao adicionar uma nova chamada de sistema é se
@@ -57,7 +57,7 @@ melhor se adapta à sua interface.
    relacionada a um processo.
 
 
-Projetando a API: Planejando a Extensibilidade
+Projetando a API: planejando a extensibilidade
 ----------------------------------------------
 
 Uma nova chamada de sistema faz parte da API do kernel e deve ser suportada
@@ -113,7 +113,7 @@ Veja :manpage:`perf_event_open(2)` e a função ``perf_copy_attr()`` (em
 ``kernel/events/core.c``) para um exemplo desta abordagem.
 
 
-Projetando a API: Outras Considerações
+Projetando a API: outras considerações
 --------------------------------------
 
 Se a sua nova chamada de sistema permitir que o espaço do usuário se refira a
@@ -208,7 +208,7 @@ Novas propostas de chamadas de sistema, como qualquer alteração na API do
 kernel, devem sempre ser enviadas com cópia (cc'ed) para linux-api@vger.kernel.org.
 
 
-Implementação Genérica de Chamadas de Sistema
+Implementação genérica de chamadas de sistema
 ---------------------------------------------
 
 O ponto de entrada principal para a sua nova chamada de sistema xyzzy(2) será chamado
@@ -311,7 +311,7 @@ Para resumir, você precisa de um commit que inclua:
  - Stub de fallback em ``kernel/sys_ni.c``
 
 
-Implementação de Chamadas de Sistema em x86
+Implementação de chamadas de sistema em x86
 -------------------------------------------
 
 Para interligar (wire up) a sua nova chamada de sistema nas plataformas x86, você
@@ -329,7 +329,7 @@ e uma entrada "i386" em ``arch/x86/entry/syscalls/syscall_32.tbl``::
 Novamente, esses números estão sujeitos a alterações caso ocorram conflitos na
 janela de mesclagem (merge window) relevante.
 
-Chamadas de Sistema de Compatibilidade (Genéricas)
+Chamadas de sistema de compatibilidade (genéricas)
 --------------------------------------------------
 
 Para a maioria das chamadas de sistema, a mesma implementação de 64 bits pode
@@ -424,10 +424,10 @@ Desde a versão 6.11
 ~~~~~~~~~~~~~~~~~~~
 
 Isso se aplica a todas as arquiteturas listadas em
-:ref:`Desde a versão 6.11<pt_BR_syscall_generic_6_11>` sob "Implementação Genérica de
-Chamadas de Sistema", exceto arm64. Veja
-:ref:`Chamadas de Sistema de Compatibilidade (arm64)<pt_BR_compat_arm64>` para mais
-informações.
+:ref:`Desde a versão 6.11<pt_BR_syscall_generic_6_11>` sob "Implementação
+genérica de chamadas de sistema", exceto arm64. Veja
+:ref:`Chamadas de sistema de compatibilidade (arm64)<pt_BR_compat_arm64>` para
+mais informações.
 
 Você precisa estender a entrada em ``scripts/syscall.tbl`` com uma coluna extra
 para indicar que um programa de espaço do usuário de 32 bits rodando em um
@@ -446,7 +446,7 @@ Para resumir, você precisa de:
 
 .. _pt_BR_compat_arm64:
 
-Chamadas de Sistema de Compatibilidade (arm64)
+Chamadas de sistema de compatibilidade (arm64)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 No arm64, existe uma tabela de syscall dedicada para chamadas de sistema de
@@ -457,7 +457,7 @@ a esta tabela especificando o ponto de entrada compat::
     468   common     xyzzy     sys_xyzzy    compat_sys_xyzzy
 
 
-Chamadas de Sistema de Compatibilidade (x86)
+Chamadas de sistema de compatibilidade (x86)
 --------------------------------------------
 
 Para interligar a arquitetura x86 de uma chamada de sistema com uma versão de
@@ -492,7 +492,7 @@ dos seus argumentos de fato se mapeiam exatamente do x32 (-mx32) para os seus
 equivalentes de 32 bits (-m32) ou 64 bits (-m64).
 
 
-Chamadas de Sistema com Retorno para Outro Local
+Chamadas de sistema com retorno para outro local
 ------------------------------------------------
 
 Para a maioria das chamadas de sistema (syscalls), assim que a execução é
@@ -544,7 +544,7 @@ isso é tão simples quanto adicionar um #define em
     #define stub_xyzzy sys_xyzzy
 
 
-Outros Detalhes
+Outros detalhes
 ---------------
 
 A maior parte do kernel trata as chamadas de sistema de maneira genérica, mas
@@ -590,7 +590,7 @@ xfstests para alterações relacionadas a sistemas de arquivos.
  - git://git.kernel.org/pub/scm/fs/xfs/xfstests-dev.git
 
 
-Página de Manual (Man Page)
+Página de manual (man page)
 ---------------------------
 
 Todas as novas chamadas de sistema devem vir acompanhadas de uma página de
@@ -604,7 +604,7 @@ linux-man@vger.kernel.org. Para mais detalhes, consulte
 https://www.kernel.org/doc/man-pages/patches.html
 
 
-Não invoque Chamadas de Sistema dentro do Kernel
+Não invoque chamadas de sistema dentro do kernel
 ------------------------------------------------
 
 As chamadas de sistema são, como mencionado acima, pontos de interação entre o
@@ -637,7 +637,7 @@ Exceções a essa regra são permitidas apenas em substituições (overrides)
 específicas de cada arquitetura, wrappers de compatibilidade específicos de cada
 arquitetura ou outros códigos dentro do diretório arch/.
 
-Referências e Fontes
+Referências e fontes
 --------------------
 
  - Artigo da LWN por Michael Kerrisk sobre o uso do argumento flags em chamadas

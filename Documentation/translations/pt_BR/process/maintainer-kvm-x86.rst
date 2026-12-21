@@ -50,7 +50,7 @@ na ``next`` via um "Cthulhu merge" conforme a necessidade, ou seja, sempre que
 uma branch de tópico é atualizada. Como resultado, force pushes para a branch
 ``next`` são comuns.
 
-Ciclo de Vida
+Ciclo de vida
 ~~~~~~~~~~~~~
 As correções (fixes) destinadas ao lançamento atual, também conhecido como
 mainline, são normalmente aplicadas diretamente na árvore principal do KVM, ou
@@ -93,7 +93,7 @@ build ou falham em testes resultam em mantenedores infelizes!
 Desenvolvimento
 ---------------
 
-Árvore/Branch Base
+Árvore/branch base
 ~~~~~~~~~~~~~~~~~~
 Correções destinadas ao lançamento atual, também conhecido como mainline, devem
 ser baseadas em ``git://git.kernel.org/pub/scm/virt/kvm/kvm.git master``. Note
@@ -116,7 +116,7 @@ release candidate no qual a ``kvm-x86 next`` se baseia. Se você não tiver
 certeza se um patch/série é verdadeiramente multi-arquitetura, erre pelo lado da
 cautela e trate-o como tal, ou seja, use uma base comum.
 
-Estilo de Codificação
+Estilo de codificação
 ~~~~~~~~~~~~~~~~~~~~~
 Quando se trata de estilo, nomenclatura, padrões, etc., a consistência é a
 prioridade número um no KVM x86. Se tudo mais falhar, siga o que já existe.
@@ -262,7 +262,7 @@ o backport automático de tags Fixes: por padrão. Alguns patches selecionados
 automaticamente são portados, mas exigem aprovação explícita do mantenedor
 (pesquise por MANUALSEL).
 
-Referências a Funções
+Referências a funções
 ~~~~~~~~~~~~~~~~~~~~~
 Quando uma função for mencionada em um comentário, changelog ou shortlog (ou em
 qualquer outro lugar, aliás), use o formato ``nome_da_funcao()``. Os parênteses
@@ -301,7 +301,7 @@ Se você não puder testar totalmente uma mudança, por exemplo, devido à falta
 hardware, declare claramente qual nível de teste você foi capaz de realizar,
 por exemplo, na cover letter (carta de apresentação).
 
-Novos Recursos
+Novos recursos
 ~~~~~~~~~~~~~~
 Com uma exceção, novos recursos *devem* vir acompanhados de cobertura de testes.
 Testes específicos do KVM não são estritamente obrigatórios, por exemplo, se a
@@ -327,7 +327,7 @@ RFC, e a carta de apresentação (cover letter) deve declarar claramente que tip
 de feedback é solicitado/esperado. Não abuse do processo de RFC; as RFCs
 normalmente não receberão uma revisão profunda.
 
-Correções de Bugs
+Correções de bugs
 ~~~~~~~~~~~~~~~~~
 Exceto por bugs "óbvios" encontrados por inspeção, as correções devem vir
 acompanhadas de um reprodutor (reproducer) para o bug que está sendo corrigido.
@@ -368,7 +368,7 @@ letter) ou na seção que o git ignora. Forneça um Link: formal para relatório
 de bugs e/ou discussões que levaram ao patch. O contexto de por que uma mudança
 foi feita é altamente valioso para futuros leitores.
 
-Base do Git (Git Base)
+Base do Git (Git base)
 ~~~~~~~~~~~~~~~~~~~~~~
 Se você estiver usando o git versão 2.9.0 ou posterior (Googlers, isso inclui
 todos vocês!), use ``git format-patch`` com a flag ``--base`` para incluir
@@ -384,7 +384,7 @@ KVM x86 e alimentar isso no ``--base``. Por exemplo,
 extrair ``pmu`` do nome da branch atual para resultar em ``--base=x/pmu``, onde
 ``x`` é o nome que seu repositório usa para rastrear o remoto do KVM x86.
 
-Postagem Conjunta de Testes
+Postagem conjunta de testes
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 KVM selftests que estão associados a mudanças no KVM, por exemplo, testes de
 regressão para correções de bugs, devem ser postados junto com as mudanças do

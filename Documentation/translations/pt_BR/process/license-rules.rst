@@ -149,7 +149,7 @@ Sintaxe do identificador de licença
 
       // SPDX-License-Identifier: GPL-1.0+ AND LGPL-2.1+
 
-Identificadores de Licença
+Identificadores de licença
 --------------------------
 
 As licenças atualmente em uso, bem como as licenças para código adicionado ao

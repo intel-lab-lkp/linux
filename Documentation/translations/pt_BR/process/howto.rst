@@ -61,7 +61,7 @@ documentados; não espere que as pessoas se adaptem a você ou à forma de fazer
 as coisas da sua empresa.
 
 
-Questões Legais
+Questões legais
 ---------------
 
 O código-fonte do kernel Linux é lançado sob a GPL. Por favor, veja o arquivo
@@ -251,7 +251,7 @@ específicos. Esses diferentes branches são:
   - Árvores específicas de subsistemas
   - Árvore de testes de integração linux-next
 
-Árvore principal (Mainline tree)
+Árvore principal (mainline tree)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 A árvore principal é mantida por Linus Torvalds e pode ser encontrada em
@@ -357,7 +357,7 @@ window). Testadores aventureiros são muito bem-vindos para testar a
 linux-next em tempo de execução.
 
 
-Relato de Bugs
+Relato de bugs
 --------------
 
 O arquivo 'Documentation/admin-guide/reporting-issues.rst' no diretório

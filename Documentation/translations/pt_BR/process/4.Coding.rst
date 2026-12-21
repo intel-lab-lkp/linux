@@ -20,7 +20,7 @@ ajudar nessa busca.
 Armadilhas
 ----------
 
-Estilo de Codificação
+Estilo de codificação
 *********************
 
 O kernel há muito possui um estilo de codificação padrão, descrito em
@@ -76,7 +76,7 @@ serão definidas automaticamente se você estiver usando um editor compatível
 com o EditorConfig. Consulte o site oficial do EditorConfig para obter mais
 informações: https://editorconfig.org/
 
-Camadas de Abstração
+Camadas de abstração
 ********************
 
 Os professores de Ciência da Computação ensinam os alunos a fazerem uso
@@ -140,7 +140,7 @@ múltiplas vezes e permitem que o compilador realize a checagem de tipos nos
 argumentos e no valor de retorno.
 
 
-Funções Inline
+Funções inline
 **************
 
 No entanto, as funções inline apresentam um perigo próprio. Os programadores
@@ -166,7 +166,7 @@ liberal da palavra-chave "inline" pode não apenas ser excessiva; ela também po
 ser irrelevante.
 
 
-Mecanismo de Trava
+Mecanismo de trava
 ******************
 
 Em maio de 2006, a pilha de rede "Devicescape" foi, com grande alarde, lançada

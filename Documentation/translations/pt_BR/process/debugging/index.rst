@@ -1,7 +1,7 @@
 .. SPDX-License-Identifier: GPL-2.0
 
 =======================================================
-Dicas de depuração para desenvolvedores do Kernel Linux
+Dicas de depuração para desenvolvedores do kernel Linux
 =======================================================
 
 Guias gerais

@@ -2,7 +2,7 @@
 
 .. _pt_BR_applying_patches:
 
-Aplicando Patches ao Kernel Linux
+Aplicando patches ao kernel Linux
 +++++++++++++++++++++++++++++++++
 
 Autor Original:
@@ -23,7 +23,7 @@ diferentes árvores do kernel (e exemplos de como aplicar seus patches
 específicos) também é fornecida.
 
 
-O que é um Patch?
+O que é um patch?
 =================
 
 Um patch é um pequeno documento de texto que contém uma diferença (delta) de

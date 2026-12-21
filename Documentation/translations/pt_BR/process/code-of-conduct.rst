@@ -5,7 +5,7 @@
 Código de Conduta de Compromisso do Colaborador
 +++++++++++++++++++++++++++++++++++++++++++++++
 
-Nosso Compromisso
+Nosso compromisso
 =================
 
 No interesse de promover um ambiente aberto e acolhedor, nós, como colaboradores
@@ -16,7 +16,7 @@ identidade e expressão de gênero, nível de experiência, educação, status
 socioeconômico, nacionalidade, aparência pessoal, raça, religião ou identidade
 e orientação sexual.
 
-Nossos Padrões
+Nossos padrões
 ==============
 
 Exemplos de comportamentos que contribuem para a criação de um ambiente positivo
@@ -40,7 +40,7 @@ Exemplos de comportamentos inaceitáveis por parte dos participantes incluem:
 * Qualquer outra conduta que possa ser razoavelmente considerada inadequada em um
   ambiente profissional
 
-Nossas Responsabilidades
+Nossas responsabilidades
 ========================
 
 Os mantenedores são responsáveis por esclarecer os padrões de comportamento

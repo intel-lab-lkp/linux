@@ -1,7 +1,7 @@
 .. SPDX-License-Identifier: GPL-2.0
 
 ============================================
-(Como evitar) Deixar as ioctls malfeitas
+(Como evitar) deixar as ioctls malfeitas
 ============================================
 
 De: https://blog.ffwll.ch/2013/11/botching-up-ioctls.html
@@ -91,7 +91,7 @@ pelo menos, uma extensão para qualquer interface fornecida.
  * Tenha casos de teste simples para tudo o que foi mencionado acima.
 
 
-Diversão com caminhos de erro (Error Paths)
+Diversão com caminhos de erro (error paths)
 -------------------------------------------
 
 Hoje em dia, não temos mais nenhuma desculpa para que os drivers drm sejam pequenos
@@ -141,7 +141,7 @@ de qualquer maneira:
    código de hangcheck e os processos que estão aguardando (waiters).
 
 
-Tempo, Espera e a Perda de Prazos
+Tempo, espera e a perda de prazos
 ---------------------------------
 
 As GPUs fazem quase tudo de forma assíncrona, portanto, temos a necessidade de
@@ -191,7 +191,7 @@ aprender aqui.
    necessidades.
 
 
-Evitando o vazamento de recursos (Leaking Resources, Not)
+Evitando o vazamento de recursos (leaking resources, not)
 ---------------------------------------------------------
 
 Um driver drm completo essencialmente implementa um pequeno SO, mas especializado

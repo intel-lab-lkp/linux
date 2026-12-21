@@ -17,7 +17,7 @@ como texto bruto, incluindo todos os cabeçalhos. Execute ``git am raw_email.txt
 e então revise o changelog com ``git log``. Quando isso funcionar, envie o
 patch para a(s) lista(s) de discussão apropriada(s).
 
-Preferências Gerais
+Preferências gerais
 -------------------
 
 Os patches para o kernel Linux são enviados por email, preferencialmente como

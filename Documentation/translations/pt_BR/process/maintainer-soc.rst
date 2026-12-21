@@ -4,7 +4,7 @@
 Subsistema SoC
 ==============
 
-Visão Geral
+Visão geral
 -----------
 
 O subsistema SoC é um local de agregação para códigos específicos de SoC
@@ -54,7 +54,7 @@ O que a árvore SoC não é, contudo, é um local para alterações de código
 específicas da arquitetura. Cada arquitetura possui seus próprios mantenedores
 que são responsáveis pelos detalhes arquiteturais, erratas de CPU e afins.
 
-Submetendo Patches para um Determinado SoC
+Submetendo patches para um determinado SoC
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Todos os patches típicos relacionados à plataforma devem ser enviados por meio
@@ -65,7 +65,7 @@ defconfig compartilhada; portanto, ignore sua saída e crie manualmente a lista
 de CC baseada no arquivo ``MAINTAINERS`` ou use algo como
 ``scripts/get_maintainer.pl -f drivers/soc/FOO/``.
 
-Submetendo Patches para os Mantenedores Principais de SoC
+Submetendo patches para os mantenedores principais de SoC
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Os mantenedores principais de SoC podem ser contatados via o alias
@@ -90,7 +90,7 @@ Note que o endereço soc@kernel.org geralmente não é o local para discutir os
 patches; portanto, o trabalho enviado para este endereço já deve ser
 considerado aceitável pela comunidade.
 
-Informações para (novos) Submantenedores
+Informações para (novos) submantenedores
 ----------------------------------------
 
 À medida que novas plataformas surgem, elas frequentemente trazem consigo novos
@@ -111,7 +111,7 @@ incompatíveis devem ser claramente apontadas na descrição do patch e no pull
 request, juntamente com o impacto esperado nos usuários existentes, como
 bootloaders ou outros sistemas operacionais.
 
-Dependências de Branch de Driver
+Dependências de branch de driver
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Um problema comum é a sincronização de alterações entre drivers de dispositivos
@@ -146,7 +146,7 @@ Existem várias maneiras de lidar com isso:
 * Adicione definições duplicadas no arquivo devicetree protegidas por uma seção
   ``#ifndef``, removendo-as em um lançamento posterior.
 
-Convenção de Nomenclatura de Devicetree
+Convenção de nomenclatura de Devicetree
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 O esquema geral de nomenclatura para arquivos de devicetree é o seguinte. Os
@@ -166,7 +166,7 @@ que são então integrados em diversas placas diferentes. Para essas plataformas
 Os diretórios geralmente recebem o nome do fornecedor do SoC no momento de sua
 inclusão, o que leva a alguns nomes de diretórios históricos na árvore.
 
-Validando Arquivos de Devicetree
+Validando arquivos de Devicetree
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 ``make dtbs_check`` pode ser usado para validar se os arquivos de devicetree
@@ -182,7 +182,7 @@ Além disso, código novo não deve ter nenhum aviso do
 ``scripts/dtc/dt-check-style`` no modo 'relaxed' e deve ter resolvido a maioria
 dos avisos no modo 'strict' (este último modo pode produzir falsos positivos).
 
-Branches e Pull Requests
+Branches e pull requests
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
 Assim como a árvore SoC principal possui vários branches, espera-se que os
@@ -223,7 +223,7 @@ usando uma tag assinada, em vez de um branch. Esta tag deve conter uma breve
 descrição resumindo as alterações no pull request. Para mais detalhes sobre o
 envio de pull requests, consulte Documentation/maintainer/pull-requests.rst.
 
-Propósito dos Defconfigs
+Propósito dos defconfigs
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
 Defconfigs são usados principalmente pelos desenvolvedores do kernel, porque as

@@ -503,7 +503,7 @@ uma inspeção manual.
 Claro, esta é apenas uma inspeção visual; o teste real é compilar e executar o
 kernel (ou programa) com o patch aplicado.
 
-Testes de compilação (Build testing)
+Testes de compilação (build testing)
 ------------------------------------
 
 Não abordaremos os testes em tempo de execução aqui, mas pode ser uma boa ideia

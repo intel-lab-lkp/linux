@@ -1,7 +1,7 @@
 .. SPDX-License-Identifier: GPL-2.0
 
 =======================================================
-Modelos de Maturidade para Contribuição no Kernel Linux
+Modelos de maturidade para contribuição no kernel Linux
 =======================================================
 
 

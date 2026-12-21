@@ -195,7 +195,7 @@ problemas, é possível inicializar o sistema temporariamente com a opção de
 depuração "`no_hash_pointers
 <https://git.kernel.org/linus/5ead723a20e0447bc7db33dc3070b420e5f80aa6>`_".
 
-Matrizes de Tamanho Variável (VLAs)
+Matrizes de tamanho variável (VLAs)
 -----------------------------------
 O uso de VLAs (Variable Length Arrays) na pilha de execução gera um código de
 máquina muito pior do que matrizes de tamanho estático na pilha. Embora esses

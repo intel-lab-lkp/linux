@@ -402,7 +402,7 @@ apenas ao reenvio de um patch ou série de patches que não foram
 modificados de forma alguma em relação ao envio anterior.
 
 
-Inclua PATCH no Assunto
+Inclua PATCH no assunto
 -----------------------
 
 Devido ao alto tráfego de e-mails para Linus e para a linux-kernel, é
@@ -671,7 +671,7 @@ formatação adequada do patch pode ser obtida com ``git format-patch``. As
 ferramentas não podem criar o texto necessário, no entanto, portanto, leia as
 instruções abaixo de qualquer maneira.
 
-Linha de Assunto
+Linha de assunto
 ^^^^^^^^^^^^^^^^
 
 A linha de assunto canônica do patch é::
@@ -765,7 +765,7 @@ por exemplo:
 
 	From: Patch Author (Company) <author@example.com>
 
-Corpo da Explicação
+Corpo da explicação
 ^^^^^^^^^^^^^^^^^^^
 
 O corpo da explicação será commitado no changelog

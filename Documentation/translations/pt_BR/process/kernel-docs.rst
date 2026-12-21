@@ -2,7 +2,7 @@
 
 .. _pt_BR_kernel_docs:
 
-Índice de Documentação Adicional do Kernel
+Índice de documentação adicional do kernel
 ==========================================
 
 A necessidade de um documento como este tornou-se evidente na lista de discussão
@@ -35,7 +35,7 @@ documento, o(s) "Autor(es)", a "URL" onde podem ser encontrados, algumas
    remover periodicamente recursos à medida que se tornem obsoletos ou
    desatualizados; com exceção de livros fundamentais.
 
-Documentação na árvore do Kernel
+Documentação na árvore do kernel
 --------------------------------
 
 Os manuais Sphinx devem ser compilados com ``make {htmldocs | pdfdocs | epubdocs}``.
@@ -75,7 +75,7 @@ Documentação on-line
         programação de módulos. Repleto de exemplos. Atualmente, a nova versão
         está sendo mantida ativamente em https://github.com/sysprog21/lkmpg.
 
-Livros Publicados
+Livros publicados
 -----------------
 
     * Título: **The Linux Memory Manager**

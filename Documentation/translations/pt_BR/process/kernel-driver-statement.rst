@@ -1,9 +1,9 @@
 .. SPDX-License-Identifier: GPL-2.0
 
-Declaração sobre Drivers do Kernel
+Declaração sobre drivers do kernel
 ----------------------------------
 
-Posicionamento sobre os Módulos do Kernel Linux
+Posicionamento sobre os módulos do kernel Linux
 ===============================================
 
 

@@ -1,6 +1,6 @@
 .. SPDX-License-Identifier: GPL-2.0
 
-IA Assistente de código
+IA assistente de código
 +++++++++++++++++++++++
 
 Esta documentação fornece um guia para ferramentas de IA e desenvolvedores que
@@ -17,7 +17,7 @@ Para diretrizes sobre conteúdo gerado por assistentes de IA, veja:
 
 * Documentation/process/generated-content.rst
 
-Licenças e Requisitos Legais
+Licenças e requisitos legais
 ============================
 
 Todas as contribuições devem estar de acordo com os requisitos de licença do

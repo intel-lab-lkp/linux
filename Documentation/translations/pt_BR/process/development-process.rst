@@ -2,7 +2,7 @@
 
 .. _pt_BR_development_process_main:
 
-Guia para o Processo de Desenvolvimento do Kernel
+Guia para o processo de desenvolvimento do kernel
 =================================================
 
 O objetivo deste documento é ajudar desenvolvedores (e seus gerentes)

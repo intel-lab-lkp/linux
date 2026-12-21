@@ -2,7 +2,7 @@
 
 .. _pt_BR_code_of_conduct_interpretation:
 
-Interpretação do Código de Conduta do Kernel Linux
+Interpretação do Código de Conduta do kernel Linux
 ==================================================
 
 O :ref:`pt_BR_code_of_conduct` é um documento geral que tem como objetivo
@@ -166,7 +166,7 @@ Como a maneira pela qual interpretamos e aplicamos o Código de Conduta
 evoluirá com o tempo, este documento será atualizado quando necessário para
 refletir quaisquer mudanças.
 
-Aplicação para Violações de Comportamento Inaceitável do Código de Conduta
+Aplicação para violações de comportamento inaceitável do Código de Conduta
 ----------------------------------------------------------------------------
 
 O comitê do Código de Conduta trabalha para garantir que nossa comunidade

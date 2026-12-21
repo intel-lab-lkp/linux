@@ -1,10 +1,10 @@
 .. SPDX-License-Identifier: GPL-2.0
 
 =====================================================
-Plataformas SoC com Requisitos de Conformidade de DTS
+Plataformas SoC com requisitos de conformidade de DTS
 =====================================================
 
-Visão Geral
+Visão geral
 -----------
 
 As plataformas SoC ou subarquiteturas devem seguir todas as regras de
@@ -12,7 +12,7 @@ Documentation/translations/pt_BR/process/maintainer-soc.rst. Este
 documento, referenciado em MAINTAINERS, impõe requisitos adicionais
 listados abaixo.
 
-Conformidade Estrita com DT Schema de DTS e dtc
+Conformidade estrita com DT Schema de DTS e dtc
 -----------------------------------------------
 
 Nenhuma alteração nos arquivos de origem do Devicetree da plataforma SoC

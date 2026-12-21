@@ -80,7 +80,7 @@ comunidade do kernel está ciente da natureza sensível de tais problemas e
 oferece um Memorando de Entendimento em vez disso.
 
 
-Memorando de Entendimento
+Memorando de entendimento
 -------------------------
 
 A comunidade do kernel Linux compreende profundamente a necessidade de manter

@@ -1,7 +1,7 @@
 .. SPDX-License-Identifier: GPL-2.0
 
 =====================================
-Subsistema de Rede do Linux (netdev)
+Subsistema de rede do Linux (netdev)
 =====================================
 
 tl;dr
@@ -36,7 +36,7 @@ https://lore.kernel.org/netdev/.
 À exceção dos subsistemas mencionados anteriormente, todo o desenvolvimento de
 rede do Linux (ex: RFCs, revisões, comentários, etc.) ocorre na **netdev**.
 
-Ciclo de Desenvolvimento
+Ciclo de desenvolvimento
 ------------------------
 
 Aqui está um pouco de informação contextual sobre a cadência de desenvolvimento
@@ -464,7 +464,7 @@ uso direto de ``__free()`` dentro do núcleo de rede (networking core) e drivers
 é desencorajado. Orientações semelhantes se aplicam à declaração de variáveis
 no meio da função.
 
-Patches de limpeza (Clean-up patches)
+Patches de limpeza (clean-up patches)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 A netdev desencoraja patches que realizam limpezas simples que não estejam no
