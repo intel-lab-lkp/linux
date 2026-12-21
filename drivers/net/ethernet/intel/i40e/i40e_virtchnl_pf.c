@@ -3789,7 +3789,7 @@ static int i40e_vc_del_cloud_filter(struct i40e_vf *vf, u8 *msg)
 	struct i40e_vsi *vsi = NULL;
 	struct hlist_node *node;
 	int aq_ret = 0;
-	int i, ret;
+	int i;
 
 	if (!i40e_sync_vf_state(vf, I40E_VF_STATE_ACTIVE)) {
 		aq_ret = -EINVAL;
@@ -3859,13 +3859,13 @@ static int i40e_vc_del_cloud_filter(struct i40e_vf *vf, u8 *msg)
 
 	/* Deleting TC filter */
 	if (tcf.dst_port)
-		ret = i40e_add_del_cloud_filter_big_buf(vsi, &cfilter, false);
+		aq_ret = i40e_add_del_cloud_filter_big_buf(vsi, &cfilter, false);
 	else
-		ret = i40e_add_del_cloud_filter(vsi, &cfilter, false);
-	if (ret) {
+		aq_ret = i40e_add_del_cloud_filter(vsi, &cfilter, false);
+	if (aq_ret) {
 		dev_err(&pf->pdev->dev,
 			"VF %d: Failed to delete cloud filter, err %pe aq_err %s\n",
-			vf->vf_id, ERR_PTR(ret),
+			vf->vf_id, ERR_PTR(aq_ret),
 			libie_aq_str(pf->hw.aq.asq_last_status));
 		goto err;
 	}
