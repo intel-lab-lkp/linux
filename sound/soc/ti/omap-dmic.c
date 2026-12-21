@@ -345,7 +345,6 @@ static int omap_dmic_select_fclk(struct omap_dmic *dmic, int clk_id,
 		dmic->fclk_freq = freq;
 	}
 
-	clk_put(mux);
 	clk_put(parent_clk);
 
 	return ret;
