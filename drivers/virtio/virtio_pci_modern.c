@@ -123,6 +123,32 @@ unlock_err:
 	return -EIO;
 }
 
+/*
+ * The device chooses the status. The virtio specification fixes the numbers of
+ * its error statuses; they match the generic errno values, but errno values
+ * differ between architectures, so translate each one. A reserved value must
+ * be handled like VIRTIO_ADMIN_STATUS_EINVAL, and callers turn the result into
+ * an ERR_PTR(), so never return a value outside the errno range.
+ */
+static int vp_admin_status_to_errno(u16 status)
+{
+	switch (status) {
+	case VIRTIO_ADMIN_STATUS_ENXIO:
+		return -ENXIO;
+	case VIRTIO_ADMIN_STATUS_EAGAIN:
+		return -EAGAIN;
+	case VIRTIO_ADMIN_STATUS_ENOMEM:
+		return -ENOMEM;
+	case VIRTIO_ADMIN_STATUS_EBUSY:
+		return -EBUSY;
+	case VIRTIO_ADMIN_STATUS_ENOSPC:
+		return -ENOSPC;
+	case VIRTIO_ADMIN_STATUS_EINVAL:
+	default:
+		return -EINVAL;
+	}
+}
+
 int vp_modern_admin_cmd_exec(struct virtio_device *vdev,
 			     struct virtio_admin_cmd *cmd)
 {
@@ -185,7 +211,7 @@ int vp_modern_admin_cmd_exec(struct virtio_device *vdev,
 		dev_err(&vdev->dev,
 			"admin command error: status(%#x) qualifier(%#x)\n",
 			status, le16_to_cpu(va_status->status_qualifier));
-		ret = -status;
+		ret = vp_admin_status_to_errno(status);
 	}
 
 err_cmd_exec:

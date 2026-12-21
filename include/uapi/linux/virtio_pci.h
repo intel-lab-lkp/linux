@@ -240,6 +240,12 @@ struct virtio_pci_cfg_cap {
 
 /* Admin command status. */
 #define VIRTIO_ADMIN_STATUS_OK		0
+#define VIRTIO_ADMIN_STATUS_ENXIO	6
+#define VIRTIO_ADMIN_STATUS_EAGAIN	11
+#define VIRTIO_ADMIN_STATUS_ENOMEM	12
+#define VIRTIO_ADMIN_STATUS_EBUSY	16
+#define VIRTIO_ADMIN_STATUS_EINVAL	22
+#define VIRTIO_ADMIN_STATUS_ENOSPC	28
 
 /* Admin command opcode. */
 #define VIRTIO_ADMIN_CMD_LIST_QUERY	0x0
