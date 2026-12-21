@@ -1073,7 +1073,17 @@ static void nfs_do_filldir(struct nfs_readdir_descriptor *desc,
 	struct file	*file = desc->file;
 	struct nfs_cache_array *array;
 	unsigned int i;
-	bool first_emit = !desc->dir_cookie;
+	bool first_emit;
+
+	/*
+	 * Only cut the first pass short when it is served from the page
+	 * cache, so that userspace can prime the readdirplus heuristic
+	 * before the rest is emitted.  If this call had to fill the cache
+	 * from the server, ctx->pos == 0 has already selected READDIRPLUS,
+	 * and returning early would only make a reader that does not
+	 * stat() between getdents() calls fall back to READDIR.
+	 */
+	first_emit = !desc->dir_cookie && !desc->buffer_fills;
 
 	array = kmap_local_folio(desc->folio, 0);
 	for (i = desc->cache_entry_index; i < array->size; i++) {
