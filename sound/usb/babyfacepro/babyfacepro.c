@@ -255,7 +255,21 @@ int bf_cold_init(struct snd_usb_babyface *chip)
  */
 int babyface_restore_state(struct snd_usb_babyface *chip)
 {
-	int out, src, ret;
+	int out, src, mic, ret;
+
+	/* Preamp state + commit. */
+	ret = bf_preamp_state_write(chip);
+	if (ret < 0)
+		return ret;
+
+	/* The four input gains. */
+	for (mic = 0; mic < 4; mic++) {
+		ret = bf_vendor_write(chip, BF_REQ_GAIN,
+				      (u16)bf_gain_raw(mic, chip->gain[mic]),
+				      BF_REG_GAIN + mic);
+		if (ret < 0)
+			return ret;
+	}
 
 	/* Masters (8-bit = the real volume) + mutes. */
 	ret = bf_apply_masters(chip);
@@ -1471,7 +1485,8 @@ static int babyface_probe(struct usb_interface *intf,
 	struct snd_card *card;
 	struct snd_pcm *pcm;
 	unsigned int urbsize;
-	bool alt_set = false;
+	bool preamp_read, alt_set = false;
+	u8 st[4];
 	unsigned int slot;
 	int i, err;
 
@@ -1533,6 +1548,7 @@ static int babyface_probe(struct usb_interface *intf,
 	chip->rate = 48000;
 	chip->alt = BF_ALT_1;
 	chip->frame_bytes = 56;
+	chip->preamp = BF_PREAMP_BASE;
 	mutex_init(&chip->mutex);
 	spin_lock_init(&chip->lock);
 	atomic_set(&chip->urb_err, 0);
@@ -1582,10 +1598,41 @@ static int babyface_probe(struct usb_interface *intf,
 	}
 	alt_set = true;
 
+	/* Sync the preamp state from the 0x17 readback: byte 0 mirrors
+	 * the 48V/PAD bits and the ref level, and the unit keeps them
+	 * across power cycles.  Read it at wIndex 0, the index TotalMix
+	 * polls (a read at the write index, 0x003F, returns 0), and
+	 * before the cold init, whose 0x16 clears zero it; it is written
+	 * back after.  Boost shares -10dBV's bits and only exists in the
+	 * one-shot commit value, so it cannot be recovered here.
+	 */
+	err = bf_vendor_read(chip, BF_REQ_PREAMP, BF_REG_PREAMP_READ, st);
+	preamp_read = err >= 0;
+	if (!preamp_read) {
+		dev_dbg(&intf->dev, "preamp readback failed: %d\n", err);
+	} else {
+		chip->preamp = st[0] & (BF_PREAMP_REF_MASK |
+					BF_PREAMP_48V_MIC1 |
+					BF_PREAMP_48V_MIC2 |
+					BF_PREAMP_PAD_MIC1 |
+					BF_PREAMP_PAD_MIC2);
+		chip->ref_level[0] = chip->preamp & BF_PREAMP_REF_IN3 ?
+			BF_REF_LEVEL_4DBU : BF_REF_LEVEL_MINUS10DBV;
+		chip->ref_level[1] = chip->preamp & BF_PREAMP_REF_IN4 ?
+			BF_REF_LEVEL_4DBU : BF_REF_LEVEL_MINUS10DBV;
+	}
+
 	err = bf_cold_init(chip);
 	if (err < 0) {
 		dev_err(&intf->dev, "cold init failed: %d\n", err);
 		goto error;
+	}
+	if (preamp_read) {
+		err = bf_preamp_state_write(chip);
+		if (err < 0) {
+			dev_err(&intf->dev, "preamp restore failed: %d\n", err);
+			goto error;
+		}
 	}
 
 	/* The 0x16 clear zeroed the mixer registers: apply the factory
@@ -1655,6 +1702,18 @@ static int babyface_probe(struct usb_interface *intf,
 	err = babyface_create_xpoints(chip);
 	if (err < 0) {
 		dev_err(&intf->dev, "crosspoint creation failed: %d\n", err);
+		goto error;
+	}
+
+	err = babyface_create_trim(chip);
+	if (err < 0) {
+		dev_err(&intf->dev, "phase/split/trim control creation failed: %d\n", err);
+		goto error;
+	}
+
+	err = babyface_create_preamp(chip);
+	if (err < 0) {
+		dev_err(&intf->dev, "preamp control creation failed: %d\n", err);
 		goto error;
 	}
 

@@ -124,6 +124,52 @@
  */
 #define BF_SETTINGS_CLOCK_INTERNAL	0x0001
 
+/* Preamp state byte (0x17, wIdx 0x003F - full state, verified).  This
+ * is the write index; the state reads back at BF_REG_PREAMP_READ (a read
+ * at 0x003F returns 0).
+ * NOTE 2026-08-26 (cap_reflevel3.pcap): the 0x0C "base" is NOT a
+ * constant - it is the Instr 3/4 REF-LEVEL bits (bits 2-3, +4dBu =
+ * 0x0C set; -10dBV/Boost = clear; Boost additionally commits 0x21
+ * wVal 0x0003).  Keeping it always set = forcing the default +4dBu,
+ * which is correct for the driver (no ref-level control).
+ */
+#define BF_REG_PREAMP			0x003f
+#define BF_REG_PREAMP_READ		0x0000
+#define BF_REG_GAIN			0x0000	/* + mic 0-3 (bReq 0x1a) */
+#define BF_PREAMP_REF_4DBU		0x000c
+#define BF_PREAMP_REF_MASK		0x000c
+#define BF_PREAMP_REF_IN3		0x0004	/* IN3 at +4dBu */
+#define BF_PREAMP_REF_IN4		0x0008	/* IN4 at +4dBu */
+#define BF_PREAMP_BASE			BF_PREAMP_REF_4DBU
+#define BF_PREAMP_48V_MIC1		0x0001
+#define BF_PREAMP_48V_MIC2		0x0002
+#define BF_PREAMP_PAD_MIC1		0x0010
+#define BF_PREAMP_PAD_MIC2		0x0020
+
+/* Ref Level (Instr 3/4) - PROTOCOL.md "Ref level (Instr 3/4) - LABELED"
+ * (cap_reflevel2.pcap, hardware-verified), one per input, as RME's
+ * driver writes them.  +4dBu is bit 2 of the preamp byte for IN3 and bit 3
+ * for IN4 (TotalMix FX with the pair split writes 0x0008 for IN3 alone
+ * at -10dBV); Boost shares -10dBV's bits and is set by the 0x21 commit
+ * value, bit 0 for IN3 and bit 1 for IN4 (measured on a Pro FS: each bit
+ * raises only its own input's noise floor, by 9 dB).  The commit is not
+ * a persisted register bit, so it must be tracked host-side
+ * (chip->ref_level[]) and re-asserted on every preamp write, not just
+ * the one that engaged it (see bf_preamp_state_write).
+ */
+#define BF_REF_LEVEL_4DBU		0
+#define BF_REF_LEVEL_MINUS10DBV		1
+#define BF_REF_LEVEL_BOOST		2
+
+/* Preamp gain: 0-65 dB in 1 dB steps, packed coarse/fine (see the
+ * gain-scale comment above bf_gain_max_db).
+ */
+#define BF_GAIN_MAX_DB			65
+/* Mic gain is packed: bits 0-4 coarse (3 dB), bits 5-7 the 0-2 dB rest. */
+#define BF_GAIN_COARSE_MASK		0x1f
+#define BF_GAIN_COARSE_MAX		20
+#define BF_GAIN_FINE_SHIFT		5
+
 /* Register addresses (masters + crosspoint matrix). */
 #define BF_REG_MASTER_16		0x03e0	/* + 2*out (bReq 0x12) */
 #define BF_REG_MASTER_8			0x0004	/* + 2*out (bReq 0x1a) */
@@ -265,6 +311,28 @@ struct snd_usb_babyface {
 	u16 master[6][2];		/* cached masters, in BF_MASTER_STEP_* */
 	bool muted[6];
 	u16 xpoint[6][14][2];		/* cached crosspoints (out, src, L/R) */
+	u16 preamp;			/* 48V/PAD bits, base 0x0c */
+	u8 gain[4];			/* preamp gain in dB 0-65/9 (raw derived
+					 * at write: mic packed coarse/fine,
+					 * instr 0.5 dB/step)
+					 */
+	bool phase[4];			/* polarity invert, AN1-4 (bf_sources 0-3);
+					 * xpoint[][0..3][0] stays the PLAIN
+					 * value, only the wire write is
+					 * negated, in the crosspoint write
+					 * path (bf_mono_cell).
+					 */
+	int trim[4];			/* Trim (T), dB (-65..+6), AN1-4;
+					 * one value per pair, so both
+					 * entries of a pair are kept equal;
+					 * scales the cached crosspoints on
+					 * the wire (bf_mono_cell).
+					 */
+	int ref_level[2];		/* IN3, IN4 ref level, each one of
+					 * the BF_REF_LEVEL_* values
+					 * (0 = +4dBu, the default)
+					 */
+	struct snd_kcontrol *trim_kctl[4]; /* for snd_ctl_notify */
 };
 
 struct bf_rate {
@@ -301,5 +369,12 @@ int bf_xpoint_write(struct snd_usb_babyface *chip, int out, int src,
 		    u16 l, u16 r);
 int babyface_create_masters(struct snd_usb_babyface *chip);
 int babyface_create_xpoints(struct snd_usb_babyface *chip);
+int babyface_create_trim(struct snd_usb_babyface *chip);
+int babyface_create_preamp(struct snd_usb_babyface *chip);
+int bf_preamp_state_write(struct snd_usb_babyface *chip);
+int bf_phase_apply(struct snd_usb_babyface *chip, int mic, bool invert);
+int bf_trim_apply(struct snd_usb_babyface *chip, int mic);
+int bf_gain_max_db(int mic);
+u8 bf_gain_raw(int mic, int db);
 
 #endif /* __BABYFACEPRO_H */
