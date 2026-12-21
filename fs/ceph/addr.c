@@ -2501,7 +2501,7 @@ static int ceph_write_begin(const struct kiocb *iocb,
 			r = ceph_write_begin_noread(file, mapping, pos, len,
 						    foliop, &dr);
 		if (!r)
-			r = netfs_write_begin(&ci->netfs, file,
+			r = netfs_write_begin(iocb, &ci->netfs, file,
 					      inode->i_mapping, pos, len,
 					      foliop, NULL);
 		if (r < 0) {
