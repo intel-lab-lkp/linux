@@ -637,9 +637,9 @@ err_out:
  * by relying on the module system to only have one copy of the module
  * loaded, and then by giving the hazptr_torture_stats kthread full control
  * (or the init/cleanup functions when hazptr_torture_stats thread is
- * not running).
+ * not running). Returns true if any reader sampled an object.
  */
-static void
+static bool
 hazptr_torture_stats_print(void)
 {
 	const char *cp = hazptr_torture_writer_state_getname();
@@ -648,6 +648,7 @@ hazptr_torture_stats_print(void)
 	long pipesummary[HAZPTR_TORTURE_PIPE_LEN + 1] = { 0 };
 	long batchsummary[HAZPTR_TORTURE_PIPE_LEN + 1] = { 0 };
 	struct hazptr_torture *rtcp;
+	int last_pipe;
 	static unsigned long rtcv_snap = ULONG_MAX;
 	static bool splatted;
 	struct task_struct *wtp;
@@ -655,10 +656,9 @@ hazptr_torture_stats_print(void)
 	for_each_possible_cpu(cpu)
 		for (i = 0; i < HAZPTR_TORTURE_PIPE_LEN + 1; i++)
 			pipesummary[i] += READ_ONCE(per_cpu(hazptr_torture_count, cpu)[i]);
-	for (i = HAZPTR_TORTURE_PIPE_LEN; i >= 0; i--) {
-		if (pipesummary[i] != 0)
+	for (last_pipe = HAZPTR_TORTURE_PIPE_LEN; last_pipe >= 0; last_pipe--)
+		if (pipesummary[last_pipe])
 			break;
-	} // The value of variable "i" is used later, so don't clobber it!
 
 	pr_alert("%s%s ", torture_type, TORTURE_FLAG);
 	rtcp = READ_ONCE(hazptr_torture_current);
@@ -681,10 +681,10 @@ hazptr_torture_stats_print(void)
 		torture_sum_pcpu_atomic_long(&hazptr_torture_releases_undefer));
 
 	pr_alert("%s%s ", torture_type, TORTURE_FLAG);
-	if (i > 1) {
+	if (last_pipe > 1) {
 		pr_cont("%s", "!!! ");
 		atomic_inc(&n_hazptr_torture_error);
-		WARN_ON_ONCE(i > 1); // Too-short grace period
+		WARN_ON_ONCE(last_pipe > 1); // Too-short grace period
 	}
 	pr_cont("Reader Pipe: ");
 	for (i = 0; i < HAZPTR_TORTURE_PIPE_LEN + 1; i++)
@@ -722,6 +722,7 @@ hazptr_torture_stats_print(void)
 		rcu_ftrace_dump(DUMP_ALL);
 	}
 	rtcv_snap = hazptr_torture_current_version;
+	return last_pipe >= 0;
 }
 
 /*
@@ -798,6 +799,7 @@ static int hazptr_torture_preempt(void *unused)
 static void
 hazptr_torture_cleanup(void)
 {
+	bool reader_sampled;
 	int i;
 
 	if (torture_cleanup_begin())
@@ -825,10 +827,14 @@ hazptr_torture_cleanup(void)
 	if (cur_ops->cleanup != NULL)
 		cur_ops->cleanup();
 
-	hazptr_torture_stats_print();  /* -After- the stats thread is stopped! */
+	/* Include samples from deferred releases drained at reader exit. */
+	reader_sampled = hazptr_torture_stats_print();
 	if (nwriters && !atomic_read(&n_hazptr_torture_error)) {
 		if (!writer_did_sync) {
 			TOROUT_STRING("writer completed no synchronization");
+			atomic_inc(&n_hazptr_torture_error);
+		} else if (nrealreaders && !reader_sampled) {
+			TOROUT_STRING("no reader object samples");
 			atomic_inc(&n_hazptr_torture_error);
 		}
 	}
@@ -879,6 +885,8 @@ static int __init hazptr_torture_init(void)
 			nrealreaders = 1;
 	}
 	hazptr_torture_print_module_parms(cur_ops, "Start of test");
+	if (!nwriters && nrealreaders)
+		TOROUT_STRING("reader object coverage skipped with no writer");
 
 	/* Set up the freelist. */
 	INIT_LIST_HEAD(&hazptr_torture_freelist);

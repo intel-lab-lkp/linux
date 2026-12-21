@@ -1999,7 +1999,8 @@ Kernel parameters
 	hazptrtorture.nwriters= [KNL]
 			Controls whether or not there is a writer.
 			There is at most one writer, so this value must
-			be zero or one.
+			be zero or one.  Setting this to zero disables
+			object publication and the reader sample check.
 
 	hazptrtorture.onoff_holdoff= [KNL]
 			Set time (s) after boot for CPU-hotplug testing.
