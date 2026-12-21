@@ -164,12 +164,16 @@ static int zstd_compress(struct acomp_req *req)
 
 			num_bytes = zstd_compress_stream(ctx->cctx, &outbuf, &inbuf);
 			if (ZSTD_isError(num_bytes)) {
+				acomp_walk_done_src(&walk, 0);
+				acomp_walk_done_dst(&walk, 0);
 				ret = -EIO;
 				goto out;
 			}
 
 			pending_bytes = zstd_flush_stream(ctx->cctx, &outbuf);
 			if (ZSTD_isError(pending_bytes)) {
+				acomp_walk_done_src(&walk, 0);
+				acomp_walk_done_dst(&walk, 0);
 				ret = -EIO;
 				goto out;
 			}
@@ -293,6 +297,7 @@ static int zstd_decompress(struct acomp_req *req)
 			}
 
 			if (!dcur) {
+				acomp_walk_done_src(&walk, 0);
 				ret = -ENOSPC;
 				goto out;
 			}
@@ -316,6 +321,8 @@ static int zstd_decompress(struct acomp_req *req)
 
 			pending_bytes = zstd_decompress_stream(ctx->dctx, &outbuf, &inbuf);
 			if (ZSTD_isError(pending_bytes)) {
+				acomp_walk_done_dst(&walk, 0);
+				acomp_walk_done_src(&walk, 0);
 				ret = -EIO;
 				goto out;
 			}
