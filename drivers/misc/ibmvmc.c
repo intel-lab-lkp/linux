@@ -26,6 +26,7 @@
 #include <linux/uaccess.h>
 #include <linux/io.h>
 #include <linux/miscdevice.h>
+#include <linux/mutex.h>
 #include <linux/sched/signal.h>
 
 #include <asm/byteorder.h>
@@ -40,6 +41,8 @@
  * Static global variables
  */
 static DECLARE_WAIT_QUEUE_HEAD(ibmvmc_read_wait);
+/* Serializes HMC reservation and the open sequence in VMC_IOCTL_SETHMCID */
+static DEFINE_MUTEX(ibmvmc_sethmcid_mutex);
 
 static const char ibmvmc_driver_name[] = "ibmvmc";
 
@@ -1220,6 +1223,8 @@ static long ibmvmc_ioctl_sethmcid(struct ibmvmc_file_session *session,
 	char print_buffer[HMC_ID_LEN + 1];
 	unsigned long flags;
 	long rc = 0;
+
+	guard(mutex)(&ibmvmc_sethmcid_mutex);
 
 	/* Reserve HMC session */
 	hmc = session->hmc;
