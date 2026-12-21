@@ -435,10 +435,14 @@ got_root:
 	 * when reading. As long as they aren't supported, writing is
 	 * not recommended.
 	 */
-	if ((chksum == FS_DCFFS || chksum == MUFS_DCFFS || chksum == FS_DCOFS
-	     || chksum == MUFS_DCOFS) && !sb_rdonly(sb)) {
-		pr_notice("Dircache FS - mounting %s read only\n", sb->s_id);
-		sb->s_flags |= SB_RDONLY;
+	if (chksum == FS_DCFFS || chksum == MUFS_DCFFS || chksum == FS_DCOFS ||
+	    chksum == MUFS_DCOFS) {
+		affs_set_opt(sbi->s_type_flags, SF_DIRCACHE);
+		if (!sb_rdonly(sb)) {
+			pr_notice("Dircache FS - mounting %s read only\n",
+				  sb->s_id);
+			sb->s_flags |= SB_RDONLY;
+		}
 	}
 	switch (chksum) {
 	case MUFS_FS:
@@ -551,6 +555,12 @@ static int affs_reconfigure(struct fs_context *fc)
 	}
 	memcpy(sbi->s_volume, ctx->volume, 32);
 	spin_unlock(&sbi->symlink_lock);
+
+	if (affs_test_opt(sbi->s_type_flags, SF_DIRCACHE) &&
+	    !(fc->sb_flags & SB_RDONLY)) {
+		pr_notice("Dircache FS - leaving %s read only\n", sb->s_id);
+		fc->sb_flags |= SB_RDONLY;
+	}
 
 	if ((bool)(fc->sb_flags & SB_RDONLY) == sb_rdonly(sb))
 		return 0;

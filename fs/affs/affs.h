@@ -119,6 +119,7 @@ struct affs_sb_info {
 #define AFFS_MOUNT_SF_PREFIX		0x0400 /* Buffer for prefix is allocated */
 #define AFFS_MOUNT_SF_VERBOSE		0x0800 /* Talk about fs when mounting */
 #define AFFS_MOUNT_SF_NO_TRUNCATE	0x1000 /* Don't truncate filenames */
+#define AFFS_MOUNT_SF_DIRCACHE		0x2000 /* Directory cache filesystem */
 
 #define affs_clear_opt(o, opt)    (o &= ~AFFS_MOUNT_##opt)
 #define affs_set_opt(o, opt)      (o |= AFFS_MOUNT_##opt)
