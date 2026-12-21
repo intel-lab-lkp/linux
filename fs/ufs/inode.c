@@ -370,6 +370,10 @@ out:
 /**
  * ufs_getfrag_block() - `get_block_t' function, interface between UFS and
  * read_folio, writepages and so on
+ * @inode: pointer to inode
+ * @fragment: number of fragment within the file
+ * @bh_result: buffer head to map to the physical fragment
+ * @create: we may allocate new fragment(s) if it is set
  */
 
 static int ufs_getfrag_block(struct inode *inode, sector_t fragment, struct buffer_head *bh_result, int create)
