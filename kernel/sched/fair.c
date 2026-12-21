@@ -87,6 +87,8 @@ static unsigned int normalized_sysctl_sched_base_slice	= 700000ULL;
 
 __read_mostly unsigned int sysctl_sched_migration_cost	= 500000UL;
 
+__read_mostly unsigned int sysctl_sched_wake_pair_ratio	= 4;
+
 static int __init setup_sched_thermal_decay_shift(char *str)
 {
 	pr_warn("Ignoring the deprecated sched_thermal_decay_shift= option\n");
@@ -8373,7 +8375,8 @@ static void dequeue_hierarchy(struct task_struct *p, int flags)
 
 static inline bool wake_pair_enabled(void)
 {
-	return sched_smt_active() && !sched_asym_cpucap_active();
+	return sched_feat(WAKE_PAIR_CORE) && sched_smt_active() &&
+		!sched_asym_cpucap_active();
 }
 
 /*
@@ -8408,6 +8411,12 @@ static void wake_pair_sleep(struct task_struct *p)
 			p->pair_nr_runs++;
 	}
 	p->pair_last_runtime = runtime;
+
+	/* If @p timed a wakeup of its partner, that overlap ended too. */
+	if (p->pair_wake_ts) {
+		wake_pair_avg(&p->pair_avg_overlap, local_clock() - p->pair_wake_ts, false);
+		p->pair_wake_ts = 0;
+	}
 }
 
 /*
@@ -10044,6 +10053,90 @@ static int find_energy_efficient_cpu(struct task_struct *p, int prev_cpu)
 }
 
 /*
+ * Find an idle SMT sibling of the waker on target, only when the rest of its
+ * core is idle: the waker is alone on its CPU, so once it blocks the whole
+ * core runs only the wakee.
+ */
+static int select_idle_waker_core(struct task_struct *p, int target)
+{
+	struct sched_domain *sd;
+	int cpu, idle_cpu = -1;
+
+	sd = rcu_dereference_all(per_cpu(sd_llc, target));
+	if (!sd)
+		return -1;
+
+	for_each_cpu(cpu, cpu_smt_mask(target)) {
+		if (cpu == target)
+			continue;
+
+		if (!available_idle_cpu(cpu))
+			return -1;
+
+		/* Due to isolcpus, not all siblings need be in the LLC domain. */
+		if (idle_cpu == -1 &&
+		    cpumask_test_cpu(cpu, sched_domain_span(sd)) &&
+		    cpumask_test_cpu(cpu, p->cpus_ptr) &&
+		    sched_cpu_cookie_match(cpu_rq(cpu), p))
+			idle_cpu = cpu;
+	}
+
+	return idle_cpu;
+}
+
+/*
+ * Sharing a core lets the wakee read what the waker just wrote from the
+ * core's own caches, but after every wakeup both run on the core for a
+ * while, each slower. That pays off only when
+ *  (1) the two tasks wake each other, back and forth,
+ *  (2) they take turns rather than run at the same time, and
+ *  (3) once woken, the wakee runs much longer than the waker keeps running.
+ * All three are measured; WF_SYNC is not used.
+ */
+static bool wake_pair_core(struct task_struct *p, int prev_cpu, int new_cpu,
+			   int cpu, bool want_affine)
+{
+	struct rq *rq = cpu_rq(cpu);
+	unsigned int ratio;
+	u64 overlap;
+
+	if (current->sched_class != &fair_sched_class)
+		return false;
+
+	if (current->pair_repeat < WAKE_PAIR_MIN_REPEAT ||
+	    READ_ONCE(p->last_wakee) != current ||
+	    READ_ONCE(p->pair_repeat) < WAKE_PAIR_MIN_REPEAT)
+		return false;
+
+	if (!current->pair_wake_ts && !(current->nvcsw & 7))
+		current->pair_wake_ts = local_clock();
+
+	if (prev_cpu != cpu && cpumask_test_cpu(prev_cpu, cpu_smt_mask(cpu)))
+		return false;
+
+	if (!want_affine ||
+	    (new_cpu != cpu && !cpus_share_cache(prev_cpu, cpu)) ||
+	    (rq->nr_running - cfs_h_nr_delayed(rq)) != 1)
+		return false;
+
+	if (4 * (task_util(current) + task_util(p)) > 5 * SCHED_CAPACITY_SCALE)
+		return false;
+
+	ratio = READ_ONCE(sysctl_sched_wake_pair_ratio);
+	if (!ratio)
+		return true;
+
+	overlap = current->pair_avg_overlap;
+	if (overlap && current->pair_wake_ts)
+		overlap = max_t(u64, overlap,
+				min_t(u64, local_clock() - current->pair_wake_ts,
+				      WAKE_PAIR_MAX_NS));
+
+	return overlap && READ_ONCE(p->pair_nr_runs) >= WAKE_PAIR_MIN_RUNS &&
+	       READ_ONCE(p->pair_avg_run) >= (u64)ratio * overlap;
+}
+
+/*
  * select_task_rq_fair: Select target runqueue for the waking task in domains
  * that have the relevant SD flag set. In practice, this is SD_BALANCE_WAKE,
  * SD_BALANCE_FORK, or SD_BALANCE_EXEC.
@@ -10117,8 +10210,17 @@ select_task_rq_fair(struct task_struct *p, int prev_cpu, int wake_flags)
 	}
 
 	/* Fast path */
-	if (wake_flags & WF_TTWU)
+	if (wake_flags & WF_TTWU) {
+		if (wake_pair_enabled() && in_task() &&
+		    wake_pair_core(p, prev_cpu, new_cpu, cpu, want_affine)) {
+			int i = select_idle_waker_core(p, cpu);
+
+			if ((unsigned int)i < nr_cpumask_bits)
+				return select_idle_smt_cpu(p, i);
+		}
+
 		return select_idle_sibling(p, prev_cpu, new_cpu);
+	}
 
 	return new_cpu;
 }

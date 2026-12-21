@@ -131,6 +131,14 @@ SCHED_FEAT(WA_WEIGHT, true)
 SCHED_FEAT(WA_BIAS, true)
 
 /*
+ * Place the wakee of a stable waker/wakee pair on an idle SMT sibling of the
+ * waker, when the two take turns and the wakee runs long enough after each
+ * wakeup to pay for sharing a core. Decided from measured behaviour, not
+ * from WF_SYNC.
+ */
+SCHED_FEAT(WAKE_PAIR_CORE, true)
+
+/*
  * UtilEstimation. Use estimated CPU utilization.
  */
 SCHED_FEAT(UTIL_EST, true)

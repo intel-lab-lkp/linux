@@ -877,7 +877,9 @@ struct task_struct {
 	unsigned long			wakee_flip_decay_ts;
 	struct task_struct		*last_wakee;
 	u64				pair_last_runtime;
+	u64				pair_wake_ts;
 	u32				pair_avg_run;
+	u32				pair_avg_overlap;
 	u8				pair_nr_runs;
 	u8				pair_repeat;
 
