@@ -11,6 +11,7 @@
 #include <linux/iversion.h>
 #include <linux/filelock.h>
 #include <linux/jiffies.h>
+#include <linux/delay.h>
 
 #include "super.h"
 #include "mds_client.h"
@@ -4485,6 +4486,21 @@ static bool handle_cap_trunc(struct inode *inode,
 }
 
 /*
+ * Whether removing @cap, which can't be exported, would leave dirty
+ * state behind that nothing can flush.
+ */
+static bool __ceph_cap_strands_dirty(struct ceph_inode_info *ci,
+				     struct ceph_cap *cap)
+{
+	return cap == ci->i_auth_cap &&
+	       (ci->i_dirty_caps || !list_empty(&ci->i_cap_flush_list) ||
+		!list_empty(&ci->i_cap_snaps));
+}
+
+/* allocations for an EXPORT, before failing it for good */
+#define CEPH_EXPORT_ALLOC_TRIES 5
+
+/*
  * Handle EXPORT from MDS.  Cap is being migrated _from_ this mds to a
  * different one.  If we are the most recent migration we've seen (as
  * indicated by mseq), make note of the migrating cap bits for the
@@ -4506,6 +4522,8 @@ static void handle_cap_export(struct inode *inode, struct ceph_mds_caps *ex,
 	int target, issued;
 	int mds = session->s_mds;
 	bool replaced;
+	bool shutdown = false, invalidate = false;
+	int iputs = 0, alloc_tries = 0;
 
 	if (ph) {
 		t_cap_id = le64_to_cpu(ph->cap_id);
@@ -4526,10 +4544,8 @@ retry:
 	if (!cap || cap->cap_id != le64_to_cpu(ex->cap_id))
 		goto out_unlock;
 
-	if (target < 0) {
-		ceph_remove_cap(mdsc, cap, ci, false);
-		goto out_unlock;
-	}
+	if (target < 0)
+		goto lost;
 
 	/*
 	 * now we know we haven't received the cap import message yet
@@ -4566,7 +4582,7 @@ retry:
 		}
 		ceph_remove_cap(mdsc, cap, ci, false);
 		goto out_unlock;
-	} else if (tsession) {
+	} else if (tsession && new_cap) {
 		/* add placeholder for the export target */
 		int flag = (cap == ci->i_auth_cap) ? CEPH_CAP_FLAG_AUTH : 0;
 		tcap = new_cap;
@@ -4586,11 +4602,24 @@ retry:
 
 		ceph_remove_cap(mdsc, cap, ci, false);
 		goto out_unlock;
+	} else if (alloc_tries == CEPH_EXPORT_ALLOC_TRIES ||
+		   (alloc_tries && !__ceph_cap_strands_dirty(ci, cap))) {
+		/* retry only to save dirty state */
+		goto lost;
 	}
 
 	spin_unlock(&ci->i_ceph_lock);
 	up_read(&mdsc->snap_rwsem);
 	mutex_unlock(&session->s_mutex);
+	if (tsession) {
+		/* allocating the placeholder failed */
+		mutex_unlock(&tsession->s_mutex);
+		ceph_put_mds_session(tsession);
+		tsession = NULL;
+		goto alloc_failed;
+	}
+	if (alloc_tries)
+		msleep(100);
 
 open_target:
 	/* open target session */
@@ -4618,12 +4647,21 @@ open_target:
 		new_cap = ceph_get_cap(mdsc, NULL);
 	} else if (ceph_sessions_torn_down(mdsc->fsc)) {
 		return;
+	} else if (PTR_ERR(tsession) == -ENOMEM) {
+		tsession = NULL;
+		goto alloc_failed;
 	} else {
-		WARN_ON(1);
+		/* e.g. the rank is gone */
 		tsession = NULL;
 		target = -1;
 		mutex_lock(&session->s_mutex);
 	}
+	goto retry;
+
+alloc_failed:
+	alloc_tries++;
+	/* a reply from the target may have added a cap meanwhile */
+	mutex_lock(&session->s_mutex);
 	goto retry;
 
 refused:
@@ -4646,6 +4684,16 @@ refused:
 	mutex_lock(&session->s_mutex);
 	goto retry;
 
+lost:
+	/* nothing can flush its dirty state any more */
+	if (__ceph_cap_strands_dirty(ci, cap)) {
+		mapping_set_error(inode->i_mapping, -EIO);
+		iputs = __ceph_inode_shutdown(inode, &invalidate);
+		shutdown = true;
+	} else {
+		ceph_remove_cap(mdsc, cap, ci, false);
+	}
+
 out_unlock:
 	spin_unlock(&ci->i_ceph_lock);
 	up_read(&mdsc->snap_rwsem);
@@ -4656,6 +4704,8 @@ out_unlock:
 	}
 	if (new_cap)
 		ceph_put_cap(mdsc, new_cap);
+	if (shutdown)
+		ceph_inode_shutdown_finish(inode, iputs, invalidate);
 }
 
 /*
