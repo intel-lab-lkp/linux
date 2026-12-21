@@ -183,7 +183,7 @@ static inline bool __flow_flag_test(struct mlx5e_tc_flow *flow, unsigned long fl
 	bool ret = test_bit(flag, &flow->flags);
 
 	/* Read fields of flow structure only after checking flags. */
-	smp_mb__after_atomic();
+	smp_rmb();
 	return ret;
 }
 
