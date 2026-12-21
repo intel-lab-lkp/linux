@@ -1,0 +1,9 @@
+config KVM_PVM
+	tristate "Pagetable-based Virtual Machine (PVM) support (EXPERIMENTAL)"
+	depends on 64BIT && RISCV_SBI && MMU && KVM
+	help
+	  Shadow MMU support for hosting paravirtualized PVM guests on RISC-V
+	  without the hardware Hypervisor (H) extension, using dual Sv39 shadow
+	  page tables, reverse mappings, and 2 MiB shadow leaves.
+
+	  If unsure, say N.

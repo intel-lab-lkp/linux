@@ -48,4 +48,6 @@ config KVM_RISCV_H
 
 	  If unsure, say Y.
 
+source "arch/riscv/kvm/pvm/Kconfig"
+
 endif # VIRTUALIZATION

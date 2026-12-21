@@ -14,6 +14,9 @@
 #include <linux/kvm.h>
 #include <linux/kvm_types.h>
 #include <linux/spinlock.h>
+#include <linux/hashtable.h>
+#include <linux/xarray.h>
+#include <linux/workqueue.h>
 #include <asm/hwcap.h>
 #include <asm/kvm_aia.h>
 #include <asm/ptrace.h>
@@ -58,6 +61,8 @@
 
 struct kvm_vm_stat {
 	struct kvm_vm_stat_generic generic;
+	u64 pvm_shadow_huge_mapped;
+	u64 pvm_shadow_huge_split;
 };
 
 struct kvm_vcpu_stat {
@@ -81,7 +86,32 @@ struct kvm_vcpu_stat {
 struct kvm_arch_memory_slot {
 };
 
+struct pvm_reap_batch;
+
+struct kvm_pvm_arch {
+	raw_spinlock_t wp_lock;
+	DECLARE_HASHTABLE(pt_wp_hash, 10);
+	struct xarray pt_wp_2m;
+	raw_spinlock_t pfn_lock;
+	struct xarray pfn_refs;
+	raw_spinlock_t rmap_lock;
+	DECLARE_HASHTABLE(rmap_hash, 12);
+	DECLARE_HASHTABLE(huge_hash, 10);
+	atomic_t rmap_wp_gen;
+	spinlock_t reap_lock;
+	struct list_head reap_batches;
+	struct list_head overflow_rmap;
+	struct list_head overflow_huge;
+	struct delayed_work reap_work;
+	struct pvm_reap_batch *emerg_batch;
+	bool emerg_in_use;
+	atomic_t shadow_young;
+	spinlock_t mmu_lock;
+	struct list_head shadow_pages;
+};
+
 struct kvm_arch {
+	struct kvm_pvm_arch pvm;
 	/* G-stage vmid */
 	struct kvm_vmid vmid;
 

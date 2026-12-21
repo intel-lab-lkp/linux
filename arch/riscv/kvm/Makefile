@@ -46,3 +46,7 @@ kvm-riscv-h-y += vcpu_timer.o
 kvm-riscv-h-y += vcpu_vector.o
 kvm-riscv-h-y += vm.o
 kvm-riscv-h-y += vmid.o
+
+obj-$(CONFIG_KVM_PVM) += kvm-pvm.o
+
+kvm-pvm-y += pvm/host_mmu.o

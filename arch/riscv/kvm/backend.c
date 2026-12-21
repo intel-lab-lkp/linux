@@ -78,6 +78,8 @@ const struct kvm_stats_header kvm_vcpu_stats_header = {
 
 const struct kvm_stats_desc kvm_vm_stats_desc[] = {
 	KVM_GENERIC_VM_STATS(),
+	STATS_DESC_COUNTER(VM, pvm_shadow_huge_mapped),
+	STATS_DESC_COUNTER(VM, pvm_shadow_huge_split),
 };
 static_assert(ARRAY_SIZE(kvm_vm_stats_desc) ==
 		sizeof(struct kvm_vm_stat) / sizeof(u64));
