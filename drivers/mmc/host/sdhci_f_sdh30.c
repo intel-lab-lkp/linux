@@ -227,7 +227,7 @@ MODULE_DEVICE_TABLE(of, f_sdh30_dt_ids);
 
 #ifdef CONFIG_ACPI
 static const struct acpi_device_id f_sdh30_acpi_ids[] = {
-	{ "SCX0002" },
+	{ .id = "SCX0002" },
 	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(acpi, f_sdh30_acpi_ids);
