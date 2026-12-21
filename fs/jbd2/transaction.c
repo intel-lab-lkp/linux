@@ -85,10 +85,9 @@ static void jbd2_get_transaction(journal_t *journal,
 	transaction->t_start_time = ktime_get();
 	transaction->t_tid = journal->j_transaction_sequence++;
 	transaction->t_expires = jiffies + journal->j_commit_interval;
-	atomic_set(&transaction->t_updates, 0);
-	atomic_set(&transaction->t_outstanding_credits,
-		   journal->j_transaction_overhead_buffers +
-		   atomic_read(&journal->j_reserved_credits));
+	jbd2_t_init_counts(transaction,
+			   journal->j_transaction_overhead_buffers +
+			   atomic_read(&journal->j_reserved_credits));
 	atomic_set(&transaction->t_outstanding_revokes, 0);
 	atomic_set(&transaction->t_handle_count, 0);
 	INIT_LIST_HEAD(&transaction->t_inode_list);
@@ -225,18 +224,25 @@ __must_hold(&journal->j_state_lock)
 	}
 
 	/*
+	 * Attach the handle and take its credits in one go. If we fail
+	 * below, the handle is detached again before j_state_lock is
+	 * dropped, without waking j_wait_updates. That is fine: anyone
+	 * waiting for the update count to drop to zero has first stopped
+	 * new handles from attaching here, by setting T_LOCKED or raising
+	 * j_barrier_count under j_state_lock held for writing.
+	 *
 	 * If there is not enough space left in the log to write all
 	 * potential buffers requested by this operation, we need to
 	 * stall pending a log checkpoint to free some more log space.
 	 */
-	needed = atomic_add_return(total, &t->t_outstanding_credits);
+	needed = jbd2_t_attach(t, total);
 	if (needed > journal->j_max_transaction_buffers) {
 		/*
 		 * If the current transaction is already too large,
 		 * then start to commit it: we can then go back and
 		 * attach this handle to a new transaction.
 		 */
-		atomic_sub(total, &t->t_outstanding_credits);
+		jbd2_t_detach(t, total);
 
 		/*
 		 * Is the number of reserved credits in the current transaction too
@@ -270,7 +276,7 @@ __must_hold(&journal->j_state_lock)
 	 * in the new transaction.
 	 */
 	if (jbd2_log_space_left(journal) < journal->j_max_transaction_buffers) {
-		atomic_sub(total, &t->t_outstanding_credits);
+		jbd2_t_detach(t, total);
 		read_unlock(&journal->j_state_lock);
 		jbd2_might_wait_for_commit(journal);
 		write_lock(&journal->j_state_lock);
@@ -290,7 +296,7 @@ __must_hold(&journal->j_state_lock)
 	/* We allow at most half of a transaction to be reserved */
 	if (needed > jbd2_max_user_trans_buffers(journal) / 2) {
 		sub_reserved_credits(journal, rsv_blocks);
-		atomic_sub(total, &t->t_outstanding_credits);
+		jbd2_t_detach(t, total);
 		read_unlock(&journal->j_state_lock);
 		jbd2_might_wait_for_commit(journal);
 		wait_event(journal->j_wait_reserved,
@@ -357,8 +363,8 @@ alloc_transaction:
 	jbd2_debug(3, "New handle %p going live.\n", handle);
 
 	/*
-	 * We need to hold j_state_lock until t_updates has been incremented,
-	 * for proper journal barrier handling
+	 * We need to hold j_state_lock until the update count has been
+	 * incremented, for proper journal barrier handling
 	 */
 repeat:
 	read_lock(&journal->j_state_lock);
@@ -422,6 +428,11 @@ repeat:
 		}
 		sub_reserved_credits(journal, blocks);
 		handle->h_reserved = 0;
+		/*
+		 * Reserved handles do not go through add_transaction_credits(),
+		 * so count the handle here.
+		 */
+		jbd2_t_inc_updates(transaction);
 	}
 
 	/* OK, account for the buffers that this operation expects to
@@ -432,11 +443,10 @@ repeat:
 	handle->h_requested_credits = blocks;
 	handle->h_revoke_credits_requested = handle->h_revoke_credits;
 	handle->h_start_jiffies = jiffies;
-	atomic_inc(&transaction->t_updates);
 	atomic_inc(&transaction->t_handle_count);
 	jbd2_debug(4, "Handle %p given %d credits (total %d, free %lu)\n",
 		  handle, blocks,
-		  atomic_read(&transaction->t_outstanding_credits),
+		  jbd2_t_credits(transaction),
 		  jbd2_log_space_left(journal));
 	read_unlock(&journal->j_state_lock);
 	current->journal_info = handle;
@@ -549,7 +559,7 @@ static void __jbd2_journal_unreserve_handle(handle_t *handle, transaction_t *t)
 	WARN_ON(!handle->h_reserved);
 	sub_reserved_credits(journal, handle->h_total_credits);
 	if (t)
-		atomic_sub(handle->h_total_credits, &t->t_outstanding_credits);
+		jbd2_t_add_credits(t, -handle->h_total_credits);
 }
 
 void jbd2_journal_free_reserved(handle_t *handle)
@@ -667,13 +677,12 @@ int jbd2_journal_extend(handle_t *handle, int nblocks, int revoke_records)
 		DIV_ROUND_UP(
 			handle->h_revoke_credits_requested,
 			journal->j_revoke_records_per_block);
-	wanted = atomic_add_return(nblocks,
-				   &transaction->t_outstanding_credits);
+	wanted = jbd2_t_add_credits_return(transaction, nblocks);
 
 	if (wanted > journal->j_max_transaction_buffers) {
 		jbd2_debug(3, "denied handle %p %d blocks: "
 			  "transaction too large\n", handle, nblocks);
-		atomic_sub(nblocks, &transaction->t_outstanding_credits);
+		jbd2_t_add_credits(transaction, -nblocks);
 		goto error_out;
 	}
 
@@ -699,10 +708,9 @@ static void stop_this_handle(handle_t *handle)
 {
 	transaction_t *transaction = handle->h_transaction;
 	journal_t *journal = transaction->t_journal;
-	int revokes;
+	int revokes, credits;
 
 	J_ASSERT(journal_current_handle() == handle);
-	J_ASSERT(atomic_read(&transaction->t_updates) > 0);
 	current->journal_info = NULL;
 	/*
 	 * Subtract necessary revoke descriptor blocks from handle credits. We
@@ -724,12 +732,15 @@ static void stop_this_handle(handle_t *handle)
 			DIV_ROUND_UP(t_revokes - revokes, rr_per_blk);
 		handle->h_total_credits -= revoke_descriptors;
 	}
-	atomic_sub(handle->h_total_credits,
-		   &transaction->t_outstanding_credits);
-	if (handle->h_rsv_handle)
+	credits = handle->h_total_credits;
+	if (handle->h_rsv_handle) {
+		/* Return our credits before waking up j_wait_reserved. */
+		jbd2_t_add_credits(transaction, -credits);
+		credits = 0;
 		__jbd2_journal_unreserve_handle(handle->h_rsv_handle,
 						transaction);
-	if (atomic_dec_and_test(&transaction->t_updates))
+	}
+	if (jbd2_t_detach(transaction, credits))
 		wake_up(&journal->j_wait_updates);
 
 	rwsem_release(&journal->j_trans_commit_map, _THIS_IP_);
@@ -811,7 +822,7 @@ int jbd2_journal_restart(handle_t *handle, int nblocks)
 EXPORT_SYMBOL(jbd2_journal_restart);
 
 /*
- * Waits for any outstanding t_updates to finish.
+ * Waits for any outstanding updates to finish.
  * This is called with write j_state_lock held.
  */
 void jbd2_journal_wait_updates(journal_t *journal)
@@ -836,7 +847,7 @@ void jbd2_journal_wait_updates(journal_t *journal)
 
 		prepare_to_wait(&journal->j_wait_updates, &wait,
 				TASK_UNINTERRUPTIBLE);
-		if (!atomic_read(&transaction->t_updates)) {
+		if (!jbd2_t_updates(transaction)) {
 			finish_wait(&journal->j_wait_updates, &wait);
 			break;
 		}
@@ -872,7 +883,7 @@ void jbd2_journal_lock_updates(journal_t *journal)
 		write_lock(&journal->j_state_lock);
 	}
 
-	/* Wait until there are no running t_updates */
+	/* Wait until there are no running updates */
 	jbd2_journal_wait_updates(journal);
 
 	write_unlock(&journal->j_state_lock);
@@ -2006,7 +2017,7 @@ int jbd2_journal_stop(handle_t *handle)
 	}
 
 	/*
-	 * Once stop_this_handle() drops t_updates, the transaction could start
+	 * Once stop_this_handle() drops its update, the transaction could start
 	 * committing on us and eventually disappear.  So we must not
 	 * dereference transaction pointer again after calling
 	 * stop_this_handle().

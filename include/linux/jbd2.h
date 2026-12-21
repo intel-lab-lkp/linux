@@ -709,18 +709,19 @@ struct transaction_s
 	int			t_need_data_flush;
 
 	/*
-	 * Number of outstanding updates running on this transaction
-	 * [none]
+	 * Low 32 bits: number of outstanding updates running on this
+	 * transaction.
+	 *
+	 * High 32 bits: number of blocks reserved for this transaction in the
+	 * journal. This is including all credits reserved when starting
+	 * transaction handles as well as all journal descriptor blocks needed
+	 * for this transaction.
+	 *
+	 * Both live in one atomic64_t so that starting or stopping a handle
+	 * updates them with one atomic operation. Use the jbd2_t_*()
+	 * helpers to access them. [none]
 	 */
-	atomic_t		t_updates ____cacheline_aligned_in_smp;
-
-	/*
-	 * Number of blocks reserved for this transaction in the journal.
-	 * This is including all credits reserved when starting transaction
-	 * handles as well as all journal descriptor blocks needed for this
-	 * transaction. [none]
-	 */
-	atomic_t		t_outstanding_credits ____cacheline_aligned_in_smp;
+	atomic64_t		t_updates_and_credits ____cacheline_aligned_in_smp;
 };
 
 struct transaction_run_stats_s {
@@ -1769,6 +1770,90 @@ static inline int jbd2_journal_get_num_fc_blks(journal_superblock_t *jsb)
 }
 
 /*
+ * Helpers for t_updates_and_credits. The update count is never negative
+ * and never gets near 2^32 (there is at most one running handle per
+ * task), so adding to it never borrows from or carries into the credits.
+ */
+#define JBD2_T_CREDITS_SHIFT	32
+#define JBD2_T_UPDATES_MASK	0xffffffffULL
+
+static inline s64 jbd2_t_pack(int credits, int updates)
+{
+	return ((u64)credits << JBD2_T_CREDITS_SHIFT) + updates;
+}
+
+/* Number of journal credits outstanding on this transaction. */
+static inline int jbd2_t_credits(transaction_t *t)
+{
+	s64 v = atomic64_read(&t->t_updates_and_credits);
+
+	return (int)(v >> JBD2_T_CREDITS_SHIFT);
+}
+
+/* Number of handles currently running on this transaction. */
+static inline int jbd2_t_updates(transaction_t *t)
+{
+	s64 v = atomic64_read(&t->t_updates_and_credits);
+
+	return (int)(v & JBD2_T_UPDATES_MASK);
+}
+
+/* Start @t with @credits and no running handles. */
+static inline void jbd2_t_init_counts(transaction_t *t, int credits)
+{
+	atomic64_set(&t->t_updates_and_credits, jbd2_t_pack(credits, 0));
+}
+
+/* Add @credits, which may be negative. */
+static inline void jbd2_t_add_credits(transaction_t *t, int credits)
+{
+	atomic64_add(jbd2_t_pack(credits, 0), &t->t_updates_and_credits);
+}
+
+/* Add @credits, which may be negative, and return the new credit count. */
+static inline int jbd2_t_add_credits_return(transaction_t *t, int credits)
+{
+	s64 v = atomic64_add_return(jbd2_t_pack(credits, 0),
+				    &t->t_updates_and_credits);
+
+	return (int)(v >> JBD2_T_CREDITS_SHIFT);
+}
+
+/* Count one more handle running on @t, leaving the credits alone. */
+static inline void jbd2_t_inc_updates(transaction_t *t)
+{
+	atomic64_add(1, &t->t_updates_and_credits);
+}
+
+/*
+ * Attach a handle to @t: take @credits and count one more running handle.
+ * Return the new number of outstanding credits.
+ */
+static inline int jbd2_t_attach(transaction_t *t, int credits)
+{
+	s64 v = atomic64_add_return(jbd2_t_pack(credits, 1),
+				    &t->t_updates_and_credits);
+
+	return (int)(v >> JBD2_T_CREDITS_SHIFT);
+}
+
+/*
+ * Detach a handle from @t: give back @credits and drop the handle.
+ * Return true if it was the last handle running on @t.
+ */
+static inline bool jbd2_t_detach(transaction_t *t, int credits)
+{
+	s64 v = atomic64_add_return(jbd2_t_pack(-credits, -1),
+				    &t->t_updates_and_credits);
+	int updates = (int)(v & JBD2_T_UPDATES_MASK);
+
+	/* The count was zero before: no handle was attached. */
+	J_ASSERT(updates >= 0);
+
+	return !updates;
+}
+
+/*
  * Return number of free blocks in the log. Must be called under j_state_lock.
  */
 static inline unsigned long jbd2_log_space_left(journal_t *journal)
@@ -1777,8 +1862,7 @@ static inline unsigned long jbd2_log_space_left(journal_t *journal)
 	long free = journal->j_free - 32;
 
 	if (journal->j_committing_transaction) {
-		free -= atomic_read(&journal->
-                        j_committing_transaction->t_outstanding_credits);
+		free -= jbd2_t_credits(journal->j_committing_transaction);
 	}
 	return max_t(long, free, 0);
 }

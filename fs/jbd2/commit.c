@@ -478,13 +478,13 @@ void jbd2_journal_commit_transaction(journal_t *journal)
 	stats.run.rs_running = jbd2_time_diff(commit_transaction->t_start,
 					      stats.run.rs_locked);
 
-	// waits for any t_updates to finish
+	// waits for any outstanding updates to finish
 	jbd2_journal_wait_updates(journal);
 
 	commit_transaction->t_state = T_SWITCH;
 
-	J_ASSERT (atomic_read(&commit_transaction->t_outstanding_credits) <=
-			journal->j_max_transaction_buffers);
+	J_ASSERT(jbd2_t_credits(commit_transaction) <=
+		 journal->j_max_transaction_buffers);
 
 	/*
 	 * First thing we are allowed to do is to discard any remaining
@@ -547,8 +547,8 @@ void jbd2_journal_commit_transaction(journal_t *journal)
 	/*
 	 * Reserved credits cannot be claimed anymore, free them
 	 */
-	atomic_sub(atomic_read(&journal->j_reserved_credits),
-		   &commit_transaction->t_outstanding_credits);
+	jbd2_t_add_credits(commit_transaction,
+			   -atomic_read(&journal->j_reserved_credits));
 
 	trace_jbd2_commit_flushing(journal, commit_transaction);
 	stats.run.rs_flushing = jiffies;
@@ -595,7 +595,7 @@ void jbd2_journal_commit_transaction(journal_t *journal)
 	stats.run.rs_blocks_logged = 0;
 
 	J_ASSERT(commit_transaction->t_nr_buffers <=
-		 atomic_read(&commit_transaction->t_outstanding_credits));
+		 jbd2_t_credits(commit_transaction));
 
 	bufs = 0;
 	descriptor = NULL;
@@ -670,10 +670,10 @@ void jbd2_journal_commit_transaction(journal_t *journal)
 		}
 
 		/*
-		 * start_this_handle() uses t_outstanding_credits to determine
-		 * the free space in the log.
+		 * start_this_handle() uses the transaction's credits to
+		 * determine the free space in the log.
 		 */
-		atomic_dec(&commit_transaction->t_outstanding_credits);
+		jbd2_t_add_credits(commit_transaction, -1);
 
 		/* Bump b_count to prevent truncate from stumbling over
                    the shadowed buffer!  @@@ This can go if we ever get
@@ -921,8 +921,7 @@ start_journal_io:
 	if (err)
 		jbd2_journal_abort(journal, err);
 
-	WARN_ON_ONCE(
-		atomic_read(&commit_transaction->t_outstanding_credits) < 0);
+	WARN_ON_ONCE(jbd2_t_credits(commit_transaction) < 0);
 
 	/*
 	 * Now disk caches for filesystem device are flushed so we are safe to

@@ -1003,7 +1003,7 @@ static int fast_commit_test_init(struct kunit *test)
 
 	ctx->running_txn.t_tid = 10;
 	ctx->running_txn.t_state = T_RUNNING;
-	atomic_set(&ctx->running_txn.t_updates, 0);
+	jbd2_t_init_counts(&ctx->running_txn, 0);
 	ctx->journal.j_running_transaction = &ctx->running_txn;
 	ctx->handle.h_transaction = &ctx->running_txn;
 
