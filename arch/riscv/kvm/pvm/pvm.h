@@ -156,6 +156,15 @@ struct vcpu_pvm {
 	int pm_level;
 	DECLARE_BITMAP(isa_ext, KVM_RISCV_ISA_EXT_MAX);
 
+	/* PVCS fast event path */
+	unsigned long pvcs_va;
+	unsigned long pvcs_gpa;
+	struct page *pvcs_page;
+	unsigned long event_entry;
+	unsigned long syscall_entry;
+	bool pvcs_enabled;
+	bool pvcs_registered;
+	int pvcs_dirty;
 	unsigned long fault_va;
 	unsigned long fault_pte;
 	unsigned long *fault_pte_hva;
@@ -300,6 +309,13 @@ int kvm_pvm_io_bus_read(struct kvm_vcpu *vcpu, gpa_t addr, int len, void *val);
 void pvm_tf_to_regs(struct vcpu_pvm *v);
 int kvm_pvm_io_bus_write(struct kvm_vcpu *vcpu, gpa_t addr, int len, const void *val);
 
+/* PVCS fast event path */
+void pvm_pvcs_sync_if(struct vcpu_pvm *v);
+void pvm_pvcs_set_if(struct vcpu_pvm *v, bool enable);
+void pvm_pvcs_mark_dirty(struct vcpu_pvm *v);
+void pvm_pvcs_update_ip(struct vcpu_pvm *v, bool pending_enabled);
+int pvm_pvcs_deliver_event(struct vcpu_pvm *v, unsigned long cause, unsigned long tval);
+int pvm_pvcs_hypercall(struct vcpu_pvm *v);
 int pvm_try_map_huge_roots(struct vcpu_pvm *v, unsigned long va, unsigned long gpa,
 			   unsigned long pte_flags, bool is_user_page,
 			   unsigned long mmu_seq);
