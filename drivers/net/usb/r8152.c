@@ -9801,7 +9801,10 @@ static int rtl_ops_init(struct r8152 *tp)
 		ops->hw_phy_cfg		= r8156_hw_phy_cfg;
 		ops->autosuspend_en	= rtl8156_runtime_enable;
 		ops->change_mtu		= rtl8156_change_mtu;
-		tp->rx_buf_sz		= 48 * 1024;
+		if (tp->udev->speed < USB_SPEED_SUPER)
+			tp->rx_buf_sz	= 32 * 1024;
+		else
+			tp->rx_buf_sz	= 48 * 1024;
 		tp->support_2500full	= 1;
 		r8152_desc_init(tp);
 		break;
@@ -9826,7 +9829,10 @@ static int rtl_ops_init(struct r8152 *tp)
 		ops->hw_phy_cfg		= r8156b_hw_phy_cfg;
 		ops->autosuspend_en	= rtl8156_runtime_enable;
 		ops->change_mtu		= rtl8156_change_mtu;
-		tp->rx_buf_sz		= 48 * 1024;
+		if (tp->udev->speed < USB_SPEED_SUPER)
+			tp->rx_buf_sz	= 32 * 1024;
+		else
+			tp->rx_buf_sz	= 48 * 1024;
 		r8152_desc_init(tp);
 		break;
 
