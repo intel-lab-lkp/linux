@@ -93,9 +93,11 @@ static __always_inline unsigned long __exit_to_user_mode_loop(struct pt_regs *re
  * exit_to_user_mode_loop - do any pending work before leaving to user space
  * @regs:	Pointer to pt_regs on entry stack
  * @ti_work:	TIF work flags as read by the caller
+ *
+ * Must not be inlined into noinstr callers such as irqentry_exit().
  */
-__always_inline unsigned long exit_to_user_mode_loop(struct pt_regs *regs,
-						     unsigned long ti_work)
+noinline unsigned long exit_to_user_mode_loop(struct pt_regs *regs,
+					      unsigned long ti_work)
 {
 	for (;;) {
 		ti_work = __exit_to_user_mode_loop(regs, ti_work);
