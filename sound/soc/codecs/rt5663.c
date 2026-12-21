@@ -3343,7 +3343,7 @@ MODULE_DEVICE_TABLE(of, rt5663_of_match);
 
 #ifdef CONFIG_ACPI
 static const struct acpi_device_id rt5663_acpi_match[] = {
-	{ "10EC5663" },
+	{ .id = "10EC5663" },
 	{ }
 };
 MODULE_DEVICE_TABLE(acpi, rt5663_acpi_match);

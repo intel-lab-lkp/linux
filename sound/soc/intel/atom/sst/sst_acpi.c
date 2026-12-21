@@ -402,9 +402,9 @@ static void sst_acpi_remove(struct platform_device *pdev)
 }
 
 static const struct acpi_device_id sst_acpi_ids[] = {
-	{ "LPE0F28", (unsigned long)&snd_soc_acpi_intel_baytrail_machines},
-	{ "80860F28", (unsigned long)&snd_soc_acpi_intel_baytrail_machines},
-	{ "808622A8", (unsigned long)&snd_soc_acpi_intel_cherrytrail_machines},
+	{ .id = "LPE0F28", .driver_data = (unsigned long)&snd_soc_acpi_intel_baytrail_machines },
+	{ .id = "80860F28", .driver_data = (unsigned long)&snd_soc_acpi_intel_baytrail_machines },
+	{ .id = "808622A8", .driver_data = (unsigned long)&snd_soc_acpi_intel_cherrytrail_machines },
 	{ },
 };
 

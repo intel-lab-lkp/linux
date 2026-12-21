@@ -1093,8 +1093,8 @@ MODULE_DEVICE_TABLE(i2c, rt286_i2c_id);
 
 #ifdef CONFIG_ACPI
 static const struct acpi_device_id rt286_acpi_match[] = {
-	{ "10EC0286" },
-	{ "INT343A" },
+	{ .id = "10EC0286" },
+	{ .id = "INT343A" },
 	{ }
 };
 MODULE_DEVICE_TABLE(acpi, rt286_acpi_match);

@@ -350,7 +350,7 @@ static const struct of_device_id es7202_of_match[] = {
 MODULE_DEVICE_TABLE(of, es7202_of_match);
 
 static const struct i2c_device_id es7202_i2c_id[] = {
-	{ "es7202" },
+	{ .name = "es7202" },
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, es7202_i2c_id);

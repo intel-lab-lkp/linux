@@ -29,12 +29,12 @@ static int ad193x_spi_probe(struct spi_device *spi)
 }
 
 static const struct spi_device_id ad193x_spi_id[] = {
-	{ "ad193x", AD193X },
-	{ "ad1933", AD1933 },
-	{ "ad1934", AD1934 },
-	{ "ad1938", AD193X },
-	{ "ad1939", AD193X },
-	{ "adau1328", AD193X },
+	{ .name = "ad193x", .driver_data = AD193X },
+	{ .name = "ad1933", .driver_data = AD1933 },
+	{ .name = "ad1934", .driver_data = AD1934 },
+	{ .name = "ad1938", .driver_data = AD193X },
+	{ .name = "ad1939", .driver_data = AD193X },
+	{ .name = "adau1328", .driver_data = AD193X },
 	{ }
 };
 MODULE_DEVICE_TABLE(spi, ad193x_spi_id);

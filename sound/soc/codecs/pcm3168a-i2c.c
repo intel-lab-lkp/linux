@@ -38,8 +38,8 @@ static const struct i2c_device_id pcm3168a_i2c_id[] = {
 MODULE_DEVICE_TABLE(i2c, pcm3168a_i2c_id);
 
 static const struct acpi_device_id pcm3168a_acpi_match[] = {
-	{ "PCM3168A" },
-	{ "104C3168" },
+	{ .id = "PCM3168A" },
+	{ .id = "104C3168" },
 	{}
 };
 MODULE_DEVICE_TABLE(acpi, pcm3168a_acpi_match);

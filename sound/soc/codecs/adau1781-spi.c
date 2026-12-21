@@ -50,8 +50,8 @@ static void adau1781_spi_remove(struct spi_device *spi)
 }
 
 static const struct spi_device_id adau1781_spi_id[] = {
-	{ "adau1381", ADAU1381 },
-	{ "adau1781", ADAU1781 },
+	{ .name = "adau1381", .driver_data = ADAU1381 },
+	{ .name = "adau1781", .driver_data = ADAU1781 },
 	{ }
 };
 MODULE_DEVICE_TABLE(spi, adau1781_spi_id);

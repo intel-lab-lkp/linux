@@ -2165,7 +2165,7 @@ static const struct of_device_id tas675x_of_match[] = {
 MODULE_DEVICE_TABLE(of, tas675x_of_match);
 
 static const struct i2c_device_id tas675x_i2c_id[] = {
-	{ "tas67524",  TAS67524 },
+	{ .name = "tas67524", .driver_data = TAS67524 },
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, tas675x_i2c_id);

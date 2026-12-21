@@ -2731,7 +2731,7 @@ MODULE_DEVICE_TABLE(of, max98090_of_match);
 
 #ifdef CONFIG_ACPI
 static const struct acpi_device_id max98090_acpi_match[] = {
-	{ "193C9890", MAX98090 },
+	{ .id = "193C9890", .driver_data = MAX98090 },
 	{ }
 };
 MODULE_DEVICE_TABLE(acpi, max98090_acpi_match);
