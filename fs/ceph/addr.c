@@ -1322,7 +1322,8 @@ static void writepages_finish(struct ceph_osd_request *req)
 				fsc->write_congested = false;
 
 			ceph_put_snap_context(ceph_folio_detach_snapc(folio));
-			folio_end_writeback(folio);
+			/* still locked: drop a dropbehind folio after unlocking */
+			folio_end_writeback_no_dropbehind(folio);
 
 			if (atomic64_dec_return(&mdsc->dirty_folios) <= 0) {
 				wake_up_all(&mdsc->flush_end_wq);
@@ -1336,6 +1337,7 @@ static void writepages_finish(struct ceph_osd_request *req)
 							  folio);
 
 			folio_unlock(folio);
+			folio_end_dropbehind(folio);
 		}
 		doutc(cl, "%llx.%llx wrote %llu bytes cleaned %d pages\n",
 		      ceph_vinop(inode), osd_data->length,
