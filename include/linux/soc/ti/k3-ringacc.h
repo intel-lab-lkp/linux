@@ -85,6 +85,14 @@ struct k3_ring_cfg {
 
 #define K3_RINGACC_RING_ID_ANY (-1)
 
+/* Ring size fields, in number of elements */
+#define K3_RINGACC_CFG_RING_SIZE_ELCNT_MASK	GENMASK(19, 0)
+#define K3_DMARING_CFG_RING_SIZE_ELCNT_MASK	GENMASK(15, 0)
+
+/* Largest ring size supported by all ring types */
+#define K3_RING_SIZE_MAX	min(K3_RINGACC_CFG_RING_SIZE_ELCNT_MASK, \
+				    K3_DMARING_CFG_RING_SIZE_ELCNT_MASK)
+
 /**
  * of_k3_ringacc_get_by_phandle - find a RA by phandle property
  * @np: device node

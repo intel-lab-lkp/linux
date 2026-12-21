@@ -22,9 +22,6 @@
 static LIST_HEAD(k3_ringacc_list);
 static DEFINE_MUTEX(k3_ringacc_list_lock);
 
-#define K3_RINGACC_CFG_RING_SIZE_ELCNT_MASK		GENMASK(19, 0)
-#define K3_DMARING_CFG_RING_SIZE_ELCNT_MASK		GENMASK(15, 0)
-
 /**
  * struct k3_ring_rt_regs - The RA realtime Control/Status Registers region
  *
