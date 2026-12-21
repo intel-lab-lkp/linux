@@ -3,6 +3,7 @@
 
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/pid.h>
 #include <linux/platform_device.h>
 #include <linux/uaccess.h>
 #include <linux/slab.h>
@@ -224,6 +225,9 @@ static int lima_drm_driver_open(struct drm_device *dev, struct drm_file *file)
 		err = -ENOMEM;
 		goto err_out0;
 	}
+
+	priv->vm->pid = task_pid_nr(current);
+	get_task_comm(priv->vm->pname, current);
 
 	lima_ctx_mgr_init(&priv->ctx_mgr);
 
