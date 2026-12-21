@@ -3905,6 +3905,17 @@ static int vxlan_config_validate(struct net *src_net, struct vxlan_config *conf,
 		use_ipv6 = true;
 		conf->flags |= VXLAN_F_IPV6;
 
+#if IS_ENABLED(CONFIG_IPV6)
+		if (vxlan_addr_multicast(&conf->remote_ip) &&
+		    (!ipv6_mod_enabled() ||
+		     (old && (old->dev->flags & IFF_UP) &&
+		      !rtnl_dereference(old->vn6_sock)))) {
+			NL_SET_ERR_MSG(extack,
+				       "IPv6 multicast group requires IPv6 support");
+			return -EAFNOSUPPORT;
+		}
+#endif
+
 		if (!(conf->flags & VXLAN_F_COLLECT_METADATA)) {
 			int local_type =
 				ipv6_addr_type(&conf->saddr.sin6.sin6_addr);
