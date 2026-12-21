@@ -5520,7 +5520,7 @@ static int send_mds_reconnect(struct ceph_mds_client *mdsc,
 			      struct ceph_mds_session *session, int why)
 {
 	struct ceph_entity_addr addr;
-	bool was_needed = false, unregistered = false, stale;
+	bool was_needed = false, owed, unregistered = false, stale;
 	struct dentry *root;
 	u32 epoch = 0;
 	int mds_state;
@@ -5802,7 +5802,13 @@ fail_restore:
 	/* unregistered meanwhile: whoever did it set the final state */
 	if (mds >= mdsc->max_sessions || mdsc->sessions[mds] != session)
 		unregistered = true;
-	if (was_needed && !unregistered)
+	/*
+	 * mds_peer_reset() asked for this one: it is owed from now on, as
+	 * after a move.  Nothing else would retry it, and the session
+	 * would stay as it was.
+	 */
+	owed = was_needed || why < 0;
+	if (owed && !unregistered)
 		set_bit(CEPH_MDS_SESSION_NEED_RECONNECT,
 			&session->s_recover_flags);
 	/*
@@ -5811,7 +5817,7 @@ fail_restore:
 	 * only when the rank moves on, as before, not on every map or
 	 * tick.  A move during the build (-EAGAIN) is no failure.
 	 */
-	if ((was_needed || why == CEPH_MDS_SESSION_RECOVER_TARGET) &&
+	if ((owed || why == CEPH_MDS_SESSION_RECOVER_TARGET) &&
 	    !unregistered && err != -EAGAIN) {
 		if (err == -ENOMEM)
 			session->s_reconnect_nomem++;
@@ -5842,7 +5848,7 @@ fail_restore:
 	 * CLOSE does, rather than leave the session RESTARTING, with every
 	 * request for the rank waiting on it until the rank restarts.
 	 */
-	if (was_needed && !unregistered &&
+	if (owed && !unregistered &&
 	    test_bit(CEPH_MDS_SESSION_RECONNECT_FAILED,
 		     &session->s_recover_flags) &&
 	    ceph_mdsmap_get_state(mdsc->mdsmap, mds) >
@@ -5877,7 +5883,7 @@ fail_restore:
 	 * After a failure that stays, only if the rank moved on meanwhile;
 	 * a move to a new address has queued it already.
 	 */
-	if (was_needed && !unregistered && mdsc->mdsmap->m_epoch != epoch &&
+	if (owed && !unregistered && mdsc->mdsmap->m_epoch != epoch &&
 	    ceph_mdsmap_get_state(mdsc->mdsmap, mds) >=
 	    CEPH_MDS_STATE_RECONNECT &&
 	    (ceph_mdsmap_get_state(mdsc->mdsmap, mds) != mds_state ||
@@ -5900,6 +5906,25 @@ fail_alloc:
 	 * way, an export target's too (its session stays OPENING).
 	 */
 	mutex_lock(&mdsc->mutex);
+	/*
+	 * A peer reset's is owed from now on, as in fail_restore, unless
+	 * the main path would have skipped it: the connection was closed
+	 * since (whoever closed it reconnects), or the rank is not in
+	 * up:reconnect or later.
+	 */
+	if (why < 0 && mds < mdsc->max_sessions &&
+	    mdsc->sessions[mds] == session &&
+	    session->s_state != CEPH_MDS_SESSION_CLOSED &&
+	    session->s_state != CEPH_MDS_SESSION_REJECTED &&
+	    !test_bit(CEPH_MDS_SESSION_NEED_RECONNECT,
+		      &session->s_recover_flags) &&
+	    !ceph_con_dispatch_stale(&session->s_con) &&
+	    ceph_mdsmap_get_state(mdsc->mdsmap, mds) >=
+	    CEPH_MDS_STATE_RECONNECT) {
+		set_bit(CEPH_MDS_SESSION_NEED_RECONNECT,
+			&session->s_recover_flags);
+		session->s_state = CEPH_MDS_SESSION_RESTARTING;
+	}
 	if (mds < mdsc->max_sessions && mdsc->sessions[mds] == session &&
 	    (why == CEPH_MDS_SESSION_RECOVER_TARGET ||
 	     test_bit(CEPH_MDS_SESSION_NEED_RECONNECT,

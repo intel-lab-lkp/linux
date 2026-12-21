@@ -315,8 +315,9 @@ struct ceph_mds_session {
 #define CEPH_MDS_SESSION_RECOVER_ACTIVE		2 /* the rank went active */
 #define CEPH_MDS_SESSION_RECOVER_STOPPED	3 /* the rank was stopped */
 /*
- * Not a step but a state: the rank's address changed and no reconnect
- * to the new address has been started yet.  Changed under mdsc->mutex.
+ * Not a step but a state: a reconnect is owed to the rank's daemon (its
+ * address changed, or one after a peer reset failed) and none is under
+ * way.  Changed under mdsc->mutex.
  * Unlike s_state, which a message still in flight on the old connection
  * can change, only check_new_map(), send_mds_reconnect() and a forced
  * close touch it.
