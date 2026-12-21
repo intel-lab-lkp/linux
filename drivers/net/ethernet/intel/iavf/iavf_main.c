@@ -4344,7 +4344,11 @@ static int iavf_add_cls_u32(struct iavf_adapter *adapter,
 
 	fltr->vc_add_msg.vsi_id = adapter->vsi.id;
 	fltr->cls_u32_handle = cls_u32->knode.handle;
-	return iavf_fdir_add_fltr(adapter, fltr);
+	status = iavf_fdir_add_fltr(adapter, fltr);
+	if (status)
+		goto free_alloc;
+
+	return 0;
 
 free_alloc:
 	kfree(fltr);
