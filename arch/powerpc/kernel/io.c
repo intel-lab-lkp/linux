@@ -169,7 +169,6 @@ void _memcpy_fromio(void *dest, const volatile void __iomem *src,
 	mb();
 	while (n && !IO_CHECK_ALIGN(vsrc, IO_WORD)) {
 		*((u8 *)dest) = *((volatile u8 *)vsrc);
-		eieio();
 		vsrc++;
 		dest++;
 		n--;
@@ -177,14 +176,12 @@ void _memcpy_fromio(void *dest, const volatile void __iomem *src,
 	while (n >= IO_WORD) {
 		put_unaligned(*((volatile unsigned long *)vsrc),
 			      (unsigned long *)dest);
-		eieio();
 		vsrc += IO_WORD;
 		dest += IO_WORD;
 		n -= IO_WORD;
 	}
 	while(n) {
 		*((u8 *)dest) = *((volatile u8 *)vsrc);
-		eieio();
 		vsrc++;
 		dest++;
 		n--;
