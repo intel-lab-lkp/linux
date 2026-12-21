@@ -378,6 +378,13 @@ int lapb_data_request(struct net_device *dev, struct sk_buff *skb)
 	if (lapb->state != LAPB_STATE_3 && lapb->state != LAPB_STATE_4)
 		goto out_put;
 
+	/*
+	 * Orphan the skb so that its destructor (e.g., sock_wfree) is not
+	 * called when LAPB frees acknowledged frames in lapb_frames_acked().
+	 * Without this, the socket may be freed before the LAPB ack arrives,
+	 * leading to a use-after-free in sock_def_write_space().
+	 */
+	skb_orphan(skb);
 	skb_queue_tail(&lapb->write_queue, skb);
 	lapb_kick(lapb);
 	rc = LAPB_OK;
