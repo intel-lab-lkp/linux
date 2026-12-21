@@ -306,9 +306,14 @@ void hinic3_free_db_addr(struct hinic3_hwdev *hwdev, const u8 __iomem *db_base)
 	uintptr_t distance;
 	u32 idx;
 
+	if (!db_base)
+		return;
+
 	hwif = hwdev->hwif;
 	distance = db_base - hwif->db_base;
 	idx = distance / HINIC3_DB_PAGE_SIZE;
+	if (WARN_ON_ONCE(idx >= hwif->db_area.db_max_areas))
+		return;
 
 	free_db_idx(hwif, idx);
 }
