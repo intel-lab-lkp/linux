@@ -905,9 +905,8 @@ static int btrfs_dev_replace_finishing(struct btrfs_fs_info *fs_info,
 	 */
 	ret = btrfs_start_delalloc_roots(fs_info, LONG_MAX, false);
 	if (ret) {
-		/* Stays started/resumable; keep both denied. */
 		mutex_unlock(&dev_replace->lock_finishing_cancel_unmount);
-		return ret;
+		goto fs_error;
 	}
 	btrfs_wait_ordered_roots(fs_info, U64_MAX, NULL);
 
@@ -919,12 +918,15 @@ static int btrfs_dev_replace_finishing(struct btrfs_fs_info *fs_info,
 	while (1) {
 		trans = btrfs_start_transaction(root, 0);
 		if (IS_ERR(trans)) {
-			/* Stays started/resumable; keep both denied. */
+			ret = PTR_ERR(trans);
 			mutex_unlock(&dev_replace->lock_finishing_cancel_unmount);
-			return PTR_ERR(trans);
+			goto fs_error;
 		}
 		ret = btrfs_commit_transaction(trans);
-		WARN_ON(ret);
+		if (unlikely(ret < 0)) {
+			mutex_unlock(&dev_replace->lock_finishing_cancel_unmount);
+			goto fs_error;
+		}
 
 		/* Prevent write_all_supers() during the finishing procedure */
 		mutex_lock(&fs_devices->device_list_mutex);
@@ -1053,6 +1055,10 @@ error:
 	btrfs_rm_dev_replace_free_srcdev(src_device);
 
 	return 0;
+fs_error:
+	if (!BTRFS_FS_ERROR(fs_info))
+		btrfs_handle_fs_error(fs_info, ret, "failed to finish dev_replace");
+	return ret;
 }
 
 /*
