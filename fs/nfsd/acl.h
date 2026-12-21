@@ -47,8 +47,36 @@ __be32 nfs4_acl_write_who(struct xdr_stream *xdr, int who);
 
 int nfsd4_get_nfs4_acl(struct svc_rqst *rqstp, struct dentry *dentry,
 		struct nfs4_acl **acl);
-__be32 nfsd4_acl_to_attr(enum nfs_ftype4 type, struct nfs4_acl *acl,
-			 struct nfsd_attrs *attr);
+__be32 nfsd4_acl_to_attr(struct inode *inode, enum nfs_ftype4 type,
+			 struct nfs4_acl *acl, struct nfsd_attrs *attr);
+
+__be32 nfsd4_acl41_to_attr(struct nfs4_acl *dacl, struct nfs4_acl *sacl,
+			   struct nfsd_attrs *attr);
+
+static inline bool nfsd4_acl_supported(struct inode *inode)
+{
+	return IS_POSIXACL(inode) || IS_NFS4ACL(inode);
+}
+
+/*
+ * supported_attrs, aclsupport and acl_trueform describe the file system
+ * (RFC 8881 5.6), so a symlink, which has no NFSv4 ACL, reports the same.
+ */
+static inline bool nfsd4_fs_has_nfs4acl(struct inode *inode)
+{
+	return inode->i_sb->s_iflags & SB_I_NFS4ACL;
+}
+
+static inline bool nfsd4_fs_has_acl(struct inode *inode)
+{
+	return IS_POSIXACL(inode) || nfsd4_fs_has_nfs4acl(inode);
+}
+
+static inline bool nfsd4_fs_has_acl41(struct inode *inode)
+{
+	return nfsd4_fs_has_nfs4acl(inode) &&
+	       (inode->i_sb->s_iflags & SB_I_NFS41ACL);
+}
 void sort_pacl_range(struct posix_acl *pacl, int start, int end);
 
 #endif /* LINUX_NFS4_ACL_H */
