@@ -381,8 +381,9 @@ static unsigned long dup_fd_dropped_word(struct fdtable *fdt, unsigned int i,
 }
 
 /*
- * Note that a sane fdtable size always has to be a multiple of
- * BITS_PER_LONG, since we have bitmaps that are sized by this.
+ * Only the bitmap copy needs a whole number of words. For an ordinary
+ * fork, stop copying pointers immediately after the last open bit.
+ * With a range, process the entire last word to clear dropped bits.
  *
  * range is optional. When close_range() is asked to unshare dup_fd()
  * will leave any files behind according to the range and its flags. The
@@ -394,10 +395,10 @@ static unsigned int sane_fdtable_size(struct fdtable *fdt, struct fd_range *rang
 	unsigned int last = find_last_bit(fdt->open_fds, fdt->max_fds);
 	unsigned int i;
 
+	if (!range)
+		return last == fdt->max_fds ? 0 : last + 1;
 	if (last == fdt->max_fds)
 		return NR_OPEN_DEFAULT;
-	if (!range)
-		return ALIGN(last + 1, BITS_PER_LONG);
 
 	if (range->flags & FD_RANGE_CLOEXEC_ONLY) {
 		/* The close-on-exec bits decide what is dropped, walk the words. */
@@ -488,7 +489,7 @@ struct files_struct *dup_fd(struct files_struct *oldf, struct fd_range *range)
 		open_files = sane_fdtable_size(old_fdt, range);
 	}
 
-	copy_fd_bitmaps(new_fdt, old_fdt, open_files / BITS_PER_LONG);
+	copy_fd_bitmaps(new_fdt, old_fdt, BITS_TO_LONGS(open_files));
 
 	old_fds = old_fdt->fd;
 	new_fds = new_fdt->fd;
