@@ -1591,7 +1591,9 @@ free_rptr:
 lf_cleanup:
 	otx2_cptlf_shutdown(lfs);
 delete_grps:
+	mutex_lock(&cptpf->eng_grps.lock);
 	delete_engine_grps(pdev, &cptpf->eng_grps);
+	mutex_unlock(&cptpf->eng_grps.lock);
 
 	return ret;
 }
@@ -1781,12 +1783,19 @@ int otx2_cpt_dl_custom_egrp_delete(struct otx2_cptpf_dev *cptpf,
 		dev_err(dev, "Invalid engine group %d", egrp);
 		return -EINVAL;
 	}
+	mutex_lock(&eng_grps->lock);
+	if (!eng_grps->is_grps_created) {
+		dev_err(dev, "Not allowed before creating the default groups\n");
+		ret = -EINVAL;
+		goto unlock;
+	}
 	if (!eng_grps->grp[egrp].is_enabled) {
 		dev_err(dev, "Error engine_group%d is not configured", egrp);
-		return -EINVAL;
+		ret = -EINVAL;
+		goto unlock;
 	}
-	mutex_lock(&eng_grps->lock);
 	ret = delete_engine_group(dev, &eng_grps->grp[egrp]);
+unlock:
 	mutex_unlock(&eng_grps->lock);
 
 	return ret;
