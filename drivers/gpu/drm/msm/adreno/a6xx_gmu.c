@@ -1398,6 +1398,7 @@ int a6xx_gmu_resume(struct a6xx_gpu *a6xx_gpu)
 disable_irq:
 	disable_irq(gmu->gmu_irq);
 	a6xx_rpmh_stop(gmu);
+	dev_pm_opp_set_opp(&gpu->pdev->dev, NULL);
 disable_clk:
 	clk_bulk_disable_unprepare(gmu->nr_clocks, gmu->clocks);
 rpm_put:
