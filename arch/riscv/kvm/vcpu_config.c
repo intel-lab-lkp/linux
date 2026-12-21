@@ -4,6 +4,8 @@
  */
 
 #include <linux/kvm_host.h>
+#include <asm/kvm_riscv_ops.h>
+#include "h_ops.h"
 #include <asm/kvm_nacl.h>
 
 #define KVM_HEDELEG_DEFAULT	(BIT(EXC_INST_MISALIGNED) | \

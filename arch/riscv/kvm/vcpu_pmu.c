@@ -11,6 +11,8 @@
 #include <linux/errno.h>
 #include <linux/err.h>
 #include <linux/kvm_host.h>
+#include <asm/kvm_riscv_ops.h>
+#include "h_ops.h"
 #include <linux/nospec.h>
 #include <linux/overflow.h>
 #include <linux/perf/riscv_pmu.h>
@@ -329,7 +331,7 @@ static void kvm_riscv_pmu_overflow(struct perf_event *perf_event,
 	perf_event->hw.sample_period = period;
 
 	set_bit(pmc->idx, kvpmu->pmc_overflown);
-	kvm_riscv_vcpu_set_interrupt(vcpu, IRQ_PMU_OVF);
+	kvm_h_vcpu_set_interrupt(vcpu, IRQ_PMU_OVF);
 
 	rpmu->pmu.start(perf_event, PERF_EF_RELOAD);
 }

@@ -9,6 +9,8 @@
 #include <linux/errno.h>
 #include <linux/err.h>
 #include <linux/kvm_host.h>
+#include <asm/kvm_riscv_ops.h>
+#include "h_ops.h"
 #include <asm/sbi.h>
 #include <asm/kvm_vcpu_timer.h>
 #include <asm/kvm_vcpu_pmu.h>
@@ -78,7 +80,7 @@ static int kvm_sbi_ext_ipi_handler(struct kvm_vcpu *vcpu, struct kvm_run *run,
 			if (!(hmask & (1UL << hart_bit)))
 				continue;
 		}
-		ret = kvm_riscv_vcpu_set_interrupt(tmp, IRQ_VS_SOFT);
+		ret = kvm_h_vcpu_set_interrupt(tmp, IRQ_VS_SOFT);
 		if (ret < 0)
 			break;
 		sentmask |= 1UL << hart_bit;

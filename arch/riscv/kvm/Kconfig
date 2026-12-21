@@ -25,7 +25,6 @@ config KVM
 	select HAVE_KVM_DIRTY_RING_ACQ_REL
 	select KVM_COMMON
 	select KVM_GENERIC_DIRTYLOG_READ_PROTECT
-	select KVM_GENERIC_HARDWARE_ENABLING
 	select KVM_GENERIC_PRE_FAULT_MEMORY
 	select KVM_MMU_LOCKLESS_AGING
 	select VIRT_XFER_TO_GUEST_WORK
@@ -35,5 +34,18 @@ config KVM
 	  Support hosting virtualized guest machines.
 
 	  If unsure, say N.
+
+config KVM_RISCV_H
+	tristate "RISC-V Hypervisor extension KVM backend"
+	depends on KVM
+	default KVM
+	select KVM_GENERIC_HARDWARE_ENABLING
+	help
+	  Hardware virtualization backend for RISC-V processors implementing
+	  the Hypervisor (H) extension. This backend uses G-stage page tables,
+	  virtual interrupts, and hardware guest context switching to execute
+	  guest supervisor mode in HS-mode.
+
+	  If unsure, say Y.
 
 endif # VIRTUALIZATION

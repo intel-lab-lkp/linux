@@ -115,6 +115,7 @@ unsigned long kvm_riscv_base2isa_ext(unsigned long base_ext)
 
 	return KVM_RISCV_ISA_EXT_MAX;
 }
+EXPORT_SYMBOL_GPL(kvm_riscv_base2isa_ext);
 
 int __kvm_riscv_isa_check_host(unsigned long kvm_ext, unsigned long *base_ext)
 {
@@ -148,6 +149,7 @@ int __kvm_riscv_isa_check_host(unsigned long kvm_ext, unsigned long *base_ext)
 
 	return 0;
 }
+EXPORT_SYMBOL_GPL(__kvm_riscv_isa_check_host);
 
 bool kvm_riscv_isa_enable_allowed(unsigned long ext)
 {
@@ -171,6 +173,7 @@ bool kvm_riscv_isa_enable_allowed(unsigned long ext)
 
 	return true;
 }
+EXPORT_SYMBOL_GPL(kvm_riscv_isa_enable_allowed);
 
 bool kvm_riscv_isa_disable_allowed(unsigned long ext)
 {
@@ -261,3 +264,4 @@ bool kvm_riscv_isa_disable_allowed(unsigned long ext)
 
 	return true;
 }
+EXPORT_SYMBOL_GPL(kvm_riscv_isa_disable_allowed);

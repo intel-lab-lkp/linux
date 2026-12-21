@@ -4,6 +4,8 @@
  */
 
 #include <linux/kvm_host.h>
+#include <asm/kvm_riscv_ops.h>
+#include "h_ops.h"
 #include <asm/kvm_vcpu_sbi.h>
 #include <asm/sbi.h>
 

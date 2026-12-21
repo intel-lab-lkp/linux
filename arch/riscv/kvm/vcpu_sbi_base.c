@@ -9,6 +9,8 @@
 #include <linux/errno.h>
 #include <linux/err.h>
 #include <linux/kvm_host.h>
+#include <asm/kvm_riscv_ops.h>
+#include "h_ops.h"
 #include <linux/version.h>
 #include <asm/sbi.h>
 #include <asm/kvm_vcpu_sbi.h>

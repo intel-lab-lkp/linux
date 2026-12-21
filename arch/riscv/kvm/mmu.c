@@ -12,6 +12,8 @@
 #include <linux/uaccess.h>
 #include <linux/vmalloc.h>
 #include <linux/kvm_host.h>
+#include <asm/kvm_riscv_ops.h>
+#include "h_ops.h"
 #include <linux/sched/signal.h>
 #include <asm/kvm_mmu.h>
 #include <asm/kvm_nacl.h>
@@ -37,7 +39,7 @@ static void mmu_wp_memory_region(struct kvm *kvm, int slot)
 		kvm_flush_remote_tlbs_memslot(kvm, memslot);
 }
 
-int kvm_riscv_mmu_ioremap(struct kvm *kvm, gpa_t gpa, phys_addr_t hpa,
+int kvm_h_mmu_ioremap(struct kvm *kvm, gpa_t gpa, phys_addr_t hpa,
 			  unsigned long size, bool writable, bool in_atomic)
 {
 	int ret = 0;
@@ -90,7 +92,7 @@ static void riscv_mmu_resched_rwlock_write(struct kvm *kvm)
 	cond_resched_rwlock_write(&kvm->mmu_lock);
 }
 
-void kvm_riscv_mmu_iounmap(struct kvm *kvm, gpa_t gpa, unsigned long size)
+void kvm_h_mmu_iounmap(struct kvm *kvm, gpa_t gpa, unsigned long size)
 {
 	struct kvm_gstage gstage;
 
@@ -159,7 +161,7 @@ static bool mmu_split_huge_pages(struct kvm_gstage *gstage,
 	return flush;
 }
 
-void kvm_arch_mmu_enable_log_dirty_pt_masked(struct kvm *kvm,
+void kvm_h_mmu_enable_log_dirty_pt_masked(struct kvm *kvm,
 					     struct kvm_memory_slot *slot,
 					     gfn_t gfn_offset,
 					     unsigned long mask)
@@ -180,28 +182,28 @@ void kvm_arch_mmu_enable_log_dirty_pt_masked(struct kvm *kvm,
 
 	/*
 	 * Remote TLB flush is not needed here since callers of
-	 * kvm_arch_mmu_enable_log_dirty_pt_masked() already do it.
+	 * kvm_h_mmu_enable_log_dirty_pt_masked() already do it.
 	 */
 }
 
-void kvm_arch_sync_dirty_log(struct kvm *kvm, struct kvm_memory_slot *memslot)
+void kvm_h_sync_dirty_log(struct kvm *kvm, struct kvm_memory_slot *memslot)
 {
 }
 
-void kvm_arch_free_memslot(struct kvm *kvm, struct kvm_memory_slot *free)
+void kvm_h_free_memslot(struct kvm *kvm, struct kvm_memory_slot *free)
 {
 }
 
-void kvm_arch_memslots_updated(struct kvm *kvm, u64 gen)
+void kvm_h_memslots_updated(struct kvm *kvm, u64 gen)
 {
 }
 
-void kvm_arch_flush_shadow_all(struct kvm *kvm)
+void kvm_h_flush_shadow_all(struct kvm *kvm)
 {
 	kvm_riscv_mmu_free_pgd(kvm);
 }
 
-void kvm_arch_flush_shadow_memslot(struct kvm *kvm,
+void kvm_h_flush_shadow_memslot(struct kvm *kvm,
 				   struct kvm_memory_slot *slot)
 {
 	gpa_t gpa = slot->base_gfn << PAGE_SHIFT;
@@ -237,7 +239,7 @@ static void mmu_split_memory_region(struct kvm *kvm, int slot)
 		kvm_flush_remote_tlbs_memslot(kvm, memslot);
 }
 
-void kvm_arch_commit_memory_region(struct kvm *kvm,
+void kvm_h_commit_memory_region(struct kvm *kvm,
 				struct kvm_memory_slot *old,
 				const struct kvm_memory_slot *new,
 				enum kvm_mr_change change)
@@ -256,7 +258,7 @@ void kvm_arch_commit_memory_region(struct kvm *kvm,
 	}
 }
 
-int kvm_arch_prepare_memory_region(struct kvm *kvm,
+int kvm_h_prepare_memory_region(struct kvm *kvm,
 				const struct kvm_memory_slot *old,
 				struct kvm_memory_slot *new,
 				enum kvm_mr_change change)
@@ -330,7 +332,7 @@ out:
 	return ret;
 }
 
-bool kvm_unmap_gfn_range(struct kvm *kvm, struct kvm_gfn_range *range)
+bool kvm_h_unmap_gfn_range(struct kvm *kvm, struct kvm_gfn_range *range)
 {
 	struct kvm_gstage gstage;
 
@@ -364,12 +366,12 @@ static bool kvm_riscv_age_gfn(struct kvm *kvm, struct kvm_gfn_range *range,
 					  range->end << PAGE_SHIFT, test_only);
 }
 
-bool kvm_age_gfn(struct kvm *kvm, struct kvm_gfn_range *range)
+bool kvm_h_age_gfn(struct kvm *kvm, struct kvm_gfn_range *range)
 {
 	return kvm_riscv_age_gfn(kvm, range, false);
 }
 
-bool kvm_test_age_gfn(struct kvm *kvm, struct kvm_gfn_range *range)
+bool kvm_h_test_age_gfn(struct kvm *kvm, struct kvm_gfn_range *range)
 {
 	return kvm_riscv_age_gfn(kvm, range, true);
 }
@@ -751,12 +753,12 @@ out_unlock:
 	return ret;
 }
 
-int kvm_arch_pre_fault_allowed(struct kvm_vcpu *vcpu)
+int kvm_h_pre_fault_allowed(struct kvm_vcpu *vcpu)
 {
 	return 0;
 }
 
-long kvm_arch_vcpu_pre_fault_memory(struct kvm_vcpu *vcpu,
+long kvm_h_vcpu_pre_fault_memory(struct kvm_vcpu *vcpu,
 				    struct kvm_pre_fault_memory *range)
 {
 	struct kvm_gstage_mapping out_map = { 0 };

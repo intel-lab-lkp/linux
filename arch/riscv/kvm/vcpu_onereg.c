@@ -13,6 +13,8 @@
 #include <linux/nospec.h>
 #include <linux/uaccess.h>
 #include <linux/kvm_host.h>
+#include <asm/kvm_riscv_ops.h>
+#include "h_ops.h"
 #include <asm/cacheflush.h>
 #include <asm/cpufeature.h>
 #include <asm/kvm_isa.h>

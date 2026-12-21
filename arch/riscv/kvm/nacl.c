@@ -8,11 +8,17 @@
 #include <asm/kvm_nacl.h>
 
 DEFINE_STATIC_KEY_FALSE(kvm_riscv_nacl_available);
+EXPORT_SYMBOL_GPL(kvm_riscv_nacl_available);
 DEFINE_STATIC_KEY_FALSE(kvm_riscv_nacl_sync_csr_available);
+EXPORT_SYMBOL_GPL(kvm_riscv_nacl_sync_csr_available);
 DEFINE_STATIC_KEY_FALSE(kvm_riscv_nacl_sync_hfence_available);
+EXPORT_SYMBOL_GPL(kvm_riscv_nacl_sync_hfence_available);
 DEFINE_STATIC_KEY_FALSE(kvm_riscv_nacl_sync_sret_available);
+EXPORT_SYMBOL_GPL(kvm_riscv_nacl_sync_sret_available);
 DEFINE_STATIC_KEY_FALSE(kvm_riscv_nacl_autoswap_csr_available);
+EXPORT_SYMBOL_GPL(kvm_riscv_nacl_autoswap_csr_available);
 DEFINE_PER_CPU(struct kvm_riscv_nacl, kvm_riscv_nacl);
+EXPORT_SYMBOL_GPL(kvm_riscv_nacl);
 
 void __kvm_riscv_nacl_hfence(void *shmem,
 			     unsigned long control,
@@ -61,6 +67,7 @@ again:
 	entp = shmem + SBI_NACL_SHMEM_HFENCE_ENTRY_CONFIG(i);
 	WRITE_ONCE(*entp, cpu_to_lelong(control));
 }
+EXPORT_SYMBOL_GPL(__kvm_riscv_nacl_hfence);
 
 int kvm_riscv_nacl_enable(void)
 {
@@ -80,6 +87,7 @@ int kvm_riscv_nacl_enable(void)
 
 	return 0;
 }
+EXPORT_SYMBOL_GPL(kvm_riscv_nacl_enable);
 
 void kvm_riscv_nacl_disable(void)
 {
@@ -89,6 +97,7 @@ void kvm_riscv_nacl_disable(void)
 	sbi_ecall(SBI_EXT_NACL, SBI_EXT_NACL_SET_SHMEM,
 		  SBI_SHMEM_DISABLE, SBI_SHMEM_DISABLE, 0);
 }
+EXPORT_SYMBOL_GPL(kvm_riscv_nacl_disable);
 
 void kvm_riscv_nacl_exit(void)
 {
@@ -109,7 +118,9 @@ void kvm_riscv_nacl_exit(void)
 		nacl->shmem = NULL;
 		nacl->shmem_phys = 0;
 	}
+	static_branch_disable(&kvm_riscv_nacl_available);
 }
+EXPORT_SYMBOL_GPL(kvm_riscv_nacl_exit);
 
 static long nacl_probe_feature(long feature_id)
 {
@@ -161,3 +172,4 @@ int kvm_riscv_nacl_init(void)
 
 	return 0;
 }
+EXPORT_SYMBOL_GPL(kvm_riscv_nacl_init);
