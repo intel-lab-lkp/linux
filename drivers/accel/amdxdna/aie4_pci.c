@@ -889,9 +889,9 @@ static int aie4_query_clock_metadata(struct amdxdna_client *client,
 
 	aie_update_counters(ndev);
 	snprintf(clock->mp_npu_clock.name, sizeof(clock->mp_npu_clock.name),
-		 "MP-NPU Clock");
+		 "NPU H Clock");
 	clock->mp_npu_clock.freq_mhz = ndev->aie.npuclk_freq;
-	snprintf(clock->h_clock.name, sizeof(clock->h_clock.name), "H Clock");
+	snprintf(clock->h_clock.name, sizeof(clock->h_clock.name), "AIE Clock");
 	clock->h_clock.freq_mhz = ndev->aie.hclk_freq;
 
 	buf_sz = min_t(u32, args->buffer_size, sizeof(*clock));
@@ -914,7 +914,7 @@ static int aie4_query_resource_info(struct amdxdna_client *client,
 	ndev = xdna->dev_handle;
 
 	aie_update_counters(ndev);
-	res_info.npu_clk_max = ndev->dpm_clk_tbl[ndev->max_npuhclk_level].hclk;
+	res_info.npu_clk_max = ndev->dpm_clk_tbl[ndev->max_aieclk_level].hclk;
 	res_info.npu_tops_max = ndev->aie.max_tops;
 	res_info.npu_tops_curr = ndev->aie.curr_tops;
 	/* Context accounting is populated in later patches in the series. */
