@@ -45,7 +45,8 @@ static inline void ppc_msgsync(void)
 {
 	/* sync is not required when taking messages from the same core */
 	__asm__ __volatile__ (ASM_FTR_IFSET(PPC_MSGSYNC " ; lwsync", "", %0)
-				: : "i" (CPU_FTR_HVMODE|CPU_FTR_ARCH_300));
+				: : "i" (CPU_FTR_HVMODE|CPU_FTR_ARCH_300)
+				: "memory");
 }
 
 static inline void _ppc_msgclr(u32 msg)
