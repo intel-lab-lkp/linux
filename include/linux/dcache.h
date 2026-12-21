@@ -337,6 +337,61 @@ static inline bool d_dead(const struct dentry *dentry)
 	return lockref_is_dead(&dentry->d_lockref);
 }
 
+/*
+ * Freeze the reference count of a dentry that isn't dead. The caller must
+ * hold ->d_lock and must unfreeze the count before it drops ->d_lock.
+ * Returns the number of references. Only for fs/dcache.c, everyone else
+ * uses d_lock_frozen().
+ */
+static inline unsigned long d_count_freeze(struct dentry *dentry)
+{
+	/* ->d_lock is all we need with a lockref. */
+	lockdep_assert_held(&dentry->d_lock);
+	return d_count(dentry);
+}
+
+static inline void d_count_unfreeze(struct dentry *dentry)
+{
+	lockdep_assert_held(&dentry->d_lock);
+}
+
+/**
+ * d_lock_frozen - take ->d_lock and freeze the reference count of a dentry
+ * @dentry: dentry to lock
+ *
+ * Some callers look at the reference count of a dentry and then change the
+ * dentry in a way that is only safe if the count doesn't grow in the
+ * meantime. For example, d_delete() turns a dentry negative if its caller
+ * holds the only reference to it. Others change the dentry first and then
+ * need everyone who isn't counted to see the change.
+ *
+ * Until d_unlock_frozen() is called no one can get a new reference to
+ * @dentry without ->d_lock and a task that drops a reference has to take
+ * ->d_lock before it looks at @dentry again. A task that already holds a
+ * reference can still clone it with dget().
+ *
+ * Don't call this for a dentry that is freed without an RCU delay.
+ *
+ * Return: the number of references to @dentry, zero if it is dead.
+ */
+static inline unsigned long d_lock_frozen(struct dentry *dentry)
+	__acquires(&dentry->d_lock)
+{
+	spin_lock(&dentry->d_lock);
+	return d_count_freeze(dentry);
+}
+
+/**
+ * d_unlock_frozen - unfreeze the reference count of a dentry and unlock it
+ * @dentry: dentry that was locked with d_lock_frozen()
+ */
+static inline void d_unlock_frozen(struct dentry *dentry)
+	__releases(&dentry->d_lock)
+{
+	d_count_unfreeze(dentry);
+	spin_unlock(&dentry->d_lock);
+}
+
 ino_t d_parent_ino(struct dentry *dentry);
 
 /*

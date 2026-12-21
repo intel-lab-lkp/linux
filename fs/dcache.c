@@ -454,6 +454,19 @@ static inline bool d_idle(const struct dentry *dentry)
 	return !dentry->d_lockref.count;
 }
 
+/*
+ * Freeze the reference count of a dentry if it is zero, i.e., if the
+ * dentry is idle. The caller must hold ->d_lock. If this returns true no
+ * one can get a reference to the dentry without ->d_lock until
+ * d_count_unfreeze() is called or the dentry is marked dead. If it returns
+ * false the dentry is in use or dead and the count isn't frozen.
+ */
+static inline __must_check bool d_count_freeze_if_zero(struct dentry *dentry)
+{
+	lockdep_assert_held(&dentry->d_lock);
+	return d_idle(dentry);
+}
+
 #define DENTRY_WARN_ONCE(condition, dentry) \
 	WARN_ONCE((condition), "dentry=%p d_flags=0x%x\n", (dentry), (dentry)->d_flags)
 #define D_FLAG_VERIFY(dentry, x) \
@@ -823,13 +836,15 @@ static inline void dentry_unlist(struct dentry *dentry)
  *
  * If dentry is busy (or busy dying, or already dead), unlock dentry
  * and return false.  Otherwise, return true and have that dentry's
- * inode (if any) locked in addition to dentry itself.
+ * inode (if any) locked in addition to dentry itself.  In that case the
+ * reference count of the dentry is frozen so that it stays idle until
+ * the caller has marked it dead.
  */
 static bool lock_for_kill(struct dentry *dentry)
 {
 	struct inode *inode = dentry->d_inode;
 
-	if (unlikely(!d_idle(dentry))) {
+	if (unlikely(!d_count_freeze_if_zero(dentry))) {
 		spin_unlock(&dentry->d_lock);
 		return false;
 	}
@@ -838,8 +853,10 @@ static bool lock_for_kill(struct dentry *dentry)
 		return true;
 
 	// Too bad - we need to drop ->d_lock and take locks in correct order.
+	// We can't leave the count frozen without ->d_lock.
 	// To avoid breaking RCU read-side critical area when we drop ->d_lock,
 	// take an explicit rcu_read_lock() while we are switching locks.
+	d_count_unfreeze(dentry);
 	rcu_read_lock();
 	do {
 		spin_unlock(&dentry->d_lock);
@@ -853,7 +870,7 @@ static bool lock_for_kill(struct dentry *dentry)
 		inode = dentry->d_inode;
 	} while (inode);
 	rcu_read_unlock();
-	if (likely(d_idle(dentry)))
+	if (likely(d_count_freeze_if_zero(dentry)))
 		return true;
 	if (inode)
 		spin_unlock(&inode->i_lock);
@@ -1441,11 +1458,19 @@ static enum lru_status dentry_lru_isolate(struct list_head *item,
 	 * Referenced dentries are still in use. If they have active
 	 * counts, just remove them from the LRU. Otherwise give them
 	 * another pass through the LRU.
+	 *
+	 * The last reference may be dropped while we look and dput() only
+	 * puts a dentry on the LRU if it isn't already on it. So freeze the
+	 * count before we take the dentry off the LRU.
 	 */
 	if (d_count(dentry)) {
-		d_lru_isolate(lru, dentry);
-		spin_unlock(&dentry->d_lock);
-		return LRU_REMOVED;
+		if (d_count_freeze(dentry)) {
+			d_lru_isolate(lru, dentry);
+			d_count_unfreeze(dentry);
+			spin_unlock(&dentry->d_lock);
+			return LRU_REMOVED;
+		}
+		d_count_unfreeze(dentry);
 	}
 
 	if (dentry->d_flags & DCACHE_REFERENCED) {
@@ -2963,20 +2988,24 @@ static __always_inline bool d_delete_drop(struct dentry *dentry)
 void d_delete(struct dentry * dentry)
 {
 	struct inode *inode = dentry->d_inode;
+	bool notify_dead;
 
 	spin_lock(&inode->i_lock);
-	spin_lock(&dentry->d_lock);
 	/*
-	 * Are we the only user?
+	 * Are we the only user? No one else may get a reference while we
+	 * turn the dentry negative.
 	 */
-	if (d_count(dentry) == 1) {
+	if (d_lock_frozen(dentry) == 1) {
 		if (d_delete_drop(dentry))
 			__d_drop(dentry);
 		dentry->d_flags &= ~(DCACHE_CANT_MOUNT | DCACHE_UNCOVERED);
-		dentry_unlink_inode(dentry);
+		notify_dead = __dentry_unlink_inode(dentry, inode);
+		d_unlock_frozen(dentry);
+		spin_unlock(&inode->i_lock);
+		dentry_iput(dentry, inode, notify_dead);
 	} else {
 		__d_drop(dentry);
-		spin_unlock(&dentry->d_lock);
+		d_unlock_frozen(dentry);
 		spin_unlock(&inode->i_lock);
 	}
 }
