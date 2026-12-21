@@ -994,14 +994,14 @@ static int adf_gen4_vfmig_load_setup(struct qat_mig_dev *mdev, int len)
 		return ret;
 	}
 
-	mdev->remote_setup_size = setup_size;
-
 	ret = adf_gen4_vfmig_load_config(accel_dev, vf_nr);
 	if (ret) {
 		dev_err(&GET_DEV(accel_dev),
 			"Failed to load config for vf_nr %d\n", vf_nr);
 		return ret;
 	}
+
+	mdev->remote_setup_size = setup_size;
 
 	return 0;
 }
