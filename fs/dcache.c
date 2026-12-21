@@ -54,7 +54,6 @@
  *   - d_flags
  *   - d_name
  *   - d_lru
- *   - d_count
  *   - d_unhashed()
  *   - d_parent and d_chilren
  *   - childrens' d_sib and d_parent
@@ -446,12 +445,16 @@ static inline void __d_clear_type_and_inode(struct dentry *dentry)
 }
 
 /*
- * An idle dentry has no references and isn't dead. It sits on the LRU or is
- * about to be put there or to be killed.
+ * An idle dentry has no references and isn't dead. A count that is frozen
+ * at zero is idle as well.
+ *
+ * Note that ->d_lock doesn't keep an idle dentry idle because path lookup
+ * takes a reference without it. Use d_count_freeze_if_zero() to ensure that
+ * the dentry stays idle.
  */
 static inline bool d_idle(const struct dentry *dentry)
 {
-	return !dentry->d_lockref.count;
+	return !(atomic_long_read(&dentry->__d_count) & ~D_COUNT_FROZEN);
 }
 
 /*
@@ -460,12 +463,80 @@ static inline bool d_idle(const struct dentry *dentry)
  * one can get a reference to the dentry without ->d_lock until
  * d_count_unfreeze() is called or the dentry is marked dead. If it returns
  * false the dentry is in use or dead and the count isn't frozen.
+ *
+ * We can't use d_count_freeze() because the dentry may already be dead.
+ * Freezing a dead count doesn't change it and there's nothing to unfreeze.
  */
 static inline __must_check bool d_count_freeze_if_zero(struct dentry *dentry)
 {
+	long count;
+
 	lockdep_assert_held(&dentry->d_lock);
-	return d_idle(dentry);
+	count = atomic_long_fetch_or(D_COUNT_FROZEN, &dentry->__d_count);
+	if (likely(!count))
+		return true;
+	if (count > 0)
+		d_count_unfreeze(dentry);
+	return false;
 }
+
+/*
+ * Mark an idle dentry dead. The count must be frozen at zero, see
+ * d_count_freeze_if_zero(). A concurrent dget_not_dead() that waits for
+ * ->d_lock will find the dentry dead.
+ */
+static inline void d_mark_dead(struct dentry *dentry)
+{
+	lockdep_assert_held(&dentry->d_lock);
+	atomic_long_set(&dentry->__d_count, D_COUNT_DEAD);
+}
+
+/**
+ * dget_not_dead_slowpath - slowpath of dget_not_dead()
+ * @dentry: dentry whose count was frozen or dead when it was incremented
+ *
+ * If the count is frozen the holder of ->d_lock doesn't want new references
+ * to be taken right now. It may be turning @dentry negative or it may be
+ * killing it. If it unfreezes the count our increment becomes a reference.
+ * If it marks @dentry dead our increment is gone. So wait for ->d_lock and
+ * check which one it is.
+ *
+ * If the count is dead someone has killed @dentry. They hold ->d_lock until
+ * @dentry is unhashed. So wait for ->d_lock in that case as well to ensure
+ * that a caller that retries the lookup won't find @dentry again.
+ *
+ * Return: true if a reference was taken, false if @dentry is dead.
+ */
+bool dget_not_dead_slowpath(struct dentry *dentry)
+{
+	long count;
+
+	/* The count was unfrozen in the meantime so we hold a reference. */
+	if (atomic_long_read(&dentry->__d_count) >= 0)
+		return true;
+
+	spin_lock(&dentry->d_lock);
+	count = atomic_long_read(&dentry->__d_count);
+	/* The count is never left frozen when ->d_lock is dropped. */
+	VFS_WARN_ON_ONCE(__d_count_frozen(count));
+	if (__d_count_dead(count)) {
+		/*
+		 * The dentry is dead. Put the count back to D_COUNT_DEAD so
+		 * that concurrent increments can't move it out of the dead
+		 * zone.
+		 */
+		atomic_long_set(&dentry->__d_count, D_COUNT_DEAD);
+	} else if (unlikely(count < 0)) {
+		/*
+		 * An imbalanced dput() made the count negative. Undo our
+		 * increment.
+		 */
+		atomic_long_dec(&dentry->__d_count);
+	}
+	spin_unlock(&dentry->d_lock);
+	return count >= 0;
+}
+EXPORT_SYMBOL(dget_not_dead_slowpath);
 
 #define DENTRY_WARN_ONCE(condition, dentry) \
 	WARN_ONCE((condition), "dentry=%p d_flags=0x%x\n", (dentry), (dentry)->d_flags)
@@ -749,7 +820,7 @@ static inline void d_del_child(struct dentry *parent, struct dentry *child)
 {
 	__hlist_del(&child->d_sib);
 	if (hlist_empty(&parent->d_children))
-		parent->d_lockref.count--;
+		atomic_long_dec(&parent->__d_count);
 }
 
 /**
@@ -902,7 +973,7 @@ static bool lock_for_kill(struct dentry *dentry)
  *
  * If @dentry is idle and remains such after we assemble the full
  * locking environment for eviction (see lock_for_kill() for details)
- * we mark it doomed (see lockref_mark_dead()) and proceed to detaching
+ * we mark it doomed (see d_mark_dead()) and proceed to detaching
  * it from any filesystem objects.  Otherwise we drop ->d_lock and
  * return %NULL.
  *
@@ -928,7 +999,7 @@ static struct dentry *dentry_kill(struct dentry *dentry)
 	/*
 	 * The dentry is now unrecoverably dead to the world.
 	 */
-	lockref_mark_dead(&dentry->d_lockref);
+	d_mark_dead(dentry);
 
 	/*
 	 * inform the fs via d_prune that this dentry is about to be
@@ -986,6 +1057,12 @@ static inline bool retain_dentry(struct dentry *dentry, bool locked)
 {
 	unsigned int d_flags;
 
+	/*
+	 * Make sure that the lockless dput() reads the count before it reads
+	 * what we look at below. Pairs with d_count_unfreeze() and with the
+	 * release decrement of another dput(). See the comment for
+	 * ->__d_count.
+	 */
 	smp_rmb();
 	d_flags = READ_ONCE(dentry->d_flags);
 
@@ -1043,23 +1120,26 @@ EXPORT_SYMBOL(d_mark_dontcache);
 
 /*
  * The part of fast_dput() that needs ->d_lock. The caller holds
- * rcu_read_lock() and we drop it. @ret is what lockref_put_return()
- * returned. If it is negative the lockless decrement failed and the
- * reference is dropped here. If it is zero the reference was the last one
- * and we couldn't tell without the lock whether the dentry is worth
- * keeping.
+ * rcu_read_lock() and we drop it. @count is what the decrement left. If it
+ * is zero the reference was the last one and we couldn't tell without the
+ * lock whether the dentry is worth keeping. If it is negative the holder of
+ * ->d_lock has frozen the count and we have to wait for it because it may
+ * be taking the dentry off the LRU right now.
  */
-static noinline bool fast_dput_slowpath(struct dentry *dentry, int ret)
+static noinline bool fast_dput_slowpath(struct dentry *dentry, long count)
 {
+	/*
+	 * If the count is negative but not frozen this dput() was
+	 * imbalanced. Warn and undo the decrement.
+	 */
+	if (WARN_ON_ONCE(count < 0 && count >= D_COUNT_DEAD_MIN)) {
+		atomic_long_inc(&dentry->__d_count);
+		rcu_read_unlock();
+		return true;
+	}
+
 	spin_lock(&dentry->d_lock);
 	rcu_read_unlock();
-	if (ret < 0) {
-		if (WARN_ON_ONCE(!d_count(dentry))) {
-			spin_unlock(&dentry->d_lock);
-			return true;
-		}
-		dentry->d_lockref.count--;
-	}
 
 	/*
 	 * Did somebody else grab a reference to it in the meantime, and
@@ -1078,33 +1158,38 @@ static noinline bool fast_dput_slowpath(struct dentry *dentry, int ret)
  * Try to do a lockless dput(), and return whether that was successful.
  *
  * If unsuccessful, we return false, having already taken the dentry lock.
- * In that case refcount is guaranteed to be zero and we have already
- * decided that it's not worth keeping around.
+ * In that case the dentry was idle when we looked with the lock held and
+ * we have already decided that it's not worth keeping around. Note that
+ * it can still get a reference until lock_for_kill() has frozen the count.
  */
 static inline bool fast_dput(struct dentry *dentry)
 {
-	int ret;
+	long count;
 
 	/*
-	 * Try to decrement the lockref optimistically.
+	 * Drop the reference.
 	 * RCU read lock held so that dentry is guaranteed to stay around
 	 * even if the refcount goes down to zero.
 	 */
 	rcu_read_lock();
-	ret = lockref_put_return(&dentry->d_lockref);
+	/*
+	 * Release ordering ensures that the last dput() sees everything we
+	 * did to the dentry before. See the comment for ->__d_count.
+	 */
+	count = atomic_long_dec_return_release(&dentry->__d_count);
 
 	/*
-	 * If the lockref_put_return() failed due to the lock being held
-	 * by somebody else, the fast path has failed. We will need to
-	 * get the lock, and then check the count again.
+	 * If the count is frozen the holder of the lock wants us to wait
+	 * before we look at the dentry. We will need to get the lock, and
+	 * then check the count again.
 	 */
-	if (unlikely(ret < 0))
-		return fast_dput_slowpath(dentry, ret);
+	if (unlikely(count < 0))
+		return fast_dput_slowpath(dentry, count);
 
 	/*
 	 * If we weren't the last ref, we're done.
 	 */
-	if (ret) {
+	if (count) {
 		rcu_read_unlock();
 		return true;
 	}
@@ -1125,7 +1210,7 @@ static inline bool fast_dput(struct dentry *dentry)
 	 * Get the lock, then.  We've already decremented the refcount to 0,
 	 * but we'll need to re-check the situation after getting the lock.
 	 */
-	return fast_dput_slowpath(dentry, ret);
+	return fast_dput_slowpath(dentry, count);
 }
 
 static void finish_dput(struct dentry *dentry)
@@ -1181,7 +1266,15 @@ void d_make_discardable(struct dentry *dentry)
 	spin_lock(&dentry->d_lock);
 	WARN_ON(!(dentry->d_flags & DCACHE_PERSISTENT));
 	dentry->d_flags &= ~DCACHE_PERSISTENT;
-	dentry->d_lockref.count--;
+	/*
+	 * If we didn't drop the last reference there's nothing to kill. The
+	 * last dput() will take care of it. The decrement has release
+	 * ordering for the same reason as in fast_dput().
+	 */
+	if (atomic_long_dec_return_release(&dentry->__d_count)) {
+		spin_unlock(&dentry->d_lock);
+		return;
+	}
 	finish_dput(dentry);
 }
 EXPORT_SYMBOL(d_make_discardable);
@@ -1826,7 +1919,7 @@ static enum d_walk_ret select_collect_umount(void *_data, struct dentry *dentry)
 {
 	if (dentry->d_flags & DCACHE_PERSISTENT) {
 		dentry->d_flags &= ~DCACHE_PERSISTENT;
-		dentry->d_lockref.count--;
+		atomic_long_dec(&dentry->__d_count);
 	}
 	return select_collect(_data, dentry);
 }
@@ -1942,12 +2035,12 @@ static enum d_walk_ret umount_check(void *_data, struct dentry *dentry)
 		return D_WALK_CONTINUE;
 
 	WARN(1, "BUG: Dentry %p{i=%llx,n=%pd} "
-			" still in use (%d) [unmount of %s %s]\n",
+			" still in use (%ld) [unmount of %s %s]\n",
 		       dentry,
 		       dentry->d_inode ?
 		       dentry->d_inode->i_ino : (u64)0,
 		       dentry,
-		       dentry->d_lockref.count,
+		       atomic_long_read(&dentry->__d_count),
 		       dentry->d_sb->s_type->name,
 		       dentry->d_sb->s_id);
 	return D_WALK_CONTINUE;
@@ -2087,7 +2180,8 @@ static void __d_init(struct dentry *dentry, struct super_block *sb,
 	smp_store_release(&dentry->__d_name.name, dname); /* ^^^ */
 
 	dentry->d_flags = 0;
-	lockref_init(&dentry->d_lockref);
+	spin_lock_init(&dentry->d_lock);
+	atomic_long_set(&dentry->__d_count, 1);
 	seqcount_spinlock_init(&dentry->d_seq, &dentry->d_lock);
 	dentry->d_inode = NULL;
 	dentry->d_parent = dentry;

@@ -1564,3 +1564,27 @@ mark the filesystem clean in that state.
 ->d_time is gone.  A filesystem that kept something for ->d_revalidate() in
 it, a timestamp or a verifier, keeps it in ->d_fsdata or in what ->d_fsdata
 points to.
+
+---
+
+**mandatory**
+
+->d_lockref is gone.  A dentry has a spinlock, ->d_lock as before, and an
+atomic reference count that must not be accessed directly.  Use d_count()
+to read it, dget_not_dead() where lockref_get_not_dead() was used on
+->d_lockref and d_dead() where lockref_is_dead() was used.
+
+->d_lock doesn't keep the reference count stable anymore.  References are
+taken and dropped without it even if someone else holds it.  A dentry still
+can't die while ->d_lock is held, so dget_dlock() is as valid as it was.
+But a check like "d_count(dentry) == 1" with ->d_lock held only tells you
+what the count was at that moment.  If you then do something that relies on
+no one else having gotten a reference in the meantime, such as unhashing
+the dentry so that a lookup can't find it, take ->d_lock with
+d_lock_frozen() instead of spin_lock().  It returns the count and no one
+else gets a reference until you call d_unlock_frozen(), which drops
+->d_lock as well.  afs_unlink() is an example.  The same goes if you
+changed something first that everyone who gets a reference afterwards has
+to see, like __cifs_unlink() does.
+
+d_count() returns an unsigned long.
