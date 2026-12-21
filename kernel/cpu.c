@@ -1766,7 +1766,8 @@ static void __init cpuhp_bringup_mask(const struct cpumask *mask, unsigned int n
 {
 	unsigned int cpu;
 
-	for_each_cpu(cpu, mask) {
+	/* Skip the boot CPU, the only CPU in @mask that can be online */
+	for_each_cpu_andnot(cpu, mask, cpu_online_mask) {
 		struct cpuhp_cpu_state *st = per_cpu_ptr(&cpuhp_state, cpu);
 
 		if (cpu_up(cpu, target) && can_rollback_cpu(st)) {
@@ -1831,6 +1832,7 @@ bool __weak arch_cpuhp_init_parallel_bringup(void)
 static bool __init cpuhp_bringup_cpus_parallel(unsigned int ncpus)
 {
 	const struct cpumask *mask = cpu_present_mask;
+	unsigned int online = num_online_cpus();
 
 	if (__cpuhp_parallel_bringup)
 		__cpuhp_parallel_bringup = arch_cpuhp_init_parallel_bringup();
@@ -1849,8 +1851,8 @@ static bool __init cpuhp_bringup_cpus_parallel(unsigned int ncpus)
 		cpumask_and(&tmp_mask, mask, pmask);
 		cpuhp_bringup_mask(&tmp_mask, ncpus, CPUHP_BP_KICK_AP);
 		cpuhp_bringup_mask(&tmp_mask, ncpus, CPUHP_ONLINE);
-		/* Account for the online CPUs */
-		ncpus -= num_online_cpus();
+		/* Account for the CPUs that came up */
+		ncpus -= num_online_cpus() - online;
 		if (!ncpus)
 			return true;
 		/* Create the mask for secondary CPUs */
@@ -1869,8 +1871,10 @@ static inline bool cpuhp_bringup_cpus_parallel(unsigned int ncpus) { return fals
 
 void __init bringup_nonboot_cpus(unsigned int max_cpus)
 {
-	if (!max_cpus)
+	/* The boot CPU is the only online CPU and counts against max_cpus */
+	if (max_cpus <= 1)
 		return;
+	max_cpus--;
 
 	/* Try parallel bringup optimization if enabled */
 	if (cpuhp_bringup_cpus_parallel(max_cpus))
