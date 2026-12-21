@@ -22,23 +22,16 @@ use kernel::{
     sync::Arc,
 };
 
-/// Finds exact supply name from the OF node.
-fn find_supply_name_exact(dev: &Device, name: &str) -> Option<CString> {
-    let prop_name = CString::try_from_fmt(fmt!("{name}-supply")).ok()?;
-    dev.fwnode()?
-        .property_present(&prop_name)
-        .then(|| CString::try_from_fmt(fmt!("{name}")).ok())
-        .flatten()
-}
+/// Finds the CPU supply name in the device tree.
+fn find_supply_name(dev: &Device, cpu: cpu::CpuId) -> Option<&'static CStr> {
+    let node = dev.fwnode()?;
 
-/// Finds supply name for the CPU from DT.
-fn find_supply_names(dev: &Device, cpu: cpu::CpuId) -> Option<KVec<CString>> {
-    // Try "cpu0" for older DTs, fallback to "cpu".
-    (cpu.as_u32() == 0)
-        .then(|| find_supply_name_exact(dev, "cpu0"))
-        .flatten()
-        .or_else(|| find_supply_name_exact(dev, "cpu"))
-        .and_then(|name| kernel::kvec![name].ok())
+    // Older device trees use "cpu0-supply" for CPU0.
+    if cpu.as_u32() == 0 && node.property_present(c"cpu0-supply") {
+        return Some(c"cpu0");
+    }
+
+    node.property_present(c"cpu-supply").then_some(c"cpu")
 }
 
 /// Represents the cpufreq dt device.
@@ -75,8 +68,10 @@ impl cpufreq::Driver for CPUFreqDTDriver {
 
         mask.set(cpu);
 
-        let token = find_supply_names(dev, cpu)
-            .map(|names| {
+        let token = find_supply_name(dev, cpu)
+            .map(|name| {
+                let names = kernel::kvec![CString::try_from(name)?]?;
+
                 opp::Config::<Self>::new()
                     .set_regulator_names(names)?
                     .set(dev)
