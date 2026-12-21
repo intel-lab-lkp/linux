@@ -82,8 +82,8 @@ variant per mode. Variants whose mode is not supported by the running kernel
 are reported as skipped.
 
 Tests that use a single IOMMU mode pick one with ``iommu_default_mode()``. By
-default this is the first supported mode out of ``iommufd``,
-``vfio_type1v2_iommu`` and ``vfio_type1_iommu``. A specific mode
+default this is the first supported mode out of ``vfio_spapr_tce_v2_iommu``,
+``iommufd``, ``vfio_type1v2_iommu`` and ``vfio_type1_iommu``. A specific mode
 can be requested with the ``VFIO_SELFTESTS_IOMMU_MODE`` environment variable:
 
 .. code-block:: sh

@@ -24,9 +24,11 @@
 
 /*
  * Backends considered by iommu_default_mode(), in order of preference. The
- * first one the running kernel supports wins.
+ * first one the running kernel supports wins. The sPAPR TCE driver only exists
+ * in PowerPC kernels, so it is only ever selected there.
  */
 static const char * const default_iommu_modes[] = {
+	MODE_VFIO_SPAPR_TCE_V2_IOMMU,
 	MODE_IOMMUFD,
 	MODE_VFIO_TYPE1V2_IOMMU,
 	MODE_VFIO_TYPE1_IOMMU,
@@ -86,6 +88,9 @@ int __iommu_hva2iova(struct iommu *iommu, void *vaddr, iova_t *iova)
 	struct dma_region *region;
 
 	list_for_each_entry(region, &iommu->dma_regions, link) {
+		if (!region->mapped)
+			continue;
+
 		if (vaddr < region->vaddr)
 			continue;
 
@@ -112,7 +117,22 @@ iova_t iommu_hva2iova(struct iommu *iommu, void *vaddr)
 	return iova;
 }
 
-static int vfio_iommu_map(struct iommu *iommu, struct dma_region *region)
+/*
+ * Convert the result of VFIO_IOMMU_MAP_DMA/UNMAP_DMA to 0 or -errno.
+ *
+ * The sPAPR TCE driver returns the result of its parameter checks as is, and
+ * those are boolean expressions: a rejected IOVA or vaddr makes the ioctl
+ * return 1 and leaves errno alone. Do not report that as success.
+ */
+static int vfio_iommu_ioctl_ret(int ret)
+{
+	if (ret < 0)
+		return -errno;
+
+	return ret ? -EINVAL : 0;
+}
+
+int vfio_iommu_map(struct iommu *iommu, struct dma_region *region)
 {
 	struct vfio_iommu_type1_dma_map args = {
 		.argsz = sizeof(args),
@@ -122,10 +142,7 @@ static int vfio_iommu_map(struct iommu *iommu, struct dma_region *region)
 		.size = region->size,
 	};
 
-	if (ioctl(iommu->container_fd, VFIO_IOMMU_MAP_DMA, &args))
-		return -errno;
-
-	return 0;
+	return vfio_iommu_ioctl_ret(ioctl(iommu->container_fd, VFIO_IOMMU_MAP_DMA, &args));
 }
 
 static int iommufd_map(struct iommu *iommu, struct dma_region *region)
@@ -147,9 +164,39 @@ static int iommufd_map(struct iommu *iommu, struct dma_region *region)
 	return 0;
 }
 
+bool iommu_region_tracked(const struct iommu *iommu,
+			  const struct dma_region *region)
+{
+	const struct dma_region *curr;
+
+	/* Only compares addresses: @region need not be initialized. */
+	list_for_each_entry(curr, &iommu->dma_regions, link) {
+		if (curr == region)
+			return true;
+	}
+
+	return false;
+}
+
 int __iommu_map(struct iommu *iommu, struct dma_region *region)
 {
 	int ret;
+
+	/*
+	 * A tracked region is mapped, or the sPAPR TCE v2 IOMMU still holds its
+	 * registration after a failed cleanup. Initializing it again below
+	 * would corrupt the list and lose that state.
+	 */
+	if (iommu_region_tracked(iommu, region))
+		return -EEXIST;
+
+	/* The sPAPR backend has its own region state, see iommu_spapr_map(). */
+	if (iommu_is_spapr(iommu))
+		return iommu_spapr_map(iommu, region);
+
+	/* A region that fails to map must still be safe to pass to unmap. */
+	INIT_LIST_HEAD(&region->link);
+	region->mapped = false;
 
 	if (iommu->iommufd)
 		ret = iommufd_map(iommu, region);
@@ -159,6 +206,7 @@ int __iommu_map(struct iommu *iommu, struct dma_region *region)
 	if (ret)
 		return ret;
 
+	region->mapped = true;
 	list_add(&region->link, &iommu->dma_regions);
 
 	return 0;
@@ -172,9 +220,11 @@ static int __vfio_iommu_unmap(int fd, u64 iova, u64 size, u32 flags, u64 *unmapp
 		.size = size,
 		.flags = flags,
 	};
+	int ret;
 
-	if (ioctl(fd, VFIO_IOMMU_UNMAP_DMA, &args))
-		return -errno;
+	ret = vfio_iommu_ioctl_ret(ioctl(fd, VFIO_IOMMU_UNMAP_DMA, &args));
+	if (ret)
+		return ret;
 
 	if (unmapped)
 		*unmapped = args.size;
@@ -182,8 +232,8 @@ static int __vfio_iommu_unmap(int fd, u64 iova, u64 size, u32 flags, u64 *unmapp
 	return 0;
 }
 
-static int vfio_iommu_unmap(struct iommu *iommu, struct dma_region *region,
-			    u64 *unmapped)
+int vfio_iommu_unmap(struct iommu *iommu, struct dma_region *region,
+		     u64 *unmapped)
 {
 	return __vfio_iommu_unmap(iommu->container_fd, region->iova,
 				  region->size, 0, unmapped);
@@ -218,6 +268,9 @@ int __iommu_unmap(struct iommu *iommu, struct dma_region *region, u64 *unmapped)
 {
 	int ret;
 
+	if (iommu_is_spapr(iommu))
+		return iommu_spapr_unmap(iommu, region, unmapped);
+
 	if (iommu->iommufd)
 		ret = iommufd_unmap(iommu, region, unmapped);
 	else
@@ -226,6 +279,7 @@ int __iommu_unmap(struct iommu *iommu, struct dma_region *region, u64 *unmapped)
 	if (ret)
 		return ret;
 
+	region->mapped = false;
 	list_del_init(&region->link);
 
 	return 0;
@@ -235,6 +289,9 @@ int __iommu_unmap_all(struct iommu *iommu, u64 *unmapped)
 {
 	int ret;
 	struct dma_region *curr, *next;
+
+	if (iommu_is_spapr(iommu))
+		return iommu_spapr_unmap_all(iommu, unmapped);
 
 	if (iommu->iommufd)
 		ret = __iommufd_unmap(iommu->iommufd, 0, UINT64_MAX,
@@ -246,8 +303,10 @@ int __iommu_unmap_all(struct iommu *iommu, u64 *unmapped)
 	if (ret)
 		return ret;
 
-	list_for_each_entry_safe(curr, next, &iommu->dma_regions, link)
+	list_for_each_entry_safe(curr, next, &iommu->dma_regions, link) {
+		curr->mapped = false;
 		list_del_init(&curr->link);
+	}
 
 	return 0;
 }

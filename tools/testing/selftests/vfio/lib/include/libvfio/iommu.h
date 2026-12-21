@@ -22,6 +22,20 @@ struct dma_region {
 	void *vaddr;
 	iova_t iova;
 	u64 size;
+
+	/*
+	 * Set while the region is DMA mapped into the IOMMU.
+	 */
+	bool mapped;
+
+	/*
+	 * Set while the memory of this region is registered with the IOMMU,
+	 * which the sPAPR TCE v2 IOMMU requires before the memory can be
+	 * mapped. Managed by __iommu_map() and __iommu_unmap(). A region that
+	 * is no longer mapped but is still registered, because unregistering
+	 * failed, can be passed to __iommu_unmap() again to retry.
+	 */
+	bool registered;
 };
 
 struct iommu {
@@ -58,6 +72,28 @@ const char *iommu_default_mode(void);
 struct iommu *iommu_init(const char *iommu_mode);
 void iommu_cleanup(struct iommu *iommu);
 
+/*
+ * Map and unmap with the VFIO_IOMMU_MAP_DMA/UNMAP_DMA ioctls of the legacy
+ * container. Returns 0 or -errno. These do not track @region. Shared by the
+ * Type1 and sPAPR TCE v2 backends, which use the same ioctl layout.
+ */
+int vfio_iommu_map(struct iommu *iommu, struct dma_region *region);
+int vfio_iommu_unmap(struct iommu *iommu, struct dma_region *region,
+		     u64 *unmapped);
+
+/*
+ * Return true if @region is on the list of regions that @iommu tracks. A region
+ * is tracked from a successful map until it is unmapped and, for the sPAPR TCE
+ * v2 IOMMU, unregistered. Only the address of @region is looked at.
+ */
+bool iommu_region_tracked(const struct iommu *iommu,
+			  const struct dma_region *region);
+
+/*
+ * Map @region. Returns -EEXIST, and leaves @region and the tracking state as
+ * they are, if @region is already tracked. @iommu keeps a pointer to @region
+ * while it is tracked, so @region must stay valid until it is unmapped.
+ */
 int __iommu_map(struct iommu *iommu, struct dma_region *region);
 
 static inline void iommu_map(struct iommu *iommu, struct dma_region *region)

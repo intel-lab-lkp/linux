@@ -268,3 +268,127 @@ struct iommu_iova_range *iommu_spapr_iova_ranges(struct iommu *iommu,
 	*nranges = 1;
 	return ranges;
 }
+
+/*
+ * Return true if [@iova, @last] overlaps a region that is mapped. The ranges of
+ * tracked regions do not wrap around, which iommu_spapr_map() checked.
+ */
+static bool spapr_range_overlaps_mapping(const struct iommu *iommu, u64 iova,
+					 u64 last)
+{
+	const struct dma_region *curr;
+
+	list_for_each_entry(curr, &iommu->dma_regions, link) {
+		if (!curr->mapped)
+			continue;
+
+		if (iova <= curr->iova + curr->size - 1 && curr->iova <= last)
+			return true;
+	}
+
+	return false;
+}
+
+int iommu_spapr_map(struct iommu *iommu, struct dma_region *region)
+{
+	int ret;
+
+	/* __iommu_map() has rejected a tracked region, so this one is new. */
+	INIT_LIST_HEAD(&region->link);
+	region->mapped = false;
+	region->registered = false;
+
+	ret = vfio_iommu_spapr_register_memory(iommu, region->vaddr, region->size);
+	if (ret)
+		return ret;
+
+	region->registered = true;
+
+	/* vfio_iommu_map() returns the errno of the ioctl, which is kept in ret. */
+	ret = vfio_iommu_map(iommu, region);
+	if (!ret) {
+		region->mapped = true;
+		list_add(&region->link, &iommu->dma_regions);
+		return 0;
+	}
+
+	if (!vfio_iommu_spapr_unregister_memory(iommu, region->vaddr, region->size))
+		region->registered = false;
+	else
+		list_add(&region->link, &iommu->dma_regions);
+
+	return ret;
+}
+
+int iommu_spapr_unmap(struct iommu *iommu, struct dma_region *region,
+		      u64 *unmapped)
+{
+	u64 last;
+	int ret;
+
+	if (unmapped)
+		*unmapped = 0;
+
+	if (!region->size)
+		return -EINVAL;
+
+	if (check_add_overflow(region->iova, region->size - 1, &last))
+		return -EOVERFLOW;
+
+	/*
+	 * A region that is not tracked is an independent unmap request, e.g.
+	 * for a range that was never mapped. Let the kernel judge it like the
+	 * other backends do, and do not touch memory registration, which this
+	 * request has not made. Unmapping part of a tracked mapping this way
+	 * would leave the region marked as mapped, so it is refused: unmap
+	 * the region that was mapped instead.
+	 */
+	if (!iommu_region_tracked(iommu, region)) {
+		if (spapr_range_overlaps_mapping(iommu, region->iova, last))
+			return -EBUSY;
+
+		return vfio_iommu_unmap(iommu, region, unmapped);
+	}
+
+	/* If the region is currently mapped, unmap it first. */
+	if (region->mapped) {
+		ret = vfio_iommu_unmap(iommu, region, unmapped);
+		if (ret)
+			return ret;
+
+		region->mapped = false;
+	}
+
+	if (!region->registered) {
+		list_del_init(&region->link);
+		return 0;
+	}
+
+	ret = vfio_iommu_spapr_unregister_memory(iommu, region->vaddr, region->size);
+	if (ret)
+		return ret;
+
+	region->registered = false;
+	list_del_init(&region->link);
+	return 0;
+}
+
+int iommu_spapr_unmap_all(struct iommu *iommu, u64 *unmapped)
+{
+	struct dma_region *curr, *next;
+	u64 total = 0, region_unmapped = 0;
+	int ret = 0;
+
+	list_for_each_entry_safe(curr, next, &iommu->dma_regions, link) {
+		region_unmapped = 0;
+		ret = iommu_spapr_unmap(iommu, curr, &region_unmapped);
+		total += region_unmapped;
+		if (ret)
+			break;
+	}
+
+	if (unmapped)
+		*unmapped = total;
+
+	return ret;
+}

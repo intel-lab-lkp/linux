@@ -146,6 +146,33 @@ u32 iommu_spapr_ddw_max_page_shift(const struct iommu *iommu);
 struct iommu_iova_range *iommu_spapr_iova_ranges(struct iommu *iommu,
 						 u32 *nranges);
 
+/*
+ * Map @region into the active window. The memory of @region is registered
+ * first, as required by the sPAPR TCE v2 IOMMU, and left unregistered again
+ * if mapping fails. Returns 0 or -errno; the errno of the failing step is
+ * returned.
+ */
+int iommu_spapr_map(struct iommu *iommu, struct dma_region *region);
+
+/*
+ * Unmap @region and unregister its memory. Once the unmap succeeded the region
+ * is not tracked as mapped any more, even if unregistering fails; the error of
+ * unregistering is returned and region->registered stays set so that calling
+ * this function again retries it.
+ *
+ * A region that is not tracked is an independent request, which is passed to
+ * the kernel as is and does not touch memory registration. It must not overlap
+ * a tracked mapping, which is refused with -EBUSY.
+ */
+int iommu_spapr_unmap(struct iommu *iommu, struct dma_region *region,
+		      u64 *unmapped);
+
+/*
+ * Unmap and unregister every tracked region. Stops at the first error, which
+ * is returned together with the number of bytes unmapped so far.
+ */
+int iommu_spapr_unmap_all(struct iommu *iommu, u64 *unmapped);
+
 #else /* !__powerpc64__ */
 
 static inline int
@@ -205,6 +232,22 @@ static inline struct iommu_iova_range *
 iommu_spapr_iova_ranges(struct iommu *iommu, u32 *nranges)
 {
 	return NULL;
+}
+
+static inline int iommu_spapr_map(struct iommu *iommu, struct dma_region *region)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int iommu_spapr_unmap(struct iommu *iommu,
+				    struct dma_region *region, u64 *unmapped)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int iommu_spapr_unmap_all(struct iommu *iommu, u64 *unmapped)
+{
+	return -EOPNOTSUPP;
 }
 
 #endif /* __powerpc64__ */
