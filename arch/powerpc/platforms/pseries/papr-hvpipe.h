@@ -16,26 +16,5 @@ enum hvpipe_migrate_action {
 	HVPIPE_RESUME,
 };
 
-struct hvpipe_source_info {
-	struct list_head list;	/* list of sources */
-	u32 srcID;
-	u32 hvpipe_status;
-	wait_queue_head_t recv_wqh;	 /* wake up poll() waitq */
-};
-
-/*
- * Source ID Format 0xCCRRQQQQ
- * CC = indicating value is source type (ex: 0x02 for HMC)
- * RR = 0x00 (reserved)
- * QQQQ = 0x0000 – 0xFFFF indicating the source index indetifier
- */
-struct hvpipe_event_buf {
-	__be32	srcID;		/* Source ID */
-	u8	event_type;	/* 0x01 for hvpipe message available */
-				/* from specified src ID */
-				/* 0x02 for loss of pipe connection */
-				/* with specified src ID */
-};
-
 void hvpipe_migration_handler(int action);
 #endif /* _PAPR_HVPIPE_H */

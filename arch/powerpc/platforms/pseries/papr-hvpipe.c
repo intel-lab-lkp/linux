@@ -20,12 +20,34 @@
 #include "pseries.h"
 #include "papr-hvpipe.h"
 
+struct hvpipe_source_info {
+	struct list_head list;	/* list of sources */
+	u32 srcID;
+	u32 hvpipe_status;
+	wait_queue_head_t recv_wqh;	 /* wake up poll() waitq */
+};
+
+/*
+ * Source ID Format 0xCCRRQQQQ
+ * CC = indicating value is source type (ex: 0x02 for HMC)
+ * RR = 0x00 (reserved)
+ * QQQQ = 0x0000 – 0xFFFF indicating the source index indetifier
+ */
+struct hvpipe_event_buf {
+	__be32	srcID;		/* Source ID */
+	u8	event_type;	/* 0x01 for hvpipe message available */
+				/* from specified src ID */
+				/* 0x02 for loss of pipe connection */
+				/* with specified src ID */
+};
+
 static DEFINE_SPINLOCK(hvpipe_src_list_lock);
 static LIST_HEAD(hvpipe_src_list);
 
 static unsigned char hvpipe_ras_buf[RTAS_ERROR_LOG_MAX];
+static void papr_hvpipe_work_fn(struct work_struct *work);
+static DECLARE_WORK(papr_hvpipe_work, papr_hvpipe_work_fn);
 static struct workqueue_struct *papr_hvpipe_wq;
-static struct work_struct *papr_hvpipe_work;
 static int hvpipe_check_exception_token;
 static bool hvpipe_feature;
 
@@ -153,7 +175,7 @@ static int rtas_ibm_send_hvpipe_msg(struct rtas_work_area *area, u32 srcID)
 		break;
 	default:
 		ret = -EIO;
-		pr_err_ratelimited("unexpected ibm,receive-hvpipe-msg status %d\n", fwrc);
+		pr_err_ratelimited("unexpected ibm,send-hvpipe-msg status %d\n", fwrc);
 		break;
 	}
 
@@ -210,10 +232,6 @@ static int hvpipe_rtas_recv_msg(char __user *buf, int size)
 	int ret;
 
 	work_area = rtas_work_area_alloc(SZ_4K);
-	if (!work_area) {
-		pr_err("Could not allocate RTAS buffer for recv pipe\n");
-		return -ENOMEM;
-	}
 
 	/*
 	 * Recv HVPIPE RTAS is successful.
@@ -234,7 +252,7 @@ static int hvpipe_rtas_recv_msg(char __user *buf, int size)
 		goto out;
 
 	if (size < bytes_written) {
-		pr_err("Received the payload size = %d, but the buffer size = %d\n",
+		pr_err_ratelimited("Received the payload size = %u, but the buffer size = %d\n",
 				bytes_written, size);
 		bytes_written = size;
 	}
@@ -309,19 +327,11 @@ static ssize_t papr_hvpipe_handle_write(struct file *file,
 	buf += HVPIPE_HDR_LEN;
 	mutex_lock(&rtas_ibm_send_hvpipe_msg_lock);
 	work_area = rtas_work_area_alloc(SZ_4K);
-	if (!work_area) {
-		ret = -ENOMEM;
-		goto out;
-	}
 	area_be = (__be64 *)rtas_work_area_raw_buf(work_area);
 	/* header */
 	area_be[0] = cpu_to_be64(len);
 
 	work_buf = rtas_work_area_alloc(SZ_4K);
-	if (!work_buf) {
-		ret = -ENOMEM;
-		goto out_work;
-	}
 	/* First buffer address */
 	area_be[1] = cpu_to_be64(rtas_work_area_phys(work_buf));
 	/* First buffer address length */
@@ -335,9 +345,7 @@ static ssize_t papr_hvpipe_handle_write(struct file *file,
 		ret = -EFAULT;
 
 	rtas_work_area_free(work_buf);
-out_work:
 	rtas_work_area_free(work_area);
-out:
 	mutex_unlock(&rtas_ibm_send_hvpipe_msg_lock);
 	return ret;
 }
@@ -516,7 +524,7 @@ static int papr_hvpipe_dev_create_handle(u32 srcID)
 	spin_lock_irqsave(&hvpipe_src_list_lock, flags);
 	if (hvpipe_find_source(srcID)) {
 		spin_unlock_irqrestore(&hvpipe_src_list_lock, flags);
-		pr_err("pid(%s:%d) could not get the source(%d)\n",
+		pr_err_ratelimited("pid(%s:%d) could not get the source(%#x)\n",
 				current->comm, task_pid_nr(current), srcID);
 		kfree(src_info);
 		return -EALREADY;
@@ -524,7 +532,7 @@ static int papr_hvpipe_dev_create_handle(u32 srcID)
 	list_add(&src_info->list, &hvpipe_src_list);
 	spin_unlock_irqrestore(&hvpipe_src_list_lock, flags);
 
-	fd = FD_ADD(O_RDONLY | O_CLOEXEC,
+	fd = FD_ADD(O_CLOEXEC,
 		   anon_inode_getfile("[papr-hvpipe]", &papr_hvpipe_handle_ops,
 				      (void *)src_info, O_RDWR));
 	if (fd < 0) {
@@ -675,7 +683,7 @@ static irqreturn_t hvpipe_event_interrupt(int irq, void *dev_id)
 		 * be blocked.
 		 */
 		if (hvpipe_event->event_type & HVPIPE_MSG_AVAILABLE)
-			queue_work(papr_hvpipe_wq, papr_hvpipe_work);
+			queue_work(papr_hvpipe_wq, &papr_hvpipe_work);
 	}
 
 	return IRQ_HANDLED;
@@ -736,7 +744,7 @@ void hvpipe_migration_handler(int action)
 	 * HVPIPE is not used (Failed to create /dev/papr-hvpipe).
 	 * So nothing to do for migration.
 	 */
-	if (!papr_hvpipe_work)
+	if (!papr_hvpipe_wq)
 		return;
 
 	switch (action) {
@@ -788,12 +796,6 @@ static int __init papr_hvpipe_init(void)
 		!rtas_function_implemented(RTAS_FN_IBM_RECEIVE_HVPIPE_MSG))
 		return -ENODEV;
 
-	papr_hvpipe_work = kzalloc_obj(struct work_struct, GFP_ATOMIC);
-	if (!papr_hvpipe_work)
-		return -ENOMEM;
-
-	INIT_WORK(papr_hvpipe_work, papr_hvpipe_work_fn);
-
 	papr_hvpipe_wq = alloc_ordered_workqueue("papr hvpipe workqueue", 0);
 	if (!papr_hvpipe_wq) {
 		ret = -ENOMEM;
@@ -820,9 +822,8 @@ out_misc:
 	misc_deregister(&papr_hvpipe_dev);
 out_wq:
 	destroy_workqueue(papr_hvpipe_wq);
+	papr_hvpipe_wq = NULL;
 out:
-	kfree(papr_hvpipe_work);
-	papr_hvpipe_work = NULL;
 	pr_err("hvpipe feature is not enabled %d\n", ret);
 	return ret;
 }
