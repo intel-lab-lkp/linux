@@ -662,13 +662,15 @@ static void hugetlbfs_zero_partial_page(struct hstate *h,
 	folio_put(folio);
 }
 
-static long hugetlbfs_punch_hole(struct inode *inode, loff_t offset, loff_t len)
+static long hugetlbfs_punch_hole(struct file *file, loff_t offset, loff_t len)
 {
+	struct inode *inode = file_inode(file);
 	struct hugetlbfs_inode_info *info = HUGETLBFS_I(inode);
 	struct address_space *mapping = inode->i_mapping;
 	struct hstate *h = hstate_inode(inode);
 	loff_t hpage_size = huge_page_size(h);
 	loff_t hole_start, hole_end;
+	int error;
 
 	/*
 	 * hole_start and hole_end indicate the full pages within the hole.
@@ -686,6 +688,12 @@ static long hugetlbfs_punch_hole(struct inode *inode, loff_t offset, loff_t len)
 	if (info->seals & (F_SEAL_WRITE | F_SEAL_FUTURE_WRITE)) {
 		inode_unlock(inode);
 		return -EPERM;
+	}
+
+	error = file_modified(file);
+	if (error) {
+		inode_unlock(inode);
+		return error;
 	}
 
 	/* If range starts before first full page, zero partial page. */
@@ -735,7 +743,7 @@ static long hugetlbfs_fallocate(struct file *file, int mode, loff_t offset,
 		return -EOPNOTSUPP;
 
 	if (mode & FALLOC_FL_PUNCH_HOLE) {
-		error = hugetlbfs_punch_hole(inode, offset, len);
+		error = hugetlbfs_punch_hole(file, offset, len);
 		goto out_nolock;
 	}
 
@@ -760,6 +768,10 @@ static long hugetlbfs_fallocate(struct file *file, int mode, loff_t offset,
 		error = -EPERM;
 		goto out;
 	}
+
+	error = file_modified(file);
+	if (error)
+		goto out;
 
 	/*
 	 * Initialize a pseudo vma as this is required by the huge page
@@ -840,7 +852,6 @@ static long hugetlbfs_fallocate(struct file *file, int mode, loff_t offset,
 
 	if (!(mode & FALLOC_FL_KEEP_SIZE) && offset + len > inode->i_size)
 		i_size_write(inode, offset + len);
-	inode_set_ctime_current(inode);
 out:
 	inode_unlock(inode);
 
