@@ -1920,7 +1920,8 @@ static void dispose_cap_releases(struct ceph_mds_client *mdsc,
 }
 
 static void cleanup_session_requests(struct ceph_mds_client *mdsc,
-				     struct ceph_mds_session *session)
+				     struct ceph_mds_session *session,
+				     bool closed_by_mds)
 {
 	struct ceph_client *cl = mdsc->fsc->client;
 	struct ceph_mds_request *req;
@@ -1945,8 +1946,35 @@ static void cleanup_session_requests(struct ceph_mds_client *mdsc,
 		req = rb_entry(p, struct ceph_mds_request, r_node);
 		p = rb_next(p);
 		if (req->r_session &&
-		    req->r_session->s_mds == session->s_mds)
+		    req->r_session->s_mds == session->s_mds) {
+			/*
+			 * A sent request may still run on that MDS: it may
+			 * have missed our close, or be unable to kill the
+			 * request yet.  Resend it there, where a duplicate of
+			 * a running request is not run again.  Another MDS
+			 * would run it a second time, and could wait forever
+			 * on a peer request that this one ignores for a
+			 * reqid it already has.  Not when the MDS rejected
+			 * the session: it has dropped the session and its
+			 * requests, and would fail the resend.  Nor when a
+			 * stopping MDS closed the session by itself, not in
+			 * answer to our close: it does so only once it has
+			 * exported its metadata (or, as the last rank, it
+			 * evicts us), and it would drop our session open.
+			 */
+			if (session->s_state == CEPH_MDS_SESSION_REJECTED ||
+			    (closed_by_mds &&
+			     ceph_mdsmap_get_state(mdsc->mdsmap,
+						   session->s_mds) ==
+			     CEPH_MDS_STATE_STOPPING)) {
+				/* nor keep a hint for it from before */
+				if (req->r_resend_mds == session->s_mds)
+					req->r_resend_mds = -1;
+			} else if (req->r_attempts) {
+				req->r_resend_mds = session->s_mds;
+			}
 			req->r_attempts = 0;
+		}
 	}
 	mutex_unlock(&mdsc->mutex);
 }
@@ -4700,6 +4728,7 @@ static void handle_session(struct ceph_mds_session *session,
 	struct ceph_mds_client *mdsc = session->s_mdsc;
 	struct ceph_client *cl = mdsc->fsc->client;
 	int mds = session->s_mds;
+	bool closed_by_mds;
 	int msg_version = le16_to_cpu(msg->hdr.version);
 	void *p = msg->front.iov_base;
 	void *end = p + msg->front.iov_len;
@@ -4943,8 +4972,10 @@ skip_cap_auths:
 		if (session->s_state == CEPH_MDS_SESSION_RECONNECTING)
 			pr_info_client(cl, "mds%d reconnect denied\n",
 				       session->s_mds);
+		/* see cleanup_session_requests() */
+		closed_by_mds = session->s_state != CEPH_MDS_SESSION_CLOSING;
 		session->s_state = CEPH_MDS_SESSION_CLOSED;
-		cleanup_session_requests(mdsc, session);
+		cleanup_session_requests(mdsc, session, closed_by_mds);
 		remove_session_caps(session);
 		wake = 2; /* for good measure */
 		wake_up_all(&mdsc->session_close_wq);
@@ -4990,7 +5021,7 @@ skip_cap_auths:
 			pr_info_client(cl, "mds%d rejected session\n",
 				       session->s_mds);
 		session->s_state = CEPH_MDS_SESSION_REJECTED;
-		cleanup_session_requests(mdsc, session);
+		cleanup_session_requests(mdsc, session, false);
 		remove_session_caps(session);
 		if (blocklisted)
 			mdsc->fsc->blocklisted = true;
@@ -6091,7 +6122,7 @@ static void ceph_mdsc_reset_workfn(struct work_struct *work)
 		 * we marked it may have changed the state since.
 		 */
 		sessions[i]->s_state = CEPH_MDS_SESSION_CLOSED;
-		cleanup_session_requests(mdsc, sessions[i]);
+		cleanup_session_requests(mdsc, sessions[i], false);
 		remove_session_caps(sessions[i]);
 		mutex_unlock(&sessions[i]->s_mutex);
 
@@ -6223,7 +6254,7 @@ static void check_new_map(struct ceph_mds_client *mdsc,
 			mutex_lock(&s->s_mutex);
 			/* see ceph_handle_caps() */
 			s->s_state = CEPH_MDS_SESSION_CLOSED;
-			cleanup_session_requests(mdsc, s);
+			cleanup_session_requests(mdsc, s, false);
 			remove_session_caps(s);
 			mutex_unlock(&s->s_mutex);
 
@@ -7236,7 +7267,7 @@ void ceph_mdsc_force_umount(struct ceph_mds_client *mdsc)
 		mutex_lock(&session->s_mutex);
 		__close_session(mdsc, session);
 		if (session->s_state == CEPH_MDS_SESSION_CLOSING) {
-			cleanup_session_requests(mdsc, session);
+			cleanup_session_requests(mdsc, session, false);
 			remove_session_caps(session);
 		}
 		mutex_unlock(&session->s_mutex);
