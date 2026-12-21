@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0 OR MIT
 /* Copyright 2017-2019 Qiang Yu <yuq825@gmail.com> */
 
+#include <linux/pid.h>
 #include <linux/slab.h>
 #include <linux/dma-mapping.h>
 
@@ -222,6 +223,9 @@ struct lima_vm *lima_vm_create(struct lima_device *dev)
 	}
 
 	drm_mm_init(&vm->mm, dev->va_start, dev->va_end - dev->va_start);
+
+	vm->pid = task_pid_nr(current);
+	get_task_comm(vm->pname, current);
 
 	return vm;
 
