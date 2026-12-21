@@ -3150,8 +3150,10 @@ static int affine_move_task(struct rq *rq, struct task_struct *p, struct rq_flag
 
 	wait_for_completion(&pending->done);
 
-	if (refcount_dec_and_test(&pending->refs))
+	if (refcount_dec_and_test(&pending->refs)) {
+		smp_mb();
 		wake_up_var(&pending->refs); /* No UaF, just an address */
+	}
 
 	/*
 	 * Block the original owner of &pending until all subsequent callers
