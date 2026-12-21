@@ -167,6 +167,7 @@ static int ampere_cspmu_validate_configs(struct perf_event *event,
 }
 
 static int ampere_cspmu_validate_event(struct arm_cspmu *cspmu,
+				       struct arm_cspmu_hw_events *hw_events,
 				       struct perf_event *new)
 {
 	struct perf_event *curr, *leader = new->group_leader;
@@ -177,15 +178,19 @@ static int ampere_cspmu_validate_event(struct arm_cspmu *cspmu,
 	if (ret)
 		return ret;
 
-	/* We compare the global filter settings to the existing events */
-	idx = find_first_bit(cspmu->hw_events.used_ctrs,
-			     cspmu->cycle_counter_logical_idx);
-
-	/* This is the first event, thus any configuration is fine */
-	if (idx == cspmu->cycle_counter_logical_idx)
+	/* Only the locked add path has live event assignments. */
+	if (!hw_events->events)
 		return 0;
 
-	curr = cspmu->hw_events.events[idx];
+	/* Compare the global filter settings to the first non-cycle event. */
+	idx = find_first_bit(hw_events->used_ctrs, cspmu->num_logical_ctrs);
+	if (idx == cspmu->cycle_counter_logical_idx)
+		idx = find_next_bit(hw_events->used_ctrs,
+				    cspmu->num_logical_ctrs, idx + 1);
+	if (idx == cspmu->num_logical_ctrs)
+		return 0;
+
+	curr = hw_events->events[idx];
 
 	return ampere_cspmu_validate_configs(curr, new);
 }

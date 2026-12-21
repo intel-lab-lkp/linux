@@ -14295,6 +14295,12 @@ SYSCALL_DEFINE5(perf_event_open,
 			    group_leader->pmu_ctx->pmu != pmu)
 				goto err_locked;
 		}
+
+		if (!is_software_event(event) && pmu->validate_group) {
+			err = pmu->validate_group(event);
+			if (err)
+				goto err_locked;
+		}
 	}
 
 	/*

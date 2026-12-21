@@ -386,6 +386,14 @@ struct pmu {
 	int (*event_init)		(struct perf_event *event);
 
 	/*
+	 * Optional validation of a new non-software event with a group leader,
+	 * called only from perf_event_open(). The leader's ctx::mutex is held;
+	 * event->ctx and event->pmu_ctx are still NULL. Return 0 or a negative
+	 * errno; the core handles event teardown on failure.
+	 */
+	int (*validate_group)(struct perf_event *event);
+
+	/*
 	 * Notification that the event was mapped or unmapped.  Called
 	 * in the context of the mapping task.
 	 */

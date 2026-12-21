@@ -111,12 +111,6 @@ static u64 read_reg64_hilohi(const void __iomem *addr, u32 max_poll_count)
 	return val;
 }
 
-/* Check if cycle counter is supported. */
-static inline bool supports_cycle_counter(const struct arm_cspmu *cspmu)
-{
-	return (cspmu->pmcfgr & PMCFGR_CC);
-}
-
 /* Get counter size, which is (PMCFGR_SIZE + 1). */
 static inline u32 counter_size(const struct arm_cspmu *cspmu)
 {
@@ -636,12 +630,14 @@ static int arm_cspmu_get_event_idx(struct arm_cspmu_hw_events *hw_events,
 		return -EAGAIN;
 
 	if (cspmu->impl.ops.validate_event) {
-		ret = cspmu->impl.ops.validate_event(cspmu, event);
+		ret = cspmu->impl.ops.validate_event(cspmu, hw_events, event);
 		if (ret)
 			return ret;
 	}
 
 	set_bit(idx, hw_events->used_ctrs);
+	if (!hw_events->events && !hw_events->anchor_event)
+		hw_events->anchor_event = event;
 
 	return idx;
 }
@@ -664,26 +660,33 @@ static bool arm_cspmu_validate_event(struct pmu *pmu,
  * Make sure the group of events can be scheduled at once
  * on the PMU.
  */
-static bool arm_cspmu_validate_group(struct perf_event *event)
+static int arm_cspmu_validate_group(struct perf_event *event)
 {
 	struct perf_event *sibling, *leader = event->group_leader;
+	struct arm_cspmu *cspmu = to_arm_cspmu(event->pmu);
 	struct arm_cspmu_hw_events fake_hw_events;
 
 	if (event->group_leader == event)
-		return true;
+		return 0;
+
+	if (cspmu->impl.ops.refresh_event)
+		cspmu->impl.ops.refresh_event(event);
 
 	memset(&fake_hw_events, 0, sizeof(fake_hw_events));
 
 	if (!arm_cspmu_validate_event(event->pmu, &fake_hw_events, leader))
-		return false;
+		return -EINVAL;
 
 	for_each_sibling_event(sibling, leader) {
 		if (!arm_cspmu_validate_event(event->pmu, &fake_hw_events,
 						  sibling))
-			return false;
+			return -EINVAL;
 	}
 
-	return arm_cspmu_validate_event(event->pmu, &fake_hw_events, event);
+	if (!arm_cspmu_validate_event(event->pmu, &fake_hw_events, event))
+		return -EINVAL;
+
+	return 0;
 }
 
 static int arm_cspmu_event_init(struct perf_event *event)
@@ -727,8 +730,12 @@ static int arm_cspmu_event_init(struct perf_event *event)
 	if (event->cpu >= nr_cpu_ids)
 		return -EINVAL;
 
-	if (!arm_cspmu_validate_group(event))
-		return -EINVAL;
+	if (cspmu->impl.ops.event_init) {
+		int ret = cspmu->impl.ops.event_init(event);
+
+		if (ret)
+			return ret;
+	}
 
 	/*
 	 * The logical counter id is tracked with hw_perf_event.extra_reg.idx.
@@ -1294,6 +1301,7 @@ static int arm_cspmu_register_pmu(struct arm_cspmu *cspmu)
 		.pmu_enable	= arm_cspmu_enable,
 		.pmu_disable	= arm_cspmu_disable,
 		.event_init	= arm_cspmu_event_init,
+		.validate_group	= arm_cspmu_validate_group,
 		.add		= arm_cspmu_add,
 		.del		= arm_cspmu_del,
 		.start		= arm_cspmu_start,
