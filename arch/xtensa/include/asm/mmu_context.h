@@ -57,7 +57,7 @@ void init_kio(void);
 static inline void set_rasid_register (unsigned long val)
 {
 	__asm__ __volatile__ (" wsr %0, rasid\n\t"
-			      " isync\n" : : "a" (val));
+			      " isync\n" : : "a" (val) : "memory");
 }
 
 static inline unsigned long get_rasid_register (void)
