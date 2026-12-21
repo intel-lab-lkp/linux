@@ -39,20 +39,6 @@ struct nfcmrvl_usb_drv_data {
 	struct nfcmrvl_private *priv;
 };
 
-static int nfcmrvl_inc_tx(struct nfcmrvl_usb_drv_data *drv_data)
-{
-	unsigned long flags;
-	int rv;
-
-	spin_lock_irqsave(&drv_data->txlock, flags);
-	rv = test_bit(NFCMRVL_USB_SUSPENDING, &drv_data->flags);
-	if (!rv)
-		drv_data->tx_in_flight++;
-	spin_unlock_irqrestore(&drv_data->txlock, flags);
-
-	return rv;
-}
-
 static void nfcmrvl_bulk_complete(struct urb *urb)
 {
 	struct nfcmrvl_usb_drv_data *drv_data = urb->context;
@@ -159,7 +145,7 @@ static void nfcmrvl_tx_complete(struct urb *urb)
 	spin_unlock_irqrestore(&drv_data->txlock, flags);
 
 	kfree(urb->setup_packet);
-	kfree_skb(skb);
+	consume_skb(skb);
 }
 
 static int nfcmrvl_usb_nci_open(struct nfcmrvl_private *priv)
@@ -220,16 +206,21 @@ static int nfcmrvl_usb_nci_send(struct nfcmrvl_private *priv,
 				struct sk_buff *skb)
 {
 	struct nfcmrvl_usb_drv_data *drv_data = priv->drv_data;
-	struct urb *urb;
+	struct urb *urb = NULL;
+	unsigned long flags;
 	unsigned int pipe;
-	int err;
+	int err = 0;
 
-	if (!drv_data->bulk_tx_ep)
-		return -ENODEV;
+	if (!drv_data->bulk_tx_ep) {
+		err = -ENODEV;
+		goto done;
+	}
 
 	urb = usb_alloc_urb(0, GFP_ATOMIC);
-	if (!urb)
-		return -ENOMEM;
+	if (!urb) {
+		err = -ENOMEM;
+		goto done;
+	}
 
 	pipe = usb_sndbulkpipe(drv_data->udev,
 				drv_data->bulk_tx_ep->bEndpointAddress);
@@ -237,11 +228,12 @@ static int nfcmrvl_usb_nci_send(struct nfcmrvl_private *priv,
 	usb_fill_bulk_urb(urb, drv_data->udev, pipe, skb->data, skb->len,
 			  nfcmrvl_tx_complete, skb);
 
-	err = nfcmrvl_inc_tx(drv_data);
-	if (err) {
+	spin_lock_irqsave(&drv_data->txlock, flags);
+
+	if (test_bit(NFCMRVL_USB_SUSPENDING, &drv_data->flags)) {
 		usb_anchor_urb(urb, &drv_data->deferred);
 		schedule_work(&drv_data->waker);
-		err = 0;
+		spin_unlock_irqrestore(&drv_data->txlock, flags);
 		goto done;
 	}
 
@@ -255,10 +247,14 @@ static int nfcmrvl_usb_nci_send(struct nfcmrvl_private *priv,
 		kfree(urb->setup_packet);
 		usb_unanchor_urb(urb);
 	} else {
+		drv_data->tx_in_flight++;
 		usb_mark_last_busy(drv_data->udev);
 	}
 
+	spin_unlock_irqrestore(&drv_data->txlock, flags);
 done:
+	if (err)
+		kfree_skb(skb);
 	usb_free_urb(urb);
 	return err;
 }
