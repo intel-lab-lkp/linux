@@ -369,9 +369,10 @@ static void check_hung_uninterruptible_tasks(unsigned long timeout)
 
 		if (sysctl_hung_task_all_cpu_backtrace)
 			si_mask |= SYS_INFO_ALL_BT;
-	}
 
-	sys_info(si_mask);
+		/* Respect the warning budget unless panicking. */
+		sys_info(si_mask);
+	}
 
 	if (hung_task_call_panic)
 		panic("hung_task: blocked tasks");
