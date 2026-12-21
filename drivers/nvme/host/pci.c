@@ -22,6 +22,7 @@
 #include <linux/nodemask.h>
 #include <linux/once.h>
 #include <linux/pci.h>
+#include <linux/sched/mm.h>
 #include <linux/suspend.h>
 #include <linux/t10-pi.h>
 #include <linux/types.h>
@@ -3646,6 +3647,7 @@ static void nvme_reset_work(struct work_struct *work)
 	struct nvme_dev *dev =
 		container_of(work, struct nvme_dev, ctrl.reset_work);
 	bool was_suspend = !!(dev->ctrl.ctrl_config & NVME_CC_SHN_NORMAL);
+	unsigned int noio_flag;
 	int result;
 
 	if (nvme_ctrl_state(&dev->ctrl) != NVME_CTRL_RESETTING) {
@@ -3692,7 +3694,13 @@ static void nvme_reset_work(struct work_struct *work)
 
 	nvme_dbbuf_dma_alloc(dev);
 
+	/*
+	 * The namespace queues are still frozen: reclaim must not start I/O
+	 * to this controller if the host memory buffer has to be allocated.
+	 */
+	noio_flag = memalloc_noio_save();
 	result = nvme_setup_host_mem(dev);
+	memalloc_noio_restore(noio_flag);
 	if (result < 0)
 		goto out;
 
