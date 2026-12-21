@@ -648,6 +648,7 @@ struct ufs_dev_info {
 	u8	wb_dedicated_lu;
 	u8      wb_buffer_type;
 	u16	ext_wb_sup;
+	bool	wb_cur_buf_unsupported;
 
 	bool	b_rpm_dev_flush_capable;
 	u8	b_presrv_uspc_en;

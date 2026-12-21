@@ -6567,10 +6567,18 @@ static bool ufshcd_wb_curr_buff_threshold_check(struct ufs_hba *hba,
 	int ret;
 	u8 index;
 
+	if (hba->dev_info.wb_cur_buf_unsupported)
+		return false;
+
 	index = ufshcd_wb_get_query_index(hba);
 	ret = ufshcd_query_attr_retry(hba, UPIU_QUERY_OPCODE_READ_ATTR,
 					      QUERY_ATTR_IDN_CURR_WB_BUFF_SIZE,
 					      index, 0, &cur_buf);
+	if (ret == -EOPNOTSUPP) {
+		dev_info(hba->dev, "dCurWriteBoosterBufferSize is not supported\n");
+		hba->dev_info.wb_cur_buf_unsupported = true;
+		return false;
+	}
 	if (ret) {
 		dev_err(hba->dev, "%s: dCurWriteBoosterBufferSize read failed %d\n",
 			__func__, ret);
