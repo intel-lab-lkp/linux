@@ -500,6 +500,9 @@ static int cdx_mcdi_rpc_sync(struct cdx_mcdi *cdx, unsigned int cmd,
 		wait_data->outlen_actual = 0;
 	}
 
+	/* Pairs with smp_wmb() in cdx_mcdi_rpc_completer() */
+	smp_rmb();
+
 	if (outlen_actual)
 		*outlen_actual = wait_data->outlen_actual;
 	rc = wait_data->rc;
