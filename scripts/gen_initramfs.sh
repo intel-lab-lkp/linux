@@ -41,28 +41,6 @@ field() {
 	shift $1 ; echo $1
 }
 
-filetype() {
-	local argv1="$1"
-
-	# symlink test must come before file test
-	if [ -L "${argv1}" ]; then
-		echo "slink"
-	elif [ -f "${argv1}" ]; then
-		echo "file"
-	elif [ -d "${argv1}" ]; then
-		echo "dir"
-	elif [ -b "${argv1}" -o -c "${argv1}" ]; then
-		echo "nod"
-	elif [ -p "${argv1}" ]; then
-		echo "pipe"
-	elif [ -S "${argv1}" ]; then
-		echo "sock"
-	else
-		echo "invalid"
-	fi
-	return 0
-}
-
 print_mtime() {
 	local my_mtime="0"
 
@@ -105,13 +83,30 @@ parse() {
 	local mode="$2"
 	local uid="$3"
 	local gid="$4"
-	local ftype=$(filetype "${location}")
+	local ftype
+
+	# symlink test must come before file test
+	if [ -L "${location}" ]; then
+		ftype=slink
+	elif [ -f "${location}" ]; then
+		ftype=file
+	elif [ -d "${location}" ]; then
+		ftype=dir
+	elif [ -b "${location}" -o -c "${location}" ]; then
+		ftype=nod
+	elif [ -p "${location}" ]; then
+		ftype=pipe
+	elif [ -S "${location}" ]; then
+		ftype=sock
+	else
+		return 0
+	fi
+
 	# remap uid/gid to 0 if necessary
 	[ "$root_uid" = "squash" ] && uid=0 || [ "$uid" -eq "$root_uid" ] && uid=0
 	[ "$root_gid" = "squash" ] && gid=0 || [ "$gid" -eq "$root_gid" ] && gid=0
 	local str="${mode} ${uid} ${gid}"
 
-	[ "${ftype}" = "invalid" ] && return 0
 	[ "${location}" = "${srcdir}" ] && return 0
 
 	case "${ftype}" in
