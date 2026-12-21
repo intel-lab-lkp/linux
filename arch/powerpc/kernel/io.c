@@ -16,6 +16,7 @@
 #include <linux/types.h>
 #include <linux/compiler.h>
 #include <linux/export.h>
+#include <linux/unaligned.h>
 
 #include <asm/io.h>
 #include <asm/firmware.h>
@@ -125,24 +126,31 @@ EXPORT_SYMBOL(_outsl);
 
 #define IO_CHECK_ALIGN(v,a) ((((unsigned long)(v)) & ((a) - 1)) == 0)
 
+/*
+ * The block operations below access the device one machine word at a time,
+ * once the device side of the copy is aligned to it. The memory side may be
+ * unaligned.
+ */
+#define IO_WORD	sizeof(unsigned long)
+
 notrace void
 _memset_io(volatile void __iomem *addr, int c, unsigned long n)
 {
 	void *p = (void __force *)addr;
-	u32 lc = c;
-	lc |= lc << 8;
-	lc |= lc << 16;
+	unsigned long lc = (u8)c;
+
+	lc *= ~0UL / 0xff;
 
 	mb();
-	while(n && !IO_CHECK_ALIGN(p, 4)) {
+	while (n && !IO_CHECK_ALIGN(p, IO_WORD)) {
 		*((volatile u8 *)p) = c;
 		p++;
 		n--;
 	}
-	while(n >= 4) {
-		*((volatile u32 *)p) = lc;
-		p += 4;
-		n -= 4;
+	while (n >= IO_WORD) {
+		*((volatile unsigned long *)p) = lc;
+		p += IO_WORD;
+		n -= IO_WORD;
 	}
 	while(n) {
 		*((volatile u8 *)p) = c;
@@ -159,19 +167,20 @@ void _memcpy_fromio(void *dest, const volatile void __iomem *src,
 	void *vsrc = (void __force *) src;
 
 	mb();
-	while(n && (!IO_CHECK_ALIGN(vsrc, 4) || !IO_CHECK_ALIGN(dest, 4))) {
+	while (n && !IO_CHECK_ALIGN(vsrc, IO_WORD)) {
 		*((u8 *)dest) = *((volatile u8 *)vsrc);
 		eieio();
 		vsrc++;
 		dest++;
 		n--;
 	}
-	while(n >= 4) {
-		*((u32 *)dest) = *((volatile u32 *)vsrc);
+	while (n >= IO_WORD) {
+		put_unaligned(*((volatile unsigned long *)vsrc),
+			      (unsigned long *)dest);
 		eieio();
-		vsrc += 4;
-		dest += 4;
-		n -= 4;
+		vsrc += IO_WORD;
+		dest += IO_WORD;
+		n -= IO_WORD;
 	}
 	while(n) {
 		*((u8 *)dest) = *((volatile u8 *)vsrc);
@@ -189,17 +198,18 @@ void _memcpy_toio(volatile void __iomem *dest, const void *src, unsigned long n)
 	void *vdest = (void __force *) dest;
 
 	mb();
-	while(n && (!IO_CHECK_ALIGN(vdest, 4) || !IO_CHECK_ALIGN(src, 4))) {
+	while (n && !IO_CHECK_ALIGN(vdest, IO_WORD)) {
 		*((volatile u8 *)vdest) = *((u8 *)src);
 		src++;
 		vdest++;
 		n--;
 	}
-	while(n >= 4) {
-		*((volatile u32 *)vdest) = *((volatile u32 *)src);
-		src += 4;
-		vdest += 4;
-		n-=4;
+	while (n >= IO_WORD) {
+		*((volatile unsigned long *)vdest) =
+			get_unaligned((unsigned long *)src);
+		src += IO_WORD;
+		vdest += IO_WORD;
+		n -= IO_WORD;
 	}
 	while(n) {
 		*((volatile u8 *)vdest) = *((u8 *)src);
