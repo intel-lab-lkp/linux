@@ -1627,6 +1627,172 @@ TEST_F(iommufd_ioas, dmabuf_revoke)
 	close(dfd);
 }
 
+TEST_F(iommufd_ioas, dmabuf_dirty_tracking)
+{
+	size_t buf_size = PAGE_SIZE * 2;
+	size_t total_size = buf_size * 3;
+	__u64 iova = self->base_iova;
+	__u64 out_dirty = 0;
+	__u32 hwpt_id;
+	union {
+		__u64 u64;
+		unsigned long ul[sizeof(__u64) / sizeof(unsigned long)];
+	} bitmap;
+	/*
+	 * IOMMU_TEST_OP_DIRTY copies DIV_ROUND_UP(length / page_size, 8) bytes
+	 * into a kernel unsigned long bitmap and skips zero bits. Pass a full
+	 * word-sized range so big-endian hosts copy the full bitmap.ul words.
+	 */
+	size_t set_dirty_size = sizeof(bitmap.ul) * BITS_PER_BYTE * PAGE_SIZE;
+	unsigned int i;
+	int dfd;
+
+	if (!variant->mock_domains)
+		SKIP(return, "Skipping test without mock domains");
+
+	test_cmd_get_dmabuf(buf_size, &dfd);
+
+	/* Map [RAM, DMABUF, RAM] contiguously to test mixed ranges */
+	test_ioctl_ioas_map_fixed(buffer, buf_size, iova);
+	test_ioctl_ioas_map_fixed_file(dfd, 0, buf_size, iova + buf_size);
+	test_ioctl_ioas_map_fixed(buffer + buf_size, buf_size,
+				  iova + buf_size * 2);
+
+	test_cmd_hwpt_alloc(self->device_id, self->ioas_id,
+			    IOMMU_HWPT_ALLOC_DIRTY_TRACKING, &hwpt_id);
+	test_cmd_set_dirty_tracking(hwpt_id, true);
+
+	/* Mark every page dirty, including the active DMABUF area */
+	bitmap.u64 = 0;
+	for (i = 0; i < 6; i++)
+		set_bit(i, bitmap.ul);
+	test_cmd_mock_domain_set_dirty(self->fd, hwpt_id, set_dirty_size, iova,
+				       PAGE_SIZE, &bitmap.u64, &out_dirty);
+	ASSERT_EQ(6, out_dirty);
+
+	/* NO_CLEAR reports surrounding RAM and skips the active DMABUF */
+	bitmap.u64 = 0;
+	test_cmd_get_dirty_bitmap(self->fd, hwpt_id, total_size, iova,
+				  PAGE_SIZE, &bitmap.u64,
+				  IOMMU_HWPT_GET_DIRTY_BITMAP_NO_CLEAR);
+	/* Beware ASSERT_EQ() is two statements -- braces are not redundant! */
+	for (i = 0; i < 6; i++) {
+		ASSERT_EQ(i < 2 || i >= 4,
+			  test_bit(i, bitmap.ul));
+	}
+
+	/* Clearing read still sees RAM dirty, skips DMABUF, then clears RAM */
+	bitmap.u64 = 0;
+	test_cmd_get_dirty_bitmap(self->fd, hwpt_id, total_size, iova,
+				  PAGE_SIZE, &bitmap.u64, 0);
+	for (i = 0; i < 6; i++) {
+		ASSERT_EQ(i < 2 || i >= 4,
+			  test_bit(i, bitmap.ul));
+	}
+
+	bitmap.u64 = 0;
+	test_cmd_get_dirty_bitmap(self->fd, hwpt_id, total_size, iova,
+				  PAGE_SIZE, &bitmap.u64, 0);
+	ASSERT_EQ(0, bitmap.u64);
+
+	/* Querying the active DMABUF area alone succeeds with zero bitmap */
+	bitmap.u64 = 0;
+	test_cmd_get_dirty_bitmap(self->fd, hwpt_id, buf_size, iova + buf_size,
+				  PAGE_SIZE, &bitmap.u64, 0);
+	ASSERT_EQ(0, bitmap.u64);
+
+	/* Re-enabling dirty tracking with active DMABUF clears RAM bits */
+	bitmap.u64 = 0;
+	set_bit(0, bitmap.ul);
+	set_bit(4, bitmap.ul);
+	test_cmd_mock_domain_set_dirty(self->fd, hwpt_id, set_dirty_size, iova,
+				       PAGE_SIZE, &bitmap.u64, &out_dirty);
+	ASSERT_EQ(2, out_dirty);
+
+	bitmap.u64 = 0;
+	test_cmd_get_dirty_bitmap(self->fd, hwpt_id, total_size, iova,
+				  PAGE_SIZE, &bitmap.u64,
+				  IOMMU_HWPT_GET_DIRTY_BITMAP_NO_CLEAR);
+	ASSERT_TRUE(test_bit(0, bitmap.ul));
+	ASSERT_FALSE(test_bit(2, bitmap.ul));
+	ASSERT_FALSE(test_bit(3, bitmap.ul));
+	ASSERT_TRUE(test_bit(4, bitmap.ul));
+
+	test_cmd_set_dirty_tracking(hwpt_id, false);
+	test_cmd_set_dirty_tracking(hwpt_id, true);
+
+	bitmap.u64 = 0;
+	test_cmd_get_dirty_bitmap(self->fd, hwpt_id, total_size, iova,
+				  PAGE_SIZE, &bitmap.u64, 0);
+	ASSERT_EQ(0, bitmap.u64);
+
+	/* Revoking the DMABUF must not break dirty clear or bitmap queries */
+	test_cmd_revoke_dmabuf(dfd, true);
+
+	/* Querying the revoked DMABUF area alone also succeeds cleanly */
+	bitmap.u64 = 0;
+	test_cmd_get_dirty_bitmap(self->fd, hwpt_id, buf_size, iova + buf_size,
+				  PAGE_SIZE, &bitmap.u64, 0);
+	ASSERT_EQ(0, bitmap.u64);
+
+	bitmap.u64 = 0;
+	set_bit(0, bitmap.ul);
+	set_bit(4, bitmap.ul);
+	test_cmd_mock_domain_set_dirty(self->fd, hwpt_id, set_dirty_size, iova,
+				       PAGE_SIZE, &bitmap.u64, &out_dirty);
+	ASSERT_EQ(2, out_dirty);
+
+	/* Positive control before re-enable clear with revoked DMABUF */
+	bitmap.u64 = 0;
+	test_cmd_get_dirty_bitmap(self->fd, hwpt_id, total_size, iova,
+				  PAGE_SIZE, &bitmap.u64,
+				  IOMMU_HWPT_GET_DIRTY_BITMAP_NO_CLEAR);
+	ASSERT_TRUE(test_bit(0, bitmap.ul));
+	ASSERT_FALSE(test_bit(2, bitmap.ul));
+	ASSERT_FALSE(test_bit(3, bitmap.ul));
+	ASSERT_TRUE(test_bit(4, bitmap.ul));
+
+	/* Re-enabling dirty tracking clears RAM dirty bits and skips DMABUF */
+	test_cmd_set_dirty_tracking(hwpt_id, false);
+	test_cmd_set_dirty_tracking(hwpt_id, true);
+
+	bitmap.u64 = 0;
+	test_cmd_get_dirty_bitmap(self->fd, hwpt_id, total_size, iova,
+				  PAGE_SIZE, &bitmap.u64, 0);
+	ASSERT_EQ(0, bitmap.u64);
+
+	/* RAM dirty tracking across the revoked DMABUF still works */
+	bitmap.u64 = 0;
+	set_bit(0, bitmap.ul);
+	set_bit(4, bitmap.ul);
+	test_cmd_mock_domain_set_dirty(self->fd, hwpt_id, set_dirty_size, iova,
+				       PAGE_SIZE, &bitmap.u64, &out_dirty);
+	ASSERT_EQ(2, out_dirty);
+
+	bitmap.u64 = 0;
+	test_cmd_get_dirty_bitmap(self->fd, hwpt_id, total_size, iova,
+				  PAGE_SIZE, &bitmap.u64, 0);
+	ASSERT_TRUE(test_bit(0, bitmap.ul));
+	ASSERT_FALSE(test_bit(2, bitmap.ul));
+	ASSERT_FALSE(test_bit(3, bitmap.ul));
+	ASSERT_TRUE(test_bit(4, bitmap.ul));
+
+	/* Holes past mapped range or after a DMABUF must fail with EINVAL */
+	EXPECT_ERRNO(EINVAL,
+		     _test_cmd_get_dirty_bitmap(self->fd, hwpt_id,
+						total_size + PAGE_SIZE, iova,
+						PAGE_SIZE, &bitmap.u64, 0));
+	test_ioctl_ioas_unmap(iova + buf_size * 2, buf_size);
+	EXPECT_ERRNO(EINVAL,
+		     _test_cmd_get_dirty_bitmap(self->fd, hwpt_id,
+						buf_size + PAGE_SIZE,
+						iova + buf_size, PAGE_SIZE,
+						&bitmap.u64, 0));
+
+	test_ioctl_destroy(hwpt_id);
+	close(dfd);
+}
+
 FIXTURE(iommufd_mock_domain)
 {
 	int fd;
