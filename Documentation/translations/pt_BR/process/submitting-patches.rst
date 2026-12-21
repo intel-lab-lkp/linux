@@ -12,11 +12,11 @@ que podem aumentar muito as chances de sua mudança ser aceita.
 
 Este documento contém um grande número de sugestões em um formato relativamente
 conciso. Para informações detalhadas sobre como funciona o processo de
-desenvolvimento do kernel, consulte Documentation/process/development-process.rst.
-Além disso, leia Documentation/process/submit-checklist.rst
-para uma lista de itens a serem verificados antes de enviar o código.
-Para patches de binding de device tree, leia
-Documentation/devicetree/bindings/submitting-patches.rst.
+desenvolvimento do kernel, consulte
+Documentation/process/development-process.rst. Além disso, leia
+Documentation/process/submit-checklist.rst para uma lista de itens a serem
+verificados antes de enviar o código. Para patches de binding de device tree,
+leia Documentation/devicetree/bindings/submitting-patches.rst.
 
 Esta documentação assume que você está usando o ``git`` para preparar seus
 patches. Se você não está familiarizado com o ``git``, é muito recomendado que
@@ -110,16 +110,16 @@ Exemplo::
 	platform_set_drvdata(), but left the variable "dev" unused,
 	delete it.
 
-Você também deve ter a certeza de usar pelo menos os primeiros doze caracteres do
-ID SHA-1. O repositório do kernel possui um número *muito* grande de objetos, o que torna as
-colisões com IDs mais curtos uma possibilidade real. Tenha em mente que, mesmo que
-não haja colisão com o seu ID de seis caracteres agora, essa condição pode
-mudar daqui a cinco anos.
+Você também deve ter a certeza de usar pelo menos os primeiros doze caracteres
+do ID SHA-1. O repositório do kernel possui um número *muito* grande de objetos,
+o que torna as colisões com IDs mais curtos uma possibilidade real. Tenha em
+mente que, mesmo que não haja colisão com o seu ID de seis caracteres agora,
+essa condição pode mudar daqui a cinco anos.
 
-Se discussões relacionadas ou qualquer outra informação de contexto por trás da mudança
-puderem ser encontradas na web, adicione tags 'Link:' apontando para isso. Se o patch é o
-resultado de algumas discussões anteriores na lista de e-mails ou algo documentado na
-web, aponte para ele.
+Se discussões relacionadas ou qualquer outra informação de contexto por trás da
+mudança puderem ser encontradas na web, adicione tags 'Link:' apontando para
+isso. Se o patch é o resultado de algumas discussões anteriores na lista de
+e-mails ou algo documentado na web, aponte para ele.
 
 Ao criar links para arquivos de listas de e-mails, de preferência use o serviço
 de arquivo de mensagens lore.kernel.org. Para criar a URL do link, use o
@@ -136,25 +136,27 @@ externos. Além de fornecer um URL para um arquivo da lista de e-mails ou bug,
 resuma os pontos relevantes da discussão que levaram ao patch conforme enviado.
 
 Caso o seu patch corrija um bug, use a tag 'Closes:' com um URL que referencie o
-relato nos arquivos da lista de e-mails ou em um rastreador público de bugs. Por exemplo::
+relato nos arquivos da lista de e-mails ou em um rastreador público de bugs. Por
+exemplo::
 
 	Closes: https://example.com/issues/1234
 
 Alguns rastreadores de bugs têm a capacidade de fechar os problemas
-automaticamente quando um commit com tal tag é aplicado. Alguns bots que monitoram as listas de
-e-mails também podem rastrear tais tags e tomar certas ações. Rastreadores de bugs
-privados e URLs inválidos são proibidos.
+automaticamente quando um commit com tal tag é aplicado. Alguns bots que
+monitoram as listas de e-mails também podem rastrear tais tags e tomar certas
+ações. Rastreadores de bugs privados e URLs inválidos são proibidos.
 
-Se o seu patch corrige um bug em um commit específico, por exemplo, você encontrou um problema usando
-``git bisect``, por favor, use a tag 'Fixes:' com pelo menos os primeiros 12
-caracteres do ID SHA-1 e o resumo de uma linha. Não divida a tag em
-várias linhas, as tags estão isentas da regra de "quebra de linha nas 75 colunas" para
-simplificar os scripts de parsing. Por exemplo::
+Se o seu patch corrige um bug em um commit específico, por exemplo, você
+encontrou um problema usando ``git bisect``, por favor, use a tag 'Fixes:' com
+pelo menos os primeiros 12 caracteres do ID SHA-1 e o resumo de uma linha. Não
+divida a tag em várias linhas, as tags estão isentas da regra de "quebra de
+linha nas 75 colunas" para simplificar os scripts de parsing. Por exemplo::
 
 	Fixes: 54a4f0239f2e ("KVM: MMU: make kvm_mmu_zap_page() return the number of pages it actually freed")
 
-As seguintes configurações do ``git config`` podem ser usadas para adicionar um formato aprimorado para
-exibir o estilo acima nos comandos ``git log`` ou ``git show``::
+As seguintes configurações do ``git config`` podem ser usadas para adicionar um
+formato aprimorado para exibir o estilo acima nos comandos ``git log`` ou ``git
+show``::
 
 	[core]
 		abbrev = 12
@@ -173,28 +175,28 @@ Separe as suas mudanças
 
 Separe cada **mudança lógica** em um patch separado.
 
-Por exemplo, se as suas alterações incluírem tanto correções de bugs quanto melhorias
-de desempenho para um único driver, separe essas alterações em dois
-ou mais patches. Se as suas alterações incluírem uma atualização de API e um novo
+Por exemplo, se as suas alterações incluírem tanto correções de bugs quanto
+melhorias de desempenho para um único driver, separe essas alterações em dois ou
+mais patches. Se as suas alterações incluírem uma atualização de API e um novo
 driver que utiliza essa nova API, separe-os em dois patches.
 
 Por outro lado, se você fizer uma única alteração em vários arquivos,
 agrupe essas alterações em um único patch. Assim, uma única mudança
 lógica está contida em um único patch.
 
-O ponto a lembrar é que cada patch deve fazer uma mudança facilmente compreendida
-que possa ser verificada pelos revisores. Cada patch deve ser justificável
-por seus próprios méritos.
+O ponto a lembrar é que cada patch deve fazer uma mudança facilmente
+compreendida que possa ser verificada pelos revisores. Cada patch deve ser
+justificável por seus próprios méritos.
 
 Se um patch depender de outro patch para que uma mudança seja
-completa, não tem problema. Simplesmente note **"this patch depends on patch X"**
-na descrição do seu patch.
+completa, não tem problema. Simplesmente note **"this patch depends on patch
+X"** na descrição do seu patch.
 
 Ao dividir a sua mudança em uma série de patches, tome um cuidado especial para
 garantir que o kernel compile e seja executado adequadamente após cada patch da
-série. Desenvolvedores que usam o ``git bisect`` para rastrear um problema podem acabar
-dividindo a sua série de patches em qualquer ponto; eles não ficarão gratos se você
-introduzir bugs no meio do processo.
+série. Desenvolvedores que usam o ``git bisect`` para rastrear um problema podem
+acabar dividindo a sua série de patches em qualquer ponto; eles não ficarão
+gratos se você introduzir bugs no meio do processo.
 
 Se você não conseguir condensar o seu conjunto de patches em um conjunto menor
 de patches, então publique, digamos, apenas uns 15 de cada vez e aguarde pela
@@ -205,11 +207,10 @@ revisão e integração.
 Verifique o estilo das suas mudanças
 ------------------------------------
 
-Verifique o seu patch quanto a violações básicas de estilo, cujos detalhes podem ser
-encontrados em Documentation/process/coding-style.rst.
-Não fazer isso simplesmente desperdiça
-o tempo dos revisores e fará com que o seu patch seja rejeitado, provavelmente
-sem sequer ser lido.
+Verifique o seu patch quanto a violações básicas de estilo, cujos detalhes podem
+ser encontrados em Documentation/process/coding-style.rst. Não fazer isso
+simplesmente desperdiça o tempo dos revisores e fará com que o seu patch seja
+rejeitado, provavelmente sem sequer ser lido.
 
 Uma exceção significativa é quando se move código de um arquivo para
 outro -- neste caso você não deve modificar o código movido no
@@ -218,10 +219,11 @@ mover o código e as suas alterações. Isso ajuda muito a revisão das
 diferenças reais e permite que as ferramentas rastreiem melhor o histórico do
 próprio código.
 
-Verifique os seus patches com o verificador de estilo de patch antes de os submeter
-(scripts/checkpatch.pl). Note, porém, que o verificador de estilo deve ser
-visto como um guia, e não como um substituto para o julgamento humano. Se o seu
-código parecer melhor com uma violação, provavelmente é melhor deixá-lo como está.
+Verifique os seus patches com o verificador de estilo de patch antes de os
+submeter (scripts/checkpatch.pl). Note, porém, que o verificador de estilo deve
+ser visto como um guia, e não como um substituto para o julgamento humano. Se o
+seu código parecer melhor com uma violação, provavelmente é melhor deixá-lo como
+está.
 
 O verificador emite relatórios em três níveis:
  - ERROR: coisas que muito provavelmente estão erradas
@@ -277,10 +279,11 @@ Você também deve ler Documentation/process/stable-kernel-rules.rst
 além deste documento.
 
 Se as alterações afetarem as interfaces userland-kernel,
-por favor, envie ao mantenedor das MAN-PAGES (como listado no arquivo MAINTAINERS)
-um patch para as páginas de manual, ou pelo menos uma notificação da alteração,
-para que alguma informação chegue às páginas de manual. Mudanças na API
-do espaço de usuário também devem ser copiadas para linux-api@vger.kernel.org.
+por favor, envie ao mantenedor das MAN-PAGES (como listado no arquivo
+MAINTAINERS) um patch para as páginas de manual, ou pelo menos uma notificação
+da alteração, para que alguma informação chegue às páginas de manual. Mudanças
+na API do espaço de usuário também devem ser copiadas para
+linux-api@vger.kernel.org.
 
 
 Sem MIME, sem links, sem compressão, sem anexos. Apenas texto puro
@@ -435,8 +438,8 @@ se você pode certificar o seguinte::
             sei, é coberto por uma licença de código aberto apropriada
             e eu tenho o direito, sob essa licença, de enviar esse
             trabalho com modificações, tenham sido criadas no todo ou
-            em parte por mim, sob a mesma licença de código aberto (a menos que eu
-            tenha permissão para enviar sob uma licença diferente), conforme
+            em parte por mim, sob a mesma licença de código aberto (a menos que
+            eu tenha permissão para enviar sob uma licença diferente), conforme
             indicado no arquivo; ou
 
         (c) A contribuição foi fornecida diretamente a mim por alguma outra
@@ -445,8 +448,8 @@ se você pode certificar o seguinte::
         (d) Eu entendo e concordo que este projeto e a contribuição
             são públicos e que um registro da contribuição (incluindo todas
             as informações pessoais que eu envio com ela, incluindo meu
-            sign-off) é mantido indefinidamente e pode ser redistribuído de forma
-            consistente com este projeto ou com a(s) licença(s) de código
+            sign-off) é mantido indefinidamente e pode ser redistribuído de
+            forma consistente com este projeto ou com a(s) licença(s) de código
             aberto envolvida(s).
 
 então você apenas adiciona uma linha dizendo::
@@ -483,51 +486,55 @@ patch, mas deseja manifestar e registrar sua aprovação, ela pode
 pedir para ter uma linha Acked-by: adicionada ao changelog do patch.
 
 Acked-by: destina-se a ser usado por aqueles responsáveis ou envolvidos com o
-código afetado de uma forma ou de outra. Mais comumente, o mantenedor quando esse
-mantenedor não contribuiu nem encaminhou o patch.
+código afetado de uma forma ou de outra. Mais comumente, o mantenedor quando
+esse mantenedor não contribuiu nem encaminhou o patch.
 
-Acked-by: também pode ser usado por outras partes interessadas, como pessoas com conhecimento de
-domínio (por exemplo, o autor original do código sendo modificado), revisores
-do lado do espaço de usuário para um patch uAPI do kernel ou usuários-chave de um recurso. Opcionalmente,
-nestes casos, pode ser útil adicionar um "# Sufixo" para esclarecer seu significado::
+Acked-by: também pode ser usado por outras partes interessadas, como pessoas com
+conhecimento de domínio (por exemplo, o autor original do código sendo
+modificado), revisores do lado do espaço de usuário para um patch uAPI do kernel
+ou usuários-chave de um recurso. Opcionalmente, nestes casos, pode ser útil
+adicionar um "# Sufixo" para esclarecer seu significado::
 
 	Acked-by: The Stakeholder <stakeholder@example.org> # As primary user
 
-Acked-by: não é tão formal quanto Signed-off-by:. É um registro de que o avaliador
-pelo menos revisou o patch e indicou aceitação. Por isso, os responsáveis pela fusão de
-patches às vezes converterão manualmente um "sim, parece bom para mim" de um avaliador
-em um Acked-by: (mas note que geralmente é melhor pedir um
-ack explícito).
+Acked-by: não é tão formal quanto Signed-off-by:. É um registro de que o
+avaliador pelo menos revisou o patch e indicou aceitação. Por isso, os
+responsáveis pela fusão de patches às vezes converterão manualmente um "sim,
+parece bom para mim" de um avaliador em um Acked-by: (mas note que geralmente é
+melhor pedir um ack explícito).
 
-Acked-by: também é menos formal do que Reviewed-by:. Por exemplo, mantenedores podem
-usá-lo para sinalizar que estão de acordo com a inclusão de um patch, mas podem não tê-lo
-revisado tão minuciosamente como se um Reviewed-by: fosse fornecido. Da mesma forma, um
-usuário-chave pode não ter realizado uma revisão técnica do patch, mas ainda assim estar
-satisfeito com a abordagem geral, o recurso ou a interface voltada para o usuário.
+Acked-by: também é menos formal do que Reviewed-by:. Por exemplo, mantenedores
+podem usá-lo para sinalizar que estão de acordo com a inclusão de um patch, mas
+podem não tê-lo revisado tão minuciosamente como se um Reviewed-by: fosse
+fornecido. Da mesma forma, um usuário-chave pode não ter realizado uma revisão
+técnica do patch, mas ainda assim estar satisfeito com a abordagem geral, o
+recurso ou a interface voltada para o usuário.
 
 Acked-by: não indica necessariamente o reconhecimento de todo o patch.
 Por exemplo, se um patch afeta vários subsistemas e tem um Acked-by: de
 um mantenedor de subsistema, isso geralmente indica o reconhecimento apenas
 da parte que afeta o código desse mantenedor. O bom senso deve ser usado aqui.
-Em caso de dúvida, as pessoas devem consultar a discussão original nos arquivos da
-lista de discussão. Um "# Sufixo" também pode ser usado neste caso para esclarecer.
+Em caso de dúvida, as pessoas devem consultar a discussão original nos arquivos
+da lista de discussão. Um "# Sufixo" também pode ser usado neste caso para
+esclarecer.
 
 Se uma pessoa teve a oportunidade de comentar em um patch, mas não
-forneceu tais comentários, você pode opcionalmente adicionar uma tag ``Cc:`` ao patch.
-Esta tag documenta que partes potencialmente interessadas foram incluídas na
-discussão. Note que esta é uma de apenas três tags que você pode usar
-sem a permissão explícita da pessoa nomeada (veja 'Marcar pessoas requer
-permissão' abaixo para detalhes).
+forneceu tais comentários, você pode opcionalmente adicionar uma tag ``Cc:`` ao
+patch. Esta tag documenta que partes potencialmente interessadas foram incluídas
+na discussão. Note que esta é uma de apenas três tags que você pode usar sem a
+permissão explícita da pessoa nomeada (veja 'Marcar pessoas requer permissão'
+abaixo para detalhes).
 
 Co-developed-by: afirma que o patch foi co-criado por múltiplos desenvolvedores;
 é usado para dar atribuição a coautores (além do autor
-atribuído pela tag From:) quando várias pessoas trabalham em um único patch. Como
-Co-developed-by: denota autoria, cada Co-developed-by: deve ser imediatamente
-seguido por um Signed-off-by: do coautor associado. O procedimento padrão de assinatura
-se aplica, ou seja, a ordem das tags Signed-off-by: deve refletir a
-história cronológica do patch na medida do possível, independentemente se
-o autor for atribuído via From: ou Co-developed-by:. Notavelmente, o último
-Signed-off-by: deve ser sempre o do desenvolvedor que está enviando o patch.
+atribuído pela tag From:) quando várias pessoas trabalham em um único patch.
+Como Co-developed-by: denota autoria, cada Co-developed-by: deve ser
+imediatamente seguido por um Signed-off-by: do coautor associado. O procedimento
+padrão de assinatura se aplica, ou seja, a ordem das tags Signed-off-by: deve
+refletir a história cronológica do patch na medida do possível,
+independentemente se o autor for atribuído via From: ou Co-developed-by:.
+Notavelmente, o último Signed-off-by: deve ser sempre o do desenvolvedor que
+está enviando o patch.
 
 Note que a tag From: é opcional quando o autor no From: também é a pessoa (e
 e-mail) listada na linha From: do cabeçalho do e-mail.
@@ -559,13 +566,14 @@ Usando Reported-by:, Tested-by:, Reviewed-by:, Suggested-by: e Fixes:
 ---------------------------------------------------------------------
 
 A tag Reported-by dá crédito às pessoas que encontram bugs e os relatam e
-espera-se que isso as inspire a nos ajudar novamente no futuro. A tag destina-se a
-bugs; por favor, não a use para dar crédito a solicitações de recursos. A tag deve ser
-seguida por uma tag Closes: apontando para o relato, a menos que o relato não
-esteja disponível na web. A tag Link: pode ser usada em vez de Closes: se o patch
-corrigir uma parte do(s) problema(s) sendo relatado(s). Note que a tag Reported-by é
-uma de apenas três tags que você pode usar sem a permissão explícita da
-pessoa nomeada (veja 'Marcar pessoas requer permissão' abaixo para detalhes).
+espera-se que isso as inspire a nos ajudar novamente no futuro. A tag destina-se
+a bugs; por favor, não a use para dar crédito a solicitações de recursos. A tag
+deve ser seguida por uma tag Closes: apontando para o relato, a menos que o
+relato não esteja disponível na web. A tag Link: pode ser usada em vez de
+Closes: se o patch corrigir uma parte do(s) problema(s) sendo relatado(s). Note
+que a tag Reported-by é uma de apenas três tags que você pode usar sem a
+permissão explícita da pessoa nomeada (veja 'Marcar pessoas requer permissão'
+abaixo para detalhes).
 
 Uma tag Tested-by: indica que o patch foi testado com sucesso (em
 algum ambiente) pela pessoa nomeada. Esta tag informa aos mantenedores que
@@ -583,8 +591,8 @@ aceitável de acordo com a Declaração do Revisor::
 	     avaliar sua adequação e prontidão para inclusão no
 	     kernel mainline.
 
-	 (b) Quaisquer problemas, preocupações ou perguntas relacionadas ao patch
-	     foram comunicadas de volta ao remetente. Eu estou satisfeito
+	 (b) Quaisquer problemas, preocupações ou perguntas relacionadas ao
+	     patch foram comunicadas de volta ao remetente. Eu estou satisfeito
 	     com a resposta do remetente aos meus comentários.
 
 	 (c) Embora possa haver coisas que poderiam ser melhoradas com este
@@ -600,55 +608,57 @@ aceitável de acordo com a Declaração do Revisor::
 Uma tag Reviewed-by é uma declaração de opinião de que o patch é uma
 modificação apropriada do kernel sem nenhum problema técnico sério
 restante. Qualquer revisor interessado (que tenha feito o trabalho e seja uma
-pessoa com identidade conhecida) pode oferecer uma tag Reviewed-by para um patch. Esta tag
-serve para dar crédito aos revisores e para informar os mantenedores do grau de
-revisão que foi feito no patch. Tags Reviewed-by:, quando fornecidas por
-revisores conhecidos por entender a área de assunto e realizar revisões completas,
-normalmente aumentarão a probabilidade de seu patch entrar no kernel.
+pessoa com identidade conhecida) pode oferecer uma tag Reviewed-by para um
+patch. Esta tag serve para dar crédito aos revisores e para informar os
+mantenedores do grau de revisão que foi feito no patch. Tags Reviewed-by:,
+quando fornecidas por revisores conhecidos por entender a área de assunto e
+realizar revisões completas, normalmente aumentarão a probabilidade de seu patch
+entrar no kernel.
 
-Ambas as tags Tested-by e Reviewed-by, uma vez recebidas na lista de discussão do testador
-ou revisor, devem ser adicionadas pelo autor aos patches aplicáveis ao enviar as
-próximas versões. No entanto, se o patch mudou substancialmente na versão
-seguinte, essas tags podem não ser mais aplicáveis e, portanto, devem ser removidas.
-Normalmente, a remoção das tags Acked-by, Tested-by ou Reviewed-by de alguém deve ser
-mencionada no changelog do patch com uma explicação (após o separador '---').
+Ambas as tags Tested-by e Reviewed-by, uma vez recebidas na lista de discussão
+do testador ou revisor, devem ser adicionadas pelo autor aos patches aplicáveis
+ao enviar as próximas versões. No entanto, se o patch mudou substancialmente na
+versão seguinte, essas tags podem não ser mais aplicáveis e, portanto, devem ser
+removidas. Normalmente, a remoção das tags Acked-by, Tested-by ou Reviewed-by de
+alguém deve ser mencionada no changelog do patch com uma explicação (após o
+separador '---').
 
 Uma tag Suggested-by: indica que a ideia do patch foi sugerida pela pessoa
 nomeada e garante crédito à pessoa pela ideia: se creditarmos diligentemente
-nossos relatores de ideias, eles serão, com sorte, inspirados a nos ajudar novamente no
-futuro. Note que esta é uma de apenas três tags que você pode usar sem
-permissão explícita da pessoa nomeada (veja 'Marcar pessoas requer
+nossos relatores de ideias, eles serão, com sorte, inspirados a nos ajudar
+novamente no futuro. Note que esta é uma de apenas três tags que você pode usar
+sem permissão explícita da pessoa nomeada (veja 'Marcar pessoas requer
 permissão' abaixo para detalhes).
 
 Uma tag Fixes: indica que o patch corrige um bug em um commit anterior. Ela
-é usada para facilitar a determinação de onde um problema se originou, o que pode ajudar
-na revisão da correção de um bug. Esta tag também auxilia a equipe do kernel estável a determinar
-quais versões do kernel estável devem receber sua correção. Este é o método preferido
-para indicar um bug corrigido pelo patch. Veja :ref:`pt_BR_describe_changes`
-para mais detalhes.
+é usada para facilitar a determinação de onde um problema se originou, o que
+pode ajudar na revisão da correção de um bug. Esta tag também auxilia a equipe
+do kernel estável a determinar quais versões do kernel estável devem receber sua
+correção. Este é o método preferido para indicar um bug corrigido pelo patch.
+Veja :ref:`pt_BR_describe_changes` para mais detalhes.
 
 Nota: Anexar uma tag Fixes: não subverte o processo de regras do kernel
-estável, nem o requisito de enviar em Cc: para stable@vger.kernel.org em todos os patches
-candidatos estáveis. Para mais informações, por favor, leia
+estável, nem o requisito de enviar em Cc: para stable@vger.kernel.org em todos
+os patches candidatos estáveis. Para mais informações, por favor, leia
 Documentation/process/stable-kernel-rules.rst.
 
-Por fim, embora fornecer tags seja bem-vindo e tipicamente muito apreciado, por favor
-note que os signatários (ou seja, remetentes e mantenedores) podem usar sua discrição ao
-aplicar as tags oferecidas.
+Por fim, embora fornecer tags seja bem-vindo e tipicamente muito apreciado, por
+favor note que os signatários (ou seja, remetentes e mantenedores) podem usar
+sua discrição ao aplicar as tags oferecidas.
 
 
 Marcar pessoas requer permissão
 -------------------------------
 
-Tenha cuidado ao adicionar as tags mencionadas acima aos seus patches, pois todas
-exceto Cc:, Reported-by: e Suggested-by: precisam de permissão explícita da
-pessoa nomeada. Para essas três, a permissão implícita é suficiente se a pessoa
-contribuiu para o kernel Linux usando esse nome e endereço de e-mail de acordo
-com os arquivos do lore ou o histórico de commits -- e no caso de Reported-by:
-e Suggested-by: tenha feito o relato ou sugestão em público. Note que o
-bugzilla.kernel.org é um local público nesse sentido, mas os endereços de e-mail
-usados lá são privados; portanto, não os exponha em tags, a menos que a pessoa
-os tenha usado em contribuições anteriores.
+Tenha cuidado ao adicionar as tags mencionadas acima aos seus patches, pois
+todas exceto Cc:, Reported-by: e Suggested-by: precisam de permissão explícita
+da pessoa nomeada. Para essas três, a permissão implícita é suficiente se a
+pessoa contribuiu para o kernel Linux usando esse nome e endereço de e-mail de
+acordo com os arquivos do lore ou o histórico de commits -- e no caso de
+Reported-by: e Suggested-by: tenha feito o relato ou sugestão em público. Note
+que o bugzilla.kernel.org é um local público nesse sentido, mas os endereços de
+e-mail usados lá são privados; portanto, não os exponha em tags, a menos que a
+pessoa os tenha usado em contribuições anteriores.
 
 .. _pt_BR_the_canonical_patch_format:
 
@@ -656,9 +666,10 @@ O formato canônico do patch
 ---------------------------
 
 Esta seção descreve como o próprio patch deve ser formatado. Note
-que, se você tiver seus patches armazenados em um repositório ``git``, a formatação
-adequada do patch pode ser obtida com ``git format-patch``. As ferramentas não podem criar
-o texto necessário, no entanto, portanto, leia as instruções abaixo de qualquer maneira.
+que, se você tiver seus patches armazenados em um repositório ``git``, a
+formatação adequada do patch pode ser obtida com ``git format-patch``. As
+ferramentas não podem criar o texto necessário, no entanto, portanto, leia as
+instruções abaixo de qualquer maneira.
 
 Linha de Assunto
 ^^^^^^^^^^^^^^^^
@@ -695,19 +706,19 @@ O ``subsystem`` no Assunto do e-mail deve identificar qual
 área ou subsistema do kernel está recebendo o patch.
 
 A ``frase de resumo`` no Assunto do e-mail deve descrever de forma concisa
-o patch que esse e-mail contém. A ``frase de resumo`` não deve ser um nome de arquivo.
-Não use a mesma ``frase de resumo`` para cada patch em uma série de patches inteira (onde uma ``série
-de patches`` é uma sequência ordenada de múltiplos patches relacionados).
+o patch que esse e-mail contém. A ``frase de resumo`` não deve ser um nome de
+arquivo. Não use a mesma ``frase de resumo`` para cada patch em uma série de
+patches inteira (onde uma ``série de patches`` é uma sequência ordenada de
+múltiplos patches relacionados).
 
 Tenha em mente que a ``frase de resumo`` do seu e-mail se torna um
-identificador globalmente único para aquele patch. Ela se propaga por todo o caminho
-até o changelog do ``git``. A ``frase de resumo`` pode ser usada posteriormente em
-discussões de desenvolvedores que se referem ao patch. As pessoas vão querer
-pesquisar no Google pela ``frase de resumo`` para ler a discussão sobre esse
-patch. Também será a única coisa que as pessoas poderão ver rapidamente
-quando, dois ou três meses depois, estiverem passando por talvez
-milhares de patches usando ferramentas como ``gitk`` ou ``git log
---oneline``.
+identificador globalmente único para aquele patch. Ela se propaga por todo o
+caminho até o changelog do ``git``. A ``frase de resumo`` pode ser usada
+posteriormente em discussões de desenvolvedores que se referem ao patch. As
+pessoas vão querer pesquisar no Google pela ``frase de resumo`` para ler a
+discussão sobre esse patch. Também será a única coisa que as pessoas poderão ver
+rapidamente quando, dois ou três meses depois, estiverem passando por talvez
+milhares de patches usando ferramentas como ``gitk`` ou ``git log --oneline``.
 
 Por essas razões, o ``resumo`` não deve ter mais de 70-75
 caracteres, e deve descrever tanto o que o patch altera, quanto
@@ -759,13 +770,13 @@ Corpo da Explicação
 
 O corpo da explicação será commitado no changelog
 permanente da fonte, então deve fazer sentido para um leitor competente que já
-esqueceu há muito tempo os detalhes imediatos da discussão que podem ter levado a
-este patch. Incluir sintomas da falha que o patch aborda
-(mensagens de log do kernel, mensagens oops, etc.) é especialmente útil para
-pessoas que possam estar pesquisando nas mensagens de commit procurando pelo patch
-aplicável. O texto deve ser escrito com detalhes suficientes para que, quando lido
-semanas, meses ou até anos depois, possa dar ao leitor os detalhes
-necessários para compreender o raciocínio do **por que** o patch foi criado.
+esqueceu há muito tempo os detalhes imediatos da discussão que podem ter levado
+a este patch. Incluir sintomas da falha que o patch aborda (mensagens de log do
+kernel, mensagens oops, etc.) é especialmente útil para pessoas que possam estar
+pesquisando nas mensagens de commit procurando pelo patch aplicável. O texto
+deve ser escrito com detalhes suficientes para que, quando lido semanas, meses
+ou até anos depois, possa dar ao leitor os detalhes necessários para compreender
+o raciocínio do **por que** o patch foi criado.
 
 Se um patch corrige uma falha de compilação, pode não ser necessário incluir
 _todas_ as falhas de compilação; apenas o suficiente para que seja provável que
@@ -777,11 +788,11 @@ alguém pesquisando pelo patch possa encontrá-lo. Como na ``frase de resumo``,
 Backtraces em mensagens de commit
 """""""""""""""""""""""""""""""""
 
-Backtraces ajudam a documentar a cadeia de chamadas que leva a um problema. No entanto,
-nem todos os backtraces são úteis. Por exemplo, as cadeias de chamadas iniciais de boot são
-únicas e óbvias. Copiar a saída dmesg completa verbatim, no entanto,
-adiciona informações que distraem, como timestamps, listas de módulos, dumps de
-registradores e pilhas.
+Backtraces ajudam a documentar a cadeia de chamadas que leva a um problema. No
+entanto, nem todos os backtraces são úteis. Por exemplo, as cadeias de chamadas
+iniciais de boot são únicas e óbvias. Copiar a saída dmesg completa verbatim, no
+entanto, adiciona informações que distraem, como timestamps, listas de módulos,
+dumps de registradores e pilhas.
 
 Portanto, os backtraces mais úteis devem destilar as informações
 relevantes do dump, o que facilita o foco no problema
@@ -804,10 +815,11 @@ Um bom uso para os comentários adicionais após o marcador ``---`` é
 para um ``diffstat``, para mostrar quais arquivos mudaram, e o número de
 linhas inseridas e excluídas por arquivo. Um ``diffstat`` é especialmente útil
 em patches maiores. Se você for incluir um ``diffstat`` após o
-marcador ``---``, por favor, use as opções do ``diffstat`` ``-p 1 -w 70`` para que
-os nomes dos arquivos sejam listados a partir do topo da árvore de código-fonte do kernel e não
-usem muito espaço horizontal (cabem facilmente em 80 colunas, talvez com algum
-recuo). (o ``git`` gera diffstats apropriados por padrão.)
+marcador ``---``, por favor, use as opções do ``diffstat`` ``-p 1 -w 70`` para
+que os nomes dos arquivos sejam listados a partir do topo da árvore de
+código-fonte do kernel e não usem muito espaço horizontal (cabem facilmente em
+80 colunas, talvez com algum recuo). (o ``git`` gera diffstats apropriados por
+padrão.)
 
 Outros comentários relevantes apenas para o momento ou para o mantenedor, não
 adequados para o changelog permanente, também devem ir aqui. Um bom
@@ -820,8 +832,9 @@ faz parte do changelog que é commitado na árvore git. É
 informação adicional para os revisores. Se for colocada acima das
 tags de commit, precisará de interação manual para removê-la. Se estiver abaixo
 da linha separadora, ela é automaticamente removida ao aplicar o
-patch. Se disponíveis, adicionar links para as versões anteriores do patch (por exemplo,
-link do arquivo lore.kernel.org) é recomendado para ajudar os revisores::
+patch. Se disponíveis, adicionar links para as versões anteriores do patch (por
+exemplo, link do arquivo lore.kernel.org) é recomendado para ajudar os
+revisores::
 
   <commit message>
   ...
@@ -845,23 +858,24 @@ Cabeçalhos In-Reply-To explícitos
 
 Pode ser útil adicionar manualmente cabeçalhos In-Reply-To: a um patch
 (por exemplo, ao usar ``git send-email``) para associar o patch com
-discussões relevantes anteriores, por exemplo, para vincular uma correção de bug ao e-mail com
-o relatório do bug. No entanto, para uma série de múltiplos patches, geralmente é
-melhor evitar usar In-Reply-To: para vincular a versões mais antigas da
-série. Desta forma, múltiplas versões do patch não se tornam uma
+discussões relevantes anteriores, por exemplo, para vincular uma correção de bug
+ao e-mail com o relatório do bug. No entanto, para uma série de múltiplos
+patches, geralmente é melhor evitar usar In-Reply-To: para vincular a versões
+mais antigas da série. Desta forma, múltiplas versões do patch não se tornam uma
 floresta incontrolável de referências nos clientes de e-mail. Se um link for
 útil, você pode usar o redirecionador https://lore.kernel.org/ (por exemplo, no
-texto do e-mail de capa) para vincular a uma versão anterior da série de patches.
+texto do e-mail de capa) para vincular a uma versão anterior da série de
+patches.
 
 
 Informações sobre a árvore base
 -------------------------------
 
-Quando outros desenvolvedores recebem seus patches e iniciam o processo de revisão,
-é absolutamente necessário que eles saibam qual é o commit/branch
-base no qual seu trabalho se aplica, considerando a enorme quantidade de
-árvores de mantenedores presentes hoje em dia. Note novamente a entrada **T:** no
-arquivo MAINTAINERS explicado acima.
+Quando outros desenvolvedores recebem seus patches e iniciam o processo de
+revisão, é absolutamente necessário que eles saibam qual é o commit/branch base
+no qual seu trabalho se aplica, considerando a enorme quantidade de árvores de
+mantenedores presentes hoje em dia. Note novamente a entrada **T:** no arquivo
+MAINTAINERS explicado acima.
 
 Isso é ainda mais importante para processos automatizados de CI que tentam
 executar uma série de testes a fim de estabelecer a qualidade da sua
@@ -901,16 +915,16 @@ opção.
 
     A funcionalidade ``--base`` foi introduzida no git versão 2.9.0.
 
-Se você não estiver usando git para formatar seus patches, você ainda pode incluir
-o mesmo trailer ``base-commit`` para indicar o hash do commit da árvore
-na qual seu trabalho se baseia. Você deve adicioná-lo na cover
-letter (carta de apresentação) ou no primeiro patch da série e ele deve ser colocado
-abaixo da linha ``---`` ou bem no final de todo o outro
-conteúdo, logo antes da sua assinatura de e-mail.
+Se você não estiver usando git para formatar seus patches, você ainda pode
+incluir o mesmo trailer ``base-commit`` para indicar o hash do commit da árvore
+na qual seu trabalho se baseia. Você deve adicioná-lo na cover letter (carta de
+apresentação) ou no primeiro patch da série e ele deve ser colocado abaixo da
+linha ``---`` ou bem no final de todo o outro conteúdo, logo antes da sua
+assinatura de e-mail.
 
-Certifique-se de que o commit base está em uma árvore oficial de mantenedor/mainline
-e não em alguma árvore interna acessível apenas por você - caso contrário seria
-inútil.
+Certifique-se de que o commit base está em uma árvore oficial de
+mantenedor/mainline e não em alguma árvore interna acessível apenas por você -
+caso contrário seria inútil.
 
 Ferramentas
 -----------
@@ -926,8 +940,8 @@ Referências
 Andrew Morton, "The perfect patch" (tpp).
   <https://www.ozlabs.org/~akpm/stuff/tpp.txt>
 
-Jeff Garzik, "Linux kernel patch submission format".
-  <https://web.archive.org/web/20180829112450/http://linux.yyz.us/patch-format.html>
+Jeff Garzik, "`Linux kernel patch submission format <https://web.archive.org/
+web/20180829112450/http://linux.yyz.us/patch-format.html>`_".
 
 Greg Kroah-Hartman, "How to piss off a kernel subsystem maintainer".
   <http://www.kroah.com/log/linux/maintainer.html>

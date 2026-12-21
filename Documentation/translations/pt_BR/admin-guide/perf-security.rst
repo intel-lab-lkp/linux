@@ -23,28 +23,30 @@ categorias:
    monitoramento de desempenho incluindo tempo de experimento, configuração de
    eventos, parâmetros de linha de comando do Perf, etc.
 
-2. Caminhos de módulos de usuário e de kernel e seus endereços de carregamento com
-   tamanhos, nomes de processos e threads com seus PIDs e TIDs, registros de data
-   e hora (timestamps) para eventos capturados de hardware e software.
+2. Caminhos de módulos de usuário e de kernel e seus endereços de carregamento
+   com tamanhos, nomes de processos e threads com seus PIDs e TIDs, registros de
+   data e hora (timestamps) para eventos capturados de hardware e software.
 
-3. Conteúdo de contadores de software do kernel (por exemplo, para trocas de contexto,
-   falhas de página, migrações de CPU), contadores arquiteturais de desempenho de
-   hardware (PMC) [8]_ e registradores específicos de modelo (MSR) [9]_ que fornecem
-   métricas de execução para várias partes monitoradas do sistema (por exemplo,
-   controlador de memória (IMC), interconexão (QPI/UPI) ou contadores uncore
-   periféricos (PCIe)) sem atribuição direta a qualquer estado de contexto de execução.
+3. Conteúdo de contadores de software do kernel (por exemplo, para trocas de
+   contexto, falhas de página, migrações de CPU), contadores arquiteturais de
+   desempenho de hardware (PMC) [8]_ e registradores específicos de modelo (MSR)
+   [9]_ que fornecem métricas de execução para várias partes monitoradas do
+   sistema (por exemplo, controlador de memória (IMC), interconexão (QPI/UPI) ou
+   contadores uncore periféricos (PCIe)) sem atribuição direta a qualquer estado
+   de contexto de execução.
 
 4. Conteúdo de registradores de contexto de execução arquiteturais (por exemplo,
    RIP, RSP, RBP em x86_64), endereços de memória e dados de espaço de usuário
    e de kernel de processos, conteúdo de vários MSRs arquiteturais que capturam
    dados desta categoria.
 
-Dados que pertencem à quarta categoria podem conter potencialmente dados confidenciais
-do processo. Se as PMUs em alguns modos de monitoramento capturam valores de registradores
-de contexto de execução ou dados da memória do processo, o acesso a esses modos de
-monitoramento precisa ser ordenado e protegido adequadamente. Portanto, as operações de
-monitoramento de desempenho e observabilidade do perf_events são objeto de gerenciamento
-de controle de acesso de segurança [5]_ .
+Dados que pertencem à quarta categoria podem conter potencialmente dados
+confidenciais do processo. Se as PMUs em alguns modos de monitoramento capturam
+valores de registradores de contexto de execução ou dados da memória do
+processo, o acesso a esses modos de monitoramento precisa ser ordenado e
+protegido adequadamente. Portanto, as operações de monitoramento de desempenho e
+observabilidade do perf_events são objeto de gerenciamento de controle de acesso
+de segurança [5]_ .
 
 Controle de acesso do perf_events
 ---------------------------------
@@ -57,9 +59,9 @@ ignoram todas as verificações de permissão de segurança do kernel, de modo q
 o monitoramento de desempenho do perf_events está totalmente disponível para
 processos privilegiados sem restrições de acesso, escopo e recursos.
 
-Processos não privilegiados estão sujeitos a uma verificação completa de permissão
-de segurança com base nas credenciais do processo [5]_ (geralmente: UID efetivo,
-GID efetivo e lista de grupos suplementares).
+Processos não privilegiados estão sujeitos a uma verificação completa de
+permissão de segurança com base nas credenciais do processo [5]_ (geralmente:
+UID efetivo, GID efetivo e lista de grupos suplementares).
 
 O Linux divide os privilégios tradicionalmente associados ao superusuário em
 unidades distintas, conhecidas como capacidades (capabilities) [6]_ , que podem
@@ -69,21 +71,21 @@ arquivos de usuários não privilegiados.
 Processos não privilegiados com a capacidade CAP_PERFMON habilitada são tratados
 como processos privilegiados em relação às operações de monitoramento de
 desempenho e observabilidade do perf_events, contornando, assim, as verificações
-de permissões de *escopo* no kernel. A CAP_PERFMON implementa o princípio do menor
-privilégio [13]_ (POSIX 1003.1e: 2.2.2.39) para operações de monitoramento de
-desempenho e observabilidade no kernel e fornece uma abordagem segura para o
+de permissões de *escopo* no kernel. A CAP_PERFMON implementa o princípio do
+menor privilégio [13]_ (POSIX 1003.1e: 2.2.2.39) para operações de monitoramento
+de desempenho e observabilidade no kernel e fornece uma abordagem segura para o
 monitoramento de desempenho e observabilidade no sistema.
 
-Por motivos de compatibilidade retroativa, o acesso às operações de monitoramento
-e observabilidade do perf_events também é aberto para processos privilegiados com
-CAP_SYS_ADMIN, mas o uso de CAP_SYS_ADMIN para casos de uso de monitoramento e
-observabilidade seguros é desencorajado em relação à capacidade CAP_PERFMON.
-Se os registros de auditoria do sistema [14]_ para um processo usando a API de
-chamada de sistema perf_events contiverem registros de negação para a obtenção de
-ambas as capacidades CAP_PERFMON e CAP_SYS_ADMIN, fornecer ao processo apenas a
-capacidade CAP_PERFMON é recomendado como a abordagem segura preferida para resolver
-o log duplo de negação de acesso relacionado ao uso de monitoramento de desempenho
-e observabilidade.
+Por motivos de compatibilidade retroativa, o acesso às operações de
+monitoramento e observabilidade do perf_events também é aberto para processos
+privilegiados com CAP_SYS_ADMIN, mas o uso de CAP_SYS_ADMIN para casos de uso de
+monitoramento e observabilidade seguros é desencorajado em relação à capacidade
+CAP_PERFMON. Se os registros de auditoria do sistema [14]_ para um processo
+usando a API de chamada de sistema perf_events contiverem registros de negação
+para a obtenção de ambas as capacidades CAP_PERFMON e CAP_SYS_ADMIN, fornecer ao
+processo apenas a capacidade CAP_PERFMON é recomendado como a abordagem segura
+preferida para resolver o log duplo de negação de acesso relacionado ao uso de
+monitoramento de desempenho e observabilidade.
 
 Antes do Linux v5.9, processos não privilegiados que usavam a chamada de sistema
 perf_events também estavam sujeitos à verificação do modo de acesso ptrace
@@ -96,22 +98,23 @@ processos executem operações de monitoramento de desempenho e observabilidade.
 Outras capacidades concedidas a processos não privilegiados podem efetivamente
 permitir a captura de dados adicionais necessários para análises posteriores de
 desempenho de processos monitorados ou do sistema. Por exemplo, a capacidade
-CAP_SYSLOG permite a leitura de endereços de memória do espaço de kernel a partir
-do arquivo /proc/kallsyms.
+CAP_SYSLOG permite a leitura de endereços de memória do espaço de kernel a
+partir do arquivo /proc/kallsyms.
 
 Grupos de usuários privilegiados do Perf
 ----------------------------------------
 
 Mecanismos de capacidades, arquivos privilegiados desprovidos de capacidade
 (capability-dumb) [6]_, ACLs de sistema de arquivos [10]_ e o utilitário
-sudo [15]_ podem ser usados para criar grupos dedicados de usuários privilegiados
-do Perf com permissão para executar monitoramento de desempenho e observabilidade
-sem limites. As etapas a seguir podem ser seguidas para criar esses grupos de
-usuários privilegiados do Perf.
+sudo [15]_ podem ser usados para criar grupos dedicados de usuários
+privilegiados do Perf com permissão para executar monitoramento de desempenho e
+observabilidade sem limites. As etapas a seguir podem ser seguidas para criar
+esses grupos de usuários privilegiados do Perf.
 
 1. Crie o grupo perf_users de usuários privilegiados do Perf, atribua o grupo
-   perf_users ao executável da ferramenta Perf e restrinja o acesso ao executável
-   para outros usuários no sistema que não estejam no grupo perf_users:
+   perf_users ao executável da ferramenta Perf e restrinja o acesso ao
+   executável para outros usuários no sistema que não estejam no grupo
+   perf_users:
 
 ::
 
@@ -137,27 +140,29 @@ usuários privilegiados do Perf.
    # getcap perf
    perf = cap_sys_ptrace,cap_syslog,cap_perfmon+ep
 
-Se a libcap [16]_ instalada ainda não oferecer suporte a "cap_perfmon", use "38",
-ou seja:
+Se a libcap [16]_ instalada ainda não oferecer suporte a "cap_perfmon", use
+"38", ou seja:
 
 ::
 
    # setcap "38,cap_ipc_lock,cap_sys_ptrace,cap_syslog=ep" perf
 
 Observe que você pode precisar incluir 'cap_ipc_lock' na combinação para
-ferramentas como 'perf top'; alternativamente, use 'perf top -m N' para reduzir a
-memória que ele usa para o buffer de anel (ring buffer) do perf; consulte a seção
-de alocação de memória abaixo.
+ferramentas como 'perf top'; alternativamente, use 'perf top -m N' para reduzir
+a memória que ele usa para o buffer de anel (ring buffer) do perf; consulte a
+seção de alocação de memória abaixo.
 
-O uso de uma libcap sem suporte a CAP_PERFMON fará com que cap_get_flag(caps, 38,
-CAP_EFFECTIVE, &val) falhe, o que fará com que o evento padrão seja 'cycles:u',
-portanto, como solução alternativa, solicite explicitamente o evento 'cycles', ou seja:
+O uso de uma libcap sem suporte a CAP_PERFMON fará com que cap_get_flag(caps,
+38, CAP_EFFECTIVE, &val) falhe, o que fará com que o evento padrão seja
+'cycles:u', portanto, como solução alternativa, solicite explicitamente o evento
+'cycles', ou seja:
 
 ::
 
   # perf top -e cycles
 
-Para obter amostras do kernel e do usuário com um binário do perf com apenas CAP_PERFMON.
+Para obter amostras do kernel e do usuário com um binário do perf com apenas
+CAP_PERFMON.
 
 Como resultado, os membros do grupo perf_users são capazes de conduzir
 monitoramento de desempenho e observabilidade utilizando a funcionalidade do
@@ -170,9 +175,9 @@ nosuid ou atributos estendidos não são suportados pelo sistema de arquivos), a
 criação de um ambiente privilegiado por capacidades, naturalmente um shell, é
 possível. O shell fornece aos processos herdados a CAP_PERFMON e outras
 capacidades necessárias para que operações de monitoramento de desempenho e
-observabilidade estejam disponíveis no ambiente sem limites. O acesso ao ambiente
-pode ser aberto via utilitário sudo apenas para membros do grupo perf_users. Para
-criar tal ambiente:
+observabilidade estejam disponíveis no ambiente sem limites. O acesso ao
+ambiente pode ser aberto via utilitário sudo apenas para membros do grupo
+perf_users. Para criar tal ambiente:
 
 1. Crie um script shell que utilize o utilitário capsh [16]_ para atribuir a
    CAP_PERFMON e outras capacidades necessárias no conjunto de capacidades
@@ -198,9 +203,9 @@ criar tal ambiente:
    %perf_users    ALL=/usr/local/bin/perf.shell
 
 3. Verifique se os membros do grupo perf_users têm acesso ao shell privilegiado
-   e têm a CAP_PERFMON e outras capacidades necessárias habilitadas nos conjuntos
-   de capacidades permitidas (permitted), efetivas (effective) e ambiente (ambient)
-   de um processo herdado:
+   e têm a CAP_PERFMON e outras capacidades necessárias habilitadas nos
+   conjuntos de capacidades permitidas (permitted), efetivas (effective) e
+   ambiente (ambient) de um processo herdado:
 
 ::
 
@@ -234,34 +239,35 @@ privilegiados é governado pela configuração perf_event_paranoid [2]_ :
 -1:
      Não impõe restrições de *escopo* e *acesso* ao uso do monitoramento de
      desempenho do perf_events. O limite de travamento perf_event_mlock_kb [2]_
-     por usuário e por CPU é ignorado ao alocar buffers de memória para armazenar
-     dados de desempenho. Este é o modo menos seguro, pois o *escopo* monitorado
-     permitido é maximizado e nenhum limite específico do perf_events é imposto
-     aos *recursos* alocados para o monitoramento de desempenho.
+     por usuário e por CPU é ignorado ao alocar buffers de memória para
+     armazenar dados de desempenho. Este é o modo menos seguro, pois o *escopo*
+     monitorado permitido é maximizado e nenhum limite específico do perf_events
+     é imposto aos *recursos* alocados para o monitoramento de desempenho.
 
 >=0:
      O *escopo* inclui o monitoramento de desempenho por processo e em todo o
      sistema, mas exclui o monitoramento de tracepoints brutos e tracepoints de
      funções do ftrace. Eventos de CPU e do sistema ocorridos durante a execução
-     no espaço de usuário ou no espaço de kernel podem ser monitorados e capturados
-     para análise posterior. O limite de travamento perf_event_mlock_kb por usuário
-     e por CPU é imposto, mas ignorado para processos não privilegiados com a
-     capacidade CAP_IPC_LOCK [6]_ .
+     no espaço de usuário ou no espaço de kernel podem ser monitorados e
+     capturados para análise posterior. O limite de travamento
+     perf_event_mlock_kb por usuário e por CPU é imposto, mas ignorado para
+     processos não privilegiados com a capacidade CAP_IPC_LOCK [6]_ .
 
 >=1:
-     O *escopo* inclui apenas o monitoramento de desempenho por processo e exclui
-     o monitoramento de desempenho em todo o sistema. Eventos de CPU e do sistema
-     ocorridos durante a execução no espaço de usuário ou no espaço de kernel podem
-     ser monitorados e capturados para análise posterior. O limite de travamento
-     perf_event_mlock_kb por usuário e por CPU é imposto, mas ignorado para
-     processos não privilegiados com a capacidade CAP_IPC_LOCK.
+     O *escopo* inclui apenas o monitoramento de desempenho por processo e
+     exclui o monitoramento de desempenho em todo o sistema. Eventos de CPU e do
+     sistema ocorridos durante a execução no espaço de usuário ou no espaço de
+     kernel podem ser monitorados e capturados para análise posterior. O limite
+     de travamento perf_event_mlock_kb por usuário e por CPU é imposto, mas
+     ignorado para processos não privilegiados com a capacidade CAP_IPC_LOCK.
 
 >=2:
-     O *escopo* inclui apenas o monitoramento de desempenho por processo. Eventos
-     de CPU e do sistema ocorridos durante a execução apenas no espaço de usuário
-     podem ser monitorados e capturados para análise posterior. O limite de
-     travamento perf_event_mlock_kb por usuário e por CPU é imposto, mas ignorado
-     para processos não privilegiados com a capacidade CAP_IPC_LOCK.
+     O *escopo* inclui apenas o monitoramento de desempenho por processo.
+     Eventos de CPU e do sistema ocorridos durante a execução apenas no espaço
+     de usuário podem ser monitorados e capturados para análise posterior. O
+     limite de travamento perf_event_mlock_kb por usuário e por CPU é imposto,
+     mas ignorado para processos não privilegiados com a capacidade
+     CAP_IPC_LOCK.
 
 Controle de recursos
 --------------------
@@ -269,43 +275,46 @@ Controle de recursos
 Descritores de arquivo abertos
 ++++++++++++++++++++++++++++++
 
-A API de chamada de sistema perf_events [2]_ aloca descritores de arquivo para cada
-evento de PMU configurado. Descritores de arquivos abertos são um recurso contabilizado
-por processo e governado pelo limite RLIMIT_NOFILE [11]_ (ulimit -n), que geralmente é
-derivado do processo do shell de login. Ao configurar a coleta do Perf para uma longa
-lista de eventos em um sistema de servidor grande, esse limite pode ser facilmente
-atingido, impedindo a configuração de monitoramento necessária. O limite RLIMIT_NOFILE
-pode ser aumentado por usuário modificando o conteúdo do arquivo limits.conf [12]_ .
-Normalmente, uma sessão de amostragem do Perf (perf record) requer uma quantidade de
-descritores de arquivos perf_event abertos que não seja inferior ao número de eventos
+A API de chamada de sistema perf_events [2]_ aloca descritores de arquivo para
+cada evento de PMU configurado. Descritores de arquivos abertos são um recurso
+contabilizado por processo e governado pelo limite RLIMIT_NOFILE [11]_ (ulimit
+-n), que geralmente é derivado do processo do shell de login. Ao configurar a
+coleta do Perf para uma longa lista de eventos em um sistema de servidor grande,
+esse limite pode ser facilmente atingido, impedindo a configuração de
+monitoramento necessária. O limite RLIMIT_NOFILE pode ser aumentado por usuário
+modificando o conteúdo do arquivo limits.conf [12]_ . Normalmente, uma sessão de
+amostragem do Perf (perf record) requer uma quantidade de descritores de
+arquivos perf_event abertos que não seja inferior ao número de eventos
 monitorados multiplicado pelo número de CPUs monitoradas.
 
 Alocação de memória
 +++++++++++++++++++
 
-A quantidade de memória disponível para processos de usuário para captura de dados
-de monitoramento de desempenho é governada pela configuração perf_event_mlock_kb [2]_ .
-Esta configuração de recurso específica do perf_event define os limites gerais de
-memória por CPU permitidos para mapeamento pelos processos de usuário para executar
-o monitoramento de desempenho. A configuração essencialmente estende o limite
-RLIMIT_MEMLOCK [11]_ , mas apenas para regiões de memória mapeadas especificamente
-para a captura de eventos de desempenho monitorados e dados relacionados.
+A quantidade de memória disponível para processos de usuário para captura de
+dados de monitoramento de desempenho é governada pela configuração
+perf_event_mlock_kb [2]_ . Esta configuração de recurso específica do perf_event
+define os limites gerais de memória por CPU permitidos para mapeamento pelos
+processos de usuário para executar o monitoramento de desempenho. A configuração
+essencialmente estende o limite RLIMIT_MEMLOCK [11]_ , mas apenas para regiões
+de memória mapeadas especificamente para a captura de eventos de desempenho
+monitorados e dados relacionados.
 
-Por exemplo, se uma máquina tiver oito núcleos e o limite perf_event_mlock_kb estiver
-definido como 516 KiB, então um processo de usuário receberá 516 KiB * 8 = 4128 KiB
-de memória acima do limite RLIMIT_MEMLOCK (ulimit -l) para buffers mmap do perf_event.
-Em particular, isso significa que, se o usuário desejar iniciar dois ou mais processos
-de monitoramento de desempenho, ele deverá distribuir manualmente os 4128 KiB disponíveis
-entre os processos de monitoramento, por exemplo, usando a opção do modo de gravação
---mmap-pages do Perf. Caso contrário, o primeiro processo de monitoramento de desempenho
-iniciado alocará todos os 4128 KiB disponíveis e os outros processos falharão em prosseguir
-devido à falta de memória.
+Por exemplo, se uma máquina tiver oito núcleos e o limite perf_event_mlock_kb
+estiver definido como 516 KiB, então um processo de usuário receberá 516 KiB * 8
+= 4128 KiB de memória acima do limite RLIMIT_MEMLOCK (ulimit -l) para buffers
+mmap do perf_event. Em particular, isso significa que, se o usuário desejar
+iniciar dois ou mais processos de monitoramento de desempenho, ele deverá
+distribuir manualmente os 4128 KiB disponíveis entre os processos de
+monitoramento, por exemplo, usando a opção do modo de gravação --mmap-pages do
+Perf. Caso contrário, o primeiro processo de monitoramento de desempenho
+iniciado alocará todos os 4128 KiB disponíveis e os outros processos falharão em
+prosseguir devido à falta de memória.
 
-As restrições de recursos RLIMIT_MEMLOCK e perf_event_mlock_kb são ignoradas para
-processos com a capacidade CAP_IPC_LOCK. Assim, usuários privilegiados de
-perf_events/Perf podem receber memória acima das restrições para fins de monitoramento
-de desempenho de perf_events/Perf fornecendo a capacidade CAP_IPC_LOCK ao executável
-do Perf.
+As restrições de recursos RLIMIT_MEMLOCK e perf_event_mlock_kb são ignoradas
+para processos com a capacidade CAP_IPC_LOCK. Assim, usuários privilegiados de
+perf_events/Perf podem receber memória acima das restrições para fins de
+monitoramento de desempenho de perf_events/Perf fornecendo a capacidade
+CAP_IPC_LOCK ao executável do Perf.
 
 Bibliografia
 ------------

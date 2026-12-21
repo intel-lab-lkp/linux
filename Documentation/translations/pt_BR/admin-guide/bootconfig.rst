@@ -11,8 +11,8 @@ Visão geral
 
 A configuração de boot expande a linha de comando atual do kernel para suportar
 dados adicionais de chave-valor ao inicializar o kernel de forma eficiente.
-Isso permite que os administradores passem um arquivo de configuração estruturado
-por chaves.
+Isso permite que os administradores passem um arquivo de configuração
+estruturado por chaves.
 
 Sintaxe do arquivo de configuração
 ==================================
@@ -23,17 +23,17 @@ conectados por ``=``. A string de valor deve ser terminada pelos seguintes
 delimitadores descritos abaixo.
 
 Cada palavra-chave deve conter apenas letras do alfabeto, números, traço (``-``)
-ou sublinhado (``_``). E cada valor contém apenas caracteres imprimíveis ou espaços,
-exceto delimitadores como ponto e vírgula (``;``), quebra de linha (``\n``),
-vírgula (``,``), cerquilha (``#``) e chave de fechamento (``}``).
+ou sublinhado (``_``). E cada valor contém apenas caracteres imprimíveis ou
+espaços, exceto delimitadores como ponto e vírgula (``;``), quebra de linha
+(``\n``), vírgula (``,``), cerquilha (``#``) e chave de fechamento (``}``).
 
-Se o ``=`` for seguido por espaços em branco até um desses delimitadores, a chave
-será atribuída a um valor vazio.
+Se o ``=`` for seguido por espaços em branco até um desses delimitadores, a
+chave será atribuída a um valor vazio.
 
-Para arrays, os valores do array são separados por vírgula (``,``), e comentários
-e quebras de linha com nova linha (``\n``) são permitidos entre os valores do array
-para facilitar a legibilidade. Assim, a primeira entrada do array deve estar na
-mesma linha da chave.::
+Para arrays, os valores do array são separados por vírgula (``,``), e
+comentários e quebras de linha com nova linha (``\n``) são permitidos entre os
+valores do array para facilitar a legibilidade. Assim, a primeira entrada do
+array deve estar na mesma linha da chave.::
 
   CHAVE[.PALAVRA[...]] = VALOR[, VALOR2[...]][;]
 
@@ -80,8 +80,8 @@ Por exemplo::
  foo = bar, baz
  foo = qux  # !ERRO! não podemos redefinir a mesma chave
 
-Se você quiser atualizar o valor, deve usar o operador de substituição (override)
-``:=`` explicitamente. Por exemplo::
+Se você quiser atualizar o valor, deve usar o operador de substituição
+(override) ``:=`` explicitamente. Por exemplo::
 
  foo = bar, baz
  foo := qux
@@ -131,8 +131,9 @@ No programa (e em /proc/bootconfig), ele será exibido conforme abaixo::
 Comentários
 -----------
 
-A sintaxe de configuração aceita comentários no estilo shell-script. Os comentários
-iniciados com cerquilha ("#") até a quebra de linha ("\n") serão ignorados.
+A sintaxe de configuração aceita comentários no estilo shell-script. Os
+comentários iniciados com cerquilha ("#") até a quebra de linha ("\n") serão
+ignorados.
 
 ::
 
@@ -148,8 +149,8 @@ Isto é analisado como abaixo::
  bar = 1, 2, 3
 
 Observe que você NÃO pode colocar um comentário ou uma quebra de linha entre o
-valor e o delimitador (``,`` ou ``;``). Isso significa que a seguinte configuração
-possui um erro de sintaxe::
+valor e o delimitador (``,`` ou ``;``). Isso significa que a seguinte
+configuração possui um erro de sintaxe::
 
  key = 1 # comentário
        ,2
@@ -168,8 +169,8 @@ Cada par chave-valor é mostrado em cada linha no seguinte formato::
 Inicializando o kernel com um Boot Config
 =========================================
 
-Existem duas opções para inicializar o kernel com bootconfig: anexar o bootconfig
-à imagem initrd ou embuti-lo no próprio kernel.
+Existem duas opções para inicializar o kernel com bootconfig: anexar o
+bootconfig à imagem initrd ou embuti-lo no próprio kernel.
 
 Anexando um Boot Config ao Initrd
 ---------------------------------
@@ -181,29 +182,32 @@ abaixo.
 
 [initrd][bootconfig][padding][size(le32)][checksum(le32)][#BOOTCONFIG\n]
 
-Os campos de tamanho (size) e checksum são valores de 32 bits sem sinal em little endian.
+Os campos de tamanho (size) e checksum são valores de 32 bits sem sinal em
+little endian.
 
 Quando a configuração de boot é adicionada à imagem do initrd, o tamanho total
 do arquivo é alinhado a 4 bytes. Para preencher a lacuna, caracteres nulos
-(``\0``) serão adicionados. Assim, ``size`` é o comprimento do arquivo bootconfig
-+ bytes de preenchimento.
+(``\0``) serão adicionados. Assim, ``size`` é o comprimento do arquivo
+bootconfig + bytes de preenchimento.
 
 O kernel Linux decodifica a última parte da imagem do initrd na memória para
 obter os dados de configuração de boot.
 Por causa desse método "piggyback", não há necessidade de alterar ou atualizar o
-carregador de inicialização (boot loader) e a própria imagem do kernel, desde que
-o boot loader passe o tamanho correto do arquivo initrd. Se, por qualquer motivo,
-o boot loader passar um tamanho maior, o kernel não conseguirá encontrar os
-dados do bootconfig.
+carregador de inicialização (boot loader) e a própria imagem do kernel, desde
+que o boot loader passe o tamanho correto do arquivo initrd. Se, por qualquer
+motivo, o boot loader passar um tamanho maior, o kernel não conseguirá encontrar
+os dados do bootconfig.
 
 Para realizar esta operação, o kernel Linux fornece o comando ``bootconfig`` sob
 tools/bootconfig, que permite ao administrador aplicar ou excluir o arquivo de
-configuração na/da imagem do initrd. Você pode compilá-lo com o seguinte comando::
+configuração na/da imagem do initrd. Você pode compilá-lo com o seguinte
+comando::
 
  # make -C tools/bootconfig
 
 Para adicionar seu arquivo de configuração de boot à imagem do initrd, execute o
-bootconfig conforme abaixo (dados antigos são removidos automaticamente se existirem)::
+bootconfig conforme abaixo (dados antigos são removidos automaticamente se
+existirem)::
 
  # tools/bootconfig/bootconfig -a your-config /boot/initrd.img-X.Y.Z
 
@@ -211,9 +215,9 @@ Para remover a configuração da imagem, você pode usar a opção -d como abaix
 
  # tools/bootconfig/bootconfig -d /boot/initrd.img-X.Y.Z
 
-Em seguida, adicione "bootconfig" na linha de comando normal do kernel para instruir
-o kernel a procurar pelo bootconfig no final do arquivo initrd.
-Como alternativa, compile seu kernel com a opção Kconfig ``CONFIG_BOOT_CONFIG_FORCE``
+Em seguida, adicione "bootconfig" na linha de comando normal do kernel para
+instruir o kernel a procurar pelo bootconfig no final do arquivo initrd. Como
+alternativa, compile seu kernel com a opção Kconfig ``CONFIG_BOOT_CONFIG_FORCE``
 selecionada.
 
 Embutindo um Boot Config no kernel
@@ -230,9 +234,9 @@ kernel com as seguintes configurações::
 relativo para o arquivo bootconfig a partir da árvore de código-fonte ou da
 árvore de objetos. O kernel o embutirá como o bootconfig padrão.
 
-Assim como ao anexar o bootconfig ao initrd, você precisa da opção ``bootconfig``
-na linha de comando do kernel para habilitar o bootconfig embutido ou,
-alternativamente, compilar seu kernel com a opção Kconfig
+Assim como ao anexar o bootconfig ao initrd, você precisa da opção
+``bootconfig`` na linha de comando do kernel para habilitar o bootconfig
+embutido ou, alternativamente, compilar seu kernel com a opção Kconfig
 ``CONFIG_BOOT_CONFIG_FORCE`` selecionada.
 
 Observe que, mesmo se você definir esta opção, poderá sobrescrever o bootconfig
@@ -248,21 +252,22 @@ tratadores de parâmetros iniciais (early parameters) (``mem=``, ``earlycon=``,
 subárvore ``kernel`` embutida.
 
 A opção ``CONFIG_CMDLINE_FROM_BOOTCONFIG`` resolve isso renderizando a subárvore
-``kernel`` de ``CONFIG_BOOT_CONFIG_EMBED_FILE`` em uma string de cmdline plana em
-tempo de compilação do kernel (via ``tools/bootconfig -C``) e prefixando-a a
+``kernel`` de ``CONFIG_BOOT_CONFIG_EMBED_FILE`` em uma string de cmdline plana
+em tempo de compilação do kernel (via ``tools/bootconfig -C``) e prefixando-a a
 ``boot_command_line`` durante a configuração arquitetural inicial, de modo que
 as chaves fiquem visíveis para ``parse_early_param()``.
 
-A opção requer ``CONFIG_BOOT_CONFIG_EMBED=y``, um ``CONFIG_BOOT_CONFIG_EMBED_FILE``
-não vazio, ``CONFIG_CMDLINE`` vazio e uma arquitetura que selecione
-``CONFIG_ARCH_SUPPORTS_CMDLINE_FROM_BOOTCONFIG``. Atualmente apenas x86 a seleciona;
-em outras arquiteturas, o bootconfig embutido ainda funciona, mas apenas por meio
-do analisador tardio em tempo de execução.
+A opção requer ``CONFIG_BOOT_CONFIG_EMBED=y``, um
+``CONFIG_BOOT_CONFIG_EMBED_FILE`` não vazio, ``CONFIG_CMDLINE`` vazio e uma
+arquitetura que selecione ``CONFIG_ARCH_SUPPORTS_CMDLINE_FROM_BOOTCONFIG``.
+Atualmente apenas x86 a seleciona; em outras arquiteturas, o bootconfig embutido
+ainda funciona, mas apenas por meio do analisador tardio em tempo de execução.
 
 A mesma ativação explícita de ``bootconfig`` se aplica como em outros lugares:
 as chaves renderizadas são prefixadas apenas quando ``bootconfig`` (em qualquer
-forma) aparece na linha de comando do kernel, ou quando ``CONFIG_BOOT_CONFIG_FORCE``
-está definido, cujo padrão é ``y`` quando ``CONFIG_BOOT_CONFIG_EMBED`` está definido.
+forma) aparece na linha de comando do kernel, ou quando
+``CONFIG_BOOT_CONFIG_FORCE`` está definido, cujo padrão é ``y`` quando
+``CONFIG_BOOT_CONFIG_EMBED`` está definido.
 
 Por exemplo, dado::
 
@@ -276,12 +281,13 @@ de comando do carregador de inicialização, com os valores visíveis para os
 tratadores analisados precocemente. Valores separados por vírgula ainda são
 expandidos em múltiplas entradas de linha de comando de acordo com a convenção
 de array do bootconfig -- o ``kernel.earlycon = "uart8250,io,0x3f8"`` embutido
-deve estar entre aspas para resultar em uma única entrada ``earlycon=``, exatamente
-como no analisador em tempo de execução.
+deve estar entre aspas para resultar em uma única entrada ``earlycon=``,
+exatamente como no analisador em tempo de execução.
 
 Se a string renderizada não couber em ``COMMAND_LINE_SIZE`` juntamente com a
 linha de comando existente, o prefixo será ignorado e um erro será registrado,
-de modo que um bootconfig embutido superdimensionado não possa travar a inicialização.
+de modo que um bootconfig embutido superdimensionado não possa travar a
+inicialização.
 
 Interação com outras fontes de linha de comando e bootconfig
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -290,8 +296,8 @@ Com ``CONFIG_CMDLINE_FROM_BOOTCONFIG=y``, a subárvore ``kernel`` renderizada
 comporta-se como uma linha de comando em tempo de compilação (semelhante a
 ``CONFIG_CMDLINE``), e não como uma fonte de bootconfig. Ela é prefixada a
 ``boot_command_line`` em ``setup_arch()``, antes de ``parse_early_param()`` e
-muito antes de o analisador em tempo de execução inspecionar um initrd. As opções
-podem chegar ao kernel a partir de até quatro locais:
+muito antes de o analisador em tempo de execução inspecionar um initrd. As
+opções podem chegar ao kernel a partir de até quatro locais:
 
 - Linha de comando do carregador de inicialização (bootloader): os argumentos
   que o carregador de inicialização passa. A linha de comando embutida é
@@ -310,30 +316,31 @@ podem chegar ao kernel a partir de até quatro locais:
   nenhum bootconfig do initrd estiver presente. Visível em /proc/cmdline e
   /proc/bootconfig.
 
-Assim, com esta opção, os valores ``kernel.*`` embutidos têm precedência sobre os
-valores ``kernel.*`` de um bootconfig do initrd: para parâmetros iniciais, o initrd
-ainda não foi analisado e, para parâmetros comuns, as chaves embutidas chegam mais
-tarde na linha de comando. Se você precisa que um bootconfig do initrd sobrescreva
-as chaves ``kernel.*`` embutidas, deixe esta opção desativada e confie no analisador
-em tempo de execução.
+Assim, com esta opção, os valores ``kernel.*`` embutidos têm precedência sobre
+os valores ``kernel.*`` de um bootconfig do initrd: para parâmetros iniciais, o
+initrd ainda não foi analisado e, para parâmetros comuns, as chaves embutidas
+chegam mais tarde na linha de comando. Se você precisa que um bootconfig do
+initrd sobrescreva as chaves ``kernel.*`` embutidas, deixe esta opção desativada
+e confie no analisador em tempo de execução.
 
 A string renderizada faz parte da linha de comando, portanto aparece em
 /proc/cmdline. Ela deliberadamente não é mostrada em /proc/bootconfig: esse
 arquivo continua relatando a árvore de bootconfig analisada -- o bootconfig do
-initrd se presente, caso contrário o bootconfig embutido -- independentemente de a
-renderização da linha de comando em tempo de compilação estar ativada.
+initrd se presente, caso contrário o bootconfig embutido -- independentemente de
+a renderização da linha de comando em tempo de compilação estar ativada.
 
 Parâmetros do kernel via Boot Config
 ====================================
 
 Além da linha de comando do kernel, a configuração de boot pode ser usada para
-passar os parâmetros do kernel. Todos os pares chave-valor sob a chave ``kernel``
-serão passados diretamente para a linha de comando do kernel. Além disso, os pares
-chave-valor sob ``init`` serão passados para o processo init via linha de comando.
-Os parâmetros são concatenados com a string de linha de comando do kernel fornecida
-pelo usuário na seguinte ordem, de modo que o parâmetro de linha de comando possa
-sobrescrever os parâmetros de bootconfig (isso depende de como o subsistema lida com
-parâmetros, mas em geral, o parâmetro anterior será sobrescrito pelo posterior)::
+passar os parâmetros do kernel. Todos os pares chave-valor sob a chave
+``kernel`` serão passados diretamente para a linha de comando do kernel. Além
+disso, os pares chave-valor sob ``init`` serão passados para o processo init via
+linha de comando. Os parâmetros são concatenados com a string de linha de
+comando do kernel fornecida pelo usuário na seguinte ordem, de modo que o
+parâmetro de linha de comando possa sobrescrever os parâmetros de bootconfig
+(isso depende de como o subsistema lida com parâmetros, mas em geral, o
+parâmetro anterior será sobrescrito pelo posterior)::
 
  [bootconfig params][cmdline params] -- [bootconfig init params][cmdline init params]
 
@@ -362,18 +369,18 @@ A linha de comando final do kernel será a seguinte::
 Limitações do arquivo de configuração
 =====================================
 
-Atualmente, o tamanho máximo da configuração é de 32 KB e o total de palavras-chave
-(não entradas de chave-valor) deve ser inferior a 1024 nós.
-Nota: este não é o número de entradas, mas de nós; uma entrada deve consumir mais
-de 2 nós (uma palavra-chave e um valor). Portanto, teoricamente, haverá até 512
-pares chave-valor. Se as chaves contiverem 3 palavras em média, poderá conter 256
-pares chave-valor. Na maioria dos casos, o número de itens de configuração estará
-abaixo de 100 entradas e será menor que 8 KB, o que seria suficiente.
-Se o número de nós exceder 1024, o analisador retornará um erro mesmo se o tamanho
+Atualmente, o tamanho máximo da configuração é de 32 KB e o total de
+palavras-chave (não entradas de chave-valor) deve ser inferior a 1024 nós. Nota:
+este não é o número de entradas, mas de nós; uma entrada deve consumir mais de 2
+nós (uma palavra-chave e um valor). Portanto, teoricamente, haverá até 512 pares
+chave-valor. Se as chaves contiverem 3 palavras em média, poderá conter 256
+pares chave-valor. Na maioria dos casos, o número de itens de configuração
+estará abaixo de 100 entradas e será menor que 8 KB, o que seria suficiente. Se
+o número de nós exceder 1024, o analisador retornará um erro mesmo se o tamanho
 do arquivo for menor que 32 KB. (Observe que esse tamanho máximo não inclui os
-caracteres nulos de preenchimento.)
-De qualquer forma, como o comando bootconfig verifica isso ao anexar uma configuração
-de boot à imagem initrd, o usuário pode perceber antes da inicialização.
+caracteres nulos de preenchimento.) De qualquer forma, como o comando bootconfig
+verifica isso ao anexar uma configuração de boot à imagem initrd, o usuário pode
+perceber antes da inicialização.
 
 
 APIs do Bootconfig
@@ -382,11 +389,11 @@ APIs do Bootconfig
 O usuário pode consultar ou iterar sobre pares chave-valor; também é possível
 encontrar um nó de chave raiz (prefixo) e encontrar chaves-valores sob esse nó.
 
-Se você tiver uma string de chave, poderá consultar o valor diretamente com a chave
-usando xbc_find_value(). Se quiser saber quais chaves existem no bootconfig, pode
-usar xbc_for_each_key_value() para iterar sobre os pares chave-valor.
-Observe que você precisa usar xbc_array_for_each_value() para acessar o valor de
-cada array, por exemplo::
+Se você tiver uma string de chave, poderá consultar o valor diretamente com a
+chave usando xbc_find_value(). Se quiser saber quais chaves existem no
+bootconfig, pode usar xbc_for_each_key_value() para iterar sobre os pares
+chave-valor. Observe que você precisa usar xbc_array_for_each_value() para
+acessar o valor de cada array, por exemplo::
 
  vnode = NULL;
  xbc_find_value("key.word", &vnode);
@@ -396,8 +403,8 @@ cada array, por exemplo::
     }
 
 Se você quiser focar em chaves que tenham uma string de prefixo, pode usar
-xbc_find_node() para encontrar um nó pela string de prefixo e iterar pelas chaves
-sob o nó de prefixo com xbc_node_for_each_key_value().
+xbc_find_node() para encontrar um nó pela string de prefixo e iterar pelas
+chaves sob o nó de prefixo com xbc_node_for_each_key_value().
 
 Mas o uso mais típico é obter o valor nomeado sob o prefixo ou obter o array
 nomeado sob o prefixo, como abaixo::
@@ -409,7 +416,8 @@ nomeado sob o prefixo, como abaixo::
     ...
  }
 
-Isso acessa um valor de "key.prefix.option" e um array de "key.prefix.array-option".
+Isso acessa um valor de "key.prefix.option" e um array de
+"key.prefix.array-option".
 
 O bloqueio (locking) não é necessário, pois após a inicialização, a configuração
 torna-se somente leitura. Todos os dados e chaves devem ser copiados se você

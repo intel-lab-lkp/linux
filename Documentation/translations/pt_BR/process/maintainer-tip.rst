@@ -7,9 +7,10 @@ O que é a árvore tip?
 ---------------------
 
 A árvore tip é uma coleção de vários subsistemas e áreas de
-desenvolvimento. A árvore tip é tanto uma árvore de desenvolvimento direto quanto uma
-árvore de agregação para várias árvores de sub-mantenedores. A URL gitweb da árvore tip
-é: https://git.kernel.org/pub/scm/linux/kernel/git/tip/tip.git
+desenvolvimento. A árvore tip é tanto uma árvore de desenvolvimento direto
+quanto uma árvore de agregação para várias árvores de sub-mantenedores. A URL
+gitweb da árvore tip é:
+https://git.kernel.org/pub/scm/linux/kernel/git/tip/tip.git
 
 A árvore tip contém os seguintes subsistemas:
 
@@ -22,15 +23,15 @@ A árvore tip contém os seguintes subsistemas:
      patches do KVM e XEN específicos para x86.
 
      Alguns subsistemas x86 têm seus próprios mantenedores além dos
-     mantenedores gerais do x86. Por favor, envie Cc para os mantenedores gerais do x86 em
-     patches que toquem em arquivos em arch/x86, mesmo quando não forem indicados
-     pelo arquivo MAINTAINER.
+     mantenedores gerais do x86. Por favor, envie Cc para os mantenedores gerais
+     do x86 em patches que toquem em arquivos em arch/x86, mesmo quando não
+     forem indicados pelo arquivo MAINTAINER.
 
      Note que ``x86@kernel.org`` não é uma lista de discussão. É meramente um
-     alias de e-mail que distribui mensagens para a equipe de mantenedores de nível superior
-     do x86. Por favor, sempre envie Cc para a lista de discussão do Linux Kernel (LKML)
-     ``linux-kernel@vger.kernel.org``, caso contrário, seu e-mail acabará apenas nas
-     caixas de entrada privadas dos mantenedores.
+     alias de e-mail que distribui mensagens para a equipe de mantenedores de
+     nível superior do x86. Por favor, sempre envie Cc para a lista de discussão
+     do Linux Kernel (LKML) ``linux-kernel@vger.kernel.org``, caso contrário,
+     seu e-mail acabará apenas nas caixas de entrada privadas dos mantenedores.
 
    - **Scheduler**
 
@@ -49,9 +50,9 @@ A árvore tip contém os seguintes subsistemas:
 
      - o desenvolvimento do núcleo de interrupções ocorre na branch irq/core
 
-     - o desenvolvimento do driver de chip de interrupção também ocorre na branch
-       irq/core, mas os patches geralmente são aplicados em uma árvore de mantenedor
-       separada e depois agregados na irq/core
+     - o desenvolvimento do driver de chip de interrupção também ocorre na
+       branch irq/core, mas os patches geralmente são aplicados em uma árvore de
+       mantenedor separada e depois agregados na irq/core
 
    - **Tempo, timers, timekeeping, NOHZ e drivers de chip relacionados**:
 
@@ -60,10 +61,11 @@ A árvore tip contém os seguintes subsistemas:
        uma árvore de mantenedor separada e depois agregados na timers/core
 
      - o desenvolvimento do driver clocksource/event ocorre na branch
-       timers/core, mas os patches são em sua maioria aplicados em uma árvore de mantenedor
-       separada e depois agregados na timers/core
+       timers/core, mas os patches são em sua maioria aplicados em uma árvore de
+       mantenedor separada e depois agregados na timers/core
 
-   - **Núcleo de contadores de desempenho, suporte a arquitetura e ferramentas**:
+   - **Núcleo de contadores de desempenho, suporte a arquitetura e
+     ferramentas**:
 
      - o desenvolvimento do núcleo perf e suporte a arquitetura ocorre na
        branch perf/core
@@ -85,8 +87,8 @@ A árvore tip contém os seguintes subsistemas:
 
    - **RCU**
 
-     O desenvolvimento do RCU ocorre na árvore linux-rcu. As mudanças resultantes
-     são agregadas na branch core/rcu da árvore tip.
+     O desenvolvimento do RCU ocorre na árvore linux-rcu. As mudanças
+     resultantes são agregadas na branch core/rcu da árvore tip.
 
    - **Vários componentes de código do núcleo**:
 
@@ -117,9 +119,9 @@ Assunto do patch
 
 O formato preferido da árvore tip para prefixos de assunto do patch é
 'subsys/component:', ex. 'x86/apic:', 'x86/mm/fault:', 'sched/fair:',
-'genirq/core:'. Por favor, não use nomes de arquivos ou caminhos de arquivos completos como
-prefixo. 'git log path/to/file' deve lhe dar uma dica razoável na maioria
-dos casos.
+'genirq/core:'. Por favor, não use nomes de arquivos ou caminhos de arquivos
+completos como prefixo. 'git log path/to/file' deve lhe dar uma dica razoável na
+maioria dos casos.
 
 A descrição condensada do patch na linha de assunto deve começar com uma
 letra maiúscula e deve ser escrita em tom imperativo.
@@ -148,24 +150,24 @@ Exemplos para ilustração:
 
     x86/intel_rdt/mbm: Corrigir o manipulador de overflow do MBM durante hot cpu
 
-    Quando uma CPU está morrendo, cancelamos o worker e agendamos um novo worker em uma
-    CPU diferente no mesmo domínio. Mas se o timer já está prestes a
+    Quando uma CPU está morrendo, cancelamos o worker e agendamos um novo worker
+    em uma CPU diferente no mesmo domínio. Mas se o timer já está prestes a
     expirar (digamos 0.99s) então essencialmente dobramos o intervalo.
 
     Modificamos o tratamento de hot cpu para cancelar o trabalho atrasado na cpu
-    que está morrendo e executar o worker imediatamente em uma cpu diferente no mesmo domínio. Não
-    fazemos o flush do worker porque o worker de overflow do MBM reagenda o
-    worker na mesma CPU e escaneia a domain->cpu_mask para obter o ponteiro
-    do domínio.
+    que está morrendo e executar o worker imediatamente em uma cpu diferente no
+    mesmo domínio. Não fazemos o flush do worker porque o worker de overflow do
+    MBM reagenda o worker na mesma CPU e escaneia a domain->cpu_mask para obter
+    o ponteiro do domínio.
 
   Versão melhorada::
 
     x86/intel_rdt/mbm: Corrigir o manipulador de overflow do MBM durante hotplug de CPU
 
-    Quando uma CPU está morrendo, o worker de overflow é cancelado e reagendado em uma
-    CPU diferente no mesmo domínio. Mas se o timer já estiver prestes a
-    expirar isso essencialmente dobra o intervalo, o que pode resultar em um overflow
-    não detectado.
+    Quando uma CPU está morrendo, o worker de overflow é cancelado e reagendado
+    em uma CPU diferente no mesmo domínio. Mas se o timer já estiver prestes a
+    expirar isso essencialmente dobra o intervalo, o que pode resultar em um
+    overflow não detectado.
 
     Cancele o worker de overflow e reagende-o imediatamente em uma CPU diferente
     no mesmo domínio. O trabalho também poderia sofrer um flush, mas isso iria
@@ -178,22 +180,23 @@ Exemplos para ilustração:
     Se cpu_timer_sample_group retornar -EINVAL, ela não terá escrito em
     *sample. Checar o valor de retorno de cpu_timer_sample_group previne o
     uso potencial de um valor não inicializado de now no bloco seguinte.
-    Dado um clock_idx inválido, o código anterior poderia caso contrário sobrescrever
-    *oldval de maneira indefinida. Isso agora é prevenido. Também exploramos
-    o curto-circuito do && para amostrar o timer apenas se o resultado for
-    realmente usado para atualizar *oldval.
+    Dado um clock_idx inválido, o código anterior poderia caso contrário
+    sobrescrever *oldval de maneira indefinida. Isso agora é prevenido. Também
+    exploramos o curto-circuito do && para amostrar o timer apenas se o
+    resultado for realmente usado para atualizar *oldval.
 
   Versão melhorada::
 
     posix-cpu-timers: Tornar set_process_cpu_timer() mais robusto
 
     Como o valor de retorno de cpu_timer_sample_group() não é checado,
-    compiladores e checadores estáticos podem legitimamente avisar sobre um uso potencial
-    da variável não inicializada 'now'. Isso não é um problema de tempo de execução pois todos
-    os locais de chamada passam ids de clock válidos.
+    compiladores e checadores estáticos podem legitimamente avisar sobre um uso
+    potencial da variável não inicializada 'now'. Isso não é um problema de
+    tempo de execução pois todos os locais de chamada passam ids de clock
+    válidos.
 
-    Além disso, cpu_timer_sample_group() é invocado incondicionalmente mesmo quando o
-    resultado não é usado porque *oldval é NULL.
+    Além disso, cpu_timer_sample_group() é invocado incondicionalmente mesmo
+    quando o resultado não é usado porque *oldval é NULL.
 
     Torne a invocação condicional e cheque o valor de retorno.
 
@@ -210,9 +213,9 @@ Exemplos para ilustração:
     Renomeie para ser mais genérica.
 
 
-Para cenários complexos, especialmente condições de corrida (race conditions) e problemas
-de ordenação de memória, é valioso descrever o cenário com uma tabela que mostra
-o paralelismo e a ordem temporal dos eventos. Aqui está um exemplo::
+Para cenários complexos, especialmente condições de corrida (race conditions) e
+problemas de ordenação de memória, é valioso descrever o cenário com uma tabela
+que mostra o paralelismo e a ordem temporal dos eventos. Aqui está um exemplo::
 
     CPU0                            CPU1
     free_irq(X)                     interrupt X
@@ -272,12 +275,12 @@ seguinte esquema de ordenação de tags:
  - Fixes: 12+char-SHA1 ("sub/sys: Original subject line")
 
    Uma tag Fixes deve ser adicionada mesmo para alterações que não precisam ser
-   portadas de volta (backported) para kernels estáveis, ou seja, quando abordar um
-   problema recém-introduzido que afeta apenas a árvore tip ou o head atual da linha principal (mainline). Estas tags
-   são úteis para identificar o commit original e são muito mais valiosas
-   do que mencionar de forma proeminente o commit que introduziu um problema no
-   próprio texto do changelog, porque elas podem ser automaticamente
-   extraídas.
+   portadas de volta (backported) para kernels estáveis, ou seja, quando abordar
+   um problema recém-introduzido que afeta apenas a árvore tip ou o head atual
+   da linha principal (mainline). Estas tags são úteis para identificar o commit
+   original e são muito mais valiosas do que mencionar de forma proeminente o
+   commit que introduziu um problema no próprio texto do changelog, porque elas
+   podem ser automaticamente extraídas.
 
    O exemplo a seguir ilustra a diferença::
 
@@ -324,11 +327,11 @@ seguinte esquema de ordenação de tags:
  - Signed-off-by: ``Patch handler <handler@mail>``
 
    SOBs após o SOB do autor são de pessoas que lidam e transportam
-   o patch, mas não estiveram envolvidas no desenvolvimento. As cadeias de SOB devem
-   refletir a rota **real** que um patch tomou conforme foi propagado para nós,
-   com a primeira entrada de SOB sinalizando a autoria principal de um único
-   autor. Acks devem ser dados como linhas Acked-by e aprovações de revisão
-   como linhas Reviewed-by.
+   o patch, mas não estiveram envolvidas no desenvolvimento. As cadeias de SOB
+   devem refletir a rota **real** que um patch tomou conforme foi propagado para
+   nós, com a primeira entrada de SOB sinalizando a autoria principal de um
+   único autor. Acks devem ser dados como linhas Acked-by e aprovações de
+   revisão como linhas Reviewed-by.
 
    Se o manipulador fez modificações no patch ou no changelog, então
    isso deve ser mencionado **após** o texto do changelog e **acima**
@@ -343,19 +346,19 @@ seguinte esquema de ordenação de tags:
    Observe as duas novas linhas vazias que separam o texto do changelog e as
    tags de commit daquele aviso.
 
-   Se um patch for enviado para a lista de discussão por um manipulador, então o autor tem
-   que ser notado na primeira linha do changelog com::
+   Se um patch for enviado para a lista de discussão por um manipulador, então o
+   autor tem que ser notado na primeira linha do changelog com::
 
      From: Author <author@mail>
 
      O texto do changelog começa aqui....
 
    assim a autoria é preservada. A linha 'From:' tem que ser seguida
-   por uma nova linha vazia. Se essa linha 'From:' estiver faltando, então o patch
-   seria atribuído à pessoa que o enviou (transportou, manipulou).
-   A linha 'From:' é automaticamente removida quando o patch é aplicado
-   e não aparece no changelog final do git. Ela meramente afeta
-   a informação de autoria do commit resultante do Git.
+   por uma nova linha vazia. Se essa linha 'From:' estiver faltando, então o
+   patch seria atribuído à pessoa que o enviou (transportou, manipulou). A linha
+   'From:' é automaticamente removida quando o patch é aplicado e não aparece no
+   changelog final do git. Ela meramente afeta a informação de autoria do commit
+   resultante do Git.
 
  - Tested-by: ``Tester <tester@mail>``
 
@@ -365,21 +368,22 @@ seguinte esquema de ordenação de tags:
 
  - Cc: ``cc-ed-person <person@mail>``
 
-   Se o patch deve ser portado para stable, então por favor adicione uma tag '``Cc:
-   stable@vger.kernel.org``', mas não coloque em Cc o stable ao enviar o seu
-   e-mail.
+   Se o patch deve ser portado para stable, então por favor adicione uma tag
+   '``Cc: stable@vger.kernel.org``', mas não coloque em Cc o stable ao enviar o
+   seu e-mail.
 
  - Link: ``https://link/to/information``
 
-   Para se referir a um e-mail postado nas listas de discussão do kernel, por favor
-   use o URL de redirecionamento lore.kernel.org::
+   Para se referir a um e-mail postado nas listas de discussão do kernel, por
+   favor use o URL de redirecionamento lore.kernel.org::
 
      Link: https://lore.kernel.org/email-message-id@here
 
-   Esta URL deve ser usada ao se referir a tópicos de lista de discussão relevantes,
-   conjuntos de patches relacionados, ou outras threads de discussão notáveis.
-   Uma maneira conveniente de associar os trailers ``Link:`` com a mensagem de commit
-   é usar a notação de colchetes semelhante ao markdown, por exemplo::
+   Esta URL deve ser usada ao se referir a tópicos de lista de discussão
+   relevantes, conjuntos de patches relacionados, ou outras threads de discussão
+   notáveis. Uma maneira conveniente de associar os trailers ``Link:`` com a
+   mensagem de commit é usar a notação de colchetes semelhante ao markdown, por
+   exemplo::
 
      A similar approach was attempted before as part of a different
      effort [1], but the initial implementation caused too many
@@ -404,15 +408,14 @@ elas apenas complicam a extração automatizada de tags.
 Links para documentação
 ^^^^^^^^^^^^^^^^^^^^^^^
 
-Fornecer links para a documentação no changelog é uma grande ajuda para depuração e
-análise posteriores. Infelizmente, os URLs costumam quebrar muito rapidamente
-porque as empresas reestruturam seus sites frequentemente. Exceções não 'voláteis'
-incluem o Intel SDM e o AMD APM.
+Fornecer links para a documentação no changelog é uma grande ajuda para
+depuração e análise posteriores. Infelizmente, os URLs costumam quebrar muito
+rapidamente porque as empresas reestruturam seus sites frequentemente. Exceções
+não 'voláteis' incluem o Intel SDM e o AMD APM.
 
-Portanto, para documentos 'voláteis', por favor crie uma entrada no bugzilla do kernel
-https://bugzilla.kernel.org e anexe uma cópia desses documentos
-à entrada do bugzilla. Finalmente, forneça o URL da entrada do bugzilla no
-changelog.
+Portanto, para documentos 'voláteis', por favor crie uma entrada no bugzilla do
+kernel https://bugzilla.kernel.org e anexe uma cópia desses documentos à entrada
+do bugzilla. Finalmente, forneça o URL da entrada do bugzilla no changelog.
 
 Reenvio de patch ou lembretes
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -422,53 +425,54 @@ Veja :ref:`pt_BR_resend_reminders`.
 Janela de merge
 ^^^^^^^^^^^^^^^
 
-Por favor, não espere que os patches sejam revisados ou mesclados pelos mantenedores da árvore tip
-em torno ou durante a janela de merge. As árvores ficam fechadas
-para todos, exceto correções urgentes, durante esse tempo. Elas reabrem assim que a janela de merge
-fecha e um novo kernel -rc1 é lançado.
+Por favor, não espere que os patches sejam revisados ou mesclados pelos
+mantenedores da árvore tip em torno ou durante a janela de merge. As árvores
+ficam fechadas para todos, exceto correções urgentes, durante esse tempo. Elas
+reabrem assim que a janela de merge fecha e um novo kernel -rc1 é lançado.
 
-Grandes séries devem ser enviadas em estado mesclável (mergeable state) *pelo* *menos* uma semana
-antes da janela de merge abrir. Exceções são feitas para correções de bugs e
-*às vezes* para pequenos drivers independentes para novos hardwares ou patches minimamente
-invasivos para ativação de hardware.
+Grandes séries devem ser enviadas em estado mesclável (mergeable state) *pelo*
+*menos* uma semana antes da janela de merge abrir. Exceções são feitas para
+correções de bugs e *às vezes* para pequenos drivers independentes para novos
+hardwares ou patches minimamente invasivos para ativação de hardware.
 
 Durante a janela de merge, os mantenedores se concentram em seguir as
-alterações upstream, corrigir problemas resultantes da janela de merge, coletar correções de bugs, e
-se permitir um respiro. Por favor, respeite isso.
+alterações upstream, corrigir problemas resultantes da janela de merge, coletar
+correções de bugs, e se permitir um respiro. Por favor, respeite isso.
 
-Os chamados branches _urgent_ serão mesclados na linha principal (mainline) durante a
-fase de estabilização de cada versão.
+Os chamados branches _urgent_ serão mesclados na linha principal (mainline)
+durante a fase de estabilização de cada versão.
 
 
 Git
 ^^^
 
-Os mantenedores da árvore tip aceitam pull requests do git de mantenedores que fornecem
-alterações de subsistema para agregação na árvore tip.
+Os mantenedores da árvore tip aceitam pull requests do git de mantenedores que
+fornecem alterações de subsistema para agregação na árvore tip.
 
 Pull requests para novos envios de patches normalmente não são aceitos e não
-substituem o envio adequado de patch para a lista de discussão. O principal motivo para
-isso é que o fluxo de trabalho de revisão é baseado em e-mail.
+substituem o envio adequado de patch para a lista de discussão. O principal
+motivo para isso é que o fluxo de trabalho de revisão é baseado em e-mail.
 
 Se você enviar uma série maior de patches, é útil fornecer um branch git
 em um repositório privado que permita que pessoas interessadas façam pull da
-série facilmente para testes. A maneira usual de oferecer isso é uma URL do git na carta de apresentação (cover letter)
-da série de patches.
+série facilmente para testes. A maneira usual de oferecer isso é uma URL do git
+na carta de apresentação (cover letter) da série de patches.
 
 Testes
 ^^^^^^
 
-O código deve ser testado antes de ser enviado para os mantenedores da árvore tip. Qualquer coisa
-além de alterações menores deve ser construída, inicializada e testada com
-opções abrangentes (e pesadas) de depuração do kernel ativadas.
+O código deve ser testado antes de ser enviado para os mantenedores da árvore
+tip. Qualquer coisa além de alterações menores deve ser construída, inicializada
+e testada com opções abrangentes (e pesadas) de depuração do kernel ativadas.
 
-Essas opções de depuração podem ser encontradas em kernel/configs/x86_debug.config
-e podem ser adicionadas a uma configuração de kernel existente executando:
+Essas opções de depuração podem ser encontradas em
+kernel/configs/x86_debug.config e podem ser adicionadas a uma configuração de
+kernel existente executando:
 
 	make x86_debug.config
 
-Algumas dessas opções são específicas do x86 e podem ser deixadas de fora ao testar
-em outras arquiteturas.
+Algumas dessas opções são específicas do x86 e podem ser deixadas de fora ao
+testar em outras arquiteturas.
 
 .. _pt_BR_maintainer-tip-coding-style:
 
@@ -495,8 +499,9 @@ Comentários de várias linhas::
 
 Sem comentários no fim da linha (veja abaixo):
 
-  Por favor, abstenha-se de usar comentários no fim da linha. Comentários no fim da linha atrapalham o
-  fluxo de leitura em quase todos os contextos, mas especialmente em código::
+  Por favor, abstenha-se de usar comentários no fim da linha. Comentários no fim
+  da linha atrapalham o fluxo de leitura em quase todos os contextos, mas
+  especialmente em código::
 
 	if (somecondition_is_true) /* Não coloque um comentário aqui */
 		dostuff(); /* Nem aqui */
@@ -514,12 +519,13 @@ Sem comentários no fim da linha (veja abaixo):
 	/* Esta inicialização mágica precisa de um comentário. Talvez não? */
 	seed = MAGIC_CONSTANT;
 
-  Use o estilo C++, comentários no fim da linha ao documentar structs em headers para
-  alcançar um layout mais compacto e melhor legibilidade::
+  Use o estilo C++, comentários no fim da linha ao documentar structs em headers
+  para alcançar um layout mais compacto e melhor legibilidade::
 
         // eax
-        u32     x2apic_shift    :  5, // Número de bits para deslocar o ID APIC para a direita
-                                      // para o ID de topologia no próximo nível
+        u32     x2apic_shift    :  5, // Número de bits para deslocar o
+                                      // ID APIC para a direita para o ID
+                                      // de topologia no próximo nível
                                 : 27; // Reservado
         // ebx
         u32     num_processors  : 16, // Número de processadores no nível atual
@@ -529,8 +535,8 @@ Sem comentários no fim da linha (veja abaixo):
 
 	/* eax */
 	        /*
-	         * Número de bits para deslocar o ID APIC para a direita para o ID de topologia
-	         * no próximo nível
+	         * Número de bits para deslocar o ID APIC
+	         * para a direita para o ID de topologia no próximo nível
 	         */
          u32     x2apic_shift    :  5,
 		 /* Reservado */
@@ -556,8 +562,8 @@ Comente as coisas importantes:
 		things;
 	}
 
-  Em vez disso, os comentários devem explicar os detalhes não óbvios e documentar
-  as restrições::
+  Em vez disso, os comentários devem explicar os detalhes não óbvios e
+  documentar as restrições::
 
 	if (refcount_dec_and_test(&p->refcnt)) {
 		/*
@@ -592,9 +598,9 @@ Comentários de documentação de função:
 
   Isto se aplica especialmente a funções visíveis globalmente e funções
   inline em arquivos de cabeçalho públicos. Pode ser um exagero usar o formato
-  kernel-doc para cada função (estática) que precisa de uma pequena explicação. O
-  uso de nomes de funções descritivos frequentemente substitui esses pequenos comentários.
-  Aplique o bom senso como sempre.
+  kernel-doc para cada função (estática) que precisa de uma pequena explicação.
+  O uso de nomes de funções descritivos frequentemente substitui esses pequenos
+  comentários. Aplique o bom senso como sempre.
 
 
 Documentando requisitos de locking
@@ -680,7 +686,8 @@ linha. Não há sentido em desperdiçar espaço na tela::
 
 	unsigned long a, b, c, d;
 
-Por favor, evite também introduzir divisões de linha em declarações de variáveis::
+Por favor, evite também introduzir divisões de linha em declarações de
+variáveis::
 
 	struct long_struct_name *descriptive_name = container_of(bar,
 						      struct long_struct_name,
@@ -699,9 +706,9 @@ declarações::
 Tipos de variáveis
 ^^^^^^^^^^^^^^^^^^
 
-Por favor use os tipos u8, u16, u32, u64 adequados para variáveis que são destinadas
-a descrever hardware ou são usadas como argumentos para funções que acessam
-hardware. Estes tipos definem claramente a largura em bits e evitam
+Por favor use os tipos u8, u16, u32, u64 adequados para variáveis que são
+destinadas a descrever hardware ou são usadas como argumentos para funções que
+acessam hardware. Estes tipos definem claramente a largura em bits e evitam
 truncamento, expansão e confusão entre 32/64 bits.
 
 u64 também é recomendado em código que se tornaria ambíguo para kernels
@@ -734,19 +741,22 @@ tabular::
 	};
 
 Por favor, evite documentar os membros da struct dentro da declaração, pois
-isso frequentemente resulta em comentários formatados de maneira estranha e os membros da struct
-ficam ofuscados::
+isso frequentemente resulta em comentários formatados de maneira estranha e os
+membros da struct ficam ofuscados::
 
 	struct bar_order {
 		unsigned int	guest_id; /* ID único do convidado */
 		int		ordered_item;
-		/* Ponteiro para uma instância de menu que contém todas as bebidas */
+		/*
+		 * Ponteiro para uma instância de menu que contém todas
+		 * as bebidas
+		 */
 		struct menu	*menu;
 	};
 
-Em vez disso, por favor considere usar o formato kernel-doc em um comentário precedendo
-a declaração da struct, que é mais fácil de ler e tem a vantagem adicional
-de incluir a informação na documentação do kernel, por exemplo, da
+Em vez disso, por favor considere usar o formato kernel-doc em um comentário
+precedendo a declaração da struct, que é mais fácil de ler e tem a vantagem
+adicional de incluir a informação na documentação do kernel, por exemplo, da
 seguinte forma::
 
 
@@ -768,8 +778,8 @@ seguinte forma::
 		struct menu	*menu;
 	};
 
-Inicializadores de struct estáticos devem usar inicializadores C99 e também devem ser
-alinhados de forma tabular::
+Inicializadores de struct estáticos devem usar inicializadores C99 e também
+devem ser alinhados de forma tabular::
 
 	static struct foo statfoo = {
 		.a		= 0,
@@ -785,12 +795,12 @@ patches futuros ligeiramente mais fáceis de ler.
 Quebras de linha
 ^^^^^^^^^^^^^^^^
 
-Restringir o comprimento da linha a 80 caracteres torna código profundamente indentado difícil de
-ler. Considere dividir o código em funções auxiliares para evitar quebra de
-linha excessiva.
+Restringir o comprimento da linha a 80 caracteres torna código profundamente
+indentado difícil de ler. Considere dividir o código em funções auxiliares para
+evitar quebra de linha excessiva.
 
-A regra de 80 caracteres não é uma regra estrita, então por favor use bom senso ao
-quebrar linhas. Especialmente strings de formato nunca devem ser divididas.
+A regra de 80 caracteres não é uma regra estrita, então por favor use bom senso
+ao quebrar linhas. Especialmente strings de formato nunca devem ser divididas.
 
 Ao dividir declarações de funções ou chamadas de funções, então por favor alinhe
 o primeiro argumento na segunda linha com o primeiro argumento na primeira
@@ -810,23 +820,24 @@ Namespaces
 
 Namespaces de funções/variáveis melhoram a legibilidade e permitem
 grepping fácil. Estes namespaces são prefixos de string para nomes
-de funções e variáveis visíveis globalmente, incluindo inlines. Estes prefixos devem
-combinar o subsistema e o nome do componente como 'x86_comp\_',
-'sched\_', 'irq\_', e 'mutex\_'.
+de funções e variáveis visíveis globalmente, incluindo inlines. Estes prefixos
+devem combinar o subsistema e o nome do componente como 'x86_comp\_', 'sched\_',
+'irq\_', e 'mutex\_'.
 
-Isso também inclui funções estáticas de escopo de arquivo que são imediatamente colocadas
-em templates de driver visíveis globalmente - é útil que esses símbolos
-também carreguem um bom prefixo, para legibilidade do backtrace.
+Isso também inclui funções estáticas de escopo de arquivo que são imediatamente
+colocadas em templates de driver visíveis globalmente - é útil que esses
+símbolos também carreguem um bom prefixo, para legibilidade do backtrace.
 
 Prefixos de namespace podem ser omitidos para funções e variáveis
-estáticas locais. Funções verdadeiramente locais, chamadas apenas por outras funções locais,
-podem ter nomes descritivos mais curtos - nossa preocupação principal é a facilidade de grepping
-e a legibilidade do backtrace.
+estáticas locais. Funções verdadeiramente locais, chamadas apenas por outras
+funções locais, podem ter nomes descritivos mais curtos - nossa preocupação
+principal é a facilidade de grepping e a legibilidade do backtrace.
 
 Por favor note que os prefixos 'xxx_vendor\_' e 'vendor_xxx\_' não são
 úteis para funções estáticas em arquivos específicos de fornecedores. Afinal,
 já está claro que o código é específico do fornecedor. Além disso, nomes
-de fornecedores devem ser apenas para funcionalidades verdadeiramente específicas de fornecedores.
+de fornecedores devem ser apenas para funcionalidades verdadeiramente
+específicas de fornecedores.
 
 Como sempre, aplique o bom senso e vise a consistência e a legibilidade.
 
@@ -838,10 +849,11 @@ A árvore tip é monitorada por um bot por novos commits. O bot envia um email
 para cada novo commit para uma lista de discussão dedicada
 (``linux-tip-commits@vger.kernel.org``) e coloca em Cc todas as pessoas que são
 mencionadas em uma das tags de commit. Ele usa o ID da mensagem de email da
-tag Link no final da lista de tags para definir o cabeçalho de email In-Reply-To para que
-a mensagem seja encadeada corretamente com o email de submissão do patch.
+tag Link no final da lista de tags para definir o cabeçalho de email In-Reply-To
+para que a mensagem seja encadeada corretamente com o email de submissão do
+patch.
 
 Os mantenedores e submantenedores tip tentam responder ao remetente
-ao fazer o merge de um patch, mas às vezes eles esquecem ou isso não se encaixa no
-fluxo de trabalho do momento. Embora a mensagem do bot seja puramente mecânica, ela
-também implica em um 'Obrigado! Aplicado.'.
+ao fazer o merge de um patch, mas às vezes eles esquecem ou isso não se encaixa
+no fluxo de trabalho do momento. Embora a mensagem do bot seja puramente
+mecânica, ela também implica em um 'Obrigado! Aplicado.'.
