@@ -555,7 +555,7 @@ static const struct i2c_device_id rt1019_i2c_id[] = {
 };
 MODULE_DEVICE_TABLE(i2c, rt1019_i2c_id);
 
-static const struct of_device_id rt1019_of_match[] __maybe_unused = {
+static const struct of_device_id rt1019_of_match[] = {
 	{ .compatible = "realtek,rt1019", },
 	{ }
 };
@@ -605,7 +605,7 @@ static int rt1019_i2c_probe(struct i2c_client *i2c)
 static struct i2c_driver rt1019_i2c_driver = {
 	.driver = {
 		.name = "rt1019",
-		.of_match_table = of_match_ptr(rt1019_of_match),
+		.of_match_table = rt1019_of_match,
 		.acpi_match_table = ACPI_PTR(rt1019_acpi_match),
 	},
 	.probe = rt1019_i2c_probe,

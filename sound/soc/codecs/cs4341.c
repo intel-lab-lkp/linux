@@ -222,7 +222,7 @@ static const struct snd_soc_component_driver soc_component_cs4341 = {
 	.endianness		= 1,
 };
 
-static const struct of_device_id __maybe_unused cs4341_dt_ids[] = {
+static const struct of_device_id cs4341_dt_ids[] = {
 	{ .compatible = "cirrus,cs4341a", },
 	{ }
 };
@@ -274,7 +274,7 @@ MODULE_DEVICE_TABLE(i2c, cs4341_i2c_id);
 static struct i2c_driver cs4341_i2c_driver = {
 	.driver = {
 		.name = "cs4341-i2c",
-		.of_match_table = of_match_ptr(cs4341_dt_ids),
+		.of_match_table = cs4341_dt_ids,
 	},
 	.probe = cs4341_i2c_probe,
 	.id_table = cs4341_i2c_id,
@@ -330,7 +330,7 @@ MODULE_DEVICE_TABLE(spi, cs4341_spi_ids);
 static struct spi_driver cs4341_spi_driver = {
 	.driver = {
 		.name = "cs4341-spi",
-		.of_match_table = of_match_ptr(cs4341_dt_ids),
+		.of_match_table = cs4341_dt_ids,
 	},
 	.probe = cs4341_spi_probe,
 	.id_table = cs4341_spi_ids,

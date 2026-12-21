@@ -548,7 +548,7 @@ static void evea_remove(struct platform_device *pdev)
 	clk_disable_unprepare(evea->clk);
 }
 
-static const struct of_device_id evea_of_match[] __maybe_unused = {
+static const struct of_device_id evea_of_match[] = {
 	{ .compatible = "socionext,uniphier-evea", },
 	{}
 };
@@ -557,7 +557,7 @@ MODULE_DEVICE_TABLE(of, evea_of_match);
 static struct platform_driver evea_codec_driver = {
 	.driver = {
 		.name = DRV_NAME,
-		.of_match_table = of_match_ptr(evea_of_match),
+		.of_match_table = evea_of_match,
 	},
 	.probe  = evea_probe,
 	.remove = evea_remove,

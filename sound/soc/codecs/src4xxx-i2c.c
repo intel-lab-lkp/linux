@@ -23,7 +23,7 @@ static const struct i2c_device_id src4xxx_i2c_ids[] = {
 };
 MODULE_DEVICE_TABLE(i2c, src4xxx_i2c_ids);
 
-static const struct of_device_id src4xxx_of_match[] __maybe_unused = {
+static const struct of_device_id src4xxx_of_match[] = {
 	{ .compatible = "ti,src4392", },
 	{ }
 };
@@ -33,7 +33,7 @@ MODULE_DEVICE_TABLE(of, src4xxx_of_match);
 static struct i2c_driver src4xxx_i2c_driver = {
 	.driver = {
 		.name = "src4xxx",
-		.of_match_table = of_match_ptr(src4xxx_of_match),
+		.of_match_table = src4xxx_of_match,
 	},
 	.probe = src4xxx_i2c_probe,
 	.id_table = src4xxx_i2c_ids,

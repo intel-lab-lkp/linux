@@ -550,7 +550,7 @@ static const struct dev_pm_ops mt6660_dev_pm_ops = {
 	RUNTIME_PM_OPS(mt6660_i2c_runtime_suspend, mt6660_i2c_runtime_resume, NULL)
 };
 
-static const struct of_device_id __maybe_unused mt6660_of_id[] = {
+static const struct of_device_id mt6660_of_id[] = {
 	{ .compatible = "mediatek,mt6660",},
 	{},
 };
@@ -565,7 +565,7 @@ MODULE_DEVICE_TABLE(i2c, mt6660_i2c_id);
 static struct i2c_driver mt6660_i2c_driver = {
 	.driver = {
 		.name = "mt6660",
-		.of_match_table = of_match_ptr(mt6660_of_id),
+		.of_match_table = mt6660_of_id,
 		.pm = pm_ptr(&mt6660_dev_pm_ops),
 	},
 	.probe = mt6660_i2c_probe,

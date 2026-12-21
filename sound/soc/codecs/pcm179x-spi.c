@@ -29,7 +29,7 @@ static int pcm179x_spi_probe(struct spi_device *spi)
 	return pcm179x_common_init(&spi->dev, regmap);
 }
 
-static const struct of_device_id pcm179x_of_match[] __maybe_unused = {
+static const struct of_device_id pcm179x_of_match[] = {
 	{ .compatible = "ti,pcm1792a", },
 	{ .compatible = "ti,pcm1795", .data = (void *)PCM1795, },
 	{ .compatible = "ti,pcm1796", .data = (void *)PCM1796, },
@@ -49,7 +49,7 @@ MODULE_DEVICE_TABLE(spi, pcm179x_spi_ids);
 static struct spi_driver pcm179x_spi_driver = {
 	.driver = {
 		.name = "pcm179x",
-		.of_match_table = of_match_ptr(pcm179x_of_match),
+		.of_match_table = pcm179x_of_match,
 	},
 	.id_table = pcm179x_spi_ids,
 	.probe = pcm179x_spi_probe,
