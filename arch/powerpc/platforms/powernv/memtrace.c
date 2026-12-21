@@ -133,10 +133,10 @@ static int memtrace_init_regions_runtime(u64 size)
 	u32 nid;
 	u64 m;
 
-	memtrace_array = kzalloc_objs(struct memtrace_entry, num_online_nodes());
+	memtrace_array = kzalloc_objs(struct memtrace_entry, nr_node_ids);
 	if (!memtrace_array) {
 		pr_err("Failed to allocate memtrace_array\n");
-		return -EINVAL;
+		return -ENOMEM;
 	}
 
 	for_each_online_node(nid) {
@@ -157,6 +157,12 @@ static int memtrace_init_regions_runtime(u64 size)
 		memtrace_array[memtrace_array_nr].size = size;
 		memtrace_array[memtrace_array_nr].nid = nid;
 		memtrace_array_nr++;
+	}
+
+	if (!memtrace_array_nr) {
+		kfree(memtrace_array);
+		memtrace_array = NULL;
+		return -ENOMEM;
 	}
 
 	return 0;
@@ -279,7 +285,7 @@ static int memtrace_enable_set(void *data, u64 val)
 	mutex_lock(&memtrace_mutex);
 
 	/* Free all previously allocated memory. */
-	if (memtrace_size && memtrace_free_regions())
+	if (memtrace_array && memtrace_free_regions())
 		goto out_unlock;
 
 	if (!val) {
@@ -287,12 +293,11 @@ static int memtrace_enable_set(void *data, u64 val)
 		goto out_unlock;
 	}
 
-	/* Allocate memory. */
-	if (memtrace_init_regions_runtime(val))
+	/* Allocate memory and give it back if that fails midway. */
+	if (memtrace_init_regions_runtime(val) || memtrace_init_debugfs()) {
+		memtrace_free_regions();
 		goto out_unlock;
-
-	if (memtrace_init_debugfs())
-		goto out_unlock;
+	}
 
 	memtrace_size = val;
 	rc = 0;
