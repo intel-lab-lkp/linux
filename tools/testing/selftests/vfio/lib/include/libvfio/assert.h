@@ -24,8 +24,9 @@
 										\
 	fprintf(stderr, "%s:%u: Assertion Failure\n\n", __FILE__, __LINE__);	\
 	fprintf(stderr, "  Expression: " #_lhs " " #_op " " #_rhs "\n");	\
-	fprintf(stderr, "  Observed: %#lx %s %#lx\n",				\
-			(u64)__lhs, #_op, (u64)__rhs);				\
+	fprintf(stderr, "  Observed: %#llx %s %#llx\n",				\
+			(unsigned long long)(u64)__lhs, #_op,			\
+			(unsigned long long)(u64)__rhs);			\
 	fprintf(stderr, "  [errno: %d - %s]\n", errno, strerror(errno));	\
 	VFIO_LOG_AND_EXIT(__VA_ARGS__);						\
 } while (0)
