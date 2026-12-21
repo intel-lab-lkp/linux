@@ -598,6 +598,12 @@ struct transaction_s
 	}			t_state;
 
 	/*
+	 * When will the transaction expire (become due for commit), in jiffies?
+	 * [no locking]
+	 */
+	unsigned long		t_expires;
+
+	/*
 	 * Where in the log does this transaction's commit start? [no locking]
 	 */
 	unsigned long		t_log_start;
@@ -672,20 +678,6 @@ struct transaction_s
 	struct transaction_chp_stats_s t_chp_stats;
 
 	/*
-	 * Number of outstanding updates running on this transaction
-	 * [none]
-	 */
-	atomic_t		t_updates;
-
-	/*
-	 * Number of blocks reserved for this transaction in the journal.
-	 * This is including all credits reserved when starting transaction
-	 * handles as well as all journal descriptor blocks needed for this
-	 * transaction. [none]
-	 */
-	atomic_t		t_outstanding_credits;
-
-	/*
 	 * Number of revoke records for this transaction added by already
 	 * stopped handles. [none]
 	 */
@@ -703,12 +695,6 @@ struct transaction_s
 	transaction_t		*t_cpnext, *t_cpprev;
 
 	/*
-	 * When will the transaction expire (become due for commit), in jiffies?
-	 * [no locking]
-	 */
-	unsigned long		t_expires;
-
-	/*
 	 * When this transaction started, in nanoseconds [no locking]
 	 */
 	ktime_t			t_start_time;
@@ -721,6 +707,20 @@ struct transaction_s
 
 	/* Disk flush needs to be sent to fs partition [no locking] */
 	int			t_need_data_flush;
+
+	/*
+	 * Number of outstanding updates running on this transaction
+	 * [none]
+	 */
+	atomic_t		t_updates ____cacheline_aligned_in_smp;
+
+	/*
+	 * Number of blocks reserved for this transaction in the journal.
+	 * This is including all credits reserved when starting transaction
+	 * handles as well as all journal descriptor blocks needed for this
+	 * transaction. [none]
+	 */
+	atomic_t		t_outstanding_credits ____cacheline_aligned_in_smp;
 };
 
 struct transaction_run_stats_s {
