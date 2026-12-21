@@ -275,7 +275,7 @@ int adf_mstate_mgr_init_from_remote(struct adf_mstate_mgr *mgr, u8 *buf, u32 siz
 	pre = (struct adf_mstate_preh *)(mgr->buf);
 
 	pr_debug("QAT: LM - Dump state preambles\n");
-	print_hex_dump_debug("", DUMP_PREFIX_OFFSET, 16, 2, pre, pre->preh_len, 0);
+	print_hex_dump_debug("", DUMP_PREFIX_OFFSET, 16, 2, pre, sizeof(*pre), 0);
 
 	if (pre_checker)
 		ret = (*pre_checker)(pre, opaque);
