@@ -113,7 +113,17 @@ static ssize_t pty_write(struct tty_struct *tty, const u8 *buf, size_t c)
 	if (tty->flow.stopped || !c)
 		return 0;
 
-	return tty_insert_flip_string_and_push_buffer(to->port, buf, c);
+	c = tty_insert_flip_string_and_push_buffer(to->port, buf, c);
+	/*
+	 * Nothing was queued even though the flip buffer has room left: the
+	 * allocation of a new buffer failed.  A full buffer is drained later
+	 * and that wakes the writer, but nothing retries a failed allocation,
+	 * so report it instead of leaving the writer blocked forever.
+	 */
+	if (!c && tty_buffer_space_avail(to->port))
+		return -ENOMEM;
+
+	return c;
 }
 
 /**

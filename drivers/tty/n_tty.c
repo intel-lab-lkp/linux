@@ -402,7 +402,7 @@ static inline int is_continuation(u8 c, const struct tty_struct *tty)
 static int do_output_char(u8 c, struct tty_struct *tty, int space)
 {
 	struct n_tty_data *ldata = tty->disc_data;
-	int	spaces;
+	int	spaces, res;
 
 	if (!space)
 		return -1;
@@ -415,7 +415,9 @@ static int do_output_char(u8 c, struct tty_struct *tty, int space)
 			if (space < 2)
 				return -1;
 			ldata->canon_column = ldata->column = 0;
-			tty->ops->write(tty, "\r\n", 2);
+			res = tty->ops->write(tty, "\r\n", 2);
+			if (res < 0)
+				return res;
 			return 2;
 		}
 		ldata->canon_column = ldata->column;
@@ -456,7 +458,9 @@ static int do_output_char(u8 c, struct tty_struct *tty, int space)
 		break;
 	}
 
-	tty_put_char(tty, c);
+	res = tty_put_char(tty, c);
+	if (res < 0)
+		return res;
 	return 1;
 }
 
@@ -468,7 +472,7 @@ static int do_output_char(u8 c, struct tty_struct *tty, int space)
  * Output one character with OPOST processing.
  *
  * Returns: -1 when the output device is full and the character must be
- * retried.
+ * retried, other negative values are errors from the driver.
  *
  * Locking: %output_lock to protect column state and space left (also, this is
  *called from n_tty_write() under the tty layer write lock).
@@ -476,13 +480,15 @@ static int do_output_char(u8 c, struct tty_struct *tty, int space)
 static int process_output(u8 c, struct tty_struct *tty)
 {
 	struct n_tty_data *ldata = tty->disc_data;
+	int res;
 
 	guard(mutex)(&ldata->output_lock);
 
-	if (do_output_char(c, tty, tty_write_room(tty)) < 0)
+	res = do_output_char(c, tty, tty_write_room(tty));
+	if (res == -1)
 		return -1;
 
-	return 0;
+	return min(res, 0);
 }
 
 /**
@@ -2338,6 +2344,7 @@ static ssize_t n_tty_write(struct tty_struct *tty, struct file *file,
 	const u8 *b = buf;
 	DEFINE_WAIT_FUNC(wait, woken_wake_function);
 	ssize_t num, retval = 0;
+	int res;
 
 	/* Job control check -- must be done at start (POSIX.1 7.1.1.4). */
 	if (L_TOSTOP(tty) && file->f_op->write_iter != redirected_tty_write) {
@@ -2374,8 +2381,14 @@ static ssize_t n_tty_write(struct tty_struct *tty, struct file *file,
 				nr -= num;
 				if (nr == 0)
 					break;
-				if (process_output(*b, tty) < 0)
-					break;
+				res = process_output(*b, tty);
+				if (res < 0) {
+					/* no room: wait and retry the character */
+					if (res == -1 || res == -EAGAIN)
+						break;
+					retval = res;
+					goto break_out;
+				}
 				b++; nr--;
 			}
 			if (tty->ops->flush_chars)
