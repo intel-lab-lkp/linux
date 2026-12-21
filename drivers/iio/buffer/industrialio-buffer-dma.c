@@ -347,6 +347,8 @@ int iio_dma_buffer_request_update(struct iio_buffer *buffer)
 	queue->fileio.block_size = size;
 	queue->fileio.active_block = NULL;
 
+	queue->fileio.next_dequeue = 0;
+
 	scoped_guard(spinlock_irq, &queue->list_lock) {
 		for (i = 0; i < ARRAY_SIZE(queue->fileio.blocks); i++) {
 			block = queue->fileio.blocks[i];
