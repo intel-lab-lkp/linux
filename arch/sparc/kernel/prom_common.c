@@ -11,12 +11,15 @@
  */
 
 #include <linux/kernel.h>
+#include <linux/cacheinfo.h>
 #include <linux/export.h>
 #include <linux/errno.h>
 #include <linux/mutex.h>
 #include <linux/slab.h>
 #include <linux/of.h>
 #include <linux/of_pdt.h>
+#include <linux/sort.h>
+#include <asm/mdesc.h>
 #include <asm/prom.h>
 #include <asm/oplib.h>
 
@@ -111,6 +114,56 @@ int of_find_in_proplist(const char *list, const char *match, int len)
 	return 0;
 }
 EXPORT_SYMBOL(of_find_in_proplist);
+
+/**
+ * Called from from drivers/base/cacheinfo.c meant to set
+ * cpu_cacheinfo::num_leaves for allocation purposes.
+ */
+int init_cache_level(unsigned int cpuid)
+{
+#ifdef CONFIG_SPARC64
+	if (tlb_type == hypervisor)
+		return mdesc_cache_walk(cpuid, false);
+#endif
+	return -ENOENT;
+}
+
+static int cache_leaf_compare(const void *va, const void *vb)
+{
+	const struct cacheinfo *a = va, *b = vb;
+	int r = cmp_int(a->level, b->level);
+	return r != 0 ? r : cmp_int(a->type, b->type);
+}
+
+static void cache_leaf_swap(void *va, void *vb, int size)
+{
+	struct cacheinfo c;
+	memcpy(&c, va, size);
+	memcpy(va, vb, size);
+	memcpy(vb, &c, size);
+}
+
+int populate_cache_leaves(unsigned int cpuid)
+{
+	int ret;
+#ifdef CONFIG_SPARC64
+	if (tlb_type == hypervisor) {
+		ret = mdesc_cache_walk(cpuid, true);
+	}
+	else
+#endif
+	{
+		/* Room to put the call for an OF-based cache walk here */
+		ret = -ENOENT;
+	}
+	if (ret == 0) {
+		/* cacheinfo.c wants the last item to be the farthest cache */
+		struct cpu_cacheinfo *ci = get_cpu_cacheinfo(cpuid);
+		sort(ci->info_list, ci->num_leaves, sizeof(struct cacheinfo),
+		     cache_leaf_compare, cache_leaf_swap);
+	}
+	return ret;
+}
 
 /*
  * SPARC32 and SPARC64's prom_nextprop() do things differently

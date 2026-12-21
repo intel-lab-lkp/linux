@@ -11,6 +11,7 @@
 #include <linux/mm.h>
 #include <linux/miscdevice.h>
 #include <linux/memblock.h>
+#include <linux/cacheinfo.h>
 #include <linux/export.h>
 #include <linux/refcount.h>
 
@@ -1240,6 +1241,220 @@ void mdesc_fill_in_cpu_data(cpumask_t *mask)
 	mdesc_release(hp);
 
 	smp_fill_in_sib_core_maps();
+}
+
+/**
+ * Return the MDESC node for a "cpu" object whose "id" property
+ * matches @cpuid.
+ */
+static u64 mdesc_find_cpu(struct mdesc_handle *mdh, int cpuid)
+{
+	u64 iter;
+	mdesc_for_each_node_by_name(mdh, iter, "cpu") {
+		const u64 *id = mdesc_get_property(mdh, iter, "id", NULL);
+		if (id != NULL && *id == cpuid)
+			return iter;
+	}
+	return MDESC_NODE_NULL;
+}
+
+/**
+ * Obtain the properties of a given MDESC cache object node and fill in the
+ * Linux representation (struct cacheinfo) for it.
+ */
+static void mdesc_cache_fill(struct mdesc_handle *mdh, u64 cache_node,
+			     struct cacheinfo *leaf)
+{
+	int type_len;
+	const u64 *level      = mdesc_get_property(mdh, cache_node, "level", NULL);
+	const u64 *size       = mdesc_get_property(mdh, cache_node, "size", NULL);
+	const u64 *line_size  = mdesc_get_property(mdh, cache_node, "line-size", NULL);
+	const u64 *assoc      = mdesc_get_property(mdh, cache_node, "associativity", NULL);
+	const char *type_list = mdesc_get_property(mdh, cache_node, "type", &type_len);
+
+	/*
+	 * fw_token is only temporary. It will be cleared again before the
+	 * MDESC is unpinned.
+	 */
+	leaf->fw_token = (void *)(uintptr_t)cache_node;
+	leaf->level = *level;
+	if (type_list != NULL) {
+		bool i = of_find_in_proplist(type_list, "instn", type_len);
+		bool d = of_find_in_proplist(type_list, "data", type_len);
+		if (i && d)
+			leaf->type = CACHE_TYPE_UNIFIED;
+		else if (i)
+			leaf->type = CACHE_TYPE_INST;
+		else if (d)
+			leaf->type = CACHE_TYPE_DATA;
+	}
+	if (size != NULL)
+		leaf->size = *size;
+	if (line_size != NULL)
+		leaf->coherency_line_size = *line_size;
+	if (assoc != NULL)
+		leaf->ways_of_associativity = *assoc;
+	if (leaf->coherency_line_size != 0 && leaf->ways_of_associativity != 0)
+		leaf->number_of_sets = leaf->size / leaf->coherency_line_size /
+				       leaf->ways_of_associativity;
+}
+
+/**
+ * Populate the sharedness bitmap of a given struct cacheinfo by walking up the
+ * cache chain again and finding all CPUs.
+ */
+static void mdesc_cache_set_shared(struct mdesc_handle *mdh, u64 cache_node,
+				   struct cacheinfo *leaf)
+{
+	unsigned int maxcpus = num_possible_cpus();
+	u64 sup_iter, cpu_iter;
+
+	mdesc_for_each_arc(sup_iter, mdh, cache_node, MDESC_ARC_TYPE_BACK) {
+		u64 sup_node = mdesc_arc_target(mdh, sup_iter);
+		const char *tg_name = mdesc_node_name(mdh, sup_node);
+
+		if (strcmp(tg_name, "cache") == 0)
+			mdesc_cache_set_shared(mdh, sup_node, leaf);
+		if (strcmp(tg_name, "exec-unit") != 0)
+			continue;
+
+		mdesc_for_each_arc(cpu_iter, mdh, sup_node, MDESC_ARC_TYPE_BACK) {
+			u64 cpu_node = mdesc_arc_target(mdh, cpu_iter);
+			tg_name = mdesc_node_name(mdh, cpu_node);
+
+			if (strcmp(tg_name, "cpu") != 0)
+				continue;
+			const u64 *id = mdesc_get_property(mdh, cpu_node, "id", NULL);
+			if (id == NULL)
+				continue;
+			if (id != NULL && *id < maxcpus)
+				cpumask_set_cpu(*id, &leaf->shared_cpu_map);
+		}
+	}
+}
+
+static bool seen_cache(const struct cacheinfo *leaf, size_t n, u64 node)
+{
+	while (n-- > 0)
+		if ((uintptr_t)leaf[n].fw_token == node)
+			return true;
+	return false;
+}
+
+/**
+ * For a given MDESC "cache" object node, copy properties, and recursively
+ * search for lower-level caches.
+ */
+static int mdesc_cache_record(struct mdesc_handle *mdh, u64 cache_node,
+			      unsigned int cpuid, unsigned int *leaf_count,
+			      bool fill_it)
+{
+	const u64 *level = mdesc_get_property(mdh, cache_node, "level", NULL);
+	struct cpu_cacheinfo *cc;
+	u64 iter;
+
+	if (level == NULL)
+		return -ENOENT;
+	cc = get_cpu_cacheinfo(cpuid);
+	if (fill_it) {
+		if (*leaf_count >= cc->num_leaves) {
+			/*
+			 * 1. Sudden MDESC change between init_cache_level
+			 * and populate_cache_leaves, or 2. programming
+			 * errors.
+			 */
+			pr_err("%s: tried to populate more cacheinfos than "
+			       "allocated.\n", __func__);
+			return -ELOOP;
+		}
+		if (!seen_cache(cc->info_list, *leaf_count, cache_node)) {
+			struct cacheinfo *ci = &cc->info_list[(*leaf_count)++];
+			mdesc_cache_fill(mdh, cache_node, ci);
+			mdesc_cache_set_shared(mdh, cache_node, ci);
+			cc->cpu_map_populated = true;
+		}
+	} else {
+		++cc->num_leaves;
+		if (cc->num_levels < *level)
+			cc->num_levels = *level;
+	}
+
+	mdesc_for_each_arc(iter, mdh, cache_node, MDESC_ARC_TYPE_FWD) {
+		u64 sub_node = mdesc_arc_target(mdh, iter);
+		const char *sub_name = mdesc_node_name(mdh, sub_node);
+		int ret;
+
+		if (strcmp(sub_name, "cache") != 0)
+			continue;
+		ret = mdesc_cache_record(mdh, sub_node, cpuid,
+					 leaf_count, fill_it);
+		if (ret != 0)
+			return ret;
+	}
+	return 0;
+}
+
+static void reset_cacheinfo(unsigned int cpuid)
+{
+	struct cpu_cacheinfo *cc = get_cpu_cacheinfo(cpuid);
+	cc->num_leaves = 0;
+}
+
+/**
+ * For a given Linux CPU @cpuid (hardware strand), find the corresponding "cpu"
+ * object node in the MDESC, and from there follow pointers to "exec-unit"
+ * object nodes and, subsequently, "cache" object nodes.
+ */
+int mdesc_cache_walk(unsigned int cpuid, bool fill_it)
+{
+	unsigned int leaf_count = 0;
+	struct mdesc_handle *mdh = mdesc_grab();
+	u64 cpu_node, eu_arc;
+	int ret = 0;
+
+	if (mdh == NULL)
+		return -ENOENT;
+
+	cpu_node = mdesc_find_cpu(mdh, cpuid);
+	if (cpu_node == MDESC_NODE_NULL) {
+		mdesc_release(mdh);
+		return -ENOENT;
+	}
+
+	reset_cacheinfo(cpuid);
+
+	mdesc_for_each_arc(eu_arc, mdh, cpu_node, MDESC_ARC_TYPE_FWD) {
+		u64 cache_arc;
+		u64 eu_node = mdesc_arc_target(mdh, eu_arc);
+		const char *node_name = mdesc_node_name(mdh, eu_node);
+
+		if (strcmp(node_name, "exec-unit") != 0)
+			continue;
+
+		mdesc_for_each_arc(cache_arc, mdh, eu_node, MDESC_ARC_TYPE_FWD) {
+			u64 cache_node = mdesc_arc_target(mdh, cache_arc);
+			node_name = mdesc_node_name(mdh, cache_node);
+			if (strcmp(node_name, "cache") != 0)
+				continue;
+			ret = mdesc_cache_record(mdh, cache_node, cpuid,
+						 &leaf_count, fill_it);
+			if (ret != 0)
+				goto out;
+		}
+	}
+
+	if (fill_it) {
+		/* Reduce count to actually populated slots. */
+		struct cpu_cacheinfo *cc = get_cpu_cacheinfo(cpuid);
+		cc->num_leaves = leaf_count;
+
+		/* We have the sharedness bitmaps and don't need fw_token. */
+		for (size_t i = 0; i < cc->num_leaves; ++i)
+			cc->info_list[i].fw_token = NULL;
+	}
+ out:
+	mdesc_release(mdh);
+	return ret;
 }
 
 /* mdesc_open() - Grab a reference to mdesc_handle when /dev/mdesc is
