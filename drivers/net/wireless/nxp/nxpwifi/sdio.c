@@ -464,15 +464,13 @@ static void nxpwifi_sdio_queue_work(struct sdio_mmc_card *card, int bit)
 {
 	unsigned long *flags = &card->adapter->work_flags;
 
-	if (test_and_set_bit(bit, &card->work_flags))
-		return;
-
 	if (test_bit(NXPWIFI_SURPRISE_REMOVED, flags) ||
 	    test_bit(NXPWIFI_IS_CMD_TIMEDOUT, flags) ||
 	    test_bit(NXPWIFI_IS_SUSPENDED, flags))
 		return;
 
-	schedule_work(&card->work);
+	if (!test_and_set_bit(bit, &card->work_flags))
+		schedule_work(&card->work);
 }
 
 static void nxpwifi_sdio_coredump(struct device *dev)
