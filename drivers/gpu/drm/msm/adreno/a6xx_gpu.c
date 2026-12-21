@@ -2396,6 +2396,8 @@ static void a6xx_destroy(struct msm_gpu *gpu)
 
 	a6xx_ucode_unload(gpu);
 
+	a6xx_preempt_fini(gpu);
+
 	a6xx_llc_slices_destroy(a6xx_gpu);
 
 	adreno_gpu_cleanup(adreno_gpu);
