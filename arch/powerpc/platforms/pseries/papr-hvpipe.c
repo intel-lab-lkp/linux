@@ -171,6 +171,31 @@ static struct hvpipe_source_info *hvpipe_find_source(u32 srcID)
 	return NULL;
 }
 
+/* Read and clear the event under the lock, before the payload is received */
+static u32 hvpipe_claim_event(struct hvpipe_source_info *src_info)
+{
+	u32 event = 0;
+
+	spin_lock_irq(&hvpipe_src_list_lock);
+	if (src_info->hvpipe_status & HVPIPE_MSG_AVAILABLE)
+		event = HVPIPE_MSG_AVAILABLE;
+	else if (src_info->hvpipe_status & HVPIPE_LOST_CONNECTION)
+		event = HVPIPE_LOST_CONNECTION;
+	src_info->hvpipe_status &= ~event;
+	spin_unlock_irq(&hvpipe_src_list_lock);
+
+	return event;
+}
+
+/* Give back an event which read() could not deliver */
+static void hvpipe_unclaim_event(struct hvpipe_source_info *src_info, u32 event)
+{
+	spin_lock_irq(&hvpipe_src_list_lock);
+	src_info->hvpipe_status |= event;
+	wake_up(&src_info->recv_wqh);
+	spin_unlock_irq(&hvpipe_src_list_lock);
+}
+
 /*
  * This work function collects receive buffer with recv HVPIPE
  * RTAS call. Called from read()
@@ -348,56 +373,41 @@ static ssize_t papr_hvpipe_handle_read(struct file *file,
 		return -EINVAL;
 
 	/*
-	 * Payload is not available to receive or source pipe
-	 * is not closed.
-	 */
-	if (!src_info->hvpipe_status)
-		return 0;
-
-	hdr.version = 0;
-	hdr.flags = 0;
-
-	/*
 	 * In case if the hvpipe has payload and also the
 	 * hypervisor closed the pipe to the source, retrieve
 	 * the payload and return to the user space first and
 	 * then notify the userspace about the hvpipe close in
 	 * next read().
 	 */
-	if (src_info->hvpipe_status & HVPIPE_MSG_AVAILABLE)
-		hdr.flags = HVPIPE_MSG_AVAILABLE;
-	else if (src_info->hvpipe_status & HVPIPE_LOST_CONNECTION)
-		hdr.flags = HVPIPE_LOST_CONNECTION;
-	else
-		/*
-		 * Should not be here without one of the above
-		 * flags set
-		 */
-		return -EIO;
+	hdr.flags = hvpipe_claim_event(src_info);
 
-	ret = copy_to_user(buf, &hdr, HVPIPE_HDR_LEN);
-	if (ret)
+	/*
+	 * Payload is not available to receive or source pipe
+	 * is not closed.
+	 */
+	if (!hdr.flags)
+		return 0;
+
+	if (copy_to_user(buf, &hdr, HVPIPE_HDR_LEN)) {
+		hvpipe_unclaim_event(src_info, hdr.flags);
 		return -EFAULT;
+	}
 
 	/*
 	 * Message event has payload, so get the payload with
-	 * recv HVPIPE RTAS.
+	 * recv HVPIPE RTAS. For a lost connection there is only
+	 * the header to return.
 	 */
 	if (hdr.flags & HVPIPE_MSG_AVAILABLE) {
 		ret = hvpipe_rtas_recv_msg(buf + HVPIPE_HDR_LEN,
 				size - HVPIPE_HDR_LEN);
 		/*
-		 * Always clear MSG_AVAILABLE once the RTAS call has drained
-		 * the message, regardless of whether copy_to_user succeeded.
+		 * The payload is still with the hypervisor if the RTAS call
+		 * has failed. -EFAULT means that it has been received, but
+		 * could not be copied to the user space.
 		 */
-		if (ret >= 0 || ret == -EFAULT)
-			src_info->hvpipe_status &= ~HVPIPE_MSG_AVAILABLE;
-	} else if (hdr.flags & HVPIPE_LOST_CONNECTION) {
-		/*
-		 * Hypervisor is closing the pipe for the specific
-		 * source. So notify user space.
-		 */
-		src_info->hvpipe_status &= ~HVPIPE_LOST_CONNECTION;
+		if (ret < 0 && ret != -EFAULT)
+			hvpipe_unclaim_event(src_info, HVPIPE_MSG_AVAILABLE);
 	}
 
 	if (ret >= 0)
@@ -450,15 +460,17 @@ static int papr_hvpipe_handle_release(struct inode *inode,
 {
 	struct hvpipe_source_info *src_info;
 	unsigned long flags;
+	bool msg_pending;
 
 	/*
-	 * Hold the lock, remove source from src_list, reset the
-	 * hvpipe status and release the lock to prevent any race
-	 * with message event IRQ.
+	 * Hold the lock, remove source from src_list and check the
+	 * hvpipe status, to prevent any race with message event IRQ.
+	 * The IRQ handler can't find the source after this.
 	 */
 	spin_lock_irqsave(&hvpipe_src_list_lock, flags);
 	src_info = file->private_data;
 	list_del(&src_info->list);
+	msg_pending = src_info->hvpipe_status & HVPIPE_MSG_AVAILABLE;
 	file->private_data = NULL;
 	spin_unlock_irqrestore(&hvpipe_src_list_lock, flags);
 	/*
@@ -466,10 +478,8 @@ static int papr_hvpipe_handle_release(struct inode *inode,
 	 * payload, issue recv HVPIPE RTAS so that pipe will not
 	 * be blocked.
 	 */
-	if (src_info->hvpipe_status & HVPIPE_MSG_AVAILABLE) {
-		src_info->hvpipe_status = 0;
+	if (msg_pending)
 		hvpipe_rtas_recv_msg(NULL, 0);
-	}
 
 	kfree(src_info);
 	return 0;
@@ -487,6 +497,7 @@ static int papr_hvpipe_dev_create_handle(u32 srcID)
 	struct hvpipe_source_info *src_info;
 	int fd;
 	unsigned long flags;
+	bool msg_pending;
 
 	src_info = kzalloc_obj(*src_info, GFP_KERNEL_ACCOUNT);
 	if (!src_info)
@@ -516,6 +527,7 @@ static int papr_hvpipe_dev_create_handle(u32 srcID)
 	if (fd < 0) {
 		spin_lock_irqsave(&hvpipe_src_list_lock, flags);
 		list_del(&src_info->list);
+		msg_pending = src_info->hvpipe_status & HVPIPE_MSG_AVAILABLE;
 		spin_unlock_irqrestore(&hvpipe_src_list_lock, flags);
 		/*
 		 * if we fail to add FD, that means no userspace program is
@@ -524,7 +536,7 @@ static int papr_hvpipe_dev_create_handle(u32 srcID)
 		 * global list, then let's consume it here, to unblock the
 		 * hvpipe
 		 */
-		if (src_info->hvpipe_status & HVPIPE_MSG_AVAILABLE)
+		if (msg_pending)
 			hvpipe_rtas_recv_msg(NULL, 0);
 		kfree(src_info);
 		return fd;
