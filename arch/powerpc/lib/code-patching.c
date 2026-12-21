@@ -31,8 +31,8 @@ static int __patch_mem(void *exec_addr, unsigned long val, void *patch_addr, boo
 		__put_kernel_nofault(patch_addr, &val, u64, failed);
 	}
 
-	asm ("dcbst 0, %0; sync; icbi 0,%1; sync; isync" :: "r" (patch_addr),
-							    "r" (exec_addr));
+	asm volatile ("dcbst 0, %0; sync; icbi 0,%1; sync; isync"
+		      :: "r" (patch_addr), "r" (exec_addr) : "memory");
 
 	return 0;
 
