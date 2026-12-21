@@ -572,7 +572,7 @@ struct panthor_group {
 	atomic_t fatal_queues;
 
 	/** @tiler_oom: Mask of queues that have a tiler OOM event to process. */
-	atomic_t tiler_oom;
+	u32 tiler_oom;
 
 	/** @queue_count: Number of queues in this group. */
 	u32 queue_count;
@@ -1107,8 +1107,11 @@ queue_resume_timeout(struct panthor_queue *queue)
 static void
 cs_slot_prog_locked(struct panthor_device *ptdev, u32 csg_id, u32 cs_id)
 {
-	struct panthor_queue *queue = ptdev->scheduler->csg_slots[csg_id].group->queues[cs_id];
+	struct panthor_group *group = ptdev->scheduler->csg_slots[csg_id].group;
+	struct panthor_queue *queue = group->queues[cs_id];
 	struct panthor_fw_cs_iface *cs_iface = panthor_fw_get_cs_iface(ptdev, csg_id, cs_id);
+	u32 req_val = CS_IDLE_SYNC_WAIT | CS_IDLE_EMPTY | CS_STATE_START;
+	u32 req_mask = CS_IDLE_SYNC_WAIT | CS_IDLE_EMPTY | CS_STATE_MASK | CS_TILER_OOM;
 
 	lockdep_assert_held(&ptdev->scheduler->lock);
 
@@ -1122,13 +1125,19 @@ cs_slot_prog_locked(struct panthor_device *ptdev, u32 csg_id, u32 cs_id)
 	cs_iface->input->config = CS_CONFIG_PRIORITY(queue->priority) |
 				  CS_CONFIG_DOORBELL(queue->doorbell_id);
 	cs_iface->input->ack_irq_mask = ~0;
-	panthor_fw_update_reqs(cs_iface, req,
-			       CS_IDLE_SYNC_WAIT |
-			       CS_IDLE_EMPTY |
-			       CS_STATE_START,
-			       CS_IDLE_SYNC_WAIT |
-			       CS_IDLE_EMPTY |
-			       CS_STATE_MASK);
+
+	spin_lock(&ptdev->scheduler->events_lock);
+
+	/* Make sure we don't accidentally ack any pending tiler OOM events */
+	if (group->tiler_oom & BIT(cs_id))
+		req_val |= ~cs_iface->output->ack & CS_TILER_OOM;
+	else
+		req_val |= cs_iface->output->ack & CS_TILER_OOM;
+
+	panthor_fw_update_reqs(cs_iface, req, req_val, req_mask);
+
+	spin_unlock(&ptdev->scheduler->events_lock);
+
 	if (queue->iface.input->insert != queue->iface.input->extract)
 		queue_resume_timeout(queue);
 }
@@ -1508,21 +1517,39 @@ static int group_process_tiler_oom(struct panthor_group *group, u32 cs_id)
 		struct panthor_fw_cs_iface *cs_iface;
 
 		cs_iface = panthor_fw_get_cs_iface(ptdev, csg_id, cs_id);
-		heaps = panthor_vm_get_heap_pool(group->vm, false);
-		heap_address = cs_iface->output->heap_address;
-		vt_start = cs_iface->output->heap_vt_start;
-		vt_end = cs_iface->output->heap_vt_end;
-		frag_end = cs_iface->output->heap_frag_end;
-		renderpasses_in_flight = vt_start - frag_end;
-		pending_frag_count = vt_end - frag_end;
+
+		spin_lock(&sched->events_lock);
+
+		if ((cs_iface->input->req ^ cs_iface->output->ack) & CS_TILER_OOM) {
+			heap_address = cs_iface->output->heap_address;
+			vt_start = cs_iface->output->heap_vt_start;
+			vt_end = cs_iface->output->heap_vt_end;
+			frag_end = cs_iface->output->heap_frag_end;
+			renderpasses_in_flight = vt_start - frag_end;
+			pending_frag_count = vt_end - frag_end;
+		} else {
+			/* No pending CS_TILER_OOM can indicate that the group
+			 * has just been resumed, as FW will briefly clear this
+			 * when resuming a CS with a pending CS_TILER_OOM.
+			 * If there is still a neeed for more tiler heap memory,
+			 * then this will be raised again.
+			 */
+			csg_id = -1;
+			group->tiler_oom &= ~BIT(cs_id);
+		}
+
+		spin_unlock(&sched->events_lock);
 	}
 	mutex_unlock(&sched->lock);
 
-	/* The group got scheduled out, we stop here. We will get a new tiler OOM event
-	 * when it's scheduled again.
+	/* The group got scheduled out, or CS_TILER_OOM was not re-raised quite
+	 * yet, so we stop here. We will get a new tiler OOM event when it's
+	 * scheduled again.
 	 */
 	if (unlikely(csg_id < 0))
 		return 0;
+
+	heaps = panthor_vm_get_heap_pool(group->vm, false);
 
 	if (IS_ERR(heaps)) {
 		ret = -EINVAL;
@@ -1559,11 +1586,27 @@ static int group_process_tiler_oom(struct panthor_group *group, u32 cs_id)
 		csg_iface = panthor_fw_get_csg_iface(ptdev, csg_id);
 		cs_iface = panthor_fw_get_cs_iface(ptdev, csg_id, cs_id);
 
-		cs_iface->input->heap_start = new_chunk_va;
-		cs_iface->input->heap_end = new_chunk_va;
-		panthor_fw_update_reqs(cs_iface, req, cs_iface->output->ack, CS_TILER_OOM);
-		panthor_fw_toggle_reqs(csg_iface, doorbell_req, doorbell_ack, BIT(cs_id));
-		panthor_fw_ring_csg_doorbells(ptdev, BIT(csg_id));
+		spin_lock(&sched->events_lock);
+
+		if ((cs_iface->input->req ^ cs_iface->output->ack) & CS_TILER_OOM) {
+			cs_iface->input->heap_start = new_chunk_va;
+			cs_iface->input->heap_end = new_chunk_va;
+			panthor_fw_update_reqs(cs_iface, req,
+					       cs_iface->output->ack,
+					       CS_TILER_OOM);
+
+			group->tiler_oom &= ~BIT(cs_id);
+
+			spin_unlock(&sched->events_lock);
+
+			panthor_fw_toggle_reqs(csg_iface, doorbell_req,
+					       doorbell_ack, BIT(cs_id));
+			panthor_fw_ring_csg_doorbells(ptdev, BIT(csg_id));
+
+			new_chunk_va = 0;
+		} else {
+			spin_unlock(&sched->events_lock);
+		}
 	}
 	mutex_unlock(&sched->lock);
 
@@ -1571,7 +1614,7 @@ static int group_process_tiler_oom(struct panthor_group *group, u32 cs_id)
 	 * context because the group was scheduled out while we were
 	 * allocating memory. We need to return this chunk to the heap.
 	 */
-	if (unlikely(csg_id < 0 && new_chunk_va))
+	if (unlikely(new_chunk_va))
 		panthor_heap_return_chunk(heaps, heap_address, new_chunk_va);
 
 	ret = 0;
@@ -1583,9 +1626,12 @@ out_put_heap_pool:
 
 static void group_tiler_oom_work(struct work_struct *work)
 {
+	u32 tiler_oom;
 	struct panthor_group *group =
 		container_of(work, struct panthor_group, tiler_oom_work);
-	u32 tiler_oom = atomic_xchg(&group->tiler_oom, 0);
+
+	scoped_guard(spinlock, &group->ptdev->scheduler->events_lock)
+		tiler_oom = group->tiler_oom;
 
 	while (tiler_oom) {
 		u32 cs_id = ffs(tiler_oom) - 1;
@@ -1610,7 +1656,7 @@ cs_slot_process_tiler_oom_event_locked(struct panthor_device *ptdev,
 	if (drm_WARN_ON(&ptdev->base, !group))
 		return;
 
-	atomic_or(BIT(cs_id), &group->tiler_oom);
+	group->tiler_oom |= BIT(cs_id);
 
 	/* We don't use group_queue_work() here because we want to queue the
 	 * work item to the heap_alloc_wq.
@@ -1971,8 +2017,6 @@ group_unbind_locked(struct panthor_group *group)
 
 	panthor_vm_idle(group->vm);
 
-	/* Tiler OOM events will be re-issued next time the group is scheduled. */
-	atomic_set(&group->tiler_oom, 0);
 	if (cancel_work(&group->tiler_oom_work))
 		group_put(group);
 
