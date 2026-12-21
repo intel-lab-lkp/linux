@@ -2899,6 +2899,60 @@ static void inode_test_get_block_bread_and_walk_buffers(struct kunit *test)
  * -------------------------------------------------------------------------
  */
 
+static void inode_test_fc_iomap_datasync(struct kunit *test)
+{
+	static const struct {
+		bool extents;
+		bool ineligible;
+		tid_t committed;
+		bool dirty;
+	} cases[] = {
+		/* i_datasync_tid is 11 and the inode is off the FC list. */
+		{ true,  false, 10, false },
+		{ true,  true,  10, true  },
+		{ false, true,  10, true  },
+		{ false, false, 10, true  },
+		{ false, true,  11, false },
+	};
+	struct inode_test_ctx *ctx = inode_test_setup(test);
+	struct inode *inode = &ctx->ei.vfs_inode;
+	struct iomap iomap = {}, srcmap = {};
+	unsigned int flags = IOMAP_WRITE | IOMAP_DIRECT;
+	journal_t *journal;
+	int i, err;
+
+	journal = kunit_kzalloc(test, sizeof(*journal), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, journal);
+	set_opt2(ctx->sb, JOURNAL_FAST_COMMIT);
+	i_size_write(inode, 4096);
+	ctx->ei.i_disksize = 4096;
+	down_write(&ctx->ei.i_data_sem);
+	ext4_es_insert_extent(inode, 0, 1, INODE_TEST_DATA_BLK0,
+			      EXTENT_STATUS_WRITTEN, 0);
+	up_write(&ctx->ei.i_data_sem);
+	ctx->sbi.s_journal = journal;
+	ctx->ei.i_datasync_tid = 11;
+	KUNIT_ASSERT_TRUE(test, list_empty(&ctx->ei.i_fc_list));
+	for (i = 0; i < ARRAY_SIZE(cases); i++) {
+		if (cases[i].extents)
+			ext4_set_inode_flag(inode, EXT4_INODE_EXTENTS);
+		else
+			ext4_clear_inode_flag(inode, EXT4_INODE_EXTENTS);
+		if (cases[i].ineligible)
+			ext4_set_mount_flag(ctx->sb, EXT4_MF_FC_INELIGIBLE);
+		else
+			ext4_clear_mount_flag(ctx->sb, EXT4_MF_FC_INELIGIBLE);
+		journal->j_commit_sequence = cases[i].committed;
+
+		err = ext4_iomap_begin(inode, 0, 4096, flags, &iomap, &srcmap);
+		KUNIT_ASSERT_EQ(test, err, 0);
+		KUNIT_EXPECT_EQ(test, iomap.type, (u16)IOMAP_MAPPED);
+		KUNIT_EXPECT_EQ_MSG(test, !!(iomap.flags & IOMAP_F_DIRTY),
+				    cases[i].dirty, "case %d", i);
+	}
+	ctx->sbi.s_journal = NULL;
+}
+
 static void inode_test_iomap_and_atomic_writes(struct kunit *test)
 {
 	struct inode_test_ctx *ctx = inode_test_setup(test);
@@ -3762,6 +3816,7 @@ static struct kunit_case ext4_inode_test_cases[] = {
 	KUNIT_CASE(inode_test_da_bigalloc_clusters),
 	KUNIT_CASE(inode_test_map_blocks_paths),
 	KUNIT_CASE(inode_test_get_block_bread_and_walk_buffers),
+	KUNIT_CASE(inode_test_fc_iomap_datasync),
 	KUNIT_CASE(inode_test_iomap_and_atomic_writes),
 	KUNIT_CASE(inode_test_trans_credits_and_disksize),
 	KUNIT_CASE(inode_test_zero_partial_and_eof),

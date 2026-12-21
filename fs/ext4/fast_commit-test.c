@@ -44,6 +44,7 @@
 #define TEST_FILE1_INO		13
 #define TEST_FILE2_INO		14
 #define TEST_SUBDIR_INO		15
+#define TEST_WHITEOUT_INO	16
 #define TEST_CSUM_SEED		0x12345678U
 
 struct fc_mock_block {
@@ -302,7 +303,7 @@ static void init_mock_inode_slot(struct fc_test_ctx *ctx,
 	raw_inode->i_mode = cpu_to_le16(mode);
 	raw_inode->i_links_count = cpu_to_le16(inode->i_nlink);
 	raw_inode->i_extra_isize = cpu_to_le16(TEST_EXTRA_ISIZE);
-	if (S_ISREG(mode)) {
+	if (S_ISREG(mode) || S_ISDIR(mode)) {
 		ext4_set_inode_flag(inode, EXT4_INODE_EXTENTS);
 		ext4_ext_tree_init(NULL, inode);
 		raw_inode->i_flags = cpu_to_le32(EXT4_EXTENTS_FL);
@@ -1096,6 +1097,8 @@ static int fast_commit_test_init(struct kunit *test)
 			     S_IFREG | 0644);
 	init_mock_inode_slot(ctx, &ctx->inodes[4], TEST_SUBDIR_INO,
 			     S_IFDIR | 0755);
+	init_mock_inode_slot(ctx, &ctx->inodes[5], TEST_WHITEOUT_INO,
+			     S_IFCHR | WHITEOUT_MODE);
 
 	return 0;
 }
@@ -1288,6 +1291,7 @@ static void test_fc_track_inode_and_range(struct kunit *test)
 	sbi->s_fc_ineligible_tid = 0;
 
 	/* 3) Inline data inode marks fs ineligible on track_range */
+	ext4_clear_inode_flag(file1, EXT4_INODE_EXTENTS);
 	ext4_set_inode_flag(file1, EXT4_INODE_INLINE_DATA);
 	ext4_set_inode_state(file1, EXT4_STATE_MAY_INLINE_DATA);
 	ei1->i_inline_off = 164;
@@ -1300,6 +1304,7 @@ static void test_fc_track_inode_and_range(struct kunit *test)
 	ext4_clear_inode_flag(file1, EXT4_INODE_INLINE_DATA);
 	ext4_clear_inode_state(file1, EXT4_STATE_MAY_INLINE_DATA);
 	ei1->i_inline_off = 0;
+	ext4_set_inode_flag(file1, EXT4_INODE_EXTENTS);
 	ext4_clear_mount_flag(sb, EXT4_MF_FC_INELIGIBLE);
 	sbi->s_fc_ineligible_tid = 0;
 
@@ -1375,6 +1380,110 @@ static void test_fc_track_inode_and_range(struct kunit *test)
 					     struct ext4_inode_info, i_fc_list),
 			    ei2);
 	ctx->journal.j_flags &= ~JBD2_FAST_COMMIT_ONGOING;
+}
+
+static void test_fc_non_extent_directory(struct kunit *test)
+{
+	struct fc_test_ctx *ctx = test->priv;
+	struct super_block *sb = ctx->sb;
+	struct ext4_sb_info *sbi = ctx->sbi;
+	struct inode *dir = get_mock_inode(ctx, TEST_DIR_INO);
+	struct ext4_inode_info *ei = EXT4_I(dir);
+
+	/* Extent directories remain eligible even in journal-data mode. */
+	ctx->running_txn.t_tid = 10;
+	ctx->journal_mode = EXT4_INODE_JOURNAL_DATA_MODE;
+	ext4_fc_track_inode(&ctx->handle, dir);
+	KUNIT_EXPECT_FALSE(test,
+			   ext4_test_mount_flag(sb, EXT4_MF_FC_INELIGIBLE));
+
+	/* Inline directories retain their existing tracking behavior. */
+	ext4_clear_inode_flag(dir, EXT4_INODE_EXTENTS);
+	ext4_set_inode_flag(dir, EXT4_INODE_INLINE_DATA);
+	ext4_set_inode_state(dir, EXT4_STATE_MAY_INLINE_DATA);
+	ei->i_inline_off = 164;
+	ext4_fc_track_inode(&ctx->handle, dir);
+	ext4_fc_track_range(&ctx->handle, dir, 0, 1);
+	KUNIT_EXPECT_FALSE(test,
+			   ext4_test_mount_flag(sb, EXT4_MF_FC_INELIGIBLE));
+
+	/* After inline data is removed, an indirect directory is ineligible. */
+	ext4_clear_inode_flag(dir, EXT4_INODE_INLINE_DATA);
+	ext4_clear_inode_state(dir, EXT4_STATE_MAY_INLINE_DATA);
+	ei->i_inline_off = 0;
+	ext4_fc_track_inode(&ctx->handle, dir);
+	KUNIT_EXPECT_TRUE(test,
+			  ext4_test_mount_flag(sb, EXT4_MF_FC_INELIGIBLE));
+	KUNIT_EXPECT_EQ(test,
+			sbi->s_fc_stats.fc_ineligible_reason_count
+				[EXT4_FC_REASON_NON_EXTENT],
+				1U);
+	KUNIT_EXPECT_EQ(test, sbi->s_fc_ineligible_tid, 10U);
+
+	/* A later range update must advance the recorded ineligible TID. */
+	ctx->running_txn.t_tid = 11;
+	ext4_fc_track_range(&ctx->handle, dir, 2, 3);
+	KUNIT_EXPECT_EQ(test, sbi->s_fc_ineligible_tid, 11U);
+
+	/* Cleanup of the older TID must preserve the newer ineligible state. */
+	ext4_fc_cleanup_test(&ctx->journal, 1, 10);
+	KUNIT_EXPECT_TRUE(test,
+			  ext4_test_mount_flag(sb, EXT4_MF_FC_INELIGIBLE));
+	KUNIT_EXPECT_EQ(test, sbi->s_fc_ineligible_tid, 11U);
+
+	ext4_fc_cleanup_test(&ctx->journal, 1, 11);
+	KUNIT_EXPECT_FALSE(test,
+			   ext4_test_mount_flag(sb, EXT4_MF_FC_INELIGIBLE));
+	KUNIT_EXPECT_EQ(test, sbi->s_fc_ineligible_tid, 0U);
+
+	ext4_set_inode_flag(dir, EXT4_INODE_EXTENTS);
+}
+
+static void test_fc_non_extent_create(struct kunit *test)
+{
+	struct fc_test_ctx *ctx = test->priv;
+	struct super_block *sb = ctx->sb;
+	struct ext4_sb_info *sbi = ctx->sbi;
+	struct inode *file = get_mock_inode(ctx, TEST_FILE2_INO);
+	struct dentry dentry;
+
+	ext4_clear_inode_flag(file, EXT4_INODE_EXTENTS);
+	init_mock_dentry(&dentry, NULL, "create-only", file, sb);
+
+	ext4_fc_track_create(&ctx->handle, &dentry);
+
+	KUNIT_EXPECT_TRUE(test,
+			  ext4_test_mount_flag(sb, EXT4_MF_FC_INELIGIBLE));
+	KUNIT_EXPECT_EQ(test,
+			sbi->s_fc_stats.fc_ineligible_reason_count
+				[EXT4_FC_REASON_NON_EXTENT],
+				1U);
+	KUNIT_EXPECT_TRUE(test, list_empty(&sbi->s_fc_dentry_q[FC_Q_MAIN]));
+	KUNIT_EXPECT_TRUE(test,
+			  list_empty(&sbi->s_fc_dentry_q[FC_Q_STAGING]));
+}
+
+static void test_fc_whiteout_create(struct kunit *test)
+{
+	struct fc_test_ctx *ctx = test->priv;
+	struct ext4_sb_info *sbi = ctx->sbi;
+	struct inode *dir = get_mock_inode(ctx, TEST_DIR_INO);
+	struct inode *file = get_mock_inode(ctx, TEST_FILE1_INO);
+	struct inode *whiteout = get_mock_inode(ctx, TEST_WHITEOUT_INO);
+	struct dentry parent, old;
+
+	/* The old dentry still names the regular file during a whiteout rename. */
+	init_mock_dentry(&parent, NULL, "dir", dir, ctx->sb);
+	init_mock_dentry(&old, &parent, "old", file, ctx->sb);
+	__ext4_fc_track_create(&ctx->handle, whiteout, &old);
+
+	KUNIT_EXPECT_TRUE(test,
+			  ext4_test_mount_flag(ctx->sb, EXT4_MF_FC_INELIGIBLE));
+	KUNIT_EXPECT_EQ(test, sbi->s_fc_ineligible_tid, ctx->running_txn.t_tid);
+	KUNIT_EXPECT_EQ(test, sbi->s_fc_stats.fc_ineligible_reason_count
+			[EXT4_FC_REASON_NON_EXTENT], 1U);
+	KUNIT_EXPECT_TRUE(test, list_empty(&sbi->s_fc_dentry_q[FC_Q_MAIN]));
+	KUNIT_EXPECT_TRUE(test, list_empty(&sbi->s_fc_dentry_q[FC_Q_STAGING]));
 }
 
 /* =========================================================================
@@ -2458,6 +2567,45 @@ static void test_fc_replay_inode_and_dentries(struct kunit *test)
  * =========================================================================
  */
 
+static void test_fc_replay_non_extent_ranges(struct kunit *test)
+{
+	struct fc_test_ctx *ctx = test->priv;
+	struct ext4_sb_info *sbi = ctx->sbi;
+	struct ext4_fc_replay_state *state = &sbi->s_fc_replay_state;
+	struct inode *inode = get_mock_inode(ctx, TEST_FILE1_INO);
+	struct ext4_fc_add_range add = { .fc_ino = cpu_to_le32(TEST_FILE1_INO) };
+	struct ext4_fc_del_range del = {
+		.fc_ino = cpu_to_le32(TEST_FILE1_INO),
+		.fc_len = cpu_to_le32(1),
+	};
+	struct ext4_extent *ex = (struct ext4_extent *)add.fc_ex;
+	u32 crc = 0;
+
+	ext4_clear_inode_flag(inode, EXT4_INODE_EXTENTS);
+	sync_inode_to_raw(find_slot(ctx, inode));
+
+	/* Reject both tags before recording the inode or looking up blocks. */
+	ctx->fail_map_blocks = -EIO;
+	ex->ee_len = cpu_to_le16(1);
+	ext4_ext_store_pblock(ex, 300);
+	KUNIT_ASSERT_TRUE(test, ext4_fc_add_tlv_test(ctx->sb, EXT4_FC_TAG_ADD_RANGE,
+						    sizeof(add), (u8 *)&add, &crc));
+	state->fc_replay_num_tags = 1;
+	KUNIT_EXPECT_EQ(test, ext4_fc_replay_test(&ctx->journal, &ctx->fc_bhs[0],
+						  PASS_REPLAY, 0, 10),
+			-EFSCORRUPTED);
+	KUNIT_EXPECT_EQ(test, state->fc_modified_inodes_used, 0);
+
+	sbi->s_fc_bytes = 0;
+	KUNIT_ASSERT_TRUE(test, ext4_fc_add_tlv_test(ctx->sb, EXT4_FC_TAG_DEL_RANGE,
+						    sizeof(del), (u8 *)&del, &crc));
+	state->fc_replay_num_tags = 1;
+	KUNIT_EXPECT_EQ(test, ext4_fc_replay_test(&ctx->journal, &ctx->fc_bhs[0],
+						  PASS_REPLAY, 0, 10),
+			-EFSCORRUPTED);
+	KUNIT_EXPECT_EQ(test, state->fc_modified_inodes_used, 0);
+}
+
 static void test_fc_replay_ranges_and_end_to_end(struct kunit *test)
 {
 	struct fc_test_ctx *ctx = test->priv;
@@ -2692,6 +2840,9 @@ static struct kunit_case fast_commit_test_cases[] = {
 	KUNIT_CASE(test_fc_init_and_eligibility),
 	KUNIT_CASE(test_fc_mark_ineligible),
 	KUNIT_CASE(test_fc_track_inode_and_range),
+	KUNIT_CASE(test_fc_non_extent_directory),
+	KUNIT_CASE(test_fc_non_extent_create),
+	KUNIT_CASE(test_fc_whiteout_create),
 	KUNIT_CASE(test_fc_track_dentry_and_del),
 	KUNIT_CASE(test_fc_reserve_space_and_tlv_writing),
 	KUNIT_CASE(test_fc_snapshot_inode_and_ranges),
@@ -2699,6 +2850,7 @@ static struct kunit_case fast_commit_test_cases[] = {
 	KUNIT_CASE(test_fc_commit_paths),
 	KUNIT_CASE(test_fc_replay_regions_and_scan),
 	KUNIT_CASE(test_fc_replay_inode_and_dentries),
+	KUNIT_CASE(test_fc_replay_non_extent_ranges),
 	KUNIT_CASE(test_fc_replay_ranges_and_end_to_end),
 	{}
 };

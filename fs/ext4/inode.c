@@ -3684,9 +3684,16 @@ static bool ext4_inode_datasync_dirty(struct inode *inode)
 		if (jbd2_transaction_committed(journal,
 			EXT4_I(inode)->i_datasync_tid))
 			return false;
-		if (test_opt2(inode->i_sb, JOURNAL_FAST_COMMIT))
-			return !list_empty(&EXT4_I(inode)->i_fc_list);
-		return true;
+		/*
+		 * Indirect mappings are never fast committed. Other inodes
+		 * can also skip FC tracking while the filesystem is ineligible.
+		 * Neither case can use an empty FC list as proof of durability.
+		 */
+		if (!test_opt2(inode->i_sb, JOURNAL_FAST_COMMIT) ||
+		    !ext4_test_inode_flag(inode, EXT4_INODE_EXTENTS) ||
+		    ext4_test_mount_flag(inode->i_sb, EXT4_MF_FC_INELIGIBLE))
+			return true;
+		return !list_empty(&EXT4_I(inode)->i_fc_list);
 	}
 
 	mmb = ext4_i_metadata_bhs(inode);
