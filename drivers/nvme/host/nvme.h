@@ -203,6 +203,12 @@ enum nvme_quirks {
 	 * The controller fetches 512 bytes for the 256 byte APST table
 	 */
 	NVME_QUIRK_APST_BUF_512			= (1 << 25),
+
+	/*
+	 * Do not request a normal shutdown when the boot kernel hands the
+	 * controller over to a hibernation image.
+	 */
+	NVME_QUIRK_NO_SHUTDOWN_BEFORE_RESTORE	= (1 << 26),
 };
 
 static inline char *nvme_quirk_name(enum nvme_quirks q)
@@ -260,6 +266,8 @@ static inline char *nvme_quirk_name(enum nvme_quirks q)
 		return "no_fua";
 	case NVME_QUIRK_APST_BUF_512:
 		return "apst_buf_512";
+	case NVME_QUIRK_NO_SHUTDOWN_BEFORE_RESTORE:
+		return "no_shutdown_before_restore";
 	}
 
 	return "unknown";

@@ -3922,6 +3922,16 @@ static unsigned long check_vendor_combination_bug(struct pci_dev *pdev)
 		    dmi_match(DMI_BOARD_NAME, "PH4PRX1_PH6PRX1") ||
 		    dmi_match(DMI_BOARD_NAME, "PH6PG01_PH6PG71"))
 			return NVME_QUIRK_FORCE_NO_SIMPLE_SUSPEND;
+	} else if (pdev->vendor == 0x15b7 && pdev->device == 0x5015) {
+		/*
+		 * On the Surface Pro 11 the platform resets itself in about
+		 * one hibernation restore out of four, a few milliseconds
+		 * after the boot kernel shuts a WD SN740 down.
+		 */
+		if (dmi_match(DMI_SYS_VENDOR, "Microsoft Corporation") &&
+		    dmi_match(DMI_PRODUCT_NAME,
+			      "Microsoft Surface Pro, 11th Edition"))
+			return NVME_QUIRK_NO_SHUTDOWN_BEFORE_RESTORE;
 	}
 
 	/*
@@ -4300,14 +4310,55 @@ unfreeze:
 	return ret;
 }
 
+/*
+ * Set between PM_RESTORE_PREPARE and PM_POST_RESTORE, i.e. while the boot
+ * kernel quiesces devices before jumping to the hibernation image.
+ */
+static bool nvme_pm_restoring;
+
+static int nvme_pm_notify(struct notifier_block *nb, unsigned long event,
+			  void *unused)
+{
+	if (event == PM_RESTORE_PREPARE)
+		nvme_pm_restoring = true;
+	else if (event == PM_POST_RESTORE)
+		nvme_pm_restoring = false;
+	return NOTIFY_OK;
+}
+
+static struct notifier_block nvme_pm_nb = {
+	.notifier_call = nvme_pm_notify,
+};
+
 static int nvme_simple_suspend(struct device *dev)
 {
 	struct nvme_dev *ndev = pci_get_drvdata(to_pci_dev(dev));
+	bool shutdown = true;
 	int ret;
 
-	ret = nvme_disable_prepare_reset(ndev, true);
+	/*
+	 * Before a restore the controller is handed over to the image kernel
+	 * within milliseconds and nothing is mounted: only disable it.
+	 */
+	if (nvme_pm_restoring &&
+	    (ndev->ctrl.quirks & NVME_QUIRK_NO_SHUTDOWN_BEFORE_RESTORE))
+		shutdown = false;
+
+	ret = nvme_disable_prepare_reset(ndev, shutdown);
 	if (ret)
 		return ret;
+
+	if (!shutdown) {
+		/*
+		 * No reset follows to restart the queues: let entered
+		 * requests fail, as a shutdown does.
+		 */
+		mutex_lock(&ndev->shutdown_lock);
+		nvme_unquiesce_io_queues(&ndev->ctrl);
+		if (ndev->ctrl.admin_q && !blk_queue_dying(ndev->ctrl.admin_q))
+			nvme_unquiesce_admin_queue(&ndev->ctrl);
+		mutex_unlock(&ndev->shutdown_lock);
+	}
 
 	/*
 	 * Free the host memory buffer, which the disabled controller no
@@ -4338,6 +4389,25 @@ static const struct dev_pm_ops nvme_dev_pm_ops = {
 	.poweroff	= nvme_simple_suspend,
 	.restore	= nvme_simple_resume,
 };
+
+static int nvme_register_pm_notifier(void)
+{
+	return register_pm_notifier(&nvme_pm_nb);
+}
+
+static void nvme_unregister_pm_notifier(void)
+{
+	unregister_pm_notifier(&nvme_pm_nb);
+}
+#else
+static inline int nvme_register_pm_notifier(void)
+{
+	return 0;
+}
+
+static inline void nvme_unregister_pm_notifier(void)
+{
+}
 #endif /* CONFIG_PM_SLEEP */
 
 static pci_ers_result_t nvme_error_detected(struct pci_dev *pdev,
@@ -4622,17 +4692,27 @@ static struct pci_driver nvme_driver = {
 
 static int __init nvme_init(void)
 {
+	int ret;
+
 	BUILD_BUG_ON(sizeof(struct nvme_create_cq) != 64);
 	BUILD_BUG_ON(sizeof(struct nvme_create_sq) != 64);
 	BUILD_BUG_ON(sizeof(struct nvme_delete_queue) != 64);
 	BUILD_BUG_ON(IRQ_AFFINITY_MAX_SETS < 2);
 
-	return pci_register_driver(&nvme_driver);
+	ret = nvme_register_pm_notifier();
+	if (ret)
+		return ret;
+
+	ret = pci_register_driver(&nvme_driver);
+	if (ret)
+		nvme_unregister_pm_notifier();
+	return ret;
 }
 
 static void __exit nvme_exit(void)
 {
 	pci_unregister_driver(&nvme_driver);
+	nvme_unregister_pm_notifier();
 	flush_workqueue(nvme_wq);
 	kfree(nvme_pci_quirk_list);
 }
