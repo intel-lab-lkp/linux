@@ -900,14 +900,20 @@ static unsigned int acm_tty_write_room(struct tty_struct *tty)
 static void acm_tty_flush_buffer(struct tty_struct *tty)
 {
 	struct acm *acm = tty->driver_data;
+	struct urb *urbs[ACM_NW];
 	unsigned long flags;
-	int i;
+	int i, n = 0;
 
 	spin_lock_irqsave(&acm->write_lock, flags);
 	for (i = 0; i < ACM_NW; i++)
 		if (acm->wb[i].use)
-			usb_unlink_urb(acm->wb[i].urb);
+			urbs[n++] = usb_get_urb(acm->wb[i].urb);
 	spin_unlock_irqrestore(&acm->write_lock, flags);
+
+	for (i = 0; i < n; i++) {
+		usb_unlink_urb(urbs[i]);
+		usb_put_urb(urbs[i]);
+	}
 }
 
 static unsigned int acm_tty_chars_in_buffer(struct tty_struct *tty)
