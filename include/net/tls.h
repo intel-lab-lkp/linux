@@ -132,14 +132,22 @@ struct tls_sw_context_rx {
 	struct crypto_aead *aead_recv;
 	struct crypto_wait async_wait;
 	struct sk_buff_head rx_list;	/* list of decrypted 'data' records */
+	u32 rx_list_rmem;
 	void (*saved_data_ready)(struct sock *sk);
 
 	u8 reader_present;
 	u8 async_capable:1;
 	u8 zc_capable:1;
 	u8 reader_contended:1;
+	u8 rx_list_forced:1;
+	u8 peek_bound_reported:1;
 	bool key_update_pending;
 	u8 empty_run;
+	u32 rx_list_revision;
+	u32 peek_bound_revision;
+	u32 peek_bound_rcvbuf;
+	u32 peek_bound_rcv_nxt;
+	u32 peek_bound_bytes;
 
 	struct tls_strparser strp;
 
@@ -235,6 +243,7 @@ struct tls_context {
 
 	int (*push_pending_record)(struct sock *sk, int flags);
 	void (*sk_write_space)(struct sock *sk);
+	void (*set_rcvbuf)(struct sock *sk, int val);
 
 	void *priv_ctx_tx;
 	void *priv_ctx_rx;
@@ -244,6 +253,7 @@ struct tls_context {
 	/* rw cache line */
 	struct cipher_context tx;
 	struct cipher_context rx;
+	struct wait_queue_entry *rx_window_wait;
 
 	struct scatterlist *partially_sent_record;
 	u16 partially_sent_offset;

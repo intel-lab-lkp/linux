@@ -389,16 +389,27 @@ static int tls_strp_read_copyin(struct tls_strparser *strp)
 
 static int tls_strp_read_copy(struct tls_strparser *strp, bool qshort)
 {
+	struct tls_sw_context_rx *ctx = tls_sw_ctx_rx(tls_get_ctx(strp->sk));
+	struct tcp_sock *tp = tcp_sk(strp->sk);
 	struct skb_shared_info *shinfo;
 	struct page *page;
+	int rmem, threshold;
 	int need_spc, len;
 
 	/* If the rbuf is small or rcv window has collapsed to 0 we need
 	 * to read the data out. Otherwise the connection will stall.
 	 * Without pressure threshold of INT_MAX will never be ready.
 	 */
-	if (likely(qshort && !tcp_epollin_ready(strp->sk, INT_MAX)))
-		return 0;
+	if (likely(qshort)) {
+		rmem = max_t(s64, 0, (s64)atomic_read(&strp->sk->sk_rmem_alloc) -
+			     ctx->rx_list_rmem);
+		threshold = READ_ONCE(strp->sk->sk_rcvbuf);
+		threshold -= threshold >> 3;
+		if (!tcp_under_memory_pressure(strp->sk) &&
+		    rmem <= threshold &&
+		    tcp_receive_window(tp) > inet_csk(strp->sk)->icsk_ack.rcv_mss)
+			return 0;
+	}
 
 	shinfo = skb_shinfo(strp->anchor);
 
@@ -423,7 +434,8 @@ static int tls_strp_read_copy(struct tls_strparser *strp, bool qshort)
 
 	strp->anchor->len = 0;
 	strp->anchor->data_len = 0;
-	strp->anchor->truesize = round_up(need_spc, PAGE_SIZE);
+	strp->anchor->truesize = SKB_TRUESIZE(0) +
+				 round_up(need_spc, PAGE_SIZE);
 
 	tls_strp_read_copyin(strp);
 

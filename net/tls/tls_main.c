@@ -942,6 +942,17 @@ struct tls_context *tls_ctx_create(struct sock *sk)
 	return ctx;
 }
 
+static void tls_set_rcvbuf(struct sock *sk, int val)
+{
+	struct tls_context *tls_ctx = tls_get_ctx(sk);
+	struct tls_sw_context_rx *ctx = tls_sw_ctx_rx(tls_ctx);
+
+	tls_ctx->set_rcvbuf(sk, val);
+	if (ctx && ctx->peek_bound_reported &&
+	    READ_ONCE(sk->sk_rcvbuf) > ctx->peek_bound_rcvbuf)
+		wake_up_interruptible(sk_sleep(sk));
+}
+
 static void build_proto_ops(struct proto_ops ops[TLS_NUM_CONFIG][TLS_NUM_CONFIG],
 			    const struct proto_ops *base)
 {
@@ -954,11 +965,13 @@ static void build_proto_ops(struct proto_ops ops[TLS_NUM_CONFIG][TLS_NUM_CONFIG]
 	ops[TLS_BASE][TLS_SW  ].splice_read	= tls_sw_splice_read;
 	ops[TLS_BASE][TLS_SW  ].poll		= tls_sk_poll;
 	ops[TLS_BASE][TLS_SW  ].read_sock	= tls_sw_read_sock;
+	ops[TLS_BASE][TLS_SW].set_rcvbuf	= tls_set_rcvbuf;
 
 	ops[TLS_SW  ][TLS_SW  ] = ops[TLS_SW  ][TLS_BASE];
 	ops[TLS_SW  ][TLS_SW  ].splice_read	= tls_sw_splice_read;
 	ops[TLS_SW  ][TLS_SW  ].poll		= tls_sk_poll;
 	ops[TLS_SW  ][TLS_SW  ].read_sock	= tls_sw_read_sock;
+	ops[TLS_SW][TLS_SW].set_rcvbuf	= tls_set_rcvbuf;
 
 #ifdef CONFIG_TLS_DEVICE
 	ops[TLS_HW  ][TLS_BASE] = ops[TLS_BASE][TLS_BASE];
@@ -1074,6 +1087,7 @@ static int tls_init(struct sock *sk)
 	WRITE_ONCE(ctx->tx_conf, TLS_BASE);
 	WRITE_ONCE(ctx->rx_conf, TLS_BASE);
 	ctx->tx_max_payload_len = TLS_MAX_PAYLOAD_SIZE;
+	ctx->set_rcvbuf = sk->sk_socket->ops->set_rcvbuf;
 	update_sk_prot(sk, ctx);
 out:
 	write_unlock_bh(&sk->sk_callback_lock);
@@ -1224,6 +1238,30 @@ static struct pernet_operations tls_proc_ops = {
 	.exit = tls_exit_net,
 };
 
+static void tls_recv_window_closed(struct sock *sk)
+{
+	struct tls_context *tls_ctx = tls_get_ctx(sk);
+	struct wait_queue_entry *wait;
+	struct socket_wq *socket_wq;
+	unsigned long flags;
+
+	if (!tls_ctx)
+		return;
+	if (READ_ONCE(tls_ctx->rx_window_wait)) {
+		rcu_read_lock();
+		socket_wq = rcu_dereference(sk->sk_wq);
+		if (socket_wq) {
+			spin_lock_irqsave(&socket_wq->wait.lock, flags);
+			wait = READ_ONCE(tls_ctx->rx_window_wait);
+			if (wait)
+				woken_wake_function(wait, TASK_INTERRUPTIBLE, 0,
+						    NULL);
+			spin_unlock_irqrestore(&socket_wq->wait.lock, flags);
+		}
+		rcu_read_unlock();
+	}
+}
+
 static struct tcp_ulp_ops tcp_tls_ulp_ops __read_mostly = {
 	.name			= "tls",
 	.owner			= THIS_MODULE,
@@ -1231,6 +1269,7 @@ static struct tcp_ulp_ops tcp_tls_ulp_ops __read_mostly = {
 	.update			= tls_update,
 	.get_info		= tls_get_info,
 	.get_info_size		= tls_get_info_size,
+	.recv_window_closed	= tls_recv_window_closed,
 };
 
 static int __init tls_register(void)
