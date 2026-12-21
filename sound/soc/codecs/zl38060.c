@@ -615,7 +615,7 @@ static int zl38_spi_probe(struct spi_device *spi)
 					       &zl38_dai, 1);
 }
 
-static const struct of_device_id zl38_dt_ids[] __maybe_unused = {
+static const struct of_device_id zl38_dt_ids[] = {
 	{ .compatible = "mscc,zl38060", },
 	{ /* sentinel */ }
 };
@@ -630,7 +630,7 @@ MODULE_DEVICE_TABLE(spi, zl38_spi_ids);
 static struct spi_driver zl38060_spi_driver = {
 	.driver	= {
 		.name = DRV_NAME,
-		.of_match_table = of_match_ptr(zl38_dt_ids),
+		.of_match_table = zl38_dt_ids,
 	},
 	.probe = zl38_spi_probe,
 	.id_table = zl38_spi_ids,

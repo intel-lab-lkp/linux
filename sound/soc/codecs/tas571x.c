@@ -1058,7 +1058,7 @@ static void tas571x_i2c_remove(struct i2c_client *client)
 	regulator_bulk_disable(priv->chip->num_supply_names, priv->supplies);
 }
 
-static const struct of_device_id tas571x_of_match[] __maybe_unused = {
+static const struct of_device_id tas571x_of_match[] = {
 	{ .compatible = "ti,tas5707", .data = &tas5707_chip, },
 	{ .compatible = "ti,tas5711", .data = &tas5711_chip, },
 	{ .compatible = "ti,tas5717", .data = &tas5717_chip, },
@@ -1085,7 +1085,7 @@ MODULE_DEVICE_TABLE(i2c, tas571x_i2c_id);
 static struct i2c_driver tas571x_i2c_driver = {
 	.driver = {
 		.name = "tas571x",
-		.of_match_table = of_match_ptr(tas571x_of_match),
+		.of_match_table = tas571x_of_match,
 	},
 	.probe = tas571x_i2c_probe,
 	.remove = tas571x_i2c_remove,

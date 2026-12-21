@@ -641,7 +641,7 @@ static const struct dev_pm_ops rt9120_pm_ops = {
 	RUNTIME_PM_OPS(rt9120_runtime_suspend, rt9120_runtime_resume, NULL)
 };
 
-static const struct of_device_id __maybe_unused rt9120_device_table[] = {
+static const struct of_device_id rt9120_device_table[] = {
 	{ .compatible = "richtek,rt9120", },
 	{ }
 };

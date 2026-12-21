@@ -216,7 +216,7 @@ static const struct dev_pm_ops cs42l83_i2c_pm_ops = {
 	SYSTEM_SLEEP_PM_OPS(cs42l42_suspend, cs42l83_i2c_resume)
 };
 
-static const struct of_device_id __maybe_unused cs42l83_of_match[] = {
+static const struct of_device_id cs42l83_of_match[] = {
 	{ .compatible = "cirrus,cs42l83", },
 	{}
 };
@@ -226,7 +226,7 @@ static struct i2c_driver cs42l83_i2c_driver = {
 	.driver = {
 		.name = "cs42l83",
 		.pm = pm_ptr(&cs42l83_i2c_pm_ops),
-		.of_match_table = of_match_ptr(cs42l83_of_match),
+		.of_match_table = cs42l83_of_match,
 		},
 	.probe = cs42l83_i2c_probe,
 	.remove = cs42l83_i2c_remove,

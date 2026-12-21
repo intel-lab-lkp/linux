@@ -219,7 +219,7 @@ static int bd28623_probe(struct platform_device *pdev)
 					       &soc_dai_bd, 1);
 }
 
-static const struct of_device_id bd28623_of_match[] __maybe_unused = {
+static const struct of_device_id bd28623_of_match[] = {
 	{ .compatible = "rohm,bd28623", },
 	{}
 };
@@ -228,7 +228,7 @@ MODULE_DEVICE_TABLE(of, bd28623_of_match);
 static struct platform_driver bd28623_codec_driver = {
 	.driver = {
 		.name = "bd28623",
-		.of_match_table = of_match_ptr(bd28623_of_match),
+		.of_match_table = bd28623_of_match,
 	},
 	.probe  = bd28623_probe,
 };

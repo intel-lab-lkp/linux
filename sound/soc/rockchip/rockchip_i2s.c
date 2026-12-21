@@ -659,7 +659,7 @@ static const struct rk_i2s_pins rk3399_i2s_pins = {
 	.shift = 11,
 };
 
-static const struct of_device_id rockchip_i2s_match[] __maybe_unused = {
+static const struct of_device_id rockchip_i2s_match[] = {
 	{ .compatible = "rockchip,px30-i2s", },
 	{ .compatible = "rockchip,rk1808-i2s", },
 	{ .compatible = "rockchip,rk3036-i2s", },
@@ -864,7 +864,7 @@ static struct platform_driver rockchip_i2s_driver = {
 	.probe = rockchip_i2s_probe,
 	.driver = {
 		.name = DRV_NAME,
-		.of_match_table = of_match_ptr(rockchip_i2s_match),
+		.of_match_table = rockchip_i2s_match,
 		.pm = pm_ptr(&rockchip_i2s_pm_ops),
 	},
 };

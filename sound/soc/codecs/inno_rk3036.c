@@ -444,7 +444,7 @@ static int rk3036_codec_platform_probe(struct platform_device *pdev)
 					       ARRAY_SIZE(rk3036_codec_dai_driver));
 }
 
-static const struct of_device_id rk3036_codec_of_match[] __maybe_unused = {
+static const struct of_device_id rk3036_codec_of_match[] = {
 	{ .compatible = "rockchip,rk3036-codec", },
 	{}
 };
@@ -453,7 +453,7 @@ MODULE_DEVICE_TABLE(of, rk3036_codec_of_match);
 static struct platform_driver rk3036_codec_platform_driver = {
 	.driver = {
 		.name = "rk3036-codec-platform",
-		.of_match_table = of_match_ptr(rk3036_codec_of_match),
+		.of_match_table = rk3036_codec_of_match,
 	},
 	.probe = rk3036_codec_platform_probe,
 };

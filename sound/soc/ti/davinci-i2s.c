@@ -921,7 +921,7 @@ static void davinci_i2s_remove(struct platform_device *pdev)
 	clk_disable_unprepare(dev->ext_clk);
 }
 
-static const struct of_device_id davinci_i2s_match[] __maybe_unused = {
+static const struct of_device_id davinci_i2s_match[] = {
 	{ .compatible = "ti,da850-mcbsp" },
 	{},
 };
@@ -932,7 +932,7 @@ static struct platform_driver davinci_mcbsp_driver = {
 	.remove		= davinci_i2s_remove,
 	.driver		= {
 		.name	= "davinci-mcbsp",
-		.of_match_table = of_match_ptr(davinci_i2s_match),
+		.of_match_table = davinci_i2s_match,
 	},
 };
 
