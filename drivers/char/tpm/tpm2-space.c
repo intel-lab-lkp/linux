@@ -212,56 +212,36 @@ static int tpm2_load_space(struct tpm_chip *chip)
 	return 0;
 }
 
-static bool tpm2_map_to_phandle(struct tpm_space *space, void *handle)
+static int tpm2_map_command(struct tpm_chip *chip, u32 attrs, u8 *cmd)
 {
-	u32 vhandle = be32_to_cpup((__be32 *)handle);
-	u32 phandle;
-	int i;
+	const struct tpm_space *space = &chip->work_space;
+	unsigned int nr_handles = tpm2_cmd_handles(attrs);
+	u8 *p = cmd + TPM_HEADER_SIZE;
+	unsigned int i;
 
-	i = 0xFFFFFF - (vhandle & 0xFFFFFF);
-	if (i >= ARRAY_SIZE(space->context_tbl) || !space->context_tbl[i])
-		return false;
+	for (i = 0; i < nr_handles; i++, p += sizeof(u32)) {
+		u32 handle = get_unaligned_be32(p);
+		u32 slot;
 
-	phandle = space->context_tbl[i];
-	*((__be32 *)handle) = cpu_to_be32(phandle);
-	return true;
-}
+		if (tpm2_handle_mso(handle) != TPM2_MSO_VOLATILE)
+			continue;
 
-static int tpm2_map_command(struct tpm_chip *chip, u32 cc, u8 *cmd)
-{
-	struct tpm_space *space = &chip->work_space;
-	unsigned int nr_handles;
-	u32 attrs;
-	__be32 *handle;
-	int i;
-
-	i = tpm2_find_cc(chip, cc);
-	if (i < 0)
-		return -EINVAL;
-
-	attrs = chip->cc_attrs_tbl[i];
-	nr_handles = (attrs >> TPM2_CC_ATTR_CHANDLES) & GENMASK(2, 0);
-
-	handle = (__be32 *)&cmd[TPM_HEADER_SIZE];
-	for (i = 0; i < nr_handles; i++, handle++) {
-		if ((be32_to_cpu(*handle) & 0xFF000000) == TPM2_HT_TRANSIENT) {
-			if (!tpm2_map_to_phandle(space, handle))
-				return -EINVAL;
-		}
+		slot = 0xFFFFFF - (handle & 0xFFFFFF);
+		if (slot >= ARRAY_SIZE(space->context_tbl) || !space->context_tbl[slot])
+			return -EINVAL;
+		put_unaligned_be32(space->context_tbl[slot], p);
 	}
 
 	return 0;
 }
 
-static int tpm_find_and_validate_cc(struct tpm_chip *chip,
-				    struct tpm_space *space,
-				    const void *cmd, size_t len)
+static int tpm_find_and_validate_cc(struct tpm_chip *chip, const void *cmd,
+				    size_t len, u32 *cc_attrs)
 {
-	const struct tpm_header *header = (const void *)cmd;
+	const struct tpm_header *header = cmd;
+	size_t handle_bytes;
+	u32 cc, attrs;
 	int i;
-	u32 cc;
-	u32 attrs;
-	unsigned int nr_handles;
 
 	if (len < TPM_HEADER_SIZE || !chip->nr_commands)
 		return -EINVAL;
@@ -270,36 +250,34 @@ static int tpm_find_and_validate_cc(struct tpm_chip *chip,
 
 	i = tpm2_find_cc(chip, cc);
 	if (i < 0) {
-		dev_dbg(&chip->dev, "0x%04X is an invalid command\n",
-			cc);
+		dev_dbg(&chip->dev, "0x%04X is an invalid command\n", cc);
 		return -EOPNOTSUPP;
 	}
 
 	attrs = chip->cc_attrs_tbl[i];
-	nr_handles =
-		4 * ((attrs >> TPM2_CC_ATTR_CHANDLES) & GENMASK(2, 0));
-	if (len < TPM_HEADER_SIZE + 4 * nr_handles)
-		goto err_len;
+	handle_bytes = sizeof(u32) * tpm2_cmd_handles(attrs);
+	if (len < TPM_HEADER_SIZE + handle_bytes) {
+		dev_dbg(&chip->dev, "%s: insufficient command length %zu",
+			__func__, len);
+		return -EINVAL;
+	}
 
-	return cc;
-err_len:
-	dev_dbg(&chip->dev, "%s: insufficient command length %zu", __func__,
-		len);
-	return -EINVAL;
+	*cc_attrs = attrs;
+	return 0;
 }
 
 int tpm2_prepare_space(struct tpm_chip *chip, struct tpm_space *space, u8 *cmd,
 		       size_t cmdsiz)
 {
+	u32 attrs;
 	int rc;
-	int cc;
 
 	if (!space)
 		return 0;
 
-	cc = tpm_find_and_validate_cc(chip, space, cmd, cmdsiz);
-	if (cc < 0)
-		return cc;
+	rc = tpm_find_and_validate_cc(chip, cmd, cmdsiz, &attrs);
+	if (rc)
+		return rc;
 
 	memcpy(&chip->work_space.context_tbl, &space->context_tbl,
 	       sizeof(space->context_tbl));
@@ -316,13 +294,13 @@ int tpm2_prepare_space(struct tpm_chip *chip, struct tpm_space *space, u8 *cmd,
 		return rc;
 	}
 
-	rc = tpm2_map_command(chip, cc, cmd);
+	rc = tpm2_map_command(chip, attrs, cmd);
 	if (rc) {
 		tpm2_flush_space(chip);
 		return rc;
 	}
 
-	chip->last_cc = cc;
+	chip->last_cc_attrs = attrs;
 	return 0;
 }
 
@@ -362,42 +340,30 @@ static u32 tpm2_map_to_vhandle(struct tpm_space *space, u32 phandle, bool alloc)
 	return TPM2_HT_TRANSIENT | (0xFFFFFF - i);
 }
 
-static int tpm2_map_response_header(struct tpm_chip *chip, u32 cc, u8 *rsp,
-				    size_t len)
+static int tpm2_map_response_header(struct tpm_chip *chip, u8 *rsp)
 {
 	struct tpm_space *space = &chip->work_space;
 	struct tpm_header *header = (struct tpm_header *)rsp;
 	u32 phandle;
-	u32 phandle_type;
 	u32 vhandle;
-	u32 attrs;
-	int i;
 
 	if (be32_to_cpu(header->return_code) != TPM2_RC_SUCCESS)
 		return 0;
 
-	i = tpm2_find_cc(chip, cc);
-	/* sanity check, should never happen */
-	if (i < 0)
-		return -EFAULT;
-
-	attrs = chip->cc_attrs_tbl[i];
-	if (!((attrs >> TPM2_CC_ATTR_RHANDLE) & 1))
+	if (!(chip->last_cc_attrs & BIT(TPM2_CC_ATTR_RHANDLE)))
 		return 0;
 
-	phandle = be32_to_cpup((__be32 *)&rsp[TPM_HEADER_SIZE]);
-	phandle_type = phandle & 0xFF000000;
-
-	switch (phandle_type) {
-	case TPM2_HT_TRANSIENT:
+	phandle = get_unaligned_be32(rsp + TPM_HEADER_SIZE);
+	switch (tpm2_handle_mso(phandle)) {
+	case TPM2_MSO_VOLATILE:
 		vhandle = tpm2_map_to_vhandle(space, phandle, true);
 		if (!vhandle)
 			goto out_no_slots;
 
-		*(__be32 *)&rsp[TPM_HEADER_SIZE] = cpu_to_be32(vhandle);
+		put_unaligned_be32(vhandle, rsp + TPM_HEADER_SIZE);
 		break;
-	case TPM2_HT_HMAC_SESSION:
-	case TPM2_HT_POLICY_SESSION:
+	case TPM2_MSO_SESSION:
+	case TPM2_MSO_POLICY:
 		if (!tpm2_add_session(chip, phandle))
 			goto out_no_slots;
 		break;
@@ -422,59 +388,42 @@ struct tpm2_cap_handles {
 	__be32 handles[];
 } __packed;
 
-static int tpm2_map_response_body(struct tpm_chip *chip, u32 cc, u8 *rsp,
-				  size_t len)
+static int tpm2_map_response_body(struct tpm_chip *chip, u8 *rsp, size_t len)
 {
 	struct tpm_space *space = &chip->work_space;
 	struct tpm_header *header = (struct tpm_header *)rsp;
 	struct tpm2_cap_handles *data;
-	u32 phandle;
-	u32 phandle_type;
-	u32 vhandle;
-	int i;
-	int j;
+	u32 cc, count, i, j;
 
+	cc = chip->last_cc_attrs & TPM2_CC_MASK;
 	if (cc != TPM2_CC_GET_CAPABILITY ||
 	    be32_to_cpu(header->return_code) != TPM2_RC_SUCCESS) {
 		return 0;
 	}
 
-	if (len < TPM_HEADER_SIZE + 9)
+	if (len < TPM_HEADER_SIZE + sizeof(*data))
 		return -EFAULT;
 
 	data = (void *)&rsp[TPM_HEADER_SIZE];
 	if (be32_to_cpu(data->capability) != TPM2_CAP_HANDLES)
 		return 0;
 
-	if (be32_to_cpu(data->count) > (UINT_MAX - TPM_HEADER_SIZE - 9) / 4)
+	count = be32_to_cpu(data->count);
+	if (len - TPM_HEADER_SIZE != struct_size(data, handles, count))
 		return -EFAULT;
 
-	if (len != TPM_HEADER_SIZE + 9 + 4 * be32_to_cpu(data->count))
-		return -EFAULT;
+	for (i = 0, j = 0; i < count; i++) {
+		u32 handle = be32_to_cpu(data->handles[i]);
 
-	for (i = 0, j = 0; i < be32_to_cpu(data->count); i++) {
-		phandle = be32_to_cpup((__be32 *)&data->handles[i]);
-		phandle_type = phandle & 0xFF000000;
-
-		switch (phandle_type) {
-		case TPM2_HT_TRANSIENT:
-			vhandle = tpm2_map_to_vhandle(space, phandle, false);
-			if (!vhandle)
-				break;
-
-			data->handles[j] = cpu_to_be32(vhandle);
-			j++;
-			break;
-
-		default:
-			data->handles[j] = cpu_to_be32(phandle);
-			j++;
-			break;
+		if (tpm2_handle_mso(handle) == TPM2_MSO_VOLATILE) {
+			handle = tpm2_map_to_vhandle(space, handle, false);
+			if (!handle)
+				continue;
 		}
-
+		data->handles[j++] = cpu_to_be32(handle);
 	}
 
-	header->length = cpu_to_be32(TPM_HEADER_SIZE + 9 + 4 * j);
+	header->length = cpu_to_be32(TPM_HEADER_SIZE + struct_size(data, handles, j));
 	data->count = cpu_to_be32(j);
 	return 0;
 }
@@ -528,13 +477,13 @@ int tpm2_commit_space(struct tpm_chip *chip, struct tpm_space *space,
 	if (!space)
 		return 0;
 
-	rc = tpm2_map_response_header(chip, chip->last_cc, buf, *bufsiz);
+	rc = tpm2_map_response_header(chip, buf);
 	if (rc) {
 		tpm2_flush_space(chip);
 		goto out;
 	}
 
-	rc = tpm2_map_response_body(chip, chip->last_cc, buf, *bufsiz);
+	rc = tpm2_map_response_body(chip, buf, *bufsiz);
 	if (rc) {
 		tpm2_flush_space(chip);
 		goto out;

@@ -3,6 +3,7 @@
 #define __LINUX_TPM_COMMAND_H__
 
 #include <crypto/sha2.h>
+#include <linux/bits.h>
 
 /*
  * == TPM 1 Family Chips ==
@@ -257,6 +258,8 @@ enum tpm2_cc_attrs {
 	TPM2_CC_ATTR_RHANDLE	= 28,
 	TPM2_CC_ATTR_VENDOR	= 29,
 };
+
+#define TPM2_CC_MASK (BIT(TPM2_CC_ATTR_VENDOR) | GENMASK(15, 0))
 
 enum tpm2_permanent_handles {
 	TPM2_RH_NULL		= 0x40000007,
