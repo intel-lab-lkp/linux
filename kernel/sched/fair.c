@@ -8555,6 +8555,13 @@ static unsigned long capacity_of(int cpu)
 	return cpu_rq(cpu)->cpu_capacity;
 }
 
+/*
+ * record_wakee() counts in pair_repeat, up to WAKE_PAIR_MIN_REPEAT, how many
+ * times in a row a task woke its last_wakee again. Two tasks whose counts are
+ * saturated, and each of which last woke the other, are a stable pair.
+ */
+#define WAKE_PAIR_MIN_REPEAT	8
+
 static void record_wakee(struct task_struct *p)
 {
 	/*
@@ -8569,6 +8576,9 @@ static void record_wakee(struct task_struct *p)
 	if (current->last_wakee != p) {
 		current->last_wakee = p;
 		current->wakee_flips++;
+		current->pair_repeat = 0;
+	} else if (current->pair_repeat < WAKE_PAIR_MIN_REPEAT) {
+		current->pair_repeat++;
 	}
 }
 

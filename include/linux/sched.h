@@ -876,6 +876,7 @@ struct task_struct {
 	unsigned int			wakee_flips;
 	unsigned long			wakee_flip_decay_ts;
 	struct task_struct		*last_wakee;
+	u8				pair_repeat;
 
 	/*
 	 * recent_used_cpu is initially set as the last CPU used by a task
