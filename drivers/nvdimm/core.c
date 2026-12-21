@@ -210,6 +210,7 @@ EXPORT_SYMBOL_GPL(to_nvdimm_bus_dev);
  * @dev: container device for the uuid property
  * @uuid_out: uuid buffer to replace
  * @buf: raw sysfs buffer to parse
+ * @len: length of @buf
  *
  * Enforce that uuids can only be changed while the device is disabled
  * (driver detached)
