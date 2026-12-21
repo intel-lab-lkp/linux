@@ -929,7 +929,7 @@ static int ath9k_htc_start(struct ieee80211_hw *hw)
 	/* setup initial channel */
 	init_channel = ath9k_cmn_get_channel(hw, ah, &hw->conf.chandef);
 
-	ret = ath9k_hw_reset(ah, init_channel, ah->caldata, false);
+	ret = ath9k_hw_reset(ah, init_channel, &priv->caldata, false);
 	if (ret) {
 		ath_err(common,
 			"Unable to reset hardware; reset status %d (freq %u MHz)\n",
