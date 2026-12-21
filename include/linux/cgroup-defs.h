@@ -417,8 +417,8 @@ struct css_rstat_cpu {
 	 * This is a scratch field to be used exclusively by
 	 * css_rstat_flush().
 	 *
-	 * Protected by rstat_base_lock when css is cgroup::self.
-	 * Protected by css->ss->rstat_ss_lock otherwise.
+	 * Protected by this CPU's backlog lock from list construction
+	 * until the last flush callback returns.
 	 */
 	struct cgroup_subsys_state *flush_next;
 };

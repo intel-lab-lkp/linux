@@ -13,6 +13,7 @@
 
 struct rstat_backlog {
 	struct llist_head lhead;	/* lockless update list head */
+	spinlock_t lock;		/* serializes flushers for this CPU */
 	seqcount_spinlock_t seq;	/* odd while this cpu is being flushed */
 };
 
@@ -226,13 +227,6 @@ static struct cgroup_subsys_state *css_rstat_push_children(
 	struct cgroup_subsys_state *parent, *grandchild;
 	struct css_rstat_cpu *crstatc;
 
-	/*
-	 * The subsystem rstat lock must be held for the whole duration from
-	 * here as the flush_next list is being constructed to when
-	 * it is consumed later in css_rstat_flush().
-	 */
-	lockdep_assert_held(ss_rstat_lock(head->ss));
-
 	css_rstat_cpu(child, cpu)->flush_next = NULL;
 
 	/*
@@ -305,6 +299,8 @@ static struct cgroup_subsys_state *css_rstat_updated_list(
 {
 	struct css_rstat_cpu *rstatc = css_rstat_cpu(root, cpu);
 	struct cgroup_subsys_state *head = NULL, *parent, *child;
+
+	lockdep_assert_held(&ss_backlog_cpu(root->ss, cpu)->lock);
 
 	css_process_update_tree(root->ss, cpu);
 
@@ -422,6 +418,25 @@ static bool css_rstat_can_skip_cpu(struct rstat_backlog *backlog,
 	       !read_seqcount_retry(&backlog->seq, seq);
 }
 
+static void css_rstat_flush_list(struct cgroup_subsys_state *head, int cpu)
+{
+	bool is_self = css_is_self(head);
+	struct cgroup_subsys_state *pos;
+
+	lockdep_assert_held(&ss_backlog_cpu(head->ss, cpu)->lock);
+	lockdep_assert_held(ss_rstat_lock(head->ss));
+
+	for (pos = head; pos; pos = css_rstat_cpu(pos, cpu)->flush_next) {
+		if (is_self) {
+			cgroup_base_stat_flush(pos->cgroup, cpu);
+			bpf_rstat_flush(pos->cgroup,
+					cgroup_parent(pos->cgroup), cpu);
+		} else {
+			pos->ss->css_rstat_flush(pos, cpu);
+		}
+	}
+}
+
 /**
  * css_rstat_flush - flush stats in @css's rstat subtree
  * @css: target cgroup subsystem state
@@ -438,7 +453,6 @@ static bool css_rstat_can_skip_cpu(struct rstat_backlog *backlog,
 __bpf_kfunc void css_rstat_flush(struct cgroup_subsys_state *css)
 {
 	int cpu;
-	bool is_self = css_is_self(css);
 
 	/*
 	 * Since bpf programs can call this function, prevent access to
@@ -450,25 +464,30 @@ __bpf_kfunc void css_rstat_flush(struct cgroup_subsys_state *css)
 	might_sleep();
 	for_each_possible_cpu(cpu) {
 		struct rstat_backlog *backlog = ss_backlog_cpu(css->ss, cpu);
-		struct cgroup_subsys_state *pos;
+		struct cgroup_subsys_state *head;
 
 		if (css_rstat_can_skip_cpu(backlog, css_rstat_cpu(css, cpu)))
 			continue;
 
-		/* Reacquire for each CPU to avoid disabling IRQs too long */
-		__css_rstat_lock(css, cpu);
+		/*
+		 * Hold the backlog lock from the first dequeue until the
+		 * last callback returns. Another flusher must not reuse
+		 * this CPU's flush list while it is being consumed.
+		 */
+		spin_lock(&backlog->lock);
 		write_seqcount_begin(&backlog->seq);
-		pos = css_rstat_updated_list(css, cpu);
-		for (; pos; pos = css_rstat_cpu(pos, cpu)->flush_next) {
-			if (is_self) {
-				cgroup_base_stat_flush(pos->cgroup, cpu);
-				bpf_rstat_flush(pos->cgroup,
-						cgroup_parent(pos->cgroup), cpu);
-			} else
-				pos->ss->css_rstat_flush(pos, cpu);
+
+		head = css_rstat_updated_list(css, cpu);
+		if (head) {
+			/* Reacquire for each CPU to avoid disabling IRQs too long */
+			__css_rstat_lock(css, cpu);
+			css_rstat_flush_list(head, cpu);
+			__css_rstat_unlock(css, cpu);
 		}
+
 		write_seqcount_end(&backlog->seq);
-		__css_rstat_unlock(css, cpu);
+		spin_unlock(&backlog->lock);
+
 		if (!cond_resched())
 			cpu_relax();
 	}
@@ -574,7 +593,8 @@ int __init ss_rstat_init(struct cgroup_subsys *ss)
 		struct rstat_backlog *backlog = ss_backlog_cpu(ss, cpu);
 
 		init_llist_head(&backlog->lhead);
-		seqcount_spinlock_init(&backlog->seq, ss_rstat_lock(ss));
+		spin_lock_init(&backlog->lock);
+		seqcount_spinlock_init(&backlog->seq, &backlog->lock);
 	}
 
 	return 0;
