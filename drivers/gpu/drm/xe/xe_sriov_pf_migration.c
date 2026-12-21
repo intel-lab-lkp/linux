@@ -253,6 +253,10 @@ int xe_sriov_pf_migration_restore_produce(struct xe_device *xe, unsigned int vfi
 
 	xe_assert(xe, IS_SRIOV_PF(xe));
 
+	if (data->hdr.type != XE_SRIOV_PACKET_TYPE_TRAILER &&
+	    (!data->hdr.size || !data->vaddr))
+		return -EINVAL;
+
 	if (data->hdr.type == XE_SRIOV_PACKET_TYPE_DESCRIPTOR)
 		return pf_handle_descriptor(xe, vfid, data);
 	if (data->hdr.type == XE_SRIOV_PACKET_TYPE_TRAILER)

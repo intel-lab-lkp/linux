@@ -126,7 +126,7 @@ static int pkt_init(struct xe_sriov_packet *data)
 		return -EINVAL;
 
 	if (data->hdr.size == 0)
-		return 0;
+		return data->hdr.type == XE_SRIOV_PACKET_TYPE_TRAILER ? 0 : -EINVAL;
 
 	if (pkt_needs_bo(data)) {
 		struct xe_bo *bo;

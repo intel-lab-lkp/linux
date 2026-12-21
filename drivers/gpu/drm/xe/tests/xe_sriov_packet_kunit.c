@@ -75,8 +75,49 @@ static void test_descriptor_init(struct kunit *test)
 	}
 }
 
+static void test_restore_payload(struct kunit *test)
+{
+	static const enum xe_sriov_packet_type types[] = {
+		XE_SRIOV_PACKET_TYPE_DESCRIPTOR,
+		XE_SRIOV_PACKET_TYPE_GGTT,
+		XE_SRIOV_PACKET_TYPE_MMIO,
+		XE_SRIOV_PACKET_TYPE_GUC,
+		XE_SRIOV_PACKET_TYPE_VRAM,
+	};
+	struct xe_device *xe = test->priv;
+	struct xe_sriov_packet *data;
+	unsigned int i;
+
+	data = xe_sriov_packet_alloc(xe);
+	KUNIT_ASSERT_NOT_NULL(test, data);
+	data->hdr_remaining = 0;
+
+	for (i = 0; i < ARRAY_SIZE(types); i++) {
+		data->hdr.type = types[i];
+		data->hdr.version = XE_SRIOV_PACKET_SUPPORTED_VERSION;
+		data->hdr.size = 0;
+		KUNIT_ASSERT_EQ(test, -EINVAL, xe_sriov_packet_init_from_hdr(data));
+		KUNIT_ASSERT_EQ(test, -EINVAL,
+				xe_sriov_pf_migration_restore_produce(xe, TEST_VF, data));
+
+		/* A failed version check leaves a non-zero size without backing. */
+		data->hdr.version++;
+		data->hdr.size = sizeof(u32);
+		KUNIT_ASSERT_EQ(test, -EINVAL, xe_sriov_packet_init_from_hdr(data));
+		KUNIT_ASSERT_EQ(test, -EINVAL,
+				xe_sriov_pf_migration_restore_produce(xe, TEST_VF, data));
+	}
+
+	data->hdr.type = XE_SRIOV_PACKET_TYPE_TRAILER;
+	data->hdr.version = XE_SRIOV_PACKET_SUPPORTED_VERSION;
+	data->hdr.size = 0;
+	KUNIT_EXPECT_EQ(test, 0, xe_sriov_packet_init_from_hdr(data));
+	xe_sriov_packet_free(data);
+}
+
 static struct kunit_case sriov_packet_test_cases[] = {
 	KUNIT_CASE(test_descriptor_init),
+	KUNIT_CASE(test_restore_payload),
 	{}
 };
 
