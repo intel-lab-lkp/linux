@@ -96,10 +96,8 @@ int ftrace_create_function_files(struct trace_array *tr,
 		return -EINVAL;
 
 	ret = allocate_fgraph_ops(tr, tr->ops);
-	if (ret) {
-		kfree(tr->ops);
+	if (ret)
 		return ret;
-	}
 
 	ftrace_create_filter_files(tr, parent);
 
