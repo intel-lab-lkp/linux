@@ -13,6 +13,7 @@
 #include <linux/hrtimer.h>
 #include <linux/io-64-nonatomic-hi-lo.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/platform_device.h>
 #include <linux/pps_gen_kernel.h>
 #include <linux/timekeeping.h>
@@ -45,6 +46,7 @@ struct pps_tio {
 	void __iomem *base;
 	u32 prev_count;
 	spinlock_t lock;
+	struct mutex enable_mutex;
 	struct device *dev;
 };
 
@@ -135,6 +137,9 @@ static enum hrtimer_restart hrtimer_callback(struct hrtimer *timer)
 
 	guard(spinlock)(&tio->lock);
 
+	if (!tio->pps_gen->enabled)
+		return HRTIMER_NORESTART;
+
 	/*
 	 * Check if any event is missed.
 	 * If an event is missed, TIO will be disabled.
@@ -167,20 +172,27 @@ err:
 static int pps_tio_gen_enable(struct pps_gen_device *pps_gen, bool enable)
 {
 	struct pps_tio *tio = container_of(pps_gen->info, struct pps_tio, gen_info);
+	bool disable_timer = false;
 
 	if (!timekeeping_clocksource_has_base(CSID_X86_ART)) {
 		dev_err_once(tio->dev, "PPS cannot be used as clock is not related to ART");
 		return -ENODEV;
 	}
 
-	guard(spinlock_irqsave)(&tio->lock);
-	if (enable && !pps_gen->enabled) {
-		pps_tio_direction_output(tio);
-		hrtimer_start(&tio->timer, first_event(tio), HRTIMER_MODE_ABS);
-	} else if (!enable && pps_gen->enabled) {
-		hrtimer_cancel(&tio->timer);
-		pps_tio_disable(tio);
+	guard(mutex)(&tio->enable_mutex);
+
+	scoped_guard(spinlock_irqsave, &tio->lock) {
+		if (enable && !pps_gen->enabled) {
+			pps_tio_direction_output(tio);
+			hrtimer_start(&tio->timer, first_event(tio), HRTIMER_MODE_ABS);
+		} else if (!enable && pps_gen->enabled) {
+			pps_tio_disable(tio);
+			disable_timer = true;
+		}
 	}
+
+	if (disable_timer)
+		hrtimer_cancel(&tio->timer);
 
 	return 0;
 }
@@ -225,6 +237,7 @@ static int pps_gen_tio_probe(struct platform_device *pdev)
 	hrtimer_setup(&tio->timer, hrtimer_callback, CLOCK_REALTIME,
 		      HRTIMER_MODE_ABS);
 	spin_lock_init(&tio->lock);
+	mutex_init(&tio->enable_mutex);
 	platform_set_drvdata(pdev, tio);
 
 	return 0;
