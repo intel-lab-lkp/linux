@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 
 #[repr(C)]
-#[derive(Default)]
+#[derive(Default, zerocopy_derive::most_traits)]
 pub struct __IncompleteArrayField<T>(::core::marker::PhantomData<T>, [T; 0]);
 impl<T> __IncompleteArrayField<T> {
     #[inline]
@@ -31,6 +31,7 @@ impl<T> ::core::fmt::Debug for __IncompleteArrayField<T> {
     }
 }
 #[repr(C)]
+#[derive(zerocopy_derive::most_traits)]
 pub struct __BindgenUnionField<T>(::core::marker::PhantomData<T>);
 impl<T> __BindgenUnionField<T> {
     #[inline]
@@ -118,7 +119,7 @@ pub const NV_VGPU_MSG_EVENT_GSP_LOCKDOWN_NOTICE: _bindgen_ty_3 = 4124;
 pub const NV_VGPU_MSG_EVENT_GSP_POST_NOCAT_RECORD: _bindgen_ty_3 = 4128;
 pub type _bindgen_ty_3 = ffi::c_uint;
 #[repr(C)]
-#[derive(Debug, Default, Copy, Clone, MaybeZeroable)]
+#[derive(Debug, Default, Copy, Clone, MaybeZeroable, zerocopy_derive :: most_traits)]
 pub struct MESSAGE_QUEUE_INIT_ARGUMENTS {
     pub flags: u64_,
     pub sharedMemPhysAddr: u64_,
@@ -133,14 +134,14 @@ pub struct MESSAGE_QUEUE_INIT_ARGUMENTS {
     pub reserved: [u8_; 8usize],
 }
 #[repr(C)]
-#[derive(Debug, Default, Copy, Clone, MaybeZeroable)]
+#[derive(Debug, Default, Copy, Clone, MaybeZeroable, zerocopy_derive :: most_traits)]
 pub struct GSP_SR_INIT_ARGUMENTS {
     pub oldLevel: u32_,
     pub flags: u32_,
     pub reserved: [u8_; 8usize],
 }
 #[repr(C)]
-#[derive(Debug, Default, Copy, Clone, MaybeZeroable)]
+#[derive(Debug, Default, Copy, Clone, MaybeZeroable, zerocopy_derive :: most_traits)]
 pub struct GSP_ARGUMENTS_CACHED {
     pub magic: u32_,
     pub size: u16_,
@@ -157,37 +158,37 @@ pub struct GSP_ARGUMENTS_CACHED {
     pub vbiosOverrideArgs: GSP_ARGUMENTS_CACHED__bindgen_ty_5,
 }
 #[repr(C)]
-#[derive(Debug, Default, Copy, Clone, MaybeZeroable)]
+#[derive(Debug, Default, Copy, Clone, MaybeZeroable, zerocopy_derive :: most_traits)]
 pub struct GSP_ARGUMENTS_CACHED__bindgen_ty_1 {
     pub pa: u64_,
     pub size: u64_,
 }
 #[repr(C)]
-#[derive(Debug, Default, Copy, Clone, MaybeZeroable)]
+#[derive(Debug, Default, Copy, Clone, MaybeZeroable, zerocopy_derive :: most_traits)]
 pub struct GSP_ARGUMENTS_CACHED__bindgen_ty_2 {
     pub pa: u64_,
     pub size: u64_,
 }
 #[repr(C)]
-#[derive(Debug, Default, Copy, Clone, MaybeZeroable)]
+#[derive(Debug, Default, Copy, Clone, MaybeZeroable, zerocopy_derive :: most_traits)]
 pub struct GSP_ARGUMENTS_CACHED__bindgen_ty_3 {
     pub pa: u64_,
     pub size: u64_,
 }
 #[repr(C)]
-#[derive(Debug, Default, Copy, Clone, MaybeZeroable)]
+#[derive(Debug, Default, Copy, Clone, MaybeZeroable, zerocopy_derive :: most_traits)]
 pub struct GSP_ARGUMENTS_CACHED__bindgen_ty_4 {
     pub radix3: u64_,
     pub size: u64_,
 }
 #[repr(C)]
-#[derive(Debug, Default, Copy, Clone, MaybeZeroable)]
+#[derive(Debug, Default, Copy, Clone, MaybeZeroable, zerocopy_derive :: most_traits)]
 pub struct GSP_ARGUMENTS_CACHED__bindgen_ty_5 {
     pub pa: u64_,
     pub size: u64_,
 }
 #[repr(C)]
-#[derive(Copy, Clone, MaybeZeroable)]
+#[derive(Copy, Clone, MaybeZeroable, zerocopy_derive :: most_traits)]
 pub union rpc_message_rpc_union_field_v03_00 {
     pub spare: u32_,
     pub cpuRmGfid: u32_,
@@ -203,7 +204,7 @@ impl Default for rpc_message_rpc_union_field_v03_00 {
 }
 pub type rpc_message_rpc_union_field_v = rpc_message_rpc_union_field_v03_00;
 #[repr(C)]
-#[derive(MaybeZeroable)]
+#[derive(MaybeZeroable, zerocopy_derive :: most_traits)]
 pub struct rpc_message_header_v03_00 {
     pub header_version: u32_,
     pub signature: u32_,
@@ -226,7 +227,7 @@ impl Default for rpc_message_header_v03_00 {
 }
 pub type rpc_message_header_v = rpc_message_header_v03_00;
 #[repr(C)]
-#[derive(Copy, Clone, MaybeZeroable)]
+#[derive(Copy, Clone, MaybeZeroable, zerocopy_derive :: most_traits)]
 pub struct GspFwWprMeta {
     pub magic: u64_,
     pub revision: u64_,
@@ -261,19 +262,19 @@ pub struct GspFwWprMeta {
     pub verified: u64_,
 }
 #[repr(C)]
-#[derive(Copy, Clone, MaybeZeroable)]
+#[derive(Copy, Clone, MaybeZeroable, zerocopy_derive :: most_traits)]
 pub union GspFwWprMeta__bindgen_ty_1 {
     pub __bindgen_anon_1: GspFwWprMeta__bindgen_ty_1__bindgen_ty_1,
     pub __bindgen_anon_2: GspFwWprMeta__bindgen_ty_1__bindgen_ty_2,
 }
 #[repr(C)]
-#[derive(Debug, Default, Copy, Clone, MaybeZeroable)]
+#[derive(Debug, Default, Copy, Clone, MaybeZeroable, zerocopy_derive :: most_traits)]
 pub struct GspFwWprMeta__bindgen_ty_1__bindgen_ty_1 {
     pub sysmemAddrOfSignature: u64_,
     pub sizeOfSignature: u64_,
 }
 #[repr(C)]
-#[derive(Debug, Default, Copy, Clone, MaybeZeroable)]
+#[derive(Debug, Default, Copy, Clone, MaybeZeroable, zerocopy_derive :: most_traits)]
 pub struct GspFwWprMeta__bindgen_ty_1__bindgen_ty_2 {
     pub gspFwHeapFreeListWprOffset: u32_,
     pub unused0: u32_,
@@ -289,13 +290,13 @@ impl Default for GspFwWprMeta__bindgen_ty_1 {
     }
 }
 #[repr(C)]
-#[derive(Copy, Clone, MaybeZeroable)]
+#[derive(Copy, Clone, MaybeZeroable, zerocopy_derive :: most_traits)]
 pub union GspFwWprMeta__bindgen_ty_2 {
     pub __bindgen_anon_1: GspFwWprMeta__bindgen_ty_2__bindgen_ty_1,
     pub __bindgen_anon_2: GspFwWprMeta__bindgen_ty_2__bindgen_ty_2,
 }
 #[repr(C)]
-#[derive(Debug, Default, Copy, Clone, MaybeZeroable)]
+#[derive(Debug, Default, Copy, Clone, MaybeZeroable, zerocopy_derive :: most_traits)]
 pub struct GspFwWprMeta__bindgen_ty_2__bindgen_ty_1 {
     pub partitionRpcAddr: u64_,
     pub partitionRpcRequestOffset: u16_,
@@ -307,7 +308,7 @@ pub struct GspFwWprMeta__bindgen_ty_2__bindgen_ty_1 {
     pub lsUcodeVersion: u32_,
 }
 #[repr(C)]
-#[derive(Debug, Default, Copy, Clone, MaybeZeroable)]
+#[derive(Debug, Default, Copy, Clone, MaybeZeroable, zerocopy_derive :: most_traits)]
 pub struct GspFwWprMeta__bindgen_ty_2__bindgen_ty_2 {
     pub partitionRpcPadding: [u32_; 4usize],
     pub sysmemAddrOfCrashReportQueue: u64_,
@@ -338,7 +339,7 @@ pub type LibosMemoryRegionKind = ffi::c_uint;
 pub const LibosMemoryRegionLoc_LIBOS_MEMORY_REGION_LOC_SYSMEM: LibosMemoryRegionLoc = 1;
 pub type LibosMemoryRegionLoc = ffi::c_uint;
 #[repr(C)]
-#[derive(Debug, Default, Copy, Clone, MaybeZeroable)]
+#[derive(Debug, Default, Copy, Clone, MaybeZeroable, zerocopy_derive :: most_traits)]
 pub struct LibosMemoryRegionInitArgument {
     pub id8: LibosAddress,
     pub pa: LibosAddress,
@@ -348,7 +349,7 @@ pub struct LibosMemoryRegionInitArgument {
     pub __bindgen_padding_0: [u8; 6usize],
 }
 #[repr(C)]
-#[derive(Debug, Default, Copy, Clone, MaybeZeroable)]
+#[derive(Debug, Default, Copy, Clone, MaybeZeroable, zerocopy_derive :: most_traits)]
 pub struct msgqTxHeader {
     pub versionMajor: u16_,
     pub versionMinor: u16_,
@@ -359,12 +360,12 @@ pub struct msgqTxHeader {
     pub reserved: [u32_; 3usize],
 }
 #[repr(C)]
-#[derive(Debug, Default, Copy, Clone, MaybeZeroable)]
+#[derive(Debug, Default, Copy, Clone, MaybeZeroable, zerocopy_derive :: most_traits)]
 pub struct GSP_MSG_QUEUE_ENCRYPTION_TAG {
     pub authTagBuffer: [u8_; 16usize],
 }
 #[repr(C)]
-#[derive(MaybeZeroable)]
+#[derive(MaybeZeroable, zerocopy_derive :: most_traits)]
 pub struct GSP_MSG_QUEUE_ELEMENT {
     pub mctpMagic: u32_,
     pub mctpPayloadSize: u32_,
@@ -373,14 +374,14 @@ pub struct GSP_MSG_QUEUE_ELEMENT {
     pub __bindgen_anon_1: GSP_MSG_QUEUE_ELEMENT__bindgen_ty_1,
 }
 #[repr(C)]
-#[derive(MaybeZeroable)]
+#[derive(MaybeZeroable, zerocopy_derive :: most_traits)]
 pub struct GSP_MSG_QUEUE_ELEMENT__bindgen_ty_1 {
     pub withEncryption: __BindgenUnionField<GSP_MSG_QUEUE_ELEMENT__bindgen_ty_1__bindgen_ty_1>,
     pub noEncryption: __BindgenUnionField<GSP_MSG_QUEUE_ELEMENT__bindgen_ty_1__bindgen_ty_2>,
     pub bindgen_union_field: [u32; 6usize],
 }
 #[repr(C)]
-#[derive(Debug, Default, MaybeZeroable)]
+#[derive(Debug, Default, MaybeZeroable, zerocopy_derive :: most_traits)]
 pub struct GSP_MSG_QUEUE_ELEMENT__bindgen_ty_1__bindgen_ty_1 {
     pub encryptionTag: GSP_MSG_QUEUE_ENCRYPTION_TAG,
     pub nvdmPayloadSize: u32_,
@@ -388,7 +389,7 @@ pub struct GSP_MSG_QUEUE_ELEMENT__bindgen_ty_1__bindgen_ty_1 {
     pub payload: __IncompleteArrayField<u8_>,
 }
 #[repr(C)]
-#[derive(Debug, Default, MaybeZeroable)]
+#[derive(Debug, Default, MaybeZeroable, zerocopy_derive :: most_traits)]
 pub struct GSP_MSG_QUEUE_ELEMENT__bindgen_ty_1__bindgen_ty_2 {
     pub nvdmPayloadSize: u32_,
     pub reserved: u32_,
@@ -413,7 +414,7 @@ impl Default for GSP_MSG_QUEUE_ELEMENT {
     }
 }
 #[repr(C)]
-#[derive(MaybeZeroable)]
+#[derive(MaybeZeroable, zerocopy_derive :: most_traits)]
 pub struct GMCAPI_HEADER {
     pub command: u32_,
     pub size: u32_,
@@ -423,18 +424,18 @@ pub struct GMCAPI_HEADER {
     pub data: __IncompleteArrayField<u8_>,
 }
 #[repr(C)]
-#[derive(Copy, Clone, MaybeZeroable)]
+#[derive(Copy, Clone, MaybeZeroable, zerocopy_derive :: most_traits)]
 pub union GMCAPI_HEADER__bindgen_ty_1 {
     pub request: GMCAPI_HEADER__bindgen_ty_1__bindgen_ty_1,
     pub response: GMCAPI_HEADER__bindgen_ty_1__bindgen_ty_2,
 }
 #[repr(C)]
-#[derive(Debug, Default, Copy, Clone, MaybeZeroable)]
+#[derive(Debug, Default, Copy, Clone, MaybeZeroable, zerocopy_derive :: most_traits)]
 pub struct GMCAPI_HEADER__bindgen_ty_1__bindgen_ty_1 {
     pub max_response_size: u32_,
 }
 #[repr(C)]
-#[derive(Debug, Default, Copy, Clone, MaybeZeroable)]
+#[derive(Debug, Default, Copy, Clone, MaybeZeroable, zerocopy_derive :: most_traits)]
 pub struct GMCAPI_HEADER__bindgen_ty_1__bindgen_ty_2 {
     pub status: u32_,
 }
@@ -487,13 +488,13 @@ pub const GSP_DMA_TARGET_GSP_DMA_TARGET_COHERENT_SYSTEM: GSP_DMA_TARGET = 1;
 pub const GSP_DMA_TARGET_GSP_DMA_TARGET_NONCOHERENT_SYSTEM: GSP_DMA_TARGET = 2;
 pub type GSP_DMA_TARGET = ffi::c_uint;
 #[repr(C)]
-#[derive(Debug, Default, Copy, Clone, MaybeZeroable)]
+#[derive(Debug, Default, Copy, Clone, MaybeZeroable, zerocopy_derive :: most_traits)]
 pub struct GSP_FMC_INIT_PARAMS {
     pub regkeys: u32_,
     pub reserved: u32_,
 }
 #[repr(C)]
-#[derive(Debug, Copy, Clone, MaybeZeroable)]
+#[derive(Debug, Copy, Clone, MaybeZeroable, zerocopy_derive :: most_traits)]
 pub struct GSP_ACR_BOOT_GSP_RM_PARAMS {
     pub target: GSP_DMA_TARGET,
     pub gspRmDescSize: u32_,
@@ -515,7 +516,7 @@ impl Default for GSP_ACR_BOOT_GSP_RM_PARAMS {
     }
 }
 #[repr(C)]
-#[derive(Debug, Copy, Clone, MaybeZeroable)]
+#[derive(Debug, Copy, Clone, MaybeZeroable, zerocopy_derive :: most_traits)]
 pub struct GSP_RM_PARAMS {
     pub target: GSP_DMA_TARGET,
     pub reserved: u32_,
@@ -531,7 +532,7 @@ impl Default for GSP_RM_PARAMS {
     }
 }
 #[repr(C)]
-#[derive(Debug, Copy, Clone, MaybeZeroable)]
+#[derive(Debug, Copy, Clone, MaybeZeroable, zerocopy_derive :: most_traits)]
 pub struct GSP_SPDM_PARAMS {
     pub target: GSP_DMA_TARGET,
     pub payloadBufferSize: u32_,
@@ -547,13 +548,13 @@ impl Default for GSP_SPDM_PARAMS {
     }
 }
 #[repr(C)]
-#[derive(Debug, Default, Copy, Clone, MaybeZeroable)]
+#[derive(Debug, Default, Copy, Clone, MaybeZeroable, zerocopy_derive :: most_traits)]
 pub struct GSP_RM_MEM_PARAMS {
     pub flushSysmemAddrValLo: u32_,
     pub flushSysmemAddrValHi: u32_,
 }
 #[repr(C)]
-#[derive(Debug, Copy, Clone, MaybeZeroable)]
+#[derive(Debug, Copy, Clone, MaybeZeroable, zerocopy_derive :: most_traits)]
 pub struct GSP_FMC_BOOT_PARAMS {
     pub magic: u32_,
     pub size: u16_,
