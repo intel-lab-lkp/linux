@@ -58,6 +58,7 @@ MODULE_PARM_DESC(torture_type, "Type of hazard pointers to torture (hazptr, ...)
 
 static int nrealreaders;
 static struct task_struct *writer_task;
+static bool writer_did_sync;
 static struct task_struct *preempt_task;
 static struct task_struct **reader_tasks;
 static struct task_struct *do_pending_task;
@@ -340,6 +341,7 @@ hazptr_torture_writer(void *arg)
 
 			hazptr_torture_writer_state = HTWS_SYNC;
 			cur_ops->sync((void *)old_rp);
+			writer_did_sync = true;
 			hazptr_torture_pipe_update(old_rp);
 		}
 
@@ -824,6 +826,12 @@ hazptr_torture_cleanup(void)
 		cur_ops->cleanup();
 
 	hazptr_torture_stats_print();  /* -After- the stats thread is stopped! */
+	if (nwriters && !atomic_read(&n_hazptr_torture_error)) {
+		if (!writer_did_sync) {
+			TOROUT_STRING("writer completed no synchronization");
+			atomic_inc(&n_hazptr_torture_error);
+		}
+	}
 	if (atomic_read(&n_hazptr_torture_error))
 		hazptr_torture_print_module_parms(cur_ops, "End of test: FAILURE");
 	else if (torture_onoff_failures())
@@ -881,6 +889,7 @@ static int __init hazptr_torture_init(void)
 
 	hazptr_torture_current = NULL;
 	hazptr_torture_current_version = 0;
+	writer_did_sync = false;
 	atomic_set(&n_hazptr_torture_alloc, 0);
 	atomic_set(&n_hazptr_torture_alloc_fail, 0);
 	atomic_set(&n_hazptr_torture_free, 0);
