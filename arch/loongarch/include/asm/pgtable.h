@@ -628,6 +628,11 @@ static inline long pmd_protnone(pmd_t pmd)
 {
 	return (pmd_val(pmd) & _PAGE_PROTNONE);
 }
+
+static inline long pud_protnone(pud_t pud)
+{
+	return (pud_val(pud) & _PAGE_PROTNONE);
+}
 #endif /* CONFIG_ARCH_HAS_PTE_PROTNONE */
 
 #define pmd_leaf(pmd)		((pmd_val(pmd) & _PAGE_HUGE) != 0)

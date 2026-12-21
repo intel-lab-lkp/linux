@@ -842,6 +842,12 @@ static inline int pmd_protnone(pmd_t pmd)
 	/* pmd_leaf(pmd) implies pmd_present(pmd) */
 	return pmd_leaf(pmd) && !(pmd_val(pmd) & _SEGMENT_ENTRY_READ);
 }
+
+static inline int pud_protnone(pud_t pud)
+{
+	/* pud_leaf(pud) implies pud_present(pud) */
+	return pud_leaf(pud) && !(pud_val(pud) & _REGION3_ENTRY_READ);
+}
 #endif /* CONFIG_ARCH_HAS_PTE_PROTNONE */
 
 static inline bool pte_swp_exclusive(pte_t pte)

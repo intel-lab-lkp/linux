@@ -481,7 +481,7 @@ again:
 static inline unsigned long pud_to_hmm_pfn_flags(struct hmm_range *range,
 						 pud_t pud)
 {
-	if (!pud_present(pud))
+	if (!pud_present(pud) || pud_protnone(pud))
 		return 0;
 	return (pud_write(pud) ? (HMM_PFN_VALID | HMM_PFN_WRITE) :
 				 HMM_PFN_VALID) |

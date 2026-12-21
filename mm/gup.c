@@ -746,6 +746,9 @@ static struct page *follow_huge_pud(struct vm_area_struct *vma,
 
 	assert_spin_locked(pud_lockptr(mm, pudp));
 
+	if (pud_protnone(pud) && !gup_can_follow_protnone(vma, flags))
+		return NULL;
+
 	if ((flags & FOLL_WRITE) &&
 	    !can_follow_write_pud(pud, pfn_to_page(pfn), vma, flags))
 		return NULL;
@@ -1046,6 +1049,9 @@ static struct page *follow_pud_mask(struct vm_area_struct *vma,
 		return no_page_table(vma, flags, address);
 	if (!pud_leaf(pud))
 		return follow_pmd_mask(vma, address, pudp, pud, flags, page_mask);
+
+	if (pud_protnone(pud) && !gup_can_follow_protnone(vma, flags))
+		return NULL;
 
 	ptl = pud_lock(mm, pudp);
 	pud = *pudp;
@@ -3127,6 +3133,10 @@ static unsigned long gup_fast_pud_leaf(pud_t orig, pud_t *pudp,
 	struct page *mapped_page, *page;
 	struct folio *folio;
 	unsigned long nr_pages, i;
+
+	/* See gup_fast_pte_range() */
+	if (pud_protnone(orig))
+		return 0;
 
 	if (!pud_access_permitted(orig, flags & FOLL_WRITE))
 		return 0;
