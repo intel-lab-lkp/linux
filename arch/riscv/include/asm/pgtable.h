@@ -22,7 +22,13 @@
 
 #define ADDRESS_SPACE_END	(UL(-1))
 
-#ifdef CONFIG_64BIT
+#ifdef CONFIG_PVM_GUEST
+/*
+ * PVM guest kernel occupies Sv39 PGD slots 256..267, leaving slots 275..511
+ * free for the PVM host Linux kernel on shared shadow page tables.
+ */
+#define KERNEL_LINK_ADDR	_AC(0xffffffc180000000, UL)
+#elif defined(CONFIG_64BIT)
 /* Leave 2GB for kernel and BPF at the end of the address space */
 #define KERNEL_LINK_ADDR	(ADDRESS_SPACE_END - SZ_2G + 1)
 #else
@@ -40,12 +46,24 @@
  */
 #define KERN_VIRT_SIZE          ((PTRS_PER_PGD / 2 * PGDIR_SIZE) / 2)
 
+#ifdef CONFIG_PVM_GUEST
+#undef KERN_VIRT_SIZE
+#define KERN_VIRT_SIZE		SZ_4G
+#define VMALLOC_SIZE		SZ_2G
+#define VMALLOC_START		_AC(0xffffffc100000000, UL)
+#define VMALLOC_END		(VMALLOC_START + VMALLOC_SIZE)
+#define VMEMMAP_START_PVM	_AC(0xffffffc240000000, UL)
+#else
 #define VMALLOC_SIZE     (KERN_VIRT_SIZE >> 1)
 #define VMALLOC_END      PAGE_OFFSET
 #define VMALLOC_START    (PAGE_OFFSET - VMALLOC_SIZE)
+#endif
 
 #define BPF_JIT_REGION_SIZE	(SZ_128M)
-#ifdef CONFIG_64BIT
+#ifdef CONFIG_PVM_GUEST
+#define BPF_JIT_REGION_START	_AC(0xffffffc1e0000000, UL)
+#define BPF_JIT_REGION_END	(BPF_JIT_REGION_START + BPF_JIT_REGION_SIZE)
+#elif defined(CONFIG_64BIT)
 #define BPF_JIT_REGION_START	(BPF_JIT_REGION_END - BPF_JIT_REGION_SIZE)
 #define BPF_JIT_REGION_END	(MODULES_END)
 #else
@@ -57,8 +75,14 @@
 #ifdef CONFIG_64BIT
 /* This is used to define the end of the KASAN shadow region */
 #define MODULES_LOWEST_VADDR	(KERNEL_LINK_ADDR - SZ_2G)
+#ifdef CONFIG_PVM_GUEST
+/* Modules in PGD slot 263, above the kernel image and below BPF/fixmap */
+#define MODULES_VADDR		_AC(0xffffffc1c0000000, UL)
+#define MODULES_END		_AC(0xffffffc1e0000000, UL)
+#else
 #define MODULES_VADDR		(PFN_ALIGN((unsigned long)&_end) - SZ_2G)
 #define MODULES_END		(PFN_ALIGN((unsigned long)&_start))
+#endif
 #else
 #define MODULES_VADDR		VMALLOC_START
 #define MODULES_END		VMALLOC_END
@@ -83,9 +107,15 @@
 
 #define VMEMMAP_SHIFT \
 	(VA_BITS - PAGE_SHIFT - 1 + STRUCT_PAGE_MAX_SHIFT)
+#ifdef CONFIG_PVM_GUEST
+#define VMEMMAP_SIZE	SZ_1G
+#define VMEMMAP_START	VMEMMAP_START_PVM
+#define VMEMMAP_END	(VMEMMAP_START + VMEMMAP_SIZE)
+#else
 #define VMEMMAP_SIZE	BIT(VMEMMAP_SHIFT)
 #define VMEMMAP_END	VMALLOC_START
 #define VMEMMAP_START	(VMALLOC_START - VMEMMAP_SIZE)
+#endif
 
 /*
  * Define vmemmap for pfn_to_page & page_to_pfn calls. Needed if kernel
@@ -108,7 +138,12 @@
 #define PCI_IO_START     (PCI_IO_END - PCI_IO_SIZE)
 
 #define FIXADDR_TOP      PCI_IO_START
-#ifdef CONFIG_64BIT
+#ifdef CONFIG_PVM_GUEST
+/* One extra PMD below fixmap_pte holds the per-CPU PVCS pages */
+#define MAX_FDT_SIZE	 PMD_SIZE
+#define FIX_FDT_SIZE	 (MAX_FDT_SIZE + SZ_2M)
+#define FIXADDR_SIZE	 (2 * PMD_SIZE + FIX_FDT_SIZE)
+#elif defined(CONFIG_64BIT)
 #define MAX_FDT_SIZE	 PMD_SIZE
 #define FIX_FDT_SIZE	 (MAX_FDT_SIZE + SZ_2M)
 #define FIXADDR_SIZE     (PMD_SIZE + FIX_FDT_SIZE)

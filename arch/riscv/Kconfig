@@ -1158,6 +1158,17 @@ config PARAVIRT
 	  under a hypervisor, potentially improving performance significantly
 	  over full virtualization.
 
+config PVM_GUEST
+	bool "PVM Guest support (EXPERIMENTAL)"
+	depends on 64BIT && MMU && RELOCATABLE && !KVM && !KASAN
+	help
+	  Paravirtualized guest support for the RISC-V Pagetable-based Virtual
+	  Machine (PVM) hypervisor, which runs the guest supervisor in U-mode
+	  without requiring the hardware Hypervisor (H) extension. The guest
+	  relocates its kernel into Sv39 PGD slots 256..267 and uses the PVCS
+	  paravirtual event interface instead of direct S-mode CSR access.
+	  Guest RAM is limited to 4 GiB by the Sv39 guest layout.
+
 config PARAVIRT_TIME_ACCOUNTING
 	bool "Paravirtual steal time accounting"
 	depends on PARAVIRT
@@ -1353,7 +1364,6 @@ config BUILTIN_DTB
 	  Build a device tree into the Linux image.
 	  This option should be selected if no bootloader is being used.
 	  If unsure, say N.
-
 
 config BUILTIN_DTB_NAME
 	string "Built-in device tree source"
