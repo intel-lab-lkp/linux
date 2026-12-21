@@ -1823,6 +1823,15 @@ static int sdma_config_write(struct dma_chan *chan,
 	return sdma_config_channel(chan);
 }
 
+static void sdma_device_caps(struct dma_chan *chan, struct dma_slave_caps *caps)
+{
+	struct sdma_channel *sdmac = to_sdma_chan(chan);
+
+	/* The mcu_2_spdif script does not support three-byte transfers. */
+	if (sdmac->peripheral_type == IMX_DMATYPE_SPDIF)
+		caps->dst_addr_widths &= ~BIT(DMA_SLAVE_BUSWIDTH_3_BYTES);
+}
+
 static int sdma_config(struct dma_chan *chan,
 		       struct dma_slave_config *dmaengine_cfg)
 {
@@ -2331,6 +2340,7 @@ static int sdma_probe(struct platform_device *pdev)
 	sdma->dma_device.device_prep_slave_sg = sdma_prep_slave_sg;
 	sdma->dma_device.device_prep_dma_cyclic = sdma_prep_dma_cyclic;
 	sdma->dma_device.device_config = sdma_config;
+	sdma->dma_device.device_caps = sdma_device_caps;
 	sdma->dma_device.device_terminate_all = sdma_terminate_all;
 	sdma->dma_device.device_synchronize = sdma_channel_synchronize;
 	sdma->dma_device.src_addr_widths = SDMA_DMA_BUSWIDTHS;
