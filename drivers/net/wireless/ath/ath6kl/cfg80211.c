@@ -3646,6 +3646,22 @@ void ath6kl_cfg80211_vif_cleanup(struct ath6kl_vif *vif)
 {
 	struct ath6kl *ar = vif->ar;
 	struct ath6kl_mc_filter *mc_filter, *tmp;
+	int i;
+
+	/*
+	 * The per-station aggregation connections bound to this vif keep
+	 * pointing at vif->aggr_cntxt through ->aggr_info, and their reorder
+	 * timers may still be armed.  Reset them before the module is freed,
+	 * the same way ath6kl_stop_txrx() does before tearing the vifs down;
+	 * otherwise aggr_timeout() or an incoming aggregated frame would
+	 * dereference freed memory.
+	 */
+	for (i = 0; i < AP_MAX_NUM_STA; i++) {
+		struct aggr_info_conn *conn = ar->sta_list[i].aggr_conn;
+
+		if (conn && conn->aggr_info == vif->aggr_cntxt)
+			aggr_reset_state(conn);
+	}
 
 	aggr_module_destroy(vif->aggr_cntxt);
 
