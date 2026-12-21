@@ -229,10 +229,10 @@ código que o patch para o qual você está fazendo o backport, mas não altera 
 semântica do código de nenhuma forma relevante. Por exemplo, um patch de limpeza
 de espaços em branco é completamente incidental -- da mesma forma, um patch que
 simplesmente renomeia uma função ou uma variável também seria incidental. Por
-outro lado, se a função que está sendo alterada sequer existe na sua ramificação
-atual, então isso não seria nada incidental e você precisa considerar com
-cuidado se o patch que adiciona a função deve ser aplicado via cherry-pick
-primeiro.
+outro lado, se a função que está sendo alterada nem sequer existe na sua
+ramificação atual, então isso não seria nada incidental e você precisa
+considerar com cuidado se o patch que adiciona a função deve ser aplicado
+via cherry-pick primeiro.
 
 Se você descobrir que há um patch pré-requisito necessário, então você precisa
 parar e fazer o cherry-pick dele em vez disso. Se você já resolveu alguns
@@ -377,7 +377,7 @@ Lidando com arquivos renomeados
 
 Uma das coisas mais irritantes que podem acontecer ao fazer o backport de um
 patch é descobrir que um dos arquivos modificados foi renomeado, pois isso
-geralmente significa que o git sequer colocará marcadores de conflito, mas
+geralmente significa que o Git nem sequer colocará marcadores de conflito, mas
 apenas lavará as mãos e dirá (parafraseando): "Caminho não mesclado! Faça você o
 trabalho..."
 
