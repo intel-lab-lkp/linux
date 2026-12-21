@@ -2492,9 +2492,9 @@ static void __exit fcoe_exit(void)
 	struct fcoe_port *port;
 	unsigned int cpu;
 
-	mutex_lock(&fcoe_config_mutex);
-
 	fcoe_dev_cleanup();
+
+	mutex_lock(&fcoe_config_mutex);
 
 	/* releases the associated fcoe hosts */
 	rtnl_lock();
