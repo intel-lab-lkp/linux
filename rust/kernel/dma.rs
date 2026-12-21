@@ -24,10 +24,6 @@ use crate::{
     },
     prelude::*,
     ptr::KnownSize,
-    transmute::{
-        AsBytes,
-        FromBytes, //
-    },
     uaccess::UserSliceWriter, //
 };
 use core::{
@@ -417,7 +413,7 @@ impl From<DataDirection> for bindings::dma_data_direction {
 /// ```
 pub struct CoherentBox<'a, T: KnownSize + ?Sized>(Coherent<'a, T>);
 
-impl<'a, T: AsBytes + FromBytes> CoherentBox<'a, [T]> {
+impl<'a, T: IntoBytes + FromBytes> CoherentBox<'a, [T]> {
     /// [`CoherentBox`] variant of [`Coherent::zeroed_slice_with_attrs`].
     #[inline]
     pub fn zeroed_slice_with_attrs(
@@ -454,7 +450,7 @@ impl<'a, T: AsBytes + FromBytes> CoherentBox<'a, [T]> {
 
         // SAFETY:
         // - `ptr` is valid, properly aligned, and within this allocation.
-        // - `T: AsBytes + FromBytes` guarantees all bit patterns are valid, so partial writes on
+        // - `T: IntoBytes + FromBytes` guarantees all bit patterns are valid, so partial writes on
         //   error cannot leave the element in an invalid state.
         // - The DMA address has not been exposed yet, so there is no concurrent device access.
         unsafe { pin_init::raw_try_init(ptr, init)? };
@@ -523,7 +519,7 @@ impl<'a, T: AsBytes + FromBytes> CoherentBox<'a, [T]> {
     }
 }
 
-impl<'a, T: AsBytes + FromBytes> CoherentBox<'a, T> {
+impl<'a, T: IntoBytes + FromBytes> CoherentBox<'a, T> {
     /// Same as [`CoherentBox::zeroed_slice_with_attrs`], but for a single element.
     #[inline]
     pub fn zeroed_with_attrs(
@@ -554,7 +550,7 @@ impl<T: KnownSize + ?Sized> Deref for CoherentBox<'_, T> {
     }
 }
 
-impl<T: AsBytes + FromBytes + KnownSize + ?Sized> DerefMut for CoherentBox<'_, T> {
+impl<T: IntoBytes + FromBytes + KnownSize + ?Sized> DerefMut for CoherentBox<'_, T> {
     #[inline]
     fn deref_mut(&mut self) -> &mut Self::Target {
         // SAFETY:
@@ -565,7 +561,9 @@ impl<T: AsBytes + FromBytes + KnownSize + ?Sized> DerefMut for CoherentBox<'_, T
     }
 }
 
-impl<'a, T: AsBytes + FromBytes + KnownSize + ?Sized> From<CoherentBox<'a, T>> for Coherent<'a, T> {
+impl<'a, T: IntoBytes + FromBytes + KnownSize + ?Sized> From<CoherentBox<'a, T>>
+    for Coherent<'a, T>
+{
     #[inline]
     fn from(value: CoherentBox<'a, T>) -> Self {
         value.0
@@ -657,7 +655,7 @@ impl<T: KnownSize + ?Sized> Coherent<'_, T> {
     }
 }
 
-impl<'a, T: AsBytes + FromBytes> Coherent<'a, T> {
+impl<'a, T: IntoBytes + FromBytes> Coherent<'a, T> {
     /// Allocates a region of `T` of coherent memory.
     fn alloc_with_attrs(
         dev: &'a device::Device<Bound>,
@@ -747,7 +745,7 @@ impl<'a, T: AsBytes + FromBytes> Coherent<'a, T> {
         // SAFETY:
         // - `ptr` is valid, properly aligned, and points to exclusively owned memory.
         // - If `raw_try_init` fails, `self` is dropped, which safely frees the underlying
-        //   `Coherent`'s DMA memory. `T: AsBytes + FromBytes` ensures there are no complex `Drop`
+        //   `Coherent`'s DMA memory. `T: IntoBytes + FromBytes` ensures there are no complex `Drop`
         //   requirements we are bypassing.
         unsafe { pin_init::raw_try_init(ptr, init)? };
 
@@ -942,9 +940,9 @@ unsafe impl<T: KnownSize + Send + ?Sized> Send for Coherent<'_, T> {}
 // methods that access the buffer contents (`field_read`, `field_write`, `as_slice`,
 // `as_slice_mut`) are `unsafe`, and callers are responsible for ensuring no data races occur.
 // The safe methods only return metadata or raw pointers whose use requires `unsafe`.
-unsafe impl<T: KnownSize + ?Sized + AsBytes + FromBytes + Sync> Sync for Coherent<'_, T> {}
+unsafe impl<T: KnownSize + ?Sized + IntoBytes + FromBytes + Sync> Sync for Coherent<'_, T> {}
 
-impl<T: KnownSize + AsBytes + ?Sized> debugfs::BinaryWriter for Coherent<'_, T> {
+impl<T: KnownSize + IntoBytes + ?Sized> debugfs::BinaryWriter for Coherent<'_, T> {
     fn write_to_slice(
         &self,
         writer: &mut UserSliceWriter,
@@ -1210,12 +1208,12 @@ impl IoCopyable for CoherentIoBackend {
     }
 
     #[inline]
-    fn copy_read<T: zerocopy::FromBytes>(view: Self::View<'_, T>) -> T {
+    fn copy_read<T: FromBytes>(view: Self::View<'_, T>) -> T {
         SysMemBackend::copy_read(view.cpu_addr)
     }
 
     #[inline]
-    fn copy_write<T: zerocopy::IntoBytes>(view: Self::View<'_, T>, value: T) {
+    fn copy_write<T: IntoBytes>(view: Self::View<'_, T>, value: T) {
         SysMemBackend::copy_write(view.cpu_addr, value)
     }
 }
