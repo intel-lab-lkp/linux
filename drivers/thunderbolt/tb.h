@@ -654,7 +654,7 @@ struct tb_cm_ops {
 						   u32 *status);
 };
 
-static inline void *tb_priv(struct tb *tb)
+static inline void *tb_priv(const struct tb *tb)
 {
 	return (void *)tb->privdata;
 }

@@ -1929,6 +1929,7 @@ static void tb_dp_tunnel_active(struct tb_tunnel *tunnel)
 	struct tb_port *in = tunnel->src_port;
 	struct tb_port *out = tunnel->dst_port;
 	struct tb *tb = tunnel->tb;
+	struct tb_cm *tcm = tb_priv(tb);
 
 	/*
 	 * If the DPRX read was canceled the tunnel is already being torn
@@ -1971,6 +1972,8 @@ static void tb_dp_tunnel_active(struct tb_tunnel *tunnel)
 			 * CL0s to work.
 			 */
 			tb_increase_tmu_accuracy(tunnel);
+			/* Pair the DP INs that were deferred */
+			queue_delayed_work(tb->wq, &tcm->tunnel_dp_work, 0);
 		}
 	} else {
 		struct tb_port *in = tunnel->src_port;
@@ -2085,6 +2088,23 @@ err_rpm_put:
 	pm_runtime_put_autosuspend(&in->sw->dev);
 }
 
+/*
+ * A DP tunnel keeps its initial bandwidth reservation until DPRX completes,
+ * so the next DP IN has to wait for it.
+ */
+static bool tb_dp_activation_in_progress(const struct tb *tb)
+{
+	const struct tb_cm *tcm = tb_priv(tb);
+	struct tb_tunnel *tunnel;
+
+	list_for_each_entry(tunnel, &tcm->tunnel_list, list) {
+		if (tb_tunnel_is_dp(tunnel) && tb_tunnel_is_activating(tunnel))
+			return true;
+	}
+
+	return false;
+}
+
 static void tb_tunnel_dp(struct tb *tb)
 {
 	struct tb_cm *tcm = tb_priv(tb);
@@ -2110,6 +2130,11 @@ static void tb_tunnel_dp(struct tb *tb)
 		if (tb_port_is_enabled(port)) {
 			tb_port_dbg(port, "DP IN in use\n");
 			continue;
+		}
+
+		if (tb_dp_activation_in_progress(tb)) {
+			tb_port_dbg(port, "DP tunnel activation in progress, deferring\n");
+			return;
 		}
 
 		in = port;

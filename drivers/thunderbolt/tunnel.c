@@ -2381,7 +2381,7 @@ bool tb_tunnel_port_on_path(const struct tb_tunnel *tunnel,
 // Is tb_tunnel_activate() called for the tunnel
 static bool tb_tunnel_is_activated(const struct tb_tunnel *tunnel)
 {
-	return tunnel->state == TB_TUNNEL_ACTIVATING || tb_tunnel_is_active(tunnel);
+	return tb_tunnel_is_activating(tunnel) || tb_tunnel_is_active(tunnel);
 }
 
 /**
