@@ -175,7 +175,7 @@ static void atmel_asoc_wm8904_remove(struct platform_device *pdev)
 
 #ifdef CONFIG_OF
 static const struct of_device_id atmel_asoc_wm8904_dt_ids[] = {
-	{ .compatible = "atmel,asoc-wm8904", },
+	{ .compatible = "atmel,asoc-wm8904" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, atmel_asoc_wm8904_dt_ids);

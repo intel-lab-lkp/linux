@@ -1473,8 +1473,8 @@ static int mt6351_codec_driver_probe(struct platform_device *pdev)
 }
 
 static const struct of_device_id mt6351_of_match[] = {
-	{.compatible = "mediatek,mt6351-sound",},
-	{}
+	{ .compatible = "mediatek,mt6351-sound" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, mt6351_of_match);
 

@@ -545,8 +545,8 @@ static const struct sof_dev_desc sof_of_mt8188_desc = {
 };
 
 static const struct of_device_id sof_of_mt8186_ids[] = {
-	{ .compatible = "mediatek,mt8186-dsp", .data = &sof_of_mt8186_desc},
-	{ .compatible = "mediatek,mt8188-dsp", .data = &sof_of_mt8188_desc},
+	{ .compatible = "mediatek,mt8186-dsp", .data = &sof_of_mt8186_desc },
+	{ .compatible = "mediatek,mt8188-dsp", .data = &sof_of_mt8188_desc },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, sof_of_mt8186_ids);

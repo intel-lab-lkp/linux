@@ -949,10 +949,10 @@ static const struct simple_amp_data simple_audio_stereo_pga_data = {
 };
 
 static const struct of_device_id simple_amp_ids[] = {
-	{ .compatible = "dioo,dio2125",		  .data = &simple_audio_amplifier_data},
-	{ .compatible = "simple-audio-amplifier", .data = &simple_audio_amplifier_data},
-	{ .compatible = "gpio-audio-amp-mono",	  .data = &simple_audio_mono_pga_data},
-	{ .compatible = "gpio-audio-amp-stereo",  .data = &simple_audio_stereo_pga_data},
+	{ .compatible = "dioo,dio2125",		  .data = &simple_audio_amplifier_data },
+	{ .compatible = "simple-audio-amplifier", .data = &simple_audio_amplifier_data },
+	{ .compatible = "gpio-audio-amp-mono",	  .data = &simple_audio_mono_pga_data },
+	{ .compatible = "gpio-audio-amp-stereo",  .data = &simple_audio_stereo_pga_data },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, simple_amp_ids);

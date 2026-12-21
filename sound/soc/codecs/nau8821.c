@@ -2006,8 +2006,8 @@ MODULE_DEVICE_TABLE(i2c, nau8821_i2c_ids);
 
 #ifdef CONFIG_OF
 static const struct of_device_id nau8821_of_ids[] = {
-	{ .compatible = "nuvoton,nau8821", },
-	{}
+	{ .compatible = "nuvoton,nau8821" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, nau8821_of_ids);
 #endif
@@ -2015,7 +2015,7 @@ MODULE_DEVICE_TABLE(of, nau8821_of_ids);
 #ifdef CONFIG_ACPI
 static const struct acpi_device_id nau8821_acpi_match[] = {
 	{ .id = "NVTN2020" },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(acpi, nau8821_acpi_match);
 #endif

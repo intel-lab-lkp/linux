@@ -20,7 +20,7 @@ static int ssm2602_spi_probe(struct spi_device *spi)
 }
 
 static const struct of_device_id ssm2602_of_match[] = {
-	{ .compatible = "adi,ssm2602", },
+	{ .compatible = "adi,ssm2602" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, ssm2602_of_match);

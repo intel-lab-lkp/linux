@@ -301,7 +301,7 @@ static void img_prl_out_dev_remove(struct platform_device *pdev)
 
 static const struct of_device_id img_prl_out_of_match[] = {
 	{ .compatible = "img,parallel-out" },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, img_prl_out_of_match);
 

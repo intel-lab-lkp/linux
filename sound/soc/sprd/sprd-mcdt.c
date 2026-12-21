@@ -950,7 +950,7 @@ static void sprd_mcdt_remove(struct platform_device *pdev)
 }
 
 static const struct of_device_id sprd_mcdt_of_match[] = {
-	{ .compatible = "sprd,sc9860-mcdt", },
+	{ .compatible = "sprd,sc9860-mcdt" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, sprd_mcdt_of_match);

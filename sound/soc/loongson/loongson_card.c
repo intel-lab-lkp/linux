@@ -349,17 +349,17 @@ static const struct of_device_id loongson_asoc_dt_ids[] = {
 	/* Loongson-2K1000/Loongson-2K2000/LS7A */
 	{
 		.compatible = "loongson,ls-audio-card",
-		.data = &ls2k1000_card_config
+		.data = &ls2k1000_card_config,
 	},
 	{
 		.compatible = "loongson,ls2k0300-forever-pi-audio-card",
-		.data = &ls2k0300_forever_pi_card_config
+		.data = &ls2k0300_forever_pi_card_config,
 	},
 	{
 		.compatible = "loongson,ls2k0300-dl2k0300b-audio-card",
-		.data = &ls2k0300_dl2k0300b_card_config
+		.data = &ls2k0300_dl2k0300b_card_config,
 	},
-	{ /* sentinel */ },
+	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, loongson_asoc_dt_ids);
 

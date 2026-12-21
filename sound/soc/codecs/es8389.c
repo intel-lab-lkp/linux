@@ -1193,7 +1193,7 @@ static int es8389_i2c_probe(struct i2c_client *i2c_client)
 
 #ifdef CONFIG_OF
 static const struct of_device_id es8389_if_dt_ids[] = {
-	{ .compatible = "everest,es8389", },
+	{ .compatible = "everest,es8389" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, es8389_if_dt_ids);

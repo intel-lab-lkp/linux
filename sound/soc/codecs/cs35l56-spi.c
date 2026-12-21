@@ -52,14 +52,14 @@ static void cs35l56_spi_remove(struct spi_device *spi)
 
 static const struct spi_device_id cs35l56_id_spi[] = {
 	{ .name = "cs35l56" },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(spi, cs35l56_id_spi);
 
 #ifdef CONFIG_ACPI
 static const struct acpi_device_id cs35l56_asoc_acpi_match[] = {
 	{ .id = "CSC355C" },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(acpi, cs35l56_asoc_acpi_match);
 #endif

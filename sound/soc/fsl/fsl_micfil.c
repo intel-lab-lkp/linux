@@ -155,7 +155,7 @@ static const struct of_device_id fsl_micfil_dt_ids[] = {
 	{ .compatible = "fsl,imx8mp-micfil", .data = &fsl_micfil_imx8mp },
 	{ .compatible = "fsl,imx93-micfil", .data = &fsl_micfil_imx93 },
 	{ .compatible = "fsl,imx943-micfil", .data = &fsl_micfil_imx943 },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, fsl_micfil_dt_ids);
 

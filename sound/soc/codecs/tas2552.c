@@ -774,8 +774,8 @@ MODULE_DEVICE_TABLE(i2c, tas2552_id);
 
 #if IS_ENABLED(CONFIG_OF)
 static const struct of_device_id tas2552_of_match[] = {
-	{ .compatible = "ti,tas2552", },
-	{},
+	{ .compatible = "ti,tas2552" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, tas2552_of_match);
 #endif

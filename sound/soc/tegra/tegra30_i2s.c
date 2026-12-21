@@ -410,7 +410,7 @@ static const struct tegra30_i2s_soc_data tegra124_i2s_config = {
 static const struct of_device_id tegra30_i2s_of_match[] = {
 	{ .compatible = "nvidia,tegra124-i2s", .data = &tegra124_i2s_config },
 	{ .compatible = "nvidia,tegra30-i2s", .data = &tegra30_i2s_config },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, tegra30_i2s_of_match);
 

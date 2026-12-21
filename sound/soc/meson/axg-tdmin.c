@@ -242,7 +242,8 @@ static const struct of_device_id axg_tdmin_of_match[] = {
 	}, {
 		.compatible = "amlogic,sm1-tdmin",
 		.data = &axg_tdmin_drv,
-	}, {}
+	},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, axg_tdmin_of_match);
 

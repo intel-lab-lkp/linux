@@ -2494,8 +2494,8 @@ static void mt8196_afe_pcm_dev_remove(struct platform_device *pdev)
 }
 
 static const struct of_device_id mt8196_afe_pcm_dt_match[] = {
-	{ .compatible = "mediatek,mt8196-afe", },
-	{ /* sentinel */ },
+	{ .compatible = "mediatek,mt8196-afe" },
+	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, mt8196_afe_pcm_dt_match);
 

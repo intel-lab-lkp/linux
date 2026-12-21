@@ -995,18 +995,17 @@ static const struct i2c_device_id max98388_i2c_id[] = {
 	{ .name = "max98388" },
 	{ }
 };
-
 MODULE_DEVICE_TABLE(i2c, max98388_i2c_id);
 
 static const struct of_device_id max98388_of_match[] = {
-	{ .compatible = "adi,max98388", },
+	{ .compatible = "adi,max98388" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, max98388_of_match);
 
 static const struct acpi_device_id max98388_acpi_match[] = {
 	{ .id = "ADS8388" },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(acpi, max98388_acpi_match);
 

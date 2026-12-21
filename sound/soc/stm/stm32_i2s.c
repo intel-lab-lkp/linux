@@ -1172,7 +1172,7 @@ static const struct stm32_i2s_conf stm32_i2s_conf_mp25 = {
 static const struct of_device_id stm32_i2s_ids[] = {
 	{ .compatible = "st,stm32h7-i2s", .data = &stm32_i2s_conf_h7 },
 	{ .compatible = "st,stm32mp25-i2s", .data = &stm32_i2s_conf_mp25 },
-	{},
+	{ }
 };
 
 static int stm32_i2s_get_parent_clk(struct stm32_i2s_data *i2s)
@@ -1339,7 +1339,6 @@ static int stm32_i2s_probe(struct platform_device *pdev)
 
 	return 0;
 }
-
 MODULE_DEVICE_TABLE(of, stm32_i2s_ids);
 
 static int stm32_i2s_suspend(struct device *dev)

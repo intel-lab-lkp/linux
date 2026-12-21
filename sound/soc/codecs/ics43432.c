@@ -52,8 +52,8 @@ static int ics43432_probe(struct platform_device *pdev)
 
 #ifdef CONFIG_OF
 static const struct of_device_id ics43432_ids[] = {
-	{ .compatible = "invensense,ics43432", },
-	{ .compatible = "cui,cmm-4030d-261", },
+	{ .compatible = "invensense,ics43432" },
+	{ .compatible = "cui,cmm-4030d-261" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, ics43432_ids);

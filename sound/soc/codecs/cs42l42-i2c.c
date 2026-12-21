@@ -66,14 +66,14 @@ static const struct dev_pm_ops cs42l42_i2c_pm_ops = {
 };
 
 static const struct of_device_id cs42l42_of_match[] = {
-	{ .compatible = "cirrus,cs42l42", },
-	{}
+	{ .compatible = "cirrus,cs42l42" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, cs42l42_of_match);
 
 static const struct acpi_device_id cs42l42_acpi_match[] = {
 	{ .id = "10134242" },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(acpi, cs42l42_acpi_match);
 
@@ -81,7 +81,6 @@ static const struct i2c_device_id cs42l42_id[] = {
 	{ .name = "cs42l42" },
 	{ }
 };
-
 MODULE_DEVICE_TABLE(i2c, cs42l42_id);
 
 static struct i2c_driver cs42l42_i2c_driver = {

@@ -1237,8 +1237,8 @@ static int cs42l52_i2c_probe(struct i2c_client *i2c_client)
 }
 
 static const struct of_device_id cs42l52_of_match[] = {
-	{ .compatible = "cirrus,cs42l52", },
-	{},
+	{ .compatible = "cirrus,cs42l52" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, cs42l52_of_match);
 

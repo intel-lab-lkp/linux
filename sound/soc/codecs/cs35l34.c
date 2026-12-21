@@ -1179,8 +1179,8 @@ static const struct dev_pm_ops cs35l34_pm_ops = {
 };
 
 static const struct of_device_id cs35l34_of_match[] = {
-	{.compatible = "cirrus,cs35l34"},
-	{},
+	{ .compatible = "cirrus,cs35l34" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, cs35l34_of_match);
 

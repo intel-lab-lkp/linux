@@ -1502,11 +1502,14 @@ static const struct snd_soc_component_driver stm32_component = {
 };
 
 static const struct of_device_id stm32_sai_sub_ids[] = {
-	{ .compatible = "st,stm32-sai-sub-a",
-	  .data = (void *)STM_SAI_A_ID},
-	{ .compatible = "st,stm32-sai-sub-b",
-	  .data = (void *)STM_SAI_B_ID},
-	{}
+	{
+		.compatible = "st,stm32-sai-sub-a",
+		.data = (void *)STM_SAI_A_ID,
+	}, {
+		.compatible = "st,stm32-sai-sub-b",
+		.data = (void *)STM_SAI_B_ID,
+	},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, stm32_sai_sub_ids);
 

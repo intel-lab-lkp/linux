@@ -63,7 +63,7 @@ static int adau7118_probe_i2c(struct i2c_client *i2c)
 
 static const struct of_device_id adau7118_of_match[] = {
 	{ .compatible = "adi,adau7118" },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, adau7118_of_match);
 

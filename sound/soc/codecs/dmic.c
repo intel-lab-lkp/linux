@@ -195,8 +195,8 @@ static int dmic_dev_probe(struct platform_device *pdev)
 MODULE_ALIAS("platform:dmic-codec");
 
 static const struct of_device_id dmic_dev_match[] = {
-	{.compatible = "dmic-codec"},
-	{}
+	{ .compatible = "dmic-codec" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, dmic_dev_match);
 

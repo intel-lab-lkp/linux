@@ -592,7 +592,7 @@ static int q6adm_probe(struct apr_device *adev)
 #ifdef CONFIG_OF
 static const struct of_device_id q6adm_device_id[]  = {
 	{ .compatible = "qcom,q6adm" },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, q6adm_device_id);
 #endif

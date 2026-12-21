@@ -803,9 +803,9 @@ static int ak4458_i2c_probe(struct i2c_client *i2c)
 }
 
 static const struct of_device_id ak4458_of_match[] = {
-	{ .compatible = "asahi-kasei,ak4458", .data = &ak4458_drvdata},
-	{ .compatible = "asahi-kasei,ak4497", .data = &ak4497_drvdata},
-	{ },
+	{ .compatible = "asahi-kasei,ak4458", .data = &ak4458_drvdata },
+	{ .compatible = "asahi-kasei,ak4497", .data = &ak4497_drvdata },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, ak4458_of_match);
 

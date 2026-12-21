@@ -1139,11 +1139,8 @@ static void mchp_pdmc_remove(struct platform_device *pdev)
 }
 
 static const struct of_device_id mchp_pdmc_of_match[] = {
-	{
-		.compatible = "microchip,sama7g5-pdmc",
-	}, {
-		/* sentinel */
-	}
+	{ .compatible = "microchip,sama7g5-pdmc" },
+	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, mchp_pdmc_of_match);
 

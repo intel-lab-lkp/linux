@@ -156,8 +156,8 @@ put_codec_node:
 }
 
 static const struct of_device_id snd_proto_of_match[] = {
-	{ .compatible = "mikroe,mikroe-proto", },
-	{},
+	{ .compatible = "mikroe,mikroe-proto" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, snd_proto_of_match);
 

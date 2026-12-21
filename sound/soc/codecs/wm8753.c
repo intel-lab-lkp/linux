@@ -1515,7 +1515,7 @@ static const struct snd_soc_component_driver soc_component_dev_wm8753 = {
 };
 
 static const struct of_device_id wm8753_of_match[] = {
-	{ .compatible = "wlf,wm8753", },
+	{ .compatible = "wlf,wm8753" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, wm8753_of_match);

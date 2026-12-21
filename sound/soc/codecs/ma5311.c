@@ -2272,7 +2272,6 @@ static const struct i2c_device_id ma5311_i2c_id[] = {
 	{ .name = "ma5311" },
 	{ }
 };
-
 MODULE_DEVICE_TABLE(i2c, ma5311_i2c_id);
 
 static const struct of_device_id ma5311_of_match[] = {

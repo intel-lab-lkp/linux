@@ -174,7 +174,7 @@ static int wm8782_probe(struct platform_device *pdev)
 
 #ifdef CONFIG_OF
 static const struct of_device_id wm8782_of_match[] = {
-	{ .compatible = "wlf,wm8782", },
+	{ .compatible = "wlf,wm8782" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, wm8782_of_match);

@@ -162,7 +162,7 @@ static const struct lpass_variant ipq806x_data = {
 
 static const struct of_device_id ipq806x_lpass_cpu_device_id[] = {
 	{ .compatible = "qcom,lpass-cpu", .data = &ipq806x_data },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, ipq806x_lpass_cpu_device_id);
 

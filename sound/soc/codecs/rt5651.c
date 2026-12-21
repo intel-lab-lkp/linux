@@ -2199,7 +2199,7 @@ static const struct regmap_config rt5651_regmap = {
 
 #if defined(CONFIG_OF)
 static const struct of_device_id rt5651_of_match[] = {
-	{ .compatible = "realtek,rt5651", },
+	{ .compatible = "realtek,rt5651" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, rt5651_of_match);

@@ -165,8 +165,8 @@ static int custom_probe(struct platform_device *pdev)
 }
 
 static const struct of_device_id custom_of_match[] = {
-	{ .compatible = "audio-graph-card2-custom-sample", },
-	{},
+	{ .compatible = "audio-graph-card2-custom-sample" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, custom_of_match);
 

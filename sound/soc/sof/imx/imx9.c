@@ -96,8 +96,7 @@ static const struct of_device_id sof_of_imx9_ids[] = {
 		.compatible = "fsl,imx95-cm7-sof",
 		.data = &IMX_SOF_DEV_DESC_NAME(imx95),
 	},
-	{
-	},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, sof_of_imx9_ids);
 

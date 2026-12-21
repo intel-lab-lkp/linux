@@ -579,7 +579,8 @@ static const struct of_device_id axg_pdm_of_match[] = {
 	{
 		.compatible = "amlogic,axg-pdm",
 		.data = &axg_pdm_config,
-	}, {}
+	},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, axg_pdm_of_match);
 

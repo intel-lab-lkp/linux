@@ -127,7 +127,8 @@ static const struct of_device_id gx_card_of_match[] = {
 	{
 		.compatible = "amlogic,gx-sound-card",
 		.data = &gx_card_match_data,
-	}, {}
+	},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, gx_card_of_match);
 

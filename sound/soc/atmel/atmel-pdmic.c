@@ -36,11 +36,8 @@ struct atmel_pdmic {
 };
 
 static const struct of_device_id atmel_pdmic_of_match[] = {
-	{
-		.compatible = "atmel,sama5d2-pdmic",
-	}, {
-		/* sentinel */
-	}
+	{ .compatible = "atmel,sama5d2-pdmic" },
+	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, atmel_pdmic_of_match);
 

@@ -298,7 +298,7 @@ static int t9015_probe(struct platform_device *pdev)
 }
 
 static const struct of_device_id t9015_ids[] = {
-	{ .compatible = "amlogic,t9015", },
+	{ .compatible = "amlogic,t9015" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, t9015_ids);

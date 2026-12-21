@@ -628,7 +628,7 @@ static const struct snd_soc_component_driver soc_component_device_cs4270 = {
  * cs4270_of_match - the device tree bindings
  */
 static const struct of_device_id cs4270_of_match[] = {
-	{ .compatible = "cirrus,cs4270", },
+	{ .compatible = "cirrus,cs4270" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, cs4270_of_match);

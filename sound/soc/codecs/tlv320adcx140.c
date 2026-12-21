@@ -1259,7 +1259,7 @@ static const struct of_device_id tlv320adcx140_of_match[] = {
 	{ .compatible = "ti,tlv320adc3140" },
 	{ .compatible = "ti,tlv320adc5140" },
 	{ .compatible = "ti,tlv320adc6140" },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, tlv320adcx140_of_match);
 #endif

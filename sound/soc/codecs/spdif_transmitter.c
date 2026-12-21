@@ -66,7 +66,7 @@ static int spdif_dit_probe(struct platform_device *pdev)
 
 #ifdef CONFIG_OF
 static const struct of_device_id spdif_dit_dt_ids[] = {
-	{ .compatible = "linux,spdif-dit", },
+	{ .compatible = "linux,spdif-dit" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, spdif_dit_dt_ids);

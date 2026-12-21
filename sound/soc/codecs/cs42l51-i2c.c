@@ -20,7 +20,7 @@ static const struct i2c_device_id cs42l51_i2c_id[] = {
 MODULE_DEVICE_TABLE(i2c, cs42l51_i2c_id);
 
 static const struct of_device_id cs42l51_of_match[] = {
-	{ .compatible = "cirrus,cs42l51", },
+	{ .compatible = "cirrus,cs42l51" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, cs42l51_of_match);

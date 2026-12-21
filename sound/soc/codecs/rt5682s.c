@@ -3340,14 +3340,14 @@ static void rt5682s_i2c_remove(struct i2c_client *client)
 }
 
 static const struct of_device_id rt5682s_of_match[] = {
-	{.compatible = "realtek,rt5682s"},
-	{},
+	{ .compatible = "realtek,rt5682s" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, rt5682s_of_match);
 
 static const struct acpi_device_id rt5682s_acpi_match[] = {
 	{ .id = "RTL5682" },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(acpi, rt5682s_acpi_match);
 

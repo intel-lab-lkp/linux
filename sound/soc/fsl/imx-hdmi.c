@@ -202,8 +202,8 @@ fail:
 }
 
 static const struct of_device_id imx_hdmi_dt_ids[] = {
-	{ .compatible = "fsl,imx-audio-hdmi", },
-	{ .compatible = "fsl,imx-audio-sii902x", },
+	{ .compatible = "fsl,imx-audio-hdmi" },
+	{ .compatible = "fsl,imx-audio-sii902x" },
 	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, imx_hdmi_dt_ids);

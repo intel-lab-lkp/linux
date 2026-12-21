@@ -598,10 +598,9 @@ static const struct snd_soc_component_driver soc_component_dev_wm8737 = {
 };
 
 static const struct of_device_id wm8737_of_match[] = {
-	{ .compatible = "wlf,wm8737", },
+	{ .compatible = "wlf,wm8737" },
 	{ }
 };
-
 MODULE_DEVICE_TABLE(of, wm8737_of_match);
 
 static const struct regmap_config wm8737_regmap = {

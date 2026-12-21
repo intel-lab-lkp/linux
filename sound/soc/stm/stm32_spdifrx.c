@@ -879,10 +879,11 @@ static const struct snd_dmaengine_pcm_config stm32_spdifrx_pcm_config = {
 static const struct of_device_id stm32_spdifrx_ids[] = {
 	{
 		.compatible = "st,stm32h7-spdifrx",
-		.data = &stm32_h7_spdifrx_regmap_conf
+		.data = &stm32_h7_spdifrx_regmap_conf,
 	},
-	{}
+	{ }
 };
+MODULE_DEVICE_TABLE(of, stm32_spdifrx_ids);
 
 static int stm32_spdifrx_parse_of(struct platform_device *pdev,
 				  struct stm32_spdifrx_data *spdifrx)
@@ -989,8 +990,6 @@ static int stm32_spdifrx_probe(struct platform_device *pdev)
 					       stm32_spdifrx_dai,
 					       ARRAY_SIZE(stm32_spdifrx_dai));
 }
-
-MODULE_DEVICE_TABLE(of, stm32_spdifrx_ids);
 
 static int stm32_spdifrx_suspend(struct device *dev)
 {

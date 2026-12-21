@@ -1662,7 +1662,7 @@ static const struct of_device_id fsl_asrc_ids[] = {
 	{ .compatible = "fsl,imx8qm-asrc", .data = &fsl_asrc_imx8qm_data },
 	{ .compatible = "fsl,imx8qxp-asrc", .data = &fsl_asrc_imx8qxp_data },
 	{ .compatible = "fsl,imx952-asrc", .data = &fsl_asrc_imx952_data },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, fsl_asrc_ids);
 

@@ -57,7 +57,7 @@ static const struct of_device_id adau1977_spi_of_match[] = {
 	{ .compatible = "adi,adau1977" },
 	{ .compatible = "adi,adau1978" },
 	{ .compatible = "adi,adau1979" },
-	{ },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, adau1977_spi_of_match);
 

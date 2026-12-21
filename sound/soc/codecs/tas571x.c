@@ -1059,13 +1059,13 @@ static void tas571x_i2c_remove(struct i2c_client *client)
 }
 
 static const struct of_device_id tas571x_of_match[] = {
-	{ .compatible = "ti,tas5707", .data = &tas5707_chip, },
-	{ .compatible = "ti,tas5711", .data = &tas5711_chip, },
-	{ .compatible = "ti,tas5717", .data = &tas5717_chip, },
-	{ .compatible = "ti,tas5719", .data = &tas5717_chip, },
-	{ .compatible = "ti,tas5721", .data = &tas5721_chip, },
-	{ .compatible = "ti,tas5733", .data = &tas5733_chip, },
-	{ .compatible = "ti,tas5753", .data = &tas5753_chip, },
+	{ .compatible = "ti,tas5707", .data = &tas5707_chip },
+	{ .compatible = "ti,tas5711", .data = &tas5711_chip },
+	{ .compatible = "ti,tas5717", .data = &tas5717_chip },
+	{ .compatible = "ti,tas5719", .data = &tas5717_chip },
+	{ .compatible = "ti,tas5721", .data = &tas5721_chip },
+	{ .compatible = "ti,tas5733", .data = &tas5733_chip },
+	{ .compatible = "ti,tas5753", .data = &tas5753_chip },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, tas571x_of_match);

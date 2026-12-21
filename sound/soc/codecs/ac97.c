@@ -130,7 +130,7 @@ static int ac97_probe(struct platform_device *pdev)
 
 #ifdef CONFIG_OF
 static const struct of_device_id ac97_codec_of_match[] = {
-	{ .compatible = "realtek,alc203", },
+	{ .compatible = "realtek,alc203" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, ac97_codec_of_match);

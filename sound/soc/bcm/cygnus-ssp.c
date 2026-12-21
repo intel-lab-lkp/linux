@@ -1389,7 +1389,7 @@ static void cygnus_ssp_remove(struct platform_device *pdev)
 
 static const struct of_device_id cygnus_ssp_of_match[] = {
 	{ .compatible = "brcm,cygnus-audio" },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, cygnus_ssp_of_match);
 

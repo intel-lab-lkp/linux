@@ -24,7 +24,7 @@ static const struct i2c_device_id src4xxx_i2c_ids[] = {
 MODULE_DEVICE_TABLE(i2c, src4xxx_i2c_ids);
 
 static const struct of_device_id src4xxx_of_match[] = {
-	{ .compatible = "ti,src4392", },
+	{ .compatible = "ti,src4392" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, src4xxx_of_match);

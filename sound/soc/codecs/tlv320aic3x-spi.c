@@ -51,12 +51,12 @@ static const struct spi_device_id aic3x_spi_id[] = {
 MODULE_DEVICE_TABLE(spi, aic3x_spi_id);
 
 static const struct of_device_id aic3x_of_id[] = {
-	{ .compatible = "ti,tlv320aic3x", },
+	{ .compatible = "ti,tlv320aic3x" },
 	{ .compatible = "ti,tlv320aic33" },
 	{ .compatible = "ti,tlv320aic3007" },
 	{ .compatible = "ti,tlv320aic3104" },
 	{ .compatible = "ti,tlv320aic3106" },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, aic3x_of_id);
 

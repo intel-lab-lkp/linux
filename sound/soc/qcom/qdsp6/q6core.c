@@ -355,7 +355,7 @@ static void q6core_exit(struct apr_device *adev)
 #ifdef CONFIG_OF
 static const struct of_device_id q6core_device_id[]  = {
 	{ .compatible = "qcom,q6core" },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, q6core_device_id);
 #endif

@@ -1558,7 +1558,7 @@ static const struct of_device_id mt8195_mt6359_dt_match[] = {
 		.compatible = "mediatek,mt8195_mt6359",
 		.data = &mt8195_mt6359_card,
 	},
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, mt8195_mt6359_dt_match);
 

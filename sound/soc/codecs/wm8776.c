@@ -452,7 +452,7 @@ static const struct snd_soc_component_driver soc_component_dev_wm8776 = {
 };
 
 static const struct of_device_id wm8776_of_match[] = {
-	{ .compatible = "wlf,wm8776", },
+	{ .compatible = "wlf,wm8776" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, wm8776_of_match);

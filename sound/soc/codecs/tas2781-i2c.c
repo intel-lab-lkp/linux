@@ -150,7 +150,7 @@ static const struct of_device_id tasdevice_of_match[] = {
 	{ .compatible = "ti,tas5830", .data = &tasdevice_id[TAS5830] },
 	{ .compatible = "ti,tas5832", .data = &tasdevice_id[TAS5832] },
 	{ .compatible = "ti,tas8501", .data = &tasdevice_id[TAS8501] },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, tasdevice_of_match);
 
@@ -2521,9 +2521,8 @@ static const struct acpi_device_id tasdevice_acpi_match[] = {
 	{ .id = "TXNW5828", .driver_data = (kernel_ulong_t)&tasdevice_id[TAS5828] },
 	{ .id = "TXNW5830", .driver_data = (kernel_ulong_t)&tasdevice_id[TAS5830] },
 	{ .id = "TXNW5832", .driver_data = (kernel_ulong_t)&tasdevice_id[TAS5832] },
-	{},
+	{ }
 };
-
 MODULE_DEVICE_TABLE(acpi, tasdevice_acpi_match);
 
 static struct i2c_driver tasdevice_i2c_driver = {

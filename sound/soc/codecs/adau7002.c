@@ -95,7 +95,7 @@ static int adau7002_probe(struct platform_device *pdev)
 
 #ifdef CONFIG_OF
 static const struct of_device_id adau7002_dt_ids[] = {
-	{ .compatible = "adi,adau7002", },
+	{ .compatible = "adi,adau7002" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, adau7002_dt_ids);
@@ -104,7 +104,7 @@ MODULE_DEVICE_TABLE(of, adau7002_dt_ids);
 #ifdef CONFIG_ACPI
 static const struct acpi_device_id adau7002_acpi_match[] = {
 	{ .id = "ADAU7002" },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(acpi, adau7002_acpi_match);
 #endif

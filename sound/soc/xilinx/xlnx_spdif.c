@@ -248,8 +248,8 @@ static const struct snd_soc_component_driver xlnx_spdif_component = {
 };
 
 static const struct of_device_id xlnx_spdif_of_match[] = {
-	{ .compatible = "xlnx,spdif-2.0", },
-	{},
+	{ .compatible = "xlnx,spdif-2.0" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, xlnx_spdif_of_match);
 

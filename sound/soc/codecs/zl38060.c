@@ -616,7 +616,7 @@ static int zl38_spi_probe(struct spi_device *spi)
 }
 
 static const struct of_device_id zl38_dt_ids[] = {
-	{ .compatible = "mscc,zl38060", },
+	{ .compatible = "mscc,zl38060" },
 	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, zl38_dt_ids);

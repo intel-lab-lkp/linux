@@ -2295,7 +2295,6 @@ static const struct i2c_device_id wm8995_i2c_id[] = {
 	{ .name = "wm8995" },
 	{ }
 };
-
 MODULE_DEVICE_TABLE(i2c, wm8995_i2c_id);
 
 static struct i2c_driver wm8995_i2c_driver = {

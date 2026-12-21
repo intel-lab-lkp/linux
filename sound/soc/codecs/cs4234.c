@@ -904,7 +904,7 @@ static const struct dev_pm_ops cs4234_pm = {
 };
 
 static const struct of_device_id cs4234_of_match[] = {
-	{ .compatible = "cirrus,cs4234", },
+	{ .compatible = "cirrus,cs4234" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, cs4234_of_match);

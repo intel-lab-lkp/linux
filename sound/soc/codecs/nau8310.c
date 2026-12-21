@@ -2071,21 +2071,21 @@ static int nau8310_i2c_probe(struct i2c_client *i2c)
 static const struct i2c_device_id nau8310_i2c_ids[] = {
 	{ .name = "nau8310", .driver_data = (kernel_ulong_t)NAU8310_REG_SI_REV_G10 },
 	{ .name = "nau8320", .driver_data = (kernel_ulong_t)NAU8310_REG_SI_REV_G20 },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(i2c, nau8310_i2c_ids);
 
 static const struct of_device_id nau8310_of_ids[] = {
 	{ .compatible = "nuvoton,nau8310", .data = (void *)NAU8310_REG_SI_REV_G10 },
 	{ .compatible = "nuvoton,nau8320", .data = (void *)NAU8310_REG_SI_REV_G20 },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, nau8310_of_ids);
 
 static const struct acpi_device_id nau8310_acpi_match[] = {
 	{ .id = "NVTN2000", .driver_data = (kernel_ulong_t)NAU8310_REG_SI_REV_G10 },
 	{ .id = "NVTN2001", .driver_data = (kernel_ulong_t)NAU8310_REG_SI_REV_G20 },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(acpi, nau8310_acpi_match);
 

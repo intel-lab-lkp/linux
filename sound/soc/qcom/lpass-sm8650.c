@@ -631,8 +631,8 @@ static const struct lpass_variant sm8650_data = {
 };
 
 static const struct of_device_id sm8650_lpass_cpu_device_id[] = {
-	{.compatible = "qcom,sm8650-lpass-cpu", .data = &sm8650_data},
-	{}
+	{ .compatible = "qcom,sm8650-lpass-cpu", .data = &sm8650_data },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, sm8650_lpass_cpu_device_id);
 

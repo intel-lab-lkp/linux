@@ -4849,8 +4849,8 @@ static void rt5665_i2c_remove(struct i2c_client *client)
 
 #ifdef CONFIG_OF
 static const struct of_device_id rt5665_of_match[] = {
-	{.compatible = "realtek,rt5665"},
-	{.compatible = "realtek,rt5666"},
+	{ .compatible = "realtek,rt5665" },
+	{ .compatible = "realtek,rt5666" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, rt5665_of_match);

@@ -592,7 +592,7 @@ static void mt8901_card_remove(struct platform_device *pdev)
 
 static const struct platform_device_id mc_id_table[] = {
 	{ .name = "mtk_sdw_mc" },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(platform, mc_id_table);
 

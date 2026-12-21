@@ -1700,8 +1700,8 @@ MODULE_DEVICE_TABLE(i2c, rt5631_i2c_id);
 
 #ifdef CONFIG_OF
 static const struct of_device_id rt5631_i2c_dt_ids[] = {
-	{ .compatible = "realtek,rt5631"},
-	{ .compatible = "realtek,alc5631"},
+	{ .compatible = "realtek,rt5631" },
+	{ .compatible = "realtek,alc5631" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, rt5631_i2c_dt_ids);

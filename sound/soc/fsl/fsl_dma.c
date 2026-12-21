@@ -881,8 +881,8 @@ static int fsl_soc_dma_probe(struct platform_device *pdev)
 }
 
 static const struct of_device_id fsl_soc_dma_ids[] = {
-	{ .compatible = "fsl,ssi-dma-channel", },
-	{}
+	{ .compatible = "fsl,ssi-dma-channel" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, fsl_soc_dma_ids);
 

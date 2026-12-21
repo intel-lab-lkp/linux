@@ -77,25 +77,31 @@ static const struct sti_uniperiph_dev_data sti_unireader_hdmi_in = {
 };
 
 static const struct of_device_id snd_soc_sti_match[] = {
-	{ .compatible = "st,stih407-uni-player-hdmi",
-	  .data = &sti_uniplayer_hdmi
+	{
+		.compatible = "st,stih407-uni-player-hdmi",
+		.data = &sti_uniplayer_hdmi,
 	},
-	{ .compatible = "st,stih407-uni-player-pcm-out",
-	  .data = &sti_uniplayer_pcm_out
+	{
+		.compatible = "st,stih407-uni-player-pcm-out",
+		.data = &sti_uniplayer_pcm_out,
 	},
-	{ .compatible = "st,stih407-uni-player-dac",
-	  .data = &sti_uniplayer_dac
+	{
+		.compatible = "st,stih407-uni-player-dac",
+		.data = &sti_uniplayer_dac,
 	},
-	{ .compatible = "st,stih407-uni-player-spdif",
-	  .data = &sti_uniplayer_spdif
+	{
+		.compatible = "st,stih407-uni-player-spdif",
+		.data = &sti_uniplayer_spdif,
 	},
-	{ .compatible = "st,stih407-uni-reader-pcm_in",
-	  .data = &sti_unireader_pcm_in
+	{
+		.compatible = "st,stih407-uni-reader-pcm_in",
+		.data = &sti_unireader_pcm_in,
 	},
-	{ .compatible = "st,stih407-uni-reader-hdmi",
-	  .data = &sti_unireader_hdmi_in
+	{
+		.compatible = "st,stih407-uni-reader-hdmi",
+		.data = &sti_unireader_hdmi_in,
 	},
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, snd_soc_sti_match);
 

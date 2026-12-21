@@ -50,13 +50,13 @@ static void cs35l45_spi_remove(struct spi_device *spi)
 
 static const struct of_device_id cs35l45_of_match[] = {
 	{ .compatible = "cirrus,cs35l45" },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, cs35l45_of_match);
 
 static const struct spi_device_id cs35l45_id_spi[] = {
 	{ .name = "cs35l45" },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(spi, cs35l45_id_spi);
 

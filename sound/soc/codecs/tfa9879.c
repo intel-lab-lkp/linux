@@ -311,7 +311,7 @@ static const struct i2c_device_id tfa9879_i2c_id[] = {
 MODULE_DEVICE_TABLE(i2c, tfa9879_i2c_id);
 
 static const struct of_device_id tfa9879_of_match[] = {
-	{ .compatible = "nxp,tfa9879", },
+	{ .compatible = "nxp,tfa9879" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, tfa9879_of_match);

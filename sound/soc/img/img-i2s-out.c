@@ -603,7 +603,7 @@ static int img_i2s_out_resume(struct device *dev)
 
 static const struct of_device_id img_i2s_out_of_match[] = {
 	{ .compatible = "img,i2s-out" },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, img_i2s_out_of_match);
 

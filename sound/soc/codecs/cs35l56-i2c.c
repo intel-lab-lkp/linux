@@ -72,7 +72,7 @@ MODULE_DEVICE_TABLE(i2c, cs35l56_id_i2c);
 static const struct acpi_device_id cs35l56_asoc_acpi_match[] = {
 	{ .id = "CSC355C", .driver_data = 0x3556 },
 	{ .id = "CSC356C", .driver_data = 0x3563 },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(acpi, cs35l56_asoc_acpi_match);
 #endif

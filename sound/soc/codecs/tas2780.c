@@ -638,7 +638,7 @@ MODULE_DEVICE_TABLE(i2c, tas2780_i2c_id);
 #if defined(CONFIG_OF)
 static const struct of_device_id tas2780_of_match[] = {
 	{ .compatible = "ti,tas2780" },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, tas2780_of_match);
 #endif

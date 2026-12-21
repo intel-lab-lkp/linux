@@ -166,7 +166,7 @@ static int a370db_probe(struct platform_device *pdev)
 
 static const struct of_device_id a370db_dt_ids[] = {
 	{ .compatible = "marvell,a370db-audio" },
-	{ },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, a370db_dt_ids);
 

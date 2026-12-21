@@ -195,7 +195,7 @@ fail:
 }
 
 static const struct of_device_id imx_sgtl5000_dt_ids[] = {
-	{ .compatible = "fsl,imx-audio-sgtl5000", },
+	{ .compatible = "fsl,imx-audio-sgtl5000" },
 	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, imx_sgtl5000_dt_ids);

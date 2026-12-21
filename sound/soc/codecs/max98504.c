@@ -357,7 +357,7 @@ static int max98504_i2c_probe(struct i2c_client *client)
 #ifdef CONFIG_OF
 static const struct of_device_id max98504_of_match[] = {
 	{ .compatible = "maxim,max98504" },
-	{ },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, max98504_of_match);
 #endif

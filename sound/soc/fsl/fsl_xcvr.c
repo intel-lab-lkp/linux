@@ -1610,8 +1610,8 @@ static const struct fsl_xcvr_soc_data fsl_xcvr_imx95_data = {
 
 static const struct of_device_id fsl_xcvr_dt_ids[] = {
 	{ .compatible = "fsl,imx8mp-xcvr", .data = &fsl_xcvr_imx8mp_data },
-	{ .compatible = "fsl,imx93-xcvr", .data = &fsl_xcvr_imx93_data},
-	{ .compatible = "fsl,imx95-xcvr", .data = &fsl_xcvr_imx95_data},
+	{ .compatible = "fsl,imx93-xcvr", .data = &fsl_xcvr_imx93_data },
+	{ .compatible = "fsl,imx95-xcvr", .data = &fsl_xcvr_imx95_data },
 	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, fsl_xcvr_dt_ids);

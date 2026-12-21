@@ -1701,7 +1701,7 @@ static const struct of_device_id omap_mcbsp_of_match[] = {
 		.compatible = "ti,omap4-mcbsp",
 		.data = &omap4_pdata,
 	},
-	{ },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, omap_mcbsp_of_match);
 

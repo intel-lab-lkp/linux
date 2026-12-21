@@ -519,8 +519,8 @@ static const struct snd_soc_component_driver axg_tdm_iface_component_drv = {
 };
 
 static const struct of_device_id axg_tdm_iface_of_match[] = {
-	{ .compatible = "amlogic,axg-tdm-iface", },
-	{}
+	{ .compatible = "amlogic,axg-tdm-iface" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, axg_tdm_iface_of_match);
 

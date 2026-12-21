@@ -2308,9 +2308,8 @@ static const struct of_device_id wm8904_of_match[] = {
 	}, {
 		.compatible = "wlf,wm8912",
 		.data = (void *)WM8912,
-	}, {
-		/* sentinel */
-	}
+	},
+	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, wm8904_of_match);
 #endif

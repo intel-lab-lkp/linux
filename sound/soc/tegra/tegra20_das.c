@@ -184,8 +184,8 @@ static int tegra20_das_probe(struct platform_device *pdev)
 }
 
 static const struct of_device_id tegra20_das_of_match[] = {
-	{ .compatible = "nvidia,tegra20-das", },
-	{},
+	{ .compatible = "nvidia,tegra20-das" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, tegra20_das_of_match);
 

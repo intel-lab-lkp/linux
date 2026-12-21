@@ -1041,7 +1041,7 @@ static const struct of_device_id tegra_admaif_of_match[] = {
 	{ .compatible = "nvidia,tegra186-admaif", .data = &soc_data_tegra186 },
 	{ .compatible = "nvidia,tegra264-admaif", .data = &soc_data_tegra264 },
 	{ .compatible = "nvidia,tegra268-admaif", .data = &soc_data_tegra268 },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, tegra_admaif_of_match);
 

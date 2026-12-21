@@ -1213,7 +1213,7 @@ MODULE_DEVICE_TABLE(i2c, rt5514_i2c_id);
 
 #if defined(CONFIG_OF)
 static const struct of_device_id rt5514_of_match[] = {
-	{ .compatible = "realtek,rt5514", },
+	{ .compatible = "realtek,rt5514" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, rt5514_of_match);

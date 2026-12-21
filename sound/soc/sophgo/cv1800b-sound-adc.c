@@ -307,7 +307,6 @@ static const struct of_device_id cv1800b_adc_of_match[] = {
 	{ .compatible = "sophgo,cv1800b-sound-adc" },
 	{ /* sentinel */ }
 };
-
 MODULE_DEVICE_TABLE(of, cv1800b_adc_of_match);
 
 static struct platform_driver cv1800b_adc_driver = {

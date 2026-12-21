@@ -478,8 +478,8 @@ static const struct i2c_device_id ntp8835_i2c_id[] = {
 MODULE_DEVICE_TABLE(i2c, ntp8835_i2c_id);
 
 static const struct of_device_id ntp8835_of_match[] = {
-	{.compatible = "neofidelity,ntp8835",},
-	{}
+	{ .compatible = "neofidelity,ntp8835" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, ntp8835_of_match);
 

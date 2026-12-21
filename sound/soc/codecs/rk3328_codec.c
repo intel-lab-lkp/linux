@@ -496,8 +496,8 @@ static int rk3328_platform_probe(struct platform_device *pdev)
 }
 
 static const struct of_device_id rk3328_codec_of_match[] = {
-		{ .compatible = "rockchip,rk3328-codec", },
-		{},
+		{ .compatible = "rockchip,rk3328-codec" },
+		{ }
 };
 MODULE_DEVICE_TABLE(of, rk3328_codec_of_match);
 

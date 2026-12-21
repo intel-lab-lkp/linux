@@ -1994,7 +1994,7 @@ static int q6afe_probe(struct apr_device *adev)
 #ifdef CONFIG_OF
 static const struct of_device_id q6afe_device_id[]  = {
 	{ .compatible = "qcom,q6afe" },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, q6afe_device_id);
 #endif

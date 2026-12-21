@@ -581,9 +581,8 @@ static void asoc_mmp_sspa_remove(struct platform_device *pdev)
 #ifdef CONFIG_OF
 static const struct of_device_id mmp_sspa_of_match[] = {
 	{ .compatible = "marvell,mmp-sspa" },
-	{},
+	{ }
 };
-
 MODULE_DEVICE_TABLE(of, mmp_sspa_of_match);
 #endif
 

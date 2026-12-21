@@ -193,10 +193,10 @@ static void arndale_audio_remove(struct platform_device *pdev)
 }
 
 static const struct of_device_id arndale_audio_of_match[] = {
-	{ .compatible = "samsung,arndale-rt5631",  .data = &arndale_rt5631 },
+	{ .compatible = "samsung,arndale-rt5631", .data = &arndale_rt5631 },
 	{ .compatible = "samsung,arndale-alc5631", .data = &arndale_rt5631 },
-	{ .compatible = "samsung,arndale-wm1811",  .data = &arndale_wm1811 },
-	{},
+	{ .compatible = "samsung,arndale-wm1811", .data = &arndale_wm1811 },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, arndale_audio_of_match);
 

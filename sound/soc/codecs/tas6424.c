@@ -685,8 +685,8 @@ static const struct regmap_config tas6424_regmap_config = {
 
 #if IS_ENABLED(CONFIG_OF)
 static const struct of_device_id tas6424_of_ids[] = {
-	{ .compatible = "ti,tas6424", },
-	{ },
+	{ .compatible = "ti,tas6424" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, tas6424_of_ids);
 #endif

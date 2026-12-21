@@ -1332,8 +1332,8 @@ MODULE_DEVICE_TABLE(i2c, rt5616_i2c_id);
 
 #if defined(CONFIG_OF)
 static const struct of_device_id rt5616_of_match[] = {
-	{ .compatible = "realtek,rt5616", },
-	{},
+	{ .compatible = "realtek,rt5616" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, rt5616_of_match);
 #endif

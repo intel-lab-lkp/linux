@@ -34,7 +34,7 @@ static void pcm1789_i2c_remove(struct i2c_client *client)
 
 #ifdef CONFIG_OF
 static const struct of_device_id pcm1789_of_match[] = {
-	{ .compatible = "ti,pcm1789", },
+	{ .compatible = "ti,pcm1789" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, pcm1789_of_match);

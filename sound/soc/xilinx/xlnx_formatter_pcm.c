@@ -704,8 +704,8 @@ static void xlnx_formatter_pcm_remove(struct platform_device *pdev)
 }
 
 static const struct of_device_id xlnx_formatter_pcm_of_match[] = {
-	{ .compatible = "xlnx,audio-formatter-1.0"},
-	{},
+	{ .compatible = "xlnx,audio-formatter-1.0" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, xlnx_formatter_pcm_of_match);
 

@@ -78,7 +78,7 @@ static int ssm2305_probe(struct platform_device *pdev)
 
 #ifdef CONFIG_OF
 static const struct of_device_id ssm2305_of_match[] = {
-	{ .compatible = "adi,ssm2305", },
+	{ .compatible = "adi,ssm2305" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, ssm2305_of_match);

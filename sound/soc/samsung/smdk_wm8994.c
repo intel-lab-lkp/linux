@@ -128,7 +128,7 @@ static struct snd_soc_card smdk = {
 
 static const struct of_device_id samsung_wm8994_of_match[] = {
 	{ .compatible = "samsung,smdk-wm8994" },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, samsung_wm8994_of_match);
 

@@ -408,7 +408,7 @@ static int q6usb_dai_dev_probe(struct platform_device *pdev)
 
 static const struct of_device_id q6usb_dai_device_id[] = {
 	{ .compatible = "qcom,q6usb" },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, q6usb_dai_device_id);
 

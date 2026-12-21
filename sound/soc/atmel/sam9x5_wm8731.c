@@ -184,8 +184,8 @@ static void sam9x5_wm8731_driver_remove(struct platform_device *pdev)
 }
 
 static const struct of_device_id sam9x5_wm8731_of_match[] = {
-	{ .compatible = "atmel,sam9x5-wm8731-audio", },
-	{},
+	{ .compatible = "atmel,sam9x5-wm8731-audio" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, sam9x5_wm8731_of_match);
 

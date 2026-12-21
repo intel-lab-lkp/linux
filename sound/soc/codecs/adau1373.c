@@ -1617,7 +1617,7 @@ static const struct i2c_device_id adau1373_i2c_id[] = {
 MODULE_DEVICE_TABLE(i2c, adau1373_i2c_id);
 
 static const struct of_device_id adau1373_of_match[] = {
-	{ .compatible = "adi,adau1373", },
+	{ .compatible = "adi,adau1373" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, adau1373_of_match);

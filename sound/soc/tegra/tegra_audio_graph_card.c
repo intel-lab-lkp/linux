@@ -253,15 +253,23 @@ static const struct tegra_audio_cdata tegra264_data = {
 };
 
 static const struct of_device_id graph_of_tegra_match[] = {
-	{ .compatible = "nvidia,tegra210-audio-graph-card",
-	  .data = &tegra210_data },
-	{ .compatible = "nvidia,tegra186-audio-graph-card",
-	  .data = &tegra186_data },
-	{ .compatible = "nvidia,tegra238-audio-graph-card",
-	  .data = &tegra238_data },
-	{ .compatible = "nvidia,tegra264-audio-graph-card",
-	  .data = &tegra264_data },
-	{},
+	{
+		.compatible = "nvidia,tegra210-audio-graph-card",
+		.data = &tegra210_data,
+	},
+	{
+		.compatible = "nvidia,tegra186-audio-graph-card",
+		.data = &tegra186_data,
+	},
+	{
+		.compatible = "nvidia,tegra238-audio-graph-card",
+		.data = &tegra238_data,
+	},
+	{
+		.compatible = "nvidia,tegra264-audio-graph-card",
+		.data = &tegra264_data,
+	},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, graph_of_tegra_match);
 

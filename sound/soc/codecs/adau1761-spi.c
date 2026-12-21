@@ -60,11 +60,11 @@ MODULE_DEVICE_TABLE(spi, adau1761_spi_id);
 
 #if defined(CONFIG_OF)
 static const struct of_device_id adau1761_spi_dt_ids[] = {
-	{ .compatible = "adi,adau1361", },
-	{ .compatible = "adi,adau1461", },
-	{ .compatible = "adi,adau1761", },
-	{ .compatible = "adi,adau1961", },
-	{ },
+	{ .compatible = "adi,adau1361" },
+	{ .compatible = "adi,adau1461" },
+	{ .compatible = "adi,adau1761" },
+	{ .compatible = "adi,adau1961" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, adau1761_spi_dt_ids);
 #endif

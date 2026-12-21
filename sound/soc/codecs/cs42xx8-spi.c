@@ -72,8 +72,8 @@ static void cs42xx8_spi_remove(struct spi_device *spi)
 }
 
 static const struct of_device_id cs42xx8_of_match[] = {
-	{ .compatible = "cirrus,cs42448", .data = &cs42448_data, },
-	{ .compatible = "cirrus,cs42888", .data = &cs42888_data, },
+	{ .compatible = "cirrus,cs42448", .data = &cs42448_data },
+	{ .compatible = "cirrus,cs42888", .data = &cs42888_data },
 	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, cs42xx8_of_match);

@@ -566,7 +566,7 @@ err_disable_regulators:
 
 #ifdef CONFIG_OF
 const struct of_device_id cs4271_dt_ids[] = {
-	{ .compatible = "cirrus,cs4271", },
+	{ .compatible = "cirrus,cs4271" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, cs4271_dt_ids);

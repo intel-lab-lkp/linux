@@ -1742,13 +1742,13 @@ static const struct dev_pm_ops fsl_spdif_pm = {
 };
 
 static const struct of_device_id fsl_spdif_dt_ids[] = {
-	{ .compatible = "fsl,imx35-spdif", .data = &fsl_spdif_imx35, },
-	{ .compatible = "fsl,vf610-spdif", .data = &fsl_spdif_vf610, },
-	{ .compatible = "fsl,imx6sx-spdif", .data = &fsl_spdif_imx6sx, },
-	{ .compatible = "fsl,imx8qm-spdif", .data = &fsl_spdif_imx8qm, },
-	{ .compatible = "fsl,imx8mm-spdif", .data = &fsl_spdif_imx8mm, },
-	{ .compatible = "fsl,imx8ulp-spdif", .data = &fsl_spdif_imx8ulp, },
-	{}
+	{ .compatible = "fsl,imx35-spdif", .data = &fsl_spdif_imx35 },
+	{ .compatible = "fsl,vf610-spdif", .data = &fsl_spdif_vf610 },
+	{ .compatible = "fsl,imx6sx-spdif", .data = &fsl_spdif_imx6sx },
+	{ .compatible = "fsl,imx8qm-spdif", .data = &fsl_spdif_imx8qm },
+	{ .compatible = "fsl,imx8mm-spdif", .data = &fsl_spdif_imx8mm },
+	{ .compatible = "fsl,imx8ulp-spdif", .data = &fsl_spdif_imx8ulp },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, fsl_spdif_dt_ids);
 

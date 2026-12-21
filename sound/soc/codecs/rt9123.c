@@ -483,7 +483,7 @@ static const struct dev_pm_ops rt9123_dev_pm_ops = {
 #ifdef CONFIG_OF
 static const struct of_device_id rt9123_device_id[] = {
 	{ .compatible = "richtek,rt9123" },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, rt9123_device_id);
 #endif
@@ -491,7 +491,7 @@ MODULE_DEVICE_TABLE(of, rt9123_device_id);
 #ifdef CONFIG_ACPI
 static const struct acpi_device_id rt9123_acpi_match[] = {
 	{ .id = "RT9123" },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(acpi, rt9123_acpi_match);
 #endif

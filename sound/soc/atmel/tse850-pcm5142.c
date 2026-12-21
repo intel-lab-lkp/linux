@@ -413,7 +413,7 @@ static void tse850_remove(struct platform_device *pdev)
 }
 
 static const struct of_device_id tse850_dt_ids[] = {
-	{ .compatible = "axentia,tse850-pcm5142", },
+	{ .compatible = "axentia,tse850-pcm5142" },
 	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, tse850_dt_ids);

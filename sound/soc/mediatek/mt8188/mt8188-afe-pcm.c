@@ -3370,8 +3370,8 @@ err_pm_put:
 }
 
 static const struct of_device_id mt8188_afe_pcm_dt_match[] = {
-	{ .compatible = "mediatek,mt8188-afe", },
-	{},
+	{ .compatible = "mediatek,mt8188-afe" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, mt8188_afe_pcm_dt_match);
 

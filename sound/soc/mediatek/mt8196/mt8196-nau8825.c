@@ -843,10 +843,10 @@ static const struct mtk_soundcard_pdata mt8196_rt5650_card = {
 };
 
 static const struct of_device_id mt8196_nau8825_dt_match[] = {
-	{.compatible = "mediatek,mt8196-nau8825-sound", .data = &mt8196_nau8825_card,},
-	{.compatible = "mediatek,mt8196-rt5682s-sound", .data = &mt8196_rt5682s_card,},
-	{.compatible = "mediatek,mt8196-rt5650-sound", .data = &mt8196_rt5650_card,},
-	{}
+	{ .compatible = "mediatek,mt8196-nau8825-sound", .data = &mt8196_nau8825_card },
+	{ .compatible = "mediatek,mt8196-rt5682s-sound", .data = &mt8196_rt5682s_card },
+	{ .compatible = "mediatek,mt8196-rt5650-sound", .data = &mt8196_rt5650_card },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, mt8196_nau8825_dt_match);
 

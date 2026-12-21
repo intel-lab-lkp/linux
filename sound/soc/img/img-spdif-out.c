@@ -446,7 +446,7 @@ static int img_spdif_out_resume(struct device *dev)
 
 static const struct of_device_id img_spdif_out_of_match[] = {
 	{ .compatible = "img,spdif-out" },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, img_spdif_out_of_match);
 

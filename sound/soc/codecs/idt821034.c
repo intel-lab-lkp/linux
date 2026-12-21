@@ -1125,7 +1125,7 @@ static int idt821034_spi_probe(struct spi_device *spi)
 }
 
 static const struct of_device_id idt821034_of_match[] = {
-	{ .compatible = "renesas,idt821034", },
+	{ .compatible = "renesas,idt821034" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, idt821034_of_match);

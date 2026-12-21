@@ -601,8 +601,8 @@ static int msiof_probe(struct platform_device *pdev)
 }
 
 static const struct of_device_id msiof_of_match[] = {
-	{ .compatible = "renesas,rcar-gen4-msiof", },
-	{},
+	{ .compatible = "renesas,rcar-gen4-msiof" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, msiof_of_match);
 

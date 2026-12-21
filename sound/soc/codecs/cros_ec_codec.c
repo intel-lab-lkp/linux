@@ -1055,7 +1055,7 @@ static int cros_ec_codec_platform_probe(struct platform_device *pdev)
 #ifdef CONFIG_OF
 static const struct of_device_id cros_ec_codec_of_match[] = {
 	{ .compatible = "google,cros-ec-codec" },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, cros_ec_codec_of_match);
 #endif

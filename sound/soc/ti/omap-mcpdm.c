@@ -578,7 +578,7 @@ static int asoc_mcpdm_probe(struct platform_device *pdev)
 }
 
 static const struct of_device_id omap_mcpdm_of_match[] = {
-	{ .compatible = "ti,omap4-mcpdm", },
+	{ .compatible = "ti,omap4-mcpdm" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, omap_mcpdm_of_match);

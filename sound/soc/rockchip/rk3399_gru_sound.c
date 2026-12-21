@@ -616,8 +616,8 @@ static int rockchip_sound_probe(struct platform_device *pdev)
 }
 
 static const struct of_device_id rockchip_sound_of_match[] = {
-	{ .compatible = "rockchip,rk3399-gru-sound", },
-	{},
+	{ .compatible = "rockchip,rk3399-gru-sound" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, rockchip_sound_of_match);
 

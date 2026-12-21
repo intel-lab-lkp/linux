@@ -166,8 +166,8 @@ static enum imx_audmux_type {
 } audmux_type;
 
 static const struct of_device_id imx_audmux_dt_ids[] = {
-	{ .compatible = "fsl,imx21-audmux", .data = (void *)IMX21_AUDMUX, },
-	{ .compatible = "fsl,imx31-audmux", .data = (void *)IMX31_AUDMUX, },
+	{ .compatible = "fsl,imx21-audmux", .data = (void *)IMX21_AUDMUX },
+	{ .compatible = "fsl,imx31-audmux", .data = (void *)IMX31_AUDMUX },
 	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, imx_audmux_dt_ids);

@@ -531,7 +531,7 @@ static const struct dev_pm_ops rtq9124_dev_pm_ops = {
 #ifdef CONFIG_OF
 static const struct of_device_id rtq9124_device_id[] = {
 	{ .compatible = "richtek,rtq9124" },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, rtq9124_device_id);
 #endif

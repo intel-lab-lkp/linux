@@ -316,8 +316,8 @@ static const struct snd_soc_component_driver stm32_adfsdm_soc_platform = {
 };
 
 static const struct of_device_id stm32_adfsdm_of_match[] = {
-	{.compatible = "st,stm32h7-dfsdm-dai"},
-	{}
+	{ .compatible = "st,stm32h7-dfsdm-dai" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, stm32_adfsdm_of_match);
 

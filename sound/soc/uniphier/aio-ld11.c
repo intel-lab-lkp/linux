@@ -337,7 +337,7 @@ static const struct of_device_id uniphier_aio_of_match[] = {
 		.compatible = "socionext,uniphier-ld20-aio",
 		.data = &uniphier_aio_ld20_spec,
 	},
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, uniphier_aio_of_match);
 

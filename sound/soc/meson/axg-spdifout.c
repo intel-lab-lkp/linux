@@ -394,8 +394,8 @@ static const struct regmap_config axg_spdifout_regmap_cfg = {
 };
 
 static const struct of_device_id axg_spdifout_of_match[] = {
-	{ .compatible = "amlogic,axg-spdifout", },
-	{}
+	{ .compatible = "amlogic,axg-spdifout" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, axg_spdifout_of_match);
 

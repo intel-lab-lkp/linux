@@ -643,7 +643,7 @@ static void cs4265_i2c_remove(struct i2c_client *i2c)
 }
 
 static const struct of_device_id cs4265_of_match[] = {
-	{ .compatible = "cirrus,cs4265", },
+	{ .compatible = "cirrus,cs4265" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, cs4265_of_match);

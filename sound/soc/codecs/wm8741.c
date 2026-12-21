@@ -544,7 +544,7 @@ static const struct snd_soc_component_driver soc_component_dev_wm8741 = {
 };
 
 static const struct of_device_id wm8741_of_match[] = {
-	{ .compatible = "wlf,wm8741", },
+	{ .compatible = "wlf,wm8741" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, wm8741_of_match);

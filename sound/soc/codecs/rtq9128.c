@@ -879,7 +879,7 @@ static const struct dev_pm_ops rtq9128_pm_ops = {
 
 static const struct of_device_id rtq9128_device_table[] = {
 	{ .compatible = "richtek,rtq9128" },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, rtq9128_device_table);
 

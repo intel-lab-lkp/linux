@@ -430,7 +430,7 @@ MODULE_DEVICE_TABLE(i2c, ts3a227e_i2c_ids);
 
 #ifdef CONFIG_OF
 static const struct of_device_id ts3a227e_of_match[] = {
-	{ .compatible = "ti,ts3a227e", },
+	{ .compatible = "ti,ts3a227e" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, ts3a227e_of_match);
@@ -439,7 +439,7 @@ MODULE_DEVICE_TABLE(of, ts3a227e_of_match);
 #ifdef CONFIG_ACPI
 static struct acpi_device_id ts3a227e_acpi_match[] = {
 	{ .id = "104C227E" },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(acpi, ts3a227e_acpi_match);
 #endif

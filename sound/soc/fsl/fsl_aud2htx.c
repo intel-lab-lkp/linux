@@ -172,8 +172,8 @@ static const struct regmap_config fsl_aud2htx_regmap_config = {
 };
 
 static const struct of_device_id fsl_aud2htx_dt_ids[] = {
-	{ .compatible = "fsl,imx8mp-aud2htx",},
-	{}
+	{ .compatible = "fsl,imx8mp-aud2htx" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, fsl_aud2htx_dt_ids);
 

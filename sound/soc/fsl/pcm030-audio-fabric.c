@@ -124,8 +124,8 @@ static void pcm030_fabric_remove(struct platform_device *op)
 }
 
 static const struct of_device_id pcm030_audio_match[] = {
-	{ .compatible = "phytec,pcm030-audio-fabric", },
-	{}
+	{ .compatible = "phytec,pcm030-audio-fabric" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, pcm030_audio_match);
 

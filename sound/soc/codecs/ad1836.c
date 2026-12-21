@@ -395,7 +395,7 @@ static const struct spi_device_id ad1836_ids[] = {
 	{ .name = "ad1837", .driver_data = AD1835 },
 	{ .name = "ad1838", .driver_data = AD1838 },
 	{ .name = "ad1839", .driver_data = AD1838 },
-	{ },
+	{ }
 };
 MODULE_DEVICE_TABLE(spi, ad1836_ids);
 

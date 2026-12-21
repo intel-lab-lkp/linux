@@ -2613,7 +2613,7 @@ static void rt5668_i2c_shutdown(struct i2c_client *client)
 
 #ifdef CONFIG_OF
 static const struct of_device_id rt5668_of_match[] = {
-	{.compatible = "realtek,rt5668b"},
+	{ .compatible = "realtek,rt5668b" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, rt5668_of_match);

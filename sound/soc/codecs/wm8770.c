@@ -631,7 +631,7 @@ static const struct snd_soc_component_driver soc_component_dev_wm8770 = {
 };
 
 static const struct of_device_id wm8770_of_match[] = {
-	{ .compatible = "wlf,wm8770", },
+	{ .compatible = "wlf,wm8770" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, wm8770_of_match);

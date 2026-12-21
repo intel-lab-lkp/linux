@@ -1099,7 +1099,7 @@ static const struct i2c_device_id wm8978_i2c_id[] = {
 MODULE_DEVICE_TABLE(i2c, wm8978_i2c_id);
 
 static const struct of_device_id wm8978_of_match[] = {
-	{ .compatible = "wlf,wm8978", },
+	{ .compatible = "wlf,wm8978" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, wm8978_of_match);

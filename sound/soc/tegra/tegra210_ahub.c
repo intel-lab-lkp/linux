@@ -2566,7 +2566,7 @@ static const struct of_device_id tegra_ahub_of_match[] = {
 	{ .compatible = "nvidia,tegra234-ahub", .data = &soc_data_tegra234 },
 	{ .compatible = "nvidia,tegra264-ahub", .data = &soc_data_tegra264 },
 	{ .compatible = "nvidia,tegra268-ahub", .data = &soc_data_tegra268 },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, tegra_ahub_of_match);
 

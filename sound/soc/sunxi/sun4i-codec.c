@@ -2285,7 +2285,7 @@ static const struct of_device_id sun4i_codec_of_match[] = {
 		.compatible = "allwinner,suniv-f1c100s-codec",
 		.data = &suniv_f1c100s_codec_quirks,
 	},
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, sun4i_codec_of_match);
 

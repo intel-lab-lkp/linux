@@ -475,8 +475,8 @@ static int sprd_soc_platform_probe(struct platform_device *pdev)
 }
 
 static const struct of_device_id sprd_pcm_of_match[] = {
-	{ .compatible = "sprd,pcm-platform", },
-	{ },
+	{ .compatible = "sprd,pcm-platform" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, sprd_pcm_of_match);
 

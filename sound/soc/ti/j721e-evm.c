@@ -546,7 +546,7 @@ static const struct of_device_id j721e_audio_of_match[] = {
 		.compatible = "ti,j7200-cpb-audio",
 		.data = &j7200_cpb_data,
 	},
-	{ },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, j721e_audio_of_match);
 

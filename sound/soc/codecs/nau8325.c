@@ -905,8 +905,8 @@ MODULE_DEVICE_TABLE(i2c, nau8325_i2c_ids);
 
 #ifdef CONFIG_OF
 static const struct of_device_id nau8325_of_ids[] = {
-	{ .compatible = "nuvoton,nau8325", },
-	{}
+	{ .compatible = "nuvoton,nau8325" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, nau8325_of_ids);
 #endif

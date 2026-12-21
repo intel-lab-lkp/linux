@@ -210,9 +210,9 @@ static const struct snd_soc_component_driver pxa_ac97_component = {
 
 #ifdef CONFIG_OF
 static const struct of_device_id pxa2xx_ac97_dt_ids[] = {
-	{ .compatible = "marvell,pxa250-ac97", },
-	{ .compatible = "marvell,pxa270-ac97", },
-	{ .compatible = "marvell,pxa300-ac97", },
+	{ .compatible = "marvell,pxa250-ac97" },
+	{ .compatible = "marvell,pxa270-ac97" },
+	{ .compatible = "marvell,pxa300-ac97" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, pxa2xx_ac97_dt_ids);

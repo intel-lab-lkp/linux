@@ -151,7 +151,7 @@ err_of_node_put:
 }
 
 static const struct of_device_id mt7986_wm8960_machine_dt_match[] = {
-	{.compatible = "mediatek,mt7986-wm8960-sound"},
+	{ .compatible = "mediatek,mt7986-wm8960-sound" },
 	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, mt7986_wm8960_machine_dt_match);

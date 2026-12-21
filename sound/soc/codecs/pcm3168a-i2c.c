@@ -40,12 +40,12 @@ MODULE_DEVICE_TABLE(i2c, pcm3168a_i2c_id);
 static const struct acpi_device_id pcm3168a_acpi_match[] = {
 	{ .id = "PCM3168A" },
 	{ .id = "104C3168" },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(acpi, pcm3168a_acpi_match);
 
 static const struct of_device_id pcm3168a_of_match[] = {
-	{ .compatible = "ti,pcm3168a", },
+	{ .compatible = "ti,pcm3168a" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, pcm3168a_of_match);

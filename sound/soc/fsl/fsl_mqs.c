@@ -449,7 +449,7 @@ static const struct of_device_id fsl_mqs_dt_ids[] = {
 	{ .compatible = "fsl,imx95-netcmix-mqs", .data = &fsl_mqs_imx95_netc_data },
 	{ .compatible = "fsl,imx943-aonmix-mqs", .data = &fsl_mqs_imx943_aon_data },
 	{ .compatible = "fsl,imx943-wakeupmix-mqs", .data = &fsl_mqs_imx943_wakeup_data },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, fsl_mqs_dt_ids);
 

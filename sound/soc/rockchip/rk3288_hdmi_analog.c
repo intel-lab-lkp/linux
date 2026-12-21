@@ -257,10 +257,9 @@ static void snd_rk_mc_remove(struct platform_device *pdev)
 }
 
 static const struct of_device_id rockchip_sound_of_match[] = {
-	{ .compatible = "rockchip,rk3288-hdmi-analog", },
-	{},
+	{ .compatible = "rockchip,rk3288-hdmi-analog" },
+	{ }
 };
-
 MODULE_DEVICE_TABLE(of, rockchip_sound_of_match);
 
 static struct platform_driver rockchip_sound_driver = {

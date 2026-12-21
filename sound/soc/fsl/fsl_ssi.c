@@ -345,7 +345,7 @@ static const struct of_device_id fsl_ssi_ids[] = {
 	{ .compatible = "fsl,imx51-ssi", .data = &fsl_ssi_imx51 },
 	{ .compatible = "fsl,imx35-ssi", .data = &fsl_ssi_imx35 },
 	{ .compatible = "fsl,imx21-ssi", .data = &fsl_ssi_imx21 },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, fsl_ssi_ids);
 

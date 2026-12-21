@@ -400,7 +400,8 @@ static const struct of_device_id axg_spdifin_of_match[] = {
 	{
 		.compatible = "amlogic,axg-spdifin",
 		.data = &axg_cfg,
-	}, {}
+	},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, axg_spdifin_of_match);
 

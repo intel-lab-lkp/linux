@@ -1801,7 +1801,7 @@ static const struct i2c_device_id sma1303_i2c_id[] = {
 MODULE_DEVICE_TABLE(i2c, sma1303_i2c_id);
 
 static const struct of_device_id sma1303_of_match[] = {
-	{ .compatible = "irondevice,sma1303", },
+	{ .compatible = "irondevice,sma1303" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, sma1303_of_match);

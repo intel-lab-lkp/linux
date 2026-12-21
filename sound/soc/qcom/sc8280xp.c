@@ -970,9 +970,8 @@ static const struct of_device_id snd_sc8280xp_dt_match[] = {
 	{ .compatible = "qcom,sm8550-sndcard", .data = &sm8550_priv_data },
 	{ .compatible = "qcom,sm8650-sndcard", .data = &sm8650_priv_data },
 	{ .compatible = "qcom,sm8750-sndcard", .data = &sm8750_priv_data },
-	{}
+	{ }
 };
-
 MODULE_DEVICE_TABLE(of, snd_sc8280xp_dt_match);
 
 static struct platform_driver snd_sc8280xp_driver = {
