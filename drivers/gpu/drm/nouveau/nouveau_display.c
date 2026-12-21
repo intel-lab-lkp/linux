@@ -36,6 +36,8 @@
 #include <drm/drm_probe_helper.h>
 #include <drm/drm_vblank.h>
 
+#include <linux/acpi.h>
+
 #include "nouveau_crtc.h"
 #include "nouveau_gem.h"
 #include "nouveau_connector.h"
@@ -517,6 +519,12 @@ nouveau_display_acpi_ntfy(struct notifier_block *nb, unsigned long val,
 
 	if (!strcmp(info->device_class, ACPI_VIDEO_CLASS)) {
 		if (info->type == ACPI_VIDEO_NOTIFY_PROBE) {
+			struct acpi_device *adev = ACPI_COMPANION(drm->dev->dev);
+
+			if (acpi_dev_is_video_device(adev) &&
+			    strcmp(info->bus_id, acpi_device_bid(adev)))
+				return NOTIFY_DONE;
+
 			ret = pm_runtime_get(drm->dev->dev);
 			if (ret == 1 || ret == -EACCES) {
 				/* If the GPU is already awake, or in a state
