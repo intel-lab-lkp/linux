@@ -4471,6 +4471,8 @@ static void handle_cap_export(struct inode *inode, struct ceph_mds_caps *ex,
 	struct ceph_mds_session *tsession = NULL;
 	struct ceph_cap *cap, *tcap, *new_cap = NULL;
 	struct ceph_inode_info *ci = ceph_inode(inode);
+	bool purged = false, invalidate = false;
+	int purge_iputs = 0;
 	u64 t_cap_id;
 	u32 t_issue_seq, t_mseq;
 	int target, issued;
@@ -4536,8 +4538,25 @@ retry:
 		ceph_remove_cap(mdsc, cap, ci, false);
 		goto out_unlock;
 	} else if (tsession) {
+		int flag;
+
+		/*
+		 * The target session may have been torn down while we waited
+		 * for its s_mutex: don't add a cap to it (see
+		 * ceph_handle_caps()).  Purge the exported cap instead, as
+		 * the teardown would have purged the cap we would have
+		 * added, with the dirty and flushing state that would have
+		 * moved to it.
+		 */
+		if (READ_ONCE(tsession->s_state) == CEPH_MDS_SESSION_CLOSED) {
+			purge_iputs = ceph_purge_inode_cap(inode, cap,
+							   &invalidate);
+			purged = true;
+			goto out_unlock;
+		}
+
 		/* add placeholder for the export target */
-		int flag = (cap == ci->i_auth_cap) ? CEPH_CAP_FLAG_AUTH : 0;
+		flag = (cap == ci->i_auth_cap) ? CEPH_CAP_FLAG_AUTH : 0;
 		tcap = new_cap;
 		ceph_add_cap(inode, tsession, t_cap_id, issued, 0,
 			     t_issue_seq - 1, t_mseq, (u64)-1, flag, &new_cap);
@@ -4589,6 +4608,15 @@ out_unlock:
 	}
 	if (new_cap)
 		ceph_put_cap(mdsc, new_cap);
+	if (purged) {
+		/* as remove_session_caps_cb() and remove_session_caps() do */
+		wake_up_all(&ci->i_cap_wq);
+		wake_up_all(&mdsc->cap_flushing_wq);
+		if (invalidate)
+			ceph_queue_invalidate(inode);
+		while (purge_iputs--)
+			iput(inode);
+	}
 }
 
 /*
@@ -4871,6 +4899,20 @@ void ceph_handle_caps(struct ceph_mds_session *session,
 			       seq, issue_seq, mseq);
 
 	mutex_lock(&session->s_mutex);
+
+	/*
+	 * The session may have been torn down while we waited for
+	 * s_mutex: its caps are removed, and nothing would ever remove a
+	 * cap added to it now (by an import), or send a cap release
+	 * queued on it.  Every teardown that removes the caps of a session
+	 * it unregisters marks it CLOSED before, under s_mutex, so a cap
+	 * added before we see CLOSED is removed by it.
+	 */
+	if (READ_ONCE(session->s_state) == CEPH_MDS_SESSION_CLOSED) {
+		doutc(cl, " mds%d session closed, dropping %s\n",
+		      session->s_mds, ceph_cap_op_name(op));
+		goto done;
+	}
 
 	if (!inode) {
 		doutc(cl, " i don't have ino %llx\n", vino.ino);

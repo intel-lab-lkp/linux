@@ -4692,6 +4692,16 @@ skip_cap_auths:
 
 	switch (op) {
 	case CEPH_SESSION_OPEN:
+		/*
+		 * The session may have been torn down since mds_dispatch()
+		 * found it registered: it must stay CLOSED (see
+		 * ceph_handle_caps()).
+		 */
+		if (session->s_state == CEPH_MDS_SESSION_CLOSED) {
+			doutc(cl, "mds%d open of a torn down session\n",
+			      session->s_mds);
+			break;
+		}
 		if (session->s_state == CEPH_MDS_SESSION_RECONNECTING)
 			pr_info_client(cl, "mds%d reconnect success\n",
 				       session->s_mds);
@@ -5870,6 +5880,11 @@ static void ceph_mdsc_reset_workfn(struct work_struct *work)
 		mutex_unlock(&mdsc->mutex);
 
 		mutex_lock(&sessions[i]->s_mutex);
+		/*
+		 * See ceph_handle_caps(): a handler that held s_mutex when
+		 * we marked it may have changed the state since.
+		 */
+		sessions[i]->s_state = CEPH_MDS_SESSION_CLOSED;
 		cleanup_session_requests(mdsc, sessions[i]);
 		remove_session_caps(sessions[i]);
 		mutex_unlock(&sessions[i]->s_mutex);
@@ -6000,6 +6015,8 @@ static void check_new_map(struct ceph_mds_client *mdsc,
 			mutex_unlock(&mdsc->mutex);
 
 			mutex_lock(&s->s_mutex);
+			/* see ceph_handle_caps() */
+			s->s_state = CEPH_MDS_SESSION_CLOSED;
 			cleanup_session_requests(mdsc, s);
 			remove_session_caps(s);
 			mutex_unlock(&s->s_mutex);
@@ -6019,10 +6036,20 @@ static void check_new_map(struct ceph_mds_client *mdsc,
 			mutex_unlock(&mdsc->mutex);
 			mutex_lock(&s->s_mutex);
 			mutex_lock(&mdsc->mutex);
-			ceph_put_mds_session(s);
+			if (mdsc->sessions[i] != s) {
+				/*
+				 * Torn down meanwhile: it stays CLOSED (see
+				 * ceph_handle_caps()), and our reference
+				 * may be the last one.
+				 */
+				mutex_unlock(&s->s_mutex);
+				ceph_put_mds_session(s);
+				continue;
+			}
 			ceph_con_close(&s->s_con);
-			mutex_unlock(&s->s_mutex);
 			s->s_state = CEPH_MDS_SESSION_RESTARTING;
+			mutex_unlock(&s->s_mutex);
+			ceph_put_mds_session(s);
 		} else if (oldstate == newstate) {
 			continue;  /* nothing new with this mds */
 		}
@@ -6054,16 +6081,25 @@ static void check_new_map(struct ceph_mds_client *mdsc,
 			if (oldstate != CEPH_MDS_STATE_CREATING &&
 			    oldstate != CEPH_MDS_STATE_STARTING)
 				pr_info_client(cl, "mds%d recovery completed\n",
-					       s->s_mds);
+					       i);
 			kick_requests(mdsc, i);
+			/*
+			 * The session may have been torn down, and freed,
+			 * while we sent the reconnect above, or while we wait
+			 * for its s_mutex below.
+			 */
+			if (mdsc->sessions[i] != s)
+				continue;
 			ceph_get_mds_session(s);
 			mutex_unlock(&mdsc->mutex);
 			mutex_lock(&s->s_mutex);
 			mutex_lock(&mdsc->mutex);
-			ceph_put_mds_session(s);
-			ceph_kick_flushing_caps(mdsc, s);
-			wake_up_session_caps(s, RECONNECT);
+			if (mdsc->sessions[i] == s) {
+				ceph_kick_flushing_caps(mdsc, s);
+				wake_up_session_caps(s, RECONNECT);
+			}
 			mutex_unlock(&s->s_mutex);
+			ceph_put_mds_session(s);
 		}
 	}
 
@@ -6951,6 +6987,8 @@ void ceph_mdsc_close_sessions(struct ceph_mds_client *mdsc)
 			__unregister_session(mdsc, session);
 			mutex_unlock(&mdsc->mutex);
 			mutex_lock(&session->s_mutex);
+			/* see ceph_handle_caps() */
+			session->s_state = CEPH_MDS_SESSION_CLOSED;
 			remove_session_caps(session);
 			mutex_unlock(&session->s_mutex);
 			ceph_put_mds_session(session);
