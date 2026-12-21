@@ -175,6 +175,7 @@ struct nfc_dev {
 	bool fw_download_in_progress;
 	u8 rf_mode;
 	bool polling;
+	u32 poll_gen;
 	struct nfc_target *active_target;
 	bool dep_link_up;
 	struct nfc_genl_data genl_data;
@@ -291,7 +292,7 @@ int nfc_tm_activated(struct nfc_dev *dev, u32 protocol, u8 comm_mode,
 int nfc_tm_deactivated(struct nfc_dev *dev);
 int nfc_tm_data_received(struct nfc_dev *dev, struct sk_buff *skb);
 
-void nfc_driver_failure(struct nfc_dev *dev, int err);
+void nfc_driver_failure(struct nfc_dev *dev, u32 poll_gen);
 
 int nfc_se_transaction(struct nfc_dev *dev, u8 se_idx,
 		       struct nfc_evt_transaction *evt_transaction);

@@ -222,6 +222,8 @@ int nfc_start_poll(struct nfc_dev *dev, u32 im_protocols, u32 tm_protocols)
 		goto error;
 	}
 
+	WRITE_ONCE(dev->poll_gen, dev->poll_gen + 1);
+
 	rc = dev->ops->start_poll(dev, im_protocols, tm_protocols);
 	if (!rc) {
 		dev->polling = true;
@@ -861,9 +863,20 @@ int nfc_target_lost(struct nfc_dev *dev, u32 target_idx)
 }
 EXPORT_SYMBOL(nfc_target_lost);
 
-inline void nfc_driver_failure(struct nfc_dev *dev, int err)
+void nfc_driver_failure(struct nfc_dev *dev, u32 poll_gen)
 {
-	nfc_targets_found(dev, NULL, 0);
+	device_lock(&dev->dev);
+
+	if (dev->polling && dev->poll_gen == poll_gen) {
+		dev->polling = false;
+		dev->targets_generation++;
+		kfree(dev->targets);
+		dev->targets = NULL;
+		dev->n_targets = 0;
+		nfc_genl_targets_found(dev);
+	}
+
+	device_unlock(&dev->dev);
 }
 EXPORT_SYMBOL(nfc_driver_failure);
 

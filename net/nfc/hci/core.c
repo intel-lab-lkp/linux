@@ -831,18 +831,26 @@ static int hci_se_io(struct nfc_dev *nfc_dev, u32 se_idx,
 	return 0;
 }
 
+static void nfc_hci_failure_work(struct work_struct *work)
+{
+	struct nfc_hci_dev *hdev = container_of(work, struct nfc_hci_dev,
+						failure_work);
+
+	nfc_driver_failure(hdev->ndev, READ_ONCE(hdev->failure_poll_gen));
+}
+
 static void nfc_hci_failure(struct nfc_hci_dev *hdev, int err)
 {
 	mutex_lock(&hdev->msg_tx_mutex);
 
-	if (hdev->cmd_pending_msg == NULL) {
-		nfc_driver_failure(hdev->ndev, err);
-		goto exit;
+	if (hdev->cmd_pending_msg) {
+		__nfc_hci_cmd_completion(hdev, err, NULL);
+	} else if (!hdev->shutting_down) {
+		WRITE_ONCE(hdev->failure_poll_gen,
+			   READ_ONCE(hdev->ndev->poll_gen));
+		schedule_work(&hdev->failure_work);
 	}
 
-	__nfc_hci_cmd_completion(hdev, err, NULL);
-
-exit:
 	mutex_unlock(&hdev->msg_tx_mutex);
 }
 
@@ -1033,6 +1041,8 @@ int nfc_hci_register_device(struct nfc_hci_dev *hdev)
 
 	skb_queue_head_init(&hdev->msg_rx_queue);
 
+	INIT_WORK(&hdev->failure_work, nfc_hci_failure_work);
+
 	return nfc_register_device(hdev->ndev);
 }
 EXPORT_SYMBOL(nfc_hci_register_device);
@@ -1060,6 +1070,7 @@ void nfc_hci_unregister_device(struct nfc_hci_dev *hdev)
 	cancel_work_sync(&hdev->msg_tx_work);
 
 	cancel_work_sync(&hdev->msg_rx_work);
+	cancel_work_sync(&hdev->failure_work);
 
 	nfc_unregister_device(hdev->ndev);
 
