@@ -488,6 +488,15 @@ struct ceph_inode_info {
 	 */
 	u64 i_last_cap_flush_ack;
 
+	/*
+	 * Cap messages of the inode are queued in the order __prep_cap()
+	 * prepared them (see __send_cap()): the ticket of the last one
+	 * prepared, under i_ceph_lock, and of the last one queued or
+	 * given up.
+	 */
+	u32 i_cap_send_next;
+	u32 i_cap_send_done;
+
 	unsigned long i_last_rd;
 	unsigned long i_last_wr;
 	int i_nr_by_mode[CEPH_FILE_MODE_BITS];  /* open file counts */

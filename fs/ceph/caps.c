@@ -1395,6 +1395,7 @@ struct cap_msg_args {
 	bool			inline_data;
 	bool			wake;
 	bool			encrypted;
+	u32			send_seq;	/* see __send_cap() */
 	u32			fscrypt_auth_len;
 	u8			fscrypt_auth[sizeof(struct ceph_fscrypt_auth)]; // for context
 };
@@ -1597,6 +1598,16 @@ static void __prep_cap(struct cap_msg_args *arg, struct ceph_inode_info *ci,
 	if ((ci->i_ceph_flags & CEPH_I_FLUSH_FORCE) != 0 && !__ceph_is_any_revoking(ci))
 		clear_bit(CEPH_I_FLUSH_FORCE_BIT, &ci->i_ceph_flags);
 
+	/*
+	 * __send_cap() queues the messages of the inode in this order, so
+	 * the caller must call it next, before it prepares another one.
+	 */
+	arg->send_seq = ++ci->i_cap_send_next;
+	/*
+	 * __send_cap() may wait for another sender; put in __send_cap().
+	 * A session that has caps is registered, so it holds a reference.
+	 */
+	refcount_inc(&cap->session->s_ref);
 	arg->session = cap->session;
 	arg->ino = ceph_vino(inode).ino;
 	arg->cid = cap->cap_id;
@@ -1690,9 +1701,10 @@ static inline int cap_msg_size(struct cap_msg_args *arg)
 #endif /* CONFIG_FS_ENCRYPTION */
 
 /*
- * Send a cap msg on the given inode.
+ * Send a cap msg on the given inode, prepared by __prep_cap().
  *
- * Caller should hold snap_rwsem (read), s_mutex.
+ * Called right after dropping i_ceph_lock; waits until the cap
+ * messages of the inode prepared before this one are queued.
  */
 static void __send_cap(struct cap_msg_args *arg, struct ceph_inode_info *ci)
 {
@@ -1702,6 +1714,24 @@ static void __send_cap(struct cap_msg_args *arg, struct ceph_inode_info *ci)
 
 	msg = ceph_msg_new(CEPH_MSG_CLIENT_CAPS, cap_msg_size(arg), GFP_NOFS,
 			   false);
+
+	/*
+	 * Queue the cap messages of an inode in the order __prep_cap()
+	 * prepared them, and only after the older ones are queued or have
+	 * failed.  __prep_cap() records the 'wanted' it sends in
+	 * mds_wanted, and the MDS takes the 'wanted' of the last message
+	 * whose issue_seq matches: an older message lowering 'wanted' must
+	 * not be queued after a newer one that raised it, e.g. a reopen
+	 * asking for Fw or the response to a revoke, as the MDS would stop
+	 * issuing the caps we wait for while we think it knows we want
+	 * them.  Hence the order holds from the preparing, under
+	 * i_ceph_lock, and not only from the allocation of the message,
+	 * which can take long.  Nothing that waits for a cap message may
+	 * be done between __prep_cap() and here.
+	 */
+	wait_var_event(&ci->i_cap_send_done,
+		       READ_ONCE(ci->i_cap_send_done) == arg->send_seq - 1);
+
 	if (!msg) {
 		pr_err_client(cl,
 			      "error allocating cap msg: ino (%llx.%llx)"
@@ -1711,15 +1741,17 @@ static void __send_cap(struct cap_msg_args *arg, struct ceph_inode_info *ci)
 		spin_lock(&ci->i_ceph_lock);
 		__cap_delay_requeue(arg->session->s_mdsc, ci);
 		spin_unlock(&ci->i_ceph_lock);
-		ceph_buffer_put(arg->old_xattr_buf);
-		ceph_buffer_put(arg->xattr_buf);
-		return;
+	} else {
+		encode_cap_msg(msg, arg);
+		ceph_con_send(&arg->session->s_con, msg);
 	}
+	/* the next message of the inode may go now */
+	store_release_wake_up(&ci->i_cap_send_done, arg->send_seq);
 
-	encode_cap_msg(msg, arg);
-	ceph_con_send(&arg->session->s_con, msg);
+	ceph_put_mds_session(arg->session);
 	ceph_buffer_put(arg->old_xattr_buf);
 	ceph_buffer_put(arg->xattr_buf);
+	/* __prep_cap() has changed the caps, sent or not */
 	if (arg->wake)
 		wake_up_all(&ci->i_cap_wq);
 }

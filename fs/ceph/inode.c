@@ -687,6 +687,8 @@ struct inode *ceph_alloc_inode(struct super_block *sb)
 	ci->i_head_snapc = NULL;
 	ci->i_snap_caps = 0;
 	ci->i_last_cap_flush_ack = 0;
+	ci->i_cap_send_next = 0;
+	ci->i_cap_send_done = 0;
 
 	ci->i_last_rd = ci->i_last_wr = jiffies - 3600 * HZ;
 	for (i = 0; i < CEPH_FILE_MODE_BITS; i++)
