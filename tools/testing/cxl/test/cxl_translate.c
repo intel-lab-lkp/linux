@@ -276,6 +276,7 @@ static int test_random_params(void)
 
 		if (failures++ > 10) {
 			pr_err("test random too many failures, stop\n");
+			i++;
 			break;
 		}
 	}
