@@ -1875,6 +1875,43 @@ static int qcom_pcie_set_max_opp(struct device *dev)
 }
 
 /*
+ * Reset for firmware-managed controllers: mask the MSI parent IRQ(s),
+ * power-cycle via runtime PM, then reprogram DWC MSI registers and unmask
+ * on resume.
+ */
+static int qcom_pcie_fw_reset_root_port(struct pci_host_bridge *bridge,
+					struct pci_dev *pdev)
+{
+	struct pci_config_window *cfg = bridge->sysdata;
+	struct device *dev = bridge->dev.parent;
+	struct dw_pcie_rp *pp = cfg->priv;
+	int ret;
+
+	if (pp->use_imsi_rx)
+		dw_pcie_mask_msi(pp);
+
+	ret = pm_runtime_force_suspend(dev);
+	if (ret) {
+		dev_err(dev, "Failed to force runtime suspend for reset: %d\n", ret);
+		goto unmask_msi;
+	}
+
+	ret = pm_runtime_force_resume(dev);
+	if (ret) {
+		dev_err(dev, "Failed to force runtime resume after reset: %d\n", ret);
+		return ret;
+	}
+
+	dw_pcie_msi_init(pp);
+
+unmask_msi:
+	if (pp->use_imsi_rx)
+		dw_pcie_unmask_msi(pp);
+
+	return ret;
+}
+
+/*
  * Qcom PCIe controllers only support one Root Port per controller instance. So
  * this function ignores the 'pci_dev' associated with the Root Port and just
  * resets the host bridge, which in turn resets the Root Port also.
@@ -2060,6 +2097,8 @@ static int qcom_pcie_ecam_host_init(struct pci_config_window *cfg)
 
 	/* Stash pcie so qcom_pcie_shutdown() can mask the MSI IRQ(s) later */
 	platform_set_drvdata(to_platform_device(dev), pcie);
+
+	cfg->priv = pp;
 
 	return devm_add_action_or_reset(dev, qcom_pci_free_msi, pp);
 }
@@ -2322,6 +2361,8 @@ static int qcom_pcie_probe(struct platform_device *pdev)
 		bridge->sysdata = cfg;
 		bridge->ops = (struct pci_ops *)&pci_qcom_ecam_ops.pci_ops;
 		bridge->msi_domain = true;
+		if (IS_ENABLED(CONFIG_PM_SLEEP))
+			bridge->reset_root_port = qcom_pcie_fw_reset_root_port;
 
 		ret = pci_host_probe(bridge);
 		if (ret)
