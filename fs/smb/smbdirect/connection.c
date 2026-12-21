@@ -1746,6 +1746,7 @@ int smbdirect_connection_recv_io_refill(struct smbdirect_socket *sc)
 		return 0;
 
 	atomic_add(posted, &sc->recv_io.credits.available);
+	smp_mb__after_atomic();
 
 	/*
 	 * If the last send credit is waiting for credits
