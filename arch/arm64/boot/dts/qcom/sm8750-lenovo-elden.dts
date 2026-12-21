@@ -61,6 +61,10 @@
 	status = "okay";
 };
 
+&iris {
+	status = "okay";
+};
+
 &qupv3_2 {
 	status = "okay";
 };
