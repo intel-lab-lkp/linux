@@ -1215,10 +1215,13 @@ static int vxlan_fdb_parse(struct nlattr *tb[], struct vxlan_dev *vxlan,
 			NL_SET_ERR_MSG(extack, "Invalid src vni");
 			return -EINVAL;
 		}
-		*src_vni = cpu_to_be32(nla_get_u32(tb[NDA_SRC_VNI]));
-	} else {
-		*src_vni = cfg->vni;
 	}
+
+	/* Without collect metadata the FDB is keyed on the device's VNI */
+	if (tb[NDA_SRC_VNI] && (cfg->flags & VXLAN_F_COLLECT_METADATA))
+		*src_vni = cpu_to_be32(nla_get_u32(tb[NDA_SRC_VNI]));
+	else
+		*src_vni = cfg->vni;
 
 	if (tb[NDA_IFINDEX]) {
 		struct net_device *tdev;
