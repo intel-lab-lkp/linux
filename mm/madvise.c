@@ -249,6 +249,10 @@ static void shmem_swapin_range(struct vm_area_struct *vma,
 	struct folio *folio;
 	struct swap_io_ctx ctx = {};
 
+	/* No swap entries to prefetch in this shmem object. */
+	if (!READ_ONCE(SHMEM_I(mapping->host)->swapped))
+		return;
+
 	rcu_read_lock();
 	xas_for_each(&xas, folio, end_index) {
 		unsigned long addr;
