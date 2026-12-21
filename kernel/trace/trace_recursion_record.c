@@ -35,7 +35,7 @@ void ftrace_record_recursion(unsigned long ip, unsigned long parent_ip)
 
 	i = atomic_read(&nr_records);
 	/* nr_records is -1 when clearing records */
-	smp_mb__after_atomic();
+	smp_rmb();
 	if (i < 0)
 		return;
 
@@ -108,7 +108,7 @@ void ftrace_record_recursion(unsigned long ip, unsigned long parent_ip)
 	 * be recorded again.
 	 */
 	i = atomic_read(&nr_records);
-	smp_mb__after_atomic();
+	smp_rmb();
 	if (i < 0)
 		cmpxchg(&recursed_functions[index].ip, ip, 0);
 	else if (i <= index)
@@ -187,7 +187,7 @@ static int recursed_function_open(struct inode *inode, struct file *file)
 	if ((file->f_mode & FMODE_WRITE) && (file->f_flags & O_TRUNC)) {
 		/* disable updating records */
 		atomic_set(&nr_records, -1);
-		smp_mb__after_atomic();
+		smp_mb();
 		memset(recursed_functions, 0, sizeof(recursed_functions));
 		smp_wmb();
 		/* enable them again */
