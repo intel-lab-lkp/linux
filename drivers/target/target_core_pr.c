@@ -14,6 +14,7 @@
 #include <linux/slab.h>
 #include <linux/spinlock.h>
 #include <linux/list.h>
+#include <linux/workqueue.h>
 #include <linux/vmalloc.h>
 #include <linux/file.h>
 #include <linux/fcntl.h>
@@ -3586,8 +3587,8 @@ target_try_pr_out_pt(struct se_cmd *cmd, u8 sa, u64 res_key, u64 sa_res_key,
 /*
  * See spc4r17 section 6.14 Table 170
  */
-sense_reason_t
-target_scsi3_emulate_pr_out(struct se_cmd *cmd)
+static sense_reason_t
+__target_scsi3_emulate_pr_out(struct se_cmd *cmd)
 {
 	struct se_device *dev = cmd->se_dev;
 	unsigned char *cdb = &cmd->t_task_cdb[0];
@@ -3737,6 +3738,33 @@ done:
 	if (!ret)
 		target_complete_cmd(cmd, SAM_STAT_GOOD);
 	return ret;
+}
+
+static void target_scsi3_emulate_pr_out_work(struct work_struct *work)
+{
+	struct se_cmd *cmd = container_of(work, struct se_cmd, work);
+	sense_reason_t ret;
+
+	ret = __target_scsi3_emulate_pr_out(cmd);
+	if (ret) {
+		spin_lock_irq(&cmd->t_state_lock);
+		cmd->transport_state &= ~CMD_T_SENT;
+		spin_unlock_irq(&cmd->t_state_lock);
+		transport_generic_request_failure(cmd, ret);
+	}
+}
+
+sense_reason_t
+target_scsi3_emulate_pr_out(struct se_cmd *cmd)
+{
+	/*
+	 * Defer PR OUT execution off target_submission_wq so PREEMPT AND ABORT
+	 * can safely flush submission queue work items in core_tmr_lun_reset()
+	 * without self-deadlock or inverting dev->lun_reset_mutex against them.
+	 */
+	INIT_WORK(&cmd->work, target_scsi3_emulate_pr_out_work);
+	schedule_work(&cmd->work);
+	return 0;
 }
 
 /*
