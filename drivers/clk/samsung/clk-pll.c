@@ -100,13 +100,20 @@ static int samsung_pll_lock_wait(struct samsung_clk_pll *pll,
 static int samsung_pll3xxx_enable(struct clk_hw *hw)
 {
 	struct samsung_clk_pll *pll = to_clk_pll(hw);
-	u32 tmp;
+	u32 enable = BIT(pll->enable_offs);
+	u32 val;
+	int ret;
 
-	tmp = readl_relaxed(pll->con_reg);
-	tmp |= BIT(pll->enable_offs);
-	writel_relaxed(tmp, pll->con_reg);
+	val = readl_relaxed(pll->con_reg);
+	writel_relaxed(val | enable, pll->con_reg);
 
-	return samsung_pll_lock_wait(pll, BIT(pll->lock_offs));
+	ret = samsung_pll_lock_wait(pll, BIT(pll->lock_offs));
+	if (ret && !(val & enable)) {
+		val = readl_relaxed(pll->con_reg);
+		writel_relaxed(val & ~enable, pll->con_reg);
+	}
+
+	return ret;
 }
 
 static void samsung_pll3xxx_disable(struct clk_hw *hw)
