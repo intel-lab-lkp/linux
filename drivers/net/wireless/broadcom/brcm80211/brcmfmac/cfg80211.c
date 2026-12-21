@@ -8,6 +8,7 @@
 #include <linux/kernel.h>
 #include <linux/etherdevice.h>
 #include <linux/module.h>
+#include <linux/pci.h>
 #include <linux/unaligned.h>
 #include <linux/vmalloc.h>
 #include <net/cfg80211.h>
@@ -8177,6 +8178,19 @@ static bool brmcf_use_iso3166_ccode_fallback(struct brcmf_pub *drvr)
 	}
 }
 
+static bool brcmf_apple_43602_china_revision(struct brcmf_pub *drvr)
+{
+	struct device *dev = drvr->bus_if->dev;
+	struct pci_dev *pdev;
+
+	if (drvr->bus_if->chip != BRCM_CC_43602_CHIP_ID || !dev_is_pci(dev))
+		return false;
+
+	pdev = to_pci_dev(dev);
+	return pdev->subsystem_vendor == PCI_VENDOR_ID_APPLE &&
+	       pdev->subsystem_device == 0x0133;
+}
+
 static s32 brcmf_translate_country_code(struct brcmf_pub *drvr, char alpha2[2],
 					struct brcmf_fil_country_le *ccreq)
 {
@@ -8184,6 +8198,21 @@ static s32 brcmf_translate_country_code(struct brcmf_pub *drvr, char alpha2[2],
 	struct brcmfmac_pd_cc_entry *cc;
 	s32 found_index;
 	int i;
+
+	/* Use CN/6 for channel 36 on this Apple board. */
+	if (!drvr->settings->country_codes && alpha2[0] == 'C' &&
+	    alpha2[1] == 'N' && brcmf_apple_43602_china_revision(drvr)) {
+		if (!memcmp(ccreq->country_abbrev, "CN", 2) &&
+		    !memcmp(ccreq->ccode, "CN", 2) &&
+		    le32_to_cpu(ccreq->rev) == 6)
+			return -EAGAIN;
+
+		memset(ccreq, 0, sizeof(*ccreq));
+		memcpy(ccreq->country_abbrev, "CN", 2);
+		memcpy(ccreq->ccode, "CN", 2);
+		ccreq->rev = cpu_to_le32(6);
+		return 0;
+	}
 
 	if ((alpha2[0] == ccreq->country_abbrev[0]) &&
 	    (alpha2[1] == ccreq->country_abbrev[1])) {
