@@ -1949,8 +1949,15 @@ static void cleanup_session_requests(struct ceph_mds_client *mdsc,
 		req = rb_entry(p, struct ceph_mds_request, r_node);
 		p = rb_next(p);
 		if (req->r_session &&
-		    req->r_session->s_mds == session->s_mds)
+		    req->r_session->s_mds == session->s_mds) {
 			req->r_attempts = 0;
+			/* its inode number goes with it, see __do_request() */
+			if (test_bit(CEPH_MDS_R_ASYNC, &req->r_req_flags) &&
+			    test_bit(CEPH_MDS_R_SUBMITTED, &req->r_req_flags) &&
+			    req->r_deleg_ino)
+				set_bit(CEPH_MDS_R_DELEG_LOST,
+					&req->r_req_flags);
+		}
 	}
 	mutex_unlock(&mdsc->mutex);
 }
@@ -3709,6 +3716,23 @@ static int __send_request(struct ceph_mds_session *session,
 }
 
 /*
+ * An async request can't wait for a session: its caps and delegated inode
+ * are bound to the one it was meant for.  On the first try, return
+ * -EJUKEBOX and the caller redoes it as a sync request.  Once submitted
+ * (forwarded, or kicked after a reconnect or a stopped rank), the caller
+ * has gone on as if it had been sent, and nothing would redo it or wake
+ * the waiters on the async create: wait for the session like a sync
+ * request does.  Except an async create whose session went away
+ * (CEPH_MDS_R_DELEG_LOST): it names an inode number that session was
+ * delegated, which no other session can use.
+ */
+static bool async_may_bounce(struct ceph_mds_request *req)
+{
+	return test_bit(CEPH_MDS_R_ASYNC, &req->r_req_flags) &&
+	       !test_bit(CEPH_MDS_R_SUBMITTED, &req->r_req_flags);
+}
+
+/*
  * send request, or put it on the appropriate wait list.
  */
 static void __do_request(struct ceph_mds_client *mdsc,
@@ -3762,13 +3786,22 @@ static void __do_request(struct ceph_mds_client *mdsc,
 			goto finish;
 		}
 	}
+	/*
+	 * The MDS takes an inode number it did not delegate to the session
+	 * from its free ones, and that of a closed session is not free.
+	 */
+	if (test_bit(CEPH_MDS_R_DELEG_LOST, &req->r_req_flags)) {
+		doutc(cl, "async create lost its session\n");
+		err = -EIO;
+		goto finish;
+	}
 
 	put_request_session(req);
 
 	mds = __choose_mds(mdsc, req, &random);
 	if (mds < 0 ||
 	    ceph_mdsmap_get_state(mdsc->mdsmap, mds) < CEPH_MDS_STATE_ACTIVE) {
-		if (test_bit(CEPH_MDS_R_ASYNC, &req->r_req_flags)) {
+		if (async_may_bounce(req)) {
 			err = -EJUKEBOX;
 			goto finish;
 		}
@@ -3809,7 +3842,7 @@ static void __do_request(struct ceph_mds_client *mdsc,
 		 * inodes are bound to the session. Just return -EJUKEBOX and
 		 * let the caller retry a sync request in that case.
 		 */
-		if (test_bit(CEPH_MDS_R_ASYNC, &req->r_req_flags)) {
+		if (async_may_bounce(req)) {
 			err = -EJUKEBOX;
 			goto out_session;
 		}
@@ -4034,6 +4067,9 @@ int ceph_mdsc_submit_request(struct ceph_mds_client *mdsc, struct inode *dir,
 	trace_ceph_mdsc_submit_request(mdsc, req);
 	__do_request(mdsc, req);
 	err = req->r_err;
+	/* from now on the caller relies on it, see async_may_bounce() */
+	if (!err)
+		set_bit(CEPH_MDS_R_SUBMITTED, &req->r_req_flags);
 	mutex_unlock(&mdsc->mutex);
 	return err;
 }
@@ -6591,6 +6627,18 @@ static void wait_requests(struct ceph_mds_client *mdsc)
 		while ((req = __get_oldest_req(mdsc))) {
 			doutc(cl, "timed out on tid %llu\n", req->r_tid);
 			list_del_init(&req->r_wait);
+			/*
+			 * Nobody waits for an async one: fail it, so that
+			 * its callback marks the inode and wakes its waiters.
+			 */
+			if (test_bit(CEPH_MDS_R_ASYNC, &req->r_req_flags) &&
+			    !test_bit(CEPH_MDS_R_GOT_UNSAFE,
+				      &req->r_req_flags) &&
+			    !test_bit(CEPH_MDS_R_GOT_RESULT,
+				      &req->r_req_flags)) {
+				req->r_err = -EIO;
+				complete_request(mdsc, req);
+			}
 			__unregister_request(mdsc, req);
 		}
 	}
