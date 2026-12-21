@@ -558,6 +558,8 @@ static int hazptr_torture_reader(void *arg)
 	// readers exit their for_each_possible_cpu() loops.
 	for_each_possible_cpu(cpu)
 		hazptr_torture_do_one_pending(cpu, &rand);
+	if (!cur_ops->onstack_ctx)
+		kfree(hppp);
 	torture_kthread_stopping("hazptr_torture_reader");
 	return 0;
 }
