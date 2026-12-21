@@ -1887,6 +1887,8 @@ patternProperties:
     description: VXT Ltd
   "^wacom,.*":
     description: Wacom
+  "^walnutpi,.*":
+    description: Shenzhen Lingyi Electronic Technology Co., Ltd.
   "^wanchanglong,.*":
     description: Wanchanglong Electronics Technology（SHENZHEN）Co.，Ltd.
   "^wand,.*":
