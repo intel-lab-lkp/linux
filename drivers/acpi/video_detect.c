@@ -77,6 +77,49 @@ find_video(acpi_handle handle, u32 lvl, void *context, void **rv)
 	return AE_OK;
 }
 
+static bool nvidia_wmi_ec_init_level;
+
+static acpi_status nvidia_wmi_ec_level_call(enum wmi_brightness_mode mode,
+					    u32 val, u32 *ret)
+{
+	struct wmi_brightness_args args = {
+		.mode = mode,
+		.val = val,
+	};
+	struct acpi_buffer buf = { (acpi_size)sizeof(args), &args };
+	acpi_status status;
+
+	status = wmi_evaluate_method(WMI_BRIGHTNESS_GUID, 0,
+				     WMI_BRIGHTNESS_METHOD_LEVEL, &buf, &buf);
+	if (ACPI_SUCCESS(status) && ret)
+		*ret = args.ret;
+
+	return status;
+}
+
+/*
+ * On some models querying the brightness source switches the EC to EC
+ * brightness control, while after a cold boot the EC brightness level is
+ * still 0. This turns the panel backlight off until userspace restores a
+ * brightness level, hiding early boot output such as a disk unlock prompt.
+ * Set the level to the maximum when it is 0, as the backlight was on before.
+ */
+static void nvidia_wmi_ec_set_initial_level(void)
+{
+	u32 level, max;
+
+	if (ACPI_FAILURE(nvidia_wmi_ec_level_call(WMI_BRIGHTNESS_MODE_GET, 0,
+						  &level)) || level)
+		return;
+
+	if (ACPI_FAILURE(nvidia_wmi_ec_level_call(WMI_BRIGHTNESS_MODE_GET_MAX_LEVEL,
+						  0, &max)) || !max)
+		return;
+
+	pr_info("ACPI: video: EC backlight level is 0, setting it to %u\n", max);
+	nvidia_wmi_ec_level_call(WMI_BRIGHTNESS_MODE_SET, max, NULL);
+}
+
 static bool nvidia_wmi_ec_supported(void)
 {
 	struct wmi_brightness_args args = {
@@ -96,7 +139,13 @@ static bool nvidia_wmi_ec_supported(void)
 	 * If brightness is handled by the EC then nvidia-wmi-ec-backlight
 	 * should be used, else the GPU driver(s) should be used.
 	 */
-	return args.ret == WMI_BRIGHTNESS_SOURCE_EC;
+	if (args.ret != WMI_BRIGHTNESS_SOURCE_EC)
+		return false;
+
+	if (nvidia_wmi_ec_init_level)
+		nvidia_wmi_ec_set_initial_level();
+
+	return true;
 }
 
 /* Force to use vendor driver when the ACPI device is known to be
@@ -116,6 +165,12 @@ static int video_detect_force_video(const struct dmi_system_id *d)
 static int video_detect_force_native(const struct dmi_system_id *d)
 {
 	acpi_backlight_dmi = acpi_backlight_native;
+	return 0;
+}
+
+static int video_detect_nvidia_wmi_ec_init_level(const struct dmi_system_id *d)
+{
+	nvidia_wmi_ec_init_level = true;
 	return 0;
 }
 
@@ -881,6 +936,20 @@ static const struct dmi_system_id video_detect_dmi_table[] = {
 	 .matches = {
 		DMI_MATCH(DMI_SYS_VENDOR, "Dell Inc."),
 		DMI_MATCH(DMI_PRODUCT_NAME, "OptiPlex AIO 7410 35W"),
+		},
+	},
+
+	/*
+	 * Models where querying the nvidia-wmi-ec brightness source switches
+	 * the EC to EC brightness control while the EC level is still 0 after
+	 * a cold boot, turning the backlight off.
+	 */
+	{
+	 .callback = video_detect_nvidia_wmi_ec_init_level,
+	 /* Razer Blade 15 (2022) */
+	 .matches = {
+		DMI_MATCH(DMI_SYS_VENDOR, "Razer"),
+		DMI_MATCH(DMI_PRODUCT_NAME, "RZ09-0421"),
 		},
 	},
 
