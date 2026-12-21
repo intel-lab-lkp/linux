@@ -537,7 +537,8 @@ static u32 *qcom_slim_ngd_tx_msg_get(struct qcom_slim_ngd_ctrl *ctrl, int len,
 
 	spin_lock_irqsave(&ctrl->tx_buf_lock, flags);
 
-	if ((ctrl->tx_tail + 1) % QCOM_SLIM_NGD_DESC_NUM == ctrl->tx_head) {
+	if (!ctrl->tx_base ||
+	    (ctrl->tx_tail + 1) % QCOM_SLIM_NGD_DESC_NUM == ctrl->tx_head) {
 		spin_unlock_irqrestore(&ctrl->tx_buf_lock, flags);
 		return NULL;
 	}
@@ -820,8 +821,10 @@ static int qcom_slim_ngd_xfer_msg(struct slim_controller *sctrl,
 		return -EINVAL;
 	}
 
+	mutex_lock(&ctrl->tx_lock);
 	pbuf = qcom_slim_ngd_tx_msg_get(ctrl, txn->rl, &tx_sent);
 	if (!pbuf) {
+		mutex_unlock(&ctrl->tx_lock);
 		dev_err(ctrl->dev, "Message buffer unavailable\n");
 		return -ENOMEM;
 	}
@@ -842,6 +845,7 @@ static int qcom_slim_ngd_xfer_msg(struct slim_controller *sctrl,
 			txn->mc = SLIM_USR_MC_DISCONNECT_PORT;
 			break;
 		default:
+			mutex_unlock(&ctrl->tx_lock);
 			return -EINVAL;
 		}
 
@@ -856,6 +860,7 @@ static int qcom_slim_ngd_xfer_msg(struct slim_controller *sctrl,
 		txn->comp = &done;
 		ret = slim_alloc_txn_tid(sctrl, txn);
 		if (ret) {
+			mutex_unlock(&ctrl->tx_lock);
 			dev_err(ctrl->dev, "Unable to allocate TID\n");
 			return ret;
 		}
@@ -893,7 +898,6 @@ static int qcom_slim_ngd_xfer_msg(struct slim_controller *sctrl,
 	if (txn->msg && txn->msg->wbuf)
 		memcpy(puc, txn->msg->wbuf, txn->msg->num_bytes);
 
-	mutex_lock(&ctrl->tx_lock);
 	ret = qcom_slim_ngd_tx_msg_post(ctrl, pbuf, txn->rl);
 	if (ret) {
 		mutex_unlock(&ctrl->tx_lock);
@@ -1219,18 +1223,28 @@ static int qcom_slim_ngd_exit_dma(struct qcom_slim_ngd_ctrl *ctrl)
 				  ctrl->rx_base, ctrl->rx_phys_base);
 		ctrl->rx_base = NULL;
 		dma_release_channel(ctrl->dma_rx_channel);
+		ctrl->dma_rx_channel = NULL;
 	}
 
+	mutex_lock(&ctrl->tx_lock);
 	if (ctrl->dma_tx_channel) {
+		unsigned long flags;
+		void *tx_base;
+
 		dmaengine_terminate_sync(ctrl->dma_tx_channel);
+		spin_lock_irqsave(&ctrl->tx_buf_lock, flags);
+		tx_base = ctrl->tx_base;
+		ctrl->tx_base = NULL;
+		ctrl->tx_tail = 0;
+		ctrl->tx_head = 0;
+		spin_unlock_irqrestore(&ctrl->tx_buf_lock, flags);
 		dma_free_coherent(ctrl->dev,
 				  (QCOM_SLIM_NGD_DESC_NUM + 1) * SLIM_MSGQ_BUF_LEN,
-				  ctrl->tx_base, ctrl->tx_phys_base);
-		ctrl->tx_base = NULL;
+				  tx_base, ctrl->tx_phys_base);
 		dma_release_channel(ctrl->dma_tx_channel);
+		ctrl->dma_tx_channel = NULL;
 	}
-
-	ctrl->dma_tx_channel = ctrl->dma_rx_channel = NULL;
+	mutex_unlock(&ctrl->tx_lock);
 
 	return 0;
 }
