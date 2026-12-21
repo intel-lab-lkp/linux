@@ -317,7 +317,7 @@ static const struct of_device_id rt5682_of_match[] = {
 MODULE_DEVICE_TABLE(of, rt5682_of_match);
 
 static const struct acpi_device_id rt5682_acpi_match[] = {
-	{ "10EC5682" },
+	{ .id = "10EC5682" },
 	{ }
 };
 MODULE_DEVICE_TABLE(acpi, rt5682_acpi_match);

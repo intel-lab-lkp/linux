@@ -2895,9 +2895,9 @@ MODULE_DEVICE_TABLE(i2c, rt5670_i2c_id);
 
 #ifdef CONFIG_ACPI
 static const struct acpi_device_id rt5670_acpi_match[] = {
-	{ "10EC5640" }, /* quirk */
-	{ "10EC5670" },
-	{ "10EC5672" },
+	{ .id = "10EC5640" }, /* quirk */
+	{ .id = "10EC5670" },
+	{ .id = "10EC5672" },
 	{ }
 };
 MODULE_DEVICE_TABLE(acpi, rt5670_acpi_match);

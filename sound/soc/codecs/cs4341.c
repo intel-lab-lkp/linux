@@ -322,7 +322,7 @@ static int cs4341_spi_probe(struct spi_device *spi)
 }
 
 static const struct spi_device_id cs4341_spi_ids[] = {
-	{ "cs4341a" },
+	{ .name = "cs4341a" },
 	{ }
 };
 MODULE_DEVICE_TABLE(spi, cs4341_spi_ids);

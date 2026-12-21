@@ -2621,7 +2621,7 @@ MODULE_DEVICE_TABLE(of, rt5668_of_match);
 
 #ifdef CONFIG_ACPI
 static const struct acpi_device_id rt5668_acpi_match[] = {
-	{ "10EC5668" },
+	{ .id = "10EC5668" },
 	{ }
 };
 MODULE_DEVICE_TABLE(acpi, rt5668_acpi_match);

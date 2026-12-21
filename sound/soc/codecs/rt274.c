@@ -1115,8 +1115,8 @@ MODULE_DEVICE_TABLE(i2c, rt274_i2c_id);
 
 #ifdef CONFIG_ACPI
 static const struct acpi_device_id rt274_acpi_match[] = {
-	{ "10EC0274" },
-	{ "INT34C2" },
+	{ .id = "10EC0274" },
+	{ .id = "INT34C2" },
 	{ }
 };
 MODULE_DEVICE_TABLE(acpi, rt274_acpi_match);

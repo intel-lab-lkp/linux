@@ -32,11 +32,11 @@ static void pcm512x_spi_remove(struct spi_device *spi)
 }
 
 static const struct spi_device_id pcm512x_spi_id[] = {
-	{ "pcm5121", },
-	{ "pcm5122", },
-	{ "pcm5141", },
-	{ "pcm5142", },
-	{ "pcm5242", },
+	{ .name = "pcm5121" },
+	{ .name = "pcm5122" },
+	{ .name = "pcm5141" },
+	{ .name = "pcm5142" },
+	{ .name = "pcm5242" },
 	{ },
 };
 MODULE_DEVICE_TABLE(spi, pcm512x_spi_id);

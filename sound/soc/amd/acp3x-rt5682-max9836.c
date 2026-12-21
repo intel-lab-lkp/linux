@@ -535,9 +535,9 @@ static int acp3x_probe(struct platform_device *pdev)
 }
 
 static const struct acpi_device_id acp3x_audio_acpi_match[] = {
-	{ "AMDI5682", (unsigned long)&acp3x_5682},
-	{ "AMDI1015", (unsigned long)&acp3x_1015},
-	{ "10021015", (unsigned long)&acp3x_1015p},
+	{ .id = "AMDI5682", .driver_data = (unsigned long)&acp3x_5682 },
+	{ .id = "AMDI1015", .driver_data = (unsigned long)&acp3x_1015 },
+	{ .id = "10021015", .driver_data = (unsigned long)&acp3x_1015p },
 	{},
 };
 MODULE_DEVICE_TABLE(acpi, acp3x_audio_acpi_match);

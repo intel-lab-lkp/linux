@@ -1857,8 +1857,8 @@ MODULE_DEVICE_TABLE(of, da7213_of_match);
 
 #ifdef CONFIG_ACPI
 static const struct acpi_device_id da7213_acpi_match[] = {
-	{ "DLGS7212", DA7212_FIN_MIN_RATE },
-	{ "DLGS7213", DA7213_FIN_MIN_RATE },
+	{ .id = "DLGS7212", .driver_data = DA7212_FIN_MIN_RATE },
+	{ .id = "DLGS7213", .driver_data = DA7213_FIN_MIN_RATE },
 	{ },
 };
 MODULE_DEVICE_TABLE(acpi, da7213_acpi_match);

@@ -806,8 +806,8 @@ static int cz_probe(struct platform_device *pdev)
 
 #ifdef CONFIG_ACPI
 static const struct acpi_device_id cz_audio_acpi_match[] = {
-	{ "AMD7219", (unsigned long)&cz_card },
-	{ "AMDI5682", (unsigned long)&cz_rt5682_card},
+	{ .id = "AMD7219", .driver_data = (unsigned long)&cz_card },
+	{ .id = "AMDI5682", .driver_data = (unsigned long)&cz_rt5682_card },
 	{},
 };
 MODULE_DEVICE_TABLE(acpi, cz_audio_acpi_match);

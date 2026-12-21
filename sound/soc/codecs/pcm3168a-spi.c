@@ -32,7 +32,7 @@ static void pcm3168a_spi_remove(struct spi_device *spi)
 }
 
 static const struct spi_device_id pcm3168a_spi_id[] = {
-	{ "pcm3168a", },
+	{ .name = "pcm3168a" },
 	{ },
 };
 MODULE_DEVICE_TABLE(spi, pcm3168a_spi_id);

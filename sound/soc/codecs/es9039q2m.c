@@ -2014,7 +2014,7 @@ static const struct of_device_id es9039q2m_of_match[] = {
 MODULE_DEVICE_TABLE(of, es9039q2m_of_match);
 
 static const struct i2c_device_id es9039q2m_i2c_id[] = {
-	{ "es9039q2m" },
+	{ .name = "es9039q2m" },
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, es9039q2m_i2c_id);

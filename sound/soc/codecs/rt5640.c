@@ -3015,11 +3015,11 @@ MODULE_DEVICE_TABLE(of, rt5640_of_match);
 
 #ifdef CONFIG_ACPI
 static const struct acpi_device_id rt5640_acpi_match[] = {
-	{ "10EC3276" },
-	{ "10EC5640" },
-	{ "10EC5642" },
-	{ "INT33CA" },
-	{ "INTCCFFD" },
+	{ .id = "10EC3276" },
+	{ .id = "10EC5640" },
+	{ .id = "10EC5642" },
+	{ .id = "INT33CA" },
+	{ .id = "INTCCFFD" },
 	{ }
 };
 MODULE_DEVICE_TABLE(acpi, rt5640_acpi_match);

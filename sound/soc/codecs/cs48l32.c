@@ -4069,7 +4069,7 @@ static const struct of_device_id cs48l32_of_match[] = {
 };
 
 static const struct spi_device_id cs48l32_spi_ids[] = {
-	{ "cs48l32", },
+	{ .name = "cs48l32" },
 	{ },
 };
 MODULE_DEVICE_TABLE(spi, cs48l32_spi_ids);
