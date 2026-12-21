@@ -916,6 +916,21 @@ static inline void ceph_fscache_write_to_cache(struct inode *inode, u64 off, u64
 }
 #endif /* CONFIG_CEPH_FSCACHE */
 
+static inline bool ceph_folio_is_cacheable(const struct folio *folio, bool caching)
+{
+	/* Dropbehind writeback should not populate the local fscache. */
+	return caching && !folio_test_dropbehind(folio);
+}
+
+static inline void ceph_flush_fscache_write(struct inode *inode, u64 off, u64 *len)
+{
+	if (!*len)
+		return;
+
+	ceph_fscache_write_to_cache(inode, off, *len, true);
+	*len = 0;
+}
+
 struct ceph_writeback_ctl
 {
 	loff_t i_size;
@@ -1071,7 +1086,7 @@ static int write_folio_nounlock(struct folio *folio,
 	struct ceph_writeback_ctl ceph_wbc;
 	struct ceph_osd_client *osdc = &fsc->client->osdc;
 	struct ceph_osd_request *req;
-	bool caching = ceph_is_cache_enabled(inode);
+	bool caching = ceph_folio_is_cacheable(folio, ceph_is_cache_enabled(inode));
 	struct page *bounce_page = NULL;
 	u32 alloc_hint_flags = READ_ONCE(fsc->mount_options->alloc_hint_flags);
 
@@ -1159,6 +1174,9 @@ static int write_folio_nounlock(struct folio *folio,
 	if (caching)
 		ceph_folio_start_fscache(folio);
 	ceph_fscache_write_to_cache(inode, page_off, len, caching);
+	/* the cache would keep its old copy of a dropbehind folio */
+	if (!caching && ceph_is_cache_enabled(inode))
+		ceph_fscache_invalidate(inode, false);
 
 	if (IS_ENCRYPTED(inode)) {
 		bounce_page = fscrypt_encrypt_pagecache_blocks(folio,
@@ -1876,6 +1894,8 @@ int ceph_submit_write(struct address_space *mapping,
 	u64 offset, start, end, last_len = 0;
 	u64 len;
 	unsigned int i, align;
+	u64 cache_offset, cache_len;
+	bool cache_skipped;
 
 new_request:
 	folio = ceph_fscrypt_pagecache_folio(page_folio(ceph_wbc->pages[0]));
@@ -1885,6 +1905,9 @@ new_request:
 	hint_ops = alloc_hint_flags ? 1 : 0;
 	write_ops = min_t(unsigned int, ceph_wbc->num_ops,
 			  CEPH_OSD_MAX_OPS - hint_ops);
+	cache_offset = 0;
+	cache_len = 0;
+	cache_skipped = false;
 
 	req = ceph_osdc_new_request(&fsc->client->osdc,
 				    &ci->i_layout, vino,
@@ -1958,9 +1981,11 @@ new_request:
 	align = offset_in_page(offset);
 	for (i = 0; i < ceph_wbc->locked_pages; i++) {
 		u64 cur_offset;
+		bool cache_page;
 
 		folio = ceph_fscrypt_pagecache_folio(page_folio(ceph_wbc->pages[i]));
 		ceph_folio_write_range(folio, &cur_offset, &end);
+		cache_page = ceph_folio_is_cacheable(folio, caching);
 
 		/*
 		 * Discontinuity in page range? Ceph can handle that by just passing
@@ -1972,7 +1997,7 @@ new_request:
 				break;
 
 			/* Kick off an fscache write with what we have so far. */
-			ceph_fscache_write_to_cache(inode, offset, len, caching);
+			ceph_flush_fscache_write(inode, cache_offset, &cache_len);
 
 			/* Start a new extent */
 			osd_req_op_extent_dup_last(req, ceph_wbc->op_idx,
@@ -1996,14 +2021,24 @@ new_request:
 
 		folio_start_writeback(folio);
 
-		if (caching)
+		if (cache_page) {
+			if (!cache_len)
+				cache_offset = cur_offset;
 			ceph_folio_start_fscache(folio);
+			cache_len += end - cur_offset;
+		} else {
+			ceph_flush_fscache_write(inode, cache_offset, &cache_len);
+			cache_skipped = caching;
+		}
 
 		last_len = end - cur_offset;
 		len += last_len;
 	}
 
-	ceph_fscache_write_to_cache(inode, offset, len, caching);
+	ceph_flush_fscache_write(inode, cache_offset, &cache_len);
+	/* the cache would keep its old copy of the dropbehind folios */
+	if (cache_skipped)
+		ceph_fscache_invalidate(inode, false);
 
 	if (ceph_wbc->size_stable) {
 		len = min(len, ceph_wbc->i_size - offset);
