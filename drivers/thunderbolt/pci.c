@@ -63,6 +63,13 @@ static void nhi_pci_check_quirks(struct tb_nhi_pci *nhi_pci)
 			nhi->quirks |= QUIRK_E2E;
 			break;
 		}
+	} else if (pdev->vendor == PCI_VENDOR_ID_AMD) {
+		/*
+		 * PCIe root ports of AMD hosts may fail to signal hotplug
+		 * if they are runtime suspended when the PCIe tunnel is
+		 * established so resume them before that.
+		 */
+		nhi->quirks |= QUIRK_RESUME_PCIE_PORTS;
 	}
 }
 

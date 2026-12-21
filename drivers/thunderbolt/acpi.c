@@ -8,6 +8,7 @@
 
 #include <linux/acpi.h>
 #include <linux/pm_runtime.h>
+#include <linux/slab.h>
 
 #include "tb.h"
 
@@ -127,6 +128,88 @@ bool tb_acpi_add_links(struct tb_nhi *nhi)
 	}
 
 	return ret;
+}
+
+struct tb_acpi_pcie_port {
+	struct list_head list;
+	struct pci_dev *pdev;
+};
+
+struct tb_acpi_pcie_resume {
+	struct tb_nhi *nhi;
+	struct list_head *ports;
+};
+
+static acpi_status tb_acpi_resume_pcie_port(acpi_handle handle, u32 level,
+					    void *data, void **ret)
+{
+	struct tb_acpi_pcie_resume *resume = data;
+	struct acpi_device *adev = acpi_fetch_acpi_dev(handle);
+	struct tb_acpi_pcie_port *port;
+	struct pci_dev *pdev;
+
+	if (!adev)
+		return AE_OK;
+
+	pdev = tb_acpi_tunneled_pcie_port(adev, resume->nhi);
+	if (!pdev)
+		return AE_OK;
+
+	port = kzalloc_obj(*port);
+	if (!port) {
+		put_device(&pdev->dev);
+		return AE_OK;
+	}
+
+	pm_runtime_get_sync(&pdev->dev);
+	port->pdev = pdev;
+	list_add_tail(&port->list, resume->ports);
+
+	dev_dbg(resume->nhi->dev, "resumed %s for PCIe tunnel bring-up\n",
+		pci_name(pdev));
+	return AE_OK;
+}
+
+/**
+ * tb_acpi_resume_pcie_ports() - Runtime resume tunneled PCIe root ports
+ * @nhi: NHI the PCIe root ports reference
+ * @ports: Initialised list that receives the resumed ports
+ *
+ * Brings the host PCIe root/downstream ports that back the PCIe tunnels
+ * (the device-link consumers of @nhi set up by tb_acpi_add_links()) to
+ * D0 so they are not in D3hot during the PCIe tunnel link-up. The exact
+ * ports resumed are recorded in @ports; pass the same list to
+ * tb_acpi_release_pcie_ports() to drop the references again.
+ */
+void tb_acpi_resume_pcie_ports(struct tb_nhi *nhi, struct list_head *ports)
+{
+	struct tb_acpi_pcie_resume resume = { .nhi = nhi, .ports = ports };
+
+	if (!has_acpi_companion(nhi->dev))
+		return;
+
+	acpi_walk_namespace(ACPI_TYPE_DEVICE, ACPI_ROOT_OBJECT, 32,
+			    tb_acpi_resume_pcie_port, NULL, &resume, NULL);
+}
+
+/**
+ * tb_acpi_release_pcie_ports() - Allow tunneled PCIe root ports to suspend
+ * @ports: List previously filled by tb_acpi_resume_pcie_ports()
+ *
+ * Undoes tb_acpi_resume_pcie_ports() for exactly the ports it resumed.
+ * The ports stay active for their autosuspend delay after this, which
+ * gives pciehp time to take over.
+ */
+void tb_acpi_release_pcie_ports(struct list_head *ports)
+{
+	struct tb_acpi_pcie_port *port, *tmp;
+
+	list_for_each_entry_safe(port, tmp, ports, list) {
+		pm_runtime_put_autosuspend(&port->pdev->dev);
+		put_device(&port->pdev->dev);
+		list_del(&port->list);
+		kfree(port);
+	}
 }
 
 /**

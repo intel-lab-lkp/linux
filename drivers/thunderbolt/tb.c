@@ -2360,6 +2360,7 @@ static int tb_tunnel_pci(struct tb *tb, struct tb_switch *sw)
 	struct tb_port *up, *down, *port;
 	struct tb_cm *tcm = tb_priv(tb);
 	struct tb_tunnel *tunnel;
+	LIST_HEAD(pcie_ports);
 
 	up = tb_switch_find_port(sw, TB_TYPE_PCIE_UP);
 	if (!up)
@@ -2378,14 +2379,27 @@ static int tb_tunnel_pci(struct tb *tb, struct tb_switch *sw)
 	if (!tunnel)
 		return -ENOMEM;
 
+	/*
+	 * On some hosts the PCIe root port cannot signal the hotplug
+	 * event if it is runtime suspended when the tunnel comes up, so
+	 * the devices behind the tunnel are never enumerated. Resume the
+	 * tunneled PCIe ports over the activation there. Once released
+	 * they stay active for their autosuspend delay which gives
+	 * pciehp time to take over.
+	 */
+	if (tb->nhi->quirks & QUIRK_RESUME_PCIE_PORTS)
+		tb_acpi_resume_pcie_ports(tb->nhi, &pcie_ports);
+
 	if (tb_tunnel_activate(tunnel)) {
 		tb_port_info(up,
 			     "PCIe tunnel activation failed, aborting\n");
 		tb_tunnel_put(tunnel);
+		tb_acpi_release_pcie_ports(&pcie_ports);
 		return -EIO;
 	}
 
 	tb_pci_post_activate(tunnel);
+	tb_acpi_release_pcie_ports(&pcie_ports);
 
 	list_add_tail(&tunnel->list, &tcm->tunnel_list);
 	return 0;
