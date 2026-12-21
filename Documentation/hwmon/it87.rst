@@ -251,6 +251,9 @@ Module Parameters
   Note: This is inherently risky since it means that both ACPI and this driver
   may access the chip at the same time. This can result in race conditions and,
   worst case, result in unexpected system reboots.
+  If there is a conflict on the I/O ports, the driver takes the ACPI global lock
+  while it accesses the chip. This only prevents race conditions if the ACPI
+  code takes the lock as well, which depends on the system.
 
 * mmio int
 
