@@ -2977,6 +2977,13 @@ again:
 			dl_server_stop(dl_se);
 			goto again;
 		}
+		/*
+		 * The server's pick updates the current task's runtime, which
+		 * is charged to the server and can throttle it: then the server
+		 * is no longer queued and must not run @p. Pick again.
+		 */
+		if (dl_se->dl_throttled)
+			goto again;
 		rq->dl_server = dl_se;
 	} else {
 		p = dl_task_of(dl_se);
