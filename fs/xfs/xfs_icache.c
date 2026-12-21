@@ -447,7 +447,29 @@ xfs_iget_check_free_state(
 	return 0;
 }
 
-/* Make all pending inactivation work start immediately. */
+/*
+ * Schedule the inactivation worker of @gc on @cpu after @delay jiffies. Leave
+ * work alone that is pending without a timer, because requeueing it completes
+ * the flushes that wait for it before the worker has run. Its pending state is
+ * cleared before the worker takes the list, so the worker sees all inodes that
+ * were added before this call.
+ */
+static void
+xfs_inodegc_schedule(
+	struct xfs_inodegc	*gc,
+	int			cpu,
+	unsigned long		delay)
+{
+	if (delayed_work_pending(&gc->work) && !timer_pending(&gc->work.timer))
+		return;
+	mod_delayed_work_on(cpu, gc->mp->m_inodegc_wq, &gc->work, delay);
+}
+
+/*
+ * Make all pending inactivation work start immediately. This also requeues work
+ * that xfs_inodegc_schedule() leaves alone. That work may not be on the
+ * workqueue yet, and flush_workqueue() would miss it.
+ */
 static bool
 xfs_inodegc_queue_all(
 	struct xfs_mount	*mp)
@@ -611,8 +633,7 @@ out_inodegc_flush:
 	 * Do not wait for the workers, because the caller could hold an AGI
 	 * buffer lock.  We're just going to sleep in a loop anyway.
 	 */
-	if (xfs_is_inodegc_enabled(mp))
-		xfs_inodegc_queue_all(mp);
+	xfs_inodegc_push(mp);
 	return -EAGAIN;
 }
 
@@ -2004,10 +2025,18 @@ void
 xfs_inodegc_push(
 	struct xfs_mount	*mp)
 {
+	struct xfs_inodegc	*gc;
+	int			cpu;
+
 	if (!xfs_is_inodegc_enabled(mp))
 		return;
 	trace_xfs_inodegc_push(mp, __return_address);
-	xfs_inodegc_queue_all(mp);
+
+	for_each_cpu(cpu, &mp->m_inodegc_cpumask) {
+		gc = per_cpu_ptr(mp->m_inodegc, cpu);
+		if (!llist_empty(&gc->list))
+			xfs_inodegc_schedule(gc, cpu, 0);
+	}
 }
 
 /*
@@ -2018,7 +2047,8 @@ int
 xfs_inodegc_flush(
 	struct xfs_mount	*mp)
 {
-	xfs_inodegc_push(mp);
+	if (xfs_is_inodegc_enabled(mp))
+		xfs_inodegc_queue_all(mp);
 	trace_xfs_inodegc_flush(mp, __return_address);
 	return xfs_inodegc_wait_all(mp);
 }
@@ -2215,8 +2245,7 @@ xfs_inodegc_queue(
 		queue_delay = 0;
 
 	trace_xfs_inodegc_queue(mp, __return_address);
-	mod_delayed_work_on(current_cpu(), mp->m_inodegc_wq, &gc->work,
-			queue_delay);
+	xfs_inodegc_schedule(gc, cpu_nr, queue_delay);
 	put_cpu();
 
 	if (xfs_inodegc_want_flush_work(ip, items, shrinker_hits)) {
@@ -2315,7 +2344,7 @@ xfs_inodegc_shrinker_scan(
 			unsigned int	h = READ_ONCE(gc->shrinker_hits);
 
 			WRITE_ONCE(gc->shrinker_hits, h + 1);
-			mod_delayed_work_on(cpu, mp->m_inodegc_wq, &gc->work, 0);
+			xfs_inodegc_schedule(gc, cpu, 0);
 			no_items = false;
 		}
 	}
