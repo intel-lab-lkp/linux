@@ -425,6 +425,7 @@ int rds_ib_flush_mr_pool(struct rds_ib_mr_pool *pool,
 
 out:
 	mutex_unlock(&pool->flush_lock);
+	smp_mb();
 	if (waitqueue_active(&pool->flush_wait))
 		wake_up(&pool->flush_wait);
 out_nolock:
