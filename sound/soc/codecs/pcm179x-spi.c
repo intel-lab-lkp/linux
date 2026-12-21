@@ -38,10 +38,10 @@ static const struct of_device_id pcm179x_of_match[] __maybe_unused = {
 MODULE_DEVICE_TABLE(of, pcm179x_of_match);
 
 static const struct spi_device_id pcm179x_spi_ids[] = {
-	{ "pcm1792a", 0 },
+	{ "pcm1792a", PCM1792A },
 	{ "pcm1795", PCM1795 },
 	{ "pcm1796", PCM1796 },
-	{ "pcm179x", 0 },
+	{ "pcm179x", PCM1792A },
 	{ },
 };
 MODULE_DEVICE_TABLE(spi, pcm179x_spi_ids);
