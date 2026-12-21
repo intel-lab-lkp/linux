@@ -9321,8 +9321,11 @@ int ixgbe_xmit_xdp_ring(struct ixgbe_ring *ring,
 	union ixgbe_adv_tx_desc *tx_desc = IXGBE_TX_DESC(ring, index);
 	u32 cmd_type, len = xdpf->len;
 	void *data = xdpf->data;
+	u16 ntc;
 
-	if (unlikely(ixgbe_desc_unused(ring) < 1 + nr_frags))
+	/* Pairs with ixgbe_clean_xdp_tx_irq() */
+	ntc = smp_load_acquire(&ring->next_to_clean);
+	if (unlikely(__ixgbe_desc_unused(ring, ntc, index) < 1 + nr_frags))
 		return IXGBE_XDP_CONSUMED;
 
 	tx_head->bytecount = xdp_get_frame_len(xdpf);
@@ -9369,7 +9372,8 @@ int ixgbe_xmit_xdp_ring(struct ixgbe_ring *ring,
 	smp_wmb();
 
 	tx_head->next_to_watch = tx_desc;
-	ring->next_to_use = index;
+	/* Pairs with ixgbe_clean_xdp_tx_irq() */
+	smp_store_release(&ring->next_to_use, index);
 
 	return IXGBE_XDP_TX;
 

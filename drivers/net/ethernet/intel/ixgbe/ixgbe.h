@@ -561,12 +561,18 @@ static inline __le32 ixgbe_test_staterr(union ixgbe_adv_rx_desc *rx_desc,
 	return rx_desc->wb.upper.status_error & cpu_to_le32(stat_err_bits);
 }
 
+static inline u16 __ixgbe_desc_unused(const struct ixgbe_ring *ring, u16 ntc,
+				      u16 ntu)
+{
+	return ((ntc > ntu) ? 0 : ring->count) + ntc - ntu - 1;
+}
+
 static inline u16 ixgbe_desc_unused(struct ixgbe_ring *ring)
 {
 	u16 ntc = ring->next_to_clean;
 	u16 ntu = ring->next_to_use;
 
-	return ((ntc > ntu) ? 0 : ring->count) + ntc - ntu - 1;
+	return __ixgbe_desc_unused(ring, ntc, ntu);
 }
 
 #define IXGBE_RX_DESC(R, i)	    \
