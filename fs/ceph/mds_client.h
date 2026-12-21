@@ -392,6 +392,9 @@ struct ceph_mds_request {
 	int r_old_dentry_drop, r_old_dentry_unless;
 	struct inode *r_old_inode;
 	int r_old_inode_drop, r_old_inode_unless;
+	/* the cap releases encoded into r_request, one per record */
+	struct ceph_cap_release_order r_rel_order[4];
+	int r_num_rel_order;
 
 	struct ceph_msg  *r_request;  /* original request */
 	struct ceph_msg  *r_reply;

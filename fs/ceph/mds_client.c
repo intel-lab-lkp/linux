@@ -3486,17 +3486,20 @@ static struct ceph_msg *create_request_message(struct ceph_mds_session *session,
 	/* make note of release offset, in case we need to replay */
 	req->r_request_release_offset = p - msg->front.iov_base;
 
-	/* cap releases */
+	/* cap releases, each with its entry in r_rel_order */
 	releases = 0;
+	req->r_num_rel_order = 0;
 	if (req->r_inode_drop)
 		releases += ceph_encode_inode_release(&p,
 		      req->r_inode ? req->r_inode : d_inode(req->r_dentry),
 		      mds, req->r_inode_drop, req->r_inode_unless,
-		      req->r_op == CEPH_MDS_OP_READDIR);
+		      req->r_op == CEPH_MDS_OP_READDIR,
+		      &req->r_rel_order[releases]);
 	if (req->r_dentry_drop) {
 		ret = ceph_encode_dentry_release(&p, req->r_dentry,
 				req->r_parent, mds, req->r_dentry_drop,
-				req->r_dentry_unless);
+				req->r_dentry_unless,
+				&req->r_rel_order[releases]);
 		if (ret < 0)
 			goto out_err;
 		releases += ret;
@@ -3505,7 +3508,8 @@ static struct ceph_msg *create_request_message(struct ceph_mds_session *session,
 		ret = ceph_encode_dentry_release(&p, req->r_old_dentry,
 				req->r_old_dentry_dir, mds,
 				req->r_old_dentry_drop,
-				req->r_old_dentry_unless);
+				req->r_old_dentry_unless,
+				&req->r_rel_order[releases]);
 		if (ret < 0)
 			goto out_err;
 		releases += ret;
@@ -3513,7 +3517,8 @@ static struct ceph_msg *create_request_message(struct ceph_mds_session *session,
 	if (req->r_old_inode_drop)
 		releases += ceph_encode_inode_release(&p,
 		      d_inode(req->r_old_dentry),
-		      mds, req->r_old_inode_drop, req->r_old_inode_unless, 0);
+		      mds, req->r_old_inode_drop, req->r_old_inode_unless, 0,
+		      &req->r_rel_order[releases]);
 
 	if (drop_cap_releases) {
 		releases = 0;
@@ -3521,6 +3526,7 @@ static struct ceph_msg *create_request_message(struct ceph_mds_session *session,
 	}
 
 	lhead->num_releases = cpu_to_le16(releases);
+	req->r_num_rel_order = releases;
 
 	encode_mclientrequest_tail(&p, req);
 
@@ -3646,6 +3652,7 @@ static int __prepare_send_request(struct ceph_mds_session *session,
 
 		/* remove cap/dentry releases from message */
 		lhead->num_releases = 0;
+		req->r_num_rel_order = 0;
 
 		p = msg->front.iov_base + req->r_request_release_offset;
 		encode_mclientrequest_tail(&p, req);
@@ -3701,8 +3708,12 @@ static int __send_request(struct ceph_mds_session *session,
 
 	err = __prepare_send_request(session, req, drop_cap_releases);
 	if (!err) {
+		int i;
+
 		ceph_msg_get(req->r_request);
 		ceph_con_send(&session->s_con, req->r_request);
+		for (i = 0; i < req->r_num_rel_order; i++)
+			ceph_cap_release_queued(session, &req->r_rel_order[i]);
 	}
 
 	return err;

@@ -1458,11 +1458,27 @@ extern unsigned long ceph_check_delayed_caps(struct ceph_mds_client *mdsc);
 extern void ceph_flush_dirty_caps(struct ceph_mds_client *mdsc);
 extern void ceph_flush_cap_releases(struct ceph_mds_client *mdsc);
 extern int  ceph_drop_caps_for_unlink(struct inode *inode);
+
+/*
+ * A cap release encoded into a request, to be checked once the request
+ * is queued (see ceph_cap_release_queued()).
+ */
+struct ceph_cap_release_order {
+	struct inode *inode;
+	u64 cap_id;
+	u32 send_seq;	/* i_cap_send_next when the release was encoded */
+	bool behind;	/* a cap message prepared before was not queued yet */
+};
+
 extern int ceph_encode_inode_release(void **p, struct inode *inode,
-				     int mds, int drop, int unless, int force);
+				     int mds, int drop, int unless, int force,
+				     struct ceph_cap_release_order *order);
 extern int ceph_encode_dentry_release(void **p, struct dentry *dn,
 				      struct inode *dir,
-				      int mds, int drop, int unless);
+				      int mds, int drop, int unless,
+				      struct ceph_cap_release_order *order);
+void ceph_cap_release_queued(struct ceph_mds_session *session,
+			     struct ceph_cap_release_order *order);
 
 extern int __ceph_get_caps(struct inode *inode, struct ceph_file_info *fi,
 			   int need, int want, loff_t endoff, int *got);

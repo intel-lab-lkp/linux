@@ -6016,7 +6016,8 @@ int ceph_drop_caps_for_unlink(struct inode *inode)
  * drop.
  */
 int ceph_encode_inode_release(void **p, struct inode *inode,
-			      int mds, int drop, int unless, int force)
+			      int mds, int drop, int unless, int force,
+			      struct ceph_cap_release_order *order)
 {
 	struct ceph_inode_info *ci = ceph_inode(inode);
 	struct ceph_client *cl = ceph_inode_to_client(inode);
@@ -6084,6 +6085,13 @@ int ceph_encode_inode_release(void **p, struct inode *inode,
 			rel->dname_seq = 0;
 			*p += sizeof(*rel);
 			ret = 1;
+
+			/* see ceph_cap_release_queued() */
+			order->inode = inode;
+			order->cap_id = cap->cap_id;
+			order->send_seq = ci->i_cap_send_next;
+			order->behind = READ_ONCE(ci->i_cap_send_done) !=
+					ci->i_cap_send_next;
 		} else {
 			doutc(cl, "%p %llx.%llx cap %p %s (noop)\n",
 			      inode, ceph_vinop(inode), cap,
@@ -6102,13 +6110,15 @@ int ceph_encode_inode_release(void **p, struct inode *inode,
  * @mds: mds that we're speaking to
  * @drop: caps being dropped
  * @unless: unless we have these caps
+ * @order: where to note the cap release, if one is encoded
  *
  * Encode a dentry release into an outgoing request buffer. Returns 1 if the
  * thing was released, or a negative error code otherwise.
  */
 int ceph_encode_dentry_release(void **p, struct dentry *dentry,
 			       struct inode *dir,
-			       int mds, int drop, int unless)
+			       int mds, int drop, int unless,
+			       struct ceph_cap_release_order *order)
 {
 	struct ceph_mds_request_release *rel = *p;
 	struct ceph_dentry_info *di = ceph_dentry(dentry);
@@ -6130,7 +6140,8 @@ int ceph_encode_dentry_release(void **p, struct dentry *dentry,
 		force = 1;
 	spin_unlock(&dentry->d_lock);
 
-	ret = ceph_encode_inode_release(p, dir, mds, drop, unless, force);
+	ret = ceph_encode_inode_release(p, dir, mds, drop, unless, force,
+					order);
 
 	cl = ceph_inode_to_client(dir);
 	spin_lock(&dentry->d_lock);
@@ -6153,6 +6164,43 @@ int ceph_encode_dentry_release(void **p, struct dentry *dentry,
 		spin_unlock(&dentry->d_lock);
 	}
 	return ret;
+}
+
+/*
+ * A request with the cap release of @order has just been queued on
+ * @session.  The release reports the 'wanted' of the cap as it was when
+ * it was encoded, and the MDS sets it as it does from a cap message
+ * (Locker::process_request_cap_release()).  But the request is not
+ * ordered with the cap messages of the inode (see __send_cap()): one
+ * prepared after the release may have been queued before the request,
+ * and one prepared before the release, which was not queued yet then,
+ * comes after it.  Either way the MDS ends up with an older 'wanted'
+ * than the one we recorded in mds_wanted last, and would not hear of
+ * the current one.  Have the delayed work send it again, after every
+ * cap message prepared so far.  A message prepared after the release
+ * and not queued before the request makes this send one more message
+ * than needed, as we cannot tell it apart.
+ *
+ * The request holds a reference to the inode.
+ */
+void ceph_cap_release_queued(struct ceph_mds_session *session,
+			     struct ceph_cap_release_order *order)
+{
+	struct ceph_inode_info *ci = ceph_inode(order->inode);
+	struct ceph_cap *cap;
+
+	spin_lock(&ci->i_ceph_lock);
+	if (order->behind || ci->i_cap_send_next != order->send_seq) {
+		cap = __get_cap_for_mds(ci, session->s_mds);
+		if (cap && cap->cap_id == order->cap_id) {
+			doutc(session->s_mdsc->fsc->client,
+			      "%p %llx.%llx cap %p raced with a request release\n",
+			      order->inode, ceph_vinop(order->inode), cap);
+			cap->resend = true;
+			__cap_delay_requeue_retry(session->s_mdsc, ci);
+		}
+	}
+	spin_unlock(&ci->i_ceph_lock);
 }
 
 static int remove_capsnaps(struct ceph_mds_client *mdsc, struct inode *inode)
