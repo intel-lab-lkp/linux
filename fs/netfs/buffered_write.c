@@ -358,6 +358,14 @@ ssize_t netfs_perform_write(struct kiocb *iocb, struct iov_iter *iter,
 		written += copied;
 
 		folio_mark_dirty(folio);
+
+		/* If nothing could be copied, the source page got unmapped
+		 * after we faulted it in (e.g. by reclaim, migration or NUMA
+		 * balancing).  Drop the folio and go round again: the fault-in
+		 * at the top of the loop returns -EFAULT if the address is
+		 * really bad.
+		 */
+	copy_failed:
 		folio_unlock(folio);
 	retry:
 		folio_put(folio);
@@ -384,8 +392,6 @@ out:
 	_leave(" = %zd [%zd]", written, ret);
 	return written ? written : ret;
 
-copy_failed:
-	ret = -EFAULT;
 error_folio_unlock:
 	folio_unlock(folio);
 	folio_put(folio);
