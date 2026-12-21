@@ -893,7 +893,7 @@ r9a06g032_register_gate(struct r9a06g032_priv *clocks,
 
 	g = kzalloc_obj(*g);
 	if (!g)
-		return NULL;
+		return ERR_PTR(-ENOMEM);
 
 	init.name = desc->name;
 	init.ops = &r9a06g032_clk_gate_ops;
@@ -919,7 +919,7 @@ r9a06g032_register_gate(struct r9a06g032_priv *clocks,
 	clk = clk_register(NULL, &g->hw);
 	if (IS_ERR(clk)) {
 		kfree(g);
-		return NULL;
+		return clk;
 	}
 	return clk;
 }
@@ -1065,7 +1065,7 @@ r9a06g032_register_div(struct r9a06g032_priv *clocks,
 
 	div = kzalloc_obj(*div);
 	if (!div)
-		return NULL;
+		return ERR_PTR(-ENOMEM);
 
 	init.name = desc->name;
 	init.ops = &r9a06g032_clk_div_ops;
@@ -1088,7 +1088,7 @@ r9a06g032_register_div(struct r9a06g032_priv *clocks,
 	clk = clk_register(NULL, &div->hw);
 	if (IS_ERR(clk)) {
 		kfree(div);
-		return NULL;
+		return clk;
 	}
 	return clk;
 }
@@ -1151,7 +1151,7 @@ r9a06g032_register_bitsel(struct r9a06g032_priv *clocks,
 	/* allocate the gate */
 	g = kzalloc_obj(*g);
 	if (!g)
-		return NULL;
+		return ERR_PTR(-ENOMEM);
 
 	names[0] = parent_name;
 	names[1] = "clk_pll_usb";
@@ -1170,7 +1170,7 @@ r9a06g032_register_bitsel(struct r9a06g032_priv *clocks,
 	clk = clk_register(NULL, &g->hw);
 	if (IS_ERR(clk)) {
 		kfree(g);
-		return NULL;
+		return clk;
 	}
 	return clk;
 }
@@ -1241,7 +1241,7 @@ r9a06g032_register_dualgate(struct r9a06g032_priv *clocks,
 	/* allocate the gate */
 	g = kzalloc_obj(*g);
 	if (!g)
-		return NULL;
+		return ERR_PTR(-ENOMEM);
 	g->clocks = clocks;
 	g->index = desc->index;
 	g->selector = sel;
@@ -1269,7 +1269,7 @@ r9a06g032_register_dualgate(struct r9a06g032_priv *clocks,
 	clk = clk_register(NULL, &g->hw);
 	if (IS_ERR(clk)) {
 		kfree(g);
-		return NULL;
+		return clk;
 	}
 	return clk;
 }
@@ -1353,10 +1353,21 @@ static int __init r9a06g032_clocks_probe(struct platform_device *pdev)
 
 	for (i = 0; i < ARRAY_SIZE(r9a06g032_clocks); ++i) {
 		const struct r9a06g032_clkdesc *d = &r9a06g032_clocks[i];
-		const char *parent_name = d->source ?
-			__clk_get_name(clocks->data.clks[d->source - 1]) :
-			__clk_get_name(mclk);
-		struct clk *clk = NULL;
+		const char *parent_name;
+		struct clk *clk = ERR_PTR(-EINVAL);
+
+		if (d->source) {
+			struct clk *parent = clocks->data.clks[d->source - 1];
+
+			if (IS_ERR_OR_NULL(parent)) {
+				clocks->data.clks[d->index] =
+					IS_ERR(parent) ? parent : ERR_PTR(-ENOENT);
+				continue;
+			}
+			parent_name = __clk_get_name(parent);
+		} else {
+			parent_name = __clk_get_name(mclk);
+		}
 
 		switch (d->type) {
 		case K_FFC:
