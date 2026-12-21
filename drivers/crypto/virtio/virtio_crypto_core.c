@@ -520,8 +520,11 @@ static void virtcrypto_config_changed(struct virtio_device *vdev)
 static int virtcrypto_freeze(struct virtio_device *vdev)
 {
 	struct virtio_crypto *vcrypto = vdev->priv;
+	int i;
 
 	flush_work(&vcrypto->config_work);
+	for (i = 0; i < vcrypto->max_data_queues; i++)
+		disable_work_sync(&vcrypto->data_vq[i].done_work);
 	virtio_reset_device(vdev);
 	virtcrypto_free_unused_reqs(vcrypto);
 	if (virtcrypto_dev_started(vcrypto))
