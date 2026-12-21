@@ -381,6 +381,33 @@ static struct device *of_get_cci(struct device *cpu_dev)
 	return &pdev->dev;
 }
 
+/*
+ * Every Vproc request is bounded above by proc_max_volt, and the regulator core
+ * treats a target above its bound as a bug, from the cpufreq governor's thread
+ * with the regulator lock held. Refuse such an OPP when the table is loaded.
+ */
+static void mtk_cpufreq_disable_overvolt_opps(struct mtk_cpu_dvfs_info *info)
+{
+	unsigned long max_uv = info->soc_data->proc_max_volt;
+	struct dev_pm_opp *opp;
+	unsigned long rate, uv;
+
+	for (rate = 0;; rate++) {
+		opp = dev_pm_opp_find_freq_ceil(info->cpu_dev, &rate);
+		if (IS_ERR(opp))
+			break;
+		uv = dev_pm_opp_get_voltage(opp);
+		dev_pm_opp_put(opp);
+
+		if (uv <= max_uv)
+			continue;
+		dev_warn(info->cpu_dev,
+			 "%lu Hz needs %lu uV, above the %lu uV limit: disabled\n",
+			 rate, uv, max_uv);
+		dev_pm_opp_disable(info->cpu_dev, rate);
+	}
+}
+
 static int mtk_cpu_dvfs_info_init(struct mtk_cpu_dvfs_info *info, int cpu)
 {
 	struct device *cpu_dev;
@@ -463,6 +490,8 @@ static int mtk_cpu_dvfs_info_init(struct mtk_cpu_dvfs_info *info, int cpu)
 		dev_err_probe(cpu_dev, ret, "cpu%d: no OPP table\n", cpu);
 		goto out_disable_sram_reg;
 	}
+
+	mtk_cpufreq_disable_overvolt_opps(info);
 
 	ret = clk_prepare_enable(info->cpu_clk);
 	if (ret) {
