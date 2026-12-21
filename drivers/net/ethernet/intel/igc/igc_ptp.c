@@ -99,10 +99,11 @@ static int igc_ptp_gettimex64_i225(struct ptp_clock_info *ptp,
 
 	spin_lock_irqsave(&igc->tmreg_lock, flags);
 
+	/* SYSTIML latches the timestamp, including the seconds. */
 	ptp_read_system_prets(sts);
 	ts->tv_nsec = rd32(IGC_SYSTIML);
-	ts->tv_sec = rd32(IGC_SYSTIMH);
 	ptp_read_system_postts(sts);
+	ts->tv_sec = rd32(IGC_SYSTIMH);
 
 	spin_unlock_irqrestore(&igc->tmreg_lock, flags);
 
