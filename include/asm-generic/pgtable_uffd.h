@@ -29,6 +29,11 @@ static __always_inline int pmd_uffd(pmd_t pmd)
 	return 0;
 }
 
+static __always_inline int pud_uffd(pud_t pud)
+{
+	return 0;
+}
+
 static __always_inline pte_t pte_mkuffd(pte_t pte)
 {
 	return pte;

@@ -913,6 +913,11 @@ static inline bool pmd_uffd(pmd_t pmd)
 	return pte_uffd(pmd_pte(pmd));
 }
 
+static inline bool pud_uffd(pud_t pud)
+{
+	return pte_uffd(pud_pte(pud));
+}
+
 static inline pmd_t pmd_mkuffd(pmd_t pmd)
 {
 	return pte_pmd(pte_mkuffd(pmd_pte(pmd)));

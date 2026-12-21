@@ -730,7 +730,10 @@ static inline bool can_follow_write_pud(pud_t pud, struct page *page,
 	if (pud_write(pud))
 		return true;
 
-	return can_follow_write_common(page, vma, flags);
+	if (!can_follow_write_common(page, vma, flags))
+		return false;
+
+	return !userfaultfd_huge_pud_wp(vma, pud);
 }
 
 static struct page *follow_huge_pud(struct vm_area_struct *vma,
