@@ -90,6 +90,15 @@ static int efi_pstore_read_func(struct pstore_record *record,
 	unsigned int part;
 	u64 time;
 
+	/*
+	 * name[] is parsed as a C string, so ignore names that do not fit
+	 * with their NUL, like other names that do not parse.
+	 * efi_pstore_write() never creates such names.
+	 */
+	if (ucs2_strnlen(varname, DUMP_NAME_LEN) == DUMP_NAME_LEN ||
+	    ucs2_utf8size(varname) >= DUMP_NAME_LEN)
+		return 0;
+
 	ucs2_as_utf8(name, varname, DUMP_NAME_LEN);
 
 	if (sscanf(name, "dump-type%u-%u-%d-%llu-%c",
