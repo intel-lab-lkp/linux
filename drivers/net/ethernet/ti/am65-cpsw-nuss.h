@@ -23,6 +23,14 @@ struct am65_cpts;
 
 #define AM65_CPSW_MAX_QUEUES	8	/* both TX & RX */
 
+/* Default number of descriptors per TX channel and per RX flow */
+#define AM65_CPSW_DEF_TX_DESC	500
+#define AM65_CPSW_DEF_RX_DESC	500
+/* Maximum number of descriptors per TX channel (with room for ALIGN) */
+#define AM65_CPSW_MAX_TX_DESC	(K3_RING_SIZE_MAX - (MAX_SKB_FRAGS - 1))
+/* Maximum number of descriptors per RX flow (FDQ is sized for all flows) */
+#define AM65_CPSW_MAX_RX_DESC	(K3_RING_SIZE_MAX / AM65_CPSW_MAX_QUEUES)
+
 #define AM65_CPSW_PORT_VLAN_REG_OFFSET	0x014
 
 struct am65_cpsw_slave_data {
@@ -165,6 +173,7 @@ struct am65_cpsw_common {
 	int			usage_count; /* number of opened ports */
 	struct cpsw_ale		*ale;
 	int			tx_ch_num;
+	u32			tx_desc_num; /* per TX channel */
 	u32			tx_ch_rate_msk;
 	u32			rx_flow_id_base;
 
@@ -173,6 +182,7 @@ struct am65_cpsw_common {
 	atomic_t		tdown_cnt;
 
 	int			rx_ch_num_flows;
+	u32			rx_desc_num; /* per RX flow */
 	struct am65_cpsw_rx_chn	rx_chns;
 
 	u32			nuss_ver;
@@ -227,6 +237,8 @@ extern const struct ethtool_ops am65_cpsw_ethtool_ops_slave;
 void am65_cpsw_nuss_set_p0_ptype(struct am65_cpsw_common *common);
 int am65_cpsw_nuss_update_tx_rx_chns(struct am65_cpsw_common *common,
 				     int num_tx, int num_rx);
+int am65_cpsw_nuss_update_ring_size(struct am65_cpsw_common *common,
+				    u32 tx_desc_num, u32 rx_desc_num);
 
 bool am65_cpsw_port_dev_check(const struct net_device *dev);
 

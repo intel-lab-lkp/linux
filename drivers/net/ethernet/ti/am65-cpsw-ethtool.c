@@ -456,9 +456,48 @@ am65_cpsw_get_ringparam(struct net_device *ndev,
 {
 	struct am65_cpsw_common *common = am65_ndev_to_common(ndev);
 
-	/* not supported */
-	ering->tx_pending = common->tx_chns[0].descs_num;
-	ering->rx_pending = common->rx_chns.descs_num;
+	ering->tx_max_pending = AM65_CPSW_MAX_TX_DESC;
+	ering->tx_pending = common->tx_desc_num;
+	ering->rx_max_pending = AM65_CPSW_MAX_RX_DESC;
+	ering->rx_pending = common->rx_desc_num;
+}
+
+static int
+am65_cpsw_set_ringparam(struct net_device *ndev,
+			struct ethtool_ringparam *ering,
+			struct kernel_ethtool_ringparam *kernel_ering,
+			struct netlink_ext_ack *extack)
+{
+	struct am65_cpsw_common *common = am65_ndev_to_common(ndev);
+	int ret;
+
+	if (ering->tx_pending < MAX_SKB_FRAGS + 1) {
+		NL_SET_ERR_MSG_FMT_MOD(extack,
+				       "TX ring size must be at least %d",
+				       MAX_SKB_FRAGS + 1);
+		return -EINVAL;
+	}
+
+	if (ering->rx_pending < NAPI_POLL_WEIGHT) {
+		NL_SET_ERR_MSG_FMT_MOD(extack,
+				       "RX ring size must be at least %d",
+				       NAPI_POLL_WEIGHT);
+		return -EINVAL;
+	}
+
+	/* The DMA channels are shared across interfaces, so all interfaces
+	 * need to be down to change the number of descriptors.
+	 */
+	if (common->usage_count)
+		return -EBUSY;
+
+	ret = am65_cpsw_nuss_update_ring_size(common, ering->tx_pending,
+					      ering->rx_pending);
+	if (ret)
+		NL_SET_ERR_MSG_MOD(extack,
+				   "Failed to allocate DMA descriptors");
+
+	return ret;
 }
 
 static void am65_cpsw_get_pauseparam(struct net_device *ndev,
@@ -979,6 +1018,7 @@ const struct ethtool_ops am65_cpsw_ethtool_ops_slave = {
 	.get_channels		= am65_cpsw_get_channels,
 	.set_channels		= am65_cpsw_set_channels,
 	.get_ringparam		= am65_cpsw_get_ringparam,
+	.set_ringparam		= am65_cpsw_set_ringparam,
 	.get_regs_len		= am65_cpsw_get_regs_len,
 	.get_regs		= am65_cpsw_get_regs,
 	.get_sset_count		= am65_cpsw_get_sset_count,

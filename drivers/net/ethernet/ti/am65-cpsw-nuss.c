@@ -151,9 +151,6 @@
 	 AM65_CPSW_PN_TS_CTL_RX_ANX_F_EN)
 
 #define AM65_CPSW_ALE_AGEOUT_DEFAULT	30
-/* Number of TX/RX descriptors per channel/flow */
-#define AM65_CPSW_MAX_TX_DESC	500
-#define AM65_CPSW_MAX_RX_DESC	500
 
 #define AM65_CPSW_NAV_PS_DATA_SIZE 16
 #define AM65_CPSW_NAV_SW_DATA_SIZE 16
@@ -564,7 +561,7 @@ static int am65_cpsw_create_rxq(struct am65_cpsw_common *common, int id)
 	struct page_pool_params pp_params = {
 		.flags = PP_FLAG_DMA_MAP,
 		.order = 0,
-		.pool_size = AM65_CPSW_MAX_RX_DESC,
+		.pool_size = common->rx_desc_num,
 		.nid = dev_to_node(common->dev),
 		.dev = common->dev,
 		.dma_dir = DMA_BIDIRECTIONAL,
@@ -607,7 +604,7 @@ static int am65_cpsw_create_rxq(struct am65_cpsw_common *common, int id)
 			goto err;
 	}
 
-	for (i = 0; i < AM65_CPSW_MAX_RX_DESC; i++) {
+	for (i = 0; i < common->rx_desc_num; i++) {
 		page = page_pool_dev_alloc_pages(flow->page_pool);
 		if (!page) {
 			dev_err(common->dev, "cannot allocate page in flow %d\n",
@@ -2312,7 +2309,7 @@ err:
 
 static int am65_cpsw_nuss_init_tx_chns(struct am65_cpsw_common *common)
 {
-	u32  max_desc_num = ALIGN(AM65_CPSW_MAX_TX_DESC, MAX_SKB_FRAGS);
+	u32  max_desc_num = ALIGN(common->tx_desc_num, MAX_SKB_FRAGS);
 	struct k3_udma_glue_tx_channel_cfg tx_cfg = { 0 };
 	struct device *dev = common->dev;
 	struct k3_ring_cfg ring_cfg = {
@@ -2322,6 +2319,8 @@ static int am65_cpsw_nuss_init_tx_chns(struct am65_cpsw_common *common)
 	};
 	u32 hdesc_size, hdesc_size_out;
 	int i, ret = 0;
+
+	common->tx_desc_num = max_desc_num;
 
 	hdesc_size = cppi5_hdesc_calc_size(true, AM65_CPSW_NAV_PS_DATA_SIZE,
 					   AM65_CPSW_NAV_SW_DATA_SIZE);
@@ -2434,7 +2433,7 @@ static int am65_cpsw_nuss_init_rx_chns(struct am65_cpsw_common *common)
 {
 	struct am65_cpsw_rx_chn *rx_chn = &common->rx_chns;
 	struct k3_udma_glue_rx_channel_cfg rx_cfg = { 0 };
-	u32  max_desc_num = AM65_CPSW_MAX_RX_DESC;
+	u32  max_desc_num = common->rx_desc_num;
 	struct device *dev = common->dev;
 	struct am65_cpsw_rx_flow *flow;
 	u32 hdesc_size, hdesc_size_out;
@@ -3505,6 +3504,44 @@ int am65_cpsw_nuss_update_tx_rx_chns(struct am65_cpsw_common *common,
 	return ret;
 }
 
+int am65_cpsw_nuss_update_ring_size(struct am65_cpsw_common *common,
+				    u32 tx_desc_num, u32 rx_desc_num)
+{
+	u32 old_tx_desc_num = common->tx_desc_num;
+	u32 old_rx_desc_num = common->rx_desc_num;
+	int ret, err;
+
+	common->tx_desc_num = tx_desc_num;
+	common->rx_desc_num = rx_desc_num;
+
+	ret = am65_cpsw_nuss_update_tx_rx_chns(common, common->tx_ch_num,
+					       common->rx_ch_num_flows);
+	if (!ret)
+		return 0;
+
+	dev_err(common->dev,
+		"requested ring size allocation failed: %d, falling back to previous sizes\n",
+		ret);
+
+	/* All channels are released on failure, so set them up again with the
+	 * old ring sizes to keep the interfaces usable.
+	 */
+	common->tx_desc_num = old_tx_desc_num;
+	common->rx_desc_num = old_rx_desc_num;
+
+	err = am65_cpsw_nuss_init_tx_chns(common);
+	if (!err) {
+		err = am65_cpsw_nuss_init_rx_chns(common);
+		if (err)
+			am65_cpsw_nuss_remove_tx_chns(common);
+	}
+	if (err)
+		dev_err(common->dev,
+			"fallback to previous ring sizes failed: %d\n", err);
+
+	return ret;
+}
+
 struct am65_cpsw_soc_pdata {
 	u32	quirks_dis;
 };
@@ -3644,6 +3681,8 @@ static int am65_cpsw_nuss_probe(struct platform_device *pdev)
 	init_completion(&common->tdown_complete);
 	common->tx_ch_num = AM65_CPSW_DEFAULT_TX_CHNS;
 	common->rx_ch_num_flows = AM65_CPSW_DEFAULT_RX_CHN_FLOWS;
+	common->tx_desc_num = AM65_CPSW_DEF_TX_DESC;
+	common->rx_desc_num = AM65_CPSW_DEF_RX_DESC;
 	common->pf_p0_rx_ptype_rrobin = true;
 	common->default_vlan = 1;
 
