@@ -105,8 +105,8 @@ function add_parent() {
 		PARENT=$(realpath $PARENT/..)
 	done
 
-	CONSUMERS+=($PARENT)
-	OUT_LIST+=(${CON} ${PARENT})
+	CONSUMERS+=("$PARENT")
+	OUT_LIST+=("$CON" "$PARENT")
 	return 0
 }
 
@@ -134,13 +134,13 @@ function add_suppliers() {
 
 		SUPPLIER=$(realpath $SL/supplier)
 
-		if [ ! -e $SUPPLIER/driver -a ${ALLOW_NO_DRIVER} -eq 0 ]
+		if [ ! -e "$SUPPLIER/driver" ] && [ "$ALLOW_NO_DRIVER" -eq 0 ]
 		then
 			continue
 		fi
 
-		CONSUMERS+=($SUPPLIER)
-		OUT_LIST+=(${CON} ${SUPPLIER})
+		CONSUMERS+=("$SUPPLIER")
+		OUT_LIST+=("$CON" "$SUPPLIER")
 		RET=0
 	done
 
@@ -265,7 +265,7 @@ then
 	exit 1
 fi
 
-CONSUMERS=($@)
+CONSUMERS=("$@")
 OUT_LIST=()
 
 # Do a breadth first, non-recursive tracking of suppliers. The parent is also
@@ -273,17 +273,17 @@ OUT_LIST=()
 i=0
 while [ $i -lt ${#CONSUMERS[@]} ]
 do
-	CONSUMER=$(realpath ${CONSUMERS[$i]})
+	CONSUMER=$(realpath "${CONSUMERS[$i]}")
 	i=$(($i+1))
 
-	if already_seen ${CONSUMER}
+	if already_seen "$CONSUMER"
 	then
 		continue
 	fi
 
 	# If this is not a device with a driver, we don't care about its
 	# suppliers.
-	if [ ! -e ${CONSUMER}/driver -a ${ALLOW_NO_DRIVER} -eq 0 ]
+	if [ ! -e "$CONSUMER/driver" ] && [ "$ALLOW_NO_DRIVER" -eq 0 ]
 	then
 		continue
 	fi
@@ -296,19 +296,19 @@ do
 	# infinite loops. That's because the kernel doesn't allow cycles in
 	# device links unless it's a sync_state_only device link. And we ignore
 	# sync_state_only device links inside add_suppliers.
-	if add_suppliers ${CONSUMER}
+	if add_suppliers "$CONSUMER"
 	then
 		ROOT=0
 	fi
 
-	if add_parent ${CONSUMER}
+	if add_parent "$CONSUMER"
 	then
 		ROOT=0
 	fi
 
 	if [ $ROOT -eq 1 ]
 	then
-		OUT_LIST+=(${CONSUMER} "ROOT")
+		OUT_LIST+=("$CONSUMER" "ROOT")
 	fi
 done
 
