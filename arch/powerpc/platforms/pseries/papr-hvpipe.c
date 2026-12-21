@@ -616,6 +616,10 @@ static irqreturn_t hvpipe_event_interrupt(int irq, void *dev_id)
 
 	pseries_log = get_pseries_errorlog(elog,
 				PSERIES_ELOG_SECT_ID_HVPIPE_EVENT);
+	if (unlikely(!pseries_log)) {
+		pr_warn_ratelimited("No hvpipe event section in the event log\n");
+		return IRQ_HANDLED;
+	}
 	hvpipe_event = (struct hvpipe_event_buf *)pseries_log->data;
 
 	/*
