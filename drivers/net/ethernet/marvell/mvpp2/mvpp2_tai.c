@@ -253,6 +253,7 @@ static int mvpp22_tai_gettimex64(struct ptp_clock_info *ptp,
 	mvpp2_tai_modify(base + MVPP22_TAI_TCFCR0,
 			 TCFCR0_TCF_MASK | TCFCR0_TCF_TRIGGER,
 			 TCFCR0_TCF_CAPTURE | TCFCR0_TCF_TRIGGER);
+	(void)readl(base + MVPP22_TAI_TCFCR0);
 	ptp_read_system_postts(sts);
 	mvpp2_tai_modify(base + MVPP22_TAI_TCFCR0, TCFCR0_TCF_MASK,
 			 TCFCR0_TCF_NOP);
