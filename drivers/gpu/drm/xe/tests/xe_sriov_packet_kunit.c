@@ -75,8 +75,28 @@ static void test_descriptor_init(struct kunit *test)
 	}
 }
 
+static void test_restore_rejects_empty_vram(struct kunit *test)
+{
+	struct xe_device *xe = test->priv;
+	struct xe_sriov_packet *data;
+
+	data = xe_sriov_packet_alloc(xe);
+	KUNIT_ASSERT_NOT_NULL(test, data);
+
+	/* a complete VRAM header with no payload and no buffer object */
+	data->hdr.version = XE_SRIOV_PACKET_SUPPORTED_VERSION;
+	data->hdr.type = XE_SRIOV_PACKET_TYPE_VRAM;
+	data->hdr.size = 0;
+	data->hdr_remaining = 0;
+
+	KUNIT_EXPECT_EQ(test, -EINVAL,
+			xe_sriov_pf_migration_restore_produce(xe, TEST_VF, data));
+	xe_sriov_packet_free(data);
+}
+
 static struct kunit_case sriov_packet_test_cases[] = {
 	KUNIT_CASE(test_descriptor_init),
+	KUNIT_CASE(test_restore_rejects_empty_vram),
 	{}
 };
 
