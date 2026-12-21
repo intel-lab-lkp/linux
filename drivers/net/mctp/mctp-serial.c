@@ -131,9 +131,9 @@ static void mctp_serial_tx_work(struct work_struct *work)
 			dev->txfcs = crc_ccitt(FCS_INIT, buf + 1, 2);
 
 		txlen = write_chunk(dev, buf + dev->txpos, 3 - dev->txpos);
-		if (txlen <= 0) {
+		if (txlen < 0) {
 			dev->txstate = STATE_ERR;
-		} else {
+		} else if (txlen > 0) {
 			dev->txpos += txlen;
 			if (dev->txpos == 3) {
 				dev->txstate = STATE_DATA;
@@ -145,9 +145,9 @@ static void mctp_serial_tx_work(struct work_struct *work)
 	case STATE_ESCAPE:
 		buf[0] = dev->txbuf[dev->txpos] & ~0x20;
 		txlen = write_chunk(dev, buf, 1);
-		if (txlen <= 0) {
+		if (txlen < 0) {
 			dev->txstate = STATE_ERR;
-		} else {
+		} else if (txlen > 0) {
 			dev->txpos += txlen;
 			if (dev->txpos == dev->txlen) {
 				dev->txstate = STATE_TRAILER;
@@ -166,21 +166,23 @@ static void mctp_serial_tx_work(struct work_struct *work)
 			if (len == 1 && needs_escape(c)) {
 				buf[0] = BYTE_ESC;
 				buf[1] = c & ~0x20;
-				dev->txfcs = crc_ccitt_byte(dev->txfcs, c);
 				txlen = write_chunk(dev, buf, 2);
-				if (txlen == 2)
+				if (txlen > 0)
+					dev->txfcs = crc_ccitt_byte(dev->txfcs, c);
+				if (txlen == 2) {
 					dev->txpos++;
-				else if (txlen == 1)
+				} else if (txlen == 1) {
 					dev->txstate = STATE_ESCAPE;
-				else
+				} else if (txlen < 0) {
 					dev->txstate = STATE_ERR;
+				}
 			} else {
 				txlen = write_chunk(dev,
 						    dev->txbuf + dev->txpos,
 						    len);
-				if (txlen <= 0) {
+				if (txlen < 0) {
 					dev->txstate = STATE_ERR;
-				} else {
+				} else if (txlen > 0) {
 					dev->txfcs = crc_ccitt(dev->txfcs,
 							       dev->txbuf +
 							       dev->txpos,
@@ -204,9 +206,9 @@ static void mctp_serial_tx_work(struct work_struct *work)
 		buf[1] = dev->txfcs & 0xff;
 		buf[2] = BYTE_FRAME;
 		txlen = write_chunk(dev, buf + dev->txpos, 3 - dev->txpos);
-		if (txlen <= 0) {
+		if (txlen < 0) {
 			dev->txstate = STATE_ERR;
-		} else {
+		} else if (txlen > 0) {
 			dev->txpos += txlen;
 			if (dev->txpos == 3) {
 				dev->txstate = STATE_DONE;
