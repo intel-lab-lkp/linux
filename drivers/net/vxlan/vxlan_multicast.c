@@ -130,26 +130,29 @@ bool vxlan_group_used(struct vxlan_net *vn, struct vxlan_dev *dev,
 	const struct vxlan_config *dev_cfg = rtnl_dereference(dev->cfg);
 	const union vxlan_addr *ip = (rip ? : &dev_cfg->remote_ip);
 	int ifindex = (rifindex ? : dev_cfg->remote_ifindex);
-	struct vxlan_dev *vxlan;
-	struct vxlan_sock *sock4;
+	unsigned short family = ip->sa.sa_family;
+	struct vxlan_sock *sock4 = NULL;
 #if IS_ENABLED(CONFIG_IPV6)
-	struct vxlan_sock *sock6;
+	struct vxlan_sock *sock6 = NULL;
 #endif
-	unsigned short family = dev_cfg->remote_ip.sa.sa_family;
-
-	sock4 = rtnl_dereference(dev->vn4_sock);
+	struct vxlan_dev *vxlan;
 
 	/* The vxlan_sock is only used by dev, leaving group has
 	 * no effect on other vxlan devices.
 	 */
-	if (family == AF_INET && sock4 && refcount_read(&sock4->refcnt) == 1)
-		return false;
-
+	if (family == AF_INET) {
+		sock4 = rtnl_dereference(dev->vn4_sock);
+		if (!sock4 || refcount_read(&sock4->refcnt) == 1)
+			return false;
 #if IS_ENABLED(CONFIG_IPV6)
-	sock6 = rtnl_dereference(dev->vn6_sock);
-	if (family == AF_INET6 && sock6 && refcount_read(&sock6->refcnt) == 1)
-		return false;
+	} else if (family == AF_INET6) {
+		sock6 = rtnl_dereference(dev->vn6_sock);
+		if (!sock6 || refcount_read(&sock6->refcnt) == 1)
+			return false;
 #endif
+	} else {
+		return false;
+	}
 
 	list_for_each_entry(vxlan, &vn->vxlan_list, next) {
 		const struct vxlan_config *cfg;
@@ -186,6 +189,7 @@ bool vxlan_group_used(struct vxlan_net *vn, struct vxlan_dev *dev,
 static int vxlan_multicast_join_vnigrp(struct vxlan_dev *vxlan,
 				       const struct vxlan_config *cfg)
 {
+	struct vxlan_net *vn = net_generic(vxlan->net, vxlan_net_id);
 	struct vxlan_vni_group *vg = rtnl_dereference(vxlan->vnigrp);
 	struct vxlan_vni_node *v, *tmp, *vgood = NULL;
 	int ret = 0;
@@ -205,14 +209,16 @@ static int vxlan_multicast_join_vnigrp(struct vxlan_dev *vxlan,
 		vgood = v;
 	}
 out:
-	if (ret) {
+	if (ret && vgood) {
 		list_for_each_entry_safe(v, tmp, &vg->vni_list, vlist) {
 			if (!vxlan_addr_multicast(&v->remote_ip))
 				continue;
 			if (vxlan_addr_equal(&v->remote_ip,
 					     &cfg->remote_ip))
 				continue;
-			vxlan_igmp_leave(vxlan, &v->remote_ip, 0);
+			if (!vxlan_group_used(vn, vxlan, v->vni,
+					      &v->remote_ip, 0))
+				vxlan_igmp_leave(vxlan, &v->remote_ip, 0);
 			if (v == vgood)
 				break;
 		}
@@ -252,6 +258,7 @@ static int vxlan_multicast_leave_vnigrp(struct vxlan_dev *vxlan,
 int vxlan_multicast_join(struct vxlan_dev *vxlan)
 {
 	const struct vxlan_config *cfg = rtnl_dereference(vxlan->cfg);
+	struct vxlan_net *vn = net_generic(vxlan->net, vxlan_net_id);
 	int ret = 0;
 
 	if (vxlan_addr_multicast(&cfg->remote_ip)) {
@@ -263,10 +270,15 @@ int vxlan_multicast_join(struct vxlan_dev *vxlan)
 			return ret;
 	}
 
-	if (cfg->flags & VXLAN_F_VNIFILTER)
-		return vxlan_multicast_join_vnigrp(vxlan, cfg);
+	if (cfg->flags & VXLAN_F_VNIFILTER) {
+		ret = vxlan_multicast_join_vnigrp(vxlan, cfg);
+		if (ret && vxlan_addr_multicast(&cfg->remote_ip) &&
+		    !vxlan_group_used(vn, vxlan, 0, NULL, 0))
+			vxlan_igmp_leave(vxlan, &cfg->remote_ip,
+					 cfg->remote_ifindex);
+	}
 
-	return 0;
+	return ret;
 }
 
 int vxlan_multicast_leave(struct vxlan_dev *vxlan)
