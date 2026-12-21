@@ -2107,6 +2107,18 @@ static void ftgmac100_remove(struct platform_device *pdev)
 	netdev = platform_get_drvdata(pdev);
 	priv = netdev_priv(netdev);
 
+	/*
+	 * Bring the interface down (stopping NC-SI) while priv->ndev is
+	 * still valid. ncsi_unregister_dev() frees it, and unregistering
+	 * the netdev while it's still up would otherwise call ndo_stop,
+	 * which touches priv->ndev, after it has already been freed.
+	 * dev_close() is a no-op if the interface is already down, so
+	 * unregister_netdev() won't try to close it a second time.
+	 */
+	rtnl_lock();
+	dev_close(netdev);
+	rtnl_unlock();
+
 	if (priv->ndev)
 		ncsi_unregister_dev(priv->ndev);
 	unregister_netdev(netdev);
