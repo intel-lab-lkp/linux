@@ -574,16 +574,32 @@ virtiovf_read_device_context_chunk(struct virtiovf_migration_file *migf,
 		sg_mark_end(sg);
 	}
 
+	/*
+	 * A device may write only a prefix while reporting a longer used length.
+	 * Clear every result range before submitting it, including recycled
+	 * buffers, so the unwritten suffix cannot expose prior contents.
+	 */
+	if (sg_zero_buffer(buf->table.sgt.sgl, nent, ctx_size, 0) != ctx_size) {
+		ret = -EIO;
+		goto restore_end;
+	}
+
 	ret = virtio_pci_admin_dev_parts_get(migf->virtvdev->core_device.pdev,
 					     VIRTIO_RESOURCE_OBJ_DEV_PARTS,
 					     migf->obj_id,
 					     VIRTIO_ADMIN_CMD_DEV_PARTS_GET_TYPE_ALL,
 					     buf->table.sgt.sgl, &res_size);
+
+restore_end:
 	/* Restore the original SG mark end */
 	if (unmark_end)
 		sg_unmark_end(sg);
 	if (ret)
 		goto out;
+	if (res_size > ctx_size) {
+		ret = -EIO;
+		goto out;
+	}
 
 	buf->length = res_size;
 	header_buf = virtiovf_get_data_buffer(migf,
