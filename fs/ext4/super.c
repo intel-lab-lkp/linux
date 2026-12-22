@@ -5879,7 +5879,6 @@ failed_mount6:
 	ext4_mb_release(sb);
 	ext4_flex_groups_free(sbi);
 failed_mount5:
-	ext4_percpu_param_destroy(sbi);
 	ext4_ext_release(sb);
 	ext4_release_system_zone(sb);
 failed_mount4a:
@@ -5912,6 +5911,12 @@ failed_mount3:
 	flush_work(&sbi->s_sb_upd_work);
 	ext4_stop_mmpd(sbi);
 	timer_delete_sync(&sbi->s_err_report);
+	/*
+	 * Destroy percpu counters only after s_sb_upd_work is flushed and
+	 * kmmpd is stopped, since both can call ext4_update_super() and
+	 * access s_freeclusters_counter / s_freeinodes_counter.
+	 */
+	ext4_percpu_param_destroy(sbi);
 	ext4_group_desc_free(sbi);
 failed_mount:
 #if IS_ENABLED(CONFIG_UNICODE)
