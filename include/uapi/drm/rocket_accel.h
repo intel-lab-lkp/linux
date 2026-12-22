@@ -199,11 +199,13 @@ enum drm_rocket_param {
 /**
  * enum drm_rocket_hw_version - the NPU, for DRM_ROCKET_PARAM_HW_VERSION
  * @DRM_ROCKET_HW_RK3588: the NPU of the RK3588.
+ * @DRM_ROCKET_HW_RK3576: the NPU of the RK3576.
  *
  * 0 is not used.
  */
 enum drm_rocket_hw_version {
 	DRM_ROCKET_HW_RK3588 = 1,
+	DRM_ROCKET_HW_RK3576 = 2,
 };
 
 /**
