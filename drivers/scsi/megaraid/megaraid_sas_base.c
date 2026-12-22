@@ -7799,7 +7799,6 @@ static int __maybe_unused
 megasas_resume(struct device *dev)
 {
 	int rval;
-	struct Scsi_Host *host;
 	struct megasas_instance *instance;
 	u32 status_reg;
 
@@ -7807,8 +7806,6 @@ megasas_resume(struct device *dev)
 
 	if (!instance)
 		return 0;
-
-	host = instance->host;
 
 	dev_info(dev, "%s is called\n", __func__);
 
@@ -7869,11 +7866,8 @@ megasas_resume(struct device *dev)
 
 	if (instance->adapter_type != MFI_SERIES) {
 		megasas_reset_reply_desc(instance);
-		if (megasas_ioc_init_fusion(instance)) {
-			megasas_free_cmds(instance);
-			megasas_free_cmds_fusion(instance);
+		if (megasas_ioc_init_fusion(instance))
 			goto fail_init_mfi;
-		}
 		if (!megasas_get_map_info(instance))
 			megasas_sync_map_info(instance);
 	} else {
@@ -7930,9 +7924,11 @@ fail_start_watchdog:
 	if (instance->requestorId && !instance->skip_heartbeat_timer_del)
 		timer_delete_sync(&instance->sriov_heartbeat_timer);
 fail_init_mfi:
-	megasas_free_ctrl_dma_buffers(instance);
-	megasas_free_ctrl_mem(instance);
-	scsi_host_put(host);
+	/*
+	 * A failed resume leaves the device bound. Defer cleanup to detach.
+	 * Stop non-VF controllers here since detach will skip shutdown.
+	 */
+	megaraid_sas_kill_hba(instance);
 
 fail_reenable_msix:
 fail_set_dma_mask:
