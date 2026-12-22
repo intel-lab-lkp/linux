@@ -52,6 +52,7 @@ static void async_pf_execute(struct work_struct *work)
 	struct kvm_vcpu *vcpu = apf->vcpu;
 	struct mm_struct *mm = vcpu->kvm->mm;
 	unsigned long addr = apf->addr;
+	unsigned int foll = apf->write ? FOLL_WRITE : 0;
 	gpa_t cr2_or_gpa = apf->cr2_or_gpa;
 	int locked = 1;
 	bool first;
@@ -67,7 +68,7 @@ static void async_pf_execute(struct work_struct *work)
 	 */
 	if (mmget_not_zero(mm)) {
 		mmap_read_lock(mm);
-		get_user_pages_remote(mm, addr, 1, FOLL_WRITE, NULL, &locked);
+		get_user_pages_remote(mm, addr, 1, foll, NULL, &locked);
 		if (locked)
 			mmap_read_unlock(mm);
 		mmput(mm);
@@ -180,7 +181,8 @@ void kvm_check_async_pf_completion(struct kvm_vcpu *vcpu)
  * success, 'false' on failure (page fault has to be handled synchronously).
  */
 bool kvm_setup_async_pf(struct kvm_vcpu *vcpu, gpa_t cr2_or_gpa,
-			unsigned long hva, struct kvm_arch_async_pf *arch)
+			unsigned long hva, bool write,
+			struct kvm_arch_async_pf *arch)
 {
 	struct kvm_async_pf *work;
 
@@ -203,6 +205,7 @@ bool kvm_setup_async_pf(struct kvm_vcpu *vcpu, gpa_t cr2_or_gpa,
 	work->vcpu = vcpu;
 	work->cr2_or_gpa = cr2_or_gpa;
 	work->addr = hva;
+	work->write = write;
 	work->arch = *arch;
 
 	INIT_WORK(&work->work, async_pf_execute);
