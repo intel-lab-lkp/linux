@@ -248,14 +248,15 @@ static int get_port_device_capability(struct pci_dev *dev)
 	if ((pci_pcie_type(dev) == PCI_EXP_TYPE_ROOT_PORT ||
 	     pci_pcie_type(dev) == PCI_EXP_TYPE_RC_EC) &&
 	    host->native_pme) {
-		services |= PCIE_PORT_SERVICE_PME;
-
 		/*
 		 * Disable PME interrupt on this port in case it's been enabled
 		 * by the BIOS (the PME service driver will enable it when
 		 * necessary).
 		 */
 		pcie_pme_interrupt_enable(dev, false);
+
+		if (!dev->no_native_pme)
+			services |= PCIE_PORT_SERVICE_PME;
 	}
 
 	/*
