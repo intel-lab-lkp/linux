@@ -31,6 +31,13 @@
  *	0 - Connect to GPIO9 PMOD (default)
  *	1 - Connect to CAN1 transceiver STB pin
  *
+ * Please set the switch position SW_M2_DIS.4 on the carrier board and the
+ * corresponding macro SW_GPIO_PMOD on the board DTS:
+ *
+ * SW_GPIO_PMOD:
+ *	0 - GPIO8, GPIO9, GPIO12 and GPIO13 can drive the M.2 control signals
+ *	1 - GPIO8, GPIO9, GPIO12 and GPIO13 connect to PMOD (default)
+ *
  * GPIO keys are enabled by default. Use PMOD_GPIO macros to disable them
  * if needed.
  */
