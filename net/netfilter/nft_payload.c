@@ -742,8 +742,22 @@ static int nft_payload_l4csum_update(const struct nft_pktinfo *pkt,
 					      tsum);
 		}
 	} else {
-		sum = ~csum_fold(csum_add(csum_sub(csum_unfold(sum), fsum),
-					  tsum));
+		/* Under CHECKSUM_PARTIAL this is only reached for a network
+		 * header rewrite, i.e. a pseudo-header change.  Let the
+		 * helper tell the seed at the offload target apart from a
+		 * complete checksum (LCO, fraglist GRO) and from a disabled
+		 * one.  It writes the field in place, so make it writable
+		 * first; skb_ensure_writable() may move skb->data.
+		 */
+		if (skb_ensure_writable(skb, l4csum_offset + sizeof(sum)))
+			return -1;
+
+		inet_proto_csum_replace_by_diff((__sum16 *)(skb->data +
+							   l4csum_offset),
+						skb, csum_sub(tsum, fsum),
+						true,
+						pkt->state->pf == NFPROTO_IPV6);
+		return 0;
 	}
 
 	if (skb_ensure_writable(skb, l4csum_offset + sizeof(sum)) ||
