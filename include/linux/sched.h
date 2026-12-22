@@ -2399,7 +2399,7 @@ struct sched_cache_group {
 	raw_spinlock_t lock;
 	unsigned long epoch;
 	u64 nr_running_avg;
-	unsigned long next_scan;
+	unsigned long last_scan;
 	unsigned long footprint;
 	int cpu;
 	refcount_t refcnt;

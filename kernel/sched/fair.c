@@ -1417,6 +1417,11 @@ __read_mostly unsigned int llc_epoch_affinity_timeout = EPOCH_LLC_AFFINITY_TIMEO
 __read_mostly unsigned int llc_imb_pct		= 20;
 __read_mostly unsigned int llc_overaggr_pct	= 50;
 
+static inline unsigned int cache_epoch_period(void)
+{
+	return max(READ_ONCE(llc_epoch_period), 1U);
+}
+
 static int llc_id(int cpu)
 {
 	if (cpu < 0)
@@ -1642,7 +1647,6 @@ int mm_init_sched(struct mm_struct *mm,
 	raw_spin_lock_init(&grp->lock);
 	grp->epoch = epoch;
 	grp->cpu = -1;
-	grp->next_scan = jiffies;
 	grp->nr_running_avg = 0;
 	grp->footprint = 0;
 	refcount_set(&grp->refcnt, 1);
@@ -1817,7 +1821,7 @@ static inline void __update_mm_sched(struct rq *rq,
 {
 	unsigned long n;
 
-	advance_cpu_epoch(rq, jiffies, max(READ_ONCE(llc_epoch_period), 1U));
+	advance_cpu_epoch(rq, jiffies, cache_epoch_period());
 
 	n = rq->cpu_epoch - pcpu_sched->epoch;
 	if (n) {
@@ -2044,7 +2048,7 @@ static void task_cache_work(struct callback_head *work)
 	struct sched_cache_group *grp __free(sched_cache_group_put) = NULL;
 	cpumask_var_t cpus __free(free_cpumask_var) = CPUMASK_VAR_NULL;
 	int cpu, m_a_cpu = -1, nr_running = 0, curr_cpu;
-	unsigned long next_scan, now = jiffies;
+	unsigned long last_scan, now = jiffies;
 	struct task_struct *p = current, *cur;
 	unsigned long curr_m_a_occ = 0;
 	unsigned long m_a_occ = 0;
@@ -2065,14 +2069,12 @@ static void task_cache_work(struct callback_head *work)
 	if (!grp)
 		return;
 
-	next_scan = READ_ONCE(grp->next_scan);
-	if (time_before(now, next_scan))
+	last_scan = READ_ONCE(grp->last_scan);
+	if (last_scan && time_before(now, last_scan + cache_epoch_period()))
 		return;
 
-	/* elect a single scanner per epoch */
-	if (!try_cmpxchg(&grp->next_scan, &next_scan,
-			 now + max_t(unsigned long,
-				     READ_ONCE(llc_epoch_period), 1)))
+	/* Elect a single scanner per epoch. Reserve zero for the first scan. */
+	if (!try_cmpxchg(&grp->last_scan, &last_scan, now ?: 1UL))
 		return;
 
 	curr_cpu = task_cpu(p);
