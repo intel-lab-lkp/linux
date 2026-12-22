@@ -61,49 +61,38 @@ static void disable_gpios(struct panel_info *pinfo)
 	gpiod_set_value(pinfo->pp18_gpio, 0);
 }
 
-static int send_mipi_cmds(struct drm_panel *panel, const struct panel_cmd *cmds)
+static void send_mipi_cmds(struct mipi_dsi_multi_context *ctx,
+			   struct panel_info *pinfo)
 {
-	struct panel_info *pinfo = to_panel_info(panel);
-	unsigned int i = 0;
-	int err;
+	const struct panel_cmd *cmds = pinfo->desc->on_cmds;
+	unsigned int i;
 
-	for (i = 0; i < pinfo->desc->on_cmds_num; i++) {
-		err = mipi_dsi_dcs_write_buffer(pinfo->link, &cmds[i],
+	for (i = 0; i < pinfo->desc->on_cmds_num; i++)
+		mipi_dsi_dcs_write_buffer_multi(ctx, &cmds[i],
 						sizeof(struct panel_cmd));
-
-		if (err < 0)
-			return err;
-	}
-
-	return 0;
 }
 
 static int boe_panel_disable(struct drm_panel *panel)
 {
 	struct panel_info *pinfo = to_panel_info(panel);
-	int err;
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = pinfo->link };
 
-	err = mipi_dsi_dcs_set_display_off(pinfo->link);
-	if (err < 0) {
-		dev_err(panel->dev, "failed to set display off: %d\n", err);
-		return err;
-	}
+	mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
 
-	return 0;
+	return dsi_ctx.accum_err;
 }
 
 static int boe_panel_unprepare(struct drm_panel *panel)
 {
 	struct panel_info *pinfo = to_panel_info(panel);
-	int err;
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = pinfo->link };
 
-	err = mipi_dsi_dcs_set_display_off(pinfo->link);
-	if (err < 0)
-		dev_err(panel->dev, "failed to set display off: %d\n", err);
+	mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
 
-	err = mipi_dsi_dcs_enter_sleep_mode(pinfo->link);
-	if (err < 0)
-		dev_err(panel->dev, "failed to enter sleep mode: %d\n", err);
+	/* ENTER_SLEEP_MODE is still attempted if SET_DISPLAY_OFF fails. */
+	dsi_ctx.accum_err = 0;
+
+	mipi_dsi_dcs_enter_sleep_mode_multi(&dsi_ctx);
 
 	/* sleep_mode_delay: 1ms - 2ms */
 	usleep_range(1000, 2000);
@@ -116,7 +105,7 @@ static int boe_panel_unprepare(struct drm_panel *panel)
 static int boe_panel_prepare(struct drm_panel *panel)
 {
 	struct panel_info *pinfo = to_panel_info(panel);
-	int err;
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = pinfo->link };
 
 	gpiod_set_value(pinfo->pp18_gpio, 1);
 	/* T1: 5ms - 6ms */
@@ -140,51 +129,38 @@ static int boe_panel_prepare(struct drm_panel *panel)
 	usleep_range(5000, 6000);
 
 	/* send init code */
-	err = send_mipi_cmds(panel, pinfo->desc->on_cmds);
-	if (err < 0) {
-		dev_err(panel->dev, "failed to send DCS Init Code: %d\n", err);
-		goto poweroff;
-	}
+	send_mipi_cmds(&dsi_ctx, pinfo);
 
-	err = mipi_dsi_dcs_exit_sleep_mode(pinfo->link);
-	if (err < 0) {
-		dev_err(panel->dev, "failed to exit sleep mode: %d\n", err);
-		goto poweroff;
-	}
+	mipi_dsi_dcs_exit_sleep_mode_multi(&dsi_ctx);
 
 	/* T6: 120ms - 121ms */
-	usleep_range(120000, 121000);
+	mipi_dsi_usleep_range(&dsi_ctx, 120000, 121000);
 
-	err = mipi_dsi_dcs_set_display_on(pinfo->link);
-	if (err < 0) {
-		dev_err(panel->dev, "failed to set display on: %d\n", err);
-		goto poweroff;
-	}
+	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
 
 	/* T7: 20ms - 21ms */
-	usleep_range(20000, 21000);
+	mipi_dsi_usleep_range(&dsi_ctx, 20000, 21000);
+
+	if (dsi_ctx.accum_err)
+		goto poweroff;
 
 	return 0;
 
 poweroff:
 	disable_gpios(pinfo);
-	return err;
+	return dsi_ctx.accum_err;
 }
 
 static int boe_panel_enable(struct drm_panel *panel)
 {
 	struct panel_info *pinfo = to_panel_info(panel);
-	int ret;
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = pinfo->link };
 
 	usleep_range(120000, 121000);
 
-	ret = mipi_dsi_dcs_set_display_on(pinfo->link);
-	if (ret < 0) {
-		dev_err(panel->dev, "failed to set display on: %d\n", ret);
-		return ret;
-	}
+	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
 
-	return 0;
+	return dsi_ctx.accum_err;
 }
 
 static int boe_panel_get_modes(struct drm_panel *panel,
