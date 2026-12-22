@@ -10920,8 +10920,14 @@ void scx_kick_cpu(struct scx_sched *sch, s32 cpu, u64 flags)
 	 * While bypassing for PM ops, IRQ handling may not be online which can
 	 * lead to irq_work_queue() malfunction such as infinite busy wait for
 	 * IRQ status update. Suppress kicking.
+	 *
+	 * scx_kick_cpu() queues kick_cpus_irq_work on the calling CPU. Once
+	 * cpu_online is cleared in __cpu_disable(), the final local
+	 * irq_work_run() in smpcfd_dying_cpu() may no longer consume a newly
+	 * queued kick. Do not queue another one after that point.
 	 */
-	if (scx_bypassing(sch, cpu_of(this_rq)))
+	if (scx_bypassing(sch, cpu_of(this_rq)) ||
+	    unlikely(!cpu_online(cpu_of(this_rq))))
 		goto out;
 
 	/*
