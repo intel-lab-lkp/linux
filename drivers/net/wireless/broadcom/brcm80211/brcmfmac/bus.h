@@ -124,6 +124,7 @@ struct brcmf_bus_ops {
  * @max_flowrings: maximum number of tx flow rings supported.
  * @max_submissionrings: maximum number of submission rings(h2d) supported.
  * @max_completionrings: maximum number of completion rings(d2h) supported.
+ * @ipc: firmware uses PCIe-IPC, with compact work items in the data rings.
  */
 struct brcmf_bus_msgbuf {
 	struct brcmf_commonring *commonrings[BRCMF_NROF_COMMON_MSGRINGS];
@@ -133,6 +134,7 @@ struct brcmf_bus_msgbuf {
 	u16 max_flowrings;
 	u16 max_submissionrings;
 	u16 max_completionrings;
+	bool ipc;
 };
 
 
