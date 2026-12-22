@@ -188,7 +188,9 @@ static int max8998_i2c_probe(struct i2c_client *i2c)
 	}
 	i2c_set_clientdata(max8998->rtc, max8998);
 
-	max8998_irq_init(max8998);
+	ret = max8998_irq_init(max8998);
+	if (ret)
+		goto err_rtc;
 
 	pm_runtime_set_active(max8998->dev);
 
@@ -217,6 +219,7 @@ static int max8998_i2c_probe(struct i2c_client *i2c)
 err:
 	mfd_remove_devices(max8998->dev);
 	max8998_irq_exit(max8998);
+err_rtc:
 	i2c_unregister_device(max8998->rtc);
 	return ret;
 }
