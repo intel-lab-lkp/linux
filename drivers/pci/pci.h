@@ -215,7 +215,7 @@ int pcie_capability_user_read_dword(struct pci_dev *dev, int pos, u32 *val);
 		if (__ret != PCIBIOS_SUCCESSFUL)			\
 			break;						\
 									\
-		if (__header == 0)					\
+		if (__header == 0 || PCI_POSSIBLE_ERROR(__header))	\
 			break;						\
 									\
 		if (PCI_EXT_CAP_ID(__header) == (cap) && __pos != start) {\
