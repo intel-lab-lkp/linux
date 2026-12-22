@@ -987,11 +987,17 @@ static void maybe_pull_ahead(struct drbd_device *device)
 	struct drbd_connection *connection = first_peer_device(device)->connection;
 	struct net_conf *nc;
 	bool congested = false;
-	enum drbd_on_congestion on_congestion;
+	enum drbd_on_congestion on_congestion = OC_BLOCK;
+	u32 cong_fill = 0;
+	u32 cong_extents = 0;
 
 	rcu_read_lock();
 	nc = rcu_dereference(connection->net_conf);
-	on_congestion = nc ? nc->on_congestion : OC_BLOCK;
+	if (nc) {
+		on_congestion = nc->on_congestion;
+		cong_fill = nc->cong_fill;
+		cong_extents = nc->cong_extents;
+	}
 	rcu_read_unlock();
 	if (on_congestion == OC_BLOCK ||
 	    connection->agreed_pro_version < 96)
@@ -1007,13 +1013,13 @@ static void maybe_pull_ahead(struct drbd_device *device)
 	if (!get_ldev_if_state(device, D_UP_TO_DATE))
 		return;
 
-	if (nc->cong_fill &&
-	    atomic_read(&device->ap_in_flight) >= nc->cong_fill) {
+	if (cong_fill &&
+	    atomic_read(&device->ap_in_flight) >= cong_fill) {
 		drbd_info(device, "Congestion-fill threshold reached\n");
 		congested = true;
 	}
 
-	if (device->act_log->used >= nc->cong_extents) {
+	if (device->act_log->used >= cong_extents) {
 		drbd_info(device, "Congestion-extents threshold reached\n");
 		congested = true;
 	}
@@ -1024,7 +1030,7 @@ static void maybe_pull_ahead(struct drbd_device *device)
 
 		if (on_congestion == OC_PULL_AHEAD)
 			_drbd_set_state(_NS(device, conn, C_AHEAD), 0, NULL);
-		else  /*nc->on_congestion == OC_DISCONNECT */
+		else  /*on_congestion == OC_DISCONNECT */
 			_drbd_set_state(_NS(device, conn, C_DISCONNECTING), 0, NULL);
 	}
 	put_ldev(device);

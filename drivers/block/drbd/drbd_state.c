@@ -2076,7 +2076,9 @@ static int w_after_conn_state_ch(struct drbd_work *w, int unused)
 		old_conf = connection->net_conf;
 		connection->my_addr_len = 0;
 		connection->peer_addr_len = 0;
+		spin_lock_irq(&connection->resource->req_lock);
 		RCU_INIT_POINTER(connection->net_conf, NULL);
+		spin_unlock_irq(&connection->resource->req_lock);
 		conn_free_crypto(connection);
 		mutex_unlock(&connection->resource->conf_update);
 

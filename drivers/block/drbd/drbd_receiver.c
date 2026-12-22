@@ -3567,7 +3567,9 @@ static int receive_protocol(struct drbd_connection *connection, struct packet_in
 	new_net_conf->after_sb_2p = convert_after_sb(p_after_sb_2p);
 	new_net_conf->two_primaries = p_two_primaries;
 
+	spin_lock_irq(&connection->resource->req_lock);
 	rcu_assign_pointer(connection->net_conf, new_net_conf);
+	spin_unlock_irq(&connection->resource->req_lock);
 	mutex_unlock(&connection->resource->conf_update);
 	mutex_unlock(&connection->data.mutex);
 
@@ -3819,7 +3821,9 @@ static int receive_SyncParam(struct drbd_connection *connection, struct packet_i
 				peer_device->connection->csums_tfm = csums_tfm;
 				drbd_info(device, "using csums-alg: \"%s\"\n", p->csums_alg);
 			}
+			spin_lock_irq(&connection->resource->req_lock);
 			rcu_assign_pointer(connection->net_conf, new_net_conf);
+			spin_unlock_irq(&connection->resource->req_lock);
 		}
 	}
 

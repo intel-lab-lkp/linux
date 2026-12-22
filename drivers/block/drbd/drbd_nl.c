@@ -2515,7 +2515,9 @@ int drbd_nl_chg_net_opts_doit(struct sk_buff *skb, struct genl_info *info)
 	if (retcode != NO_ERROR)
 		goto fail;
 
+	spin_lock_irq(&connection->resource->req_lock);
 	rcu_assign_pointer(connection->net_conf, new_net_conf);
+	spin_unlock_irq(&connection->resource->req_lock);
 
 	if (!rsr) {
 		crypto_free_shash(connection->csums_tfm);
@@ -2677,7 +2679,9 @@ int drbd_nl_connect_doit(struct sk_buff *skb, struct genl_info *info)
 		mutex_unlock(&adm_ctx->resource->conf_update);
 		goto fail;
 	}
+	spin_lock_irq(&connection->resource->req_lock);
 	rcu_assign_pointer(connection->net_conf, new_net_conf);
+	spin_unlock_irq(&connection->resource->req_lock);
 
 	conn_free_crypto(connection);
 	connection->cram_hmac_tfm = crypto.cram_hmac_tfm;
