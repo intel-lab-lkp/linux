@@ -799,7 +799,7 @@ static void ch341_read_int_callback(struct urb *urb)
 	ch341_update_status(port, data, len);
 exit:
 	status = usb_submit_urb(urb, GFP_ATOMIC);
-	if (status) {
+	if (status && status != -EPERM) {
 		dev_err(&urb->dev->dev, "%s - usb_submit_urb failed: %d\n",
 			__func__, status);
 	}
