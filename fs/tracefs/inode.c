@@ -464,15 +464,34 @@ static const struct dentry_operations tracefs_dentry_operations = {
 
 static int tracefs_fill_super(struct super_block *sb, struct fs_context *fc)
 {
-	static const struct tree_descr trace_files[] = {{""}};
-	int err;
+	struct inode *inode;
 
-	err = simple_fill_super(sb, TRACEFS_MAGIC, trace_files);
-	if (err)
-		return err;
-
+	sb->s_blocksize = PAGE_SIZE;
+	sb->s_blocksize_bits = PAGE_SHIFT;
+	sb->s_magic = TRACEFS_MAGIC;
+	sb->s_time_gran = 1;
 	sb->s_op = &tracefs_super_operations;
 	sb->s_iflags |= SB_I_NO_ATOMIC_MKDIR;
+
+	/*
+	 * The root inode is dropped, destroyed and freed through
+	 * tracefs_super_operations like every other inode of this
+	 * filesystem, so it must come from tracefs_alloc_inode() too.
+	 * simple_fill_super() would allocate it from the generic inode
+	 * cache before s_op is set.
+	 */
+	inode = tracefs_get_inode(sb);
+	if (!inode)
+		return -ENOMEM;
+	inode->i_ino = 1;
+	inode->i_mode = S_IFDIR | 0755;
+	inode->i_op = &simple_dir_inode_operations;
+	inode->i_fop = &simple_dir_operations;
+	set_nlink(inode, 2);
+	sb->s_root = d_make_root(inode);
+	if (!sb->s_root)
+		return -ENOMEM;
+
 	tracefs_apply_options(sb, false);
 	set_default_d_op(sb, &tracefs_dentry_operations);
 
