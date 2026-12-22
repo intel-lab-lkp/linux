@@ -522,27 +522,29 @@ int ath11k_htc_wait_target(struct ath11k_htc *htc)
 {
 	int i, status = 0;
 	struct ath11k_base *ab = htc->ab;
-	unsigned long time_left;
+	long time_left;
 	struct ath11k_htc_ready *ready;
 	u16 message_id;
 	u16 credit_count;
 	u16 credit_size;
 
-	time_left = wait_for_completion_timeout(&htc->ctl_resp,
-						ATH11K_HTC_WAIT_TIMEOUT_HZ);
+	time_left = ath11k_core_wait_for_fw(ab, &htc->ctl_resp,
+					    ATH11K_HTC_WAIT_TIMEOUT_HZ);
 	if (!time_left) {
 		ath11k_warn(ab, "failed to receive control response completion, polling..\n");
 
 		for (i = 0; i < ab->hw_params.ce_count; i++)
 			ath11k_ce_per_engine_service(htc->ab, i);
 
-		time_left =
-			wait_for_completion_timeout(&htc->ctl_resp,
+		time_left = ath11k_core_wait_for_fw(ab, &htc->ctl_resp,
 						    ATH11K_HTC_WAIT_TIMEOUT_HZ);
 
 		if (!time_left)
 			status = -ETIMEDOUT;
 	}
+
+	if (time_left < 0)
+		status = time_left;
 
 	if (status < 0) {
 		ath11k_warn(ab, "ctl_resp never came in (%d)\n", status);
@@ -603,7 +605,7 @@ int ath11k_htc_connect_service(struct ath11k_htc *htc,
 	struct sk_buff *skb;
 	unsigned int max_msg_size = 0;
 	int length, status;
-	unsigned long time_left;
+	long time_left;
 	bool disable_credit_flow_ctrl = false;
 	u16 message_id, service_id, flags = 0;
 	u8 tx_alloc = 0;
@@ -666,8 +668,10 @@ int ath11k_htc_connect_service(struct ath11k_htc *htc,
 	}
 
 	/* wait for response */
-	time_left = wait_for_completion_timeout(&htc->ctl_resp,
-						ATH11K_HTC_CONN_SVC_TIMEOUT_HZ);
+	time_left = ath11k_core_wait_for_fw(ab, &htc->ctl_resp,
+					    ATH11K_HTC_CONN_SVC_TIMEOUT_HZ);
+	if (time_left < 0)
+		return time_left;
 	if (!time_left) {
 		ath11k_err(ab, "Service connect timeout\n");
 		return -ETIMEDOUT;
@@ -836,7 +840,7 @@ int ath11k_htc_init(struct ath11k_base *ab)
 		return ret;
 	}
 
-	init_completion(&htc->ctl_resp);
+	reinit_completion(&htc->ctl_resp);
 
 	return 0;
 }

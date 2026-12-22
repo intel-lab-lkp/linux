@@ -25,6 +25,8 @@ struct ath11k_ahb {
 	struct rproc *tgt_rproc;
 	struct notifier_block ssr_nb;
 	void *ssr_handle;
+	/* CE IRQ lines disabled by ath11k_ahb_ssr_notifier() */
+	bool ce_irqs_masked;
 	struct {
 		struct device *dev;
 		struct iommu_domain *iommu_domain;

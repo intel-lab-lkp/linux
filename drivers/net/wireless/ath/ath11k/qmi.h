@@ -77,6 +77,8 @@ struct ath11k_qmi_driver_event {
 	struct list_head list;
 	enum ath11k_qmi_event_type type;
 	void *data;
+	/* ath11k_qmi::gen when the event was posted */
+	u32 gen;
 };
 
 struct ath11k_qmi_ce_cfg {
@@ -126,9 +128,21 @@ struct m3_mem_region {
 	void *vaddr;
 };
 
+struct ath11k_qmi;
+
+/* A QMI client, see ath11k_qmi_firmware_went_down() */
+struct ath11k_qmi_client {
+	struct qmi_handle handle;
+	struct ath11k_qmi *qmi;
+	/* stamped into the events the client posts */
+	u32 gen;
+};
+
 struct ath11k_qmi {
 	struct ath11k_base *ab;
-	struct qmi_handle handle;
+	/* handle of the current client */
+	struct qmi_handle *handle;
+	struct ath11k_qmi_client clients[2];
 	struct sockaddr_qrtr sq;
 	struct work_struct event_work;
 	struct workqueue_struct *event_wq;
@@ -144,6 +158,24 @@ struct ath11k_qmi {
 	struct m3_mem_region m3_mem;
 	unsigned int service_ins_id;
 	wait_queue_head_t cold_boot_waitq;
+	/*
+	 * Under event_lock: gen of the current client, and stopping from
+	 * ath11k_qmi_firmware_going_down() until ath11k_qmi_firmware_went_down()
+	 * set the client for the next firmware.
+	 */
+	u32 gen;
+	bool stopping;
+	/*
+	 * client_lock serialises ath11k_qmi_init_service(),
+	 * ath11k_qmi_firmware_went_down() and ath11k_qmi_deinit_service();
+	 * client_live is set while a client exists.
+	 */
+	struct mutex client_lock;
+	u32 last_gen;
+	bool client_live;
+	/* protects txn_waiters, see ath11k_qmi_abort_txns() */
+	spinlock_t txn_wait_lock;
+	struct list_head txn_waiters;
 };
 
 #define QMI_WLANFW_HOST_CAP_REQ_MSG_V01_MAX_LEN		261
@@ -517,6 +549,10 @@ struct qmi_wlanfw_wlan_ini_resp_msg_v01 {
 int ath11k_qmi_firmware_start(struct ath11k_base *ab,
 			      u32 mode);
 void ath11k_qmi_firmware_stop(struct ath11k_base *ab);
+void ath11k_qmi_abort_txns(struct ath11k_base *ab);
+void ath11k_qmi_init_state(struct ath11k_base *ab);
+void ath11k_qmi_firmware_going_down(struct ath11k_base *ab);
+void ath11k_qmi_firmware_went_down(struct ath11k_base *ab);
 void ath11k_qmi_deinit_service(struct ath11k_base *ab);
 int ath11k_qmi_init_service(struct ath11k_base *ab);
 void ath11k_qmi_free_resource(struct ath11k_base *ab);

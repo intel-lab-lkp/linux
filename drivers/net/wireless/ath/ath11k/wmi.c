@@ -304,14 +304,16 @@ err_pull:
 }
 
 /*
- * While the firmware restarts, only the restart work talks to it.
- * Tested on every try, so that a sender which already waits for a
- * credit or a CE descriptor when the firmware crashes is held back too.
+ * While the firmware restarts, only the restart work talks to it, and
+ * nobody talks to a firmware that is going down. Tested on every try, so
+ * that a sender which already waits for a credit or a CE descriptor when
+ * the firmware crashes is held back too.
  */
 static bool ath11k_wmi_cmd_held_back(struct ath11k_base *ab)
 {
-	return test_bit(ATH11K_FLAG_RECOVERY, &ab->dev_flags) &&
-	       current_work() != &ab->restart_work;
+	return test_bit(ATH11K_FLAG_FW_DOWN, &ab->dev_flags) ||
+	       (test_bit(ATH11K_FLAG_RECOVERY, &ab->dev_flags) &&
+		current_work() != &ab->restart_work);
 }
 
 int ath11k_wmi_cmd_send(struct ath11k_pdev_wmi *wmi, struct sk_buff *skb,
@@ -4426,10 +4428,12 @@ err:
 
 int ath11k_wmi_wait_for_service_ready(struct ath11k_base *ab)
 {
-	unsigned long time_left;
+	long time_left;
 
-	time_left = wait_for_completion_timeout(&ab->wmi_ab.service_ready,
-						WMI_SERVICE_READY_TIMEOUT_HZ);
+	time_left = ath11k_core_wait_for_fw(ab, &ab->wmi_ab.service_ready,
+					    WMI_SERVICE_READY_TIMEOUT_HZ);
+	if (time_left < 0)
+		return time_left;
 	if (!time_left)
 		return -ETIMEDOUT;
 
@@ -4438,10 +4442,12 @@ int ath11k_wmi_wait_for_service_ready(struct ath11k_base *ab)
 
 int ath11k_wmi_wait_for_unified_ready(struct ath11k_base *ab)
 {
-	unsigned long time_left;
+	long time_left;
 
-	time_left = wait_for_completion_timeout(&ab->wmi_ab.unified_ready,
-						WMI_SERVICE_READY_TIMEOUT_HZ);
+	time_left = ath11k_core_wait_for_fw(ab, &ab->wmi_ab.unified_ready,
+					    WMI_SERVICE_READY_TIMEOUT_HZ);
+	if (time_left < 0)
+		return time_left;
 	if (!time_left)
 		return -ETIMEDOUT;
 
@@ -9330,8 +9336,8 @@ int ath11k_wmi_attach(struct ath11k_base *ab)
 		ab->wmi_ab.preferred_hw_mode = WMI_HOST_HW_MODE_SINGLE;
 
 	/* TODO: Init remaining wmi soc resources required */
-	init_completion(&ab->wmi_ab.service_ready);
-	init_completion(&ab->wmi_ab.unified_ready);
+	reinit_completion(&ab->wmi_ab.service_ready);
+	reinit_completion(&ab->wmi_ab.unified_ready);
 
 	return 0;
 }

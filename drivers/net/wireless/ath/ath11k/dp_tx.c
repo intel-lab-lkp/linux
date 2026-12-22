@@ -998,9 +998,10 @@ int ath11k_dp_tx_htt_h2t_ver_req_msg(struct ath11k_base *ab)
 	struct sk_buff *skb;
 	struct htt_ver_req_cmd *cmd;
 	int len = sizeof(*cmd);
+	long time_left;
 	int ret;
 
-	init_completion(&dp->htt_tgt_version_received);
+	reinit_completion(&dp->htt_tgt_version_received);
 
 	skb = ath11k_htc_alloc_skb(ab, len);
 	if (!skb)
@@ -1017,9 +1018,11 @@ int ath11k_dp_tx_htt_h2t_ver_req_msg(struct ath11k_base *ab)
 		return ret;
 	}
 
-	ret = wait_for_completion_timeout(&dp->htt_tgt_version_received,
-					  HTT_TARGET_VERSION_TIMEOUT_HZ);
-	if (ret == 0) {
+	time_left = ath11k_core_wait_for_fw(ab, &dp->htt_tgt_version_received,
+					    HTT_TARGET_VERSION_TIMEOUT_HZ);
+	if (time_left < 0)
+		return time_left;
+	if (time_left == 0) {
 		ath11k_warn(ab, "htt target version request timed out\n");
 		return -ETIMEDOUT;
 	}

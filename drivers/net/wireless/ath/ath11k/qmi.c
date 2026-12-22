@@ -1705,6 +1705,55 @@ static const struct qmi_elem_info qmi_wlfw_fw_init_done_ind_msg_v01_ei[] = {
 	},
 };
 
+struct ath11k_qmi_txn_waiter {
+	struct list_head list;
+	struct qmi_txn *txn;
+};
+
+static int ath11k_qmi_txn_wait(struct ath11k_base *ab, struct qmi_txn *txn)
+{
+	struct ath11k_qmi_txn_waiter waiter = { .txn = txn };
+	int ret;
+
+	spin_lock(&ab->qmi.txn_wait_lock);
+	if (test_bit(ATH11K_FLAG_FW_DOWN, &ab->dev_flags)) {
+		spin_unlock(&ab->qmi.txn_wait_lock);
+		qmi_txn_cancel(txn);
+		return -ESHUTDOWN;
+	}
+	list_add(&waiter.list, &ab->qmi.txn_waiters);
+	spin_unlock(&ab->qmi.txn_wait_lock);
+
+	ret = qmi_txn_wait(txn, msecs_to_jiffies(ATH11K_QMI_WLANFW_TIMEOUT_MS));
+
+	spin_lock(&ab->qmi.txn_wait_lock);
+	list_del(&waiter.list);
+	spin_unlock(&ab->qmi.txn_wait_lock);
+
+	/* ath11k_qmi_abort_txns() ends the wait without a response */
+	if (test_bit(ATH11K_FLAG_FW_DOWN, &ab->dev_flags))
+		return -ESHUTDOWN;
+
+	return ret;
+}
+
+/**
+ * ath11k_qmi_abort_txns() - end the waits for QMI responses
+ * @ab: device
+ *
+ * Called after ATH11K_FLAG_FW_DOWN is set. The waiters in
+ * ath11k_qmi_txn_wait() return -ESHUTDOWN, and new ones are not started.
+ */
+void ath11k_qmi_abort_txns(struct ath11k_base *ab)
+{
+	struct ath11k_qmi_txn_waiter *waiter;
+
+	spin_lock(&ab->qmi.txn_wait_lock);
+	list_for_each_entry(waiter, &ab->qmi.txn_waiters, list)
+		complete(&waiter->txn->completion);
+	spin_unlock(&ab->qmi.txn_wait_lock);
+}
+
 /* clang stack usage explodes if this is inlined */
 static noinline_for_stack
 int ath11k_qmi_host_cap_send(struct ath11k_base *ab)
@@ -1760,12 +1809,12 @@ int ath11k_qmi_host_cap_send(struct ath11k_base *ab)
 
 	ath11k_dbg(ab, ATH11K_DBG_QMI, "host cap request\n");
 
-	ret = qmi_txn_init(&ab->qmi.handle, &txn,
+	ret = qmi_txn_init(ab->qmi.handle, &txn,
 			   qmi_wlanfw_host_cap_resp_msg_v01_ei, &resp);
 	if (ret < 0)
 		goto out;
 
-	ret = qmi_send_request(&ab->qmi.handle, NULL, &txn,
+	ret = qmi_send_request(ab->qmi.handle, NULL, &txn,
 			       QMI_WLANFW_HOST_CAP_REQ_V01,
 			       QMI_WLANFW_HOST_CAP_REQ_MSG_V01_MAX_LEN,
 			       qmi_wlanfw_host_cap_req_msg_v01_ei, &req);
@@ -1775,7 +1824,7 @@ int ath11k_qmi_host_cap_send(struct ath11k_base *ab)
 		goto out;
 	}
 
-	ret = qmi_txn_wait(&txn, msecs_to_jiffies(ATH11K_QMI_WLANFW_TIMEOUT_MS));
+	ret = ath11k_qmi_txn_wait(ab, &txn);
 	if (ret < 0)
 		goto out;
 
@@ -1794,7 +1843,7 @@ static int ath11k_qmi_fw_ind_register_send(struct ath11k_base *ab)
 {
 	struct qmi_wlanfw_ind_register_req_msg_v01 *req;
 	struct qmi_wlanfw_ind_register_resp_msg_v01 *resp;
-	struct qmi_handle *handle = &ab->qmi.handle;
+	struct qmi_handle *handle = ab->qmi.handle;
 	struct qmi_txn txn;
 	int ret;
 
@@ -1838,7 +1887,7 @@ static int ath11k_qmi_fw_ind_register_send(struct ath11k_base *ab)
 
 	ath11k_dbg(ab, ATH11K_DBG_QMI, "indication register request\n");
 
-	ret = qmi_send_request(&ab->qmi.handle, NULL, &txn,
+	ret = qmi_send_request(ab->qmi.handle, NULL, &txn,
 			       QMI_WLANFW_IND_REGISTER_REQ_V01,
 			       QMI_WLANFW_IND_REGISTER_REQ_MSG_V01_MAX_LEN,
 			       qmi_wlanfw_ind_register_req_msg_v01_ei, req);
@@ -1849,7 +1898,7 @@ static int ath11k_qmi_fw_ind_register_send(struct ath11k_base *ab)
 		goto out;
 	}
 
-	ret = qmi_txn_wait(&txn, msecs_to_jiffies(ATH11K_QMI_WLANFW_TIMEOUT_MS));
+	ret = ath11k_qmi_txn_wait(ab, &txn);
 	if (ret < 0) {
 		ath11k_warn(ab, "failed to register fw indication: %d\n", ret);
 		goto out;
@@ -1911,7 +1960,7 @@ static int ath11k_qmi_respond_fw_mem_request(struct ath11k_base *ab)
 		}
 	}
 
-	ret = qmi_txn_init(&ab->qmi.handle, &txn,
+	ret = qmi_txn_init(ab->qmi.handle, &txn,
 			   qmi_wlanfw_respond_mem_resp_msg_v01_ei, &resp);
 	if (ret < 0)
 		goto out;
@@ -1919,7 +1968,7 @@ static int ath11k_qmi_respond_fw_mem_request(struct ath11k_base *ab)
 	ath11k_dbg(ab, ATH11K_DBG_QMI, "respond memory request delayed %i\n",
 		   delayed);
 
-	ret = qmi_send_request(&ab->qmi.handle, NULL, &txn,
+	ret = qmi_send_request(ab->qmi.handle, NULL, &txn,
 			       QMI_WLANFW_RESPOND_MEM_REQ_V01,
 			       QMI_WLANFW_RESPOND_MEM_REQ_MSG_V01_MAX_LEN,
 			       qmi_wlanfw_respond_mem_req_msg_v01_ei, req);
@@ -1930,7 +1979,7 @@ static int ath11k_qmi_respond_fw_mem_request(struct ath11k_base *ab)
 		goto out;
 	}
 
-	ret = qmi_txn_wait(&txn, msecs_to_jiffies(ATH11K_QMI_WLANFW_TIMEOUT_MS));
+	ret = ath11k_qmi_txn_wait(ab, &txn);
 	if (ret < 0) {
 		ath11k_warn(ab, "failed to wait qmi memory request: %d\n", ret);
 		goto out;
@@ -2129,12 +2178,12 @@ static int ath11k_qmi_request_device_info(struct ath11k_base *ab)
 	if (!ab->hw_params.hybrid_bus_type)
 		return 0;
 
-	ret = qmi_txn_init(&ab->qmi.handle, &txn,
+	ret = qmi_txn_init(ab->qmi.handle, &txn,
 			   qmi_wlfw_device_info_resp_msg_v01_ei, &resp);
 	if (ret < 0)
 		goto out;
 
-	ret = qmi_send_request(&ab->qmi.handle, NULL, &txn,
+	ret = qmi_send_request(ab->qmi.handle, NULL, &txn,
 			       QMI_WLANFW_DEVICE_INFO_REQ_V01,
 			       QMI_WLANFW_DEVICE_INFO_REQ_MSG_V01_MAX_LEN,
 			       qmi_wlanfw_device_info_req_msg_v01_ei, &req);
@@ -2145,7 +2194,7 @@ static int ath11k_qmi_request_device_info(struct ath11k_base *ab)
 		goto out;
 	}
 
-	ret = qmi_txn_wait(&txn, msecs_to_jiffies(ATH11K_QMI_WLANFW_TIMEOUT_MS));
+	ret = ath11k_qmi_txn_wait(ab, &txn);
 	if (ret < 0) {
 		ath11k_warn(ab, "failed to wait qmi target device info request: %d\n",
 			    ret);
@@ -2207,14 +2256,14 @@ static int ath11k_qmi_request_target_cap(struct ath11k_base *ab)
 	memset(&req, 0, sizeof(req));
 	memset(&resp, 0, sizeof(resp));
 
-	ret = qmi_txn_init(&ab->qmi.handle, &txn, qmi_wlanfw_cap_resp_msg_v01_ei,
+	ret = qmi_txn_init(ab->qmi.handle, &txn, qmi_wlanfw_cap_resp_msg_v01_ei,
 			   &resp);
 	if (ret < 0)
 		goto out;
 
 	ath11k_dbg(ab, ATH11K_DBG_QMI, "target cap request\n");
 
-	ret = qmi_send_request(&ab->qmi.handle, NULL, &txn,
+	ret = qmi_send_request(ab->qmi.handle, NULL, &txn,
 			       QMI_WLANFW_CAP_REQ_V01,
 			       QMI_WLANFW_CAP_REQ_MSG_V01_MAX_LEN,
 			       qmi_wlanfw_cap_req_msg_v01_ei, &req);
@@ -2225,7 +2274,7 @@ static int ath11k_qmi_request_target_cap(struct ath11k_base *ab)
 		goto out;
 	}
 
-	ret = qmi_txn_wait(&txn, msecs_to_jiffies(ATH11K_QMI_WLANFW_TIMEOUT_MS));
+	ret = ath11k_qmi_txn_wait(ab, &txn);
 	if (ret < 0) {
 		ath11k_warn(ab, "failed to wait qmi cap request: %d\n", ret);
 		goto out;
@@ -2356,7 +2405,7 @@ static int ath11k_qmi_load_file_target_mem(struct ath11k_base *ab,
 			memcpy_toio(bdf_addr, temp, len);
 		}
 
-		ret = qmi_txn_init(&ab->qmi.handle, &txn,
+		ret = qmi_txn_init(ab->qmi.handle, &txn,
 				   qmi_wlanfw_bdf_download_resp_msg_v01_ei,
 				   &resp);
 		if (ret < 0)
@@ -2365,7 +2414,7 @@ static int ath11k_qmi_load_file_target_mem(struct ath11k_base *ab,
 		ath11k_dbg(ab, ATH11K_DBG_QMI, "bdf download req fixed addr type %d\n",
 			   type);
 
-		ret = qmi_send_request(&ab->qmi.handle, NULL, &txn,
+		ret = qmi_send_request(ab->qmi.handle, NULL, &txn,
 				       QMI_WLANFW_BDF_DOWNLOAD_REQ_V01,
 				       QMI_WLANFW_BDF_DOWNLOAD_REQ_MSG_V01_MAX_LEN,
 				       qmi_wlanfw_bdf_download_req_msg_v01_ei, req);
@@ -2374,7 +2423,7 @@ static int ath11k_qmi_load_file_target_mem(struct ath11k_base *ab,
 			goto err_iounmap;
 		}
 
-		ret = qmi_txn_wait(&txn, msecs_to_jiffies(ATH11K_QMI_WLANFW_TIMEOUT_MS));
+		ret = ath11k_qmi_txn_wait(ab, &txn);
 		if (ret < 0) {
 			ath11k_warn(ab, "failed to wait board file download request: %d\n",
 				    ret);
@@ -2603,14 +2652,14 @@ int ath11k_qmi_wlanfw_m3_info_send(struct ath11k_base *ab)
 		req.size = 0;
 	}
 
-	ret = qmi_txn_init(&ab->qmi.handle, &txn,
+	ret = qmi_txn_init(ab->qmi.handle, &txn,
 			   qmi_wlanfw_m3_info_resp_msg_v01_ei, &resp);
 	if (ret < 0)
 		goto out;
 
 	ath11k_dbg(ab, ATH11K_DBG_QMI, "m3 info req\n");
 
-	ret = qmi_send_request(&ab->qmi.handle, NULL, &txn,
+	ret = qmi_send_request(ab->qmi.handle, NULL, &txn,
 			       QMI_WLANFW_M3_INFO_REQ_V01,
 			       QMI_WLANFW_M3_INFO_REQ_MSG_V01_MAX_MSG_LEN,
 			       qmi_wlanfw_m3_info_req_msg_v01_ei, &req);
@@ -2621,7 +2670,7 @@ int ath11k_qmi_wlanfw_m3_info_send(struct ath11k_base *ab)
 		goto out;
 	}
 
-	ret = qmi_txn_wait(&txn, msecs_to_jiffies(ATH11K_QMI_WLANFW_TIMEOUT_MS));
+	ret = ath11k_qmi_txn_wait(ab, &txn);
 	if (ret < 0) {
 		ath11k_warn(ab, "failed to wait m3 information request: %d\n", ret);
 		goto out;
@@ -2652,14 +2701,14 @@ static int ath11k_qmi_wlanfw_mode_send(struct ath11k_base *ab,
 	req.hw_debug_valid = 1;
 	req.hw_debug = 0;
 
-	ret = qmi_txn_init(&ab->qmi.handle, &txn,
+	ret = qmi_txn_init(ab->qmi.handle, &txn,
 			   qmi_wlanfw_wlan_mode_resp_msg_v01_ei, &resp);
 	if (ret < 0)
 		goto out;
 
 	ath11k_dbg(ab, ATH11K_DBG_QMI, "wlan mode req mode %d\n", mode);
 
-	ret = qmi_send_request(&ab->qmi.handle, NULL, &txn,
+	ret = qmi_send_request(ab->qmi.handle, NULL, &txn,
 			       QMI_WLANFW_WLAN_MODE_REQ_V01,
 			       QMI_WLANFW_WLAN_MODE_REQ_MSG_V01_MAX_LEN,
 			       qmi_wlanfw_wlan_mode_req_msg_v01_ei, &req);
@@ -2670,7 +2719,7 @@ static int ath11k_qmi_wlanfw_mode_send(struct ath11k_base *ab,
 		goto out;
 	}
 
-	ret = qmi_txn_wait(&txn, msecs_to_jiffies(ATH11K_QMI_WLANFW_TIMEOUT_MS));
+	ret = ath11k_qmi_txn_wait(ab, &txn);
 	if (ret < 0) {
 		if (mode == ATH11K_FIRMWARE_MODE_OFF && ret == -ENETRESET) {
 			ath11k_warn(ab, "WLFW service is dis-connected\n");
@@ -2747,14 +2796,14 @@ static int ath11k_qmi_wlanfw_wlan_cfg_send(struct ath11k_base *ab)
 		req->shadow_reg_v2_valid = 0;
 	}
 
-	ret = qmi_txn_init(&ab->qmi.handle, &txn,
+	ret = qmi_txn_init(ab->qmi.handle, &txn,
 			   qmi_wlanfw_wlan_cfg_resp_msg_v01_ei, &resp);
 	if (ret < 0)
 		goto out;
 
 	ath11k_dbg(ab, ATH11K_DBG_QMI, "wlan cfg req\n");
 
-	ret = qmi_send_request(&ab->qmi.handle, NULL, &txn,
+	ret = qmi_send_request(ab->qmi.handle, NULL, &txn,
 			       QMI_WLANFW_WLAN_CFG_REQ_V01,
 			       QMI_WLANFW_WLAN_CFG_REQ_MSG_V01_MAX_LEN,
 			       qmi_wlanfw_wlan_cfg_req_msg_v01_ei, req);
@@ -2765,7 +2814,7 @@ static int ath11k_qmi_wlanfw_wlan_cfg_send(struct ath11k_base *ab)
 		goto out;
 	}
 
-	ret = qmi_txn_wait(&txn, msecs_to_jiffies(ATH11K_QMI_WLANFW_TIMEOUT_MS));
+	ret = ath11k_qmi_txn_wait(ab, &txn);
 	if (ret < 0) {
 		ath11k_warn(ab, "failed to wait wlan config request: %d\n", ret);
 		goto out;
@@ -2793,12 +2842,12 @@ static int ath11k_qmi_wlanfw_wlan_ini_send(struct ath11k_base *ab, bool enable)
 	req.enablefwlog_valid = true;
 	req.enablefwlog = enable ? 1 : 0;
 
-	ret = qmi_txn_init(&ab->qmi.handle, &txn,
+	ret = qmi_txn_init(ab->qmi.handle, &txn,
 			   qmi_wlanfw_wlan_ini_resp_msg_v01_ei, &resp);
 	if (ret < 0)
 		goto out;
 
-	ret = qmi_send_request(&ab->qmi.handle, NULL, &txn,
+	ret = qmi_send_request(ab->qmi.handle, NULL, &txn,
 			       QMI_WLANFW_WLAN_INI_REQ_V01,
 			       QMI_WLANFW_WLAN_INI_REQ_MSG_V01_MAX_LEN,
 			       qmi_wlanfw_wlan_ini_req_msg_v01_ei, &req);
@@ -2809,7 +2858,7 @@ static int ath11k_qmi_wlanfw_wlan_ini_send(struct ath11k_base *ab, bool enable)
 		goto out;
 	}
 
-	ret = qmi_txn_wait(&txn, msecs_to_jiffies(ATH11K_QMI_WLANFW_TIMEOUT_MS));
+	ret = ath11k_qmi_txn_wait(ab, &txn);
 	if (ret < 0) {
 		ath11k_warn(ab, "qmi failed wlan ini request, err = %d\n", ret);
 		goto out;
@@ -2831,6 +2880,9 @@ void ath11k_qmi_firmware_stop(struct ath11k_base *ab)
 
 	ath11k_dbg(ab, ATH11K_DBG_QMI, "firmware stop\n");
 
+	if (test_bit(ATH11K_FLAG_FW_DOWN, &ab->dev_flags))
+		return;
+
 	ret = ath11k_qmi_wlanfw_mode_send(ab, ATH11K_FIRMWARE_MODE_OFF);
 	if (ret < 0) {
 		ath11k_warn(ab, "qmi failed to send wlan mode off: %d\n", ret);
@@ -2844,6 +2896,9 @@ int ath11k_qmi_firmware_start(struct ath11k_base *ab,
 	int ret;
 
 	ath11k_dbg(ab, ATH11K_DBG_QMI, "firmware start\n");
+
+	if (test_bit(ATH11K_FLAG_FW_DOWN, &ab->dev_flags))
+		return -ESHUTDOWN;
 
 	if (ab->hw_params.fw_wmi_diag_event) {
 		ret = ath11k_qmi_wlanfw_wlan_ini_send(ab, true);
@@ -2909,7 +2964,8 @@ static int ath11k_qmi_process_coldboot_calibration(struct ath11k_base *ab)
 	ath11k_dbg(ab, ATH11K_DBG_QMI, "Coldboot calibration wait started\n");
 
 	time_left = wait_event_timeout(ab->qmi.cold_boot_waitq,
-				       (ab->qmi.cal_done  == 1),
+				       (ab->qmi.cal_done  == 1 ||
+					test_bit(ATH11K_FLAG_FW_DOWN, &ab->dev_flags)),
 				       ATH11K_COLD_BOOT_FW_RESET_DELAY);
 	if (time_left <= 0) {
 		ath11k_warn(ab, "coldboot calibration timed out\n");
@@ -2921,11 +2977,17 @@ static int ath11k_qmi_process_coldboot_calibration(struct ath11k_base *ab)
 	return 0;
 }
 
+static struct ath11k_qmi_client *ath11k_qmi_client(struct qmi_handle *qmi_hdl)
+{
+	return container_of(qmi_hdl, struct ath11k_qmi_client, handle);
+}
+
 static int
-ath11k_qmi_driver_event_post(struct ath11k_qmi *qmi,
+ath11k_qmi_driver_event_post(struct ath11k_qmi_client *client,
 			     enum ath11k_qmi_event_type type,
 			     void *data)
 {
+	struct ath11k_qmi *qmi = client->qmi;
 	struct ath11k_qmi_driver_event *event;
 
 	event = kzalloc_obj(*event, GFP_ATOMIC);
@@ -2936,6 +2998,7 @@ ath11k_qmi_driver_event_post(struct ath11k_qmi *qmi,
 	event->data = data;
 
 	spin_lock(&qmi->event_lock);
+	event->gen = client->gen;
 	list_add_tail(&event->list, &qmi->event_list);
 	spin_unlock(&qmi->event_lock);
 
@@ -3023,7 +3086,8 @@ static void ath11k_qmi_msg_mem_request_cb(struct qmi_handle *qmi_hdl,
 					  struct qmi_txn *txn,
 					  const void *data)
 {
-	struct ath11k_qmi *qmi = container_of(qmi_hdl, struct ath11k_qmi, handle);
+	struct ath11k_qmi_client *client = ath11k_qmi_client(qmi_hdl);
+	struct ath11k_qmi *qmi = client->qmi;
 	struct ath11k_base *ab = qmi->ab;
 	const struct qmi_wlanfw_request_mem_ind_msg_v01 *msg = data;
 	int i, ret;
@@ -3061,7 +3125,7 @@ static void ath11k_qmi_msg_mem_request_cb(struct qmi_handle *qmi_hdl,
 		}
 	}
 
-	ath11k_qmi_driver_event_post(qmi, ATH11K_QMI_EVENT_REQUEST_MEM, NULL);
+	ath11k_qmi_driver_event_post(client, ATH11K_QMI_EVENT_REQUEST_MEM, NULL);
 }
 
 static void ath11k_qmi_msg_mem_ready_cb(struct qmi_handle *qmi_hdl,
@@ -3069,11 +3133,12 @@ static void ath11k_qmi_msg_mem_ready_cb(struct qmi_handle *qmi_hdl,
 					struct qmi_txn *txn,
 					const void *decoded)
 {
-	struct ath11k_qmi *qmi = container_of(qmi_hdl, struct ath11k_qmi, handle);
+	struct ath11k_qmi_client *client = ath11k_qmi_client(qmi_hdl);
+	struct ath11k_qmi *qmi = client->qmi;
 	struct ath11k_base *ab = qmi->ab;
 
 	ath11k_dbg(ab, ATH11K_DBG_QMI, "firmware memory ready indication\n");
-	ath11k_qmi_driver_event_post(qmi, ATH11K_QMI_EVENT_FW_MEM_READY, NULL);
+	ath11k_qmi_driver_event_post(client, ATH11K_QMI_EVENT_FW_MEM_READY, NULL);
 }
 
 static void ath11k_qmi_msg_fw_ready_cb(struct qmi_handle *qmi_hdl,
@@ -3081,7 +3146,8 @@ static void ath11k_qmi_msg_fw_ready_cb(struct qmi_handle *qmi_hdl,
 				       struct qmi_txn *txn,
 				       const void *decoded)
 {
-	struct ath11k_qmi *qmi = container_of(qmi_hdl, struct ath11k_qmi, handle);
+	struct ath11k_qmi_client *client = ath11k_qmi_client(qmi_hdl);
+	struct ath11k_qmi *qmi = client->qmi;
 	struct ath11k_base *ab = qmi->ab;
 
 	ath11k_dbg(ab, ATH11K_DBG_QMI, "firmware ready\n");
@@ -3091,7 +3157,7 @@ static void ath11k_qmi_msg_fw_ready_cb(struct qmi_handle *qmi_hdl,
 		wake_up(&ab->qmi.cold_boot_waitq);
 	}
 
-	ath11k_qmi_driver_event_post(qmi, ATH11K_QMI_EVENT_FW_READY, NULL);
+	ath11k_qmi_driver_event_post(client, ATH11K_QMI_EVENT_FW_READY, NULL);
 }
 
 static void ath11k_qmi_msg_cold_boot_cal_done_cb(struct qmi_handle *qmi_hdl,
@@ -3099,8 +3165,8 @@ static void ath11k_qmi_msg_cold_boot_cal_done_cb(struct qmi_handle *qmi_hdl,
 						 struct qmi_txn *txn,
 						 const void *decoded)
 {
-	struct ath11k_qmi *qmi = container_of(qmi_hdl,
-					      struct ath11k_qmi, handle);
+	struct ath11k_qmi_client *client = ath11k_qmi_client(qmi_hdl);
+	struct ath11k_qmi *qmi = client->qmi;
 	struct ath11k_base *ab = qmi->ab;
 
 	ab->qmi.cal_done = 1;
@@ -3113,11 +3179,11 @@ static void ath11k_qmi_msg_fw_init_done_cb(struct qmi_handle *qmi_hdl,
 					   struct qmi_txn *txn,
 					   const void *decoded)
 {
-	struct ath11k_qmi *qmi = container_of(qmi_hdl,
-					      struct ath11k_qmi, handle);
+	struct ath11k_qmi_client *client = ath11k_qmi_client(qmi_hdl);
+	struct ath11k_qmi *qmi = client->qmi;
 	struct ath11k_base *ab = qmi->ab;
 
-	ath11k_qmi_driver_event_post(qmi, ATH11K_QMI_EVENT_FW_INIT_DONE, NULL);
+	ath11k_qmi_driver_event_post(client, ATH11K_QMI_EVENT_FW_INIT_DONE, NULL);
 	ath11k_dbg(ab, ATH11K_DBG_QMI, "firmware init done\n");
 }
 
@@ -3167,7 +3233,8 @@ static const struct qmi_msg_handler ath11k_qmi_msg_handlers[] = {
 static int ath11k_qmi_ops_new_server(struct qmi_handle *qmi_hdl,
 				     struct qmi_service *service)
 {
-	struct ath11k_qmi *qmi = container_of(qmi_hdl, struct ath11k_qmi, handle);
+	struct ath11k_qmi_client *client = ath11k_qmi_client(qmi_hdl);
+	struct ath11k_qmi *qmi = client->qmi;
 	struct ath11k_base *ab = qmi->ab;
 	struct sockaddr_qrtr *sq = &qmi->sq;
 	int ret;
@@ -3184,7 +3251,7 @@ static int ath11k_qmi_ops_new_server(struct qmi_handle *qmi_hdl,
 	}
 
 	ath11k_dbg(ab, ATH11K_DBG_QMI, "wifi fw qmi service connected\n");
-	ath11k_qmi_driver_event_post(qmi, ATH11K_QMI_EVENT_SERVER_ARRIVE, NULL);
+	ath11k_qmi_driver_event_post(client, ATH11K_QMI_EVENT_SERVER_ARRIVE, NULL);
 
 	return ret;
 }
@@ -3192,11 +3259,12 @@ static int ath11k_qmi_ops_new_server(struct qmi_handle *qmi_hdl,
 static void ath11k_qmi_ops_del_server(struct qmi_handle *qmi_hdl,
 				      struct qmi_service *service)
 {
-	struct ath11k_qmi *qmi = container_of(qmi_hdl, struct ath11k_qmi, handle);
+	struct ath11k_qmi_client *client = ath11k_qmi_client(qmi_hdl);
+	struct ath11k_qmi *qmi = client->qmi;
 	struct ath11k_base *ab = qmi->ab;
 
 	ath11k_dbg(ab, ATH11K_DBG_QMI, "wifi fw del server\n");
-	ath11k_qmi_driver_event_post(qmi, ATH11K_QMI_EVENT_SERVER_EXIT, NULL);
+	ath11k_qmi_driver_event_post(client, ATH11K_QMI_EVENT_SERVER_EXIT, NULL);
 }
 
 static const struct qmi_ops ath11k_qmi_ops = {
@@ -3204,12 +3272,42 @@ static const struct qmi_ops ath11k_qmi_ops = {
 	.del_server = ath11k_qmi_ops_del_server,
 };
 
+/*
+ * A firmware that goes down is not talked to any more, see
+ * ath11k_qmi_firmware_going_down(). A server exit is handled from any
+ * client: it reports a firmware that is gone, and its handling sets
+ * CRASH_FLUSH and RECOVERY and runs ath11k_core_pre_reconfigure_recovery(),
+ * which stop the host's use of that firmware and wake its waiters without
+ * sending anything to a firmware. Only a server found by the client that
+ * ath11k_qmi_firmware_went_down() started afterwards belongs to the next
+ * firmware, and its arrival ends ATH11K_FLAG_FW_DOWN.
+ */
+static bool ath11k_qmi_event_stale(struct ath11k_qmi *qmi,
+				   struct ath11k_qmi_driver_event *event)
+{
+	struct ath11k_base *ab = qmi->ab;
+
+	lockdep_assert_held(&qmi->event_lock);
+
+	if (event->type == ATH11K_QMI_EVENT_SERVER_EXIT)
+		return false;
+
+	if (qmi->stopping || event->gen != qmi->gen)
+		return true;
+
+	if (event->type == ATH11K_QMI_EVENT_SERVER_ARRIVE)
+		clear_bit(ATH11K_FLAG_FW_DOWN, &ab->dev_flags);
+
+	return test_bit(ATH11K_FLAG_FW_DOWN, &ab->dev_flags);
+}
+
 static void ath11k_qmi_driver_event_work(struct work_struct *work)
 {
 	struct ath11k_qmi *qmi = container_of(work, struct ath11k_qmi,
 					      event_work);
 	struct ath11k_qmi_driver_event *event;
 	struct ath11k_base *ab = qmi->ab;
+	bool stale;
 	int ret;
 
 	spin_lock(&qmi->event_lock);
@@ -3217,11 +3315,19 @@ static void ath11k_qmi_driver_event_work(struct work_struct *work)
 		event = list_first_entry(&qmi->event_list,
 					 struct ath11k_qmi_driver_event, list);
 		list_del(&event->list);
+		stale = ath11k_qmi_event_stale(qmi, event);
 		spin_unlock(&qmi->event_lock);
 
 		if (test_bit(ATH11K_FLAG_UNREGISTERING, &ab->dev_flags)) {
 			kfree(event);
 			return;
+		}
+
+		if (stale) {
+			ath11k_dbg(ab, ATH11K_DBG_QMI,
+				   "drop event %d of a firmware that went down\n",
+				   event->type);
+			goto next;
 		}
 
 		switch (event->type) {
@@ -3309,14 +3415,52 @@ static void ath11k_qmi_driver_event_work(struct work_struct *work)
 			ath11k_warn(ab, "invalid qmi event type: %d", event->type);
 			break;
 		}
+next:
 		kfree(event);
 		spin_lock(&qmi->event_lock);
 	}
 	spin_unlock(&qmi->event_lock);
 }
 
+/*
+ * Makes @client current. stopping is left as it is: only
+ * ath11k_qmi_firmware_going_down() and ath11k_qmi_firmware_went_down()
+ * change it, under event_lock.
+ */
+static void ath11k_qmi_set_client(struct ath11k_qmi *qmi,
+				  struct ath11k_qmi_client *client,
+				  bool clear_stopping)
+{
+	lockdep_assert_held(&qmi->client_lock);
+
+	spin_lock(&qmi->event_lock);
+	qmi->handle = &client->handle;
+	qmi->gen = client->gen;
+	if (clear_stopping)
+		qmi->stopping = false;
+	spin_unlock(&qmi->event_lock);
+}
+
+/**
+ * ath11k_qmi_init_state() - initialise the QMI state used by the bus
+ * @ab: device
+ *
+ * Sets up the locks, lists and works that ath11k_qmi_firmware_going_down() and
+ * ath11k_qmi_firmware_went_down() use, before the bus can call them.
+ */
+void ath11k_qmi_init_state(struct ath11k_base *ab)
+{
+	INIT_LIST_HEAD(&ab->qmi.event_list);
+	spin_lock_init(&ab->qmi.event_lock);
+	INIT_WORK(&ab->qmi.event_work, ath11k_qmi_driver_event_work);
+	spin_lock_init(&ab->qmi.txn_wait_lock);
+	INIT_LIST_HEAD(&ab->qmi.txn_waiters);
+	mutex_init(&ab->qmi.client_lock);
+}
+
 int ath11k_qmi_init_service(struct ath11k_base *ab)
 {
+	struct ath11k_qmi_client *client = &ab->qmi.clients[0];
 	int ret;
 
 	memset(&ab->qmi.target, 0, sizeof(struct target_info));
@@ -3324,46 +3468,152 @@ int ath11k_qmi_init_service(struct ath11k_base *ab)
 	ab->qmi.ab = ab;
 
 	ab->qmi.target_mem_mode = ab->hw_params.fw_mem_mode;
-	ret = qmi_handle_init(&ab->qmi.handle, ATH11K_QMI_RESP_LEN_MAX,
-			      &ath11k_qmi_ops, ath11k_qmi_msg_handlers);
-	if (ret < 0) {
-		ath11k_warn(ab, "failed to initialize qmi handle: %d\n", ret);
-		return ret;
-	}
 
 	ab->qmi.event_wq = alloc_ordered_workqueue("ath11k_qmi_driver_event", 0);
 	if (!ab->qmi.event_wq) {
 		ath11k_err(ab, "failed to allocate workqueue\n");
-		ret = -EFAULT;
-		goto err_release_handle;
+		return -EFAULT;
 	}
 
-	INIT_LIST_HEAD(&ab->qmi.event_list);
-	spin_lock_init(&ab->qmi.event_lock);
-	INIT_WORK(&ab->qmi.event_work, ath11k_qmi_driver_event_work);
+	mutex_lock(&ab->qmi.client_lock);
 
-	ret = qmi_add_lookup(&ab->qmi.handle, QMI_SERVICE_ID_WLFW,
+	client->qmi = &ab->qmi;
+	client->gen = ab->qmi.last_gen;
+	ret = qmi_handle_init(&client->handle, ATH11K_QMI_RESP_LEN_MAX,
+			      &ath11k_qmi_ops, ath11k_qmi_msg_handlers);
+	if (ret < 0) {
+		ath11k_warn(ab, "failed to initialize qmi handle: %d\n", ret);
+		goto err_unlock;
+	}
+
+	/*
+	 * The lookup is sent under client_lock: if a shutdown notification
+	 * started before it, ath11k_qmi_firmware_went_down() takes the lock
+	 * after it and restarts this client; stopping, set under event_lock,
+	 * keeps the client's events dropped until then.
+	 */
+	ath11k_qmi_set_client(&ab->qmi, client, false);
+
+	ret = qmi_add_lookup(&client->handle, QMI_SERVICE_ID_WLFW,
 			     ATH11K_QMI_WLFW_SERVICE_VERS_V01,
 			     ab->qmi.service_ins_id);
 	if (ret < 0) {
 		ath11k_warn(ab, "failed to add qmi lookup: %d\n", ret);
-		destroy_workqueue(ab->qmi.event_wq);
-		goto err_release_handle;
+		qmi_handle_release(&client->handle);
+		goto err_unlock;
 	}
 
-	return ret;
+	ab->qmi.client_live = true;
+	mutex_unlock(&ab->qmi.client_lock);
 
-err_release_handle:
-	qmi_handle_release(&ab->qmi.handle);
+	return 0;
+
+err_unlock:
+	mutex_unlock(&ab->qmi.client_lock);
+	destroy_workqueue(ab->qmi.event_wq);
 
 	return ret;
 }
+
+/**
+ * ath11k_qmi_firmware_going_down() - stop handling events of the firmware
+ * @ab: device
+ *
+ * Sets ATH11K_FLAG_FW_DOWN. From now on only server exits are handled, until
+ * ath11k_qmi_firmware_went_down() started a new client and that client found
+ * the server of the next firmware.
+ */
+void ath11k_qmi_firmware_going_down(struct ath11k_base *ab)
+{
+	spin_lock(&ab->qmi.event_lock);
+	ab->qmi.stopping = true;
+	set_bit(ATH11K_FLAG_FW_DOWN, &ab->dev_flags);
+	spin_unlock(&ab->qmi.event_lock);
+}
+
+/**
+ * ath11k_qmi_firmware_went_down() - start the QMI client for the next firmware
+ * @ab: device
+ *
+ * Called after ath11k_qmi_firmware_going_down(), once the transport of the
+ * firmware is gone. The QRTR name server has then been told that the node of
+ * that firmware is gone before the lookup of the new client reaches it, so
+ * the new client only finds servers of a firmware started later. Releasing
+ * the old client afterwards reports the exit of a server it knew.
+ *
+ * The old client can still receive an arrival of the firmware that went
+ * down, so it is never used for the next firmware: if the new client cannot
+ * be set up, every event other than a server exit stays dropped and
+ * ATH11K_FLAG_FW_DOWN stays set until a later shutdown notification sets one
+ * up. Without any client, before
+ * ath11k_qmi_init_service() or after ath11k_qmi_deinit_service(), there is
+ * nothing to restart; a client set up later sends its lookup after this.
+ *
+ * Context: process context, not from the QMI event work.
+ */
+void ath11k_qmi_firmware_went_down(struct ath11k_base *ab)
+{
+	struct ath11k_qmi *qmi = &ab->qmi;
+	struct ath11k_qmi_client *old, *next;
+	bool stopping;
+	int ret;
+
+	mutex_lock(&qmi->client_lock);
+
+	spin_lock(&qmi->event_lock);
+	stopping = qmi->stopping;
+	if (!qmi->client_live)
+		qmi->stopping = false;
+	spin_unlock(&qmi->event_lock);
+
+	if (!stopping || !qmi->client_live)
+		goto unlock;
+
+	old = ath11k_qmi_client(qmi->handle);
+	next = old == &qmi->clients[0] ? &qmi->clients[1] : &qmi->clients[0];
+	next->qmi = qmi;
+	next->gen = ++qmi->last_gen;
+
+	ret = qmi_handle_init(&next->handle, ATH11K_QMI_RESP_LEN_MAX,
+			      &ath11k_qmi_ops, ath11k_qmi_msg_handlers);
+	if (ret < 0) {
+		ath11k_err(ab, "failed to initialize qmi handle, staying down: %d\n",
+			   ret);
+		goto unlock;
+	}
+
+	ret = qmi_add_lookup(&next->handle, QMI_SERVICE_ID_WLFW,
+			     ATH11K_QMI_WLFW_SERVICE_VERS_V01,
+			     qmi->service_ins_id);
+	if (ret < 0) {
+		ath11k_err(ab, "failed to add qmi lookup, staying down: %d\n",
+			   ret);
+		qmi_handle_release(&next->handle);
+		goto unlock;
+	}
+
+	/*
+	 * The next firmware is started only after this notification returns,
+	 * so no event of the new client is posted before it is current.
+	 */
+	ath11k_qmi_set_client(qmi, next, true);
+	qmi_handle_release(&old->handle);
+
+unlock:
+	mutex_unlock(&qmi->client_lock);
+}
+EXPORT_SYMBOL(ath11k_qmi_firmware_went_down);
 
 void ath11k_qmi_deinit_service(struct ath11k_base *ab)
 {
 	struct ath11k_qmi_driver_event *event, *tmp;
 
-	qmi_handle_release(&ab->qmi.handle);
+	/* No client is started after this one is released */
+	mutex_lock(&ab->qmi.client_lock);
+	ab->qmi.client_live = false;
+	qmi_handle_release(ab->qmi.handle);
+	mutex_unlock(&ab->qmi.client_lock);
+
 	cancel_work_sync(&ab->qmi.event_work);
 	destroy_workqueue(ab->qmi.event_wq);
 
