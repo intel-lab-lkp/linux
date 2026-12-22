@@ -101,10 +101,6 @@ static struct workqueue_struct *memcg_wq __ro_after_init;
 static struct kmem_cache *memcg_cachep;
 static struct kmem_cache *memcg_pn_cachep;
 
-#ifdef CONFIG_CGROUP_WRITEBACK
-static DECLARE_WAIT_QUEUE_HEAD(memcg_cgwb_frn_waitq);
-#endif
-
 static inline bool task_is_dying(void)
 {
 	return tsk_is_oom_victim(current) || fatal_signal_pending(current) ||
@@ -4005,6 +4001,31 @@ void mem_cgroup_wb_stats(struct bdi_writeback *wb, unsigned long *pfilepages,
  * As being wrong occasionally doesn't matter, updates and accesses to the
  * records are lockless and racy.
  */
+static struct wb_completion *
+memcg_cgwb_frn_get_done(struct memcg_cgwb_frn *frn)
+{
+	struct wb_completion *done = READ_ONCE(frn->done);
+	struct wb_completion *new;
+
+	if (likely(done))
+		return done;
+
+	new = wb_completion_alloc_async(GFP_NOWAIT);
+	if (!new)
+		return READ_ONCE(frn->done);
+
+	/*
+	 * Release-publish the initialized wb_completion; readers rely on
+	 * address dependency from READ_ONCE(frn->done).
+	 */
+	if (try_cmpxchg_release(&frn->done, &done, new))
+		return new;
+
+	wb_completion_put(new);
+	/* Re-read via READ_ONCE() to preserve address dependency on loss. */
+	return READ_ONCE(frn->done);
+}
+
 void mem_cgroup_track_foreign_dirty_slowpath(struct folio *folio,
 					     struct bdi_writeback *wb)
 {
@@ -4023,12 +4044,15 @@ void mem_cgroup_track_foreign_dirty_slowpath(struct folio *folio,
 	 * written out.
 	 */
 	for (i = 0; i < MEMCG_CGWB_FRN_CNT; i++) {
+		struct wb_completion *done;
+
 		frn = &memcg->cgwb_frn[i];
 		if (frn->bdi_id == wb->bdi->id &&
 		    frn->memcg_id == wb->memcg_css->id)
 			break;
+		done = READ_ONCE(frn->done);
 		if (time_before64(frn->at, oldest_at) &&
-		    atomic_read(&frn->done.cnt) == 1) {
+		    (!done || atomic_read(&done->cnt) == 1)) {
 			oldest = i;
 			oldest_at = frn->at;
 		}
@@ -4067,6 +4091,7 @@ void mem_cgroup_flush_foreign(struct bdi_writeback *wb)
 
 	for (i = 0; i < MEMCG_CGWB_FRN_CNT; i++) {
 		struct memcg_cgwb_frn *frn = &memcg->cgwb_frn[i];
+		struct wb_completion *done;
 
 		/*
 		 * If the record is older than dirty_expire_interval,
@@ -4074,13 +4099,18 @@ void mem_cgroup_flush_foreign(struct bdi_writeback *wb)
 		 * off again.  Also, don't start a new one if there's
 		 * already one in flight.
 		 */
-		if (time_after64(frn->at, now - intv) &&
-		    atomic_read(&frn->done.cnt) == 1) {
+		if (!time_after64(frn->at, now - intv))
+			continue;
+
+		done = memcg_cgwb_frn_get_done(frn);
+		if (!done)
+			continue;
+
+		if (atomic_read(&done->cnt) == 1) {
 			frn->at = 0;
 			trace_flush_foreign(wb, frn->bdi_id, frn->memcg_id);
 			cgroup_writeback_by_id(frn->bdi_id, frn->memcg_id,
-					       WB_REASON_FOREIGN_FLUSH,
-					       &frn->done);
+					       WB_REASON_FOREIGN_FLUSH, done);
 		}
 	}
 }
@@ -4314,7 +4344,6 @@ static struct mem_cgroup *mem_cgroup_alloc(struct mem_cgroup *parent)
 	struct memcg_vmstats_percpu __percpu *pstatc_pcpu;
 	struct mem_cgroup *memcg;
 	int node, cpu;
-	int __maybe_unused i;
 	long error;
 
 	memcg = kmem_cache_zalloc(memcg_cachep, GFP_KERNEL);
@@ -4370,9 +4399,6 @@ static struct mem_cgroup *mem_cgroup_alloc(struct mem_cgroup *parent)
 	memcg1_memcg_init(memcg);
 #ifdef CONFIG_CGROUP_WRITEBACK
 	INIT_LIST_HEAD(&memcg->cgwb_list);
-	for (i = 0; i < MEMCG_CGWB_FRN_CNT; i++)
-		memcg->cgwb_frn[i].done =
-			__WB_COMPLETION_INIT(&memcg_cgwb_frn_waitq);
 #endif
 	lru_gen_init_memcg(memcg);
 	return memcg;
@@ -4556,8 +4582,9 @@ static void mem_cgroup_css_free(struct cgroup_subsys_state *css)
 	int __maybe_unused i;
 
 #ifdef CONFIG_CGROUP_WRITEBACK
+	/* No concurrent writers remain after css release and call_rcu(). */
 	for (i = 0; i < MEMCG_CGWB_FRN_CNT; i++)
-		wb_wait_for_completion(&memcg->cgwb_frn[i].done, NULL);
+		wb_completion_put(memcg->cgwb_frn[i].done);
 #endif
 	if (cgroup_subsys_on_dfl(memory_cgrp_subsys) && !cgroup_memory_nosocket)
 		static_branch_dec(&memcg_sockets_enabled_key);

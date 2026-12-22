@@ -171,9 +171,13 @@ static void finish_writeback_work(struct wb_writeback_work *work)
 	if (done) {
 		wait_queue_head_t *waitq = done->waitq;
 
-		/* @done can't be accessed after the following dec */
-		if (atomic_dec_and_test(&done->cnt))
-			wake_up_all(waitq);
+		/* @done can't be accessed after dec unless we own the kfree */
+		if (atomic_dec_and_test(&done->cnt)) {
+			if (waitq)
+				wake_up_all(waitq);
+			else
+				kfree(done);
+		}
 	}
 }
 
@@ -216,7 +220,7 @@ static bool wb_wait_for_completion_cb(struct wb_completion *done,
 /**
  * wb_wait_for_completion - wait for completion of bdi_writeback_works
  * @done: target wb_completion
- * @bdi: bdi work items were issued to, NULL for the memcg foreign flushes
+ * @bdi: bdi work items were issued to
  *
  * Wait for one or more work items issued to @bdi with their ->done field
  * set to @done, which should have been initialized with
@@ -229,6 +233,8 @@ void wb_wait_for_completion(struct wb_completion *done,
 {
 	unsigned long timeout, waited;
 
+	if (WARN_ON_ONCE(!done->waitq))
+		return;
 	done->wait_start = jiffies;
 	atomic_dec(&done->cnt);		/* put down the initial count */
 	wait_event(*done->waitq, wb_wait_for_completion_cb(done, bdi));
@@ -242,6 +248,44 @@ void wb_wait_for_completion(struct wb_completion *done,
 }
 
 #ifdef CONFIG_CGROUP_WRITEBACK
+
+/**
+ * wb_completion_alloc_async - allocate a non-waited, self-freeing wb_completion
+ * @gfp: allocation flags
+ *
+ * Allocate a heap wb_completion with waitq == NULL and initial cnt == 1.
+ * The caller owns the initial reference and releases it via
+ * wb_completion_put() instead of wb_wait_for_completion(); the object is
+ * freed automatically once both the initial reference and all queued work
+ * items referencing it have completed.
+ *
+ * Return: pointer to the allocated wb_completion, or NULL on allocation failure.
+ */
+struct wb_completion *wb_completion_alloc_async(gfp_t gfp)
+{
+	struct wb_completion *done = kmalloc_obj(*done, gfp);
+
+	if (done)
+		*done = __WB_COMPLETION_INIT(NULL);
+	return done;
+}
+
+/**
+ * wb_completion_put - drop the initial reference on an async wb_completion
+ * @done: target wb_completion allocated by wb_completion_alloc_async()
+ *
+ * Release the caller's initial reference on a non-waited wb_completion
+ * (waitq == NULL).  If no work items are in flight, @done is freed
+ * immediately; otherwise, the last finish_writeback_work() frees it upon
+ * completion.
+ */
+void wb_completion_put(struct wb_completion *done)
+{
+	if (!done || WARN_ON_ONCE(done->waitq))
+		return;
+	if (atomic_dec_and_test(&done->cnt))
+		kfree(done);
+}
 
 /*
  * Parameters for foreign inode detection, see wbc_detach_inode() to see
@@ -2228,8 +2272,9 @@ static long writeback_sb_inodes(struct super_block *sb,
 		__writeback_single_inode(inode, &wbc);
 
 		/* Report progress to inform the hung task detector of the progress. */
-		if (work->done && work->done->progress_stamp && timeout &&
-		   (jiffies - work->done->progress_stamp) > HZ * timeout / 2)
+		if (work->done && work->done->waitq &&
+		    work->done->progress_stamp && timeout &&
+		    (jiffies - work->done->progress_stamp) > HZ * timeout / 2)
 			wake_up_all(work->done->waitq);
 
 		wbc_detach_inode(&wbc);
