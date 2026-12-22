@@ -1987,6 +1987,177 @@ static noinline void __init bench_mas_prev(struct maple_tree *mt)
 
 }
 #endif
+/*
+ * Simulate dup_mmap() encountering VM_DONTCOPY VMAs: clearing entries mid-walk
+ * with mas_store_gfp(..., NULL, ...) reshapes the duplicated tree (leaf shifts,
+ * rebalances, spanning NULL merges, height collapse, and dense-leaf collapse)
+ * while surviving entries are overwritten in place via mas_store().
+ */
+static noinline void __init check_forking_dontcopy(struct maple_tree *mt,
+						   int nr_entries)
+{
+	struct maple_tree src, newmt;
+	struct rw_semaphore src_lock, newmt_lock;
+	void *val, *old;
+	int i, ret;
+	MA_STATE(mas, &src, 0, 0);
+	MA_STATE(newmas, &newmt, 0, 0);
+
+	init_rwsem(&src_lock);
+	init_rwsem(&newmt_lock);
+
+	/* Clear entries across leaves while replacing survivors in place. */
+	mt_init_flags(&newmt, MT_FLAGS_ALLOC_RANGE | MT_FLAGS_LOCK_EXTERN);
+	mt_set_external_lock(&newmt, &newmt_lock);
+	down_write_nested(&newmt_lock, SINGLE_DEPTH_NESTING);
+
+	ret = __mt_dup(mt, &newmt, GFP_KERNEL);
+	MT_BUG_ON(&newmt, ret != 0);
+
+	mas_set(&newmas, 0);
+	mas_for_each(&newmas, val, ULONG_MAX) {
+		i = xa_to_value(val);
+		if ((i >= 10 && i <= 45) || (i % 3 == 0)) {
+			__mas_set_range(&newmas, i * 10, i * 10 + 5);
+			ret = mas_store_gfp(&newmas, NULL, GFP_KERNEL);
+			MT_BUG_ON(&newmt, ret != 0);
+			mas_pause(&newmas);
+			continue;
+		}
+		__mas_set_range(&newmas, i * 10, i * 10 + 5);
+		old = mas_store(&newmas, xa_mk_value(i + 1000));
+		MT_BUG_ON(&newmt, old != val);
+	}
+	mas_destroy(&newmas);
+	mt_validate(&newmt);
+
+	for (i = 0; i <= nr_entries; i++) {
+		val = mtree_load(&newmt, i * 10);
+		if ((i >= 10 && i <= 45) || (i % 3 == 0))
+			MT_BUG_ON(&newmt, val != NULL);
+		else
+			MT_BUG_ON(&newmt, val != xa_mk_value(i + 1000));
+	}
+	__mt_destroy(&newmt);
+	up_write(&newmt_lock);
+
+	/* Collapse duplicated tree down to a root leaf mid-fork. */
+	mt_init_flags(&newmt, MT_FLAGS_ALLOC_RANGE | MT_FLAGS_LOCK_EXTERN);
+	mt_set_external_lock(&newmt, &newmt_lock);
+	down_write_nested(&newmt_lock, SINGLE_DEPTH_NESTING);
+
+	ret = __mt_dup(mt, &newmt, GFP_KERNEL);
+	MT_BUG_ON(&newmt, ret != 0);
+
+	mas_set(&newmas, 0);
+	mas_for_each(&newmas, val, ULONG_MAX) {
+		i = xa_to_value(val);
+		if (i < nr_entries - 2) {
+			__mas_set_range(&newmas, i * 10, i * 10 + 5);
+			ret = mas_store_gfp(&newmas, NULL, GFP_KERNEL);
+			MT_BUG_ON(&newmt, ret != 0);
+			continue;
+		}
+		__mas_set_range(&newmas, i * 10, i * 10 + 5);
+		old = mas_store(&newmas, xa_mk_value(i + 2000));
+		MT_BUG_ON(&newmt, old != val);
+	}
+	mas_destroy(&newmas);
+	mt_validate(&newmt);
+
+	for (i = 0; i <= nr_entries; i++) {
+		val = mtree_load(&newmt, i * 10);
+		if (i < nr_entries - 2)
+			MT_BUG_ON(&newmt, val != NULL);
+		else
+			MT_BUG_ON(&newmt, val != xa_mk_value(i + 2000));
+	}
+	__mt_destroy(&newmt);
+	up_write(&newmt_lock);
+
+	/* Collapse duplicated range leaf into a dense leaf mid-fork. */
+	mt_init_flags(&src, MT_FLAGS_ALLOC_RANGE | MT_FLAGS_LOCK_EXTERN);
+	mt_set_external_lock(&src, &src_lock);
+	mt_init_flags(&newmt, MT_FLAGS_ALLOC_RANGE | MT_FLAGS_LOCK_EXTERN);
+	mt_set_external_lock(&newmt, &newmt_lock);
+
+	down_write(&src_lock);
+	mas_set_range(&mas, 0, 0);
+	mas_store_gfp(&mas, xa_mk_value(0), GFP_KERNEL);
+	mas_set_range(&mas, 1, 2);
+	mas_store_gfp(&mas, xa_mk_value(1), GFP_KERNEL);
+	for (i = 3; i <= 30; i++) {
+		mas_set_range(&mas, i, i);
+		mas_store_gfp(&mas, xa_mk_value(i), GFP_KERNEL);
+	}
+	mas_set_range(&mas, 31, 35);
+	mas_store_gfp(&mas, xa_mk_value(31), GFP_KERNEL);
+	for (i = 40; i <= 200; i += 10) {
+		mas_set_range(&mas, i, i + 5);
+		mas_store_gfp(&mas, xa_mk_value(i), GFP_KERNEL);
+	}
+	mas_destroy(&mas);
+
+	down_write_nested(&newmt_lock, SINGLE_DEPTH_NESTING);
+	ret = __mt_dup(&src, &newmt, GFP_KERNEL);
+	MT_BUG_ON(&newmt, ret != 0);
+
+	mas_set(&newmas, 0);
+	mas_for_each(&newmas, val, ULONG_MAX) {
+		i = xa_to_value(val);
+		if (i >= 1 && i <= 8) {
+			ret = mas_store_gfp(&newmas, NULL, GFP_KERNEL);
+			MT_BUG_ON(&newmt, ret != 0);
+			mas_pause(&newmas);
+			continue;
+		}
+		old = mas_store(&newmas, xa_mk_value(i + 500));
+		MT_BUG_ON(&newmt, old != val);
+	}
+	mas_destroy(&newmas);
+	mt_validate(&newmt);
+
+	MT_BUG_ON(&newmt, mtree_load(&newmt, 0) != xa_mk_value(500));
+	for (i = 1; i <= 8; i++)
+		MT_BUG_ON(&newmt, mtree_load(&newmt, i) != NULL);
+	for (i = 9; i <= 30; i++)
+		MT_BUG_ON(&newmt, mtree_load(&newmt, i) != xa_mk_value(i + 500));
+	MT_BUG_ON(&newmt, mtree_load(&newmt, 31) != xa_mk_value(531));
+	__mt_destroy(&newmt);
+	__mt_destroy(&src);
+	up_write(&newmt_lock);
+	up_write(&src_lock);
+
+	/* Single-entry [0, 0] root pointer replacement. */
+	mt_init_flags(&src, MT_FLAGS_ALLOC_RANGE | MT_FLAGS_LOCK_EXTERN);
+	mt_set_external_lock(&src, &src_lock);
+	mt_init_flags(&newmt, MT_FLAGS_ALLOC_RANGE | MT_FLAGS_LOCK_EXTERN);
+	mt_set_external_lock(&newmt, &newmt_lock);
+
+	down_write(&src_lock);
+	mas_set_range(&mas, 0, 0);
+	mas_store_gfp(&mas, xa_mk_value(7), GFP_KERNEL);
+	mas_destroy(&mas);
+
+	down_write_nested(&newmt_lock, SINGLE_DEPTH_NESTING);
+	ret = __mt_dup(&src, &newmt, GFP_KERNEL);
+	MT_BUG_ON(&newmt, ret != 0);
+
+	mas_set(&newmas, 0);
+	mas_for_each(&newmas, val, ULONG_MAX) {
+		MT_BUG_ON(&newmt, val != xa_mk_value(7));
+		old = mas_store(&newmas, xa_mk_value(42));
+		MT_BUG_ON(&newmt, old != val);
+	}
+	mas_destroy(&newmas);
+	mt_validate(&newmt);
+	MT_BUG_ON(&newmt, mtree_load(&newmt, 0) != xa_mk_value(42));
+	__mt_destroy(&newmt);
+	__mt_destroy(&src);
+	up_write(&newmt_lock);
+	up_write(&src_lock);
+}
+
 /* check_forking - simulate the kernel forking sequence with the tree. */
 static noinline void __init check_forking(void)
 {
@@ -2027,8 +2198,11 @@ static noinline void __init check_forking(void)
 	mas_destroy(&mas);
 	mt_validate(&newmt);
 	__mt_destroy(&newmt);
-	__mt_destroy(&mt);
 	up_write(&newmt_lock);
+
+	check_forking_dontcopy(&mt, nr_entries);
+
+	__mt_destroy(&mt);
 	up_write(&mt_lock);
 }
 
