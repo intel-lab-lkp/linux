@@ -336,10 +336,6 @@ static int vpu_isr_thread(struct vpu_core *core, u32 irq_code)
 		vpu_mbox_send_msg(core, BOOT_ADDRESS, core->fw.phys);
 		vpu_mbox_send_msg(core, INIT_DONE, 2);
 		break;
-	case VPU_IRQ_CODE_BOOT_DONE:
-		break;
-	case VPU_IRQ_CODE_SNAPSHOT_DONE:
-		break;
 	default:
 		vpu_handle_msg(core);
 		break;
@@ -401,14 +397,10 @@ void vpu_msg_delayed_work(struct work_struct *work)
 int vpu_isr(struct vpu_core *core, u32 irq)
 {
 	switch (irq) {
-	case VPU_IRQ_CODE_SYNC:
-		break;
 	case VPU_IRQ_CODE_BOOT_DONE:
-		complete(&core->cmp);
-		break;
 	case VPU_IRQ_CODE_SNAPSHOT_DONE:
 		complete(&core->cmp);
-		break;
+		return 0;
 	default:
 		break;
 	}
