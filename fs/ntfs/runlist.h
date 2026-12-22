@@ -20,8 +20,9 @@
  *
  * The last vcn (in fact the last vcn + 1) is reached when length == 0.
  *
- * When lcn == -1 this means that the count vcns starting at vcn are not
- * physically allocated (i.e. this is a hole / data is sparse).
+ * When lcn == LCN_HOLE this means that the count vcns starting at vcn are not
+ * physically allocated (i.e. this is a hole / data is sparse).  LCN_DELALLOC
+ * is a hole with clusters reserved for it.
  *
  * In memory vcn to lcn mapping structure element.
  * @vcn: vcn = Starting virtual cluster number.

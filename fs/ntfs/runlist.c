@@ -1005,8 +1005,12 @@ struct runlist_element *ntfs_mapping_pairs_decompress(const struct ntfs_volume *
 				goto err_out;
 			}
 
-			/* Enter the current lcn into the runlist element. */
-			rl[rlpos].lcn = lcn;
+			/*
+			 * Enter the current lcn into the runlist element.
+			 * On disk, -1 is a hole.  In memory it would be a
+			 * delalloc run with reserved clusters.
+			 */
+			rl[rlpos].lcn = lcn == -1 ? LCN_HOLE : lcn;
 		}
 		/* Get to the next runlist element, skipping zero-sized holes */
 		if (rl[rlpos].length)
@@ -1174,6 +1178,12 @@ struct runlist_element *ntfs_rl_find_vcn_nolock(struct runlist_element *rl, cons
 	return NULL;
 }
 
+/* On disk, NTFS 1.2- has LCN -1 for a hole.  In memory, -1 is a delalloc run. */
+static inline s64 ntfs_rl_disk_lcn(const struct runlist_element *rl)
+{
+	return max_t(s64, rl->lcn, -1);
+}
+
 /*
  * ntfs_get_nr_significant_bytes - get number of bytes needed to store a number
  * @n:		number for which to get the number of bytes for
@@ -1287,7 +1297,7 @@ int ntfs_get_size_for_mapping_pairs(const struct ntfs_volume *vol,
 		 * an lcn of -1 and not a delta_lcn of -1 (unless both are -1).
 		 */
 		if (likely(rl->lcn >= 0 || vol->major_ver < 3)) {
-			prev_lcn = rl->lcn;
+			prev_lcn = ntfs_rl_disk_lcn(rl);
 			if (likely(rl->lcn >= 0))
 				prev_lcn += delta;
 			/* Change in lcn. */
@@ -1324,9 +1334,9 @@ int ntfs_get_size_for_mapping_pairs(const struct ntfs_volume *vol,
 		 */
 		if (likely(rl->lcn >= 0 || vol->major_ver < 3)) {
 			/* Change in lcn. */
-			rls += ntfs_get_nr_significant_bytes(rl->lcn -
-					prev_lcn);
-			prev_lcn = rl->lcn;
+			rls += ntfs_get_nr_significant_bytes(
+					ntfs_rl_disk_lcn(rl) - prev_lcn);
+			prev_lcn = ntfs_rl_disk_lcn(rl);
 		}
 
 		if (rls > max_mp_size)
@@ -1500,7 +1510,7 @@ int ntfs_mapping_pairs_build(const struct ntfs_volume *vol, s8 *dst,
 		 * change.
 		 */
 		if (likely(rl->lcn >= 0 || vol->major_ver < 3)) {
-			prev_lcn = rl->lcn;
+			prev_lcn = ntfs_rl_disk_lcn(rl);
 			if (likely(rl->lcn >= 0))
 				prev_lcn += delta;
 			/* Write change in lcn. */
@@ -1551,10 +1561,11 @@ int ntfs_mapping_pairs_build(const struct ntfs_volume *vol, s8 *dst,
 		if (likely(rl->lcn >= 0 || vol->major_ver < 3)) {
 			/* Write change in lcn. */
 			lcn_len = ntfs_write_significant_bytes(dst + 1 +
-					len_len, dst_max, rl->lcn - prev_lcn);
+					len_len, dst_max,
+					ntfs_rl_disk_lcn(rl) - prev_lcn);
 			if (unlikely(lcn_len < 0))
 				goto size_err;
-			prev_lcn = rl->lcn;
+			prev_lcn = ntfs_rl_disk_lcn(rl);
 		} else {
 			if (rl->lcn == LCN_DELALLOC)
 				de_cnt += rl->length;
