@@ -5170,17 +5170,18 @@ static long calc_max_shares(struct cfs_rq *cfs_rq)
 }
 
 /*
- * Func: fraction(nr * tg->shares); nr = min(nr_tasks, nr_cpus)
+ * Func: min(fraction(nr * tg->shares), tg->shares); nr = min(nr_tasks, nr_cpus)
  *
- * Scales between "smp" and "max" in a natural way. No longer needs clipping
- * since there are no unnatural inflations like with "max".
+ * Scales between "smp" and "max" in a natural way, while capping per-CPU
+ * shares at tg->shares to prevent single-CPU weight inflation when tasks
+ * concentrate on one CPU or have asymmetric nice weights.
  */
 static long calc_concur_shares(struct cfs_rq *cfs_rq)
 {
 	struct task_group *tg = cfs_rq->tg;
 	int nr = min(tg_tasks(tg), tg_cpus(tg));
 	long tg_shares = READ_ONCE(tg->shares);
-	return __calc_smp_shares(cfs_rq, nr * tg_shares, nr * tg_shares);
+	return __calc_smp_shares(cfs_rq, nr * tg_shares, tg_shares);
 }
 
 /*
