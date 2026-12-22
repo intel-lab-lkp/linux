@@ -6763,6 +6763,9 @@ void setup_per_zone_wmarks(void)
 	 */
 	for_each_zone(zone)
 		zone_pcp_update(zone, 0);
+
+	/* percpu_drift_mark is based on the watermarks, too. */
+	refresh_zone_stat_thresholds();
 }
 
 /*
@@ -6805,7 +6808,6 @@ int __meminit init_per_zone_wmark_min(void)
 {
 	calculate_min_free_kbytes();
 	setup_per_zone_wmarks();
-	refresh_zone_stat_thresholds();
 	setup_per_zone_lowmem_reserve();
 
 #ifdef CONFIG_NUMA
