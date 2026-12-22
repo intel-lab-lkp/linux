@@ -2017,6 +2017,8 @@ static void balloon_remove(struct hv_device *dev)
 
 	hv_balloon_debugfs_exit(dm);
 
+	tasklet_disable(&dev->channel->callback_event);
+
 	cancel_work_sync(&dm->balloon_wrk.wrk);
 	cancel_work_sync(&dm->ha_wrk.wrk);
 
@@ -2035,6 +2037,8 @@ static void balloon_remove(struct hv_device *dev)
 		restore_online_page_callback(&hv_online_page);
 #endif
 	}
+
+	tasklet_enable(&dev->channel->callback_event);
 
 	guard(spinlock_irqsave)(&dm_device.ha_lock);
 	list_for_each_entry_safe(has, tmp, &dm->ha_region_list, list) {
