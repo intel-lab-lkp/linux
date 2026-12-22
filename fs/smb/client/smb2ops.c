@@ -5660,7 +5660,7 @@ smb3_receive_transform(struct TCP_Server_Info *server,
 		return -ECONNABORTED;
 	}
 
-	if (pdu_length < orig_len + sizeof(struct smb2_transform_hdr)) {
+	if (pdu_length - sizeof(struct smb2_transform_hdr) < orig_len) {
 		cifs_server_dbg(VFS, "Transform message is broken\n");
 		cifs_reconnect(server, true);
 		return -ECONNABORTED;
