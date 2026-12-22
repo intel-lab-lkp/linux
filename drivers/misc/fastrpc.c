@@ -2,6 +2,7 @@
 // Copyright (c) 2011-2018, The Linux Foundation. All rights reserved.
 // Copyright (c) 2018, Linaro Limited
 
+#include <linux/cleanup.h>
 #include <linux/completion.h>
 #include <linux/device.h>
 #include <linux/dma-buf.h>
@@ -324,6 +325,7 @@ struct fastrpc_channel_ctx {
 	/* Audio PD reserved remote heap region */
 	phys_addr_t remote_heap_addr;
 	u64 remote_heap_size;
+	void *remote_heap_virt;
 	u32 dsp_attributes[FASTRPC_MAX_DSP_ATTRIBUTES];
 	struct fastrpc_device *secure_fdevice;
 	struct fastrpc_device *fdevice;
@@ -1571,14 +1573,20 @@ static int fastrpc_init_create_static_process(struct fastrpc_user *fl,
 		u32 pageslen;
 	} inbuf;
 	u32 sc;
-	unsigned long flags;
 	bool sent_heap = false;
+	bool has_remote_heap;
 
-	if (!cctx->remote_heap_addr || !cctx->remote_heap_size) {
-		err = -ENOMEM;
+	scoped_guard(spinlock_irqsave, &cctx->lock) {
+		if (!cctx->rpdev)
+			return -EPIPE;
+		has_remote_heap = cctx->remote_heap_addr &&
+				  cctx->remote_heap_size;
+	}
+
+	if (!has_remote_heap) {
 		dev_err(fl->sctx->dev,
 			"remote heap memory region is not added\n");
-		return err;
+		return -ENOMEM;
 	}
 
 	args = kzalloc_objs(*args, FASTRPC_CREATE_STATIC_PROCESS_NARGS);
@@ -1621,18 +1629,26 @@ static int fastrpc_init_create_static_process(struct fastrpc_user *fl,
 	 * DSP. Subsequent attaches reuse the previously
 	 * initialized memory pool.
 	 */
-	spin_lock_irqsave(&cctx->lock, flags);
-	if (!cctx->audio_init_mem) {
-		pages[0].addr = cctx->remote_heap_addr;
-		pages[0].size = cctx->remote_heap_size;
-		cctx->audio_init_mem = true;
-		inbuf.pageslen = 1;
-		sent_heap = true;
-	} else {
-		pages[0].addr = 0;
-		pages[0].size = 0;
+	scoped_guard(spinlock_irqsave, &cctx->lock) {
+		if (!cctx->rpdev) {
+			err = -EPIPE;
+			goto err_invoke;
+		}
+		if (!cctx->remote_heap_addr || !cctx->remote_heap_size) {
+			err = -ENOMEM;
+			goto err_invoke;
+		}
+		if (!cctx->audio_init_mem) {
+			pages[0].addr = cctx->remote_heap_addr;
+			pages[0].size = cctx->remote_heap_size;
+			cctx->audio_init_mem = true;
+			inbuf.pageslen = 1;
+			sent_heap = true;
+		} else {
+			pages[0].addr = 0;
+			pages[0].size = 0;
+		}
 	}
-	spin_unlock_irqrestore(&cctx->lock, flags);
 
 	args[2].ptr = (u64)(uintptr_t) pages;
 	args[2].length = sizeof(*pages);
@@ -1651,9 +1667,8 @@ static int fastrpc_init_create_static_process(struct fastrpc_user *fl,
 	return 0;
 err_invoke:
 	if (sent_heap) {
-		spin_lock_irqsave(&cctx->lock, flags);
-		cctx->audio_init_mem = false;
-		spin_unlock_irqrestore(&cctx->lock, flags);
+		scoped_guard(spinlock_irqsave, &cctx->lock)
+			cctx->audio_init_mem = false;
 	}
 	kfree(name);
 err:
@@ -2625,11 +2640,61 @@ static const struct of_device_id fastrpc_poll_supported_machines[] __maybe_unuse
 	{},
 };
 
+static void fastrpc_release_reserved_mem(struct fastrpc_channel_ctx *cctx,
+					 struct device *rdev)
+{
+	void *virt;
+	phys_addr_t addr;
+	u64 size;
+
+	scoped_guard(spinlock_irqsave, &cctx->lock) {
+		addr = cctx->remote_heap_addr;
+		size = cctx->remote_heap_size;
+		virt = cctx->remote_heap_virt;
+		cctx->remote_heap_addr = 0;
+		cctx->remote_heap_size = 0;
+		cctx->remote_heap_virt = NULL;
+	}
+
+	if (!size)
+		return;
+
+	if (cctx->vmcount) {
+		u64 src_perms = 0;
+		struct qcom_scm_vmperm dst_perms;
+		int err, i;
+
+		for (i = 0; i < cctx->vmcount; i++)
+			src_perms |= BIT(cctx->vmperms[i].vmid);
+
+		dst_perms.vmid = QCOM_SCM_VMID_HLOS;
+		dst_perms.perm = QCOM_SCM_PERM_RWX;
+
+		err = qcom_scm_assign_mem(addr, size, &src_perms,
+					  &dst_perms, 1);
+		if (err) {
+			/*
+			 * Leave the allocation unreleased: returning pages the
+			 * DSP still owns to the buddy allocator can hang the CPU.
+			 */
+			dev_err(rdev,
+				"Failed to assign memory back to HLOS: addr %pa size %#llx err %d\n",
+				&addr, size, err);
+			return;
+		}
+	}
+
+	if (virt)
+		dma_free_coherent(rdev, size, virt, addr);
+}
+
 static int fastrpc_init_reserved_mem(struct fastrpc_channel_ctx *cctx,
-				     struct device *rdev, u32 domain_id)
+				     struct device *rdev, u32 domain_id,
+				     int rmem_init_err)
 {
 	struct resource res;
 	u64 src_perms;
+	void *virt = NULL;
 	int err;
 
 	/* Only SDSP and ADSP domains use a reserved remote heap region */
@@ -2647,21 +2712,71 @@ static int fastrpc_init_reserved_mem(struct fastrpc_channel_ctx *cctx,
 	}
 
 	/*
-	 * Audio PD (ADSP) is a static PD: cache the region so its lifetime
-	 * is tied to the rpmsg channel instead of being controlled by
-	 * userspace.
+	 * Audio PD (ADSP) takes the entire reserved region at probe time. If
+	 * the region is a reusable CMA pool, its pages remain in the buddy
+	 * allocator as MIGRATE_CMA until allocated; assigning them to another
+	 * VMID while still allocatable lets the HLOS touch DSP-owned memory
+	 * and hangs the CPU. Allocate and zero the pool before SCM assignment.
+	 *
+	 * Leave no-map regions (including non-power-of-two shared-dma-pool
+	 * regions) and SDSP pools (which allocate per invocation for sid == 0)
+	 * untouched.
+	 */
+	if (domain_id == ADSP_DOMAIN_ID) {
+		struct device_node *rmem_np __free(device_node) =
+			of_parse_phandle(rdev->of_node, "memory-region", 0);
+
+		if (rmem_np && of_property_read_bool(rmem_np, "reusable")) {
+			dma_addr_t dma_addr;
+
+			if (rmem_init_err) {
+				dev_err(rdev,
+					"reusable reserved heap %pR has no DMA pool (%d)\n",
+					&res, rmem_init_err);
+				return rmem_init_err;
+			}
+
+			virt = dma_alloc_coherent(rdev, resource_size(&res),
+						  &dma_addr, GFP_KERNEL);
+			if (!virt)
+				return -ENOMEM;
+
+			if (dma_addr != res.start) {
+				dev_err(rdev,
+					"reserved heap allocated at %pad, expected %pa\n",
+					&dma_addr, &res.start);
+				dma_free_coherent(rdev, resource_size(&res),
+						  virt, dma_addr);
+				return -ENOMEM;
+			}
+		}
+	}
+
+	if (cctx->vmcount) {
+		src_perms = BIT(QCOM_SCM_VMID_HLOS);
+		err = qcom_scm_assign_mem(res.start, resource_size(&res),
+					  &src_perms, cctx->vmperms,
+					  cctx->vmcount);
+		if (err) {
+			if (virt)
+				dma_free_coherent(rdev, resource_size(&res),
+						  virt, res.start);
+			return err;
+		}
+	}
+
+	/*
+	 * Audio PD (ADSP) is a static PD: cache the region only after SCM
+	 * assignment succeeds so its lifetime is tied to the rpmsg channel
+	 * instead of being controlled by userspace.
 	 */
 	if (domain_id == ADSP_DOMAIN_ID) {
 		cctx->remote_heap_addr = res.start;
 		cctx->remote_heap_size = resource_size(&res);
+		cctx->remote_heap_virt = virt;
 	}
 
-	if (!cctx->vmcount)
-		return 0;
-
-	src_perms = BIT(QCOM_SCM_VMID_HLOS);
-	return qcom_scm_assign_mem(res.start, resource_size(&res), &src_perms,
-				  cctx->vmperms, cctx->vmcount);
+	return 0;
 }
 
 static void fastrpc_notify_users(struct fastrpc_user *user)
@@ -2690,7 +2805,7 @@ static int fastrpc_rpmsg_probe(struct rpmsg_device *rpdev)
 {
 	struct device *rdev = &rpdev->dev;
 	struct fastrpc_channel_ctx *data;
-	int i, err, domain_id = -1, vmcount;
+	int i, err, rmem_init_err, domain_id = -1, vmcount;
 	const char *domain;
 	bool secure_dsp;
 	unsigned int vmids[FASTRPC_MAX_VMIDS];
@@ -2713,9 +2828,6 @@ static int fastrpc_rpmsg_probe(struct rpmsg_device *rpdev)
 		return -EINVAL;
 	}
 
-	if (devm_of_reserved_mem_device_init(rdev))
-		dev_dbg(rdev, "no reserved DMA memory for FASTRPC\n");
-
 	vmcount = of_property_read_variable_u32_array(rdev->of_node,
 				"qcom,vmids", &vmids[0], 0, FASTRPC_MAX_VMIDS);
 	if (vmcount < 0)
@@ -2727,6 +2839,14 @@ static int fastrpc_rpmsg_probe(struct rpmsg_device *rpdev)
 	if (!data)
 		return -ENOMEM;
 
+	rdev->dma_mask = &data->dma_mask;
+	dma_set_mask_and_coherent(rdev, DMA_BIT_MASK(32));
+	spin_lock_init(&data->lock);
+
+	rmem_init_err = devm_of_reserved_mem_device_init(rdev);
+	if (rmem_init_err)
+		dev_dbg(rdev, "no reserved DMA memory for FASTRPC\n");
+
 	if (vmcount) {
 		data->vmcount = vmcount;
 		for (i = 0; i < data->vmcount; i++) {
@@ -2735,7 +2855,7 @@ static int fastrpc_rpmsg_probe(struct rpmsg_device *rpdev)
 		}
 	}
 
-	err = fastrpc_init_reserved_mem(data, rdev, domain_id);
+	err = fastrpc_init_reserved_mem(data, rdev, domain_id, rmem_init_err);
 	if (err)
 		goto err_free_data;
 
@@ -2748,10 +2868,7 @@ static int fastrpc_rpmsg_probe(struct rpmsg_device *rpdev)
 	kref_init(&data->refcount);
 	atomic_set(&data->ctx_seq, 0);
 
-	rdev->dma_mask = &data->dma_mask;
-	dma_set_mask_and_coherent(rdev, DMA_BIT_MASK(32));
 	INIT_LIST_HEAD(&data->users);
-	spin_lock_init(&data->lock);
 	idr_init(&data->ctx_idr);
 	data->domain_id = domain_id;
 	data->rpdev = rpdev;
@@ -2809,10 +2926,15 @@ err_depopulate:
 	spin_unlock_irqrestore(&data->lock, flags);
 
 	of_platform_depopulate(rdev);
+	fastrpc_release_reserved_mem(data, rdev);
+	rdev->dma_mask = NULL;
 	fastrpc_channel_ctx_put(data);
 	return err;
 
 err_free_data:
+	fastrpc_release_reserved_mem(data, rdev);
+	rdev->dma_mask = NULL;
+	dev_set_drvdata(&rpdev->dev, NULL);
 	kfree(data);
 	return err;
 }
@@ -2836,25 +2958,7 @@ static void fastrpc_rpmsg_remove(struct rpmsg_device *rpdev)
 		fastrpc_notify_users(user);
 	spin_unlock_irqrestore(&cctx->lock, flags);
 
-	if (cctx->remote_heap_size && cctx->vmcount) {
-		u64 src_perms = 0;
-		int err, i;
-		struct qcom_scm_vmperm dst_perms;
-
-		for (i = 0; i < cctx->vmcount; i++)
-			src_perms |= BIT(cctx->vmperms[i].vmid);
-
-		dst_perms.vmid = QCOM_SCM_VMID_HLOS;
-		dst_perms.perm = QCOM_SCM_PERM_RWX;
-
-		err = qcom_scm_assign_mem(cctx->remote_heap_addr,
-					  cctx->remote_heap_size, &src_perms,
-					  &dst_perms, 1);
-		if (err)
-			dev_err(&rpdev->dev,
-				"Failed to assign memory back to HLOS: addr %pa size %#llx err %d\n",
-				&cctx->remote_heap_addr, cctx->remote_heap_size, err);
-	}
+	fastrpc_release_reserved_mem(cctx, &rpdev->dev);
 
 	of_platform_depopulate(&rpdev->dev);
 
