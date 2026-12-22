@@ -32,9 +32,27 @@ properties:
   reg:
     maxItems: 1
 
+  nuvoton,disable-gfx:
+    type: boolean
+    description:
+      Disable the host-facing BMC Graphics Core (GFX) via the GCR Module
+      Disable Lock Register (MDLR.GFXOFF) and skip GFX pixel clock setup
+      on headless boards that do not use BMC graphics.
+
 required:
   - compatible
   - reg
+
+allOf:
+  - if:
+      not:
+        properties:
+          compatible:
+            contains:
+              const: nuvoton,npcm845-gcr
+    then:
+      properties:
+        nuvoton,disable-gfx: false
 
 additionalProperties:
   type: object
@@ -51,4 +69,10 @@ examples:
         mux-reg-masks = <0x38 0x07>;
         idle-states = <2>;
       };
+    };
+  - |
+    gcr: system-controller@f0800000 {
+      compatible = "nuvoton,npcm845-gcr", "syscon";
+      reg = <0xf0800000 0x1000>;
+      nuvoton,disable-gfx;
     };
