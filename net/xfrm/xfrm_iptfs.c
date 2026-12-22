@@ -1381,12 +1381,11 @@ static u32 __reorder_drop(struct xfrm_iptfs_data *xtfs, struct list_head *list)
 outerdone:
 
 	count = s - xtfs->w_saved;
-	if (count) {
+	if (count)
 		xtfs->w_wantseq += count;
 
-		/* Shift handled slots plus final empty slot into slot 0. */
-		__vec_shift(xtfs, count);
-	}
+	/* Shift handled slots plus final empty slot into slot 0. */
+	__vec_shift(xtfs, count + 1);
 
 	if (xtfs->w_savedlen) {
 set_timer:
