@@ -118,8 +118,10 @@ static int iwl_txq_gen2_set_tb_with_wa(struct iwl_trans *trans,
 	if (unmap) {
 		phys = dma_map_single(trans->dev, page_address(page), len,
 				      DMA_TO_DEVICE);
-		if (unlikely(dma_mapping_error(trans->dev, phys)))
-			return -ENOMEM;
+		if (unlikely(dma_mapping_error(trans->dev, phys))) {
+			ret = -ENOMEM;
+			goto unmap;
+		}
 	} else {
 		phys = iwl_pcie_get_tso_page_phys(page_address(page));
 		dma_sync_single_for_device(trans->dev, phys, len,
@@ -128,9 +130,9 @@ static int iwl_txq_gen2_set_tb_with_wa(struct iwl_trans *trans,
 
 	ret = iwl_txq_gen2_set_tb(trans, tfd, phys, len);
 	if (ret < 0) {
-		/* unmap the new allocation as single */
-		oldphys = phys;
-		meta = NULL;
+		/* unmap the new allocation, the original one is unmapped below */
+		if (unmap)
+			dma_unmap_single(trans->dev, phys, len, DMA_TO_DEVICE);
 		goto unmap;
 	}
 
