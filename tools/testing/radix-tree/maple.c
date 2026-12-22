@@ -36195,6 +36195,56 @@ static noinline void __init check_erase_rebalance(struct maple_tree *mt)
 	mas_unlock(&mas);
 }
 
+static noinline void __init check_full_root_erase(struct maple_tree *mt)
+{
+	static const unsigned int flags[] = {
+		0, MT_FLAGS_ALLOC_RANGE, MT_FLAGS_USE_RCU,
+		MT_FLAGS_ALLOC_RANGE | MT_FLAGS_USE_RCU,
+	};
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(flags); i++) {
+		MA_STATE(mas, mt, 0, 0);
+
+		mt_init_flags(mt, flags[i]);
+		MT_BUG_ON(mt, mtree_store_range(mt, 0, ULONG_MAX,
+						xa_mk_value(1), GFP_KERNEL));
+		MT_BUG_ON(mt, mt_height(mt) != 1);
+
+		mt_set_non_kernel(0);
+		MT_BUG_ON(mt, mtree_store_range(mt, 0, ULONG_MAX,
+						xa_mk_value(2), GFP_NOWAIT));
+		MT_BUG_ON(mt, mtree_erase(mt, 0) != xa_mk_value(2));
+		MT_BUG_ON(mt, !mtree_empty(mt));
+		MT_BUG_ON(mt, mt_height(mt) != 0);
+
+		if (flags[i] & MT_FLAGS_ALLOC_RANGE) {
+			mas_lock(&mas);
+			MT_BUG_ON(mt, mas_empty_area(&mas, 0, ULONG_MAX, 1));
+			MT_BUG_ON(mt, mas.index != 0);
+			mas_reset(&mas);
+			MT_BUG_ON(mt,
+				  mas_empty_area_rev(&mas, 0, ULONG_MAX, 1));
+			MT_BUG_ON(mt, mas.index != ULONG_MAX);
+			mas_unlock(&mas);
+		}
+		mt_validate(mt);
+
+		MT_BUG_ON(mt, mtree_store_range(mt, 0, ULONG_MAX,
+						xa_mk_value(3), GFP_KERNEL));
+		mt_set_non_kernel(0);
+		mt_zero_nr_tallocated();
+		MT_BUG_ON(mt, mtree_store_range(mt, 0, ULONG_MAX, NULL,
+						GFP_NOWAIT));
+		MT_BUG_ON(mt, mt_nr_tallocated() != 0);
+		MT_BUG_ON(mt, !mtree_empty(mt));
+		MT_BUG_ON(mt, mt_height(mt) != 0);
+		if (flags[i] & MT_FLAGS_USE_RCU)
+			rcu_barrier();
+		mtree_destroy(mt);
+	}
+}
+
 static noinline void __init check_mtree_dup(struct maple_tree *mt)
 {
 	struct maple_tree new;
@@ -36570,6 +36620,8 @@ void farmer_tests(void)
 	mt_init_flags(&tree, 0);
 	check_erase_testset(&tree);
 	mtree_destroy(&tree);
+
+	check_full_root_erase(&tree);
 
 	if (!MAPLE_32BIT) {
 		mt_init_flags(&tree, MT_FLAGS_ALLOC_RANGE);
