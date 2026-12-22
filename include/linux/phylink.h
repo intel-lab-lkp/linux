@@ -171,7 +171,7 @@ enum phylink_op_type {
  *			Returns a negative errno on failure or a non-negative
  *			value on success (not an entry count).
  *			Called in a sleepable context with no guarantee
- *			that RTNL is held.
+ *			that RTNL or state_mutex is held.
  */
 struct phylink_config {
 	struct device *dev;
