@@ -124,10 +124,10 @@ static inline void put_utf16(wchar_t *s, unsigned c, enum utf16_endian endian)
 		*s = (wchar_t) c;
 		break;
 	case UTF16_LITTLE_ENDIAN:
-		*s = __cpu_to_le16(c);
+		*s = (__force wchar_t)__cpu_to_le16(c);
 		break;
 	case UTF16_BIG_ENDIAN:
-		*s = __cpu_to_be16(c);
+		*s = (__force wchar_t)__cpu_to_be16(c);
 		break;
 	}
 }
