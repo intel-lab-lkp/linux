@@ -126,6 +126,35 @@ through dot to generate diagrams in many graphical formats::
         $ cat /sys/kernel/debug/interconnect/interconnect_graph | \
                 dot -Tsvg > interconnect_graph.svg
 
+``/sys/kernel/debug/interconnect/interconnect_status``:
+
+Show the synchronization state of the core and the providers expected from
+the device tree, excluding the core's ignore list, for example::
+
+        synced_state: 0
+        reg sync compatible                       node
+        [x] [x]  qcom,sm8550-cnoc-main            /soc@0/interconnect@1500000
+        [x] [ ]  qcom,sm8550-config-noc           /soc@0/interconnect@1600000
+        [ ] [ ]  qcom,sm8550-aggre1-noc           /soc@0/interconnect@16e0000
+        [x] [x]  qcom,sm8550-aggre2-noc           /soc@0/interconnect@1700000
+
+``synced_state`` is 1 once all the expected providers have been synchronized
+and the core has released the initial bandwidth of the nodes, or 0 otherwise.
+It is not reset when a provider is removed.
+
+Each expected provider is listed with its first compatible string and its
+device tree node. The ``reg`` column is checked if the provider is currently
+registered. The ``sync`` column is checked if the device of the registered
+provider got its ``sync_state()`` callback, as also reported by its
+``state_synced`` sysfs attribute.
+
+As long as ``synced_state`` is 0, the initial bandwidth of the nodes is kept as
+a floor, potentially keeping interconnect clocks or other resources at higher
+settings and increasing the power consumption. A provider which is not
+registered usually means its driver is not enabled or has not probed. A
+provider which is registered but not synced usually means one of its consumers
+has not probed, or its driver does not implement ``sync_state()``.
+
 The ``test-client`` directory provides interfaces for issuing BW requests to
 any arbitrary path. Note that for safety reasons, this feature is disabled by
 default without a Kconfig to enable it. Enabling it requires code changes to

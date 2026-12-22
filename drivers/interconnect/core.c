@@ -1232,20 +1232,72 @@ static const struct of_device_id __maybe_unused ignore_list[] = {
 	{}
 };
 
+static bool of_is_icc_provider(struct device_node *np)
+{
+	return of_property_present(np, "#interconnect-cells") &&
+	       likely(!of_match_node(ignore_list, np));
+}
+
 static int of_count_icc_providers(struct device_node *np)
 {
 	struct device_node *child;
 	int count = 0;
 
 	for_each_available_child_of_node(np, child) {
-		if (of_property_present(child, "#interconnect-cells") &&
-		    likely(!of_match_node(ignore_list, child)))
+		if (of_is_icc_provider(child))
 			count++;
 		count += of_count_icc_providers(child);
 	}
 
 	return count;
 }
+
+static struct icc_provider *icc_provider_find(struct device_node *np)
+{
+	struct icc_provider *p;
+
+	list_for_each_entry(p, &icc_providers, provider_list)
+		if (device_match_of_node(p->dev, np))
+			return p;
+
+	return NULL;
+}
+
+static void icc_status_show_providers(struct seq_file *s,
+				      struct device_node *np)
+{
+	struct device_node *child;
+	struct icc_provider *p;
+
+	for_each_available_child_of_node(np, child) {
+		if (of_is_icc_provider(child)) {
+			p = icc_provider_find(child);
+			seq_printf(s, "[%c] [%c]  %-32pOFc %pOF\n",
+				   p ? 'x' : ' ',
+				   p && dev_state_synced(p->dev) ? 'x' : ' ',
+				   child, child);
+		}
+		icc_status_show_providers(s, child);
+	}
+}
+
+static int icc_status_show(struct seq_file *s, void *data)
+{
+	struct device_node *root;
+
+	root = of_find_node_by_path("/");
+
+	mutex_lock(&icc_lock);
+	seq_printf(s, "synced_state: %d\n", synced_state);
+	seq_printf(s, "reg sync %-32s node\n", "compatible");
+	icc_status_show_providers(s, root);
+	mutex_unlock(&icc_lock);
+
+	of_node_put(root);
+
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(icc_status);
 
 void icc_sync_state(struct device *dev)
 {
@@ -1296,6 +1348,8 @@ static int __init icc_init(void)
 			    icc_debugfs_dir, NULL, &icc_summary_fops);
 	debugfs_create_file("interconnect_graph", 0444,
 			    icc_debugfs_dir, NULL, &icc_graph_fops);
+	debugfs_create_file("interconnect_status", 0444,
+			    icc_debugfs_dir, NULL, &icc_status_fops);
 
 	icc_debugfs_client_init(icc_debugfs_dir);
 
