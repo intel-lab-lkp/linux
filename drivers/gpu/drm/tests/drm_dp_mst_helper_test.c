@@ -7,6 +7,8 @@
 
 #include <kunit/test.h>
 
+#include <linux/i2c.h>
+
 #include <drm/display/drm_dp_mst_helper.h>
 #include <drm/drm_print.h>
 
@@ -558,11 +560,64 @@ drm_dp_mst_sideband_msg_req_desc(const struct drm_dp_mst_sideband_msg_req_test *
 KUNIT_ARRAY_PARAM(drm_dp_mst_sideband_msg_req, drm_dp_mst_sideband_msg_req_cases,
 		  drm_dp_mst_sideband_msg_req_desc);
 
+static void drm_dp_mst_i2c_msgs_init(struct i2c_msg *msgs, int num, int writes)
+{
+	int i;
+
+	for (i = 0; i < num; i++) {
+		msgs[i].flags = i < writes ? 0 : I2C_M_RD;
+		msgs[i].len = 1;
+	}
+}
+
+static void drm_test_dp_mst_remote_i2c_read_limits(struct kunit *test)
+{
+	struct i2c_msg msgs[5];
+
+	/* 4 bytes + 3 bytes and the data of each write, at most 255 */
+	drm_dp_mst_i2c_msgs_init(msgs, 2, 1);
+	msgs[0].len = 248;
+	msgs[1].len = 255;
+	KUNIT_EXPECT_TRUE(test, drm_dp_mst_remote_i2c_read_ok(msgs, 2));
+	msgs[0].len = 249;
+	KUNIT_EXPECT_FALSE(test, drm_dp_mst_remote_i2c_read_ok(msgs, 2));
+
+	drm_dp_mst_i2c_msgs_init(msgs, 3, 2);
+	msgs[0].len = 255;
+	msgs[1].len = 255;
+	KUNIT_EXPECT_FALSE(test, drm_dp_mst_remote_i2c_read_ok(msgs, 3));
+
+	/* at most 3 write transactions */
+	drm_dp_mst_i2c_msgs_init(msgs, 4, 3);
+	msgs[0].len = 240;
+	KUNIT_EXPECT_TRUE(test, drm_dp_mst_remote_i2c_read_ok(msgs, 4));
+	msgs[0].len = 241;
+	KUNIT_EXPECT_FALSE(test, drm_dp_mst_remote_i2c_read_ok(msgs, 4));
+	drm_dp_mst_i2c_msgs_init(msgs, 5, 4);
+	KUNIT_EXPECT_FALSE(test, drm_dp_mst_remote_i2c_read_ok(msgs, 5));
+}
+
+static void drm_test_dp_mst_remote_i2c_write_limits(struct kunit *test)
+{
+	struct i2c_msg msgs[1];
+
+	/* 4 bytes + the data, at most 255 */
+	drm_dp_mst_i2c_msgs_init(msgs, 1, 1);
+	msgs[0].len = 251;
+	KUNIT_EXPECT_TRUE(test, drm_dp_mst_remote_i2c_write_ok(msgs, 1));
+	msgs[0].len = 252;
+	KUNIT_EXPECT_FALSE(test, drm_dp_mst_remote_i2c_write_ok(msgs, 1));
+	msgs[0].len = 255;
+	KUNIT_EXPECT_FALSE(test, drm_dp_mst_remote_i2c_write_ok(msgs, 1));
+}
+
 static struct kunit_case drm_dp_mst_helper_tests[] = {
 	KUNIT_CASE_PARAM(drm_test_dp_mst_calc_pbn_mode, drm_dp_mst_calc_pbn_mode_gen_params),
 	KUNIT_CASE_PARAM(drm_test_dp_mst_calc_pbn_div, drm_dp_mst_calc_pbn_div_gen_params),
 	KUNIT_CASE_PARAM(drm_test_dp_mst_sideband_msg_req_decode,
 			 drm_dp_mst_sideband_msg_req_gen_params),
+	KUNIT_CASE(drm_test_dp_mst_remote_i2c_read_limits),
+	KUNIT_CASE(drm_test_dp_mst_remote_i2c_write_limits),
 	{ }
 };
 

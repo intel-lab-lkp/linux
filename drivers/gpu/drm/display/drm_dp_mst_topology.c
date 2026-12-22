@@ -5810,7 +5810,7 @@ EXPORT_SYMBOL(drm_dp_mst_topology_mgr_destroy);
  */
 #define DP_REMOTE_I2C_MAX_REQ_SIZE 255
 
-static bool remote_i2c_read_ok(const struct i2c_msg msgs[], int num)
+bool drm_dp_mst_remote_i2c_read_ok(const struct i2c_msg msgs[], int num)
 {
 	/* request type, port/count, read address and read length */
 	int size = 4;
@@ -5833,8 +5833,9 @@ static bool remote_i2c_read_ok(const struct i2c_msg msgs[], int num)
 	return msgs[num - 1].flags & I2C_M_RD &&
 		msgs[num - 1].len <= 0xff;
 }
+EXPORT_SYMBOL_FOR_TESTS_ONLY(drm_dp_mst_remote_i2c_read_ok);
 
-static bool remote_i2c_write_ok(const struct i2c_msg msgs[], int num)
+bool drm_dp_mst_remote_i2c_write_ok(const struct i2c_msg msgs[], int num)
 {
 	/* request type, port, address and length, then the data */
 	int max_len = DP_REMOTE_I2C_MAX_REQ_SIZE - 4;
@@ -5848,6 +5849,7 @@ static bool remote_i2c_write_ok(const struct i2c_msg msgs[], int num)
 
 	return !(msgs[num - 1].flags & I2C_M_RD) && msgs[num - 1].len <= max_len;
 }
+EXPORT_SYMBOL_FOR_TESTS_ONLY(drm_dp_mst_remote_i2c_write_ok);
 
 static int drm_dp_mst_i2c_read(struct drm_dp_mst_branch *mstb,
 			       struct drm_dp_mst_port *port,
@@ -5962,9 +5964,9 @@ static int drm_dp_mst_i2c_xfer(struct i2c_adapter *adapter,
 	if (!mstb)
 		return -EREMOTEIO;
 
-	if (remote_i2c_read_ok(msgs, num)) {
+	if (drm_dp_mst_remote_i2c_read_ok(msgs, num)) {
 		ret = drm_dp_mst_i2c_read(mstb, port, msgs, num);
-	} else if (remote_i2c_write_ok(msgs, num)) {
+	} else if (drm_dp_mst_remote_i2c_write_ok(msgs, num)) {
 		ret = drm_dp_mst_i2c_write(mstb, port, msgs, num);
 	} else {
 		drm_dbg_kms(mgr->dev, "Unsupported I2C transaction for MST device\n");
