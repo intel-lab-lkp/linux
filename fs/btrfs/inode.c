@@ -8122,7 +8122,15 @@ static int btrfs_truncate(struct btrfs_inode *inode, u64 old_size,
 	 * do btrfs_truncate_block and then update the disk_i_size.
 	 */
 	if (ret == BTRFS_NEED_TRUNCATE_BLOCK) {
-		btrfs_end_transaction(trans);
+		int ret2;
+
+		/* Extents preallocated past EOF may be gone already. */
+		ret = btrfs_update_inode(trans, inode);
+		ret2 = btrfs_end_transaction(trans);
+		if (!ret)
+			ret = ret2;
+		if (ret)
+			goto out;
 		btrfs_btree_balance_dirty(fs_info);
 
 		ret = btrfs_truncate_block(inode, inode->vfs_inode.i_size,
