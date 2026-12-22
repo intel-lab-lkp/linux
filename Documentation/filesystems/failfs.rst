@@ -10,8 +10,10 @@ nullfs is permanently empty, failfs means "nothing is supported here".
 It cannot be mounted from userspace, nothing can be mounted on top of
 it. It cannot be cloned.
 
-The only way into it is the ``FD_FAILFS_ROOT`` file descriptor sentinel which
-is understood by ``fchdir(2)`` and ``fchroot(2)``.
+There are two ways into it. The ``FD_FAILFS_ROOT`` file descriptor sentinel is
+understood by :manpage:`fchdir(2)` and ``fchroot(2)``. :manpage:`setns(2)` moves
+both the root and the working directory of a process there when it leaves its
+mount namespace without joining another one, see `Null mount namespace`_.
 
 Semantics
 =========
@@ -56,6 +58,28 @@ may enter if all of the following hold:
   a setuid binary with the failfs root, so entry requires ``fs->users ==
   1``, the same restriction ``setns(2)`` applies for the mount and user
   namespaces.
+
+Null mount namespace
+====================
+
+``setns(FD_NULL_NS, CLONE_NEWNS)`` leaves the caller without any mount
+namespace, and moves its root and working directory to failfs. So does
+:manpage:`setns(2)` with ``CLONE_NEWNS`` and a pidfd, see
+:manpage:`pidfd_open(2)`, of a process that isn't in any mount namespace. See
+:manpage:`mount_namespaces(7)` for what mount namespaces are otherwise.
+
+It requires ``CAP_SYS_CHROOT``, or else the conditions listed above, except that
+a caller whose root is already in failfs isn't considered chrooted. Privileged
+callers must not share their ``fs_struct`` either.
+
+Such a process can't create or change mounts, no matter its capabilities. It can
+still use the file descriptors it holds. :manpage:`execve(2)` ignores setuid and
+setgid bits and file capabilities, as for any mount outside the caller's mount
+namespace.
+
+The failfs root is where :manpage:`setns(2)` puts the process, not a property of
+the null mount namespace. With ``CAP_SYS_CHROOT``, :manpage:`chroot(2)` and
+``fchroot(2)`` can set another root.
 
 Leaving
 =======

@@ -20,6 +20,7 @@
 #include <net/net_namespace.h>
 #include <linux/ipc_namespace.h>
 #include <linux/time_namespace.h>
+#include <linux/fcntl.h>
 #include <linux/fs_struct.h>
 #include <linux/proc_fs.h>
 #include <linux/proc_ns.h>
@@ -394,6 +395,18 @@ static inline int validate_ns(struct nsset *nsset, struct ns_common *ns)
 	return ns->ops->install(nsset, ns);
 }
 
+/* The validate_ns() of leaving the mount namespace without joining another. */
+static int validate_null_mnt_ns(struct nsset *nsset)
+{
+	int ret;
+
+	ret = security_namespace_install_null(nsset, CLONE_NEWNS);
+	if (ret)
+		return ret;
+
+	return mntns_install_null(nsset);
+}
+
 /*
  * This is the inverse operation to unshare().
  * Ordering is equivalent to the standard ordering used everywhere else
@@ -466,7 +479,14 @@ static int validate_nsset(struct nsset *nsset, struct pid *pid)
 #endif
 
 	if (flags & CLONE_NEWNS) {
-		ret = validate_ns(nsset, from_mnt_ns(nsp->mnt_ns));
+		/*
+		 * Joining the mount namespace of a task that is not in any
+		 * means leaving the caller's own, as setns(FD_NULL_NS) does.
+		 */
+		if (nsp->mnt_ns)
+			ret = validate_ns(nsset, from_mnt_ns(nsp->mnt_ns));
+		else
+			ret = validate_null_mnt_ns(nsset);
 		if (ret)
 			goto out;
 	}
@@ -572,12 +592,41 @@ static void commit_nsset(struct nsset *nsset)
 	nsset->nsproxy = NULL;
 }
 
+/*
+ * setns(FD_NULL_NS, flags): enter the null namespace of each type in
+ * @flags. There is no fd to infer the type from, so @flags must name it.
+ * Only the mount namespace can be null so far.
+ */
+static int setns_null(int flags)
+{
+	struct nsset nsset = {};
+	int err;
+
+	if (flags != CLONE_NEWNS)
+		return -EINVAL;
+
+	err = prepare_nsset(flags, &nsset);
+	if (err)
+		return err;
+
+	err = validate_null_mnt_ns(&nsset);
+	if (!err) {
+		commit_nsset(&nsset);
+		perf_event_namespaces(current);
+	}
+	put_nsset(&nsset);
+	return err;
+}
+
 SYSCALL_DEFINE2(setns, int, fd, int, flags)
 {
 	CLASS(fd, f)(fd);
 	struct ns_common *ns = NULL;
 	struct nsset nsset = {};
 	int err = 0;
+
+	if (fd == FD_NULL_NS)
+		return setns_null(flags);
 
 	if (fd_empty(f))
 		return -EBADF;

@@ -6999,6 +6999,65 @@ static int mntns_install(struct nsset *nsset, struct ns_common *ns)
 	return 0;
 }
 
+/*
+ * setns(FD_NULL_NS, CLONE_NEWNS): leave the mount namespace for none at
+ * all, with root and cwd moved to failfs. That is only for regularity
+ * with joining a mount namespace, not an invariant: fchroot() and
+ * fchdir() may set them elsewhere later. This only drops access, so
+ * no_new_privs suffices in place of CAP_SYS_CHROOT, under the same
+ * conditions as fchroot(FD_FAILFS_ROOT).
+ *
+ * As in mntns_install(), CAP_SYS_CHROOT is needed in the user namespace the
+ * caller ends up in: a pidfd may name a user namespace to join as well.
+ */
+int mntns_install_null(struct nsset *nsset)
+{
+	struct nsproxy *nsproxy = nsset->nsproxy;
+	struct fs_struct *fs = nsset->fs;
+	struct path root;
+	int err;
+
+	if (!ns_capable(nsset->cred->user_ns, CAP_SYS_CHROOT)) {
+		struct path cur_root __free(path_put) = {};
+
+		if (!task_no_new_privs(current))
+			return -EPERM;
+		/*
+		 * Moving the root to failfs lifts the old root's ".." barrier,
+		 * unless the root is already failfs, e.g. when the mount
+		 * namespace was already left.
+		 */
+		get_fs_root(current->fs, &cur_root);
+		if (!failfs_mnt(cur_root.mnt) && current_chrooted())
+			return -EPERM;
+	}
+
+	/*
+	 * As for joining any mount namespace: a CLONE_FS sibling would be
+	 * moved onto failfs too, while staying in its mount namespace and
+	 * possibly without no_new_privs.
+	 */
+	if (current->fs->users != 1)
+		return -EINVAL;
+
+	failfs_get_root(&root);
+
+	err = security_path_chroot(&root);
+	if (err) {
+		path_put(&root);
+		return err;
+	}
+
+	put_mnt_ns(nsproxy->mnt_ns);
+	nsproxy->mnt_ns = NULL;
+
+	set_fs_pwd(fs, &root);
+	set_fs_root(fs, &root);
+
+	path_put(&root);
+	return 0;
+}
+
 static struct user_namespace *mntns_owner(struct ns_common *ns)
 {
 	return to_mnt_ns(ns)->user_ns;
