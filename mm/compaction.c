@@ -2093,6 +2093,7 @@ static isolate_migrate_t isolate_migratepages(struct compact_control *cc)
 	unsigned long block_start_pfn;
 	unsigned long block_end_pfn;
 	unsigned long low_pfn;
+	unsigned long cached_pfn = 0;
 	struct page *page;
 	const isolate_mode_t isolate_mode =
 		(sysctl_compact_unevictable_allowed ? ISOLATE_UNEVICTABLE : 0) |
@@ -2134,8 +2135,13 @@ static isolate_migrate_t isolate_migratepages(struct compact_control *cc)
 		 * many pageblocks unsuitable, so periodically check if we
 		 * need to schedule.
 		 */
-		if (!(low_pfn % (COMPACT_CLUSTER_MAX * pageblock_nr_pages)))
+		if (!(low_pfn % (COMPACT_CLUSTER_MAX * pageblock_nr_pages))) {
+			if (cached_pfn) {
+				update_cached_migrate(cc, cached_pfn);
+				cached_pfn = 0;
+			}
 			cond_resched();
+		}
 
 		page = pageblock_pfn_to_page(block_start_pfn,
 						block_end_pfn, cc->zone);
@@ -2169,8 +2175,13 @@ static isolate_migrate_t isolate_migratepages(struct compact_control *cc)
 		 * unsuitable and the compaction scanners fail to meet.
 		 */
 		if (!suitable_migration_source(cc, page)) {
-			update_cached_migrate(cc, block_end_pfn);
+			cached_pfn = block_end_pfn;
 			continue;
+		}
+
+		if (cached_pfn) {
+			update_cached_migrate(cc, cached_pfn);
+			cached_pfn = 0;
 		}
 
 		/* Perform the isolation */
@@ -2185,6 +2196,9 @@ static isolate_migrate_t isolate_migratepages(struct compact_control *cc)
 		 */
 		break;
 	}
+
+	if (cached_pfn)
+		update_cached_migrate(cc, cached_pfn);
 
 	return cc->nr_migratepages ? ISOLATE_SUCCESS : ISOLATE_NONE;
 }
