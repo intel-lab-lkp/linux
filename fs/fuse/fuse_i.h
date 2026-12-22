@@ -850,6 +850,9 @@ struct fuse_mount {
 	/* Entry on fc->mounts */
 	struct list_head fc_entry;
 	struct rcu_head rcu;
+
+	/* Number of release requests still holding an inode of this mount */
+	atomic_t num_release;
 };
 
 /*

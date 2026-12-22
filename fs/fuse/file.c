@@ -94,12 +94,23 @@ static struct fuse_file *fuse_file_get(struct fuse_file *ff)
 	return ff;
 }
 
+/* Only a submount of an auto_submounts connection waits for these */
+static struct fuse_mount *fuse_release_mount(struct inode *inode)
+{
+	if (!inode || !get_fuse_conn(inode)->auto_submounts)
+		return NULL;
+	return get_fuse_mount(inode);
+}
+
 static void fuse_release_end(struct fuse_args *args, int error)
 {
 	struct fuse_release_args *ra = container_of(args, typeof(*ra), args);
+	struct fuse_mount *fm = fuse_release_mount(ra->inode);
 
 	iput(ra->inode);
 	kfree(ra);
+	if (fm && atomic_dec_and_test(&fm->num_release))
+		wake_up_var(&fm->num_release);
 }
 
 static void fuse_file_put(struct fuse_file *ff, bool sync)
@@ -318,6 +329,7 @@ static void fuse_prepare_release(struct fuse_inode *fi, struct fuse_file *ff,
 {
 	struct fuse_conn *fc = ff->fm->fc;
 	struct fuse_release_args *ra = &ff->args->release_args;
+	struct fuse_mount *fm;
 
 	if (fuse_is_passthrough(ff))
 		fuse_passthrough_release(ff, fi ? fuse_inode_backing(fi) : NULL);
@@ -356,6 +368,9 @@ static void fuse_prepare_release(struct fuse_inode *fi, struct fuse_file *ff,
 	 * synchronous, so we are fine with not doing igrab() here.
 	 */
 	ra->inode = sync ? NULL : igrab(&fi->inode);
+	fm = fuse_release_mount(ra->inode);
+	if (fm)
+		atomic_inc(&fm->num_release);
 }
 
 void fuse_file_release(struct inode *inode, struct fuse_file *ff,
