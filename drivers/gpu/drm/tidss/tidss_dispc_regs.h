@@ -47,12 +47,12 @@ enum dispc_common_regs {
 };
 
 /*
- * dispc_common_regmap should be defined as const u16 * and pointing
- * to a valid dss common register map for the platform, before the
- * macros below can be used.
+ * The offsets of the common registers differ between the DSS versions. The
+ * macros below look up the offset from the common register map, and they can
+ * only be used where 'struct dispc_device *dispc' is in scope.
  */
 
-#define REG(r) (dispc_common_regmap[r ## _OFF])
+#define REG(r) (dispc->feat->common_regs[r ## _OFF])
 
 #define DSS_REVISION			REG(DSS_REVISION)
 #define DSS_SYSCONFIG			REG(DSS_SYSCONFIG)

@@ -383,8 +383,6 @@ const struct dispc_features dispc_am62l_feats = {
 	.has_vp_control_dpienable = true,
 };
 
-static const u16 *dispc_common_regmap;
-
 struct dss_vp_data {
 	u32 *gamma_table;
 	bool dpi_output;
@@ -475,16 +473,17 @@ static u32 dispc_vp_read(struct dispc_device *dispc, u32 hw_videoport, u16 reg)
 int tidss_configure_oldi(struct tidss_device *tidss, u32 hw_videoport,
 			 u32 oldi_cfg)
 {
+	struct dispc_device *dispc = tidss->dispc;
 	u32 count = 0;
 	u32 oldi_reset_bit = BIT(5 + hw_videoport);
 
-	dispc_vp_write(tidss->dispc, hw_videoport, DISPC_VP_DSS_OLDI_CFG, oldi_cfg);
+	dispc_vp_write(dispc, hw_videoport, DISPC_VP_DSS_OLDI_CFG, oldi_cfg);
 
-	while (!(oldi_reset_bit & dispc_read(tidss->dispc, DSS_SYSSTATUS)) &&
+	while (!(oldi_reset_bit & dispc_read(dispc, DSS_SYSSTATUS)) &&
 	       count < 10000)
 		count++;
 
-	if (!(oldi_reset_bit & dispc_read(tidss->dispc, DSS_SYSSTATUS)))
+	if (!(oldi_reset_bit & dispc_read(dispc, DSS_SYSSTATUS)))
 		return -ETIMEDOUT;
 
 	return 0;
@@ -2936,8 +2935,6 @@ int dispc_init(struct tidss_device *tidss)
 	}
 
 	dispc->num_fourccs = num_fourccs;
-
-	dispc_common_regmap = dispc->feat->common_regs;
 
 	r = dispc_iomap_resource(pdev, dispc->feat->common,
 				 &dispc->base_common);
