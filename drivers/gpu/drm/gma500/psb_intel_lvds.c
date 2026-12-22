@@ -517,9 +517,13 @@ static int psb_intel_lvds_get_modes(struct drm_connector *connector)
 
 void psb_intel_lvds_destroy(struct drm_connector *connector)
 {
+	struct drm_psb_private *dev_priv = to_drm_psb_private(connector->dev);
 	struct gma_connector *gma_connector = to_gma_connector(connector);
 	struct gma_i2c_chan *ddc_bus = to_gma_i2c_chan(connector->ddc);
 
+	/* Oak Trail shares this callback and has no backlight I2C bus */
+	gma_i2c_destroy(dev_priv->lvds_i2c_bus);
+	dev_priv->lvds_i2c_bus = NULL;
 	gma_i2c_destroy(ddc_bus);
 	drm_connector_cleanup(connector);
 	kfree(gma_connector);
@@ -706,10 +710,7 @@ void psb_intel_lvds_init(struct drm_device *dev,
 				      dev_priv->backlight_property,
 				      BRIGHTNESS_MAX_LEVEL);
 
-	/*
-	 * Set up I2C bus
-	 * FIXME: distroy i2c_bus when exit
-	 */
+	/* Set up the backlight I2C bus, destroyed with the connector */
 	lvds_priv->i2c_bus = gma_i2c_create(dev, GPIOB, "LVDSBLC_B");
 	if (!lvds_priv->i2c_bus) {
 		dev_printk(KERN_ERR,
@@ -794,6 +795,7 @@ out:
 
 err_unlock:
 	mutex_unlock(&dev->mode_config.mutex);
+	dev_priv->lvds_i2c_bus = NULL;
 	gma_i2c_destroy(lvds_priv->i2c_bus);
 err_encoder_cleanup:
 	drm_encoder_cleanup(encoder);
