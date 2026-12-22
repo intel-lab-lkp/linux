@@ -923,7 +923,7 @@ skip_dsp_setup:
 		ret = hda_sdw_startup(sdev);
 		if (ret < 0) {
 			dev_err(sdev->dev, "could not startup SoundWire links\n");
-			goto disable_pp_cap;
+			goto remove_devices;
 		}
 	}
 
@@ -933,7 +933,9 @@ skip_dsp_setup:
 
 	return 0;
 
-disable_pp_cap:
+remove_devices:
+	hda_codec_device_remove(sdev);
+	hda_sdw_exit(sdev);
 	if (!sdev->dspless_mode_selected) {
 		hda_dsp_ctrl_ppcap_int_enable(sdev, false);
 		hda_dsp_ctrl_ppcap_enable(sdev, false);
@@ -946,6 +948,7 @@ free_irq_vector:
 		pci_free_irq_vectors(pci);
 free_streams:
 	hda_dsp_stream_free(sdev);
+	hda_bus_ml_free(sof_to_bus(sdev));
 /* dsp_unmap: not currently used */
 	if (!sdev->dspless_mode_selected)
 		iounmap(sdev->bar[HDA_DSP_BAR]);
