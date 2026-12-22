@@ -432,10 +432,33 @@ void inet_proto_csum_replace4(__sum16 *sum, struct sk_buff *skb,
 			skb->csum = ~csum_add(csum_sub(~(skb->csum),
 						       (__force __wsum)from),
 					      (__force __wsum)to);
-	} else if (pseudohdr)
-		*sum = ~csum_fold(csum_add(csum_sub(csum_unfold(*sum),
-						    (__force __wsum)from),
-					   (__force __wsum)to));
+	} else if (sum == (__sum16 *)(skb_checksum_start(skb) +
+				      skb->csum_offset) ||
+		   skb_shinfo(skb)->gso_type & SKB_GSO_UDP_TUNNEL_CSUM) {
+		/* *sum is the offload target, or the outer UDP check of a
+		 * GSO tunnel: it holds the uncomplemented pseudo-header
+		 * seed that the NIC (or the segmentation path) folds into
+		 * the final checksum.  Update the seed for pseudo-header
+		 * fields; other fields lie within the recomputed range.
+		 */
+		if (pseudohdr)
+			*sum = ~csum_fold(csum_add(csum_sub(csum_unfold(*sum),
+									(__force __wsum)from),
+							    (__force __wsum)to));
+	} else {
+		/* *sum is not the offload target and does not carry a GSO
+		 * tunnel seed: it holds a complete checksum - the LCO state
+		 * of a locally generated encapsulated packet, a fraglist
+		 * GRO aggregation, or a transport header embedded in an
+		 * ICMP error - or zero when the tunnel has the outer
+		 * checksum disabled.  Update a nonzero checksum in place,
+		 * keep a zero field zero; a zero checksum of a protocol
+		 * that has no nocheck mode is indistinguishable from the
+		 * latter and is left alone too.
+		 */
+		if (*sum)
+			csum_replace4(sum, from, to);
+	}
 }
 EXPORT_SYMBOL(inet_proto_csum_replace4);
 
@@ -467,9 +490,23 @@ void inet_proto_csum_replace16(__sum16 *sum, struct sk_buff *skb,
 	if (skb->ip_summed != CHECKSUM_PARTIAL) {
 		*sum = csum_fold(csum_partial(diff, sizeof(diff),
 				 ~csum_unfold(*sum)));
-	} else if (pseudohdr)
-		*sum = ~csum_fold(csum_partial(diff, sizeof(diff),
-				  csum_unfold(*sum)));
+	} else if (sum == (__sum16 *)(skb_checksum_start(skb) +
+				      skb->csum_offset) ||
+		   skb_shinfo(skb)->gso_type & SKB_GSO_UDP_TUNNEL_CSUM) {
+		/* Offload target or GSO tunnel seed, see
+		 * inet_proto_csum_replace4().
+		 */
+		if (pseudohdr)
+			*sum = ~csum_fold(csum_partial(diff, sizeof(diff),
+						       csum_unfold(*sum)));
+	} else {
+		/* Complete checksum (LCO/fraglist/ICMP-embedded) or zero
+		 * (nocheck), see inet_proto_csum_replace4().
+		 */
+		if (*sum)
+			*sum = csum_fold(csum_partial(diff, sizeof(diff),
+						      ~csum_unfold(*sum)));
+	}
 }
 EXPORT_SYMBOL(inet_proto_csum_replace16);
 
@@ -480,8 +517,20 @@ void inet_proto_csum_replace_by_diff(__sum16 *sum, struct sk_buff *skb,
 		csum_replace_by_diff(sum, diff);
 		if (skb->ip_summed == CHECKSUM_COMPLETE && pseudohdr && !ipv6)
 			skb->csum = ~csum_sub(diff, skb->csum);
-	} else if (pseudohdr) {
-		*sum = ~csum_fold(csum_add(diff, csum_unfold(*sum)));
+	} else if (sum == (__sum16 *)(skb_checksum_start(skb) +
+				      skb->csum_offset) ||
+		   skb_shinfo(skb)->gso_type & SKB_GSO_UDP_TUNNEL_CSUM) {
+		/* Offload target or GSO tunnel seed, see
+		 * inet_proto_csum_replace4().
+		 */
+		if (pseudohdr)
+			*sum = ~csum_fold(csum_add(diff, csum_unfold(*sum)));
+	} else {
+		/* Complete checksum (LCO/fraglist/ICMP-embedded) or zero
+		 * (nocheck), see inet_proto_csum_replace4().
+		 */
+		if (*sum)
+			csum_replace_by_diff(sum, diff);
 	}
 }
 EXPORT_SYMBOL(inet_proto_csum_replace_by_diff);
