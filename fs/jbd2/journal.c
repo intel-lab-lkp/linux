@@ -793,16 +793,13 @@ int jbd2_transaction_committed(journal_t *journal, tid_t tid)
 EXPORT_SYMBOL(jbd2_transaction_committed);
 
 /*
- * When this function returns the transaction corresponding to tid
- * will be completed.  If the transaction has currently running, start
- * committing that transaction before waiting for it to complete.  If
- * the transaction id is stale, it is by definition already completed,
- * so just return SUCCESS.
+ * Wait for the transaction corresponding to tid to complete.  If the
+ * transaction is currently running, start committing it before waiting.
+ * If tid is neither running nor committing, return -EIO if the journal
+ * has aborted (matching jbd2_log_wait_commit()), otherwise return 0.
  */
 int jbd2_complete_transaction(journal_t *journal, tid_t tid)
 {
-	int	need_to_wait = 1;
-
 	read_lock(&journal->j_state_lock);
 	if (journal->j_running_transaction &&
 	    journal->j_running_transaction->t_tid == tid) {
@@ -813,11 +810,13 @@ int jbd2_complete_transaction(journal_t *journal, tid_t tid)
 			goto wait_commit;
 		}
 	} else if (!(journal->j_committing_transaction &&
-		     journal->j_committing_transaction->t_tid == tid))
-		need_to_wait = 0;
+		     journal->j_committing_transaction->t_tid == tid)) {
+		int ret = is_journal_aborted(journal) ? -EIO : 0;
+
+		read_unlock(&journal->j_state_lock);
+		return ret;
+	}
 	read_unlock(&journal->j_state_lock);
-	if (!need_to_wait)
-		return 0;
 wait_commit:
 	return jbd2_log_wait_commit(journal, tid);
 }
