@@ -34,6 +34,8 @@
 #define USBTMC_MIN_TIMEOUT	100
 /* Default USB timeout (in milliseconds) */
 #define USBTMC_TIMEOUT		5000
+/* Maximum time (in milliseconds) a write may wait uninterruptibly */
+#define USBTMC_MAX_WRITE_TIMEOUT	60000
 
 /* Max number of urbs used in write transfers */
 #define MAX_URBS_IN_FLIGHT	16
@@ -1157,7 +1159,11 @@ static ssize_t usbtmc_generic_write(struct usbtmc_file_data *file_data,
 	if (remaining > INT_MAX)
 		remaining = INT_MAX;
 
-	timeout = file_data->timeout;
+	/*
+	 * The waits below are uninterruptible and callers hold io_mutex, so
+	 * do not let a user-specified timeout stall them for too long.
+	 */
+	timeout = min(file_data->timeout, USBTMC_MAX_WRITE_TIMEOUT);
 	expire = msecs_to_jiffies(timeout);
 
 	while (remaining > 0) {
