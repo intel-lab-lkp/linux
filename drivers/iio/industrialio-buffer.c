@@ -113,8 +113,14 @@ static size_t iio_buffer_data_available(struct iio_buffer *buf)
 static int iio_buffer_flush_hwfifo(struct iio_dev *indio_dev,
 				   struct iio_buffer *buf, size_t required)
 {
-	if (!indio_dev->info->hwfifo_flush_to_buffer)
+	struct iio_dev_opaque *iio_dev_opaque = to_iio_dev_opaque(indio_dev);
+
+	guard(mutex)(&iio_dev_opaque->info_exist_lock);
+	if (!indio_dev->info || !indio_dev->info->hwfifo_flush_to_buffer)
 		return -ENODEV;
+
+	if (!iio_buffer_is_active(buf))
+		return 0;
 
 	return indio_dev->info->hwfifo_flush_to_buffer(indio_dev, required);
 }
