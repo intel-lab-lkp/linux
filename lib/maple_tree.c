@@ -6425,6 +6425,9 @@ EXPORT_SYMBOL(__mt_dup);
  * The user needs to ensure that the attributes of the source tree and the new
  * tree are the same, and the new tree needs to be an empty tree, otherwise
  * -EINVAL will be returned.
+ * Note that this function acquires the internal spinlocks of both trees during
+ * allocation, so @gfp must not allow blocking (e.g. %GFP_ATOMIC or %GFP_NOWAIT).
+ * Callers that hold external sleeping locks should use __mt_dup() instead.
  *
  * Return: 0 on success, -ENOMEM if memory could not be allocated, -EINVAL If
  * the attributes of the two trees are different or the new tree is not an empty
