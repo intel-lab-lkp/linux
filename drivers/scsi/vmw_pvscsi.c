@@ -91,6 +91,10 @@ struct pvscsi_adapter {
 	struct PVSCSIRingsState		*rings_state;
 	dma_addr_t			ringStatePA;
 
+	u32				reqNumEntriesLog2;
+	u32				cmpNumEntriesLog2;
+	u32				msgNumEntriesLog2;
+
 	struct pci_dev			*dev;
 	struct Scsi_Host		*host;
 
@@ -486,10 +490,21 @@ static int pvscsi_allocate_rings(struct pvscsi_adapter *adapter)
 	return 0;
 }
 
-static void pvscsi_setup_all_rings(const struct pvscsi_adapter *adapter)
+static bool pvscsi_validate_cmdring_log2(u32 num_ent_log2,
+					unsigned ring_num_pages,
+					unsigned max_ent_per_page)
+{
+	return (num_ent_log2 <= 31) &&
+	       ((1u << num_ent_log2) == (u32)(ring_num_pages * max_ent_per_page));
+}
+
+static bool pvscsi_setup_all_rings(struct pvscsi_adapter *adapter)
 {
 	struct PVSCSICmdDescSetupRings cmd = { 0 };
+	struct PVSCSIRingsState *s = adapter->rings_state;
+	struct device *dev = &adapter->dev->dev;
 	dma_addr_t base;
+	bool result;
 	unsigned i;
 
 	cmd.ringsStatePPN   = adapter->ringStatePA >> PAGE_SHIFT;
@@ -514,6 +529,25 @@ static void pvscsi_setup_all_rings(const struct pvscsi_adapter *adapter)
 
 	pvscsi_write_cmd_desc(adapter, PVSCSI_CMD_SETUP_RINGS,
 			      &cmd, sizeof(cmd));
+	adapter->cmpNumEntriesLog2 = s->cmpNumEntriesLog2;
+	result = pvscsi_validate_cmdring_log2(adapter->cmpNumEntriesLog2,
+					      adapter->cmp_pages,
+					      PVSCSI_MAX_NUM_CMP_ENTRIES_PER_PAGE);
+	if (!result) {
+		dev_err(dev, "invalid cmpNumEntriesLog2: %u\n",
+			adapter->cmpNumEntriesLog2);
+		goto clear_ring_sizes;
+	}
+
+	adapter->reqNumEntriesLog2 = s->reqNumEntriesLog2;
+	result = pvscsi_validate_cmdring_log2(adapter->reqNumEntriesLog2,
+					      adapter->req_pages,
+					      PVSCSI_MAX_NUM_REQ_ENTRIES_PER_PAGE);
+	if (!result) {
+		dev_err(dev, "invalid reqNumEntriesLog2: %u\n",
+			adapter->reqNumEntriesLog2);
+		goto clear_ring_sizes;
+	}
 
 	if (adapter->use_msg) {
 		struct PVSCSICmdDescSetupMsgRing cmd_msg = { 0 };
@@ -529,7 +563,23 @@ static void pvscsi_setup_all_rings(const struct pvscsi_adapter *adapter)
 
 		pvscsi_write_cmd_desc(adapter, PVSCSI_CMD_SETUP_MSG_RING,
 				      &cmd_msg, sizeof(cmd_msg));
+		adapter->msgNumEntriesLog2 = s->msgNumEntriesLog2;
+		result = pvscsi_validate_cmdring_log2(adapter->msgNumEntriesLog2,
+						      adapter->msg_pages,
+						      PVSCSI_MAX_NUM_MSG_ENTRIES_PER_PAGE);
+		if (!result) {
+			dev_err(dev, "invalid msgNumEntriesLog2: %u\n",
+				adapter->msgNumEntriesLog2);
+			goto clear_ring_sizes;
+		}
 	}
+	return true;
+
+clear_ring_sizes:
+	adapter->cmpNumEntriesLog2 = 0;
+	adapter->reqNumEntriesLog2 = 0;
+	adapter->msgNumEntriesLog2 = 0;
+	return false;
 }
 
 static int pvscsi_change_queue_depth(struct scsi_device *sdev, int qdepth)
@@ -677,7 +727,7 @@ static void pvscsi_process_completion_ring(struct pvscsi_adapter *adapter)
 {
 	struct PVSCSIRingsState *s = adapter->rings_state;
 	struct PVSCSIRingCmpDesc *ring = adapter->cmp_ring;
-	u32 cmp_entries = s->cmpNumEntriesLog2;
+	u32 cmp_entries = adapter->cmpNumEntriesLog2;
 
 	while (s->cmpConsIdx != s->cmpProdIdx) {
 		struct PVSCSIRingCmpDesc *e = ring + (s->cmpConsIdx &
@@ -707,7 +757,7 @@ static int pvscsi_queue_ring(struct pvscsi_adapter *adapter,
 
 	s = adapter->rings_state;
 	sdev = cmd->device;
-	req_entries = s->reqNumEntriesLog2;
+	req_entries = adapter->reqNumEntriesLog2;
 
 	/*
 	 * If this condition holds, we might have room on the request ring, but
@@ -914,6 +964,7 @@ static int pvscsi_host_reset(struct scsi_cmnd *cmd)
 	struct pvscsi_adapter *adapter = shost_priv(host);
 	unsigned long flags;
 	bool use_msg;
+	bool rings_ready;
 
 	scmd_printk(KERN_INFO, cmd, "SCSI Host reset\n");
 
@@ -954,12 +1005,16 @@ static int pvscsi_host_reset(struct scsi_cmnd *cmd)
 
 	pvscsi_reset_all(adapter);
 	adapter->use_msg = use_msg;
-	pvscsi_setup_all_rings(adapter);
-	pvscsi_unmask_intr(adapter);
+	rings_ready = pvscsi_setup_all_rings(adapter);
+	if (rings_ready) {
+		pvscsi_unmask_intr(adapter);
+	} else {
+		pvscsi_mask_intr(adapter);
+	}
 
 	spin_unlock_irqrestore(&adapter->hw_lock, flags);
 
-	return SUCCESS;
+	return rings_ready ? SUCCESS : FAILED;
 }
 
 static int pvscsi_bus_reset(struct scsi_cmnd *cmd)
@@ -1052,7 +1107,7 @@ static void pvscsi_process_msg(const struct pvscsi_adapter *adapter,
 	struct scsi_device *sdev;
 
 	printk(KERN_INFO "vmw_pvscsi: msg type: 0x%x - MSG RING: %u/%u (%u) \n",
-	       e->type, s->msgProdIdx, s->msgConsIdx, s->msgNumEntriesLog2);
+	       e->type, s->msgProdIdx, s->msgConsIdx, adapter->msgNumEntriesLog2);
 
 	BUILD_BUG_ON(PVSCSI_MSG_LAST != 2);
 
@@ -1113,7 +1168,7 @@ static void pvscsi_process_msg_ring(const struct pvscsi_adapter *adapter)
 {
 	struct PVSCSIRingsState *s = adapter->rings_state;
 	struct PVSCSIRingMsgDesc *ring = adapter->msg_ring;
-	u32 msg_entries = s->msgNumEntriesLog2;
+	u32 msg_entries = adapter->msgNumEntriesLog2;
 
 	while (pvscsi_msg_pending(adapter)) {
 		struct PVSCSIRingMsgDesc *e = ring + (s->msgConsIdx &
@@ -1489,7 +1544,11 @@ static int pvscsi_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	 * From this point on we should reset the adapter if anything goes
 	 * wrong.
 	 */
-	pvscsi_setup_all_rings(adapter);
+	if (!pvscsi_setup_all_rings(adapter)) {
+		dev_err(&pdev->dev, "failed to initialize PVSCSI rings\n");
+		error = -EINVAL;
+		goto out_reset_adapter;
+	}
 
 	adapter->cmd_map = kzalloc_objs(struct pvscsi_ctx, adapter->req_depth);
 	if (!adapter->cmd_map) {

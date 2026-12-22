@@ -430,6 +430,10 @@ struct PVSCSIConfigPageController {
 
 #define PVSCSI_MAX_NUM_REQ_ENTRIES_PER_PAGE \
 				(PAGE_SIZE / sizeof(struct PVSCSIRingReqDesc))
+#define PVSCSI_MAX_NUM_CMP_ENTRIES_PER_PAGE \
+				(PAGE_SIZE / sizeof(struct PVSCSIRingCmpDesc))
+#define PVSCSI_MAX_NUM_MSG_ENTRIES_PER_PAGE \
+				(PAGE_SIZE / sizeof(struct PVSCSIRingMsgDesc))
 
 #define PVSCSI_MAX_REQ_QUEUE_DEPTH \
 	(PVSCSI_MAX_NUM_PAGES_REQ_RING * PVSCSI_MAX_NUM_REQ_ENTRIES_PER_PAGE)
