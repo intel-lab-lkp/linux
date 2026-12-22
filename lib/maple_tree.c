@@ -5197,7 +5197,8 @@ static bool mas_next_setup(struct ma_state *mas, unsigned long max,
 {
 	bool was_none = mas_is_none(mas);
 
-	if (unlikely(mas->last >= max)) {
+	/* Callers must not pass an error state (mas_is_err()). */
+	if (unlikely(mas->status != ma_underflow && mas->last >= max)) {
 		mas->status = ma_overflow;
 		return true;
 	}
@@ -5216,13 +5217,23 @@ static bool mas_next_setup(struct ma_state *mas, unsigned long max,
 	case ma_overflow:
 		/* Overflowed before, but the max changed */
 		mas_may_activate(mas);
+		if (mas_is_start(mas))
+			mas_walk(mas);
 		break;
 	case ma_underflow:
 		/* The user expects the mas to be one before where it is */
+		if (unlikely(mas->index > max)) {
+			mas->status = ma_overflow;
+			return true;
+		}
 		mas_may_activate(mas);
 		*entry = mas_walk(mas);
 		if (*entry)
 			return true;
+		if (unlikely(mas->last >= max)) {
+			mas->status = ma_overflow;
+			return true;
+		}
 		break;
 	case ma_root:
 		break;
@@ -5341,7 +5352,8 @@ static inline void mas_rev_root_ptr(struct ma_state *mas, unsigned long min,
 
 static bool mas_prev_setup(struct ma_state *mas, unsigned long min, void **entry)
 {
-	if (unlikely(mas->index <= min)) {
+	/* Callers must not pass an error state (mas_is_err()). */
+	if (unlikely(mas->status != ma_overflow && mas->index <= min)) {
 		mas->status = ma_underflow;
 		return true;
 	}
@@ -5362,10 +5374,18 @@ static bool mas_prev_setup(struct ma_state *mas, unsigned long min, void **entry
 		break;
 	case ma_overflow:
 		/* User expects mas to be one after where it is */
+		if (unlikely(mas->last < min)) {
+			mas->status = ma_underflow;
+			return true;
+		}
 		mas_may_activate(mas);
 		*entry = mas_walk(mas);
 		if (*entry)
 			return true;
+		if (unlikely(mas->index <= min)) {
+			mas->status = ma_underflow;
+			return true;
+		}
 		break;
 	case ma_root:
 		break;
@@ -5519,7 +5539,7 @@ static __always_inline bool mas_find_setup(struct ma_state *mas, unsigned long m
 		break;
 	case ma_underflow:
 		/* mas is pointing at entry before unable to go lower */
-		if (unlikely(mas->index >= max)) {
+		if (unlikely(mas->index > max)) {
 			mas->status = ma_overflow;
 			return true;
 		}
@@ -5660,18 +5680,23 @@ static bool mas_find_rev_setup(struct ma_state *mas, unsigned long min,
 		mas->status = ma_start;
 		break;
 	case ma_overflow: /* user expects the mas to be one after where it is */
-		if (unlikely(mas->index <= min)) {
+		if (unlikely(mas->last < min)) {
 			mas->status = ma_underflow;
 			return true;
 		}
 
-		mas->status = ma_active;
+		mas_may_activate(mas);
+		*entry = mas_walk(mas);
+		if (*entry)
+			return true;
 		break;
 	case ma_underflow: /* user expects the mas to be one before where it is */
 		if (unlikely(mas->index <= min))
 			return true;
 
-		mas->status = ma_active;
+		mas_may_activate(mas);
+		if (mas_is_start(mas))
+			mas_walk(mas);
 		break;
 	case ma_root:
 		break;
