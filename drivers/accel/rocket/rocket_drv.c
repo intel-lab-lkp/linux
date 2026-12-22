@@ -293,6 +293,7 @@ static const struct rocket_soc_data rk3568_soc_data = {
 static const struct rocket_soc_data rk3588_soc_data = {
 	.num_cores = 3,
 	.dma_bits = 40,
+	.pc_data_amount_scale = 2,
 };
 
 static const struct of_device_id dt_match[] = {
