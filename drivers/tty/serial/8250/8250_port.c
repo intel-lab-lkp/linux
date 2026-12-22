@@ -2369,10 +2369,14 @@ int serial8250_do_startup(struct uart_port *port)
 	serial8250_initialize(port);
 
 	/*
+	 * Clear and disable FIFO before clearing interrupt registers.
+	 * This guarantees subsequent UART_RX reads happen with FIFO disabled,
+	 * preventing invalid read side-effects such as PSLVERR.
 	 * Clear the interrupt registers again for luck, and clear the
 	 * saved flags to avoid getting false values from polling
 	 * routines or the previous session.
 	 */
+	serial8250_clear_fifos(up);
 	serial8250_clear_interrupts(port);
 	up->lsr_saved_flags = 0;
 	up->msr_saved_flags = 0;
