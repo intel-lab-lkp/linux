@@ -69,7 +69,7 @@ int main(int argc, char **argv)
 		perror("RTC_IRQP_READ ioctl");
 		exit(errno);
 	}
-	fprintf(stderr, "\nPeriodic IRQ rate is %ldHz.\n", old_pie_rate);
+	fprintf(stderr, "\nPeriodic IRQ rate is %luHz.\n", old_pie_rate);
 
 	fprintf(stderr, "Counting 20 interrupts at:");
 	fflush(stderr);
@@ -89,7 +89,7 @@ int main(int argc, char **argv)
 			exit(errno);
 		}
 
-		fprintf(stderr, "\n%ldHz:\t", tmp);
+		fprintf(stderr, "\n%luHz:\t", tmp);
 		fflush(stderr);
 
 		/* Enable periodic interrupts */
@@ -111,7 +111,7 @@ int main(int argc, char **argv)
 			timersub(&end, &start, &diff);
 			if (diff.tv_sec > 0 ||
 			    diff.tv_usec > ((1000000L / tmp) * 1.10)) {
-				fprintf(stderr, "\nPIE delta error: %ld.%06ld should be close to 0.%06ld\n",
+				fprintf(stderr, "\nPIE delta error: %ld.%06ld should be close to 0.%06lu\n",
 				       diff.tv_sec, diff.tv_usec,
 				       (1000000L / tmp));
 				fflush(stdout);
