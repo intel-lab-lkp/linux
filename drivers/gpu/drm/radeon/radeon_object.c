@@ -36,6 +36,7 @@
 
 #include <drm/drm_cache.h>
 #include <drm/drm_prime.h>
+#include <drm/ttm/ttm_tt.h>
 #include <drm/radeon_drm.h>
 
 #include "radeon.h"
@@ -215,6 +216,38 @@ int radeon_bo_create(struct radeon_device *rdev,
 	return 0;
 }
 
+/*
+ * ttm_bo_kmap() vmap()s a buffer of more than one page. PA-RISC DMA snoops
+ * the cache at the kernel linear-map address, so writes through the vmap
+ * alias must be flushed, and flush_kernel_vmap_range() on PA8800/PA8900
+ * flushes the whole data cache on every CPU. If the pages of a cached GTT
+ * BO are physically contiguous, return their linear-map address instead,
+ * which needs no flush. TTM allocates the largest blocks it can, so only
+ * fragmented memory should break up a BO as small as the ring.
+ */
+static void *radeon_bo_kmap_linear(struct radeon_bo *bo)
+{
+	struct ttm_buffer_object *tbo = &bo->tbo;
+	struct ttm_tt *ttm = tbo->ttm;
+	unsigned long i, pfn;
+
+	if (!IS_ENABLED(CONFIG_PARISC) || !tbo->resource ||
+	    tbo->resource->mem_type != TTM_PL_TT || !ttm || !ttm->pages ||
+	    !ttm_tt_is_populated(ttm) || ttm->caching != ttm_cached)
+		return NULL;
+
+	pfn = page_to_pfn(ttm->pages[0]);
+	for (i = 1; i < ttm->num_pages; i++) {
+		if (page_to_pfn(ttm->pages[i]) != pfn + i) {
+			dev_warn_once(bo->rdev->dev,
+				      "GTT BO is not contiguous, its kernel mapping is not coherent\n");
+			return NULL;
+		}
+	}
+
+	return page_address(ttm->pages[0]);
+}
+
 int radeon_bo_kmap(struct radeon_bo *bo, void **ptr)
 {
 	bool is_iomem;
@@ -231,11 +264,14 @@ int radeon_bo_kmap(struct radeon_bo *bo, void **ptr)
 		}
 		return 0;
 	}
-	r = ttm_bo_kmap(&bo->tbo, 0, PFN_UP(bo->tbo.base.size), &bo->kmap);
-	if (r) {
-		return r;
+	bo->kptr = radeon_bo_kmap_linear(bo);
+	if (!bo->kptr) {
+		r = ttm_bo_kmap(&bo->tbo, 0, PFN_UP(bo->tbo.base.size),
+				&bo->kmap);
+		if (r)
+			return r;
+		bo->kptr = ttm_kmap_obj_virtual(&bo->kmap, &is_iomem);
 	}
-	bo->kptr = ttm_kmap_obj_virtual(&bo->kmap, &is_iomem);
 	if (ptr) {
 		*ptr = bo->kptr;
 	}
