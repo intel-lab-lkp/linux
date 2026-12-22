@@ -903,6 +903,8 @@ static int rpmsg_probe(struct virtio_device *vdev)
 	mutex_init(&vrp->tx_lock);
 	init_waitqueue_head(&vrp->sendq);
 
+	vdev->priv = vrp;
+
 	/* We expect two virtqueues, rx and tx (and in this order) */
 	err = virtio_find_vqs(vdev, 2, vqs, vqs_info, NULL);
 	if (err)
@@ -957,8 +959,6 @@ static int rpmsg_probe(struct virtio_device *vdev)
 					  GFP_KERNEL);
 		WARN_ON(err); /* sanity check; this can't really happen */
 	}
-
-	vdev->priv = vrp;
 
 	rpdev_ctrl = rpmsg_virtio_add_ctrl_dev(vdev);
 	if (IS_ERR(rpdev_ctrl)) {
