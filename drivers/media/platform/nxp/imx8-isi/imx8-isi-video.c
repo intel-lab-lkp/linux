@@ -561,9 +561,11 @@ mxc_isi_format_try(struct mxc_isi_pipe *pipe, struct v4l2_pix_format_mplane *pix
 
 		plane->bytesperline = bpl;
 
-		plane->sizeimage = plane->bytesperline * pix->height;
-		if (i >= 1)
-			plane->sizeimage /= fmt->vsub;
+		if (i == 0)
+			plane->sizeimage = plane->bytesperline * pix->height;
+		else
+			plane->sizeimage = plane->bytesperline *
+					   DIV_ROUND_UP(pix->height, fmt->vsub);
 	}
 
 	/*
