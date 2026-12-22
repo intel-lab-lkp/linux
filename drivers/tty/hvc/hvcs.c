@@ -1037,16 +1037,21 @@ static int hvcs_enable_device(struct hvcs_struct *hvcsd, uint32_t unit_address,
 static struct hvcs_struct *hvcs_get_by_index(int index)
 {
 	struct hvcs_struct *hvcsd;
+	struct tty_port *port;
 	unsigned long flags;
 
 	spin_lock(&hvcs_structs_lock);
 	list_for_each_entry(hvcsd, &hvcs_structs, next) {
 		spin_lock_irqsave(&hvcsd->lock, flags);
 		if (hvcsd->index == index) {
-			tty_port_get(&hvcsd->port);
+			/*
+			 * hvcsd stays on hvcs_structs until hvcs_destruct_port(),
+			 * so its last reference may already be gone.
+			 */
+			port = tty_port_get(&hvcsd->port);
 			spin_unlock_irqrestore(&hvcsd->lock, flags);
 			spin_unlock(&hvcs_structs_lock);
-			return hvcsd;
+			return port ? hvcsd : NULL;
 		}
 		spin_unlock_irqrestore(&hvcsd->lock, flags);
 	}
