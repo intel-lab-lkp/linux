@@ -169,9 +169,16 @@ root_hash_sig_key_desc <key_description>
     can no longer be turned off.
 
 try_verify_in_tasklet
-    If verity hashes are in cache and the IO size does not exceed the limit,
-    verify data blocks in bottom half instead of workqueue. This option can
-    reduce IO latency. The size limits can be configured via
+    For I/O within the size limit for its priority class, this option
+    causes dm-verity to try to verify data blocks inline at I/O completion
+    or in softirq context. This can reduce latency when the required
+    hash blocks are cached.
+
+    Otherwise, dm-verity verifies the data blocks on a kworker. For
+    example, it may need to read an uncached hash block or handle a
+    hash mismatch, possibly using FEC.
+
+    The size limits can be configured via
     /sys/module/dm_verity/parameters/use_bh_bytes. The four parameters
     correspond to limits for IOPRIO_CLASS_NONE, IOPRIO_CLASS_RT,
     IOPRIO_CLASS_BE and IOPRIO_CLASS_IDLE in turn.
