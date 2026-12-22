@@ -726,6 +726,8 @@ extern void	xfs_unmountfs(xfs_mount_t *);
 
 uint64_t xfs_freecounter_unavailable(struct xfs_mount *mp,
 		enum xfs_free_counter ctr);
+int64_t xfs_freecounter_available(struct xfs_mount *mp,
+				  enum xfs_free_counter ctr, int64_t free);
 
 /*
  * Sum up the freecount, but never return negative values.

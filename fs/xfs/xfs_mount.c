@@ -1431,6 +1431,24 @@ xfs_freecounter_unavailable(
 	return mp->m_alloc_set_aside + atomic64_read(&mp->m_allocbt_blks);
 }
 
+/*
+ * Return the amount of free space in a counter that is available to
+ * userspace, making sure the result does not underflow.  The caller passes
+ * either the exact or the estimated free counter value.
+ */
+int64_t
+xfs_freecounter_available(struct xfs_mount *mp, enum xfs_free_counter ctr,
+			  int64_t free)
+{
+	/*
+	 * xfs_freecounter_unavailable() returns uint64_t, so the subtraction
+	 * is performed in unsigned arithmetic and wraps around when free is
+	 * below the unavailable count.  Clamp the result in the signed domain.
+	 */
+	return max_t(int64_t, 0,
+			free - xfs_freecounter_unavailable(mp, ctr));
+}
+
 void
 xfs_add_freecounter(
 	struct xfs_mount	*mp,
