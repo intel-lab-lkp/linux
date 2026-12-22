@@ -107,6 +107,8 @@ static_assert(TP_SIZE > UINT8_MAX,
 	      "TP_SIZE must use the high byte of the TP.CM size field");
 static_assert(TP_SIZE % J1939_DT_DATA_LEN != 0,
 	      "the last TP DT frame must be partial, so its fill is checked");
+static_assert(J1939_NUM_PKTS(TP_SIZE) < J1939_DT_SEQ_MAX,
+	      "a DT past the last packet needs a free sequence number");
 
 #define ETP_SIZE		6000U
 static_assert(ETP_SIZE > J1939_TP_MAX_SIZE, "ETP_SIZE must need ETP");
@@ -137,6 +139,8 @@ static_assert(J1939_NUM_PKTS(TP_SIZE) % TP_CTS_LIMIT != 0,
  */
 #define ABORT_REASON_BUSY	1
 #define ABORT_REASON_TIMEOUT	3
+/* ETP only, ISO 11783-3:2014 Table 9 */
+#define ABORT_REASON_BAD_EDPO_OFFSET	12
 
 /*
  * TP responder T2: wait for the next DT after CTS (SAE J1939-21:2001
@@ -166,6 +170,13 @@ static_assert(J1939_NUM_PKTS(TP_SIZE) % TP_CTS_LIMIT != 0,
 #define TP_STRICT_LATE_MS	200
 #define TP_STRICT_MIN_MS(t)	((t) - TP_STRICT_EARLY_MS)
 #define TP_STRICT_MAX_MS(t)	((t) + TP_STRICT_LATE_MS)
+
+/*
+ * How long the kernel keeps an aborted session before it frees it
+ * (J1939_XTP_ABORT_TIMEOUT_MS in net/can/j1939/j1939-priv.h). A kernel
+ * value, not a spec value.
+ */
+#define KERNEL_ABORT_HOLD_MS	500
 
 /* for any timer: the relaxed bounds must contain the strict bounds */
 static_assert(TP_RELAXED_EARLY_MS >= TP_STRICT_EARLY_MS,
@@ -494,6 +505,16 @@ static bool tp_rx_open_and_send_rts_ok(int *j1939, int raw, int ifindex,
 
 	return send_tp_rts_ok(raw, PRIO, PGN_DATA, SA_LOCAL, SA_PEER, TP_SIZE,
 			      J1939_NUM_PKTS(TP_SIZE), cts_limit);
+}
+
+/* Send the RTS for an ETP_SIZE message from the peer to the kernel. */
+static bool etp_rx_send_rts_ok(int raw)
+{
+	uint8_t dat[CAN_MAX_DLEN];
+
+	cm_dat_init(dat, ETP_CMD_RTS);
+	put_le32(&dat[ETP_RTS_SIZE_OFF], ETP_SIZE);
+	return peer_send_cm_ok(raw, ETP_CM, dat);
 }
 
 /*
@@ -863,14 +884,14 @@ TEST_F(j1939_multi, etp_tx_to_raw)
 		TH_LOG("no TX-completion ACK after the EOMA");
 }
 
-/* Send a TP.CM_Abort control frame from the peer to the kernel. */
-static bool send_abort_ok(int raw, uint8_t reason)
+/* Send a connection abort from the peer to the kernel. */
+static bool send_abort_ok(int raw, pgn_t cm_pgn, uint8_t reason)
 {
 	uint8_t dat[CAN_MAX_DLEN];
 
 	cm_dat_init(dat, TP_CMD_ABORT);
 	dat[TP_ABORT_REASON_OFF] = reason;
-	return peer_send_cm_ok(raw, TP_CM, dat);
+	return peer_send_cm_ok(raw, cm_pgn, dat);
 }
 
 /*
@@ -944,7 +965,7 @@ TEST_F(j1939_multi, tp_rx_abort_from_raw)
 					   self->ifindex, &frame))
 		TH_LOG("failed to open and start the TP rx session");
 
-	ASSERT_TRUE(send_abort_ok(self->raw, ABORT_REASON_BUSY));
+	ASSERT_TRUE(send_abort_ok(self->raw, TP_CM, ABORT_REASON_BUSY));
 
 	/*
 	 * Send all DT frames anyway. A kernel that ignored the abort would
@@ -956,6 +977,197 @@ TEST_F(j1939_multi, tp_rx_abort_from_raw)
 
 	EXPECT_TRUE(recv_none_ok(self->j1939))
 		TH_LOG("socket delivered data despite the abort");
+}
+
+/*
+ * Open an ETP RX j1939 socket, send the RTS for an ETP_SIZE message and
+ * receive the first ETP.CTS.
+ */
+static bool etp_rx_start_session_ok(int *j1939, int raw, int ifindex,
+				    struct can_frame *cts)
+{
+	*j1939 = j1939_open(ifindex, SA_LOCAL, PGN_DATA);
+	if (*j1939 < 0)
+		return false;
+
+	if (!etp_rx_send_rts_ok(raw))
+		return false;
+
+	return recv_kernel_cm_ok(raw, ETP_CM, ETP_CMD_CTS, cts,
+				 J1939_RECV_TIMEOUT_MS);
+}
+
+/* send an ETP.CM_DPO for one packet, with the offset past the last packet */
+static bool send_dpo_past_end_ok(int raw)
+{
+	uint8_t dat[CAN_MAX_DLEN];
+
+	cm_dat_init(dat, ETP_CMD_DPO);
+	dat[ETP_DPO_PKTS_OFF] = 1;
+	put_le24(&dat[ETP_DPO_BASE_OFF], J1939_NUM_PKTS(ETP_SIZE));
+	return peer_send_cm_ok(raw, ETP_CM, dat);
+}
+
+/*
+ * ETP RX, malformed DPO: the offset names a packet past the end of the
+ * message. The kernel must abort the session with reason 12.
+ */
+TEST_F(j1939_multi, etp_rx_dpo_offset_too_big)
+{
+	struct can_frame frame;
+	bool got_abort;
+
+	ASSERT_TRUE(etp_rx_start_session_ok(&self->j1939, self->raw,
+					    self->ifindex, &frame))
+		TH_LOG("no ETP CTS from the kernel after the RTS");
+
+	ASSERT_TRUE(send_dpo_past_end_ok(self->raw));
+
+	/* the kernel must reject the offset and abort the session */
+	got_abort = recv_kernel_cm_ok(self->raw, ETP_CM, TP_CMD_ABORT, &frame,
+				      J1939_RECV_TIMEOUT_MS);
+	EXPECT_TRUE(got_abort)
+		TH_LOG("no ETP abort from the kernel after the bad DPO");
+	if (got_abort)
+		EXPECT_EQ(frame.data[TP_ABORT_REASON_OFF],
+			  ABORT_REASON_BAD_EDPO_OFFSET);
+}
+
+/*
+ * ETP RX, an EOMA before any data: no DT frame has arrived, so the kernel
+ * has nothing to deliver. The EOMA carries SA_LOCAL as its source, so the
+ * kernel takes it for the loopback copy of its own EOMA.
+ */
+TEST_F(j1939_multi, etp_rx_eoma_without_data)
+{
+	uint8_t dat[CAN_MAX_DLEN];
+	struct can_frame frame;
+
+	ASSERT_TRUE(etp_rx_start_session_ok(&self->j1939, self->raw,
+					    self->ifindex, &frame));
+
+	cm_dat_init(dat, ETP_CMD_EOMA);
+	put_le32(&dat[ETP_EOMA_SIZE_OFF], ETP_SIZE);
+	ASSERT_TRUE(send_cm_frame_ok(self->raw, PRIO, ETP_CM, SA_PEER,
+				     SA_LOCAL, dat, PGN_DATA));
+
+	EXPECT_TRUE(recv_none_ok(self->j1939))
+		TH_LOG("socket got a message although no data arrived");
+
+	/*
+	 * End the open session, so that its timeout abort does not reach the
+	 * next test.
+	 */
+	ASSERT_TRUE(send_abort_ok(self->raw, ETP_CM, ABORT_REASON_BUSY));
+}
+
+/*
+ * TP RX, a bad DT while the kernel holds an aborted session: the kernel must
+ * free that session when its abort timer expires. Then a new RTS on the same
+ * connection gets a CTS.
+ */
+TEST_F(j1939_multi, tp_rx_bad_dt_after_abort)
+{
+	uint8_t dat[CAN_MAX_DLEN] = { 0 };
+	struct can_frame frame;
+
+	ASSERT_TRUE(tp_rx_start_session_ok(&self->j1939, self->raw,
+					   self->ifindex, &frame));
+
+	/* a DT whose sequence number is past the last packet */
+	dat[J1939_DT_SEQ_OFF] = J1939_NUM_PKTS(TP_SIZE) + 1;
+	ASSERT_TRUE(send_raw8_ok(self->raw, PRIO, TP_DT, SA_LOCAL, SA_PEER,
+				 dat));
+	ASSERT_TRUE(recv_kernel_cm_ok(self->raw, TP_CM, TP_CMD_ABORT, &frame,
+				      J1939_RECV_TIMEOUT_MS))
+		TH_LOG("no abort from the kernel after the bad DT");
+
+	/* the same DT again, while the kernel holds the aborted session */
+	ASSERT_TRUE(send_raw8_ok(self->raw, PRIO, TP_DT, SA_LOCAL, SA_PEER,
+				 dat));
+
+	poll(NULL, 0, TP_RELAXED_MAX_MS(KERNEL_ABORT_HOLD_MS));
+
+	ASSERT_TRUE(send_tp_rts_ok(self->raw, PRIO, PGN_DATA, SA_LOCAL, SA_PEER,
+				   TP_SIZE, J1939_NUM_PKTS(TP_SIZE),
+				   TP_CTS_ALL));
+	EXPECT_TRUE(recv_kernel_cm_ok(self->raw, TP_CM, TP_CMD_CTS, &frame,
+				      J1939_RECV_TIMEOUT_MS))
+		TH_LOG("no CTS: the aborted session was not freed");
+
+	/*
+	 * End the open session, so that its timeout abort does not reach the
+	 * next test.
+	 */
+	ASSERT_TRUE(send_abort_ok(self->raw, TP_CM, ABORT_REASON_BUSY));
+}
+
+/*
+ * ETP RX, a second bad DPO while the kernel holds the aborted session. As in
+ * tp_rx_bad_dt_after_abort, a new RTS must get a CTS.
+ */
+TEST_F(j1939_multi, etp_rx_bad_dpo_after_abort)
+{
+	struct can_frame frame;
+
+	ASSERT_TRUE(etp_rx_start_session_ok(&self->j1939, self->raw,
+					    self->ifindex, &frame));
+
+	ASSERT_TRUE(send_dpo_past_end_ok(self->raw));
+	ASSERT_TRUE(recv_kernel_cm_ok(self->raw, ETP_CM, TP_CMD_ABORT, &frame,
+				      J1939_RECV_TIMEOUT_MS))
+		TH_LOG("no ETP abort from the kernel after the bad DPO");
+
+	ASSERT_TRUE(send_dpo_past_end_ok(self->raw));
+
+	poll(NULL, 0, TP_RELAXED_MAX_MS(KERNEL_ABORT_HOLD_MS));
+
+	ASSERT_TRUE(etp_rx_send_rts_ok(self->raw));
+	EXPECT_TRUE(recv_kernel_cm_ok(self->raw, ETP_CM, ETP_CMD_CTS, &frame,
+				      J1939_RECV_TIMEOUT_MS))
+		TH_LOG("no ETP CTS: the aborted session was not freed");
+
+	/*
+	 * End the open session, so that its timeout abort does not reach the
+	 * next test.
+	 */
+	ASSERT_TRUE(send_abort_ok(self->raw, ETP_CM, ABORT_REASON_BUSY));
+}
+
+/*
+ * TP RX, the whole message after the kernel aborted the session: the
+ * kernel must send no TP.CM frame and deliver no message.
+ */
+TEST_F(j1939_multi, tp_rx_data_after_abort)
+{
+	unsigned int num_pkts = J1939_NUM_PKTS(TP_SIZE);
+	uint8_t dat[CAN_MAX_DLEN] = { 0 };
+	uint8_t payload[TP_SIZE];
+	struct can_frame frame;
+
+	fill_pattern(payload, sizeof(payload));
+	ASSERT_TRUE(tp_rx_start_session_ok(&self->j1939, self->raw,
+					   self->ifindex, &frame));
+
+	/* a DT whose sequence number is past the last packet */
+	dat[J1939_DT_SEQ_OFF] = num_pkts + 1;
+	ASSERT_TRUE(send_raw8_ok(self->raw, PRIO, TP_DT, SA_LOCAL, SA_PEER,
+				 dat));
+	ASSERT_TRUE(recv_kernel_cm_ok(self->raw, TP_CM, TP_CMD_ABORT, &frame,
+				      J1939_RECV_TIMEOUT_MS))
+		TH_LOG("no abort from the kernel after the bad DT");
+
+	/* every packet of the message, while the kernel holds the session */
+	ASSERT_TRUE(send_tp_dt_burst_ok(self->raw, SA_LOCAL, SA_PEER,
+					TP_FIRST_PKT, num_pkts, payload,
+					sizeof(payload)));
+
+	EXPECT_FALSE(recv_for_peer_ok(self->raw, J1939_PF(TP_CM), SA_PEER,
+				      SA_LOCAL, &frame,
+				      J1939_NEG_RECV_TIMEOUT_MS))
+		TH_LOG("the kernel sent a frame for the aborted session");
+	EXPECT_TRUE(recv_none_ok(self->j1939))
+		TH_LOG("the socket got the aborted message");
 }
 
 int main(int argc, char **argv)
