@@ -3016,12 +3016,12 @@ static int pcie_bus_configure_set(struct pci_dev *dev, void *data)
  * parents then children fashion.  If this changes, then this code will not
  * work as designed.
  */
-void pcie_bus_configure_settings(struct pci_bus *bus)
+void pcie_bus_configure_settings_mode(struct pci_bus *bus,
+				      enum pcie_bus_config_types mode)
 {
 	u8 smpss = 0;
 
-	if (pcie_bus_config == PCIE_BUS_TUNE_OFF ||
-	    pcie_bus_config == PCIE_BUS_DEFAULT)
+	if (mode == PCIE_BUS_TUNE_OFF || mode == PCIE_BUS_DEFAULT)
 		return;
 
 	if (!bus->self)
@@ -3035,17 +3035,17 @@ void pcie_bus_configure_settings(struct pci_bus *bus)
 	 * to be aware of the MPS of the destination.  To work around this,
 	 * simply force the MPS of the entire system to the smallest possible.
 	 */
-	if (pcie_bus_config == PCIE_BUS_PEER2PEER)
+	if (mode == PCIE_BUS_PEER2PEER)
 		smpss = 0;
 
-	if (pcie_bus_config == PCIE_BUS_SAFE) {
+	if (mode == PCIE_BUS_SAFE) {
 		smpss = bus->self->pcie_mpss;
 
 		pcie_find_smpss(bus->self, &smpss);
 		pci_walk_bus(bus, pcie_find_smpss, &smpss);
 	}
 
-	if (pcie_bus_config == PCIE_BUS_PERFORMANCE) {
+	if (mode == PCIE_BUS_PERFORMANCE) {
 		guard(rwsem_read)(&pci_bus_sem);
 		pcie_bus_configure_mps(bus->self, NULL);
 		pci_walk_bus_locked(bus, pcie_bus_configure_mps, NULL);
@@ -3058,6 +3058,11 @@ void pcie_bus_configure_settings(struct pci_bus *bus)
 
 	pcie_bus_configure_set(bus->self, &smpss);
 	pci_walk_bus(bus, pcie_bus_configure_set, &smpss);
+}
+
+void pcie_bus_configure_settings(struct pci_bus *bus)
+{
+	pcie_bus_configure_settings_mode(bus, pcie_bus_config);
 }
 EXPORT_SYMBOL_GPL(pcie_bus_configure_settings);
 

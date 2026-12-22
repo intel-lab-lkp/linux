@@ -271,6 +271,17 @@ config VGA_ARB_MAX_GPUS
 	  Reserves space in the kernel to maintain resource locking for
 	  multiple GPUS.  The overhead for each GPU is very small.
 
+config PCI_MRRS_KUNIT_TEST
+	bool "KUnit tests for PCIe MRRS limits" if !KUNIT_ALL_TESTS
+	depends on KUNIT=y
+	default KUNIT_ALL_TESTS
+	help
+	  Use the KUnit kernel unit testing framework to check PCIe Maximum
+	  Read Request Size during enumeration and driver requests on
+	  synthetic PCI hierarchies, including performance mode.
+
+	  If unsure, say N.
+
 source "drivers/pci/hotplug/Kconfig"
 source "drivers/pci/controller/Kconfig"
 source "drivers/pci/endpoint/Kconfig"

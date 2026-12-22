@@ -131,6 +131,10 @@ bool pcie_cap_has_rtctl(const struct pci_dev *dev);
 
 int pcie_read_mps(struct pci_dev *dev);
 int pcie_mrrs_limit(struct pci_dev *dev, int rq, bool bus_locked);
+int pcie_set_readrq_mode(struct pci_dev *dev, int rq,
+			 enum pcie_bus_config_types mode);
+void pcie_bus_configure_settings_mode(struct pci_bus *bus,
+				      enum pcie_bus_config_types mode);
 int pcie_program_mrrs(struct pci_dev *dev, int limit);
 
 /* Standard Capability finder */

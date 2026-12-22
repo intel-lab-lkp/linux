@@ -6232,6 +6232,19 @@ static int pcie_set_readrq_perf(struct pci_dev *dev, int rq)
 	return __pcie_set_readrq(dev, fallback);
 }
 
+int pcie_set_readrq_mode(struct pci_dev *dev, int rq,
+			 enum pcie_bus_config_types mode)
+{
+	if (rq < 128 || rq > 4096 || !is_power_of_2(rq))
+		return -EINVAL;
+
+	/* Performance mode assumes DMA reads target host memory. */
+	if (mode == PCIE_BUS_PERFORMANCE && rq > 128)
+		return pcie_set_readrq_perf(dev, rq);
+
+	return __pcie_set_readrq(dev, rq);
+}
+
 /**
  * pcie_set_readrq - set PCI Express maximum memory read request
  * @dev: PCI device to query
@@ -6242,14 +6255,7 @@ static int pcie_set_readrq_perf(struct pci_dev *dev, int rq)
  */
 int pcie_set_readrq(struct pci_dev *dev, int rq)
 {
-	if (rq < 128 || rq > 4096 || !is_power_of_2(rq))
-		return -EINVAL;
-
-	/* Performance mode assumes DMA reads target host memory. */
-	if (pcie_bus_config == PCIE_BUS_PERFORMANCE && rq > 128)
-		return pcie_set_readrq_perf(dev, rq);
-
-	return __pcie_set_readrq(dev, rq);
+	return pcie_set_readrq_mode(dev, rq, pcie_bus_config);
 }
 EXPORT_SYMBOL(pcie_set_readrq);
 
