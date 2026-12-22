@@ -117,8 +117,15 @@ static void netvsc_subchan_work(struct work_struct *w)
 			netif_device_attach(rdev->ndev);
 		} else {
 			/* fallback to only primary channel */
-			for (i = 1; i < nvdev->num_chn; i++)
-				netif_napi_del(&nvdev->chan_table[i].napi);
+			vmbus_set_sc_create_callback(nvdev->chan_table[0].channel,
+						     NULL);
+			for (i = 1; i < nvdev->num_chn; i++) {
+				struct netvsc_channel *nvchan =
+					&nvdev->chan_table[i];
+
+				netvsc_napi_disable(nvchan);
+				netif_napi_del(&nvchan->napi);
+			}
 
 			nvdev->max_chn = 1;
 			nvdev->num_chn = 1;
@@ -729,20 +736,22 @@ void netvsc_device_remove(struct hv_device *device)
 	netvsc_revoke_send_buf(device, net_device, ndev);
 
 	RCU_INIT_POINTER(net_device_ctx->nvdev, NULL);
+	vmbus_set_sc_create_callback(device->channel, NULL);
 
 	/* Disable NAPI and disassociate its context from the device. */
 	for (i = 0; i < net_device->num_chn; i++) {
+		struct netvsc_channel *nvchan = &net_device->chan_table[i];
+
 		/* See also vmbus_reset_channel_cb(). */
-		/* only disable enabled NAPI channel */
-		if (i < ndev->real_num_rx_queues) {
+		if (i < ndev->real_num_rx_queues && nvchan->napi_enabled) {
 			netif_queue_set_napi(ndev, i, NETDEV_QUEUE_TYPE_TX,
 					     NULL);
 			netif_queue_set_napi(ndev, i, NETDEV_QUEUE_TYPE_RX,
 					     NULL);
-			napi_disable(&net_device->chan_table[i].napi);
+			netvsc_napi_disable(nvchan);
 		}
 
-		netif_napi_del(&net_device->chan_table[i].napi);
+		netif_napi_del(&nvchan->napi);
 	}
 
 	/*
@@ -1836,6 +1845,7 @@ struct netvsc_device *netvsc_device_add(struct hv_device *device,
 	/* Enable NAPI handler before init callbacks */
 	netif_napi_add(ndev, &net_device->chan_table[0].napi, netvsc_poll);
 	napi_enable(&net_device->chan_table[0].napi);
+	net_device->chan_table[0].napi_enabled = true;
 	netif_queue_set_napi(ndev, 0, NETDEV_QUEUE_TYPE_RX,
 			     &net_device->chan_table[0].napi);
 	netif_queue_set_napi(ndev, 0, NETDEV_QUEUE_TYPE_TX,
@@ -1883,7 +1893,7 @@ close:
 cleanup:
 	netif_queue_set_napi(ndev, 0, NETDEV_QUEUE_TYPE_TX, NULL);
 	netif_queue_set_napi(ndev, 0, NETDEV_QUEUE_TYPE_RX, NULL);
-	napi_disable(&net_device->chan_table[0].napi);
+	netvsc_napi_disable(&net_device->chan_table[0]);
 	netif_napi_del(&net_device->chan_table[0].napi);
 
 cleanup2:

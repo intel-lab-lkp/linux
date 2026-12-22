@@ -1034,6 +1034,7 @@ static int netvsc_attach(struct net_device *ndev,
 
 		/* if unavailable, just proceed with one queue */
 		if (ret) {
+			vmbus_set_sc_create_callback(hdev->channel, NULL);
 			nvdev->max_chn = 1;
 			nvdev->num_chn = 1;
 		}

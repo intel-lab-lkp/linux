@@ -1136,6 +1136,7 @@ struct netvsc_channel {
 	void *recv_buf; /* buffer to copy packets out from the receive buffer */
 	const struct vmpacket_descriptor *desc;
 	struct napi_struct napi;
+	bool napi_enabled;
 	struct multi_send_data msd;
 	struct multi_recv_comp mrc;
 	atomic_t queue_sends;
@@ -1148,6 +1149,19 @@ struct netvsc_channel {
 	struct netvsc_stats_tx tx_stats;
 	struct netvsc_stats_rx rx_stats;
 };
+
+/*
+ * Disable a channel NAPI once.  Callers either run inside netvsc_sc_open() or
+ * after vmbus_set_sc_create_callback(..., NULL) has drained it.
+ */
+static inline void netvsc_napi_disable(struct netvsc_channel *nvchan)
+{
+	if (!nvchan->napi_enabled)
+		return;
+
+	nvchan->napi_enabled = false;
+	napi_disable(&nvchan->napi);
+}
 
 /* Per netvsc device */
 struct netvsc_device {
