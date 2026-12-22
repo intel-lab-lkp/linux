@@ -33,6 +33,8 @@
 #include <linux/swiotlb.h>
 #include <linux/sysfs.h>
 
+#include <trace/events/power.h>
+
 #include "base.h"
 #include "physical_location.h"
 #include "power/power.h"
@@ -4929,6 +4931,8 @@ void device_shutdown(void)
 		list_del_init(&dev->kobj.entry);
 		spin_unlock(&devices_kset->list_lock);
 
+		trace_device_shutdown_start(dev);
+
 		/* hold lock to avoid race with probe/release */
 		if (parent)
 			device_lock(parent);
@@ -4956,6 +4960,8 @@ void device_shutdown(void)
 		device_unlock(dev);
 		if (parent)
 			device_unlock(parent);
+
+		trace_device_shutdown_end(dev);
 
 		put_device(dev);
 		put_device(parent);
