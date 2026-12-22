@@ -1262,6 +1262,10 @@ static int switchtec_dma_create(struct pci_dev *pdev)
 
 	swdma_dev->bar = ioremap(pci_resource_start(pdev, 0),
 				 pci_resource_len(pdev, 0));
+	if (!swdma_dev->bar) {
+		rc = -ENOMEM;
+		goto err_free;
+	}
 
 	RCU_INIT_POINTER(swdma_dev->pdev, pdev);
 
@@ -1339,6 +1343,7 @@ err_exit:
 		pci_free_irq(pdev, swdma_dev->chan_status_irq, swdma_dev);
 
 	iounmap(swdma_dev->bar);
+err_free:
 	kfree(swdma_dev);
 	return rc;
 }
