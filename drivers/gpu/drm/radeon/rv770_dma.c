@@ -92,3 +92,53 @@ struct radeon_fence *rv770_copy_dma(struct radeon_device *rdev,
 
 	return fence;
 }
+
+/**
+ * rv770_fill_dma - fill memory using the DMA engine
+ *
+ * @rdev: radeon_device pointer
+ * @dst_offset: dst GPU address
+ * @num_gpu_pages: number of GPU pages to fill
+ * @value: dword to write
+ *
+ * Fill GPU pages with a constant dword using the DMA engine (r7xx).
+ * The commands must fit in the DMA ring, which limits a fill to about 1 GB.
+ * Returns the fence of the fill or an ERR_PTR.
+ */
+struct radeon_fence *rv770_fill_dma(struct radeon_device *rdev,
+				    u64 dst_offset, unsigned int num_gpu_pages,
+				    u32 value)
+{
+	struct radeon_fence *fence;
+	struct radeon_ring *ring = &rdev->ring[R600_RING_TYPE_DMA_INDEX];
+	u32 size_in_dw, cur_size_in_dw;
+	int i, num_loops;
+	int r;
+
+	size_in_dw = (num_gpu_pages << RADEON_GPU_PAGE_SHIFT) / 4;
+	num_loops = DIV_ROUND_UP(size_in_dw, 0xFFFF);
+	r = radeon_ring_lock(rdev, ring, num_loops * 4 + 8);
+	if (r)
+		return ERR_PTR(r);
+
+	for (i = 0; i < num_loops; i++) {
+		cur_size_in_dw = min(size_in_dw, 0xFFFFu);
+		size_in_dw -= cur_size_in_dw;
+		radeon_ring_write(ring, DMA_PACKET(DMA_PACKET_CONSTANT_FILL,
+						   0, 0, cur_size_in_dw));
+		radeon_ring_write(ring, dst_offset & 0xfffffffc);
+		radeon_ring_write(ring, value);
+		radeon_ring_write(ring, (upper_32_bits(dst_offset) & 0xff) << 16);
+		dst_offset += cur_size_in_dw * 4;
+	}
+
+	r = radeon_fence_emit(rdev, &fence, ring->idx);
+	if (r) {
+		radeon_ring_unlock_undo(rdev, ring);
+		return ERR_PTR(r);
+	}
+
+	radeon_ring_unlock_commit(rdev, ring, false);
+
+	return fence;
+}

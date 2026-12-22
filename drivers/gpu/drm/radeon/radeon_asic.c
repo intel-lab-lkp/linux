@@ -1250,6 +1250,7 @@ static struct radeon_asic rv770_asic = {
 		.blit = &r600_copy_cpdma,
 		.blit_ring_index = RADEON_RING_TYPE_GFX_INDEX,
 		.dma = &rv770_copy_dma,
+		.fill = &rv770_fill_dma,
 		.dma_ring_index = R600_RING_TYPE_DMA_INDEX,
 		.copy = &rv770_copy_dma,
 		.copy_ring_index = R600_RING_TYPE_DMA_INDEX,

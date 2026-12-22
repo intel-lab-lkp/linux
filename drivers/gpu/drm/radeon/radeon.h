@@ -1910,6 +1910,11 @@ struct radeon_asic {
 					    uint64_t dst_offset,
 					    unsigned num_gpu_pages,
 					    struct dma_resv *resv);
+		/* constant fill on dma_ring_index, NULL if not implemented */
+		struct radeon_fence *(*fill)(struct radeon_device *rdev,
+					     u64 dst_offset,
+					     unsigned int num_gpu_pages,
+					     u32 value);
 		u32 dma_ring_index;
 		/* method used for bo copy */
 		struct radeon_fence *(*copy)(struct radeon_device *rdev,

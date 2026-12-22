@@ -472,6 +472,9 @@ struct radeon_fence *rv770_copy_dma(struct radeon_device *rdev,
 				    uint64_t src_offset, uint64_t dst_offset,
 				    unsigned num_gpu_pages,
 				    struct dma_resv *resv);
+struct radeon_fence *rv770_fill_dma(struct radeon_device *rdev,
+				    u64 dst_offset, unsigned int num_gpu_pages,
+				    u32 value);
 u32 rv770_get_xclk(struct radeon_device *rdev);
 int rv770_set_uvd_clocks(struct radeon_device *rdev, u32 vclk, u32 dclk);
 int rv770_get_temp(struct radeon_device *rdev);
