@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * acer-wmi-battery.c: Acer battery health control driver
+ * acer-wmi-battery.c: Acer battery calibration and health control driver
  *
  * This is a driver for the WMI battery health control interface found
  * on some Acer laptops.  This interface allows to enable/disable a
- * battery charge limit ("health mode") and exposes the battery temperature.
+ * battery charge limit ("health mode"), exposes the battery temperature and
+ * battery calibration mode.
  *
  * Based on acer-wmi-battery https://github.com/frederik-h/acer-wmi-battery/
  *
@@ -44,8 +45,13 @@
 #define ACER_BATTERY_INDEX	0x1
 
 static bool force;
+static bool calibration_supported;
+
 module_param_unsafe(force, bool, 0);
+module_param(calibration_supported, bool, 0444);
+
 MODULE_PARM_DESC(force, "Enable health mode control without checking for supported devices\n");
+MODULE_PARM_DESC(calibration_supported, "Shows whether battery calibration is supported by the device\n");
 
 struct get_battery_health_control_status_input {
 	u8 battery_no;
@@ -103,8 +109,9 @@ static int acer_wmi_battery_get_information(struct acer_wmi_battery_data *data,
 	return 0;
 }
 
-static int acer_wmi_battery_get_health_control_status(struct acer_wmi_battery_data *data,
-						      bool *health_mode)
+static int
+acer_wmi_battery_get_health_control(struct acer_wmi_battery_data *data,
+				    struct get_battery_health_control_status_output *status)
 {
 	/*
 	 * Acer Care Center seems to always call the WMI method
@@ -129,10 +136,31 @@ static int acer_wmi_battery_get_health_control_status(struct acer_wmi_battery_da
 
 	struct get_battery_health_control_status_output *status_output __free(kfree) = output.data;
 
-	if (!(status_output->function_list & HEALTH_MODE))
+	*status = *status_output;
+
+	return 0;
+}
+
+static int
+acer_wmi_battery_get_health_control_status(struct acer_wmi_battery_data *data,
+					   bool *state, u8 state_mode)
+{
+	struct get_battery_health_control_status_output battery;
+	int ret;
+
+	ret = acer_wmi_battery_get_health_control(data, &battery);
+	if (ret)
+		return ret;
+
+	/* A mode that is not listed as supported is simply reported as off.
+	 * Since, HEALTH_MODE and CALIBRATION_MODE are alwyas 1 and 2, respectively.
+	 * So they can be used both as bit masks and as indices.
+	 */
+	if (state_mode != HEALTH_MODE && state_mode != CALIBRATION_MODE)
 		return -EINVAL;
 
-	*health_mode = status_output->function_status[0] > 0;
+	*state = (battery.function_list & state_mode) &&
+		battery.function_status[state_mode - 1] > 0;
 
 	return 0;
 }
@@ -156,8 +184,42 @@ static int acer_wmi_battery_set_health_control(struct acer_wmi_battery_data *dat
 		return ret;
 
 	struct set_battery_health_control_output *status_output __free(kfree) = output.data;
+
 	if (le16_to_cpu(status_output->ret) != 0)
 		return -EIO;
+
+	return 0;
+}
+
+static int acer_wmi_battery_set_calibration(struct power_supply *psy,
+					    struct acer_wmi_battery_data *data,
+					    bool enable)
+{
+	int ret;
+
+	if (enable) {
+		union power_supply_propval status;
+
+		/* _direct: the set path already hold psy->extensions_sem */
+		ret = power_supply_get_property_direct(psy, POWER_SUPPLY_PROP_STATUS,
+						       &status);
+
+		if (ret)
+			return ret;
+
+		if (status.intval == POWER_SUPPLY_STATUS_DISCHARGING)
+			return -EBUSY;
+
+		ret = acer_wmi_battery_set_health_control(data, HEALTH_MODE, false);
+		if (ret)
+			return ret;
+	}
+
+	ret = acer_wmi_battery_set_health_control(data, CALIBRATION_MODE, enable);
+	if (ret)
+		return ret;
+
+	power_supply_changed(psy);
 
 	return 0;
 }
@@ -169,18 +231,19 @@ static int acer_battery_ext_property_get(struct power_supply *psy,
 					 union power_supply_propval *val)
 {
 	struct acer_wmi_battery_data *data = ext_data;
-	bool health_mode;
+	bool state_condition;
 	u32 value;
 	int ret;
 
 	switch (psp) {
 	case POWER_SUPPLY_PROP_CHARGE_TYPES:
-		ret = acer_wmi_battery_get_health_control_status(data, &health_mode);
+		ret = acer_wmi_battery_get_health_control_status(data, &state_condition,
+								 HEALTH_MODE);
 		if (ret)
 			return ret;
 
-		val->intval = health_mode ? POWER_SUPPLY_CHARGE_TYPE_LONGLIFE
-					  : POWER_SUPPLY_CHARGE_TYPE_STANDARD;
+		val->intval = state_condition ? POWER_SUPPLY_CHARGE_TYPE_LONGLIFE
+						: POWER_SUPPLY_CHARGE_TYPE_STANDARD;
 		break;
 	case POWER_SUPPLY_PROP_TEMP:
 		ret = acer_wmi_battery_get_information(data, 0x8, ACER_BATTERY_INDEX, &value);
@@ -191,6 +254,14 @@ static int acer_battery_ext_property_get(struct power_supply *psy,
 			return -ERANGE;
 
 		val->intval = value + ABSOLUTE_ZERO_MILLICELSIUS / MILLIDEGREE_PER_DECIDEGREE;
+		break;
+	case POWER_SUPPLY_PROP_CALIBRATE:
+		ret = acer_wmi_battery_get_health_control_status(data, &state_condition,
+								 CALIBRATION_MODE);
+		if (ret)
+			return ret;
+
+		val->intval = state_condition;
 		break;
 	default:
 		return -EINVAL;
@@ -211,6 +282,9 @@ static int acer_battery_ext_property_set(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_CHARGE_TYPES:
 		return acer_wmi_battery_set_health_control(data, HEALTH_MODE,
 				val->intval == POWER_SUPPLY_CHARGE_TYPE_LONGLIFE);
+	case POWER_SUPPLY_PROP_CALIBRATE:
+		return acer_wmi_battery_set_calibration(psy, data,
+				val->intval != 0);
 	default:
 		return -EINVAL;
 	}
@@ -222,6 +296,8 @@ static int acer_battery_ext_property_is_writeable(struct power_supply *psy,
 						  enum power_supply_property psp)
 {
 	switch (psp) {
+	case POWER_SUPPLY_PROP_CALIBRATE:
+		return true;
 	case POWER_SUPPLY_PROP_CHARGE_TYPES:
 		return true;
 	default:
@@ -238,6 +314,12 @@ static const enum power_supply_property acer_battery_properties_v2[] = {
 	POWER_SUPPLY_PROP_CHARGE_TYPES,
 };
 
+static const enum power_supply_property acer_battery_properties_v3[] = {
+	POWER_SUPPLY_PROP_TEMP,
+	POWER_SUPPLY_PROP_CHARGE_TYPES,
+	POWER_SUPPLY_PROP_CALIBRATE,
+};
+
 static const struct power_supply_ext acer_wmi_battery_extension_v1 = {
 	.name			= DRIVER_NAME,
 	.properties		= acer_battery_properties_v1,
@@ -250,6 +332,17 @@ static const struct power_supply_ext acer_wmi_battery_extension_v2 = {
 	.properties		= acer_battery_properties_v2,
 	.num_properties		= ARRAY_SIZE(acer_battery_properties_v2),
 	.charge_types           = BIT(POWER_SUPPLY_CHARGE_TYPE_STANDARD) |
+				  BIT(POWER_SUPPLY_CHARGE_TYPE_LONGLIFE),
+	.get_property		= acer_battery_ext_property_get,
+	.set_property		= acer_battery_ext_property_set,
+	.property_is_writeable	= acer_battery_ext_property_is_writeable,
+};
+
+static const struct power_supply_ext acer_wmi_battery_extension_v3 = {
+	.name			= DRIVER_NAME,
+	.properties		= acer_battery_properties_v3,
+	.num_properties		= ARRAY_SIZE(acer_battery_properties_v3),
+	.charge_types		= BIT(POWER_SUPPLY_CHARGE_TYPE_STANDARD) |
 				  BIT(POWER_SUPPLY_CHARGE_TYPE_LONGLIFE),
 	.get_property		= acer_battery_ext_property_get,
 	.set_property		= acer_battery_ext_property_set,
@@ -276,6 +369,8 @@ static int acer_battery_remove(struct power_supply *battery, struct acpi_battery
 static int acer_wmi_battery_probe(struct wmi_device *wdev, const void *context)
 {
 	struct acer_wmi_battery_data *data;
+	struct get_battery_health_control_status_output status;
+	int ret;
 
 	data = devm_kzalloc_obj(&wdev->dev, *data);
 	if (!data)
@@ -283,8 +378,21 @@ static int acer_wmi_battery_probe(struct wmi_device *wdev, const void *context)
 
 	dev_set_drvdata(&wdev->dev, data);
 	data->wdev = wdev;
-	data->battery_ext = health_mode ? &acer_wmi_battery_extension_v2
-					: &acer_wmi_battery_extension_v1;
+
+	ret = acer_wmi_battery_get_health_control(data, &status);
+
+	if (ret < 0)
+		return -EINVAL;
+
+	if (!ret && (status.function_list & CALIBRATION_MODE))
+		calibration_supported = true;
+
+	if (health_mode && calibration_supported)
+		data->battery_ext = &acer_wmi_battery_extension_v3;
+	else
+		data->battery_ext = health_mode ? &acer_wmi_battery_extension_v2
+						: &acer_wmi_battery_extension_v1;
+
 	data->hook.name = "Acer Battery Extension";
 	data->hook.add_battery = acer_battery_add;
 	data->hook.remove_battery = acer_battery_remove;
@@ -355,6 +463,12 @@ static const struct dmi_system_id acer_wmi_battery_health_mode_table[] __initcon
 		.matches = {
 			DMI_MATCH(DMI_SYS_VENDOR, "Acer"),
 			DMI_MATCH(DMI_PRODUCT_NAME, "Nitro ANV15-51"),
+		},
+	},
+	{
+		.matches = {
+			DMI_MATCH(DMI_SYS_VENDOR, "Acer"),
+			DMI_MATCH(DMI_PRODUCT_NAME, "Nitro ANV16-71"),
 		},
 	},
 	{
