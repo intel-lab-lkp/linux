@@ -858,6 +858,19 @@ static unsigned long find_random_virt_addr(unsigned long minimum,
 }
 
 /*
+ * Whether 32-bit EFI firmware booted the kernel. Runtime services calls then
+ * return to the kernel's physical address, which 32-bit firmware only knows
+ * the low 32 bits of, so the kernel has to stay below 4 GiB.
+ */
+static bool booted_from_efi32(void)
+{
+	char *signature = (char *)&boot_params_ptr->efi_info.efi_loader_signature;
+
+	return IS_ENABLED(CONFIG_EFI_MIXED) &&
+	       !strncmp(signature, EFI32_LOADER_SIGNATURE, 4);
+}
+
+/*
  * Since this function examines addresses much more numerically,
  * it takes the input and output pointers as 'unsigned long'.
  */
@@ -878,6 +891,8 @@ void choose_random_location(unsigned long input,
 
 	if (IS_ENABLED(CONFIG_X86_32))
 		mem_limit = KERNEL_IMAGE_SIZE;
+	else if (booted_from_efi32())
+		mem_limit = SZ_4G;
 	else
 		mem_limit = MAXMEM;
 
