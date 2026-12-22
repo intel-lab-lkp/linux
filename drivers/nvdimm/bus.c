@@ -571,21 +571,23 @@ void nd_device_unregister(struct device *dev, enum nd_async_mode mode)
 		break;
 	case ND_SYNC:
 		/*
-		 * In the sync case the device is being unregistered due
-		 * to a state change of the parent. Claim the kill state
-		 * to synchronize against other unregistration requests,
-		 * or otherwise let the async path handle it if the
-		 * unregistration was already queued.
+		 * Flush any pending async registration so dev->p is
+		 * initialized before kill_device() inspects it. Hold a
+		 * reference across nd_synchronize() in case a concurrent
+		 * ND_ASYNC unregistration releases @dev.
 		 */
+		get_device(dev);
+		nd_synchronize();
+
 		device_lock(dev);
-		killed = kill_device(dev);
+		killed = dev->p ? kill_device(dev) : false;
 		device_unlock(dev);
 
-		if (!killed)
-			return;
-
-		nd_synchronize();
-		device_unregister(dev);
+		if (killed)
+			device_unregister(dev);
+		else
+			nd_synchronize();
+		put_device(dev);
 		break;
 	}
 }
