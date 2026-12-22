@@ -1231,6 +1231,8 @@ out:
 	if (ret < count && ret != -EIOCBQUEUED)
 		ntfs_write_rollback(iocb, ret, pos, end, old_init_size,
 				    old_data_size, old_alloc_size);
+	if (ni->uncopied_end)
+		ntfs_set_uncopied(ni, 0, 0);
 out_lock:
 	inode_unlock(vi);
 	if (ret > 0)
