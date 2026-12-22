@@ -198,9 +198,15 @@ static void vpu_core_update_state(struct vpu_core *core)
 
 static int vpu_core_try_candidate(struct vpu_core *core, int best_count)
 {
+	int ret;
+
 	guard(mutex)(&core->lock);
 	dev_dbg(core->dev, "instance_mask = 0x%lx, state = %d\n",
 		core->instance_mask, core->state);
+
+	ret = pm_runtime_resume_and_get(core->dev);
+	if (ret < 0)
+		return ret;
 
 	vpu_core_update_state(core);
 	if (core->state == VPU_CORE_DEINIT)
@@ -209,6 +215,7 @@ static int vpu_core_try_candidate(struct vpu_core *core, int best_count)
 	if (core->state == VPU_CORE_ACTIVE && core->request_count < best_count)
 		return core->request_count;
 
+	pm_runtime_put_sync(core->dev);
 	return -EBUSY;
 }
 
@@ -228,6 +235,8 @@ static struct vpu_core *vpu_core_find_proper_by_type(struct vpu_dev *vpu, u32 ty
 		if (count < 0)
 			continue;
 
+		if (core)
+			pm_runtime_put_sync(core->dev);
 		core = c;
 		best_count = count;
 		if (!best_count)
@@ -384,12 +393,6 @@ struct vpu_core *vpu_request_core(struct vpu_dev *vpu, enum vpu_core_type type)
 		goto exit;
 
 	mutex_lock(&core->lock);
-	ret = pm_runtime_resume_and_get(core->dev);
-	if (ret < 0) {
-		mutex_unlock(&core->lock);
-		core = NULL;
-		goto exit;
-	}
 
 	if (core->state == VPU_CORE_DEINIT) {
 		if (vpu_iface_get_power_state(core))
