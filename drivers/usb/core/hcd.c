@@ -1625,6 +1625,156 @@ int usb_hcd_unlink_urb (struct urb *urb, int status)
 	return retval;
 }
 
+static bool usb_urb_in_array(struct urb *urb, struct urb **urbs,
+		unsigned int count)
+{
+	unsigned int i;
+
+	for (i = 0; i < count; i++) {
+		if (urbs[i] == urb)
+			return true;
+	}
+	return false;
+}
+
+/*
+ * Find the URB of @urbs that was submitted last on its endpoint and has
+ * not been unlinked yet.  URBs on different endpoints are not ordered
+ * with respect to each other, so the endpoints are searched in the order
+ * of their first URB in @urbs that is in use.
+ */
+static struct urb *usb_hcd_last_urb_to_unlink(struct urb **urbs,
+		unsigned int count)
+{
+	struct urb *victim = NULL;
+	unsigned int i;
+
+	spin_lock_irq(&hcd_urb_list_lock);
+	for (i = 0; i < count && !victim; i++) {
+		struct usb_host_endpoint *ep;
+		struct urb *urb;
+
+		/*
+		 * An URB not in use has nothing to unlink.  The endpoint of
+		 * every URB in use is searched, even if an earlier URB is on
+		 * it: a failing submission can raise the use_count of a
+		 * blocked URB for a moment, so use_count cannot tell which
+		 * endpoints have been searched already.  urb->ep of an URB
+		 * whose first submission is still under way may not be
+		 * visible yet.
+		 */
+		if (!urbs[i] || !atomic_read(&urbs[i]->use_count))
+			continue;
+		ep = READ_ONCE(urbs[i]->ep);
+		if (!ep)
+			continue;
+
+		list_for_each_entry_reverse(urb, &ep->urb_list, urb_list) {
+			if (urb->unlinked ||
+			    !usb_urb_in_array(urb, urbs, count))
+				continue;
+			victim = urb;
+			break;
+		}
+	}
+	spin_unlock_irq(&hcd_urb_list_lock);
+
+	return victim;
+}
+
+/*
+ * Whether @urb is on its endpoint's queue.  While it is not, urb->urb_list
+ * belongs to the URB's current owner, so it cannot be tested with
+ * list_empty().
+ */
+static bool usb_urb_on_ep_queue(struct urb *urb)
+{
+	struct urb *u;
+	bool queued = false;
+
+	spin_lock_irq(&hcd_urb_list_lock);
+	list_for_each_entry(u, &urb->ep->urb_list, urb_list) {
+		if (u == urb) {
+			queued = true;
+			break;
+		}
+	}
+	spin_unlock_irq(&hcd_urb_list_lock);
+
+	return queued;
+}
+
+/**
+ * usb_hcd_unlink_urbs - unlink several URBs, the last one submitted first
+ * @urbs: array of URBs, entries may be NULL
+ * @count: number of entries in @urbs
+ * @status: status for the unlinked URBs
+ *
+ * The URBs must all be blocked, so that none of them can be added to an
+ * endpoint queue while this routine runs.  On each endpoint the URBs are
+ * unlinked starting from the one submitted last, so that none is
+ * cancelled while one submitted after it can still transfer data.  The
+ * order is taken from the endpoint's queue.  hcd_urb_list_lock must not
+ * be held while an URB is unlinked, and URBs leave the queue as they are
+ * given back, so the queue is searched again for each URB.
+ *
+ * URBs that are not on an endpoint queue, as with host controller drivers
+ * that do not call usb_hcd_link_urb_to_ep(), are unlinked first, from the
+ * last one in @urbs to the first.  An URB for which the host controller
+ * driver returns -EIDRM although it is still on its queue, as vhci_hcd
+ * does while it receives the data of an URB it is about to give back, is
+ * waited for before the next one is unlinked.
+ *
+ * Context: task context, might sleep.
+ */
+void usb_hcd_unlink_urbs(struct urb **urbs, unsigned int count, int status)
+{
+	unsigned int i;
+
+	might_sleep();
+
+	/*
+	 * First the URBs still in use that are not on their endpoint's queue,
+	 * as with host controller drivers that do not keep one.  Doing this
+	 * first means that an URB unlinked below is not unlinked again once
+	 * it has left its queue to be given back.  urb->unlinked cannot be
+	 * used to skip them, as it may still hold the status of the last
+	 * giveback.
+	 */
+	for (i = count; i > 0; i--) {
+		struct urb *urb = urbs[i - 1];
+
+		if (urb && urb->dev && urb->ep &&
+		    atomic_read(&urb->use_count) &&
+		    !usb_urb_on_ep_queue(urb))
+			usb_hcd_unlink_urb(urb, status);
+	}
+
+	/*
+	 * Then the URBs on endpoint queues.  Each pass deals with a
+	 * different URB: it is unlinked, found unlinked or given back
+	 * already, or waited for until it is idle, so @count passes are
+	 * enough.
+	 */
+	for (i = 0; i < count; i++) {
+		struct urb *victim = usb_hcd_last_urb_to_unlink(urbs, count);
+
+		if (!victim)
+			break;
+		/*
+		 * -EIDRM for an URB still on its queue: the host controller
+		 * driver returned without marking it as unlinked, as vhci_hcd
+		 * does while it receives the data of an URB it is about to
+		 * give back.  Wait until it is idle, so that the next pass
+		 * does not pick it again.  An URB that has left its queue
+		 * cannot be picked again, and the caller waits for it.
+		 */
+		if (usb_hcd_unlink_urb(victim, status) == -EIDRM &&
+		    usb_urb_on_ep_queue(victim))
+			usb_wait_urb_idle(victim);
+	}
+}
+
 /*-------------------------------------------------------------------------*/
 
 static void __usb_hcd_giveback_urb(struct urb *urb)

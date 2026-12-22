@@ -682,10 +682,11 @@ int usb_unlink_urb(struct urb *urb)
 EXPORT_SYMBOL_GPL(usb_unlink_urb);
 
 /*
- * Wait until an URB that has been blocked and unlinked is idle, that is
- * until it has been given back and its completion handler has returned.
+ * Wait until a blocked URB is idle, that is until it has been given back
+ * and its completion handler has returned.  usb_kill_urb_queue is woken
+ * only for URBs with urb->reject set.
  */
-static void usb_wait_urb_idle(struct urb *urb)
+void usb_wait_urb_idle(struct urb *urb)
 {
 	wait_event(usb_kill_urb_queue, atomic_read(&urb->use_count) == 0);
 }
@@ -814,6 +815,90 @@ void usb_block_urb(struct urb *urb)
 	atomic_inc(&urb->reject);
 }
 EXPORT_SYMBOL_GPL(usb_block_urb);
+
+static void usb_stop_urbs(struct urb **urbs, unsigned int count, bool poison)
+{
+	unsigned int i;
+
+	might_sleep();
+
+	for (i = 0; i < count; i++)
+		usb_block_urb(urbs[i]);
+	/*
+	 * Order the writes of urb->reject above before the reads of
+	 * urb->use_count below, as in usb_kill_urb().
+	 */
+	smp_mb__after_atomic();
+
+	usb_hcd_unlink_urbs(urbs, count, -ENOENT);
+
+	for (i = 0; i < count; i++) {
+		struct urb *urb = urbs[i];
+
+		if (urb && urb->dev && urb->ep)
+			usb_wait_urb_idle(urb);
+	}
+
+	if (!poison) {
+		for (i = 0; i < count; i++)
+			usb_unblock_urb(urbs[i]);
+	}
+}
+
+/**
+ * usb_kill_urbs - cancel several transfer requests and wait for them to finish
+ * @urbs: array of pointers to URBs describing previously submitted requests,
+ *	entries may be NULL
+ * @count: number of entries in @urbs
+ *
+ * This routine does what usb_kill_urb() does for each URB, but it blocks
+ * and unlinks all of them before waiting for any, so that all unlinks
+ * can be handled together.  On each endpoint the URBs are unlinked
+ * starting from the one submitted last, so that none is cancelled while
+ * one submitted after it can still transfer data.  With host controller
+ * drivers that keep no endpoint queue, they are unlinked from the last
+ * one in @urbs to the first.  Only an URB for which the host controller
+ * driver returns -EIDRM while it is still on its queue is waited for
+ * before the next one is unlinked.
+ *
+ * When the routine returns, all completion handlers will have finished
+ * and the URBs will be totally idle and available for reuse.
+ *
+ * The same restrictions apply as for usb_kill_urb().
+ */
+void usb_kill_urbs(struct urb **urbs, unsigned int count)
+{
+	usb_stop_urbs(urbs, count, false);
+}
+EXPORT_SYMBOL_GPL(usb_kill_urbs);
+
+/**
+ * usb_poison_urbs - reliably kill several transfer requests
+ * @urbs: array of pointers to URBs describing previously submitted requests,
+ *	entries may be NULL
+ * @count: number of entries in @urbs
+ *
+ * This routine does what usb_poison_urb() does for each URB, but it blocks
+ * and unlinks all of them before waiting for any, so that all unlinks
+ * can be handled together.  On each endpoint the URBs are unlinked
+ * starting from the one submitted last, so that none is cancelled while
+ * one submitted after it can still transfer data.  With host controller
+ * drivers that keep no endpoint queue, they are unlinked from the last
+ * one in @urbs to the first.  Only an URB for which the host controller
+ * driver returns -EIDRM while it is still on its queue is waited for
+ * before the next one is unlinked.
+ *
+ * When the routine returns, all completion handlers will have finished
+ * and the URBs will be totally idle, and attempts to resubmit them will
+ * fail with error -EPERM until usb_unpoison_urb() is called for each.
+ *
+ * The same restrictions apply as for usb_poison_urb().
+ */
+void usb_poison_urbs(struct urb **urbs, unsigned int count)
+{
+	usb_stop_urbs(urbs, count, true);
+}
+EXPORT_SYMBOL_GPL(usb_poison_urbs);
 
 /**
  * usb_kill_anchored_urbs - kill all URBs associated with an anchor

@@ -429,6 +429,8 @@ extern void usb_hcd_unlink_urb_from_ep(struct usb_hcd *hcd, struct urb *urb);
 
 extern int usb_hcd_submit_urb(struct urb *urb, gfp_t mem_flags);
 extern int usb_hcd_unlink_urb(struct urb *urb, int status);
+extern void usb_hcd_unlink_urbs(struct urb **urbs, unsigned int count,
+		int status);
 extern void usb_hcd_giveback_urb(struct usb_hcd *hcd, struct urb *urb,
 		int status);
 extern int usb_hcd_map_urb_for_dma(struct usb_hcd *hcd, struct urb *urb,
@@ -684,6 +686,7 @@ extern void usb_set_device_state(struct usb_device *udev,
 extern struct idr usb_bus_idr;
 extern struct mutex usb_bus_idr_lock;
 extern wait_queue_head_t usb_kill_urb_queue;
+extern void usb_wait_urb_idle(struct urb *urb);
 
 
 #define usb_endpoint_out(ep_dir)	(!((ep_dir) & USB_DIR_IN))
