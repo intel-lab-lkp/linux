@@ -488,6 +488,18 @@ intel_vrr_compute_config(struct intel_crtc_state *crtc_state,
 	if (!HAS_VRR(display))
 		return;
 
+	/*
+	 * HDMI + VRR timing generator not supported prior to MTL, so
+	 * no point in computing any VRR state. Also some ICL machines
+	 * (eg. HP Laptop 15-dw2xxx) hang if VRR timing registers are
+	 * written while using an HDMI output, even if TRANS_DDI_FUNC_CTL
+	 * has already been enabled. Skipping the state computation
+	 * skips all writes to VRR timing registers.
+	 */
+	if (DISPLAY_VER(display) < 14 &&
+	    intel_crtc_has_type(crtc_state, INTEL_OUTPUT_HDMI))
+		return;
+
 	if (adjusted_mode->flags & DRM_MODE_FLAG_INTERLACE)
 		return;
 
