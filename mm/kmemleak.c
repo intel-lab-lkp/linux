@@ -2267,7 +2267,9 @@ static int kmemleak_scan_thread(void *arg)
 	while (!kthread_should_stop()) {
 		signed long timeout = READ_ONCE(jiffies_scan_wait);
 
-		mutex_lock(&scan_mutex);
+		/* avoid deadlock with kthread_stop() callers holding scan_mutex */
+		if (mutex_lock_interruptible(&scan_mutex))
+			continue;
 		kmemleak_scan();
 		mutex_unlock(&scan_mutex);
 
