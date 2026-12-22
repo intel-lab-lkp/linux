@@ -53,6 +53,7 @@ struct fsl_asrc_m2m_cap {
  * @dma_data: private dma data
  * @pos: hardware pointer position
  * @req_dma_chan: flag to release dev_to_dev chan
+ * @dma_cleanup_pending: partial cyclic setup needs DMA synchronization
  * @dma_params: DMA parameters for transmit/receive channel
  * @private: pair private area
  * @complete: dma task complete
@@ -76,6 +77,7 @@ struct fsl_asrc_pair {
 	struct imx_dma_data dma_data;
 	unsigned int pos;
 	bool req_dma_chan;
+	bool dma_cleanup_pending;
 
 	struct snd_dmaengine_dai_dma_data dma_params;
 

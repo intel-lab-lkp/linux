@@ -60,6 +60,7 @@ static int fsl_asrc_dma_prepare_and_submit(struct snd_pcm_substream *substream,
 	struct fsl_asrc_pair *pair = runtime->private_data;
 	struct device *dev = component->dev;
 	unsigned long flags = DMA_CTRL_ACK;
+	int ret;
 
 	/* Prepare and submit Front-End DMA channel */
 	if (!substream->runtime->no_period_wakeup)
@@ -78,19 +79,34 @@ static int fsl_asrc_dma_prepare_and_submit(struct snd_pcm_substream *substream,
 
 	dmaengine_desc_set_callback(pair->desc[!dir], fsl_asrc_dma_complete, NULL, substream);
 
-	dmaengine_submit(pair->desc[!dir]);
+	ret = dma_submit_error(dmaengine_submit(pair->desc[!dir]));
+	pair->desc[!dir] = NULL;
+	if (ret)
+		goto terminate_fe;
 
 	/* Prepare and submit Back-End DMA channel */
 	pair->desc[dir] = dmaengine_prep_dma_cyclic(
 			pair->dma_chan[dir], 0xffff, 64, 64, DMA_DEV_TO_DEV, 0);
 	if (!pair->desc[dir]) {
 		dev_err(dev, "failed to prepare slave DMA for Back-End\n");
-		return -ENOMEM;
+		ret = -ENOMEM;
+		goto terminate_fe;
 	}
 
-	dmaengine_submit(pair->desc[dir]);
+	ret = dma_submit_error(dmaengine_submit(pair->desc[dir]));
+	pair->desc[dir] = NULL;
+	if (ret) {
+		dmaengine_terminate_async(pair->dma_chan[dir]);
+		goto terminate_fe;
+	}
 
 	return 0;
+
+terminate_fe:
+	/* Trigger callbacks may run in atomic context. */
+	dmaengine_terminate_async(pair->dma_chan[!dir]);
+	WRITE_ONCE(pair->dma_cleanup_pending, true);
+	return ret;
 }
 
 static int fsl_asrc_dma_trigger(struct snd_soc_component *component,
@@ -104,6 +120,9 @@ static int fsl_asrc_dma_trigger(struct snd_soc_component *component,
 	case SNDRV_PCM_TRIGGER_START:
 	case SNDRV_PCM_TRIGGER_RESUME:
 	case SNDRV_PCM_TRIGGER_PAUSE_RELEASE:
+		if (READ_ONCE(pair->dma_cleanup_pending))
+			return -EBUSY;
+
 		ret = fsl_asrc_dma_prepare_and_submit(substream, component);
 		if (ret)
 			return ret;
@@ -119,6 +138,21 @@ static int fsl_asrc_dma_trigger(struct snd_soc_component *component,
 	default:
 		return -EINVAL;
 	}
+
+	return 0;
+}
+
+static int fsl_asrc_dma_sync_stop(struct snd_soc_component *component,
+				  struct snd_pcm_substream *substream)
+{
+	struct fsl_asrc_pair *pair = substream->runtime->private_data;
+
+	if (pair->dma_chan[IN])
+		dmaengine_synchronize(pair->dma_chan[IN]);
+	if (pair->dma_chan[OUT])
+		dmaengine_synchronize(pair->dma_chan[OUT]);
+
+	WRITE_ONCE(pair->dma_cleanup_pending, false);
 
 	return 0;
 }
@@ -554,6 +588,9 @@ struct snd_soc_component_driver fsl_asrc_component = {
 	.hw_params	= fsl_asrc_dma_hw_params,
 	.hw_free	= fsl_asrc_dma_hw_free,
 	.trigger	= fsl_asrc_dma_trigger,
+	/* Also synchronize partial setup after a failed trigger. */
+	.prepare	= fsl_asrc_dma_sync_stop,
+	.sync_stop	= fsl_asrc_dma_sync_stop,
 	.open		= fsl_asrc_dma_startup,
 	.close		= fsl_asrc_dma_shutdown,
 	.pointer	= fsl_asrc_dma_pcm_pointer,
