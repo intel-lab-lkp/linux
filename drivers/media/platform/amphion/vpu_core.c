@@ -9,6 +9,7 @@
 #include <linux/list.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/of_reserved_mem.h>
 #include <linux/platform_device.h>
@@ -195,30 +196,41 @@ static void vpu_core_update_state(struct vpu_core *core)
 	}
 }
 
+static int vpu_core_try_candidate(struct vpu_core *core, int best_count)
+{
+	guard(mutex)(&core->lock);
+	dev_dbg(core->dev, "instance_mask = 0x%lx, state = %d\n",
+		core->instance_mask, core->state);
+
+	vpu_core_update_state(core);
+	if (core->state == VPU_CORE_DEINIT)
+		return 0;
+
+	if (core->state == VPU_CORE_ACTIVE && core->request_count < best_count)
+		return core->request_count;
+
+	return -EBUSY;
+}
+
 static struct vpu_core *vpu_core_find_proper_by_type(struct vpu_dev *vpu, u32 type)
 {
 	struct vpu_core *core = NULL;
-	int request_count = INT_MAX;
+	int best_count = INT_MAX;
 	struct vpu_core *c;
 
 	list_for_each_entry(c, &vpu->cores, list) {
-		dev_dbg(c->dev, "instance_mask = 0x%lx, state = %d\n", c->instance_mask, c->state);
+		int count;
+
 		if (c->type != type)
 			continue;
-		mutex_lock(&c->lock);
-		vpu_core_update_state(c);
-		mutex_unlock(&c->lock);
-		if (c->state == VPU_CORE_DEINIT) {
-			core = c;
-			break;
-		}
-		if (c->state != VPU_CORE_ACTIVE)
+
+		count = vpu_core_try_candidate(c, best_count);
+		if (count < 0)
 			continue;
-		if (c->request_count < request_count) {
-			request_count = c->request_count;
-			core = c;
-		}
-		if (!request_count)
+
+		core = c;
+		best_count = count;
+		if (!best_count)
 			break;
 	}
 
