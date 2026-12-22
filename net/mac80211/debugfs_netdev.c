@@ -1012,23 +1012,48 @@ static void ieee80211_debugfs_add_netdev(struct ieee80211_sub_if_data *sdata,
 	sprintf(buf, "netdev:%s", sdata->name);
 	sdata->vif.debugfs_dir = debugfs_create_dir(buf,
 		sdata->local->hw.wiphy->debugfsdir);
-	/* deflink also has this */
-	sdata->deflink.debugfs_dir = sdata->vif.debugfs_dir;
 	sdata->debugfs.subdir_stations = debugfs_create_dir("stations",
 							sdata->vif.debugfs_dir);
 	add_files(sdata);
-	if (!mld_vif)
+	if (!mld_vif) {
+		/* deflink also has this */
+		sdata->deflink.debugfs_dir = sdata->vif.debugfs_dir;
 		add_link_files(&sdata->deflink, sdata->vif.debugfs_dir);
+	}
 }
 
 void ieee80211_debugfs_remove_netdev(struct ieee80211_sub_if_data *sdata)
 {
+	struct ieee80211_link_data *link;
+	struct link_sta_info *link_sta;
+	struct sta_info *sta;
+
 	if (!sdata->vif.debugfs_dir)
 		return;
 
+	/* these are all below vif.debugfs_dir */
+	sdata->deflink.debugfs_dir = NULL;
+	for_each_link_data(sdata, link)
+		link->debugfs_dir = NULL;
+
+	list_for_each_entry(sta, &sdata->local->sta_list, list) {
+		/* it doesn't follow a station that moves to a VLAN */
+		if (IS_ERR_OR_NULL(sta->debugfs_dir) ||
+		    sta->debugfs_dir->d_parent != sdata->debugfs.subdir_stations)
+			continue;
+
+		for (int i = 0; i < ARRAY_SIZE(sta->link); i++) {
+			link_sta = wiphy_dereference(sdata->local->hw.wiphy,
+						     sta->link[i]);
+			if (link_sta)
+				link_sta->debugfs_dir = NULL;
+		}
+		sta->debugfs_dir = NULL;
+	}
+
 	debugfs_remove_recursive(sdata->vif.debugfs_dir);
 	sdata->vif.debugfs_dir = NULL;
-	sdata->debugfs.subdir_stations = NULL;
+	memset(&sdata->debugfs, 0, sizeof(sdata->debugfs));
 }
 
 void ieee80211_debugfs_rename_netdev(struct ieee80211_sub_if_data *sdata)
@@ -1045,8 +1070,14 @@ void ieee80211_debugfs_rename_netdev(struct ieee80211_sub_if_data *sdata)
 void ieee80211_debugfs_recreate_netdev(struct ieee80211_sub_if_data *sdata,
 				       bool mld_vif)
 {
+	struct ieee80211_link_data *link;
+
 	ieee80211_debugfs_remove_netdev(sdata);
 	ieee80211_debugfs_add_netdev(sdata, mld_vif);
+
+	for_each_link_data(sdata, link)
+		if (link != &sdata->deflink)
+			ieee80211_link_debugfs_add(link);
 
 	if (sdata->flags & IEEE80211_SDATA_IN_DRIVER) {
 		drv_vif_add_debugfs(sdata->local, sdata);
