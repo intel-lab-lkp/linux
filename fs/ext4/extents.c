@@ -4840,7 +4840,8 @@ static int ext4_collapse_range(struct file *file, loff_t offset, loff_t len);
 static int ext4_insert_range(struct file *file, loff_t offset, loff_t len);
 
 static long ext4_zero_range(struct file *file, loff_t offset,
-			    loff_t len, int mode)
+			    loff_t len, int mode, tid_t *sync_tid,
+			    bool *need_sync)
 {
 	struct inode *inode = file_inode(file);
 	handle_t *handle = NULL;
@@ -4931,8 +4932,14 @@ static long ext4_zero_range(struct file *file, loff_t offset,
 	}
 
 	/* Finish zeroing out if it doesn't contain partial block */
-	if (IS_ALIGNED(offset | end, blocksize))
+	if (IS_ALIGNED(offset | end, blocksize)) {
+		if (!ret && ((file->f_flags & O_SYNC) || IS_SYNC(inode)) &&
+		    EXT4_JOURNAL(inode)) {
+			*sync_tid = EXT4_I(inode)->i_sync_tid;
+			*need_sync = true;
+		}
 		return ret;
+	}
 
 	/*
 	 * In FALLOC_FL_WRITE_ZEROES mode, edges that have been partially
@@ -5035,6 +5042,8 @@ long ext4_fallocate(struct file *file, int mode, loff_t offset, loff_t len)
 {
 	struct inode *inode = file_inode(file);
 	struct address_space *mapping = file->f_mapping;
+	bool need_sync = false;
+	tid_t sync_tid = 0;
 	int ret;
 
 	/*
@@ -5100,7 +5109,8 @@ long ext4_fallocate(struct file *file, int mode, loff_t offset, loff_t len)
 		break;
 	case FALLOC_FL_ZERO_RANGE:
 	case FALLOC_FL_WRITE_ZEROES:
-		ret = ext4_zero_range(file, offset, len, mode);
+		ret = ext4_zero_range(file, offset, len, mode,
+				      &sync_tid, &need_sync);
 		break;
 	default:
 		ret = -EOPNOTSUPP;
@@ -5110,6 +5120,15 @@ out_invalidate_lock:
 	filemap_invalidate_unlock(mapping);
 out_inode_lock:
 	inode_unlock(inode);
+	if (!ret && need_sync) {
+		journal_t *journal = EXT4_JOURNAL(inode);
+		bool needs_barrier = (journal->j_flags & JBD2_BARRIER) &&
+			!jbd2_trans_will_send_data_barrier(journal, sync_tid);
+
+		ret = jbd2_complete_transaction(journal, sync_tid);
+		if (!ret && needs_barrier)
+			ret = blkdev_issue_flush(inode->i_sb->s_bdev);
+	}
 	return ret;
 }
 EXPORT_SYMBOL_FOR_EXT4_TEST(ext4_fallocate);
