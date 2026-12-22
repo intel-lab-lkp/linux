@@ -2507,14 +2507,15 @@ long ath11k_core_wait_for_fw(struct ath11k_base *ab, struct completion *done,
  * ath11k_core_firmware_going_down() - stop using a firmware that goes down
  * @ab: device
  *
- * Called by the bus before the firmware and the hardware it runs on are taken
- * down, while the hardware is still accessible. Every wait of the firmware
- * start sequence ends with -ESHUTDOWN, no WMI command is sent, and the
- * function returns once the restart work and the QMI event work have
- * finished, so neither of them accesses the hardware afterwards or talks to
- * the next firmware. QMI events other than a server exit are dropped until
- * the client started by ath11k_qmi_firmware_went_down() finds the server of
- * the next firmware, which clears ATH11K_FLAG_FW_DOWN.
+ * Called by the bus, or by ath11k_core_reset(), before the firmware and the
+ * hardware it runs on are taken down, while the hardware is still
+ * accessible. Every wait of the firmware start sequence ends with
+ * -ESHUTDOWN, no WMI command is sent, and the function returns once the
+ * restart work and the QMI event work have finished, so neither of them
+ * accesses the hardware afterwards or talks to the next firmware. QMI
+ * events other than a server exit are dropped until the client started by
+ * ath11k_qmi_firmware_went_down() finds the server of the next firmware,
+ * which clears ATH11K_FLAG_FW_DOWN.
  *
  * Context: process context, not from the restart work or the QMI event work.
  */
@@ -2672,7 +2673,15 @@ static void ath11k_core_reset(struct work_struct *work)
 	time_left = wait_for_completion_timeout(&ab->recovery_start,
 						ATH11K_RECOVER_START_TIMEOUT_HZ);
 
+	/*
+	 * A restart work or QMI event of the firmware before the reset must
+	 * not talk to the firmware that the power cycle starts. On AHB the
+	 * SSR notifier does the same from within the power down, and the
+	 * second call of each does nothing more.
+	 */
+	ath11k_core_firmware_going_down(ab);
 	ath11k_hif_power_down(ab, false);
+	ath11k_qmi_firmware_went_down(ab);
 	ath11k_hif_power_up(ab);
 
 	ath11k_dbg(ab, ATH11K_DBG_BOOT, "reset started\n");
