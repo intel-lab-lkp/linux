@@ -73,6 +73,20 @@ properties:
 
   ieee80211-freq-limit: true
 
+  nvmem-cells:
+    minItems: 1
+    maxItems: 2
+    description:
+      References to nvmem cells for MAC address and/or calibration data.
+
+  nvmem-cell-names:
+    minItems: 1
+    maxItems: 2
+    items:
+      enum:
+        - mac-address
+        - calibration
+
   wifi-firmware:
     type: object
     description: |
