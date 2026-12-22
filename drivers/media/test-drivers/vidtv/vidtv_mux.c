@@ -76,6 +76,8 @@ static void vidtv_mux_pid_ctx_destroy(struct vidtv_mux *m)
 static int vidtv_mux_pid_ctx_init(struct vidtv_mux *m)
 {
 	struct vidtv_psi_table_pat_program *p = m->si.pat->program;
+	struct vidtv_channel *c;
+	struct vidtv_encoder *e;
 	u16 pid;
 
 	hash_init(m->pid_ctx);
@@ -104,6 +106,14 @@ static int vidtv_mux_pid_ctx_init(struct vidtv_mux *m)
 		if (!vidtv_mux_create_pid_ctx_once(m, pid))
 			goto free;
 		p = p->next;
+	}
+
+	/* add a ctx for the elementary stream of every encoder */
+	for (c = m->channels; c; c = c->next) {
+		for (e = c->encoders; e; e = e->next) {
+			if (!vidtv_mux_create_pid_ctx_once(m, be16_to_cpu(e->es_pid)))
+				goto free;
+		}
 	}
 
 	return 0;
@@ -299,7 +309,11 @@ static u32 vidtv_mux_packetize_access_units(struct vidtv_mux *m,
 		args.send_pts = true;
 	}
 
-	pid_ctx = vidtv_mux_create_pid_ctx_once(m, be16_to_cpu(e->es_pid));
+	pid_ctx = vidtv_mux_get_pid_ctx(m, be16_to_cpu(e->es_pid));
+	if (!pid_ctx) {
+		e->clear(e);
+		return 0;
+	}
 	args.continuity_counter = &pid_ctx->cc;
 
 	while (au) {
