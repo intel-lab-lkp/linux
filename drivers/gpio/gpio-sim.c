@@ -593,6 +593,7 @@ struct gpio_sim_bank {
 	struct list_head line_list;
 
 	struct fwnode_handle *swnode;
+	bool depended;
 };
 
 static struct gpio_sim_bank *to_gpio_sim_bank(struct config_item *item)
@@ -627,6 +628,7 @@ struct gpio_sim_line {
 
 	/* There can only be one hog per line. */
 	struct gpio_sim_hog *hog;
+	bool depended;
 };
 
 static struct gpio_sim_line *to_gpio_sim_line(struct config_item *item)
@@ -651,6 +653,7 @@ struct gpio_sim_hog {
 	char *name;
 	int dir;
 	bool active_low;
+	bool depended;
 };
 
 static struct gpio_sim_hog *to_gpio_sim_hog(struct config_item *item)
@@ -973,13 +976,58 @@ static void gpio_sim_device_deactivate(struct gpio_sim_device *dev)
 	gpio_sim_remove_swnode_recursive(swnode);
 }
 
-static void
-gpio_sim_device_lockup_configfs(struct gpio_sim_device *dev, bool lock)
+static void gpio_sim_device_unlock_configfs(struct gpio_sim_device *dev)
+{
+	struct gpio_sim_bank *bank;
+	struct gpio_sim_line *line;
+
+	lockdep_assert_held(&dev->lock);
+
+	list_for_each_entry(bank, &dev->bank_list, siblings) {
+		if (bank->depended) {
+			configfs_undepend_item_unlocked(&bank->group.cg_item);
+			bank->depended = false;
+		}
+		list_for_each_entry(line, &bank->line_list, siblings) {
+			if (line->hog && line->hog->depended) {
+				configfs_undepend_item_unlocked(&line->hog->item);
+				line->hog->depended = false;
+			}
+			if (line->depended) {
+				configfs_undepend_item_unlocked(&line->group.cg_item);
+				line->depended = false;
+			}
+		}
+	}
+}
+
+static int gpio_sim_depend_item(struct configfs_subsystem *subsys,
+				struct config_item *item, bool *depended)
+{
+	int ret;
+
+	lockdep_assert_held(&subsys->su_mutex);
+
+	if (!item->ci_group)
+		return -EBUSY;
+
+	ret = configfs_depend_item_unlocked(subsys, item);
+	if (ret)
+		return ret == -ENOENT ? -EBUSY : ret;
+
+	*depended = true;
+	return 0;
+}
+
+static int gpio_sim_device_lock_configfs(struct gpio_sim_device *dev)
 {
 	struct configfs_subsystem *subsys = dev->group.cg_subsys;
 	struct gpio_sim_bank *bank;
 	struct gpio_sim_line *line;
-	struct config_item *item;
+	int ret;
+
+	lockdep_assert_held(&subsys->su_mutex);
+	lockdep_assert_held(&dev->lock);
 
 	/*
 	 * The device only needs to depend on leaf entries. This is
@@ -987,17 +1035,33 @@ gpio_sim_device_lockup_configfs(struct gpio_sim_device *dev, bool lock)
 	 * instantiated, alive device depends on.
 	 */
 	list_for_each_entry(bank, &dev->bank_list, siblings) {
-		list_for_each_entry(line, &bank->line_list, siblings) {
-			item = line->hog ? &line->hog->item
-					 : &line->group.cg_item;
+		if (list_empty(&bank->line_list)) {
+			ret = gpio_sim_depend_item(subsys, &bank->group.cg_item,
+						   &bank->depended);
+			if (ret)
+				goto err_unlock;
+			continue;
+		}
 
-			if (lock)
-				WARN_ON(configfs_depend_item_unlocked(subsys,
-								      item));
+		list_for_each_entry(line, &bank->line_list, siblings) {
+			if (line->hog)
+				ret = gpio_sim_depend_item(subsys,
+							   &line->hog->item,
+							   &line->hog->depended);
 			else
-				configfs_undepend_item_unlocked(item);
+				ret = gpio_sim_depend_item(subsys,
+							   &line->group.cg_item,
+							   &line->depended);
+			if (ret)
+				goto err_unlock;
 		}
 	}
+
+	return 0;
+
+err_unlock:
+	gpio_sim_device_unlock_configfs(dev);
+	return ret;
 }
 
 static ssize_t
@@ -1005,6 +1069,7 @@ gpio_sim_device_config_live_store(struct config_item *item,
 				  const char *page, size_t count)
 {
 	struct gpio_sim_device *dev = to_gpio_sim_device(item);
+	struct configfs_subsystem *subsys = dev->group.cg_subsys;
 	bool live;
 	int ret;
 
@@ -1012,24 +1077,32 @@ gpio_sim_device_config_live_store(struct config_item *item,
 	if (ret)
 		return ret;
 
-	if (live)
-		gpio_sim_device_lockup_configfs(dev, true);
+	if (live) {
+		mutex_lock(&subsys->su_mutex);
+		mutex_lock(&dev->lock);
+		if (gpio_sim_device_is_live(dev)) {
+			mutex_unlock(&dev->lock);
+			mutex_unlock(&subsys->su_mutex);
+			return -EPERM;
+		}
 
-	scoped_guard(mutex, &dev->lock) {
-		if (live == gpio_sim_device_is_live(dev))
-			ret = -EPERM;
-		else if (live)
+		ret = gpio_sim_device_lock_configfs(dev);
+		mutex_unlock(&subsys->su_mutex);
+		if (!ret) {
 			ret = gpio_sim_device_activate(dev);
-		else
-			gpio_sim_device_deactivate(dev);
-	}
+			if (ret)
+				gpio_sim_device_unlock_configfs(dev);
+		}
+		mutex_unlock(&dev->lock);
+	} else {
+		guard(mutex)(&dev->lock);
 
-	/*
-	 * Undepend is required only if device disablement (live == 0)
-	 * succeeds or if device enablement (live == 1) fails.
-	 */
-	if (live == !!ret)
-		gpio_sim_device_lockup_configfs(dev, false);
+		if (!gpio_sim_device_is_live(dev))
+			return -EPERM;
+
+		gpio_sim_device_deactivate(dev);
+		gpio_sim_device_unlock_configfs(dev);
+	}
 
 	return ret ?: count;
 }
@@ -1404,6 +1477,9 @@ gpio_sim_line_config_make_hog_item(struct config_group *group, const char *name)
 		return ERR_PTR(-EINVAL);
 
 	guard(mutex)(&dev->lock);
+
+	if (gpio_sim_device_is_live(dev))
+		return ERR_PTR(-EBUSY);
 
 	hog = kzalloc_obj(*hog);
 	if (!hog)
