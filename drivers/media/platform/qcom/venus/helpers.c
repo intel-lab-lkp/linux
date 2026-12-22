@@ -1568,6 +1568,15 @@ void venus_helper_vb2_stop_streaming(struct vb2_queue *q)
 		INIT_LIST_HEAD(&inst->registeredbufs);
 	}
 
+	/*
+	 * Buffers whose processing was deferred because the firmware still
+	 * held a reference are about to be handed back to vb2 below.  Drop
+	 * them from the deferred list first, otherwise the delayed work can
+	 * still find them there afterwards and pass buffers that are no
+	 * longer owned by the driver to vb2_buffer_done().
+	 */
+	INIT_LIST_HEAD(&inst->delayed_process);
+
 	venus_helper_buffers_done(inst, V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE,
 				  VB2_BUF_STATE_ERROR);
 	venus_helper_buffers_done(inst, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE,
