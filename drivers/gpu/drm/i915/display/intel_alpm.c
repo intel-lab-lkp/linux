@@ -50,6 +50,29 @@ static bool intel_alpm_source_supported(struct intel_dp *intel_dp)
 	return intel_dp_is_edp(intel_dp) || DISPLAY_VER(display) >= 35;
 }
 
+/*
+ * With DP tunneling the USB4 CL1 exit time has to be accounted for in the
+ * AUX-less wake time. Returns the exit time in us, 0 if the sink is not
+ * behind a DP tunnel.
+ */
+static int read_usb4_cl1_exit_time(struct intel_dp *intel_dp)
+{
+	u8 val;
+
+	if (intel_dp_is_edp(intel_dp) ||
+	    !intel_alpm_aux_less_wake_supported(intel_dp))
+		return 0;
+
+	if (drm_dp_dpcd_read_byte(&intel_dp->aux, DP_TUNNELING_CAPABILITIES, &val) < 0 ||
+	    !(val & DP_TUNNELING_SUPPORT))
+		return 0;
+
+	if (drm_dp_dpcd_read_byte(&intel_dp->aux, DP_USB4_CL1_EXIT_TIME, &val) < 0)
+		return 0;
+
+	return (val & DP_USB4_CL1_EXIT_TIME_MASK) * 10;
+}
+
 int intel_alpm_init_dpcd(struct intel_dp *intel_dp)
 {
 	u8 dpcd;
@@ -63,6 +86,7 @@ int intel_alpm_init_dpcd(struct intel_dp *intel_dp)
 		return ret;
 
 	intel_dp->alpm_dpcd = dpcd;
+	intel_dp->alpm_usb4_cl1_exit_time = read_usb4_cl1_exit_time(intel_dp);
 
 	return 0;
 }
@@ -208,15 +232,17 @@ static int get_establishment_period(struct intel_dp *intel_dp,
  * tML_PHY_LOCK = ML_PHY_LOCK Length * ( Rate Div / (Link Rate in Mbps) )
  * ML_PHY_LOCK Length = 252 symbols for 8b/10b, 396 super symbols for 128b/132b
  * Rate Div = 10 for 8b/10b, 32 for 128b/132b
+ * With DP tunneling the USB4 CL1 exit time is added to the wake time.
  */
 static int _lnl_compute_aux_less_wake_time(struct intel_dp *intel_dp,
 					   const struct intel_crtc_state *crtc_state)
 {
 	int tphy2_p2_to_p0 = get_tphy2_p2_to_p0(crtc_state);
 	int establishment_period = get_establishment_period(intel_dp, crtc_state);
+	int usb4_cl1_exit_time = intel_dp->alpm_usb4_cl1_exit_time * 1000;
 
 	return DIV_ROUND_UP(tphy2_p2_to_p0 + get_lfps_cycle_time(crtc_state) +
-			    establishment_period, 1000);
+			    establishment_period + usb4_cl1_exit_time, 1000);
 }
 
 static int get_aux_less_wake_lines_max(struct intel_display *display)

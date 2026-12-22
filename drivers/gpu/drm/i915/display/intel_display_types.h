@@ -1989,6 +1989,7 @@ struct intel_dp {
 	} alpm;
 
 	u8 alpm_dpcd;
+	int alpm_usb4_cl1_exit_time;	/* in us */
 
 	struct {
 		unsigned long mask;

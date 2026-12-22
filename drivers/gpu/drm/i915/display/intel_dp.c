@@ -6646,6 +6646,7 @@ intel_dp_detect(struct drm_connector *_connector,
 		connector->dp.panel_replay_caps.dsc_support =
 			INTEL_DP_PANEL_REPLAY_DSC_NOT_SUPPORTED;
 		intel_dp->alpm_dpcd = 0;
+		intel_dp->alpm_usb4_cl1_exit_time = 0;
 
 		intel_dp_mst_disconnect(intel_dp);
 
