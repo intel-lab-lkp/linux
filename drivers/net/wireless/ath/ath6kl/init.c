@@ -1901,12 +1901,18 @@ void ath6kl_stop_txrx(struct ath6kl *ar)
 	for (i = 0; i < AP_MAX_NUM_STA; i++)
 		aggr_reset_state(ar->sta_list[i].aggr_conn);
 
+	/*
+	 * Interfaces are added and deleted with RTNL held. Holding it here
+	 * keeps ath6kl_cfg80211_del_iface() from taking the same interface or
+	 * the next one while list_lock is dropped, and once the list is empty
+	 * no deletion still uses the device.
+	 */
+	rtnl_lock();
 	spin_lock_bh(&ar->list_lock);
 	list_for_each_entry_safe(vif, tmp_vif, &ar->vif_list, list) {
 		list_del(&vif->list);
 		spin_unlock_bh(&ar->list_lock);
 		ath6kl_cfg80211_vif_stop(vif, test_bit(WMI_READY, &ar->flag));
-		rtnl_lock();
 		/*
 		 * The netdev notifier of cfg80211 takes the wiphy mutex to
 		 * close an open interface, so close it before taking it here.
@@ -1915,10 +1921,10 @@ void ath6kl_stop_txrx(struct ath6kl *ar)
 		wiphy_lock(ar->wiphy);
 		ath6kl_cfg80211_vif_cleanup(vif);
 		wiphy_unlock(ar->wiphy);
-		rtnl_unlock();
 		spin_lock_bh(&ar->list_lock);
 	}
 	spin_unlock_bh(&ar->list_lock);
+	rtnl_unlock();
 
 	clear_bit(WMI_READY, &ar->flag);
 

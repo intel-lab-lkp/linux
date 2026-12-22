@@ -1599,6 +1599,10 @@ static struct wireless_dev *ath6kl_cfg80211_add_iface(struct wiphy *wiphy,
 	struct wireless_dev *wdev;
 	u8 if_idx, nw_type;
 
+	/* set before ath6kl_stop_txrx() takes RTNL, which is held here */
+	if (test_bit(DESTROY_IN_PROGRESS, &ar->flag))
+		return ERR_PTR(-EBUSY);
+
 	if (ar->num_vif == ar->vif_max) {
 		ath6kl_err("Reached maximum number of supported vif\n");
 		return ERR_PTR(-EINVAL);
