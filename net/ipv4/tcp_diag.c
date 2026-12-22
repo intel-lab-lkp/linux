@@ -317,20 +317,22 @@ static void twsk_build_assert(void)
  */
 #define SKARR_SZ 16
 
-static void tcp_diag_dump(struct sk_buff *skb, struct netlink_callback *cb,
-			  const struct inet_diag_req_v2 *r)
+/* Returns true when @hashinfo has been walked to the end, false when the
+ * skb filled up and the walk must resume from cb->args[].
+ */
+static bool tcp_diag_dump_table(struct sk_buff *skb, struct netlink_callback *cb,
+				const struct inet_diag_req_v2 *r,
+				struct inet_hashinfo *hashinfo)
 {
 	bool net_admin = netlink_net_capable(cb->skb, CAP_NET_ADMIN);
 	struct inet_diag_dump_data *cb_data = cb->data;
 	struct net *net = sock_net(skb->sk);
 	u32 idiag_states = r->idiag_states;
-	struct inet_hashinfo *hashinfo;
 	struct sock *sk_arr[SKARR_SZ];
 	int num_arr[SKARR_SZ];
 	int i, num, s_i, s_num;
 	struct sock *sk;
 
-	hashinfo = net->ipv4.tcp_death_row.hashinfo;
 	if (idiag_states & TCPF_SYN_RECV)
 		idiag_states |= TCPF_NEW_SYN_RECV;
 	s_i = cb->args[1];
@@ -542,7 +544,7 @@ next_normal:
 			sock_gen_put(sk_arr[idx]);
 		}
 		if (res < 0)
-			break;
+			goto done;
 
 		cond_resched();
 
@@ -551,12 +553,22 @@ next_normal:
 			goto next_chunk;
 		}
 	}
-
+out:
+	cb->args[1] = hashinfo->ehash_mask + 1;
+	cb->args[2] = 0;
+	return true;
 done:
 	cb->args[1] = i;
 	cb->args[2] = num;
-out:
-	;
+	return false;
+}
+
+static void tcp_diag_dump(struct sk_buff *skb, struct netlink_callback *cb,
+			  const struct inet_diag_req_v2 *r)
+{
+	struct net *net = sock_net(skb->sk);
+
+	tcp_diag_dump_table(skb, cb, r, net->ipv4.tcp_death_row.hashinfo);
 }
 
 static struct sock *tcp_diag_find_one_icsk(struct net *net,
