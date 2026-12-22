@@ -7511,7 +7511,7 @@
 			reg = <0 0x22000000 0 0x1000>;
 			reg-names = "mdss";
 
-			clocks = <&gcc GCC_DISP_AHB_CLK>,
+			clocks = <&gcc GCC_DISP1_AHB_CLK>,
 				 <&dispcc1 DISP_CC_MDSS_AHB_CLK>,
 				 <&dispcc1 DISP_CC_MDSS_MDP_CLK>;
 			clock-names = "iface",
@@ -7540,8 +7540,8 @@
 				      <0 0x220b0000 0 0x3000>;
 				reg-names = "mdp", "vbif";
 
-				clocks = <&gcc GCC_DISP_HF_AXI_CLK>,
-					 <&gcc GCC_DISP_SF_AXI_CLK>,
+				clocks = <&gcc GCC_DISP1_HF_AXI_CLK>,
+					 <&gcc GCC_DISP1_SF_AXI_CLK>,
 					 <&dispcc1 DISP_CC_MDSS_AHB_CLK>,
 					 <&dispcc1 DISP_CC_MDSS_MDP_LUT_CLK>,
 					 <&dispcc1 DISP_CC_MDSS_MDP_CLK>,
@@ -7737,7 +7737,7 @@
 					 <&dispcc1 DISP_CC_MDSS_PCLK0_CLK>,
 					 <&dispcc1 DISP_CC_MDSS_ESC0_CLK>,
 					 <&dispcc1 DISP_CC_MDSS_AHB_CLK>,
-					 <&gcc GCC_DISP_HF_AXI_CLK>;
+					 <&gcc GCC_DISP1_HF_AXI_CLK>;
 				clock-names = "byte",
 					      "byte_intf",
 					      "pixel",
@@ -7819,7 +7819,7 @@
 					 <&dispcc1 DISP_CC_MDSS_PCLK1_CLK>,
 					 <&dispcc1 DISP_CC_MDSS_ESC1_CLK>,
 					 <&dispcc1 DISP_CC_MDSS_AHB_CLK>,
-					 <&gcc GCC_DISP_HF_AXI_CLK>;
+					 <&gcc GCC_DISP1_HF_AXI_CLK>;
 				clock-names = "byte",
 					      "byte_intf",
 					      "pixel",
@@ -8162,7 +8162,7 @@
 			compatible = "qcom,sc8280xp-dispcc1";
 			reg = <0 0x22100000 0 0x20000>;
 
-			clocks = <&gcc GCC_DISP_AHB_CLK>,
+			clocks = <&gcc GCC_DISP1_AHB_CLK>,
 				 <&rpmhcc RPMH_CXO_CLK>,
 				 <0>,
 				 <&mdss1_dp0_phy 0>,
