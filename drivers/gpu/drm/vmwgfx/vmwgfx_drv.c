@@ -1607,11 +1607,23 @@ static const struct drm_driver driver = {
 	.patchlevel = VMWGFX_DRIVER_PATCHLEVEL
 };
 
+static void vmw_shutdown(struct pci_dev *pdev)
+{
+	/*
+	 * kexec does not reset the device, and the device addresses its
+	 * guest-backed objects (object tables, MOBs) by guest page number.
+	 * Withdraw them as hibernation does, or the device writes to those
+	 * pages after the next kernel has reused them.
+	 */
+	vmw_pm_freeze(&pdev->dev);
+}
+
 static struct pci_driver vmw_pci_driver = {
 	.name = VMWGFX_DRIVER_NAME,
 	.id_table = vmw_pci_id_list,
 	.probe = vmw_probe,
 	.remove = vmw_remove,
+	.shutdown = vmw_shutdown,
 	.driver = {
 		.pm = &vmw_pm_ops
 	}
