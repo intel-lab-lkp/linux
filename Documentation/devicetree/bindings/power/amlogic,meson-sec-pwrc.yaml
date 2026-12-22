@@ -28,6 +28,7 @@ properties:
       - amlogic,s6-pwrc
       - amlogic,s7-pwrc
       - amlogic,s7d-pwrc
+      - amlogic,sc2-pwrc
 
   "#power-domain-cells":
     const: 1
