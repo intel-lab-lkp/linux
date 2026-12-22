@@ -2218,6 +2218,45 @@ void dso__set_symsrc_filename(struct dso *dso, char *val)
 	dso__set_a2l_fails(dso, 0);
 }
 
+/* Caller must hold dso__lock(dso) if the DSO is shared. */
+int __dso__read_build_id(struct dso *dso)
+{
+	struct nscookie nsc;
+	struct build_id bid = { .size = 0, };
+	char name[PATH_MAX];
+
+	if (dso__has_build_id(dso))
+		return 0;
+
+	__symbol__join_symfs(name, sizeof(name), dso__long_name(dso));
+	nsinfo__mountns_enter(dso__nsinfo(dso), &nsc);
+	if (filename__read_build_id(name, &bid) > 0) {
+		dso__set_build_id(dso, &bid);
+	} else if (dso__nsinfo(dso)) {
+		char *new_name = dso__filename_with_chroot(dso, name);
+
+		if (new_name && filename__read_build_id(new_name, &bid) > 0)
+			dso__set_build_id(dso, &bid);
+		free(new_name);
+	}
+	nsinfo__mountns_exit(&nsc);
+
+	return dso__has_build_id(dso) ? 0 : -1;
+}
+
+int dso__read_build_id(struct dso *dso)
+{
+	int ret;
+
+	if (dso__has_build_id(dso))
+		return 0;
+
+	mutex_lock(dso__lock(dso));
+	ret = __dso__read_build_id(dso);
+	mutex_unlock(dso__lock(dso));
+	return ret;
+}
+
 void dso__find_dbginfo_type(struct dso *dso)
 {
 	static const enum dso_binary_type dbginfo_types[] = {
@@ -2242,6 +2281,9 @@ void dso__find_dbginfo_type(struct dso *dso)
 	if (dso__debuginfo_searched(dso))
 		return;
 	dso__set_debuginfo_searched(dso);
+
+	/* Without a build-id, the one-time search skips build-id paths. */
+	__dso__read_build_id(dso);
 
 	/* Maybe debug info is in the same file with the symbol table */
 	path = dso__get_filename(dso, "", &decomp, dso__symtab_type(dso));

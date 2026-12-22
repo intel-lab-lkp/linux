@@ -1031,6 +1031,8 @@ static inline void dso__set_dbginfo_type(struct dso *dso, enum dso_binary_type b
 	RC_CHK_ACCESS(dso)->dbginfo_type = bt;
 }
 
+int __dso__read_build_id(struct dso *dso);
+int dso__read_build_id(struct dso *dso);
 void dso__find_dbginfo_type(struct dso *dso);
 
 static inline bool dso__debuginfo_searched(const struct dso *dso)
