@@ -9438,11 +9438,13 @@ static void ath11k_mac_op_sta_statistics(struct ieee80211_hw *hw,
 	spin_lock_bh(&ar->ab->base_lock);
 	sinfo->rx_duration = arsta->rx_duration;
 	sinfo->tx_duration = arsta->tx_duration;
+	sinfo->tx_retries = arsta->tx_retries;
 	txrate = arsta->txrate;
 	spin_unlock_bh(&ar->ab->base_lock);
 
 	sinfo->filled |= BIT_ULL(NL80211_STA_INFO_RX_DURATION);
 	sinfo->filled |= BIT_ULL(NL80211_STA_INFO_TX_DURATION);
+	sinfo->filled |= BIT_ULL(NL80211_STA_INFO_TX_RETRIES);
 
 	if (txrate.legacy || txrate.nss) {
 		if (txrate.legacy) {
