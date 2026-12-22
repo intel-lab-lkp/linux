@@ -366,7 +366,7 @@ static int wled_module_enable(struct wled *wled, int val)
 			schedule_delayed_work(&wled->ovp_work, HZ / 100);
 		} else {
 			if (!cancel_delayed_work_sync(&wled->ovp_work))
-				disable_irq(wled->ovp_irq);
+				disable_irq_nosync(wled->ovp_irq);
 		}
 	}
 
@@ -916,11 +916,11 @@ static irqreturn_t wled_ovp_irq_handler(int irq, void *_wled)
 			int_sts, fault_sts);
 
 	if (fault_sts & WLED3_CTRL_REG_OVP_FAULT_BIT) {
-		if (wled->wled_auto_detection_required(wled)) {
-			mutex_lock(&wled->lock);
+		mutex_lock(&wled->lock);
+		if (!wled->disabled_by_short && wled->brightness &&
+		    wled->wled_auto_detection_required(wled))
 			wled_auto_string_detection(wled);
-			mutex_unlock(&wled->lock);
-		}
+		mutex_unlock(&wled->lock);
 	}
 
 	return IRQ_HANDLED;
