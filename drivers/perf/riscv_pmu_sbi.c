@@ -1715,29 +1715,27 @@ static int get_deleg_next_hpm_hw_idx(struct cpu_hw_events *cpuc, struct perf_eve
 
 static void write_deleg_hpmevent(int counter_idx, uint64_t event_value, uint64_t filter_bits)
 {
-	u64 hpmevent_value = 0;
+	bool fixed_ctr = counter_idx <= MAX_FIXED_HW_CTR_ID;
+	u64 hpmevent_value;
 
-	/* OF bit should be enable during the start if sampling is requested */
-	hpmevent_value = (event_value & ~HPMEVENT_MASK) | filter_bits | HPMEVENT_OF;
+	if (fixed_ctr) {
+		if (!riscv_isa_extension_available(NULL, SMCNTRPMF))
+			return;
+		hpmevent_value = filter_bits;
+	} else {
+		/* OF masks LCOFI until a sampling event clears it at start */
+		hpmevent_value = (event_value & ~HPMEVENT_MASK) | filter_bits | HPMEVENT_OF;
+	}
 #if defined(CONFIG_32BIT)
 	csr_indirect_write(CSR_SIREG2, SISELECT_SSCCFG_BASE, counter_idx,
 			   hpmevent_value & 0xFFFFFFFF);
-	if (riscv_isa_extension_available(NULL, SSCOFPMF))
+	/* cyclecfgh/instretcfgh come with Smcntrpmf, hpmeventh with Sscofpmf */
+	if (fixed_ctr || riscv_isa_extension_available(NULL, SSCOFPMF))
 		csr_indirect_write(CSR_SIREG5, SISELECT_SSCCFG_BASE, counter_idx,
 				   hpmevent_value >> BITS_PER_LONG);
 #else
 	csr_indirect_write(CSR_SIREG2, SISELECT_SSCCFG_BASE, counter_idx, hpmevent_value);
 #endif
-}
-
-/* cyclecfg/instretcfg only exist with Smcntrpmf; writing them otherwise traps */
-static void clear_deleg_hpmevent(int counter_idx)
-{
-	if ((counter_idx == 0 || counter_idx == 2) &&
-	    !riscv_isa_extension_available(NULL, SMCNTRPMF))
-		return;
-
-	write_deleg_hpmevent(counter_idx, 0, 0);
 }
 
 static int rvpmu_deleg_ctr_get_idx(struct perf_event *event)
@@ -1752,15 +1750,13 @@ static int rvpmu_deleg_ctr_get_idx(struct perf_event *event)
 	if (!is_sampling_event(event)) {
 		idx = get_deleg_fixed_hw_idx(cpuc, event);
 		if (idx == 0 || idx == 2) {
-			/* Priv mode filter bits are only available if smcntrpmf is present */
-			if (riscv_isa_extension_available(NULL, SMCNTRPMF))
-				goto found_idx;
 			/*
 			 * Without smcntrpmf, the fixed counters can't honour exclude_*;
 			 * use a programmable counter if any filtering was requested.
 			 */
-			if (!get_deleg_priv_filter_bits(event))
-				goto skip_update;
+			if (riscv_isa_extension_available(NULL, SMCNTRPMF) ||
+			    !get_deleg_priv_filter_bits(event))
+				goto found_idx;
 		}
 	}
 
@@ -1775,9 +1771,6 @@ found_idx:
 	if (test_and_set_bit(idx, cpuc->used_hw_ctrs))
 		goto out_err;
 	write_deleg_hpmevent(idx, hwc->config, priv_filter);
-	return idx;
-skip_update:
-	set_bit(idx, cpuc->used_hw_ctrs);
 	return idx;
 out_err:
 	return -ENOENT;
@@ -1813,7 +1806,7 @@ static void rvpmu_ctr_stop(struct perf_event *event, unsigned long flag)
 		if (flag != RISCV_PMU_STOP_FLAG_RESET)
 			rvpmu_deleg_ctr_stop_mask(BIT(hwc->idx));
 		else
-			clear_deleg_hpmevent(hwc->idx);
+			write_deleg_hpmevent(hwc->idx, 0, 0);
 	} else {
 		rvpmu_sbi_ctr_stop(event, flag);
 	}
