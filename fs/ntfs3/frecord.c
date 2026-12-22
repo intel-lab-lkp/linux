@@ -216,8 +216,12 @@ struct ATTRIB *ni_find_attr(struct ntfs_inode *ni, struct ATTRIB *attr,
 			*mi = &ni->mi;
 
 		/* Look for required attribute in primary record. */
-		return mi_find_attr(ni, &ni->mi, attr, type, name, name_len,
+		attr = mi_find_attr(ni, &ni->mi, attr, type, name, name_len,
 				    NULL);
+		/* A later segment needs an attribute list. */
+		if (attr && attr->non_res && attr->nres.svcn)
+			goto out;
+		return attr;
 	}
 
 	/* First look for list entry of required type. */
@@ -654,11 +658,12 @@ static int ni_try_remove_attr_list(struct ntfs_inode *ni)
 
 	le = NULL;
 	while ((le = al_enumerate(ni, le))) {
-		if (!memcmp(&le->ref, &ref, sizeof(ref)))
-			continue;
-
+		/* Without the list, a later segment would look like the first. */
 		if (le->vcn)
 			return 0;
+
+		if (!memcmp(&le->ref, &ref, sizeof(ref)))
+			continue;
 
 		mi = ni_find_mi(ni, ino_get(&le->ref));
 		if (!mi)

@@ -147,6 +147,16 @@ next_attr:
 		goto attr_unpack_run;
 	}
 
+	/*
+	 * This is the first segment of the attribute: its attribute list
+	 * entry says vcn 0, or there is no attribute list and it is the only
+	 * one. Its header must start at vcn 0 too, or fields that only a
+	 * first segment has, such as the compressed size, are read from a
+	 * later segment that may not have room for them.
+	 */
+	if (attr->non_res && attr->nres.svcn)
+		goto out;
+
 	roff = attr->non_res ? 0 : le16_to_cpu(attr->res.data_off);
 	rsize = attr->non_res ? 0 : le32_to_cpu(attr->res.data_size);
 	asize = le32_to_cpu(attr->size);
