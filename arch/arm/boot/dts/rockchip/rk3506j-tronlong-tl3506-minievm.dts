@@ -1,0 +1,238 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+
+/dts-v1/;
+
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/leds/common.h>
+#include "rk3506.dtsi"
+
+/ {
+	model = "Tronlong TL3506-MiniEVM";
+	compatible = "tronlong,tl3506-minievm", "rockchip,rk3506";
+
+	adc-keys-0 {
+		compatible = "adc-keys";
+		io-channels = <&saradc 0>;
+		io-channel-names = "buttons";
+		keyup-threshold-microvolt = <1800000>;
+		poll-interval = <100>;
+
+		button-maskrom {
+			label = "MASKROM";
+			press-threshold-microvolt = <18000>;
+			linux,code = <KEY_SETUP>;
+		};
+	};
+
+	adc-keys-1 {
+		compatible = "adc-keys";
+		io-channels = <&saradc 1>;
+		io-channel-names = "buttons";
+		keyup-threshold-microvolt = <1800000>;
+		poll-interval = <100>;
+
+		button-user {
+			label = "USER";
+			press-threshold-microvolt = <18000>;
+			linux,code = <KEY_PROG1>;
+		};
+	};
+
+	aliases {
+		ethernet0 = &gmac0;
+		ethernet1 = &gmac1;
+		mmc0 = &sdmmc;
+		serial0 = &uart0;
+	};
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+	};
+
+	leds {
+		compatible = "gpio-leds";
+		pinctrl-0 = <&som_led>, <&user_led>;
+		pinctrl-names = "default";
+
+		led-0 {
+			function = LED_FUNCTION_HEARTBEAT;
+			gpios = <&gpio0 RK_PA5 GPIO_ACTIVE_HIGH>;
+			linux,default-trigger = "heartbeat";
+		};
+
+		led-1 {
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_INDICATOR;
+			gpios = <&gpio4 RK_PB3 GPIO_ACTIVE_HIGH>;
+		};
+	};
+
+	vdd_1v8_som: regulator-1v8-som {
+		compatible = "regulator-fixed";
+		regulator-name = "vdd_1v8_som";
+		regulator-always-on;
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		vin-supply = <&vdd_5v_main>;
+	};
+
+	vdd_3v3_main: regulator-3v3-main {
+		compatible = "regulator-fixed";
+		regulator-name = "vdd_3v3_main";
+		regulator-always-on;
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		vin-supply = <&vdd_5v_main>;
+	};
+
+	vdd_3v3_som: regulator-3v3-som {
+		compatible = "regulator-fixed";
+		regulator-name = "vdd_3v3_som";
+		regulator-always-on;
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		vin-supply = <&vdd_5v_main>;
+	};
+
+	vdd_5v_main: regulator-5v-main {
+		compatible = "regulator-fixed";
+		regulator-name = "vdd_5v_main";
+		regulator-always-on;
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+	};
+
+	/* The second RMII PHY shares the SD I/O voltage. */
+	vdd_adj_sd: regulator-adj-sd {
+		compatible = "regulator-gpio";
+		gpios = <&gpio0 RK_PD0 GPIO_ACTIVE_HIGH>;
+		gpios-states = <1>;
+		pinctrl-0 = <&sd_voltage>;
+		pinctrl-names = "default";
+		regulator-name = "vdd_adj_sd";
+		regulator-always-on;
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <3300000>;
+		startup-delay-us = <100000>;
+		states = <1800000 0>, <3300000 1>;
+	};
+};
+
+&fspi {
+	status = "okay";
+
+	flash@0 {
+		compatible = "spi-nand";
+		reg = <0>;
+		spi-max-frequency = <100000000>;
+		spi-rx-bus-width = <4>;
+		spi-tx-bus-width = <1>;
+	};
+};
+
+&gmac0 {
+	clock_in_out = "input";
+	phy-handle = <&rmii_phy0>;
+	phy-supply = <&vdd_3v3_main>;
+	pinctrl-0 = <&eth_rmii0_miim>, <&eth_rmii0_tx_bus2>,
+		    <&eth_rmii0_rx_bus2>, <&eth_rmii0_clk>;
+	pinctrl-names = "default";
+
+	status = "okay";
+};
+
+&gmac1 {
+	clock_in_out = "input";
+	phy-handle = <&rmii_phy1>;
+	phy-supply = <&vdd_3v3_main>;
+	pinctrl-0 = <&eth_rmii1_miim>, <&eth_rmii1_tx_bus2>,
+		    <&eth_rmii1_rx_bus2>, <&eth_rmii1_clk>;
+	pinctrl-names = "default";
+
+	status = "okay";
+};
+
+&mdio0 {
+	rmii_phy0: ethernet-phy@0 {
+		compatible = "ethernet-phy-ieee802.3-c22";
+		reg = <0>;
+		pinctrl-0 = <&rmii0_rstn>;
+		pinctrl-names = "default";
+		reset-assert-us = <20000>;
+		reset-deassert-us = <20000>;
+		reset-gpios = <&gpio0 RK_PC2 GPIO_ACTIVE_LOW>;
+	};
+};
+
+&mdio1 {
+	rmii_phy1: ethernet-phy@0 {
+		compatible = "ethernet-phy-ieee802.3-c22";
+		reg = <0>;
+		pinctrl-0 = <&rmii1_rstn>;
+		pinctrl-names = "default";
+		reset-assert-us = <20000>;
+		reset-deassert-us = <20000>;
+		reset-gpios = <&gpio0 RK_PC3 GPIO_ACTIVE_LOW>;
+	};
+};
+
+&pinctrl {
+	ethernet {
+		rmii0_rstn: rmii0-rstn {
+			rockchip,pins = <0 RK_PC2 RK_FUNC_GPIO &pcfg_pull_none>;
+		};
+
+		rmii1_rstn: rmii1-rstn {
+			rockchip,pins = <0 RK_PC3 RK_FUNC_GPIO &pcfg_pull_none>;
+		};
+	};
+
+	leds {
+		som_led: som-led {
+			rockchip,pins = <0 RK_PA5 RK_FUNC_GPIO &pcfg_pull_none>;
+		};
+
+		user_led: user-led {
+			rockchip,pins = <4 RK_PB3 RK_FUNC_GPIO &pcfg_pull_none>;
+		};
+	};
+
+	sdmmc {
+		sd_detect: sd-detect {
+			rockchip,pins = <0 RK_PB0 RK_FUNC_GPIO &pcfg_pull_up>;
+		};
+
+		sd_voltage: sd-voltage {
+			rockchip,pins = <0 RK_PD0 RK_FUNC_GPIO &pcfg_pull_none>;
+		};
+	};
+};
+
+&saradc {
+	vref-supply = <&vdd_1v8_som>;
+
+	status = "okay";
+};
+
+&sdmmc {
+	cap-sd-highspeed;
+	cd-gpios = <&gpio0 RK_PB0 GPIO_ACTIVE_LOW>;
+	disable-wp;
+	no-mmc;
+	no-sdio;
+	pinctrl-0 = <&sdmmc_bus4>, <&sdmmc_clk>, <&sdmmc_cmd>, <&sd_detect>;
+	pinctrl-names = "default";
+	sd-uhs-sdr25;
+	vmmc-supply = <&vdd_3v3_som>;
+	vqmmc-supply = <&vdd_adj_sd>;
+
+	status = "okay";
+};
+
+&uart0 {
+	/* Provide an exact multiple of the UART0 baud clock for 115200. */
+	assigned-clocks = <&cru CLK_FRAC_UART_MATRIX0>;
+	assigned-clock-rates = <18432000>;
+
+	status = "okay";
+};
