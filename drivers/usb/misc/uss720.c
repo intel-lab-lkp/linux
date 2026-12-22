@@ -175,16 +175,25 @@ static struct uss720_async_request *submit_async_request(struct parport_uss720_p
 
 static unsigned int kill_all_async_requests_priv(struct parport_uss720_private *priv)
 {
-	struct uss720_async_request *rq;
+	struct uss720_async_request *rq, *next;
+	LIST_HEAD(killed);
 	unsigned long flags;
 	unsigned int ret = 0;
 
 	spin_lock_irqsave(&priv->asynclock, flags);
-	list_for_each_entry(rq, &priv->asynclist, asynclist) {
-		usb_unlink_urb(rq->urb);
-		ret++;
+	list_for_each_entry_safe(rq, next, &priv->asynclist, asynclist) {
+		if (kref_get_unless_zero(&rq->ref_count))
+			list_move_tail(&rq->asynclist, &killed);
 	}
 	spin_unlock_irqrestore(&priv->asynclock, flags);
+
+	list_for_each_entry_safe(rq, next, &killed, asynclist) {
+		usb_unlink_urb(rq->urb);
+		ret++;
+		list_del_init(&rq->asynclist);
+		kref_put(&rq->ref_count, destroy_async);
+	}
+
 	return ret;
 }
 
