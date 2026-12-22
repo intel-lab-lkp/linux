@@ -24,6 +24,9 @@
 
 static int ext4_da_convert_inline_data_to_extent(struct address_space *mapping,
 						 struct inode *inode);
+static void ext4_restore_inline_data(handle_t *handle, struct inode *inode,
+				     struct ext4_iloc *iloc,
+				     void *buf, int inline_size);
 
 static int ext4_get_inline_size(struct inode *inode)
 {
@@ -654,6 +657,17 @@ retry:
 	} else
 		ret = ext4_block_write_begin(handle, folio, from, to,
 					     ext4_get_block);
+	/*
+	 * Block 0 is not mapped, so put the inline data back from the folio:
+	 * a retry would find nothing to convert, and the data would survive
+	 * only in the clean folio.
+	 */
+	if (ret) {
+		void *kaddr = kmap_local_folio(folio, 0);
+
+		ext4_restore_inline_data(handle, inode, &iloc, kaddr, to);
+		kunmap_local(kaddr);
+	}
 	clear_buffer_new(folio_buffers(folio));
 
 	if (!ret && ext4_should_journal_data(inode)) {
