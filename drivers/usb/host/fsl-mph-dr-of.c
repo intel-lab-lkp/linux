@@ -248,7 +248,7 @@ static int fsl_usb2_mph_dr_of_probe(struct platform_device *ofdev)
 	}
 
 	err = devm_regulator_get_enable_optional(&ofdev->dev, "vbus");
-	if (err)
+	if (err && err != -ENODEV)
 		return dev_err_probe(&ofdev->dev, err, "failed to get vbus regulator\n");
 
 	for (i = 0; i < ARRAY_SIZE(dev_data->drivers); i++) {
