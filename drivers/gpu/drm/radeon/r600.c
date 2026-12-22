@@ -1892,6 +1892,12 @@ int r600_asic_reset(struct radeon_device *rdev, bool hard)
 	if (reset_mask)
 		r600_set_bios_scratch_engine_hung(rdev, true);
 
+	/*
+	 * Reset GFX even if it looks idle: restarting the CP without it left
+	 * an RV730 sampling stale texture data.
+	 */
+	reset_mask |= RADEON_RESET_GFX;
+
 	/* try soft reset */
 	r600_gpu_soft_reset(rdev, reset_mask);
 
