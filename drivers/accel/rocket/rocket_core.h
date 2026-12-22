@@ -12,14 +12,24 @@
 
 #include "rocket_registers.h"
 
+struct rocket_vm;
+
 /**
  * struct rocket_soc_data - per-SoC configuration data
  * @num_cores: Number of NPU cores in this SoC.
  * @dma_bits: Physical address width reachable by the NPU's AXI master.
+ * @pc_data_amount_scale: Number of 64-bit register commands per PC_DATA_AMOUNT
+ *                       unit: 2 on RK3588/RK3576, 1 on RK3568.
+ * @npu_clk_hz: Compute clock rate to program when the core is powered on,
+ *              or 0 to leave the clock to the device tree (assigned-clocks).
+ *              Needed on RK3568, where the PVTPLL is SCMI/TF-A managed and
+ *              must only be touched while PD_NPU is powered on.
  */
 struct rocket_soc_data {
 	unsigned int num_cores;
 	unsigned int dma_bits;
+	unsigned int pc_data_amount_scale;
+	unsigned int npu_clk_hz;
 };
 
 #define rocket_pc_readl(core, reg) \
@@ -63,9 +73,18 @@ struct rocket_core {
 	struct reset_control_bulk_data resets[2];
 
 	struct iommu_group *iommu_group;
+	/*
+	 * VM whose IOMMU domain is currently attached to this core.  A
+	 * reference on the VM is held for as long as its domain is attached,
+	 * so the domain cannot be freed under us when a client closes its fd.
+	 */
+	struct rocket_vm *attached_vm;
 
 	struct mutex job_lock;
 	struct rocket_job *in_flight_job;
+
+	/* Serializes accesses to @attached_vm. */
+	struct mutex vm_lock;
 
 	spinlock_t fence_lock;
 
@@ -83,5 +102,6 @@ struct rocket_core {
 int rocket_core_init(struct rocket_core *core);
 void rocket_core_fini(struct rocket_core *core);
 void rocket_core_reset(struct rocket_core *core);
+void rocket_core_detach_vm(struct rocket_core *core);
 
 #endif
