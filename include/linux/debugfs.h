@@ -73,6 +73,18 @@ struct debugfs_short_fops {
 	loff_t (*llseek) (struct file *, loff_t, int);
 };
 
+/**
+ * struct debugfs_cancellation - cancellation data
+ * @list: internal, for keeping track
+ * @cancel: callback to call
+ * @cancel_data: extra data for the callback to call
+ */
+context_lock_struct(debugfs_cancellation) {
+	struct list_head list;
+	void (*cancel)(struct dentry *, void *);
+	void *cancel_data;
+};
+
 #if defined(CONFIG_DEBUG_FS)
 
 struct dentry *debugfs_lookup(const char *name, struct dentry *parent);
@@ -232,18 +244,6 @@ ssize_t debugfs_write_file_bool(struct file *file, const char __user *user_buf,
 
 ssize_t debugfs_read_file_str(struct file *file, char __user *user_buf,
 			      size_t count, loff_t *ppos);
-
-/**
- * struct debugfs_cancellation - cancellation data
- * @list: internal, for keeping track
- * @cancel: callback to call
- * @cancel_data: extra data for the callback to call
- */
-context_lock_struct(debugfs_cancellation) {
-	struct list_head list;
-	void (*cancel)(struct dentry *, void *);
-	void *cancel_data;
-};
 
 void debugfs_enter_cancellation(struct file *file,
 				struct debugfs_cancellation *cancellation) __acquires(cancellation);
@@ -464,6 +464,16 @@ static inline ssize_t debugfs_read_file_str(struct file *file,
 {
 	return -ENODEV;
 }
+
+static inline void debugfs_enter_cancellation(struct file *file,
+					      struct debugfs_cancellation *cancellation)
+	__acquires(cancellation) __no_context_analysis
+{ }
+
+static inline void debugfs_leave_cancellation(struct file *file,
+					      struct debugfs_cancellation *cancellation)
+	__releases(cancellation) __no_context_analysis
+{ }
 
 #endif
 
