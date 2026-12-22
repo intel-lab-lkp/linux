@@ -1035,6 +1035,8 @@ static int netvsc_attach(struct net_device *ndev,
 		/* if unavailable, just proceed with one queue */
 		if (ret) {
 			netvsc_subchannel_fallback(ndev, nvdev);
+			if (READ_ONCE(hdev->channel->rescind))
+				goto err1;
 			ret = netif_set_real_num_queues(ndev, 1, 1);
 			if (ret) {
 				netdev_err(ndev, "failed to set fallback queue counts: %d\n",
@@ -2682,8 +2684,16 @@ static void netvsc_remove(struct hv_device *dev)
 	if (vf_netdev)
 		netvsc_unregister_vf(vf_netdev);
 
-	if (nvdev)
+	if (nvdev) {
+		/*
+		 * Stop the tx path before tearing down the rndis device, so
+		 * no new packets are queued to a possibly already-rescinded
+		 * VMBus channel while rndis_filter_device_remove() is
+		 * draining outstanding completions.
+		 */
+		netvsc_tx_disable(nvdev, net);
 		rndis_filter_device_remove(dev, nvdev);
+	}
 
 	unregister_netdevice(net);
 	list_del(&ndev_ctx->list);

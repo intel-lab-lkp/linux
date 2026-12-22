@@ -766,6 +766,38 @@ cleanup:
 	return ret;
 }
 
+static void netvsc_drain_chan_pending_tx(struct hv_device *device,
+					 struct netvsc_device *nvdev,
+					 struct netvsc_channel *nvchan,
+					 struct sk_buff_head *pending_skbs)
+{
+	struct vmbus_channel *chan = nvchan->channel;
+	u32 trans_id;
+
+	if (nvchan->msd.skb) {
+		dev_kfree_skb_any(nvchan->msd.skb);
+		nvchan->msd.skb = NULL;
+		nvchan->msd.pkt = NULL;
+		nvchan->msd.count = 0;
+	}
+
+	if (!chan || (nvchan != &nvdev->chan_table[0] && chan == device->channel))
+		return;
+
+	for (trans_id = 1; trans_id <= chan->requestor.size; trans_id++) {
+		u64 req_addr = vmbus_request_addr(chan, trans_id);
+
+		if (req_addr == VMBUS_RQST_ERROR ||
+		    req_addr == VMBUS_NO_RQSTOR || !req_addr ||
+		    req_addr == (unsigned long)&nvdev->channel_init_pkt)
+			continue;
+
+		__skb_queue_tail(pending_skbs,
+				 (struct sk_buff *)(unsigned long)req_addr);
+	}
+	atomic_set(&nvchan->queue_sends, 0);
+}
+
 /*
  * netvsc_device_remove - Callback when the root bus device is removed
  */
@@ -775,12 +807,15 @@ void netvsc_device_remove(struct hv_device *device)
 	struct net_device_context *net_device_ctx = netdev_priv(ndev);
 	struct netvsc_device *net_device
 		= rtnl_dereference(net_device_ctx->nvdev);
+	struct sk_buff_head pending_skbs;
+	struct sk_buff *skb;
 	int i;
 
 	netvsc_revoke_recv_buf(device, net_device, ndev);
 	netvsc_revoke_send_buf(device, net_device, ndev);
 
 	RCU_INIT_POINTER(net_device_ctx->nvdev, NULL);
+	synchronize_net();
 	vmbus_set_sc_create_callback(device->channel, NULL);
 
 	/* Disable NAPI and disassociate its context from the device. */
@@ -793,14 +828,30 @@ void netvsc_device_remove(struct hv_device *device)
 		netif_napi_del(&nvchan->napi);
 	}
 
+	__skb_queue_head_init(&pending_skbs);
+	for (i = 0; i < VRSS_CHANNEL_MAX; i++)
+		netvsc_drain_chan_pending_tx(device, net_device,
+					     &net_device->chan_table[i],
+					     &pending_skbs);
+
 	/*
 	 * At this point, no one should be accessing net_device
 	 * except in here
 	 */
 	netdev_dbg(ndev, "net device safe to remove\n");
 
-	/* Now, we can close the channel safely */
-	vmbus_close(device->channel);
+	/*
+	 * Now, we can close the channel safely. Reclaim uncompleted TX SKBs
+	 * only after ring GPADL teardown succeeds.
+	 */
+	if (vmbus_disconnect_ring(device->channel) == 0) {
+		vmbus_free_ring(device->channel);
+		while ((skb = __skb_dequeue(&pending_skbs)) != NULL) {
+			netvsc_dma_unmap(device,
+					 (struct hv_netvsc_packet *)skb->cb);
+			dev_kfree_skb_any(skb);
+		}
+	}
 
 	/* Must do the GPADL teardown after channel is closed */
 	netvsc_teardown_recv_gpadl(device, net_device, ndev);
@@ -1069,6 +1120,7 @@ void netvsc_dma_unmap(struct hv_device *hv_dev,
 				 DMA_TO_DEVICE);
 
 	kfree(packet->dma_range);
+	packet->dma_range = NULL;
 }
 
 /* netvsc_dma_map - Map swiotlb bounce buffer with data page of
@@ -1198,13 +1250,13 @@ static inline int netvsc_send_pkt(
 		rpkt->send_buf_section_size = packet->total_data_buflen;
 
 	req_id = (ulong)skb;
+	packet->dma_range = NULL;
 
 	if (out_channel->rescind)
 		return -ENODEV;
 
 	trace_nvsp_send_pkt(ndev, out_channel, rpkt);
 
-	packet->dma_range = NULL;
 	if (packet->page_buf_cnt) {
 		struct vmbus_channel_packet_page_buffer desc;
 		u32 desc_size;
