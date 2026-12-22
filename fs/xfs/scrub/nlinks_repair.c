@@ -95,6 +95,8 @@ xrep_nlinks_repair_inode(
 	struct xfs_inode	*ip = sc->ip;
 	uint64_t		total_links;
 	uint64_t		actual_nlink;
+	bool			want_orphanage = false;
+	bool			tried_orphanage = false;
 	bool			orphanage_available = false;
 	bool			dirty = false;
 	int			error;
@@ -108,11 +110,44 @@ xrep_nlinks_repair_inode(
 		return 0;
 
 	/*
-	 * If the filesystem has an orphanage attached to the scrub context,
-	 * prepare for a link count repair that could involve @ip being adopted
-	 * by the lost+found.
+	 * Peek at the observed link counts under @ip's ILOCK_SHARED before
+	 * taking any IOLOCKs so we only contend on the orphanage IOLOCK when
+	 * @ip actually looks orphaned.  Holding @ip's ILOCK preserves the
+	 * ILOCK -> xnc->lock ordering and avoids observing the transient
+	 * zero-parent state between rename's -1 and +1 dirent hooks.  We
+	 * recheck under @ip's IOLOCK_EXCL + ILOCK_EXCL below in case the
+	 * file's parent links changed after dropping ILOCK_SHARED.
 	 */
 	if (xrep_orphanage_can_adopt(sc)) {
+		xchk_ilock(sc, XFS_ILOCK_SHARED);
+		mutex_lock(&xnc->lock);
+		if (xchk_iscan_aborted(&xnc->collect_iscan)) {
+			mutex_unlock(&xnc->lock);
+			xchk_iunlock(sc, XFS_ILOCK_SHARED);
+			return -ECANCELED;
+		}
+		error = xfarray_load_sparse(xnc->nlinks, I_INO(ip), &obs);
+		mutex_unlock(&xnc->lock);
+		actual_nlink = VFS_I(ip)->i_nlink;
+		xchk_iunlock(sc, XFS_ILOCK_SHARED);
+		if (error)
+			return error;
+
+		want_orphanage = xrep_nlinks_is_orphaned(sc, ip,
+							 actual_nlink, &obs);
+	}
+
+retry:
+	orphanage_available = false;
+	dirty = false;
+
+	/*
+	 * If the filesystem has an orphanage attached to the scrub context and
+	 * @ip appears orphaned, prepare for a link count repair that will move
+	 * @ip to lost+found.
+	 */
+	if (want_orphanage) {
+		tried_orphanage = true;
 		error = xrep_orphanage_iolock_two(sc);
 		if (error)
 			return error;
@@ -183,8 +218,18 @@ xrep_nlinks_repair_inode(
 
 	/*
 	 * Decide if we're going to move this file to the orphanage, and fix
-	 * up the incore link counts if we are.
+	 * up the incore link counts if we are.  If @ip became orphaned after
+	 * our initial peek above, drop our locks and retry once with the
+	 * orphanage locked.
 	 */
+	if (!tried_orphanage && xrep_orphanage_can_adopt(sc) &&
+	    xrep_nlinks_is_orphaned(sc, ip, actual_nlink, &obs)) {
+		xchk_trans_cancel(sc);
+		xchk_iunlock(sc, XFS_ILOCK_EXCL | XFS_IOLOCK_EXCL);
+		want_orphanage = true;
+		goto retry;
+	}
+
 	if (orphanage_available &&
 	    xrep_nlinks_is_orphaned(sc, ip, actual_nlink, &obs)) {
 		/* Figure out what name we're going to use here. */

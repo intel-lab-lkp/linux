@@ -241,31 +241,41 @@ xrep_orphanage_iunlock(
 	sc->orphanage_ilock_flags &= ~ilock_flags;
 }
 
-/* Grab the IOLOCK of the orphanage and sc->ip. */
+/*
+ * Grab the IOLOCK of the orphanage and sc->ip.  Returns 0 if both locks were
+ * acquired, -EINTR if killed, or -EDEADLOCK if the locks could not be acquired
+ * in time.
+ */
 int
 xrep_orphanage_iolock_two(
 	struct xfs_scrub	*sc)
 {
+	unsigned long		deadline = jiffies + HZ;
 	int			error = 0;
 
-	while (true) {
+	do {
 		if (xchk_should_terminate(sc, &error))
 			return error;
 
 		/*
-		 * Normal XFS takes the IOLOCK before grabbing a transaction.
-		 * Scrub holds a transaction, which means that we can't block
-		 * on either IOLOCK.
+		 * Because the directory tree may be corrupt, we do not know
+		 * the hierarchy between the orphanage and @sc->ip and cannot
+		 * safely block on both IOLOCKs without risking ABBA deadlocks.
+		 * Bound the nonblocking retry window so a continuous stream of
+		 * shared readers cannot livelock online repair.
 		 */
 		if (xrep_orphanage_ilock_nowait(sc, XFS_IOLOCK_EXCL)) {
 			if (xchk_ilock_nowait(sc, XFS_IOLOCK_EXCL))
-				break;
+				return 0;
 			xrep_orphanage_iunlock(sc, XFS_IOLOCK_EXCL);
 		}
-		delay(1);
-	}
 
-	return 0;
+		schedule_timeout_killable(1);
+		if (fatal_signal_pending(current))
+			return -EINTR;
+	} while (!time_is_before_jiffies(deadline));
+
+	return -EDEADLOCK;
 }
 
 /* Release the orphanage. */

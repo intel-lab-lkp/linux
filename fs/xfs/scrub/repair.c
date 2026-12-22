@@ -103,7 +103,12 @@ xrep_attempt(
 		 * We tried harder but still couldn't grab all the resources
 		 * we needed to fix it.  The corruption has not been fixed,
 		 * so exit to userspace with the scan's output flags unchanged.
+		 * If the caller forced a rebuild on a healthy object, flag the
+		 * repair incomplete so userspace knows the rebuild did not run
+		 * to completion.
 		 */
+		if (sc->sm->sm_flags & XFS_SCRUB_IFLAG_FORCE_REBUILD)
+			xchk_set_incomplete(sc);
 		return 0;
 	default:
 		/*
