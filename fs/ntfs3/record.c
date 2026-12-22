@@ -316,9 +316,12 @@ struct ATTRIB *mi_enum_attr(struct ntfs_inode *ni, struct mft_inode *mi,
 	 * clusters) and must be accepted: "svcn > evcn + 1" tolerates it,
 	 * since "(u64)-1 + 1" is 0 and "0 > 0" is false.
 	 *
-	 * For a non-empty attribute evcn is a cluster index and must lie
-	 * within the volume (sbi->used.bitmap.nbits, set up in
-	 * ntfs_init_from_boot() before any caller of mi_enum_attr() runs).
+	 * For a non-empty attribute evcn is a cluster index.  The first
+	 * segment of a normal attribute must lie within the volume
+	 * (sbi->used.bitmap.nbits, set up in ntfs_init_from_boot() before
+	 * any caller of mi_enum_attr() runs); later segments only by the
+	 * largest file, sparse or compressed attributes only by the
+	 * width of a cluster number.
 	 * Bounding evcn also prevents a malformed value close to U64_MAX
 	 * from slipping through the near-wrap "evcn + 1" upper bound.
 	 */
@@ -336,6 +339,17 @@ struct ATTRIB *mi_enum_attr(struct ntfs_inode *ni, struct mft_inode *mi,
 		if (evcn != U64_MAX && evcn >= (1ull << 32))
 			goto out;
 #endif
+	} else if (svcn) {
+		/*
+		 * Later segment.  Only the first segment reliably says whether
+		 * the attribute is sparse.  ntfs-3g and the ntfs driver leave
+		 * the flags of segments created before the attribute became
+		 * sparse as they were, so the vcns may lie past the end of the
+		 * volume, but not past the largest file.
+		 */
+		if (evcn > ((mi->sbi->sb->s_maxbytes - 1) >>
+			    mi->sbi->cluster_bits))
+			goto out;
 	} else {
 		/* Check out of volume for normal attribute. */
 		if (evcn != U64_MAX && evcn >= mi->sbi->used.bitmap.nbits)
