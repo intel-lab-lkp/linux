@@ -3261,6 +3261,15 @@ static long btrfs_fallocate(struct file *file, int mode,
 		last_byte = min(btrfs_extent_map_end(em), alloc_end);
 		actual_end = min_t(u64, btrfs_extent_map_end(em), offset + len);
 		last_byte = ALIGN(last_byte, blocksize);
+		/*
+		 * A truncate that failed can have left a regular extent across
+		 * EOF. Stop at EOF, so that the next iteration replaces the rest.
+		 */
+		if (em->disk_bytenr != EXTENT_MAP_HOLE &&
+		    cur_offset < inode->i_size &&
+		    !(em->flags & EXTENT_FLAG_PREALLOC))
+			last_byte = min_t(u64, last_byte,
+					  ALIGN(inode->i_size, blocksize));
 		if (em->disk_bytenr == EXTENT_MAP_HOLE ||
 		    (cur_offset >= inode->i_size &&
 		     !(em->flags & EXTENT_FLAG_PREALLOC))) {
