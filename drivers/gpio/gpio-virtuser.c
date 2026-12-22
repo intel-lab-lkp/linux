@@ -1043,6 +1043,7 @@ struct gpio_virtuser_lookup {
 	char *con_id;
 
 	struct list_head entry_list;
+	bool depended;
 };
 
 static struct gpio_virtuser_lookup *
@@ -1063,6 +1064,7 @@ struct gpio_virtuser_lookup_entry {
 	/* Can be negative to indicate lookup by name. */
 	int offset;
 	enum gpio_lookup_flags flags;
+	bool depended;
 };
 
 static struct gpio_virtuser_lookup_entry *
@@ -1543,27 +1545,85 @@ gpio_virtuser_device_deactivate(struct gpio_virtuser_device *dev)
 }
 
 static void
-gpio_virtuser_device_lockup_configfs(struct gpio_virtuser_device *dev, bool lock)
+gpio_virtuser_device_unlock_configfs(struct gpio_virtuser_device *dev)
+{
+	struct gpio_virtuser_lookup_entry *entry;
+	struct gpio_virtuser_lookup *lookup;
+
+	lockdep_assert_held(&dev->lock);
+
+	list_for_each_entry(lookup, &dev->lookup_list, siblings) {
+		if (lookup->depended) {
+			configfs_undepend_item_unlocked(&lookup->group.cg_item);
+			lookup->depended = false;
+		}
+		list_for_each_entry(entry, &lookup->entry_list, siblings) {
+			if (entry->depended) {
+				configfs_undepend_item_unlocked(&entry->group.cg_item);
+				entry->depended = false;
+			}
+		}
+	}
+}
+
+static int gpio_virtuser_depend_item(struct configfs_subsystem *subsys,
+				     struct config_item *item, bool *depended)
+{
+	int ret;
+
+	lockdep_assert_held(&subsys->su_mutex);
+
+	if (!item->ci_group)
+		return -EBUSY;
+
+	ret = configfs_depend_item_unlocked(subsys, item);
+	if (ret)
+		return ret == -ENOENT ? -EBUSY : ret;
+
+	*depended = true;
+	return 0;
+}
+
+static int
+gpio_virtuser_device_lock_configfs(struct gpio_virtuser_device *dev)
 {
 	struct configfs_subsystem *subsys = dev->group.cg_subsys;
 	struct gpio_virtuser_lookup_entry *entry;
 	struct gpio_virtuser_lookup *lookup;
+	int ret;
+
+	lockdep_assert_held(&subsys->su_mutex);
+	lockdep_assert_held(&dev->lock);
 
 	/*
-	 * The device only needs to depend on leaf lookup entries. This is
+	 * The device only needs to depend on leaf entries. This is
 	 * sufficient to lock up all the configfs entries that the
 	 * instantiated, alive device depends on.
 	 */
 	list_for_each_entry(lookup, &dev->lookup_list, siblings) {
+		if (list_empty(&lookup->entry_list)) {
+			ret = gpio_virtuser_depend_item(subsys,
+							&lookup->group.cg_item,
+							&lookup->depended);
+			if (ret)
+				goto err_unlock;
+			continue;
+		}
+
 		list_for_each_entry(entry, &lookup->entry_list, siblings) {
-			if (lock)
-				WARN_ON(configfs_depend_item_unlocked(
-						subsys, &entry->group.cg_item));
-			else
-				configfs_undepend_item_unlocked(
-						&entry->group.cg_item);
+			ret = gpio_virtuser_depend_item(subsys,
+							&entry->group.cg_item,
+							&entry->depended);
+			if (ret)
+				goto err_unlock;
 		}
 	}
+
+	return 0;
+
+err_unlock:
+	gpio_virtuser_device_unlock_configfs(dev);
+	return ret;
 }
 
 static ssize_t
@@ -1571,6 +1631,7 @@ gpio_virtuser_device_config_live_store(struct config_item *item,
 				       const char *page, size_t count)
 {
 	struct gpio_virtuser_device *dev = to_gpio_virtuser_device(item);
+	struct configfs_subsystem *subsys = dev->group.cg_subsys;
 	int ret = 0;
 	bool live;
 
@@ -1578,24 +1639,32 @@ gpio_virtuser_device_config_live_store(struct config_item *item,
 	if (ret)
 		return ret;
 
-	if (live)
-		gpio_virtuser_device_lockup_configfs(dev, true);
+	if (live) {
+		mutex_lock(&subsys->su_mutex);
+		mutex_lock(&dev->lock);
+		if (gpio_virtuser_device_is_live(dev)) {
+			mutex_unlock(&dev->lock);
+			mutex_unlock(&subsys->su_mutex);
+			return -EPERM;
+		}
 
-	scoped_guard(mutex, &dev->lock) {
-		if (live == gpio_virtuser_device_is_live(dev))
-			ret = -EPERM;
-		else if (live)
+		ret = gpio_virtuser_device_lock_configfs(dev);
+		mutex_unlock(&subsys->su_mutex);
+		if (!ret) {
 			ret = gpio_virtuser_device_activate(dev);
-		else
-			gpio_virtuser_device_deactivate(dev);
-	}
+			if (ret)
+				gpio_virtuser_device_unlock_configfs(dev);
+		}
+		mutex_unlock(&dev->lock);
+	} else {
+		guard(mutex)(&dev->lock);
 
-	/*
-	 * Undepend is required only if device disablement (live == 0)
-	 * succeeds or if device enablement (live == 1) fails.
-	 */
-	if (live == !!ret)
-		gpio_virtuser_device_lockup_configfs(dev, false);
+		if (!gpio_virtuser_device_is_live(dev))
+			return -EPERM;
+
+		gpio_virtuser_device_deactivate(dev);
+		gpio_virtuser_device_unlock_configfs(dev);
+	}
 
 	return ret ?: count;
 }
