@@ -121,28 +121,35 @@ static int scmi_reboot_notifier(struct notifier_block *nb,
 				unsigned long reason, void *__unused)
 {
 	struct scmi_syspower_conf *sc = reboot_nb_to_sconf(nb);
+	bool cancel_work = false;
 
 	mutex_lock(&sc->state_mtx);
 	switch (reason) {
 	case SYS_HALT:
 	case SYS_POWER_OFF:
-		if (sc->required_transition == SCMI_SYSTEM_SHUTDOWN)
+		if (sc->required_transition == SCMI_SYSTEM_SHUTDOWN &&
+		    sc->state == SCMI_SYSPOWER_IN_PROGRESS) {
 			sc->state = SCMI_SYSPOWER_REBOOTING;
+			cancel_work = true;
+		}
 		break;
 	case SYS_RESTART:
-		if (sc->required_transition == SCMI_SYSTEM_COLDRESET ||
-		    sc->required_transition == SCMI_SYSTEM_WARMRESET)
+		if ((sc->required_transition == SCMI_SYSTEM_COLDRESET ||
+		     sc->required_transition == SCMI_SYSTEM_WARMRESET) &&
+		    sc->state == SCMI_SYSPOWER_IN_PROGRESS) {
 			sc->state = SCMI_SYSPOWER_REBOOTING;
+			cancel_work = true;
+		}
 		break;
 	default:
 		break;
 	}
+	mutex_unlock(&sc->state_mtx);
 
-	if (sc->state == SCMI_SYSPOWER_REBOOTING) {
+	if (cancel_work) {
 		dev_dbg(sc->dev, "Reboot in progress...cancel delayed work.\n");
 		cancel_delayed_work_sync(&sc->forceful_work);
 	}
-	mutex_unlock(&sc->state_mtx);
 
 	return NOTIFY_OK;
 }
@@ -181,6 +188,7 @@ static void scmi_forceful_work_func(struct work_struct *work)
 {
 	struct scmi_syspower_conf *sc;
 	struct delayed_work *dwork;
+	bool force = false;
 
 	if (system_state > SYSTEM_RUNNING)
 		return;
@@ -190,11 +198,17 @@ static void scmi_forceful_work_func(struct work_struct *work)
 
 	dev_dbg(sc->dev, "Graceful request timed out...forcing !\n");
 	mutex_lock(&sc->state_mtx);
-	/* avoid deadlock by unregistering reboot notifier first */
-	unregister_reboot_notifier(&sc->reboot_nb);
-	if (sc->state == SCMI_SYSPOWER_IN_PROGRESS)
-		scmi_request_forceful_transition(sc);
+	if (sc->state == SCMI_SYSPOWER_IN_PROGRESS) {
+		sc->state = SCMI_SYSPOWER_REBOOTING;
+		force = true;
+	}
 	mutex_unlock(&sc->state_mtx);
+
+	if (force) {
+		/* avoid deadlock by unregistering reboot notifier first */
+		unregister_reboot_notifier(&sc->reboot_nb);
+		scmi_request_forceful_transition(sc);
+	}
 }
 
 /**
