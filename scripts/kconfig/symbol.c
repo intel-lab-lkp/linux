@@ -570,6 +570,13 @@ void sym_calc_value(struct symbol *sym)
 		}
 	}
 
+	/* Apply module defaults only after honoring migrated user values. */
+	if (!sym_has_value(sym) &&
+	    ((sym->flags & SYMBOL_DEFAULT_MOD) ||
+	     ((sym->flags & SYMBOL_KEEP_BUILTIN) && newval.tri != yes)) &&
+	    sym_tristate_within_range(sym, mod))
+		newval.tri = mod;
+
 	sym->curr = newval;
 	sym_validate_range(sym);
 

@@ -99,6 +99,13 @@ Environment variables for ``*config``:
 
         make KCONFIG_FRAGMENT="$PWD/local.config" defconfig
 
+``KCONFIG_DEFAULT_MODULES``
+    When applying a fragment, set this to ``1`` to prefer modules for
+    selectable tristates, overriding seed values. Use ``keep-builtin``
+    to retain built-in seed values and built-in defaults. Explicit
+    fragment settings, migrated settings and choices take precedence.
+    This has no effect when modules are disabled.
+
 Environment variables for ``{allyes/allmod/allno/alldef/rand}config``:
 
 ``KCONFIG_ALLCONFIG``

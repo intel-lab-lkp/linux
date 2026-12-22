@@ -617,6 +617,34 @@ static bool fragment_check(struct fragment_entry *e)
 	return e->optional;
 }
 
+static int conf_default_modules(void)
+{
+	const char *mode = getenv("KCONFIG_DEFAULT_MODULES");
+	struct symbol *sym;
+	bool keep;
+
+	if (!mode || !*mode)
+		return 0;
+	keep = !strcmp(mode, "keep-builtin");
+	if (!keep && strcmp(mode, "1")) {
+		fprintf(stderr, "invalid KCONFIG_DEFAULT_MODULES: %s\n", mode);
+		return 1;
+	}
+	if (sym_get_tristate_value(modules_sym) != yes)
+		return 0;
+
+	for_all_symbols(sym) {
+		if (sym->type != S_TRISTATE || sym->flags & (SYMBOL_FRAGMENT | SYMBOL_TRANS) ||
+		    sym_is_choice_value(sym) || sym_is_choice(sym) ||
+		    (keep && sym->def[S_DEF_USER].tri == yes))
+			continue;
+		sym->flags &= ~SYMBOL_DEF_USER;
+		sym->def[S_DEF_USER].tri = no;
+		sym->flags |= keep ? SYMBOL_KEEP_BUILTIN : SYMBOL_DEFAULT_MOD;
+	}
+	return 0;
+}
+
 int conf_read_fragment(const char *path)
 {
 	size_t size = 0;
@@ -695,6 +723,8 @@ int conf_read_fragment(const char *path)
 	}
 
 	sym_calc_value(modules_sym);
+	if (conf_default_modules())
+		goto fail;
 	sym_clear_all_valid();
 	list_for_each_entry(e, &entries, link) {
 		sym_calc_value(e->sym);

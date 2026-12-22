@@ -153,6 +153,8 @@ struct symbol {
 
 /* Only set for the final configuration with a fragment. */
 #define SYMBOL_FRAGMENT     0x0002  /* explicitly requested */
+#define SYMBOL_DEFAULT_MOD  0x0004  /* prefer a module when available */
+#define SYMBOL_KEEP_BUILTIN 0x0010  /* prefer a module unless default y */
 
 /* Set when symbol.def[] is used */
 #define SYMBOL_DEF        0x10000  /* First bit of SYMBOL_DEF */

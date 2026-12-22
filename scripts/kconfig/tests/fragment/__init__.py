@@ -105,3 +105,19 @@ def test_fragment_errors(conf, tmp_path):
     assert 'CONFIG_HIDDEN=y\n' in conf.config
     assert apply(conf, tmp_path, 'CONFIG_HIDDEN=y\nCONFIG_ENABLE=y\n') == 0
     assert 'CONFIG_HIDDEN=y\n' in conf.config
+
+
+def test_modules(conf, tmp_path):
+    assert apply(conf, tmp_path, '', KCONFIG_DEFAULT_MODULES='1') == 0
+    assert 'CONFIG_DRIVER=m\n' in conf.config
+    assert 'CONFIG_BUILTIN=m\n' in conf.config
+    assert apply(conf, tmp_path, '', KCONFIG_DEFAULT_MODULES='keep-builtin') == 0
+    assert 'CONFIG_DRIVER=m\n' in conf.config
+    assert 'CONFIG_BUILTIN=y\n' in conf.config
+    assert apply(conf, tmp_path, 'CONFIG_MODULES=n\n',
+                 KCONFIG_DEFAULT_MODULES='1') == 0
+    assert '# CONFIG_DRIVER is not set\n' in conf.config
+    assert apply(conf, tmp_path, 'CONFIG_DRIVER=n\n',
+                 KCONFIG_DEFAULT_MODULES='1') == 0
+    assert '# CONFIG_DRIVER is not set\n' in conf.config
+    assert apply(conf, tmp_path, '', KCONFIG_DEFAULT_MODULES='invalid') != 0
