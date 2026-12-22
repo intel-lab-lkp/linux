@@ -51,9 +51,14 @@ static struct private_data *cpufreq_dt_find_data(int cpu)
 static int set_target(struct cpufreq_policy *policy, unsigned int index)
 {
 	struct private_data *priv = policy->driver_data;
-	unsigned long freq = policy->freq_table[index].frequency;
+	unsigned long freq = policy->freq_table[index].frequency * 1000UL;
+	struct dev_pm_opp *opp __free(put_opp) =
+		dev_pm_opp_find_freq_ceil_indexed(priv->cpu_dev, &freq, 0);
 
-	return dev_pm_opp_set_rate(priv->cpu_dev, freq * 1000);
+	if (IS_ERR(opp))
+		return PTR_ERR(opp);
+
+	return dev_pm_opp_set_opp(priv->cpu_dev, opp);
 }
 
 /*
