@@ -8,7 +8,9 @@
  *	Author: Lars-Peter Clausen <lars@metafoo.de>
  * Copyright (C) 2015, Intel Corporation
  */
+#include <linux/cleanup.h>
 #include <linux/kernel.h>
+#include <linux/mutex.h>
 #include <linux/slab.h>
 #include <linux/hrtimer.h>
 
@@ -28,6 +30,13 @@ struct iio_hrtimer_info {
 	int sampling_frequency[2];
 	ktime_t period;
 };
+
+/*
+ * Protects trigger driver data (struct iio_hrtimer_info) during state
+ * changes and trigger removal: an IIO device can still use the iio_trigger
+ * after its configfs item, and struct iio_hrtimer_info with it, is gone.
+ */
+static DEFINE_MUTEX(iio_hrtimer_state_lock);
 
 static void iio_hrtimer_release(struct config_item *item)
 {
@@ -123,13 +132,18 @@ static int iio_trig_hrtimer_set_state(struct iio_trigger *trig, bool state)
 {
 	struct iio_hrtimer_info *trig_info;
 
+	guard(mutex)(&iio_hrtimer_state_lock);
 	trig_info = iio_trigger_get_drvdata(trig);
 
-	if (state)
+	if (state) {
+		if (!trig_info)
+			return -ENODEV;
 		hrtimer_start(&trig_info->timer, trig_info->period,
 			      HRTIMER_MODE_REL_HARD);
-	else
-		hrtimer_cancel(&trig_info->timer);
+	} else {
+		if (trig_info)
+			hrtimer_cancel(&trig_info->timer);
+	}
 
 	return 0;
 }
@@ -181,12 +195,15 @@ static int iio_trig_hrtimer_remove(struct iio_sw_trigger *swt)
 {
 	struct iio_hrtimer_info *trig_info;
 
-	trig_info = iio_trigger_get_drvdata(swt->trigger);
-
 	iio_trigger_unregister(swt->trigger);
 
-	/* cancel the timer after unreg to make sure no one rearms it */
-	hrtimer_cancel(&trig_info->timer);
+	scoped_guard(mutex, &iio_hrtimer_state_lock) {
+		trig_info = iio_trigger_get_drvdata(swt->trigger);
+		iio_trigger_set_drvdata(swt->trigger, NULL);
+
+		/* cancel the timer after unreg to make sure no one rearms it */
+		hrtimer_cancel(&trig_info->timer);
+	}
 	iio_trigger_free(swt->trigger);
 
 	return 0;
