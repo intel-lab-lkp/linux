@@ -52,7 +52,6 @@
  *
  */
 
-
 #include <linux/maple_tree.h>
 #include <linux/xarray.h>
 #include <linux/types.h>
@@ -1119,7 +1118,6 @@ static inline void mas_free(struct ma_state *mas, struct maple_enode *used)
 	ma_free_rcu(mte_to_node(used));
 }
 
-
 #ifdef CONFIG_LOCKDEP
 static struct lockdep_map *mas_lockdep_map(struct ma_state *mas)
 {
@@ -2145,7 +2143,6 @@ static inline void mas_wmb_replace(struct ma_state *mas, struct maple_copy *cp)
 	mtree_range_walk(mas);
 }
 
-
 /*
  * cp_leaf_init() - Initialize a maple_copy node for the leaf level of a
  * spanning store
@@ -2253,7 +2250,6 @@ static inline void push_data_sib(struct maple_copy *cp, struct ma_state *mas,
 
 	if (mte_is_root(mas->node))
 		goto no_push;
-
 
 	*sib = *parent;
 	if (sib->offset) {
@@ -4325,7 +4321,6 @@ again:
 	if (entry)
 		return entry;
 
-
 	if (!empty) {
 		if (mas->last >= max) {
 			mas->status = ma_overflow;
@@ -4753,7 +4748,6 @@ int mas_empty_area_rev(struct ma_state *mas, unsigned long min,
 		mas->offset = mas_data_end(mas);
 
 	last = mas->node;
-
 
 	/* The start of the window can only be within these values. */
 	mas->index = min;
@@ -6305,24 +6299,30 @@ static inline void mas_copy_node(struct ma_state *mas, struct ma_state *new_mas,
 }
 
 /*
- * mas_dup_alloc() - Allocate child nodes for a maple node.
+ * mas_dup_alloc() - Allocate child nodes for a maple node, copying leaves.
  * @mas: The maple state of source tree.
  * @new_mas: The maple state of new tree.
  * @gfp: The GFP_FLAGS to use for allocations.
  *
  * This function allocates child nodes for @new_mas->node during the duplication
- * process. If memory allocation fails, @mas is set to -ENOMEM.
+ * process, and copies them directly when they are leaves.  If memory allocation
+ * fails, @mas is set to -ENOMEM.
+ *
+ * Return: true if the children were leaves (already copied), false otherwise.
  */
-static inline void mas_dup_alloc(struct ma_state *mas, struct ma_state *new_mas,
+static inline bool mas_dup_alloc(struct ma_state *mas, struct ma_state *new_mas,
 		gfp_t gfp)
 {
 	struct maple_node *node = mte_to_node(mas->node);
 	struct maple_node *new_node = mte_to_node(new_mas->node);
+	unsigned long pval = (unsigned long)ma_parent_ptr(new_node);
+	struct maple_enode *enode;
 	enum maple_type type;
 	unsigned char count, i;
 	void __rcu **slots;
 	void __rcu **new_slots;
 	unsigned long val;
+	bool leaves;
 
 	/* Allocate memory for child nodes. */
 	type = mte_node_type(mas->node);
@@ -6330,12 +6330,15 @@ static inline void mas_dup_alloc(struct ma_state *mas, struct ma_state *new_mas,
 	count = mas->node_request = mas_data_end(mas) + 1;
 	mas_alloc_nodes(mas, gfp);
 	if (unlikely(mas_is_err(mas)))
-		return;
+		return false;
 
 	slots = ma_slots(node, type);
+	leaves = mte_is_leaf(mt_slot_locked(mas->tree, slots, 0));
 	for (i = 0; i < count; i++) {
-		val = (unsigned long)mt_slot_locked(mas->tree, slots, i);
-		val &= MAPLE_NODE_MASK;
+		struct maple_node *child = mas_pop_node(mas);
+
+		enode = mt_slot_locked(mas->tree, slots, i);
+		val = (unsigned long)enode & MAPLE_NODE_MASK;
 		/*
 		 * Warning, see rcu_assign_pointer() documentation.  Since this
 		 * is a duplication of a tree, there are no readers walking the
@@ -6343,9 +6346,18 @@ static inline void mas_dup_alloc(struct ma_state *mas, struct ma_state *new_mas,
 		 * mas_dup_build().
 		 */
 		RCU_INIT_POINTER(new_slots[i],
-				 ma_mnode_ptr((unsigned long)mas_pop_node(mas) |
-					      val));
+				 ma_mnode_ptr((unsigned long)child | val));
+		if (leaves) {
+			struct maple_node *src = mte_to_node(enode);
+			unsigned long pbits;
+
+			memcpy(child, src, sizeof(struct maple_node));
+			pbits = (unsigned long)src->parent & MAPLE_NODE_MASK;
+			child->parent = ma_parent_ptr(pbits | pval);
+		}
 	}
+
+	return leaves;
 }
 
 /*
@@ -6392,28 +6404,23 @@ static inline void mas_dup_build(struct ma_state *mas, struct ma_state *new_mas,
 	new_mas->min = 0;
 	new_mas->max = ULONG_MAX;
 	root = mte_mk_root(root);
+	mas_copy_node(mas, new_mas, NULL);
+	if (mte_is_leaf(mas->node))
+		goto done;
+
 	while (1) {
-		mas_copy_node(mas, new_mas, parent);
-		if (!mte_is_leaf(mas->node)) {
-			/* Only allocate child nodes for non-leaf nodes. */
-			mas_dup_alloc(mas, new_mas, gfp);
+		if (!mas_dup_alloc(mas, new_mas, gfp)) {
 			if (unlikely(mas_is_err(mas)))
 				goto empty_mas;
 		} else {
-			/*
-			 * This is the last leaf node and duplication is
-			 * completed.
-			 */
 			if (mas->max == ULONG_MAX)
 				goto done;
 
-			/* This is not the last leaf node and needs to go up. */
 			do {
 				mas_ascend(mas);
 				mas_ascend(new_mas);
 			} while (mas->offset == mas_data_end(mas));
 
-			/* Move to the next subtree. */
 			mas->offset++;
 			new_mas->offset++;
 		}
@@ -6423,6 +6430,7 @@ static inline void mas_dup_build(struct ma_state *mas, struct ma_state *new_mas,
 		mas_descend(new_mas);
 		mas->offset = 0;
 		new_mas->offset = 0;
+		mas_copy_node(mas, new_mas, parent);
 	}
 done:
 	/* Specially handle the parent of the root node. */
