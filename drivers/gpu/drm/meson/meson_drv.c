@@ -461,12 +461,11 @@ static int meson_drv_bind_master(struct device *dev, bool has_components)
 
 	drm_kms_helper_poll_init(drm);
 
-	platform_set_drvdata(pdev, priv);
-
 	ret = drm_dev_register(drm, 0);
 	if (ret)
 		goto uninstall_irq;
 
+	platform_set_drvdata(pdev, priv);
 	drm_client_setup(drm, NULL);
 
 	return 0;
@@ -505,15 +504,21 @@ static int meson_drv_bind(struct device *dev)
 	return meson_drv_bind_master(dev, true);
 }
 
+/* Serialize shutdown with component unbind until drvdata is cleared. */
+static DEFINE_MUTEX(meson_shutdown_lock);
+
 static void meson_drv_unbind(struct device *dev)
 {
 	struct meson_drm *priv = dev_get_drvdata(dev);
 	struct drm_device *drm = priv->drm;
 
+	mutex_lock(&meson_shutdown_lock);
 	drm_dev_unregister(drm);
 	drm_kms_helper_poll_fini(drm);
 	drm_atomic_helper_shutdown(drm);
 	free_irq(priv->vsync_irq, drm);
+	dev_set_drvdata(dev, NULL);
+	mutex_unlock(&meson_shutdown_lock);
 
 	if (priv->canvas) {
 		meson_canvas_free(priv->canvas, priv->canvas_id_osd[0]);
@@ -570,13 +575,15 @@ static int __maybe_unused meson_drv_pm_resume(struct device *dev)
 
 static void meson_drv_shutdown(struct platform_device *pdev)
 {
-	struct meson_drm *priv = dev_get_drvdata(&pdev->dev);
+	struct meson_drm *priv;
 
-	if (!priv)
-		return;
-
-	drm_kms_helper_poll_fini(priv->drm);
-	drm_atomic_helper_shutdown(priv->drm);
+	mutex_lock(&meson_shutdown_lock);
+	priv = platform_get_drvdata(pdev);
+	if (priv) {
+		drm_kms_helper_poll_fini(priv->drm);
+		drm_atomic_helper_shutdown(priv->drm);
+	}
+	mutex_unlock(&meson_shutdown_lock);
 }
 
 /*
