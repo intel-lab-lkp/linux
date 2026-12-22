@@ -206,6 +206,22 @@ static int inet_diag_get_protocol(const struct inet_diag_req_v2 *req,
 
 #define MAX_DUMP_ALLOC_SIZE (KMALLOC_MAX_SIZE - SKB_DATA_ALIGN(sizeof(struct skb_shared_info)))
 
+/* The dump captured the cookie while it could still reach the socket's netns;
+ * the socket may have outlived it by the time the record is filled.
+ */
+int inet_diag_put_netns_cookie(struct sk_buff *skb,
+			       const struct netlink_callback *cb)
+{
+	const struct inet_diag_dump_data *cb_data = cb->data;
+
+	if (!cb_data->all_netns)
+		return 0;
+
+	return nla_put_u64_64bit(skb, INET_DIAG_NETNS_COOKIE,
+				 cb_data->cur_cookie, INET_DIAG_PAD);
+}
+EXPORT_SYMBOL_GPL(inet_diag_put_netns_cookie);
+
 int inet_sk_diag_fill(struct sock *sk, struct inet_connection_sock *icsk,
 		      struct sk_buff *skb, struct netlink_callback *cb,
 		      const struct inet_diag_req_v2 *req,
@@ -248,6 +264,9 @@ int inet_sk_diag_fill(struct sock *sk, struct inet_connection_sock *icsk,
 	if (inet_diag_msg_attrs_fill(sk, skb, r, ext,
 				     sk_user_ns(NETLINK_CB(cb->skb).sk),
 				     net_admin))
+		goto errout;
+
+	if (inet_diag_put_netns_cookie(skb, cb))
 		goto errout;
 
 	if (ext & (1 << (INET_DIAG_MEMINFO - 1))) {

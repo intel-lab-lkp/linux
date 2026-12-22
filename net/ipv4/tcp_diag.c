@@ -226,6 +226,11 @@ static int tcp_twsk_diag_fill(struct sock *sk,
 		return -EMSGSIZE;
 	}
 
+	if (inet_diag_put_netns_cookie(skb, cb)) {
+		nlmsg_cancel(skb, nlh);
+		return -EMSGSIZE;
+	}
+
 	nlmsg_end(skb, nlh);
 	return 0;
 }
@@ -262,6 +267,11 @@ static int tcp_req_diag_fill(struct sock *sk, struct sk_buff *skb,
 
 	if (net_admin && nla_put_u32(skb, INET_DIAG_MARK,
 				     inet_rsk(reqsk)->ir_mark)) {
+		nlmsg_cancel(skb, nlh);
+		return -EMSGSIZE;
+	}
+
+	if (inet_diag_put_netns_cookie(skb, cb)) {
 		nlmsg_cancel(skb, nlh);
 		return -EMSGSIZE;
 	}
