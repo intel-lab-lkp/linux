@@ -34,6 +34,7 @@
 #include <linux/kthread.h>
 #include <linux/spinlock.h>
 #include <linux/async.h>
+#include <linux/overflow.h>
 #include <linux/slab.h>
 #include <linux/unaligned.h>
 
@@ -1562,7 +1563,7 @@ static int scsi_report_lun_scan(struct Scsi_Host *shost,
 	__must_hold(&shost->scan_mutex)
 {
 	unsigned char scsi_cmd[MAX_COMMAND_SIZE];
-	unsigned int length;
+	unsigned int length, lun_len, new_len;
 	u64 lun;
 	unsigned int num_luns;
 	int result;
@@ -1684,16 +1685,21 @@ retry:
 	/*
 	 * Get the length from the first four bytes of lun_data.
 	 */
-	if (get_unaligned_be32(lun_data->scsi_lun) +
-	    sizeof(struct scsi_lun) > length) {
-		length = get_unaligned_be32(lun_data->scsi_lun) +
-			 sizeof(struct scsi_lun);
+	lun_len = get_unaligned_be32(lun_data->scsi_lun);
+	if (check_add_overflow(lun_len, sizeof(struct scsi_lun), &new_len)) {
+		sdev_printk(KERN_WARNING, sdev,
+			    "scsi scan: REPORT LUNS length %u too large\n",
+			    lun_len);
+		ret = 1;
+		goto out_err;
+	}
+	if (new_len > length) {
+		length = new_len;
 		kfree(lun_data);
 		goto retry;
 	}
-	length = get_unaligned_be32(lun_data->scsi_lun);
 
-	num_luns = (length / sizeof(struct scsi_lun));
+	num_luns = lun_len / sizeof(struct scsi_lun);
 
 	SCSI_LOG_SCAN_BUS(3, sdev_printk (KERN_INFO, sdev,
 		"scsi scan: REPORT LUN scan\n"));
