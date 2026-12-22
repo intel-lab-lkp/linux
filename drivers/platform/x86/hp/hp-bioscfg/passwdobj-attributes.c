@@ -6,6 +6,8 @@
  * Copyright (c) 2022 HP Development Company, L.P.
  */
 
+#include <linux/cleanup.h>
+#include <linux/mutex.h>
 #include "bioscfg.h"
 
 GET_INSTANCE_ID(password);
@@ -36,6 +38,8 @@ int hp_clear_all_credentials(void)
 {
 	int count = bioscfg_drv.password_instances_count;
 	int instance;
+
+	guard(mutex)(&bioscfg_drv.mutex);
 
 	/* clear all passwords */
 	for (instance = 0; instance < count; instance++)
@@ -107,6 +111,8 @@ static int store_password_instance(struct kobject *kobj, const char *buf,
 	ret = validate_password_input(id, buf_cp, is_current);
 	if (ret)
 		return ret;
+
+	guard(mutex)(&bioscfg_drv.mutex);
 
 	if (is_current)
 		strscpy(bioscfg_drv.password_data[id].current_password, buf_cp);

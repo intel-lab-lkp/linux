@@ -7,6 +7,8 @@
  */
 
 #include <linux/array_size.h>
+#include <linux/cleanup.h>
+#include <linux/mutex.h>
 #include "bioscfg.h"
 
 static const char * const spm_state_types[] = {
@@ -306,27 +308,20 @@ static ssize_t auth_token_store(struct kobject *kobj,
 				struct kobj_attribute *attr,
 				const char *buf, size_t count)
 {
-	int ret = 0;
 	int length;
 
 	length = count;
 	if (buf[length - 1] == '\n')
 		length--;
 
+	guard(mutex)(&bioscfg_drv.mutex);
+
 	/* allocate space and copy current auth token */
 	bioscfg_drv.spm_data.auth_token = kstrndup(buf, length, GFP_KERNEL);
-	if (!bioscfg_drv.spm_data.auth_token) {
-		ret = -ENOMEM;
-		goto exit_token;
-	}
+	if (!bioscfg_drv.spm_data.auth_token)
+		return -ENOMEM;
 
 	return count;
-
-exit_token:
-	kfree(bioscfg_drv.spm_data.auth_token);
-	bioscfg_drv.spm_data.auth_token = NULL;
-
-	return ret;
 }
 
 static struct kobj_attribute password_spm_auth_token = __ATTR_WO(auth_token);
