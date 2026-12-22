@@ -986,6 +986,7 @@
 #define REG_USB2_PHY_CMD	0xfe42
 #define BIT_USB2_PHY_CMD_TRG	0x81
 #define REG_USB_HRPWM	0xfe58
+#define REG_USB_DMA_AGG_TO	0xfe5b
 #define REG_USB3_PHY_ADR	0xff0c
 #define REG_USB3_PHY_DAT_L	0xff0d
 #define REG_USB3_PHY_DAT_H	0xff0e
