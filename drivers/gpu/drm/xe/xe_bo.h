@@ -497,7 +497,9 @@ static inline bool xe_bo_has_valid_ccs_bb(struct xe_bo *bo)
 
 static inline bool xe_bo_has_pages(struct xe_bo *bo)
 {
-	if ((bo->ttm.ttm && ttm_tt_is_populated(bo->ttm.ttm)) ||
+	/* A partially backed-up tt still holds resident pages. */
+	if ((bo->ttm.ttm && (ttm_tt_is_populated(bo->ttm.ttm) ||
+			     ttm_tt_is_partial(bo->ttm.ttm))) ||
 	    xe_bo_is_vram(bo))
 		return true;
 
