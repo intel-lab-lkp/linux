@@ -2190,7 +2190,12 @@ sub wait_for_input {
 	# copy data from stdin to the console
 	if (vec($rout, fileno(\*STDIN), 1) == 1) {
 	    $nr = sysread(\*STDIN, $buf, 1000);
-	    syswrite($fp, $buf, $nr) if ($nr > 0);
+	    if (defined($nr) && $nr > 0) {
+		syswrite($fp, $buf, $nr);
+	    } else {
+		# EOF or error: select() would keep reporting it
+		vec($rin, fileno(\*STDIN), 1) = 0;
+	    }
 	}
 
 	# The timeout is based on time waiting for the fp data
