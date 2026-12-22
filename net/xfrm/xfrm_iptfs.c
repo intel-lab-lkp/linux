@@ -2302,7 +2302,7 @@ static void iptfs_output_queued(struct xfrm_state *x, struct sk_buff_head *list)
 			__skb_unlink(skb2, list);
 
 			/* Consider the buffer Tx'd and no longer owned */
-			skb_orphan(skb);
+			skb_orphan(skb2);
 
 			/* If we don't have a cksum in the packet we need to add
 			 * one before encapsulation.
