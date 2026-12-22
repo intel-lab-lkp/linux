@@ -12,6 +12,15 @@
 
 #include "meson-clkc-utils.h"
 
+static struct clk_hw *meson_clk_hw_at(const struct meson_clk_hw_data *data,
+				      unsigned int idx)
+{
+	if (data->hws[idx] || !data->soc_hws)
+		return data->hws[idx];
+
+	return data->soc_hws[idx];
+}
+
 struct clk_hw *meson_clk_hw_get(struct of_phandle_args *clkspec, void *clk_hw_data)
 {
 	const struct meson_clk_hw_data *data = clk_hw_data;
@@ -22,7 +31,7 @@ struct clk_hw *meson_clk_hw_get(struct of_phandle_args *clkspec, void *clk_hw_da
 		return ERR_PTR(-EINVAL);
 	}
 
-	return data->hws[idx];
+	return meson_clk_hw_at(data, idx);
 }
 EXPORT_SYMBOL_NS_GPL(meson_clk_hw_get, "CLK_MESON");
 
@@ -40,7 +49,7 @@ static int meson_clkc_init(struct device *dev, struct regmap *map)
 		regmap_multi_reg_write(map, data->init_regs, data->init_count);
 
 	for (i = 0; i < data->hw_clks.num; i++) {
-		hw = data->hw_clks.hws[i];
+		hw = meson_clk_hw_at(&data->hw_clks, i);
 
 		/* array might be sparse */
 		if (!hw)
