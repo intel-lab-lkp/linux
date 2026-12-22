@@ -69,6 +69,7 @@ struct gpio_aggregator_line {
 	int offset;
 
 	enum gpio_lookup_flags flags;
+	bool depended;
 };
 
 struct gpio_aggregator_pdev_meta {
@@ -1003,11 +1004,28 @@ static void gpio_aggregator_deactivate(struct gpio_aggregator *aggr)
 	fwnode_remove_software_node(swnode);
 }
 
-static void gpio_aggregator_lockup_configfs(struct gpio_aggregator *aggr,
-					    bool lock)
+static void gpio_aggregator_unlock_configfs(struct gpio_aggregator *aggr)
+{
+	struct gpio_aggregator_line *line;
+
+	lockdep_assert_held(&aggr->lock);
+
+	list_for_each_entry(line, &aggr->list_head, entry) {
+		if (line->depended) {
+			configfs_undepend_item_unlocked(&line->group.cg_item);
+			line->depended = false;
+		}
+	}
+}
+
+static int gpio_aggregator_lock_configfs(struct gpio_aggregator *aggr)
 {
 	struct configfs_subsystem *subsys = aggr->group.cg_subsys;
 	struct gpio_aggregator_line *line;
+	int ret;
+
+	lockdep_assert_held(&subsys->su_mutex);
+	lockdep_assert_held(&aggr->lock);
 
 	/*
 	 * The device only needs to depend on leaf lines. This is
@@ -1015,13 +1033,27 @@ static void gpio_aggregator_lockup_configfs(struct gpio_aggregator *aggr,
 	 * instantiated, alive device depends on.
 	 */
 	list_for_each_entry(line, &aggr->list_head, entry) {
-		if (lock)
-			configfs_depend_item_unlocked(
-					subsys, &line->group.cg_item);
-		else
-			configfs_undepend_item_unlocked(
-					&line->group.cg_item);
+		if (!line->group.cg_item.ci_group) {
+			ret = -EBUSY;
+			goto err_unlock;
+		}
+
+		ret = configfs_depend_item_unlocked(subsys,
+						    &line->group.cg_item);
+		if (ret) {
+			if (ret == -ENOENT)
+				ret = -EBUSY;
+			goto err_unlock;
+		}
+
+		line->depended = true;
 	}
+
+	return 0;
+
+err_unlock:
+	gpio_aggregator_unlock_configfs(aggr);
+	return ret;
 }
 
 static ssize_t
@@ -1185,6 +1217,7 @@ gpio_aggregator_device_live_store(struct config_item *item, const char *page,
 				  size_t count)
 {
 	struct gpio_aggregator *aggr = to_gpio_aggregator(item);
+	struct configfs_subsystem *subsys = aggr->group.cg_subsys;
 	int ret = 0;
 	bool live;
 
@@ -1195,26 +1228,41 @@ gpio_aggregator_device_live_store(struct config_item *item, const char *page,
 	if (!try_module_get(THIS_MODULE))
 		return -ENOENT;
 
-	if (live && !aggr->init_via_sysfs)
-		gpio_aggregator_lockup_configfs(aggr, true);
-
-	scoped_guard(mutex, &aggr->lock) {
+	if (live && !aggr->init_via_sysfs) {
+		mutex_lock(&subsys->su_mutex);
+		mutex_lock(&aggr->lock);
 		if (gpio_aggregator_is_activating(aggr) ||
-		    (live == gpio_aggregator_is_active(aggr)))
+		    gpio_aggregator_is_active(aggr)) {
 			ret = -EPERM;
-		else if (live)
+			mutex_unlock(&aggr->lock);
+			mutex_unlock(&subsys->su_mutex);
+			goto out_put;
+		}
+
+		ret = gpio_aggregator_lock_configfs(aggr);
+		mutex_unlock(&subsys->su_mutex);
+		if (!ret) {
 			ret = gpio_aggregator_activate(aggr);
-		else
-			gpio_aggregator_deactivate(aggr);
+			if (ret)
+				gpio_aggregator_unlock_configfs(aggr);
+		}
+		mutex_unlock(&aggr->lock);
+	} else {
+		scoped_guard(mutex, &aggr->lock) {
+			if (gpio_aggregator_is_activating(aggr) ||
+			    live == gpio_aggregator_is_active(aggr)) {
+				ret = -EPERM;
+			} else if (live) {
+				ret = gpio_aggregator_activate(aggr);
+			} else {
+				gpio_aggregator_deactivate(aggr);
+				if (!aggr->init_via_sysfs)
+					gpio_aggregator_unlock_configfs(aggr);
+			}
+		}
 	}
 
-	/*
-	 * Undepend is required only if device disablement (live == 0)
-	 * succeeds or if device enablement (live == 1) fails.
-	 */
-	if (live == !!ret && !aggr->init_via_sysfs)
-		gpio_aggregator_lockup_configfs(aggr, false);
-
+out_put:
 	module_put(THIS_MODULE);
 
 	return ret ?: count;
