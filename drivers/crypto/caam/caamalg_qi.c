@@ -841,7 +841,8 @@ static struct caam_drv_ctx *get_drv_ctx(struct caam_ctx *ctx,
 	 * known at compile time. Invalid arguments are not expected and
 	 * thus no checks are made.
 	 */
-	struct caam_drv_ctx *drv_ctx = ctx->drv_ctx[type];
+	/* Pair with the release after context initialization below. */
+	struct caam_drv_ctx *drv_ctx = smp_load_acquire(&ctx->drv_ctx[type]);
 	u32 *desc;
 
 	if (unlikely(!drv_ctx)) {
@@ -862,7 +863,8 @@ static struct caam_drv_ctx *get_drv_ctx(struct caam_ctx *ctx,
 			if (!IS_ERR(drv_ctx))
 				drv_ctx->op_type = type;
 
-			ctx->drv_ctx[type] = drv_ctx;
+			/* Publish the initialized context to the lockless reader. */
+			smp_store_release(&ctx->drv_ctx[type], drv_ctx);
 		}
 
 		spin_unlock(&ctx->lock);
