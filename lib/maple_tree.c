@@ -3045,6 +3045,11 @@ dead_node:
 	return NULL;
 }
 
+static inline bool mas_is_whole_tree(const struct ma_state *mas)
+{
+	return !mas->index && mas->last == ULONG_MAX;
+}
+
 static void mte_destroy_walk(struct maple_enode *, struct maple_tree *);
 /*
  * mas_new_root() - Create a new root node that only contains the entry passed
@@ -3062,7 +3067,7 @@ static inline void mas_new_root(struct ma_state *mas, void *entry)
 	void __rcu **slots;
 	unsigned long *pivots;
 
-	WARN_ON_ONCE(mas->index || mas->last != ULONG_MAX);
+	WARN_ON_ONCE(!mas_is_whole_tree(mas));
 
 	if (!entry) {
 		mt_set_height(mas->tree, 0);
@@ -3118,7 +3123,7 @@ static void mas_wr_spanning_store(struct ma_wr_state *wr_mas)
 	mas = wr_mas->mas;
 	trace_ma_op(TP_FCT, mas);
 
-	if (unlikely(!mas->index && mas->last == ULONG_MAX))
+	if (unlikely(mas_is_whole_tree(mas)))
 		return mas_new_root(mas, wr_mas->entry);
 	/*
 	 * Node rebalancing may occur due to this store, so there may be three new
@@ -3696,7 +3701,7 @@ static inline void mas_prealloc_calc(struct ma_wr_state *wr_mas, void *entry)
 		ret = mt_in_rcu(mas->tree) ? 1 : 0;
 		break;
 	case wr_new_root:
-		ret = 1;
+		ret = entry ? 1 : 0;
 		break;
 	case wr_store_root:
 		if (likely((mas->last != 0) || (mas->index != 0)))
@@ -3736,13 +3741,16 @@ static inline enum store_type mas_wr_store_type(struct ma_wr_state *wr_mas)
 
 	/* At this point, we are at the leaf node that needs to be altered. */
 	mas_wr_end_piv(wr_mas);
-	if (!wr_mas->entry)
+	if (!wr_mas->entry) {
 		mas_wr_extend_null(wr_mas);
+		if (unlikely(mas_is_whole_tree(mas)))
+			return wr_new_root;
+	}
 
 	if ((wr_mas->r_min == mas->index) && (wr_mas->r_max == mas->last))
 		return wr_exact_fit;
 
-	if (unlikely(!mas->index && mas->last == ULONG_MAX))
+	if (unlikely(mas_is_whole_tree(mas)))
 		return wr_new_root;
 
 	new_end = mas_wr_new_end(wr_mas);
