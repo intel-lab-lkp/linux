@@ -119,6 +119,23 @@ int mdp5_pipe_assign(struct drm_atomic_commit *s, struct drm_plane *plane,
 	return 0;
 }
 
+/*
+ * Whether the committed global state still assigns @hwpipe to @plane. A NULL
+ * @hwpipe is trivially owned.
+ */
+bool mdp5_pipe_owned_by(struct mdp5_kms *mdp5_kms, struct drm_plane *plane,
+			struct mdp5_hw_pipe *hwpipe)
+{
+	struct mdp5_global_state *state;
+
+	if (!hwpipe)
+		return true;
+
+	state = mdp5_get_existing_global_state(mdp5_kms);
+
+	return state->hwpipe.hwpipe_to_plane[hwpipe->idx] == plane;
+}
+
 int mdp5_pipe_release(struct drm_atomic_commit *s, struct mdp5_hw_pipe *hwpipe)
 {
 	struct msm_drm_private *priv = s->dev->dev_private;

@@ -260,6 +260,20 @@ static int mdp5_plane_atomic_check_with_state(struct drm_crtc_state *crtc_state,
 				new_hwpipe = true;
 		}
 
+		/*
+		 * The plane state can name pipes that the global state no
+		 * longer assigns to this plane: drm_atomic_helper_resume()
+		 * commits the plane states saved at suspend, after the
+		 * suspend commit released their pipes. Such pipes are neither
+		 * ours to keep nor ours to release, so assign new ones.
+		 */
+		if (!mdp5_pipe_owned_by(mdp5_kms, plane, mdp5_state->hwpipe) ||
+		    !mdp5_pipe_owned_by(mdp5_kms, plane, mdp5_state->r_hwpipe)) {
+			mdp5_state->hwpipe = NULL;
+			mdp5_state->r_hwpipe = NULL;
+			new_hwpipe = true;
+		}
+
 		/* (re)assign hwpipe if needed, otherwise keep old one: */
 		if (new_hwpipe) {
 			/* TODO maybe we want to re-assign hwpipe sometimes
@@ -304,6 +318,16 @@ static int mdp5_plane_atomic_check_with_state(struct drm_crtc_state *crtc_state,
 
 		}
 	} else {
+		struct mdp5_kms *mdp5_kms = get_kms(plane);
+
+		/* see above: pipes we no longer own are only forgotten */
+		if (!mdp5_pipe_owned_by(mdp5_kms, plane, mdp5_state->hwpipe) ||
+		    !mdp5_pipe_owned_by(mdp5_kms, plane, mdp5_state->r_hwpipe)) {
+			mdp5_state->hwpipe = NULL;
+			mdp5_state->r_hwpipe = NULL;
+			return 0;
+		}
+
 		ret = mdp5_pipe_release(state->state, mdp5_state->hwpipe);
 		if (ret)
 			return ret;
