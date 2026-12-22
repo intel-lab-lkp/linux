@@ -210,12 +210,12 @@ TEST_F(slice_ext, slice_test)
 		clock_gettime(CLOCK_MONOTONIC, &ts_now);
 	} while (!elapsed(&ts_start, &ts_now, variant->total_nsecs));
 
-	printf("# Total     %12ld\n", total);
-	printf("# Success   %12ld\n", success);
-	printf("# Yielded   %12ld\n", yielded);
-	printf("# Aborted   %12ld\n", aborted);
-	printf("# Scheduled %12ld\n", scheduled);
-	printf("# Raced     %12ld\n", raced);
+	printf("# Total     %12lu\n", total);
+	printf("# Success   %12lu\n", success);
+	printf("# Yielded   %12lu\n", yielded);
+	printf("# Aborted   %12lu\n", aborted);
+	printf("# Scheduled %12lu\n", scheduled);
+	printf("# Raced     %12lu\n", raced);
 }
 
 TEST_HARNESS_MAIN
