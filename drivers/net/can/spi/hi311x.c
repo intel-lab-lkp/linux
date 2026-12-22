@@ -762,34 +762,38 @@ static int hi3110_open(struct net_device *net)
 	priv->tx_skb = NULL;
 	priv->tx_busy = false;
 
+	ret = hi3110_hw_reset(spi);
+	if (ret)
+		goto out_sleep;
+
+	ret = hi3110_setup(net);
+	if (ret)
+		goto out_sleep;
+
+	ret = hi3110_set_normal_mode(spi);
+	if (ret)
+		goto out_disable_int;
+
 	ret = request_threaded_irq(spi->irq, NULL, hi3110_can_ist,
 				   flags, DEVICE_NAME, priv);
 	if (ret) {
 		dev_err(&spi->dev, "failed to acquire irq %d\n", spi->irq);
-		goto out_close;
+		goto out_disable_int;
 	}
-
-	ret = hi3110_hw_reset(spi);
-	if (ret)
-		goto out_free_irq;
-
-	ret = hi3110_setup(net);
-	if (ret)
-		goto out_free_irq;
-
-	ret = hi3110_set_normal_mode(spi);
-	if (ret)
-		goto out_free_irq;
 
 	netif_wake_queue(net);
 	mutex_unlock(&priv->hi3110_lock);
 
 	return 0;
 
- out_free_irq:
-	free_irq(spi->irq, priv);
+ out_disable_int:
+	/* Disable transmit, interrupts and clear flags */
+	hi3110_write(spi, HI3110_WRITE_CTRL1, 0x0);
+	hi3110_write(spi, HI3110_WRITE_INTE, 0x0);
+	hi3110_read(spi, HI3110_READ_INTF);
+	priv->can.state = CAN_STATE_STOPPED;
+ out_sleep:
 	hi3110_hw_sleep(spi);
- out_close:
 	hi3110_power_enable(priv->transceiver, 0);
  out_close_candev:
 	close_candev(net);
