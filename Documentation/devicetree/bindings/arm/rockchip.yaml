@@ -1411,6 +1411,11 @@ properties:
           - const: tsd,rk3588-tiger
           - const: rockchip,rk3588
 
+      - description: Tronlong TL3506-MiniEVM with SPI NAND
+        items:
+          - const: tronlong,tl3506-minievm
+          - const: rockchip,rk3506
+
       - description: Tronsmart Orion R68 Meta
         items:
           - const: tronsmart,orion-r68-meta
