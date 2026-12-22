@@ -1812,50 +1812,56 @@ bool is_sd_valid(const struct SECURITY_DESCRIPTOR_RELATIVE *sd, u32 len)
 
 	sd_owner = le32_to_cpu(sd->Owner);
 	if (sd_owner) {
-		const struct SID *owner = Add2Ptr(sd, sd_owner);
+		const struct SID *owner;
 
-		if (sd_owner + offsetof(struct SID, SubAuthority) > len)
+		if (sd_owner > len ||
+		    len - sd_owner < offsetof(struct SID, SubAuthority))
 			return false;
 
+		owner = Add2Ptr(sd, sd_owner);
 		if (owner->Revision != 1)
 			return false;
 
-		if (sd_owner + sid_length(owner) > len)
+		if (len - sd_owner < sid_length(owner))
 			return false;
 	}
 
 	sd_group = le32_to_cpu(sd->Group);
 	if (sd_group) {
-		const struct SID *group = Add2Ptr(sd, sd_group);
+		const struct SID *group;
 
-		if (sd_group + offsetof(struct SID, SubAuthority) > len)
+		if (sd_group > len ||
+		    len - sd_group < offsetof(struct SID, SubAuthority))
 			return false;
 
+		group = Add2Ptr(sd, sd_group);
 		if (group->Revision != 1)
 			return false;
 
-		if (sd_group + sid_length(group) > len)
+		if (len - sd_group < sid_length(group))
 			return false;
 	}
 
 	sd_sacl = le32_to_cpu(sd->Sacl);
 	if (sd_sacl) {
-		const struct ACL *sacl = Add2Ptr(sd, sd_sacl);
+		const struct ACL *sacl;
 
-		if (sd_sacl + sizeof(struct ACL) > len)
+		if (sd_sacl > len || len - sd_sacl < sizeof(struct ACL))
 			return false;
 
+		sacl = Add2Ptr(sd, sd_sacl);
 		if (!is_acl_valid(sacl, len - sd_sacl))
 			return false;
 	}
 
 	sd_dacl = le32_to_cpu(sd->Dacl);
 	if (sd_dacl) {
-		const struct ACL *dacl = Add2Ptr(sd, sd_dacl);
+		const struct ACL *dacl;
 
-		if (sd_dacl + sizeof(struct ACL) > len)
+		if (sd_dacl > len || len - sd_dacl < sizeof(struct ACL))
 			return false;
 
+		dacl = Add2Ptr(sd, sd_dacl);
 		if (!is_acl_valid(dacl, len - sd_dacl))
 			return false;
 	}
