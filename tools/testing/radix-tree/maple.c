@@ -35840,12 +35840,56 @@ static noinline void __init check_nomem_sheaf_refill(struct maple_tree *mt)
 	mtree_destroy(mt);
 }
 
+static noinline void __init check_prealloc_nomem_restore(struct maple_tree *mt)
+{
+	MA_STATE(ms, mt, 20, 200);
+	int i;
+
+	mt_init_flags(mt, MT_FLAGS_ALLOC_RANGE);
+	for (i = 0; i < 40; i++)
+		MT_BUG_ON(mt, mtree_store_range(mt, 10 + i * 10,
+						10 + i * 10 + 4,
+						xa_mk_value(i + 1),
+						GFP_KERNEL));
+	mas_set_err(&ms, -ENOMEM);
+	mtree_lock(mt);
+	MT_BUG_ON(mt, mas_preallocate(&ms, xa_mk_value(2),
+				      GFP_KERNEL) != -ENOMEM);
+	mas_destroy(&ms);
+
+	mas_reset(&ms);
+	mas_set_range(&ms, 20, 200);
+	mt_set_non_kernel(0);
+	MT_BUG_ON(mt, mas_preallocate(&ms, NULL, GFP_NOWAIT) != -ENOMEM);
+	MT_BUG_ON(mt, ms.index != 20 || ms.last != 200);
+	mas_destroy(&ms);
+
+	mas_reset(&ms);
+	mas_set_range(&ms, 20, 200);
+	mt_set_non_kernel(0);
+	MT_BUG_ON(mt, !!mas_store(&ms, NULL));
+	MT_BUG_ON(mt, !mas_is_err(&ms) || xa_err(ms.node) != -ENOMEM);
+	MT_BUG_ON(mt, ms.index != 20 || ms.last != 200);
+	mas_destroy(&ms);
+
+	mas_reset(&ms);
+	mas_set_range(&ms, 20, 200);
+	mt_set_non_kernel(0);
+	MT_BUG_ON(mt, mas_store_gfp(&ms, NULL, GFP_NOWAIT) != -ENOMEM);
+	MT_BUG_ON(mt, ms.index != 20 || ms.last != 200);
+	mas_destroy(&ms);
+	mtree_unlock(mt);
+	mtree_destroy(mt);
+}
+
 /* Checking for no memory is best done outside the kernel */
 static noinline void __init check_nomem(struct maple_tree *mt)
 {
 	MA_STATE(ms, mt, 1, 1);
 
 	check_nomem_heights();
+
+	check_prealloc_nomem_restore(mt);
 
 	MT_BUG_ON(mt, !mtree_empty(mt));
 	/* Ensure no bypassing of allocation failures */
