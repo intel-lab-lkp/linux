@@ -433,9 +433,25 @@ static int scmi_clocks_probe(struct scmi_device *sdev)
 			if (!sclk->parent_data)
 				return -ENOMEM;
 
+			bool parents_ok = true;
+
 			for (int i = 0; i < sclk->info->num_parents; i++) {
-				sclk->parent_data[i].index = sclk->info->parents[i];
-				sclk->parent_data[i].hw = hws[sclk->info->parents[i]];
+				u32 parent = sclk->info->parents[i];
+
+				if (parent >= count) {
+					dev_err(dev, "invalid parent of clock %d\n", idx);
+					parents_ok = false;
+					break;
+				}
+
+				sclk->parent_data[i].index = parent;
+				sclk->parent_data[i].hw = hws[parent];
+			}
+
+			if (!parents_ok) {
+				devm_kfree(dev, sclk->parent_data);
+				hws[idx] = NULL;
+				continue;
 			}
 		}
 
