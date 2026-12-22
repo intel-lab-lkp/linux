@@ -1171,24 +1171,29 @@ static int brcmf_revinfo_read(struct seq_file *s, void *data)
 
 /*
  * Serialize arming from debugfs reset and brcmf_fw_crashed() against
- * teardown.  The remove path sets ->removing and drains the work while
- * holding bus_reset_lock, so a racing armer is either drained or skips it.
+ * teardown.  The remove path sets ->removing under bus_reset_lock before
+ * draining the work outside the lock, so a racing armer is either
+ * drained or observes ->removing and skips scheduling.
  */
 static void brcmf_bus_schedule_reset(struct brcmf_bus *bus_if)
 {
 	mutex_lock(&bus_if->bus_reset_lock);
-	if (bus_if->drvr && bus_if->drvr->bus_reset.func && !bus_if->removing)
-		schedule_work(&bus_if->drvr->bus_reset);
+	if (bus_if->drvr && bus_if->bus_reset.func && !bus_if->removing)
+		schedule_work(&bus_if->bus_reset);
 	mutex_unlock(&bus_if->bus_reset_lock);
 }
 
 void brcmf_bus_cancel_reset_work(struct brcmf_bus *bus_if)
 {
+	bool has_work;
+
 	mutex_lock(&bus_if->bus_reset_lock);
 	bus_if->removing = true;
-	if (bus_if->drvr)
-		cancel_work_sync(&bus_if->drvr->bus_reset);
+	has_work = !!bus_if->bus_reset.func;
 	mutex_unlock(&bus_if->bus_reset_lock);
+
+	if (has_work)
+		cancel_work_sync(&bus_if->bus_reset);
 }
 
 void brcmf_bus_allow_reset_work(struct brcmf_bus *bus_if)
@@ -1200,10 +1205,10 @@ void brcmf_bus_allow_reset_work(struct brcmf_bus *bus_if)
 
 static void brcmf_core_bus_reset(struct work_struct *work)
 {
-	struct brcmf_pub *drvr = container_of(work, struct brcmf_pub,
-					      bus_reset);
+	struct brcmf_bus *bus_if = container_of(work, struct brcmf_bus,
+						bus_reset);
 
-	brcmf_bus_reset(drvr->bus_if);
+	brcmf_bus_reset(bus_if);
 }
 
 static ssize_t bus_reset_write(struct file *file, const char __user *user_buf,
@@ -1300,7 +1305,10 @@ static int brcmf_bus_started(struct brcmf_pub *drvr, struct cfg80211_ops *ops)
 #endif
 #endif /* CONFIG_INET */
 
-	INIT_WORK(&drvr->bus_reset, brcmf_core_bus_reset);
+	mutex_lock(&bus_if->bus_reset_lock);
+	if (!bus_if->bus_reset.func)
+		INIT_WORK(&bus_if->bus_reset, brcmf_core_bus_reset);
+	mutex_unlock(&bus_if->bus_reset_lock);
 
 	/* populate debugfs */
 	brcmf_debugfs_add_entry(drvr, "revinfo", brcmf_revinfo_read);

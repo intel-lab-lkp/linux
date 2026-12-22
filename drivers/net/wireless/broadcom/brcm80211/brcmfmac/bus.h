@@ -182,6 +182,7 @@ struct brcmf_bus {
 	bool wowl_supported;
 	bool removing;		/* device removal in progress; quiesce async work */
 	struct mutex bus_reset_lock;
+	struct work_struct bus_reset;
 
 	const struct brcmf_bus_ops *ops;
 	struct brcmf_bus_msgbuf *msgbuf;
