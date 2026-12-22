@@ -214,6 +214,10 @@ static void put_reloc_control(struct reloc_control *rc)
 	if (refcount_dec_and_test(&rc->refs)) {
 		struct mapping_node *node, *tmp;
 
+		/* Keep data_inode alive until the last reference to @rc is dropped. */
+		if (rc->data_inode)
+			btrfs_add_delayed_iput(BTRFS_I(rc->data_inode));
+
 		if (rc->extent_root)
 			ASSERT(rc->extent_root->fs_info->reloc_ctl != rc);
 
@@ -5560,8 +5564,6 @@ int btrfs_relocate_block_group(struct btrfs_fs_info *fs_info, u64 group_start,
 out:
 	if (ret && bg_is_ro)
 		btrfs_dec_block_group_ro(rc->block_group);
-	if (!btrfs_fs_incompat(fs_info, REMAP_TREE))
-		iput(rc->data_inode);
 	btrfs_free_path(path);
 	reloc_chunk_end(fs_info);
 out_put_rc:
