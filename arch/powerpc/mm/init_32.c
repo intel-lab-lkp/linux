@@ -63,11 +63,6 @@ EXPORT_SYMBOL(virt_phys_offset);
 phys_addr_t lowmem_end_addr;
 
 int boot_mapsize;
-#ifdef CONFIG_PPC_PMAC
-unsigned long agp_special_page;
-EXPORT_SYMBOL(agp_special_page);
-#endif
-
 void MMU_init(void);
 
 /* max amount of low RAM to map in */
