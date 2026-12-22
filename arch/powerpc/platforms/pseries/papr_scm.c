@@ -931,7 +931,7 @@ static const struct pdsm_cmd_desc __pdsm_cmd_descriptors[] = {
 /* Given a valid pdsm cmd return its command descriptor else return NULL */
 static inline const struct pdsm_cmd_desc *pdsm_cmd_desc(enum papr_pdsm cmd)
 {
-	if (cmd >= 0 || cmd < ARRAY_SIZE(__pdsm_cmd_descriptors))
+	if (cmd >= 0 && cmd < ARRAY_SIZE(__pdsm_cmd_descriptors))
 		return &__pdsm_cmd_descriptors[cmd];
 
 	return NULL;
@@ -954,6 +954,11 @@ static int papr_scm_service_pdsm(struct papr_scm_priv *p,
 	pdsc = pdsm_cmd_desc(pdsm);
 
 	/* Validate pdsm descriptor */
+	if (!pdsc) {
+		dev_dbg(&p->pdev->dev, "PDSM[0x%x]: Invalid PDSM\n", pdsm);
+		return -EINVAL;
+	}
+
 	/* Ensure that reserved fields are 0 */
 	if (pdsm_pkg->reserved[0] || pdsm_pkg->reserved[1]) {
 		dev_dbg(&p->pdev->dev, "PDSM[0x%x]: Invalid reserved field\n",
