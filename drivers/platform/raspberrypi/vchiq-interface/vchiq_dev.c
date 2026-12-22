@@ -539,16 +539,9 @@ static int vchiq_ioc_await_completion(struct vchiq_instance *instance,
 				break;
 			}
 
-			/* Now it has been copied, the message can be released. */
-			vchiq_release_message(instance, service->handle, header);
-
 			/* The completion must point to the msgbuf. */
 			user_completion.header = msgbuf;
 		}
-
-		if ((completion->reason == VCHIQ_SERVICE_CLOSED) &&
-		    !instance->use_close_delivered)
-			vchiq_service_put(service);
 
 		user_completion.cb_userdata = completion->cb_userdata;
 
@@ -557,6 +550,21 @@ static int vchiq_ioc_await_completion(struct vchiq_instance *instance,
 				ret = -EFAULT;
 			break;
 		}
+
+		/*
+		 * The completion has been delivered, so it will not be seen
+		 * again: only now release the message and drop the reference
+		 * that was taken for a CLOSED notification. Doing this before
+		 * the copy above would do it twice if the copy fails, because
+		 * the same completion is then handled again by the next call
+		 * or by vchiq_release().
+		 */
+		if (header)
+			vchiq_release_message(instance, service->handle, header);
+
+		if (completion->reason == VCHIQ_SERVICE_CLOSED &&
+		    !instance->use_close_delivered)
+			vchiq_service_put(service);
 
 		/*
 		 * Ensure that the above copy has completed
