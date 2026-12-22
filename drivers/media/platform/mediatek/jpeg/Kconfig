@@ -2,10 +2,11 @@
 config VIDEO_MEDIATEK_JPEG
 	tristate "Mediatek JPEG Codec driver"
 	depends on V4L_MEM2MEM_DRIVERS
-	depends on MTK_IOMMU_V1 || MTK_IOMMU || COMPILE_TEST
+	depends on MTK_IOMMU_V1 || MTK_IOMMU || ARM_SMMU_V3 || COMPILE_TEST
 	depends on VIDEO_DEV
 	depends on ARCH_MEDIATEK || COMPILE_TEST
-	depends on MTK_SMI || (COMPILE_TEST && MTK_SMI=n)
+	depends on MTK_SMI || ((ARM_SMMU_V3 || COMPILE_TEST) && MTK_SMI=n)
+	select MFD_SYSCON
 	select VIDEOBUF2_DMA_CONTIG
 	select V4L2_MEM2MEM_DEV
 	help
