@@ -85,10 +85,6 @@ static int virtqueue_exec_admin_cmd(struct virtio_pci_admin_vq *admin_vq,
 	unsigned long flags;
 	int ret;
 
-	vq = admin_vq->info->vq;
-	if (!vq)
-		return -EIO;
-
 	if (opcode != VIRTIO_ADMIN_CMD_LIST_QUERY &&
 	    opcode != VIRTIO_ADMIN_CMD_LIST_USE &&
 	    !((1ULL << opcode) & admin_vq->supported_cmds))
@@ -97,10 +93,11 @@ static int virtqueue_exec_admin_cmd(struct virtio_pci_admin_vq *admin_vq,
 	init_completion(&cmd->completion);
 
 again:
-	if (virtqueue_is_broken(vq))
-		return -EIO;
-
 	spin_lock_irqsave(&admin_vq->lock, flags);
+	vq = admin_vq->info ? admin_vq->info->vq : NULL;
+	if (!vq || virtqueue_is_broken(vq))
+		goto unlock_err;
+
 	ret = virtqueue_add_sgs(vq, sgs, out_num, in_num, cmd, GFP_KERNEL);
 	if (ret < 0) {
 		if (ret == -ENOSPC) {
@@ -354,10 +351,10 @@ static void vp_modern_avq_cleanup(struct virtio_device *vdev)
 	if (!virtio_has_feature(vdev, VIRTIO_F_ADMIN_VQ))
 		return;
 
-	vq = vp_dev->admin_vq.info->vq;
-	if (!vq)
+	if (!vp_dev->admin_vq.info)
 		return;
 
+	vq = vp_dev->admin_vq.info->vq;
 	while ((cmd = virtqueue_detach_unused_buf(vq))) {
 		cmd->ret = -EIO;
 		complete(&cmd->completion);
