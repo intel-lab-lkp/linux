@@ -197,6 +197,7 @@ struct max8925_chip {
 	struct mutex		io_lock;
 	struct mutex		irq_lock;
 
+	struct irq_domain	*irq_domain;
 	int			irq_base;
 	int			core_irq;
 	int			tsc_irq;
