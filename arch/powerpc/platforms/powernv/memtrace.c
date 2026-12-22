@@ -12,6 +12,7 @@
 #include <linux/memblock.h>
 #include <linux/init.h>
 #include <linux/moduleparam.h>
+#include <linux/mutex.h>
 #include <linux/fs.h>
 #include <linux/debugfs.h>
 #include <linux/slab.h>
@@ -31,11 +32,11 @@ struct memtrace_entry {
 	char name[16];
 };
 
+/* Serialises writes to "enable" and protects the state below */
 static DEFINE_MUTEX(memtrace_mutex);
-static u64 memtrace_size;
-
-static struct memtrace_entry *memtrace_array;
-static unsigned int memtrace_array_nr;
+static u64 memtrace_size __guarded_by(&memtrace_mutex);
+static struct memtrace_entry *memtrace_array __guarded_by(&memtrace_mutex);
+static unsigned int memtrace_array_nr __guarded_by(&memtrace_mutex);
 
 /* Open trace files (> 0), or -1 while "enable" is reconfiguring */
 static atomic_t memtrace_users;
@@ -147,6 +148,7 @@ static u64 memtrace_alloc_node(u32 nid, u64 size)
 }
 
 static int memtrace_init_regions_runtime(u64 size)
+	__must_hold(&memtrace_mutex)
 {
 	u32 nid;
 	u64 m;
@@ -189,6 +191,7 @@ static int memtrace_init_regions_runtime(u64 size)
 static struct dentry *memtrace_debugfs_dir;
 
 static int memtrace_init_debugfs(void)
+	__must_hold(&memtrace_mutex)
 {
 	int ret = 0;
 	int i;
@@ -242,6 +245,7 @@ static int memtrace_free(int nid, u64 start, u64 size)
  * them back to the kernel.
  */
 static int memtrace_free_regions(void)
+	__must_hold(&memtrace_mutex)
 {
 	int i, ret = 0;
 	struct memtrace_entry *ent;
@@ -335,7 +339,8 @@ out_unlock:
 
 static int memtrace_enable_get(void *data, u64 *val)
 {
-	*val = memtrace_size;
+	/* Lockless on purpose, the value is only reported to the user */
+	*val = data_race(READ_ONCE(memtrace_size));
 	return 0;
 }
 
