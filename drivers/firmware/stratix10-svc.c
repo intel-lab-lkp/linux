@@ -1661,6 +1661,12 @@ int stratix10_svc_async_send(struct stratix10_svc_chan *chan, void *msg,
 		args.a0 = INTEL_SIP_SMC_ASYNC_FCS_CLOSE_CS_SESSION;
 		args.a2 = p_msg->arg[0];
 		break;
+	case COMMAND_FCS_GET_CHIP_ID:
+		args.a0 = INTEL_SIP_SMC_ASYNC_FCS_CHIP_ID;
+		break;
+	case COMMAND_FCS_GET_IDCODE:
+		args.a0 = INTEL_SIP_SMC_ASYNC_GET_IDCODE;
+		break;
 	case COMMAND_FCS_SDOS_DATA_EXT:
 		args.a0 = INTEL_SIP_SMC_ASYNC_FCS_CRYPTION_EXT;
 		args.a2 = p_msg->arg[0];
@@ -1776,8 +1782,10 @@ static int stratix10_svc_async_prepare_response(struct stratix10_svc_chan *chan,
 		break;
 	case COMMAND_FCS_CRYPTO_OPEN_SESSION:
 	case COMMAND_FCS_SDOS_DATA_EXT:
+	case COMMAND_FCS_GET_IDCODE:
 		data->kaddr1 = (void *)&handle->res.a2;
 		break;
+	case COMMAND_FCS_GET_CHIP_ID:
 	case COMMAND_RSU_GET_SPT_TABLE:
 		data->kaddr1 = (void *)&handle->res.a2;
 		data->kaddr2 = (void *)&handle->res.a3;
