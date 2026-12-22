@@ -8,6 +8,7 @@ use crate::{
     device,
     devres::DevresLt,
     io::{
+        resource::Flags,
         IoBackend,
         IoBase,
         IoCapable,
@@ -197,6 +198,10 @@ impl<'a, const SIZE: usize> Bar<'a, SIZE> {
             return Err(ENOMEM);
         }
 
+        if !pdev.resource_flags(num)?.contains(Flags::IORESOURCE_MEM) {
+            return Err(EINVAL);
+        }
+
         // Convert to `i32`, since that's what all the C bindings use.
         let num = i32::try_from(num)?;
 
@@ -294,8 +299,9 @@ impl<'a, const SIZE: usize> IoBase<'a> for &'a Bar<'_, SIZE> {
 }
 
 impl Device<device::Bound> {
-    /// Maps an entire PCI BAR after performing a region-request on it. I/O operation bound checks
-    /// can be performed on compile time for offsets (plus the requested type size) < SIZE.
+    /// Maps an entire memory-mapped PCI BAR after performing a region-request on it.
+    /// I/O operation bound checks can be performed at compile time for offsets
+    /// (plus the requested type size) < SIZE.
     pub fn iomap_region_sized<'a, const SIZE: usize>(
         &'a self,
         bar: u32,
@@ -304,7 +310,7 @@ impl Device<device::Bound> {
         Bar::new(self, bar, name)
     }
 
-    /// Maps an entire PCI BAR after performing a region-request on it.
+    /// Maps an entire memory-mapped PCI BAR after performing a region-request on it.
     pub fn iomap_region<'a>(&'a self, bar: u32, name: &'static CStr) -> Result<Bar<'a>> {
         self.iomap_region_sized::<0>(bar, name)
     }
