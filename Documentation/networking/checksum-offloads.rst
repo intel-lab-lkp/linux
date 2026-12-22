@@ -116,6 +116,27 @@ This does mean that the 'middle' header will get summed multiple times, but
 there doesn't seem to be a way to avoid that without incurring bigger costs
 (e.g. in SKB bloat).
 
+LCO and checksum rewriting helpers
+----------------------------------
+
+When a header rewrite changes fields that are covered by a checksum field,
+inet_proto_csum_replace4(), inet_proto_csum_replace16() and
+inet_proto_csum_replace_by_diff() update that field.  Under
+CHECKSUM_PARTIAL they keep updating the seed at the offload target
+(csum_start + csum_offset) and the seed of a SKB_GSO_UDP_TUNNEL_CSUM
+outer UDP header as before.  When the updated field is neither, it holds a
+complete checksum (the LCO state of a locally generated encapsulated
+packet, a fraglist GRO aggregation, or a transport header embedded in an
+ICMP error) and is updated in place with the complete-checksum formula.
+A zero field outside the offload target stays zero: under
+CHECKSUM_PARTIAL it means the checksum is disabled (a nocheck tunnel,
+e.g. GENEVE by default).
+
+This only holds under CHECKSUM_PARTIAL.  For the other ip_summed values
+the helpers still rewrite a zero field, so callers rewriting a UDP field
+keep their own zero check, and they must not turn a zero result into
+CSUM_MANGLED_0 when the field was zero before the update.
+
 
 RCO: Remote Checksum Offload
 ============================
