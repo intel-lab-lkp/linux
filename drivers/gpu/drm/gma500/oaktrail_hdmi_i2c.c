@@ -325,6 +325,7 @@ int oaktrail_hdmi_i2c_init(struct pci_dev *dev)
 free_irq:
 	free_irq(dev->irq, hdmi_dev);
 free_dev:
+	hdmi_dev->i2c_dev = NULL;
 	kfree(i2c_dev);
 
 	return ret;
@@ -336,9 +337,11 @@ void oaktrail_hdmi_i2c_exit(struct pci_dev *dev)
 	struct hdmi_i2c_dev *i2c_dev;
 
 	hdmi_dev = pci_get_drvdata(dev);
-	i2c_del_adapter(&oaktrail_hdmi_i2c_adapter);
-
 	i2c_dev = hdmi_dev->i2c_dev;
-	kfree(i2c_dev);
+	if (!i2c_dev)
+		return;
+
+	i2c_del_adapter(&oaktrail_hdmi_i2c_adapter);
 	free_irq(dev->irq, hdmi_dev);
+	kfree(i2c_dev);
 }
