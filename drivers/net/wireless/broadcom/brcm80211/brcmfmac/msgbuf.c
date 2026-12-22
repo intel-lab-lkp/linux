@@ -11,6 +11,7 @@
 #include <linux/types.h>
 #include <linux/netdevice.h>
 #include <linux/etherdevice.h>
+#include <net/cfg80211.h>
 
 #include <brcmu_utils.h>
 #include <brcmu_wifi.h>
@@ -73,6 +74,9 @@
 #define BRCMF_MSGBUF_UPDATE_RX_PTR_THRS		48
 
 #define BRCMF_MAX_TXSTATUS_WAIT_RETRIES		10
+
+/* LLC/SNAP header of a frame body: rfc1042_header and the type */
+#define BRCMF_MSGBUF_SNAP_HLEN			8
 
 struct msgbuf_common_hdr {
 	u8				msgtype;
@@ -849,19 +853,54 @@ static void brcmf_msgbuf_fill_tx_post(struct msgbuf_tx_msghdr *tx_msghdr,
 	tx_msghdr->metadata_buf_addr.low_addr = 0;
 }
 
+/*
+ * PCIe-IPC firmware does not build the start of the frame body, it takes it
+ * from host memory, right in front of the payload. It expects the header of an
+ * A-MSDU subframe there: the addresses, the length and the LLC/SNAP header. The
+ * core has made room for it, see brcmf_proto_msgbuf_attach(). Frames with a
+ * length instead of a type get a SNAP header as well, as in Broadcom's driver.
+ */
+static void brcmf_msgbuf_push_snap(struct sk_buff *skb)
+{
+	struct ethhdr *eh = (struct ethhdr *)skb->data;
+	const u8 *snap = rfc1042_header;
+
+	if (eh->h_proto == htons(ETH_P_AARP) || eh->h_proto == htons(ETH_P_IPX))
+		snap = bridge_tunnel_header;
+
+	/* the type stays where it is, that is behind the SNAP header */
+	eh = skb_push(skb, BRCMF_MSGBUF_SNAP_HLEN);
+	memmove(eh, skb->data + BRCMF_MSGBUF_SNAP_HLEN, 2 * ETH_ALEN);
+	eh->h_proto = htons(skb->len - ETH_HLEN);
+	memcpy(eh + 1, snap, sizeof(rfc1042_header));
+}
+
+static void brcmf_msgbuf_pull_snap(struct sk_buff *skb)
+{
+	memmove(skb->data + BRCMF_MSGBUF_SNAP_HLEN, skb->data, 2 * ETH_ALEN);
+	skb_pull(skb, BRCMF_MSGBUF_SNAP_HLEN);
+}
+
 static void brcmf_msgbuf_fill_tx_cwi(struct msgbuf_cwi_tx_post *cwi,
 				     struct sk_buff *skb, u8 ifidx, u32 pktid,
 				     dma_addr_t physaddr)
 {
+	u32 hlen = ETH_HLEN + BRCMF_MSGBUF_SNAP_HLEN;
+
 	cwi->pktid = cpu_to_le32(pktid + 1);
 	cwi->ifidx_prio = (ifidx & MSGBUF_CWI_IFIDX_MASK) |
 			  (skb->priority & 0x07) << MSGBUF_CWI_PRIO_SHIFT;
 	cwi->flags = BRCMF_MSGBUF_PKT_FLAGS_FRAME_802_3 <<
 		     MSGBUF_CWI_TX_FLAGS_SHIFT;
-	cwi->data_len = cpu_to_le16(skb->len - ETH_HLEN);
-	cwi->data_buf_addr.low_addr = cpu_to_le32(lower_32_bits(physaddr));
-	cwi->data_buf_addr.high_addr = cpu_to_le32(upper_32_bits(physaddr));
-	memcpy(cwi->txhdr, skb->data, ETH_HLEN);
+	cwi->data_len = cpu_to_le16(skb->len - hlen);
+	cwi->data_buf_addr.low_addr = cpu_to_le32(lower_32_bits(physaddr +
+								hlen));
+	cwi->data_buf_addr.high_addr = cpu_to_le32(upper_32_bits(physaddr +
+								 hlen));
+	/* the frame has the type behind the SNAP header */
+	memcpy(cwi->txhdr, skb->data, 2 * ETH_ALEN);
+	memcpy(cwi->txhdr + 2 * ETH_ALEN, skb->data + hlen - sizeof(__be16),
+	       sizeof(__be16));
 	cwi->rsvd0 = 0;
 }
 
@@ -893,9 +932,14 @@ static void brcmf_msgbuf_txflow(struct brcmf_msgbuf *msgbuf, u16 flowid)
 			break;
 		}
 		skb_orphan(skb);
+		if (msgbuf->ipc)
+			brcmf_msgbuf_push_snap(skb);
 		if (brcmf_msgbuf_alloc_pktid(msgbuf->drvr->bus_if->dev,
-					     msgbuf->tx_pktids, skb, ETH_HLEN,
+					     msgbuf->tx_pktids, skb,
+					     msgbuf->ipc ? 0 : ETH_HLEN,
 					     &physaddr, &pktid)) {
+			if (msgbuf->ipc)
+				brcmf_msgbuf_pull_snap(skb);
 			brcmf_flowring_reinsert(flow, flowid, skb);
 			bphy_err(drvr, "No PKTID available !!\n");
 			break;
@@ -906,6 +950,8 @@ static void brcmf_msgbuf_txflow(struct brcmf_msgbuf *msgbuf, u16 flowid)
 		if (!ret_ptr) {
 			brcmf_msgbuf_get_pktid(msgbuf->drvr->bus_if->dev,
 					       msgbuf->tx_pktids, pktid);
+			if (msgbuf->ipc)
+				brcmf_msgbuf_pull_snap(skb);
 			brcmf_flowring_reinsert(flow, flowid, skb);
 			break;
 		}
@@ -1064,6 +1110,9 @@ brcmf_msgbuf_process_txstatus(struct brcmf_msgbuf *msgbuf, void *buf)
 				     msgbuf->tx_pktids, idx);
 	if (!skb)
 		return;
+
+	if (msgbuf->ipc)
+		brcmf_msgbuf_pull_snap(skb);
 
 	if (!brcmf_msgbuf_get_flowid(msgbuf, flow_ring_id, &flowid)) {
 		brcmf_txfinalize(brcmf_get_ifp(msgbuf->drvr, ifidx), skb,
@@ -1818,6 +1867,9 @@ int brcmf_proto_msgbuf_attach(struct brcmf_pub *drvr)
 
 	msgbuf->drvr = drvr;
 	msgbuf->ipc = if_msgbuf->ipc;
+	/* room for brcmf_msgbuf_push_snap() */
+	if (msgbuf->ipc)
+		drvr->hdrlen += BRCMF_MSGBUF_SNAP_HLEN;
 	msgbuf->ioctbuf = dma_alloc_coherent(drvr->bus_if->dev,
 					     BRCMF_TX_IOCTL_MAX_MSG_SIZE,
 					     &msgbuf->ioctbuf_handle,
