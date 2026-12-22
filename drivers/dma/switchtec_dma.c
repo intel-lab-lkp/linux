@@ -1262,6 +1262,10 @@ static int switchtec_dma_create(struct pci_dev *pdev)
 
 	swdma_dev->bar = ioremap(pci_resource_start(pdev, 0),
 				 pci_resource_len(pdev, 0));
+	if (!swdma_dev->bar) {
+		rc = -ENOMEM;
+		goto err_free;
+	}
 
 	RCU_INIT_POINTER(swdma_dev->pdev, pdev);
 
@@ -1283,16 +1287,14 @@ static int switchtec_dma_create(struct pci_dev *pdev)
 	chan_cnt = readl(swdma_dev->bar + SWITCHTEC_REG_CHAN_CNT);
 	if (!chan_cnt) {
 		pci_err(pdev, "No channel configured.\n");
-		rc = -ENXIO;
-		goto err_exit;
+		goto err_enxio;
 	}
 
 	chan_cnt = switchtec_dma_chans_enumerate(swdma_dev, pdev, chan_cnt);
 	if (chan_cnt < 0) {
 		pci_err(pdev, "Failed to enumerate dma channels: %d\n",
 			chan_cnt);
-		rc = -ENXIO;
-		goto err_exit;
+		goto err_enxio;
 	}
 
 	swdma_dev->chan_cnt = chan_cnt;
@@ -1329,6 +1331,10 @@ static int switchtec_dma_create(struct pci_dev *pdev)
 
 	return 0;
 
+err_enxio:
+	rc = -ENXIO;
+	goto err_exit;
+
 err_chans_release_exit:
 	switchtec_dma_chans_disable(pdev, swdma_dev);
 	switchtec_dma_chans_release(pdev, swdma_dev);
@@ -1339,6 +1345,7 @@ err_exit:
 		pci_free_irq(pdev, swdma_dev->chan_status_irq, swdma_dev);
 
 	iounmap(swdma_dev->bar);
+err_free:
 	kfree(swdma_dev);
 	return rc;
 }
