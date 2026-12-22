@@ -11,6 +11,7 @@
 
 #include <linux/bitfield.h>
 #include <linux/interrupt.h>
+#include <linux/workqueue.h>
 #include <linux/soc/amlogic/meson-canvas.h>
 
 #include <drm/drm_atomic.h>
@@ -37,7 +38,9 @@
 struct meson_crtc {
 	struct drm_crtc base;
 	struct drm_pending_vblank_event *event;
-	/* Serialize commit programming with IRQ removal. */
+	struct drm_atomic_commit *stalled;
+	struct work_struct release_work;
+	/* Serialize commit programming and timeout recovery with IRQ removal. */
 	struct mutex hw_lock;
 	struct meson_drm *priv;
 	void (*enable_osd1)(struct meson_drm *priv);
@@ -229,6 +232,53 @@ static void meson_crtc_flush_osd(struct meson_drm *priv, unsigned int index)
 			    priv->io_base + _REG(OSD2_BLEND_SRC_CTRL));
 }
 
+static void meson_crtc_release_work(struct work_struct *work)
+{
+	struct meson_crtc *meson_crtc = container_of(work, struct meson_crtc, release_work);
+	struct drm_crtc *crtc = &meson_crtc->base;
+	struct drm_atomic_commit *state;
+
+	spin_lock_irq(&crtc->dev->event_lock);
+	state = meson_crtc->stalled;
+	if (state && completion_done(&state->crtcs[drm_crtc_index(crtc)].commit->flip_done))
+		meson_crtc->stalled = NULL;
+	else
+		state = NULL;
+	spin_unlock_irq(&crtc->dev->event_lock);
+
+	if (state)
+		drm_atomic_commit_put(state);
+}
+
+static void meson_crtc_wait_for_flip(struct drm_crtc *crtc, struct drm_atomic_commit *state,
+				     struct drm_crtc_commit *commit)
+{
+	struct drm_device *dev = state->dev;
+	struct meson_crtc *meson_crtc = to_meson_crtc(crtc);
+	struct drm_atomic_commit *prev = NULL;
+
+	if (!commit || wait_for_completion_timeout(&commit->flip_done, 10 * HZ))
+		return;
+
+	drm_err(dev, "[CRTC:%d:%s] flip_done timed out\n", crtc->base.id, crtc->name);
+
+	mutex_lock(&meson_crtc->hw_lock);
+	spin_lock_irq(&dev->event_lock);
+	if (!meson_crtc->irq_removed && meson_crtc->event &&
+	    meson_crtc->event->base.completion == &commit->flip_done) {
+		/* The previous release work may not have run yet. */
+		prev = meson_crtc->stalled;
+		meson_crtc->stalled = drm_atomic_commit_get(state);
+		if (!READ_ONCE(meson_crtc->vsync_disabled))
+			meson_venc_enable_vsync(meson_crtc->priv);
+	}
+	spin_unlock_irq(&dev->event_lock);
+	mutex_unlock(&meson_crtc->hw_lock);
+
+	if (prev)
+		drm_atomic_commit_put(prev);
+}
+
 static void meson_crtc_send_state_event(struct drm_crtc_state *state)
 {
 	struct drm_crtc *crtc = state->crtc;
@@ -244,7 +294,7 @@ static void meson_crtc_send_state_event(struct drm_crtc_state *state)
 void meson_crtc_commit_tail(struct drm_atomic_commit *state)
 {
 	struct drm_device *dev = state->dev;
-	struct drm_crtc_state *new;
+	struct drm_crtc_state *old, *new;
 	struct drm_crtc *crtc;
 	int i;
 
@@ -268,7 +318,8 @@ void meson_crtc_commit_tail(struct drm_atomic_commit *state)
 
 	drm_atomic_helper_fake_vblank(state);
 	drm_atomic_helper_commit_hw_done(state);
-	drm_atomic_helper_wait_for_flip_done(dev, state);
+	for_each_old_crtc_in_state(state, crtc, old, i)
+		meson_crtc_wait_for_flip(crtc, state, old->commit);
 	drm_atomic_helper_cleanup_planes(dev, state);
 }
 
@@ -284,6 +335,8 @@ static void meson_crtc_send_pending_event(struct drm_crtc *crtc)
 	if (!meson_crtc->event)
 		return;
 
+	if (meson_crtc->stalled)
+		schedule_work(&meson_crtc->release_work);
 	drm_crtc_send_vblank_event(crtc, meson_crtc->event);
 	drm_crtc_vblank_put(crtc);
 	meson_crtc->event = NULL;
@@ -394,6 +447,7 @@ void meson_crtc_free_irq(void *data)
 	meson_crtc_send_pending_event(priv->crtc);
 	spin_unlock_irq(&priv->drm->event_lock);
 	mutex_unlock(&meson_crtc->hw_lock);
+	flush_work(&meson_crtc->release_work);
 }
 
 static void meson_crtc_atomic_disable(struct drm_crtc *crtc,
@@ -890,6 +944,8 @@ void meson_crtc_irq(struct meson_drm *priv)
 
 	spin_lock_irqsave(&priv->drm->event_lock, flags);
 	if (event) {
+		if (meson_crtc->stalled)
+			schedule_work(&meson_crtc->release_work);
 		drm_crtc_send_vblank_event(priv->crtc, event);
 		drm_crtc_vblank_put(priv->crtc);
 	}
@@ -904,6 +960,7 @@ int meson_crtc_alloc(struct meson_drm *priv)
 	if (!meson_crtc)
 		return -ENOMEM;
 
+	INIT_WORK(&meson_crtc->release_work, meson_crtc_release_work);
 	meson_crtc->priv = priv;
 	priv->crtc = &meson_crtc->base;
 
