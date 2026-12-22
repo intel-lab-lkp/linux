@@ -210,7 +210,9 @@ static void psb_driver_unload(struct drm_device *dev)
 		dev_priv->sgx_reg = NULL;
 	}
 	if (dev_priv->aux_reg) {
-		iounmap(dev_priv->aux_reg);
+		/* Without an aux VDC device, aux_reg aliases vdc_reg. */
+		if (dev_priv->aux_pdev)
+			iounmap(dev_priv->aux_reg);
 		dev_priv->aux_reg = NULL;
 	}
 	pci_dev_put(dev_priv->aux_pdev);
