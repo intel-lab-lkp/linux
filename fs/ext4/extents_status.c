@@ -1954,6 +1954,8 @@ static int es_do_reclaim_extents(struct ext4_inode_info *ei, ext4_lblk_t end,
 			goto next;
 		}
 
+		if (tree->cache_es == es)
+			tree->cache_es = NULL;
 		rb_erase(&es->rb_node, &tree->root);
 		ext4_es_free_extent(inode, es);
 		(*nr_shrunk)++;
@@ -1988,7 +1990,6 @@ static int es_reclaim_extents(struct ext4_inode_info *ei, int *nr_to_scan)
 	    start != 0)
 		es_do_reclaim_extents(ei, start - 1, nr_to_scan, &nr_shrunk);
 
-	ei->i_es_tree.cache_es = NULL;
 	return nr_shrunk;
 }
 

@@ -1575,6 +1575,68 @@ test_es_shrinker_skips_precached_inode_until_last_resort(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, ctx->ei->i_es_shk_nr, 0U);
 }
 
+static void test_es_shrinker_preserves_unreclaimed_cache_es(struct kunit *test)
+{
+	struct es_test_ctx *ctx = test->priv;
+	struct inode *inode = &ctx->ei->vfs_inode;
+	struct shrink_control sc;
+	struct extent_status es;
+	struct extent_status *cached;
+	unsigned long shrunk;
+	static const struct expected_es remaining[] = {
+		{ .lblk = 30, .len = 2, .pblk = 300,
+		  .type = EXTENT_STATUS_WRITTEN },
+	};
+
+	/*
+	 * Insert [20, 22), [30, 32), and [10, 12) last so cache_es points to
+	 * [10, 12).  Mark [30, 32) and [10, 12) as REFERENCED right after each
+	 * insert so both survive their first scan.
+	 */
+	es_insert_extent(inode, 20, 2, 200, EXTENT_STATUS_WRITTEN, false);
+	es_insert_extent(inode, 30, 2, 300, EXTENT_STATUS_WRITTEN, false);
+	KUNIT_ASSERT_EQ(test,
+			ext4_es_lookup_extent(inode, 30, NULL, &es, NULL), 1);
+	es_insert_extent(inode, 10, 2, 100, EXTENT_STATUS_WRITTEN, false);
+	KUNIT_ASSERT_EQ(test,
+			ext4_es_lookup_extent(inode, 10, NULL, &es, NULL), 1);
+
+	cached = ctx->ei->i_es_tree.cache_es;
+	KUNIT_ASSERT_NOT_NULL(test, cached);
+	KUNIT_ASSERT_EQ(test, cached->es_lblk, 10U);
+	KUNIT_ASSERT_TRUE(test, ext4_es_is_referenced(cached));
+
+	/*
+	 * Scan 1: visits [10, 12) (cache_es itself), clears REFERENCED without
+	 * reclaiming it (nr_shrunk == 0). cache_es must be preserved.
+	 */
+	sc = (struct shrink_control){ .nr_to_scan = 1 };
+	shrunk = es_shrinker_scan(ctx, &sc);
+	KUNIT_EXPECT_EQ(test, shrunk, 0UL);
+	KUNIT_EXPECT_PTR_EQ(test, ctx->ei->i_es_tree.cache_es, cached);
+
+	/*
+	 * Scan 2: reclaims unrelated cold [20, 22). cache_es must survive.
+	 */
+	sc = (struct shrink_control){ .nr_to_scan = 1 };
+	shrunk = es_shrinker_scan(ctx, &sc);
+	KUNIT_EXPECT_EQ(test, shrunk, 1UL);
+	KUNIT_EXPECT_EQ(test, ctx->ei->i_es_shk_nr, 2U);
+	KUNIT_EXPECT_PTR_EQ(test, ctx->ei->i_es_tree.cache_es, cached);
+
+	/*
+	 * Scan 3: ages [30, 32) and wraps around to reclaim [10, 12).
+	 * cache_es must be cleared even while shrinkable [30, 32) remains
+	 * in the tree (i_es_shk_nr == 1).
+	 */
+	sc = (struct shrink_control){ .nr_to_scan = 2 };
+	shrunk = es_shrinker_scan(ctx, &sc);
+	KUNIT_EXPECT_EQ(test, shrunk, 1UL);
+	KUNIT_EXPECT_NULL(test, ctx->ei->i_es_tree.cache_es);
+	KUNIT_EXPECT_EQ(test, ctx->ei->i_es_shk_nr, 1U);
+	assert_es_tree(test, inode, remaining, ARRAY_SIZE(remaining));
+}
+
 static void test_es_seq_shrinker_info_show_formats_stats(struct kunit *test)
 {
 	struct es_test_ctx *ctx = test->priv;
@@ -1630,6 +1692,7 @@ static struct kunit_case extents_status_test_cases[] = {
 	KUNIT_CASE(test_es_shrinker_ages_referenced_and_keeps_delayed),
 	KUNIT_CASE(test_es_shrinker_cursor_advances_and_wraps_around),
 	KUNIT_CASE(test_es_shrinker_skips_precached_inode_until_last_resort),
+	KUNIT_CASE(test_es_shrinker_preserves_unreclaimed_cache_es),
 	KUNIT_CASE(test_es_seq_shrinker_info_show_formats_stats),
 	{}
 };
