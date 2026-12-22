@@ -1,0 +1,60 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/iio/magnetometer/bosch,bmm350.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Bosch BMM350 three-axis magnetometer
+
+maintainers:
+  - Jakkapong Saksrisuwan <me@jakkapong.dev>
+
+description: |
+  The BMM350 is a three-axis magnetometer with an I2C interface and one
+  interrupt pin. The I2C address is 0x14 when the ADSEL pin is low and 0x15
+  when it is high.
+  Datasheet at:
+  https://www.bosch-sensortec.com/media/boschsensortec/downloads/datasheets/bst-bmm350-ds001.pdf
+
+properties:
+  compatible:
+    const: bosch,bmm350
+
+  reg:
+    enum: [0x14, 0x15]
+
+  interrupts:
+    maxItems: 1
+    description: Interrupt pin (INT), which signals that new data is ready
+
+  vdd-supply:
+    description: Main analog and digital supply (VDD)
+
+  vddio-supply:
+    description: Digital interface supply (VDDIO)
+
+required:
+  - compatible
+  - reg
+  - vdd-supply
+  - vddio-supply
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/interrupt-controller/irq.h>
+
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        magnetometer@14 {
+            compatible = "bosch,bmm350";
+            reg = <0x14>;
+            interrupt-parent = <&gpio1>;
+            interrupts = <4 IRQ_TYPE_EDGE_RISING>;
+            vdd-supply = <&vdd>;
+            vddio-supply = <&vddio>;
+        };
+    };
