@@ -1910,8 +1910,6 @@ static inline int rvt_qp_is_avail(
 	u32 avail;
 	u32 reserved_used;
 
-	/* see rvt_qp_wqe_unreserve() */
-	smp_mb__before_atomic();
 	if (unlikely(reserved_op)) {
 		/* see rvt_qp_wqe_unreserve() */
 		reserved_used = atomic_read(&qp->s_reserved_used);
