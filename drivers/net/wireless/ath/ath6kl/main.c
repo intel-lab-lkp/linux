@@ -69,6 +69,15 @@ static void ath6kl_add_new_sta(struct ath6kl_vif *vif, u8 *mac, u16 aid,
 	free_slot = aid - 1;
 
 	sta = &ar->sta_list[free_slot];
+
+	/*
+	 * Until now the slot points to the interface of its last station, so
+	 * set this up before the MAC address marks the slot as used.
+	 */
+	aggr_conn_init(vif, vif->aggr_cntxt, sta->aggr_conn);
+	/* pairs with smp_rmb() in ath6kl_cleanup_vif_stas() */
+	smp_wmb();
+
 	memcpy(sta->mac, mac, ETH_ALEN);
 	if (ielen <= ATH6KL_MAX_IE)
 		memcpy(sta->wpa_ie, wpaie, ielen);
@@ -80,7 +89,6 @@ static void ath6kl_add_new_sta(struct ath6kl_vif *vif, u8 *mac, u16 aid,
 
 	ar->sta_list_index = ar->sta_list_index | (1 << free_slot);
 	ar->ap_stats.sta[free_slot].aid = cpu_to_le32(aid);
-	aggr_conn_init(vif, vif->aggr_cntxt, sta->aggr_conn);
 }
 
 static void ath6kl_sta_cleanup(struct ath6kl *ar, u8 i)
@@ -144,6 +152,37 @@ static u8 ath6kl_remove_sta(struct ath6kl *ar, u8 *mac, u16 reason)
 	}
 
 	return removed;
+}
+
+/*
+ * Remove the stations that an interface leaves in the table. Their
+ * aggregation state points to the interface, and its timer uses it. The
+ * receive path has to be done with the interface.
+ */
+void ath6kl_cleanup_vif_stas(struct ath6kl_vif *vif)
+{
+	struct ath6kl *ar = vif->ar;
+	struct ath6kl_sta *sta;
+	u8 i;
+
+	for (i = 0; i < AP_MAX_NUM_STA; i++) {
+		sta = &ar->sta_list[i];
+
+		if (is_zero_ether_addr(sta->mac))
+			continue;
+
+		/* pairs with smp_wmb() in ath6kl_add_new_sta() */
+		smp_rmb();
+		if (sta->aggr_conn->dev == vif->ndev)
+			ath6kl_sta_cleanup(ar, i);
+	}
+
+	/* if no more associated STAs, empty the mcast PS q */
+	if (ar->sta_list_index == 0) {
+		spin_lock_bh(&ar->mcastpsq_lock);
+		skb_queue_purge(&ar->mcastpsq);
+		spin_unlock_bh(&ar->mcastpsq_lock);
+	}
 }
 
 enum htc_endpoint_id ath6kl_ac2_endpoint_id(void *devt, u8 ac)

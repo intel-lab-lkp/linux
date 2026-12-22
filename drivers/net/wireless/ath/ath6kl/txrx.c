@@ -1842,10 +1842,12 @@ void aggr_reset_state(struct aggr_info_conn *aggr_conn)
 	if (!aggr_conn)
 		return;
 
-	if (aggr_conn->timer_scheduled) {
-		timer_delete_sync(&aggr_conn->timer);
-		aggr_conn->timer_scheduled = false;
-	}
+	/*
+	 * The handler clears timer_scheduled before it may arm the timer
+	 * again, so the flag does not tell whether the timer can still run.
+	 */
+	timer_delete_sync(&aggr_conn->timer);
+	aggr_conn->timer_scheduled = false;
 
 	for (tid = 0; tid < NUM_OF_TIDS; tid++)
 		aggr_delete_tid_state(aggr_conn, tid);

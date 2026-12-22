@@ -1886,7 +1886,6 @@ void ath6kl_init_hw_restart(struct ath6kl *ar)
 void ath6kl_stop_txrx(struct ath6kl *ar)
 {
 	struct ath6kl_vif *vif, *tmp_vif;
-	int i;
 
 	set_bit(DESTROY_IN_PROGRESS, &ar->flag);
 
@@ -1897,9 +1896,6 @@ void ath6kl_stop_txrx(struct ath6kl *ar)
 	 */
 	down(&ar->sem);
 	up(&ar->sem);
-
-	for (i = 0; i < AP_MAX_NUM_STA; i++)
-		aggr_reset_state(ar->sta_list[i].aggr_conn);
 
 	/*
 	 * Interfaces are added and deleted with RTNL held. Holding it here

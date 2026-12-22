@@ -3734,6 +3734,12 @@ void ath6kl_cfg80211_vif_cleanup(struct ath6kl_vif *vif)
 	struct ath6kl *ar = vif->ar;
 	struct ath6kl_mc_filter *mc_filter, *tmp;
 
+	/* their handlers use the interface */
+	timer_shutdown_sync(&vif->disconnect_timer);
+	timer_shutdown_sync(&vif->sched_scan_timer);
+
+	/* the stations use the aggregation state of the interface */
+	ath6kl_cleanup_vif_stas(vif);
 	aggr_module_destroy(vif->aggr_cntxt);
 
 	/* a pending channel report is not for the next user of the index */
