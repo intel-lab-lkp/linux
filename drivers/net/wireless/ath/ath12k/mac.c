@@ -4850,11 +4850,19 @@ static void ath12k_mac_bss_info_changed(struct ath12k *ar,
 			struct ath12k_link_vif *arvif_itr;
 
 			list_for_each_entry(arvif_itr, &ar->arvifs, list) {
+				struct ieee80211_bss_conf *itr_conf;
+
 				if (!arvif_itr->is_csa_in_progress)
 					continue;
 
-				ath12k_wmi_vdev_params_up(ar, arvif, tx_arvif,
-							  info, ahvif->aid);
+				itr_conf = ath12k_mac_get_link_bss_conf(arvif_itr);
+				if (!itr_conf ||
+				    ath12k_mac_get_tx_arvif(arvif_itr, itr_conf) != tx_arvif)
+					continue;
+
+				ath12k_wmi_vdev_params_up(ar, arvif_itr, tx_arvif,
+							  itr_conf,
+							  arvif_itr->ahvif->aid);
 				arvif_itr->is_csa_in_progress = false;
 			}
 		}
