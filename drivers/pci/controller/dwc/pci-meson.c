@@ -9,6 +9,7 @@
 #include <linux/clk.h>
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
+#include <linux/of.h>
 #include <linux/pci.h>
 #include <linux/platform_device.h>
 #include <linux/reset.h>
@@ -57,6 +58,11 @@ struct meson_pcie_clk_res {
 struct meson_pcie_rc_reset {
 	struct reset_control *port;
 	struct reset_control *apb;
+};
+
+struct meson_pcie_of_data {
+	u8 n_fts;		/* N_FTS for Gen1 and Gen2 */
+	u8 l0s_exit_latency;	/* LNKCAP L0SEL that covers n_fts */
 };
 
 struct meson_pcie {
@@ -361,10 +367,15 @@ static const struct dw_pcie_ops dw_pcie_ops = {
 
 static int meson_pcie_probe(struct platform_device *pdev)
 {
+	const struct meson_pcie_of_data *data;
 	struct device *dev = &pdev->dev;
 	struct dw_pcie *pci;
 	struct meson_pcie *mp;
 	int ret;
+
+	data = of_device_get_match_data(dev);
+	if (!data)
+		return -EINVAL;
 
 	mp = devm_kzalloc(dev, sizeof(*mp), GFP_KERNEL);
 	if (!mp)
@@ -373,6 +384,9 @@ static int meson_pcie_probe(struct platform_device *pdev)
 	pci = &mp->pci;
 	pci->dev = dev;
 	pci->ops = &dw_pcie_ops;
+	pci->n_fts[0] = data->n_fts; /* Gen1 */
+	pci->n_fts[1] = data->n_fts; /* Gen2 */
+	pci->l0s_exit_latency = data->l0s_exit_latency;
 	pci->pp.ops = &meson_pcie_host_ops;
 	pci->num_lanes = 1;
 
@@ -441,12 +455,21 @@ static void meson_pcie_remove(struct platform_device *pdev)
 	meson_pcie_power_off(mp);
 }
 
+/* With the default N_FTS of 44 the link can drop with L0s and L1 on */
+static const struct meson_pcie_of_data meson_pcie_data = {
+	.n_fts = 255,
+	/* More than 4 us: 255 FTS take 4.08 us at 2.5 GT/s */
+	.l0s_exit_latency = 0x7,
+};
+
 static const struct of_device_id meson_pcie_of_match[] = {
 	{
 		.compatible = "amlogic,axg-pcie",
+		.data = &meson_pcie_data,
 	},
 	{
 		.compatible = "amlogic,g12a-pcie",
+		.data = &meson_pcie_data,
 	},
 	{},
 };
