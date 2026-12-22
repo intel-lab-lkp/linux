@@ -6,6 +6,7 @@
  */
 
 #include <linux/blkdev.h>
+#include <linux/completion.h>
 #include <linux/device-mapper.h>
 #include <linux/delay.h>
 #include <linux/fs.h>
@@ -15,6 +16,7 @@
 #include <linux/list_bl.h>
 #include <linux/mempool.h>
 #include <linux/module.h>
+#include <linux/refcount.h>
 #include <linux/slab.h>
 #include <linux/vmalloc.h>
 #include <linux/log2.h>
@@ -79,6 +81,13 @@ struct dm_snapshot {
 	int active;
 
 	atomic_t pending_exceptions_count;
+
+	/*
+	 * Pin snapshot against teardown while snapshot_resume() operates
+	 * on a merging snapshot outside _origins_lock.
+	 */
+	refcount_t resume_users;
+	struct completion resume_done;
 
 	spinlock_t pe_allocation_lock;
 
@@ -619,6 +628,9 @@ static void unregister_snapshot(struct dm_snapshot *s)
 	}
 
 	up_write(&_origins_lock);
+
+	if (!refcount_dec_and_test(&s->resume_users))
+		wait_for_completion(&s->resume_done);
 }
 
 /*
@@ -1316,6 +1328,8 @@ static int snapshot_ctr(struct dm_target *ti, unsigned int argc, char **argv)
 	s->snapshot_overflowed = 0;
 	s->active = 0;
 	atomic_set(&s->pending_exceptions_count, 0);
+	refcount_set(&s->resume_users, 1);
+	init_completion(&s->resume_done);
 	spin_lock_init(&s->pe_allocation_lock);
 	s->exception_start_sequence = 0;
 	s->exception_complete_sequence = 0;
@@ -2248,11 +2262,17 @@ static void snapshot_resume(struct dm_target *ti)
 		if (snap_merging)
 			origin_md = dm_table_get_md(snap_merging->ti->table);
 	}
-	if (origin_md == dm_table_get_md(ti->table))
+	if (origin_md == dm_table_get_md(ti->table)) {
 		origin_md = NULL;
+		snap_merging = NULL;
+	}
 	if (origin_md) {
-		if (dm_hold(origin_md))
+		if (dm_hold(origin_md)) {
 			origin_md = NULL;
+			snap_merging = NULL;
+		} else if (snap_merging) {
+			refcount_inc(&snap_merging->resume_users);
+		}
 	}
 
 	up_read(&_origins_lock);
@@ -2282,6 +2302,8 @@ static void snapshot_resume(struct dm_target *ti)
 		if (must_restart_merging)
 			start_merge(snap_merging);
 		dm_internal_resume_fast(origin_md);
+		if (snap_merging && refcount_dec_and_test(&snap_merging->resume_users))
+			complete(&snap_merging->resume_done);
 		dm_put(origin_md);
 	}
 
