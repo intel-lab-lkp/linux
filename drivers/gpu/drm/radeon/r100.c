@@ -2864,7 +2864,7 @@ static void r100_mc_init(struct radeon_device *rdev)
 
 	r100_vram_get_type(rdev);
 	r100_vram_init_sizes(rdev);
-	base = rdev->mc.aper_base;
+	base = pci_bus_address(rdev->pdev, 0);
 	if (rdev->flags & RADEON_IS_IGP)
 		base = (RREG32(RADEON_NB_TOM) & 0xffff) << 16;
 	radeon_vram_location(rdev, &rdev->mc, base);
