@@ -10646,6 +10646,12 @@ static int __ufshcd_wl_resume(struct ufs_hba *hba, enum ufs_pm_op pm_op)
 {
 	int ret;
 	enum uic_link_state old_link_state = hba->uic_link_state;
+	enum ufshcd_state state = READ_ONCE(hba->ufshcd_state);
+
+	/* Fail retries fast while runtime_error is 0; fatal EH recovers PM. */
+	if (state == UFSHCD_STATE_EH_SCHEDULED_FATAL ||
+	    state == UFSHCD_STATE_ERROR)
+		return -EIO;
 
 	WRITE_ONCE(hba->pm_op_in_progress, true);
 
@@ -10744,6 +10750,8 @@ out:
 	if (!ret)
 		ufshcd_clk_gating_resume(hba);
 	WRITE_ONCE(hba->pm_op_in_progress, false);
+	if (ret)
+		ufshcd_force_error_recovery(hba);
 
 	return ret;
 }
