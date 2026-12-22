@@ -180,11 +180,8 @@ static inline void __flow_flag_clear(struct mlx5e_tc_flow *flow, unsigned long f
 
 static inline bool __flow_flag_test(struct mlx5e_tc_flow *flow, unsigned long flag)
 {
-	bool ret = test_bit(flag, &flow->flags);
-
-	/* Read fields of flow structure only after checking flags. */
-	smp_mb__after_atomic();
-	return ret;
+	/* Pair with the barrier before the writer sets the flag. */
+	return test_bit_acquire(flag, &flow->flags);
 }
 
 #define flow_flag_test(flow, flag) __flow_flag_test(flow,		\
