@@ -169,8 +169,9 @@ impl Chipset {
         }
     }
 
-    /// Returns the address range of the PCI config mirror space.
-    pub(crate) fn pci_config_mirror_range(self) -> Range<u32> {
+    /// Returns the address range of the PCI config mirror space, or [`None`] if
+    /// the chipset does not use it.
+    pub(crate) fn pci_config_mirror_range(self) -> Option<Range<u32>> {
         hal::gpu_hal(self).pci_config_mirror_range()
     }
 
@@ -437,6 +438,7 @@ impl PinnedDrop for GspResources<'_> {
                     gsp_falcon: &*this.gsp_falcon,
                     sec2_falcon: &*this.sec2_falcon,
                     fsp: this.fsp.as_mut(),
+                    timer: &*this.timer,
                     vgpu: &*this.vgpu,
                 },
                 bundle,
@@ -510,6 +512,7 @@ impl<'gpu> Gpu<'gpu> {
                     gsp_falcon,
                     sec2_falcon,
                     fsp: fsp.as_mut(),
+                    timer,
                     vgpu,
                 })?,
             }),
@@ -579,7 +582,7 @@ impl<'gpu> Gpu<'gpu> {
             bar_user <- {
                 let info = &gsp_resources.boot_result.static_info;
                 let pdb_addr = VramAddress::from_raw(info.bar1_pde_base);
-                let bar1_idx = crate::driver::bar1_resource_index(pdev)?;
+                let bar1_idx = crate::driver::GpuBar::Bar1.resource_index(pdev)?;
                 let bar1_size = pdev.resource_len(bar1_idx)?;
 
                 BarUser::new(
