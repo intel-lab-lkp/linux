@@ -306,9 +306,9 @@ static int ds2760_battery_read_status(struct ds2760_device_info *di)
 
 	/* At least some battery monitors (e.g. HP iPAQ) store the battery's
 	 * maximum rated capacity. */
-	if (di->raw[DS2760_RATED_CAPACITY] < ARRAY_SIZE(rated_capacities))
+	if ((u8)di->raw[DS2760_RATED_CAPACITY] < ARRAY_SIZE(rated_capacities))
 		di->rated_capacity = rated_capacities[
-			(unsigned int)di->raw[DS2760_RATED_CAPACITY]];
+			(u8)di->raw[DS2760_RATED_CAPACITY]];
 	else
 		di->rated_capacity = di->raw[DS2760_RATED_CAPACITY] * 10;
 
