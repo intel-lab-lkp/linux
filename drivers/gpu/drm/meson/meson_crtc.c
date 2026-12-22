@@ -10,6 +10,7 @@
  */
 
 #include <linux/bitfield.h>
+#include <linux/interrupt.h>
 #include <linux/soc/amlogic/meson-canvas.h>
 
 #include <drm/drm_atomic.h>
@@ -64,7 +65,7 @@ static void meson_crtc_disable_vblank(struct drm_crtc *crtc)
 	struct meson_crtc *meson_crtc = to_meson_crtc(crtc);
 	struct meson_drm *priv = meson_crtc->priv;
 
-	if (!meson_crtc->vsync_forced) {
+	if (!READ_ONCE(meson_crtc->vsync_forced)) {
 		WRITE_ONCE(meson_crtc->vsync_disabled, true);
 		meson_venc_disable_vsync(priv);
 	}
@@ -252,6 +253,10 @@ static void meson_crtc_reset_planes(struct drm_crtc *crtc, struct drm_atomic_com
 	vd1 = active && priv->viu.vd1_enabled &&
 	       !drm_atomic_get_new_plane_state(state, priv->overlay_plane);
 
+	drm_atomic_helper_disable_planes_on_crtc(drm_atomic_get_old_crtc_state(state, crtc),
+						 false);
+
+	meson_crtc_disable_osd(priv, 0);
 	priv->viu.osd[0].enabled = osd1;
 	priv->viu.osd[0].commit = false;
 	if (priv->osd2_plane) {
@@ -263,6 +268,33 @@ static void meson_crtc_reset_planes(struct drm_crtc *crtc, struct drm_atomic_com
 	priv->viu.vd1_commit = false;
 }
 
+static void meson_crtc_stop_vsync(struct drm_crtc *crtc)
+{
+	struct meson_crtc *meson_crtc = to_meson_crtc(crtc);
+	struct meson_drm *priv = meson_crtc->priv;
+
+	drm_crtc_vblank_off(crtc);
+
+	/* AFBC can keep the VENC interrupt running with vblank off. */
+	spin_lock_irq(&crtc->dev->event_lock);
+	WRITE_ONCE(meson_crtc->vsync_forced, false);
+	if (!READ_ONCE(meson_crtc->vsync_disabled)) {
+		WRITE_ONCE(meson_crtc->vsync_disabled, true);
+		meson_venc_disable_vsync(priv);
+	}
+	readl(priv->io_base + _REG(VENC_INTFLAG));
+	spin_unlock_irq(&crtc->dev->event_lock);
+
+	/* The IRQ may have taken a flip event but not sent it yet. */
+	synchronize_irq(priv->vsync_irq);
+
+	/* Reset any replay already triggered before reusing the AFBC table. */
+	if (meson_vpu_is_compatible(priv, VPU_COMPATIBLE_G12A)) {
+		meson_rdma_stop(priv);
+		meson_rdma_setup(priv);
+	}
+}
+
 static void meson_g12a_crtc_atomic_disable(struct drm_crtc *crtc,
 					   struct drm_atomic_commit *state)
 {
@@ -272,10 +304,10 @@ static void meson_g12a_crtc_atomic_disable(struct drm_crtc *crtc,
 
 	DRM_DEBUG_DRIVER("\n");
 
-	drm_crtc_vblank_off(crtc);
+	meson_crtc_stop_vsync(crtc);
+	meson_crtc_reset_planes(crtc, state);
 
 	spin_lock_irqsave(&priv->drm->event_lock, flags);
-	meson_crtc_reset_planes(crtc, state);
 	meson_crtc_send_pending_event(crtc);
 	spin_unlock_irqrestore(&priv->drm->event_lock, flags);
 
@@ -297,10 +329,10 @@ static void meson_crtc_atomic_disable(struct drm_crtc *crtc,
 
 	DRM_DEBUG_DRIVER("\n");
 
-	drm_crtc_vblank_off(crtc);
+	meson_crtc_stop_vsync(crtc);
+	meson_crtc_reset_planes(crtc, state);
 
 	spin_lock_irqsave(&priv->drm->event_lock, flags);
-	meson_crtc_reset_planes(crtc, state);
 
 	/* Disable VPP Postblend */
 	writel_bits_relaxed(VPP_OSD1_POSTBLEND | VPP_VD1_POSTBLEND |
@@ -438,11 +470,14 @@ static void meson_g12a_crtc_enable_vd1(struct meson_drm *priv)
 void meson_crtc_irq(struct meson_drm *priv)
 {
 	struct meson_crtc *meson_crtc = to_meson_crtc(priv->crtc);
-	struct drm_pending_vblank_event *event = NULL;
+	struct drm_pending_vblank_event *event;
 	unsigned long flags;
-	bool vsync_disabled;
 
 	spin_lock_irqsave(&priv->drm->event_lock, flags);
+	if (READ_ONCE(meson_crtc->vsync_disabled)) {
+		spin_unlock_irqrestore(&priv->drm->event_lock, flags);
+		return;
+	}
 
 	if (meson_vpu_is_compatible(priv, VPU_COMPATIBLE_G12A) &&
 	    priv->viu.osd[1].commit) {
@@ -464,7 +499,7 @@ void meson_crtc_irq(struct meson_drm *priv)
 				priv->afbcd.ops->reset(priv);
 				priv->afbcd.ops->disable(priv);
 			}
-			meson_crtc->vsync_forced = false;
+			WRITE_ONCE(meson_crtc->vsync_forced, false);
 		}
 
 		writel_relaxed(priv->viu.osd_sc_ctrl0,
@@ -504,7 +539,7 @@ void meson_crtc_irq(struct meson_drm *priv)
 			priv->afbcd.ops->reset(priv);
 			priv->afbcd.ops->setup(priv);
 			priv->afbcd.ops->enable(priv);
-			meson_crtc->vsync_forced = true;
+			WRITE_ONCE(meson_crtc->vsync_forced, true);
 		}
 	}
 	priv->viu.osd[0].commit = false;
@@ -778,17 +813,10 @@ void meson_crtc_irq(struct meson_drm *priv)
 	}
 	priv->viu.vd1_commit = false;
 
-	vsync_disabled = READ_ONCE(meson_crtc->vsync_disabled);
 	/* Complete only the event associated with the updates just applied. */
-	if (!vsync_disabled) {
-		event = meson_crtc->event;
-		meson_crtc->event = NULL;
-	}
-
+	event = meson_crtc->event;
+	meson_crtc->event = NULL;
 	spin_unlock_irqrestore(&priv->drm->event_lock, flags);
-
-	if (vsync_disabled)
-		return;
 
 	drm_crtc_handle_vblank(priv->crtc);
 
