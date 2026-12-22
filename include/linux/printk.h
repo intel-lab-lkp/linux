@@ -74,6 +74,7 @@ extern int console_printk[];
 #define default_console_loglevel (console_printk[3])
 
 extern void console_verbose(void);
+void set_console_loglevel_force(int level);
 
 /* strlen("ratelimit") + 1 */
 #define DEVKMSG_STR_MAX_SIZE 10

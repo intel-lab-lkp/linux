@@ -1284,9 +1284,27 @@ module_param(ignore_loglevel, bool, S_IRUGO | S_IWUSR);
 MODULE_PARM_DESC(ignore_loglevel,
 		 "ignore loglevel setting (prints all kernel messages to the console)");
 
+static bool __read_mostly force_minimum_loglevel;
+
+static void clear_force_minimum_loglevel(void)
+{
+	force_minimum_loglevel = false;
+}
+
 static bool suppress_message_printing(int level)
 {
-	return (level >= console_loglevel && !ignore_loglevel);
+	int check_console_loglevel;
+
+	/* ignore_loglevel has historically the highest priority */
+	if (unlikely(ignore_loglevel))
+		return false;
+
+	if (unlikely(force_minimum_loglevel))
+		check_console_loglevel = minimum_console_loglevel;
+	else
+		check_console_loglevel = console_loglevel;
+
+	return level >= check_console_loglevel;
 }
 
 #ifdef CONFIG_BOOT_PRINTK_DELAY
@@ -1741,7 +1759,6 @@ int do_syslog(int type, char __user *buf, int len, int source)
 {
 	struct printk_info info;
 	bool clear = false;
-	static int saved_console_loglevel = LOGLEVEL_DEFAULT;
 	int error;
 
 	error = check_syslog_permissions(type, source);
@@ -1782,16 +1799,11 @@ int do_syslog(int type, char __user *buf, int len, int source)
 		break;
 	/* Disable logging to console */
 	case SYSLOG_ACTION_CONSOLE_OFF:
-		if (saved_console_loglevel == LOGLEVEL_DEFAULT)
-			saved_console_loglevel = console_loglevel;
-		console_loglevel = minimum_console_loglevel;
+		force_minimum_loglevel = true;
 		break;
 	/* Enable logging to console */
 	case SYSLOG_ACTION_CONSOLE_ON:
-		if (saved_console_loglevel != LOGLEVEL_DEFAULT) {
-			console_loglevel = saved_console_loglevel;
-			saved_console_loglevel = LOGLEVEL_DEFAULT;
-		}
+		clear_force_minimum_loglevel();
 		break;
 	/* Set level of messages printed to console */
 	case SYSLOG_ACTION_CONSOLE_LEVEL:
@@ -1799,9 +1811,8 @@ int do_syslog(int type, char __user *buf, int len, int source)
 			return -EINVAL;
 		if (len < minimum_console_loglevel)
 			len = minimum_console_loglevel;
-		console_loglevel = len;
 		/* Implicitly re-enable logging to console */
-		saved_console_loglevel = LOGLEVEL_DEFAULT;
+		set_console_loglevel_force(len);
 		break;
 	/* Number of chars in the log buffer */
 	case SYSLOG_ACTION_SIZE_UNREAD:
@@ -1854,6 +1865,43 @@ SYSCALL_DEFINE3(syslog, int, type, char __user *, buf, int, len)
 {
 	return do_syslog(type, buf, len, SYSLOG_FROM_READER);
 }
+
+#ifdef CONFIG_SYSCTL
+int printk_sysctl_set_loglvl(const struct ctl_table *table, int write,
+			     void *buffer, size_t *lenp, loff_t *ppos)
+{
+	int err;
+
+	if (!write) {
+		if (force_minimum_loglevel) {
+			int val[ARRAY_SIZE(console_printk)] = {
+				minimum_console_loglevel,
+				default_message_loglevel,
+				minimum_console_loglevel,
+				default_console_loglevel,
+			};
+			const struct ctl_table tmp = {
+				.data = val,
+				.maxlen = sizeof(val),
+			};
+
+			return proc_dointvec(&tmp, write, buffer, lenp, ppos);
+		}
+		return proc_dointvec(table, write, buffer, lenp, ppos);
+	}
+
+	err = proc_dointvec(table, write, buffer, lenp, ppos);
+	/*
+	 * Implicitly re-enable logging to console on a successful write.
+	 * Note that ignored non-zero-offset writes under SYSCTL_WRITES_STRICT
+	 * also return 0 with a non-zero *lenp.
+	 */
+	if (!err && *lenp)
+		clear_force_minimum_loglevel();
+
+	return err;
+}
+#endif /* CONFIG_SYSCTL */
 
 /*
  * Special console_lock variants that help to reduce the risk of soft-lockups.
@@ -2521,6 +2569,7 @@ static bool __pr_flush(struct console *con, int timeout_ms, bool reset_on_progre
 static u64 syslog_seq;
 
 static bool __pr_flush(struct console *con, int timeout_ms, bool reset_on_progress) { return true; }
+static void clear_force_minimum_loglevel(void) { }
 
 #endif /* CONFIG_PRINTK */
 
@@ -2769,10 +2818,24 @@ MODULE_PARM_DESC(console_suspend, "suspend console during suspend"
 
 static bool printk_console_no_auto_verbose;
 
+/**
+ * set_console_loglevel_force - update console_loglevel and clear overrides
+ * @level: new console_loglevel value
+ *
+ * Update console_loglevel and clear any temporary loglevel override
+ * (such as SYSLOG_ACTION_CONSOLE_OFF) so @level takes effect immediately.
+ * Note that ignore_loglevel still takes precedence.
+ */
+void set_console_loglevel_force(int level)
+{
+	console_loglevel = level;
+	clear_force_minimum_loglevel();
+}
+
 void console_verbose(void)
 {
 	if (console_loglevel && !printk_console_no_auto_verbose)
-		console_loglevel = CONSOLE_LOGLEVEL_MOTORMOUTH;
+		set_console_loglevel_force(CONSOLE_LOGLEVEL_MOTORMOUTH);
 }
 EXPORT_SYMBOL_GPL(console_verbose);
 

@@ -102,9 +102,9 @@ static void sysrq_handle_loglevel(u8 key)
 {
 	u8 loglevel = key - '0';
 
-	console_loglevel = CONSOLE_LOGLEVEL_DEFAULT;
+	set_console_loglevel_force(CONSOLE_LOGLEVEL_DEFAULT);
 	pr_info("Loglevel set to %u\n", loglevel);
-	console_loglevel = loglevel;
+	set_console_loglevel_force(loglevel);
 }
 static const struct sysrq_key_op sysrq_loglevel_op = {
 	.handler	= sysrq_handle_loglevel,
@@ -373,7 +373,7 @@ static void send_sig_all(int sig)
 static void sysrq_handle_term(u8 key)
 {
 	send_sig_all(SIGTERM);
-	console_loglevel = CONSOLE_LOGLEVEL_DEBUG;
+	set_console_loglevel_force(CONSOLE_LOGLEVEL_DEBUG);
 }
 static const struct sysrq_key_op sysrq_term_op = {
 	.handler	= sysrq_handle_term,
@@ -430,7 +430,7 @@ static const struct sysrq_key_op sysrq_thaw_op = {
 static void sysrq_handle_kill(u8 key)
 {
 	send_sig_all(SIGKILL);
-	console_loglevel = CONSOLE_LOGLEVEL_DEBUG;
+	set_console_loglevel_force(CONSOLE_LOGLEVEL_DEBUG);
 }
 static const struct sysrq_key_op sysrq_kill_op = {
 	.handler	= sysrq_handle_kill,
