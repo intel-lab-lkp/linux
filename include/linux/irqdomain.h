@@ -551,6 +551,8 @@ int irq_domain_xlate_twothreecell(struct irq_domain *d, struct device_node *ctrl
 				  const u32 *intspec, unsigned int intsize,
 				  irq_hw_number_t *out_hwirq, unsigned int *out_type);
 
+int irq_domain_translate(struct irq_domain *d, struct irq_fwspec *fwspec,
+			 irq_hw_number_t *hwirq, unsigned int *type);
 int irq_domain_translate_onecell(struct irq_domain *d, struct irq_fwspec *fwspec,
 				 unsigned long *out_hwirq, unsigned int *out_type);
 int irq_domain_translate_twocell(struct irq_domain *d, struct irq_fwspec *fwspec,

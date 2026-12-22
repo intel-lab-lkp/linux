@@ -28,11 +28,26 @@ static u32 (*acpi_gsi_to_irq_fallback)(u32 gsi);
  */
 int acpi_gsi_to_irq(u32 gsi, unsigned int *irq)
 {
+	unsigned int type = IRQ_TYPE_NONE;
+	struct irq_fwspec fwspec;
+	irq_hw_number_t hwirq;
 	struct irq_domain *d;
 
-	d = irq_find_matching_fwnode(acpi_get_gsi_domain_id(gsi),
-					DOMAIN_BUS_ANY);
-	*irq = irq_find_mapping(d, gsi);
+	fwspec.fwnode = acpi_get_gsi_domain_id(gsi);
+	if (!fwspec.fwnode)
+		return -EINVAL;
+
+	d = irq_find_matching_fwspec(&fwspec, DOMAIN_BUS_ANY);
+	if (!d)
+		return -EINVAL;
+
+	fwspec.param[0] = gsi;
+	fwspec.param_count = 1;
+
+	if (irq_domain_translate(d, &fwspec, &hwirq, &type))
+		return -EINVAL;
+
+	*irq = irq_find_mapping(d, hwirq);
 	/*
 	 * *irq == 0 means no mapping, that should be reported as a
 	 * failure, unless there is an arch-specific fallback handler.
@@ -84,16 +99,13 @@ EXPORT_SYMBOL_GPL(acpi_register_gsi);
  */
 void acpi_unregister_gsi(u32 gsi)
 {
-	struct irq_domain *d;
-	int irq;
+	unsigned int irq;
 
 	if (WARN_ON(acpi_irq_model == ACPI_IRQ_MODEL_GIC && gsi < 16))
 		return;
 
-	d = irq_find_matching_fwnode(acpi_get_gsi_domain_id(gsi),
-				     DOMAIN_BUS_ANY);
-	irq = irq_find_mapping(d, gsi);
-	irq_dispose_mapping(irq);
+	if (acpi_gsi_to_irq(gsi, &irq) == 0)
+		irq_dispose_mapping(irq);
 }
 EXPORT_SYMBOL_GPL(acpi_unregister_gsi);
 

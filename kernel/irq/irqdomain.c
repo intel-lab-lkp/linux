@@ -851,9 +851,9 @@ out:
 }
 EXPORT_SYMBOL_GPL(irq_create_mapping_affinity);
 
-static int irq_domain_translate(struct irq_domain *d,
-				struct irq_fwspec *fwspec,
-				irq_hw_number_t *hwirq, unsigned int *type)
+int irq_domain_translate(struct irq_domain *d,
+			struct irq_fwspec *fwspec,
+			irq_hw_number_t *hwirq, unsigned int *type)
 {
 #ifdef CONFIG_IRQ_DOMAIN_HIERARCHY
 	if (d->ops->translate)
@@ -868,6 +868,7 @@ static int irq_domain_translate(struct irq_domain *d,
 	*hwirq = fwspec->param[0];
 	return 0;
 }
+EXPORT_SYMBOL_GPL(irq_domain_translate);
 
 void of_phandle_args_to_fwspec(struct device_node *np, const u32 *args,
 			       unsigned int count, struct irq_fwspec *fwspec)
