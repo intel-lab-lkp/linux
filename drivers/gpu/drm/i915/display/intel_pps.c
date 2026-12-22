@@ -1583,6 +1583,19 @@ static void pps_init_delays(struct intel_dp *intel_dp)
 	assign_final(power_cycle);
 #undef assign_final
 
+	/*
+	 * The panel specific VBT delays are not available until the panel
+	 * type is known, which can require reading the EDID, i.e. powering
+	 * up the panel. The delays read out from the PPS registers are only
+	 * good for a panel the firmware has powered up itself, some firmware
+	 * programs a tiny power up delay. If the panel is off and we have to
+	 * power it up for the first AUX access, don't wait less than the spec
+	 * limit. intel_pps_init_late() recalculates the delays once the panel
+	 * type is known.
+	 */
+	if (intel_dp->pps.initializing && !pps_delays_valid(&vbt))
+		final->power_up = max(final->power_up, spec.power_up);
+
 	intel_dp->pps.panel_power_up_delay = pps_units_to_msecs(final->power_up);
 	intel_dp->pps.backlight_on_delay = pps_units_to_msecs(final->backlight_on);
 	intel_dp->pps.backlight_off_delay = pps_units_to_msecs(final->backlight_off);
