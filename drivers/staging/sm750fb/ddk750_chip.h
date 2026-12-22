@@ -35,8 +35,6 @@ enum clock_type {
 	MXCLK_PLL,
 	PRIMARY_PLL,
 	SECONDARY_PLL,
-	VGA0_PLL,
-	VGA1_PLL,
 };
 
 struct pll_value {
