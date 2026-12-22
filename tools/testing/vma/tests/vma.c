@@ -681,6 +681,34 @@ static bool test_vma_flags_count(void)
 	return true;
 }
 
+static bool test_vma_iterator_init(void)
+{
+	vma_flags_t vma_flags = mk_vma_flags(VMA_READ_BIT, VMA_WRITE_BIT,
+					     VMA_MAYREAD_BIT, VMA_MAYWRITE_BIT);
+	struct mm_struct mm = {};
+	VMA_ITERATOR(vmi, &mm, 0x5000);
+	VMA_ITERATOR(vmi_clean, &mm, 0);
+	struct vma_iterator vmi_init;
+	struct vm_area_struct *vma;
+
+	vma_iter_init(&vmi_init, &mm, 0x5000);
+	ASSERT_EQ(vmi.mas.index, vmi_init.mas.index);
+	ASSERT_EQ(vmi.mas.last, vmi_init.mas.last);
+
+	vma = alloc_and_link_vma(&mm, 0x4000, 0x8000, 4, vma_flags);
+	vma_set_anonymous(vma);
+
+	ASSERT_EQ(vma_iter_next_range_limit(&vmi, 0x3000), NULL);
+	ASSERT_EQ(vma_iter_next_range_limit(&vmi_init, 0x3000), NULL);
+	ASSERT_EQ(vmi.mas.status, ma_overflow);
+	ASSERT_EQ(vmi.mas.index, vmi_init.mas.index);
+	ASSERT_EQ(vmi.mas.last, vmi_init.mas.last);
+	ASSERT_EQ(vma_iter_addr(&vmi), 0x5000);
+
+	cleanup_mm(&mm, &vmi_clean);
+	return true;
+}
+
 static void run_vma_tests(int *num_tests, int *num_fail)
 {
 	TEST(copy_vma);
@@ -697,4 +725,5 @@ static void run_vma_tests(int *num_tests, int *num_fail)
 	TEST(vma_flags_and);
 	TEST(append_vma_flags);
 	TEST(vma_flags_count);
+	TEST(vma_iterator_init);
 }
