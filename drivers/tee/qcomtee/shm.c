@@ -114,15 +114,72 @@ static int qcomtee_shm_unregister(struct tee_context *ctx, struct tee_shm *shm)
 	return 0;
 }
 
+/*
+ * QTEE takes a memory object as one physically contiguous range. A buffer
+ * above MAX_PAGE_ORDER, e.g. a trusted application image passed to an app
+ * loader, cannot come from the page allocator, so take it from the
+ * contiguous memory allocator.
+ */
+#ifdef CONFIG_CONTIG_ALLOC
+static int qcomtee_shm_alloc_contig(struct tee_shm *shm, size_t size)
+{
+	unsigned long nr_pages = PFN_UP(size);
+	struct page *page;
+	int ret;
+
+	page = alloc_contig_pages(nr_pages, GFP_KERNEL | __GFP_NOWARN,
+				  numa_node_id(), NULL);
+	if (!page)
+		return -ENOMEM;
+
+	shm->kaddr = page_address(page);
+	shm->paddr = page_to_phys(page);
+	shm->size = nr_pages * PAGE_SIZE;
+	memset(shm->kaddr, 0, shm->size);
+
+	ret = qcomtee_shm_register(shm->ctx, shm, NULL, nr_pages,
+				   (unsigned long)shm->kaddr);
+	if (ret) {
+		free_contig_range(page_to_pfn(page), nr_pages);
+		shm->kaddr = NULL;
+	}
+
+	return ret;
+}
+
+static void qcomtee_shm_free_contig(struct tee_shm *shm)
+{
+	qcomtee_shm_unregister(shm->ctx, shm);
+	free_contig_range(PHYS_PFN(shm->paddr), PFN_DOWN(shm->size));
+	shm->kaddr = NULL;
+}
+#else
+static int qcomtee_shm_alloc_contig(struct tee_shm *shm, size_t size)
+{
+	return -ENOMEM;
+}
+
+static void qcomtee_shm_free_contig(struct tee_shm *shm)
+{
+}
+#endif
+
 static int pool_op_alloc(struct tee_shm_pool *pool, struct tee_shm *shm,
 			 size_t size, size_t align)
 {
+	if (get_order(size) > MAX_PAGE_ORDER)
+		return qcomtee_shm_alloc_contig(shm, size);
+
 	return tee_dyn_shm_alloc_helper(shm, size, align, qcomtee_shm_register);
 }
 
 static void pool_op_free(struct tee_shm_pool *pool, struct tee_shm *shm)
 {
-	tee_dyn_shm_free_helper(shm, qcomtee_shm_unregister);
+	/* shm->size is the request rounded up to a page: the same order. */
+	if (get_order(shm->size) > MAX_PAGE_ORDER)
+		qcomtee_shm_free_contig(shm);
+	else
+		tee_dyn_shm_free_helper(shm, qcomtee_shm_unregister);
 }
 
 static void pool_op_destroy_pool(struct tee_shm_pool *pool)
