@@ -273,7 +273,7 @@
 				compatible = "samsung,exynos7885-wakeup-eint",
 					     "samsung,exynos7-wakeup-eint";
 				interrupt-parent = <&gic>;
-				interrupts = <GIC_SPI 130 IRQ_TYPE_LEVEL_HIGH>;
+				interrupts = <GIC_SPI 16 IRQ_TYPE_LEVEL_HIGH>;
 			};
 		};
 
