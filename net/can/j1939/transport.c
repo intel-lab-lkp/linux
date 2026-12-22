@@ -1502,6 +1502,9 @@ j1939_xtp_rx_eoma_one(struct j1939_session *session, struct sk_buff *skb)
 	if (j1939_xtp_rx_cmd_bad_pgn(session, skb))
 		goto out_unlock;
 
+	if (j1939_session_aborted(session))
+		goto out_unlock;
+
 	dat = skb->data;
 
 	if (skcb->addr.type == J1939_ETP)
@@ -1568,6 +1571,9 @@ j1939_xtp_rx_cts_one(struct j1939_session *session, struct sk_buff *skb)
 
 	spin_lock_bh(&session->lock);
 	if (j1939_xtp_rx_cmd_bad_pgn(session, skb))
+		goto out_unlock;
+
+	if (j1939_session_aborted(session))
 		goto out_unlock;
 
 	netdev_dbg(session->priv->ndev, "%s: 0x%p\n", __func__, session);
@@ -1956,6 +1962,9 @@ static void j1939_xtp_rx_dpo_one(struct j1939_session *session,
 	if (j1939_xtp_rx_cmd_bad_pgn(session, skb))
 		goto out_unlock;
 
+	if (j1939_session_aborted(session))
+		goto out_unlock;
+
 	netdev_dbg(session->priv->ndev, "%s: 0x%p\n", __func__, session);
 
 	/* transmitted without problems */
@@ -2006,6 +2015,9 @@ static void j1939_xtp_rx_dat_one(struct j1939_session *session,
 	int packet;
 
 	spin_lock_bh(&session->lock);
+	if (j1939_session_aborted(session))
+		goto out_unlock;
+
 	skcb = j1939_skb_to_cb(skb);
 	dat = skb->data;
 	if (skb->len != 8) {
