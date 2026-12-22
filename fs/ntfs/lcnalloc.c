@@ -20,6 +20,31 @@
 #include "ntfs.h"
 
 /*
+ * Clear the bitmap bits of the clusters described by @rl and return the number
+ * of clusters freed in @nr_freed, without adding them to the free clusters.
+ */
+static int ntfs_clear_rl_bits(struct ntfs_volume *vol,
+			      const struct runlist_element *rl, s64 *nr_freed)
+{
+	int ret = 0;
+
+	*nr_freed = 0;
+	for (; rl && rl->length; rl++) {
+		int err;
+
+		if (rl->lcn < 0)
+			continue;
+		err = ntfs_bitmap_clear_run(vol->lcnbmp_ino, rl->lcn,
+					    rl->length);
+		if (likely(!err))
+			*nr_freed += rl->length;
+		else if (!ret || ret == -ENOMEM)
+			ret = err;
+	}
+	return ret;
+}
+
+/*
  * ntfs_cluster_free_from_rl_nolock - free clusters from runlist
  * @vol:	mounted ntfs volume on which to free the clusters
  * @rl:		runlist describing the clusters to free
@@ -36,9 +61,8 @@
 int ntfs_cluster_free_from_rl_nolock(struct ntfs_volume *vol,
 		const struct runlist_element *rl)
 {
-	struct inode *lcnbmp_vi = vol->lcnbmp_ino;
-	int ret = 0;
-	s64 nr_freed = 0;
+	s64 nr_freed;
+	int ret;
 
 	ntfs_debug("Entering.");
 	if (!rl)
@@ -47,17 +71,7 @@ int ntfs_cluster_free_from_rl_nolock(struct ntfs_volume *vol,
 	if (!NVolFreeClusterKnown(vol))
 		wait_event(vol->free_waitq, NVolFreeClusterKnown(vol));
 
-	for (; rl->length; rl++) {
-		int err;
-
-		if (rl->lcn < 0)
-			continue;
-		err = ntfs_bitmap_clear_run(lcnbmp_vi, rl->lcn, rl->length);
-		if (likely(!err))
-			nr_freed += rl->length;
-		else if (!ret || ret == -ENOMEM)
-			ret = err;
-	}
+	ret = ntfs_clear_rl_bits(vol, rl, &nr_freed);
 	ntfs_inc_free_clusters(vol, nr_freed);
 	ntfs_debug("Done.");
 	return ret;
@@ -189,7 +203,7 @@ struct runlist_element *ntfs_cluster_alloc(struct ntfs_volume *vol, const s64 st
 {
 	s64 zone_start, zone_end, bmp_pos, bmp_initial_pos, last_read_pos, lcn;
 	s64 prev_lcn = 0, prev_run_len = 0, mft_zone_size;
-	s64 clusters, free_clusters;
+	s64 clusters, taken = 0;
 	loff_t i_size;
 	struct inode *lcnbmp_vi;
 	struct runlist_element *rl = NULL;
@@ -219,14 +233,20 @@ struct runlist_element *ntfs_cluster_alloc(struct ntfs_volume *vol, const s64 st
 
 	if (!NVolFreeClusterKnown(vol))
 		wait_event(vol->free_waitq, NVolFreeClusterKnown(vol));
-	free_clusters = atomic64_read(&vol->free_clusters);
+
+	/*
+	 * Delayed allocation has reserved its clusters already. Reserve the
+	 * others here, so that a buffered write cannot reserve the same free
+	 * clusters while the bitmap search below takes them.
+	 */
+	if (!is_dealloc && ntfs_reserve_clusters(vol, count, false) < 0) {
+		memalloc_nofs_restore(memalloc_flags);
+		return ERR_PTR(-ENOSPC);
+	}
 
 	/* Take the lcnbmp lock for writing. */
 	down_write(&vol->lcnbmp_lock);
-	if (is_dealloc == false)
-		free_clusters -= atomic64_read(&vol->dirty_clusters);
-
-	if (free_clusters < count) {
+	if (is_dealloc && atomic64_read(&vol->free_clusters) < count) {
 		err = -ENOSPC;
 		goto out_restore;
 	}
@@ -416,7 +436,7 @@ struct runlist_element *ntfs_cluster_alloc(struct ntfs_volume *vol, const s64 st
 			need_writeback = 1;
 			ntfs_debug("*byte 0x%x, need_writeback is set.",
 					(unsigned int)*byte);
-			ntfs_dec_free_clusters(vol, 1);
+			taken++;
 			ntfs_set_lcn_empty_bits(vol, index, 1, 1);
 
 			/*
@@ -749,6 +769,15 @@ switch_to_data1_zone:		search_zone = 2;
 	ntfs_debug("After outer while loop.");
 out:
 	ntfs_debug("At out.");
+	/*
+	 * Count what the bitmap search took in one step, after it: lowering
+	 * the free clusters cluster by cluster would make an allocation that
+	 * reserves meanwhile see the delalloc clusters of this one twice.
+	 * A failed delalloc allocation keeps its reservation, which covers
+	 * the clusters until the rollback below has freed them again.
+	 */
+	if (!is_dealloc || !err)
+		ntfs_take_reserved_clusters(vol, taken);
 	/* Add runlist terminator element. */
 	if (likely(rl)) {
 		rl[rlpos].vcn = rl[rlpos - 1].vcn + rl[rlpos - 1].length;
@@ -770,8 +799,6 @@ out:
 			err = -EIO;
 			goto out_restore;
 		}
-		if (is_dealloc == true)
-			ntfs_release_dirty_clusters(vol, rl->length);
 		ntfs_debug("Done.");
 		goto out_restore;
 	}
@@ -780,6 +807,7 @@ out:
 			"Failed to allocate clusters, aborting (error %i).",
 			err);
 	if (rl) {
+		s64 nr_freed;
 		int err2;
 
 		if (err == -ENOSPC)
@@ -787,7 +815,11 @@ out:
 					rl[0].lcn, count - clusters);
 		/* Deallocate all allocated clusters. */
 		ntfs_debug("Attempting rollback...");
-		err2 = ntfs_cluster_free_from_rl_nolock(vol, rl);
+		err2 = ntfs_clear_rl_bits(vol, rl, &nr_freed);
+		if (is_dealloc)
+			ntfs_dec_free_clusters(vol, taken - nr_freed);
+		else
+			ntfs_inc_free_clusters(vol, nr_freed);
 		if (err2) {
 			ntfs_error(vol->sb,
 				"Failed to rollback (error %i). Leaving inconsistent metadata! Unmount and run chkdsk.",
@@ -801,6 +833,9 @@ out:
 				vol->data1_zone_pos);
 
 out_restore:
+	/* Release what the bitmap search did not take. */
+	if (!is_dealloc && taken < count)
+		ntfs_release_dirty_clusters(vol, count - taken);
 	up_write(&vol->lcnbmp_lock);
 	memalloc_nofs_restore(memalloc_flags);
 
@@ -1005,8 +1040,12 @@ s64 __ntfs_cluster_free(struct ntfs_inode *ni, const s64 start_vcn, s64 count,
 		/* Update the total done clusters. */
 		total_freed += to_free;
 	}
-	ntfs_inc_free_clusters(vol, real_freed);
+	/*
+	 * A rollback marks clusters in use again that the failed free has
+	 * cleared but not counted as free yet, so the count stays as it is.
+	 */
 	if (likely(!is_rollback)) {
+		ntfs_inc_free_clusters(vol, real_freed);
 		up_write(&vol->lcnbmp_lock);
 		memalloc_nofs_restore(memalloc_flags);
 	}
@@ -1073,8 +1112,6 @@ err_out:
 			"Failed to rollback (error %i).  Leaving inconsistent metadata!  Unmount and run chkdsk.",
 			(int)delta);
 		NVolSetErrors(vol);
-	} else {
-		ntfs_dec_free_clusters(vol, delta);
 	}
 	up_write(&vol->lcnbmp_lock);
 	memalloc_nofs_restore(memalloc_flags);
