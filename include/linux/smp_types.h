@@ -18,8 +18,9 @@ enum {
 	CSD_TYPE_SYNC		= 0x10,
 	CSD_TYPE_IRQ_WORK	= 0x20,
 	CSD_TYPE_TTWU		= 0x30,
+	IRQ_WORK_LEAVING	= 0x80, /* Not BUSY anymore not yet released */
 
-	CSD_FLAG_TYPE_MASK	= 0xF0,
+	CSD_FLAG_TYPE_MASK	= 0x70,
 };
 
 /*

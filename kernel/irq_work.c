@@ -223,13 +223,30 @@ void irq_work_single(void *arg)
 
 	/*
 	 * Clear the BUSY bit, if set, and return to the free state if no-one
-	 * else claimed it meanwhile.
+	 * else claimed it meanwhile. The LEAVING bit is set in case a waiter
+	 * needs to be woken and stay around with the BUSY bit absent.
+	 * Preemption is disabled to ensure the woken up task does not push us
+	 * away.
 	 */
-	(void)atomic_cmpxchg(&work->node.a_flags, flags, flags & ~IRQ_WORK_BUSY);
+	guard(preempt)();
+	if (!atomic_try_cmpxchg(&work->node.a_flags, &flags,
+				(flags & ~IRQ_WORK_BUSY) | IRQ_WORK_LEAVING))
+		return;
 
 	if ((IS_ENABLED(CONFIG_PREEMPT_RT) && !irq_work_is_hard(work)) ||
-	    !arch_irq_work_has_interrupt())
+	    !arch_irq_work_has_interrupt()) {
+		/*
+		 * First wake the irq_work_sync() waiter. It will spin and wait
+		 * for the LEAVING bit cleared.
+		 */
 		rcuwait_wake_up(&work->irqwait);
+		flags &= ~IRQ_WORK_BUSY;
+		for (;;) {
+			if (atomic_try_cmpxchg(&work->node.a_flags, &flags,
+					       flags & ~IRQ_WORK_LEAVING))
+				return;
+		}
+	}
 }
 
 static void irq_work_run_list(struct llist_head *list)
@@ -298,14 +315,13 @@ void irq_work_sync(struct irq_work *work)
 
 	if ((IS_ENABLED(CONFIG_PREEMPT_RT) && !irq_work_is_hard(work)) ||
 	    !arch_irq_work_has_interrupt()) {
-		rcuwait_wait_event(&work->irqwait, !irq_work_is_busy(work),
-				   TASK_UNINTERRUPTIBLE);
 		/*
-		 * Ensure irq_work_single() does not access @work
-		 * after removing IRQ_WORK_BUSY. It is always
-		 * accessed within a RCU-read section.
+		 * Sleep until IRQ_WORK_BUSY is cleared and the IRQ-work is active.
+		 * Spin until IRQ_WORK_LEAVING which is after the wake and
+		 * irq_work_single() will not touch it anymore.
 		 */
-		synchronize_rcu();
+		rcuwait_wait_event(&work->irqwait, irq_work_not_busy_and_left(work),
+				   TASK_UNINTERRUPTIBLE);
 		return;
 	}
 
@@ -316,7 +332,6 @@ EXPORT_SYMBOL_GPL(irq_work_sync);
 
 static void run_irq_workd(unsigned int cpu)
 {
-	guard(rcu)();
 	irq_work_run_list(this_cpu_ptr(&lazy_list));
 }
 

@@ -44,6 +44,20 @@ static inline bool irq_work_is_busy(struct irq_work *work)
 	return atomic_read(&work->node.a_flags) & IRQ_WORK_BUSY;
 }
 
+static inline bool irq_work_not_busy_and_left(struct irq_work *work)
+{
+	int flag;
+
+	for (;;) {
+		flag = atomic_read(&work->node.a_flags);
+		if (flag & IRQ_WORK_BUSY)
+			return false;
+		if (!(flag & IRQ_WORK_LEAVING))
+			return true;
+		cpu_relax();
+	}
+}
+
 static inline bool irq_work_is_hard(struct irq_work *work)
 {
 	return atomic_read(&work->node.a_flags) & IRQ_WORK_HARD_IRQ;
