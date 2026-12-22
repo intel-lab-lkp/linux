@@ -836,7 +836,7 @@ struct mem_size_stats {
 
 static inline void
 smaps_page_accumulate(struct mem_size_stats *mss, struct folio *folio,
-		      unsigned long size, unsigned long pss, bool dirty,
+		      unsigned long size, u64 pss, bool dirty,
 		      bool locked, bool private)
 {
 	mss->pss += pss;
@@ -1011,45 +1011,73 @@ static void smaps_pte_entry(pte_t *pte, unsigned long addr,
 }
 
 #ifdef CONFIG_TRANSPARENT_HUGEPAGE
+static inline void smaps_account_uniform(struct mem_size_stats *mss,
+					 struct folio *folio, unsigned long nr,
+					 int mapcount, bool dirty, bool locked,
+					 bool exclusive)
+{
+	unsigned long pss = PAGE_SIZE << PSS_SHIFT;
+
+	if (mapcount >= 2)
+		pss /= mapcount;
+	smaps_page_accumulate(mss, folio, nr * PAGE_SIZE, (u64)pss * nr,
+			      dirty, locked, exclusive);
+}
+
 static void smaps_account_pmd(struct mem_size_stats *mss, struct page *page,
 			      bool young, bool dirty, bool locked, bool present)
 {
 	struct folio *folio = page_folio(page);
-	int i, nr = compound_nr(page);
+	unsigned long i, nr = compound_nr(page);
 	unsigned long size = nr * PAGE_SIZE;
-	bool exclusive;
-	int mapcount;
 
 	smaps_account_common(mss, folio, size, young, dirty);
 
 	if (folio_ref_count(folio) == 1 || !present) {
-		smaps_page_accumulate(mss, folio, size, size << PSS_SHIFT,
+		smaps_page_accumulate(mss, folio, size, (u64)size << PSS_SHIFT,
 				      dirty, locked, present);
 		return;
 	}
 
 	if (IS_ENABLED(CONFIG_NO_PAGE_MAPCOUNT)) {
-		mapcount = folio_average_page_mapcount(folio);
-		exclusive = !folio_maybe_mapped_shared(folio);
-	}
+		smaps_account_uniform(mss, folio, nr,
+				      folio_average_page_mapcount(folio),
+				      dirty, locked,
+				      !folio_maybe_mapped_shared(folio));
+	} else {
+		/*
+		 * If a large folio has no sub-page PTE mappings anywhere
+		 * (large <= entire), every sub-page has the same mapcount
+		 * equal to folio_entire_mapcount(). Account the whole folio in
+		 * O(1) without walking every tail struct page.
+		 *
+		 * Because mapcounts are read without holding the folio lock,
+		 * use <= (mirroring folio_average_page_mapcount()) to handle
+		 * transient unlocked races safely.
+		 */
+		if (nr > 1 && folio_test_large(folio)) {
+			int large = folio_large_mapcount(folio);
+			int entire = folio_entire_mapcount(folio);
 
-	/*
-	 * We obtain a snapshot of the mapcount. Without holding the folio lock
-	 * this snapshot can be slightly wrong as we cannot always read the
-	 * mapcount atomically.
-	 */
-	for (i = 0; i < nr; i++, page++) {
-		unsigned long pss = PAGE_SIZE << PSS_SHIFT;
-
-		if (IS_ENABLED(CONFIG_PAGE_MAPCOUNT)) {
-			mapcount = folio_precise_page_mapcount(folio, page);
-			exclusive = mapcount < 2;
+			if (large <= entire) {
+				smaps_account_uniform(mss, folio, nr, entire,
+						      dirty, locked,
+						      entire < 2);
+				return;
+			}
 		}
 
-		if (mapcount >= 2)
-			pss /= mapcount;
-		smaps_page_accumulate(mss, folio, PAGE_SIZE, pss,
-				      dirty, locked, exclusive);
+		/*
+		 * We obtain a snapshot of the mapcount. Without holding the
+		 * folio lock this snapshot can be slightly wrong as we cannot
+		 * always read the mapcount atomically.
+		 */
+		for (i = 0; i < nr; i++, page++) {
+			int mapcount = folio_precise_page_mapcount(folio, page);
+
+			smaps_account_uniform(mss, folio, 1, mapcount,
+					      dirty, locked, mapcount < 2);
+		}
 	}
 }
 
