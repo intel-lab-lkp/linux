@@ -14,18 +14,10 @@ extern void pnv_platform_error_reboot(struct pt_regs *regs, const char *msg) __n
 
 struct pci_dev;
 
-#ifdef CONFIG_PCI
 extern void pnv_pci_init(void);
 extern void pnv_pci_shutdown(void);
-#else
-static inline void pnv_pci_init(void) { }
-static inline void pnv_pci_shutdown(void) { }
-#endif
-
 extern u32 pnv_get_supported_cpuidle_states(void);
-
 extern void pnv_lpc_init(void);
-
 extern void opal_handle_events(void);
 extern bool opal_have_pending_events(void);
 extern void opal_event_shutdown(void);
