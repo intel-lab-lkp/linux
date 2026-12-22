@@ -142,9 +142,10 @@ extern int radeon_bo_create(struct radeon_device *rdev,
 extern int radeon_bo_kmap(struct radeon_bo *bo, void **ptr);
 extern void radeon_bo_kunmap(struct radeon_bo *bo);
 #ifdef CONFIG_PARISC
-void radeon_bo_flush_user_aliases(struct radeon_bo *bo);
+void radeon_bo_flush_user_aliases(struct radeon_bo *bo, bool written_only);
 #else
-static inline void radeon_bo_flush_user_aliases(struct radeon_bo *bo) { }
+static inline void radeon_bo_flush_user_aliases(struct radeon_bo *bo,
+						bool written_only) { }
 #endif
 extern struct radeon_bo *radeon_bo_ref(struct radeon_bo *bo);
 extern void radeon_bo_unref(struct radeon_bo **bo);

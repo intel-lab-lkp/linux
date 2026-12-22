@@ -294,10 +294,11 @@ void radeon_bo_kunmap(struct radeon_bo *bo)
  * radeon_bo_flush_user_aliases - write back and invalidate userspace's
  * cached mappings of a GTT buffer object
  * @bo: buffer object, reserved
+ * @written_only: the GPU only reads @bo
  *
  * Call this before the GPU uses @bo; see flush_mapping_user_aliases().
  */
-void radeon_bo_flush_user_aliases(struct radeon_bo *bo)
+void radeon_bo_flush_user_aliases(struct radeon_bo *bo, bool written_only)
 {
 	struct ttm_buffer_object *tbo = &bo->tbo;
 	struct address_space *mapping = tbo->bdev->dev_mapping;
@@ -313,7 +314,8 @@ void radeon_bo_flush_user_aliases(struct radeon_bo *bo)
 	first = drm_vma_node_start(&tbo->base.vma_node);
 	if (!first)
 		return;
-	flush_mapping_user_aliases(mapping, first, ttm->num_pages, false);
+	flush_mapping_user_aliases(mapping, first, ttm->num_pages,
+				   written_only);
 }
 #endif
 
