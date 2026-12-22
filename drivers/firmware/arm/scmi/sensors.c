@@ -295,9 +295,20 @@ static int iter_intervals_update_state(struct scmi_iterator_state *st,
 	struct device *dev = ((struct scmi_sens_ipriv *)p)->dev;
 	const struct scmi_msg_resp_sensor_list_update_intervals *r = response;
 
+	/* The count below is used to walk the reply, so it has to fit */
+	if (st->rx_len < sizeof(*r))
+		return -EINVAL;
+
 	flags = le32_to_cpu(r->num_intervals_flags);
 	st->num_returned = NUM_INTERVALS_RETURNED(flags);
 	st->num_remaining = NUM_INTERVALS_REMAINING(flags);
+
+	if (st->rx_len < (sizeof(*r) +
+			  sizeof(r->intervals[0]) * st->num_returned)) {
+		dev_err(dev, "Sensor ID:%d advertises too many intervals\n",
+			s->id);
+		return -EINVAL;
+	}
 
 	/*
 	 * Max intervals is not declared previously anywhere so we
