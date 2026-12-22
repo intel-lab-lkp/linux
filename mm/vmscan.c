@@ -6952,10 +6952,14 @@ static void shrink_zones(struct zonelist *zonelist, struct scan_control *sc)
 	/*
 	 * If the number of buffer_heads in the machine exceeds the maximum
 	 * allowed level, force direct reclaim to scan the highmem zone as
-	 * highmem pages could be pinning lowmem pages storing buffer_heads
+	 * highmem pages could be pinning lowmem pages storing buffer_heads.
+	 * Leave requests for ZONE_DMA or ZONE_DMA32 alone: they cannot use
+	 * highmem, and __GFP_HIGHMEM combined with __GFP_DMA or __GFP_DMA32
+	 * is not a valid zone modifier combination for gfp_zone().
 	 */
 	orig_mask = sc->gfp_mask;
-	if (buffer_heads_over_limit) {
+	if (buffer_heads_over_limit &&
+	    !(sc->gfp_mask & (__GFP_DMA | __GFP_DMA32))) {
 		sc->gfp_mask |= __GFP_HIGHMEM;
 		sc->reclaim_idx = gfp_zone(sc->gfp_mask);
 	}
