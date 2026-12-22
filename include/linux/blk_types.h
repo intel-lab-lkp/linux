@@ -451,6 +451,25 @@ enum req_flag_bits {
 #define REQ_NOMERGE_FLAGS \
 	(REQ_NOMERGE | REQ_PREFLUSH | REQ_FUA)
 
+/*
+ * Check if a BIO or request is mergeable based of the operation code. If this
+ * helper returns true for a BIO or a request, this does not necessarilly imply
+ * that the BIO or request can be merged. The final decision on merging also
+ * depends on the BIO or request flags, the use of priority, etc.
+ */
+static inline bool op_is_mergeable(enum req_op op)
+{
+	switch (op) {
+	case REQ_OP_READ:
+	case REQ_OP_WRITE:
+	case REQ_OP_DISCARD:
+	case REQ_OP_SECURE_ERASE:
+		return true;
+	default:
+		return false;
+	}
+}
+
 enum stat_group {
 	STAT_READ,
 	STAT_WRITE,
