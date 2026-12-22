@@ -8780,6 +8780,7 @@ trace_array_create_systems(const char *name, const char *systems,
 	free_tracers(tr);
 	free_tracer_options(tr);
  out_free_tr:
+	free_fgraph_ops(tr);
 	ftrace_free_ftrace_ops(tr);
 	free_trace_buffers(tr);
 	free_cpumask_var(tr->pipe_cpumask);

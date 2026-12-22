@@ -72,6 +72,12 @@ int ftrace_allocate_ftrace_ops(struct trace_array *tr)
 	tr->ops = ops;
 	ops->private = tr;
 
+	if (allocate_fgraph_ops(tr, ops)) {
+		tr->ops = NULL;
+		kfree(ops);
+		return -ENOMEM;
+	}
+
 	return 0;
 }
 
@@ -84,7 +90,6 @@ void ftrace_free_ftrace_ops(struct trace_array *tr)
 int ftrace_create_function_files(struct trace_array *tr,
 				 struct dentry *parent)
 {
-	int ret;
 	/*
 	 * The top level array uses the "global_ops", and the files are
 	 * created on boot up.
@@ -94,12 +99,6 @@ int ftrace_create_function_files(struct trace_array *tr,
 
 	if (!tr->ops)
 		return -EINVAL;
-
-	ret = allocate_fgraph_ops(tr, tr->ops);
-	if (ret) {
-		kfree(tr->ops);
-		return ret;
-	}
 
 	ftrace_create_filter_files(tr, parent);
 
