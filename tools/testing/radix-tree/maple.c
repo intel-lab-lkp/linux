@@ -87,11 +87,9 @@ static noinline void __init check_erase_testset(struct maple_tree *mt)
 					     15003, 15002, 15008, 15012, 15015,
 					   };
 
-
 	void *ptr = &check_erase_testset;
 	void *entry[2] = { ptr, mt };
 	void *root_node;
-
 
 	rcu_register_thread();
 	mt_set_in_rcu(mt);
@@ -106,7 +104,6 @@ static noinline void __init check_erase_testset(struct maple_tree *mt)
 	check_load(mt, set[1], NULL);
 	for (int i = 2; i < 4; i++)
 		erase_check_load(mt, i);
-
 
 	erase_check_erase(mt, 2);
 	erase_check_load(mt, 0);
@@ -190,7 +187,6 @@ static noinline void __init check_erase_testset(struct maple_tree *mt)
 	/* Should not have split. */
 	MT_BUG_ON(mt, !mte_is_leaf(mt->ma_root));
 
-
 	/* Coalesce testing */
 	erase_check_insert(mt, 0);
 	erase_check_insert(mt, 2);
@@ -215,7 +211,6 @@ static noinline void __init check_erase_testset(struct maple_tree *mt)
 		else
 			erase_check_load(mt, i);
 	}
-
 
 	mt_set_non_kernel(1);
 	erase_check_erase(mt, 13); /*6012 */
@@ -351,7 +346,6 @@ int mas_ce2_over_count(struct ma_state *mas_start, struct ma_state *mas_end,
 	unsigned long retry = 0;
 	void *entry;
 	struct ma_state tmp;
-
 
 	/* count slots */
 	memcpy(&tmp, mas_start, sizeof(tmp));
@@ -621,7 +615,6 @@ static noinline void __init check_erase2_testset(struct maple_tree *mt,
 						    true);
 			}
 
-
 			erase_check_store_range(mt, set, i + 1, value);
 			break;
 		case STORE:
@@ -720,7 +713,6 @@ static noinline void __init check_erase2_testset(struct maple_tree *mt,
 		MT_BUG_ON(mt, mtree_load(mas.tree, 0) != NULL);
 	}
 }
-
 
 /* These tests were pulled from KVM tree modifications which failed. */
 static noinline void __init check_erase2_sets(struct maple_tree *mt)
@@ -33699,7 +33691,6 @@ STORE, 140501948112896, 140501948116991,
 	mt_validate(mt);
 	mtree_destroy(mt);
 
-
 	mt_set_non_kernel(99);
 	mt_init_flags(mt, MT_FLAGS_ALLOC_RANGE);
 	check_erase2_testset(mt, set24, ARRAY_SIZE(set24));
@@ -34085,7 +34076,6 @@ static void *rcu_reader_rev(void *ptr)
 	rcu_reader_register(test);
 	toggled = modified = deleted = added = false;
 
-
 	while (!test->stop) {
 		void *entry;
 
@@ -34170,7 +34160,6 @@ static void *rcu_reader_rev(void *ptr)
 				}
 				if (modified)
 					RCU_MT_BUG_ON(test, entry != alt);
-
 
 			} else if (i == reader->flip) {
 				alt = xa_mk_value(index + i +
@@ -34412,7 +34401,6 @@ static void rcu_stress(struct maple_tree *mt, bool forward)
 
 	mt_validate(mt);
 }
-
 
 struct rcu_test_struct {
 	struct maple_tree *mt;		/* the maple tree */
@@ -34735,7 +34723,6 @@ static noinline void __init check_rcu_simulated(struct maple_tree *mt)
 	mas_unlock(&mas_writer);
 	mas_reset(&mas_reader);
 
-
 	/* Overwrite 1/2 the entry */
 	mas_set_range(&mas_writer, target, target + 2);
 	rcu_read_lock();
@@ -34745,7 +34732,6 @@ static noinline void __init check_rcu_simulated(struct maple_tree *mt)
 	mas_unlock(&mas_writer);
 	MT_BUG_ON(mt, mas_walk(&mas_reader) != xa_mk_value(val));
 	rcu_read_unlock();
-
 
 	/* Restore value. */
 	mas_lock(&mas_writer);
@@ -34762,7 +34748,6 @@ static noinline void __init check_rcu_simulated(struct maple_tree *mt)
 	mas_unlock(&mas_writer);
 	MT_BUG_ON(mt, mas_walk(&mas_reader) != xa_mk_value(target/10));
 	rcu_read_unlock();
-
 
 	/* Restore value. */
 	mas_lock(&mas_writer);
@@ -35008,7 +34993,6 @@ done:
 	mas->status = ma_none;
 }
 
-
 static void check_dfs_preorder(struct maple_tree *mt)
 {
 	unsigned long e, count = 0, max = 1000;
@@ -35168,7 +35152,6 @@ static noinline void __init check_prealloc(struct maple_tree *mt)
 	allocated = mas_allocated(&mas);
 	MT_BUG_ON(mt, allocated != 0);
 
-
 	MT_BUG_ON(mt, mas_preallocate(&mas, ptr, GFP_KERNEL) != 0);
 	allocated = mas_allocated(&mas);
 	height = mas_mt_height(&mas);
@@ -35238,7 +35221,6 @@ static noinline void __init check_prealloc(struct maple_tree *mt)
 	height = mas_mt_height(&mas);
 	MT_BUG_ON(mt, allocated != 0);
 	mas_destroy(&mas);
-
 
 	/* Spanning store */
 	MT_BUG_ON(mt, mas_preallocate(&mas, ptr, GFP_KERNEL) != 0);
@@ -35639,10 +35621,204 @@ static noinline void __init check_null_expand(struct maple_tree *mt)
 }
 /* End of NULL area expansions */
 
+struct nomem_vacant_ctx {
+	struct maple_tree *mt;
+	unsigned long fill_count;
+	unsigned long k_h1;
+	bool ran;
+};
+
+static void nomem_fill_root_cb(void *priv)
+{
+	struct nomem_vacant_ctx *ctx = priv;
+	unsigned long k;
+
+	mt_set_callback(NULL);
+	ctx->ran = true;
+	MT_BUG_ON(ctx->mt, mtree_store_range(ctx->mt, 0, ULONG_MAX, NULL,
+					     GFP_KERNEL));
+	for (k = 0; k < ctx->fill_count; k++)
+		MT_BUG_ON(ctx->mt, mtree_store_range(ctx->mt, k * 10,
+						     k * 10 + 9,
+						     xa_mk_value(k + 1),
+						     GFP_KERNEL));
+}
+
+static void nomem_shrink_height_cb(void *priv)
+{
+	struct nomem_vacant_ctx *ctx = priv;
+	unsigned long first_k = ctx->fill_count - ctx->k_h1 + 1;
+	unsigned long k;
+
+	mt_set_callback(NULL);
+	ctx->ran = true;
+	MT_BUG_ON(ctx->mt, mtree_store_range(ctx->mt, 0, ULONG_MAX, NULL,
+					     GFP_KERNEL));
+	MT_BUG_ON(ctx->mt, mtree_store_range(ctx->mt, 0, first_k * 10 - 1,
+					     xa_mk_value(1), GFP_KERNEL));
+	for (k = first_k; k < ctx->fill_count; k++)
+		MT_BUG_ON(ctx->mt, mtree_store_range(ctx->mt, k * 10,
+						     k * 10 + 9,
+						     xa_mk_value(k + 1),
+						     GFP_KERNEL));
+	MT_BUG_ON(ctx->mt, mt_height(ctx->mt) != 1);
+	mt_zero_nr_tallocated();
+	mt_set_non_kernel(0);
+}
+
+static void nomem_erase_unsuff_cb(void *priv)
+{
+	struct nomem_vacant_ctx *ctx = priv;
+	unsigned long k;
+
+	mt_set_callback(NULL);
+	ctx->ran = true;
+	MT_BUG_ON(ctx->mt, mtree_store_range(ctx->mt, 0, ULONG_MAX, NULL,
+					     GFP_KERNEL));
+	for (k = 0; k <= ctx->fill_count; k++)
+		MT_BUG_ON(ctx->mt, mtree_store_range(ctx->mt, k * 20 + 10,
+						     k * 20 + 14,
+						     xa_mk_value(k + 1),
+						     GFP_KERNEL));
+	MT_BUG_ON(ctx->mt, mt_height(ctx->mt) != 3);
+	mt_zero_nr_tallocated();
+	mt_set_non_kernel(0);
+}
+
+/*
+ * Test recomputing wr_mas vacant_height and sufficient_height after
+ * mas_nomem() drops the tree lock.
+ */
+static noinline void __init check_nomem_heights(void)
+{
+	struct maple_tree tree;
+	struct maple_tree probe;
+	struct nomem_vacant_ctx ctx = { .mt = &tree };
+	unsigned long k, j, k_h1 = 0, k_h2 = 0, k_h3_split = 0;
+	unsigned long k_e = 0, k_erase_target = 0;
+
+	mt_init_flags(&probe, MT_FLAGS_ALLOC_RANGE);
+	for (k = 0; ; k++) {
+		unsigned int before = mt_nr_tallocated();
+		unsigned int h = mt_height(&probe);
+
+		if (h < 2)
+			k_h1 = k;
+		if (h < 3)
+			k_h2 = k;
+		MT_BUG_ON(&probe, mtree_store_range(&probe, k * 10,
+						    k * 10 + 9,
+						    xa_mk_value(k + 1),
+						    GFP_KERNEL));
+		if (h == 3 && mt_nr_tallocated() > before) {
+			k_h3_split = k;
+			break;
+		}
+	}
+	mtree_destroy(&probe);
+
+	mt_init_flags(&tree, MT_FLAGS_ALLOC_RANGE);
+	for (k = 0; k < k_h2; k++)
+		MT_BUG_ON(&tree, mtree_store_range(&tree, k * 10, k * 10 + 9,
+						   xa_mk_value(k + 1),
+						   GFP_KERNEL));
+	MT_BUG_ON(&tree, mtree_store_range(&tree, 0, 509, xa_mk_value(1),
+					   GFP_KERNEL));
+	MT_BUG_ON(&tree, mt_height(&tree) != 2);
+
+	ctx.fill_count = k_h2;
+	ctx.ran = false;
+	mt_set_private(&ctx);
+	mt_set_callback(nomem_fill_root_cb);
+	mt_set_non_kernel(0);
+	MT_BUG_ON(&tree, mtree_store_range(&tree, k_h2 * 10, k_h2 * 10 + 9,
+					   xa_mk_value(k_h2 + 1), GFP_KERNEL));
+	mt_set_callback(NULL);
+	MT_BUG_ON(&tree, !ctx.ran);
+	MT_BUG_ON(&tree, mt_height(&tree) != 3);
+	mt_validate(&tree);
+	mtree_destroy(&tree);
+
+	mt_init_flags(&tree, MT_FLAGS_ALLOC_RANGE);
+	for (k = 0; k < k_h3_split; k++)
+		MT_BUG_ON(&tree, mtree_store_range(&tree, k * 10, k * 10 + 9,
+						   xa_mk_value(k + 1),
+						   GFP_KERNEL));
+	MT_BUG_ON(&tree, mt_height(&tree) != 3);
+
+	ctx.fill_count = k_h3_split;
+	ctx.k_h1 = k_h1;
+	ctx.ran = false;
+	mt_set_private(&ctx);
+	mt_set_callback(nomem_shrink_height_cb);
+	mt_set_non_kernel(0);
+	MT_BUG_ON(&tree, mtree_store_range(&tree, k_h3_split * 10,
+					   k_h3_split * 10 + 9,
+					   xa_mk_value(k_h3_split + 1),
+					   GFP_KERNEL));
+	mt_set_callback(NULL);
+	MT_BUG_ON(&tree, !ctx.ran || mt_nr_tallocated() > 10);
+	MT_BUG_ON(&tree, mt_height(&tree) != 2);
+	mt_validate(&tree);
+	mtree_destroy(&tree);
+
+	mt_init_flags(&probe, MT_FLAGS_ALLOC_RANGE);
+	for (k = 0; mt_height(&probe) < 3; k++) {
+		k_e = k;
+		MT_BUG_ON(&probe, mtree_store_range(&probe, k * 20 + 10,
+						    k * 20 + 14,
+						    xa_mk_value(k + 1),
+						    GFP_KERNEL));
+	}
+	mtree_destroy(&probe);
+
+	for (k = 1; k <= k_e; k++) {
+		mt_init_flags(&probe, MT_FLAGS_ALLOC_RANGE);
+		for (j = 0; j <= k_e; j++)
+			MT_BUG_ON(&probe, mtree_store_range(&probe, j * 20 + 10,
+							    j * 20 + 14,
+							    xa_mk_value(j + 1),
+							    GFP_KERNEL));
+		mt_zero_nr_tallocated();
+		mtree_erase(&probe, k * 20 + 10);
+		if (mt_nr_tallocated() >= 7) {
+			k_erase_target = k;
+			mtree_destroy(&probe);
+			break;
+		}
+		mtree_destroy(&probe);
+	}
+	MT_BUG_ON(&tree, !k_erase_target);
+
+	mt_init_flags(&tree, MT_FLAGS_ALLOC_RANGE | MT_FLAGS_USE_RCU);
+	for (k = 0; k <= k_e + 120; k++)
+		MT_BUG_ON(&tree, mtree_store_range(&tree, k * 20 + 10,
+						   k * 20 + 14,
+						   xa_mk_value(k + 1),
+						   GFP_KERNEL));
+	mt_set_in_rcu(&tree);
+
+	ctx.fill_count = k_e;
+	ctx.ran = false;
+	mt_set_private(&ctx);
+	mt_set_callback(nomem_erase_unsuff_cb);
+	mt_set_non_kernel(0);
+	MT_BUG_ON(&tree, mtree_erase(&tree, k_erase_target * 20 + 10) !=
+		  xa_mk_value(k_erase_target + 1));
+	mt_set_callback(NULL);
+	MT_BUG_ON(&tree, !ctx.ran || mt_nr_tallocated() < 7);
+	mt_validate(&tree);
+	rcu_barrier();
+	mtree_destroy(&tree);
+	mt_set_private(NULL);
+}
+
 /* Checking for no memory is best done outside the kernel */
 static noinline void __init check_nomem(struct maple_tree *mt)
 {
 	MA_STATE(ms, mt, 1, 1);
+
+	check_nomem_heights();
 
 	MT_BUG_ON(mt, !mtree_empty(mt));
 	/* Ensure no bypassing of allocation failures */
@@ -36405,14 +36581,12 @@ void farmer_tests(void)
 		mtree_destroy(&tree);
 	}
 
-
 #if defined(CONFIG_64BIT)
 	/* Captures from VMs that found previous errors */
 	mt_init_flags(&tree, 0);
 	check_erase2_sets(&tree);
 	mtree_destroy(&tree);
 #endif
-
 
 	/* No memory handling */
 	check_nomem(&tree);
