@@ -1796,10 +1796,6 @@ int __cpu_disable(void)
 
 void __cpu_die(unsigned int cpu)
 {
-	/*
-	 * This could perhaps be a generic call in idlea_task_dead(), but
-	 * that requires testing from all archs, so first put it here to
-	 */
 	VM_WARN_ON_ONCE(!cpumask_test_cpu(cpu, mm_cpumask(&init_mm)));
 	dec_mm_active_cpus(&init_mm);
 	cpumask_clear_cpu(cpu, mm_cpumask(&init_mm));
