@@ -32,6 +32,8 @@ properties:
       - description: Gen2 QMP PCIe PHY PIPE clock
       - description: 300 MHz bias clock from CMN PLL
       - description: 461.5 MHz NSS NoC bias clock from CMN PLL
+      - description: first QMP USB3 PHY PIPE clock
+      - description: second QMP USB3 PHY PIPE clock
 
   clock-names:
     minItems: 4
@@ -42,6 +44,8 @@ properties:
       - const: pcie1_pipe
       - const: bias_pll_cc
       - const: bias_pll_nss_noc
+      - const: usb0_pipe
+      - const: usb1_pipe
 
 required:
   - compatible
