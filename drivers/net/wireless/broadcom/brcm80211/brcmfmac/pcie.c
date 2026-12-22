@@ -10,6 +10,8 @@
 #include <linux/vmalloc.h>
 #include <linux/delay.h>
 #include <linux/interrupt.h>
+#include <linux/iopoll.h>
+#include <linux/bitfield.h>
 #include <linux/bcma/bcma.h>
 #include <linux/sched.h>
 #include <linux/sched/signal.h>
@@ -143,6 +145,7 @@ static const struct brcmf_firmware_mapping brcmf_pcie_fwnames[] = {
 
 #define BRCMF_PCIE_REG_LINK_STATUS_CTRL		0xBC
 
+#define BRCMF_PCIE_PCIE2REG_CONTROL		0x00
 #define BRCMF_PCIE_PCIE2REG_INTMASK		0x24
 #define BRCMF_PCIE_PCIE2REG_MAILBOXINT		0x48
 #define BRCMF_PCIE_PCIE2REG_MAILBOXMASK		0x4C
@@ -150,12 +153,16 @@ static const struct brcmf_firmware_mapping brcmf_pcie_fwnames[] = {
 #define BRCMF_PCIE_PCIE2REG_CONFIGDATA		0x124
 #define BRCMF_PCIE_PCIE2REG_H2D_MAILBOX_0	0x140
 #define BRCMF_PCIE_PCIE2REG_H2D_MAILBOX_1	0x144
+#define BRCMF_PCIE_PCIE2REG_H2D_CH2_MAILBOX_0	0x160
+#define BRCMF_PCIE_PCIE2REG_H2D_CH2_MAILBOX_1	0x164
 
 #define BRCMF_PCIE_64_PCIE2REG_INTMASK		0xC14
 #define BRCMF_PCIE_64_PCIE2REG_MAILBOXINT	0xC30
 #define BRCMF_PCIE_64_PCIE2REG_MAILBOXMASK	0xC34
 #define BRCMF_PCIE_64_PCIE2REG_H2D_MAILBOX_0	0xA20
 #define BRCMF_PCIE_64_PCIE2REG_H2D_MAILBOX_1	0xA24
+
+#define BRCMF_PCIE2_CONTROL_IDMA_MODE_EN	0x800000
 
 #define BRCMF_PCIE2_INTA			0x01
 #define BRCMF_PCIE2_INTB			0x02
@@ -287,6 +294,7 @@ static const struct brcmf_firmware_mapping brcmf_pcie_fwnames[] = {
 #define BRCMF_H2D_HOST_D0_INFORM		0x00000010
 
 #define BRCMF_PCIE_MBDATA_TIMEOUT		msecs_to_jiffies(2000)
+#define BRCMF_PCIE_IPC_START_TIMEOUT_US		100000
 
 #define BRCMF_PCIE_CFGREG_STATUS_CMD		0x4
 #define BRCMF_PCIE_CFGREG_PM_CSR		0x4C
@@ -380,6 +388,7 @@ struct brcmf_pciedev_info {
 	bool have_msi;
 	bool wowl_enabled;
 	bool ipc;
+	bool ipc_ready;
 	u8 dma_idx_sz;
 	void *idxbuf;
 	u32 idxbuf_sz;
@@ -406,7 +415,7 @@ struct brcmf_pcie_ringbuf {
 	u32 w_idx_addr;
 	u32 r_idx_addr;
 	struct brcmf_pciedev_info *devinfo;
-	u8 id;
+	u16 id;
 };
 
 /**
@@ -1306,6 +1315,119 @@ static int brcmf_pcie_ring_mb_ring_bell(void *ctx)
 }
 
 
+/*
+ * PCIe-IPC firmware gets the write index of the RxPost ring and the read
+ * indices of the Tx and Rx completion rings with the doorbell. The indices of
+ * the other rings are in host memory, and the doorbell tells which group of
+ * them to fetch.
+ */
+static void brcmf_pcie_ipc_idma_bell(struct brcmf_pciedev_info *devinfo,
+				     u32 group)
+{
+	brcmf_pcie_write_pcie32(devinfo, BRCMF_PCIE_PCIE2REG_H2D_CH2_MAILBOX_0,
+				FIELD_PREP(BRCMF_PCIE_IPC_DB_TYPE,
+					   BRCMF_PCIE_IPC_DB_TYPE_IDMA) |
+				FIELD_PREP(BRCMF_PCIE_IPC_DB_GROUP, group));
+}
+
+static void brcmf_pcie_ipc_hwa_bell(struct brcmf_pciedev_info *devinfo,
+				    u32 type, u32 num, u16 index)
+{
+	brcmf_pcie_write_pcie32(devinfo, BRCMF_PCIE_PCIE2REG_H2D_CH2_MAILBOX_1,
+				FIELD_PREP(BRCMF_PCIE_IPC_DB_TYPE, type) |
+				FIELD_PREP(BRCMF_PCIE_IPC_DB_INDEX_NUM, num) |
+				FIELD_PREP(BRCMF_PCIE_IPC_DB_INDEX_VAL, index));
+}
+
+/* For the common rings. The ids of flowrings start at 2, in the same range. */
+static int brcmf_pcie_ipc_ring_bell(void *ctx)
+{
+	struct brcmf_pcie_ringbuf *ring = (struct brcmf_pcie_ringbuf *)ctx;
+	struct brcmf_pciedev_info *devinfo = ring->devinfo;
+
+	if (devinfo->state != BRCMFMAC_PCIE_STATE_UP)
+		return -EIO;
+
+	/* brcmf_pcie_ipc_start() rings for what was posted until then */
+	if (!READ_ONCE(devinfo->ipc_ready))
+		return 0;
+
+	if (ring->id == BRCMF_H2D_MSGRING_RXPOST_SUBMIT)
+		brcmf_pcie_ipc_hwa_bell(devinfo,
+					BRCMF_PCIE_IPC_DB_TYPE_HWA_RXPOST, 0,
+					ring->commonring.w_ptr);
+	else
+		brcmf_pcie_ipc_idma_bell(devinfo,
+					 BRCMF_PCIE_IPC_IDMA_GROUP_H2D);
+
+	return 0;
+}
+
+static int brcmf_pcie_ipc_flowring_bell(void *ctx)
+{
+	struct brcmf_pcie_ringbuf *ring = (struct brcmf_pcie_ringbuf *)ctx;
+	struct brcmf_pciedev_info *devinfo = ring->devinfo;
+	u32 group;
+	u32 idx;
+
+	if (devinfo->state != BRCMFMAC_PCIE_STATE_UP)
+		return -EIO;
+
+	idx = ring->id - BRCMF_H2D_MSGRING_FLOWRING_IDSTART +
+	      BRCMF_NROF_H2D_COMMON_MSGRINGS;
+	group = BRCMF_PCIE_IPC_IDMA_GROUP_H2D +
+		idx / BRCMF_PCIE_IPC_IDMA_GROUP_SIZE;
+	brcmf_pcie_ipc_idma_bell(devinfo,
+				 min(group, BRCMF_PCIE_IPC_IDMA_GROUP_MAX));
+
+	return 0;
+}
+
+static int brcmf_pcie_ipc_write_rptr(void *ctx)
+{
+	struct brcmf_pcie_ringbuf *ring = (struct brcmf_pcie_ringbuf *)ctx;
+	struct brcmf_pciedev_info *devinfo = ring->devinfo;
+	u32 num = ring->id - BRCMF_D2H_MSGRING_TX_COMPLETE;
+	u16 r_ptr = ring->commonring.r_ptr;
+
+	if (devinfo->state != BRCMFMAC_PCIE_STATE_UP)
+		return -EIO;
+
+	switch (ring->id) {
+	case BRCMF_D2H_MSGRING_TX_COMPLETE:
+		brcmf_pcie_ipc_hwa_bell(devinfo,
+					BRCMF_PCIE_IPC_DB_TYPE_HWA_TXCPL, num,
+					r_ptr);
+		break;
+	case BRCMF_D2H_MSGRING_RX_COMPLETE:
+		brcmf_pcie_ipc_hwa_bell(devinfo,
+					BRCMF_PCIE_IPC_DB_TYPE_HWA_RXCPL, num,
+					r_ptr);
+		break;
+	case BRCMF_D2H_MSGRING_CONTROL_COMPLETE:
+		devinfo->write_ptr(devinfo, ring->r_idx_addr, r_ptr);
+		brcmf_pcie_ipc_idma_bell(devinfo,
+					 BRCMF_PCIE_IPC_IDMA_GROUP_D2H);
+		break;
+	default:
+		devinfo->write_ptr(devinfo, ring->r_idx_addr, r_ptr);
+		break;
+	}
+	return 0;
+}
+
+static int brcmf_pcie_ipc_write_wptr(void *ctx)
+{
+	struct brcmf_pcie_ringbuf *ring = (struct brcmf_pcie_ringbuf *)ctx;
+
+	/* goes with the doorbell */
+	if (ring->id == BRCMF_H2D_MSGRING_RXPOST_SUBMIT)
+		return 0;
+
+	return brcmf_pcie_ring_mb_write_wptr(ctx);
+}
+
+
 static int brcmf_pcie_ring_mb_update_rptr(void *ctx)
 {
 	struct brcmf_pcie_ringbuf *ring = (struct brcmf_pcie_ringbuf *)ctx;
@@ -1339,6 +1461,30 @@ static int brcmf_pcie_ring_mb_update_wptr(void *ctx)
 		  commonring->r_ptr, ring->id);
 
 	return 0;
+}
+
+
+static void brcmf_pcie_ring_register_cb(struct brcmf_pcie_ringbuf *ring,
+					bool flowring)
+{
+	int (*ring_bell)(void *ctx) = brcmf_pcie_ring_mb_ring_bell;
+	int (*write_rptr)(void *ctx) = brcmf_pcie_ring_mb_write_rptr;
+	int (*write_wptr)(void *ctx) = brcmf_pcie_ring_mb_write_wptr;
+
+	if (ring->devinfo->ipc) {
+		if (flowring) {
+			ring_bell = brcmf_pcie_ipc_flowring_bell;
+		} else {
+			ring_bell = brcmf_pcie_ipc_ring_bell;
+			write_rptr = brcmf_pcie_ipc_write_rptr;
+			write_wptr = brcmf_pcie_ipc_write_wptr;
+		}
+	}
+
+	brcmf_commonring_register_cb(&ring->commonring, ring_bell,
+				     brcmf_pcie_ring_mb_update_rptr,
+				     brcmf_pcie_ring_mb_update_wptr,
+				     write_rptr, write_wptr, ring);
 }
 
 
@@ -1411,12 +1557,7 @@ brcmf_pcie_alloc_dma_and_ring(struct brcmf_pciedev_info *devinfo, u32 ring_id,
 				ring_itemsize_array[ring_id], dma_buf);
 	ring->dma_handle = dma_handle;
 	ring->devinfo = devinfo;
-	brcmf_commonring_register_cb(&ring->commonring,
-				     brcmf_pcie_ring_mb_ring_bell,
-				     brcmf_pcie_ring_mb_update_rptr,
-				     brcmf_pcie_ring_mb_update_wptr,
-				     brcmf_pcie_ring_mb_write_rptr,
-				     brcmf_pcie_ring_mb_write_wptr, ring);
+	brcmf_pcie_ring_register_cb(ring, false);
 
 	return (ring);
 }
@@ -1609,13 +1750,7 @@ static int brcmf_pcie_init_ringbuffers(struct brcmf_pciedev_info *devinfo)
 		ring = &rings[i];
 		ring->devinfo = devinfo;
 		ring->id = i + BRCMF_H2D_MSGRING_FLOWRING_IDSTART;
-		brcmf_commonring_register_cb(&ring->commonring,
-					     brcmf_pcie_ring_mb_ring_bell,
-					     brcmf_pcie_ring_mb_update_rptr,
-					     brcmf_pcie_ring_mb_update_wptr,
-					     brcmf_pcie_ring_mb_write_rptr,
-					     brcmf_pcie_ring_mb_write_wptr,
-					     ring);
+		brcmf_pcie_ring_register_cb(ring, true);
 		ring->w_idx_addr = h2d_w_idx_ptr;
 		ring->r_idx_addr = h2d_r_idx_ptr;
 		h2d_w_idx_ptr += idx_offset;
@@ -1843,6 +1978,31 @@ static void brcmf_pcie_down(struct device *dev)
 		pci_clear_master(devinfo->pdev);
 }
 
+static int brcmf_pcie_ipc_start(struct brcmf_pciedev_info *devinfo)
+{
+	struct brcmf_bus *bus = dev_get_drvdata(&devinfo->pdev->dev);
+	u32 val;
+	int err;
+	int i;
+
+	/* the answer of the firmware to the host ready doorbell */
+	err = read_poll_timeout(brcmf_pcie_read_pcie32, val,
+				val & BRCMF_PCIE2_CONTROL_IDMA_MODE_EN,
+				1000, BRCMF_PCIE_IPC_START_TIMEOUT_US, false,
+				devinfo, BRCMF_PCIE_PCIE2REG_CONTROL);
+	if (err) {
+		brcmf_err(bus, "firmware did not enable the implicit DMA (0x%x)\n",
+			  val);
+		return err;
+	}
+
+	WRITE_ONCE(devinfo->ipc_ready, true);
+	for (i = 0; i < BRCMF_NROF_H2D_COMMON_MSGRINGS; i++)
+		brcmf_pcie_ipc_ring_bell(devinfo->shared.commonrings[i]);
+
+	return 0;
+}
+
 static int brcmf_pcie_preinit(struct device *dev)
 {
 	struct brcmf_bus *bus_if = dev_get_drvdata(dev);
@@ -1852,6 +2012,9 @@ static int brcmf_pcie_preinit(struct device *dev)
 
 	brcmf_pcie_intr_enable(buspub->devinfo);
 	brcmf_pcie_hostready(buspub->devinfo);
+
+	if (buspub->devinfo->ipc)
+		return brcmf_pcie_ipc_start(buspub->devinfo);
 
 	return 0;
 }
@@ -2114,6 +2277,7 @@ brcmf_pcie_init_share_ram_info(struct brcmf_pciedev_info *devinfo,
 	brcmf_dbg(PCIE, "PCIe protocol version %d\n", shared->version);
 
 	devinfo->ipc = false;
+	devinfo->ipc_ready = false;
 	if (shared->version & BRCMF_PCIE_IPC_REV_BCA)
 		return brcmf_pcie_ipc_init(devinfo, sharedram_addr);
 

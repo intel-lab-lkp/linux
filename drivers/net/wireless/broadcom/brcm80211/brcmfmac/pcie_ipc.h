@@ -161,4 +161,27 @@ struct brcmf_pcie_ipc_hme {
 	struct brcmf_pcie_ipc_hme_user user[];
 };
 
+/*
+ * Doorbells of DMA channel 2. Mailbox 0 makes the implicit DMA engine fetch a
+ * group of ring indices from host memory, mailbox 1 passes an index to the
+ * hardware accelerator (HWA), which serves the receive and completion rings.
+ */
+#define BRCMF_PCIE_IPC_DB_GROUP			GENMASK(3, 0)
+#define BRCMF_PCIE_IPC_DB_TYPE			GENMASK(7, 4)
+#define BRCMF_PCIE_IPC_DB_TYPE_IDMA		1
+#define BRCMF_PCIE_IPC_DB_TYPE_HWA_RXPOST	5
+#define BRCMF_PCIE_IPC_DB_TYPE_HWA_TXCPL	6
+#define BRCMF_PCIE_IPC_DB_TYPE_HWA_RXCPL	7
+#define BRCMF_PCIE_IPC_DB_INDEX_NUM		GENMASK(15, 8)
+#define BRCMF_PCIE_IPC_DB_INDEX_VAL		GENMASK(31, 16)
+
+/*
+ * Group 0 has the read indices of the D2H rings, the others the write indices
+ * of the H2D rings: 32 in each of them, and all that are left in the last one.
+ */
+#define BRCMF_PCIE_IPC_IDMA_GROUP_D2H		0
+#define BRCMF_PCIE_IPC_IDMA_GROUP_H2D		1
+#define BRCMF_PCIE_IPC_IDMA_GROUP_MAX		15
+#define BRCMF_PCIE_IPC_IDMA_GROUP_SIZE		32
+
 #endif /* BRCMFMAC_PCIE_IPC_H */
