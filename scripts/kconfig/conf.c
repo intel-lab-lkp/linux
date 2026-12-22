@@ -690,6 +690,19 @@ static void conf_usage(const char *progname)
 	printf("  kconfig_file            Top-level Kconfig file.\n");
 }
 
+static int read_defconfig(const char *seed)
+{
+	const char *fragment = getenv("KCONFIG_FRAGMENT");
+
+	if (!fragment || !*fragment)
+		return conf_read(seed);
+	if (conf_read_simple(seed, S_DEF_USER) && seed)
+		return 1;
+	if (conf_errors() || conf_read_fragment(fragment))
+		exit(1);
+	return 0;
+}
+
 int main(int ac, char **av)
 {
 	const char *progname = av[0];
@@ -744,7 +757,7 @@ int main(int ac, char **av)
 
 	switch (input_mode) {
 	case defconfig:
-		if (conf_read(defconfig_file)) {
+		if (read_defconfig(defconfig_file)) {
 			fprintf(stderr,
 				"***\n"
 				  "*** Can't find default configuration \"%s\"!\n"
@@ -759,11 +772,13 @@ int main(int ac, char **av)
 	case oldconfig:
 	case listnewconfig:
 	case helpnewconfig:
-	case olddefconfig:
 	case yes2modconfig:
 	case mod2yesconfig:
 	case mod2noconfig:
 		conf_read(NULL);
+		break;
+	case olddefconfig:
+		read_defconfig(NULL);
 		break;
 	case allnoconfig:
 	case allyesconfig:

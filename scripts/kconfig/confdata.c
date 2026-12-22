@@ -330,10 +330,15 @@ static int conf_parse_line(char *line, char **name, char **value)
 	return 1;
 }
 
-static int conf_set_sym_val(struct symbol *sym, int def, char *p)
+static int conf_set_sym_val(struct symbol *sym, int def, char *p, bool fragment)
 {
 	int def_flags = SYMBOL_DEF << def;
-	bool from_config = def != S_DEF_AUTO;
+	bool from_config = def != S_DEF_AUTO && !fragment;
+
+	/* Historical .config input accepts just the first character. */
+	if (fragment && (sym->type == S_TRISTATE || sym->type == S_BOOLEAN) &&
+	    strlen(p) != 1)
+		return 1;
 
 	switch (sym->type) {
 	case S_TRISTATE:
@@ -359,8 +364,8 @@ static int conf_set_sym_val(struct symbol *sym, int def, char *p)
 				     p, sym->name);
 		return 1;
 	case S_STRING:
-		/* auto.conf is unescaped. */
-		if (from_config && *p == '"') {
+		/* auto.conf is unescaped. Fragments also accept literal strings. */
+		if (def != S_DEF_AUTO && *p == '"') {
 			char *src, *dst = p;
 
 			for (src = p + 1; *src && *src != '"'; src++) {
@@ -371,8 +376,9 @@ static int conf_set_sym_val(struct symbol *sym, int def, char *p)
 				}
 				*dst++ = *src;
 			}
-			if (*src != '"') {
-				conf_warning("invalid string found");
+			if (*src != '"' || (fragment && src[1])) {
+				if (from_config)
+					conf_warning("invalid string found");
 				return 1;
 			}
 			*dst = '\0';
@@ -388,7 +394,16 @@ static int conf_set_sym_val(struct symbol *sym, int def, char *p)
 				conf_warning("value '%s' for %s is outside the 64-bit %s integer bounds",
 					     p, sym->name,
 					     sym->type == S_INT ? "signed" : "unsigned");
-			sym->def[def].val = xstrdup(p);
+			if (fragment)
+				free(sym->def[def].val);
+			if (fragment && sym->type == S_HEX && strncasecmp(p, "0x", 2)) {
+				size_t size = strlen(p) + 3;
+
+				sym->def[def].val = xmalloc(size);
+				snprintf(sym->def[def].val, size, "0x%s", p);
+			} else {
+				sym->def[def].val = xstrdup(p);
+			}
 			sym->flags |= def_flags;
 		} else {
 			if (from_config)
@@ -545,7 +560,7 @@ load:
 		if (sym->flags & def_flags)
 			conf_warning("override: reassigning to symbol %s", sym->name);
 
-		if (conf_set_sym_val(sym, def, val))
+		if (conf_set_sym_val(sym, def, val, false))
 			continue;
 
 		if (def != S_DEF_USER)
@@ -564,6 +579,142 @@ load:
 	fclose(in);
 
 	return 0;
+}
+
+struct fragment_entry {
+	struct list_head link;
+	char *line, *name, *value;
+	struct symbol *sym;
+	bool optional, invalid;
+};
+
+static bool fragment_check(struct fragment_entry *e)
+{
+	struct symbol *sym = e->sym;
+	const char *level = e->optional ? "warning" : "error";
+	const char *actual;
+
+	if (!sym) {
+		fprintf(stderr, "%s: unused option: %s (unknown symbol, wanted '%s')\n",
+			level, e->name, e->value);
+	} else if (e->invalid) {
+		fprintf(stderr, "%s: invalid %s for %s: '%s'\n", level,
+			sym_type_name(sym->type), e->name, e->value);
+	} else if (sym->flags & SYMBOL_TRANS) {
+		return true;
+	} else if (!(sym->flags & SYMBOL_WRITE)) {
+		if ((sym->type == S_TRISTATE || sym->type == S_BOOLEAN) && !strcmp(e->value, "n"))
+			return true;
+		fprintf(stderr, "%s: unused option: %s (unmet dependencies, wanted '%s')\n",
+			level, e->name, e->value);
+	} else {
+		if (!sym_user_value_changed(sym))
+			return true;
+		actual = sym_get_string_value(sym);
+		fprintf(stderr, "%s: option not set correctly: %s (wanted '%s', got '%s')\n",
+			level, e->name, e->value, actual);
+	}
+	return e->optional;
+}
+
+int conf_read_fragment(const char *path)
+{
+	size_t size = 0;
+	struct fragment_entry *e, *next;
+	struct symbol *sym;
+	LIST_HEAD(entries);
+	FILE *in = fopen(path, "r");
+	char *line = NULL;
+	int lineno = 0, failed = 0;
+
+	if (!in) {
+		perror(path);
+		return 1;
+	}
+
+	while (getline_stripped(&line, &size, in) >= 0) {
+		struct menu *choice;
+		bool optional = *line == '?';
+		char *name, *value;
+		int parsed;
+
+		lineno++;
+		if (optional && !line[1])
+			goto malformed;
+		parsed = conf_parse_line(line + optional, &name, &value);
+		if (!parsed)
+			continue;
+		if (parsed < 0 || !*name)
+			goto malformed;
+		for (char *p = name; *p; p++)
+			if (!isalnum((unsigned char)*p) && *p != '_')
+				goto malformed;
+
+		e = xcalloc(1, sizeof(*e));
+		e->line = line;
+		e->name = name;
+		e->value = value;
+		e->optional = optional;
+		list_add_tail(&e->link, &entries);
+		line = NULL;
+		size = 0;
+
+		sym = sym_find(name);
+		if (!sym || sym->type == S_UNKNOWN || (sym->flags & SYMBOL_CONST))
+			continue;
+		if (sym->flags & SYMBOL_FRAGMENT) {
+			fprintf(stderr, "%s:%d: duplicate setting: %s\n", path, lineno, name);
+			goto fail;
+		}
+		e->sym = sym;
+		e->invalid = conf_set_sym_val(sym, S_DEF_USER, value, true);
+		choice = sym_get_choice_menu(sym);
+		if (choice && e->invalid)
+			continue;
+
+		/*
+		 * Only positive requests move to the front. This preserves the
+		 * fallback order and puts any previous selection at the head.
+		 */
+		if (choice && sym->def[S_DEF_USER].tri == yes) {
+			struct symbol *first = list_first_entry(&choice->choice_members,
+								struct symbol, choice_link);
+
+			if ((first->flags & SYMBOL_FRAGMENT) && first->def[S_DEF_USER].tri == yes) {
+				fprintf(stderr, "conflicting choice: %s and %s\n",
+					first->name, name);
+				goto fail;
+			}
+			list_move(&sym->choice_link, &choice->choice_members);
+		}
+		sym->flags |= SYMBOL_FRAGMENT;
+	}
+	if (ferror(in)) {
+		perror(path);
+		goto fail;
+	}
+
+	sym_calc_value(modules_sym);
+	sym_clear_all_valid();
+	list_for_each_entry(e, &entries, link) {
+		sym_calc_value(e->sym);
+		failed |= !fragment_check(e);
+	}
+	goto out;
+
+malformed:
+	fprintf(stderr, "%s:%d: invalid fragment line\n", path, lineno);
+fail:
+	failed = 1;
+out:
+	list_for_each_entry_safe(e, next, &entries, link) {
+		list_del(&e->link);
+		free(e->line);
+		free(e);
+	}
+	free(line);
+	fclose(in);
+	return failed;
 }
 
 int conf_read(const char *name)

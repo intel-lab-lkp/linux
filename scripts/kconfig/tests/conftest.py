@@ -170,14 +170,14 @@ class Conf:
         """
         return self._run_conf('--olddefconfig', dot_config=dot_config, **kw)
 
-    def defconfig(self, defconfig):
+    def defconfig(self, defconfig, **kw):
         """Run defconfig.
 
         defconfig: defconfig file for input
         returncode: exit status of the Kconfig executable
         """
         defconfig_path = os.path.join(self._test_dir, defconfig)
-        return self._run_conf('--defconfig={}'.format(defconfig_path))
+        return self._run_conf('--defconfig={}'.format(defconfig_path), **kw)
 
     def _allconfig(self, mode, all_config, extra_env=None):
         extra_env = dict(extra_env) if extra_env else {}

@@ -151,6 +151,9 @@ struct symbol {
 #define SYMBOL_CHECKED    0x2000  /* used during dependency checking */
 #define SYMBOL_WARNED     0x8000  /* warning has been issued */
 
+/* Only set for the final configuration with a fragment. */
+#define SYMBOL_FRAGMENT     0x0002  /* explicitly requested */
+
 /* Set when symbol.def[] is used */
 #define SYMBOL_DEF        0x10000  /* First bit of SYMBOL_DEF */
 #define SYMBOL_DEF_USER   0x10000  /* symbol.def[S_DEF_USER] is valid */

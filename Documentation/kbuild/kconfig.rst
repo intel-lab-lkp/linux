@@ -72,6 +72,33 @@ Environment variables for ``*config``:
     with its value when saving the configuration, instead of using the
     default, ``CONFIG_``.
 
+``KCONFIG_FRAGMENT``
+    For ``defconfig`` and ``olddefconfig``, read this file after the seed
+    configuration, before calculating dependent defaults. The fragment
+    applies regardless of the path selected by ``KCONFIG_CONFIG``.
+    Clear ``KCONFIG_FRAGMENT`` for intermediate configurations that
+    should use the seed alone.
+
+    Use one assignment per line, such as ``CONFIG_DRIVER=m``. Kconfig reads
+    the value according to the symbol's declared type. Strings may be quoted
+    using normal .config escaping or supplied literally if they do not start
+    with a double quote. Hexadecimal values may omit the 0x prefix.
+    Prefix an optional assignment with a question mark, e.g.
+    ``?CONFIG_DRIVER=m``. A fragment can replace an existing choice selection.
+    Selecting two members of one choice in the fragment is an error.
+
+    Unknown symbols, invalid values and unmet requests fail the operation.
+    Optional requests produce warnings instead. Malformed input and
+    conflicting choice selections always fail. For example, a fragment
+    enabling a subsystem and requesting an optional driver could contain::
+
+        CONFIG_NET=y
+        ?CONFIG_DUMMY=m
+
+    Apply it before calculating defaults with::
+
+        make KCONFIG_FRAGMENT="$PWD/local.config" defconfig
+
 Environment variables for ``{allyes/allmod/allno/alldef/rand}config``:
 
 ``KCONFIG_ALLCONFIG``

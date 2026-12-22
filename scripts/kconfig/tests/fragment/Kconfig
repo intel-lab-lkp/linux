@@ -1,0 +1,38 @@
+config MODULES
+	bool "Modules"
+	modules
+
+config DRIVER
+	tristate "Driver"
+
+config BUILTIN
+	tristate "Normally built in"
+	default y
+
+config TEXT
+	string "Text"
+
+config ADDR
+	hex "Address"
+
+config ENABLE
+	bool "Enable"
+
+config FOLLOW
+	bool "Follow enable"
+	default ENABLE
+
+config HIDDEN
+	bool "Hidden"
+	depends on ENABLE
+
+choice
+	prompt "Pick one"
+
+config FIRST
+	bool "First"
+
+config SECOND
+	bool "Second"
+
+endchoice
