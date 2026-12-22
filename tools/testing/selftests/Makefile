@@ -48,6 +48,7 @@ TARGETS += filesystems/statmount
 TARGETS += filesystems/mount-notify
 TARGETS += filesystems/mount_cycle
 TARGETS += filesystems/nsfs
+TARGETS += filesystems/null_mntns
 TARGETS += filesystems/fuse
 TARGETS += filesystems/move_mount
 TARGETS += filesystems/empty_mntns

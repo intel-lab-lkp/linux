@@ -836,6 +836,79 @@ TEST_F(ns_create, setns)
 	EXPECT_EQ(0, close(ns_fd));
 }
 
+/* Entering no namespace at all */
+
+/* clang-format off */
+FIXTURE(setns_null) {};
+/* clang-format on */
+
+FIXTURE_VARIANT(setns_null)
+{
+	const bool is_sandboxed;
+	const __u64 allowed_types;
+	const int expected_errno;
+};
+
+/* clang-format off */
+FIXTURE_VARIANT_ADD(setns_null, unsandboxed) {
+	/* clang-format on */
+	.is_sandboxed = false,
+	.expected_errno = 0,
+};
+
+/* clang-format off */
+FIXTURE_VARIANT_ADD(setns_null, denied) {
+	/* clang-format on */
+	.is_sandboxed = true,
+	.allowed_types = CLONE_NEWUTS,
+	.expected_errno = EPERM,
+};
+
+/* clang-format off */
+FIXTURE_VARIANT_ADD(setns_null, allowed) {
+	/* clang-format on */
+	.is_sandboxed = true,
+	.allowed_types = CLONE_NEWNS,
+	.expected_errno = 0,
+};
+
+FIXTURE_SETUP(setns_null)
+{
+	disable_caps(_metadata);
+	/* Lets the caller leave its mount namespace without capabilities. */
+	ASSERT_EQ(0, prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0));
+
+	if (variant->is_sandboxed) {
+		int ruleset_fd = create_ns_ruleset();
+
+		ASSERT_LE(0, ruleset_fd);
+		ASSERT_EQ(0, add_ns_rule(ruleset_fd, variant->allowed_types));
+		enforce_ruleset(_metadata, ruleset_fd);
+		EXPECT_EQ(0, close(ruleset_fd));
+	}
+}
+
+FIXTURE_TEARDOWN(setns_null)
+{
+}
+
+/*
+ * Leaving the mount namespace without joining another one is subject to the
+ * same restriction as joining one.  There is no namespace to pass to
+ * security_namespace_install(), so this goes through hook_namespace_install_null().
+ */
+TEST_F(setns_null, enter)
+{
+	const int err = setns(FD_NULL_NS, CLONE_NEWNS);
+
+	if (variant->expected_errno) {
+		EXPECT_EQ(-1, err);
+		EXPECT_EQ(variant->expected_errno, errno);
+	} else {
+		EXPECT_EQ(0, err);
+	}
+}
+
 /* Additional namespace creation tests */
 
 /*
