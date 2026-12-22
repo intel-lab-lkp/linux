@@ -6956,7 +6956,7 @@ static inline bool ufshcd_err_handling_should_stop(struct ufs_hba *hba)
 }
 
 #ifdef CONFIG_PM
-static void ufshcd_recover_pm_error(struct ufs_hba *hba)
+static int ufshcd_recover_pm_error(struct ufs_hba *hba)
 {
 	struct scsi_target *starget = hba->ufs_device_wlun->sdev_target;
 	struct device *wlun_dev = &hba->ufs_device_wlun->sdev_gendev;
@@ -6964,44 +6964,65 @@ static void ufshcd_recover_pm_error(struct ufs_hba *hba)
 	struct scsi_device *sdev;
 	struct request_queue *q;
 	bool resume_sdev_queues = false;
-
-	hba->is_sys_suspended = false;
+	int ret;
 
 	/*
-	 * Ensure the parent's error status is cleared before proceeding
-	 * to the child, as the parent must be active to activate the child.
+	 * Ensure the parent's error or suspended status is cleared before
+	 * proceeding to the child, as the parent must be active to activate
+	 * the child. A failed runtime resume leaves RPM_SUSPENDED with
+	 * runtime_error == 0.
 	 */
-	if (hba->dev->power.runtime_error) {
-		/* hba->dev has no functional parent thus simplily set RPM_ACTIVE */
-		pm_runtime_set_active(hba->dev);
+	if (hba->dev->power.runtime_error || !pm_runtime_active(hba->dev)) {
+		struct device *parent = hba->dev->parent;
+
+		if (parent)
+			pm_runtime_get_sync(parent);
+		__pm_runtime_disable(hba->dev, false);
+		ret = pm_runtime_set_active(hba->dev);
+		pm_runtime_enable(hba->dev);
+		if (parent)
+			pm_runtime_put_sync(parent);
+		if (ret)
+			return ret;
+
 		resume_sdev_queues = true;
 	}
 
-	if (wlun_dev->power.runtime_error) {
-		int ret;
-
+	if (wlun_dev->power.runtime_error ||
+	    pm_runtime_status_suspended(wlun_dev)) {
 		/*
 		 * starget, parent of wlun, might be suspended if wlun resume failed.
 		 * Make sure parent is resumed before set child (wlun) active.
+		 * W-LUN runtime PM is already disabled by
+		 * ufshcd_err_handling_prepare().
 		 */
 		pm_runtime_get_sync(&starget->dev);
 		ret = pm_runtime_set_active(wlun_dev);
 		pm_runtime_put_sync(&starget->dev);
-		if (!ret && hba->dev_info.b_rpm_dev_flush_capable) {
+		if (ret)
+			return ret;
+
+		q = hba->ufs_device_wlun->request_queue;
+		if (q->rpm_status != RPM_ACTIVE) {
+			blk_pre_runtime_resume(q);
+			blk_post_runtime_resume(q);
+		}
+		if (hba->dev_info.b_rpm_dev_flush_capable) {
 			hba->dev_info.b_rpm_dev_flush_capable = false;
 			cancel_delayed_work(&hba->rpm_dev_flush_recheck_work);
 		}
 		resume_sdev_queues = true;
 	}
 
-	if (!pm_runtime_status_suspended(wlun_dev))
-		ufshcd_clk_gating_resume(hba);
+	hba->is_sys_suspended = false;
+	ufshcd_clk_gating_resume(hba);
 
 	/*
-	 * If wlun device had runtime error, we also need to resume those
-	 * consumer scsi devices in case any of them has failed to be
-	 * resumed due to supplier runtime resume failure. This is to unblock
-	 * blk_queue_enter in case there are bios waiting inside it.
+	 * If hba->dev or wlun_dev was recovered from a runtime error or
+	 * suspended state, we also need to resume those consumer scsi devices
+	 * in case any of them has failed to be resumed due to supplier runtime
+	 * resume failure. This is to unblock blk_queue_enter in case there are
+	 * bios waiting inside it.
 	 */
 	if (resume_sdev_queues) {
 		shost_for_each_device(sdev, shost) {
@@ -7011,10 +7032,13 @@ static void ufshcd_recover_pm_error(struct ufs_hba *hba)
 				pm_request_resume(q->dev);
 		}
 	}
+
+	return 0;
 }
 #else
-static inline void ufshcd_recover_pm_error(struct ufs_hba *hba)
+static inline int ufshcd_recover_pm_error(struct ufs_hba *hba)
 {
+	return 0;
 }
 #endif
 
@@ -7275,12 +7299,18 @@ do_reset:
 		hba->force_reset = false;
 		spin_unlock_irqrestore(&hba->host->host_lock, flags);
 		err = ufshcd_reset_and_restore(hba);
-		if (err)
+		if (err) {
 			dev_err(hba->dev, "%s: reset and restore failed with err %d\n",
 					__func__, err);
-		else
-			ufshcd_recover_pm_error(hba);
+		} else {
+			err = ufshcd_recover_pm_error(hba);
+			if (err)
+				dev_err(hba->dev, "%s: PM error recovery failed with err %d\n",
+					__func__, err);
+		}
 		spin_lock_irqsave(&hba->host->host_lock, flags);
+		if (err)
+			hba->ufshcd_state = UFSHCD_STATE_ERROR;
 	}
 
 skip_err_handling:
