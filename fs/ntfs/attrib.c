@@ -482,7 +482,8 @@ struct runlist_element *__ntfs_attr_find_vcn_nolock(struct runlist *runlist, con
 	 */
 	int rh = READ_ONCE(runlist->rl_hint);
 
-	if (runlist->count <= 1)
+	/* A failed truncation of the runlist drops it but not the count. */
+	if (!runlist->rl || runlist->count <= 1)
 		return ERR_PTR(-ENOENT);
 
 	if (runlist->count - 1 > rh && runlist->rl[rh].vcn <= vcn) {
