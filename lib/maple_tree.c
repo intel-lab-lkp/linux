@@ -3843,7 +3843,7 @@ static inline void *mas_insert(struct ma_state *mas, void *entry)
 		goto exists;
 
 	/* At this point, we are at the leaf node that needs to be altered. */
-	if (mas->store_type != wr_new_root && mas->store_type != wr_store_root) {
+	if (mas->store_type != wr_store_root) {
 		wr_mas.offset_end = mas->offset;
 		wr_mas.end_piv = wr_mas.r_max;
 
