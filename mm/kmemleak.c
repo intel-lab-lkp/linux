@@ -922,13 +922,12 @@ static void delete_object_part(kmemleak_addr_t ptr, size_t size,
 	kmemleak_addr_t start, end;
 	unsigned long flags;
 
+	/*
+	 * Kmemleak is disabled if these fail but the original object must still
+	 * be removed as a scan in progress may access the memory being freed.
+	 */
 	object_l = __alloc_object(GFP_KERNEL);
-	if (!object_l)
-		return;
-
 	object_r = __alloc_object(GFP_KERNEL);
-	if (!object_r)
-		goto out;
 
 	raw_spin_lock_irqsave(&kmemleak_lock, flags);
 	object = __find_and_remove_object(ptr, 1, objflags);
@@ -942,11 +941,11 @@ static void delete_object_part(kmemleak_addr_t ptr, size_t size,
 	ptr = object_tree_addr(ptr, objflags);
 	start = object_tree_addr(object->pointer, objflags);
 	end = start + object->size;
-	if ((ptr > start) &&
+	if (object_l && ptr > start &&
 	    !__link_object(object_l, object->pointer, ptr - start,
 			   object->min_count, objflags))
 		object_l = NULL;
-	if ((ptr + size < end) &&
+	if (object_r && ptr + size < end &&
 	    !__link_object(object_r, ptr + size, end - ptr - size,
 			   object->min_count, objflags))
 		object_r = NULL;
@@ -962,7 +961,6 @@ unlock:
 #endif
 	}
 
-out:
 	if (object_l)
 		mem_pool_free(object_l);
 	if (object_r)
@@ -1235,7 +1233,7 @@ void __ref kmemleak_free_part(const void *ptr, size_t size)
 {
 	pr_debug("%s(0x%px)\n", __func__, ptr);
 
-	if (READ_ONCE(kmemleak_enabled) && ptr && !IS_ERR(ptr))
+	if (READ_ONCE(kmemleak_free_enabled) && ptr && !IS_ERR(ptr))
 		delete_object_part((unsigned long)ptr, size, 0);
 }
 EXPORT_SYMBOL_GPL(kmemleak_free_part);
@@ -1426,7 +1424,7 @@ void __ref kmemleak_free_part_phys(phys_addr_t phys, size_t size)
 {
 	pr_debug("%s(0x%px)\n", __func__, &phys);
 
-	if (READ_ONCE(kmemleak_enabled))
+	if (READ_ONCE(kmemleak_free_enabled))
 		delete_object_part(phys, size, OBJECT_PHYS);
 }
 EXPORT_SYMBOL(kmemleak_free_part_phys);
