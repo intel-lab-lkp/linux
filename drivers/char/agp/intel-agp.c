@@ -811,7 +811,9 @@ static void agp_intel_remove(struct pci_dev *pdev)
 
 	agp_remove_bridge(bridge);
 
-	intel_gmch_remove();
+	/* intel_gmch_probe() only takes a reference for the fake AGP driver */
+	if (bridge->dev_private_data)
+		intel_gmch_remove();
 
 	agp_put_bridge(bridge);
 }
