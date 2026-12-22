@@ -15741,6 +15741,13 @@ F:	arch/loongarch/
 F:	drivers/*/*loongarch*
 F:	drivers/cpufreq/loongson3_cpufreq.c
 
+LOONGARCH IOMMU
+M:	Bibo Mao <maobibo@loongson.cn>
+M:	Huacai Chen <chenhuacai@kernel.org>
+L:	loongarch@lists.linux.dev
+S:	Maintained
+F:	drivers/iommu/loongarch/
+
 LOONGSON AUDIO (ASoC) DRIVERS
 M:	Binbin Zhou <zhoubinbin@loongson.cn>
 L:	linux-sound@vger.kernel.org
