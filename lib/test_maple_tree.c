@@ -4012,6 +4012,52 @@ static noinline void __init check_empty_area_rev_resume(struct maple_tree *mt,
 	mtree_destroy(mt);
 }
 
+static noinline void __init check_store_root_status(struct maple_tree *mt)
+{
+	MA_STATE(mas, mt, 0, 0);
+	void *entry, *old;
+	int count = 0;
+
+	mt_init_flags(mt, 0);
+	mtree_lock(mt);
+
+	old = mas_store(&mas, xa_mk_value(7));
+	MT_BUG_ON(mt, old != NULL || mas.status != ma_root);
+	MT_BUG_ON(mt, mas.index != 0 || mas.last != 0);
+
+	mas_set(&mas, 0);
+	mas_for_each(&mas, entry, ULONG_MAX) {
+		count++;
+		MT_BUG_ON(mt, count > 1 || entry != xa_mk_value(7));
+		old = mas_store(&mas, xa_mk_value(42));
+		MT_BUG_ON(mt, old != entry || mas.status != ma_root);
+	}
+	MT_BUG_ON(mt, count != 1);
+	MT_BUG_ON(mt, mtree_load(mt, 0) != xa_mk_value(42));
+
+	mas_set(&mas, 0);
+	entry = mas_find_rev(&mas, 0);
+	MT_BUG_ON(mt, entry != xa_mk_value(42));
+	old = mas_store(&mas, xa_mk_value(99));
+	MT_BUG_ON(mt, old != entry || mas.status != ma_root);
+	MT_BUG_ON(mt, mas_find_rev(&mas, 0) != NULL);
+
+	mas_set_range(&mas, 5, 10);
+	MT_BUG_ON(mt, mas_store_gfp(&mas, NULL, GFP_KERNEL));
+	MT_BUG_ON(mt, mas.status != ma_none);
+	MT_BUG_ON(mt, mtree_load(mt, 0) != xa_mk_value(99));
+	MT_BUG_ON(mt, mas_find_rev(&mas, 0) != xa_mk_value(99));
+
+	mas_set(&mas, 0);
+	old = mas_store(&mas, NULL);
+	MT_BUG_ON(mt, old != xa_mk_value(99) || mas.status != ma_none);
+	MT_BUG_ON(mt, !mtree_empty(mt));
+	MT_BUG_ON(mt, mas_find(&mas, ULONG_MAX) != NULL);
+
+	mtree_unlock(mt);
+	mtree_destroy(mt);
+}
+
 static noinline void __init check_empty_area_resume(struct maple_tree *mt)
 {
 	unsigned long i, loc, next = 0;
@@ -4378,6 +4424,8 @@ static int __init maple_tree_seed(void)
 	mt_init_flags(&tree, MT_FLAGS_ALLOC_RANGE);
 	check_empty_area_resume(&tree);
 	mtree_destroy(&tree);
+
+	check_store_root_status(&tree);
 
 	check_empty_area_rev_resume(&tree, MT_FLAGS_ALLOC_RANGE);
 
