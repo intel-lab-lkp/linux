@@ -72,13 +72,16 @@ changes occur:
 
 4) ``void flush_tlb_page(struct vm_area_struct *vma, unsigned long addr)``
 
-	This time we need to remove the PAGE_SIZE sized translation
-	from the TLB.  The 'vma' is the backing structure used by
+	This time we need to remove the cached translation from the
+	TLB covering [start, start + PAGE_SIZE - 1] where start is the
+	page aligned 'addr'. The 'vma' is the backing structure used by
 	Linux to keep track of mmap'd regions for a process, the
 	address space is available via vma->vm_mm.  Also, one may
 	test (vma->vm_flags & VM_EXEC) to see if this region is
 	executable (and thus could be in the 'instruction TLB' in
-	split-tlb type setups).
+	split-tlb type setups). Implementations should not make assumptions
+	about the size or page table leaf level of the cached translation
+	that covers the requested range.
 
 	After running, this interface must make sure that any previous
 	page table modification for address space 'vma->vm_mm' for
