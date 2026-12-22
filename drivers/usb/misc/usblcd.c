@@ -69,6 +69,7 @@ static void lcd_delete(struct kref *kref)
 	struct usb_lcd *dev = to_lcd_dev(kref);
 
 	usb_put_dev(dev->udev);
+	usb_put_intf(dev->interface);
 	kfree(dev->bulk_in_buffer);
 	kfree(dev);
 }
@@ -333,7 +334,7 @@ static int lcd_probe(struct usb_interface *interface,
 	init_usb_anchor(&dev->submitted);
 
 	dev->udev = usb_get_dev(interface_to_usbdev(interface));
-	dev->interface = interface;
+	dev->interface = usb_get_intf(interface);
 
 	if (le16_to_cpu(dev->udev->descriptor.idProduct) != 0x0001) {
 		dev_warn(&interface->dev, "USBLCD model not supported.\n");
