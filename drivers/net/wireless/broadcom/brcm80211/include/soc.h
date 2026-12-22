@@ -7,6 +7,7 @@
 #define	_BRCM_SOC_H
 
 #define SI_ENUM_BASE_DEFAULT	0x18000000
+#define SI_ENUM_BASE_43684	0x28000000
 
 /* Common core control flags */
 #define	SICF_BIST_EN		0x8000

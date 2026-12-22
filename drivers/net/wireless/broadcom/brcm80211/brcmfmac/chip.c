@@ -91,7 +91,7 @@
 #define BCM4329_CORE_ARM_BASE		0x18002000
 
 /* Max possibly supported memory size (limited by IO mapped memory) */
-#define BRCMF_CHIP_MAX_MEMSIZE		(4 * 1024 * 1024)
+#define BRCMF_CHIP_MAX_MEMSIZE		(8 * 1024 * 1024)
 
 #define CORE_SB(base, field) \
 		(base + SBCONFIGOFF + offsetof(struct sbconfig, field))
@@ -756,6 +756,8 @@ static u32 brcmf_chip_tcm_rambase(struct brcmf_chip_priv *ci)
 	case BRCM_CC_4355_CHIP_ID:
 	case BRCM_CC_4359_CHIP_ID:
 		return (ci->pub.chiprev < 9) ? 0x180000 : 0x160000;
+	case BRCM_CC_43684_CHIP_ID:
+		return 0;
 	case BRCM_CC_4364_CHIP_ID:
 	case CY_CC_4373_CHIP_ID:
 		return 0x160000;
@@ -985,7 +987,12 @@ int brcmf_chip_dmp_erom_scan(struct brcmf_chip_priv *ci)
 
 u32 brcmf_chip_enum_base(u16 devid)
 {
-	return SI_ENUM_BASE_DEFAULT;
+	switch (devid) {
+	case BRCM_PCIE_43684_DEVICE_ID:
+		return SI_ENUM_BASE_43684;
+	default:
+		return SI_ENUM_BASE_DEFAULT;
+	}
 }
 
 static int brcmf_chip_recognition(struct brcmf_chip_priv *ci)
