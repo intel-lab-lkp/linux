@@ -945,7 +945,9 @@ static int __vmbus_open(struct vmbus_channel *newchannel,
 		goto error_free_info;
 	}
 
+	mutex_lock(&vmbus_connection.channel_mutex);
 	newchannel->state = CHANNEL_OPENED_STATE;
+	mutex_unlock(&vmbus_connection.channel_mutex);
 	kfree(open_info);
 	return 0;
 
@@ -1096,7 +1098,7 @@ void vmbus_reset_channel_cb(struct vmbus_channel *channel)
 	channel->onchannel_callback = NULL;
 	spin_unlock_irqrestore(&channel->sched_lock, flags);
 
-	channel->sc_creation_callback = NULL;
+	WRITE_ONCE(channel->sc_creation_callback, NULL);
 
 	/* Re-enable tasklet for use on re-open */
 	tasklet_enable(&channel->callback_event);
@@ -1109,6 +1111,8 @@ static int vmbus_close_internal(struct vmbus_channel *channel)
 
 	vmbus_reset_channel_cb(channel);
 
+	lockdep_assert_held(&vmbus_connection.channel_mutex);
+
 	/*
 	 * In case a device driver's probe() fails (e.g.,
 	 * util_probe() -> vmbus_open() returns -ENOMEM) and the device is
@@ -1119,7 +1123,7 @@ static int vmbus_close_internal(struct vmbus_channel *channel)
 	if (channel->state != CHANNEL_OPENED_STATE)
 		return -EINVAL;
 
-	channel->state = CHANNEL_OPEN_STATE;
+	channel->state = CHANNEL_CLOSING_STATE;
 
 	/* Send a closing message */
 
@@ -1143,7 +1147,11 @@ static int vmbus_close_internal(struct vmbus_channel *channel)
 
 	/* Tear down the gpadl for the channel's ring buffer */
 	else if (channel->ringbuffer_gpadlhandle.gpadl_handle) {
-		ret = vmbus_teardown_gpadl(channel, &channel->ringbuffer_gpadlhandle);
+		/* Drop channel_mutex so rescind can wake GPADL teardown. */
+		mutex_unlock(&vmbus_connection.channel_mutex);
+		ret = vmbus_teardown_gpadl(channel,
+					   &channel->ringbuffer_gpadlhandle);
+		mutex_lock(&vmbus_connection.channel_mutex);
 		if (ret) {
 			pr_err("Close failed: teardown gpadl return %d\n", ret);
 			/*
@@ -1155,6 +1163,8 @@ static int vmbus_close_internal(struct vmbus_channel *channel)
 
 	if (!ret)
 		vmbus_free_requestor(&channel->requestor);
+
+	channel->state = CHANNEL_OPEN_STATE;
 
 	return ret;
 }
@@ -1220,9 +1230,13 @@ retry:
 			}
 
 			/* OPEN may have finished after the first pass. */
-			if (cur_channel->state == CHANNEL_OPENED_STATE &&
-			    vmbus_close_internal(cur_channel) == 0)
-				vmbus_free_ring(cur_channel);
+			if (cur_channel->state == CHANNEL_OPENED_STATE) {
+				if (vmbus_close_internal(cur_channel) == 0)
+					vmbus_free_ring(cur_channel);
+				hv_process_channel_removal(cur_channel);
+				mutex_unlock(&vmbus_connection.channel_mutex);
+				goto retry;
+			}
 			hv_process_channel_removal(cur_channel);
 		} else if (cur_channel->setup_failed) {
 			hv_process_channel_removal(cur_channel);

@@ -199,8 +199,13 @@ int vmbus_connect(void)
 		goto cleanup;
 	}
 
+	/*
+	 * Run rescinds on an unbound workqueue with WQ_DFL_ACTIVE rather than
+	 * create_workqueue() (one work item per CPU) so independent devices
+	 * cannot block each other.
+	 */
 	vmbus_connection.rescind_work_queue =
-		create_workqueue("hv_vmbus_rescind");
+		alloc_workqueue("hv_vmbus_rescind", WQ_UNBOUND, 0);
 	if (!vmbus_connection.rescind_work_queue) {
 		ret = -ENOMEM;
 		goto cleanup;

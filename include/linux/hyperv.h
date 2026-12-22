@@ -24,6 +24,7 @@
 #include <linux/device-id/hv_vmbus.h>
 #include <linux/interrupt.h>
 #include <linux/reciprocal_div.h>
+#include <linux/rwsem.h>
 #include <hyperv/hvhdk.h>
 
 #define MAX_PAGE_BUFFER_COUNT				32
@@ -723,6 +724,7 @@ enum vmbus_channel_state {
 	CHANNEL_OPENING_STATE,
 	CHANNEL_OPEN_STATE,
 	CHANNEL_OPENED_STATE,
+	CHANNEL_CLOSING_STATE,
 };
 
 /*
@@ -948,6 +950,8 @@ struct vmbus_channel {
 	 * All Sub-channels of a primary channel are linked here.
 	 */
 	struct list_head sc_list;
+	struct rw_semaphore sc_lock;
+	bool sc_creation_stopped;
 	/*
 	 * The primary channel this sub-channel belongs to.
 	 * This will be NULL for the primary channel.

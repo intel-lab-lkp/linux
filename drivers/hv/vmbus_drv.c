@@ -1615,6 +1615,9 @@ static void vmbus_chan_release(struct kobject *kobj)
 	struct vmbus_channel *channel
 		= container_of(kobj, struct vmbus_channel, kobj);
 
+	if (channel->primary_channel)
+		kobject_put(&channel->primary_channel->kobj);
+
 	kfree_rcu(channel, rcu);
 }
 
@@ -2217,9 +2220,11 @@ int vmbus_device_register(struct hv_device *child_device_obj)
 	return 0;
 
 err_kset_unregister:
-	kset_unregister(child_device_obj->channels_kset);
-
 err_dev_unregister:
+	down_write(&child_device_obj->channel->sc_lock);
+	child_device_obj->channel->sc_creation_stopped = true;
+	up_write(&child_device_obj->channel->sc_lock);
+	kset_unregister(child_device_obj->channels_kset);
 	device_del(&child_device_obj->device);
 	return ret;
 }
@@ -2230,8 +2235,14 @@ err_dev_unregister:
  */
 void vmbus_device_unregister(struct hv_device *device_obj)
 {
+	struct vmbus_channel *channel = device_obj->channel;
+
 	pr_debug("child device %s unregistered\n",
 		dev_name(&device_obj->device));
+
+	down_write(&channel->sc_lock);
+	channel->sc_creation_stopped = true;
+	up_write(&channel->sc_lock);
 
 	kset_unregister(device_obj->channels_kset);
 

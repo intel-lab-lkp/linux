@@ -181,10 +181,8 @@ static void vmbus_rescind_cleanup(struct vmbus_channel *channel)
 	list_for_each_entry(msginfo, &vmbus_connection.chn_msg_list,
 				msglistentry) {
 
-		if (msginfo->waiting_channel == channel) {
+		if (msginfo->waiting_channel == channel)
 			complete(&msginfo->waitevent);
-			break;
-		}
 	}
 	spin_unlock_irqrestore(&vmbus_connection.channelmsg_lock, flags);
 }
@@ -360,6 +358,7 @@ static struct vmbus_channel *alloc_channel(void)
 
 	spin_lock_init(&channel->sched_lock);
 	init_completion(&channel->rescind_event);
+	init_rwsem(&channel->sc_lock);
 
 	INIT_LIST_HEAD(&channel->sc_list);
 
@@ -538,13 +537,22 @@ static void vmbus_add_channel_work(struct work_struct *work)
 
 	if (primary_channel != NULL) {
 		/* newchannel is a sub-channel. */
-		struct hv_device *dev = primary_channel->device_obj;
+		void (*sc_cr_cb)(struct vmbus_channel *new_sc);
+		struct hv_device *dev;
 
-		if (vmbus_add_channel_kobj(dev, newchannel))
+		down_read(&primary_channel->sc_lock);
+		dev = primary_channel->device_obj;
+		if (primary_channel->sc_creation_stopped || !dev ||
+		    !dev->channels_kset ||
+		    vmbus_add_channel_kobj(dev, newchannel)) {
+			up_read(&primary_channel->sc_lock);
 			goto err_deq_chan;
+		}
 
-		if (primary_channel->sc_creation_callback != NULL)
-			primary_channel->sc_creation_callback(newchannel);
+		sc_cr_cb = READ_ONCE(primary_channel->sc_creation_callback);
+		if (sc_cr_cb)
+			sc_cr_cb(newchannel);
+		up_read(&primary_channel->sc_lock);
 
 		/* Pair with smp_load_acquire() in vmbus_onoffer_rescind(). */
 		smp_store_release(&newchannel->probe_done, true);
@@ -676,6 +684,8 @@ static void vmbus_process_offer(struct vmbus_channel *newchannel)
 			       &newchannel->offermsg.offer.if_instance)) {
 			fnew = false;
 			newchannel->primary_channel = channel;
+			/* The child can outlive removal of the primary. */
+			kobject_get(&channel->kobj);
 			break;
 		}
 	}
@@ -1727,7 +1737,9 @@ cleanup:
 void vmbus_set_sc_create_callback(struct vmbus_channel *primary_channel,
 				void (*sc_cr_cb)(struct vmbus_channel *new_sc))
 {
-	primary_channel->sc_creation_callback = sc_cr_cb;
+	down_write(&primary_channel->sc_lock);
+	WRITE_ONCE(primary_channel->sc_creation_callback, sc_cr_cb);
+	up_write(&primary_channel->sc_lock);
 }
 EXPORT_SYMBOL_GPL(vmbus_set_sc_create_callback);
 
