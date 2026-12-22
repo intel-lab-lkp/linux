@@ -208,6 +208,7 @@
 		compatible = "invensense,mpu6515";
 		reg = <0x68>;
 		interrupts-extended = <&tlmm 73 IRQ_TYPE_EDGE_FALLING>;
+		vdd-supply = <&pm8941_lvs1>;
 		vddio-supply = <&pm8941_lvs1>;
 
 		pinctrl-names = "default";
