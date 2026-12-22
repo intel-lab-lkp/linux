@@ -441,7 +441,7 @@ static int audit_init(void)
 {
 	int fd, err;
 
-	fd = socket(PF_NETLINK, SOCK_RAW, NETLINK_AUDIT);
+	fd = socket(PF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_AUDIT);
 	if (fd < 0)
 		return -errno;
 
