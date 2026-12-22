@@ -484,6 +484,12 @@ iter_clk_describe_update_state(struct scmi_iterator_state *st,
 	if (!st->max_resources) {
 		unsigned int tot_rates = st->num_returned + st->num_remaining;
 
+		if (!tot_rates) {
+			dev_err(p->dev, "No rates returned for %s\n",
+				p->clkd->info.name);
+			return -EINVAL;
+		}
+
 		p->clkd->r.rates = devm_kzalloc_objs(p->dev, *p->clkd->r.rates,
 						     tot_rates);
 		if (!p->clkd->r.rates)
@@ -621,6 +627,9 @@ scmi_clock_describe_rates_get(const struct scmi_protocol_handle *ph,
 
 	if (ret)
 		return ret;
+
+	if (!clkd->r.num_rates)
+		return -EINVAL;
 
 	clkd->info.min_rate = clkd->r.rates[RATE_MIN];
 	if (!clkd->r.rate_discrete) {
