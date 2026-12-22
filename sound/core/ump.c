@@ -1338,6 +1338,9 @@ static int fill_legacy_mapping(struct snd_ump_endpoint *ump)
 
 	if (ump->info.flags & SNDRV_UMP_EP_INFO_STATIC_BLOCKS) {
 		list_for_each_entry(fb, &ump->block_list, list) {
+			if (fb->info.first_group + fb->info.num_groups >
+			    SNDRV_UMP_MAX_GROUPS)
+				continue;
 			for (i = 0; i < fb->info.num_groups; i++)
 				group_maps |= 1U << (fb->info.first_group + i);
 		}
