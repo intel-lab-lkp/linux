@@ -3687,49 +3687,6 @@ static noinline void __init alloc_cyclic_testing(struct maple_tree *mt)
 	MT_BUG_ON(mt, ret != 1);
 }
 
-static noinline void __init check_range64_in_rcu(struct maple_tree *mt)
-{
-	unsigned long i;
-	unsigned long nr_entries = 226; /* Build a full maple_range_64 root node */
-
-	MT_BUG_ON(mt, !mtree_empty(mt));
-	mt_init_flags(mt, MT_FLAGS_USE_RCU);
-
-	for (i = 0; i < nr_entries; i++) {
-		MT_BUG_ON(mt, mtree_test_insert_range(mt, i*10, i*10 + 9,
-						      xa_mk_value(i)));
-	}
-
-	mtree_destroy(mt);
-	rcu_barrier();
-
-	nr_entries = 3166; /* Height 3. Root has 15 children + metadata */
-
-	MT_BUG_ON(mt, !mtree_empty(mt));
-	mt_init_flags(mt, MT_FLAGS_USE_RCU);
-
-	for (i = 0; i < nr_entries; i++) {
-		MT_BUG_ON(mt, mtree_test_insert_range(mt, i*10, i*10 + 9,
-						      xa_mk_value(i)));
-	}
-
-	mtree_destroy(mt);
-	rcu_barrier();
-
-	nr_entries = 5191; /* Height 4. Root child has 15 children + metadata */
-
-	MT_BUG_ON(mt, !mtree_empty(mt));
-	mt_init_flags(mt, MT_FLAGS_USE_RCU);
-
-	for (i = 0; i < nr_entries; i++) {
-		MT_BUG_ON(mt, mtree_test_insert_range(mt, i*10, i*10 + 9,
-						      xa_mk_value(i)));
-	}
-
-	mtree_destroy(mt);
-	rcu_barrier();
-}
-
 /*
  * A reader that restarts after its leaf died may find a tree without nodes:
  * emptied, or emptied and then given a single entry at 0.  Each case starts
@@ -3943,6 +3900,51 @@ static noinline void __init check_empty_area_resume(struct maple_tree *mt)
 	MT_BUG_ON(mt, mas_alloc_cyclic(&mas, &loc, mt, 0, 1999, &next,
 				       GFP_KERNEL) != -EBUSY);
 	mtree_unlock(mt);
+}
+
+/*
+ * Duplicate and destroy the tree under RCU at every upper-node fill level while
+ * growing to height 4 along the right edge.
+ */
+static noinline void __init check_range64_in_rcu(struct maple_tree *mt)
+{
+	unsigned long i, grow = 0, dups = 0;
+	unsigned char end, last_end = 0;
+	struct maple_tree new;
+	MA_STATE(mas, mt, 0, 0);
+
+	MT_BUG_ON(mt, !mtree_empty(mt));
+	mt_init_flags(mt, MT_FLAGS_USE_RCU);
+	mt_init_flags(&new, MT_FLAGS_USE_RCU);
+
+	for (i = 0; !grow || i < 2 * grow; i++) {
+		MT_BUG_ON(mt, mtree_test_insert_range(mt, i * 10, i * 10 + 9,
+						      xa_mk_value(i)));
+		if (!grow && mt_height(mt) == 4)
+			grow = i;
+
+		mtree_lock(mt);
+		mas_set(&mas, i * 10);
+		mas_walk(&mas);
+		end = mas.end;
+		mtree_unlock(mt);
+		if (end > last_end) {
+			last_end = end;
+			continue;
+		}
+		last_end = end;
+
+		mt_set_non_kernel(UINT_MAX);
+		MT_BUG_ON(mt, mtree_dup(mt, &new, GFP_ATOMIC));
+		mt_set_non_kernel(0);
+		mtree_destroy(&new);
+		if (!(++dups % 64))
+			rcu_barrier();
+	}
+
+	MT_BUG_ON(mt, mt_height(mt) < 4);
+	mtree_destroy(mt);
+	rcu_barrier();
 }
 
 static DEFINE_MTREE(tree);
@@ -4234,8 +4236,6 @@ static int __init maple_tree_seed(void)
 	alloc_cyclic_testing(&tree);
 	mtree_destroy(&tree);
 
-	check_range64_in_rcu(&tree);
-
 	check_restart_no_node(&tree);
 
 	mt_init_flags(&tree, MT_FLAGS_ALLOC_RANGE);
@@ -4245,6 +4245,8 @@ static int __init maple_tree_seed(void)
 	mt_init_flags(&tree, MT_FLAGS_ALLOC_RANGE);
 	check_rev_gap_first(&tree);
 	mtree_destroy(&tree);
+
+	check_range64_in_rcu(&tree);
 
 #if defined(BENCH)
 skip:
