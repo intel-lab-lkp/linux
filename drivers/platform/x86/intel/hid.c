@@ -438,11 +438,38 @@ static int intel_hid_pm_prepare(struct device *device)
 	return 0;
 }
 
+/*
+ * The release of the power button (0xCF) is dropped in wakeup mode, and the
+ * input core releases the keys only when the input device suspends. Release
+ * the key when wakeup mode ends, so that it does not stay pressed when the
+ * system did not suspend after all.
+ */
+static void intel_hid_release_power_button(struct intel_hid_priv *priv)
+{
+	struct key_entry *ke;
+
+	if (!priv->array)
+		return;
+
+	ke = sparse_keymap_entry_from_scancode(priv->array, 0xce);
+	if (ke) {
+		input_report_key(priv->array, ke->keycode, 0);
+		input_sync(priv->array);
+	}
+}
+
 static void intel_hid_pm_complete(struct device *device)
 {
 	struct intel_hid_priv *priv = dev_get_drvdata(device);
 
+	guard(mutex)(&priv->mutex);
+
+	/* The resume handler ends wakeup mode too, a new press stays */
+	if (!priv->wakeup_mode)
+		return;
+
 	priv->wakeup_mode = false;
+	intel_hid_release_power_button(priv);
 }
 
 static int intel_hid_pl_suspend_handler(struct device *device)
@@ -465,7 +492,12 @@ static int intel_hid_pl_freeze_handler(struct device *device)
 
 static int intel_hid_pl_resume_handler(struct device *device)
 {
-	intel_hid_pm_complete(device);
+	struct intel_hid_priv *priv = dev_get_drvdata(device);
+
+	scoped_guard(mutex, &priv->mutex) {
+		priv->wakeup_mode = false;
+		intel_hid_release_power_button(priv);
+	}
 
 	if (!pm_suspend_no_platform())
 		intel_hid_set_enable(device, true);
@@ -661,6 +693,18 @@ wakeup:
 
 	if (report_tablet_mode_event(priv->switches, event))
 		return;
+
+	/*
+	 * The firmware sends the power button release (0xCF) when the button
+	 * is let go. Report it, instead of releasing the key right after the
+	 * press (0xCE), so that user space can tell a long press from a short
+	 * one.
+	 */
+	if (priv->array && (event == 0xce || event == 0xcf)) {
+		sparse_keymap_report_event(priv->array, 0xce, event == 0xce,
+					   false);
+		return;
+	}
 
 	/* 0xC0 is for HID events, other values are for 5 button array */
 	if (event != 0xc0) {
