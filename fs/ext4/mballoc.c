@@ -430,7 +430,8 @@ static int ext4_mb_scan_group(struct ext4_allocation_context *ac,
 
 static int ext4_try_to_trim_range(struct super_block *sb,
 		struct ext4_buddy *e4b, ext4_grpblk_t start,
-		ext4_grpblk_t max, ext4_grpblk_t minblocks);
+		ext4_grpblk_t end, ext4_grpblk_t limit,
+		ext4_grpblk_t minblocks, ext4_grpblk_t *next_cluster);
 
 /*
  * The algorithm using this percpu seq counter goes below:
@@ -3676,9 +3677,12 @@ static void ext4_discard_work(struct work_struct *work)
 				}
 			}
 
+			ext4_grpblk_t end = fd->efd_start_cluster +
+					    fd->efd_count - 1;
+
 			ext4_lock_group(sb, grp);
 			ext4_try_to_trim_range(sb, &e4b, fd->efd_start_cluster,
-						fd->efd_start_cluster + fd->efd_count - 1, 1);
+					       end, end, 1, NULL);
 			ext4_unlock_group(sb, grp);
 		}
 		kmem_cache_free(ext4_free_data_cachep, fd);
@@ -6926,36 +6930,37 @@ static bool ext4_trim_interrupted(void)
 	return fatal_signal_pending(current) || freezing(current);
 }
 
+/*
+ * Trim free extents starting in [start, end], extending each extent up to
+ * @limit.  On completion without error or interruption, store the first
+ * cluster past the scanned range in *@next_cluster if non-NULL.
+ */
 static int ext4_try_to_trim_range(struct super_block *sb,
 		struct ext4_buddy *e4b, ext4_grpblk_t start,
-		ext4_grpblk_t max, ext4_grpblk_t minblocks)
+		ext4_grpblk_t end, ext4_grpblk_t limit,
+		ext4_grpblk_t minblocks, ext4_grpblk_t *next_cluster)
 __acquires(ext4_group_lock_ptr(sb, e4b->bd_group))
 __releases(ext4_group_lock_ptr(sb, e4b->bd_group))
 {
-	ext4_grpblk_t next, count, free_count, last, origin_start;
-	bool set_trimmed = false;
+	ext4_grpblk_t next, count, free_count;
 	void *bitmap;
 
 	if (unlikely(EXT4_MB_GRP_BBITMAP_CORRUPT(e4b->bd_info)))
 		return 0;
 
-	last = ext4_last_grp_cluster(sb, e4b->bd_group);
+	limit = min(limit, ext4_last_grp_cluster(sb, e4b->bd_group));
+	end = min(end, limit);
 	bitmap = e4b->bd_bitmap;
-	if (start == 0 && max >= last)
-		set_trimmed = true;
-	origin_start = start;
 	start = max(e4b->bd_info->bb_first_free, start);
 	count = 0;
 	free_count = 0;
 
-	while (start <= max) {
-		start = mb_find_next_zero_bit(bitmap, max + 1, start);
-		if (start > max)
+	while (start <= end) {
+		start = mb_find_next_zero_bit(bitmap, end + 1, start);
+		if (start > end)
 			break;
 
-		next = mb_find_next_bit(bitmap, last + 1, start);
-		if (origin_start == 0 && next >= last)
-			set_trimmed = true;
+		next = mb_find_next_bit(bitmap, limit + 1, start);
 
 		if ((next - start) >= minblocks) {
 			int ret = ext4_trim_extent(sb, start, next - start, e4b);
@@ -6980,8 +6985,8 @@ __releases(ext4_group_lock_ptr(sb, e4b->bd_group))
 			break;
 	}
 
-	if (set_trimmed)
-		EXT4_MB_GRP_SET_TRIMMED(e4b->bd_info);
+	if (next_cluster)
+		*next_cluster = max(start, end + 1);
 
 	return count;
 }
@@ -7019,10 +7024,17 @@ ext4_trim_all_free(struct super_block *sb, ext4_group_t group,
 	ext4_lock_group(sb, group);
 
 	if (!EXT4_MB_GRP_WAS_TRIMMED(e4b.bd_info) ||
-	    minblocks < EXT4_SB(sb)->s_last_trim_minblks)
-		ret = ext4_try_to_trim_range(sb, &e4b, start, max, minblocks);
-	else
+	    minblocks < EXT4_SB(sb)->s_last_trim_minblks) {
+		ext4_grpblk_t last = ext4_last_grp_cluster(sb, group);
+		ext4_grpblk_t next = 0;
+
+		ret = ext4_try_to_trim_range(sb, &e4b, start, max,
+					     last, minblocks, &next);
+		if (start == 0 && next > last)
+			EXT4_MB_GRP_SET_TRIMMED(e4b.bd_info);
+	} else {
 		ret = 0;
+	}
 
 	ext4_unlock_group(sb, group);
 	ext4_mb_unload_buddy(&e4b);
