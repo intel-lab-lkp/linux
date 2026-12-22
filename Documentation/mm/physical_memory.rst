@@ -445,6 +445,9 @@ General
   to decide if the Per-CPU Pagesets return pages to the buddy allocator in page
   free process.
 
+``contiguous``
+  Set to true when the zone is contiguous (in other words, no hole).
+
 ``pageblock_flags``
   The pointer to the flags for the pageblocks in the zone (see
   ``include/linux/pageblock-flags.h`` for flags list). The memory is allocated
@@ -590,9 +593,6 @@ Compaction control
 ``compact_blockskip_flush``
   Set to true when compaction migration scanner and free scanner meet, which
   means the ``PB_compact_skip`` bits should be cleared.
-
-``contiguous``
-  Set to true when the zone is contiguous (in other words, no hole).
 
 Statistics
 ~~~~~~~~~~
