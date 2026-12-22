@@ -646,7 +646,12 @@ brcmf_msgbuf_remove_flowring(struct brcmf_msgbuf *msgbuf, u16 flowid)
 	brcmf_dbg(MSGBUF, "Removing flowring %d\n", flowid);
 	brcmf_msgbuf_flowring_next_gen(msgbuf, flowid);
 
-	brcmf_msgbuf_free_flowring_buf(msgbuf, flowid);
+	/*
+	 * PCIe-IPC firmware goes on reading a flowring at the address it had
+	 * when its flowid was first used, so the flowid keeps the memory.
+	 */
+	if (!msgbuf->ipc)
+		brcmf_msgbuf_free_flowring_buf(msgbuf, flowid);
 
 	brcmf_flowring_delete(msgbuf->flow, flowid);
 }
