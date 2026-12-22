@@ -636,6 +636,7 @@ struct khadas_ts050_panel *to_khadas_ts050_panel(struct drm_panel *panel)
 static int khadas_ts050_panel_prepare(struct drm_panel *panel)
 {
 	struct khadas_ts050_panel *khadas_ts050 = to_khadas_ts050_panel(panel);
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = khadas_ts050->link };
 	unsigned int i;
 	int err;
 
@@ -656,51 +657,42 @@ static int khadas_ts050_panel_prepare(struct drm_panel *panel)
 	gpiod_set_value_cansleep(khadas_ts050->reset_gpio, 0);
 
 	/* Select CMD2 page 4 (Undocumented) */
-	mipi_dsi_dcs_write(khadas_ts050->link, 0xff, (u8[]){ 0x05 }, 1);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xff, 0x05);
 
 	/* Reload CMD1: Don't reload default value to register */
-	mipi_dsi_dcs_write(khadas_ts050->link, 0xfb, (u8[]){ 0x01 }, 1);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xfb, 0x01);
 
-	mipi_dsi_dcs_write(khadas_ts050->link, 0xc5, (u8[]){ 0x01 }, 1);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xc5, 0x01);
 
-	msleep(100);
+	mipi_dsi_msleep(&dsi_ctx, 100);
 
 	for (i = 0; i < khadas_ts050->panel_data->len; i++) {
-		err = mipi_dsi_dcs_write(khadas_ts050->link,
-						khadas_ts050->panel_data->init_code[i].cmd,
-						&khadas_ts050->panel_data->init_code[i].data,
-						khadas_ts050->panel_data->init_code[i].size);
-		if (err < 0) {
-			dev_err(panel->dev, "failed write cmds: %d\n", err);
-			goto poweroff;
-		}
+		const struct khadas_ts050_panel_cmd *cmd =
+			&khadas_ts050->panel_data->init_code[i];
+		u8 buf[1 + sizeof(cmd->data)];
+
+		buf[0] = cmd->cmd;
+		memcpy(&buf[1], cmd->data, cmd->size);
+
+		mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, buf, cmd->size + 1);
 	}
 
-	err = mipi_dsi_dcs_exit_sleep_mode(khadas_ts050->link);
-	if (err < 0) {
-		dev_err(panel->dev, "failed to exit sleep mode: %d\n", err);
-		goto poweroff;
-	}
+	mipi_dsi_dcs_exit_sleep_mode_multi(&dsi_ctx);
 
-	msleep(120);
+	mipi_dsi_msleep(&dsi_ctx, 120);
 
 	/* Select CMD1 */
-	mipi_dsi_dcs_write(khadas_ts050->link, 0xff, (u8[]){ 0x00 }, 1);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xff, 0x00);
 
-	err = mipi_dsi_dcs_set_tear_on(khadas_ts050->link,
+	mipi_dsi_dcs_set_tear_on_multi(&dsi_ctx,
 				       MIPI_DSI_DCS_TEAR_MODE_VBLANK);
-	if (err < 0) {
-		dev_err(panel->dev, "failed to set tear on: %d\n", err);
-		goto poweroff;
-	}
 
-	err = mipi_dsi_dcs_set_display_on(khadas_ts050->link);
-	if (err < 0) {
-		dev_err(panel->dev, "failed to set display on: %d\n", err);
-		goto poweroff;
-	}
+	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
 
-	usleep_range(10000, 11000);
+	mipi_dsi_usleep_range(&dsi_ctx, 10000, 11000);
+
+	if (dsi_ctx.accum_err)
+		goto poweroff;
 
 	return 0;
 
@@ -710,17 +702,16 @@ poweroff:
 
 	regulator_disable(khadas_ts050->supply);
 
-	return err;
+	return dsi_ctx.accum_err;
 }
 
 static int khadas_ts050_panel_unprepare(struct drm_panel *panel)
 {
 	struct khadas_ts050_panel *khadas_ts050 = to_khadas_ts050_panel(panel);
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = khadas_ts050->link };
 	int err;
 
-	err = mipi_dsi_dcs_enter_sleep_mode(khadas_ts050->link);
-	if (err < 0)
-		dev_err(panel->dev, "failed to enter sleep mode: %d\n", err);
+	mipi_dsi_dcs_enter_sleep_mode_multi(&dsi_ctx);
 
 	msleep(150);
 
@@ -737,11 +728,9 @@ static int khadas_ts050_panel_unprepare(struct drm_panel *panel)
 static int khadas_ts050_panel_disable(struct drm_panel *panel)
 {
 	struct khadas_ts050_panel *khadas_ts050 = to_khadas_ts050_panel(panel);
-	int err;
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = khadas_ts050->link };
 
-	err = mipi_dsi_dcs_set_display_off(khadas_ts050->link);
-	if (err < 0)
-		dev_err(panel->dev, "failed to set display off: %d\n", err);
+	mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
 
 	usleep_range(10000, 11000);
 
