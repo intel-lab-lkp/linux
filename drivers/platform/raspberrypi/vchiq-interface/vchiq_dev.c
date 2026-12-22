@@ -255,26 +255,39 @@ static int vchiq_ioc_dequeue_message(struct vchiq_instance *instance,
 
 	header = user_service->msg_queue[user_service->msg_remove &
 		(MSG_QUEUE_SIZE - 1)];
+
+	/*
+	 * Leave a message that does not fit in the queue, so that it can
+	 * be read with a larger buffer. The size comes from userspace, so
+	 * this must not warn.
+	 */
+	if (header && header->size > args->bufsize) {
+		spin_unlock(&service->state->msg_queue_spinlock);
+		dev_dbg(service->state->dev,
+			"arm: header %p: bufsize %x < size %x\n",
+			header, args->bufsize, header->size);
+		ret = -EMSGSIZE;
+		goto out;
+	}
+
 	user_service->msg_remove++;
 	spin_unlock(&service->state->msg_queue_spinlock);
 
 	complete(&user_service->remove_event);
 	if (!header) {
 		ret = -ENOTCONN;
-	} else if (header->size <= args->bufsize) {
-		/* Copy to user space if msgbuf is not NULL */
-		if (!args->buf || (copy_to_user(args->buf, header->data, header->size) == 0)) {
-			ret = header->size;
-			vchiq_release_message(instance, service->handle, header);
-		} else {
-			ret = -EFAULT;
-		}
 	} else {
-		dev_err(service->state->dev,
-			"arm: header %p: bufsize %x < size %x\n",
-			header, args->bufsize, header->size);
-		WARN(1, "invalid size\n");
-		ret = -EMSGSIZE;
+		/* Copy to user space if msgbuf is not NULL */
+		if (!args->buf || (copy_to_user(args->buf, header->data, header->size) == 0))
+			ret = header->size;
+		else
+			ret = -EFAULT;
+
+		/*
+		 * The message has left the queue either way: release it,
+		 * or its slot is never freed.
+		 */
+		vchiq_release_message(instance, service->handle, header);
 	}
 	DEBUG_TRACE(DEQUEUE_MESSAGE_LINE);
 out:
