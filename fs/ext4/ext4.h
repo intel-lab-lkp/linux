@@ -1858,9 +1858,6 @@ struct ext4_sb_info {
 	unsigned int s_awu_min;
 	unsigned int s_awu_max;
 
-	/* Ext4 fast commit sub transaction ID */
-	atomic_t s_fc_subtid;
-
 	/*
 	 * After commit starts, the main queue gets locked, and the further
 	 * updates get added in the staging queue.

@@ -1586,7 +1586,6 @@ int ext4_fc_commit(journal_t *journal, tid_t commit_tid)
 	struct super_block *sb = journal->j_private;
 	struct ext4_sb_info *sbi = EXT4_SB(sb);
 	int nblks = 0, ret, bsize = journal->j_blocksize;
-	int subtid = atomic_read(&sbi->s_fc_subtid);
 	int status = EXT4_FC_STATUS_OK, fc_bufs_before = 0;
 	ktime_t start_time, commit_time;
 	int old_ioprio, journal_ioprio;
@@ -1599,16 +1598,15 @@ int ext4_fc_commit(journal_t *journal, tid_t commit_tid)
 	start_time = ktime_get();
 	old_ioprio = get_current_ioprio();
 
-restart_fc:
 	ret = jbd2_fc_begin_commit(journal, commit_tid);
 	if (ret == -EALREADY) {
-		/* There was an ongoing commit, check if we need to restart */
-		if (atomic_read(&sbi->s_fc_subtid) <= subtid &&
-		    tid_gt(commit_tid, journal->j_commit_sequence))
-			goto restart_fc;
 		ext4_fc_update_stats(sb, EXT4_FC_STATUS_SKIPPED, 0, 0,
 				commit_tid);
 		return 0;
+	} else if (ret == -EIO) {
+		ext4_fc_update_stats(sb, EXT4_FC_STATUS_FAILED, 0, 0,
+				     commit_tid);
+		return -EIO;
 	} else if (ret) {
 		/*
 		 * Commit couldn't start. Just update stats and perform a
@@ -1616,7 +1614,10 @@ restart_fc:
 		 */
 		ext4_fc_update_stats(sb, EXT4_FC_STATUS_FAILED, 0, 0,
 				commit_tid);
-		return jbd2_complete_transaction(journal, commit_tid);
+		ret = jbd2_complete_transaction(journal, commit_tid);
+		if (!ret && unlikely(is_journal_aborted(journal)))
+			ret = -EIO;
+		return ret;
 	}
 
 	/*
@@ -1652,7 +1653,6 @@ restart_fc:
 		status = EXT4_FC_STATUS_FAILED;
 		goto fallback;
 	}
-	atomic_inc(&sbi->s_fc_subtid);
 	ret = jbd2_fc_end_commit(journal);
 	set_task_ioprio(current, old_ioprio);
 	if (ret < 0) {

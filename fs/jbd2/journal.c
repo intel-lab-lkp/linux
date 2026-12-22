@@ -695,16 +695,37 @@ int jbd2_log_wait_commit(journal_t *journal, tid_t tid)
 	return err;
 }
 
+static int jbd2_fc_check_state(journal_t *journal, tid_t tid, u64 fc_tid)
+{
+	if (unlikely(is_journal_aborted(journal)))
+		return -EIO;
+	if (tid_geq(journal->j_commit_sequence, tid) ||
+	    journal->j_fc_committed_tid > fc_tid)
+		return -EALREADY;
+	/*
+	 * The log was emptied and the superblock on disk says so, which makes
+	 * recovery skip the fast commit area as well. Only a full commit
+	 * records the log tail again.
+	 */
+	if (journal->j_flags & JBD2_FLUSHED)
+		return -EINVAL;
+	return 0;
+}
+
 /*
  * Start a fast commit. If there's an ongoing fast or full commit wait for
- * it to complete. Returns 0 if a new fast commit was started. Returns -EALREADY
- * if a fast commit is not needed, either because there's an already a commit
- * going on or this tid has already been committed. Returns -EINVAL if no jbd2
- * commit has yet been performed, or none since the journal was last marked
- * empty.
+ * it to complete before re-checking whether a new fast commit is still needed.
+ * Returns 0 if a new fast commit was started. Returns -EALREADY if tid has
+ * already been fully committed or a fast commit covering the batch sampled at
+ * entry has already completed. Returns -EINVAL if no jbd2 commit has yet been
+ * performed, or none since the journal was last marked empty. Returns -EIO if
+ * the journal has been aborted.
  */
 int jbd2_fc_begin_commit(journal_t *journal, tid_t tid)
 {
+	u64 fc_tid;
+	int ret;
+
 	if (unlikely(is_journal_aborted(journal)))
 		return -EIO;
 	/*
@@ -715,34 +736,30 @@ int jbd2_fc_begin_commit(journal_t *journal, tid_t tid)
 		return -EINVAL;
 
 	write_lock(&journal->j_state_lock);
-	if (tid_geq(journal->j_commit_sequence, tid)) {
-		write_unlock(&journal->j_state_lock);
-		return -EALREADY;
-	}
+	fc_tid = journal->j_fc_running_tid;
+	while (1) {
+		ret = jbd2_fc_check_state(journal, tid, fc_tid);
+		if (ret) {
+			write_unlock(&journal->j_state_lock);
+			return ret;
+		}
+		if (journal->j_flags &
+		    (JBD2_FULL_COMMIT_ONGOING | JBD2_FAST_COMMIT_ONGOING)) {
+			DEFINE_WAIT(wait);
 
-	/*
-	 * The log was emptied and the superblock on disk says so, which makes
-	 * recovery skip the fast commit area as well. Only a full commit
-	 * records the log tail again.
-	 */
-	if (journal->j_flags & JBD2_FLUSHED) {
-		write_unlock(&journal->j_state_lock);
-		return -EINVAL;
-	}
-
-	if (journal->j_flags & JBD2_FULL_COMMIT_ONGOING ||
-	    (journal->j_flags & JBD2_FAST_COMMIT_ONGOING)) {
-		DEFINE_WAIT(wait);
-
-		prepare_to_wait(&journal->j_fc_wait, &wait,
-				TASK_UNINTERRUPTIBLE);
-		write_unlock(&journal->j_state_lock);
-		schedule();
-		finish_wait(&journal->j_fc_wait, &wait);
-		return -EALREADY;
+			prepare_to_wait(&journal->j_fc_wait, &wait,
+					TASK_UNINTERRUPTIBLE);
+			write_unlock(&journal->j_state_lock);
+			schedule();
+			finish_wait(&journal->j_fc_wait, &wait);
+			write_lock(&journal->j_state_lock);
+			continue;
+		}
+		break;
 	}
 	WRITE_ONCE(journal->j_flags,
 		   journal->j_flags | JBD2_FAST_COMMIT_ONGOING);
+	journal->j_fc_running_tid++;
 	write_unlock(&journal->j_state_lock);
 
 	return 0;
@@ -752,13 +769,19 @@ EXPORT_SYMBOL(jbd2_fc_begin_commit);
 void __jbd2_fc_clear_commit_ongoing(journal_t *journal, int full)
 {
 	lockdep_assert_held_write(&journal->j_state_lock);
-	if (full)
+	if (!full && !is_journal_aborted(journal) &&
+	    !(journal->j_flags & JBD2_FAST_COMMIT_FALLBACK))
+		journal->j_fc_committed_tid = journal->j_fc_running_tid;
+	if (full) {
 		WRITE_ONCE(journal->j_flags,
 			   journal->j_flags & ~(JBD2_FULL_COMMIT_ONGOING |
-						JBD2_FAST_COMMIT_ONGOING));
-	else
+						JBD2_FAST_COMMIT_ONGOING |
+						JBD2_FAST_COMMIT_FALLBACK));
+	} else {
 		WRITE_ONCE(journal->j_flags,
-			   journal->j_flags & ~JBD2_FAST_COMMIT_ONGOING);
+			   journal->j_flags & ~(JBD2_FAST_COMMIT_ONGOING |
+						JBD2_FAST_COMMIT_FALLBACK));
+	}
 }
 
 void jbd2_fc_clear_commit_ongoing(journal_t *journal, int full)
@@ -790,8 +813,14 @@ static int __jbd2_fc_end_commit(journal_t *journal, bool fallback)
 		    !is_journal_aborted(journal)) {
 			tid = journal->j_running_transaction->t_tid;
 			WRITE_ONCE(journal->j_flags,
-				   journal->j_flags | JBD2_FULL_COMMIT_ONGOING);
+				   journal->j_flags |
+				   JBD2_FULL_COMMIT_ONGOING |
+				   JBD2_FAST_COMMIT_FALLBACK);
 			need_full = true;
+		} else {
+			WRITE_ONCE(journal->j_flags,
+				   journal->j_flags |
+				   JBD2_FAST_COMMIT_FALLBACK);
 		}
 		write_unlock(&journal->j_state_lock);
 	}
@@ -2664,6 +2693,7 @@ void jbd2_journal_abort(journal_t *journal, int errno)
 	if (transaction)
 		__jbd2_log_start_commit(journal, transaction->t_tid);
 	write_unlock(&journal->j_state_lock);
+	wake_up(&journal->j_fc_wait);
 
 	/*
 	 * Record errno to the journal super block, so that fsck and jbd2

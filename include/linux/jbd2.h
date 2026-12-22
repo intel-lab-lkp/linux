@@ -1296,6 +1296,30 @@ struct journal_s
 	void (*j_fc_cleanup_callback)(struct journal_s *journal, int full, tid_t tid);
 
 	/**
+	 * @j_fc_running_tid:
+	 *
+	 * Monotonic 64-bit fast commit batch sequence ID for updates currently
+	 * being queued. Incremented whenever a fast commit starts
+	 * [j_state_lock].
+	 */
+	u64 j_fc_running_tid;
+
+	/**
+	 * @j_fc_committed_tid:
+	 *
+	 * Exclusive upper bound of fast commit batch sequence IDs known to be
+	 * committed by a fast commit: updates queued while @j_fc_running_tid
+	 * == N belong to batch N; starting a fast commit increments
+	 * @j_fc_running_tid to N + 1 so concurrent staging updates belong to
+	 * batch N + 1; completing that fast commit advances @j_fc_committed_tid
+	 * to N + 1 atomically when clearing JBD2_FAST_COMMIT_ONGOING (left
+	 * unchanged on fallback or abort), so all batches strictly less than
+	 * @j_fc_committed_tid (<= N) are committed.  Full commit completion is
+	 * tracked separately via @j_commit_sequence [j_state_lock].
+	 */
+	u64 j_fc_committed_tid;
+
+	/**
 	 * @j_fc_replay_callback:
 	 *
 	 * File-system specific function that performs replay of a fast
@@ -1418,6 +1442,7 @@ JBD2_FEATURE_INCOMPAT_FUNCS(fast_commit,	FAST_COMMIT)
 						 * logging area */
 #define JBD2_FAST_COMMIT_ONGOING	0x100	/* Fast commit is ongoing */
 #define JBD2_FULL_COMMIT_ONGOING	0x200	/* Full commit is ongoing */
+#define JBD2_FAST_COMMIT_FALLBACK	0x400	/* Fast commit fell back to full */
 #define JBD2_JOURNAL_FLUSH_DISCARD	0x0001
 #define JBD2_JOURNAL_FLUSH_ZEROOUT	0x0002
 #define JBD2_JOURNAL_FLUSH_VALID	(JBD2_JOURNAL_FLUSH_DISCARD | \

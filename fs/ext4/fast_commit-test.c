@@ -947,7 +947,6 @@ static int fast_commit_test_init(struct kunit *test)
 	INIT_LIST_HEAD(&sbi->s_fc_q[FC_Q_STAGING]);
 	INIT_LIST_HEAD(&sbi->s_fc_dentry_q[FC_Q_MAIN]);
 	INIT_LIST_HEAD(&sbi->s_fc_dentry_q[FC_Q_STAGING]);
-	atomic_set(&sbi->s_fc_subtid, 0);
 	INIT_LIST_HEAD(&sbi->s_orphan);
 	mutex_init(&sbi->s_orphan_lock);
 	spin_lock_init(&sbi->s_bdev_wb_lock);
@@ -1965,8 +1964,9 @@ static void test_fc_commit_paths(struct kunit *test)
 	ctx->journal.j_commit_request = 9;
 	ctx->running_txn.t_tid = 10;
 	ctx->journal.j_fc_off = 0;
+	ctx->journal.j_fc_running_tid = 0;
+	ctx->journal.j_fc_committed_tid = 0;
 	sbi->s_fc_bytes = 0;
-	atomic_set(&sbi->s_fc_subtid, 0);
 	ctx->journal.j_fs_dev = &ctx->ext_jdev;
 	ctx->fc_flush_calls = 0;
 
@@ -1976,7 +1976,7 @@ static void test_fc_commit_paths(struct kunit *test)
 	ext4_fc_track_range(&ctx->handle, file1, 0, 1);
 
 	KUNIT_EXPECT_EQ(test, ext4_fc_commit(&ctx->journal, 10), 0);
-	KUNIT_EXPECT_EQ(test, atomic_read(&sbi->s_fc_subtid), 1);
+	KUNIT_EXPECT_EQ(test, ctx->journal.j_fc_committed_tid, 1ULL);
 	KUNIT_EXPECT_EQ(test, ctx->fc_flush_calls, 1U);
 	KUNIT_EXPECT_PTR_EQ(test, ctx->last_flushed_bdev, &ctx->ext_jdev);
 	KUNIT_EXPECT_EQ(test, sbi->s_fc_bytes, (unsigned int)TEST_BLK_SIZE);
@@ -1988,7 +1988,7 @@ static void test_fc_commit_paths(struct kunit *test)
 	/* Second fast commit in the same TID (block 1 starts with INODE, not HEAD) */
 	ext4_fc_track_inode(&ctx->handle, file1);
 	KUNIT_EXPECT_EQ(test, ext4_fc_commit(&ctx->journal, 10), 0);
-	KUNIT_EXPECT_EQ(test, atomic_read(&sbi->s_fc_subtid), 2);
+	KUNIT_EXPECT_EQ(test, ctx->journal.j_fc_committed_tid, 2ULL);
 	KUNIT_EXPECT_EQ(test, sbi->s_fc_bytes, (unsigned int)(2 * TEST_BLK_SIZE));
 	memcpy(&tl, ctx->fc_buf_data[1], EXT4_FC_TAG_BASE_LEN);
 	KUNIT_EXPECT_EQ(test, le16_to_cpu(tl.fc_tag), (u16)EXT4_FC_TAG_INODE);
