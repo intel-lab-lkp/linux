@@ -5635,7 +5635,7 @@ static int rtnl_bridge_getlink(struct sk_buff *skb, struct netlink_callback *cb)
 		}
 
 		if (ops->ndo_bridge_getlink) {
-			if (idx >= cb->args[0]) {
+			if (idx >= cb->args[0] && netif_device_present(dev)) {
 				err = ops->ndo_bridge_getlink(skb, portid,
 							      seq, dev,
 							      filter_mask,
@@ -5769,6 +5769,8 @@ static int rtnl_bridge_setlink(struct sk_buff *skb, struct nlmsghdr *nlh,
 	if ((flags & BRIDGE_FLAGS_SELF)) {
 		if (!dev->netdev_ops->ndo_bridge_setlink)
 			err = -EOPNOTSUPP;
+		else if (!netif_device_present(dev))
+			err = -ENODEV;
 		else
 			err = dev->netdev_ops->ndo_bridge_setlink(dev, nlh,
 								  flags,
@@ -5844,6 +5846,8 @@ static int rtnl_bridge_dellink(struct sk_buff *skb, struct nlmsghdr *nlh,
 	if ((flags & BRIDGE_FLAGS_SELF)) {
 		if (!dev->netdev_ops->ndo_bridge_dellink)
 			err = -EOPNOTSUPP;
+		else if (!netif_device_present(dev))
+			err = -ENODEV;
 		else
 			err = dev->netdev_ops->ndo_bridge_dellink(dev, nlh,
 								  flags);
