@@ -22,8 +22,6 @@ extern int pSeries_system_reset_exception(struct pt_regs *regs);
 extern int pSeries_machine_check_exception(struct pt_regs *regs);
 extern long pseries_machine_check_realmode(struct pt_regs *regs);
 void pSeries_machine_check_log_err(void);
-
-#ifdef CONFIG_SMP
 extern void smp_init_pseries(void);
 
 /* Get state of physical CPU from query_cpu_stopped */
@@ -33,9 +31,6 @@ int smp_query_cpu_stopped(unsigned int pcpu);
 #define QCSS_NOT_STOPPED 2
 #define QCSS_HARDWARE_ERROR -1
 #define QCSS_HARDWARE_BUSY -2
-#else
-static inline void smp_init_pseries(void) { }
-#endif
 
 extern void pseries_kexec_cpu_down(int crash_shutdown, int secondary);
 
