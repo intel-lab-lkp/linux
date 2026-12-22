@@ -673,8 +673,8 @@ static void ath6kl_tx_clear_node_map(struct ath6kl_vif *vif,
 	}
 }
 
-void ath6kl_tx_complete(struct htc_target *target,
-			struct list_head *packet_queue)
+static void ath6kl_tx_complete_queue(struct htc_target *target,
+				     struct list_head *packet_queue)
 {
 	struct ath6kl *ar = target->dev->ar;
 	struct sk_buff_head skb_queue;
@@ -802,6 +802,16 @@ void ath6kl_tx_complete(struct htc_target *target,
 		wake_up(&ar->event_wq);
 
 	return;
+}
+
+void ath6kl_tx_complete(struct htc_target *target,
+			struct list_head *packet_queue)
+{
+	int idx;
+
+	idx = srcu_read_lock(&ath6kl_vif_srcu);
+	ath6kl_tx_complete_queue(target, packet_queue);
+	srcu_read_unlock(&ath6kl_vif_srcu, idx);
 }
 
 void ath6kl_tx_data_cleanup(struct ath6kl *ar)
@@ -1290,7 +1300,8 @@ static void ath6kl_uapsd_trigger_frame_rx(struct ath6kl_vif *vif,
 	return;
 }
 
-void ath6kl_rx(struct htc_target *target, struct htc_packet *packet)
+static void ath6kl_rx_packet(struct htc_target *target,
+			     struct htc_packet *packet)
 {
 	struct ath6kl *ar = target->dev->ar;
 	struct sk_buff *skb = packet->pkt_cntxt;
@@ -1611,6 +1622,15 @@ void ath6kl_rx(struct htc_target *target, struct htc_packet *packet)
 	}
 
 	ath6kl_deliver_frames_to_nw_stack(vif->ndev, skb);
+}
+
+void ath6kl_rx(struct htc_target *target, struct htc_packet *packet)
+{
+	int idx;
+
+	idx = srcu_read_lock(&ath6kl_vif_srcu);
+	ath6kl_rx_packet(target, packet);
+	srcu_read_unlock(&ath6kl_vif_srcu, idx);
 }
 
 static void aggr_timeout(struct timer_list *t)

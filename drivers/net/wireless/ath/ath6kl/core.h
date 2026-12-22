@@ -23,6 +23,7 @@
 #include <linux/firmware.h>
 #include <linux/sched.h>
 #include <linux/circ_buf.h>
+#include <linux/srcu.h>
 #include <net/cfg80211.h>
 #include "htc.h"
 #include "wmi.h"
@@ -903,6 +904,17 @@ void disconnect_timer_handler(struct timer_list *t);
 void init_netdev(struct net_device *dev);
 void ath6kl_cookie_init(struct ath6kl *ar);
 void ath6kl_cookie_cleanup(struct ath6kl *ar);
+
+/*
+ * Read side: the receive path and the completion of transmits, for as
+ * long as they use an interface that they found in vif_list. An interface
+ * is freed only after it left the list and the readers of that moment are
+ * done. A reader must not wait for the wiphy mutex or RTNL. The removal of
+ * an interface waits for the readers with both held, and the stop of the
+ * device with RTNL held.
+ */
+extern struct srcu_struct ath6kl_vif_srcu;
+
 void ath6kl_rx(struct htc_target *target, struct htc_packet *packet);
 void ath6kl_tx_complete(struct htc_target *context,
 			struct list_head *packet_queue);

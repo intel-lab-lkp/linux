@@ -1912,6 +1912,8 @@ void ath6kl_stop_txrx(struct ath6kl *ar)
 	list_for_each_entry_safe(vif, tmp_vif, &ar->vif_list, list) {
 		list_del(&vif->list);
 		spin_unlock_bh(&ar->list_lock);
+		/* see ath6kl_cfg80211_del_iface() */
+		synchronize_srcu(&ath6kl_vif_srcu);
 		ath6kl_cfg80211_vif_stop(vif, test_bit(WMI_READY, &ar->flag));
 		/*
 		 * The netdev notifier of cfg80211 takes the wiphy mutex to
