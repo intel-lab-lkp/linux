@@ -267,16 +267,18 @@ xchk_setup_metapath(
 /*
  * Take the ILOCK on the metadata directory parent and child.  We do not know
  * that the metadata directory is not corrupt, so we lock the parent and try
- * to lock the child.  Returns 0 if successful, or -EINTR to abort the scrub.
+ * to lock the child.  Returns 0 if successful, -EINTR if killed, or
+ * -EDEADLOCK if the child lock could not be acquired in time.
  */
 STATIC int
 xchk_metapath_ilock_both(
 	struct xchk_metapath	*mpath)
 {
 	struct xfs_scrub	*sc = mpath->sc;
+	unsigned long		deadline = jiffies + HZ;
 	int			error = 0;
 
-	while (true) {
+	do {
 		xfs_ilock(mpath->dp, XFS_ILOCK_EXCL);
 		if (xchk_ilock_nowait(sc, XFS_ILOCK_EXCL)) {
 			mpath->dp_ilock_flags |= XFS_ILOCK_EXCL;
@@ -287,11 +289,12 @@ xchk_metapath_ilock_both(
 		if (xchk_should_terminate(sc, &error))
 			return error;
 
-		delay(1);
-	}
+		schedule_timeout_killable(1);
+		if (fatal_signal_pending(current))
+			return -EINTR;
+	} while (!time_is_before_jiffies(deadline));
 
-	ASSERT(0);
-	return -EINTR;
+	return -EDEADLOCK;
 }
 
 /* Unlock parent and child inodes. */
@@ -335,6 +338,11 @@ xchk_metapath(
 	xchk_trans_alloc_empty(sc);
 
 	error = xchk_metapath_ilock_both(mpath);
+	if (error == -EDEADLOCK && (sc->flags & XCHK_TRY_HARDER)) {
+		xchk_set_incomplete(sc);
+		error = 0;
+		goto out_cancel;
+	}
 	if (error)
 		goto out_cancel;
 
@@ -578,8 +586,9 @@ out_cancel:
 /*
  * Take the ILOCK on the metadata directory parent and a bad child, if one is
  * supplied.  We do not know that the metadata directory is not corrupt, so we
- * lock the parent and try to lock the child.  Returns 0 if successful, or
- * -EINTR to abort the repair.  The lock state of @dp is not recorded in @mpath.
+ * lock the parent and try to lock the child.  Returns 0 if successful, -EINTR
+ * if killed, or -EDEADLOCK if the child lock could not be acquired in time.
+ * The lock state of @dp is not recorded in @mpath.
  */
 STATIC int
 xchk_metapath_ilock_parent_and_child(
@@ -587,9 +596,10 @@ xchk_metapath_ilock_parent_and_child(
 	struct xfs_inode	*ip)
 {
 	struct xfs_scrub	*sc = mpath->sc;
+	unsigned long		deadline = jiffies + HZ;
 	int			error = 0;
 
-	while (true) {
+	do {
 		xfs_ilock(mpath->dp, XFS_ILOCK_EXCL);
 		if (!ip || xfs_ilock_nowait(ip, XFS_ILOCK_EXCL))
 			return 0;
@@ -598,11 +608,12 @@ xchk_metapath_ilock_parent_and_child(
 		if (xchk_should_terminate(sc, &error))
 			return error;
 
-		delay(1);
-	}
+		schedule_timeout_killable(1);
+		if (fatal_signal_pending(current))
+			return -EINTR;
+	} while (!time_is_before_jiffies(deadline));
 
-	ASSERT(0);
-	return -EINTR;
+	return -EDEADLOCK;
 }
 
 /*
