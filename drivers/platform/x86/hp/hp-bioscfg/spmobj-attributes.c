@@ -237,23 +237,20 @@ static ssize_t sk_store(struct kobject *kobj,
 		length--;
 
 	/* allocate space and copy current signing key */
-	bioscfg_drv.spm_data.signing_key = kmemdup(buf, length, GFP_KERNEL);
-	if (!bioscfg_drv.spm_data.signing_key)
+	u8 *signing_key __free(kfree) = kmemdup(buf, length, GFP_KERNEL);
+	if (!signing_key)
 		return -ENOMEM;
 
 	/* submit signing key payload */
 	ret = hp_wmi_perform_query(HPWMI_SECUREPLATFORM_SET_SK,
 				   HPWMI_SECUREPLATFORM,
-				   (void *)bioscfg_drv.spm_data.signing_key,
+				   signing_key,
 				   length, 0);
 
 	if (!ret) {
 		bioscfg_drv.spm_data.mechanism = SIGNING_KEY;
 		hp_set_reboot_and_signal_event();
 	}
-
-	kfree(bioscfg_drv.spm_data.signing_key);
-	bioscfg_drv.spm_data.signing_key = NULL;
 
 	return ret ? ret : count;
 }
@@ -272,25 +269,19 @@ static ssize_t kek_store(struct kobject *kobj,
 		length--;
 
 	/* allocate space and copy current signing key */
-	bioscfg_drv.spm_data.endorsement_key = kmemdup(buf, length, GFP_KERNEL);
-	if (!bioscfg_drv.spm_data.endorsement_key) {
-		ret = -ENOMEM;
-		goto exit_kek;
-	}
+	u8 *endorsement_key __free(kfree) = kmemdup(buf, length, GFP_KERNEL);
+	if (!endorsement_key)
+		return -ENOMEM;
 
 	ret = hp_wmi_perform_query(HPWMI_SECUREPLATFORM_SET_KEK,
 				   HPWMI_SECUREPLATFORM,
-				   (void *)bioscfg_drv.spm_data.endorsement_key,
+				   endorsement_key,
 				   length, 0);
 
 	if (!ret) {
 		bioscfg_drv.spm_data.mechanism = ENDORSEMENT_KEY;
 		hp_set_reboot_and_signal_event();
 	}
-
-exit_kek:
-	kfree(bioscfg_drv.spm_data.endorsement_key);
-	bioscfg_drv.spm_data.endorsement_key = NULL;
 
 	return ret ? ret : count;
 }
@@ -347,13 +338,7 @@ static const struct attribute_group secure_platform_attr_group = {
 
 void hp_exit_secure_platform_attributes(void)
 {
-	/* remove secure platform sysfs entry and free key data*/
-
-	kfree(bioscfg_drv.spm_data.endorsement_key);
-	bioscfg_drv.spm_data.endorsement_key = NULL;
-
-	kfree(bioscfg_drv.spm_data.signing_key);
-	bioscfg_drv.spm_data.signing_key = NULL;
+	/* remove secure platform sysfs entry */
 
 	if (bioscfg_drv.spm_data.attr_name_kobj)
 		sysfs_remove_group(bioscfg_drv.spm_data.attr_name_kobj,
@@ -376,8 +361,6 @@ int hp_populate_secure_platform_data(struct kobject *attr_name_kobj)
 	bioscfg_drv.pending_reboot = false;
 	update_spm_state();
 
-	bioscfg_drv.spm_data.endorsement_key = NULL;
-	bioscfg_drv.spm_data.signing_key = NULL;
 	bioscfg_drv.spm_data.auth_token = NULL;
 
 	ret = sysfs_create_group(attr_name_kobj, &secure_platform_attr_group);

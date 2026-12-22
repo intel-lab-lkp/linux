@@ -196,8 +196,6 @@ struct password_data {
 struct secure_platform_data {
 	struct kobject *attr_name_kobj;
 	u8 attribute_name[MAX_BUFF_SIZE];
-	u8 *endorsement_key;
-	u8 *signing_key;
 	u8 *auth_token;
 	bool is_enabled;
 	u32 mechanism;
