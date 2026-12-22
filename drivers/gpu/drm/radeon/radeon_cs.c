@@ -203,6 +203,9 @@ static int radeon_cs_parser_relocs(struct radeon_cs_parser *p)
 	if (need_mmap_lock)
 		mmap_read_unlock(current->mm);
 
+	for (i = 0; !r && i < p->nrelocs; i++)
+		radeon_bo_flush_user_aliases(p->relocs[i].robj);
+
 	return r;
 }
 

@@ -30,6 +30,7 @@
  *    Dave Airlie
  */
 
+#include <linux/cacheflush.h>
 #include <linux/io.h>
 #include <linux/list.h>
 #include <linux/slab.h>
@@ -287,6 +288,34 @@ void radeon_bo_kunmap(struct radeon_bo *bo)
 	radeon_bo_check_tiling(bo, 0, 0);
 	ttm_bo_kunmap(&bo->kmap);
 }
+
+#ifdef CONFIG_PARISC
+/**
+ * radeon_bo_flush_user_aliases - write back and invalidate userspace's
+ * cached mappings of a GTT buffer object
+ * @bo: buffer object, reserved
+ *
+ * Call this before the GPU uses @bo; see flush_mapping_user_aliases().
+ */
+void radeon_bo_flush_user_aliases(struct radeon_bo *bo)
+{
+	struct ttm_buffer_object *tbo = &bo->tbo;
+	struct address_space *mapping = tbo->bdev->dev_mapping;
+	struct ttm_tt *ttm = tbo->ttm;
+	pgoff_t first;
+
+	if (!mapping || !ttm || !ttm_tt_is_populated(ttm) ||
+	    ttm->caching != ttm_cached || !tbo->resource ||
+	    tbo->resource->mem_type != TTM_PL_TT)
+		return;
+
+	/* 0 if the BO has no mmap offset, so userspace cannot map it */
+	first = drm_vma_node_start(&tbo->base.vma_node);
+	if (!first)
+		return;
+	flush_mapping_user_aliases(mapping, first, ttm->num_pages, false);
+}
+#endif
 
 struct radeon_bo *radeon_bo_ref(struct radeon_bo *bo)
 {
