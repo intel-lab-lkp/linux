@@ -174,10 +174,6 @@ static int j1939_xtp_abort_to_errno(struct j1939_priv *priv,
 	int err;
 
 	switch (abort) {
-	case J1939_XTP_NO_ABORT:
-		WARN_ON_ONCE(abort == J1939_XTP_NO_ABORT);
-		err = 0;
-		break;
 	case J1939_XTP_ABORT_BUSY:
 		err = EALREADY;
 		break;
