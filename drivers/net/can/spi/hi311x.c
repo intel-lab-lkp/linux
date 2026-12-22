@@ -746,6 +746,7 @@ static int hi3110_open(struct net_device *net)
 {
 	struct hi3110_priv *priv = netdev_priv(net);
 	struct spi_device *spi = priv->spi;
+	bool release_irq = false;
 	unsigned long flags = IRQF_ONESHOT | IRQF_TRIGGER_HIGH;
 	int ret;
 
@@ -787,13 +788,21 @@ static int hi3110_open(struct net_device *net)
 	return 0;
 
  out_free_irq:
-	free_irq(spi->irq, priv);
+	/* The IRQ thread may already be waiting on hi3110_lock, while
+	 * free_irq() waits for the handler to finish. Set force_quit so
+	 * hi3110_can_ist() exits immediately upon acquiring the lock, and
+	 * defer free_irq() until after hi3110_lock is released.
+	 */
+	priv->force_quit = 1;
+	release_irq = true;
 	hi3110_hw_sleep(spi);
  out_close:
 	hi3110_power_enable(priv->transceiver, 0);
  out_close_candev:
 	close_candev(net);
 	mutex_unlock(&priv->hi3110_lock);
+	if (release_irq)
+		free_irq(spi->irq, priv);
 	return ret;
 }
 
