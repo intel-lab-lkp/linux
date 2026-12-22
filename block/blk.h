@@ -160,18 +160,17 @@ static inline bool bvec_gap_to_prev(const struct queue_limits *lim,
 	return __bvec_gap_to_prev(lim, bprv, offset);
 }
 
+static inline bool bio_mergeable(struct bio *bio)
+{
+	if (!op_is_mergeable(bio_op(bio)))
+		return false;
+
+	return !(bio->bi_opf & REQ_NOMERGE_FLAGS);
+}
+
 static inline bool rq_mergeable(struct request *rq)
 {
-	if (blk_rq_is_passthrough(rq))
-		return false;
-
-	if (req_op(rq) == REQ_OP_FLUSH)
-		return false;
-
-	if (req_op(rq) == REQ_OP_WRITE_ZEROES)
-		return false;
-
-	if (req_op(rq) == REQ_OP_ZONE_APPEND)
+	if (!op_is_mergeable(req_op(rq)))
 		return false;
 
 	if (rq->cmd_flags & REQ_NOMERGE_FLAGS)
