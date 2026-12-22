@@ -106,6 +106,17 @@ config BMC150_MAGN_SPI
 	  To compile this driver as a module, choose M here: the module will be
 	  called bmc150_magn_spi.
 
+config BMM350
+	tristate "Bosch BMM350 magnetometer"
+	depends on I2C
+	select REGMAP
+	help
+	  Say yes here to build support for the Bosch BMM350 three-axis
+	  magnetometer with an I2C interface.
+
+	  To compile this driver as a module, choose M here: the module will be
+	  called bmm350.
+
 config MAG3110
 	tristate "Freescale MAG3110 3-Axis Magnetometer"
 	depends on I2C
