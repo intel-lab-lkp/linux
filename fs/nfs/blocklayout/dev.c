@@ -599,7 +599,8 @@ bl_alloc_deviceid_node(struct nfs_server *server, struct pnfs_device *pdev,
 	struct xdr_stream xdr;
 	struct xdr_buf buf;
 	struct folio *scratch;
-	int nr_volumes, ret, i;
+	u32 nr_volumes, i;
+	int ret;
 	__be32 *p;
 
 	scratch = folio_alloc(gfp_mask, 0);
@@ -613,6 +614,9 @@ bl_alloc_deviceid_node(struct nfs_server *server, struct pnfs_device *pdev,
 	if (!p)
 		goto out_free_scratch;
 	nr_volumes = be32_to_cpup(p++);
+	if (!nr_volumes ||
+	    nr_volumes > xdr_stream_remaining(&xdr) / (2 * sizeof(__be32)))
+		goto out_free_scratch;
 
 	volumes = kzalloc_objs(struct pnfs_block_volume, nr_volumes, gfp_mask);
 	if (!volumes)
