@@ -467,7 +467,8 @@ static void exfat_free_benign_secondary_clusters(struct inode *inode,
 	u64 size = le64_to_cpu(ep->dentry.generic_secondary.size);
 	unsigned char flags = ep->dentry.generic_secondary.flags;
 
-	if (!(flags & ALLOC_POSSIBLE) || !start_clu || !size)
+	if (ep->type == EXFAT_VENDOR_EXT ||
+	    !(flags & ALLOC_POSSIBLE) || !start_clu || !size)
 		return;
 
 	exfat_chain_set(&dir, start_clu,
