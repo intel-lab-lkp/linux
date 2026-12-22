@@ -12,6 +12,7 @@
 
 #include <linux/errno.h>
 #include <linux/i2c.h>
+#include <linux/math64.h>
 #include <linux/module.h>
 #include <linux/printk.h>
 #include <linux/ratelimit.h>
@@ -129,7 +130,7 @@ static int vidtv_tuner_check_frequency_shift(struct dvb_frontend *fe)
 	u32 *valid_freqs = NULL;
 	u32 array_sz = 0;
 	u32 i;
-	u32 shift;
+	u64 shift;
 
 	switch (c->delivery_system) {
 	case SYS_DVBT:
@@ -170,7 +171,8 @@ static int vidtv_tuner_check_frequency_shift(struct dvb_frontend *fe)
 		 * right one.
 		 */
 		if (shift < config.max_frequency_shift_hz)
-			return shift * 100 / config.max_frequency_shift_hz;
+			return div_u64(shift * 100,
+				       config.max_frequency_shift_hz);
 	}
 
 	return -EINVAL;

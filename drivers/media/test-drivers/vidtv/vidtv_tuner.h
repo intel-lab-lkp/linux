@@ -38,7 +38,7 @@ struct vidtv_tuner_config {
 	u32 vidtv_valid_dvb_t_freqs[NUM_VALID_TUNER_FREQS];
 	u32 vidtv_valid_dvb_c_freqs[NUM_VALID_TUNER_FREQS];
 	u32 vidtv_valid_dvb_s_freqs[NUM_VALID_TUNER_FREQS];
-	u8  max_frequency_shift_hz;
+	u32 max_frequency_shift_hz;
 };
 
 #endif //VIDTV_TUNER_H
