@@ -1311,6 +1311,11 @@ int pci_power_up(struct pci_dev *dev)
 	u16 pmcsr;
 	int ret;
 
+	if (pci_dev_is_disconnected(dev)) {
+		dev->current_state = PCI_D3cold;
+		return -EIO;
+	}
+
 	/*
 	 * When setting power state to D0, platform_pci_set_power_state()
 	 * ensures main power is on.  If it puts the device in D0, it also
@@ -1330,11 +1335,6 @@ int pci_power_up(struct pci_dev *dev)
 		else
 			dev->current_state = state;
 
-		return -EIO;
-	}
-
-	if (pci_dev_is_disconnected(dev)) {
-		dev->current_state = PCI_D3cold;
 		return -EIO;
 	}
 
