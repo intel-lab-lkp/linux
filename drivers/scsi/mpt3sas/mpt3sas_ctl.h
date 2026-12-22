@@ -497,8 +497,8 @@ struct mpt3_passthru_command {
 int mpt3sas_get_device_count(void);
 
 /*
- * mpt3sas_send_passthru_cmd - Send an MPI MCTP passthrough command to
- *			       firmware
+ * mpt3sas_send_mctp_passthru_req - Send an MPI MCTP passthrough command to
+ *				    firmware
  * @command: The MPI MCTP passthrough command to send to firmware
  *
  * Returns 0 on success, anything else is error .
