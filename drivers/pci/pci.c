@@ -2980,15 +2980,26 @@ EXPORT_SYMBOL_GPL(pci_dev_run_wake);
  *
  * Return 'true' if the device is not runtime-suspended or it has to be
  * reconfigured due to wakeup settings difference between system and runtime
- * suspend, or the current power state of it is not suitable for the upcoming
- * (system-wide) transition.
+ * suspend, it is a PCIe port with a dedicated WAKE# IRQ, or its current
+ * power state is not suitable for the upcoming system-wide transition.
  */
 bool pci_dev_need_resume(struct pci_dev *pci_dev)
 {
 	struct device *dev = &pci_dev->dev;
+	int type = pci_pcie_type(pci_dev);
 	pci_power_t target_state;
 
 	if (!pm_runtime_suspended(dev) || platform_pci_need_resume(pci_dev))
+		return true;
+
+	/*
+	 * Resume ports with a dedicated WAKE# IRQ so runtime PM disables the
+	 * IRQ it enabled.  Otherwise smart suspend can leave it enabled when
+	 * system resume sets the port to RPM_ACTIVE without a runtime resume.
+	 */
+	if (pci_dev->wake && (type == PCI_EXP_TYPE_ROOT_PORT ||
+			      type == PCI_EXP_TYPE_UPSTREAM ||
+			      type == PCI_EXP_TYPE_DOWNSTREAM))
 		return true;
 
 	target_state = pci_target_state(pci_dev, device_may_wakeup(dev));
