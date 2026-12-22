@@ -4,6 +4,14 @@
  */
 #include <linux/spinlock.h>
 #include <linux/export.h>
+#include <linux/mutex.h>
+
+#ifdef CONFIG_PREEMPT_RT
+unsigned long mutex_get_owner(struct mutex *lock)
+{
+	return (unsigned long)rt_mutex_owner(&lock->rtmutex);
+}
+#endif
 
 #define RT_MUTEX_BUILD_MUTEX
 #include "rtmutex.c"

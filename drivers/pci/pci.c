@@ -5168,12 +5168,14 @@ static void pci_dev_save_and_disable(struct pci_dev *dev)
 	pci_write_config_word(dev, PCI_COMMAND, PCI_COMMAND_INTX_DISABLE);
 }
 
-static void pci_dev_restore(struct pci_dev *dev)
+static void pci_dev_restore(struct pci_dev *dev, bool do_iommu)
 {
 	const struct pci_error_handlers *err_handler =
 			dev->driver ? dev->driver->err_handler : NULL;
 
 	pci_restore_state(dev);
+	if (do_iommu)
+		pci_dev_reset_iommu_done(dev);
 
 	/*
 	 * dev->driver->err_handler->reset_done() is protected against
@@ -5325,7 +5327,7 @@ int pci_reset_function(struct pci_dev *dev)
 
 	rc = __pci_reset_function_locked(dev);
 
-	pci_dev_restore(dev);
+	pci_dev_restore(dev, false);
 	pci_dev_unlock(dev);
 
 	if (bridge)
@@ -5367,7 +5369,7 @@ int pci_reset_function_locked(struct pci_dev *dev)
 
 	rc = __pci_reset_function_locked(dev);
 
-	pci_dev_restore(dev);
+	pci_dev_restore(dev, false);
 
 	return rc;
 }
@@ -5391,7 +5393,7 @@ int pci_try_reset_function(struct pci_dev *dev)
 
 	pci_dev_save_and_disable(dev);
 	rc = __pci_reset_function_locked(dev);
-	pci_dev_restore(dev);
+	pci_dev_restore(dev, false);
 	pci_dev_unlock(dev);
 
 	return rc;
@@ -5565,15 +5567,18 @@ static void pci_bus_save_and_disable_locked(struct pci_bus *bus)
  * for the entire tree.  Parent bridges need to be restored before we can
  * get to subordinate devices.
  */
-static void pci_bus_restore_locked(struct pci_bus *bus)
+static void pci_bus_restore_locked(struct pci_bus *bus, struct pci_dev *last,
+				   bool *do_iommu)
 {
 	struct pci_dev *dev;
 
 	list_for_each_entry(dev, &bus->devices, bus_list) {
-		pci_dev_restore(dev);
+		pci_dev_restore(dev, *do_iommu);
+		if (dev == last)
+			*do_iommu = false;
 		if (dev->subordinate) {
 			pci_bridge_wait_for_secondary_bus(dev, "bus reset");
-			pci_bus_restore_locked(dev->subordinate);
+			pci_bus_restore_locked(dev->subordinate, last, do_iommu);
 		}
 	}
 }
@@ -5600,19 +5605,76 @@ static void pci_slot_save_and_disable_locked(struct pci_slot *slot)
  * for the entire tree.  Parent bridges need to be restored before we can
  * get to subordinate devices.
  */
-static void pci_slot_restore_locked(struct pci_slot *slot)
+static void pci_slot_restore_locked(struct pci_slot *slot,
+				    struct pci_dev *last, bool *do_iommu)
 {
 	struct pci_dev *dev;
 
 	list_for_each_entry(dev, &slot->bus->devices, bus_list) {
 		if (!dev->slot || dev->slot != slot)
 			continue;
-		pci_dev_restore(dev);
+		pci_dev_restore(dev, *do_iommu);
+		if (dev == last)
+			*do_iommu = false;
 		if (dev->subordinate) {
 			pci_bridge_wait_for_secondary_bus(dev, "slot reset");
-			pci_bus_restore_locked(dev->subordinate);
+			pci_bus_restore_locked(dev->subordinate, last, do_iommu);
 		}
 	}
+}
+
+static bool pci_bus_reset_iommu_supported(struct pci_bus *bus,
+					  struct pci_slot *slot)
+{
+	struct pci_bus *child;
+	struct pci_dev *dev;
+
+	lockdep_assert_held(&pci_rescan_remove_lock);
+	list_for_each_entry(child, &bus->children, node) {
+		if (child->self)
+			continue;
+		if (!slot)
+			return false;
+		list_for_each_entry(dev, &child->devices, bus_list) {
+			if (pci_physfn(dev)->slot == slot)
+				return false;
+		}
+	}
+	list_for_each_entry(dev, &bus->devices, bus_list) {
+		if (slot && dev->slot != slot)
+			continue;
+		if (dev->is_virtfn || pci_num_vf(dev))
+			return false;
+		if (dev->subordinate &&
+		    !pci_bus_reset_iommu_supported(dev->subordinate, NULL))
+			return false;
+	}
+	return true;
+}
+
+static int pci_bus_reset_iommu_prepare(struct pci_bus *bus,
+				       struct pci_slot *slot,
+				       struct pci_dev **last)
+{
+	struct pci_dev *dev;
+	int rc;
+
+	lockdep_assert_held(&pci_rescan_remove_lock);
+	list_for_each_entry(dev, &bus->devices, bus_list) {
+		if (slot && dev->slot != slot)
+			continue;
+		rc = pci_dev_reset_iommu_prepare(dev);
+		if (rc)
+			return rc;
+		*last = dev;
+		if (dev->subordinate) {
+			rc = pci_bus_reset_iommu_prepare(dev->subordinate,
+							 NULL, last);
+			if (rc)
+				return rc;
+		}
+	}
+	return 0;
 }
 
 static int pci_slot_reset(struct pci_slot *slot, bool probe)
@@ -5664,17 +5726,27 @@ EXPORT_SYMBOL_GPL(pci_probe_reset_slot);
  */
 static int pci_try_reset_slot(struct pci_slot *slot)
 {
+	struct pci_dev *last = NULL;
+	bool do_iommu;
 	int rc;
 
+	lockdep_assert_held(&pci_rescan_remove_lock);
+	if (!pci_bus_reset_iommu_supported(slot->bus, slot))
+		return -EOPNOTSUPP;
 	rc = pci_slot_reset(slot, PCI_RESET_PROBE);
 	if (rc)
 		return rc;
 
 	if (pci_slot_trylock(slot)) {
 		pci_slot_save_and_disable_locked(slot);
-		might_sleep();
-		rc = pci_reset_hotplug_slot(slot->hotplug, PCI_RESET_DO_RESET);
-		pci_slot_restore_locked(slot);
+		rc = pci_bus_reset_iommu_prepare(slot->bus, slot, &last);
+		do_iommu = last;
+		if (!rc) {
+			might_sleep();
+			rc = pci_reset_hotplug_slot(slot->hotplug,
+						    PCI_RESET_DO_RESET);
+		}
+		pci_slot_restore_locked(slot, last, &do_iommu);
 		pci_slot_unlock(slot);
 	} else
 		rc = -EAGAIN;
@@ -5711,17 +5783,26 @@ static int pci_bus_reset(struct pci_bus *bus, bool probe)
  */
 static int pci_try_reset_bus(struct pci_bus *bus)
 {
+	struct pci_dev *last = NULL;
+	bool do_iommu;
 	int rc;
 
+	lockdep_assert_held(&pci_rescan_remove_lock);
+	if (!pci_bus_reset_iommu_supported(bus, NULL))
+		return -EOPNOTSUPP;
 	rc = pci_bus_reset(bus, PCI_RESET_PROBE);
 	if (rc)
 		return rc;
 
 	if (pci_bus_trylock(bus)) {
 		pci_bus_save_and_disable_locked(bus);
-		might_sleep();
-		rc = pci_bridge_secondary_bus_reset(bus->self);
-		pci_bus_restore_locked(bus);
+		rc = pci_bus_reset_iommu_prepare(bus, NULL, &last);
+		do_iommu = last;
+		if (!rc) {
+			might_sleep();
+			rc = pci_bridge_secondary_bus_reset(bus->self);
+		}
+		pci_bus_restore_locked(bus, last, &do_iommu);
 		pci_bus_unlock(bus);
 	} else
 		rc = -EAGAIN;
@@ -5731,6 +5812,17 @@ static int pci_try_reset_bus(struct pci_bus *bus)
 
 #define PCI_RESET_RESTORE true
 #define PCI_RESET_NO_RESTORE false
+static bool pci_bridge_reset_iommu_supported(struct pci_bus *bus)
+{
+	struct pci_slot *slot;
+
+	list_for_each_entry(slot, &bus->slots, list) {
+		if (!pci_bus_reset_iommu_supported(bus, slot))
+			return false;
+	}
+	return true;
+}
+
 /**
  * pci_reset_bridge - reset a bridge's subordinate bus
  * @bridge: bridge that connects to the bus to reset
@@ -5754,6 +5846,11 @@ static int pci_reset_bridge(struct pci_dev *bridge, bool restore)
 	if (list_empty(&bus->slots))
 		goto bus_reset;
 
+	if (restore && !pci_bridge_reset_iommu_supported(bus)) {
+		ret = -EOPNOTSUPP;
+		goto unlock;
+	}
+
 	list_for_each_entry(slot, &bus->slots, list)
 		if (pci_probe_reset_slot(slot))
 			goto bus_reset;
@@ -5767,7 +5864,7 @@ static int pci_reset_bridge(struct pci_dev *bridge, bool restore)
 		if (ret)
 			break;
 	}
-
+unlock:
 	mutex_unlock(&pci_slot_mutex);
 	return ret;
 bus_reset:
@@ -5788,9 +5885,22 @@ int pci_bus_error_reset(struct pci_dev *bridge)
 }
 EXPORT_SYMBOL_GPL(pci_bus_error_reset);
 
+static bool pci_rescan_remove_held_by_current(void)
+{
+	return mutex_get_owner(&pci_rescan_remove_lock) == (unsigned long)current;
+}
+
 int pci_try_reset_bridge(struct pci_dev *bridge)
 {
-	return pci_reset_bridge(bridge, PCI_RESET_RESTORE);
+	int rc;
+
+	/* FINAL quirks can call back here while their caller holds this mutex. */
+	if (pci_rescan_remove_held_by_current())
+		return pci_reset_bridge(bridge, PCI_RESET_RESTORE);
+	pci_lock_rescan_remove();
+	rc = pci_reset_bridge(bridge, PCI_RESET_RESTORE);
+	pci_unlock_rescan_remove();
+	return rc;
 }
 
 /**
@@ -5813,8 +5923,16 @@ EXPORT_SYMBOL_GPL(pci_probe_reset_bus);
  */
 int pci_reset_bus(struct pci_dev *pdev)
 {
-	return (!pci_probe_reset_slot(pdev->slot)) ?
+	bool need_unlock = !pci_rescan_remove_held_by_current();
+	int rc;
+
+	if (need_unlock)
+		pci_lock_rescan_remove();
+	rc = (!pci_probe_reset_slot(pdev->slot)) ?
 	    pci_try_reset_slot(pdev->slot) : pci_try_reset_bus(pdev->bus);
+	if (need_unlock)
+		pci_unlock_rescan_remove();
+	return rc;
 }
 EXPORT_SYMBOL_GPL(pci_reset_bus);
 
