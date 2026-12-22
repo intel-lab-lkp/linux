@@ -364,8 +364,13 @@ static void pcim_disable_device(void *pdev_raw)
  *
  * Returns: 0 on success, negative error code on failure.
  *
- * Managed pci_enable_device(). Device will automatically be disabled on
- * driver detach.
+ * Managed pci_enable_device(). Device will automatically be disabled on driver
+ * detach. You should only use this function in .probe(). It should not be used
+ * in places like .resume() (for generic power management, the PCI core takes
+ * care of this sort of thing already).
+ *
+ * If you need manual enabling and disabling, use pci_enable_device() paired
+ * with pci_disable_device(). Do not mix them with pcim_enable_device().
  */
 int pcim_enable_device(struct pci_dev *pdev)
 {
