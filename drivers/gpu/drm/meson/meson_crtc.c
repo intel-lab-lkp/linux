@@ -37,12 +37,16 @@
 struct meson_crtc {
 	struct drm_crtc base;
 	struct drm_pending_vblank_event *event;
+	/* Serialize commit programming with IRQ removal. */
+	struct mutex hw_lock;
 	struct meson_drm *priv;
 	void (*enable_osd1)(struct meson_drm *priv);
 	void (*enable_vd1)(struct meson_drm *priv);
 	void (*enable_osd1_afbc)(struct meson_drm *priv);
 	void (*disable_osd1_afbc)(struct meson_drm *priv);
 	unsigned int viu_offset;
+	bool hw_active;
+	bool irq_removed;
 	bool vsync_forced;
 	bool vsync_disabled;
 };
@@ -225,6 +229,54 @@ static void meson_crtc_flush_osd(struct meson_drm *priv, unsigned int index)
 			    priv->io_base + _REG(OSD2_BLEND_SRC_CTRL));
 }
 
+static void meson_crtc_send_state_event(struct drm_crtc_state *state)
+{
+	struct drm_crtc *crtc = state->crtc;
+
+	spin_lock_irq(&crtc->dev->event_lock);
+	if (state->event) {
+		drm_crtc_send_vblank_event(crtc, state->event);
+		state->event = NULL;
+	}
+	spin_unlock_irq(&crtc->dev->event_lock);
+}
+
+void meson_crtc_commit_tail(struct drm_atomic_commit *state)
+{
+	struct drm_device *dev = state->dev;
+	struct drm_crtc_state *new;
+	struct drm_crtc *crtc;
+	int i;
+
+	/* Meson has one CRTC. A fence can delay this commit past removal. */
+	for_each_new_crtc_in_state(state, crtc, new, i) {
+		struct meson_crtc *meson_crtc = to_meson_crtc(crtc);
+
+		mutex_lock(&meson_crtc->hw_lock);
+		if (meson_crtc->irq_removed) {
+			meson_crtc_send_state_event(new);
+		} else {
+			drm_atomic_helper_commit_modeset_disables(dev, state);
+			drm_atomic_helper_commit_modeset_enables(dev, state);
+			drm_atomic_helper_commit_planes(dev, state,
+							DRM_PLANE_COMMIT_ACTIVE_ONLY |
+							DRM_PLANE_COMMIT_NO_DISABLE_AFTER_MODESET);
+			meson_crtc->hw_active = new->active;
+		}
+		mutex_unlock(&meson_crtc->hw_lock);
+	}
+
+	drm_atomic_helper_fake_vblank(state);
+	drm_atomic_helper_commit_hw_done(state);
+	drm_atomic_helper_wait_for_flip_done(dev, state);
+	drm_atomic_helper_cleanup_planes(dev, state);
+}
+
+bool meson_crtc_is_removed(struct drm_crtc *crtc)
+{
+	return READ_ONCE(to_meson_crtc(crtc)->irq_removed);
+}
+
 static void meson_crtc_send_pending_event(struct drm_crtc *crtc)
 {
 	struct meson_crtc *meson_crtc = to_meson_crtc(crtc);
@@ -296,29 +348,52 @@ static void meson_crtc_stop_vsync(struct drm_crtc *crtc)
 	}
 }
 
-static void meson_g12a_crtc_atomic_disable(struct drm_crtc *crtc,
-					   struct drm_atomic_commit *state)
+static void meson_crtc_disable_postblend(struct meson_drm *priv)
 {
-	struct meson_crtc *meson_crtc = to_meson_crtc(crtc);
-	struct meson_drm *priv = meson_crtc->priv;
-	unsigned long flags;
+	if (meson_vpu_is_compatible(priv, VPU_COMPATIBLE_G12A))
+		return;
 
-	DRM_DEBUG_DRIVER("\n");
+	writel_bits_relaxed(VPP_OSD1_POSTBLEND | VPP_VD1_POSTBLEND |
+			    VPP_VD1_PREBLEND | VPP_POSTBLEND_ENABLE, 0,
+			    priv->io_base + _REG(VPP_MISC));
+}
 
-	meson_crtc_stop_vsync(crtc);
-	meson_crtc_reset_planes(crtc, state);
+void meson_crtc_free_irq(void *data)
+{
+	struct meson_drm *priv = data;
+	struct meson_crtc *meson_crtc = to_meson_crtc(priv->crtc);
+	void __iomem *vd = priv->io_base + meson_crtc->viu_offset;
 
-	spin_lock_irqsave(&priv->drm->event_lock, flags);
-	meson_crtc_send_pending_event(crtc);
-	spin_unlock_irqrestore(&priv->drm->event_lock, flags);
+	mutex_lock(&meson_crtc->hw_lock);
+	WRITE_ONCE(meson_crtc->irq_removed, true);
+	if (meson_crtc->hw_active)
+		meson_crtc_stop_vsync(priv->crtc);
+	free_irq(priv->vsync_irq, priv->drm);
 
-	if (crtc->state->event && !crtc->state->active) {
-		spin_lock_irq(&crtc->dev->event_lock);
-		drm_crtc_send_vblank_event(crtc, crtc->state->event);
-		spin_unlock_irq(&crtc->dev->event_lock);
-
-		crtc->state->event = NULL;
+	/* Atomic shutdown may have failed before disabling the planes. */
+	if (meson_crtc->hw_active) {
+		meson_venc_init(priv);
+		if (priv->afbcd.ops) {
+			priv->afbcd.ops->reset(priv);
+			priv->afbcd.ops->disable(priv);
+		}
+		priv->viu.osd[0].enabled = false;
+		meson_crtc_flush_osd(priv, 0);
+		if (priv->osd2_plane) {
+			priv->viu.osd[1].enabled = false;
+			meson_crtc_flush_osd(priv, 1);
+		}
+		writel_relaxed(0, priv->io_base + _REG(AFBC_ENABLE));
+		writel_relaxed(0, vd + _REG(VD1_IF0_GEN_REG));
+		writel_relaxed(0, vd + _REG(VD2_IF0_GEN_REG));
+		meson_crtc_disable_postblend(priv);
+		readl(vd + _REG(VD2_IF0_GEN_REG));
 	}
+
+	spin_lock_irq(&priv->drm->event_lock);
+	meson_crtc_send_pending_event(priv->crtc);
+	spin_unlock_irq(&priv->drm->event_lock);
+	mutex_unlock(&meson_crtc->hw_lock);
 }
 
 static void meson_crtc_atomic_disable(struct drm_crtc *crtc,
@@ -335,20 +410,12 @@ static void meson_crtc_atomic_disable(struct drm_crtc *crtc,
 
 	spin_lock_irqsave(&priv->drm->event_lock, flags);
 
-	/* Disable VPP Postblend */
-	writel_bits_relaxed(VPP_OSD1_POSTBLEND | VPP_VD1_POSTBLEND |
-			    VPP_VD1_PREBLEND | VPP_POSTBLEND_ENABLE, 0,
-			    priv->io_base + _REG(VPP_MISC));
+	meson_crtc_disable_postblend(priv);
 	meson_crtc_send_pending_event(crtc);
 	spin_unlock_irqrestore(&priv->drm->event_lock, flags);
 
-	if (crtc->state->event && !crtc->state->active) {
-		spin_lock_irq(&crtc->dev->event_lock);
-		drm_crtc_send_vblank_event(crtc, crtc->state->event);
-		spin_unlock_irq(&crtc->dev->event_lock);
-
-		crtc->state->event = NULL;
-	}
+	if (!crtc->state->active)
+		meson_crtc_send_state_event(crtc->state);
 }
 
 static void meson_crtc_atomic_flush(struct drm_crtc *crtc,
@@ -394,7 +461,7 @@ static const struct drm_crtc_helper_funcs meson_crtc_helper_funcs = {
 static const struct drm_crtc_helper_funcs meson_g12a_crtc_helper_funcs = {
 	.atomic_flush	= meson_crtc_atomic_flush,
 	.atomic_enable	= meson_g12a_crtc_atomic_enable,
-	.atomic_disable	= meson_g12a_crtc_atomic_disable,
+	.atomic_disable	= meson_crtc_atomic_disable,
 };
 
 static void meson_crtc_enable_osd1(struct meson_drm *priv)
@@ -840,7 +907,7 @@ int meson_crtc_alloc(struct meson_drm *priv)
 	meson_crtc->priv = priv;
 	priv->crtc = &meson_crtc->base;
 
-	return 0;
+	return drmm_mutex_init(priv->drm, &meson_crtc->hw_lock);
 }
 
 int meson_crtc_create(struct meson_drm *priv)

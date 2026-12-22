@@ -119,6 +119,9 @@ static int meson_atomic_commit(struct drm_device *dev,
 
 	/* A running CRTC has one register cache and one pending event. */
 	for_each_oldnew_crtc_in_state(state, crtc, old, new, i) {
+		if (meson_crtc_is_removed(crtc))
+			return -ENODEV;
+
 		if (!old->active || drm_atomic_crtc_needs_modeset(new) ||
 		    !old->commit || completion_done(&old->commit->flip_done))
 			continue;
@@ -145,23 +148,8 @@ static const struct drm_mode_config_funcs meson_mode_config_funcs = {
 	.fb_create           = meson_fb_create,
 };
 
-static void meson_atomic_commit_tail(struct drm_atomic_commit *state)
-{
-	struct drm_device *dev = state->dev;
-
-	drm_atomic_helper_commit_modeset_disables(dev, state);
-	drm_atomic_helper_commit_modeset_enables(dev, state);
-	drm_atomic_helper_commit_planes(dev, state,
-					DRM_PLANE_COMMIT_ACTIVE_ONLY |
-					DRM_PLANE_COMMIT_NO_DISABLE_AFTER_MODESET);
-	drm_atomic_helper_fake_vblank(state);
-	drm_atomic_helper_commit_hw_done(state);
-	drm_atomic_helper_wait_for_flip_done(dev, state);
-	drm_atomic_helper_cleanup_planes(dev, state);
-}
-
 static const struct drm_mode_config_helper_funcs meson_mode_config_helpers = {
-	.atomic_commit_tail = meson_atomic_commit_tail,
+	.atomic_commit_tail = meson_crtc_commit_tail,
 };
 
 static irqreturn_t meson_irq(int irq, void *arg)
@@ -455,6 +443,10 @@ static int meson_drv_bind_master(struct device *dev, bool has_components)
 	if (ret)
 		goto exit_afbcd;
 
+	ret = devm_add_action_or_reset(dev, meson_crtc_free_irq, priv);
+	if (ret)
+		goto exit_afbcd;
+
 	ret = drm_mode_config_create_initial_state(drm);
 	if (ret)
 		goto uninstall_irq;
@@ -471,7 +463,7 @@ static int meson_drv_bind_master(struct device *dev, bool has_components)
 	return 0;
 
 uninstall_irq:
-	free_irq(priv->vsync_irq, drm);
+	devm_release_action(dev, meson_crtc_free_irq, priv);
 exit_afbcd:
 	if (priv->afbcd.ops)
 		priv->afbcd.ops->exit(priv);
@@ -507,6 +499,16 @@ static int meson_drv_bind(struct device *dev)
 /* Serialize shutdown with component unbind until drvdata is cleared. */
 static DEFINE_MUTEX(meson_shutdown_lock);
 
+static void meson_drv_stop(struct meson_drm *priv)
+{
+	if (meson_crtc_is_removed(priv->crtc))
+		return;
+
+	drm_kms_helper_poll_fini(priv->drm);
+	drm_atomic_helper_shutdown(priv->drm);
+	devm_release_action(priv->dev, meson_crtc_free_irq, priv);
+}
+
 static void meson_drv_unbind(struct device *dev)
 {
 	struct meson_drm *priv = dev_get_drvdata(dev);
@@ -514,9 +516,7 @@ static void meson_drv_unbind(struct device *dev)
 
 	mutex_lock(&meson_shutdown_lock);
 	drm_dev_unregister(drm);
-	drm_kms_helper_poll_fini(drm);
-	drm_atomic_helper_shutdown(drm);
-	free_irq(priv->vsync_irq, drm);
+	meson_drv_stop(priv);
 	dev_set_drvdata(dev, NULL);
 	mutex_unlock(&meson_shutdown_lock);
 
@@ -579,10 +579,8 @@ static void meson_drv_shutdown(struct platform_device *pdev)
 
 	mutex_lock(&meson_shutdown_lock);
 	priv = platform_get_drvdata(pdev);
-	if (priv) {
-		drm_kms_helper_poll_fini(priv->drm);
-		drm_atomic_helper_shutdown(priv->drm);
-	}
+	if (priv)
+		meson_drv_stop(priv);
 	mutex_unlock(&meson_shutdown_lock);
 }
 
