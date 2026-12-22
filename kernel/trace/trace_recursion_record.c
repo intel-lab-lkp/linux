@@ -33,9 +33,8 @@ void ftrace_record_recursion(unsigned long ip, unsigned long parent_ip)
 	if (ip == cached_function)
 		return;
 
-	i = atomic_read(&nr_records);
-	/* nr_records is -1 when clearing records */
-	smp_mb__after_atomic();
+	/* Pair with the release that re-enables recording after a clear. */
+	i = atomic_read_acquire(&nr_records);
 	if (i < 0)
 		return;
 
@@ -107,8 +106,9 @@ void ftrace_record_recursion(unsigned long ip, unsigned long parent_ip)
 	 * the recursed_functions array, and it's likely that "func" will
 	 * be recorded again.
 	 */
+	/* Order the parent_ip store before checking for a concurrent clear. */
+	smp_mb();
 	i = atomic_read(&nr_records);
-	smp_mb__after_atomic();
 	if (i < 0)
 		cmpxchg(&recursed_functions[index].ip, ip, 0);
 	else if (i <= index)
@@ -187,11 +187,11 @@ static int recursed_function_open(struct inode *inode, struct file *file)
 	if ((file->f_mode & FMODE_WRITE) && (file->f_flags & O_TRUNC)) {
 		/* disable updating records */
 		atomic_set(&nr_records, -1);
-		smp_mb__after_atomic();
+		/* Publish the disabled state before clearing the slots. */
+		smp_mb();
 		memset(recursed_functions, 0, sizeof(recursed_functions));
-		smp_wmb();
-		/* enable them again */
-		atomic_set(&nr_records, 0);
+		/* Publish the cleared slots before re-enabling recording. */
+		atomic_set_release(&nr_records, 0);
 	}
 	if (file->f_mode & FMODE_READ)
 		return seq_open(file, &recursed_function_seq_ops);
