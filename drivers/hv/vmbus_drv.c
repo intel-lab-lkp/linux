@@ -980,9 +980,19 @@ static void vmbus_device_release(struct device *device)
 
 	hv_debug_rm_dev_dir(hv_dev);
 
+	/*
+	 * vmbus_add_channel_work() detaches the channel from a device that
+	 * failed to register and removes the channel itself.
+	 */
 	mutex_lock(&vmbus_connection.channel_mutex);
-	hv_process_channel_removal(channel);
+	if (channel->device_obj == hv_dev) {
+		channel->device_obj = NULL;
+		hv_process_channel_removal(channel);
+	}
 	mutex_unlock(&vmbus_connection.channel_mutex);
+
+	/* Taken in vmbus_device_create(). */
+	kobject_put(&channel->kobj);
 	kfree(hv_dev);
 }
 
@@ -2022,10 +2032,18 @@ static const struct attribute_group vmbus_chan_group = {
 	.bin_size = vmbus_chan_bin_size,
 };
 
+__ATTRIBUTE_GROUPS(vmbus_chan);
+
 static const struct kobj_type vmbus_chan_ktype = {
 	.sysfs_ops = &vmbus_chan_sysfs_ops,
 	.release = vmbus_chan_release,
+	.default_groups = vmbus_chan_groups,
 };
+
+void vmbus_init_channel_kobj(struct vmbus_channel *channel)
+{
+	kobject_init(&channel->kobj, &vmbus_chan_ktype);
+}
 
 /**
  * hv_create_ring_sysfs() - create "ring" sysfs entry corresponding to ring buffers for a channel.
@@ -2090,42 +2108,23 @@ EXPORT_SYMBOL_GPL(hv_remove_ring_sysfs);
  */
 int vmbus_add_channel_kobj(struct hv_device *dev, struct vmbus_channel *channel)
 {
-	const struct device *device = &dev->device;
 	struct kobject *kobj = &channel->kobj;
 	u32 relid = channel->offermsg.child_relid;
 	int ret;
 
+	/*
+	 * The reference that keeps the channel alive is taken in
+	 * vmbus_init_channel_kobj(); on failure the caller drops it with
+	 * free_channel().
+	 */
 	kobj->kset = dev->channels_kset;
-	ret = kobject_init_and_add(kobj, &vmbus_chan_ktype, NULL,
-				   "%u", relid);
-	if (ret) {
-		kobject_put(kobj);
+	ret = kobject_add(kobj, NULL, "%u", relid);
+	if (ret)
 		return ret;
-	}
-
-	ret = sysfs_create_group(kobj, &vmbus_chan_group);
-
-	if (ret) {
-		/*
-		 * The calling functions' error handling paths will cleanup the
-		 * empty channel directory.
-		 */
-		kobject_put(kobj);
-		dev_err(device, "Unable to set up channel sysfs files\n");
-		return ret;
-	}
 
 	kobject_uevent(kobj, KOBJ_ADD);
 
 	return 0;
-}
-
-/*
- * vmbus_remove_channel_attr_group - remove the channel's attribute group
- */
-void vmbus_remove_channel_attr_group(struct vmbus_channel *channel)
-{
-	sysfs_remove_group(&channel->kobj, &vmbus_chan_group);
 }
 
 /*
@@ -2144,6 +2143,8 @@ struct hv_device *vmbus_device_create(const guid_t *type,
 		return NULL;
 	}
 
+	/* Dropped in vmbus_device_release(). */
+	kobject_get(&channel->kobj);
 	child_device_obj->channel = channel;
 	guid_copy(&child_device_obj->dev_type, type);
 	guid_copy(&child_device_obj->dev_instance, instance);
@@ -2154,6 +2155,8 @@ struct hv_device *vmbus_device_create(const guid_t *type,
 
 /*
  * vmbus_device_register - Register the child device
+ *
+ * On failure the caller drops the device with put_device().
  */
 int vmbus_device_register(struct hv_device *child_device_obj)
 {
@@ -2179,7 +2182,6 @@ int vmbus_device_register(struct hv_device *child_device_obj)
 	ret = device_register(&child_device_obj->device);
 	if (ret) {
 		pr_err("Unable to register child device\n");
-		put_device(&child_device_obj->device);
 		return ret;
 	}
 
@@ -2218,7 +2220,7 @@ err_kset_unregister:
 	kset_unregister(child_device_obj->channels_kset);
 
 err_dev_unregister:
-	device_unregister(&child_device_obj->device);
+	device_del(&child_device_obj->device);
 	return ret;
 }
 

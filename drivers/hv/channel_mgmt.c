@@ -367,6 +367,7 @@ static struct vmbus_channel *alloc_channel(void)
 		     vmbus_on_event, (unsigned long)channel);
 
 	hv_ringbuffer_pre_init(channel);
+	vmbus_init_channel_kobj(channel);
 
 	return channel;
 }
@@ -377,8 +378,6 @@ static struct vmbus_channel *alloc_channel(void)
 static void free_channel(struct vmbus_channel *channel)
 {
 	tasklet_kill(&channel->callback_event);
-	vmbus_remove_channel_attr_group(channel);
-
 	kobject_put(&channel->kobj);
 }
 
@@ -513,6 +512,7 @@ static void vmbus_add_channel_work(struct work_struct *work)
 	struct vmbus_channel *newchannel =
 		container_of(work, struct vmbus_channel, add_channel_work);
 	struct vmbus_channel *primary_channel = newchannel->primary_channel;
+	struct hv_device *device_obj;
 	int ret;
 
 	/*
@@ -552,10 +552,8 @@ static void vmbus_add_channel_work(struct work_struct *work)
 	 * binding which eventually invokes the device driver's AddDevice()
 	 * method.
 	 *
-	 * If vmbus_device_register() fails, the 'device_obj' is freed in
-	 * vmbus_device_release() as called by device_unregister() in the
-	 * error path of vmbus_device_register(). In the outside error
-	 * path, there's no need to free it.
+	 * If vmbus_device_register() fails, the error path below drops the
+	 * device after detaching the channel from it.
 	 */
 	ret = vmbus_device_register(newchannel->device_obj);
 
@@ -572,6 +570,13 @@ err_deq_chan:
 	mutex_lock(&vmbus_connection.channel_mutex);
 
 	/*
+	 * Detach the channel from a device that failed to register, so that
+	 * vmbus_device_release() does not remove the channel through it.
+	 */
+	device_obj = newchannel->device_obj;
+	newchannel->device_obj = NULL;
+
+	/*
 	 * We need to set the flag, otherwise
 	 * vmbus_onoffer_rescind() can be blocked.
 	 */
@@ -586,6 +591,10 @@ err_deq_chan:
 	vmbus_channel_unmap_relid(newchannel);
 
 	mutex_unlock(&vmbus_connection.channel_mutex);
+
+	/* The device holds a reference on the channel until it is released. */
+	if (device_obj)
+		put_device(&device_obj->device);
 
 	vmbus_release_relid(newchannel->offermsg.child_relid);
 
@@ -662,11 +671,7 @@ static void vmbus_process_offer(struct vmbus_channel *newchannel)
 		if (newchannel->offermsg.offer.sub_channel_index == 0) {
 			mutex_unlock(&vmbus_connection.channel_mutex);
 			cpus_read_unlock();
-			/*
-			 * Don't call free_channel(), because newchannel->kobj
-			 * is not initialized yet.
-			 */
-			kfree(newchannel);
+			free_channel(newchannel);
 			WARN_ON_ONCE(1);
 			return;
 		}
