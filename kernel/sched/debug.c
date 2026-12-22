@@ -200,6 +200,21 @@ static const struct file_operations sched_scaling_fops = {
 };
 
 #ifdef CONFIG_SCHED_CACHE
+static int sched_cache_period_get(void *data, u64 *val)
+{
+	*val = READ_ONCE(llc_epoch_period);
+	return 0;
+}
+
+static int sched_cache_period_set(void *data, u64 val)
+{
+	sched_cache_set_epoch_period(val);
+	return 0;
+}
+
+DEFINE_DEBUGFS_ATTRIBUTE(sched_cache_period_fops, sched_cache_period_get,
+			 sched_cache_period_set, "%llu\n");
+
 static ssize_t
 sched_cache_enable_write(struct file *filp, const char __user *ubuf,
 			 size_t cnt, loff_t *ppos)
@@ -784,8 +799,8 @@ static __init int sched_init_debug(void)
 			    &sched_cache_enable_fops);
 	debugfs_create_u32("aggr_tolerance", 0644, llc,
 			   &llc_aggr_tolerance);
-	debugfs_create_u32("epoch_period", 0644, llc,
-			   &llc_epoch_period);
+	debugfs_create_file_unsafe("epoch_period", 0644, llc, NULL,
+				   &sched_cache_period_fops);
 	debugfs_create_u32("epoch_affinity_timeout", 0644, llc,
 			   &llc_epoch_affinity_timeout);
 	debugfs_create_u32("overaggr_pct", 0644, llc,

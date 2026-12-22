@@ -1795,26 +1795,83 @@ static __always_inline void __shr_u64(u64 *val, unsigned int n)
 	*val >>= n;
 }
 
+static inline void advance_cpu_epoch(struct rq *rq, unsigned long now,
+				     unsigned int period)
+{
+	long delta = now - rq->cpu_epoch_next;
+	unsigned long n;
+
+	lockdep_assert_held(&rq->cpu_epoch_lock);
+
+	if (delta <= 0 || unlikely(rq->cpu_epoch_frozen))
+		return;
+
+	n = (delta + period - 1) / period;
+	rq->cpu_epoch += n;
+	rq->cpu_epoch_next += n * period;
+	__shr_u64(&rq->cpu_runtime, n);
+}
+
 static inline void __update_mm_sched(struct rq *rq,
 				     struct sched_cache_time *pcpu_sched)
 {
-	lockdep_assert_held(&rq->cpu_epoch_lock);
+	unsigned long n;
 
-	unsigned int period = max(READ_ONCE(llc_epoch_period), 1U);
-	unsigned long n, now = jiffies;
-	long delta = now - rq->cpu_epoch_next;
-
-	if (delta > 0) {
-		n = (delta + period - 1) / period;
-		rq->cpu_epoch += n;
-		rq->cpu_epoch_next += n * period;
-		__shr_u64(&rq->cpu_runtime, n);
-	}
+	advance_cpu_epoch(rq, jiffies, max(READ_ONCE(llc_epoch_period), 1U));
 
 	n = rq->cpu_epoch - pcpu_sched->epoch;
 	if (n) {
 		pcpu_sched->epoch += n;
 		__shr_u64(&pcpu_sched->runtime, n);
+	}
+}
+
+static DEFINE_MUTEX(llc_epoch_mutex);
+
+void sched_cache_set_epoch_period(unsigned int period)
+{
+	unsigned int old;
+	unsigned long now;
+	int cpu;
+
+	/* Serialize concurrent debugfs writes to prevent state corruption */
+	guard(mutex)(&llc_epoch_mutex);
+
+	old = llc_epoch_period;
+	if (old == period)
+		return;
+
+	/*
+	 * Pass 1: Freeze epoch advancement across all CPUs first. This ensures
+	 * no CPU advances with a mix of old and new periods while we sample
+	 * jiffies and publish the new period.
+	 */
+	for_each_possible_cpu(cpu) {
+		struct rq *rq = cpu_rq(cpu);
+
+		guard(raw_spinlock_irqsave)(&rq->cpu_epoch_lock);
+		rq->cpu_epoch_frozen = true;
+	}
+
+	now = jiffies;
+	WRITE_ONCE(llc_epoch_period, period);
+
+	/*
+	 * Pass 2: Catch all CPUs up to the single 'now' snapshot using the
+	 * old period to prevent epoch drift, then unfreeze.
+	 */
+	for_each_possible_cpu(cpu) {
+		struct rq *rq = cpu_rq(cpu);
+
+		guard(raw_spinlock_irqsave)(&rq->cpu_epoch_lock);
+		rq->cpu_epoch_frozen = false;
+		advance_cpu_epoch(rq, now, max(old, 1U));
+
+		/*
+		 * Reset next deadline to 'now' so the new period takes
+		 * effect immediately
+		 */
+		rq->cpu_epoch_next = now;
 	}
 }
 

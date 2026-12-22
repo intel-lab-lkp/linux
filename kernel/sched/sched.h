@@ -1256,6 +1256,7 @@ struct rq {
 #endif
 #ifdef CONFIG_SCHED_CACHE
 	raw_spinlock_t		cpu_epoch_lock ____cacheline_aligned;
+	bool			cpu_epoch_frozen;
 	u64			cpu_runtime;
 	unsigned long		cpu_epoch;
 	unsigned long		cpu_epoch_next;
@@ -4312,6 +4313,7 @@ static inline bool sched_cache_enabled(void)
 	return static_branch_unlikely(&sched_cache_active);
 }
 
+void sched_cache_set_epoch_period(unsigned int period);
 extern void sched_cache_active_set(void);
 
 #endif
