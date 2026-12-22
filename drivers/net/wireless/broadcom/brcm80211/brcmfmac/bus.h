@@ -197,6 +197,11 @@ struct brcmf_bus {
 void brcmf_bus_cancel_reset_work(struct brcmf_bus *bus_if);
 void brcmf_bus_allow_reset_work(struct brcmf_bus *bus_if);
 
+static inline bool brcmf_bus_is_ipc(struct brcmf_bus *bus)
+{
+	return bus->proto_type == BRCMF_PROTO_MSGBUF && bus->msgbuf->ipc;
+}
+
 /*
  * callback wrappers
  */

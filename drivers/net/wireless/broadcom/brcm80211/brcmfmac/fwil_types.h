@@ -461,6 +461,30 @@ struct brcmf_scan_params_v2_le {
 	};
 };
 
+/* Version 2 of the BCM43684 firmware, wl_scan_params_v2 in wlioctl.h of
+ * Broadcom's DHD driver: the fields of version 1, followed by the new ones.
+ */
+struct brcmf_scan_params_ipc_v2_le {
+	struct brcmf_ssid_le ssid_le;
+	u8 bssid[ETH_ALEN];
+	s8 bss_type;
+	u8 scan_type;
+	__le32 nprobes;
+	__le32 active_time;
+	__le32 passive_time;
+	__le32 home_time;
+	__le32 channel_num;
+	__le16 version;
+	__le16 length;		/* of the structure with one channel */
+	__le32 scan_type_2;
+	__le32 ssid_type;
+	__le32 n_short_ssid;
+	union {
+		__le16 padding;
+		DECLARE_FLEX_ARRAY(__le16, channel_list);
+	};
+};
+
 struct brcmf_scan_params_v3_le {
 	__le16 version;
 	__le16 length;
