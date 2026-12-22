@@ -5,14 +5,16 @@
 $id: http://devicetree.org/schemas/clock/amlogic,s4-pll-clkc.yaml#
 $schema: http://devicetree.org/meta-schemas/core.yaml#
 
-title: Amlogic S4 PLL Clock Controller
+title: Amlogic S4 and SC2 PLL Clock Controller
 
 maintainers:
   - Yu Tu <yu.tu@amlogic.com>
 
 properties:
   compatible:
-    const: amlogic,s4-pll-clkc
+    enum:
+      - amlogic,s4-pll-clkc
+      - amlogic,sc2-pll-clkc
 
   reg:
     maxItems: 1

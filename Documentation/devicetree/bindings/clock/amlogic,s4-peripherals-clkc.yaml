@@ -5,14 +5,16 @@
 $id: http://devicetree.org/schemas/clock/amlogic,s4-peripherals-clkc.yaml#
 $schema: http://devicetree.org/meta-schemas/core.yaml#
 
-title: Amlogic S4 Peripherals Clock Controller
+title: Amlogic S4 and SC2 Peripherals Clock Controller
 
 maintainers:
   - Yu Tu <yu.tu@amlogic.com>
 
 properties:
   compatible:
-    const: amlogic,s4-peripherals-clkc
+    enum:
+      - amlogic,s4-peripherals-clkc
+      - amlogic,sc2-peripherals-clkc
 
   reg:
     maxItems: 1
