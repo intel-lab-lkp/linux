@@ -235,10 +235,14 @@ static int memtrace_free_regions(void)
 		if (ent->nid == NUMA_NO_NODE)
 			continue;
 
+		/* Remove the debugfs files first, they need the io mapping */
+		debugfs_remove_recursive(ent->dir);
+		ent->dir = NULL;
+
 		/* Remove from io mappings */
 		if (ent->mem) {
 			iounmap(ent->mem);
-			ent->mem = 0;
+			ent->mem = NULL;
 		}
 
 		if (memtrace_free(ent->nid, ent->start, ent->size)) {
@@ -248,11 +252,7 @@ static int memtrace_free_regions(void)
 			continue;
 		}
 
-		/*
-		 * Memory was freed successfully so clean up references to it
-		 * so on reentry we can tell that this chunk was freed.
-		 */
-		debugfs_remove_recursive(ent->dir);
+		/* Mark the chunk as freed so that a retry skips it */
 		pr_info("Freed trace memory back on node %d\n", ent->nid);
 		ent->size = ent->start = ent->nid = NUMA_NO_NODE;
 	}
