@@ -691,14 +691,14 @@ static struct t10_pr_registration *__core_scsi3_do_alloc_registration(
 	} else {
 		rcu_read_lock();
 		pr_reg->pr_reg_deve = target_nacl_find_deve(nacl, mapped_lun);
-		if (!pr_reg->pr_reg_deve) {
+		if (!pr_reg->pr_reg_deve ||
+		    !kref_get_unless_zero(&pr_reg->pr_reg_deve->pr_kref)) {
 			rcu_read_unlock();
 			pr_err("Unable to locate PR deve %s mapped_lun: %llu\n",
 				nacl->initiatorname, mapped_lun);
 			kmem_cache_free(t10_pr_reg_cache, pr_reg);
 			return NULL;
 		}
-		kref_get(&pr_reg->pr_reg_deve->pr_kref);
 		rcu_read_unlock();
 	}
 	pr_reg->pr_res_mapped_lun = mapped_lun;
@@ -997,13 +997,14 @@ static int __core_scsi3_check_aptpl_registration(
 			 */
 			rcu_read_lock();
 			pr_reg->pr_reg_deve = target_nacl_find_deve(nacl, mapped_lun);
-			if (!pr_reg->pr_reg_deve) {
+			if (!pr_reg->pr_reg_deve ||
+			    !kref_get_unless_zero(&pr_reg->pr_reg_deve->pr_kref)) {
 				pr_err("Unable to locate PR APTPL %s mapped_lun:"
 					" %llu\n", nacl->initiatorname, mapped_lun);
+				pr_reg->pr_reg_deve = NULL;
 				rcu_read_unlock();
 				continue;
 			}
-			kref_get(&pr_reg->pr_reg_deve->pr_kref);
 			rcu_read_unlock();
 
 			pr_reg->pr_reg_nacl = nacl;
