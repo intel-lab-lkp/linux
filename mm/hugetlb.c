@@ -6664,6 +6664,31 @@ int hugetlb_mfill_atomic_pte(pte_t *dst_pte,
 			goto out;
 		}
 
+		/*
+		 * A shared VM_NORESERVE mapping has no reservation of its own,
+		 * so alloc_hugetlb_folio() adds idx to the inode's resv_map
+		 * without setting HPG_restore_reserve.  hugetlb_reserve_pages()
+		 * from a concurrent mmap() on the same file does not take the
+		 * fault mutex, and may share that entry or have its own
+		 * reservation for idx released by region_add().  Undoing the
+		 * entry in restore_reserve_on_error() would then drop the
+		 * mmap()'s reservation.
+		 *
+		 * The -ENOENT fallback is the common way to hit this, so don't
+		 * allocate a real folio in the first round.  Go straight to the
+		 * temporary folio and let the caller copy outside the locks.
+		 */
+		if (vm_shared && (dst_vma->vm_flags & VM_NORESERVE)) {
+			folio = alloc_hugetlb_folio_vma(h, dst_vma, dst_addr);
+			if (!folio) {
+				ret = -ENOMEM;
+				goto out;
+			}
+			*foliop = folio;
+			ret = -ENOENT;
+			goto out;
+		}
+
 		folio = alloc_hugetlb_folio(dst_vma, dst_addr, false);
 		if (IS_ERR(folio)) {
 			ret = -ENOMEM;
