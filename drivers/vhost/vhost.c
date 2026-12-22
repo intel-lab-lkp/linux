@@ -749,6 +749,11 @@ static void vhost_workers_free(struct vhost_dev *dev, bool sync)
 	 * then flush so any work they queued runs (clearing VHOST_WORK_QUEUED)
 	 * before the workers are freed.  Notably, that is the case for the
 	 * vsock RESET_OWNER path.
+	 *
+	 * vhost_net_release() also relies on this grace period to cover the
+	 * zerocopy callbacks that dropped their last ubufs reference in
+	 * vhost_net_flush(), so do not drop or defer it without another way
+	 * to wait for them.
 	 */
 	if (sync) {
 		synchronize_rcu();
