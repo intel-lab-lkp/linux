@@ -446,10 +446,20 @@ static void vmbus_release_relid(u32 relid)
 	trace_vmbus_release_relid(&msg, ret);
 }
 
+static void check_ready_for_suspend_event(void);
+
 void hv_process_channel_removal(struct vmbus_channel *channel)
 {
+	bool failed_child;
+
 	lockdep_assert_held(&vmbus_connection.channel_mutex);
-	BUG_ON(!channel->rescind);
+
+	failed_child = channel->primary_channel &&
+		       channel->setup_failed &&
+		       channel->closer_owns &&
+		       !channel->rescind_ref;
+	if (WARN_ON_ONCE(!channel->rescind && !failed_child))
+		return;
 
 	/*
 	 * hv_process_channel_removal() could find INVALID_RELID only for
@@ -490,6 +500,9 @@ void hv_process_channel_removal(struct vmbus_channel *channel)
 	if (channel->offermsg.child_relid != INVALID_RELID)
 		vmbus_release_relid(channel->offermsg.child_relid);
 
+	if (failed_child && is_sub_channel(channel))
+		check_ready_for_suspend_event();
+
 	free_channel(channel);
 }
 
@@ -513,7 +526,7 @@ static void vmbus_add_channel_work(struct work_struct *work)
 		container_of(work, struct vmbus_channel, add_channel_work);
 	struct vmbus_channel *primary_channel = newchannel->primary_channel;
 	struct hv_device *device_obj;
-	bool rescinded;
+	bool handed_off;
 	int ret;
 
 	/*
@@ -571,6 +584,7 @@ static void vmbus_add_channel_work(struct work_struct *work)
 
 err_deq_chan:
 	mutex_lock(&vmbus_connection.channel_mutex);
+	newchannel->setup_failed = true;
 
 	/*
 	 * Detach the channel from a device that failed to register, so that
@@ -581,12 +595,14 @@ err_deq_chan:
 	newchannel->device_obj = NULL;
 
 	/*
-	 * A vmbus_onoffer_rescind() that has claimed the channel removes it
-	 * once probe_done is set. Without a claim, unmapping the relid here
-	 * makes a later rescind find no channel.
+	 * If vmbus_onoffer_rescind() or vmbus_disconnect_ring() has claimed
+	 * the channel, leave removal to that owner once probe_done is set;
+	 * otherwise unlink and unmap the relid now so a later rescind finds
+	 * no channel.
 	 */
-	rescinded = newchannel->rescind_ref;
-	if (!rescinded) {
+	handed_off = newchannel->rescind_ref ||
+		     (primary_channel && newchannel->closer_owns);
+	if (!handed_off) {
 		if (!primary_channel)
 			list_del(&newchannel->listentry);
 		else
@@ -605,10 +621,13 @@ err_deq_chan:
 	if (device_obj)
 		put_device(&device_obj->device);
 
-	if (rescinded)
+	if (handed_off)
 		return;
 
 	vmbus_release_relid(newchannel->offermsg.child_relid);
+
+	if (primary_channel && is_sub_channel(newchannel))
+		check_ready_for_suspend_event();
 
 	free_channel(newchannel);
 }
@@ -1310,14 +1329,16 @@ static void vmbus_onoffer_rescind(struct vmbus_channel_message_header *hdr)
 		 * 2. Then close the primary channel.
 		 */
 		mutex_lock(&vmbus_connection.channel_mutex);
-		if (channel->state == CHANNEL_OPEN_STATE) {
+		if (!channel->closer_owns &&
+		    channel->state == CHANNEL_OPEN_STATE) {
 			/*
 			 * The channel is currently not open;
 			 * it is safe for us to cleanup the channel.
 			 */
 			hv_process_channel_removal(channel);
 		} else {
-			complete(&channel->rescind_event);
+			/* Keep the handoff visible after the closer wakes. */
+			complete_all(&channel->rescind_event);
 		}
 		mutex_unlock(&vmbus_connection.channel_mutex);
 	}

@@ -1159,6 +1159,33 @@ static int vmbus_close_internal(struct vmbus_channel *channel)
 	return ret;
 }
 
+/*
+ * Claim the next sub channel that has not been visited yet, or NULL once all
+ * of them have been.
+ *
+ * The list is re-read on every round because the caller sleeps, and both
+ * vmbus_onoffer_rescind() and the error path of vmbus_add_channel_work()
+ * remove entries meanwhile, so a cached next pointer can be freed.
+ * closer_owns is both the claim and the visited marker: while it is set,
+ * neither of those paths frees the channel.
+ */
+static struct vmbus_channel *vmbus_claim_next_sc(struct vmbus_channel *primary)
+{
+	struct vmbus_channel *sc, *claimed = NULL;
+
+	mutex_lock(&vmbus_connection.channel_mutex);
+	list_for_each_entry(sc, &primary->sc_list, sc_list) {
+		if (!sc->closer_owns) {
+			sc->closer_owns = true;
+			claimed = sc;
+			break;
+		}
+	}
+	mutex_unlock(&vmbus_connection.channel_mutex);
+
+	return claimed;
+}
+
 /* disconnect ring - close all channels */
 int vmbus_disconnect_ring(struct vmbus_channel *channel)
 {
@@ -1168,19 +1195,42 @@ int vmbus_disconnect_ring(struct vmbus_channel *channel)
 	if (channel->primary_channel != NULL)
 		return -EINVAL;
 
-	list_for_each_entry_safe(cur_channel, tmp, &channel->sc_list, sc_list) {
-		if (cur_channel->rescind)
-			wait_for_completion(&cur_channel->rescind_event);
-
+	while ((cur_channel = vmbus_claim_next_sc(channel)) != NULL) {
 		mutex_lock(&vmbus_connection.channel_mutex);
-		if (vmbus_close_internal(cur_channel) == 0) {
-			vmbus_free_ring(cur_channel);
-
-			if (cur_channel->rescind)
-				hv_process_channel_removal(cur_channel);
+		if (!cur_channel->rescind_ref ||
+		    completion_done(&cur_channel->rescind_event)) {
+			if (vmbus_close_internal(cur_channel) == 0)
+				vmbus_free_ring(cur_channel);
 		}
 		mutex_unlock(&vmbus_connection.channel_mutex);
 	}
+
+retry:
+	mutex_lock(&vmbus_connection.channel_mutex);
+	list_for_each_entry_safe(cur_channel, tmp, &channel->sc_list, sc_list) {
+		if (!cur_channel->closer_owns)
+			continue;
+
+		if (cur_channel->rescind_ref) {
+			if (!completion_done(&cur_channel->rescind_event)) {
+				/* The rescind handler needs channel_mutex. */
+				mutex_unlock(&vmbus_connection.channel_mutex);
+				wait_for_completion(&cur_channel->rescind_event);
+				goto retry;
+			}
+
+			/* OPEN may have finished after the first pass. */
+			if (cur_channel->state == CHANNEL_OPENED_STATE &&
+			    vmbus_close_internal(cur_channel) == 0)
+				vmbus_free_ring(cur_channel);
+			hv_process_channel_removal(cur_channel);
+		} else if (cur_channel->setup_failed) {
+			hv_process_channel_removal(cur_channel);
+		} else {
+			cur_channel->closer_owns = false;
+		}
+	}
+	mutex_unlock(&vmbus_connection.channel_mutex);
 
 	/*
 	 * Now close the primary.
