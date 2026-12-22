@@ -1695,6 +1695,20 @@ static int nxpwifi_register_dev(struct nxpwifi_adapter *adapter)
 	return 0;
 }
 
+static void nxpwifi_sdio_init_mp_state(struct sdio_mmc_card *card)
+{
+	const struct nxpwifi_sdio_card_reg *reg = card->reg;
+
+	card->mp_rd_bitmap = 0;
+	card->mp_wr_bitmap = 0;
+	card->curr_rd_port = reg->start_rd_port;
+	card->curr_wr_port = reg->start_wr_port;
+	card->mp_data_port_mask = reg->data_port_mask;
+
+	MP_TX_AGGR_BUF_RESET(card);
+	MP_RX_AGGR_BUF_RESET(card);
+}
+
 static int nxpwifi_init_sdio(struct nxpwifi_adapter *adapter)
 {
 	struct sdio_mmc_card *card = adapter->card;
@@ -1716,23 +1730,10 @@ static int nxpwifi_init_sdio(struct nxpwifi_adapter *adapter)
 		return -EIO;
 
 	/* Initialize SDIO variables in card */
-	card->mp_rd_bitmap = 0;
-	card->mp_wr_bitmap = 0;
-	card->curr_rd_port = reg->start_rd_port;
-	card->curr_wr_port = reg->start_wr_port;
-
-	card->mp_data_port_mask = reg->data_port_mask;
-
-	card->mpa_tx.buf_len = 0;
-	card->mpa_tx.pkt_cnt = 0;
-	card->mpa_tx.start_port = 0;
+	nxpwifi_sdio_init_mp_state(card);
 
 	card->mpa_tx.enabled = 1;
 	card->mpa_tx.pkt_aggr_limit = card->mp_agg_pkt_limit;
-
-	card->mpa_rx.buf_len = 0;
-	card->mpa_rx.pkt_cnt = 0;
-	card->mpa_rx.start_port = 0;
 
 	card->mpa_rx.enabled = 1;
 	card->mpa_rx.pkt_aggr_limit = card->mp_agg_pkt_limit;
@@ -2301,6 +2302,8 @@ static void nxpwifi_sdio_up_dev(struct nxpwifi_adapter *adapter)
 	 * as soon as we register the irq.
 	 */
 	nxpwifi_read_reg(adapter, card->reg->host_int_status_reg, &sdio_ireg);
+
+	nxpwifi_sdio_init_mp_state(card);
 
 	if (nxpwifi_init_sdio_ioport(adapter))
 		nxpwifi_dbg(adapter, ERROR, "error enabling SDIO port\n");
