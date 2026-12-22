@@ -1106,7 +1106,12 @@ EXPORT_SYMBOL(ttm_bo_lru_cursor_first);
  *
  * Return: 0 on success, negative error code on failure. Shrinking may
  * fail after shrinking some of the pages, in which case @nr_shrunk is
- * non-zero.
+ * non-zero. -ENOMEM is returned if allocating backup memory failed,
+ * indicating that shrinking further objects is pointless, and -EBUSY
+ * for other backup failures and for failures to move the bo or wait for
+ * it that shouldn't stop the shrinking. -EINTR or -ERESTARTSYS may be
+ * returned if interrupted by a signal, and other errors from
+ * ttm_bo_validate() or ttm_bo_wait_ctx() are passed on.
  */
 int ttm_bo_shrink(struct ttm_operation_ctx *ctx, struct ttm_buffer_object *bo,
 		  const struct ttm_bo_shrink_flags flags, pgoff_t *nr_shrunk)
@@ -1156,7 +1161,7 @@ int ttm_bo_shrink(struct ttm_operation_ctx *ctx, struct ttm_buffer_object *bo,
 		spin_unlock(&bdev->lru_lock);
 	}
 
-	if (ret && ret != -EINTR)
+	if (ret && ret != -EINTR && ret != -ENOMEM)
 		return -EBUSY;
 
 	return ret;

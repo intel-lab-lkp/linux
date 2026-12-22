@@ -1369,6 +1369,19 @@ retry:
 		}
 
 		/*
+		 * A high-order compound failing before backing up even its
+		 * first subpage would otherwise stop the shrinking, although
+		 * order-0 pages may still use the reserves. Split it and
+		 * retry at order 0.
+		 */
+		if (unlikely(handle == -ENOMEM && order && !nr_backed &&
+			     flags->may_writeback)) {
+			ttm_pool_split_for_swap(pool, page);
+			npages = 0;
+			continue;
+		}
+
+		/*
 		 * Zero progress on this compound (whether order 0 or a
 		 * high-order compound that failed before backing up even
 		 * its first subpage) is unrecoverable: bail out rather than
