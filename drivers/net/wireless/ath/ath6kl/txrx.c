@@ -621,17 +621,13 @@ enum htc_send_full_action ath6kl_tx_queue_full(struct htc_target *target,
 		 */
 		action = HTC_SEND_FULL_DROP;
 
-	/* FIXME: Locking */
 	spin_lock_bh(&ar->list_lock);
 	list_for_each_entry(vif, &ar->vif_list, list) {
 		if (vif->nw_type == ADHOC_NETWORK ||
 		    action != HTC_SEND_FULL_DROP) {
-			spin_unlock_bh(&ar->list_lock);
-
 			set_bit(NETQ_STOPPED, &vif->flags);
 			netif_stop_queue(vif->ndev);
-
-			return action;
+			break;
 		}
 	}
 	spin_unlock_bh(&ar->list_lock);
@@ -794,15 +790,11 @@ void ath6kl_tx_complete(struct htc_target *target,
 
 	__skb_queue_purge(&skb_queue);
 
-	/* FIXME: Locking */
 	spin_lock_bh(&ar->list_lock);
 	list_for_each_entry(vif, &ar->vif_list, list) {
 		if (test_bit(CONNECTED, &vif->flags) &&
-		    !flushing[vif->fw_vif_idx]) {
-			spin_unlock_bh(&ar->list_lock);
+		    !flushing[vif->fw_vif_idx])
 			netif_wake_queue(vif->ndev);
-			spin_lock_bh(&ar->list_lock);
-		}
 	}
 	spin_unlock_bh(&ar->list_lock);
 
