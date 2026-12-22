@@ -71,6 +71,9 @@ void copy_to_user_page(struct vm_area_struct *vma, struct page *page,
 		unsigned long user_vaddr, void *dst, void *src, int len);
 void copy_from_user_page(struct vm_area_struct *vma, struct page *page,
 		unsigned long user_vaddr, void *dst, void *src, int len);
+struct address_space;
+void flush_mapping_user_aliases(struct address_space *mapping, pgoff_t first,
+				unsigned long nr_pages, bool written_only);
 void flush_cache_page(struct vm_area_struct *vma, unsigned long vmaddr,
 		unsigned long pfn);
 void flush_cache_range(struct vm_area_struct *vma,

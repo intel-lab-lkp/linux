@@ -17,6 +17,7 @@
 #include <linux/module.h>
 #include <linux/seq_file.h>
 #include <linux/pagemap.h>
+#include <linux/pagewalk.h>
 #include <linux/sched.h>
 #include <linux/sched/mm.h>
 #include <linux/syscalls.h>
@@ -772,6 +773,70 @@ void flush_cache_page(struct vm_area_struct *vma, unsigned long vmaddr, unsigned
 {
 	__flush_cache_page(vma, vmaddr, PFN_PHYS(pfn));
 }
+
+static int flush_user_alias_pte(pte_t *ptep, unsigned long addr,
+				unsigned long next, struct mm_walk *walk)
+{
+	bool *written_only = walk->private;
+	pte_t pte = ptep_get(ptep);
+
+	if (!pte_present(pte) || (*written_only && !pte_dirty(pte)))
+		return 0;
+
+	/*
+	 * __flush_cache_page() purges the TLB entry, so the next write traps.
+	 * The TLB miss handlers take no lock unless CONFIG_TLB_PTLOCK=y, so a
+	 * miss on another CPU that read the PTE before set_pte() can still
+	 * insert a dirty TLB entry after the purge.
+	 */
+	if (*written_only)
+		set_pte(ptep, pte_mkclean(pte));
+	__flush_cache_page(walk->vma, addr, PFN_PHYS(pte_pfn(pte)));
+	return 0;
+}
+
+/* Without this, the walk skips VM_PFNMAP, which vmf_insert_pfn() needs. */
+static int flush_user_alias_test_walk(unsigned long start, unsigned long end,
+				      struct mm_walk *walk)
+{
+	return 0;
+}
+
+static const struct mm_walk_ops flush_user_alias_ops = {
+	.pte_entry	= flush_user_alias_pte,
+	.test_walk	= flush_user_alias_test_walk,
+};
+
+/**
+ * flush_mapping_user_aliases - flush userspace mappings of device pages
+ * @mapping: address space that userspace mmap()s the pages through
+ * @first: page offset of the first page in @mapping
+ * @nr_pages: number of pages
+ * @written_only: flush only pages that userspace wrote since the last call
+ *
+ * For drivers that map DMA memory cached into userspace with
+ * vmf_insert_pfn() and friends. DMA snoops the cache at the kernel
+ * linear-map address, so lines that userspace has at another cache
+ * color are not coherent with the device. Write back and invalidate
+ * them along every userspace mapping of the pages in @mapping.
+ *
+ * Before a device reads the pages, only lines that userspace wrote need
+ * to be written back, and only pages with _PAGE_DIRTY can hold those: the
+ * dirty-bit trap sets it on the first write through a TLB entry. With
+ * @written_only, flush only those pages and clear _PAGE_DIRTY, so the
+ * next call flushes only pages written in between. Before a device
+ * writes the pages, userspace may hold clean lines that would go stale,
+ * so flush every page that is mapped.
+ */
+void flush_mapping_user_aliases(struct address_space *mapping, pgoff_t first,
+				unsigned long nr_pages, bool written_only)
+{
+	i_mmap_lock_read(mapping);
+	walk_page_mapping(mapping, first, nr_pages, &flush_user_alias_ops,
+			  &written_only);
+	i_mmap_unlock_read(mapping);
+}
+EXPORT_SYMBOL_GPL(flush_mapping_user_aliases);
 
 void flush_anon_page(struct vm_area_struct *vma, struct page *page, unsigned long vmaddr)
 {
