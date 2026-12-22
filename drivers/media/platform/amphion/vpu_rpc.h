@@ -45,7 +45,6 @@ struct vpu_iface_ops {
 	u32 (*get_data_size)(void);
 	int (*check_memory_region)(dma_addr_t base, dma_addr_t addr, u32 size);
 	int (*boot_core)(struct vpu_core *core);
-	int (*shutdown_core)(struct vpu_core *core);
 	int (*restore_core)(struct vpu_core *core);
 	int (*get_power_state)(struct vpu_core *core);
 	int (*on_firmware_loaded)(struct vpu_core *core);
@@ -151,15 +150,6 @@ static inline int vpu_iface_get_power_state(struct vpu_core *core)
 	if (ops && ops->get_power_state)
 		return ops->get_power_state(core);
 	return 1;
-}
-
-static inline int vpu_iface_shutdown_core(struct vpu_core *core)
-{
-	struct vpu_iface_ops *ops = vpu_core_get_iface(core);
-
-	if (ops && ops->shutdown_core)
-		return ops->shutdown_core(core);
-	return 0;
 }
 
 static inline int vpu_iface_restore_core(struct vpu_core *core)
