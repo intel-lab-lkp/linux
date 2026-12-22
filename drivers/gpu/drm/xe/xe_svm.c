@@ -310,6 +310,7 @@ static int __xe_svm_garbage_collector(struct xe_vm *vm,
 				      struct xe_svm_range *range)
 {
 	struct drm_gpusvm_ctx ctx = { .in_notifier = false, };
+	struct drm_gpusvm_pages_flags flags;
 	struct dma_fence *fence;
 
 	range_debug(range, "GARBAGE COLLECTOR");
@@ -327,6 +328,10 @@ static int __xe_svm_garbage_collector(struct xe_vm *vm,
 			drm_gpusvm_range_put(&range->base);
 			return PTR_ERR(fence);
 		}
+		/* Pairs with WRITE_ONCE in drm_gpusvm.c */
+		flags.__flags = READ_ONCE(range->pages.flags.__flags);
+		if (flags.has_dma_mapping)
+			dma_fence_wait(fence, false);
 		dma_fence_put(fence);
 
 		drm_gpusvm_unmap_pages(&vm->svm.gpusvm, &range->pages,
