@@ -3536,9 +3536,13 @@ void r600_ih_ring_fini(struct radeon_device *rdev)
 void r600_rlc_stop(struct radeon_device *rdev)
 {
 
+	/*
+	 * r7xx asics need to soft reset RLC before halting.  Not during a GPU
+	 * reset, though: after an RLC soft reset there, UVD on RV730 no longer
+	 * completes IBs, although its ring test still passes.
+	 */
 	if ((rdev->family >= CHIP_RV770) &&
-	    (rdev->family <= CHIP_RV740)) {
-		/* r7xx asics need to soft reset RLC before halting */
+	    (rdev->family <= CHIP_RV740) && !rdev->asic_resetting) {
 		WREG32(SRBM_SOFT_RESET, SOFT_RESET_RLC);
 		RREG32(SRBM_SOFT_RESET);
 		mdelay(15);
