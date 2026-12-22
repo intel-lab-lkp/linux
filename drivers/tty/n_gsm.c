@@ -2693,7 +2693,8 @@ static void gsm_dlci_free(struct tty_port *port)
 	struct gsm_dlci *dlci = container_of(port, struct gsm_dlci, port);
 
 	timer_shutdown_sync(&dlci->t1);
-	dlci->gsm->dlci[dlci->addr] = NULL;
+	if (dlci->addr == 0)
+		dlci->gsm->dlci[0] = NULL;
 	kfifo_free(&dlci->fifo);
 	while ((dlci->skb = skb_dequeue(&dlci->skb_list)))
 		dev_kfree_skb(dlci->skb);
@@ -3115,23 +3116,26 @@ static void gsm_error(struct gsm_mux *gsm)
 }
 
 /**
- *	gsm_cleanup_mux		-	generic GSM protocol cleanup
+ *	__gsm_cleanup_mux	-	generic GSM protocol cleanup
  *	@gsm: our mux
  *	@disc: disconnect link?
  *
  *	Clean up the bits of the mux which are the same for all framing
  *	protocols. Remove the mux from the mux table, stop all the timers
  *	and then shut down each device hanging up the channels as we go.
+ *
+ *	Caller must hold @gsm->mutex.
  */
 
-static void gsm_cleanup_mux(struct gsm_mux *gsm, bool disc)
+static void __gsm_cleanup_mux(struct gsm_mux *gsm, bool disc)
 {
 	int i;
 	struct gsm_dlci *dlci;
 	struct gsm_msg *txq, *ntxq;
 
+	lockdep_assert_held(&gsm->mutex);
+
 	gsm->dead = true;
-	mutex_lock(&gsm->mutex);
 
 	dlci = gsm->dlci[0];
 	if (dlci) {
@@ -3155,10 +3159,14 @@ static void gsm_cleanup_mux(struct gsm_mux *gsm, bool disc)
 		gsm_unregister_devices(gsm_tty_driver, gsm->num);
 		gsm->has_devices = false;
 	}
-	for (i = NUM_DLCI - 1; i >= 0; i--)
-		if (gsm->dlci[i])
-			gsm_dlci_release(gsm->dlci[i]);
-	mutex_unlock(&gsm->mutex);
+	for (i = NUM_DLCI - 1; i >= 0; i--) {
+		if (gsm->dlci[i]) {
+			dlci = gsm->dlci[i];
+			if (i > 0)
+				gsm->dlci[i] = NULL;
+			gsm_dlci_release(dlci);
+		}
+	}
 	/* Now wipe the queues */
 	tty_ldisc_flush(gsm->tty);
 
@@ -3169,6 +3177,12 @@ static void gsm_cleanup_mux(struct gsm_mux *gsm, bool disc)
 	list_for_each_entry_safe(txq, ntxq, &gsm->tx_data_list, list)
 		kfree(txq);
 	INIT_LIST_HEAD(&gsm->tx_data_list);
+}
+
+static void gsm_cleanup_mux(struct gsm_mux *gsm, bool disc)
+{
+	guard(mutex)(&gsm->mutex);
+	__gsm_cleanup_mux(gsm, disc);
 }
 
 /**
@@ -3387,6 +3401,7 @@ static int gsm_config(struct gsm_mux *gsm, struct gsm_config *c)
 	/*
 	 * See what is needed for reconfiguration
 	 */
+	guard(mutex)(&gsm->mutex);
 
 	/* Timing fields */
 	if (c->t1 != 0 && c->t1 != gsm->t1)
@@ -3411,7 +3426,7 @@ static int gsm_config(struct gsm_mux *gsm, struct gsm_config *c)
 	 * and closing or cleaning up is not necessary.
 	 */
 	if (need_close || need_restart)
-		gsm_cleanup_mux(gsm, true);
+		__gsm_cleanup_mux(gsm, true);
 
 	gsm->initiator = c->initiator;
 	gsm->mru = c->mru;
@@ -3475,13 +3490,15 @@ static int gsm_config_ext(struct gsm_mux *gsm, struct gsm_config_ext *ce)
 	if (ce->flags & GSM_FL_RESTART)
 		need_restart = true;
 
+	guard(mutex)(&gsm->mutex);
+
 	/*
 	 * Close down what is needed, restart and initiate the new
 	 * configuration. On the first time there is no DLCI[0]
 	 * and closing or cleaning up is not necessary.
 	 */
 	if (need_restart)
-		gsm_cleanup_mux(gsm, true);
+		__gsm_cleanup_mux(gsm, true);
 
 	/*
 	 * Setup the new configuration values
@@ -3829,10 +3846,12 @@ static int gsmld_ioctl(struct tty_struct *tty, unsigned int cmd,
 	struct gsm_mux *gsm = tty->disc_data;
 	unsigned int base, addr;
 	struct gsm_dlci *dlci;
+	int ret;
 
 	switch (cmd) {
 	case GSMIOC_GETCONF:
-		gsm_copy_config_values(gsm, &c);
+		scoped_guard(mutex, &gsm->mutex)
+			gsm_copy_config_values(gsm, &c);
 		if (copy_to_user((void __user *)arg, &c, sizeof(c)))
 			return -EFAULT;
 		return 0;
@@ -3844,7 +3863,8 @@ static int gsmld_ioctl(struct tty_struct *tty, unsigned int cmd,
 		base = mux_num_to_base(gsm);
 		return put_user(base + 1, (__u32 __user *)arg);
 	case GSMIOC_GETCONF_EXT:
-		gsm_copy_config_ext_values(gsm, &ce);
+		scoped_guard(mutex, &gsm->mutex)
+			gsm_copy_config_ext_values(gsm, &ce);
 		if (copy_to_user((void __user *)arg, &ce, sizeof(ce)))
 			return -EFAULT;
 		return 0;
@@ -3858,13 +3878,15 @@ static int gsmld_ioctl(struct tty_struct *tty, unsigned int cmd,
 		if (dc.channel == 0 || dc.channel >= NUM_DLCI)
 			return -EINVAL;
 		addr = array_index_nospec(dc.channel, NUM_DLCI);
-		dlci = gsm->dlci[addr];
-		if (!dlci) {
-			dlci = gsm_dlci_alloc(gsm, addr);
-			if (!dlci)
-				return -ENOMEM;
+		scoped_guard(mutex, &gsm->mutex) {
+			dlci = gsm->dlci[addr];
+			if (!dlci) {
+				dlci = gsm_dlci_alloc(gsm, addr);
+				if (!dlci)
+					return -ENOMEM;
+			}
+			gsm_dlci_copy_config_values(dlci, &dc);
 		}
-		gsm_dlci_copy_config_values(dlci, &dc);
 		if (copy_to_user((void __user *)arg, &dc, sizeof(dc)))
 			return -EFAULT;
 		return 0;
@@ -3874,13 +3896,16 @@ static int gsmld_ioctl(struct tty_struct *tty, unsigned int cmd,
 		if (dc.channel == 0 || dc.channel >= NUM_DLCI)
 			return -EINVAL;
 		addr = array_index_nospec(dc.channel, NUM_DLCI);
-		dlci = gsm->dlci[addr];
-		if (!dlci) {
-			dlci = gsm_dlci_alloc(gsm, addr);
-			if (!dlci)
-				return -ENOMEM;
+		scoped_guard(mutex, &gsm->mutex) {
+			dlci = gsm->dlci[addr];
+			if (!dlci) {
+				dlci = gsm_dlci_alloc(gsm, addr);
+				if (!dlci)
+					return -ENOMEM;
+			}
+			ret = gsm_dlci_config(dlci, &dc, 0);
 		}
-		return gsm_dlci_config(dlci, &dc, 0);
+		return ret;
 	default:
 		return n_tty_ioctl_helper(tty, cmd, arg);
 	}
@@ -4304,8 +4329,10 @@ static int gsmtty_install(struct tty_driver *driver, struct tty_struct *tty)
 	}
 	ret = tty_port_install(&dlci->port, driver, tty);
 	if (ret) {
-		if (alloc)
+		if (alloc) {
+			gsm->dlci[line] = NULL;
 			dlci_put(dlci);
+		}
 		mutex_unlock(&gsm->mutex);
 		return ret;
 	}
