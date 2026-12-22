@@ -10,6 +10,7 @@
  *
  * Ext4 extents status tree core functions.
  */
+#include <linux/dcache.h>
 #include <linux/list_sort.h>
 #include <linux/proc_fs.h>
 #include <linux/seq_file.h>
@@ -1769,7 +1770,7 @@ static unsigned long ext4_es_count(struct shrinker *shrink,
 	sbi = shrink->private_data;
 	nr = percpu_counter_read_positive(&sbi->s_es_stats.es_stats_shk_cnt);
 	trace_ext4_es_shrink_count(sbi->s_sb, sc->nr_to_scan, nr);
-	return nr;
+	return vfs_pressure_ratio(nr);
 }
 
 static unsigned long ext4_es_scan(struct shrinker *shrink,

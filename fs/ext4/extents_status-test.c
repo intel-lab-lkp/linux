@@ -6,6 +6,7 @@
 #include <kunit/test.h>
 #include <kunit/test-bug.h>
 #include <kunit/static_stub.h>
+#include <linux/dcache.h>
 #include <linux/fs_context.h>
 #include <linux/seq_file.h>
 
@@ -1488,8 +1489,9 @@ test_es_shrinker_ages_referenced_and_keeps_delayed(struct kunit *test)
 	 * (which uses percpu_counter_read_positive) sees all 4 extents on SMP.
 	 */
 	percpu_counter_set(shk_cnt, percpu_counter_sum_positive(shk_cnt));
+	KUNIT_EXPECT_EQ(test, percpu_counter_read_positive(shk_cnt), (s64)4);
 	count = es_shrinker_count(ctx, &sc);
-	KUNIT_EXPECT_EQ(test, count, 4UL);
+	KUNIT_EXPECT_EQ(test, count, vfs_pressure_ratio(4UL));
 
 	/*
 	 * First scan (nr_to_scan = 5):

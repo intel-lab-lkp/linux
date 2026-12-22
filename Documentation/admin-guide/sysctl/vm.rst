@@ -1151,6 +1151,11 @@ find freeable directory and inode objects. When vfs_cache_pressure equals
 (10 * vfs_cache_pressure_denom), it will look for ten times more freeable
 objects than there are.
 
+Filesystem metadata shrinkers such as VFS/GFS2 quotas, NFS access and xattr
+caches, and ext4's extent status cache also scale their reported counts with
+this setting and are skipped by memory reclaim and slab cache dropping
+(drop_caches=2 or 3) when vfs_cache_pressure=0.
+
 Note: This setting should always be used together with vfs_cache_pressure_denom.
 
 vfs_cache_pressure_denom
