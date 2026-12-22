@@ -5649,7 +5649,7 @@ static int btrfs_log_holes(struct btrfs_trans_handle *trans,
 	 * and disk space used is greater than or equals to i_size, then there
 	 * are no holes.
 	 */
-	if (!(inode->flags & BTRFS_INODE_PREALLOC) &&
+	if (!btrfs_may_have_extents_past_eof(inode) &&
 	    i_size <= inode_get_bytes(&inode->vfs_inode))
 		return 0;
 

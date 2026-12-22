@@ -3621,7 +3621,7 @@ static loff_t find_desired_extent(struct file *file, loff_t offset, int whence)
 	 * bytes used matches its i_size, then it can not have holes.
 	 */
 	if (whence == SEEK_HOLE &&
-	    !(inode->flags & BTRFS_INODE_PREALLOC) &&
+	    !btrfs_may_have_extents_past_eof(inode) &&
 	    inode_get_bytes(&inode->vfs_inode) == i_size)
 		return i_size;
 

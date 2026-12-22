@@ -2849,7 +2849,7 @@ int btrfs_set_extent_delalloc(struct btrfs_inode *inode, u64 start, u64 end,
 	       end, blocksize);
 
 	if (start >= i_size_read(&inode->vfs_inode) &&
-	    !(inode->flags & BTRFS_INODE_PREALLOC)) {
+	    !btrfs_may_have_extents_past_eof(inode)) {
 		/*
 		 * There can't be any extents following eof in this case so just
 		 * set the delalloc new bit for the range directly.
@@ -3067,7 +3067,7 @@ int btrfs_reset_extent_delalloc(struct btrfs_inode *inode, u64 start, u64 end,
 	 * fail early.  Thus we want to do this before clearing EXTENT_DELALLOC.
 	 */
 	if (start >= i_size_read(&inode->vfs_inode) &&
-	    !(inode->flags & BTRFS_INODE_PREALLOC)) {
+	    !btrfs_may_have_extents_past_eof(inode)) {
 		/*
 		 * There can't be any extents following EOF in this case so just
 		 * set the delalloc new bit for the range directly.
@@ -4111,6 +4111,14 @@ static int btrfs_read_locked_inode(struct btrfs_inode *inode, struct btrfs_path 
 				&inode->flags, &inode->ro_flags);
 
 cache_index:
+	/*
+	 * A truncate can have failed before the inode was evicted, or the file
+	 * system crashed. More bytes than fit below EOF are past it.
+	 */
+	if (S_ISREG(vfs_inode->i_mode) &&
+	    inode_get_bytes(vfs_inode) > ALIGN(inode->disk_i_size, fs_info->sectorsize))
+		set_bit(BTRFS_INODE_EXTENTS_PAST_EOF, &inode->runtime_flags);
+
 	btrfs_update_inode_mapping_flags(inode);
 	btrfs_set_inode_mapping_order(inode);
 
@@ -5502,8 +5510,10 @@ static int btrfs_setsize(struct inode *inode, struct iattr *attr)
 again:
 			ret2 = btrfs_wait_ordered_range(BTRFS_I(inode), 0, (u64)-1);
 			if (ret2) {
+				/* The size stays at newsize. */
 				up_write(&BTRFS_I(inode)->i_mmap_lock);
-				return ret2;
+				ret = ret2;
+				goto flag;
 			}
 			filemap_invalidate_lock(inode->i_mapping);
 			folio = ERR_PTR(-ENOENT);
@@ -5532,6 +5542,14 @@ again:
 			i_size_write(inode, BTRFS_I(inode)->disk_i_size);
 			filemap_invalidate_unlock(inode->i_mapping);
 			up_write(&BTRFS_I(inode)->i_mmap_lock);
+flag:
+			/*
+			 * If the size went down anyway, extents can be left past
+			 * it, and later writes and fsyncs have to look for them.
+			 */
+			if (i_size_read(inode) < oldsize)
+				set_bit(BTRFS_INODE_EXTENTS_PAST_EOF,
+					&BTRFS_I(inode)->runtime_flags);
 		}
 	}
 

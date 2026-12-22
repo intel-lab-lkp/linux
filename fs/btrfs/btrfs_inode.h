@@ -110,6 +110,11 @@ enum {
 	 */
 	BTRFS_INODE_REFLINK_SRC,
 	/*
+	 * A failed truncate may have left regular file extent items past EOF,
+	 * so BTRFS_INODE_PREALLOC being clear does not mean there are none.
+	 */
+	BTRFS_INODE_EXTENTS_PAST_EOF,
+	/*
 	 * Indicate this is a directory that points to a subvolume for which
 	 * there is no root reference item. That's a case like the following:
 	 *
@@ -403,6 +408,13 @@ static inline void btrfs_i_size_write(struct btrfs_inode *inode, u64 size)
 static inline bool btrfs_is_free_space_inode(const struct btrfs_inode *inode)
 {
 	return test_bit(BTRFS_INODE_FREE_SPACE_INODE, &inode->runtime_flags);
+}
+
+/* Tell if there can be file extent items past EOF. */
+static inline bool btrfs_may_have_extents_past_eof(const struct btrfs_inode *inode)
+{
+	return (inode->flags & BTRFS_INODE_PREALLOC) ||
+	       test_bit(BTRFS_INODE_EXTENTS_PAST_EOF, &inode->runtime_flags);
 }
 
 static inline bool is_data_inode(const struct btrfs_inode *inode)
