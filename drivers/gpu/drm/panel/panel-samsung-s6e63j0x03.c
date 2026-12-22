@@ -116,32 +116,31 @@ static inline struct s6e63j0x03 *panel_to_s6e63j0x03(struct drm_panel *panel)
 	return container_of(panel, struct s6e63j0x03, panel);
 }
 
-static inline ssize_t s6e63j0x03_dcs_write_seq(struct s6e63j0x03 *ctx,
-					const void *seq, size_t len)
+static inline void s6e63j0x03_dcs_write_seq(struct mipi_dsi_multi_context *dsi_ctx,
+					    const void *seq, size_t len)
 {
-	struct mipi_dsi_device *dsi = to_mipi_dsi_device(ctx->dev);
-
-	return mipi_dsi_dcs_write_buffer(dsi, seq, len);
+	mipi_dsi_dcs_write_buffer_multi(dsi_ctx, seq, len);
 }
 
-#define s6e63j0x03_dcs_write_seq_static(ctx, seq...)			\
-	({								\
-		static const u8 d[] = { seq };				\
-		s6e63j0x03_dcs_write_seq(ctx, d, ARRAY_SIZE(d));	\
+#define s6e63j0x03_dcs_write_seq_static(dsi_ctx, seq...)			\
+	({									\
+		static const u8 d[] = { seq };					\
+		s6e63j0x03_dcs_write_seq(dsi_ctx, d, ARRAY_SIZE(d));		\
 	})
 
-static inline int s6e63j0x03_enable_lv2_command(struct s6e63j0x03 *ctx)
+static inline void s6e63j0x03_enable_lv2_command(struct mipi_dsi_multi_context *dsi_ctx)
 {
-	return s6e63j0x03_dcs_write_seq_static(ctx, MCS_LEVEL2_KEY, 0x5a, 0x5a);
+	s6e63j0x03_dcs_write_seq_static(dsi_ctx, MCS_LEVEL2_KEY, 0x5a, 0x5a);
 }
 
-static inline int s6e63j0x03_apply_mtp_key(struct s6e63j0x03 *ctx, bool on)
+static inline void s6e63j0x03_apply_mtp_key(struct mipi_dsi_multi_context *dsi_ctx,
+					    bool on)
 {
 	if (on)
-		return s6e63j0x03_dcs_write_seq_static(ctx,
+		s6e63j0x03_dcs_write_seq_static(dsi_ctx,
 				MCS_MTP_KEY, 0x5a, 0x5a);
-
-	return s6e63j0x03_dcs_write_seq_static(ctx, MCS_MTP_KEY, 0xa5, 0xa5);
+	else
+		s6e63j0x03_dcs_write_seq_static(dsi_ctx, MCS_MTP_KEY, 0xa5, 0xa5);
 }
 
 static int s6e63j0x03_power_on(struct s6e63j0x03 *ctx)
@@ -183,20 +182,17 @@ static int s6e63j0x03_update_gamma(struct s6e63j0x03 *ctx,
 					unsigned int brightness)
 {
 	struct backlight_device *bl_dev = ctx->bl_dev;
+	struct mipi_dsi_multi_context dsi_ctx = {
+		.dsi = to_mipi_dsi_device(ctx->dev),
+	};
 	unsigned int index = s6e63j0x03_get_brightness_index(brightness);
-	int ret;
 
-	ret = s6e63j0x03_apply_mtp_key(ctx, true);
-	if (ret < 0)
-		return ret;
+	s6e63j0x03_apply_mtp_key(&dsi_ctx, true);
+	s6e63j0x03_dcs_write_seq(&dsi_ctx, gamma_tbl[index], GAMMA_CMD_CNT);
+	s6e63j0x03_apply_mtp_key(&dsi_ctx, false);
 
-	ret = s6e63j0x03_dcs_write_seq(ctx, gamma_tbl[index], GAMMA_CMD_CNT);
-	if (ret < 0)
-		return ret;
-
-	ret = s6e63j0x03_apply_mtp_key(ctx, false);
-	if (ret < 0)
-		return ret;
+	if (dsi_ctx.accum_err)
+		return dsi_ctx.accum_err;
 
 	bl_dev->props.brightness = brightness;
 
@@ -218,22 +214,21 @@ static const struct backlight_ops s6e63j0x03_bl_ops = {
 static int s6e63j0x03_disable(struct drm_panel *panel)
 {
 	struct s6e63j0x03 *ctx = panel_to_s6e63j0x03(panel);
-	struct mipi_dsi_device *dsi = to_mipi_dsi_device(ctx->dev);
-	int ret;
+	struct mipi_dsi_multi_context dsi_ctx = {
+		.dsi = to_mipi_dsi_device(ctx->dev),
+	};
 
-	ret = mipi_dsi_dcs_set_display_off(dsi);
-	if (ret < 0)
-		return ret;
+	mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
+	if (dsi_ctx.accum_err)
+		return dsi_ctx.accum_err;
 
 	ctx->bl_dev->props.power = BACKLIGHT_POWER_REDUCED;
 
-	ret = mipi_dsi_dcs_enter_sleep_mode(dsi);
-	if (ret < 0)
-		return ret;
+	mipi_dsi_dcs_enter_sleep_mode_multi(&dsi_ctx);
 
-	msleep(120);
+	mipi_dsi_msleep(&dsi_ctx, 120);
 
-	return 0;
+	return dsi_ctx.accum_err;
 }
 
 static int s6e63j0x03_unprepare(struct drm_panel *panel)
@@ -250,148 +245,103 @@ static int s6e63j0x03_unprepare(struct drm_panel *panel)
 	return 0;
 }
 
-static int s6e63j0x03_panel_init(struct s6e63j0x03 *ctx)
+static void s6e63j0x03_panel_init(struct mipi_dsi_multi_context *dsi_ctx)
 {
-	struct mipi_dsi_device *dsi = to_mipi_dsi_device(ctx->dev);
-	int ret;
-
-	ret = s6e63j0x03_enable_lv2_command(ctx);
-	if (ret < 0)
-		return ret;
-
-	ret = s6e63j0x03_apply_mtp_key(ctx, true);
-	if (ret < 0)
-		return ret;
+	s6e63j0x03_enable_lv2_command(dsi_ctx);
+	s6e63j0x03_apply_mtp_key(dsi_ctx, true);
 
 	/* set porch adjustment */
-	ret = s6e63j0x03_dcs_write_seq_static(ctx, 0xf2, 0x1c, 0x28);
-	if (ret < 0)
-		return ret;
+	s6e63j0x03_dcs_write_seq_static(dsi_ctx, 0xf2, 0x1c, 0x28);
 
 	/* set frame freq */
-	ret = s6e63j0x03_dcs_write_seq_static(ctx, 0xb5, 0x00, 0x02, 0x00);
-	if (ret < 0)
-		return ret;
+	s6e63j0x03_dcs_write_seq_static(dsi_ctx, 0xb5, 0x00, 0x02, 0x00);
 
 	/* set caset, paset */
-	ret = mipi_dsi_dcs_set_column_address(dsi, FIRST_COLUMN,
-		default_mode.hdisplay - 1 + FIRST_COLUMN);
-	if (ret < 0)
-		return ret;
-
-	ret = mipi_dsi_dcs_set_page_address(dsi, 0, default_mode.vdisplay - 1);
-	if (ret < 0)
-		return ret;
+	mipi_dsi_dcs_set_column_address_multi(dsi_ctx, FIRST_COLUMN,
+			default_mode.hdisplay - 1 + FIRST_COLUMN);
+	mipi_dsi_dcs_set_page_address_multi(dsi_ctx, 0, default_mode.vdisplay - 1);
 
 	/* set ltps timming 0, 1 */
-	ret = s6e63j0x03_dcs_write_seq_static(ctx, 0xf8, 0x08, 0x08, 0x08, 0x17,
-		0x00, 0x2a, 0x02, 0x26, 0x00, 0x00, 0x02, 0x00, 0x00);
-	if (ret < 0)
-		return ret;
+	s6e63j0x03_dcs_write_seq_static(dsi_ctx, 0xf8, 0x08, 0x08, 0x08, 0x17,
+			0x00, 0x2a, 0x02, 0x26, 0x00, 0x00, 0x02, 0x00, 0x00);
 
-	ret = s6e63j0x03_dcs_write_seq_static(ctx, 0xf7, 0x02);
-	if (ret < 0)
-		return ret;
+	s6e63j0x03_dcs_write_seq_static(dsi_ctx, 0xf7, 0x02);
 
 	/* set param pos te_edge */
-	ret = s6e63j0x03_dcs_write_seq_static(ctx, 0xb0, 0x01);
-	if (ret < 0)
-		return ret;
+	s6e63j0x03_dcs_write_seq_static(dsi_ctx, 0xb0, 0x01);
 
 	/* set te rising edge */
-	ret = s6e63j0x03_dcs_write_seq_static(ctx, 0xe2, 0x0f);
-	if (ret < 0)
-		return ret;
+	s6e63j0x03_dcs_write_seq_static(dsi_ctx, 0xe2, 0x0f);
 
 	/* set param pos default */
-	ret = s6e63j0x03_dcs_write_seq_static(ctx, 0xb0, 0x00);
-	if (ret < 0)
-		return ret;
+	s6e63j0x03_dcs_write_seq_static(dsi_ctx, 0xb0, 0x00);
 
-	ret = mipi_dsi_dcs_exit_sleep_mode(dsi);
-	if (ret < 0)
-		return ret;
+	mipi_dsi_dcs_exit_sleep_mode_multi(dsi_ctx);
 
-	ret = s6e63j0x03_apply_mtp_key(ctx, false);
-	if (ret < 0)
-		return ret;
-
-	return 0;
+	s6e63j0x03_apply_mtp_key(dsi_ctx, false);
 }
 
 static int s6e63j0x03_prepare(struct drm_panel *panel)
 {
 	struct s6e63j0x03 *ctx = panel_to_s6e63j0x03(panel);
+	struct mipi_dsi_multi_context dsi_ctx = {
+		.dsi = to_mipi_dsi_device(ctx->dev),
+	};
 	int ret;
 
 	ret = s6e63j0x03_power_on(ctx);
 	if (ret < 0)
 		return ret;
 
-	ret = s6e63j0x03_panel_init(ctx);
-	if (ret < 0)
-		goto err;
+	s6e63j0x03_panel_init(&dsi_ctx);
+
+	if (dsi_ctx.accum_err) {
+		s6e63j0x03_power_off(ctx);
+		return dsi_ctx.accum_err;
+	}
 
 	ctx->bl_dev->props.power = BACKLIGHT_POWER_REDUCED;
 
 	return 0;
-
-err:
-	s6e63j0x03_power_off(ctx);
-	return ret;
 }
 
 static int s6e63j0x03_enable(struct drm_panel *panel)
 {
 	struct s6e63j0x03 *ctx = panel_to_s6e63j0x03(panel);
-	struct mipi_dsi_device *dsi = to_mipi_dsi_device(ctx->dev);
-	int ret;
+	struct mipi_dsi_multi_context dsi_ctx = {
+		.dsi = to_mipi_dsi_device(ctx->dev),
+	};
 
 	msleep(120);
 
-	ret = s6e63j0x03_apply_mtp_key(ctx, true);
-	if (ret < 0)
-		return ret;
+	s6e63j0x03_apply_mtp_key(&dsi_ctx, true);
 
 	/* set elvss_cond */
-	ret = s6e63j0x03_dcs_write_seq_static(ctx, 0xb1, 0x00, 0x09);
-	if (ret < 0)
-		return ret;
+	s6e63j0x03_dcs_write_seq_static(&dsi_ctx, 0xb1, 0x00, 0x09);
 
 	/* set pos */
-	ret = s6e63j0x03_dcs_write_seq_static(ctx,
-		MIPI_DCS_SET_ADDRESS_MODE, 0x40);
-	if (ret < 0)
-		return ret;
+	s6e63j0x03_dcs_write_seq_static(&dsi_ctx,
+			MIPI_DCS_SET_ADDRESS_MODE, 0x40);
 
 	/* set default white brightness */
-	ret = mipi_dsi_dcs_set_display_brightness(dsi, 0x00ff);
-	if (ret < 0)
-		return ret;
+	mipi_dsi_dcs_set_display_brightness_multi(&dsi_ctx, 0x00ff);
 
 	/* set white ctrl */
-	ret = s6e63j0x03_dcs_write_seq_static(ctx,
-		MIPI_DCS_WRITE_CONTROL_DISPLAY, 0x20);
-	if (ret < 0)
-		return ret;
+	s6e63j0x03_dcs_write_seq_static(&dsi_ctx,
+			MIPI_DCS_WRITE_CONTROL_DISPLAY, 0x20);
 
 	/* set acl off */
-	ret = s6e63j0x03_dcs_write_seq_static(ctx,
-		MIPI_DCS_WRITE_POWER_SAVE, 0x00);
-	if (ret < 0)
-		return ret;
+	s6e63j0x03_dcs_write_seq_static(&dsi_ctx,
+			MIPI_DCS_WRITE_POWER_SAVE, 0x00);
 
-	ret = mipi_dsi_dcs_set_tear_on(dsi, MIPI_DSI_DCS_TEAR_MODE_VBLANK);
-	if (ret < 0)
-		return ret;
+	mipi_dsi_dcs_set_tear_on_multi(&dsi_ctx, MIPI_DSI_DCS_TEAR_MODE_VBLANK);
 
-	ret = s6e63j0x03_apply_mtp_key(ctx, false);
-	if (ret < 0)
-		return ret;
+	s6e63j0x03_apply_mtp_key(&dsi_ctx, false);
 
-	ret = mipi_dsi_dcs_set_display_on(dsi);
-	if (ret < 0)
-		return ret;
+	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
+
+	if (dsi_ctx.accum_err)
+		return dsi_ctx.accum_err;
 
 	ctx->bl_dev->props.power = BACKLIGHT_POWER_ON;
 
