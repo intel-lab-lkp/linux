@@ -1927,6 +1927,13 @@ static void ieee80211_reconfig_ap_links(struct ieee80211_local *local,
 	}
 }
 
+/* restart_work is queued again and will redo a reconfig that is not a resume */
+static bool ieee80211_reconfig_superseded(struct ieee80211_local *local,
+					  bool suspended)
+{
+	return !suspended && work_pending(&local->restart_work);
+}
+
 int ieee80211_reconfig(struct ieee80211_local *local)
 {
 	struct ieee80211_hw *hw = &local->hw;
@@ -2037,6 +2044,8 @@ int ieee80211_reconfig(struct ieee80211_local *local)
 		/* in HW restart it exists already */
 		WARN_ON(local->resuming);
 		res = drv_add_interface(local, sdata);
+		if (res && ieee80211_reconfig_superseded(local, suspended))
+			return 0;
 		if (WARN_ON(res)) {
 			RCU_INIT_POINTER(local->monitor_sdata, NULL);
 			synchronize_net();
@@ -2054,6 +2063,9 @@ int ieee80211_reconfig(struct ieee80211_local *local)
 		if (sdata->vif.type != NL80211_IFTYPE_AP_VLAN &&
 		    ieee80211_sdata_running(sdata)) {
 			res = drv_add_interface(local, sdata);
+			if (res &&
+			    ieee80211_reconfig_superseded(local, suspended))
+				return 0;
 			if (WARN_ON(res))
 				break;
 		}
@@ -2095,6 +2107,9 @@ int ieee80211_reconfig(struct ieee80211_local *local)
 				       IEEE80211_CONF_CHANGE_IDLE);
 
 	ieee80211_configure_filter(local);
+
+	if (ieee80211_reconfig_superseded(local, suspended))
+		return 0;
 
 	/* Finally also reconfigure all the BSS information */
 	list_for_each_entry(sdata, &local->interfaces, list) {
@@ -2365,6 +2380,9 @@ int ieee80211_reconfig(struct ieee80211_local *local)
 			clear_sta_flag(sta, WLAN_STA_BLOCK_BA);
 		}
 	}
+
+	if (ieee80211_reconfig_superseded(local, suspended))
+		return 0;
 
 	/*
 	 * If this is for hw restart things are still running.
