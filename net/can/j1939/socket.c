@@ -142,7 +142,9 @@ static void j1939_sk_queue_drop_all(struct j1939_priv *priv,
 	list_for_each_entry_safe(session, tmp, &jsk->sk_session_queue,
 				 sk_session_queue_entry) {
 		list_del_init(&session->sk_session_queue_entry);
+		spin_lock_bh(&session->lock);
 		session->err = err;
+		spin_unlock_bh(&session->lock);
 		j1939_session_put(session);
 	}
 	spin_unlock_bh(&jsk->sk_session_queue_lock);
@@ -161,7 +163,9 @@ static void j1939_sk_queue_activate_next_locked(struct j1939_session *session)
 	jsk = j1939_sk(session->sk);
 	lockdep_assert_held(&jsk->sk_session_queue_lock);
 
+	spin_lock_bh(&session->lock);
 	err = session->err;
+	spin_unlock_bh(&session->lock);
 
 	first = list_first_entry_or_null(&jsk->sk_session_queue,
 					 struct j1939_session,
@@ -184,7 +188,9 @@ activate_next:
 		netdev_warn_once(first->priv->ndev,
 				 "%s: 0x%p: Identical session is already activated.\n",
 				 __func__, first);
+		spin_lock_bh(&first->lock);
 		first->err = -EBUSY;
+		spin_unlock_bh(&first->lock);
 		goto activate_next;
 	} else {
 		/* Give receiver some time (arbitrary chosen) to recover */
@@ -1193,7 +1199,9 @@ static int j1939_sk_send_loop(struct j1939_priv *priv,  struct sock *sk,
 					j1939_tp_schedule_txtimer(session, 0);
 				} else {
 					ret = -EBUSY;
+					spin_lock_bh(&session->lock);
 					session->err = ret;
+					spin_unlock_bh(&session->lock);
 					j1939_sk_queue_drop_all(priv, jsk,
 								EBUSY);
 					break;

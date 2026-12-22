@@ -246,13 +246,8 @@ struct j1939_session {
 	struct j1939_sk_buff_cb skcb;
 	struct sk_buff_head skb_queue;
 
-	/* all tx related stuff (last_txcmd, pkt.tx)
-	 * is protected (modified only) with the txtimer hrtimer
-	 * 'total' & 'block' are never changed,
-	 * last_cmd, last & block are protected by ->lock
-	 * this means that the tx may run after cts is received that should
-	 * have stopped tx, but this time discrepancy is never avoided anyhow
-	 */
+	/* serializes the state, counters and timers of the session */
+	spinlock_t lock;
 	u8 last_cmd, last_txcmd;
 	bool transmission;
 	bool extd;
@@ -291,6 +286,12 @@ struct j1939_session {
 		unsigned int dpo;
 	} pkt;
 	struct hrtimer txtimer, rxtimer;
+	/* set while the timer holds a session reference */
+	bool txtimer_queued, rxtimer_queued;
+	/* set from start until stop or expiry; the callback does nothing
+	 * if clear
+	 */
+	bool txtimer_pending, rxtimer_pending;
 };
 
 struct j1939_sock {
@@ -334,7 +335,6 @@ void j1939_session_skb_queue(struct j1939_session *session,
 			     struct sk_buff *skb);
 int j1939_session_activate(struct j1939_session *session);
 void j1939_tp_schedule_txtimer(struct j1939_session *session, int msec);
-void j1939_session_timers_cancel(struct j1939_session *session);
 
 #define J1939_MIN_TP_PACKET_SIZE 9
 #define J1939_MAX_TP_PACKET_SIZE (7 * 0xff)
