@@ -280,6 +280,29 @@ static int tcp_req_diag_fill(struct sock *sk, struct sk_buff *skb,
 	return 0;
 }
 
+static int tcp_full_diag_fill(struct sock *sk, struct inet_connection_sock *icsk,
+			      struct sk_buff *skb, struct netlink_callback *cb,
+			      const struct inet_diag_req_v2 *r, u16 flags,
+			      bool net_admin)
+{
+	const struct inet_diag_dump_data *data = cb->data;
+	struct net *net;
+	int ret;
+
+	if (!data->all_netns || sk->sk_net_refcnt)
+		return inet_sk_diag_fill(sk, icsk, skb, cb, r, flags, net_admin);
+
+	/* sk_alloc() gives a kernel socket a passive net reference. Pin
+	 * the net across the full diagnostic fill, including protocol callbacks.
+	 */
+	net = maybe_get_net(sock_net(sk));
+	if (!net)
+		return 0;
+	ret = inet_sk_diag_fill(sk, icsk, skb, cb, r, flags, net_admin);
+	put_net(net);
+	return ret;
+}
+
 static int sk_diag_fill(struct sock *sk, struct sk_buff *skb,
 			struct netlink_callback *cb,
 			const struct inet_diag_req_v2 *r,
@@ -291,7 +314,7 @@ static int sk_diag_fill(struct sock *sk, struct sk_buff *skb,
 	if (sk->sk_state == TCP_NEW_SYN_RECV)
 		return tcp_req_diag_fill(sk, skb, cb, nlmsg_flags, net_admin);
 
-	return inet_sk_diag_fill(sk, inet_csk(sk), skb, cb, r, nlmsg_flags,
+	return tcp_full_diag_fill(sk, inet_csk(sk), skb, cb, r, nlmsg_flags,
 				 net_admin);
 }
 
@@ -334,15 +357,19 @@ static bool tcp_diag_dump_table(struct sk_buff *skb, struct netlink_callback *cb
 				const struct inet_diag_req_v2 *r,
 				struct inet_hashinfo *hashinfo)
 {
-	bool net_admin = netlink_net_capable(cb->skb, CAP_NET_ADMIN);
 	struct inet_diag_dump_data *cb_data = cb->data;
+	bool all_netns = cb_data->all_netns;
 	struct net *net = sock_net(skb->sk);
 	u32 idiag_states = r->idiag_states;
 	struct sock *sk_arr[SKARR_SZ];
 	int num_arr[SKARR_SZ];
+	u64 cookie_arr[SKARR_SZ];
 	int i, num, s_i, s_num;
+	bool net_admin;
 	struct sock *sk;
 
+	/* Admission to a host-wide dump already required CAP_NET_ADMIN. */
+	net_admin = all_netns || netlink_net_capable(cb->skb, CAP_NET_ADMIN);
 	if (idiag_states & TCPF_SYN_RECV)
 		idiag_states |= TCPF_NEW_SYN_RECV;
 	s_i = cb->args[1];
@@ -367,7 +394,7 @@ static bool tcp_diag_dump_table(struct sk_buff *skb, struct netlink_callback *cb
 			sk_nulls_for_each(sk, node, &ilb->nulls_head) {
 				struct inet_sock *inet = inet_sk(sk);
 
-				if (!net_eq(sock_net(sk), net))
+				if (!all_netns && !net_eq(sock_net(sk), net))
 					continue;
 
 				if (num < s_num) {
@@ -386,9 +413,11 @@ static bool tcp_diag_dump_table(struct sk_buff *skb, struct netlink_callback *cb
 				if (!inet_diag_bc_sk(cb_data, sk))
 					goto next_listen;
 
-				if (inet_sk_diag_fill(sk, inet_csk(sk), skb,
-						      cb, r, NLM_F_MULTI,
-						      net_admin) < 0) {
+				if (all_netns)
+					cb_data->cur_cookie = sock_net(sk)->net_cookie;
+				if (tcp_full_diag_fill(sk, inet_csk(sk), skb,
+						       cb, r, NLM_F_MULTI,
+						       net_admin) < 0) {
 					spin_unlock(&ilb->lock);
 					goto done;
 				}
@@ -426,7 +455,7 @@ resume_bind_walk:
 			}
 			spin_lock_bh(&ibb->lock);
 			inet_bind_bucket_for_each(tb2, &ibb->chain) {
-				if (!net_eq(ib2_net(tb2), net))
+				if (!all_netns && !net_eq(ib2_net(tb2), net))
 					continue;
 
 				sk_for_each_bound(sk, &tb2->owners) {
@@ -449,6 +478,8 @@ resume_bind_walk:
 					sock_hold(sk);
 					num_arr[accum] = num;
 					sk_arr[accum] = sk;
+					if (all_netns)
+						cookie_arr[accum] = ib2_net(tb2)->net_cookie;
 					if (++accum == SKARR_SZ)
 						goto pause_bind_walk;
 next_bind:
@@ -461,10 +492,12 @@ pause_bind_walk:
 			res = 0;
 			for (idx = 0; idx < accum; idx++) {
 				if (res >= 0) {
-					res = inet_sk_diag_fill(sk_arr[idx],
-								NULL, skb, cb,
-								r, NLM_F_MULTI,
-								net_admin);
+					if (all_netns)
+						cb_data->cur_cookie = cookie_arr[idx];
+					res = tcp_full_diag_fill(sk_arr[idx],
+								 NULL, skb, cb,
+								 r, NLM_F_MULTI,
+								 net_admin);
 					if (res < 0)
 						num = num_arr[idx];
 				}
@@ -509,7 +542,7 @@ next_chunk:
 		sk_nulls_for_each(sk, node, &head->chain) {
 			int state;
 
-			if (!net_eq(sock_net(sk), net))
+			if (!all_netns && !net_eq(sock_net(sk), net))
 				continue;
 			if (num < s_num)
 				goto next_normal;
@@ -534,8 +567,13 @@ next_chunk:
 			if (!refcount_inc_not_zero(&sk->sk_refcnt))
 				goto next_normal;
 
+			/* Minisockets do not pin their netns. Read the cookie
+			 * here; the unlocked fill must not use sock_net().
+			 */
 			num_arr[accum] = num;
 			sk_arr[accum] = sk;
+			if (all_netns)
+				cookie_arr[accum] = sock_net(sk)->net_cookie;
 			if (++accum == SKARR_SZ)
 				break;
 next_normal:
@@ -546,6 +584,8 @@ next_normal:
 		res = 0;
 		for (idx = 0; idx < accum; idx++) {
 			if (res >= 0) {
+				if (all_netns)
+					cb_data->cur_cookie = cookie_arr[idx];
 				res = sk_diag_fill(sk_arr[idx], skb, cb, r,
 						   NLM_F_MULTI, net_admin);
 				if (res < 0)
@@ -573,12 +613,69 @@ done:
 	return false;
 }
 
+/* Walk the shared tables once, then every private ehash. No netns reference
+ * is held across calls: a reader that stops reading must not delay teardown.
+ * A netns is published only after pernet init, so its hashinfo is valid.
+ */
+static void tcp_diag_dump_all_netns(struct sk_buff *skb,
+				    struct netlink_callback *cb,
+				    const struct inet_diag_req_v2 *r)
+{
+	struct inet_hashinfo *shared = init_net.ipv4.tcp_death_row.hashinfo;
+	struct inet_diag_dump_data *cb_data = cb->data;
+	struct net *net;
+
+	if (!cb_data->shared_done) {
+		if (!tcp_diag_dump_table(skb, cb, r, shared))
+			return;
+		cb_data->shared_done = true;
+		cb->args[1] = 0;
+		cb->args[2] = 0;
+	}
+
+	/* lhash2 and bhash2 are never per-netns; cb->args[0] stays past them. */
+	while (cb_data->net_cursor < cb_data->net_limit &&
+	       (net = get_net_ns_after(cb_data->net_cursor, cb_data->net_limit))) {
+		struct inet_hashinfo *hashinfo = net->ipv4.tcp_death_row.hashinfo;
+		u64 cookie = net->net_cookie;
+		bool done = true;
+
+		if (hashinfo->ehash != shared->ehash) {
+			/* First visit, or the netns we stopped in is gone. */
+			if (cb_data->net_partial != cookie) {
+				cb->args[1] = 0;
+				cb->args[2] = 0;
+			}
+			cb_data->net_partial = cookie;
+			done = tcp_diag_dump_table(skb, cb, r, hashinfo);
+		}
+		put_net(net);
+		if (!done) {
+			/* Resume this ID even if a lower one is published
+			 * later. IDs are never zero.
+			 */
+			cb_data->net_cursor = cookie - 1;
+			return;
+		}
+
+		cb_data->net_cursor = cookie;
+		cb->args[1] = 0;
+		cb->args[2] = 0;
+		cond_resched();
+	}
+}
+
 static void tcp_diag_dump(struct sk_buff *skb, struct netlink_callback *cb,
 			  const struct inet_diag_req_v2 *r)
 {
+	struct inet_diag_dump_data *cb_data = cb->data;
 	struct net *net = sock_net(skb->sk);
 
-	tcp_diag_dump_table(skb, cb, r, net->ipv4.tcp_death_row.hashinfo);
+	if (cb_data->all_netns)
+		tcp_diag_dump_all_netns(skb, cb, r);
+	else
+		tcp_diag_dump_table(skb, cb, r,
+				    net->ipv4.tcp_death_row.hashinfo);
 }
 
 static struct sock *tcp_diag_find_one_icsk(struct net *net,

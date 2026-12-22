@@ -224,7 +224,8 @@ void sock_diag_unregister(const struct sock_diag_handler *hndl)
 }
 EXPORT_SYMBOL_GPL(sock_diag_unregister);
 
-static int __sock_diag_cmd(struct sk_buff *skb, struct nlmsghdr *nlh)
+static int __sock_diag_cmd(struct sk_buff *skb, struct nlmsghdr *nlh,
+			   struct netlink_ext_ack *extack)
 {
 	int err;
 	struct sock_diag_req *req = nlmsg_data(nlh);
@@ -244,7 +245,9 @@ static int __sock_diag_cmd(struct sk_buff *skb, struct nlmsghdr *nlh)
 	if (hndl == NULL)
 		return -ENOENT;
 
-	if (nlh->nlmsg_type == SOCK_DIAG_BY_FAMILY)
+	if (nlh->nlmsg_type == SOCK_DIAG_BY_FAMILY_ALL_NETNS && hndl->dump_all_netns)
+		err = hndl->dump_all_netns(skb, nlh, extack);
+	else if (nlh->nlmsg_type == SOCK_DIAG_BY_FAMILY)
 		err = hndl->dump(skb, nlh);
 	else if (nlh->nlmsg_type == SOCK_DESTROY && hndl->destroy)
 		err = hndl->destroy(skb, nlh);
@@ -253,6 +256,35 @@ static int __sock_diag_cmd(struct sk_buff *skb, struct nlmsghdr *nlh)
 	sock_diag_unlock_handler(hndl);
 
 	return err;
+}
+
+/* A host-wide dump reads sockets the requester's namespaces do not own. */
+static int sock_diag_all_netns_check(struct sk_buff *skb,
+				     const struct nlmsghdr *nlh,
+				     struct netlink_ext_ack *extack)
+{
+	const struct sock_diag_req *req = nlmsg_data(nlh);
+
+	if (!net_eq(sock_net(skb->sk), &init_net) ||
+	    !netlink_capable(skb, CAP_NET_ADMIN)) {
+		NL_SET_ERR_MSG(extack, "Requires host CAP_NET_ADMIN on an init_net socket");
+		return -EPERM;
+	}
+
+	if (nlmsg_len(nlh) < sizeof(*req))
+		return -EINVAL;
+
+	if (req->sdiag_family != AF_INET && req->sdiag_family != AF_INET6) {
+		NL_SET_ERR_MSG(extack, "Only AF_INET and AF_INET6 are supported");
+		return -EAFNOSUPPORT;
+	}
+
+	if ((nlh->nlmsg_flags & NLM_F_DUMP) != NLM_F_DUMP) {
+		NL_SET_ERR_MSG(extack, "Only dump requests are supported");
+		return -EOPNOTSUPP;
+	}
+
+	return 0;
 }
 
 static int sock_diag_rcv_msg(struct sk_buff *skb, struct nlmsghdr *nlh,
@@ -279,9 +311,14 @@ static int sock_diag_rcv_msg(struct sk_buff *skb, struct nlmsghdr *nlh,
 		}
 
 		return ret;
+	case SOCK_DIAG_BY_FAMILY_ALL_NETNS:
+		ret = sock_diag_all_netns_check(skb, nlh, extack);
+		if (ret)
+			return ret;
+		return __sock_diag_cmd(skb, nlh, extack);
 	case SOCK_DIAG_BY_FAMILY:
 	case SOCK_DESTROY:
-		return __sock_diag_cmd(skb, nlh);
+		return __sock_diag_cmd(skb, nlh, extack);
 	default:
 		return -EINVAL;
 	}

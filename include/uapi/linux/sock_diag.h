@@ -6,6 +6,8 @@
 
 #define SOCK_DIAG_BY_FAMILY 20
 #define SOCK_DESTROY 21
+/* TCP dump across all network namespaces, see INET_DIAG_NETNS_COOKIE. */
+#define SOCK_DIAG_BY_FAMILY_ALL_NETNS 22
 
 struct sock_diag_req {
 	__u8	sdiag_family;

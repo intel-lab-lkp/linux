@@ -20,6 +20,7 @@
 #include <net/ipv6.h>
 #include <net/inet_common.h>
 #include <net/inet_connection_sock.h>
+#include <linux/nstree.h>
 #include <net/bpf_sk_storage.h>
 #include <net/netlink.h>
 
@@ -348,7 +349,9 @@ int inet_sk_diag_fill(struct sock *sk, struct inet_connection_sock *icsk,
 
 	handler->idiag_get_info(sk, r, info);
 
-	if (ext & (1 << (INET_DIAG_INFO - 1)) && handler->idiag_get_aux)
+	/* Host-wide dumps do not export TCP-MD5 keys or ULP data. */
+	if (!cb_data->all_netns &&
+	    ext & (1 << (INET_DIAG_INFO - 1)) && handler->idiag_get_aux)
 		if (handler->idiag_get_aux(sk, net_admin, skb) < 0)
 			goto errout;
 
@@ -775,6 +778,7 @@ static int inet_diag_bc_audit(struct inet_diag_dump_data *cb_data,
 		case INET_DIAG_BC_DEV_COND:
 			if (!valid_devcond(bc, len, &min_len))
 				return -EINVAL;
+			cb_data->dev_needed = true;
 			break;
 		case INET_DIAG_BC_S_EQ:
 		case INET_DIAG_BC_S_GE:
@@ -902,7 +906,36 @@ static int __inet_diag_dump_start(struct netlink_callback *cb, int hdrlen)
 
 static int inet_diag_dump_start(struct netlink_callback *cb)
 {
-	return __inet_diag_dump_start(cb, sizeof(struct inet_diag_req_v2));
+	const struct inet_diag_req_v2 *req = nlmsg_data(cb->nlh);
+	struct inet_diag_dump_data *cb_data;
+	int err;
+
+	err = __inet_diag_dump_start(cb, sizeof(*req));
+	if (err || cb->nlh->nlmsg_type != SOCK_DIAG_BY_FAMILY_ALL_NETNS)
+		return err;
+
+	cb_data = cb->data;
+	/* Only TCP walks every table. An ifindex names a different device
+	 * in each netns, so a device condition has no host-wide meaning.
+	 */
+	if (inet_diag_get_protocol(req, cb_data) != IPPROTO_TCP) {
+		NL_SET_ERR_MSG(cb->extack, "Host-wide dumps require TCP");
+		err = -EPROTONOSUPPORT;
+	} else if (cb_data->dev_needed) {
+		NL_SET_ERR_MSG(cb->extack, "Device filters are namespace-local");
+		err = -EINVAL;
+	}
+	if (err) {
+		bpf_sk_storage_diag_free(cb_data->bpf_stg_diag);
+		kfree(cb_data);
+		cb->data = NULL;
+		return err;
+	}
+
+	cb_data->all_netns = true;
+	if (req->idiag_states & ~(TCPF_LISTEN | TCPF_BOUND_INACTIVE))
+		cb_data->net_limit = ns_tree_last_id(&net_ns_tree);
+	return 0;
 }
 
 static int inet_diag_dump_start_compat(struct netlink_callback *cb)
@@ -984,7 +1017,8 @@ static int inet_diag_rcv_msg_compat(struct sk_buff *skb, struct nlmsghdr *nlh)
 	return inet_diag_get_exact_compat(skb, nlh);
 }
 
-static int inet_diag_handler_cmd(struct sk_buff *skb, struct nlmsghdr *h)
+static int inet_diag_handler_cmd_extack(struct sk_buff *skb, struct nlmsghdr *h,
+					struct netlink_ext_ack *extack)
 {
 	int hdrlen = sizeof(struct inet_diag_req_v2);
 	struct net *net = sock_net(skb->sk);
@@ -992,9 +1026,11 @@ static int inet_diag_handler_cmd(struct sk_buff *skb, struct nlmsghdr *h)
 	if (nlmsg_len(h) < hdrlen)
 		return -EINVAL;
 
-	if (h->nlmsg_type == SOCK_DIAG_BY_FAMILY &&
+	if ((h->nlmsg_type == SOCK_DIAG_BY_FAMILY ||
+	     h->nlmsg_type == SOCK_DIAG_BY_FAMILY_ALL_NETNS) &&
 	    h->nlmsg_flags & NLM_F_DUMP) {
 		struct netlink_dump_control c = {
+			.extack = extack,
 			.start = inet_diag_dump_start,
 			.done = inet_diag_dump_done,
 			.dump = inet_diag_dump,
@@ -1004,6 +1040,11 @@ static int inet_diag_handler_cmd(struct sk_buff *skb, struct nlmsghdr *h)
 
 	return inet_diag_cmd_exact(h->nlmsg_type, skb, h, hdrlen,
 				   nlmsg_data(h));
+}
+
+static int inet_diag_handler_cmd(struct sk_buff *skb, struct nlmsghdr *h)
+{
+	return inet_diag_handler_cmd_extack(skb, h, NULL);
 }
 
 static
@@ -1057,6 +1098,7 @@ static const struct sock_diag_handler inet_diag_handler = {
 	.owner = THIS_MODULE,
 	.family = AF_INET,
 	.dump = inet_diag_handler_cmd,
+	.dump_all_netns = inet_diag_handler_cmd_extack,
 	.get_info = inet_diag_handler_get_info,
 	.destroy = inet_diag_handler_cmd,
 };
@@ -1065,6 +1107,7 @@ static const struct sock_diag_handler inet6_diag_handler = {
 	.owner = THIS_MODULE,
 	.family = AF_INET6,
 	.dump = inet_diag_handler_cmd,
+	.dump_all_netns = inet_diag_handler_cmd_extack,
 	.get_info = inet_diag_handler_get_info,
 	.destroy = inet_diag_handler_cmd,
 };

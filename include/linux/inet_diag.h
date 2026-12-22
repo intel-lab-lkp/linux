@@ -43,8 +43,13 @@ struct inet_diag_dump_data {
 	bool cgroup_needed;	/* INET_DIAG_BC_CGROUP_COND present. */
 #endif
 	bool userlocks_needed;	/* INET_DIAG_BC_AUTO present. */
+	bool dev_needed;	/* INET_DIAG_BC_DEV_COND present. */
 	bool all_netns;		/* Dump spans network namespaces. */
+	bool shared_done;	/* all_netns: shared tables walked. */
 	u64 cur_cookie;		/* netns cookie of the socket being filled. */
+	u64 net_limit;		/* Last private-table cookie eligible at admission. */
+	u64 net_cursor;		/* all_netns: exclusive lookup lower bound. */
+	u64 net_partial;	/* all_netns: netns cb->args[] refers to. */
 };
 
 int inet_diag_put_netns_cookie(struct sk_buff *skb,
