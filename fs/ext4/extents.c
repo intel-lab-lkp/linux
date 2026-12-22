@@ -4848,7 +4848,7 @@ static long ext4_zero_range(struct file *file, loff_t offset,
 	loff_t end = offset + len;
 	unsigned int blocksize = i_blocksize(inode);
 	unsigned int partial_zeroed = 0;
-	int ret, flags;
+	int ret, err, flags;
 
 	trace_ext4_zero_range(inode, offset, len, mode);
 	WARN_ON_ONCE(!inode_is_locked(inode));
@@ -4967,7 +4967,9 @@ static long ext4_zero_range(struct file *file, loff_t offset,
 		ext4_handle_sync(handle);
 
 out_handle:
-	ext4_journal_stop(handle);
+	err = ext4_journal_stop(handle);
+	if (!ret)
+		ret = err;
 	return ret;
 }
 
@@ -5748,7 +5750,7 @@ static int ext4_collapse_range(struct file *file, loff_t offset, loff_t len)
 	handle_t *handle;
 	unsigned int credits;
 	loff_t start, new_size;
-	int ret;
+	int ret, err;
 
 	trace_ext4_collapse_range(inode, offset, len);
 	WARN_ON_ONCE(!inode_is_locked(inode));
@@ -5835,7 +5837,9 @@ static int ext4_collapse_range(struct file *file, loff_t offset, loff_t len)
 		ext4_handle_sync(handle);
 
 out_handle:
-	ext4_journal_stop(handle);
+	err = ext4_journal_stop(handle);
+	if (!ret)
+		ret = err;
 	return ret;
 }
 
@@ -5857,7 +5861,7 @@ static int ext4_insert_range(struct file *file, loff_t offset, loff_t len)
 	struct ext4_extent *extent;
 	ext4_lblk_t start_lblk, len_lblk, ee_start_lblk = 0;
 	unsigned int credits, ee_len;
-	int ret, depth;
+	int ret, err, depth;
 	loff_t start;
 
 	trace_ext4_insert_range(inode, offset, len);
@@ -5966,7 +5970,9 @@ static int ext4_insert_range(struct file *file, loff_t offset, loff_t len)
 		ext4_handle_sync(handle);
 
 out_handle:
-	ext4_journal_stop(handle);
+	err = ext4_journal_stop(handle);
+	if (!ret)
+		ret = err;
 	return ret;
 }
 

@@ -5359,7 +5359,7 @@ int ext4_punch_hole(struct file *file, loff_t offset, loff_t length)
 	handle_t *handle;
 	unsigned int credits;
 	unsigned int partial_zeroed = 0;
-	int ret;
+	int ret, err;
 
 	trace_ext4_punch_hole(inode, offset, length, 0);
 	WARN_ON_ONCE(!inode_is_locked(inode));
@@ -5461,7 +5461,9 @@ int ext4_punch_hole(struct file *file, loff_t offset, loff_t length)
 	if ((file->f_flags & O_SYNC) || IS_SYNC(inode))
 		ext4_handle_sync(handle);
 out_handle:
-	ext4_journal_stop(handle);
+	err = ext4_journal_stop(handle);
+	if (!ret)
+		ret = err;
 	return ret;
 }
 EXPORT_SYMBOL_FOR_EXT4_TEST(ext4_punch_hole);
