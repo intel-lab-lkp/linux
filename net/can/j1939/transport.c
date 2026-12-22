@@ -1764,6 +1764,8 @@ j1939_session *j1939_xtp_rx_rts_session_new(struct j1939_priv *priv,
 			abort = J1939_XTP_ABORT_RESOURCE;
 		else if (len < J1939_MIN_TP_PACKET_SIZE)
 			abort = J1939_XTP_ABORT_FAULT;
+		else if (dat[3] != (len + 6) / 7)
+			abort = J1939_XTP_ABORT_OTHER;
 	}
 
 	if (abort != J1939_XTP_NO_ABORT) {
@@ -1781,14 +1783,8 @@ j1939_session *j1939_xtp_rx_rts_session_new(struct j1939_priv *priv,
 	/* initialize the control buffer: plain copy */
 	session->pkt.total = (len + 6) / 7;
 	session->pkt.block = 0xff;
-	if (skcb.addr.type != J1939_ETP) {
-		if (dat[3] != session->pkt.total)
-			netdev_alert(priv->ndev, "%s: 0x%p: strange total, %u != %u\n",
-				     __func__, session, session->pkt.total,
-				     dat[3]);
-		session->pkt.total = dat[3];
+	if (skcb.addr.type != J1939_ETP)
 		session->pkt.block = min(dat[3], dat[4]);
-	}
 
 	session->pkt.rx = 0;
 	session->pkt.tx = 0;
