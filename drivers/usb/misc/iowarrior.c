@@ -896,19 +896,21 @@ static void iowarrior_disconnect(struct usb_interface *interface)
 
 	usb_deregister_dev(interface, &iowarrior_class);
 
-	mutex_lock(&dev->mutex);
-
-	/* prevent device read, write and ioctl */
+	/*
+	 * Prevent device read, write and ioctl. A blocked reader sleeps with
+	 * dev->mutex held until a report arrives or the device is gone, so
+	 * wake it up before taking the mutex.
+	 */
 	dev->present = 0;
+	wake_up_interruptible(&dev->read_wait);
+	wake_up_interruptible(&dev->write_wait);
+
+	mutex_lock(&dev->mutex);
 
 	/* write urbs are not stopped on close() so kill unconditionally */
 	usb_kill_anchored_urbs(&dev->submitted);
-
-	if (dev->opened) {
-		usb_kill_urb(dev->int_in_urb);
-		wake_up_interruptible(&dev->read_wait);
-		wake_up_interruptible(&dev->write_wait);
-	}
+	/* release() no longer stops the read urb once present is cleared */
+	usb_kill_urb(dev->int_in_urb);
 
 	mutex_unlock(&dev->mutex);
 
