@@ -322,14 +322,13 @@ err_unstable:
 struct vm_area_struct *lock_vma_under_rcu(struct mm_struct *mm,
 					  unsigned long address)
 {
-	MA_STATE(mas, &mm->mm_mt, address, address);
 	struct vm_area_struct *vma;
 
 	if (!IS_ENABLED(CONFIG_MMU))
 		return NULL;
 retry:
 	rcu_read_lock();
-	vma = mas_walk(&mas);
+	vma = vma_lookup(mm, address);
 	if (!vma) {
 		rcu_read_unlock();
 		goto inval;
@@ -341,7 +340,6 @@ retry:
 		if (PTR_ERR(vma) == -EAGAIN) {
 			count_vm_vma_lock_event(VMA_LOCK_MISS);
 			/* The area was replaced with another one */
-			mas_set(&mas, address);
 			goto retry;
 		}
 
