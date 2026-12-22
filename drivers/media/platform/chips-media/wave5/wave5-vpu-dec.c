@@ -986,8 +986,9 @@ static int wave5_vpu_dec_queue_setup(struct vb2_queue *q, unsigned int *num_buff
 		sizes[0] = inst_format.plane_fmt[0].sizeimage;
 		dev_dbg(inst->dev->dev, "%s: size[0]: %u\n", __func__, sizes[0]);
 	} else if (q->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
-		if (*num_buffers < inst->fbc_buf_count)
-			*num_buffers = inst->fbc_buf_count;
+		/* wave5_vpu_dec_register_frame_buffer_ex() takes no more */
+		*num_buffers = min(max(*num_buffers, inst->fbc_buf_count),
+				   WAVE5_MAX_FBS - 1);
 
 		for (i = 0; i < *num_planes; i++) {
 			sizes[i] = inst_format.plane_fmt[i].sizeimage;
