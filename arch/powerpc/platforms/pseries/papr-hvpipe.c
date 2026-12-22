@@ -20,10 +20,14 @@
 #include "pseries.h"
 #include "papr-hvpipe.h"
 
+/* Protects hvpipe_src_list and hvpipe_status of each source, also from IRQ */
+static DEFINE_SPINLOCK(hvpipe_src_list_lock);
+
 struct hvpipe_source_info {
-	struct list_head list;	/* list of sources */
+	/* list of sources */
+	struct list_head list __guarded_by(&hvpipe_src_list_lock);
 	u32 srcID;
-	u32 hvpipe_status;
+	u32 hvpipe_status __guarded_by(&hvpipe_src_list_lock);
 	wait_queue_head_t recv_wqh;	 /* wake up poll() waitq */
 };
 
@@ -41,8 +45,7 @@ struct hvpipe_event_buf {
 				/* with specified src ID */
 };
 
-static DEFINE_SPINLOCK(hvpipe_src_list_lock);
-static LIST_HEAD(hvpipe_src_list);
+static LIST_HEAD_GUARDED(hvpipe_src_list, hvpipe_src_list_lock);
 
 static unsigned char hvpipe_ras_buf[RTAS_ERROR_LOG_MAX];
 static void papr_hvpipe_work_fn(struct work_struct *work);
@@ -97,6 +100,7 @@ static bool hvpipe_feature;
  */
 static int rtas_ibm_receive_hvpipe_msg(struct rtas_work_area *area,
 					u32 *srcID, u32 *bytesw)
+	__must_hold(&rtas_ibm_receive_hvpipe_msg_lock)
 {
 	const s32 token = rtas_function_token(RTAS_FN_IBM_RECEIVE_HVPIPE_MSG);
 	u32 rets[2];
@@ -143,6 +147,7 @@ static int rtas_ibm_receive_hvpipe_msg(struct rtas_work_area *area,
  * @srcID: Target source for the send pipe message.
  */
 static int rtas_ibm_send_hvpipe_msg(struct rtas_work_area *area, u32 srcID)
+	__must_hold(&rtas_ibm_send_hvpipe_msg_lock)
 {
 	const s32 token = rtas_function_token(RTAS_FN_IBM_SEND_HVPIPE_MSG);
 	s32 fwrc;
@@ -183,6 +188,7 @@ static int rtas_ibm_send_hvpipe_msg(struct rtas_work_area *area, u32 srcID)
 }
 
 static struct hvpipe_source_info *hvpipe_find_source(u32 srcID)
+	__must_hold(&hvpipe_src_list_lock)
 {
 	struct hvpipe_source_info *src_info;
 
@@ -427,6 +433,12 @@ static ssize_t papr_hvpipe_handle_read(struct file *file,
 	return ret;
 }
 
+static bool hvpipe_event_pending(struct hvpipe_source_info *src_info)
+{
+	/* Lockless hint for poll(), the IRQ handler wakes it up on an event */
+	return data_race(READ_ONCE(src_info->hvpipe_status));
+}
+
 /*
  * The user space waits for the payload to receive.
  * The hypervisor sends HVPIPE event message to the partition
@@ -452,7 +464,7 @@ static __poll_t papr_hvpipe_handle_poll(struct file *filp,
 	 * If hvpipe already has pending payload, return so that
 	 * the user space can issue read().
 	 */
-	if (src_info->hvpipe_status)
+	if (hvpipe_event_pending(src_info))
 		return POLLIN | POLLRDNORM;
 
 	/*
@@ -460,7 +472,7 @@ static __poll_t papr_hvpipe_handle_poll(struct file *filp,
 	 * hvpipe_event_interrupt() wakes up this wait_queue
 	 */
 	poll_wait(filp, &src_info->recv_wqh, wait);
-	if (src_info->hvpipe_status)
+	if (hvpipe_event_pending(src_info))
 		return POLLIN | POLLRDNORM;
 
 	return 0;
