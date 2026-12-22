@@ -11,7 +11,16 @@
 
 #include "vops.h"
 
+/* event codes of BCA firmware that differ from other vendors */
+#define BRCMF_BCA_E_HWA_EVENT		181
 #define BRCMF_BCA_E_LAST		212
+
+static const struct brcmf_fweh_event_map brcmf_bca_event_map = {
+	.items = {
+		{ BRCMF_E_HWA_EVENT, BRCMF_BCA_E_HWA_EVENT },
+	},
+	.n_items = 1
+};
 
 static void brcmf_bca_feat_attach(struct brcmf_if *ifp)
 {
@@ -28,6 +37,7 @@ static int brcmf_bca_alloc_fweh_info(struct brcmf_pub *drvr)
 		return -ENOMEM;
 
 	fweh->num_event_codes = BRCMF_BCA_E_LAST;
+	fweh->event_map = &brcmf_bca_event_map;
 	drvr->fweh = fweh;
 	return 0;
 }

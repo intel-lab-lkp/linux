@@ -48,6 +48,19 @@ void brcmf_commonring_config(struct brcmf_commonring *commonring, u16 depth,
 }
 
 
+/* Empty a submission ring, whatever the firmware has read of it. */
+int brcmf_commonring_reset(struct brcmf_commonring *commonring)
+{
+	commonring->r_ptr = 0;
+	commonring->w_ptr = 0;
+	commonring->was_full = false;
+	if (commonring->cr_write_rptr)
+		commonring->cr_write_rptr(commonring->cr_ctx);
+
+	return brcmf_commonring_write_complete(commonring);
+}
+
+
 void brcmf_commonring_lock(struct brcmf_commonring *commonring)
 		__acquires(&commonring->lock)
 {

@@ -23,6 +23,7 @@
 #include "commonring.h"
 #include "flowring.h"
 #include "bus.h"
+#include "fwil.h"
 #include "tracepoint.h"
 
 
@@ -300,6 +301,9 @@ struct brcmf_msgbuf {
 	u32 max_rxbufpost;
 	u16 rx_metadata_offset;
 	u32 rxbufpost;
+	/* the RxPost ring, for the irq thread and the HWA events */
+	struct mutex rxpost_lock;
+	bool rxpost_stopped;
 
 	u32 max_ioctlrespbuf;
 	u32 cur_ioctlrespbuf;
@@ -1228,6 +1232,9 @@ brcmf_msgbuf_rxbuf_data_fill(struct brcmf_msgbuf *msgbuf)
 	u32 fillbufs;
 	u32 retcount;
 
+	if (msgbuf->rxpost_stopped)
+		return;
+
 	fillbufs = msgbuf->max_rxbufpost - msgbuf->rxbufpost;
 
 	while (fillbufs) {
@@ -1247,6 +1254,100 @@ brcmf_msgbuf_update_rxbufpost_count(struct brcmf_msgbuf *msgbuf, u16 rxcnt)
 	if (msgbuf->rxbufpost <= (msgbuf->max_rxbufpost -
 				  BRCMF_MSGBUF_RXBUFPOST_THRESHOLD))
 		brcmf_msgbuf_rxbuf_data_fill(msgbuf);
+}
+
+/*
+ * Free the buffers in the RxPost ring that the firmware has not taken yet, and
+ * clear the ring, so that an old item cannot be taken for a new one later.
+ */
+static void brcmf_msgbuf_rxpost_reclaim(struct brcmf_msgbuf *msgbuf)
+{
+	struct device *dev = msgbuf->drvr->bus_if->dev;
+	struct brcmf_commonring *commonring;
+	struct msgbuf_cwi_rx_post *cwi;
+	struct sk_buff *skb;
+	u32 pktid;
+	u16 idx;
+
+	commonring = msgbuf->commonrings[BRCMF_H2D_MSGRING_RXPOST_SUBMIT];
+	/* the read index tells which buffers the hardware has not fetched */
+	if (commonring->cr_update_rptr &&
+	    commonring->cr_update_rptr(commonring->cr_ctx))
+		return;
+
+	idx = commonring->r_ptr;
+	while (idx < commonring->depth && idx != commonring->w_ptr) {
+		cwi = commonring->buf_addr + idx * commonring->item_len;
+		if (++idx == commonring->depth)
+			idx = 0;
+
+		pktid = le32_to_cpu(cwi->pktid);
+		if (!pktid)
+			continue;
+
+		skb = brcmf_msgbuf_get_pktid(dev, msgbuf->rx_pktids, pktid - 1);
+		if (!skb)
+			continue;
+
+		brcmu_pkt_buf_free_skb(skb);
+		msgbuf->rxbufpost--;
+	}
+
+	memset(commonring->buf_addr, 0,
+	       commonring->depth * commonring->item_len);
+	brcmf_commonring_reset(commonring);
+}
+
+/*
+ * PCIe-IPC firmware stops the hardware that serves the RxPost ring while it
+ * reconfigures the radio, and has the host start over with an empty ring.
+ */
+static int brcmf_msgbuf_hwa_event(struct brcmf_if *ifp,
+				  const struct brcmf_event_msg *evtmsg,
+				  void *data)
+{
+	struct brcmf_msgbuf *msgbuf = ifp->drvr->proto->pd;
+	struct brcmf_commonring *commonring;
+
+	brcmf_dbg(MSGBUF, "HWA event %u\n", evtmsg->reason);
+	commonring = msgbuf->commonrings[BRCMF_H2D_MSGRING_RXPOST_SUBMIT];
+
+	switch (evtmsg->reason) {
+	case BRCMF_E_REASON_HWA_RX_STOP_REFILL:
+		mutex_lock(&msgbuf->rxpost_lock);
+		msgbuf->rxpost_stopped = true;
+		mutex_unlock(&msgbuf->rxpost_lock);
+		return 0;
+	case BRCMF_E_REASON_HWA_RX_STOP:
+		mutex_lock(&msgbuf->rxpost_lock);
+		msgbuf->rxpost_stopped = true;
+		brcmf_msgbuf_rxpost_reclaim(msgbuf);
+		mutex_unlock(&msgbuf->rxpost_lock);
+		return 0;
+	case BRCMF_E_REASON_HWA_RX_POST:
+	case BRCMF_E_REASON_HWA_RX_REINIT:
+		mutex_lock(&msgbuf->rxpost_lock);
+		msgbuf->rxpost_stopped = false;
+		brcmf_msgbuf_rxbuf_data_fill(msgbuf);
+		/* also without new buffers, as Broadcom's driver does */
+		brcmf_commonring_write_complete(commonring);
+		mutex_unlock(&msgbuf->rxpost_lock);
+
+		return brcmf_fil_iovar_int_set(ifp, "hwa_rx_en", 1);
+	default:
+		return 0;
+	}
+}
+
+static int brcmf_msgbuf_init_done(struct brcmf_pub *drvr)
+{
+	struct brcmf_msgbuf *msgbuf = drvr->proto->pd;
+
+	if (!msgbuf->ipc)
+		return 0;
+
+	return brcmf_fweh_register(drvr, BRCMF_E_HWA_EVENT,
+				   brcmf_msgbuf_hwa_event);
 }
 
 
@@ -1423,6 +1524,12 @@ brcmf_msgbuf_process_rx_complete(struct brcmf_msgbuf *msgbuf, void *buf)
 				     msgbuf->rx_pktids, idx);
 	if (!skb)
 		return;
+
+	/* PCIe-IPC firmware returns a buffer it did not use */
+	if (msgbuf->ipc && !buflen) {
+		brcmu_pkt_buf_free_skb(skb);
+		return;
+	}
 
 	if (data_offset)
 		skb_pull(skb, data_offset);
@@ -1661,7 +1768,9 @@ int brcmf_proto_msgbuf_rx_trigger(struct device *dev)
 	u32 flowid;
 	int qlen;
 
+	mutex_lock(&msgbuf->rxpost_lock);
 	brcmf_msgbuf_process_rx(msgbuf, BRCMF_D2H_MSGRING_RX_COMPLETE);
+	mutex_unlock(&msgbuf->rxpost_lock);
 	brcmf_msgbuf_process_rx(msgbuf, BRCMF_D2H_MSGRING_TX_COMPLETE);
 	brcmf_msgbuf_process_rx(msgbuf, BRCMF_D2H_MSGRING_CONTROL_COMPLETE);
 
@@ -1872,6 +1981,7 @@ int brcmf_proto_msgbuf_attach(struct brcmf_pub *drvr)
 
 	msgbuf->drvr = drvr;
 	msgbuf->ipc = if_msgbuf->ipc;
+	mutex_init(&msgbuf->rxpost_lock);
 	/* room for brcmf_msgbuf_push_snap() */
 	if (msgbuf->ipc)
 		drvr->hdrlen += BRCMF_MSGBUF_SNAP_HLEN;
@@ -1894,6 +2004,7 @@ int brcmf_proto_msgbuf_attach(struct brcmf_pub *drvr)
 	drvr->proto->add_tdls_peer = brcmf_msgbuf_add_tdls_peer;
 	drvr->proto->rxreorder = brcmf_msgbuf_rxreorder;
 	drvr->proto->debugfs_create = brcmf_msgbuf_debugfs_create;
+	drvr->proto->init_done = brcmf_msgbuf_init_done;
 	drvr->proto->pd = msgbuf;
 
 	init_waitqueue_head(&msgbuf->ioctl_resp_wait);
