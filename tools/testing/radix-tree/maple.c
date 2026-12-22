@@ -35859,11 +35859,11 @@ static noinline void __init check_locky(struct maple_tree *mt)
 
 	mt_set_non_kernel(2);
 	mt_set_in_rcu(mt);
-	mas_lock(&ms);
+	mtree_lock_nested(mt, 0);
 	mas_store(&ms, &ms);
 	mas_set_range(&ms, 1, 3);
 	mas_store(&ms, &reader);
-	mas_unlock(&ms);
+	mtree_unlock(mt);
 	mt_clear_in_rcu(mt);
 }
 
