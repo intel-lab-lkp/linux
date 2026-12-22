@@ -804,7 +804,6 @@ static bool meson_overlay_format_mod_supported(struct drm_plane *plane,
 static const struct drm_plane_funcs meson_overlay_funcs = {
 	.update_plane		= drm_atomic_helper_update_plane,
 	.disable_plane		= drm_atomic_helper_disable_plane,
-	.destroy		= drm_plane_cleanup,
 	.atomic_create_state = drm_atomic_helper_plane_create_state,
 	.atomic_duplicate_state = drm_atomic_helper_plane_duplicate_state,
 	.atomic_destroy_state	= drm_atomic_helper_plane_destroy_state,
@@ -842,20 +841,17 @@ int meson_overlay_create(struct meson_drm *priv)
 
 	DRM_DEBUG_DRIVER("\n");
 
-	meson_overlay = devm_kzalloc_obj(priv->drm->dev, *meson_overlay);
-	if (!meson_overlay)
-		return -ENOMEM;
+	meson_overlay = drmm_universal_plane_alloc(priv->drm, struct meson_overlay, base,
+						   0xFF, &meson_overlay_funcs,
+						   supported_drm_formats,
+						   ARRAY_SIZE(supported_drm_formats),
+						   format_modifiers, DRM_PLANE_TYPE_OVERLAY,
+						   "meson_overlay_plane");
+	if (IS_ERR(meson_overlay))
+		return PTR_ERR(meson_overlay);
 
 	meson_overlay->priv = priv;
 	plane = &meson_overlay->base;
-
-	drm_universal_plane_init(priv->drm, plane, 0xFF,
-				 &meson_overlay_funcs,
-				 supported_drm_formats,
-				 ARRAY_SIZE(supported_drm_formats),
-				 format_modifiers,
-				 DRM_PLANE_TYPE_OVERLAY, "meson_overlay_plane");
-
 	drm_plane_helper_add(plane, &meson_overlay_helper_funcs);
 
 	/* For now, VD Overlay plane is always on the back */

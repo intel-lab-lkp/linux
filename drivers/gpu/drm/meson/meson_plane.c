@@ -486,8 +486,7 @@ static const struct drm_plane_helper_funcs meson_plane_helper_funcs = {
 static bool meson_plane_format_mod_supported(struct drm_plane *plane,
 					     u32 format, u64 modifier)
 {
-	struct meson_plane *meson_plane = to_meson_plane(plane);
-	struct meson_drm *priv = meson_plane->priv;
+	struct meson_drm *priv = plane->dev->dev_private;
 	int i;
 
 	if (modifier == DRM_FORMAT_MOD_INVALID)
@@ -496,7 +495,7 @@ static bool meson_plane_format_mod_supported(struct drm_plane *plane,
 	if (modifier == DRM_FORMAT_MOD_LINEAR)
 		return true;
 
-	if (meson_plane->index)
+	if (plane->type != DRM_PLANE_TYPE_PRIMARY)
 		return false;
 
 	if (!meson_vpu_is_compatible(priv, VPU_COMPATIBLE_GXM) &&
@@ -525,7 +524,6 @@ static bool meson_plane_format_mod_supported(struct drm_plane *plane,
 static const struct drm_plane_funcs meson_plane_funcs = {
 	.update_plane		= drm_atomic_helper_update_plane,
 	.disable_plane		= drm_atomic_helper_disable_plane,
-	.destroy		= drm_plane_cleanup,
 	.atomic_create_state = drm_atomic_helper_plane_create_state,
 	.atomic_duplicate_state = drm_atomic_helper_plane_duplicate_state,
 	.atomic_destroy_state	= drm_atomic_helper_plane_destroy_state,
@@ -613,14 +611,6 @@ int meson_plane_create(struct meson_drm *priv, unsigned int index)
 				   BIT(DRM_MODE_BLEND_COVERAGE);
 	int ret;
 
-	meson_plane = devm_kzalloc_obj(priv->drm->dev, *meson_plane);
-	if (!meson_plane)
-		return -ENOMEM;
-
-	meson_plane->priv = priv;
-	meson_plane->index = index;
-	plane = &meson_plane->base;
-
 	if (!index) {
 		if (meson_vpu_is_compatible(priv, VPU_COMPATIBLE_GXM))
 			format_modifiers = format_modifiers_afbc_gxm;
@@ -628,36 +618,40 @@ int meson_plane_create(struct meson_drm *priv, unsigned int index)
 			format_modifiers = format_modifiers_afbc_g12a;
 	}
 
-	ret = drm_universal_plane_init(priv->drm, plane, BIT(0),
-				       &meson_plane_funcs,
-				       index ? supported_drm_formats_osd2 : supported_drm_formats,
-				       index ? ARRAY_SIZE(supported_drm_formats_osd2) :
-					       ARRAY_SIZE(supported_drm_formats),
-				       format_modifiers,
-				       index ? DRM_PLANE_TYPE_OVERLAY : DRM_PLANE_TYPE_PRIMARY,
-				       index ? "meson_osd2_plane" : "meson_primary_plane");
-	if (ret) {
-		devm_kfree(priv->drm->dev, meson_plane);
-		return ret;
-	}
+	meson_plane = drmm_universal_plane_alloc(priv->drm, struct meson_plane, base,
+						 BIT(0), &meson_plane_funcs,
+						 index ? supported_drm_formats_osd2 :
+							 supported_drm_formats,
+						 index ? ARRAY_SIZE(supported_drm_formats_osd2) :
+							 ARRAY_SIZE(supported_drm_formats),
+						 format_modifiers,
+						 index ? DRM_PLANE_TYPE_OVERLAY :
+							 DRM_PLANE_TYPE_PRIMARY,
+						 index ? "meson_osd2_plane" :
+							 "meson_primary_plane");
+	if (IS_ERR(meson_plane))
+		return PTR_ERR(meson_plane);
 
+	meson_plane->priv = priv;
+	meson_plane->index = index;
+	plane = &meson_plane->base;
 	drm_plane_helper_add(plane, &meson_plane_helper_funcs);
 
 	ret = drm_plane_create_zpos_immutable_property(plane, index + 1);
 	if (ret)
-		goto cleanup;
+		return ret;
 
 	if (index) {
 		ret = drm_plane_create_alpha_property(plane);
 		if (ret)
-			goto cleanup;
+			return ret;
 
 		blend_modes |= BIT(DRM_MODE_BLEND_PREMULTI);
 	}
 
 	ret = drm_plane_create_blend_mode_property(plane, blend_modes);
 	if (ret)
-		goto cleanup;
+		return ret;
 
 	if (index)
 		priv->osd2_plane = plane;
@@ -665,8 +659,4 @@ int meson_plane_create(struct meson_drm *priv, unsigned int index)
 		priv->primary_plane = plane;
 
 	return 0;
-
-cleanup:
-	drm_plane_cleanup(plane);
-	return ret;
 }

@@ -16,6 +16,7 @@
 #include <drm/drm_atomic.h>
 #include <drm/drm_atomic_helper.h>
 #include <drm/drm_device.h>
+#include <drm/drm_managed.h>
 #include <drm/drm_print.h>
 #include <drm/drm_probe_helper.h>
 #include <drm/drm_vblank.h>
@@ -828,18 +829,26 @@ void meson_crtc_irq(struct meson_drm *priv)
 	spin_unlock_irqrestore(&priv->drm->event_lock, flags);
 }
 
-int meson_crtc_create(struct meson_drm *priv)
+int meson_crtc_alloc(struct meson_drm *priv)
 {
 	struct meson_crtc *meson_crtc;
-	struct drm_crtc *crtc;
-	int ret;
 
-	meson_crtc = devm_kzalloc_obj(priv->drm->dev, *meson_crtc);
+	meson_crtc = drmm_kzalloc(priv->drm, sizeof(*meson_crtc), GFP_KERNEL);
 	if (!meson_crtc)
 		return -ENOMEM;
 
 	meson_crtc->priv = priv;
-	crtc = &meson_crtc->base;
+	priv->crtc = &meson_crtc->base;
+
+	return 0;
+}
+
+int meson_crtc_create(struct meson_drm *priv)
+{
+	struct drm_crtc *crtc = priv->crtc;
+	struct meson_crtc *meson_crtc = to_meson_crtc(crtc);
+	int ret;
+
 	ret = drm_crtc_init_with_planes(priv->drm, crtc,
 					priv->primary_plane, NULL,
 					&meson_crtc_funcs, "meson_crtc");
@@ -868,8 +877,6 @@ int meson_crtc_create(struct meson_drm *priv)
 		}
 		drm_crtc_helper_add(crtc, &meson_crtc_helper_funcs);
 	}
-
-	priv->crtc = crtc;
 
 	return 0;
 }

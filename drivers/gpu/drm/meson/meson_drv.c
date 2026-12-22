@@ -384,6 +384,11 @@ static int meson_drv_bind_master(struct device *dev, bool has_components)
 	if (ret)
 		goto free_canvas_vd1_2;
 
+	/* Keep CRTC storage valid through drm_mode_config_cleanup(). */
+	ret = meson_crtc_alloc(priv);
+	if (ret)
+		goto free_canvas_vd1_2;
+
 	ret = drmm_mode_config_init(drm);
 	if (ret)
 		goto free_canvas_vd1_2;
