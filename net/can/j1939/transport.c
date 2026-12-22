@@ -1957,6 +1957,7 @@ static void j1939_xtp_rx_dpo_one(struct j1939_session *session,
 				 struct sk_buff *skb)
 {
 	const u8 *dat = skb->data;
+	unsigned int dpo;
 
 	spin_lock_bh(&session->lock);
 	if (j1939_xtp_rx_cmd_bad_pgn(session, skb))
@@ -1967,8 +1968,20 @@ static void j1939_xtp_rx_dpo_one(struct j1939_session *session,
 
 	netdev_dbg(session->priv->ndev, "%s: 0x%p\n", __func__, session);
 
+	dpo = j1939_etp_ctl_to_packet(dat);
+
+	/* a DPO picks up right after the packets received so far */
+	if (!session->transmission &&
+	    (dpo != session->pkt.rx || dpo >= session->pkt.total)) {
+		netdev_warn_once(session->priv->ndev, "%s: 0x%p: DPO offset %u, %u of %u packets received\n",
+				 __func__, session, dpo, session->pkt.rx,
+				 session->pkt.total);
+		j1939_session_cancel(session, J1939_XTP_ABORT_BAD_EDPO_OFFSET);
+		goto out_unlock;
+	}
+
 	/* transmitted without problems */
-	session->pkt.dpo = j1939_etp_ctl_to_packet(skb->data);
+	session->pkt.dpo = dpo;
 	session->last_cmd = dat[0];
 	j1939_tp_set_rxtimeout(session, 750);
 
