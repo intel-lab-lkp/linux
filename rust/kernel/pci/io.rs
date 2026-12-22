@@ -8,6 +8,7 @@ use crate::{
     device,
     devres::DevresLt,
     io::{
+        resource::Flags,
         IoBackend,
         IoBase,
         IoCapable,
@@ -195,6 +196,10 @@ impl<'a, const SIZE: usize> Bar<'a, SIZE> {
         let len = pdev.resource_len(num)?;
         if len == 0 {
             return Err(ENOMEM);
+        }
+
+        if !pdev.resource_flags(num)?.contains(Flags::IORESOURCE_MEM) {
+            return Err(EINVAL);
         }
 
         // Convert to `i32`, since that's what all the C bindings use.
