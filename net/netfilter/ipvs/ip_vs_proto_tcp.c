@@ -130,23 +130,20 @@ tcp_fast_csum_update(int af, struct tcphdr *tcph,
 
 
 static inline void
-tcp_partial_csum_update(int af, struct tcphdr *tcph,
-		     const union nf_inet_addr *oldip,
-		     const union nf_inet_addr *newip,
-		     __be16 oldlen, __be16 newlen)
+tcp_partial_csum_update(struct sk_buff *skb, int af, struct tcphdr *tcph,
+			const union nf_inet_addr *oldip,
+			const union nf_inet_addr *newip,
+			__be16 oldlen, __be16 newlen)
 {
 #ifdef CONFIG_IP_VS_IPV6
 	if (af == AF_INET6)
-		tcph->check =
-			~csum_fold(ip_vs_check_diff16(oldip->ip6, newip->ip6,
-					 ip_vs_check_diff2(oldlen, newlen,
-						csum_unfold(tcph->check))));
+		inet_proto_csum_replace16(&tcph->check, skb, oldip->ip6,
+					  newip->ip6, true);
 	else
 #endif
-	tcph->check =
-		~csum_fold(ip_vs_check_diff4(oldip->ip, newip->ip,
-				ip_vs_check_diff2(oldlen, newlen,
-						csum_unfold(tcph->check))));
+		inet_proto_csum_replace4(&tcph->check, skb, oldip->ip,
+					 newip->ip, true);
+	inet_proto_csum_replace2(&tcph->check, skb, oldlen, newlen, true);
 }
 
 
@@ -191,7 +188,7 @@ tcp_snat_handler(struct sk_buff *skb, struct ip_vs_protocol *pp,
 
 	/* Adjust TCP checksums */
 	if (skb->ip_summed == CHECKSUM_PARTIAL) {
-		tcp_partial_csum_update(cp->af, tcph, &cp->daddr, &cp->vaddr,
+		tcp_partial_csum_update(skb, cp->af, tcph, &cp->daddr, &cp->vaddr,
 					htons(oldlen),
 					htons(skb->len - tcphoff));
 	} else if (!payload_csum) {
@@ -274,7 +271,7 @@ tcp_dnat_handler(struct sk_buff *skb, struct ip_vs_protocol *pp,
 	 *	Adjust TCP checksums
 	 */
 	if (skb->ip_summed == CHECKSUM_PARTIAL) {
-		tcp_partial_csum_update(cp->af, tcph, &cp->vaddr, &cp->daddr,
+		tcp_partial_csum_update(skb, cp->af, tcph, &cp->vaddr, &cp->daddr,
 					htons(oldlen),
 					htons(skb->len - tcphoff));
 	} else if (!payload_csum) {
