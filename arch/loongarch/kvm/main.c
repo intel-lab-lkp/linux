@@ -39,15 +39,28 @@ static inline void set_gcsr_hw_flag(int csr)
 		gcsr_flag[csr] |= HW_GCSR;
 }
 
+static inline void set_gcsr_invalid_flag(int csr)
+{
+	if (csr < CSR_MAX_NUMS)
+		gcsr_flag[csr] |= INVALID_GCSR;
+}
+
 /*
- * The default value of gcsr_flag[CSR] is 0, and we use this
- * function to set the flag to 1 (SW_GCSR) or 2 (HW_GCSR) if the
- * gcsr is software or hardware. It will be used by get/set_gcsr,
- * if gcsr_flag is HW we should use gcsrrd/gcsrwr to access it,
- * else use software csr to emulate it.
+ * SW_GCSR and HW_GCSR identify guest CSRs emulated in software
+ * and implemented in hardware, respectively.  Unregistered CSR
+ * slots remain accessible through ONE_REG unless explicitly
+ * marked with INVALID_GCSR.
  */
 static void kvm_init_gcsr_flag(void)
 {
+	/*
+	 * KVM uses these slots to save and restore Root.GSTAT and
+	 * Root.GINTC during vCPU context switches.  Keep them
+	 * inaccessible through ONE_REG.
+	 */
+	set_gcsr_invalid_flag(LOONGARCH_CSR_GSTAT);
+	set_gcsr_invalid_flag(LOONGARCH_CSR_GINTC);
+
 	set_gcsr_hw_flag(LOONGARCH_CSR_CRMD);
 	set_gcsr_hw_flag(LOONGARCH_CSR_PRMD);
 	set_gcsr_hw_flag(LOONGARCH_CSR_EUEN);
