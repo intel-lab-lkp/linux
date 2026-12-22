@@ -6,9 +6,7 @@
 #ifndef __INTEL_DP_LINK_TRAINING_H__
 #define __INTEL_DP_LINK_TRAINING_H__
 
-#include <drm/display/drm_dp_helper.h>
-
-#include "intel_dp_link_caps.h"
+#include <drm/display/drm_dp.h>
 
 struct intel_atomic_state;
 struct intel_connector;
@@ -44,6 +42,7 @@ void intel_dp_start_link_train(struct intel_atomic_state *state,
 			       const struct intel_crtc_state *crtc_state);
 void intel_dp_stop_link_train(struct intel_dp *intel_dp,
 			      const struct intel_crtc_state *crtc_state);
+void intel_dp_queue_sync_group_retries(struct intel_atomic_state *state);
 
 void
 intel_dp_dump_link_status(struct intel_dp *intel_dp, enum drm_dp_phy dp_phy,
