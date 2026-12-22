@@ -117,7 +117,7 @@ static int nitrox_pf_reinit(struct nitrox_device *ndev)
 	nitrox_config_pkt_solicit_ports(ndev);
 
 	/* set device to ready state */
-	atomic_set(&ndev->state, __NDEV_READY);
+	atomic_set_release(&ndev->state, __NDEV_READY);
 
 	/* register crypto algorithms */
 	return nitrox_crypto_register();

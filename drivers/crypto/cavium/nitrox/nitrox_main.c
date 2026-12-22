@@ -487,9 +487,9 @@ static int nitrox_probe(struct pci_dev *pdev,
 	atomic64_set(&ndev->stats.completed, 0);
 	atomic64_set(&ndev->stats.dropped, 0);
 
-	atomic_set(&ndev->state, __NDEV_READY);
-	/* barrier to sync with other cpus */
-	smp_mb__after_atomic();
+	atomic_set_release(&ndev->state, __NDEV_READY);
+	/* Publish readiness before registering the algorithms. */
+	smp_mb();
 
 	err = nitrox_crypto_register();
 	if (err)
@@ -500,8 +500,8 @@ static int nitrox_probe(struct pci_dev *pdev,
 crypto_fail:
 	nitrox_debugfs_exit(ndev);
 	atomic_set(&ndev->state, __NDEV_NOT_READY);
-	/* barrier to sync with other cpus */
-	smp_mb__after_atomic();
+	/* Order the state change before tearing down PF resources. */
+	smp_mb();
 pf_hw_fail:
 	nitrox_pf_sw_cleanup(ndev);
 pf_sw_fail:
@@ -538,8 +538,8 @@ static void nitrox_remove(struct pci_dev *pdev)
 		 ndev->hw.vendor_id, ndev->hw.device_id);
 
 	atomic_set(&ndev->state, __NDEV_NOT_READY);
-	/* barrier to sync with other cpus */
-	smp_mb__after_atomic();
+	/* Order the state change before tearing down PF resources. */
+	smp_mb();
 
 	nitrox_remove_from_devlist(ndev);
 

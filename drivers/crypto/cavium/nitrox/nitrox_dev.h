@@ -291,7 +291,7 @@ static inline void nitrox_write_csr(struct nitrox_device *ndev, u64 offset,
 
 static inline bool nitrox_ready(struct nitrox_device *ndev)
 {
-	return atomic_read(&ndev->state) == __NDEV_READY;
+	return atomic_read_acquire(&ndev->state) == __NDEV_READY;
 }
 
 static inline bool nitrox_vfdev_ready(struct nitrox_vfdev *vfdev)
