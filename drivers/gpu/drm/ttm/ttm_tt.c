@@ -271,28 +271,31 @@ EXPORT_SYMBOL_FOR_TESTS_ONLY(ttm_tt_swapin);
  * @bdev: The TTM device.
  * @tt: The struct ttm_tt.
  * @flags: Flags that govern the backup behaviour.
+ * @nr_shrunk: Pointer to where the number of pages freed or backed up is
+ * returned, also on failure.
  *
- * Update the page accounting and call ttm_pool_shrink_tt to free pages
+ * Update the page accounting and call ttm_pool_backup() to free pages
  * or back them up.
  *
- * Return: Number of pages freed or swapped out, or negative error code on
- * error.
+ * Return: 0 on success, negative error code on failure. Backup may fail
+ * after backing up some of the pages, in which case @nr_shrunk is non-zero.
  */
-long ttm_tt_backup(struct ttm_device *bdev, struct ttm_tt *tt,
-		   const struct ttm_backup_flags flags)
+int ttm_tt_backup(struct ttm_device *bdev, struct ttm_tt *tt,
+		  const struct ttm_backup_flags flags, pgoff_t *nr_shrunk)
 {
-	long ret;
+	int ret;
 
+	*nr_shrunk = 0;
 	if (WARN_ON(IS_ERR_OR_NULL(tt->backup)))
 		return 0;
 
-	ret = ttm_pool_backup(&bdev->pool, tt, &flags);
-	if (ret > 0) {
+	ret = ttm_pool_backup(&bdev->pool, tt, &flags, nr_shrunk);
+	if (*nr_shrunk) {
 		tt->page_flags &= ~TTM_TT_FLAG_PRIV_POPULATED;
-		if (ret >= tt->remaining_pages)
+		if (*nr_shrunk >= tt->remaining_pages)
 			tt->remaining_pages = 0;
 		else
-			tt->remaining_pages -= ret;
+			tt->remaining_pages -= *nr_shrunk;
 
 		if (tt->remaining_pages) {
 			tt->page_flags &= ~TTM_TT_FLAG_BACKED_UP;

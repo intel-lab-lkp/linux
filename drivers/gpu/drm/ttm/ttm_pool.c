@@ -1170,6 +1170,8 @@ static void ttm_pool_restore_abort(struct ttm_tt *tt)
  * @pool: The pool used when allocating the struct ttm_tt.
  * @tt: The struct ttm_tt.
  * @flags: Flags to govern the backup behaviour.
+ * @nr_shrunk: Pointer to where the number of pages backed up or freed is
+ * returned, also on failure.
  *
  * Back up or purge a struct ttm_tt. If @purge is true, then
  * all pages will be freed directly to the system rather than to the pool
@@ -1184,11 +1186,11 @@ static void ttm_pool_restore_abort(struct ttm_tt *tt)
  * memory resources. Backup only dips into the kernel reserves while
  * requesting writeback, and only if @flags->may_writeback is set.
  *
- * Return: Number of pages actually backed up or freed, or negative
- * error code on error.
+ * Return: 0 on success, negative error code on failure. Backup may fail
+ * after backing up some of the pages, in which case @nr_shrunk is non-zero.
  */
-long ttm_pool_backup(struct ttm_pool *pool, struct ttm_tt *tt,
-		     const struct ttm_backup_flags *flags)
+int ttm_pool_backup(struct ttm_pool *pool, struct ttm_tt *tt,
+		    const struct ttm_backup_flags *flags, pgoff_t *nr_shrunk)
 {
 	struct file *backup = tt->backup;
 	struct page *page;
@@ -1199,6 +1201,7 @@ long ttm_pool_backup(struct ttm_pool *pool, struct ttm_tt *tt,
 	pgoff_t i, j, num_pages, npages;
 	pgoff_t nr_backed;
 
+	*nr_shrunk = 0;
 	if (WARN_ON(ttm_tt_is_backed_up(tt)))
 		return -EINVAL;
 
@@ -1275,8 +1278,10 @@ long ttm_pool_backup(struct ttm_pool *pool, struct ttm_tt *tt,
 		}
 	}
 
-	if (flags->purge)
-		return shrunken;
+	if (flags->purge) {
+		*nr_shrunk = shrunken;
+		return 0;
+	}
 
 	/*
 	 * The resident pages are now cached and unmapped, which is the state
@@ -1397,7 +1402,8 @@ retry:
 		__free_pages_gpu_account(page, order, false);
 	}
 
-	return shrunken ? shrunken : ret;
+	*nr_shrunk = shrunken;
+	return ret;
 }
 
 /**

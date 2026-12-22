@@ -331,8 +331,8 @@ struct ttm_backup_flags {
 	u32 force_writeback : 1;
 };
 
-long ttm_tt_backup(struct ttm_device *bdev, struct ttm_tt *tt,
-		   const struct ttm_backup_flags flags);
+int ttm_tt_backup(struct ttm_device *bdev, struct ttm_tt *tt,
+		  const struct ttm_backup_flags flags, pgoff_t *nr_shrunk);
 
 int ttm_tt_restore(struct ttm_device *bdev, struct ttm_tt *tt,
 		   const struct ttm_operation_ctx *ctx);

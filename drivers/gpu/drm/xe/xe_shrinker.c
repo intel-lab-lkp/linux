@@ -114,8 +114,7 @@ static int __xe_shrinker_walk(struct xe_shrinker *shrinker,
 	struct xe_device *xe = shrinker->xe;
 	unsigned int mem_type;
 	bool rpm = false;
-	int ret = 0;
-	s64 lret;
+	int ret = 0, err;
 
 	for (mem_type = XE_PL_SYSTEM; mem_type <= XE_PL_TT; ++mem_type) {
 		struct ttm_resource_manager *man = ttm_manager_type(&xe->ttm, mem_type);
@@ -153,16 +152,17 @@ static int __xe_shrinker_walk(struct xe_shrinker *shrinker,
 			if (!ttm_bo_shrink_suitable(ttm_bo, ctx))
 				continue;
 
-			lret = xe_bo_shrink(ctx, ttm_bo, flags, scanned);
-			/* Like the TTM LRU walk, skip bos we can't shrink now. */
-			if (lret == -EBUSY)
-				continue;
-			if (lret < 0) {
-				ret = lret;
+			err = xe_bo_shrink(ctx, ttm_bo, flags, scanned, freed);
+			/*
+			 * Like the TTM LRU walk, skip bos we can't shrink now.
+			 * They may have been partly shrunk, so check the scan
+			 * target also when skipping.
+			 */
+			if (err && err != -EBUSY) {
+				ret = err;
 				goto out;
 			}
 
-			*freed += lret;
 			if (*scanned >= to_scan)
 				goto out;
 		}

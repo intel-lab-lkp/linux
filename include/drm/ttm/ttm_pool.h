@@ -89,8 +89,8 @@ int ttm_pool_debugfs(struct ttm_pool *pool, struct seq_file *m);
 
 void ttm_pool_drop_backed_up(struct ttm_tt *tt);
 
-long ttm_pool_backup(struct ttm_pool *pool, struct ttm_tt *ttm,
-		     const struct ttm_backup_flags *flags);
+int ttm_pool_backup(struct ttm_pool *pool, struct ttm_tt *ttm,
+		    const struct ttm_backup_flags *flags, pgoff_t *nr_shrunk);
 int ttm_pool_restore_and_alloc(struct ttm_pool *pool, struct ttm_tt *tt,
 			       const struct ttm_operation_ctx *ctx);
 

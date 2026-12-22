@@ -1502,25 +1502,25 @@ bool xe_bo_shrink_too_young(struct ttm_buffer_object *bo, unsigned long min_age)
 	return stamp && time_before(jiffies, stamp + min_age);
 }
 
-static long xe_bo_shrink_purge(struct ttm_operation_ctx *ctx,
-			       struct ttm_buffer_object *bo,
-			       unsigned long *scanned)
+static int xe_bo_shrink_purge(struct ttm_operation_ctx *ctx,
+			      struct ttm_buffer_object *bo,
+			      unsigned long *scanned, unsigned long *freed)
 {
 	struct xe_device *xe = ttm_to_xe_device(bo->bdev);
-	pgoff_t old_remaining;
-	long lret;
+	pgoff_t old_remaining, nr_shrunk;
+	int ret;
 
 	/* Fake move to system, without copying data. */
 	if (bo->resource->mem_type != XE_PL_SYSTEM) {
 		struct ttm_resource *new_resource;
 
-		lret = ttm_bo_wait_ctx(bo, ctx);
-		if (lret)
-			return lret;
+		ret = ttm_bo_wait_ctx(bo, ctx);
+		if (ret)
+			return ret;
 
-		lret = ttm_bo_mem_space(bo, &sys_placement, &new_resource, ctx);
-		if (lret)
-			return lret;
+		ret = ttm_bo_mem_space(bo, &sys_placement, &new_resource, ctx);
+		if (ret)
+			return ret;
 
 		xe_tt_unmap_sg(xe, bo->ttm);
 		ttm_bo_move_null(bo, new_resource);
@@ -1528,13 +1528,14 @@ static long xe_bo_shrink_purge(struct ttm_operation_ctx *ctx,
 
 	old_remaining = ttm_tt_remaining_pages(bo->ttm);
 	*scanned += old_remaining;
-	lret = ttm_bo_shrink(ctx, bo, (struct ttm_bo_shrink_flags)
-			     {.purge = true,
-			      .allow_move = false});
+	ret = ttm_bo_shrink(ctx, bo, (struct ttm_bo_shrink_flags)
+			    {.purge = true,
+			     .allow_move = false}, &nr_shrunk);
+	*freed += nr_shrunk;
 
 	xe_ttm_tt_account_shrunk(bo->bdev, bo->ttm, old_remaining);
 
-	return lret;
+	return ret;
 }
 
 static bool
@@ -1563,29 +1564,30 @@ xe_bo_eviction_valuable(struct ttm_buffer_object *bo, const struct ttm_place *pl
  * @flags: Flags governing the shrink behaviour.
  * @scanned: Pointer to a counter of the number of pages
  * attempted to shrink.
+ * @freed: Pointer to a counter of the number of pages shrunken or purged.
  *
  * Try to shrink- or purge a bo, and if it succeeds, unmap dma.
  * Note that we need to be able to handle also non xe bos
  * (ghost bos), but only if the struct ttm_tt is embedded in
  * a struct xe_ttm_tt. When the function attempts to shrink
  * the pages of a buffer object, The value pointed to by @scanned
- * is updated.
+ * is updated. The value pointed to by @freed is updated with the
+ * pages shrunken or purged, also on failure.
  *
- * Return: The number of pages shrunken or purged, or negative error
- * code on failure.
+ * Return: 0 on success, negative error code on failure.
  */
-long xe_bo_shrink(struct ttm_operation_ctx *ctx, struct ttm_buffer_object *bo,
-		  const struct xe_bo_shrink_flags flags,
-		  unsigned long *scanned)
+int xe_bo_shrink(struct ttm_operation_ctx *ctx, struct ttm_buffer_object *bo,
+		 const struct xe_bo_shrink_flags flags,
+		 unsigned long *scanned, unsigned long *freed)
 {
 	struct ttm_tt *tt = bo->ttm;
 	struct xe_ttm_tt *xe_tt = container_of(tt, struct xe_ttm_tt, ttm);
 	struct ttm_place place = {.mem_type = bo->resource->mem_type};
 	struct xe_bo *xe_bo = ttm_to_xe_bo(bo);
 	struct xe_device *xe = ttm_to_xe_device(bo->bdev);
-	pgoff_t old_remaining;
+	pgoff_t old_remaining, nr_shrunk;
 	bool needs_rpm;
-	long lret = 0L;
+	int ret = 0;
 
 	if (!(tt->page_flags & TTM_TT_FLAG_EXTERNAL_MAPPABLE) ||
 	    (flags.purge && !xe_tt->purgeable))
@@ -1595,16 +1597,19 @@ long xe_bo_shrink(struct ttm_operation_ctx *ctx, struct ttm_buffer_object *bo,
 		return -EBUSY;
 
 	if (!xe_bo_is_xe_bo(bo) || !xe_bo_get_unless_zero(xe_bo))
-		return xe_bo_shrink_purge(ctx, bo, scanned);
+		return xe_bo_shrink_purge(ctx, bo, scanned, freed);
 
 	if (xe_tt->purgeable) {
+		unsigned long purged = 0;
+
 		if (bo->resource->mem_type != XE_PL_SYSTEM)
-			lret = xe_bo_move_notify(xe_bo, ctx);
-		if (!lret)
-			lret = xe_bo_shrink_purge(ctx, bo, scanned);
-		if (lret > 0 && xe_bo_madv_is_dontneed(xe_bo))
+			ret = xe_bo_move_notify(xe_bo, ctx);
+		if (!ret)
+			ret = xe_bo_shrink_purge(ctx, bo, scanned, &purged);
+		if (purged && xe_bo_madv_is_dontneed(xe_bo))
 			xe_bo_set_purgeable_state(xe_bo,
 						  XE_MADV_PURGEABLE_PURGED);
+		*freed += purged;
 		goto out_unref;
 	}
 
@@ -1616,11 +1621,13 @@ long xe_bo_shrink(struct ttm_operation_ctx *ctx, struct ttm_buffer_object *bo,
 
 	old_remaining = ttm_tt_remaining_pages(tt);
 	*scanned += old_remaining;
-	lret = ttm_bo_shrink(ctx, bo, (struct ttm_bo_shrink_flags)
-			     {.purge = false,
-			      .allow_move = true,
-			      .may_writeback = flags.may_writeback,
-			      .force_writeback = flags.force_writeback});
+	ret = ttm_bo_shrink(ctx, bo, (struct ttm_bo_shrink_flags)
+			    {.purge = false,
+			     .allow_move = true,
+			     .may_writeback = flags.may_writeback,
+			     .force_writeback = flags.force_writeback},
+			    &nr_shrunk);
+	*freed += nr_shrunk;
 	if (needs_rpm)
 		xe_pm_runtime_put(xe);
 
@@ -1629,7 +1636,7 @@ long xe_bo_shrink(struct ttm_operation_ctx *ctx, struct ttm_buffer_object *bo,
 out_unref:
 	xe_bo_put(xe_bo);
 
-	return lret;
+	return ret;
 }
 
 /**

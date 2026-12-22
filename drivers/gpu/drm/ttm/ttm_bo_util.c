@@ -1097,16 +1097,19 @@ EXPORT_SYMBOL(ttm_bo_lru_cursor_first);
  * @ctx: The struct ttm_operation_ctx used for the shrinking operation.
  * @bo: The buffer object.
  * @flags: Flags governing the shrinking behaviour.
+ * @nr_shrunk: Pointer to where the number of pages shrunken or purged is
+ * returned, also on failure.
  *
  * The function uses the ttm_tt_back_up functionality to back up or
  * purge a struct ttm_tt. If the bo is not in system, it's first
  * moved there.
  *
- * Return: The number of pages shrunken or purged, or
- * negative error code on failure.
+ * Return: 0 on success, negative error code on failure. Shrinking may
+ * fail after shrinking some of the pages, in which case @nr_shrunk is
+ * non-zero.
  */
-long ttm_bo_shrink(struct ttm_operation_ctx *ctx, struct ttm_buffer_object *bo,
-		   const struct ttm_bo_shrink_flags flags)
+int ttm_bo_shrink(struct ttm_operation_ctx *ctx, struct ttm_buffer_object *bo,
+		  const struct ttm_bo_shrink_flags flags, pgoff_t *nr_shrunk)
 {
 	static const struct ttm_place sys_placement_flags = {
 		.fpfn = 0,
@@ -1119,12 +1122,13 @@ long ttm_bo_shrink(struct ttm_operation_ctx *ctx, struct ttm_buffer_object *bo,
 		.placement = &sys_placement_flags,
 	};
 	struct ttm_device *bdev = bo->bdev;
-	long lret;
+	int ret;
 
+	*nr_shrunk = 0;
 	dma_resv_assert_held(bo->base.resv);
 
 	if (flags.allow_move && bo->resource->mem_type != TTM_PL_SYSTEM) {
-		int ret = ttm_bo_validate(bo, &sys_placement, ctx);
+		ret = ttm_bo_validate(bo, &sys_placement, ctx);
 
 		/* Consider -ENOMEM and -ENOSPC non-fatal. */
 		if (ret) {
@@ -1135,26 +1139,27 @@ long ttm_bo_shrink(struct ttm_operation_ctx *ctx, struct ttm_buffer_object *bo,
 	}
 
 	ttm_bo_unmap_virtual(bo);
-	lret = ttm_bo_wait_ctx(bo, ctx);
-	if (lret < 0)
-		return lret;
+	ret = ttm_bo_wait_ctx(bo, ctx);
+	if (ret)
+		return ret;
 
-	lret = ttm_tt_backup(bdev, bo->ttm, (struct ttm_backup_flags)
-			     {.purge = flags.purge,
-			      .may_writeback = flags.may_writeback,
-			      .force_writeback = flags.force_writeback});
+	ret = ttm_tt_backup(bdev, bo->ttm, (struct ttm_backup_flags)
+			    {.purge = flags.purge,
+			     .may_writeback = flags.may_writeback,
+			     .force_writeback = flags.force_writeback},
+			    nr_shrunk);
 
-	if (lret > 0 && !ttm_tt_is_partial(bo->ttm)) {
+	if (*nr_shrunk && !ttm_tt_is_partial(bo->ttm)) {
 		spin_lock(&bdev->lru_lock);
 		ttm_resource_del_bulk_move_unevictable(bo->resource, bo);
 		ttm_resource_move_to_lru_tail(bo->resource);
 		spin_unlock(&bdev->lru_lock);
 	}
 
-	if (lret < 0 && lret != -EINTR)
+	if (ret && ret != -EINTR)
 		return -EBUSY;
 
-	return lret;
+	return ret;
 }
 EXPORT_SYMBOL(ttm_bo_shrink);
 
