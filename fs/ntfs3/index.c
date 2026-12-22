@@ -1045,8 +1045,9 @@ struct INDEX_ROOT *indx_get_root(struct ntfs_index *indx, struct ntfs_inode *ni,
 
 	/* length check */
 	if (root &&
-	    offsetof(struct INDEX_ROOT, ihdr) + le32_to_cpu(root->ihdr.used) >
-		    le32_to_cpu(a->res.data_size)) {
+	    le32_to_cpu(root->ihdr.used) >
+		    le32_to_cpu(a->res.data_size) -
+			    offsetof(struct INDEX_ROOT, ihdr)) {
 		return NULL;
 	}
 

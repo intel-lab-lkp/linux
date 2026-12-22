@@ -420,12 +420,12 @@ static int ntfs_read_hdr(struct ntfs_sb_info *sbi, struct ntfs_inode *ni,
 	u32 off = le32_to_cpu(hdr->de_off);
 
 	for (;; off += e_size) {
-		if (off + sizeof(struct NTFS_DE) > end)
+		if (off > end || end - off < sizeof(struct NTFS_DE))
 			return -EINVAL;
 
 		e = Add2Ptr(hdr, off);
 		e_size = le16_to_cpu(e->size);
-		if (e_size < sizeof(struct NTFS_DE) || off + e_size > end)
+		if (e_size < sizeof(struct NTFS_DE) || e_size > end - off)
 			return -EINVAL;
 
 		if (de_is_last(e))
@@ -690,11 +690,12 @@ static int ntfs_dir_count(struct inode *dir, bool *is_empty, size_t *dirs,
 		end = le32_to_cpu(hdr->used);
 		off = le32_to_cpu(hdr->de_off);
 
-		for (; off + sizeof(struct NTFS_DE) <= end; off += e_size) {
+		for (; off <= end && end - off >= sizeof(struct NTFS_DE);
+		     off += e_size) {
 			e = Add2Ptr(hdr, off);
 			e_size = le16_to_cpu(e->size);
 			if (e_size < sizeof(struct NTFS_DE) ||
-			    off + e_size > end) {
+			    e_size > end - off) {
 				/* Looks like corruption. */
 				break;
 			}
