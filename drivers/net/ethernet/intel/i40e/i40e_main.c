@@ -6959,6 +6959,7 @@ int i40e_hw_dcb_config(struct i40e_pf *pf, struct i40e_dcbx_config *new_cfg)
 	struct i40e_hw *hw = &pf->hw;
 	u8 num_ports = hw->num_ports;
 	bool need_reconfig;
+	bool reset = false;
 	int ret = -EINVAL;
 	u8 lltc_map = 0;
 	u8 tc_map = 0;
@@ -7022,12 +7023,6 @@ int i40e_hw_dcb_config(struct i40e_pf *pf, struct i40e_dcbx_config *new_cfg)
 			clear_bit(__I40E_PORT_SUSPENDED, pf->state);
 			goto err;
 		}
-
-		/* Enable DCB tagging only when more than one TC */
-		if (new_numtc > 1)
-			set_bit(I40E_FLAG_DCB_ENA, pf->flags);
-		else
-			clear_bit(I40E_FLAG_DCB_ENA, pf->flags);
 	}
 
 	/* Configure Port ETS Tx Scheduler */
@@ -7079,23 +7074,40 @@ int i40e_hw_dcb_config(struct i40e_pf *pf, struct i40e_dcbx_config *new_cfg)
 		dev_info(&pf->pdev->dev,
 			 "DCB Updated failed, err %pe aq_err %s\n",
 			 ERR_PTR(ret), libie_aq_str(pf->hw.aq.asq_last_status));
+		reset = true;
 		goto out;
 	}
 
 	/* Update the port DCBx configuration */
 	*old_cfg = *new_cfg;
 
+	/* Enable DCB tagging only when more than one TC */
+	if (need_reconfig) {
+		if (new_numtc > 1)
+			set_bit(I40E_FLAG_DCB_ENA, pf->flags);
+		else
+			clear_bit(I40E_FLAG_DCB_ENA, pf->flags);
+	}
+
 	/* Changes in configuration update VEB/VSI */
 	i40e_dcb_reconfigure(pf);
 out:
 	/* Re-start the VSIs if disabled */
 	if (need_reconfig) {
+		int cfg_ret = ret;
+
 		ret = i40e_resume_port_tx(pf);
 
 		clear_bit(__I40E_PORT_SUSPENDED, pf->state);
 		/* In case of error no point in resuming VSIs */
 		if (ret)
 			goto err;
+
+		/* The PF reset restarts the VSIs */
+		if (reset) {
+			ret = cfg_ret;
+			goto err;
+		}
 
 		/* Wait for the PF's queues to be disabled */
 		ret = i40e_pf_wait_queues_disabled(pf);
@@ -7109,12 +7121,22 @@ out:
 			set_bit(__I40E_CLIENT_SERVICE_REQUESTED, pf->state);
 			set_bit(__I40E_CLIENT_L2_CHANGE, pf->state);
 		}
+		/* The new configuration was not programmed: report it */
+		if (cfg_ret) {
+			ret = cfg_ret;
+			goto err;
+		}
 		/* registers are set, lets apply */
 		if (test_bit(I40E_HW_CAP_USE_SET_LLDP_MIB, pf->hw.caps))
 			ret = i40e_hw_set_dcb_config(pf, new_cfg);
 	}
 
 err:
+	/* Part of the new configuration is in use: go back to the default */
+	if (reset) {
+		set_bit(__I40E_PF_RESET_REQUESTED, pf->state);
+		i40e_service_event_schedule(pf);
+	}
 	return ret;
 }
 
