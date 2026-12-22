@@ -870,6 +870,12 @@ static int rt766_sdca_probe(struct snd_soc_component *component)
 
 	rt766->component = component;
 
+	ret = sdw_slave_wait_for_init(rt766->slave, 5000);
+	if (ret) {
+		dev_err(dev, "%s: peripheral not initialized: %d\n", __func__, ret);
+		return ret;
+	}
+
 	ret = pm_runtime_resume(component->dev);
 	if (ret < 0 && ret != -EACCES)
 		return ret;
