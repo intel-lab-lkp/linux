@@ -226,6 +226,8 @@ struct netvsc_device *netvsc_device_add(struct hv_device *device,
 					const struct netvsc_device_info *info);
 int netvsc_alloc_recv_comp_ring(struct netvsc_device *net_device, u32 q_idx);
 void netvsc_device_remove(struct hv_device *device);
+void netvsc_subchannel_fallback(struct net_device *ndev,
+				struct netvsc_device *nvdev);
 int netvsc_send(struct net_device *net,
 		struct hv_netvsc_packet *packet,
 		struct rndis_message *rndis_msg,
@@ -1199,10 +1201,12 @@ struct netvsc_device {
 
 	u32 max_chn;
 	u32 num_chn;
+	u32 num_napi;	/* Registered NAPI entries, including the primary. */
 
 	u32 netvsc_gso_max_size;
 
 	atomic_t open_chn;
+	atomic_t open_chn_ok;
 	struct work_struct subchan_work;
 	wait_queue_head_t subchan_open;
 

@@ -93,6 +93,26 @@ again:
 	return 0;
 }
 
+void netvsc_subchannel_fallback(struct net_device *ndev,
+				struct netvsc_device *nvdev)
+{
+	int i;
+
+	vmbus_set_sc_create_callback(nvdev->chan_table[0].channel, NULL);
+	for (i = 1; i < nvdev->num_napi; i++) {
+		struct netvsc_channel *nvchan = &nvdev->chan_table[i];
+
+		netif_queue_set_napi(ndev, i, NETDEV_QUEUE_TYPE_TX, NULL);
+		netif_queue_set_napi(ndev, i, NETDEV_QUEUE_TYPE_RX, NULL);
+		netvsc_napi_disable(nvchan);
+		netif_napi_del(&nvchan->napi);
+	}
+
+	nvdev->num_napi = 1;
+	nvdev->max_chn = 1;
+	nvdev->num_chn = 1;
+}
+
 /* Worker to setup sub channels on initial setup
  * Initial hotplug event occurs in softirq context
  * and can't wait for channels.
@@ -102,7 +122,7 @@ static void netvsc_subchan_work(struct work_struct *w)
 	struct netvsc_device *nvdev =
 		container_of(w, struct netvsc_device, subchan_work);
 	struct rndis_device *rdev;
-	int i, ret;
+	int ret;
 
 	/* Avoid deadlock with device removal already under RTNL */
 	if (!rtnl_trylock()) {
@@ -113,23 +133,10 @@ static void netvsc_subchan_work(struct work_struct *w)
 	rdev = nvdev->extension;
 	if (rdev) {
 		ret = rndis_set_subchannel(rdev->ndev, nvdev, NULL);
-		if (ret == 0) {
+		if (!ret)
 			netif_device_attach(rdev->ndev);
-		} else {
-			/* fallback to only primary channel */
-			vmbus_set_sc_create_callback(nvdev->chan_table[0].channel,
-						     NULL);
-			for (i = 1; i < nvdev->num_chn; i++) {
-				struct netvsc_channel *nvchan =
-					&nvdev->chan_table[i];
-
-				netvsc_napi_disable(nvchan);
-				netif_napi_del(&nvchan->napi);
-			}
-
-			nvdev->max_chn = 1;
-			nvdev->num_chn = 1;
-		}
+		else
+			netvsc_subchannel_fallback(rdev->ndev, nvdev);
 	}
 
 	rtnl_unlock();
@@ -739,7 +746,7 @@ void netvsc_device_remove(struct hv_device *device)
 	vmbus_set_sc_create_callback(device->channel, NULL);
 
 	/* Disable NAPI and disassociate its context from the device. */
-	for (i = 0; i < net_device->num_chn; i++) {
+	for (i = 0; i < net_device->num_napi; i++) {
 		struct netvsc_channel *nvchan = &net_device->chan_table[i];
 
 		/* See also vmbus_reset_channel_cb(). */
@@ -748,9 +755,9 @@ void netvsc_device_remove(struct hv_device *device)
 					     NULL);
 			netif_queue_set_napi(ndev, i, NETDEV_QUEUE_TYPE_RX,
 					     NULL);
-			netvsc_napi_disable(nvchan);
 		}
 
+		netvsc_napi_disable(nvchan);
 		netif_napi_del(&nvchan->napi);
 	}
 
@@ -1844,6 +1851,7 @@ struct netvsc_device *netvsc_device_add(struct hv_device *device,
 
 	/* Enable NAPI handler before init callbacks */
 	netif_napi_add(ndev, &net_device->chan_table[0].napi, netvsc_poll);
+	net_device->num_napi = 1;
 	napi_enable(&net_device->chan_table[0].napi);
 	net_device->chan_table[0].napi_enabled = true;
 	netif_queue_set_napi(ndev, 0, NETDEV_QUEUE_TYPE_RX,

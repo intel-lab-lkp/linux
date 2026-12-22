@@ -1034,9 +1034,13 @@ static int netvsc_attach(struct net_device *ndev,
 
 		/* if unavailable, just proceed with one queue */
 		if (ret) {
-			vmbus_set_sc_create_callback(hdev->channel, NULL);
-			nvdev->max_chn = 1;
-			nvdev->num_chn = 1;
+			netvsc_subchannel_fallback(ndev, nvdev);
+			ret = netif_set_real_num_queues(ndev, 1, 1);
+			if (ret) {
+				netdev_err(ndev, "failed to set fallback queue counts: %d\n",
+					   ret);
+				goto err1;
+			}
 		}
 	}
 
