@@ -144,6 +144,7 @@ static void nft_exthdr_ipv4_eval(const struct nft_expr *expr,
 	u32 *dest = &regs->data[priv->dreg];
 	struct sk_buff *skb = pkt->skb;
 	unsigned int offset;
+	u8 optlen;
 	int err;
 
 	if (skb->protocol != htons(ETH_P_IP))
@@ -156,6 +157,11 @@ static void nft_exthdr_ipv4_eval(const struct nft_expr *expr,
 	} else if (err < 0) {
 		goto err;
 	}
+
+	if (skb_copy_bits(skb, offset + 1, &optlen, sizeof(optlen)) < 0 ||
+	    priv->offset + priv->len > optlen)
+		goto err;
+
 	offset += priv->offset;
 
 	if (nft_skb_copy_to_reg(pkt->skb, offset, dest, priv->len) < 0)
