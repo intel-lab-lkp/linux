@@ -7013,18 +7013,21 @@ int i40e_hw_dcb_config(struct i40e_pf *pf, struct i40e_dcbx_config *new_cfg)
 	 * and suspend port tx
 	 */
 	if (need_reconfig) {
+		set_bit(__I40E_PORT_SUSPENDED, pf->state);
+		/* Reconfiguration needed quiesce all VSIs */
+		i40e_pf_quiesce_all_vsi(pf);
+		ret = i40e_suspend_port_tx(pf);
+		if (ret) {
+			/* The scheduled PF reset recovers the port */
+			clear_bit(__I40E_PORT_SUSPENDED, pf->state);
+			goto err;
+		}
+
 		/* Enable DCB tagging only when more than one TC */
 		if (new_numtc > 1)
 			set_bit(I40E_FLAG_DCB_ENA, pf->flags);
 		else
 			clear_bit(I40E_FLAG_DCB_ENA, pf->flags);
-
-		set_bit(__I40E_PORT_SUSPENDED, pf->state);
-		/* Reconfiguration needed quiesce all VSIs */
-		i40e_pf_quiesce_all_vsi(pf);
-		ret = i40e_suspend_port_tx(pf);
-		if (ret)
-			goto err;
 	}
 
 	/* Configure Port ETS Tx Scheduler */
