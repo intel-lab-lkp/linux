@@ -36,7 +36,7 @@ mdio@26000 {
 	#address-cells = <1>;
 	#size-cells = <0>;
 	compatible = "fsl,etsec2-tbi";
-	reg = <0x26000 0x1000 0xb1030 0x4>;
+	reg = <0x26000 0x1000 0xb2030 0x4>;
 };
 
 ethernet@b2000 {
