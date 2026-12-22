@@ -1882,7 +1882,6 @@ struct ext4_sb_info {
 	struct buffer_head *s_fc_bh;
 	struct ext4_fc_stats s_fc_stats;
 	struct ext4_fc_snap_stats s_fc_snap_stats;
-	tid_t s_fc_ineligible_tid;
 #ifdef CONFIG_EXT4_DEBUG
 	int s_fc_debug_max_replay;
 #endif
@@ -1975,7 +1974,6 @@ static inline int ext4_get_resgid(struct ext4_super_block *es)
  */
 enum {
 	EXT4_MF_MNTDIR_SAMPLED,
-	EXT4_MF_FC_INELIGIBLE,	/* Fast commit ineligible */
 	EXT4_MF_JOURNAL_DESTROY	/* Journal is in process of destroying */
 };
 
@@ -3140,6 +3138,7 @@ void ext4_fc_init(struct super_block *sb, journal_t *journal);
 void ext4_fc_init_inode(struct inode *inode);
 void ext4_fc_track_range(handle_t *handle, struct inode *inode, ext4_lblk_t start,
 			 ext4_lblk_t end);
+bool ext4_fc_handle_eligible(struct super_block *sb, handle_t *handle);
 void __ext4_fc_track_unlink(handle_t *handle, struct inode *inode,
 	struct dentry *dentry);
 void __ext4_fc_track_link(handle_t *handle, struct inode *inode,
@@ -3153,6 +3152,7 @@ void ext4_fc_track_create(handle_t *handle, struct dentry *dentry);
 void ext4_fc_track_inode(handle_t *handle, struct inode *inode);
 void ext4_fc_mark_ineligible(struct super_block *sb, int reason, handle_t *handle);
 void ext4_fc_del(struct inode *inode);
+void ext4_fc_del_evict(struct inode *inode);
 bool ext4_fc_replay_check_excluded(struct super_block *sb, ext4_fsblk_t block);
 void ext4_fc_replay_cleanup(struct super_block *sb);
 int ext4_fc_commit(journal_t *journal, tid_t commit_tid);
@@ -3164,7 +3164,6 @@ int ext4_fc_record_regions(struct super_block *sb, int ino,
 #if IS_ENABLED(CONFIG_EXT4_KUNIT_TESTS)
 void ext4_fc_set_snap_err_test(int *snap_err, int err);
 bool ext4_fc_disabled_test(struct super_block *sb);
-bool ext4_fc_eligible_test(struct super_block *sb);
 void ext4_fc_snap_stats_update_max_test(atomic64_t *stat, u64 value);
 void ext4_fc_wake_inode_state_test(struct inode *inode, int bit);
 u8 *ext4_fc_reserve_space_test(struct super_block *sb, int len, u32 *crc);
@@ -3284,6 +3283,7 @@ extern u32  ext4_dio_alignment(struct inode *inode);
 extern int  ext4_getattr(const struct mnt_idmap *, const struct path *,
 			 struct kstat *, u32, unsigned int);
 extern void ext4_evict_inode(struct inode *);
+void __ext4_clear_inode(struct inode *inode, bool mark_fc_ineligible);
 extern void ext4_clear_inode(struct inode *);
 extern int  ext4_file_getattr(const struct mnt_idmap *, const struct path *,
 			      struct kstat *, u32, unsigned int);

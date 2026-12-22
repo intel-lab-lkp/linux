@@ -229,11 +229,11 @@ static bool ext4_fc_disabled(struct super_block *sb)
 		(EXT4_SB(sb)->s_mount_state & EXT4_FC_REPLAY));
 }
 
-static bool ext4_fc_eligible(struct super_block *sb)
+bool ext4_fc_handle_eligible(struct super_block *sb, handle_t *handle)
 {
-	return !ext4_fc_disabled(sb) &&
-		!(ext4_test_mount_flag(sb, EXT4_MF_FC_INELIGIBLE));
+	return !ext4_fc_disabled(sb) && !jbd2_fc_handle_ineligible(handle);
 }
+EXPORT_SYMBOL_FOR_EXT4_TEST(ext4_fc_handle_eligible);
 
 /*
  * Wait for an inode fast-commit state bit to clear while dropping the
@@ -283,7 +283,7 @@ static void ext4_fc_snap_stats_update_max(atomic64_t *stat, u64 value)
  * Remove inode from fast commit list. If the inode is being committed
  * we wait until inode commit is done.
  */
-void ext4_fc_del(struct inode *inode)
+static void __ext4_fc_del(struct inode *inode, bool mark_ineligible)
 {
 	struct ext4_inode_info *ei = EXT4_I(inode);
 	struct ext4_fc_dentry_update *fc_dentry;
@@ -316,6 +316,22 @@ void ext4_fc_del(struct inode *inode)
 					 &alloc_ctx);
 	}
 
+	/*
+	 * Re-check after waiting: the completed commit may already have
+	 * removed this inode from both queues.  When dropping a linked inode
+	 * that still has pending fast commit state, mark the journal
+	 * ineligible under s_fc_lock before unlinking so a concurrent fast
+	 * commit rechecking under s_fc_lock cannot miss the mark.
+	 */
+	if (list_empty(&ei->i_fc_list) && list_empty(&ei->i_fc_dilist)) {
+		ext4_fc_free_inode_snap(inode);
+		ext4_fc_unlock(inode->i_sb, alloc_ctx);
+		return;
+	}
+	if (mark_ineligible)
+		ext4_fc_mark_ineligible(inode->i_sb, EXT4_FC_REASON_NOMEM,
+					NULL);
+
 	ext4_fc_free_inode_snap(inode);
 	list_del_init(&ei->i_fc_list);
 
@@ -342,40 +358,34 @@ void ext4_fc_del(struct inode *inode)
 	kmem_cache_free(ext4_fc_dentry_cachep, fc_dentry);
 }
 
+void ext4_fc_del(struct inode *inode)
+{
+	__ext4_fc_del(inode, false);
+}
+
+void ext4_fc_del_evict(struct inode *inode)
+{
+	__ext4_fc_del(inode, true);
+}
+
 /*
- * Mark file system as fast commit ineligible, and record latest
- * ineligible transaction tid. This means until the recorded
- * transaction, commit operation would result in a full jbd2 commit.
+ * Mark the handle's transaction (or the running/next transaction if handle is
+ * NULL) as fast commit ineligible.  Ineligibility is stored on the jbd2
+ * transaction and never cleared, so subsequent transactions remain eligible
+ * while an older ineligible transaction commits.
  */
 void ext4_fc_mark_ineligible(struct super_block *sb, int reason, handle_t *handle)
 {
 	struct ext4_sb_info *sbi = EXT4_SB(sb);
-	tid_t tid;
-	bool has_transaction = true;
-	bool is_ineligible;
-	int alloc_ctx;
 
 	if (ext4_fc_disabled(sb))
 		return;
+	if (!IS_ERR_OR_NULL(handle) && unlikely(handle->h_invalid))
+		return;
 
-	if (!IS_ERR_OR_NULL(handle))
-		tid = handle->h_transaction->t_tid;
-	else {
-		read_lock(&sbi->s_journal->j_state_lock);
-		if (sbi->s_journal->j_running_transaction)
-			tid = sbi->s_journal->j_running_transaction->t_tid;
-		else
-			has_transaction = false;
-		read_unlock(&sbi->s_journal->j_state_lock);
-	}
-	alloc_ctx = ext4_fc_lock(sb);
-	is_ineligible = ext4_test_mount_flag(sb, EXT4_MF_FC_INELIGIBLE);
-	if (has_transaction && (!is_ineligible || tid_gt(tid, sbi->s_fc_ineligible_tid)))
-		sbi->s_fc_ineligible_tid = tid;
-	ext4_set_mount_flag(sb, EXT4_MF_FC_INELIGIBLE);
-	ext4_fc_unlock(sb, alloc_ctx);
-	WARN_ON(reason >= EXT4_FC_REASON_MAX);
-	sbi->s_fc_stats.fc_ineligible_reason_count[reason]++;
+	jbd2_fc_mark_ineligible(sbi->s_journal, handle);
+	if (!WARN_ON_ONCE((unsigned int)reason >= EXT4_FC_REASON_MAX))
+		atomic_inc(&sbi->s_fc_stats.fc_ineligible_reason_count[reason]);
 }
 
 /*
@@ -464,6 +474,7 @@ static int __track_dentry_update(handle_t *handle, struct inode *inode,
 	node->fcd_op = dentry_update->op;
 	node->fcd_parent = dir->i_ino;
 	node->fcd_ino = inode->i_ino;
+	node->fcd_tid = handle->h_transaction->t_tid;
 	take_dentry_name_snapshot(&node->fcd_name, dentry);
 	INIT_LIST_HEAD(&node->fcd_dilist);
 	INIT_LIST_HEAD(&node->fcd_list);
@@ -511,7 +522,7 @@ void ext4_fc_track_unlink(handle_t *handle, struct dentry *dentry)
 {
 	struct inode *inode = d_inode(dentry);
 
-	if (ext4_fc_eligible(inode->i_sb))
+	if (ext4_fc_handle_eligible(inode->i_sb, handle))
 		__ext4_fc_track_unlink(handle, inode, dentry);
 }
 
@@ -532,7 +543,7 @@ void __ext4_fc_track_link(handle_t *handle,
 void ext4_fc_track_link(handle_t *handle, struct inode *inode,
 			struct dentry *dentry)
 {
-	if (ext4_fc_eligible(inode->i_sb))
+	if (ext4_fc_handle_eligible(inode->i_sb, handle))
 		__ext4_fc_track_link(handle, inode, dentry);
 }
 
@@ -554,7 +565,7 @@ void ext4_fc_track_create(handle_t *handle, struct dentry *dentry)
 {
 	struct inode *inode = d_inode(dentry);
 
-	if (ext4_fc_eligible(inode->i_sb))
+	if (ext4_fc_handle_eligible(inode->i_sb, handle))
 		__ext4_fc_track_create(handle, inode, dentry);
 }
 
@@ -583,7 +594,7 @@ void ext4_fc_track_inode(handle_t *handle, struct inode *inode)
 		return;
 	}
 
-	if (!ext4_fc_eligible(inode->i_sb))
+	if (!ext4_fc_handle_eligible(inode->i_sb, handle))
 		return;
 
 	/*
@@ -643,7 +654,7 @@ void ext4_fc_track_range(handle_t *handle, struct inode *inode, ext4_lblk_t star
 	if (S_ISDIR(inode->i_mode))
 		return;
 
-	if (!ext4_fc_eligible(inode->i_sb))
+	if (!ext4_fc_handle_eligible(inode->i_sb, handle))
 		return;
 
 	if (ext4_has_inline_data(inode)) {
@@ -1262,14 +1273,28 @@ static int ext4_fc_snapshot_inodes(journal_t *journal, struct inode **inodes,
 	int alloc_ctx;
 
 	alloc_ctx = ext4_fc_lock(sb);
+	/*
+	 * Recheck ineligibility under s_fc_lock before setting
+	 * EXT4_STATE_FC_COMMITTING.  Handleless eviction calls
+	 * ext4_fc_del_evict(), which marks the journal ineligible and unlinks
+	 * pending inode / create-only entries under s_fc_lock; sharing
+	 * s_fc_lock ensures either we observe the mark and cancel, or
+	 * ext4_fc_del_evict() sees EXT4_STATE_FC_COMMITTING and waits.
+	 */
+	if (jbd2_fc_journal_ineligible(journal)) {
+		ret = -ECANCELED;
+		goto unlock;
+	}
 	list_for_each_entry(iter, &sbi->s_fc_q[FC_Q_MAIN], i_fc_list) {
 		if (i >= inodes_size) {
 			atomic64_inc(&sbi->s_fc_snap_stats.snap_fail_inodes_cap);
 			ext4_fc_set_snap_err(snap_err,
 					     EXT4_FC_SNAP_ERR_INODES_CAP);
 			ret = -E2BIG;
-			goto unlock;
+			goto clear_committing;
 		}
+		ext4_set_inode_state(&iter->vfs_inode,
+				     EXT4_STATE_FC_COMMITTING);
 		inodes[i++] = &iter->vfs_inode;
 	}
 
@@ -1286,27 +1311,37 @@ static int ext4_fc_snapshot_inodes(journal_t *journal, struct inode **inodes,
 		ei = list_first_entry(&fc_dentry->fcd_dilist,
 				      struct ext4_inode_info, i_fc_dilist);
 		inode = &ei->vfs_inode;
-		if (!list_empty(&ei->i_fc_list))
+		/*
+		 * Inodes already on s_fc_q[FC_Q_MAIN] were marked
+		 * EXT4_STATE_FC_COMMITTING above.  If an inode is not marked
+		 * yet but still has a non-empty i_fc_list, it is queued on
+		 * s_fc_q[FC_Q_STAGING], so ext4_fc_flush_data() did not flush
+		 * its ordered data; fall back to a full commit rather than
+		 * skipping pinning or committing unflushed data ranges.
+		 */
+		if (ext4_test_inode_state(inode, EXT4_STATE_FC_COMMITTING))
 			continue;
+		if (!list_empty(&ei->i_fc_list)) {
+			ret = -EAGAIN;
+			goto clear_committing;
+		}
 
 		if (i >= inodes_size) {
 			atomic64_inc(&sbi->s_fc_snap_stats.snap_fail_inodes_cap);
 			ext4_fc_set_snap_err(snap_err,
 					     EXT4_FC_SNAP_ERR_INODES_CAP);
 			ret = -E2BIG;
-			goto unlock;
+			goto clear_committing;
 		}
-		/*
-		 * Create-only inodes may only be referenced via fcd_dilist and
-		 * not appear on s_fc_q[MAIN]. They may hit the last iput while
-		 * we are snapshotting, but inode eviction calls ext4_fc_del(),
-		 * which waits for FC_COMMITTING to clear. Mark them FC_COMMITTING
-		 * so the inode stays pinned and the snapshot stays valid until
-		 * ext4_fc_cleanup().
-		 */
 		ext4_set_inode_state(inode, EXT4_STATE_FC_COMMITTING);
 		inodes[i++] = inode;
 	}
+	goto unlock;
+
+clear_committing:
+	/* s_fc_lock was never dropped, so no waiter observed FC_COMMITTING. */
+	for (idx = 0; idx < i; idx++)
+		ext4_clear_inode_state(inodes[idx], EXT4_STATE_FC_COMMITTING);
 unlock:
 	ext4_fc_unlock(sb, alloc_ctx);
 
@@ -1402,7 +1437,7 @@ static int ext4_fc_perform_commit(journal_t *journal, tid_t commit_tid)
 		return ret;
 	}
 
-	/* Step 4: Mark all inodes as being committed. */
+	/* Step 4: Mark all inodes as being committed and snapshot them. */
 	jbd2_journal_lock_updates(journal);
 	lock_start = ktime_get();
 	/*
@@ -1411,13 +1446,6 @@ static int ext4_fc_perform_commit(journal_t *journal, tid_t commit_tid)
 	 * window so log writing can consume only stable snapshots without
 	 * doing logical-to-physical mapping.
 	 */
-	alloc_ctx = ext4_fc_lock(sb);
-	list_for_each_entry(iter, &sbi->s_fc_q[FC_Q_MAIN], i_fc_list) {
-		ext4_set_inode_state(&iter->vfs_inode,
-				     EXT4_STATE_FC_COMMITTING);
-	}
-	ext4_fc_unlock(sb, alloc_ctx);
-
 	ret = ext4_fc_snapshot_inodes(journal, inodes, inodes_size,
 				      &snap_inodes, &snap_ranges, &snap_err);
 	jbd2_journal_unlock_updates(journal);
@@ -1624,7 +1652,7 @@ int ext4_fc_commit(journal_t *journal, tid_t commit_tid)
 	 * After establishing journal barrier via jbd2_fc_begin_commit(), check
 	 * if we are fast commit ineligible.
 	 */
-	if (ext4_test_mount_flag(sb, EXT4_MF_FC_INELIGIBLE)) {
+	if (jbd2_fc_journal_ineligible(journal)) {
 		status = EXT4_FC_STATUS_INELIGIBLE;
 		goto fallback;
 	}
@@ -1763,18 +1791,55 @@ static void ext4_fc_cleanup(journal_t *journal, int full, tid_t tid)
 		kmem_cache_free(ext4_fc_dentry_cachep, fc_dentry);
 	}
 
+	if (full) {
+		struct ext4_fc_dentry_update *tmp_dentry;
+		struct ext4_inode_info *tmp_ei;
+
+		/*
+		 * Drop staging dentry and inode updates belonging to
+		 * transactions already covered by this full commit (queued
+		 * after JBD2_FULL_COMMIT_ONGOING was set, before handles
+		 * drained) so a later eligible fast commit cannot replay stale
+		 * updates from an ineligible transaction.
+		 *
+		 * Filtering s_fc_q[FC_Q_STAGING] by ei->i_sync_tid matches the
+		 * FC_Q_MAIN loop above: ext4_fc_track_template() writes
+		 * ei->i_sync_tid under ei->i_fc_lock before enqueueing, and
+		 * ext4_update_inode_fsync_trans() only advances it
+		 * monotonically to newer transactions after
+		 * jbd2_journal_wait_updates() drains the committing one, so a
+		 * newer transaction's update is never dropped.
+		 */
+		list_for_each_entry_safe(fc_dentry, tmp_dentry,
+					 &sbi->s_fc_dentry_q[FC_Q_STAGING],
+					 fcd_list) {
+			if (!tid_geq(tid, fc_dentry->fcd_tid))
+				continue;
+			list_del_init(&fc_dentry->fcd_list);
+			list_del_init(&fc_dentry->fcd_dilist);
+			release_dentry_name_snapshot(&fc_dentry->fcd_name);
+			kmem_cache_free(ext4_fc_dentry_cachep, fc_dentry);
+		}
+		list_for_each_entry_safe(ei, tmp_ei, &sbi->s_fc_q[FC_Q_STAGING],
+					 i_fc_list) {
+			bool drop;
+
+			spin_lock(&ei->i_fc_lock);
+			/* i_sync_tid only advances monotonically; see above. */
+			drop = tid_geq(tid, data_race(READ_ONCE(ei->i_sync_tid)));
+			if (drop)
+				ext4_fc_reset_inode(&ei->vfs_inode);
+			spin_unlock(&ei->i_fc_lock);
+			if (drop)
+				list_del_init(&ei->i_fc_list);
+		}
+		sbi->s_fc_bytes = 0;
+	}
+
 	list_splice_init(&sbi->s_fc_dentry_q[FC_Q_STAGING],
 				&sbi->s_fc_dentry_q[FC_Q_MAIN]);
 	list_splice_init(&sbi->s_fc_q[FC_Q_STAGING],
 				&sbi->s_fc_q[FC_Q_MAIN]);
-
-	if (tid_geq(tid, sbi->s_fc_ineligible_tid)) {
-		sbi->s_fc_ineligible_tid = 0;
-		ext4_clear_mount_flag(sb, EXT4_MF_FC_INELIGIBLE);
-	}
-
-	if (full)
-		sbi->s_fc_bytes = 0;
 
 	/*
 	 * Clear the ongoing commit flag while still holding s_fc_lock so no
@@ -2773,7 +2838,7 @@ int ext4_fc_info_show(struct seq_file *seq, void *v)
 	seq_puts(seq, "Ineligible reasons:\n");
 	for (i = 0; i < EXT4_FC_REASON_MAX; i++)
 		seq_printf(seq, "\"%s\":\t%d\n", fc_ineligible_reasons[i],
-			stats->fc_ineligible_reason_count[i]);
+			atomic_read(&stats->fc_ineligible_reason_count[i]));
 
 	seq_printf(seq,
 		   "Snapshot stats:\n%llu inodes\n%llu ranges\n%lluus lock_updates_avg\n%lluus lock_updates_max\n",
@@ -2830,12 +2895,6 @@ bool ext4_fc_disabled_test(struct super_block *sb)
 	return ext4_fc_disabled(sb);
 }
 EXPORT_SYMBOL_FOR_EXT4_TEST(ext4_fc_disabled_test);
-
-bool ext4_fc_eligible_test(struct super_block *sb)
-{
-	return ext4_fc_eligible(sb);
-}
-EXPORT_SYMBOL_FOR_EXT4_TEST(ext4_fc_eligible_test);
 
 void ext4_fc_snap_stats_update_max_test(atomic64_t *stat, u64 value)
 {
@@ -2956,6 +3015,7 @@ EXPORT_SYMBOL_FOR_EXT4_TEST(ext4_fc_submit_bh);
 EXPORT_SYMBOL_FOR_EXT4_TEST(ext4_fc_issue_flush);
 EXPORT_SYMBOL_FOR_EXT4_TEST(ext4_fc_init_inode);
 EXPORT_SYMBOL_FOR_EXT4_TEST(ext4_fc_del);
+EXPORT_SYMBOL_FOR_EXT4_TEST(ext4_fc_del_evict);
 EXPORT_SYMBOL_FOR_EXT4_TEST(ext4_fc_mark_ineligible);
 EXPORT_SYMBOL_FOR_EXT4_TEST(__ext4_fc_track_unlink);
 EXPORT_SYMBOL_FOR_EXT4_TEST(ext4_fc_track_unlink);

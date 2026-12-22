@@ -792,6 +792,55 @@ void jbd2_fc_clear_commit_ongoing(journal_t *journal, int full)
 }
 EXPORT_SYMBOL(jbd2_fc_clear_commit_ongoing);
 
+void jbd2_fc_mark_ineligible(journal_t *journal, handle_t *handle)
+{
+	if (!IS_ERR_OR_NULL(handle)) {
+		if (handle->h_invalid)
+			return;
+		handle->h_fc_ineligible = 1;
+		/*
+		 * For reserved handles, h_transaction shares a union with
+		 * h_journal; h_fc_ineligible will propagate to the target
+		 * transaction when start_this_handle() attaches it.
+		 */
+		if (handle->h_reserved)
+			return;
+		if (handle->h_transaction) {
+			WRITE_ONCE(handle->h_transaction->t_fc_ineligible,
+				   true);
+			return;
+		}
+		/*
+		 * Detached handle (e.g. after a failed restart): mark the
+		 * running/next transaction conservatively rather than
+		 * silently dropping the ineligibility request.
+		 */
+	}
+	write_lock(&journal->j_state_lock);
+	if (journal->j_running_transaction)
+		WRITE_ONCE(journal->j_running_transaction->t_fc_ineligible,
+			   true);
+	else
+		WRITE_ONCE(journal->j_flags,
+			   journal->j_flags |
+			   JBD2_FAST_COMMIT_INELIGIBLE_NEXT);
+	write_unlock(&journal->j_state_lock);
+}
+EXPORT_SYMBOL(jbd2_fc_mark_ineligible);
+
+bool jbd2_fc_journal_ineligible(journal_t *journal)
+{
+	bool ineligible;
+
+	read_lock(&journal->j_state_lock);
+	ineligible = (journal->j_flags & JBD2_FAST_COMMIT_INELIGIBLE_NEXT) ||
+		(journal->j_running_transaction &&
+		 READ_ONCE(journal->j_running_transaction->t_fc_ineligible));
+	read_unlock(&journal->j_state_lock);
+	return ineligible;
+}
+EXPORT_SYMBOL(jbd2_fc_journal_ineligible);
+
 /*
  * Stop a fast commit. If fallback is set, this function starts commit of
  * the running transaction before any other fast commit can start.
@@ -2570,6 +2619,8 @@ int jbd2_journal_flush(journal_t *journal, unsigned int flags)
 	J_ASSERT(!journal->j_checkpoint_transactions);
 	J_ASSERT(journal->j_head == journal->j_tail);
 	J_ASSERT(journal->j_tail_sequence == journal->j_transaction_sequence);
+	WRITE_ONCE(journal->j_flags,
+		   journal->j_flags & ~JBD2_FAST_COMMIT_INELIGIBLE_NEXT);
 	write_unlock(&journal->j_state_lock);
 out:
 	return err;

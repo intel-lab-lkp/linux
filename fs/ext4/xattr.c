@@ -1193,7 +1193,7 @@ ext4_xattr_inode_dec_ref_all(handle_t *handle, struct inode *parent,
 	struct inode *ea_inode;
 	struct ext4_xattr_entry *entry;
 	struct ext4_iloc iloc = { .bh = NULL };
-	bool dirty = false;
+	bool dirty = false, fc_marked = false;
 	unsigned int ea_ino;
 	int err;
 	int credits;
@@ -1224,6 +1224,12 @@ ext4_xattr_inode_dec_ref_all(handle_t *handle, struct inode *parent,
 		if (err)
 			continue;
 
+		/* Mark before EA inode ref updates can restart the handle. */
+		if (!fc_marked) {
+			ext4_fc_mark_ineligible(parent->i_sb,
+						EXT4_FC_REASON_XATTR, handle);
+			fc_marked = true;
+		}
 		err = ext4_journal_ensure_credits_fn(handle, credits, credits,
 			ext4_free_metadata_revoke_credits(parent->i_sb, 1),
 			ext4_xattr_restart_fn(handle, parent, bh, block_csum,
@@ -2485,19 +2491,20 @@ ext4_xattr_set_handle(handle_t *handle, struct inode *inode, int name_index,
 			goto cleanup;
 	}
 
+	if (value && ((!is.s.not_found && ext4_xattr_value_same(&is.s, &i)) ||
+		      (!bs.s.not_found && ext4_xattr_value_same(&bs.s, &i)))) {
+		error = 0;
+		goto cleanup;
+	}
+
+	/* Mark before the first mutation can restart the handle. */
+	ext4_fc_mark_ineligible(inode->i_sb, EXT4_FC_REASON_XATTR, handle);
 	if (!value) {
 		if (!is.s.not_found)
 			error = ext4_xattr_ibody_set(handle, inode, &i, &is);
 		else if (!bs.s.not_found)
 			error = ext4_xattr_block_set(handle, inode, &i, &bs);
 	} else {
-		error = 0;
-		/* Xattr value did not change? Save us some work and bail out */
-		if (!is.s.not_found && ext4_xattr_value_same(&is.s, &i))
-			goto cleanup;
-		if (!bs.s.not_found && ext4_xattr_value_same(&bs.s, &i))
-			goto cleanup;
-
 		if (ext4_has_feature_ea_inode(inode->i_sb) &&
 		    (EXT4_XATTR_SIZE(i.value_len) >
 			EXT4_XATTR_MIN_LARGE_EA_SIZE(inode->i_sb->s_blocksize)))
@@ -2548,8 +2555,6 @@ retry_inode:
 		if (IS_SYNC(inode))
 			ext4_handle_sync(handle);
 	}
-	ext4_fc_mark_ineligible(inode->i_sb, EXT4_FC_REASON_XATTR, handle);
-
 cleanup:
 	brelse(is.iloc.bh);
 	brelse(bs.bh);
@@ -2621,8 +2626,6 @@ retry:
 
 		error = ext4_xattr_set_handle(handle, inode, name_index, name,
 					      value, value_len, flags);
-		ext4_fc_mark_ineligible(inode->i_sb, EXT4_FC_REASON_XATTR,
-					handle);
 		error2 = ext4_journal_stop(handle);
 		if (error == -ENOSPC &&
 		    ext4_should_retry_alloc(sb, &retries))
@@ -2756,7 +2759,8 @@ out:
 static int ext4_xattr_make_inode_space(handle_t *handle, struct inode *inode,
 				       struct ext4_inode *raw_inode,
 				       int isize_diff, size_t ifree,
-				       size_t bfree, int *total_ino)
+				       size_t bfree, int *total_ino,
+				       bool *fc_marked)
 {
 	struct ext4_xattr_ibody_header *header = IHDR(inode, raw_inode);
 	struct ext4_xattr_entry *small_entry;
@@ -2805,6 +2809,11 @@ static int ext4_xattr_make_inode_space(handle_t *handle, struct inode *inode,
 		if (!entry->e_value_inum)
 			total_size += EXT4_XATTR_SIZE(
 					      le32_to_cpu(entry->e_value_size));
+		if (!*fc_marked) {
+			ext4_fc_mark_ineligible(inode->i_sb,
+						EXT4_FC_REASON_XATTR, handle);
+			*fc_marked = true;
+		}
 		error = ext4_xattr_move_to_block(handle, inode, raw_inode,
 						 entry);
 		if (error)
@@ -2835,6 +2844,7 @@ int ext4_expand_extra_isize_ea(struct inode *inode, int new_extra_isize,
 	int error = 0, tried_min_extra_isize = 0;
 	int s_min_extra_isize = le16_to_cpu(sbi->s_es->s_min_extra_isize);
 	int isize_diff;	/* How much do we need to grow i_extra_isize */
+	bool fc_marked = false;
 
 retry:
 	isize_diff = new_extra_isize - EXT4_I(inode)->i_extra_isize;
@@ -2895,7 +2905,7 @@ retry:
 
 	error = ext4_xattr_make_inode_space(handle, inode, raw_inode,
 					    isize_diff, ifree, bfree,
-					    &total_ino);
+					    &total_ino, &fc_marked);
 	if (error) {
 		if (error == -ENOSPC && !tried_min_extra_isize &&
 		    s_min_extra_isize) {
@@ -2907,6 +2917,11 @@ retry:
 		goto cleanup;
 	}
 shift:
+	if (!fc_marked) {
+		ext4_fc_mark_ineligible(inode->i_sb, EXT4_FC_REASON_XATTR,
+					handle);
+		fc_marked = true;
+	}
 	/* Adjust the offsets and shift the remaining entries ahead */
 	ext4_xattr_shift_entries(IFIRST(header), EXT4_I(inode)->i_extra_isize
 			- new_extra_isize, (void *)raw_inode +
@@ -2945,6 +2960,10 @@ int ext4_xattr_delete_inode(handle_t *handle, struct inode *inode,
 	struct ext4_xattr_entry *entry;
 	struct inode *ea_inode;
 	int error;
+
+	/* Mark before credit extension can detach this transaction. */
+	if (EXT4_I(inode)->i_file_acl)
+		ext4_fc_mark_ineligible(inode->i_sb, EXT4_FC_REASON_XATTR, handle);
 
 	error = ext4_journal_ensure_credits(handle, extra_credits,
 			ext4_free_metadata_revoke_credits(inode->i_sb, 1));
@@ -3026,7 +3045,6 @@ int ext4_xattr_delete_inode(handle_t *handle, struct inode *inode,
 					 error);
 			goto cleanup;
 		}
-		ext4_fc_mark_ineligible(inode->i_sb, EXT4_FC_REASON_XATTR, handle);
 	}
 	error = 0;
 cleanup:

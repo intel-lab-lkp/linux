@@ -102,6 +102,14 @@ static void jbd2_get_transaction(journal_t *journal,
 	transaction->t_max_wait = 0;
 	transaction->t_start = jiffies;
 	transaction->t_requested = 0;
+	if (journal->j_flags & JBD2_FAST_COMMIT_INELIGIBLE_NEXT) {
+		transaction->t_fc_ineligible = true;
+		WRITE_ONCE(journal->j_flags,
+			   journal->j_flags &
+			   ~JBD2_FAST_COMMIT_INELIGIBLE_NEXT);
+	} else {
+		transaction->t_fc_ineligible = false;
+	}
 }
 
 /*
@@ -429,6 +437,8 @@ repeat:
 	 */
 	update_t_max_wait(transaction, ts);
 	handle->h_transaction = transaction;
+	if (handle->h_fc_ineligible)
+		WRITE_ONCE(transaction->t_fc_ineligible, true);
 	handle->h_requested_credits = blocks;
 	handle->h_revoke_credits_requested = handle->h_revoke_credits;
 	handle->h_start_jiffies = jiffies;

@@ -523,6 +523,7 @@ int ext4_ext_migrate(struct inode *inode)
 		retval = PTR_ERR(handle);
 		goto out_tmp_inode;
 	}
+	ext4_fc_mark_ineligible(inode->i_sb, EXT4_FC_REASON_MIGRATE, handle);
 
 	i_data = ei->i_data;
 	memset(&lb, 0, sizeof(lb));

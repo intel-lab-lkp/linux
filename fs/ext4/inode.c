@@ -393,9 +393,8 @@ no_delete:
 	 */
 	WARN_ON_ONCE(!list_empty_careful(&inode->i_io_list));
 
-	if (!list_empty(&EXT4_I(inode)->i_fc_list))
-		ext4_fc_mark_ineligible(inode->i_sb, EXT4_FC_REASON_NOMEM, NULL);
-	ext4_clear_inode(inode);	/* We must guarantee clearing of inode... */
+	/* We must guarantee clearing of inode... */
+	__ext4_clear_inode(inode, true);
 }
 EXPORT_SYMBOL_FOR_EXT4_TEST(ext4_evict_inode);
 

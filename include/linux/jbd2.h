@@ -483,6 +483,8 @@ struct jbd2_revoke_table_s;
  * @h_reserved: Flag for handle for reserved credits.
  * @h_aborted: Flag indicating fatal error on handle.
  * @h_invalid: Flag for a handle not attached to a journal (ext4 nojournal mode).
+ * @h_fc_ineligible: Flag indicating transactions touched by this handle are
+ *	ineligible for fast commit.
  * @h_type: For handle statistics.
  * @h_line_no: For handle statistics.
  * @h_start_jiffies: Handle Start time.
@@ -515,6 +517,7 @@ struct jbd2_journal_handle
 	unsigned char	h_reserved:	1;
 	unsigned char	h_aborted:	1;
 	unsigned char	h_invalid:	1;
+	unsigned char	h_fc_ineligible:1;
 	unsigned char	h_type;
 	unsigned short	h_line_no;
 
@@ -721,6 +724,13 @@ struct transaction_s
 
 	/* Disk flush needs to be sent to fs partition [no locking] */
 	int			t_need_data_flush;
+
+	/*
+	 * Set if this transaction is ineligible for fast commit.  Once set on
+	 * a transaction, it is never cleared.  Placed with read-mostly fields
+	 * to avoid false sharing with hot buffer-list counters.
+	 */
+	bool			t_fc_ineligible;
 };
 
 struct transaction_run_stats_s {
@@ -1443,6 +1453,7 @@ JBD2_FEATURE_INCOMPAT_FUNCS(fast_commit,	FAST_COMMIT)
 #define JBD2_FAST_COMMIT_ONGOING	0x100	/* Fast commit is ongoing */
 #define JBD2_FULL_COMMIT_ONGOING	0x200	/* Full commit is ongoing */
 #define JBD2_FAST_COMMIT_FALLBACK	0x400	/* Fast commit fell back to full */
+#define JBD2_FAST_COMMIT_INELIGIBLE_NEXT 0x800	/* Next txn is FC ineligible */
 #define JBD2_JOURNAL_FLUSH_DISCARD	0x0001
 #define JBD2_JOURNAL_FLUSH_ZEROOUT	0x0002
 #define JBD2_JOURNAL_FLUSH_VALID	(JBD2_JOURNAL_FLUSH_DISCARD | \
@@ -1720,6 +1731,8 @@ void jbd2_fc_release_bufs(journal_t *journal);
 /* Internal jbd2 helper; caller must hold j_state_lock for writing. */
 void __jbd2_fc_clear_commit_ongoing(journal_t *journal, int full);
 void jbd2_fc_clear_commit_ongoing(journal_t *journal, int full);
+void jbd2_fc_mark_ineligible(journal_t *journal, handle_t *handle);
+bool jbd2_fc_journal_ineligible(journal_t *journal);
 
 static inline bool jbd2_fc_commit_ongoing(journal_t *journal)
 {
@@ -1732,6 +1745,15 @@ static inline bool jbd2_fc_commit_ongoing(journal_t *journal)
 	 */
 	return data_race(READ_ONCE(journal->j_flags)) &
 		(JBD2_FULL_COMMIT_ONGOING | JBD2_FAST_COMMIT_ONGOING);
+}
+
+static inline bool jbd2_fc_handle_ineligible(handle_t *handle)
+{
+	if (IS_ERR_OR_NULL(handle) ||
+	    unlikely(handle->h_reserved || handle->h_invalid ||
+		     !handle->h_transaction))
+		return true;
+	return READ_ONCE(handle->h_transaction->t_fc_ineligible);
 }
 
 /*

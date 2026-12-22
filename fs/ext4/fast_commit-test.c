@@ -1147,23 +1147,23 @@ static void test_fc_init_and_eligibility(struct kunit *test)
 	KUNIT_EXPECT_TRUE(test, list_empty(&ei->i_fc_dilist));
 	KUNIT_EXPECT_NULL(test, ei->i_fc_snap);
 
-	/* 3) ext4_fc_disabled and ext4_fc_eligible transitions */
+	/* 3) ext4_fc_disabled and ext4_fc_handle_eligible transitions */
 	KUNIT_EXPECT_FALSE(test, ext4_fc_disabled_test(sb));
-	KUNIT_EXPECT_TRUE(test, ext4_fc_eligible_test(sb));
+	KUNIT_EXPECT_TRUE(test, ext4_fc_handle_eligible(sb, &ctx->handle));
 
 	ctx->sbi->s_mount_state |= EXT4_FC_REPLAY;
 	KUNIT_EXPECT_TRUE(test, ext4_fc_disabled_test(sb));
-	KUNIT_EXPECT_FALSE(test, ext4_fc_eligible_test(sb));
+	KUNIT_EXPECT_FALSE(test, ext4_fc_handle_eligible(sb, &ctx->handle));
 	ctx->sbi->s_mount_state &= ~EXT4_FC_REPLAY;
 
-	ext4_set_mount_flag(sb, EXT4_MF_FC_INELIGIBLE);
+	ctx->running_txn.t_fc_ineligible = true;
 	KUNIT_EXPECT_FALSE(test, ext4_fc_disabled_test(sb));
-	KUNIT_EXPECT_FALSE(test, ext4_fc_eligible_test(sb));
-	ext4_clear_mount_flag(sb, EXT4_MF_FC_INELIGIBLE);
+	KUNIT_EXPECT_FALSE(test, ext4_fc_handle_eligible(sb, &ctx->handle));
+	ctx->running_txn.t_fc_ineligible = false;
 
 	clear_opt2(sb, JOURNAL_FAST_COMMIT);
 	KUNIT_EXPECT_TRUE(test, ext4_fc_disabled_test(sb));
-	KUNIT_EXPECT_FALSE(test, ext4_fc_eligible_test(sb));
+	KUNIT_EXPECT_FALSE(test, ext4_fc_handle_eligible(sb, &ctx->handle));
 	set_opt2(sb, JOURNAL_FAST_COMMIT);
 
 	/* 4) ext4_fc_set_snap_err preserves first error */
@@ -1186,6 +1186,11 @@ static void test_fc_init_and_eligibility(struct kunit *test)
  * =========================================================================
  */
 
+static int fc_reason_count(struct ext4_sb_info *sbi, int reason)
+{
+	return atomic_read(&sbi->s_fc_stats.fc_ineligible_reason_count[reason]);
+}
+
 static void test_fc_mark_ineligible(struct kunit *test)
 {
 	struct fc_test_ctx *ctx = test->priv;
@@ -1195,61 +1200,43 @@ static void test_fc_mark_ineligible(struct kunit *test)
 	/* 1) No-op when fast commit is disabled */
 	clear_opt2(sb, JOURNAL_FAST_COMMIT);
 	ext4_fc_mark_ineligible(sb, EXT4_FC_REASON_XATTR, &ctx->handle);
-	KUNIT_EXPECT_FALSE(test,
-			   ext4_test_mount_flag(sb, EXT4_MF_FC_INELIGIBLE));
+	KUNIT_EXPECT_FALSE(test, ctx->running_txn.t_fc_ineligible);
 	KUNIT_EXPECT_EQ(test,
-			sbi->s_fc_stats.fc_ineligible_reason_count[EXT4_FC_REASON_XATTR],
-			0U);
+			fc_reason_count(sbi, EXT4_FC_REASON_XATTR),
+			0);
 	set_opt2(sb, JOURNAL_FAST_COMMIT);
 
-	/* 2) Valid handle records t_tid and sets EXT4_MF_FC_INELIGIBLE */
+	/* 2) Valid handle marks its transaction ineligible */
 	ctx->running_txn.t_tid = 10;
 	ext4_fc_mark_ineligible(sb, EXT4_FC_REASON_XATTR, &ctx->handle);
-	KUNIT_EXPECT_TRUE(test,
-			  ext4_test_mount_flag(sb, EXT4_MF_FC_INELIGIBLE));
-	KUNIT_EXPECT_EQ(test, sbi->s_fc_ineligible_tid, 10U);
+	KUNIT_EXPECT_TRUE(test, ctx->running_txn.t_fc_ineligible);
 	KUNIT_EXPECT_EQ(test,
-			sbi->s_fc_stats.fc_ineligible_reason_count[EXT4_FC_REASON_XATTR],
-			1U);
+			fc_reason_count(sbi, EXT4_FC_REASON_XATTR),
+			1);
 
-	/* 3) Higher TID advances s_fc_ineligible_tid; lower TID does not */
-	ctx->running_txn.t_tid = 15;
-	ext4_fc_mark_ineligible(sb, EXT4_FC_REASON_RESIZE, &ctx->handle);
-	KUNIT_EXPECT_EQ(test, sbi->s_fc_ineligible_tid, 15U);
-	KUNIT_EXPECT_EQ(test,
-			sbi->s_fc_stats.fc_ineligible_reason_count[EXT4_FC_REASON_RESIZE],
-			1U);
-
-	ctx->running_txn.t_tid = 12;
-	ext4_fc_mark_ineligible(sb, EXT4_FC_REASON_RESIZE, &ctx->handle);
-	KUNIT_EXPECT_EQ(test, sbi->s_fc_ineligible_tid, 15U);
-	KUNIT_EXPECT_EQ(test,
-			sbi->s_fc_stats.fc_ineligible_reason_count[EXT4_FC_REASON_RESIZE],
-			2U);
-
-	/* 4) NULL handle uses journal->j_running_transaction when present */
-	ctx->running_txn.t_tid = 20;
+	/* 3) NULL handle marks the running transaction when present */
+	ctx->running_txn.t_fc_ineligible = false;
 	ext4_fc_mark_ineligible(sb, EXT4_FC_REASON_NOMEM, NULL);
-	KUNIT_EXPECT_EQ(test, sbi->s_fc_ineligible_tid, 20U);
+	KUNIT_EXPECT_TRUE(test, ctx->running_txn.t_fc_ineligible);
 	KUNIT_EXPECT_EQ(test,
-			sbi->s_fc_stats.fc_ineligible_reason_count[EXT4_FC_REASON_NOMEM],
-			1U);
+			fc_reason_count(sbi, EXT4_FC_REASON_NOMEM),
+			1);
 
-	/* 5) NULL handle with no running transaction sets flag without tid update */
-	ext4_clear_mount_flag(sb, EXT4_MF_FC_INELIGIBLE);
-	sbi->s_fc_ineligible_tid = 0;
+	/* 4) No running transaction leaves ineligibility for the next one */
 	ctx->journal.j_running_transaction = NULL;
 	ext4_fc_mark_ineligible(sb, EXT4_FC_REASON_RENAME_DIR, NULL);
 	KUNIT_EXPECT_TRUE(test,
-			  ext4_test_mount_flag(sb, EXT4_MF_FC_INELIGIBLE));
-	KUNIT_EXPECT_EQ(test, sbi->s_fc_ineligible_tid, 0U);
+			  (ctx->journal.j_flags &
+			   JBD2_FAST_COMMIT_INELIGIBLE_NEXT) != 0);
 	KUNIT_EXPECT_EQ(test,
-			sbi->s_fc_stats.fc_ineligible_reason_count[EXT4_FC_REASON_RENAME_DIR],
-			1U);
+			fc_reason_count(sbi, EXT4_FC_REASON_RENAME_DIR),
+			1);
 
+	ctx->journal.j_flags &= ~JBD2_FAST_COMMIT_INELIGIBLE_NEXT;
 	ctx->journal.j_running_transaction = &ctx->running_txn;
 	ctx->running_txn.t_tid = 10;
-	ext4_clear_mount_flag(sb, EXT4_MF_FC_INELIGIBLE);
+	ctx->running_txn.t_fc_ineligible = false;
+	ctx->handle.h_fc_ineligible = 0;
 }
 
 /* =========================================================================
@@ -1260,7 +1247,6 @@ static void test_fc_mark_ineligible(struct kunit *test)
 static void test_fc_track_inode_and_range(struct kunit *test)
 {
 	struct fc_test_ctx *ctx = test->priv;
-	struct super_block *sb = ctx->sb;
 	struct ext4_sb_info *sbi = ctx->sbi;
 	struct inode *dir = get_mock_inode(ctx, TEST_DIR_INO);
 	struct inode *file1 = get_mock_inode(ctx, TEST_FILE1_INO);
@@ -1273,34 +1259,32 @@ static void test_fc_track_inode_and_range(struct kunit *test)
 	ext4_fc_track_range(&ctx->handle, dir, 0, 5);
 	KUNIT_EXPECT_TRUE(test, list_empty(&EXT4_I(dir)->i_fc_list));
 
-	/* 2) Data journalling inode marks fs ineligible */
+	/* 2) Data journalling inode marks transaction ineligible */
 	ctx->journal_mode = EXT4_INODE_JOURNAL_DATA_MODE;
 	ext4_fc_track_inode(&ctx->handle, file1);
-	KUNIT_EXPECT_TRUE(test,
-			  ext4_test_mount_flag(sb, EXT4_MF_FC_INELIGIBLE));
+	KUNIT_EXPECT_TRUE(test, ctx->running_txn.t_fc_ineligible);
 	KUNIT_EXPECT_EQ(test,
-			sbi->s_fc_stats.fc_ineligible_reason_count[EXT4_FC_REASON_INODE_JOURNAL_DATA],
-			1U);
+			fc_reason_count(sbi, EXT4_FC_REASON_INODE_JOURNAL_DATA),
+			1);
 	KUNIT_EXPECT_TRUE(test, list_empty(&ei1->i_fc_list));
 	ctx->journal_mode = EXT4_INODE_ORDERED_DATA_MODE;
-	ext4_clear_mount_flag(sb, EXT4_MF_FC_INELIGIBLE);
-	sbi->s_fc_ineligible_tid = 0;
+	ctx->running_txn.t_fc_ineligible = false;
+	ctx->handle.h_fc_ineligible = 0;
 
-	/* 3) Inline data inode marks fs ineligible on track_range */
+	/* 3) Inline data inode marks transaction ineligible on track_range */
 	ext4_set_inode_flag(file1, EXT4_INODE_INLINE_DATA);
 	ext4_set_inode_state(file1, EXT4_STATE_MAY_INLINE_DATA);
 	ei1->i_inline_off = 164;
 	ext4_fc_track_range(&ctx->handle, file1, 0, 1);
-	KUNIT_EXPECT_TRUE(test,
-			  ext4_test_mount_flag(sb, EXT4_MF_FC_INELIGIBLE));
+	KUNIT_EXPECT_TRUE(test, ctx->running_txn.t_fc_ineligible);
 	KUNIT_EXPECT_EQ(test,
-			sbi->s_fc_stats.fc_ineligible_reason_count[EXT4_FC_REASON_XATTR],
-			1U);
+			fc_reason_count(sbi, EXT4_FC_REASON_XATTR),
+			1);
 	ext4_clear_inode_flag(file1, EXT4_INODE_INLINE_DATA);
 	ext4_clear_inode_state(file1, EXT4_STATE_MAY_INLINE_DATA);
 	ei1->i_inline_off = 0;
-	ext4_clear_mount_flag(sb, EXT4_MF_FC_INELIGIBLE);
-	sbi->s_fc_ineligible_tid = 0;
+	ctx->running_txn.t_fc_ineligible = false;
+	ctx->handle.h_fc_ineligible = 0;
 
 	/* 4) Special inode (< EXT4_FIRST_INO) does not record range */
 	file1->i_ino = EXT4_ROOT_INO;
@@ -1435,18 +1419,17 @@ static void test_fc_track_dentry_and_del(struct kunit *test)
 	init_mock_dentry(d_f1_link, d_parent, "file1_ln", file1, sb);
 	init_mock_dentry(d_f2, d_parent, "file2", file2, sb);
 
-	/* 1) Encrypted parent directory marks fs ineligible */
+	/* 1) Encrypted parent directory marks transaction ineligible */
 	dir->i_flags |= S_ENCRYPTED;
 	ext4_fc_track_create(&ctx->handle, d_f1);
-	KUNIT_EXPECT_TRUE(test,
-			  ext4_test_mount_flag(sb, EXT4_MF_FC_INELIGIBLE));
+	KUNIT_EXPECT_TRUE(test, ctx->running_txn.t_fc_ineligible);
 	KUNIT_EXPECT_EQ(test,
-			sbi->s_fc_stats.fc_ineligible_reason_count[EXT4_FC_REASON_ENCRYPTED_FILENAME],
-			1U);
+			fc_reason_count(sbi, EXT4_FC_REASON_ENCRYPTED_FILENAME),
+			1);
 	KUNIT_EXPECT_TRUE(test, list_empty(&sbi->s_fc_dentry_q[FC_Q_MAIN]));
 	dir->i_flags &= ~S_ENCRYPTED;
-	ext4_clear_mount_flag(sb, EXT4_MF_FC_INELIGIBLE);
-	sbi->s_fc_ineligible_tid = 0;
+	ctx->running_txn.t_fc_ineligible = false;
+	ctx->handle.h_fc_ineligible = 0;
 
 	/* 2) Track create, link, and unlink onto MAIN and STAGING queues */
 	ext4_fc_track_create(&ctx->handle, d_f1);
@@ -1800,28 +1783,26 @@ static void test_fc_cleanup_and_stats(struct kunit *test)
 	 * 2) Full commit cleanup (full = 1):
 	 *    - Inodes with i_sync_tid > tid are requeued; inodes with
 	 *      i_sync_tid <= tid are removed and reset.
-	 *    - s_fc_ineligible_tid is cleared only when tid >= s_fc_ineligible_tid.
+	 *    - Cleanup never clears t_fc_ineligible on the running transaction.
 	 *    - s_fc_bytes is reset to 0.
 	 */
 	ctx->running_txn.t_tid = 15;
 	ext4_fc_track_range(&ctx->handle, file1, 1, 3);
 	ext4_fc_mark_ineligible(sb, EXT4_FC_REASON_XATTR, &ctx->handle);
-	KUNIT_EXPECT_EQ(test, sbi->s_fc_ineligible_tid, 15U);
 
 	/* Full commit of TID 10: file2 (tid 10) removed, file1 (tid 15) kept */
 	ext4_fc_cleanup_test(&ctx->journal, 1, 10);
 	KUNIT_EXPECT_TRUE(test, list_empty(&ei2->i_fc_list));
 	KUNIT_EXPECT_FALSE(test, list_empty(&ei1->i_fc_list));
-	KUNIT_EXPECT_TRUE(test,
-			  ext4_test_mount_flag(sb, EXT4_MF_FC_INELIGIBLE));
+	KUNIT_EXPECT_TRUE(test, ctx->running_txn.t_fc_ineligible);
 	KUNIT_EXPECT_EQ(test, sbi->s_fc_bytes, 0U);
 
-	/* Full commit of TID 15: file1 removed and ineligibility cleared */
+	/* Full commit of TID 15 removes file1 and keeps t_fc_ineligible */
 	ext4_fc_cleanup_test(&ctx->journal, 1, 15);
 	KUNIT_EXPECT_TRUE(test, list_empty(&ei1->i_fc_list));
-	KUNIT_EXPECT_FALSE(test,
-			   ext4_test_mount_flag(sb, EXT4_MF_FC_INELIGIBLE));
-	KUNIT_EXPECT_EQ(test, sbi->s_fc_ineligible_tid, 0U);
+	KUNIT_EXPECT_TRUE(test, ctx->running_txn.t_fc_ineligible);
+	ctx->running_txn.t_fc_ineligible = false;
+	ctx->handle.h_fc_ineligible = 0;
 
 	/*
 	 * 3) ext4_fc_update_stats and ext4_fc_info_show formatting
@@ -1906,16 +1887,15 @@ static void test_fc_commit_paths(struct kunit *test)
 	sbi->s_fc_stats.fc_failed_commits = 0;
 	sbi->s_fc_stats.fc_ineligible_commits = 0;
 
-	/* 2) Ineligible filesystem falls back to full commit */
+	/* 2) Ineligible transaction falls back to full commit */
 	ctx->journal.j_commit_sequence = 9;
 	ctx->journal.j_commit_request = 9;
 	ctx->running_txn.t_tid = 10;
 	ext4_fc_mark_ineligible(sb, EXT4_FC_REASON_XATTR, &ctx->handle);
 	KUNIT_EXPECT_EQ(test, ext4_fc_commit(&ctx->journal, 10), 0);
 	KUNIT_EXPECT_EQ(test, sbi->s_fc_stats.fc_ineligible_commits, 1UL);
-	ctx->journal.j_flags &= ~JBD2_FULL_COMMIT_ONGOING;
-	ext4_clear_mount_flag(sb, EXT4_MF_FC_INELIGIBLE);
-	sbi->s_fc_ineligible_tid = 0;
+	ctx->running_txn.t_fc_ineligible = false;
+	ctx->handle.h_fc_ineligible = 0;
 
 	/* 3) Data flush failure (-EIO) clears FLUSHING_DATA and falls back */
 	ctx->journal.j_commit_sequence = 9;

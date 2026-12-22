@@ -1606,11 +1606,14 @@ static void destroy_inodecache(void)
 	kmem_cache_destroy(ext4_inode_cachep);
 }
 
-void ext4_clear_inode(struct inode *inode)
+void __ext4_clear_inode(struct inode *inode, bool mark_fc_ineligible)
 {
 	struct mapping_metadata_bhs *mmb = ext4_i_metadata_bhs(inode);
 
-	ext4_fc_del(inode);
+	if (mark_fc_ineligible)
+		ext4_fc_del_evict(inode);
+	else
+		ext4_fc_del(inode);
 	if (mmb)
 		mmb_invalidate(mmb);
 	clear_inode(inode);
@@ -1645,6 +1648,11 @@ void ext4_clear_inode(struct inode *inode)
 		EXT4_I(inode)->jinode = NULL;
 	}
 	fscrypt_put_encryption_info(inode);
+}
+
+void ext4_clear_inode(struct inode *inode)
+{
+	__ext4_clear_inode(inode, false);
 }
 EXPORT_SYMBOL_FOR_EXT4_TEST(ext4_clear_inode);
 
@@ -4649,8 +4657,6 @@ static void ext4_fast_commit_init(struct super_block *sb)
 	INIT_LIST_HEAD(&sbi->s_fc_dentry_q[FC_Q_MAIN]);
 	INIT_LIST_HEAD(&sbi->s_fc_dentry_q[FC_Q_STAGING]);
 	sbi->s_fc_bytes = 0;
-	ext4_clear_mount_flag(sb, EXT4_MF_FC_INELIGIBLE);
-	sbi->s_fc_ineligible_tid = 0;
 	mutex_init(&sbi->s_fc_lock);
 	memset(&sbi->s_fc_stats, 0, sizeof(sbi->s_fc_stats));
 	memset(&sbi->s_fc_snap_stats, 0, sizeof(sbi->s_fc_snap_stats));

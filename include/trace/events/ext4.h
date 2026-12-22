@@ -2897,17 +2897,17 @@ TRACE_EVENT(ext4_fc_stats,
 	),
 
 	TP_fast_assign(
+		struct ext4_fc_stats *stats = &EXT4_SB(sb)->s_fc_stats;
 		int i;
 
 		__entry->dev = sb->s_dev;
 		for (i = 0; i < EXT4_FC_REASON_MAX; i++) {
 			__entry->fc_ineligible_rc[i] =
-				EXT4_SB(sb)->s_fc_stats.fc_ineligible_reason_count[i];
+				atomic_read(&stats->fc_ineligible_reason_count[i]);
 		}
-		__entry->fc_commits = EXT4_SB(sb)->s_fc_stats.fc_num_commits;
-		__entry->fc_ineligible_commits =
-			EXT4_SB(sb)->s_fc_stats.fc_ineligible_commits;
-		__entry->fc_numblks = EXT4_SB(sb)->s_fc_stats.fc_numblks;
+		__entry->fc_commits = stats->fc_num_commits;
+		__entry->fc_ineligible_commits = stats->fc_ineligible_commits;
+		__entry->fc_numblks = stats->fc_numblks;
 	),
 
 	TP_printk("dev %d,%d fc ineligible reasons:\n"
