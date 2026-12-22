@@ -98,12 +98,14 @@ impl Resource {
     /// Exclusive access will be given and the region will be marked as busy.
     /// Further calls to [`Self::request_region`] will return [`None`] if
     /// the region, or a part of it, is already in use.
+    ///
+    /// The resource type is inherited from the parent.
     pub fn request_region(
         &self,
         start: PhysAddr,
         size: ResourceSize,
         name: CString,
-        flags: Flags,
+        flags: RequestFlags,
     ) -> Option<Region> {
         // SAFETY:
         // - Safe as per the invariant of `Resource`.
@@ -175,6 +177,22 @@ unsafe impl Send for Resource {}
 // SAFETY: `Resource` only holds a pointer to a C `struct resource`, references
 // to which are safe to be used from any thread.
 unsafe impl Sync for Resource {}
+
+crate::impl_flags!(
+    /// Flags for requesting a resource region.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct RequestFlags(u32);
+
+    /// Modifiers for requesting a resource region.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum RequestFlag {
+        /// Resource is software muxed.
+        Muxed = bindings::IORESOURCE_MUXED,
+
+        /// Resource is exclusive.
+        Exclusive = bindings::IORESOURCE_EXCLUSIVE,
+    }
+);
 
 /// Resource flags as stored in the C `struct resource::flags` field.
 ///
