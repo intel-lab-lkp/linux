@@ -8905,6 +8905,7 @@ void megasas_add_remove_devices(struct megasas_instance *instance,
 	u16 pd_index = 0;
 	u16 ld_index = 0;
 	u16 channel = 0, id = 0;
+	u32 count;
 	struct Scsi_Host *host;
 	struct scsi_device *sdev1;
 	struct MR_HOST_DEVICE_LIST *targetid_list = NULL;
@@ -8914,7 +8915,23 @@ void megasas_add_remove_devices(struct megasas_instance *instance,
 
 	if (instance->enable_fw_dev_list) {
 		targetid_list = instance->host_device_list_buf;
-		for (i = 0; i < targetid_list->count; i++) {
+
+		/*
+		 * count is a firmware-written __le32 field in a DMA-coherent
+		 * buffer. Used raw as a loop bound it is never byte-swapped
+		 * and never checked against the buffer's actual capacity, so
+		 * a firmware-supplied out-of-range value drives the loop
+		 * below to read past host_device_list[].
+		 */
+		count = le32_to_cpu(targetid_list->count);
+		if (count > (MEGASAS_MAX_PD + MAX_LOGICAL_DRIVES_EXT)) {
+			dev_warn(&instance->pdev->dev,
+				 "Invalid host_device_list count %u; skipping rescan\n",
+				 count);
+			return;
+		}
+
+		for (i = 0; i < count; i++) {
 			targetid_entry = &targetid_list->host_device_list[i];
 			if (targetid_entry->flags.u.bits.is_sys_pd) {
 				channel = le16_to_cpu(targetid_entry->target_id) /
