@@ -1315,6 +1315,27 @@ static inline unsigned char mas_data_end(struct ma_state *mas)
 	return mt_pivots[type];
 }
 
+/*
+ * mas_wr_start() - Sanitize write state heights and start a write walk.
+ * @wr_mas: The maple write state
+ */
+static inline void mas_wr_start(struct ma_wr_state *wr_mas)
+{
+	wr_mas->content = mas_start(wr_mas->mas);
+	wr_mas->sufficient_height = 0;
+	wr_mas->vacant_height = 0;
+}
+
+/*
+ * mas_wr_reset() - Reset @wr_mas->mas to ma_start and sanitize @wr_mas.
+ * @wr_mas: The maple write state
+ */
+static inline void mas_wr_reset(struct ma_wr_state *wr_mas)
+{
+	mas_reset(wr_mas->mas);
+	mas_wr_start(wr_mas);
+}
+
 static inline
 void wr_mas_setup(struct ma_wr_state *wr_mas, struct ma_state *mas)
 {
@@ -3632,7 +3653,7 @@ static inline void mas_wr_prealloc_setup(struct ma_wr_state *wr_mas)
 reset:
 	mas_reset(mas);
 set_content:
-	wr_mas->content = mas_start(mas);
+	mas_wr_start(wr_mas);
 }
 
 /**
@@ -3799,7 +3820,7 @@ static inline void *mas_insert(struct ma_state *mas, void *entry)
 	 * is when inserting at the end of a node (appending).  When done
 	 * carefully, appending can reuse the node in place.
 	 */
-	wr_mas.content = mas_start(mas);
+	mas_wr_start(&wr_mas);
 	if (wr_mas.content)
 		goto exists;
 
