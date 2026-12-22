@@ -819,8 +819,8 @@ static void test_j_fc_cleanup_cb(journal_t *journal, int full, tid_t tid)
 		write_lock(&journal->j_state_lock);
 		journal->j_commit_request = tid;
 		journal->j_commit_sequence = tid;
-		journal->j_flags &= ~JBD2_FULL_COMMIT_ONGOING;
 		write_unlock(&journal->j_state_lock);
+		jbd2_fc_clear_commit_ongoing(journal, 1);
 	}
 }
 

@@ -418,8 +418,7 @@ static int ext4_fc_track_template(
 	alloc_ctx = ext4_fc_lock(inode->i_sb);
 	if (list_empty(&EXT4_I(inode)->i_fc_list))
 		list_add_tail(&EXT4_I(inode)->i_fc_list,
-				(sbi->s_journal->j_flags & JBD2_FULL_COMMIT_ONGOING ||
-				 sbi->s_journal->j_flags & JBD2_FAST_COMMIT_ONGOING) ?
+				jbd2_fc_commit_ongoing(sbi->s_journal) ?
 				&sbi->s_fc_q[FC_Q_STAGING] :
 				&sbi->s_fc_q[FC_Q_MAIN]);
 	ext4_fc_unlock(inode->i_sb, alloc_ctx);
@@ -469,8 +468,7 @@ static int __track_dentry_update(handle_t *handle, struct inode *inode,
 	INIT_LIST_HEAD(&node->fcd_dilist);
 	INIT_LIST_HEAD(&node->fcd_list);
 	alloc_ctx = ext4_fc_lock(sb);
-	if (sbi->s_journal->j_flags & JBD2_FULL_COMMIT_ONGOING ||
-		sbi->s_journal->j_flags & JBD2_FAST_COMMIT_ONGOING)
+	if (jbd2_fc_commit_ongoing(sbi->s_journal))
 		list_add_tail(&node->fcd_list,
 				&sbi->s_fc_dentry_q[FC_Q_STAGING]);
 	else
@@ -1657,17 +1655,24 @@ restart_fc:
 	atomic_inc(&sbi->s_fc_subtid);
 	ret = jbd2_fc_end_commit(journal);
 	set_task_ioprio(current, old_ioprio);
+	if (ret < 0) {
+		ext4_fc_update_stats(sb, EXT4_FC_STATUS_FAILED, 0, 0,
+				     commit_tid);
+		return ret;
+	}
 	/*
 	 * weight the commit time higher than the average time so we
 	 * don't react too strongly to vast changes in the commit time
 	 */
 	commit_time = ktime_to_ns(ktime_sub(ktime_get(), start_time));
 	ext4_fc_update_stats(sb, status, commit_time, nblks, commit_tid);
-	return ret;
+	return 0;
 
 fallback:
 	set_task_ioprio(current, old_ioprio);
 	ret = jbd2_fc_end_commit_fallback(journal);
+	if (ret < 0)
+		status = EXT4_FC_STATUS_FAILED;
 	ext4_fc_update_stats(sb, status, 0, 0, commit_tid);
 	return ret;
 }
@@ -1770,6 +1775,14 @@ static void ext4_fc_cleanup(journal_t *journal, int full, tid_t tid)
 
 	if (full)
 		sbi->s_fc_bytes = 0;
+
+	/*
+	 * Clear the ongoing commit flag while still holding s_fc_lock so no
+	 * concurrent tracking call can observe the flag set and land on
+	 * FC_Q_STAGING after the splice above has already drained it.
+	 */
+	lockdep_assert_held(&sbi->s_fc_lock);
+	jbd2_fc_clear_commit_ongoing(journal, full);
 	ext4_fc_unlock(sb, alloc_ctx);
 	trace_ext4_fc_stats(sb);
 }
@@ -2709,7 +2722,7 @@ void ext4_fc_init(struct super_block *sb, journal_t *journal)
 	journal->j_fc_replay_callback = ext4_fc_replay;
 	if (!test_opt2(sb, JOURNAL_FAST_COMMIT))
 		return;
-	journal->j_fc_cleanup_callback = ext4_fc_cleanup;
+	WRITE_ONCE(journal->j_fc_cleanup_callback, ext4_fc_cleanup);
 }
 
 static const char * const fc_ineligible_reasons[] = {

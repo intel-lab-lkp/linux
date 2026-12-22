@@ -741,47 +741,85 @@ int jbd2_fc_begin_commit(journal_t *journal, tid_t tid)
 		finish_wait(&journal->j_fc_wait, &wait);
 		return -EALREADY;
 	}
-	journal->j_flags |= JBD2_FAST_COMMIT_ONGOING;
+	WRITE_ONCE(journal->j_flags,
+		   journal->j_flags | JBD2_FAST_COMMIT_ONGOING);
 	write_unlock(&journal->j_state_lock);
 
 	return 0;
 }
 EXPORT_SYMBOL(jbd2_fc_begin_commit);
 
+void __jbd2_fc_clear_commit_ongoing(journal_t *journal, int full)
+{
+	lockdep_assert_held_write(&journal->j_state_lock);
+	if (full)
+		WRITE_ONCE(journal->j_flags,
+			   journal->j_flags & ~(JBD2_FULL_COMMIT_ONGOING |
+						JBD2_FAST_COMMIT_ONGOING));
+	else
+		WRITE_ONCE(journal->j_flags,
+			   journal->j_flags & ~JBD2_FAST_COMMIT_ONGOING);
+}
+
+void jbd2_fc_clear_commit_ongoing(journal_t *journal, int full)
+{
+	write_lock(&journal->j_state_lock);
+	__jbd2_fc_clear_commit_ongoing(journal, full);
+	write_unlock(&journal->j_state_lock);
+}
+EXPORT_SYMBOL(jbd2_fc_clear_commit_ongoing);
+
 /*
  * Stop a fast commit. If fallback is set, this function starts commit of
- * TID tid before any other fast commit can start.
+ * the running transaction before any other fast commit can start.
  */
-static int __jbd2_fc_end_commit(journal_t *journal, tid_t tid, bool fallback)
+static int __jbd2_fc_end_commit(journal_t *journal, bool fallback)
 {
-	if (journal->j_fc_cleanup_callback)
-		journal->j_fc_cleanup_callback(journal, 0, tid);
-	write_lock(&journal->j_state_lock);
-	journal->j_flags &= ~JBD2_FAST_COMMIT_ONGOING;
-	if (fallback)
-		journal->j_flags |= JBD2_FULL_COMMIT_ONGOING;
-	write_unlock(&journal->j_state_lock);
+	void (*fc_cleanup)(journal_t *journal, int full, tid_t tid);
+	tid_t tid = 0;
+	bool need_full = false;
+
+	if (fallback) {
+		write_lock(&journal->j_state_lock);
+		/*
+		 * While JBD2_FAST_COMMIT_ONGOING is held, full commit cannot
+		 * start or detach j_running_transaction, so a NULL running
+		 * transaction means there is no uncommitted transaction left.
+		 */
+		if (journal->j_running_transaction &&
+		    !is_journal_aborted(journal)) {
+			tid = journal->j_running_transaction->t_tid;
+			WRITE_ONCE(journal->j_flags,
+				   journal->j_flags | JBD2_FULL_COMMIT_ONGOING);
+			need_full = true;
+		}
+		write_unlock(&journal->j_state_lock);
+	}
+	fc_cleanup = READ_ONCE(journal->j_fc_cleanup_callback);
+	if (fc_cleanup)
+		fc_cleanup(journal, 0, tid);
+	else
+		jbd2_fc_clear_commit_ongoing(journal, 0);
 	wake_up(&journal->j_fc_wait);
-	if (fallback)
-		return jbd2_complete_transaction(journal, tid);
-	return 0;
+	if (need_full) {
+		int ret = jbd2_complete_transaction(journal, tid);
+
+		if (!ret && unlikely(is_journal_aborted(journal)))
+			ret = -EIO;
+		return ret;
+	}
+	return unlikely(is_journal_aborted(journal)) ? -EIO : 0;
 }
 
 int jbd2_fc_end_commit(journal_t *journal)
 {
-	return __jbd2_fc_end_commit(journal, 0, false);
+	return __jbd2_fc_end_commit(journal, false);
 }
 EXPORT_SYMBOL(jbd2_fc_end_commit);
 
 int jbd2_fc_end_commit_fallback(journal_t *journal)
 {
-	tid_t tid;
-
-	read_lock(&journal->j_state_lock);
-	tid = journal->j_running_transaction ?
-		journal->j_running_transaction->t_tid : 0;
-	read_unlock(&journal->j_state_lock);
-	return __jbd2_fc_end_commit(journal, tid, true);
+	return __jbd2_fc_end_commit(journal, true);
 }
 EXPORT_SYMBOL(jbd2_fc_end_commit_fallback);
 
@@ -2620,7 +2658,7 @@ void jbd2_journal_abort(journal_t *journal, int errno)
 	 */
 	pr_err("Aborting journal on device %s.\n", journal->j_devname);
 
-	journal->j_flags |= JBD2_ABORT;
+	WRITE_ONCE(journal->j_flags, journal->j_flags | JBD2_ABORT);
 	journal->j_errno = errno;
 	transaction = journal->j_running_transaction;
 	if (transaction)

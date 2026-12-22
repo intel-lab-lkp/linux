@@ -399,6 +399,7 @@ void jbd2_journal_commit_transaction(journal_t *journal)
 	/* Tail of the journal */
 	unsigned long first_block;
 	tid_t first_tid;
+	void (*fc_cleanup)(journal_t *journal, int full, tid_t tid);
 	int update_tail;
 	int csum_size = 0;
 	LIST_HEAD(io_bufs);
@@ -434,7 +435,8 @@ void jbd2_journal_commit_transaction(journal_t *journal)
 	J_ASSERT(journal->j_committing_transaction == NULL);
 
 	write_lock(&journal->j_state_lock);
-	journal->j_flags |= JBD2_FULL_COMMIT_ONGOING;
+	WRITE_ONCE(journal->j_flags,
+		   journal->j_flags | JBD2_FULL_COMMIT_ONGOING);
 	while (journal->j_flags & JBD2_FAST_COMMIT_ONGOING) {
 		DEFINE_WAIT(wait);
 
@@ -1152,16 +1154,17 @@ restart_loop:
 
 	if (journal->j_commit_callback)
 		journal->j_commit_callback(journal, commit_transaction);
-	if (journal->j_fc_cleanup_callback)
-		journal->j_fc_cleanup_callback(journal, 1, commit_transaction->t_tid);
+	fc_cleanup = READ_ONCE(journal->j_fc_cleanup_callback);
+	if (fc_cleanup)
+		fc_cleanup(journal, 1, commit_transaction->t_tid);
 
 	trace_jbd2_end_commit(journal, commit_transaction);
 	jbd2_debug(1, "JBD2: commit %d complete, head %d\n",
 		  journal->j_commit_sequence, journal->j_tail_sequence);
 
 	write_lock(&journal->j_state_lock);
-	journal->j_flags &= ~JBD2_FULL_COMMIT_ONGOING;
-	journal->j_flags &= ~JBD2_FAST_COMMIT_ONGOING;
+	if (!fc_cleanup)
+		__jbd2_fc_clear_commit_ongoing(journal, 1);
 	spin_lock(&journal->j_list_lock);
 	commit_transaction->t_state = T_FINISHED;
 	/* Check if the transaction can be dropped now that we are finished */

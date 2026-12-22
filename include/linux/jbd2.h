@@ -1287,7 +1287,11 @@ struct journal_s
 	 * @j_fc_cleanup_callback:
 	 *
 	 * Clean-up after fast commit or full commit. JBD2 calls this function
-	 * after every commit operation.
+	 * after every commit operation. When registered, the callback is
+	 * responsible for calling jbd2_fc_clear_commit_ongoing() (typically
+	 * under the filesystem's fast commit lock after draining staging
+	 * queues) so concurrent tracking cannot race with clearing the ongoing
+	 * flag.
 	 */
 	void (*j_fc_cleanup_callback)(struct journal_s *journal, int full, tid_t tid);
 
@@ -1688,6 +1692,22 @@ int jbd2_submit_inode_data(journal_t *journal, struct jbd2_inode *jinode);
 int jbd2_wait_inode_data(journal_t *journal, struct jbd2_inode *jinode);
 int jbd2_fc_wait_bufs(journal_t *journal, int num_blks);
 void jbd2_fc_release_bufs(journal_t *journal);
+/* Internal jbd2 helper; caller must hold j_state_lock for writing. */
+void __jbd2_fc_clear_commit_ongoing(journal_t *journal, int full);
+void jbd2_fc_clear_commit_ongoing(journal_t *journal, int full);
+
+static inline bool jbd2_fc_commit_ongoing(journal_t *journal)
+{
+	/*
+	 * Lockless read of ongoing bits.  Flag clearing is serialized with
+	 * tracking by the filesystem's fast commit lock.  Handles started
+	 * after an ongoing bit is set observe it via j_state_lock in
+	 * start_this_handle().  Other unrelated j_flags bits may be updated
+	 * concurrently under j_state_lock.
+	 */
+	return data_race(READ_ONCE(journal->j_flags)) &
+		(JBD2_FULL_COMMIT_ONGOING | JBD2_FAST_COMMIT_ONGOING);
+}
 
 /*
  * is_journal_abort
@@ -1701,7 +1721,8 @@ void jbd2_fc_release_bufs(journal_t *journal);
 
 static inline int is_journal_aborted(journal_t *journal)
 {
-	return journal->j_flags & JBD2_ABORT;
+	/* Lockless check; j_flags writers may update other bits concurrently */
+	return data_race(READ_ONCE(journal->j_flags)) & JBD2_ABORT;
 }
 
 static inline int is_handle_aborted(handle_t *handle)
