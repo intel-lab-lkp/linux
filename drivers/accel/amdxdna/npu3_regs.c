@@ -51,9 +51,9 @@ static const struct amdxdna_fw_feature_tbl npu3_cert_feature_table[] = {
 
 static const struct dpm_clk_freq npu3_dpm_clk_table[] = {
 	{  400,  400 },
-	{  960,  576 },
-	{ 1108,  576 },
-	{ 1200,  847 },
+	{  576,  960 },
+	{  576, 1108 },
+	{  847, 1200 },
 	{ 1200, 1200 },
 	{ 1200, 1200 },
 	{ 1200, 1200 },
@@ -75,9 +75,9 @@ static int npu3_set_dpm(struct aie_device *aie, u32 dpm_level)
 	aie_lvl = min(dpm_level, ndev->max_aieclk_level);
 	npu_lvl = min(dpm_level, ndev->max_npuhclk_level);
 
-	aie->npuclk_freq = ndev->dpm_clk_tbl[aie_lvl].npuclk;
-	aie->hclk_freq = ndev->dpm_clk_tbl[npu_lvl].hclk;
-	aie->max_tops = NPU3_DPM_TOPS(ndev, ndev->dpm_clk_tbl[ndev->max_npuhclk_level].hclk);
+	aie->npuclk_freq = ndev->dpm_clk_tbl[npu_lvl].npuclk;
+	aie->hclk_freq = ndev->dpm_clk_tbl[aie_lvl].hclk;
+	aie->max_tops = NPU3_DPM_TOPS(ndev, ndev->dpm_clk_tbl[ndev->max_aieclk_level].hclk);
 	aie->curr_tops = NPU3_DPM_TOPS(ndev, aie->hclk_freq);
 
 	XDNA_DBG(aie->xdna, "MP-NPU clock %d, H clock %d\n",
@@ -107,10 +107,10 @@ static int npu3_update_counters(struct aie_device *aie)
 		return -EINVAL;
 	}
 
-	aie->npuclk_freq = ndev->dpm_clk_tbl[aieclk_level].npuclk;
-	aie->hclk_freq = ndev->dpm_clk_tbl[npuhclk_level].hclk;
+	aie->npuclk_freq = ndev->dpm_clk_tbl[npuhclk_level].npuclk;
+	aie->hclk_freq = ndev->dpm_clk_tbl[aieclk_level].hclk;
 	aie->max_tops = NPU3_DPM_TOPS(ndev,
-				      ndev->dpm_clk_tbl[ndev->max_npuhclk_level].hclk);
+				      ndev->dpm_clk_tbl[ndev->max_aieclk_level].hclk);
 	aie->curr_tops = NPU3_DPM_TOPS(ndev, aie->hclk_freq);
 
 	return 0;

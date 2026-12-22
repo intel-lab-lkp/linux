@@ -213,10 +213,10 @@ int aie4_init_dpm_freq_table(struct amdxdna_dev_hdl *ndev)
 
 	memset(ndev->dpm_clk_tbl, 0, sizeof(ndev->dpm_clk_tbl));
 	for (i = 0; i < aie_levels; i++)
-		ndev->dpm_clk_tbl[i].npuclk = resp.aieclk_table.values[i];
+		ndev->dpm_clk_tbl[i].hclk = resp.aieclk_table.values[i];
 
 	for (i = 0; i < npu_levels; i++)
-		ndev->dpm_clk_tbl[i].hclk = resp.npuhclk_table.values[i];
+		ndev->dpm_clk_tbl[i].npuclk = resp.npuhclk_table.values[i];
 
 	ndev->max_aieclk_level = aie_levels - 1;
 	ndev->max_npuhclk_level = npu_levels - 1;
