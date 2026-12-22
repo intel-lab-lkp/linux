@@ -584,6 +584,7 @@
 	vmmc-supply = <&vreg_wlan>;
 	vqmmc-supply = <&pm8941_s3>;
 	non-removable;
+	keep-power-in-suspend;
 
 	pinctrl-names = "default", "sleep";
 	pinctrl-0 = <&sdc2_on>;
