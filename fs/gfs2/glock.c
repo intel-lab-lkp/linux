@@ -326,9 +326,7 @@ static inline bool may_grant(struct gfs2_glock *gl,
 
 static void gfs2_holder_wake(struct gfs2_holder *gh)
 {
-	clear_bit(HIF_WAIT, &gh->gh_iflags);
-	smp_mb__after_atomic();
-	wake_up_bit(&gh->gh_iflags, HIF_WAIT);
+	clear_and_wake_up_bit(HIF_WAIT, &gh->gh_iflags);
 }
 
 /**
@@ -1541,7 +1539,7 @@ unlock:
 
 int gfs2_glock_poll(struct gfs2_holder *gh)
 {
-	return test_bit(HIF_WAIT, &gh->gh_iflags) ? 0 : 1;
+	return test_bit_acquire(HIF_WAIT, &gh->gh_iflags) ? 0 : 1;
 }
 
 static void __gfs2_glock_dq(struct gfs2_holder *gh)
