@@ -132,7 +132,7 @@ static struct j1939_priv *j1939_priv_create(struct net_device *ndev)
 	if (!priv)
 		return NULL;
 
-	rwlock_init(&priv->lock);
+	guard(rwlock_init)(&priv->lock);
 	INIT_LIST_HEAD(&priv->ecus);
 	priv->ndev = ndev;
 	kref_init(&priv->kref);
@@ -153,6 +153,7 @@ static inline void j1939_priv_set(struct net_device *ndev,
 }
 
 static void __j1939_priv_release(struct kref *kref)
+	__context_unsafe(/* last reference, nothing else reaches priv */)
 {
 	struct j1939_priv *priv = container_of(kref, struct j1939_priv, kref);
 	struct net_device *ndev = priv->ndev;
@@ -270,8 +271,8 @@ struct j1939_priv *j1939_netdev_start(struct net_device *ndev)
 		return ERR_PTR(-ENOMEM);
 
 	j1939_tp_init(priv);
-	rwlock_init(&priv->j1939_socks_lock);
-	INIT_LIST_HEAD(&priv->j1939_socks);
+	scoped_guard(rwlock_init, &priv->j1939_socks_lock)
+		INIT_LIST_HEAD(&priv->j1939_socks);
 
 	mutex_lock(&j1939_netdev_lock);
 	priv_new = j1939_priv_get_by_ndev_locked(ndev);
