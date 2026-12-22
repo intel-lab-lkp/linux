@@ -244,19 +244,19 @@ static ssize_t eventfd_read(struct kiocb *iocb, struct iov_iter *to)
 	return sizeof(ucnt);
 }
 
-static ssize_t eventfd_write(struct kiocb *iocb, struct iov_iter *from)
+static ssize_t eventfd_write_word(struct kiocb *iocb, struct iov_iter *from)
 {
 	struct file *file = iocb->ki_filp;
 	struct eventfd_ctx *ctx = file->private_data;
 	ssize_t res;
 	__u64 ucnt;
 
-	if (iov_iter_count(from) != sizeof(ucnt))
-		return -EINVAL;
 	if (!copy_from_iter_full(&ucnt, sizeof(ucnt), from))
 		return -EFAULT;
-	if (ucnt == ULLONG_MAX)
+	if (ucnt == ULLONG_MAX) {
+		iov_iter_revert(from, sizeof(ucnt));
 		return -EINVAL;
+	}
 	spin_lock_irq(&ctx->wqh.lock);
 	res = -EAGAIN;
 	if (ULLONG_MAX - ctx->count > ucnt)
@@ -277,7 +277,31 @@ static ssize_t eventfd_write(struct kiocb *iocb, struct iov_iter *from)
 	}
 	spin_unlock_irq(&ctx->wqh.lock);
 
+	if (res < 0)
+		iov_iter_revert(from, sizeof(ucnt));
+
 	return res;
+}
+
+static ssize_t eventfd_write(struct kiocb *iocb, struct iov_iter *from)
+{
+	size_t count = iov_iter_count(from);
+	ssize_t done = 0, res;
+
+	if (count == sizeof(__u64))
+		return eventfd_write_word(iocb, from);
+	if (count < sizeof(__u64) || !iter_is_iovec(from))
+		return -EINVAL;
+
+	while (iov_iter_single_seg_count(from) == sizeof(__u64)) {
+		res = eventfd_write_word(iocb, from);
+		if (res < 0)
+			return done ?: res;
+		done += res;
+		iov_iter_advance(from, 0);
+	}
+
+	return done ?: -EINVAL;
 }
 
 #ifdef CONFIG_PROC_FS

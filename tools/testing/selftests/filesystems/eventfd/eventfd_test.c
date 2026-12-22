@@ -11,6 +11,7 @@
 #include <pthread.h>
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
+#include <sys/uio.h>
 #include "kselftest_harness.h"
 
 #define EVENTFD_TEST_ITERATIONS 100000UL
@@ -210,6 +211,46 @@ TEST(eventfd_check_write)
 	EXPECT_EQ(size, -1);
 	EXPECT_EQ(errno, EINVAL);
 
+	close(fd);
+}
+
+TEST(eventfd_check_writev)
+{
+	uint64_t values[] = { 2, 3 };
+	uint64_t count;
+	struct iovec vec[] = {
+		{ .iov_base = &values[0], .iov_len = sizeof(values[0]) },
+		{ .iov_base = &values[1], .iov_len = 0 },
+		{ .iov_base = &values[1], .iov_len = sizeof(values[1]) },
+	};
+	int fd = sys_eventfd2(0, EFD_NONBLOCK);
+
+	ASSERT_GE(fd, 0);
+	EXPECT_EQ(writev(fd, vec, 3), sizeof(values));
+	ASSERT_EQ(read(fd, &count, sizeof(count)), sizeof(count));
+	EXPECT_EQ(count, 5);
+
+	vec[2].iov_len = sizeof(values[1]) / 2;
+	EXPECT_EQ(writev(fd, vec, 3), sizeof(values[0]));
+	ASSERT_EQ(read(fd, &count, sizeof(count)), sizeof(count));
+	EXPECT_EQ(count, 2);
+	close(fd);
+}
+
+TEST(eventfd_check_writev_split)
+{
+	uint64_t value = 7;
+	uint64_t count;
+	struct iovec vec[] = {
+		{ .iov_base = &value, .iov_len = sizeof(value) / 2 },
+		{ .iov_base = (char *)&value + sizeof(value) / 2, .iov_len = sizeof(value) / 2 },
+	};
+	int fd = sys_eventfd2(0, EFD_NONBLOCK);
+
+	ASSERT_GE(fd, 0);
+	EXPECT_EQ(writev(fd, vec, 2), sizeof(value));
+	ASSERT_EQ(read(fd, &count, sizeof(count)), sizeof(count));
+	EXPECT_EQ(count, value);
 	close(fd);
 }
 
