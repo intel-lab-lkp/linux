@@ -1282,7 +1282,7 @@ static void rapl_pmu_event_stop(struct perf_event *event, int mode)
 	if (!(hwc->state & PERF_HES_STOPPED)) {
 		WARN_ON_ONCE(data->n_active <= 0);
 		if (--data->n_active == 0)
-			hrtimer_cancel(&data->hrtimer);
+			hrtimer_try_to_cancel(&data->hrtimer);
 
 		list_del(&event->active_entry);
 
@@ -1402,17 +1402,24 @@ static enum hrtimer_restart rapl_hrtimer_handle(struct hrtimer *hrtimer)
 	struct perf_event *event;
 	unsigned long flags;
 
-	if (!data->n_active)
-		return HRTIMER_NORESTART;
-
 	raw_spin_lock_irqsave(&data->lock, flags);
+
+	if (!data->n_active) {
+		raw_spin_unlock_irqrestore(&data->lock, flags);
+		return HRTIMER_NORESTART;
+	}
 
 	list_for_each_entry(event, &data->active_list, active_entry)
 		rapl_event_update(event);
 
-	raw_spin_unlock_irqrestore(&data->lock, flags);
+	if (hrtimer_is_queued(hrtimer)) {
+		raw_spin_unlock_irqrestore(&data->lock, flags);
+		return HRTIMER_NORESTART;
+	}
 
 	hrtimer_forward_now(hrtimer, data->timer_interval);
+
+	raw_spin_unlock_irqrestore(&data->lock, flags);
 
 	return HRTIMER_RESTART;
 }
@@ -1662,13 +1669,16 @@ void rapl_package_remove_pmu_locked(struct rapl_package *rp)
 
 	list_for_each_entry(pos, &rapl_packages, plist) {
 		/* PMU is still needed */
-		if (pos->has_pmu && pos != rp)
+		if (pos->has_pmu && pos != rp) {
+			hrtimer_cancel(&rp->pmu_data.hrtimer);
 			return;
+		}
 	}
 
 	if (rapl_pmu.registered)
 		perf_pmu_unregister(&rapl_pmu.pmu);
 
+	hrtimer_cancel(&rp->pmu_data.hrtimer);
 	memset(&rapl_pmu, 0, sizeof(struct rapl_pmu));
 }
 EXPORT_SYMBOL_NS_GPL(rapl_package_remove_pmu_locked, "INTEL_RAPL");
