@@ -321,6 +321,7 @@ static void pci_xeon_x2_bifurc_quirk(struct pci_dev *pdev)
 		return;
 
 	bridge->no_ext_tags = 1;
+	bridge->mrrs_limit = 128;
 	bridge->enable_device = limit_mrrs_to_128;
 	pci_info(pdev, "Disabling Extended Tags and limiting MRRS to 128B (performance reasons due to x2 PCIe link)\n");
 }

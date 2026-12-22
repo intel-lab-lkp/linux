@@ -616,8 +616,10 @@ static int rcar_gen4_pcie_host_init(struct dw_pcie_rp *pp)
 	struct rcar_gen4_pcie *rcar = to_rcar_gen4_pcie(dw);
 	int ret;
 
-	if (pp->bridge)
+	if (pp->bridge) {
+		pp->bridge->mrrs_limit = 256;
 		pp->bridge->enable_device = rcar_gen4_pcie_enable_device;
+	}
 
 	rcar_gen4_pcie_host_perst_assert(pp, true);
 

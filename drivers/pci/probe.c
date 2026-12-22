@@ -2987,7 +2987,7 @@ static void pcie_write_mrrs(struct pci_dev *dev)
 	 * device or the bus can support.  This should already be properly
 	 * configured by a prior call to pcie_write_mps().
 	 */
-	mrrs = pcie_get_mps(dev);
+	mrrs = pcie_mrrs_hw_limit(dev, pcie_get_mps(dev));
 
 	/*
 	 * MRRS is a R/W register.  Invalid values can be written, but a

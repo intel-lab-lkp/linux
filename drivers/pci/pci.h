@@ -129,6 +129,8 @@ bool pcie_cap_has_lnkctl(const struct pci_dev *dev);
 bool pcie_cap_has_lnkctl2(const struct pci_dev *dev);
 bool pcie_cap_has_rtctl(const struct pci_dev *dev);
 
+int pcie_mrrs_hw_limit(struct pci_dev *dev, int rq);
+
 /* Standard Capability finder */
 /**
  * PCI_FIND_NEXT_CAP - Find a PCI standard capability
@@ -1192,8 +1194,14 @@ struct pci_reset_fn_method {
 extern const struct pci_reset_fn_method pci_reset_fn_methods[];
 
 #ifdef CONFIG_PCI_QUIRKS
+int pci_quirk_mrrs_limit(struct pci_dev *dev, int limit);
 int pci_dev_specific_reset(struct pci_dev *dev, bool probe);
 #else
+static inline int pci_quirk_mrrs_limit(struct pci_dev *dev, int limit)
+{
+	return limit;
+}
+
 static inline int pci_dev_specific_reset(struct pci_dev *dev, bool probe)
 {
 	return -ENOTTY;

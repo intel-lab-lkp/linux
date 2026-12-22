@@ -2683,18 +2683,36 @@ static void quirk_via_cx700_pci_parking_caching(struct pci_dev *dev)
 }
 DECLARE_PCI_FIXUP_FINAL(PCI_VENDOR_ID_VIA, 0x324e, quirk_via_cx700_pci_parking_caching);
 
-static void quirk_brcm_5719_limit_mrrs(struct pci_dev *dev)
+static u32 brcm_5719_chip_rev(struct pci_dev *dev)
 {
 	u32 rev;
 
 	pci_read_config_dword(dev, 0xf4, &rev);
+	return rev;
+}
 
-	/* Only CAP the MRRS if the device is a 5719 A0 */
-	if (rev == 0x05719000) {
-		int readrq = pcie_get_readrq(dev);
-		if (readrq > 2048)
-			pcie_set_readrq(dev, 2048);
-	}
+int pci_quirk_mrrs_limit(struct pci_dev *dev, int limit)
+{
+	u32 rev;
+
+	if (limit <= 2048 || dev->vendor != PCI_VENDOR_ID_BROADCOM ||
+	    dev->device != PCI_DEVICE_ID_TIGON3_5719)
+		return limit;
+
+	/* Keep the cap if the ASIC revision cannot be read. */
+	rev = brcm_5719_chip_rev(dev);
+	if (PCI_POSSIBLE_ERROR(rev) || rev == 0x05719000)
+		return 2048;
+
+	return limit;
+}
+
+static void quirk_brcm_5719_limit_mrrs(struct pci_dev *dev)
+{
+	/* The enable fixup applies only to the 5719 A0. */
+	if (brcm_5719_chip_rev(dev) == 0x05719000 &&
+	    pcie_get_readrq(dev) > 2048)
+		pcie_set_readrq(dev, 2048);
 }
 DECLARE_PCI_FIXUP_ENABLE(PCI_VENDOR_ID_BROADCOM,
 			 PCI_DEVICE_ID_TIGON3_5719,

@@ -524,13 +524,19 @@ static int ks_pcie_start_link(struct dw_pcie *pci)
 	return 0;
 }
 
+static bool ks_pcie_is_am6_pg1(struct keystone_pcie *ks_pcie)
+{
+	u32 val = ks_pcie_app_readl(ks_pcie, PID);
+
+	return ((val & RTL) >> RTL_SHIFT) == AM6_PCI_PG1_RTL_VER;
+}
+
 static void ks_pcie_quirk(struct pci_dev *dev)
 {
 	struct pci_bus *bus = dev->bus;
 	struct keystone_pcie *ks_pcie;
 	struct device *bridge_dev;
 	struct pci_dev *bridge;
-	u32 val;
 
 	static const struct pci_device_id rc_pci_devids[] = {
 		{ PCI_DEVICE(PCI_VENDOR_ID_TI, PCIE_RC_K2HK),
@@ -588,10 +594,7 @@ static void ks_pcie_quirk(struct pci_dev *dev)
 		if (!ks_pcie)
 			return;
 
-		val = ks_pcie_app_readl(ks_pcie, PID);
-		val &= RTL;
-		val >>= RTL_SHIFT;
-		if (val != AM6_PCI_PG1_RTL_VER)
+		if (!ks_pcie_is_am6_pg1(ks_pcie))
 			return;
 
 		if (pcie_get_readrq(dev) > 128) {
@@ -839,6 +842,11 @@ static int ks_pcie_host_init(struct dw_pcie_rp *pp)
 	ret = ks_pcie_init_id(ks_pcie);
 	if (ret < 0)
 		return ret;
+
+	if (!ks_pcie->is_am6)
+		pp->bridge->mrrs_limit = 256;
+	else if (ks_pcie_is_am6_pg1(ks_pcie))
+		pp->bridge->mrrs_limit = 128;
 
 	return 0;
 }

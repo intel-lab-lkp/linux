@@ -5926,6 +5926,16 @@ int pcie_get_readrq(struct pci_dev *dev)
 }
 EXPORT_SYMBOL(pcie_get_readrq);
 
+int pcie_mrrs_hw_limit(struct pci_dev *dev, int rq)
+{
+	struct pci_host_bridge *host = pci_find_host_bridge(dev->bus);
+
+	if (host->mrrs_limit)
+		rq = min(rq, host->mrrs_limit);
+
+	return pci_quirk_mrrs_limit(dev, rq);
+}
+
 /**
  * pcie_set_readrq - set PCI Express maximum memory read request
  * @dev: PCI device to query
@@ -5952,8 +5962,7 @@ int pcie_set_readrq(struct pci_dev *dev, int rq)
 	if (pcie_bus_config == PCIE_BUS_PERFORMANCE) {
 		int mps = pcie_get_mps(dev);
 
-		if (mps < rq)
-			rq = mps;
+		rq = pcie_mrrs_hw_limit(dev, min(rq, mps));
 	}
 
 	firstbit = ffs(rq);
