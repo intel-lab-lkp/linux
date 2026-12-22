@@ -165,6 +165,12 @@ static bool spi_mem_check_buswidth(struct spi_mem *mem,
 	return true;
 }
 
+static bool spi_mem_op_is_post_config(const struct spi_mem *mem,
+				      const struct spi_mem_op *op)
+{
+	return mem->tuned && op->max_freq == mem->spi->post_config_max_speed_hz;
+}
+
 bool spi_mem_default_supports_op(struct spi_mem *mem,
 				 const struct spi_mem_op *op)
 {
@@ -207,7 +213,8 @@ bool spi_mem_default_supports_op(struct spi_mem *mem,
 		return false;
 
 	if (op->max_freq &&
-	    op->max_freq < mem->spi->max_speed_hz) {
+	    (op->max_freq < mem->spi->max_speed_hz ||
+	     spi_mem_op_is_post_config(mem, op))) {
 		if (!spi_mem_controller_is_capable(ctlr, per_op_freq))
 			return false;
 	}
@@ -666,9 +673,18 @@ EXPORT_SYMBOL_GPL(spi_mem_adjust_op_size);
  * Some chips have per-op frequency limitations and must adapt the maximum
  * speed. This function allows SPI mem drivers to set @op->max_freq to the
  * maximum supported value.
+ *
+ * Once controller tuning has succeeded (@mem->tuned), ops with @op->max_freq
+ * equal to @mem->spi->post_config_max_speed_hz are treated as
+ * post-configuration ops (e.g. PHY-tuned) and are allowed to run at the full
+ * post-config rate. All other ops are capped to @mem->spi->max_speed_hz, the
+ * always-reachable base rate.
  */
 void spi_mem_adjust_op_freq(struct spi_mem *mem, struct spi_mem_op *op)
 {
+	if (spi_mem_op_is_post_config(mem, op))
+		return;
+
 	if (!op->max_freq || op->max_freq > mem->spi->max_speed_hz)
 		op->max_freq = mem->spi->max_speed_hz;
 }
