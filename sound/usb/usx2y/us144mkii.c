@@ -29,6 +29,8 @@ static char *id[SNDRV_CARDS] = SNDRV_DEFAULT_STR;
 static bool enable[SNDRV_CARDS] = { 1, [1 ...(SNDRV_CARDS - 1)] = 0 };
 static int dev_idx;
 
+static struct usb_driver tascam_alsa_driver;
+
 static int tascam_probe(struct usb_interface *intf,
 			const struct usb_device_id *usb_id);
 static void tascam_disconnect(struct usb_interface *intf);
@@ -422,13 +424,14 @@ static int tascam_probe(struct usb_interface *intf,
 	if (intf->cur_altsetting->desc.bInterfaceNumber == 1) {
 		struct usb_interface *intf_zero = usb_ifnum_to_if(dev, 0);
 
-		if (!intf_zero)
+		if (!intf_zero ||
+		    intf_zero->dev.driver != &tascam_alsa_driver.driver)
 			return -ENODEV;
 		tascam = usb_get_intfdata(intf_zero);
-		if (tascam) {
-			usb_set_intfdata(intf, tascam);
-			tascam->iface1 = intf;
-		}
+		if (!tascam)
+			return -ENODEV;
+		usb_set_intfdata(intf, tascam);
+		tascam->iface1 = intf;
 		return 0; /* Let the core handle this interface */
 	}
 
