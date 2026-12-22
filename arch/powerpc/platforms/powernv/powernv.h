@@ -9,12 +9,7 @@
  */
 #include <asm/powernv.h>
 
-#ifdef CONFIG_SMP
 extern void pnv_smp_init(void);
-#else
-static inline void pnv_smp_init(void) { }
-#endif
-
 extern void pnv_platform_error_reboot(struct pt_regs *regs, const char *msg) __noreturn;
 
 struct pci_dev;
