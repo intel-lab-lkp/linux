@@ -235,7 +235,7 @@ impl<T: DriverObject> Object<T> {
     /// # Safety
     ///
     /// - The caller promises that `map` is a valid vmap on this gem object.
-    /// - The caller promises that the memory pointed to by map will no longer be accesed through
+    /// - The caller promises that the memory pointed to by map will no longer be accessed through
     ///   this instance.
     unsafe fn raw_vunmap(&self, mut map: bindings::iosys_map) {
         let _guard = DmaResvGuard::new(self);

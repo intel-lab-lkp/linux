@@ -318,7 +318,7 @@ impl<T: PwmOps> Adapter<T> {
         chip_ptr: *mut bindings::pwm_chip,
         pwm_ptr: *mut bindings::pwm_device,
     ) -> c_int {
-        // SAFETY: PWM core guarentees `chip_ptr` and `pwm_ptr` are valid pointers.
+        // SAFETY: PWM core guarantees `chip_ptr` and `pwm_ptr` are valid pointers.
         let (chip, pwm) = unsafe { (Chip::<T>::from_raw(chip_ptr), Device::from_raw(pwm_ptr)) };
 
         // SAFETY: The PWM core guarantees the parent device exists and is bound during callbacks.

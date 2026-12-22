@@ -51,7 +51,7 @@ pub trait AtomicImpl: Sized + Copy + private::Sealed {
 // be added.
 static_assert!(
     cfg!(CONFIG_ARCH_SUPPORTS_ATOMIC_RMW),
-    "The current implementation of atomic i8/i16/ptr relies on the architecure being \
+    "The current implementation of atomic i8/i16/ptr relies on the architecture being \
     ARCH_SUPPORTS_ATOMIC_RMW"
 );
 
