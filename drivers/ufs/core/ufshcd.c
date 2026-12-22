@@ -6847,7 +6847,7 @@ void ufshcd_schedule_eh_work(struct ufs_hba *hba)
 	lockdep_assert_held(&hba->host->host_lock);
 
 	/* handle fatal errors only when link is not in error state */
-	if (hba->ufshcd_state != UFSHCD_STATE_ERROR) {
+	if (hba->ufshcd_state != UFSHCD_STATE_ERROR && !hba->shutting_down) {
 		if (hba->force_reset || ufshcd_is_link_broken(hba) ||
 		    ufshcd_is_saved_err_fatal(hba))
 			hba->ufshcd_state = UFSHCD_STATE_EH_SCHEDULED_FATAL;
@@ -7114,7 +7114,7 @@ static void ufshcd_err_handler(struct work_struct *work)
 	dev_info(hba->dev,
 		 "%s started; HBA state %s; powered %d; shutting down %d; saved_err = 0x%x; saved_uic_err = 0x%x; force_reset = %d%s\n",
 		 __func__, ufshcd_state_name[hba->ufshcd_state],
-		 hba->is_powered, hba->shutting_down, hba->saved_err,
+		 hba->is_powered, READ_ONCE(hba->shutting_down), hba->saved_err,
 		 hba->saved_uic_err, hba->force_reset,
 		 ufshcd_is_link_broken(hba) ? "; link is broken" : "");
 
@@ -8472,7 +8472,7 @@ static int ufshcd_eh_host_reset_handler(struct scsi_cmnd *cmd)
 	flush_work(&hba->eh_work);
 
 	spin_lock_irqsave(&hba->host->host_lock, flags);
-	if (hba->ufshcd_state == UFSHCD_STATE_ERROR)
+	if (hba->ufshcd_state == UFSHCD_STATE_ERROR || hba->shutting_down)
 		err = FAILED;
 	spin_unlock_irqrestore(&hba->host->host_lock, flags);
 
@@ -11017,7 +11017,9 @@ static void ufshcd_wl_shutdown(struct scsi_device *sdev)
 	struct ufs_hba *hba = shost_priv(sdev->host);
 
 	down(&hba->host_sem);
-	hba->shutting_down = true;
+	spin_lock_irq(&hba->host->host_lock);
+	WRITE_ONCE(hba->shutting_down, true);
+	spin_unlock_irq(&hba->host->host_lock);
 	up(&hba->host_sem);
 
 	/* Turn on everything while shutting down */
@@ -11052,6 +11054,23 @@ static void ufshcd_wl_shutdown(struct scsi_device *sdev)
  */
 void ufshcd_remove(struct ufs_hba *hba)
 {
+	spin_lock_irq(&hba->host->host_lock);
+	WRITE_ONCE(hba->shutting_down, true);
+	spin_unlock_irq(&hba->host->host_lock);
+	cancel_work_sync(&hba->eh_work);
+
+	/*
+	 * Clear any scheduled-EH state left by a cancelled eh_work so
+	 * scsi_remove_host() commands do not loop on SCSI_MLQUEUE_HOST_BUSY
+	 * in ufshcd_queuecommand().
+	 */
+	spin_lock_irq(&hba->host->host_lock);
+	if (hba->ufshcd_state == UFSHCD_STATE_EH_SCHEDULED_FATAL)
+		hba->ufshcd_state = UFSHCD_STATE_ERROR;
+	else if (hba->ufshcd_state == UFSHCD_STATE_EH_SCHEDULED_NON_FATAL)
+		hba->ufshcd_state = UFSHCD_STATE_OPERATIONAL;
+	spin_unlock_irq(&hba->host->host_lock);
+
 	if (hba->ufs_device_wlun)
 		ufshcd_rpm_get_sync(hba);
 	ufs_hwmon_remove(hba);
@@ -11059,6 +11078,7 @@ void ufshcd_remove(struct ufs_hba *hba)
 	ufs_rpmb_remove(hba);
 	ufs_sysfs_remove_nodes(hba->dev);
 	ufs_debugfs_hba_exit(hba);
+	cancel_delayed_work_sync(&hba->rpm_dev_flush_recheck_work);
 	cancel_delayed_work_sync(&hba->ufs_rtc_update_work);
 	blk_mq_destroy_queue(hba->tmf_queue);
 	blk_put_queue(hba->tmf_queue);
