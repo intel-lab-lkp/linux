@@ -1890,10 +1890,13 @@ void ath6kl_stop_txrx(struct ath6kl *ar)
 
 	set_bit(DESTROY_IN_PROGRESS, &ar->flag);
 
-	if (down_interruptible(&ar->sem)) {
-		ath6kl_err("down_interruptible failed\n");
-		return;
-	}
+	/*
+	 * Let the current holder of ar->sem finish. A later one sees
+	 * DESTROY_IN_PROGRESS and gives up. Do not hold ar->sem from here on,
+	 * since others wait for it with the wiphy mutex or RTNL held.
+	 */
+	down(&ar->sem);
+	up(&ar->sem);
 
 	for (i = 0; i < AP_MAX_NUM_STA; i++)
 		aggr_reset_state(ar->sta_list[i].aggr_conn);
@@ -1944,7 +1947,5 @@ void ath6kl_stop_txrx(struct ath6kl *ar)
 	 * configure NOT to reset the target during a debug session.
 	 */
 	ath6kl_init_hw_reset(ar);
-
-	up(&ar->sem);
 }
 EXPORT_SYMBOL(ath6kl_stop_txrx);

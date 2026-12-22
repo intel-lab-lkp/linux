@@ -848,6 +848,12 @@ static int ath6kl_cfg80211_disconnect(struct wiphy *wiphy,
 		return -ERESTARTSYS;
 	}
 
+	if (test_bit(DESTROY_IN_PROGRESS, &ar->flag)) {
+		ath6kl_err("busy, destroy in progress\n");
+		up(&ar->sem);
+		return -EBUSY;
+	}
+
 	vif->reconnect_flag = 0;
 	ath6kl_disconnect(vif);
 	memset(vif->ssid, 0, sizeof(vif->ssid));
@@ -1800,6 +1806,11 @@ static int ath6kl_get_station(struct wiphy *wiphy, struct wireless_dev *wdev,
 
 	if (down_interruptible(&ar->sem))
 		return -EBUSY;
+
+	if (test_bit(DESTROY_IN_PROGRESS, &ar->flag)) {
+		up(&ar->sem);
+		return -EBUSY;
+	}
 
 	set_bit(STATS_UPDATE_PEND, &vif->flags);
 

@@ -106,6 +106,11 @@ int ath6kl_read_tgt_stats(struct ath6kl *ar, struct ath6kl_vif *vif)
 	if (down_interruptible(&ar->sem))
 		return -EBUSY;
 
+	if (test_bit(DESTROY_IN_PROGRESS, &ar->flag)) {
+		up(&ar->sem);
+		return -EBUSY;
+	}
+
 	set_bit(STATS_UPDATE_PEND, &vif->flags);
 
 	if (ath6kl_wmi_get_stats_cmd(ar->wmi, 0)) {
@@ -1172,6 +1177,11 @@ static ssize_t ath6kl_roam_table_read(struct file *file, char __user *user_buf,
 
 	if (down_interruptible(&ar->sem))
 		return -EBUSY;
+
+	if (test_bit(DESTROY_IN_PROGRESS, &ar->flag)) {
+		up(&ar->sem);
+		return -EBUSY;
+	}
 
 	set_bit(ROAM_TBL_PEND, &ar->flag);
 
