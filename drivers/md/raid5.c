@@ -6200,8 +6200,9 @@ out_release:
 	raid5_release_stripe(sh);
 out:
 	if (ret == STRIPE_SCHEDULE_AND_RETRY && reshape_interrupted(mddev)) {
-		if (!mddev_is_dm(mddev) ||
-		    test_bit(MD_DM_SUSPENDING, &mddev->flags)) {
+		if (mddev_is_dm(mddev) ?
+		    test_bit(MD_DM_SUSPENDING, &mddev->flags) :
+		    percpu_ref_is_dying(&mddev->active_io)) {
 			bi->bi_status = BLK_STS_RESOURCE;
 			ret = STRIPE_WAIT_RESHAPE;
 		}
