@@ -1926,7 +1926,7 @@ int brcmf_proto_msgbuf_attach(struct brcmf_pub *drvr)
 					     if_msgbuf->max_flowrings);
 	if (!msgbuf->flow)
 		goto fail;
-
+	msgbuf->flow->per_tid = msgbuf->ipc;
 
 	brcmf_dbg(MSGBUF, "Feeding buffers, rx data %d, rx event %d, rx ioctl resp %d\n",
 		  msgbuf->max_rxbufpost, msgbuf->max_eventbuf,
