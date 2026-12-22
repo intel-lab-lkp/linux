@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-2.0-only
+
+config LOONGARCH_IOMMU
+	bool "LOONGARCH IOMMU Support"
+	depends on LOONGARCH && 64BIT
+	select IOMMU_API
+	help
+	  Support for implementations of the LOONGARCH IOMMU architecture that
+	  complements the LOONGARCH MMU capabilities, providing similar address
+	  translation and protection functions for accesses from I/O devices.
+
+	  Say Y here if the machine includes an IOMMU device implementing
+	  the LOONGARCH IOMMU architecture.
