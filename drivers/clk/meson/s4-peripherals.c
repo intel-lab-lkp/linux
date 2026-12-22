@@ -2999,8 +2999,8 @@ static S4_PCLK(s4_pwm_ef,	CLKCTRL_SYS_CLK_EN0_REG3,  9, CLK_IGNORE_UNUSED);
 static S4_PCLK(s4_pwm_gh,	CLKCTRL_SYS_CLK_EN0_REG3, 10, CLK_IGNORE_UNUSED);
 static S4_PCLK(s4_pwm_ij,	CLKCTRL_SYS_CLK_EN0_REG3, 11, CLK_IGNORE_UNUSED);
 
-/* Array of all clocks provided by this provider */
-static struct clk_hw *s4_peripherals_hw_clks[] = {
+/* Clocks shared by S4 and SC2 */
+static struct clk_hw *s4_peripherals_hw_clks[CLKID_ADC_EXTCLK_IN + 1] = {
 	[CLKID_RTC_32K_CLKIN]		= &s4_rtc_32k_by_oscin_clkin.hw,
 	[CLKID_RTC_32K_DIV]		= &s4_rtc_32k_by_oscin_div.hw,
 	[CLKID_RTC_32K_SEL]		= &s4_rtc_32k_by_oscin_sel.hw,
@@ -3211,7 +3211,6 @@ static struct clk_hw *s4_peripherals_hw_clks[] = {
 	[CLKID_RSA]			= &s4_rsa.hw,
 	[CLKID_CPU_DEBUG]		= &s4_cpu_debug.hw,
 	[CLKID_VPU_INTR]		= &s4_vpu_intr.hw,
-	[CLKID_DEMOD]			= &s4_demod.hw,
 	[CLKID_SAR_ADC]			= &s4_sar_adc.hw,
 	[CLKID_GIC]			= &s4_gic.hw,
 	[CLKID_PWM_AB]			= &s4_pwm_ab.hw,
@@ -3230,6 +3229,10 @@ static struct clk_hw *s4_peripherals_hw_clks[] = {
 	[CLKID_CDAC_SEL]		= &s4_cdac_sel.hw,
 	[CLKID_CDAC_DIV]		= &s4_cdac_div.hw,
 	[CLKID_CDAC]			= &s4_cdac.hw,
+};
+
+static struct clk_hw *s4_peripherals_soc_clks[ARRAY_SIZE(s4_peripherals_hw_clks)] = {
+	[CLKID_DEMOD]			= &s4_demod.hw,
 	[CLKID_DEMOD_CORE_SEL]		= &s4_demod_core_sel.hw,
 	[CLKID_DEMOD_CORE_DIV]		= &s4_demod_core_div.hw,
 	[CLKID_DEMOD_CORE]		= &s4_demod_core.hw,
@@ -3242,6 +3245,14 @@ static const struct meson_clkc_data s4_peripherals_clkc_data = {
 	.hw_clks = {
 		.hws = s4_peripherals_hw_clks,
 		.num = ARRAY_SIZE(s4_peripherals_hw_clks),
+		.soc_hws = s4_peripherals_soc_clks,
+	},
+};
+
+static const struct meson_clkc_data sc2_peripherals_clkc_data = {
+	.hw_clks = {
+		.hws = s4_peripherals_hw_clks,
+		.num = ARRAY_SIZE(s4_peripherals_hw_clks),
 	},
 };
 
@@ -3249,6 +3260,10 @@ static const struct of_device_id s4_peripherals_clkc_match_table[] = {
 	{
 		.compatible = "amlogic,s4-peripherals-clkc",
 		.data = &s4_peripherals_clkc_data,
+	},
+	{
+		.compatible = "amlogic,sc2-peripherals-clkc",
+		.data = &sc2_peripherals_clkc_data,
 	},
 	{}
 };
@@ -3263,7 +3278,7 @@ static struct platform_driver s4_peripherals_clkc_driver = {
 };
 module_platform_driver(s4_peripherals_clkc_driver);
 
-MODULE_DESCRIPTION("Amlogic S4 Peripherals Clock Controller driver");
+MODULE_DESCRIPTION("Amlogic S4 and SC2 Peripherals Clock Controller driver");
 MODULE_AUTHOR("Yu Tu <yu.tu@amlogic.com>");
 MODULE_LICENSE("GPL");
 MODULE_IMPORT_NS("CLK_MESON");
