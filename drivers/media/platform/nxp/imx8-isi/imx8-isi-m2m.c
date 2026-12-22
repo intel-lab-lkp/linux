@@ -124,6 +124,9 @@ static void mxc_isi_m2m_device_run(void *priv)
 	struct mxc_isi_m2m *m2m = ctx->m2m;
 	struct vb2_v4l2_buffer *src_vbuf, *dst_vbuf;
 	struct mxc_isi_m2m_buffer *src_buf, *dst_buf;
+	const struct mxc_isi_m2m_ctx_queue_data *cap = &ctx->queues.cap;
+	dma_addr_t dst_addrs[ARRAY_SIZE(dst_buf->dma_addrs)];
+	bool vflip;
 
 	mxc_isi_channel_disable(m2m->pipe);
 
@@ -162,7 +165,8 @@ static void mxc_isi_m2m_device_run(void *priv)
 
 	mutex_lock(ctx->ctrls.handler.lock);
 	mxc_isi_channel_set_alpha(m2m->pipe, ctx->ctrls.alpha);
-	mxc_isi_channel_set_flip(m2m->pipe, ctx->ctrls.hflip, ctx->ctrls.vflip);
+	vflip = ctx->ctrls.vflip && cap->format.height > 1;
+	mxc_isi_channel_set_flip(m2m->pipe, ctx->ctrls.hflip, vflip);
 	mutex_unlock(ctx->ctrls.handler.lock);
 
 	src_vbuf = v4l2_m2m_next_src_buf(ctx->fh.m2m_ctx);
@@ -172,8 +176,16 @@ static void mxc_isi_m2m_device_run(void *priv)
 	dst_buf = to_isi_m2m_buffer(dst_vbuf);
 
 	mxc_isi_channel_set_inbuf(m2m->pipe, src_buf->dma_addrs[0]);
-	mxc_isi_channel_set_outbuf(m2m->pipe, dst_buf->dma_addrs, MXC_ISI_BUF1);
-	mxc_isi_channel_set_outbuf(m2m->pipe, dst_buf->dma_addrs, MXC_ISI_BUF2);
+
+	/* Workaround: vflip writes chroma a line too high for odd heights */
+	memcpy(dst_addrs, dst_buf->dma_addrs, sizeof(dst_addrs));
+	if (vflip && cap->info->vsub > 1 && cap->format.height & 1) {
+		for (unsigned int i = 1; i < cap->info->color_planes; i++)
+			dst_addrs[i] += cap->format.plane_fmt[0].bytesperline;
+	}
+
+	mxc_isi_channel_set_outbuf(m2m->pipe, dst_addrs, MXC_ISI_BUF1);
+	mxc_isi_channel_set_outbuf(m2m->pipe, dst_addrs, MXC_ISI_BUF2);
 
 	mxc_isi_channel_enable(m2m->pipe);
 
