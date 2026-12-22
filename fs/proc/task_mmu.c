@@ -1270,6 +1270,21 @@ get_smaps_shmem_walk_ops(struct proc_maps_private *priv)
 	return &smaps_shmem_walk_vma_lock_ops;
 }
 
+static bool smap_should_skip_pfnmap_vma(const struct vm_area_struct *vma)
+{
+	if (!vma_test(vma, VMA_PFNMAP_BIT))
+		return false;
+	if (vma_test(vma, VMA_MIXEDMAP_BIT))
+		return false;
+	if (vma_is_cow_mapping(vma))
+		return false;
+#ifdef CONFIG_FIND_NORMAL_PAGE
+	if (vma->vm_ops && vma->vm_ops->find_normal_page)
+		return false;
+#endif /* CONFIG_FIND_NORMAL_PAGE */
+	return true;
+}
+
 /**
  * smap_gather_stats_range() - Gather mem stats from a portion of the @vma.
  * @priv: proc maps private state.
@@ -1293,6 +1308,15 @@ static void smap_gather_stats_range(struct proc_maps_private *priv,
 		return;
 
 	if (vma == get_gate_vma(priv->lock_ctx.mm))
+		return;
+
+	/*
+	 * Non-CoW VM_PFNMAP mappings without find_normal_page() are treated by
+	 * core mm as special PFN mappings with no normal struct pages, swap
+	 * entries, or hugetlb folios; skip walking their page tables (e.g.,
+	 * large GPU/DRI VRAM mappings) and avoid dropping RCU for them.
+	 */
+	if (smap_should_skip_pfnmap_vma(vma))
 		return;
 
 	/* Might sleep. Drop RCU read lock but keep the VMA locked. */
