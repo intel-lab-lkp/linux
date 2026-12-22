@@ -344,6 +344,17 @@ static int ma35_nfi_correct(struct nand_chip *chip, u8 index,
 	/* pointer to begin address of field that with data error */
 	addr += index * chip->ecc.size;
 
+	/* validate all error byte addresses before correcting */
+	for (i = 0; i < err_cnt; i++) {
+		u32 corrected_index = temp_addr[i];
+
+		if (corrected_index >= chip->ecc.size + padding_len)
+			return -EBADMSG;
+		if (corrected_index >= chip->ecc.size + 3 &&
+		    corrected_index < chip->ecc.size + padding_len - parity_len)
+			return -EBADMSG;
+	}
+
 	/* correct each error bytes */
 	for (i = 0; i < err_cnt; i++) {
 		u32 corrected_index = temp_addr[i];
@@ -364,7 +375,8 @@ static int ma35_nfi_correct(struct nand_chip *chip, u8 index,
 			 * for wrong parity code in redundancy area
 			 * ERR_ADDRx = [data in field] + [3 bytes] + [xx] + [parity code]
 			 *                               |<--     padding bytes      -->|
-			 * The ERR_ADDRx for last parity code always = field size + padding size.
+			 * The ERR_ADDRx for the last parity code always =
+			 * field size + padding size - 1.
 			 * The first parity code = field size + padding size - parity code length.
 			 * For example, for BCH T12, the first parity code = 512 + 32 - 23 = 521.
 			 * That is, error byte address offset within field is
