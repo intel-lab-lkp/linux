@@ -388,6 +388,7 @@ struct pm860x_chip {
 	int			id;
 	int			irq_mode;
 	int			irq_base;
+	struct irq_domain	*irq_domain;
 	int			core_irq;
 	unsigned char		chip_version;
 	unsigned char		osc_status;
