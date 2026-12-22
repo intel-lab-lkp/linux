@@ -1338,8 +1338,7 @@ static int handle_mce_ue(struct notifier_block *nb, unsigned long val,
 	phys_addr = evt->u.ue_error.physical_address +
 			(evt->u.ue_error.effective_address & ~PAGE_MASK);
 
-	if (!evt->u.ue_error.physical_address_provided ||
-	    !is_zone_device_page(pfn_to_page(phys_addr >> PAGE_SHIFT)))
+	if (!evt->u.ue_error.physical_address_provided)
 		return NOTIFY_DONE;
 
 	/* mce notifier is called from a process context, so mutex is safe */
