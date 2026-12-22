@@ -751,6 +751,11 @@ struct ath6kl {
 	u32 want_ch_switch;
 	u16 last_ch;
 
+	struct wiphy_work ch_switch_work;
+	/* AP starts that the channel work reports, under list_lock */
+	u8 ch_switch_pending;
+	u16 ch_switch_freq[ATH6KL_VIF_MAX];
+
 	/*
 	 * FIXME: protects access to mcastpsq but is actually useless as
 	 * all skbe_queue_*() functions provide serialisation themselves
