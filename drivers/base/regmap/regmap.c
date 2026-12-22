@@ -1783,7 +1783,7 @@ static int _regmap_raw_write_impl(struct regmap *map, unsigned int reg,
 						     win_residue *
 						     map->format.val_bytes, noinc);
 			if (ret != 0)
-				return ret;
+				goto drop;
 
 			reg += win_residue;
 			cache_reg = reg;
@@ -1798,7 +1798,7 @@ static int _regmap_raw_write_impl(struct regmap *map, unsigned int reg,
 
 		ret = _regmap_select_page(map, &reg, range, noinc ? 1 : val_num);
 		if (ret != 0)
-			return ret;
+			goto drop;
 	}
 
 	reg = regmap_reg_addr(map, reg);
@@ -1901,8 +1901,10 @@ static int _regmap_raw_write_impl(struct regmap *map, unsigned int reg,
 	if (ret == -ENOTSUPP) {
 		len = map->format.reg_bytes + map->format.pad_bytes + val_len;
 		buf = kzalloc(len, GFP_KERNEL);
-		if (!buf)
-			return -ENOMEM;
+		if (!buf) {
+			ret = -ENOMEM;
+			goto drop;
+		}
 
 		memcpy(buf, map->work_buf, map->format.reg_bytes);
 		memcpy(buf + map->format.reg_bytes + map->format.pad_bytes,
@@ -1910,11 +1912,13 @@ static int _regmap_raw_write_impl(struct regmap *map, unsigned int reg,
 		ret = map->write(map->bus_context, buf, len);
 
 		kfree(buf);
-	} else if (ret != 0) {
-		regmap_drop_failed_write(map, cache_reg, val_len, noinc);
 	}
 
 	trace_regmap_hw_write_done(map, reg, val_len / map->format.val_bytes);
+
+drop:
+	if (ret != 0)
+		regmap_drop_failed_write(map, cache_reg, val_len, noinc);
 
 	return ret;
 }
