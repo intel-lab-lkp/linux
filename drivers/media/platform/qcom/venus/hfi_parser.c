@@ -6,6 +6,7 @@
  */
 #include <linux/bitops.h>
 #include <linux/kernel.h>
+#include <linux/overflow.h>
 
 #include "core.h"
 #include "hfi_helper.h"
@@ -85,7 +86,7 @@ parse_alloc_mode(struct venus_core *core, u32 codecs, u32 domain, void *data)
 		type++;
 	}
 
-	return mode->num_entries * sizeof(u32) + sizeof(*mode);
+	return struct_size(mode, data, mode->num_entries);
 }
 
 static void fill_profile_level(struct hfi_plat_caps *cap, const void *data,
@@ -146,7 +147,7 @@ parse_caps(struct venus_core *core, u32 codecs, u32 domain, void *data)
 	for_each_codec(core->caps, ARRAY_SIZE(core->caps), codecs, domain,
 		       fill_caps, caps_arr, num_caps);
 
-	return num_caps * sizeof(*cap) + sizeof(u32);
+	return struct_size(caps, data, num_caps);
 }
 
 static void fill_raw_fmts(struct hfi_plat_caps *cap, const void *fmts,
