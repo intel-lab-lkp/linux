@@ -56,12 +56,14 @@ static void nf_flow_nat_ip_udp(struct sk_buff *skb, unsigned int thoff,
 			       __be32 addr, __be32 new_addr)
 {
 	struct udphdr *udph;
+	__sum16 old_check;
 
 	udph = (void *)(skb_network_header(skb) + thoff);
-	if (udph->check || skb->ip_summed == CHECKSUM_PARTIAL) {
+	old_check = udph->check;
+	if (old_check || skb->ip_summed == CHECKSUM_PARTIAL) {
 		inet_proto_csum_replace4(&udph->check, skb, addr,
 					 new_addr, true);
-		if (!udph->check)
+		if (old_check && !udph->check)
 			udph->check = CSUM_MANGLED_0;
 	}
 }
@@ -944,12 +946,14 @@ static void nf_flow_nat_ipv6_udp(struct sk_buff *skb, unsigned int thoff,
 				 struct in6_addr *new_addr)
 {
 	struct udphdr *udph;
+	__sum16 old_check;
 
 	udph = (void *)(skb_network_header(skb) + thoff);
-	if (udph->check || skb->ip_summed == CHECKSUM_PARTIAL) {
+	old_check = udph->check;
+	if (old_check || skb->ip_summed == CHECKSUM_PARTIAL) {
 		inet_proto_csum_replace16(&udph->check, skb, addr->s6_addr32,
 					  new_addr->s6_addr32, true);
-		if (!udph->check)
+		if (old_check && !udph->check)
 			udph->check = CSUM_MANGLED_0;
 	}
 }

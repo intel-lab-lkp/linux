@@ -336,11 +336,12 @@ static void update_ip_l4_checksum(struct sk_buff *skb, __be32 addr,
 		if (likely(!skb_ensure_writable(skb, skb_transport_offset(skb) +
 						sizeof(struct udphdr)))) {
 			struct udphdr *uh = udp_hdr(skb);
+			__sum16 old_check = uh->check;
 
-			if (uh->check || skb->ip_summed == CHECKSUM_PARTIAL) {
+			if (old_check || skb->ip_summed == CHECKSUM_PARTIAL) {
 				inet_proto_csum_replace4(&uh->check, skb,
 							 addr, new_addr, true);
-				if (!uh->check)
+				if (old_check && !uh->check)
 					uh->check = CSUM_MANGLED_0;
 			}
 		}
@@ -379,11 +380,12 @@ static void update_ipv6_checksum(struct sk_buff *skb, u8 l4_proto,
 		if (likely(!skb_ensure_writable(skb, skb_transport_offset(skb) +
 						sizeof(struct udphdr)))) {
 			struct udphdr *uh = udp_hdr(skb);
+			__sum16 old_check = uh->check;
 
-			if (uh->check || skb->ip_summed == CHECKSUM_PARTIAL) {
+			if (old_check || skb->ip_summed == CHECKSUM_PARTIAL) {
 				inet_proto_csum_replace16(&uh->check, skb,
 							  addr, new_addr, true);
-				if (!uh->check)
+				if (old_check && !uh->check)
 					uh->check = CSUM_MANGLED_0;
 			}
 		}

@@ -192,16 +192,18 @@ TC_INDIRECT_SCOPE int tcf_nat_act(struct sk_buff *skb,
 	case IPPROTO_UDP:
 	{
 		struct udphdr *udph;
+		__sum16 old_check;
 
 		if (!pskb_may_pull(skb, ihl + sizeof(*udph) + noff) ||
 		    skb_try_make_writable(skb, ihl + sizeof(*udph) + noff))
 			goto drop;
 
 		udph = (void *)(skb_network_header(skb) + ihl);
-		if (udph->check || skb->ip_summed == CHECKSUM_PARTIAL) {
+		old_check = udph->check;
+		if (old_check || skb->ip_summed == CHECKSUM_PARTIAL) {
 			inet_proto_csum_replace4(&udph->check, skb, addr,
 						 new_addr, true);
-			if (!udph->check)
+			if (old_check && !udph->check)
 				udph->check = CSUM_MANGLED_0;
 		}
 		break;

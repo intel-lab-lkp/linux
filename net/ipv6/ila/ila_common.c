@@ -95,13 +95,14 @@ static void ila_csum_adjust_transport(struct sk_buff *skb,
 		if (likely(pskb_may_pull(skb, nhoff + sizeof(struct udphdr)))) {
 			struct udphdr *uh = (struct udphdr *)
 					(skb_network_header(skb) + nhoff);
+			__sum16 old_check = uh->check;
 
-			if (uh->check || skb->ip_summed == CHECKSUM_PARTIAL) {
+			if (old_check || skb->ip_summed == CHECKSUM_PARTIAL) {
 				ip6h = ipv6_hdr(skb);
 				diff = get_csum_diff(ip6h, p);
 				inet_proto_csum_replace_by_diff(&uh->check, skb,
 								diff, true, true);
-				if (!uh->check)
+				if (old_check && !uh->check)
 					uh->check = CSUM_MANGLED_0;
 			}
 		}
