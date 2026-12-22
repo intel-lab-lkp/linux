@@ -78,7 +78,8 @@ AUDIT_LANDLOCK_ACCESS
           ``CLONE_NEW*`` bitmask), and ``namespace_id`` identifies the namespace
           object.  For a denied creation, the new namespace never becomes
           reachable, so its ID is not directly visible from user space.  For a
-          denied entry, this is the exact existing target ID.
+          denied entry, this is the exact existing target ID, or 0 if the
+          caller tried to leave its namespace without joining another one.
 
     **capability.*** - Capability restrictions (ABI 12+):
         - capability.use - Capability use was denied;

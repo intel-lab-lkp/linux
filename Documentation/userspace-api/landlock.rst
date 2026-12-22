@@ -589,7 +589,8 @@ that references it.  The covered syscall paths are:
 * :manpage:`clone(2)` (or :manpage:`clone3(2)`) with ``CLONE_NEW*``: the
   child becomes a member of a newly-created namespace.
 * :manpage:`setns(2)`: the caller becomes a member of an existing namespace
-  referenced by file descriptor.
+  referenced by file descriptor, or leaves its namespace of a controlled type
+  without joining another one.
 * :manpage:`open_tree(2)` with ``OPEN_TREE_NAMESPACE``: the caller obtains a
   file descriptor referring to a newly-created mount namespace.
 * :manpage:`open_tree(2)` with ``OPEN_TREE_CLONE``: the caller obtains a file

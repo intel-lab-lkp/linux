@@ -89,18 +89,21 @@ static const struct access_masks ns_permission = {
 /**
  * check_ns_type - Check namespace use permission
  *
- * @ns: The namespace being allocated or installed.
+ * @ns_type: Type of the namespace being allocated, installed, or left
+ *           (``CLONE_NEW*``).
+ * @ns_id: ID of that namespace, or 0 if there is none.
  * @request_type: Namespace operation reported on denial.
  *
  * Shared check for namespace_init (creation via clone(2), unshare(2),
- * open_tree(2), or fsmount(2)) and namespace_install (use via setns(2)): denies
- * when the namespace type is not in the domain's allowed set.  At allocation
- * time @ns->ns_id is already set even though the namespace is not reachable
- * from user space yet.
+ * open_tree(2), or fsmount(2)), namespace_install (use via setns(2)), and
+ * namespace_install_null (setns(2) to no namespace at all): denies when the
+ * namespace type is not in the domain's allowed set.  At allocation time the
+ * namespace ID is already set even though the namespace is not reachable from
+ * user space yet.
  *
  * Return: 0 if allowed, -EPERM if denied.
  */
-static int check_ns_type(struct ns_common *const ns,
+static int check_ns_type(const u32 ns_type, const u64 ns_id,
 			 const enum landlock_request_type request_type)
 {
 	const struct landlock_cred_security *subject;
@@ -113,7 +116,7 @@ static int check_ns_type(struct ns_common *const ns,
 
 	denied_layer = landlock_permission_is_denied(
 		subject->domain, LANDLOCK_PERMISSION_NAMESPACE_USE,
-		landlock_ns_type_to_bit(ns->ns_type));
+		landlock_ns_type_to_bit(ns_type));
 	if (!denied_layer)
 		return 0;
 
@@ -123,8 +126,8 @@ static int check_ns_type(struct ns_common *const ns,
 				    .audit.type = LSM_AUDIT_DATA_NS,
 				    .permission =
 					    LANDLOCK_PERMISSION_NAMESPACE_USE,
-				    .audit.u.ns.ns_type = ns->ns_type,
-				    .audit.u.ns.ns_id = ns->ns_id,
+				    .audit.u.ns.ns_type = ns_type,
+				    .audit.u.ns.ns_id = ns_id,
 				    .layer_plus_one = denied_layer,
 			    });
 	return -EPERM;
@@ -132,18 +135,27 @@ static int check_ns_type(struct ns_common *const ns,
 
 static int hook_namespace_init(struct ns_common *const ns)
 {
-	return check_ns_type(ns, LANDLOCK_REQUEST_NAMESPACE_CREATE);
+	return check_ns_type(ns->ns_type, ns->ns_id,
+			     LANDLOCK_REQUEST_NAMESPACE_CREATE);
 }
 
 static int hook_namespace_install(const struct nsset *const nsset,
 				  struct ns_common *const ns)
 {
-	return check_ns_type(ns, LANDLOCK_REQUEST_NAMESPACE_ENTER);
+	return check_ns_type(ns->ns_type, ns->ns_id,
+			     LANDLOCK_REQUEST_NAMESPACE_ENTER);
+}
+
+static int hook_namespace_install_null(const struct nsset *const nsset,
+				       const u32 ns_type)
+{
+	return check_ns_type(ns_type, 0, LANDLOCK_REQUEST_NAMESPACE_ENTER);
 }
 
 static struct security_hook_list landlock_hooks[] __ro_after_init = {
 	LSM_HOOK_INIT(namespace_init, hook_namespace_init),
 	LSM_HOOK_INIT(namespace_install, hook_namespace_install),
+	LSM_HOOK_INIT(namespace_install_null, hook_namespace_install_null),
 };
 
 __init void landlock_add_ns_hooks(void)

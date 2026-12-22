@@ -3446,6 +3446,22 @@ int security_namespace_install(const struct nsset *nsset, struct ns_common *ns)
 }
 
 /**
+ * security_namespace_install_null() - Check permission to leave a namespace
+ * @nsset: the target nsset being configured
+ * @ns_type: the type of the namespace being left (CLONE_NEW*)
+ *
+ * Check permission before allowing setns(2) to leave the process without any
+ * namespace of type @ns_type. This is the counterpart of
+ * security_namespace_install() for when there is no namespace to install.
+ *
+ * Return: Returns 0 if permission is granted, otherwise < 0 error code.
+ */
+int security_namespace_install_null(const struct nsset *nsset, u32 ns_type)
+{
+	return call_int_hook(namespace_install_null, nsset, ns_type);
+}
+
+/**
  * security_ipc_permission() - Check if sysv ipc access is allowed
  * @ipcp: ipc permission structure
  * @flag: requested permissions
