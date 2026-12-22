@@ -35,13 +35,6 @@ int meson_rdma_init(struct meson_drm *priv)
 
 	priv->rdma.offset = 0;
 
-	writel_relaxed(RDMA_CTRL_SW_RESET,
-		       priv->io_base + _REG(RDMA_CTRL));
-	writel_relaxed(RDMA_DEFAULT_CONFIG |
-		       FIELD_PREP(RDMA_CTRL_AHB_WR_BURST, 3) |
-		       FIELD_PREP(RDMA_CTRL_AHB_RD_BURST, 0),
-		       priv->io_base + _REG(RDMA_CTRL));
-
 	return 0;
 }
 
@@ -61,6 +54,13 @@ void meson_rdma_free(struct meson_drm *priv)
 
 void meson_rdma_setup(struct meson_drm *priv)
 {
+	writel(RDMA_CTRL_SW_RESET, priv->io_base + _REG(RDMA_CTRL));
+	readl(priv->io_base + _REG(RDMA_CTRL));
+	writel_relaxed(RDMA_DEFAULT_CONFIG |
+		       FIELD_PREP(RDMA_CTRL_AHB_WR_BURST, 3) |
+		       FIELD_PREP(RDMA_CTRL_AHB_RD_BURST, 0),
+		       priv->io_base + _REG(RDMA_CTRL));
+
 	/* Channel 1: Write Flag, No Address Increment */
 	writel_bits_relaxed(RDMA_ACCESS_RW_FLAG_CHAN1 |
 			    RDMA_ACCESS_ADDR_INC_CHAN1,
