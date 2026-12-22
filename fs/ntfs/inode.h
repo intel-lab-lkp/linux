@@ -192,6 +192,11 @@ struct ntfs_inode {
  * NI_RunlistDirty		runlist need to be updated.
  * NI_StreamUnlinked		Named stream is unlinked but still open.
  * NI_ExtendSys			Inode is a system file in $Extend.
+ * NI_DelallocPartial		A delalloc cluster may be neither written nor
+ *				zeroed in part, so writeback has to zero the
+ *				delalloc clusters it allocates on disk.
+ * NI_DelallocZeroing		The same, only while a buffered write zeroes
+ *				the edges of its new delalloc clusters.
  */
 enum {
 	NI_Dirty,
@@ -215,6 +220,8 @@ enum {
 	NI_RunlistDirty,
 	NI_StreamUnlinked,
 	NI_ExtendSys,
+	NI_DelallocPartial,
+	NI_DelallocZeroing,
 };
 
 /*
@@ -277,6 +284,8 @@ NINO_FNS(HasEA)
 NINO_FNS(RunlistDirty)
 NINO_FNS(StreamUnlinked)
 NINO_FNS(ExtendSys)
+NINO_FNS(DelallocPartial)
+NINO_FNS(DelallocZeroing)
 
 /*
  * The full structure containing a ntfs_inode and a vfs struct inode. Used for
