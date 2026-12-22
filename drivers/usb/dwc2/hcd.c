@@ -4670,10 +4670,13 @@ static int _dwc2_hcd_urb_enqueue(struct usb_hcd *hcd, struct urb *urb,
 
 	if (hsotg->params.power_down == DWC2_POWER_DOWN_PARAM_NONE &&
 	    hsotg->bus_suspended && !hsotg->params.no_clock_gating) {
-		if (dwc2_is_device_mode(hsotg))
+		if (dwc2_is_device_mode(hsotg)) {
+			spin_lock_irqsave(&hsotg->lock, flags);
 			dwc2_gadget_exit_clock_gating(hsotg, 0);
-		else
+			spin_unlock_irqrestore(&hsotg->lock, flags);
+		} else {
 			dwc2_host_exit_clock_gating(hsotg, 0);
+		}
 	}
 
 	if (!ep)
