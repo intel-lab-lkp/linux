@@ -7,6 +7,7 @@
 
 #include <linux/delay.h>
 #include <linux/dmi.h>
+#include <linux/iopoll.h>
 #include <linux/module.h>
 
 #include <drm/drm.h>
@@ -112,6 +113,18 @@ static int oaktrail_backlight_init(struct drm_device *dev)
  *	for power management
  */
 
+/* Wait for the panel power sequencer to clear the given status bits */
+static void oaktrail_wait_panel(struct drm_device *dev, u32 bits)
+{
+	struct drm_psb_private *dev_priv = to_drm_psb_private(dev);
+	u32 pp_stat;
+
+	if (read_poll_timeout(PSB_RVDC32, pp_stat, !(pp_stat & bits), 1000,
+			      5 * USEC_PER_SEC, false, PP_STATUS))
+		drm_err(dev, "panel power sequencer timed out, status 0x%08x\n",
+			pp_stat);
+}
+
 /**
  *	oaktrail_save_display_registers	-	save registers lost on suspend
  *	@dev: our DRM device
@@ -125,7 +138,6 @@ static int oaktrail_save_display_registers(struct drm_device *dev)
 	struct psb_save_area *regs = &dev_priv->regs;
 	struct psb_pipe *p = &regs->pipe[0];
 	int i;
-	u32 pp_stat;
 
 	/* Display arbitration control + watermarks */
 	regs->psb.saveDSPARB = PSB_RVDC32(DSPARB);
@@ -204,9 +216,7 @@ static int oaktrail_save_display_registers(struct drm_device *dev)
 		/* Shut down the panel */
 		PSB_WVDC32(0, PP_CONTROL);
 
-		do {
-			pp_stat = PSB_RVDC32(PP_STATUS);
-		} while (pp_stat & 0x80000000);
+		oaktrail_wait_panel(dev, PP_ON);
 
 		/* Turn off the plane */
 		PSB_WVDC32(0x58000000, DSPACNTR);
@@ -238,7 +248,6 @@ static int oaktrail_restore_display_registers(struct drm_device *dev)
 	struct drm_psb_private *dev_priv = to_drm_psb_private(dev);
 	struct psb_save_area *regs = &dev_priv->regs;
 	struct psb_pipe *p = &regs->pipe[0];
-	u32 pp_stat;
 	int i;
 
 	/* Display arbitration + watermarks */
@@ -314,14 +323,10 @@ static int oaktrail_restore_display_registers(struct drm_device *dev)
 	}
 
 	/* Wait for cycle delay */
-	do {
-		pp_stat = PSB_RVDC32(PP_STATUS);
-	} while (pp_stat & 0x08000000);
+	oaktrail_wait_panel(dev, PP_CYCLE_DELAY_ACTIVE);
 
 	/* Wait for panel power up */
-	do {
-		pp_stat = PSB_RVDC32(PP_STATUS);
-	} while (pp_stat & 0x10000000);
+	oaktrail_wait_panel(dev, PP_SEQUENCE_ON);
 
 	/* Restore HW overlay */
 	PSB_WVDC32(regs->psb.saveOV_OVADD, OV_OVADD);
@@ -365,6 +370,23 @@ static void oaktrail_init_pm(struct drm_device *dev)
 			 "no power island port, display island stays on\n");
 }
 
+static int oaktrail_wait_display_island(struct drm_device *dev, u32 state)
+{
+	struct drm_psb_private *dev_priv = to_drm_psb_private(dev);
+	u32 pwr_sts;
+	int ret;
+
+	ret = read_poll_timeout(inl, pwr_sts,
+				(pwr_sts & PSB_PWRGT_DISPLAY_MASK) == state, 10,
+				100 * USEC_PER_MSEC, false,
+				dev_priv->ospm_base + PSB_PM_SSS);
+	if (ret)
+		drm_err(dev, "display power island timed out, status 0x%08x\n",
+			pwr_sts);
+
+	return ret;
+}
+
 /**
  *	oaktrail_power_down	-	power down the display island
  *	@dev: our DRM device
@@ -374,23 +396,13 @@ static void oaktrail_init_pm(struct drm_device *dev)
 static int oaktrail_power_down(struct drm_device *dev)
 {
 	struct drm_psb_private *dev_priv = to_drm_psb_private(dev);
-	u32 pwr_mask ;
-	u32 pwr_sts;
 
 	if (!dev_priv->ospm_base)
 		return 0;
 
-	pwr_mask = PSB_PWRGT_DISPLAY_MASK;
-	outl(pwr_mask, dev_priv->ospm_base + PSB_PM_SSC);
+	outl(PSB_PWRGT_DISPLAY_MASK, dev_priv->ospm_base + PSB_PM_SSC);
 
-	while (true) {
-		pwr_sts = inl(dev_priv->ospm_base + PSB_PM_SSS);
-		if ((pwr_sts & pwr_mask) == pwr_mask)
-			break;
-		else
-			udelay(10);
-	}
-	return 0;
+	return oaktrail_wait_display_island(dev, PSB_PWRGT_DISPLAY_MASK);
 }
 
 /*
@@ -401,24 +413,16 @@ static int oaktrail_power_down(struct drm_device *dev)
 static int oaktrail_power_up(struct drm_device *dev)
 {
 	struct drm_psb_private *dev_priv = to_drm_psb_private(dev);
-	u32 pwr_mask = PSB_PWRGT_DISPLAY_MASK;
-	u32 pwr_sts, pwr_cnt;
+	u32 pwr_cnt;
 
 	if (!dev_priv->ospm_base)
 		return 0;
 
 	pwr_cnt = inl(dev_priv->ospm_base + PSB_PM_SSC);
-	pwr_cnt &= ~pwr_mask;
-	outl(pwr_cnt, (dev_priv->ospm_base + PSB_PM_SSC));
+	pwr_cnt &= ~PSB_PWRGT_DISPLAY_MASK;
+	outl(pwr_cnt, dev_priv->ospm_base + PSB_PM_SSC);
 
-	while (true) {
-		pwr_sts = inl(dev_priv->ospm_base + PSB_PM_SSS);
-		if ((pwr_sts & pwr_mask) == 0)
-			break;
-		else
-			udelay(10);
-	}
-	return 0;
+	return oaktrail_wait_display_island(dev, 0);
 }
 
 /* Oaktrail */
