@@ -101,6 +101,7 @@ struct sort_condition {
 	int (**cmps)(const void *, const void *);
 	int *signs;
 	int size;
+	bool keep_ts;
 };
 static struct filter_condition fc;
 static struct sort_condition sc;
@@ -589,9 +590,8 @@ static bool add_list(char *buf, int len, char *ext_buf)
 		return false;
 	}
 	memcpy(list[list_size].txt, buf, len);
-	if (sc.cmps[0] != compare_ts) {
+	if (!sc.keep_ts)
 		len = remove_pattern(&ts_nsec_pattern, list[list_size].txt, len);
-	}
 	list[list_size].txt[len] = 0;
 	list[list_size].len = len;
 	list[list_size].num = 1;
@@ -923,6 +923,14 @@ int main(int argc, char **argv)
 	default:
 		usage();
 		exit(1);
+	}
+
+	/* Default culling must preserve timestamps used as tie-breakers. */
+	for (i = 0; i < sc.size; i++) {
+		if (sc.cmps[i] == compare_ts) {
+			sc.keep_ts = true;
+			break;
+		}
 	}
 
 	fin = fopen(argv[optind], "r");
