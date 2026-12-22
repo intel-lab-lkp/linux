@@ -377,7 +377,8 @@ struct drm_dp_remote_dpcd_write {
 	u8 *bytes;
 };
 
-#define DP_REMOTE_I2C_READ_MAX_TRANSACTIONS 4
+/* the write transaction count is a 2 bit field */
+#define DP_REMOTE_I2C_READ_MAX_TRANSACTIONS 3
 struct drm_dp_remote_i2c_read {
 	u8 num_transactions;
 	u8 port_number;

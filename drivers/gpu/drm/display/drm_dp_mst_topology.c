@@ -5804,8 +5804,16 @@ void drm_dp_mst_topology_mgr_destroy(struct drm_dp_mst_topology_mgr *mgr)
 }
 EXPORT_SYMBOL(drm_dp_mst_topology_mgr_destroy);
 
+/*
+ * A remote I2C request is encoded into the 256 byte txmsg->msg[] buffer and
+ * its length is kept in the u8 txmsg->cur_len, so it must not exceed 255 bytes.
+ */
+#define DP_REMOTE_I2C_MAX_REQ_SIZE 255
+
 static bool remote_i2c_read_ok(const struct i2c_msg msgs[], int num)
 {
+	/* request type, port/count, read address and read length */
+	int size = 4;
 	int i;
 
 	if (num - 1 > DP_REMOTE_I2C_READ_MAX_TRANSACTIONS)
@@ -5815,7 +5823,12 @@ static bool remote_i2c_read_ok(const struct i2c_msg msgs[], int num)
 		if (msgs[i].flags & I2C_M_RD ||
 		    msgs[i].len > 0xff)
 			return false;
+		/* address, length and flags of each write */
+		size += 3 + msgs[i].len;
 	}
+
+	if (size > DP_REMOTE_I2C_MAX_REQ_SIZE)
+		return false;
 
 	return msgs[num - 1].flags & I2C_M_RD &&
 		msgs[num - 1].len <= 0xff;
@@ -5823,15 +5836,17 @@ static bool remote_i2c_read_ok(const struct i2c_msg msgs[], int num)
 
 static bool remote_i2c_write_ok(const struct i2c_msg msgs[], int num)
 {
+	/* request type, port, address and length, then the data */
+	int max_len = DP_REMOTE_I2C_MAX_REQ_SIZE - 4;
 	int i;
 
 	for (i = 0; i < num - 1; i++) {
 		if (msgs[i].flags & I2C_M_RD || !(msgs[i].flags & I2C_M_STOP) ||
-		    msgs[i].len > 0xff)
+		    msgs[i].len > max_len)
 			return false;
 	}
 
-	return !(msgs[num - 1].flags & I2C_M_RD) && msgs[num - 1].len <= 0xff;
+	return !(msgs[num - 1].flags & I2C_M_RD) && msgs[num - 1].len <= max_len;
 }
 
 static int drm_dp_mst_i2c_read(struct drm_dp_mst_branch *mstb,
