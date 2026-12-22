@@ -614,8 +614,6 @@ static void destroy_attribute_objs(struct kset *kset)
  */
 static void release_attributes_data(void)
 {
-	mutex_lock(&bioscfg_drv.mutex);
-
 	hp_exit_string_attributes();
 	hp_exit_integer_attributes();
 	hp_exit_enumeration_attributes();
@@ -635,7 +633,6 @@ static void release_attributes_data(void)
 		kset_unregister(bioscfg_drv.main_dir_kset);
 		bioscfg_drv.main_dir_kset = NULL;
 	}
-	mutex_unlock(&bioscfg_drv.mutex);
 }
 
 /**
