@@ -521,7 +521,7 @@ static int __drc_pmem_query_health(struct papr_scm_priv *p)
 	if (p->health_bitmap_inject_mask)
 		bitmap = (bitmap & ~p->health_bitmap_inject_mask) |
 			p->health_bitmap_inject_mask;
-	WRITE_ONCE(p->health_bitmap, bitmap);
+	p->health_bitmap = bitmap;
 	dev_dbg(&p->pdev->dev,
 		"Queried dimm health info. Bitmap:0x%016lx Mask:0x%016lx\n",
 		ret[0], ret[1]);
@@ -532,8 +532,11 @@ static int __drc_pmem_query_health(struct papr_scm_priv *p)
 /* Min interval in seconds for assuming stable dimm health */
 #define MIN_HEALTH_QUERY_INTERVAL 60
 
-/* Query cached health info and if needed call drc_pmem_query_health */
-static int drc_pmem_query_health(struct papr_scm_priv *p)
+/*
+ * Query cached health info and if needed call __drc_pmem_query_health().
+ * On success the health bitmap is returned in @health.
+ */
+static int drc_pmem_query_health(struct papr_scm_priv *p, u64 *health)
 {
 	unsigned long cache_timeout;
 	int rc;
@@ -553,6 +556,9 @@ static int drc_pmem_query_health(struct papr_scm_priv *p)
 	else
 		/* Assume cached health data is valid */
 		rc = 0;
+
+	if (!rc)
+		*health = p->health_bitmap;
 
 	mutex_unlock(&p->health_mutex);
 	return rc;
@@ -1126,12 +1132,10 @@ static ssize_t flags_show(struct device *dev,
 	u64 health;
 	int rc;
 
-	rc = drc_pmem_query_health(p);
+	/* Get the health bitmap, check masks & update out buffer */
+	rc = drc_pmem_query_health(p, &health);
 	if (rc)
 		return rc;
-
-	/* Copy health_bitmap locally, check masks & update out buffer */
-	health = READ_ONCE(p->health_bitmap);
 
 	seq_buf_init(&s, buf, PAGE_SIZE);
 	if (health & PAPR_PMEM_UNARMED_MASK)
