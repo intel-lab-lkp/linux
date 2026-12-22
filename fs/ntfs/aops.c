@@ -364,6 +364,14 @@ out:
 	return folio;
 }
 
+/* A delalloc cluster loses a dirty folio here, but not its other ones. */
+static int ntfs_error_remove_folio(struct address_space *mapping,
+				   struct folio *folio)
+{
+	ntfs_set_partial(NTFS_I(mapping->host), folio_next_pos(folio));
+	return generic_error_remove_folio(mapping, folio);
+}
+
 const struct address_space_operations ntfs_aops = {
 	.read_folio		= ntfs_read_folio,
 	.readahead		= ntfs_readahead,
@@ -372,7 +380,7 @@ const struct address_space_operations ntfs_aops = {
 	.bmap			= ntfs_bmap,
 	.migrate_folio		= filemap_migrate_folio,
 	.is_partially_uptodate	= iomap_is_partially_uptodate,
-	.error_remove_folio	= generic_error_remove_folio,
+	.error_remove_folio	= ntfs_error_remove_folio,
 	.release_folio		= iomap_release_folio,
 	.invalidate_folio	= iomap_invalidate_folio,
 	.swap_activate          = ntfs_swap_activate,

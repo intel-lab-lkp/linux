@@ -31,15 +31,31 @@ void ntfs_set_uncopied(struct ntfs_inode *ni, loff_t start, loff_t end)
 }
 
 /*
+ * A delalloc cluster up to the one before @end may be dirty only in part, after
+ * a failure or a store through a mapping past initialized_size.
+ */
+void ntfs_set_partial(struct ntfs_inode *ni, loff_t end)
+{
+	unsigned long flags;
+
+	end = round_up(end, ni->vol->cluster_size);
+	write_lock_irqsave(&ni->size_lock, flags);
+	ni->partial_end = max(ni->partial_end, end);
+	write_unlock_irqrestore(&ni->size_lock, flags);
+}
+
+/*
  * Return where a writeback mapping from @offset may end, at most @end.
  *
  * A delalloc cluster is dirty as a whole up to initialized_size, so writeback
- * can allocate a run of them at once and write what is dirty.  The exception
- * is a cluster that the write in progress has not copied into yet: readers that
- * do not take the inode lock (page faults, splice()) would find its old
- * contents.  Stop before those.  iomap dirties a folio before ->put_folio()
- * moves uncopied_start, so writeback can also start in one of them.  Map that
- * one alone then, and set @zero, to zero it on disk before the runlist shows it.
+ * can allocate a run of them at once and write what is dirty.  There are two
+ * exceptions, where readers that do not take the inode lock (page faults,
+ * splice()) would find the old contents of the new clusters.  Set @zero for
+ * them, to zero the clusters on disk before the runlist shows them:
+ *  - The write in progress has not copied into its clusters yet.  Stop before
+ *    them.  iomap dirties a folio before ->put_folio() moves uncopied_start, so
+ *    writeback can also start in one of them: map that one alone.
+ *  - The cluster may be dirty only in part, see ntfs_set_partial().
  *
  * The caller holds the runlist lock for writing.
  */
@@ -60,6 +76,10 @@ static loff_t ntfs_writeback_limit(struct ntfs_inode *ni, loff_t offset,
 			end = min(end, round_down(offset, cs) + cs);
 			*zero = true;
 		}
+	}
+	if (offset < ni->partial_end) {
+		end = min(end, ni->partial_end);
+		*zero = true;
 	}
 	read_unlock_irqrestore(&ni->size_lock, flags);
 	return end;
@@ -501,8 +521,8 @@ static int ntfs_zero_range(struct inode *inode, loff_t offset, loff_t length)
  * That can still fail part way (ENOMEM).  When it fails below
  * initialized_size, drop the folios it zeroed, so that the cluster is not
  * left zeroed in part.  They hold nothing but zeroes of the former hole.
- * If writeback has allocated the cluster since, it found a folio there that
- * was not dirty and zeroed the cluster on disk, so nothing is lost either.
+ * If writeback has allocated the cluster since, it zeroed the cluster on disk
+ * (ntfs_writeback_limit()), so nothing is lost either.
  * Past initialized_size nothing has to be dropped: whoever raises that size
  * zeroes up to it.
  */
@@ -550,6 +570,7 @@ static int ntfs_write_simple_iomap_begin_non_resident(struct inode *inode, loff_
 	struct runlist_element *rl, *rlc;
 	bool is_retry = false;
 	int err = 0, map_err = 0;
+	unsigned long flags;
 	s64 vcn, lcn;
 	s64 max_clu_count =
 		ntfs_bytes_to_cluster(vol, round_up(length, vol->cluster_size));
@@ -663,6 +684,12 @@ remap_rl:
 
 			ni->runlist.rl = rl;
 			ni->runlist.count = new_rl_count;
+			/* No delalloc cluster is left that could be partial. */
+			if (!ni->i_dealloc_clusters) {
+				write_lock_irqsave(&ni->size_lock, flags);
+				ni->partial_end = 0;
+				write_unlock_irqrestore(&ni->size_lock, flags);
+			}
 			ni->i_dealloc_clusters += max_clu_count;
 		}
 		iomap->validity_cookie = ntfs_alloc_cookie(ni);
@@ -703,6 +730,10 @@ remap_rl:
 							    max_clu_count - 1);
 
 			if (err) {
+				/* It is zeroed folio by folio. */
+				if (vol->cluster_size > PAGE_SIZE)
+					ntfs_set_partial(ni, offset +
+							 iomap->length);
 				/* Nothing will be copied. */
 				__ntfs_write_delalloc_release(inode, offset,
 							      iomap->length, 0,
@@ -800,6 +831,13 @@ static int ntfs_write_da_iomap_begin_non_resident(struct inode *inode,
 			ntfs_iomap_flags & (NTFS_IOMAP_FLAGS_WRITEBACK |
 					    NTFS_IOMAP_FLAGS_DIO) && !dio_append,
 			zero_new);
+	/*
+	 * iomap leaves the folio clean, while the cluster stays delalloc: a
+	 * later write to one block of it does not bring the others back.
+	 */
+	if (err && ntfs_iomap_flags & NTFS_IOMAP_FLAGS_WRITEBACK)
+		ntfs_set_partial(ni, round_up(offset + 1,
+				mapping_max_folio_size(inode->i_mapping)));
 	up_write(&ni->runlist.lock);
 	mutex_unlock(&mrec_ni->mrec_lock);
 	if (err)
@@ -831,6 +869,9 @@ static int ntfs_write_da_iomap_begin_non_resident(struct inode *inode,
 
 	if (ntfs_iomap_flags & NTFS_IOMAP_FLAGS_MKWRITE &&
 	    iomap->offset + iomap->length > ni->initialized_size) {
+		/* The cluster of the old size may be delalloc and not full. */
+		if (ni->initialized_size & vol->cluster_size_mask)
+			ntfs_set_partial(ni, ni->initialized_size);
 		err = ntfs_attr_set_initialized_size(ni,
 				iomap->offset + iomap->length);
 	}
@@ -1111,6 +1152,7 @@ static void ntfs_write_delalloc_release(struct inode *inode, loff_t pos,
 					unsigned int flags, struct iomap *iomap)
 {
 	struct ntfs_volume *vol = NTFS_I(inode)->vol;
+	loff_t stop = pos + written;
 
 	filemap_invalidate_lock(inode->i_mapping);
 	/*
@@ -1132,12 +1174,23 @@ static void ntfs_write_delalloc_release(struct inode *inode, loff_t pos,
 				   "Failed to zero [%lld, %lld) of inode 0x%llx after a short write: %d",
 				   start, end, NTFS_I(inode)->mft_no, err);
 			NVolSetErrors(vol);
+			ntfs_set_partial(NTFS_I(inode), start);
 			/* the write returns the bytes copied; let fsync() see it */
 			mapping_set_error(inode->i_mapping, err);
 		}
 	}
 	__ntfs_write_delalloc_release(inode, pos, length, written, flags,
 				      iomap);
+	/*
+	 * A copy that stopped before the first byte of a cluster can still
+	 * have dirtied the folio there: iomap does so when the source page
+	 * went away after it was faulted in.  The cluster then stays delalloc
+	 * with only that folio dirty.
+	 */
+	if (vol->cluster_size > PAGE_SIZE &&
+	    !(stop & vol->cluster_size_mask) &&
+	    ntfs_pos_is_delalloc(inode, stop))
+		ntfs_set_partial(NTFS_I(inode), stop + 1);
 	filemap_invalidate_unlock(inode->i_mapping);
 }
 
