@@ -67,6 +67,14 @@ static inline bool drm_arch_can_wc_memory(void)
 	 * optimization entirely for ARM and arm64.
 	 */
 	return false;
+#elif defined(CONFIG_PARISC)
+	/*
+	 * PA-RISC has no write-combining: pgprot_writecombine() is
+	 * pgprot_noncached(). On at least the HP C8000, GPU reads through
+	 * unsnooped GART entries appear never to complete, so keep GTT
+	 * memory cached and snooped.
+	 */
+	return false;
 #elif defined(CONFIG_LOONGARCH)
 	/*
 	 * LoongArch maintains cache coherency in hardware, but its WUC attribute
