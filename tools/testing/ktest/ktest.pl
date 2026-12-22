@@ -2517,7 +2517,14 @@ sub get_version {
     doprint "$make kernelrelease ... ";
     $version = `$make -s kernelrelease | tail -1`;
     if (!length($version)) {
-	run_command "$make allnoconfig" or return 0;
+	# The build directory is not configured yet. Configure the .config
+	# that is there (replacing it would build a different kernel than
+	# the one asked for), and only make one if there is none.
+	if (-f "$outputdir/.config") {
+	    run_command "$make olddefconfig" or return 0;
+	} else {
+	    run_command "$make allnoconfig" or return 0;
+	}
 	doprint "$make kernelrelease ... ";
 	$version = `$make -s kernelrelease | tail -1`;
     }
