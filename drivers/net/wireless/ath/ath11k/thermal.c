@@ -132,7 +132,9 @@ int ath11k_thermal_set_throttling(struct ath11k *ar, u32 throttle_state)
 
 	lockdep_assert_held(&ar->conf_mutex);
 
-	if (ar->state != ATH11K_STATE_ON)
+	/* ath11k_mac_op_start() sends the state when the radio starts */
+	if (ar->state != ATH11K_STATE_ON &&
+	    ar->state != ATH11K_STATE_RESTARTED)
 		return 0;
 
 	memset(&param, 0, sizeof(param));

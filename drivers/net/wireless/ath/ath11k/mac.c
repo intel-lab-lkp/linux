@@ -6744,6 +6744,11 @@ static int ath11k_mac_op_start(struct ieee80211_hw *hw)
 		}
 	}
 
+	/* A firmware that was restarted, or a throttle state set while the
+	 * radio was off, does not have the current throttle state yet.
+	 */
+	ath11k_thermal_set_throttling(ar, ar->thermal.throttle_state);
+
 	mutex_unlock(&ar->conf_mutex);
 
 	rcu_assign_pointer(ab->pdevs_active[ar->pdev_idx],
