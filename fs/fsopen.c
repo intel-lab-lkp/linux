@@ -293,6 +293,20 @@ static int vfs_fsconfig_locked(struct fs_context *fc, int cmd,
 	ret = finish_clean_context(fc);
 	if (ret)
 		return ret;
+
+	/*
+	 * Tasks without a mount namespace can't create or reconfigure
+	 * superblocks, not even through an fscontext fd inherited from a
+	 * more privileged ancestor.
+	 */
+	switch (cmd) {
+	case FSCONFIG_CMD_CREATE:
+	case FSCONFIG_CMD_CREATE_EXCL:
+	case FSCONFIG_CMD_RECONFIGURE:
+		if (!current->nsproxy->mnt_ns)
+			return -EPERM;
+	}
+
 	switch (cmd) {
 	case FSCONFIG_CMD_CREATE:
 		return vfs_cmd_create(fc, false);
