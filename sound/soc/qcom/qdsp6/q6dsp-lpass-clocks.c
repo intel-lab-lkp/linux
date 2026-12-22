@@ -9,6 +9,7 @@
 #include <linux/platform_device.h>
 #include <linux/of.h>
 #include <linux/slab.h>
+#include <linux/workqueue.h>
 #include <dt-bindings/sound/qcom,q6dsp-lpass-ports.h>
 #include "q6dsp-lpass-clocks.h"
 
@@ -31,6 +32,7 @@ struct q6dsp_cc {
 	struct device *dev;
 	struct q6dsp_clk *clks[Q6DSP_MAX_CLK_ID];
 	const struct q6dsp_clk_desc *desc;
+	struct work_struct rescan_work;
 };
 
 static int clk_q6dsp_prepare(struct clk_hw *hw)
@@ -126,6 +128,42 @@ static struct clk_hw *q6dsp_of_clk_hw_get(struct of_phandle_args *clkspec,
 	return ERR_PTR(-ENOENT);
 }
 
+static int q6dsp_attach_dev(struct device *dev, void *data)
+{
+	int ret;
+
+	/*
+	 * Unlike bus_rescan_devices() don't stop on the first device, which
+	 * defers its probe: the other ones may be able to probe.
+	 */
+	if (!dev->driver) {
+		ret = device_attach(dev);
+		if (ret < 0 && ret != -EPROBE_DEFER)
+			dev_dbg(dev, "re-probe failed: %d\n", ret);
+	}
+
+	return 0;
+}
+
+/*
+ * Consumers of these clocks (LPASS macros, LPI pinctrl) get unbound by the
+ * driver core when this device goes away together with the APR service, i.e.
+ * when the ADSP is stopped. Device links to the removed device are gone with
+ * it, so nothing would probe those consumers again once the new instance of
+ * the clock controller is registered. Do it here.
+ */
+static void q6dsp_rescan_consumers(struct work_struct *work)
+{
+	bus_for_each_dev(&platform_bus_type, NULL, NULL, q6dsp_attach_dev);
+}
+
+static void q6dsp_cancel_rescan(void *data)
+{
+	struct q6dsp_cc *cc = data;
+
+	cancel_work_sync(&cc->rescan_work);
+}
+
 int q6dsp_clock_dev_probe(struct platform_device *pdev)
 {
 	struct q6dsp_cc *cc;
@@ -180,6 +218,17 @@ int q6dsp_clock_dev_probe(struct platform_device *pdev)
 			return ret;
 	}
 
-	return devm_of_clk_add_hw_provider(dev, q6dsp_of_clk_hw_get, cc);
+	ret = devm_of_clk_add_hw_provider(dev, q6dsp_of_clk_hw_get, cc);
+	if (ret)
+		return ret;
+
+	INIT_WORK(&cc->rescan_work, q6dsp_rescan_consumers);
+	ret = devm_add_action_or_reset(dev, q6dsp_cancel_rescan, cc);
+	if (ret)
+		return ret;
+
+	schedule_work(&cc->rescan_work);
+
+	return 0;
 }
 EXPORT_SYMBOL_GPL(q6dsp_clock_dev_probe);
