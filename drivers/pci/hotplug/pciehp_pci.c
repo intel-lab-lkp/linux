@@ -147,3 +147,105 @@ void pciehp_unconfigure_device(struct controller *ctrl, bool presence)
 
 	pci_unlock_rescan_remove();
 }
+
+#ifdef CONFIG_PCI_KUNIT_TEST
+#include <kunit/test.h>
+#include <linux/completion.h>
+#include <linux/jiffies.h>
+#include <linux/kthread.h>
+
+struct pciehp_test_lock_ctx {
+	struct controller ctrl;
+	struct completion rescan_held;
+	bool rescan_acquired;
+	bool initial_write_acquired;
+	bool write_acquired;
+};
+
+static int pciehp_test_lock_worker(void *data)
+{
+	struct pciehp_test_lock_ctx *ctx = data;
+	unsigned long deadline = jiffies + HZ;
+
+	while (!mutex_trylock(&pci_rescan_remove_lock)) {
+		if (kthread_should_stop() || time_after_eq(jiffies, deadline)) {
+			complete(&ctx->rescan_held);
+			return 0;
+		}
+		cond_resched();
+	}
+	ctx->rescan_acquired = true;
+	if (down_write_trylock(&ctx->ctrl.reset_lock)) {
+		ctx->initial_write_acquired = true;
+		up_write(&ctx->ctrl.reset_lock);
+		complete(&ctx->rescan_held);
+		goto out;
+	}
+
+	complete(&ctx->rescan_held);
+	deadline = jiffies + HZ;
+	while (time_before(jiffies, deadline) && !kthread_should_stop()) {
+		if (down_write_trylock(&ctx->ctrl.reset_lock)) {
+			ctx->write_acquired = true;
+			up_write(&ctx->ctrl.reset_lock);
+			break;
+		}
+		cond_resched();
+	}
+out:
+	pci_unlock_rescan_remove();
+	return 0;
+}
+
+static void pciehp_test_reset_lock_order(struct kunit *test)
+{
+	struct pciehp_test_lock_ctx ctx = {};
+	struct task_struct *worker;
+
+	init_rwsem(&ctx.ctrl.reset_lock);
+	init_completion(&ctx.rescan_held);
+	down_read(&ctx.ctrl.reset_lock);
+	worker = kthread_run(pciehp_test_lock_worker, &ctx,
+			     "pciehp-lock-test");
+	if (IS_ERR(worker)) {
+		up_read(&ctx.ctrl.reset_lock);
+		KUNIT_FAIL(test, "failed to start lock test worker");
+		return;
+	}
+
+	if (!wait_for_completion_timeout(&ctx.rescan_held, HZ)) {
+		up_read(&ctx.ctrl.reset_lock);
+		kthread_stop(worker);
+		KUNIT_FAIL(test, "worker did not acquire rescan/remove lock");
+		return;
+	}
+	if (!ctx.rescan_acquired) {
+		up_read(&ctx.ctrl.reset_lock);
+		kthread_stop(worker);
+		KUNIT_FAIL(test, "timed out acquiring rescan/remove lock");
+		return;
+	}
+
+	pciehp_lock_rescan_remove(&ctx.ctrl);
+	kthread_stop(worker);
+	KUNIT_EXPECT_FALSE(test, ctx.initial_write_acquired);
+	KUNIT_EXPECT_TRUE(test, ctx.write_acquired);
+	KUNIT_EXPECT_TRUE(test, mutex_get_owner(&pci_rescan_remove_lock) ==
+			  (unsigned long)current);
+	KUNIT_EXPECT_TRUE(test, rwsem_is_locked(&ctx.ctrl.reset_lock));
+	pci_unlock_rescan_remove();
+	up_read(&ctx.ctrl.reset_lock);
+}
+
+static struct kunit_case pciehp_test_cases[] = {
+	KUNIT_CASE(pciehp_test_reset_lock_order),
+	{}
+};
+
+static struct kunit_suite pciehp_test_suite = {
+	.name = "pciehp_reset_lock_order",
+	.test_cases = pciehp_test_cases,
+};
+
+kunit_test_suite(pciehp_test_suite);
+#endif

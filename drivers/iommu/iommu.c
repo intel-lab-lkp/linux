@@ -35,6 +35,7 @@
 #include <linux/msi.h>
 #include <uapi/linux/iommufd.h>
 #include <linux/generic_pt/iommu.h>
+#include <kunit/static_stub.h>
 
 #include "dma-iommu.h"
 #include "iommu-priv.h"
@@ -4039,6 +4040,8 @@ int pci_dev_reset_iommu_prepare(struct pci_dev *pdev)
 	void *entry;
 	int ret;
 
+	KUNIT_STATIC_STUB_REDIRECT(pci_dev_reset_iommu_prepare, pdev);
+
 	if (!pci_ats_supported(pdev) || !dev_has_iommu(&pdev->dev))
 		return 0;
 
@@ -4149,6 +4152,8 @@ void pci_dev_reset_iommu_done(struct pci_dev *pdev)
 	struct group_device *gdev;
 	unsigned long pasid;
 	void *entry;
+
+	KUNIT_STATIC_STUB_REDIRECT(pci_dev_reset_iommu_done, pdev);
 
 	if (!pci_ats_supported(pdev) || !dev_has_iommu(&pdev->dev))
 		return;

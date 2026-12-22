@@ -271,6 +271,16 @@ config VGA_ARB_MAX_GPUS
 	  Reserves space in the kernel to maintain resource locking for
 	  multiple GPUS.  The overhead for each GPU is very small.
 
+config PCI_KUNIT_TEST
+	bool "PCI core KUnit tests" if !KUNIT_ALL_TESTS
+	depends on KUNIT=y && IOMMU_API
+	default KUNIT_ALL_TESTS
+	help
+	  Build unit tests for PCI core reset handling. The tests cover IOMMU
+	  preparation and cleanup for slot and bus resets, including error
+	  unwinding and subordinate buses. The tests run during boot when enabled.
+	  Say N unless developing the PCI core.
+
 source "drivers/pci/hotplug/Kconfig"
 source "drivers/pci/controller/Kconfig"
 source "drivers/pci/endpoint/Kconfig"

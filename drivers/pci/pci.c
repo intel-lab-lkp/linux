@@ -35,6 +35,7 @@
 #include <linux/aer.h>
 #include <linux/bitfield.h>
 #include <linux/suspend.h>
+#include <kunit/static_stub.h>
 #include "pci.h"
 
 DEFINE_MUTEX(pci_slot_mutex);
@@ -1883,6 +1884,8 @@ static void pci_restore_config_space(struct pci_dev *pdev)
  */
 void pci_restore_state(struct pci_dev *dev)
 {
+	KUNIT_STATIC_STUB_REDIRECT(pci_restore_state, dev);
+
 	pci_restore_pcie_state(dev);
 	pci_restore_pasid_state(dev);
 	pci_restore_pri_state(dev);
@@ -4808,6 +4811,9 @@ int pci_bridge_wait_for_secondary_bus(struct pci_dev *dev, char *reset_type)
 	struct pci_dev *child __free(pci_dev_put) = NULL;
 	int delay;
 
+	KUNIT_STATIC_STUB_REDIRECT(pci_bridge_wait_for_secondary_bus, dev,
+				   reset_type);
+
 	if (pci_dev_is_disconnected(dev))
 		return 0;
 
@@ -4948,6 +4954,8 @@ void __weak pcibios_reset_secondary_bus(struct pci_dev *dev)
  */
 int pci_bridge_secondary_bus_reset(struct pci_dev *dev)
 {
+	KUNIT_STATIC_STUB_REDIRECT(pci_bridge_secondary_bus_reset, dev);
+
 	if (!dev->block_cfg_access)
 		pci_warn_once(dev, "unlocked secondary bus reset via: %pS\n",
 			      __builtin_return_address(0));
@@ -5133,6 +5141,8 @@ EXPORT_SYMBOL_GPL(pci_dev_unlock);
 
 static void pci_dev_save_and_disable(struct pci_dev *dev)
 {
+	KUNIT_STATIC_STUB_REDIRECT(pci_dev_save_and_disable, dev);
+
 	const struct pci_error_handlers *err_handler =
 			dev->driver ? dev->driver->err_handler : NULL;
 
@@ -7064,3 +7074,7 @@ static int __init pci_realloc_setup_params(void)
 	return 0;
 }
 pure_initcall(pci_realloc_setup_params);
+
+#ifdef CONFIG_PCI_KUNIT_TEST
+#include "pci_kunit_test.c"
+#endif
