@@ -143,7 +143,8 @@ static void j1939_sk_queue_drop_all(struct j1939_priv *priv,
 				 sk_session_queue_entry) {
 		list_del_init(&session->sk_session_queue_entry);
 		spin_lock_bh(&session->lock);
-		session->err = err;
+		if (session->state != J1939_SESSION_DONE || session->err)
+			session->err = err;
 		spin_unlock_bh(&session->lock);
 		j1939_session_put(session);
 	}
