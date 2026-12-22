@@ -1338,8 +1338,8 @@ static void __vec_shift(struct xfrm_iptfs_data *xtfs, u32 shift)
 	if (shift > savedlen)
 		shift = savedlen;
 	if (shift != savedlen)
-		memcpy(xtfs->w_saved, xtfs->w_saved + shift,
-		       (savedlen - shift) * sizeof(*xtfs->w_saved));
+		memmove(xtfs->w_saved, xtfs->w_saved + shift,
+			(savedlen - shift) * sizeof(*xtfs->w_saved));
 	memset(xtfs->w_saved + savedlen - shift, 0,
 	       shift * sizeof(*xtfs->w_saved));
 	xtfs->w_savedlen -= shift;
