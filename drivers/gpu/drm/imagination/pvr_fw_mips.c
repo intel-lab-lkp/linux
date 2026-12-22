@@ -12,9 +12,9 @@
 #include <linux/err.h>
 #include <linux/types.h>
 
-#define ROGUE_FW_HEAP_MIPS_BASE 0xC0000000
-#define ROGUE_FW_HEAP_MIPS_SHIFT 24 /* 16 MB */
-#define ROGUE_FW_HEAP_MIPS_RESERVED_SIZE SZ_1M
+#define PVR_FW_HEAP_MIPS_BASE 0xC0000000
+#define PVR_FW_HEAP_MIPS_SHIFT 24 /* 16 MB */
+#define PVR_FW_HEAP_MIPS_RESERVED_SIZE SZ_1M
 
 /**
  * struct pvr_fw_mips_data - MIPS-specific data
@@ -41,7 +41,7 @@ pvr_mips_init(struct pvr_device *pvr_dev)
 
 	pvr_dev->fw_dev.processor_data.mips_data.fw_data = fw_data;
 
-	pvr_fw_heap_info_init(pvr_dev, ROGUE_FW_HEAP_MIPS_SHIFT, ROGUE_FW_HEAP_MIPS_RESERVED_SIZE);
+	pvr_fw_heap_info_init(pvr_dev, PVR_FW_HEAP_MIPS_SHIFT, PVR_FW_HEAP_MIPS_RESERVED_SIZE);
 
 	return pvr_vm_mips_init(pvr_dev);
 }
@@ -187,7 +187,7 @@ pvr_mips_get_fw_addr_with_offset(struct pvr_fw_object *fw_obj, u32 offset)
 
 	/* MIPS cacheability is determined by page table. */
 	return ((fw_obj->fw_addr_offset + offset) & pvr_dev->fw_dev.fw_heap_info.offset_mask) |
-	       ROGUE_FW_HEAP_MIPS_BASE;
+	       PVR_FW_HEAP_MIPS_BASE;
 }
 
 static bool
