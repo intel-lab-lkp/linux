@@ -673,6 +673,10 @@ sub get_mandatory_config {
 	    print "\[$default{$config}\] ";
 	}
 	$ans = <STDIN>;
+	if (!defined($ans)) {
+	    # No more input: asking again would loop forever
+	    die "\n$config is not set and there is no input to read it from\n";
+	}
 	$ans =~ s/^\s*(.*\S)\s*$/$1/;
 	if ($ans =~ /^\s*$/) {
 	    if ($default{$config}) {
