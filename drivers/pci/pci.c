@@ -5936,53 +5936,116 @@ int pcie_mrrs_hw_limit(struct pci_dev *dev, int rq)
 	return pci_quirk_mrrs_limit(dev, rq);
 }
 
+/* The caller has validated the value and applied any topology limit. */
+static int __pcie_set_readrq(struct pci_dev *dev, int rq)
+{
+	struct pci_host_bridge *bridge = pci_find_host_bridge(dev->bus);
+	u16 v = FIELD_PREP(PCI_EXP_DEVCTL_READRQ, ilog2(rq) - 7);
+	int ret;
+
+	if (bridge->no_inc_mrrs) {
+		int max_mrrs = pcie_get_readrq(dev);
+
+		if (rq > max_mrrs) {
+			pci_info(dev, "can't set Max_Read_Request_Size to %d; max is %d\n",
+				 rq, max_mrrs);
+			return -EINVAL;
+		}
+	}
+
+	ret = pcie_capability_clear_and_set_word(dev, PCI_EXP_DEVCTL,
+						 PCI_EXP_DEVCTL_READRQ, v);
+
+	return pcibios_err_to_errno(ret);
+}
+
+static int pcie_supported_mps(const struct pci_dev *dev)
+{
+	return dev->pcie_mpss <= 5 ? 128 << dev->pcie_mpss : 0;
+}
+
+/* Return zero if no valid configured MPS can be read. */
+int pcie_read_mps(struct pci_dev *dev)
+{
+	u16 ctl;
+	int mps;
+
+	if (!pci_is_pcie(dev) ||
+	    pcie_capability_read_word(dev, PCI_EXP_DEVCTL, &ctl))
+		return 0;
+
+	mps = 128 << FIELD_GET(PCI_EXP_DEVCTL_PAYLOAD, ctl);
+	return mps <= pcie_supported_mps(dev) ? mps : 0;
+}
+
+/* An unsuccessful read or a reserved encoding supplies no current limit. */
+static int pcie_read_mrrs(struct pci_dev *dev)
+{
+	u16 ctl;
+	int ret, mrrs;
+
+	if (!pci_is_pcie(dev))
+		return -EINVAL;
+
+	ret = pcie_capability_read_word(dev, PCI_EXP_DEVCTL, &ctl);
+	if (ret)
+		return pcibios_err_to_errno(ret);
+
+	mrrs = 128 << FIELD_GET(PCI_EXP_DEVCTL_READRQ, ctl);
+	return mrrs <= 4096 ? mrrs : -EIO;
+}
+
+/* Try the largest setting first and verify that the result is safe. */
+int pcie_program_mrrs(struct pci_dev *dev, int limit)
+{
+	struct pci_host_bridge *host = pci_find_host_bridge(dev->bus);
+	int mrrs, ret = -EIO;
+
+	if (host->no_inc_mrrs)
+		limit = min(limit, max(128, pcie_read_mrrs(dev)));
+
+	for (mrrs = limit; mrrs >= 128; mrrs /= 2) {
+		int readback = pcie_read_mrrs(dev);
+
+		if (readback >= mrrs && readback <= limit)
+			return 0;
+
+		ret = __pcie_set_readrq(dev, mrrs);
+		if (ret)
+			continue;
+
+		ret = pcie_read_mrrs(dev);
+		if (ret >= mrrs && ret <= limit)
+			return 0;
+		if (ret >= 0)
+			ret = -EIO;
+	}
+
+	return ret;
+}
+
 /**
  * pcie_set_readrq - set PCI Express maximum memory read request
  * @dev: PCI device to query
  * @rq: maximum memory read count in bytes
  *    valid values are 128, 256, 512, 1024, 2048, 4096
  *
- * If possible sets maximum memory read request in bytes
+ * If possible sets maximum memory read request in bytes.
  */
 int pcie_set_readrq(struct pci_dev *dev, int rq)
 {
-	u16 v;
-	int ret;
-	unsigned int firstbit;
-	struct pci_host_bridge *bridge = pci_find_host_bridge(dev->bus);
+	int mps;
 
 	if (rq < 128 || rq > 4096 || !is_power_of_2(rq))
 		return -EINVAL;
 
-	/*
-	 * If using the "performance" PCIe config, we clamp the read rq
-	 * size to the max packet size to keep the host bridge from
-	 * generating requests larger than we can cope with.
-	 */
+	/* Retain the MPS cap for performance mode. */
 	if (pcie_bus_config == PCIE_BUS_PERFORMANCE) {
-		int mps = pcie_get_mps(dev);
-
+		mps = pcie_get_mps(dev);
 		rq = pcie_mrrs_hw_limit(dev, min(rq, mps));
 	}
 
-	firstbit = ffs(rq);
-	if (firstbit < 8)
-		return -EINVAL;
-	v = FIELD_PREP(PCI_EXP_DEVCTL_READRQ, firstbit - 8);
-
-	if (bridge->no_inc_mrrs) {
-		int max_mrrs = pcie_get_readrq(dev);
-
-		if (rq > max_mrrs) {
-			pci_info(dev, "can't set Max_Read_Request_Size to %d; max is %d\n", rq, max_mrrs);
-			return -EINVAL;
-		}
-	}
-
-	ret = pcie_capability_clear_and_set_word(dev, PCI_EXP_DEVCTL,
-						  PCI_EXP_DEVCTL_READRQ, v);
-
-	return pcibios_err_to_errno(ret);
+	return __pcie_set_readrq(dev, rq);
 }
 EXPORT_SYMBOL(pcie_set_readrq);
 

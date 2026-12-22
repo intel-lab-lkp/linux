@@ -129,7 +129,9 @@ bool pcie_cap_has_lnkctl(const struct pci_dev *dev);
 bool pcie_cap_has_lnkctl2(const struct pci_dev *dev);
 bool pcie_cap_has_rtctl(const struct pci_dev *dev);
 
+int pcie_read_mps(struct pci_dev *dev);
 int pcie_mrrs_hw_limit(struct pci_dev *dev, int rq);
+int pcie_program_mrrs(struct pci_dev *dev, int limit);
 
 /* Standard Capability finder */
 /**

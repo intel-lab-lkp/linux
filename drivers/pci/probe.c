@@ -2972,40 +2972,17 @@ static void pcie_write_mps(struct pci_dev *dev, int mps)
 
 static void pcie_write_mrrs(struct pci_dev *dev)
 {
-	int rc, mrrs;
+	int limit, ret;
 
-	/*
-	 * In the "safe" case, do not configure the MRRS.  There appear to be
-	 * issues with setting MRRS to 0 on a number of devices.
-	 */
 	if (pcie_bus_config != PCIE_BUS_PERFORMANCE)
 		return;
 
-	/*
-	 * For max performance, the MRRS must be set to the largest supported
-	 * value.  However, it cannot be configured larger than the MPS the
-	 * device or the bus can support.  This should already be properly
-	 * configured by a prior call to pcie_write_mps().
-	 */
-	mrrs = pcie_mrrs_hw_limit(dev, pcie_get_mps(dev));
-
-	/*
-	 * MRRS is a R/W register.  Invalid values can be written, but a
-	 * subsequent read will verify if the value is acceptable or not.
-	 * If the MRRS value provided is not acceptable (e.g., too large),
-	 * shrink the value until it is acceptable to the HW.
-	 */
-	while (mrrs != pcie_get_readrq(dev) && mrrs >= 128) {
-		rc = pcie_set_readrq(dev, mrrs);
-		if (!rc)
-			break;
-
-		pci_warn(dev, "Failed attempting to set the MRRS\n");
-		mrrs /= 2;
-	}
-
-	if (mrrs < 128)
-		pci_err(dev, "MRRS was unable to be configured with a safe value.  If problems are experienced, try running with pci=pcie_bus_safe\n");
+	/* Use the requester MPS configured by pcie_write_mps(). */
+	limit = pcie_mrrs_hw_limit(dev, max(128, pcie_read_mps(dev)));
+	ret = pcie_program_mrrs(dev, limit);
+	if (ret)
+		pci_err(dev, "Failed to configure MRRS up to %d bytes: %pe\n",
+			limit, ERR_PTR(ret));
 }
 
 static int pcie_bus_configure_set(struct pci_dev *dev, void *data)
@@ -3017,6 +2994,10 @@ static int pcie_bus_configure_set(struct pci_dev *dev, void *data)
 
 	if (pcie_bus_config == PCIE_BUS_TUNE_OFF ||
 	    pcie_bus_config == PCIE_BUS_DEFAULT)
+		return 0;
+
+	/* MPS and MRRS are reserved for VFs. */
+	if (pcie_bus_config == PCIE_BUS_PERFORMANCE && dev->is_virtfn)
 		return 0;
 
 	mps = 128 << *(u8 *)data;
