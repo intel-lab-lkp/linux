@@ -3,6 +3,7 @@
  * Copyright 2020-2021 NXP
  */
 
+#include <linux/bitmap.h>
 #include <linux/init.h>
 #include <linux/interconnect.h>
 #include <linux/ioctl.h>
@@ -196,13 +197,18 @@ static void vpu_core_update_state(struct vpu_core *core)
 	}
 }
 
-static int vpu_core_try_candidate(struct vpu_core *core, int best_count)
+static int vpu_core_try_candidate(struct vpu_core *core, bool recover_hung, int best_count)
 {
+	bool hung;
 	int ret;
 
 	guard(mutex)(&core->lock);
 	dev_dbg(core->dev, "instance_mask = 0x%lx, state = %d\n",
 		core->instance_mask, core->state);
+
+	hung = core->state == VPU_CORE_HANG;
+	if (hung != recover_hung || (hung && core->request_count))
+		return -EBUSY;
 
 	ret = pm_runtime_resume_and_get(core->dev);
 	if (ret < 0)
@@ -212,14 +218,16 @@ static int vpu_core_try_candidate(struct vpu_core *core, int best_count)
 	if (core->state == VPU_CORE_DEINIT)
 		return 0;
 
-	if (core->state == VPU_CORE_ACTIVE && core->request_count < best_count)
+	if (core->state == VPU_CORE_ACTIVE && core->request_count < best_count &&
+	    !bitmap_full(&core->instance_mask, core->supported_instance_count))
 		return core->request_count;
 
 	pm_runtime_put_sync(core->dev);
 	return -EBUSY;
 }
 
-static struct vpu_core *vpu_core_find_proper_by_type(struct vpu_dev *vpu, u32 type)
+static struct vpu_core *vpu_core_find_proper_by_type(struct vpu_dev *vpu, u32 type,
+						     bool recover_hung)
 {
 	struct vpu_core *core = NULL;
 	int best_count = INT_MAX;
@@ -231,7 +239,7 @@ static struct vpu_core *vpu_core_find_proper_by_type(struct vpu_dev *vpu, u32 ty
 		if (c->type != type)
 			continue;
 
-		count = vpu_core_try_candidate(c, best_count);
+		count = vpu_core_try_candidate(c, recover_hung, best_count);
 		if (count < 0)
 			continue;
 
@@ -381,19 +389,17 @@ void vpu_inst_put(struct vpu_inst *inst)
 	}
 }
 
-struct vpu_core *vpu_request_core(struct vpu_dev *vpu, enum vpu_core_type type)
+static struct vpu_core *
+vpu_request_core_by_type(struct vpu_dev *vpu, enum vpu_core_type type, bool recover_hung)
 {
-	struct vpu_core *core = NULL;
+	struct vpu_core *core;
 	int ret;
 
-	mutex_lock(&vpu->lock);
-
-	core = vpu_core_find_proper_by_type(vpu, type);
+	core = vpu_core_find_proper_by_type(vpu, type, recover_hung);
 	if (!core)
-		goto exit;
+		return NULL;
 
-	mutex_lock(&core->lock);
-
+	guard(mutex)(&core->lock);
 	if (core->state == VPU_CORE_DEINIT) {
 		if (vpu_iface_get_power_state(core))
 			ret = vpu_core_restore(core);
@@ -401,17 +407,24 @@ struct vpu_core *vpu_request_core(struct vpu_dev *vpu, enum vpu_core_type type)
 			ret = vpu_core_boot(core, true);
 		if (ret) {
 			pm_runtime_put_sync(core->dev);
-			mutex_unlock(&core->lock);
-			core = NULL;
-			goto exit;
+			return NULL;
 		}
 	}
 
 	core->request_count++;
 
-	mutex_unlock(&core->lock);
-exit:
-	mutex_unlock(&vpu->lock);
+	return core;
+}
+
+struct vpu_core *vpu_request_core(struct vpu_dev *vpu, enum vpu_core_type type)
+{
+	struct vpu_core *core;
+
+	guard(mutex)(&vpu->lock);
+	core = vpu_request_core_by_type(vpu, type, false);
+	/* An idle hung core may be usable again after power loss. */
+	if (!core)
+		core = vpu_request_core_by_type(vpu, type, true);
 
 	return core;
 }
