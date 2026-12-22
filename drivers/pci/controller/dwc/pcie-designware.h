@@ -570,6 +570,7 @@ struct dw_pcie {
 	int			num_lanes;
 	int			max_link_speed;
 	u8			n_fts[2];
+	u8			l0s_exit_latency;	/* L0SEL, 0: default */
 	struct dw_edma_chip	edma;
 	phys_addr_t		edma_reg_phys;
 	resource_size_t		edma_reg_size;

@@ -1270,6 +1270,7 @@ void dw_pcie_program_t_power_on(struct dw_pcie *pci, u32 t_power_on)
 
 void dw_pcie_setup(struct dw_pcie *pci)
 {
+	u8 offset;
 	u32 val;
 
 	dw_pcie_link_set_max_speed(pci);
@@ -1289,6 +1290,14 @@ void dw_pcie_setup(struct dw_pcie *pci)
 		val &= ~N_FTS_MASK;
 		val |= pci->n_fts[1];
 		dw_pcie_writel_dbi(pci, LINK_WIDTH_SPEED_CTRL, val);
+	}
+
+	/* Configure the advertised L0s Exit Latency */
+	if (pci->l0s_exit_latency) {
+		offset = dw_pcie_get_pcie_cap(pci);
+		val = dw_pcie_readl_dbi(pci, offset + PCI_EXP_LNKCAP);
+		FIELD_MODIFY(PCI_EXP_LNKCAP_L0SEL, &val, pci->l0s_exit_latency);
+		dw_pcie_writel_dbi(pci, offset + PCI_EXP_LNKCAP, val);
 	}
 
 	if (dw_pcie_cap_is(pci, CDM_CHECK)) {
