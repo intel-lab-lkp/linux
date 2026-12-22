@@ -310,10 +310,21 @@ void enter_smm(struct kvm_vcpu *vcpu)
 	if (kvm_vcpu_write_guest(vcpu, vcpu->arch.smbase + 0xfe00, &smram, sizeof(smram)))
 		goto error;
 
-	if (kvm_x86_call(get_nmi_mask)(vcpu))
+	if (kvm_x86_call(get_nmi_mask)(vcpu)) {
 		vcpu->arch.hflags |= HF_SMM_INSIDE_NMI_MASK;
-	else
+	} else {
 		kvm_x86_call(set_nmi_mask)(vcpu, true);
+
+		/*
+		 * NMIs are now blocked, re-evaluate pending NMIs against the
+		 * new blocking state so that at most one NMI stays pending.
+		 * KVM allows two NMIs to be pending while NMIs are unblocked,
+		 * e.g. one in hardware via vNMI and one in software, and if the
+		 * SMI won the race, KVM would otherwise request an NMI window
+		 * with NMIs blocked.
+		 */
+		kvm_make_request(KVM_REQ_NMI, vcpu);
+	}
 
 	kvm_set_rflags(vcpu, X86_EFLAGS_FIXED);
 	kvm_rip_write(vcpu, 0x8000);
