@@ -891,12 +891,12 @@ static u32 read_rescopy_fuses(struct xe_gt *gt)
 				 xe_mmio_read32(&gt->mmio, RESOURCE_COPY_ENABLE));
 
 	/*
-	 * Although the register field is 16-bits wide, we don't expect to ever
-	 * see more than one resource copy engine (BCS0 in bit 0) enabled.
+	 * There is only one resource copy and each bit in the mask
+	 * represents a sub-copy.  We detect the presence of the
+	 * resource copy engine by checking that at least one sub-copy
+	 * is present.
 	 */
-	xe_gt_WARN(gt, fuse & GENMASK(15, 1), "Unexpected resource copy fuse (%#x)\n", fuse);
-
-	return fuse & BIT(0);
+	return fuse ? 0x1 : 0x0;
 }
 
 static void read_copy_fuses(struct xe_gt *gt)
