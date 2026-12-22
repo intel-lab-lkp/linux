@@ -534,8 +534,14 @@ static int brcmf_msgbuf_query_dcmd(struct brcmf_pub *drvr, int ifidx,
 		if (!skb)
 			return -EBADF;
 
-		memcpy(buf, skb->data, (len < msgbuf->ioctl_resp_ret_len) ?
-				       len : msgbuf->ioctl_resp_ret_len);
+		len = min(len, msgbuf->ioctl_resp_ret_len);
+		if (len > skb->len) {
+			bphy_err(drvr, "invalid ioctl resp len %u (max %u)\n",
+				 msgbuf->ioctl_resp_ret_len, skb->len);
+			brcmu_pkt_buf_free_skb(skb);
+			return -EBADF;
+		}
+		memcpy(buf, skb->data, len);
 	}
 	brcmu_pkt_buf_free_skb(skb);
 
