@@ -501,15 +501,14 @@ try_again:
 	spin_unlock_irqrestore(&hidg->write_spinlock, flags);
 
 	if (!req) {
-		ERROR(hidg->func.config->cdev, "hidg->req is NULL\n");
+		dev_err(&hidg->dev, "hidg->req is NULL\n");
 		status = -ESHUTDOWN;
 		goto release_write_pending;
 	}
 
 	status = copy_from_user(req->buf, buffer, count);
 	if (status != 0) {
-		ERROR(hidg->func.config->cdev,
-			"copy_from_user error\n");
+		dev_err(&hidg->dev, "copy_from_user error\n");
 		status = -EINVAL;
 		goto release_write_pending;
 	}
@@ -535,7 +534,7 @@ try_again:
 	spin_unlock_irqrestore(&hidg->write_spinlock, flags);
 
 	if (!hidg->in_ep->enabled) {
-		ERROR(hidg->func.config->cdev, "in_ep is disabled\n");
+		dev_err(&hidg->dev, "in_ep is disabled\n");
 		status = -ESHUTDOWN;
 		goto release_write_pending;
 	}
@@ -670,7 +669,6 @@ static int f_hidg_get_report_id(struct file *file, __u8 __user *buffer)
 static int f_hidg_get_report(struct file *file, struct usb_hidg_report __user *buffer)
 {
 	struct f_hidg			*hidg = file->private_data;
-	struct usb_composite_dev	*cdev = hidg->func.config->cdev;
 	unsigned long	flags;
 	struct report_entry *entry;
 	struct report_entry *ptr;
@@ -682,7 +680,7 @@ static int f_hidg_get_report(struct file *file, struct usb_hidg_report __user *b
 
 	if (copy_from_user(&entry->report_data, buffer,
 				sizeof(struct usb_hidg_report))) {
-		ERROR(cdev, "copy_from_user error\n");
+		dev_err(&hidg->dev, "copy_from_user error\n");
 		kfree(entry);
 		return -EINVAL;
 	}
