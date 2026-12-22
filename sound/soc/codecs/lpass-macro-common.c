@@ -2,10 +2,12 @@
 // Copyright (c) 2022, The Linux Foundation. All rights reserved.
 
 #include <linux/cleanup.h>
+#include <linux/device.h>
 #include <linux/export.h>
 #include <linux/module.h>
 #include <linux/init.h>
 #include <linux/of.h>
+#include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/pm_domain.h>
 #include <linux/pm_runtime.h>
@@ -84,6 +86,44 @@ enum lpass_codec_version lpass_macro_get_codec_version(void)
 	return lpass_codec_version;
 }
 EXPORT_SYMBOL_GPL(lpass_macro_get_codec_version);
+
+/**
+ * lpass_macro_link_clk_providers() - make clock providers real suppliers
+ * @dev: LPASS macro device
+ *
+ * The clocks of the LPASS macros are provided by the q6afe clock controller,
+ * which lives below the APR service device and is destroyed every time the
+ * ADSP is stopped. fw_devlink cannot track that relation, because the DT
+ * nodes in between are not devices, so it links the macros to the remoteproc
+ * device instead, which never gets unbound. As a result the macros stay bound
+ * and keep using clocks, which were unregistered together with their provider.
+ *
+ * Add an explicit device link to every platform device providing a clock to
+ * @dev, so the driver core unbinds the macros (and everything depending on
+ * them) before the provider goes away and probes them again once it is back.
+ */
+void lpass_macro_link_clk_providers(struct device *dev)
+{
+	struct of_phandle_args args;
+	struct platform_device *provider;
+	int i;
+
+	for (i = 0; !of_parse_phandle_with_args(dev->of_node, "clocks",
+						"#clock-cells", i, &args); i++) {
+		provider = of_find_device_by_node(args.np);
+		of_node_put(args.np);
+		if (!provider)
+			continue;
+
+		if (&provider->dev != dev &&
+		    !device_link_add(dev, &provider->dev, DL_FLAG_AUTOPROBE_CONSUMER))
+			dev_dbg(dev, "failed to link to clock provider %s\n",
+				dev_name(&provider->dev));
+
+		put_device(&provider->dev);
+	}
+}
+EXPORT_SYMBOL_GPL(lpass_macro_link_clk_providers);
 
 MODULE_DESCRIPTION("Common macro driver");
 MODULE_LICENSE("GPL");
