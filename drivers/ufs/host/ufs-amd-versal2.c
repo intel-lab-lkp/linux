@@ -319,54 +319,11 @@ static int ufs_versal2_link_startup_notify(struct ufs_hba *hba,
 	return ret;
 }
 
-static int ufs_versal2_phy_ratesel(struct ufs_hba *hba, u32 activelanes, u32 rx_req)
-{
-	u32 time_left, reg, lane;
-	int ret;
-
-	for (lane = 0; lane < activelanes; lane++) {
-		time_left = TIMEOUT_MICROSEC;
-		ret = ufshcd_dwc_phy_reg_read(hba, RX_OVRD_IN_1(lane), &reg);
-		if (ret)
-			return ret;
-
-		reg |= MPHY_RX_OVRD_EN;
-		if (rx_req)
-			reg |= MPHY_RX_OVRD_VAL;
-		else
-			reg &= ~MPHY_RX_OVRD_VAL;
-
-		ret = ufshcd_dwc_phy_reg_write(hba, RX_OVRD_IN_1(lane), reg);
-		if (ret)
-			return ret;
-
-		do {
-			ret = ufshcd_dwc_phy_reg_read(hba, RX_PCS_OUT(lane), &reg);
-			if (ret)
-				return ret;
-
-			reg &= MPHY_RX_ACK_MASK;
-			if (reg == rx_req)
-				break;
-
-			time_left--;
-			usleep_range(1, 5);
-		} while (time_left);
-
-		if (!time_left) {
-			dev_err(hba->dev, "Invalid Rx Ack value.\n");
-			return -ETIMEDOUT;
-		}
-	}
-
-	return 0;
-}
-
 static int ufs_versal2_pwr_change_notify(struct ufs_hba *hba, enum ufs_notify_change_status status,
 					 struct ufs_pa_layer_attr *dev_req_params)
 {
 	struct ufs_versal2_host *host = ufshcd_get_variant(hba);
-	u32 lane, reg, rate = 0;
+	u32 rate = 0;
 	int ret = 0;
 
 	if (status == PRE_CHANGE) {
@@ -393,25 +350,9 @@ static int ufs_versal2_pwr_change_notify(struct ufs_hba *hba, enum ufs_notify_ch
 		if (ret)
 			return ret;
 
-		ret = ufs_versal2_phy_ratesel(hba, dev_req_params->lane_tx, 1);
+		ret = ufshcd_dwc_phy_rx_ratesel(hba, dev_req_params->lane_tx);
 		if (ret)
 			return ret;
-
-		ret = ufs_versal2_phy_ratesel(hba, dev_req_params->lane_tx, 0);
-		if (ret)
-			return ret;
-
-		/* Remove rx_req override */
-		for (lane = 0; lane < dev_req_params->lane_tx; lane++) {
-			ret = ufshcd_dwc_phy_reg_read(hba, RX_OVRD_IN_1(lane), &reg);
-			if (ret)
-				return ret;
-
-			reg &= ~MPHY_RX_OVRD_EN;
-			ret = ufshcd_dwc_phy_reg_write(hba, RX_OVRD_IN_1(lane), reg);
-			if (ret)
-				return ret;
-		}
 
 		if (dev_req_params->lane_tx == UFS_LANE_2 && dev_req_params->lane_rx == UFS_LANE_2)
 			ret = ufshcd_dme_configure_adapt(hba, dev_req_params->gear_tx,
