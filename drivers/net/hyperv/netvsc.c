@@ -31,6 +31,24 @@
 
 static struct workqueue_struct *netvsc_wq;
 
+static int netvsc_wait_for_nvsp_response(struct hv_device *device,
+					 struct netvsc_device *net_device,
+					 u32 msg_type)
+{
+	struct net_device *ndev = hv_get_drvdata(device);
+
+	while (!wait_for_completion_timeout(&net_device->channel_init_wait, HZ)) {
+		if (READ_ONCE(device->channel->rescind)) {
+			netdev_err(ndev,
+				   "NVSP message 0x%x aborted, channel rescinded\n",
+				   msg_type);
+			return -ENODEV;
+		}
+	}
+
+	return 0;
+}
+
 /*
  * Switch the data path from the synthetic interface to the VF
  * interface.
@@ -46,6 +64,9 @@ int netvsc_switch_datapath(struct net_device *ndev, bool vf)
 	/* Block sending traffic to VF if it's about to be gone */
 	if (!vf)
 		net_device_ctx->data_path_is_vf = vf;
+
+	if (READ_ONCE(dev->channel->rescind))
+		return -ENODEV;
 
 	memset(init_pkt, 0, sizeof(struct nvsp_message));
 	init_pkt->hdr.msg_type = NVSP_MSG4_TYPE_SWITCH_DATA_PATH;
@@ -87,7 +108,11 @@ again:
 		}
 	}
 
-	wait_for_completion(&nv_dev->channel_init_wait);
+	ret = netvsc_wait_for_nvsp_response(dev, nv_dev,
+					    NVSP_MSG4_TYPE_SWITCH_DATA_PATH);
+	if (ret)
+		return ret;
+
 	net_device_ctx->data_path_is_vf = vf;
 
 	return 0;
@@ -443,7 +468,10 @@ static int netvsc_init_buf(struct hv_device *device,
 		goto cleanup;
 	}
 
-	wait_for_completion(&net_device->channel_init_wait);
+	ret = netvsc_wait_for_nvsp_response(device, net_device,
+					    NVSP_MSG1_TYPE_SEND_RECV_BUF);
+	if (ret)
+		goto cleanup;
 
 	/* Check the response */
 	resp = &init_packet->msg.v1_msg.send_recv_buf_complete;
@@ -549,7 +577,10 @@ static int netvsc_init_buf(struct hv_device *device,
 		goto cleanup;
 	}
 
-	wait_for_completion(&net_device->channel_init_wait);
+	ret = netvsc_wait_for_nvsp_response(device, net_device,
+					    NVSP_MSG1_TYPE_SEND_SEND_BUF);
+	if (ret)
+		goto cleanup;
 
 	/* Check the response */
 	if (init_packet->msg.v1_msg.
@@ -623,7 +654,10 @@ static int negotiate_nvsp_ver(struct hv_device *device,
 	if (ret != 0)
 		return ret;
 
-	wait_for_completion(&net_device->channel_init_wait);
+	ret = netvsc_wait_for_nvsp_response(device, net_device,
+					    NVSP_MSG_TYPE_INIT);
+	if (ret)
+		return ret;
 
 	if (init_packet->msg.init_msg.init_complete.status !=
 	    NVSP_STAT_SUCCESS)
@@ -674,12 +708,16 @@ static int netvsc_connect_vsp(struct hv_device *device,
 	init_packet = &net_device->channel_init_pkt;
 
 	/* Negotiate the latest NVSP protocol supported */
-	for (i = ARRAY_SIZE(ver_list) - 1; i >= 0; i--)
-		if (negotiate_nvsp_ver(device, net_device, init_packet,
-				       ver_list[i])  == 0) {
+	for (i = ARRAY_SIZE(ver_list) - 1; i >= 0; i--) {
+		ret = negotiate_nvsp_ver(device, net_device, init_packet,
+					 ver_list[i]);
+		if (ret == -ENODEV)
+			goto cleanup;
+		if (!ret) {
 			net_device->nvsp_version = ver_list[i];
 			break;
 		}
+	}
 
 	if (i < 0) {
 		ret = -EPROTO;
@@ -1799,6 +1837,7 @@ struct netvsc_device *netvsc_device_add(struct hv_device *device,
 	struct netvsc_device *net_device;
 	struct net_device *ndev = hv_get_drvdata(device);
 	struct net_device_context *net_device_ctx = netdev_priv(ndev);
+	bool channel_open = false;
 
 	net_device = alloc_net_device();
 	if (!net_device)
@@ -1868,6 +1907,8 @@ struct netvsc_device *netvsc_device_add(struct hv_device *device,
 		goto cleanup;
 	}
 
+	channel_open = true;
+
 	/* Channel is opened */
 	netdev_dbg(ndev, "hv_netvsc channel opened successfully\n");
 
@@ -1889,14 +1930,14 @@ struct netvsc_device *netvsc_device_add(struct hv_device *device,
 close:
 	RCU_INIT_POINTER(net_device_ctx->nvdev, NULL);
 
-	/* Now, we can close the channel safely */
-	vmbus_close(device->channel);
-
 cleanup:
+	vmbus_reset_channel_cb(device->channel);
+	netvsc_napi_disable(&net_device->chan_table[0]);
 	netif_queue_set_napi(ndev, 0, NETDEV_QUEUE_TYPE_TX, NULL);
 	netif_queue_set_napi(ndev, 0, NETDEV_QUEUE_TYPE_RX, NULL);
-	netvsc_napi_disable(&net_device->chan_table[0]);
 	netif_napi_del(&net_device->chan_table[0].napi);
+	if (channel_open)
+		vmbus_close(device->channel);
 
 cleanup2:
 	/*

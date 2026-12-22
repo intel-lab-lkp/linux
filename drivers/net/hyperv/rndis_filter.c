@@ -1289,6 +1289,9 @@ int rndis_set_subchannel(struct net_device *ndev,
 
 	ASSERT_RTNL();
 
+	if (READ_ONCE(hv_dev->channel->rescind))
+		return -ENODEV;
+
 	memset(init_packet, 0, sizeof(struct nvsp_message));
 	init_packet->hdr.msg_type = NVSP_MSG5_TYPE_SUBCHANNEL;
 	init_packet->msg.v5_msg.subchn_req.op = NVSP_SUBCHANNEL_ALLOCATE;
