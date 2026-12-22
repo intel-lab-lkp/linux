@@ -3628,17 +3628,10 @@ static inline void mas_wr_prealloc_setup(struct ma_wr_state *wr_mas)
 		if (mas_is_start(mas))
 			goto set_content;
 
-		if (unlikely(mas_is_paused(mas)))
-			goto reset;
+		if (unlikely(mas_is_err(mas)))
+			return;
 
-		if (unlikely(mas_is_none(mas)))
-			goto reset;
-
-		if (unlikely(mas_is_overflow(mas)))
-			goto reset;
-
-		if (unlikely(mas_is_underflow(mas)))
-			goto reset;
+		goto reset;
 	}
 
 	/*
@@ -3794,14 +3787,21 @@ static inline enum store_type mas_wr_store_type(struct ma_wr_state *wr_mas)
 static inline void mas_wr_preallocate(struct ma_wr_state *wr_mas, void *entry)
 {
 	struct ma_state *mas = wr_mas->mas;
+	unsigned long index = mas->index;
+	unsigned long last = mas->last;
 
 	mas_wr_prealloc_setup(wr_mas);
+	if (unlikely(mas_is_err(mas)))
+		return;
+
 	mas->store_type = mas_wr_store_type(wr_mas);
 	mas_prealloc_calc(wr_mas, entry);
 	if (!mas->node_request)
 		return;
 
 	mas_alloc_nodes(mas, GFP_NOWAIT);
+	if (unlikely(mas_is_err(mas)) && !entry)
+		__mas_set_range(mas, index, last);
 }
 
 /**
@@ -5005,6 +5005,8 @@ static inline void mte_destroy_walk(struct maple_enode *enode,
  */
 void *mas_store(struct ma_state *mas, void *entry)
 {
+	unsigned long index = mas->index;
+	unsigned long last = mas->last;
 	MA_WR_STATE(wr_mas, mas, entry);
 
 	mas_may_init_lock_check(mas);
@@ -5028,6 +5030,9 @@ void *mas_store(struct ma_state *mas, void *entry)
 	 * overwrite multiple entries within a self-balancing B-Tree.
 	 */
 	mas_wr_prealloc_setup(&wr_mas);
+	if (unlikely(mas_is_err(mas)))
+		return NULL;
+
 	mas->store_type = mas_wr_store_type(&wr_mas);
 	if (mas->mas_flags & MA_STATE_PREALLOC) {
 		mas_wr_store_entry(&wr_mas);
@@ -5040,8 +5045,11 @@ void *mas_store(struct ma_state *mas, void *entry)
 		goto store;
 
 	mas_alloc_nodes(mas, GFP_NOWAIT);
-	if (mas_is_err(mas))
+	if (mas_is_err(mas)) {
+		if (!entry)
+			__mas_set_range(mas, index, last);
 		return NULL;
+	}
 
 store:
 	mas_wr_store_entry(&wr_mas);
@@ -5061,19 +5069,14 @@ EXPORT_SYMBOL_GPL(mas_store);
  */
 int mas_store_gfp(struct ma_state *mas, void *entry, gfp_t gfp)
 {
-	unsigned long index = mas->index;
-	unsigned long last = mas->last;
 	MA_WR_STATE(wr_mas, mas, entry);
 	int ret = 0;
 
 	mas_may_init_lock_check(mas);
 retry:
 	mas_wr_preallocate(&wr_mas, entry);
-	if (unlikely(mas_nomem(mas, gfp))) {
-		if (!entry)
-			__mas_set_range(mas, index, last);
+	if (unlikely(mas_nomem(mas, gfp)))
 		goto retry;
-	}
 
 	if (mas_is_err(mas)) {
 		ret = xa_err(mas->node);
@@ -5128,10 +5131,15 @@ EXPORT_SYMBOL_GPL(mas_store_prealloc);
  */
 int mas_preallocate(struct ma_state *mas, void *entry, gfp_t gfp)
 {
+	unsigned long index = mas->index;
+	unsigned long last = mas->last;
 	MA_WR_STATE(wr_mas, mas, entry);
 
 	mas_may_init_lock_check(mas);
 	mas_wr_prealloc_setup(&wr_mas);
+	if (unlikely(mas_is_err(mas)))
+		return xa_err(mas->node);
+
 	mas->store_type = mas_wr_store_type(&wr_mas);
 	mas_prealloc_calc(&wr_mas, entry);
 	if (!mas->node_request)
@@ -5145,6 +5153,8 @@ int mas_preallocate(struct ma_state *mas, void *entry, gfp_t gfp)
 		mas->node_request = 0;
 		mas_destroy(mas);
 		mas_reset(mas);
+		if (!entry)
+			__mas_set_range(mas, index, last);
 		return ret;
 	}
 
