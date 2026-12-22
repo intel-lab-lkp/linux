@@ -166,16 +166,23 @@ static unsigned int qcom_cpufreq_get_freq(struct cpufreq_policy *policy)
 static unsigned int __qcom_cpufreq_hw_get(struct cpufreq_policy *policy)
 {
 	struct qcom_cpufreq_data *data;
+	unsigned int freq;
 
 	if (!policy)
 		return 0;
 
 	data = policy->driver_data;
 
-	if (data->throttle_irq >= 0)
-		return qcom_lmh_get_throttle_freq(data) / HZ_PER_KHZ;
+	if (data->throttle_irq < 0)
+		return qcom_cpufreq_get_freq(policy);
 
-	return qcom_cpufreq_get_freq(policy);
+	freq = qcom_lmh_get_throttle_freq(data) / HZ_PER_KHZ;
+
+	/* The OSM vote is a limit, above the highest OPP when not throttled */
+	if (qcom_cpufreq.soc_data->reg_current_vote)
+		freq = min(freq, qcom_cpufreq_get_freq(policy));
+
+	return freq;
 }
 
 static unsigned int qcom_cpufreq_hw_get(unsigned int cpu)
@@ -572,13 +579,15 @@ static int qcom_cpufreq_hw_cpu_init(struct cpufreq_policy *policy)
 
 	policy->driver_data = data;
 	policy->dvfs_possible_from_any_cpu = true;
-	data->policy = policy;
 
 	ret = qcom_cpufreq_hw_read_lut(cpu_dev, policy);
 	if (ret) {
 		dev_err(dev, "Domain-%d failed to read LUT\n", index);
 		return ret;
 	}
+
+	/* The CPU clock reads freq_table through this */
+	data->policy = policy;
 
 	ret = dev_pm_opp_get_opp_count(cpu_dev);
 	if (ret <= 0) {
