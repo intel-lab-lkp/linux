@@ -839,6 +839,7 @@ int usbnet_stop(struct net_device *net)
 	struct usbnet		*dev = netdev_priv(net);
 	const struct driver_info *info = dev->driver_info;
 	int			retval, pm, mpn;
+	bool			terminate_urbs;
 
 	clear_bit(EVENT_DEV_OPEN, &dev->flags);
 	netif_stop_queue(net);
@@ -862,7 +863,8 @@ int usbnet_stop(struct net_device *net)
 				   info->description);
 	}
 
-	if (!(info->flags & FLAG_AVOID_UNLINK_URBS))
+	terminate_urbs = !(info->flags & FLAG_AVOID_UNLINK_URBS);
+	if (terminate_urbs)
 		usbnet_terminate_urbs(dev);
 
 	usbnet_status_stop(dev);
@@ -885,7 +887,8 @@ int usbnet_stop(struct net_device *net)
 	timer_delete_sync(&dev->delay);
 	cancel_work_sync(&dev->kevent);
 
-	netdev_reset_queue(net);
+	if (terminate_urbs)
+		netdev_reset_queue(net);
 
 	if (!pm)
 		usb_autopm_put_interface(dev->intf);
@@ -958,7 +961,8 @@ int usbnet_open(struct net_device *net)
 	}
 
 	set_bit(EVENT_DEV_OPEN, &dev->flags);
-	netdev_reset_queue(net);
+	if (!(info->flags & FLAG_AVOID_UNLINK_URBS))
+		netdev_reset_queue(net);
 	netif_start_queue (net);
 	netif_info(dev, ifup, dev->net,
 		   "open: enable queueing (rx %d, tx %d) mtu %d %s framing\n",
