@@ -14,6 +14,7 @@
 #include <linux/nsproxy.h>
 #include <linux/ns/ns_common_types.h>
 #include <linux/init_task.h>
+#include <linux/cred.h>
 #include <linux/mnt_namespace.h>
 #include <linux/utsname.h>
 #include <linux/pid_namespace.h>
@@ -409,6 +410,7 @@ static int validate_nsset(struct nsset *nsset, struct pid *pid)
 	struct pid_namespace *pid_ns = NULL;
 	struct nsproxy *nsp;
 	struct task_struct *tsk;
+	const struct cred *cred;
 
 	/* Take a "snapshot" of the target task's namespaces. */
 	rcu_read_lock();
@@ -416,11 +418,6 @@ static int validate_nsset(struct nsset *nsset, struct pid *pid)
 	if (!tsk) {
 		rcu_read_unlock();
 		return -ESRCH;
-	}
-
-	if (!ptrace_may_access(tsk, PTRACE_MODE_READ_REALCREDS)) {
-		rcu_read_unlock();
-		return -EPERM;
 	}
 
 	task_lock(tsk);
@@ -433,13 +430,14 @@ static int validate_nsset(struct nsset *nsset, struct pid *pid)
 		return -ESRCH;
 	}
 
+	cred = get_task_cred(tsk);
+
 #ifdef CONFIG_PID_NS
 	if (flags & CLONE_NEWPID) {
 		pid_ns = task_active_pid_ns(tsk);
 		if (unlikely(!pid_ns)) {
-			rcu_read_unlock();
 			ret = -ESRCH;
-			goto out;
+			goto out_unlock;
 		}
 		get_pid_ns(pid_ns);
 	}
@@ -447,8 +445,26 @@ static int validate_nsset(struct nsset *nsset, struct pid *pid)
 
 #ifdef CONFIG_USER_NS
 	if (flags & CLONE_NEWUSER)
-		user_ns = get_user_ns(__task_cred(tsk)->user_ns);
+		user_ns = get_user_ns(cred->user_ns);
 #endif
+	if (!ptrace_may_access(tsk, PTRACE_MODE_READ_REALCREDS)) {
+		ret = -EPERM;
+		goto out_unlock;
+	}
+#ifdef CONFIG_PID_NS
+	if ((flags & CLONE_NEWPID) &&
+	    task_active_pid_ns(tsk) != pid_ns) {
+		ret = -EAGAIN;
+		goto out_unlock;
+	}
+#endif
+
+	if (pid_task(pid, PIDTYPE_PID) != tsk ||
+	    READ_ONCE(tsk->nsproxy) != nsp ||
+	    __task_cred(tsk) != cred) {
+		ret = -EAGAIN;
+		goto out_unlock;
+	}
 	rcu_read_unlock();
 
 	/*
@@ -522,11 +538,15 @@ static int validate_nsset(struct nsset *nsset, struct pid *pid)
 out:
 	if (pid_ns)
 		put_pid_ns(pid_ns);
-	if (nsp)
-		put_nsproxy(nsp);
+	put_nsproxy(nsp);
+	put_cred(cred);
 	put_user_ns(user_ns);
 
 	return ret;
+
+out_unlock:
+	rcu_read_unlock();
+	goto out;
 }
 
 /*
