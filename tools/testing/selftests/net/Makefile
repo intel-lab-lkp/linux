@@ -51,6 +51,7 @@ TEST_PROGS := \
 	gtp.py \
 	icmp.sh \
 	icmp_redirect.sh \
+	inet_diag_all_netns.py \
 	io_uring_zerocopy_tx.sh \
 	ioam6.sh \
 	ip6_gre_headroom.sh \
