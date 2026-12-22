@@ -351,6 +351,7 @@ DECLARE_RC_STRUCT(dso) {
 	u8		 is_64_bit:1;
 	u8		 bintype_searched:1;
 	u8		 debuginfo_searched:1;
+	u8		 dbginfo_debug_frame_only:1;
 	bool		 sorted_by_name;
 	bool		 loaded;
 	u8		 rel;
@@ -1043,6 +1044,16 @@ static inline bool dso__debuginfo_searched(const struct dso *dso)
 static inline void dso__set_debuginfo_searched(struct dso *dso)
 {
 	RC_CHK_ACCESS(dso)->debuginfo_searched = 1;
+}
+
+static inline bool dso__dbginfo_debug_frame_only(const struct dso *dso)
+{
+	return RC_CHK_ACCESS(dso)->dbginfo_debug_frame_only;
+}
+
+static inline void dso__set_dbginfo_debug_frame_only(struct dso *dso)
+{
+	RC_CHK_ACCESS(dso)->dbginfo_debug_frame_only = 1;
 }
 
 bool dso__is_object_file(const struct dso *dso);

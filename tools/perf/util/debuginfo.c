@@ -98,6 +98,11 @@ struct debuginfo *debuginfo__new(struct dso *dso)
 	bool decomp = false;
 
 	dso__find_dbginfo_type(dso);
+
+	/* Without .debug_info, perf probe needs to fall back to symbols. */
+	if (dso__dbginfo_debug_frame_only(dso))
+		return NULL;
+
 	path = dso__get_filename(dso, "", &decomp, dso__dbginfo_type(dso));
 	if (path == NULL)
 		return NULL;

@@ -2257,29 +2257,43 @@ int dso__read_build_id(struct dso *dso)
 	return ret;
 }
 
+enum dso_dbginfo_level {
+	DSO_DBGINFO_NONE,
+	DSO_DBGINFO_DEBUG_FRAME_ONLY,
+	DSO_DBGINFO_FULL,
+};
+
 /* A missing build-id alone is no reason to discard a candidate. */
-static bool dso__is_debuginfo_file(struct dso *dso, const char *path)
+static enum dso_dbginfo_level dso__classify_debuginfo_file(struct dso *dso,
+							   const char *path)
 {
 	const struct build_id *dso_bid = dso__bid(dso), *longer;
 	struct build_id bid = { .size = 0, };
+	enum dso_dbginfo_level level;
 	size_t len;
 
-	if (!filename__has_section(path, ".debug_info") &&
-	    !filename__has_section(path, ".zdebug_info"))
-		return false;
+	if (filename__has_section(path, ".debug_info") ||
+	    filename__has_section(path, ".zdebug_info"))
+		level = DSO_DBGINFO_FULL;
+	else if (filename__has_section(path, ".debug_frame") ||
+		 filename__has_section(path, ".zdebug_frame"))
+		level = DSO_DBGINFO_DEBUG_FRAME_ONLY;
+	else
+		return DSO_DBGINFO_NONE;
 
 	if (!dso__has_build_id(dso) || symbol_conf.ignore_vmlinux_buildid ||
 	    filename__read_build_id(path, &bid) <= 0)
-		return true;
+		return level;
 
 	/* The ELF reader retains note padding that the kernel and libbfd omit. */
 	len = min(bid.size, dso_bid->size);
 	longer = bid.size > dso_bid->size ? &bid : dso_bid;
 	if (bid.size != dso_bid->size && longer->size == ALIGN(len, 4))
-		return !memcmp(bid.data, dso_bid->data, len) &&
-		       !memchr_inv(&longer->data[len], 0, longer->size - len);
+		return (!memcmp(bid.data, dso_bid->data, len) &&
+			!memchr_inv(&longer->data[len], 0, longer->size - len))
+			? level : DSO_DBGINFO_NONE;
 
-	return dso__build_id_equal(dso, &bid);
+	return dso__build_id_equal(dso, &bid) ? level : DSO_DBGINFO_NONE;
 }
 
 void dso__find_dbginfo_type(struct dso *dso)
@@ -2296,9 +2310,11 @@ void dso__find_dbginfo_type(struct dso *dso)
 		DSO_BINARY_TYPE__DEBUGLINK,
 		DSO_BINARY_TYPE__NOT_FOUND,
 	};
+	enum dso_binary_type debug_frame_type = DSO_BINARY_TYPE__NOT_FOUND;
+	enum dso_dbginfo_level level;
 	const enum dso_binary_type *type;
 	char *path;
-	bool found, decomp = false;
+	bool decomp = false;
 
 	if (dso__dbginfo_type(dso) != DSO_BINARY_TYPE__NOT_FOUND)
 		return;
@@ -2312,13 +2328,18 @@ void dso__find_dbginfo_type(struct dso *dso)
 
 	/* Maybe debug info is in the same file with the symbol table */
 	path = dso__get_filename(dso, "", &decomp, dso__symtab_type(dso));
+
 	if (path) {
-		found = dso__is_debuginfo_file(dso, path);
+		level = dso__classify_debuginfo_file(dso, path);
 		dso__put_filename(dso, path, decomp);
-		if (found) {
+
+		if (level == DSO_DBGINFO_FULL) {
 			dso__set_dbginfo_type(dso, dso__symtab_type(dso));
 			return;
 		}
+
+		if (level == DSO_DBGINFO_DEBUG_FRAME_ONLY)
+			debug_frame_type = dso__symtab_type(dso);
 	}
 
 	for (type = dbginfo_types; *type != DSO_BINARY_TYPE__NOT_FOUND; type++) {
@@ -2326,11 +2347,22 @@ void dso__find_dbginfo_type(struct dso *dso)
 		if (path == NULL)
 			continue;
 
-		found = dso__is_debuginfo_file(dso, path);
+		level = dso__classify_debuginfo_file(dso, path);
 		dso__put_filename(dso, path, decomp);
-		if (found)
+
+		if (level == DSO_DBGINFO_FULL)
 			break;
+
+		if (level == DSO_DBGINFO_DEBUG_FRAME_ONLY &&
+		    debug_frame_type == DSO_BINARY_TYPE__NOT_FOUND)
+			debug_frame_type = *type;
 	}
 
+	/* Unwind tables must not hide full debug info from annotate and probe. */
+	if (*type == DSO_BINARY_TYPE__NOT_FOUND &&
+	    debug_frame_type != DSO_BINARY_TYPE__NOT_FOUND) {
+		dso__set_dbginfo_debug_frame_only(dso);
+		type = &debug_frame_type;
+	}
 	dso__set_dbginfo_type(dso, *type);
 }
