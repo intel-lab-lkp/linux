@@ -634,6 +634,9 @@ static const struct acpi_gpio_mapping ssam_acpi_gpios[] = {
 	{ },
 };
 
+/* Platform hub device registered by probe on DT systems. */
+static struct platform_device *ssam_platform_hub_pdev;
+
 static int ssam_serial_hub_probe(struct serdev_device *serdev)
 {
 	struct device *dev = &serdev->dev;
@@ -749,6 +752,8 @@ static int ssam_serial_hub_probe(struct serdev_device *serdev)
 		if (IS_ERR(ph_pdev))
 			return dev_err_probe(dev, PTR_ERR(ph_pdev),
 					     "Failed to register the platform hub driver\n");
+
+		ssam_platform_hub_pdev = ph_pdev;
 	}
 
 	if (ssh)
@@ -777,6 +782,10 @@ static void ssam_serial_hub_remove(struct serdev_device *serdev)
 {
 	struct ssam_controller *ctrl = serdev_device_get_drvdata(serdev);
 	int status;
+
+	/* Remove the platform hub device registered by probe on DT systems. */
+	platform_device_unregister(ssam_platform_hub_pdev);
+	ssam_platform_hub_pdev = NULL;
 
 	/* Clear static reference so that no one else can get a new one. */
 	ssam_clear_controller();
