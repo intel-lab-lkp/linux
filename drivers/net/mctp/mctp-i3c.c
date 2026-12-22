@@ -43,7 +43,9 @@ static const char *MCTP_I3C_OF_PROP = "mctp-controller";
 
 /* List of mctp_i3c_busdev */
 static LIST_HEAD(busdevs);
-/* Protects busdevs, as well as mctp_i3c_bus.devs lists */
+/* Protects busdevs list and i3c_device drvdata.
+ * Lock ordering: busdevs_lock -> mctp_i3c_bus.devs_lock -> mctp_i3c_device.lock
+ */
 static DEFINE_MUTEX(busdevs_lock);
 
 struct mctp_i3c_bus {
@@ -65,8 +67,10 @@ struct mctp_i3c_bus {
 	u64 pid;
 
 	struct i3c_bus *bus;
-	/* Head of mctp_i3c_device.list. Protected by busdevs_lock */
+	/* Head of mctp_i3c_device.list. Protected by devs_lock */
 	struct list_head devs;
+	/* Protects devs list */
+	struct mutex devs_lock;
 };
 
 struct mctp_i3c_device {
@@ -254,6 +258,7 @@ err:
 static int mctp_i3c_add_device(struct mctp_i3c_bus *mbus,
 			       struct i3c_device *i3c)
 __must_hold(&busdevs_lock)
+__must_hold(&mbus->devs_lock)
 {
 	struct mctp_i3c_device *mi = NULL;
 	int rc;
@@ -301,7 +306,9 @@ static int mctp_i3c_probe(struct i3c_device *i3c)
 		/* probably no "mctp-controller" property on the i3c bus */
 		rc = -ENODEV;
 	} else {
+		mutex_lock(&mbus->devs_lock);
 		rc = mctp_i3c_add_device(mbus, i3c);
+		mutex_unlock(&mbus->devs_lock);
 	}
 	mutex_unlock(&busdevs_lock);
 
@@ -310,6 +317,7 @@ static int mctp_i3c_probe(struct i3c_device *i3c)
 
 static void mctp_i3c_remove_device(struct mctp_i3c_device *mi)
 __must_hold(&busdevs_lock)
+__must_hold(&mi->mbus->devs_lock)
 {
 	/* Ensure the tx thread isn't using the device */
 	mutex_lock(&mi->lock);
@@ -329,16 +337,20 @@ __must_hold(&busdevs_lock)
 
 static void mctp_i3c_remove(struct i3c_device *i3c)
 {
-	struct mctp_i3c_device *mi = i3cdev_get_drvdata(i3c);
-
-	/* We my have received a Bus Remove notify prior to device remove,
-	 * so mi will already be removed.
-	 */
-	if (!mi)
-		return;
+	struct mctp_i3c_device *mi;
+	struct mctp_i3c_bus *mbus;
 
 	mutex_lock(&busdevs_lock);
-	mctp_i3c_remove_device(mi);
+	mi = i3cdev_get_drvdata(i3c);
+	/* We may have received a Bus Remove notify prior to device remove,
+	 * so mi will already be removed.
+	 */
+	if (mi) {
+		mbus = mi->mbus;
+		mutex_lock(&mbus->devs_lock);
+		mctp_i3c_remove_device(mi);
+		mutex_unlock(&mbus->devs_lock);
+	}
 	mutex_unlock(&busdevs_lock);
 }
 
@@ -348,14 +360,14 @@ mctp_i3c_lookup(struct mctp_i3c_bus *mbus, u64 pid)
 {
 	struct mctp_i3c_device *mi = NULL, *ret = NULL;
 
-	mutex_lock(&busdevs_lock);
+	mutex_lock(&mbus->devs_lock);
 	list_for_each_entry(mi, &mbus->devs, list)
 		if (mi->pid == pid) {
 			ret = mi;
 			mutex_lock(&mi->lock);
 			break;
 		}
-	mutex_unlock(&busdevs_lock);
+	mutex_unlock(&mbus->devs_lock);
 	return ret;
 }
 
@@ -487,9 +499,11 @@ __must_hold(&busdevs_lock)
 	}
 
 	/* Remove any child devices */
+	mutex_lock(&mbus->devs_lock);
 	list_for_each_entry_safe(mi, tmp, &mbus->devs, list) {
 		mctp_i3c_remove_device(mi);
 	}
+	mutex_unlock(&mbus->devs_lock);
 
 	kfree_skb(mbus->tx_skb);
 	list_del(&mbus->list);
@@ -598,6 +612,7 @@ __must_hold(&busdevs_lock)
 	mbus = netdev_priv(ndev);
 	mbus->ndev = ndev;
 	mbus->bus = bus;
+	mutex_init(&mbus->devs_lock);
 	INIT_LIST_HEAD(&mbus->devs);
 	list_add(&mbus->list, &busdevs);
 
