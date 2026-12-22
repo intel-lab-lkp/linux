@@ -241,7 +241,14 @@ static struct virtqueue *vp_setup_vq(struct virtio_device *vdev, unsigned int in
 		INIT_LIST_HEAD(&info->node);
 	}
 
-	*p_info = info;
+	if (vp_is_avq(vdev, index)) {
+		/* Admin commands may look for the queue at any time. */
+		spin_lock_irqsave(&vp_dev->admin_vq.lock, flags);
+		*p_info = info;
+		spin_unlock_irqrestore(&vp_dev->admin_vq.lock, flags);
+	} else {
+		*p_info = info;
+	}
 	return vq;
 
 out_info:

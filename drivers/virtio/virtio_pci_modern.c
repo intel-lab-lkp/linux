@@ -347,18 +347,24 @@ static void vp_modern_avq_cleanup(struct virtio_device *vdev)
 	struct virtio_pci_device *vp_dev = to_vp_device(vdev);
 	struct virtio_admin_cmd *cmd;
 	struct virtqueue *vq;
+	unsigned long flags;
 
 	if (!virtio_has_feature(vdev, VIRTIO_F_ADMIN_VQ))
 		return;
 
+	spin_lock_irqsave(&vp_dev->admin_vq.lock, flags);
 	if (!vp_dev->admin_vq.info)
-		return;
+		goto unlock;
 
 	vq = vp_dev->admin_vq.info->vq;
+	/* No command may be queued once the pending ones are failed. */
+	__virtqueue_break(vq);
 	while ((cmd = virtqueue_detach_unused_buf(vq))) {
 		cmd->ret = -EIO;
 		complete(&cmd->completion);
 	}
+unlock:
+	spin_unlock_irqrestore(&vp_dev->admin_vq.lock, flags);
 }
 
 static void vp_modern_del_vqs(struct virtio_device *vdev)
