@@ -1518,6 +1518,18 @@ j1939_xtp_rx_eoma_one(struct j1939_session *session, struct sk_buff *skb)
 
 	netdev_dbg(session->priv->ndev, "%s: 0x%p\n", __func__, session);
 
+	/* The kernel sends its own EOMA only after every packet has
+	 * arrived (j1939_xtp_txnext_receiver()). A receiving session
+	 * completes on the loopback copy of it, but a bus frame with a
+	 * local source address also reaches this code.
+	 */
+	if (!session->transmission && session->pkt.rx < session->pkt.total) {
+		netdev_warn_once(session->priv->ndev, "%s: 0x%p: EOMA after %u of %u packets, ignored\n",
+				 __func__, session, session->pkt.rx,
+				 session->pkt.total);
+		goto out_unlock;
+	}
+
 	session->pkt.tx_acked = session->pkt.total;
 	j1939_session_timers_cancel_locked(session);
 	/* transmitted without problems */
