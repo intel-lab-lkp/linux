@@ -798,9 +798,9 @@ static int uvc_ioctl_g_ext_ctrls(struct file *file, void *priv,
 {
 	struct uvc_fh *handle = to_uvc_fh(file);
 	struct uvc_video_chain *chain = handle->chain;
-	struct v4l2_ext_control *ctrl = ctrls->controls;
-	unsigned int i;
+	struct uvc_device *pm_dev = NULL;
 	u32 which;
+	unsigned int i;
 	int ret;
 
 	if (!ctrls->count)
@@ -825,18 +825,31 @@ static int uvc_ioctl_g_ext_ctrls(struct file *file, void *priv,
 	if (ret < 0)
 		return ret;
 
-	for (i = 0; i < ctrls->count; ++ctrl, ++i) {
-		ret = uvc_ctrl_get(chain, which, ctrl);
+	if (!uvc_ctrl_all_cached(chain, which, ctrls)) {
+		ret = uvc_pm_get(handle->stream->dev);
+		if (ret) {
+			uvc_ctrl_rollback(handle);
+			return ret;
+		}
+		pm_dev = handle->stream->dev;
+	}
+
+	for (i = 0; i < ctrls->count; i++) {
+		ret = uvc_ctrl_get(chain, which, &ctrls->controls[i]);
 		if (ret < 0) {
 			uvc_ctrl_rollback(handle);
 			ctrls->error_idx = i;
-			return ret;
+			goto out;
 		}
 	}
 
 	ctrls->error_idx = 0;
+	ret = uvc_ctrl_rollback(handle);
 
-	return uvc_ctrl_rollback(handle);
+out:
+	if (pm_dev)
+		uvc_pm_put(pm_dev);
+	return ret;
 }
 
 static int uvc_ioctl_s_try_ext_ctrls(struct uvc_fh *handle,
@@ -1219,8 +1232,6 @@ static long uvc_v4l2_unlocked_ioctl(struct file *file,
 	switch (converted_cmd) {
 	case UVCIOC_CTRL_MAP:
 	case UVCIOC_CTRL_QUERY:
-	case VIDIOC_G_CTRL:
-	case VIDIOC_G_EXT_CTRLS:
 	case VIDIOC_G_INPUT:
 	case VIDIOC_QUERYCTRL:
 	case VIDIOC_QUERYMENU:

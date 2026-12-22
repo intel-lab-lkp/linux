@@ -2656,6 +2656,58 @@ int uvc_ctrl_get(struct uvc_video_chain *chain, u32 which,
 	return uvc_mapping_get_xctrl(chain, ctrl, mapping, which, xctrl);
 }
 
+/*
+ * Check whether all controls in ctrls can be served from cached values
+ * without any USB control transfer. Must be called with ctrl_mutex held.
+ *
+ * Returns true only when every control has its value already cached, so
+ * the caller can skip uvc_pm_get() and leave the device suspended.
+ */
+bool uvc_ctrl_all_cached(struct uvc_video_chain *chain, u32 which,
+			 struct v4l2_ext_controls *ctrls)
+{
+	struct v4l2_ext_control *xctrl = ctrls->controls;
+	unsigned int i;
+
+	for (i = 0; i < ctrls->count; ++xctrl, ++i) {
+		struct uvc_control_mapping *mapping;
+		struct uvc_control *ctrl;
+
+		ctrl = uvc_find_control(chain, xctrl->id, &mapping);
+		if (!ctrl)
+			return false;
+
+		/* Compound controls may allocate memory; keep on PM path. */
+		if (uvc_ctrl_mapping_is_compound(mapping))
+			return false;
+
+		switch (which) {
+		case V4L2_CTRL_WHICH_CUR_VAL:
+			/*
+			 * Auto-update controls can change on the device at any
+			 * time.  Without a PM reference the status URB is not
+			 * running, so no status event can refresh the cache.
+			 * Keep them on the PM path, matching the conservative
+			 * invalidation in uvc_ctrl_commit_entity().
+			 */
+			if (!ctrl->loaded ||
+			    (ctrl->info.flags & UVC_CTRL_FLAG_AUTO_UPDATE))
+				return false;
+			break;
+		case V4L2_CTRL_WHICH_DEF_VAL:
+		case V4L2_CTRL_WHICH_MIN_VAL:
+		case V4L2_CTRL_WHICH_MAX_VAL:
+			if (!ctrl->cached)
+				return false;
+			break;
+		default:
+			return false;
+		}
+	}
+
+	return true;
+}
+
 static int uvc_ctrl_clamp(struct uvc_video_chain *chain,
 			  struct uvc_control *ctrl,
 			  u32 v4l2_id,

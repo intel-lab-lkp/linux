@@ -770,6 +770,8 @@ void uvc_ctrl_status_event(struct uvc_video_chain *chain,
 			   struct uvc_control *ctrl, const u8 *data);
 
 int uvc_ctrl_begin(struct uvc_video_chain *chain);
+bool uvc_ctrl_all_cached(struct uvc_video_chain *chain, u32 which,
+			 struct v4l2_ext_controls *ctrls);
 int __uvc_ctrl_commit(struct uvc_fh *handle, int rollback,
 		      struct v4l2_ext_controls *ctrls);
 static inline int uvc_ctrl_commit(struct uvc_fh *handle,
