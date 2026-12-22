@@ -24,3 +24,5 @@ obj-$(CONFIG_SUNRPC_KUNIT_TEST) += sunrpc_kunit.o
 sunrpc_kunit-y := tests/xdr_kunit.o
 obj-$(CONFIG_SUNRPC_GSS_KUNIT_TEST) += svcauth_gss_kunit.o
 svcauth_gss_kunit-y := tests/svcauth_gss_kunit.o
+obj-$(CONFIG_SUNRPC_GSS_KRB5_KUNIT_TEST) += gss_krb5_kunit.o
+gss_krb5_kunit-y := tests/gss_krb5_kunit.o

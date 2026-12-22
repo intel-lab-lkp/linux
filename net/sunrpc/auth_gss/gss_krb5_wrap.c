@@ -30,8 +30,10 @@
 
 #include <linux/types.h>
 #include <linux/jiffies.h>
+#include <linux/slab.h>
 #include <linux/sunrpc/gss_krb5.h>
 #include <linux/pagemap.h>
+#include <kunit/visibility.h>
 
 #include "gss_krb5_internal.h"
 
@@ -39,59 +41,74 @@
 # define RPCDBG_FACILITY	RPCDBG_AUTH
 #endif
 
-/*
- * We can shift data by up to LOCAL_BUF_LEN bytes in a pass.  If we need
- * to do more than that, we shift repeatedly.  Kevin Coffman reports
- * seeing 28 bytes as the value used by Microsoft clients and servers
- * with AES, so this constant is chosen to allow handling 28 in one pass
- * without using too much stack space.
- *
- * If that proves to a problem perhaps we could use a more clever
- * algorithm.
- */
+/* Scratch space for shifting data through an XDR buffer. */
 #define LOCAL_BUF_LEN 32u
 
-static void rotate_buf_a_little(struct xdr_buf *buf, unsigned int shift)
+static int rotate_buf(struct xdr_buf *buf, unsigned int shift)
 {
-	char head[LOCAL_BUF_LEN];
+	char saved[LOCAL_BUF_LEN];
 	char tmp[LOCAL_BUF_LEN];
-	unsigned int this_len, i;
+	char *scratch = saved;
+	unsigned int len, pos, n;
 
-	BUG_ON(shift > LOCAL_BUF_LEN);
+	if (shift <= buf->len / 2) {
+		len = shift;
+		if (len > sizeof(saved)) {
+			scratch = kvmalloc(len, GFP_NOFS);
+			if (!scratch)
+				return -ENOMEM;
+		}
 
-	read_bytes_from_xdr_buf(buf, 0, head, shift);
-	for (i = 0; i + shift < buf->len; i += LOCAL_BUF_LEN) {
-		this_len = min(LOCAL_BUF_LEN, buf->len - (i + shift));
-		read_bytes_from_xdr_buf(buf, i+shift, tmp, this_len);
-		write_bytes_to_xdr_buf(buf, i, tmp, this_len);
+		read_bytes_from_xdr_buf(buf, 0, scratch, len);
+		for (pos = 0; pos < buf->len - len; pos += n) {
+			n = min_t(unsigned int, sizeof(tmp),
+				  buf->len - len - pos);
+			read_bytes_from_xdr_buf(buf, pos + len, tmp, n);
+			write_bytes_to_xdr_buf(buf, pos, tmp, n);
+		}
+		write_bytes_to_xdr_buf(buf, buf->len - len, scratch, len);
+	} else {
+		len = buf->len - shift;
+		if (len > sizeof(saved)) {
+			scratch = kvmalloc(len, GFP_NOFS);
+			if (!scratch)
+				return -ENOMEM;
+		}
+
+		read_bytes_from_xdr_buf(buf, shift, scratch, len);
+		pos = shift;
+		while (pos) {
+			n = min_t(unsigned int, sizeof(tmp), pos);
+			pos -= n;
+			read_bytes_from_xdr_buf(buf, pos, tmp, n);
+			write_bytes_to_xdr_buf(buf, pos + len, tmp, n);
+		}
+		write_bytes_to_xdr_buf(buf, 0, scratch, len);
 	}
-	write_bytes_to_xdr_buf(buf, buf->len - shift, head, shift);
+
+	if (scratch != saved)
+		kvfree(scratch);
+	return 0;
 }
 
-static void _rotate_left(struct xdr_buf *buf, unsigned int shift)
-{
-	int shifted = 0;
-	int this_shift;
-
-	if (!buf->len)
-		return;
-	shift %= buf->len;
-	while (shifted < shift) {
-		this_shift = min(shift - shifted, LOCAL_BUF_LEN);
-		rotate_buf_a_little(buf, this_shift);
-		shifted += this_shift;
-	}
-}
-
-static void rotate_left(u32 base, struct xdr_buf *buf, unsigned int shift)
+VISIBLE_IF_KUNIT
+int gss_krb5_rotate_left(u32 base, struct xdr_buf *buf, unsigned int shift)
 {
 	struct xdr_buf subbuf;
+	int err;
 
 	if (buf->len <= base)
-		return;
+		return 0;
 	xdr_buf_subsegment(buf, &subbuf, base, buf->len - base);
-	_rotate_left(&subbuf, shift);
+	if (!subbuf.len)
+		return 0;
+	shift %= subbuf.len;
+	if (!shift)
+		return 0;
+	err = rotate_buf(&subbuf, shift);
+	return err;
 }
+EXPORT_SYMBOL_IF_KUNIT(gss_krb5_rotate_left);
 
 u32
 gss_krb5_wrap_v2(struct krb5_ctx *kctx, int offset,
@@ -187,8 +204,8 @@ gss_krb5_unwrap_v2(struct krb5_ctx *kctx, int offset, int len,
 	 * doesn't want it checked; see page 6 of rfc 2203.
 	 */
 
-	if (rrc != 0)
-		rotate_left(offset + 16, buf, rrc);
+	if (rrc && gss_krb5_rotate_left(offset + 16, buf, rrc))
+		return GSS_S_FAILURE;
 
 	err = gss_krb5_aead_decrypt(kctx, offset, len, buf,
 				    &headskip, &tailskip);
