@@ -10328,14 +10328,22 @@ static s64 cpu_idle_read_s64(struct cgroup_subsys_state *css,
 static int cpu_idle_write_s64(struct cgroup_subsys_state *css,
 				struct cftype *cft, s64 idle)
 {
+	struct task_group *tg = css_tg(css);
 	int ret;
 
 	guard(mutex)(&cpu_weight_mutex);
 
-	ret = sched_group_set_idle(css_tg(css), idle);
-	if (!ret)
-		scx_group_set_idle(css_tg(css), idle);
-	return ret;
+	ret = sched_group_set_idle(tg, idle);
+	if (ret)
+		return ret;
+
+	scx_group_set_idle(tg, idle);
+
+	/* Leaving idle resets the fair group weight to the default. */
+	if (!idle)
+		scx_group_set_weight(tg, sched_weight_to_cgroup(tg_weight(tg)));
+
+	return 0;
 }
 #endif /* CONFIG_GROUP_SCHED_WEIGHT */
 
