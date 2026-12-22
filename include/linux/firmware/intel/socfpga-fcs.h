@@ -105,6 +105,8 @@ struct socfpga_fcs_priv {
 	struct mutex lock;
 	int status;
 	u32 resp;
+	/* Second response word, for commands that return 64 bits. */
+	u32 resp_2;
 	u32 session_id;
 	/*
 	 * True while an SDM session is open. Guarded by @lock. Commands that
@@ -120,6 +122,11 @@ struct socfpga_fcs_priv {
 	const void *session_owner;
 	u32 atf_version[3];
 	bool atf_version_valid;
+	/* Device identification, cached once at probe; never changes. */
+	u64 chip_id;
+	bool chip_id_valid;
+	u32 jtag_idcode;
+	bool jtag_idcode_valid;
 };
 
 enum fcs_command_code {
@@ -127,6 +134,8 @@ enum fcs_command_code {
 	FCS_DEV_CRYPTO_CLOSE_SESSION,
 	FCS_DEV_SDOS_DATA_EXT,
 	FCS_DEV_ATF_VERSION,
+	FCS_DEV_GET_CHIP_ID,
+	FCS_DEV_GET_IDCODE,
 };
 
 int fcs_sdos_output_size(u32 op_mode, u32 src_len, u32 *out_len);
@@ -142,6 +151,8 @@ void socfpga_fcs_put(struct socfpga_fcs_priv *priv);
 void fcs_mark_removed(struct socfpga_fcs_priv *priv);
 
 int fcs_get_atf_version(struct socfpga_fcs_priv *priv, u32 *version);
+int fcs_get_chip_id(struct socfpga_fcs_priv *priv, u64 *chip_id);
+int fcs_get_jtag_idcode(struct socfpga_fcs_priv *priv, u32 *idcode);
 
 /*
  * Open/close a session. Only one session may be open, and only its

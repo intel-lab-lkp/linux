@@ -19,3 +19,26 @@ Description:
 
 		A read fails with ENODATA when that probe-time query produced
 		no version.
+
+What:		/sys/devices/platform/stratix10-fcs.0/chip_id
+Date:		December 2026
+KernelVersion:	7.6
+Contact:	Hang Suan Wang <hang.suan.wang@altera.com>
+Contact:	Genevieve Chan <genevieve.chan@altera.com>
+Description:
+		(RO) 64-bit chip ID reported by the Secure Device Manager,
+		as "0x" followed by 16 hexadecimal digits. Queried once
+		while probing. Readable by root only, as it may identify
+		an individual device. A read fails with ENODATA when that
+		query produced no value.
+
+What:		/sys/devices/platform/stratix10-fcs.0/jtag_idcode
+Date:		December 2026
+KernelVersion:	7.6
+Contact:	Hang Suan Wang <hang.suan.wang@altera.com>
+Contact:	Genevieve Chan <genevieve.chan@altera.com>
+Description:
+		(RO) 32-bit JTAG IDCODE of the device, as "0x" followed by
+		8 hexadecimal digits. Readable by root only. Queried once
+		while probing. A read fails with ENODATA when that query
+		produced no value.

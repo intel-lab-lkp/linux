@@ -161,6 +161,8 @@ static int fcs_svc_send_async(struct socfpga_fcs_priv *priv,
 	 */
 	if (data.kaddr1)
 		priv->resp = lower_32_bits(*(unsigned long *)data.kaddr1);
+	if (data.kaddr2)
+		priv->resp_2 = lower_32_bits(*(unsigned long *)data.kaddr2);
 
 	if (data.status)
 		dev_err(priv->client.dev, "SDM mailbox status 0x%x\n", data.status);
@@ -200,6 +202,7 @@ static int fcs_svc_send_request(struct socfpga_fcs_priv *priv,
 
 	priv->status = 0;
 	priv->resp = 0;
+	priv->resp_2 = 0;
 
 	switch (command) {
 	case FCS_DEV_CRYPTO_OPEN_SESSION:
@@ -217,6 +220,16 @@ static int fcs_svc_send_request(struct socfpga_fcs_priv *priv,
 	case FCS_DEV_ATF_VERSION:
 		dev_dbg(priv->client.dev, "Sending command: COMMAND_SMC_ATF_BUILD_VER\n");
 		msg->command = COMMAND_SMC_ATF_BUILD_VER;
+		break;
+
+	case FCS_DEV_GET_CHIP_ID:
+		dev_dbg(priv->client.dev, "Sending command: COMMAND_FCS_GET_CHIP_ID\n");
+		msg->command = COMMAND_FCS_GET_CHIP_ID;
+		break;
+
+	case FCS_DEV_GET_IDCODE:
+		dev_dbg(priv->client.dev, "Sending command: COMMAND_FCS_GET_IDCODE\n");
+		msg->command = COMMAND_FCS_GET_IDCODE;
 		break;
 
 	case FCS_DEV_SDOS_DATA_EXT:
@@ -581,6 +594,40 @@ int fcs_get_atf_version(struct socfpga_fcs_priv *priv, u32 *version)
 }
 
 /**
+ * fcs_get_chip_id() - return the cached device chip ID
+ * @priv: state returned by fcs_init()
+ * @chip_id: receives the 64-bit chip ID
+ *
+ * Return: 0 on success, -ENODATA if no chip ID was obtained.
+ */
+int fcs_get_chip_id(struct socfpga_fcs_priv *priv, u64 *chip_id)
+{
+	if (!priv->chip_id_valid)
+		return -ENODATA;
+
+	*chip_id = priv->chip_id;
+
+	return 0;
+}
+
+/**
+ * fcs_get_jtag_idcode() - return the cached JTAG IDCODE
+ * @priv: state returned by fcs_init()
+ * @idcode: receives the 32-bit JTAG IDCODE
+ *
+ * Return: 0 on success, -ENODATA if no IDCODE was obtained.
+ */
+int fcs_get_jtag_idcode(struct socfpga_fcs_priv *priv, u32 *idcode)
+{
+	if (!priv->jtag_idcode_valid)
+		return -ENODATA;
+
+	*idcode = priv->jtag_idcode;
+
+	return 0;
+}
+
+/**
  * fcs_sdos_output_size() - validate an SDOS input length and size its output
  * @op_mode: value 1 for encrypt, value 0 for decrypt
  *	      Any other value is rejected with ``EINVAL``.
@@ -734,6 +781,60 @@ svc_done:
 }
 
 /**
+ * fcs_query_id() - run one sessionless identification command
+ * @priv: FCS private state
+ * @command: FCS_DEV_GET_CHIP_ID or FCS_DEV_GET_IDCODE
+ * @result: receives the ID value on success (32-bit for IDCODE)
+ *
+ * Return: 0 on success, negative errno on failure.
+ */
+static int fcs_query_id(struct socfpga_fcs_priv *priv,
+			enum fcs_command_code command, u64 *result)
+{
+	int ret;
+
+	ret = fcs_svc_send_request(priv, command,
+				   SVC_FCS_REQUEST_TIMEOUT_MS, NULL);
+	if (!ret && priv->status)
+		ret = -EIO;
+	if (ret) {
+		/* Non-fatal: sysfs reports -ENODATA for the missing value. */
+		dev_dbg(priv->client.dev, "ID query failed, cmd=%d, ret=%d\n",
+			command, ret);
+		return ret;
+	}
+
+	/* The service layer returns the low word in resp, high in resp_2. */
+	*result = priv->resp;
+	if (command == FCS_DEV_GET_CHIP_ID)
+		*result |= (u64)priv->resp_2 << 32;
+
+	return 0;
+}
+
+/**
+ * fcs_read_device_id() - query and cache the chip ID and JTAG IDCODE
+ * @priv: FCS private state
+ *
+ * Both values are fixed for the life of the device. Each is cached
+ * independently, so one failing does not hide the other.
+ */
+static void fcs_read_device_id(struct socfpga_fcs_priv *priv)
+{
+	u64 result;
+
+	if (!fcs_query_id(priv, FCS_DEV_GET_CHIP_ID, &result)) {
+		priv->chip_id = result;
+		priv->chip_id_valid = true;
+	}
+
+	if (!fcs_query_id(priv, FCS_DEV_GET_IDCODE, &result)) {
+		priv->jtag_idcode = (u32)result;
+		priv->jtag_idcode_valid = true;
+	}
+}
+
+/**
  * fcs_kref_release() - free the FCS state when the last reference is dropped
  * @kref: reference counter embedded in the FCS state
  */
@@ -845,6 +946,7 @@ struct socfpga_fcs_priv *fcs_init(struct device *dev)
 	 * Version query failure is non-fatal; sysfs reports -ENODATA.
 	 */
 	fcs_read_version_from_atf(priv);
+	fcs_read_device_id(priv);
 
 	return priv;
 

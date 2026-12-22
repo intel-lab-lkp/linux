@@ -37,6 +37,50 @@ static ssize_t atf_version_show(struct device *dev,
 }
 
 /**
+ * chip_id_show() - report the device chip ID
+ * @dev: pointer to fcs device
+ * @attr: device attribute
+ * @buf: pointer to character buffer to receive the chip ID
+ *
+ * Return: bytes written to @buf, or -ENODATA if no chip ID.
+ */
+static ssize_t chip_id_show(struct device *dev,
+			    struct device_attribute *attr, char *buf)
+{
+	struct socfpga_fcs_priv *priv = dev_get_drvdata(dev);
+	u64 chip_id;
+	int ret;
+
+	ret = fcs_get_chip_id(priv, &chip_id);
+	if (ret)
+		return ret;
+
+	return sysfs_emit(buf, "0x%016llx\n", chip_id);
+}
+
+/**
+ * jtag_idcode_show() - report the device JTAG IDCODE
+ * @dev: pointer to fcs device
+ * @attr: device attribute
+ * @buf: pointer to character buffer to receive the IDCODE
+ *
+ * Return: bytes written to @buf, or -ENODATA if no IDCODE.
+ */
+static ssize_t jtag_idcode_show(struct device *dev,
+				struct device_attribute *attr, char *buf)
+{
+	struct socfpga_fcs_priv *priv = dev_get_drvdata(dev);
+	u32 idcode;
+	int ret;
+
+	ret = fcs_get_jtag_idcode(priv, &idcode);
+	if (ret)
+		return ret;
+
+	return sysfs_emit(buf, "0x%08x\n", idcode);
+}
+
+/**
  * fcs_sdos() - perform an SDOS encrypt/decrypt operation
  * @priv: FCS state of the device this request arrived on
  * @file: open file the request arrived on; must own the session
@@ -198,9 +242,13 @@ static const struct file_operations fcs_fops = {
 };
 
 static DEVICE_ATTR_RO(atf_version);
+static DEVICE_ATTR_ADMIN_RO(chip_id);
+static DEVICE_ATTR_ADMIN_RO(jtag_idcode);
 
 static struct attribute *fcs_attrs[] = {
 	&dev_attr_atf_version.attr,
+	&dev_attr_chip_id.attr,
+	&dev_attr_jtag_idcode.attr,
 	NULL
 };
 ATTRIBUTE_GROUPS(fcs);
