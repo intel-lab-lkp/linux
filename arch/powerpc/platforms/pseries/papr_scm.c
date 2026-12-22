@@ -49,6 +49,10 @@ struct papr_scm_perf_stats {
 	struct papr_scm_perf_stat scm_statistic[];
 } __packed;
 
+/* Protects papr_nd_regions, the list of regions which the MCE handler walks */
+static DEFINE_MUTEX(papr_ndr_lock);
+static LIST_HEAD_GUARDED(papr_nd_regions, papr_ndr_lock);
+
 /* private struct associated with each region */
 struct papr_scm_priv {
 	struct platform_device *pdev;
@@ -68,16 +72,16 @@ struct papr_scm_priv {
 	struct resource res;
 	struct nd_region *region;
 	struct nd_interleave_set nd_set;
-	struct list_head region_list;
+	struct list_head region_list __guarded_by(&papr_ndr_lock);
 
 	/* Protect dimm health data from concurrent read/writes */
 	struct mutex health_mutex;
 
 	/* Last time the health information of the dimm was updated */
-	unsigned long lasthealth_jiffies;
+	unsigned long lasthealth_jiffies __guarded_by(&health_mutex);
 
 	/* Health information for the dimm */
-	u64 health_bitmap;
+	u64 health_bitmap __guarded_by(&health_mutex);
 
 	/* Holds the last known dirty shutdown counter value */
 	u64 dirty_shutdown_counter;
@@ -86,7 +90,7 @@ struct papr_scm_priv {
 	size_t stat_buffer_len;
 
 	/* The bits which needs to be overridden */
-	u64 health_bitmap_inject_mask;
+	u64 health_bitmap_inject_mask __guarded_by(&health_mutex);
 };
 
 static int papr_scm_pmem_flush(struct nd_region *nd_region,
@@ -120,9 +124,6 @@ static int papr_scm_pmem_flush(struct nd_region *nd_region,
 
 	return rc;
 }
-
-static LIST_HEAD(papr_nd_regions);
-static DEFINE_MUTEX(papr_ndr_lock);
 
 static int drc_pmem_bind(struct papr_scm_priv *p)
 {
@@ -497,6 +498,7 @@ static void papr_scm_pmu_register(struct papr_scm_priv *p) { }
  * health information.
  */
 static int __drc_pmem_query_health(struct papr_scm_priv *p)
+	__must_hold(&p->health_mutex)
 {
 	unsigned long ret[PLPAR_HCALL_BUFSIZE];
 	u64 bitmap = 0;
@@ -1074,8 +1076,9 @@ static ssize_t health_bitmap_inject_show(struct device *dev,
 	struct nvdimm *dimm = to_nvdimm(dev);
 	struct papr_scm_priv *p = nvdimm_provider_data(dimm);
 
+	/* Context-safety: lockless, the mask is written with WRITE_ONCE() */
 	return sysfs_emit(buf, "%#llx\n",
-			  READ_ONCE(p->health_bitmap_inject_mask));
+			  context_unsafe(READ_ONCE(p->health_bitmap_inject_mask)));
 }
 
 static DEVICE_ATTR_ADMIN_RO(health_bitmap_inject);
@@ -1214,6 +1217,7 @@ static int papr_scm_nvdimm_init(struct papr_scm_priv *p)
 	struct nd_region_desc ndr_desc;
 	unsigned long dimm_flags;
 	int target_nid, online_nid;
+	u64 health;
 
 	p->bus_desc.ndctl = papr_scm_ndctl;
 	p->bus_desc.module = THIS_MODULE;
@@ -1240,9 +1244,13 @@ static int papr_scm_nvdimm_init(struct papr_scm_priv *p)
 	 * Check if the nvdimm is unarmed. No locking needed as we are still
 	 * initializing. Ignore error encountered if any.
 	 */
-	__drc_pmem_query_health(p);
+	/* Context-safety: the nvdimm is not visible to anyone else yet */
+	context_unsafe(
+		__drc_pmem_query_health(p);
+		health = p->health_bitmap;
+	);
 
-	if (p->health_bitmap & PAPR_PMEM_UNARMED_MASK)
+	if (health & PAPR_PMEM_UNARMED_MASK)
 		set_bit(NDD_UNARMED, &dimm_flags);
 
 	p->nvdimm = nvdimm_create(p->bus, p, papr_nd_attr_groups,
