@@ -249,7 +249,49 @@ static const struct ucsi_operations ucsi_dell_ops = {
 	.async_control = ucsi_acpi_async_control
 };
 
+static int ucsi_acer_atlas_sync_control(struct ucsi *ucsi, u64 command, u32 *cci,
+					void *val, size_t len, void *msg_out,
+					size_t msg_out_size)
+{
+	int ret;
+
+	ret = ucsi_sync_control_common(ucsi, command, cci, val, len,
+				       msg_out, msg_out_size);
+	if (ret < 0)
+		return ret;
+
+	if (UCSI_COMMAND(command) == UCSI_GET_CAPABILITY && val &&
+	    len >= offsetofend(struct ucsi_capability, num_connectors)) {
+		struct ucsi_capability *cap = val;
+
+		if (cap->num_connectors == 1) {
+			dev_warn(ucsi->dev,
+				 FW_BUG "reports 1 connector, but there are 2, fixing\n");
+			cap->num_connectors = 2;
+		}
+	}
+
+	return ret;
+}
+
+static const struct ucsi_operations ucsi_acer_atlas_ops = {
+	.read_version = ucsi_acpi_read_version,
+	.read_cci = ucsi_acpi_read_cci,
+	.poll_cci = ucsi_acpi_poll_cci,
+	.read_message_in = ucsi_acpi_read_message_in,
+	.write_message_out = ucsi_acpi_write_message_out,
+	.sync_control = ucsi_acer_atlas_sync_control,
+	.async_control = ucsi_acpi_async_control
+};
+
 static const struct dmi_system_id ucsi_acpi_quirks[] = {
+	{
+		.matches = {
+			DMI_MATCH(DMI_SYS_VENDOR, "Acer"),
+			DMI_MATCH(DMI_PRODUCT_NAME, "Predator PA08-I51"),
+		},
+		.driver_data = (void *)&ucsi_acer_atlas_ops,
+	},
 	{
 		.matches = {
 			DMI_MATCH(DMI_SYS_VENDOR, "Acer"),
