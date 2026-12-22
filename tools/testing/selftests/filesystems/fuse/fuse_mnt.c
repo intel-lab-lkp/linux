@@ -87,6 +87,7 @@ static int test_write(const char *path, const char *buf, size_t size,
 		      off_t offset, struct fuse_file_info *fi)
 {
 	size_t new_size;
+	char *tmp;
 
 	if (strcmp(path, test_path) != 0)
 		return -ENOENT;
@@ -96,10 +97,17 @@ static int test_write(const char *path, const char *buf, size_t size,
 
 	new_size = MAX(offset + size, content_size);
 
-	if (new_size > content_size)
-		content = realloc(content, new_size);
-
-	content_size = new_size;
+	if (new_size > content_size) {
+		tmp = realloc(content, new_size);
+		if (!tmp) {
+			free(content);
+			content = NULL;
+			content_size = 0;
+			return -ENOMEM;
+		}
+		content = tmp;
+		content_size = new_size;
+}
 
 	if (!content)
 		return -ENOMEM;
@@ -112,6 +120,8 @@ static int test_write(const char *path, const char *buf, size_t size,
 static int test_truncate(const char *path, off_t size,
 			 struct fuse_file_info *fi)
 {
+	char *tmp;
+
 	if (strcmp(path, test_path) != 0)
 		return -ENOENT;
 
@@ -122,8 +132,15 @@ static int test_truncate(const char *path, off_t size,
 		return 0;
 	}
 
-	content = realloc(content, size);
+	tmp = realloc(content, size);
 
+	if (!tmp) {
+		free(content);
+		content = NULL;
+		content_size = 0;
+		return -ENOMEM;
+	}
+	content = tmp;
 	if (!content)
 		return -ENOMEM;
 
