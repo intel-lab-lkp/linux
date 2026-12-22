@@ -40,7 +40,7 @@ static __always_inline int kvm_s390_is_migration_mode(struct kvm *kvm)
 	return false;
 }
 
-static __always_inline bool kvm_arch_setup_async_pf(struct kvm_vcpu *vcpu)
+static __always_inline bool kvm_arch_setup_async_pf(struct kvm_vcpu *vcpu, bool write)
 {
 	return false;
 }

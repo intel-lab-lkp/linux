@@ -4495,7 +4495,7 @@ bool kvm_arch_can_dequeue_async_page_present(struct kvm_vcpu *vcpu)
 	return true;
 }
 
-bool kvm_arch_setup_async_pf(struct kvm_vcpu *vcpu)
+bool kvm_arch_setup_async_pf(struct kvm_vcpu *vcpu, bool write)
 {
 	hva_t hva;
 	struct kvm_arch_async_pf arch;
@@ -4519,7 +4519,7 @@ bool kvm_arch_setup_async_pf(struct kvm_vcpu *vcpu)
 		return false;
 
 	return kvm_setup_async_pf(vcpu, current->thread.gmap_teid.addr * PAGE_SIZE, hva,
-				  true, &arch);
+				  write, &arch);
 }
 
 static int vcpu_pre_run(struct kvm_vcpu *vcpu)

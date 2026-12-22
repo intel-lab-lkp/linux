@@ -16,7 +16,7 @@
 #include "s390.h"
 #endif
 
-bool kvm_arch_setup_async_pf(struct kvm_vcpu *vcpu);
+bool kvm_arch_setup_async_pf(struct kvm_vcpu *vcpu, bool write);
 #define CREATE_TRACE_POINTS
 #include "trace_gmap.h"
 
@@ -86,7 +86,7 @@ int kvm_s390_faultin_gfn(struct kvm_vcpu *vcpu, struct kvm *kvm, struct guest_fa
 			if (unlikely(!vcpu))
 				return -EINVAL;
 			trace_kvm_s390_major_guest_pfault(vcpu);
-			if (kvm_arch_setup_async_pf(vcpu))
+			if (kvm_arch_setup_async_pf(vcpu, foll & FOLL_WRITE))
 				return 0;
 			vcpu->stat.pfault_sync++;
 			/* Could not setup async pfault, try again synchronously. */
