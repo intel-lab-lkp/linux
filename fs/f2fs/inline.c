@@ -308,6 +308,34 @@ int f2fs_write_inline_data(struct inode *inode, struct folio *folio)
 	return 0;
 }
 
+/*
+ * Write the path of a new symlink to its inline data, as page_symlink() would
+ * store it: @len counts a trailing NUL, which is not written.  The caller holds
+ * f2fs_lock_op() from adding the entry on, so that a checkpoint commits the
+ * entry and the path together.  Return -EAGAIN if the path doesn't fit inline.
+ */
+int f2fs_write_inline_symlink(struct inode *inode, const char *path,
+			      unsigned int len)
+{
+	struct f2fs_cached_block *ientry;
+
+	if (!f2fs_has_inline_data(inode) || len - 1 > MAX_INLINE_DATA(inode))
+		return -EAGAIN;
+
+	ientry = f2fs_get_inode_cache(F2FS_I_SB(inode), inode->i_ino);
+	if (IS_ERR(ientry))
+		return PTR_ERR(ientry);
+
+	f2fs_cache_wait_writeback(ientry);
+	memcpy(inline_data_addr(inode, ientry), path, len - 1);
+	f2fs_mark_cache_dirty(ientry);
+	f2fs_put_cache(ientry, true);
+
+	set_inode_flag(inode, FI_DATA_EXIST);
+	f2fs_i_size_write(inode, len - 1);
+	return 0;
+}
+
 int f2fs_recover_inline_data(struct inode *inode, struct f2fs_cached_block *entry)
 {
 	struct f2fs_sb_info *sbi = F2FS_I_SB(inode);

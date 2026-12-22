@@ -705,15 +705,22 @@ static int f2fs_symlink(const struct mnt_idmap *idmap, struct inode *dir,
 	err = f2fs_add_link(dentry, inode);
 	if (err)
 		goto free_inode;
+
+	/*
+	 * Write the symlink path to the new inode.  A path that fits inline is
+	 * written before f2fs_unlock_op(), so that no checkpoint can commit the
+	 * new entry without it: after a power cut, such an entry would remain
+	 * as a symlink that can't be read.
+	 */
+	err = fscrypt_encrypt_symlink(inode, symname, len, &disk_link);
+	if (!err)
+		err = f2fs_write_inline_symlink(inode, disk_link.name,
+						disk_link.len);
 	f2fs_unlock_op(sbi, &lc);
 	f2fs_alloc_nid_done(sbi, inode->i_ino);
 
-	/* Write the symlink path to the new inode. */
-	err = fscrypt_encrypt_symlink(inode, symname, len, &disk_link);
-	if (err)
-		goto unlink_free_inode;
-
-	err = page_symlink(inode, disk_link.name, disk_link.len);
+	if (err == -EAGAIN)
+		err = page_symlink(inode, disk_link.name, disk_link.len);
 	if (err)
 		goto unlink_free_inode;
 
