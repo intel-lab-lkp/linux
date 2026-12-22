@@ -610,6 +610,7 @@ int cper_estatus_check(const struct acpi_hest_generic_status *estatus);
 
 struct cxl_cper_sec_prot_err;
 void cxl_cper_print_prot_err(const char *pfx,
-			     const struct cxl_cper_sec_prot_err *prot_err);
+			     const struct cxl_cper_sec_prot_err *prot_err,
+			     u32 length);
 
 #endif

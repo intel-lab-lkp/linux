@@ -22,7 +22,8 @@ static const char * const prot_err_agent_type_strs[] = {
 };
 
 void cxl_cper_print_prot_err(const char *pfx,
-			     const struct cxl_cper_sec_prot_err *prot_err)
+			     const struct cxl_cper_sec_prot_err *prot_err,
+			     u32 length)
 {
 	if (prot_err->valid_bits & PROT_ERR_VALID_AGENT_TYPE)
 		pr_info("%s agent_type: %d, %s\n", pfx, prot_err->agent_type,
@@ -124,6 +125,11 @@ void cxl_cper_print_prot_err(const char *pfx,
 	if (prot_err->valid_bits & PROT_ERR_VALID_DVSEC) {
 		pr_info("%s DVSEC length: 0x%04x\n", pfx, prot_err->dvsec_len);
 
+		if (sizeof(*prot_err) + prot_err->dvsec_len > length) {
+			pr_info("%ssection length is too small\n", pfx);
+			return;
+		}
+
 		pr_info("%s CXL DVSEC:\n", pfx);
 		print_hex_dump(pfx, "", DUMP_PREFIX_OFFSET, 16, 4, (prot_err + 1),
 			       prot_err->dvsec_len, 0);
@@ -131,26 +137,33 @@ void cxl_cper_print_prot_err(const char *pfx,
 
 	if (prot_err->valid_bits & PROT_ERR_VALID_ERROR_LOG) {
 		size_t size = sizeof(*prot_err) + prot_err->dvsec_len;
-		struct cxl_ras_capability_regs *cxl_ras;
+		struct cxl_ras_capability_regs cxl_ras;
+
+		if (size > length || length - size < sizeof(cxl_ras) ||
+		    prot_err->err_len < sizeof(cxl_ras)) {
+			pr_info("%ssection length is too small\n", pfx);
+			return;
+		}
 
 		pr_info("%s Error log length: 0x%04x\n", pfx, prot_err->err_len);
 
 		pr_info("%s CXL Error Log:\n", pfx);
-		cxl_ras = (struct cxl_ras_capability_regs *)((long)prot_err + size);
+		/* the record is packed, copy it out before reading it */
+		memcpy(&cxl_ras, (const u8 *)prot_err + size, sizeof(cxl_ras));
 		pr_info("%s cxl_ras_uncor_status: 0x%08x", pfx,
-			cxl_ras->uncor_status);
+			cxl_ras.uncor_status);
 		pr_info("%s cxl_ras_uncor_mask: 0x%08x\n", pfx,
-			cxl_ras->uncor_mask);
+			cxl_ras.uncor_mask);
 		pr_info("%s cxl_ras_uncor_severity: 0x%08x\n", pfx,
-			cxl_ras->uncor_severity);
+			cxl_ras.uncor_severity);
 		pr_info("%s cxl_ras_cor_status: 0x%08x", pfx,
-			cxl_ras->cor_status);
+			cxl_ras.cor_status);
 		pr_info("%s cxl_ras_cor_mask: 0x%08x\n", pfx,
-			cxl_ras->cor_mask);
+			cxl_ras.cor_mask);
 		pr_info("%s cap_control: 0x%08x\n", pfx,
-			cxl_ras->cap_control);
+			cxl_ras.cap_control);
 		pr_info("%s Header Log Registers:\n", pfx);
-		print_hex_dump(pfx, "", DUMP_PREFIX_OFFSET, 16, 4, cxl_ras->header_log,
-			       sizeof(cxl_ras->header_log), 0);
+		print_hex_dump(pfx, "", DUMP_PREFIX_OFFSET, 16, 4, cxl_ras.header_log,
+			       sizeof(cxl_ras.header_log), 0);
 	}
 }
