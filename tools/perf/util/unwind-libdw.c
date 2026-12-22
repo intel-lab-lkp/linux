@@ -42,13 +42,24 @@ static int __find_debuginfo(Dwfl_Module *mod __maybe_unused, void **userdata,
 			    const char *file_name, const char *debuglink_file __maybe_unused,
 			    GElf_Word debuglink_crc __maybe_unused, char **debuginfo_file_name)
 {
-	const struct dso *dso = *userdata;
+	struct dso *dso = *userdata;
+	const char *debuginfo;
+	char *path = NULL;
+	bool decomp = false;
 
 	assert(dso);
-	mutex_lock(dso__lock((struct dso *)dso));
-	if (dso__symsrc_filename(dso) && strcmp(file_name, dso__symsrc_filename(dso)))
-		*debuginfo_file_name = strdup(dso__symsrc_filename(dso));
-	mutex_unlock(dso__lock((struct dso *)dso));
+	mutex_lock(dso__lock(dso));
+	debuginfo = dso__symsrc_filename(dso);
+	/* Unwind tables may be needed before symbol loading picks a file. */
+	if (!debuginfo) {
+		dso__find_dbginfo_type(dso);
+		path = dso__get_filename(dso, "", &decomp, dso__dbginfo_type(dso));
+		debuginfo = path;
+	}
+	if (debuginfo && strcmp(file_name, debuginfo))
+		*debuginfo_file_name = strdup(debuginfo);
+	dso__put_filename(dso, path, decomp);
+	mutex_unlock(dso__lock(dso));
 	return -1;
 }
 
