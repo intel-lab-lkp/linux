@@ -401,6 +401,9 @@ static int ma35_nfi_ecc_check(struct nand_chip *chip, u8 *addr)
 			continue;
 
 		for (i = 0; i < 4; i++) {
+			if (j * 4 + i >= chip->ecc.steps)
+				break;
+
 			if ((status & ECC_STATUS_MASK) == 0x01) {
 				/* Correctable error */
 				cnt = (status >> 2) & ECC_ERR_CNT_MASK;
