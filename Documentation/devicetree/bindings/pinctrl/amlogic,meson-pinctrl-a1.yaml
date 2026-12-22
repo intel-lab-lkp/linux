@@ -19,6 +19,7 @@ properties:
       - amlogic,t7-periphs-pinctrl
       - amlogic,meson-a1-periphs-pinctrl
       - amlogic,meson-s4-periphs-pinctrl
+      - amlogic,sc2-periphs-pinctrl
 
 required:
   - compatible
@@ -40,7 +41,7 @@ patternProperties:
 
       gpio-line-names:
         minItems: 62 # A1
-        maxItems: 82 # S4
+        maxItems: 87 # SC2
 
 unevaluatedProperties:
   type: object
