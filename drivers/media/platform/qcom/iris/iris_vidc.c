@@ -220,7 +220,7 @@ int iris_open(struct file *filp)
 	else if (inst->domain == ENCODER)
 		ret = iris_venc_inst_init(inst);
 	if (ret)
-		goto fail_m2m_ctx_release;
+		goto fail_free_fmt;
 
 	iris_add_session(inst);
 
@@ -228,7 +228,9 @@ int iris_open(struct file *filp)
 
 	return 0;
 
-fail_m2m_ctx_release:
+fail_free_fmt:
+	kfree(inst->fmt_src);
+	kfree(inst->fmt_dst);
 	v4l2_m2m_ctx_release(inst->m2m_ctx);
 fail_m2m_release:
 	v4l2_m2m_release(inst->m2m_dev);
