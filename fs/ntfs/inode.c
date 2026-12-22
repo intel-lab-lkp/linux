@@ -2614,15 +2614,28 @@ int ntfs_show_options(struct seq_file *sf, struct dentry *root)
 	return 0;
 }
 
+static bool ntfs_offset_is_allocated(struct ntfs_inode *ni, loff_t offset)
+{
+	struct runlist_element *rl;
+	bool ret;
+
+	down_read(&ni->runlist.lock);
+	rl = __ntfs_attr_find_vcn_nolock(&ni->runlist,
+					 ntfs_bytes_to_cluster(ni->vol, offset));
+	ret = !IS_ERR(rl) && rl->lcn >= 0;
+	up_read(&ni->runlist.lock);
+	return ret;
+}
+
 /*
  * The caller must hold @vi's mapping invalidate lock.
  */
 int __ntfs_extend_initialized_size(struct inode *vi, const loff_t offset,
-				   const loff_t new_size)
+				   const loff_t new_size, const bool direct)
 {
 	struct ntfs_inode *ni = NTFS_I(vi);
 	struct ntfs_inode *mrec_ni = ntfs_base_inode(ni);
-	loff_t old_init_size, clear_size;
+	loff_t old_init_size, clear_size, zero_end;
 	unsigned long flags;
 	int err = 0;
 
@@ -2650,9 +2663,28 @@ int __ntfs_extend_initialized_size(struct inode *vi, const loff_t offset,
 		clear_size = max_t(loff_t, i_size_read(vi), new_size);
 		truncate_pagecache_range(vi, old_init_size, clear_size - 1);
 
-		if (old_init_size < offset) {
+		/*
+		 * Zero up to the write.  Then its clusters come below the new
+		 * size before it has written them.  Writeback zeroes those that
+		 * it allocates from now on, see ntfs_writeback_limit().  When
+		 * the cluster of the old size is allocated already, zero the
+		 * rest of it here, up to the end of the write.
+		 *
+		 * A write within the block of the old size leaves nothing to
+		 * zero.  For direct I/O, the zeroes would be written right
+		 * before the data.
+		 */
+		if (offset < new_size)
+			ntfs_set_uncopied(ni, offset, new_size);
+		zero_end = min(new_size, round_up(old_init_size,
+						  ni->vol->cluster_size));
+		if (zero_end <= offset || direct ||
+		    new_size <= round_up(old_init_size, i_blocksize(vi)) ||
+		    !ntfs_offset_is_allocated(ni, old_init_size))
+			zero_end = offset;
+		if (old_init_size < zero_end) {
 			err = iomap_zero_range(vi, old_init_size,
-					       offset - old_init_size,
+					       zero_end - old_init_size,
 					       NULL, ntfs_seek_iomap_next,
 					       &ntfs_iomap_folio_ops, NULL);
 			if (err)
@@ -2668,12 +2700,12 @@ out:
 }
 
 int ntfs_extend_initialized_size(struct inode *vi, const loff_t offset,
-				 const loff_t new_size)
+				 const loff_t new_size, const bool direct)
 {
 	int err;
 
 	filemap_invalidate_lock(vi->i_mapping);
-	err = __ntfs_extend_initialized_size(vi, offset, new_size);
+	err = __ntfs_extend_initialized_size(vi, offset, new_size, direct);
 	filemap_invalidate_unlock(vi->i_mapping);
 	return err;
 }
@@ -4207,7 +4239,7 @@ s64 ntfs_inode_attr_pwrite(struct inode *vi, s64 pos, s64 count, u8 *buf, bool s
 		 * invalidate lock.
 		 */
 		ret = __ntfs_extend_initialized_size(vi, pos + count,
-				pos + count);
+				pos + count, false);
 		modified |= ni->initialized_size != old_init_size;
 		if (!ret)
 			ret = ntfs_attr_fallocate(ni, pos, count, true);

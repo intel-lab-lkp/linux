@@ -834,7 +834,7 @@ static int ntfs_dio_append_to_buffered(struct kiocb *iocb,
 	filemap_invalidate_lock(vi->i_mapping);
 	ntfs_pagecache_zero_eof(vi, end);
 	i_size_write(vi, end);
-	err = __ntfs_extend_initialized_size(vi, iocb->ki_pos, end);
+	err = __ntfs_extend_initialized_size(vi, iocb->ki_pos, end, false);
 	filemap_invalidate_unlock(vi->i_mapping);
 	return err;
 }
@@ -1313,13 +1313,15 @@ ssize_t ntfs_file_write_iter(struct kiocb *iocb, struct iov_iter *from)
 			i_size_write(vi, new_size);
 		if (!ret && NInoNonResident(ni) && !NInoCompressed(ni) &&
 		    end > old_init_size)
-			ret = __ntfs_extend_initialized_size(vi, pos, new_size);
+			ret = __ntfs_extend_initialized_size(vi, pos, new_size,
+					iocb->ki_flags & IOCB_DIRECT);
 		filemap_invalidate_unlock(vi->i_mapping);
 		if (ret < 0)
 			goto out;
 	} else if (NInoNonResident(ni) && !NInoCompressed(ni) &&
 		   end > old_init_size) {
-		ret = ntfs_extend_initialized_size(vi, pos, end);
+		ret = ntfs_extend_initialized_size(vi, pos, end,
+						   iocb->ki_flags & IOCB_DIRECT);
 		if (ret < 0)
 			goto out;
 	}
@@ -1422,7 +1424,7 @@ int ntfs_file_mmap_prepare(struct vm_area_desc *desc)
 			   from + desc->end - desc->start);
 
 		if (NTFS_I(inode)->initialized_size < to) {
-			err = ntfs_extend_initialized_size(inode, to, to);
+			err = ntfs_extend_initialized_size(inode, to, to, false);
 			if (err)
 				return err;
 		}
