@@ -1074,10 +1074,14 @@ static int mark_dso_hit(const struct perf_inject *inject,
 	} else if (inject->build_id_style == BID_RWS__MMAP2_BUILDID_LAZY) {
 		if (!map__hit(map)) {
 			const struct build_id null_bid = { .size = 0 };
-			const struct build_id *bid = dso ? dso__bid(dso) : &null_bid;
+			const struct build_id *bid;
 			const char *filename = dso ? dso__long_name(dso) : "";
 			struct evsel *saved_evsel = sample->evsel;
 
+			/* MMAP2 still needs the build-id when symbol loading was skipped. */
+			if (dso)
+				dso__read_build_id(dso);
+			bid = dso ? dso__bid(dso) : &null_bid;
 			map__set_hit(map);
 			/* Creating a new mmap2 event which has an evsel for the mmap event. */
 			sample->evsel = mmap_evsel;

@@ -15,6 +15,7 @@
 #include "map.h"
 #include "symbol.h"
 #include "thread.h"
+#include "dso.h"
 #include "callchain.h"
 
 /* For bsearch. We try to unwind functions in shared object. */
@@ -53,9 +54,32 @@ int test__dwarf_unwind(struct test_suite *test, int subtest);
 
 #define MAX_STACK 8
 
+struct unwind_test_data {
+	unsigned long cnt;
+	u64 ips[MAX_STACK];
+};
+
+static int unwind_entry_no_symbols(struct unwind_entry *entry, void *arg)
+{
+	struct unwind_test_data *data = arg;
+
+	if (data->cnt >= MAX_STACK || entry->ms.sym || !entry->ms.map) {
+		pr_debug("failed: bad entry when unwinding without symbols\n");
+		return -1;
+	}
+	/* Only the first, caller-first pass starts with unloaded symbols. */
+	if (callchain_param.order == ORDER_CALLER && dso__loaded(map__dso(entry->ms.map))) {
+		pr_debug("failed: unwinding without symbols loaded them\n");
+		return -1;
+	}
+	data->ips[data->cnt++] = entry->ip;
+	return 0;
+}
+
 static int unwind_entry(struct unwind_entry *entry, void *arg)
 {
-	unsigned long *cnt = (unsigned long *) arg;
+	struct unwind_test_data *data = arg;
+	unsigned long *cnt = &data->cnt;
 	char *symbol = entry->ms.sym ? entry->ms.sym->name : NULL;
 	static const char *funcs[MAX_STACK] = {
 		"test__arch_unwind_sample",
@@ -85,6 +109,12 @@ static int unwind_entry(struct unwind_entry *entry, void *arg)
 		return -1;
 	}
 
+	if (entry->ip != data->ips[*cnt]) {
+		pr_debug("failed: 0x%" PRIx64 " differs from 0x%" PRIx64 " without symbols\n",
+			 entry->ip, data->ips[*cnt]);
+		return -1;
+	}
+
 	(*cnt)++;
 	pr_debug("got: %s 0x%" PRIx64 ", expecting %s\n",
 		 symbol, entry->ip, funcs[idx]);
@@ -94,7 +124,7 @@ static int unwind_entry(struct unwind_entry *entry, void *arg)
 NO_TAIL_CALL_ATTRIBUTE noinline int test_dwarf_unwind__thread(struct thread *thread)
 {
 	struct perf_sample sample;
-	unsigned long cnt = 0;
+	struct unwind_test_data data = {};
 	int err = -1;
 
 	perf_sample__init(&sample, /*all=*/true);
@@ -103,13 +133,22 @@ NO_TAIL_CALL_ATTRIBUTE noinline int test_dwarf_unwind__thread(struct thread *thr
 		goto out;
 	}
 
-	err = unwind__get_entries(unwind_entry, &cnt, thread,
-				  &sample, MAX_STACK, false);
+	err = unwind__get_entries(unwind_entry_no_symbols, &data, thread, &sample,
+				  MAX_STACK, /*symbols=*/false, /*best_effort=*/false);
+	if (err || data.cnt != MAX_STACK) {
+		pr_debug("unwind without symbols failed\n");
+		err = -1;
+		goto out;
+	}
+
+	data.cnt = 0;
+	err = unwind__get_entries(unwind_entry, &data, thread, &sample,
+				  MAX_STACK, /*symbols=*/true, /*best_effort=*/false);
 	if (err)
 		pr_debug("unwind failed\n");
-	else if (cnt != MAX_STACK) {
+	else if (data.cnt != MAX_STACK) {
 		pr_debug("got wrong number of stack entries %lu != %d\n",
-			 cnt, MAX_STACK);
+			 data.cnt, MAX_STACK);
 		err = -1;
 	}
 
