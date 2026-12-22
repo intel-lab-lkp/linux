@@ -9226,6 +9226,13 @@ static int smb2_create_link(struct ksmbd_work *work,
 	}
 
 	ksmbd_debug(SMB, "link name is %s\n", link_name);
+	if (ksmbd_share_veto_filename(share, link_name)) {
+		rc = -ENOENT;
+		ksmbd_debug(SMB, "Can't create link with vetoed name: %s\n",
+			    link_name);
+		goto out;
+	}
+
 	target_name = file_path(filp, pathname, PATH_MAX);
 	if (IS_ERR(target_name)) {
 		rc = -EINVAL;
