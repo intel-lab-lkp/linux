@@ -202,7 +202,6 @@ static noinline void __init check_dup_insert(struct maple_tree *mt,
 	MT_BUG_ON(mt, ret != -EEXIST);
 }
 
-
 static noinline void __init check_index_load(struct maple_tree *mt,
 					     unsigned long index)
 {
@@ -222,7 +221,6 @@ static inline __init int not_empty(struct maple_node *node)
 
 	return 0;
 }
-
 
 static noinline void __init check_rev_seq(struct maple_tree *mt,
 					  unsigned long max, bool verbose)
@@ -290,7 +288,6 @@ static noinline void __init check_lb_not_empty(struct maple_tree *mt)
 {
 	unsigned long i, j;
 	unsigned long huge = 4000UL * 1000 * 1000;
-
 
 	i = huge;
 	while (i > 4096) {
@@ -519,7 +516,6 @@ static noinline void __init check_find(struct maple_tree *mt)
 	entry = mt_find(mt, &index, 20);
 	MT_BUG_ON(mt, entry != NULL);
 
-
 	/* Range check.. */
 	/* Insert ULONG_MAX */
 	MT_BUG_ON(mt, mtree_insert_index(mt, ULONG_MAX, GFP_KERNEL));
@@ -587,7 +583,6 @@ static noinline void __init check_find(struct maple_tree *mt)
 	MT_BUG_ON(mt, index != mas.index);
 	MT_BUG_ON(mt, last != mas.last);
 
-
 	mas.status = ma_none;
 	mas.index = ULONG_MAX;
 	mas.last = ULONG_MAX;
@@ -643,7 +638,6 @@ static noinline void __init check_find_2(struct maple_tree *mt)
 
 	/*MT_BUG_ON(mt, !mtree_empty(mt)); */
 }
-
 
 #if defined(CONFIG_64BIT)
 static noinline void __init check_alloc_rev_range(struct maple_tree *mt)
@@ -769,7 +763,6 @@ static noinline void __init check_alloc_rev_range(struct maple_tree *mt)
 				xa_mk_value(range[i] >> 12), 0);
 		mt_validate(mt);
 	}
-
 
 	mas_lock(&mas);
 	for (i = 0; i < ARRAY_SIZE(holes); i += 3) {
@@ -944,8 +937,6 @@ static noinline void __init check_alloc_range(struct maple_tree *mt)
 		mt_validate(mt);
 	}
 
-
-
 	mas_lock(&mas);
 	for (i = 0; i < ARRAY_SIZE(holes); i += 3) {
 
@@ -1069,8 +1060,6 @@ static noinline void __init check_ranges(struct maple_tree *mt)
 	MT_BUG_ON(mt, !mt_height(mt));
 	mtree_destroy(mt);
 
-
-
 	/* Overwrite multiple levels at the end of the tree (slot 7) */
 	mt_set_non_kernel(50);
 	check_seq(mt, 400, false);
@@ -1113,7 +1102,6 @@ static noinline void __init check_ranges(struct maple_tree *mt)
 	mt_set_non_kernel(0);
 	MT_BUG_ON(mt, !mt_height(mt));
 	mtree_destroy(mt);
-
 
 	mt_set_non_kernel(50);
 	check_seq(mt, 400, false);
@@ -1307,7 +1295,6 @@ static noinline void __init check_ranges(struct maple_tree *mt)
 		MT_BUG_ON(mt, mt_height(mt) < 4);
 	mtree_destroy(mt);
 
-
 	mt_init_flags(mt, MT_FLAGS_ALLOC_RANGE);
 	for (i = 0; i <= 1200; i++) {
 		val = i*10;
@@ -1339,7 +1326,6 @@ static noinline void __init check_ranges(struct maple_tree *mt)
 		check_store_range(mt, val, val + 1, xa_mk_value(val), 0);
 		mt_validate(mt);
 	}
-
 
 	check_store_range(mt, 8051, 8051, xa_mk_value(8081), 0);
 	check_store_range(mt, 8052, 8052, xa_mk_value(8082), 0);
@@ -1513,7 +1499,6 @@ static noinline void __init check_root_expand(struct maple_tree *mt)
 	MA_STATE(mas, mt, 0, 0);
 	void *ptr;
 
-
 	mas_lock(&mas);
 	mas_set(&mas, 3);
 	ptr = mas_walk(&mas);
@@ -1539,7 +1524,6 @@ static noinline void __init check_root_expand(struct maple_tree *mt)
 	MT_BUG_ON(mt, ptr != NULL);
 	mas_unlock(&mas);
 	mtree_destroy(mt);
-
 
 	mt_init_flags(mt, 0);
 	mas_lock(&mas);
@@ -1593,7 +1577,6 @@ static noinline void __init check_root_expand(struct maple_tree *mt)
 	ptr = mas_prev(&mas, 0);
 	MT_BUG_ON(mt, (mas.index != 0) && (mas.last != 0));
 	MT_BUG_ON(mt, ptr != (void *)((unsigned long) check_prev_entry | 2UL));
-
 
 	mas_unlock(&mas);
 }
@@ -2369,8 +2352,6 @@ static noinline void __init next_prev_test(struct maple_tree *mt)
 	rcu_read_unlock();
 }
 
-
-
 /* Test spanning writes that require balancing right sibling or right cousin */
 static noinline void __init check_spanning_relatives(struct maple_tree *mt)
 {
@@ -2380,7 +2361,6 @@ static noinline void __init check_spanning_relatives(struct maple_tree *mt)
 	for (i = 0; i <= nr_entries; i++)
 		mtree_store_range(mt, i*10, i*10 + 5,
 				  xa_mk_value(i), GFP_KERNEL);
-
 
 	mtree_store_range(mt, 9365, 9955, NULL, GFP_KERNEL);
 }
@@ -2402,7 +2382,6 @@ static noinline void __init check_fuzzer(struct maple_tree *mt)
 	mtree_test_insert(mt, 18, (void *)0x25);
 	mtree_test_store_range(mt, 8, 18, (void *)0x11);
 	mtree_destroy(mt);
-
 
 	/*
 	 * 2. Cause a spanning rebalance of two nodes in root.
@@ -2684,7 +2663,6 @@ static noinline void __init check_fuzzer(struct maple_tree *mt)
 	mtree_test_store(mt, 2, (void *)0x5);
 	mtree_test_load(mt, 22);
 	mtree_destroy(mt);
-
 
 	/*
 	 * 8.  When rebalancing or spanning_rebalance(), the max of the new node
@@ -3479,7 +3457,6 @@ static noinline void __init check_state_handling(struct maple_tree *mt)
 	MT_BUG_ON(mt, mas.last != 0x2500);
 	MT_BUG_ON(mt, !mas_is_active(&mas));
 
-
 	/* find:active -> active (NULL)*/
 	entry = mas_find(&mas, 0x2700);
 	MT_BUG_ON(mt, entry != NULL);
@@ -3917,6 +3894,33 @@ static noinline void __init check_restart_no_node(struct maple_tree *mt)
 	mt_set_non_kernel(0);
 }
 
+static noinline void __init check_empty_area_resume(struct maple_tree *mt)
+{
+	unsigned long i, loc, next = 0;
+	MA_STATE(mas, mt, 0, 0);
+
+	for (i = 0; i < 1000; i++)
+		mtree_store(mt, i * 2, xa_mk_value(i), GFP_KERNEL);
+
+	mtree_lock(mt);
+	for (i = 0; i < 1000; i++) {
+		mas_set(&mas, i * 2);
+		MT_BUG_ON(mt, mas_walk(&mas) != xa_mk_value(i));
+		MT_BUG_ON(mt, mas_empty_area(&mas, i * 2 + 1, ULONG_MAX, 1));
+		MT_BUG_ON(mt, mas.index != i * 2 + 1);
+	}
+
+	mas_reset(&mas);
+	for (i = 0; i < 1000; i++) {
+		MT_BUG_ON(mt, mas_alloc_cyclic(&mas, &loc, xa_mk_value(i), 0, 1999,
+					       &next, GFP_KERNEL));
+		MT_BUG_ON(mt, loc != i * 2 + 1);
+	}
+	MT_BUG_ON(mt, mas_alloc_cyclic(&mas, &loc, mt, 0, 1999, &next,
+				       GFP_KERNEL) != -EBUSY);
+	mtree_unlock(mt);
+}
+
 static DEFINE_MTREE(tree);
 static int __init maple_tree_seed(void)
 {
@@ -4209,6 +4213,10 @@ static int __init maple_tree_seed(void)
 	check_range64_in_rcu(&tree);
 
 	check_restart_no_node(&tree);
+
+	mt_init_flags(&tree, MT_FLAGS_ALLOC_RANGE);
+	check_empty_area_resume(&tree);
+	mtree_destroy(&tree);
 
 #if defined(BENCH)
 skip:
