@@ -8,6 +8,12 @@
 
 set -e
 
+# Runs if no arguments are given.
+if [ "$#" -eq 0 ]; then
+	echo "Usage: $0 <compiler> [flags...]" >&2
+	exit 1
+fi
+
 # Convert the version string x.y.z to a canonical 5 or 6-digit form.
 get_canonical_version()
 {
