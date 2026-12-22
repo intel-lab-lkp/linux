@@ -7249,6 +7249,18 @@ static void map_blocks_raid56_write(struct btrfs_chunk_map *map,
 	io_geom->stripe_offset = 0;
 }
 
+/* Check if the device with the data stripe of a RAID56 read is missing. */
+static bool raid56_data_dev_missing(const struct btrfs_chunk_map *map,
+				    const struct btrfs_io_geometry *io_geom)
+{
+	const int data_stripes = nr_data_stripes(map);
+	const u32 full_stripe_nr = io_geom->stripe_nr / data_stripes;
+	const u32 data_index = io_geom->stripe_nr % data_stripes;
+
+	/* The same rotation as in map_blocks_raid56_read(). */
+	return !map->stripes[(full_stripe_nr + data_index) % map->num_stripes].dev->bdev;
+}
+
 static void map_blocks_raid56_read(struct btrfs_chunk_map *map,
 				   struct btrfs_io_geometry *io_geom)
 {
@@ -7408,6 +7420,15 @@ int btrfs_map_block(struct btrfs_fs_info *fs_info, enum btrfs_map_op op,
 		break;
 	case BTRFS_BLOCK_GROUP_RAID5:
 	case BTRFS_BLOCK_GROUP_RAID6:
+		/*
+		 * If the caller did not ask for a specific mirror, do not send
+		 * the read to a missing device. It would fail, and the repair
+		 * code would then rebuild the range block by block and read the
+		 * full stripe again for each block.
+		 */
+		if (op == BTRFS_MAP_READ && io_geom.mirror_num == 0 &&
+		    raid56_data_dev_missing(map, &io_geom))
+			io_geom.mirror_num = 2;
 		if (op != BTRFS_MAP_READ || io_geom.mirror_num > 1)
 			map_blocks_raid56_write(map, &io_geom, logical, length);
 		else

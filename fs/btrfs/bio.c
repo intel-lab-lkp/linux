@@ -566,7 +566,7 @@ static void btrfs_submit_bio(struct bio *bio, struct btrfs_io_context *bioc,
 		bio->bi_private = bioc;
 		bio->bi_end_io = btrfs_raid56_end_io;
 		if (bio_op(bio) == REQ_OP_READ)
-			raid56_parity_recover(bio, bioc, mirror_num);
+			raid56_parity_recover(bio, bioc, bioc->mirror_num);
 		else
 			raid56_parity_write(bio, bioc);
 	} else {
