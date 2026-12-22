@@ -23,11 +23,19 @@ properties:
       - enum:
           - rockchip,iommu
           - rockchip,rk3568-iommu
+          # NPU/ISP MMUs are an earlier revision whose page walkers fetch
+          # DTE/PT through a 32-bit bus
+          - rockchip,rk3568-npu-iommu
       - items:
           - enum:
               - rockchip,rk3576-iommu
               - rockchip,rk3588-iommu
           - const: rockchip,rk3568-iommu
+      # NPU MMU with the generic v1 fallback so the node stays bound
+      # even without the rockchip,rk3568-npu-iommu driver entry
+      - items:
+          - const: rockchip,rk3568-npu-iommu
+          - const: rockchip,iommu
 
   reg:
     items:
