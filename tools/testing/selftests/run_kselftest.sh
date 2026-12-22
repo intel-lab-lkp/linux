@@ -151,7 +151,19 @@ ktap_set_plan "$total"
 for collection in $collections ; do
 	[ -w /dev/kmsg ] && echo "kselftest: Running tests in $collection" >> /dev/kmsg
 	tests=$(echo "$available" | grep "^$collection:" | cut -d: -f2)
-	$dryrun cd "$collection" && $dryrun run_many $tests
+	if ! $dryrun cd "$collection" ; then
+		if [ ! -d "$collection" ] ; then
+			reason="collection directory is missing"
+		else
+			reason="cannot enter collection directory"
+		fi
+		ktap_print_msg "Warning: $collection: $reason"
+		for test in $tests ; do
+			ktap_test_fail "selftests: $collection: $test # $reason"
+		done
+		continue
+	fi
+	$dryrun run_many $tests
 	$dryrun cd "$curdir"
 done
 
