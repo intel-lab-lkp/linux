@@ -252,6 +252,8 @@ int mana_ib_alloc_ucontext(struct ib_ucontext *ibcontext,
 		ucmd_resp.comp_mask |= MANA_IB_UCNTX_RC_SQ_POW2_SUPPORT;
 	if (mana_ib_ece_supported(mdev))
 		ucmd_resp.comp_mask |= MANA_IB_UCNTX_ECE_SUPPORT;
+	if (mdev->adapter_caps.feature_flags & MANA_IB_FEATURE_ATOMIC_ENABLED)
+		ucmd_resp.comp_mask |= MANA_IB_UCNTX_ATOMIC_ENABLED;
 	ret = ib_respond_udata(udata, ucmd_resp);
 	if (ret)
 		return ret;
@@ -651,7 +653,8 @@ int mana_ib_query_device(struct ib_device *ibdev, struct ib_device_attr *props,
 	props->max_qp_rd_atom = dev->adapter_caps.max_inbound_read_limit;
 	props->max_res_rd_atom = props->max_qp_rd_atom * props->max_qp;
 	props->max_qp_init_rd_atom = dev->adapter_caps.max_outbound_read_limit;
-	props->atomic_cap = IB_ATOMIC_NONE;
+	props->atomic_cap = (dev->adapter_caps.feature_flags & MANA_IB_FEATURE_ATOMIC_ENABLED) ?
+			    IB_ATOMIC_GLOB : IB_ATOMIC_NONE;
 	props->masked_atomic_cap = IB_ATOMIC_NONE;
 	props->max_ah = INT_MAX;
 	props->max_pkeys = 1;

@@ -622,7 +622,8 @@ static int mana_ib_create_rc_qp(struct ib_qp *ibqp, struct ib_pd *ibpd,
 	doorbell = mana_ucontext->doorbell;
 	flags = MANA_RC_FLAG_NO_MMQ;
 	err = ib_copy_validate_udata_in_cm(udata, ucmd, queue_size,
-					   MANA_IB_RC_QP_FIXED_WQE | MANA_IB_RC_MMQ_CREATE);
+					   MANA_IB_RC_QP_FIXED_WQE | MANA_IB_RC_MMQ_CREATE |
+					   MANA_IB_RC_QP_DARQ);
 	if (err)
 		return err;
 
@@ -655,6 +656,9 @@ static int mana_ib_create_rc_qp(struct ib_qp *ibqp, struct ib_pd *ibpd,
 			flags |= MANA_RC_FLAG_MSN_IN_WQE;
 		qp->rc_qp.wqe_size_in_bu = wqe_size / GDMA_WQE_BU_SIZE;
 	}
+
+	if (ucmd.comp_mask & MANA_IB_RC_QP_DARQ)
+		flags |= MANA_RC_FLAG_DARQ;
 
 	err = mana_ib_gd_create_rc_qp(mdev, qp, attr, doorbell, flags, &resp.ece_options);
 	if (err) {
