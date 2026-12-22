@@ -5946,6 +5946,8 @@ static int drm_dp_mst_i2c_xfer(struct i2c_adapter *adapter,
 	for (i = 0; i < num; i++) {
 		if ((msgs[i].flags & I2C_M_TEN) || msgs[i].addr > 0x7f)
 			return -EINVAL;
+		if (msgs[i].flags & I2C_M_RECV_LEN)
+			return -EOPNOTSUPP;
 	}
 
 	mstb = drm_dp_mst_topology_get_mstb_validated(mgr, port->parent);
@@ -5967,9 +5969,7 @@ static int drm_dp_mst_i2c_xfer(struct i2c_adapter *adapter,
 
 static u32 drm_dp_mst_i2c_functionality(struct i2c_adapter *adapter)
 {
-	return I2C_FUNC_I2C | I2C_FUNC_SMBUS_EMUL |
-	       I2C_FUNC_SMBUS_READ_BLOCK_DATA |
-	       I2C_FUNC_SMBUS_BLOCK_PROC_CALL;
+	return I2C_FUNC_I2C | I2C_FUNC_SMBUS_EMUL;
 }
 
 static const struct i2c_algorithm drm_dp_mst_i2c_algo = {
