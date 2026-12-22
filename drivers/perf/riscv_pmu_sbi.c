@@ -1740,40 +1740,46 @@ static void write_deleg_hpmevent(int counter_idx, uint64_t event_value, uint64_t
 
 static int rvpmu_deleg_ctr_get_idx(struct perf_event *event)
 {
-	struct hw_perf_event *hwc = &event->hw;
 	struct riscv_pmu *rvpmu = to_riscv_pmu(event->pmu);
 	struct cpu_hw_events *cpuc = this_cpu_ptr(rvpmu->hw_events);
-	unsigned long hw_ctr_max_id;
-	u64 priv_filter;
-	int idx;
+	u64 priv_filter = get_deleg_priv_filter_bits(event);
+	u32 avail = cmask[0] & ~cpuc->used_hw_ctrs[0];
+	int idx = -1;
 
 	if (!is_sampling_event(event)) {
-		idx = get_deleg_fixed_hw_idx(cpuc, event);
-		if (idx == 0 || idx == 2) {
-			/*
-			 * Without smcntrpmf, the fixed counters can't honour exclude_*;
-			 * use a programmable counter if any filtering was requested.
-			 */
-			if (riscv_isa_extension_available(NULL, SMCNTRPMF) ||
-			    !get_deleg_priv_filter_bits(event))
-				goto found_idx;
+		/*
+		 * In legacy mode, user space may read CY, TM and IR only
+		 * (scounteren is 0x7), so counting cycles and instructions
+		 * must use the fixed counters for rdpmc to work.
+		 */
+		if ((event->hw.flags & PERF_EVENT_FLAG_LEGACY) &&
+		    event->attr.type == PERF_TYPE_HARDWARE) {
+			if (event->attr.config == PERF_COUNT_HW_CPU_CYCLES)
+				idx = 0; /* CY counter */
+			else if (event->attr.config == PERF_COUNT_HW_INSTRUCTIONS)
+				idx = 2; /* IR counter */
+			if (idx >= 0) {
+				if (!(avail & BIT(idx)))
+					return -ENOENT;
+				goto found;
+			}
+		}
+
+		if (!priv_filter || riscv_isa_extension_available(NULL, SMCNTRPMF)) {
+			idx = get_deleg_fixed_hw_idx(cpuc, event);
+			if (idx == 0 || idx == 2)
+				goto found;
 		}
 	}
 
-	if (!cmask[0])
-		goto out_err;
-	hw_ctr_max_id = __fls(cmask[0]);
 	idx = get_deleg_next_hpm_hw_idx(cpuc, event);
-	if (idx <= MAX_FIXED_HW_CTR_ID || idx > hw_ctr_max_id)
-		goto out_err;
-found_idx:
-	priv_filter = get_deleg_priv_filter_bits(event);
-	if (test_and_set_bit(idx, cpuc->used_hw_ctrs))
-		goto out_err;
-	write_deleg_hpmevent(idx, hwc->config, priv_filter);
+	if (idx <= MAX_FIXED_HW_CTR_ID)
+		return -ENOENT;
+
+found:
+	set_bit(idx, cpuc->used_hw_ctrs);
+	write_deleg_hpmevent(idx, event->hw.config, priv_filter);
 	return idx;
-out_err:
-	return -ENOENT;
 }
 
 static void rvpmu_ctr_start(struct perf_event *event, u64 ival)
@@ -2080,8 +2086,10 @@ static void rvpmu_event_mapped(struct perf_event *event, struct mm_struct *mm)
 		return;
 
 	if (event->hw.flags & PERF_EVENT_FLAG_LEGACY) {
-		if (event->attr.config != PERF_COUNT_HW_CPU_CYCLES &&
-		    event->attr.config != PERF_COUNT_HW_INSTRUCTIONS) {
+		if (is_sampling_event(event) ||
+		    event->attr.type != PERF_TYPE_HARDWARE ||
+		    (event->attr.config != PERF_COUNT_HW_CPU_CYCLES &&
+		     event->attr.config != PERF_COUNT_HW_INSTRUCTIONS)) {
 			return;
 		}
 	}
@@ -2115,8 +2123,10 @@ static void rvpmu_event_unmapped(struct perf_event *event, struct mm_struct *mm)
 		return;
 
 	if (event->hw.flags & PERF_EVENT_FLAG_LEGACY) {
-		if (event->attr.config != PERF_COUNT_HW_CPU_CYCLES &&
-		    event->attr.config != PERF_COUNT_HW_INSTRUCTIONS) {
+		if (is_sampling_event(event) ||
+		    event->attr.type != PERF_TYPE_HARDWARE ||
+		    (event->attr.config != PERF_COUNT_HW_CPU_CYCLES &&
+		     event->attr.config != PERF_COUNT_HW_INSTRUCTIONS)) {
 			return;
 		}
 	}
