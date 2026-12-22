@@ -36,6 +36,10 @@ static_assert(PGN_DATA & J1939_PGN_DP, "PGN_DATA must have the DP bit set");
 static_assert(!J1939_IS_PDU1(PGN_DATA) && PGN_DATA <= J1939_PGN_MAX,
 	      "PGN_DATA must be a valid PDU2 PGN");
 
+/* a second PDU2 PGN, for a frame that belongs to no session */
+#define PGN_FOREIGN		(J1939_PGN_DP | 0x0fef0)
+static_assert(PGN_FOREIGN != PGN_DATA, "PGN_FOREIGN must differ from PGN_DATA");
+
 /*
  * Priority for the TP and ETP frames this test injects as the CAN_RAW
  * peer. SAE J1939-21:2001 lists 7 as the TP.CM/TP.DT default and
@@ -144,7 +148,13 @@ static_assert(J1939_NUM_PKTS(TP_SIZE) % TP_CTS_LIMIT != 0,
 #define ABORT_REASON_BUSY	1
 #define ABORT_REASON_TIMEOUT	3
 /* ETP only, ISO 11783-3:2014 Table 9 */
+#define ABORT_REASON_BAD_EDPO_PGN	10
 #define ABORT_REASON_BAD_EDPO_OFFSET	12
+
+/* the smallest total packet count a TP.CM_RTS may carry (ISO 11783-3:2014) */
+#define TP_RTS_MIN_PKTS		2
+static_assert(TP_RTS_MIN_PKTS < J1939_NUM_PKTS(TP_SIZE),
+	      "the short RTS count must be below the count for TP_SIZE");
 
 /*
  * TP responder T2: wait for the next DT after CTS (SAE J1939-21:2001
@@ -1207,6 +1217,167 @@ TEST_F(j1939_multi, tp_rx_data_after_abort)
 		TH_LOG("the kernel sent a frame for the aborted session");
 	EXPECT_TRUE(recv_none_ok(self->j1939))
 		TH_LOG("the socket got the aborted message");
+}
+
+/* Send an ETP.CM_DPO for pgn: pkts packets after the first base packets. */
+static bool send_etp_dpo_ok(int raw, pgn_t pgn, uint8_t pkts,
+			    unsigned int base)
+{
+	uint8_t dat[CAN_MAX_DLEN];
+
+	cm_dat_init(dat, ETP_CMD_DPO);
+	dat[ETP_DPO_PKTS_OFF] = pkts;
+	put_le24(&dat[ETP_DPO_BASE_OFF], base);
+	return send_cm_frame_ok(raw, PRIO, ETP_CM, SA_LOCAL, SA_PEER, dat, pgn);
+}
+
+/* Receive an ETP abort from the kernel and check its reason. */
+static bool recv_etp_abort_reason_ok(int raw, uint8_t reason)
+{
+	struct can_frame frame;
+
+	if (!recv_kernel_cm_ok(raw, ETP_CM, TP_CMD_ABORT, &frame,
+			       J1939_RECV_TIMEOUT_MS)) {
+		fprintf(stderr, "# no ETP abort from the kernel\n");
+		return false;
+	}
+	if (frame.data[TP_ABORT_REASON_OFF] != reason) {
+		fprintf(stderr, "# ETP abort reason %u, expected %u\n",
+			frame.data[TP_ABORT_REASON_OFF], reason);
+		return false;
+	}
+	return true;
+}
+
+/*
+ * TP RX, an RTS whose total packet count is too small for its size. The kernel
+ * must not deliver a message of the announced size built from fewer packets.
+ */
+TEST_F(j1939_multi, tp_rx_rts_short_total)
+{
+	uint8_t payload[TP_SIZE];
+	struct can_frame frame;
+
+	fill_pattern(payload, sizeof(payload));
+	self->j1939 = j1939_open(self->ifindex, SA_LOCAL, PGN_DATA);
+	ASSERT_GE(self->j1939, 0);
+
+	ASSERT_TRUE(send_tp_rts_ok(self->raw, PRIO, PGN_DATA, SA_LOCAL, SA_PEER,
+				   TP_SIZE, TP_RTS_MIN_PKTS, TP_CTS_ALL));
+	if (recv_kernel_cm_ok(self->raw, TP_CM, TP_CMD_CTS, &frame,
+			      J1939_RECV_TIMEOUT_MS))
+		ASSERT_TRUE(send_tp_dt_burst_ok(self->raw, SA_LOCAL, SA_PEER,
+						TP_FIRST_PKT,
+						frame.data[TP_CTS_PKTS_OFF],
+						payload, sizeof(payload)));
+
+	EXPECT_TRUE(recv_none_ok(self->j1939))
+		TH_LOG("socket got a %d byte message from %d packets",
+		       TP_SIZE, TP_RTS_MIN_PKTS);
+}
+
+/*
+ * TP RX, an RTS with a total packet count of zero, then an EOMA with SA_LOCAL
+ * as its source. The kernel must not deliver a message.
+ */
+TEST_F(j1939_multi, tp_rx_rts_zero_total_eoma)
+{
+	uint8_t dat[CAN_MAX_DLEN];
+
+	self->j1939 = j1939_open(self->ifindex, SA_LOCAL, PGN_DATA);
+	ASSERT_GE(self->j1939, 0);
+
+	ASSERT_TRUE(send_tp_rts_ok(self->raw, PRIO, PGN_DATA, SA_LOCAL, SA_PEER,
+				   TP_SIZE, 0, TP_CTS_ALL));
+
+	cm_dat_init(dat, TP_CMD_EOMA);
+	put_le16(&dat[TP_EOMA_SIZE_OFF], TP_SIZE);
+	dat[TP_EOMA_PKTS_OFF] = 0;
+	ASSERT_TRUE(send_cm_frame_ok(self->raw, PRIO, TP_CM, SA_PEER, SA_LOCAL,
+				     dat, PGN_DATA));
+
+	EXPECT_TRUE(recv_none_ok(self->j1939))
+		TH_LOG("socket got a message although no data arrived");
+}
+
+/*
+ * ETP RX, a DPO for another PGN while the kernel holds an aborted session with
+ * the peer. The kernel must answer it with an abort for that PGN, reason 10, as
+ * it does for an active session.
+ */
+TEST_F(j1939_multi, etp_rx_foreign_dpo_after_abort)
+{
+	struct can_frame frame;
+	bool got_abort;
+
+	ASSERT_TRUE(etp_rx_start_session_ok(&self->j1939, self->raw,
+					    self->ifindex, &frame));
+
+	ASSERT_TRUE(send_dpo_past_end_ok(self->raw));
+	ASSERT_TRUE(recv_kernel_cm_ok(self->raw, ETP_CM, TP_CMD_ABORT, &frame,
+				      J1939_RECV_TIMEOUT_MS))
+		TH_LOG("no ETP abort from the kernel after the bad DPO");
+
+	ASSERT_TRUE(send_etp_dpo_ok(self->raw, PGN_FOREIGN, 1, 0));
+
+	/* skip aborts for PGN_DATA, from this or an earlier session */
+	do {
+		got_abort = recv_cm_cmd_ok(self->raw, J1939_PF(ETP_CM), SA_PEER,
+					   SA_LOCAL, &frame,
+					   J1939_RECV_TIMEOUT_MS, TP_CMD_ABORT);
+	} while (got_abort &&
+		 get_le24(&frame.data[J1939_CM_PGN_OFF]) != PGN_FOREIGN);
+	ASSERT_TRUE(got_abort)
+		TH_LOG("no abort for the DPO with the other PGN");
+	EXPECT_EQ(frame.data[TP_ABORT_REASON_OFF], ABORT_REASON_BAD_EDPO_PGN);
+}
+
+/*
+ * ETP RX, a DPO whose offset is the next packet number of the CTS, not one
+ * less. The kernel must abort the session with reason 12.
+ */
+TEST_F(j1939_multi, etp_rx_dpo_offset_ahead)
+{
+	struct can_frame frame;
+	unsigned int next;
+
+	ASSERT_TRUE(etp_rx_start_session_ok(&self->j1939, self->raw,
+					    self->ifindex, &frame));
+	next = get_le24(&frame.data[ETP_CTS_NEXT_OFF]);
+
+	ASSERT_TRUE(send_etp_dpo_ok(self->raw, PGN_DATA,
+				    frame.data[ETP_CTS_PKTS_OFF], next));
+
+	EXPECT_TRUE(recv_etp_abort_reason_ok(self->raw,
+					     ABORT_REASON_BAD_EDPO_OFFSET));
+}
+
+/*
+ * ETP RX, after one short block a DPO whose offset points back into data
+ * already received. The kernel must abort the session with reason 12.
+ */
+TEST_F(j1939_multi, etp_rx_dpo_offset_behind)
+{
+	static uint8_t payload[ETP_SIZE];
+	struct can_frame frame;
+
+	fill_pattern(payload, sizeof(payload));
+	ASSERT_TRUE(etp_rx_start_session_ok(&self->j1939, self->raw,
+					    self->ifindex, &frame));
+
+	ASSERT_TRUE(send_etp_dpo_ok(self->raw, PGN_DATA, ETP_DPO_SHORT_PKTS,
+				    TP_BASE_PKT));
+	ASSERT_TRUE(send_dt_burst_ok(self->raw, PRIO, ETP_DT, SA_LOCAL,
+				     SA_PEER, TP_FIRST_PKT, ETP_DPO_SHORT_PKTS,
+				     payload, sizeof(payload), TP_FIRST_PKT));
+	ASSERT_TRUE(recv_kernel_cm_ok(self->raw, ETP_CM, ETP_CMD_CTS, &frame,
+				      J1939_RECV_TIMEOUT_MS))
+		TH_LOG("no second ETP CTS after the first short block");
+
+	ASSERT_TRUE(send_etp_dpo_ok(self->raw, PGN_DATA, 1, TP_BASE_PKT));
+
+	EXPECT_TRUE(recv_etp_abort_reason_ok(self->raw,
+					     ABORT_REASON_BAD_EDPO_OFFSET));
 }
 
 int main(int argc, char **argv)
