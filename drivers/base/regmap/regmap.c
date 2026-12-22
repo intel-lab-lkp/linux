@@ -1696,10 +1696,33 @@ static unsigned int regmap_reg_addr(struct regmap *map, unsigned int reg)
 	return reg;
 }
 
+/*
+ * The cache is updated before the device.  If the device write fails we don't
+ * know what the registers hold, so forget the new values.
+ */
+static void regmap_drop_failed_write(struct regmap *map, unsigned int reg,
+				     size_t val_len, bool noinc)
+{
+	unsigned int last = reg;
+
+	if (map->cache_bypass || !map->format.parse_val)
+		return;
+
+	if (!noinc)
+		last += regmap_get_offset(map, val_len / map->format.val_bytes - 1);
+
+	/* regcache_drop_region() takes lock that we already have,
+	 * thus call map->cache_ops->drop() directly
+	 */
+	if (map->cache_ops && map->cache_ops->drop)
+		map->cache_ops->drop(map, reg, last);
+}
+
 static int _regmap_raw_write_impl(struct regmap *map, unsigned int reg,
 				  const void *val, size_t val_len, bool noinc)
 {
 	struct regmap_range_node *range;
+	unsigned int cache_reg;
 	unsigned long flags;
 	void *work_val;
 	void *buf;
@@ -1743,6 +1766,9 @@ static int _regmap_raw_write_impl(struct regmap *map, unsigned int reg,
 		}
 	}
 
+	/* reg becomes a device address below, the cache needs the original */
+	cache_reg = reg;
+
 	range = _regmap_range_lookup(map, reg);
 	if (range) {
 		int val_num = val_len / map->format.val_bytes;
@@ -1760,6 +1786,7 @@ static int _regmap_raw_write_impl(struct regmap *map, unsigned int reg,
 				return ret;
 
 			reg += win_residue;
+			cache_reg = reg;
 			val_num -= win_residue;
 			val += win_residue * map->format.val_bytes;
 			val_len -= win_residue * map->format.val_bytes;
@@ -1883,12 +1910,8 @@ static int _regmap_raw_write_impl(struct regmap *map, unsigned int reg,
 		ret = map->write(map->bus_context, buf, len);
 
 		kfree(buf);
-	} else if (ret != 0 && !map->cache_bypass && map->format.parse_val) {
-		/* regcache_drop_region() takes lock that we already have,
-		 * thus call map->cache_ops->drop() directly
-		 */
-		if (map->cache_ops && map->cache_ops->drop)
-			map->cache_ops->drop(map, reg, reg + 1);
+	} else if (ret != 0) {
+		regmap_drop_failed_write(map, cache_reg, val_len, noinc);
 	}
 
 	trace_regmap_hw_write_done(map, reg, val_len / map->format.val_bytes);
