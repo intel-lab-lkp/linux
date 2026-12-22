@@ -543,6 +543,15 @@ static inline monitor_target da_get_target_by_id(da_id_type id)
 	return mon_storage->target;
 }
 
+static void da_free_storage_rcu(struct rcu_head *rcu)
+{
+	struct da_monitor_storage *mon_storage;
+
+	mon_storage = container_of(rcu, struct da_monitor_storage, rcu);
+	da_monitor_reset(&mon_storage->rv.da_mon);
+	kfree_rcu(mon_storage, rcu);
+}
+
 /*
  * da_destroy_storage - destroy the per-object storage
  *
@@ -562,9 +571,9 @@ static inline void da_destroy_storage(da_id_type id)
 
 	if (!mon_storage)
 		return;
-	da_monitor_reset_hook(&mon_storage->rv.da_mon);
 	hash_del_rcu(&mon_storage->node);
-	kfree_rcu(mon_storage, rcu);
+	da_monitor_reset_hook(&mon_storage->rv.da_mon);
+	call_rcu(&mon_storage->rcu, da_free_storage_rcu);
 }
 
 static void __da_monitor_reset_all(void (*reset)(struct da_monitor *))
@@ -600,6 +609,7 @@ static inline void da_monitor_destroy(void)
 	int bkt;
 
 	tracepoint_synchronize_unregister();
+	rcu_barrier();
 	da_monitor_reset_all();
 	da_monitor_sync_hook();
 	/*
