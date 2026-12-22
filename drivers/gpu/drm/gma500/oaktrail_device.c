@@ -10,6 +10,7 @@
 #include <linux/module.h>
 
 #include <drm/drm.h>
+#include <drm/drm_print.h>
 
 #include "intel_bios.h"
 #include "mid_bios.h"
@@ -341,6 +342,29 @@ static int oaktrail_restore_display_registers(struct drm_device *dev)
 	return 0;
 }
 
+static void oaktrail_init_pm(struct drm_device *dev)
+{
+	struct drm_psb_private *dev_priv = to_drm_psb_private(dev);
+	int domain = pci_domain_nr(to_pci_dev(dev->dev)->bus);
+	struct pci_dev *pci_root = pci_get_domain_bus_and_slot(domain, 0, 0);
+	u32 val = 0;
+
+	/* The firmware sets the I/O port base of the display power island */
+	if (pci_root) {
+		pci_write_config_dword(pci_root, 0xD0,
+				       0xD0000000 | PSB_PUNIT_PORT << 16 |
+					       PSB_OSPMBA << 8);
+		pci_read_config_dword(pci_root, 0xD4, &val);
+		pci_dev_put(pci_root);
+	}
+
+	/* All ones is a failed read */
+	dev_priv->ospm_base = val == U32_MAX ? 0 : val & 0xffff;
+	if (!dev_priv->ospm_base)
+		drm_warn(dev,
+			 "no power island port, display island stays on\n");
+}
+
 /**
  *	oaktrail_power_down	-	power down the display island
  *	@dev: our DRM device
@@ -352,6 +376,9 @@ static int oaktrail_power_down(struct drm_device *dev)
 	struct drm_psb_private *dev_priv = to_drm_psb_private(dev);
 	u32 pwr_mask ;
 	u32 pwr_sts;
+
+	if (!dev_priv->ospm_base)
+		return 0;
 
 	pwr_mask = PSB_PWRGT_DISPLAY_MASK;
 	outl(pwr_mask, dev_priv->ospm_base + PSB_PM_SSC);
@@ -376,6 +403,9 @@ static int oaktrail_power_up(struct drm_device *dev)
 	struct drm_psb_private *dev_priv = to_drm_psb_private(dev);
 	u32 pwr_mask = PSB_PWRGT_DISPLAY_MASK;
 	u32 pwr_sts, pwr_cnt;
+
+	if (!dev_priv->ospm_base)
+		return 0;
 
 	pwr_cnt = inl(dev_priv->ospm_base + PSB_PM_SSC);
 	pwr_cnt &= ~pwr_mask;
@@ -498,6 +528,7 @@ const struct psb_ops oaktrail_chip_ops = {
 	.restore_regs = oaktrail_restore_display_registers,
 	.save_crtc = gma_crtc_save,
 	.restore_crtc = gma_crtc_restore,
+	.init_pm = oaktrail_init_pm,
 	.power_down = oaktrail_power_down,
 	.power_up = oaktrail_power_up,
 
