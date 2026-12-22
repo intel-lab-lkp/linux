@@ -2229,54 +2229,57 @@ static int inv_mpu_suspend(struct device *dev)
 {
 	struct iio_dev *indio_dev = dev_get_drvdata(dev);
 	struct inv_mpu6050_state *st = iio_priv(indio_dev);
-	bool wakeup;
+	bool wakeup = false;
 	int result;
 
-	guard(mutex)(&st->lock);
+	scoped_guard(mutex, &st->lock) {
+		st->suspended_sensors = 0;
+		if (pm_runtime_suspended(dev))
+			return 0;
 
-	st->suspended_sensors = 0;
-	if (pm_runtime_suspended(dev))
-		return 0;
+		if (iio_buffer_enabled(indio_dev)) {
+			result = inv_mpu6050_prepare_fifo(st, false);
+			if (result)
+				return result;
+		}
 
-	if (iio_buffer_enabled(indio_dev)) {
-		result = inv_mpu6050_prepare_fifo(st, false);
+		wakeup = device_may_wakeup(dev) && st->chip_config.wom_en;
+
+		if (st->chip_config.wom_en && !wakeup) {
+			result = inv_mpu6050_set_wom_int(st, false);
+			if (result)
+				return result;
+		}
+
+		if (st->chip_config.accl_en && !wakeup)
+			st->suspended_sensors |= INV_MPU6050_SENSOR_ACCL;
+		if (st->chip_config.gyro_en)
+			st->suspended_sensors |= INV_MPU6050_SENSOR_GYRO;
+		if (st->chip_config.temp_en)
+			st->suspended_sensors |= INV_MPU6050_SENSOR_TEMP;
+		if (st->chip_config.magn_en)
+			st->suspended_sensors |= INV_MPU6050_SENSOR_MAGN;
+		if (st->chip_config.wom_en && !wakeup)
+			st->suspended_sensors |= INV_MPU6050_SENSOR_WOM;
+		result = inv_mpu6050_switch_engine(st, false, st->suspended_sensors);
 		if (result)
 			return result;
+
+		if (wakeup) {
+			result = inv_mpu6050_set_wom_lp(st, true);
+			if (result)
+				return result;
+		} else {
+			result = inv_mpu6050_set_power_itg(st, false);
+			if (result)
+				return result;
+			inv_mpu_core_disable_regulator_vddio(st);
+		}
 	}
-
-	wakeup = device_may_wakeup(dev) && st->chip_config.wom_en;
-
-	if (st->chip_config.wom_en && !wakeup) {
-		result = inv_mpu6050_set_wom_int(st, false);
-		if (result)
-			return result;
-	}
-
-	if (st->chip_config.accl_en && !wakeup)
-		st->suspended_sensors |= INV_MPU6050_SENSOR_ACCL;
-	if (st->chip_config.gyro_en)
-		st->suspended_sensors |= INV_MPU6050_SENSOR_GYRO;
-	if (st->chip_config.temp_en)
-		st->suspended_sensors |= INV_MPU6050_SENSOR_TEMP;
-	if (st->chip_config.magn_en)
-		st->suspended_sensors |= INV_MPU6050_SENSOR_MAGN;
-	if (st->chip_config.wom_en && !wakeup)
-		st->suspended_sensors |= INV_MPU6050_SENSOR_WOM;
-	result = inv_mpu6050_switch_engine(st, false, st->suspended_sensors);
-	if (result)
-		return result;
 
 	if (wakeup) {
-		result = inv_mpu6050_set_wom_lp(st, true);
-		if (result)
-			return result;
 		enable_irq_wake(st->irq);
 		disable_irq(st->irq);
-	} else {
-		result = inv_mpu6050_set_power_itg(st, false);
-		if (result)
-			return result;
-		inv_mpu_core_disable_regulator_vddio(st);
 	}
 
 	return 0;
