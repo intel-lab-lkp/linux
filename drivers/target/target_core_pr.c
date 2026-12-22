@@ -3498,9 +3498,17 @@ after_iport_check:
 		struct se_lun *dest_lun = dest_se_deve->se_lun;
 
 		spin_unlock(&dev->dev_reservation_lock);
+		/*
+		 * __core_scsi3_add_registration() drops a dest_se_deve->pr_kref
+		 * reference once the registration is added. Take one for it, so
+		 * the reference from core_get_se_deve_from_rtpi() is still held
+		 * for core_scsi3_lunacl_undepend_item() below.
+		 */
+		kref_get(&dest_se_deve->pr_kref);
 		if (core_scsi3_alloc_registration(cmd->se_dev, dest_node_acl,
 					dest_lun, dest_se_deve, dest_se_deve->mapped_lun,
 					iport_ptr, sa_res_key, 0, aptpl, 2, 1)) {
+			kref_put(&dest_se_deve->pr_kref, target_pr_kref_release);
 			ret = TCM_INSUFFICIENT_REGISTRATION_RESOURCES;
 			goto out;
 		}
