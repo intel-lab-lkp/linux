@@ -980,6 +980,15 @@ static int iscsit_allocate_iovecs(struct iscsit_cmd *cmd)
 {
 	u32 iov_count = max(1UL, DIV_ROUND_UP(cmd->se_cmd.data_length, PAGE_SIZE));
 
+	/*
+	 * The iovecs map the data segment of one PDU at a time, and a data
+	 * segment is at most ISCSI_MAX_MAX_RECV_SEG_LEN bytes long. data_length
+	 * is the initiator's Expected Data Transfer Length and can be just under
+	 * 4 GiB, so don't size the array from it alone. The extra entry is for
+	 * a segment that does not start on a page boundary.
+	 */
+	iov_count = min_t(u32, iov_count,
+			  DIV_ROUND_UP(ISCSI_MAX_MAX_RECV_SEG_LEN, PAGE_SIZE) + 1);
 	iov_count += ISCSI_IOV_DATA_BUFFER;
 	cmd->iov_data = kzalloc_objs(*cmd->iov_data, iov_count);
 	if (!cmd->iov_data)
