@@ -26,7 +26,7 @@ rbtree-shim.o: $(DEPS)
 rbtree_test.o:  ../../../lib/rbtree_test.c
 interval_tree-shim.o: $(DEPS)
 interval_tree-shim.o: CFLAGS += -DCONFIG_INTERVAL_TREE_SPAN_ITER
-interval_tree_test.o: 	../../../lib/interval_tree_test.c
+interval_tree_test.o: 	../../../lib/interval_tree_test.c $(SHARED_DEPS)
 interval_tree_test.o: CFLAGS += -DCONFIG_INTERVAL_TREE_SPAN_ITER
 
 clean:

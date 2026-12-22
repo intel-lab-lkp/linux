@@ -58,8 +58,8 @@ idr.c: ../../../lib/idr.c
 xarray-shared.o: ../shared/xarray-shared.c ../../../lib/xarray.c \
 	../../../lib/test_xarray.c
 
-maple-shared.o: ../shared/maple-shared.c ../../../lib/maple_tree.c \
-	../../../lib/test_maple_tree.c
+maple-shim.o: CFLAGS += -include generated/bit-length.h
+maple-shim.o: $(SHARED_DEPS)
 
 generated/autoconf.h:
 	@mkdir -p generated
