@@ -257,8 +257,9 @@ static ssize_t papr_hvpipe_handle_write(struct file *file,
 {
 	struct hvpipe_source_info *src_info = file->private_data;
 	struct rtas_work_area *work_area, *work_buf;
-	unsigned long ret, len;
+	unsigned long len;
 	__be64 *area_be;
+	ssize_t ret;
 
 	/*
 	 * Return -ENXIO during migration
@@ -329,7 +330,7 @@ static ssize_t papr_hvpipe_handle_write(struct file *file,
 		if (!ret)
 			ret = size + HVPIPE_HDR_LEN;
 	} else
-		ret = -EPERM;
+		ret = -EFAULT;
 
 	rtas_work_area_free(work_buf);
 out_work:
