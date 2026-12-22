@@ -118,16 +118,37 @@ int radeon_sa_bo_manager_suspend(struct radeon_device *rdev,
 	return r;
 }
 
-int radeon_sa_bo_new(struct radeon_sa_manager *sa_manager,
+int radeon_sa_bo_new(struct radeon_device *rdev,
+		     struct radeon_sa_manager *sa_manager,
 		     struct drm_suballoc **sa_bo,
 		     unsigned int size, unsigned int align)
 {
-	struct drm_suballoc *sa = drm_suballoc_new(&sa_manager->base, size,
-						   GFP_KERNEL, false, align);
+	struct drm_suballoc *sa;
+	int r;
 
-	if (IS_ERR(sa)) {
-		*sa_bo = NULL;
+	*sa_bo = NULL;
+
+	sa = drm_suballoc_alloc(GFP_KERNEL);
+	if (IS_ERR(sa))
 		return PTR_ERR(sa);
+
+	/*
+	 * After a GPU lockup the fences of earlier suballocations never
+	 * signal, so wait in steps and give up once the lockup check has
+	 * flagged a reset. The caller then resets the GPU on -EDEADLK.
+	 */
+	do {
+		r = drm_suballoc_insert_timeout(&sa_manager->base, sa, size,
+						false, align,
+						RADEON_FENCE_JIFFIES_TIMEOUT);
+	} while (r == -ETIMEDOUT && !rdev->needs_reset);
+
+	if (r == -ETIMEDOUT)
+		r = -EDEADLK;
+
+	if (r) {
+		drm_suballoc_free(sa, NULL);
+		return r;
 	}
 
 	*sa_bo = sa;
