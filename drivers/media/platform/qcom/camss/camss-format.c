@@ -11,6 +11,7 @@
 #include <linux/bug.h>
 #include <linux/errno.h>
 #include <linux/lcm.h>
+#include <linux/math.h>
 
 #include "camss-format.h"
 
@@ -45,6 +46,39 @@ unsigned int camss_format_get_bpl_alignment(const struct camss_format_info *form
 {
 	/* Minimal number of bytes required to keep the line length an integer number of pixels */
 	return lcm_not_zero(format->mbus_bpp, BITS_PER_BYTE) / BITS_PER_BYTE;
+}
+
+/*
+ * camss_format_get_plane_bpl - Bytes per line of a memory plane
+ * @format: a pointer to the format
+ * @plane: memory plane index
+ * @width: image width in pixels
+ * @alignment: bytes per line alignment
+ */
+u32 camss_format_get_plane_bpl(const struct camss_format_info *format,
+			       unsigned int plane, u32 width,
+			       unsigned int alignment)
+{
+	u32 bpl = width / format->hsub[plane].numerator *
+		  format->hsub[plane].denominator * format->bpp[plane] / 8;
+
+	return roundup(bpl, alignment);
+}
+
+/*
+ * camss_format_get_plane_lines - Number of lines of a memory plane
+ * @format: a pointer to the format
+ * @plane: memory plane index
+ * @height: image height in rows
+ *
+ * Semi-planar formats store luma and chroma in the same memory plane, so
+ * this can exceed @height (e.g. 3/2 * @height for NV12).
+ */
+u32 camss_format_get_plane_lines(const struct camss_format_info *format,
+				 unsigned int plane, u32 height)
+{
+	return DIV_ROUND_UP(height * format->vsub[plane].denominator,
+			    format->vsub[plane].numerator);
 }
 
 /*

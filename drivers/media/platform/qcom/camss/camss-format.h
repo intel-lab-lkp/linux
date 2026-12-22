@@ -56,6 +56,11 @@ struct camss_formats {
 
 u8 camss_format_get_bpp(const struct camss_format_info *formats, unsigned int nformats, u32 code);
 unsigned int camss_format_get_bpl_alignment(const struct camss_format_info *f);
+u32 camss_format_get_plane_bpl(const struct camss_format_info *format,
+			       unsigned int plane, u32 width,
+			       unsigned int alignment);
+u32 camss_format_get_plane_lines(const struct camss_format_info *format,
+				 unsigned int plane, u32 height);
 u32 camss_format_find_code(u32 *code, unsigned int n_code, unsigned int index, u32 req_code);
 int camss_format_find_format(u32 code, u32 pixelformat, const struct camss_format_info *formats,
 			     unsigned int nformats);

@@ -23,6 +23,8 @@
 #define CAMSS_FRAME_MIN_HEIGHT		1
 #define CAMSS_FRAME_MAX_HEIGHT_RDI	8191
 #define CAMSS_FRAME_MAX_HEIGHT_PIX	4096
+/* Max bytesperline for line-based WMs: 16-bit stride in 8-byte words */
+#define CAMSS_FRAME_MAX_BPL_PIX		65528
 
 /* -----------------------------------------------------------------------------
  * Helper functions
@@ -55,13 +57,10 @@ static int video_mbus_to_pix_mp(const struct v4l2_mbus_framefmt *mbus,
 	pix->pixelformat = f->pixelformat;
 	pix->num_planes = f->planes;
 	for (i = 0; i < pix->num_planes; i++) {
-		bytesperline = pix->width / f->hsub[i].numerator *
-			f->hsub[i].denominator * f->bpp[i] / 8;
-		bytesperline = roundup(bytesperline, alignment);
+		bytesperline = camss_format_get_plane_bpl(f, i, pix->width, alignment);
 		pix->plane_fmt[i].bytesperline = bytesperline;
-		pix->plane_fmt[i].sizeimage = pix->height /
-				f->vsub[i].numerator * f->vsub[i].denominator *
-				bytesperline;
+		pix->plane_fmt[i].sizeimage = bytesperline *
+				camss_format_get_plane_lines(f, i, pix->height);
 	}
 
 	return 0;
@@ -475,29 +474,12 @@ static int video_g_fmt(struct file *file, void *fh, struct v4l2_format *f)
 
 static int __video_try_fmt(struct camss_video *video, struct v4l2_format *f)
 {
+	struct v4l2_plane_pix_format req[VIDEO_MAX_PLANES] = { };
+	struct v4l2_pix_format_mplane *pix_mp = &f->fmt.pix_mp;
 	unsigned int alignment = video->bpl_alignment;
-	u32 max_height = video->line_based ? CAMSS_FRAME_MAX_HEIGHT_PIX :
-					     CAMSS_FRAME_MAX_HEIGHT_RDI;
-	struct v4l2_pix_format_mplane *pix_mp;
 	const struct camss_format_info *fi;
-	struct v4l2_plane_pix_format *p;
-	u32 bytesperline[3] = { 0 };
-	u32 sizeimage[3] = { 0 };
-	u32 width, height;
-	u32 bpl, lines;
-	int i, j;
-
-	pix_mp = &f->fmt.pix_mp;
-
-	if (video->line_based)
-		for (i = 0; i < pix_mp->num_planes && i < 3; i++) {
-			p = &pix_mp->plane_fmt[i];
-			bytesperline[i] = clamp_t(u32, p->bytesperline,
-						  1, 65528);
-			sizeimage[i] = clamp_t(u32, p->sizeimage,
-					       bytesperline[i],
-					       bytesperline[i] * max_height);
-		}
+	u32 width, height, max_height, max_bpl;
+	unsigned int i, j;
 
 	for (j = 0; j < video->nformats; j++)
 		if (pix_mp->pixelformat == video->formats[j].pixelformat)
@@ -507,11 +489,19 @@ static int __video_try_fmt(struct camss_video *video, struct v4l2_format *f)
 		j = 0; /* default format */
 
 	fi = &video->formats[j];
+
+	/* Save the request, pix_mp is rebuilt below */
 	width = pix_mp->width;
 	height = pix_mp->height;
+	memcpy(req, pix_mp->plane_fmt,
+	       min_t(u8, pix_mp->num_planes, VIDEO_MAX_PLANES) * sizeof(req[0]));
 
 	if (!alignment)
 		alignment = camss_format_get_bpl_alignment(fi);
+
+	max_height = video->line_based ? CAMSS_FRAME_MAX_HEIGHT_PIX :
+					 CAMSS_FRAME_MAX_HEIGHT_RDI;
+	max_bpl = rounddown(CAMSS_FRAME_MAX_BPL_PIX, alignment);
 
 	memset(pix_mp, 0, sizeof(*pix_mp));
 
@@ -520,12 +510,20 @@ static int __video_try_fmt(struct camss_video *video, struct v4l2_format *f)
 	pix_mp->height = clamp_t(u32, height, 1, max_height);
 	pix_mp->num_planes = fi->planes;
 	for (i = 0; i < pix_mp->num_planes; i++) {
-		bpl = pix_mp->width / fi->hsub[i].numerator *
-			fi->hsub[i].denominator * fi->bpp[i] / 8;
-		bpl = roundup(bpl, alignment);
-		pix_mp->plane_fmt[i].bytesperline = bpl;
-		pix_mp->plane_fmt[i].sizeimage = pix_mp->height /
-			fi->vsub[i].numerator * fi->vsub[i].denominator * bpl;
+		struct v4l2_plane_pix_format *p = &pix_mp->plane_fmt[i];
+		u32 lines = camss_format_get_plane_lines(fi, i, pix_mp->height);
+		u32 bpl = camss_format_get_plane_bpl(fi, i, pix_mp->width, alignment);
+
+		/* Line-based outputs support userspace-requested padding */
+		if (video->line_based) {
+			u32 max_lines = camss_format_get_plane_lines(fi, i, max_height);
+
+			bpl = max(bpl, roundup(min(req[i].bytesperline, max_bpl), alignment));
+			p->sizeimage = clamp(req[i].sizeimage, bpl * lines, bpl * max_lines);
+		} else {
+			p->sizeimage = bpl * lines;
+		}
+		p->bytesperline = bpl;
 	}
 
 	pix_mp->field = V4L2_FIELD_NONE;
@@ -535,26 +533,6 @@ static int __video_try_fmt(struct camss_video *video, struct v4l2_format *f)
 	pix_mp->quantization = V4L2_MAP_QUANTIZATION_DEFAULT(true,
 					pix_mp->colorspace, pix_mp->ycbcr_enc);
 	pix_mp->xfer_func = V4L2_MAP_XFER_FUNC_DEFAULT(pix_mp->colorspace);
-
-	if (video->line_based)
-		for (i = 0; i < pix_mp->num_planes; i++) {
-			p = &pix_mp->plane_fmt[i];
-			p->bytesperline = clamp_t(u32, p->bytesperline,
-						  1, 65528);
-			p->sizeimage = clamp_t(u32, p->sizeimage,
-					       p->bytesperline,
-					       p->bytesperline * max_height);
-			lines = p->sizeimage / p->bytesperline;
-
-			if (p->bytesperline < bytesperline[i])
-				p->bytesperline = roundup(bytesperline[i], alignment);
-
-			if (p->sizeimage < p->bytesperline * lines)
-				p->sizeimage = p->bytesperline * lines;
-
-			if (p->sizeimage < sizeimage[i])
-				p->sizeimage = sizeimage[i];
-		}
 
 	return 0;
 }
