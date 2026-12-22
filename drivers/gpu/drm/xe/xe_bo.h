@@ -646,6 +646,9 @@ void xe_bo_bump_lru_locked(struct xe_bo *bo);
 bool xe_bo_shrink_backup_candidate(struct ttm_buffer_object *bo);
 bool xe_bo_shrink_too_young(struct ttm_buffer_object *bo, unsigned long min_age);
 
+bool xe_bo_shrink_purges(struct ttm_buffer_object *bo);
+bool xe_bo_shrinkable(struct ttm_buffer_object *bo,
+		      const struct xe_bo_shrink_flags flags);
 int xe_bo_shrink(struct ttm_operation_ctx *ctx, struct ttm_buffer_object *bo,
 		 const struct xe_bo_shrink_flags flags,
 		 unsigned long *scanned, unsigned long *freed);

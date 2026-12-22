@@ -1558,6 +1558,48 @@ xe_bo_eviction_valuable(struct ttm_buffer_object *bo, const struct ttm_place *pl
 }
 
 /**
+ * xe_bo_shrink_purges() - Whether xe_bo_shrink() purges a bo
+ * @bo: The TTM buffer object, reserved by the caller, with a ttm_tt.
+ *
+ * Mirrors the choice xe_bo_shrink() makes between purging and backing up
+ * @bo. A bo whose GEM refcount drops to zero after that choice is reported
+ * as purged.
+ *
+ * Return: true if xe_bo_shrink() purges rather than backs up @bo.
+ */
+bool xe_bo_shrink_purges(struct ttm_buffer_object *bo)
+{
+	struct xe_ttm_tt *xe_tt = container_of(bo->ttm, struct xe_ttm_tt, ttm);
+
+	return !xe_bo_is_xe_bo(bo) || !kref_read(&bo->base.refcount) ||
+		xe_tt->purgeable;
+}
+
+/**
+ * xe_bo_shrinkable() - Whether xe_bo_shrink() would consider a bo
+ * @bo: The TTM buffer object, reserved by the caller, with a ttm_tt.
+ * @flags: Flags governing the shrink behaviour.
+ *
+ * Checks the conditions for which xe_bo_shrink() rejects @bo with -EBUSY
+ * regardless of the reclaim context.
+ *
+ * Return: true if xe_bo_shrink() would attempt to shrink @bo.
+ */
+bool xe_bo_shrinkable(struct ttm_buffer_object *bo,
+		      const struct xe_bo_shrink_flags flags)
+{
+	struct ttm_tt *tt = bo->ttm;
+	struct xe_ttm_tt *xe_tt = container_of(tt, struct xe_ttm_tt, ttm);
+	struct ttm_place place = {.mem_type = bo->resource->mem_type};
+
+	if (!(tt->page_flags & TTM_TT_FLAG_EXTERNAL_MAPPABLE) ||
+	    (flags.purge && !xe_tt->purgeable))
+		return false;
+
+	return xe_bo_eviction_valuable(bo, &place);
+}
+
+/**
  * xe_bo_shrink() - Try to shrink an xe bo.
  * @ctx: The struct ttm_operation_ctx used for shrinking.
  * @bo: The TTM buffer object whose pages to shrink.
@@ -1574,7 +1616,10 @@ xe_bo_eviction_valuable(struct ttm_buffer_object *bo, const struct ttm_place *pl
  * is updated. The value pointed to by @freed is updated with the
  * pages shrunken or purged, also on failure.
  *
- * Return: 0 on success, negative error code on failure.
+ * Return: 0 on success, negative error code on failure. In particular,
+ * -EBUSY if the bo can't be shrunk at this point, -EAGAIN if the bo can't
+ * be shrunk since the device is runtime suspended, and -ENOMEM if out of
+ * backup memory.
  */
 int xe_bo_shrink(struct ttm_operation_ctx *ctx, struct ttm_buffer_object *bo,
 		 const struct xe_bo_shrink_flags flags,
@@ -1582,20 +1627,16 @@ int xe_bo_shrink(struct ttm_operation_ctx *ctx, struct ttm_buffer_object *bo,
 {
 	struct ttm_tt *tt = bo->ttm;
 	struct xe_ttm_tt *xe_tt = container_of(tt, struct xe_ttm_tt, ttm);
-	struct ttm_place place = {.mem_type = bo->resource->mem_type};
 	struct xe_bo *xe_bo = ttm_to_xe_bo(bo);
 	struct xe_device *xe = ttm_to_xe_device(bo->bdev);
 	pgoff_t old_remaining, nr_shrunk;
 	bool needs_rpm;
 	int ret = 0;
 
-	if (!(tt->page_flags & TTM_TT_FLAG_EXTERNAL_MAPPABLE) ||
-	    (flags.purge && !xe_tt->purgeable))
+	if (!xe_bo_shrinkable(bo, flags))
 		return -EBUSY;
 
-	if (!xe_bo_eviction_valuable(bo, &place))
-		return -EBUSY;
-
+	/* Keep in sync with xe_bo_shrink_purges(). */
 	if (!xe_bo_is_xe_bo(bo) || !xe_bo_get_unless_zero(xe_bo))
 		return xe_bo_shrink_purge(ctx, bo, scanned, freed);
 
@@ -1616,8 +1657,14 @@ int xe_bo_shrink(struct ttm_operation_ctx *ctx, struct ttm_buffer_object *bo,
 	/* System CCS needs gpu copy when moving PL_TT -> PL_SYSTEM */
 	needs_rpm = (!IS_DGFX(xe) && bo->resource->mem_type != XE_PL_SYSTEM &&
 		     xe_bo_needs_ccs_pages(xe_bo));
-	if (needs_rpm && !xe_pm_runtime_get_if_active(xe))
+	if (needs_rpm && !xe_pm_runtime_get_if_active(xe)) {
+		/*
+		 * A later shrinker call, or another user, may wake the
+		 * device, so that the bo can be shrunk.
+		 */
+		ret = -EAGAIN;
 		goto out_unref;
+	}
 
 	old_remaining = ttm_tt_remaining_pages(tt);
 	*scanned += old_remaining;
