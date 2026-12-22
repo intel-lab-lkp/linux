@@ -1010,6 +1010,8 @@ static int mv88e6xxx_g2_watchdog_setup(struct mv88e6xxx_chip *chip)
 	if (chip->info->ops->watchdog_ops->irq_setup)
 		err = chip->info->ops->watchdog_ops->irq_setup(chip);
 	mv88e6xxx_reg_unlock(chip);
+	if (err)
+		free_irq(chip->watchdog_irq, chip);
 
 	return err;
 }
@@ -1180,8 +1182,14 @@ int mv88e6xxx_g2_irq_setup(struct mv88e6xxx_chip *chip)
 	if (err)
 		goto out;
 
-	return mv88e6xxx_g2_watchdog_setup(chip);
+	err = mv88e6xxx_g2_watchdog_setup(chip);
+	if (err)
+		goto out_free_irq;
 
+	return 0;
+
+out_free_irq:
+	free_irq(chip->device_irq, chip);
 out:
 	for (irq = 0; irq < 16; irq++) {
 		virq = irq_find_mapping(chip->g2_irq.domain, irq);
