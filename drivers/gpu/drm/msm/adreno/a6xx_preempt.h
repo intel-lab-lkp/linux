@@ -24,15 +24,11 @@ static inline bool try_preempt_state(struct a6xx_gpu *a6xx_gpu,
 static inline void set_preempt_state(struct a6xx_gpu *gpu,
 		enum a6xx_preempt_state new)
 {
-	/*
-	 * preempt_state may be read by other cores trying to trigger a
-	 * preemption or in the interrupt handler so barriers are needed
-	 * before...
-	 */
-	smp_mb__before_atomic();
+	/* Make earlier updates visible before changing preempt_state. */
+	smp_mb();
 	atomic_set(&gpu->preempt_state, new);
-	/* ... and after */
-	smp_mb__after_atomic();
+	/* Order the state change before subsequent GPU accesses. */
+	smp_mb();
 }
 
 /* Write the most recent wptr for the given ring into the hardware */
