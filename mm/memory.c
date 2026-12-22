@@ -641,13 +641,32 @@ static inline bool pgtable_level_has_pxx_special(enum pgtable_level level)
 	}
 }
 
-static void print_bad_pte(struct vm_area_struct *vma, unsigned long addr,
-			  pte_t pte, struct page *page)
+static __cold noinline void print_bad_pte(struct vm_area_struct *vma,
+					  unsigned long addr, pte_t pte,
+					  struct page *page)
 {
 	auto entry = pte_val(pte);
 
 	print_bad_page_map(vma, addr, &entry, sizeof(entry), page, PGTABLE_LEVEL_PTE);
 }
+
+#ifdef CONFIG_PGTABLE_HAS_HUGE_LEAVES
+static __cold noinline void print_bad_pmd(struct vm_area_struct *vma,
+					  unsigned long addr, pmd_t pmd)
+{
+	auto entry = pmd_val(pmd);
+
+	print_bad_page_map(vma, addr, &entry, sizeof(entry), NULL, PGTABLE_LEVEL_PMD);
+}
+
+static __cold noinline void print_bad_pud(struct vm_area_struct *vma,
+					  unsigned long addr, pud_t pud)
+{
+	auto entry = pud_val(pud);
+
+	print_bad_page_map(vma, addr, &entry, sizeof(entry), NULL, PGTABLE_LEVEL_PUD);
+}
+#endif /* CONFIG_PGTABLE_HAS_HUGE_LEAVES */
 
 /**
  * __vm_normal_page() - Get the "struct page" associated with a page table entry.
@@ -655,9 +674,7 @@ static void print_bad_pte(struct vm_area_struct *vma, unsigned long addr,
  * @addr: The address where the page table entry is mapped.
  * @pfn: The PFN stored in the page table entry.
  * @special: Whether the page table entry is marked "special".
- * @entry: The page table entry value for error reporting purposes only.
- * @entry_size: The size of @entry.
- * @level: The page table level for error reporting purposes only.
+ * @level: The page table level.
  *
  * "Special" mappings do not wish to be associated with a "struct page" (either
  * it doesn't exist, or it exists but they don't want to touch it). In this
@@ -713,11 +730,12 @@ static void print_bad_pte(struct vm_area_struct *vma, unsigned long addr,
  * order to support COWable mappings.
  *
  * Return: Returns the "struct page" if this is a "normal" mapping. Returns
- *	   NULL if this is a "special" mapping.
+ *	   NULL if this is a "special" mapping, or ERR_PTR(-EINVAL) if the
+ *	   page table entry is corrupted and the caller should report it.
  */
 static inline struct page *__vm_normal_page(struct vm_area_struct *vma,
 		unsigned long addr, unsigned long pfn, bool special,
-		const void *entry, size_t entry_size, enum pgtable_level level)
+		enum pgtable_level level)
 {
 	if (pgtable_level_has_pxx_special(level)) {
 		if (unlikely(special)) {
@@ -730,8 +748,7 @@ static inline struct page *__vm_normal_page(struct vm_area_struct *vma,
 			if (is_zero_pfn(pfn) || is_huge_zero_pfn(pfn))
 				return NULL;
 
-			print_bad_page_map(vma, addr, entry, entry_size, NULL, level);
-			return NULL;
+			return ERR_PTR(-EINVAL);
 		}
 		/*
 		 * With working pte_special()/pmd_special()..., any special page
@@ -761,8 +778,7 @@ static inline struct page *__vm_normal_page(struct vm_area_struct *vma,
 
 	if (unlikely(pfn > highest_memmap_pfn)) {
 		/* Corrupted page table entry. */
-		print_bad_page_map(vma, addr, entry, entry_size, NULL, level);
-		return NULL;
+		return ERR_PTR(-EINVAL);
 	}
 	/*
 	 * NOTE! We still have PageReserved() pages in the page tables.
@@ -787,10 +803,15 @@ static inline struct page *__vm_normal_page(struct vm_area_struct *vma,
 struct page *vm_normal_page(struct vm_area_struct *vma, unsigned long addr,
 			    pte_t pte)
 {
-	auto entry = pte_val(pte);
+	struct page *page;
 
-	return __vm_normal_page(vma, addr, pte_pfn(pte), pte_special(pte),
-				&entry, sizeof(entry), PGTABLE_LEVEL_PTE);
+	page = __vm_normal_page(vma, addr, pte_pfn(pte), pte_special(pte),
+				PGTABLE_LEVEL_PTE);
+	if (IS_ERR(page)) {
+		print_bad_pte(vma, addr, pte, NULL);
+		return NULL;
+	}
+	return page;
 }
 
 /**
@@ -831,10 +852,15 @@ struct folio *vm_normal_folio(struct vm_area_struct *vma, unsigned long addr,
 struct page *vm_normal_page_pmd(struct vm_area_struct *vma, unsigned long addr,
 				pmd_t pmd)
 {
-	auto entry = pmd_val(pmd);
+	struct page *page;
 
-	return __vm_normal_page(vma, addr, pmd_pfn(pmd), pmd_special(pmd),
-				&entry, sizeof(entry), PGTABLE_LEVEL_PMD);
+	page = __vm_normal_page(vma, addr, pmd_pfn(pmd), pmd_special(pmd),
+				PGTABLE_LEVEL_PMD);
+	if (IS_ERR(page)) {
+		print_bad_pmd(vma, addr, pmd);
+		return NULL;
+	}
+	return page;
 }
 
 /**
@@ -874,10 +900,15 @@ struct folio *vm_normal_folio_pmd(struct vm_area_struct *vma,
 struct page *vm_normal_page_pud(struct vm_area_struct *vma,
 		unsigned long addr, pud_t pud)
 {
-	auto entry = pud_val(pud);
+	struct page *page;
 
-	return __vm_normal_page(vma, addr, pud_pfn(pud), pud_special(pud),
-				&entry, sizeof(entry), PGTABLE_LEVEL_PUD);
+	page = __vm_normal_page(vma, addr, pud_pfn(pud), pud_special(pud),
+				PGTABLE_LEVEL_PUD);
+	if (IS_ERR(page)) {
+		print_bad_pud(vma, addr, pud);
+		return NULL;
+	}
+	return page;
 }
 #endif
 
