@@ -146,8 +146,8 @@ properties:
       - pattern: "^hci[0-9]+-power$"
         # LED is triggered by SD/MMC activity
       - pattern: "^mmc[0-9]+$"
-        # LED is triggered by WLAN activity
-      - pattern: "^phy[0-9]+(rx|tx)$"
+        # LED is triggered by WLAN activity, association or radio state
+      - pattern: "^phy[0-9]+(assoc|radio|rx|tpt|tx)$"
 
   led-pattern:
     description: |
