@@ -6437,6 +6437,7 @@ static bool pwq_busy(struct pool_workqueue *pwq)
 void destroy_workqueue(struct workqueue_struct *wq)
 {
 	struct pool_workqueue *pwq;
+	struct worker *rescuer;
 	int cpu;
 
 	/*
@@ -6454,11 +6455,14 @@ void destroy_workqueue(struct workqueue_struct *wq)
 	drain_workqueue(wq);
 
 	/* kill rescuer, if sanity checks fail, leave it w/o rescuer */
-	if (wq->rescuer) {
+	mutex_lock(&wq_pool_mutex);
+	rescuer = wq->rescuer;
+	wq->rescuer = NULL;
+	mutex_unlock(&wq_pool_mutex);
+	if (rescuer) {
 		/* rescuer will empty maydays list before exiting */
-		kthread_stop(wq->rescuer->task);
-		kfree(wq->rescuer);
-		wq->rescuer = NULL;
+		kthread_stop(rescuer->task);
+		kfree(rescuer);
 	}
 
 	/*
