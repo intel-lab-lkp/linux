@@ -3305,8 +3305,8 @@ out:
 	rcu_read_unlock_bh();
 	return 0;
 drop:
-	rcu_read_unlock_bh();
 	amt->dev->stats.rx_dropped++;
+	rcu_read_unlock_bh();
 	return 0;
 }
 
