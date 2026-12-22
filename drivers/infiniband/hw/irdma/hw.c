@@ -965,14 +965,13 @@ static int irdma_create_hmc_objs(struct irdma_pci_f *rf, bool privileged,
 		return irdma_sc_static_hmc_pages_allocated(dev->cqp, 0, dev->hmc_fn_id,
 							   true, true);
 
-	while (i) {
-		i--;
-		/* destroy the hmc objects of a given type */
+	/* destroy the hmc objects of the failed type and all earlier ones */
+	do {
 		if (dev->hmc_info->hmc_obj[iw_hmc_obj_types[i]].cnt)
 			irdma_close_hmc_objects_type(dev, iw_hmc_obj_types[i],
 						     dev->hmc_info, privileged,
 						     false);
-	}
+	} while (i--);
 
 	return status;
 }
