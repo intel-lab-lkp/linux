@@ -238,6 +238,7 @@ scmi_clock_protocol_attributes_get(const struct scmi_protocol_handle *ph,
 }
 
 struct scmi_clk_ipriv {
+	struct clock_info *cinfo;
 	struct device *dev;
 	struct scmi_clock_desc *clkd;
 };
@@ -290,10 +291,15 @@ static int iter_clk_possible_parents_process_response(const struct scmi_protocol
 						      void *priv)
 {
 	const struct scmi_msg_resp_clock_possible_parents *r = response;
+	u32 parent = le32_to_cpu(r->possible_parents[st->loop_idx]);
 	struct scmi_clk_ipriv *p = priv;
 
-	p->clkd->info.parents[st->desc_index + st->loop_idx] =
-		le32_to_cpu(r->possible_parents[st->loop_idx]);
+	if (parent >= p->cinfo->num_clocks) {
+		dev_err(p->dev, "Discovered out of range parent with ID %u\n", parent);
+		return -EPROTO;
+	}
+
+	p->clkd->info.parents[st->desc_index + st->loop_idx] = parent;
 
 	/* Count only effectively discovered parents */
 	p->clkd->info.num_parents++;
@@ -313,6 +319,7 @@ static int scmi_clock_possible_parents(const struct scmi_protocol_handle *ph,
 	struct scmi_clk_ipriv ppriv = {
 		.clkd = clkd,
 		.dev = ph->dev,
+		.cinfo = cinfo,
 	};
 	void *iter;
 
