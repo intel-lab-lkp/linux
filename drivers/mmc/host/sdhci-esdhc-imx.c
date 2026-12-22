@@ -51,6 +51,7 @@
 #define ESDHC_DEBUG_SEL_ADMA_STATE		5
 #define ESDHC_DEBUG_SEL_FIFO_STATE		6
 #define ESDHC_DEBUG_SEL_ASYNC_FIFO_STATE	7
+#define ESDHC_MMC_BOOT			0xc4
 #define ESDHC_WTMK_LVL			0x44
 #define  ESDHC_WTMK_DEFAULT_VAL		0x10401040
 #define  ESDHC_WTMK_LVL_RD_WML_MASK	0x000000FF
@@ -1611,6 +1612,15 @@ static void sdhci_esdhc_imx_hwinit(struct sdhci_host *host)
 
 		/* disable DLL_CTRL delay line settings */
 		writel(0x0, host->ioaddr + ESDHC_DLL_CTRL);
+
+		/*
+		 * ROM code leaves the eMMC boot mode enabled after an eMMC
+		 * fast boot attempt, e.g. when it falls back to another boot
+		 * device. In boot mode the controller does not complete any
+		 * command. The software reset does not clear this register,
+		 * so clear it here.
+		 */
+		writel(0x0, host->ioaddr + ESDHC_MMC_BOOT);
 
 		/*
 		 * For the case of command with busy, if set the bit
