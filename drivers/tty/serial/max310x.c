@@ -1195,20 +1195,24 @@ static void max310x_set_mctrl(struct uart_port *port, unsigned int mctrl)
 }
 
 /*
- * A reconfigure can move the port off the hardware RTS path while the chip's
- * auto-RTS still owns a transmission in flight; tx_state does not track
- * those. Take such a transfer over before auto-RTS is disabled: enter
- * MAX310X_TX_SEND, so the caller keeps RTS driven across the handover and
- * the normal drain path arms the after-send hold. Returns true when a
- * transmission owns RTS - adopted here or started concurrently - and false
- * when the line is really idle.
+ * Under hardware RTS the chip owns a transmission that tx_state does not
+ * track. Take it over before auto-RTS is disabled: data in the chip is in
+ * flight and becomes MAX310X_TX_SEND, data that is only queued has not
+ * started and waits in MAX310X_TX_WAIT_BEFORE_SEND. Returns true when a
+ * transmission owns RTS, adopted here or started concurrently.
  */
 static bool max310x_adopt_hw_tx(struct max310x_one *one)
 {
 	struct uart_port *port = &one->port;
+	bool chip_busy, queued;
 
-	if (!max310x_port_read(port, MAX310X_TXFIFOLVL_REG) &&
-	    kfifo_is_empty(&port->state->port.xmit_fifo))
+	/* Queue first: data leaves it only once the chip has it. */
+	scoped_guard(spinlock_irqsave, &port->lock)
+		queued = !kfifo_is_empty(&port->state->port.xmit_fifo) &&
+			 !uart_tx_stopped(port);
+	chip_busy = max310x_port_read(port, MAX310X_TXFIFOLVL_REG);
+
+	if (!chip_busy && !queued)
 		return false;
 
 	scoped_guard(spinlock_irqsave, &port->lock) {
@@ -1216,7 +1220,8 @@ static bool max310x_adopt_hw_tx(struct max310x_one *one)
 			return false;
 		if (READ_ONCE(one->tx_state) != MAX310X_TX_OFF)
 			return true;
-		WRITE_ONCE(one->tx_state, MAX310X_TX_SEND);
+		WRITE_ONCE(one->tx_state, chip_busy ?
+			   MAX310X_TX_SEND : MAX310X_TX_WAIT_BEFORE_SEND);
 		one->cancel_tx_delay_tmr = false;
 	}
 
@@ -1279,6 +1284,9 @@ out:
 
 	if (port->rs485.flags & SER_RS485_ENABLED) {
 		if (sw_rts) {
+			/* Let a push that began before the path change end. */
+			flush_work(&one->tx_work);
+
 			/*
 			 * Only settle RTS at idle when no transmission owns it.
 			 * A reconfigure while one is in flight - rs_work runs
@@ -1339,10 +1347,10 @@ out:
 
 /*
  * A reconfigure is applied: restart a transmission that it left queued, on
- * the path that is now configured. A send state without chip data has
- * nothing in flight: restart it as a fresh envelope so the before-send delay
- * is honoured. start_tx() can drop and retake the lock through the uart_port
- * API - callers must take it with uart_port_lock*(), not a spinlock guard.
+ * the path that is now configured. Under software RTS a send state is an
+ * envelope in progress and continues. start_tx() can drop and retake the
+ * lock through the uart_port API - callers must take it with
+ * uart_port_lock*(), not a spinlock guard.
  */
 static void max310x_restart_tx(struct max310x_one *one, bool chip_tx_empty)
 {
@@ -1350,11 +1358,36 @@ static void max310x_restart_tx(struct max310x_one *one, bool chip_tx_empty)
 
 	lockdep_assert_held(&port->lock);
 
-	if (!port->x_char && (kfifo_is_empty(&port->state->port.xmit_fifo) ||
-			      uart_tx_stopped(port)))
-		return;
+	/*
+	 * Queued data was held for the software path and the chip times RTS
+	 * now: nothing runs the wait state out.
+	 */
+	if (!READ_ONCE(one->sw_rts_during_tx) &&
+	    READ_ONCE(one->tx_state) == MAX310X_TX_WAIT_BEFORE_SEND &&
+	    !hrtimer_active(&one->tx_delay_tmr))
+		WRITE_ONCE(one->tx_state, MAX310X_TX_OFF);
 
-	if (chip_tx_empty && READ_ONCE(one->tx_state) == MAX310X_TX_SEND)
+	if (!port->x_char && (kfifo_is_empty(&port->state->port.xmit_fifo) ||
+			      uart_tx_stopped(port))) {
+		/*
+		 * An adopted envelope lost its data to a flush or a stop,
+		 * and nothing else ends it: let it run out.
+		 */
+		if (!READ_ONCE(one->sw_rts_during_tx))
+			return;
+		/* rs_work runs it out once the reconfigure is applied. */
+		if (one->rs485_pending)
+			return;
+		if (READ_ONCE(one->tx_state) == MAX310X_TX_WAIT_BEFORE_SEND)
+			schedule_work(&one->rts_work);
+		else if (READ_ONCE(one->tx_state) == MAX310X_TX_SEND)
+			schedule_work(&one->tx_work);
+		return;
+	}
+
+	/* The chip times RTS: a send state it has drained is over. */
+	if (chip_tx_empty && !READ_ONCE(one->sw_rts_during_tx) &&
+	    READ_ONCE(one->tx_state) == MAX310X_TX_SEND)
 		WRITE_ONCE(one->tx_state, MAX310X_TX_OFF);
 	max310x_start_tx(port);
 }
@@ -1362,6 +1395,8 @@ static void max310x_restart_tx(struct max310x_one *one, bool chip_tx_empty)
 static void max310x_break_ctl(struct uart_port *port, int break_state)
 {
 	struct max310x_one *one = to_max310x_port(port);
+	unsigned long flags;
+	bool chip_tx_empty;
 
 	one->tx_break = break_state;
 
@@ -1400,6 +1435,13 @@ static void max310x_break_ctl(struct uart_port *port, int break_state)
 		max310x_set_rts_ctl_params(one);
 		if (!READ_ONCE(one->sw_rts_during_tx))
 			max310x_rts_ctl(port, 0);
+
+		/* A takeover above holds queued data until it is restarted. */
+		chip_tx_empty = !max310x_port_read(port, MAX310X_TXFIFOLVL_REG);
+
+		uart_port_lock_irqsave(port, &flags);
+		max310x_restart_tx(one, chip_tx_empty);
+		uart_port_unlock_irqrestore(port, flags);
 	}
 }
 
