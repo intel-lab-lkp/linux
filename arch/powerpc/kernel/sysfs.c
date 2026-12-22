@@ -34,54 +34,6 @@
 
 static DEFINE_PER_CPU(struct cpu, cpu_devices);
 
-#ifdef CONFIG_PPC64
-
-/*
- * Snooze delay has not been hooked up since 3fa8cad82b94 ("powerpc/pseries/cpuidle:
- * smt-snooze-delay cleanup.") and has been broken even longer. As was foretold in
- * 2014:
- *
- *  "ppc64_util currently utilises it. Once we fix ppc64_util, propose to clean
- *  up the kernel code."
- *
- * powerpc-utils stopped using it as of 1.3.8. At some point in the future this
- * code should be removed.
- */
-
-static ssize_t store_smt_snooze_delay(struct device *dev,
-				      struct device_attribute *attr,
-				      const char *buf,
-				      size_t count)
-{
-	pr_warn_once("%s (%d) stored to unsupported smt_snooze_delay, which has no effect.\n",
-		     current->comm, current->pid);
-	return count;
-}
-
-static ssize_t show_smt_snooze_delay(struct device *dev,
-				     struct device_attribute *attr,
-				     char *buf)
-{
-	pr_warn_once("%s (%d) read from unsupported smt_snooze_delay\n",
-		     current->comm, current->pid);
-	return sysfs_emit(buf, "100\n");
-}
-
-static DEVICE_ATTR(smt_snooze_delay, 0644, show_smt_snooze_delay,
-		   store_smt_snooze_delay);
-
-static int __init setup_smt_snooze_delay(char *str)
-{
-	if (!cpu_has_feature(CPU_FTR_SMT))
-		return 1;
-
-	pr_warn("smt-snooze-delay command line option has no effect\n");
-	return 1;
-}
-__setup("smt-snooze-delay=", setup_smt_snooze_delay);
-
-#endif /* CONFIG_PPC64 */
-
 #define __SYSFS_SPRSETUP_READ_WRITE(NAME, ADDRESS, EXTRA) \
 static void read_##NAME(void *val) \
 { \
@@ -845,11 +797,6 @@ static int register_cpu_online(unsigned int cpu)
 	if (!s->of_node)
 		s->of_node = of_get_cpu_node(cpu, NULL);
 
-#ifdef CONFIG_PPC64
-	if (cpu_has_feature(CPU_FTR_SMT))
-		device_create_file(s, &dev_attr_smt_snooze_delay);
-#endif
-
 	/* PMC stuff */
 	switch (cur_cpu_spec->pmc_type) {
 #ifdef HAS_PPC_PMC_IBM
@@ -942,11 +889,6 @@ static int unregister_cpu_online(unsigned int cpu)
 
 	if (WARN_RATELIMIT(!c->hotpluggable, "cpu %d can't be offlined\n", cpu))
 		return -EBUSY;
-
-#ifdef CONFIG_PPC64
-	if (cpu_has_feature(CPU_FTR_SMT))
-		device_remove_file(s, &dev_attr_smt_snooze_delay);
-#endif
 
 	/* PMC stuff */
 	switch (cur_cpu_spec->pmc_type) {
