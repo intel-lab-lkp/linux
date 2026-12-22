@@ -1992,6 +1992,16 @@ static void j1939_xtp_rx_dpo_one(struct j1939_session *session,
 	/* transmitted without problems */
 	session->pkt.dpo = dpo;
 	session->last_cmd = dat[0];
+
+	/* The originator may send fewer packets than the CTS allowed. The
+	 * DPO offset is one less than the next packet number in the CTS,
+	 * and the DPO count says how many packets follow. End the block
+	 * after them, so the next CTS is not held back by packets that
+	 * will not come (ISO 11783-3:2014, 5.11.4.1, NOTE 4).
+	 */
+	if (!session->transmission && dat[1] &&
+	    dpo + dat[1] < session->pkt.last)
+		session->pkt.last = dpo + dat[1];
 	j1939_tp_set_rxtimeout(session, 750);
 
 	if (!session->transmission)
