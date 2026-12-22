@@ -47,7 +47,7 @@ struct roccat_device {
 	struct hid_device *hid;
 	struct list_head readers;
 	/* protects modifications of readers list */
-	struct mutex readers_lock;
+	spinlock_t readers_lock;
 
 	/*
 	 * circular_buffer has one writer and multiple readers with their own
@@ -55,7 +55,7 @@ struct roccat_device {
 	 */
 	struct roccat_report cbuf[ROCCAT_CBUF_SIZE];
 	int cbuf_end;
-	struct mutex cbuf_lock;
+	spinlock_t cbuf_lock;
 };
 
 struct roccat_reader {
@@ -88,8 +88,6 @@ static void roccat_free_device(struct kref *ref)
 		kfree(device->cbuf[i].value);
 
 	devices[device->minor] = NULL;
-	mutex_destroy(&device->readers_lock);
-	mutex_destroy(&device->cbuf_lock);
 	kfree(device);
 }
 
@@ -100,9 +98,14 @@ static ssize_t roccat_read(struct file *file, char __user *buffer,
 	struct roccat_device *device = reader->device;
 	struct roccat_report *report;
 	ssize_t retval = 0, len;
+	uint8_t *tmp_buf;
 	DECLARE_WAITQUEUE(wait, current);
 
-	mutex_lock(&device->cbuf_lock);
+	tmp_buf = kmalloc(device->report_size, GFP_KERNEL);
+	if (!tmp_buf)
+		return -ENOMEM;
+
+	spin_lock_irq(&device->cbuf_lock);
 
 	/* no data? */
 	if (reader->cbuf_start == device->cbuf_end) {
@@ -124,9 +127,9 @@ static ssize_t roccat_read(struct file *file, char __user *buffer,
 				break;
 			}
 
-			mutex_unlock(&device->cbuf_lock);
+			spin_unlock_irq(&device->cbuf_lock);
 			schedule();
-			mutex_lock(&device->cbuf_lock);
+			spin_lock_irq(&device->cbuf_lock);
 			set_current_state(TASK_INTERRUPTIBLE);
 		}
 
@@ -145,15 +148,16 @@ static ssize_t roccat_read(struct file *file, char __user *buffer,
 	 */
 	len = device->report_size > count ? count : device->report_size;
 
-	if (copy_to_user(buffer, report->value, len)) {
-		retval = -EFAULT;
-		goto exit_unlock;
-	}
+	memcpy(tmp_buf, report->value, len);
 	retval += len;
 	reader->cbuf_start = (reader->cbuf_start + 1) % ROCCAT_CBUF_SIZE;
 
 exit_unlock:
-	mutex_unlock(&device->cbuf_lock);
+	spin_unlock_irq(&device->cbuf_lock);
+
+	if (retval > 0 && copy_to_user(buffer, tmp_buf, retval))
+		retval = -EFAULT;
+	kfree(tmp_buf);
 	return retval;
 }
 
@@ -167,9 +171,9 @@ static __poll_t roccat_poll(struct file *file, poll_table *wait)
 	if (!roccat_device_available(reader->device))
 		return EPOLLERR | EPOLLHUP;
 
-	mutex_lock(&reader->device->cbuf_lock);
+	spin_lock_irq(&reader->device->cbuf_lock);
 	avail = (reader->cbuf_start != reader->device->cbuf_end);
-	mutex_unlock(&reader->device->cbuf_lock);
+	spin_unlock_irq(&reader->device->cbuf_lock);
 
 	return avail ? EPOLLIN | EPOLLRDNORM : 0;
 }
@@ -195,34 +199,34 @@ static int roccat_open(struct inode *inode, struct file *file)
 		goto exit_err_devices;
 	}
 
-	mutex_lock(&device->readers_lock);
-
 	if (!device->open++) {
 		/* power on device on adding first reader */
 		error = hid_hw_power(device->hid, PM_HINT_FULLON);
 		if (error < 0) {
 			--device->open;
-			goto exit_err_readers;
+			goto exit_err_devices;
 		}
 
 		error = hid_hw_open(device->hid);
 		if (error < 0) {
 			hid_hw_power(device->hid, PM_HINT_NORMAL);
 			--device->open;
-			goto exit_err_readers;
+			goto exit_err_devices;
 		}
 		kref_get(&device->ref);
 	}
 
 	reader->device = device;
+
+	spin_lock_irq(&device->readers_lock);
 	/* new reader doesn't get old events */
 	reader->cbuf_start = device->cbuf_end;
 
 	list_add_tail(&reader->node, &device->readers);
+	spin_unlock_irq(&device->readers_lock);
+
 	file->private_data = reader;
 
-exit_err_readers:
-	mutex_unlock(&device->readers_lock);
 exit_err_devices:
 	mutex_unlock(&devices_lock);
 	if (error)
@@ -238,9 +242,9 @@ static int roccat_release(struct inode *inode, struct file *file)
 	if (WARN_ON(!device))
 		return -ENODEV;
 
-	mutex_lock(&device->readers_lock);
+	spin_lock_irq(&device->readers_lock);
 	list_del(&reader->node);
-	mutex_unlock(&device->readers_lock);
+	spin_unlock_irq(&device->readers_lock);
 	kfree(reader);
 
 	mutex_lock(&devices_lock);
@@ -274,6 +278,7 @@ int roccat_report_event(int minor, u8 const *data)
 	struct roccat_reader *reader;
 	struct roccat_report *report;
 	uint8_t *new_value;
+	unsigned long flags;
 
 	device = devices[minor];
 
@@ -281,8 +286,8 @@ int roccat_report_event(int minor, u8 const *data)
 	if (!new_value)
 		return -ENOMEM;
 
-	mutex_lock(&device->readers_lock);
-	mutex_lock(&device->cbuf_lock);
+	spin_lock_irqsave(&device->readers_lock, flags);
+	spin_lock(&device->cbuf_lock);
 
 	report = &device->cbuf[device->cbuf_end];
 
@@ -303,8 +308,8 @@ int roccat_report_event(int minor, u8 const *data)
 			reader->cbuf_start = (reader->cbuf_start + 1) % ROCCAT_CBUF_SIZE;
 	}
 
-	mutex_unlock(&device->cbuf_lock);
-	mutex_unlock(&device->readers_lock);
+	spin_unlock(&device->cbuf_lock);
+	spin_unlock_irqrestore(&device->readers_lock, flags);
 
 	wake_up_interruptible(&device->wait);
 	return 0;
@@ -361,8 +366,8 @@ int roccat_connect(const struct class *klass, struct hid_device *hid, int report
 
 	init_waitqueue_head(&device->wait);
 	INIT_LIST_HEAD(&device->readers);
-	mutex_init(&device->readers_lock);
-	mutex_init(&device->cbuf_lock);
+	spin_lock_init(&device->readers_lock);
+	spin_lock_init(&device->cbuf_lock);
 	kref_init(&device->ref);
 	device->minor = minor;
 	device->hid = hid;
