@@ -464,7 +464,7 @@ int btrfs_truncate_inode_items(struct btrfs_trans_handle *trans,
 	ASSERT(control->inode || !control->clear_extent_range);
 	ASSERT(new_size == 0 || control->min_type == BTRFS_EXTENT_DATA_KEY);
 
-	control->last_size = new_size;
+	control->last_size = (u64)-1;
 	control->sub_bytes = 0;
 
 	/*
@@ -601,8 +601,9 @@ search_again:
 				btrfs_truncate_item(trans, path, size, 1);
 			} else if (!del_item) {
 				/*
-				 * We have to bail so the last_size is set to
-				 * just before this extent.
+				 * We have to bail, the caller truncates the
+				 * extent. last_size stays at the extent after
+				 * it, if there was one.
 				 */
 				ret = BTRFS_NEED_TRUNCATE_BLOCK;
 				break;
