@@ -948,6 +948,30 @@ static int ntfs_zero_range_unkillable(struct inode *inode, loff_t pos,
 }
 
 /*
+ * ->iomap_end() keeps the delalloc clusters of a failed write that a dirty
+ * folio covers.  The rollback has dropped those folios past @new_size, so punch
+ * out the clusters of [@pos, @end) between there and @keep, from where on
+ * __ntfs_attr_truncate_vfs() releases them.  The caller holds the invalidate
+ * lock and the mrec_lock of the base inode.
+ */
+static void ntfs_write_punch_past_eof(struct ntfs_inode *ni, loff_t pos,
+				      loff_t end, loff_t new_size, loff_t keep)
+{
+	struct ntfs_volume *vol = ni->vol;
+	loff_t start = max(round_up(new_size, vol->cluster_size),
+			   round_down(pos, vol->cluster_size));
+	loff_t stop = min(round_up(keep, vol->cluster_size),
+			  round_up(end, vol->cluster_size));
+
+	if (start >= stop)
+		return;
+	down_write(&ni->runlist.lock);
+	ntfs_attr_punch_delalloc(ni, ntfs_bytes_to_cluster(vol, start),
+				 ntfs_bytes_to_cluster(vol, stop - start));
+	up_write(&ni->runlist.lock);
+}
+
+/*
  * Both sizes were moved to the end of the write before the copy, so a short
  * write, like a failed one, must take back what it did not write.  @written
  * is what the write returned, a negative error if it wrote nothing.  The
@@ -1013,17 +1037,22 @@ static void ntfs_write_rollback(struct kiocb *iocb, ssize_t written,
 	if (ni->initialized_size != new_init_size &&
 	    NInoNonResident(ni)) {
 		struct ntfs_inode *mrec_ni = ntfs_base_inode(ni);
+		bool dropped = ni->initialized_size > new_init_size;
 
 		/*
 		 * Only reached when the zeroing above failed or did not apply.
 		 * Drop what was cached past the new initialized size, as
 		 * __ntfs_extend_initialized_size() does.
 		 */
-		if (ni->initialized_size > new_init_size)
+		if (dropped)
 			truncate_pagecache_range(vi, new_init_size,
 					max_t(loff_t, i_size_read(vi),
 					      ni->initialized_size) - 1);
 		mutex_lock(&mrec_ni->mrec_lock);
+		/* The punch below starts at the new data size, which can be higher. */
+		if (dropped && !NInoCompressed(ni))
+			ntfs_write_punch_past_eof(ni, pos, end, new_init_size,
+						  end);
 		init_err = ntfs_attr_set_initialized_size(ni,
 				new_init_size);
 		mutex_unlock(&mrec_ni->mrec_lock);
@@ -1047,6 +1076,8 @@ static void ntfs_write_rollback(struct kiocb *iocb, ssize_t written,
 			loff_t keep = max(new_data_size,
 					  old_alloc_size);
 
+			ntfs_write_punch_past_eof(ni, pos, end, new_data_size,
+						  keep);
 			if (ni->allocated_size > keep)
 				data_err = __ntfs_attr_truncate_vfs(ni,
 						keep, keep);

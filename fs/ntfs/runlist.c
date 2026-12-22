@@ -1880,9 +1880,10 @@ struct runlist_element *ntfs_rl_punch_hole(struct runlist_element *dst_rl, int d
 	int new_1st_cnt, dst_3rd_cnt, new_cnt, punch_cnt, merge_cnt;
 	bool begin_split, end_split, one_split_3;
 
-	if (dst_cnt < 2 ||
-	    !(dst_rl[dst_cnt - 1].lcn == LCN_ENOENT &&
-	      dst_rl[dst_cnt - 1].length == 0))
+	/* The rest of the attribute, if any, need not be mapped. */
+	if (dst_cnt < 2 || dst_rl[dst_cnt - 1].length ||
+	    (dst_rl[dst_cnt - 1].lcn != LCN_ENOENT &&
+	     dst_rl[dst_cnt - 1].lcn != LCN_RL_NOT_MAPPED))
 		return ERR_PTR(-EINVAL);
 
 	end_vcn = min(start_vcn + len - 1,

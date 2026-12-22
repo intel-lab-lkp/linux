@@ -4503,6 +4503,84 @@ void ntfs_release_delalloc_evicted(struct ntfs_inode *ni)
 }
 
 /*
+ * Turn the whole run @rl into a hole and merge it with the holes next to it.
+ * This needs no memory. Return the element that has the hole then.
+ */
+static struct runlist_element *ntfs_rl_run_to_hole(struct runlist *runlist,
+						   struct runlist_element *rl)
+{
+	struct runlist_element *end = runlist->rl + runlist->count;
+
+	rl->lcn = LCN_HOLE;
+	if (rl[1].length && rl[1].lcn == LCN_HOLE) {
+		rl->length += rl[1].length;
+		memmove(&rl[1], &rl[2], (end - &rl[2]) * sizeof(*rl));
+		runlist->count--;
+		end--;
+	}
+	if (rl > runlist->rl && rl[-1].lcn == LCN_HOLE) {
+		rl[-1].length += rl->length;
+		memmove(rl, &rl[1], (end - &rl[1]) * sizeof(*rl));
+		runlist->count--;
+		rl--;
+	}
+	return rl;
+}
+
+/*
+ * Turn the LCN_DELALLOC parts of [@start_vcn, @start_vcn + @len) back into
+ * holes and give back their reservation, when no dirty folio covers them and
+ * writeback would never allocate them.  They are holes on disk, so the mapping
+ * pairs need no update.
+ *
+ * The caller holds the mrec_lock of the base inode and the runlist lock for
+ * writing.
+ */
+void ntfs_attr_punch_delalloc(struct ntfs_inode *ni, s64 start_vcn, s64 len)
+{
+	struct runlist_element *rl, *new_rl, *punch_rl;
+	s64 vcn = start_vcn, end_vcn = start_vcn + len, run_end;
+	size_t new_rl_count;
+
+	lockdep_assert_held_write(&ni->runlist.lock);
+
+	/* A part of the runlist that is not mapped has no delalloc runs. */
+	rl = ni->runlist.rl;
+	while (vcn < end_vcn && rl && rl->length) {
+		run_end = min(rl->vcn + rl->length, end_vcn);
+		if (run_end <= vcn || rl->lcn != LCN_DELALLOC) {
+			vcn = max(vcn, run_end);
+			rl++;
+			continue;
+		}
+
+		if (vcn == rl->vcn && run_end == rl->vcn + rl->length) {
+			rl = ntfs_rl_run_to_hole(&ni->runlist, rl);
+		} else {
+			new_rl = ntfs_rl_punch_hole(ni->runlist.rl,
+						    (int)ni->runlist.count, vcn,
+						    run_end - vcn, &punch_rl,
+						    &new_rl_count);
+			if (IS_ERR(new_rl)) {
+				ntfs_error(ni->vol->sb,
+					   "Failed to drop delalloc run at vcn 0x%llx: %ld",
+					   vcn, PTR_ERR(new_rl));
+				break;
+			}
+			kvfree(punch_rl);
+			ni->runlist.rl = new_rl;
+			ni->runlist.count = new_rl_count;
+			rl = new_rl;
+		}
+
+		ntfs_release_dirty_clusters(ni->vol, run_end - vcn);
+		ni->i_dealloc_clusters -= min_t(s64, run_end - vcn,
+						ni->i_dealloc_clusters);
+		vcn = run_end;
+	}
+}
+
+/*
  * ntfs_non_resident_attr_shrink - shrink a non-resident, open ntfs attribute
  * @ni:		non-resident ntfs attribute to shrink
  * @newsize:	new size (in bytes) to which to shrink the attribute
