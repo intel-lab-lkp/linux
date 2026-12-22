@@ -6224,7 +6224,7 @@ static int zone_batchsize(struct zone *zone)
 }
 
 static int percpu_pagelist_high_fraction;
-static int zone_highsize(struct zone *zone, int batch, int cpu_online,
+static int zone_highsize(struct zone *zone, int batch, int new_cpu,
 			 int high_fraction)
 {
 #ifdef CONFIG_MMU
@@ -6252,13 +6252,15 @@ static int zone_highsize(struct zone *zone, int batch, int cpu_online,
 	 * Split the high value across all online CPUs local to the zone. Note
 	 * that early in boot that CPUs may not be online yet and that during
 	 * CPU hotplug that the cpumask is not yet updated when a CPU is being
-	 * onlined. For memory nodes that have no CPUs, split the high value
-	 * across all online CPUs to mitigate the risk that reclaim is triggered
-	 * prematurely due to pages stored on pcp lists.
+	 * onlined: new_cpu is that CPU, or -1. For memory nodes that have no
+	 * CPUs, split the high value across all online CPUs to mitigate the risk
+	 * that reclaim is triggered prematurely due to pages stored on pcp lists.
 	 */
-	nr_split_cpus = cpumask_weight(cpumask_of_node(zone_to_nid(zone))) + cpu_online;
+	nr_split_cpus = cpumask_weight(cpumask_of_node(zone_to_nid(zone)));
+	if (new_cpu >= 0 && cpu_to_node(new_cpu) == zone_to_nid(zone))
+		nr_split_cpus++;
 	if (!nr_split_cpus)
-		nr_split_cpus = num_online_cpus();
+		nr_split_cpus = num_online_cpus() + (new_cpu >= 0);
 	high = total_pages / nr_split_cpus;
 
 	/*
@@ -6336,13 +6338,13 @@ static void __zone_set_pageset_high_and_batch(struct zone *zone, unsigned long h
  * Calculate and set new high and batch values for all per-cpu pagesets of a
  * zone based on the zone's size.
  */
-static void zone_set_pageset_high_and_batch(struct zone *zone, int cpu_online)
+static void zone_set_pageset_high_and_batch(struct zone *zone, int new_cpu)
 {
 	int new_high_min, new_high_max, new_batch;
 
 	new_batch = zone_batchsize(zone);
 	if (percpu_pagelist_high_fraction) {
-		new_high_min = zone_highsize(zone, new_batch, cpu_online,
+		new_high_min = zone_highsize(zone, new_batch, new_cpu,
 					     percpu_pagelist_high_fraction);
 		/*
 		 * PCP high is tuned manually, disable auto-tuning via
@@ -6350,8 +6352,8 @@ static void zone_set_pageset_high_and_batch(struct zone *zone, int cpu_online)
 		 */
 		new_high_max = new_high_min;
 	} else {
-		new_high_min = zone_highsize(zone, new_batch, cpu_online, 0);
-		new_high_max = zone_highsize(zone, new_batch, cpu_online,
+		new_high_min = zone_highsize(zone, new_batch, new_cpu, 0);
+		new_high_max = zone_highsize(zone, new_batch, new_cpu,
 					     MIN_PERCPU_PAGELIST_HIGH_FRACTION);
 	}
 
@@ -6390,17 +6392,17 @@ void __meminit setup_zone_pageset(struct zone *zone)
 		per_cpu_pages_init(pcp, pzstats);
 	}
 
-	zone_set_pageset_high_and_batch(zone, 0);
+	zone_set_pageset_high_and_batch(zone, -1);
 }
 
 /*
  * The zone indicated has a new number of managed_pages; batch sizes and percpu
  * page high values need to be recalculated.
  */
-static void zone_pcp_update(struct zone *zone, int cpu_online)
+static void zone_pcp_update(struct zone *zone, int new_cpu)
 {
 	mutex_lock(&pcp_batch_high_lock);
-	zone_set_pageset_high_and_batch(zone, cpu_online);
+	zone_set_pageset_high_and_batch(zone, new_cpu);
 	mutex_unlock(&pcp_batch_high_lock);
 }
 
@@ -6553,7 +6555,7 @@ static int page_alloc_cpu_dead(unsigned int cpu)
 	cpu_vm_stats_fold(cpu);
 
 	for_each_populated_zone(zone)
-		zone_pcp_update(zone, 0);
+		zone_pcp_update(zone, -1);
 
 	return 0;
 }
@@ -6563,7 +6565,7 @@ static int page_alloc_cpu_online(unsigned int cpu)
 	struct zone *zone;
 
 	for_each_populated_zone(zone)
-		zone_pcp_update(zone, 1);
+		zone_pcp_update(zone, cpu);
 	return 0;
 }
 
@@ -6762,7 +6764,7 @@ void setup_per_zone_wmarks(void)
 	 * and high limits or the limits may be inappropriate.
 	 */
 	for_each_zone(zone)
-		zone_pcp_update(zone, 0);
+		zone_pcp_update(zone, -1);
 }
 
 /*
@@ -6990,7 +6992,7 @@ static int percpu_pagelist_high_fraction_sysctl_handler(const struct ctl_table *
 		goto out;
 
 	for_each_populated_zone(zone)
-		zone_set_pageset_high_and_batch(zone, 0);
+		zone_set_pageset_high_and_batch(zone, -1);
 out:
 	mutex_unlock(&pcp_batch_high_lock);
 	return ret;
