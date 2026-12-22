@@ -59,10 +59,10 @@ pvr_mips_fw_process(struct pvr_device *pvr_dev, const u8 *fw,
 {
 	struct pvr_fw_device *fw_dev = &pvr_dev->fw_dev;
 	struct pvr_fw_mips_data *fw_data = fw_dev->processor_data.mips_data.fw_data;
-	const struct pvr_fw_layout_entry *boot_code_entry;
-	const struct pvr_fw_layout_entry *boot_data_entry;
-	const struct pvr_fw_layout_entry *exception_code_entry;
-	const struct pvr_fw_layout_entry *stack_entry;
+	const struct pvr_fw_section_desc *boot_code_entry;
+	const struct pvr_fw_section_desc *boot_data_entry;
+	const struct pvr_fw_section_desc *exception_code_entry;
+	const struct pvr_fw_section_desc *stack_entry;
 	struct pvr_mipsfw_boot_data *boot_data;
 	dma_addr_t dma_addr;
 	int err;
@@ -72,9 +72,9 @@ pvr_mips_fw_process(struct pvr_device *pvr_dev, const u8 *fw,
 	if (err)
 		return err;
 
-	boot_code_entry = pvr_fw_find_layout_entry(pvr_dev, MIPS_BOOT_CODE);
-	boot_data_entry = pvr_fw_find_layout_entry(pvr_dev, MIPS_BOOT_DATA);
-	exception_code_entry = pvr_fw_find_layout_entry(pvr_dev, MIPS_EXCEPTIONS_CODE);
+	boot_code_entry = pvr_fw_get_section_desc(pvr_dev, PVR_FW_SECTION_BOOT_CODE);
+	boot_data_entry = pvr_fw_get_section_desc(pvr_dev, PVR_FW_SECTION_BOOT_DATA);
+	exception_code_entry = pvr_fw_get_section_desc(pvr_dev, PVR_FW_SECTION_EXCEPTIONS_CODE);
 	if (!boot_code_entry || !boot_data_entry || !exception_code_entry)
 		return -EINVAL;
 
@@ -86,7 +86,7 @@ pvr_mips_fw_process(struct pvr_device *pvr_dev, const u8 *fw,
 				     exception_code_entry->alloc_offset,
 				     &fw_data->exception_code_dma_addr));
 
-	stack_entry = pvr_fw_find_layout_entry(pvr_dev, MIPS_STACK);
+	stack_entry = pvr_fw_get_section_desc(pvr_dev, PVR_FW_SECTION_STACK);
 	if (!stack_entry)
 		return -EINVAL;
 
