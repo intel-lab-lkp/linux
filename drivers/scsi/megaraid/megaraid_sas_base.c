@@ -7799,8 +7799,10 @@ megasas_suspend(struct device *dev)
 	/* cancel the delayed work if this work still in queue */
 	if (instance->ev != NULL) {
 		struct megasas_aen_event *ev = instance->ev;
-		cancel_delayed_work_sync(&ev->hotplug_work);
+
 		instance->ev = NULL;
+		if (cancel_delayed_work_sync(&ev->hotplug_work))
+			kfree(ev);
 	}
 
 	tasklet_kill(&instance->isr_tasklet);
@@ -8038,8 +8040,10 @@ skip_firing_dcmds:
 	/* cancel the delayed work if this work still in queue*/
 	if (instance->ev != NULL) {
 		struct megasas_aen_event *ev = instance->ev;
-		cancel_delayed_work_sync(&ev->hotplug_work);
+
 		instance->ev = NULL;
+		if (cancel_delayed_work_sync(&ev->hotplug_work))
+			kfree(ev);
 	}
 
 	/* cancel all wait events */
