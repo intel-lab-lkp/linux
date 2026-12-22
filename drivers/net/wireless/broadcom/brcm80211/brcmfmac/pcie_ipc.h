@@ -135,4 +135,30 @@ struct brcmf_pcie_ipc_rings {
 /* format of the items in a data ring, as the firmware reports it */
 #define BRCMF_PCIE_IPC_FORMAT_COMPACT		1
 
+/* Host memory extension: memory of the host the firmware uses as its own */
+#define BRCMF_PCIE_IPC_HME_PAGE_SIZE		4096
+#define BRCMF_PCIE_IPC_HME_USERS_MAX		16
+
+/* the part of a split firmware image that runs from host memory */
+#define BRCMF_PCIE_IPC_HME_FLAG_HYBRIDFW	BIT(0)
+
+struct brcmf_pcie_ipc_hme_user {
+	u8			user_id;
+	u8			align_bits;
+	u8			bound_bits;
+	u8			rsvd;
+	__le16			flags;
+	__le16			pages;
+	char			name[8];
+};
+
+struct brcmf_pcie_ipc_hme {
+	u8			version;
+	u8			users;
+	__le16			size;
+	__le32			bytes;
+	struct msgbuf_buf_addr	haddr;
+	struct brcmf_pcie_ipc_hme_user user[];
+};
+
 #endif /* BRCMFMAC_PCIE_IPC_H */

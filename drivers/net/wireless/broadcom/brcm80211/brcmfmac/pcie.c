@@ -317,6 +317,12 @@ struct brcmf_pcie_console {
 	u8 log_idx;
 };
 
+struct brcmf_pcie_host_mem {
+	void *va;
+	dma_addr_t dma;
+	u32 len;
+};
+
 struct brcmf_pcie_shared_info {
 	u32 tcm_base_address;
 	u32 flags;
@@ -335,6 +341,8 @@ struct brcmf_pcie_shared_info {
 	dma_addr_t scratch_dmahandle;
 	void *ringupd;
 	dma_addr_t ringupd_dmahandle;
+	struct brcmf_pcie_host_mem hme_table;
+	struct brcmf_pcie_host_mem hme[BRCMF_PCIE_IPC_HME_USERS_MAX];
 	u8 version;
 	bool mb_via_ctl;
 };
@@ -1624,9 +1632,129 @@ fail:
 }
 
 
+static int brcmf_pcie_alloc_host_mem(struct brcmf_pciedev_info *devinfo,
+				     struct brcmf_pcie_host_mem *mem, u32 len)
+{
+	mem->va = dma_alloc_coherent(&devinfo->pdev->dev, len, &mem->dma,
+				     GFP_KERNEL);
+	if (!mem->va)
+		return -ENOMEM;
+
+	mem->len = len;
+	return 0;
+}
+
+static void brcmf_pcie_free_host_mem(struct brcmf_pciedev_info *devinfo,
+				     struct brcmf_pcie_host_mem *mem)
+{
+	if (mem->va)
+		dma_free_coherent(&devinfo->pdev->dev, mem->len, mem->va,
+				  mem->dma);
+	mem->va = NULL;
+}
+
+/* The firmware may want a region aligned and within a power of two window. */
+static bool brcmf_pcie_ipc_hme_fits(struct brcmf_pcie_ipc_hme_user *user,
+				    struct brcmf_pcie_host_mem *mem)
+{
+	u64 start = mem->dma;
+	u64 end = start + mem->len - 1;
+
+	if (user->align_bits > 31 || user->bound_bits > 31)
+		return false;
+
+	return !(start & (BIT(user->align_bits) - 1)) &&
+	       (!user->bound_bits ||
+		start >> user->bound_bits == end >> user->bound_bits);
+}
+
+/*
+ * PCIe-IPC firmware keeps part of its data in host memory. It lists the size
+ * of each region, and wants a table with their addresses and the total size.
+ */
+static int brcmf_pcie_ipc_init_host_mem(struct brcmf_pciedev_info *devinfo)
+{
+	struct brcmf_bus *bus = dev_get_drvdata(&devinfo->pdev->dev);
+	struct brcmf_pcie_shared_info *shared = &devinfo->shared;
+	u32 ipc_addr = shared->tcm_base_address;
+	struct brcmf_pcie_ipc_hme_user user;
+	struct brcmf_pcie_host_mem *mem;
+	struct msgbuf_buf_addr *table;
+	u32 n_users, size, addr, i;
+	u32 total = 0;
+	int err;
+
+	n_users = brcmf_pcie_read_tcm16(devinfo, ipc_addr +
+			offsetof(struct brcmf_pcie_ipc, host_mem_users));
+	size = brcmf_pcie_read_tcm16(devinfo, ipc_addr +
+			offsetof(struct brcmf_pcie_ipc, host_mem_size));
+	addr = brcmf_pcie_read_tcm32(devinfo, ipc_addr +
+			offsetof(struct brcmf_pcie_ipc, host_mem_daddr));
+	if (!n_users || n_users > BRCMF_PCIE_IPC_HME_USERS_MAX ||
+	    size != struct_size_t(struct brcmf_pcie_ipc_hme, user, n_users) ||
+	    !brcmf_pcie_ram_has(devinfo, addr, size)) {
+		brcmf_err(bus, "invalid host memory request (%u users, %u bytes at 0x%x)\n",
+			  n_users, size, addr);
+		return -EINVAL;
+	}
+
+	err = brcmf_pcie_alloc_host_mem(devinfo, &shared->hme_table,
+					BRCMF_PCIE_IPC_HME_USERS_MAX *
+					sizeof(*table));
+	if (err)
+		return err;
+
+	table = shared->hme_table.va;
+	addr += offsetof(struct brcmf_pcie_ipc_hme, user);
+	for (i = 0; i < n_users; i++, addr += sizeof(user)) {
+		memcpy_fromio(&user, devinfo->tcm + addr, sizeof(user));
+		if (!user.pages)
+			continue;
+
+		if (le16_to_cpu(user.flags) &
+		    BRCMF_PCIE_IPC_HME_FLAG_HYBRIDFW) {
+			brcmf_err(bus, "firmware that runs from host memory is not supported\n");
+			return -EOPNOTSUPP;
+		}
+
+		mem = &shared->hme[i];
+		err = brcmf_pcie_alloc_host_mem(devinfo, mem,
+						le16_to_cpu(user.pages) *
+						BRCMF_PCIE_IPC_HME_PAGE_SIZE);
+		if (err)
+			return err;
+		if (!brcmf_pcie_ipc_hme_fits(&user, mem)) {
+			brcmf_err(bus, "no suitable host memory for %.8s\n",
+				  user.name);
+			return -ENOMEM;
+		}
+
+		brcmf_dbg(PCIE, "host memory for %.8s: %u bytes at %pad\n",
+			  user.name, mem->len, &mem->dma);
+		table[i].low_addr = cpu_to_le32(lower_32_bits(mem->dma));
+		table[i].high_addr = cpu_to_le32(upper_32_bits(mem->dma));
+		total += mem->len;
+	}
+
+	addr = ipc_addr + offsetof(struct brcmf_pcie_ipc, host_mem_haddr);
+	brcmf_pcie_write_tcm32(devinfo, addr,
+			       lower_32_bits(shared->hme_table.dma));
+	brcmf_pcie_write_tcm32(devinfo, addr + 4,
+			       upper_32_bits(shared->hme_table.dma));
+	addr = ipc_addr + offsetof(struct brcmf_pcie_ipc, host_mem_len);
+	brcmf_pcie_write_tcm32(devinfo, addr, total);
+
+	return 0;
+}
+
 static void
 brcmf_pcie_release_scratchbuffers(struct brcmf_pciedev_info *devinfo)
 {
+	u32 i;
+
+	for (i = 0; i < ARRAY_SIZE(devinfo->shared.hme); i++)
+		brcmf_pcie_free_host_mem(devinfo, &devinfo->shared.hme[i]);
+	brcmf_pcie_free_host_mem(devinfo, &devinfo->shared.hme_table);
 	if (devinfo->shared.scratch) {
 		dma_free_coherent(&devinfo->pdev->dev,
 				  BRCMF_DMA_D2H_SCRATCH_BUF_LEN,
@@ -1648,6 +1776,14 @@ static int brcmf_pcie_init_scratchbuffers(struct brcmf_pciedev_info *devinfo)
 	struct brcmf_bus *bus = dev_get_drvdata(&devinfo->pdev->dev);
 	u64 address;
 	u32 addr;
+	int err;
+
+	if (devinfo->ipc) {
+		err = brcmf_pcie_ipc_init_host_mem(devinfo);
+		if (err)
+			brcmf_pcie_release_scratchbuffers(devinfo);
+		return err;
+	}
 
 	devinfo->shared.scratch =
 		dma_alloc_coherent(&devinfo->pdev->dev,
@@ -1698,6 +1834,13 @@ static void brcmf_pcie_down(struct device *dev)
 	struct brcmf_pciedev_info *devinfo = pcie_bus_dev->devinfo;
 
 	brcmf_pcie_fwcon_timer(devinfo, false);
+
+	/*
+	 * The firmware runs until the chip is reset, and the memory it works
+	 * in is freed before that.
+	 */
+	if (devinfo->ipc)
+		pci_clear_master(devinfo->pdev);
 }
 
 static int brcmf_pcie_preinit(struct device *dev)
@@ -1941,6 +2084,9 @@ static int brcmf_pcie_ipc_init(struct brcmf_pciedev_info *devinfo,
 			       offsetof(struct brcmf_pcie_ipc_rings,
 					rxpost_data_buf_len),
 			       BRCMF_MSGBUF_MAX_PKT_SIZE);
+
+	/* brcmf_pcie_down() has turned it off if this is after a bus reset */
+	pci_set_master(devinfo->pdev);
 
 	brcmf_dbg(PCIE, "PCIe-IPC: capabilities 0x%x, rings h2d %u d2h %u, flowrings %u\n",
 		  dcap1, n_h2d, n_d2h, n_flow);
