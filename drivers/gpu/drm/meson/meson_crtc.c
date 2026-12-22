@@ -146,6 +146,20 @@ static void meson_crtc_atomic_enable(struct drm_crtc *crtc,
 	drm_crtc_vblank_on(crtc);
 }
 
+static void meson_crtc_disable_osd(struct meson_drm *priv, unsigned int index)
+{
+	u32 ctrl_stat = index ? VIU_OSD2_CTRL_STAT : VIU_OSD1_CTRL_STAT;
+
+	writel_bits_relaxed(OSD_ENABLE | OSD_BLK0_ENABLE, 0,
+			    priv->io_base + _REG(ctrl_stat));
+	if (index) {
+		writel_bits_relaxed(OSD_BLEND_POSTBLD_SRC_MASK, 0,
+				    priv->io_base + _REG(OSD2_BLEND_SRC_CTRL));
+		writel_bits_relaxed(VIU_OSD_BLEND_DIN_EN(8), 0,
+				    priv->io_base + _REG(VIU_OSD_BLEND_CTRL));
+	}
+}
+
 static void meson_crtc_flush_osd(struct meson_drm *priv, unsigned int index)
 {
 	struct meson_osd_state *osd = &priv->viu.osd[index];
@@ -156,14 +170,7 @@ static void meson_crtc_flush_osd(struct meson_drm *priv, unsigned int index)
 	unsigned int i;
 
 	if (!osd->enabled) {
-		writel_bits_relaxed(OSD_ENABLE | OSD_BLK0_ENABLE, 0,
-				    priv->io_base + _REG(ctrl_stat));
-		if (index) {
-			writel_bits_relaxed(OSD_BLEND_POSTBLD_SRC_MASK, 0,
-					    priv->io_base + _REG(OSD2_BLEND_SRC_CTRL));
-			writel_bits_relaxed(VIU_OSD_BLEND_DIN_EN(8), 0,
-					    priv->io_base + _REG(VIU_OSD_BLEND_CTRL));
-		}
+		meson_crtc_disable_osd(priv, index);
 		return;
 	}
 
@@ -228,6 +235,34 @@ static void meson_crtc_send_pending_event(struct drm_crtc *crtc)
 	meson_crtc->event = NULL;
 }
 
+static void meson_crtc_reset_planes(struct drm_crtc *crtc, struct drm_atomic_commit *state)
+{
+	struct meson_drm *priv = to_meson_crtc(crtc)->priv;
+	bool active = crtc->state->active;
+	bool osd1, osd2, vd1;
+
+	/*
+	 * The HDMI bridge can request a modeset for HDR metadata alone.
+	 * Planes outside this commit won't get an atomic_update().
+	 */
+	osd1 = active && priv->viu.osd[0].enabled &&
+		!drm_atomic_get_new_plane_state(state, priv->primary_plane);
+	osd2 = active && priv->osd2_plane && priv->viu.osd[1].enabled &&
+		!drm_atomic_get_new_plane_state(state, priv->osd2_plane);
+	vd1 = active && priv->viu.vd1_enabled &&
+	       !drm_atomic_get_new_plane_state(state, priv->overlay_plane);
+
+	priv->viu.osd[0].enabled = osd1;
+	priv->viu.osd[0].commit = false;
+	if (priv->osd2_plane) {
+		meson_crtc_disable_osd(priv, 1);
+		priv->viu.osd[1].enabled = osd2;
+		priv->viu.osd[1].commit = false;
+	}
+	priv->viu.vd1_enabled = vd1;
+	priv->viu.vd1_commit = false;
+}
+
 static void meson_g12a_crtc_atomic_disable(struct drm_crtc *crtc,
 					   struct drm_atomic_commit *state)
 {
@@ -240,14 +275,7 @@ static void meson_g12a_crtc_atomic_disable(struct drm_crtc *crtc,
 	drm_crtc_vblank_off(crtc);
 
 	spin_lock_irqsave(&priv->drm->event_lock, flags);
-	priv->viu.osd[0].enabled = false;
-	priv->viu.osd[0].commit = false;
-	priv->viu.osd[1].enabled = false;
-	priv->viu.osd[1].commit = false;
-	meson_crtc_flush_osd(priv, 1);
-
-	priv->viu.vd1_enabled = false;
-	priv->viu.vd1_commit = false;
+	meson_crtc_reset_planes(crtc, state);
 	meson_crtc_send_pending_event(crtc);
 	spin_unlock_irqrestore(&priv->drm->event_lock, flags);
 
@@ -272,13 +300,7 @@ static void meson_crtc_atomic_disable(struct drm_crtc *crtc,
 	drm_crtc_vblank_off(crtc);
 
 	spin_lock_irqsave(&priv->drm->event_lock, flags);
-	priv->viu.osd[0].enabled = false;
-	priv->viu.osd[0].commit = false;
-	priv->viu.osd[1].enabled = false;
-	priv->viu.osd[1].commit = false;
-
-	priv->viu.vd1_enabled = false;
-	priv->viu.vd1_commit = false;
+	meson_crtc_reset_planes(crtc, state);
 
 	/* Disable VPP Postblend */
 	writel_bits_relaxed(VPP_OSD1_POSTBLEND | VPP_VD1_POSTBLEND |
@@ -301,15 +323,26 @@ static void meson_crtc_atomic_flush(struct drm_crtc *crtc,
 {
 	struct meson_crtc *meson_crtc = to_meson_crtc(crtc);
 	struct meson_drm *priv = meson_crtc->priv;
+	struct drm_crtc_state *old = drm_atomic_get_old_crtc_state(state, crtc);
 	unsigned long flags;
 
 	if (crtc->state->event)
 		WARN_ON(drm_crtc_vblank_get(crtc) != 0);
 
 	spin_lock_irqsave(&priv->drm->event_lock, flags);
+
+	/* A modeset may restore OSD1 without a plane update. */
+	if (priv->viu.osd[0].enabled &&
+	    (meson_vpu_is_compatible(priv, VPU_COMPATIBLE_GXM) ||
+	     meson_vpu_is_compatible(priv, VPU_COMPATIBLE_GXL)) &&
+	    (drm_atomic_crtc_needs_modeset(crtc->state) ||
+	     !(old->plane_mask & drm_plane_mask(priv->primary_plane))))
+		meson_viu_osd1_reset(priv);
+
 	priv->viu.osd[0].commit = priv->viu.osd[0].enabled;
 	if (priv->osd2_plane &&
-	    drm_atomic_get_new_plane_state(state, priv->osd2_plane))
+	    (drm_atomic_get_new_plane_state(state, priv->osd2_plane) ||
+	     (crtc->state->mode_changed && priv->viu.osd[1].enabled)))
 		priv->viu.osd[1].commit = true;
 	priv->viu.vd1_commit = priv->viu.vd1_enabled;
 	if (crtc->state->event) {

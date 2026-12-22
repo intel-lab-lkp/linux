@@ -69,7 +69,6 @@ struct meson_plane {
 	struct drm_plane base;
 	struct meson_drm *priv;
 	unsigned int index;
-	bool enabled;
 };
 #define to_meson_plane(x) container_of(x, struct meson_plane, base)
 
@@ -444,15 +443,6 @@ static void meson_plane_atomic_update(struct drm_plane *plane,
 				meson_g12a_afbcd_line_stride(priv);
 	}
 
-	if (!index && !meson_plane->enabled) {
-		/* Reset OSD1 before enabling it on GXL+ SoCs */
-		if (meson_vpu_is_compatible(priv, VPU_COMPATIBLE_GXM) ||
-		    meson_vpu_is_compatible(priv, VPU_COMPATIBLE_GXL))
-			meson_viu_osd1_reset(priv);
-
-		meson_plane->enabled = true;
-	}
-
 	osd->enabled = true;
 
 	spin_unlock_irqrestore(&priv->drm->event_lock, flags);
@@ -466,7 +456,6 @@ static void meson_plane_atomic_disable(struct drm_plane *plane,
 	unsigned long flags;
 
 	spin_lock_irqsave(&priv->drm->event_lock, flags);
-	meson_plane->enabled = false;
 	priv->viu.osd[meson_plane->index].enabled = false;
 	priv->viu.osd[meson_plane->index].commit = false;
 	spin_unlock_irqrestore(&priv->drm->event_lock, flags);
