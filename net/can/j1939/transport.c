@@ -1037,6 +1037,11 @@ static int j1939_session_tx_cts(struct j1939_session *session)
 	if (ret < 0)
 		return ret;
 
+	session->pkt.tx_acked = session->pkt.rx;
+	session->pkt.last = session->pkt.rx + len;
+	session->pkt.tx = session->pkt.tx_acked;
+	session->last_cmd = dat[0];
+
 	if (len)
 		/* only mark cts done when len is set */
 		session->last_txcmd = dat[0];
@@ -1576,6 +1581,13 @@ j1939_xtp_rx_cts_one(struct j1939_session *session, struct sk_buff *skb)
 	if (j1939_session_aborted(session))
 		goto out_unlock;
 
+	if (!session->transmission) {
+		/* T2 runs from the time our CTS was on the bus */
+		if (session->last_cmd == dat[0])
+			j1939_tp_set_rxtimeout(session, 1250);
+		goto out_unlock;
+	}
+
 	netdev_dbg(session->priv->ndev, "%s: 0x%p\n", __func__, session);
 
 	if (session->last_cmd == dat[0]) {
@@ -1606,13 +1618,10 @@ j1939_xtp_rx_cts_one(struct j1939_session *session, struct sk_buff *skb)
 	session->last_cmd = dat[0];
 	if (dat[1]) {
 		j1939_tp_set_rxtimeout(session, 1250);
-		if (session->transmission) {
-			if (session->pkt.tx_acked)
-				j1939_sk_errqueue(session,
-						  J1939_ERRQUEUE_TX_SCHED);
-			j1939_session_txtimer_cancel(session);
-			j1939_session_txtimer_start(session, 0);
-		}
+		if (session->pkt.tx_acked)
+			j1939_sk_errqueue(session, J1939_ERRQUEUE_TX_SCHED);
+		j1939_session_txtimer_cancel(session);
+		j1939_session_txtimer_start(session, 0);
 	} else {
 		/* CTS(0) */
 		j1939_tp_set_rxtimeout(session, 550);
