@@ -247,6 +247,12 @@ static void mxc_isi_m2m_vb2_buffer_queue(struct vb2_buffer *vb2)
 	v4l2_m2m_buf_queue(ctx->fh.m2m_ctx, vbuf);
 }
 
+static bool
+mxc_isi_m2m_hflip_supported(const struct mxc_isi_m2m_ctx_queue_data *cap)
+{
+	return cap->info->hsub < 2 || !(cap->format.width & 1);
+}
+
 static int mxc_isi_m2m_vb2_prepare_streaming(struct vb2_queue *q)
 {
 	struct mxc_isi_m2m_ctx *ctx = vb2_get_drv_priv(q);
@@ -257,6 +263,15 @@ static int mxc_isi_m2m_vb2_prepare_streaming(struct vb2_queue *q)
 	struct mxc_isi_m2m *m2m = ctx->m2m;
 	bool bypass;
 	int ret;
+
+	if (!mxc_isi_m2m_hflip_supported(&ctx->queues.cap) &&
+	    v4l2_ctrl_g_ctrl(v4l2_ctrl_find(&ctx->ctrls.handler,
+					    V4L2_CID_HFLIP))) {
+		dev_dbg(m2m->isi->dev,
+			"horizontal flip requires an even width for %p4cc\n",
+			&cap_pix->pixelformat);
+		return -EINVAL;
+	}
 
 	guard(mutex)(&m2m->lock);
 
@@ -442,6 +457,10 @@ static int mxc_isi_m2m_ctx_s_ctrl(struct v4l2_ctrl *ctrl)
 
 	switch (ctrl->id) {
 	case V4L2_CID_HFLIP:
+		if (ctrl->val && !mxc_isi_m2m_hflip_supported(&ctx->queues.cap) &&
+		    vb2_is_busy(v4l2_m2m_get_dst_vq(ctx->fh.m2m_ctx)))
+			return -EINVAL;
+
 		ctx->ctrls.hflip = ctrl->val;
 		break;
 
