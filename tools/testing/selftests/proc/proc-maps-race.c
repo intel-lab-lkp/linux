@@ -608,7 +608,7 @@ static bool capture_mod_pattern(FIXTURE_DATA(proc_maps_race) *self,
 		return false;
 
 	/*
-	 * The content of these lines after modify+resore should be the same
+	 * The content of these lines after modify+restore should be the same
 	 * as the original.
 	 */
 	return strcmp(restored_last_line->text, self->last_line.text) == 0 &&
@@ -942,7 +942,7 @@ TEST_F(proc_maps_race, test_maps_tearing_from_split)
 		first_line_changed = strcmp(new_first_line.text, self->first_line.text) != 0;
 		ASSERT_EQ(last_line_changed, first_line_changed);
 		if (self->maps_file == MAPS) {
-			/* Check if PROCMAP_QUERY ioclt() finds the right VMA */
+			/* Check if PROCMAP_QUERY ioctl() finds the right VMA */
 			ASSERT_TRUE(query_addr_at(self->maps_fd, mod_info->addr + self->page_size,
 						  &vma_start, &vma_end));
 			/*
@@ -965,7 +965,7 @@ TEST_F(proc_maps_race, test_maps_tearing_from_split)
 	} while (end_ts.tv_sec - start_ts.tv_sec < self->duration_sec);
 	end_test_loop(self->verbose);
 
-	/* Signal the modifyer thread to stop and wait until it exits */
+	/* Signal the modifier thread to stop and wait until it exits */
 	signal_state(mod_info, TEST_DONE);
 }
 
@@ -1033,7 +1033,7 @@ TEST_F(proc_maps_race, test_maps_tearing_from_resize)
 					"Expand result invalid", self));
 		}
 		if (self->maps_file == MAPS) {
-			/* Check if PROCMAP_QUERY ioclt() finds the right VMA */
+			/* Check if PROCMAP_QUERY ioctl() finds the right VMA */
 			ASSERT_TRUE(query_addr_at(self->maps_fd, mod_info->addr,
 						  &vma_start, &vma_end));
 			/*
@@ -1054,7 +1054,7 @@ TEST_F(proc_maps_race, test_maps_tearing_from_resize)
 	} while (end_ts.tv_sec - start_ts.tv_sec < self->duration_sec);
 	end_test_loop(self->verbose);
 
-	/* Signal the modifyer thread to stop and wait until it exits */
+	/* Signal the modifier thread to stop and wait until it exits */
 	signal_state(mod_info, TEST_DONE);
 }
 
@@ -1122,7 +1122,7 @@ TEST_F(proc_maps_race, test_maps_tearing_from_remap)
 					"Remap restore result invalid", self));
 		}
 		if (self->maps_file == MAPS) {
-			/* Check if PROCMAP_QUERY ioclt() finds the right VMA */
+			/* Check if PROCMAP_QUERY ioctl() finds the right VMA */
 			ASSERT_TRUE(query_addr_at(self->maps_fd, mod_info->addr + self->page_size,
 						  &vma_start, &vma_end));
 			/*
@@ -1145,7 +1145,7 @@ TEST_F(proc_maps_race, test_maps_tearing_from_remap)
 	} while (end_ts.tv_sec - start_ts.tv_sec < self->duration_sec);
 	end_test_loop(self->verbose);
 
-	/* Signal the modifyer thread to stop and wait until it exits */
+	/* Signal the modifier thread to stop and wait until it exits */
 	signal_state(mod_info, TEST_DONE);
 }
 

@@ -363,7 +363,7 @@ static const char *parse_u64(const char *p, const char *const end, uint64_t *rv)
 
 /*
  * There seems to be 2 types of valid output:
- * "0 A A B 0 0 0\n" for dynamic exeuctables,
+ * "0 A A B 0 0 0\n" for dynamic executables,
  * "0 0 0 B 0 0 0\n" for static executables.
  */
 static int test_proc_pid_statm(pid_t pid)
