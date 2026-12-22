@@ -7768,6 +7768,15 @@ static int kvm_check_and_inject_events(struct kvm_vcpu *vcpu,
 			vcpu->arch.smi_pending = false;
 			++vcpu->arch.smi_count;
 			enter_smm(vcpu);
+
+			/*
+			 * SMM entry blocks NMIs.  KVM allows two NMIs to be
+			 * pending while NMIs are unblocked, e.g. one in hardware
+			 * via vNMI and one in software, so trim them to what the
+			 * new blocking state allows; otherwise KVM would request
+			 * an NMI window with NMIs blocked.
+			 */
+			process_nmi(vcpu);
 			can_inject = false;
 		} else
 			kvm_x86_call(enable_smi_window)(vcpu);
