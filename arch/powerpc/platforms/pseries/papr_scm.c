@@ -1332,9 +1332,6 @@ static int handle_mce_ue(struct notifier_block *nb, unsigned long val,
 	if (evt->error_type != MCE_ERROR_TYPE_UE)
 		return NOTIFY_DONE;
 
-	if (list_empty(&papr_nd_regions))
-		return NOTIFY_DONE;
-
 	/*
 	 * The physical address obtained here is PAGE_SIZE aligned, so get the
 	 * exact address from the effective address
