@@ -4785,18 +4785,19 @@ int mas_empty_area_rev(struct ma_state *mas, unsigned long min,
 EXPORT_SYMBOL_GPL(mas_empty_area_rev);
 
 /*
- * mte_dead_leaves() - Mark all leaves of a node as dead.
+ * mte_dead_leaves() - Mark all leaves of a node as dead, or untag for freeing.
  * @enode: the encoded node
  * @mt: the maple tree
  * @slots: Pointer to the slot array
+ * @free: true if freeing immediately without RCU
  *
  * Must hold the write lock.
  *
- * Return: The number of leaves marked as dead.
+ * Return: The number of leaves in @slots.
  */
 static inline
 unsigned char mte_dead_leaves(struct maple_enode *enode, struct maple_tree *mt,
-			      void __rcu **slots)
+			      void __rcu **slots, bool free)
 {
 	struct maple_node *node;
 	enum maple_type type;
@@ -4810,6 +4811,11 @@ unsigned char mte_dead_leaves(struct maple_enode *enode, struct maple_tree *mt,
 		/* Use both node and type to catch LE & BE metadata */
 		if (!node || !type)
 			break;
+
+		if (free) {
+			RCU_INIT_POINTER(slots[offset], node);
+			continue;
+		}
 
 		mte_set_node_dead(entry);
 		node->type = type;
@@ -4905,7 +4911,7 @@ static inline void __rcu **mte_destroy_descend(struct maple_enode **enode,
 		type = mte_node_type(*enode);
 		slots = ma_slots(node, type);
 		next = mt_slot_locked(mt, slots, next_offset);
-		if ((mte_dead_node(next)))
+		if (!mte_is_leaf(next) && mte_dead_node(next))
 			next = mt_slot_locked(mt, slots, ++next_offset);
 
 		mte_set_node_dead(*enode);
@@ -4926,10 +4932,13 @@ static void mt_destroy_walk(struct maple_enode *enode, struct maple_tree *mt,
 	void __rcu **slots;
 	struct maple_node *node = mte_to_node(enode);
 	struct maple_enode *start;
+	unsigned char len;
 
 	if (mte_is_leaf(enode)) {
-		mte_set_node_dead(enode);
-		node->type = mte_node_type(enode);
+		if (!free) {
+			mte_set_node_dead(enode);
+			node->type = mte_node_type(enode);
+		}
 		goto free_leaf;
 	}
 
@@ -4941,9 +4950,11 @@ static void mt_destroy_walk(struct maple_enode *enode, struct maple_tree *mt,
 		unsigned char offset;
 		struct maple_enode *parent, *tmp;
 
-		node->slot_len = mte_dead_leaves(enode, mt, slots);
+		len = mte_dead_leaves(enode, mt, slots, free);
 		if (free)
-			mt_free_bulk(node->slot_len, slots);
+			mt_free_bulk(len, slots);
+		else
+			node->slot_len = len;
 		offset = node->parent_slot + 1;
 		enode = node->piv_parent;
 		if (mte_to_node(enode) == node)
@@ -4965,9 +4976,11 @@ next:
 	} while (start != enode);
 
 	node = mte_to_node(enode);
-	node->slot_len = mte_dead_leaves(enode, mt, slots);
+	len = mte_dead_leaves(enode, mt, slots, free);
 	if (free)
-		mt_free_bulk(node->slot_len, slots);
+		mt_free_bulk(len, slots);
+	else
+		node->slot_len = len;
 
 free_leaf:
 	if (free)
