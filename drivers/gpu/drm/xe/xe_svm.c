@@ -327,6 +327,7 @@ static int __xe_svm_garbage_collector(struct xe_vm *vm,
 			drm_gpusvm_range_put(&range->base);
 			return PTR_ERR(fence);
 		}
+		dma_fence_wait(fence, false);
 		dma_fence_put(fence);
 
 		drm_gpusvm_unmap_pages(&vm->svm.gpusvm, &range->pages,
