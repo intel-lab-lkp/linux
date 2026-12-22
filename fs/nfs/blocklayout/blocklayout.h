@@ -50,6 +50,15 @@ struct pnfs_block_dev;
 #define PNFS_BLOCK_MAX_DEVICES	64
 
 /*
+ * Upper caps for volume nesting depth and recursive volume parse budget
+ * to bound kernel stack usage and prevent exponential expansion when
+ * compound volumes share child references.
+ * Not actually limited by the protocol.
+ */
+#define PNFS_BLOCK_MAX_DEPTH	8
+#define PNFS_BLOCK_MAX_VOLUMES	256
+
+/*
  * Random upper cap for the uuid length to avoid unbounded allocation.
  * Not actually limited by the protocol.
  */
