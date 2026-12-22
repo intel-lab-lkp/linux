@@ -1288,7 +1288,7 @@ static bool __read_mostly force_minimum_loglevel;
 
 static void clear_force_minimum_loglevel(void)
 {
-	force_minimum_loglevel = false;
+	WRITE_ONCE(force_minimum_loglevel, false);
 }
 
 static bool suppress_message_printing(int level)
@@ -1299,10 +1299,10 @@ static bool suppress_message_printing(int level)
 	if (unlikely(ignore_loglevel))
 		return false;
 
-	if (unlikely(force_minimum_loglevel))
-		check_console_loglevel = minimum_console_loglevel;
+	if (unlikely(READ_ONCE(force_minimum_loglevel)))
+		check_console_loglevel = READ_ONCE(minimum_console_loglevel);
 	else
-		check_console_loglevel = console_loglevel;
+		check_console_loglevel = READ_ONCE(console_loglevel);
 
 	return level >= check_console_loglevel;
 }
@@ -1799,21 +1799,25 @@ int do_syslog(int type, char __user *buf, int len, int source)
 		break;
 	/* Disable logging to console */
 	case SYSLOG_ACTION_CONSOLE_OFF:
-		force_minimum_loglevel = true;
+		WRITE_ONCE(force_minimum_loglevel, true);
 		break;
 	/* Enable logging to console */
 	case SYSLOG_ACTION_CONSOLE_ON:
 		clear_force_minimum_loglevel();
 		break;
 	/* Set level of messages printed to console */
-	case SYSLOG_ACTION_CONSOLE_LEVEL:
+	case SYSLOG_ACTION_CONSOLE_LEVEL: {
+		int min_loglevel;
+
 		if (len < 1 || len > 8)
 			return -EINVAL;
-		if (len < minimum_console_loglevel)
-			len = minimum_console_loglevel;
+		min_loglevel = READ_ONCE(minimum_console_loglevel);
+		if (len < min_loglevel)
+			len = min_loglevel;
 		/* Implicitly re-enable logging to console */
 		set_console_loglevel_force(len);
 		break;
+	}
 	/* Number of chars in the log buffer */
 	case SYSLOG_ACTION_SIZE_UNREAD:
 		mutex_lock(&syslog_lock);
@@ -1873,12 +1877,13 @@ int printk_sysctl_set_loglvl(const struct ctl_table *table, int write,
 	int err;
 
 	if (!write) {
-		if (force_minimum_loglevel) {
+		if (READ_ONCE(force_minimum_loglevel)) {
+			int min_loglevel = READ_ONCE(minimum_console_loglevel);
 			int val[ARRAY_SIZE(console_printk)] = {
-				minimum_console_loglevel,
-				default_message_loglevel,
-				minimum_console_loglevel,
-				default_console_loglevel,
+				min_loglevel,
+				READ_ONCE(default_message_loglevel),
+				min_loglevel,
+				READ_ONCE(default_console_loglevel),
 			};
 			const struct ctl_table tmp = {
 				.data = val,
@@ -2828,13 +2833,13 @@ static bool printk_console_no_auto_verbose;
  */
 void set_console_loglevel_force(int level)
 {
-	console_loglevel = level;
+	WRITE_ONCE(console_loglevel, level);
 	clear_force_minimum_loglevel();
 }
 
 void console_verbose(void)
 {
-	if (console_loglevel && !printk_console_no_auto_verbose)
+	if (READ_ONCE(console_loglevel) && !printk_console_no_auto_verbose)
 		set_console_loglevel_force(CONSOLE_LOGLEVEL_MOTORMOUTH);
 }
 EXPORT_SYMBOL_GPL(console_verbose);
