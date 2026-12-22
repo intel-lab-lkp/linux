@@ -2627,10 +2627,13 @@ static int megasas_get_ld_vf_affiliation_12(struct megasas_instance *instance,
 	}
 out:
 	if (doscan) {
+		u32 copy_sz = min_t(u32, new_affiliation->size,
+				(MAX_LOGICAL_DRIVES + 1) *
+				sizeof(struct MR_LD_VF_AFFILIATION));
+
 		dev_warn(&instance->pdev->dev, "SR-IOV: Got new LD/VF "
 		       "affiliation for scsi%d\n", instance->host->host_no);
-		memcpy(instance->vf_affiliation, new_affiliation,
-		       new_affiliation->size);
+		memcpy(instance->vf_affiliation, new_affiliation, copy_sz);
 		retval = 1;
 	}
 
