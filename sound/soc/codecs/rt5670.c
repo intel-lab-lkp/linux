@@ -2761,6 +2761,7 @@ static void rt5670_remove(struct snd_soc_component *component)
 
 	regmap_write(rt5670->regmap, RT5670_RESET, 0);
 	snd_soc_jack_free_gpios(rt5670->jack, 1, &rt5670->hp_gpio);
+	rt5670->hp_gpio.desc = NULL;
 }
 
 #ifdef CONFIG_PM
