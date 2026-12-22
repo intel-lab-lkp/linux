@@ -229,14 +229,16 @@ out_lclean_unres:
 out_lclean_unref:
 		radeon_bo_unref(&gtt_obj[i]);
 out_lclean:
-		for (--i; i >= 0; --i) {
-			radeon_bo_unpin(gtt_obj[i]);
-			radeon_bo_unreserve(gtt_obj[i]);
-			radeon_bo_unref(&gtt_obj[i]);
-		}
 		if (fence && !IS_ERR(fence))
 			radeon_fence_unref(&fence);
 		break;
+	}
+
+	/* The objects before i are still reserved and pinned. */
+	while (--i >= 0) {
+		radeon_bo_unpin(gtt_obj[i]);
+		radeon_bo_unreserve(gtt_obj[i]);
+		radeon_bo_unref(&gtt_obj[i]);
 	}
 
 	radeon_bo_unpin(vram_obj);
