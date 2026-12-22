@@ -1108,14 +1108,14 @@ static unsigned int smb_parent_derived_rights(struct ksmbd_conn *conn,
 					      bool authenticated,
 					      unsigned int want);
 
-int smb_check_perm_dacl(struct ksmbd_conn *conn, const struct path *path,
-			__le32 *pdaccess, __le32 raw_daccess, int uid,
-			bool authenticated, bool strict)
+static int smb_check_perm_sd(struct ksmbd_conn *conn, const struct path *path,
+			     const struct ksmbd_sd *sd, __le32 *pdaccess,
+			     __le32 raw_daccess, int uid, bool authenticated,
+			     bool strict)
 {
 	const struct mnt_idmap *idmap = mnt_idmap(path->mnt);
-	struct ksmbd_sd *sd = NULL;
 	struct posix_acl *posix_acls;
-	int rc;
+	int rc = 0;
 	struct smb_sid sid;
 	int requested = le32_to_cpu(*pdaccess & ~FILE_MAXIMAL_ACCESS_LE);
 	int granted = requested;
@@ -1140,15 +1140,6 @@ int smb_check_perm_dacl(struct ksmbd_conn *conn, const struct path *path,
 	vfsuid_t vfsuid;
 
 	ksmbd_debug(SMB, "check permission using windows acl\n");
-	rc = ksmbd_vfs_get_sd_xattr(conn, idmap, path->dentry, &sd);
-	if (rc) {
-		if (smb_no_stored_sd(rc))
-			rc = 0;
-		else if (rc != -ENOMEM)
-			rc = -EACCES;
-		goto err_out;
-	}
-
 	if (sd->dacl != KSMBD_ACL_PRESENT)
 		goto err_out;
 
@@ -1415,8 +1406,47 @@ check_access_bits:
 
 	*pdaccess = cpu_to_le32(granted);
 err_out:
+	return rc;
+}
+
+/*
+ * Check @needed, if it is not zero, and *@pdaccess against one copy of the
+ * stored DACL. @needed is not added to *@pdaccess.
+ */
+int smb_check_open_dacl(struct ksmbd_conn *conn, const struct path *path,
+			__le32 *pdaccess, __le32 raw_daccess, __le32 needed,
+			int uid, bool authenticated, bool strict)
+{
+	struct ksmbd_sd *sd = NULL;
+	int rc;
+
+	rc = ksmbd_vfs_get_sd_xattr(conn, mnt_idmap(path->mnt), path->dentry,
+				    &sd);
+	if (rc) {
+		if (smb_no_stored_sd(rc))
+			rc = 0;
+		else if (rc != -ENOMEM)
+			rc = -EACCES;
+		goto out;
+	}
+
+	if (needed)
+		rc = smb_check_perm_sd(conn, path, sd, &needed, needed, uid,
+				       authenticated, strict);
+	if (!rc)
+		rc = smb_check_perm_sd(conn, path, sd, pdaccess, raw_daccess,
+				       uid, authenticated, strict);
+out:
 	kvfree(sd);
 	return rc;
+}
+
+int smb_check_perm_dacl(struct ksmbd_conn *conn, const struct path *path,
+			__le32 *pdaccess, __le32 raw_daccess, int uid,
+			bool authenticated, bool strict)
+{
+	return smb_check_open_dacl(conn, path, pdaccess, raw_daccess, 0, uid,
+				   authenticated, strict);
 }
 EXPORT_SYMBOL_IF_KUNIT(smb_check_perm_dacl);
 

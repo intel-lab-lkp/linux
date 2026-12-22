@@ -4728,7 +4728,7 @@ int smb2_open(struct ksmbd_work *work)
 	int share_ret, need_truncate = 0;
 	u64 time, alloc_size = 0;
 	umode_t posix_mode = 0;
-	__le32 daccess, maximal_access = 0, file_attrs = 0;
+	__le32 daccess, maximal_access = 0, file_attrs = 0, needed = 0;
 	u32 dos_attr;
 	int iov_len = 0;
 
@@ -5253,9 +5253,28 @@ resolve_path:
 		goto err_out;
 	}
 
+	/*
+	 * An overwrite needs FILE_WRITE_DATA even if the client did not ask
+	 * for it (MS-FSA 2.1.5.1.2). So does a supersede here, which ksmbd
+	 * implements by truncating, although MS-FSA requires DELETE for it.
+	 * The handle does not get the extra right.
+	 */
+	if (!stream_name && file_present && overwrite)
+		needed = FILE_WRITE_DATA_LE;
+
+	/* The check below is skipped for delete-on-close */
+	if (needed && req->CreateOptions & FILE_DELETE_ON_CLOSE_LE) {
+		rc = smb_check_perm_dacl(conn, &path, &needed, needed,
+					 sess->user->uid,
+					 ksmbd_user_authenticated(sess->user),
+					 false);
+		if (rc)
+			goto err_out;
+	}
+
 	if (file_present && !(req->CreateOptions & FILE_DELETE_ON_CLOSE_LE)) {
-		rc = smb_check_perm_dacl(conn, &path, &daccess,
-					 req->DesiredAccess,
+		rc = smb_check_open_dacl(conn, &path, &daccess,
+					 req->DesiredAccess, needed,
 					 sess->user->uid,
 					 ksmbd_user_authenticated(sess->user), false);
 		if (rc)

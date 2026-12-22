@@ -102,6 +102,9 @@ static inline bool smb_no_stored_sd(int rc)
 	return rc == -ENODATA || rc == -EOPNOTSUPP || rc == -EINVAL;
 }
 
+int smb_check_open_dacl(struct ksmbd_conn *conn, const struct path *path,
+			__le32 *pdaccess, __le32 raw_daccess, __le32 needed,
+			int uid, bool authenticated, bool strict);
 int smb_check_perm_dacl(struct ksmbd_conn *conn, const struct path *path,
 			__le32 *pdaccess, __le32 raw_daccess, int uid,
 			bool authenticated, bool strict);
