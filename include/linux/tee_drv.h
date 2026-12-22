@@ -216,6 +216,23 @@ tee_client_open_context(struct tee_context *start,
 			const void *data, struct tee_ioctl_version_data *vers);
 
 /**
+ * tee_find_device() - Find a TEE device matching a predicate
+ * @match: function to check TEE device version/capabilities
+ *
+ * This function searches the TEE class and returns the first TEE device for
+ * which @match() returns true.
+ *
+ * On success, the returned device has an active reference from
+ * class_find_device(). The caller must drop that reference with
+ * put_device(&teedev->dev) when the device is no longer needed.
+ *
+ * Returns a pointer to a matching struct tee_device, or %NULL if none is
+ * found.
+ */
+struct tee_device *
+tee_find_device(int (*match)(struct tee_ioctl_version_data *, const void *));
+
+/**
  * tee_client_close_context() - Close a TEE context
  * @ctx:	TEE context to close
  *

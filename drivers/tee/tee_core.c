@@ -1354,6 +1354,24 @@ tee_client_open_context(struct tee_context *start,
 }
 EXPORT_SYMBOL_GPL(tee_client_open_context);
 
+struct tee_device *tee_find_device(int (*match)(struct tee_ioctl_version_data *,
+						const void *))
+{
+	struct tee_ioctl_version_data v;
+	struct match_dev_data match_data = { &v, NULL, match };
+	struct device *dev;
+
+	if (!match)
+		return NULL;
+
+	dev = class_find_device(&tee_class, NULL, &match_data, match_dev);
+	if (!dev)
+		return NULL;
+
+	return container_of(dev, struct tee_device, dev);
+}
+EXPORT_SYMBOL_GPL(tee_find_device);
+
 void tee_client_close_context(struct tee_context *ctx)
 {
 	teedev_close_context(ctx);
