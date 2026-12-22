@@ -2392,7 +2392,8 @@ static void intel_psr_disable_locked(struct intel_dp *intel_dp)
 	if (intel_dp_is_edp(intel_dp))
 		intel_snps_phy_update_psr_power_state(&dp_to_dig_port(intel_dp)->base, false);
 
-	if (intel_dp->psr.panel_replay_enabled && intel_dp_is_edp(intel_dp))
+	/* DP Panel Replay may use ALPM as well, see intel_psr_needs_alpm() */
+	if (intel_dp->psr.panel_replay_enabled)
 		intel_alpm_disable(intel_dp);
 
 	/* Disable PSR on Sink */
@@ -4705,14 +4706,33 @@ void intel_psr_connector_debugfs_add(struct intel_connector *connector)
 				    connector, &i915_psr_status_fops);
 }
 
+/*
+ * Whether the final PSR/Panel Replay configuration uses ALPM. To be called
+ * after intel_psr_compute_config_late().
+ */
 bool intel_psr_needs_alpm(struct intel_dp *intel_dp, const struct intel_crtc_state *crtc_state)
 {
+	int wake_lines = crtc_state->alpm_state.aux_less_wake_lines;
+
+	if (!crtc_state->has_psr)
+		return false;
+
 	/*
 	 * eDP Panel Replay uses always ALPM
 	 * PSR2 uses ALPM but PSR1 doesn't
 	 */
-	return intel_dp_is_edp(intel_dp) && (crtc_state->has_sel_update ||
-					     crtc_state->has_panel_replay);
+	if (intel_dp_is_edp(intel_dp))
+		return crtc_state->has_sel_update || crtc_state->has_panel_replay;
+
+	/*
+	 * ALPM is optional for DP Panel Replay. Use it only if AUX-less ALPM
+	 * is possible and its wake time fits into vblank.
+	 */
+	return crtc_state->has_panel_replay &&
+	       crtc_state->alpm_state.aux_less_possible &&
+	       _wake_lines_fit_into_vblank(crtc_state,
+					   intel_crtc_vblank_length(crtc_state),
+					   wake_lines);
 }
 
 bool intel_psr_needs_alpm_aux_less(struct intel_dp *intel_dp,
@@ -4730,7 +4750,7 @@ void intel_psr_compute_config_late(struct intel_dp *intel_dp,
 
 	if (intel_psr_needs_alpm_aux_less(intel_dp, crtc_state))
 		wake_lines = crtc_state->alpm_state.aux_less_wake_lines;
-	else if (intel_psr_needs_alpm(intel_dp, crtc_state))
+	else if (intel_dp_is_edp(intel_dp) && crtc_state->has_sel_update)
 		wake_lines = DISPLAY_VER(display) < 20 ?
 			     psr2_block_count_lines(crtc_state->alpm_state.io_wake_lines,
 						    crtc_state->alpm_state.fast_wake_lines) :
@@ -4782,15 +4802,18 @@ void intel_psr_compute_config_late(struct intel_dp *intel_dp,
 int intel_psr_min_guardband(struct intel_crtc_state *crtc_state)
 {
 	struct intel_display *display = to_intel_display(crtc_state);
+	bool is_edp = intel_crtc_has_type(crtc_state, INTEL_OUTPUT_EDP);
 	int psr_min_guardband;
 	int wake_lines;
 
-	if (!intel_crtc_has_type(crtc_state, INTEL_OUTPUT_EDP))
-		return 0;
-
-	if (crtc_state->has_panel_replay)
+	/*
+	 * ALPM is optional for DP Panel Replay. Reserve the AUX-less wake
+	 * lines if AUX-less ALPM is possible, so that ALPM can be used.
+	 */
+	if (crtc_state->has_panel_replay &&
+	    (is_edp || crtc_state->alpm_state.aux_less_possible))
 		wake_lines = crtc_state->alpm_state.aux_less_wake_lines;
-	else if (crtc_state->has_sel_update)
+	else if (is_edp && crtc_state->has_sel_update)
 		wake_lines = DISPLAY_VER(display) < 20 ?
 			     psr2_block_count_lines(crtc_state->alpm_state.io_wake_lines,
 						    crtc_state->alpm_state.fast_wake_lines) :
