@@ -373,19 +373,17 @@ void ksmbd_conn_try_dequeue_request(struct ksmbd_work *work)
 	struct ksmbd_conn *conn = work->conn;
 
 	atomic_dec(&conn->req_running);
-	if (waitqueue_active(&conn->req_running_q))
-		wake_up(&conn->req_running_q);
 
 	if (list_empty(&work->request_entry) &&
 	    list_empty(&work->async_request_entry))
-		return;
+		goto wake;
 
 	spin_lock(&conn->request_lock);
 	list_del_init(&work->request_entry);
 	spin_unlock(&conn->request_lock);
 	if (work->asynchronous)
 		release_async_work(work);
-
+wake:
 	wake_up_all(&conn->req_running_q);
 }
 
