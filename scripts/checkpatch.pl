@@ -528,35 +528,37 @@ our $InitAttributeInit = qr{$InitAttributePrefix(?:init\b)};
 our $InitAttribute = qr{$InitAttributeData|$InitAttributeConst|$InitAttributeInit};
 
 # Notes to $Attribute:
-# We need \b after 'init' otherwise 'initconst' will cause a false positive in a check
+# We need \b after bare attribute names to avoid matching identifier prefixes.
 our $Attribute	= qr{
-			const|
-			volatile|
-			__percpu|
-			__nocast|
-			__safe|
-			__bitwise|
-			__packed__|
-			__packed2__|
-			__naked|
-			__maybe_unused|
-			__always_unused|
-			__noreturn|
-			__used|
-			__cold|
-			__pure|
-			__noclone|
-			__deprecated|
-			__read_mostly|
-			__ro_after_init|
-			__kprobes|
-			$InitAttribute|
+			(?:
+				const|
+				volatile|
+				__percpu|
+				__nocast|
+				__safe|
+				__bitwise|
+				__packed__|
+				__packed2__|
+				__naked|
+				__maybe_unused|
+				__always_unused|
+				__noreturn|
+				__used|
+				__cold|
+				__pure|
+				__noclone|
+				__deprecated|
+				__read_mostly|
+				__ro_after_init|
+				__kprobes|
+				$InitAttribute|
+				____cacheline_aligned|
+				____cacheline_aligned_in_smp|
+				____cacheline_internodealigned_in_smp|
+				__weak|
+				__must_init
+			)\b|
 			__aligned\s*\(.*\)|
-			____cacheline_aligned|
-			____cacheline_aligned_in_smp|
-			____cacheline_internodealigned_in_smp|
-			__weak|
-			__must_init|
 			__alloc_size\s*\(\s*\d+\s*(?:,\s*\d+\s*)?\)
 		  }x;
 our $Modifier;
