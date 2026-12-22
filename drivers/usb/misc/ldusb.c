@@ -466,9 +466,15 @@ static ssize_t ld_usb_read(struct file *file, char __user *buffer, size_t count,
 			retval = -EAGAIN;
 			goto unlock_exit;
 		}
-		retval = wait_event_interruptible(dev->read_wait, dev->interrupt_in_done);
+		retval = wait_event_interruptible(dev->read_wait,
+						  dev->interrupt_in_done ||
+						  dev->disconnected);
 		if (retval < 0)
 			goto unlock_exit;
+		if (dev->disconnected) {
+			retval = -ENODEV;
+			goto unlock_exit;
+		}
 
 		spin_lock_irq(&dev->rbsl);
 	}
@@ -761,12 +767,17 @@ static void ld_usb_disconnect(struct usb_interface *intf)
 	/* give back our minor */
 	usb_deregister_dev(intf, &ld_usb_class);
 
+	/*
+	 * A blocked reader sleeps with dev->mutex held until it sees this,
+	 * so set it and wake the reader up before taking the mutex.
+	 */
+	dev->disconnected = 1;
+	wake_up_interruptible_all(&dev->read_wait);
+
 	usb_poison_urb(dev->interrupt_in_urb);
 	usb_poison_urb(dev->interrupt_out_urb);
 
 	mutex_lock(&dev->mutex);
-
-	dev->disconnected = 1;
 
 	if (dev->open_count) {
 		/* wake up pollers */
