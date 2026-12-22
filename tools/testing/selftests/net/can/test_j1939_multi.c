@@ -91,6 +91,10 @@ static_assert(!J1939_IS_PDU1(PGN_DATA) && PGN_DATA <= J1939_PGN_MAX,
  * kernel's ETP block (pkt.block, applied in j1939_session_tx_cts()).
  */
 #define ETP_CTS_MAX_PKTS	UINT8_MAX
+/* a DPO block shorter than the ETP_CTS_MAX_PKTS block the kernel asks for */
+#define ETP_DPO_SHORT_PKTS	16U
+static_assert(ETP_DPO_SHORT_PKTS < ETP_CTS_MAX_PKTS,
+	      "a short DPO block must be shorter than the ETP.CTS block");
 /* TP and ETP packet numbers start at 1 */
 #define TP_FIRST_PKT		1
 /* TP counts DT sequence numbers from the start of the message */
@@ -367,9 +371,11 @@ static bool tp_serve_cts_ok(int raw, const uint8_t *payload, size_t size,
 /*
  * Answer each ETP.CTS from the kernel with a DPO and the block's DT frames,
  * until all size bytes of payload are delivered. Each ETP.CTS must ask
- * for a full block of ETP_CTS_MAX_PKTS packets, or for the rest.
+ * for a full block of ETP_CTS_MAX_PKTS packets, or for the rest. Each DPO
+ * block holds at most dpo_pkts_max of the packets the ETP.CTS asked for.
  */
-static bool etp_rx_serve_cts_ok(int raw, const uint8_t *payload, size_t size)
+static bool etp_rx_serve_cts_ok(int raw, const uint8_t *payload, size_t size,
+				unsigned int dpo_pkts_max)
 {
 	uint8_t dat[CAN_MAX_DLEN];
 	struct can_frame frame;
@@ -392,6 +398,9 @@ static bool etp_rx_serve_cts_ok(int raw, const uint8_t *payload, size_t size)
 		if (!cts_accept_ok(cts_pkts, next, sent, num_pkts,
 				   ETP_CTS_MAX_PKTS))
 			return false;
+
+		if (cts_pkts > dpo_pkts_max)
+			cts_pkts = dpo_pkts_max;
 
 		cm_dat_init(dat, ETP_CMD_DPO);
 		dat[ETP_DPO_PKTS_OFF] = cts_pkts;
@@ -763,35 +772,65 @@ TEST_F(j1939_multi, tp_tx_rts_cts_timeout)
 }
 
 /*
+ * ETP RX round trip against the raw peer: raw sends an ETP RTS and answers
+ * each ETP.CTS with a DPO and at most dpo_pkts_max DT frames, then the J1939
+ * socket must get the exact message. Returns the kernel's EOMA via
+ * *eoma_out.
+ */
+static bool etp_rx_roundtrip_ok(FIXTURE_DATA(j1939_multi) *self,
+				unsigned int dpo_pkts_max,
+				struct can_frame *eoma_out)
+{
+	static uint8_t payload[ETP_SIZE];
+
+	fill_pattern(payload, sizeof(payload));
+
+	self->j1939 = j1939_open(self->ifindex, SA_LOCAL, PGN_DATA);
+	if (self->j1939 < 0)
+		return false;
+
+	if (!etp_rx_send_rts_ok(self->raw))
+		return false;
+
+	if (!etp_rx_serve_cts_ok(self->raw, payload, sizeof(payload),
+				 dpo_pkts_max))
+		return false;
+
+	if (!recv_kernel_cm_ok(self->raw, ETP_CM, ETP_CMD_EOMA, eoma_out,
+			       J1939_RECV_TIMEOUT_MS))
+		return false;
+
+	return recv_verify_ok(self->j1939, payload, sizeof(payload),
+			      J1939_RECV_TIMEOUT_MS);
+}
+
+/*
  * ETP RX: the CAN_RAW peer transmits an ETP message to the J1939 socket.
  * The kernel requests blocks with ETP.CTS; raw answers each with a DPO and
  * the block's DT frames. The payload spans several ETP.CTS blocks.
  */
 TEST_F(j1939_multi, etp_rx_from_raw)
 {
-	static uint8_t payload[ETP_SIZE];
-	uint8_t dat[CAN_MAX_DLEN];
 	struct can_frame frame;
 
-	fill_pattern(payload, sizeof(payload));
-
-	self->j1939 = j1939_open(self->ifindex, SA_LOCAL, PGN_DATA);
-	ASSERT_GE(self->j1939, 0);
-
-	cm_dat_init(dat, ETP_CMD_RTS);
-	put_le32(&dat[ETP_RTS_SIZE_OFF], ETP_SIZE);
-	ASSERT_TRUE(peer_send_cm_ok(self->raw, ETP_CM, dat));
-
-	ASSERT_TRUE(etp_rx_serve_cts_ok(self->raw, payload, sizeof(payload)));
-
-	ASSERT_TRUE(recv_kernel_cm_ok(self->raw, ETP_CM, ETP_CMD_EOMA, &frame,
-				      J1939_RECV_TIMEOUT_MS))
-		TH_LOG("no well-formed ETP EOMA from kernel after last DT");
+	ASSERT_TRUE(etp_rx_roundtrip_ok(self, ETP_CTS_MAX_PKTS, &frame))
+		TH_LOG("ETP RX round-trip against the raw peer failed");
 	EXPECT_EQ(get_le32(&frame.data[ETP_EOMA_SIZE_OFF]), ETP_SIZE);
+}
 
-	EXPECT_TRUE(recv_verify_ok(self->j1939, payload, sizeof(payload),
-				   J1939_RECV_TIMEOUT_MS))
-		TH_LOG("J1939 socket did not get the exact ETP message");
+/*
+ * ETP RX, short DPO blocks: raw answers an ETP.CTS for ETP_CTS_MAX_PKTS
+ * packets with a DPO for ETP_DPO_SHORT_PKTS, which ISO 11783-3:2014 section
+ * 5.11.4.1 NOTE 4 allows. The kernel must send the next ETP.CTS after the
+ * announced packets.
+ */
+TEST_F(j1939_multi, etp_rx_short_dpo_blocks)
+{
+	struct can_frame frame;
+
+	ASSERT_TRUE(etp_rx_roundtrip_ok(self, ETP_DPO_SHORT_PKTS, &frame))
+		TH_LOG("ETP RX round-trip with short DPO blocks failed");
+	EXPECT_EQ(get_le32(&frame.data[ETP_EOMA_SIZE_OFF]), ETP_SIZE);
 }
 
 /*
