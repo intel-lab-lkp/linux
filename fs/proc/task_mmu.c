@@ -834,9 +834,10 @@ struct mem_size_stats {
 	u64 swap_pss;
 };
 
-static void smaps_page_accumulate(struct mem_size_stats *mss,
-		struct folio *folio, unsigned long size, unsigned long pss,
-		bool dirty, bool locked, bool private)
+static inline void
+smaps_page_accumulate(struct mem_size_stats *mss, struct folio *folio,
+		      unsigned long size, unsigned long pss, bool dirty,
+		      bool locked, bool private)
 {
 	mss->pss += pss;
 
@@ -864,19 +865,13 @@ static void smaps_page_accumulate(struct mem_size_stats *mss,
 	}
 }
 
-static void smaps_account(struct mem_size_stats *mss, struct page *page,
-		bool compound, bool young, bool dirty, bool locked,
-		bool present)
+static inline void smaps_account_common(struct mem_size_stats *mss,
+					struct folio *folio, unsigned long size,
+					bool young, bool dirty)
 {
-	struct folio *folio = page_folio(page);
-	int i, nr = compound ? compound_nr(page) : 1;
-	unsigned long size = nr * PAGE_SIZE;
-	bool exclusive;
-	int mapcount;
-
 	/*
-	 * First accumulate quantities that depend only on |size| and the type
-	 * of the compound page.
+	 * Accumulate quantities that depend only on |size| and the type
+	 * of the folio.
 	 */
 	if (folio_test_anon(folio)) {
 		mss->anonymous += size;
@@ -892,51 +887,54 @@ static void smaps_account(struct mem_size_stats *mss, struct page *page,
 	/* Accumulate the size in pages that have been accessed. */
 	if (young || folio_test_lru_refs(folio))
 		mss->referenced += size;
+}
 
-	/*
-	 * Then accumulate quantities that may depend on sharing, or that may
-	 * differ page-by-page.
-	 *
-	 * refcount == 1 for present entries guarantees that the folio is mapped
-	 * exactly once. For large folios this implies that exactly one
-	 * PTE/PMD/... maps (a part of) this folio.
-	 *
-	 * Treat all non-present entries (where relying on the mapcount and
-	 * refcount doesn't make sense) as "maybe shared, but not sure how
-	 * often". We treat device private entries as being fake-present.
-	 *
-	 * Note that it would not be safe to read the mapcount especially for
-	 * pages referenced by migration entries, even with the PTL held.
-	 */
-	if (folio_ref_count(folio) == 1 || !present) {
-		smaps_page_accumulate(mss, folio, size, size << PSS_SHIFT,
-				      dirty, locked, present);
-		return;
-	}
+/*
+ * Accumulate stats for a single PTE-mapped page.
+ *
+ * refcount == 1 for present entries guarantees that the folio is mapped
+ * exactly once. For large folios this implies that exactly one PTE maps
+ * (a part of) this folio.
+ *
+ * Treat all non-present entries (where relying on the mapcount and refcount
+ * doesn't make sense) as "maybe shared, but not sure how often". We treat
+ * device private entries as being fake-present.
+ *
+ * Note that it would not be safe to read the mapcount especially for pages
+ * referenced by migration entries, even with the PTL held.
+ */
+static inline void smaps_account_pte(struct mem_size_stats *mss,
+				     struct page *page, bool young, bool dirty,
+				     bool locked, bool present)
+{
+	struct folio *folio = page_folio(page);
+	unsigned long pss = PAGE_SIZE << PSS_SHIFT;
+	bool exclusive = present;
 
-	if (IS_ENABLED(CONFIG_NO_PAGE_MAPCOUNT)) {
-		mapcount = folio_average_page_mapcount(folio);
-		exclusive = !folio_maybe_mapped_shared(folio);
-	}
+	smaps_account_common(mss, folio, PAGE_SIZE, young, dirty);
 
-	/*
-	 * We obtain a snapshot of the mapcount. Without holding the folio lock
-	 * this snapshot can be slightly wrong as we cannot always read the
-	 * mapcount atomically.
-	 */
-	for (i = 0; i < nr; i++, page++) {
-		unsigned long pss = PAGE_SIZE << PSS_SHIFT;
+	if (folio_ref_count(folio) != 1 && present) {
+		int mapcount;
 
-		if (IS_ENABLED(CONFIG_PAGE_MAPCOUNT)) {
+		/*
+		 * We obtain a snapshot of the mapcount. Without holding the
+		 * folio lock this snapshot can be slightly wrong as we cannot
+		 * always read the mapcount atomically.
+		 */
+		if (IS_ENABLED(CONFIG_NO_PAGE_MAPCOUNT)) {
+			mapcount = folio_average_page_mapcount(folio);
+			exclusive = !folio_maybe_mapped_shared(folio);
+		} else {
 			mapcount = folio_precise_page_mapcount(folio, page);
 			exclusive = mapcount < 2;
 		}
 
 		if (mapcount >= 2)
 			pss /= mapcount;
-		smaps_page_accumulate(mss, folio, PAGE_SIZE, pss,
-				dirty, locked, exclusive);
 	}
+
+	smaps_page_accumulate(mss, folio, PAGE_SIZE, pss, dirty, locked,
+			      exclusive);
 }
 
 #ifdef CONFIG_SHMEM
@@ -1009,10 +1007,52 @@ static void smaps_pte_entry(pte_t *pte, unsigned long addr,
 	if (!page)
 		return;
 
-	smaps_account(mss, page, false, young, dirty, locked, present);
+	smaps_account_pte(mss, page, young, dirty, locked, present);
 }
 
 #ifdef CONFIG_TRANSPARENT_HUGEPAGE
+static void smaps_account_pmd(struct mem_size_stats *mss, struct page *page,
+			      bool young, bool dirty, bool locked, bool present)
+{
+	struct folio *folio = page_folio(page);
+	int i, nr = compound_nr(page);
+	unsigned long size = nr * PAGE_SIZE;
+	bool exclusive;
+	int mapcount;
+
+	smaps_account_common(mss, folio, size, young, dirty);
+
+	if (folio_ref_count(folio) == 1 || !present) {
+		smaps_page_accumulate(mss, folio, size, size << PSS_SHIFT,
+				      dirty, locked, present);
+		return;
+	}
+
+	if (IS_ENABLED(CONFIG_NO_PAGE_MAPCOUNT)) {
+		mapcount = folio_average_page_mapcount(folio);
+		exclusive = !folio_maybe_mapped_shared(folio);
+	}
+
+	/*
+	 * We obtain a snapshot of the mapcount. Without holding the folio lock
+	 * this snapshot can be slightly wrong as we cannot always read the
+	 * mapcount atomically.
+	 */
+	for (i = 0; i < nr; i++, page++) {
+		unsigned long pss = PAGE_SIZE << PSS_SHIFT;
+
+		if (IS_ENABLED(CONFIG_PAGE_MAPCOUNT)) {
+			mapcount = folio_precise_page_mapcount(folio, page);
+			exclusive = mapcount < 2;
+		}
+
+		if (mapcount >= 2)
+			pss /= mapcount;
+		smaps_page_accumulate(mss, folio, PAGE_SIZE, pss,
+				      dirty, locked, exclusive);
+	}
+}
+
 static void smaps_pmd_entry(pmd_t *pmd, unsigned long addr,
 		struct mm_walk *walk)
 {
@@ -1052,7 +1092,7 @@ static void smaps_pmd_entry(pmd_t *pmd, unsigned long addr,
 	else
 		mss->file_thp += HPAGE_PMD_SIZE;
 
-	smaps_account(mss, page, true, young, dirty, locked, present);
+	smaps_account_pmd(mss, page, young, dirty, locked, present);
 }
 #else
 static void smaps_pmd_entry(pmd_t *pmd, unsigned long addr,
