@@ -9,6 +9,7 @@
 #include <linux/array_size.h>
 #include <linux/cleanup.h>
 #include <linux/mutex.h>
+#include <linux/slab.h>
 #include "bioscfg.h"
 
 static const char * const spm_state_types[] = {
@@ -308,18 +309,21 @@ static ssize_t auth_token_store(struct kobject *kobj,
 				struct kobj_attribute *attr,
 				const char *buf, size_t count)
 {
+	char *auth_token;
 	int length;
 
 	length = count;
 	if (buf[length - 1] == '\n')
 		length--;
 
-	guard(mutex)(&bioscfg_drv.mutex);
-
 	/* allocate space and copy current auth token */
-	bioscfg_drv.spm_data.auth_token = kstrndup(buf, length, GFP_KERNEL);
-	if (!bioscfg_drv.spm_data.auth_token)
+	auth_token = kstrndup(buf, length, GFP_KERNEL);
+	if (!auth_token)
 		return -ENOMEM;
+
+	guard(mutex)(&bioscfg_drv.mutex);
+	kfree(bioscfg_drv.spm_data.auth_token);
+	bioscfg_drv.spm_data.auth_token = auth_token;
 
 	return count;
 }
@@ -351,12 +355,13 @@ void hp_exit_secure_platform_attributes(void)
 	kfree(bioscfg_drv.spm_data.signing_key);
 	bioscfg_drv.spm_data.signing_key = NULL;
 
-	kfree(bioscfg_drv.spm_data.auth_token);
-	bioscfg_drv.spm_data.auth_token = NULL;
-
 	if (bioscfg_drv.spm_data.attr_name_kobj)
 		sysfs_remove_group(bioscfg_drv.spm_data.attr_name_kobj,
 				   &secure_platform_attr_group);
+
+	/* The sysfs files are gone, so nothing else can use the token now */
+	kfree(bioscfg_drv.spm_data.auth_token);
+	bioscfg_drv.spm_data.auth_token = NULL;
 }
 
 int hp_populate_secure_platform_data(struct kobject *attr_name_kobj)
