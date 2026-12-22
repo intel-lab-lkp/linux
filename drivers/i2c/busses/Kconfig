@@ -1456,6 +1456,17 @@ config I2C_ROBOTFUZZ_OSIF
 	  This driver can also be built as a module.  If so, the module
 	  will be called i2c-osif.
 
+config I2C_SC18IM704
+	tristate "NXP SC18IM704 UART to I2C bridge"
+	depends on SERIAL_DEV_BUS
+	help
+	  If you say yes to this option, support will be included for the
+	  NXP SC18IM704 UART to I2C bus bridge, described in the device tree
+	  as a child of the UART it is connected to.
+
+	  This driver can also be built as a module.  If so, the module
+	  will be called i2c-sc18im704.
+
 config I2C_TAOS_EVM
 	tristate "TAOS evaluation module"
 	depends on TTY
