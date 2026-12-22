@@ -937,13 +937,13 @@ static void delete_object_part(kmemleak_addr_t ptr, size_t size,
 
 	/*
 	 * Create one or two objects that may result from the memory block
-	 * split. Note that partial freeing is only done by free_bootmem() and
-	 * this happens before kmemleak_init() is called.
+	 * split.
 	 */
-	start = object->pointer;
-	end = object->pointer + object->size;
+	ptr = object_tree_addr(ptr, objflags);
+	start = object_tree_addr(object->pointer, objflags);
+	end = start + object->size;
 	if ((ptr > start) &&
-	    !__link_object(object_l, start, ptr - start,
+	    !__link_object(object_l, object->pointer, ptr - start,
 			   object->min_count, objflags))
 		object_l = NULL;
 	if ((ptr + size < end) &&
