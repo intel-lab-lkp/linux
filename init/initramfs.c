@@ -739,7 +739,7 @@ static void __init unpack_initramfs(async_cookie_t cookie)
 #ifdef CONFIG_BLK_DEV_RAM
 		populate_initrd_image(err);
 #else
-		printk(KERN_EMERG "Initramfs unpacking failed: %s\n", err);
+		panic("Initramfs unpacking failed: %s", err);
 #endif
 	}
 }
