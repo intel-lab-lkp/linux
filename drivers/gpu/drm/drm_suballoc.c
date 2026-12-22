@@ -320,7 +320,7 @@ struct drm_suballoc *drm_suballoc_alloc(gfp_t gfp)
 EXPORT_SYMBOL(drm_suballoc_alloc);
 
 /**
- * drm_suballoc_insert() - Initialize a suballocation and insert a hole.
+ * drm_suballoc_insert_timeout() - Insert a suballocation, bounding fence waits
  * @sa_manager: pointer to the sa_manager
  * @sa: The struct drm_suballoc.
  * @size: number of bytes we want to suballocate.
@@ -329,16 +329,19 @@ EXPORT_SYMBOL(drm_suballoc_alloc);
  *        non-interruptible context from above layers.
  * @align: Alignment. Must not exceed the default manager alignment.
  *         If @align is zero, then the manager alignment is used.
+ * @timeout: The total time in jiffies to spend waiting for the fences of
+ *           earlier suballocations, or MAX_SCHEDULE_TIMEOUT.
  *
- * Try to make a suballocation on a pre-allocated suballoc object of size @size,
- * which will be rounded up to the alignment specified in specified in
- * drm_suballoc_manager_init().
+ * Like drm_suballoc_insert(), but give up once @timeout has been spent
+ * waiting for fences. If there is no fence to wait for, waiting for another
+ * suballocation to be freed is not bounded by @timeout.
  *
- * Return: zero on success, errno on failure.
+ * Return: zero on success, -ETIMEDOUT if @timeout expired, or another errno
+ * on failure.
  */
-int drm_suballoc_insert(struct drm_suballoc_manager *sa_manager,
-			struct drm_suballoc *sa, size_t size,
-			bool intr, size_t align)
+int drm_suballoc_insert_timeout(struct drm_suballoc_manager *sa_manager,
+				struct drm_suballoc *sa, size_t size,
+				bool intr, size_t align, long timeout)
 {
 	struct dma_fence *fences[DRM_SUBALLOC_MAX_QUEUES];
 	unsigned int tries[DRM_SUBALLOC_MAX_QUEUES];
@@ -384,12 +387,16 @@ int drm_suballoc_insert(struct drm_suballoc_manager *sa_manager,
 
 			spin_unlock(&sa_manager->wq.lock);
 			t = dma_fence_wait_any_timeout(fences, count, intr,
-						       MAX_SCHEDULE_TIMEOUT,
-						       NULL);
+						       timeout, NULL);
 			for (i = 0; i < count; ++i)
 				dma_fence_put(fences[i]);
 
-			r = (t > 0) ? 0 : t;
+			if (t > 0) {
+				timeout = t;
+				r = 0;
+			} else {
+				r = t ?: -ETIMEDOUT;
+			}
 			spin_lock(&sa_manager->wq.lock);
 		} else if (intr) {
 			/* if we have nothing to wait for block */
@@ -409,6 +416,32 @@ int drm_suballoc_insert(struct drm_suballoc_manager *sa_manager,
 	sa->manager = NULL;
 	return r;
 }
+EXPORT_SYMBOL(drm_suballoc_insert_timeout);
+
+/**
+ * drm_suballoc_insert() - Initialize a suballocation and insert a hole.
+ * @sa_manager: pointer to the sa_manager
+ * @sa: The struct drm_suballoc.
+ * @size: number of bytes we want to suballocate.
+ * @intr: Whether to perform waits interruptible. This should typically
+ *        always be true, unless the caller needs to propagate a
+ *        non-interruptible context from above layers.
+ * @align: Alignment. Must not exceed the default manager alignment.
+ *         If @align is zero, then the manager alignment is used.
+ *
+ * Try to make a suballocation on a pre-allocated suballoc object of size @size,
+ * which will be rounded up to the alignment specified in
+ * drm_suballoc_manager_init().
+ *
+ * Return: zero on success, errno on failure.
+ */
+int drm_suballoc_insert(struct drm_suballoc_manager *sa_manager,
+			struct drm_suballoc *sa, size_t size,
+			bool intr, size_t align)
+{
+	return drm_suballoc_insert_timeout(sa_manager, sa, size, intr, align,
+					   MAX_SCHEDULE_TIMEOUT);
+}
 EXPORT_SYMBOL(drm_suballoc_insert);
 
 /**
@@ -426,7 +459,7 @@ EXPORT_SYMBOL(drm_suballoc_insert);
  *         If @align is zero, then the manager alignment is used.
  *
  * Try to make a suballocation of size @size, which will be rounded
- * up to the alignment specified in specified in drm_suballoc_manager_init().
+ * up to the alignment specified in drm_suballoc_manager_init().
  *
  * Return: a new suballocated bo, or an ERR_PTR.
  */
