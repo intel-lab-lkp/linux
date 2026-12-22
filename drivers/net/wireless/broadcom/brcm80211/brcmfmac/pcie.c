@@ -42,6 +42,9 @@
 #include "chip.h"
 #include "core.h"
 #include "common.h"
+#include "proto.h"
+#include "flowring.h"
+#include "pcie_ipc.h"
 
 
 enum brcmf_pcie_state {
@@ -261,6 +264,8 @@ static const struct brcmf_firmware_mapping brcmf_pcie_fwnames[] = {
 #define BRCMF_RING_STATE_SZ			8
 
 #define BRCMF_DEF_MAX_RXBUFPOST			255
+/* PCIe-IPC: leave packet ids for the event and ioctl response buffers */
+#define BRCMF_PCIE_IPC_MAX_RXBUFPOST		1024
 
 #define BRCMF_CONSOLE_BUFADDR_OFFSET		8
 #define BRCMF_CONSOLE_BUFSIZE_OFFSET		12
@@ -364,6 +369,7 @@ struct brcmf_pciedev_info {
 	bool irq_ready;
 	bool have_msi;
 	bool wowl_enabled;
+	bool ipc;
 	u8 dma_idx_sz;
 	void *idxbuf;
 	u32 idxbuf_sz;
@@ -671,6 +677,17 @@ brcmf_pcie_copy_dev_tomem(struct brcmf_pciedev_info *devinfo, u32 mem_offset,
 			len--;
 		}
 	}
+}
+
+
+static bool brcmf_pcie_ram_has(struct brcmf_pciedev_info *devinfo, u32 addr,
+			       u32 size)
+{
+	u32 rambase = devinfo->ci->rambase;
+	u32 ramsize = devinfo->ci->ramsize;
+
+	return addr >= rambase && size <= ramsize &&
+	       addr - rambase <= ramsize - size;
 }
 
 
@@ -1803,6 +1820,94 @@ brcmf_pcie_adjust_ramsize(struct brcmf_pciedev_info *devinfo, u8 *data,
 }
 
 
+static int brcmf_pcie_ipc_init(struct brcmf_pciedev_info *devinfo,
+			       u32 ipc_addr)
+{
+	struct brcmf_bus *bus = dev_get_drvdata(&devinfo->pdev->dev);
+	struct brcmf_pcie_shared_info *shared = &devinfo->shared;
+	struct brcmf_pcie_ipc_rings rings;
+	struct brcmf_pcie_ipc ipc;
+	u16 n_h2d, n_d2h, n_flow;
+	u32 rings_addr;
+	u32 dcap1;
+
+	if (shared->version != BRCMF_PCIE_IPC_REV_85) {
+		brcmf_err(bus, "Unsupported PCIe-IPC revision 0x%x\n",
+			  shared->version);
+		return -EINVAL;
+	}
+
+	memcpy_fromio(&ipc, devinfo->tcm + ipc_addr, sizeof(ipc));
+	dcap1 = le32_to_cpu(ipc.dcap1);
+	rings_addr = le32_to_cpu(ipc.rings_daddr);
+	if ((shared->flags & BRCMF_PCIE_IPC_FLAGS) != BRCMF_PCIE_IPC_FLAGS ||
+	    (dcap1 & BRCMF_PCIE_IPC_CAPS) != BRCMF_PCIE_IPC_CAPS ||
+	    ipc.dma_rxoffset ||
+	    !brcmf_pcie_ram_has(devinfo, rings_addr, sizeof(rings))) {
+		brcmf_err(bus, "Unsupported PCIe-IPC firmware (flags 0x%x, capabilities 0x%x, rx offset %u, rings 0x%x)\n",
+			  shared->flags, dcap1, le32_to_cpu(ipc.dma_rxoffset),
+			  rings_addr);
+		return -EINVAL;
+	}
+
+	memcpy_fromio(&rings, devinfo->tcm + rings_addr, sizeof(rings));
+	n_h2d = le16_to_cpu(rings.max_h2d_rings);
+	n_d2h = le16_to_cpu(rings.max_d2h_rings);
+	n_flow = min(le16_to_cpu(rings.max_flowrings),
+		     BRCMF_FLOWRING_HASHSIZE - 1);
+	if (rings.txpost_format != BRCMF_PCIE_IPC_FORMAT_COMPACT ||
+	    rings.rxpost_format != BRCMF_PCIE_IPC_FORMAT_COMPACT ||
+	    rings.txcpl_format != BRCMF_PCIE_IPC_FORMAT_COMPACT ||
+	    rings.rxcpl_format != BRCMF_PCIE_IPC_FORMAT_COMPACT || !n_flow ||
+	    n_h2d < BRCMF_NROF_H2D_COMMON_MSGRINGS + n_flow ||
+	    n_d2h < BRCMF_NROF_D2H_COMMON_MSGRINGS) {
+		brcmf_err(bus, "Unsupported PCIe-IPC rings (h2d %u, d2h %u, flowrings %u, formats %u %u %u %u)\n",
+			  n_h2d, n_d2h, n_flow, rings.txpost_format,
+			  rings.rxpost_format, rings.txcpl_format,
+			  rings.rxcpl_format);
+		return -EINVAL;
+	}
+
+	devinfo->ipc = true;
+	devinfo->dma_idx_sz = sizeof(u16);
+	shared->max_submissionrings = n_h2d;
+	shared->max_completionrings = n_d2h;
+	shared->max_flowrings = n_flow;
+	shared->max_rxbufpost = min(le16_to_cpu(ipc.max_rx_pkts),
+				    BRCMF_PCIE_IPC_MAX_RXBUFPOST);
+	if (!shared->max_rxbufpost)
+		shared->max_rxbufpost = BRCMF_DEF_MAX_RXBUFPOST;
+	shared->rx_dataoffset = 0;
+	shared->mb_via_ctl = false;
+	shared->htod_mb_data_addr = le32_to_cpu(ipc.h2d_mb_daddr);
+	shared->dtoh_mb_data_addr = le32_to_cpu(ipc.d2h_mb_daddr);
+	shared->ring_info_addr = rings_addr;
+
+	brcmf_pcie_write_tcm32(devinfo, ipc_addr +
+			       offsetof(struct brcmf_pcie_ipc, hcap1),
+			       BRCMF_PCIE_IPC_REV_85 |
+			       BRCMF_PCIE_IPC_CAP_HW_COHERENCY |
+			       BRCMF_PCIE_IPC_CAPS);
+	brcmf_pcie_write_tcm32(devinfo, ipc_addr +
+			       offsetof(struct brcmf_pcie_ipc, hcap2), 0);
+	/* the driver keeps the default DMA mask of 32 bits */
+	brcmf_pcie_write_tcm32(devinfo, ipc_addr +
+			       offsetof(struct brcmf_pcie_ipc, host_physaddrhi),
+			       0);
+	brcmf_pcie_write_tcm16(devinfo, rings_addr +
+			       offsetof(struct brcmf_pcie_ipc_rings,
+					rxpost_data_buf_len),
+			       BRCMF_MSGBUF_MAX_PKT_SIZE);
+
+	brcmf_dbg(PCIE, "PCIe-IPC: capabilities 0x%x, rings h2d %u d2h %u, flowrings %u\n",
+		  dcap1, n_h2d, n_d2h, n_flow);
+
+	brcmf_pcie_bus_console_init(devinfo);
+	brcmf_pcie_bus_console_read(devinfo, false);
+
+	return 0;
+}
+
 static int
 brcmf_pcie_init_share_ram_info(struct brcmf_pciedev_info *devinfo,
 			       u32 sharedram_addr)
@@ -1818,6 +1923,11 @@ brcmf_pcie_init_share_ram_info(struct brcmf_pciedev_info *devinfo,
 	shared->flags = brcmf_pcie_read_tcm32(devinfo, sharedram_addr);
 	shared->version = (u8)(shared->flags & BRCMF_PCIE_SHARED_VERSION_MASK);
 	brcmf_dbg(PCIE, "PCIe protocol version %d\n", shared->version);
+
+	devinfo->ipc = false;
+	if (shared->version & BRCMF_PCIE_IPC_REV_BCA)
+		return brcmf_pcie_ipc_init(devinfo, sharedram_addr);
+
 	if ((shared->version > BRCMF_PCIE_MAX_SHARED_VERSION) ||
 	    (shared->version < BRCMF_PCIE_MIN_SHARED_VERSION)) {
 		brcmf_err(bus, "Unsupported PCIE version %d\n",
