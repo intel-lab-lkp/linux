@@ -2281,7 +2281,7 @@ int iwl_mld_wowlan_resume(struct iwl_mld *mld)
 
 	resume_data.wowlan_status = kzalloc_obj(*resume_data.wowlan_status);
 	if (!resume_data.wowlan_status)
-		return -ENOMEM;
+		goto err;
 
 	if (mld->netdetect)
 		resume_data.notifs_expected |= IWL_D3_ND_MATCH_INFO;
