@@ -638,6 +638,8 @@ static int geni_i2c_gpi(struct geni_i2c_dev *gi2c, struct i2c_msg msgs[],
 	gi2c_gpi_xfer = &gi2c->i2c_multi_desc_config;
 	msg_idx = gi2c_gpi_xfer->msg_idx_cnt;
 
+	peripheral->imm_len = 0;
+
 	/*
 	 * Skip TX DMA mapping for a read message (I2C_M_RD) to avoid
 	 * programming an extra TX DMA TRE that would cause an unintended
@@ -645,6 +647,16 @@ static int geni_i2c_gpi(struct geni_i2c_dev *gi2c, struct i2c_msg msgs[],
 	 */
 	if (op == I2C_WRITE && msgs[msg_idx].flags & I2C_M_RD) {
 		peripheral->multi_msg = true;
+		goto skip_tx_dma_map;
+	}
+
+	/*
+	 * For short TX writes (up to 8 bytes), embed the data directly in the
+	 * TRE (immediate DMA mode) to avoid the IOMMU map/unmap overhead.
+	 */
+	if (op == I2C_WRITE && msgs[msg_idx].len <= sizeof(peripheral->imm_data)) {
+		peripheral->imm_len = msgs[msg_idx].len;
+		memcpy(peripheral->imm_data, msgs[msg_idx].buf, msgs[msg_idx].len);
 		goto skip_tx_dma_map;
 	}
 
