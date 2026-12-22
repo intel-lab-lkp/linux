@@ -48,6 +48,8 @@ u32 gss_krb5_unwrap_v2(struct krb5_ctx *kctx, int offset, int len,
 		       struct xdr_buf *buf, unsigned int *slack,
 		       unsigned int *align);
 
+int gss_krb5_rotate_left(u32 base, struct xdr_buf *buf, unsigned int shift);
+
 /*
  * Implementation internal functions
  */
