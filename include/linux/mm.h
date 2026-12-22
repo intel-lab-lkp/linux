@@ -1894,17 +1894,11 @@ static inline void vma_iter_free(struct vma_iterator *vmi)
 	mas_destroy(&vmi->mas);
 }
 
-static inline int vma_iter_bulk_store(struct vma_iterator *vmi,
-				      struct vm_area_struct *vma)
+static inline void vma_iter_bulk_store(struct vma_iterator *vmi,
+				       struct vm_area_struct *vma)
 {
-	vmi->mas.index = vma->vm_start;
-	vmi->mas.last = vma->vm_end - 1;
-	mas_store(&vmi->mas, vma);
-	if (unlikely(mas_is_err(&vmi->mas)))
-		return -ENOMEM;
-
+	mas_replace_entry(&vmi->mas, vma);
 	vma_mark_attached(vma);
-	return 0;
 }
 
 static inline void vma_iter_invalidate(struct vma_iterator *vmi)

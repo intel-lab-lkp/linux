@@ -1749,6 +1749,7 @@ __latent_entropy int dup_mmap(struct mm_struct *mm, struct mm_struct *oldmm)
 			if (retval)
 				goto loop_out;
 
+			vma_iter_invalidate(&vmi);
 			vm_stat_account(mm, mpnt->vm_flags, -vma_pages(mpnt));
 			continue;
 		}
