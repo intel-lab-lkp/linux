@@ -571,9 +571,17 @@ static void __init efi_merge_regions(void)
 
 static void *realloc_pages(void *old_memmap, int old_shift)
 {
+	gfp_t gfp = GFP_KERNEL;
 	void *ret;
 
-	ret = (void *)__get_free_pages(GFP_KERNEL, old_shift + 1);
+	/*
+	 * The physical address of this map is passed to the firmware, and
+	 * 32-bit firmware only takes the low 32 bits of it.
+	 */
+	if (efi_is_mixed())
+		gfp |= __GFP_DMA32;
+
+	ret = (void *)__get_free_pages(gfp, old_shift + 1);
 	if (!ret)
 		goto out;
 
