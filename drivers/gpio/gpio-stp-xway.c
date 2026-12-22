@@ -88,7 +88,7 @@ struct xway_stp {
 	u8 phy2;	/* 3 bits can be driven by phy2 */
 	u8 phy3;	/* 3 bits can be driven by phy3 */
 	u8 phy4;	/* 3 bits can be driven by phy4 */
-	u32 reserved;	/* mask out the hw driven bits in gpio_request */
+	u32 reserved;	/* mask out the hw driven GPIOs */
 };
 
 /**
@@ -142,20 +142,21 @@ static int xway_stp_dir_out(struct gpio_chip *gc, unsigned int gpio, int val)
 }
 
 /**
- * xway_stp_request() - gpio_chip->request
- * @gc:     Pointer to gpio_chip device structure.
- * @gpio:   GPIO signal number.
+ * xway_stp_init_valid_mask() - gpio_chip->init_valid_mask
+ * @gc:         Pointer to gpio_chip device structure.
+ * @valid_mask: Pointer to valid GPIO bitmap.
+ * @ngpios:     Number of GPIOs.
  *
  * We mask out the HW driven pins
  */
-static int xway_stp_request(struct gpio_chip *gc, unsigned int gpio)
+static int xway_stp_init_valid_mask(struct gpio_chip *gc,
+				    unsigned long *valid_mask,
+				    unsigned int ngpios)
 {
 	struct xway_stp *chip = gpiochip_get_data(gc);
+	unsigned long reserved = chip->reserved;
 
-	if (chip->reserved & BIT(gpio)) {
-		dev_err(gc->parent, "GPIO %d is driven by hardware\n", gpio);
-		return -ENODEV;
-	}
+	bitmap_andnot(valid_mask, valid_mask, &reserved, ngpios);
 
 	return 0;
 }
@@ -212,7 +213,7 @@ static void xway_stp_hw_init(struct xway_stp *chip)
 				XWAY_STP_CON1);
 	}
 
-	/* mask out the hw driven bits in gpio_request */
+	/* Record the hardware-driven GPIOs. */
 	chip->reserved = (chip->phy4 << 17) | (chip->phy3 << 8) | (chip->phy2 << 5)
 		| (chip->phy1 << 2) | chip->dsl;
 
@@ -250,7 +251,7 @@ static int xway_stp_probe(struct platform_device *pdev)
 	chip->gc.direction_output = xway_stp_dir_out;
 	chip->gc.get = xway_stp_get;
 	chip->gc.set = xway_stp_set;
-	chip->gc.request = xway_stp_request;
+	chip->gc.init_valid_mask = xway_stp_init_valid_mask;
 	chip->gc.base = -1;
 	chip->gc.owner = THIS_MODULE;
 
