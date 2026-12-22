@@ -1679,13 +1679,19 @@ static int gpi_create_i2c_tre(struct gchan *chan, struct gpi_desc *desc,
 		tre = &desc->tre[tre_idx];
 		tre_idx++;
 
-		address = sg_dma_address(sgl);
-		tre->dword[0] = lower_32_bits(address);
-		tre->dword[1] = upper_32_bits(address);
-
-		tre->dword[2] = u32_encode_bits(sg_dma_len(sgl), TRE_DMA_LEN);
-
-		tre->dword[3] = u32_encode_bits(TRE_TYPE_DMA, TRE_FLAGS_TYPE);
+		if (i2c->imm_len) {
+			tre->dword[0] = 0;
+			tre->dword[1] = 0;
+			memcpy(&tre->dword[0], i2c->imm_data, i2c->imm_len);
+			tre->dword[2] = u32_encode_bits(i2c->imm_len, TRE_DMA_IMMEDIATE_LEN);
+			tre->dword[3] = u32_encode_bits(TRE_TYPE_IMMEDIATE_DMA, TRE_FLAGS_TYPE);
+		} else {
+			address = sg_dma_address(sgl);
+			tre->dword[0] = lower_32_bits(address);
+			tre->dword[1] = upper_32_bits(address);
+			tre->dword[2] = u32_encode_bits(sg_dma_len(sgl), TRE_DMA_LEN);
+			tre->dword[3] = u32_encode_bits(TRE_TYPE_DMA, TRE_FLAGS_TYPE);
+		}
 		tre->dword[3] |= u32_encode_bits(1, TRE_FLAGS_IEOT);
 
 		if (!(flags & DMA_PREP_INTERRUPT))

@@ -68,6 +68,8 @@ enum i2c_op {
  * @rx_len: receive length for buffer
  * @op: i2c cmd
  * @multi_msg: is part of multi i2c r-w msgs
+ * @imm_len: number of bytes in imm_data; non-zero enables immediate DMA (1-8)
+ * @imm_data: TX payload for immediate DMA (up to 8 bytes)
  */
 struct gpi_i2c_config {
 	u8 set_config;
@@ -81,6 +83,8 @@ struct gpi_i2c_config {
 	u32 rx_len;
 	enum i2c_op op;
 	bool multi_msg;
+	u8 imm_len;
+	u8 imm_data[8];
 };
 
 #endif /* QCOM_GPI_DMA_H */
