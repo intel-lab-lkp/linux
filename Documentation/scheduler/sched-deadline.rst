@@ -664,12 +664,15 @@ Default behavior
 ----------------
 
  The default value for SCHED_DEADLINE bandwidth is to have rt_runtime equal to
- 950000. With rt_period equal to 1000000, by default, it means that -deadline
- tasks can use at most 95%, multiplied by the number of CPUs that compose the
+ 1000000. With rt_period equal to 1000000, by default, it means that -deadline
+ tasks can use at most 100%, multiplied by the number of CPUs that compose the
  root_domain, for each root_domain.
- This means that non -deadline tasks will receive at least 5% of the CPU time,
- and that -deadline tasks will receive their runtime with a guaranteed
- worst-case delay respect to the "deadline" parameter. If "deadline" = "period"
+ This means that non -deadline tasks would never run (0% CPU time reservation) if
+ the whole CPU bandwidth is taken by -deadline tasks. However, note that fair
+ servers are enabled by default and they reserve 5% of the CPU time for
+ fair-class tasks (see :ref:`fair_server_settings`).
+ -deadline tasks will receive their runtime with a guaranteed worst-case
+ delay respect to the "deadline" parameter.  If "deadline" = "period"
  and the cpuset mechanism is used to implement partitioned scheduling (see
  :ref:`tasks_cpu_affinity`),
  then this simple setting of the bandwidth management is able to
