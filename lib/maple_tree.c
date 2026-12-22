@@ -4818,12 +4818,14 @@ unsigned char mte_dead_leaves(struct maple_enode *enode, struct maple_tree *mt,
 	return offset;
 }
 
-/**
+/*
  * mte_dead_walk() - Walk down a dead tree to just before the leaves
  * @enode: The maple encoded node
  * @offset: The starting offset
  *
  * Note: This can only be used from the RCU callback context.
+ *
+ * Return: The slots array of the node above the leaves.
  */
 static void __rcu **mte_dead_walk(struct maple_enode **enode, unsigned char offset)
 {
