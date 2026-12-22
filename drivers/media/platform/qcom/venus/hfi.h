@@ -146,6 +146,7 @@ int hfi_create(struct venus_core *core, const struct hfi_core_ops *ops);
 void hfi_destroy(struct venus_core *core);
 void hfi_reinit(struct venus_core *core);
 
+u32 hfi_to_codec_type(u32 pixfmt);
 int hfi_core_init(struct venus_core *core);
 int hfi_core_deinit(struct venus_core *core, bool blocking);
 int hfi_core_suspend(struct venus_core *core);

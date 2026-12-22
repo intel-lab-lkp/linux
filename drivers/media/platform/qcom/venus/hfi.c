@@ -17,7 +17,7 @@
 
 #define TIMEOUT		msecs_to_jiffies(1000)
 
-static u32 to_codec_type(u32 pixfmt)
+u32 hfi_to_codec_type(u32 pixfmt)
 {
 	switch (pixfmt) {
 	case V4L2_PIX_FMT_H264:
@@ -209,7 +209,7 @@ int hfi_session_init(struct venus_inst *inst, u32 pixfmt)
 	if (inst->state != INST_UNINIT)
 		return -EALREADY;
 
-	inst->hfi_codec = to_codec_type(pixfmt);
+	inst->hfi_codec = hfi_to_codec_type(pixfmt);
 	reinit_completion(&inst->done);
 
 	ret = ops->session_init(inst, inst->session_type, inst->hfi_codec);
