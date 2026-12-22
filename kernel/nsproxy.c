@@ -410,6 +410,9 @@ static int validate_nsset(struct nsset *nsset, struct pid *pid)
 	struct nsproxy *nsp;
 	struct task_struct *tsk;
 
+	if (!pid_in_current_pidns(pid))
+		return -EREMOTE;
+
 	/* Take a "snapshot" of the target task's namespaces. */
 	rcu_read_lock();
 	tsk = pid_task(pid, PIDTYPE_PID);
