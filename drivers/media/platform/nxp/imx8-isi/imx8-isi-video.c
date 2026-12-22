@@ -46,6 +46,7 @@ static const struct mxc_isi_format_info mxc_isi_formats[] = {
 		.mem_planes	= 1,
 		.color_planes	= 1,
 		.depth		= { 16 },
+		.hsub		= 2,
 		.encoding	= MXC_ISI_ENC_YUV,
 	}, {
 		.mbus_code	= MEDIA_BUS_FMT_YUV8_1X24,
@@ -552,12 +553,15 @@ mxc_isi_format_try(struct mxc_isi_pipe *pipe, struct v4l2_pix_format_mplane *pix
 		unsigned int bpl;
 
 		/* The pitch must be identical for all planes. */
-		if (i == 0)
+		if (i == 0) {
+			unsigned int hsub = max_t(unsigned int, fmt->hsub, 1);
+
 			bpl = clamp(plane->bytesperline,
-				    pix->width * fmt->depth[0] / 8,
+				    ALIGN(pix->width, hsub) * fmt->depth[0] / 8,
 				    65535U);
-		else
+		} else {
 			bpl = pix->plane_fmt[0].bytesperline;
+		}
 
 		plane->bytesperline = bpl;
 
