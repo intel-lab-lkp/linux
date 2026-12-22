@@ -9,6 +9,7 @@
 #include <linux/gpio/driver.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/property.h>
 #include <linux/seq_file.h>
@@ -563,6 +564,37 @@ err_pinctrl:
 	return ret;
 }
 
+/*
+ * The clocks of the LPI pinctrl can be provided by a controller, which is
+ * destroyed together with its parent (i.e. the q6afe clock controller below
+ * the APR service, when the ADSP is stopped). fw_devlink cannot track such
+ * a relation as the DT nodes in between are not devices, so make the clock
+ * providers explicit suppliers. This way the driver core unbinds the pin
+ * controller (and its users) before the clocks are gone and probes it again
+ * when the provider comes back.
+ */
+static void lpi_pinctrl_link_clk_providers(struct device *dev)
+{
+	struct of_phandle_args args;
+	struct platform_device *provider;
+	int i;
+
+	for (i = 0; !of_parse_phandle_with_args(dev->of_node, "clocks",
+						"#clock-cells", i, &args); i++) {
+		provider = of_find_device_by_node(args.np);
+		of_node_put(args.np);
+		if (!provider)
+			continue;
+
+		if (&provider->dev != dev &&
+		    !device_link_add(dev, &provider->dev, DL_FLAG_AUTOPROBE_CONSUMER))
+			dev_dbg(dev, "failed to link to clock provider %s\n",
+				dev_name(&provider->dev));
+
+		put_device(&provider->dev);
+	}
+}
+
 int lpi_pinctrl_probe(struct platform_device *pdev)
 {
 	const struct lpi_pinctrl_variant_data *data;
@@ -618,6 +650,8 @@ int lpi_pinctrl_probe(struct platform_device *pdev)
 	ret = of_pm_clk_add_clks(dev);
 	if (ret < 0 && ret != -ENODEV)
 		return ret;
+
+	lpi_pinctrl_link_clk_providers(dev);
 
 	pm_runtime_set_autosuspend_delay(dev, 100);
 	pm_runtime_use_autosuspend(dev);
