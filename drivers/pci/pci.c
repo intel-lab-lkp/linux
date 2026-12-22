@@ -1861,6 +1861,11 @@ static void pci_restore_config_space(struct pci_dev *pdev)
  */
 void pci_restore_state(struct pci_dev *dev)
 {
+	if (pci_dev_is_disconnected(dev)) {
+		dev->state_saved = false;
+		return;
+	}
+
 	pci_restore_pcie_state(dev);
 	pci_restore_pasid_state(dev);
 	pci_restore_pri_state(dev);
