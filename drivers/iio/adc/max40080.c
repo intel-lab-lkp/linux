@@ -41,6 +41,8 @@
 #define  MAX40080_IV_V_MAG_MSK		GENMASK(27, 16)
 #define  MAX40080_IV_VALID_MSK		BIT(31)
 
+#define MAX40080_REG_INT_EN		0x14
+
 /* CFG.mode field values. */
 #define MAX40080_CFG_MODE_STDBY		0x00
 #define MAX40080_CFG_MODE_SINGLE	0x02
@@ -474,6 +476,16 @@ static int max40080_init(struct max40080_state *st)
 		return ret;
 
 	/*
+	 * The driver does not use the ALERT_ output. Mask every alert source
+	 * (they are enabled at power-on): a chip with ALERT_ asserted answers
+	 * the SMBus Alert Response Address (0x0c), which can be another
+	 * device's address on the same bus.
+	 */
+	ret = i2c_smbus_write_byte_data(st->client, MAX40080_REG_INT_EN, 0);
+	if (ret)
+		return ret;
+
+	/*
 	 * Use single-measurement mode: the device stays idle and converts once
 	 * per SMBus Quick Command (see max40080_trigger_measurement()), so each
 	 * read returns a fresh sample rather than a queued FIFO entry.
@@ -497,11 +509,13 @@ static int max40080_probe(struct i2c_client *client)
 	/*
 	 * The device powers up with PEC enabled (CFG POR = 0x0060) and rejects
 	 * unprotected transactions, so PEC support is mandatory, along with
-	 * word access, the I2C block read used for the current/voltage pair,
-	 * and the Quick Command used to trigger a conversion.
+	 * word access, the byte write used for the interrupt enable register,
+	 * the I2C block read used for the current/voltage pair, and the Quick
+	 * Command used to trigger a conversion.
 	 */
 	if (!i2c_check_functionality(client->adapter,
 				     I2C_FUNC_SMBUS_WORD_DATA |
+				     I2C_FUNC_SMBUS_WRITE_BYTE_DATA |
 				     I2C_FUNC_SMBUS_I2C_BLOCK |
 				     I2C_FUNC_SMBUS_QUICK |
 				     I2C_FUNC_SMBUS_PEC))
