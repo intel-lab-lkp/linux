@@ -257,6 +257,8 @@ static const struct brcmf_firmware_mapping brcmf_pcie_fwnames[] = {
 #define BRCMF_RING_H2D_RING_MEM_OFFSET		4
 #define BRCMF_RING_H2D_RING_STATE_OFFSET	8
 
+#define BRCMF_RING_MEM_ID_OFFSET		0
+#define BRCMF_RING_MEM_ITEM_TYPE_OFFSET		3
 #define BRCMF_RING_MEM_BASE_ADDR_OFFSET		8
 #define BRCMF_RING_MAX_ITEM_OFFSET		4
 #define BRCMF_RING_LEN_ITEMS_OFFSET		6
@@ -454,6 +456,22 @@ static const u32 brcmf_ring_itemsize[BRCMF_NROF_COMMON_MSGRINGS] = {
 	BRCMF_D2H_MSGRING_RX_COMPLETE_ITEMSIZE
 };
 
+static const u32 brcmf_ring_itemsize_ipc[BRCMF_NROF_COMMON_MSGRINGS] = {
+	BRCMF_H2D_MSGRING_CONTROL_SUBMIT_ITEMSIZE,
+	BRCMF_H2D_MSGRING_RXPOST_SUBMIT_ITEMSIZE_IPC,
+	BRCMF_D2H_MSGRING_CONTROL_COMPLETE_ITEMSIZE,
+	BRCMF_D2H_MSGRING_TX_COMPLETE_ITEMSIZE_IPC,
+	BRCMF_D2H_MSGRING_RX_COMPLETE_ITEMSIZE_IPC
+};
+
+static const u8 brcmf_ring_itemtype_ipc[BRCMF_NROF_COMMON_MSGRINGS] = {
+	BRCMF_MSGRING_ITEMTYPE_LEGACY,
+	BRCMF_MSGRING_ITEMTYPE_CWI32,
+	BRCMF_MSGRING_ITEMTYPE_LEGACY,
+	BRCMF_MSGRING_ITEMTYPE_CWI32,
+	BRCMF_MSGRING_ITEMTYPE_CWI32
+};
+
 struct brcmf_pcie_reginfo {
 	u32 intmask;
 	u32 mailboxint;
@@ -560,6 +578,16 @@ brcmf_pcie_read_tcm8(struct brcmf_pciedev_info *devinfo, u32 mem_offset)
 	void __iomem *address = devinfo->tcm + mem_offset;
 
 	return (ioread8(address));
+}
+
+
+static void
+brcmf_pcie_write_tcm8(struct brcmf_pciedev_info *devinfo, u32 mem_offset,
+		      u8 value)
+{
+	void __iomem *address = devinfo->tcm + mem_offset;
+
+	iowrite8(value, address);
 }
 
 
@@ -1339,7 +1367,9 @@ brcmf_pcie_alloc_dma_and_ring(struct brcmf_pciedev_info *devinfo, u32 ring_id,
 	u32 addr;
 	const u32 *ring_itemsize_array;
 
-	if (devinfo->shared.version < BRCMF_PCIE_SHARED_VERSION_7)
+	if (devinfo->ipc)
+		ring_itemsize_array = brcmf_ring_itemsize_ipc;
+	else if (devinfo->shared.version < BRCMF_PCIE_SHARED_VERSION_7)
 		ring_itemsize_array = brcmf_ring_itemsize_pre_v7;
 	else
 		ring_itemsize_array = brcmf_ring_itemsize;
@@ -1355,6 +1385,13 @@ brcmf_pcie_alloc_dma_and_ring(struct brcmf_pciedev_info *devinfo, u32 ring_id,
 	brcmf_pcie_write_tcm16(devinfo, addr, brcmf_ring_max_item[ring_id]);
 	addr = tcm_ring_phys_addr + BRCMF_RING_LEN_ITEMS_OFFSET;
 	brcmf_pcie_write_tcm16(devinfo, addr, ring_itemsize_array[ring_id]);
+	if (devinfo->ipc) {
+		addr = tcm_ring_phys_addr + BRCMF_RING_MEM_ID_OFFSET;
+		brcmf_pcie_write_tcm16(devinfo, addr, ring_id);
+		addr = tcm_ring_phys_addr + BRCMF_RING_MEM_ITEM_TYPE_OFFSET;
+		brcmf_pcie_write_tcm8(devinfo, addr,
+				      brcmf_ring_itemtype_ipc[ring_id]);
+	}
 
 	ring = kzalloc_obj(*ring);
 	if (!ring) {
@@ -1437,7 +1474,11 @@ static int brcmf_pcie_init_ringbuffers(struct brcmf_pciedev_info *devinfo)
 
 	memcpy_fromio(&ringinfo, devinfo->tcm + devinfo->shared.ring_info_addr,
 		      sizeof(ringinfo));
-	if (devinfo->shared.version >= 6) {
+	if (devinfo->ipc) {
+		max_submissionrings = devinfo->shared.max_submissionrings;
+		max_flowrings = devinfo->shared.max_flowrings;
+		max_completionrings = devinfo->shared.max_completionrings;
+	} else if (devinfo->shared.version >= 6) {
 		max_submissionrings = le16_to_cpu(ringinfo.max_submissionrings);
 		max_flowrings = le16_to_cpu(ringinfo.max_flowrings);
 		max_completionrings = le16_to_cpu(ringinfo.max_completionrings);
@@ -1458,6 +1499,8 @@ static int brcmf_pcie_init_ringbuffers(struct brcmf_pciedev_info *devinfo)
 		devinfo->idxbuf = dma_alloc_coherent(&devinfo->pdev->dev, bufsz,
 						     &devinfo->idxbuf_dmahandle,
 						     GFP_KERNEL);
+		if (!devinfo->idxbuf && devinfo->ipc)
+			return -ENOMEM;
 		if (!devinfo->idxbuf)
 			devinfo->dma_idx_sz = 0;
 	}

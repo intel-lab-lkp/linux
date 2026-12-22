@@ -23,6 +23,15 @@
 #define BRCMF_D2H_MSGRING_RX_COMPLETE_ITEMSIZE		40
 #define BRCMF_H2D_TXFLOWRING_ITEMSIZE			48
 
+/* the data rings of PCIe-IPC firmware have compact work items */
+#define BRCMF_H2D_MSGRING_RXPOST_SUBMIT_ITEMSIZE_IPC	8
+#define BRCMF_D2H_MSGRING_TX_COMPLETE_ITEMSIZE_IPC	8
+#define BRCMF_D2H_MSGRING_RX_COMPLETE_ITEMSIZE_IPC	8
+
+/* format of the work items in a ring of PCIe-IPC firmware */
+#define BRCMF_MSGRING_ITEMTYPE_LEGACY			0
+#define BRCMF_MSGRING_ITEMTYPE_CWI32			1
+
 #define BRCMF_MSGBUF_MAX_PKT_SIZE			2048
 
 struct msgbuf_buf_addr {
