@@ -1047,8 +1047,10 @@ static inline void mas_alloc_nodes(struct ma_state *mas, gfp_t gfp)
 		if (mas->sheaf)
 			goto use_sheaf;
 
-		if (mas->alloc)
+		if (mas->alloc) {
+			mas->node_request = 0;
 			return;
+		}
 
 		mas->alloc = mt_alloc_one(gfp);
 		if (!mas->alloc)
@@ -5823,7 +5825,7 @@ bool mas_nomem(struct ma_state *mas, gfp_t gfp)
 	 * not happen as we try our best to reclaim.  The user would need an
 	 * external lock with a non-blocking gfp in a low memory situation.
 	 */
-	if (!mas->sheaf && !mas->alloc)
+	if (mas->node_request || (!mas->sheaf && !mas->alloc))
 		return false;
 
 	mas_reset(mas);
