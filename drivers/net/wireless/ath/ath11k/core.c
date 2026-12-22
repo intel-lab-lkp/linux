@@ -1074,6 +1074,36 @@ const char *ath11k_core_get_usecase_firmware(struct ath11k_base *ab)
 }
 EXPORT_SYMBOL(ath11k_core_get_usecase_firmware);
 
+static const struct __ath11k_core_board_hw_mode_table {
+	u32 hw_rev;
+	const char *compatible;
+	enum wmi_host_hw_mode_config_type hw_mode;
+} ath11k_core_board_hw_mode_table[] = {
+	{ ATH11K_HW_IPQ8074, "zyxel,nbg7815", WMI_HOST_HW_MODE_DBS },
+	{ /* Sentinel */ }
+};
+
+/**
+ * ath11k_core_get_board_hw_mode() - hardware mode the board is built for
+ * @ab: the device
+ *
+ * Return: the hardware mode listed for this device and machine, or
+ * %WMI_HOST_HW_MODE_MAX if none is listed.
+ */
+enum wmi_host_hw_mode_config_type
+ath11k_core_get_board_hw_mode(struct ath11k_base *ab)
+{
+	const struct __ath11k_core_board_hw_mode_table *entry;
+
+	for (entry = ath11k_core_board_hw_mode_table; entry->compatible; entry++) {
+		if (ab->hw_rev == entry->hw_rev &&
+		    of_machine_is_compatible(entry->compatible))
+			return entry->hw_mode;
+	}
+
+	return WMI_HOST_HW_MODE_MAX;
+}
+
 void ath11k_fw_stats_pdevs_free(struct list_head *head)
 {
 	struct ath11k_fw_stats_pdev *i, *tmp;

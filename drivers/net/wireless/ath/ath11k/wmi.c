@@ -4760,9 +4760,9 @@ static int ath11k_wmi_tlv_hw_mode_caps(struct ath11k_base *soc,
 				       u16 len, const void *ptr, void *data)
 {
 	struct wmi_tlv_svc_rdy_ext_parse *svc_rdy_ext = data;
-	struct wmi_hw_mode_capabilities *hw_mode_caps;
-	enum wmi_host_hw_mode_config_type mode, pref;
-	u32 i;
+	struct wmi_hw_mode_capabilities *hw_mode_caps, *board_caps = NULL;
+	enum wmi_host_hw_mode_config_type mode, pref, board_mode;
+	u32 i, modes = 0;
 	int ret;
 
 	svc_rdy_ext->n_hw_mode_caps = 0;
@@ -4776,6 +4776,8 @@ static int ath11k_wmi_tlv_hw_mode_caps(struct ath11k_base *soc,
 		return ret;
 	}
 
+	board_mode = ath11k_core_get_board_hw_mode(soc);
+
 	for (i = 0; i < svc_rdy_ext->n_hw_mode_caps; i++) {
 		hw_mode_caps = &svc_rdy_ext->hw_mode_caps[i];
 		mode = hw_mode_caps->hw_mode_id;
@@ -4783,12 +4785,24 @@ static int ath11k_wmi_tlv_hw_mode_caps(struct ath11k_base *soc,
 		if (mode >= WMI_HOST_HW_MODE_MAX)
 			continue;
 
+		modes |= BIT(mode);
+		if (mode == board_mode)
+			board_caps = hw_mode_caps;
+
 		pref = soc->wmi_ab.preferred_hw_mode;
 
 		if (ath11k_hw_mode_pri_map[mode] < ath11k_hw_mode_pri_map[pref]) {
 			svc_rdy_ext->pref_hw_mode_caps = *hw_mode_caps;
 			soc->wmi_ab.preferred_hw_mode = mode;
 		}
+	}
+
+	if (board_caps) {
+		svc_rdy_ext->pref_hw_mode_caps = *board_caps;
+		soc->wmi_ab.preferred_hw_mode = board_mode;
+	} else if (board_mode != WMI_HOST_HW_MODE_MAX) {
+		ath11k_warn(soc, "hw mode %d not supported (modes 0x%x), using %d\n",
+			    board_mode, modes, soc->wmi_ab.preferred_hw_mode);
 	}
 
 	ath11k_dbg(soc, ATH11K_DBG_WMI, "preferred_hw_mode:%d\n",

@@ -1293,6 +1293,8 @@ bool ath11k_core_coldboot_cal_support(struct ath11k_base *ab);
 const struct firmware *ath11k_core_firmware_request(struct ath11k_base *ab,
 						    const char *filename);
 const char *ath11k_core_get_usecase_firmware(struct ath11k_base *ab);
+enum wmi_host_hw_mode_config_type
+ath11k_core_get_board_hw_mode(struct ath11k_base *ab);
 
 static inline const char *ath11k_scan_state_str(enum ath11k_scan_state state)
 {
