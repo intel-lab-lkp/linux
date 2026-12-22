@@ -356,6 +356,22 @@ megasas_fusion_update_can_queue(struct megasas_instance *instance, int fw_boot_c
 		ldio_threshold =
 			(instance->instancet->read_fw_status_reg(instance) & 0x00FFFF) - MEGASAS_FUSION_IOCTL_CMDS;
 
+	/*
+	 * cur_max_fw_cmds is derived from firmware-writable MMIO registers
+	 * (outbound_scratch_pad_2 / the FW status register). If firmware
+	 * reports 0 in both, the unguarded "cur_max_fw_cmds - 1" below
+	 * underflows this u16 to 0xFFFF, which then sizes cmd_list and
+	 * host->can_queue. Fall back to the same conservative depth already
+	 * used for kdump kernels rather than propagating an underflowed
+	 * value.
+	 */
+	if (!cur_max_fw_cmds) {
+		dev_err(&instance->pdev->dev,
+			"Firmware reports zero max commands; falling back to %u\n",
+			MEGASAS_KDUMP_QUEUE_DEPTH);
+		cur_max_fw_cmds = MEGASAS_KDUMP_QUEUE_DEPTH;
+	}
+
 	dev_info(&instance->pdev->dev,
 		 "Current firmware supports maximum commands: %d\t LDIO threshold: %d\n",
 		 cur_max_fw_cmds, ldio_threshold);
