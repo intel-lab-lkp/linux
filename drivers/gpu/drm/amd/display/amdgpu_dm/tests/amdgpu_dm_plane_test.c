@@ -10,6 +10,7 @@
 #include <drm/drm_blend.h>
 #include "link_enc_cfg.h"
 #include "amdgpu_dm_plane.h"
+#include "amdgpu_dm_colorop.h"
 #include "amdgpu_dm_kunit_test_helpers.h"
 #include "amdgpu_rlc.h"
 #include "gc/gc_11_0_0_offset.h"
@@ -3246,6 +3247,43 @@ static void dm_test_plane_init_creates_color_pipeline(struct kunit *test)
 	KUNIT_EXPECT_NOT_NULL(test, plane->color_pipeline_property);
 }
 
+static struct drm_colorop *dm_test_colorop_alloc_fail(void)
+{
+	return NULL;
+}
+
+/* The first allocation fails, so none of the init hooks are reached. */
+static const struct amdgpu_dm_colorop_kunit_ops dm_test_colorop_alloc_fail_ops = {
+	.colorop_kzalloc_obj = dm_test_colorop_alloc_fail,
+};
+
+/**
+ * dm_test_plane_init_color_pipeline_fail() - Verify cleanup on pipeline failure.
+ * @test: KUnit test context.
+ *
+ * Verify if a plane whose color pipeline cannot be created is removed from the
+ * device again, because the caller frees it.
+ */
+static void dm_test_plane_init_color_pipeline_fail(struct kunit *test)
+{
+	struct amdgpu_device *adev;
+	struct drm_plane *plane;
+	int ret;
+
+	plane = dm_test_alloc_init_plane(test, &adev);
+	adev->dm.dc->ctx->dce_version = DCN_VERSION_3_0;
+
+	amdgpu_dm_colorop_kunit_set_ops(&dm_test_colorop_alloc_fail_ops);
+	ret = amdgpu_dm_plane_init(&adev->dm, plane, 1, NULL);
+	amdgpu_dm_colorop_kunit_set_ops(NULL);
+
+	KUNIT_EXPECT_EQ(test, ret, -ENOMEM);
+	/* If this fails, DRM still owns the plane and frees it on teardown. */
+	KUNIT_ASSERT_TRUE(test, list_empty(&adev->ddev.mode_config.plane_list));
+
+	kfree(plane);
+}
+
 static struct kunit_case amdgpu_dm_plane_test_cases[] = {
 	/* amdgpu_dm_plane_is_video_format() */
 	KUNIT_CASE(dm_test_plane_is_video_format_known_video),
@@ -3351,6 +3389,7 @@ static struct kunit_case amdgpu_dm_plane_test_cases[] = {
 	/* amdgpu_dm_plane_init() */
 	KUNIT_CASE(dm_test_plane_init_creates_optional_properties),
 	KUNIT_CASE(dm_test_plane_init_creates_color_pipeline),
+	KUNIT_CASE(dm_test_plane_init_color_pipeline_fail),
 	{}
 };
 

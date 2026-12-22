@@ -3122,6 +3122,27 @@ static void dm_mst_test_conv_frl_bw_bottleneck(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, dsc_bw_in_kbps, 6000U);
 }
 
+/**
+ * dm_mst_test_conv_frl_bw_stale_output - leftover output values are not reported
+ * @test: KUnit test context
+ *
+ * The caller reuses the same output variables for every stream on the link, so
+ * the values from an FRL sink must not leak into the next, non-FRL one.
+ */
+static void dm_mst_test_conv_frl_bw_stale_output(struct kunit *test)
+{
+	struct amdgpu_dm_connector *aconnector;
+	uint32_t bw_in_kbps = 9000;
+	uint32_t dsc_bw_in_kbps = 6000;
+
+	aconnector = dm_mst_test_alloc_frl_connector(test, true, DOWN_STREAM_DETAILED_HDMI,
+						     3, 0, 2);
+
+	KUNIT_EXPECT_FALSE(test, get_conv_frl_bw(aconnector, &bw_in_kbps, &dsc_bw_in_kbps));
+	KUNIT_EXPECT_EQ(test, bw_in_kbps, 0U);
+	KUNIT_EXPECT_EQ(test, dsc_bw_in_kbps, 0U);
+}
+
 /* Tests for log_dsc_params */
 
 /**
@@ -4210,6 +4231,7 @@ static struct kunit_case dm_mst_types_test_cases[] = {
 	KUNIT_CASE(dm_mst_test_conv_frl_bw_not_hdmi_port),
 	KUNIT_CASE(dm_mst_test_conv_frl_bw_sink_without_frl),
 	KUNIT_CASE(dm_mst_test_conv_frl_bw_bottleneck),
+	KUNIT_CASE(dm_mst_test_conv_frl_bw_stale_output),
 	/* log_dsc_params tests */
 	KUNIT_CASE(dm_mst_test_log_dsc_params),
 	/* find_crtc_index_in_state_by_stream tests */

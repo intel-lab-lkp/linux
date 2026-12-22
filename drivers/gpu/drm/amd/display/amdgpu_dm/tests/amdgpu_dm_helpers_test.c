@@ -4888,6 +4888,52 @@ static void dm_test_read_local_edid_corrupt_checksum(struct kunit *test)
 	KUNIT_EXPECT_FALSE(test, fixture.aconnector->base.edid_corrupt);
 }
 
+/**
+ * dm_test_read_local_edid_too_long - Test rejecting an EDID that does not fit
+ * @test: The KUnit test context
+ *
+ * An EDID with more blocks than the sink's raw_edid buffer can hold is rejected
+ * and not copied. The test passes even if the EDID is leaked on that path; use
+ * kmemleak to check for that.
+ */
+static void dm_test_read_local_edid_too_long(struct kunit *test)
+{
+	struct dm_test_local_edid fixture = dm_test_setup_local_edid(test);
+	size_t size = sizeof(fixture.sink->dc_edid.raw_edid) + EDID_LENGTH;
+	u8 extensions = size / EDID_LENGTH - 1;
+	struct dm_test_vbios_edid *vbios;
+	u8 *raw;
+
+	vbios = kunit_kzalloc(test, sizeof(*vbios), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, vbios);
+	raw = kunit_kzalloc(test, size, GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, raw);
+
+	/* All-zero extension blocks have a valid checksum. */
+	memcpy(raw, fixture.aux->edid, EDID_LENGTH);
+	raw[126] = extensions;
+	raw[127] -= extensions;
+
+	vbios->bios.funcs = &dm_test_vbios_edid_funcs;
+	vbios->result = BP_RESULT_OK;
+	vbios->fake_edid = raw;
+	vbios->fake_edid_size = size;
+
+	fixture.ctx->dc_bios = &vbios->bios;
+	fixture.link->ctx = fixture.ctx;
+	fixture.link->aux_mode = false;
+	fixture.link->ddc_hw_inst = GPIO_DDC_LINE_UNKNOWN;
+	fixture.link->connector_signal = SIGNAL_TYPE_EDP;
+
+	KUNIT_EXPECT_EQ(test,
+			dm_helpers_read_local_edid(fixture.ctx, fixture.link, fixture.sink),
+			EDID_BAD_INPUT);
+	/* Make sure it was the size check, not the missing blob check. */
+	KUNIT_ASSERT_NOT_NULL(test, fixture.aconnector->base.edid_blob_ptr);
+	KUNIT_EXPECT_EQ(test, fixture.aconnector->base.edid_blob_ptr->length, size);
+	KUNIT_EXPECT_EQ(test, fixture.sink->dc_edid.length, 0U);
+}
+
 static struct kunit_case amdgpu_dm_helpers_test_cases[] = {
 	/* edid_extract_panel_id */
 	KUNIT_CASE(dm_test_edid_extract_panel_id_basic),
@@ -5104,6 +5150,7 @@ static struct kunit_case amdgpu_dm_helpers_test_cases[] = {
 	KUNIT_CASE(dm_test_read_local_edid_i2c_no_response),
 	KUNIT_CASE(dm_test_read_local_edid_vbios_embedded),
 	KUNIT_CASE(dm_test_read_local_edid_corrupt_checksum),
+	KUNIT_CASE(dm_test_read_local_edid_too_long),
 	{}
 };
 
