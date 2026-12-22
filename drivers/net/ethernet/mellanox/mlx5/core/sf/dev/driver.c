@@ -5,6 +5,7 @@
 #include <linux/mlx5/device.h>
 #include <linux/mlx5/eswitch.h>
 #include "mlx5_core.h"
+#include "fw_reset.h"
 #include "dev.h"
 #include "devlink.h"
 
@@ -96,6 +97,7 @@ static void mlx5_sf_dev_remove(struct auxiliary_device *adev)
 
 	devlink = priv_to_devlink(mdev);
 	set_bit(MLX5_BREAK_FW_WAIT, &mdev->intf_state);
+	mlx5_drain_fw_reset(mdev);
 	mlx5_drain_health_wq(mdev);
 	if (mlx5_dev_is_lightweight(mdev))
 		mlx5_uninit_one_light(mdev);
@@ -112,6 +114,7 @@ static void mlx5_sf_dev_shutdown(struct auxiliary_device *adev)
 	struct mlx5_core_dev *mdev = sf_dev->mdev;
 
 	set_bit(MLX5_BREAK_FW_WAIT, &mdev->intf_state);
+	mlx5_drain_fw_reset(mdev);
 	mlx5_drain_health_wq(mdev);
 	mlx5_unload_one(mdev, false);
 }
