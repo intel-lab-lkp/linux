@@ -10,8 +10,8 @@
 #include <linux/kernel.h>
 #include <linux/types.h>
 
+#include "pvr_defs.h"
 #include "pvr_fwif_common.h"
-#include "pvr_rogue_defs.h"
 #include "pvr_rogue_fwif_shared.h"
 
 /*
@@ -248,7 +248,7 @@ struct rogue_fwif_sysdata {
 	u32 last_drop_ordinal;
 	/* State flags for each Operating System mirrored from Fw coremem */
 	struct rogue_fwif_os_runtime_flags
-		os_runtime_flags_mirror[ROGUE_FW_MAX_NUM_OS];
+		os_runtime_flags_mirror[PVR_FW_MAX_NUM_OSIDS];
 
 	struct rogue_fw_fault_info fault_info[ROGUE_FWIF_FWFAULTINFO_MAX];
 	u32 fw_faults;
@@ -1695,7 +1695,7 @@ struct rogue_fwif_runtime_cfg {
 	/* The watchdog period in microseconds */
 	u32 wdg_period_us;
 	/* Array of priorities per OS */
-	u32 osid_priority[ROGUE_FW_MAX_NUM_OS];
+	u32 osid_priority[PVR_FW_MAX_NUM_OSIDS];
 	/* On-demand allocated HWPerf buffer address, to be passed to the FW */
 	u32 hwperf_buf_fw_addr;
 

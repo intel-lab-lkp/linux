@@ -235,13 +235,12 @@ pvr_free_list_insert_pages_locked(struct pvr_free_list *free_list,
 	/* clang-format off */
 	for_each_sgtable_dma_page(sgt, &dma_iter, 0) {
 		dma_addr_t dma_addr = sg_page_iter_dma_address(&dma_iter);
-		u64 dma_pfn = dma_addr >>
-			       ROGUE_BIF_PM_PHYSICAL_PAGE_ALIGNSHIFT;
+		u64 dma_pfn = dma_addr >> PVR_BIF_PM_PHYSICAL_PAGE_ALIGNSHIFT;
 
-		BUILD_BUG_ON(ROGUE_BIF_PM_PHYSICAL_PAGE_SIZE > PAGE_SIZE);
+		BUILD_BUG_ON(PVR_BIF_PM_PHYSICAL_PAGE_SIZE > PAGE_SIZE);
 
 		for (u32 dma_addr_offset = 0; dma_addr_offset < PAGE_SIZE;
-		     dma_addr_offset += ROGUE_BIF_PM_PHYSICAL_PAGE_SIZE) {
+		     dma_addr_offset += PVR_BIF_PM_PHYSICAL_PAGE_SIZE) {
 			WARN_ON_ONCE(dma_pfn >> 32);
 
 			page_list[offset++] = (u32)dma_pfn;
@@ -316,10 +315,10 @@ pvr_free_list_grow(struct pvr_free_list *free_list, u32 num_pages)
 	free_list_node->num_pages = num_pages;
 	free_list_node->free_list = free_list;
 
-	free_list_node->mem_obj = pvr_gem_object_create(pvr_dev,
-							num_pages <<
-							ROGUE_BIF_PM_PHYSICAL_PAGE_ALIGNSHIFT,
-							PVR_BO_FW_FLAGS_DEVICE_CACHED);
+	free_list_node->mem_obj =
+		pvr_gem_object_create(pvr_dev,
+				      num_pages << PVR_BIF_PM_PHYSICAL_PAGE_ALIGNSHIFT,
+				      PVR_BO_FW_FLAGS_DEVICE_CACHED);
 	if (IS_ERR(free_list_node->mem_obj)) {
 		err = PTR_ERR(free_list_node->mem_obj);
 		goto err_free;

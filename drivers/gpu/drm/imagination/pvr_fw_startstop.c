@@ -47,7 +47,7 @@ rogue_bif_init(struct pvr_device *pvr_dev)
 
 	pvr_cr_write64(pvr_dev,
 		       PVR_CR_REPEAT_X(ROGUE_CR_BIF_CAT_BASE,
-				       MMU_CONTEXT_MAPPING_FWPRIV),
+				       PVR_MMU_CONTEXT_MAPPING_FWPRIV),
 		       pc_addr);
 
 	if (pvr_dev->fw_dev.processor_type == PVR_FW_PROCESSOR_TYPE_RISCV) {
@@ -58,7 +58,7 @@ rogue_bif_init(struct pvr_device *pvr_dev)
 
 		pvr_cr_write64(pvr_dev,
 			       PVR_CR_REPEAT_X(ROGUE_CR_FWCORE_MEM_CAT_BASE,
-					       MMU_CONTEXT_MAPPING_FWPRIV),
+					       PVR_MMU_CONTEXT_MAPPING_FWPRIV),
 			       pc_addr);
 	}
 }
