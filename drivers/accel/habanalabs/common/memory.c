@@ -9,6 +9,7 @@
 #include "habanalabs.h"
 #include "../include/hw_ip/mmu/mmu_general.h"
 
+#include <linux/overflow.h>
 #include <linux/uaccess.h>
 #include <linux/slab.h>
 #include <linux/vmalloc.h>
@@ -1957,14 +1958,15 @@ static int validate_export_params(struct hl_device *hdev, u64 device_addr, u64 s
 					struct hl_vm_phys_pg_pack *phys_pg_pack)
 {
 	struct asic_fixed_properties *prop = &hdev->asic_prop;
-	u64 bar_address;
+	u64 bar_address, end;
 	int i, rc;
 
 	rc = validate_export_params_common(hdev, device_addr, size, offset);
 	if (rc)
 		return rc;
 
-	if ((offset + size) > phys_pg_pack->total_size) {
+	if (check_add_overflow(offset, size, &end) ||
+	    end > phys_pg_pack->total_size) {
 		dev_dbg(hdev->dev, "offset %#llx and size %#llx exceed total map size %#llx\n",
 			offset, size, phys_pg_pack->total_size);
 		return -EINVAL;
