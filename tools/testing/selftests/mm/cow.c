@@ -120,7 +120,10 @@ static int child_memcmp_fn(char *mem, size_t size,
 {
 	char *old = malloc(size);
 	char buf;
+	int ret;
 
+	if (!old)
+		return -ENOMEM;
 	/* Backup the original content. */
 	memcpy(old, mem, size);
 
@@ -130,7 +133,9 @@ static int child_memcmp_fn(char *mem, size_t size,
 		;
 
 	/* See if we still read the old values. */
-	return memcmp(old, mem, size);
+	ret = memcmp(old, mem, size);
+	free(old);
+	return ret;
 }
 
 static int child_vmsplice_memcmp_fn(char *mem, size_t size,
@@ -144,26 +149,39 @@ static int child_vmsplice_memcmp_fn(char *mem, size_t size,
 	char *old, *new;
 	int fds[2];
 	char buf;
+	int ret;
 
 	old = malloc(size);
 	new = malloc(size);
+	if (!old || !new) {
+		ret = -ENOMEM;
+		goto out_free;
+	}
 
 	/* Backup the original content. */
 	memcpy(old, mem, size);
 
-	if (pipe(fds) < 0)
-		return -errno;
+	if (pipe(fds) < 0) {
+		ret = -errno;
+		goto out_free;
+	}
 
 	/* Trigger a read-only pin. */
 	transferred = vmsplice(fds[1], &iov, 1, 0);
-	if (transferred < 0)
-		return -errno;
-	if (transferred == 0)
-		return -EINVAL;
+	if (transferred < 0) {
+		ret = -errno;
+		goto out_close;
+	}
+	if (transferred == 0) {
+		ret = -EINVAL;
+		goto out_close;
+	}
 
 	/* Unmap it from our page tables. */
-	if (munmap(mem, size) < 0)
-		return -errno;
+	if (munmap(mem, size) < 0) {
+		ret = -errno;
+		goto out_close;
+	}
 
 	/* Wait until the parent modified it. */
 	write(comm_pipes->child_ready[1], "0", 1);
@@ -173,12 +191,22 @@ static int child_vmsplice_memcmp_fn(char *mem, size_t size,
 	/* See if we still read the old values via the pipe. */
 	for (total = 0; total < transferred; total += cur) {
 		cur = read(fds[0], new + total, transferred - total);
-		if (cur < 0)
-			return -errno;
+		if (cur < 0) {
+			ret = -errno;
+			goto out_close;
+		}
 	}
 
-	return memcmp(old, new, transferred);
+	ret = memcmp(old, new, transferred);
+out_close:
+	close(fds[0]);
+	close(fds[1]);
+out_free:
+	free(old);
+	free(new);
+	return ret;
 }
+
 
 typedef int (*child_fn)(char *mem, size_t size, struct comm_pipes *comm_pipes);
 
@@ -297,6 +325,12 @@ static void do_test_vmsplice_in_parent(char *mem, size_t size,
 
 	old = malloc(size);
 	new = malloc(size);
+
+	if (!old || !new) {
+		ksft_perror("malloc() failed");
+		log_test_result(KSFT_FAIL);
+		goto free;
+	}
 
 	memcpy(old, mem, size);
 
@@ -1511,6 +1545,12 @@ typedef void (*non_anon_test_fn)(char *mem, const char *smem, size_t size);
 static void test_cow(char *mem, const char *smem, size_t size)
 {
 	char *old = malloc(size);
+
+	if (!old) {
+		ksft_perror("malloc() failed");
+		log_test_result(KSFT_FAIL);
+		return;
+	}
 
 	/* Backup the original content. */
 	memcpy(old, smem, size);
