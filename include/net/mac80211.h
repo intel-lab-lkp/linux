@@ -5485,6 +5485,19 @@ void ieee80211_rx_napi(struct ieee80211_hw *hw,
 		       struct sk_buff *skb, struct napi_struct *napi);
 
 /**
+ * ieee80211_sta_rx_netdev - the netdev the 802.3 frames of a station reach
+ * @sta: the station
+ *
+ * This is the AP_VLAN interface of the station if it is on one. Drivers that
+ * merge received frames look up the GRO settings there.
+ *
+ * Must be called under RCU.
+ *
+ * Return: the netdev, or %NULL if frames of @sta cannot take the 802.3 path
+ */
+struct net_device *ieee80211_sta_rx_netdev(struct ieee80211_sta *sta);
+
+/**
  * ieee80211_rx - receive frame
  *
  * Use this function to hand received frames to mac80211. The receive
