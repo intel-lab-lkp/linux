@@ -281,8 +281,8 @@ static int ma35_nand_hwecc_init(struct nand_chip *chip, struct ma35_nand_info *n
 }
 
 /* Correct data by BCH alrogithm */
-static void ma35_nfi_correct(struct nand_chip *chip, u8 index,
-			     u8 err_cnt, u8 *addr)
+static int ma35_nfi_correct(struct nand_chip *chip, u8 index,
+			    u8 err_cnt, u8 *addr)
 {
 	struct ma35_nand_info *nand = nand_get_controller_data(chip);
 	u32 temp_data[24], temp_addr[24];
@@ -304,8 +304,11 @@ static void ma35_nfi_correct(struct nand_chip *chip, u8 index,
 	} else {
 		dev_err(nand->dev, "Invalid BCH_TSEL = 0x%lx\n",
 			readl(nand->regs + MA35_NFI_REG_NANDCTL) & BCH_MASK);
-		return;
+		return -EINVAL;
 	}
+
+	if (err_cnt > chip->ecc.strength)
+		return -EBADMSG;
 
 	/*
 	 * got valid BCH_ECC_DATAx and parse them to temp_data[]
@@ -383,6 +386,8 @@ static void ma35_nfi_correct(struct nand_chip *chip, u8 index,
 			writel(value, nand->regs + MA35_NFI_REG_NANDRA0 + offset - remain);
 		}
 	}
+
+	return 0;
 }
 
 static int ma35_nfi_ecc_check(struct nand_chip *chip, u8 *addr)
@@ -404,7 +409,11 @@ static int ma35_nfi_ecc_check(struct nand_chip *chip, u8 *addr)
 			if ((status & ECC_STATUS_MASK) == 0x01) {
 				/* Correctable error */
 				cnt = (status >> 2) & ECC_ERR_CNT_MASK;
-				ma35_nfi_correct(chip, j * 4 + i, cnt, addr);
+				if (ma35_nfi_correct(chip, j * 4 + i,
+						     cnt, addr)) {
+					mtd->ecc_stats.failed++;
+					return -EBADMSG;
+				}
 				maxbitflips = max_t(u32, maxbitflips, cnt);
 				mtd->ecc_stats.corrected += cnt;
 			} else {
