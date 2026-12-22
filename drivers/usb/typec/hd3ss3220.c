@@ -17,6 +17,7 @@
 #include <linux/workqueue.h>
 #include <linux/gpio/consumer.h>
 #include <linux/regulator/consumer.h>
+#include <linux/string_choices.h>
 #include <linux/of_graph.h>
 
 #define HD3SS3220_REG_CN_STAT		0x08
@@ -222,7 +223,7 @@ static void hd3ss3220_regulator_control(struct hd3ss3220 *hd3ss3220, bool on)
 
 	if (ret) {
 		dev_err(hd3ss3220->dev,
-			"vbus regulator %s failed: %d\n", on ? "enable" : "disable", ret);
+			"vbus regulator %s failed: %d\n", str_enable_disable(on), ret);
 		return;
 	}
 
