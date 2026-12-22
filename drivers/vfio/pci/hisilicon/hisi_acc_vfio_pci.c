@@ -369,7 +369,8 @@ static int vf_qm_version_check(struct acc_vf_data *vf_data, struct device *dev)
 }
 
 static int vf_qm_check_match(struct hisi_acc_vf_core_device *hisi_acc_vdev,
-			     struct hisi_acc_vf_migration_file *migf)
+			     struct hisi_acc_vf_migration_file *migf,
+			     size_t length)
 {
 	struct acc_vf_data *vf_data = &migf->vf_data;
 	struct hisi_qm *vf_qm = &hisi_acc_vdev->vf_qm;
@@ -378,7 +379,7 @@ static int vf_qm_check_match(struct hisi_acc_vf_core_device *hisi_acc_vdev,
 	u32 que_iso_state;
 	int ret;
 
-	if (migf->total_length < QM_MATCH_SIZE || hisi_acc_vdev->match_done)
+	if (length < QM_MATCH_SIZE || migf->match_done)
 		return 0;
 
 	ret = vf_qm_version_check(vf_data, dev);
@@ -418,7 +419,7 @@ static int vf_qm_check_match(struct hisi_acc_vf_core_device *hisi_acc_vdev,
 		return -EINVAL;
 	}
 
-	hisi_acc_vdev->match_done = true;
+	migf->match_done = true;
 	return 0;
 }
 
@@ -656,6 +657,7 @@ static void hisi_acc_vf_disable_fd(struct hisi_acc_vf_migration_file *migf)
 {
 	mutex_lock(&migf->lock);
 	migf->disabled = true;
+	migf->match_done = false;
 	migf->total_length = 0;
 	migf->filp->f_pos = 0;
 	mutex_unlock(&migf->lock);
@@ -724,14 +726,21 @@ static int hisi_acc_vf_load_state(struct hisi_acc_vf_core_device *hisi_acc_vdev)
 	struct hisi_acc_vf_migration_file *migf = hisi_acc_vdev->resuming_migf;
 	int ret;
 
-	/* Recover data to VF */
-	ret = vf_qm_load_data(hisi_acc_vdev, migf);
-	if (ret) {
-		dev_err(dev, "failed to recover the VF!\n");
-		return ret;
+	mutex_lock(&migf->lock);
+	/* Never restore data that did not pass the compatibility check */
+	if (!migf->match_done) {
+		dev_err(dev, "failed to match the VF!\n");
+		ret = -EINVAL;
+		goto out_unlock;
 	}
 
-	return 0;
+	/* Recover data to VF */
+	ret = vf_qm_load_data(hisi_acc_vdev, migf);
+	if (ret)
+		dev_err(dev, "failed to recover the VF!\n");
+out_unlock:
+	mutex_unlock(&migf->lock);
+	return ret;
 }
 
 static int hisi_acc_vf_release_file(struct inode *inode, struct file *filp)
@@ -775,13 +784,18 @@ static ssize_t hisi_acc_vf_resume_write(struct file *filp, const char __user *bu
 		done = -EFAULT;
 		goto out_unlock;
 	}
+
+	/* Only data that passes the compatibility check is committed */
+	ret = vf_qm_check_match(migf->hisi_acc_vdev, migf,
+				migf->total_length + len);
+	if (ret) {
+		done = -EFAULT;
+		goto out_unlock;
+	}
+
 	*pos += len;
 	done = len;
 	migf->total_length += len;
-
-	ret = vf_qm_check_match(migf->hisi_acc_vdev, migf);
-	if (ret)
-		done = -EFAULT;
 out_unlock:
 	mutex_unlock(&migf->lock);
 	return done;
@@ -1438,7 +1452,6 @@ static int hisi_acc_vfio_pci_open_device(struct vfio_device *core_vdev)
 		}
 		hisi_acc_vdev->mig_state = VFIO_DEVICE_STATE_RUNNING;
 		hisi_acc_vdev->dev_opened = true;
-		hisi_acc_vdev->match_done = 0;
 		mutex_unlock(&hisi_acc_vdev->open_mutex);
 	}
 
