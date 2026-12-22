@@ -2157,9 +2157,9 @@ static void storvsc_remove(struct hv_device *dev)
 		fc_remove_host(host);
 	}
 #endif
-	destroy_workqueue(host_dev->handle_error_wq);
 	scsi_remove_host(host);
 	storvsc_dev_remove(dev);
+	destroy_workqueue(host_dev->handle_error_wq);
 	scsi_host_put(host);
 }
 
