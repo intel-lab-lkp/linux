@@ -1795,6 +1795,21 @@ static int ath6kl_get_station(struct wiphy *wiphy, struct wireless_dev *wdev,
 	int ret;
 	u8 mcs;
 
+	/*
+	 * The statistics of an AP client are not read here. Report a client
+	 * of a running AP without them, so user space does not take it for
+	 * a station that the driver has lost. No inactive time is given,
+	 * because user space has no way to poll a client of this driver
+	 * once that time is up. The station table belongs to the device,
+	 * as everywhere else in the driver.
+	 */
+	if (vif->nw_type == AP_NETWORK) {
+		if (!test_bit(CONNECTED, &vif->flags))
+			return -ENOENT;
+
+		return ath6kl_find_sta(vif, mac) ? 0 : -ENOENT;
+	}
+
 	if (memcmp(mac, vif->bssid, ETH_ALEN) != 0)
 		return -ENOENT;
 
