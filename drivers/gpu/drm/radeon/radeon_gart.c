@@ -140,6 +140,24 @@ int radeon_gart_table_vram_alloc(struct radeon_device *rdev)
 }
 
 /**
+ * radeon_gart_restore_table - rewrite every gart page table entry
+ *
+ * @rdev: radeon_device pointer
+ *
+ * Rewrite the gart page table from the driver's copy of its entries and
+ * flush the gart TLB. The table must be mapped.
+ */
+void radeon_gart_restore_table(struct radeon_device *rdev)
+{
+	int i;
+
+	for (i = 0; i < rdev->gart.num_gpu_pages; i++)
+		radeon_gart_set_page(rdev, i, rdev->gart.pages_entry[i]);
+	mb();
+	radeon_gart_tlb_flush(rdev);
+}
+
+/**
  * radeon_gart_table_vram_pin - pin gart page table in vram
  *
  * @rdev: radeon_device pointer
@@ -169,17 +187,11 @@ int radeon_gart_table_vram_pin(struct radeon_device *rdev)
 	radeon_bo_unreserve(rdev->gart.robj);
 	rdev->gart.table_addr = gpu_addr;
 
-	if (!r) {
-		int i;
-
-		/* We might have dropped some GART table updates while it wasn't
-		 * mapped, restore all entries
-		 */
-		for (i = 0; i < rdev->gart.num_gpu_pages; i++)
-			radeon_gart_set_page(rdev, i, rdev->gart.pages_entry[i]);
-		mb();
-		radeon_gart_tlb_flush(rdev);
-	}
+	/* We might have dropped some GART table updates while it wasn't
+	 * mapped, restore all entries
+	 */
+	if (!r)
+		radeon_gart_restore_table(rdev);
 
 	return r;
 }

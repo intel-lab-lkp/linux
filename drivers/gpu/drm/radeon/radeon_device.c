@@ -1771,6 +1771,7 @@ static int radeon_gpu_reset_once(struct radeon_device *rdev, bool save_rings)
 	atomic_inc(&rdev->gpu_reset_counter);
 
 	radeon_save_bios_scratch_regs(rdev);
+	rdev->asic_resetting = true;
 	radeon_suspend(rdev);
 	radeon_hpd_fini(rdev);
 
@@ -1792,6 +1793,7 @@ static int radeon_gpu_reset_once(struct radeon_device *rdev, bool save_rings)
 		dev_info(rdev->dev, "GPU reset succeeded, trying to resume\n");
 		radeon_resume(rdev);
 	}
+	rdev->asic_resetting = false;
 
 	radeon_restore_bios_scratch_regs(rdev);
 

@@ -900,9 +900,15 @@ static int rv770_pcie_gart_enable(struct radeon_device *rdev)
 		dev_err(rdev->dev, "No VRAM object for PCIE GART.\n");
 		return -EINVAL;
 	}
-	r = radeon_gart_table_vram_pin(rdev);
-	if (r)
-		return r;
+	if (rdev->gart.robj->kptr) {
+		/* rv770_suspend() left the table pinned and mapped */
+		rdev->gart.ptr = rdev->gart.robj->kptr;
+		radeon_gart_restore_table(rdev);
+	} else {
+		r = radeon_gart_table_vram_pin(rdev);
+		if (r)
+			return r;
+	}
 	/* Setup L2 cache */
 	WREG32(VM_L2_CNTL, ENABLE_L2_CACHE | ENABLE_L2_FRAGMENT_PROCESSING |
 				ENABLE_L2_PTE_CACHE_LRU_UPDATE_BY_WRITE |
@@ -1891,7 +1897,19 @@ int rv770_suspend(struct radeon_device *rdev)
 	r600_dma_stop(rdev);
 	r600_irq_suspend(rdev);
 	radeon_wb_disable(rdev);
-	rv770_pcie_gart_disable(rdev);
+	/*
+	 * During a GPU reset an engine may still be fetching from GTT here,
+	 * and with the GART off those fetches reach the bus untranslated.
+	 * Resume reprograms the GART.
+	 *
+	 * The reset also blocks CPU access to VRAM, so clear gart.ptr to keep
+	 * radeon_gart_bind() and radeon_gart_unbind() away from the table.
+	 * Resume writes the entries they skipped.
+	 */
+	if (rdev->asic_resetting)
+		rdev->gart.ptr = NULL;
+	else
+		rv770_pcie_gart_disable(rdev);
 
 	return 0;
 }
