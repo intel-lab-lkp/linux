@@ -513,6 +513,7 @@ static void vmbus_add_channel_work(struct work_struct *work)
 		container_of(work, struct vmbus_channel, add_channel_work);
 	struct vmbus_channel *primary_channel = newchannel->primary_channel;
 	struct hv_device *device_obj;
+	bool rescinded;
 	int ret;
 
 	/*
@@ -532,7 +533,8 @@ static void vmbus_add_channel_work(struct work_struct *work)
 		if (primary_channel->sc_creation_callback != NULL)
 			primary_channel->sc_creation_callback(newchannel);
 
-		newchannel->probe_done = true;
+		/* Pair with smp_load_acquire() in vmbus_onoffer_rescind(). */
+		smp_store_release(&newchannel->probe_done, true);
 		return;
 	}
 
@@ -563,7 +565,8 @@ static void vmbus_add_channel_work(struct work_struct *work)
 		goto err_deq_chan;
 	}
 
-	newchannel->probe_done = true;
+	/* Pair with smp_load_acquire() in vmbus_onoffer_rescind(). */
+	smp_store_release(&newchannel->probe_done, true);
 	return;
 
 err_deq_chan:
@@ -571,30 +574,39 @@ err_deq_chan:
 
 	/*
 	 * Detach the channel from a device that failed to register, so that
-	 * vmbus_device_release() does not remove the channel through it.
+	 * neither vmbus_device_release() nor vmbus_onoffer_rescind() removes
+	 * the channel through it.
 	 */
 	device_obj = newchannel->device_obj;
 	newchannel->device_obj = NULL;
 
 	/*
-	 * We need to set the flag, otherwise
-	 * vmbus_onoffer_rescind() can be blocked.
+	 * A vmbus_onoffer_rescind() that has claimed the channel removes it
+	 * once probe_done is set. Without a claim, unmapping the relid here
+	 * makes a later rescind find no channel.
 	 */
-	newchannel->probe_done = true;
+	rescinded = newchannel->rescind_ref;
+	if (!rescinded) {
+		if (!primary_channel)
+			list_del(&newchannel->listentry);
+		else
+			list_del(&newchannel->sc_list);
 
-	if (primary_channel == NULL)
-		list_del(&newchannel->listentry);
-	else
-		list_del(&newchannel->sc_list);
+		/* vmbus_process_offer() has mapped the channel. */
+		vmbus_channel_unmap_relid(newchannel);
+	}
 
-	/* vmbus_process_offer() has mapped the channel. */
-	vmbus_channel_unmap_relid(newchannel);
+	/* Pair with smp_load_acquire() in vmbus_onoffer_rescind(). */
+	smp_store_release(&newchannel->probe_done, true);
 
 	mutex_unlock(&vmbus_connection.channel_mutex);
 
 	/* The device holds a reference on the channel until it is released. */
 	if (device_obj)
 		put_device(&device_obj->device);
+
+	if (rescinded)
+		return;
 
 	vmbus_release_relid(newchannel->offermsg.child_relid);
 
@@ -1250,7 +1262,8 @@ static void vmbus_onoffer_rescind(struct vmbus_channel_message_header *hdr)
 	 * Now wait for offer handling to complete.
 	 */
 	vmbus_rescind_cleanup(channel);
-	while (READ_ONCE(channel->probe_done) == false) {
+	/* Pair with smp_store_release() in vmbus_add_channel_work(). */
+	while (!smp_load_acquire(&channel->probe_done)) {
 		/*
 		 * We wait here until any channel offer is currently
 		 * being processed.
@@ -1280,7 +1293,15 @@ static void vmbus_onoffer_rescind(struct vmbus_channel_message_header *hdr)
 			vmbus_device_unregister(channel->device_obj);
 			put_device(dev);
 		}
-	} else if (channel->primary_channel != NULL) {
+	} else if (!channel->primary_channel) {
+		/*
+		 * vmbus_add_channel_work() could not set up the device and
+		 * left the channel to us.
+		 */
+		mutex_lock(&vmbus_connection.channel_mutex);
+		hv_process_channel_removal(channel);
+		mutex_unlock(&vmbus_connection.channel_mutex);
+	} else {
 		/*
 		 * Sub-channel is being rescinded. Following is the channel
 		 * close sequence when initiated from the driveri (refer to
