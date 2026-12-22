@@ -702,29 +702,7 @@ EXPORT_SYMBOL_GPL(cpu_topology);
 
 const struct cpumask *cpu_coregroup_mask(int cpu)
 {
-	const cpumask_t *core_mask = cpumask_of_node(cpu_to_node(cpu));
-
-	/* Find the smaller of NUMA, core or LLC siblings */
-	if (cpumask_subset(&cpu_topology[cpu].core_sibling, core_mask)) {
-		/* not numa in package, lets use the package siblings */
-		core_mask = &cpu_topology[cpu].core_sibling;
-	}
-
-	if (last_level_cache_is_valid(cpu)) {
-		if (cpumask_subset(&cpu_topology[cpu].llc_sibling, core_mask))
-			core_mask = &cpu_topology[cpu].llc_sibling;
-	}
-
-	/*
-	 * For systems with no shared cpu-side LLC but with clusters defined,
-	 * extend core_mask to cluster_siblings. The sched domain builder will
-	 * then remove MC as redundant with CLS if SCHED_CLUSTER is enabled.
-	 */
-	if (IS_ENABLED(CONFIG_SCHED_CLUSTER) &&
-	    cpumask_subset(core_mask, &cpu_topology[cpu].cluster_sibling))
-		core_mask = &cpu_topology[cpu].cluster_sibling;
-
-	return core_mask;
+	return &cpu_topology[cpu].mc_sibling;
 }
 
 const struct cpumask *cpu_clustergroup_mask(int cpu)
@@ -734,10 +712,39 @@ const struct cpumask *cpu_clustergroup_mask(int cpu)
 	 * cpu_coregroup_mask().
 	 */
 	if (cpumask_subset(cpu_coregroup_mask(cpu),
-			   &cpu_topology[cpu].cluster_sibling))
+			   &cpu_topology[cpu].cls_sibling))
 		return topology_sibling_cpumask(cpu);
 
-	return &cpu_topology[cpu].cluster_sibling;
+	return &cpu_topology[cpu].cls_sibling;
+}
+
+/*
+ * The scheduler's non-NUMA domains (MC and CLS) must be either identical
+ * or disjoint.  A package or cluster can straddle a NUMA node boundary
+ * (e.g. PPTT describes socket0 as CPUs 0-47 while SRAT describes node1
+ * as CPUs 46-91), which makes the per-CPU "smallest sibling mask"
+ * selection return partially overlapping masks and makes
+ * topology_span_sane() reject the topology.  Keep node-clipped copies
+ * for the scheduler; the sysfs topology stays unchanged.
+ */
+static void update_mc_cls_masks(unsigned int cpu)
+{
+	struct cpu_topology *topo = &cpu_topology[cpu];
+	const struct cpumask *node_mask = cpumask_of_node(cpu_to_node(cpu));
+	cpumask_t llc_mask;
+
+	cpumask_and(&topo->cls_sibling, &topo->cluster_sibling, node_mask);
+	cpumask_and(&topo->mc_sibling, &topo->core_sibling, node_mask);
+
+	if (last_level_cache_is_valid(cpu)) {
+		cpumask_and(&llc_mask, &topo->llc_sibling, node_mask);
+		if (cpumask_subset(&llc_mask, &topo->mc_sibling))
+			cpumask_copy(&topo->mc_sibling, &llc_mask);
+	}
+
+	if (IS_ENABLED(CONFIG_SCHED_CLUSTER) &&
+	    cpumask_subset(&topo->mc_sibling, &topo->cls_sibling))
+		cpumask_copy(&topo->mc_sibling, &topo->cls_sibling);
 }
 
 void update_siblings_masks(unsigned int cpuid)
@@ -778,6 +785,9 @@ void update_siblings_masks(unsigned int cpuid)
 		cpumask_set_cpu(cpuid, &cpu_topo->thread_sibling);
 		cpumask_set_cpu(cpu, &cpuid_topo->thread_sibling);
 	}
+
+	for_each_online_cpu(cpu)
+		update_mc_cls_masks(cpu);
 }
 
 static void clear_cpu_topology(int cpu)
@@ -794,6 +804,11 @@ static void clear_cpu_topology(int cpu)
 	cpumask_set_cpu(cpu, &cpu_topo->core_sibling);
 	cpumask_clear(&cpu_topo->thread_sibling);
 	cpumask_set_cpu(cpu, &cpu_topo->thread_sibling);
+
+	cpumask_clear(&cpu_topo->mc_sibling);
+	cpumask_set_cpu(cpu, &cpu_topo->mc_sibling);
+	cpumask_clear(&cpu_topo->cls_sibling);
+	cpumask_set_cpu(cpu, &cpu_topo->cls_sibling);
 }
 
 void __init reset_cpu_topology(void)
@@ -826,6 +841,11 @@ void remove_cpu_topology(unsigned int cpu)
 		cpumask_clear_cpu(cpu, topology_llc_cpumask(sibling));
 
 	clear_cpu_topology(cpu);
+
+	for_each_online_cpu(sibling) {
+		if (sibling != cpu)
+			update_mc_cls_masks(sibling);
+	}
 }
 
 #if defined(CONFIG_ARM64) || defined(CONFIG_RISCV)

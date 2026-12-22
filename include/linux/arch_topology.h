@@ -68,6 +68,8 @@ struct cpu_topology {
 	cpumask_t core_sibling;
 	cpumask_t cluster_sibling;
 	cpumask_t llc_sibling;
+	cpumask_t mc_sibling;
+	cpumask_t cls_sibling;
 };
 
 #ifdef CONFIG_GENERIC_ARCH_TOPOLOGY
