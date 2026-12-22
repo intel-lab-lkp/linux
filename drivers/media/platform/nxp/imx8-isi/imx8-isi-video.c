@@ -977,6 +977,8 @@ int mxc_isi_video_buffer_prepare(struct mxc_isi_dev *isi, struct vb2_buffer *vb2
 	for (i = 0; i < info->mem_planes; i++) {
 		unsigned long size = pix->plane_fmt[i].sizeimage;
 
+		size += vb2->planes[i].data_offset;
+
 		if (vb2_plane_size(vb2, i) < size) {
 			dev_err(isi->dev, "User buffer too small (%ld < %ld)\n",
 				vb2_plane_size(vb2, i), size);

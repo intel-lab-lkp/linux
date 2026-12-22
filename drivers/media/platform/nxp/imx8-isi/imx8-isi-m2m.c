@@ -175,7 +175,8 @@ static void mxc_isi_m2m_device_run(void *priv)
 	src_buf = to_isi_m2m_buffer(src_vbuf);
 	dst_buf = to_isi_m2m_buffer(dst_vbuf);
 
-	mxc_isi_channel_set_inbuf(m2m->pipe, src_buf->dma_addrs[0]);
+	mxc_isi_channel_set_inbuf(m2m->pipe, src_buf->dma_addrs[0] +
+				  src_vbuf->vb2_buf.planes[0].data_offset);
 
 	/* Workaround: vflip writes chroma a line too high for odd heights */
 	memcpy(dst_addrs, dst_buf->dma_addrs, sizeof(dst_addrs));
