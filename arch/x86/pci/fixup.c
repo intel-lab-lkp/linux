@@ -3,10 +3,12 @@
  * Exceptions for specific devices. Usually work-arounds for fatal design flaws.
  */
 
+#include <linux/acpi.h>
 #include <linux/bitfield.h>
 #include <linux/delay.h>
 #include <linux/dmi.h>
 #include <linux/pci.h>
+#include <linux/platform_data/x86/apple.h>
 #include <linux/suspend.h>
 #include <linux/vgaarb.h>
 #include <asm/amd/node.h>
@@ -677,6 +679,49 @@ static void quirk_apple_mbp_poweroff(struct pci_dev *pdev)
 		dev_info(dev, "can't work around MacBook Pro poweroff issue\n");
 }
 DECLARE_PCI_FIXUP_HEADER(PCI_VENDOR_ID_INTEL, 0x8c10, quirk_apple_mbp_poweroff);
+
+#ifdef CONFIG_ACPI
+/*
+ * Apple: let the firmware cut the power of the BCM43602 Wi-Fi in D3.
+ *
+ * The _PS3 and _PS0 methods of the Wi-Fi's root port act on an ACPI
+ * variable that the Wi-Fi device's method PDEN sets. With it 0, the
+ * default, _PS3 only asserts PERST#, which resets the PCIe core of the
+ * BCM43602 while the rest of the chip runs on, and _PS0 releases PERST#
+ * without waiting for the link. The chip then does not always come back
+ * from S3 or s2idle. With it 1, _PS3 takes the link down and cuts the
+ * chip's power, and _PS0 restores the power and waits for the link and
+ * the vendor ID. macOS calls PDEN(1) each time its Wi-Fi driver starts.
+ *
+ * The variable lives in the ACPI namespace, which the kernel keeps over
+ * S3, s2idle and hibernation, so setting it once at enumeration is
+ * enough. Only Apple's own BCM43602 has a PDEN method.
+ */
+static void quirk_apple_wifi_power_off(struct pci_dev *dev)
+{
+	acpi_handle handle;
+	acpi_status status;
+
+	if (!x86_apple_machine)
+		return;
+	if (dev->subsystem_vendor != PCI_VENDOR_ID_APPLE)
+		return;
+
+	handle = ACPI_HANDLE(&dev->dev);
+	if (!handle || !acpi_has_method(handle, "PDEN"))
+		return;
+
+	status = acpi_execute_simple_method(handle, "PDEN", 1);
+	if (ACPI_FAILURE(status)) {
+		pci_warn(dev, "PDEN(1) failed: %s\n",
+			 acpi_format_exception(status));
+		return;
+	}
+	pci_info(dev, "quirk: power cut in D3 enabled\n");
+}
+DECLARE_PCI_FIXUP_FINAL(PCI_VENDOR_ID_BROADCOM, 0x43ba,	/* BCM43602 */
+			quirk_apple_wifi_power_off);
+#endif
 
 /*
  * VMD-enabled root ports will change the source ID for all messages
