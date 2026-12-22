@@ -602,7 +602,10 @@ static void oaktrail_hdmi_mode_set(struct drm_encoder *encoder,
 
 static void oaktrail_hdmi_destroy(struct drm_connector *connector)
 {
-	return;
+	struct gma_connector *gma_connector = to_gma_connector(connector);
+
+	drm_connector_cleanup(connector);
+	kfree(gma_connector);
 }
 
 static const struct drm_encoder_funcs oaktrail_hdmi_funcs = {
