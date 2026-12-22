@@ -5,6 +5,7 @@
  * Copyright (c) 2025 LG Electronics Co., Ltd.
  */
 
+#include <linux/sizes.h>
 #include <linux/writeback.h>
 
 #include "attrib.h"
@@ -737,7 +738,7 @@ static int ntfs_write_da_iomap_begin_non_resident(struct inode *inode,
 	struct ntfs_volume *vol = ni->vol;
 	loff_t vcn_ofs, rl_length;
 	s64 vcn, start_lcn, lcn_count;
-	bool balloc = false, update_mp, zero_new;
+	bool balloc = false, update_mp, zero_new, dio_append = false;
 	int err;
 	s64 max_clu_count =
 		ntfs_bytes_to_cluster(vol, round_up(length, vol->cluster_size));
@@ -757,6 +758,27 @@ static int ntfs_write_da_iomap_begin_non_resident(struct inode *inode,
 		   (offset | length) & vol->cluster_size_mask &&
 		   (vol->cluster_size > PAGE_SIZE ||
 		    offset + length < i_size_read(inode));
+	/*
+	 * Direct I/O does not fill holes: the new clusters would be in the
+	 * runlist, readable by buffered reads, page faults and splice(),
+	 * before the data reaches them.  ntfs_dio_write_iter() writes the
+	 * rest of the request through the page cache instead.  It can still
+	 * allocate a delalloc run whose folios are gone (writeback failed to
+	 * allocate it), so zero what it allocates before the runlist shows it.
+	 * A direct append allocates its clusters: they are past the end of the
+	 * file for readers until ->end_io() raises the sizes.
+	 */
+	if (ntfs_iomap_flags & NTFS_IOMAP_FLAGS_DIO) {
+		/* As iomap does for allocated clusters, but also for holes. */
+		if ((offset | length) &
+		    (bdev_logical_block_size(inode->i_sb->s_bdev) - 1)) {
+			mutex_unlock(&mrec_ni->mrec_lock);
+			return -EINVAL;
+		}
+		dio_append = round_down(offset, vol->cluster_size) >=
+			     i_size_read(inode);
+		zero_new = !dio_append;
+	}
 	down_write(&ni->runlist.lock);
 	if (ntfs_iomap_flags & NTFS_IOMAP_FLAGS_WRITEBACK) {
 		length = ntfs_writeback_limit(ni, offset, offset + length,
@@ -764,13 +786,25 @@ static int ntfs_write_da_iomap_begin_non_resident(struct inode *inode,
 		max_clu_count = ntfs_bytes_to_cluster(vol, length +
 						      vol->cluster_size - 1);
 	}
+	/* The zeroing holds the locks, so do not zero too much. */
+	if (zero_new)
+		max_clu_count = min_t(s64, max_clu_count,
+				      max(SZ_16M >> vol->cluster_size_bits, 1));
 	err = ntfs_attr_map_cluster(ni, vcn, &start_lcn, &lcn_count,
 			max_clu_count, &balloc, update_mp,
-			ntfs_iomap_flags & NTFS_IOMAP_FLAGS_WRITEBACK, zero_new);
+			ntfs_iomap_flags & (NTFS_IOMAP_FLAGS_WRITEBACK |
+					    NTFS_IOMAP_FLAGS_DIO) && !dio_append,
+			zero_new);
 	up_write(&ni->runlist.lock);
 	mutex_unlock(&mrec_ni->mrec_lock);
 	if (err)
 		return err;
+	/*
+	 * ntfs_dio_write_iter() falls back to a buffered write.  It does not
+	 * start a NOWAIT write that has a hole.
+	 */
+	if (ntfs_iomap_flags & NTFS_IOMAP_FLAGS_DIO && start_lcn == LCN_HOLE)
+		return -ENOTBLK;
 
 	iomap->bdev = inode->i_sb->s_bdev;
 	iomap->offset = offset;
@@ -789,28 +823,6 @@ static int ntfs_write_da_iomap_begin_non_resident(struct inode *inode,
 		iomap->flags = IOMAP_F_NEW;
 
 	iomap->addr = ntfs_cluster_to_bytes(vol, start_lcn) + vcn_ofs;
-
-	if (balloc == true) {
-		if (flags & IOMAP_DIRECT) {
-			loff_t end = offset + length;
-
-			if (vcn_ofs || ((vol->cluster_size > iomap->length) &&
-					end < ni->initialized_size))
-				err = ntfs_dio_zero_range(inode,
-							  start_lcn <<
-							  vol->cluster_size_bits,
-							  vol->cluster_size);
-			if (!err && lcn_count > 1 &&
-			    (iomap->length & vol->cluster_size_mask &&
-			     end < ni->initialized_size))
-				err = ntfs_dio_zero_range(inode,
-							  (start_lcn + lcn_count - 1) <<
-							  vol->cluster_size_bits,
-							  vol->cluster_size);
-		}
-		if (err < 0)
-			return err;
-	}
 
 	if (ntfs_iomap_flags & NTFS_IOMAP_FLAGS_MKWRITE &&
 	    iomap->offset + iomap->length > ni->initialized_size) {

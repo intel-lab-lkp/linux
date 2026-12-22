@@ -775,6 +775,30 @@ static int ntfs_file_write_dio_end_io(struct kiocb *iocb, ssize_t size,
 		return error;
 
 	if (size) {
+		struct ntfs_inode *ni = NTFS_I(inode);
+		loff_t end = iocb->ki_pos + size, init_size;
+		unsigned long flags;
+
+		read_lock_irqsave(&ni->size_lock, flags);
+		init_size = ni->initialized_size;
+		read_unlock_irqrestore(&ni->size_lock, flags);
+		/*
+		 * A direct append raises the sizes only now that its data is
+		 * on disk, see ntfs_file_write_iter().  It waits for its I/O,
+		 * so this is not a completion interrupt.
+		 */
+		if (end > init_size) {
+			struct ntfs_inode *mrec_ni = ntfs_base_inode(ni);
+			int err;
+
+			lockdep_assert_held_write(&inode->i_rwsem);
+			mutex_lock(&mrec_ni->mrec_lock);
+			err = ntfs_attr_set_initialized_size(ni, end);
+			mutex_unlock(&mrec_ni->mrec_lock);
+			if (err)
+				return err;
+		}
+
 		if (i_size_read(inode) < iocb->ki_pos + size) {
 			i_size_write(inode, iocb->ki_pos + size);
 			if (ntfs_inode_is_named_stream(NTFS_I(inode)))
@@ -792,10 +816,70 @@ static const struct iomap_dio_ops ntfs_write_dio_ops = {
 	.end_io			= ntfs_file_write_dio_end_io,
 };
 
+/*
+ * The rest of a direct append is written through the page cache: raise the
+ * sizes that ntfs_file_write_iter() left for ->end_io() before the copy, as it
+ * does for a buffered write.
+ */
+static int ntfs_dio_append_to_buffered(struct kiocb *iocb,
+				       struct iov_iter *from)
+{
+	struct inode *vi = file_inode(iocb->ki_filp);
+	loff_t end = iocb->ki_pos + iov_iter_count(from);
+	int err;
+
+	if (i_size_read(vi) >= end)
+		return 0;
+
+	filemap_invalidate_lock(vi->i_mapping);
+	ntfs_pagecache_zero_eof(vi, end);
+	i_size_write(vi, end);
+	err = __ntfs_extend_initialized_size(vi, iocb->ki_pos, end);
+	filemap_invalidate_unlock(vi->i_mapping);
+	return err;
+}
+
+/*
+ * False if a hole, a delalloc run or a part of the runlist that is not mapped
+ * lies in the range.  The inode lock keeps allocated clusters allocated.
+ */
+static bool ntfs_range_is_allocated(struct ntfs_inode *ni, loff_t pos,
+				    size_t count)
+{
+	struct runlist_element *rl;
+	loff_t end = pos + count;
+	bool ret = false;
+
+	down_read(&ni->runlist.lock);
+	rl = __ntfs_attr_find_vcn_nolock(&ni->runlist,
+					 ntfs_bytes_to_cluster(ni->vol, pos));
+	if (!IS_ERR(rl)) {
+		while (pos < end && rl->length && rl->lcn >= 0) {
+			pos = ntfs_cluster_to_bytes(ni->vol,
+						    rl->vcn + rl->length);
+			rl++;
+		}
+		ret = pos >= end;
+	}
+	up_read(&ni->runlist.lock);
+	return ret;
+}
+
 static ssize_t ntfs_dio_write_iter(struct kiocb *iocb, struct iov_iter *from,
 				   unsigned int dio_flags)
 {
 	ssize_t ret;
+
+	/*
+	 * iomap submits the bios of each mapping before it asks for the next,
+	 * so a NOWAIT write that met a hole after the first mapping would
+	 * return -EAGAIN with that part written, and one that met a delalloc
+	 * run would block to allocate it.  Check the whole range first.
+	 */
+	if (iocb->ki_flags & IOCB_NOWAIT &&
+	    !ntfs_range_is_allocated(NTFS_I(file_inode(iocb->ki_filp)),
+				     iocb->ki_pos, iov_iter_count(from)))
+		return -EAGAIN;
 
 	ret = iomap_dio_rw(iocb, from, ntfs_dio_iomap_next,
 			&ntfs_write_dio_ops, dio_flags, NULL, 0);
@@ -805,9 +889,19 @@ static ssize_t ntfs_dio_write_iter(struct kiocb *iocb, struct iov_iter *from,
 		goto out;
 
 	if (iov_iter_count(from)) {
-		loff_t offset, end;
+		struct address_space *mapping = iocb->ki_filp->f_mapping;
+		u32 cs = NTFS_I(file_inode(iocb->ki_filp))->vol->cluster_size;
+		loff_t start = round_down(iocb->ki_pos, cs);
+		loff_t end = round_up(iocb->ki_pos + iov_iter_count(from), cs) - 1;
 		ssize_t written;
-		int ret2;
+		int err;
+
+		/* iomap refuses such a buffer for allocated clusters, too. */
+		if (!ret && iov_iter_alignment(from) &
+			    bdev_dma_alignment(mapping->host->i_sb->s_bdev)) {
+			ret = -EINVAL;
+			goto out;
+		}
 
 		if (iocb->ki_flags & IOCB_NOWAIT) {
 			if (!ret)
@@ -815,7 +909,6 @@ static ssize_t ntfs_dio_write_iter(struct kiocb *iocb, struct iov_iter *from,
 			goto out;
 		}
 
-		offset = iocb->ki_pos;
 		iocb->ki_flags &= ~IOCB_DIRECT;
 
 		/*
@@ -824,23 +917,33 @@ static ssize_t ntfs_dio_write_iter(struct kiocb *iocb, struct iov_iter *from,
 		 */
 		inode_dio_wait(file_inode(iocb->ki_filp));
 
-		written = ntfs_file_buffered_write(iocb, from);
-		if (written < 0) {
+		written = ntfs_dio_append_to_buffered(iocb, from);
+		if (!written)
+			written = ntfs_file_buffered_write(iocb, from);
+		/*
+		 * Write the data back and drop it from the page cache, as
+		 * direct_write_fallback() does, but with the whole edge
+		 * clusters: the write zeroed the parts of them that it does
+		 * not cover, also when it failed or came up short.
+		 */
+		err = filemap_write_and_wait_range(mapping, start, end);
+		if (!err) {
+			invalidate_mapping_pages(mapping, start >> PAGE_SHIFT,
+						 end >> PAGE_SHIFT);
+		} else if (written > 0) {
+			iocb->ki_pos -= written;
+			written = err;
+		}
+		/* What direct I/O wrote counts even when the rest failed. */
+		if (written >= 0)
+			ret += written;
+		else if (!ret)
 			ret = written;
-			goto out;
-		}
-
-		ret += written;
-		end = iocb->ki_pos + written - 1;
-		ret2 = filemap_write_and_wait_range(iocb->ki_filp->f_mapping,
-				offset, end);
-		if (ret2) {
-			ret = ret2;
-			goto out;
-		}
-		invalidate_mapping_pages(iocb->ki_filp->f_mapping,
-					 offset >> PAGE_SHIFT,
-					 end >> PAGE_SHIFT);
+		/*
+		 * The caller's rollback writes back what it zeroes only for
+		 * direct I/O, which a direct read would otherwise miss.
+		 */
+		iocb->ki_flags |= IOCB_DIRECT;
 	}
 
 out:
@@ -973,10 +1076,10 @@ static void ntfs_write_punch_past_eof(struct ntfs_inode *ni, loff_t pos,
 }
 
 /*
- * Both sizes were moved to the end of the write before the copy, so a short
- * write, like a failed one, must take back what it did not write.  @written
- * is what the write returned, a negative error if it wrote nothing.  The
- * caller holds the inode lock.
+ * Both sizes were moved to the end of the write before the copy, except by a
+ * direct write past the end of the file, so a short write, like a failed one,
+ * must take back what it did not write.  @written is what the write returned,
+ * a negative error if it wrote nothing.  The caller holds the inode lock.
  */
 static void ntfs_write_rollback(struct kiocb *iocb, ssize_t written,
 				loff_t pos, loff_t end, loff_t old_init_size,
@@ -1191,12 +1294,26 @@ ssize_t ntfs_file_write_iter(struct kiocb *iocb, struct iov_iter *from)
 	 * whose source may be a mapping of this file.
 	 */
 	if (end > old_data_size) {
+		loff_t new_size = end;
+
 		filemap_invalidate_lock(vi->i_mapping);
 		ntfs_pagecache_zero_eof(vi, end);
 		ret = ntfs_expand_for_write(ni, end);
+		/*
+		 * Nobody can read or fault in what a direct write appends until
+		 * both sizes cover it, so it can allocate its clusters without
+		 * zeroing them.  Raise the sizes only to where that part
+		 * starts, so that a gap before it is zeroed and written back,
+		 * and leave the rest to ->end_io() after the I/O.
+		 */
+		if (iocb->ki_flags & IOCB_DIRECT && NInoNonResident(ni) &&
+		    !NInoCompressed(ni))
+			new_size = max(pos, old_data_size);
+		if (!ret)
+			i_size_write(vi, new_size);
 		if (!ret && NInoNonResident(ni) && !NInoCompressed(ni) &&
 		    end > old_init_size)
-			ret = __ntfs_extend_initialized_size(vi, pos, end);
+			ret = __ntfs_extend_initialized_size(vi, pos, new_size);
 		filemap_invalidate_unlock(vi->i_mapping);
 		if (ret < 0)
 			goto out;
@@ -1215,12 +1332,12 @@ ssize_t ntfs_file_write_iter(struct kiocb *iocb, struct iov_iter *from)
 	}
 
 	/*
-	 * The sizes were moved to end before the I/O, and only the rollback
-	 * at out: takes them back if the write fails.  An asynchronous write
-	 * returns -EIOCBQUEUED once it has submitted bios and reports a later
-	 * failure, such as a fault on its source or an I/O error, only on
-	 * completion, which would skip the rollback.  Wait for such a write
-	 * to complete.
+	 * Except for a direct append, the sizes were moved to end before the
+	 * I/O, and only the rollback at out: takes them back if the write
+	 * fails.  An asynchronous write returns -EIOCBQUEUED once it has
+	 * submitted bios and reports a later failure, such as a fault on its
+	 * source or an I/O error, only on completion, which would skip the
+	 * rollback.  Wait for such a write to complete.
 	 */
 	if (NInoNonResident(ni) && iocb->ki_flags & IOCB_DIRECT)
 		ret = ntfs_dio_write_iter(iocb, from, end > old_init_size ?
