@@ -299,6 +299,7 @@ static bool iscsi_parse_pr_out_transport_id(
 	u32 tid_len;
 	int i;
 	u8 format_code;
+	u8 isid[6];
 
 	/*
 	 * The 4-byte iSCSI TransportID header (FORMAT CODE + 2-byte ADDITIONAL
@@ -373,13 +374,17 @@ static bool iscsi_parse_pr_out_transport_id(
 		}
 		/*
 		 * The registration code reads the ISID as a C string, so
-		 * require a NUL inside the rest of the descriptor.  Keep the
-		 * existing minimum of 8 bytes after the separator: a valid
-		 * ISID is twelve hex digits, and target_isid_to_bin() falls
-		 * back to the first eight characters of anything else.
+		 * require a NUL inside the rest of the descriptor.  The ISID
+		 * is six bytes (RFC 7143) carried as the twelve hex digits of
+		 * its value.  Reject anything else, an empty ISID included:
+		 * it would be registered with isid_present_at_reg set and a
+		 * binary ISID that target_isid_to_bin() makes up from the
+		 * text (zero for an empty one).
 		 */
-		if (buf + tid_len - p < 8 || !memchr(p, '\0', buf + tid_len - p)) {
-			pr_err("Incomplete or unterminated ISID in iSCSI Initiator port TransportID\n");
+		if (!memchr(p, '\0', buf + tid_len - p) ||
+		    strlen(p) != 2 * sizeof(isid) ||
+		    hex2bin(isid, p, sizeof(isid))) {
+			pr_err("Malformed ISID in iSCSI Initiator port TransportID\n");
 			return false;
 		}
 		*port_nexus_ptr = p;
