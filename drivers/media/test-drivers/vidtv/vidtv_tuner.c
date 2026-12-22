@@ -18,6 +18,7 @@
 #include <linux/ratelimit.h>
 #include <linux/slab.h>
 #include <linux/types.h>
+#include <linux/units.h>
 
 #include <media/dvb_frontend.h>
 
@@ -129,6 +130,7 @@ static int vidtv_tuner_check_frequency_shift(struct dvb_frontend *fe)
 	struct vidtv_tuner_config config  = tuner_dev->config;
 	u32 *valid_freqs = NULL;
 	u32 array_sz = 0;
+	u32 hz_per_unit = 1;
 	u32 i;
 	u64 shift;
 
@@ -142,6 +144,8 @@ static int vidtv_tuner_check_frequency_shift(struct dvb_frontend *fe)
 	case SYS_DVBS2:
 		valid_freqs = config.vidtv_valid_dvb_s_freqs;
 		array_sz    = ARRAY_SIZE(config.vidtv_valid_dvb_s_freqs);
+		/* satellite frequencies are in kHz */
+		hz_per_unit = HZ_PER_KHZ;
 		break;
 	case SYS_DVBC_ANNEX_A:
 		valid_freqs = config.vidtv_valid_dvb_c_freqs;
@@ -160,7 +164,7 @@ static int vidtv_tuner_check_frequency_shift(struct dvb_frontend *fe)
 	for (i = 0; i < array_sz; i++) {
 		if (!valid_freqs[i])
 			break;
-		shift = abs(c->frequency - valid_freqs[i]);
+		shift = (u64)abs(c->frequency - valid_freqs[i]) * hz_per_unit;
 
 		if (!shift)
 			return 0;

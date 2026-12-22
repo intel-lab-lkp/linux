@@ -457,8 +457,8 @@ static int vidtv_bridge_probe_tuner(struct vidtv_dvb *dvb, u32 n)
 	       sizeof(vidtv_valid_dvb_c_freqs));
 
 	/*
-	 * Convert Satellite frequencies from Ku-band in kHZ into S-band
-	 * frequencies in Hz.
+	 * Convert Satellite frequencies from Ku-band in kHz into S-band
+	 * frequencies, also in kHz, as the DVB API uses for satellite.
 	 */
 	for (i = 0; i < ARRAY_SIZE(vidtv_valid_dvb_s_freqs); i++) {
 		freq = vidtv_valid_dvb_s_freqs[i];
