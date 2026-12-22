@@ -2820,7 +2820,7 @@ int
 target_alloc_sgl(struct scatterlist **sgl, unsigned int *nents, u32 length,
 		 bool zero_page, bool chainable)
 {
-	gfp_t gfp = GFP_KERNEL | (zero_page ? __GFP_ZERO : 0);
+	gfp_t gfp = GFP_KERNEL | __GFP_NOWARN | (zero_page ? __GFP_ZERO : 0);
 
 	*sgl = sgl_alloc_order(length, 0, chainable, gfp, nents);
 	return *sgl ? 0 : -ENOMEM;
