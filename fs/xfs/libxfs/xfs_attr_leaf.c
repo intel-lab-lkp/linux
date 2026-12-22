@@ -1156,7 +1156,8 @@ xfs_attr_shortform_allfit(
 					be16_to_cpu(name_loc->valuelen));
 	}
 	if ((dp->i_df.if_format != XFS_DINODE_FMT_BTREE) &&
-	    (bytes == sizeof(struct xfs_attr_sf_hdr)))
+	    (bytes == sizeof(struct xfs_attr_sf_hdr)) &&
+	    !xfs_has_parent(mp))
 		return -1;
 	return xfs_attr_shortform_bytesfit(dp, bytes);
 }
