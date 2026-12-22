@@ -95,6 +95,10 @@
 
 #define X38_CAPID0 0xe0	/* see P.94 of spec for details */
 
+struct x38_priv {
+	void __iomem *window;
+};
+
 static int x38_channel_num;
 
 static int how_many_channel(struct pci_dev *pdev)
@@ -165,7 +169,8 @@ static void x38_get_and_clear_error_info(struct mem_ctl_info *mci,
 				 struct x38_error_info *info)
 {
 	struct pci_dev *pdev;
-	void __iomem *window = mci->pvt_info;
+	struct x38_priv *priv = mci->pvt_info;
+	void __iomem *window = priv->window;
 
 	pdev = to_pci_dev(mci->pdev);
 
@@ -319,6 +324,7 @@ static int x38_probe1(struct pci_dev *pdev, int dev_idx)
 	int rc;
 	int i, j;
 	struct mem_ctl_info *mci = NULL;
+	struct x38_priv *priv;
 	struct edac_mc_layer layers[2];
 	u16 drbs[X38_CHANNELS][X38_RANKS_PER_CHANNEL];
 	bool stacked;
@@ -334,7 +340,6 @@ static int x38_probe1(struct pci_dev *pdev, int dev_idx)
 
 	how_many_channel(pdev);
 
-	/* FIXME: unconventional pvt_info usage */
 	layers[0].type = EDAC_MC_LAYER_CHIP_SELECT;
 	layers[0].size = X38_RANKS;
 	layers[0].is_virt_csrow = true;
@@ -344,7 +349,7 @@ static int x38_probe1(struct pci_dev *pdev, int dev_idx)
 
 
 	rc = -ENOMEM;
-	mci = edac_mc_alloc(0, ARRAY_SIZE(layers), layers, 0);
+	mci = edac_mc_alloc(0, ARRAY_SIZE(layers), layers, sizeof(*priv));
 	if (!mci)
 		goto unmap;
 
@@ -361,7 +366,8 @@ static int x38_probe1(struct pci_dev *pdev, int dev_idx)
 	mci->dev_name = pci_name(pdev);
 	mci->edac_check = x38_check;
 	mci->ctl_page_to_phys = NULL;
-	mci->pvt_info = window;
+	priv = mci->pvt_info;
+	priv->window = window;
 
 	stacked = x38_is_stacked(pdev, drbs);
 
@@ -432,6 +438,7 @@ static int x38_init_one(struct pci_dev *pdev, const struct pci_device_id *ent)
 static void x38_remove_one(struct pci_dev *pdev)
 {
 	struct mem_ctl_info *mci;
+	struct x38_priv *priv;
 
 	edac_dbg(0, "\n");
 
@@ -439,7 +446,8 @@ static void x38_remove_one(struct pci_dev *pdev)
 	if (!mci)
 		return;
 
-	iounmap(mci->pvt_info);
+	priv = mci->pvt_info;
+	iounmap(priv->window);
 
 	edac_mc_free(mci);
 }
