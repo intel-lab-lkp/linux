@@ -22,8 +22,9 @@
  * Each End.BPF action will validate the operations applied on the SRH by the
  * previous BPF program in the chain, otherwise the packet is dropped.
  *
- * An UDP datagram is sent from fb00::1 to fb00::6. The test succeeds if this
- * datagram can be read on NS6 when binding to fb00::6.
+ * A UDP datagram is sent from fb00::1 to fb00::6. The forwarding test
+ * receives it in NS6, while end_dt6_local receives it in NS5 via a VRF
+ * local route after End.DT6 decapsulation.
  */
 
 #include "network_helpers.h"
@@ -111,11 +112,23 @@ fail:
 
 #define SERVER_PORT 7330
 #define CLIENT_PORT 2121
-void test_lwt_seg6local(void)
+static int bind_server_vrf(int fd, void *opts)
 {
+	const char *device = opts;
+
+	return setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE,
+			  device, strlen(device) + 1);
+}
+
+static void run_lwt_seg6local(bool local_dt6)
+{
+	struct network_helper_opts server_opts = {
+		.post_socket_cb = bind_server_vrf,
+		.cb_opts = "vrf-dt6",
+	};
 	struct sockaddr_in6 server_addr = {};
 	const char *ns1 = NETNS_BASE "1";
-	const char *ns6 = NETNS_BASE "6";
+	const char *server_ns = local_dt6 ? NETNS_BASE "5" : NETNS_BASE "6";
 	struct nstoken *nstoken = NULL;
 	const char foobar[] = "foobar";
 	ssize_t bytes;
@@ -125,11 +138,24 @@ void test_lwt_seg6local(void)
 	if (!ASSERT_OK(setup(), "setup"))
 		goto out;
 
-	nstoken = open_netns(ns6);
-	if (!ASSERT_OK_PTR(nstoken, "open ns6"))
+	if (local_dt6) {
+		SYS(out, "ip -n %s5 link add vrf-dt6 type vrf table 118", NETNS_BASE);
+		SYS(out, "ip -n %s5 link set dev vrf-dt6 up", NETNS_BASE);
+		SYS(out, "ip -n %s5 link set dev veth8 master vrf-dt6", NETNS_BASE);
+		SYS(out, "ip -n %s5 -6 addr replace fb00::87/16 dev veth8 scope link nodad",
+		    NETNS_BASE);
+		SYS(out, "ip -n %s5 -6 addr add fb00::6/128 dev vrf-dt6 nodad", NETNS_BASE);
+		SYS(out,
+		    "ip -n %s5 -6 route add fd00::3 table 118 encap seg6local action End.BPF endpoint obj %s sec end_dt6 dev veth8",
+		    NETNS_BASE, BPF_FILE);
+	}
+
+	nstoken = open_netns(server_ns);
+	if (!ASSERT_OK_PTR(nstoken, "open server ns"))
 		goto out;
 
-	sfd = start_server_str(AF_INET6, SOCK_DGRAM, "fb00::6", SERVER_PORT, NULL);
+	sfd = start_server_str(AF_INET6, SOCK_DGRAM, "fb00::6", SERVER_PORT,
+			       local_dt6 ? &server_opts : NULL);
 	if (!ASSERT_OK_FD(sfd, "start server"))
 		goto close_netns;
 
@@ -173,4 +199,12 @@ close_netns:
 
 out:
 	cleanup();
+}
+
+void test_lwt_seg6local(void)
+{
+	if (test__start_subtest("forwarding"))
+		run_lwt_seg6local(false);
+	if (test__start_subtest("end_dt6_local"))
+		run_lwt_seg6local(true);
 }

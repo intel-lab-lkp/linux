@@ -425,4 +425,16 @@ int __inspect_t(struct __sk_buff *skb)
 	return BPF_REDIRECT;
 }
 
+SEC("end_dt6")
+int __end_dt6(struct __sk_buff *skb)
+{
+	int table = 118;
+
+	if (bpf_lwt_seg6_action(skb, SEG6_LOCAL_ACTION_END_DT6,
+				&table, sizeof(table)))
+		return BPF_DROP;
+
+	return BPF_REDIRECT;
+}
+
 char __license[] SEC("license") = "GPL";
