@@ -681,6 +681,15 @@ int usb_unlink_urb(struct urb *urb)
 }
 EXPORT_SYMBOL_GPL(usb_unlink_urb);
 
+/*
+ * Wait until an URB that has been blocked and unlinked is idle, that is
+ * until it has been given back and its completion handler has returned.
+ */
+static void usb_wait_urb_idle(struct urb *urb)
+{
+	wait_event(usb_kill_urb_queue, atomic_read(&urb->use_count) == 0);
+}
+
 /**
  * usb_kill_urb - cancel a transfer request and wait for it to finish
  * @urb: pointer to URB describing a previously submitted request,
@@ -722,7 +731,7 @@ void usb_kill_urb(struct urb *urb)
 	smp_mb__after_atomic();
 
 	usb_hcd_unlink_urb(urb, -ENOENT);
-	wait_event(usb_kill_urb_queue, atomic_read(&urb->use_count) == 0);
+	usb_wait_urb_idle(urb);
 
 	atomic_dec(&urb->reject);
 }
@@ -772,7 +781,7 @@ void usb_poison_urb(struct urb *urb)
 		return;
 
 	usb_hcd_unlink_urb(urb, -ENOENT);
-	wait_event(usb_kill_urb_queue, atomic_read(&urb->use_count) == 0);
+	usb_wait_urb_idle(urb);
 }
 EXPORT_SYMBOL_GPL(usb_poison_urb);
 
