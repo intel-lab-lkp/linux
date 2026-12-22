@@ -34,8 +34,6 @@ ice_is_arfs_using_perfect_flow(struct ice_hw *hw, enum ice_fltr_ptype flow_type)
 
 	arfs_fltr_cntrs = vsi->arfs_fltr_cntrs;
 
-	/* active counters can be updated by multiple CPUs */
-	smp_mb__before_atomic();
 	switch (flow_type) {
 	case ICE_FLTR_PTYPE_NONF_IPV4_UDP:
 		return atomic_read(&arfs_fltr_cntrs->active_udpv4_cnt) > 0;
