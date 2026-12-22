@@ -1676,89 +1676,26 @@ static int rvpmu_deleg_find_ctrs(void)
 	return num_hw_ctr;
 }
 
-/*
- * The fixed counters count cycles/instret whatever the event code is. Thus, a
- * fixed counter is used only if the counter list in the json (or config2)
- * names nothing but counter 0 or counter 2. Otherwise, a programmable counter
- * is picked if available.
- */
-static int get_deleg_fixed_hw_idx(struct cpu_hw_events *cpuc, struct perf_event *event)
+static u32 get_deleg_counterid_mask(struct perf_event *event)
 {
-	bool guest_events = event->attr.config1 & RISCV_PMU_CONFIG1_GUEST_EVENTS;
-	int idx;
-
-	/* event_base is 0 on the delegation path; match via the original perf attrs. */
-	if (guest_events) {
-		if (event->attr.type != PERF_TYPE_HARDWARE)
-			return -EINVAL;
-		if (event->attr.config == PERF_COUNT_HW_CPU_CYCLES)
-			idx = 0; /* CY counter */
-		else if (event->attr.config == PERF_COUNT_HW_INSTRUCTIONS)
-			idx = 2; /* IR counter */
-		else
-			return -EINVAL;
-	} else if (event->attr.config2 & ~GENMASK_ULL(MAX_FIXED_HW_CTR_ID, 0)) {
-		return -EINVAL;
-	} else if (event->attr.config2 & RISCV_PMU_CYCLE_FIXED_CTR_MASK) {
-		idx = 0; /* CY counter */
-	} else if (event->attr.config2 & RISCV_PMU_INSTRUCTION_FIXED_CTR_MASK) {
-		idx = 2; /* IR counter */
-	} else {
-		return -EINVAL;
-	}
-
-	/* Take the fixed counter only if delegated and free, else fall back. */
-	if (!(cmask[0] & BIT(idx)) || test_bit(idx, cpuc->used_hw_ctrs))
-		return -EINVAL;
-
-	return idx;
-}
-
-static int get_deleg_next_hpm_hw_idx(struct cpu_hw_events *cpuc, struct perf_event *event)
-{
-	u32 hw_ctr_mask = 0, temp_mask = 0;
-	u32 type = event->attr.type;
 	u64 config = event->attr.config;
-	int ret;
+	u32 mask = 0;
 
-	/* Select only available hpmcounters */
-	hw_ctr_mask = cmask[0] & (~0x7) & ~(cpuc->used_hw_ctrs[0]);
-
-	switch (type) {
+	switch (event->attr.type) {
 	case PERF_TYPE_HARDWARE:
-		temp_mask = current_pmu_hw_event_map[config].counterid_mask;
+		mask = current_pmu_hw_event_map[config].counterid_mask;
 		break;
 	case PERF_TYPE_HW_CACHE:
-		ret = cdeleg_pmu_event_find_cache(config, NULL, &temp_mask);
-		if (ret)
-			return ret;
+		/* Validated at event init */
+		cdeleg_pmu_event_find_cache(config, NULL, &mask);
 		break;
 	case PERF_TYPE_RAW:
-		/*
-		 * Mask off the counters that can't monitor this event (specified via json)
-		 * The counter mask for this event is set in config2 via the property
-		 * 'CounterIDMask' in the json file or manual configuration of config2. If the
-		 * config2 is not set, it is assumed all the available hpmcounters can monitor
-		 * this event.
-		 * Note: This assumption may fail for virtualization use case where they hypervisor
-		 * (e.g. KVM) virtualizes the counter. Any event to counter mapping provided by the
-		 * guest is meaningless from a hypervisor perspective. Thus, the hypervisor doesn't
-		 * set config2 when creating kernel counter and relies default host mapping.
-		 */
-		if (event->attr.config2)
-			temp_mask = event->attr.config2;
-		break;
-	default:
+		/* KVM passes 0: guest counter masks mean nothing on the host */
+		mask = event->attr.config2;
 		break;
 	}
 
-	if (temp_mask)
-		hw_ctr_mask &= temp_mask;
-
-	if (!hw_ctr_mask)
-		return -EINVAL;
-
-	return __ffs(hw_ctr_mask);
+	return mask;
 }
 
 static void write_deleg_hpmevent(int counter_idx, uint64_t event_value, uint64_t filter_bits)
@@ -1792,37 +1729,42 @@ static int rvpmu_deleg_ctr_get_idx(struct perf_event *event)
 	struct cpu_hw_events *cpuc = this_cpu_ptr(rvpmu->hw_events);
 	u64 priv_filter = get_deleg_priv_filter_bits(event);
 	u32 avail = cmask[0] & ~cpuc->used_hw_ctrs[0];
+	u32 ctr_mask = get_deleg_counterid_mask(event);
 	int idx = -1;
 
-	if (!is_sampling_event(event)) {
-		/*
-		 * In legacy mode, user space may read CY, TM and IR only
-		 * (scounteren is 0x7), so counting cycles and instructions
-		 * must use the fixed counters for rdpmc to work.
-		 */
-		if ((event->hw.flags & PERF_EVENT_FLAG_LEGACY) &&
-		    event->attr.type == PERF_TYPE_HARDWARE) {
-			if (event->attr.config == PERF_COUNT_HW_CPU_CYCLES)
-				idx = 0; /* CY counter */
-			else if (event->attr.config == PERF_COUNT_HW_INSTRUCTIONS)
-				idx = 2; /* IR counter */
-			if (idx >= 0) {
-				if (!(avail & BIT(idx)))
-					return -ENOENT;
-				goto found;
-			}
-		}
-
-		if (!priv_filter || riscv_isa_extension_available(NULL, SMCNTRPMF)) {
-			idx = get_deleg_fixed_hw_idx(cpuc, event);
-			if (idx == 0 || idx == 2)
-				goto found;
+	/*
+	 * In legacy mode, user space may read CY, TM and IR only
+	 * (scounteren is 0x7), so counting cycles and instructions
+	 * must use the fixed counters for rdpmc to work.
+	 */
+	if (!is_sampling_event(event) &&
+	    (event->hw.flags & PERF_EVENT_FLAG_LEGACY) &&
+	    event->attr.type == PERF_TYPE_HARDWARE) {
+		if (event->attr.config == PERF_COUNT_HW_CPU_CYCLES)
+			idx = 0; /* CY counter */
+		else if (event->attr.config == PERF_COUNT_HW_INSTRUCTIONS)
+			idx = 2; /* IR counter */
+		if (idx >= 0) {
+			if (!(avail & BIT(idx)))
+				return -ENOENT;
+			goto found;
 		}
 	}
 
-	idx = get_deleg_next_hpm_hw_idx(cpuc, event);
-	if (idx <= MAX_FIXED_HW_CTR_ID)
+	/*
+	 * CY and IR ignore the event code, so a counting event uses one
+	 * only when its mask names that counter alone.
+	 */
+	if (is_sampling_event(event) ||
+	    (ctr_mask != RISCV_PMU_CYCLE_FIXED_CTR_MASK &&
+	     ctr_mask != RISCV_PMU_INSTRUCTION_FIXED_CTR_MASK) ||
+	    (priv_filter && !riscv_isa_extension_available(NULL, SMCNTRPMF)))
+		avail &= ~GENMASK(MAX_FIXED_HW_CTR_ID, 0);
+	if (ctr_mask)
+		avail &= ctr_mask;
+	if (!avail)
 		return -ENOENT;
+	idx = __ffs(avail);
 
 found:
 	set_bit(idx, cpuc->used_hw_ctrs);
