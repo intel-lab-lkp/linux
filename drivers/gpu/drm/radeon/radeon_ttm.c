@@ -185,6 +185,34 @@ static int radeon_move_blit(struct ttm_buffer_object *bo,
 	return r;
 }
 
+/*
+ * A buffer that gets VRAM without a move from elsewhere would otherwise show
+ * whatever an earlier user left there. With radeon.vramclear=1, zero it
+ * if the DMA ring is running.
+ */
+static int radeon_clear_new_vram(struct radeon_device *rdev,
+				 struct ttm_buffer_object *bo,
+				 struct ttm_resource *new_mem)
+{
+	struct radeon_fence *fence;
+	u64 addr;
+
+	if (!radeon_vram_clear || bo->type != ttm_bo_type_device ||
+	    !rdev->asic->copy.fill ||
+	    !rdev->ring[radeon_copy_dma_ring_index(rdev)].ready)
+		return 0;
+
+	addr = rdev->mc.vram_start + ((u64)new_mem->start << PAGE_SHIFT);
+	fence = rdev->asic->copy.fill(rdev, addr,
+				      new_mem->size / RADEON_GPU_PAGE_SIZE, 0);
+	if (IS_ERR(fence))
+		return PTR_ERR(fence);
+
+	dma_resv_add_fence(bo->base.resv, &fence->base, DMA_RESV_USAGE_KERNEL);
+	radeon_fence_unref(&fence);
+	return 0;
+}
+
 static int radeon_bo_move(struct ttm_buffer_object *bo, bool evict,
 			  struct ttm_operation_ctx *ctx,
 			  struct ttm_resource *new_mem,
@@ -207,6 +235,11 @@ static int radeon_bo_move(struct ttm_buffer_object *bo, bool evict,
 	rdev = radeon_get_rdev(bo->bdev);
 	if (!old_mem || (old_mem->mem_type == TTM_PL_SYSTEM &&
 			 bo->ttm == NULL)) {
+		if (new_mem->mem_type == TTM_PL_VRAM) {
+			r = radeon_clear_new_vram(rdev, bo, new_mem);
+			if (r)
+				return r;
+		}
 		ttm_bo_move_null(bo, new_mem);
 		goto out;
 	}

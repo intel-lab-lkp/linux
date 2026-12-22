@@ -119,6 +119,7 @@ extern int radeon_bapm;
 extern int radeon_backlight;
 extern int radeon_auxch;
 extern int radeon_uvd;
+extern int radeon_vram_clear;
 extern int radeon_vce;
 extern int radeon_si_support;
 extern int radeon_cik_support;
