@@ -232,6 +232,7 @@ struct inode *v9fs_alloc_inode(struct super_block *sb)
 	if (!v9inode)
 		return NULL;
 	v9inode->cache_validity = 0;
+	v9inode->size_seq = 0;
 	mutex_init(&v9inode->v_mutex);
 	return &v9inode->netfs.inode;
 }
@@ -437,7 +438,7 @@ static struct inode *v9fs_qid_iget(struct super_block *sb,
 	if (retval)
 		goto error;
 
-	v9fs_stat2inode(st, inode, sb, 0);
+	v9fs_stat2inode(st, inode, sb, 0, 0);
 	v9fs_set_netfs_context(inode);
 	v9fs_cache_inode_get_cookie(inode);
 	unlock_new_inode(inode);
@@ -992,6 +993,7 @@ v9fs_vfs_getattr(const struct mnt_idmap *idmap, const struct path *path,
 	struct v9fs_session_info *v9ses;
 	struct p9_fid *fid;
 	struct p9_wstat *st;
+	u64 size_seq;
 
 	p9_debug(P9_DEBUG_VFS, "dentry: %p\n", dentry);
 	v9ses = v9fs_dentry2v9ses(dentry);
@@ -1011,17 +1013,52 @@ v9fs_vfs_getattr(const struct mnt_idmap *idmap, const struct path *path,
 	if (IS_ERR(fid))
 		return PTR_ERR(fid);
 
+	size_seq = v9fs_read_size_seq(inode);
 	st = p9_client_stat(fid);
 	p9_fid_put(fid);
 	if (IS_ERR(st))
 		return PTR_ERR(st);
 
-	v9fs_stat2inode(st, d_inode(dentry), dentry->d_sb, 0);
-	generic_fillattr(&nop_mnt_idmap, request_mask, d_inode(dentry), stat);
+	v9fs_stat2inode(st, inode, dentry->d_sb, 0, size_seq);
+	generic_fillattr(&nop_mnt_idmap, request_mask, inode, stat);
 
 	p9stat_free(st);
 	kfree(st);
 	return 0;
+}
+
+/**
+ * v9fs_resize_inode - update local inode sizes and pagecache after setattr
+ * @inode: inode being resized (i_rwsem held exclusively, size_seq odd)
+ * @new_size: new file size applied on the server
+ */
+void v9fs_resize_inode(struct inode *inode, loff_t new_size)
+{
+	struct v9fs_inode *v9inode = V9FS_I(inode);
+	struct netfs_inode *ictx = &v9inode->netfs;
+	loff_t old_size;
+	uoff_t zp;
+
+	lockdep_assert_held_write(&inode->i_rwsem);
+
+	spin_lock(&inode->i_lock);
+	old_size = inode->i_size;
+	zp = min_t(uoff_t, ictx->_zero_point, (uoff_t)new_size);
+	netfs_write_sizes(inode, (uoff_t)new_size, (uoff_t)new_size, zp);
+	spin_unlock(&inode->i_lock);
+
+	if (new_size > old_size)
+		pagecache_isize_extended(inode, old_size, new_size);
+	truncate_pagecache(inode, new_size);
+
+#ifdef CONFIG_9P_FSCACHE
+	if (new_size != old_size &&
+	    (v9fs_inode2v9ses(inode)->cache & CACHE_FSCACHE))
+		fscache_resize_cookie(v9fs_inode_cookie(v9inode),
+				      new_size, new_size < old_size);
+#endif
+
+	v9fs_bump_size_seq(inode);
 }
 
 /**
@@ -1040,9 +1077,6 @@ static int v9fs_vfs_setattr(const struct mnt_idmap *idmap,
 	struct v9fs_session_info *v9ses;
 	struct p9_fid *fid = NULL;
 	struct p9_wstat wstat;
-#ifdef CONFIG_9P_FSCACHE
-	uoff_t old_size = i_size_read(inode);
-#endif
 
 	p9_debug(P9_DEBUG_VFS, "\n");
 	retval = setattr_prepare(&nop_mnt_idmap, dentry, iattr);
@@ -1084,34 +1118,28 @@ static int v9fs_vfs_setattr(const struct mnt_idmap *idmap,
 
 	/* Write all dirty data */
 	if (d_is_reg(dentry)) {
-		retval = filemap_fdatawrite(inode->i_mapping);
+		retval = filemap_write_and_wait(inode->i_mapping);
 		if (retval)
 			p9_debug(P9_DEBUG_ERROR,
 			    "flushing writeback during setattr returned %d\n", retval);
 	}
+
+	if (iattr->ia_valid & ATTR_SIZE)
+		v9fs_bump_size_seq(inode);
 
 	retval = p9_client_wstat(fid, &wstat);
 
 	if (use_dentry)
 		p9_fid_put(fid);
 
-	if (retval < 0)
+	if (retval < 0) {
+		if (iattr->ia_valid & ATTR_SIZE)
+			v9fs_bump_size_seq(inode);
 		return retval;
-
-	if ((iattr->ia_valid & ATTR_SIZE) &&
-		 iattr->ia_size != i_size_read(inode)) {
-		truncate_setsize(inode, iattr->ia_size);
-		netfs_resize_file(netfs_inode(inode), iattr->ia_size, true);
-
-#ifdef CONFIG_9P_FSCACHE
-		if (v9ses->cache & CACHE_FSCACHE) {
-			struct v9fs_inode *v9inode = V9FS_I(inode);
-
-			fscache_resize_cookie(v9fs_inode_cookie(v9inode),
-					      iattr->ia_size, iattr->ia_size < old_size);
-		}
-#endif
 	}
+
+	if (iattr->ia_valid & ATTR_SIZE)
+		v9fs_resize_inode(inode, iattr->ia_size);
 
 	v9fs_invalidate_inode_attr(inode);
 
@@ -1126,12 +1154,13 @@ static int v9fs_vfs_setattr(const struct mnt_idmap *idmap,
  * @inode: inode to populate
  * @sb: superblock of filesystem
  * @flags: control flags (e.g. V9FS_STAT2INODE_KEEP_ISIZE)
+ * @size_seq: size sequence snapshot taken before the stat RPC
  *
  */
 
 void
 v9fs_stat2inode(struct p9_wstat *stat, struct inode *inode,
-		 struct super_block *sb, unsigned int flags)
+		 struct super_block *sb, unsigned int flags, u64 size_seq)
 {
 	umode_t mode;
 	struct v9fs_session_info *v9ses = sb->s_fs_info;
@@ -1169,11 +1198,13 @@ v9fs_stat2inode(struct p9_wstat *stat, struct inode *inode,
 	inode->i_mode = mode;
 
 	spin_lock(&inode->i_lock);
-	netfs_write_remote_i_size(inode, stat->length);
-	if (!(flags & V9FS_STAT2INODE_KEEP_ISIZE))
-		i_size_write(inode, stat->length);
-	/* not real number of blocks, but 512 byte ones ... */
-	inode->i_blocks = (stat->length + 512 - 1) >> 9;
+	if (!(size_seq & 1) && v9inode->size_seq == size_seq) {
+		netfs_write_remote_i_size(inode, stat->length);
+		if (!(flags & V9FS_STAT2INODE_KEEP_ISIZE))
+			i_size_write(inode, stat->length);
+		/* not real number of blocks, but 512 byte ones ... */
+		inode->i_blocks = (stat->length + 512 - 1) >> 9;
+	}
 	spin_unlock(&inode->i_lock);
 	v9inode->cache_validity &= ~V9FS_INO_INVALID_ATTR;
 }
@@ -1359,8 +1390,10 @@ int v9fs_refresh_inode(struct p9_fid *fid, struct inode *inode)
 	struct p9_wstat *st;
 	struct v9fs_session_info *v9ses;
 	unsigned int flags;
+	u64 size_seq;
 
 	v9ses = v9fs_inode2v9ses(inode);
+	size_seq = v9fs_read_size_seq(inode);
 	st = p9_client_stat(fid);
 	if (IS_ERR(st))
 		return PTR_ERR(st);
@@ -1377,7 +1410,7 @@ int v9fs_refresh_inode(struct p9_fid *fid, struct inode *inode)
 	 */
 	flags = (v9ses->cache & CACHE_LOOSE) ?
 		V9FS_STAT2INODE_KEEP_ISIZE : 0;
-	v9fs_stat2inode(st, inode, inode->i_sb, flags);
+	v9fs_stat2inode(st, inode, inode->i_sb, flags, size_seq);
 out:
 	p9stat_free(st);
 	kfree(st);

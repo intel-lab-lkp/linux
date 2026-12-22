@@ -56,6 +56,7 @@ static void v9fs_issue_write(struct netfs_io_subrequest *subreq)
 	struct p9_fid *fid = subreq->rreq->netfs_priv;
 	struct inode *inode = subreq->rreq->inode;
 	struct netfs_inode *ictx = netfs_inode(inode);
+	u64 size_seq = v9fs_read_size_seq(inode);
 	int err, len;
 
 	len = p9_client_write(fid, subreq->start, &subreq->io_iter, &err);
@@ -64,23 +65,24 @@ static void v9fs_issue_write(struct netfs_io_subrequest *subreq)
 		bool set = false;
 
 		spin_lock(&inode->i_lock);
+		if (!(size_seq & 1) && V9FS_I(inode)->size_seq == size_seq) {
+			/* We can read the sizes directly as we hold i_lock. */
+			i_size = inode->i_size;
+			remote = ictx->_remote_i_size;
+			zp = ictx->_zero_point;
 
-		/* We can read the sizes directly as we hold i_lock. */
-		i_size = inode->i_size;
-		remote = ictx->_remote_i_size;
-		zp = ictx->_zero_point;
+			if (end > i_size) {
+				i_size = end;
+				set = true;
+			}
+			if (end > remote) {
+				remote = end;
+				set = true;
+			}
 
-		if (end > i_size) {
-			i_size = end;
-			set = true;
+			if (set)
+				netfs_write_sizes(inode, i_size, remote, zp);
 		}
-		if (end > remote) {
-			remote = end;
-			set = true;
-		}
-
-		if (set)
-			netfs_write_sizes(inode, i_size, remote, zp);
 		spin_unlock(&inode->i_lock);
 
 		__set_bit(NETFS_SREQ_MADE_PROGRESS, &subreq->flags);

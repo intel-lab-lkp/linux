@@ -66,9 +66,10 @@ void v9fs_evict_inode(struct inode *inode);
 #endif
 
 void v9fs_stat2inode(struct p9_wstat *stat, struct inode *inode,
-		      struct super_block *sb, unsigned int flags);
+		      struct super_block *sb, unsigned int flags, u64 size_seq);
 void v9fs_stat2inode_dotl(struct p9_stat_dotl *stat, struct inode *inode,
-			   unsigned int flags);
+			   unsigned int flags, u64 size_seq);
+void v9fs_resize_inode(struct inode *inode, loff_t new_size);
 int v9fs_dir_release(struct inode *inode, struct file *filp);
 int v9fs_file_open(struct inode *inode, struct file *file);
 int v9fs_uflags2omode(int uflags, int extended);
@@ -86,6 +87,23 @@ static inline void v9fs_invalidate_inode_attr(struct inode *inode)
 
 	v9inode = V9FS_I(inode);
 	v9inode->cache_validity |= V9FS_INO_INVALID_ATTR;
+}
+
+static inline u64 v9fs_read_size_seq(struct inode *inode)
+{
+	u64 seq;
+
+	spin_lock(&inode->i_lock);
+	seq = V9FS_I(inode)->size_seq;
+	spin_unlock(&inode->i_lock);
+	return seq;
+}
+
+static inline void v9fs_bump_size_seq(struct inode *inode)
+{
+	spin_lock(&inode->i_lock);
+	V9FS_I(inode)->size_seq++;
+	spin_unlock(&inode->i_lock);
 }
 
 int v9fs_open_to_dotl_flags(int flags);

@@ -159,6 +159,7 @@ struct v9fs_inode {
 	struct netfs_inode netfs; /* Netfslib context and vfs inode */
 	struct p9_qid qid;
 	unsigned int cache_validity;
+	u64 size_seq; /* odd while setattr(ATTR_SIZE) is in flight; protected by i_lock */
 	struct mutex v_mutex;
 };
 
