@@ -465,8 +465,17 @@ static void acpiphp_native_scan_bridge(struct pci_dev *bridge)
 		max = pci_scan_bridge(bus, dev, max, 1);
 		if (dev->subordinate) {
 			pcibios_resource_survey_bus(dev->subordinate);
-			pci_bus_size_bridges(dev->subordinate);
-			pci_bus_assign_resources(dev->subordinate);
+
+			/*
+			 * The non-hotplug bridge may have been empty during an
+			 * earlier scan, in which case its bridge windows are
+			 * not assigned yet (e.g. the Thunderbolt NHI appearing
+			 * after the root port was already hot-added).  Assign
+			 * resources for the bridge itself and everything below
+			 * it so the bridge windows are allocated and programmed
+			 * as well, not just the devices behind them.
+			 */
+			pci_assign_unassigned_bridge_resources(dev);
 		}
 	}
 }
