@@ -1382,8 +1382,10 @@ enum dc_edid_status dm_helpers_read_local_edid(
 		 * count can hide (e.g. HDMI 8K sinks).
 		 */
 		if (!edid || !connector->edid_blob_ptr ||
-		    connector->edid_blob_ptr->length > sizeof(sink->dc_edid.raw_edid))
+		    connector->edid_blob_ptr->length > sizeof(sink->dc_edid.raw_edid)) {
+			drm_edid_free(drm_edid);
 			return EDID_BAD_INPUT;
+		}
 
 		/*
 		 * FIXME: amdgpu_dm today does not consider the HF-EEODB, which
