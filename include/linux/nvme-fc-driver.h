@@ -266,9 +266,6 @@ enum nvme_fc_obj_state {
  *             The length of the buffer corresponds to the local_priv_sz
  *             value specified in the nvme_fc_port_template supplied by
  *             the LLDD.
- * @dev_loss_tmo: maximum delay for reconnects to an association on
- *             this device. To modify, lldd must call
- *             nvme_fc_set_remoteport_devloss().
  *
  * Fields with dynamic values. Values may change base on link state. LLDD
  * may reference fields directly to change them. Initialized by the
@@ -311,6 +308,9 @@ struct nvme_fc_local_port {
  *             The length of the buffer corresponds to the remote_priv_sz
  *             value specified in the nvme_fc_port_template supplied by
  *             the LLDD.
+ * @dev_loss_tmo: maximum delay for reconnects to an association on
+ *             this device. To modify, lldd must call
+ *             nvme_fc_set_remoteport_devloss().
  *
  * Fields with dynamic values. Values may change base on link or login
  * state. LLDD may reference fields directly to change them. Initialized by
@@ -378,9 +378,6 @@ struct nvme_fc_remote_port {
  *       hw queue should be torn down.
  *       Entrypoint is Optional.
  *
- * @poll_queue:  Called to poll for the completion of an io on a blk queue.
- *       Entrypoint is Optional.
- *
  * @ls_req:  Called to issue a FC-NVME FC-4 LS service request.
  *       The nvme_fc_ls_req structure will fully describe the buffers for
  *       the request payload and where to place the response payload. The
@@ -426,6 +423,10 @@ struct nvme_fc_remote_port {
  *       may be freed/released.
  *       Entrypoint is mandatory if the LLDD calls the nvme_fc_rcv_ls_req()
  *       entrypoint.
+ *
+ * @map_queues: This function lets the driver expose the queue mapping
+ *	 to the block layer.
+ *       Entrypoint is Optional.
  *
  * @max_hw_queues:  indicates the maximum number of hw queues the LLDD
  *       supports for cpu affinitization.
@@ -790,10 +791,6 @@ struct nvmet_fc_target_port {
  *       The transport will always call the xmt_ls_rsp() routine for any
  *       LS received.
  *       Entrypoint is Mandatory.
- *
- * @map_queues: This functions lets the driver expose the queue mapping
- *	 to the block layer.
- *       Entrypoint is Optional.
  *
  * @fcp_op:  Called to perform a data transfer or transmit a response.
  *       The nvmefc_tgt_fcp_req structure is the same LLDD-supplied
