@@ -5926,16 +5926,6 @@ int pcie_get_readrq(struct pci_dev *dev)
 }
 EXPORT_SYMBOL(pcie_get_readrq);
 
-int pcie_mrrs_hw_limit(struct pci_dev *dev, int rq)
-{
-	struct pci_host_bridge *host = pci_find_host_bridge(dev->bus);
-
-	if (host->mrrs_limit)
-		rq = min(rq, host->mrrs_limit);
-
-	return pci_quirk_mrrs_limit(dev, rq);
-}
-
 /* The caller has validated the value and applied any topology limit. */
 static int __pcie_set_readrq(struct pci_dev *dev, int rq)
 {
@@ -5978,6 +5968,190 @@ int pcie_read_mps(struct pci_dev *dev)
 	return mps <= pcie_supported_mps(dev) ? mps : 0;
 }
 
+/*
+ * An ARI receiver may be limited by its own MPSS or Function 0's
+ * configured MPS. A conventional multifunction device may use any
+ * Function's MPS to transmit or receive (PCIe r6.0, sec 2.2.2).
+ * Bound a conventional receiver by the smallest configured MPS and a
+ * transmitter by the largest supported MPS, accounting for possible
+ * later MPS changes.
+ */
+static int __pcie_mf_mps(struct pci_dev *dev, int mps, bool tx)
+{
+	struct pci_bus *bus = dev->bus;
+	u8 seen = BIT(PCI_FUNC(dev->devfn));
+	int slot = PCI_SLOT(dev->devfn);
+	struct pci_dev *fn;
+	int i;
+
+	lockdep_assert_held(&pci_bus_sem);
+
+	if (pci_ari_enabled(bus)) {
+		list_for_each_entry(fn, &bus->devices, bus_list)
+			if (!fn->devfn && pci_is_pcie(fn) && !fn->is_virtfn)
+				return min(pcie_supported_mps(dev),
+					   pcie_read_mps(fn));
+		return 0;
+	}
+
+	list_for_each_entry(fn, &bus->devices, bus_list) {
+		int other;
+
+		if (fn == dev || PCI_SLOT(fn->devfn) != slot)
+			continue;
+		seen |= BIT(PCI_FUNC(fn->devfn));
+
+		/* A VF shares its PF's MPS and has no MPS of its own. */
+		if (fn->is_virtfn) {
+			struct pci_dev *pf = pci_physfn(fn);
+
+			if (!pf || !pf->is_physfn || pf->bus != bus ||
+			    PCI_SLOT(pf->devfn) != slot)
+				return 0;
+			continue;
+		}
+
+		if (!pci_is_pcie(fn)) {
+			/* A conventional Host Bridge has no PCIe MPS. */
+			if (tx && (fn->class >> 8) == PCI_CLASS_BRIDGE_HOST)
+				continue;
+			return 0;
+		}
+		other = tx ? pcie_supported_mps(fn) : pcie_read_mps(fn);
+		if (!other)
+			return 0;
+		mps = tx ? max(mps, other) : min(mps, other);
+	}
+
+	/* An unlisted Function can still receive traffic. */
+	for (i = 0; i < 8; i++) {
+		u32 id;
+		int ret;
+
+		if (seen & BIT(i))
+			continue;
+		ret = pci_bus_read_config_dword(bus, PCI_DEVFN(slot, i),
+						PCI_VENDOR_ID, &id);
+		if (ret == PCIBIOS_DEVICE_NOT_FOUND)
+			continue;
+		if (ret || !pci_empty_slot_id(id))
+			return 0;
+	}
+	return seen & BIT(0) ? mps : 0;
+}
+
+static int pcie_mf_mps(struct pci_dev *dev, int mps, bool tx, bool bus_locked)
+{
+	if (bus_locked)
+		return __pcie_mf_mps(dev, mps, tx);
+
+	/* A driver or a VFIO caller can already be walking the bus. */
+	if (!down_read_trylock(&pci_bus_sem))
+		return 0;
+	mps = __pcie_mf_mps(dev, mps, tx);
+	up_read(&pci_bus_sem);
+	return mps;
+}
+
+static bool pcie_uses_function0_mps(struct pci_dev *dev)
+{
+	return pci_is_pcie(dev) && !dev->is_virtfn &&
+	       pci_ari_enabled(dev->bus) && dev->devfn;
+}
+
+static int pcie_effective_mps(struct pci_dev *dev, bool bus_locked)
+{
+	/* An ARI non-zero Function ignores its own Device Control MPS. */
+	if (pcie_uses_function0_mps(dev))
+		return pcie_mf_mps(dev, 0, false, bus_locked);
+
+	return pcie_read_mps(dev);
+}
+
+/*
+ * For host-memory reads, keep each request within the smallest receiver
+ * MPS unless every receiver can accept the largest Completion the Root
+ * Port can send.
+ */
+static int pcie_mrrs_path_limit(struct pci_dev *dev, int mps, bool bus_locked,
+				bool allow_large)
+{
+	struct pci_dev *pdev;
+	int type, limit = 4096;
+
+	if (!pci_is_pcie(dev) || !mps)
+		return 128;
+
+	type = pci_pcie_type(dev);
+	if ((type != PCI_EXP_TYPE_ENDPOINT && type != PCI_EXP_TYPE_LEG_END) ||
+	    dev->is_virtfn)
+		return mps;
+
+	for (pdev = dev; pdev; pdev = pci_upstream_bridge(pdev)) {
+		if (pdev != dev) {
+			if (!pci_is_pcie(pdev))
+				break;
+
+			type = pci_pcie_type(pdev);
+			if (type == PCI_EXP_TYPE_ROOT_PORT)
+				mps = pcie_read_mps(pdev);
+			else
+				mps = pcie_effective_mps(pdev, bus_locked);
+			if (!mps)
+				return 128;
+
+			if (type == PCI_EXP_TYPE_ROOT_PORT) {
+				if (!allow_large || !pci_is_root_bus(pdev->bus))
+					break;
+
+				/* Mixed MPS allows target-specific payloads. */
+				if (pdev->multifunction)
+					mps = pcie_mf_mps(pdev, pcie_supported_mps(pdev),
+							  true, bus_locked);
+				else if (pdev->devcap & PCI_EXP_DEVCAP_MIXED_MPS)
+					mps = pcie_supported_mps(pdev);
+				if (mps && mps <= limit)
+					return 4096;
+				break;
+			}
+
+			if (type != PCI_EXP_TYPE_UPSTREAM &&
+			    type != PCI_EXP_TYPE_DOWNSTREAM)
+				return min(limit, mps);
+		}
+
+		if (!pci_ari_enabled(pdev->bus) && pdev->multifunction) {
+			mps = pcie_mf_mps(pdev, mps, false, bus_locked);
+			if (!mps)
+				return 128;
+		}
+		limit = min(limit, mps);
+	}
+
+	return limit;
+}
+
+static int __pcie_mrrs_limit(struct pci_dev *dev, int rq, int mps,
+			     bool bus_locked)
+{
+	struct pci_host_bridge *host = pci_find_host_bridge(dev->bus);
+	/* Retain the legacy MPS cap on hosts that forbid increases. */
+	bool allow_large = !host->no_inc_mrrs;
+	int limit = min(rq, pcie_mrrs_path_limit(dev, mps, bus_locked, allow_large));
+
+	if (host->mrrs_limit)
+		limit = min(limit, host->mrrs_limit);
+
+	return pci_quirk_mrrs_limit(dev, limit);
+}
+
+int pcie_mrrs_limit(struct pci_dev *dev, int rq, bool bus_locked)
+{
+	int mps = pcie_effective_mps(dev, bus_locked);
+
+	return __pcie_mrrs_limit(dev, rq, mps, bus_locked);
+}
+
 /* An unsuccessful read or a reserved encoding supplies no current limit. */
 static int pcie_read_mrrs(struct pci_dev *dev)
 {
@@ -5996,15 +6170,11 @@ static int pcie_read_mrrs(struct pci_dev *dev)
 }
 
 /* Try the largest setting first and verify that the result is safe. */
-int pcie_program_mrrs(struct pci_dev *dev, int limit)
+static int pcie_program_mrrs_range(struct pci_dev *dev, int limit, int min_mrrs)
 {
-	struct pci_host_bridge *host = pci_find_host_bridge(dev->bus);
 	int mrrs, ret = -EIO;
 
-	if (host->no_inc_mrrs)
-		limit = min(limit, max(128, pcie_read_mrrs(dev)));
-
-	for (mrrs = limit; mrrs >= 128; mrrs /= 2) {
+	for (mrrs = limit; mrrs >= min_mrrs; mrrs /= 2) {
 		int readback = pcie_read_mrrs(dev);
 
 		if (readback >= mrrs && readback <= limit)
@@ -6024,6 +6194,44 @@ int pcie_program_mrrs(struct pci_dev *dev, int limit)
 	return ret;
 }
 
+int pcie_program_mrrs(struct pci_dev *dev, int limit)
+{
+	struct pci_host_bridge *host = pci_find_host_bridge(dev->bus);
+
+	if (host->no_inc_mrrs)
+		limit = min(limit, max(128, pcie_read_mrrs(dev)));
+
+	return pcie_program_mrrs_range(dev, limit, 128);
+}
+
+static int pcie_set_readrq_perf(struct pci_dev *dev, int rq)
+{
+	bool no_inc_mrrs = pci_find_host_bridge(dev->bus)->no_inc_mrrs;
+	int mps = pcie_effective_mps(dev, false);
+	int limit = __pcie_mrrs_limit(dev, rq, mps, false);
+	int fallback = mps;
+
+	if (mps && pcie_uses_function0_mps(dev)) {
+		int local_mps = pcie_read_mps(dev);
+
+		/* Keep a smaller local MPS or 128 if it is invalid. */
+		fallback = min(mps, max(128, local_mps));
+	}
+
+	if (!fallback || limit <= fallback)
+		return __pcie_set_readrq(dev, limit);
+
+	/* Keep the legacy requester MPS cap on hosts that forbid increases. */
+	if (no_inc_mrrs)
+		return __pcie_set_readrq(dev, fallback);
+
+	if (!pcie_program_mrrs_range(dev, limit, 2 * fallback))
+		return 0;
+
+	/* Preserve the result of the MPS-capped write used before widening. */
+	return __pcie_set_readrq(dev, fallback);
+}
+
 /**
  * pcie_set_readrq - set PCI Express maximum memory read request
  * @dev: PCI device to query
@@ -6034,16 +6242,12 @@ int pcie_program_mrrs(struct pci_dev *dev, int limit)
  */
 int pcie_set_readrq(struct pci_dev *dev, int rq)
 {
-	int mps;
-
 	if (rq < 128 || rq > 4096 || !is_power_of_2(rq))
 		return -EINVAL;
 
-	/* Retain the MPS cap for performance mode. */
-	if (pcie_bus_config == PCIE_BUS_PERFORMANCE) {
-		mps = pcie_get_mps(dev);
-		rq = pcie_mrrs_hw_limit(dev, min(rq, mps));
-	}
+	/* Performance mode assumes DMA reads target host memory. */
+	if (pcie_bus_config == PCIE_BUS_PERFORMANCE && rq > 128)
+		return pcie_set_readrq_perf(dev, rq);
 
 	return __pcie_set_readrq(dev, rq);
 }

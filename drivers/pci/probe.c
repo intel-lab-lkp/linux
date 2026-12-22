@@ -2579,9 +2579,7 @@ bool pci_bus_generic_read_dev_vendor_id(struct pci_bus *bus, int devfn, u32 *l,
 	if (pci_bus_read_config_dword(bus, devfn, PCI_VENDOR_ID, l))
 		return false;
 
-	/* Some broken boards return 0 or ~0 (PCI_ERROR_RESPONSE) if a slot is empty: */
-	if (PCI_POSSIBLE_ERROR(*l) || *l == 0x00000000 ||
-	    *l == 0x0000ffff || *l == 0xffff0000)
+	if (pci_empty_slot_id(*l))
 		return false;
 
 	if (pci_bus_rrs_vendor_id(*l))
@@ -2939,50 +2937,60 @@ static int pcie_find_smpss(struct pci_dev *dev, void *data)
 	return 0;
 }
 
-static void pcie_write_mps(struct pci_dev *dev, int mps)
+static int pcie_write_mps(struct pci_dev *dev, int mps)
 {
 	int rc;
-
-	if (pcie_bus_config == PCIE_BUS_PERFORMANCE) {
-		mps = 128 << dev->pcie_mpss;
-
-		if (pci_pcie_type(dev) != PCI_EXP_TYPE_ROOT_PORT &&
-		    dev->bus->self)
-
-			/*
-			 * For "Performance", the assumption is made that
-			 * downstream communication will never be larger than
-			 * the MRRS.  So, the MPS only needs to be configured
-			 * for the upstream communication.  This being the case,
-			 * walk from the top down and set the MPS of the child
-			 * to that of the parent bus.
-			 *
-			 * Configure the device MPS with the smaller of the
-			 * device MPSS or the bridge MPS (which is assumed to be
-			 * properly configured at this point to the largest
-			 * allowable MPS based on its parent bus).
-			 */
-			mps = min(mps, pcie_get_mps(dev->bus->self));
-	}
 
 	rc = pcie_set_mps(dev, mps);
 	if (rc)
 		pci_err(dev, "Failed attempting to set the MPS\n");
+	return rc;
 }
 
-static void pcie_write_mrrs(struct pci_dev *dev)
+static int pcie_bus_configure_mps(struct pci_dev *dev, void *data)
+{
+	int mps, parent_mps;
+
+	/* MPS is reserved for VFs and comes from Function 0 for ARI. */
+	if (!pci_is_pcie(dev) || dev->is_virtfn ||
+	    (pci_ari_enabled(dev->bus) && dev->devfn))
+		return 0;
+
+	mps = 128 << dev->pcie_mpss;
+	if (pci_pcie_type(dev) != PCI_EXP_TYPE_ROOT_PORT && dev->bus->self) {
+		/* Walk top down to bound upstream TLPs by the parent's MPS. */
+		parent_mps = pcie_read_mps(dev->bus->self);
+		mps = min(mps, max(128, parent_mps));
+	}
+
+	if (!pcie_write_mps(dev, mps) && pcie_read_mps(dev) != mps)
+		pci_err(dev, "Failed to verify MPS setting of %d bytes\n", mps);
+
+	return 0;
+}
+
+static int pcie_write_mrrs(struct pci_dev *dev, void *data)
 {
 	int limit, ret;
 
-	if (pcie_bus_config != PCIE_BUS_PERFORMANCE)
-		return;
+	/* Device Control MRRS is reserved for VFs. */
+	if (!pci_is_pcie(dev) || dev->is_virtfn)
+		return 0;
 
-	/* Use the requester MPS configured by pcie_write_mps(). */
-	limit = pcie_mrrs_hw_limit(dev, max(128, pcie_read_mps(dev)));
+	limit = pcie_mrrs_limit(dev, 4096, true);
 	ret = pcie_program_mrrs(dev, limit);
 	if (ret)
 		pci_err(dev, "Failed to configure MRRS up to %d bytes: %pe\n",
 			limit, ERR_PTR(ret));
+
+	if (pci_ari_enabled(dev->bus) && dev->devfn)
+		pci_info(dev, "Max Read Rq %4d\n", pcie_get_readrq(dev));
+	else
+		pci_info(dev, "Max Payload Size set to %4d/%4d, Max Read Rq %4d\n",
+			 pcie_get_mps(dev), 128 << dev->pcie_mpss,
+			 pcie_get_readrq(dev));
+
+	return 0;
 }
 
 static int pcie_bus_configure_set(struct pci_dev *dev, void *data)
@@ -2992,19 +3000,9 @@ static int pcie_bus_configure_set(struct pci_dev *dev, void *data)
 	if (!pci_is_pcie(dev))
 		return 0;
 
-	if (pcie_bus_config == PCIE_BUS_TUNE_OFF ||
-	    pcie_bus_config == PCIE_BUS_DEFAULT)
-		return 0;
-
-	/* MPS and MRRS are reserved for VFs. */
-	if (pcie_bus_config == PCIE_BUS_PERFORMANCE && dev->is_virtfn)
-		return 0;
-
 	mps = 128 << *(u8 *)data;
 	orig_mps = pcie_get_mps(dev);
-
 	pcie_write_mps(dev, mps);
-	pcie_write_mrrs(dev);
 
 	pci_info(dev, "Max Payload Size set to %4d/%4d (was %4d), Max Read Rq %4d\n",
 		 pcie_get_mps(dev), 128 << dev->pcie_mpss,
@@ -3014,13 +3012,17 @@ static int pcie_bus_configure_set(struct pci_dev *dev, void *data)
 }
 
 /*
- * pcie_bus_configure_settings() requires that pci_walk_bus work in a top-down,
+ * Bus configuration requires that pci_walk_bus work in a top-down,
  * parents then children fashion.  If this changes, then this code will not
  * work as designed.
  */
 void pcie_bus_configure_settings(struct pci_bus *bus)
 {
 	u8 smpss = 0;
+
+	if (pcie_bus_config == PCIE_BUS_TUNE_OFF ||
+	    pcie_bus_config == PCIE_BUS_DEFAULT)
+		return;
 
 	if (!bus->self)
 		return;
@@ -3041,6 +3043,17 @@ void pcie_bus_configure_settings(struct pci_bus *bus)
 
 		pcie_find_smpss(bus->self, &smpss);
 		pci_walk_bus(bus, pcie_find_smpss, &smpss);
+	}
+
+	if (pcie_bus_config == PCIE_BUS_PERFORMANCE) {
+		guard(rwsem_read)(&pci_bus_sem);
+		pcie_bus_configure_mps(bus->self, NULL);
+		pci_walk_bus_locked(bus, pcie_bus_configure_mps, NULL);
+
+		/* Complete the MPS pass before inspecting receiver Functions. */
+		pcie_write_mrrs(bus->self, NULL);
+		pci_walk_bus_locked(bus, pcie_write_mrrs, NULL);
+		return;
 	}
 
 	pcie_bus_configure_set(bus->self, &smpss);

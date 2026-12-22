@@ -5173,10 +5173,17 @@ Kernel parameters
 		pcie_bus_safe	Set every device's MPS to the largest value
 				supported by all devices below the root complex.
 		pcie_bus_perf	Set device MPS to the largest allowable MPS
-				based on its parent bus. Also set MRRS (Max
-				Read Request Size) to the largest supported
-				value (no larger than the MPS that the device
-				or bus can support) for best performance.
+				based on its parent bus. Raise MRRS (Max Read
+				Request Size) up to 4096 bytes for DMA reads to
+				host memory when every receiver can accept the
+				largest Completion the Root Port can send.
+				Device limits still apply. Avoid this mode for
+				peer-to-peer DMA or PCIe isochronous service,
+				which requires MRRS <= MPS. Use
+				pcie_bus_peer2peer when peers need a common MPS.
+				Guest use with VFIO-assigned devices requires
+				a host that bounds guest MRRS writes by the
+				physical PCIe path.
 		pcie_bus_peer2peer	Set every device's MPS to 128B, which
 				every device is guaranteed to support. This
 				configuration allows peer-to-peer DMA between

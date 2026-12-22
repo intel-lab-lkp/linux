@@ -130,7 +130,7 @@ bool pcie_cap_has_lnkctl2(const struct pci_dev *dev);
 bool pcie_cap_has_rtctl(const struct pci_dev *dev);
 
 int pcie_read_mps(struct pci_dev *dev);
-int pcie_mrrs_hw_limit(struct pci_dev *dev, int rq);
+int pcie_mrrs_limit(struct pci_dev *dev, int rq, bool bus_locked);
 int pcie_program_mrrs(struct pci_dev *dev, int limit);
 
 /* Standard Capability finder */
@@ -528,6 +528,14 @@ int __must_check pci_reassign_resource(struct pci_dev *dev, int i, resource_size
 int pci_configure_extended_tags(struct pci_dev *dev, void *ign);
 bool pci_bus_read_dev_vendor_id(struct pci_bus *bus, int devfn, u32 *pl,
 				int rrs_timeout);
+
+static inline bool pci_empty_slot_id(u32 id)
+{
+	/* Broken host bridges can return zeroes in the ID of an empty slot. */
+	return PCI_POSSIBLE_ERROR(id) || id == 0 || id == 0x0000ffff ||
+	       id == 0xffff0000;
+}
+
 bool pci_bus_generic_read_dev_vendor_id(struct pci_bus *bus, int devfn, u32 *pl,
 					int rrs_timeout);
 
