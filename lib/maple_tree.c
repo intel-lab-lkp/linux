@@ -4372,6 +4372,9 @@ static bool mas_rev_awalk(struct ma_state *mas, unsigned long size,
 		return true;
 	}
 
+	if (mas->last < mas->min)
+		goto ascend;
+
 	pivots = ma_pivots(node, type);
 	slots = ma_slots(node, type);
 	gaps = ma_gaps(node, type);
@@ -4644,6 +4647,21 @@ static inline int mas_sparse_area(struct ma_state *mas, unsigned long min,
 	return 0;
 }
 
+static inline int mas_empty_area_check(struct ma_state *mas, unsigned long min,
+				       unsigned long max, unsigned long size)
+{
+	if (min > max)
+		return -EINVAL;
+
+	if (size == 0 || max - min < size - 1)
+		return -EINVAL;
+
+	if (mas_is_err(mas))
+		return xa_err(mas->node);
+
+	return 0;
+}
+
 /*
  * mas_empty_area() - Get the lowest address within the range that is
  * sufficient for the size requested.
@@ -4659,20 +4677,21 @@ int mas_empty_area(struct ma_state *mas, unsigned long min,
 	unsigned long *pivots;
 	enum maple_type mt;
 	struct maple_node *node;
+	int ret;
 
-	if (min > max)
-		return -EINVAL;
+	ret = mas_empty_area_check(mas, min, max, size);
+	if (ret)
+		return ret;
 
-	if (size == 0 || max - min < size - 1)
-		return -EINVAL;
-
-	/* Continue from the node of the last result, two slots back. */
-	if (mas_is_start(mas))
+	/* Continue from an active node covering @min, two slots back. */
+	if (!mas_is_active(mas) || min < mas->min) {
+		mas_reset(mas);
 		mas_start(mas);
-	else if (mas->offset >= 2)
-		mas->offset -= 2;
-	else
+	} else if (min < mas->index || mas->offset < 2) {
 		mas->offset = 0;
+	} else {
+		mas->offset -= 2;
+	}
 
 	/* Empty set */
 	if (mas_is_none(mas) || mas_is_ptr(mas))
@@ -4710,25 +4729,27 @@ EXPORT_SYMBOL_GPL(mas_empty_area);
 int mas_empty_area_rev(struct ma_state *mas, unsigned long min,
 		unsigned long max, unsigned long size)
 {
-	struct maple_enode *last = mas->node;
+	struct maple_enode *last;
+	bool fresh;
+	int ret;
 
-	if (min > max)
-		return -EINVAL;
+	ret = mas_empty_area_check(mas, min, max, size);
+	if (ret)
+		return ret;
 
-	if (size == 0 || max - min < size - 1)
-		return -EINVAL;
-
-	if (mas_is_start(mas))
+	fresh = !mas_is_active(mas) || max > mas->max;
+	if (fresh) {
+		mas_reset(mas);
 		mas_start(mas);
-	else if ((mas->offset < 2) && (!mas_rewind_node(mas)))
-		return -EBUSY;
+	}
 
 	if (unlikely(mas_is_none(mas) || mas_is_ptr(mas)))
 		return mas_sparse_area(mas, min, max, size, false);
-	else if (mas->offset >= 2)
-		mas->offset -= 2;
-	else
+
+	if (fresh || max > mas->last)
 		mas->offset = mas_data_end(mas);
+
+	last = mas->node;
 
 
 	/* The start of the window can only be within these values. */
