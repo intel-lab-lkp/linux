@@ -5253,6 +5253,23 @@ resolve_path:
 		goto err_out;
 	}
 
+	/*
+	 * An overwrite needs FILE_WRITE_DATA even if the client did not ask
+	 * for it (MS-FSA 2.1.5.1.2). So does a supersede here, which ksmbd
+	 * implements by truncating, although MS-FSA requires DELETE for it.
+	 * The handle does not get the extra right.
+	 */
+	if (!stream_name && file_present && overwrite) {
+		__le32 needed = FILE_WRITE_DATA_LE;
+
+		rc = smb_check_perm_dacl(conn, &path, &needed, needed,
+					 sess->user->uid,
+					 ksmbd_user_authenticated(sess->user),
+					 false);
+		if (rc)
+			goto err_out;
+	}
+
 	if (file_present && !(req->CreateOptions & FILE_DELETE_ON_CLOSE_LE)) {
 		rc = smb_check_perm_dacl(conn, &path, &daccess,
 					 req->DesiredAccess,
