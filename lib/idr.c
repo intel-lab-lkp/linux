@@ -456,6 +456,7 @@ out:
 	if (xas_nomem(&xas, gfp)) {
 		xas.xa_index = min / IDA_BITMAP_BITS;
 		bit = min % IDA_BITMAP_BITS;
+		alloc = bitmap;
 		goto retry;
 	}
 	if (bitmap != alloc)
