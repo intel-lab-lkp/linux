@@ -4477,24 +4477,27 @@ static int ntfs_attr_make_resident(struct ntfs_inode *ni, struct ntfs_attr_searc
 }
 
 /*
- * ntfs_release_delalloc_from - give back the reservation of delalloc runs
- * @ni:		non-resident ntfs attribute whose runlist is about to be truncated
- * @start_vcn:	first vcn that is cut off
+ * ntfs_release_delalloc_runs - give back the reservation of delalloc runs
+ * @ni:		non-resident ntfs attribute the runs belong to
+ * @rl:		runlist of @ni, or the runs that were taken out of it
+ * @start_vcn:	first vcn of @rl that goes away
  *
  * Delayed allocation reserves vol->dirty_clusters for every LCN_DELALLOC
  * cluster when the buffered write is done and only gives it back when
- * writeback allocates the clusters.  Runs cut off by a truncate, or left in
- * the runlist of an inode that is evicted, never reach writeback (their dirty
- * folios are dropped from the page cache), so their reservation has to be
- * released here or it is lost until unmount.
+ * writeback allocates the clusters.  Runs that a truncate, a hole punch or a
+ * collapse takes out, or that are left in the runlist of an inode that is
+ * evicted, never reach writeback (their dirty folios are dropped from the page
+ * cache), so their reservation has to be released here or it is lost until
+ * unmount.
  *
  * The runlist must be locked for writing, except at eviction (see
  * ntfs_release_delalloc_evicted()).  It need not be mapped completely:
  * delalloc runs only exist in fragments of the runlist that are mapped.
  */
-static void __ntfs_release_delalloc_from(struct ntfs_inode *ni, s64 start_vcn)
+static void ntfs_release_delalloc_runs(struct ntfs_inode *ni,
+				       const struct runlist_element *rl,
+				       s64 start_vcn)
 {
-	struct runlist_element *rl = ni->runlist.rl;
 	s64 nr = 0;
 
 	for (; rl && rl->length; rl++) {
@@ -4508,12 +4511,6 @@ static void __ntfs_release_delalloc_from(struct ntfs_inode *ni, s64 start_vcn)
 	ni->i_dealloc_clusters -= min_t(s64, nr, ni->i_dealloc_clusters);
 }
 
-static void ntfs_release_delalloc_from(struct ntfs_inode *ni, s64 start_vcn)
-{
-	lockdep_assert_held_write(&ni->runlist.lock);
-	__ntfs_release_delalloc_from(ni, start_vcn);
-}
-
 /*
  * The inode is being evicted, so nobody else can reach its runlist.  Release
  * without the runlist lock: eviction runs from memory reclaim, and taking the
@@ -4522,7 +4519,7 @@ static void ntfs_release_delalloc_from(struct ntfs_inode *ni, s64 start_vcn)
  */
 void ntfs_release_delalloc_evicted(struct ntfs_inode *ni)
 {
-	__ntfs_release_delalloc_from(ni, 0);
+	ntfs_release_delalloc_runs(ni, ni->runlist.rl, 0);
 }
 
 /*
@@ -4746,7 +4743,7 @@ static int ntfs_non_resident_attr_shrink(struct ntfs_inode *ni,
 		}
 		ntfs_attr_put_search_ctx(ctx);
 
-		ntfs_release_delalloc_from(ni, first_free_vcn);
+		ntfs_release_delalloc_runs(ni, ni->runlist.rl, first_free_vcn);
 
 		/* Truncate the runlist itself. */
 		if (ntfs_rl_truncate_nolock(vol, &ni->runlist, first_free_vcn)) {
@@ -6193,6 +6190,8 @@ int ntfs_non_resident_attr_collapse_range(struct ntfs_inode *ni, s64 start_vcn, 
 	}
 	ni->runlist.rl = rl;
 	ni->runlist.count = new_rl_cnt;
+	/* A failed writeback leaves delalloc runs behind. */
+	ntfs_release_delalloc_runs(ni, punch_rl, 0);
 
 	ni->allocated_size -= ntfs_cluster_to_bytes(vol, len);
 	if (ni->data_size > ntfs_cluster_to_bytes(vol, start_vcn)) {
@@ -6289,6 +6288,8 @@ int ntfs_non_resident_attr_punch_hole(struct ntfs_inode *ni, s64 start_vcn, s64 
 	}
 	ni->runlist.rl = rl;
 	ni->runlist.count = new_rl_count;
+	/* A failed writeback leaves delalloc runs behind. */
+	ntfs_release_delalloc_runs(ni, punch_rl, 0);
 
 	ret = ntfs_attr_update_mapping_pairs_locked(ni, 0, ni);
 	up_write(&ni->runlist.lock);
