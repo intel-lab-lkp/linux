@@ -34,45 +34,53 @@
 #include "smi.h"
 #include "tc.h"
 
+static const struct yt92xx_series yt92xx_series_table[];
 static const struct yt921x_info yt921x_infos[] = {
 	{
 		"YT9215SC", YT9215_MAJOR, 1, 0,
+		YT92XX_MODE_YT921X,
 		GENMASK(4, 0),
 		BIT(9),
 		BIT(8) | BIT(9),
 	},
 	{
 		"YT9215S", YT9215_MAJOR, 2, 0,
+		YT92XX_MODE_YT921X,
 		GENMASK(4, 0),
 		BIT(9),
 		BIT(8),
 	},
 	{
 		"YT9215RB", YT9215_MAJOR, 3, 0,
+		YT92XX_MODE_YT921X,
 		GENMASK(4, 0),
 		BIT(8) | BIT(9),
 		0,
 	},
 	{
 		"YT9214NB", YT9215_MAJOR, 3, 2,
+		YT92XX_MODE_YT921X,
 		BIT(1) | BIT(3),
 		BIT(9),
 		BIT(8),
 	},
 	{
 		"YT9213NB", YT9215_MAJOR, 3, 3,
+		YT92XX_MODE_YT921X,
 		BIT(1) | BIT(3),
 		BIT(9),
 		BIT(9),
 	},
 	{
 		"YT9218N", YT9218_MAJOR, 0, 0,
+		YT92XX_MODE_YT921X,
 		GENMASK(7, 0),
 		0,
 		0,
 	},
 	{
 		"YT9218MB", YT9218_MAJOR, 1, 0,
+		YT92XX_MODE_YT921X,
 		GENMASK(7, 0),
 		BIT(8) | BIT(9),
 		BIT(8) | BIT(9),
@@ -942,7 +950,7 @@ yt921x_dsa_set_ageing_time(struct dsa_switch *ds, unsigned int msecs)
 	int res;
 
 	/* AGEING reg is set in 5s step */
-	ctrl = clamp(msecs / 5000, 1, U16_MAX);
+	ctrl = clamp(msecs / YT921X_AGEING_TIME_UNIT, 1, U16_MAX);
 
 	mutex_lock(&priv->reg_lock);
 	res = yt921x_reg_write(priv, YT921X_AGEING, ctrl);
@@ -2317,6 +2325,7 @@ static int yt921x_chip_detect(struct yt921x_priv *priv)
 		 info->name, chipid, mode, extmode);
 
 	priv->info = info;
+	priv->series = &yt92xx_series_table[info->series_mode];
 
 	return 0;
 }
@@ -2327,17 +2336,6 @@ static int yt921x_chip_reset(struct yt921x_priv *priv)
 	u16 eth_p_tag;
 	u32 val;
 	int res;
-
-	res = yt921x_reg_mdio_reset(priv->reg_ctx);
-	if (res) {
-		dev_err(dev, "Failed to realign SMI state machine: %i\n",
-			res);
-		return res;
-	}
-
-	res = yt921x_chip_detect(priv);
-	if (res)
-		return res;
 
 	/* Reset */
 	res = yt921x_reg_write(priv, YT921X_RST, YT921X_RST_HW);
@@ -2699,6 +2697,61 @@ static const struct dsa_switch_ops yt921x_dsa_switch_ops = {
 	.setup			= yt921x_dsa_setup,
 };
 
+static const struct yt92xx_series yt92xx_series_table[] = {
+	[YT92XX_MODE_YT921X] = {
+		.name = "YT921x",
+		.max_ports = YT921X_PORT_NUM,
+		.num_lag_ids = YT921X_LAG_NUM,
+		.ageing_time_min = 1U * YT921X_AGEING_TIME_UNIT,
+		.ageing_time_max = U16_MAX * YT921X_AGEING_TIME_UNIT,
+		.dscp_prio_mapping_is_global = true,
+		.assisted_learning_on_cpu_port = true,
+		.switch_ops = &yt921x_dsa_switch_ops,
+		.mac_ops = &yt921x_phylink_mac_ops
+	},
+};
+
+static int yt92xx_register_switch(struct dsa_switch *ds)
+{
+	struct yt921x_priv *priv = dsa_to_yt921x_priv(ds);
+	struct device *dev = yt921x_priv_to_device(priv);
+	int res;
+
+	mutex_lock(&priv->reg_lock);
+	res = yt921x_reg_mdio_reset(priv->reg_ctx);
+	mutex_unlock(&priv->reg_lock);
+	if (res) {
+		dev_err(dev, "Failed to realign SMI state machine: %i\n",
+			res);
+		return res;
+	}
+
+	mutex_lock(&priv->reg_lock);
+	res = yt921x_chip_detect(priv);
+	mutex_unlock(&priv->reg_lock);
+	if (res)
+		return res;
+
+	ds->assisted_learning_on_cpu_port =
+		priv->series->assisted_learning_on_cpu_port;
+	ds->dscp_prio_mapping_is_global =
+		priv->series->dscp_prio_mapping_is_global;
+	ds->ageing_time_min = priv->series->ageing_time_min;
+	ds->ageing_time_max = priv->series->ageing_time_max;
+	ds->num_lag_ids = priv->series->num_lag_ids;
+	if (priv->series->max_ports > ARRAY_SIZE(priv->ports)) {
+		dev_err(dev, "max_ports %u exceeds priv->ports array size %zu\n",
+			priv->series->max_ports, ARRAY_SIZE(priv->ports));
+		return -EINVAL;
+	}
+	ds->num_ports = priv->series->max_ports;
+
+	ds->ops = priv->series->switch_ops;
+	ds->phylink_mac_ops = priv->series->mac_ops;
+
+	return 0;
+}
+
 static void yt921x_mdio_shutdown(struct mdio_device *mdiodev)
 {
 	struct yt921x_priv *priv = mdiodev_get_drvdata(mdiodev);
@@ -2741,6 +2794,7 @@ static int yt921x_mdio_probe(struct mdio_device *mdiodev)
 	struct yt921x_reg_mdio *mdio;
 	struct yt921x_priv *priv;
 	struct dsa_switch *ds;
+	int res;
 
 	priv = devm_kzalloc_obj(dev, *priv);
 	if (!priv)
@@ -2767,15 +2821,10 @@ static int yt921x_mdio_probe(struct mdio_device *mdiodev)
 
 	ds = &priv->ds;
 	ds->dev = dev;
-	ds->assisted_learning_on_cpu_port = true;
-	ds->dscp_prio_mapping_is_global = true;
 	ds->priv = priv;
-	ds->ops = &yt921x_dsa_switch_ops;
-	ds->ageing_time_min = 1 * 5000;
-	ds->ageing_time_max = U16_MAX * 5000;
-	ds->phylink_mac_ops = &yt921x_phylink_mac_ops;
-	ds->num_lag_ids = YT921X_LAG_NUM;
-	ds->num_ports = YT921X_PORT_NUM;
+	res = yt92xx_register_switch(ds);
+	if (res)
+		return res;
 
 	mdiodev_set_drvdata(mdiodev, priv);
 
