@@ -211,7 +211,13 @@ static int fcp_pm_runtime_resume(struct device *dev)
 	return reset_control_deassert(fcp->rstc);
 }
 
+/*
+ * The asynchronous runtime suspend queued by rcar_fcp_disable() may never run
+ * once the PM workqueue is frozen. With a shared reset line the deassert count
+ * would then stay elevated across system suspend, so force the suspend here.
+ */
 static const struct dev_pm_ops fcp_pm_ops = {
+	SYSTEM_SLEEP_PM_OPS(pm_runtime_force_suspend, pm_runtime_force_resume)
 	RUNTIME_PM_OPS(fcp_pm_runtime_suspend, fcp_pm_runtime_resume, NULL)
 };
 
