@@ -285,6 +285,7 @@ static bool cadet_has_rds_data(struct cadet *dev)
 static void cadet_handler(struct timer_list *t)
 {
 	struct cadet *dev = timer_container_of(dev, t, readtimer);
+	bool has_rds = false;
 
 	/* Service the RDS fifo */
 	if (mutex_trylock(&dev->lock)) {
@@ -298,13 +299,14 @@ static void cadet_handler(struct timer_list *t)
 			if (dev->rdsin + 1 != dev->rdsout)
 				dev->rdsin++;
 		}
+		has_rds = dev->rdsin != dev->rdsout;
 		mutex_unlock(&dev->lock);
 	}
 
 	/*
 	 * Service pending read
 	 */
-	if (cadet_has_rds_data(dev))
+	if (has_rds)
 		wake_up_interruptible(&dev->read_queue);
 
 	/*
