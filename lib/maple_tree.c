@@ -5323,6 +5323,22 @@ void *mt_next(struct maple_tree *mt, unsigned long index, unsigned long max)
 }
 EXPORT_SYMBOL_GPL(mt_next);
 
+static inline void mas_rev_root_ptr(struct ma_state *mas, unsigned long min,
+				    void **entry)
+{
+	if (min) {
+		mas->status = ma_underflow;
+		*entry = NULL;
+		return;
+	}
+
+	mas->index = mas->last = 0;
+	mas->status = ma_start;
+	*entry = mas_walk(mas);
+	if (!*entry && mas_is_active(mas))
+		mas->status = ma_underflow;
+}
+
 static bool mas_prev_setup(struct ma_state *mas, unsigned long min, void **entry)
 {
 	if (unlikely(mas->index <= min)) {
@@ -5365,19 +5381,13 @@ static bool mas_prev_setup(struct ma_state *mas, unsigned long min, void **entry
 			mas->status = ma_none;
 			return true;
 		}
-		mas->index = mas->last = 0;
-		*entry = mas_root(mas);
+		mas_rev_root_ptr(mas, min, entry);
 		return true;
 	}
 
 	if (mas_is_none(mas)) {
-		if (mas->index) {
-			/* Walked to out-of-range pointer? */
-			mas->index = mas->last = 0;
-			mas->status = ma_root;
-			*entry = mas_root(mas);
-			return true;
-		}
+		if (mas->index)
+			mas_rev_root_ptr(mas, min, entry);
 		return true;
 	}
 
@@ -5684,13 +5694,15 @@ static bool mas_find_rev_setup(struct ma_state *mas, unsigned long min,
 
 	if (unlikely(mas_is_none(mas))) {
 		/*
-		 * Walked to the location, and there was nothing so the previous
-		 * location is 0.
+		 * Walked past the scalar root entry: return it if 0 >= @min,
+		 * otherwise underflow or stay ma_none if the tree is empty.
 		 */
-		mas->last = mas->index = 0;
-		mas->status = ma_root;
-		*entry = mas_root(mas);
-		return true;
+		if (mas->index) {
+			mas_rev_root_ptr(mas, min, entry);
+			return true;
+		}
+
+		goto none;
 	}
 
 active:
