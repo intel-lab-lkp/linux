@@ -351,14 +351,16 @@ out_dput_parent:
 /*
  * Prepare to delete a link by taking the IOLOCK of the parent and the child
  * (scrub target).  Caller must hold IOLOCK_EXCL on @sc->ip.  Returns 0 if we
- * took both locks, or a negative errno if we couldn't lock the parent in time.
+ * took both locks, -EINTR if killed, or -EDEADLOCK if both locks could not be
+ * acquired in time (leaving @sc->ip locked with IOLOCK_EXCL).
  */
 static inline int
 xrep_dirtree_unlink_iolock(
 	struct xfs_scrub	*sc,
 	struct xfs_inode	*dp)
 {
-	int			error;
+	unsigned long		deadline = jiffies + HZ;
+	int			error = 0;
 
 	ASSERT(sc->ilock_flags & XFS_IOLOCK_EXCL);
 
@@ -371,18 +373,21 @@ xrep_dirtree_unlink_iolock(
 	do {
 		xfs_ilock(dp, XFS_IOLOCK_EXCL);
 		if (xchk_ilock_nowait(sc, XFS_IOLOCK_EXCL))
-			break;
+			return 0;
 		xfs_iunlock(dp, XFS_IOLOCK_EXCL);
 
-		if (xchk_should_terminate(sc, &error)) {
-			xchk_ilock(sc, XFS_IOLOCK_EXCL);
-			return error;
+		if (xchk_should_terminate(sc, &error))
+			break;
+
+		schedule_timeout_killable(1);
+		if (fatal_signal_pending(current)) {
+			error = -EINTR;
+			break;
 		}
+	} while (!time_is_before_jiffies(deadline));
 
-		delay(1);
-	} while (1);
-
-	return 0;
+	xchk_ilock(sc, XFS_IOLOCK_EXCL);
+	return error ? error : -EDEADLOCK;
 }
 
 /*
@@ -647,14 +652,16 @@ out_path:
 /*
  * Prepare to move a file to the orphanage by taking the IOLOCK of the
  * orphanage and the child (scrub target).  Caller must hold IOLOCK_EXCL on
- * @sc->ip.  Returns 0 if we took both locks, or a negative errno if we
- * couldn't lock the orphanage in time.
+ * @sc->ip.  Returns 0 if we took both locks, -EINTR if killed, or -EDEADLOCK if
+ * both locks could not be acquired in time (leaving @sc->ip locked with
+ * IOLOCK_EXCL).
  */
 static inline int
 xrep_dirtree_adopt_iolock(
 	struct xfs_scrub	*sc)
 {
-	int			error;
+	unsigned long		deadline = jiffies + HZ;
+	int			error = 0;
 
 	ASSERT(sc->ilock_flags & XFS_IOLOCK_EXCL);
 
@@ -665,18 +672,21 @@ xrep_dirtree_adopt_iolock(
 	do {
 		xrep_orphanage_ilock(sc, XFS_IOLOCK_EXCL);
 		if (xchk_ilock_nowait(sc, XFS_IOLOCK_EXCL))
-			break;
+			return 0;
 		xrep_orphanage_iunlock(sc, XFS_IOLOCK_EXCL);
 
-		if (xchk_should_terminate(sc, &error)) {
-			xchk_ilock(sc, XFS_IOLOCK_EXCL);
-			return error;
+		if (xchk_should_terminate(sc, &error))
+			break;
+
+		schedule_timeout_killable(1);
+		if (fatal_signal_pending(current)) {
+			error = -EINTR;
+			break;
 		}
+	} while (!time_is_before_jiffies(deadline));
 
-		delay(1);
-	} while (1);
-
-	return 0;
+	xchk_ilock(sc, XFS_IOLOCK_EXCL);
+	return error ? error : -EDEADLOCK;
 }
 
 /*
