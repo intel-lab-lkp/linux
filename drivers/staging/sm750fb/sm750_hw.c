@@ -518,11 +518,13 @@ int hw_sm750_pan_display(struct lynxfb_crtc *crtc,
 	total += crtc->o_screen;
 	if (crtc->channel == sm750_primary) {
 		poke32(PANEL_FB_ADDRESS,
-		       peek32(PANEL_FB_ADDRESS) |
+		       (peek32(PANEL_FB_ADDRESS) &
+			~PANEL_FB_ADDRESS_ADDRESS_MASK) |
 			       (total & PANEL_FB_ADDRESS_ADDRESS_MASK));
 	} else {
 		poke32(CRT_FB_ADDRESS,
-		       peek32(CRT_FB_ADDRESS) |
+		       (peek32(CRT_FB_ADDRESS) &
+			~CRT_FB_ADDRESS_ADDRESS_MASK) |
 			       (total & CRT_FB_ADDRESS_ADDRESS_MASK));
 	}
 	return 0;
