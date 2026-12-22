@@ -1104,7 +1104,7 @@ out:
  * @mas: The maple state
  * @gfp: The GFP Flags
  */
-static inline void mas_alloc_nodes(struct ma_state *mas, gfp_t gfp)
+static noinline void mas_alloc_nodes(struct ma_state *mas, gfp_t gfp)
 {
 	if (!mas->node_request)
 		return;
@@ -2843,7 +2843,7 @@ static inline bool rebalance_ascend(struct maple_copy *cp,
  * @mas: The maple state
  * @entry: The entry to store into the tree
  */
-static inline void mas_root_expand(struct ma_state *mas, void *entry)
+static noinline void mas_root_expand(struct ma_state *mas, void *entry)
 {
 	void *contents = mas_root_locked(mas);
 	enum maple_type type = maple_leaf_64;
@@ -3060,25 +3060,24 @@ static inline void *mas_state_walk(struct ma_state *mas)
 }
 
 /*
- * mtree_lookup_walk() - Internal quick lookup that does not keep maple state up
+ * ma_lookup_walk() - Internal quick lookup that does not keep maple state up
  * to date.
+ * @mt: The maple tree
+ * @next: The safe decoded root enode
+ * @index: The index to look up
  *
- * @mas: The maple state.
- *
- * Note: Leaves mas in undesirable state.
- * Return: The entry for @mas->index or %NULL on dead node.
+ * Return: The entry for @index, or XA_RETRY_ENTRY on dead node.
  */
-static inline void *mtree_lookup_walk(struct ma_state *mas)
+static __always_inline void *ma_lookup_walk(struct maple_tree *mt,
+		struct maple_enode *next, unsigned long index)
 {
 	unsigned long *pivots;
 	unsigned char offset;
 	struct maple_node *node;
-	struct maple_enode *next;
 	enum maple_type type;
 	void __rcu **slots;
 	unsigned char end;
 
-	next = mas->node;
 	do {
 		node = mte_to_node(next);
 		type = mte_node_type(next);
@@ -3086,21 +3085,17 @@ static inline void *mtree_lookup_walk(struct ma_state *mas)
 		end = mt_pivots[type];
 		offset = 0;
 		do {
-			if (pivots[offset] >= mas->index)
+			if (pivots[offset] >= index)
 				break;
 		} while (++offset < end);
 
 		slots = ma_slots(node, type);
-		next = mt_slot(mas->tree, slots, offset);
+		next = mt_slot(mt, slots, offset);
 		if (unlikely(ma_dead_node(node)))
-			goto dead_node;
+			return XA_RETRY_ENTRY;
 	} while (!ma_is_leaf(type));
 
 	return (void *)next;
-
-dead_node:
-	mas_reset(mas);
-	return NULL;
 }
 
 static inline bool mas_is_whole_tree(const struct ma_state *mas)
@@ -5379,8 +5374,10 @@ void *mas_next(struct ma_state *mas, unsigned long max)
 	void *entry = NULL;
 
 	mas_may_init_lock_check(mas);
-	if (mas_next_setup(mas, max, &entry))
-		return entry;
+	if (unlikely(!mas_is_active(mas) || mas->last >= max)) {
+		if (mas_next_setup(mas, max, &entry))
+			return entry;
+	}
 
 	/* Retries on dead nodes handled by mas_next_slot */
 	return mas_next_slot(mas, max, false);
@@ -5403,8 +5400,10 @@ void *mas_next_range(struct ma_state *mas, unsigned long max)
 	void *entry = NULL;
 
 	mas_may_init_lock_check(mas);
-	if (mas_next_setup(mas, max, &entry))
-		return entry;
+	if (unlikely(!mas_is_active(mas) || mas->last >= max)) {
+		if (mas_next_setup(mas, max, &entry))
+			return entry;
+	}
 
 	/* Retries on dead nodes handled by mas_next_slot */
 	return mas_next_slot(mas, max, true);
@@ -5531,8 +5530,10 @@ void *mas_prev(struct ma_state *mas, unsigned long min)
 	void *entry = NULL;
 
 	mas_may_init_lock_check(mas);
-	if (mas_prev_setup(mas, min, &entry))
-		return entry;
+	if (unlikely(!mas_is_active(mas) || mas->index <= min)) {
+		if (mas_prev_setup(mas, min, &entry))
+			return entry;
+	}
 
 	return mas_prev_slot(mas, min, false);
 }
@@ -5555,8 +5556,10 @@ void *mas_prev_range(struct ma_state *mas, unsigned long min)
 	void *entry = NULL;
 
 	mas_may_init_lock_check(mas);
-	if (mas_prev_setup(mas, min, &entry))
-		return entry;
+	if (unlikely(!mas_is_active(mas) || mas->index <= min)) {
+		if (mas_prev_setup(mas, min, &entry))
+			return entry;
+	}
 
 	return mas_prev_slot(mas, min, true);
 }
@@ -5694,6 +5697,23 @@ ptr_out_of_range:
 	return true;
 }
 
+static noinline void *mas_find_slowpath(struct ma_state *mas,
+					unsigned long max, bool empty)
+{
+	void *entry = NULL;
+
+	if (mas_find_setup(mas, max, &entry))
+		return entry;
+
+	/* Retries on dead nodes handled by mas_next_slot */
+	entry = mas_next_slot(mas, max, empty);
+	/* Ignore overflow */
+	if (!empty && mas_is_overflow(mas))
+		mas->status = ma_active;
+
+	return entry;
+}
+
 /**
  * mas_find() - On the first call, find the entry at or after mas->index up to
  * %max.  Otherwise, find the entry after mas->index.
@@ -5708,11 +5728,25 @@ ptr_out_of_range:
  */
 void *mas_find(struct ma_state *mas, unsigned long max)
 {
-	void *entry = NULL;
+	void *entry;
 
 	mas_may_init_lock_check(mas);
-	if (mas_find_setup(mas, max, &entry))
-		return entry;
+	if (likely(mas_is_active(mas))) {
+		if (unlikely(mas->last >= max))
+			return NULL;
+	} else if (likely(mas_is_start(mas))) {
+		if (unlikely(mas->index > max))
+			return NULL;
+		entry = mas_walk(mas);
+		if (entry)
+			return entry;
+		if (unlikely(!mas_is_active(mas)))
+			return NULL;
+		if (unlikely(mas->index == max))
+			return NULL;
+	} else {
+		return mas_find_slowpath(mas, max, false);
+	}
 
 	/* Retries on dead nodes handled by mas_next_slot */
 	entry = mas_next_slot(mas, max, false);
@@ -5738,11 +5772,25 @@ EXPORT_SYMBOL_GPL(mas_find);
  */
 void *mas_find_range(struct ma_state *mas, unsigned long max)
 {
-	void *entry = NULL;
+	void *entry;
 
 	mas_may_init_lock_check(mas);
-	if (mas_find_setup(mas, max, &entry))
-		return entry;
+	if (likely(mas_is_active(mas))) {
+		if (unlikely(mas->last >= max))
+			return NULL;
+	} else if (likely(mas_is_start(mas))) {
+		if (unlikely(mas->index > max))
+			return NULL;
+		entry = mas_walk(mas);
+		if (entry)
+			return entry;
+		if (unlikely(!mas_is_active(mas)))
+			return NULL;
+		if (unlikely(mas->index == max))
+			return NULL;
+	} else {
+		return mas_find_slowpath(mas, max, true);
+	}
 
 	/* Retries on dead nodes handled by mas_next_slot */
 	return mas_next_slot(mas, max, true);
@@ -5944,15 +5992,10 @@ out:
 }
 EXPORT_SYMBOL_GPL(mas_erase);
 
-/**
- * mas_nomem() - Check if there was an error allocating and do the allocation
- * if necessary.
- *
- * @mas: The maple state
- * @gfp: The GFP_FLAGS to use for allocations
- * Return: False on no memory.  True otherwise (partial success as well)
+/*
+ * __mas_nomem() - Handle -ENOMEM allocation retry for mas_nomem().
  */
-bool mas_nomem(struct ma_state *mas, gfp_t gfp)
+bool __mas_nomem(struct ma_state *mas, gfp_t gfp)
 	__must_hold(mas->tree->ma_lock)
 {
 	if (likely(mas->node != MA_ERROR(-ENOMEM)))
@@ -6028,6 +6071,14 @@ void __init maple_tree_init(void)
 			SLAB_PANIC);
 }
 
+static noinline void mtree_load_trace(const char *fn, struct maple_tree *mt,
+		unsigned long index)
+{
+	MA_STATE(mas, mt, index, index);
+
+	trace_ma_read(fn, &mas);
+}
+
 /**
  * mtree_load() - Load a value stored in a maple tree
  * @mt: The maple tree
@@ -6037,26 +6088,28 @@ void __init maple_tree_init(void)
  */
 void *mtree_load(struct maple_tree *mt, unsigned long index)
 {
-	MA_STATE(mas, mt, index, index);
+	struct maple_enode *root;
 	void *entry;
 
-	trace_ma_read(TP_FCT, &mas);
+	if (unlikely(trace_ma_read_enabled()))
+		mtree_load_trace(TP_FCT, mt, index);
+
 	rcu_read_lock();
 retry:
-	entry = mas_start(&mas);
-	if (unlikely(mas_is_none(&mas)))
-		goto unlock;
-
-	if (unlikely(mas_is_ptr(&mas))) {
-		if (index)
-			entry = NULL;
-
+	root = rcu_dereference_check(mt->ma_root, mt_locked(mt));
+	if (unlikely(!xa_is_node(root))) {
+		entry = index ? NULL : root;
 		goto unlock;
 	}
 
-	entry = mtree_lookup_walk(&mas);
-	if (!entry && unlikely(mas_is_start(&mas)))
+	root = mte_safe_root(root);
+	if (unlikely(ma_dead_node(mte_to_node(root))))
 		goto retry;
+
+	entry = ma_lookup_walk(mt, root, index);
+	if (unlikely(xa_is_retry(entry)))
+		goto retry;
+
 unlock:
 	rcu_read_unlock();
 	if (xa_is_zero(entry))

@@ -577,7 +577,7 @@ int mas_alloc_cyclic(struct ma_state *mas, unsigned long *startp,
 		void *entry, unsigned long range_lo, unsigned long range_hi,
 		unsigned long *next, gfp_t gfp);
 
-bool mas_nomem(struct ma_state *mas, gfp_t gfp);
+bool __mas_nomem(struct ma_state *mas, gfp_t gfp);
 bool mas_nomem_nofail(struct ma_state *mas, unsigned long index,
 		      unsigned long last);
 void mas_pause(struct ma_state *mas);
@@ -617,6 +617,22 @@ static inline bool mas_is_active(struct ma_state *mas)
 static inline bool mas_is_err(struct ma_state *mas)
 {
 	return mas->status == ma_error;
+}
+
+/**
+ * mas_nomem() - Check if there was an error allocating and do the allocation
+ * if necessary.
+ * @mas: The maple state
+ * @gfp: The GFP_FLAGS to use for allocations
+ *
+ * Return: False on no memory.  True otherwise (partial success as well)
+ */
+static inline bool mas_nomem(struct ma_state *mas, gfp_t gfp)
+{
+	if (likely(!mas_is_err(mas)))
+		return false;
+
+	return __mas_nomem(mas, gfp);
 }
 
 /**
