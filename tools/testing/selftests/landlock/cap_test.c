@@ -519,14 +519,15 @@ TEST_F(cap_stacking, two_layers)
 
 			ruleset_fd = landlock_create_ruleset(
 				&fs_attr, sizeof(fs_attr), 0);
+			ASSERT_LE(0, ruleset_fd);
 		} else {
 			/* Second layer: cap allow or deny. */
 			ruleset_fd = create_cap_ruleset();
+			ASSERT_LE(0, ruleset_fd);
 			if (variant->second_layer_allows)
 				ASSERT_EQ(0, add_cap_rule(ruleset_fd,
 							  CAP_SYS_ADMIN));
 		}
-		ASSERT_LE(0, ruleset_fd);
 		enforce_ruleset(_metadata, ruleset_fd);
 		EXPECT_EQ(0, close(ruleset_fd));
 	}
