@@ -1486,8 +1486,8 @@ int set_info_sec(struct ksmbd_conn *conn, struct ksmbd_tree_connect *tcon,
 		fattr.cf_mode = inode->i_mode;
 	}
 	if (fattr.cf_posix_mode && !posix_open) {
-		rc = -EOPNOTSUPP;
-		goto out;
+		fattr.cf_posix_mode = false;
+		fattr.cf_mode &= 0777;
 	}
 
 	/*
