@@ -243,9 +243,20 @@ static int mxc_isi_m2m_vb2_prepare_streaming(struct vb2_queue *q)
 	const struct mxc_isi_format_info *cap_info = ctx->queues.cap.info;
 	const struct mxc_isi_format_info *out_info = ctx->queues.out.info;
 	struct mxc_isi_m2m *m2m = ctx->m2m;
+	bool bypass;
 	int ret;
 
 	guard(mutex)(&m2m->lock);
+
+	bypass = cap_pix->width == out_pix->width &&
+		 cap_pix->height == out_pix->height &&
+		 cap_info->encoding == out_info->encoding;
+
+	if (out_pix->height > MXC_ISI_MAX_HEIGHT_PROCESSED && !bypass) {
+		dev_dbg(m2m->isi->dev, "input height %u requires bypass mode\n",
+			out_pix->height);
+		return -EINVAL;
+	}
 
 	if (m2m->usage_count == INT_MAX)
 		return -EOVERFLOW;
@@ -259,10 +270,6 @@ static int mxc_isi_m2m_vb2_prepare_streaming(struct vb2_queue *q)
 	 * the M2M device.
 	 */
 	if (m2m->usage_count == 0) {
-		bool bypass = cap_pix->width == out_pix->width &&
-			      cap_pix->height == out_pix->height &&
-			      cap_info->encoding == out_info->encoding;
-
 		ret = mxc_isi_channel_acquire(m2m->pipe,
 					      &mxc_isi_m2m_frame_write_done,
 					      bypass);
