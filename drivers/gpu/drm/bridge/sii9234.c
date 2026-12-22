@@ -608,12 +608,23 @@ unlock:
 
 static void sii9234_cable_out(struct sii9234 *ctx)
 {
+	bool irq_enabled = false;
+
+	mutex_lock(&ctx->lock);
+	if (ctx->state != ST_OFF)
+		irq_enabled = true;
+	mutex_unlock(&ctx->lock);
+
+	if (!irq_enabled)
+		return;
+
+	disable_irq(to_i2c_client(ctx->dev)->irq);
+
 	mutex_lock(&ctx->lock);
 
 	if (ctx->state == ST_OFF)
 		goto unlock;
 
-	disable_irq(to_i2c_client(ctx->dev)->irq);
 	tpi_writeb(ctx, TPI_DPD_REG, 0);
 	/* Turn on&off hpd feature for only QCT HDMI */
 	sii9234_hw_off(ctx);
