@@ -511,8 +511,10 @@ int psp_nl_key_rotate_doit(struct sk_buff *skb, struct genl_info *info)
 	psd->generation = (prev_gen + 1) & PSP_GEN_VALID_MASK;
 
 	err = psd->ops->key_rotate(psd, info->extack);
-	if (err)
+	if (err) {
+		psd->generation = prev_gen;
 		goto err_free_ntf;
+	}
 
 	WARN_ON_ONCE((psd->generation && psd->generation == prev_gen) ||
 		     psd->generation & ~PSP_GEN_VALID_MASK);
