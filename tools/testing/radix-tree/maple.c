@@ -36629,6 +36629,76 @@ static inline int check_vma_modification(struct maple_tree *mt)
 	return 0;
 }
 
+static noinline void __init
+check_underflow_overflow_single_index(struct maple_tree *mt)
+{
+	static const unsigned int flags[] = {
+		0, MT_FLAGS_ALLOC_RANGE, MT_FLAGS_ALLOC_RANGE | MT_FLAGS_USE_RCU,
+	};
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(flags); i++) {
+		MA_STATE(mas, mt, 0, 0);
+		void *v0 = xa_mk_value(0x10);
+		void *v1 = xa_mk_value(0x20);
+		void *v2 = xa_mk_value(0x30);
+
+		mt_init_flags(mt, flags[i]);
+		MT_BUG_ON(mt, mtree_store_range(mt, 0, 0, v0, GFP_KERNEL));
+		MT_BUG_ON(mt, mtree_store_range(mt, 5, 5, v1, GFP_KERNEL));
+		MT_BUG_ON(mt, mtree_store_range(mt, 10, 15, v2, GFP_KERNEL));
+
+		mas_lock(&mas);
+		mas_set(&mas, 0);
+		MT_BUG_ON(mt, mas_walk(&mas) != v0);
+		MT_BUG_ON(mt, mas_prev(&mas, 0) != NULL);
+		MT_BUG_ON(mt, !mas_is_underflow(&mas));
+		MT_BUG_ON(mt, mas_find(&mas, 0) != v0);
+		MT_BUG_ON(mt, mas_find(&mas, 0) != NULL);
+
+		mas_set(&mas, 0);
+		MT_BUG_ON(mt, mas_walk(&mas) != v0);
+		MT_BUG_ON(mt, mas_prev(&mas, 0) != NULL);
+		MT_BUG_ON(mt, !mas_is_underflow(&mas));
+		MT_BUG_ON(mt, mas_next(&mas, 0) != v0);
+		MT_BUG_ON(mt, mas_next(&mas, 0) != NULL);
+		MT_BUG_ON(mt, !mas_is_overflow(&mas));
+
+		mas_set(&mas, 5);
+		MT_BUG_ON(mt, mas_walk(&mas) != v1);
+		MT_BUG_ON(mt, mas_next(&mas, 5) != NULL);
+		MT_BUG_ON(mt, !mas_is_overflow(&mas));
+		MT_BUG_ON(mt, mas_find_rev(&mas, 5) != v1);
+		MT_BUG_ON(mt, mas_find_rev(&mas, 5) != NULL);
+
+		mas_set(&mas, 5);
+		MT_BUG_ON(mt, mas_walk(&mas) != v1);
+		MT_BUG_ON(mt, mas_next(&mas, 5) != NULL);
+		MT_BUG_ON(mt, !mas_is_overflow(&mas));
+		MT_BUG_ON(mt, mas_prev(&mas, 5) != v1);
+		MT_BUG_ON(mt, mas_prev(&mas, 5) != NULL);
+		MT_BUG_ON(mt, !mas_is_underflow(&mas));
+
+		mas_set(&mas, 10);
+		MT_BUG_ON(mt, mas_walk(&mas) != v2);
+		MT_BUG_ON(mt, mas_next(&mas, 12) != NULL);
+		MT_BUG_ON(mt, !mas_is_overflow(&mas));
+		MT_BUG_ON(mt, mas_find_rev(&mas, 12) != v2);
+
+		mas_set(&mas, 10);
+		MT_BUG_ON(mt, mas_walk(&mas) != v2);
+		MT_BUG_ON(mt, mas_prev(&mas, 10) != NULL);
+		MT_BUG_ON(mt, !mas_is_underflow(&mas));
+		MT_BUG_ON(mt, mas_next(&mas, 12) != v2);
+		mas_unlock(&mas);
+
+		mt_validate(mt);
+		if (flags[i] & MT_FLAGS_USE_RCU)
+			rcu_barrier();
+		mtree_destroy(mt);
+	}
+}
+
 void farmer_tests(void)
 {
 	struct maple_node *node;
@@ -36708,6 +36778,7 @@ void farmer_tests(void)
 	mtree_destroy(&tree);
 
 	check_full_root_erase(&tree);
+	check_underflow_overflow_single_index(&tree);
 
 	if (!MAPLE_32BIT) {
 		mt_init_flags(&tree, MT_FLAGS_ALLOC_RANGE);
