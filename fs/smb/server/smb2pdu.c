@@ -5262,17 +5262,7 @@ resolve_path:
 	if (!stream_name && file_present && overwrite)
 		needed = FILE_WRITE_DATA_LE;
 
-	/* The check below is skipped for delete-on-close */
-	if (needed && req->CreateOptions & FILE_DELETE_ON_CLOSE_LE) {
-		rc = smb_check_perm_dacl(conn, &path, &needed, needed,
-					 sess->user->uid,
-					 ksmbd_user_authenticated(sess->user),
-					 false);
-		if (rc)
-			goto err_out;
-	}
-
-	if (file_present && !(req->CreateOptions & FILE_DELETE_ON_CLOSE_LE)) {
+	if (file_present) {
 		rc = smb_check_open_dacl(conn, &path, &daccess,
 					 req->DesiredAccess, needed,
 					 sess->user->uid,
