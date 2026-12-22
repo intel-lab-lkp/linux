@@ -772,6 +772,13 @@ static int vdec_output_conf(struct venus_inst *inst)
 	if (width > 1920 && height > ALIGN(1080, 32))
 		ubwc = true;
 
+	/*
+	 * The firmware cannot re-enter split mode within a session once
+	 * OUTPUT2 was disabled.
+	 */
+	if (inst->opb_buftype == HFI_BUFFER_OUTPUT2)
+		ubwc = true;
+
 	/* For Venus v4/v6 UBWC format is mandatory */
 	if (IS_V4(core) || IS_V6(core))
 		ubwc = true;
