@@ -711,10 +711,15 @@ static void ufs_put_super(struct super_block *sb)
 
 	UFSD("ENTER\n");
 
+	/*
+	 * The work can still be queued, by evict_inodes() among others.  It
+	 * takes s_lock, which is not held here, and would write the
+	 * superblock under ufs_put_super_internal().
+	 */
+	cancel_delayed_work_sync(&sbi->sync_work);
 	/* NULL if a remount to read-only freed the cylinder groups */
 	if (sbi->s_ucg)
 		ufs_put_super_internal(sb);
-	cancel_delayed_work_sync(&sbi->sync_work);
 
 	ubh_brelse_uspi (sbi->s_uspi);
 	kfree (sbi->s_uspi);
@@ -1277,6 +1282,8 @@ static int ufs_reconfigure(struct fs_context *fc)
 	unsigned int flags;
 
 	sync_filesystem(sb);
+	/* Left queued, it would write the superblock after a remount to ro. */
+	flush_delayed_work(&UFS_SB(sb)->sync_work);
 	mutex_lock(&UFS_SB(sb)->s_lock);
 	uspi = UFS_SB(sb)->s_uspi;
 	flags = UFS_SB(sb)->s_flags;
