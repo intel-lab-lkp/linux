@@ -2838,13 +2838,14 @@ static inline void mas_store_root(struct ma_state *mas, void *entry)
 	if (!entry) {
 		if (!mas->index)
 			rcu_assign_pointer(mas->tree->ma_root, NULL);
+		mas->status = ma_none;
 	} else if (likely((mas->last != 0) || (mas->index != 0)))
 		mas_root_expand(mas, entry);
 	else if (((unsigned long) (entry) & 3) == 2)
 		mas_root_expand(mas, entry);
 	else {
 		rcu_assign_pointer(mas->tree->ma_root, entry);
-		mas->status = ma_start;
+		mas->status = ma_root;
 	}
 }
 
