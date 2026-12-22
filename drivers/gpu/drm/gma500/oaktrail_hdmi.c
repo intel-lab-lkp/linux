@@ -609,7 +609,7 @@ static void oaktrail_hdmi_destroy(struct drm_connector *connector)
 }
 
 static const struct drm_encoder_funcs oaktrail_hdmi_funcs = {
-	.destroy = drm_encoder_cleanup,
+	.destroy = gma_encoder_destroy,
 };
 
 static const struct drm_encoder_helper_funcs oaktrail_hdmi_helper_funcs = {
