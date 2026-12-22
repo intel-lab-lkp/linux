@@ -1998,7 +1998,7 @@ static noinline void __init check_forking_dontcopy(struct maple_tree *mt,
 {
 	struct maple_tree src, newmt;
 	struct rw_semaphore src_lock, newmt_lock;
-	void *val, *old;
+	void *val;
 	int i, ret;
 	MA_STATE(mas, &src, 0, 0);
 	MA_STATE(newmas, &newmt, 0, 0);
@@ -2024,9 +2024,7 @@ static noinline void __init check_forking_dontcopy(struct maple_tree *mt,
 			mas_pause(&newmas);
 			continue;
 		}
-		__mas_set_range(&newmas, i * 10, i * 10 + 5);
-		old = mas_store(&newmas, xa_mk_value(i + 1000));
-		MT_BUG_ON(&newmt, old != val);
+		mas_replace_entry(&newmas, xa_mk_value(i + 1000));
 	}
 	mas_destroy(&newmas);
 	mt_validate(&newmt);
@@ -2056,11 +2054,10 @@ static noinline void __init check_forking_dontcopy(struct maple_tree *mt,
 			__mas_set_range(&newmas, i * 10, i * 10 + 5);
 			ret = mas_store_gfp(&newmas, NULL, GFP_KERNEL);
 			MT_BUG_ON(&newmt, ret != 0);
+			mas_pause(&newmas);
 			continue;
 		}
-		__mas_set_range(&newmas, i * 10, i * 10 + 5);
-		old = mas_store(&newmas, xa_mk_value(i + 2000));
-		MT_BUG_ON(&newmt, old != val);
+		mas_replace_entry(&newmas, xa_mk_value(i + 2000));
 	}
 	mas_destroy(&newmas);
 	mt_validate(&newmt);
@@ -2111,8 +2108,7 @@ static noinline void __init check_forking_dontcopy(struct maple_tree *mt,
 			mas_pause(&newmas);
 			continue;
 		}
-		old = mas_store(&newmas, xa_mk_value(i + 500));
-		MT_BUG_ON(&newmt, old != val);
+		mas_replace_entry(&newmas, xa_mk_value(i + 500));
 	}
 	mas_destroy(&newmas);
 	mt_validate(&newmt);
@@ -2146,8 +2142,7 @@ static noinline void __init check_forking_dontcopy(struct maple_tree *mt,
 	mas_set(&newmas, 0);
 	mas_for_each(&newmas, val, ULONG_MAX) {
 		MT_BUG_ON(&newmt, val != xa_mk_value(7));
-		old = mas_store(&newmas, xa_mk_value(42));
-		MT_BUG_ON(&newmt, old != val);
+		mas_replace_entry(&newmas, xa_mk_value(42));
 	}
 	mas_destroy(&newmas);
 	mt_validate(&newmt);
@@ -2192,7 +2187,7 @@ static noinline void __init check_forking(void)
 
 	mas_set(&newmas, 0);
 	mas_for_each(&newmas, val, ULONG_MAX)
-		mas_store(&newmas, val);
+		mas_replace_entry(&newmas, val);
 
 	mas_destroy(&newmas);
 	mas_destroy(&mas);

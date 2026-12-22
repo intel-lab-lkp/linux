@@ -5067,6 +5067,41 @@ store:
 EXPORT_SYMBOL_GPL(mas_store);
 
 /**
+ * mas_replace_entry() - Replace an existing non-NULL entry in place.
+ * @mas: The maple state, positioned at the entry to replace.
+ * @entry: The new non-NULL entry to store.
+ *
+ * Replaces the non-NULL entry at @mas's current position without changing its
+ * range, gaps, or marks.  The caller must hold the write lock and have @mas
+ * positioned at the existing entry (e.g. from mas_find()).
+ */
+void mas_replace_entry(struct ma_state *mas, void *entry)
+{
+	void __rcu **slots;
+
+	mas_lock_check(mas);
+	trace_ma_write(TP_FCT, mas, 0, entry);
+	if (unlikely(mas_is_ptr(mas))) {
+#ifdef CONFIG_DEBUG_MAPLE_TREE
+		MAS_WARN_ON(mas, !entry || (((unsigned long)entry & 3) == 2));
+#endif
+		rcu_assign_pointer(mas->tree->ma_root, entry);
+		return;
+	}
+
+#ifdef CONFIG_DEBUG_MAPLE_TREE
+	MAS_WARN_ON(mas, !entry || !mas_is_active(mas) ||
+		    !mte_is_leaf(mas->node) || mas->offset > mas->end);
+#endif
+	slots = ma_slots(mas_mn(mas), mte_node_type(mas->node));
+#ifdef CONFIG_DEBUG_MAPLE_TREE
+	MAS_WARN_ON(mas, !mas_slot_locked(mas, slots, mas->offset));
+#endif
+	rcu_assign_pointer(slots[mas->offset], entry);
+}
+EXPORT_SYMBOL_GPL(mas_replace_entry);
+
+/**
  * mas_store_gfp() - Store a value into the tree.
  * @mas: The maple state
  * @entry: The entry to store
