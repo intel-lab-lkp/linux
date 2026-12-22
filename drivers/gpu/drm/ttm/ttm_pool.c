@@ -1181,7 +1181,8 @@ static void ttm_pool_restore_abort(struct ttm_tt *tt)
  * If backup of a page fails for whatever reason, @ttm will still be
  * partially backed up, retaining those pages for which backup fails.
  * In that case, this function can be retried, possibly after freeing up
- * memory resources.
+ * memory resources. Backup only dips into the kernel reserves while
+ * requesting writeback, and only if @flags->may_writeback is set.
  *
  * Return: Number of pages actually backed up or freed, or negative
  * error code on error.
@@ -1191,7 +1192,7 @@ long ttm_pool_backup(struct ttm_pool *pool, struct ttm_tt *tt,
 {
 	struct file *backup = tt->backup;
 	struct page *page;
-	gfp_t alloc_gfp;
+	gfp_t alloc_gfp, reserve_gfp;
 	gfp_t gfp;
 	int ret = 0;
 	pgoff_t shrunken = 0;
@@ -1290,7 +1291,22 @@ long ttm_pool_backup(struct ttm_pool *pool, struct ttm_tt *tt,
 	else
 		gfp = GFP_HIGHUSER;
 
-	alloc_gfp = GFP_KERNEL | __GFP_HIGH | __GFP_NOWARN | __GFP_RETRY_MAYFAIL;
+	/*
+	 * Don't dip into kernel reserves, including the part __GFP_HIGH
+	 * gives access to, unless @flags->may_writeback is set.
+	 *
+	 * Note that writeout failures aren't detected, so backup keeps
+	 * dipping into the reserves also if the backed-up pages stay
+	 * resident. This happens if shmem_write_folio() returns
+	 * AOP_WRITEPAGE_ACTIVATE, for example if swap is full or zswap
+	 * can't store the page and its writeback is disabled, and with
+	 * asynchronously reported write errors, for example from zram
+	 * running out of memory. Since swap space availability is checked
+	 * before backing up, this is considered rare enough to not
+	 * warrant handling.
+	 */
+	reserve_gfp = GFP_KERNEL | __GFP_HIGH | __GFP_NOWARN |
+		      __GFP_RETRY_MAYFAIL;
 
 	num_pages = tt->num_pages;
 
@@ -1315,12 +1331,14 @@ long ttm_pool_backup(struct ttm_pool *pool, struct ttm_tt *tt,
 		npages = 1UL << order;
 
 		/*
-		 * We don't allow dipping kernel reserves for high order backup
+		 * Only order-0 pages are allowed to dip into reserves. With
+		 * writeback forced, the allocator tries above the watermarks
+		 * before dipping, so go directly for the reserves.
 		 */
-		if (order)
-			alloc_gfp |= __GFP_NOMEMALLOC;
+		if (!order && flags->may_writeback && flags->force_writeback)
+			alloc_gfp = reserve_gfp;
 		else
-			alloc_gfp &= ~__GFP_NOMEMALLOC;
+			alloc_gfp = (reserve_gfp & ~__GFP_HIGH) | __GFP_NOMEMALLOC;
 
 		/*
 		 * Back up the compound atomically at its native order. If
@@ -1330,10 +1348,21 @@ long ttm_pool_backup(struct ttm_pool *pool, struct ttm_tt *tt,
 		if (unlikely(i + npages > num_pages))
 			break;
 
-		handle = ttm_backup_backup_folio(backup, page_folio(page),
-						 order, flags->writeback, i,
-						 gfp, alloc_gfp,
-						 &nr_backed);
+retry:
+		/*
+		 * Dipping into the kernel reserves implies writeback, so the
+		 * folio doesn't just add to the memory pressure.
+		 */
+		handle = ttm_backup_backup_folio(backup, page_folio(page), order,
+						 flags->force_writeback ||
+						 alloc_gfp == reserve_gfp,
+						 i, gfp, alloc_gfp, &nr_backed);
+		if (unlikely(handle == -ENOMEM && !order &&
+			     alloc_gfp != reserve_gfp && flags->may_writeback)) {
+			alloc_gfp = reserve_gfp;
+			goto retry;
+		}
+
 		/*
 		 * Zero progress on this compound (whether order 0 or a
 		 * high-order compound that failed before backing up even

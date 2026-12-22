@@ -180,7 +180,8 @@ out:
  * Try shrinking idle objects without writeback first, then if not sufficient,
  * try also non-idle objects and finally if that's not sufficient either,
  * add writeback. This avoids stalls and explicit writebacks with light or
- * moderate memory pressure.
+ * moderate memory pressure. If allowed by @flags, backups dipping into the
+ * kernel reserves are written back also in the earlier passes.
  */
 static int xe_shrinker_walk(struct xe_shrinker *shrinker,
 			    struct ttm_operation_ctx *ctx,
@@ -194,7 +195,7 @@ static int xe_shrinker_walk(struct xe_shrinker *shrinker,
 	int ret;
 
 	swap(no_wait_gpu, ctx->no_wait_gpu);
-	save_flags.writeback = false;
+	save_flags.force_writeback = false;
 	ret = __xe_shrinker_walk(shrinker, ctx, save_flags, min_age,
 				 to_scan, scanned, freed);
 	swap(no_wait_gpu, ctx->no_wait_gpu);
@@ -208,7 +209,7 @@ static int xe_shrinker_walk(struct xe_shrinker *shrinker,
 			return ret;
 	}
 
-	if (flags.writeback)
+	if (flags.force_writeback)
 		ret = __xe_shrinker_walk(shrinker, ctx, flags, min_age,
 					 to_scan, scanned, freed);
 
@@ -435,7 +436,8 @@ static unsigned long xe_shrinker_scan(struct shrinker *shrink, struct shrink_con
 	struct xe_bo_shrink_flags shrink_flags = {
 		.purge = false,
 		/* Don't request writeback without __GFP_IO. */
-		.writeback = !ctx.no_wait_gpu && (sc->gfp_mask & __GFP_IO),
+		.may_writeback = !ctx.no_wait_gpu && (sc->gfp_mask & __GFP_IO),
+		.force_writeback = !ctx.no_wait_gpu && (sc->gfp_mask & __GFP_IO),
 	};
 	bool runtime_pm;
 
