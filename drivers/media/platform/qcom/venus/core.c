@@ -753,6 +753,54 @@ static const struct venus_resources msm8916_res = {
 	.enc_nodename = "video-encoder",
 };
 
+static const struct freq_tbl msm8937_freq_table[] = {
+	{ 352800, 360000000 },	/* 1080p @ 30 + 720p @ 30 */
+	{ 244800, 320000000 },	/* 1080p @ 30 */
+	{ 216000, 308571428 },	/* 720p @ 60 */
+	{ 108000, 240000000 },	/* 720p @ 30 */
+	{  36000, 166150000 },	/* VGA @ 30 */
+};
+
+static const struct bw_tbl msm8937_bw_table_enc[] = {
+	{ 352800, 396000, 0, 0, 0 },	/* 1080p @ 30 + 720p @ 30 */
+	{ 244800, 275000, 0, 0, 0 },	/* 1080p @ 30 */
+	{ 216000, 242000, 0, 0, 0 },	/* 720p @ 60 */
+	{ 108000, 121000, 0, 0, 0 },	/* 720p @ 30 */
+};
+
+static const struct bw_tbl msm8937_bw_table_dec[] = {
+	{ 352800, 597000, 0, 746000, 0 },	/* 1080p @ 30 + 720p @ 30 */
+	{ 244800, 413000, 0, 516000, 0 },	/* 1080p @ 30 */
+	{ 216000, 364000, 0, 454000, 0 },	/* 720p @ 60 */
+	{ 108000, 182000, 0, 227000, 0 },	/* 720p @ 30 */
+};
+
+static const struct venus_resources msm8937_res = {
+	.freq_tbl = msm8937_freq_table,
+	.freq_tbl_size = ARRAY_SIZE(msm8937_freq_table),
+	.reg_tbl = msm8916_reg_preset,
+	.reg_tbl_size = ARRAY_SIZE(msm8916_reg_preset),
+	.bw_tbl_enc = msm8937_bw_table_enc,
+	.bw_tbl_enc_size = ARRAY_SIZE(msm8937_bw_table_enc),
+	.bw_tbl_dec = msm8937_bw_table_dec,
+	.bw_tbl_dec_size = ARRAY_SIZE(msm8937_bw_table_dec),
+	.clks = { "core", "iface", "bus", },
+	.clks_num = 3,
+	.vcodec_clks = { "vcodec0_core" },
+	.vcodec_clks_num = 1,
+	.vcodec_pmdomains = (const char *[]) { "venus", "vcodec0" },
+	.vcodec_pmdomains_num = 2,
+	.max_load = 352800, /* 1080p@30 + 720p@30 */
+	.hfi_version = HFI_VERSION_3XX,
+	.vmem_id = VIDC_RESOURCE_NONE,
+	.vmem_size = 0,
+	.vmem_addr = 0,
+	.dma_mask = 0xddc00000 - 1,
+	.fwname = "qcom/venus-3.0/venus.mbn",
+	.dec_nodename = "video-decoder",
+	.enc_nodename = "video-encoder",
+};
+
 static const struct freq_tbl msm8939_freq_table[] = {
 	{ 489600, 266670000 },	/* 1080p @ 60 */
 	{ 244800, 133330000 },	/* 1080p @ 30 */
@@ -1232,6 +1280,7 @@ static const struct venus_resources qcm2290_res = {
 
 static const struct of_device_id venus_dt_match[] = {
 	{ .compatible = "qcom,msm8916-venus", .data = &msm8916_res, },
+	{ .compatible = "qcom,msm8937-venus", .data = &msm8937_res, },
 	{ .compatible = "qcom,msm8939-venus", .data = &msm8939_res, },
 	{ .compatible = "qcom,msm8996-venus", .data = &msm8996_res, },
 	{ .compatible = "qcom,msm8998-venus", .data = &msm8998_res, },
