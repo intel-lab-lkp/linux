@@ -2,6 +2,10 @@
 #ifndef _INTEL_HFI_H
 #define _INTEL_HFI_H
 
+#include <linux/bits.h>
+
+#define HW_FEEDBACK_CONFIG_HFI_ENABLE_BIT	BIT(0)
+
 #if defined(CONFIG_INTEL_HFI_THERMAL)
 void __init intel_hfi_init(void);
 void intel_hfi_online(unsigned int cpu);

@@ -1382,11 +1382,38 @@ void __init therm_lvt_init(void)
 		lvtthmr_init = apic_read(APIC_LVTTHMR);
 }
 
+static void intel_hfi_disable_stale(struct cpuinfo_x86 *c)
+{
+	u64 msr_val;
+
+	if (!cpu_has(c, X86_FEATURE_HFI))
+		return;
+
+	/*
+	 * intel_init_thermal() also runs on post-boot CPU hotplug and resume.
+	 * Before SYSTEM_RUNNING (BSP in SYSTEM_BOOTING, APs in
+	 * SYSTEM_SCHEDULING), no netlink client can have enabled HFI.
+	 */
+	if (IS_ENABLED(CONFIG_INTEL_HFI_THERMAL) && system_state >= SYSTEM_RUNNING)
+		return;
+
+	rdmsrq(MSR_IA32_HW_FEEDBACK_CONFIG, msr_val);
+	if (!(msr_val & HW_FEEDBACK_CONFIG_HFI_ENABLE_BIT))
+		return;
+
+	wrmsrq(MSR_IA32_HW_FEEDBACK_CONFIG,
+	       msr_val & ~HW_FEEDBACK_CONFIG_HFI_ENABLE_BIT);
+	pr_warn("CPU%d: HFI was enabled by a previous kernel; disabled it. Memory may be corrupted.\n",
+		smp_processor_id());
+}
+
 void intel_init_thermal(struct cpuinfo_x86 *c)
 {
 	unsigned int cpu = smp_processor_id();
 	struct msr val;
 	int tm2 = 0;
+
+	intel_hfi_disable_stale(c);
 
 	if (!intel_thermal_supported(c))
 		return;
