@@ -19,6 +19,7 @@
 #include <linux/xarray.h>
 
 #include <linux/firmware/qcom/qcom_scm.h>
+#include <linux/firmware/qcom/qcom_ice_tee.h>
 
 #include <soc/qcom/ice.h>
 
@@ -104,6 +105,11 @@ module_param_named(use_wrapped_keys, qcom_ice_use_wrapped_keys, bool, 0660);
 MODULE_PARM_DESC(use_wrapped_keys,
 		 "Support wrapped keys instead of raw keys, if available on the platform");
 
+enum qcom_ice_tz_intf {
+	ICE_TZ_SCM_INTERFACE = 0,
+	ICE_TZ_TEE_INTERFACE = 1,
+};
+
 struct qcom_ice {
 	struct device *dev;
 	void __iomem *base;
@@ -113,10 +119,103 @@ struct qcom_ice {
 	bool use_hwkm;
 	bool hwkm_init_complete;
 	u8 hwkm_version;
+	enum qcom_ice_tz_intf tz_intf;
 };
 
 static DEFINE_XARRAY(ice_handles);
 static DEFINE_MUTEX(ice_mutex);
+
+static bool qcom_ice_tz_is_available(void)
+{
+	return (qcom_scm_is_available() || qcom_ice_tee_is_available());
+}
+
+static bool qcom_ice_tz_svc_is_available(void)
+{
+	return (qcom_scm_ice_available() || qcom_ice_tee_svc_available());
+}
+
+static enum qcom_ice_tz_intf qcom_ice_get_tz_intf(void)
+{
+	if (qcom_ice_tee_is_available())
+		return ICE_TZ_TEE_INTERFACE;
+	else
+		return ICE_TZ_SCM_INTERFACE;
+}
+
+static int qcom_ice_tz_invalidate_key(struct qcom_ice *ice, u32 index)
+{
+	if (ice->tz_intf == ICE_TZ_SCM_INTERFACE)
+		return qcom_scm_ice_invalidate_key(index);
+
+	return qcom_ice_tee_invalidate_key(index);
+}
+
+static int qcom_ice_tz_set_key(struct qcom_ice *ice, u32 index, const u8 *key,
+			       u32 key_size, enum qcom_ice_cipher cipher,
+			       u32 data_unit_size)
+{
+	if (ice->tz_intf == ICE_TZ_SCM_INTERFACE)
+		return qcom_scm_ice_set_key(index, key, key_size,
+					    (enum qcom_scm_ice_cipher)cipher,
+					     data_unit_size);
+
+	return qcom_ice_tee_set_key(index, key, key_size, cipher,
+				    data_unit_size);
+}
+
+static bool qcom_ice_tz_has_wrapped_key_support(struct qcom_ice *ice)
+{
+	if (ice->tz_intf == ICE_TZ_SCM_INTERFACE)
+		return qcom_scm_has_wrapped_key_support();
+
+	return qcom_ice_tee_has_wrapped_key_support();
+}
+
+static int qcom_ice_tz_derive_sw_secret(struct qcom_ice *ice, const u8 *eph_key,
+					size_t eph_key_size, u8 *sw_secret,
+					size_t sw_secret_size)
+{
+	if (ice->tz_intf == ICE_TZ_SCM_INTERFACE)
+		return qcom_scm_derive_sw_secret(eph_key, eph_key_size,
+						 sw_secret, sw_secret_size);
+
+	return qcom_ice_tee_derive_sw_secret(eph_key, eph_key_size, sw_secret,
+					     sw_secret_size);
+}
+
+static int qcom_ice_tz_generate_key(struct qcom_ice *ice, u8 *lt_key,
+				    size_t lt_key_size)
+{
+	if (ice->tz_intf == ICE_TZ_SCM_INTERFACE)
+		return qcom_scm_generate_ice_key(lt_key, lt_key_size);
+
+	return qcom_ice_tee_generate_key(lt_key, lt_key_size);
+}
+
+static int qcom_ice_tz_prepare_key(struct qcom_ice *ice, const u8 *lt_key,
+				   size_t lt_key_size, u8 *eph_key,
+				   size_t eph_key_size)
+{
+	if (ice->tz_intf == ICE_TZ_SCM_INTERFACE)
+		return qcom_scm_prepare_ice_key(lt_key, lt_key_size,
+						eph_key, eph_key_size);
+
+	return qcom_ice_tee_prepare_key(lt_key, lt_key_size,
+					eph_key, eph_key_size);
+}
+
+static int qcom_ice_tz_import_key(struct qcom_ice *ice, const u8 *raw_key,
+				  size_t raw_key_size, u8 *lt_key,
+				  size_t lt_key_size)
+{
+	if (ice->tz_intf == ICE_TZ_SCM_INTERFACE)
+		return qcom_scm_import_ice_key(raw_key, raw_key_size,
+					       lt_key, lt_key_size);
+
+	return qcom_ice_tee_import_key(raw_key, raw_key_size,
+				       lt_key, lt_key_size);
+}
 
 static bool qcom_ice_check_supported(struct qcom_ice *ice)
 {
@@ -176,7 +275,7 @@ static bool qcom_ice_check_supported(struct qcom_ice *ice)
 	 * advertise support for raw keys or wrapped keys, HWKM cannot be used
 	 * unconditionally.  A module parameter is used to opt into using it.
 	 */
-	if (ice->hwkm_version && qcom_scm_has_wrapped_key_support()) {
+	if (ice->hwkm_version && qcom_ice_tz_has_wrapped_key_support(ice)) {
 		if (qcom_ice_use_wrapped_keys) {
 			dev_info(dev, "Using HWKM. Supporting wrapped keys only.\n");
 			ice->use_hwkm = true;
@@ -352,7 +451,7 @@ static int qcom_ice_program_wrapped_key(struct qcom_ice *ice, unsigned int slot,
 	struct device *dev = ice->dev;
 	union crypto_cfg cfg = {
 		.dusize = bkey->crypto_cfg.data_unit_size / 512,
-		.capidx = QCOM_SCM_ICE_CIPHER_AES_256_XTS,
+		.capidx = QCOM_ICE_CIPHER_AES_256_XTS,
 		.cfge = QCOM_ICE_HWKM_CFG_ENABLE_VAL,
 	};
 	int err;
@@ -370,11 +469,11 @@ static int qcom_ice_program_wrapped_key(struct qcom_ice *ice, unsigned int slot,
 	qcom_ice_writel(ice, 0x0, QCOM_ICE_REG_CRYPTOCFG(slot));
 
 	/* Call into TrustZone to program the wrapped key using HWKM. */
-	err = qcom_scm_ice_set_key(translate_hwkm_slot(ice, slot), bkey->bytes,
-				   bkey->size, cfg.capidx, cfg.dusize);
+	err = qcom_ice_tz_set_key(ice, translate_hwkm_slot(ice, slot),
+				  bkey->bytes, bkey->size, cfg.capidx, cfg.dusize);
 	if (err) {
 		dev_err_ratelimited(dev,
-				    "qcom_scm_ice_set_key failed; err=%d, slot=%u\n",
+				    "qcom_ice_tz_set_key failed; err=%d, slot=%u\n",
 				    err, slot);
 		return err;
 	}
@@ -422,9 +521,9 @@ int qcom_ice_program_key(struct qcom_ice *ice, unsigned int slot,
 	for (i = 0; i < ARRAY_SIZE(key.words); i++)
 		__cpu_to_be32s(&key.words[i]);
 
-	err = qcom_scm_ice_set_key(slot, key.bytes, AES_256_XTS_KEY_SIZE,
-				   QCOM_SCM_ICE_CIPHER_AES_256_XTS,
-				   blk_key->crypto_cfg.data_unit_size / 512);
+	err = qcom_ice_tz_set_key(ice, slot, key.bytes, AES_256_XTS_KEY_SIZE,
+				  QCOM_ICE_CIPHER_AES_256_XTS,
+				  blk_key->crypto_cfg.data_unit_size / 512);
 
 	memzero_explicit(&key, sizeof(key));
 
@@ -436,7 +535,7 @@ int qcom_ice_evict_key(struct qcom_ice *ice, int slot)
 {
 	if (ice->hwkm_init_complete)
 		slot = translate_hwkm_slot(ice, slot);
-	return qcom_scm_ice_invalidate_key(slot);
+	return qcom_ice_tz_invalidate_key(ice, slot);
 }
 EXPORT_SYMBOL_GPL(qcom_ice_evict_key);
 
@@ -473,9 +572,9 @@ int qcom_ice_derive_sw_secret(struct qcom_ice *ice,
 			      const u8 *eph_key, size_t eph_key_size,
 			      u8 sw_secret[BLK_CRYPTO_SW_SECRET_SIZE])
 {
-	int err = qcom_scm_derive_sw_secret(eph_key, eph_key_size,
-					    sw_secret,
-					    BLK_CRYPTO_SW_SECRET_SIZE);
+	int err = qcom_ice_tz_derive_sw_secret(ice, eph_key, eph_key_size,
+					       sw_secret,
+					       BLK_CRYPTO_SW_SECRET_SIZE);
 	if (err == -EIO || err == -EINVAL)
 		err = -EBADMSG; /* probably invalid key */
 	return err;
@@ -496,8 +595,8 @@ int qcom_ice_generate_key(struct qcom_ice *ice,
 {
 	int err;
 
-	err = qcom_scm_generate_ice_key(lt_key,
-					QCOM_ICE_HWKM_WRAPPED_KEY_SIZE(ice->hwkm_version));
+	err = qcom_ice_tz_generate_key(ice, lt_key,
+				       QCOM_ICE_HWKM_WRAPPED_KEY_SIZE(ice->hwkm_version));
 	if (err)
 		return err;
 
@@ -523,8 +622,8 @@ int qcom_ice_prepare_key(struct qcom_ice *ice,
 {
 	int err;
 
-	err = qcom_scm_prepare_ice_key(lt_key, lt_key_size,
-				       eph_key, QCOM_ICE_HWKM_WRAPPED_KEY_SIZE(ice->hwkm_version));
+	err = qcom_ice_tz_prepare_key(ice, lt_key, lt_key_size,
+				      eph_key, QCOM_ICE_HWKM_WRAPPED_KEY_SIZE(ice->hwkm_version));
 	if (err == -EIO || err == -EINVAL)
 		err = -EBADMSG; /* probably invalid key */
 	if (err)
@@ -551,8 +650,8 @@ int qcom_ice_import_key(struct qcom_ice *ice,
 {
 	int err;
 
-	err = qcom_scm_import_ice_key(raw_key, raw_key_size,
-				      lt_key, QCOM_ICE_HWKM_WRAPPED_KEY_SIZE(ice->hwkm_version));
+	err = qcom_ice_tz_import_key(ice, raw_key, raw_key_size,
+				     lt_key, QCOM_ICE_HWKM_WRAPPED_KEY_SIZE(ice->hwkm_version));
 	if (err)
 		return err;
 
@@ -565,11 +664,11 @@ static struct qcom_ice *qcom_ice_create(struct device *dev,
 {
 	struct qcom_ice *engine;
 
-	if (!qcom_scm_is_available())
+	if (!qcom_ice_tz_is_available())
 		return ERR_PTR(-EPROBE_DEFER);
 
-	if (!qcom_scm_ice_available()) {
-		dev_warn(dev, "ICE SCM interface not found\n");
+	if (!qcom_ice_tz_svc_is_available()) {
+		dev_warn(dev, "ICE firmware service interface not found\n");
 		return ERR_PTR(-EOPNOTSUPP);
 	}
 
@@ -579,6 +678,7 @@ static struct qcom_ice *qcom_ice_create(struct device *dev,
 
 	engine->dev = dev;
 	engine->base = base;
+	engine->tz_intf = qcom_ice_get_tz_intf();
 
 	/*
 	 * Legacy DT binding uses different clk names for each consumer,
