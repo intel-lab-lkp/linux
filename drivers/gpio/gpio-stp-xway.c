@@ -213,7 +213,7 @@ static void xway_stp_hw_init(struct xway_stp *chip)
 	}
 
 	/* mask out the hw driven bits in gpio_request */
-	chip->reserved = (chip->phy4 << 11) | (chip->phy3 << 8) | (chip->phy2 << 5)
+	chip->reserved = (chip->phy4 << 17) | (chip->phy3 << 8) | (chip->phy2 << 5)
 		| (chip->phy1 << 2) | chip->dsl;
 
 	/*
