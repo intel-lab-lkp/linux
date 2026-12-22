@@ -2292,14 +2292,19 @@ int block_read_full_folio(struct folio *folio, get_block_t *get_block)
 	struct inode *inode = folio->mapping->host;
 	sector_t iblock, lblock;
 	struct buffer_head *bh, *head, *prev = NULL;
+	struct fsverity_info *vi = NULL;
 	size_t blocksize;
 	int fully_mapped = 1;
 	bool page_error = false;
+	bool verify_holes = false;
 	loff_t limit = i_size_read(inode);
 
-	/* This is needed for ext4. */
-	if (IS_ENABLED(CONFIG_FS_VERITY) && IS_VERITY(inode))
+	if (IS_ENABLED(CONFIG_FS_VERITY) && IS_VERITY(inode)) {
+		if (folio_pos(folio) < limit)
+			vi = fsverity_get_info(inode);
+		/* This is needed for ext4. */
 		limit = inode->i_sb->s_maxbytes;
+	}
 
 	head = folio_create_buffers(folio, inode, 0);
 	blocksize = head->b_size;
@@ -2325,8 +2330,14 @@ int block_read_full_folio(struct folio *folio, get_block_t *get_block)
 			if (!buffer_mapped(bh)) {
 				folio_zero_range(folio, bh_offset(bh),
 						blocksize);
-				if (!err)
+				if (!err && vi) {
+					/* Keep the folio locked until this hole is verified. */
+					lock_buffer(bh);
+					set_buffer_async_read(bh);
+					verify_holes = true;
+				} else if (!err) {
 					set_buffer_uptodate(bh);
+				}
 				continue;
 			}
 			/*
@@ -2376,16 +2387,59 @@ int block_read_full_folio(struct folio *folio, get_block_t *get_block)
 	if (fully_mapped)
 		folio_set_mappedtodisk(folio);
 
-	/*
-	 * All buffers are uptodate or get_block() returned an error
-	 * when trying to map them - we must finish the read because
-	 * end_buffer_async_read() will never be called on any buffer
-	 * in this folio.
-	 */
+	/* Submit the last buffer; async completions finish the folio. */
 	if (prev)
 		bh_submit(prev, REQ_OP_READ, bh_end_async_read);
-	else
+	if (verify_holes) {
+		struct buffer_head *last_hole = NULL;
+		unsigned int nr_buffers = folio_size(folio) / blocksize;
+		unsigned int i;
+
+		/*
+		 * Hole buffers are marked async above so that mapped buffer I/O
+		 * cannot complete and unlock the folio before hole verification.
+		 */
+		for (i = 0, bh = head; i < nr_buffers;) {
+			struct buffer_head *first;
+			unsigned int nr_holes = 0, j;
+			size_t len = 0;
+			bool valid;
+
+			if (!buffer_async_read(bh) || buffer_mapped(bh)) {
+				bh = bh->b_this_page;
+				i++;
+				continue;
+			}
+
+			first = bh;
+			do {
+				len += bh->b_size;
+				nr_holes++;
+				i++;
+				bh = bh->b_this_page;
+			} while (i < nr_buffers && buffer_async_read(bh) &&
+				 !buffer_mapped(bh));
+
+			valid = fsverity_verify_blocks(vi, folio, len,
+						       bh_offset(first));
+			for (j = 0; j < nr_holes; j++) {
+				last_hole = first;
+				if (valid)
+					set_buffer_uptodate(first);
+				first = first->b_this_page;
+			}
+		}
+
+		/* Complete holes only after every run has been verified. */
+		for (i = 0, bh = head; i < nr_buffers; i++, bh = bh->b_this_page) {
+			if (bh != last_hole && buffer_async_read(bh) &&
+			    !buffer_mapped(bh))
+				end_buffer_async_read(bh, buffer_uptodate(bh));
+		}
+		end_buffer_async_read(last_hole, buffer_uptodate(last_hole));
+	} else if (!prev) {
 		folio_end_read(folio, !page_error);
+	}
 
 	return 0;
 }
