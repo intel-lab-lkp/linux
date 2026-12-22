@@ -822,7 +822,12 @@ static int vdec_output_conf(struct venus_inst *inst)
 		if (ret)
 			return ret;
 
-		ret = venus_helper_set_output_resolution(inst, width, height,
+		/*
+		 * The OPB carries the decoded picture, not the aligned
+		 * buffer, so use the coded resolution here.
+		 */
+		ret = venus_helper_set_output_resolution(inst, inst->out_width,
+							 inst->out_height,
 							 HFI_BUFFER_OUTPUT2);
 		if (ret)
 			return ret;
