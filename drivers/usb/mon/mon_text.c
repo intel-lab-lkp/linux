@@ -89,6 +89,7 @@ struct mon_reader_text {
 	size_t printf_togo;
 	char *printf_buf;
 	struct mutex printf_lock;
+	bool cancelled;		/* the debugfs file is being removed */
 
 	char slab_name[SLAB_NAME_SZ];
 };
@@ -477,20 +478,40 @@ static ssize_t mon_text_read_u(struct file *file, char __user *buf,
 	return ret;
 }
 
+/*
+ * Called by debugfs_remove() when the bus goes away while a reader is
+ * blocked; the removal waits for the reader to leave.
+ */
+static void mon_text_read_cancel(struct dentry *dentry, void *data)
+{
+	struct mon_reader_text *rp = data;
+
+	WRITE_ONCE(rp->cancelled, true);
+	wake_up(&rp->wait);
+}
+
 static struct mon_event_text *mon_text_read_wait(struct mon_reader_text *rp,
     struct file *file)
 {
 	struct mon_bus *mbus = rp->r.m_bus;
 	DECLARE_WAITQUEUE(waita, current);
+	struct debugfs_cancellation cancellation = {
+		.cancel = mon_text_read_cancel,
+		.cancel_data = rp,
+	};
 	struct mon_event_text *ep;
 
+	debugfs_enter_cancellation(file, &cancellation);
 	add_wait_queue(&rp->wait, &waita);
 	set_current_state(TASK_INTERRUPTIBLE);
 	while ((ep = mon_text_fetch(rp, mbus)) == NULL) {
+		if (READ_ONCE(rp->cancelled)) {
+			ep = ERR_PTR(-ENODEV);
+			break;
+		}
 		if (file->f_flags & O_NONBLOCK) {
-			set_current_state(TASK_RUNNING);
-			remove_wait_queue(&rp->wait, &waita);
-			return ERR_PTR(-EWOULDBLOCK);
+			ep = ERR_PTR(-EWOULDBLOCK);
+			break;
 		}
 		/*
 		 * We do not count nwaiters, because ->release is supposed
@@ -498,13 +519,14 @@ static struct mon_event_text *mon_text_read_wait(struct mon_reader_text *rp,
 		 */
 		schedule();
 		if (signal_pending(current)) {
-			remove_wait_queue(&rp->wait, &waita);
-			return ERR_PTR(-EINTR);
+			ep = ERR_PTR(-EINTR);
+			break;
 		}
 		set_current_state(TASK_INTERRUPTIBLE);
 	}
 	set_current_state(TASK_RUNNING);
 	remove_wait_queue(&rp->wait, &waita);
+	debugfs_leave_cancellation(file, &cancellation);
 	return ep;
 }
 
