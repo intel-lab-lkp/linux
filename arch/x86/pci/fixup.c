@@ -3,10 +3,12 @@
  * Exceptions for specific devices. Usually work-arounds for fatal design flaws.
  */
 
+#include <linux/acpi.h>
 #include <linux/bitfield.h>
 #include <linux/delay.h>
 #include <linux/dmi.h>
 #include <linux/pci.h>
+#include <linux/property.h>
 #include <linux/suspend.h>
 #include <linux/vgaarb.h>
 #include <asm/amd/node.h>
@@ -1180,3 +1182,39 @@ static void quirk_tuxeo_rp_d3(struct pci_dev *pdev)
 }
 DECLARE_PCI_FIXUP_FINAL(PCI_VENDOR_ID_AMD, 0x1502, quirk_tuxeo_rp_d3);
 #endif /* CONFIG_SUSPEND */
+
+/*
+ * On AMD platforms with integrated USB4 routers, using MSI for native PCIe PME
+ * events on the PCIe Root Ports used for tunneling does not work properly.
+ * These Root Ports have no legacy INTx pin so MSI must remain enabled for
+ * pciehp; disable only native PCIe PME on them instead.
+ */
+static void quirk_amd_usb4_rp_no_native_pme(struct pci_dev *pdev)
+{
+	struct pci_dev *nhi;
+
+	if (!pci_is_pcie(pdev) || pci_pcie_type(pdev) != PCI_EXP_TYPE_ROOT_PORT)
+		return;
+
+	struct fwnode_handle *fwnode __free(fwnode_handle) =
+		fwnode_find_reference(dev_fwnode(&pdev->dev),
+				      "usb4-host-interface", 0);
+	if (IS_ERR(fwnode))
+		return;
+
+	struct device *nhi_dev __free(put_device) =
+		acpi_bus_get_primary_device(to_acpi_device_node(fwnode));
+	if (!nhi_dev || !dev_is_pci(nhi_dev))
+		return;
+
+	nhi = to_pci_dev(nhi_dev);
+	if (nhi->vendor != PCI_VENDOR_ID_AMD ||
+	    nhi->class != PCI_CLASS_SERIAL_USB_USB4)
+		return;
+
+	pdev->no_native_pme = 1;
+	pci_info(pdev, "Disabling native PME for AMD USB4 tunneled root port\n");
+}
+DECLARE_PCI_FIXUP_CLASS_FINAL(PCI_VENDOR_ID_AMD, PCI_ANY_ID,
+			      PCI_CLASS_BRIDGE_PCI, 8,
+			      quirk_amd_usb4_rp_no_native_pme);
