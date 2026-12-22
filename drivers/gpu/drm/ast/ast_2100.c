@@ -385,7 +385,7 @@ int ast_2100_post(struct ast_device *ast)
 	} else {
 		if (ast->tx_chip == AST_TX_SIL164) {
 			/* Enable DVO */
-			ast_set_index_reg_mask(ast, AST_IO_VGACRI, 0xa3, 0xcf, 0x80);
+			ast_set_index_reg_mask(ast, AST_IO_VGACRI, 0xa3, 0x4f, 0x80);
 		}
 	}
 

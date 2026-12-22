@@ -69,7 +69,7 @@ void ast_2300_set_def_ext_reg(struct ast_device *ast)
 	/* Enable RAMDAC for A1 */
 	reg = 0x04;
 	reg |= 0x20;
-	ast_set_index_reg_mask(ast, AST_IO_VGACRI, 0xb6, 0xff, reg);
+	ast_set_index_reg_mask(ast, AST_IO_VGACRI, 0xb6, (u8)~reg, reg);
 }
 
 /* AST 2300 DRAM settings */
@@ -1320,7 +1320,7 @@ int ast_2300_post(struct ast_device *ast)
 	} else {
 		if (ast->tx_chip == AST_TX_SIL164) {
 			/* Enable DVO */
-			ast_set_index_reg_mask(ast, AST_IO_VGACRI, 0xa3, 0xcf, 0x80);
+			ast_set_index_reg_mask(ast, AST_IO_VGACRI, 0xa3, 0x4f, 0x80);
 		}
 	}
 
