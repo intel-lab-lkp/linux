@@ -298,6 +298,14 @@ int dbMount(struct inode *ipbmap)
 	bmp->db_agsize = le64_to_cpu(dbmp_le->dn_agsize);
 	bmp->db_maxfreebud = dbmp_le->dn_maxfreebud;
 
+	for (i = 0; i < bmp->db_numag; i++) {
+		if (bmp->db_agfree[i] < 0 ||
+		    bmp->db_agfree[i] > bmp->db_agsize) {
+			err = -EINVAL;
+			goto err_release_metapage;
+		}
+	}
+
 	/* release the buffer. */
 	release_metapage(mp);
 
