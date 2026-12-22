@@ -86,7 +86,7 @@ pvr_meta_wrapper_init(struct pvr_device *pvr_dev)
 	garten_config &=
 		ROGUE_CR_MTS_GARTEN_WRAPPER_CONFIG_FENCE_PC_BASE_CLRMSK;
 	garten_config |=
-		(u64)MMU_CONTEXT_MAPPING_FWPRIV
+		(u64)PVR_MMU_CONTEXT_MAPPING_FWPRIV
 		<< ROGUE_CR_MTS_GARTEN_WRAPPER_CONFIG_FENCE_PC_BASE_SHIFT;
 
 	/* Set SLC DM=META. */
@@ -369,10 +369,10 @@ configure_seg_mmu(struct pvr_device *pvr_dev, u32 **boot_conf_ptr)
 {
 	const struct pvr_fw_layout_entry *layout_entries = pvr_dev->fw_dev.layout_entries;
 	u32 num_layout_entries = pvr_dev->fw_dev.header->layout_entry_num;
-	u64 seg_out_addr_top;
+	u64 seg_out_addr_top = 0ULL;
 
-	seg_out_addr_top =
-		PVR_FW_SEGMMU_OUTADDR_TOP_SLC(MMU_CONTEXT_MAPPING_FWPRIV,
+	seg_out_addr_top |=
+		PVR_FW_SEGMMU_OUTADDR_TOP_SLC(PVR_MMU_CONTEXT_MAPPING_FWPRIV,
 					      PVR_FW_SEGMMU_META_BIFDM_ID);
 
 	for (u32 i = 0; i < num_layout_entries; i++) {
