@@ -279,9 +279,12 @@ static int mxc_isi_m2m_vb2_prepare_streaming(struct vb2_queue *q)
 	 * buffer chaining.
 	 */
 	if (!ctx->chained && out_pix->width > MXC_ISI_MAX_WIDTH_UNCHAINED) {
-		ret = mxc_isi_channel_chain(m2m->pipe);
-		if (ret)
-			goto err_deinit;
+		/* The chain is shared by all contexts, set it up only once. */
+		if (m2m->chained_count == 0) {
+			ret = mxc_isi_channel_chain(m2m->pipe);
+			if (ret)
+				goto err_deinit;
+		}
 
 		m2m->chained_count++;
 		ctx->chained = true;
