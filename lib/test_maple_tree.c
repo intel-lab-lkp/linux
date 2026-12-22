@@ -3894,6 +3894,30 @@ static noinline void __init check_restart_no_node(struct maple_tree *mt)
 	mt_set_non_kernel(0);
 }
 
+/*
+ * A reverse gap search over the whole space must reach a gap under the root's
+ * first slot, where the window is every index: one more than a long holds.
+ */
+static noinline void __init check_rev_gap_first(struct maple_tree *mt)
+{
+	unsigned long top = ULONG_MAX - 4096, i;
+	unsigned long size = 1UL << (BITS_PER_LONG - 4);
+	MA_STATE(mas, mt, 0, 0);
+
+	for (i = 0; i < 2000; i++)
+		MT_BUG_ON(mt, mtree_store(mt, top + i * 2, xa_mk_value(i),
+					  GFP_KERNEL));
+
+	mtree_lock(mt);
+	MT_BUG_ON(mt, mas_empty_area_rev(&mas, 0, ULONG_MAX, size));
+	MT_BUG_ON(mt, mas.last != top - 1);
+	MT_BUG_ON(mt, mas.index != top - size);
+	mas_reset(&mas);
+	MT_BUG_ON(mt, mas_empty_area(&mas, 0, ULONG_MAX, size));
+	MT_BUG_ON(mt, mas.index != 0);
+	mtree_unlock(mt);
+}
+
 static noinline void __init check_empty_area_resume(struct maple_tree *mt)
 {
 	unsigned long i, loc, next = 0;
@@ -4216,6 +4240,10 @@ static int __init maple_tree_seed(void)
 
 	mt_init_flags(&tree, MT_FLAGS_ALLOC_RANGE);
 	check_empty_area_resume(&tree);
+	mtree_destroy(&tree);
+
+	mt_init_flags(&tree, MT_FLAGS_ALLOC_RANGE);
+	check_rev_gap_first(&tree);
 	mtree_destroy(&tree);
 
 #if defined(BENCH)
