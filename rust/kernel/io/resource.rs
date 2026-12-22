@@ -98,6 +98,9 @@ impl Resource {
     /// Exclusive access will be given and the region will be marked as busy.
     /// Further calls to [`Self::request_region`] will return [`None`] if
     /// the region, or a part of it, is already in use.
+    ///
+    /// Only `IORESOURCE_MUXED` and `IORESOURCE_EXCLUSIVE` are used.
+    /// All other flags are ignored, and the resource type is inherited from the parent.
     pub fn request_region(
         &self,
         start: PhysAddr,
@@ -105,6 +108,9 @@ impl Resource {
         name: CString,
         flags: Flags,
     ) -> Option<Region> {
+        let flags = flags.0
+            & (bindings::IORESOURCE_MUXED | bindings::IORESOURCE_EXCLUSIVE) as c_ulong;
+
         // SAFETY:
         // - Safe as per the invariant of `Resource`.
         // - `__request_region` will store a reference to the name, but that is
@@ -116,7 +122,7 @@ impl Resource {
                 start,
                 size.into_raw(),
                 name.as_char_ptr(),
-                flags.0 as c_int,
+                flags as c_int,
             )
         };
 
