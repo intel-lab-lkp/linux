@@ -5,6 +5,7 @@
  */
 
 #include <linux/console.h>
+#include <linux/fwnode.h>
 #include <linux/of.h>
 #include <linux/module.h>
 #include <linux/pm_runtime.h>
@@ -122,6 +123,14 @@ static int tidss_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, tidss);
 
+	/*
+	 * The OLDI TX power domain devices, which are children of the DSS, must
+	 * probe when they are added during the DSS probe. The OF graph links
+	 * the OLDI TXes to the DSS, so make sure fw_devlink does not defer
+	 * their probe until the DSS has probed.
+	 */
+	fwnode_set_flag(dev_fwnode(dev), FWNODE_FLAG_NEEDS_CHILD_BOUND_ON_ADD);
+
 	spin_lock_init(&tidss->irq_lock);
 
 	ret = dispc_init(tidss);
@@ -164,18 +173,28 @@ static int tidss_probe(struct platform_device *pdev)
 		goto err_runtime_suspend;
 	}
 
+	/*
+	 * The probe must not defer after this point, as deferring after
+	 * creating child devices could create probe loops.
+	 */
+	ret = tidss_oldi_create_pd_devs(tidss);
+	if (ret) {
+		dev_err(dev, "failed to create OLDI PD devices: %d\n", ret);
+		goto err_irq_uninstall;
+	}
+
 	drm_kms_helper_poll_init(ddev);
 
 	ret = drm_mode_config_create_initial_state(ddev);
 	if (ret) {
 		dev_err(dev, "failed to create initial state: %d\n", ret);
-		goto err_irq_uninstall;
+		goto err_oldi_destroy;
 	}
 
 	ret = drm_dev_register(ddev, 0);
 	if (ret) {
 		dev_err(dev, "failed to register DRM device\n");
-		goto err_irq_uninstall;
+		goto err_oldi_destroy;
 	}
 
 	/* Remove possible early fb before setting up the fbdev */
@@ -191,6 +210,9 @@ static int tidss_probe(struct platform_device *pdev)
 
 err_drm_dev_unreg:
 	drm_dev_unregister(ddev);
+
+err_oldi_destroy:
+	tidss_oldi_destroy_pd_devs(tidss);
 
 err_irq_uninstall:
 	tidss_irq_uninstall(ddev);
@@ -216,6 +238,8 @@ static void tidss_remove(struct platform_device *pdev)
 	drm_dev_unregister(ddev);
 
 	drm_atomic_helper_shutdown(ddev);
+
+	tidss_oldi_destroy_pd_devs(tidss);
 
 	tidss_irq_uninstall(ddev);
 
@@ -263,7 +287,30 @@ static struct platform_driver tidss_platform_driver = {
 	},
 };
 
-drm_module_platform_driver(tidss_platform_driver);
+static int __init tidss_init(void)
+{
+	int ret;
+
+	ret = tidss_oldi_pd_driver_register();
+	if (ret)
+		return ret;
+
+	ret = drm_platform_driver_register(&tidss_platform_driver);
+	if (ret) {
+		tidss_oldi_pd_driver_unregister();
+		return ret;
+	}
+
+	return 0;
+}
+module_init(tidss_init);
+
+static void __exit tidss_exit(void)
+{
+	platform_driver_unregister(&tidss_platform_driver);
+	tidss_oldi_pd_driver_unregister();
+}
+module_exit(tidss_exit);
 
 MODULE_AUTHOR("Tomi Valkeinen <tomi.valkeinen@ti.com>");
 MODULE_DESCRIPTION("TI Keystone DSS Driver");

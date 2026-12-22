@@ -17,6 +17,7 @@
 
 typedef u32 dispc_irq_t;
 struct tidss_oldi;
+struct tidss_oldi_pd_dev;
 
 struct tidss_device {
 	struct drm_device ddev;		/* DRM device for DSS */
@@ -35,6 +36,9 @@ struct tidss_device {
 
 	unsigned int num_oldis;
 	struct tidss_oldi *oldis[TIDSS_MAX_OLDI_TXES];
+
+	/* Indexed by the OLDI TX instance, NULL if there is no power domain */
+	struct tidss_oldi_pd_dev *oldi_pd_devs[TIDSS_MAX_OLDI_TXES];
 
 	unsigned int irq;
 

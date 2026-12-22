@@ -5,12 +5,16 @@
  * Aradhya Bhatia <a-bhatia1@ti.com>
  */
 
+#include <linux/auxiliary_bus.h>
 #include <linux/clk.h>
+#include <linux/idr.h>
 #include <linux/of.h>
 #include <linux/of_graph.h>
 #include <linux/mfd/syscon.h>
 #include <linux/media-bus-format.h>
+#include <linux/pm_runtime.h>
 #include <linux/regmap.h>
+#include <linux/slab.h>
 
 #include <drm/drm_atomic_helper.h>
 #include <drm/drm_bridge.h>
@@ -19,6 +23,14 @@
 #include "tidss_dispc.h"
 #include "tidss_dispc_regs.h"
 #include "tidss_oldi.h"
+
+/*
+ * The power domain device of an OLDI TX. The device exists only for managing
+ * the power domain of the OLDI TX.
+ */
+struct tidss_oldi_pd_dev {
+	struct auxiliary_device auxdev;
+};
 
 struct tidss_oldi {
 	struct tidss_device	*tidss;
@@ -214,6 +226,43 @@ static int tidss_oldi_config(struct tidss_oldi *oldi,
 	return ret;
 }
 
+static int tidss_oldi_pd_get(struct tidss_device *tidss, u32 oldi_instance)
+{
+	struct tidss_oldi_pd_dev *pd_dev = tidss->oldi_pd_devs[oldi_instance];
+
+	return pd_dev ? pm_runtime_get_sync(&pd_dev->auxdev.dev) : 0;
+}
+
+static void tidss_oldi_pd_put(struct tidss_device *tidss, u32 oldi_instance)
+{
+	struct tidss_oldi_pd_dev *pd_dev = tidss->oldi_pd_devs[oldi_instance];
+
+	if (pd_dev)
+		pm_runtime_put(&pd_dev->auxdev.dev);
+}
+
+static int tidss_oldi_power_on(struct tidss_oldi *oldi)
+{
+	int ret_companion = 0;
+	int ret;
+
+	if (oldi->link_type == OLDI_MODE_DUAL_LINK)
+		ret_companion = tidss_oldi_pd_get(oldi->tidss,
+						  oldi->companion_instance);
+
+	ret = tidss_oldi_pd_get(oldi->tidss, oldi->oldi_instance);
+
+	return ret_companion < 0 ? ret_companion : ret;
+}
+
+static void tidss_oldi_power_off(struct tidss_oldi *oldi)
+{
+	tidss_oldi_pd_put(oldi->tidss, oldi->oldi_instance);
+
+	if (oldi->link_type == OLDI_MODE_DUAL_LINK)
+		tidss_oldi_pd_put(oldi->tidss, oldi->companion_instance);
+}
+
 static int tidss_oldi_atomic_check(struct drm_bridge *bridge,
 				   struct drm_bridge_state *bridge_state,
 				   struct drm_crtc_state *crtc_state,
@@ -241,6 +290,9 @@ static void tidss_oldi_atomic_pre_enable(struct drm_bridge *bridge,
 	struct drm_bridge_state *bridge_state;
 
 	if (oldi->link_type == OLDI_MODE_SECONDARY_CLONE_SINGLE_LINK)
+		return;
+
+	if (WARN_ON(tidss_oldi_power_on(oldi) < 0))
 		return;
 
 	connector = drm_atomic_get_new_connector_for_encoder(state,
@@ -288,6 +340,8 @@ static void tidss_oldi_atomic_post_disable(struct drm_bridge *bridge,
 
 	/* Clear OLDI Config */
 	tidss_disable_oldi(oldi->tidss, oldi->parent_vp);
+
+	tidss_oldi_power_off(oldi);
 }
 
 #define MAX_INPUT_SEL_FORMATS	1
@@ -614,6 +668,157 @@ int tidss_oldi_init(struct tidss_device *tidss)
 		ret = tidss_oldi_init_one(tidss, child);
 		if (ret) {
 			tidss_oldi_deinit(tidss);
+			return ret;
+		}
+	}
+
+	return 0;
+}
+
+static int tidss_oldi_pd_probe(struct auxiliary_device *auxdev,
+			       const struct auxiliary_device_id *id)
+{
+	return devm_pm_runtime_enable(&auxdev->dev);
+}
+
+static const struct auxiliary_device_id tidss_oldi_pd_id_table[] = {
+	{ .name = KBUILD_MODNAME ".oldi" },
+	{ }
+};
+
+static struct auxiliary_driver tidss_oldi_pd_driver = {
+	.name = "oldi",
+	.probe = tidss_oldi_pd_probe,
+	.id_table = tidss_oldi_pd_id_table,
+	.driver = {
+		/* The DSS driver expects the device to probe when it is added */
+		.probe_type = PROBE_FORCE_SYNCHRONOUS,
+		.suppress_bind_attrs = true,
+	},
+};
+
+int tidss_oldi_pd_driver_register(void)
+{
+	return auxiliary_driver_register(&tidss_oldi_pd_driver);
+}
+
+void tidss_oldi_pd_driver_unregister(void)
+{
+	auxiliary_driver_unregister(&tidss_oldi_pd_driver);
+}
+
+static DEFINE_IDA(tidss_oldi_pd_ida);
+
+static void tidss_oldi_pd_dev_release(struct device *dev)
+{
+	struct auxiliary_device *auxdev = to_auxiliary_dev(dev);
+	struct tidss_oldi_pd_dev *pd_dev =
+		container_of(auxdev, struct tidss_oldi_pd_dev, auxdev);
+
+	ida_free(&tidss_oldi_pd_ida, auxdev->id);
+	of_node_put(dev->of_node);
+	kfree(pd_dev);
+}
+
+static int tidss_oldi_create_pd_dev(struct tidss_device *tidss,
+				    struct device_node *oldi_tx)
+{
+	struct tidss_oldi_pd_dev *pd_dev;
+	struct auxiliary_device *auxdev;
+	u32 oldi_instance;
+	bool bound;
+	int ret;
+
+	ret = of_property_read_u32(oldi_tx, "reg", &oldi_instance);
+	if (ret)
+		return ret;
+
+	if (oldi_instance >= TIDSS_MAX_OLDI_TXES)
+		return -EINVAL;
+
+	/* The OLDI PD device is only for OLDIs with PDs */
+	if (!of_property_present(oldi_tx, "power-domains"))
+		return 0;
+
+	pd_dev = kzalloc_obj(*pd_dev);
+	if (!pd_dev)
+		return -ENOMEM;
+
+	ret = ida_alloc(&tidss_oldi_pd_ida, GFP_KERNEL);
+	if (ret < 0) {
+		kfree(pd_dev);
+		return ret;
+	}
+
+	auxdev = &pd_dev->auxdev;
+	auxdev->name = "oldi";
+	auxdev->id = ret;
+	auxdev->dev.parent = tidss->dev;
+	auxdev->dev.release = tidss_oldi_pd_dev_release;
+
+	ret = auxiliary_device_init(auxdev);
+	if (ret) {
+		ida_free(&tidss_oldi_pd_ida, auxdev->id);
+		kfree(pd_dev);
+		return ret;
+	}
+
+	device_set_node(&auxdev->dev, of_fwnode_handle(of_node_get(oldi_tx)));
+
+	ret = auxiliary_device_add(auxdev);
+	if (ret) {
+		auxiliary_device_uninit(auxdev);
+		return ret;
+	}
+
+	scoped_guard(device, &auxdev->dev)
+		bound = device_is_bound(&auxdev->dev);
+
+	if (!bound) {
+		dev_err(tidss->dev, "OLDI%u: power domain device did not probe\n",
+			oldi_instance);
+		auxiliary_device_destroy(auxdev);
+		return -ENODEV;
+	}
+
+	tidss->oldi_pd_devs[oldi_instance] = pd_dev;
+
+	return 0;
+}
+
+void tidss_oldi_destroy_pd_devs(struct tidss_device *tidss)
+{
+	for (unsigned int i = 0; i < TIDSS_MAX_OLDI_TXES; i++) {
+		struct tidss_oldi_pd_dev *pd_dev = tidss->oldi_pd_devs[i];
+
+		if (!pd_dev)
+			continue;
+
+		tidss->oldi_pd_devs[i] = NULL;
+		auxiliary_device_destroy(&pd_dev->auxdev);
+	}
+}
+
+/*
+ * Create the power domain devices for the OLDI TXes which have a power domain.
+ *
+ * The devices probe when they are created, and the DSS driver must not return
+ * -EPROBE_DEFER after that. So this has to be called only after all the
+ * steps of the DSS probe that can defer.
+ */
+int tidss_oldi_create_pd_devs(struct tidss_device *tidss)
+{
+	int ret;
+
+	struct device_node *oldi_parent __free(device_node) =
+		of_get_child_by_name(tidss->dev->of_node, "oldi-transmitters");
+	if (!oldi_parent)
+		return 0;
+
+	for_each_available_child_of_node_scoped(oldi_parent, child) {
+		ret = tidss_oldi_create_pd_dev(tidss, child);
+		if (ret) {
+			tidss_oldi_destroy_pd_devs(tidss);
 			return ret;
 		}
 	}

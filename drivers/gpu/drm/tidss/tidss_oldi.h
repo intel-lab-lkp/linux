@@ -36,5 +36,9 @@ enum tidss_oldi_link_type {
 
 int tidss_oldi_init(struct tidss_device *tidss);
 void tidss_oldi_deinit(struct tidss_device *tidss);
+int tidss_oldi_create_pd_devs(struct tidss_device *tidss);
+void tidss_oldi_destroy_pd_devs(struct tidss_device *tidss);
+int tidss_oldi_pd_driver_register(void);
+void tidss_oldi_pd_driver_unregister(void);
 
 #endif /* __TIDSS_OLDI_H__ */
