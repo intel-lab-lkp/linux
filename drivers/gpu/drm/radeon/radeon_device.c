@@ -1752,15 +1752,7 @@ int radeon_resume_kms(struct drm_device *dev, bool resume, bool notify_clients)
 	return 0;
 }
 
-/**
- * radeon_gpu_reset - reset the asic
- *
- * @rdev: radeon device pointer
- *
- * Attempt the reset the GPU if it has hung (all asics).
- * Returns 0 for success or an error on failure.
- */
-int radeon_gpu_reset(struct radeon_device *rdev)
+static int radeon_gpu_reset_once(struct radeon_device *rdev, bool save_rings)
 {
 	unsigned ring_sizes[RADEON_NUM_RINGS];
 	uint32_t *ring_data[RADEON_NUM_RINGS];
@@ -1783,8 +1775,11 @@ int radeon_gpu_reset(struct radeon_device *rdev)
 	radeon_hpd_fini(rdev);
 
 	for (i = 0; i < RADEON_NUM_RINGS; ++i) {
-		ring_sizes[i] = radeon_ring_backup(rdev, &rdev->ring[i],
-						   &ring_data[i]);
+		ring_sizes[i] = 0;
+		ring_data[i] = NULL;
+		if (save_rings)
+			ring_sizes[i] = radeon_ring_backup(rdev, &rdev->ring[i],
+							   &ring_data[i]);
 		if (ring_sizes[i]) {
 			saved = true;
 			dev_info(rdev->dev, "Saved %d dwords of commands "
@@ -1861,5 +1856,29 @@ int radeon_gpu_reset(struct radeon_device *rdev)
 	rdev->in_reset = false;
 
 	up_read(&rdev->exclusive_lock);
+	return r;
+}
+
+/**
+ * radeon_gpu_reset - reset the asic
+ *
+ * @rdev: radeon device pointer
+ *
+ * Attempt to reset the GPU if it has hung (all asics).
+ *
+ * Return: 0 for success or an error on failure.
+ */
+int radeon_gpu_reset(struct radeon_device *rdev)
+{
+	int r = radeon_gpu_reset_once(rdev, true);
+
+	/*
+	 * -EAGAIN: the GFX IB test failed after replaying the saved rings and
+	 * cleared accel_working, so the CS ioctl won't reset again. Reset once
+	 * more without replaying the rings.
+	 */
+	if (r == -EAGAIN)
+		r = radeon_gpu_reset_once(rdev, false);
+
 	return r;
 }
