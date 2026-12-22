@@ -76,24 +76,28 @@ struct shmem_quota_limits {
 
 struct shmem_sb_info {
 	unsigned long max_blocks;   /* How many blocks are allowed */
-	struct percpu_counter used_blocks;  /* How many are allocated */
 	unsigned long max_inodes;   /* How many inodes are allowed */
-	unsigned long free_ispace;  /* How much ispace left for allocation */
-	raw_spinlock_t stat_lock;   /* Serialize shmem_sb_info changes */
 	umode_t mode;		    /* Mount mode for root directory */
 	unsigned char huge;	    /* Whether to try for hugepages */
 	kuid_t uid;		    /* Mount uid for root directory */
 	kgid_t gid;		    /* Mount gid for root directory */
 	bool full_inums;	    /* If i_ino should be uint or ino_t */
 	bool noswap;		    /* ignores VM reclaim / swap requests */
-	ino_t next_ino;		    /* The next per-sb inode number to use */
 	ino_t __percpu *ino_batch;  /* The next per-cpu inode number to use */
 	struct mempolicy *mpol;     /* default memory policy for mappings */
 #ifdef CONFIG_TRANSPARENT_HUGEPAGE
 	struct list_lru shrinklist; /* List of shrinkable inodes */
 #endif
-	struct shmem_quota_limits qlimits; /* Default quota limits */
 	struct simple_xattr_cache xa_cache;
+
+	/* How many blocks are allocated */
+	struct percpu_counter used_blocks ____cacheline_aligned_in_smp;
+
+	/* Serialize shmem_sb_info changes */
+	raw_spinlock_t stat_lock ____cacheline_aligned_in_smp;
+	unsigned long free_ispace;  /* How much ispace left for allocation */
+	ino_t next_ino;		    /* The next per-sb inode number to use */
+	struct shmem_quota_limits qlimits; /* Default quota limits */
 };
 
 static inline struct shmem_inode_info *SHMEM_I(struct inode *inode)
