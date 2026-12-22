@@ -6,6 +6,7 @@
 
 #define pr_fmt(fmt) "memtrace: " fmt
 
+#include <linux/atomic.h>
 #include <linux/bitops.h>
 #include <linux/string.h>
 #include <linux/memblock.h>
@@ -36,6 +37,22 @@ static u64 memtrace_size;
 static struct memtrace_entry *memtrace_array;
 static unsigned int memtrace_array_nr;
 
+/* Open trace files (> 0), or -1 while "enable" is reconfiguring */
+static atomic_t memtrace_users;
+
+static int memtrace_open(struct inode *inode, struct file *filp)
+{
+	if (!atomic_inc_unless_negative(&memtrace_users))
+		return -EBUSY;
+
+	return simple_open(inode, filp);
+}
+
+static int memtrace_release(struct inode *inode, struct file *filp)
+{
+	atomic_dec(&memtrace_users);
+	return 0;
+}
 
 static ssize_t memtrace_read(struct file *filp, char __user *ubuf,
 			     size_t count, loff_t *ppos)
@@ -67,7 +84,8 @@ static int memtrace_mmap(struct file *filp, struct vm_area_struct *vma)
 static const struct file_operations memtrace_fops = {
 	.llseek = default_llseek,
 	.read	= memtrace_read,
-	.open	= simple_open,
+	.open	= memtrace_open,
+	.release = memtrace_release,
 	.mmap   = memtrace_mmap,
 };
 
@@ -270,6 +288,7 @@ static int memtrace_free_regions(void)
 static int memtrace_enable_set(void *data, u64 val)
 {
 	int rc = -EAGAIN;
+	int no_users = 0;
 	u64 bytes;
 
 	/*
@@ -284,23 +303,31 @@ static int memtrace_enable_set(void *data, u64 val)
 
 	mutex_lock(&memtrace_mutex);
 
+	/* The trace memory can't go away while a trace file is in use. */
+	if (!atomic_try_cmpxchg(&memtrace_users, &no_users, -1)) {
+		rc = -EBUSY;
+		goto out_unlock;
+	}
+
 	/* Free all previously allocated memory. */
 	if (memtrace_array && memtrace_free_regions())
-		goto out_unlock;
+		goto out_users;
 
 	if (!val) {
 		rc = 0;
-		goto out_unlock;
+		goto out_users;
 	}
 
 	/* Allocate memory and give it back if that fails midway. */
 	if (memtrace_init_regions_runtime(val) || memtrace_init_debugfs()) {
 		memtrace_free_regions();
-		goto out_unlock;
+		goto out_users;
 	}
 
 	memtrace_size = val;
 	rc = 0;
+out_users:
+	atomic_set(&memtrace_users, 0);
 out_unlock:
 	mutex_unlock(&memtrace_mutex);
 	return rc;
