@@ -2221,11 +2221,13 @@ void dso__set_symsrc_filename(struct dso *dso, char *val)
 void dso__find_dbginfo_type(struct dso *dso)
 {
 	static const enum dso_binary_type dbginfo_types[] = {
+		DSO_BINARY_TYPE__BUILD_ID_CACHE_DEBUGINFO,
 		DSO_BINARY_TYPE__FEDORA_DEBUGINFO,
 		DSO_BINARY_TYPE__UBUNTU_DEBUGINFO,
 		DSO_BINARY_TYPE__MIXEDUP_UBUNTU_DEBUGINFO,
 		DSO_BINARY_TYPE__OPENEMBEDDED_DEBUGINFO,
 		DSO_BINARY_TYPE__BUILDID_DEBUGINFO,
+		DSO_BINARY_TYPE__BUILD_ID_CACHE,
 		DSO_BINARY_TYPE__SYSTEM_PATH_DSO,
 		DSO_BINARY_TYPE__DEBUGLINK,
 		DSO_BINARY_TYPE__NOT_FOUND,
@@ -2254,7 +2256,6 @@ void dso__find_dbginfo_type(struct dso *dso)
 		}
 	}
 
-	/* Otherwise check distro debug locations */
 	for (type = dbginfo_types; *type != DSO_BINARY_TYPE__NOT_FOUND; type++) {
 		path = dso__get_filename(dso, "", &decomp, *type);
 		if (path == NULL)
