@@ -205,7 +205,8 @@ TEST_F(scoped_domains, trace)
 			EXPECT_EQ(0, ret);
 		} else {
 			EXPECT_EQ(-1, ret);
-			EXPECT_EQ(EPERM, errno);
+			if (ret == -1)
+				EXPECT_EQ(EPERM, errno);
 		}
 		if (ret == 0) {
 			ASSERT_EQ(parent, waitpid(parent, &status, 0));
@@ -219,7 +220,8 @@ TEST_F(scoped_domains, trace)
 			EXPECT_EQ(0, ret);
 		} else {
 			EXPECT_EQ(-1, ret);
-			EXPECT_EQ(EPERM, errno);
+			if (ret == -1)
+				EXPECT_EQ(EPERM, errno);
 		}
 
 		/*
@@ -259,8 +261,10 @@ TEST_F(scoped_domains, trace)
 		ASSERT_EQ(0, ptrace(PTRACE_DETACH, child, NULL, 0));
 	} else {
 		/* The child should not be traced by the parent. */
-		EXPECT_EQ(-1, ptrace(PTRACE_DETACH, child, NULL, 0));
-		EXPECT_EQ(ESRCH, errno);
+		ret = ptrace(PTRACE_DETACH, child, NULL, 0);
+		EXPECT_EQ(-1, ret);
+		if (ret == -1)
+			EXPECT_EQ(ESRCH, errno);
 	}
 
 	/* Tests PTRACE_MODE_READ on the child. */
@@ -277,7 +281,8 @@ TEST_F(scoped_domains, trace)
 		EXPECT_EQ(0, ret);
 	} else {
 		EXPECT_EQ(-1, ret);
-		EXPECT_EQ(EPERM, errno);
+		if (ret == -1)
+			EXPECT_EQ(EPERM, errno);
 	}
 
 	if (ret == 0) {
@@ -343,6 +348,7 @@ TEST_F(audit, trace)
 	int yama_ptrace_scope;
 	char buf_parent;
 	struct audit_records records;
+	long ret;
 
 	/* Makes sure there is no superfluous logged records. */
 	ASSERT_EQ(0, audit_count_records(self->audit_fd, &records));
@@ -377,8 +383,10 @@ TEST_F(audit, trace)
 		ASSERT_EQ(1, read(pipe_parent[0], &buf_child, 1));
 
 		/* Tests child PTRACE_TRACEME. */
-		EXPECT_EQ(-1, ptrace(PTRACE_TRACEME));
-		EXPECT_EQ(EPERM, errno);
+		ret = ptrace(PTRACE_TRACEME);
+		EXPECT_EQ(-1, ret);
+		if (ret == -1)
+			EXPECT_EQ(EPERM, errno);
 		/* We should see the child process. */
 		EXPECT_EQ(0, matches_log_ptrace(_metadata, self->audit_fd,
 						getpid()));
@@ -414,12 +422,21 @@ TEST_F(audit, trace)
 	ASSERT_EQ(1, read(pipe_child[0], &buf_parent, 1));
 
 	/* The child should not be traced by the parent. */
-	EXPECT_EQ(-1, ptrace(PTRACE_DETACH, child, NULL, 0));
-	EXPECT_EQ(ESRCH, errno);
+	ret = ptrace(PTRACE_DETACH, child, NULL, 0);
+	EXPECT_EQ(-1, ret);
+	if (ret == -1)
+		EXPECT_EQ(ESRCH, errno);
 
 	/* Tests PTRACE_ATTACH on the child. */
-	EXPECT_EQ(-1, ptrace(PTRACE_ATTACH, child, NULL, 0));
-	EXPECT_EQ(EPERM, errno);
+	ret = ptrace(PTRACE_ATTACH, child, NULL, 0);
+	EXPECT_EQ(-1, ret);
+	if (ret == -1) {
+		EXPECT_EQ(EPERM, errno);
+	} else {
+		ASSERT_EQ(child, waitpid(child, &status, 0));
+		ASSERT_EQ(1, WIFSTOPPED(status));
+		ASSERT_EQ(0, ptrace(PTRACE_DETACH, child, NULL, 0));
+	}
 	EXPECT_EQ(0, matches_log_ptrace(_metadata, self->audit_fd, child));
 
 	/* Signals that the parent PTRACE_ATTACH test is done. */
