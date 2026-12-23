@@ -1607,6 +1607,14 @@ void rtw88xxa_query_phy_status(struct rtw_dev *rtwdev, u8 *phy_status,
 
 	rpt = (struct rtw_jaguar_phy_status_rpt *)phy_status;
 
+	/* The Jaguar PHY status has no channel. During a scan the hw channel may
+	 * already have changed, so take it from the beacon/probe response IEs.
+	 * Not outside of a scan: the fallback is the center channel, which is
+	 * wrong for beacons on 40/80 MHz.
+	 */
+	if (test_bit(RTW_FLAG_SCANNING, rtwdev->flags))
+		pkt_stat->channel_invalid = true;
+
 	if (pkt_stat->rate <= DESC_RATE11M) {
 		lna_idx = le32_get_bits(rpt->w1, RTW_JGRPHY_W1_AGC_RPT_LNA_IDX);
 		vga_idx = le32_get_bits(rpt->w1, RTW_JGRPHY_W1_AGC_RPT_VGA_IDX);
