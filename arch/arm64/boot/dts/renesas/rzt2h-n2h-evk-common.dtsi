@@ -189,7 +189,7 @@
 };
 
 &gmac2 {
-	pinctrl-0 = <&gmac2_pins>;
+	pinctrl-0 = <&gmac2_pins &gmac2_mdio_pins>;
 	pinctrl-names = "default";
 	phy-handle = <&mdio2_phy>;
 	phy-mode = "rgmii-id";
@@ -258,6 +258,134 @@
 };
 
 &pinctrl {
+	/*
+	 * GMAC1 Pin Configuration:
+	 * ------------------------
+	 * Setting                          | RZ/T2H      | RZ/N2H
+	 * ---------------------------------|-------------|--------------
+	 * Use pins P33_2-P33_7 and         | SW2[8]: ON  | DSW5[8]: ON
+	 * P34_0-P34_5 for Ethernet port 3  |             |
+	 * Use pin P34_6 for ETH3_REFCLK    | -           | DSW5[8]: ON
+	 * Supply 1.8V to VCC1833_3         | CN40: 1-2   | JP9: 1-2
+	 */
+	gmac1_pins: gmac1-group {
+		irq-pins {
+			pinmux = <GMAC1_PHY_IRQ_PIN>;
+			drive-strength-microamp = <5000>;
+			slew-rate = <0>;
+			input-schmitt-disable;
+		};
+
+		md-pins {
+			pinmux = <RZT2H_PORT_PINMUX(26, 1, 0x10)>, /* GMAC1_MDC */
+				 <RZT2H_PORT_PINMUX(26, 2, 0x10)>; /* GMAC1_MDIO */
+			drive-strength-microamp = <5000>;
+			slew-rate = <0>;
+			input-schmitt-disable;
+		};
+
+		refclk-pins {
+			pinmux = <RZT2H_PORT_PINMUX(34, 6, 0x2)>; /* ETH3_REFCLK */
+			drive-strength-microamp = <5000>;
+			slew-rate = <1>;
+		};
+
+		rx-pins {
+			pinmux = <RZT2H_PORT_PINMUX(34, 0, 0xf)>, /* ETH3_RXCLK */
+				 <RZT2H_PORT_PINMUX(34, 1, 0xf)>, /* ETH3_RXD0 */
+				 <RZT2H_PORT_PINMUX(34, 2, 0xf)>, /* ETH3_RXD1 */
+				 <RZT2H_PORT_PINMUX(34, 3, 0xf)>, /* ETH3_RXD2 */
+				 <RZT2H_PORT_PINMUX(34, 4, 0xf)>, /* ETH3_RXD3 */
+				 <RZT2H_PORT_PINMUX(34, 5, 0xf)>; /* ETH3_RXDV */
+			input-schmitt-disable;
+		};
+
+		txclk-pins {
+			pinmux = <RZT2H_PORT_PINMUX(33, 2, 0xf)>; /* ETH3_TXCLK */
+			drive-strength-microamp = <11800>;
+			slew-rate = <1>;
+			input-schmitt-disable;
+		};
+
+		txd-en-pins {
+			pinmux = <RZT2H_PORT_PINMUX(33, 3, 0xf)>, /* ETH3_TXD0 */
+				 <RZT2H_PORT_PINMUX(33, 4, 0xf)>, /* ETH3_TXD1 */
+				 <RZT2H_PORT_PINMUX(33, 5, 0xf)>, /* ETH3_TXD2 */
+				 <RZT2H_PORT_PINMUX(33, 6, 0xf)>, /* ETH3_TXD3 */
+				 <RZT2H_PORT_PINMUX(33, 7, 0xf)>; /* ETH3_TXEN */
+			drive-strength-microamp = <11800>;
+			slew-rate = <1>;
+		};
+	};
+
+	/*
+	 * GMAC2 Pin Configuration:
+	 * ------------------------
+	 * Setting                          | RZ/T2H      | RZ/N2H
+	 * ---------------------------------|-------------|--------------
+	 * Connect MDC/MDIO of Ethernet     | SW2[6]: OFF | DSW5[6]: OFF
+	 * port 2 to GMAC2                  |             |
+	 * Supply VCC1833_2 to ETH2 MDIO    | CN9: 2-3    | JP35: 2-3
+	 * Use pins P29_1-P29_7 and         | SW2[7]: ON  | DSW5[7]: ON
+	 * P30_0-P30_4 for Ethernet port 2  |             |
+	 * Supply 1.8V to VCC1833_2         | CN39: 1-2   | JP8: 1-2
+	 * Use pin P13_7 for IRQ14          | -           | DSW13[7,8]:
+	 *                                  |             | OFF/ON
+	 * Use pin P17_5 (T2H) or P03_1     | SW6[1,2,3]: | DSW8[1,2]:
+	 * (N2H) for the PHY2 reset         | OFF/ON/OFF  | ON/OFF,
+	 *                                  |             | DSW12[7,8]:
+	 *                                  |             | OFF/ON
+	 */
+	gmac2_pins: gmac2-group {
+		irq-pins {
+			pinmux = <GMAC2_PHY_IRQ_PIN>;
+			drive-strength-microamp = <5000>;
+			slew-rate = <0>;
+			input-schmitt-disable;
+		};
+
+		refclk-pins {
+			pinmux = <RZT2H_PORT_PINMUX(31, 0, 0x2)>; /* ETH2_REFCLK */
+			drive-strength-microamp = <5000>;
+			slew-rate = <1>;
+		};
+
+		rx-pins {
+			pinmux = <RZT2H_PORT_PINMUX(29, 7, 0xf)>, /* ETH2_RXCLK */
+				 <RZT2H_PORT_PINMUX(30, 0, 0xf)>, /* ETH2_RXD0 */
+				 <RZT2H_PORT_PINMUX(30, 1, 0xf)>, /* ETH2_RXD1 */
+				 <RZT2H_PORT_PINMUX(30, 2, 0xf)>, /* ETH2_RXD2 */
+				 <RZT2H_PORT_PINMUX(30, 3, 0xf)>, /* ETH2_RXD3 */
+				 <RZT2H_PORT_PINMUX(30, 4, 0xf)>; /* ETH2_RXDV */
+			input-schmitt-disable;
+		};
+
+		txclk-pins {
+			pinmux = <RZT2H_PORT_PINMUX(29, 1, 0xf)>; /* ETH2_TXCLK */
+			drive-strength-microamp = <11800>;
+			slew-rate = <1>;
+			input-schmitt-disable;
+		};
+
+		txd-en-pins {
+			pinmux = <RZT2H_PORT_PINMUX(29, 2, 0xf)>, /* ETH2_TXD0 */
+				 <RZT2H_PORT_PINMUX(29, 3, 0xf)>, /* ETH2_TXD1 */
+				 <RZT2H_PORT_PINMUX(29, 4, 0xf)>, /* ETH2_TXD2 */
+				 <RZT2H_PORT_PINMUX(29, 5, 0xf)>, /* ETH2_TXD3 */
+				 <RZT2H_PORT_PINMUX(29, 6, 0xf)>; /* ETH2_TXEN */
+			drive-strength-microamp = <11800>;
+			slew-rate = <1>;
+		};
+	};
+
+	gmac2_mdio_pins: gmac2-mdio-pins {
+		pinmux = <RZT2H_PORT_PINMUX(30, 5, 0x10)>, /* GMAC2_MDC */
+			 <RZT2H_PORT_PINMUX(30, 6, 0x10)>; /* GMAC2_MDIO */
+		drive-strength-microamp = <5000>;
+		slew-rate = <0>;
+		input-schmitt-disable;
+	};
+
 	/*
 	 * SCI0 Pin Configuration:
 	 * ------------------------
