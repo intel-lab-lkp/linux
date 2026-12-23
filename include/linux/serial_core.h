@@ -856,6 +856,9 @@ struct uart_state {
 	bool			xmit_starting;
 	bool			xmit_ready;
 	bool			xmit_draining;
+	bool			restart_after_termios;
+	/* Published before ->set_termios(); lockless readers use READ_ONCE(). */
+	bool			changing_termios;
 
 	enum uart_pm_state	pm_state;
 
@@ -1074,6 +1077,7 @@ enum UART_TX_FLAGS {
 /*
  * Baud rate helpers.
  */
+bool uart_try_reapply_termios(struct uart_port *port);
 void uart_update_timeout(struct uart_port *port, unsigned int cflag,
 			 unsigned int baud);
 unsigned int uart_get_baud_rate(struct uart_port *port, struct ktermios *termios,

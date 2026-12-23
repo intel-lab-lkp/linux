@@ -313,6 +313,8 @@ static bool uart_change_line_settings(struct tty_struct *tty, struct uart_state 
 		}
 		return false;
 	}
+	/* A driver can hand off a deferred TX restart from ->set_termios(). */
+	WRITE_ONCE(state->changing_termios, true);
 	uport->ops->set_termios(uport, termios, old_termios);
 
 	/*
@@ -333,14 +335,79 @@ static bool uart_change_line_settings(struct tty_struct *tty, struct uart_state 
 	old_hw_stopped = uport->hw_stopped;
 	uport->hw_stopped = uart_softcts_mode(uport) &&
 			    !(uport->ops->get_mctrl(uport) & TIOCM_CTS);
+	WRITE_ONCE(state->changing_termios, false);
 	if (uport->hw_stopped != old_hw_stopped) {
-		if (!old_hw_stopped)
+		if (!old_hw_stopped) {
 			uport->ops->stop_tx(uport);
-		else
+			if (state->restart_after_termios && uport->x_char)
+				uart_restart_tx(state, false);
+		} else {
 			uart_restart_tx(state, true);
+		}
+	} else if (state->restart_after_termios &&
+		   (!uport->hw_stopped || uport->x_char)) {
+		/* Resume DMA paused by ->set_termios() after publishing CTS state. */
+		uart_restart_tx(state, false);
+	}
+	state->restart_after_termios = false;
+	return true;
+}
+
+static void uart_update_b0(struct tty_struct *tty, struct uart_port *uport,
+			   unsigned int old_cflag)
+{
+	unsigned int cflag = tty->termios.c_cflag;
+
+	if ((old_cflag & CBAUD) != B0 && (cflag & CBAUD) == B0) {
+		uart_clear_mctrl(uport, TIOCM_RTS | TIOCM_DTR);
+	} else if ((old_cflag & CBAUD) == B0 && (cflag & CBAUD) != B0) {
+		unsigned int mask = TIOCM_DTR;
+
+		if (!(cflag & CRTSCTS) || !tty_throttled(tty))
+			mask |= TIOCM_RTS;
+		uart_set_mctrl(uport, mask);
+	}
+}
+
+/**
+ * uart_try_reapply_termios - retry programming after asynchronous TX stop
+ * @port: live UART whose shutdown drains the caller
+ *
+ * Use the latest settings, including any custom divisor, and recalculate
+ * CTS after the driver programs flow control. Shutdown may already hold
+ * the port mutex while waiting for this worker, so never wait for it here.
+ *
+ * Return: false if the caller should retry later.
+ */
+bool uart_try_reapply_termios(struct uart_port *port)
+{
+	struct uart_state *state = port->state;
+	struct tty_port *tport = &state->port;
+
+	scoped_guard(tty_port_tty, tport) {
+		struct tty_struct *tty = scoped_tty();
+		unsigned int cflag;
+
+		ACQUIRE(rwsem_write_try, settings)(&tty->termios_rwsem);
+		if (ACQUIRE_ERR(rwsem_write_try, &settings))
+			return false;
+
+		ACQUIRE(mutex_try, lock)(&tport->mutex);
+		if (ACQUIRE_ERR(mutex_try, &lock))
+			return false;
+
+		if (!tty_port_initialized(tport) || (port->flags & UPF_DEAD))
+			return true;
+
+		cflag = tty->termios.c_cflag;
+		if (!uart_change_line_settings(tty, state, NULL))
+			return false;
+		/* Baud validation can restore B0. */
+		uart_update_b0(tty, port, cflag);
 	}
 	return true;
 }
+EXPORT_SYMBOL_GPL(uart_try_reapply_termios);
 
 static int uart_alloc_xmit_buf(struct tty_port *port)
 {
@@ -1231,6 +1298,8 @@ static int uart_set_info(struct tty_struct *tty, struct tty_port *port,
 	if (tty_port_initialized(port)) {
 		if (((old_flags ^ uport->flags) & UPF_SPD_MASK) ||
 		    old_custom_divisor != uport->custom_divisor) {
+			unsigned int cflag = tty->termios.c_cflag;
+
 			/*
 			 * If they're setting up a custom divisor or speed,
 			 * instead of clearing it, then bitch about it.
@@ -1250,6 +1319,7 @@ static int uart_set_info(struct tty_struct *tty, struct tty_port *port,
 				port->closing_wait = old_closing_wait;
 				return -EIO;
 			}
+			uart_update_b0(tty, uport, cflag);
 		}
 
 		return 0;
@@ -1966,20 +2036,7 @@ static void uart_set_termios(struct tty_struct *tty,
 		return;
 
 	uart_change_line_settings(tty, state, old_termios);
-	/* reload cflag from termios; port driver may have overridden flags */
-	cflag = tty->termios.c_cflag;
-
-	/* Handle transition to B0 status */
-	if (((old_termios->c_cflag & CBAUD) != B0) && ((cflag & CBAUD) == B0))
-		uart_clear_mctrl(uport, TIOCM_RTS | TIOCM_DTR);
-	/* Handle transition away from B0 status */
-	else if (((old_termios->c_cflag & CBAUD) == B0) && ((cflag & CBAUD) != B0)) {
-		unsigned int mask = TIOCM_DTR;
-
-		if (!(cflag & CRTSCTS) || !tty_throttled(tty))
-			mask |= TIOCM_RTS;
-		uart_set_mctrl(uport, mask);
-	}
+	uart_update_b0(tty, uport, old_termios->c_cflag);
 }
 
 /*
