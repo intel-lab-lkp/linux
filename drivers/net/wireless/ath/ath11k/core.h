@@ -119,6 +119,7 @@ struct ath11k_skb_cb {
 	dma_addr_t paddr;
 	u8 eid;
 	u8 flags;
+	u8 pkt_offset;
 	u32 cipher;
 	struct ath11k *ar;
 	struct ieee80211_vif *vif;

@@ -301,6 +301,20 @@ struct ath11k_dp {
 /* peer meta data */
 #define HTT_TCL_META_DATA_PEER_ID		GENMASK(15, 2)
 
+#define HTT_TX_MSDU_DESC_EXT_INFO0_VALID_ENCRYPT_TYPE	BIT(8)
+#define HTT_TX_MSDU_DESC_EXT_INFO0_ENCRYPT_TYPE		GENMASK(16, 15)
+#define HTT_TX_MSDU_DESC_EXT_INFO0_HOST_TX_DESC_POOL	BIT(31)
+
+#define HTT_TX_MSDU_DESC_EXT_ALIGN	8
+
+/* In front of a frame sent with HTT_TCL_META_DATA_VALID_HTT, at an address
+ * aligned to HTT_TX_MSDU_DESC_EXT_ALIGN.
+ */
+struct htt_tx_msdu_desc_ext {
+	__le32 info0;
+	__le32 rsvd[6];
+} __packed;
+
 #define HTT_TX_WBM_COMP_STATUS_OFFSET 8
 
 #define HTT_INVALID_PEER_ID	0xffff

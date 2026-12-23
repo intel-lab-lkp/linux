@@ -82,6 +82,7 @@ static const struct ath11k_hw_params ath11k_hw_params[] = {
 
 		.interface_modes = BIT(NL80211_IFTYPE_STATION) |
 					BIT(NL80211_IFTYPE_AP) |
+					BIT(NL80211_IFTYPE_AP_VLAN) |
 					BIT(NL80211_IFTYPE_MESH_POINT),
 		.supports_monitor = true,
 		.full_monitor_mode = false,
@@ -168,6 +169,7 @@ static const struct ath11k_hw_params ath11k_hw_params[] = {
 
 		.interface_modes = BIT(NL80211_IFTYPE_STATION) |
 					BIT(NL80211_IFTYPE_AP) |
+					BIT(NL80211_IFTYPE_AP_VLAN) |
 					BIT(NL80211_IFTYPE_MESH_POINT),
 		.supports_monitor = true,
 		.full_monitor_mode = false,
@@ -346,6 +348,7 @@ static const struct ath11k_hw_params ath11k_hw_params[] = {
 
 		.interface_modes = BIT(NL80211_IFTYPE_STATION) |
 					BIT(NL80211_IFTYPE_AP) |
+					BIT(NL80211_IFTYPE_AP_VLAN) |
 					BIT(NL80211_IFTYPE_MESH_POINT),
 		.supports_monitor = true,
 		.full_monitor_mode = true,
@@ -700,6 +703,7 @@ static const struct ath11k_hw_params ath11k_hw_params[] = {
 		.htt_peer_map_v2 = true,
 		.interface_modes = BIT(NL80211_IFTYPE_STATION) |
 			BIT(NL80211_IFTYPE_AP) |
+			BIT(NL80211_IFTYPE_AP_VLAN) |
 			BIT(NL80211_IFTYPE_MESH_POINT),
 		.supports_monitor = false,
 		.supports_sta_ps = false,

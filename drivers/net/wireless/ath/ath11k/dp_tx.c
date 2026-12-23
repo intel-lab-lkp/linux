@@ -79,6 +79,46 @@ enum hal_encrypt_type ath11k_dp_tx_get_encrypt_type(u32 cipher)
 	}
 }
 
+static bool ath11k_dp_tx_is_sw_encrypted(struct ath11k_base *ab,
+					 struct sk_buff *skb)
+{
+	struct ieee80211_hdr *hdr = (void *)skb->data;
+	struct ath11k_skb_cb *skb_cb = ATH11K_SKB_CB(skb);
+
+	return !(skb_cb->flags & (ATH11K_SKB_HW_80211_ENCAP |
+				  ATH11K_SKB_CIPHER_SET)) &&
+	       ieee80211_has_protected(hdr->frame_control) &&
+	       !test_bit(ATH11K_FLAG_HW_CRYPTO_DISABLED, &ab->dev_flags);
+}
+
+static int ath11k_dp_tx_push_no_encrypt(struct sk_buff *skb,
+					struct hal_tx_info *ti)
+{
+	const u32 len = ALIGN(sizeof(struct htt_tx_msdu_desc_ext),
+			      HTT_TX_MSDU_DESC_EXT_ALIGN);
+	struct htt_tx_msdu_desc_ext *desc;
+	int ret;
+
+	ret = skb_cow_head(skb, len + HTT_TX_MSDU_DESC_EXT_ALIGN - 1);
+	if (ret)
+		return ret;
+
+	ti->pkt_offset = len + ((unsigned long)skb->data &
+				(HTT_TX_MSDU_DESC_EXT_ALIGN - 1));
+
+	desc = skb_push(skb, ti->pkt_offset);
+	memset(desc, 0, ti->pkt_offset);
+	desc->info0 = cpu_to_le32(HTT_TX_MSDU_DESC_EXT_INFO0_VALID_ENCRYPT_TYPE |
+				  HTT_TX_MSDU_DESC_EXT_INFO0_HOST_TX_DESC_POOL);
+
+	ti->meta_data_flags |= HTT_TCL_META_DATA_VALID_HTT;
+	ti->flags0 |= FIELD_PREP(HAL_TCL_DATA_CMD_INFO1_TO_FW, 1);
+	ti->encap_type = HAL_TCL_ENCAP_TYPE_RAW;
+	ti->encrypt_type = HAL_ENCRYPT_TYPE_OPEN;
+
+	return 0;
+}
+
 int ath11k_dp_tx(struct ath11k *ar, struct ath11k_vif *arvif,
 		 struct ath11k_sta *arsta, struct sk_buff *skb)
 {
@@ -98,6 +138,7 @@ int ath11k_dp_tx(struct ath11k *ar, struct ath11k_vif *arvif,
 	u32 ring_selector = 0;
 	u8 ring_map = 0;
 	bool tcl_ring_retry;
+	bool sw_encrypted;
 
 	if (unlikely(test_bit(ATH11K_FLAG_CRASH_FLUSH, &ar->ab->dev_flags)))
 		return -ESHUTDOWN;
@@ -106,12 +147,15 @@ int ath11k_dp_tx(struct ath11k *ar, struct ath11k_vif *arvif,
 		     !ieee80211_is_data(hdr->frame_control)))
 		return -EOPNOTSUPP;
 
+	sw_encrypted = ath11k_dp_tx_is_sw_encrypted(ab, skb);
+
 	pool_id = skb_get_queue_mapping(skb) & (ATH11K_HW_MAX_QUEUES - 1);
 
 	ring_selector = ab->hw_params.hw_ops->get_ring_selector(skb);
 
 tcl_ring_sel:
 	tcl_ring_retry = false;
+	hdr = (void *)skb->data;	/* a retry may find a new head */
 
 	ti.ring_id = ring_selector % num_tx_rings;
 	ti.rbm_id = ab->hw_params.hal_params->tcl2wbm_rbm_map[ti.ring_id].rbm_id;
@@ -190,7 +234,9 @@ tcl_ring_sel:
 
 	switch (ti.encap_type) {
 	case HAL_TCL_ENCAP_TYPE_NATIVE_WIFI:
-		ath11k_dp_tx_encap_nwifi(skb);
+		/* The MIC covers the QoS control field */
+		if (likely(!sw_encrypted))
+			ath11k_dp_tx_encap_nwifi(skb);
 		break;
 	case HAL_TCL_ENCAP_TYPE_RAW:
 		if (!test_bit(ATH11K_FLAG_RAW_MODE, &ab->dev_flags)) {
@@ -209,15 +255,24 @@ tcl_ring_sel:
 		goto fail_remove_idr;
 	}
 
+	if (unlikely(sw_encrypted)) {
+		ret = ath11k_dp_tx_push_no_encrypt(skb, &ti);
+		if (ret) {
+			atomic_inc(&ab->soc_stats.tx_err.misc_fail);
+			goto fail_remove_idr;
+		}
+	}
+
 	ti.paddr = dma_map_single(ab->dev, skb->data, skb->len, DMA_TO_DEVICE);
 	if (unlikely(dma_mapping_error(ab->dev, ti.paddr))) {
 		atomic_inc(&ab->soc_stats.tx_err.misc_fail);
 		ath11k_warn(ab, "failed to DMA map data Tx buffer\n");
 		ret = -ENOMEM;
-		goto fail_remove_idr;
+		goto fail_pull;
 	}
 
-	ti.data_len = skb->len;
+	ti.data_len = skb->len - ti.pkt_offset;
+	skb_cb->pkt_offset = ti.pkt_offset;
 	skb_cb->paddr = ti.paddr;
 	skb_cb->vif = arvif->vif;
 	skb_cb->ar = ar;
@@ -270,7 +325,10 @@ tcl_ring_sel:
 	return 0;
 
 fail_unmap_dma:
-	dma_unmap_single(ab->dev, ti.paddr, ti.data_len, DMA_TO_DEVICE);
+	dma_unmap_single(ab->dev, ti.paddr, skb->len, DMA_TO_DEVICE);
+
+fail_pull:
+	skb_pull(skb, ti.pkt_offset);
 
 fail_remove_idr:
 	spin_lock_bh(&tx_ring->tx_idr_lock);
@@ -343,6 +401,7 @@ ath11k_dp_tx_htt_tx_complete_buf(struct ath11k_base *ab,
 		wake_up(&ar->dp.tx_empty_waitq);
 
 	dma_unmap_single(ab->dev, skb_cb->paddr, msdu->len, DMA_TO_DEVICE);
+	skb_pull(msdu, skb_cb->pkt_offset);
 
 	if (!skb_cb->vif) {
 		ieee80211_free_txskb(ar->hw, msdu);
@@ -569,6 +628,7 @@ static void ath11k_dp_tx_complete_msdu(struct ath11k *ar,
 	skb_cb = ATH11K_SKB_CB(msdu);
 
 	dma_unmap_single(ab->dev, skb_cb->paddr, msdu->len, DMA_TO_DEVICE);
+	skb_pull(msdu, skb_cb->pkt_offset);
 
 	if (unlikely(!rcu_access_pointer(ab->pdevs_active[ar->pdev_idx]))) {
 		ieee80211_free_txskb(ar->hw, msdu);

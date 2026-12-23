@@ -6553,6 +6553,35 @@ static void ath11k_mac_tx_to_ethernet(struct sk_buff *skb)
 	info->flags |= IEEE80211_TX_CTL_HW_80211_ENCAP;
 }
 
+/* On an AP with encryption, a group frame that mac80211 has no key for is one
+ * of an AP_VLAN without a GTK, unless it was injected. The firmware would
+ * encrypt it with the GTK of the AP.
+ */
+static bool ath11k_mac_tx_lacks_gtk(struct ath11k_vif *arvif,
+				    struct ieee80211_sta *sta,
+				    struct sk_buff *skb)
+{
+	struct ieee80211_tx_info *info = IEEE80211_SKB_CB(skb);
+	struct ieee80211_hdr *hdr = (struct ieee80211_hdr *)skb->data;
+
+	if (info->control.hw_key || sta ||
+	    info->flags & IEEE80211_TX_CTL_INJECTED ||
+	    arvif->vif->type != NL80211_IFTYPE_AP)
+		return false;
+
+	/* wpaie_present of a nontransmitted BSS is the one of another BSS */
+	if (!arvif->rsnie_present &&
+	    (!arvif->wpaie_present || arvif->vif->bss_conf.nontransmitted))
+		return false;
+
+	if (info->flags & IEEE80211_TX_CTL_HW_80211_ENCAP)
+		return is_multicast_ether_addr(skb->data);
+
+	return ieee80211_is_data_present(hdr->frame_control) &&
+	       is_multicast_ether_addr(hdr->addr1) &&
+	       !ieee80211_has_protected(hdr->frame_control);
+}
+
 static void ath11k_mac_op_tx(struct ieee80211_hw *hw,
 			     struct ieee80211_tx_control *control,
 			     struct sk_buff *skb)
@@ -6568,7 +6597,11 @@ static void ath11k_mac_op_tx(struct ieee80211_hw *hw,
 	bool is_prb_rsp;
 	int ret;
 
-	/* needs info->control, which skb_cb overlays */
+	/* These need info->control, which skb_cb overlays */
+	if (unlikely(ath11k_mac_tx_lacks_gtk(arvif, control->sta, skb))) {
+		ieee80211_free_txskb(hw, skb);
+		return;
+	}
 	ath11k_mac_tx_to_ethernet(skb);
 
 	memset(skb_cb, 0, sizeof(*skb_cb));
