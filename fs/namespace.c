@@ -5676,7 +5676,9 @@ static int statmount_opt_array(struct kstatmount *s, struct seq_file *seq)
 	if (!sb->s_op->show_options)
 		return 0;
 
+	seq->escape_option_commas = true;
 	err = sb->s_op->show_options(seq, mnt->mnt_root);
+	seq->escape_option_commas = false;
 	if (err)
 		return err;
 

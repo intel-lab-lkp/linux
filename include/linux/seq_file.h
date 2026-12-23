@@ -24,6 +24,7 @@ struct seq_file {
 	struct mutex lock;
 	const struct seq_operations *op;
 	int poll_event;
+	bool escape_option_commas;
 	const struct file *file;
 	void *private;
 };

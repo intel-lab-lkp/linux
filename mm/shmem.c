@@ -2091,6 +2091,11 @@ static void shmem_show_mpol(struct seq_file *seq, struct mempolicy *mpol)
 
 	mpol_to_str(buffer, sizeof(buffer), mpol);
 
+	if (seq->escape_option_commas) {
+		seq_show_option(seq, "mpol", buffer);
+		return;
+	}
+
 	seq_puts(seq, ",mpol=");
 	seq_escape(seq, buffer, " \t\n\\");
 }
