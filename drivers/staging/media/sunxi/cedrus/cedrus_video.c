@@ -153,8 +153,12 @@ void cedrus_prepare_format(struct v4l2_pix_format *pix_fmt)
 	case V4L2_PIX_FMT_NV21:
 	case V4L2_PIX_FMT_YUV420:
 	case V4L2_PIX_FMT_YVU420:
-		/* 16-aligned stride. */
-		bytesperline = ALIGN(width, 16);
+		/*
+		 * Use a 64-byte aligned stride.  With the previous 16-byte
+		 * alignment a 720-pixel-wide H.264 stream on H616 decodes
+		 * I-frames but corrupts P/B frames.
+		 */
+		bytesperline = ALIGN(width, 64);
 
 		/* 16-aligned height. */
 		height = ALIGN(height, 16);
