@@ -635,6 +635,35 @@ static void get_access_mask(const struct sys_reg_desc *r, u64 *mask, u64 *shift)
 	}
 }
 
+/* PVM requires little-endian guests with A clear and hides these features. */
+#define PVM_SCTLR_UNSUPPORTED	(SCTLR_ELx_A | SCTLR_ELx_EE | SCTLR_EL1_E0E | \
+				 SCTLR_EL1_BT0 | SCTLR_EL1_BT1 | \
+				 SCTLR_EL1_ATA | SCTLR_EL1_ATA0 | \
+				 SCTLR_EL1_TCF_MASK | SCTLR_EL1_TCF0_MASK | \
+				 SCTLR_EL1_EnALS | SCTLR_EL1_EnASR | \
+				 SCTLR_EL1_EnAS0 | SCTLR_EL1_MSCEn | \
+				 SCTLR_EL1_EnRCTX | SCTLR_EL1_EnFPM)
+
+static bool pvm_access_sctlr(struct kvm_vcpu *vcpu,
+			     struct sys_reg_params *p,
+			     const struct sys_reg_desc *r)
+{
+	if (p->is_write)
+		p->regval &= ~PVM_SCTLR_UNSUPPORTED;
+
+	return access_rw(vcpu, p, r);
+}
+
+static int set_sctlr(struct kvm_vcpu *vcpu, const struct sys_reg_desc *r,
+		     u64 val)
+{
+	if (is_pvm_mode() && (val & PVM_SCTLR_UNSUPPORTED))
+		return -EINVAL;
+
+	__vcpu_assign_sys_reg(vcpu, r->reg, val);
+	return 0;
+}
+
 /*
  * Generic accessor for VM registers. Only called as long as HCR_EL2_TVM
  * is set. If the guest enables the MMU, we stop trapping the VM
@@ -3582,7 +3611,8 @@ static const struct sys_reg_desc sys_reg_descs[] = {
 	ID_UNALLOCATED(7,6),
 	ID_UNALLOCATED(7,7),
 
-	{ SYS_DESC(SYS_SCTLR_EL1), access_vm_reg, reset_val, SCTLR_EL1, 0x00C50078 },
+	{ SYS_DESC(SYS_SCTLR_EL1), access_vm_reg, reset_val, SCTLR_EL1, 0x00C50078,
+	  .set_user = set_sctlr, .pvm_access = pvm_access_sctlr },
 	{ SYS_DESC(SYS_ACTLR_EL1), access_actlr, reset_actlr, ACTLR_EL1 },
 	{ SYS_DESC(SYS_CPACR_EL1), NULL, reset_val, CPACR_EL1, 0 },
 	{ SYS_DESC(SYS_SCTLR2_EL1), access_vm_reg, reset_val, SCTLR2_EL1, 0,
