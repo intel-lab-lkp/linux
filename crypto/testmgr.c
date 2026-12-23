@@ -4242,12 +4242,6 @@ static const struct alg_test_desc alg_test_descs[] = {
 			.cipher = __VECS(aes_cbc_tv_template)
 		},
 	}, {
-		.alg = "cbc(anubis)",
-		.test = alg_test_skcipher,
-		.suite = {
-			.cipher = __VECS(anubis_cbc_tv_template)
-		},
-	}, {
 		.alg = "cbc(aria)",
 		.test = alg_test_skcipher,
 		.suite = {
@@ -4560,12 +4554,6 @@ static const struct alg_test_desc alg_test_descs[] = {
 		.fips_allowed = 1,
 		.suite = {
 			.cipher = __VECS(aes_tv_template)
-		}
-	}, {
-		.alg = "ecb(anubis)",
-		.test = alg_test_skcipher,
-		.suite = {
-			.cipher = __VECS(anubis_tv_template)
 		}
 	}, {
 		.alg = "ecb(aria)",

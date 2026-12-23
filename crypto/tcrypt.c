@@ -1617,11 +1617,6 @@ static int do_test(const char *alg, u32 type, u32 mask, int m, u32 num_mb)
 		ret = min(ret, tcrypt_test("wp256"));
 		break;
 
-	case 26:
-		ret = min(ret, tcrypt_test("ecb(anubis)"));
-		ret = min(ret, tcrypt_test("cbc(anubis)"));
-		break;
-
 	case 30:
 		ret = min(ret, tcrypt_test("ecb(xeta)"));
 		break;
