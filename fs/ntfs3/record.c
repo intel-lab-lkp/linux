@@ -327,6 +327,14 @@ struct ATTRIB *mi_enum_attr(struct ntfs_inode *ni, struct mft_inode *mi,
 	if (svcn > evcn + 1)
 		goto out;
 
+	/*
+	 * The mapping pairs follow the header.  total_size is read and written
+	 * in the first segment of a sparse or compressed attribute only.
+	 */
+	if (t16 < (is_attr_ext(attr) && !svcn ? SIZEOF_NONRESIDENT_EX :
+						SIZEOF_NONRESIDENT))
+		goto out;
+
 	if (is_attr_ext(attr)) {
 		/* sparsed/compressed attribute. */
 #ifdef CONFIG_NTFS3_64BIT_CLUSTER
