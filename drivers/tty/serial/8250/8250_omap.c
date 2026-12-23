@@ -996,7 +996,7 @@ static void omap_8250_shutdown(struct uart_port *port)
 		serial_out(up, UART_OMAP_IER2, serial_in(up, UART_OMAP_IER2) &
 			   ~UART_OMAP_IER2_RHR_IT_DIS);
 
-	serial8250_release_dma(up);
+	serial8250_release_dma(up, false);
 	up->dma = NULL;
 	if (!accessible)
 		return;

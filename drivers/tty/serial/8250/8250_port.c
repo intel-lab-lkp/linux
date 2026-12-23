@@ -1290,6 +1290,17 @@ static void serial8250_stop_rx(struct uart_port *port)
 	serial8250_mask_rx(up);
 }
 
+/* A failed flush leaves RX masked until the worker can reset the FIFO. */
+static void serial8250_clear_rx_fifo(struct uart_8250_port *up)
+{
+	if (serial8250_rx_dma_flush(up)) {
+		up->dma->rx_clear_pending = true;
+		return;
+	}
+
+	serial8250_clear_and_reinit_fifos(up);
+}
+
 /**
  * serial8250_em485_stop_tx() - generic ->rs485_stop_tx() callback
  * @p: uart 8250 port
@@ -1317,8 +1328,6 @@ void serial8250_em485_stop_tx(struct uart_8250_port *p, bool toggle_ier)
 	 * Enable previously disabled RX interrupts.
 	 */
 	if (!(p->port.rs485.flags & SER_RS485_RX_DURING_TX)) {
-		serial8250_clear_and_reinit_fifos(p);
-
 		if (toggle_ier) {
 			/*
 			 * Port locked to synchronize UART_IER access against
@@ -1330,9 +1339,13 @@ void serial8250_em485_stop_tx(struct uart_8250_port *p, bool toggle_ier)
 			 */
 			lockdep_assert_held_once(&p->port.lock);
 
+			serial8250_clear_rx_fifo(p);
 			if (!serial8250_rx_masked(p))
 				p->ier |= UART_IER_RLSI | UART_IER_RDI;
-			serial_port_out(&p->port, UART_IER, p->ier);
+			serial8250_out_IER(p, p->ier);
+		} else {
+			/* The console clears its own IER and never uses DMA. */
+			serial8250_clear_and_reinit_fifos(p);
 		}
 	}
 }
@@ -1554,7 +1567,7 @@ void serial8250_em485_start_tx(struct uart_8250_port *up, bool toggle_ier)
 }
 EXPORT_SYMBOL_GPL(serial8250_em485_start_tx);
 
-/* Returns false, if start_tx_timer was setup to defer TX start */
+/* Return false when RX retirement or the pre-send timer defers TX. */
 static bool start_tx_rs485(struct uart_port *port)
 {
 	struct uart_8250_port *up = up_to_u8250p(port);
@@ -1566,6 +1579,14 @@ static bool start_tx_rs485(struct uart_port *port)
 	em485->active_timer = NULL;
 
 	if (em485->tx_stopped) {
+		/* Retire RX before changing direction or generating local echo. */
+		if (!(port->rs485.flags & SER_RS485_RX_DURING_TX) &&
+		    (serial8250_rx_dma_flush(up) || (up->dma && up->dma->rx_terminating))) {
+			up->dma->rx_tx_pending = true;
+			serial8250_clear_THRI(up);
+			serial8250_rpm_put_tx(up);
+			return false;
+		}
 		em485->tx_stopped = false;
 
 		up->rs485_start_tx(up, true);
@@ -1606,7 +1627,7 @@ static void serial8250_start_tx(struct uart_port *port)
 	/* Port locked to synchronize UART_IER access against the console. */
 	lockdep_assert_held_once(&port->lock);
 
-	if (up->tx_shutdown ||
+	if (up->tx_shutdown || (up->dma && (up->dma->rx_tx_pending || up->dma->divisor_pending)) ||
 	    (!port->x_char && kfifo_is_empty(&port->state->port.xmit_fifo) &&
 	     !serial8250_tx_restart_needed(port)))
 		return;
@@ -1656,7 +1677,7 @@ static void serial8250_disable_ms(struct uart_port *port)
 
 	up->ier &= ~UART_IER_MSI;
 	if (!up->rpm_suspended)
-		serial_port_out(port, UART_IER, up->ier);
+		serial8250_out_IER(up, up->ier);
 }
 
 static void serial8250_enable_ms(struct uart_port *port)
@@ -1677,7 +1698,7 @@ static void serial8250_enable_ms(struct uart_port *port)
 	if (up->rpm_suspended)
 		pm_request_resume(port->dev);
 	else
-		serial_port_out(port, UART_IER, up->ier);
+		serial8250_out_IER(up, up->ier);
 }
 
 void serial8250_read_char(struct uart_8250_port *up, u16 lsr)
@@ -1773,6 +1794,8 @@ void serial8250_tx_chars(struct uart_8250_port *up)
 
 	/* A late or backup interrupt must not bypass RS-485 setup. */
 	if (up->tx_shutdown ||
+	    (up->dma && (up->dma->rx_tx_pending || up->dma->divisor_pending ||
+			 up->dma->setting_termios)) ||
 	    (up->em485 && up->em485->active_timer == &up->em485->start_tx_timer))
 		return;
 
@@ -1878,7 +1901,7 @@ unsigned int serial8250_modem_status(struct uart_8250_port *up)
 }
 EXPORT_SYMBOL_GPL(serial8250_modem_status);
 
-static bool handle_rx_dma(struct uart_8250_port *up, unsigned int iir)
+static bool handle_rx_dma(struct uart_8250_port *up, unsigned int iir, u16 *status)
 {
 	switch (iir & 0x3f) {
 	case UART_IIR_THRI:
@@ -1898,8 +1921,14 @@ static bool handle_rx_dma(struct uart_8250_port *up, unsigned int iir)
 		fallthrough;
 	case UART_IIR_RLSI:
 	case UART_IIR_RX_TIMEOUT:
-		serial8250_rx_dma_flush(up);
-		return true;
+		if (!serial8250_rx_dma_running(up))
+			return true;
+		if (serial8250_rx_dma_flush(up))
+			return false;
+
+		/* DMA may have consumed the last byte since the IRQ's LSR read. */
+		*status = serial_lsr_in(up);
+		return *status & (UART_LSR_DR | UART_LSR_BI);
 	}
 	return up->dma->rx_dma(up);
 }
@@ -1919,6 +1948,9 @@ void serial8250_handle_irq_locked(struct uart_port *port, unsigned int iir)
 
 	lockdep_assert_held_once(&port->lock);
 
+	if (up->dma && up->dma->shutting_down)
+		return;
+
 	status = serial_lsr_in(up);
 
 	/*
@@ -1926,7 +1958,14 @@ void serial8250_handle_irq_locked(struct uart_port *port, unsigned int iir)
 	 * stuck in the ISR.
 	 */
 	if (!(status & UART_LSR_DR) && (status & UART_LSR_FIFOE))
-		serial8250_clear_and_reinit_fifos(up);
+		serial8250_clear_rx_fifo(up);
+
+	if (serial8250_rx_dma_recovering(up))
+		skip_rx = true;
+	/* A modem IRQ can report DR even while the RX IRQs are masked. */
+	if (up->em485 && !up->em485->tx_stopped &&
+	    !(port->rs485.flags & SER_RS485_RX_DURING_TX))
+		skip_rx = true;
 
 	/*
 	 * If port is stopped and there are no error conditions in the
@@ -1954,7 +1993,7 @@ void serial8250_handle_irq_locked(struct uart_port *port, unsigned int iir)
 				tty_kref_put(tty);
 			}
 		}
-		if (!up->dma || handle_rx_dma(up, iir))
+		if (!up->dma || handle_rx_dma(up, iir, &status))
 			status = serial8250_rx_chars(up, status);
 	}
 	serial8250_modem_status(up);
@@ -2672,11 +2711,10 @@ void serial8250_do_shutdown(struct uart_port *port)
 	 */
 	scoped_guard(uart_port_lock_irqsave, port) {
 		if (up->dma) {
+			if (up->dma->rx_running && !up->dma->rx_pause_pending &&
+			    up->dma->finish_rx_dma)
+				up->dma->finish_rx_dma(up);
 			up->dma->shutting_down = true;
-			if (keep_rx)
-				serial8250_rx_dma_flush(up);
-			else
-				up->dma->rx_running = 0;
 		}
 		up->ier = 0;
 		serial_port_out(port, UART_IER, 0);
@@ -2685,7 +2723,7 @@ void serial8250_do_shutdown(struct uart_port *port)
 	synchronize_irq(port->irq);
 
 	if (up->dma)
-		serial8250_release_dma(up);
+		serial8250_release_dma(up, keep_rx);
 
 	serial8250_em485_finish_shutdown(up);
 
@@ -3043,7 +3081,7 @@ static void serial8250_set_ier(struct uart_port *port, struct ktermios *termios)
 	if (up->capabilities & UART_CAP_RTOIE)
 		up->ier |= UART_IER_RTOIE;
 
-	serial_port_out(port, UART_IER, up->ier);
+	serial8250_out_IER(up, up->ier);
 }
 
 static void serial8250_set_efr(struct uart_port *port, struct ktermios *termios)

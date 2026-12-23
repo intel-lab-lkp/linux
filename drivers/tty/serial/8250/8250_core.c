@@ -869,7 +869,7 @@ static void serial_8250_overrun_backoff_work(struct work_struct *work)
 	up->overrun_retry_ms = 0;
 	if (err || up->rpm_suspended)
 		return;
-	serial_out(up, UART_IER, up->ier);
+	serial8250_out_IER(up, up->ier);
 }
 
 static void serial8250_reset_slot(struct uart_8250_port *uart)
@@ -979,7 +979,7 @@ static int __serial8250_register_8250_port(struct uart_8250_port *uart,
 	uart->port.rs485_rx_during_tx_gpio = NULL;
 	uart->rs485_start_tx	= up->rs485_start_tx;
 	uart->rs485_stop_tx	= up->rs485_stop_tx;
-	uart->lsr_save_mask	= up->lsr_save_mask;
+	uart->lsr_save_mask	= up->lsr_save_mask ?: LSR_SAVE_FLAGS;
 	uart->dma		= up->dma;
 
 	uart_set_cons_flow_enabled(&uart->port, uart_cons_flow_enabled(&up->port) | cons_flow);
@@ -1078,9 +1078,6 @@ static int __serial8250_register_8250_port(struct uart_8250_port *uart,
 			(unsigned long long)uart->port.mapbase,
 			uart->port.irq);
 	}
-
-	if (!uart->lsr_save_mask)
-		uart->lsr_save_mask = LSR_SAVE_FLAGS;	/* Use default LSR mask */
 
 	return 0;
 }

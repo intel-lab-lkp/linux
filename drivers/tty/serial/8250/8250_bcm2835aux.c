@@ -94,7 +94,7 @@ static void bcm2835aux_enable_rx_irq(struct uart_port *port)
 	if (serial8250_rx_blocked(up))
 		return;
 	up->ier |= UART_IER_RLSI | UART_IER_RDI;
-	serial_out(up, UART_IER, up->ier);
+	serial8250_out_IER(up, up->ier);
 }
 
 static void bcm2835aux_set_autoflow(struct uart_port *port, tcflag_t cflag,

@@ -332,7 +332,7 @@ static void mxpcie8250_unthrottle(struct uart_port *port)
 	if (serial8250_rx_blocked(up))
 		return;
 	up->ier |= UART_IER_RLSI | UART_IER_RDI;
-	serial_out(up, UART_IER, up->ier);
+	serial8250_out_IER(up, up->ier);
 }
 
 static void mxpcie8250_rx_chars(struct uart_8250_port *up)
