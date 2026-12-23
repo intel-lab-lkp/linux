@@ -475,6 +475,10 @@ static ssize_t edt_ft5x06_setting_store(struct device *dev,
 		return -ENODEV;
 	}
 
+	if (tsdata->version == EDT_M06 && addr == WORK_REGISTER_REPORT_RATE &&
+	    (val < 3 || val > 14))
+		return -ERANGE;
+
 	if (addr != NO_REGISTER) {
 		error = regmap_write(tsdata->regmap, addr, val);
 		if (error) {
@@ -506,7 +510,7 @@ static EDT_ATTR(threshold, S_IWUSR | S_IRUGO, WORK_REGISTER_THRESHOLD,
 		M09_REGISTER_THRESHOLD, EV_REGISTER_THRESHOLD, 0, 255);
 /* m06: range 3 to 14, m12: range 1 to 255 */
 static EDT_ATTR(report_rate, S_IWUSR | S_IRUGO, WORK_REGISTER_REPORT_RATE,
-		M12_REGISTER_REPORT_RATE, NO_REGISTER, 0, 255);
+		M12_REGISTER_REPORT_RATE, NO_REGISTER, 1, 255);
 
 static ssize_t model_show(struct device *dev, struct device_attribute *attr,
 			  char *buf)
