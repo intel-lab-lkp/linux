@@ -320,7 +320,7 @@ static int cbs_enable_offload(struct net_device *dev, struct cbs_sched_data *q,
 	return 0;
 }
 
-static void cbs_set_port_rate(struct net_device *dev, struct cbs_sched_data *q)
+static s64 cbs_get_port_rate(struct net_device *dev)
 {
 	struct ethtool_link_ksettings ecmd;
 	int speed = SPEED_10;
@@ -337,10 +337,10 @@ static void cbs_set_port_rate(struct net_device *dev, struct cbs_sched_data *q)
 skip:
 	port_rate = (s64)speed * 1000 * BYTES_PER_KBIT;
 
-	atomic64_set(&q->port_rate, port_rate);
 	netdev_dbg(dev, "cbs: set %s's port_rate to: %lld, linkspeed: %d\n",
-		   dev->name, (long long)atomic64_read(&q->port_rate),
-		   speed);
+		   dev->name, (long long)port_rate, speed);
+
+	return port_rate;
 }
 
 static int cbs_dev_notifier(struct notifier_block *nb, unsigned long event,
@@ -350,6 +350,7 @@ static int cbs_dev_notifier(struct notifier_block *nb, unsigned long event,
 	struct cbs_sched_data *q;
 	struct net_device *qdev;
 	bool found = false;
+	s64 port_rate;
 
 	ASSERT_RTNL();
 
@@ -366,8 +367,17 @@ static int cbs_dev_notifier(struct notifier_block *nb, unsigned long event,
 	}
 	spin_unlock(&cbs_list_lock);
 
-	if (found)
-		cbs_set_port_rate(dev, q);
+	if (!found)
+		return NOTIFY_DONE;
+
+	port_rate = cbs_get_port_rate(dev);
+
+	spin_lock(&cbs_list_lock);
+	list_for_each_entry(q, &cbs_list, cbs_list) {
+		if (qdisc_dev(q->qdisc) == dev)
+			atomic64_set(&q->port_rate, port_rate);
+	}
+	spin_unlock(&cbs_list_lock);
 
 	return NOTIFY_DONE;
 }
@@ -394,7 +404,7 @@ static int cbs_change(struct Qdisc *sch, struct nlattr *opt,
 	qopt = nla_data(tb[TCA_CBS_PARMS]);
 
 	if (!qopt->offload) {
-		cbs_set_port_rate(dev, q);
+		atomic64_set(&q->port_rate, cbs_get_port_rate(dev));
 		cbs_disable_offload(dev, q);
 	} else {
 		err = cbs_enable_offload(dev, q, qopt, extack);
