@@ -2212,6 +2212,25 @@ static int tcmu_configure_device(struct se_device *dev)
 	size_t data_size;
 	int ret = 0;
 
+	/*
+	 * If a previous configure attempt failed while userspace still held a
+	 * mapping, defer re-enabling until all VMAs have been released.
+	 */
+	if (kref_read(&udev->kref) > 1)
+		return -EBUSY;
+
+	/*
+	 * Pair with the release semantics of kref_put() in tcmu_vma_close()
+	 * before freeing buffers kept alive from a prior failed configure.
+	 */
+	smp_acquire__after_ctrl_dep();
+	vfree(udev->mb_addr);
+	udev->mb_addr = NULL;
+	mutex_lock(&udev->cmdr_lock);
+	bitmap_free(udev->data_bitmap);
+	udev->data_bitmap = NULL;
+	mutex_unlock(&udev->cmdr_lock);
+
 	ret = tcmu_update_uio_info(udev);
 	if (ret)
 		return ret;
@@ -2304,14 +2323,28 @@ static int tcmu_configure_device(struct se_device *dev)
 	return 0;
 
 err_netlink:
-	kref_put(&udev->kref, tcmu_dev_kref_release);
 	uio_unregister_device(&udev->uio_info);
+	mutex_lock(&udev->cmdr_lock);
+	udev->inode = NULL;
+	mutex_unlock(&udev->cmdr_lock);
+	clear_bit(TCMU_DEV_BIT_OPEN, &udev->flags);
+	kref_put(&udev->kref, tcmu_dev_kref_release);
+	/*
+	 * Userspace may still hold an mmap VMA referencing udev->mb_addr.
+	 * Keep the ring buffer and metadata alive until the last VMA closes
+	 * (freed via tcmu_dev_kref_release() or on a subsequent configure).
+	 */
+	if (kref_read(&udev->kref) > 1)
+		return ret;
+	smp_acquire__after_ctrl_dep();
 err_register:
 	vfree(udev->mb_addr);
 	udev->mb_addr = NULL;
 err_vzalloc:
+	mutex_lock(&udev->cmdr_lock);
 	bitmap_free(udev->data_bitmap);
 	udev->data_bitmap = NULL;
+	mutex_unlock(&udev->cmdr_lock);
 err_bitmap_alloc:
 	kfree(info->name);
 	info->name = NULL;
