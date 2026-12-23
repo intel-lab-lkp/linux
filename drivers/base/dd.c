@@ -98,6 +98,18 @@ static void deferred_probe_work_func(struct work_struct *work)
 	 */
 	mutex_lock(&deferred_probe_mutex);
 	while (!list_empty(&deferred_probe_active_list)) {
+		/*
+		 * While probing is blocked for a system sleep transition, a
+		 * probe would only be deferred again, and moving the device to
+		 * the end of dpm_list would take it, its children and its
+		 * consumers off the list the PM core has them on at that
+		 * point, so that they would not be resumed. Leave the devices
+		 * on the active list: device_unblock_probing() triggers this
+		 * work again.
+		 */
+		if (defer_all_probes)
+			break;
+
 		private = list_first_entry(&deferred_probe_active_list,
 					typeof(*dev->p), deferred_probe);
 		dev = private->device;
