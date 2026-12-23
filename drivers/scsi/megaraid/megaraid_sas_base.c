@@ -8069,6 +8069,19 @@ skip_firing_dcmds:
 	if (instance->msix_vectors)
 		pci_free_irq_vectors(instance->pdev);
 
+	/*
+	 * Tear down debugfs before freeing the DMA/driver memory it
+	 * exposes. megasas_debugfs_raidmap_open() stashes a raw pointer to
+	 * fusion->ld_drv_map[] in file->private_data; freeing that memory
+	 * first (further down, via the ld_drv_map/ld_map loop and
+	 * megasas_free_ctrl_mem()) while the debugfs file can still be
+	 * opened or is already open lets a concurrent read() on
+	 * raidmap_dump race a use-after-free. debugfs_remove_recursive()
+	 * blocks until in-progress fops on the file return, so removing it
+	 * first closes that window.
+	 */
+	megasas_destroy_debugfs(instance);
+
 	if (instance->adapter_type >= VENTURA_SERIES) {
 		for (i = 0; i < MAX_LOGICAL_DRIVES_EXT; ++i)
 			kfree(fusion->stream_detect_by_ld[i]);
@@ -8126,8 +8139,6 @@ skip_firing_dcmds:
 	megasas_free_ctrl_dma_buffers(instance);
 
 	megasas_free_ctrl_mem(instance);
-
-	megasas_destroy_debugfs(instance);
 
 	scsi_host_put(host);
 
