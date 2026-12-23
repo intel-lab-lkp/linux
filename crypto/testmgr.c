@@ -4621,28 +4621,10 @@ static const struct alg_test_desc alg_test_descs[] = {
 			.cipher = __VECS(sm4_tv_template)
 		}
 	}, {
-		.alg = "ecb(tea)",
-		.test = alg_test_skcipher,
-		.suite = {
-			.cipher = __VECS(tea_tv_template)
-		}
-	}, {
 		.alg = "ecb(twofish)",
 		.test = alg_test_skcipher,
 		.suite = {
 			.cipher = __VECS(tf_tv_template)
-		}
-	}, {
-		.alg = "ecb(xeta)",
-		.test = alg_test_skcipher,
-		.suite = {
-			.cipher = __VECS(xeta_tv_template)
-		}
-	}, {
-		.alg = "ecb(xtea)",
-		.test = alg_test_skcipher,
-		.suite = {
-			.cipher = __VECS(xtea_tv_template)
 		}
 	}, {
 #if IS_ENABLED(CONFIG_CRYPTO_PAES_S390)

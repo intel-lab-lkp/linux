@@ -1593,14 +1593,6 @@ static int do_test(const char *alg, u32 type, u32 mask, int m, u32 num_mb)
 		ret = min(ret, tcrypt_test("crc32c"));
 		break;
 
-	case 19:
-		ret = min(ret, tcrypt_test("ecb(tea)"));
-		break;
-
-	case 20:
-		ret = min(ret, tcrypt_test("ecb(xtea)"));
-		break;
-
 	case 22:
 		ret = min(ret, tcrypt_test("wp512"));
 		break;
@@ -1611,10 +1603,6 @@ static int do_test(const char *alg, u32 type, u32 mask, int m, u32 num_mb)
 
 	case 24:
 		ret = min(ret, tcrypt_test("wp256"));
-		break;
-
-	case 30:
-		ret = min(ret, tcrypt_test("ecb(xeta)"));
 		break;
 
 	case 32:
