@@ -427,7 +427,7 @@ static const struct at91_adc_reg_layout sama7g5_layout = {
 		.type = IIO_TEMP,					\
 		.channel = num,						\
 		.address =  addr,					\
-		.scan_index = num,					\
+		.scan_index = -1,					\
 		.info_mask_separate = BIT(IIO_CHAN_INFO_PROCESSED),	\
 		.info_mask_shared_by_all =				\
 				BIT(IIO_CHAN_INFO_PROCESSED) |		\
@@ -773,6 +773,18 @@ at91_adc_chan_get(struct iio_dev *indio_dev, int chan)
 static inline int at91_adc_fwnode_xlate(struct iio_dev *indio_dev,
 					const struct fwnode_reference_args *iiospec)
 {
+	/*
+	 * The temperature channel cannot be captured in buffered mode, so it
+	 * has scan_index -1 and at91_adc_chan_xlate() cannot find it. Device
+	 * trees refer to it by its channel number (e.g. <&adc 31> for
+	 * AT91_SAMA7G5_ADC_TEMP_CHANNEL), so match it on that instead.
+	 */
+	for (unsigned int i = 0; i < indio_dev->num_channels; i++) {
+		if (indio_dev->channels[i].type == IIO_TEMP &&
+		    indio_dev->channels[i].channel == iiospec->args[0])
+			return i;
+	}
+
 	return at91_adc_chan_xlate(indio_dev, iiospec->args[0]);
 }
 
