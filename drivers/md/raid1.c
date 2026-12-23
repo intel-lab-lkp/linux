@@ -1405,13 +1405,20 @@ err_handle:
 	raid_end_bio_io(r1_bio);
 }
 
-static void wait_blocked_rdev(struct mddev *mddev, struct bio *bio)
+static bool wait_blocked_rdev(struct mddev *mddev, struct bio *bio,
+			      sector_t sector)
 {
 	struct r1conf *conf = mddev->private;
-	int disks = conf->raid_disks * 2;
-	int i;
+	bool waited = false;
+	int disks, i;
 
 retry:
+	/*
+	 * The barrier is released while waiting for a blocked rdev, and
+	 * conf->mirrors[] can be reallocated by a concurrent reshape of a
+	 * clustered array, read conf->raid_disks again for each retry.
+	 */
+	disks = conf->raid_disks * 2;
 	for (i = 0; i < disks; i++) {
 		struct md_rdev *rdev = conf->mirrors[i].rdev;
 
@@ -1428,10 +1435,20 @@ retry:
 			mddev_add_trace_msg(rdev->mddev, "raid1 wait rdev %d blocked",
 					    rdev->raid_disk);
 			atomic_inc(&rdev->nr_pending);
+			/*
+			 * Release the barrier while waiting for the rdev to
+			 * be unblocked, so that raid1d can freeze the array,
+			 * then update the superblock to unblock the rdev.
+			 */
+			allow_barrier(conf, sector);
 			md_wait_for_blocked_rdev(rdev, rdev->mddev);
+			wait_barrier(conf, sector);
+			waited = true;
 			goto retry;
 		}
 	}
+
+	return waited;
 }
 
 static void raid1_start_write_behind(struct mddev *mddev, struct r1bio *r1_bio,
@@ -1471,6 +1488,7 @@ static bool raid1_write_request(struct mddev *mddev, struct bio *bio,
 	bool is_discard = op_is_discard(bio->bi_opf);
 	sector_t sector = bio->bi_iter.bi_sector;
 
+retry:
 	if (mddev_is_clustered(mddev) &&
 	    mddev->cluster_ops->area_resyncing(mddev, WRITE, sector,
 					       bio_end_sector(bio))) {
@@ -1487,7 +1505,17 @@ static bool raid1_write_request(struct mddev *mddev, struct bio *bio,
 	 */
 	wait_barrier(conf, sector);
 
-	wait_blocked_rdev(mddev, bio);
+	if (wait_blocked_rdev(mddev, bio, sector)) {
+		/*
+		 * The barrier was released while waiting for the blocked
+		 * rdev, a remote node might start resyncing the range of
+		 * this bio in the meantime. Retry from the beginning, so
+		 * that the bio is checked against the resyncing area
+		 * again.
+		 */
+		allow_barrier(conf, sector);
+		goto retry;
+	}
 
 	r1_bio = alloc_r1bio(mddev, bio);
 	r1_bio->sectors = max_sectors;
