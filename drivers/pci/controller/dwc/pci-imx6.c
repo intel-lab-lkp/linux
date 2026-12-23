@@ -155,6 +155,7 @@ struct imx_pcie_drvdata {
 	int (*select_ref_clk_src)(struct imx_pcie *pcie);
 	int (*init_phy)(struct imx_pcie *pcie);
 	int (*enable_ref_clk)(struct imx_pcie *pcie, bool enable);
+	int (*pre_clk_enable)(struct imx_pcie *pcie, bool enable);
 	int (*core_reset)(struct imx_pcie *pcie, bool assert);
 	int (*wait_pll_lock)(struct imx_pcie *pcie);
 	void (*clr_clkreq_override)(struct imx_pcie *pcie);
@@ -833,6 +834,18 @@ static int imx95_pcie_enable_ref_clk(struct imx_pcie *imx_pcie, bool enable)
 	return 0;
 }
 
+static int imx95_pcie_pre_clk_enable(struct imx_pcie *imx_pcie, bool enable)
+{
+	int r = 0;
+
+	if (enable)
+		r = clk_bulk_prepare_enable(imx_pcie->num_clks, imx_pcie->clks);
+	else
+		clk_bulk_disable_unprepare(imx_pcie->num_clks, imx_pcie->clks);
+
+	return r;
+}
+
 static void imx8mm_pcie_clr_clkreq_override(struct imx_pcie *imx_pcie)
 {
 	imx8mm_pcie_clkreq_override(imx_pcie, false);
@@ -1464,6 +1477,14 @@ static int imx_pcie_host_init(struct dw_pcie_rp *pp)
 		pp->bridge->disable_device = imx_pcie_disable_device;
 	}
 
+	if (imx_pcie->drvdata->pre_clk_enable) {
+		ret = imx_pcie->drvdata->pre_clk_enable(imx_pcie, true);
+		if (ret) {
+			dev_err(dev, "Failed to pre_enable PCIe CLK\n");
+			goto err_pwrctrl_power_off;
+		}
+	}
+
 	if (imx_pcie->drvdata->select_ref_clk_src)
 		imx_pcie->drvdata->select_ref_clk_src(imx_pcie);
 
@@ -1474,10 +1495,24 @@ static int imx_pcie_host_init(struct dw_pcie_rp *pp)
 
 	imx_pcie_configure_type(imx_pcie);
 
-	ret = imx_pcie_clk_enable(imx_pcie);
-	if (ret) {
-		dev_err(dev, "unable to enable pcie clocks: %d\n", ret);
-		goto err_pwrctrl_power_off;
+	if (imx_pcie->drvdata->pre_clk_enable) {
+		if (imx_pcie->drvdata->enable_ref_clk) {
+			ret = imx_pcie->drvdata->enable_ref_clk(imx_pcie, true);
+			if (ret) {
+				dev_err(dev, "Failed to enable PCIe REFCLK\n");
+				imx_pcie->drvdata->pre_clk_enable(imx_pcie, false);
+				goto err_pwrctrl_power_off;
+			}
+
+			/* allow the clocks to stabilize */
+			usleep_range(200, 500);
+		}
+	} else {
+		ret = imx_pcie_clk_enable(imx_pcie);
+		if (ret) {
+			dev_err(dev, "unable to enable pcie clocks: %d\n", ret);
+			goto err_pwrctrl_power_off;
+		}
 	}
 
 	if (imx_pcie->phy) {
@@ -1527,7 +1562,13 @@ err_phy_off:
 err_phy_exit:
 	phy_exit(imx_pcie->phy);
 err_clk_disable:
-	imx_pcie_clk_disable(imx_pcie);
+	if (imx_pcie->drvdata->pre_clk_enable) {
+		if (imx_pcie->drvdata->enable_ref_clk)
+			imx_pcie->drvdata->enable_ref_clk(imx_pcie, false);
+		imx_pcie->drvdata->pre_clk_enable(imx_pcie, false);
+	} else {
+		imx_pcie_clk_disable(imx_pcie);
+	}
 err_pwrctrl_power_off:
 	if (!pp->skip_pwrctrl_off)
 		pci_pwrctrl_power_off_devices(dev);
@@ -1548,7 +1589,13 @@ static void imx_pcie_host_exit(struct dw_pcie_rp *pp)
 			dev_err(pci->dev, "unable to power off PHY\n");
 		phy_exit(imx_pcie->phy);
 	}
-	imx_pcie_clk_disable(imx_pcie);
+	if (imx_pcie->drvdata->pre_clk_enable) {
+		if (imx_pcie->drvdata->enable_ref_clk)
+			imx_pcie->drvdata->enable_ref_clk(imx_pcie, false);
+		imx_pcie->drvdata->pre_clk_enable(imx_pcie, false);
+	} else {
+		imx_pcie_clk_disable(imx_pcie);
+	}
 
 	if (!pci->pp.skip_pwrctrl_off)
 		pci_pwrctrl_power_off_devices(pci->dev);
@@ -2217,6 +2264,7 @@ static const struct imx_pcie_drvdata drvdata[] = {
 		.select_ref_clk_src = imx95_pcie_select_ref_clk_src,
 		.wait_pll_lock = imx95_pcie_wait_for_phy_pll_lock,
 		.enable_ref_clk = imx95_pcie_enable_ref_clk,
+		.pre_clk_enable = imx95_pcie_pre_clk_enable,
 		.clr_clkreq_override = imx95_pcie_clr_clkreq_override,
 	},
 	[IMX8MQ_EP] = {
@@ -2276,6 +2324,7 @@ static const struct imx_pcie_drvdata drvdata[] = {
 		.wait_pll_lock = imx95_pcie_wait_for_phy_pll_lock,
 		.epc_features = &imx95_pcie_epc_features,
 		.enable_ref_clk = imx95_pcie_enable_ref_clk,
+		.pre_clk_enable = imx95_pcie_pre_clk_enable,
 		.mode = DW_PCIE_EP_TYPE,
 	},
 };
