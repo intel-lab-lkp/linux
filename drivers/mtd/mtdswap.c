@@ -1148,6 +1148,14 @@ static int mtdswap_discard(struct mtd_blktrans_dev *dev, unsigned long first,
 
 	d->discard_count++;
 
+	if (header) {
+		/* Skip the emulated header page, as reads and writes do. */
+		if (first)
+			first--;
+		else if (nr_pages)
+			nr_pages--;
+	}
+
 	for (page = first; page < first + nr_pages; page++) {
 		mapped = d->page_data[page];
 		if (mapped <= BLOCK_MAX) {
