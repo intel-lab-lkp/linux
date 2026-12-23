@@ -11658,6 +11658,7 @@ static int ixgbe_probe(struct pci_dev *pdev, const struct pci_device_id *ent)
 	adapter = ixgbe_allocate_devlink(&pdev->dev);
 	if (IS_ERR(adapter)) {
 		err = PTR_ERR(adapter);
+		adapter = NULL;
 		goto err_devlink;
 	}
 
@@ -12114,8 +12115,8 @@ err_ioremap:
 	free_netdev(netdev);
 err_alloc_etherdev:
 	devlink_free(adapter->devlink);
-	pci_release_mem_regions(pdev);
 err_devlink:
+	pci_release_mem_regions(pdev);
 err_pci_reg:
 err_dma:
 	if (!adapter || disable_dev)
