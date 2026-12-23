@@ -15,6 +15,7 @@
 #endif
 
 #define NUM_THREAD_SPAWN 128
+#define THREAD_STACK_SIZE (256 * 1024)
 
 /* Size of the mostly unpopulated mapping the sparse coredump test maps. */
 #define SPARSE_MAPPING_SIZE (256 * 1024 * 1024)

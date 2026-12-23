@@ -54,16 +54,29 @@ void *do_nothing(void *arg)
 	return NULL;
 }
 
-void crashing_child(void)
+static void spawn_threads(void)
 {
+	pthread_attr_t attr;
 	pthread_t thread;
 	int i;
 
+	/*
+	 * The default stack size of 8 MB is quite large when spawning a ton of
+	 * threads. Use a smaller value.
+	 */
+	pthread_attr_init(&attr);
+	pthread_attr_setstacksize(&attr, THREAD_STACK_SIZE);
 	for (i = 0; i < NUM_THREAD_SPAWN; ++i)
-		pthread_create(&thread, NULL, do_nothing, NULL);
+		pthread_create(&thread, &attr, do_nothing, NULL);
+	pthread_attr_destroy(&attr);
+}
+
+void crashing_child(void)
+{
+	spawn_threads();
 
 	/* crash on purpose */
-	i = *(volatile int *)NULL;
+	(void)*(volatile int *)NULL;
 }
 
 void crashing_child_sparse(size_t size)
@@ -1273,10 +1286,8 @@ static void *crashing_thread(void *arg)
 void crashing_child_thread(void)
 {
 	pthread_t thread;
-	int i;
 
-	for (i = 0; i < NUM_THREAD_SPAWN; ++i)
-		pthread_create(&thread, NULL, do_nothing, NULL);
+	spawn_threads();
 
 	/* crash from a non-leader thread */
 	pthread_create(&thread, NULL, crashing_thread, NULL);
