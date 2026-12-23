@@ -79,7 +79,7 @@ megasas_debugfs_raidmap_open(struct inode *inode, struct file *file)
 static int
 megasas_debugfs_release(struct inode *inode, struct file *file)
 {
-	struct megasas_debug_buffer *debug = file->private_data;
+	struct megasas_debugfs_buffer *debug = file->private_data;
 
 	if (!debug)
 		return 0;
