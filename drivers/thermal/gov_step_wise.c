@@ -34,6 +34,8 @@ static unsigned long get_target_state(struct thermal_instance *instance,
 {
 	struct thermal_cooling_device *cdev = instance->cdev;
 	unsigned long cur_state;
+	int clr_thrsh;
+	int temp = instance->tz->temperature;
 
 	/*
 	 * We keep this instance the way it is by default.
@@ -50,6 +52,7 @@ static unsigned long get_target_state(struct thermal_instance *instance,
 		return THERMAL_NO_TARGET;
 	}
 
+	clr_thrsh = instance->trip->temperature - instance->trip->hysteresis;
 	if (throttle) {
 		if (trend == THERMAL_TREND_RAISING)
 			return clamp(cur_state + 1, instance->lower, instance->upper);
@@ -68,7 +71,7 @@ static unsigned long get_target_state(struct thermal_instance *instance,
 				     min(instance->lower + 1, instance->upper),
 				     instance->upper);
 		}
-	} else if (trend == THERMAL_TREND_DROPPING) {
+	} else if (trend == THERMAL_TREND_DROPPING && temp < clr_thrsh) {
 		/*
 		 * If 'throttle' is false, no mitigation is necessary and
 		 * passive polling is already deactivated, so clear this
