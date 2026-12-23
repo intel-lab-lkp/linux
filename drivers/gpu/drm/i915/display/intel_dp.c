@@ -6178,7 +6178,8 @@ intel_dp_update_dfp(struct intel_dp *intel_dp,
 	intel_dp->dfp.max_tmds_clock =
 		drm_dp_downstream_max_tmds_clock(intel_dp->dpcd,
 						 intel_dp->downstream_ports,
-						 drm_edid);
+						 drm_edid,
+						 &intel_dp->desc);
 
 	intel_dp->dfp.pcon_max_frl_bw =
 		drm_dp_get_pcon_max_frl_bw(intel_dp->dpcd,

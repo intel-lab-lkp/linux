@@ -350,6 +350,7 @@ struct drm_dp_aux_msg {
 
 struct cec_adapter;
 struct drm_connector;
+struct drm_dp_desc;
 struct drm_edid;
 
 /**
@@ -729,7 +730,8 @@ int drm_dp_downstream_max_dotclock(const u8 dpcd[DP_RECEIVER_CAP_SIZE],
 				   const u8 port_cap[4]);
 int drm_dp_downstream_max_tmds_clock(const u8 dpcd[DP_RECEIVER_CAP_SIZE],
 				     const u8 port_cap[4],
-				     const struct drm_edid *drm_edid);
+				     const struct drm_edid *drm_edid,
+				     const struct drm_dp_desc *desc);
 int drm_dp_downstream_min_tmds_clock(const u8 dpcd[DP_RECEIVER_CAP_SIZE],
 				     const u8 port_cap[4],
 				     const struct drm_edid *drm_edid);
@@ -870,6 +872,13 @@ enum drm_dp_quirk {
 	 * specific DSC pixel throughput.
 	 */
 	DP_DPCD_QUIRK_DSC_THROUGHPUT_BPP_LIMIT,
+	/**
+	 * @DP_DPCD_QUIRK_DVI_DUAL_LINK:
+	 *
+	 * The branch device is a Dual-Link DVI adapter capable of 330 MHz TMDS
+	 * clock despite reporting 0 in its max TMDS clock DPCD capability byte.
+	 */
+	DP_DPCD_QUIRK_DVI_DUAL_LINK,
 };
 
 /**

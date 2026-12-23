@@ -1338,13 +1338,15 @@ EXPORT_SYMBOL(drm_dp_downstream_max_dotclock);
  * @dpcd: DisplayPort configuration data
  * @port_cap: port capabilities
  * @drm_edid: EDID
+ * @desc: Device descriptor filled by drm_dp_read_desc()
  *
  * Returns: HDMI/DVI downstream facing port max TMDS clock in kHz on success,
  * or 0 if max TMDS clock not defined
  */
 int drm_dp_downstream_max_tmds_clock(const u8 dpcd[DP_RECEIVER_CAP_SIZE],
 				     const u8 port_cap[4],
-				     const struct drm_edid *drm_edid)
+				     const struct drm_edid *drm_edid,
+				     const struct drm_dp_desc *desc)
 {
 	if (!drm_dp_is_branch(dpcd))
 		return 0;
@@ -1390,6 +1392,8 @@ int drm_dp_downstream_max_tmds_clock(const u8 dpcd[DP_RECEIVER_CAP_SIZE],
 	case DP_DS_PORT_TYPE_DVI:
 		if ((dpcd[DP_DOWNSTREAMPORT_PRESENT] & DP_DETAILED_CAP_INFO_AVAILABLE) == 0)
 			return 165000;
+		if (desc && drm_dp_has_quirk(desc, DP_DPCD_QUIRK_DVI_DUAL_LINK))
+			return 330000;
 		/* FIXME what to do about DVI dual link? */
 		return port_cap[1] * 2500;
 	default:
@@ -1675,6 +1679,7 @@ void drm_dp_downstream_debug(struct seq_file *m,
 {
 	bool detailed_cap_info = dpcd[DP_DOWNSTREAMPORT_PRESENT] &
 				 DP_DETAILED_CAP_INFO_AVAILABLE;
+	struct drm_dp_desc desc;
 	int clk;
 	int bpc;
 	char id[7];
@@ -1733,7 +1738,10 @@ void drm_dp_downstream_debug(struct seq_file *m,
 		if (clk > 0)
 			seq_printf(m, "\t\tMax dot clock: %d kHz\n", clk);
 
-		clk = drm_dp_downstream_max_tmds_clock(dpcd, port_cap, drm_edid);
+		if (drm_dp_read_desc(aux, &desc, true))
+			memset(&desc, 0, sizeof(desc));
+
+		clk = drm_dp_downstream_max_tmds_clock(dpcd, port_cap, drm_edid, &desc);
 		if (clk > 0)
 			seq_printf(m, "\t\tMax TMDS clock: %d kHz\n", clk);
 
@@ -2559,6 +2567,9 @@ static const struct dpcd_quirk dpcd_quirk_list[] = {
 	{ OUI(0x90, 0xCC, 0x24), DEVICE_ID('S', 'Y', 'N', 'A', 0x53, 0x22), true, BIT(DP_DPCD_QUIRK_DSC_THROUGHPUT_BPP_LIMIT) },
 	{ OUI(0x90, 0xCC, 0x24), DEVICE_ID('S', 'Y', 'N', 'A', 0x53, 0x31), true, BIT(DP_DPCD_QUIRK_DSC_THROUGHPUT_BPP_LIMIT) },
 	{ OUI(0x90, 0xCC, 0x24), DEVICE_ID('S', 'Y', 'N', 'A', 0x53, 0x33), true, BIT(DP_DPCD_QUIRK_DSC_THROUGHPUT_BPP_LIMIT) },
+	/* Apple Mini DisplayPort to Dual-Link DVI Adapter (A1306) leaves max TMDS clock 0 */
+	{ OUI(0x00, 0x10, 0xfa), DEVICE_ID('m', '2', 'D', 'V', 'I', 'a'), true,
+	  BIT(DP_DPCD_QUIRK_DVI_DUAL_LINK) },
 };
 
 #undef OUI
