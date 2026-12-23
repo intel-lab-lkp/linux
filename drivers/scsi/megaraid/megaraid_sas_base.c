@@ -3704,7 +3704,8 @@ megasas_complete_cmd(struct megasas_instance *instance, struct megasas_cmd *cmd,
 				memset(cmd->scmd->sense_buffer, 0,
 				       SCSI_SENSE_BUFFERSIZE);
 				memcpy(cmd->scmd->sense_buffer, cmd->sense,
-				       hdr->sense_len);
+				       min_t(u8, READ_ONCE(hdr->sense_len),
+					     SCSI_SENSE_BUFFERSIZE));
 			}
 
 			break;
