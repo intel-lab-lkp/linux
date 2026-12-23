@@ -250,6 +250,11 @@ static __always_inline void kvm_write_guest_pstate(u64 pstate)
 	write_sysreg_el2(pstate, SYS_SPSR);
 }
 
+static __always_inline unsigned long *vcpu_sp(const struct kvm_vcpu *vcpu)
+{
+	return (unsigned long *)&vcpu->arch.ctxt.regs.sp;
+}
+
 static __always_inline bool vcpu_mode_is_32bit(const struct kvm_vcpu *vcpu)
 {
 	return !!(*vcpu_cpsr(vcpu) & PSR_MODE32_BIT);

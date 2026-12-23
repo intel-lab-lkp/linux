@@ -20,6 +20,11 @@ int kvm_pvm_emulate_sysreg(struct kvm_vcpu *vcpu, u32 insn)
 
 	sysreg = (u32)aarch64_insn_decode_immediate(AARCH64_INSN_IMM_16,
 						    insn) << 5;
+
+	/* MSR (immediate) to SPSel uses only CRm[0]. */
+	if ((sysreg & ~(CRm_mask << CRm_shift)) == SYS_SPSel_EL0)
+		sysreg &= ~(GENMASK(3, 1) << CRm_shift);
+
 	rt = aarch64_insn_decode_register(AARCH64_INSN_REGTYPE_RT, insn);
 	esr = ESR_ELx_IL | (ESR_ELx_EC_SYS64 << ESR_ELx_EC_SHIFT) |
 	      sysreg_to_esr_sys64_iss(sysreg) |
