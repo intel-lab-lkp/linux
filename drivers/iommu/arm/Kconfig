@@ -54,6 +54,7 @@ config ARM_SMMU_QCOM
 	def_tristate y
 	depends on ARCH_QCOM
 	select QCOM_SCM
+	select IOMMU_IO_PGTABLE_ARMV7S if ARM
 	help
 	  When running on a Qualcomm platform that has the custom variant
 	  of the ARM SMMU, this needs to be built into the SMMU driver.
