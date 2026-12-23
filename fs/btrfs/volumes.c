@@ -7249,6 +7249,40 @@ static void map_blocks_raid56_write(struct btrfs_chunk_map *map,
 	io_geom->stripe_offset = 0;
 }
 
+/*
+ * Check if a RAID56 read should be rebuilt right away, because the device with
+ * the data stripe is missing.
+ */
+static bool raid56_need_rebuild(const struct btrfs_chunk_map *map,
+				const struct btrfs_io_geometry *io_geom)
+{
+	const int data_stripes = nr_data_stripes(map);
+	const struct btrfs_device *dev;
+	u32 stripe_index;
+
+	if (io_geom->op != BTRFS_MAP_READ)
+		return false;
+
+	/* The caller wants a specific mirror. */
+	if (io_geom->mirror_num)
+		return false;
+
+	/*
+	 * A tree block is always rebuilt as a whole, nothing to gain. Also skip
+	 * mixed block groups, as they can contain tree blocks.
+	 */
+	if ((map->type & BTRFS_BLOCK_GROUP_TYPE_MASK) != BTRFS_BLOCK_GROUP_DATA)
+		return false;
+
+	/* The same rotation as in map_blocks_raid56_read(). */
+	stripe_index = io_geom->stripe_nr / data_stripes +
+		       io_geom->stripe_nr % data_stripes;
+	dev = map->stripes[stripe_index % map->num_stripes].dev;
+
+	/* A device removed at runtime is marked missing, but keeps its bdev. */
+	return !dev->bdev || test_bit(BTRFS_DEV_STATE_MISSING, &dev->dev_state);
+}
+
 static void map_blocks_raid56_read(struct btrfs_chunk_map *map,
 				   struct btrfs_io_geometry *io_geom)
 {
@@ -7324,6 +7358,8 @@ int btrfs_map_block(struct btrfs_fs_info *fs_info, enum btrfs_map_op op,
 	struct btrfs_dev_replace *dev_replace = &fs_info->dev_replace;
 	bool dev_replace_is_ongoing = false;
 	bool commit_root_locked = false;
+	bool rebuild_missing = false;
+	bool remapped = false;
 	u16 num_alloc_stripes;
 	u64 max_len;
 
@@ -7353,6 +7389,7 @@ int btrfs_map_block(struct btrfs_fs_info *fs_info, enum btrfs_map_op op,
 				return PTR_ERR(map);
 
 			logical = new_logical;
+			remapped = true;
 		}
 	}
 
@@ -7408,6 +7445,10 @@ int btrfs_map_block(struct btrfs_fs_info *fs_info, enum btrfs_map_op op,
 		break;
 	case BTRFS_BLOCK_GROUP_RAID5:
 	case BTRFS_BLOCK_GROUP_RAID6:
+		/* The bio of a remapped read still has the old logical. */
+		rebuild_missing = !remapped && raid56_need_rebuild(map, &io_geom);
+		if (rebuild_missing)
+			io_geom.mirror_num = 2;
 		if (op != BTRFS_MAP_READ || io_geom.mirror_num > 1)
 			map_blocks_raid56_write(map, &io_geom, logical, length);
 		else
@@ -7528,7 +7569,11 @@ int btrfs_map_block(struct btrfs_fs_info *fs_info, enum btrfs_map_op op,
 	*bioc_ret = bioc;
 	bioc->num_stripes = io_geom.num_stripes;
 	bioc->max_errors = io_geom.max_errors;
-	bioc->mirror_num = io_geom.mirror_num;
+	/*
+	 * Report the rebuild for a missing device as mirror 1. If it fails, the
+	 * repair code still tries all other mirrors for each block.
+	 */
+	bioc->mirror_num = rebuild_missing ? 1 : io_geom.mirror_num;
 
 out:
 	if (dev_replace_is_ongoing && dev_replace->replace_task != current) {
