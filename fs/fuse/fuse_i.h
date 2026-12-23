@@ -1339,10 +1339,16 @@ void fuse_file_release(struct inode *inode, struct fuse_file *ff,
 /* backing.c */
 #ifdef CONFIG_FUSE_PASSTHROUGH
 void fuse_backing_put(struct fuse_backing *fb);
+bool fuse_backing_has_dead_dax(struct fuse_backing *fb);
 #else
 
 static inline void fuse_backing_put(struct fuse_backing *fb)
 {
+}
+
+static inline bool fuse_backing_has_dead_dax(struct fuse_backing *fb)
+{
+	return false;
 }
 #endif
 

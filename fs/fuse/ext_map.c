@@ -327,6 +327,38 @@ bool fuse_ext_map_is_dax(struct fuse_backing *fb)
 	return fb->extents[0].backing->type == FUSE_BACKING_DAXDEV;
 }
 
+bool fuse_backing_has_dead_dax(struct fuse_backing *fb)
+{
+	unsigned int i;
+	bool dead = false;
+	int id;
+
+	if (!fb)
+		return false;
+
+	id = dax_read_lock();
+	switch (fb->type) {
+	case FUSE_BACKING_DAXDEV:
+		dead = !dax_alive(fb->dax_dev);
+		break;
+	case FUSE_BACKING_EXTMAP:
+		for (i = 0; i < fb->nr_extents; i++) {
+			struct fuse_backing *ext_fb = fb->extents[i].backing;
+
+			if (!dax_alive(ext_fb->dax_dev)) {
+				dead = true;
+				break;
+			}
+		}
+		break;
+	default:
+		break;
+	}
+	dax_read_unlock(id);
+
+	return dead;
+}
+
 int fuse_ext_map_populate(struct fuse_conn *fc, struct fuse_notify_backing_map_out *arg,
 			  struct fuse_extent *ext)
 {
