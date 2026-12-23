@@ -2217,6 +2217,7 @@ __latent_entropy struct task_struct *copy_process(
 	seqcount_init(&p->vtime.seqcount);
 	p->vtime.starttime = 0;
 	p->vtime.state = VTIME_INACTIVE;
+	p->vtime.utime = p->vtime.stime = p->vtime.gtime = 0;
 #endif
 
 #ifdef CONFIG_IO_URING
