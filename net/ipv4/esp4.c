@@ -884,8 +884,15 @@ static int esp_input(struct xfrm_state *x, struct sk_buff *skb)
 			nfrags = 1;
 
 			goto skip_cow;
-		} else if (!skb_has_frag_list(skb) &&
-			   !skb_has_shared_frag(skb)) {
+		}
+
+		/* An uncloned skb can still share its page fragments, so never
+		 * decrypt in them. Large packets get single pages, to not
+		 * depend on a high order allocation.
+		 */
+		if (!skb_has_frag_list(skb) &&
+		    skb->len > SKB_WITH_OVERHEAD(PAGE_SIZE) &&
+		    !skb_copy_ubufs(skb, GFP_ATOMIC)) {
 			nfrags = skb_shinfo(skb)->nr_frags;
 			nfrags++;
 
