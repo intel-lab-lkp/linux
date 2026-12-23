@@ -1323,6 +1323,11 @@ int pci_power_up(struct pci_dev *dev)
 	 */
 	platform_pci_set_power_state(dev, PCI_D0);
 
+	if (pci_dev_is_disconnected(dev)) {
+		dev->current_state = PCI_D3cold;
+		return -EIO;
+	}
+
 	if (!dev->pm_cap) {
 		state = platform_pci_get_power_state(dev);
 		if (state == PCI_UNKNOWN)
@@ -1330,11 +1335,6 @@ int pci_power_up(struct pci_dev *dev)
 		else
 			dev->current_state = state;
 
-		return -EIO;
-	}
-
-	if (pci_dev_is_disconnected(dev)) {
-		dev->current_state = PCI_D3cold;
 		return -EIO;
 	}
 
