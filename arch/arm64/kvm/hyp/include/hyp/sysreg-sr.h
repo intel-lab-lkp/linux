@@ -56,6 +56,12 @@ static inline u64 ctxt_midr_el1(struct kvm_cpu_context *ctxt)
 
 static inline void __sysreg_save_common_state(struct kvm_cpu_context *ctxt)
 {
+	if (is_pvm_mode()) {
+		if (!ctxt_is_guest(ctxt))
+			ctxt_sys_reg(ctxt, MDSCR_EL1) = read_sysreg(mdscr_el1);
+		return;
+	}
+
 	*ctxt_mdscr_el1(ctxt)	= read_sysreg(mdscr_el1);
 
 	// POR_EL0 can affect uaccess, so must be saved/restored early.
@@ -199,6 +205,13 @@ static inline void __sysreg_save_el2_return_state(struct kvm_cpu_context *ctxt)
 
 static inline void __sysreg_restore_common_state(struct kvm_cpu_context *ctxt)
 {
+	if (is_pvm_mode()) {
+		/* Both guest modes run at EL0. Keep DCC accesses trapped. */
+		write_sysreg(ctxt_is_guest(ctxt) ? MDSCR_EL1_TDCC :
+			     ctxt_sys_reg(ctxt, MDSCR_EL1), mdscr_el1);
+		return;
+	}
+
 	write_sysreg(*ctxt_mdscr_el1(ctxt),  mdscr_el1);
 
 	// POR_EL0 can affect uaccess, so must be saved/restored early.
