@@ -7,6 +7,7 @@
  * Based on rcar_du_drv.c
  */
 
+#include <linux/component.h>
 #include <linux/dma-mapping.h>
 #include <linux/module.h>
 #include <linux/of.h>
@@ -14,10 +15,12 @@
 
 #include <drm/clients/drm_client_setup.h>
 #include <drm/drm_atomic_helper.h>
+#include <drm/drm_crtc.h>
 #include <drm/drm_drv.h>
 #include <drm/drm_fbdev_dma.h>
 #include <drm/drm_gem_dma_helper.h>
 #include <drm/drm_managed.h>
+#include <drm/drm_of.h>
 #include <drm/drm_print.h>
 #include <drm/drm_probe_helper.h>
 
@@ -165,6 +168,7 @@ static DEFINE_SIMPLE_DEV_PM_OPS(rzg2l_du_pm_ops,
 static int rzg2l_du_instance_init(struct device *dev, struct drm_device *ddev)
 {
 	struct rzg2l_du_device *rcdu;
+	int ret;
 
 	rcdu = drmm_kzalloc(ddev, sizeof(*rcdu), GFP_KERNEL);
 	if (!rcdu)
@@ -178,8 +182,27 @@ static int rzg2l_du_instance_init(struct device *dev, struct drm_device *ddev)
 	if (IS_ERR(rcdu->mmio))
 		return PTR_ERR(rcdu->mmio);
 
-	return rzg2l_du_modeset_init_du(rcdu);
+	rcdu->index = ddev->mode_config.num_crtc;
+
+	ret = rzg2l_du_modeset_init_du(rcdu);
+	if (ret < 0)
+		return ret;
+
+	if (WARN_ON(drm_crtc_index(&rcdu->crtcs[0].crtc) != rcdu->index))
+		return -EINVAL;
+
+	return 0;
 }
+
+static int rzg2l_du_instance_bind(struct device *dev, struct device *master,
+				  void *data)
+{
+	return rzg2l_du_instance_init(dev, data);
+}
+
+static const struct component_ops rzg2l_du_instance_ops = {
+	.bind = rzg2l_du_instance_bind,
+};
 
 /* -----------------------------------------------------------------------------
  * DRM device
@@ -189,7 +212,7 @@ struct rzg2l_du_drm {
 	struct drm_device ddev;
 };
 
-static int rzg2l_du_drm_init(struct device *dev)
+static int rzg2l_du_drm_init(struct device *dev, bool has_components)
 {
 	struct rzg2l_du_drm *rzgdrm;
 	struct drm_device *ddev;
@@ -209,6 +232,12 @@ static int rzg2l_du_drm_init(struct device *dev)
 	ret = rzg2l_du_instance_init(dev, ddev);
 	if (ret < 0)
 		goto error;
+
+	if (has_components) {
+		ret = component_bind_all(dev, ddev);
+		if (ret < 0)
+			goto error;
+	}
 
 	ret = rzg2l_du_modeset_init_finish(ddev);
 	if (ret < 0)
@@ -232,6 +261,8 @@ static int rzg2l_du_drm_init(struct device *dev)
 
 error_fini:
 	drm_kms_helper_poll_fini(ddev);
+	if (has_components)
+		component_unbind_all(dev, ddev);
 error:
 	/*
 	 * Don't use dev_err_probe(), as it would overwrite the probe deferral
@@ -243,13 +274,106 @@ error:
 	return ret;
 }
 
-static void rzg2l_du_drm_fini(struct device *dev)
+static void rzg2l_du_drm_fini(struct device *dev, bool has_components)
 {
 	struct drm_device *ddev = dev_get_drvdata(dev);
 
 	drm_dev_unregister(ddev);
 	drm_atomic_helper_shutdown(ddev);
 	drm_kms_helper_poll_fini(ddev);
+
+	if (has_components)
+		component_unbind_all(dev, ddev);
+
+	dev_set_drvdata(dev, NULL);
+}
+
+/* -----------------------------------------------------------------------------
+ * Component master
+ */
+
+static int rzg2l_du_master_bind(struct device *dev)
+{
+	return rzg2l_du_drm_init(dev, true);
+}
+
+static void rzg2l_du_master_unbind(struct device *dev)
+{
+	rzg2l_du_drm_fini(dev, true);
+}
+
+static const struct component_master_ops rzg2l_du_master_ops = {
+	.bind = rzg2l_du_master_bind,
+	.unbind = rzg2l_du_master_unbind,
+};
+
+static bool rzg2l_du_is_master(struct device *dev,
+			       struct component_match **match)
+{
+	const struct rzg2l_du_device_info *info = of_device_get_match_data(dev);
+	const struct of_device_id *of_id;
+	bool is_master = false;
+
+	/* first available matching DU instance is the master */
+	for_each_available_child_of_node_scoped(dev->of_node->parent, np) {
+		of_id = of_match_node(dev->driver->of_match_table, np);
+		if (!of_id || of_id->data != info)
+			continue;
+
+		if (!is_master) {
+			if (np != dev->of_node)
+				return false;
+
+			is_master = true;
+			if (!match)
+				break;
+
+			continue;
+		}
+
+		drm_of_component_match_add(dev, match, component_compare_of, np);
+		if (IS_ERR(*match))
+			break;
+	}
+
+	return is_master;
+}
+
+static int rzg2l_du_instance_probe(struct device *dev)
+{
+	const struct rzg2l_du_device_info *info = of_device_get_match_data(dev);
+	struct component_match *match = NULL;
+
+	if (!(info->features & RZG2L_DU_FEATURE_COMPONENT))
+		return rzg2l_du_drm_init(dev, false);
+
+	if (!rzg2l_du_is_master(dev, &match))
+		return component_add(dev, &rzg2l_du_instance_ops);
+
+	if (IS_ERR(match))
+		return PTR_ERR(match);
+
+	if (!match)
+		return rzg2l_du_drm_init(dev, false);
+
+	return component_master_add_with_match(dev, &rzg2l_du_master_ops, match);
+}
+
+static void rzg2l_du_instance_remove(struct device *dev)
+{
+	const struct rzg2l_du_device_info *info = of_device_get_match_data(dev);
+
+	if (info->features & RZG2L_DU_FEATURE_COMPONENT) {
+		if (!rzg2l_du_is_master(dev, NULL)) {
+			component_del(dev, &rzg2l_du_instance_ops);
+			return;
+		}
+
+		component_master_del(dev, &rzg2l_du_master_ops);
+	}
+
+	if (dev_get_drvdata(dev))
+		rzg2l_du_drm_fini(dev, false);
 }
 
 /* -----------------------------------------------------------------------------
@@ -258,7 +382,7 @@ static void rzg2l_du_drm_fini(struct device *dev)
 
 static void rzg2l_du_remove(struct platform_device *pdev)
 {
-	rzg2l_du_drm_fini(&pdev->dev);
+	rzg2l_du_instance_remove(&pdev->dev);
 }
 
 static void rzg2l_du_shutdown(struct platform_device *pdev)
@@ -277,7 +401,7 @@ static int rzg2l_du_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
-	return rzg2l_du_drm_init(&pdev->dev);
+	return rzg2l_du_instance_probe(&pdev->dev);
 }
 
 static struct platform_driver rzg2l_du_platform_driver = {

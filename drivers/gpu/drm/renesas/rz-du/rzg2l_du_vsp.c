@@ -324,7 +324,7 @@ int rzg2l_du_vsp_init(struct rzg2l_du_vsp *vsp, struct device_node *np,
 	 * VSP (supplier). The DU will be suspended before and resume after the
 	 * VSP.
 	 */
-	vsp->link = device_link_add(rcdu->dev, vsp->vsp, DL_FLAG_STATELESS);
+	vsp->link = device_link_add(rcdu->ddev->dev, vsp->vsp, DL_FLAG_STATELESS);
 	if (!vsp->link) {
 		dev_err(rcdu->dev, "Failed to create device link to VSP %s\n",
 			dev_name(vsp->vsp));
