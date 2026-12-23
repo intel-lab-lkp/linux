@@ -63,6 +63,8 @@
 	max-frequency = <200000000>;
 	mmc-hs200-1_8v;
 	mmc-hs400-1_8v;
+	mmc-ddr-1_8v;
+	cdns,ddr-read-dqs-delay = <96>;
 	no-sd;
 	no-sdio;
 	non-removable;
