@@ -75,4 +75,19 @@ config QCOM_QSEECOM_UEFISECAPP
 	  Select Y here to provide access to EFI variables on the aforementioned
 	  platforms.
 
+config QCOM_DUMP_TABLE
+	tristate "Qualcomm dump table support"
+	depends on QCOM_SCM
+	help
+	  Say Y or M here to let the kernel provide a dump table to the
+	  firmware. The table lists non-DDR state, such as CPU context, that
+	  the firmware captures into reserved memory when the system resets
+	  after a crash, so that it is included in the ramdump and can be
+	  analyzed offline.
+
+	  The regions are configured with the regions= module parameter, see
+	  Documentation/admin-guide/qcom-dump-table.rst.
+
+	  If unsure, say N.
+
 endmenu

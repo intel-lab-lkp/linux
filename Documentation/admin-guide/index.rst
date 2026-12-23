@@ -75,6 +75,7 @@ problems and bugs in particular.
    init
    kallsyms-lineinfo
    kdump/index
+   qcom-dump-table
    perf/index
    pstore-blk
    clearing-warn-once
