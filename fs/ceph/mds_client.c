@@ -1349,8 +1349,9 @@ static void __unregister_request(struct ceph_mds_client *mdsc,
 {
 	doutc(mdsc->fsc->client, "%p tid %lld\n", req, req->r_tid);
 
-	/* Never leave an unregistered request on an unsafe list! */
+	/* Never leave an unregistered request on an unsafe or wait list! */
 	list_del_init(&req->r_unsafe_item);
+	list_del_init(&req->r_wait);
 
 	if (req->r_tid == mdsc->oldest_tid) {
 		struct rb_node *p = rb_next(&req->r_node);
@@ -4093,6 +4094,24 @@ int ceph_mdsc_wait_request(struct ceph_mds_client *mdsc,
 	} else {
 		err = req->r_err;
 	}
+
+	/*
+	 * The waiter is about to drop its reference.  An aborted request
+	 * still parked on a wait list (killed here, or aborted by a
+	 * forward-seq overflow or by an interrupted file lock wait) is not
+	 * in flight to any MDS, and nothing would send it now: unregister
+	 * it, which also takes it off the wait list.
+	 *
+	 * A request in flight stays registered: its unsafe reply must
+	 * still put it on the session's unsafe list (for replay after an
+	 * MDS restart) and on the inodes' unsafe lists (which fsync waits
+	 * on), and the caps the MDS issued in its reply must still be
+	 * added.  Its safe reply, the session's teardown or umount
+	 * unregisters it.
+	 */
+	if (test_bit(CEPH_MDS_R_ABORTED, &req->r_req_flags) &&
+	    !list_empty(&req->r_wait))
+		__unregister_request(mdsc, req);
 
 	mutex_unlock(&mdsc->mutex);
 	return err;
