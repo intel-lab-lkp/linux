@@ -1282,6 +1282,7 @@ static int omap_8250_tx_dma(struct uart_8250_port *p)
 	struct omap8250_priv		*priv = p->port.private_data;
 	struct tty_port			*tport = &p->port.state->port;
 	struct scatterlist sg;
+	unsigned int count = UART_XMIT_SIZE;
 	int skip_byte = -1;
 	int ret;
 
@@ -1301,37 +1302,35 @@ static int omap_8250_tx_dma(struct uart_8250_port *p)
 		 * Let serial8250_tx_chars() finish a PIO retry, switch
 		 * RS-485 direction or release the TX runtime PM reference.
 		 */
-		if (dma->tx_err || p->em485 || (p->capabilities & UART_CAP_RPM)) {
-			ret = -EBUSY;
-			goto err;
-		}
+		if (dma->tx_err || p->em485 || (p->capabilities & UART_CAP_RPM))
+			goto retry_dma;
 		serial8250_clear_THRI(p);
 		return 0;
 	}
 
+	/*
+	 * With automatic CTS the FIFO may stop draining at any time. Fit
+	 * the whole transfer, including the kick, in the space available
+	 * now so that completion can apply a request to disable CTS.
+	 */
+	if ((priv->habit & OMAP_DMA_TX_KICK) || (priv->efr & UART_EFR_CTS)) {
+		unsigned int used = serial_in(p, UART_OMAP_TX_LVL);
+
+		if (used >= p->tx_loadsz)
+			goto retry_dma;
+		if (priv->efr & UART_EFR_CTS)
+			count = p->tx_loadsz - used;
+	}
+
 	if (priv->habit & OMAP_DMA_TX_KICK) {
 		unsigned char c;
-		u8 tx_lvl;
 
 		/*
-		 * We need to put the first byte into the FIFO in order to start
-		 * the DMA transfer. For transfers smaller than four bytes we
-		 * don't bother doing DMA at all. It seem not matter if there
-		 * are still bytes in the FIFO from the last transfer (in case
-		 * we got here directly from serial8250_tx_dma_callback()). Bytes
-		 * leaving the FIFO seem not to trigger the DMA transfer. It is
-		 * really the byte that we put into the FIFO.
-		 * If the FIFO is already full then we most likely got here from
-		 * serial8250_tx_dma_callback(). And this means the DMA engine
-		 * just completed its work. We don't have to wait the complete
-		 * 86us at 115200,8n1 but around 60us (not to mention lower
-		 * baudrates). So in that case we take the interrupt and try
-		 * again with an empty FIFO.
+		 * Writing the first byte triggers DMA. Wait for THRE if fewer than
+		 * four bytes fit in the FIFO, or use PIO for short writes.
 		 */
-		tx_lvl = serial_in(p, UART_OMAP_TX_LVL);
-		if (tx_lvl == p->tx_loadsz) {
-			ret = -EBUSY;
-			goto err;
+		if (count < 4) {
+			goto retry_dma;
 		}
 		if (kfifo_len(&tport->xmit_fifo) < 4) {
 			ret = -EINVAL;
@@ -1342,15 +1341,20 @@ static int omap_8250_tx_dma(struct uart_8250_port *p)
 			goto err;
 		}
 		skip_byte = c;
+		count--;
 	}
 
-	ret = serial8250_tx_dma_submit(p, &sg, 1, UART_XMIT_SIZE);
+	ret = serial8250_tx_dma_submit(p, &sg, 1, count);
 	if (ret)
 		goto err;
 
 	dma->tx_err = 0;
 	serial8250_clear_THRI(p);
 	goto out_skip;
+retry_dma:
+	/* No transfer was attempted; let a fresh THRE retry DMA, not PIO. */
+	dma->tx_err = 0;
+	return -EAGAIN;
 err:
 	dma->tx_err = 1;
 out_skip:
@@ -1469,6 +1473,8 @@ static int omap_8250_dma_handle_irq(struct uart_port *port)
 	}
 
 	serial8250_modem_status(up);
+	/* A CTS restart may have filled the FIFO after the earlier LSR read. */
+	status = serial_lsr_in(up);
 	/* RS-485 can leave THRI enabled until the shifter is empty. */
 	if ((status & UART_LSR_THRE) && (up->ier & UART_IER_THRI)) {
 		/* Give a failed DMA submission one full PIO refill before retry. */
@@ -1481,7 +1487,9 @@ static int omap_8250_dma_handle_irq(struct uart_port *port)
 			 * try again due to an earlier failure which
 			 * might have been resolved by now.
 			 */
-			if (omap_8250_tx_dma(up))
+			int ret = omap_8250_tx_dma(up);
+
+			if (ret && ret != -EAGAIN)
 				serial8250_tx_chars(up);
 		}
 	}
