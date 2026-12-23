@@ -3,6 +3,7 @@
 #define _MM_VMSCAN_H
 
 #include <linux/gfp_types.h>
+#include <linux/memcontrol.h>
 #include <linux/mm_inline.h>
 #include <linux/nodemask.h>
 #include <linux/swap.h>
@@ -115,6 +116,34 @@ struct scan_control {
 	/* for recording the reclaimed slab by now */
 	struct reclaim_state reclaim_state;
 };
+
+/*
+ * Named helpers for the recurring "is this a memcg reclaim or a global one"
+ * decisions, so callers do not have to open-code the mem_cgroup_disabled()
+ * and !memcg branches.
+ */
+static inline unsigned long reclaim_lruvec_page_state(const struct mem_cgroup *memcg,
+		struct pglist_data *pgdat, enum node_stat_item item)
+{
+	if (memcg)
+		return lruvec_page_state(mem_cgroup_lruvec(memcg, pgdat), item);
+	return node_page_state(pgdat, item);
+}
+
+static inline long reclaim_nr_swap_pages(const struct mem_cgroup *memcg)
+{
+	if (memcg)
+		return mem_cgroup_get_nr_swap_pages(memcg);
+	return get_nr_swap_pages();
+}
+
+static inline unsigned long lruvec_zone_lru_size(const struct lruvec *lruvec,
+		struct zone *zone, enum lru_list lru, int zone_idx)
+{
+	if (!mem_cgroup_disabled())
+		return mem_cgroup_get_zone_lru_size(lruvec, lru, zone_idx);
+	return zone_page_state(zone, NR_ZONE_LRU_BASE + lru);
+}
 
 #ifdef CONFIG_LRU_GEN
 /* Number of pages of @type in generation @seq below @max_zone */
