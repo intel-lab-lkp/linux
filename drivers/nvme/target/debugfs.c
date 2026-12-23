@@ -101,7 +101,7 @@ static ssize_t nvmet_ctrl_state_write(struct file *file, const char __user *buf,
 {
 	struct seq_file *m = file->private_data;
 	struct nvmet_ctrl *ctrl = m->private;
-	char reset[16];
+	char reset[16] = {};
 
 	if (count >= sizeof(reset))
 		return -EINVAL;
