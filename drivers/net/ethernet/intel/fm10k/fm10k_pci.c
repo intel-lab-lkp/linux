@@ -2216,6 +2216,7 @@ err_register:
 err_mbx_interrupt:
 	fm10k_clear_queueing_scheme(interface);
 err_sw_init:
+	fm10k_dbg_intfc_exit(interface);
 	if (interface->sw_addr)
 		iounmap(interface->sw_addr);
 	iounmap(interface->uc_addr);
