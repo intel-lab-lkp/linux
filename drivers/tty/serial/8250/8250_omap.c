@@ -956,8 +956,6 @@ static void omap_8250_shutdown(struct uart_port *port)
 		port->status &= ~UPSTAT_SYNC_FIFO;
 		if (accessible) {
 			serial_out(up, UART_OMAP_WER, 0);
-			if (priv->habit & UART_HAS_EFR2)
-				serial_out(up, UART_OMAP_EFR2, 0x0);
 			serial_out(up, UART_IER, 0);
 		} else {
 			up->lcr &= ~UART_LCR_SBC;
@@ -966,6 +964,7 @@ static void omap_8250_shutdown(struct uart_port *port)
 
 	/* Stop retries before synchronizing the IRQ; neither path can rearm it. */
 	cancel_delayed_work_sync(&priv->irq_resume_work);
+	/* An in-flight handler may still be using up->dma. */
 	disable_irq(port->irq);
 	scoped_guard(uart_port_lock_irqsave, port)
 		unmask = omap8250_take_irq_unmask_locked(priv, true);
@@ -973,6 +972,8 @@ static void omap_8250_shutdown(struct uart_port *port)
 	if (unmask)
 		enable_irq(port->irq);
 
+	if (accessible && (priv->habit & UART_HAS_EFR2))
+		serial_out(up, UART_OMAP_EFR2, 0x0);
 	/* Discarding RX bypasses the normal end-of-transfer unmask. */
 	if (accessible && (priv->habit & UART_HAS_RHR_IT_DIS))
 		serial_out(up, UART_OMAP_IER2, serial_in(up, UART_OMAP_IER2) &
@@ -1455,6 +1456,8 @@ static int omap_8250_dma_handle_irq(struct uart_port *port)
 	}
 
 	lockdep_assert_held_once(&port->lock);
+	if (up->dma->shutting_down)
+		return IRQ_HANDLED;
 
 	status = serial_port_in(port, UART_LSR);
 
