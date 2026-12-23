@@ -876,7 +876,7 @@
 
 		/* merged aop_config, tme_crash_dump, tme_log, uefi_log */
 		aop_config_merged_mem: aop-config-merged-region@81c80000 {
-			reg = <0 0x81c80000 0 0x74000>;
+			reg = <0 0x81c80000 0 0x78000>;
 			no-map;
 		};
 
