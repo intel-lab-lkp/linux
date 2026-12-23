@@ -335,7 +335,7 @@ int smb2_query_mf_symlink(const unsigned int xid,
 	u32 dlen;
 	int rc;
 
-	cifs_get_readable_path(tcon, full_path, &cfile);
+	cifs_get_readable_path(tcon, cifs_sb, full_path, &cfile);
 	*pbytes_read	= 0;
 again:
 	flags		= 0;

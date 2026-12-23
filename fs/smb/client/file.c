@@ -3445,8 +3445,8 @@ int cifs_get_writable_path(struct cifs_tcon *tcon, const char *name,
 }
 
 int
-cifs_get_readable_path(struct cifs_tcon *tcon, const char *name,
-		       struct cifsFileInfo **ret_file)
+cifs_get_readable_path(struct cifs_tcon *tcon, struct cifs_sb_info *cifs_sb,
+		       const char *name, struct cifsFileInfo **ret_file)
 {
 	struct cifsFileInfo *cfile;
 	void *page = alloc_dentry_path();
@@ -3456,7 +3456,17 @@ cifs_get_readable_path(struct cifs_tcon *tcon, const char *name,
 	spin_lock(&tcon->open_file_lock);
 	list_for_each_entry(cfile, &tcon->openFileList, tlist) {
 		struct cifsInodeInfo *cinode;
-		const char *full_path = build_path_from_dentry(cfile->dentry, page);
+		const char *full_path;
+
+		/*
+		 * tcon->openFileList is shared by all superblocks using this
+		 * tcon. Only use our own handles: cifs_kill_sb() of another
+		 * superblock does not wait for a reference taken here.
+		 */
+		if (CIFS_SB(cfile->dentry) != cifs_sb)
+			continue;
+
+		full_path = build_path_from_dentry(cfile->dentry, page);
 		if (IS_ERR(full_path)) {
 			spin_unlock(&tcon->open_file_lock);
 			free_dentry_path(page);
@@ -3466,9 +3476,9 @@ cifs_get_readable_path(struct cifs_tcon *tcon, const char *name,
 			continue;
 
 		cinode = CIFS_I(d_inode(cfile->dentry));
+		*ret_file = find_readable_file(cinode, FIND_ANY);
 		spin_unlock(&tcon->open_file_lock);
 		free_dentry_path(page);
-		*ret_file = find_readable_file(cinode, FIND_ANY);
 		return *ret_file ? 0 : -ENOENT;
 	}
 

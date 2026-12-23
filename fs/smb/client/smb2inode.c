@@ -919,7 +919,7 @@ int smb2_query_path_info(const unsigned int xid,
 	in_iov[1] = in_iov[0];
 	in_iov[2] = in_iov[0];
 
-	cifs_get_readable_path(tcon, full_path, &cfile);
+	cifs_get_readable_path(tcon, cifs_sb, full_path, &cfile);
 	oparms = CIFS_OPARMS(cifs_sb, tcon, full_path, FILE_READ_ATTRIBUTES,
 			     FILE_OPEN, create_options, ACL_NO_MODE);
 	rc = smb2_compound_op(xid, tcon, cifs_sb, full_path,
@@ -998,7 +998,7 @@ int smb2_query_path_info(const unsigned int xid,
 				     FILE_READ_EA | SYNCHRONIZE,
 				     FILE_OPEN, create_options |
 				     OPEN_REPARSE_POINT, ACL_NO_MODE);
-		cifs_get_readable_path(tcon, full_path, &cfile);
+		cifs_get_readable_path(tcon, cifs_sb, full_path, &cfile);
 		free_rsp_iov(out_iov, out_buftype, ARRAY_SIZE(out_iov));
 		rc = smb2_compound_op(xid, tcon, cifs_sb, full_path,
 				      &oparms, in_iov, cmds, num_cmds,
@@ -1480,7 +1480,7 @@ int smb2_query_reparse_point(const unsigned int xid,
 
 	cifs_dbg(FYI, "%s: path: %s\n", __func__, full_path);
 
-	cifs_get_readable_path(tcon, full_path, &cfile);
+	cifs_get_readable_path(tcon, cifs_sb, full_path, &cfile);
 	oparms = CIFS_OPARMS(cifs_sb, tcon, full_path,
 			     FILE_READ_ATTRIBUTES | FILE_READ_EA | SYNCHRONIZE,
 			     FILE_OPEN, OPEN_REPARSE_POINT, ACL_NO_MODE);

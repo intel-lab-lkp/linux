@@ -153,8 +153,8 @@ int cifs_get_writable_path(struct cifs_tcon *tcon, const char *name,
 struct cifsFileInfo *__find_readable_file(struct cifsInodeInfo *cifs_inode,
 					  unsigned int find_flags,
 					  unsigned int open_flags);
-int cifs_get_readable_path(struct cifs_tcon *tcon, const char *name,
-			   struct cifsFileInfo **ret_file);
+int cifs_get_readable_path(struct cifs_tcon *tcon, struct cifs_sb_info *cifs_sb,
+			   const char *name, struct cifsFileInfo **ret_file);
 int cifs_get_hardlink_path(struct cifs_tcon *tcon, struct inode *inode,
 			   struct file *file);
 int decode_negTokenInit(unsigned char *security_blob, int length,
