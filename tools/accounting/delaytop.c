@@ -109,6 +109,7 @@ struct psi_stats {
 	unsigned long long io_full_total;
 	double irq_full_avg10, irq_full_avg60, irq_full_avg300;
 	unsigned long long irq_full_total;
+	bool have_irq;
 };
 
 /* Task delay information structure */
@@ -654,7 +655,7 @@ static int read_psi_stats(void)
 		error_count++;
 	}
 
-	/* IRQ pressure (only full) */
+	/* The IRQ pressure file requires CONFIG_IRQ_TIME_ACCOUNTING. */
 	fp = fopen(PSI_IRQ_PATH, "r");
 	if (fp) {
 		while (fgets(line, sizeof(line), fp)) {
@@ -665,11 +666,13 @@ static int read_psi_stats(void)
 				if (ret != 4) {
 					fprintf(stderr, "Failed to parse IRQ full PSI data\n");
 					error_count++;
+				} else {
+					psi.have_irq = true;
 				}
 			}
 		}
 		fclose(fp);
-	} else {
+	} else if (errno != ENOENT) {
 		fprintf(stderr, "Warning: Failed to open %s\n", PSI_IRQ_PATH);
 		error_count++;
 	}
@@ -1101,12 +1104,13 @@ static void display_results(int psi_ret)
 			psi.io_some_avg60,
 			psi.io_some_avg300,
 			psi.io_some_total / 1000);
-		suc &= BOOL_FPRINT(out, PSI_LINE_FORMAT,
-			"IRQ full:",
-			psi.irq_full_avg10,
-			psi.irq_full_avg60,
-			psi.irq_full_avg300,
-			psi.irq_full_total / 1000);
+		if (psi.have_irq)
+			suc &= BOOL_FPRINT(out, PSI_LINE_FORMAT,
+					   "IRQ full:",
+					   psi.irq_full_avg10,
+					   psi.irq_full_avg60,
+					   psi.irq_full_avg300,
+					   psi.irq_full_total / 1000);
 	}
 
 	if (cfg.container_path) {
