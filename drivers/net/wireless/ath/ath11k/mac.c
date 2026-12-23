@@ -6517,12 +6517,14 @@ static int ath11k_mac_mgmt_tx(struct ath11k *ar, struct sk_buff *skb,
 /* On a vdev with Ethernet encapsulation the firmware marks an 802.11 frame it
  * queues itself, such as ARP, as an A-MSDU, and the receiver drops the frame.
  */
-static void ath11k_mac_tx_to_ethernet(struct sk_buff *skb)
+static void ath11k_mac_tx_to_ethernet(struct ieee80211_sta *sta,
+				      struct sk_buff *skb)
 {
 	struct ieee80211_tx_info *info = IEEE80211_SKB_CB(skb);
 	struct ieee80211_hdr *hdr = (struct ieee80211_hdr *)skb->data;
 	unsigned int hdrlen;
 	struct ethhdr eth;
+	bool use_4addr;
 
 	if (info->flags & IEEE80211_TX_CTL_HW_80211_ENCAP ||
 	    !(info->control.vif->offload_flags & IEEE80211_OFFLOAD_ENCAP_ENABLED) ||
@@ -6535,7 +6537,11 @@ static void ath11k_mac_tx_to_ethernet(struct sk_buff *skb)
 	     info->control.flags & IEEE80211_TX_CTRL_PORT_CTRL_PROTO))
 		return;
 
-	if (ieee80211_has_a4(hdr->frame_control))
+	/* The hardware builds the header the station is set up for */
+	use_4addr = sta && ath11k_sta_to_arsta(sta)->use_4addr_set;
+	if (ieee80211_has_a4(hdr->frame_control) != use_4addr ||
+	    (use_4addr && !(info->control.vif->offload_flags &
+			    IEEE80211_OFFLOAD_ENCAP_4ADDR)))
 		return;
 
 	hdrlen = ieee80211_hdrlen(hdr->frame_control);
@@ -6602,7 +6608,7 @@ static void ath11k_mac_op_tx(struct ieee80211_hw *hw,
 		ieee80211_free_txskb(hw, skb);
 		return;
 	}
-	ath11k_mac_tx_to_ethernet(skb);
+	ath11k_mac_tx_to_ethernet(control->sta, skb);
 
 	memset(skb_cb, 0, sizeof(*skb_cb));
 	skb_cb->vif = vif;
@@ -6980,6 +6986,10 @@ static void ath11k_mac_op_update_vif_offload(struct ieee80211_hw *hw,
 			    arvif->vdev_id, ret);
 		vif->offload_flags &= ~IEEE80211_OFFLOAD_ENCAP_ENABLED;
 	}
+
+	if (vif->offload_flags & IEEE80211_OFFLOAD_ENCAP_ENABLED &&
+	    ab->hw_params.htt_peer_map_v2)
+		vif->offload_flags |= IEEE80211_OFFLOAD_ENCAP_4ADDR;
 
 	param_id = WMI_VDEV_PARAM_RX_DECAP_TYPE;
 	if (vif->offload_flags & IEEE80211_OFFLOAD_DECAP_ENABLED)

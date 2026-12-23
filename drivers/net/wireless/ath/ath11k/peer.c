@@ -453,6 +453,9 @@ int ath11k_peer_create(struct ath11k *ar, struct ath11k_vif *arvif,
 
 		/* set HTT extension valid bit to 0 by default */
 		arsta->tcl_metadata &= ~HTT_TCL_META_DATA_VALID_HTT;
+
+		arsta->ast_hash = peer->ast_hash;
+		arsta->ast_idx = peer->hw_peer_id;
 	}
 
 	ar->num_peers++;

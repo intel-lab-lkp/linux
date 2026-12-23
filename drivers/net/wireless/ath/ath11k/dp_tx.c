@@ -139,6 +139,7 @@ int ath11k_dp_tx(struct ath11k *ar, struct ath11k_vif *arvif,
 	u8 ring_map = 0;
 	bool tcl_ring_retry;
 	bool sw_encrypted;
+	bool eth_4addr;
 
 	if (unlikely(test_bit(ATH11K_FLAG_CRASH_FLUSH, &ar->ab->dev_flags)))
 		return -ESHUTDOWN;
@@ -148,6 +149,8 @@ int ath11k_dp_tx(struct ath11k *ar, struct ath11k_vif *arvif,
 		return -EOPNOTSUPP;
 
 	sw_encrypted = ath11k_dp_tx_is_sw_encrypted(ab, skb);
+	eth_4addr = info->flags & IEEE80211_TX_CTL_HW_80211_ENCAP &&
+		    arsta && arsta->use_4addr_set;
 
 	pool_id = skb_get_queue_mapping(skb) & (ATH11K_HW_MAX_QUEUES - 1);
 
@@ -186,9 +189,12 @@ tcl_ring_sel:
 		     FIELD_PREP(DP_TX_DESC_ID_POOL_ID, pool_id);
 	ti.encap_type = ath11k_dp_tx_get_encap_type(arvif, skb);
 
-	if (ieee80211_has_a4(hdr->frame_control) &&
-	    is_multicast_ether_addr(hdr->addr3) && arsta &&
-	    arsta->use_4addr_set) {
+	if (eth_4addr) {
+		ti.meta_data_flags = arsta->tcl_metadata;
+	} else if (!(info->flags & IEEE80211_TX_CTL_HW_80211_ENCAP) &&
+		   ieee80211_has_a4(hdr->frame_control) &&
+		   is_multicast_ether_addr(hdr->addr3) && arsta &&
+		   arsta->use_4addr_set) {
 		ti.meta_data_flags = arsta->tcl_metadata;
 		ti.flags0 |= FIELD_PREP(HAL_TCL_DATA_CMD_INFO1_TO_FW, 1);
 	} else {
@@ -208,13 +214,21 @@ tcl_ring_sel:
 	}
 
 	ti.addr_search_flags = arvif->hal_addr_search_flags;
-	ti.search_type = arvif->search_type;
 	ti.type = HAL_TCL_DESC_TYPE_BUFFER;
 	ti.pkt_offset = 0;
 	ti.lmac_id = ar->lmac_id;
-	ti.bss_ast_hash = arvif->ast_hash;
-	ti.bss_ast_idx = arvif->ast_idx;
 	ti.dscp_tid_tbl_idx = 0;
+
+	if (eth_4addr) {
+		/* The destination address is not the one of the station */
+		ti.search_type = HAL_TX_ADDR_SEARCH_INDEX;
+		ti.bss_ast_hash = arsta->ast_hash;
+		ti.bss_ast_idx = arsta->ast_idx;
+	} else {
+		ti.search_type = arvif->search_type;
+		ti.bss_ast_hash = arvif->ast_hash;
+		ti.bss_ast_idx = arvif->ast_idx;
+	}
 
 	if (likely(skb->ip_summed == CHECKSUM_PARTIAL &&
 		   ti.encap_type != HAL_TCL_ENCAP_TYPE_RAW)) {
