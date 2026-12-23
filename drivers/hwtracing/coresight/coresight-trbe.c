@@ -718,6 +718,21 @@ static enum trbe_fault_action trbe_get_fault_act(u64 trbsr)
 		goto out_fatal;
 	}
 
+	/*
+	 * If the Security state selected by the effective value of
+	 * SCR_EL3.{NSE, NS} differs from the owning Security state,
+	 * TRBE may stop trace collection with IRQ=1, S=1, EC=0 and
+	 * BSC=0 (Arm ARM DDI 0487 M.b, D6.11, rule R_RRCNN).
+	 *
+	 * In this case, BSC_NOT_STOPPED indicates "access not allowed".
+	 * Check this condition before handling a wrap.
+	 */
+	if (is_trbe_irq(trbsr) && !is_trbe_running(trbsr) &&
+	    ec == TRBSR_EL1_EC_OTHER && bsc == TRBSR_EL1_BSC_NOT_STOPPED) {
+		err_str = "Trace buffer access not allowed";
+		goto out_fatal;
+	}
+
 	if (is_trbe_wrap(trbsr))
 		return TRBE_FAULT_ACT_WRAP;
 
