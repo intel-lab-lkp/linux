@@ -2250,7 +2250,8 @@ retry:
 			len = cake_advance_shaper(q, b, skb,
 						  now, true);
 			WRITE_ONCE(flow->deficit, flow->deficit - len);
-			b->tin_deficit -= len;
+			if (!q->rate_ns)
+				b->tin_deficit -= len;
 		}
 		WRITE_ONCE(flow->dropped, flow->dropped + 1);
 		WRITE_ONCE(b->tin_dropped, b->tin_dropped + 1);
@@ -2277,7 +2278,8 @@ retry:
 
 	len = cake_advance_shaper(q, b, skb, now, false);
 	WRITE_ONCE(flow->deficit, flow->deficit - len);
-	b->tin_deficit -= len;
+	if (!q->rate_ns)
+		b->tin_deficit -= len;
 
 	if (ktime_after(q->time_next_packet, now) && sch->q.qlen) {
 		u64 next = min(ktime_to_ns(q->time_next_packet),
