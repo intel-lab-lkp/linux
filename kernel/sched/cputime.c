@@ -1001,6 +1001,23 @@ void vtime_task_switch_generic(struct task_struct *prev)
 		__vtime_account_idle(vtime);
 	else
 		__vtime_account_kernel(prev, vtime);
+
+	if (unlikely(READ_ONCE(prev->__state) == TASK_DEAD)) {
+		if (vtime->utime) {
+			account_user_time(prev, vtime->utime);
+			vtime->utime = 0;
+		}
+		if (vtime->stime) {
+			account_system_index_time(prev, vtime->stime,
+						  CPUTIME_SYSTEM);
+			vtime->stime = 0;
+		}
+		if (vtime->gtime) {
+			account_guest_time(prev, vtime->gtime);
+			vtime->gtime = 0;
+		}
+	}
+
 	vtime->state = VTIME_INACTIVE;
 	vtime->cpu = -1;
 	write_seqcount_end(&vtime->seqcount);
