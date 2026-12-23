@@ -113,7 +113,11 @@ static void ili9225_fb_dirty(struct iosys_map *src, struct drm_framebuffer *fb,
 	if (!dbi->dc || !full || swap ||
 	    fb->format->format == DRM_FORMAT_XRGB8888) {
 		tr = dbidev->tx_buf;
+		ret = drm_gem_fb_begin_cpu_access(fb, DMA_FROM_DEVICE);
+		if (ret)
+			goto err_msg;
 		ret = mipi_dbi_buf_copy(tr, src, fb, rect, swap, fmtcnv_state);
+		drm_gem_fb_end_cpu_access(fb, DMA_FROM_DEVICE);
 		if (ret)
 			goto err_msg;
 	} else {
