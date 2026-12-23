@@ -1816,7 +1816,7 @@ static int rproc_boot_recovery(struct rproc *rproc)
 	ret = request_firmware(&firmware_p, rproc->firmware, dev);
 	if (ret < 0) {
 		dev_err(dev, "request_firmware failed: %d\n", ret);
-		return ret;
+		goto clean_up_resources;
 	}
 
 	/* boot the remote processor up again */
@@ -1824,6 +1824,23 @@ static int rproc_boot_recovery(struct rproc *rproc)
 
 	release_firmware(firmware_p);
 
+	if (ret < 0)
+		goto clean_up_resources;
+
+	return 0;
+
+clean_up_resources:
+	/*
+	 * The remote processor is already stopped, so clean up
+	 * all acquired resources.
+	 */
+	rproc_resource_cleanup(rproc);
+	/* release HW resources if needed */
+	rproc_unprepare_device(rproc);
+	rproc_disable_iommu(rproc);
+	kfree(rproc->cached_table);
+	rproc->cached_table = NULL;
+	rproc->table_ptr = NULL;
 	return ret;
 }
 
@@ -1863,6 +1880,21 @@ int rproc_trigger_recovery(struct rproc *rproc)
 		ret = rproc_attach_recovery(rproc);
 	else
 		ret = rproc_boot_recovery(rproc);
+
+	if (ret) {
+		dev_err(dev, "failed to recover %s: %d\n", rproc->name, ret);
+
+		/*
+		 * If the remote processor is offline or detached, neither
+		 * rproc_shutdown() nor rproc_detach() can release its power
+		 * count, so reset it to 0 to allow booting it again.  If it
+		 * is still crashed, keep the count so users can stop or
+		 * recover it.
+		 */
+		if (rproc->state == RPROC_OFFLINE ||
+		    rproc->state == RPROC_DETACHED)
+			atomic_set(&rproc->power, 0);
+	}
 
 unlock_mutex:
 	mutex_unlock(&rproc->lock);
