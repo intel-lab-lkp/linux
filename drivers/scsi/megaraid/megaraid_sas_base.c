@@ -2560,6 +2560,17 @@ static int megasas_get_ld_vf_affiliation_12(struct megasas_instance *instance,
 	}
 
 	if (!initial) {
+		if (new_affiliation->size > (MAX_LOGICAL_DRIVES + 1) *
+					    sizeof(struct MR_LD_VF_AFFILIATION) ||
+		    new_affiliation->ldCount > MAX_LOGICAL_DRIVES) {
+			dev_warn_ratelimited(&instance->pdev->dev,
+					     "SR-IOV: Invalid LD/VF affiliation (size %u, ldCount %u) for scsi%d\n",
+					     new_affiliation->size,
+					     new_affiliation->ldCount,
+					     instance->host->host_no);
+			retval = 1;
+			goto out;
+		}
 		if (!new_affiliation->ldCount) {
 			dev_warn(&instance->pdev->dev, "SR-IOV: Got new LD/VF "
 			       "affiliation for passive path for scsi%d\n",
@@ -2627,10 +2638,16 @@ static int megasas_get_ld_vf_affiliation_12(struct megasas_instance *instance,
 	}
 out:
 	if (doscan) {
+		u32 buf_sz = (MAX_LOGICAL_DRIVES + 1) *
+			     sizeof(struct MR_LD_VF_AFFILIATION);
+
 		dev_warn(&instance->pdev->dev, "SR-IOV: Got new LD/VF "
 		       "affiliation for scsi%d\n", instance->host->host_no);
+		/* new_affiliation->size was validated against buf_sz above */
 		memcpy(instance->vf_affiliation, new_affiliation,
 		       new_affiliation->size);
+		memset((u8 *)instance->vf_affiliation + new_affiliation->size,
+		       0, buf_sz - new_affiliation->size);
 		retval = 1;
 	}
 
