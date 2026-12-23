@@ -460,6 +460,10 @@ static void set_io_from_upio(struct uart_port *p)
 		break;
 #endif
 	case UPIO_AU:
+		if (!p->serial_in)
+			p->serial_in = no_serial_in;
+		if (!p->serial_out)
+			p->serial_out = no_serial_out;
 		break;
 	default:
 		WARN(p->iotype != UPIO_PORT || p->iobase,
@@ -2414,11 +2418,50 @@ int serial8250_do_startup(struct uart_port *port)
 }
 EXPORT_SYMBOL_GPL(serial8250_do_startup);
 
+void serial8250_console_tty_busy(struct uart_8250_port *up, bool busy)
+{
+	struct console *cons = NULL;
+
+	if (!IS_ENABLED(CONFIG_SERIAL_8250_CONSOLE))
+		return;
+
+	/* A suspend shutdown is temporary. Keep the tty and its retry. */
+	if (!busy && READ_ONCE(up->port.suspended))
+		return;
+
+	console_list_lock();
+	/* Startup after setserial must not undo a concurrent removal. */
+	if (busy && up->port.console_gate == UART_CONSOLE_UNCONFIGURED &&
+	    up->port.type != PORT_UNKNOWN)
+		up->port.console_gate = UART_CONSOLE_READY;
+	up->console_tty_busy = busy;
+	if (!busy && !up->console_suspending && up->port.console_retry &&
+	    up->port.console_gate == UART_CONSOLE_READY &&
+	    up->port.cons && !console_is_registered_locked(up->port.cons))
+		cons = up->port.cons;
+	if (!busy && !up->console_suspending &&
+	    up->port.console_gate != UART_CONSOLE_RECONFIGURING)
+		up->port.console_retry = false;
+	console_list_unlock();
+	if (cons)
+		uart_retry_console(&up->port, cons);
+}
+EXPORT_SYMBOL_GPL(serial8250_console_tty_busy);
+
 static int serial8250_startup(struct uart_port *port)
 {
+	struct uart_8250_port *up = up_to_u8250p(port);
+	int ret;
+
+	/* A shared console may be registered by a sibling during startup. */
+	serial8250_console_tty_busy(up, true);
 	if (port->startup)
-		return port->startup(port);
-	return serial8250_do_startup(port);
+		ret = port->startup(port);
+	else
+		ret = serial8250_do_startup(port);
+	if (ret)
+		serial8250_console_tty_busy(up, false);
+	return ret;
 }
 
 void serial8250_do_shutdown(struct uart_port *port)
@@ -2487,10 +2530,14 @@ EXPORT_SYMBOL_GPL(serial8250_do_shutdown);
 
 static void serial8250_shutdown(struct uart_port *port)
 {
+	struct uart_8250_port *up = up_to_u8250p(port);
+
 	if (port->shutdown)
 		port->shutdown(port);
 	else
 		serial8250_do_shutdown(port);
+
+	serial8250_console_tty_busy(up, false);
 }
 
 static void serial8250_flush_buffer(struct uart_port *port)
@@ -3610,20 +3657,28 @@ int serial8250_console_setup(struct uart_port *port, char *options, bool probe)
 	up->console_msr_work_allow = true;
 	up->console_msr_work = IRQ_WORK_INIT_LAZY(console_msr_handler);
 
+	if (port->dev) {
+		ret = pm_runtime_get_sync(port->dev);
+		if (ret < 0 && pm_runtime_enabled(port->dev)) {
+			pm_runtime_put_noidle(port->dev);
+			return ret;
+		}
+	}
+
 	if (options)
 		uart_parse_options(options, &baud, &parity, &bits, &flow);
 	else if (probe)
 		baud = probe_baud(port);
 
 	ret = uart_set_options(port, port->cons, baud, parity, bits, flow);
-	if (ret)
+	if (ret) {
+		if (port->dev)
+			pm_runtime_put(port->dev);
 		return ret;
+	}
 
 	/* Track user-specified console flow control. */
 	uart_set_cons_flow_enabled(port, flow == 'r');
-
-	if (port->dev)
-		pm_runtime_get_sync(port->dev);
 
 	return 0;
 }

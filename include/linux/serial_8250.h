@@ -164,6 +164,8 @@ struct uart_8250_port {
 	struct irq_work		console_msr_work;
 
 	struct uart_8250_dma	*dma;
+	bool			console_tty_busy;	/* exclude late console during TTY use */
+	bool			console_suspending;	/* exclude console during suspend */
 	const struct uart_8250_ops *ops;
 
 	/* 8250 specific callbacks */

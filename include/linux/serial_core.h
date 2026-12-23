@@ -572,6 +572,16 @@ struct uart_port {
 
 	bool			hw_stopped;		/* sw-assisted CTS flow state */
 	bool			cons_flow;		/* user specified console flow control */
+	bool			console_attach_explicit; /* sysfs request, console_list_lock */
+	bool			console_retry;		/* retry attach, console_list_lock */
+	bool			console_pm_off;		/* port powered off, console_list_lock */
+	/* Console selection under console_list_lock(). */
+	enum {
+		UART_CONSOLE_READY,
+		UART_CONSOLE_REPLACING,		/* slot removal or replacement */
+		UART_CONSOLE_RECONFIGURING,	/* TIOCSSERIAL / TIOCSERCONFIG */
+		UART_CONSOLE_UNCONFIGURED,	/* published ISA placeholder */
+	} console_gate;
 	unsigned int		mctrl;			/* current modem ctrl settings */
 	unsigned int		frame_time;		/* frame timing in ns */
 	unsigned int		type;			/* port type */
@@ -1124,6 +1134,7 @@ void uart_parse_options(const char *options, int *baud, int *parity, int *bits,
 			int *flow);
 int uart_set_options(struct uart_port *port, struct console *co, int baud,
 		     int parity, int bits, int flow);
+void uart_retry_console(struct uart_port *uport, struct console *cons);
 struct tty_driver *uart_console_device(struct console *co, int *index);
 struct uart_port *uart_console_port(struct console *co);
 void uart_console_write(struct uart_port *port, const char *s,

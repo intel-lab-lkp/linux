@@ -40,6 +40,7 @@
  * This is used to lock changes in serial line configuration.
  */
 static DEFINE_MUTEX(port_mutex);
+static DEFINE_MUTEX(uart_console_register_mutex);
 
 /*
  * lockdep: port->lock is initialized in two places, but we
@@ -56,6 +57,8 @@ static struct lock_class_key port_lock_key;
 
 static void uart_change_pm(struct uart_state *state,
 			   enum uart_pm_state pm_state);
+static void uart_shutdown_if_idle(struct uart_state *state,
+				  struct tty_struct *tty);
 
 static void uart_port_shutdown(struct tty_port *port);
 
@@ -853,6 +856,52 @@ static int uart_get_info_user(struct tty_struct *tty,
 	return uart_get_info(port, ss) < 0 ? -EIO : 0;
 }
 
+static struct uart_port *uart_block_console_reconfig(struct uart_port *uport)
+{
+	struct uart_port *gated = NULL;
+
+	console_list_lock();
+	if (!uart_console_registered_locked(uport) &&
+	    uport->console_gate != UART_CONSOLE_REPLACING) {
+		uport->console_gate = UART_CONSOLE_RECONFIGURING;
+		gated = uport;
+	}
+	console_list_unlock();
+
+	return gated;
+}
+
+static void uart_restore_console_gate(struct uart_port *uport)
+{
+	struct console *cons = NULL;
+
+	if (!uport)
+		return;
+
+	console_list_lock();
+	if (uport->console_gate == UART_CONSOLE_RECONFIGURING) {
+		if (uport->type == PORT_UNKNOWN) {
+			uport->console_gate = UART_CONSOLE_UNCONFIGURED;
+			uport->console_retry = false;
+		} else {
+			uport->console_gate = UART_CONSOLE_READY;
+			if (!tty_port_initialized(&uport->state->port)) {
+				if (uport->console_retry &&
+				    !READ_ONCE(uport->suspended) &&
+				    uport->cons &&
+				    !console_is_registered_locked(uport->cons))
+					cons = uport->cons;
+				uport->console_retry = false;
+			}
+		}
+	}
+	console_list_unlock();
+	if (cons)
+		uart_retry_console(uport, cons);
+}
+DEFINE_FREE(uart_console_gate, struct uart_port *,
+	    uart_restore_console_gate(_T))
+
 static int uart_change_port(struct uart_port *uport,
 			    const struct serial_struct *new_info,
 			    unsigned long new_port)
@@ -909,6 +958,7 @@ static int uart_set_info(struct tty_struct *tty, struct tty_port *port,
 			 struct uart_state *state,
 			 struct serial_struct *new_info)
 {
+	struct uart_port *gated __free(uart_console_gate) = NULL;
 	struct uart_port *uport = uart_port_check(state);
 	unsigned long new_port;
 	unsigned int old_custom_divisor, close_delay, closing_wait;
@@ -1001,6 +1051,7 @@ static int uart_set_info(struct tty_struct *tty, struct tty_port *port,
 		if (tty_port_users(port) > 1)
 			return -EBUSY;
 
+		gated = uart_block_console_reconfig(uport);
 		/*
 		 * We need to shutdown the serial port at the old
 		 * port/type/irq combination.
@@ -1184,6 +1235,9 @@ static int uart_do_autoconfig(struct tty_struct *tty, struct uart_state *state)
 
 		if (tty_port_users(port) != 1)
 			return -EBUSY;
+
+		struct uart_port *gated __free(uart_console_gate) =
+			uart_block_console_reconfig(uport);
 
 		uart_shutdown(tty, state);
 
@@ -1763,7 +1817,17 @@ static void uart_close(struct tty_struct *tty, struct file *filp)
 
 	pr_debug("uart_close(%d) called\n", tty->index);
 
+	scoped_guard(mutex, &state->port.mutex) {
+		struct uart_port *uport = uart_port_check(state);
+
+		if (uport)
+			state->port.console = uart_console_registered(uport);
+	}
+
 	tty_port_close(tty->port, tty, filp);
+
+	scoped_guard(mutex, &state->port.mutex)
+		uart_shutdown_if_idle(state, tty);
 }
 
 static void uart_tty_port_shutdown(struct tty_port *port)
@@ -1793,7 +1857,38 @@ static void uart_tty_port_shutdown(struct tty_port *port)
 
 	uart_free_xmit_buf(port);
 
-	uart_change_pm(state, UART_PM_STATE_OFF);
+	if (!uart_console_registered(uport))
+		uart_change_pm(state, UART_PM_STATE_OFF);
+}
+
+static void uart_shutdown_if_idle(struct uart_state *state,
+				  struct tty_struct *tty)
+{
+	struct tty_port *port = &state->port;
+	struct uart_port *uport = uart_port_check(state);
+	bool idle;
+
+	lockdep_assert_held(&port->mutex);
+
+	if (!uport || (uport->flags & UPF_DEAD) ||
+	    uart_console_registered(uport))
+		return;
+
+	scoped_guard(spinlock_irqsave, &port->lock)
+		idle = !port->count && !port->blocked_open && !port->tty;
+	if (!idle)
+		return;
+
+	if (tty_port_initialized(port)) {
+		tty_port_set_initialized(port, false);
+		if (tty && C_HUPCL(tty))
+			uart_port_dtr_rts(uport, false);
+		if (tty)
+			set_bit(TTY_IO_ERROR, &tty->flags);
+		uart_tty_port_shutdown(port);
+	} else if (uport->type != PORT_UNKNOWN) {
+		uart_change_pm(state, UART_PM_STATE_OFF);
+	}
 }
 
 static void uart_wait_until_sent(struct tty_struct *tty, int timeout)
@@ -1893,7 +1988,7 @@ static void uart_hangup(struct tty_struct *tty)
 			port->count = 0;
 		tty_port_set_active(port, false);
 		tty_port_tty_set(port, NULL);
-		if (uport && !uart_console(uport))
+		if (uport && !uart_console_registered(uport))
 			uart_change_pm(state, UART_PM_STATE_OFF);
 		wake_up_interruptible(&port->open_wait);
 		wake_up_interruptible(&port->delta_msr_wait);
@@ -2067,7 +2162,7 @@ static void uart_line_info(struct seq_file *m, struct uart_state *state)
 	guard(mutex)(&port->mutex);
 
 	uport = uart_port_check(state);
-	if (!uport)
+	if (!uport || (uport->flags & UPF_DEAD))
 		return;
 
 	seq_printf(m, "%u: uart:%s", uport->line, uart_type(uport));
@@ -2351,6 +2446,18 @@ uart_set_options(struct uart_port *port, struct console *co,
 EXPORT_SYMBOL_GPL(uart_set_options);
 #endif /* CONFIG_SERIAL_CORE_CONSOLE */
 
+static void __uart_change_pm(struct uart_state *state,
+			     enum uart_pm_state pm_state)
+{
+	struct uart_port *port = uart_port_check(state);
+
+	if (state->pm_state != pm_state) {
+		if (port && port->ops->pm)
+			port->ops->pm(port, pm_state, state->pm_state);
+		state->pm_state = pm_state;
+	}
+}
+
 /**
  * uart_change_pm - set power state of the port
  *
@@ -2364,12 +2471,52 @@ static void uart_change_pm(struct uart_state *state,
 {
 	struct uart_port *port = uart_port_check(state);
 
-	if (state->pm_state != pm_state) {
-		if (port && port->ops->pm)
-			port->ops->pm(port, pm_state, state->pm_state);
-		state->pm_state = pm_state;
+	if (state->pm_state == pm_state)
+		return;
+
+	if (port && pm_state != UART_PM_STATE_ON) {
+		console_list_lock();
+		if (!READ_ONCE(port->suspended) &&
+		    uart_console_registered_locked(port)) {
+			console_list_unlock();
+			return;
+		}
+		port->console_pm_off = true;
+		console_list_unlock();
+	}
+
+	__uart_change_pm(state, pm_state);
+
+	if (port && pm_state == UART_PM_STATE_ON) {
+		console_list_lock();
+		port->console_pm_off = false;
+		console_list_unlock();
 	}
 }
+
+void uart_retry_console(struct uart_port *uport, struct console *cons)
+{
+	struct uart_state *state = uport->state;
+	enum uart_pm_state old_pm;
+
+	if (!state || !cons || uport->type == PORT_UNKNOWN ||
+	    (uport->flags & UPF_DEAD))
+		return;
+
+	lockdep_assert_held(&state->port.mutex);
+	guard(mutex)(&uart_console_register_mutex);
+	if (console_is_registered(cons))
+		return;
+
+	old_pm = state->pm_state;
+	uart_change_pm(state, UART_PM_STATE_ON);
+	register_console(cons);
+	if (uart_console_registered(uport))
+		state->port.console = true;
+	else if (old_pm == UART_PM_STATE_OFF)
+		uart_change_pm(state, UART_PM_STATE_OFF);
+}
+EXPORT_SYMBOL_GPL(uart_retry_console);
 
 struct uart_match {
 	struct uart_port *port;
@@ -2409,7 +2556,7 @@ int uart_suspend_port(struct uart_driver *drv, struct uart_port *uport)
 	 * over RX line. However ensure that we will be
 	 * able to Re-start_rx later.
 	 */
-	if (!console_suspend_enabled && uart_console(uport)) {
+	if (!console_suspend_enabled && uart_console_registered(uport)) {
 		if (uport->ops->start_rx) {
 			guard(uart_port_lock_irq)(uport);
 			uport->ops->stop_rx(uport);
@@ -2418,7 +2565,7 @@ int uart_suspend_port(struct uart_driver *drv, struct uart_port *uport)
 		return 0;
 	}
 
-	uport->suspended = 1;
+	WRITE_ONCE(uport->suspended, 1);
 
 	if (tty_port_initialized(port)) {
 		const struct uart_ops *ops = uport->ops;
@@ -2454,7 +2601,7 @@ int uart_suspend_port(struct uart_driver *drv, struct uart_port *uport)
 	/*
 	 * Suspend the console device before suspending the port.
 	 */
-	if (uart_console(uport))
+	if (uart_console_registered(uport))
 		console_suspend(uport->cons);
 
 	uart_change_pm(state, UART_PM_STATE_OFF);
@@ -2470,6 +2617,7 @@ int uart_resume_port(struct uart_driver *drv, struct uart_port *uport)
 	struct device *tty_dev;
 	struct uart_match match = {uport, drv};
 	struct ktermios termios;
+	bool console;
 
 	guard(mutex)(&port->mutex);
 
@@ -2481,12 +2629,13 @@ int uart_resume_port(struct uart_driver *drv, struct uart_port *uport)
 		return 0;
 	}
 	put_device(tty_dev);
-	uport->suspended = 0;
+	console = uart_console_registered(uport);
+	WRITE_ONCE(uport->suspended, 0);
 
 	/*
 	 * Re-enable the console device after suspending.
 	 */
-	if (uart_console(uport)) {
+	if (console) {
 		/*
 		 * First try to use the console cflag setting.
 		 */
@@ -2520,7 +2669,7 @@ int uart_resume_port(struct uart_driver *drv, struct uart_port *uport)
 		scoped_guard(uart_port_lock_irq, uport)
 			if (!(uport->rs485.flags & SER_RS485_ENABLED))
 				ops->set_mctrl(uport, 0);
-		if (console_suspend_enabled || !uart_console(uport)) {
+		if (console_suspend_enabled || !console) {
 			/* Protected by port mutex for now */
 			struct tty_struct *tty = port->tty;
 
@@ -2604,6 +2753,7 @@ uart_configure_port(struct uart_driver *drv, struct uart_state *state,
 		    struct uart_port *port)
 {
 	unsigned int flags;
+	bool lock_console;
 
 	/* If there isn't a port here, don't do anything further. */
 	if (uart_iotype_mmio(port->iotype) || uart_iotype_io(port->iotype))
@@ -2623,10 +2773,11 @@ uart_configure_port(struct uart_driver *drv, struct uart_state *state,
 			flags |= UART_CONFIG_TYPE;
 		}
 		/* Synchronize with possible boot console. */
-		if (uart_console(port))
+		lock_console = uart_console(port);
+		if (lock_console)
 			console_lock();
 		port->ops->config_port(port, flags);
-		if (uart_console(port))
+		if (lock_console)
 			console_unlock();
 	}
 
@@ -2634,11 +2785,12 @@ uart_configure_port(struct uart_driver *drv, struct uart_state *state,
 		uart_report_port(drv, port);
 
 		/* Synchronize with possible boot console. */
-		if (uart_console(port))
+		lock_console = uart_console(port);
+		if (lock_console)
 			console_lock();
 
 		/* Power up port for set_mctrl() */
-		uart_change_pm(state, UART_PM_STATE_ON);
+		__uart_change_pm(state, UART_PM_STATE_ON);
 
 		/*
 		 * Ensure that the modem control lines are de-activated.
@@ -2660,22 +2812,31 @@ uart_configure_port(struct uart_driver *drv, struct uart_state *state,
 
 		uart_rs485_config(port);
 
-		if (uart_console(port))
+		if (lock_console)
 			console_unlock();
+		if (port->console_pm_off || port->console_gate != UART_CONSOLE_READY) {
+			console_list_lock();
+			port->console_pm_off = false;
+			port->console_gate = UART_CONSOLE_READY;
+			console_list_unlock();
+		}
 
 		/*
 		 * If this driver supports console, and it hasn't been
 		 * successfully registered yet, try to re-register it.
 		 * It may be that the port was not available.
 		 */
-		if (port->cons && !console_is_registered(port->cons))
-			register_console(port->cons);
+		if (port->cons) {
+			guard(mutex)(&uart_console_register_mutex);
+			if (!console_is_registered(port->cons))
+				register_console(port->cons);
+		}
 
 		/*
 		 * Power down all ports by default, except the
 		 * console if we have one.
 		 */
-		if (!uart_console(port))
+		if (!uart_console_registered(port))
 			uart_change_pm(state, UART_PM_STATE_OFF);
 	}
 }
@@ -2700,7 +2861,7 @@ static int uart_poll_init(struct tty_driver *driver, int line, char *options)
 	guard(mutex)(&tport->mutex);
 
 	port = uart_port_check(state);
-	if (!port || port->type == PORT_UNKNOWN ||
+	if (!port || (port->flags & UPF_DEAD) || port->type == PORT_UNKNOWN ||
 	    !(port->ops->poll_get_char && port->ops->poll_put_char))
 		return -1;
 
@@ -3104,7 +3265,7 @@ static ssize_t console_store(struct device *dev,
 
 	guard(mutex)(&port->mutex);
 	uport = uart_port_check(state);
-	if (!uport)
+	if (!uport || (uport->flags & UPF_DEAD))
 		return -ENXIO;
 
 	oldconsole = uart_console_registered(uport);
@@ -3112,12 +3273,35 @@ static ssize_t console_store(struct device *dev,
 		ret = unregister_console(uport->cons);
 		if (ret < 0)
 			return ret;
+		port->console = false;
+		uart_shutdown_if_idle(state, NULL);
 	} else if (!oldconsole && newconsole) {
 		if (!uart_console(uport))
 			return -ENOENT;
+		if (uport->type == PORT_UNKNOWN)
+			return -ENODEV;
 
 		uport->console_reinit = 1;
-		register_console(uport->cons);
+		scoped_guard(mutex, &uart_console_register_mutex) {
+			if (!console_is_registered(uport->cons)) {
+				enum uart_pm_state old_pm = state->pm_state;
+
+				uart_change_pm(state, UART_PM_STATE_ON);
+				console_list_lock();
+				uport->console_attach_explicit = true;
+				console_list_unlock();
+				register_console(uport->cons);
+				console_list_lock();
+				uport->console_attach_explicit = false;
+				console_list_unlock();
+				if (!uart_console_registered(uport) &&
+				    old_pm == UART_PM_STATE_OFF)
+					uart_change_pm(state, UART_PM_STATE_OFF);
+			}
+		}
+		if (!uart_console_registered(uport))
+			return -EBUSY;
+		port->console = true;
 	}
 
 	return count;
@@ -3214,8 +3398,16 @@ static int serial_core_add_one_port(struct uart_driver *drv, struct uart_port *u
 	 * If this port is in use as a console then the spinlock is already
 	 * initialised.
 	 */
-	if (!uart_console_registered(uport))
+	if (!drv->cons && !uport->cons) {
 		uart_port_spin_lock_init(uport);
+	} else {
+		console_list_lock();
+		if (!uart_console_registered_locked(uport))
+			uart_port_spin_lock_init(uport);
+		/* Late console selection must not reinitialize a live port lock. */
+		uport->console_reinit = 1;
+		console_list_unlock();
+	}
 
 	state->pm_state = UART_PM_STATE_UNDEFINED;
 	uart_port_set_cons(uport, drv->cons);
@@ -3231,8 +3423,14 @@ static int serial_core_add_one_port(struct uart_driver *drv, struct uart_port *u
 	 */
 	tty_port_link_device(port, drv->tty_driver, uport->line);
 	uart_configure_port(drv, state, uport);
+	/* A placeholder can be configured later by setserial. */
+	if (uport->type == PORT_UNKNOWN && uport->console_gate == UART_CONSOLE_REPLACING) {
+		console_list_lock();
+		uport->console_gate = UART_CONSOLE_UNCONFIGURED;
+		console_list_unlock();
+	}
 
-	port->console = uart_console(uport);
+	port->console = uart_console_registered(uport);
 
 	if (uport->attr_group)
 		uport->tty_groups[1] = uport->attr_group;

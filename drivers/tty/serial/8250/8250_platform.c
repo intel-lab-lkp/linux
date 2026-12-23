@@ -224,9 +224,10 @@ static int serial8250_probe(struct platform_device *pdev)
  */
 static void serial8250_remove(struct platform_device *dev)
 {
-	int i;
+	/* Pair with smp_store_release(&nr_uarts, ...) in slot expansion. */
+	unsigned int i, count = smp_load_acquire(&nr_uarts);
 
-	for (i = 0; i < nr_uarts; i++) {
+	for (i = 0; i < count; i++) {
 		struct uart_8250_port *up = serial8250_get_port(i);
 
 		if (up->port.dev == &dev->dev)
