@@ -184,6 +184,9 @@ static ssize_t bt_bmc_read(struct file *file, char __user *buf,
 
 	WARN_ON(*ppos);
 
+	if (!count)
+		return 0;
+
 	if (wait_event_interruptible(bt_bmc->queue,
 				     bt_inb(bt_bmc, BT_CTRL) & BT_CTRL_H2B_ATN))
 		return -ERESTARTSYS;
