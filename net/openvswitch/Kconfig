@@ -40,3 +40,13 @@ config OPENVSWITCH
 	  called openvswitch.
 
 	  If unsure, say N.
+
+config OPENVSWITCH_KUNIT_TEST
+	bool "KUnit tests for Open vSwitch"
+	depends on KUNIT && OPENVSWITCH=y
+	default KUNIT_ALL_TESTS
+	help
+	  This builds KUnit tests for Open vSwitch flow-key extraction.
+	  The tests cover IPv6 extension-header parsing and flow-key updates.
+	  They are available only when Open vSwitch is built into the kernel.
+	  Say N unless you are enabling KUnit tests.
