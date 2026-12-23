@@ -95,6 +95,7 @@ EXPORT_SYMBOL_GPL(coresight_remove_cti_ops);
 
 void coresight_set_percpu_sink(int cpu, struct coresight_device *csdev)
 {
+	guard(raw_spinlock_irqsave)(&coresight_dev_lock);
 	per_cpu(csdev_sink, cpu) = csdev;
 }
 EXPORT_SYMBOL_GPL(coresight_set_percpu_sink);
@@ -2004,12 +2005,26 @@ path_failed:
 	this_cpu_write(percpu_pm_failed, true);
 }
 
+static void coresight_pm_reset(void)
+{
+	struct coresight_device *csdev;
+
+	guard(raw_spinlock)(&coresight_dev_lock);
+
+	csdev = this_cpu_read(csdev_sink);
+	if (csdev && coresight_ops(csdev)->pm_reset)
+		coresight_ops(csdev)->pm_reset(csdev);
+}
+
 static int coresight_cpu_pm_notify(struct notifier_block *nb, unsigned long cmd,
 				   void *v)
 {
 	struct coresight_path *path =
 		coresight_cpu_get_active_path(CS_MODE_SYSFS | CS_MODE_PERF);
 	int ret;
+
+	if (cmd == CPU_PM_EXIT)
+		coresight_pm_reset();
 
 	ret = coresight_pm_is_needed(path);
 	if (ret <= 0)

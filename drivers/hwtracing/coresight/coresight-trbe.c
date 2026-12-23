@@ -1217,6 +1217,16 @@ static irqreturn_t arm_trbe_irq_handler(int irq, void *dev)
 	return IRQ_HANDLED;
 }
 
+static void arm_trbe_pm_reset(__maybe_unused struct coresight_device *csdev)
+{
+	/*
+	 * TRBSR_EL1 status fields are architecturally UNKNOWN after
+	 * a Cold reset.
+	 */
+	write_sysreg_s(0, SYS_TRBSR_EL1);
+	isb();
+}
+
 static int arm_trbe_save(struct coresight_device *csdev)
 {
 	struct trbe_cpudata *cpudata = dev_get_drvdata(&csdev->dev);
@@ -1266,6 +1276,7 @@ static const struct coresight_ops_sink arm_trbe_sink_ops = {
 };
 
 static const struct coresight_ops arm_trbe_cs_ops = {
+	.pm_reset		= arm_trbe_pm_reset,
 	.pm_save_disable	= arm_trbe_save,
 	.pm_restore_enable	= arm_trbe_restore,
 	.sink_ops		= &arm_trbe_sink_ops,
@@ -1449,8 +1460,8 @@ static void arm_trbe_remove_coresight_cpu(struct trbe_drvdata *drvdata, int cpu)
 	struct coresight_device *trbe_csdev = coresight_get_percpu_sink(cpu);
 
 	if (trbe_csdev) {
-		coresight_unregister(trbe_csdev);
 		coresight_set_percpu_sink(cpu, NULL);
+		coresight_unregister(trbe_csdev);
 	}
 }
 
