@@ -3118,6 +3118,8 @@ static void ath11k_bss_assoc(struct ieee80211_hw *hw,
 	struct ath11k_peer *peer;
 	bool is_auth = false;
 	struct ieee80211_sta_he_cap  he_cap;
+	struct ieee80211_sta_ht_cap ht_cap;
+	u16 he_6ghz_capa;
 	int ret;
 
 	lockdep_assert_held(&ar->conf_mutex);
@@ -3137,6 +3139,8 @@ static void ath11k_bss_assoc(struct ieee80211_hw *hw,
 
 	/* he_cap here is updated at assoc success for sta mode only */
 	he_cap  = ap_sta->deflink.he_cap;
+	ht_cap = ap_sta->deflink.ht_cap;
+	he_6ghz_capa = le16_to_cpu(ap_sta->deflink.he_6ghz_capa.capa);
 
 	ath11k_peer_assoc_prepare(ar, vif, ap_sta, &peer_arg, false);
 
@@ -3164,8 +3168,7 @@ static void ath11k_bss_assoc(struct ieee80211_hw *hw,
 	}
 
 	ret = ath11k_setup_peer_smps(ar, arvif, bss_conf->bssid,
-				     &ap_sta->deflink.ht_cap,
-				     le16_to_cpu(ap_sta->deflink.he_6ghz_capa.capa));
+				     &ht_cap, he_6ghz_capa);
 	if (ret) {
 		ath11k_warn(ar->ab, "failed to setup peer SMPS for vdev %d: %d\n",
 			    arvif->vdev_id, ret);
