@@ -856,7 +856,11 @@ DEFINE_IOMAP_ITER_NEXT_END(ntfs_dio_iomap_next, ntfs_dio_iomap_begin,
 static ssize_t ntfs_writeback_range(struct iomap_writepage_ctx *wpc,
 		struct folio *folio, u64 offset, unsigned int len, u64 end_pos)
 {
-	if (offset < wpc->iomap.offset ||
+	u64 seq = atomic64_read(&NTFS_I(wpc->inode)->vol->cluster_release_seq);
+
+	/* Read before the mapping: a release during it is caught. */
+	if (wpc->iomap.validity_cookie != seq ||
+	    offset < wpc->iomap.offset ||
 	    offset >= wpc->iomap.offset + wpc->iomap.length) {
 		int error;
 
@@ -866,6 +870,7 @@ static ssize_t ntfs_writeback_range(struct iomap_writepage_ctx *wpc,
 				NTFS_IOMAP_FLAGS_WRITEBACK);
 		if (error)
 			return error;
+		wpc->iomap.validity_cookie = seq;
 	}
 
 	return iomap_add_to_ioend(wpc, folio, offset, end_pos, len);

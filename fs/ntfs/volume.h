@@ -86,6 +86,7 @@
  * @nls_utf8: NLS table for UTF-8.
  * @free_waitq: Wait queue for threads waiting for free clusters or MFT records.
  * @free_clusters: Track the number of free clusters.
+ * @cluster_release_seq: Bumped when clusters are released.
  * @bad_clusters: Number of clusters recorded in $BadClus:$Bad.
  * @free_mft_records: Track the free mft records.
  * @dirty_clusters: Number of clusters that are dirty.
@@ -161,6 +162,7 @@ struct ntfs_volume {
 	bool nls_utf8;
 	wait_queue_head_t free_waitq;
 	atomic64_t free_clusters;
+	atomic64_t cluster_release_seq;
 	atomic64_t free_mft_records;
 	atomic64_t dirty_clusters;
 	u8 sparse_compression_unit;
@@ -267,6 +269,7 @@ static inline void ntfs_inc_free_clusters(struct ntfs_volume *vol, s64 nr)
 	if (!NVolFreeClusterKnown(vol))
 		wait_event(vol->free_waitq, NVolFreeClusterKnown(vol));
 	atomic64_add(nr, &vol->free_clusters);
+	atomic64_inc(&vol->cluster_release_seq);
 }
 
 static inline void ntfs_dec_free_clusters(struct ntfs_volume *vol, s64 nr)

@@ -44,6 +44,8 @@ int ntfs_cluster_free_from_rl_nolock(struct ntfs_volume *vol,
 	if (!rl)
 		return 0;
 
+	atomic64_inc(&vol->cluster_release_seq);
+
 	if (!NVolFreeClusterKnown(vol))
 		wait_event(vol->free_waitq, NVolFreeClusterKnown(vol));
 
@@ -885,6 +887,8 @@ s64 __ntfs_cluster_free(struct ntfs_inode *ni, const s64 start_vcn, s64 count,
 	lcnbmp_vi = vol->lcnbmp_ino;
 	if (start_vcn < 0 || count < -1)
 		return -EINVAL;
+
+	atomic64_inc(&vol->cluster_release_seq);
 
 	if (!NVolFreeClusterKnown(vol))
 		wait_event(vol->free_waitq, NVolFreeClusterKnown(vol));

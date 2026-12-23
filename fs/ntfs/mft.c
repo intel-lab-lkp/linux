@@ -1608,6 +1608,7 @@ undo_alloc:
 	}
 	/* Deallocate the cluster. */
 	down_write(&vol->lcnbmp_lock);
+	atomic64_inc(&vol->cluster_release_seq);
 	if (ntfs_bitmap_clear_bit(vol->lcnbmp_ino, lcn)) {
 		ntfs_error(vol->sb, "Failed to free allocated cluster.%s", es);
 		NVolSetErrors(vol);
