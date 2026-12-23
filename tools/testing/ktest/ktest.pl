@@ -4403,20 +4403,23 @@ sub do_send_mail {
 	}
     }
 
+    # Fill in a copy: $mail_command is the template for every email
+    my $cmd = $mail_command;
+
     if (defined($file)) {
-	$mail_command =~ s/\$BODY_FILE/$file/g;
+	$cmd =~ s/\$BODY_FILE/$file/g;
     } else {
-	$mail_command =~ s/\$BODY_FILE//g;
+	$cmd =~ s/\$BODY_FILE//g;
     }
 
-    $mail_command =~ s/\$HEADER_FILE/$header_file/g;
-    $mail_command =~ s/\$MAILER/$mailer/g;
-    $mail_command =~ s/\$MAIL_PATH/$mail_path/g;
-    $mail_command =~ s/\$MAILTO/$mailto/g;
-    $mail_command =~ s/\$SUBJECT/$subject/g;
-    $mail_command =~ s/\$MESSAGE/$message/g;
+    $cmd =~ s/\$HEADER_FILE/$header_file/g;
+    $cmd =~ s/\$MAILER/$mailer/g;
+    $cmd =~ s/\$MAIL_PATH/$mail_path/g;
+    $cmd =~ s/\$MAILTO/$mailto/g;
+    $cmd =~ s/\$SUBJECT/$subject/g;
+    $cmd =~ s/\$MESSAGE/$message/g;
 
-    my $ret = run_command $mail_command;
+    my $ret = run_command $cmd;
     if (!$ret && defined($file)) {
 	# try again without the file
 	$message .= "\n\n*** FAILED TO SEND LOG ***\n\n";
