@@ -3616,7 +3616,7 @@ sub patchcheck {
 
     if (!$cherry) {
 	if ($list[$#list] !~ /^$start/) {
-	    fail "SHA1 $start not found";
+	    fail "SHA1 $start not found" and return 0;
 	}
 
 	# go backwards in the list
