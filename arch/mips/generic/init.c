@@ -30,6 +30,23 @@ void __init prom_init(void)
 	BUG_ON(!fdt);
 }
 
+static const struct mips_machine * __init detect_legacy_machine(void)
+{
+	const struct mips_machine *check_mach, *found = NULL;
+
+	for_each_mips_machine(check_mach) {
+		if (!check_mach->detect)
+			continue;
+
+		if (!check_mach->detect())
+			continue;
+
+		found = check_mach;
+	}
+
+	return found;
+}
+
 void __init *plat_get_fdt(void)
 {
 	const struct mips_machine *check_mach;
@@ -40,6 +57,21 @@ void __init *plat_get_fdt(void)
 		return (void *)fdt;
 
 	fdt = (void *)get_fdt();
+
+	/*
+	 * get_fdt() falls back to the first built-in tree, which says nothing
+	 * about the board we are running on. Let the legacy boards detect
+	 * themselves before settling for it.
+	 */
+	if (IS_ENABLED(CONFIG_LEGACY_BOARDS) && fdt == (void *)&__dtb_start) {
+		check_mach = detect_legacy_machine();
+		if (check_mach) {
+			mach = check_mach;
+			fdt = mach->fdt;
+			return (void *)fdt;
+		}
+	}
+
 	if (fdt && !fdt_check_header(fdt)) {
 		/*
 		 * We have been provided with the appropriate device tree for
@@ -60,15 +92,7 @@ void __init *plat_get_fdt(void)
 		 * support some number of boards with legacy boot protocols.
 		 * Attempt to find the right one.
 		 */
-		for_each_mips_machine(check_mach) {
-			if (!check_mach->detect)
-				continue;
-
-			if (!check_mach->detect())
-				continue;
-
-			mach = check_mach;
-		}
+		mach = detect_legacy_machine();
 
 		/*
 		 * If we don't recognise the machine then we can't continue, so
