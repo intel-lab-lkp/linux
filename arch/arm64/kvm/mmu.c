@@ -2479,6 +2479,9 @@ static int pvm_vm_mem_abort(const struct kvm_s2_fault_desc *s2fd)
 		if (s2fd->s1->level != 3 || (s2fd->s1->desc & PTE_CONT))
 			WRITE_ONCE(container_of(s2fd->mmu, struct kvm_pvm_mmu, mmu)->tlbi_broad,
 				   true);
+		if (kvm_pvm_is_kernel_va(addr) && !(prot & KVM_PGTABLE_PROT_PVM_GLOBAL))
+			WRITE_ONCE(container_of(s2fd->mmu, struct kvm_pvm_mmu,
+						mmu)->may_have_non_global, true);
 	}
 
 	ret = kvm_pvm_rmap_begin(s2fd->mmu, &ctx, s2fd->s1);
