@@ -1347,6 +1347,12 @@ static void port100_tg_comm_rf_complete(struct port100 *dev, void *arg,
 	if (IS_ERR(resp))
 		goto exit;
 
+	if (resp->len < sizeof(*hdr)) {
+		kfree_skb(resp);
+		resp = ERR_PTR(-EIO);
+		goto exit;
+	}
+
 	hdr = (struct port100_tg_comm_rf_res *)resp->data;
 
 	status = le32_to_cpu(hdr->status);
