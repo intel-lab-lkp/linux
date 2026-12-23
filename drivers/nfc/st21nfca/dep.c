@@ -352,6 +352,12 @@ static int st21nfca_tm_event_send_data(struct nfc_hci_dev *hdev,
 	u8 cmd0, cmd1;
 	int r;
 
+	/* cmd0 and cmd1 follow the length byte */
+	if (skb->len < 3) {
+		kfree_skb(skb);
+		return 0;
+	}
+
 	cmd0 = skb->data[1];
 	switch (cmd0) {
 	case ST21NFCA_NFCIP1_REQ:
@@ -571,8 +577,9 @@ static void st21nfca_im_recv_dep_res_cb(void *context, struct sk_buff *skb,
 	case ST21NFCA_CB_TYPE_READER_F:
 		dep_res = (struct st21nfca_dep_req_res *)skb->data;
 
+		/* size does not count the length byte or the trailing status byte */
 		size = 3;
-		if (skb->len < size)
+		if (skb->len < size + 2)
 			goto exit;
 
 		if (ST21NFCA_NFC_DEP_DID_BIT_SET(dep_res->pfb))
@@ -580,7 +587,7 @@ static void st21nfca_im_recv_dep_res_cb(void *context, struct sk_buff *skb,
 		if (ST21NFCA_NFC_DEP_NAD_BIT_SET(dep_res->pfb))
 			size++;
 
-		if (skb->len < size)
+		if (skb->len < size + 2)
 			goto exit;
 
 		skb_trim(skb, skb->len - 1);
