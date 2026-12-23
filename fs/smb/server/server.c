@@ -509,6 +509,8 @@ static void handle_ksmbd_work(struct work_struct *wk)
 	struct ksmbd_conn *conn = work->conn;
 
 	atomic64_inc(&conn->stats.request_served);
+	ksmbd_conn_backlog_release(work->req_backlog);
+	work->req_backlog = 0;
 
 	__handle_ksmbd_work(work, conn);
 
@@ -543,6 +545,8 @@ static int queue_ksmbd_work(struct ksmbd_conn *conn)
 	work->conn = conn;
 	work->request_buf = conn->request_buf;
 	conn->request_buf = NULL;
+	work->req_backlog = conn->req_backlog;
+	conn->req_backlog = 0;
 
 	ksmbd_conn_enqueue_request(work);
 	ksmbd_conn_r_count_inc(conn);

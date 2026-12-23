@@ -73,6 +73,8 @@ struct ksmbd_conn {
 #endif
 	unsigned int			inet_hash;
 	char				*request_buf;
+	/* Backlog bytes charged for request_buf, see ksmbd_conn_handler_loop() */
+	long				req_backlog;
 	struct ksmbd_transport		*transport;
 	struct nls_table		*local_nls;
 	struct unicode_map		*um;
@@ -246,6 +248,7 @@ int ksmbd_conn_rdma_write(struct ksmbd_conn *conn,
 void ksmbd_conn_set_request_id(struct ksmbd_work *work);
 void ksmbd_conn_enqueue_request(struct ksmbd_work *work);
 void ksmbd_conn_try_dequeue_request(struct ksmbd_work *work);
+void ksmbd_conn_backlog_release(long size);
 void ksmbd_conn_init_server_callbacks(struct ksmbd_conn_ops *ops);
 int ksmbd_conn_handler_loop(void *p);
 int ksmbd_conn_transport_init(void);

@@ -38,6 +38,8 @@ struct ksmbd_work {
 
 	/* Pointer to received SMB header */
 	void                            *request_buf;
+	/* Backlog bytes released when the work starts */
+	long				req_backlog;
 	/*
 	 * MessageId and Command of the request, set under conn->request_lock
 	 * once request_buf holds a plain SMB2 header, for smb2_cancel()

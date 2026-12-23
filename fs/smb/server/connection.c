@@ -750,6 +750,49 @@ reschedule:
 #define SMB2_TRANSFORM_MIN_SUPPORTED_PDU_SIZE	\
 	(sizeof(struct smb2_transform_hdr) + sizeof(struct smb2_hdr))
 
+/*
+ * Bytes of request buffers that have been read but whose work has not
+ * started yet, summed over all connections.  When the workers are busy
+ * these buffers pile up in the queue, so readers stop reading new PDUs
+ * once the total reaches a share of RAM.
+ */
+static atomic_long_t req_backlog = ATOMIC_LONG_INIT(0);
+static DECLARE_WAIT_QUEUE_HEAD(req_backlog_wq);
+
+static long req_backlog_max(void)
+{
+	return min_t(unsigned long, totalram_pages() / 16,
+		     LONG_MAX >> PAGE_SHIFT) << PAGE_SHIFT;
+}
+
+void ksmbd_conn_backlog_release(long size)
+{
+	if (!size)
+		return;
+	atomic_long_sub(size, &req_backlog);
+	if (wq_has_sleeper(&req_backlog_wq))
+		wake_up_all(&req_backlog_wq);
+}
+
+/* Always admit a request when nothing is queued, so a large PDU can pass. */
+static bool ksmbd_conn_backlog_reserve(struct ksmbd_conn *conn, long size)
+{
+	while (ksmbd_conn_alive(conn)) {
+		long cur = atomic_long_add_return(size, &req_backlog);
+
+		if (cur == size || cur <= req_backlog_max()) {
+			conn->req_backlog = size;
+			return true;
+		}
+		ksmbd_conn_backlog_release(size);
+		wait_event_freezable_timeout(req_backlog_wq,
+					     atomic_long_read(&req_backlog) + size <=
+					     req_backlog_max() ||
+					     !atomic_long_read(&req_backlog), HZ);
+	}
+	return false;
+}
+
 /**
  * ksmbd_conn_handler_loop() - session thread to listen on new smb requests
  * @p:		connection instance
@@ -778,6 +821,8 @@ int ksmbd_conn_handler_loop(void *p)
 
 		kvfree(conn->request_buf);
 		conn->request_buf = NULL;
+		ksmbd_conn_backlog_release(conn->req_backlog);
+		conn->req_backlog = 0;
 
 recheck:
 		if (atomic_read(&conn->req_running) + 1 > max_req) {
@@ -814,6 +859,8 @@ recheck:
 		/* 4 for rfc1002 length field */
 		/* 1 for implied bcc[0] */
 		size = pdu_size + 4 + 1;
+		if (!ksmbd_conn_backlog_reserve(conn, size))
+			break;
 		conn->request_buf = kvmalloc(size, KSMBD_DEFAULT_GFP);
 		if (!conn->request_buf)
 			break;
@@ -846,6 +893,10 @@ recheck:
 			if (ksmbd_decompress_request(conn))
 				break;
 			pdu_size = get_rfc1002_len(conn->request_buf);
+			/* Account for the decompressed buffer. */
+			atomic_long_add(pdu_size + 5 - conn->req_backlog,
+					&req_backlog);
+			conn->req_backlog = pdu_size + 5;
 		}
 
 		if (!ksmbd_smb_request(conn))
@@ -870,6 +921,8 @@ recheck:
 			break;
 		}
 	}
+	ksmbd_conn_backlog_release(conn->req_backlog);
+	conn->req_backlog = 0;
 
 	/* Exclude new break senders before draining their work references. */
 	spin_lock(&conn->request_lock);
