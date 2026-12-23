@@ -265,6 +265,44 @@ int mt7601u_burst_write_regs(struct mt7601u_dev *dev, u32 offset,
 					data + cnt, n - cnt);
 }
 
+int mt7601u_burst_write_raw(struct mt7601u_dev *dev, u32 offset,
+			    const void *data, int len)
+{
+	const int max_bytes_per_cmd = INBAND_PACKET_MAX_LEN - 4;
+	const u8 *buf = data;
+	struct sk_buff *skb;
+	int cnt, ret;
+
+	if (WARN_ON_ONCE((offset & 3) || (len & 3) || len < 0))
+		return -EINVAL;
+
+	while (len > 0) {
+		if (test_bit(MT7601U_STATE_REMOVED, &dev->state))
+			return -ENODEV;
+
+		cnt = min(max_bytes_per_cmd, len);
+
+		skb = alloc_skb(MT_DMA_HDR_LEN + 4 + cnt + 4, GFP_KERNEL);
+		if (!skb)
+			return -ENOMEM;
+		skb_reserve(skb, MT_DMA_HDR_LEN);
+
+		skb_put_le32(skb, MT_MCU_MEMMAP_WLAN + offset);
+		skb_put_data(skb, buf, cnt);
+
+		ret = mt7601u_mcu_msg_send(dev, skb, CMD_BURST_WRITE,
+					   cnt == len);
+		if (ret)
+			return ret;
+
+		offset += cnt;
+		buf += cnt;
+		len -= cnt;
+	}
+
+	return 0;
+}
+
 struct mt76_fw_header {
 	__le32 ilm_len;
 	__le32 dlm_len;

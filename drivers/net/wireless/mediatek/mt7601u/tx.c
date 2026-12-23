@@ -133,12 +133,16 @@ mt7601u_push_txwi(struct mt7601u_dev *dev, struct sk_buff *skb,
 {
 	struct ieee80211_tx_info *info = IEEE80211_SKB_CB(skb);
 	struct ieee80211_tx_rate *rate = &info->control.rates[0];
+	struct ieee80211_hdr *hdr = (struct ieee80211_hdr *)skb->data;
 	struct mt76_txwi *txwi;
 	unsigned long flags;
-	bool is_probe;
+	bool is_probe, is_ts;
 	u32 pkt_id;
 	u16 rate_ctl;
 	u8 nss;
+
+	is_ts = ieee80211_is_probe_resp(hdr->frame_control) ||
+		ieee80211_is_beacon(hdr->frame_control);
 
 	txwi = skb_push(skb, sizeof(struct mt76_txwi));
 	memset(txwi, 0, sizeof(*txwi));
@@ -160,7 +164,8 @@ mt7601u_push_txwi(struct mt7601u_dev *dev, struct sk_buff *skb,
 	if (info->flags & IEEE80211_TX_CTL_ASSIGN_SEQ)
 		txwi->ack_ctl |= MT_TXWI_ACK_CTL_NSEQ;
 
-	if ((info->flags & IEEE80211_TX_CTL_AMPDU) && sta) {
+	if ((info->flags & IEEE80211_TX_CTL_AMPDU) && sta &&
+	    wcid->idx != 0xff) {
 		u8 ba_size = IEEE80211_MIN_AMPDU_BUF;
 
 		ba_size <<= sta->deflink.ht_cap.ampdu_factor;
@@ -176,6 +181,9 @@ mt7601u_push_txwi(struct mt7601u_dev *dev, struct sk_buff *skb,
 		if (info->flags & IEEE80211_TX_CTL_RATE_CTRL_PROBE)
 			txwi->flags = 0;
 	}
+
+	if (is_ts)
+		txwi->flags |= cpu_to_le16(MT_TXWI_FLAGS_TS);
 
 	txwi->wcid = wcid->idx;
 
@@ -194,6 +202,7 @@ void mt7601u_tx(struct ieee80211_hw *hw, struct ieee80211_tx_control *control,
 	struct mt7601u_dev *dev = hw->priv;
 	struct ieee80211_vif *vif = info->control.vif;
 	struct ieee80211_sta *sta = control->sta;
+	struct ieee80211_hdr *hdr;
 	struct mt76_sta *msta = NULL;
 	struct mt76_wcid *wcid = dev->mon_wcid;
 	struct mt76_txwi *txwi;
@@ -216,6 +225,12 @@ void mt7601u_tx(struct ieee80211_hw *hw, struct ieee80211_tx_control *control,
 
 		wcid = &mvif->group_wcid;
 	}
+
+	hdr = (struct ieee80211_hdr *)skb->data;
+	if (!info->control.hw_key &&
+	    (!sta || wcid->hw_key_idx != 0xff) &&
+	    ieee80211_has_protected(hdr->frame_control))
+		wcid = dev->mon_wcid;
 
 	txwi = mt7601u_push_txwi(dev, skb, sta, wcid, pkt_len);
 
