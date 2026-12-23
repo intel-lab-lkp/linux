@@ -53,6 +53,9 @@ static void __iomem *t241_scratch_regs[T241_CHIPS_MAX];
 static DEFINE_MUTEX(mpam_list_lock);
 static LIST_HEAD(mpam_all_msc);
 
+/* Serializes policy configuration and binding transactions across scopes. */
+static DEFINE_MUTEX(mpam_policy_lock);
+
 struct srcu_struct mpam_srcu;
 
 /* PCC channels might be serving multiple MSCs, so keep a refcounted list. */
@@ -545,7 +548,6 @@ mpam_class_find(u8 level_idx, enum mpam_class_types type)
 
 static void mpam_init_policies(struct mpam_component *comp)
 {
-	mutex_init(&comp->policy_lock);
 	xa_init_flags(&comp->policies, XA_FLAGS_ALLOC);
 	xa_init(&comp->policy_bindings);
 }
@@ -607,7 +609,6 @@ static void mpam_destroy_policies(struct mpam_component *comp)
 		mpam_destroy_policy(policy);
 	xa_destroy(&comp->policy_bindings);
 	xa_destroy(&comp->policies);
-	mutex_destroy(&comp->policy_lock);
 }
 
 static void mpam_component_destroy(struct mpam_component *comp)
@@ -3144,7 +3145,7 @@ struct mpam_policy *mpam_alloc_policy(struct mpam_component *comp)
 	if (scope->scope_nr_intpartids == 1)
 		return ERR_PTR(-ENOSPC);
 
-	guard(mutex)(&scope->policy_lock);
+	guard(mutex)(&mpam_policy_lock);
 	if (scope->policy_mapping_failed)
 		return ERR_PTR(-EIO);
 
@@ -3170,7 +3171,7 @@ int mpam_free_policy(struct mpam_policy *policy)
 {
 	struct mpam_component *scope = policy->scope;
 
-	guard(mutex)(&scope->policy_lock);
+	guard(mutex)(&mpam_policy_lock);
 	if (scope->policy_mapping_failed)
 		return -EIO;
 	if (policy->nr_bindings)
@@ -3241,6 +3242,13 @@ static int mpam_access_policy_map(struct mpam_msc *msc, u16 reqpartid,
 	return ret;
 }
 
+struct mpam_map_update {
+	struct mpam_component	*scope;
+	void			*old;
+	void			*target;
+	bool			prepared;
+};
+
 static u16 mpam_legacy_partid_max(void)
 {
 	return READ_ONCE(mpam_partid_max);
@@ -3255,15 +3263,35 @@ static u16 mpam_retired_intpartid(u16 reqpartid)
 struct mpam_map_change {
 	struct list_head	list;
 	struct mpam_msc		*msc;
+	struct mpam_component	*scope;
 	u16			old_intpartid;
+	u16			target_intpartid;
 	bool			attempted;
 };
 
-static int mpam_snapshot_policy_maps(struct mpam_component *scope,
+static struct mpam_policy *mpam_binding_policy(void *binding)
+{
+	return xa_is_value(binding) ? NULL : binding;
+}
+
+static u16 mpam_binding_intpartid(void *binding)
+{
+	struct mpam_policy *policy = mpam_binding_policy(binding);
+
+	return policy ? policy->intpartid : 0;
+}
+
+static int mpam_snapshot_policy_maps(struct mpam_map_update *update,
 				     struct list_head *mscs, u16 reqpartid,
 				     struct list_head *changes)
 {
+	struct mpam_component *scope = update->scope;
+	u16 expected = mpam_binding_intpartid(update->old);
+	u16 target = mpam_binding_intpartid(update->target);
 	struct mpam_msc *msc;
+
+	if (!update->target)
+		target = mpam_retired_intpartid(reqpartid);
 
 	list_for_each_entry_srcu(msc, mscs, all_msc_list,
 				 mscs != &mpam_all_msc || srcu_read_lock_held(&mpam_srcu)) {
@@ -3271,6 +3299,8 @@ static int mpam_snapshot_policy_maps(struct mpam_component *scope,
 		int ret;
 
 		if (!msc->partid_ris || msc->partid_ris->vmsc->comp->partid_scope != scope)
+			continue;
+		if (!mpam_msc_is_online(msc))
 			continue;
 		if (reqpartid > msc->partid_max)
 			return -EINVAL;
@@ -3280,29 +3310,34 @@ static int mpam_snapshot_policy_maps(struct mpam_component *scope,
 			return -ENOMEM;
 
 		change->msc = msc;
+		change->scope = scope;
+		change->target_intpartid = target;
 		list_add_tail(&change->list, changes);
 		ret = mpam_access_policy_map(msc, reqpartid, &change->old_intpartid,
 					     false);
 		if (ret)
 			return ret;
+		if (update->old && change->old_intpartid != expected) {
+			scope->policy_mapping_failed = true;
+			return -EIO;
+		}
 	}
 
-	return list_empty(changes) ? -ENODEV : 0;
+	return 0;
 }
 
-static int mpam_commit_policy_maps(struct mpam_component *scope, u16 reqpartid,
-				   u16 intpartid, struct list_head *changes)
+static int mpam_commit_policy_maps(u16 reqpartid, struct list_head *changes)
 {
 	struct mpam_map_change *change;
 	int ret;
 
 	list_for_each_entry(change, changes, list) {
-		if (change->old_intpartid == intpartid)
+		if (change->old_intpartid == change->target_intpartid)
 			continue;
 
 		change->attempted = true;
-		ret = mpam_access_policy_map(change->msc, reqpartid, &intpartid,
-					     true);
+		ret = mpam_access_policy_map(change->msc, reqpartid,
+					     &change->target_intpartid, true);
 		if (ret)
 			goto restore;
 	}
@@ -3315,121 +3350,159 @@ restore:
 		if (!change->attempted)
 			continue;
 		if (mpam_access_policy_map(change->msc, reqpartid,
-					   &change->old_intpartid, true))
-			scope->policy_mapping_failed = true;
+					   &change->old_intpartid, true)) {
+			change->scope->policy_mapping_failed = true;
+			ret = -EIO;
+		}
 	}
 
-	return scope->policy_mapping_failed ? -EIO : ret;
+	return ret;
 }
 
-static int mpam_change_policy_scope(struct mpam_component *comp, u16 reqpartid,
-				    struct mpam_policy *policy, bool unbind,
-				    struct list_head *mscs)
+static int mpam_prepare_policy_maps(u16 reqpartid,
+				    const struct mpam_policy_selection *selection,
+				    unsigned int count, bool unbind,
+				    struct list_head *mscs,
+				    struct mpam_map_update *updates,
+				    struct list_head *changes)
 {
-	struct mpam_component *scope = comp->partid_scope;
-	struct mpam_map_change *change, *tmp;
-	struct mpam_policy *previous;
-	void *old, *target;
-	u16 intpartid;
+	unsigned int i, j;
 	int ret;
-	LIST_HEAD(changes);
 
-	if (!scope || !scope->scope_nr_intpartids)
-		return -EOPNOTSUPP;
-	if (!reqpartid || (policy && policy->scope != scope))
-		return -EINVAL;
+	for (i = 0; i < count; i++) {
+		struct mpam_component *scope = selection[i].comp->partid_scope;
+		struct mpam_policy *policy = selection[i].policy;
+		struct mpam_map_update *update = &updates[i];
 
-	guard(mutex)(&scope->policy_lock);
-	if (scope->policy_mapping_failed)
-		return -EIO;
-	if (policy && list_empty(&policy->configs))
-		return -EINVAL;
+		if (!scope || !scope->scope_nr_intpartids)
+			return -EOPNOTSUPP;
+		if (scope->policy_mapping_failed)
+			return -EIO;
+		if (policy && (unbind || policy->scope != scope ||
+			       list_empty(&policy->configs)))
+			return -EINVAL;
 
-	/*
-	 * A live group selecting the default is tracked for replay. A
-	 * retired group restores its unused mapping without a replay record.
-	 */
-	target = policy;
-	if (!policy && !unbind)
-		target = xa_mk_value(0);
+		update->scope = scope;
+		update->target = policy;
+		if (!policy && !unbind)
+			update->target = xa_mk_value(0);
 
-	old = xa_load(&scope->policy_bindings, reqpartid);
-	if (old == target)
-		return 0;
-	previous = xa_is_value(old) ? NULL : old;
+		for (j = 0; j < i; j++) {
+			if (updates[j].scope != scope)
+				continue;
+			if (updates[j].target != update->target)
+				return -EINVAL;
+			break;
+		}
+		if (j < i)
+			continue;
 
-	/* Reserve metadata before touching registers. */
-	if (target) {
-		ret = xa_reserve(&scope->policy_bindings, reqpartid, GFP_KERNEL);
+		update->old = xa_load(&scope->policy_bindings, reqpartid);
+		if (update->old == update->target)
+			continue;
+
+		/* Reserve metadata before touching any of the mapping tables. */
+		if (update->target) {
+			ret = xa_reserve(&scope->policy_bindings, reqpartid,
+					 GFP_KERNEL);
+			if (ret)
+				return ret;
+		}
+		update->prepared = true;
+		ret = mpam_snapshot_policy_maps(update, mscs, reqpartid, changes);
 		if (ret)
 			return ret;
 	}
 
-	ret = mpam_snapshot_policy_maps(scope, mscs, reqpartid, &changes);
-	if (ret)
-		goto release;
+	return 0;
+}
 
-	if (old) {
-		u16 expected = previous ? previous->intpartid : 0;
+static void mpam_publish_policy_binding(struct mpam_map_update *update,
+					u16 reqpartid)
+{
+	struct mpam_policy *old = mpam_binding_policy(update->old);
+	struct mpam_policy *new = mpam_binding_policy(update->target);
 
-		list_for_each_entry(change, &changes, list) {
-			if (change->old_intpartid != expected) {
-				scope->policy_mapping_failed = true;
-				ret = -EIO;
-				goto release;
-			}
-		}
+	xa_store(&update->scope->policy_bindings, reqpartid, update->target,
+		 GFP_NOWAIT);
+	if (old)
+		old->nr_bindings--;
+	if (new)
+		new->nr_bindings++;
+}
+
+static int mpam_change_policy_scopes(u16 reqpartid,
+				     const struct mpam_policy_selection *selection,
+				     unsigned int count, bool unbind,
+				     struct list_head *mscs)
+{
+	struct mpam_map_change *change, *tmp;
+	struct mpam_map_update *updates;
+	LIST_HEAD(changes);
+	unsigned int i;
+	int ret;
+
+	if (!reqpartid)
+		return -EINVAL;
+	if (!count)
+		return 0;
+
+	updates = kcalloc(count, sizeof(*updates), GFP_KERNEL);
+	if (!updates)
+		return -ENOMEM;
+
+	guard(mutex)(&mpam_policy_lock);
+	ret = mpam_prepare_policy_maps(reqpartid, selection, count, unbind, mscs,
+				       updates, &changes);
+	if (!ret)
+		ret = mpam_commit_policy_maps(reqpartid, &changes);
+
+	for (i = 0; i < count; i++) {
+		struct mpam_map_update *update = &updates[i];
+
+		if (!update->prepared)
+			continue;
+
+		if (ret)
+			xa_release(&update->scope->policy_bindings, reqpartid);
+		else
+			mpam_publish_policy_binding(update, reqpartid);
 	}
-
-	if (unbind)
-		intpartid = mpam_retired_intpartid(reqpartid);
-	else
-		intpartid = policy ? policy->intpartid : 0;
-
-	ret = mpam_commit_policy_maps(scope, reqpartid, intpartid, &changes);
-	if (ret)
-		goto release;
-
-	xa_store(&scope->policy_bindings, reqpartid, target, GFP_NOWAIT);
-	if (previous)
-		previous->nr_bindings--;
-	if (policy)
-		policy->nr_bindings++;
-	goto free;
-
-release:
-	xa_release(&scope->policy_bindings, reqpartid);
-free:
 	list_for_each_entry_safe(change, tmp, &changes, list) {
 		list_del(&change->list);
 		kfree(change);
 	}
+	kfree(updates);
 	return ret;
 }
 
-static int mpam_change_policy_binding(struct mpam_component *comp,
-				      u16 reqpartid, struct mpam_policy *policy,
-				      bool unbind)
+int mpam_change_policy_bindings(u16 reqpartid,
+				const struct mpam_policy_selection *selection,
+				unsigned int nr_selections, bool unbind)
 {
 	lockdep_assert_cpus_held();
 	if (!mpam_is_enabled())
 		return -EIO;
 
 	guard(srcu)(&mpam_srcu);
-	return mpam_change_policy_scope(comp, reqpartid, policy, unbind,
-					&mpam_all_msc);
+	return mpam_change_policy_scopes(reqpartid, selection, nr_selections,
+					 unbind, &mpam_all_msc);
 }
 
 int mpam_bind_policy(struct mpam_component *comp, u16 reqpartid,
 		     struct mpam_policy *policy)
 {
-	return mpam_change_policy_binding(comp, reqpartid, policy, false);
+	struct mpam_policy_selection selection = { .comp = comp, .policy = policy };
+
+	return mpam_change_policy_bindings(reqpartid, &selection, 1, false);
 }
 
 /* The caller has moved the CPUs and tasks off this request PARTID. */
 int mpam_unbind_policy(struct mpam_component *comp, u16 reqpartid)
 {
-	return mpam_change_policy_binding(comp, reqpartid, NULL, true);
+	struct mpam_policy_selection selection = { .comp = comp };
+
+	return mpam_change_policy_bindings(reqpartid, &selection, 1, true);
 }
 
 static char *mpam_errcode_names[16] = {
@@ -4026,7 +4099,7 @@ static int mpam_replay_policy_controls(struct mpam_msc_ris *ris)
 	u16 legacy_max = mpam_legacy_partid_max();
 	int ret;
 
-	lockdep_assert_held(&scope->policy_lock);
+	lockdep_assert_held(&mpam_policy_lock);
 	for (u32 intpartid = 0; intpartid < ris->nr_intpartids; intpartid++) {
 		struct mpam_config *cfg = &reset_cfg;
 
@@ -4063,18 +4136,15 @@ static int mpam_replay_policy_bindings(struct mpam_msc *msc,
 	u16 legacy_max = mpam_legacy_partid_max();
 	int ret;
 
-	lockdep_assert_held(&scope->policy_lock);
+	lockdep_assert_held(&mpam_policy_lock);
 
 	/* Unbound extended request IDs use the default entry. */
 	for (u32 reqpartid = 0; reqpartid <= reqpartid_max; reqpartid++) {
 		void *binding = xa_load(&scope->policy_bindings, reqpartid);
 		u16 target = reqpartid <= legacy_max ? reqpartid : 0;
 
-		if (binding) {
-			struct mpam_policy *policy = xa_is_value(binding) ? NULL : binding;
-
-			target = policy ? policy->intpartid : 0;
-		}
+		if (binding)
+			target = mpam_binding_intpartid(binding);
 		ret = mpam_access_policy_map(msc, reqpartid, &target, true);
 		if (ret)
 			return ret;
@@ -4096,7 +4166,7 @@ static bool mpam_replay_msc_policies(struct mpam_msc *msc)
 	if (scope->scope_nr_intpartids <= 1)
 		return false;
 
-	guard(mutex)(&scope->policy_lock);
+	guard(mutex)(&mpam_policy_lock);
 	if (scope->policy_mapping_failed) {
 		ret = -EIO;
 		goto fail;
@@ -4190,7 +4260,7 @@ static int mpam_configure_policy_scope(struct mpam_policy *policy,
 	if (comp->partid_scope != scope)
 		return -EINVAL;
 
-	guard(mutex)(&scope->policy_lock);
+	guard(mutex)(&mpam_policy_lock);
 	if (scope->policy_mapping_failed)
 		return -EIO;
 	if (list_empty(&policy->configs))

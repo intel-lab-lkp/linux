@@ -381,6 +381,11 @@ struct mpam_policy {
 	unsigned int		nr_bindings;
 };
 
+struct mpam_policy_selection {
+	struct mpam_component	*comp;
+	struct mpam_policy	*policy;
+};
+
 struct mpam_component {
 	u32			comp_id;
 
@@ -391,8 +396,7 @@ struct mpam_component {
 	struct mpam_component	*partid_scope;
 	/* Valid on the scope representative. Zero if narrowing is unusable. */
 	u32			scope_nr_intpartids;
-	/* Serializes entry ownership and binding changes in this scope. */
-	struct mutex		policy_lock;
+	/* Protected by mpam_policy_lock. */
 	struct xarray		policies;
 	struct xarray		policy_bindings;
 	bool			policy_mapping_failed;
@@ -543,6 +547,9 @@ int mpam_free_policy(struct mpam_policy *policy);
 int mpam_bind_policy(struct mpam_component *comp, u16 reqpartid,
 		     struct mpam_policy *policy);
 int mpam_unbind_policy(struct mpam_component *comp, u16 reqpartid);
+int mpam_change_policy_bindings(u16 reqpartid,
+				const struct mpam_policy_selection *selection,
+				unsigned int nr_selections, bool unbind);
 int mpam_configure_policy(struct mpam_policy *policy, struct mpam_component *comp,
 			  const struct mpam_config *cfg);
 
