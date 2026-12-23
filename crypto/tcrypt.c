@@ -1657,10 +1657,6 @@ static int do_test(const char *alg, u32 type, u32 mask, int m, u32 num_mb)
 		ret = min(ret, tcrypt_test("blake2b-512"));
 		break;
 
-	case 43:
-		ret = min(ret, tcrypt_test("ecb(seed)"));
-		break;
-
 	case 45:
 		ret = min(ret, tcrypt_test("rfc4309(ccm(aes))"));
 		break;

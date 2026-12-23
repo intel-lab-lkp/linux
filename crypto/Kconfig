@@ -449,21 +449,6 @@ config CRYPTO_DES
 	  Triple DES EDE (Encrypt/Decrypt/Encrypt) (FIPS 46-3, ISO/IEC 18033-3)
 	  cipher algorithms
 
-config CRYPTO_SEED
-	tristate "SEED"
-	depends on CRYPTO_USER_API_ENABLE_OBSOLETE
-	select CRYPTO_ALGAPI
-	help
-	  SEED cipher algorithm (RFC4269, ISO/IEC 18033-3)
-
-	  SEED is a 128-bit symmetric key block cipher that has been
-	  developed by KISA (Korea Information Security Agency) as a
-	  national standard encryption algorithm of the Republic of Korea.
-	  It is a 16 round block cipher with the key size of 128 bit.
-
-	  See https://seed.kisa.or.kr/kisa/algorithm/EgovSeedInfo.do
-	  for further information.
-
 config CRYPTO_SERPENT
 	tristate "Serpent"
 	select CRYPTO_ALGAPI
