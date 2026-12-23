@@ -1394,7 +1394,6 @@ struct inode *smb2_create_reparse_inode(struct cifs_open_info_data *data,
 {
 	struct cifs_open_parms oparms;
 	struct cifs_sb_info *cifs_sb = CIFS_SB(sb);
-	struct cifsFileInfo *cfile;
 	struct inode *new = NULL;
 	int out_buftype[4] = {};
 	struct kvec out_iov[4] = {};
@@ -1426,20 +1425,24 @@ struct inode *smb2_create_reparse_inode(struct cifs_open_info_data *data,
 	in_iov[1].iov_base = data;
 	in_iov[1].iov_len = sizeof(*data);
 
+	/*
+	 * The compound uses FILE_CREATE, so always issue a fresh CREATE rather
+	 * than reusing a cached handle matched by path string.  A cached handle
+	 * either refers to an existing file (where FILE_CREATE must fail) or to
+	 * an open-unlinked file whose unhashed dentry still holds the old name.
+	 */
 	if (tcon->posix_extensions) {
 		cmds[1] = SMB2_OP_POSIX_QUERY_INFO;
-		cifs_get_writable_path(tcon, full_path, NULL, FIND_ANY, &cfile);
 		rc = smb2_compound_op(xid, tcon, cifs_sb, full_path, &oparms,
-				      in_iov, cmds, 2, cfile, out_iov, out_buftype, NULL);
+				      in_iov, cmds, 2, NULL, out_iov, out_buftype, NULL);
 		if (!rc) {
 			rc = smb311_posix_get_inode_info(&new, full_path,
 							 data, sb, xid);
 		}
 	} else {
 		cmds[1] = SMB2_OP_QUERY_INFO;
-		cifs_get_writable_path(tcon, full_path, NULL, FIND_ANY, &cfile);
 		rc = smb2_compound_op(xid, tcon, cifs_sb, full_path, &oparms,
-				      in_iov, cmds, 2, cfile, out_iov, out_buftype, NULL);
+				      in_iov, cmds, 2, NULL, out_iov, out_buftype, NULL);
 		if (!rc) {
 			rc = cifs_get_inode_info(&new, full_path,
 						 data, sb, xid, NULL);
