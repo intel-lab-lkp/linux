@@ -685,6 +685,23 @@ static const struct rtw89_reg5_def rtw8852b_tssi_align_a_5g3_part_defs[] = {
 
 RTW89_DECLARE_RFK_TBL(rtw8852b_tssi_align_a_5g3_part_defs);
 
+static const struct rtw89_reg5_def rtw8852b_tssi_align_a_5g_defs[] = {
+	RTW89_DECL_RFK_WM(0x5604, 0x80000000, 0x1),
+	RTW89_DECL_RFK_WM(0x5600, 0xffffffff, 0x21010101),
+	RTW89_DECL_RFK_WM(0x5604, 0xffffffff, 0x80342d27),
+	RTW89_DECL_RFK_WM(0x5630, 0xffffffff, 0x00000000),
+	RTW89_DECL_RFK_WM(0x5634, 0x000003ff, 0x3eb),
+	RTW89_DECL_RFK_WM(0x5634, 0x000ffc00, 0x00d),
+	RTW89_DECL_RFK_WM(0x5634, 0x3ff00000, 0x016),
+	RTW89_DECL_RFK_WM(0x5638, 0x000003ff, 0x054),
+	RTW89_DECL_RFK_WM(0x5638, 0x000ffc00, 0x06f),
+	RTW89_DECL_RFK_WM(0x563c, 0x3fffffff, 0x00000000),
+	RTW89_DECL_RFK_WM(0x5640, 0x3fffffff, 0x00000000),
+	RTW89_DECL_RFK_WM(0x5644, 0x000fffff, 0x00000),
+};
+
+RTW89_DECLARE_RFK_TBL(rtw8852b_tssi_align_a_5g_defs);
+
 static const struct rtw89_reg5_def rtw8852b_tssi_align_b_2g_all_defs[] = {
 	RTW89_DECL_RFK_WM(0x7604, 0x80000000, 0x1),
 	RTW89_DECL_RFK_WM(0x7600, 0x3fffffff, 0x3f2d2721),
@@ -776,6 +793,23 @@ static const struct rtw89_reg5_def rtw8852b_tssi_align_b_5g3_part_defs[] = {
 };
 
 RTW89_DECLARE_RFK_TBL(rtw8852b_tssi_align_b_5g3_part_defs);
+
+static const struct rtw89_reg5_def rtw8852b_tssi_align_b_5g_defs[] = {
+	RTW89_DECL_RFK_WM(0x7604, 0x80000000, 0x1),
+	RTW89_DECL_RFK_WM(0x7600, 0xffffffff, 0x21010101),
+	RTW89_DECL_RFK_WM(0x7604, 0xffffffff, 0x80342d27),
+	RTW89_DECL_RFK_WM(0x7630, 0xffffffff, 0x00000000),
+	RTW89_DECL_RFK_WM(0x7634, 0x000003ff, 0x3da),
+	RTW89_DECL_RFK_WM(0x7634, 0x000ffc00, 0x3fa),
+	RTW89_DECL_RFK_WM(0x7634, 0x3ff00000, 0x007),
+	RTW89_DECL_RFK_WM(0x7638, 0x000003ff, 0x045),
+	RTW89_DECL_RFK_WM(0x7638, 0x000ffc00, 0x069),
+	RTW89_DECL_RFK_WM(0x763c, 0x3fffffff, 0x00000000),
+	RTW89_DECL_RFK_WM(0x7640, 0x3fffffff, 0x00000000),
+	RTW89_DECL_RFK_WM(0x7644, 0x000fffff, 0x00000),
+};
+
+RTW89_DECLARE_RFK_TBL(rtw8852b_tssi_align_b_5g_defs);
 
 static const struct rtw89_reg5_def rtw8852b_tssi_slope_defs_a[] = {
 	RTW89_DECL_RFK_WM(0x5814, 0x00000800, 0x1),
