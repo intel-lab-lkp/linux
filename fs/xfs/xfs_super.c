@@ -912,12 +912,7 @@ xfs_statfs_data(
 	struct xfs_mount	*mp,
 	struct kstatfs		*st)
 {
-	int64_t			fdblocks =
-		xfs_sum_freecounter(mp, XC_FREE_BLOCKS);
-
-	/* make sure st->f_bfree does not underflow */
-	st->f_bfree = max_t(int64_t, 0,
-		fdblocks - xfs_freecounter_unavailable(mp, XC_FREE_BLOCKS));
+	st->f_bfree = xfs_freecounter_available(mp, XC_FREE_BLOCKS);
 
 	/*
 	 * sb_dblocks can change during growfs, but nothing cares about reporting
