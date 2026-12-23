@@ -79,10 +79,14 @@ void __stack_chk_fail(void)
 void decompress_kernel(unsigned long boot_heap_start)
 {
 	unsigned long zimage_start, zimage_size;
+	unsigned int image_size;
 
 	zimage_start = (unsigned long)(__image_begin);
 	zimage_size = (unsigned long)(__image_end) -
 	    (unsigned long)(__image_begin);
+
+	/* last four bytes is always image size in little endian */
+	image_size = get_unaligned_le32((void *)__image_end - 4);
 
 	puts("zimage at:     ");
 	puthex(zimage_start);
@@ -99,18 +103,18 @@ void decompress_kernel(unsigned long boot_heap_start)
 	puthex(VMLINUX_LOAD_ADDRESS_ULL);
 	puts("\n");
 
-	/* Decompress the kernel with according algorithm */
+	/*
+	 * Decompress the kernel with according algorithm. Pass the image
+	 * size, as zstd otherwise uses the memory past it as scratch space.
+	 */
 	__decompress((char *)zimage_start, zimage_size, 0, 0,
-		   (void *)VMLINUX_LOAD_ADDRESS_ULL, 0, 0, error);
+		   (void *)VMLINUX_LOAD_ADDRESS_ULL, image_size, 0, error);
 
 	if (IS_ENABLED(CONFIG_MIPS_RAW_APPENDED_DTB) &&
 	    fdt_magic((void *)&__appended_dtb) == FDT_MAGIC) {
-		unsigned int image_size, dtb_size;
+		unsigned int dtb_size;
 
 		dtb_size = fdt_totalsize((void *)&__appended_dtb);
-
-		/* last four bytes is always image size in little endian */
-		image_size = get_unaligned_le32((void *)__image_end - 4);
 
 		/* The device tree's address must be properly aligned  */
 		image_size = ALIGN(image_size, STRUCT_ALIGNMENT);
