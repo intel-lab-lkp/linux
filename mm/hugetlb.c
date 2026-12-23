@@ -3474,6 +3474,8 @@ static void __init gather_bootmem_prealloc_node(unsigned long nid)
 		VM_BUG_ON(!hstate_is_gigantic(h));
 		memmap_init_compound_page(page, pfn, zone, huge_page_order(h));
 		init_new_hugetlb_folio(folio);
+		/* pages were never allocated from buddy */
+		clear_page_tag_ref(page);
 
 		section_set_compound_order_range(pfn, nr_pages, 0);
 
@@ -4105,7 +4107,7 @@ static long demote_free_hugetlb_folios(struct hstate *src, struct hstate *dst,
 
 	list_for_each_entry_safe(folio, next, src_list, lru) {
 		int i;
-		bool cma;
+		bool cma, untagged;
 
 		if (folio_test_vmemmap_optimized(folio))
 			continue;
@@ -4114,6 +4116,7 @@ static long demote_free_hugetlb_folios(struct hstate *src, struct hstate *dst,
 
 		list_del(&folio->lru);
 
+		untagged = !pgalloc_tag_get(&folio->page);
 		split_page_owner(&folio->page, huge_page_order(src), huge_page_order(dst));
 		pgalloc_tag_split(folio, huge_page_order(src), huge_page_order(dst));
 
@@ -4124,6 +4127,9 @@ static long demote_free_hugetlb_folios(struct hstate *src, struct hstate *dst,
 
 			clear_compound_head(page);
 			prep_compound_page(page, dst->order);
+			/* untagged folio: mark the new folios as untagged too */
+			if (untagged)
+				clear_page_tag_ref(page);
 
 			new_folio->mapping = NULL;
 			init_new_hugetlb_folio(new_folio);
