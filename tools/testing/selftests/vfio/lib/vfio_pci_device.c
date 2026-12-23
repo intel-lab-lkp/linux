@@ -13,12 +13,14 @@
 #include <sys/mman.h>
 
 #include <linux/align.h>
+#include <linux/io.h>
 #include <linux/iommufd.h>
 #include <linux/kernel.h>
 #include <linux/limits.h>
 #include <linux/log2.h>
 #include <linux/mman.h>
 #include <linux/overflow.h>
+#include <linux/pci_ids.h>
 #include <linux/sizes.h>
 #include <linux/types.h>
 #include <linux/vfio.h>
@@ -241,6 +243,131 @@ static void vfio_pci_bar_unmap_all(struct vfio_pci_device *device)
 		if (device->bars[i].vaddr)
 			vfio_pci_bar_unmap(device, i);
 	}
+}
+
+#define PCI_DEVICE_ID_REDHAT_TEST	0x0005
+
+struct vfio_pci_ram_bar_desc {
+	u16 vendor_id;
+	u16 device_id;
+	u8 bar_index;
+	u64 offset;
+	u64 size;
+};
+
+static const struct vfio_pci_ram_bar_desc ram_bar_descs[] = {
+	/* QEMU pci-testdev with membar=<size>,membar-backed=on */
+	{
+		.vendor_id = PCI_VENDOR_ID_REDHAT,
+		.device_id = PCI_DEVICE_ID_REDHAT_TEST,
+		.bar_index = 2,
+	},
+};
+
+static bool vfio_pci_bar_is_ram(struct vfio_pci_device *device,
+				void *vaddr, u64 size)
+{
+	static const u32 patterns[] = { 0x5a5a5a5a, 0xa5a5a5a5 };
+	bool mem_enabled;
+	bool ok = true;
+	u32 orig;
+	size_t i;
+
+	if (size < sizeof(u32))
+		return false;
+
+	VFIO_ASSERT_TRUE(IS_ALIGNED((uintptr_t)vaddr, sizeof(u32)));
+
+	mem_enabled = vfio_pci_config_readw(device, PCI_COMMAND) &
+		      PCI_COMMAND_MEMORY;
+	if (!mem_enabled)
+		vfio_pci_cmd_set(device, PCI_COMMAND_MEMORY);
+
+	orig = readl(vaddr);
+	for (i = 0; i < ARRAY_SIZE(patterns); i++) {
+		writel(patterns[i], vaddr);
+		if (readl(vaddr) != patterns[i]) {
+			ok = false;
+			break;
+		}
+	}
+	writel(orig, vaddr);
+
+	if (!mem_enabled)
+		vfio_pci_cmd_clear(device, PCI_COMMAND_MEMORY);
+
+	return ok;
+}
+
+/**
+ * vfio_pci_find_ram_bar() - Find a RAM-backed BAR range on a device
+ * @device: Device to search.
+ * @min_size: Minimum usable range size in bytes.
+ * @ram_bar: Output descriptor populated when a matching BAR range is found.
+ *
+ * Locate a BAR (or range within a BAR) of at least @min_size bytes from the
+ * table of known devices whose BAR is backed by RAM and can be read and
+ * written without side effects. Validate that the BAR behaves like RAM via a
+ * write/read-back check while temporarily enabling memory decode if needed.
+ *
+ * Return: 0 on success, or -ENOENT if no matching RAM-backed BAR range was
+ * found.
+ */
+int vfio_pci_find_ram_bar(struct vfio_pci_device *device, u64 min_size,
+			  struct vfio_pci_ram_bar *ram_bar)
+{
+	const u32 rw_mmap_flags = VFIO_REGION_INFO_FLAG_MMAP |
+				  VFIO_REGION_INFO_FLAG_READ |
+				  VFIO_REGION_INFO_FLAG_WRITE;
+	size_t i;
+
+	for (i = 0; i < ARRAY_SIZE(ram_bar_descs); i++) {
+		const struct vfio_pci_ram_bar_desc *desc = &ram_bar_descs[i];
+		struct vfio_pci_bar *bar;
+		void *vaddr;
+		u64 size;
+
+		if (!vfio_pci_device_match(device, desc->vendor_id,
+					   desc->device_id))
+			continue;
+
+		VFIO_ASSERT_LT(desc->bar_index, PCI_STD_NUM_BARS);
+		bar = &device->bars[desc->bar_index];
+
+		if ((bar->info.flags & rw_mmap_flags) != rw_mmap_flags)
+			continue;
+
+		VFIO_ASSERT_NOT_NULL(bar->vaddr);
+
+		if (bar->info.size <= desc->offset)
+			continue;
+
+		size = bar->info.size - desc->offset;
+		if (desc->size)
+			size = min(size, desc->size);
+
+		if (size < min_size)
+			continue;
+
+		vaddr = bar->vaddr + desc->offset;
+		if (!vfio_pci_bar_is_ram(device, vaddr, size)) {
+			dev_info(device,
+				 "BAR %u offset 0x%llx failed RAM check\n",
+				 desc->bar_index,
+				 (unsigned long long)desc->offset);
+			continue;
+		}
+
+		*ram_bar = (struct vfio_pci_ram_bar){
+			.bar = bar,
+			.vaddr = vaddr,
+			.offset = desc->offset,
+			.size = size,
+		};
+		return 0;
+	}
+
+	return -ENOENT;
 }
 
 void vfio_pci_config_access(struct vfio_pci_device *device, bool write,
