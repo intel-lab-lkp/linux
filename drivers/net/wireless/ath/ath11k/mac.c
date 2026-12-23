@@ -7420,11 +7420,21 @@ static void ath11k_mac_op_configure_filter(struct ieee80211_hw *hw,
 					   u64 multicast)
 {
 	struct ath11k *ar = hw->priv;
+	bool changed;
+	int ret;
 
 	mutex_lock(&ar->conf_mutex);
 
 	*total_flags &= SUPPORTED_FILTERS;
-	ar->filter_flags = *total_flags;
+	changed = ar->filter_flags != *total_flags;
+	WRITE_ONCE(ar->filter_flags, *total_flags);
+
+	if (changed && test_bit(ATH11K_FLAG_MONITOR_STARTED, &ar->monitor_flags)) {
+		ret = ath11k_dp_tx_htt_monitor_filter_config(ar, false);
+		if (ret)
+			ath11k_warn(ar->ab, "failed to set monitor filter: %d\n",
+				    ret);
+	}
 
 	mutex_unlock(&ar->conf_mutex);
 }

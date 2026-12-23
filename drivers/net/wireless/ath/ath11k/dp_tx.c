@@ -1184,18 +1184,38 @@ ath11k_dp_tx_htt_h2t_ext_stats_req(struct ath11k *ar, u8 type,
 	return 0;
 }
 
-static void ath11k_dp_tx_monitor_pkt_filter(struct htt_rx_ring_tlv_filter *filter)
+static void ath11k_dp_tx_monitor_pkt_filter(struct ath11k *ar,
+					    struct htt_rx_ring_tlv_filter *filter)
 {
-	filter->pkt_filter_flags0 = HTT_RX_MON_FP_MGMT_FILTER_FLAGS0 |
-				    HTT_RX_MON_MO_MGMT_FILTER_FLAGS0;
-	filter->pkt_filter_flags1 = HTT_RX_MON_FP_MGMT_FILTER_FLAGS1 |
-				    HTT_RX_MON_MO_MGMT_FILTER_FLAGS1;
-	filter->pkt_filter_flags2 = HTT_RX_MON_FP_CTRL_FILTER_FLASG2 |
-				    HTT_RX_MON_MO_CTRL_FILTER_FLASG2;
+	/* The statistics of the stations need all frames sent to this device.
+	 * Those that no monitor asked for are dropped on delivery.
+	 */
+	filter->pkt_filter_flags0 = HTT_RX_MON_FP_MGMT_FILTER_FLAGS0;
+	filter->pkt_filter_flags1 = HTT_RX_MON_FP_MGMT_FILTER_FLAGS1;
+	filter->pkt_filter_flags2 = HTT_RX_MON_FP_CTRL_FILTER_FLASG2;
 	filter->pkt_filter_flags3 = HTT_RX_MON_FP_CTRL_FILTER_FLASG3 |
-				    HTT_RX_MON_MO_CTRL_FILTER_FLASG3 |
-				    HTT_RX_MON_FP_DATA_FILTER_FLASG3 |
-				    HTT_RX_MON_MO_DATA_FILTER_FLASG3;
+				    HTT_RX_MON_FP_DATA_FILTER_FLASG3;
+
+	if (ar->filter_flags & FIF_BCN_PRBRESP_PROMISC)
+		filter->pkt_filter_flags0 |=
+			HTT_RX_MO_MGMT_PKT_FILTER_TLV_FLAGS0_BEACON |
+			HTT_RX_MO_MGMT_PKT_FILTER_TLV_FLAGS0_PROBE_RESP;
+
+	if (ar->filter_flags & FIF_PROBE_REQ)
+		filter->pkt_filter_flags0 |=
+			HTT_RX_MO_MGMT_PKT_FILTER_TLV_FLAGS0_PROBE_REQ;
+
+	if (!(ar->filter_flags & FIF_OTHER_BSS))
+		return;
+
+	filter->pkt_filter_flags0 |= HTT_RX_MON_MO_MGMT_FILTER_FLAGS0;
+	filter->pkt_filter_flags1 |= HTT_RX_MON_MO_MGMT_FILTER_FLAGS1;
+	filter->pkt_filter_flags3 |= HTT_RX_MON_MO_DATA_FILTER_FLASG3;
+
+	if (ar->filter_flags & FIF_CONTROL) {
+		filter->pkt_filter_flags2 |= HTT_RX_MON_MO_CTRL_FILTER_FLASG2;
+		filter->pkt_filter_flags3 |= HTT_RX_MON_MO_CTRL_FILTER_FLASG3;
+	}
 }
 
 /* The status ring serves the statistics of the stations, the packet log and
@@ -1231,7 +1251,7 @@ int ath11k_dp_tx_htt_mon_status_ring_config(struct ath11k *ar, bool enable)
 				HTT_RX_FILTER_TLV_FLAGS_ATTENTION;
 
 		if (monitor)
-			ath11k_dp_tx_monitor_pkt_filter(&tlv_filter);
+			ath11k_dp_tx_monitor_pkt_filter(ar, &tlv_filter);
 	}
 
 	for (i = 0; i < ab->hw_params.num_rxdma_per_pdev; i++) {
@@ -1254,25 +1274,35 @@ int ath11k_dp_tx_htt_mon_status_ring_config(struct ath11k *ar, bool enable)
 
 int ath11k_dp_tx_htt_monitor_mode_ring_config(struct ath11k *ar, bool reset)
 {
-	struct ath11k_pdev_dp *dp = &ar->dp;
 	struct ath11k_base *ab = ar->ab;
-	struct htt_rx_ring_tlv_filter tlv_filter = {};
-	int ret = 0, ring_id = 0, i;
+	int ret;
 
 	if (ab->hw_params.full_monitor_mode) {
-		ret = ath11k_dp_tx_htt_rx_full_mon_setup(ab,
-							 dp->mac_id, !reset);
+		ret = ath11k_dp_tx_htt_rx_full_mon_setup(ab, ar->dp.mac_id,
+							 !reset);
 		if (ret < 0) {
 			ath11k_err(ab, "failed to setup full monitor %d\n", ret);
 			return ret;
 		}
 	}
 
+	return ath11k_dp_tx_htt_monitor_filter_config(ar, reset);
+}
+
+int ath11k_dp_tx_htt_monitor_filter_config(struct ath11k *ar, bool reset)
+{
+	struct ath11k_pdev_dp *dp = &ar->dp;
+	struct ath11k_base *ab = ar->ab;
+	struct htt_rx_ring_tlv_filter tlv_filter = {};
+	int ret = 0, ring_id = 0, i;
+
+	lockdep_assert_held(&ar->conf_mutex);
+
 	ring_id = dp->rxdma_mon_buf_ring.refill_buf_ring.ring_id;
 
 	if (!reset) {
 		tlv_filter.rx_filter = HTT_RX_MON_FILTER_TLV_FLAGS_MON_BUF_RING;
-		ath11k_dp_tx_monitor_pkt_filter(&tlv_filter);
+		ath11k_dp_tx_monitor_pkt_filter(ar, &tlv_filter);
 	}
 
 	if (ab->hw_params.rxdma1_enable) {
