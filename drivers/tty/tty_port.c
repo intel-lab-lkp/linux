@@ -455,6 +455,13 @@ void tty_port_tty_wakeup(struct tty_port *port)
 }
 EXPORT_SYMBOL_GPL(tty_port_tty_wakeup);
 
+static int tty_port_carrier_status(struct tty_port *port)
+{
+	if (port->ops->carrier_status)
+		return port->ops->carrier_status(port);
+	return !port->ops->carrier_raised || port->ops->carrier_raised(port);
+}
+
 /**
  * tty_port_carrier_raised	-	carrier raised check
  * @port: tty port
@@ -465,9 +472,7 @@ EXPORT_SYMBOL_GPL(tty_port_tty_wakeup);
  */
 bool tty_port_carrier_raised(struct tty_port *port)
 {
-	if (port->ops->carrier_raised == NULL)
-		return true;
-	return port->ops->carrier_raised(port);
+	return tty_port_carrier_status(port) > 0;
 }
 EXPORT_SYMBOL(tty_port_carrier_raised);
 
@@ -516,7 +521,7 @@ EXPORT_SYMBOL(tty_port_lower_dtr_rts);
  *	- signals
  *	- port flags and counts
  *
- * The passed @port must implement the @port->ops->carrier_raised method if it
+ * The passed @port must implement carrier_raised or carrier_status if it
  * can do carrier detect and the @port->ops->dtr_rts method if it supports
  * software management of these lines. Note that the dtr/rts raise is done each
  * iteration as a hangup may have previously dropped them while we wait.
@@ -530,7 +535,7 @@ int tty_port_block_til_ready(struct tty_port *port,
 				struct tty_struct *tty, struct file *filp)
 {
 	int do_clocal = 0, retval;
-	DEFINE_WAIT(wait);
+	DEFINE_WAIT_FUNC(wait, woken_wake_function);
 
 	/* if non-blocking mode is set we can pass directly to open unless
 	 * the port has just hung up or is in another error state.
@@ -563,12 +568,16 @@ int tty_port_block_til_ready(struct tty_port *port,
 		port->blocked_open++;
 	}
 
+	/*
+	 * Carrier detection can sleep while resuming the device. Remember
+	 * wakeups across that check without changing the task state yet.
+	 */
+	add_wait_queue(&port->open_wait, &wait);
 	while (1) {
 		/* Indicate we are open */
 		if (C_BAUD(tty) && tty_port_initialized(port))
 			tty_port_raise_dtr_rts(port);
 
-		prepare_to_wait(&port->open_wait, &wait, TASK_INTERRUPTIBLE);
 		/* Check for a hangup or uninitialised port.
 		 * Return accordingly.
 		 */
@@ -585,17 +594,23 @@ int tty_port_block_til_ready(struct tty_port *port,
 		 * Never ask drivers if CLOCAL is set, this causes troubles
 		 * on some hardware.
 		 */
-		if (do_clocal || tty_port_carrier_raised(port))
+		if (do_clocal)
 			break;
+		retval = tty_port_carrier_status(port);
+		if (retval) {
+			if (retval > 0)
+				retval = 0;
+			break;
+		}
 		if (signal_pending(current)) {
 			retval = -ERESTARTSYS;
 			break;
 		}
 		tty_unlock(tty);
-		schedule();
+		wait_woken(&wait, TASK_INTERRUPTIBLE, MAX_SCHEDULE_TIMEOUT);
 		tty_lock(tty);
 	}
-	finish_wait(&port->open_wait, &wait);
+	remove_wait_queue(&port->open_wait, &wait);
 
 	/* Update counts. A parallel hangup will have set count to zero and
 	 * we must not mess that up further.

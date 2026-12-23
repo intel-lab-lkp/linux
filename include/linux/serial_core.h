@@ -548,6 +548,8 @@ struct uart_port {
 #define UPF_DEAD		((__force upf_t) BIT_ULL(30))
 #define UPF_IOREMAP		((__force upf_t) BIT_ULL(31))
 #define UPF_FULL_PROBE		((__force upf_t) BIT_ULL(32))
+/* Resume before taking port.lock for modem status and line settings. */
+#define UPF_RPM_MCTRL		((__force upf_t) BIT_ULL(33))
 
 #define __UPF_CHANGE_MASK	0x17fff
 #define UPF_CHANGE_MASK		((__force upf_t) __UPF_CHANGE_MASK)

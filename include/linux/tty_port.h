@@ -16,6 +16,8 @@ struct tty_struct;
 /**
  * struct tty_port_operations -- operations on tty_port
  * @carrier_raised: return true if the carrier is raised on @port
+ * @carrier_status: alternative for fallible carrier reads; return 1 for
+ *	raised, 0 for absent or a negative errno to abort a blocking open
  * @dtr_rts: raise the DTR line if @active is true, otherwise lower DTR
  * @shutdown: called when the last close completes or a hangup finishes IFF the
  *	port was initialized. Do not use to free resources. Turn off the device
@@ -36,6 +38,7 @@ struct tty_port_operations {
 	void (*shutdown)(struct tty_port *port);
 	int (*activate)(struct tty_port *port, struct tty_struct *tty);
 	void (*destruct)(struct tty_port *port);
+	int (*carrier_status)(struct tty_port *port);
 };
 
 struct tty_port_client_operations {

@@ -206,8 +206,28 @@ static void uart_port_dtr_rts(struct uart_port *uport, bool active)
 		uart_clear_mctrl(uport, TIOCM_DTR | TIOCM_RTS);
 }
 
+/* Some runtime resume callbacks take port.lock themselves. */
+static struct device *uart_mctrl_get_dev(struct uart_port *port)
+{
+	int ret;
+
+	if (!(port->flags & UPF_RPM_MCTRL))
+		return NULL;
+	ret = pm_runtime_resume_and_get(port->dev);
+	return ret < 0 ? ERR_PTR(ret) : port->dev;
+}
+
+static void uart_mctrl_put_dev(struct device *dev)
+{
+	if (!IS_ERR_OR_NULL(dev))
+		pm_runtime_put_autosuspend(dev);
+}
+
+DEFINE_CLASS(uart_mctrl_pm, struct device *, uart_mctrl_put_dev(_T),
+	     uart_mctrl_get_dev(port), struct uart_port *port);
+
 /* Caller holds port mutex */
-static void uart_change_line_settings(struct tty_struct *tty, struct uart_state *state,
+static bool uart_change_line_settings(struct tty_struct *tty, struct uart_state *state,
 				      const struct ktermios *old_termios)
 {
 	struct uart_port *uport = uart_port_check(state);
@@ -219,9 +239,29 @@ static void uart_change_line_settings(struct tty_struct *tty, struct uart_state 
 	 * then we can't set the parameters for this port.
 	 */
 	if (!tty || uport->type == PORT_UNKNOWN)
-		return;
+		return true;
 
 	termios = &tty->termios;
+	CLASS(uart_mctrl_pm, dev)(uport);
+	if (IS_ERR(dev)) {
+		if (old_termios) {
+			/* Keep ldisc settings; restore fields not sent to the UART. */
+			unsigned int iflag_mask = IGNBRK | BRKINT | IGNPAR | PARMRK | INPCK;
+
+			if (uport->flags & UPF_SOFT_FLOW) {
+				iflag_mask |= IXANY | IXON | IXOFF;
+				termios->c_cc[VSTART] = old_termios->c_cc[VSTART];
+				termios->c_cc[VSTOP] = old_termios->c_cc[VSTOP];
+			}
+			termios->c_iflag = (termios->c_iflag & ~iflag_mask) |
+					    (old_termios->c_iflag & iflag_mask);
+			termios->c_cflag = (termios->c_cflag & HUPCL) |
+					    (old_termios->c_cflag & ~HUPCL);
+			termios->c_ispeed = old_termios->c_ispeed;
+			termios->c_ospeed = old_termios->c_ospeed;
+		}
+		return false;
+	}
 	uport->ops->set_termios(uport, termios, old_termios);
 
 	/*
@@ -248,6 +288,7 @@ static void uart_change_line_settings(struct tty_struct *tty, struct uart_state 
 		else
 			__uart_start(state);
 	}
+	return true;
 }
 
 static int uart_alloc_xmit_buf(struct tty_port *port)
@@ -784,6 +825,7 @@ static void uart_unthrottle(struct tty_struct *tty)
 	struct uart_state *state = tty->driver_data;
 	upstat_t mask = UPSTAT_SYNC_FIFO;
 	struct uart_port *port;
+	upstat_t status;
 
 	port = uart_port_ref(state);
 	if (!port)
@@ -794,9 +836,11 @@ static void uart_unthrottle(struct tty_struct *tty)
 	if (C_CRTSCTS(tty))
 		mask |= UPSTAT_AUTORTS;
 
-	if (port->status & mask) {
+	/* A single-word snapshot suffices; callbacks take their own lock. */
+	status = READ_ONCE(port->status);
+	if (status & mask) {
 		port->ops->unthrottle(port);
-		mask &= ~port->status;
+		mask &= ~status;
 	}
 
 	if (mask & UPSTAT_AUTORTS)
@@ -962,6 +1006,7 @@ static int uart_set_info(struct tty_struct *tty, struct tty_port *port,
 	struct uart_port *uport = uart_port_check(state);
 	unsigned long new_port;
 	unsigned int old_custom_divisor, close_delay, closing_wait;
+	unsigned int old_uartclk, old_fifosize, old_close_delay, old_closing_wait;
 	bool change_irq, change_port;
 	upf_t old_flags, new_flags;
 	int retval;
@@ -1002,6 +1047,10 @@ static int uart_set_info(struct tty_struct *tty, struct tty_port *port,
 	old_flags = uport->flags;
 	new_flags = (__force upf_t)new_info->flags;
 	old_custom_divisor = uport->custom_divisor;
+	old_uartclk = uport->uartclk;
+	old_fifosize = uport->fifosize;
+	old_close_delay = port->close_delay;
+	old_closing_wait = port->closing_wait;
 
 	if (!(uport->flags & UPF_FIXED_PORT)) {
 		unsigned int uartclk = new_info->baud_base * 16;
@@ -1094,7 +1143,15 @@ static int uart_set_info(struct tty_struct *tty, struct tty_port *port,
 				      current->comm,
 				      tty_name(port->tty));
 			}
-			uart_change_line_settings(tty, state, NULL);
+			if (!uart_change_line_settings(tty, state, NULL)) {
+				uport->flags = old_flags;
+				uport->custom_divisor = old_custom_divisor;
+				uport->uartclk = old_uartclk;
+				uport->fifosize = old_fifosize;
+				port->close_delay = old_close_delay;
+				port->closing_wait = old_closing_wait;
+				return -EIO;
+			}
 		}
 
 		return 0;
@@ -1172,6 +1229,9 @@ static int uart_tiocmget(struct tty_struct *tty)
 	    state->pm_state != UART_PM_STATE_ON)
 		return -EIO;
 
+	CLASS(uart_mctrl_pm, dev)(uport);
+	if (IS_ERR(dev))
+		return PTR_ERR(dev);
 	guard(uart_port_lock_irq)(uport);
 
 	return uport->mctrl | uport->ops->get_mctrl(uport);
@@ -1190,6 +1250,9 @@ uart_tiocmset(struct tty_struct *tty, unsigned int set, unsigned int clear)
 	if (!uport || tty_io_error(tty))
 		return -EIO;
 
+	CLASS(uart_mctrl_pm, dev)(uport);
+	if (IS_ERR(dev))
+		return PTR_ERR(dev);
 	uart_update_mctrl(uport, set, clear);
 
 	return 0;
@@ -1279,6 +1342,19 @@ static void uart_enable_ms(struct uart_port *uport)
 		uport->ops->enable_ms(uport);
 }
 
+static int uart_read_mctrl(struct uart_port *port, bool enable_ms)
+{
+	CLASS(uart_mctrl_pm, dev)(port);
+
+	if (IS_ERR(dev))
+		return PTR_ERR(dev);
+
+	guard(uart_port_lock_irqsave)(port);
+	if (enable_ms)
+		uart_enable_ms(port);
+	return port->ops->get_mctrl(port);
+}
+
 /*
  * Wait for any of the 4 modem inputs (DCD,RI,DSR,CTS) to change
  * - mask passed in arg for lines of interest
@@ -1292,6 +1368,7 @@ static int uart_wait_modem_status(struct tty_struct *tty, struct uart_state *sta
 {
 	struct uart_port *uport;
 	struct tty_port *port = &state->port;
+	struct device *pm_dev;
 	DECLARE_WAITQUEUE(wait, current);
 	struct uart_icount cprev, cnow;
 	int ret;
@@ -1309,11 +1386,18 @@ static int uart_wait_modem_status(struct tty_struct *tty, struct uart_state *sta
 		ret = -EIO;
 		goto out_deref;
 	}
+	pm_dev = uart_mctrl_get_dev(uport);
+	if (IS_ERR(pm_dev)) {
+		mutex_unlock(&port->mutex);
+		ret = PTR_ERR(pm_dev);
+		goto out_deref;
+	}
 
 	uart_port_lock_irq(uport);
 	memcpy(&cprev, &uport->icount, sizeof(struct uart_icount));
 	uart_enable_ms(uport);
 	uart_port_unlock_irq(uport);
+	uart_mctrl_put_dev(pm_dev);
 
 	mutex_unlock(&port->mutex);
 
@@ -1573,6 +1657,11 @@ static int uart_set_rs485_config(struct tty_struct *tty, struct uart_port *port,
 	if (ret)
 		return ret;
 	uart_sanitize_serial_rs485(port, &rs485);
+
+	CLASS(uart_mctrl_pm, dev)(port);
+	if (IS_ERR(dev))
+		return PTR_ERR(dev);
+
 	uart_set_rs485_termination(port, &rs485);
 	uart_set_rs485_rx_during_tx(port, &rs485);
 
@@ -2021,14 +2110,13 @@ static void uart_port_shutdown(struct tty_port *port)
 	}
 }
 
-static bool uart_carrier_raised(struct tty_port *port)
+static int uart_carrier_status(struct tty_port *port)
 {
 	struct uart_state *state = container_of(port, struct uart_state, port);
 	struct uart_port *uport;
-	unsigned long flags;
 	int mctrl;
 
-	uport = uart_port_ref_lock(state, &flags);
+	uport = uart_port_ref(state);
 	/*
 	 * Should never observe uport == NULL since checks for hangup should
 	 * abort the tty_port_block_til_ready() loop before checking for carrier
@@ -2037,11 +2125,10 @@ static bool uart_carrier_raised(struct tty_port *port)
 	 */
 	if (WARN_ON(!uport))
 		return true;
-	uart_enable_ms(uport);
-	mctrl = uport->ops->get_mctrl(uport);
-	uart_port_unlock_deref(uport, flags);
+	mctrl = uart_read_mctrl(uport, true);
+	uart_port_deref(uport);
 
-	return mctrl & TIOCM_CAR;
+	return mctrl < 0 ? mctrl : !!(mctrl & TIOCM_CAR);
 }
 
 static void uart_dtr_rts(struct tty_port *port, bool active)
@@ -2179,8 +2266,7 @@ static void uart_line_info(struct seq_file *m, struct uart_state *state)
 		pm_state = state->pm_state;
 		if (pm_state != UART_PM_STATE_ON)
 			uart_change_pm(state, UART_PM_STATE_ON);
-		scoped_guard(uart_port_lock_irq, uport)
-			status = uport->ops->get_mctrl(uport);
+		status = max(uart_read_mctrl(uport, false), 0);
 		if (pm_state != UART_PM_STATE_ON)
 			uart_change_pm(state, pm_state);
 
@@ -2661,7 +2747,7 @@ int uart_resume_port(struct uart_driver *drv, struct uart_port *uport)
 			console_resume(uport->cons);
 	}
 
-	if (tty_port_suspended(port)) {
+	if (tty_port_suspended(port) && !tty_port_initialized(port)) {
 		const struct uart_ops *ops = uport->ops;
 		int ret;
 
@@ -2694,8 +2780,8 @@ int uart_resume_port(struct uart_driver *drv, struct uart_port *uport)
 			}
 		}
 
-		tty_port_set_suspended(port, false);
 	}
+	tty_port_set_suspended(port, false);
 
 	return 0;
 }
@@ -2960,7 +3046,7 @@ static const struct tty_operations uart_ops = {
 };
 
 static const struct tty_port_operations uart_port_ops = {
-	.carrier_raised = uart_carrier_raised,
+	.carrier_status = uart_carrier_status,
 	.dtr_rts	= uart_dtr_rts,
 	.activate	= uart_port_activate,
 	.shutdown	= uart_tty_port_shutdown,
