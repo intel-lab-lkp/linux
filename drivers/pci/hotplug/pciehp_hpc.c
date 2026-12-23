@@ -423,6 +423,15 @@ void pciehp_get_latch_status(struct controller *ctrl, u8 *status)
 	*status = !!(slot_status & PCI_EXP_SLTSTA_MRLSS);
 }
 
+static bool pciehp_latch_open(struct controller *ctrl)
+{
+	u8 latch_open = 0;
+
+	if (MRL_SENS(ctrl))
+		pciehp_get_latch_status(ctrl, &latch_open);
+	return latch_open;
+}
+
 /**
  * pciehp_card_present() - Is the card present
  * @ctrl: PCIe hotplug controller
@@ -1008,6 +1017,7 @@ struct controller *pcie_init(struct pcie_device *dev)
 	struct controller *ctrl;
 	u32 slot_cap, slot_cap2;
 	u8 poweron;
+	int occupied;
 	struct pci_dev *pdev = dev->port;
 	struct pci_bus *subordinate = pdev->subordinate;
 
@@ -1074,14 +1084,32 @@ struct controller *pcie_init(struct pcie_device *dev)
 		pdev->broken_cmd_compl ? " (with Cmd Compl erratum)" : "");
 
 	/*
-	 * If empty slot's power status is on, turn power off.  The IRQ isn't
-	 * requested yet, so avoid triggering a notification with this command.
+	 * If empty slot's power status is on, turn power off.  If a device was
+	 * enumerated below an occupied slot with a closed latch but the slot's
+	 * power status is off, turn power on so that Power Controller Control
+	 * agrees with ctrl->state.  The IRQ isn't requested yet, so avoid
+	 * triggering a notification with these commands, and discard any
+	 * presence or link change that turning power on may have latched.
 	 */
 	if (POWER_CTRL(ctrl)) {
 		pciehp_get_power_status(ctrl, &poweron);
-		if (!pciehp_card_present_or_link_active(ctrl) && poweron) {
+		occupied = pciehp_card_present_or_link_active(ctrl);
+		if (!occupied && poweron) {
 			pcie_disable_notification(ctrl);
 			pciehp_power_off_slot(ctrl);
+		} else if (ctrl->state == ON_STATE && occupied > 0 &&
+			   !poweron && !pciehp_latch_open(ctrl)) {
+			u16 cmd = PCI_EXP_SLTCTL_PWR_ON, mask = PCI_EXP_SLTCTL_PCC;
+
+			if (PWR_LED(ctrl)) {
+				cmd |= PCI_EXP_SLTCTL_PWR_IND_ON;
+				mask |= PCI_EXP_SLTCTL_PIC;
+			}
+			ctrl_info(ctrl, "Slot #%d: Device present but power off, turning power on\n",
+				  PSN(ctrl));
+			pcie_disable_notification(ctrl);
+			pcie_write_cmd(ctrl, cmd, mask);
+			pcie_clear_hotplug_events(ctrl);
 		}
 	}
 
