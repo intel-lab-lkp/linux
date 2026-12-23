@@ -8,6 +8,7 @@
  */
 
 #include <linux/array_size.h>
+#include <linux/bitops.h>
 #include <linux/cleanup.h>
 #include <linux/crc8.h>
 #include <linux/delay.h>
@@ -125,10 +126,10 @@ static int adp810_read_raw(struct iio_dev *indio_dev,
 	case IIO_CHAN_INFO_RAW:
 		switch (chan->type) {
 		case IIO_PRESSURE:
-			*val = get_unaligned_be16(&buf.dp);
+			*val = sign_extend32(get_unaligned_be16(&buf.dp), 15);
 			return IIO_VAL_INT;
 		case IIO_TEMP:
-			*val = get_unaligned_be16(&buf.tmp);
+			*val = sign_extend32(get_unaligned_be16(&buf.tmp), 15);
 			return IIO_VAL_INT;
 		default:
 			return -EINVAL;
