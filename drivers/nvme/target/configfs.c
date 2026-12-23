@@ -2486,9 +2486,10 @@ static ssize_t nvmet_root_discovery_nqn_store(struct config_item *item,
 	list_for_each(entry, &nvmet_subsystems_group.cg_children) {
 		struct config_item *item =
 			container_of(entry, struct config_item, ci_entry);
+		const char *name = config_item_name(item);
 
-		if (!strncmp(config_item_name(item), page, len)) {
-			pr_err("duplicate NQN %s\n", config_item_name(item));
+		if (strlen(name) == len && !strncmp(name, page, len)) {
+			pr_err("duplicate NQN %s\n", name);
 			up_write(&nvmet_config_sem);
 			kfree(new_nqn);
 			return -EINVAL;
