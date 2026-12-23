@@ -32,11 +32,18 @@ int cpufreq_frequency_table_cpuinfo(struct cpufreq_policy *policy)
 {
 	struct cpufreq_frequency_table *pos, *table = policy->freq_table;
 	unsigned int min_freq = ~0;
+	unsigned int min_table_freq = ~0;
+	unsigned int max_table_freq = 0;
 	unsigned int max_freq = 0;
 	unsigned int freq, i;
 
 	cpufreq_for_each_valid_entry_idx(pos, table, i) {
 		freq = pos->frequency;
+
+		if (freq < min_table_freq)
+			min_table_freq = freq;
+		if (freq > max_table_freq)
+			max_table_freq = freq;
 
 		if ((!cpufreq_boost_enabled() || !policy->boost_enabled)
 		    && (pos->flags & CPUFREQ_BOOST_FREQ))
@@ -47,6 +54,12 @@ int cpufreq_frequency_table_cpuinfo(struct cpufreq_policy *policy)
 			min_freq = freq;
 		if (freq > max_freq)
 			max_freq = freq;
+	}
+
+	/* A disabled all-boost table still needs a valid frequency range. */
+	if (min_freq == ~0) {
+		min_freq = min_table_freq;
+		max_freq = max_table_freq;
 	}
 
 	policy->cpuinfo.min_freq = min_freq;
