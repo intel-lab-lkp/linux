@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
+#include <errno.h>
 #include <fcntl.h>
 #include <libgen.h>
 #include <unistd.h>
@@ -51,6 +52,33 @@ static int sysfs_path_get_int(const char *path)
 	VFIO_ASSERT_EQ(errno, 0, "sysfs path \"%s\" is not an integer: \"%s\"\n", path, buf);
 
 	return ret;
+}
+
+static int sysfs_path_get_u64(const char *path, u64 *val)
+{
+	unsigned long long parsed;
+	char buf[32];
+	ssize_t len;
+	char *end;
+	int fd;
+
+	fd = open(path, O_RDONLY);
+	if (fd < 0)
+		return -errno;
+
+	len = read(fd, buf, sizeof(buf) - 1);
+	VFIO_ASSERT_GT(len, 0);
+	buf[len] = '\0';
+	VFIO_ASSERT_EQ(close(fd), 0);
+
+	errno = 0;
+	parsed = strtoull(buf, &end, 0);
+	VFIO_ASSERT_TRUE(!errno && buf[0] != '-' && end != buf &&
+			 (*end == '\0' || *end == '\n'),
+			 "sysfs path \"%s\" is not a u64: \"%s\"\n", path, buf);
+
+	*val = parsed;
+	return 0;
 }
 
 static int sysfs_val_get_int(const char *component, const char *name,
@@ -189,4 +217,20 @@ char *sysfs_driver_get(const char *bdf)
 int sysfs_kernel_warn_count_get(void)
 {
 	return sysfs_path_get_int("/sys/kernel/warn_count");
+}
+
+/**
+ * sysfs_hpage_pmd_size_get() - Get the transparent hugepage PMD size
+ * @size: Output pointer populated with the PMD hugepage size in bytes.
+ *
+ * Read /sys/kernel/mm/transparent_hugepage/hpage_pmd_size.
+ *
+ * Return: 0 on success, or a negative errno on failure (e.g. -ENOENT if
+ * transparent hugepages are not supported).
+ */
+int sysfs_hpage_pmd_size_get(u64 *size)
+{
+	const char *path = "/sys/kernel/mm/transparent_hugepage/hpage_pmd_size";
+
+	return sysfs_path_get_u64(path, size);
 }
