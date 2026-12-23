@@ -987,16 +987,18 @@ static irqreturn_t tps25750_interrupt(int irq, void *data)
 	if (!(event[0] | event[1]))
 		goto err_unlock;
 
+	tps6598x_block_write(tps, TPS_REG_INT_CLEAR1, event, 11);
+
 	if (!tps6598x_read_status(tps, &status))
-		goto err_clear_ints;
+		goto err_unlock;
 
 	if (event[0] & TPS_REG_INT_POWER_STATUS_UPDATE)
 		if (!tps->data->read_power_status(tps))
-			goto err_clear_ints;
+			goto err_unlock;
 
 	if (event[0] & TPS_REG_INT_DATA_STATUS_UPDATE)
 		if (!tps->data->read_data_status(tps))
-			goto err_clear_ints;
+			goto err_unlock;
 
 	/*
 	 * data/port roles could be updated independently after
@@ -1008,9 +1010,6 @@ static irqreturn_t tps25750_interrupt(int irq, void *data)
 		tps6598x_handle_plug_event(tps, status);
 
 	tps->status = status;
-
-err_clear_ints:
-	tps6598x_block_write(tps, TPS_REG_INT_CLEAR1, event, 11);
 
 err_unlock:
 	mutex_unlock(&tps->lock);
