@@ -26,6 +26,7 @@
 #include <asm/virt.h>
 
 #include "trace.h"
+#include "pvm/mmu.h"
 
 static struct kvm_pgtable *hyp_pgtable;
 static DEFINE_MUTEX(kvm_hyp_pgd_mutex);
@@ -1043,7 +1044,7 @@ static void kvm_stage2_destroy(struct kvm_pgtable *pgt)
  *   guests, and the caller must hold kvm->lock as this is called on a
  *   per-vcpu basis.
  */
-int kvm_init_stage2_mmu(struct kvm *kvm, struct kvm_s2_mmu *mmu, unsigned long type)
+static int __kvm_init_stage2_mmu(struct kvm *kvm, struct kvm_s2_mmu *mmu)
 {
 	int cpu, err;
 	struct kvm_pgtable *pgt;
@@ -1072,9 +1073,6 @@ int kvm_init_stage2_mmu(struct kvm *kvm, struct kvm_s2_mmu *mmu, unsigned long t
 		return -EINVAL;
 	}
 
-	err = kvm_init_ipa_range(mmu, type);
-	if (err)
-		return err;
 
 	pgt = kzalloc_obj(*pgt, GFP_KERNEL_ACCOUNT);
 	if (!pgt)
@@ -1117,6 +1115,39 @@ out_destroy_pgtable:
 out_free_pgtable:
 	kfree(pgt);
 	return err;
+}
+
+/**
+ * kvm_init_stage2_mmu - Initialise a stage-2 MMU structure
+ * @kvm: The VM that owns the MMU
+ * @mmu: The stage-2 MMU structure
+ * @type: The machine type of the virtual machine
+ *
+ * Establish the VM-wide IPA configuration before allocating its root.
+ */
+int kvm_init_stage2_mmu(struct kvm *kvm, struct kvm_s2_mmu *mmu,
+			unsigned long type)
+{
+	int ret;
+
+	ret = kvm_init_ipa_range(mmu, type);
+	if (ret)
+		return ret;
+
+	return __kvm_init_stage2_mmu(kvm, mmu);
+}
+
+/**
+ * kvm_init_shadow_mmu - Allocate an additional shadow MMU root
+ * @kvm: The VM that owns the MMU
+ * @mmu: The shadow MMU structure
+ *
+ * Use the IPA configuration already established for the VM.
+ */
+int kvm_init_shadow_mmu(struct kvm *kvm, struct kvm_s2_mmu *mmu)
+{
+	mmu->vtcr = kvm->arch.mmu.vtcr;
+	return __kvm_init_stage2_mmu(kvm, mmu);
 }
 
 void kvm_uninit_stage2_mmu(struct kvm *kvm)
