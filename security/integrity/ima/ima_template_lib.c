@@ -88,6 +88,10 @@ static void ima_show_template_data_ascii(struct seq_file *m,
 	case DATA_FMT_DIGEST_WITH_TYPE_AND_ALGO:
 	case DATA_FMT_DIGEST_WITH_ALGO:
 		buf_ptr = strrchr(field_data->data, ':');
+		if (!buf_ptr || buf_ptr + 2 > field_data->data +
+		    field_data->len)
+			return;
+
 		if (buf_ptr != field_data->data)
 			seq_printf(m, "%s", field_data->data);
 
