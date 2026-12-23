@@ -38,6 +38,7 @@ about the feature from resctrl's info directory.
 To use the feature mount the file system::
 
  # mount -t resctrl resctrl [-o cdp[,cdpl2][,mba_MBps][,debug]] /sys/fs/resctrl
+ # mount -t resctrl -o policy resctrl /sys/fs/resctrl
 
 mount options are:
 
@@ -51,6 +52,9 @@ mount options are:
 "debug":
 	Make debug files accessible. Available debug files are annotated with
 	"Available only with debug option".
+"policy":
+	Enable named allocation policies and policy-managed groups. See
+	:ref:`resctrl_mapped_policies`.
 
 L2 and L3 CDP are controlled separately.
 
@@ -65,6 +69,60 @@ The mount succeeds if either of allocation or monitoring is present, but
 only those files and directories supported by the system will be created.
 For more details on the behavior of the interface during monitoring
 and allocation, see the "Resource alloc and monitor groups" section.
+
+.. _resctrl_mapped_policies:
+
+Named allocation policies
+=========================
+
+A policy defines allocation values for resctrl resources and control domains.
+A policy-managed group has its own request ID and can select one or more
+named policies. On hardware with direct-indexed controls, each group's
+effective settings are programmed at its own CLOSID. With request ID
+mapping, the number of available request IDs can exceed the number of
+hardware entries. Groups can share an entry when the hardware supports it
+and their effective settings for that entry match.
+
+The ``policy`` mount option adds the following files and directories:
+
+* ``info/num_request_ids`` reports the number of request IDs including the
+  default group. The resource-specific ``num_closids`` files describe the
+  allocation ID limit for ordinary control groups.
+* ``policies/<name>/schemata`` uses the resource and domain notation of
+  other resctrl schemata files. Each write updates the listed controls and
+  preserves any omitted controls. A write may specify each resource and
+  domain pair once. When a
+  policy is in use, a write applies to all groups that select it. A
+  policy in use cannot be removed.
+* ``policy_groups/<name>/policy`` accepts a space-separated list of policy
+  names. Each write replaces the selection. The selected policies must
+  specify disjoint resource/domain controls. Write ``default`` to clear
+  the selection. Newly created policy groups use the default configuration.
+* A policy-managed group's ``schemata`` reports its effective controls.
+  Configure its allocations through the selected policies.
+
+On applying a policy selection, controls omitted by its policies use the
+default values. An entry shared by multiple resources includes their
+defaults at the time the entry is prepared. Changing a selection or
+editing a policy in use can require free hardware entries and can return
+``ENOSPC``. The kernel validates the combined controls and reserves resources
+for the whole operation before publishing the new selection or policy.
+
+Ordinary control groups under a policy mount reserve private allocation
+entries at creation. Their numeric ``schemata`` configures those entries.
+Policy mounts support shareable group mode and are incompatible with CDP
+and the MBA software controller.
+
+For example, on a system supporting allocation for L3 domain 0 and
+MB domain 0::
+
+ # mount -t resctrl -o policy resctrl /sys/fs/resctrl
+ # cd /sys/fs/resctrl
+ # mkdir policies/cache policies/bandwidth
+ # echo 'L3:0=f' > policies/cache/schemata
+ # echo 'MB:0=60' > policies/bandwidth/schemata
+ # mkdir policy_groups/a
+ # echo 'cache bandwidth' > policy_groups/a/policy
 
 Info directory
 ==============
