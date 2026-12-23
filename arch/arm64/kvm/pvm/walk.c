@@ -419,7 +419,19 @@ int kvm_pvm_walk_shadow_s1(struct kvm_vcpu *vcpu, u64 va,
 bool kvm_pvm_s1_access_denied(struct kvm_vcpu *vcpu,
 			      struct kvm_s1_trans *result)
 {
+	bool privileged = vcpu_mode_priv(vcpu);
 	bool denied;
+
+	/*
+	 * Virtual EL0 must never reach the reserved kernel window, even
+	 * when the guest leaves E0PD1 clear. Report this PVM restriction
+	 * as a level-0 translation fault.
+	 */
+	if (!privileged && (kvm_vcpu_get_hfar(vcpu) & BIT_ULL(55))) {
+		result->esr = pvm_s1_fault_esr(vcpu,
+					       pvm_s1_fsc(0, ESR_ELx_FSC_FAULT));
+		return true;
+	}
 
 	if (kvm_vcpu_trap_is_iabt(vcpu))
 		denied = !(result->px || result->ux);
