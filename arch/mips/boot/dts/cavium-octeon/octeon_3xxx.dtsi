@@ -29,7 +29,7 @@
 		gpio: gpio-controller@1070000000800 {
 			#gpio-cells = <2>;
 			compatible = "cavium,octeon-3860-gpio";
-			reg = <0x10700 0x00000800 0x0 0x100>;
+			reg = <0x10700 0x00000800 0x0 0x140>;
 			gpio-controller;
 			/* Interrupts are specified by two parts:
 			 * 1) GPIO pin number (0..15)
