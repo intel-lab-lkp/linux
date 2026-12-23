@@ -2289,6 +2289,120 @@ static void alc298_lg_gram_style_init_amps(struct hda_codec *codec)
 	spec->gen.pcm_playback_hook = alc298_lg_gram_style_playback_hook;
 }
 
+/* Lenovo Yoga C930: the two subwoofers are driven by two smart amps behind the
+ * codec's I2C master, fed by pin 0x17.  They match the MAX98373, see
+ * sound/soc/codecs/max98373.h.  The values were recorded from the Windows
+ * driver; only those that differ from the chip's defaults are set here.
+ */
+static void alc298_yoga_c930_write_amp(struct hda_codec *codec,
+				       unsigned short reg, unsigned short val)
+{
+	int i;
+
+	alc_write_coef_idx(codec, 0x23, reg);
+	alc_write_coef_idx(codec, 0x24, 0);
+	alc_write_coef_idx(codec, 0x25, val);
+	alc_write_coef_idx(codec, 0x26, 0xb011);
+
+	/* reads back 0xf011 while the transfer is running */
+	for (i = 0; i < 20; i++) {
+		if (alc_read_coef_idx(codec, 0x26) != 0xf011)
+			return;
+		usleep_range(100, 200);
+	}
+	codec_dbg(codec, "yoga_c930: amp write 0x%04x timed out\n", reg);
+}
+
+static void alc298_yoga_c930_init_amps(struct hda_codec *codec)
+{
+	static const unsigned short init_seq[][2] = {
+		{ 0x2024, 0xc4 }, /* PCM format: I2S, 32 bit slots */
+		{ 0x2028, 0x85 }, /* speaker path 48 kHz, I/V sense 24 kHz */
+		{ 0x202a, 0x01 }, /* second input of the mono mix: channel 1 */
+		{ 0x202b, 0x01 }, /* PCM input on */
+		{ 0x202c, 0x01 }, /* PCM output (I/V sense) on */
+		{ 0x203d, 0x04 }, /* digital volume */
+		{ 0x203e, 0x04 }, /* speaker path gain */
+		{ 0x203f, 0x03 }, /* DSP config, DC blocker on */
+		{ 0x2046, 0xa7 }, /* I/V sense filters */
+		{ 0x2047, 0x03 }, /* I/V sense on */
+		{ 0x2052, 0x10 }, /* supply voltage measurement: filter */
+		{ 0x2056, 0x01 }, /* supply voltage measurement: on */
+		{ 0x20d1, 0x0a }, /* dynamic headroom tracking: config */
+		{ 0x20d3, 0x0b }, /* dynamic headroom tracking: release */
+		{ 0x20d4, 0x01 }, /* dynamic headroom tracking: on */
+		{ 0x2043, 0x01 }, /* speaker amp on */
+		{ 0x20ff, 0x01 }, /* chip on */
+	};
+	static const struct {
+		unsigned short addr;
+		unsigned short tx_hiz;	/* 0x2020: I/V sense slot in use */
+		unsigned short tx_src;	/* 0x2022: I/V sense source */
+		unsigned short mix;	/* 0x2029: channel to play */
+	} amps[] = {
+		{ 0x31, 0xfd, 0x11, 0x40 },
+		{ 0x32, 0xfe, 0x00, 0x00 },
+	};
+	int i, j;
+
+	for (i = 0; i < ARRAY_SIZE(amps); i++) {
+		alc_write_coef_idx(codec, 0x22, amps[i].addr);
+		alc298_yoga_c930_write_amp(codec, 0x2000, 0x01); /* reset */
+	}
+	usleep_range(10000, 11000);
+
+	for (i = 0; i < ARRAY_SIZE(amps); i++) {
+		alc_write_coef_idx(codec, 0x22, amps[i].addr);
+		alc298_yoga_c930_write_amp(codec, 0x2020, amps[i].tx_hiz);
+		alc298_yoga_c930_write_amp(codec, 0x2022, amps[i].tx_src);
+		alc298_yoga_c930_write_amp(codec, 0x2029, amps[i].mix);
+		for (j = 0; j < ARRAY_SIZE(init_seq); j++)
+			alc298_yoga_c930_write_amp(codec, init_seq[j][0],
+						   init_seq[j][1]);
+	}
+}
+
+static void alc298_fixup_lenovo_yoga_c930(struct hda_codec *codec,
+					  const struct hda_fixup *fix, int action)
+{
+	static const struct hda_pintbl pincfgs[] = {
+		{ 0x17, 0x90170141 }, /* subwoofers */
+		{ }
+	};
+	static const hda_nid_t conn[] = { 0x0c, 0x0d }; /* exclude 0x06 */
+	/* The subwoofers need DAC 0x02 for themselves: the speakers sound
+	 * muffled on it.  Speakers and headphones share DAC 0x03.
+	 */
+	static const hda_nid_t preferred_pairs[] = {
+		0x14, 0x03, 0x17, 0x02, 0x21, 0x03, 0
+	};
+	struct alc_spec *spec = codec->spec;
+
+	switch (action) {
+	case HDA_FIXUP_ACT_PRE_PROBE:
+		snd_hda_apply_pincfgs(codec, pincfgs);
+		snd_hda_override_conn_list(codec, 0x17, ARRAY_SIZE(conn), conn);
+		spec->gen.preferred_dacs = preferred_pairs;
+		break;
+	case HDA_FIXUP_ACT_BUILD:
+		/* Unique names, so that sound servers leave the two DACs alone
+		 * and use only the Master volume, see
+		 * alc285_fixup_thinkpad_x1_gen7()
+		 */
+		rename_ctl(codec, "Front Playback Volume", "DAC1 Playback Volume");
+		rename_ctl(codec, "Bass Speaker Playback Volume", "DAC2 Playback Volume");
+		break;
+	case HDA_FIXUP_ACT_INIT:
+		/* the codec feeds the amps only if 0x17 is a built-in speaker
+		 * in its own config register, not just in the driver's
+		 */
+		snd_hda_codec_write(codec, 0x17, 0,
+				    AC_VERB_SET_CONFIG_DEFAULT_BYTES_3, 0x90);
+		alc298_yoga_c930_init_amps(codec);
+		break;
+	}
+}
+
 static void alc298_fixup_samsung_amp_v2_2_amps(struct hda_codec *codec,
 				const struct hda_fixup *fix, int action)
 {
@@ -4678,6 +4792,7 @@ enum {
 	ALC287_FIXUP_LEGION_S7_15IMH05_AMP,
 	ALC287_FIXUP_YOGA7_14ITL_SPEAKERS,
 	ALC298_FIXUP_LENOVO_C940_DUET7,
+	ALC298_FIXUP_LENOVO_YOGA_C930,
 	ALC287_FIXUP_LENOVO_YOGA_BOOK_9I,
 	ALC287_FIXUP_LENOVO_YOGA_PRO7,
 	ALC287_FIXUP_LENOVO_XPAD_HEADSET_JACK,
@@ -7077,6 +7192,10 @@ static const struct hda_fixup alc269_fixups[] = {
 		.chained = true,
 		.chain_id = ALC269_FIXUP_HEADSET_MODE,
 	},
+	[ALC298_FIXUP_LENOVO_YOGA_C930] = {
+		.type = HDA_FIXUP_FUNC,
+		.v.func = alc298_fixup_lenovo_yoga_c930,
+	},
 	[ALC298_FIXUP_LENOVO_C940_DUET7] = {
 		.type = HDA_FIXUP_FUNC,
 		.v.func = alc298_fixup_lenovo_c940_duet7,
@@ -8870,6 +8989,7 @@ static const struct hda_quirk alc269_fixup_tbl[] = {
 	HDA_CODEC_QUIRK(0x17aa, 0x38d6, "Lenovo Yoga Pro 9 16IMH9", ALC287_FIXUP_TAS2781_I2C),
 	HDA_CODEC_QUIRK(0x17aa, 0x3855, "Legion 7 16ITHG6", ALC287_FIXUP_LEGION_16ITHG6),
 	SND_PCI_QUIRK(0x17aa, 0x3811, "Legion S7 15IMH05", ALC287_FIXUP_LEGION_S7_15IMH05_AMP),
+	HDA_CODEC_QUIRK(0x17aa, 0x3812, "Lenovo Yoga C930", ALC298_FIXUP_LENOVO_YOGA_C930),
 	SND_PCI_QUIRK(0x17aa, 0x3813, "Legion 7i 15IMHG05", ALC287_FIXUP_LEGION_15IMHG05_SPEAKERS),
 	SND_PCI_QUIRK(0x17aa, 0x3818, "Lenovo C940 / Yoga Duet 7", ALC298_FIXUP_LENOVO_C940_DUET7),
 	SND_PCI_QUIRK(0x17aa, 0x3819, "Lenovo 13s Gen2 ITL", ALC287_FIXUP_13S_GEN2_SPEAKERS),
