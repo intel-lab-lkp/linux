@@ -6786,7 +6786,7 @@ rb_reset_cpu(struct ring_buffer_per_cpu *cpu_buffer)
 	}
 }
 
-/* Must have disabled the cpu buffer then done a synchronize_rcu */
+/* Call between rb_reset_begin() and rb_reset_end() */
 static void reset_disabled_cpu_buffer(struct ring_buffer_per_cpu *cpu_buffer)
 {
 	guard(raw_spinlock_irqsave)(&cpu_buffer->reader_lock);
@@ -6801,6 +6801,26 @@ static void reset_disabled_cpu_buffer(struct ring_buffer_per_cpu *cpu_buffer)
 	arch_spin_unlock(&cpu_buffer->lock);
 }
 
+static void rb_reset_begin(struct trace_buffer *buffer)
+{
+	/* prevent another thread from changing buffer sizes */
+	mutex_lock(&buffer->mutex);
+
+	atomic_inc(&buffer->record_disabled);
+
+	/*
+	 * Make sure all commits have finished, and that no
+	 * ring_buffer_swap_cpu() can change buffer->buffers[] anymore.
+	 */
+	synchronize_rcu();
+}
+
+static void rb_reset_end(struct trace_buffer *buffer)
+{
+	atomic_dec(&buffer->record_disabled);
+	mutex_unlock(&buffer->mutex);
+}
+
 /**
  * ring_buffer_reset_cpu - reset a ring buffer per CPU buffer
  * @buffer: The ring buffer to reset a per cpu buffer of
@@ -6808,31 +6828,14 @@ static void reset_disabled_cpu_buffer(struct ring_buffer_per_cpu *cpu_buffer)
  */
 void ring_buffer_reset_cpu(struct trace_buffer *buffer, int cpu)
 {
-	struct ring_buffer_per_cpu *cpu_buffer = buffer->buffers[cpu];
-
 	if (!cpumask_test_cpu(cpu, buffer->cpumask))
 		return;
 
-	/* prevent another thread from changing buffer sizes */
-	mutex_lock(&buffer->mutex);
-
-	atomic_inc(&cpu_buffer->resize_disabled);
-	atomic_inc(&cpu_buffer->record_disabled);
-
-	/* Make sure all commits have finished */
-	synchronize_rcu();
-
-	reset_disabled_cpu_buffer(cpu_buffer);
-
-	atomic_dec(&cpu_buffer->record_disabled);
-	atomic_dec(&cpu_buffer->resize_disabled);
-
-	mutex_unlock(&buffer->mutex);
+	rb_reset_begin(buffer);
+	reset_disabled_cpu_buffer(buffer->buffers[cpu]);
+	rb_reset_end(buffer);
 }
 EXPORT_SYMBOL_GPL(ring_buffer_reset_cpu);
-
-/* Flag to ensure proper resetting of atomic variables */
-#define RESET_BIT	(1 << 30)
 
 /**
  * ring_buffer_reset_online_cpus - reset a ring buffer per CPU buffer
@@ -6840,39 +6843,14 @@ EXPORT_SYMBOL_GPL(ring_buffer_reset_cpu);
  */
 void ring_buffer_reset_online_cpus(struct trace_buffer *buffer)
 {
-	struct ring_buffer_per_cpu *cpu_buffer;
 	int cpu;
 
-	/* prevent another thread from changing buffer sizes */
-	mutex_lock(&buffer->mutex);
+	rb_reset_begin(buffer);
 
-	for_each_online_buffer_cpu(buffer, cpu) {
-		cpu_buffer = buffer->buffers[cpu];
+	for_each_online_buffer_cpu(buffer, cpu)
+		reset_disabled_cpu_buffer(buffer->buffers[cpu]);
 
-		atomic_add(RESET_BIT, &cpu_buffer->resize_disabled);
-		atomic_inc(&cpu_buffer->record_disabled);
-	}
-
-	/* Make sure all commits have finished */
-	synchronize_rcu();
-
-	for_each_buffer_cpu(buffer, cpu) {
-		cpu_buffer = buffer->buffers[cpu];
-
-		/*
-		 * If a CPU came online during the synchronize_rcu(), then
-		 * ignore it.
-		 */
-		if (!(atomic_read(&cpu_buffer->resize_disabled) & RESET_BIT))
-			continue;
-
-		reset_disabled_cpu_buffer(cpu_buffer);
-
-		atomic_dec(&cpu_buffer->record_disabled);
-		atomic_sub(RESET_BIT, &cpu_buffer->resize_disabled);
-	}
-
-	mutex_unlock(&buffer->mutex);
+	rb_reset_end(buffer);
 }
 
 /**
@@ -6881,32 +6859,14 @@ void ring_buffer_reset_online_cpus(struct trace_buffer *buffer)
  */
 void ring_buffer_reset(struct trace_buffer *buffer)
 {
-	struct ring_buffer_per_cpu *cpu_buffer;
 	int cpu;
 
-	/* prevent another thread from changing buffer sizes */
-	mutex_lock(&buffer->mutex);
+	rb_reset_begin(buffer);
 
-	for_each_buffer_cpu(buffer, cpu) {
-		cpu_buffer = buffer->buffers[cpu];
+	for_each_buffer_cpu(buffer, cpu)
+		reset_disabled_cpu_buffer(buffer->buffers[cpu]);
 
-		atomic_inc(&cpu_buffer->resize_disabled);
-		atomic_inc(&cpu_buffer->record_disabled);
-	}
-
-	/* Make sure all commits have finished */
-	synchronize_rcu();
-
-	for_each_buffer_cpu(buffer, cpu) {
-		cpu_buffer = buffer->buffers[cpu];
-
-		reset_disabled_cpu_buffer(cpu_buffer);
-
-		atomic_dec(&cpu_buffer->record_disabled);
-		atomic_dec(&cpu_buffer->resize_disabled);
-	}
-
-	mutex_unlock(&buffer->mutex);
+	rb_reset_end(buffer);
 }
 EXPORT_SYMBOL_GPL(ring_buffer_reset);
 
