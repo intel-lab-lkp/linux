@@ -291,7 +291,7 @@ static void mpam_assert_partid_sizes_fixed(void)
 		WARN_ON_ONCE(!partid_max_published);
 }
 
-static u16 mpam_component_cfg_max(struct mpam_component *comp)
+u16 mpam_component_cfg_max(struct mpam_component *comp)
 {
 	if (!comp->partid_scope || comp->partid_scope->scope_nr_intpartids > 1)
 		return mpam_partid_max;
@@ -3281,6 +3281,55 @@ static u16 mpam_binding_intpartid(void *binding)
 	return policy ? policy->intpartid : 0;
 }
 
+/*
+ * The resctrl group lock protects the returned policy from being removed
+ * while the caller is using it. A tracked default binding has a NULL policy.
+ */
+int mpam_lookup_policy(struct mpam_component *comp, u16 reqpartid,
+		       struct mpam_policy **policy)
+{
+	struct mpam_component *scope = comp->partid_scope;
+	void *binding;
+
+	*policy = NULL;
+	if (!reqpartid || !scope || scope->scope_nr_intpartids < 2)
+		return 0;
+
+	guard(mutex)(&mpam_policy_lock);
+	if (scope->policy_mapping_failed)
+		return -EIO;
+
+	binding = xa_load(&scope->policy_bindings, reqpartid);
+	*policy = mpam_binding_policy(binding);
+
+	return !!binding;
+}
+
+int mpam_read_policy_config(struct mpam_policy *policy, struct mpam_component *comp,
+			    struct mpam_config *cfg)
+{
+	struct mpam_policy_config *config;
+
+	guard(mutex)(&mpam_policy_lock);
+	if (comp->partid_scope->policy_mapping_failed)
+		return -EIO;
+	if (!policy) {
+		*cfg = comp->cfg[0];
+		return 0;
+	}
+	if (policy->scope != comp->partid_scope)
+		return -EINVAL;
+
+	list_for_each_entry(config, &policy->configs, list) {
+		if (config->comp == comp) {
+			*cfg = config->cfg;
+			return 0;
+		}
+	}
+
+	return -ENODATA;
+}
+
 static int mpam_snapshot_policy_maps(struct mpam_map_update *update,
 				     struct list_head *mscs, u16 reqpartid,
 				     struct list_head *changes)
@@ -3503,6 +3552,15 @@ int mpam_unbind_policy(struct mpam_component *comp, u16 reqpartid)
 	struct mpam_policy_selection selection = { .comp = comp };
 
 	return mpam_change_policy_bindings(reqpartid, &selection, 1, true);
+}
+
+void mpam_policy_disable(void)
+{
+	if (!mpam_is_enabled())
+		return;
+
+	mpam_disable_reason = "Failed to retire resctrl policies";
+	schedule_work(&mpam_broken_work);
 }
 
 static char *mpam_errcode_names[16] = {

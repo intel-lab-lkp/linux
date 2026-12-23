@@ -1409,136 +1409,166 @@ static int mpam_resctrl_monitor_init(struct mpam_resctrl_mon *mon,
 	return 0;
 }
 
-u32 resctrl_arch_get_config(struct rdt_resource *r, struct rdt_ctrl_domain *d,
-			    u32 closid, enum resctrl_conf_type type)
+static u32 mpam_control_value(struct rdt_resource *r, struct mpam_config *cfg)
 {
-	u32 partid;
-	struct mpam_config *cfg;
-	struct mpam_props *cprops;
-	struct mpam_resctrl_res *res;
-	struct mpam_resctrl_dom *dom;
-	enum mpam_device_features configured_by;
-
-	lockdep_assert_cpus_held();
-
-	if (!mpam_is_enabled())
-		return resctrl_get_default_ctrl(r);
-
-	res = container_of(r, struct mpam_resctrl_res, resctrl_res);
-	dom = container_of(d, struct mpam_resctrl_dom, resctrl_ctrl_dom);
-	cprops = &res->class->props;
-
-	/*
-	 * When CDP is enabled, but the resource doesn't support it,
-	 * the control is cloned across both partids.
-	 * Pick one at random to read:
-	 */
-	if (mpam_resctrl_hide_cdp(r->rid))
-		type = CDP_DATA;
-
-	partid = resctrl_get_config_index(closid, type);
-	cfg = &dom->ctrl_comp->cfg[partid];
+	struct mpam_resctrl_res *res = container_of(r, struct mpam_resctrl_res,
+						    resctrl_res);
+	struct mpam_props *props = &res->class->props;
 
 	switch (r->rid) {
 	case RDT_RESOURCE_L2:
 	case RDT_RESOURCE_L3:
-		configured_by = mpam_feat_cpor_part;
+		if (mpam_has_feature(mpam_feat_cpor_part, cfg))
+			return cfg->cpbm;
 		break;
 	case RDT_RESOURCE_MBA:
-		if (mpam_has_feature(mpam_feat_mbw_max, cprops)) {
-			configured_by = mpam_feat_mbw_max;
-			break;
-		}
-		fallthrough;
+		if (mpam_has_feature(mpam_feat_mbw_max, props) &&
+		    mpam_has_feature(mpam_feat_mbw_max, cfg))
+			return mbw_max_to_percent(cfg->mbw_max, props);
+		break;
 	default:
-		return resctrl_get_default_ctrl(r);
+		break;
 	}
 
-	if (!r->alloc_capable || partid >= resctrl_arch_get_num_closid(r) ||
-	    !mpam_has_feature(configured_by, cfg))
+	return resctrl_get_default_ctrl(r);
+}
+
+static int mpam_control_config(struct rdt_resource *r, u32 value,
+			       struct mpam_config *cfg)
+{
+	struct mpam_resctrl_res *res = container_of(r, struct mpam_resctrl_res,
+						    resctrl_res);
+	struct mpam_props *props = &res->class->props;
+
+	switch (r->rid) {
+	case RDT_RESOURCE_L2:
+	case RDT_RESOURCE_L3:
+		cfg->cpbm = value;
+		mpam_set_feature(mpam_feat_cpor_part, cfg);
+		return 0;
+	case RDT_RESOURCE_MBA:
+		if (!mpam_has_feature(mpam_feat_mbw_max, props))
+			return -EINVAL;
+		cfg->mbw_max = percent_to_mbw_max(value, props);
+		mpam_set_feature(mpam_feat_mbw_max, cfg);
+		return 0;
+	default:
+		return -EINVAL;
+	}
+}
+
+static int mpam_get_config(struct rdt_resource *r, struct rdt_ctrl_domain *d,
+			   u32 closid, enum resctrl_conf_type type, u32 *value)
+{
+	struct mpam_resctrl_dom *dom = container_of(d, struct mpam_resctrl_dom,
+						    resctrl_ctrl_dom);
+	struct mpam_component *comp = dom->ctrl_comp;
+	struct mpam_policy *policy;
+	struct mpam_config cfg;
+	u32 partid;
+	int ret;
+
+	lockdep_assert_cpus_held();
+
+	if (!mpam_is_enabled())
+		return -EIO;
+	if (!r->alloc_capable)
+		return -EOPNOTSUPP;
+
+	/*
+	 * If the control is duplicated for CDP, either copy represents it.
+	 */
+	if (mpam_resctrl_hide_cdp(r->rid))
+		type = CDP_DATA;
+	partid = resctrl_get_config_index(closid, type);
+	if (partid > mpam_policy_partid_max)
+		return -EINVAL;
+
+	ret = mpam_lookup_policy(comp, partid, &policy);
+	if (ret < 0)
+		return ret;
+	if (ret) {
+		ret = mpam_read_policy_config(policy, comp, &cfg);
+		if (ret)
+			return ret;
+	} else {
+		if (partid > mpam_component_cfg_max(comp))
+			return -EINVAL;
+		cfg = comp->cfg[partid];
+	}
+
+	*value = mpam_control_value(r, &cfg);
+	return 0;
+}
+
+u32 resctrl_arch_get_config(struct rdt_resource *r, struct rdt_ctrl_domain *d,
+			    u32 closid, enum resctrl_conf_type type)
+{
+	u32 value;
+
+	if (mpam_get_config(r, d, closid, type, &value))
 		return resctrl_get_default_ctrl(r);
 
-	switch (configured_by) {
-	case mpam_feat_cpor_part:
-		return cfg->cpbm;
-	case mpam_feat_mbw_max:
-		return mbw_max_to_percent(cfg->mbw_max, cprops);
-	default:
-		return resctrl_get_default_ctrl(r);
-	}
+	return value;
 }
 
 int resctrl_arch_update_one(struct rdt_resource *r, struct rdt_ctrl_domain *d,
 			    u32 closid, enum resctrl_conf_type t, u32 cfg_val)
 {
-	int err;
-	u32 partid;
+	struct mpam_resctrl_dom *dom = container_of(d, struct mpam_resctrl_dom,
+						    resctrl_ctrl_dom);
+	struct mpam_component *comp = dom->ctrl_comp;
+	struct mpam_policy *policy;
 	struct mpam_config cfg;
-	struct mpam_props *cprops;
-	struct mpam_resctrl_res *res;
-	struct mpam_resctrl_dom *dom;
+	u32 partid;
+	int ret;
 
 	lockdep_assert_cpus_held();
 	lockdep_assert_irqs_enabled();
 
-	if (!mpam_is_enabled())
+	if (!mpam_is_enabled() || !r->alloc_capable)
 		return -EINVAL;
-
-	/*
-	 * No need to check the CPU as mpam_apply_config() doesn't care, and
-	 * resctrl_arch_update_domains() relies on this.
-	 */
-	res = container_of(r, struct mpam_resctrl_res, resctrl_res);
-	dom = container_of(d, struct mpam_resctrl_dom, resctrl_ctrl_dom);
-	cprops = &res->class->props;
 
 	if (mpam_resctrl_hide_cdp(r->rid))
 		t = CDP_DATA;
 
 	partid = resctrl_get_config_index(closid, t);
-	if (!r->alloc_capable || partid >= resctrl_arch_get_num_closid(r)) {
-		pr_debug("Not alloc capable or computed PARTID out of range\n");
+	if (partid > mpam_policy_partid_max)
 		return -EINVAL;
+
+	ret = mpam_lookup_policy(comp, partid, &policy);
+	if (ret < 0)
+		return ret;
+	if (ret) {
+		if (!policy)
+			return -EPERM;
+		cfg = (struct mpam_config) {};
+		ret = mpam_control_config(r, cfg_val, &cfg);
+		if (ret)
+			return ret;
+		return mpam_configure_policy(policy, comp, &cfg);
 	}
 
-	/*
-	 * Copy the current config to avoid clearing other resources when the
-	 * same component is exposed multiple times through resctrl.
-	 */
-	cfg = dom->ctrl_comp->cfg[partid];
-
-	switch (r->rid) {
-	case RDT_RESOURCE_L2:
-	case RDT_RESOURCE_L3:
-		cfg.cpbm = cfg_val;
-		mpam_set_feature(mpam_feat_cpor_part, &cfg);
-		break;
-	case RDT_RESOURCE_MBA:
-		if (mpam_has_feature(mpam_feat_mbw_max, cprops)) {
-			cfg.mbw_max = percent_to_mbw_max(cfg_val, cprops);
-			mpam_set_feature(mpam_feat_mbw_max, &cfg);
-			break;
-		}
-		fallthrough;
-	default:
+	if (partid > mpam_component_cfg_max(comp))
 		return -EINVAL;
-	}
+
+	cfg = comp->cfg[partid];
+	ret = mpam_control_config(r, cfg_val, &cfg);
+	if (ret)
+		return ret;
 
 	/*
-	 * When CDP is enabled, but the resource doesn't support it, we need to
-	 * apply the same configuration to the other partid.
+	 * When CDP is enabled, but the resource doesn't support it, apply
+	 * the same configuration to the other PARTID.
 	 */
 	if (mpam_resctrl_hide_cdp(r->rid)) {
-		partid = resctrl_get_config_index(closid, CDP_CODE);
-		err = mpam_apply_config(dom->ctrl_comp, partid, &cfg);
-		if (err)
-			return err;
-
-		partid = resctrl_get_config_index(closid, CDP_DATA);
-		return mpam_apply_config(dom->ctrl_comp, partid, &cfg);
+		ret = mpam_apply_config(comp, resctrl_get_config_index(closid, CDP_CODE),
+					&cfg);
+		if (ret)
+			return ret;
 	}
 
-	return mpam_apply_config(dom->ctrl_comp, partid, &cfg);
+	return mpam_apply_config(comp, partid, &cfg);
 }
 
 int resctrl_arch_update_domains(struct rdt_resource *r, u32 closid)
