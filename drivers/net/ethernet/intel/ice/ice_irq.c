@@ -104,12 +104,19 @@ static struct ice_irq_entry *ice_get_irq_res(struct ice_pf *pf,
 }
 
 #define ICE_RDMA_AEQ_MSIX 1
-static int ice_get_default_msix_amount(struct ice_pf *pf)
+static int ice_get_default_msix_amount(struct ice_pf *pf, int total_vectors)
 {
-	return ICE_MIN_LAN_OICR_MSIX + netif_get_num_default_rss_queues() +
-	       (test_bit(ICE_FLAG_FD_ENA, pf->flags) ? ICE_FDIR_MSIX : 0) +
-	       (ice_is_rdma_ena(pf) ? netif_get_num_default_rss_queues() +
-				      ICE_RDMA_AEQ_MSIX : 0);
+	int target_vectors, others, rdma;
+
+	rdma = ice_is_rdma_ena(pf);
+	others = ICE_MIN_LAN_OICR_MSIX + rdma * ICE_RDMA_AEQ_MSIX +
+		 (test_bit(ICE_FLAG_FD_ENA, pf->flags) ? ICE_FDIR_MSIX : 0);
+	target_vectors = others + num_online_cpus() * (1 + rdma);
+
+	if (target_vectors > total_vectors / 2)
+		target_vectors = others + netif_get_num_default_rss_queues() * (1 + rdma);
+
+	return min(total_vectors, target_vectors);
 }
 
 /**
@@ -137,8 +144,7 @@ int ice_init_interrupt_scheme(struct ice_pf *pf)
 		pf->msix.min = ICE_MIN_MSIX;
 
 	if (!pf->msix.max)
-		pf->msix.max = min(total_vectors,
-				   ice_get_default_msix_amount(pf));
+		pf->msix.max = ice_get_default_msix_amount(pf, total_vectors);
 
 	pf->msix.total = total_vectors;
 	pf->msix.rest = total_vectors - pf->msix.max;
