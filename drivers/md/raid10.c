@@ -1273,10 +1273,16 @@ static void raid10_write_one_disk(struct mddev *mddev, struct r10bio *r10_bio,
 	}
 }
 
-static void wait_blocked_dev(struct mddev *mddev, struct r10bio *r10_bio)
+/*
+ * Returns true if the bio waited for a blocked rdev. The barrier is
+ * released while waiting, so reshape can pass this bio and the caller
+ * must calculate the layout again.
+ */
+static bool wait_blocked_dev(struct mddev *mddev, struct r10bio *r10_bio)
 {
 	struct r10conf *conf = mddev->private;
 	struct md_rdev *blocked_rdev;
+	bool waited = false;
 	int i;
 
 retry_wait:
@@ -1327,8 +1333,19 @@ retry_wait:
 			__func__, blocked_rdev->raid_disk);
 		md_wait_for_blocked_rdev(blocked_rdev, mddev);
 		wait_barrier(conf);
+		waited = true;
+		/*
+		 * The layout of the bio can be changed by a reshape while
+		 * waiting, go back to the caller to recalculate the layout,
+		 * instead of retrying with a stale layout. Discards don't
+		 * have a layout, and the caller doesn't recalculate it.
+		 */
+		if (r10_bio->sectors)
+			return true;
 		goto retry_wait;
 	}
+
+	return waited;
 }
 
 static bool raid10_write_request(struct mddev *mddev, struct bio *bio,
@@ -1340,6 +1357,7 @@ static bool raid10_write_request(struct mddev *mddev, struct bio *bio,
 	int max_sectors;
 	bool atomic = bio->bi_opf & REQ_ATOMIC;
 
+retry:
 	if ((mddev_is_clustered(mddev) &&
 	     mddev->cluster_ops->area_resyncing(mddev, WRITE,
 						bio->bi_iter.bi_sector,
@@ -1393,7 +1411,18 @@ static bool raid10_write_request(struct mddev *mddev, struct bio *bio,
 	r10_bio->read_slot = -1; /* make sure repl_bio gets freed */
 	raid10_find_phys(conf, r10_bio);
 
-	wait_blocked_dev(mddev, r10_bio);
+	if (wait_blocked_dev(mddev, r10_bio)) {
+		/*
+		 * The barrier was released while waiting for the blocked
+		 * rdev, reshape can pass this bio, and another node of the
+		 * cluster might start resyncing the range of this bio.
+		 * Retry from the beginning, so that the layout is
+		 * calculated again, and the resyncing range is checked
+		 * again.
+		 */
+		allow_barrier(conf);
+		goto retry;
+	}
 
 	max_sectors = r10_bio->sectors;
 
