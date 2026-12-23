@@ -767,13 +767,15 @@ static int quota_rmxquota(struct super_block *sb, void __user *addr)
 static int quotactl_cmd_write(int cmd)
 {
 	/*
-	 * We cannot allow Q_GETQUOTA and Q_GETNEXTQUOTA without write access
-	 * as dquot_acquire() may allocate space for new structure and OCFS2
-	 * needs to increment on-disk use count.
+	 * Quota queries read the dquot with dqget_readonly(), which never
+	 * instantiates the structure on disk, so they are safe to run on a
+	 * frozen or read-only filesystem and do not need write access.
 	 */
 	switch (cmd) {
 	case Q_GETFMT:
 	case Q_GETINFO:
+	case Q_GETQUOTA:
+	case Q_GETNEXTQUOTA:
 	case Q_SYNC:
 	case Q_XGETQSTAT:
 	case Q_XGETQSTATV:

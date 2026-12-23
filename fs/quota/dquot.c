@@ -2705,7 +2705,12 @@ int dquot_get_dqblk(struct super_block *sb, struct kqid qid,
 {
 	struct dquot *dquot;
 
-	dquot = dqget(sb, qid);
+	/*
+	 * Queries are read-only operations and may be issued while the
+	 * filesystem is frozen and s_umount is held for reading (quotactl
+	 * holds it), so they must not instantiate the dquot on disk.
+	 */
+	dquot = dqget_readonly(sb, qid);
 	if (IS_ERR(dquot))
 		return PTR_ERR(dquot);
 	do_get_dqblk(dquot, di);
@@ -2726,7 +2731,7 @@ int dquot_get_next_dqblk(struct super_block *sb, struct kqid *qid,
 	err = sb->dq_op->get_next_id(sb, qid);
 	if (err < 0)
 		return err;
-	dquot = dqget(sb, *qid);
+	dquot = dqget_readonly(sb, *qid);
 	if (IS_ERR(dquot))
 		return PTR_ERR(dquot);
 	do_get_dqblk(dquot, di);
