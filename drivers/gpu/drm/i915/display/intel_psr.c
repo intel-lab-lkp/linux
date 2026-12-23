@@ -52,6 +52,7 @@
 #include "intel_frontbuffer.h"
 #include "intel_hdmi.h"
 #include "intel_pipelock.h"
+#include "intel_plane.h"
 #include "intel_psr.h"
 #include "intel_psr_regs.h"
 #include "intel_quirks.h"
@@ -3224,6 +3225,13 @@ int intel_psr2_sel_fetch_update(struct intel_atomic_state *state,
 		return 0;
 
 	joined_pipes = intel_crtc_joined_pipe_mask(crtc_state);
+
+	/* A pipe added after the plane check can be missing its planes */
+	for_each_intel_crtc_in_pipe_mask(display, joined_crtc, joined_pipes) {
+		ret = intel_plane_add_affected(state, joined_crtc);
+		if (ret)
+			return ret;
+	}
 
 	for_each_intel_crtc_in_pipe_mask(display, joined_crtc, joined_pipes) {
 		psr2_sel_fetch_compute_su_area(state, joined_crtc, &full_update);
