@@ -215,6 +215,33 @@ void serial8250_console_tty_busy(struct uart_8250_port *up, bool busy);
 DEFINE_GUARD(serial8250_rpm, struct uart_8250_port *,
 	     serial8250_rpm_get(_T), serial8250_rpm_put(_T));
 
+/* Throttle, overrun backoff and half duplex only mask RX temporarily. */
+static inline bool serial8250_rx_backoff(struct uart_8250_port *up)
+{
+	return up->overrun_backoff_time_ms && delayed_work_pending(&up->overrun_backoff);
+}
+
+static inline bool serial8250_rx_masked(struct uart_8250_port *up)
+{
+	return up->rx_stopped || up->rx_throttled || serial8250_rx_backoff(up);
+}
+
+static inline bool serial8250_rx_blocked(struct uart_8250_port *up)
+{
+	return serial8250_rx_masked(up) ||
+	       (up->dma && up->dma->shutting_down) ||
+	       (up->em485 && !up->em485->tx_stopped &&
+		!(up->port.rs485.flags & SER_RS485_RX_DURING_TX));
+}
+
+static inline void serial8250_mask_rx(struct uart_8250_port *up)
+{
+	lockdep_assert_held_once(&up->port.lock);
+
+	up->ier &= ~(UART_IER_RLSI | UART_IER_RDI);
+	serial_out(up, UART_IER, up->ier);
+}
+
 static inline u32 serial_dl_read(struct uart_8250_port *up)
 {
 	return up->dl_read(up);

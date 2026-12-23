@@ -849,9 +849,25 @@ static void serial_8250_overrun_backoff_work(struct work_struct *work)
 {
 	struct uart_8250_port *up = container_of(to_delayed_work(work), struct uart_8250_port,
 						 overrun_backoff);
+	int err;
 
+	PM_RUNTIME_ACQUIRE_AUTOSUSPEND(up->port.dev, pm);
 	guard(uart_port_lock_irqsave)(&up->port);
+	if ((up->port.flags & UPF_DEAD) || !up->port.state || serial8250_rx_blocked(up))
+		return;
 	up->ier |= UART_IER_RLSI | UART_IER_RDI;
+	err = PM_RUNTIME_ACQUIRE_ERR(&pm);
+	if (err == -EAGAIN || err == -EBUSY || err == -EACCES) {
+		/* A failed parent resume can keep returning -EBUSY. */
+		unsigned int delay = up->overrun_retry_ms ?: 100;
+
+		up->overrun_retry_ms = min(delay * 2, 10000U);
+		mod_delayed_work(system_wq, &up->overrun_backoff, msecs_to_jiffies(delay));
+		return;
+	}
+	up->overrun_retry_ms = 0;
+	if (err)
+		return;
 	serial_out(up, UART_IER, up->ier);
 }
 
@@ -862,6 +878,7 @@ static void serial8250_reset_slot(struct uart_8250_port *uart)
 	uart->capabilities = 0;
 	uart->bugs = 0;
 	uart->overrun_backoff_time_ms = 0;
+	uart->overrun_retry_ms = 0;
 	uart->lsr_save_mask = LSR_SAVE_FLAGS;
 	uart->port.membase = NULL;
 	uart->port.mapbase = 0;
@@ -875,6 +892,8 @@ static void serial8250_reset_slot(struct uart_8250_port *uart)
 	uart->rpm_tx_active = 0;
 	uart->console_suspending = false;
 	uart->tx_shutdown = false;
+	uart->rx_throttled = false;
+	uart->rx_stopped = true;
 	uart->port.console_pm_off = false;
 	uart->port.serial_in = NULL;
 	uart->port.serial_out = NULL;
@@ -944,6 +963,8 @@ static int __serial8250_register_8250_port(struct uart_8250_port *uart,
 	uart->tx_shutdown	= false;
 	uart->console_suspending = false;
 	uart->port.throttle	= up->port.throttle;
+	uart->rx_throttled	= false;
+	uart->rx_stopped	= true;
 	uart->port.unthrottle	= up->port.unthrottle;
 	uart->port.rs485_config	= up->port.rs485_config;
 	uart->port.rs485_supported = up->port.rs485_supported;
@@ -1023,6 +1044,17 @@ static int __serial8250_register_8250_port(struct uart_8250_port *uart,
 	if (up->dl_write)
 		uart->dl_write = up->dl_write;
 
+	/* Initialise interrupt backoff work if required */
+	if (up->overrun_backoff_time_ms > 0) {
+		uart->overrun_retry_ms = 0;
+		uart->overrun_backoff_time_ms =
+			up->overrun_backoff_time_ms;
+		INIT_DELAYED_WORK(&uart->overrun_backoff,
+				serial_8250_overrun_backoff_work);
+	} else {
+		uart->overrun_backoff_time_ms = 0;
+	}
+
 	/* Check the type (again)! It might have changed by the port.type assignment above. */
 	if (uart->port.type != PORT_8250_CIR) {
 		if (serial8250_isa_config != NULL)
@@ -1044,16 +1076,6 @@ static int __serial8250_register_8250_port(struct uart_8250_port *uart,
 
 	if (!uart->lsr_save_mask)
 		uart->lsr_save_mask = LSR_SAVE_FLAGS;	/* Use default LSR mask */
-
-	/* Initialise interrupt backoff work if required */
-	if (up->overrun_backoff_time_ms > 0) {
-		uart->overrun_backoff_time_ms =
-			up->overrun_backoff_time_ms;
-		INIT_DELAYED_WORK(&uart->overrun_backoff,
-				serial_8250_overrun_backoff_work);
-	} else {
-		uart->overrun_backoff_time_ms = 0;
-	}
 
 	return 0;
 }

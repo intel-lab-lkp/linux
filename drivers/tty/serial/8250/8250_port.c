@@ -1285,8 +1285,8 @@ static void serial8250_stop_rx(struct uart_port *port)
 
 	guard(serial8250_rpm)(up);
 
-	up->ier &= ~(UART_IER_RLSI | UART_IER_RDI);
-	serial_port_out(port, UART_IER, up->ier);
+	up->rx_stopped = true;
+	serial8250_mask_rx(up);
 }
 
 /**
@@ -1305,6 +1305,10 @@ void serial8250_em485_stop_tx(struct uart_8250_port *p, bool toggle_ier)
 	else
 		mcr &= ~UART_MCR_RTS;
 	serial8250_out_MCR(p, mcr);
+
+	/* Idle reconfiguration sets RTS only; no TX disabled the receiver. */
+	if (toggle_ier && (!p->em485 || p->em485->tx_stopped))
+		return;
 
 	/*
 	 * Empty the RX FIFO, we are not interested in anything
@@ -1325,7 +1329,8 @@ void serial8250_em485_stop_tx(struct uart_8250_port *p, bool toggle_ier)
 			 */
 			lockdep_assert_held_once(&p->port.lock);
 
-			p->ier |= UART_IER_RLSI | UART_IER_RDI;
+			if (!serial8250_rx_masked(p))
+				p->ier |= UART_IER_RLSI | UART_IER_RDI;
 			serial_port_out(&p->port, UART_IER, p->ier);
 		}
 	}
@@ -1352,12 +1357,13 @@ static enum hrtimer_restart serial8250_em485_handle_stop_tx(struct hrtimer *t)
 			stop_tx_timer);
 	struct uart_8250_port *p = em485->port;
 
-	guard(serial8250_rpm)(p);
 	guard(uart_port_lock_irqsave)(&p->port);
 
 	if (serial8250_em485_consume_timer(em485, t)) {
+		/* Keep the TX reference through the post-send delay. */
 		p->rs485_stop_tx(p, true);
 		em485->tx_stopped = true;
+		serial8250_rpm_put_tx(p);
 	}
 
 	return HRTIMER_NORESTART;
@@ -1446,7 +1452,8 @@ static inline void __stop_tx(struct uart_8250_port *p)
 		__stop_tx_rs485(p, stop_delay);
 	}
 
-	if (serial8250_clear_THRI(p))
+	if (serial8250_clear_THRI(p) &&
+	    (!em485 || em485->active_timer != &em485->stop_tx_timer))
 		serial8250_rpm_put_tx(p);
 }
 
@@ -1515,7 +1522,7 @@ void serial8250_em485_start_tx(struct uart_8250_port *up, bool toggle_ier)
 	unsigned char mcr = serial8250_in_MCR(up);
 
 	if (!(up->port.rs485.flags & SER_RS485_RX_DURING_TX) && toggle_ier)
-		serial8250_stop_rx(&up->port);
+		serial8250_mask_rx(up);
 
 	if (up->port.rs485.flags & SER_RS485_RTS_ON_SEND)
 		mcr |= UART_MCR_RTS;
@@ -2443,7 +2450,11 @@ int serial8250_do_startup(struct uart_port *port)
 	 * enable until after the FIFOs are enabled; otherwise, an already-
 	 * active sender can swamp the interrupt handler with "too much work".
 	 */
-	up->ier = UART_IER_RLSI | UART_IER_RDI;
+	scoped_guard(uart_port_lock_irqsave, port) {
+		/* Backoff may expire as soon as the RX shadow is published. */
+		up->rx_stopped = false;
+		up->ier = UART_IER_RLSI | UART_IER_RDI;
+	}
 
 	if (port->flags & UPF_FOURPORT) {
 		unsigned int icp;
@@ -2503,6 +2514,7 @@ static int serial8250_startup(struct uart_port *port)
 	if (!ret) {
 		guard(uart_port_lock_irqsave)(port);
 		up->tx_shutdown = false;
+		up->rx_stopped = false;
 	} else {
 		serial8250_console_tty_busy(up, false);
 	}
@@ -2654,8 +2666,10 @@ static void serial8250_shutdown(struct uart_port *port)
 	struct uart_8250_em485 *em485 = up->em485;
 
 	guard(serial8250_rpm)(up);
-	scoped_guard(uart_port_lock_irqsave, port)
+	scoped_guard(uart_port_lock_irqsave, port) {
+		up->rx_stopped = true;
 		serial8250_quiesce_tx(up);
+	}
 
 	if (em485) {
 		/* tx_shutdown freezes active_timer until the final drain. */
@@ -2667,6 +2681,11 @@ static void serial8250_shutdown(struct uart_port *port)
 		port->shutdown(port);
 	else
 		serial8250_do_shutdown(port);
+
+	if (up->overrun_backoff_time_ms) {
+		cancel_delayed_work_sync(&up->overrun_backoff);
+		up->overrun_retry_ms = 0;
+	}
 
 	scoped_guard(uart_port_lock_irqsave, port)
 		serial8250_rpm_put_tx(up);
