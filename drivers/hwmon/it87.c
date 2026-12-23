@@ -735,6 +735,7 @@ struct it87_data {
 
 	/* Automatic fan speed control registers */
 	u8 auto_pwm[NUM_AUTO_PWM][4];	/* [nr][3] is hard-coded */
+	u8 has_auto_start;	/* Bitfield, auto_pwm[nr][0] is known */
 	s8 auto_temp[NUM_AUTO_PWM][5];	/* [nr][0] is point1_temp_hyst */
 };
 
@@ -1035,9 +1036,17 @@ static void it87_update_pwm_ctrl(struct it87_data *data, int nr)
 		/*
 		 * 0: start pwm value (base + 3)
 		 * 1: pwm slope (base + 4, 1/8th pwm)
+		 *
+		 * The start pwm value and the manual duty cycle share a
+		 * register. In manual mode, keep the last known start value.
 		 */
-		data->auto_pwm[nr][0] =
-			it87_read_value(data, IT87_REG_AUTO_TEMP(nr, 3));
+		if (data->pwm_ctrl[nr] & 0x80) {
+			data->auto_pwm[nr][0] = data->pwm_duty[nr];
+			data->has_auto_start |= BIT(nr);
+		} else if (!(data->has_auto_start & BIT(nr))) {
+			/* Not known yet, use the manual duty cycle */
+			data->auto_pwm[nr][0] = data->pwm_duty[nr];
+		}
 		data->auto_pwm[nr][1] =
 			it87_read_value(data, IT87_REG_AUTO_TEMP(nr, 4));
 	}
@@ -1739,6 +1748,10 @@ static ssize_t set_pwm_enable(struct device *dev, struct device_attribute *attr,
 	if (err)
 		return err;
 
+	/* Get the start pwm value before it is overwritten in manual mode */
+	if (has_newer_autopwm(data))
+		it87_update_pwm_ctrl(data, nr);
+
 	if (val == 0) {
 		if (nr < 3 && has_fanctl_onoff(data)) {
 			int tmp;
@@ -1775,8 +1788,12 @@ static ssize_t set_pwm_enable(struct device *dev, struct device_attribute *attr,
 			ctrl = pwm_temp_map_set(data,
 						data->pwm_ctrl[nr] & ~0x80,
 						data->pwm_temp_map[nr]);
-			if (val != 1)
+			if (val != 1) {
 				ctrl |= 0x80;
+				/* Replace manual duty cycle with start value */
+				it87_write_value(data, IT87_REG_PWM_DUTY[nr],
+						 data->auto_pwm[nr][0]);
+			}
 		} else {
 			ctrl = val == 1 ? data->pwm_duty[nr] :
 				pwm_temp_map_set(data, 0x80,
@@ -1975,12 +1992,26 @@ static ssize_t set_auto_pwm(struct device *dev, struct device_attribute *attr,
 	if (err)
 		return err;
 
-	data->auto_pwm[nr][point] = pwm_to_reg(data, val);
+	/* Get the current mode, this can overwrite the start pwm value */
 	if (has_newer_autopwm(data))
+		it87_update_pwm_ctrl(data, nr);
+
+	data->auto_pwm[nr][point] = pwm_to_reg(data, val);
+	if (has_newer_autopwm(data)) {
+		data->has_auto_start |= BIT(nr);
+		/*
+		 * In manual mode, the register holds the duty cycle. Write
+		 * the start value when switching to automatic mode.
+		 */
+		if (!(data->pwm_ctrl[nr] & 0x80))
+			goto unlock;
+		data->pwm_duty[nr] = data->auto_pwm[nr][point];
 		regaddr = IT87_REG_AUTO_TEMP(nr, 3);
-	else
+	} else {
 		regaddr = IT87_REG_AUTO_PWM(nr, point);
+	}
 	it87_write_value(data, regaddr, data->auto_pwm[nr][point]);
+unlock:
 	it87_unlock(data);
 	return count;
 }
