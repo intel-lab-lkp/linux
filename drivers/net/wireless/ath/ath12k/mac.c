@@ -11883,7 +11883,7 @@ static int ath12k_mac_update_peer_puncturing_width(struct ath12k *ar,
 static void
 ath12k_mac_update_vif_chan(struct ath12k *ar,
 			   struct ieee80211_vif_chanctx_switch *vifs,
-			   int n_vifs)
+			   int n_vifs, bool ctx_switch)
 {
 	struct ath12k_incumbent_signal_interference *incumbent;
 	struct ath12k_wmi_vdev_up_params params = {};
@@ -11968,10 +11968,12 @@ ath12k_mac_update_vif_chan(struct ath12k *ar,
 		 * beacon templates. The beacon content is updated only
 		 * after CSA finalize, so we mark CSA in progress and skip
 		 * VDEV_UP for now. It will be handled later in
-		 * bss_info_changed().
+		 * bss_info_changed(). A change of the current context does
+		 * not end the CSA.
 		 */
-		if (link_conf->csa_active &&
-		    arvif->ahvif->vdev_type == WMI_VDEV_TYPE_AP) {
+		if (arvif->is_csa_in_progress ||
+		    (ctx_switch && link_conf->csa_active &&
+		     arvif->ahvif->vdev_type == WMI_VDEV_TYPE_AP)) {
 			arvif->is_csa_in_progress = true;
 			continue;
 		}
@@ -12066,7 +12068,7 @@ ath12k_mac_update_active_vif_chan(struct ath12k *ar,
 						   ath12k_mac_change_chanctx_fill_iter,
 						   &arg);
 
-	ath12k_mac_update_vif_chan(ar, arg.vifs, arg.n_vifs);
+	ath12k_mac_update_vif_chan(ar, arg.vifs, arg.n_vifs, false);
 
 	kfree(arg.vifs);
 }
@@ -12868,7 +12870,7 @@ ath12k_mac_op_switch_vif_chanctx(struct ieee80211_hw *hw,
 
 		group_ar->prev_chandef = group_vifs[0].old_ctx->def;
 
-		ath12k_mac_update_vif_chan(group_ar, group_vifs, count);
+		ath12k_mac_update_vif_chan(group_ar, group_vifs, count, true);
 
 		/* A hit on the old channel is reported before the answer to
 		 * the restart, so none can follow.
