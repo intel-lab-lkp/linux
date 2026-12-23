@@ -337,8 +337,9 @@ megasas_fire_cmd_fusion(struct megasas_instance *instance,
  * Firmware upgrade case will be skipped because underlying firmware has
  * more resource than exposed to the OS.
  *
+ * Return: 0 on success, -EINVAL if firmware reports zero max commands.
  */
-static void
+static int
 megasas_fusion_update_can_queue(struct megasas_instance *instance, int fw_boot_context)
 {
 	u16 cur_max_fw_cmds = 0;
@@ -355,6 +356,19 @@ megasas_fusion_update_can_queue(struct megasas_instance *instance, int fw_boot_c
 	else
 		ldio_threshold =
 			(instance->instancet->read_fw_status_reg(instance) & 0x00FFFF) - MEGASAS_FUSION_IOCTL_CMDS;
+
+	/*
+	 * cur_max_fw_cmds is derived from firmware-writable MMIO registers.
+	 * If firmware reports 0, the "cur_max_fw_cmds - 1" below would
+	 * underflow this u16 to 0xFFFF and size cmd_list and
+	 * host->can_queue from it. Fail instead, so probe fails cleanly and
+	 * OCR retries without changing the queue depth.
+	 */
+	if (!cur_max_fw_cmds) {
+		dev_err(&instance->pdev->dev,
+			"Firmware reports zero max commands\n");
+		return -EINVAL;
+	}
 
 	dev_info(&instance->pdev->dev,
 		 "Current firmware supports maximum commands: %d\t LDIO threshold: %d\n",
@@ -383,6 +397,8 @@ megasas_fusion_update_can_queue(struct megasas_instance *instance, int fw_boot_c
 		*/
 		instance->max_fw_cmds = instance->max_fw_cmds-1;
 	}
+
+	return 0;
 }
 
 static inline void
@@ -1800,7 +1816,8 @@ megasas_init_adapter_fusion(struct megasas_instance *instance)
 
 	fusion = instance->ctrl_context;
 
-	megasas_fusion_update_can_queue(instance, PROBE_CONTEXT);
+	if (megasas_fusion_update_can_queue(instance, PROBE_CONTEXT))
+		return 1;
 
 	/*
 	 * Only Driver's internal DCMDs and IOCTL DCMDs needs to have MFI frames
@@ -5073,7 +5090,8 @@ int megasas_reset_fusion(struct Scsi_Host *shost, int reason)
 				continue;
 			}
 			megasas_reset_reply_desc(instance);
-			megasas_fusion_update_can_queue(instance, OCR_CONTEXT);
+			if (megasas_fusion_update_can_queue(instance, OCR_CONTEXT))
+				continue;
 
 			if (megasas_ioc_init_fusion(instance)) {
 				continue;
