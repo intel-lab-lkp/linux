@@ -5386,19 +5386,12 @@ static int btrfs_setsize(struct inode *inode, struct iattr *attr)
 	int mask = attr->ia_valid;
 	int ret;
 
-	/*
-	 * The regular truncate() case without ATTR_CTIME and ATTR_MTIME is a
-	 * special case where we need to update the times despite not having
-	 * these flags set.  For all other operations the VFS set these flags
-	 * explicitly if it wants a timestamp update.
-	 */
-	if (newsize != oldsize) {
+	if (newsize != oldsize)
 		inode_inc_iversion(inode);
-		if (!(mask & (ATTR_CTIME | ATTR_MTIME))) {
-			inode_set_mtime_to_ts(inode,
-					      inode_set_ctime_current(inode));
-		}
-	}
+
+	/* Pathname truncate leaves the timestamp flags to the filesystem. */
+	if (!(mask & (ATTR_CTIME | ATTR_MTIME)))
+		inode_set_mtime_to_ts(inode, inode_set_ctime_current(inode));
 
 	if (newsize > oldsize) {
 		/*
