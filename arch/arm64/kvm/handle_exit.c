@@ -13,6 +13,7 @@
 #include <linux/ubsan.h>
 
 #include <asm/esr.h>
+#include <asm/insn.h>
 #include <asm/exception.h>
 #include <asm/kvm_asm.h>
 #include <asm/kvm_emulate.h>
@@ -239,6 +240,36 @@ static int kvm_handle_unknown_ec(struct kvm_vcpu *vcpu)
 	return 1;
 }
 
+static int kvm_handle_unknown(struct kvm_vcpu *vcpu)
+{
+	u32 insn;
+
+	if (!is_pvm_mode())
+		return kvm_handle_unknown_ec(vcpu);
+
+	if (!vcpu_mode_priv(vcpu)) {
+		kvm_inject_undefined(vcpu);
+		return 1;
+	}
+
+	if (!vcpu->arch.trapped_insn_valid)
+		return -EFAULT;
+
+	insn = vcpu->arch.trapped_insn;
+	vcpu->arch.trapped_insn_valid = false;
+
+	if (aarch64_insn_is_hvc(insn)) {
+		vcpu->arch.fault.esr_el2 = ESR_ELx_IL |
+			(ESR_ELx_EC_HVC64 << ESR_ELx_EC_SHIFT) |
+			aarch64_insn_decode_immediate(AARCH64_INSN_IMM_16, insn);
+		/* HVC at EL0 leaves the return PC on the instruction. */
+		kvm_incr_pc(vcpu);
+		return handle_hvc(vcpu);
+	}
+
+	return kvm_handle_unknown_ec(vcpu);
+}
+
 /*
  * Guest access to SVE registers should be routed to this handler only
  * when the system doesn't support SVE.
@@ -412,6 +443,7 @@ static int handle_align_fault(struct kvm_vcpu *vcpu)
 
 static exit_handle_fn arm_exit_handlers[] = {
 	[0 ... ESR_ELx_EC_MAX]	= kvm_handle_unknown_ec,
+	[ESR_ELx_EC_UNKNOWN]	= kvm_handle_unknown,
 	[ESR_ELx_EC_WFx]	= kvm_handle_wfx,
 	[ESR_ELx_EC_CP15_32]	= kvm_handle_cp15_32,
 	[ESR_ELx_EC_CP15_64]	= kvm_handle_cp15_64,
