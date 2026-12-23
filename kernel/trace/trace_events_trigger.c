@@ -1666,6 +1666,46 @@ static __init int register_trigger_stacktrace_cmd(void)
 static __init int register_trigger_stacktrace_cmd(void) { return 0; }
 #endif /* CONFIG_STACKTRACE */
 
+static void
+panic_trigger(struct event_trigger_data *data,
+	      struct trace_buffer *buffer, void *rec,
+	      struct ring_buffer_event *event)
+{
+	panic("event trigger\n");
+}
+
+static int
+panic_trigger_print(struct seq_file *m, struct event_trigger_data *data)
+{
+	return event_trigger_print("panic", m, (void *)data->count,
+				   data->filter_str);
+}
+
+static struct event_command trigger_panic_cmd = {
+	.name			= "panic",
+	.trigger_type		= ETT_PANIC,
+	.flags			= EVENT_CMD_FL_POST_TRIGGER,
+	.parse			= event_trigger_parse,
+	.reg			= register_trigger,
+	.unreg			= unregister_trigger,
+	.set_filter		= set_trigger_filter,
+	.trigger		= panic_trigger,
+	.count_func		= event_trigger_count,
+	.print			= panic_trigger_print,
+	.init			= event_trigger_init,
+	.free			= event_trigger_free,
+};
+
+static __init int register_trigger_panic_cmd(void)
+{
+	int ret;
+
+	ret = register_event_command(&trigger_panic_cmd);
+	WARN_ON(ret < 0);
+
+	return ret;
+}
+
 static __init void unregister_trigger_traceon_traceoff_cmds(void)
 {
 	unregister_event_command(&trigger_traceon_cmd);
@@ -1998,6 +2038,7 @@ __init int register_trigger_cmds(void)
 	register_trigger_traceon_traceoff_cmds();
 	register_trigger_snapshot_cmd();
 	register_trigger_stacktrace_cmd();
+	register_trigger_panic_cmd();
 	register_trigger_enable_disable_cmds();
 	register_trigger_hist_enable_disable_cmds();
 	register_trigger_hist_cmd();

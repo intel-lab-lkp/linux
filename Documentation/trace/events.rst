@@ -604,6 +604,51 @@ The following commands are supported:
   Note that there can be only one traceon or traceoff trigger per
   triggering event.
 
+- panic
+
+  This command causes a kernel panic whenever the triggering event
+  occurs, as if panic() had been called at that point. It is meant to
+  catch a rare condition, expressed as a filter, and stop the machine
+  exactly when it happens so the state can be captured by kdump or a
+  pstore, for example. A typical use is a return probe on a function
+  that only occasionally fails, combined with a filter on its ret value.
+
+  This is a "post" trigger: the triggering event is committed to the ring
+  buffer before the panic, so it is present in any trace dumped on panic
+  (see ftrace_dump_on_oops in Documentation/trace/ftrace.rst).
+
+  The following command panics the kernel when a kmalloc request happens
+  with a size >= 64K::
+
+	  # echo 'panic if bytes_req >= 65536' > \
+		/sys/kernel/tracing/events/kmem/kmalloc/trigger
+
+  To remove the above command::
+
+	  # echo '!panic if bytes_req >= 65536' > \
+		/sys/kernel/tracing/events/kmem/kmalloc/trigger
+
+  The panic trigger can also be armed at boot. For an event that already
+  exists at boot time, use the "trace_trigger=" kernel command-line
+  parameter::
+
+	  trace_trigger="sched_switch.panic if prev_pid == 0"
+
+  For a dynamic event (kprobe/fprobe) the probe does not exist yet when
+  boot triggers are applied, so "trace_trigger=" alone is not enough; use
+  boot-time tracing (bootconfig) to create the probe and attach the action
+  together. This needs CONFIG_BOOTTIME_TRACING and CONFIG_HIST_TRIGGERS::
+
+	  ftrace.event.fprobes.myprobe {
+		  probes  = "some_func%return ret=$retval"
+		  actions = "panic if ret == 0"
+		  enable
+	  }
+
+  See Documentation/trace/boottime-trace.rst for details.
+
+  Note that there can be only one panic trigger per triggering event.
+
 - hist
 
   This command aggregates event hits into a hash table keyed on one or
