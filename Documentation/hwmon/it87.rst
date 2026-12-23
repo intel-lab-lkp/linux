@@ -252,13 +252,28 @@ Module Parameters
   may access the chip at the same time. This can result in race conditions and,
   worst case, result in unexpected system reboots.
 
+* mmio int
+
+  Selects if the chip is accessed through memory mapped I/O instead of I/O
+  ports. This requires that the chip supports it and that the BIOS has enabled
+  it.
+
+  * -1 (default): Use memory mapped I/O if ACPI claims the I/O ports of the
+    chip, unless ignore_resource_conflict is set. This only applies to IT8696E.
+    It is the same as 0 for all other chips.
+  * 0: Never use memory mapped I/O.
+  * 1: Use memory mapped I/O whenever the BIOS has enabled it. This applies to
+    all chips in the system, and has to be supported by each of them. The driver
+    can fail to load otherwise.
+
 
 Hardware Interfaces
 -------------------
 
 All the chips supported by this driver are LPC Super-I/O chips, accessed
-through the LPC bus (ISA-like I/O ports). The IT8712F additionally has an
-SMBus interface to the hardware monitoring functions. This driver no
+through the LPC bus (ISA-like I/O ports). The IT8696E can also be accessed
+through memory mapped I/O, see the mmio parameter. The IT8712F additionally
+has an SMBus interface to the hardware monitoring functions. This driver no
 longer supports this interface though, as it is slower and less reliable
 than the ISA access, and was only available on a small number of
 motherboard models.
