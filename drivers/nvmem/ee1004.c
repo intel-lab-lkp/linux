@@ -96,13 +96,9 @@ static int ee1004_get_current_page(struct ee1004_bus_data *bd)
 	return 0;
 }
 
-static int ee1004_set_current_page(struct i2c_client *client, int page)
+static int ee1004_select_page(struct ee1004_bus_data *bd, int page)
 {
-	struct ee1004_bus_data *bd = i2c_get_clientdata(client);
 	int ret;
-
-	if (page == bd->current_page)
-		return 0;
 
 	/* Data is ignored */
 	ret = i2c_smbus_write_byte(bd->set_page[page], 0x00);
@@ -112,13 +108,29 @@ static int ee1004_set_current_page(struct i2c_client *client, int page)
 	 */
 	if (ret == -ENXIO && ee1004_get_current_page(bd) == page)
 		ret = 0;
+	if (ret < 0)
+		return ret;
+
+	bd->current_page = page;
+
+	return 0;
+}
+
+static int ee1004_set_current_page(struct i2c_client *client, int page)
+{
+	struct ee1004_bus_data *bd = i2c_get_clientdata(client);
+	int ret;
+
+	if (page == bd->current_page)
+		return 0;
+
+	ret = ee1004_select_page(bd, page);
 	if (ret < 0) {
 		dev_err(&client->dev, "Failed to select page %d (%d)\n", page, ret);
 		return ret;
 	}
 
 	dev_dbg(&client->dev, "Selected page %d\n", page);
-	bd->current_page = page;
 
 	return 0;
 }
@@ -265,6 +277,18 @@ static int ee1004_init_bus_data(struct i2c_client *client)
 
 		dev_dbg(&client->dev, "Currently selected page: %d\n", err);
 		bd->current_page = err;
+
+		/*
+		 * A nack at the page 0 address is also what we get when nothing
+		 * answers page select commands at all, so make sure page 0 can
+		 * actually be selected. Otherwise we would register EEPROMs which
+		 * fail every read.
+		 */
+		if (bd->current_page && ee1004_select_page(bd, 0) < 0) {
+			dev_dbg(&client->dev, "Page select not acknowledged\n");
+			err = -ENODEV;
+			goto err_out;
+		}
 	}
 
 	return 0;
