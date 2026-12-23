@@ -1407,7 +1407,7 @@ config HID_PULSAR
 	  monitoring via the power supply framework.
 
 	  Additional supported devices: Kysona M600, ATK VXE R1 SE+,
-	  Akko Gaming Mouse.
+	  ATK Z1 Ultimate 2.0, Akko Gaming Mouse, Compx 8K wireless dongle-L.
 
 config HID_WACOM
 	tristate "Wacom Intuos/Graphire tablet support (USB)"
