@@ -3000,7 +3000,8 @@ bool kvm_unmap_gfn_range(struct kvm *kvm, struct kvm_gfn_range *range)
 		return false;
 
 	if (is_pvm_mode()) {
-		kvm_pvm_unmap_all(kvm, may_block);
+		if (!kvm_pvm_rmap_invalidate(kvm, range->start, range->end, may_block))
+			kvm_pvm_rmap_recover(kvm, may_block);
 		return false;
 	}
 
@@ -3327,7 +3328,11 @@ void kvm_arch_flush_shadow_memslot(struct kvm *kvm,
 
 	write_lock(&kvm->mmu_lock);
 	if (is_pvm_mode()) {
-		kvm_pvm_unmap_all(kvm, true);
+		kvm->arch.rmap.blocked++;
+		if (!kvm_pvm_rmap_invalidate(kvm, slot->base_gfn,
+					     slot->base_gfn + slot->npages, true))
+			kvm_pvm_rmap_recover(kvm, true);
+		kvm->arch.rmap.blocked--;
 	} else {
 		kvm_stage2_unmap_range(&kvm->arch.mmu, gpa, size, true);
 		kvm_nested_unmap_cipa_range(kvm, gpa, size, true);
