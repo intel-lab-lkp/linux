@@ -3279,20 +3279,8 @@ megasas_service_aen(struct megasas_instance *instance, struct megasas_cmd *cmd)
 	megasas_return_cmd(instance, cmd);
 
 	if ((instance->unload == 0) &&
-		((instance->issuepend_done == 1))) {
-		struct megasas_aen_event *ev;
-
-		ev = kzalloc_obj(*ev, GFP_ATOMIC);
-		if (!ev) {
-			dev_err(&instance->pdev->dev, "megasas_service_aen: out of memory\n");
-		} else {
-			ev->instance = instance;
-			instance->ev = ev;
-			INIT_DELAYED_WORK(&ev->hotplug_work,
-					  megasas_aen_polling);
-			schedule_delayed_work(&ev->hotplug_work, 0);
-		}
-	}
+		((instance->issuepend_done == 1)))
+		schedule_delayed_work(&instance->hotplug_work, 0);
 }
 
 static ssize_t
@@ -7503,6 +7491,8 @@ static inline void megasas_init_ctrl_params(struct megasas_instance *instance)
 		INIT_WORK(&instance->work_init, megasas_fusion_ocr_wq);
 	else
 		INIT_WORK(&instance->work_init, process_fw_state_change_wq);
+
+	INIT_DELAYED_WORK(&instance->hotplug_work, megasas_aen_polling);
 }
 
 /**
@@ -7810,12 +7800,8 @@ megasas_suspend(struct device *dev)
 	megasas_flush_cache(instance);
 	megasas_shutdown_controller(instance, MR_DCMD_HIBERNATE_SHUTDOWN);
 
-	/* cancel the delayed work if this work still in queue */
-	if (instance->ev != NULL) {
-		struct megasas_aen_event *ev = instance->ev;
-		cancel_delayed_work_sync(&ev->hotplug_work);
-		instance->ev = NULL;
-	}
+	/* stop any pending or running hotplug work */
+	cancel_delayed_work_sync(&instance->hotplug_work);
 
 	tasklet_kill(&instance->isr_tasklet);
 
@@ -7823,6 +7809,9 @@ megasas_suspend(struct device *dev)
 	instance->instancet->disable_intr(instance);
 
 	megasas_destroy_irqs(instance);
+
+	/* no AEN completion can requeue the work now */
+	cancel_delayed_work_sync(&instance->hotplug_work);
 
 	if (instance->msix_vectors)
 		pci_free_irq_vectors(instance->pdev);
@@ -8049,12 +8038,8 @@ static void megasas_detach_one(struct pci_dev *pdev)
 	megasas_shutdown_controller(instance, MR_DCMD_CTRL_SHUTDOWN);
 
 skip_firing_dcmds:
-	/* cancel the delayed work if this work still in queue*/
-	if (instance->ev != NULL) {
-		struct megasas_aen_event *ev = instance->ev;
-		cancel_delayed_work_sync(&ev->hotplug_work);
-		instance->ev = NULL;
-	}
+	/* stop any pending or running hotplug work */
+	cancel_delayed_work_sync(&instance->hotplug_work);
 
 	/* cancel all wait events */
 	wake_up_all(&instance->int_cmd_wait_q);
@@ -8077,6 +8062,9 @@ skip_firing_dcmds:
 	instance->instancet->disable_intr(instance);
 
 	megasas_destroy_irqs(instance);
+
+	/* no AEN completion can requeue the work now */
+	cancel_delayed_work_sync(&instance->hotplug_work);
 
 	if (instance->msix_vectors)
 		pci_free_irq_vectors(instance->pdev);
@@ -8958,9 +8946,8 @@ void megasas_add_remove_devices(struct megasas_instance *instance,
 static void
 megasas_aen_polling(struct work_struct *work)
 {
-	struct megasas_aen_event *ev =
-		container_of(work, struct megasas_aen_event, hotplug_work.work);
-	struct megasas_instance *instance = ev->instance;
+	struct megasas_instance *instance =
+		container_of(work, struct megasas_instance, hotplug_work.work);
 	union megasas_evt_class_locale class_locale;
 	int event_type = 0;
 	u32 seq_num;
@@ -8969,16 +8956,9 @@ megasas_aen_polling(struct work_struct *work)
 	u8  dcmd_ret = DCMD_SUCCESS;
 	struct scsi_device *sdev1;
 
-	if (!instance) {
-		printk(KERN_ERR "invalid instance!\n");
-		kfree(ev);
-		return;
-	}
-
 	/* Don't run the event workqueue thread if OCR is running */
 	mutex_lock(&instance->reset_mutex);
 
-	instance->ev = NULL;
 	if (instance->evt_detail) {
 		megasas_decode_evt(instance);
 
@@ -9035,7 +9015,6 @@ megasas_aen_polling(struct work_struct *work)
 	} else {
 		dev_err(&instance->pdev->dev, "invalid evt_detail!\n");
 		mutex_unlock(&instance->reset_mutex);
-		kfree(ev);
 		return;
 	}
 
@@ -9057,10 +9036,8 @@ megasas_aen_polling(struct work_struct *work)
 	class_locale.members.locale = MR_EVT_LOCALE_ALL;
 	class_locale.members.class = MR_EVT_CLASS_DEBUG;
 
-	if (instance->aen_cmd != NULL) {
-		kfree(ev);
+	if (instance->aen_cmd)
 		return;
-	}
 
 	mutex_lock(&instance->reset_mutex);
 	error = megasas_register_aen(instance, seq_num,
@@ -9070,7 +9047,6 @@ megasas_aen_polling(struct work_struct *work)
 			"register aen failed error %x\n", error);
 
 	mutex_unlock(&instance->reset_mutex);
-	kfree(ev);
 }
 
 /**

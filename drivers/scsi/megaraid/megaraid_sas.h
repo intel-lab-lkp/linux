@@ -2205,11 +2205,6 @@ struct megasas_evt_detail {
 
 } __attribute__ ((packed));
 
-struct megasas_aen_event {
-	struct delayed_work hotplug_work;
-	struct megasas_instance *instance;
-};
-
 struct megasas_irq_context {
 	char name[MEGASAS_MSIX_NAME_LEN];
 	struct megasas_instance *instance;
@@ -2353,7 +2348,7 @@ struct megasas_instance {
 	u16 cur_can_queue;
 	u32 max_sectors_per_req;
 	bool msix_load_balance;
-	struct megasas_aen_event *ev;
+	struct delayed_work hotplug_work;
 
 	struct megasas_cmd **cmd_list;
 	struct list_head cmd_pool;
