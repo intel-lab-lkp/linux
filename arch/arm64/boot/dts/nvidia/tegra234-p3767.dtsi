@@ -165,8 +165,8 @@
 	vdd_3v3_ao: regulator-vdd-3v3-ao {
 		compatible = "regulator-fixed";
 		regulator-name = "VDD_3V3_AO";
-		regulator-min-microvolt = <33000000>;
-		regulator-max-microvolt = <33000000>;
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
 		regulator-always-on;
 		vin-supply = <&vdd_5v0_sys>;
 	};
