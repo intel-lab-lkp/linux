@@ -874,6 +874,7 @@ static void serial8250_reset_slot(struct uart_8250_port *uart)
 	WRITE_ONCE(uart->port.suspended, 0);
 	uart->rpm_tx_active = 0;
 	uart->console_suspending = false;
+	uart->tx_shutdown = false;
 	uart->port.console_pm_off = false;
 	uart->port.serial_in = NULL;
 	uart->port.serial_out = NULL;
@@ -940,6 +941,7 @@ static int __serial8250_register_8250_port(struct uart_8250_port *uart,
 	uart->capabilities	= up->capabilities;
 	WRITE_ONCE(uart->port.suspended, 0);
 	uart->rpm_tx_active	= 0;
+	uart->tx_shutdown	= false;
 	uart->console_suspending = false;
 	uart->port.throttle	= up->port.throttle;
 	uart->port.unthrottle	= up->port.unthrottle;
@@ -1149,15 +1151,16 @@ void serial8250_unregister_port(struct uart_8250_port *uart)
 {
 	guard(mutex)(&serial_mutex);
 
-	if (uart->em485) {
-		guard(uart_port_lock_irqsave)(&uart->port);
-		serial8250_em485_destroy(uart);
-	}
-
+	/* Hang up the port before freeing timers used by its shutdown path. */
 	serial8250_console_list_lock();
 	serial8250_block_console(uart);
 	serial8250_console_list_unlock();
 	uart_remove_one_port(&serial8250_reg, &uart->port);
+
+	if (uart->em485) {
+		guard(uart_port_lock_irqsave)(&uart->port);
+		serial8250_em485_destroy(uart);
+	}
 	serial8250_reset_slot(uart);
 	if (uart->port.iotype != UPIO_PORT) {
 		uart->port.iotype = UPIO_PORT;

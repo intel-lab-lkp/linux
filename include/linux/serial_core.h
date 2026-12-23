@@ -1052,14 +1052,17 @@ unsigned int uart_get_divisor(struct uart_port *port, unsigned int baud);
 /*
  * Calculates FIFO drain time.
  */
-static inline unsigned long uart_fifo_timeout(struct uart_port *port)
+static inline u64 uart_fifo_timeout_ns(struct uart_port *port)
 {
 	u64 fifo_timeout = (u64)READ_ONCE(port->frame_time) * port->fifosize;
 
 	/* Add .02 seconds of slop */
-	fifo_timeout += 20 * NSEC_PER_MSEC;
+	return fifo_timeout + 20 * NSEC_PER_MSEC;
+}
 
-	return max(nsecs_to_jiffies(fifo_timeout), 1UL);
+static inline unsigned long uart_fifo_timeout(struct uart_port *port)
+{
+	return max(nsecs_to_jiffies(uart_fifo_timeout_ns(port)), 1UL);
 }
 
 /* Base timer interval for polling */
