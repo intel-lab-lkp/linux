@@ -42,12 +42,31 @@ static int ovl_xattr_set(struct dentry *dentry, struct inode *inode, const char 
 	struct dentry *realdentry = upperdentry ?: ovl_dentry_lower(dentry);
 	struct path realpath;
 
-	if (!value && !upperdentry) {
-		ovl_path_lower(dentry, &realpath);
-		with_ovl_creds(dentry->d_sb)
-			err = vfs_getxattr(mnt_idmap(realpath.mnt), realdentry, name, NULL, 0);
-		if (err < 0)
-			goto out;
+	if (!upperdentry) {
+		int mode = flags & (XATTR_CREATE | XATTR_REPLACE);
+
+		if (!value) {
+			ovl_path_lower(dentry, &realpath);
+			with_ovl_creds(dentry->d_sb)
+				err = vfs_getxattr(mnt_idmap(realpath.mnt),
+						   realdentry, name, NULL, 0);
+			if (err < 0)
+				goto out;
+		} else if ((mode == XATTR_CREATE || mode == XATTR_REPLACE) &&
+			   strncmp(name, XATTR_USER_PREFIX,
+				   XATTR_USER_PREFIX_LEN) == 0 &&
+			   !ovl_is_private_xattr(dentry->d_sb, name)) {
+			with_ovl_creds(dentry->d_sb)
+				err = __vfs_getxattr(realdentry,
+						     d_inode(realdentry),
+						     name, NULL, 0);
+			if (err >= 0 && mode == XATTR_CREATE) {
+				err = -EEXIST;
+				goto out;
+			}
+			if (err == -ENODATA && mode == XATTR_REPLACE)
+				goto out;
+		}
 	}
 
 	if (!upperdentry) {
