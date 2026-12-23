@@ -571,6 +571,13 @@ void esas2r_kill_adapter(int i)
 					  (dma_addr_t)a->ppfs_api_buffer);
 			a->fs_api_buffer = NULL;
 		}
+		if (a->firmware.data) {
+			dma_free_coherent(&a->pcid->dev,
+					  (size_t)a->firmware.orig_len,
+					  a->firmware.data,
+					  (dma_addr_t)a->firmware.phys);
+			a->firmware.data = NULL;
+		}
 
 		kfree(a->local_atto_ioctl);
 		a->local_atto_ioctl = NULL;
