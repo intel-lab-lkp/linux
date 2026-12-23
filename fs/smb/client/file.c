@@ -2294,6 +2294,24 @@ cifs_find_lock_conflict(struct cifsFileInfo *cfile, __u64 offset, __u64 length,
 	return rc;
 }
 
+static bool
+cifs_cached_lock_exists(struct cifsFileInfo *cfile,
+			const struct cifsLockInfo *lock)
+{
+	struct cifsLockInfo *li;
+
+	list_for_each_entry(li, &cfile->llist->locks, llist) {
+		if (li->offset == lock->offset &&
+		    li->length == lock->length &&
+		    li->type == lock->type &&
+		    li->owner == lock->owner &&
+		    !((li->flags ^ lock->flags) &
+		      (FL_POSIX | FL_FLOCK | FL_OFDLCK)))
+			return true;
+	}
+	return false;
+}
+
 /*
  * Check if there is another lock that prevents us to set the lock (mandatory
  * style). If such a lock exists, update the flock structure with its
@@ -2344,7 +2362,8 @@ cifs_lock_add(struct cifsFileInfo *cfile, struct cifsLockInfo *lock)
 
 /*
  * Set the byte-range lock (mandatory style). Returns:
- * 1) 0, if we set the lock and don't need to request to the server;
+ * 1) 0, if we set the lock and don't need to request to the server
+ *    (frees @lock if an identical lock is already cached);
  * 2) 1, if no locks prevent us but we need to request to the server;
  * 3) -EACCES, if there is a lock that prevents us and wait is false.
  */
@@ -2366,6 +2385,12 @@ try_again:
 					&conf_lock, CIFS_LOCK_OP);
 	if (!exist && cinode->can_cache_brlcks) {
 		struct cifs_tcon *tcon = tlink_tcon(cfile->tlink);
+
+		if (cifs_cached_lock_exists(cfile, lock)) {
+			up_write(&cinode->lock_sem);
+			kfree(lock);
+			return 0;
+		}
 
 		list_add_tail(&lock->llist, &cfile->llist->locks);
 		trace_smb3_lock_cached(xid, cfile->fid.persistent_fid,
