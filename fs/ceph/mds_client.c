@@ -4476,6 +4476,8 @@ static void handle_forward(struct ceph_mds_client *mdsc,
 		req->r_num_fwd = fwd_seq;
 		req->r_resend_mds = next_mds;
 		put_request_session(req);
+		/* it may be parked, waiting for a map or a session */
+		list_del_init(&req->r_wait);
 		__do_request(mdsc, req);
 	}
 	mutex_unlock(&mdsc->mutex);
