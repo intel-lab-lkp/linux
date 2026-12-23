@@ -1412,6 +1412,7 @@ static int pn533_autopoll_complete(struct pn533 *dev, void *arg,
 	struct pn532_autopoll_resp *apr;
 	struct nfc_target nfc_tgt;
 	u8 nbtg;
+	int left;
 	int rc;
 
 	if (IS_ERR(resp)) {
@@ -1429,6 +1430,11 @@ static int pn533_autopoll_complete(struct pn533 *dev, void *arg,
 		goto stop_poll;
 	}
 
+	if (!resp->len) {
+		rc = -EPROTO;
+		goto done;
+	}
+
 	nbtg = resp->data[0];
 	if ((nbtg > 2) || (nbtg <= 0))
 		return -EAGAIN;
@@ -1436,6 +1442,15 @@ static int pn533_autopoll_complete(struct pn533 *dev, void *arg,
 	apr = (struct pn532_autopoll_resp *)&resp->data[1];
 	while (nbtg--) {
 		memset(&nfc_tgt, 0, sizeof(struct nfc_target));
+
+		/* ln counts tg and tgdata */
+		left = skb_tail_pointer(resp) - (u8 *)apr;
+		if (left < (int)sizeof(*apr) || !apr->ln ||
+		    apr->ln - 1 > left - (int)sizeof(*apr)) {
+			rc = -EPROTO;
+			goto done;
+		}
+
 		switch (apr->type) {
 		case PN532_AUTOPOLL_TYPE_ISOA:
 			dev_dbg(dev->dev, "ISOA\n");
