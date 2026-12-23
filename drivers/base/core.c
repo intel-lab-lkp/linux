@@ -816,19 +816,19 @@ struct device_link *device_link_add(struct device *consumer,
 		      DL_FLAG_AUTOREMOVE_SUPPLIER)))
 		return NULL;
 
-	if (flags & DL_FLAG_PM_RUNTIME && flags & DL_FLAG_RPM_ACTIVE) {
-		if (pm_runtime_get_sync(supplier) < 0) {
-			pm_runtime_put_noidle(supplier);
-			return NULL;
-		}
-	}
-
 	if (!(flags & DL_FLAG_STATELESS))
 		flags |= DL_FLAG_MANAGED;
 
 	if (flags & DL_FLAG_SYNC_STATE_ONLY &&
 	    !device_link_flag_is_sync_state_only(flags))
 		return NULL;
+
+	if (flags & DL_FLAG_PM_RUNTIME && flags & DL_FLAG_RPM_ACTIVE) {
+		if (pm_runtime_get_sync(supplier) < 0) {
+			pm_runtime_put_noidle(supplier);
+			return NULL;
+		}
+	}
 
 	device_links_write_lock();
 	device_pm_lock();
