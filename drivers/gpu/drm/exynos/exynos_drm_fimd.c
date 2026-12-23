@@ -1097,7 +1097,8 @@ static irqreturn_t fimd_irq_handler(int irq, void *dev_id)
 	if (!ctx->drm_dev)
 		goto out;
 
-	if (!ctx->i80_if)
+	/* crtc and vblank are not set up yet while fimd_bind() runs */
+	if (!ctx->i80_if && drm_dev_has_vblank(ctx->drm_dev))
 		drm_crtc_handle_vblank(&ctx->crtc->base);
 
 	if (ctx->i80_if) {
