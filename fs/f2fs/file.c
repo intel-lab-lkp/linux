@@ -385,10 +385,16 @@ static bool need_inode_page_update(struct f2fs_sb_info *sbi, nid_t ino)
 	return ret;
 }
 
-static void try_to_fix_pino(struct inode *inode)
+static void try_to_fix_pino(struct file *file)
 {
+	struct inode *inode = file->f_mapping->host;
 	struct f2fs_inode_info *fi = F2FS_I(inode);
 	nid_t pino;
+
+	if (!sb_start_write_trylock(inode->i_sb))
+		return;
+	if (mnt_get_write_access(file->f_path.mnt))
+		goto out_sb;
 
 	f2fs_down_write(&fi->i_sem);
 	if (file_wrong_pino(inode) && inode->i_nlink == 1 &&
@@ -397,6 +403,10 @@ static void try_to_fix_pino(struct inode *inode)
 		file_got_pino(inode);
 	}
 	f2fs_up_write(&fi->i_sem);
+
+	mnt_put_write_access(file->f_path.mnt);
+out_sb:
+	sb_end_write(inode->i_sb);
 }
 
 static int f2fs_do_sync_file(struct file *file, loff_t start, loff_t end,
@@ -483,7 +493,7 @@ go_write:
 		 * We've secured consistency through sync_fs. Following pino
 		 * will be used only for fsynced inodes after checkpoint.
 		 */
-		try_to_fix_pino(inode);
+		try_to_fix_pino(file);
 		clear_inode_flag(inode, FI_APPEND_WRITE);
 		clear_inode_flag(inode, FI_UPDATE_WRITE);
 		goto out;
