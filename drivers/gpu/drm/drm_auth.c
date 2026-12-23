@@ -175,6 +175,17 @@ static int drm_new_set_master(struct drm_device *dev, struct drm_file *fpriv)
 	fpriv->master = new_master;
 	spin_unlock(&fpriv->master_lookup_lock);
 
+	/*
+	 * drm_getmagic() stored fpriv in the magic map of the master that was
+	 * current back then, without taking a reference. The entry is removed
+	 * on close from the map of the *current* master, so it would stay
+	 * behind in old_master and dangle once this file is gone.
+	 */
+	if (fpriv->magic) {
+		idr_remove(&old_master->magic_map, fpriv->magic);
+		fpriv->magic = 0;
+	}
+
 	fpriv->is_master = 1;
 	fpriv->authenticated = 1;
 
