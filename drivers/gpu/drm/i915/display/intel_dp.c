@@ -6347,11 +6347,17 @@ bool intel_digital_port_connected(struct intel_encoder *encoder)
 	return ret;
 }
 
+#define INTEL_DP_EDID_READ_TRIES	4
+#define INTEL_DP_EDID_READ_RETRY_MS	100
+
 static const struct drm_edid *
-intel_dp_get_edid(struct intel_dp *intel_dp)
+intel_dp_get_edid(struct intel_dp *intel_dp, bool retry)
 {
+	struct intel_display *display = to_intel_display(intel_dp);
 	struct intel_connector *connector = intel_dp->attached_connector;
 	const struct drm_edid *fixed_edid = connector->panel.fixed_edid;
+	const struct drm_edid *drm_edid;
+	int tries = retry ? INTEL_DP_EDID_READ_TRIES : 1;
 
 	/* Use panel fixed edid if we have one */
 	if (fixed_edid) {
@@ -6362,7 +6368,15 @@ intel_dp_get_edid(struct intel_dp *intel_dp)
 		return drm_edid_dup(fixed_edid);
 	}
 
-	return drm_edid_read_ddc(&connector->base, &intel_dp->aux.ddc);
+	while (true) {
+		drm_edid = drm_edid_read_ddc(&connector->base, &intel_dp->aux.ddc);
+		if (drm_edid || !--tries)
+			return drm_edid;
+
+		drm_dbg_kms(display->drm, "[CONNECTOR:%d:%s] EDID read failed, retrying\n",
+			    connector->base.base.id, connector->base.name);
+		msleep(INTEL_DP_EDID_READ_RETRY_MS);
+	}
 }
 
 static void
@@ -6453,7 +6467,7 @@ intel_dp_update_420(struct intel_dp *intel_dp)
 }
 
 static void
-intel_dp_set_edid(struct intel_dp *intel_dp)
+intel_dp_set_edid(struct intel_dp *intel_dp, bool retry)
 {
 	struct intel_display *display = to_intel_display(intel_dp);
 	struct intel_connector *connector = intel_dp->attached_connector;
@@ -6461,7 +6475,7 @@ intel_dp_set_edid(struct intel_dp *intel_dp)
 	bool vrr_capable;
 
 	intel_dp_unset_edid(intel_dp);
-	drm_edid = intel_dp_get_edid(intel_dp);
+	drm_edid = intel_dp_get_edid(intel_dp, retry);
 	connector->detect_edid = drm_edid;
 
 	/* Below we depend on display info having been updated */
@@ -6715,7 +6729,8 @@ intel_dp_detect(struct drm_connector *_connector,
 	intel_dp->aux.i2c_nack_count = 0;
 	intel_dp->aux.i2c_defer_count = 0;
 
-	intel_dp_set_edid(intel_dp);
+	/* only retry if the DPCD says there is a sink */
+	intel_dp_set_edid(intel_dp, status == connector_status_connected);
 	if (intel_dp_is_edp(intel_dp) || connector->detect_edid)
 		status = connector_status_connected;
 
@@ -6757,7 +6772,7 @@ intel_dp_force(struct drm_connector *_connector)
 	if (connector->base.status != connector_status_connected)
 		return;
 
-	intel_dp_set_edid(intel_dp);
+	intel_dp_set_edid(intel_dp, false);
 
 	intel_dp_dpcd_set_probe(intel_dp, false);
 }
