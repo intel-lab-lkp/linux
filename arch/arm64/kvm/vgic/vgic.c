@@ -11,6 +11,7 @@
 #include <linux/nospec.h>
 
 #include <asm/kvm_hyp.h>
+#include <asm/virt.h>
 
 #include "vgic.h"
 
@@ -1195,6 +1196,9 @@ void kvm_vgic_load(struct kvm_vcpu *vcpu)
 {
 	const struct vgic_dist *dist = &vcpu->kvm->arch.vgic;
 
+	if (is_pvm_mode())
+		return;
+
 	if (unlikely(!irqchip_in_kernel(vcpu->kvm) || !vgic_initialized(vcpu->kvm))) {
 		if (has_vhe() && static_branch_unlikely(&kvm_vgic_global_state.gicv3_cpuif))
 			__vgic_v3_activate_traps(&vcpu->arch.vgic_cpu.vgic_v3);
@@ -1222,6 +1226,9 @@ void kvm_vgic_load(struct kvm_vcpu *vcpu)
 void kvm_vgic_put(struct kvm_vcpu *vcpu)
 {
 	const struct vgic_dist *dist = &vcpu->kvm->arch.vgic;
+
+	if (is_pvm_mode())
+		return;
 
 	if (unlikely(!irqchip_in_kernel(vcpu->kvm) || !vgic_initialized(vcpu->kvm))) {
 		if (has_vhe() && static_branch_unlikely(&kvm_vgic_global_state.gicv3_cpuif))

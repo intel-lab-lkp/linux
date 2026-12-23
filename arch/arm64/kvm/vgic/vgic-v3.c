@@ -9,6 +9,7 @@
 #include <linux/string_choices.h>
 #include <kvm/arm_vgic.h>
 #include <asm/kvm_hyp.h>
+#include <asm/virt.h>
 #include <asm/kvm_mmu.h>
 #include <asm/kvm_asm.h>
 
@@ -497,6 +498,12 @@ void vgic_v3_reset(struct kvm_vcpu *vcpu)
 		vgic_v3->vgic_sre = 0;
 	}
 
+	if (is_pvm_mode()) {
+		vcpu->arch.vgic_cpu.num_id_bits = 0;
+		vcpu->arch.vgic_cpu.num_pri_bits = VGIC_PRI_BITS;
+		return;
+	}
+
 	vcpu->arch.vgic_cpu.num_id_bits = FIELD_GET(ICH_VTR_EL2_IDbits,
 						    vgic_ich_vtr());
 	vcpu->arch.vgic_cpu.num_pri_bits = FIELD_GET(ICH_VTR_EL2_PRIbits,
@@ -950,18 +957,21 @@ void vgic_v3_enable_cpuif_traps(void)
  */
 int vgic_v3_probe(const struct gic_kvm_info *info)
 {
-	u64 ich_vtr_el2;
-	bool has_v2;
+	bool has_v2 = false;
 	int ret;
 
-	has_v2 = kvm_call_hyp_ret(__vgic_v3_get_gic_config);
-	ich_vtr_el2 = vgic_ich_vtr();
+	if (!is_pvm_mode()) {
+		u64 ich_vtr_el2;
 
-	/*
-	 * The ListRegs field is 5 bits, but there is an architectural
-	 * maximum of 16 list registers. Just ignore bit 4...
-	 */
-	kvm_vgic_global_state.nr_lr = (ich_vtr_el2 & 0xf) + 1;
+		has_v2 = kvm_call_hyp_ret(__vgic_v3_get_gic_config);
+		ich_vtr_el2 = vgic_ich_vtr();
+
+		/*
+		 * The ListRegs field is 5 bits, but there is an architectural
+		 * maximum of 16 list registers. Ignore bit 4.
+		 */
+		kvm_vgic_global_state.nr_lr = (ich_vtr_el2 & 0xf) + 1;
+	}
 	kvm_vgic_global_state.can_emulate_gicv2 = false;
 
 	/* GICv4 support? */
@@ -1009,7 +1019,8 @@ int vgic_v3_probe(const struct gic_kvm_info *info)
 	if (has_v2)
 		static_branch_enable(&vgic_v3_has_v2_compat);
 
-	vgic_v3_enable_cpuif_traps();
+	if (!is_pvm_mode())
+		vgic_v3_enable_cpuif_traps();
 
 	kvm_vgic_global_state.vctrl_base = NULL;
 	kvm_vgic_global_state.type = VGIC_V3;

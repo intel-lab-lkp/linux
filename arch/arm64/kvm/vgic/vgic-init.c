@@ -803,12 +803,18 @@ void kvm_vgic_finalize_idregs(struct kvm *kvm)
 
 void kvm_vgic_cpu_up(void)
 {
+	if (is_pvm_mode())
+		return;
+
 	enable_percpu_irq(kvm_vgic_global_state.maint_irq, 0);
 }
 
 
 void kvm_vgic_cpu_down(void)
 {
+	if (is_pvm_mode())
+		return;
+
 	disable_percpu_irq(kvm_vgic_global_state.maint_irq);
 }
 
@@ -831,14 +837,12 @@ static irqreturn_t vgic_maintenance_handler(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
-static struct gic_kvm_info *gic_kvm_info;
+static const struct gic_kvm_info *gic_kvm_info;
 
 void __init vgic_set_kvm_info(const struct gic_kvm_info *info)
 {
 	BUG_ON(gic_kvm_info != NULL);
-	gic_kvm_info = kmalloc_obj(*gic_kvm_info);
-	if (gic_kvm_info)
-		*gic_kvm_info = *info;
+	gic_kvm_info = kmemdup(info, sizeof(*info), GFP_KERNEL);
 }
 
 /**
@@ -849,6 +853,9 @@ void __init vgic_set_kvm_info(const struct gic_kvm_info *info)
 void kvm_vgic_init_cpu_hardware(void)
 {
 	BUG_ON(preemptible());
+
+	if (is_pvm_mode())
+		return;
 
 	/*
 	 * We want to make sure the list registers start out clear so that we
@@ -870,8 +877,17 @@ void kvm_vgic_init_cpu_hardware(void)
  */
 int kvm_vgic_hyp_init(void)
 {
+	static const struct gic_kvm_info pvm_gic_info = {
+		.type = GIC_V3,
+		.no_maint_irq_mask = true,
+	};
 	bool has_mask;
 	int ret;
+
+	if (is_pvm_mode()) {
+		kfree(gic_kvm_info);
+		gic_kvm_info = &pvm_gic_info;
+	}
 
 	if (!gic_kvm_info)
 		return -ENODEV;
@@ -902,7 +918,10 @@ int kvm_vgic_hyp_init(void)
 		ret = vgic_v3_probe(gic_kvm_info);
 		if (!ret) {
 			static_branch_enable(&kvm_vgic_global_state.gicv3_cpuif);
-			kvm_info("GIC system register CPU interface enabled\n");
+			if (is_pvm_mode())
+				kvm_info("PVM: software GICv3 CPU interface enabled\n");
+			else
+				kvm_info("GIC system register CPU interface enabled\n");
 		}
 		break;
 	case GIC_V5:
@@ -915,7 +934,8 @@ int kvm_vgic_hyp_init(void)
 	kvm_vgic_global_state.maint_irq = gic_kvm_info->maint_irq;
 
 out_free:
-	kfree(gic_kvm_info);
+	if (gic_kvm_info != &pvm_gic_info)
+		kfree(gic_kvm_info);
 	gic_kvm_info = NULL;
 
 	if (ret)
