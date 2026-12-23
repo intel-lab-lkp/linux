@@ -8340,6 +8340,7 @@ DRM DRIVER FOR FREENOVE EK79007 PANELS
 M:	Zhentao Lin <173039613@qq.com>
 S:	Maintained
 F:	Documentation/devicetree/bindings/display/panel/freenove,ek79007-7inch-c.yaml
+F:	drivers/gpu/drm/panel/panel-freenove-ek79007.c
 
 DRM DRIVER FOR GENERIC EDP PANELS
 R:	Douglas Anderson <dianders@chromium.org>
