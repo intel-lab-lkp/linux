@@ -524,6 +524,7 @@ mt7925_mcu_rssi_monitor_iter(void *priv, u8 *mac,
 			     struct ieee80211_vif *vif)
 {
 	struct mt7925_uni_rssi_monitor_event *event = priv;
+	struct ieee80211_bss_conf *link_conf = &vif->bss_conf;
 	enum nl80211_cqm_rssi_threshold_event nl_event;
 	s32 rssi = le32_to_cpu(event->rssi);
 
@@ -533,7 +534,22 @@ mt7925_mcu_rssi_monitor_iter(void *priv, u8 *mac,
 	if (!(vif->driver_flags & IEEE80211_VIF_SUPPORTS_CQM_RSSI))
 		return;
 
-	if (rssi > vif->bss_conf.cqm_rssi_thold)
+	/* mac80211 keeps an MLD's threshold in its links, the same in each,
+	 * and leaves vif->bss_conf at 0
+	 */
+	if (ieee80211_vif_is_mld(vif)) {
+		u16 active_links = READ_ONCE(vif->active_links);
+
+		if (!active_links)
+			return;
+
+		link_conf = rcu_dereference(vif->link_conf[__ffs(active_links)]);
+	}
+
+	if (!link_conf || !link_conf->cqm_rssi_thold)
+		return;
+
+	if (rssi > link_conf->cqm_rssi_thold)
 		nl_event = NL80211_CQM_RSSI_THRESHOLD_EVENT_HIGH;
 	else
 		nl_event = NL80211_CQM_RSSI_THRESHOLD_EVENT_LOW;
@@ -4180,9 +4196,10 @@ int mt7925_mcu_set_rxfilter(struct mt792x_dev *dev, u32 fif,
 				 &req, sizeof(req), true);
 }
 
-int mt7925_mcu_set_rssimonitor(struct mt792x_dev *dev, struct ieee80211_vif *vif)
+int mt7925_mcu_set_rssimonitor(struct mt792x_dev *dev,
+			       struct ieee80211_bss_conf *link_conf)
 {
-	struct mt792x_bss_conf *mconf = mt792x_link_conf_to_mconf(&vif->bss_conf);
+	struct mt792x_bss_conf *mconf = mt792x_link_conf_to_mconf(link_conf);
 	struct {
 		struct {
 			u8 bss_idx;
@@ -4200,9 +4217,9 @@ int mt7925_mcu_set_rssimonitor(struct mt792x_dev *dev, struct ieee80211_vif *vif
 		},
 		.tag = cpu_to_le16(UNI_CMD_RSSI_MONITOR_SET),
 		.len = cpu_to_le16(sizeof(req) - 4),
-		.enable = vif->cfg.assoc,
-		.cqm_rssi_high = (s8)(vif->bss_conf.cqm_rssi_thold + vif->bss_conf.cqm_rssi_hyst),
-		.cqm_rssi_low = (s8)(vif->bss_conf.cqm_rssi_thold - vif->bss_conf.cqm_rssi_hyst),
+		.enable = link_conf->vif->cfg.assoc && link_conf->cqm_rssi_thold,
+		.cqm_rssi_high = (s8)(link_conf->cqm_rssi_thold + link_conf->cqm_rssi_hyst),
+		.cqm_rssi_low = (s8)(link_conf->cqm_rssi_thold - link_conf->cqm_rssi_hyst),
 	};
 
 	return mt76_mcu_send_msg(&dev->mt76, MCU_UNI_CMD(RSSI_MONITOR), &req,

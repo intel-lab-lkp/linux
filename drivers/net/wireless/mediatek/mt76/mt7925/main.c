@@ -2236,7 +2236,7 @@ static void mt7925_link_info_changed(struct ieee80211_hw *hw,
 	}
 
 	if (changed & BSS_CHANGED_CQM)
-		mt7925_mcu_set_rssimonitor(dev, vif);
+		mt7925_mcu_set_rssimonitor(dev, info);
 
 	mt792x_mutex_release(dev);
 }
