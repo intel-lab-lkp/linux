@@ -4589,6 +4589,8 @@
 			reg-names = "freq-domain0", "freq-domain1",
 				    "freq-domain2";
 
+			interrupts-extended = <&lmh_cluster0 0>, <&lmh_cluster1 0>;
+
 			clocks = <&rpmhcc RPMH_CXO_CLK>, <&gcc GPLL0>;
 			clock-names = "xo", "alternate";
 
