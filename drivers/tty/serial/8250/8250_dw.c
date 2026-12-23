@@ -94,6 +94,7 @@ struct dw8250_data {
 	unsigned int		uart_16550_compatible:1;
 	unsigned int		in_idle:1;
 
+	u8			idle_mcr;
 	u8			no_int_count;
 };
 
@@ -125,7 +126,7 @@ static void dw8250_idle_exit(struct uart_port *p)
 
 	if (up->capabilities & UART_CAP_FIFO)
 		serial_port_out(p, UART_FCR, up->fcr);
-	serial_port_out(p, UART_MCR, up->mcr);
+	serial_port_out(p, UART_MCR, d->idle_mcr);
 	serial_port_out(p, UART_IER, up->ier);
 
 	/* DMA Rx is restarted by IRQ handler as needed. */
@@ -157,6 +158,7 @@ static int dw8250_idle_enter(struct uart_port *p)
 		return 0;
 
 	d->in_idle = 1;
+	d->idle_mcr = serial_port_in(p, UART_MCR);
 
 	/* Prevent triggering interrupt from RBR filling */
 	serial_port_out(p, UART_IER, 0);
@@ -179,7 +181,7 @@ static int dw8250_idle_enter(struct uart_port *p)
 	serial8250_fifo_wait_for_lsr_thre(up, NULL, tx_count);
 	ndelay(p->frame_time);
 
-	serial_port_out(p, UART_MCR, up->mcr | UART_MCR_LOOP);
+	serial_port_out(p, UART_MCR, d->idle_mcr | UART_MCR_LOOP);
 
 	retries = 4;	/* Arbitrary limit, 2 was always enough in tests */
 	do {
