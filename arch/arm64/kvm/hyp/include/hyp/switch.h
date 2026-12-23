@@ -910,9 +910,9 @@ static inline void synchronize_vcpu_pstate(struct kvm_vcpu *vcpu)
 	    vcpu->guest_debug & KVM_GUESTDBG_SINGLESTEP			&&
 	    *vcpu_cpsr(vcpu) & DBG_SPSR_SS				&&
 	    ESR_ELx_EC(read_sysreg_el2(SYS_ESR)) == ESR_ELx_EC_PAC)
-		write_sysreg_el2(*vcpu_cpsr(vcpu), SYS_SPSR);
+		kvm_write_guest_pstate(*vcpu_cpsr(vcpu));
 
-	vcpu->arch.ctxt.regs.pstate = read_sysreg_el2(SYS_SPSR);
+	*vcpu_cpsr(vcpu) = kvm_read_guest_pstate(vcpu);
 }
 
 /*

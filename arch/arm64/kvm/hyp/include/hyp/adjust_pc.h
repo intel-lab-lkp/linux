@@ -61,11 +61,11 @@ static inline void kvm_skip_instr(struct kvm_vcpu *vcpu)
 static inline void __kvm_skip_instr(struct kvm_vcpu *vcpu)
 {
 	*vcpu_pc(vcpu) = read_sysreg_el2(SYS_ELR);
-	*vcpu_cpsr(vcpu) = read_sysreg_el2(SYS_SPSR);
+	*vcpu_cpsr(vcpu) = kvm_read_guest_pstate(vcpu);
 
 	kvm_skip_instr(vcpu);
 
-	write_sysreg_el2(*vcpu_cpsr(vcpu), SYS_SPSR);
+	kvm_write_guest_pstate(*vcpu_cpsr(vcpu));
 	write_sysreg_el2(*vcpu_pc(vcpu), SYS_ELR);
 }
 

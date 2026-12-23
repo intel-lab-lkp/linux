@@ -169,6 +169,45 @@ static __always_inline __u32 *vcpu_fpcr(struct kvm_vcpu *vcpu)
 	return &vcpu->arch.ctxt.fp_regs.fpcr;
 }
 
+/* Keep the virtual mode in memory, never in the EL0 target. */
+#define PVM_PSTATE_VIRT_MASK	(PSR_MODE_MASK | PSR_MODE32_BIT)
+
+/* A branch can set BTYPE on the host even though PVM hides FEAT_BTI. */
+static __always_inline u64 pvm_sanitize_pstate(u64 pstate)
+{
+	return pstate & ~PSR_BTYPE_MASK;
+}
+
+static __always_inline unsigned long pvm_restore_virtual_pstate(unsigned long phys,
+								unsigned long virt)
+{
+	return (pvm_sanitize_pstate(phys) & ~PVM_PSTATE_VIRT_MASK) |
+	       (virt & PVM_PSTATE_VIRT_MASK);
+}
+
+static __always_inline unsigned long pvm_to_phys_pstate(unsigned long virt)
+{
+	return (pvm_sanitize_pstate(virt) & ~PVM_PSTATE_VIRT_MASK) | PSR_MODE_EL0t;
+}
+
+static __always_inline u64 kvm_read_guest_pstate(struct kvm_vcpu *vcpu)
+{
+	u64 pstate = read_sysreg_el2(SYS_SPSR);
+
+	if (is_pvm_mode())
+		pstate = pvm_restore_virtual_pstate(pstate, *vcpu_cpsr(vcpu));
+
+	return pstate;
+}
+
+static __always_inline void kvm_write_guest_pstate(u64 pstate)
+{
+	if (is_pvm_mode())
+		pstate = pvm_to_phys_pstate(pstate);
+
+	write_sysreg_el2(pstate, SYS_SPSR);
+}
+
 static __always_inline bool vcpu_mode_is_32bit(const struct kvm_vcpu *vcpu)
 {
 	return !!(*vcpu_cpsr(vcpu) & PSR_MODE32_BIT);

@@ -336,7 +336,7 @@ static inline void __sysreg_restore_el2_return_state(struct kvm_cpu_context *ctx
 		pstate = PSR_MODE_EL2h | PSR_IL_BIT;
 
 	write_sysreg_el2(ctxt->regs.pc,			SYS_ELR);
-	write_sysreg_el2(pstate,			SYS_SPSR);
+	kvm_write_guest_pstate(pstate);
 
 	if (!cpus_have_final_cap(ARM64_HAS_RAS_EXTN))
 		return;
