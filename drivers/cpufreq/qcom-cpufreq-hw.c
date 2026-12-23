@@ -62,6 +62,7 @@ struct qcom_cpufreq_data {
 	struct clk_hw cpu_clk;
 
 	bool per_core_dcvs;
+	u8 alt_lval;
 };
 
 static struct {
@@ -140,6 +141,9 @@ static unsigned long qcom_cpufreq_get_domain_state_freq(struct qcom_cpufreq_data
 
 	lval = readl_relaxed(data->base + soc_data->reg_domain_state);
 	lval = (lval >> soc_data->domain_state_lval_shift) & LUT_L_VAL;
+
+	if (data->alt_lval && lval == data->alt_lval)
+		return cpu_hw_rate;
 
 	return lval * xo_rate;
 }
@@ -261,10 +265,12 @@ static int qcom_cpufreq_hw_read_lut(struct device *cpu_dev,
 				      i * soc_data->lut_row_size);
 		volt = FIELD_GET(LUT_VOLT, data) * 1000;
 
-		if (src)
+		if (src) {
 			freq = xo_rate * lval / 1000;
-		else
+		} else {
 			freq = cpu_hw_rate / 1000;
+			drv_data->alt_lval = lval;
+		}
 
 		if (freq != prev_freq && core_count != LUT_TURBO_IND) {
 			if (!qcom_cpufreq_update_opp(cpu_dev, freq, volt)) {
