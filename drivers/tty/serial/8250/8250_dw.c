@@ -93,6 +93,7 @@ struct dw8250_data {
 
 	unsigned int		uart_16550_compatible:1;
 	unsigned int		in_idle:1;
+	unsigned int		lcr_pending:1;
 
 	u8			idle_mcr;
 	u8			no_int_count;
@@ -154,8 +155,15 @@ static int dw8250_idle_enter(struct uart_port *p)
 
 	lockdep_assert_held_once(&p->lock);
 
+	/* An unpaused cancelled transfer can still write to THR. */
+	if (up->dma && serial8250_tx_dma_stopping(up->dma))
+		return -EBUSY;
+
 	if (d->uart_16550_compatible)
 		return 0;
+
+	if (serial8250_tx_dma_running(up) && !serial8250_tx_dma_pause(up))
+		return -EBUSY;
 
 	d->in_idle = 1;
 	d->idle_mcr = serial_port_in(p, UART_MCR);
@@ -163,11 +171,8 @@ static int dw8250_idle_enter(struct uart_port *p)
 	/* Prevent triggering interrupt from RBR filling */
 	serial_port_out(p, UART_IER, 0);
 
-	if (up->dma) {
+	if (up->dma)
 		serial8250_rx_dma_flush(up);
-		if (serial8250_tx_dma_running(up))
-			serial8250_tx_dma_pause(up);
-	}
 
 	/*
 	 * Wait until Tx becomes empty + one extra frame time to ensure all bits
@@ -229,6 +234,18 @@ idle_failed:
 	dw8250_idle_exit(p);
 }
 
+static void dw8250_restore_pending(struct uart_8250_port *up)
+{
+	struct uart_port *p = &up->port;
+	struct dw8250_data *d = to_dw8250_data(p->private_data);
+
+	if (d->lcr_pending) {
+		serial_port_out(p, UART_LCR, up->lcr);
+		if (!((serial_port_in(p, UART_LCR) ^ up->lcr) & ~UART_LCR_SPAR))
+			d->lcr_pending = false;
+	}
+}
+
 /*
  * This function is being called as part of the uart_port::serial_out()
  * routine. Hence, special care must be taken when serial_port_out() or
@@ -238,6 +255,7 @@ idle_failed:
 static void dw8250_check_lcr(struct uart_port *p, unsigned int offset, u32 value)
 {
 	struct dw8250_data *d = to_dw8250_data(p->private_data);
+	struct uart_8250_port *up = up_to_u8250p(p);
 	u32 lcr;
 	int ret;
 
@@ -254,8 +272,11 @@ static void dw8250_check_lcr(struct uart_port *p, unsigned int offset, u32 value
 		goto write_err;
 
 	ret = dw8250_idle_enter(p);
-	if (ret < 0)
+	if (ret < 0) {
+		if (value == up->lcr && serial8250_tx_dma_running(up))
+			d->lcr_pending = true;
 		goto write_err;
+	}
 
 	serial_port_out(p, UART_LCR, value);
 	dw8250_idle_exit(p);
@@ -898,6 +919,7 @@ static int dw8250_probe(struct platform_device *pdev)
 		p->shutdown = dw8250_shutdown;
 	}
 
+	data->data.dma.finish_tx_dma = dw8250_restore_pending;
 	dw8250_setup_dma_filter(p, data);
 
 	if (data->pdata && data->pdata->setup)

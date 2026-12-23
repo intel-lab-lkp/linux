@@ -12,8 +12,25 @@
 #include <linux/serial_core.h>
 #include <linux/dmaengine.h>
 #include <linux/tty.h>
+#include <linux/workqueue.h>
 
 #include "../serial_mctrl_gpio.h"
+
+/*
+ * TX DMA under the port lock. Only IDLE admits a new descriptor.
+ *
+ * RUNNING <-> PAUSED: the descriptor still owns the buffer.
+ * STOP_FAILED -> SYNCING: even a successful async stop needs a barrier.
+ * RESTART: DMA is quiescent, but the setter or worker owes a restart.
+ */
+enum uart_8250_tx_state {
+	UART8250_TX_IDLE,
+	UART8250_TX_RUNNING,
+	UART8250_TX_PAUSED,
+	UART8250_TX_STOP_FAILED,
+	UART8250_TX_SYNCING,
+	UART8250_TX_RESTART,
+};
 
 struct uart_8250_dma {
 	int (*tx_dma)(struct uart_8250_port *p);
@@ -44,17 +61,31 @@ struct uart_8250_dma {
 
 	dma_cookie_t		rx_cookie;
 	dma_cookie_t		tx_cookie;
+	struct task_struct	*tx_query;
 	struct task_struct	*rx_query;
 
 	void			*rx_buf;
 
 	size_t			rx_size;
 	size_t			tx_size;
+	size_t			tx_offset;
+	u8			*tx_spare;
 
-	unsigned char		tx_running;
+	struct uart_8250_port	*port;
+	struct delayed_work	tx_flush_work;
 	unsigned char		tx_err;
 	unsigned char		rx_running;
 	/* Protected by the UART port lock. */
+	enum uart_8250_tx_state	tx_state;
+	bool			tx_paused;
+	bool			tx_check_cookie;
+	bool			tx_pio;
+	bool			tx_flushed;
+	bool			setting_termios;
+	bool			termios_pending;
+	bool			termios_rejected;
+	/* The variant's setter does not alias the DMA destination. */
+	bool			live_termios;
 	bool			shutting_down;
 };
 
@@ -277,7 +308,8 @@ static inline bool serial8250_clear_THRI(struct uart_8250_port *up)
 	if (!(up->ier & UART_IER_THRI))
 		return false;
 	up->ier &= ~UART_IER_THRI;
-	serial_out(up, UART_IER, up->ier);
+	if (!up->rpm_suspended)
+		serial_out(up, UART_IER, up->ier);
 	return true;
 }
 
@@ -422,7 +454,49 @@ static inline int is_omap1510_8250(struct uart_8250_port *pt)
 }
 #endif
 
+static inline bool serial8250_tx_dma_active(const struct uart_8250_dma *dma)
+{
+	return dma->tx_state == UART8250_TX_RUNNING || dma->tx_state == UART8250_TX_PAUSED;
+}
+
+static inline bool serial8250_tx_dma_stopping(const struct uart_8250_dma *dma)
+{
+	return dma->tx_state == UART8250_TX_STOP_FAILED ||
+	       dma->tx_state == UART8250_TX_SYNCING;
+}
+
+/*
+ * Only IDLE can hand the FIFO to DMA. The setter can release the
+ * register bank before serial core commits software CTS. Keep one
+ * restart until both parts of the change are complete.
+ */
+static inline bool serial8250_tx_ready(struct uart_port *port)
+{
+	return port->x_char ||
+	       (!uart_tx_stopped(port) &&
+		!kfifo_is_empty(&port->state->port.xmit_fifo));
+}
+
+static inline bool serial8250_tx_dma_defer(struct uart_8250_dma *dma)
+{
+	if (dma->tx_state != UART8250_TX_IDLE)
+		return true;
+	if (!dma->setting_termios && !dma->termios_pending &&
+	    !READ_ONCE(dma->port->port.state->changing_termios))
+		return false;
+
+	dma->tx_state = UART8250_TX_RESTART;
+	serial8250_clear_THRI(dma->port);
+	if (!dma->setting_termios)
+		mod_delayed_work(system_percpu_wq, &dma->tx_flush_work,
+				 dma->termios_pending ? 0 : 1);
+	return true;
+}
+
 #ifdef CONFIG_SERIAL_8250_DMA
+bool serial8250_begin_termios(struct uart_8250_port *up, struct ktermios *termios,
+			      const struct ktermios *old, bool clock_update);
+void serial8250_end_termios(struct uart_8250_port *up);
 extern int serial8250_tx_dma(struct uart_8250_port *);
 extern void serial8250_tx_dma_flush(struct uart_8250_port *);
 int serial8250_tx_dma_submit(struct uart_8250_port *p, struct scatterlist *sgl,
@@ -448,11 +522,17 @@ static inline void serial8250_do_prepare_rx_dma(struct uart_8250_port *p)
 		dma->prepare_rx_dma(p);
 }
 
+/* Includes a cancelled descriptor until the worker completes its barrier. */
 static inline bool serial8250_tx_dma_running(struct uart_8250_port *p)
 {
 	struct uart_8250_dma *dma = p->dma;
 
-	return dma && dma->tx_running;
+	return dma && (serial8250_tx_dma_active(dma) || serial8250_tx_dma_stopping(dma));
+}
+
+static inline bool serial8250_tx_dma_blocked(struct uart_8250_dma *dma)
+{
+	return dma->shutting_down || serial8250_tx_dma_defer(dma);
 }
 
 /* Called with the port locked after DMA completion or cancellation. */
@@ -462,7 +542,7 @@ static inline void serial8250_tx_dma_restart(struct uart_8250_port *p,
 	struct uart_8250_em485 *em485 = p->em485;
 	struct uart_port *port = &p->port;
 
-	if (p->dma->shutting_down || p->tx_shutdown)
+	if (p->dma->shutting_down || p->tx_shutdown || serial8250_tx_dma_defer(p->dma))
 		return;
 
 	/* Apply deferred register changes even if TX stays idle. */
@@ -477,36 +557,88 @@ static inline void serial8250_tx_dma_restart(struct uart_8250_port *p,
 	if (em485 && em485->active_timer == &em485->start_tx_timer)
 		return;
 
-	if (port->x_char || (!uart_tx_stopped(port) &&
-			     !kfifo_is_empty(&port->state->port.xmit_fifo))) {
+	if (serial8250_tx_ready(port)) {
 		port->ops->start_tx(port);
 		return;
 	}
 
-	if (p->dma->tx_dma(p) || (force_thri && !p->dma->tx_running))
+	/* The stop timer owns the last TX reference and direction change. */
+	if (em485 && em485->active_timer == &em485->stop_tx_timer)
+		return;
+
+	/* A stop can consume the TX reference while a restart is pending. */
+	if ((p->capabilities & UART_CAP_RPM) && !p->rpm_tx_active)
+		return;
+
+	if (p->dma->tx_dma(p) || (force_thri && p->dma->tx_state == UART8250_TX_IDLE))
 		serial8250_set_THRI(p);
 }
 
-static inline void serial8250_tx_dma_pause(struct uart_8250_port *p)
+/* A nested register update can share the setter's pause, not end it. */
+static inline bool serial8250_tx_dma_pause(struct uart_8250_port *p)
 {
 	struct uart_8250_dma *dma = p->dma;
+	int ret;
 
-	if (!dma->tx_running)
-		return;
+	lockdep_assert_held_once(&p->port.lock);
+	if (dma->tx_state != UART8250_TX_RUNNING)
+		return dma->tx_state == UART8250_TX_PAUSED;
 
-	dmaengine_pause(dma->txchan);
+	if (!dma->txchan->device->device_resume)
+		return false;
+	ret = dmaengine_pause(dma->txchan);
+	if (ret) {
+		/* DW AXI leaves the suspend request set on timeout. */
+		if (ret == -EAGAIN)
+			dmaengine_resume(dma->txchan);
+		return false;
+	}
+	dma->tx_paused = true;
+	dma->tx_state = UART8250_TX_PAUSED;
+	return true;
 }
 
 static inline void serial8250_tx_dma_resume(struct uart_8250_port *p)
 {
 	struct uart_8250_dma *dma = p->dma;
 
-	if (!dma->tx_running)
+	lockdep_assert_held_once(&p->port.lock);
+	if (dma->tx_state != UART8250_TX_PAUSED || dma->setting_termios ||
+	    dma->shutting_down || p->tx_shutdown)
 		return;
 
-	dmaengine_resume(dma->txchan);
+	/* The driver setter returns before serial core publishes software CTS. */
+	if (READ_ONCE(p->port.state->changing_termios)) {
+		p->port.state->restart_after_termios = true;
+		return;
+	}
+
+	/* Pausing DMA does not drain the UART FIFO, especially with CTS low. */
+	if (p->port.x_char && !(serial_lsr_in(p) & UART_LSR_THRE)) {
+		serial8250_set_THRI(p);
+		return;
+	}
+	serial8250_clear_THRI(p);
+	/* A priority character bypasses the stop, the descriptor does not. */
+	if (p->port.x_char)
+		uart_xchar_out(&p->port, UART_TX);
+	if (uart_tx_stopped(&p->port))
+		return;
+
+	if (dmaengine_resume(dma->txchan)) {
+		mod_delayed_work(system_percpu_wq, &dma->tx_flush_work, msecs_to_jiffies(100));
+		return;
+	}
+	dma->tx_paused = false;
+	dma->tx_state = UART8250_TX_RUNNING;
 }
 #else
+static inline bool serial8250_begin_termios(struct uart_8250_port *up, struct ktermios *termios,
+					    const struct ktermios *old, bool clock_update)
+{
+	return true;
+}
+static inline void serial8250_end_termios(struct uart_8250_port *up) { }
 static inline int serial8250_tx_dma(struct uart_8250_port *p)
 {
 	return -1;
@@ -527,8 +659,12 @@ static inline bool serial8250_tx_dma_running(struct uart_8250_port *p)
 {
 	return false;
 }
+static inline bool serial8250_tx_dma_blocked(struct uart_8250_dma *dma)
+{
+	return false;
+}
 
-static inline void serial8250_tx_dma_pause(struct uart_8250_port *p) { }
+static inline bool serial8250_tx_dma_pause(struct uart_8250_port *p) { return false; }
 static inline void serial8250_tx_dma_resume(struct uart_8250_port *p) { }
 #endif
 

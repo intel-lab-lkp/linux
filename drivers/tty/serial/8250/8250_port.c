@@ -1438,7 +1438,8 @@ static inline void __stop_tx(struct uart_8250_port *p)
 			if (!serial8250_em485_stop_delay(p, &stop_delay)) {
 				hrtimer_try_to_cancel(&em485->start_tx_timer);
 				em485->active_timer = NULL;
-				serial8250_set_THRI(p);
+				if (!p->dma || !serial8250_tx_dma_blocked(p->dma))
+					serial8250_set_THRI(p);
 				return;
 			}
 			hrtimer_try_to_cancel(&em485->start_tx_timer);
@@ -1452,6 +1453,10 @@ static inline void __stop_tx(struct uart_8250_port *p)
 
 		__stop_tx_rs485(p, stop_delay);
 	}
+
+	/* A paused descriptor still needs THRE to send its priority byte. */
+	if (p->dma && p->dma->tx_state == UART8250_TX_PAUSED && p->port.x_char)
+		return;
 
 	if (serial8250_clear_THRI(p) &&
 	    (!em485 || em485->active_timer != &em485->stop_tx_timer))
@@ -1605,6 +1610,11 @@ static void serial8250_start_tx(struct uart_port *port)
 	    (!port->x_char && kfifo_is_empty(&port->state->port.xmit_fifo) &&
 	     !serial8250_tx_restart_needed(port)))
 		return;
+
+	if (up->dma && up->dma->setting_termios) {
+		serial8250_tx_dma_defer(up->dma);
+		return;
+	}
 
 	if (up->rpm_suspended) {
 		up->rpm_tx_pending = true;
@@ -1766,7 +1776,26 @@ void serial8250_tx_chars(struct uart_8250_port *up)
 	    (up->em485 && up->em485->active_timer == &up->em485->start_tx_timer))
 		return;
 
+#ifdef CONFIG_SERIAL_8250_DMA
+	/* THRE can be retried here by the backup timer or TXEN workaround. */
+	if (up->dma && up->dma->tx_state == UART8250_TX_PAUSED) {
+		serial8250_tx_dma_resume(up);
+		return;
+	}
+#endif
+
+	/*
+	 * The backup timer can call us on an unrelated interrupt. With DMA,
+	 * only service an armed PIO request while the CPU owns the FIFO.
+	 */
+	if (up->dma && (up->dma->tx_state != UART8250_TX_IDLE ||
+			!(up->ier & UART_IER_THRI)))
+		return;
+
 	if (port->x_char) {
+		/* The backup timer can enter here before THRE is asserted. */
+		if (!(serial_lsr_in(up) & UART_LSR_THRE))
+			return;
 		uart_xchar_out(port, UART_TX);
 		return;
 	}
@@ -1930,9 +1959,10 @@ void serial8250_handle_irq_locked(struct uart_port *port, unsigned int iir)
 	}
 	serial8250_modem_status(up);
 	if ((status & UART_LSR_THRE) && (up->ier & UART_IER_THRI)) {
-		if (!up->dma || up->dma->tx_err)
+		if (!up->dma || up->dma->tx_err ||
+		    up->dma->tx_state == UART8250_TX_PAUSED)
 			serial8250_tx_chars(up);
-		else if (!up->dma->tx_running)
+		else if (!serial8250_tx_dma_active(up->dma))
 			__stop_tx(up);
 	}
 }
@@ -2905,7 +2935,11 @@ void serial8250_update_uartclk(struct uart_port *port, unsigned int uartclk)
 		if (!tty_port_initialized(tport))
 			return;
 
-		serial8250_do_set_termios(port, &tty->termios, NULL);
+		if (serial8250_begin_termios(up_to_u8250p(port), &tty->termios,
+					     NULL, true)) {
+			serial8250_do_set_termios(port, &tty->termios, NULL);
+			serial8250_end_termios(up_to_u8250p(port));
+		}
 
 		return;
 	}
@@ -3109,10 +3143,17 @@ static void
 serial8250_set_termios(struct uart_port *port, struct ktermios *termios,
 		       const struct ktermios *old)
 {
+	struct uart_8250_port *up = up_to_u8250p(port);
+
+	if (!serial8250_begin_termios(up, termios, old, false))
+		return;
+
+	/* The port mutex serializes the original request and its replay. */
 	if (port->set_termios)
 		port->set_termios(port, termios, old);
 	else
 		serial8250_do_set_termios(port, termios, old);
+	serial8250_end_termios(up);
 }
 
 void serial8250_do_set_ldisc(struct uart_port *port, struct ktermios *termios)
@@ -3855,6 +3896,9 @@ static void console_msr_handler(struct irq_work *iwp)
 int serial8250_console_setup(struct uart_port *port, char *options, bool probe)
 {
 	struct uart_8250_port *up = up_to_u8250p(port);
+	int old_cflag = port->cons ? port->cons->cflag : 0;
+	unsigned int old_ispeed = port->cons ? port->cons->ispeed : 0;
+	unsigned int old_ospeed = port->cons ? port->cons->ospeed : 0;
 	int baud = 9600;
 	int bits = 8;
 	int parity = 'n';
@@ -3881,8 +3925,25 @@ int serial8250_console_setup(struct uart_port *port, char *options, bool probe)
 	else if (probe)
 		baud = probe_baud(port);
 
+	if (up->dma) {
+		guard(uart_port_lock_irqsave)(port);
+		up->dma->termios_rejected = false;
+	}
+
 	ret = uart_set_options(port, port->cons, baud, parity, bits, flow);
+	if (!ret && up->dma) {
+		guard(uart_port_lock_irqsave)(port);
+		if (up->dma->termios_rejected) {
+			up->dma->termios_rejected = false;
+			ret = -EBUSY;
+		}
+	}
 	if (ret) {
+		if (port->cons) {
+			port->cons->cflag = old_cflag;
+			port->cons->ispeed = old_ispeed;
+			port->cons->ospeed = old_ospeed;
+		}
 		if (port->dev)
 			pm_runtime_put(port->dev);
 		return ret;

@@ -136,6 +136,7 @@ struct omap8250_priv {
 	u8 xon;
 	u8 xoff;
 	u8 delayed_restore;
+	bool efr_pending;
 	u16 quot;
 
 	u8 tx_trigger;
@@ -186,6 +187,24 @@ static u32 uart_read(struct omap8250_priv *priv, u32 reg)
 	return readl(priv->membase + (reg << OMAP_UART_REGSHIFT));
 }
 
+static void omap8250_write_efr(struct uart_8250_port *up)
+{
+	struct omap8250_priv *priv = up->port.private_data;
+	u8 lcr;
+
+	/* Mode B selects the divisor latch at the TX DMA destination. */
+	if (serial8250_tx_dma_running(up)) {
+		priv->efr_pending = true;
+		return;
+	}
+
+	lcr = serial_in(up, UART_LCR);
+	serial_out(up, UART_LCR, UART_LCR_CONF_MODE_B);
+	serial_out(up, UART_EFR, priv->efr);
+	serial_out(up, UART_LCR, lcr);
+	priv->efr_pending = false;
+}
+
 /*
  * Called on runtime PM resume path from omap8250_restore_regs(), and
  * omap8250_set_mctrl().
@@ -194,7 +213,6 @@ static void __omap8250_set_mctrl(struct uart_port *port, unsigned int mctrl)
 {
 	struct uart_8250_port *up = up_to_u8250p(port);
 	struct omap8250_priv *priv = port->private_data;
-	u8 lcr;
 
 	serial8250_do_set_mctrl(port, mctrl);
 
@@ -203,14 +221,11 @@ static void __omap8250_set_mctrl(struct uart_port *port, unsigned int mctrl)
 		 * Turn off autoRTS if RTS is lowered and restore autoRTS
 		 * setting if RTS is raised
 		 */
-		lcr = serial_in(up, UART_LCR);
-		serial_out(up, UART_LCR, UART_LCR_CONF_MODE_B);
 		if ((mctrl & TIOCM_RTS) && (port->status & UPSTAT_AUTORTS))
 			priv->efr |= UART_EFR_RTS;
 		else
 			priv->efr &= ~UART_EFR_RTS;
-		serial_out(up, UART_EFR, priv->efr);
-		serial_out(up, UART_LCR, lcr);
+		omap8250_write_efr(up);
 	}
 }
 
@@ -324,6 +339,8 @@ static void omap8250_restore_regs(struct uart_8250_port *up)
 		priv->delayed_restore = 1;
 		return;
 	}
+	priv->delayed_restore = 0;
+	priv->efr_pending = false;
 
 	serial_out(up, UART_LCR, UART_LCR_CONF_MODE_B);
 	serial_out(up, UART_EFR, UART_EFR_ECB);
@@ -397,14 +414,13 @@ static void omap_8250_set_termios_atomic(struct uart_port *port, struct ktermios
 	if (termios->c_cflag & CMSPAR)
 		cval |= UART_LCR_SPAR;
 
-	omap_8250_get_divisor(port, baud, priv);
-
 	/*
 	 * Ok, we're now changing the port state. Do it with
 	 * interrupts disabled.
 	 */
 	guard(serial8250_rpm)(up);
 	guard(uart_port_lock_irq)(port);
+	omap_8250_get_divisor(port, baud, priv);
 
 	/*
 	 * Update the per-port timeout.
@@ -946,6 +962,7 @@ static void omap_8250_shutdown(struct uart_port *port)
 			/* Prevent a completion from rearming RX after the flush. */
 			up->dma->shutting_down = true;
 			priv->delayed_restore = 0;
+			priv->efr_pending = false;
 			if (keep_rx)
 				omap_8250_rx_dma_flush(up);
 			else
@@ -1270,10 +1287,10 @@ static void omap_8250_finish_tx_dma(struct uart_8250_port *p)
 {
 	struct omap8250_priv *priv = p->port.private_data;
 
-	if (priv->delayed_restore) {
-		priv->delayed_restore = 0;
+	if (priv->delayed_restore)
 		omap8250_restore_regs(p);
-	}
+	else if (priv->efr_pending)
+		omap8250_write_efr(p);
 }
 
 static int omap_8250_tx_dma(struct uart_8250_port *p)
@@ -1286,7 +1303,7 @@ static int omap_8250_tx_dma(struct uart_8250_port *p)
 	int skip_byte = -1;
 	int ret;
 
-	if (dma->shutting_down || serial8250_tx_dma_running(p))
+	if (serial8250_tx_dma_blocked(dma))
 		return 0;
 
 	omap_8250_finish_tx_dma(p);
@@ -1725,6 +1742,8 @@ static int omap8250_probe(struct platform_device *pdev)
 
 		dma->fn = the_no_dma_filter_fn;
 		dma->tx_dma = omap_8250_tx_dma;
+		/* omap8250_restore_regs() defers bank changes until TX is idle. */
+		dma->live_termios = true;
 		dma->finish_tx_dma = omap_8250_finish_tx_dma;
 		dma->rx_dma = omap_8250_rx_dma;
 		if (pdata)
@@ -1996,6 +2015,9 @@ static void omap8250_irq_resume(struct omap8250_priv *priv, bool reset)
 		/* stop_rx() may have updated only the shadow, even if SCR survived. */
 		serial_out(up, UART_IER, up->ier);
 		up->rpm_suspended = false;
+		if (up->dma && !up->dma->shutting_down &&
+		    up->dma->tx_state == UART8250_TX_RESTART)
+			mod_delayed_work(system_percpu_wq, &up->dma->tx_flush_work, 0);
 		if (up->rpm_tx_pending) {
 			up->rpm_tx_pending = false;
 			if (!up->tx_shutdown && (up->port.x_char || !uart_tx_stopped(&up->port)))
