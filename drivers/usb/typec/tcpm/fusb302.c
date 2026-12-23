@@ -520,7 +520,11 @@ static int fusb302_set_toggling(struct fusb302_chip *chip,
 		return ret;
 	chip->intr_bc_lvl = false;
 	chip->intr_comp_chng = false;
-	/* configure toggling mode: none/snk/src/drp */
+	/*
+	 * Configure toggling mode: none/snk/src/drp. As a source only stop at
+	 * Rd: a powered cable with nothing at its far end shows a lone Ra,
+	 * which is not a connection.
+	 */
 	switch (mode) {
 	case TOGGLING_MODE_OFF:
 		ret = fusb302_i2c_mask_write(chip, FUSB_REG_CONTROL2,
@@ -531,22 +535,27 @@ static int fusb302_set_toggling(struct fusb302_chip *chip,
 		break;
 	case TOGGLING_MODE_SNK:
 		ret = fusb302_i2c_mask_write(chip, FUSB_REG_CONTROL2,
-					     FUSB_REG_CONTROL2_MODE_MASK,
+					     FUSB_REG_CONTROL2_MODE_MASK |
+					     FUSB_REG_CONTROL2_TOG_RD_ONLY,
 					     FUSB_REG_CONTROL2_MODE_UFP);
 		if (ret < 0)
 			return ret;
 		break;
 	case TOGGLING_MODE_SRC:
 		ret = fusb302_i2c_mask_write(chip, FUSB_REG_CONTROL2,
-					     FUSB_REG_CONTROL2_MODE_MASK,
-					     FUSB_REG_CONTROL2_MODE_DFP);
+					     FUSB_REG_CONTROL2_MODE_MASK |
+					     FUSB_REG_CONTROL2_TOG_RD_ONLY,
+					     FUSB_REG_CONTROL2_MODE_DFP |
+					     FUSB_REG_CONTROL2_TOG_RD_ONLY);
 		if (ret < 0)
 			return ret;
 		break;
 	case TOGGLING_MODE_DRP:
 		ret = fusb302_i2c_mask_write(chip, FUSB_REG_CONTROL2,
-					     FUSB_REG_CONTROL2_MODE_MASK,
-					     FUSB_REG_CONTROL2_MODE_DRP);
+					     FUSB_REG_CONTROL2_MODE_MASK |
+					     FUSB_REG_CONTROL2_TOG_RD_ONLY,
+					     FUSB_REG_CONTROL2_MODE_DRP |
+					     FUSB_REG_CONTROL2_TOG_RD_ONLY);
 		if (ret < 0)
 			return ret;
 		break;
@@ -1390,9 +1399,10 @@ static int fusb302_handle_togdone_src(struct fusb302_chip *chip,
 	enum typec_cc_status cc1, cc2;
 
 	/*
-	 * The toggle-engine will stop in a src state if it sees either Ra or
-	 * Rd. Determine the status for both CC pins, starting with the one
-	 * where toggling stopped, as that is where the switches point now.
+	 * The toggle-engine stops in a src state if it sees Rd. Determine the
+	 * status for both CC pins, as the other one may have Ra. Start with
+	 * the one where toggling stopped, as that is where the switches point
+	 * now.
 	 */
 	if (togdone_result == FUSB_REG_STATUS1A_TOGSS_SRC1)
 		ret = fusb302_get_src_cc_status(chip, TYPEC_POLARITY_CC1, &cc1);
