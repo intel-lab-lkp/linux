@@ -2873,6 +2873,53 @@ static void mpam_enable_merge_features(struct list_head *all_classes_list)
 	}
 }
 
+static struct mpam_component *mpam_partid_scope_root(struct mpam_component *comp)
+{
+	while (comp->partid_scope != comp)
+		comp = comp->partid_scope;
+
+	return comp;
+}
+
+/*
+ * MPAMCFG_INTPARTID is shared by the narrowing RIS in an MSC. If a
+ * component uses more than one MSC, its mapping must agree in all of them.
+ * The resulting scope can therefore span more than one component and MSC.
+ */
+static void mpam_build_partid_scopes(struct list_head *classes,
+				     struct list_head *mscs)
+{
+	struct mpam_component *comp;
+	struct mpam_class *class;
+	struct mpam_msc *msc;
+
+	lockdep_assert_held(&mpam_list_lock);
+
+	list_for_each_entry(class, classes, classes_list)
+		list_for_each_entry(comp, &class->components, class_list)
+			comp->partid_scope = comp;
+
+	list_for_each_entry(msc, mscs, all_msc_list) {
+		struct mpam_component *scope = NULL;
+		struct mpam_msc_ris *ris;
+
+		list_for_each_entry(ris, &msc->ris, msc_list) {
+			if (!FIELD_GET(MPAMF_IDR_HAS_PARTID_NRW, ris->idr))
+				continue;
+
+			comp = mpam_partid_scope_root(ris->vmsc->comp);
+			if (scope)
+				comp->partid_scope = scope;
+			else
+				scope = comp;
+		}
+	}
+
+	list_for_each_entry(class, classes, classes_list)
+		list_for_each_entry(comp, &class->components, class_list)
+			comp->partid_scope = mpam_partid_scope_root(comp);
+}
+
 static char *mpam_errcode_names[16] = {
 	[MPAM_ERRCODE_NONE]			= "No error",
 	[MPAM_ERRCODE_PARTID_SEL_RANGE]		= "PARTID_SEL_Range",
@@ -3217,6 +3264,7 @@ static void mpam_enable_once(struct work_struct *work)
 	mutex_lock(&mpam_list_lock);
 	do {
 		mpam_enable_merge_features(&mpam_classes);
+		mpam_build_partid_scopes(&mpam_classes, &mpam_all_msc);
 
 		err = mpam_register_irqs();
 		if (err) {

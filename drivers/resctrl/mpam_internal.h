@@ -377,6 +377,9 @@ struct mpam_component {
 	/* mpam_vmsc in this component */
 	struct list_head	vmsc;
 
+	/* Representative of components coupled by PARTID narrowing. */
+	struct mpam_component	*partid_scope;
+
 	cpumask_t		affinity;
 
 	/*
