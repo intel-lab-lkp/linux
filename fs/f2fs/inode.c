@@ -307,6 +307,14 @@ static bool sanity_check_inode(struct inode *inode,
 		return false;
 	}
 
+	if (S_ISDIR(inode->i_mode) &&
+	    unlikely(fi->i_current_depth > MAX_DIR_HASH_DEPTH)) {
+		f2fs_warn(sbi, "%s: directory inode (ino=%llx) has corrupted i_current_depth: %u, max: %u",
+			  __func__, inode->i_ino, fi->i_current_depth,
+			  MAX_DIR_HASH_DEPTH);
+		return false;
+	}
+
 	if (f2fs_has_extra_attr(inode)) {
 		if (!f2fs_sb_has_extra_attr(sbi)) {
 			f2fs_warn(sbi, "%s: inode (ino=%llx) is with extra_attr, but extra_attr feature is off",
