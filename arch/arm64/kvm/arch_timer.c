@@ -411,6 +411,9 @@ static bool kvm_timer_pending(struct arch_timer_context *timer_ctx)
 
 int kvm_cpu_has_pending_timer(struct kvm_vcpu *vcpu)
 {
+	if (is_pvm_mode())
+		return 0;
+
 	return vcpu_has_wfit_active(vcpu) && wfit_delay_ns(vcpu) == 0;
 }
 

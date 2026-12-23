@@ -29,6 +29,7 @@ static void kvm_rv_timer_update_irq(struct kvm_vcpu *vcpu, bool new_level,
 				    struct rv_timer_context *timer_ctx);
 static bool kvm_rv_timer_should_fire(struct rv_timer_context *timer_ctx);
 static void rv_timer_emulate(struct rv_timer_context *ctx);
+static bool kvm_rv_timer_irq_can_fire(struct rv_timer_context *timer_ctx);
 
 static struct timecounter *timecounter;
 
@@ -140,6 +141,13 @@ static enum hrtimer_restart kvm_hrtimer_expire(struct hrtimer *hrt)
 	return HRTIMER_NORESTART;
 }
 
+static void kvm_rv_timer_unblocking(struct kvm_vcpu *vcpu)
+{
+	struct rv_timer_cpu *timer = vcpu_rv_timer(vcpu);
+
+	soft_timer_cancel(&timer->bg_timer);
+}
+
 void kvm_rv_timer_vcpu_load(struct kvm_vcpu *vcpu)
 {
 	struct rv_timer_cpu *timer = vcpu_rv_timer(vcpu);
@@ -147,6 +155,8 @@ void kvm_rv_timer_vcpu_load(struct kvm_vcpu *vcpu)
 
 	if (unlikely(!timer->enabled))
 		return;
+
+	kvm_rv_timer_unblocking(vcpu);
 
 	/*
 	 * Update the timer output so that it is likely to match the
@@ -161,6 +171,47 @@ void kvm_rv_timer_vcpu_load(struct kvm_vcpu *vcpu)
 	rv_timer_emulate(ctx);
 }
 
+static enum hrtimer_restart kvm_bg_timer_expire(struct hrtimer *hrt)
+{
+	struct rv_timer_cpu *timer;
+	struct kvm_vcpu *vcpu;
+	u64 ns;
+
+	timer = container_of(hrt, struct rv_timer_cpu, bg_timer);
+	vcpu = timer->vtimer.vcpu;
+
+	/*
+	 * Check that the timer has really expired from the guest's
+	 * PoV (NTP on the host may have forced it to expire
+	 * early). If we should have slept longer, restart it.
+	 */
+	ns = kvm_rv_timer_compute_delta(&timer->vtimer);
+	if (unlikely(ns)) {
+		hrtimer_forward_now(hrt, ns_to_ktime(ns));
+		return HRTIMER_RESTART;
+	}
+
+	kvm_vcpu_wake_up(vcpu);
+	return HRTIMER_NORESTART;
+}
+
+/*
+ * Schedule the background timer before calling kvm_vcpu_halt, so that this
+ * thread is removed from its waitqueue and made runnable when there's a timer
+ * interrupt to handle.
+ */
+static void kvm_rv_timer_blocking(struct kvm_vcpu *vcpu)
+{
+	struct rv_timer_cpu *timer = vcpu_rv_timer(vcpu);
+	struct rv_timer_context *ctx = vcpu_rv_vtimer(vcpu);
+
+	/* An asserted IRQ already has a pending state in the VGIC. */
+	if (ctx->irq.level || !kvm_rv_timer_irq_can_fire(ctx))
+		return;
+
+	soft_timer_start(&timer->bg_timer, kvm_rv_timer_compute_delta(ctx));
+}
+
 void kvm_rv_timer_vcpu_put(struct kvm_vcpu *vcpu)
 {
 	struct rv_timer_cpu *timer = vcpu_rv_timer(vcpu);
@@ -169,7 +220,19 @@ void kvm_rv_timer_vcpu_put(struct kvm_vcpu *vcpu)
 	if (unlikely(!timer->enabled))
 		return;
 
+	/*
+	 * Cancel soft timer emulation, because the only case where we
+	 * need it after a vcpu_put is in the context of a sleeping VCPU, and
+	 * in that case we already factor in the deadline for the virtual
+	 * timer when scheduling the bg_timer.
+	 *
+	 * In any case, we re-schedule the hrtimer for the virtual timer when
+	 * coming back to the VCPU thread in kvm_timer_vcpu_load().
+	 */
 	soft_timer_cancel(&ctx->hrtimer);
+
+	if (kvm_vcpu_is_blocking(vcpu))
+		kvm_rv_timer_blocking(vcpu);
 }
 
 static inline bool userspace_irqchip(struct kvm *kvm)
@@ -354,6 +417,7 @@ int kvm_rv_timer_vcpu_reset(struct kvm_vcpu *vcpu)
 	struct rv_timer_cpu *timer = vcpu_rv_timer(vcpu);
 	struct rv_timer_context *ctx = vcpu_rv_vtimer(vcpu);
 
+	soft_timer_cancel(&timer->bg_timer);
 	soft_timer_cancel(&ctx->hrtimer);
 
 	/*
@@ -397,6 +461,7 @@ void kvm_rv_timer_vcpu_terminate(struct kvm_vcpu *vcpu)
 {
 	struct rv_timer_cpu *timer = vcpu_rv_timer(vcpu);
 
+	soft_timer_cancel(&timer->bg_timer);
 	soft_timer_cancel(&vcpu_rv_vtimer(vcpu)->hrtimer);
 	kfree(timer);
 	vcpu->arch.rv_timer_cpu = NULL;
@@ -424,6 +489,9 @@ int kvm_rv_timer_vcpu_init(struct kvm_vcpu *vcpu)
 	vcpu->arch.rv_timer_cpu = timer;
 
 	rv_timer_context_init(vcpu);
+
+	hrtimer_setup(&timer->bg_timer, kvm_bg_timer_expire, CLOCK_MONOTONIC,
+		      HRTIMER_MODE_ABS_HARD);
 
 	return 0;
 }

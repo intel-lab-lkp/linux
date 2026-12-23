@@ -43,6 +43,9 @@ struct rv_timer_context {
 struct rv_timer_cpu {
 	struct rv_timer_context vtimer;
 
+	/* Background timer used when the guest is not running */
+	struct hrtimer			bg_timer;
+
 	/* Is the timer enabled */
 	bool			enabled;
 };
@@ -65,6 +68,7 @@ void kvm_rv_timer_write_sysreg(struct kvm_vcpu *vcpu,
 
 void kvm_rv_timer_vcpu_load(struct kvm_vcpu *vcpu);
 void kvm_rv_timer_vcpu_put(struct kvm_vcpu *vcpu);
+
 
 /* Needed for tracing */
 u32 rv_timer_get_ctl(struct rv_timer_context *ctxt);

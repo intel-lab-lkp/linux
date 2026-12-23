@@ -156,6 +156,11 @@ static int kvm_handle_wfx(struct kvm_vcpu *vcpu)
 	}
 
 	if (esr & ESR_ELx_WFx_ISS_WFxT) {
+		if (is_pvm_mode()) {
+			kvm_inject_undefined(vcpu);
+			return 1;
+		}
+
 		if (esr & ESR_ELx_WFx_ISS_RV) {
 			u64 val, now;
 
@@ -172,6 +177,18 @@ static int kvm_handle_wfx(struct kvm_vcpu *vcpu)
 		} else {
 			/* Treat WFxT as WFx if RN is invalid */
 			esr &= ~ESR_ELx_WFx_ISS_WFxT;
+		}
+	} else if (pvm_vcpu_in_user_ctxt(vcpu)) {
+		u64 mask = is_wfe ? SCTLR_EL1_nTWE : SCTLR_EL1_nTWI;
+
+		if (!(vcpu_read_sys_reg(vcpu, SCTLR_EL1) & mask)) {
+			/* WFI checks for a wakeup before trapping to EL1. */
+			if (!is_wfe && ((*vcpu_hcr(vcpu) & HCR_EL2_VSE) ||
+					kvm_vgic_vcpu_pending_irq(vcpu)))
+				goto out;
+
+			kvm_inject_sync(vcpu, esr);
+			return 1;
 		}
 	}
 
