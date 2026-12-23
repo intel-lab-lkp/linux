@@ -636,7 +636,10 @@ static int cifs_prepare_read(struct netfs_io_subrequest *subreq)
 				     tlink_tcon(req->cfile->tlink));
 
 	if (req->cfile->invalidHandle) {
-		rc = cifs_reopen_file_retry(req->cfile, true, rdata);
+		bool can_flush = rreq->origin == NETFS_DIO_READ ||
+				 rreq->origin == NETFS_UNBUFFERED_READ;
+
+		rc = cifs_reopen_file_retry(req->cfile, can_flush, rdata);
 		if (rc)
 			return rc;
 	}
