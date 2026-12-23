@@ -223,6 +223,7 @@ EXPORT_SYMBOL_NS_GPL(alc_update_knob_master, "SND_HDA_CODEC_REALTEK");
 /* Change EAPD to verb control */
 void alc_fill_eapd_coef(struct hda_codec *codec)
 {
+	struct alc_spec *spec = codec->spec;
 	int coef;
 
 	coef = alc_get_coef0(codec);
@@ -261,7 +262,8 @@ void alc_fill_eapd_coef(struct hda_codec *codec)
 	case 0x10ec0257:
 	case 0x10ec0285:
 	case 0x10ec0289:
-		alc_update_coef_idx(codec, 0x36, 1<<13, 0);
+		if (!spec->skip_coef36)
+			alc_update_coef_idx(codec, 0x36, 1<<13, 0);
 		fallthrough;
 	case 0x10ec0230:
 	case 0x10ec0233:

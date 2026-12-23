@@ -86,6 +86,7 @@ struct alc_spec {
 	unsigned int gpio_dir;
 	unsigned int gpio_data;
 	bool gpio_write_delay;	/* add a delay before writing gpio_data */
+	bool skip_coef36;	/* writing COEF 0x36 breaks verb reads */
 
 	/* mute LED for HP laptops, see vref_mute_led_set() */
 	int mute_led_polarity;
