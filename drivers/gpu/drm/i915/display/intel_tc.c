@@ -65,6 +65,7 @@ struct intel_tc_port {
 	enum intel_tc_pin_assignment pin_assignment;
 	u8 phy_fia_idx;
 	u8 max_lane_count;
+	bool cable_uhbr13_5:1;
 };
 
 static enum intel_display_power_domain
@@ -391,10 +392,29 @@ static int get_max_lane_count(struct intel_tc_port *tc)
 	return icl_get_max_lane_count(tc);
 }
 
+static bool get_cable_uhbr13_5(struct intel_tc_port *tc)
+{
+	struct intel_display *display = to_intel_display(tc->dig_port);
+	enum tc_port tc_port = intel_encoder_to_tc(&tc->dig_port->base);
+	u32 val;
+
+	if (DISPLAY_VER(display) < 35 || tc->mode != TC_PORT_DP_ALT)
+		return false;
+
+	with_intel_display_power(display, POWER_DOMAIN_DISPLAY_CORE)
+		val = intel_de_read(display, TCSS_DDI_STATUS(tc_port));
+
+	drm_WARN_ON(display->drm, val == 0xffffffff);
+	assert_tc_cold_blocked(tc);
+
+	return val != 0xffffffff && (val & TCSS_DDI_STATUS_CABLE_UHBR13_5);
+}
+
 static void read_pin_configuration(struct intel_tc_port *tc)
 {
 	tc->pin_assignment = get_pin_assignment(tc);
 	tc->max_lane_count = get_max_lane_count(tc);
+	tc->cable_uhbr13_5 = get_cable_uhbr13_5(tc);
 }
 
 int intel_tc_port_max_lane_count(struct intel_digital_port *dig_port)
@@ -405,6 +425,13 @@ int intel_tc_port_max_lane_count(struct intel_digital_port *dig_port)
 		return 4;
 
 	return tc->max_lane_count;
+}
+
+bool intel_tc_port_cable_supports_uhbr13_5(struct intel_digital_port *dig_port)
+{
+	struct intel_tc_port *tc = to_tc_port(dig_port);
+
+	return intel_encoder_is_tc(&dig_port->base) && tc->cable_uhbr13_5;
 }
 
 enum intel_tc_pin_assignment

@@ -651,7 +651,27 @@ intel_dp_set_source_rates(struct intel_dp *intel_dp)
 	intel_dp->num_source_rates = size;
 }
 
-static int intersect_rates(const int *source_rates, int source_len,
+static bool intel_dp_source_rate_allowed(struct intel_dp *intel_dp, int rate)
+{
+	struct intel_digital_port *dig_port = dp_to_dig_port(intel_dp);
+
+	if (rate != 1350000)
+		return true;
+
+	/* There is no TBT PLL clock for UHBR13.5, only for UHBR10 and UHBR20 */
+	if (intel_tc_port_in_tbt_alt_mode(dig_port))
+		return false;
+
+	/* The cable has to report UHBR13.5 support for DP-alt mode */
+	if (intel_tc_port_in_dp_alt_mode(dig_port) &&
+	    !intel_tc_port_cable_supports_uhbr13_5(dig_port))
+		return false;
+
+	return true;
+}
+
+static int intersect_rates(struct intel_dp *intel_dp,
+			   const int *source_rates, int source_len,
 			   const int *sink_rates, int sink_len,
 			   int *common_rates)
 {
@@ -659,10 +679,12 @@ static int intersect_rates(const int *source_rates, int source_len,
 
 	while (i < source_len && j < sink_len) {
 		if (source_rates[i] == sink_rates[j]) {
-			if (WARN_ON(k >= DP_MAX_SUPPORTED_RATES))
-				return k;
-			common_rates[k] = source_rates[i];
-			++k;
+			if (intel_dp_source_rate_allowed(intel_dp, source_rates[i])) {
+				if (WARN_ON(k >= DP_MAX_SUPPORTED_RATES))
+					return k;
+				common_rates[k] = source_rates[i];
+				++k;
+			}
 			++i;
 			++j;
 		} else if (source_rates[i] < sink_rates[j]) {
@@ -695,7 +717,7 @@ static void intel_dp_get_common_rates(struct intel_dp *intel_dp,
 	drm_WARN_ON(display->drm,
 		    !intel_dp->num_source_rates || !intel_dp->num_sink_rates);
 
-	*num_common_rates = intersect_rates(intel_dp->source_rates,
+	*num_common_rates = intersect_rates(intel_dp, intel_dp->source_rates,
 					    intel_dp->num_source_rates,
 					    intel_dp->sink_rates,
 					    intel_dp->num_sink_rates,
