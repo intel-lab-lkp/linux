@@ -114,6 +114,7 @@ struct usb251xb {
 	struct device *dev;
 	struct i2c_client *i2c;
 	struct regulator *vdd;
+	bool vdd_suspended;
 	u8 skip_config;
 	struct gpio_desc *gpio_reset;
 	u16 vendor_id;
@@ -637,6 +638,10 @@ static void usb251xb_regulator_disable_action(void *data)
 {
 	struct usb251xb *hub = data;
 
+	/* A failed resume leaves vdd disabled by usb251xb_suspend() */
+	if (hub->vdd_suspended)
+		return;
+
 	regulator_disable(hub->vdd);
 }
 
@@ -713,7 +718,15 @@ static int usb251xb_i2c_probe(struct i2c_client *i2c)
 
 static int usb251xb_suspend(struct usb251xb *hub)
 {
-	return regulator_disable(hub->vdd);
+	int err;
+
+	err = regulator_disable(hub->vdd);
+	if (err)
+		return err;
+
+	hub->vdd_suspended = true;
+
+	return 0;
 }
 
 static int usb251xb_resume(struct usb251xb *hub)
@@ -723,6 +736,8 @@ static int usb251xb_resume(struct usb251xb *hub)
 	err = regulator_enable(hub->vdd);
 	if (err)
 		return err;
+
+	hub->vdd_suspended = false;
 
 	return usb251xb_connect(hub);
 }
