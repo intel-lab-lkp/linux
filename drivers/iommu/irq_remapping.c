@@ -10,6 +10,7 @@
 
 #include <asm/hw_irq.h>
 #include <asm/irq_remapping.h>
+#include <asm/msr.h>
 #include <asm/processor.h>
 #include <asm/x86_init.h>
 #include <asm/apic.h>
@@ -29,6 +30,27 @@ bool enable_posted_msi __ro_after_init;
 static int disable_irq_remap;
 static struct irq_remap_ops *remap_ops;
 
+/*
+ * Virtual wire A software-enables the local APIC of the calling CPU again and
+ * unmasks LINT0 as ExtINT, which only makes sense on the BSP. The restore
+ * hook is called on whichever CPU crashed, right before the jump into the
+ * kdump kernel. Entering that kernel on any other CPU with the local APIC
+ * enabled and LINT0 open lets legacy and device interrupts hit it before it
+ * has initialised the 8259A and its local APIC. A non-BSP CPU is better left
+ * the way lapic_shutdown() left it; the kdump kernel sets up its own local
+ * APIC.
+ */
+static bool irq_remapping_cpu_is_bsp(void)
+{
+	u64 apicbase;
+
+	/* If the BSP flag cannot be read, keep the old behaviour */
+	if (rdmsrq_safe(MSR_IA32_APICBASE, &apicbase))
+		return true;
+
+	return apicbase & MSR_IA32_APICBASE_BSP;
+}
+
 static void irq_remapping_restore_boot_irq_mode(void)
 {
 	/*
@@ -38,7 +60,8 @@ static void irq_remapping_restore_boot_irq_mode(void)
 	 * As this gets called during crash dump, keep this simple for
 	 * now.
 	 */
-	if (boot_cpu_has(X86_FEATURE_APIC) || apic_from_smp_config())
+	if ((boot_cpu_has(X86_FEATURE_APIC) || apic_from_smp_config()) &&
+	    irq_remapping_cpu_is_bsp())
 		disconnect_bsp_APIC(0);
 }
 
