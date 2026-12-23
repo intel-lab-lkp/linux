@@ -49,6 +49,8 @@
  * @regmap: Register map of the device
  * @work: Work item used to off load the enable/disable of the vibration
  * @regulator: Pointer to the regulator for the IC
+ * @suspended: Tracks whether standby mode and regulator disable are active
+ * @work_disabled: Tracks whether haptics work is disabled during suspend
  */
 struct drv2665_data {
 	struct input_dev *input_dev;
@@ -56,6 +58,8 @@ struct drv2665_data {
 	struct regmap *regmap;
 	struct work_struct work;
 	struct regulator *regulator;
+	bool suspended;
+	bool work_disabled;
 };
 
 /* 8kHz Sine wave to stream to the FIFO */
@@ -116,6 +120,9 @@ static void drv2665_close(struct input_dev *input)
 	int error;
 
 	cancel_work_sync(&haptics->work);
+
+	if (haptics->suspended)
+		return;
 
 	error = regmap_update_bits(haptics->regmap, DRV2665_CTRL_2,
 				   DRV2665_STANDBY, DRV2665_STANDBY);
@@ -228,12 +235,18 @@ static int drv2665_suspend(struct device *dev)
 
 	guard(mutex)(&haptics->input_dev->mutex);
 
-	if (input_device_enabled(haptics->input_dev)) {
+	if (!haptics->work_disabled) {
+		disable_work_sync(&haptics->work);
+		haptics->work_disabled = true;
+	}
+
+	if (!haptics->suspended && input_device_enabled(haptics->input_dev)) {
 		error = regmap_update_bits(haptics->regmap, DRV2665_CTRL_2,
 					   DRV2665_STANDBY, DRV2665_STANDBY);
 		if (error) {
 			dev_err(dev, "Failed to set standby mode\n");
-			regulator_disable(haptics->regulator);
+			haptics->work_disabled = false;
+			enable_work(&haptics->work);
 			return error;
 		}
 
@@ -243,8 +256,12 @@ static int drv2665_suspend(struct device *dev)
 			regmap_update_bits(haptics->regmap,
 					   DRV2665_CTRL_2,
 					   DRV2665_STANDBY, 0);
+			haptics->work_disabled = false;
+			enable_work(&haptics->work);
 			return error;
 		}
+
+		haptics->suspended = true;
 	}
 
 	return 0;
@@ -257,21 +274,30 @@ static int drv2665_resume(struct device *dev)
 
 	guard(mutex)(&haptics->input_dev->mutex);
 
-	if (input_device_enabled(haptics->input_dev)) {
+	if (haptics->suspended) {
 		error = regulator_enable(haptics->regulator);
 		if (error) {
 			dev_err(dev, "Failed to enable regulator\n");
 			return error;
 		}
 
-		error = regmap_update_bits(haptics->regmap, DRV2665_CTRL_2,
-					   DRV2665_STANDBY, 0);
-		if (error) {
-			dev_err(dev, "Failed to unset standby mode\n");
-			regulator_disable(haptics->regulator);
-			return error;
+		if (input_device_enabled(haptics->input_dev)) {
+			error = regmap_update_bits(haptics->regmap,
+						   DRV2665_CTRL_2,
+						   DRV2665_STANDBY, 0);
+			if (error) {
+				dev_err(dev, "Failed to unset standby mode\n");
+				regulator_disable(haptics->regulator);
+				return error;
+			}
 		}
 
+		haptics->suspended = false;
+	}
+
+	if (haptics->work_disabled) {
+		haptics->work_disabled = false;
+		enable_work(&haptics->work);
 	}
 
 	return 0;
