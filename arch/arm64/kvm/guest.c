@@ -762,7 +762,8 @@ int kvm_arch_vcpu_ioctl_set_sregs(struct kvm_vcpu *vcpu,
 int __kvm_arm_vcpu_get_events(struct kvm_vcpu *vcpu,
 			      struct kvm_vcpu_events *events)
 {
-	events->exception.serror_has_esr = cpus_have_final_cap(ARM64_HAS_RAS_EXTN);
+	events->exception.serror_has_esr = !is_pvm_mode() &&
+					 cpus_have_final_cap(ARM64_HAS_RAS_EXTN);
 	events->exception.serror_pending = (vcpu->arch.hcr_el2 & HCR_EL2_VSE) ||
 					   vcpu_get_flag(vcpu, NESTED_SERROR_PENDING);
 
@@ -799,6 +800,10 @@ int __kvm_arm_vcpu_set_events(struct kvm_vcpu *vcpu,
 	bool ext_dabt_pending = events->exception.ext_dabt_pending;
 	u64 esr = events->exception.serror_esr;
 	int ret = 0;
+
+	/* PVM can restore a pending SError, but exposes no RAS syndrome. */
+	if (is_pvm_mode() && serror_pending && has_esr)
+		return -EINVAL;
 
 	/*
 	 * EL2 injects an external abort only to complete a forwarded abort.
