@@ -1375,7 +1375,7 @@ int md_check_no_bitmap(struct mddev *mddev)
 	if (!mddev->bitmap_info.file && !mddev->bitmap_info.offset)
 		return 0;
 	pr_warn("%s: bitmaps are not supported for %s\n",
-		mdname(mddev), mddev->pers->head.name);
+		mdname(mddev), mddev->clevel);
 	return 1;
 }
 EXPORT_SYMBOL(md_check_no_bitmap);
