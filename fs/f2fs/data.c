@@ -2362,7 +2362,7 @@ skip:
 		if (map->m_flags & F2FS_MAP_MAPPED) {
 			unsigned int ofs = start_pgofs - map->m_lblk;
 
-			f2fs_update_read_extent_cache_range(&dn,
+			f2fs_precache_read_extent_cache_range(&dn,
 				start_pgofs, map->m_pblk + ofs,
 				map->m_len - ofs);
 		}
@@ -2408,7 +2408,7 @@ sync_out:
 			unsigned int ofs = start_pgofs - map->m_lblk;
 
 			if (map->m_len > ofs)
-				f2fs_update_read_extent_cache_range(&dn,
+				f2fs_precache_read_extent_cache_range(&dn,
 					start_pgofs, map->m_pblk + ofs,
 					map->m_len - ofs);
 		}
