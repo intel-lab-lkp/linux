@@ -2256,12 +2256,30 @@ static void __init connect_bsp_APIC(void)
 #endif
 }
 
+/*
+ * Check the BSP flag in MSR_IA32_APICBASE of the calling CPU. If the CPU has
+ * no such MSR or it cannot be read, assume that this is the BSP.
+ */
+static bool apic_cpu_is_bsp(void)
+{
+	u64 apicbase;
+
+	if (boot_cpu_data.x86 < 6)
+		return true;
+
+	if (rdmsrq_safe(MSR_IA32_APICBASE, &apicbase))
+		return true;
+
+	return apicbase & MSR_IA32_APICBASE_BSP;
+}
+
 /**
  * disconnect_bsp_APIC - detach the APIC from the interrupt system
  * @virt_wire_setup:	indicates, whether virtual wire mode is selected
  *
  * Virtual wire mode is necessary to deliver legacy interrupts even when the
- * APIC is disabled.
+ * APIC is disabled. Virtual wire A connects the 8259A to LINT0, which only
+ * makes sense on the BSP, so this does nothing on any other CPU in that case.
  */
 void disconnect_bsp_APIC(int virt_wire_setup)
 {
@@ -2280,6 +2298,24 @@ void disconnect_bsp_APIC(int virt_wire_setup)
 		return;
 	}
 #endif
+
+	/*
+	 * This is called on whichever CPU runs the crash, reboot or kexec
+	 * path. Virtual wire A wires the 8259A to LINT0 of the BSP. Do not
+	 * software-enable the local APIC of a CPU which is not the BSP for it.
+	 * The devices of the old kernel may still raise interrupts, and the
+	 * next kernel, entered on this CPU, would take them before it has set
+	 * up its local APIC. The vectors 0x30-0x3f are handled as legacy 8259A
+	 * interrupts at that point, which never EOI the local APIC, so a
+	 * vector in that range stays in service and blocks the timer vector
+	 * 0x30.
+	 *
+	 * Virtual wire B routes the 8259A through the IO-APIC to the calling
+	 * CPU, which needs its local APIC enabled to take the ExtINT. Keep that
+	 * working on any CPU.
+	 */
+	if (!virt_wire_setup && !apic_cpu_is_bsp())
+		return;
 
 	/* Go back to Virtual Wire compatibility mode */
 
