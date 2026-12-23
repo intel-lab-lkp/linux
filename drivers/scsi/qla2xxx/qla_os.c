@@ -5105,6 +5105,8 @@ static void
 qla2x00_mem_free(struct qla_hw_data *ha)
 {
 	qla2x00_free_fw_dump(ha);
+	qla2x00_free_exlogin_buffer(ha);
+	qla2x00_free_exchoffld_buffer(ha);
 
 	if (ha->mctp_dump)
 		dma_free_coherent(&ha->pdev->dev, MCTP_DUMP_SIZE, ha->mctp_dump,
