@@ -2441,12 +2441,41 @@ retry:
 	 * possibly truncate them.. so write AND block!
 	 */
 	if (ci->i_wrbuffer_ref_head < ci->i_wrbuffer_ref) {
-		spin_unlock(&ci->i_ceph_lock);
-		doutc(cl, "%p %llx.%llx flushing snaps first\n", inode,
-		      ceph_vinop(inode));
-		filemap_write_and_wait_range(&inode->i_data, 0,
-					     inode->i_sb->s_maxbytes);
-		goto retry;
+		struct ceph_cap_snap *capsnap;
+		int snap_dirty = 0;
+
+		list_for_each_entry(capsnap, &ci->i_cap_snaps, ci_item)
+			snap_dirty += capsnap->dirty_pages;
+
+		/*
+		 * i_wrbuffer_ref - i_wrbuffer_ref_head should equal
+		 * the sum of capsnap->dirty_pages.  A session loss
+		 * removes all cap_snaps (ceph_purge_inode_cap()) while
+		 * the dirty folios referencing their contexts survive
+		 * in the page cache, leaving orphaned refs that no
+		 * flush can drain: ceph_writepages_start() writes back
+		 * only the folios of the oldest context with dirty data,
+		 * which is never theirs.  While a cap_snap still has
+		 * dirty pages, flush and wait for them: its data must
+		 * reach the OSDs before the page cache is truncated.
+		 * Once none has, only orphaned refs are left and waiting
+		 * would spin forever while holding i_truncate_mutex, so
+		 * go on: truncate_pagecache() below discards those of
+		 * the folios beyond the new size and drops their refs,
+		 * which ceph_put_wrbuffer_cap_refs() tolerates for the
+		 * missing cap_snap.  Those below it stay orphaned.
+		 */
+		if (snap_dirty) {
+			spin_unlock(&ci->i_ceph_lock);
+			doutc(cl, "%p %llx.%llx flushing snaps first\n", inode,
+			      ceph_vinop(inode));
+			filemap_write_and_wait_range(&inode->i_data, 0,
+						     inode->i_sb->s_maxbytes);
+			goto retry;
+		}
+		doutc(cl, "%p %llx.%llx %d orphaned dirty refs\n", inode,
+		      ceph_vinop(inode),
+		      ci->i_wrbuffer_ref - ci->i_wrbuffer_ref_head);
 	}
 
 	/* there should be no reader or writer */
