@@ -2,6 +2,8 @@
 /*
  * Copyright (C) 2012,2013 - ARM Ltd
  * Author: Marc Zyngier <marc.zyngier@arm.com>
+ * Copyright (C) 2026 - Huawei LLC
+ * PVM ID register filtering: Kunkun Jiang <Jiangkunkun@huawei.com>
  *
  * Derived from arch/arm/kvm/coproc.c:
  * Copyright (C) 2012 - Virtual Open Systems and Columbia University
@@ -525,6 +527,17 @@ static int set_ccsidr(struct kvm_vcpu *vcpu, u32 csselr, u32 val)
 	ccsidr[csselr] = val;
 
 	return 0;
+}
+
+static bool access_mpidr(struct kvm_vcpu *vcpu,
+			 struct sys_reg_params *p,
+			 const struct sys_reg_desc *r)
+{
+	if (p->is_write)
+		return write_to_read_only(vcpu, p, r);
+
+	p->regval = vcpu_read_sys_reg(vcpu, r->reg);
+	return true;
 }
 
 static bool access_rw(struct kvm_vcpu *vcpu,
@@ -2130,10 +2143,122 @@ static u64 __kvm_read_sanitised_id_reg(const struct kvm_vcpu *vcpu,
 	return val;
 }
 
+/*
+ * A PVM guest runs its kernel and userspace at physical EL0, where it executes
+ * the unprivileged instructions natively whatever its ID registers say.  Hiding
+ * those would only cost performance, so they are exposed.  What is hidden needs
+ * EL1 or EL2 control, or state, that PVM does not virtualize; the guest could
+ * otherwise rely on a feature that does not take effect.
+ */
+static u64 pvm_filter_id_reg(u32 id, u64 val)
+{
+	u64 field;
+
+	switch (id) {
+	case SYS_ID_DFR0_EL1:
+		return 0;
+	case SYS_ID_AA64PFR0_EL1:
+		val &= ~(ID_AA64PFR0_EL1_AMU | ID_AA64PFR0_EL1_MPAM |
+			 ID_AA64PFR0_EL1_SVE | ID_AA64PFR0_EL1_RAS |
+			 ID_AA64PFR0_EL1_SEL2 |
+			 ID_AA64PFR0_EL1_EL3 | ID_AA64PFR0_EL1_EL2 |
+			 ID_AA64PFR0_EL1_EL1 | ID_AA64PFR0_EL1_EL0);
+		val |= FIELD_PREP(ID_AA64PFR0_EL1_EL1, 0b0001) |
+		       FIELD_PREP(ID_AA64PFR0_EL1_EL0, 0b0001);
+		break;
+	case SYS_ID_AA64PFR1_EL1:
+		val &= ~(ID_AA64PFR1_EL1_DF2 | ID_AA64PFR1_EL1_NMI |
+			 ID_AA64PFR1_EL1_RAS_frac | ID_AA64PFR1_EL1_BT);
+		break;
+	case SYS_ID_AA64PFR2_EL1:
+		val &= ~ID_AA64PFR2_EL1_FPMR;
+		break;
+	case SYS_ID_AA64FPFR0_EL1:
+		/* FP8 requires FPMR; F16MM2 is independent. */
+		val &= ID_AA64FPFR0_EL1_F16MM2;
+		break;
+	case SYS_ID_AA64DFR0_EL1:
+		/* Match the no-debug ID view used for protected guests. */
+		val = SYS_FIELD_PREP_ENUM(ID_AA64DFR0_EL1, DoubleLock, NI) |
+		      SYS_FIELD_PREP_ENUM(ID_AA64DFR0_EL1, MTPMU, NI);
+		break;
+	case SYS_ID_AA64DFR1_EL1:
+		val = 0;
+		break;
+	case SYS_ID_AA64ISAR0_EL1:
+		val &= ~(ID_AA64ISAR0_EL1_TLB | ID_AA64ISAR0_EL1_RES0);
+		break;
+	case SYS_ID_AA64ISAR1_EL1:
+		val &= ~(GENMASK_ULL(63, 56) | ID_AA64ISAR1_EL1_SPECRES |
+			 ID_AA64ISAR1_EL1_API | ID_AA64ISAR1_EL1_APA |
+			 ID_AA64ISAR1_EL1_GPA | ID_AA64ISAR1_EL1_GPI);
+		break;
+	case SYS_ID_AA64ISAR2_EL1:
+		val &= ~(ID_AA64ISAR2_EL1_SYSINSTR_128 | ID_AA64ISAR2_EL1_MOPS |
+			 ID_AA64ISAR2_EL1_APA3 | ID_AA64ISAR2_EL1_GPA3 |
+			 ID_AA64ISAR2_EL1_ATS1A | ID_AA64ISAR2_EL1_WFxT);
+		break;
+	case SYS_ID_AA64MMFR0_EL1:
+		val &= ~(ID_AA64MMFR0_EL1_ECV | ID_AA64MMFR0_EL1_FGT |
+			 ID_AA64MMFR0_EL1_EXS | ID_AA64MMFR0_EL1_BIGEND |
+			 ID_AA64MMFR0_EL1_BIGENDEL0 |
+			 ID_AA64MMFR0_EL1_TGRAN4_2 |
+			 ID_AA64MMFR0_EL1_TGRAN16_2 |
+			 ID_AA64MMFR0_EL1_TGRAN64_2 |
+			 ID_AA64MMFR0_EL1_TGRAN4 |
+			 ID_AA64MMFR0_EL1_TGRAN16 |
+			 ID_AA64MMFR0_EL1_TGRAN64 |
+			 ID_AA64MMFR0_EL1_SNSMEM);
+
+		/* TGran4 == IMP and TGran16 == NI both encode as zero. */
+		val |= FIELD_PREP(ID_AA64MMFR0_EL1_TGRAN64,
+				  ID_AA64MMFR0_EL1_TGRAN64_NI);
+
+		field = FIELD_GET(ID_AA64MMFR0_EL1_PARANGE, val);
+		if (field > ID_AA64MMFR0_EL1_PARANGE_48) {
+			val &= ~ID_AA64MMFR0_EL1_PARANGE;
+			val |= FIELD_PREP(ID_AA64MMFR0_EL1_PARANGE,
+					  ID_AA64MMFR0_EL1_PARANGE_48);
+		}
+		break;
+	case SYS_ID_AA64MMFR1_EL1:
+		val &= ~(ID_AA64MMFR1_EL1_HAFDBS | ID_AA64MMFR1_EL1_PAN |
+			 ID_AA64MMFR1_EL1_LO | ID_AA64MMFR1_EL1_HPDS |
+			 ID_AA64MMFR1_EL1_VMIDBits | ID_AA64MMFR1_EL1_VH |
+			 ID_AA64MMFR1_EL1_HCX | ID_AA64MMFR1_EL1_XNX |
+			 ID_AA64MMFR1_EL1_TIDCP1);
+		break;
+	case SYS_ID_AA64MMFR2_EL1:
+		/* E0PD stays, to isolate the guest kernel from its EL0 */
+		val &= ~(ID_AA64MMFR2_EL1_EVT | ID_AA64MMFR2_EL1_BBM |
+			 ID_AA64MMFR2_EL1_ST | ID_AA64MMFR2_EL1_NV |
+			 ID_AA64MMFR2_EL1_FWB | ID_AA64MMFR2_EL1_CCIDX |
+			 ID_AA64MMFR2_EL1_VARange | ID_AA64MMFR2_EL1_IESB |
+			 ID_AA64MMFR2_EL1_UAO | ID_AA64MMFR2_EL1_TTL |
+			 ID_AA64MMFR2_EL1_IDS);
+		val |= FIELD_PREP(ID_AA64MMFR2_EL1_TTL, 0b0001);
+		break;
+	case SYS_ID_AA64MMFR3_EL1:
+	case SYS_ID_AA64MMFR4_EL1:
+	case SYS_ID_AA64ZFR0_EL1:
+		val = 0;
+		break;
+	default:
+		break;
+	}
+
+	return val;
+}
+
 static u64 kvm_read_sanitised_id_reg(struct kvm_vcpu *vcpu,
 				     const struct sys_reg_desc *r)
 {
-	return __kvm_read_sanitised_id_reg(vcpu, r);
+	u64 val = __kvm_read_sanitised_id_reg(vcpu, r);
+
+	if (is_pvm_mode())
+		val = pvm_filter_id_reg(reg_to_encoding(r), val);
+
+	return val;
 }
 
 static u64 read_id_reg(const struct kvm_vcpu *vcpu, const struct sys_reg_desc *r)
@@ -2206,9 +2331,9 @@ static unsigned int aa32_id_visibility(const struct kvm_vcpu *vcpu,
 	/*
 	 * AArch32 ID registers are UNKNOWN if AArch32 isn't implemented at any
 	 * EL. Promote to RAZ/WI in order to guarantee consistency between
-	 * systems.
+	 * systems.  PVM does not support AArch32 at all.
 	 */
-	if (!kvm_supports_32bit_el0())
+	if (!kvm_supports_32bit_el0() || is_pvm_mode())
 		return REG_RAZ | REG_USER_WI;
 
 	return id_visibility(vcpu, r);
@@ -2231,6 +2356,28 @@ static bool access_id_reg(struct kvm_vcpu *vcpu,
 
 	p->regval = read_id_reg(vcpu, r);
 
+	return true;
+}
+
+static bool pvm_access_id_reg(struct kvm_vcpu *vcpu,
+			      struct sys_reg_params *p,
+			      const struct sys_reg_desc *r)
+{
+	u32 id = reg_to_encoding(r);
+
+	if (p->is_write)
+		return write_to_read_only(vcpu, p, r);
+
+	if (id == SYS_CTR_EL0 && pvm_vcpu_in_user_ctxt(vcpu) &&
+	    !(vcpu_read_sys_reg(vcpu, SCTLR_EL1) & SCTLR_EL1_UCT)) {
+		kvm_inject_sync(vcpu, kvm_vcpu_get_esr(vcpu));
+		return false;
+	}
+
+	if (sysreg_visible_as_raz(vcpu, r))
+		p->regval = 0;
+	else
+		p->regval = pvm_filter_id_reg(id, read_id_reg(vcpu, r));
 	return true;
 }
 
@@ -2392,6 +2539,10 @@ static int set_id_aa64dfr0_el1(struct kvm_vcpu *vcpu,
 {
 	u8 debugver = SYS_FIELD_GET(ID_AA64DFR0_EL1, DebugVer, val);
 	u8 pmuver = SYS_FIELD_GET(ID_AA64DFR0_EL1, PMUVer, val);
+
+	/* PVM exposes a fixed ID value with DebugVer hidden. */
+	if (is_pvm_mode())
+		return set_id_reg(vcpu, rd, val);
 
 	/*
 	 * Prior to commit 3d0dba5764b9 ("KVM: arm64: PMU: Move the
@@ -2644,6 +2795,9 @@ static int set_id_reg(struct kvm_vcpu *vcpu, const struct sys_reg_desc *rd,
 	u32 id = reg_to_encoding(rd);
 	int ret;
 
+	if (is_pvm_mode() && val != pvm_filter_id_reg(id, val))
+		return -EINVAL;
+
 	mutex_lock(&vcpu->kvm->arch.config_lock);
 
 	/*
@@ -2687,6 +2841,9 @@ void kvm_set_vm_id_reg(struct kvm *kvm, u32 reg, u64 val)
 
 	if (KVM_BUG_ON(kvm_id_regs_final(kvm) || !p, kvm))
 		return;
+
+	if (is_pvm_mode())
+		val = pvm_filter_id_reg(reg, val);
 
 	*p = val;
 }
@@ -2918,7 +3075,8 @@ static bool bad_redir_trap(struct kvm_vcpu *vcpu,
 	.get_user = get_id_reg,			\
 	.set_user = set_id_reg,			\
 	.visibility = id_visibility,		\
-	.reset = kvm_read_sanitised_id_reg
+	.reset = kvm_read_sanitised_id_reg,	\
+	.pvm_access = pvm_access_id_reg
 
 #define ID_DESC(name)				\
 	SYS_DESC(SYS_##name),			\
@@ -3486,6 +3644,7 @@ static int set_imp_id_reg(struct kvm_vcpu *vcpu, const struct sys_reg_desc *r,
 	.access = access_imp_id_reg,			\
 	.get_user = get_id_reg,				\
 	.set_user = set_imp_id_reg,			\
+	.pvm_access = pvm_access_id_reg,		\
 	.reset = reset_imp_id_reg,			\
 	.val = mask,					\
 	}
@@ -3552,7 +3711,8 @@ static const struct sys_reg_desc sys_reg_descs[] = {
 	{ SYS_DESC(SYS_DBGVCR32_EL2), undef_access, reset_val, DBGVCR32_EL2, 0 },
 
 	IMPLEMENTATION_ID(MIDR_EL1, GENMASK_ULL(31, 0)),
-	{ SYS_DESC(SYS_MPIDR_EL1), NULL, reset_mpidr, MPIDR_EL1 },
+	{ SYS_DESC(SYS_MPIDR_EL1), NULL, reset_mpidr, MPIDR_EL1,
+	  .pvm_access = access_mpidr },
 	IMPLEMENTATION_ID(REVIDR_EL1, GENMASK_ULL(63, 0)),
 
 	/*
@@ -3566,6 +3726,7 @@ static const struct sys_reg_desc sys_reg_descs[] = {
 	AA32_ID_WRITABLE(ID_PFR1_EL1),
 	{ SYS_DESC(SYS_ID_DFR0_EL1),
 	  .access = access_id_reg,
+	  .pvm_access = pvm_access_id_reg,
 	  .get_user = get_id_reg,
 	  .set_user = set_id_dfr0_el1,
 	  .visibility = aa32_id_visibility,
@@ -5908,6 +6069,10 @@ int kvm_sys_reg_set_user(struct kvm_vcpu *vcpu, const struct kvm_one_reg *reg,
 	if (sysreg_user_write_ignore(vcpu, r))
 		return 0;
 
+	if (is_pvm_mode() && is_vm_ftr_id_reg(reg_to_encoding(r)) &&
+	    val != pvm_filter_id_reg(reg_to_encoding(r), val))
+		return -EINVAL;
+
 	if (r->set_user) {
 		ret = (r->set_user)(vcpu, r, val);
 	} else {
@@ -6049,6 +6214,36 @@ int kvm_arm_copy_sys_reg_indices(struct kvm_vcpu *vcpu, u64 __user *uindices)
 		sys_reg_CRm(r),					\
 		sys_reg_Op2(r))
 
+static u64 pvm_id_reg_writable_mask(const struct sys_reg_desc *r)
+{
+	const struct arm64_ftr_reg *ftr_reg;
+	const struct arm64_ftr_bits *ftrp;
+	u32 id = reg_to_encoding(r);
+	u64 variable, mask;
+
+	variable = pvm_filter_id_reg(id, ~0ULL) ^
+		   pvm_filter_id_reg(id, 0);
+	/* Unfiltered implementation IDs need not have a cpufeature entry. */
+	if (variable == ~0ULL || !variable)
+		return r->val & variable;
+
+	/* Also remove fixed fields not described by the cpufeature table. */
+	mask = r->val & variable;
+	ftr_reg = get_arm64_ftr_reg(id);
+	if (!ftr_reg)
+		return mask;
+
+	/* Clamping a field does not make its encoding bits independent. */
+	for (ftrp = ftr_reg->ftr_bits; ftrp->width; ftrp++) {
+		u64 field = arm64_ftr_mask(ftrp);
+
+		if (variable & field)
+			mask |= r->val & field;
+	}
+
+	return mask;
+}
+
 int kvm_vm_ioctl_get_reg_writable_masks(struct kvm *kvm, struct reg_mask_range *range)
 {
 	const void *zero_page = page_to_virt(ZERO_PAGE(0));
@@ -6072,10 +6267,11 @@ int kvm_vm_ioctl_get_reg_writable_masks(struct kvm *kvm, struct reg_mask_range *
 			continue;
 
 		if (!reg->val ||
-		    (is_aa32_id_reg(encoding) && !kvm_supports_32bit_el0())) {
+		    (is_aa32_id_reg(encoding) &&
+		     (!kvm_supports_32bit_el0() || is_pvm_mode()))) {
 			continue;
 		}
-		val = reg->val;
+		val = is_pvm_mode() ? pvm_id_reg_writable_mask(reg) : reg->val;
 
 		if (put_user(val, (masks + KVM_ARM_FEATURE_ID_RANGE_INDEX(encoding))))
 			return -EFAULT;
