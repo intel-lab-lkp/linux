@@ -3931,7 +3931,7 @@ int ath11k_dp_process_rx_err(struct ath11k_base *ab, struct napi_struct *napi,
 	dma_addr_t paddr;
 	u32 *desc;
 	bool is_frag;
-	u8 drop = 0;
+	bool drop;
 
 	tot_n_bufs_reaped = 0;
 	quota = budget;
@@ -3977,8 +3977,8 @@ int ath11k_dp_process_rx_err(struct ath11k_base *ab, struct napi_struct *napi,
 		/* Process only rx fragments with one msdu per link desc below, and drop
 		 * msdu's indicated due to error reasons.
 		 */
-		if (!is_frag || num_msdus > 1) {
-			drop = 1;
+		drop = !is_frag || num_msdus > 1;
+		if (drop) {
 			/* Return the link desc back to wbm idle list */
 			ath11k_dp_rx_link_desc_return(ab, desc,
 						      HAL_WBM_REL_BM_ACT_PUT_IN_IDLE);
