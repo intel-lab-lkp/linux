@@ -1394,6 +1394,50 @@ void kvm_stage2_wp_range(struct kvm_s2_mmu *mmu, phys_addr_t addr, phys_addr_t e
 	stage2_apply_range_resched(mmu, addr, end, KVM_PGT_FN(kvm_pgtable_stage2_wrprotect));
 }
 
+static void pvm_wp_all(struct kvm *kvm)
+{
+	struct kvm_arch *arch = &kvm->arch;
+	size_t i;
+
+	lockdep_assert_held_write(&kvm->mmu_lock);
+	arch->invalidating++;
+	arch->invalidate_seq++;
+	for (i = 0; i < arch->suser_mmus_size; i++) {
+		struct kvm_s2_mmu *mmu = &arch->suser_mmus[i]->mmu;
+
+		kvm_stage2_wp_range(mmu, 0, BIT_ULL(mmu->pgt->ia_bits));
+	}
+	for (i = 0; i < arch->skern_mmus_size; i++) {
+		struct kvm_s2_mmu *mmu = &arch->skern_mmus[i]->mmu;
+
+		kvm_stage2_wp_range(mmu, PVM_SHADOW_S1_KERNEL_BASE,
+				PVM_SHADOW_S1_KERNEL_BASE + BIT_ULL(PVM_GKERNEL_VA_BITS));
+	}
+	kvm_stage2_wp_range(&kvm->arch.mmu, 0,
+			min_t(u64, kvm_phys_size(&kvm->arch.mmu), PVM_SHADOW_S1_KERNEL_BASE));
+	/*
+	 * PVM's __kvm_tlb_flush_vmid() performs vmalle1is regardless of the
+	 * MMU passed in, so this also invalidates the user and kernel shadow
+	 * roots protected above.
+	 */
+	kvm_call_hyp(__kvm_tlb_flush_vmid, &kvm->arch.mmu);
+	arch->invalidate_seq++;
+	arch->invalidating--;
+}
+
+/*
+ * Re-arm dirty logging once the bitmap batch has been cleared.  PVM snapshot
+ * save and restore requires all vCPUs and other guest memory writers paused.
+ */
+void kvm_arch_finish_dirty_log(struct kvm *kvm,
+			       struct kvm_memory_slot *memslot)
+{
+	lockdep_assert_held_write(&kvm->mmu_lock);
+
+	if (is_pvm_mode())
+		pvm_wp_all(kvm);
+}
+
 /**
  * kvm_mmu_wp_memory_region() - write protect stage 2 entries for memory slot
  * @kvm:	The KVM pointer
@@ -1420,8 +1464,12 @@ static void kvm_mmu_wp_memory_region(struct kvm *kvm, int slot)
 	end = (memslot->base_gfn + memslot->npages) << PAGE_SHIFT;
 
 	write_lock(&kvm->mmu_lock);
-	kvm_stage2_wp_range(&kvm->arch.mmu, start, end);
-	kvm_nested_s2_wp(kvm);
+	if (is_pvm_mode())
+		pvm_wp_all(kvm);
+	else {
+		kvm_stage2_wp_range(&kvm->arch.mmu, start, end);
+		kvm_nested_s2_wp(kvm);
+	}
 	write_unlock(&kvm->mmu_lock);
 	kvm_flush_remote_tlbs_memslot(kvm, memslot);
 }
@@ -1474,6 +1522,9 @@ void kvm_arch_mmu_enable_log_dirty_pt_masked(struct kvm *kvm,
 	phys_addr_t end = (base_gfn + __fls(mask) + 1) << PAGE_SHIFT;
 
 	lockdep_assert_held_write(&kvm->mmu_lock);
+
+	if (is_pvm_mode())
+		return;
 
 	kvm_stage2_wp_range(&kvm->arch.mmu, start, end);
 

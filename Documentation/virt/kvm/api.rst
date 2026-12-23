@@ -385,6 +385,11 @@ The bits in the dirty bitmap are cleared before the ioctl returns, unless
 KVM_CAP_MANUAL_DIRTY_LOG_PROTECT2 is enabled.  For more information,
 see the description of the capability.
 
+Arm64 PVM supports dirty bitmap snapshots with the vCPUs and all other guest
+memory writers paused. Userspace must pause them before retrieving the bitmap
+and keep them paused while saving the guest memory. Dirty ring and manual dirty
+log protection are unavailable in this mode.
+
 Note that the Xen shared_info page, if configured, shall always be assumed
 to be dirty. KVM will not explicitly mark it such.
 

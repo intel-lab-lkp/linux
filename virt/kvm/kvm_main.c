@@ -2324,6 +2324,8 @@ static int kvm_get_dirty_log_protect(struct kvm *kvm, struct kvm_dirty_log *log)
 			kvm_arch_mmu_enable_log_dirty_pt_masked(kvm, memslot,
 								offset, mask);
 		}
+		if (flush)
+			kvm_arch_finish_dirty_log(kvm, memslot);
 		KVM_MMU_UNLOCK(kvm);
 	}
 
@@ -2442,6 +2444,8 @@ static int kvm_clear_dirty_log_protect(struct kvm *kvm,
 								offset, mask);
 		}
 	}
+	if (flush)
+		kvm_arch_finish_dirty_log(kvm, memslot);
 	KVM_MMU_UNLOCK(kvm);
 
 	if (flush)
