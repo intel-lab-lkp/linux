@@ -675,6 +675,9 @@ static inline bool esr_abt_is_write_fault(unsigned long esr)
 
 static inline bool kvm_is_write_fault(struct kvm_vcpu *vcpu)
 {
+	if (is_pvm_mode() && esr_dabt_is_cm(kvm_vcpu_get_esr(vcpu)))
+		return false;
+
 	return esr_abt_is_write_fault(kvm_vcpu_get_esr(vcpu));
 }
 

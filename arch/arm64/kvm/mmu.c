@@ -1320,6 +1320,18 @@ int topup_hyp_memcache(struct kvm_hyp_memcache *mc, unsigned long min_pages)
 				    kvm_host_pa, mc);
 }
 
+static unsigned int mapping_cache_min_pages(struct kvm_s2_mmu *mmu)
+{
+	/*
+	 * PVM walks a stage-1 shadow. Its start level can differ from
+	 * the stage-2 level encoded in VTCR. The root already exists.
+	 */
+	if (is_pvm_mode())
+		return KVM_PGTABLE_LAST_LEVEL - mmu->pgt->start_level;
+
+	return kvm_mmu_cache_min_pages(mmu);
+}
+
 /**
  * kvm_phys_addr_ioremap - map a device range to guest IPA
  *
@@ -1484,6 +1496,9 @@ struct kvm_s2_fault_desc {
 	struct kvm_vcpu		*vcpu;
 	phys_addr_t		fault_ipa;
 	struct kvm_s2_trans	*nested;
+	const struct kvm_s1_trans *s1;
+	unsigned long		shadow_seq;
+	unsigned long		walk_seq;
 	struct kvm_memory_slot	*memslot;
 	unsigned long		hva;
 	unsigned long		esr;
@@ -1694,7 +1709,7 @@ static void *get_mmu_memcache(struct kvm_vcpu *vcpu)
 
 static int topup_mmu_memcache(struct kvm_s2_mmu *mmu, void *memcache)
 {
-	int min_pages = kvm_mmu_cache_min_pages(mmu);
+	int min_pages = mapping_cache_min_pages(mmu);
 
 	if (!is_protected_kvm_enabled())
 		return kvm_mmu_topup_memory_cache(memcache, min_pages);
@@ -1742,11 +1757,15 @@ static bool kvm_s2_fault_is_perm(const struct kvm_s2_fault_desc *s2fd)
 
 static bool kvm_s2_fault_is_exec(const struct kvm_s2_fault_desc *s2fd)
 {
-	return esr_abt_is_exec_fault(s2fd->esr);
+	return is_pvm_mode() ? esr_trap_is_iabt(s2fd->esr) :
+			       esr_abt_is_exec_fault(s2fd->esr);
 }
 
 static bool kvm_s2_fault_is_write(const struct kvm_s2_fault_desc *s2fd)
 {
+	if (is_pvm_mode() && esr_dabt_is_cm(s2fd->esr))
+		return false;
+
 	return esr_abt_is_write_fault(s2fd->esr);
 }
 
@@ -1955,7 +1974,7 @@ static short kvm_s2_resolve_vma_size(const struct kvm_s2_fault_desc *s2fd,
 {
 	short vma_shift;
 
-	if (memslot_is_logging(s2fd->memslot)) {
+	if (is_pvm_mode() || memslot_is_logging(s2fd->memslot)) {
 		s2vi->max_map_size = PAGE_SIZE;
 		vma_shift = PAGE_SHIFT;
 	} else {
@@ -2063,6 +2082,8 @@ static gfn_t get_canonical_gfn(const struct kvm_s2_fault_desc *s2fd,
 {
 	phys_addr_t ipa;
 
+	if (s2fd->s1)
+		return s2fd->s1->output >> PAGE_SHIFT;
 	if (!s2fd->nested)
 		return s2vi->gfn;
 
@@ -2283,6 +2304,130 @@ out_unlock:
 	return ret;
 }
 
+static bool pvm_s1_global(const struct kvm_s1_trans *s1)
+{
+	return !(s1->desc & PTE_NG);
+}
+
+static int adjust_shadow_s1_prots(struct kvm_vcpu *vcpu,
+				  const struct kvm_s1_trans *result,
+				  enum kvm_pgtable_prot *prot)
+{
+	enum kvm_pgtable_prot adjusted = 0;
+	enum pvm_s1_attr type;
+	bool device;
+
+	/*
+	 * Project only attributes representable by the host's fixed
+	 * MAIR.  The walker denies the leaves that fail this test, so
+	 * reaching this point with one is a bug.
+	 */
+	type = pvm_s1_attr_type(ctxt_sys_reg(&vcpu->arch.ctxt, MAIR_EL1),
+				result->desc);
+	if (type == PVM_S1_ATTR_UNSUPPORTED)
+		return -EOPNOTSUPP;
+	device = type == PVM_S1_ATTR_DEVICE;
+
+	if (*prot & KVM_PGTABLE_PROT_R) {
+		if (result->pr || result->ur)
+			adjusted |= KVM_PGTABLE_PROT_R;
+	}
+	if (*prot & KVM_PGTABLE_PROT_W) {
+		if (result->pw || result->uw)
+			adjusted |= KVM_PGTABLE_PROT_W;
+	}
+	if (device || (*prot & KVM_PGTABLE_PROT_DEVICE))
+		adjusted |= KVM_PGTABLE_PROT_DEVICE;
+	else if (type == PVM_S1_ATTR_NORMAL_NC ||
+		 (*prot & KVM_PGTABLE_PROT_NORMAL_NC))
+		adjusted |= KVM_PGTABLE_PROT_NORMAL_NC;
+	if ((*prot & KVM_PGTABLE_PROT_X) &&
+	    !(adjusted & KVM_PGTABLE_PROT_DEVICE)) {
+		if (result->px || result->ux)
+			adjusted |= KVM_PGTABLE_PROT_X;
+	}
+	if (result->af)
+		adjusted |= KVM_PGTABLE_PROT_AF;
+
+	*prot = adjusted;
+	return 0;
+}
+
+/* Map one physical-EL0 stage-1 shadow leaf using the upstream PFN helpers. */
+static int pvm_vm_mem_abort(const struct kvm_s2_fault_desc *s2fd)
+{
+	struct kvm_vcpu *vcpu = s2fd->vcpu;
+	struct kvm *kvm = vcpu->kvm;
+	struct kvm_s2_fault_vma_info s2vi = {};
+	struct kvm_pgtable *pgt = s2fd->mmu->pgt;
+	void *memcache = get_mmu_memcache(vcpu);
+	enum kvm_pgtable_prot prot;
+	u64 addr = s2fd->fault_ipa & PAGE_MASK;
+	bool perm_fault = kvm_s2_fault_is_perm(s2fd);
+	bool tlb_flushed = false;
+	gfn_t gfn;
+	int ret;
+
+	/* A permission fault may also need an entry after conservative recovery. */
+	ret = topup_mmu_memcache(s2fd->mmu, memcache);
+	if (ret)
+		return ret;
+
+	ret = kvm_s2_fault_pin_pfn(s2fd, &s2vi);
+	if (ret == -EHWPOISON) {
+		kvm_send_hwpoison_signal(s2fd->hva, PAGE_SHIFT);
+		return 0;
+	}
+	if (ret != 1)
+		return ret;
+
+	ret = kvm_s2_fault_compute_prot(s2fd, &s2vi, &prot);
+	if (ret) {
+		kvm_release_page_unused(s2vi.page);
+		return ret;
+	}
+	gfn = get_canonical_gfn(s2fd, &s2vi);
+
+	read_lock(&kvm->mmu_lock);
+	ret = -EAGAIN;
+	if (mmu_invalidate_retry(kvm, s2vi.mmu_seq))
+		goto out_unlock;
+	if (s2fd->s1 && (mmu_invalidate_retry(kvm, s2fd->walk_seq) ||
+			kvm->arch.invalidating ||
+			kvm->arch.invalidate_seq != s2fd->shadow_seq))
+		goto out_unlock;
+
+	if (s2fd->s1) {
+		ret = adjust_shadow_s1_prots(vcpu, s2fd->s1, &prot);
+		if (ret)
+			goto out_unlock;
+	}
+
+	if (perm_fault) {
+		ret = kvm_pgtable_stage2_relax_perms(pgt, addr, prot,
+						   KVM_PGTABLE_WALK_SHARED);
+		tlb_flushed = !ret;
+	} else {
+		ret = kvm_pgtable_stage2_map(pgt, addr, PAGE_SIZE,
+					   __pfn_to_phys(s2vi.pfn), prot,
+					   memcache, KVM_PGTABLE_WALK_SHARED);
+	}
+
+	if (s2fd->s1 && kvm_pvm_is_kernel_va(addr) && !ret)
+		kvm_pvm_set_kern_pgd(vcpu->arch.skern_mmu,
+				     READ_ONCE(pgt->pgd[PTRS_PER_PGD - 1]));
+	if ((!ret || ret == -EAGAIN) &&
+	    (!tlb_flushed || (s2fd->s1 && kvm_pvm_is_kernel_va(addr))))
+		kvm_call_hyp(__kvm_tlb_flush_vmid, s2fd->mmu);
+out_unlock:
+	kvm_release_faultin_page(kvm, s2vi.page, !!ret, prot & KVM_PGTABLE_PROT_W);
+	read_unlock(&kvm->mmu_lock);
+	if (!ret && (prot & KVM_PGTABLE_PROT_W))
+		mark_page_dirty_in_slot(kvm, s2fd->memslot, gfn);
+
+	return ret == -EAGAIN ? 0 : ret;
+}
+
 static int user_mem_abort(const struct kvm_s2_fault_desc *s2fd,
 			  struct kvm_s2_fault_result *result)
 {
@@ -2445,6 +2590,131 @@ int kvm_handle_guest_sea(struct kvm_vcpu *vcpu)
  * space. The distinction is based on the IPA causing the fault and whether this
  * memory region has been registered as standard RAM by user space.
  */
+static int pvm_handle_guest_abort(struct kvm_vcpu *vcpu)
+{
+	struct kvm *kvm = vcpu->kvm;
+	struct kvm_s1_trans trans = {};
+	struct kvm_s2_fault_desc s2fd = {
+		.vcpu = vcpu,
+		.esr = kvm_vcpu_get_esr(vcpu),
+		.mmu = &kvm->arch.mmu,
+	};
+	u64 va = kvm_vcpu_get_hfar(vcpu), ipa = va;
+	u32 fsc_type = s2fd.esr & ESR_ELx_FSC_TYPE;
+	bool writable, write_fault = kvm_is_write_fault(vcpu);
+	bool enabled = kvm_pvm_vcpu_mmu_enabled(vcpu);
+	gfn_t gfn;
+	int idx, ret;
+
+	if (ESR_ELx_EC(s2fd.esr) == ESR_ELx_EC_DABT_LOW &&
+	    (s2fd.esr & ESR_ELx_FSC) == PVM_FSC_ALIGN)
+		return kvm_pvm_inject_s1_fault(vcpu, PVM_FSC_ALIGN);
+
+	if (fsc_type != ESR_ELx_FSC_FAULT && fsc_type != ESR_ELx_FSC_PERM &&
+	    fsc_type != ESR_ELx_FSC_ACCESS && fsc_type != 0)
+		return -EFAULT;
+	if (fsc_type == 0 && !enabled)
+		return kvm_pvm_inject_s1_fault(vcpu, s2fd.esr & ESR_ELx_FSC);
+
+	idx = srcu_read_lock(&kvm->srcu);
+	if (enabled) {
+		s2fd.shadow_seq = READ_ONCE(kvm->arch.invalidate_seq);
+		ret = kvm_pvm_vcpu_select_mmu(vcpu, true);
+		if (ret) {
+			if (ret == -EAGAIN)
+				ret = 1;
+			goto out;
+		}
+		s2fd.walk_seq = READ_ONCE(kvm->mmu_invalidate_seq);
+		/* Sample the sequence before reading any guest table entries. */
+		smp_rmb();
+		ret = kvm_pvm_walk_shadow_s1(vcpu, va, &trans);
+		read_lock(&kvm->mmu_lock);
+		if (ret == -EAGAIN || mmu_invalidate_retry(kvm, s2fd.walk_seq) ||
+		    kvm->arch.invalidating ||
+		    kvm->arch.invalidate_seq != s2fd.shadow_seq) {
+			ret = 1;
+		} else if (ret || kvm_pvm_s1_access_denied(vcpu, &trans)) {
+			ret = kvm_pvm_inject_s1_fault(vcpu, trans.esr & ESR_ELx_FSC);
+		} else if (!kvm_pvm_shadow_s1_supported(va)) {
+			/* A legal guest translation outside the supported shadow VA. */
+			ret = -EOPNOTSUPP;
+		}
+		read_unlock(&kvm->mmu_lock);
+		if (ret)
+			goto out;
+		ipa = trans.output;
+		s2fd.s1 = &trans;
+		s2fd.mmu = kvm_pvm_is_kernel_va(va) ?
+			&vcpu->arch.skern_mmu->mmu :
+			&vcpu->arch.suser_mmu->mmu;
+	}
+	s2fd.fault_ipa = enabled ? kvm_pvm_shadow_s1_addr(va) : va;
+	/*
+	 * The lack of a memslot only signifies MMIO within the VM's IPA
+	 * space. Outside it, report the fault using the original guest VA.
+	 */
+	if (ipa >= BIT_ULL(min_t(u32, get_kvm_ipa_limit(), PVM_GUEST_S1_MAX_VA_BITS))) {
+		ret = kvm_pvm_inject_s1_fault(vcpu, 0);
+		goto out;
+	}
+	if (ipa >= min_t(u64, kvm_phys_size(&kvm->arch.mmu), PVM_SHADOW_S1_KERNEL_BASE)) {
+		ret = kvm_inject_sea(vcpu, esr_trap_is_iabt(s2fd.esr), va);
+		goto out;
+	}
+
+	gfn = ipa >> PAGE_SHIFT;
+	s2fd.memslot = gfn_to_memslot(kvm, gfn);
+	if (s2fd.memslot && (s2fd.memslot->flags & KVM_MEMSLOT_INVALID)) {
+		ret = 1;
+		goto out;
+	}
+
+	s2fd.hva = gfn_to_hva_memslot_prot(s2fd.memslot, gfn, &writable);
+	if (kvm_is_error_hva(s2fd.hva) || (write_fault && !writable)) {
+		if (esr_trap_is_iabt(s2fd.esr))
+			ret = kvm_inject_sea_iabt(vcpu, va);
+		else if (kvm_is_error_hva(s2fd.hva) && esr_dabt_is_cm(s2fd.esr)) {
+			kvm_incr_pc(vcpu);
+			ret = 1;
+		} else {
+			ret = io_mem_abort(vcpu, ipa);
+		}
+		goto out;
+	}
+
+	/*
+	 * Never fill or relax an nG translation in a shared kernel root.
+	 * The vCPU pin keeps the root type stable until we replace it.
+	 */
+	if (s2fd.s1 && kvm_pvm_is_kernel_va(va) &&
+	    vcpu->arch.skern_mmu->global_only && !pvm_s1_global(s2fd.s1)) {
+		ret = kvm_pvm_select_private_kernel(vcpu, s2fd.shadow_seq,
+						    s2fd.walk_seq);
+		if (!ret || ret == -EAGAIN)
+			ret = 1;
+		goto out;
+	}
+
+	if (fsc_type == ESR_ELx_FSC_ACCESS) {
+		read_lock(&kvm->mmu_lock);
+		if (!enabled || (!mmu_invalidate_retry(kvm, s2fd.walk_seq) &&
+				 !kvm->arch.invalidating &&
+				 kvm->arch.invalidate_seq == s2fd.shadow_seq))
+			kvm_pgtable_stage2_mkyoung(s2fd.mmu->pgt, s2fd.fault_ipa,
+						 KVM_PGTABLE_WALK_SHARED);
+		read_unlock(&kvm->mmu_lock);
+		ret = 1;
+		goto out;
+	}
+	ret = kvm->arch.vm_s2_ops->vm_mem_abort(&s2fd);
+	if (!ret)
+		ret = 1;
+out:
+	srcu_read_unlock(&kvm->srcu, idx);
+	return ret;
+}
+
 int kvm_handle_guest_abort(struct kvm_vcpu *vcpu)
 {
 	struct kvm_s2_trans nested_trans, *nested = NULL;
@@ -2458,6 +2728,9 @@ int kvm_handle_guest_abort(struct kvm_vcpu *vcpu)
 	bool is_iabt, write_fault, writable;
 	gfn_t gfn;
 	int ret, idx;
+
+	if (is_pvm_mode())
+		return pvm_handle_guest_abort(vcpu);
 
 	if (esr_abt_is_sea(esr))
 		return kvm_handle_guest_sea(vcpu);
@@ -3190,11 +3463,21 @@ static const struct kvm_vm_s2_ops kvm_default_vm_s2_ops = {
 	.vm_mem_abort			= kvm_vm_mem_abort,
 };
 
+static const struct kvm_vm_s2_ops pvm_vm_s2_ops = {
+	.vm_flush_remote_tlbs		= kvm_vm_flush_remote_tlbs,
+	.vm_flush_remote_tlbs_range	= kvm_vm_flush_remote_tlbs_range,
+	.vm_age_gfn			= kvm_vm_age_gfn,
+	.vm_test_age_gfn		= kvm_vm_test_age_gfn,
+	.vm_stage2_unmap_range		= kvm_vm_stage2_unmap_range,
+	.vm_mem_abort			= pvm_vm_mem_abort,
+};
+
 #define KVM_VM_S2_OPS(flavor, ops)		\
 		[(flavor)] = &(ops)
 
 static const struct kvm_vm_s2_ops *arm64_vm_s2_ops[] = {
 	KVM_VM_S2_OPS(VM_VHE, kvm_default_vm_s2_ops),
+	KVM_VM_S2_OPS(VM_PVM, pvm_vm_s2_ops),
 	KVM_VM_S2_OPS(VM_NVHE, kvm_default_vm_s2_ops),
 	KVM_VM_S2_OPS(VM_PKVM, pkvm_vm_s2_ops),
 	KVM_VM_S2_OPS(VM_PROTECTED_PKVM, protected_pkvm_vm_s2_ops),

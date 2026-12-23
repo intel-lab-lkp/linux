@@ -105,6 +105,13 @@ u64 kvm_pvm_shadow_s1_addr(u64 va)
 	return va & PVM_SHADOW_S1_ADDR_MASK;
 }
 
+/* Called only after the guest walk validated canonicality and TBI. */
+bool kvm_pvm_shadow_s1_supported(u64 va)
+{
+	return (va & BIT_ULL(55)) ||
+	       kvm_pvm_shadow_s1_addr(va) < BIT_ULL(PVM_SHADOW_S1_USER_MAX_VA_BITS);
+}
+
 bool kvm_pvm_is_kernel_va(u64 va)
 {
 	return (va & BIT_ULL(55)) ||
@@ -528,6 +535,38 @@ int kvm_pvm_vcpu_select_mmu(struct kvm_vcpu *vcpu, bool may_block)
 		pvm_put_mmu(vcpu->arch.skern_mmu);
 	vcpu->arch.suser_mmu = user;
 	vcpu->arch.skern_mmu = kernel;
+out:
+	write_unlock(&kvm->mmu_lock);
+	return ret;
+}
+
+/*
+ * Other vCPUs may still be using the shared root under different ASIDs.
+ * Leave it intact and switch only the faulting vCPU. The caller retries
+ * the fault without carrying the old walk over to the new root.
+ */
+int kvm_pvm_select_private_kernel(struct kvm_vcpu *vcpu, unsigned long shadow_seq,
+				  unsigned long walk_seq)
+{
+	struct kvm *kvm = vcpu->kvm;
+	struct kvm_pvm_mmu *old = vcpu->arch.skern_mmu;
+	struct kvm_pvm_mmu *new;
+	int ret = -EAGAIN;
+
+	write_lock(&kvm->mmu_lock);
+	if (kvm->arch.invalidating || kvm->arch.invalidate_seq != shadow_seq ||
+	    mmu_invalidate_retry(kvm, walk_seq) || !old->used)
+		goto out;
+
+	new = pvm_get_mmu(vcpu, PVM_KERNEL_PRIVATE, true);
+	if (IS_ERR(new)) {
+		ret = PTR_ERR(new);
+		goto out;
+	}
+
+	vcpu->arch.skern_mmu = new;
+	pvm_put_mmu(old);
+	ret = 0;
 out:
 	write_unlock(&kvm->mmu_lock);
 	return ret;

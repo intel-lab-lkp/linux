@@ -48,6 +48,8 @@ static inline enum pvm_s1_attr pvm_s1_attr_type(u64 mair, u64 desc)
 	return PVM_S1_ATTR_UNSUPPORTED;
 }
 
+#define PVM_FSC_ALIGN	0x21
+
 struct kvm_s1_trans {
 	phys_addr_t output;
 	u64 desc;
@@ -102,11 +104,24 @@ int kvm_pvm_init_vcpu_mmu(struct kvm_vcpu *vcpu);
 void kvm_pvm_destroy_mmu(struct kvm *kvm);
 void kvm_pvm_unmap_all(struct kvm *kvm, bool may_block);
 int kvm_pvm_vcpu_select_mmu(struct kvm_vcpu *vcpu, bool may_block);
+int kvm_pvm_select_private_kernel(struct kvm_vcpu *vcpu, unsigned long shadow_seq,
+				  unsigned long walk_seq);
 void kvm_pvm_vcpu_put_mmu(struct kvm_vcpu *vcpu);
 bool kvm_pvm_vcpu_mmu_enabled(struct kvm_vcpu *vcpu);
 int kvm_pvm_read_guest_page(struct kvm *kvm, u64 ipa, void *data, size_t len);
 int kvm_pvm_walk_shadow_s1(struct kvm_vcpu *vcpu, u64 va,
 			   struct kvm_s1_trans *result);
+bool kvm_pvm_s1_access_denied(struct kvm_vcpu *vcpu,
+			      struct kvm_s1_trans *result);
+int kvm_pvm_inject_s1_fault(struct kvm_vcpu *vcpu, u32 fsc);
+/*
+ * Decode guest TTBR0 widths through 48 bits, including Linux's early idmap.
+ * The hardware TTBR0 shadow covers only the low 47 bits. CPU accesses to a
+ * valid translation above that limit return -EOPNOTSUPP, never a masked alias
+ * or a fabricated guest S1 fault. AT and emulated CMOs use the full guest walk
+ * without installing a shadow mapping and therefore retain guest semantics.
+ */
+bool kvm_pvm_shadow_s1_supported(u64 va);
 u64 kvm_pvm_shadow_s1_addr(u64 va);
 bool kvm_pvm_is_kernel_va(u64 va);
 void kvm_pvm_set_kern_pgd(struct kvm_pvm_mmu *mmu, u64 pte);
