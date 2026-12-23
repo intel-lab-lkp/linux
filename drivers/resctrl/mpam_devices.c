@@ -158,6 +158,7 @@ static DEFINE_MUTEX(mpam_cpuhp_state_lock);
  * Generating traffic outside this range will result in screaming interrupts.
  */
 u16 mpam_partid_max;
+u16 mpam_policy_partid_max;
 u8 mpam_pmg_max;
 static bool partid_max_init, partid_max_published;
 static DEFINE_SPINLOCK(partid_max_lock);
@@ -285,6 +286,14 @@ static void mpam_assert_partid_sizes_fixed(void)
 {
 	if (!mpam_disable_reason)
 		WARN_ON_ONCE(!partid_max_published);
+}
+
+static u16 mpam_component_cfg_max(struct mpam_component *comp)
+{
+	if (!comp->partid_scope || comp->partid_scope->scope_nr_intpartids > 1)
+		return mpam_partid_max;
+
+	return mpam_policy_partid_max;
 }
 
 static int __mpam_read_reg(struct mpam_msc *msc, u16 reg, u32 *res)
@@ -469,14 +478,16 @@ int mpam_register_requestor(u16 partid_max, u8 pmg_max)
 	guard(spinlock)(&partid_max_lock);
 	if (!partid_max_init) {
 		mpam_partid_max = partid_max;
+		mpam_policy_partid_max = partid_max;
 		mpam_pmg_max = pmg_max;
 		partid_max_init = true;
 	} else if (!partid_max_published) {
 		mpam_partid_max = min(mpam_partid_max, partid_max);
+		mpam_policy_partid_max = min(mpam_policy_partid_max, partid_max);
 		mpam_pmg_max = min(mpam_pmg_max, pmg_max);
 	} else {
 		/* New requestors can't lower the values */
-		if (partid_max < mpam_partid_max || pmg_max < mpam_pmg_max)
+		if (partid_max < mpam_policy_partid_max || pmg_max < mpam_pmg_max)
 			return -EBUSY;
 	}
 
@@ -2121,7 +2132,7 @@ static int mpam_reset_ris(void *arg)
 		return 0;
 
 	spin_lock(&partid_max_lock);
-	partid_max = mpam_partid_max;
+	partid_max = mpam_component_cfg_max(ris->vmsc->comp);
 	spin_unlock(&partid_max_lock);
 	for (u32 partid = 0; partid <= partid_max; partid++) {
 		ret = mpam_reprogram_ris_partid(ris, partid, &reset_cfg);
@@ -2189,6 +2200,8 @@ static void mpam_reprogram_msc(struct mpam_msc *msc)
 	mutex_lock(&msc->cfg_lock);
 	list_for_each_entry_srcu(ris, &msc->ris, msc_list,
 				 srcu_read_lock_held(&mpam_srcu)) {
+		u16 partid_max = mpam_component_cfg_max(ris->vmsc->comp);
+
 		if (!mpam_is_enabled() && !ris->in_reset_state) {
 			mpam_touch_msc(msc, &mpam_reset_ris, ris);
 			ris->in_reset_state = true;
@@ -2198,7 +2211,7 @@ static void mpam_reprogram_msc(struct mpam_msc *msc)
 		arg.comp = ris->vmsc->comp;
 		arg.ris = ris;
 		reset = true;
-		for (u32 partid = 0; partid <= mpam_partid_max; partid++) {
+		for (u32 partid = 0; partid <= partid_max; partid++) {
 			cfg = &ris->vmsc->comp->cfg[partid];
 			if (!bitmap_empty(cfg->features, MPAM_FEATURE_LAST))
 				reset = false;
@@ -2949,6 +2962,35 @@ static void mpam_build_partid_scopes(struct list_head *classes,
 				comp->scope_nr_intpartids = 0;
 }
 
+static u16 mpam_limit_policy_partids(struct list_head *mscs, u16 legacy_max)
+{
+	struct mpam_msc_ris *ris;
+	struct mpam_msc *msc;
+	u16 max = U16_MAX;
+	bool capable = false;
+
+	lockdep_assert_held(&mpam_list_lock);
+	list_for_each_entry(msc, mscs, all_msc_list) {
+		max = min(max, msc->partid_max);
+		list_for_each_entry(ris, &msc->ris, msc_list) {
+			struct mpam_component *scope = ris->vmsc->comp->partid_scope;
+
+			if (!FIELD_GET(MPAMF_IDR_HAS_PARTID_NRW, ris->idr))
+				continue;
+
+			/* The firmware-described RIS could not be configured. */
+			if (!ris->nr_intpartids)
+				return legacy_max;
+			if (scope->scope_nr_intpartids > 1)
+				capable = true;
+			else
+				max = min_t(u16, max, ris->nr_intpartids - 1);
+		}
+	}
+
+	return capable ? max : legacy_max;
+}
+
 static char *mpam_errcode_names[16] = {
 	[MPAM_ERRCODE_NONE]			= "No error",
 	[MPAM_ERRCODE_PARTID_SEL_RANGE]		= "PARTID_SEL_Range",
@@ -3190,7 +3232,7 @@ static void mpam_reset_component_cfg(struct mpam_component *comp)
 	if (!comp->cfg)
 		return;
 
-	for (i = 0; i <= mpam_partid_max; i++) {
+	for (i = 0; i <= mpam_component_cfg_max(comp); i++) {
 		comp->cfg[i] = (struct mpam_config) {};
 		if (cprops->cpbm_wd)
 			comp->cfg[i].cpbm = GENMASK(cprops->cpbm_wd - 1, 0);
@@ -3210,7 +3252,7 @@ static int __allocate_component_cfg(struct mpam_component *comp)
 	if (comp->cfg)
 		return 0;
 
-	comp->cfg = kvzalloc_objs(*comp->cfg, mpam_partid_max + 1);
+	comp->cfg = kvzalloc_objs(*comp->cfg, mpam_component_cfg_max(comp) + 1);
 	if (!comp->cfg)
 		return -ENOMEM;
 
@@ -3274,15 +3316,8 @@ static int mpam_allocate_config(void)
 
 static void mpam_enable_once(struct work_struct *work)
 {
+	u16 policy_limit;
 	int err;
-
-	/*
-	 * Once the cpuhp callbacks have been changed, mpam_partid_max can no
-	 * longer change.
-	 */
-	spin_lock(&partid_max_lock);
-	partid_max_published = true;
-	spin_unlock(&partid_max_lock);
 
 	/*
 	 * If all the MSC have been probed, enabling the IRQs happens next.
@@ -3294,6 +3329,13 @@ static void mpam_enable_once(struct work_struct *work)
 	do {
 		mpam_enable_merge_features(&mpam_classes);
 		mpam_build_partid_scopes(&mpam_classes, &mpam_all_msc);
+
+		policy_limit = mpam_limit_policy_partids(&mpam_all_msc,
+							 READ_ONCE(mpam_partid_max));
+		spin_lock(&partid_max_lock);
+		mpam_policy_partid_max = min(mpam_policy_partid_max, policy_limit);
+		partid_max_published = true;
+		spin_unlock(&partid_max_lock);
 
 		err = mpam_register_irqs();
 		if (err) {

@@ -510,6 +510,7 @@ extern struct list_head mpam_classes;
 
 /* System wide partid/pmg values */
 extern u16 mpam_partid_max;
+extern u16 mpam_policy_partid_max;
 extern u8 mpam_pmg_max;
 
 void mpam_disable(struct work_struct *work);
