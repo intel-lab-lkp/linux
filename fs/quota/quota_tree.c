@@ -741,8 +741,10 @@ int qtree_read_dquot(struct qtree_mem_dqinfo *info, struct dquot *dquot)
 					    from_kqid(&init_user_ns,
 						      dquot->dq_id));
 			dquot->dq_off = 0;
+			spin_lock(&dquot->dq_dqb_lock);
 			set_bit(DQ_FAKE_B, &dquot->dq_flags);
 			memset(&dquot->dq_dqb, 0, sizeof(struct mem_dqblk));
+			spin_unlock(&dquot->dq_dqb_lock);
 			ret = offset;
 			goto out;
 		}
@@ -758,8 +760,10 @@ int qtree_read_dquot(struct qtree_mem_dqinfo *info, struct dquot *dquot)
 			ret = -EIO;
 		quota_error(sb, "Error while reading quota structure for id %u",
 			    from_kqid(&init_user_ns, dquot->dq_id));
+		spin_lock(&dquot->dq_dqb_lock);
 		set_bit(DQ_FAKE_B, &dquot->dq_flags);
 		memset(&dquot->dq_dqb, 0, sizeof(struct mem_dqblk));
+		spin_unlock(&dquot->dq_dqb_lock);
 		kfree(ddquot);
 		goto out;
 	}
