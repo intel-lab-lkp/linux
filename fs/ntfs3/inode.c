@@ -1101,16 +1101,19 @@ static int ntfs_iomap_end(struct inode *inode, loff_t pos, loff_t length,
 			struct ATTRIB *attr;
 			struct mft_inode *mi;
 
+			ni_lock(ni);
 			attr = ni_find_attr(ni, NULL, NULL, ATTR_DATA,
 					    ni->file.ads.name, ni->file.ads.len,
 					    NULL, &mi);
 			if (!attr || attr->non_res) {
+				ni_unlock(ni);
 				err = -EINVAL;
 				goto out;
 			}
 
 			data_size = le32_to_cpu(attr->res.data_size);
 			if (!(pos < data_size && endbyte <= data_size)) {
+				ni_unlock(ni);
 				err = -EINVAL;
 				goto out;
 			}
@@ -1120,6 +1123,9 @@ static int ntfs_iomap_end(struct inode *inode, loff_t pos, loff_t length,
 			       iomap_inline_data(iomap, pos), written);
 			mi->dirty = true;
 			ni->i_valid = data_size;
+			ni_unlock(ni);
+			/* iomap did it before the copy, fsync() may have cleared it. */
+			mark_inode_dirty(inode);
 		} else if (ni->i_valid < endbyte) {
 			ni->i_valid = endbyte;
 			mark_inode_dirty(inode);
