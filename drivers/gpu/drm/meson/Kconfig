@@ -27,3 +27,22 @@ config DRM_MESON_DW_MIPI_DSI
 	default y if DRM_MESON
 	select DRM_DW_MIPI_DSI
 	select GENERIC_PHY_MIPI_DPHY
+
+config DRM_MESON_IVCS_HDMI
+	tristate "Amlogic IVCS HDMI 2.x Controller support"
+	depends on DRM_MESON
+	default y if DRM_MESON
+	select DRM_DISPLAY_HDMI_HELPER
+	select DRM_DISPLAY_HDMI_STATE_HELPER
+	select DRM_DISPLAY_HELPER
+	select REGMAP_MMIO
+	select SND_SOC_HDMI_CODEC if SND_SOC
+	help
+	  Select Y here if you want to enable support for the Amlogic IVCS
+	  HDMI 2.x controller. This driver provides HDMI output support for
+	  Amlogic SoCs that integrate the IVCS HDMI IP block.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called meson_ivcs_hdmi.
+
+	  If unsure, select N.
