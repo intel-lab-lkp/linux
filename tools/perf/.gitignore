@@ -38,6 +38,10 @@ util/intel-pt-decoder/inat-tables.c
 arch/*/include/generated/
 trace/beauty/generated/
 pmu-events/gen/
+# Legacy generated JSON files left over from older in-tree builds
+pmu-events/arch/common/common/legacy-cache.json
+pmu-events/arch/**/extra-metrics.json
+pmu-events/arch/**/extra-metricgroups.json
 pmu-events/pmu-events.c
 pmu-events/pmu-events-string.c
 pmu-events/jevents-flags

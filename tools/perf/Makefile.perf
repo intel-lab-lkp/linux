@@ -1117,6 +1117,10 @@ pmu-events-clean:
 		$(OUTPUT)pmu-events/empty-pmu-events.log
 ifneq ($(realpath pmu-events/arch),$(realpath $(OUTPUT)pmu-events/arch))
 	$(Q)$(RM) -r $(OUTPUT)pmu-events/arch
+else
+	$(Q)$(RM) pmu-events/arch/common/common/legacy-cache.json
+	$(Q)find pmu-events/arch -name 'extra-metrics.json' -delete -o \
+		-name 'extra-metricgroups.json' -delete
 endif
 
 clean:: $(LIBAPI)-clean $(LIBBPF)-clean $(LIBSUBCMD)-clean $(LIBSYMBOL)-clean $(LIBPERF)-clean \
