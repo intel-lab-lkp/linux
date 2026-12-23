@@ -564,7 +564,7 @@ static noinline int crypto_aes_xts_crypt_nonlinear(struct skcipher_request *req,
 	u8 tmp[2 * AES_BLOCK_SIZE] __aligned(__alignof__(long));
 	unsigned int main_len = req->cryptlen;
 	unsigned int tail_len = main_len % AES_BLOCK_SIZE;
-	bool cont = false;
+	bool cont = !!(req->base.flags & CRYPTO_SKCIPHER_REQ_CONT);
 
 	if (unlikely(tail_len)) {
 		/*
@@ -592,13 +592,14 @@ static __maybe_unused int crypto_aes_xts_encrypt(struct skcipher_request *req)
 {
 	const struct aes_xts_key *key =
 		crypto_skcipher_ctx(crypto_skcipher_reqtfm(req));
+	bool cont = !!(req->base.flags & CRYPTO_SKCIPHER_REQ_CONT);
 
 	if (unlikely(req->cryptlen < AES_BLOCK_SIZE))
 		return -EINVAL;
 	if (likely(skcipher_request_is_linear_lowmem(req))) {
 		/* Fast path */
 		aes_xts_encrypt(sg_virt(req->dst), sg_virt(req->src),
-				req->cryptlen, req->iv, key, /* cont= */ false);
+				req->cryptlen, req->iv, key, cont);
 		sg_flush_dcache(req->dst, 0, req->cryptlen);
 		return 0;
 	}
@@ -609,13 +610,14 @@ static __maybe_unused int crypto_aes_xts_decrypt(struct skcipher_request *req)
 {
 	const struct aes_xts_key *key =
 		crypto_skcipher_ctx(crypto_skcipher_reqtfm(req));
+	bool cont = !!(req->base.flags & CRYPTO_SKCIPHER_REQ_CONT);
 
 	if (unlikely(req->cryptlen < AES_BLOCK_SIZE))
 		return -EINVAL;
 	if (likely(skcipher_request_is_linear_lowmem(req))) {
 		/* Fast path */
 		aes_xts_decrypt(sg_virt(req->dst), sg_virt(req->src),
-				req->cryptlen, req->iv, key, /* cont= */ false);
+				req->cryptlen, req->iv, key, cont);
 		sg_flush_dcache(req->dst, 0, req->cryptlen);
 		return 0;
 	}
