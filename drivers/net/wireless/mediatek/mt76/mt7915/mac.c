@@ -866,6 +866,30 @@ mt7915_mac_tx_free_done(struct mt7915_dev *dev,
 	}
 }
 
+/* mac80211 tells hostapd to drop a station that has gone away once enough
+ * frames in a row were lost. Feed it one status per station and event. It
+ * does not know which stations sleep (the firmware buffers for them), so
+ * leave out what a sleeping station did not acknowledge.
+ */
+static void
+mt7915_mac_report_ack(struct mt7915_dev *dev, struct ieee80211_sta *sta,
+		      struct mt76_wcid *wcid, bool acked)
+{
+	struct ieee80211_tx_info info = {};
+
+	if (!acked && test_bit(MT_WCID_FLAG_PS, &wcid->flags))
+		return;
+
+	info.status.rates[0].idx = -1;
+	if (acked)
+		info.flags |= IEEE80211_TX_STAT_ACK;
+
+	spin_lock_bh(&dev->mt76.rx_lock);
+	ieee80211_tx_status_noskb(mt76_phy_hw(&dev->mt76, wcid->phy_idx), sta,
+				  &info);
+	spin_unlock_bh(&dev->mt76.rx_lock);
+}
+
 static void
 mt7915_mac_tx_free(struct mt7915_dev *dev, void *data, int len)
 {
@@ -876,6 +900,7 @@ mt7915_mac_tx_free(struct mt7915_dev *dev, void *data, int len)
 	struct ieee80211_sta *sta = NULL;
 	struct mt76_wcid *wcid = NULL;
 	LIST_HEAD(free_list);
+	bool acked = false, lost = false;
 	void *end = data + len;
 	bool v3, wake = false;
 	u16 total, count = 0;
@@ -903,6 +928,11 @@ mt7915_mac_tx_free(struct mt7915_dev *dev, void *data, int len)
 			struct mt7915_sta *msta;
 			u16 idx;
 
+			if (sta && (acked || lost))
+				mt7915_mac_report_ack(dev, sta, wcid, acked);
+			acked = false;
+			lost = false;
+
 			idx = FIELD_GET(MT_TX_FREE_WLAN_ID, info);
 			wcid = mt76_wcid_ptr(dev, idx);
 			sta = wcid_to_sta(wcid);
@@ -915,18 +945,22 @@ mt7915_mac_tx_free(struct mt7915_dev *dev, void *data, int len)
 		}
 
 		if (!mtk_wed_device_active(&mdev->mmio.wed) && wcid) {
-			u32 tx_retries = 0, tx_failed = 0, count;
+			u32 tx_retries = 0, tx_failed = 0, count, stat;
 
 			if (v3 && (info & MT_TX_FREE_MPDU_HEADER_V3)) {
 				count = FIELD_GET(MT_TX_FREE_COUNT_V3, info);
+				stat = FIELD_GET(MT_TX_FREE_STAT_V3, info);
 				tx_retries = count ? count - 1 : 0;
-				tx_failed = tx_retries +
-					!!FIELD_GET(MT_TX_FREE_STAT_V3, info);
+				tx_failed = tx_retries + !!stat;
+				acked |= !stat;
+				lost |= !!stat;
 			} else if (!v3 && (info & MT_TX_FREE_MPDU_HEADER)) {
 				count = FIELD_GET(MT_TX_FREE_COUNT, info);
+				stat = FIELD_GET(MT_TX_FREE_STAT, info);
 				tx_retries = count ? count - 1 : 0;
-				tx_failed = tx_retries +
-					!!FIELD_GET(MT_TX_FREE_STAT, info);
+				tx_failed = tx_retries + !!stat;
+				acked |= !stat;
+				lost |= !!stat;
 			}
 			wcid->stats.tx_retries += tx_retries;
 			wcid->stats.tx_failed += tx_failed;
@@ -951,6 +985,9 @@ mt7915_mac_tx_free(struct mt7915_dev *dev, void *data, int len)
 			mt76_connac2_txwi_free(mdev, txwi, sta, &free_list);
 		}
 	}
+
+	if (sta && (acked || lost))
+		mt7915_mac_report_ack(dev, sta, wcid, acked);
 
 	mt7915_mac_tx_free_done(dev, &free_list, wake);
 }
