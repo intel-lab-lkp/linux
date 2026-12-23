@@ -3713,11 +3713,20 @@ static int f2fs_dquot_acquire(struct dquot *dquot, bool readonly)
 	struct f2fs_sb_info *sbi = F2FS_SB(dquot->dq_sb);
 	int ret;
 
+	/*
+	 * Writable open can reach quota acquisition without freeze
+	 * protection.  Take it before quota_sem and dq_lock so writing the
+	 * quota file cannot race with freezing.
+	 */
+	if (!readonly)
+		sb_start_intwrite(dquot->dq_sb);
 	f2fs_down_read(&sbi->quota_sem);
 	ret = dquot_acquire(dquot, readonly);
-	if (ret < 0)
+	if (ret < 0 && !readonly)
 		set_sbi_flag(sbi, SBI_QUOTA_NEED_REPAIR);
 	f2fs_up_read(&sbi->quota_sem);
+	if (!readonly)
+		sb_end_intwrite(dquot->dq_sb);
 	return ret;
 }
 
