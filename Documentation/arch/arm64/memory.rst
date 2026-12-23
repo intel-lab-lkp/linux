@@ -111,3 +111,5 @@ placement remain unchanged.
 
 This reservation applies to the configured kernel even if PVM is not selected
 at boot. Kernels built without CONFIG_KVM_PVM retain the ordinary layout.
+The PVM MMU still verifies that the reserved PGD entry is empty before
+creating a VM; a live host mapping must never be replaced by a guest root.

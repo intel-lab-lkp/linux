@@ -44,6 +44,7 @@
 #include <asm/ptdump.h>
 #include <asm/tlbflush.h>
 #include <asm/pgalloc.h>
+#include <asm/virt.h>
 #include <asm/kfence.h>
 
 #define NO_BLOCK_MAPPINGS	BIT(0)
@@ -1755,7 +1756,8 @@ static void free_empty_pud_table(p4d_t *p4dp, unsigned long addr,
 		free_empty_pmd_table(pudp, addr, next, floor, ceiling);
 	} while (addr = next, addr < end);
 
-	if (!pgtable_l4_enabled())
+	/* PVM shadow TTBR1 roots borrow the host's top-level PUD tables. */
+	if (!pgtable_l4_enabled() || is_pvm_mode())
 		return;
 
 	if (!pgtable_range_aligned(start, end, floor, ceiling, P4D_MASK))

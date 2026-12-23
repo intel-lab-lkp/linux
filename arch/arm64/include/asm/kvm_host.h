@@ -518,8 +518,18 @@ struct kvm_arch {
 	struct kvm_pvm_mmu **suser_mmus;
 	size_t suser_mmus_size;
 	size_t suser_mmus_next;
+	/*
+	 * Kernel contexts form a VM-wide pool. vCPUs with matching translation
+	 * regimes share a context; different regimes use independent roots.
+	 * Each vCPU pins the context matching its current guest controls.
+	 */
+	struct kvm_pvm_mmu **skern_mmus;
+	size_t skern_mmus_size;
+	size_t skern_mmus_next;
 	unsigned long invalidate_seq;
 	unsigned int invalidating;
+	phys_addr_t kern_pgd_phys;
+	struct page *kern_pgd_page;
 };
 
 struct kvm_vcpu_fault_info {
@@ -1042,6 +1052,7 @@ struct kvm_vcpu_arch {
 	/* PVM state */
 	struct kvm_pvm_mmu *suser_mmu;
 	struct rv_timer_cpu *rv_timer_cpu;
+	struct kvm_pvm_mmu *skern_mmu;
 	/* Opcode handed from hyp to host for the current UNKNOWN exit. */
 	u32 trapped_insn;
 	bool trapped_insn_valid;

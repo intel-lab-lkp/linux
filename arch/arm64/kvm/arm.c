@@ -277,6 +277,12 @@ int kvm_arch_init_vm(struct kvm *kvm, unsigned long type)
 	if (ret)
 		goto err_free_cpumask;
 
+	if (is_pvm_mode()) {
+		ret = kvm_pvm_init_mmu(kvm);
+		if (ret)
+			goto err_uninit_mmu;
+	}
+
 	ret = kvm_init_nested(kvm);
 	if (ret)
 		goto err_uninit_mmu;
@@ -305,6 +311,8 @@ int kvm_arch_init_vm(struct kvm *kvm, unsigned long type)
 	return 0;
 
 err_uninit_mmu:
+	if (is_pvm_mode())
+		kvm_pvm_destroy_mmu(kvm);
 	kvm_uninit_stage2_mmu(kvm);
 	kvm_destroy_nested(kvm);
 err_free_cpumask:
