@@ -2166,22 +2166,93 @@ static int mpam_save_mbwu_state(void *arg)
 	return 0;
 }
 
+static int mpam_reset_policy_map(struct mpam_msc_ris *ris, u16 reqpartid)
+{
+	struct mpam_msc *msc = ris->vmsc->msc;
+	u32 reg;
+	int ret;
+
+	guard(mutex)(&msc->part_sel_lock);
+	ret = __mpam_part_sel(ris->ris_idx, reqpartid, msc);
+	if (ret)
+		return ret;
+
+	ret = mpam_write_partsel_reg(msc, INTPARTID, MPAMCFG_INTPARTID_INTERNAL);
+	if (ret)
+		return ret;
+
+	ret = _mpam_read_partsel_reg(msc, MPAMCFG_INTPARTID, &reg);
+	if (ret)
+		return ret;
+
+	reg = FIELD_GET(MPAMCFG_INTPARTID_INTPARTID, reg);
+	return reg ? -EIO : 0;
+}
+
+static int mpam_reset_intpartid(struct mpam_msc_ris *ris, u16 intpartid)
+{
+	struct mpam_msc *msc = ris->vmsc->msc;
+	struct mpam_config reset_cfg = {};
+	int ret;
+
+	guard(mutex)(&msc->part_sel_lock);
+	ret = __mpam_intpart_sel(ris->ris_idx, intpartid, msc);
+	if (ret)
+		return ret;
+
+	return mpam_write_ris_config(ris, intpartid, &reset_cfg);
+}
+
+static int mpam_reset_policy_ranges(void *arg)
+{
+	struct mpam_msc_ris *ris = arg;
+	struct mpam_component *comp = ris->vmsc->comp;
+	u16 partid_max, policy_max;
+	int ret;
+
+	if (!mpam_has_feature(mpam_feat_partid_nrw, &ris->props))
+		return 0;
+	if (!comp->partid_scope || comp->partid_scope->scope_nr_intpartids <= 1)
+		return 0;
+
+	spin_lock(&partid_max_lock);
+	partid_max = mpam_component_cfg_max(comp);
+	policy_max = mpam_policy_partid_max;
+	spin_unlock(&partid_max_lock);
+
+	for (u32 reqpartid = partid_max + 1; reqpartid <= policy_max;
+	     reqpartid++) {
+		ret = mpam_reset_policy_map(ris, reqpartid);
+		if (ret)
+			return ret;
+	}
+	for (u32 intpartid = partid_max + 1; intpartid < ris->nr_intpartids;
+	     intpartid++) {
+		ret = mpam_reset_intpartid(ris, intpartid);
+		if (ret)
+			return ret;
+	}
+
+	return 0;
+}
+
 /*
  * Called via smp_call_on_cpu() to prevent migration, while still being
  * pre-emptible. Caller must hold mpam_srcu.
  */
 static int mpam_reset_ris(void *arg)
 {
-	u16 partid_max;
-	struct mpam_config reset_cfg = {};
 	struct mpam_msc_ris *ris = arg;
+	struct mpam_component *comp = ris->vmsc->comp;
+	struct mpam_config reset_cfg = {};
+	u16 partid_max;
 	int ret;
 
 	if (ris->in_reset_state)
 		return 0;
 
 	spin_lock(&partid_max_lock);
-	partid_max = mpam_component_cfg_max(ris->vmsc->comp);
+	partid_max = mpam_component_cfg_max(comp);
 	spin_unlock(&partid_max_lock);
 	for (u32 partid = 0; partid <= partid_max; partid++) {
 		ret = mpam_reprogram_ris_partid(ris, partid, &reset_cfg);
@@ -2189,7 +2260,7 @@ static int mpam_reset_ris(void *arg)
 			return ret;
 	}
 
-	return 0;
+	return mpam_reset_policy_ranges(ris);
 }
 
 /*
@@ -2238,8 +2309,11 @@ static int __write_config(void *arg)
 					 &c->comp->cfg[c->partid]);
 }
 
+static bool mpam_replay_msc_policies(struct mpam_msc *msc);
+
 static void mpam_reprogram_msc(struct mpam_msc *msc)
 {
+	bool policies;
 	bool reset;
 	struct mpam_config *cfg;
 	struct mpam_msc_ris *ris;
@@ -2251,16 +2325,19 @@ static void mpam_reprogram_msc(struct mpam_msc *msc)
 	 */
 	mpam_assert_partid_sizes_fixed();
 
+	policies = mpam_is_enabled() && mpam_replay_msc_policies(msc);
 	mutex_lock(&msc->cfg_lock);
 	list_for_each_entry_srcu(ris, &msc->ris, msc_list,
 				 srcu_read_lock_held(&mpam_srcu)) {
 		u16 partid_max = mpam_component_cfg_max(ris->vmsc->comp);
 
 		if (!mpam_is_enabled() && !ris->in_reset_state) {
-			mpam_touch_msc(msc, &mpam_reset_ris, ris);
-			ris->in_reset_state = true;
+			ris->in_reset_state = !mpam_touch_msc(msc, &mpam_reset_ris, ris);
 			continue;
 		}
+
+		if (policies && ris->nr_intpartids)
+			goto restore_monitors;
 
 		arg.comp = ris->vmsc->comp;
 		arg.ris = ris;
@@ -2271,10 +2348,12 @@ static void mpam_reprogram_msc(struct mpam_msc *msc)
 				reset = false;
 
 			arg.partid = partid;
-			mpam_touch_msc(msc, __write_config, &arg);
+			if (mpam_touch_msc(msc, __write_config, &arg))
+				reset = false;
 		}
 		ris->in_reset_state = reset;
 
+restore_monitors:
 		if (mpam_has_feature(mpam_feat_msmon_mbwu, &ris->props))
 			mpam_touch_msc(msc, &mpam_restore_mbwu_state, ris);
 	}
@@ -3154,6 +3233,8 @@ static int mpam_access_policy_map(struct mpam_msc *msc, u16 reqpartid,
 
 	guard(mutex)(&msc->cfg_lock);
 	ret = mpam_touch_msc(msc, __mpam_access_policy_map, &access);
+	if (!ret && write && msc->partid_ris)
+		msc->partid_ris->in_reset_state = false;
 	if (!ret && !write)
 		*intpartid = access.intpartid;
 
@@ -3890,13 +3971,28 @@ static int __mpam_write_policy_config(void *data)
 	return mpam_write_ris_config(ris, write->intpartid, write->cfg);
 }
 
-static int mpam_write_policy_config(struct mpam_component *comp, u16 intpartid,
-				    struct mpam_config *cfg)
+static int mpam_write_ris_policy(struct mpam_msc_ris *ris, u16 intpartid,
+				 struct mpam_config *cfg)
 {
 	struct mpam_write_policy_config write = {
+		.ris = ris,
 		.cfg = cfg,
 		.intpartid = intpartid,
 	};
+	struct mpam_msc *msc = ris->vmsc->msc;
+	int ret;
+
+	lockdep_assert_held(&msc->cfg_lock);
+	ret = mpam_touch_msc(msc, __mpam_write_policy_config, &write);
+	if (!ret)
+		ris->in_reset_state = false;
+
+	return ret;
+}
+
+static int mpam_write_policy_config(struct mpam_component *comp, u16 intpartid,
+				    struct mpam_config *cfg)
+{
 	struct mpam_msc_ris *ris;
 	struct mpam_vmsc *vmsc;
 	int ret;
@@ -3911,16 +4007,124 @@ static int mpam_write_policy_config(struct mpam_component *comp, u16 intpartid,
 		guard(mutex)(&msc->cfg_lock);
 		list_for_each_entry_srcu(ris, &vmsc->ris, vmsc_list,
 					 srcu_read_lock_held(&mpam_srcu)) {
-			write.ris = ris;
-			ret = mpam_touch_msc(msc, __mpam_write_policy_config,
-					     &write);
+			ret = mpam_write_ris_policy(ris, intpartid, cfg);
 			if (ret)
 				return ret;
-			ris->in_reset_state = false;
 		}
 	}
 
 	return 0;
+}
+
+static int mpam_replay_policy_controls(struct mpam_msc_ris *ris)
+{
+	struct mpam_component *comp = ris->vmsc->comp;
+	struct mpam_component *scope = comp->partid_scope;
+	struct mpam_config reset_cfg = {};
+	struct mpam_policy *policy;
+	unsigned long idx;
+	u16 legacy_max = mpam_legacy_partid_max();
+	int ret;
+
+	lockdep_assert_held(&scope->policy_lock);
+	for (u32 intpartid = 0; intpartid < ris->nr_intpartids; intpartid++) {
+		struct mpam_config *cfg = &reset_cfg;
+
+		if (xa_load(&scope->policies, intpartid))
+			continue;
+		if (intpartid <= legacy_max)
+			cfg = &comp->cfg[intpartid];
+		ret = mpam_write_ris_policy(ris, intpartid, cfg);
+		if (ret)
+			return ret;
+	}
+
+	xa_for_each(&scope->policies, idx, policy) {
+		struct mpam_policy_config *config;
+
+		list_for_each_entry(config, &policy->configs, list) {
+			if (config->comp != comp)
+				continue;
+
+			ret = mpam_write_ris_policy(ris, policy->intpartid,
+						    &config->cfg);
+			if (ret)
+				return ret;
+		}
+	}
+
+	return 0;
+}
+
+static int mpam_replay_policy_bindings(struct mpam_msc *msc,
+				       struct mpam_component *scope,
+				       u16 reqpartid_max)
+{
+	u16 legacy_max = mpam_legacy_partid_max();
+	int ret;
+
+	lockdep_assert_held(&scope->policy_lock);
+
+	/* Unbound extended request IDs use the default entry. */
+	for (u32 reqpartid = 0; reqpartid <= reqpartid_max; reqpartid++) {
+		void *binding = xa_load(&scope->policy_bindings, reqpartid);
+		u16 target = reqpartid <= legacy_max ? reqpartid : 0;
+
+		if (binding) {
+			struct mpam_policy *policy = xa_is_value(binding) ? NULL : binding;
+
+			target = policy ? policy->intpartid : 0;
+		}
+		ret = mpam_access_policy_map(msc, reqpartid, &target, true);
+		if (ret)
+			return ret;
+	}
+
+	return 0;
+}
+
+static bool mpam_replay_msc_policies(struct mpam_msc *msc)
+{
+	struct mpam_component *scope;
+	struct mpam_msc_ris *ris;
+	int ret = 0;
+
+	if (!msc->partid_ris)
+		return false;
+
+	scope = msc->partid_ris->vmsc->comp->partid_scope;
+	if (scope->scope_nr_intpartids <= 1)
+		return false;
+
+	guard(mutex)(&scope->policy_lock);
+	if (scope->policy_mapping_failed) {
+		ret = -EIO;
+		goto fail;
+	}
+
+	/* Initialize the available entries even with no live policies. */
+	scoped_guard(mutex, &msc->cfg_lock) {
+		list_for_each_entry_srcu(ris, &msc->ris, msc_list,
+					 srcu_read_lock_held(&mpam_srcu)) {
+			if (!ris->nr_intpartids)
+				continue;
+
+			ret = mpam_replay_policy_controls(ris);
+			if (ret)
+				break;
+		}
+	}
+	if (!ret)
+		ret = mpam_replay_policy_bindings(msc, scope, mpam_policy_partid_max);
+	if (!ret)
+		return true;
+
+fail:
+	scope->policy_mapping_failed = true;
+	mpam_disable_reason = "Failed to replay MPAM policies";
+	mpam_disable_errno = ret;
+	schedule_work(&mpam_broken_work);
+	return true;
 }
 
 static int mpam_init_policy_configs(struct mpam_policy *policy,
