@@ -818,7 +818,9 @@ out:
 /*
  * Read global dquot structure from disk or create it if it does
  * not exist. Also update use count of the global structure and
- * create structure in node-local quota file.
+ * create structure in node-local quota file.  When @readonly is true, only
+ * read the structure without updating the on-disk use count or instantiating
+ * anything.
  */
 static int ocfs2_acquire_dquot(struct dquot *dquot, bool readonly)
 {
@@ -834,9 +836,34 @@ static int ocfs2_acquire_dquot(struct dquot *dquot, bool readonly)
 
 	trace_ocfs2_acquire_dquot(from_kqid(&init_user_ns, dquot->dq_id),
 				  type);
-	if (readonly)
-		return -EOPNOTSUPP;
 	mutex_lock(&dquot->dq_lock);
+	if (readonly) {
+		status = ocfs2_lock_global_qf(info, 0);
+		if (status < 0)
+			goto out;
+		status = ocfs2_qinfo_lock(info, 0);
+		if (status < 0)
+			goto out_global_ro;
+		/*
+		 * The global quota structure may have been deleted or relocated
+		 * by another node while this dquot sat on the free list.  Drop
+		 * the cached offset so qtree_read_dquot() searches for the entry
+		 * again instead of trusting a stale offset.
+		 */
+		dquot->dq_off = 0;
+		status = qtree_read_dquot(&info->dqi_gi, dquot);
+		/*
+		 * The dquot stays inactive, so ocfs2_release_dquot() will not
+		 * clear the cached offset.  Reset it so a later normal acquire
+		 * searches for the entry again instead of trusting a stale
+		 * offset.
+		 */
+		dquot->dq_off = 0;
+		ocfs2_qinfo_unlock(info, 0);
+out_global_ro:
+		ocfs2_unlock_global_qf(info, 0);
+		goto out;
+	}
 	/*
 	 * We need an exclusive lock, because we're going to update use count
 	 * and instantiate possibly new dquot structure
