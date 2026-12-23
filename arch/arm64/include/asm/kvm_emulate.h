@@ -169,8 +169,12 @@ static __always_inline __u32 *vcpu_fpcr(struct kvm_vcpu *vcpu)
 	return &vcpu->arch.ctxt.fp_regs.fpcr;
 }
 
-/* Keep the virtual mode in memory, never in the EL0 target. */
-#define PVM_PSTATE_VIRT_MASK	(PSR_MODE_MASK | PSR_MODE32_BIT)
+/*
+ * Both guest modes run at EL0, where DAIF can mask exceptions targeted
+ * at the host's EL1. Keep the virtual mode and DAIF in the vCPU context
+ * and return to EL0t with DAIF cleared.
+ */
+#define PVM_PSTATE_VIRT_MASK	(PSR_MODE_MASK | PSR_MODE32_BIT | DAIF_MASK)
 
 /* A branch can set BTYPE on the host even though PVM hides FEAT_BTI. */
 static __always_inline u64 pvm_sanitize_pstate(u64 pstate)
