@@ -1158,9 +1158,9 @@ static int ath11k_mac_monitor_vdev_delete(struct ath11k *ar)
 	return ret;
 }
 
-static int ath11k_mac_monitor_start(struct ath11k *ar)
+static int ath11k_mac_monitor_start(struct ath11k *ar,
+				    struct cfg80211_chan_def *chandef)
 {
-	struct cfg80211_chan_def *chandef = NULL;
 	int ret;
 
 	lockdep_assert_held(&ar->conf_mutex);
@@ -1168,9 +1168,10 @@ static int ath11k_mac_monitor_start(struct ath11k *ar)
 	if (test_bit(ATH11K_FLAG_MONITOR_STARTED, &ar->monitor_flags))
 		return 0;
 
-	ieee80211_iter_chan_contexts_atomic(ar->hw,
-					    ath11k_mac_get_any_chandef_iter,
-					    &chandef);
+	if (!chandef)
+		ieee80211_iter_chan_contexts_atomic(ar->hw,
+						    ath11k_mac_get_any_chandef_iter,
+						    &chandef);
 	if (!chandef)
 		return 0;
 
@@ -1319,7 +1320,7 @@ static int ath11k_mac_op_config(struct ieee80211_hw *hw, int radio_idx, u32 chan
 				goto out;
 			}
 
-			ret = ath11k_mac_monitor_start(ar);
+			ret = ath11k_mac_monitor_start(ar, NULL);
 			if (ret) {
 				ath11k_warn(ar->ab, "failed to start monitor: %d",
 					    ret);
@@ -7833,7 +7834,8 @@ ath11k_mac_update_vif_chan(struct ath11k *ar,
 			return;
 		}
 
-		ret = ath11k_mac_monitor_start(ar);
+		/* mac80211 lists the new context only after the switch */
+		ret = ath11k_mac_monitor_start(ar, &vifs[0].new_ctx->def);
 		if (ret) {
 			ath11k_warn(ar->ab, "failed to start monitor during vif channel update: %d",
 				    ret);
@@ -8409,7 +8411,7 @@ ath11k_mac_op_assign_vif_chanctx(struct ieee80211_hw *hw,
 	}
 
 	if (arvif->vdev_type == WMI_VDEV_TYPE_MONITOR) {
-		ret = ath11k_mac_monitor_start(ar);
+		ret = ath11k_mac_monitor_start(ar, NULL);
 		if (ret) {
 			ath11k_warn(ar->ab, "failed to start monitor during vif channel context assignment: %d",
 				    ret);
@@ -8434,7 +8436,7 @@ ath11k_mac_op_assign_vif_chanctx(struct ieee80211_hw *hw,
 
 	if (arvif->vdev_type != WMI_VDEV_TYPE_MONITOR &&
 	    test_bit(ATH11K_FLAG_MONITOR_VDEV_CREATED, &ar->monitor_flags)) {
-		ret = ath11k_mac_monitor_start(ar);
+		ret = ath11k_mac_monitor_start(ar, NULL);
 		if (ret) {
 			ath11k_warn(ar->ab, "failed to start monitor during vif channel context assignment: %d",
 				    ret);
