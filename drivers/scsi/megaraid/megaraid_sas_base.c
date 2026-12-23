@@ -8282,6 +8282,7 @@ megasas_mgmt_fw_ioctl(struct megasas_instance *instance,
 	void *sense_ptr;
 	u32 opcode = 0;
 	int ret = DCMD_SUCCESS;
+	u32 sge_sz, sge_bytes;
 
 	memset(kbuff_arr, 0, sizeof(kbuff_arr));
 
@@ -8300,6 +8301,29 @@ megasas_mgmt_fw_ioctl(struct megasas_instance *instance,
 			"Received invalid ioctl command 0x%x\n",
 			ioc->frame.hdr.cmd);
 		return -ENOTSUPP;
+	}
+
+	/*
+	 * ioc->sgl_off is user controlled and is added to cmd->frame (a
+	 * fixed instance->mfi_frame_size byte DMA pool object) to compute
+	 * kern_sge{32,64}[]. Without validating it against the frame size
+	 * and the number of SGEs that will be written, a malicious offset
+	 * lets the SGE population loop below write past cmd->frame into
+	 * an adjacent DMA pool allocation.
+	 */
+	sge_sz = instance->consistent_mask_64bit ?
+		 sizeof(struct megasas_sge64) : sizeof(struct megasas_sge32);
+	if (ioc->sge_count) {
+		/* sgl_off is unused when there are no SGEs to place. */
+		sge_bytes = ioc->sge_count * sge_sz;
+		if (ioc->sgl_off > instance->mfi_frame_size ||
+		    sge_bytes > instance->mfi_frame_size - ioc->sgl_off) {
+			dev_err_ratelimited(&instance->pdev->dev,
+					    "Invalid sgl_off %u (sge_count %u, sge_sz %u) for frame size %u\n",
+					    ioc->sgl_off, ioc->sge_count, sge_sz,
+					    instance->mfi_frame_size);
+			return -EINVAL;
+		}
 	}
 
 	cmd = megasas_get_cmd(instance);
