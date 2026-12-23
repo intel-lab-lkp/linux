@@ -304,7 +304,7 @@ static void xfrmi_scrub_packet(struct sk_buff *skb, bool xnet)
 		return;
 
 	ipvs_reset(skb);
-	secpath_reset(skb);
+	secpath_reset_release(skb);
 	skb_orphan(skb);
 	skb->mark = 0;
 }

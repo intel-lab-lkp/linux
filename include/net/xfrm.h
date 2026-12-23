@@ -1206,6 +1206,26 @@ secpath_reset(struct sk_buff *skb)
 #endif
 }
 
+static inline bool secpath_reset_release(struct sk_buff *skb)
+{
+	bool released = true;
+
+#ifdef CONFIG_XFRM
+	/*
+	 * Split a shared chunk first so deleting the secpath drops this
+	 * skb's xfrm_state references instead of leaving them in the chunk.
+	 * The guard keeps secpath_set() in its "reuse existing" branch, so
+	 * it cannot start a fresh secpath.  On split allocation failure the
+	 * active bit is still cleared and the references stay in the chunk.
+	 */
+	if (secpath_exists(skb) &&
+	    (skb->active_extensions & ~(1 << SKB_EXT_SEC_PATH)))
+		released = !!secpath_set(skb);
+#endif
+	secpath_reset(skb);
+	return released;
+}
+
 static inline bool
 secpath_equal(const struct sk_buff *skb1, const struct sk_buff *skb2)
 {
