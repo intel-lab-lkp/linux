@@ -329,7 +329,7 @@ int rproc_alloc_vring(struct rproc_vdev *rvdev, int i)
 	size_t size;
 
 	/* actual size of vring (in bytes) */
-	size = PAGE_ALIGN(vring_size(rvring->num, rvring->align));
+	size = vring_size(rvring->num, rvring->align);
 
 	rsc = (void *)rproc->table_ptr + rvdev->rsc_offset;
 
@@ -342,7 +342,7 @@ int rproc_alloc_vring(struct rproc_vdev *rvdev, int i)
 	} else {
 		/* Register carveout in list */
 		mem = rproc_mem_entry_init(dev, NULL, 0,
-					   size, rsc->vring[i].da,
+					   PAGE_ALIGN(size), rsc->vring[i].da,
 					   rproc_alloc_carveout,
 					   rproc_release_carveout,
 					   "vdev%dvring%d",
