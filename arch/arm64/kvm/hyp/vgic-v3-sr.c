@@ -903,7 +903,7 @@ static void __vgic_v3_write_bpr1(struct kvm_vcpu *vcpu, u32 vmcr, int rt)
 	u64 val = vcpu_get_reg(vcpu, rt);
 	u8 bpr_min = __vgic_v3_bpr_min();
 
-	if (FIELD_GET(ICH_VMCR_EL2_VCBPR, val))
+	if (FIELD_GET(ICH_VMCR_EL2_VCBPR, vmcr))
 		return;
 
 	/* Enforce BPR limiting */
