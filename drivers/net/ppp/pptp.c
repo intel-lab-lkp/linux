@@ -34,6 +34,8 @@
 #include <net/route.h>
 #include <net/gre.h>
 #include <net/pptp.h>
+#include <net/net_namespace.h>
+#include <net/netns/generic.h>
 
 #include <linux/uaccess.h>
 
@@ -41,8 +43,18 @@
 
 #define MAX_CALLID 65535
 
-static DECLARE_BITMAP(callid_bitmap, MAX_CALLID + 1);
-static struct pppox_sock __rcu **callid_sock;
+struct pptp_call_table {
+	struct rcu_head rcu;
+	DECLARE_BITMAP(bitmap, MAX_CALLID + 1);
+	struct pppox_sock __rcu *sock[MAX_CALLID + 1];
+};
+
+struct pptp_net {
+	struct pptp_call_table __rcu *table;
+	int last_call_id;
+};
+
+static unsigned int pptp_net_id __read_mostly;
 
 static DEFINE_SPINLOCK(chan_lock);
 
@@ -50,13 +62,17 @@ static struct proto pptp_sk_proto __read_mostly;
 static const struct ppp_channel_ops pptp_chan_ops;
 static const struct proto_ops pptp_ops;
 
-static struct pppox_sock *lookup_chan(u16 call_id, __be32 s_addr)
+static struct pppox_sock *lookup_chan(struct net *net, u16 call_id,
+				      __be32 s_addr)
 {
+	struct pptp_net *pn = net_generic(net, pptp_net_id);
+	struct pptp_call_table *t;
 	struct pppox_sock *sock;
 	struct pptp_opt *opt;
 
 	rcu_read_lock();
-	sock = rcu_dereference(callid_sock[call_id]);
+	t = rcu_dereference(pn->table);
+	sock = t ? rcu_dereference(t->sock[call_id]) : NULL;
 	if (sock) {
 		opt = &sock->proto.pptp;
 		if (opt->dst_addr.sin_addr.s_addr != s_addr)
@@ -69,16 +85,23 @@ static struct pppox_sock *lookup_chan(u16 call_id, __be32 s_addr)
 	return sock;
 }
 
-static int lookup_chan_dst(u16 call_id, __be32 d_addr)
+static int lookup_chan_dst(struct net *net, u16 call_id, __be32 d_addr)
 {
+	struct pptp_net *pn = net_generic(net, pptp_net_id);
+	struct pptp_call_table *t;
 	struct pppox_sock *sock;
 	struct pptp_opt *opt;
 	int i;
 
 	rcu_read_lock();
+	t = rcu_dereference(pn->table);
+	if (!t) {
+		rcu_read_unlock();
+		return 0;
+	}
 	i = 1;
-	for_each_set_bit_from(i, callid_bitmap, MAX_CALLID) {
-		sock = rcu_dereference(callid_sock[i]);
+	for_each_set_bit_from(i, t->bitmap, MAX_CALLID) {
+		sock = rcu_dereference(t->sock[i]);
 		if (!sock)
 			continue;
 		opt = &sock->proto.pptp;
@@ -94,38 +117,67 @@ static int lookup_chan_dst(u16 call_id, __be32 d_addr)
 static int add_chan(struct pppox_sock *sock,
 		    struct pptp_addr *sa)
 {
-	static int call_id;
+	struct net *net = sock_net(&sock->sk);
+	struct pptp_net *pn = net_generic(net, pptp_net_id);
+	struct pptp_call_table *t, *new = NULL;
+	int err = -EBUSY;
+	int call_id;
+
+	/*
+	 * The table is large, so a namespace only gets it on its first bind.
+	 * It is allocated before chan_lock is taken, and dropped again if
+	 * another bind in the same namespace installed one in the meantime.
+	 */
+	if (!rcu_access_pointer(pn->table)) {
+		new = kvzalloc_obj(*new, GFP_KERNEL_ACCOUNT);
+		if (!new)
+			return -ENOMEM;
+	}
 
 	spin_lock(&chan_lock);
+	t = rcu_dereference_protected(pn->table, lockdep_is_held(&chan_lock));
+	if (!t) {
+		t = new;
+		new = NULL;
+		rcu_assign_pointer(pn->table, t);
+	}
 	if (!sa->call_id)	{
-		call_id = find_next_zero_bit(callid_bitmap, MAX_CALLID, call_id + 1);
+		call_id = find_next_zero_bit(t->bitmap, MAX_CALLID,
+					     pn->last_call_id + 1);
 		if (call_id == MAX_CALLID) {
-			call_id = find_next_zero_bit(callid_bitmap, MAX_CALLID, 1);
+			call_id = find_next_zero_bit(t->bitmap, MAX_CALLID, 1);
 			if (call_id == MAX_CALLID)
-				goto out_err;
+				goto out;
 		}
+		pn->last_call_id = call_id;
 		sa->call_id = call_id;
-	} else if (test_bit(sa->call_id, callid_bitmap)) {
-		goto out_err;
+	} else if (test_bit(sa->call_id, t->bitmap)) {
+		goto out;
 	}
 
 	sock->proto.pptp.src_addr = *sa;
-	set_bit(sa->call_id, callid_bitmap);
-	rcu_assign_pointer(callid_sock[sa->call_id], sock);
+	set_bit(sa->call_id, t->bitmap);
+	rcu_assign_pointer(t->sock[sa->call_id], sock);
+	err = 0;
+out:
 	spin_unlock(&chan_lock);
-
-	return 0;
-
-out_err:
-	spin_unlock(&chan_lock);
-	return -1;
+	kvfree(new);
+	return err;
 }
 
 static void del_chan(struct pppox_sock *sock)
 {
+	struct pptp_net *pn = net_generic(sock_net(&sock->sk), pptp_net_id);
+	u16 call_id = sock->proto.pptp.src_addr.call_id;
+	struct pptp_call_table *t;
+
 	spin_lock(&chan_lock);
-	clear_bit(sock->proto.pptp.src_addr.call_id, callid_bitmap);
-	RCU_INIT_POINTER(callid_sock[sock->proto.pptp.src_addr.call_id], NULL);
+	t = rcu_dereference_protected(pn->table, lockdep_is_held(&chan_lock));
+	/* A socket that was never bound has no slot, and maybe no table. */
+	if (t && rcu_access_pointer(t->sock[call_id]) == sock) {
+		clear_bit(call_id, t->bitmap);
+		RCU_INIT_POINTER(t->sock[call_id], NULL);
+	}
 	spin_unlock(&chan_lock);
 }
 
@@ -368,7 +420,8 @@ static int pptp_rcv(struct sk_buff *skb)
 		/* if invalid, discard this packet */
 		goto drop;
 
-	po = lookup_chan(ntohs(header->call_id), iph->saddr);
+	po = lookup_chan(dev_net(skb->dev), ntohs(header->call_id),
+			 iph->saddr);
 	if (po) {
 		skb_dst_drop(skb);
 		nf_reset_ct(skb);
@@ -402,9 +455,8 @@ static int pptp_bind(struct socket *sock, struct sockaddr_unsized *uservaddr,
 		goto out;
 	}
 
-	if (add_chan(po, &sp->sa_addr.pptp))
-		error = -EBUSY;
-	else
+	error = add_chan(po, &sp->sa_addr.pptp);
+	if (!error)
 		sk->sk_state |= PPPOX_BOUND;
 
 out:
@@ -429,7 +481,8 @@ static int pptp_connect(struct socket *sock, struct sockaddr_unsized *uservaddr,
 	if (sp->sa_protocol != PX_PROTO_PPTP)
 		return -EINVAL;
 
-	if (lookup_chan_dst(sp->sa_addr.pptp.call_id, sp->sa_addr.pptp.sin_addr.s_addr))
+	if (lookup_chan_dst(sock_net(sk), sp->sa_addr.pptp.call_id,
+			    sp->sa_addr.pptp.sin_addr.s_addr))
 		return -EALREADY;
 
 	lock_sock(sk);
@@ -644,14 +697,34 @@ static const struct gre_protocol gre_pptp_protocol = {
 	.handler = pptp_rcv,
 };
 
+static void __net_exit pptp_exit_net(struct net *net)
+{
+	struct pptp_net *pn = net_generic(net, pptp_net_id);
+	struct pptp_call_table *t;
+
+	/* Sockets hold a reference on their namespace: all slots are empty. */
+	t = rcu_dereference_protected(pn->table, 1);
+	if (!t)
+		return;
+
+	RCU_INIT_POINTER(pn->table, NULL);
+	kvfree_rcu(t, rcu);
+}
+
+static struct pernet_operations pptp_net_ops = {
+	.exit = pptp_exit_net,
+	.id   = &pptp_net_id,
+	.size = sizeof(struct pptp_net),
+};
+
 static int __init pptp_init_module(void)
 {
 	int err = 0;
 	pr_info("PPTP driver version " PPTP_DRIVER_VERSION "\n");
 
-	callid_sock = vzalloc(array_size(sizeof(void *), (MAX_CALLID + 1)));
-	if (!callid_sock)
-		return -ENOMEM;
+	err = register_pernet_subsys(&pptp_net_ops);
+	if (err)
+		return err;
 
 	err = gre_add_protocol(&gre_pptp_protocol, GREPROTO_PPTP);
 	if (err) {
@@ -678,7 +751,7 @@ out_unregister_sk_proto:
 out_gre_del_protocol:
 	gre_del_protocol(&gre_pptp_protocol, GREPROTO_PPTP);
 out_mem_free:
-	vfree(callid_sock);
+	unregister_pernet_subsys(&pptp_net_ops);
 
 	return err;
 }
@@ -688,7 +761,7 @@ static void __exit pptp_exit_module(void)
 	unregister_pppox_proto(PX_PROTO_PPTP);
 	proto_unregister(&pptp_sk_proto);
 	gre_del_protocol(&gre_pptp_protocol, GREPROTO_PPTP);
-	vfree(callid_sock);
+	unregister_pernet_subsys(&pptp_net_ops);
 }
 
 module_init(pptp_init_module);
