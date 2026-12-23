@@ -13,6 +13,7 @@
 #include <asm/sysreg.h>
 #include <asm/virt.h>
 
+#include "mmu.h"
 #include "rv_timer.h"
 
 #ifdef CONFIG_KVM_PVM
@@ -98,6 +99,7 @@ void __init kvm_arm_init_pvm(void)
 
 void kvm_arm_destroy_pvm(void)
 {
+	kvm_pvm_sysfs_exit();
 	if (kvm_pvm_is_configured())
 		static_branch_disable(&kvm_pvm_is_available);
 }
