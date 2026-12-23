@@ -332,6 +332,7 @@ int resctrl_policy_init_group(struct rdtgroup *group, bool managed);
 int resctrl_policy_retire_group(struct rdtgroup *group);
 int resctrl_policy_add_group_files(struct rdtgroup *group);
 int resctrl_policy_add_info(struct kernfs_node *info);
+int resctrl_policy_online_domain(struct rdt_resource *r, struct rdt_ctrl_domain *d);
 bool resctrl_policy_managed(struct rdtgroup *group);
 bool resctrl_policy_supports_domain(struct rdt_resource *r, struct rdt_ctrl_domain *d);
 int rdtgroup_kn_set_ugid(struct kernfs_node *kn);

@@ -353,7 +353,9 @@ struct resctrl_policy_update {
  * omitted controls using the default. It must retain the previous bindings
  * if preparation or programming fails. A backend unable to restore a
  * binding must prevent reuse of the affected hardware state.
- * retire() runs once the group has no assigned tasks or CPUs.
+ * retire() runs once the group has no assigned tasks or CPUs. An optional
+ * retire() releases backend-only state. An optional disable() handles
+ * an unrecoverable retirement failure at teardown.
  */
 struct resctrl_policy_ops {
 	bool (*supports_domain)(struct rdt_resource *r, struct rdt_ctrl_domain *d);

@@ -33,6 +33,152 @@ static const struct resctrl_policy_ops *policy_ops;
 static bool policy_cleanup_failed;
 static struct kernfs_node *policies_dir, *policy_groups_dir;
 
+struct resctrl_direct_change {
+	struct list_head	list;
+	struct rdt_resource	*res;
+	struct rdt_ctrl_domain	*domain;
+	u32			closid;
+	u32			old_value;
+	u32			new_value;
+	bool			attempted;
+};
+
+static bool resctrl_direct_policy_supports_domain(struct rdt_resource *r,
+						  struct rdt_ctrl_domain *d)
+{
+	return r->alloc_capable;
+}
+
+static u32 resctrl_direct_policy_num_closid(void)
+{
+	struct resctrl_schema *s;
+	u32 limit = U32_MAX;
+
+	list_for_each_entry(s, &resctrl_schema_all, list)
+		limit = min(limit, s->num_closid);
+	return limit == U32_MAX ? 0 : limit;
+}
+
+static const struct resctrl_policy_control *
+resctrl_direct_find_control(const struct resctrl_policy_control *controls,
+			    unsigned int count, struct rdt_resource *r,
+			    struct rdt_ctrl_domain *d)
+{
+	unsigned int i;
+
+	for (i = 0; i < count; i++)
+		if (controls[i].res == r && controls[i].domain_id == d->hdr.id)
+			return &controls[i];
+	return NULL;
+}
+
+static int resctrl_direct_policy_prepare(const struct resctrl_policy_update *update,
+					 struct list_head *changes)
+{
+	struct resctrl_schema *s;
+
+	list_for_each_entry(s, &resctrl_schema_all, list) {
+		struct rdt_ctrl_domain *d;
+		struct rdt_resource *r = s->res;
+
+		list_for_each_entry_rcu(d, &r->ctrl_domains, hdr.list,
+					lockdep_is_cpus_held()) {
+			const struct resctrl_policy_control *control;
+			struct resctrl_direct_change *change;
+			u32 old, value;
+
+			control = resctrl_direct_find_control(update->controls,
+							      update->num_controls, r, d);
+			value = control ? control->value :
+				resctrl_arch_get_config(r, d, RESCTRL_RESERVED_CLOSID, CDP_NONE);
+			old = resctrl_arch_get_config(r, d, update->closid, CDP_NONE);
+			if (old == value)
+				continue;
+
+			change = kzalloc_obj(*change);
+			if (!change)
+				return -ENOMEM;
+			change->res = r;
+			change->domain = d;
+			change->closid = update->closid;
+			change->old_value = old;
+			change->new_value = value;
+			list_add_tail(&change->list, changes);
+		}
+	}
+	return 0;
+}
+
+static int resctrl_direct_write(struct resctrl_direct_change *change, u32 value)
+{
+	struct resctrl_staged_config *staged = &change->domain->staged_config[CDP_NONE];
+	struct resctrl_staged_config saved = *staged;
+	int ret;
+
+	/* Use the architecture's normal domain programming and CPU selection. */
+	staged->new_ctrl = value;
+	staged->have_new_ctrl = true;
+	ret = resctrl_arch_update_domains(change->res, change->closid);
+	*staged = saved;
+	return ret;
+}
+
+static int resctrl_direct_policy_apply(const struct resctrl_policy_update *updates,
+				       unsigned int count)
+{
+	struct resctrl_direct_change *change, *tmp;
+	LIST_HEAD(changes);
+	unsigned int i;
+	int ret = 0;
+
+	if (policy_cleanup_failed)
+		return -EIO;
+
+	for (i = 0; i < count; i++) {
+		ret = resctrl_direct_policy_prepare(&updates[i], &changes);
+		if (ret)
+			goto free;
+	}
+
+	list_for_each_entry(change, &changes, list) {
+		change->attempted = true;
+		ret = resctrl_direct_write(change, change->new_value);
+		if (ret)
+			break;
+	}
+
+	if (ret) {
+		list_for_each_entry_reverse(change, &changes, list)
+			if (change->attempted &&
+			    resctrl_direct_write(change, change->old_value))
+				policy_cleanup_failed = true;
+		if (policy_cleanup_failed)
+			ret = -EIO;
+	}
+free:
+	list_for_each_entry_safe(change, tmp, &changes, list) {
+		list_del(&change->list);
+		kfree(change);
+	}
+	return ret;
+}
+
+static int resctrl_direct_policy_init(u32 closid, bool private)
+{
+	const struct resctrl_policy_update update = { .closid = closid };
+
+	if (policy_cleanup_failed)
+		return -EIO;
+	return private ? 0 : resctrl_direct_policy_apply(&update, 1);
+}
+
+static const struct resctrl_policy_ops resctrl_direct_policy_ops = {
+	.supports_domain	= resctrl_direct_policy_supports_domain,
+	.num_closid		= resctrl_direct_policy_num_closid,
+	.init			= resctrl_direct_policy_init,
+	.apply			= resctrl_direct_policy_apply,
+};
+
 bool resctrl_policy_active(void)
 {
 	return !!READ_ONCE(policy_ops);
@@ -51,7 +197,9 @@ bool resctrl_policy_managed(struct rdtgroup *group)
 
 bool resctrl_policy_supports_domain(struct rdt_resource *r, struct rdt_ctrl_domain *d)
 {
-	return policy_ops && r->policy_ops == policy_ops && policy_ops->supports_domain(r, d);
+	return policy_ops &&
+	       (policy_ops == &resctrl_direct_policy_ops || r->policy_ops == policy_ops) &&
+	       policy_ops->supports_domain(r, d);
 }
 
 u32 resctrl_policy_request_count(void)
@@ -74,19 +222,20 @@ static const struct resctrl_policy_ops *resctrl_find_policy_ops(void)
 {
 	struct resctrl_schema *s;
 	struct rdt_ctrl_domain *d;
+	bool direct = false;
 
 	list_for_each_entry(s, &resctrl_schema_all, list) {
 		const struct resctrl_policy_ops *ops = s->res->policy_ops;
 
-		if (!ops)
-			continue;
 		list_for_each_entry_rcu(d, &s->res->ctrl_domains, hdr.list,
-					lockdep_is_cpus_held())
-			if (ops->supports_domain(s->res, d))
+					lockdep_is_cpus_held()) {
+			if (ops && ops->supports_domain(s->res, d))
 				return ops;
+			direct |= resctrl_direct_policy_supports_domain(s->res, d);
+		}
 	}
 
-	return NULL;
+	return direct ? &resctrl_direct_policy_ops : NULL;
 }
 
 int resctrl_policy_setup(struct kernfs_node *root)
@@ -145,7 +294,10 @@ int resctrl_policy_retire_group(struct rdtgroup *group)
 	if (!state)
 		return 0;
 
-	ret = policy_ops->retire(group->closid, !state->managed);
+	if (policy_ops->retire)
+		ret = policy_ops->retire(group->closid, !state->managed);
+	else
+		ret = policy_cleanup_failed ? -EIO : 0;
 	if (ret) {
 		policy_cleanup_failed = true;
 		rdt_last_cmd_printf("Request ID %u quarantined: %d\n",
@@ -730,6 +882,52 @@ int resctrl_policy_add_info(struct kernfs_node *info)
 	return 0;
 }
 
+int resctrl_policy_online_domain(struct rdt_resource *r, struct rdt_ctrl_domain *d)
+{
+	struct resctrl_group_policy *state;
+	u32 default_value;
+	int ret = 0;
+
+	lockdep_assert_held(&rdtgroup_mutex);
+	if (policy_ops != &resctrl_direct_policy_ops || !r->alloc_capable)
+		return 0;
+	if (policy_cleanup_failed)
+		return -EIO;
+
+	/* The architecture calls this while bringing up the domain's first CPU. */
+	migrate_disable();
+	if (!cpumask_test_cpu(smp_processor_id(), &d->hdr.cpu_mask)) {
+		ret = -EINVAL;
+		goto out;
+	}
+
+	default_value = resctrl_arch_get_config(r, d, RESCTRL_RESERVED_CLOSID, CDP_NONE);
+	list_for_each_entry(state, &resctrl_policy_groups, list) {
+		u32 value = default_value;
+		unsigned int i;
+
+		if (!state->managed)
+			continue;
+		for (i = 0; i < state->num_selected; i++) {
+			struct resctrl_policy *policy = state->selected[i];
+			const struct resctrl_policy_control *control;
+
+			control = resctrl_direct_find_control(policy->controls,
+							      policy->num_controls, r, d);
+			if (control) {
+				value = control->value;
+				break;
+			}
+		}
+		ret = resctrl_arch_update_one(r, d, state->group->closid, CDP_NONE, value);
+		if (ret)
+			break;
+	}
+out:
+	migrate_enable();
+	return ret;
+}
+
 void resctrl_policy_teardown(void)
 {
 	struct resctrl_policy *policy, *tmp;
@@ -740,7 +938,7 @@ void resctrl_policy_teardown(void)
 
 	list_for_each_entry_safe(policy, tmp, &resctrl_policies, list)
 		resctrl_policy_remove(policy);
-	if (policy_cleanup_failed)
+	if (policy_cleanup_failed && policy_ops->disable)
 		policy_ops->disable();
 	kernfs_remove(policy_groups_dir);
 	kernfs_remove(policies_dir);
