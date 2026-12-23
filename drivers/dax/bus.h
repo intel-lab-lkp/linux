@@ -11,6 +11,7 @@ struct dev_dax;
 struct resource;
 struct dax_device;
 struct dax_region;
+struct file_operations;
 
 /* dax bus specific ioresource flags */
 #define IORESOURCE_DAX_STATIC BIT(0)
@@ -42,6 +43,7 @@ struct dax_device_driver {
 	struct device_driver drv;
 	struct list_head ids;
 	enum dax_driver_type type;
+	const struct file_operations *fops;
 	int (*probe)(struct dev_dax *dev);
 	void (*remove)(struct dev_dax *dev);
 };

@@ -4,7 +4,6 @@
 #include <linux/pagemap.h>
 #include <linux/module.h>
 #include <linux/device.h>
-#include <linux/cdev.h>
 #include <linux/slab.h>
 #include <linux/dax.h>
 #include <linux/fs.h>
@@ -13,6 +12,8 @@
 #include "dax-private.h"
 #include "bus.h"
 
+static struct dax_device_driver device_dax_driver;
+
 static int __check_vma(struct dev_dax *dev_dax, vma_flags_t flags,
 		       unsigned long start, unsigned long end, struct file *file,
 		       const char *func)
@@ -20,7 +21,8 @@ static int __check_vma(struct dev_dax *dev_dax, vma_flags_t flags,
 	struct device *dev = &dev_dax->dev;
 	unsigned long mask;
 
-	if (!dax_alive(dev_dax->dax_dev))
+	if (!dax_alive(dev_dax->dax_dev) ||
+	    READ_ONCE(dev->driver) != &device_dax_driver.drv)
 		return -ENXIO;
 
 	/* prevent private mappings from being established */
@@ -336,6 +338,9 @@ static int dax_open(struct inode *inode, struct file *filp)
 	struct inode *__dax_inode = dax_inode(dax_dev);
 	struct dev_dax *dev_dax = dax_get_private(dax_dev);
 
+	if (!dev_dax)
+		return -ENXIO;
+
 	dev_dbg(&dev_dax->dev, "trace\n");
 	inode->i_mapping = __dax_inode->i_mapping;
 	inode->i_mapping->host = __dax_inode;
@@ -367,11 +372,6 @@ static const struct file_operations dax_fops = {
 	.fop_flags = FOP_MMAP_SYNC,
 };
 
-static void dev_dax_cdev_del(void *cdev)
-{
-	cdev_del(cdev);
-}
-
 static void dev_dax_kill(void *dev_dax)
 {
 	kill_dev_dax(dev_dax);
@@ -382,10 +382,8 @@ static int dev_dax_probe(struct dev_dax *dev_dax)
 	struct dax_device *dax_dev = dev_dax->dax_dev;
 	struct device *dev = &dev_dax->dev;
 	struct dev_pagemap *pgmap;
-	struct inode *inode;
-	struct cdev *cdev;
 	void *addr;
-	int rc, i;
+	int i;
 
 	if (static_dev_dax(dev_dax))  {
 		if (dev_dax->nr_range > 1) {
@@ -435,19 +433,6 @@ static int dev_dax_probe(struct dev_dax *dev_dax)
 	if (IS_ERR(addr))
 		return PTR_ERR(addr);
 
-	inode = dax_inode(dax_dev);
-	cdev = inode->i_cdev;
-	cdev_init(cdev, &dax_fops);
-	cdev->owner = dev->driver->owner;
-	cdev_set_parent(cdev, &dev->kobj);
-	rc = cdev_add(cdev, dev->devt, 1);
-	if (rc)
-		return rc;
-
-	rc = devm_add_action_or_reset(dev, dev_dax_cdev_del, cdev);
-	if (rc)
-		return rc;
-
 	run_dax(dax_dev);
 	return devm_add_action_or_reset(dev, dev_dax_kill, dev_dax);
 }
@@ -455,6 +440,7 @@ static int dev_dax_probe(struct dev_dax *dev_dax)
 static struct dax_device_driver device_dax_driver = {
 	.probe = dev_dax_probe,
 	.type = DAXDRV_DEVICE_TYPE,
+	.fops = &dax_fops,
 };
 
 static int __init dax_init(void)

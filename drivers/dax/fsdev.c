@@ -4,7 +4,6 @@
 #include <linux/pagemap.h>
 #include <linux/module.h>
 #include <linux/device.h>
-#include <linux/cdev.h>
 #include <linux/slab.h>
 #include <linux/dax.h>
 #include <linux/uio.h>
@@ -107,11 +106,6 @@ static const struct dax_operations dev_dax_ops = {
 	.zero_page_range = fsdev_dax_zero_page_range,
 	.recovery_write = fsdev_dax_recovery_write,
 };
-
-static void fsdev_cdev_del(void *cdev)
-{
-	cdev_del(cdev);
-}
 
 static void fsdev_kill(void *dev_dax)
 {
@@ -217,6 +211,9 @@ static int fsdev_open(struct inode *inode, struct file *filp)
 	struct dax_device *dax_dev = inode_dax(inode);
 	struct dev_dax *dev_dax = dax_get_private(dax_dev);
 
+	if (!dev_dax)
+		return -ENXIO;
+
 	filp->private_data = dev_dax;
 
 	return 0;
@@ -304,9 +301,7 @@ static int fsdev_dax_probe(struct dev_dax *dev_dax)
 	struct dax_device *dax_dev = dev_dax->dax_dev;
 	struct device *dev = &dev_dax->dev;
 	struct dev_pagemap *pgmap;
-	struct inode *inode;
 	u64 data_offset = 0;
-	struct cdev *cdev;
 	void *addr;
 	int rc, i;
 
@@ -377,19 +372,6 @@ static int fsdev_dax_probe(struct dev_dax *dev_dax)
 		       __func__, phys, pgmap_phys, data_offset);
 	}
 
-	inode = dax_inode(dax_dev);
-	cdev = inode->i_cdev;
-	cdev_init(cdev, &fsdev_fops);
-	cdev->owner = dev->driver->owner;
-	cdev_set_parent(cdev, &dev->kobj);
-	rc = cdev_add(cdev, dev->devt, 1);
-	if (rc)
-		return rc;
-
-	rc = devm_add_action_or_reset(dev, fsdev_cdev_del, cdev);
-	if (rc)
-		return rc;
-
 	/* Set the dax operations for fs-dax access path */
 	rc = dax_set_ops(dax_dev, &dev_dax_ops);
 	if (rc)
@@ -412,6 +394,7 @@ static int fsdev_dax_probe(struct dev_dax *dev_dax)
 static struct dax_device_driver fsdev_dax_driver = {
 	.probe = fsdev_dax_probe,
 	.type = DAXDRV_FSDEV_TYPE,
+	.fops = &fsdev_fops,
 };
 
 static int __init dax_init(void)

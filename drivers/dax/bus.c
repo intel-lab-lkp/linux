@@ -2,10 +2,13 @@
 /* Copyright(c) 2017-2018 Intel Corporation. All rights reserved. */
 #include <linux/memremap.h>
 #include <linux/device.h>
+#include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/cdev.h>
 #include <linux/list.h>
 #include <linux/slab.h>
 #include <linux/dax.h>
+#include <linux/fs.h>
 #include <linux/io.h>
 #include "dax-private.h"
 #include "bus.h"
@@ -464,12 +467,13 @@ static void free_dev_dax_ranges(struct dev_dax *dev_dax)
 static void unregister_dev_dax(void *dev)
 {
 	struct dev_dax *dev_dax = to_dev_dax(dev);
+	struct cdev *cdev = dax_inode(dev_dax->dax_dev)->i_cdev;
 
 	dev_dbg(dev, "%s\n", __func__);
 
 	down_write(&dax_region_rwsem);
 	kill_dev_dax(dev_dax);
-	device_del(dev);
+	cdev_device_del(cdev, dev);
 	free_dev_dax_ranges(dev_dax);
 	put_device(dev);
 	up_write(&dax_region_rwsem);
@@ -1453,6 +1457,44 @@ __weak phys_addr_t dax_pgoff_to_phys(struct dev_dax *dev_dax, pgoff_t pgoff,
 }
 EXPORT_SYMBOL_GPL(dax_pgoff_to_phys);
 
+static int dev_dax_open(struct inode *inode, struct file *filp)
+{
+	struct dax_device *dax_dev = inode_dax(inode);
+	struct dev_dax *dev_dax =
+		to_dev_dax(kobj_to_dev(inode->i_cdev->kobj.parent));
+	const struct file_operations *fops = NULL;
+	struct dax_device_driver *dax_drv;
+	int rc;
+
+	rc = device_lock_interruptible(&dev_dax->dev);
+	if (rc)
+		return rc;
+
+	if (dev_dax->dev.driver) {
+		dax_drv = to_dax_drv(dev_dax->dev.driver);
+		if (dax_drv->fops && dax_get_private(dax_dev))
+			fops = fops_get(dax_drv->fops);
+	}
+
+	if (!fops) {
+		device_unlock(&dev_dax->dev);
+		return -ENXIO;
+	}
+
+	replace_fops(filp, fops);
+	if (filp->f_op->open)
+		rc = filp->f_op->open(inode, filp);
+	device_unlock(&dev_dax->dev);
+
+	return rc;
+}
+
+static const struct file_operations dev_dax_fops = {
+	.llseek = noop_llseek,
+	.owner = THIS_MODULE,
+	.open = dev_dax_open,
+};
+
 static struct dev_dax *__devm_create_dev_dax(struct dev_dax_data *data)
 {
 	struct dax_region *dax_region = data->dax_region;
@@ -1461,6 +1503,7 @@ static struct dev_dax *__devm_create_dev_dax(struct dev_dax_data *data)
 	struct dev_dax *dev_dax;
 	struct inode *inode;
 	struct device *dev;
+	struct cdev *cdev;
 	int rc;
 
 	dev_dax = kzalloc_obj(*dev_dax);
@@ -1537,7 +1580,11 @@ static struct dev_dax *__devm_create_dev_dax(struct dev_dax_data *data)
 	dev->parent = parent;
 	dev->type = &dev_dax_type;
 
-	rc = device_add(dev);
+	cdev = inode->i_cdev;
+	cdev_init(cdev, &dev_dax_fops);
+	cdev->owner = THIS_MODULE;
+
+	rc = cdev_device_add(cdev, dev);
 	if (rc) {
 		kill_dev_dax(dev_dax);
 		put_device(dev);
