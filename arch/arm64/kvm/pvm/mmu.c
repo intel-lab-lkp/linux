@@ -864,6 +864,31 @@ static void pvm_unmap_selected(struct kvm_pvm_mmu *mmu, u64 addr, u64 size,
 		pvm_unmap_mmu(mmu, false);
 }
 
+void kvm_pvm_unmap_shadow_asid(struct kvm *kvm, u16 asid)
+{
+	struct kvm_arch *arch = &kvm->arch;
+	size_t i;
+
+	lockdep_assert_held_write(&kvm->mmu_lock);
+	arch->invalidating++;
+	arch->invalidate_seq++;
+	for (i = 0; i < arch->suser_mmus_size; i++) {
+		struct kvm_pvm_mmu *user = arch->suser_mmus[i];
+
+		if (pvm_asid_matches(user, asid) && user->mmu.pgt)
+			pvm_unmap_selected(user, 0, BIT_ULL(user->mmu.pgt->ia_bits),
+					   KVM_PGTABLE_PROT_PVM_GLOBAL);
+	}
+	/* Scan all kernel roots conservatively and preserve proven globals. */
+	for (i = 0; i < arch->skern_mmus_size; i++) {
+		pvm_unmap_selected(arch->skern_mmus[i], PVM_SHADOW_S1_KERNEL_BASE,
+				   BIT_ULL(PVM_GKERNEL_VA_BITS),
+				   KVM_PGTABLE_PROT_PVM_GLOBAL);
+	}
+	arch->invalidate_seq++;
+	arch->invalidating--;
+}
+
 void kvm_pvm_unmap_shadow_va(struct kvm *kvm, u64 addr, u16 asid)
 {
 	struct kvm_arch *arch = &kvm->arch;

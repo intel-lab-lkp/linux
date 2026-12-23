@@ -263,6 +263,8 @@ int kvm_pvm_emulate_tlbi(struct kvm_vcpu *vcpu, u32 insn)
 		kvm_pvm_unmap_shadow_range(vcpu->kvm, addr, PAGE_SIZE);
 		break;
 	case PVM_TLBI_ASID:
+		kvm_pvm_unmap_shadow_asid(vcpu->kvm, val >> 48);
+		break;
 	case PVM_TLBI_ALL:
 	default:
 		kvm_pvm_unmap_shadows(vcpu->kvm, true);
