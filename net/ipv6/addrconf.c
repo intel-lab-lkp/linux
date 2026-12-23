@@ -40,6 +40,7 @@
 #include <linux/errno.h>
 #include <linux/types.h>
 #include <linux/kernel.h>
+#include <linux/math64.h>
 #include <linux/sched/signal.h>
 #include <linux/socket.h>
 #include <linux/sockios.h>
@@ -99,7 +100,7 @@
 
 static inline u32 cstamp_delta(unsigned long cstamp)
 {
-	return (cstamp - INITIAL_JIFFIES) * 100UL / HZ;
+	return div_u64((u64)(cstamp - INITIAL_JIFFIES) * 100, HZ);
 }
 
 static inline s32 rfc3315_s14_backoff_init(s32 irt)
