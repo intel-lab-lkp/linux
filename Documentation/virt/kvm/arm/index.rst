@@ -11,6 +11,7 @@ ARM
    hyp-abi
    hypercalls
    pkvm
+   pvm
    pvtime
    ptp_kvm
    vcpu-features

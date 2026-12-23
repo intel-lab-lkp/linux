@@ -45,11 +45,17 @@ config KVM_PVM
 	bool "Software virtualization without EL2"
 	depends on ARM64_4K_PAGES && ARM64_VA_BITS_48
 	help
-	  Allow KVM to run guests on an EL1 host without usable EL2.
-	  Reserve the highest 512 GiB of kernel virtual address space for
-	  guest kernel mappings.
+	  Allow KVM to run guests on an EL1 host without usable EL2. PVM
+	  executes guests at physical EL0 and uses shadow stage-1 page
+	  tables, a software GICv3 CPU interface and software timers.
 
-	  Say N if unsure.
+	  This reserves the highest 512 GiB of kernel virtual address space
+	  for guest kernel mappings and moves vmemmap, PCI I/O and fixmap
+	  below that window. Enable the mode with kvm-arm.mode=pvm. Hosts
+	  also need FEAT_E0PD.
+
+	  PVM does not provide complete privilege isolation between the
+	  userspace and kernel of one guest. Say N if unsure.
 
 config PTDUMP_STAGE2_DEBUGFS
 	bool "Present the stage-2 pagetables to debugfs"

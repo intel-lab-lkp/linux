@@ -16,6 +16,8 @@ u64 kvm_rv_timer_get_reg(struct kvm_vcpu *vcpu, u64 regid);
 bool kvm_pvm_vgic_cpuif_access(struct kvm_vcpu *vcpu, u32 sysreg,
 			       bool is_write, u64 *val);
 
+void __init kvm_arm_init_pvm(void);
+
 #define PVM_SHADOW_S1_VA_BITS 48
 #define PVM_GUEST_S1_MAX_VA_BITS 48
 #define PVM_SHADOW_S1_USER_MAX_VA_BITS 47
@@ -26,6 +28,8 @@ bool kvm_pvm_vgic_cpuif_access(struct kvm_vcpu *vcpu, u32 sysreg,
 #define PVM_SHADOW_S1_ADDR_MASK (BIT_ULL(PVM_SHADOW_S1_VA_BITS) - 1)
 #define PVM_SHADOW_S1_KERNEL_BASE \
 	(BIT_ULL(PVM_SHADOW_S1_VA_BITS) - BIT_ULL(PVM_GKERNEL_VA_BITS))
+
+void kvm_arm_destroy_pvm(void);
 
 bool kvm_pvm_vgic_vcpu_pending_irq(struct kvm_vcpu *vcpu);
 void kvm_pvm_vgic_flush_hwstate(struct kvm_vcpu *vcpu);

@@ -3274,6 +3274,15 @@ Kernel parameters
 				virtualization. Requires at least ARMv8.4
 				hardware (with FEAT_NV2).
 
+			pvm: software hypervisor mode that does not rely on EL2.
+			     Requires CONFIG_KVM_PVM on a 4 KiB, VA48 EL1 host.
+			     Supported Linux guests use 4 KiB pages and a
+			     39-bit TTBR1 region. A 48-bit TTBR0 identity map
+			     can be used for early boot within the low 47 bits
+			     covered by the user shadow tables.
+			     If the host enables TCR_EL1.TBI1, the guest must
+			     also enable TBI1 when it enables its MMU.
+
 			Defaults to VHE/nVHE based on hardware support. Setting
 			mode to "protected" will disable kexec and hibernation
 			for the host. To force nVHE on VHE hardware, add

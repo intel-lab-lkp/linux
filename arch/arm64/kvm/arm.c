@@ -44,6 +44,7 @@
 #include <asm/kvm_ptrauth.h>
 #include <asm/sections.h>
 #include <asm/stacktrace/nvhe.h>
+#include <asm/kvm_pvm.h>
 
 #include <kvm/arm_hypercalls.h>
 #include <kvm/arm_pmu.h>
@@ -243,6 +244,8 @@ static int kvm_init_vm_flavor(struct kvm *kvm, unsigned long type)
 			kvm->arch.vm_flavor = VM_PKVM;
 	} else if (protected) {
 		return -EINVAL;
+	} else if (is_pvm_mode()) {
+		kvm->arch.vm_flavor = VM_PVM;
 	} else if (has_vhe()) {
 		kvm->arch.vm_flavor = VM_VHE;
 	} else {
@@ -577,7 +580,7 @@ struct kvm *kvm_arch_alloc_vm(void)
 {
 	size_t sz = sizeof(struct kvm);
 
-	if (!has_vhe())
+	if (!has_vhe() && !is_pvm_mode())
 		return kzalloc(sz, GFP_KERNEL_ACCOUNT);
 
 	return kvzalloc(sz, GFP_KERNEL_ACCOUNT);
@@ -3352,7 +3355,13 @@ static __init int kvm_arm_init(void)
 	int err;
 	bool in_hyp_mode;
 
-	if (!is_hyp_mode_available()) {
+	if (kvm_get_mode() == KVM_MODE_PVM) {
+		kvm_arm_init_pvm();
+		if (is_hyp_mode_available())
+			kvm_mode = KVM_MODE_DEFAULT;
+	}
+
+	if (!is_hyp_mode_available() && !is_pvm_mode()) {
 		kvm_info("HYP mode not available\n");
 		return -ENODEV;
 	}
@@ -3365,7 +3374,7 @@ static __init int kvm_arm_init(void)
 	err = kvm_sys_reg_table_init();
 	if (err) {
 		kvm_info("Error initializing system register tables");
-		return err;
+		goto out_pvm;
 	}
 
 	in_hyp_mode = is_kernel_in_hyp_mode();
@@ -3377,19 +3386,21 @@ static __init int kvm_arm_init(void)
 
 	err = kvm_set_ipa_limit();
 	if (err)
-		return err;
+		goto out_pvm;
 
 	err = kvm_arm_init_sve();
 	if (err)
-		return err;
+		goto out_pvm;
 
-	err = kvm_arm_vmid_alloc_init();
-	if (err) {
-		kvm_err("Failed to initialize VMID allocator.\n");
-		return err;
+	if (!is_pvm_mode()) {
+		err = kvm_arm_vmid_alloc_init();
+		if (err) {
+			kvm_err("Failed to initialize VMID allocator.\n");
+			goto out_pvm;
+		}
 	}
 
-	if (!in_hyp_mode) {
+	if (!in_hyp_mode && !is_pvm_mode()) {
 		err = init_hyp_mode();
 		if (err)
 			goto out_err;
@@ -3405,7 +3416,8 @@ static __init int kvm_arm_init(void)
 	if (err)
 		goto out_hyp;
 
-	kvm_info("%s%sVHE%s mode initialized successfully\n",
+	if (!is_pvm_mode())
+		kvm_info("%s%sVHE%s mode initialized successfully\n",
 		 in_hyp_mode ? "" : (is_protected_kvm_enabled() ?
 				     "Protected " : "Hyp "),
 		 in_hyp_mode ? "" : (cpus_have_final_cap(ARM64_KVM_HVHE) ?
@@ -3424,20 +3436,26 @@ static __init int kvm_arm_init(void)
 	 * This should be called after initialization is done and failure isn't
 	 * possible anymore.
 	 */
-	if (!in_hyp_mode)
+	if (!in_hyp_mode && !is_pvm_mode())
 		finalize_init_hyp_mode();
 
 	kvm_arm_initialised = true;
+	if (is_pvm_mode())
+		kvm_info("PVM mode initialized successfully\n");
 
 	return 0;
 
 out_subs:
 	teardown_subsystems();
 out_hyp:
-	if (!in_hyp_mode)
+	if (!in_hyp_mode && !is_pvm_mode())
 		teardown_hyp_mode();
 out_err:
-	kvm_arm_vmid_alloc_free();
+	if (!is_pvm_mode())
+		kvm_arm_vmid_alloc_free();
+out_pvm:
+	if (is_pvm_mode())
+		kvm_arm_destroy_pvm();
 	return err;
 }
 
@@ -3448,6 +3466,15 @@ static int __init early_kvm_mode_cfg(char *arg)
 
 	if (strcmp(arg, "none") == 0) {
 		kvm_mode = KVM_MODE_NONE;
+		return 0;
+	}
+
+	if (strcmp(arg, "pvm") == 0) {
+		if (!kvm_pvm_is_configured()) {
+			pr_warn_once("PVM support is not enabled in this kernel\n");
+			return -EINVAL;
+		}
+		kvm_mode = KVM_MODE_PVM;
 		return 0;
 	}
 

@@ -28,6 +28,7 @@
 
 #include <asm/debug-monitors.h>
 #include <asm/insn.h>
+#include <asm/kvm_host.h>
 #include <asm/spectre.h>
 #include <asm/traps.h>
 #include <asm/vectors.h>
@@ -220,10 +221,10 @@ static void install_bp_hardening_cb(bp_hardening_cb_t fn)
 	__this_cpu_write(bp_hardening_data.fn, fn);
 
 	/*
-	 * Vinz Clortho takes the hyp_vecs start/end "keys" at
-	 * the door when we're a guest. Skip the hyp-vectors work.
+	 * CPU capabilities are enabled before KVM initializes the PVM
+	 * static key. Use the boot mode to select the EL1 vector slot.
 	 */
-	if (!is_hyp_mode_available())
+	if (!is_hyp_mode_available() && kvm_get_mode() != KVM_MODE_PVM)
 		return;
 
 	__this_cpu_write(bp_hardening_data.slot, HYP_VECTOR_SPECTRE_DIRECT);
