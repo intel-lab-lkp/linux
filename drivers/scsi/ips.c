@@ -1862,9 +1862,12 @@ ips_flash_firmware(ips_ha_t * ha, ips_passthru_t * pt, ips_scb_t * scb)
 static void
 ips_free_flash_copperhead(ips_ha_t * ha)
 {
+	if (!ha->flash_data)
+		return;
+
 	if (ha->flash_data == ips_FlashData)
 		test_and_clear_bit(0, &ips_FlashDataInUse);
-	else if (ha->flash_data)
+	else
 		dma_free_coherent(&ha->pcidev->dev, ha->flash_len,
 				  ha->flash_data, ha->flash_busaddr);
 	ha->flash_data = NULL;
@@ -4237,6 +4240,7 @@ ips_free(ips_ha_t * ha)
 			ha->ioctl_len = 0;
 		}
 		ips_deallocatescbs(ha, ha->max_cmds);
+		ips_free_flash_copperhead(ha);
 
 		/* free memory mapped (if applicable) */
 		if (ha->mem_ptr) {
