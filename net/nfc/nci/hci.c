@@ -546,6 +546,12 @@ static u8 nci_hci_create_pipe(struct nci_dev *ndev, u8 dest_host,
 	if (*result < 0)
 		return NCI_HCI_INVALID_PIPE;
 
+	if (skb->len < sizeof(*resp)) {
+		kfree_skb(skb);
+		*result = -EPROTO;
+		return NCI_HCI_INVALID_PIPE;
+	}
+
 	resp = (struct nci_hci_create_pipe_resp *)skb->data;
 	pipe = resp->pipe;
 	kfree_skb(skb);
