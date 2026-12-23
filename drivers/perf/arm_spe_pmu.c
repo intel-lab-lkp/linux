@@ -91,6 +91,8 @@ struct arm_spe_pmu {
 #define SPE_PMU_FEAT_DEV_PROBED			(1UL << 63)
 	u64					features;
 
+#define SPE_PMU_PMSEVFR_RESERVED		GENMASK(15, 13)
+
 	u64					pmsevfr_res0;
 	u16					max_record_sz;
 	u16					align;
@@ -896,10 +898,12 @@ static void arm_spe_pmu_start(struct perf_event *event, int flags)
 	write_sysreg_s(reg, SYS_PMSFCR_EL1);
 
 	reg = arm_spe_event_to_pmsevfr(event);
+	reg &= ~spe_pmu->pmsevfr_res0;
 	write_sysreg_s(reg, SYS_PMSEVFR_EL1);
 
 	if (spe_pmu->features & SPE_PMU_FEAT_INV_FILT_EVT) {
 		reg = arm_spe_event_to_pmsnevfr(event);
+		reg &= ~spe_pmu->pmsevfr_res0;
 		write_sysreg_s(reg, SYS_PMSNEVFR_EL1);
 	}
 
@@ -1108,6 +1112,7 @@ static void __arm_spe_pmu_dev_probe(void *info)
 {
 	int fld;
 	u64 reg;
+	u64 pmsevfr_res0 = 0;
 	struct arm_spe_pmu *spe_pmu = info;
 	struct device *dev = &spe_pmu->pdev->dev;
 
@@ -1225,8 +1230,11 @@ static void __arm_spe_pmu_dev_probe(void *info)
 	}
 
 	/* Write all 1s and then read back. Unsupported filter bits are RAZ/WI. */
-	write_sysreg_s(U64_MAX, SYS_PMSEVFR_EL1);
-	spe_pmu->pmsevfr_res0 = ~read_sysreg_s(SYS_PMSEVFR_EL1);
+	if (IS_ENABLED(CONFIG_ARM64_ERRATUM_4679312) &&
+	    this_cpu_has_cap(ARM64_WORKAROUND_4679312))
+		pmsevfr_res0 = SPE_PMU_PMSEVFR_RESERVED;
+	write_sysreg_s(U64_MAX & ~pmsevfr_res0, SYS_PMSEVFR_EL1);
+	spe_pmu->pmsevfr_res0 = ~read_sysreg_s(SYS_PMSEVFR_EL1) | pmsevfr_res0;
 
 	dev_info(dev,
 		 "probed SPEv1.%d for CPUs %*pbl [max_record_sz %u, align %u, features 0x%llx]\n",

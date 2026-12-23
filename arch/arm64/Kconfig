@@ -1248,6 +1248,21 @@ config ARM64_ERRATUM_4193714
 
 	  If unsure, say Y.
 
+config ARM64_ERRATUM_4679312
+	bool "Cortex-A720AE: 4679312: Reserved SPE event filter bits are writable"
+	default y
+	help
+	  This option adds the workaround for ARM Cortex-A720AE erratum 4679312.
+
+	  On affected Cortex-A720AE r0p0 and r0p1 cores, PMSEVFR_EL1 and
+	  PMSNEVFR_EL1 bits 15:13 are writable instead of RAZ/WI. Setting
+	  PMSEVFR_EL1 bits 15:13 may incorrectly discard SPE records.
+
+	  Work around this problem by treating these bits as reserved and
+	  clearing them before writing either event filter register.
+
+	  If unsure, say Y.
+
 config ARM64_ERRATUM_4118414
 	bool "Various: Completion of affected memory accesses might not be guaranteed by completion of a TLBI"
 	default y
