@@ -1506,6 +1506,11 @@ static struct platform_driver imx_pgc_domain_driver = {
 };
 builtin_platform_driver(imx_pgc_domain_driver)
 
+static void imx_gpcv2_unregister_domain(void *pd_pdev)
+{
+	platform_device_unregister(pd_pdev);
+}
+
 static int imx_gpcv2_probe(struct platform_device *pdev)
 {
 	const struct imx_pgc_domain_data *domain_data =
@@ -1593,6 +1598,11 @@ static int imx_gpcv2_probe(struct platform_device *pdev)
 			platform_device_put(pd_pdev);
 			return ret;
 		}
+
+		ret = devm_add_action_or_reset(dev, imx_gpcv2_unregister_domain,
+					       pd_pdev);
+		if (ret)
+			return ret;
 	}
 
 	return 0;
