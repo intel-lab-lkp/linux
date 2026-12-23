@@ -976,6 +976,7 @@ static ssize_t nvmet_passthru_device_path_store(struct config_item *item,
 	struct nvmet_subsys *subsys = to_subsys(item->ci_parent);
 	struct nvmet_passthru *passthru;
 	size_t len;
+	char *new_path;
 	int ret;
 
 	mutex_lock(&subsys->lock);
@@ -995,11 +996,13 @@ static ssize_t nvmet_passthru_device_path_store(struct config_item *item,
 	if (!len)
 		goto out_unlock;
 
-	kfree(passthru->ctrl_path);
 	ret = -ENOMEM;
-	passthru->ctrl_path = kstrndup(page, len, GFP_KERNEL);
-	if (!passthru->ctrl_path)
+	new_path = kstrndup(page, len, GFP_KERNEL);
+	if (!new_path)
 		goto out_unlock;
+
+	kfree(passthru->ctrl_path);
+	passthru->ctrl_path = new_path;
 
 	mutex_unlock(&subsys->lock);
 
