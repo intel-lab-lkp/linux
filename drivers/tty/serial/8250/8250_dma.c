@@ -274,6 +274,20 @@ recover:
 	return ret;
 }
 
+static void serial8250_rx_dma_callback(void *param)
+{
+	struct uart_8250_port *p = param;
+	struct uart_8250_dma *dma = p->dma;
+
+	guard(uart_port_lock_check_sysrq_irqsave)(&p->port);
+
+	if (dma->shutting_down)
+		return;
+	if (dma->rx_ring && (dma->rx_ier_mask & UART_IER_RLSI))
+		serial8250_ring_status(p, UART_IIR_NO_INT, serial_lsr_in(p));
+	dma->rx_complete(p);
+}
+
 static void dma_rx_complete(void *param)
 {
 	struct uart_8250_port *p = param;
@@ -728,10 +742,24 @@ void serial8250_end_termios(struct uart_8250_port *up)
 }
 EXPORT_SYMBOL_NS_GPL(serial8250_end_termios, "SERIAL_8250");
 
+int serial8250_rx_dma_submit(struct uart_8250_dma *dma,
+			     struct dma_async_tx_descriptor *desc)
+{
+	dma_async_tx_callback callback = dma_rx_complete;
+
+	if (dma->rx_complete)
+		callback = serial8250_rx_dma_callback;
+	dmaengine_desc_set_callback(desc, callback, NULL, dma->port);
+	dma->rx_cookie = dmaengine_submit(desc);
+	return dma_submit_error(dma->rx_cookie);
+}
+EXPORT_SYMBOL_GPL(serial8250_rx_dma_submit);
+
 int serial8250_rx_dma(struct uart_8250_port *p)
 {
 	struct uart_8250_dma		*dma = p->dma;
 	struct dma_async_tx_descriptor	*desc;
+	int				ret;
 
 	if (dma->shutting_down || p->rx_stopped || dma->rx_running ||
 	    serial8250_rx_dma_recovering(p))
@@ -747,13 +775,11 @@ int serial8250_rx_dma(struct uart_8250_port *p)
 		return -EBUSY;
 
 	serial8250_do_prepare_rx_dma(p);
-	dmaengine_desc_set_callback(desc, dma_rx_complete, NULL, p);
-
-	dma->rx_cookie = dmaengine_submit(desc);
-	if (dma_submit_error(dma->rx_cookie)) {
+	ret = serial8250_rx_dma_submit(dma, desc);
+	if (ret) {
 		if (dma->finish_rx_dma)
 			dma->finish_rx_dma(p);
-		return dma->rx_cookie;
+		return ret;
 	}
 
 	dma->rx_running = 1;

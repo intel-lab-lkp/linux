@@ -1928,9 +1928,59 @@ static bool handle_rx_dma(struct uart_8250_port *up, unsigned int iir, u16 *stat
 
 		/* DMA may have consumed the last byte since the IRQ's LSR read. */
 		*status = serial_lsr_in(up);
+		if (!(*status & (UART_LSR_DR | UART_LSR_BI)) &&
+		    (*status & UART_LSR_BRK_ERROR_BITS))
+			serial8250_dma_errors(up, *status);
 		return *status & (UART_LSR_DR | UART_LSR_BI);
 	}
 	return up->dma->rx_dma(up);
+}
+
+void serial8250_dma_errors(struct uart_8250_port *up, u16 status)
+{
+	struct uart_port *port = &up->port;
+	struct tty_port *tport = &port->state->port;
+
+	/* DMA consumed the byte. Never attach its errors to later PIO input. */
+	up->lsr_saved_flags &= ~UART_LSR_BRK_ERROR_BITS;
+	if (status & UART_LSR_BI) {
+		port->icount.brk++;
+		uart_handle_break(port);
+	} else if (status & UART_LSR_PE) {
+		port->icount.parity++;
+	} else if (status & UART_LSR_FE) {
+		port->icount.frame++;
+	}
+	if (status & UART_LSR_OE) {
+		port->icount.overrun++;
+		if (port->read_status_mask & ~port->ignore_status_mask & UART_LSR_OE) {
+			if (!tty_insert_flip_char(tport, 0, TTY_OVERRUN))
+				port->icount.buf_overrun++;
+			tty_flip_buffer_push(tport);
+		}
+	}
+}
+EXPORT_SYMBOL_GPL(serial8250_dma_errors);
+
+void serial8250_ring_status(struct uart_8250_port *up, unsigned int iir, u16 status)
+{
+	u8 mask = up->dma->rx_ier_mask;
+
+	serial8250_dma_errors(up, status);
+
+	/* An empty APDMA completion can repeat the previous residue. */
+	if (!(status & UART_LSR_FIFOE))
+		mask &= ~UART_IER_RLSI;
+	else if (!(status & UART_LSR_DR))
+		mask |= UART_IER_RLSI;
+
+	/* The callback may not be able to rearm until this IRQ returns. */
+	if ((iir & 0x3f) == UART_IIR_RDI || (iir & 0x3f) == UART_IIR_RX_TIMEOUT)
+		mask |= UART_IER_RDI;
+	if (mask != up->dma->rx_ier_mask) {
+		up->dma->rx_ier_mask = mask;
+		serial8250_out_IER(up, up->ier);
+	}
 }
 
 /*
@@ -1944,6 +1994,7 @@ void serial8250_handle_irq_locked(struct uart_port *port, unsigned int iir)
 	struct uart_8250_port *up = up_to_u8250p(port);
 	struct tty_port *tport = &port->state->port;
 	bool skip_rx = false;
+	bool ring_active;
 	u16 status;
 
 	lockdep_assert_held_once(&port->lock);
@@ -1953,11 +2004,16 @@ void serial8250_handle_irq_locked(struct uart_port *port, unsigned int iir)
 
 	status = serial_lsr_in(up);
 
+	/* A private ring owns the FIFO, but RX still signals a wakeup. */
+	ring_active = up->dma && up->dma->rx_ring;
+	if (ring_active)
+		serial8250_ring_status(up, iir, status);
+
 	/*
 	 * Recover from no-data-ready and FIFO error condition to avoid getting
 	 * stuck in the ISR.
 	 */
-	if (!(status & UART_LSR_DR) && (status & UART_LSR_FIFOE))
+	if (!ring_active && !(status & UART_LSR_DR) && (status & UART_LSR_FIFOE))
 		serial8250_clear_rx_fifo(up);
 
 	if (serial8250_rx_dma_recovering(up))
@@ -1993,7 +2049,7 @@ void serial8250_handle_irq_locked(struct uart_port *port, unsigned int iir)
 				tty_kref_put(tty);
 			}
 		}
-		if (!up->dma || handle_rx_dma(up, iir, &status))
+		if (!ring_active && (!up->dma || handle_rx_dma(up, iir, &status)))
 			status = serial8250_rx_chars(up, status);
 	}
 	serial8250_modem_status(up);
@@ -3038,6 +3094,13 @@ static void serial8250_set_afe(struct uart_port *port, struct ktermios *termios)
 
 static void serial8250_set_errors_and_ignores(struct uart_port *port, struct ktermios *termios)
 {
+	struct uart_8250_port *up = up_to_u8250p(port);
+
+	if (up->dma && up->dma->rx_ring) {
+		if (up->lsr_saved_flags & UART_LSR_BRK_ERROR_BITS)
+			serial8250_dma_errors(up, up->lsr_saved_flags);
+	}
+
 	/*
 	 * Specify which conditions may be considered for error handling and the ignoring of
 	 * characters. The actual ignoring of characters only occurs if the bit is set in
@@ -3162,6 +3225,9 @@ serial8250_do_set_termios(struct uart_port *port, struct ktermios *termios,
 		serial8250_set_efr(port, termios);
 		serial8250_set_divisor(port, baud, quot, frac);
 		serial8250_set_fcr(port, termios);
+		/* Publish the RX owner and the new line-status masks together. */
+		if (up->dma && up->dma->rx_config)
+			up->dma->rx_config(up);
 		/* Consoles manually poll CTS for hardware flow control. */
 		if (uart_console(port) &&
 		    !(port->rs485.flags & SER_RS485_ENABLED)

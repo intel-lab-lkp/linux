@@ -1226,16 +1226,14 @@ static int omap_8250_rx_dma_checkpoint(struct uart_8250_port *p)
 	return 0;
 }
 
-static void __dma_rx_complete(void *param)
+static void omap_8250_rx_dma_complete(struct uart_8250_port *p)
 {
-	struct uart_8250_port *p = param;
 	struct omap8250_priv *priv = p->port.private_data;
 	struct uart_8250_dma *dma = p->dma;
 	struct dma_tx_state     state;
 
-	/* Synchronize UART_IER access against the console. */
-	guard(uart_port_lock_irqsave)(&p->port);
-	if (dma->shutting_down || dma->rx_terminating || !dma->rx_running)
+	lockdep_assert_held_once(&p->port.lock);
+	if (dma->rx_terminating || !dma->rx_running)
 		return;
 	if (dma->rx_pause_pending) {
 		/* The flush worker owns the copy after a pause race. */
@@ -1326,6 +1324,7 @@ static int omap_8250_rx_dma(struct uart_8250_port *p)
 	struct uart_8250_dma            *dma = p->dma;
 	struct dma_async_tx_descriptor  *desc;
 	u32				reg;
+	int				ret;
 
 	/* Port locked to synchronize UART_IER access against the console. */
 	lockdep_assert_held_once(&p->port.lock);
@@ -1357,11 +1356,9 @@ static int omap_8250_rx_dma(struct uart_8250_port *p)
 	if (!desc)
 		return -EBUSY;
 
-	dmaengine_desc_set_callback(desc, __dma_rx_complete, NULL, p);
-
-	dma->rx_cookie = dmaengine_submit(desc);
-	if (dma_submit_error(dma->rx_cookie))
-		return dma->rx_cookie;
+	ret = serial8250_rx_dma_submit(dma, desc);
+	if (ret)
+		return ret;
 	priv->rx_copied = 0;
 	dma->rx_running = 1;
 
@@ -1516,6 +1513,8 @@ static u16 omap_8250_handle_rx_dma(struct uart_8250_port *up, u8 iir, u16 status
 				status = serial_lsr_in(up) | (status & UART_LSR_BRK_ERROR_BITS);
 			if (status & (UART_LSR_DR | UART_LSR_BI))
 				status = serial8250_rx_chars(up, status);
+			else if (status & UART_LSR_BRK_ERROR_BITS)
+				serial8250_dma_errors(up, status);
 			omap_8250_rx_dma(up);
 		}
 	}
@@ -1872,6 +1871,7 @@ static int omap8250_probe(struct platform_device *pdev)
 		dma->rx_recovered = omap_8250_rx_recovered;
 		if (!(priv->habit & UART_HAS_EFR2))
 			dma->rx_retired = omap_8250_rx_retired;
+		dma->rx_complete = omap_8250_rx_dma_complete;
 		if (pdata)
 			dma_params = pdata->dma_params;
 

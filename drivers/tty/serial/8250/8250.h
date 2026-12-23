@@ -42,6 +42,9 @@ struct uart_8250_dma {
 	void (*finish_rx_dma)(struct uart_8250_port *p);
 	void (*rx_recovered)(struct uart_8250_port *p);
 	void (*rx_retired)(struct uart_8250_port *p);
+	void (*rx_config)(struct uart_8250_port *p);
+	/* Completion processing with the port lock held. */
+	void (*rx_complete)(struct uart_8250_port *p);
 
 	/* Filter function */
 	dma_filter_fn		fn;
@@ -85,6 +88,8 @@ struct uart_8250_dma {
 	unsigned char		tx_err;
 	/* RX DMA may access the FIFO; independent of callback retirement. */
 	unsigned char		rx_running;
+	/* A private ring retains FIFO ownership between descriptors. */
+	bool			rx_ring;
 	/* Protected by the UART port lock. */
 	enum uart_8250_tx_state	tx_state;
 	bool			tx_paused;
@@ -220,6 +225,9 @@ static inline bool serial8250_rx_dma_recovering(struct uart_8250_port *up)
 		((up->dma->rx_err || up->dma->rx_running) && up->dma->rx_terminating));
 }
 
+void serial8250_ring_status(struct uart_8250_port *up, unsigned int iir, u16 status);
+void serial8250_dma_errors(struct uart_8250_port *up, u16 status);
+
 /* Keep the desired enables in up->ier while RX DMA recovery masks hardware. */
 static inline void serial8250_out_IER(struct uart_8250_port *up, u8 ier)
 {
@@ -229,6 +237,8 @@ static inline void serial8250_out_IER(struct uart_8250_port *up, u8 ier)
 		ier = 0;
 	else if (serial8250_rx_dma_recovering(up))
 		ier &= ~(UART_IER_RDI | UART_IER_RLSI | UART_IER_RTOIE | up->dma->rx_ier_mask);
+	else if (up->dma && up->dma->rx_ring)
+		ier &= ~up->dma->rx_ier_mask;
 	serial_out(up, UART_IER, ier);
 }
 
@@ -540,6 +550,8 @@ bool serial8250_begin_termios(struct uart_8250_port *up, struct ktermios *termio
 			      const struct ktermios *old, bool clock_update);
 void serial8250_end_termios(struct uart_8250_port *up);
 extern int serial8250_tx_dma(struct uart_8250_port *);
+int serial8250_rx_dma_submit(struct uart_8250_dma *dma,
+			     struct dma_async_tx_descriptor *desc);
 extern void serial8250_tx_dma_flush(struct uart_8250_port *);
 int serial8250_tx_dma_submit(struct uart_8250_port *p, struct scatterlist *sgl,
 			      unsigned int nents, unsigned int count);
