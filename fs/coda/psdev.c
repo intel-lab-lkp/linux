@@ -88,14 +88,25 @@ static long coda_psdev_ioctl(struct file * filp, unsigned int cmd, unsigned long
  *	Receive a message written by Venus to the psdev
  */
  
-static ssize_t coda_psdev_write(struct file *file, const char __user *buf, 
+static struct upc_req *coda_find_processing_req(struct venus_comm *vcp,
+						u_int32_t unique)
+{
+	struct upc_req *req;
+
+	list_for_each_entry(req, &vcp->vc_processing, uc_chain) {
+		if (req->uc_unique == unique)
+			return req;
+	}
+	return NULL;
+}
+
+static ssize_t coda_psdev_write(struct file *file, const char __user *buf,
 				size_t nbytes, loff_t *off)
 {
-        struct venus_comm *vcp = (struct venus_comm *) file->private_data;
-        struct upc_req *req = NULL;
-        struct upc_req *tmp;
-	struct list_head *lh;
+	struct venus_comm *vcp = (struct venus_comm *)file->private_data;
+	struct upc_req *req;
 	struct coda_in_hdr hdr;
+	void *reply;
 	ssize_t retval = 0, count = 0;
 	int error;
 
@@ -143,38 +154,55 @@ static ssize_t coda_psdev_write(struct file *file, const char __user *buf,
 		goto out;
 	}
         
-	/* Look for the message on the processing queue. */
+	/*
+	 * Look up the request first so the user copy is bounded by
+	 * uc_outSize, without unlinking it yet: copying from user space may
+	 * sleep or fault, and a request left on vc_processing without
+	 * CODA_REQ_WRITE or CODA_REQ_ABORT is still owned by the waiter.
+	 */
 	mutex_lock(&vcp->vc_mutex);
-	list_for_each(lh, &vcp->vc_processing) {
-		tmp = list_entry(lh, struct upc_req , uc_chain);
-		if (tmp->uc_unique == hdr.unique) {
-			req = tmp;
-			list_del(&req->uc_chain);
-			break;
-		}
-	}
-	mutex_unlock(&vcp->vc_mutex);
-
+	req = coda_find_processing_req(vcp, hdr.unique);
 	if (!req) {
+		mutex_unlock(&vcp->vc_mutex);
 		pr_warn("%s: msg (%d, %d) not found\n",
 			__func__, hdr.opcode, hdr.unique);
 		retval = -ESRCH;
 		goto out;
 	}
-
-        /* move data into response buffer. */
 	if (req->uc_outSize < nbytes) {
 		pr_warn("%s: too much cnt: %d, cnt: %ld, opc: %d, uniq: %d.\n",
 			__func__, req->uc_outSize, (long)nbytes,
 			hdr.opcode, hdr.unique);
 		nbytes = req->uc_outSize; /* don't have more space! */
 	}
-        if (copy_from_user(req->uc_data, buf, nbytes)) {
-		req->uc_flags |= CODA_REQ_ABORT;
-		wake_up(&req->uc_sleep);
-		retval = -EFAULT;
+	mutex_unlock(&vcp->vc_mutex);
+
+	reply = vmemdup_user(buf, nbytes);
+
+	mutex_lock(&vcp->vc_mutex);
+	req = coda_find_processing_req(vcp, hdr.unique);
+	if (!req) {
+		mutex_unlock(&vcp->vc_mutex);
+		if (!IS_ERR(reply))
+			kvfree(reply);
+		pr_warn("%s: msg (%d, %d) not found\n",
+			__func__, hdr.opcode, hdr.unique);
+		retval = -ESRCH;
 		goto out;
 	}
+	list_del(&req->uc_chain);
+
+	if (IS_ERR(reply)) {
+		req->uc_flags |= CODA_REQ_ABORT;
+		wake_up(&req->uc_sleep);
+		mutex_unlock(&vcp->vc_mutex);
+		retval = PTR_ERR(reply);
+		goto out;
+	}
+
+	if (req->uc_outSize < nbytes)
+		nbytes = req->uc_outSize;
+	memcpy(req->uc_data, reply, nbytes);
 
 	/* adjust outsize. is this useful ?? */
 	req->uc_outSize = nbytes;
@@ -187,14 +215,19 @@ static ssize_t coda_psdev_write(struct file *file, const char __user *buf,
 			(struct coda_open_by_fd_out *)req->uc_data;
 		if (!outp->oh.result) {
 			outp->fh = fget(outp->fd);
-			if (!outp->fh)
-				return -EBADF;
+			if (!outp->fh) {
+				outp->oh.result = EBADF;
+				retval = -EBADF;
+				count = 0;
+			}
 		}
 	}
 
-        wake_up(&req->uc_sleep);
+	wake_up(&req->uc_sleep);
+	mutex_unlock(&vcp->vc_mutex);
+	kvfree(reply);
 out:
-        return(count ? count : retval);  
+	return count ? count : retval;
 }
 
 /*
