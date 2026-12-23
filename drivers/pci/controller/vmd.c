@@ -1716,7 +1716,12 @@ static void vmd_shutdown(struct pci_dev *dev)
 {
 	struct vmd_dev *vmd = pci_get_drvdata(dev);
 
-	vmd_remove_irq_domain(vmd);
+	/*
+	 * Some production BIOS won't enable remapping between soft reboots.
+	 * Ensure remapping is restored during shutdown/reboot.
+	 */
+	if (!vmd->msix_count)
+		vmd_set_msi_remapping(vmd, true);
 }
 
 #ifdef CONFIG_PM_SLEEP
