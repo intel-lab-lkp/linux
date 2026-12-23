@@ -6987,9 +6987,11 @@ static void ath11k_mac_op_update_vif_offload(struct ieee80211_hw *hw,
 		vif->offload_flags &= ~IEEE80211_OFFLOAD_ENCAP_ENABLED;
 	}
 
-	if (vif->offload_flags & IEEE80211_OFFLOAD_ENCAP_ENABLED &&
-	    ab->hw_params.htt_peer_map_v2)
-		vif->offload_flags |= IEEE80211_OFFLOAD_ENCAP_4ADDR;
+	if (vif->offload_flags & IEEE80211_OFFLOAD_ENCAP_ENABLED) {
+		vif->offload_flags |= IEEE80211_OFFLOAD_ENCAP_MCAST;
+		if (ab->hw_params.htt_peer_map_v2)
+			vif->offload_flags |= IEEE80211_OFFLOAD_ENCAP_4ADDR;
+	}
 
 	param_id = WMI_VDEV_PARAM_RX_DECAP_TYPE;
 	if (vif->offload_flags & IEEE80211_OFFLOAD_DECAP_ENABLED)
