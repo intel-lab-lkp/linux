@@ -804,27 +804,17 @@ TEST_F(clone3_empty_mntns, setns_into_child_mntns)
 			_exit(3);
 
 		if (inner == 0) {
-			/* Signal parent we're ready. */
-			close(pipe_fd[0]);
-			if (write(pipe_fd[1], "r", 1) != 1)
-				_exit(1);
+			ssize_t ret;
 
-			/*
-			 * Wait for parent to finish.  Reading from our
-			 * write end will block until the parent closes
-			 * its read end, giving us an implicit barrier.
-			 */
-			if (read(pipe_fd[1], &c, 1) < 0)
-				;
+			/* Wait for the parent to close the write end. */
 			close(pipe_fd[1]);
-			_exit(0);
+			do {
+				ret = read(pipe_fd[0], &c, 1);
+			} while (ret < 0 && errno == EINTR);
+			_exit(ret == 0 ? 0 : 4);
 		}
 
-		close(pipe_fd[1]);
-
-		/* Wait for child to be ready. */
-		if (read(pipe_fd[0], &c, 1) != 1)
-			_exit(4);
+		close(pipe_fd[0]);
 
 		/* Open child's mount namespace. */
 		{
@@ -846,7 +836,7 @@ TEST_F(clone3_empty_mntns, setns_into_child_mntns)
 		if (count_mounts() != 1)
 			_exit(7);
 
-		close(pipe_fd[0]);
+		close(pipe_fd[1]);
 		_exit(wait_for_pid(inner));
 	}
 
