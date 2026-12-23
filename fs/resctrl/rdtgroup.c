@@ -262,6 +262,15 @@ enum rdtgrp_mode rdtgroup_mode_by_closid(int closid)
 	return RDT_NUM_MODES;
 }
 
+static bool closid_quarantined(struct rdt_resource *r, u32 closid)
+{
+	if (resctrl_arch_get_io_alloc_enabled(r) &&
+	    closid == resctrl_io_alloc_closid(r))
+		return false;
+	return closid_allocated(closid) &&
+	       rdtgroup_mode_by_closid(closid) == RDT_NUM_MODES;
+}
+
 static const char * const rdt_mode_str[] = {
 	[RDT_MODE_SHAREABLE]		= "shareable",
 	[RDT_MODE_EXCLUSIVE]		= "exclusive",
@@ -1107,7 +1116,7 @@ static int rdt_bit_usage_show(struct kernfs_open_file *of,
 		exclusive = 0;
 		seq_printf(seq, "%d=", dom->hdr.id);
 		for (i = 0; i < closids_supported(); i++) {
-			if (!closid_allocated(i) ||
+			if (!closid_allocated(i) || closid_quarantined(r, i) ||
 			    (resctrl_arch_get_io_alloc_enabled(r) &&
 			     i == resctrl_io_alloc_closid(r)))
 				continue;
@@ -3020,9 +3029,17 @@ static void free_all_child_rdtgrp(struct rdtgroup *rdtgrp)
 static void rmdir_all_sub(void)
 {
 	struct rdtgroup *rdtgrp, *tmp;
+	bool policies = resctrl_policy_active();
 
 	/* Move all tasks to the default resource group */
 	rdt_move_group_tasks(NULL, &rdtgroup_default, NULL);
+
+	if (policies) {
+		list_for_each_entry(rdtgrp, &rdt_all_groups, rdtgroup_list)
+			cpumask_or(&rdtgroup_default.cpu_mask,
+				   &rdtgroup_default.cpu_mask, &rdtgrp->cpu_mask);
+		update_closid_rmid(cpu_online_mask, &rdtgroup_default);
+	}
 
 	list_for_each_entry_safe(rdtgrp, tmp, &rdt_all_groups, rdtgroup_list) {
 		/* Free any child rmids */
@@ -3041,6 +3058,7 @@ static void rmdir_all_sub(void)
 			   &rdtgroup_default.cpu_mask, &rdtgrp->cpu_mask);
 
 		rdtgroup_unassign_cntrs(rdtgrp);
+		resctrl_policy_retire_group(rdtgrp);
 
 		if (rdtgrp->mode == RDT_MODE_PSEUDO_LOCKSETUP ||
 		    rdtgrp->mode == RDT_MODE_PSEUDO_LOCKED) {
@@ -3059,7 +3077,8 @@ static void rmdir_all_sub(void)
 			rdtgroup_remove(rdtgrp);
 	}
 	/* Notify online CPUs to update per cpu storage and PQR_ASSOC MSR */
-	update_closid_rmid(cpu_online_mask, &rdtgroup_default);
+	if (!policies)
+		update_closid_rmid(cpu_online_mask, &rdtgroup_default);
 
 	kernfs_remove(kn_info);
 	kernfs_remove(kn_mongrp);
@@ -3135,6 +3154,7 @@ static void resctrl_fs_teardown(void)
 		return;
 
 	rmdir_all_sub();
+	resctrl_policy_teardown();
 	rdtgroup_unassign_cntrs(&rdtgroup_default);
 	mon_put_kn_priv();
 	rdt_pseudo_lock_release();
@@ -3148,17 +3168,23 @@ static void resctrl_fs_teardown(void)
 static void resctrl_unmount(void)
 {
 	struct rdt_resource *r;
+	bool policies;
 
 	cpus_read_lock();
 	mutex_lock(&rdtgroup_mutex);
+	policies = resctrl_policy_active();
 
 	rdt_disable_ctx();
+
+	if (policies)
+		resctrl_fs_teardown();
 
 	/* Put everything back to default values. */
 	for_each_alloc_capable_rdt_resource(r)
 		resctrl_arch_reset_all_ctrls(r);
 
-	resctrl_fs_teardown();
+	if (!policies)
+		resctrl_fs_teardown();
 	if (resctrl_arch_alloc_capable())
 		resctrl_arch_disable_alloc();
 	if (resctrl_arch_mon_capable())
@@ -3186,6 +3212,10 @@ static int rdt_get_tree(struct fs_context *fc)
 	 */
 	if (resctrl_mounted) {
 		ret = -EBUSY;
+		goto out;
+	}
+	if (resctrl_policy_broken()) {
+		ret = -EIO;
 		goto out;
 	}
 
@@ -3309,6 +3339,7 @@ out_info:
 out_closid_exit:
 	closid_exit();
 out_schemata_free:
+	resctrl_policy_teardown();
 	schemata_list_destroy();
 	rdt_disable_ctx();
 out_root:
@@ -3756,7 +3787,7 @@ static int __init_one_rdt_domain(struct rdt_ctrl_domain *d, struct resctrl_schem
 	cfg->new_ctrl = r->cache.shareable_bits;
 	used_b = r->cache.shareable_bits;
 	for (i = 0; i < closids_supported(); i++) {
-		if (closid_allocated(i) && i != closid) {
+		if (closid_allocated(i) && i != closid && !closid_quarantined(r, i)) {
 			mode = rdtgroup_mode_by_closid(i);
 			if (mode == RDT_MODE_PSEUDO_LOCKSETUP)
 				/*
@@ -3816,12 +3847,14 @@ static int __init_one_rdt_domain(struct rdt_ctrl_domain *d, struct resctrl_schem
  * If there are no more shareable bits available on any domain then
  * the entire allocation will fail.
  */
-int rdtgroup_init_cat(struct resctrl_schema *s, u32 closid)
+int rdtgroup_init_cat(struct resctrl_schema *s, u32 closid, bool managed)
 {
 	struct rdt_ctrl_domain *d;
 	int ret;
 
 	list_for_each_entry_rcu(d, &s->res->ctrl_domains, hdr.list, lockdep_is_cpus_held()) {
+		if (managed && resctrl_policy_supports_domain(s->res, d))
+			continue;
 		ret = __init_one_rdt_domain(d, s, closid);
 		if (ret < 0)
 			return ret;
@@ -3831,12 +3864,14 @@ int rdtgroup_init_cat(struct resctrl_schema *s, u32 closid)
 }
 
 /* Initialize MBA resource with default values. */
-static void rdtgroup_init_mba(struct rdt_resource *r, u32 closid)
+static void rdtgroup_init_mba(struct rdt_resource *r, u32 closid, bool managed)
 {
 	struct resctrl_staged_config *cfg;
 	struct rdt_ctrl_domain *d;
 
 	list_for_each_entry_rcu(d, &r->ctrl_domains, hdr.list, lockdep_is_cpus_held()) {
+		if (managed && resctrl_policy_supports_domain(r, d))
+			continue;
 		if (is_mba_sc(r)) {
 			d->mbps_val[closid] = MBA_MAX_MBPS;
 			continue;
@@ -3851,6 +3886,7 @@ static void rdtgroup_init_mba(struct rdt_resource *r, u32 closid)
 /* Initialize the RDT group's allocations. */
 static int rdtgroup_init_alloc(struct rdtgroup *rdtgrp)
 {
+	bool managed = resctrl_policy_managed(rdtgrp);
 	struct resctrl_schema *s;
 	struct rdt_resource *r;
 	int ret = 0;
@@ -3861,11 +3897,11 @@ static int rdtgroup_init_alloc(struct rdtgroup *rdtgrp)
 		r = s->res;
 		if (r->rid == RDT_RESOURCE_MBA ||
 		    r->rid == RDT_RESOURCE_SMBA) {
-			rdtgroup_init_mba(r, rdtgrp->closid);
+			rdtgroup_init_mba(r, rdtgrp->closid, managed);
 			if (is_mba_sc(r))
 				continue;
 		} else {
-			ret = rdtgroup_init_cat(s, rdtgrp->closid);
+			ret = rdtgroup_init_cat(s, rdtgrp->closid, managed);
 			if (ret < 0)
 				goto out;
 		}
@@ -4079,7 +4115,7 @@ out_unlock:
  * to allocate and monitor resources.
  */
 static int rdtgroup_mkdir_ctrl_mon(struct kernfs_node *parent_kn,
-				   const char *name, umode_t mode)
+				   const char *name, umode_t mode, bool managed)
 {
 	struct rdtgroup *rdtgrp;
 	struct kernfs_node *kn;
@@ -4091,7 +4127,11 @@ static int rdtgroup_mkdir_ctrl_mon(struct kernfs_node *parent_kn,
 		return ret;
 
 	kn = rdtgrp->kn;
-	ret = closid_alloc(false);
+	if (managed && !resctrl_policy_is_group_parent(parent_kn)) {
+		ret = -ENOENT;
+		goto out_common_fail;
+	}
+	ret = closid_alloc(managed);
 	if (ret < 0) {
 		rdt_last_cmd_puts("Out of CLOSIDs\n");
 		goto out_common_fail;
@@ -4100,12 +4140,13 @@ static int rdtgroup_mkdir_ctrl_mon(struct kernfs_node *parent_kn,
 	ret = 0;
 
 	rdtgrp->closid = closid;
+	ret = resctrl_policy_init_group(rdtgrp, managed);
+	if (ret)
+		goto out_closid_free;
 
 	ret = mkdir_rdt_prepare_rmid_alloc(rdtgrp);
 	if (ret)
 		goto out_closid_free;
-
-	kernfs_activate(rdtgrp->kn);
 
 	ret = rdtgroup_init_alloc(rdtgrp);
 	if (ret < 0)
@@ -4127,6 +4168,10 @@ static int rdtgroup_mkdir_ctrl_mon(struct kernfs_node *parent_kn,
 			rdtgrp->mba_mbps_event = mba_mbps_default_event;
 	}
 
+	ret = resctrl_policy_add_group_files(rdtgrp);
+	if (ret)
+		goto out_del_list;
+	kernfs_activate(rdtgrp->kn);
 	goto out_unlock;
 
 out_del_list:
@@ -4134,7 +4179,8 @@ out_del_list:
 out_rmid_free:
 	mkdir_rdt_prepare_rmid_free(rdtgrp);
 out_closid_free:
-	closid_free(closid);
+	if (!resctrl_policy_retire_group(rdtgrp))
+		closid_free(closid);
 out_common_fail:
 	mkdir_rdt_prepare_clean(rdtgrp);
 out_unlock:
@@ -4149,13 +4195,21 @@ static int rdtgroup_mkdir(struct kernfs_node *parent_kn, const char *name,
 	if (strchr(name, '\n'))
 		return -EINVAL;
 
+	if (resctrl_policy_is_parent(parent_kn))
+		return resctrl_policy_mkdir(parent_kn, name, mode);
+	if (resctrl_policy_is_group_parent(parent_kn)) {
+		if (!strcmp(name, "mon_groups"))
+			return -EINVAL;
+		return rdtgroup_mkdir_ctrl_mon(parent_kn, name, mode, true);
+	}
+
 	/*
 	 * If the parent directory is the root directory and RDT
 	 * allocation is supported, add a control and monitoring
 	 * subdirectory
 	 */
 	if (resctrl_arch_alloc_capable() && parent_kn == rdtgroup_default.kn)
-		return rdtgroup_mkdir_ctrl_mon(parent_kn, name, mode);
+		return rdtgroup_mkdir_ctrl_mon(parent_kn, name, mode, false);
 
 	/* Else, attempt to add a monitoring subdirectory. */
 	if (resctrl_arch_mon_capable())
@@ -4243,7 +4297,8 @@ static int rdtgroup_rmdir_ctrl(struct rdtgroup *rdtgrp, cpumask_var_t tmpmask)
 	rdtgroup_unassign_cntrs(rdtgrp);
 
 	free_rmid(rdtgrp->closid, rdtgrp->mon.rmid);
-	closid_free(rdtgrp->closid);
+	if (!resctrl_policy_retire_group(rdtgrp))
+		closid_free(rdtgrp->closid);
 
 	rdtgroup_ctrl_remove(rdtgrp);
 
@@ -4264,12 +4319,22 @@ static struct kernfs_node *rdt_kn_parent(struct kernfs_node *kn)
 	return rcu_dereference_check(kn->__parent, lockdep_is_held(&rdtgroup_mutex));
 }
 
+static bool rdt_kn_parent_is_policy(struct kernfs_node *kn)
+{
+	guard(rcu)();
+
+	return resctrl_policy_is_parent(rdt_kn_parent(kn));
+}
+
 static int rdtgroup_rmdir(struct kernfs_node *kn)
 {
 	struct kernfs_node *parent_kn;
 	struct rdtgroup *rdtgrp;
 	cpumask_var_t tmpmask;
 	int ret = 0;
+
+	if (rdt_kn_parent_is_policy(kn))
+		return resctrl_policy_rmdir(kn);
 
 	if (!zalloc_cpumask_var(&tmpmask, GFP_KERNEL))
 		return -ENOMEM;
@@ -4288,7 +4353,9 @@ static int rdtgroup_rmdir(struct kernfs_node *kn)
 	 * If the rdtgroup is a mon group and parent directory
 	 * is a valid "mon_groups" directory, remove the mon group.
 	 */
-	if (rdtgrp->type == RDTCTRL_GROUP && parent_kn == rdtgroup_default.kn &&
+	if (rdtgrp->type == RDTCTRL_GROUP &&
+	    (parent_kn == rdtgroup_default.kn ||
+	     resctrl_policy_is_group_parent(parent_kn)) &&
 	    rdtgrp != &rdtgroup_default) {
 		if (rdtgrp->mode == RDT_MODE_PSEUDO_LOCKSETUP ||
 		    rdtgrp->mode == RDT_MODE_PSEUDO_LOCKED) {
@@ -4451,6 +4518,8 @@ static int rdtgroup_show_options(struct seq_file *seq, struct kernfs_root *kf)
 
 	if (resctrl_debug)
 		seq_puts(seq, ",debug");
+	if (resctrl_policy_active())
+		seq_puts(seq, ",policy");
 
 	return 0;
 }

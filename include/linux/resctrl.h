@@ -341,9 +341,29 @@ struct resctrl_policy_control {
 	u32			value;
 };
 
-/* Control-domain capabilities are evaluated with CPU hotplug excluded. */
+struct resctrl_policy_update {
+	const struct resctrl_policy_control	*controls;
+	unsigned int				num_controls;
+	u32					closid;
+};
+
+/*
+ * Policy operations run under rdtgroup_mutex with CPU hotplug excluded.
+ * apply() receives the full explicit configuration of each group, with
+ * omitted controls using the default. It must retain the previous bindings
+ * if preparation or programming fails. A backend unable to restore a
+ * binding must prevent reuse of the affected hardware state.
+ * retire() runs once the group has no assigned tasks or CPUs.
+ */
 struct resctrl_policy_ops {
 	bool (*supports_domain)(struct rdt_resource *r, struct rdt_ctrl_domain *d);
+	int (*enter)(void);
+	int (*leave)(void);
+	u32 (*num_closid)(void);
+	int (*init)(u32 closid, bool private);
+	int (*apply)(const struct resctrl_policy_update *updates, unsigned int count);
+	int (*retire)(u32 closid, bool private);
+	void (*disable)(void);
 };
 
 /*

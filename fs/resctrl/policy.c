@@ -2,8 +2,10 @@
 
 #include <linux/cred.h>
 #include <linux/err.h>
+#include <linux/overflow.h>
 #include <linux/seq_file.h>
 #include <linux/slab.h>
+#include <linux/sort.h>
 #include <linux/string.h>
 
 #include "internal.h"
@@ -16,14 +18,35 @@ struct resctrl_policy {
 	unsigned int			num_controls;
 };
 
+struct resctrl_group_policy {
+	struct list_head		list;
+	struct rdtgroup			*group;
+	struct resctrl_policy		**selected;
+	unsigned int			num_selected;
+	bool				managed;
+};
+
 /* Protected by rdtgroup_mutex, with CPU hotplug excluded. */
 static LIST_HEAD(resctrl_policies);
+static LIST_HEAD(resctrl_policy_groups);
 static const struct resctrl_policy_ops *policy_ops;
-static struct kernfs_node *policies_dir;
+static bool policy_cleanup_failed;
+static struct kernfs_node *policies_dir, *policy_groups_dir;
 
 bool resctrl_policy_active(void)
 {
 	return !!READ_ONCE(policy_ops);
+}
+
+bool resctrl_policy_broken(void)
+{
+	lockdep_assert_held(&rdtgroup_mutex);
+	return policy_cleanup_failed;
+}
+
+bool resctrl_policy_managed(struct rdtgroup *group)
+{
+	return group->policy && group->policy->managed;
 }
 
 bool resctrl_policy_supports_domain(struct rdt_resource *r, struct rdt_ctrl_domain *d)
@@ -31,9 +54,20 @@ bool resctrl_policy_supports_domain(struct rdt_resource *r, struct rdt_ctrl_doma
 	return policy_ops && r->policy_ops == policy_ops && policy_ops->supports_domain(r, d);
 }
 
+u32 resctrl_policy_request_count(void)
+{
+	lockdep_assert_held(&rdtgroup_mutex);
+	return policy_ops ? policy_ops->num_closid() : 0;
+}
+
 bool resctrl_policy_is_parent(struct kernfs_node *kn)
 {
 	return kn && kn == READ_ONCE(policies_dir);
+}
+
+bool resctrl_policy_is_group_parent(struct kernfs_node *kn)
+{
+	return kn && kn == READ_ONCE(policy_groups_dir);
 }
 
 static const struct resctrl_policy_ops *resctrl_find_policy_ops(void)
@@ -58,7 +92,7 @@ static const struct resctrl_policy_ops *resctrl_find_policy_ops(void)
 int resctrl_policy_setup(struct kernfs_node *root)
 {
 	const struct resctrl_policy_ops *ops = resctrl_find_policy_ops();
-	struct kernfs_node *policies;
+	struct kernfs_node *groups, *policies;
 
 	lockdep_assert_held(&rdtgroup_mutex);
 	if (!ops)
@@ -67,10 +101,83 @@ int resctrl_policy_setup(struct kernfs_node *root)
 	policies = kernfs_create_dir(root, "policies", 0755, NULL);
 	if (IS_ERR(policies))
 		return PTR_ERR(policies);
+	groups = kernfs_create_dir(root, "policy_groups", 0755, &rdtgroup_default);
+	if (IS_ERR(groups)) {
+		kernfs_remove(policies);
+		return PTR_ERR(groups);
+	}
+
 	WRITE_ONCE(policy_ops, ops);
 	WRITE_ONCE(policies_dir, policies);
+	WRITE_ONCE(policy_groups_dir, groups);
 	kernfs_activate(policies);
+	kernfs_activate(groups);
 	return 0;
+}
+
+int resctrl_policy_init_group(struct rdtgroup *group, bool managed)
+{
+	struct resctrl_group_policy *state;
+
+	lockdep_assert_held(&rdtgroup_mutex);
+	if (!policy_ops)
+		return managed ? -EOPNOTSUPP : 0;
+
+	state = kzalloc_obj(*state);
+	if (!state)
+		return -ENOMEM;
+
+	state->group = group;
+	state->managed = managed;
+	group->policy = state;
+	list_add_tail(&state->list, &resctrl_policy_groups);
+
+	/* The mkdir failure path retires the request before it can be reused. */
+	return policy_ops->init(group->closid, !managed);
+}
+
+int resctrl_policy_retire_group(struct rdtgroup *group)
+{
+	struct resctrl_group_policy *state = group->policy;
+	int ret;
+
+	lockdep_assert_held(&rdtgroup_mutex);
+	if (!state)
+		return 0;
+
+	ret = policy_ops->retire(group->closid, !state->managed);
+	if (ret) {
+		policy_cleanup_failed = true;
+		rdt_last_cmd_printf("Request ID %u quarantined: %d\n",
+				    group->closid, ret);
+	}
+
+	list_del(&state->list);
+	kfree(state->selected);
+	kfree(state);
+	group->policy = NULL;
+	return ret;
+}
+
+static bool resctrl_policy_selected(struct resctrl_group_policy *state,
+				    struct resctrl_policy *policy)
+{
+	unsigned int i;
+
+	for (i = 0; i < state->num_selected; i++)
+		if (state->selected[i] == policy)
+			return true;
+	return false;
+}
+
+static struct resctrl_policy *resctrl_policy_find_name(const char *name)
+{
+	struct resctrl_policy *policy;
+
+	list_for_each_entry(policy, &resctrl_policies, list)
+		if (!strcmp(rdt_kn_name(policy->kn), name))
+			return policy;
+	return NULL;
 }
 
 static int resctrl_policy_control_cmp(const void *a, const void *b)
@@ -83,6 +190,112 @@ static int resctrl_policy_control_cmp(const void *a, const void *b)
 	if (x->domain_id != y->domain_id)
 		return x->domain_id < y->domain_id ? -1 : 1;
 	return 0;
+}
+
+/*
+ * Compose a prospective selection without modifying the stored policy or
+ * group. An edited policy uses the pending controls during this operation.
+ */
+static int resctrl_policy_compose(struct resctrl_policy **selected,
+				  unsigned int count,
+				  const struct resctrl_policy *edited,
+				  const struct resctrl_policy_control *pending,
+				  unsigned int num_pending,
+				  struct resctrl_policy_update *update)
+{
+	struct resctrl_policy_control *controls;
+	unsigned int total = 0, pos = 0, i;
+
+	for (i = 0; i < count; i++) {
+		unsigned int n = selected[i] == edited ? num_pending : selected[i]->num_controls;
+
+		if (check_add_overflow(total, n, &total))
+			return -EOVERFLOW;
+	}
+
+	if (!total)
+		return 0;
+
+	controls = kcalloc(total, sizeof(*controls), GFP_KERNEL);
+	if (!controls)
+		return -ENOMEM;
+
+	for (i = 0; i < count; i++) {
+		struct resctrl_policy *policy = selected[i];
+		const struct resctrl_policy_control *source = policy->controls;
+		unsigned int n = policy->num_controls;
+
+		if (policy == edited) {
+			source = pending;
+			n = num_pending;
+		}
+		if (n)
+			memcpy(&controls[pos], source, n * sizeof(*controls));
+		pos += n;
+	}
+
+	sort(controls, total, sizeof(*controls), resctrl_policy_control_cmp, NULL);
+	for (i = 1; i < total; i++) {
+		if (resctrl_policy_control_cmp(&controls[i - 1], &controls[i]))
+			continue;
+		rdt_last_cmd_printf("Policies overlap at %s:%u\n",
+				    controls[i].res->name, controls[i].domain_id);
+		kfree(controls);
+		return -EINVAL;
+	}
+
+	update->controls = controls;
+	update->num_controls = total;
+	return 0;
+}
+
+static int resctrl_policy_apply(const struct resctrl_policy_update *updates,
+				unsigned int groups)
+{
+	int ret = policy_ops->apply(updates, groups);
+
+	if (ret == -ENOSPC)
+		rdt_last_cmd_puts("No free hardware policy entries\n");
+	return ret;
+}
+
+static int resctrl_policy_edit(struct resctrl_policy *policy,
+			       const struct resctrl_policy_control *controls,
+			       unsigned int count)
+{
+	struct resctrl_policy_update *updates;
+	struct resctrl_group_policy *state;
+	unsigned int groups = 0, i = 0;
+	int ret;
+
+	list_for_each_entry(state, &resctrl_policy_groups, list)
+		if (resctrl_policy_selected(state, policy))
+			groups++;
+
+	if (!groups)
+		return 0;
+
+	updates = kcalloc(groups, sizeof(*updates), GFP_KERNEL);
+	if (!updates)
+		return -ENOMEM;
+
+	list_for_each_entry(state, &resctrl_policy_groups, list) {
+		if (!resctrl_policy_selected(state, policy))
+			continue;
+		updates[i].closid = state->group->closid;
+		ret = resctrl_policy_compose(state->selected, state->num_selected,
+					     policy, controls, count, &updates[i]);
+		if (ret)
+			goto out;
+		i++;
+	}
+
+	ret = resctrl_policy_apply(updates, groups);
+out:
+	while (i)
+		kfree(updates[--i].controls);
+	kfree(updates);
+	return ret;
 }
 
 static int resctrl_policy_add_control(struct resctrl_schema *schema, char *entry,
@@ -236,10 +449,13 @@ static ssize_t resctrl_policy_schemata_write(struct kernfs_open_file *of,
 	if (ret)
 		goto out;
 
-	kfree(policy->controls);
-	policy->controls = controls;
-	policy->num_controls = count;
-	controls = NULL;
+	ret = resctrl_policy_edit(policy, controls, count);
+	if (!ret) {
+		kfree(policy->controls);
+		policy->controls = controls;
+		policy->num_controls = count;
+		controls = NULL;
+	}
 
 out:
 	kfree(controls);
@@ -350,6 +566,7 @@ static void resctrl_policy_remove(struct resctrl_policy *policy)
 
 int resctrl_policy_rmdir(struct kernfs_node *kn)
 {
+	struct resctrl_group_policy *state;
 	struct resctrl_policy *policy;
 	int ret = -ENOENT;
 
@@ -361,6 +578,13 @@ int resctrl_policy_rmdir(struct kernfs_node *kn)
 	if (!policy)
 		goto out;
 
+	list_for_each_entry(state, &resctrl_policy_groups, list) {
+		if (resctrl_policy_selected(state, policy)) {
+			ret = -EBUSY;
+			goto out;
+		}
+	}
+
 	resctrl_policy_remove(policy);
 	ret = 0;
 out:
@@ -368,6 +592,142 @@ out:
 put:
 	kernfs_put(kn);
 	return ret;
+}
+
+static ssize_t resctrl_group_policy_write(struct kernfs_open_file *of,
+					  char *buf, size_t nbytes, loff_t off)
+{
+	struct resctrl_policy **selected = NULL;
+	struct rdtgroup *group = rdtgroup_kn_lock_live(of->kn);
+	struct resctrl_policy_update update = {};
+	struct resctrl_group_policy *state;
+	unsigned int count = 0;
+	char *name;
+	int ret = -EINVAL;
+
+	if (!group || !resctrl_policy_managed(group)) {
+		ret = -ENOENT;
+		goto out;
+	}
+	rdt_last_cmd_clear();
+	if (!nbytes || buf[nbytes - 1] != '\n' || memchr(buf, '\0', nbytes - 1))
+		goto out;
+	buf[nbytes - 1] = '\0';
+	buf = strim(buf);
+	if (!*buf)
+		goto out;
+	if (!strcmp(buf, "default"))
+		buf = NULL;
+
+	while ((name = strsep(&buf, " \t"))) {
+		struct resctrl_policy **next;
+		struct resctrl_policy *policy;
+
+		if (!*name)
+			continue;
+		policy = resctrl_policy_find_name(name);
+		if (!policy || !policy->num_controls) {
+			rdt_last_cmd_printf("Policy %s has no configured controls\n", name);
+			ret = -ENOENT;
+			goto out;
+		}
+		next = krealloc_array(selected, count + 1, sizeof(*next), GFP_KERNEL);
+		if (!next) {
+			ret = -ENOMEM;
+			goto out;
+		}
+		selected = next;
+		selected[count++] = policy;
+	}
+
+	update.closid = group->closid;
+	ret = resctrl_policy_compose(selected, count, NULL, NULL, 0, &update);
+	if (ret)
+		goto out;
+	ret = resctrl_policy_apply(&update, 1);
+	kfree(update.controls);
+	if (!ret) {
+		state = group->policy;
+		kfree(state->selected);
+		state->selected = selected;
+		state->num_selected = count;
+		selected = NULL;
+	}
+
+out:
+	kfree(selected);
+	rdtgroup_kn_unlock(of->kn);
+	return ret ?: nbytes;
+}
+
+static int resctrl_group_policy_show(struct seq_file *seq, void *v)
+{
+	struct kernfs_open_file *of = seq->private;
+	struct rdtgroup *group = rdtgroup_kn_lock_live(of->kn);
+	struct resctrl_group_policy *state;
+	unsigned int i;
+	int ret = -ENOENT;
+
+	if (!group || !resctrl_policy_managed(group))
+		goto out;
+	state = group->policy;
+	for (i = 0; i < state->num_selected; i++)
+		seq_printf(seq, "%s%s", i ? " " : "", rdt_kn_name(state->selected[i]->kn));
+	if (!state->num_selected)
+		seq_puts(seq, "default");
+	seq_putc(seq, '\n');
+	ret = 0;
+out:
+	rdtgroup_kn_unlock(of->kn);
+	return ret;
+}
+
+static const struct kernfs_ops group_policy_ops = {
+	.atomic_write_len	= PAGE_SIZE,
+	.seq_show		= resctrl_group_policy_show,
+	.write			= resctrl_group_policy_write,
+};
+
+int resctrl_policy_add_group_files(struct rdtgroup *group)
+{
+	struct kernfs_node *kn;
+
+	if (!resctrl_policy_managed(group))
+		return 0;
+	kn = __kernfs_create_file(group->kn, "policy", 0644,
+				  current_fsuid(), current_fsgid(), 0,
+				  &group_policy_ops, NULL, NULL, NULL);
+	return PTR_ERR_OR_ZERO(kn);
+}
+
+static int resctrl_policy_request_show(struct seq_file *seq, void *v)
+{
+	struct kernfs_open_file *of = seq->private;
+
+	if (!info_kn_lock(of->kn))
+		return -ENOENT;
+	seq_printf(seq, "%u\n", resctrl_policy_request_count());
+	info_kn_unlock(of->kn);
+	return 0;
+}
+
+static const struct kernfs_ops policy_request_ops = {
+	.seq_show	= resctrl_policy_request_show,
+};
+
+int resctrl_policy_add_info(struct kernfs_node *info)
+{
+	struct kernfs_node *kn;
+
+	if (!policy_ops)
+		return 0;
+	kn = __kernfs_create_file(info, "num_request_ids", 0444,
+				  GLOBAL_ROOT_UID, GLOBAL_ROOT_GID, 0,
+				  &policy_request_ops, NULL, NULL, NULL);
+	if (IS_ERR(kn))
+		return PTR_ERR(kn);
+	kernfs_activate(kn);
+	return 0;
 }
 
 void resctrl_policy_teardown(void)
@@ -380,7 +740,11 @@ void resctrl_policy_teardown(void)
 
 	list_for_each_entry_safe(policy, tmp, &resctrl_policies, list)
 		resctrl_policy_remove(policy);
+	if (policy_cleanup_failed)
+		policy_ops->disable();
+	kernfs_remove(policy_groups_dir);
 	kernfs_remove(policies_dir);
+	WRITE_ONCE(policy_groups_dir, NULL);
 	WRITE_ONCE(policies_dir, NULL);
 	WRITE_ONCE(policy_ops, NULL);
 }

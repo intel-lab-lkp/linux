@@ -826,7 +826,7 @@ static int resctrl_io_alloc_init_cbm(struct resctrl_schema *s, u32 closid)
 
 	rdt_staged_configs_clear();
 
-	ret = rdtgroup_init_cat(s, closid);
+	ret = rdtgroup_init_cat(s, closid, false);
 	if (ret < 0)
 		goto out;
 

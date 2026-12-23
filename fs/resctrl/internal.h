@@ -204,6 +204,7 @@ struct mongroup {
 
 /**
  * struct rdtgroup - store rdtgroup's data in resctrl file system.
+ * @policy:			named allocation policy selection
  * @kn:				kernfs node
  * @rdtgroup_list:		linked list for all rdtgroups
  * @closid:			closid for this rdtgroup
@@ -219,6 +220,7 @@ struct mongroup {
  * @plr:			pseudo-locked region
  */
 struct rdtgroup {
+	struct resctrl_group_policy	*policy;
 	struct kernfs_node		*kn;
 	struct list_head		rdtgroup_list;
 	u32				closid;
@@ -319,10 +321,18 @@ extern struct mutex rdtgroup_mutex;
 int resctrl_policy_setup(struct kernfs_node *root);
 void resctrl_policy_teardown(void);
 bool resctrl_policy_active(void);
+bool resctrl_policy_broken(void);
+u32 resctrl_policy_request_count(void);
 bool resctrl_policy_is_parent(struct kernfs_node *kn);
+bool resctrl_policy_is_group_parent(struct kernfs_node *kn);
 int resctrl_policy_mkdir(struct kernfs_node *parent, const char *name, umode_t mode);
 int resctrl_policy_rmdir(struct kernfs_node *kn);
 int resctrl_policy_parse_value(struct rdt_resource *r, char *input, u32 *value);
+int resctrl_policy_init_group(struct rdtgroup *group, bool managed);
+int resctrl_policy_retire_group(struct rdtgroup *group);
+int resctrl_policy_add_group_files(struct rdtgroup *group);
+int resctrl_policy_add_info(struct kernfs_node *info);
+bool resctrl_policy_managed(struct rdtgroup *group);
 bool resctrl_policy_supports_domain(struct rdt_resource *r, struct rdt_ctrl_domain *d);
 int rdtgroup_kn_set_ugid(struct kernfs_node *kn);
 
@@ -465,7 +475,7 @@ ssize_t mbm_L3_assignments_write(struct kernfs_open_file *of, char *buf, size_t 
 				 loff_t off);
 int resctrl_io_alloc_show(struct kernfs_open_file *of, struct seq_file *seq, void *v);
 
-int rdtgroup_init_cat(struct resctrl_schema *s, u32 closid);
+int rdtgroup_init_cat(struct resctrl_schema *s, u32 closid, bool managed);
 
 enum resctrl_conf_type resctrl_peer_type(enum resctrl_conf_type my_type);
 
