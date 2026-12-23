@@ -437,6 +437,8 @@ struct btrfs_fs_devices {
 	bool seeding;
 	/* The mount needs to use a randomly generated fsid. */
 	bool temp_fsid;
+	/* Fatal errors hit during device assembly, mounting the fs must fail. */
+	bool assembly_failed;
 	/* Enable/disable the filesystem stats tracking. */
 	bool collect_fs_stats;
 
