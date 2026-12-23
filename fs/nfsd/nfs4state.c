@@ -3717,7 +3717,7 @@ static bool force_expire_client(struct nfs4_client *clp)
 	 * this client or is seen by this wait_event().
 	 */
 	spin_lock(&nn->client_lock);
-	if (list_empty(&clp->cl_lru) && clp->cl_time) {
+	if (list_empty(&clp->cl_idhash) && clp->cl_time) {
 		spin_unlock(&nn->client_lock);
 		return false;
 	}
@@ -3732,7 +3732,11 @@ static bool force_expire_client(struct nfs4_client *clp)
 		return false;
 	}
 	spin_lock(&nn->client_lock);
-	already_expired = list_empty(&clp->cl_lru);
+	/*
+	 * A client being reaped sits on a private reaplist via cl_lru;
+	 * cl_idhash is emptied whenever the client is unhashed.
+	 */
+	already_expired = list_empty(&clp->cl_idhash);
 	if (!already_expired)
 		unhash_client_locked(clp);
 	spin_unlock(&nn->client_lock);
