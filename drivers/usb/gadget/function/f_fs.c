@@ -3457,9 +3457,13 @@ static int __ffs_func_bind_do_descs(enum ffs_entity_type type, u8 *valuep,
 
 	ffs_dump_mem(": Original  ep desc", ds, ds->bLength);
 	if (ffs_ep->ep) {
-		ds->bEndpointAddress = ffs_ep->descs[0]->bEndpointAddress;
+		/* The endpoint was allocated for the first speed provided. */
+		struct usb_endpoint_descriptor *first =
+			ffs_ep->descs[ffs_ep->descs[0] ? 0 : 1];
+
+		ds->bEndpointAddress = first->bEndpointAddress;
 		if (!ds->wMaxPacketSize)
-			ds->wMaxPacketSize = ffs_ep->descs[0]->wMaxPacketSize;
+			ds->wMaxPacketSize = first->wMaxPacketSize;
 	} else {
 		struct usb_request *req;
 		struct usb_ep *ep;
