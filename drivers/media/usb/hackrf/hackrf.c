@@ -706,15 +706,20 @@ static void hackrf_disconnect(struct usb_interface *intf)
 
 	dev_dbg(dev->dev, "\n");
 
-	mutex_lock(&dev->vb_queue_lock);
-	mutex_lock(&dev->v4l2_lock);
-	/* No need to keep the urbs around after disconnection */
-	dev->udev = NULL;
+	/*
+	 * vb2_video_unregister_device() stops streaming through
+	 * hackrf_stop_streaming(), which sends a control message and frees
+	 * the URBs, so it must run while dev->udev is still valid. It takes
+	 * vb_queue_lock and stop_streaming() takes v4l2_lock, so neither may
+	 * be held here.
+	 */
 	v4l2_device_disconnect(&dev->v4l2_dev);
-	video_unregister_device(&dev->tx_vdev);
-	video_unregister_device(&dev->rx_vdev);
+	vb2_video_unregister_device(&dev->tx_vdev);
+	vb2_video_unregister_device(&dev->rx_vdev);
+
+	mutex_lock(&dev->v4l2_lock);
+	dev->udev = NULL;
 	mutex_unlock(&dev->v4l2_lock);
-	mutex_unlock(&dev->vb_queue_lock);
 
 	v4l2_device_put(&dev->v4l2_dev);
 }
