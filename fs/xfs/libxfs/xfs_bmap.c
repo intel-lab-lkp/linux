@@ -1934,7 +1934,7 @@ xfs_bmap_add_extent_delay_real(
 
 	/* add reverse mapping unless caller opted out */
 	if (!(bma->flags & XFS_BMAPI_NORMAP))
-		xfs_rmap_map_extent(bma->tp, bma->ip, whichfork, new);
+		xfs_rmap_map_extent(bma->tp, bma->ip, whichfork, new, false);
 
 	/* convert to a btree if necessary */
 	if (xfs_bmap_needs_btree(bma->ip, whichfork)) {
@@ -2525,6 +2525,7 @@ xfs_bmap_add_extent_hole_real(
 	int			rval=0;	/* return value (logging flags) */
 	uint32_t		state = xfs_bmap_fork_to_state(whichfork);
 	struct xfs_bmbt_irec	old;
+	bool			left_adj;
 
 	ASSERT(!isnullstartblock(new->br_startblock));
 	ASSERT(!cur || !(cur->bc_flags & XFS_BTREE_BMBT_WASDEL));
@@ -2552,14 +2553,16 @@ xfs_bmap_add_extent_hole_real(
 
 	/*
 	 * We're inserting a real allocation between "left" and "right".
-	 * Set the contiguity flags.  Don't let extents get too large.
+	 * Set the contiguity flags.  Don't let extents get too large. Rmap
+	 * records can be longer, so left_adj does not depend on the length.
 	 */
-	if ((state & BMAP_LEFT_VALID) && !(state & BMAP_LEFT_DELAY) &&
+	left_adj = (state & BMAP_LEFT_VALID) && !(state & BMAP_LEFT_DELAY) &&
 	    left.br_startoff + left.br_blockcount == new->br_startoff &&
 	    left.br_startblock + left.br_blockcount == new->br_startblock &&
 	    left.br_state == new->br_state &&
-	    left.br_blockcount + new->br_blockcount <= XFS_MAX_BMBT_EXTLEN &&
-	    xfs_bmap_same_rtgroup(ip, whichfork, &left, new))
+	    xfs_bmap_same_rtgroup(ip, whichfork, &left, new);
+	if (left_adj &&
+	    left.br_blockcount + new->br_blockcount <= XFS_MAX_BMBT_EXTLEN)
 		state |= BMAP_LEFT_CONTIG;
 
 	if ((state & BMAP_RIGHT_VALID) && !(state & BMAP_RIGHT_DELAY) &&
@@ -2711,7 +2714,7 @@ xfs_bmap_add_extent_hole_real(
 
 	/* add reverse mapping unless caller opted out */
 	if (!(flags & XFS_BMAPI_NORMAP))
-		xfs_rmap_map_extent(tp, ip, whichfork, new);
+		xfs_rmap_map_extent(tp, ip, whichfork, new, !left_adj);
 
 	/* convert to a btree if necessary */
 	if (xfs_bmap_needs_btree(ip, whichfork)) {
@@ -5534,7 +5537,7 @@ done:
 	xfs_rmap_unmap_extent(tp, ip, whichfork, got);
 	memcpy(&new, got, sizeof(new));
 	new.br_startoff = left->br_startoff + left->br_blockcount;
-	xfs_rmap_map_extent(tp, ip, whichfork, &new);
+	xfs_rmap_map_extent(tp, ip, whichfork, &new, false);
 	return 0;
 }
 
@@ -5578,7 +5581,7 @@ xfs_bmap_shift_update_extent(
 
 	/* update reverse mapping */
 	xfs_rmap_unmap_extent(tp, ip, whichfork, &prev);
-	xfs_rmap_map_extent(tp, ip, whichfork, got);
+	xfs_rmap_map_extent(tp, ip, whichfork, got, false);
 	return 0;
 }
 

@@ -154,6 +154,7 @@ int xfs_rmap_query_all(struct xfs_btree_cur *cur, xfs_rmap_query_range_fn fn,
 enum xfs_rmap_intent_type {
 	XFS_RMAP_MAP,
 	XFS_RMAP_MAP_SHARED,
+	XFS_RMAP_MAP_NOLEFT,	/* MAP_SHARED without a left neighbor */
 	XFS_RMAP_UNMAP,
 	XFS_RMAP_UNMAP_SHARED,
 	XFS_RMAP_CONVERT,
@@ -165,6 +166,7 @@ enum xfs_rmap_intent_type {
 #define XFS_RMAP_INTENT_STRINGS \
 	{ XFS_RMAP_MAP,			"map" }, \
 	{ XFS_RMAP_MAP_SHARED,		"map_shared" }, \
+	{ XFS_RMAP_MAP_NOLEFT,		"map_noleft" }, \
 	{ XFS_RMAP_UNMAP,		"unmap" }, \
 	{ XFS_RMAP_UNMAP_SHARED,	"unmap_shared" }, \
 	{ XFS_RMAP_CONVERT,		"cvt" }, \
@@ -184,7 +186,7 @@ struct xfs_rmap_intent {
 
 /* functions for updating the rmapbt based on bmbt map/unmap operations */
 void xfs_rmap_map_extent(struct xfs_trans *tp, struct xfs_inode *ip,
-		int whichfork, struct xfs_bmbt_irec *imap);
+		int whichfork, struct xfs_bmbt_irec *imap, bool noleft);
 void xfs_rmap_unmap_extent(struct xfs_trans *tp, struct xfs_inode *ip,
 		int whichfork, struct xfs_bmbt_irec *imap);
 void xfs_rmap_convert_extent(struct xfs_mount *mp, struct xfs_trans *tp,

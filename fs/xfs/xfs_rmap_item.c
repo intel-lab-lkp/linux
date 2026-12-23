@@ -303,6 +303,8 @@ xfs_rmap_update_log_item(
 		map->me_flags |= XFS_RMAP_EXTENT_MAP;
 		break;
 	case XFS_RMAP_MAP_SHARED:
+	case XFS_RMAP_MAP_NOLEFT:
+		/* Recovery always searches, so NOLEFT is not logged. */
 		map->me_flags |= XFS_RMAP_EXTENT_MAP_SHARED;
 		break;
 	case XFS_RMAP_UNMAP:

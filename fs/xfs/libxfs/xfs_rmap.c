@@ -2305,13 +2305,14 @@ xfs_rmap_map_shared(
 	xfs_agblock_t			bno,
 	xfs_extlen_t			len,
 	bool				unwritten,
-	const struct xfs_owner_info	*oinfo)
+	const struct xfs_owner_info	*oinfo,
+	bool				noleft)
 {
 	struct xfs_mount		*mp = cur->bc_mp;
 	struct xfs_rmap_irec		ltrec;
 	struct xfs_rmap_irec		gtrec;
 	int				have_gt;
-	int				have_lt;
+	int				have_lt = 0;
 	int				error = 0;
 	int				i;
 	uint64_t			owner;
@@ -2324,13 +2325,15 @@ xfs_rmap_map_shared(
 	trace_xfs_rmap_map(cur, bno, len, unwritten, oinfo);
 
 	/* Is there a left record that abuts our range? */
-	error = xfs_rmap_find_left_neighbor(cur, bno, owner, offset, flags,
-			&ltrec, &have_lt);
-	if (error)
-		goto out_error;
-	if (have_lt &&
-	    !xfs_rmap_is_mergeable(&ltrec, owner, flags))
-		have_lt = 0;
+	if (!noleft) {
+		error = xfs_rmap_find_left_neighbor(cur, bno, owner, offset,
+				flags, &ltrec, &have_lt);
+		if (error)
+			goto out_error;
+		if (have_lt &&
+		    !xfs_rmap_is_mergeable(&ltrec, owner, flags))
+			have_lt = 0;
+	}
 
 	/* Is there a right record that abuts our range? */
 	error = xfs_rmap_lookup_eq(cur, bno + len, len, owner, offset + len,
@@ -2470,7 +2473,7 @@ xfs_rmap_map_raw(
 	return xfs_rmap_map_shared(cur, rmap->rm_startblock,
 			rmap->rm_blockcount,
 			rmap->rm_flags & XFS_RMAP_UNWRITTEN,
-			&oinfo);
+			&oinfo, false);
 }
 
 struct xfs_rmap_query_range_info {
@@ -2544,7 +2547,9 @@ __xfs_rmap_finish_intent(
 	case XFS_RMAP_MAP:
 		return xfs_rmap_map(rcur, bno, len, unwritten, oinfo);
 	case XFS_RMAP_MAP_SHARED:
-		return xfs_rmap_map_shared(rcur, bno, len, unwritten, oinfo);
+	case XFS_RMAP_MAP_NOLEFT:
+		return xfs_rmap_map_shared(rcur, bno, len, unwritten, oinfo,
+				op == XFS_RMAP_MAP_NOLEFT);
 	case XFS_RMAP_FREE:
 	case XFS_RMAP_UNMAP:
 		return xfs_rmap_unmap(rcur, bno, len, unwritten, oinfo);
@@ -2702,7 +2707,8 @@ xfs_rmap_map_extent(
 	struct xfs_trans	*tp,
 	struct xfs_inode	*ip,
 	int			whichfork,
-	struct xfs_bmbt_irec	*PREV)
+	struct xfs_bmbt_irec	*PREV,
+	bool			noleft)
 {
 	enum xfs_rmap_intent_type type = XFS_RMAP_MAP;
 	bool			isrt = xfs_ifork_is_realtime(ip, whichfork);
@@ -2710,8 +2716,20 @@ xfs_rmap_map_extent(
 	if (!xfs_rmap_update_is_needed(tp->t_mountp, whichfork))
 		return;
 
-	if (whichfork != XFS_ATTR_FORK && xfs_is_reflink_inode(ip))
-		type = XFS_RMAP_MAP_SHARED;
+	/*
+	 * If no left neighbor in the extent map continues this mapping, the
+	 * rmapbt has none either when this update runs: the ILOCK of a reflink
+	 * file is held until then, and no transaction maps or unmaps blocks
+	 * directly after queueing a deferred map. Trust this only for files
+	 * created with this in-core inode. For an inode read from disk, repair
+	 * may have zapped the data fork and left its rmap records behind.
+	 */
+	if (whichfork != XFS_ATTR_FORK && xfs_is_reflink_inode(ip)) {
+		if (noleft && xfs_iflags_test(ip, XFS_ICREATED))
+			type = XFS_RMAP_MAP_NOLEFT;
+		else
+			type = XFS_RMAP_MAP_SHARED;
+	}
 
 	__xfs_rmap_add(tp, type, I_INO(ip), isrt, whichfork, PREV);
 }

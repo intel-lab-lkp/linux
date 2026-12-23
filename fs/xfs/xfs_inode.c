@@ -605,6 +605,7 @@ xfs_icreate(
 	ASSERT(ip != NULL);
 	xfs_trans_ijoin(tp, ip, 0);
 	xfs_inode_init(tp, args, ip);
+	xfs_iflags_set(ip, XFS_ICREATED);
 
 	/* now that we have an i_mode we can setup the inode structure */
 	xfs_setup_inode(ip);

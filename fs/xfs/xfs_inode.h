@@ -428,6 +428,14 @@ static inline bool xfs_inode_can_sw_atomic_write(const struct xfs_inode *ip)
  */
 #define XFS_IREMAPPING		(1U << 15)
 
+/*
+ * The file was created with this in-core inode, not read from disk. Its rmap
+ * records match its in-core extent maps when no deferred update is pending,
+ * unless repair had zapped the data fork of an earlier file with this inode
+ * number. Recycling the inode keeps the maps and this flag.
+ */
+#define XFS_ICREATED		(1U << 16)
+
 /* All inode state flags related to inode reclaim. */
 #define XFS_ALL_IRECLAIM_FLAGS	(XFS_IRECLAIMABLE | \
 				 XFS_IRECLAIM | \
