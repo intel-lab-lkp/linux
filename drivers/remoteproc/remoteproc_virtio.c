@@ -131,8 +131,12 @@ static struct virtqueue *rp_find_vq(struct virtio_device *vdev,
 	void *addr;
 	int num, size;
 
-	/* we're temporarily limited to two virtqueues per rvdev */
-	if (id >= ARRAY_SIZE(rvdev->vring))
+	/*
+	 * We're temporarily limited to two virtqueues per rvdev.
+	 * If the firmware declares fewer vrings, num remains zero
+	 * for the unused entries.
+	 */
+	if (id >= ARRAY_SIZE(rvdev->vring) || !rvdev->vring[id].num)
 		return ERR_PTR(-EINVAL);
 
 	if (!name)
