@@ -39,8 +39,10 @@
 #define DWMAC_CORE_5_00		0x50
 #define DWMAC_CORE_5_10		0x51
 #define DWMAC_CORE_5_20		0x52
+#define DWMAC_CORE_5_50		0x55
 #define DWXGMAC_CORE_2_10	0x21
 #define DWXGMAC_CORE_2_20	0x22
+#define DWXGMAC_CORE_3_40	0x34
 #define DWXLGMAC_CORE_2_00	0x20
 
 /* Device ID */

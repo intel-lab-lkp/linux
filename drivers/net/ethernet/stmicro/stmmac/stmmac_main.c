@@ -4559,6 +4559,17 @@ static size_t stmmac_tso_header_size(struct sk_buff *skb)
 	return size;
 }
 
+static bool stmmac_tso_vlan_insertion_supported(struct stmmac_priv *priv)
+{
+	/* Hardware VLAN tag insertion for TSO segments is only supported
+	 * on GMAC 5.50 onwards and XGMAC 3.40 onwards.
+	 */
+	if (priv->plat->core_type == DWMAC_CORE_XGMAC)
+		return priv->synopsys_id >= DWXGMAC_CORE_3_40;
+
+	return priv->synopsys_id >= DWMAC_CORE_5_50;
+}
+
 /* STM32MP151 (dwmac v4.2) and STM32MP25xx (dwmac v5.3) states for TDES2 normal
  * (read format) descriptor that the maximum header length supported for the
  * TSO feature is 1023 bytes.
@@ -4571,16 +4582,25 @@ static size_t stmmac_tso_header_size(struct sk_buff *skb)
  * and that a the header plus MSS is not larger than 16383 (documented in
  * "Building the Descriptor and the packet for the TSO feature").
  */
-static bool stmmac_tso_valid_packet(struct sk_buff *skb)
+static bool stmmac_tso_valid_packet(struct stmmac_priv *priv,
+				    struct sk_buff *skb)
 {
 	size_t header_len = stmmac_tso_header_size(skb);
 	unsigned int gso_size = skb_shinfo(skb)->gso_size;
+
+	/* When the MAC inserts the VLAN tag itself, the header the TSO
+	 * engine sees is VLAN_HLEN bytes longer than the skb one.
+	 */
+	if (skb_vlan_tag_present(skb) &&
+	    stmmac_tso_vlan_insertion_supported(priv))
+		header_len += VLAN_HLEN;
 
 	return header_len <= 1023 && gso_size >= 64 &&
 	       header_len + gso_size < 16383;
 }
 
-static int stmmac_tso_get_num_desc(struct stmmac_tx_queue *tx_q,
+static int stmmac_tso_get_num_desc(struct stmmac_priv *priv,
+				   struct stmmac_tx_queue *tx_q,
 				   struct sk_buff *skb, u32 pay_len)
 {
 	int i, ndesc = 1;
@@ -4596,6 +4616,8 @@ static int stmmac_tso_get_num_desc(struct stmmac_tx_queue *tx_q,
 	}
 	/* MSS update requires a new descriptor */
 	ndesc += !!(skb_shinfo(skb)->gso_size != tx_q->mss);
+	/* VLAN tag insertion requires a context descriptor */
+	ndesc += !!(priv->dma_cap.vlins && skb_vlan_tag_present(skb));
 
 	return ndesc;
 }
@@ -4641,17 +4663,20 @@ static netdev_tx_t stmmac_tso_xmit(struct sk_buff *skb, struct net_device *dev)
 {
 	unsigned int first_entry, entry, tx_packets, proto_hdr_len;
 	struct dma_desc *desc, *first, *mss_desc = NULL;
+	struct dma_desc *vlan_desc = NULL;
 	struct stmmac_priv *priv = netdev_priv(dev);
 	struct stmmac_txq_stats *txq_stats;
 	u32 tx_coal, pay_len, mss, queue;
 	int i, first_tx, nfrags, ndesc;
 	struct stmmac_tx_queue *tx_q;
 	bool set_ic, is_last_segment;
+	bool has_vlan;
 	dma_addr_t des;
 	u8 hdr;
 
 	nfrags = skb_shinfo(skb)->nr_frags;
 	queue = skb_get_queue_mapping(skb);
+	has_vlan = priv->dma_cap.vlins && skb_vlan_tag_present(skb);
 
 	tx_q = &priv->dma_conf.tx_queue[queue];
 	txq_stats = &priv->xstats.txq_stats[queue];
@@ -4666,7 +4691,7 @@ static netdev_tx_t stmmac_tso_xmit(struct sk_buff *skb, struct net_device *dev)
 	else
 		hdr = tcp_hdrlen(skb);
 
-	ndesc = stmmac_tso_get_num_desc(tx_q, skb, pay_len);
+	ndesc = stmmac_tso_get_num_desc(priv, tx_q, skb, pay_len);
 	if (unlikely(stmmac_tx_avail(priv, queue) < ndesc)) {
 		if (!netif_tx_queue_stopped(netdev_get_tx_queue(dev, queue))) {
 			netif_tx_stop_queue(netdev_get_tx_queue(priv->dev,
@@ -4703,6 +4728,23 @@ static netdev_tx_t stmmac_tso_xmit(struct sk_buff *skb, struct net_device *dev)
 	if (mss_desc)
 		first_entry = STMMAC_NEXT_ENTRY(first_entry,
 						priv->dma_conf.dma_tx_size);
+
+	/* Reserve a context descriptor slot for the VLAN tag. It sits
+	 * between the MSS context descriptor (if any) and the first
+	 * transmit descriptor; it is only filled in below, once the DMA
+	 * mappings succeeded, so the error paths never leave a stale
+	 * descriptor behind.
+	 */
+	if (has_vlan) {
+		if (tx_q->tbs & STMMAC_TBS_AVAIL)
+			vlan_desc = &tx_q->dma_entx[first_entry].basic;
+		else
+			vlan_desc = &tx_q->dma_tx[first_entry];
+
+		first_entry = STMMAC_NEXT_ENTRY(first_entry,
+						priv->dma_conf.dma_tx_size);
+	}
+
 	entry = first_entry;
 
 	WARN_ON(tx_q->tx_skbuff[entry]);
@@ -4720,6 +4762,11 @@ static netdev_tx_t stmmac_tso_xmit(struct sk_buff *skb, struct net_device *dev)
 		goto error;
 
 	stmmac_set_desc_addr(priv, first, des);
+
+	/* Request hardware VLAN insertion for every TSO segment */
+	if (has_vlan)
+		stmmac_set_desc_vlan(priv, first, STMMAC_VLAN_INSERT);
+
 	stmmac_tso_allocator(priv, &entry, des + proto_hdr_len, pay_len,
 			     (nfrags == 0), queue);
 
@@ -4831,13 +4878,16 @@ static netdev_tx_t stmmac_tso_xmit(struct sk_buff *skb, struct net_device *dev)
 				   is_last_segment, hdr / 4,
 				   skb->len - proto_hdr_len);
 
-	/* If context desc is used to change MSS */
+	/* Grant the context descriptors' ownership only after the first
+	 * descriptor has been completely written, including its own bit.
+	 */
+	if (vlan_desc) {
+		stmmac_set_desc_vlan_tag(priv, vlan_desc,
+					 skb_vlan_tag_get(skb), 0x0, 0x0);
+		dma_wmb();
+		stmmac_set_tx_owner(priv, vlan_desc);
+	}
 	if (mss_desc) {
-		/* Make sure that first descriptor has been completely
-		 * written, including its own bit. This is because MSS is
-		 * actually before first descriptor, so we need to make
-		 * sure that MSS's own bit is the last thing written.
-		 */
 		dma_wmb();
 		stmmac_set_tx_owner(priv, mss_desc);
 	}
@@ -5180,16 +5230,14 @@ static netdev_features_t stmmac_features_check(struct sk_buff *skb,
 
 	if (skb_is_gso(skb)) {
 		if (!stmmac_tso_channel_permitted(priv, queue) ||
-		    !stmmac_tso_valid_packet(skb))
+		    !stmmac_tso_valid_packet(priv, skb))
 			features &= ~NETIF_F_GSO_MASK;
 
-		/* If we are going to be using hardware TSO, always insert
-		 * VLAN tag to SKB payload for TSO frames.
-		 *
-		 * Never insert VLAN tag by HW, since segments split by
-		 * TSO engine will be un-tagged by mistake.
+		/* Fall back to software VLAN tag insertion on cores
+		 * without hardware support for it.
 		 */
-		if (features & NETIF_F_GSO_MASK)
+		if ((features & NETIF_F_GSO_MASK) &&
+		    !stmmac_tso_vlan_insertion_supported(priv))
 			features &= ~(NETIF_F_HW_VLAN_STAG_TX |
 				      NETIF_F_HW_VLAN_CTAG_TX);
 	}
