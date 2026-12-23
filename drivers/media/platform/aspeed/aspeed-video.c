@@ -1867,9 +1867,18 @@ static void aspeed_video_resolution_work(struct work_struct *work)
 
 		v4l2_dbg(1, debug, &video->v4l2_dev, "fire source change event\n");
 		v4l2_event_queue(&video->vdev, &ev);
-	} else if (test_bit(VIDEO_STREAMING, &video->flags)) {
+	} else {
+		/*
+		 * Frame size is unchanged, but other timings (e.g. refresh rate)
+		 * may differ and aspeed_video_init_regs() has reset the capture
+		 * mode, so apply the detected timings again.
+		 */
+		if (!video->v4l2_input_status)
+			aspeed_video_update_timings(video, &video->detected_timings);
+
 		/* No resolution change so just restart streaming */
-		aspeed_video_start_frame(video);
+		if (test_bit(VIDEO_STREAMING, &video->flags))
+			aspeed_video_start_frame(video);
 	}
 
 done:
