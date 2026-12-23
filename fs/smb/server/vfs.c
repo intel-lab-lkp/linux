@@ -1126,7 +1126,7 @@ int ksmbd_vfs_zero_holes(struct ksmbd_file *fp)
 	struct file *f = fp->filp;
 	const struct cred *saved_cred;
 	loff_t size, pos = 0, saved_pos;
-	char *zero_buf;
+	char *zero_buf = NULL;
 	int err;
 
 	err = file_write_and_wait(f);
@@ -1145,10 +1145,6 @@ int ksmbd_vfs_zero_holes(struct ksmbd_file *fp)
 	 * reports as holes. Write zeroes into each hole so that clearing the
 	 * sparse attribute leaves the file fully allocated.
 	 */
-	zero_buf = kvzalloc(SZ_64K, GFP_KERNEL);
-	if (!zero_buf)
-		return -ENOMEM;
-
 	saved_cred = override_creds(f->f_cred);
 	while (pos < size) {
 		loff_t data, hole;
@@ -1158,6 +1154,16 @@ int ksmbd_vfs_zero_holes(struct ksmbd_file *fp)
 			break;
 		if (hole < 0) {
 			err = hole;
+			goto out;
+		}
+
+		/*
+		 * Filling a hole writes file data. FSCTL_SET_SPARSE also takes
+		 * a handle that may only write attributes or append, so check
+		 * for FILE_WRITE_DATA here as for the other data writes.
+		 */
+		if (!(fp->daccess & FILE_WRITE_DATA_LE)) {
+			err = -EACCES;
 			goto out;
 		}
 
@@ -1172,6 +1178,14 @@ int ksmbd_vfs_zero_holes(struct ksmbd_file *fp)
 		if (data <= hole) {
 			err = -EIO;
 			goto out;
+		}
+
+		if (!zero_buf) {
+			zero_buf = kvzalloc(SZ_64K, GFP_KERNEL);
+			if (!zero_buf) {
+				err = -ENOMEM;
+				goto out;
+			}
 		}
 
 		pos = hole;
