@@ -85,6 +85,8 @@ static int fsl_asrc_dma_prepare_and_submit(struct snd_pcm_substream *substream,
 			pair->dma_chan[dir], 0xffff, 64, 64, DMA_DEV_TO_DEV, 0);
 	if (!pair->desc[dir]) {
 		dev_err(dev, "failed to prepare slave DMA for Back-End\n");
+		dmaengine_terminate_async(pair->dma_chan[!dir]);
+		pair->desc[!dir] = NULL;
 		return -ENOMEM;
 	}
 
