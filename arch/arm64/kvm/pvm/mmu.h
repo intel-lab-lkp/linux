@@ -115,6 +115,8 @@ int kvm_pvm_walk_shadow_s1(struct kvm_vcpu *vcpu, u64 va,
 bool kvm_pvm_s1_access_denied(struct kvm_vcpu *vcpu,
 			      struct kvm_s1_trans *result);
 int kvm_pvm_inject_s1_fault(struct kvm_vcpu *vcpu, u32 fsc);
+int kvm_pvm_handle_mmio(struct kvm_vcpu *vcpu, phys_addr_t ipa,
+			const struct kvm_s1_trans *s1);
 /*
  * Decode guest TTBR0 widths through 48 bits, including Linux's early idmap.
  * The hardware TTBR0 shadow covers only the low 47 bits. CPU accesses to a

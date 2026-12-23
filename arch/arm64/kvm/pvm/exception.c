@@ -77,6 +77,70 @@ int kvm_pvm_emulate_sysreg(struct kvm_vcpu *vcpu, u32 insn)
 	return kvm_handle_sys_reg(vcpu);
 }
 
+static void pvm_set_mmio_iss(struct kvm_vcpu *vcpu, u32 insn, bool write)
+{
+	u32 size = insn >> 30;
+	u64 iss;
+
+	iss = ESR_ELx_ISV | (size << ESR_ELx_SAS_SHIFT) |
+	      ((insn & 0x1f) << ESR_ELx_SRT_SHIFT);
+	if (write)
+		iss |= ESR_ELx_WNR;
+	if (size == AARCH64_INSN_SIZE_64)
+		iss |= ESR_ELx_SF;
+	vcpu->arch.fault.esr_el2 &= ~(ESR_ELx_ISV | ESR_ELx_WNR |
+				       ESR_ELx_SAS | ESR_ELx_SSE |
+				       ESR_ELx_SRT_MASK | ESR_ELx_SF | ESR_ELx_AR);
+	vcpu->arch.fault.esr_el2 |= iss;
+}
+
+int kvm_pvm_handle_mmio(struct kvm_vcpu *vcpu, phys_addr_t ipa,
+			const struct kvm_s1_trans *s1)
+{
+	unsigned int len;
+	bool recover = false, write = false;
+	u32 insn = 0;
+	int ret;
+
+	if (kvm_vcpu_dabt_isvalid(vcpu)) {
+		len = kvm_vcpu_dabt_get_as(vcpu);
+	} else {
+		ret = kvm_pvm_read_guest_insn(vcpu, &insn);
+		if (ret == -EAGAIN)
+			return 1;
+		if (ret)
+			goto out;
+
+		write = aarch64_insn_is_str_imm(insn) ||
+			aarch64_insn_is_str_reg(insn);
+		if (write || aarch64_insn_is_ldr_imm(insn) ||
+		    aarch64_insn_is_ldr_reg(insn)) {
+			len = 1U << (insn >> 30);
+			recover = true;
+		} else if (aarch64_insn_is_load_pair(insn) ||
+			   aarch64_insn_is_store_pair(insn)) {
+			/* Check each element, but leave the pair to NISV. */
+			len = (insn & BIT(31)) ? 8 : 4;
+		} else {
+			goto out;
+		}
+	}
+
+	/*
+	 * A missing shadow mapping can hide a Device alignment fault.
+	 * With stage 1 disabled, data accesses default to Device memory.
+	 */
+	if (!IS_ALIGNED(ipa, len) &&
+	    (!s1 || pvm_s1_attr_type(ctxt_sys_reg(&vcpu->arch.ctxt, MAIR_EL1),
+				     s1->desc) == PVM_S1_ATTR_DEVICE))
+		return kvm_pvm_inject_s1_fault(vcpu, PVM_FSC_ALIGN);
+
+	if (recover)
+		pvm_set_mmio_iss(vcpu, insn, write);
+out:
+	return io_mem_abort(vcpu, ipa);
+}
+
 void kvm_pvm_emulate_eret(struct kvm_vcpu *vcpu)
 {
 	u64 spsr = ctxt_sys_reg(&vcpu->arch.ctxt, SPSR_EL1);

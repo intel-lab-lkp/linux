@@ -2745,7 +2745,7 @@ static int pvm_handle_guest_abort(struct kvm_vcpu *vcpu)
 			kvm_incr_pc(vcpu);
 			ret = 1;
 		} else {
-			ret = io_mem_abort(vcpu, ipa);
+			ret = kvm_pvm_handle_mmio(vcpu, ipa, s2fd.s1);
 		}
 		goto out;
 	}
