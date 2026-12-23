@@ -19,6 +19,7 @@
  *            IT8628E  Super I/O chip w/LPC interface
  *            IT8686E  Super I/O chip w/LPC interface
  *            IT8689E  Super I/O chip w/LPC interface
+ *            IT8696E  Super I/O chip w/LPC interface
  *            IT8705F  Super I/O chip w/LPC interface
  *            IT8712F  Super I/O chip w/LPC interface
  *            IT8716F  Super I/O chip w/LPC interface
@@ -68,7 +69,8 @@
 
 enum chips { it87, it8712, it8716, it8718, it8720, it8721, it8728, it8732,
 	     it8771, it8772, it8781, it8782, it8783, it8786, it8790,
-	     it8792, it8603, it8607, it8613, it8620, it8622, it8628, it8686, it8689, it87952 };
+	     it8792, it8603, it8607, it8613, it8620, it8622, it8628, it8686,
+	     it8689, it8696, it87952 };
 
 static struct platform_device *it87_pdev[2];
 
@@ -170,6 +172,7 @@ static inline void superio_exit(int ioreg, bool noexit)
 #define IT8628E_DEVID 0x8628
 #define IT8686E_DEVID 0x8686
 #define IT8689E_DEVID 0x8689
+#define IT8696E_DEVID 0x8696
 #define IT87952E_DEVID 0x8695
 
 /* Logical device 4 (Environmental Monitor) registers */
@@ -598,6 +601,17 @@ static const struct it87_devices it87_devices[] = {
 		  | FEAT_FANCTL_ONOFF,
 		.reg_pwm = IT87_REG_PWM,
 		.num_temp_map = 3,
+		.smbus_bitmap = BIT(1) | BIT(2),
+	},
+	[it8696] = {
+		.name = "it8696",
+		.model = "IT8696E",
+		.features = FEAT_NEWER_AUTOPWM | FEAT_12MV_ADC | FEAT_16BIT_FANS
+		  | FEAT_TEMP_OFFSET | FEAT_SIX_FANS | FEAT_IN7_INTERNAL
+		  | FEAT_SIX_PWM | FEAT_PWM_FREQ2 | FEAT_SIX_TEMP | FEAT_AVCC3
+		  | FEAT_NEW_TEMPMAP,
+		.reg_pwm = IT87_REG_PWM,
+		.num_temp_map = 7,
 		.smbus_bitmap = BIT(1) | BIT(2),
 	},
 	[it87952] = {
@@ -1036,7 +1050,8 @@ static void it87_update_pwm_ctrl(struct it87_data *data, int nr)
 						IT87_REG_AUTO_TEMP(nr, i));
 		/*
 		 * 0: start pwm value (base + 3)
-		 * 1: pwm slope (base + 4, 1/8th pwm)
+		 * 1: pwm slope (base + 4), 1 pwm per degree C on IT8696E,
+		 *    1/8 pwm per degree C on some other chips
 		 *
 		 * The start pwm value and the manual duty cycle share a
 		 * register. In manual mode, keep the last known start value.
@@ -1402,6 +1417,9 @@ static int get_temp_type(struct it87_data *data, int index)
 		if (!(reg & 0xc0) && index == 3)
 			type = ttype;
 		break;
+	case it8696:
+		/* Sensor type configuration is unknown, do not report it */
+		return 0;
 	default:
 		break;
 	}
@@ -3026,6 +3044,9 @@ static int __init it87_find(int sioaddr, unsigned short *address,
 	case IT8689E_DEVID:
 		sio_data->type = it8689;
 		break;
+	case IT8696E_DEVID:
+		sio_data->type = it8696;
+		break;
 	case IT87952E_DEVID:
 		sio_data->type = it87952;
 		break;
@@ -3480,7 +3501,8 @@ static int __init it87_find(int sioaddr, unsigned short *address,
 			sio_data->need_in7_reroute = true;
 			pr_notice("Routing internal VCCH5V to in7\n");
 		}
-		if (reg & BIT(0))
+		/* in3 is not AVCC if AVCC3 is always reported on in9 */
+		if ((reg & BIT(0)) && !has_avcc3(config))
 			sio_data->internal |= BIT(0);
 		if (reg & BIT(1))
 			sio_data->internal |= BIT(1);
