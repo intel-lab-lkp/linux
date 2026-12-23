@@ -261,6 +261,7 @@ static int kvm_handle_unknown_ec(struct kvm_vcpu *vcpu)
 static int kvm_handle_unknown(struct kvm_vcpu *vcpu)
 {
 	u32 insn;
+	int ret;
 
 	if (!is_pvm_mode())
 		return kvm_handle_unknown_ec(vcpu);
@@ -270,11 +271,16 @@ static int kvm_handle_unknown(struct kvm_vcpu *vcpu)
 		return 1;
 	}
 
-	if (!vcpu->arch.trapped_insn_valid)
-		return -EFAULT;
-
-	insn = vcpu->arch.trapped_insn;
-	vcpu->arch.trapped_insn_valid = false;
+	if (vcpu->arch.trapped_insn_valid) {
+		insn = vcpu->arch.trapped_insn;
+		vcpu->arch.trapped_insn_valid = false;
+	} else {
+		ret = kvm_pvm_read_guest_insn(vcpu, &insn);
+		if (ret == -EAGAIN)
+			return 1;
+		if (ret)
+			return ret;
+	}
 
 	if (aarch64_insn_is_hvc(insn)) {
 		vcpu->arch.fault.esr_el2 = ESR_ELx_IL |

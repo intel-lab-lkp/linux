@@ -9,8 +9,49 @@
 #include <asm/kvm_asm.h>
 #include <asm/insn.h>
 #include <asm/kvm_emulate.h>
+#include <asm/kvm_mmu.h>
 
 #include <pvm/pvm.h>
+
+#include "mmu.h"
+
+/* Copy an opcode without retaining a translation or page reference. */
+int kvm_pvm_read_guest_insn(struct kvm_vcpu *vcpu, u32 *insn)
+{
+	struct kvm *kvm = vcpu->kvm;
+	struct kvm_s1_trans trans = {};
+	u64 pc = *vcpu_pc(vcpu);
+	__le32 opcode;
+	int idx, ret;
+
+	*insn = 0;
+	if (!IS_ALIGNED(pc, sizeof(opcode)))
+		return -EFAULT;
+
+	idx = srcu_read_lock(&kvm->srcu);
+	if (kvm_pvm_vcpu_mmu_enabled(vcpu)) {
+		ret = kvm_pvm_walk_shadow_s1(vcpu, pc, &trans);
+		if (ret == -EAGAIN)
+			goto out;
+		if (ret || !(trans.px || trans.ux)) {
+			ret = -EFAULT;
+			goto out;
+		}
+	} else {
+		if (pc >= kvm_phys_size(&kvm->arch.mmu)) {
+			ret = -EFAULT;
+			goto out;
+		}
+		trans.output = pc;
+	}
+
+	ret = kvm_pvm_read_guest_page(kvm, trans.output, &opcode, sizeof(opcode));
+	if (!ret)
+		*insn = le32_to_cpu(opcode);
+out:
+	srcu_read_unlock(&kvm->srcu, idx);
+	return ret;
+}
 
 /* The caller classifies MRS/MSR/SYS; supply the missing SYS64 syndrome. */
 int kvm_pvm_emulate_sysreg(struct kvm_vcpu *vcpu, u32 insn)
