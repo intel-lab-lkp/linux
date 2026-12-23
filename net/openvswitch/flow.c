@@ -264,24 +264,31 @@ static bool icmphdr_ok(struct sk_buff *skb)
  *      Encapsulating Security Payload header
  *      Destination Options header
  *      upper-layer header
+ *
+ * Return: true if the extension-header count exceeds the IPv6 parser limit.
  */
-static void get_ipv6_ext_hdrs(struct sk_buff *skb, struct ipv6hdr *nh,
+static bool get_ipv6_ext_hdrs(struct sk_buff *skb, struct ipv6hdr *nh,
 			      u16 *ext_hdrs)
 {
 	u8 next_type = nh->nexthdr;
 	unsigned int start = skb_network_offset(skb) + sizeof(struct ipv6hdr);
 	int dest_options_header_count = 0;
+	int exthdr_cnt = 0;
 
 	*ext_hdrs = 0;
 
 	while (ipv6_ext_hdr(next_type)) {
 		struct ipv6_opt_hdr _hdr, *hp;
 
+		if (next_type != IPPROTO_NONE &&
+		    unlikely(exthdr_cnt++ >= IP6_MAX_EXT_HDRS_CNT))
+			return true;
+
 		switch (next_type) {
 		case IPPROTO_NONE:
 			*ext_hdrs |= OFPIEH12_NONEXT;
 			/* stop parsing */
-			return;
+			return false;
 
 		case IPPROTO_ESP:
 			if (*ext_hdrs & OFPIEH12_ESP)
@@ -366,7 +373,7 @@ static void get_ipv6_ext_hdrs(struct sk_buff *skb, struct ipv6hdr *nh,
 			break;
 
 		default:
-			return;
+			return false;
 		}
 
 		if (next_type == IPPROTO_FRAGMENT) {
@@ -392,6 +399,8 @@ static void get_ipv6_ext_hdrs(struct sk_buff *skb, struct ipv6hdr *nh,
 			start += ipv6_optlen(hp);
 		next_type = hp->nexthdr;
 	}
+
+	return false;
 }
 
 static int parse_ipv6hdr(struct sk_buff *skb, struct sw_flow_key *key)
@@ -409,7 +418,8 @@ static int parse_ipv6hdr(struct sk_buff *skb, struct sw_flow_key *key)
 
 	nh = ipv6_hdr(skb);
 
-	get_ipv6_ext_hdrs(skb, nh, &key->ipv6.exthdrs);
+	if (get_ipv6_ext_hdrs(skb, nh, &key->ipv6.exthdrs))
+		return -E2BIG;
 
 	key->ip.proto = NEXTHDR_NONE;
 	key->ip.tos = ipv6_get_dsfield(nh);
