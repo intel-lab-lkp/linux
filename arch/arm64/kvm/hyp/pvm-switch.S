@@ -97,6 +97,11 @@ SYM_INNER_LABEL(__pvm_guest_exit_restore_elr_and_panic, SYM_L_GLOBAL)
 	msr	far_el1, x1
 
 SYM_INNER_LABEL(__pvm_guest_exit_panic, SYM_L_GLOBAL)
+	/* Restore the host SCTLR saved by __sysreg_save_host_state_pvm(). */
+	adr_this_cpu x0, kvm_host_data, x1
+	ldr	x0, [x0, #(HOST_DATA_CONTEXT + CPU_SCTLR_EL1)]
+	msr	sctlr_el1, x0
+	isb
 	/*
 	 * The vector has already unwound its frame. The normal guest exit
 	 * expects x0/x1 on the stack, so restore the host registers here.

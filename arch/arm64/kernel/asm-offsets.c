@@ -131,6 +131,7 @@ int main(void)
 	DEFINE(CPU_ESR_EL2,	offsetof(struct kvm_cpu_context, sys_regs[ESR_EL2]));
 	DEFINE(CPU_FAR_EL2,	offsetof(struct kvm_cpu_context, sys_regs[FAR_EL2]));
 	DEFINE(CPU_SP_EL1,	offsetof(struct kvm_cpu_context, sys_regs[SP_EL1]));
+	DEFINE(CPU_SCTLR_EL1,	offsetof(struct kvm_cpu_context, sys_regs[SCTLR_EL1]));
 #endif
 #ifdef CONFIG_CPU_PM
   DEFINE(CPU_CTX_SP,		offsetof(struct cpu_suspend_ctx, sp));

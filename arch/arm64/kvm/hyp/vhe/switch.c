@@ -34,6 +34,59 @@ DEFINE_PER_CPU(struct kvm_host_data, kvm_host_data);
 DEFINE_PER_CPU(struct kvm_cpu_context, kvm_hyp_ctxt);
 DEFINE_PER_CPU(unsigned long, kvm_hyp_vector);
 
+/*
+ * Controls shared by both guest modes. Keep the host's EL1 controls
+ * unless overridden below, as the host handles exits under the same SCTLR.
+ * In particular, EE controls host data accesses and translation table walks.
+ */
+#define PVM_SCTLR_GUEST_MASK	(SCTLR_EL1_TWEDEn | SCTLR_EL1_TWEDEL_MASK | \
+				 SCTLR_EL1_nAA)
+
+/*
+ * SCTLR_EL1 bits forced on for the guest run:
+ *  M:           PVM has no stage 2, so stage 1 is the only translation
+ *               between the guest and host memory.
+ *  C, I:        the host maps guest memory cacheable; keep the guest's
+ *               accesses cacheable as well, so the attributes never mismatch.
+ */
+#define PVM_SCTLR_SET		(SCTLR_EL1_M | SCTLR_EL1_C | SCTLR_EL1_I)
+
+/*
+ * SCTLR_EL1 bits forced off for the guest run:
+ *  A:           PVM only supports guests with alignment checking disabled.
+ *  E0E:         PVM supports only little-endian guests.
+ *  ATA0, TCF0:  Both guest modes run at EL0. PVM does not expose MTE or
+ *               switch the host's tag generation state.
+ *  UCT:         trap EL0 reads of CTR_EL0, so the guest sees the VM's value.
+ *  nTWI, nTWE:  trap WFI so KVM can block the vCPU and WFE so it can
+ *               yield to another vCPU.
+ *  SPAN:        set PSTATE.PAN on exception entry to EL1, where the host
+ *               handles guest exits, so the host does not reach
+ *               EL0-accessible guest memory by accident.
+ *  UMA:         trap DAIF accesses so KVM can emulate them against the
+ *               guest kernel's virtual PSTATE.
+ *  EnTP2:       trap TPIDR2_EL0; PVM does not preserve SME thread state.
+ *  EnIA, EnIB, EnDA, EnDB:
+ *               PVM does not switch the address authentication keys, so the
+ *               guest would sign and authenticate with the host's keys.
+ *  MSCEn, EnRCTX, EnFPM:
+ *               Keep MOPS, context restriction instructions and FPMR
+ *               inaccessible to the guest at physical EL0.
+ *  EnALS, EnASR, EnAS0:
+ *               Trap all LS64 instructions at EL0. PVM hides LS64 and
+ *               does not switch ACCDATA_EL1, which ST64BV0 uses.
+ */
+#define PVM_SCTLR_CLEAR		(SCTLR_ELx_A | SCTLR_EL1_E0E | SCTLR_EL1_UCT | \
+				 SCTLR_EL1_ATA0 | SCTLR_EL1_TCF0_MASK | \
+				 SCTLR_EL1_nTWI | SCTLR_EL1_nTWE | \
+				 SCTLR_EL1_SPAN | SCTLR_EL1_UMA | \
+				 SCTLR_ELx_ENTP2 | SCTLR_EL1_EnIA | \
+				 SCTLR_EL1_EnIB | SCTLR_EL1_EnDA | \
+				 SCTLR_EL1_EnDB | SCTLR_EL1_EnALS | \
+				 SCTLR_EL1_EnASR | SCTLR_EL1_EnAS0 | \
+				 SCTLR_EL1_MSCEn | SCTLR_EL1_EnRCTX | \
+				 SCTLR_EL1_EnFPM)
+
 /* PVM does not switch SVE or SME state. */
 #define PVM_CPACR_FLAGS		(CPACR_EL1_ZEN_EL0EN | CPACR_EL1_SMEN_EL0EN)
 
@@ -645,11 +698,45 @@ static bool fixup_guest_exit(struct kvm_vcpu *vcpu, u64 *exit_code)
 	return __fixup_guest_exit(vcpu, exit_code, hyp_exit_handlers);
 }
 
+/*
+ * Both guest modes run at EL0, so use SA0 to enforce the SP alignment
+ * check for the current virtual EL without changing the host's SA.
+ */
+static __always_inline void __pvm_load_sctlr(struct kvm_vcpu *vcpu,
+					     struct kvm_cpu_context *host_ctxt)
+{
+	u64 host = ctxt_sys_reg(host_ctxt, SCTLR_EL1);
+	u64 guest = ctxt_sys_reg(&vcpu->arch.ctxt, SCTLR_EL1);
+	u64 mask = SCTLR_EL1_SA0 | SCTLR_EL1_UCI | SCTLR_EL1_DZE;
+	u64 sctlr;
+
+	if (!kvm_has_feat(vcpu->kvm, ID_AA64MMFR2_EL1, AT, IMP))
+		guest &= ~SCTLR_EL1_nAA;
+
+	sctlr = (host & ~PVM_SCTLR_GUEST_MASK) | (guest & PVM_SCTLR_GUEST_MASK);
+	sctlr = (sctlr | PVM_SCTLR_SET) & ~PVM_SCTLR_CLEAR;
+
+	sctlr &= ~mask;
+	if (vcpu_mode_priv(vcpu)) {
+		if (guest & SCTLR_ELx_SA)
+			sctlr |= SCTLR_EL1_SA0;
+
+		/* Allow guest EL1 to maintain caches by VA and issue DC ZVA. */
+		sctlr |= SCTLR_EL1_UCI | SCTLR_EL1_DZE;
+	} else {
+		sctlr |= guest & mask;
+	}
+
+	write_sysreg_el2(sctlr, SYS_SCTLR);
+	isb();
+}
+
 static void __sysreg_save_host_state_pvm(struct kvm_cpu_context *ctxt)
 {
 	if (!is_pvm_mode())
 		return;
 
+	ctxt_sys_reg(ctxt, SCTLR_EL1) = read_sysreg_el2(SYS_SCTLR);
 	ctxt_sys_reg(ctxt, CPACR_EL1) = read_sysreg_el2(SYS_CPACR);
 }
 
@@ -701,9 +788,11 @@ static int __kvm_vcpu_run_vhe(struct kvm_vcpu *vcpu)
 	sysreg_restore_guest_state_vhe(guest_ctxt);
 	__debug_switch_to_guest(vcpu);
 
-	/* A pending exception may have changed the virtual mode. */
-	if (is_pvm_mode())
+	if (is_pvm_mode()) {
+		/* A pending exception may have changed the virtual mode. */
 		__pvm_load_cpacr(vcpu, ctxt_sys_reg(host_ctxt, CPACR_EL1));
+		__pvm_load_sctlr(vcpu, host_ctxt);
+	}
 
 	do {
 		/* Jump in the fire! */
@@ -714,6 +803,12 @@ static int __kvm_vcpu_run_vhe(struct kvm_vcpu *vcpu)
 
 		/* And we're baaack! */
 	} while (fixup_guest_exit(vcpu, &exit_code));
+
+	if (is_pvm_mode()) {
+		/* Pair this function's return authentication with its host entry. */
+		write_sysreg_el2(ctxt_sys_reg(host_ctxt, SCTLR_EL1), SYS_SCTLR);
+		isb();
+	}
 
 	sysreg_save_guest_state_vhe(guest_ctxt);
 
