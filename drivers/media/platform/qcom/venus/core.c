@@ -753,6 +753,73 @@ static const struct venus_resources msm8916_res = {
 	.enc_nodename = "video-encoder",
 };
 
+/*
+ * Loads derived from downstream qcom,profile-enc (worst case: 2316 cycles/mb)
+ * as floor(freq / 2316); higher loads clamp to table[0].freq (360 MHz).
+ */
+static const struct freq_tbl msm8937_freq_table[] = {
+	{ 155440, 360000000 },
+	{ 138169, 320000000 },
+	{ 133234, 308571428 },
+	{ 103626, 240000000 },
+	{  71740, 166150000 },
+};
+
+static const struct bw_tbl msm8937_bw_table_enc[] = {
+	{ 244800, 841000, 0, 0, 0 },	/* 1080p @ 30 */
+	{ 216000, 740000, 0, 0, 0 },	/* 720p @ 60 */
+	{ 194400, 680000, 0, 0, 0 },	/* FWVGA @ 120 */
+	{ 144000, 496000, 0, 0, 0 },	/* VGA @ 120 */
+	{ 108000, 370000, 0, 0, 0 },	/* 720p @ 30 */
+	{  97200, 340000, 0, 0, 0 },	/* FWVGA @ 60 */
+	{  72000, 248000, 0, 0, 0 },	/* VGA @ 60 */
+	{  48600, 170000, 0, 0, 0 },	/* FWVGA @ 30 */
+	{  36000, 124000, 0, 0, 0 },	/* VGA @ 30 */
+	{  18000,  70000, 0, 0, 0 },	/* QVGA @ 60 */
+	{   9000,  35000, 0, 0, 0 },	/* QVGA @ 30 */
+};
+
+static const struct bw_tbl msm8937_bw_table_dec[] = {
+	{ 244800, 605000, 0, 0, 0 },	/* 1080p @ 30 */
+	{ 216000, 540000, 0, 0, 0 },	/* 720p @ 60 */
+	{ 194400, 484000, 0, 0, 0 },	/* FWVGA @ 120 */
+	{ 144000, 360000, 0, 0, 0 },	/* VGA @ 120 */
+	{ 108000, 270000, 0, 0, 0 },	/* 720p @ 30 */
+	{  97200, 242000, 0, 0, 0 },	/* FWVGA @ 60 */
+	{  72000, 180000, 0, 0, 0 },	/* VGA @ 60 */
+	{  48600, 121000, 0, 0, 0 },	/* FWVGA @ 30 */
+	{  36000,  90000, 0, 0, 0 },	/* VGA @ 30 */
+	{  18000,  45000, 0, 0, 0 },	/* HVGA @ 30 */
+};
+
+static const struct venus_resources msm8937_res = {
+	.freq_tbl = msm8937_freq_table,
+	.freq_tbl_size = ARRAY_SIZE(msm8937_freq_table),
+	.reg_tbl = msm8916_reg_preset,
+	.reg_tbl_size = ARRAY_SIZE(msm8916_reg_preset),
+	.bw_tbl_enc = msm8937_bw_table_enc,
+	.bw_tbl_enc_size = ARRAY_SIZE(msm8937_bw_table_enc),
+	.bw_tbl_dec = msm8937_bw_table_dec,
+	.bw_tbl_dec_size = ARRAY_SIZE(msm8937_bw_table_dec),
+	.clks = { "core", "iface", "bus", },
+	.clks_num = 3,
+	.vcodec_clks = { "vcodec0_core" },
+	.vcodec_clks_num = 1,
+	.vcodec_pmdomains = (const char *[]) { "venus", "vcodec0" },
+	.vcodec_pmdomains_num = 2,
+	.opp_pmdomain = (const char *[]) { "cx" },
+	.opp_pmdomain_num = 1,
+	.max_load = 352800, /* 1080p@30 + 720p@30 */
+	.hfi_version = HFI_VERSION_3XX,
+	.vmem_id = VIDC_RESOURCE_NONE,
+	.vmem_size = 0,
+	.vmem_addr = 0,
+	.dma_mask = 0xddc00000 - 1,
+	.fwname = "qcom/venus-3.0/venus.mbn",
+	.dec_nodename = "video-decoder",
+	.enc_nodename = "video-encoder",
+};
+
 static const struct freq_tbl msm8939_freq_table[] = {
 	{ 489600, 266670000 },	/* 1080p @ 60 */
 	{ 244800, 133330000 },	/* 1080p @ 30 */
@@ -1232,6 +1299,7 @@ static const struct venus_resources qcm2290_res = {
 
 static const struct of_device_id venus_dt_match[] = {
 	{ .compatible = "qcom,msm8916-venus", .data = &msm8916_res, },
+	{ .compatible = "qcom,msm8937-venus", .data = &msm8937_res, },
 	{ .compatible = "qcom,msm8939-venus", .data = &msm8939_res, },
 	{ .compatible = "qcom,msm8996-venus", .data = &msm8996_res, },
 	{ .compatible = "qcom,msm8998-venus", .data = &msm8998_res, },
