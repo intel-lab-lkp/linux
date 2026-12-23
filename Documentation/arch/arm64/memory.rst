@@ -98,3 +98,16 @@ from a 52-bit space by enabling the following kernel config options:
 
 Note that this option is only intended for debugging applications
 and should not be used in production.
+
+PVM virtual address reservation
+-------------------------------
+
+With CONFIG_KVM_PVM, a 4 KiB, 48-bit VA kernel reserves the highest 512 GiB
+of its TTBR1 address space, starting at 0xffffff8000000000, for PVM guest
+kernel mappings. The vmemmap, PCI I/O and fixmap regions move down by
+512 GiB; their sizes and relative positions remain unchanged. The vmalloc
+limit follows the relocated vmemmap. The linear map and kernel image
+placement remain unchanged.
+
+This reservation applies to the configured kernel even if PVM is not selected
+at boot. Kernels built without CONFIG_KVM_PVM retain the ordinary layout.

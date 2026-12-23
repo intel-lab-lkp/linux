@@ -47,11 +47,21 @@
 #define MODULES_END		(MODULES_VADDR + MODULES_VSIZE)
 #define MODULES_VADDR		(_PAGE_END(VA_BITS_MIN))
 #define MODULES_VSIZE		(SZ_2G)
+/*
+ * PVM installs guest kernel mappings in the highest 512 GiB of TTBR1.
+ * Keep host mappings out of that window, including the fixmap aliases.
+ */
+#ifdef CONFIG_KVM_PVM
+#define KERNEL_VA_END		(-(UL(1) << 39))
+#else
+#define KERNEL_VA_END		(0UL)
+#endif
+
 #define VMEMMAP_START		(VMEMMAP_END - VMEMMAP_SIZE)
-#define VMEMMAP_END		(-UL(SZ_1G))
+#define VMEMMAP_END		(KERNEL_VA_END - SZ_1G)
 #define PCI_IO_START		(VMEMMAP_END + SZ_8M)
 #define PCI_IO_END		(PCI_IO_START + PCI_IO_SIZE)
-#define FIXADDR_TOP		(-UL(SZ_8M))
+#define FIXADDR_TOP		(KERNEL_VA_END - SZ_8M)
 
 #if VA_BITS > 48
 #ifdef CONFIG_ARM64_16K_PAGES

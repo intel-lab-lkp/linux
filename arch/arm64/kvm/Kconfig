@@ -41,6 +41,16 @@ menuconfig KVM
 
 if KVM
 
+config KVM_PVM
+	bool "Software virtualization without EL2"
+	depends on ARM64_4K_PAGES && ARM64_VA_BITS_48
+	help
+	  Allow KVM to run guests on an EL1 host without usable EL2.
+	  Reserve the highest 512 GiB of kernel virtual address space for
+	  guest kernel mappings.
+
+	  Say N if unsure.
+
 config PTDUMP_STAGE2_DEBUGFS
 	bool "Present the stage-2 pagetables to debugfs"
 	depends on DEBUG_KERNEL

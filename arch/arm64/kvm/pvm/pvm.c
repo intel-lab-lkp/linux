@@ -8,4 +8,6 @@
 
 #include <asm/virt.h>
 
+#ifdef CONFIG_KVM_PVM
 DEFINE_STATIC_KEY_FALSE(kvm_pvm_is_available);
+#endif

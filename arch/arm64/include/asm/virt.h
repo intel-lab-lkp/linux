@@ -176,12 +176,18 @@ static inline bool is_hyp_nvhe(void)
 	return is_hyp_mode_available() && !is_kernel_in_hyp_mode();
 }
 
+static inline bool kvm_pvm_is_configured(void)
+{
+	return IS_ENABLED(CONFIG_KVM_PVM);
+}
+
 static __always_inline bool is_pvm_mode(void)
 {
 	if (is_nvhe_hyp_code())
 		return false;
 
-	return static_branch_likely(&kvm_pvm_is_available);
+	return kvm_pvm_is_configured() &&
+	       static_branch_likely(&kvm_pvm_is_available);
 }
 
 #endif /* __ASSEMBLER__ */
