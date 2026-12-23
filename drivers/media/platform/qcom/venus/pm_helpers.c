@@ -325,6 +325,42 @@ static int vcodec_domains_get_v1(struct venus_core *core)
 					  &core->pmdomains);
 }
 
+static void core_opp_remove_all_dynamic(void *data)
+{
+	dev_pm_opp_remove_all_dynamic(data);
+}
+
+static int core_opp_table_get(struct venus_core *core)
+{
+	const struct freq_tbl *freq_tbl = core->res->freq_tbl;
+	unsigned int num_rows = core->res->freq_tbl_size;
+	struct device *dev = core->dev;
+	unsigned int i;
+	int ret;
+
+	if (!core->res->opp_pmdomain)
+		return 0;
+
+	ret = devm_pm_opp_of_add_table(dev);
+	if (!ret)
+		return 0;
+
+	if (ret != -ENODEV) {
+		dev_err(dev, "invalid OPP table in device tree\n");
+		return ret;
+	}
+
+	for (i = 0; i < num_rows; i++) {
+		ret = dev_pm_opp_add(dev, freq_tbl[i].freq, 0);
+		if (ret) {
+			dev_pm_opp_remove_all_dynamic(dev);
+			return ret;
+		}
+	}
+
+	return devm_add_action_or_reset(dev, core_opp_remove_all_dynamic, dev);
+}
+
 static int core_get_v1(struct venus_core *core)
 {
 	const struct venus_resources *res = core->res;
@@ -342,6 +378,23 @@ static int core_get_v1(struct venus_core *core)
 	ret = devm_pm_opp_set_clkname(core->dev, "core");
 	if (ret)
 		return ret;
+
+	if (res->opp_pmdomain) {
+		const struct dev_pm_domain_attach_data opp_pd_data = {
+			.pd_names = res->opp_pmdomain,
+			.num_pd_names = res->opp_pmdomain_num,
+			.pd_flags = PD_FLAG_DEV_LINK_ON | PD_FLAG_REQUIRED_OPP,
+		};
+
+		ret = devm_pm_domain_attach_list(dev, &opp_pd_data,
+						 &core->opp_pmdomain);
+		if (ret < 0)
+			return ret;
+
+		ret = core_opp_table_get(core);
+		if (ret)
+			return ret;
+	}
 
 	if (!res->vcodec_pmdomains)
 		return 0;
@@ -445,6 +498,10 @@ static int core_power_v1(struct venus_core *core, int on)
 			goto fail_vcodec_clks;
 
 	} else {
+		/* Drop the performance state vote */
+		if (core->opp_pmdomain)
+			dev_pm_opp_set_rate(core->dev, 0);
+
 		if (core->res->vcodec_pmdomains) {
 			vcodec_domains_set_hw(core, false);
 			vcodec_clks_disable(core, core->vcodec_clks);
@@ -500,6 +557,9 @@ static int vdec_power_v3(struct device *dev, int on)
 	struct venus_core *core = dev_get_drvdata(dev);
 	int ret = 0;
 
+	if (!core->res->vcodec_clks_num || !core->res->vcodec0_clks[0])
+		return 0;
+
 	vcodec_control_v3(core, VIDC_SESSION_TYPE_DEC, true);
 
 	if (on == POWER_ON)
@@ -524,6 +584,9 @@ static int venc_power_v3(struct device *dev, int on)
 {
 	struct venus_core *core = dev_get_drvdata(dev);
 	int ret = 0;
+
+	if (!core->res->vcodec_clks_num || !core->res->vcodec1_clks[0])
+		return 0;
 
 	vcodec_control_v3(core, VIDC_SESSION_TYPE_ENC, true);
 
@@ -1096,10 +1159,7 @@ static int core_resets_get(struct venus_core *core)
 static int core_get_v4(struct venus_core *core)
 {
 	struct device *dev = core->dev;
-	const struct freq_tbl *freq_tbl = core->res->freq_tbl;
-	unsigned int num_rows = core->res->freq_tbl_size;
 	const struct venus_resources *res = core->res;
-	unsigned int i;
 	int ret;
 
 	ret = core_clks_get(core);
@@ -1134,21 +1194,9 @@ static int core_get_v4(struct venus_core *core)
 	if (ret)
 		return ret;
 
-	if (core->res->opp_pmdomain) {
-		ret = devm_pm_opp_of_add_table(dev);
-		if (ret) {
-			if (ret == -ENODEV) {
-				for (i = 0; i < num_rows; i++) {
-					ret = dev_pm_opp_add(dev, freq_tbl[i].freq, 0);
-					if (ret)
-						return ret;
-				}
-			} else {
-				dev_err(dev, "invalid OPP table in device tree\n");
-				return ret;
-			}
-		}
-	}
+	ret = core_opp_table_get(core);
+	if (ret)
+		return ret;
 
 	return 0;
 }
