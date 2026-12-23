@@ -198,6 +198,7 @@ struct luo_flb_private_state {
  *               (preserve/unpreserve) lifecycle.
  * @incoming:    The runtime state for the post-reboot (retrieve/finish)
  *               lifecycle.
+ * @outgoing_ser: Cached KHO slot protected by the outgoing session header rwsem.
  * @users:       With how many File-Handlers this FLB is registered.
  * @initialized: true when private fields have been initialized.
  */
@@ -205,6 +206,7 @@ struct luo_flb_private {
 	struct list_head list;
 	struct luo_flb_private_state outgoing;
 	struct luo_flb_private_state incoming;
+	struct luo_flb_ser *outgoing_ser;
 	int users;
 	bool initialized;
 };

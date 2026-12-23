@@ -34,6 +34,10 @@
  * This reference-counted approach ensures that shared state is saved exactly
  * once and restored exactly once, regardless of how many files depend on it,
  * and that its lifecycle is correctly managed across the kexec transition.
+ *
+ * LUO stores each FLB's handle in KHO once and counts the serialized files
+ * that depend on it. These files stay preserved until reboot, so the handle
+ * remains valid. Handlers may still update shared state under their own locks.
  */
 
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
@@ -294,6 +298,56 @@ void luo_flb_file_unpreserve(struct liveupdate_file_handler *fh)
 	guard(rwsem_read)(&luo_register_rwlock);
 	list_for_each_entry_reverse(iter, flb_list, list)
 		liveupdate_flb_put_outgoing(iter->flb);
+}
+
+/**
+ * luo_flb_file_serialize - Serialize FLB metadata for a preserved file's handler.
+ * @fh: The file handler of the preserved file being serialized.
+ *
+ * Adds each FLB associated with @fh to the outgoing KHO FLB array on first
+ * use, or increments its serialized file reference count by one.
+ *
+ * Lock hierarchy:
+ *   luo_session_serialize_rwsem -> outgoing sh->rwsem -> session->mutex ->
+ *   luo_register_rwlock -> private->outgoing.lock
+ *
+ * Context: Caller holds the outgoing session header rwsem for write and
+ *          luo_register_rwlock for read. The write lock serializes updates
+ *          to outgoing.header_ser, outgoing.ser[] and the cached slots.
+ */
+void luo_flb_file_serialize(struct liveupdate_file_handler *fh)
+{
+	struct luo_flb_header *out = &luo_flb_global.outgoing;
+	struct list_head *flb_list = &ACCESS_PRIVATE(fh, flb_list);
+	struct luo_flb_link *iter;
+
+	luo_session_assert_outgoing_write_locked();
+	lockdep_assert_held_read(&luo_register_rwlock);
+	list_for_each_entry(iter, flb_list, list) {
+		struct luo_flb_private *private = luo_flb_get_private(iter->flb);
+		struct luo_flb_ser *ser = private->outgoing_ser;
+		u64 nr;
+
+		if (ser) {
+			ser->count++;
+			continue;
+		}
+
+		guard(mutex)(&private->outgoing.lock);
+		if (WARN_ON_ONCE(!refcount_read(&private->outgoing.count)))
+			continue;
+
+		nr = out->header_ser->count;
+		if (WARN_ON_ONCE(nr >= LUO_FLB_MAX))
+			continue;
+
+		ser = &out->ser[nr];
+		strscpy(ser->name, iter->flb->compatible, sizeof(ser->name));
+		ser->data = private->outgoing.data;
+		ser->count = 1;
+		out->header_ser->count = nr + 1;
+		private->outgoing_ser = ser;
+	}
 }
 
 /**
@@ -586,41 +640,4 @@ void __init luo_flb_setup_incoming(u64 flbs_pa)
 	luo_flb_global.incoming.header_ser = header_ser;
 	luo_flb_global.incoming.ser = (void *)(header_ser + 1);
 	luo_flb_global.incoming.active = true;
-}
-
-/**
- * luo_flb_serialize - Serializes all active FLB objects for KHO.
- *
- * This function is called from the reboot path. It iterates through all
- * registered File-Lifecycle-Bound (FLB) objects. For each FLB that has been
- * preserved (i.e., its reference count is greater than zero), it writes its
- * metadata into the memory region designated for Kexec Handover.
- *
- * The serialized data includes the FLB's compatibility string, its opaque
- * data handle, and the final reference count. This allows the new kernel to
- * find the appropriate handler and reconstruct the FLB's state.
- *
- * Context: Called from liveupdate_reboot() just before kho_finalize().
- */
-void luo_flb_serialize(void)
-{
-	struct luo_flb_header *fh = &luo_flb_global.outgoing;
-	struct liveupdate_flb *gflb;
-	int i = 0;
-
-	guard(rwsem_read)(&luo_register_rwlock);
-	list_private_for_each_entry(gflb, &luo_flb_global.list, private.list) {
-		struct luo_flb_private *private = luo_flb_get_private(gflb);
-		long count = refcount_read(&private->outgoing.count);
-
-		if (count > 0) {
-			strscpy(fh->ser[i].name, gflb->compatible,
-				sizeof(fh->ser[i].name));
-			fh->ser[i].data = private->outgoing.data;
-			fh->ser[i].count = count;
-			i++;
-		}
-	}
-
-	fh->header_ser->count = i;
 }

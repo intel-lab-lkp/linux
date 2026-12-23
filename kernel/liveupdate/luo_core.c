@@ -208,29 +208,20 @@ late_initcall(luo_late_startup);
 /* Public Functions */
 
 /**
- * liveupdate_reboot() - Kernel reboot notifier for live update final
- * serialization.
+ * liveupdate_reboot() - Prepare live update sessions for kexec.
  *
- * This function is invoked directly from the reboot() syscall pathway
- * if kexec is in progress.
+ * On failure, LUO undoes only the freezes performed during this reboot
+ * attempt. Previously committed sessions are unaffected.
  *
- * If any callback fails, this function aborts KHO, undoes the freeze()
- * callbacks, and returns an error.
+ * Return: 0 on success or if live update is disabled, or a negative errno
+ * to abort kexec.
  */
 int liveupdate_reboot(void)
 {
-	int err;
-
 	if (!liveupdate_enabled())
 		return 0;
 
-	err = luo_session_serialize();
-	if (err)
-		return err;
-
-	luo_flb_serialize();
-
-	return 0;
+	return luo_session_serialize();
 }
 
 /**

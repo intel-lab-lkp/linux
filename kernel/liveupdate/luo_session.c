@@ -207,6 +207,13 @@ static int luo_session_insert(struct luo_session_header *sh,
 	return 0;
 }
 
+#ifdef CONFIG_LOCKDEP
+void luo_session_assert_outgoing_write_locked(void)
+{
+	lockdep_assert_held_write(&luo_session_global.outgoing.rwsem);
+}
+#endif
+
 /*
  * If freezing fails, the slot remains reserved. The caller must restore
  * sh->it and truncate the block set to the saved position.
@@ -244,6 +251,7 @@ static void luo_session_commit_one(struct luo_session *session)
 	lockdep_assert_held_write(&sh->rwsem);
 	lockdep_assert_held(&session->mutex);
 
+	luo_file_serialize_flbs(&session->file_set);
 	if (!*sh->sessions_pa)
 		*sh->sessions_pa = kho_block_set_head_pa(&sh->block_set);
 	session->serialized = true;
