@@ -301,7 +301,8 @@ int tcp_set_default_congestion_control(struct net *net, const char *name)
 	} else if (!bpf_try_module_get(ca, ca->owner)) {
 		ret = -EBUSY;
 	} else {
-		prev = xchg(&net->ipv4.tcp_congestion_control, ca);
+		prev = unrcu_pointer(xchg(&net->ipv4.tcp_congestion_control,
+					  RCU_INITIALIZER(ca)));
 		if (prev)
 			bpf_module_put(prev, prev->owner);
 
