@@ -744,69 +744,18 @@ postcore_initcall(devlink_class_init);
 #define DL_ADD_VALID_FLAGS (DL_MANAGED_LINK_FLAGS | DL_FLAG_STATELESS | \
 			    DL_FLAG_PM_RUNTIME | DL_FLAG_RPM_ACTIVE)
 
-/**
- * device_link_add - Create a link between two devices.
- * @consumer: Consumer end of the link.
- * @supplier: Supplier end of the link.
- * @flags: Link flags.
+/*
+ * Internal helper for device_link_add().
  *
- * Return: On success, a device_link struct will be returned.
- *         On error or invalid flag settings, NULL will be returned.
- *
- * The caller is responsible for the proper synchronization of the link creation
- * with runtime PM.  First, setting the DL_FLAG_PM_RUNTIME flag will cause the
- * runtime PM framework to take the link into account.  Second, if the
- * DL_FLAG_RPM_ACTIVE flag is set in addition to it, the supplier devices will
- * be forced into the active meta state and reference-counted upon the creation
- * of the link.  If DL_FLAG_PM_RUNTIME is not set, DL_FLAG_RPM_ACTIVE will be
- * ignored.
- *
- * If DL_FLAG_STATELESS is set in @flags, the caller of this function is
- * expected to release the link returned by it directly with the help of either
- * device_link_del() or device_link_remove().
- *
- * If that flag is not set, however, the caller of this function is handing the
- * management of the link over to the driver core entirely and its return value
- * can only be used to check whether or not the link is present.  In that case,
- * the DL_FLAG_AUTOREMOVE_CONSUMER and DL_FLAG_AUTOREMOVE_SUPPLIER device link
- * flags can be used to indicate to the driver core when the link can be safely
- * deleted.  Namely, setting one of them in @flags indicates to the driver core
- * that the link is not going to be used (by the given caller of this function)
- * after unbinding the consumer or supplier driver, respectively, from its
- * device, so the link can be deleted at that point.  If none of them is set,
- * the link will be maintained until one of the devices pointed to by it (either
- * the consumer or the supplier) is unregistered.
- *
- * Also, if DL_FLAG_STATELESS, DL_FLAG_AUTOREMOVE_CONSUMER and
- * DL_FLAG_AUTOREMOVE_SUPPLIER are not set in @flags (that is, a persistent
- * managed device link is being added), the DL_FLAG_AUTOPROBE_CONSUMER flag can
- * be used to request the driver core to automatically probe for a consumer
- * driver after successfully binding a driver to the supplier device.
- *
- * The combination of DL_FLAG_STATELESS and one of DL_FLAG_AUTOREMOVE_CONSUMER,
- * DL_FLAG_AUTOREMOVE_SUPPLIER, or DL_FLAG_AUTOPROBE_CONSUMER set in @flags at
- * the same time is invalid and will cause NULL to be returned upfront.
- * However, if a device link between the given @consumer and @supplier pair
- * exists already when this function is called for them, the existing link will
- * be returned regardless of its current type and status (the link's flags may
- * be modified then).  The caller of this function is then expected to treat
- * the link as though it has just been created, so (in particular) if
- * DL_FLAG_STATELESS was passed in @flags, the link needs to be released
- * explicitly when not needed any more (as stated above).
- *
- * A side effect of the link creation is re-ordering of dpm_list and the
- * devices_kset list by moving the consumer device and all devices depending
- * on it to the ends of these lists (that does not happen to devices that have
- * not been registered when this function is called).
- *
- * The supplier device is required to be registered when this function is called
- * and NULL will be returned if that is not the case.  The consumer device need
- * not be registered, however.
+ * Returns a valid device_link pointer on success, NULL when a SYNC_STATE_ONLY
+ * link is intentionally skipped because @consumer is no longer unprobed or
+ * probing, or ERR_PTR(-errno) on creation errors or invalid flags.
  */
-struct device_link *device_link_add(struct device *consumer,
-				    struct device *supplier, u32 flags)
+static struct device_link *__device_link_add(struct device *consumer,
+					     struct device *supplier, u32 flags)
 {
 	struct device_link *link;
+	int ret;
 
 	if (!consumer || !supplier || consumer == supplier ||
 	    flags & ~DL_ADD_VALID_FLAGS ||
@@ -814,19 +763,20 @@ struct device_link *device_link_add(struct device *consumer,
 	    (flags & DL_FLAG_AUTOPROBE_CONSUMER &&
 	     flags & (DL_FLAG_AUTOREMOVE_CONSUMER |
 		      DL_FLAG_AUTOREMOVE_SUPPLIER)))
-		return NULL;
+		return ERR_PTR(-EINVAL);
 
 	if (!(flags & DL_FLAG_STATELESS))
 		flags |= DL_FLAG_MANAGED;
 
 	if (flags & DL_FLAG_SYNC_STATE_ONLY &&
 	    !device_link_flag_is_sync_state_only(flags))
-		return NULL;
+		return ERR_PTR(-EINVAL);
 
 	if (flags & DL_FLAG_PM_RUNTIME && flags & DL_FLAG_RPM_ACTIVE) {
-		if (pm_runtime_get_sync(supplier) < 0) {
+		ret = pm_runtime_get_sync(supplier);
+		if (ret < 0) {
 			pm_runtime_put_noidle(supplier);
-			return NULL;
+			return ERR_PTR(ret);
 		}
 	}
 
@@ -836,20 +786,21 @@ struct device_link *device_link_add(struct device *consumer,
 	/*
 	 * If the supplier has not been fully registered yet or there is a
 	 * reverse (non-SYNC_STATE_ONLY) dependency between the consumer and
-	 * the supplier already in the graph, return NULL. If the link is a
+	 * the supplier already in the graph, return an error. If the link is a
 	 * SYNC_STATE_ONLY link, we don't check for reverse dependencies
 	 * because it only affects sync_state() callbacks.
 	 */
 	if (!device_pm_initialized(supplier)
 	    || (!(flags & DL_FLAG_SYNC_STATE_ONLY) &&
 		  device_is_dependent(consumer, supplier))) {
-		link = NULL;
+		link = ERR_PTR(-EINVAL);
 		goto out;
 	}
 
 	/*
 	 * SYNC_STATE_ONLY links are useless once a consumer device has probed.
-	 * So, only create it if the consumer hasn't probed yet.
+	 * So, only create it if the consumer hasn't probed yet, and return NULL
+	 * to distinguish this intentional skip from creation errors.
 	 */
 	if (flags & DL_FLAG_SYNC_STATE_ONLY &&
 	    consumer->links.status != DL_DEV_NO_DRIVER &&
@@ -924,8 +875,10 @@ struct device_link *device_link_add(struct device *consumer,
 	}
 
 	link = kzalloc_obj(*link);
-	if (!link)
+	if (!link) {
+		link = ERR_PTR(-ENOMEM);
 		goto out;
+	}
 
 	refcount_set(&link->rpm_active, 1);
 
@@ -943,9 +896,10 @@ struct device_link *device_link_add(struct device *consumer,
 	dev_set_name(&link->link_dev, "%s:%s--%s:%s",
 		     dev_bus_name(supplier), dev_name(supplier),
 		     dev_bus_name(consumer), dev_name(consumer));
-	if (device_register(&link->link_dev)) {
+	ret = device_register(&link->link_dev);
+	if (ret) {
 		put_device(&link->link_dev);
-		link = NULL;
+		link = ERR_PTR(ret);
 		goto out;
 	}
 
@@ -996,10 +950,79 @@ out:
 	device_pm_unlock();
 	device_links_write_unlock();
 
-	if ((flags & DL_FLAG_PM_RUNTIME && flags & DL_FLAG_RPM_ACTIVE) && !link)
+	if ((flags & DL_FLAG_PM_RUNTIME && flags & DL_FLAG_RPM_ACTIVE) &&
+	    IS_ERR_OR_NULL(link))
 		pm_runtime_put(supplier);
 
 	return link;
+}
+
+/**
+ * device_link_add - Create a link between two devices.
+ * @consumer: Consumer end of the link.
+ * @supplier: Supplier end of the link.
+ * @flags: Link flags.
+ *
+ * Return: On success, a device_link struct will be returned.
+ *         On error or invalid flag settings, NULL will be returned.
+ *
+ * The caller is responsible for the proper synchronization of the link creation
+ * with runtime PM.  First, setting the DL_FLAG_PM_RUNTIME flag will cause the
+ * runtime PM framework to take the link into account.  Second, if the
+ * DL_FLAG_RPM_ACTIVE flag is set in addition to it, the supplier devices will
+ * be forced into the active meta state and reference-counted upon the creation
+ * of the link.  If DL_FLAG_PM_RUNTIME is not set, DL_FLAG_RPM_ACTIVE will be
+ * ignored.
+ *
+ * If DL_FLAG_STATELESS is set in @flags, the caller of this function is
+ * expected to release the link returned by it directly with the help of either
+ * device_link_del() or device_link_remove().
+ *
+ * If that flag is not set, however, the caller of this function is handing the
+ * management of the link over to the driver core entirely and its return value
+ * can only be used to check whether or not the link is present.  In that case,
+ * the DL_FLAG_AUTOREMOVE_CONSUMER and DL_FLAG_AUTOREMOVE_SUPPLIER device link
+ * flags can be used to indicate to the driver core when the link can be safely
+ * deleted.  Namely, setting one of them in @flags indicates to the driver core
+ * that the link is not going to be used (by the given caller of this function)
+ * after unbinding the consumer or supplier driver, respectively, from its
+ * device, so the link can be deleted at that point.  If none of them is set,
+ * the link will be maintained until one of the devices pointed to by it (either
+ * the consumer or the supplier) is unregistered.
+ *
+ * Also, if DL_FLAG_STATELESS, DL_FLAG_AUTOREMOVE_CONSUMER and
+ * DL_FLAG_AUTOREMOVE_SUPPLIER are not set in @flags (that is, a persistent
+ * managed device link is being added), the DL_FLAG_AUTOPROBE_CONSUMER flag can
+ * be used to request the driver core to automatically probe for a consumer
+ * driver after successfully binding a driver to the supplier device.
+ *
+ * The combination of DL_FLAG_STATELESS and one of DL_FLAG_AUTOREMOVE_CONSUMER,
+ * DL_FLAG_AUTOREMOVE_SUPPLIER, or DL_FLAG_AUTOPROBE_CONSUMER set in @flags at
+ * the same time is invalid and will cause NULL to be returned upfront.
+ * However, if a device link between the given @consumer and @supplier pair
+ * exists already when this function is called for them, the existing link will
+ * be returned regardless of its current type and status (the link's flags may
+ * be modified then).  The caller of this function is then expected to treat
+ * the link as though it has just been created, so (in particular) if
+ * DL_FLAG_STATELESS was passed in @flags, the link needs to be released
+ * explicitly when not needed any more (as stated above).
+ *
+ * A side effect of the link creation is re-ordering of dpm_list and the
+ * devices_kset list by moving the consumer device and all devices depending
+ * on it to the ends of these lists (that does not happen to devices that have
+ * not been registered when this function is called).
+ *
+ * The supplier device is required to be registered when this function is called
+ * and NULL will be returned if that is not the case.  The consumer device need
+ * not be registered, however.
+ */
+struct device_link *device_link_add(struct device *consumer,
+				    struct device *supplier, u32 flags)
+{
+	struct device_link *link;
+
+	link = __device_link_add(consumer, supplier, flags);
+	return IS_ERR(link) ? NULL : link;
 }
 EXPORT_SYMBOL_GPL(device_link_add);
 
@@ -2186,7 +2209,8 @@ out:
  * device link from the consumer to a missing supplier.
  *
  * Returns,
- * 0 on successfully creating a device link
+ * 0 on successfully creating a device link, or when a SYNC_STATE_ONLY device
+ *   link is intentionally skipped because @con has already probed
  * -EINVAL if the device link cannot be created as expected
  * -EAGAIN if the device link cannot be created right now, but it may be
  *  possible to do that in the future
@@ -2258,10 +2282,20 @@ static int fw_devlink_create_devlink(struct device *con,
 			goto out;
 		}
 
-		if (con != sup_dev && !device_link_add(con, sup_dev, flags)) {
-			dev_err(con, "Failed to create device link (0x%x) with supplier %s for %pfwf\n",
-				flags, dev_name(sup_dev), link->consumer);
-			ret = -EINVAL;
+		if (con != sup_dev) {
+			struct device_link *dev_link;
+
+			dev_link = __device_link_add(con, sup_dev, flags);
+			if (IS_ERR(dev_link)) {
+				dev_err(con, "Failed to create device link (0x%x) with supplier %s for %pfwf\n",
+					flags, dev_name(sup_dev),
+					link->consumer);
+				ret = -EINVAL;
+			} else if (!dev_link) {
+				dev_dbg(con, "Skipped device link (0x%x) with supplier %s for %pfwf\n",
+					flags, dev_name(sup_dev),
+					link->consumer);
+			}
 		}
 
 		goto out;
