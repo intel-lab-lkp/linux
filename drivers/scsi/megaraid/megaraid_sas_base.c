@@ -8275,6 +8275,7 @@ megasas_mgmt_fw_ioctl(struct megasas_instance *instance,
 	struct megasas_sge32 *kern_sge32 = NULL;
 	struct megasas_cmd *cmd;
 	void *kbuff_arr[MAX_IOCTL_SGE];
+	dma_addr_t buf_handle_arr[MAX_IOCTL_SGE];
 	dma_addr_t buf_handle = 0;
 	int error = 0, i;
 	void *sense = NULL;
@@ -8285,6 +8286,7 @@ megasas_mgmt_fw_ioctl(struct megasas_instance *instance,
 	u32 sge_sz, sge_bytes;
 
 	memset(kbuff_arr, 0, sizeof(kbuff_arr));
+	memset(buf_handle_arr, 0, sizeof(buf_handle_arr));
 
 	if (ioc->sge_count > MAX_IOCTL_SGE) {
 		dev_printk(KERN_DEBUG, &instance->pdev->dev, "SGE count [%d] >  max limit [%d]\n",
@@ -8401,6 +8403,7 @@ megasas_mgmt_fw_ioctl(struct megasas_instance *instance,
 			error = -ENOMEM;
 			goto out;
 		}
+		buf_handle_arr[i] = buf_handle;
 
 		/*
 		 * We don't change the dma_coherent_mask, so
@@ -8523,16 +8526,20 @@ out:
 
 	for (i = 0; i < ioc->sge_count; i++) {
 		if (kbuff_arr[i]) {
-			if (instance->consistent_mask_64bit)
-				dma_free_coherent(&instance->pdev->dev,
-					le32_to_cpu(kern_sge64[i].length),
-					kbuff_arr[i],
-					le64_to_cpu(kern_sge64[i].phys_addr));
-			else
-				dma_free_coherent(&instance->pdev->dev,
-					le32_to_cpu(kern_sge32[i].length),
-					kbuff_arr[i],
-					le32_to_cpu(kern_sge32[i].phys_addr));
+			/*
+			 * Free using the size/handle this function itself
+			 * requested from dma_alloc_coherent(), not by
+			 * re-reading kern_sge{32,64}[i] out of cmd->frame.
+			 * cmd->frame is device-writable DMA-coherent memory;
+			 * firmware may have altered the length/phys_addr
+			 * fields by completion time, and dma_free_coherent()
+			 * must be called with the exact (size, dma_handle)
+			 * pair returned by the matching dma_alloc_coherent().
+			 */
+			dma_free_coherent(&instance->pdev->dev,
+					  ioc->sgl[i].iov_len,
+					  kbuff_arr[i],
+					  buf_handle_arr[i]);
 			kbuff_arr[i] = NULL;
 		}
 	}
