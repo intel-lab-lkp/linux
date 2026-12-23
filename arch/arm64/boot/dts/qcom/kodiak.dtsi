@@ -6797,6 +6797,13 @@
 				reg = <0x3000 0x2000>;
 			};
 
+			dump-table-sram@5010 {
+				compatible = "qcom,kodiak-dump-table",
+					     "qcom,dump-table-48";
+				reg = <0x5010 0x8>,
+				      <0x5734 0x8>;
+			};
+
 			pil-reloc@594c {
 				compatible = "qcom,pil-reloc-info";
 				reg = <0x594c 0xc8>;
