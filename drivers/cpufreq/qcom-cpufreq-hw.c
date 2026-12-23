@@ -60,6 +60,7 @@ struct qcom_cpufreq_data {
 	struct delayed_work throttle_work;
 	struct cpufreq_policy *policy;
 	struct clk_hw cpu_clk;
+	unsigned int last_non_boost_freq;
 
 	bool per_core_dcvs;
 	u8 alt_lval;
@@ -222,7 +223,7 @@ static int qcom_cpufreq_hw_read_lut(struct device *cpu_dev,
 {
 	u32 data, src, lval, i, core_count, prev_freq = 0, freq;
 	u32 volt;
-	struct cpufreq_frequency_table	*table;
+	struct cpufreq_frequency_table	*table, *pos;
 	struct dev_pm_opp *opp;
 	unsigned long rate;
 	int ret;
@@ -315,6 +316,12 @@ static int qcom_cpufreq_hw_read_lut(struct device *cpu_dev,
 
 	table[i].frequency = CPUFREQ_TABLE_END;
 	policy->freq_table = table;
+
+	cpufreq_for_each_valid_entry(pos, table)
+		if (!(pos->flags & CPUFREQ_BOOST_FREQ))
+			drv_data->last_non_boost_freq = max(drv_data->last_non_boost_freq,
+							    pos->frequency);
+
 	dev_pm_opp_set_sharing_cpus(cpu_dev, policy->cpus);
 
 	return 0;
@@ -387,6 +394,9 @@ static void qcom_lmh_dcvs_notify(struct qcom_cpufreq_data *data)
 		throttled_freq = policy->cpuinfo.max_freq;
 		enable_irq(data->throttle_irq);
 	} else {
+		if (throttled_freq >= data->last_non_boost_freq)
+			throttled_freq = policy->cpuinfo.max_freq;
+
 		mod_delayed_work(system_highpri_wq, &data->throttle_work,
 				 msecs_to_jiffies(10));
 	}
