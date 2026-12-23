@@ -495,11 +495,23 @@ static int qcomtee_update_args(struct qcomtee_arg *u,
 
 	ob = ib;
 	qcomtee_arg_for_each_output_buffer(i, u) {
+		size_t offset = READ_ONCE(msg->args[ob].b.offset);
+		size_t size = READ_ONCE(msg->args[ob].b.size);
+		size_t end;
 		void *msgptr; /* Address of buffer payload: */
-		/* QTEE can override the size to a smaller value. */
-		u[i].b.size = msg->args[ob].b.size;
 
-		msgptr = qcomtee_msg_offset_to_ptr(msg, msg->args[ob].b.offset);
+		if (size > u[i].b.size ||
+		    check_add_overflow(offset, size, &end) ||
+		    end > oic->in_msg.size) {
+			ret = -EINVAL;
+			ob++;
+			continue;
+		}
+
+		/* QTEE can override the size to a smaller value. */
+		u[i].b.size = size;
+
+		msgptr = qcomtee_msg_offset_to_ptr(msg, offset);
 		/* Userspace client or kernel client!? */
 		if (!(u[i].flags & QCOMTEE_ARG_FLAGS_UADDR))
 			memcpy(u[i].b.addr, msgptr, u[i].b.size);
@@ -515,7 +527,8 @@ static int qcomtee_update_args(struct qcomtee_arg *u,
 
 	oo = io;
 	qcomtee_arg_for_each_output_object(i, u) {
-		if (qcomtee_object_qtee_init(oic, &u[i].o, msg->args[oo].o))
+		if (qcomtee_object_qtee_init(oic, &u[i].o,
+					     READ_ONCE(msg->args[oo].o)))
 			ret = -EINVAL;
 
 		oo++;
@@ -540,37 +553,75 @@ static int qcomtee_update_args(struct qcomtee_arg *u,
 static int qcomtee_prepare_args(struct qcomtee_object_invoke_ctx *oic)
 {
 	struct qcomtee_msg_callback *msg;
+	unsigned int n_args;
 	int i, ret = 0;
+	u32 counts;
 
 	/* Use the output message buffer in 'oic'. */
 	msg = oic->out_msg.addr;
+	if (oic->out_msg.size < sizeof(*msg)) {
+		oic->u[0].type = QCOMTEE_ARG_TYPE_INV;
+		return -EINVAL;
+	}
 
-	qcomtee_msg_for_each_input_buffer(i, msg) {
-		oic->u[i].b.addr =
-			qcomtee_msg_offset_to_ptr(msg, msg->args[i].b.offset);
-		oic->u[i].b.size = msg->args[i].b.size;
+	counts = READ_ONCE(msg->counts);
+	n_args = qcomtee_msg_idx_oo(counts) + qcomtee_msg_num_oo(counts);
+	if (struct_size(msg, args, n_args) > oic->out_msg.size) {
+		oic->u[0].type = QCOMTEE_ARG_TYPE_INV;
+		return -EINVAL;
+	}
+
+	qcomtee_msg_for_each(i, qcomtee_msg_idx_ib(counts),
+			     qcomtee_msg_num_ib(counts)) {
+		size_t offset = READ_ONCE(msg->args[i].b.offset);
+		size_t size = READ_ONCE(msg->args[i].b.size);
+		size_t end;
+
+		if (check_add_overflow(offset, size, &end) ||
+		    end > oic->out_msg.size) {
+			oic->u[i].b.addr = NULL;
+			oic->u[i].b.size = 0;
+			ret = -EINVAL;
+		} else {
+			oic->u[i].b.addr = qcomtee_msg_offset_to_ptr(msg, offset);
+			oic->u[i].b.size = size;
+		}
 		oic->u[i].type = QCOMTEE_ARG_TYPE_IB;
 	}
 
-	qcomtee_msg_for_each_output_buffer(i, msg) {
-		oic->u[i].b.addr =
-			qcomtee_msg_offset_to_ptr(msg, msg->args[i].b.offset);
-		oic->u[i].b.size = msg->args[i].b.size;
+	qcomtee_msg_for_each(i, qcomtee_msg_idx_ob(counts),
+			     qcomtee_msg_num_ob(counts)) {
+		size_t offset = READ_ONCE(msg->args[i].b.offset);
+		size_t size = READ_ONCE(msg->args[i].b.size);
+		size_t end;
+
+		if (check_add_overflow(offset, size, &end) ||
+		    end > oic->out_msg.size) {
+			oic->u[i].b.addr = NULL;
+			oic->u[i].b.size = 0;
+			ret = -EINVAL;
+		} else {
+			oic->u[i].b.addr = qcomtee_msg_offset_to_ptr(msg, offset);
+			oic->u[i].b.size = size;
+		}
 		oic->u[i].type = QCOMTEE_ARG_TYPE_OB;
 	}
 
-	qcomtee_msg_for_each_input_object(i, msg) {
-		if (qcomtee_object_qtee_init(oic, &oic->u[i].o, msg->args[i].o))
+	qcomtee_msg_for_each(i, qcomtee_msg_idx_io(counts),
+			     qcomtee_msg_num_io(counts)) {
+		if (qcomtee_object_qtee_init(oic, &oic->u[i].o,
+					     READ_ONCE(msg->args[i].o)))
 			ret = -EINVAL;
 
 		oic->u[i].type = QCOMTEE_ARG_TYPE_IO;
 	}
 
-	qcomtee_msg_for_each_output_object(i, msg)
+	qcomtee_msg_for_each(i, qcomtee_msg_idx_oo(counts),
+			     qcomtee_msg_num_oo(counts))
 		oic->u[i].type = QCOMTEE_ARG_TYPE_OO;
 
 	/* End of Arguments. */
-	oic->u[i].type = QCOMTEE_ARG_TYPE_INV;
+	oic->u[n_args].type = QCOMTEE_ARG_TYPE_INV;
 
 	return ret;
 }

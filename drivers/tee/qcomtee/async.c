@@ -68,30 +68,63 @@ static void qcomtee_get_async_buffer(struct qcomtee_object_invoke_ctx *oic,
 				     struct qcomtee_buffer *async_buffer)
 {
 	struct qcomtee_msg_callback *msg;
-	unsigned int offset;
+	size_t offset;
 	int i;
 
 	if (!(oic->flags & QCOMTEE_OIC_FLAG_BUSY)) {
 		/* The outbound buffer is empty. Using the whole buffer. */
 		offset = 0;
 	} else {
-		msg = (struct qcomtee_msg_callback *)oic->out_msg.addr;
+		unsigned int n_args;
+		u32 counts;
+
+		if (oic->out_msg.size < sizeof(*msg))
+			goto err;
+
+		msg = oic->out_msg.addr;
+		counts = READ_ONCE(msg->counts);
+		n_args = qcomtee_msg_idx_oo(counts) + qcomtee_msg_num_oo(counts);
 
 		/* Start offset in a message for buffer arguments. */
 		offset = qcomtee_msg_buffer_args(struct qcomtee_msg_callback,
-						 qcomtee_msg_args(msg));
+						 n_args);
+		if (offset > oic->out_msg.size)
+			goto err;
 
 		/* Add size of IB arguments. */
-		qcomtee_msg_for_each_input_buffer(i, msg)
-			offset += qcomtee_msg_offset_align(msg->args[i].b.size);
+		qcomtee_msg_for_each(i, qcomtee_msg_idx_ib(counts),
+				     qcomtee_msg_num_ib(counts)) {
+			size_t size = READ_ONCE(msg->args[i].b.size);
+
+			if (size > oic->out_msg.size)
+				goto err;
+
+			offset = size_add(offset, qcomtee_msg_offset_align(size));
+			if (offset > oic->out_msg.size)
+				goto err;
+		}
 
 		/* Add size of OB arguments. */
-		qcomtee_msg_for_each_output_buffer(i, msg)
-			offset += qcomtee_msg_offset_align(msg->args[i].b.size);
+		qcomtee_msg_for_each(i, qcomtee_msg_idx_ob(counts),
+				     qcomtee_msg_num_ob(counts)) {
+			size_t size = READ_ONCE(msg->args[i].b.size);
+
+			if (size > oic->out_msg.size)
+				goto err;
+
+			offset = size_add(offset, qcomtee_msg_offset_align(size));
+			if (offset > oic->out_msg.size)
+				goto err;
+		}
 	}
 
 	async_buffer->addr = oic->out_msg.addr + offset;
 	async_buffer->size = oic->out_msg.size - offset;
+	return;
+
+err:
+	async_buffer->addr = NULL;
+	async_buffer->size = 0;
 }
 
 /**
@@ -108,16 +141,24 @@ static size_t async_release(struct qcomtee_object_invoke_ctx *oic,
 {
 	struct qcomtee_async_release_msg *msg;
 	struct qcomtee_object *object;
-	int i;
+	size_t msg_size;
+	u32 counts;
+
+	if (size < sizeof(*msg))
+		return 0;
 
 	msg = (struct qcomtee_async_release_msg *)async_msg;
+	counts = READ_ONCE(msg->counts);
+	msg_size = struct_size(msg, object_ids, counts);
+	if (msg_size > size)
+		return 0;
 
-	for (i = 0; i < msg->counts; i++) {
-		object = qcomtee_idx_erase(oic, msg->object_ids[i]);
+	for (u32 i = 0; i < counts; i++) {
+		object = qcomtee_idx_erase(oic, READ_ONCE(msg->object_ids[i]));
 		qcomtee_object_put(object);
 	}
 
-	return struct_size(msg, object_ids, msg->counts);
+	return msg_size;
 }
 
 /**
@@ -135,6 +176,8 @@ void qcomtee_fetch_async_reqs(struct qcomtee_object_invoke_ctx *oic)
 	u16 major_ver;
 
 	qcomtee_get_async_buffer(oic, &async_buffer);
+	if (!async_buffer.size)
+		return;
 
 	while (async_buffer.size - used > QCOMTEE_ASYNC_MSG_ZERO) {
 		async_msg = (struct qcomtee_async_msg_hdr *)(async_buffer.addr +
@@ -172,8 +215,12 @@ void qcomtee_fetch_async_reqs(struct qcomtee_object_invoke_ctx *oic)
 			goto out;
 		}
 
+		consumed = qcomtee_msg_offset_align(consumed);
+		if (consumed > async_buffer.size - used)
+			goto out;
+
 		/* Next async message. */
-		used += qcomtee_msg_offset_align(consumed);
+		used += consumed;
 	}
 
 out:
