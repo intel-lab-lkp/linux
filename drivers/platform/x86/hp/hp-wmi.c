@@ -131,6 +131,13 @@ static const struct thermal_profile_params victus_s_thermal_params = {
 	.ec_tp_offset	= HP_EC_OFFSET_UNKNOWN,
 };
 
+static const struct thermal_profile_params victus_v0_no_ec_thermal_params = {
+	.performance	= HP_VICTUS_THERMAL_PROFILE_PERFORMANCE,
+	.balanced	= HP_VICTUS_THERMAL_PROFILE_DEFAULT,
+	.low_power	= HP_VICTUS_THERMAL_PROFILE_QUIET,
+	.ec_tp_offset	= HP_NO_THERMAL_PROFILE_OFFSET,
+};
+
 static const struct thermal_profile_params victus_s_ec_thermal_params = {
 	.performance	= HP_VICTUS_THERMAL_PROFILE_PERFORMANCE,
 	.balanced	= HP_VICTUS_THERMAL_PROFILE_DEFAULT,
@@ -178,6 +185,13 @@ struct hp_wmi_board_params {
 };
 
 static int hp_wmi_get_fan_speed_victus_s(int fan);
+static int hp_wmi_get_fan_speed(int fan);
+
+static const struct hp_wmi_fan_profile_params legacy_fan_profile_params = {
+	.get_fan_speed	= hp_wmi_get_fan_speed,
+	.fan_table	= false,
+	.fan_speed_auto_reapply = true,
+};
 
 static const struct hp_wmi_fan_profile_params victus_s_fan_profile_params = {
 	.get_fan_speed	= hp_wmi_get_fan_speed_victus_s,
@@ -188,6 +202,11 @@ static const struct hp_wmi_fan_profile_params victus_s_ec_fan_profile_params = {
 	.get_fan_speed	= hp_wmi_get_fan_speed_victus_s,
 	.fan_speed_auto_reapply = true,
 	.fan_table	= true,
+};
+
+static const struct hp_wmi_board_params victus_v0_no_ec_board_params = {
+	.thermal_profile	= &victus_v0_no_ec_thermal_params,
+	.fan_profile		= &legacy_fan_profile_params,
 };
 
 static const struct hp_wmi_board_params victus_s_board_params = {
@@ -420,7 +439,7 @@ static const struct dmi_system_id hp_wmi_feature_boards[] __initconst = {
 	},
 	{
 		.matches = { DMI_MATCH(DMI_BOARD_NAME, "8DD0") },
-		.driver_data = (void *)&omen_v1_no_ec_board_params,
+		.driver_data = (void *)&victus_v0_no_ec_board_params,
 	},
 	{
 		.matches = { DMI_MATCH(DMI_BOARD_NAME, "8DD6") },
