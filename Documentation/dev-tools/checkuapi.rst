@@ -6,7 +6,8 @@ UAPI Checker
 
 The UAPI checker (``scripts/check-uapi.sh``) is a shell script which
 checks UAPI header files for userspace backwards-compatibility across
-the git tree.
+the git tree. It also checks that newly exported headers compile on
+their own.
 
 Options
 =======
@@ -41,7 +42,7 @@ Environmental args::
 Exit codes::
 
     0) Success
-    1) ABI difference detected
+    1) Header compatibility or compilation check failed
     2) Prerequisite not met
 
 Examples
@@ -76,7 +77,7 @@ Now, let's use the script to validate::
     Installing user-facing UAPI headers from dirty tree... OK
     Installing user-facing UAPI headers from HEAD... OK
     Checking changes to UAPI headers between HEAD and dirty tree...
-    All 912 UAPI headers compatible with x86 appear to be backwards compatible
+    All 912 UAPI headers passed checks for x86
 
 Let's add another change that *might* break userspace::
 
@@ -111,7 +112,7 @@ The script will catch this::
                 type size hasn't changed
     ==================================================================================
 
-    error - 1/912 UAPI headers compatible with x86 appear _not_ to be backwards compatible
+    error - 1/912 UAPI headers failed checks for x86
 
 In this case, the script is reporting the type change because it could
 break a userspace program that passes in a negative number. Now, let's
@@ -124,7 +125,7 @@ in which the userspace backwards compatibility is ambiguous::
     Installing user-facing UAPI headers from dirty tree... OK
     Installing user-facing UAPI headers from HEAD... OK
     Checking changes to UAPI headers between HEAD and dirty tree...
-    All 912 UAPI headers compatible with x86 appear to be backwards compatible
+    All 912 UAPI headers passed checks for x86
 
 Now, let's make a similar change that *will* break userspace::
 
@@ -158,7 +159,7 @@ and the script will report the breakage even if you pass ``-i``::
             '__u8 src_reg' offset changed from 12 to 8 (in bits) (by -4 bits)
     ==================================================================================
 
-    error - 1/912 UAPI headers compatible with x86 appear _not_ to be backwards compatible
+    error - 1/912 UAPI headers failed checks for x86
 
 Let's commit the breaking change, then commit the innocuous change::
 
@@ -175,7 +176,7 @@ Now, let's run the script again with no arguments::
     Installing user-facing UAPI headers from HEAD... OK
     Installing user-facing UAPI headers from HEAD^1... OK
     Checking changes to UAPI headers between HEAD^1 and HEAD...
-    All 912 UAPI headers compatible with x86 appear to be backwards compatible
+    All 912 UAPI headers passed checks for x86
 
 It doesn't catch any breaking change because, by default, it only
 compares ``HEAD`` to ``HEAD^1``. The breaking change was committed on
@@ -251,7 +252,7 @@ set ``ARCH`` accordingly::
             '__u16 __reserved[3]' offset changed from 80 to 112 (in bits) (by +32 bits)
     =======================================================================================
 
-    error - 1/884 UAPI headers compatible with arm64 appear _not_ to be backwards compatible
+    error - 1/884 UAPI headers failed checks for arm64
 
 We can see with ``ARCH`` and ``CC`` set properly for the file, the ABI
 change is reported properly. Also notice that the total number of UAPI
@@ -333,7 +334,7 @@ the script::
     Checking changes to UAPI headers between HEAD and dirty tree...
     ==== UAPI header include/asm/termios.h was removed between HEAD and dirty tree ====
 
-    error - 1/912 UAPI headers compatible with x86 appear _not_ to be backwards compatible
+    error - 1/912 UAPI headers failed checks for x86
 
 Removing a UAPI header is considered a breaking change, and the script
 will flag it as such.
@@ -351,7 +352,7 @@ v6.0 and v6.1, you'd run::
     Checking changes to UAPI headers between v6.0 and v6.1...
 
     --- snip ---
-    error - 37/907 UAPI headers compatible with x86 appear _not_ to be backwards compatible
+    error - 37/907 UAPI headers failed checks for x86
 
 Note: Before v5.3, a header file needed by the script is not present,
 so the script is unable to check changes before then.
@@ -378,7 +379,7 @@ Sometimes drivers for very old hardware are removed, such as in this example::
     Checking changes to UAPI headers between ba47652ba655^1 and ba47652ba655...
     ==== UAPI header include/linux/meye.h was removed between ba47652ba655^1 and ba47652ba655 ====
 
-    error - 1/910 UAPI headers compatible with x86 appear _not_ to be backwards compatible
+    error - 1/910 UAPI headers failed checks for x86
 
 The script will always flag removals (even if they're intentional).
 

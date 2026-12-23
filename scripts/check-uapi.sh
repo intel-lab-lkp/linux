@@ -13,6 +13,7 @@ $name - check for UAPI header stability across Git commits
 By default, the script will check to make sure the latest commit (or current
 dirty changes) did not introduce ABI changes when compared to HEAD^1. You can
 check against additional commit ranges with the -b and -p options.
+Newly exported headers are checked for standalone compilation.
 
 The script will not check UAPI headers for architectures other than the one
 defined in ARCH.
@@ -40,7 +41,7 @@ Environmental args:
 
 Exit codes:
     $SUCCESS) Success
-    $FAIL_ABI) ABI difference detected
+    $FAIL_ABI) Header compatibility or compilation check failed
     $FAIL_PREREQ) Prerequisite not met
 EOF
 }
@@ -247,8 +248,6 @@ check_uapi_files() {
 	set -o errexit
 
 	printf "Checking changes to UAPI headers between %s and %s...\n" "$past_ref" "${base_ref:-dirty tree}"
-	# Loop over all UAPI headers that were installed by $past_ref (if they only exist on $base_ref,
-	# there's no way they're broken and no way to compare anyway)
 	while read -r file; do
 		if [ "${#threads[@]}" -ge "$MAX_THREADS" ]; then
 			if wait "${threads[0]}"; then
@@ -261,7 +260,7 @@ check_uapi_files() {
 
 		check_individual_file "$base_ref" "$past_ref" "$file" &
 		threads+=("$!")
-	done < <(get_file_list "$past_ref")
+	done < <(LC_ALL=C sort -u <(get_file_list "$past_ref") <(get_file_list "$base_ref"))
 
 	for t in "${threads[@]}"; do
 		if wait "$t"; then
@@ -285,14 +284,13 @@ check_uapi_files() {
 
 	total="$((passed + failed))"
 	if [ "$failed" -gt 0 ]; then
-		eprintf "error - %d/%d UAPI headers compatible with %s appear _not_ to be backwards compatible\n" \
+		eprintf "error - %d/%d UAPI headers failed checks for %s\n" \
 			"$failed" "$total" "$ARCH"
 		if [ -n "$abi_error_log" ]; then
 			eprintf "Failure summary saved to %s\n" "$abi_error_log"
 		fi
 	else
-		printf "All %d UAPI headers compatible with %s appear to be backwards compatible\n" \
-			"$total" "$ARCH"
+		printf "All %d UAPI headers passed checks for %s\n" "$total" "$ARCH"
 	fi
 
 	return "$((failed != 0))"
@@ -333,12 +331,16 @@ compare_abi() {
 	if ! do_compile "$(get_header_tree "$base_ref")/include" "$base_header" "${base_header}.bin" 2> "$log"; then
 		{
 			warn_str=$(printf "==== Could not compile version of UAPI header %s at %s ====\n" \
-				"$file" "$base_ref")
+				"$file" "${base_ref:-dirty tree}")
 			printf "%s\n" "$warn_str"
 			cat "$log"
 			printf -- "=%.0s" $(seq 0 ${#warn_str})
 		} > "$error_log"
 		return 1
+	fi
+
+	if [ ! -f "$past_header" ]; then
+		return 0
 	fi
 
 	if ! do_compile "$(get_header_tree "$past_ref")/include" "$past_header" "${past_header}.bin" 2> "$log"; then
