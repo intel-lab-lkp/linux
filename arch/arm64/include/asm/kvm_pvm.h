@@ -17,6 +17,9 @@ bool kvm_pvm_vgic_cpuif_access(struct kvm_vcpu *vcpu, u32 sysreg,
 			       bool is_write, u64 *val);
 
 #define PVM_SHADOW_S1_VA_BITS 48
+#define PVM_GUEST_S1_MAX_VA_BITS 48
+#define PVM_SHADOW_S1_USER_MAX_VA_BITS 47
+#define PVM_SHADOW_S1_MIN_VA_BITS 25
 #define PVM_GKERNEL_VA_BITS 39
 #define PVM_SHADOW_S1_T0SZ (64 - PVM_GKERNEL_VA_BITS)
 #define PVM_PGTABLE_LEVELS(va) ARM64_HW_PGTABLE_LEVELS(va)

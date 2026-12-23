@@ -8,6 +8,8 @@
 #include <linux/mm.h>
 
 #include <asm/kvm_mmu.h>
+#include <asm/kvm_emulate.h>
+#include <asm/kvm_pvm.h>
 
 #include "mmu.h"
 
@@ -77,6 +79,7 @@ void kvm_pvm_destroy_mmu(struct kvm *kvm)
 	size_t i;
 
 	for (i = 0; i < arch->suser_mmus_size; i++) {
+		WARN_ON_ONCE(arch->suser_mmus[i]->active);
 		kvm_free_stage2_pgd(&arch->suser_mmus[i]->mmu);
 		kfree(arch->suser_mmus[i]);
 	}
@@ -84,18 +87,201 @@ void kvm_pvm_destroy_mmu(struct kvm *kvm)
 	kvfree(arch->suser_mmus);
 	arch->suser_mmus = NULL;
 	arch->suser_mmus_size = 0;
+	arch->suser_mmus_next = 0;
+}
+
+bool kvm_pvm_vcpu_mmu_enabled(struct kvm_vcpu *vcpu)
+{
+	return ctxt_sys_reg(&vcpu->arch.ctxt, SCTLR_EL1) & SCTLR_ELx_M;
+}
+
+static u16 pvm_guest_asid(struct kvm_vcpu *vcpu, u64 tcr)
+{
+	u64 ttbr = ctxt_sys_reg(&vcpu->arch.ctxt,
+			       (tcr & TCR_A1) ? TTBR1_EL1 : TTBR0_EL1);
+	u16 asid = FIELD_GET(TTBRx_EL1_ASID_MASK, ttbr);
+
+	return (tcr & TCR_ASID16) ? asid : asid & 0xff;
+}
+
+static void pvm_put_mmu(struct kvm_pvm_mmu *mmu)
+{
+	if (WARN_ON_ONCE(!mmu->active))
+		return;
+	mmu->active--;
+}
+
+static bool pvm_user_va_bits_valid(u64 tcr)
+{
+	unsigned int va_bits = 64 - FIELD_GET(TCR_T0SZ_MASK, tcr);
+
+	return va_bits >= PVM_SHADOW_S1_MIN_VA_BITS && va_bits <= PVM_GUEST_S1_MAX_VA_BITS;
+}
+
+static bool pvm_user_key_matches(struct kvm_pvm_mmu *mmu, u64 ttbr0,
+				 u64 tcr, u64 sctlr, u64 mair, u16 asid)
+{
+	return (mmu->ttbr0 & TTBRx_EL1_BADDR) ==
+	       (ttbr0 & TTBRx_EL1_BADDR) && mmu->tcr == tcr &&
+	       mmu->sctlr == sctlr && mmu->mair == mair && mmu->asid == asid;
+}
+
+static bool pvm_cached_contexts_match(struct kvm_vcpu *vcpu)
+{
+	u64 tcr = ctxt_sys_reg(&vcpu->arch.ctxt, TCR_EL1);
+	bool matches;
+
+	read_lock(&vcpu->kvm->mmu_lock);
+	if (vcpu->kvm->arch.invalidating)
+		matches = false;
+	else if (!kvm_pvm_vcpu_mmu_enabled(vcpu) || !pvm_user_va_bits_valid(tcr))
+		matches = !vcpu->arch.suser_mmu;
+	else
+		matches = vcpu->arch.suser_mmu && vcpu->arch.suser_mmu->used &&
+			  pvm_user_key_matches(vcpu->arch.suser_mmu,
+					       ctxt_sys_reg(&vcpu->arch.ctxt, TTBR0_EL1), tcr,
+					       ctxt_sys_reg(&vcpu->arch.ctxt, SCTLR_EL1),
+					       ctxt_sys_reg(&vcpu->arch.ctxt, MAIR_EL1),
+					       pvm_guest_asid(vcpu, tcr));
+	read_unlock(&vcpu->kvm->mmu_lock);
+	return matches;
+}
+
+int kvm_pvm_vcpu_select_mmu(struct kvm_vcpu *vcpu, bool may_block)
+{
+	struct kvm *kvm = vcpu->kvm;
+	struct kvm_arch *arch = &kvm->arch;
+	struct kvm_pvm_mmu *mmu = NULL, *old;
+	u64 ttbr0, tcr, sctlr, mair;
+	u16 asid;
+	unsigned int va_bits;
+	unsigned long seq;
+	size_t i;
+	int ret = 0;
+
+	/* Pins survive scheduling; only a matching, published regime is reusable. */
+	if (pvm_cached_contexts_match(vcpu))
+		return 0;
+
+	ttbr0 = ctxt_sys_reg(&vcpu->arch.ctxt, TTBR0_EL1);
+	tcr = ctxt_sys_reg(&vcpu->arch.ctxt, TCR_EL1);
+	sctlr = ctxt_sys_reg(&vcpu->arch.ctxt, SCTLR_EL1);
+	mair = ctxt_sys_reg(&vcpu->arch.ctxt, MAIR_EL1);
+	asid = pvm_guest_asid(vcpu, tcr);
+	va_bits = min_t(unsigned int, 64 - FIELD_GET(TCR_T0SZ_MASK, tcr),
+			PVM_SHADOW_S1_USER_MAX_VA_BITS);
+
+	write_lock(&kvm->mmu_lock);
+	seq = arch->invalidate_seq;
+	if (arch->invalidating) {
+		ret = -EAGAIN;
+		goto out;
+	}
+	old = vcpu->arch.suser_mmu;
+	if (!kvm_pvm_vcpu_mmu_enabled(vcpu) || !pvm_user_va_bits_valid(tcr)) {
+		vcpu->arch.suser_mmu = NULL;
+		if (old)
+			pvm_put_mmu(old);
+		goto out;
+	}
+
+	for (i = 0; i < arch->suser_mmus_size; i++) {
+		struct kvm_pvm_mmu *candidate = arch->suser_mmus[i];
+
+		if (candidate->used &&
+		    pvm_user_key_matches(candidate, ttbr0, tcr, sctlr, mair, asid)) {
+			mmu = candidate;
+			break;
+		}
+	}
+
+	if (mmu == old && mmu)
+		goto out;
+	if (mmu) {
+		mmu->active++;
+	} else {
+		for (i = 0; i < arch->suser_mmus_size; i++) {
+			size_t index = (arch->suser_mmus_next + i) %
+				       arch->suser_mmus_size;
+
+			if (!arch->suser_mmus[index]->active) {
+				mmu = arch->suser_mmus[index];
+				arch->suser_mmus_next =
+					(index + 1) % arch->suser_mmus_size;
+				break;
+			}
+		}
+		if (!mmu) {
+			ret = -EBUSY;
+			goto out;
+		}
+
+		/* Reserve the context before unmapping can drop mmu_lock. */
+		mmu->used = false;
+		mmu->active++;
+		kvm_stage2_unmap_range(&mmu->mmu, 0,
+				   BIT_ULL(mmu->mmu.pgt->ia_bits), may_block);
+		if (arch->invalidating || arch->invalidate_seq != seq) {
+			pvm_put_mmu(mmu);
+			ret = -EAGAIN;
+			goto out;
+		}
+		mmu->ttbr0 = ttbr0;
+		mmu->tcr = tcr;
+		mmu->sctlr = sctlr;
+		mmu->mair = mair;
+		mmu->asid = asid;
+		mmu->mmu.pgt->ia_bits = va_bits;
+		mmu->mmu.pgt->start_level = (KVM_PGTABLE_LAST_LEVEL + 1) -
+					   PVM_PGTABLE_LEVELS(va_bits);
+		mmu->used = true;
+	}
+
+	vcpu->arch.suser_mmu = mmu;
+	if (old)
+		pvm_put_mmu(old);
+out:
+	write_unlock(&kvm->mmu_lock);
+	return ret;
+}
+
+void kvm_pvm_vcpu_put_mmu(struct kvm_vcpu *vcpu)
+{
+	write_lock(&vcpu->kvm->mmu_lock);
+	if (vcpu->arch.suser_mmu) {
+		pvm_put_mmu(vcpu->arch.suser_mmu);
+		vcpu->arch.suser_mmu = NULL;
+	}
+	write_unlock(&vcpu->kvm->mmu_lock);
 }
 
 void kvm_pvm_unmap_all(struct kvm *kvm, bool may_block)
 {
+	struct kvm_arch *arch = &kvm->arch;
 	size_t i;
 
 	lockdep_assert_held_write(&kvm->mmu_lock);
 	if (!kvm->arch.mmu.pgt)
 		return;
-	for (i = 0; i < kvm->arch.suser_mmus_size; i++)
-		kvm_stage2_unmap_range(&kvm->arch.suser_mmus[i]->mmu, 0,
-				   BIT_ULL(kvm->arch.suser_mmus[i]->mmu.pgt->ia_bits),
-				   may_block);
+	arch->invalidating++;
+	arch->invalidate_seq++;
+	/*
+	 * Unpublished, unpinned contexts have no guest mappings. A context
+	 * being unmapped keeps an active pin even while mmu_lock is dropped,
+	 * so another invalidation must not skip it until withdrawal completes.
+	 */
+	for (i = 0; i < arch->suser_mmus_size; i++) {
+		struct kvm_pvm_mmu *mmu = arch->suser_mmus[i];
+
+		if (!mmu->used && !mmu->active)
+			continue;
+		mmu->used = false;
+		mmu->active++;
+		kvm_stage2_unmap_range(&mmu->mmu, 0,
+				   BIT_ULL(mmu->mmu.pgt->ia_bits), may_block);
+		pvm_put_mmu(mmu);
+	}
 	kvm_stage2_unmap_range(&kvm->arch.mmu, 0, kvm_phys_size(&kvm->arch.mmu), may_block);
+	arch->invalidate_seq++;
+	arch->invalidating--;
 }

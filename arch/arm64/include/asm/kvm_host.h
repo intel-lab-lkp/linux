@@ -517,6 +517,9 @@ struct kvm_arch {
 	u64 pvm_timer_offset;
 	struct kvm_pvm_mmu **suser_mmus;
 	size_t suser_mmus_size;
+	size_t suser_mmus_next;
+	unsigned long invalidate_seq;
+	unsigned int invalidating;
 };
 
 struct kvm_vcpu_fault_info {
@@ -1037,6 +1040,7 @@ struct kvm_vcpu_arch {
 	pid_t pid;
 
 	/* PVM state */
+	struct kvm_pvm_mmu *suser_mmu;
 	struct rv_timer_cpu *rv_timer_cpu;
 	/* Opcode handed from hyp to host for the current UNKNOWN exit. */
 	u32 trapped_insn;
