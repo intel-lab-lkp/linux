@@ -1053,8 +1053,8 @@ xfs_dir_exchange_children(
 	struct xfs_inode	*dp2 = du2->dp;
 	const struct xfs_name	*name2 = du2->name;
 	struct xfs_inode	*ip2 = du2->ip;
-	int			ip1_flags = 0;
-	int			ip2_flags = 0;
+	int			ip1_flags = XFS_ICHGTIME_CHG;
+	int			ip2_flags = XFS_ICHGTIME_CHG;
 	int			dp2_flags = 0;
 	int			error;
 
@@ -1090,14 +1090,7 @@ xfs_dir_exchange_children(
 				xfs_bumplink(tp, dp1);
 			}
 
-			/*
-			 * Although ip1 isn't changed here, userspace needs
-			 * to be warned about the change, so that applications
-			 * relying on it (like backup ones), will properly
-			 * notify the change
-			 */
-			ip1_flags |= XFS_ICHGTIME_CHG;
-			ip2_flags |= XFS_ICHGTIME_MOD | XFS_ICHGTIME_CHG;
+			ip2_flags |= XFS_ICHGTIME_MOD;
 		}
 
 		if (S_ISDIR(VFS_I(ip1)->i_mode)) {
@@ -1114,25 +1107,18 @@ xfs_dir_exchange_children(
 				xfs_bumplink(tp, dp2);
 			}
 
-			/*
-			 * Although ip2 isn't changed here, userspace needs
-			 * to be warned about the change, so that applications
-			 * relying on it (like backup ones), will properly
-			 * notify the change
-			 */
-			ip1_flags |= XFS_ICHGTIME_MOD | XFS_ICHGTIME_CHG;
-			ip2_flags |= XFS_ICHGTIME_CHG;
+			ip1_flags |= XFS_ICHGTIME_MOD;
 		}
 	}
 
-	if (ip1_flags) {
-		xfs_trans_ichgtime(tp, ip1, ip1_flags);
-		xfs_trans_log_inode(tp, ip1, XFS_ILOG_CORE);
-	}
-	if (ip2_flags) {
-		xfs_trans_ichgtime(tp, ip2, ip2_flags);
-		xfs_trans_log_inode(tp, ip2, XFS_ILOG_CORE);
-	}
+	/*
+	 * Always update ctime on both exchanged inodes so applications
+	 * relying on it (such as backup tools) observe the change.
+	 */
+	xfs_trans_ichgtime(tp, ip1, ip1_flags);
+	xfs_trans_log_inode(tp, ip1, XFS_ILOG_CORE);
+	xfs_trans_ichgtime(tp, ip2, ip2_flags);
+	xfs_trans_log_inode(tp, ip2, XFS_ILOG_CORE);
 	if (dp2_flags) {
 		xfs_trans_ichgtime(tp, dp2, dp2_flags);
 		xfs_trans_log_inode(tp, dp2, XFS_ILOG_CORE);
