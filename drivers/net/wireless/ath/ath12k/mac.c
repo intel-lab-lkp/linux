@@ -1454,7 +1454,8 @@ static int ath12k_mac_monitor_vdev_delete(struct ath12k *ar)
 	return ret;
 }
 
-static int ath12k_mac_monitor_start(struct ath12k *ar)
+static int ath12k_mac_monitor_start(struct ath12k *ar,
+				    struct cfg80211_chan_def *chandef)
 {
 	struct ath12k_mac_get_any_chanctx_conf_arg arg;
 	int ret;
@@ -1464,16 +1465,19 @@ static int ath12k_mac_monitor_start(struct ath12k *ar)
 	if (ar->monitor_started)
 		return 0;
 
-	arg.ar = ar;
-	arg.chanctx_conf = NULL;
-	ieee80211_iter_chan_contexts_atomic(ath12k_ar_to_hw(ar),
-					    ath12k_mac_get_any_chanctx_conf_iter,
-					    &arg);
-	if (!arg.chanctx_conf)
-		return 0;
+	if (!chandef) {
+		arg.ar = ar;
+		arg.chanctx_conf = NULL;
+		ieee80211_iter_chan_contexts_atomic(ath12k_ar_to_hw(ar),
+						    ath12k_mac_get_any_chanctx_conf_iter,
+						    &arg);
+		if (!arg.chanctx_conf)
+			return 0;
 
-	ret = ath12k_mac_monitor_vdev_start(ar, ar->monitor_vdev_id,
-					    &arg.chanctx_conf->def);
+		chandef = &arg.chanctx_conf->def;
+	}
+
+	ret = ath12k_mac_monitor_vdev_start(ar, ar->monitor_vdev_id, chandef);
 	if (ret) {
 		ath12k_warn(ar->ab, "failed to start monitor vdev: %d\n", ret);
 		return ret;
@@ -11990,8 +11994,9 @@ ath12k_mac_update_vif_chan(struct ath12k *ar,
 
 	/* Restart the internal monitor vdev on new channel */
 	if (!monitor_vif && ar->monitor_vdev_created) {
+		/* mac80211 lists the new context only after the switch */
 		if (!ath12k_mac_monitor_stop(ar))
-			ath12k_mac_monitor_start(ar);
+			ath12k_mac_monitor_start(ar, &vifs[0].new_ctx->def);
 	}
 
 	incumbent = &ar->incumbent_signal_interference;
@@ -12595,7 +12600,7 @@ ath12k_mac_op_assign_vif_chanctx(struct ieee80211_hw *hw,
 	}
 
 	if (ahvif->vdev_type == WMI_VDEV_TYPE_MONITOR) {
-		ret = ath12k_mac_monitor_start(ar);
+		ret = ath12k_mac_monitor_start(ar, NULL);
 		if (ret) {
 			ath12k_mac_monitor_vdev_delete(ar);
 			goto out;
