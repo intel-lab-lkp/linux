@@ -403,6 +403,7 @@ enum fgt_group_id {
 enum kvm_arm_vm_flavor {
 	VM_NVHE,
 	VM_VHE,
+	VM_PVM,
 	/* VMs running on a hyp that doesn't trust */
 	MARKER(__VM_DISTRUSTING_HYP),
 	VM_PKVM,		/* Normal guests on pKVM */
@@ -1560,6 +1561,9 @@ static inline void kvm_tracing_set_el1_configuration(u64 trfcr_while_in_guest) {
 
 void kvm_vcpu_load_vhe(struct kvm_vcpu *vcpu);
 void kvm_vcpu_put_vhe(struct kvm_vcpu *vcpu);
+
+void kvm_vcpu_load_pvm(struct kvm_vcpu *vcpu);
+void kvm_vcpu_put_pvm(struct kvm_vcpu *vcpu);
 
 int __init kvm_set_ipa_limit(void);
 u32 kvm_get_pa_bits(struct kvm *kvm);

@@ -5,6 +5,7 @@
  */
 
 #include <hyp/switch.h>
+#include <hyp/sysreg-sr.h>
 
 #include <linux/arm-smccc.h>
 #include <linux/kvm_host.h>
@@ -247,6 +248,30 @@ void kvm_vcpu_put_vhe(struct kvm_vcpu *vcpu)
 	__vcpu_put_switch_sysregs(vcpu);
 
 	host_data_ptr(host_ctxt)->__hyp_running_vcpu = NULL;
+}
+
+/*
+ * The host runs at EL1, so only switch the EL0 thread IDs here.
+ * Leave SYSREGS_ON_CPU clear to keep guest EL1 accesses in memory.
+ */
+void kvm_vcpu_load_pvm(struct kvm_vcpu *vcpu)
+{
+	struct kvm_cpu_context *host_ctxt = host_data_ptr(host_ctxt);
+
+	host_ctxt->__hyp_running_vcpu = vcpu;
+
+	__sysreg_save_user_state(host_ctxt);
+	__sysreg_restore_user_state(&vcpu->arch.ctxt);
+}
+
+void kvm_vcpu_put_pvm(struct kvm_vcpu *vcpu)
+{
+	struct kvm_cpu_context *host_ctxt = host_data_ptr(host_ctxt);
+
+	__sysreg_save_user_state(&vcpu->arch.ctxt);
+	__sysreg_restore_user_state(host_ctxt);
+
+	host_ctxt->__hyp_running_vcpu = NULL;
 }
 
 static u64 compute_emulated_cntx_ctl_el0(struct kvm_vcpu *vcpu,

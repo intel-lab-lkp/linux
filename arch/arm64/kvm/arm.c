@@ -774,6 +774,14 @@ static void vhe_vcpu_load(struct kvm_vcpu *vcpu)
 	vcpu_set_pauth_traps(vcpu);
 }
 
+static void pvm_vcpu_load(struct kvm_vcpu *vcpu)
+{
+	kvm_timer_vcpu_load(vcpu);
+	kvm_vcpu_load_pvm(vcpu);
+	kvm_arch_vcpu_load_fp(vcpu);
+	vcpu_load_pvtime(vcpu);
+}
+
 static void nvhe_vcpu_load(struct kvm_vcpu *vcpu)
 {
 	vcpu_prepare_mmu(vcpu);
@@ -832,6 +840,13 @@ static void vhe_vcpu_put(struct kvm_vcpu *vcpu)
 		kvm_vcpu_put_hw_mmu(vcpu);
 
 	vcpu_put_mmu(vcpu);
+}
+
+static void pvm_vcpu_put(struct kvm_vcpu *vcpu)
+{
+	kvm_arch_vcpu_put_fp(vcpu);
+	kvm_vcpu_put_pvm(vcpu);
+	kvm_timer_vcpu_put(vcpu);
 }
 
 static void nvhe_vcpu_put(struct kvm_vcpu *vcpu)
@@ -2294,6 +2309,11 @@ static const struct kvm_vcpu_ops vhe_vcpu_ops = {
 	.vcpu_put = vhe_vcpu_put,
 };
 
+static const struct kvm_vcpu_ops pvm_vcpu_ops = {
+	.vcpu_load = pvm_vcpu_load,
+	.vcpu_put = pvm_vcpu_put,
+};
+
 static const struct kvm_vcpu_ops nvhe_vcpu_ops = {
 	.vcpu_load = nvhe_vcpu_load,
 	.vcpu_put = nvhe_vcpu_put,
@@ -2310,6 +2330,7 @@ static const struct kvm_vcpu_ops pkvm_vcpu_ops = {
 static const struct kvm_vcpu_ops *arm64_vcpu_ops[] = {
 	KVM_VCPU_OPS(VM_NVHE, nvhe_vcpu_ops),
 	KVM_VCPU_OPS(VM_VHE, vhe_vcpu_ops),
+	KVM_VCPU_OPS(VM_PVM, pvm_vcpu_ops),
 	KVM_VCPU_OPS(VM_PKVM, pkvm_vcpu_ops),
 	KVM_VCPU_OPS(VM_PROTECTED_PKVM, pkvm_vcpu_ops),
 };
