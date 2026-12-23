@@ -251,6 +251,10 @@ Module Parameters
   Note: This is inherently risky since it means that both ACPI and this driver
   may access the chip at the same time. This can result in race conditions and,
   worst case, result in unexpected system reboots.
+  If ACPI claims the I/O ports and they are used, because of this parameter or
+  because of acpi_enforce_resources=lax or no, the driver takes the ACPI global
+  lock while it accesses the chip. This only prevents race conditions if the
+  ACPI code takes the lock as well, which depends on the system.
 
 * mmio int
 

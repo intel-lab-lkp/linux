@@ -225,6 +225,9 @@ static bool fix_pwm_polarity;
 /* Offset of EC registers from ISA base address */
 #define IT87_EC_OFFSET 5
 
+/* Maximum time to wait for the ACPI global lock */
+#define IT87_ACPI_LOCK_TIMEOUT_MS	800
+
 /* Size of the MMIO register window */
 #define IT87_MMIO_EXTENT 0x400
 
@@ -698,6 +701,7 @@ struct it87_sio_data {
 	u8 skip_temp;
 	u8 smbus_bitmap;
 	u8 ec_special_config;
+	bool acpi_lock;	/* I/O ports are shared with ACPI */
 };
 
 /*
@@ -716,6 +720,8 @@ struct it87_data {
 
 	u8 smbus_bitmap;	/* !=0 if SMBus needs to be disabled */
 	u8 ec_special_config;	/* EC special config register restore value */
+	bool acpi_lock;		/* Take ACPI global lock to access the chip */
+	u32 acpi_lock_handle;	/* Handle from acpi_acquire_global_lock() */
 
 	unsigned short addr;
 	void __iomem *mmio;	/* Remapped MMIO address if used */
@@ -1014,9 +1020,51 @@ static int smbus_enable(struct it87_data *data)
 	return 0;
 }
 
+static int it87_acpi_lock(struct it87_data *data)
+{
+	acpi_status status;
+
+	if (!data->acpi_lock)
+		return 0;
+
+	status = acpi_acquire_global_lock(IT87_ACPI_LOCK_TIMEOUT_MS,
+					  &data->acpi_lock_handle);
+	return ACPI_FAILURE(status) ? -EBUSY : 0;
+}
+
+static void it87_acpi_unlock(struct it87_data *data)
+{
+	if (data->acpi_lock)
+		acpi_release_global_lock(data->acpi_lock_handle);
+}
+
+/*
+ * Prevent ACPI and SMBus from accessing the chip.
+ * Must be called with data->update_lock held, except during initialization.
+ */
+static int it87_start_access(struct it87_data *data)
+{
+	int err;
+
+	err = it87_acpi_lock(data);
+	if (err)
+		return err;
+
+	err = smbus_disable(data);
+	if (err)
+		it87_acpi_unlock(data);
+	return err;
+}
+
+static void it87_end_access(struct it87_data *data)
+{
+	smbus_enable(data);
+	it87_acpi_unlock(data);
+}
+
 /*
  * Must be called with data->update_lock held, except during initialization.
- * Must be called with SMBus accesses disabled.
+ * Must be called between it87_start_access() and it87_end_access().
  * We ignore the IT87 BUSY flag at this moment - it could lead to deadlocks,
  * would slow down the IT87 access and should not be necessary.
  */
@@ -1031,7 +1079,7 @@ static int it87_read_value(struct it87_data *data, u8 reg)
 
 /*
  * Must be called with data->update_lock held, except during initialization.
- * Must be called with SMBus accesses disabled.
+ * Must be called between it87_start_access() and it87_end_access().
  * We ignore the IT87 BUSY flag at this moment - it could lead to deadlocks,
  * would slow down the IT87 access and should not be necessary.
  */
@@ -1117,7 +1165,7 @@ static int it87_lock(struct it87_data *data)
 	int err;
 
 	mutex_lock(&data->update_lock);
-	err = smbus_disable(data);
+	err = it87_start_access(data);
 	if (err)
 		mutex_unlock(&data->update_lock);
 	return err;
@@ -1125,7 +1173,7 @@ static int it87_lock(struct it87_data *data)
 
 static void it87_unlock(struct it87_data *data)
 {
-	smbus_enable(data);
+	it87_end_access(data);
 	mutex_unlock(&data->update_lock);
 }
 
@@ -1140,7 +1188,7 @@ static struct it87_data *it87_update_device(struct device *dev)
 
 	if (time_after64(get_jiffies_64(), data->last_updated + HZ + HZ / 2) ||
 	    !data->valid) {
-		err = smbus_disable(data);
+		err = it87_start_access(data);
 		if (err) {
 			ret = ERR_PTR(err);
 			goto unlock;
@@ -1247,7 +1295,7 @@ static struct it87_data *it87_update_device(struct device *dev)
 		}
 		data->last_updated = get_jiffies_64();
 		data->valid = true;
-		smbus_enable(data);
+		it87_end_access(data);
 	}
 unlock:
 	mutex_unlock(&data->update_lock);
@@ -3907,6 +3955,7 @@ static int it87_probe(struct platform_device *pdev)
 	data->type = sio_data->type;
 	data->smbus_bitmap = sio_data->smbus_bitmap;
 	data->ec_special_config = sio_data->ec_special_config;
+	data->acpi_lock = sio_data->acpi_lock;
 	chip = &it87_devices[sio_data->type];
 	data->features = chip->features;
 	data->reg_pwm = chip->reg_pwm;
@@ -3947,7 +3996,7 @@ static int it87_probe(struct platform_device *pdev)
 
 	mutex_init(&data->update_lock);
 
-	err = smbus_disable(data);
+	err = it87_start_access(data);
 	if (err)
 		return err;
 
@@ -3956,7 +4005,7 @@ static int it87_probe(struct platform_device *pdev)
 	    it87_read_value(data, IT87_REG_CHIPID) != 0x90) {
 		if (data->mmio)
 			dev_err(dev, "Chip not accessible through MMIO\n");
-		smbus_enable(data);
+		it87_end_access(data);
 		return -ENODEV;
 	}
 
@@ -4028,7 +4077,7 @@ static int it87_probe(struct platform_device *pdev)
 			data->has_temp_type |= BIT(i);
 	}
 
-	smbus_enable(data);
+	it87_end_access(data);
 
 	if (!sio_data->skip_vid) {
 		data->has_vid = true;
@@ -4132,7 +4181,7 @@ static struct platform_driver it87_driver = {
 
 static int __init it87_device_add(int index, unsigned short address,
 				  phys_addr_t mmio_address,
-				  const struct it87_sio_data *sio_data)
+				  struct it87_sio_data *sio_data)
 {
 	struct platform_device *pdev;
 	struct resource res = {
@@ -4154,6 +4203,18 @@ static int __init it87_device_add(int index, unsigned short address,
 	if (err) {
 		if (!ignore_resource_conflict)
 			return err;
+	}
+
+	/*
+	 * If the I/O ports are used and ACPI claims them, take the ACPI global
+	 * lock while accessing the chip. This applies whether the conflict is
+	 * allowed by ignore_resource_conflict=1 or by acpi_enforce_resources=lax
+	 * or no. Kernels built only for hardware-reduced ACPI have no global lock.
+	 */
+	if (!mmio_address && !IS_ENABLED(CONFIG_ACPI_REDUCED_HARDWARE_ONLY) &&
+	    it87_acpi_claims_ports(address)) {
+		pr_info("Using ACPI global lock to access I/O ports\n");
+		sio_data->acpi_lock = true;
 	}
 
 	pdev = platform_device_alloc(DRVNAME, address);
