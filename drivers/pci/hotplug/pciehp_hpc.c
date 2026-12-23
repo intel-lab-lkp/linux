@@ -392,14 +392,28 @@ int pciehp_get_attention_status(struct hotplug_slot *hotplug_slot, u8 *status)
 	return 0;
 }
 
-void pciehp_get_power_status(struct controller *ctrl, u8 *status)
+/**
+ * pciehp_get_power_status() - Is the slot powered on
+ * @ctrl: PCIe hotplug controller
+ * @status: Power Controller Control, decoded to %1 for on and %0 for off
+ *
+ * Note that the bit only reflects the last value written to it, not the
+ * actual state of the power controller.
+ *
+ * Returns: %0 on success, or %-ENODEV if Slot Control can't be read, in
+ *	    which case @status is left untouched.
+ */
+int pciehp_get_power_status(struct controller *ctrl, u8 *status)
 {
 	struct pci_dev *pdev = ctrl_dev(ctrl);
 	u16 slot_ctrl;
+	int ret;
 
-	pcie_capability_read_word(pdev, PCI_EXP_SLTCTL, &slot_ctrl);
+	ret = pcie_capability_read_word(pdev, PCI_EXP_SLTCTL, &slot_ctrl);
 	ctrl_dbg(ctrl, "%s: SLOTCTRL %x value read %x\n", __func__,
 		 pci_pcie_cap(ctrl->pcie->port) + PCI_EXP_SLTCTL, slot_ctrl);
+	if (ret || PCI_POSSIBLE_ERROR(slot_ctrl))
+		return -ENODEV;
 
 	switch (slot_ctrl & PCI_EXP_SLTCTL_PCC) {
 	case PCI_EXP_SLTCTL_PWR_ON:
@@ -412,6 +426,8 @@ void pciehp_get_power_status(struct controller *ctrl, u8 *status)
 		*status = 0xFF;
 		break;
 	}
+
+	return 0;
 }
 
 void pciehp_get_latch_status(struct controller *ctrl, u8 *status)
@@ -1091,8 +1107,7 @@ struct controller *pcie_init(struct pcie_device *dev)
 	 * triggering a notification with these commands, and discard any
 	 * presence or link change that turning power on may have latched.
 	 */
-	if (POWER_CTRL(ctrl)) {
-		pciehp_get_power_status(ctrl, &poweron);
+	if (POWER_CTRL(ctrl) && !pciehp_get_power_status(ctrl, &poweron)) {
 		occupied = pciehp_card_present_or_link_active(ctrl);
 		if (!occupied && poweron) {
 			pcie_disable_notification(ctrl);

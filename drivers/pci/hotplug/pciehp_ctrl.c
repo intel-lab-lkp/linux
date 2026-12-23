@@ -317,6 +317,7 @@ void pciehp_handle_presence_or_link_change(struct controller *ctrl, u32 events)
 static int __pciehp_enable_slot(struct controller *ctrl)
 {
 	u8 getstatus = 0;
+	int ret;
 
 	if (MRL_SENS(ctrl)) {
 		pciehp_get_latch_status(ctrl, &getstatus);
@@ -328,7 +329,9 @@ static int __pciehp_enable_slot(struct controller *ctrl)
 	}
 
 	if (POWER_CTRL(ctrl)) {
-		pciehp_get_power_status(ctrl, &getstatus);
+		ret = pciehp_get_power_status(ctrl, &getstatus);
+		if (ret)
+			return ret;
 		if (getstatus) {
 			ctrl_info(ctrl, "Slot(%s): Already enabled\n",
 				  slot_name(ctrl));
@@ -361,9 +364,12 @@ static int pciehp_enable_slot(struct controller *ctrl)
 static int __pciehp_disable_slot(struct controller *ctrl, bool safe_removal)
 {
 	u8 getstatus = 0;
+	int ret;
 
 	if (POWER_CTRL(ctrl)) {
-		pciehp_get_power_status(ctrl, &getstatus);
+		ret = pciehp_get_power_status(ctrl, &getstatus);
+		if (ret)
+			return ret;
 		if (!getstatus) {
 			ctrl_info(ctrl, "Slot(%s): Already disabled\n",
 				  slot_name(ctrl));
@@ -383,8 +389,9 @@ static int pciehp_disable_slot(struct controller *ctrl, bool safe_removal)
 	ret = __pciehp_disable_slot(ctrl, safe_removal);
 	pm_runtime_put(&ctrl->pcie->port->dev);
 
+	/* Devices stay enumerated if Slot Control couldn't be read */
 	mutex_lock(&ctrl->state_lock);
-	ctrl->state = OFF_STATE;
+	ctrl->state = ret == -ENODEV ? ON_STATE : OFF_STATE;
 	mutex_unlock(&ctrl->state_lock);
 
 	return ret;
