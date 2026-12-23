@@ -1445,6 +1445,7 @@ static bool tcmu_handle_completions(struct tcmu_dev *udev)
 	struct tcmu_mailbox *mb;
 	struct tcmu_cmd *cmd;
 	bool free_space = false;
+	u32 cmd_tail;
 
 	if (test_bit(TCMU_DEV_BIT_BROKEN, &udev->flags)) {
 		pr_err("ring broken, not handling completions\n");
@@ -1453,31 +1454,55 @@ static bool tcmu_handle_completions(struct tcmu_dev *udev)
 
 	mb = udev->mb_addr;
 	tcmu_flush_dcache_range(mb, sizeof(*mb));
+	cmd_tail = READ_ONCE(mb->cmd_tail);
+	if (cmd_tail >= udev->cmdr_size ||
+	    !IS_ALIGNED(cmd_tail, TCMU_OP_ALIGN_SIZE))
+		goto broken;
 
-	while (udev->cmdr_last_cleaned != READ_ONCE(mb->cmd_tail)) {
+	while (udev->cmdr_last_cleaned != cmd_tail) {
 
 		struct tcmu_cmd_entry *entry = udev->cmdr + udev->cmdr_last_cleaned;
+		size_t ring_left = head_to_end(udev->cmdr_last_cleaned,
+					       udev->cmdr_size);
+		size_t pending = spc_used(cmd_tail, udev->cmdr_last_cleaned,
+					  udev->cmdr_size);
+		u32 len_op, entry_len;
+		enum tcmu_opcode op;
 		bool keep_buf;
 
 		/*
 		 * Flush max. up to end of cmd ring since current entry might
 		 * be a padding that is shorter than sizeof(*entry)
 		 */
-		size_t ring_left = head_to_end(udev->cmdr_last_cleaned,
-					       udev->cmdr_size);
 		tcmu_flush_dcache_range(entry, ring_left < sizeof(*entry) ?
 					ring_left : sizeof(*entry));
+		len_op = READ_ONCE(entry->hdr.len_op);
+		entry_len = tcmu_hdr_get_len(len_op);
+		op = tcmu_hdr_get_op(len_op);
+
+		if (!entry_len || !IS_ALIGNED(entry_len, TCMU_OP_ALIGN_SIZE) ||
+		    entry_len > ring_left || entry_len > pending)
+			goto broken;
 
 		free_space = true;
 
-		if (tcmu_hdr_get_op(entry->hdr.len_op) == TCMU_OP_PAD ||
-		    tcmu_hdr_get_op(entry->hdr.len_op) == TCMU_OP_TMR) {
-			UPDATE_HEAD(udev->cmdr_last_cleaned,
-				    tcmu_hdr_get_len(entry->hdr.len_op),
+		if (op == TCMU_OP_PAD) {
+			if (entry_len != ring_left)
+				goto broken;
+			UPDATE_HEAD(udev->cmdr_last_cleaned, entry_len,
 				    udev->cmdr_size);
 			continue;
 		}
-		WARN_ON(tcmu_hdr_get_op(entry->hdr.len_op) != TCMU_OP_CMD);
+
+		if (op == TCMU_OP_TMR) {
+			if (entry_len < sizeof(struct tcmu_tmr_entry))
+				goto broken;
+			UPDATE_HEAD(udev->cmdr_last_cleaned, entry_len,
+				    udev->cmdr_size);
+			continue;
+		}
+		if (op != TCMU_OP_CMD || entry_len < sizeof(*entry))
+			goto broken;
 
 		keep_buf = !!(entry->hdr.uflags & TCMU_UFLAG_KEEP_BUF);
 		if (keep_buf)
@@ -1494,9 +1519,7 @@ static bool tcmu_handle_completions(struct tcmu_dev *udev)
 		if (!tcmu_handle_completion(cmd, entry, keep_buf))
 			break;
 
-		UPDATE_HEAD(udev->cmdr_last_cleaned,
-			    tcmu_hdr_get_len(entry->hdr.len_op),
-			    udev->cmdr_size);
+		UPDATE_HEAD(udev->cmdr_last_cleaned, entry_len, udev->cmdr_size);
 	}
 	if (free_space)
 		free_space = tcmu_run_tmr_queue(udev);
@@ -1513,6 +1536,11 @@ static bool tcmu_handle_completions(struct tcmu_dev *udev)
 		tcmu_set_next_deadline(&udev->inflight_queue, &udev->cmd_timer);
 
 	return free_space;
+
+broken:
+	pr_err("malformed completion ring on %s\n", udev->name);
+	set_bit(TCMU_DEV_BIT_BROKEN, &udev->flags);
+	return false;
 }
 
 static void tcmu_check_expired_ring_cmd(struct tcmu_cmd *cmd)
