@@ -24,6 +24,7 @@
 #define DW_UART_TAR	0xc8 /* Transmit Address Register */
 #define DW_UART_LCR_EXT	0xcc /* Line Extended Control Register */
 #define DW_UART_CPR	0xf4 /* Component Parameter Register */
+#define DW_UART_SBCR	0x90 /* Shadow Break Control Register */
 #define DW_UART_UCV	0xf8 /* UART Component Version */
 
 /* Interrupt ID Register bits */

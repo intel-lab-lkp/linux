@@ -4,16 +4,100 @@
  *
  * Copyright (C) 2013 Intel Corporation
  */
+#include <linux/completion.h>
 #include <linux/delay.h>
+#include <linux/ioport.h>
 #include <linux/jiffies.h>
 #include <linux/minmax.h>
+#include <linux/module.h>
 #include <linux/pm_runtime.h>
+#include <linux/rcupdate.h>
+#include <linux/refcount.h>
+#include <linux/slab.h>
 #include <linux/tty.h>
 #include <linux/tty_flip.h>
 #include <linux/serial_reg.h>
 #include <linux/dma-mapping.h>
+#include <linux/wait_bit.h>
+#include <linux/xarray.h>
 
 #include "8250.h"
+
+/* Descriptors can outlive both the port and its low-level driver. */
+struct serial8250_dma_ctx {
+	unsigned long id;
+	refcount_t refs;
+	struct completion drained;
+	struct rcu_head rcu;
+	struct uart_8250_port *owner;
+	struct uart_8250_dma *dma;
+	struct uart_state *state;
+
+	/* State needed to release each mapping even after port removal. */
+	struct list_head node;
+	struct delayed_work retry;
+	unsigned long delay;
+	struct device *dev;
+	resource_size_t mapbase;
+	unsigned long iobase;
+	unsigned int port_size;
+	bool region_held;
+	bool detaching;
+	struct dma_chan *rxchan;
+	struct dma_chan *txchan;
+	void *rx_buf;
+	size_t rx_size;
+	dma_addr_t rx_addr;
+	u8 *tx_buf;
+	dma_addr_t tx_addr;
+};
+
+/*
+ * A provider can have copied callback_param without entering the callback
+ * yet. Pass an opaque, per-open ID, never an address that close can free.
+ * Readers pin the owner before leaving RCU; close waits only for those
+ * readers, not a global grace period. A line ID can be reused only if
+ * both providers drain callbacks before the line can be reopened.
+ */
+static DEFINE_XARRAY(serial8250_dma_contexts);
+static atomic_long_t serial8250_dma_next = ATOMIC_LONG_INIT(UART_NR + 1);
+
+static int serial8250_dma_publish(struct uart_8250_port *up)
+{
+	struct uart_8250_dma *dma = up->dma;
+	struct serial8250_dma_ctx *ctx = dma->ctx;
+
+	/* A failed stop excludes the line until the retry synchronizes it. */
+	if (dma->rxchan->device->device_synchronize &&
+	    dma->txchan->device->device_synchronize) {
+		ctx->id = up->port.line + 1;
+	} else {
+		/* No barrier for callbacks copied but not yet entered. */
+		ctx->id = atomic_long_fetch_add_unless(&serial8250_dma_next, 1, -1);
+		if (ctx->id == ULONG_MAX)
+			return -EOVERFLOW;
+	}
+
+	return xa_insert(&serial8250_dma_contexts, ctx->id, ctx, GFP_KERNEL);
+}
+
+static struct serial8250_dma_ctx *serial8250_dma_get(void *param)
+{
+	struct serial8250_dma_ctx *ctx;
+
+	guard(rcu)();
+	ctx = xa_load(&serial8250_dma_contexts, (unsigned long)param);
+	if (!ctx || !refcount_inc_not_zero(&ctx->refs))
+		return NULL;
+	return ctx;
+}
+
+static void serial8250_dma_put(struct serial8250_dma_ctx *ctx)
+{
+	if (ctx && refcount_dec_and_test(&ctx->refs))
+		complete(&ctx->drained);
+}
+DEFINE_FREE(serial8250_dma_put, struct serial8250_dma_ctx *, serial8250_dma_put(_T))
 
 /* A FIFO transfer can wrap once. Return only the ranges given to DMA. */
 static void serial8250_tx_dma_sync_for_cpu(struct uart_8250_dma *dma)
@@ -51,9 +135,14 @@ static void serial8250_tx_dma_restore(struct uart_8250_port *p)
 
 static void serial8250_tx_dma_callback(void *param)
 {
-	struct uart_8250_port *p = param;
-	struct uart_8250_dma *dma = p->dma;
+	struct serial8250_dma_ctx *ctx __free(serial8250_dma_put) = serial8250_dma_get(param);
+	struct uart_8250_port *p;
+	struct uart_8250_dma *dma;
 
+	if (!ctx)
+		return;
+	p = ctx->owner;
+	dma = p->dma;
 	if (READ_ONCE(dma->tx_query) == current)
 		return;
 
@@ -109,6 +198,7 @@ static void serial8250_tx_dma_callback(void *param)
 	serial8250_tx_dma_restart(p, dma->tx_dma == serial8250_tx_dma);
 }
 
+/* The caller supplies room for one contiguous range or a FIFO wrap. */
 int serial8250_tx_dma_submit(struct uart_8250_port *p, struct scatterlist *sgl,
 			      unsigned int nents, unsigned int count)
 {
@@ -144,7 +234,7 @@ int serial8250_tx_dma_submit(struct uart_8250_port *p, struct scatterlist *sgl,
 	serial8250_do_prepare_tx_dma(p);
 
 	dma->tx_state = UART8250_TX_RUNNING;
-	dmaengine_desc_set_callback(desc, serial8250_tx_dma_callback, NULL, p);
+	dmaengine_desc_set_callback(desc, serial8250_tx_dma_callback, NULL, (void *)dma->ctx->id);
 	dma->tx_cookie = dmaengine_submit(desc);
 	ret = dma_submit_error(dma->tx_cookie);
 	if (ret) {
@@ -276,25 +366,34 @@ recover:
 
 static void serial8250_rx_dma_callback(void *param)
 {
-	struct uart_8250_port *p = param;
-	struct uart_8250_dma *dma = p->dma;
+	struct serial8250_dma_ctx *ctx __free(serial8250_dma_put) = serial8250_dma_get(param);
+	struct uart_8250_port *p;
+
+	if (!ctx)
+		return;
+	p = ctx->owner;
 
 	guard(uart_port_lock_check_sysrq_irqsave)(&p->port);
 
-	if (dma->shutting_down)
+	if (p->dma->shutting_down)
 		return;
-	if (dma->rx_ring && (dma->rx_ier_mask & UART_IER_RLSI))
+	if (p->dma->rx_ring && (p->dma->rx_ier_mask & UART_IER_RLSI))
 		serial8250_ring_status(p, UART_IIR_NO_INT, serial_lsr_in(p));
-	dma->rx_complete(p);
+	p->dma->rx_complete(p);
 }
 
 static void dma_rx_complete(void *param)
 {
-	struct uart_8250_port *p = param;
-	struct uart_8250_dma *dma = p->dma;
+	struct serial8250_dma_ctx *ctx __free(serial8250_dma_put) = serial8250_dma_get(param);
+	struct uart_8250_port *p;
+	struct uart_8250_dma *dma;
 	struct dma_tx_state state;
 	enum dma_status status;
 
+	if (!ctx)
+		return;
+	p = ctx->owner;
+	dma = p->dma;
 	if (READ_ONCE(dma->rx_query) == current)
 		return;
 
@@ -670,11 +769,11 @@ bool serial8250_begin_termios(struct uart_8250_port *up, struct ktermios *termio
 
 	scoped_guard(uart_port_lock_irqsave, &up->port) {
 		dma->termios_rejected = false;
-		if (dma->shutting_down && dma->txchan) {
+		if (dma->shutting_down && (dma->ctx || dma->stop_failed)) {
 			dma->termios_rejected = true;
 			goto restore;
 		}
-		if (!dma->txchan)
+		if (!dma->ctx)
 			return true;
 		if (clock_update && dma->termios_pending)
 			return false;
@@ -749,7 +848,7 @@ int serial8250_rx_dma_submit(struct uart_8250_dma *dma,
 
 	if (dma->rx_complete)
 		callback = serial8250_rx_dma_callback;
-	dmaengine_desc_set_callback(desc, callback, NULL, dma->port);
+	dmaengine_desc_set_callback(desc, callback, NULL, (void *)dma->ctx->id);
 	dma->rx_cookie = dmaengine_submit(desc);
 	return dma_submit_error(dma->rx_cookie);
 }
@@ -827,6 +926,8 @@ int serial8250_rx_dma_flush(struct uart_8250_port *p)
 }
 EXPORT_SYMBOL_GPL(serial8250_rx_dma_flush);
 
+static struct workqueue_struct *serial8250_dma_wq;
+
 static void serial8250_dma_reset_state(struct uart_8250_dma *dma)
 {
 	dma->tx_state = UART8250_TX_IDLE;
@@ -857,6 +958,9 @@ int serial8250_request_dma(struct uart_8250_port *p)
 	dma_cap_mask_t		mask;
 	struct dma_slave_caps	caps;
 	int			ret;
+
+	if (!serial8250_dma_wq)
+		return -ENODEV;
 
 	/* Default slave configuration parameters */
 	dma->rxconf.direction		= DMA_DEV_TO_MEM;
@@ -923,6 +1027,15 @@ int serial8250_request_dma(struct uart_8250_port *p)
 	rx_dev = dmaengine_get_dma_device(dma->rxchan);
 	tx_dev = dmaengine_get_dma_device(dma->txchan);
 
+	dma->ctx = kzalloc_obj(*dma->ctx);
+	if (!dma->ctx) {
+		ret = -ENOMEM;
+		goto err;
+	}
+	dma->ctx->owner = p;
+	refcount_set(&dma->ctx->refs, 1);
+	init_completion(&dma->ctx->drained);
+
 	/* RX buffer */
 	if (!dma->rx_size)
 		dma->rx_size = PAGE_SIZE;
@@ -931,7 +1044,7 @@ int serial8250_request_dma(struct uart_8250_port *p)
 					 GFP_KERNEL);
 	if (!dma->rx_buf) {
 		ret = -ENOMEM;
-		goto err;
+		goto free_ctx;
 	}
 
 	/* flush_buffer cannot allocate under the port lock. */
@@ -951,6 +1064,14 @@ int serial8250_request_dma(struct uart_8250_port *p)
 	}
 	dma_sync_single_for_cpu(tx_dev, dma->tx_addr, UART_XMIT_SIZE, DMA_TO_DEVICE);
 
+	ret = serial8250_dma_publish(p);
+	if (ret) {
+		dma_unmap_single(tx_dev, dma->tx_addr, UART_XMIT_SIZE, DMA_TO_DEVICE);
+		kfree(dma->tx_spare);
+		dma->tx_spare = NULL;
+		goto free_rx;
+	}
+
 	dma->port = p;
 	INIT_DELAYED_WORK(&dma->tx_flush_work, serial8250_tx_dma_flush_work);
 	INIT_DELAYED_WORK(&dma->rx_flush_work, serial8250_rx_dma_flush_work);
@@ -959,12 +1080,16 @@ int serial8250_request_dma(struct uart_8250_port *p)
 	scoped_guard(uart_port_lock_irqsave, &p->port) {
 		serial8250_dma_reset_state(dma);
 		dma->shutting_down = false;
+		dma->stop_failed = false;
 	}
 	dev_dbg_ratelimited(p->port.dev, "got both dma channels\n");
 
 	return 0;
 free_rx:
 	dma_free_coherent(rx_dev, dma->rx_size, dma->rx_buf, dma->rx_addr);
+free_ctx:
+	kfree(dma->ctx);
+	dma->ctx = NULL;
 err:
 	dma_release_channel(dma->txchan);
 release_rx:
@@ -975,6 +1100,245 @@ release_rx:
 	return ret;
 }
 EXPORT_SYMBOL_GPL(serial8250_request_dma);
+
+static LIST_HEAD(serial8250_dma_pending);
+static DEFINE_SPINLOCK(serial8250_dma_lock);
+
+/* TIOCSSERIAL can leave a stale value in the unused address field. */
+static resource_size_t serial8250_dma_mapbase(const struct uart_port *port)
+{
+	return uart_iotype_mmio(port->iotype) ? port->mapbase : 0;
+}
+
+static unsigned long serial8250_dma_iobase(const struct uart_port *port)
+{
+	return uart_iotype_io(port->iotype) ? port->iobase : 0;
+}
+
+/* Compare distances so the end of a range cannot wrap. */
+static bool serial8250_dma_overlap(u64 a, unsigned int size_a, u64 b, unsigned int size_b)
+{
+	if (!a || !b)
+		return false;
+	return a < b ? b - a < size_a : a - b < size_b;
+}
+
+bool serial8250_dma_busy(const struct uart_port *port)
+{
+	resource_size_t mapbase = serial8250_dma_mapbase(port);
+	unsigned long iobase = serial8250_dma_iobase(port);
+	struct serial8250_dma_ctx *ctx;
+	unsigned int size;
+
+	/* No failed stops is the common case, including on PIO-only ports. */
+	if (list_empty(&serial8250_dma_pending))
+		return false;
+
+	size = serial8250_port_size(port);
+	guard(spinlock)(&serial8250_dma_lock);
+	list_for_each_entry(ctx, &serial8250_dma_pending, node) {
+		if (!ctx->owner)
+			continue;
+		if (&ctx->owner->port == port)
+			return true;
+		if (serial8250_dma_overlap(mapbase, size, ctx->mapbase, ctx->port_size))
+			return true;
+		if (serial8250_dma_overlap(iobase, size, ctx->iobase, ctx->port_size))
+			return true;
+		if (!mapbase && !iobase && port->dev == ctx->dev)
+			return true;
+	}
+	return false;
+}
+EXPORT_SYMBOL_GPL(serial8250_dma_busy);
+
+/*
+ * ->release_port() can run before a failed stop completes. Hand off the
+ * physical reservation under the same lock that disconnects the owner.
+ * The CPU mapping can go away as soon as serial core detaches the port.
+ */
+bool serial8250_dma_hold_region(struct uart_8250_port *up)
+{
+	struct serial8250_dma_ctx *ctx;
+
+	if (!READ_ONCE(up->dma_pending))
+		return false;
+
+	guard(spinlock)(&serial8250_dma_lock);
+	list_for_each_entry(ctx, &serial8250_dma_pending, node) {
+		if (ctx->owner == up) {
+			ctx->region_held = true;
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool serial8250_dma_device_busy(struct device *dev)
+{
+	struct serial8250_dma_ctx *ctx;
+
+	guard(spinlock)(&serial8250_dma_lock);
+	list_for_each_entry(ctx, &serial8250_dma_pending, node)
+		if (ctx->dev == dev)
+			return true;
+	return false;
+}
+
+void serial8250_dma_wait(struct device *dev)
+{
+	struct serial8250_dma_ctx *ctx;
+	bool pending = false;
+
+	/* Don't inherit a long close-time retry delay on removal. */
+	scoped_guard(spinlock, &serial8250_dma_lock) {
+		list_for_each_entry(ctx, &serial8250_dma_pending, node) {
+			if (ctx->dev != dev)
+				continue;
+			pending = true;
+			if (ctx->detaching)
+				continue;
+			ctx->detaching = true;
+			/* A running or finished worker must not be queued again. */
+			if (cancel_delayed_work(&ctx->retry))
+				queue_delayed_work(serial8250_dma_wq, &ctx->retry, 0);
+		}
+	}
+	if (!pending)
+		return;
+
+	/* A device reference alone does not pin its managed resources. */
+	while (!wait_var_event_timeout(dev, !serial8250_dma_device_busy(dev), 60 * HZ))
+		dev_warn(dev, "Waiting for DMA to stop before removing UART\n");
+}
+EXPORT_SYMBOL_GPL(serial8250_dma_wait);
+
+/* Release each direction as soon as the provider has drained it. */
+static bool serial8250_dma_stop(struct serial8250_dma_ctx *ctx, struct device *dev)
+{
+	int rx = ctx->rxchan ? dmaengine_terminate_sync(ctx->rxchan) : 0;
+	int tx = ctx->txchan ? dmaengine_terminate_sync(ctx->txchan) : 0;
+
+	/*
+	 * Let completed TX advance the FIFO retained across suspend. On
+	 * the first stop disconnect both directions before freeing either.
+	 * Retries have no published callback target.
+	 */
+	if (dev) {
+		xa_erase(&serial8250_dma_contexts, ctx->id);
+		serial8250_dma_put(ctx);
+		wait_for_completion(&ctx->drained);
+	}
+
+	if (ctx->rxchan && !rx) {
+		dma_free_coherent(dmaengine_get_dma_device(ctx->rxchan), ctx->rx_size,
+				  ctx->rx_buf, ctx->rx_addr);
+		dma_release_channel(ctx->rxchan);
+		ctx->rxchan = NULL;
+	}
+
+	if (ctx->txchan && !tx) {
+		dma_unmap_single(dmaengine_get_dma_device(ctx->txchan), ctx->tx_addr,
+				 UART_XMIT_SIZE, DMA_TO_DEVICE);
+		dma_release_channel(ctx->txchan);
+		ctx->txchan = NULL;
+		kfree(ctx->tx_buf);
+	}
+
+	if ((rx || tx) && dev)
+		dev_err(dev, "DMA stop failed (RX %d, TX %d), deferring cleanup\n", rx, tx);
+	return !rx && !tx;
+}
+
+static void serial8250_dma_finish(struct serial8250_dma_ctx *ctx)
+{
+	struct uart_state *state = ctx->state;
+	struct uart_8250_port *up = ctx->owner;
+
+	/*
+	 * Unregister waits for the pending entry before releasing the driver.
+	 * The line may already have been detached or returned to ISA, though.
+	 * Serialize with uart_change_pm() until the busy check can pass.
+	 */
+	bool same_port;
+
+	guard(mutex)(&state->port.mutex);
+	same_port = state->uart_port == &up->port && up->port.dev == ctx->dev &&
+		    !(up->port.flags & UPF_DEAD);
+	if (same_port) {
+		scoped_guard(uart_port_lock_irqsave, &up->port)
+			ctx->dma->stop_failed = false;
+
+		/* Replay only the skipped register write, not the PM put. */
+		if (state->pm_state == UART_PM_STATE_OFF) {
+			if (ctx->dma->set_sleep)
+				ctx->dma->set_sleep(up, 1);
+			/* EFR bank changes can raise BUSY after IRQ teardown. */
+			else if (!(up->capabilities & UART_CAP_EFR))
+				serial8250_set_sleep(up, 1);
+		}
+	}
+
+	pm_runtime_put(ctx->dev);
+
+	/* Allow PM changes, but keep unregister waiting for the mutex release. */
+	spin_lock(&serial8250_dma_lock);
+	if (ctx->region_held) {
+		/* Keep the slot and its address busy through resource release. */
+		spin_unlock(&serial8250_dma_lock);
+		if (ctx->mapbase)
+			release_mem_region(ctx->mapbase, ctx->port_size);
+		else
+			release_region(ctx->iobase, ctx->port_size);
+		spin_lock(&serial8250_dma_lock);
+	}
+	WRITE_ONCE(up->dma_pending, false);
+	ctx->owner = NULL;
+	spin_unlock(&serial8250_dma_lock);
+
+	/* Retry a console attach that close or failed suspend had to defer. */
+	if (same_port && !tty_port_initialized(&state->port) &&
+	    !tty_port_suspended(&state->port))
+		serial8250_console_tty_busy(up, false);
+}
+
+static void serial8250_dma_retry(struct work_struct *work)
+{
+	struct serial8250_dma_ctx *ctx;
+
+	ctx = container_of(to_delayed_work(work), struct serial8250_dma_ctx, retry);
+	if (!serial8250_dma_stop(ctx, NULL)) {
+		guard(spinlock)(&serial8250_dma_lock);
+		ctx->delay = ctx->detaching ? HZ : min(ctx->delay * 2, 60UL * HZ);
+		queue_delayed_work(serial8250_dma_wq, &ctx->retry, ctx->delay);
+		return;
+	}
+
+	dev_info(ctx->dev, "DMA channels released after retry\n");
+	serial8250_dma_finish(ctx);
+	scoped_guard(spinlock, &serial8250_dma_lock)
+		list_del(&ctx->node);
+	/* Pair with prepare_to_wait_event() in wait_var_event_timeout(). */
+	smp_mb();
+	wake_up_var(ctx->dev);
+	put_device(ctx->dev);
+	kfree_rcu(ctx, rcu);
+	module_put(THIS_MODULE);
+}
+
+static int __init serial8250_dma_init(void)
+{
+	serial8250_dma_wq = alloc_workqueue("8250_dma", WQ_UNBOUND, 0);
+	return serial8250_dma_wq ? 0 : -ENOMEM;
+}
+subsys_initcall(serial8250_dma_init);
+
+/* Wait for the worker which dropped the last 8250_base reference. */
+static void __exit serial8250_dma_exit(void)
+{
+	destroy_workqueue(serial8250_dma_wq);
+}
+module_exit(serial8250_dma_exit);
 
 static void serial8250_rx_dma_final_flush(struct uart_8250_port *p)
 {
@@ -1009,12 +1373,14 @@ static void serial8250_rx_dma_final_flush(struct uart_8250_port *p)
 		 ret);
 }
 
-void serial8250_release_dma(struct uart_8250_port *p, bool keep_rx)
+bool serial8250_release_dma(struct uart_8250_port *p, bool keep_rx)
 {
 	struct uart_8250_dma *dma = p->dma;
+	struct serial8250_dma_ctx *ctx;
+	bool done;
 
-	if (!dma)
-		return;
+	if (!dma || !dma->ctx)
+		return true;
 
 	cancel_delayed_work_sync(&dma->tx_flush_work);
 	cancel_delayed_work_sync(&dma->rx_flush_work);
@@ -1022,32 +1388,53 @@ void serial8250_release_dma(struct uart_8250_port *p, bool keep_rx)
 	if (keep_rx)
 		serial8250_rx_dma_final_flush(p);
 
-	/* Release RX resources */
-	dmaengine_terminate_sync(dma->rxchan);
-	scoped_guard(uart_port_lock_irqsave, &p->port) {
-		dma->rx_running = 0;
-		dma->rx_terminating = false;
-		dma->rx_pause_pending = false;
-	}
-	dma_free_coherent(dmaengine_get_dma_device(dma->rxchan), dma->rx_size,
-			  dma->rx_buf, dma->rx_addr);
-	dma_release_channel(dma->rxchan);
-	dma->rxchan = NULL;
+	ctx = dma->ctx;
+	ctx->dma = dma;
+	ctx->rxchan = dma->rxchan;
+	ctx->rx_addr = dma->rx_addr;
+	ctx->rx_buf = dma->rx_buf;
+	ctx->rx_size = dma->rx_size;
+	ctx->txchan = dma->txchan;
+	ctx->tx_addr = dma->tx_addr;
 
-	/* Release TX resources */
-	dmaengine_terminate_sync(dma->txchan);
-	dma_unmap_single(dmaengine_get_dma_device(dma->txchan), dma->tx_addr,
-			 UART_XMIT_SIZE, DMA_TO_DEVICE);
-	dma_release_channel(dma->txchan);
-	dma->txchan = NULL;
+	done = serial8250_dma_stop(ctx, p->port.dev);
+
 	scoped_guard(uart_port_lock_irqsave, &p->port) {
-		serial8250_tx_dma_restore(p);
+		dma->stop_failed = !done;
+		dma->ctx = NULL;
+		dma->rxchan = NULL;
+		dma->rx_buf = NULL;
+		dma->txchan = NULL;
+		if (ctx->txchan)
+			ctx->tx_buf = uart_xmit_detach(&p->port);
+		else
+			serial8250_tx_dma_restore(p);
 		serial8250_dma_reset_state(dma);
 	}
 
 	kfree(dma->tx_spare);
 	dma->tx_spare = NULL;
 
-	dev_dbg_ratelimited(p->port.dev, "dma channels released\n");
+	if (done) {
+		kfree_rcu(ctx, rcu);
+		return true;
+	}
+
+	/* Pin the DMA slave and callback code until the last retry. */
+	ctx->dev = get_device(p->port.dev);
+	ctx->state = p->port.state;
+	pm_runtime_get_noresume(ctx->dev);
+	ctx->mapbase = serial8250_dma_mapbase(&p->port);
+	ctx->iobase = serial8250_dma_iobase(&p->port);
+	ctx->port_size = serial8250_port_size(&p->port);
+	__module_get(THIS_MODULE);
+	ctx->delay = HZ;
+	INIT_DELAYED_WORK(&ctx->retry, serial8250_dma_retry);
+	scoped_guard(spinlock, &serial8250_dma_lock) {
+		WRITE_ONCE(p->dma_pending, true);
+		list_add(&ctx->node, &serial8250_dma_pending);
+		queue_delayed_work(serial8250_dma_wq, &ctx->retry, ctx->delay);
+	}
+	return false;
 }
 EXPORT_SYMBOL_GPL(serial8250_release_dma);

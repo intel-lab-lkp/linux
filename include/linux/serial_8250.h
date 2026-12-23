@@ -136,6 +136,7 @@ struct uart_8250_port {
 	bool			rpm_tx_pending;
 	bool			rpm_suspended;	/* register access fenced under port lock */
 	bool			tx_shutdown;	/* TX stopped across shutdown */
+	bool			dma_pending;	/* deferred cleanup owns this slot */
 	bool			rx_throttled;	/* Keep RX off on RS-485 turnaround */
 	bool			rx_stopped;	/* Preserve an explicit stop_rx() request */
 	unsigned char		canary;		/* non-zero during system sleep
@@ -171,6 +172,7 @@ struct uart_8250_port {
 	struct uart_8250_dma	*dma;
 	bool			console_tty_busy;	/* exclude late console during TTY use */
 	bool			console_suspending;	/* exclude console during suspend */
+	struct uart_8250_dma	*dma_retry;	/* retry allocation on next startup */
 	const struct uart_8250_ops *ops;
 
 	/* 8250 specific callbacks */

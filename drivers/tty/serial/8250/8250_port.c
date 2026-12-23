@@ -678,7 +678,7 @@ static void serial8250_rpm_put_tx(struct uart_8250_port *p)
  * capability" bit enabled.  Note that on XR16C850s, we need to
  * reset LCR to write to IER.
  */
-static void serial8250_set_sleep(struct uart_8250_port *p, int sleep)
+void serial8250_set_sleep(struct uart_8250_port *p, int sleep)
 {
 	unsigned char lcr = 0, efr = 0;
 
@@ -1343,8 +1343,8 @@ void serial8250_em485_stop_tx(struct uart_8250_port *p, bool toggle_ier)
 			if (!serial8250_rx_masked(p))
 				p->ier |= UART_IER_RLSI | UART_IER_RDI;
 			serial8250_out_IER(p, p->ier);
-		} else {
-			/* The console clears its own IER and never uses DMA. */
+		} else if (!p->tx_shutdown || uart_console(&p->port)) {
+			/* Console output survives close and does not use DMA. */
 			serial8250_clear_and_reinit_fifos(p);
 		}
 	}
@@ -2597,10 +2597,18 @@ int serial8250_do_startup(struct uart_port *port)
 
 		if (uart_console(port))
 			msg = "forbid DMA for kernel console";
-		else if (serial8250_request_dma(up))
-			msg = "failed to request DMA";
+		else {
+			int err = serial8250_request_dma(up);
+
+			if (err == -ENOMEM)
+				up->dma_retry = up->dma;
+			if (err)
+				msg = "failed to request DMA";
+		}
 		if (msg) {
 			dev_warn_ratelimited(port->dev, "%s\n", msg);
+			/* A shared IRQ may already inspect this port's DMA state. */
+			guard(uart_port_lock_irqsave)(port);
 			up->dma = NULL;
 		}
 	}
@@ -2633,12 +2641,13 @@ EXPORT_SYMBOL_GPL(serial8250_do_startup);
 void serial8250_console_tty_busy(struct uart_8250_port *up, bool busy)
 {
 	struct console *cons = NULL;
+	bool pending = READ_ONCE(up->dma_pending);
 
 	if (!IS_ENABLED(CONFIG_SERIAL_8250_CONSOLE))
 		return;
 
-	/* A suspend shutdown is temporary. Keep the tty and its retry. */
-	if (!busy && READ_ONCE(up->port.suspended))
+	/* A suspend shutdown is temporary unless failed DMA stop hangs up the tty. */
+	if (!busy && READ_ONCE(up->port.suspended) && !pending)
 		return;
 
 	console_list_lock();
@@ -2647,11 +2656,12 @@ void serial8250_console_tty_busy(struct uart_8250_port *up, bool busy)
 	    up->port.type != PORT_UNKNOWN)
 		up->port.console_gate = UART_CONSOLE_READY;
 	up->console_tty_busy = busy;
-	if (!busy && !up->console_suspending && up->port.console_retry &&
+	if (!busy && !pending && !up->console_suspending &&
+	    up->port.console_retry &&
 	    up->port.console_gate == UART_CONSOLE_READY &&
 	    up->port.cons && !console_is_registered_locked(up->port.cons))
 		cons = up->port.cons;
-	if (!busy && !up->console_suspending &&
+	if (!busy && !pending && !up->console_suspending &&
 	    up->port.console_gate != UART_CONSOLE_RECONFIGURING)
 		up->port.console_retry = false;
 	console_list_unlock();
@@ -2665,6 +2675,15 @@ static int serial8250_startup(struct uart_port *port)
 	struct uart_8250_port *up = up_to_u8250p(port);
 	int ret;
 
+	/* Even PIO must not race an old transfer on this UART. */
+	if (serial8250_dma_busy(port))
+		return -EBUSY;
+
+	/* Let a variant's startup hook prepare DMA again after a PIO open. */
+	if (up->dma_retry) {
+		up->dma = up->dma_retry;
+		up->dma_retry = NULL;
+	}
 	/* A shared console may be registered by a sibling during startup. */
 	serial8250_console_tty_busy(up, true);
 	if (port->startup)
@@ -2753,10 +2772,31 @@ void serial8250_em485_finish_shutdown(struct uart_8250_port *up)
 }
 EXPORT_SYMBOL_NS_GPL(serial8250_em485_finish_shutdown, "SERIAL_8250");
 
+static void serial8250_retry_break_clear(struct uart_8250_port *up)
+{
+	ktime_t deadline = ktime_add_ms(ktime_get(), 20);
+	u32 lcr;
+
+	/* BUSY can reject the LCR write. Keep the IRQ handler installed. */
+	do {
+		usleep_range(500, 1000);
+		guard(uart_port_lock_irqsave)(&up->port);
+
+		lcr = serial_in(up, UART_LCR);
+		if (lcr & UART_LCR_SBC)
+			serial_out(up, UART_LCR, lcr & ~UART_LCR_SBC);
+		if (!(serial_in(up, UART_LCR) & UART_LCR_SBC)) {
+			up->dma->break_clear_failed = false;
+			return;
+		}
+	} while (ktime_before(ktime_get(), deadline));
+}
+
 void serial8250_do_shutdown(struct uart_port *port)
 {
 	struct uart_8250_port *up = up_to_u8250p(port);
 	bool keep_rx = serial8250_keep_rx(port);
+	bool dma_released;
 	u32 lcr;
 
 	serial8250_rpm_get(up);
@@ -2778,35 +2818,42 @@ void serial8250_do_shutdown(struct uart_port *port)
 
 	synchronize_irq(port->irq);
 
-	if (up->dma)
-		serial8250_release_dma(up, keep_rx);
-
+	/* A failed stop leaves the FIFO and data registers owned by DMA. */
+	dma_released = serial8250_release_dma(up, keep_rx);
 	serial8250_em485_finish_shutdown(up);
 
 	scoped_guard(uart_port_lock_irqsave, port) {
-		if (port->flags & UPF_FOURPORT) {
-			/* reset interrupts on the AST Fourport board */
-			inb((port->iobase & 0xfe0) | 0x1f);
-			port->mctrl |= TIOCM_OUT1;
-		} else
-			port->mctrl &= ~TIOCM_OUT2;
+		up->lcr &= ~UART_LCR_SBC;
+		if (dma_released) {
+			if (port->flags & UPF_FOURPORT) {
+				/* reset interrupts on the AST Fourport board */
+				inb((port->iobase & 0xfe0) | 0x1f);
+				port->mctrl |= TIOCM_OUT1;
+			} else {
+				port->mctrl &= ~TIOCM_OUT2;
+			}
 
-		serial8250_set_mctrl(port, port->mctrl);
+			serial8250_set_mctrl(port, port->mctrl);
 
-		/* Disable break condition */
-		lcr = serial_port_in(port, UART_LCR);
-		lcr &= ~UART_LCR_SBC;
-		serial_port_out(port, UART_LCR, lcr);
-
-		/* A console write can still start after the RS-485 drain. */
-		serial8250_clear_fifos(up);
+			/* Even an LCR write can trigger FIFO recovery on DW. */
+			lcr = serial_port_in(port, UART_LCR);
+			serial_port_out(port, UART_LCR, lcr & ~UART_LCR_SBC);
+			serial8250_clear_fifos(up);
+			serial_port_in(port, UART_RX);
+		} else {
+			/*
+			 * Only change the break bit. Even when the stop failed,
+			 * the hardware must not keep sending break after close.
+			 * Do not reset FIFOs or read data registers owned by DMA.
+			 */
+			lcr = serial_port_in(port, UART_LCR);
+			if (lcr & UART_LCR_SBC)
+				serial_port_out(port, UART_LCR,
+						lcr & ~UART_LCR_SBC);
+		}
 	}
-
-	/*
-	 * Read data port to reset things, and then unlink from
-	 * the IRQ chain.
-	 */
-	serial_port_in(port, UART_RX);
+	if (!dma_released && up->dma->break_clear_failed)
+		serial8250_retry_break_clear(up);
 	/*
 	 * LCR writes on DW UART can trigger late (unmaskable) IRQs.
 	 * Handle them before releasing the handler.
@@ -3290,7 +3337,8 @@ void serial8250_do_pm(struct uart_port *port, unsigned int state,
 {
 	struct uart_8250_port *p = up_to_u8250p(port);
 
-	serial8250_set_sleep(p, state != 0);
+	if (!serial8250_dma_busy(port))
+		serial8250_set_sleep(p, state != 0);
 }
 EXPORT_SYMBOL(serial8250_do_pm);
 
@@ -3314,7 +3362,6 @@ static int serial8250_request_std_resource(struct uart_8250_port *up)
 
 	if (!size)
 		return -EINVAL;
-
 	if (uart_iotype_mmio(port->iotype)) {
 		if (!port->mapbase)
 			return -EINVAL;
@@ -3351,9 +3398,11 @@ static void serial8250_release_std_resource(struct uart_8250_port *up)
 			port->membase = NULL;
 		}
 
-		release_mem_region(port->mapbase, size);
+		if (!serial8250_dma_hold_region(up))
+			release_mem_region(port->mapbase, size);
 	} else if (uart_iotype_io(port->iotype)) {
-		release_region(port->iobase, size);
+		if (!serial8250_dma_hold_region(up))
+			release_region(port->iobase, size);
 	}
 }
 
@@ -3367,8 +3416,19 @@ static void serial8250_release_port(struct uart_port *port)
 static int serial8250_request_port(struct uart_port *port)
 {
 	struct uart_8250_port *up = up_to_u8250p(port);
+	int ret;
 
-	return serial8250_request_std_resource(up);
+	ret = serial8250_request_std_resource(up);
+	if (ret)
+		return ret;
+
+	/* Another port could have shut down before we claimed the region. */
+	if (serial8250_dma_busy(port)) {
+		serial8250_release_std_resource(up);
+		return -EBUSY;
+	}
+
+	return 0;
 }
 
 static int fcr_get_rxtrig_bytes(struct uart_8250_port *up)
@@ -3448,6 +3508,9 @@ static int do_serial8250_set_rxtrig(struct tty_port *port, u16 bytes)
 	if (!(up->capabilities & UART_CAP_FIFO) || uport->fifosize <= 1)
 		return -EINVAL;
 
+	if (serial8250_dma_busy(uport))
+		return -EBUSY;
+
 	rxtrig = bytes_to_fcr_rxtrig(up, bytes);
 	if (rxtrig < 0)
 		return rxtrig;
@@ -3510,6 +3573,11 @@ static void serial8250_config_port(struct uart_port *port, int flags)
 {
 	struct uart_8250_port *up = up_to_u8250p(port);
 	int ret;
+
+	if (serial8250_dma_busy(port)) {
+		port->type = PORT_UNKNOWN;
+		return;
+	}
 
 	/*
 	 * Find the region that we can probe for.  This in turn
@@ -3576,6 +3644,7 @@ static const struct uart_ops serial8250_pops = {
 	.enable_ms	= serial8250_enable_ms,
 	.break_ctl	= serial8250_break_ctl,
 	.startup	= serial8250_startup,
+	.shutdown_pending = serial8250_dma_busy,
 	.shutdown	= serial8250_shutdown,
 	.flush_buffer	= serial8250_flush_buffer,
 	.set_termios	= serial8250_set_termios,

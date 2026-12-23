@@ -44,8 +44,10 @@ struct uart_8250_dma {
 	void (*rx_recovered)(struct uart_8250_port *p);
 	void (*rx_retired)(struct uart_8250_port *p);
 	void (*rx_config)(struct uart_8250_port *p);
+	void (*set_sleep)(struct uart_8250_port *p, int sleep);
 	/* Completion processing with the port lock held. */
 	void (*rx_complete)(struct uart_8250_port *p);
+	struct serial8250_dma_ctx *ctx;
 
 	/* Filter function */
 	dma_filter_fn		fn;
@@ -103,6 +105,9 @@ struct uart_8250_dma {
 	/* The variant's setter does not alias the DMA destination. */
 	bool			live_termios;
 	bool			shutting_down;
+	/* Do not recover an LCR write by resetting a DMA-owned FIFO. */
+	bool			stop_failed;
+	bool			break_clear_failed;
 	bool			rx_terminating;
 	/* Keep RX masked until the pending flush is retired. */
 	bool			rx_pause_pending;
@@ -573,7 +578,10 @@ int serial8250_tx_dma_submit(struct uart_8250_port *p, struct scatterlist *sgl,
 extern int serial8250_rx_dma(struct uart_8250_port *);
 int serial8250_rx_dma_flush(struct uart_8250_port *p);
 extern int serial8250_request_dma(struct uart_8250_port *);
-extern void serial8250_release_dma(struct uart_8250_port *p, bool keep_rx);
+bool serial8250_dma_busy(const struct uart_port *port);
+bool serial8250_dma_hold_region(struct uart_8250_port *up);
+void serial8250_dma_wait(struct device *dev);
+bool serial8250_release_dma(struct uart_8250_port *p, bool keep_rx);
 
 static inline void serial8250_do_prepare_tx_dma(struct uart_8250_port *p)
 {
@@ -733,7 +741,16 @@ static inline int serial8250_request_dma(struct uart_8250_port *p)
 {
 	return -1;
 }
-static inline void serial8250_release_dma(struct uart_8250_port *p, bool keep_rx) { }
+static inline bool serial8250_release_dma(struct uart_8250_port *p, bool keep_rx)
+{
+	return true;
+}
+static inline bool serial8250_dma_busy(const struct uart_port *port) { return false; }
+static inline bool serial8250_dma_hold_region(struct uart_8250_port *up)
+{
+	return false;
+}
+static inline void serial8250_dma_wait(struct device *dev) { }
 
 static inline bool serial8250_tx_dma_running(struct uart_8250_port *p)
 {
@@ -747,6 +764,8 @@ static inline bool serial8250_tx_dma_blocked(struct uart_8250_dma *dma)
 static inline bool serial8250_tx_dma_pause(struct uart_8250_port *p) { return false; }
 static inline void serial8250_tx_dma_resume(struct uart_8250_port *p) { }
 #endif
+
+void serial8250_set_sleep(struct uart_8250_port *p, int sleep);
 
 static inline int ns16550a_goto_highspeed(struct uart_8250_port *up)
 {

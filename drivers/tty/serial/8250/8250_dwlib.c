@@ -291,6 +291,8 @@ static int dw8250_set_rxtrig(struct uart_port *p, u16 bytes)
 		return fcr;
 
 	guard(mutex)(&p->state->port.mutex);
+	if (serial8250_dma_busy(p))
+		return -EBUSY;
 
 	ret = dw8250_check_rxtrig(up);
 	if (ret)

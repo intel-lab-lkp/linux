@@ -516,6 +516,21 @@ static void dw8250_check_lcr(struct uart_port *p, unsigned int offset, u32 value
 		return;
 	}
 
+	/*
+	 * Never enter the FIFO-clearing recovery path after a DMA stop
+	 * failure. Try the shadow break register if this UART has one.
+	 */
+	if (up->dma && up->dma->stop_failed) {
+		unsigned int usr_reg = d->pdata ? d->pdata->usr_reg : DW_UART_USR;
+
+		/* Acknowledge the rejected write even on the last shutdown try. */
+		serial_port_in(p, usr_reg);
+		if (!(value & UART_LCR_SBC) && d->data.srbr != UART_RX)
+			dw8250_writel_ext(p, DW_UART_SBCR, 0);
+		d->data.dma.break_clear_failed = !!(serial_port_in(p, UART_LCR) & UART_LCR_SBC);
+		return;
+	}
+
 	if (d->in_idle)
 		goto write_err;
 
@@ -978,7 +993,11 @@ static void dw8250_shutdown(struct uart_port *port)
 	/* tx_shutdown prevents the DMA callbacks from queuing another replay. */
 	cancel_delayed_work_sync(&d->restore_work);
 	d->restore_delay = 0;
+	d->data.dma.break_clear_failed = false;
 	serial8250_do_shutdown(port);
+	if (d->data.dma.break_clear_failed)
+		dev_warn_ratelimited(port->dev,
+				     "break remains asserted after failed DMA shutdown\n");
 	d->data.dma.divisor_pending = false;
 	d->lcr_pending = false;
 	d->dlab_stuck = false;

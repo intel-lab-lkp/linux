@@ -558,17 +558,16 @@ static void omap_8250_set_termios(struct uart_port *port,
 }
 
 /* same as 8250 except that we may have extra flow bits set in EFR */
-static void omap_8250_pm(struct uart_port *port, unsigned int state,
-			 unsigned int oldstate)
+static void omap_8250_set_sleep(struct uart_8250_port *up, int sleep)
 {
-	struct uart_8250_port *up = up_to_u8250p(port);
+	struct uart_port *port = &up->port;
 	u8 efr;
 
 	guard(serial8250_rpm)(up);
 	/* Synchronize UART_IER access against the console. */
 	guard(uart_port_lock_irq)(port);
 
-	up->ier = state ? UART_IERX_SLEEP : 0;
+	up->ier = sleep ? UART_IERX_SLEEP : 0;
 	if (up->rpm_suspended)
 		return;
 
@@ -581,6 +580,13 @@ static void omap_8250_pm(struct uart_port *port, unsigned int state,
 	serial_out(up, UART_LCR, UART_LCR_CONF_MODE_B);
 	serial_out(up, UART_EFR, efr);
 	serial_out(up, UART_LCR, 0);
+}
+
+static void omap_8250_pm(struct uart_port *port, unsigned int state,
+			 unsigned int oldstate)
+{
+	if (!port->ops->shutdown_pending(port))
+		omap_8250_set_sleep(up_to_u8250p(port), state != 0);
 }
 
 static void omap_serial_fill_features_erratas(struct uart_8250_port *up,
@@ -939,6 +945,7 @@ static void omap_8250_shutdown(struct uart_port *port)
 	struct uart_8250_port *up = up_to_u8250p(port);
 	struct omap8250_priv *priv = port->private_data;
 	bool keep_rx = serial8250_keep_rx(port);
+	bool dma_released;
 	bool accessible;
 	bool unmask;
 
@@ -990,18 +997,21 @@ static void omap_8250_shutdown(struct uart_port *port)
 		serial_out(up, UART_OMAP_IER2, serial_in(up, UART_OMAP_IER2) &
 			   ~UART_OMAP_IER2_RHR_IT_DIS);
 
-	serial8250_release_dma(up, keep_rx);
+	dma_released = serial8250_release_dma(up, keep_rx);
 	up->dma = NULL;
 	if (!accessible)
 		return;
 
 	serial8250_em485_finish_shutdown(up);
 
-	/* Serialize the final FIFO reset with console writes. */
+	/* DMA may still own the FIFO, but break must end on either path. */
 	guard(uart_port_lock_irqsave)(port);
-	if (up->lcr & UART_LCR_SBC)
-		serial_out(up, UART_LCR, up->lcr & ~UART_LCR_SBC);
-	serial_out(up, UART_FCR, UART_FCR_CLEAR_RCVR | UART_FCR_CLEAR_XMIT);
+	if (up->lcr & UART_LCR_SBC) {
+		up->lcr &= ~UART_LCR_SBC;
+		serial_out(up, UART_LCR, up->lcr);
+	}
+	if (dma_released)
+		serial_out(up, UART_FCR, UART_FCR_CLEAR_RCVR | UART_FCR_CLEAR_XMIT);
 }
 
 static void omap_8250_throttle(struct uart_port *port)
@@ -1862,6 +1872,7 @@ static int omap8250_probe(struct platform_device *pdev)
 		struct uart_8250_dma *dma = &priv->omap8250_dma;
 
 		dma->fn = the_no_dma_filter_fn;
+		dma->set_sleep = omap_8250_set_sleep;
 		dma->tx_dma = omap_8250_tx_dma;
 		/* omap8250_restore_regs() defers bank changes until TX is idle. */
 		dma->live_termios = true;
