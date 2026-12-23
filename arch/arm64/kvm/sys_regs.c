@@ -539,6 +539,28 @@ static bool access_rw(struct kvm_vcpu *vcpu,
 	return true;
 }
 
+static int set_tcr(struct kvm_vcpu *vcpu, const struct sys_reg_desc *r,
+		   u64 val)
+{
+	/* PVM uses non-LPA2 descriptors and applies hierarchical permissions. */
+	if (is_pvm_mode())
+		val &= ~(TCR_EL1_DS | TCR_EL1_HPD0 | TCR_EL1_HPD1);
+
+	__vcpu_assign_sys_reg(vcpu, r->reg, val);
+	return 0;
+}
+
+static bool pvm_access_tcr(struct kvm_vcpu *vcpu,
+			  struct sys_reg_params *p,
+			  const struct sys_reg_desc *r)
+{
+	if (!p->is_write)
+		return access_rw(vcpu, p, r);
+
+	set_tcr(vcpu, r, p->regval);
+	return true;
+}
+
 static int set_vbar(struct kvm_vcpu *vcpu, const struct sys_reg_desc *r,
 		    u64 val)
 {
@@ -3112,7 +3134,7 @@ static unsigned int s1poe_el2_visibility(const struct kvm_vcpu *vcpu,
 static unsigned int tcr2_visibility(const struct kvm_vcpu *vcpu,
 				    const struct sys_reg_desc *rd)
 {
-	if (kvm_has_tcr2(vcpu->kvm))
+	if (!is_pvm_mode() && kvm_has_tcr2(vcpu->kvm))
 		return 0;
 
 	return REG_HIDDEN;
@@ -3573,9 +3595,12 @@ static const struct sys_reg_desc sys_reg_descs[] = {
 	{ SYS_DESC(SYS_TRFCR_EL1), undef_access },
 	{ SYS_DESC(SYS_SMPRI_EL1), undef_access },
 	{ SYS_DESC(SYS_SMCR_EL1), undef_access },
-	{ SYS_DESC(SYS_TTBR0_EL1), access_vm_reg, reset_unknown, TTBR0_EL1 },
-	{ SYS_DESC(SYS_TTBR1_EL1), access_vm_reg, reset_unknown, TTBR1_EL1 },
-	{ SYS_DESC(SYS_TCR_EL1), access_vm_reg, reset_val, TCR_EL1, 0 },
+	{ SYS_DESC(SYS_TTBR0_EL1), access_vm_reg, reset_unknown, TTBR0_EL1,
+	  .pvm_access = access_rw },
+	{ SYS_DESC(SYS_TTBR1_EL1), access_vm_reg, reset_unknown, TTBR1_EL1,
+	  .pvm_access = access_rw },
+	{ SYS_DESC(SYS_TCR_EL1), access_vm_reg, reset_val, TCR_EL1, 0,
+	  .set_user = set_tcr, .pvm_access = pvm_access_tcr },
 	{ SYS_DESC(SYS_TCR2_EL1), access_vm_reg, reset_val, TCR2_EL1, 0,
 	  .visibility = tcr2_visibility },
 
@@ -3648,7 +3673,8 @@ static const struct sys_reg_desc sys_reg_descs[] = {
 	{ PMU_SYS_REG(PMMIR_EL1), .access = access_pmmir, .reset = NULL,
 	  .get_user = get_pmmir, .set_user = set_pmmir },
 
-	{ SYS_DESC(SYS_MAIR_EL1), access_vm_reg, reset_unknown, MAIR_EL1 },
+	{ SYS_DESC(SYS_MAIR_EL1), access_vm_reg, reset_unknown, MAIR_EL1,
+	  .pvm_access = access_rw },
 	{ SYS_DESC(SYS_PIRE0_EL1), NULL, reset_unknown, PIRE0_EL1,
 	  .visibility = s1pie_visibility },
 	{ SYS_DESC(SYS_PIR_EL1), NULL, reset_unknown, PIR_EL1,
