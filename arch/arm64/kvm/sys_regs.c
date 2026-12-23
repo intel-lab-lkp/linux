@@ -70,6 +70,9 @@ static bool read_from_write_only(struct kvm_vcpu *vcpu,
 				 struct sys_reg_params *params,
 				 const struct sys_reg_desc *r)
 {
+	if (is_pvm_mode())
+		return undef_access(vcpu, params, r);
+
 	return bad_trap(vcpu, params, r,
 			"sys_reg read to write-only register");
 }
@@ -78,6 +81,9 @@ static bool write_to_read_only(struct kvm_vcpu *vcpu,
 			       struct sys_reg_params *params,
 			       const struct sys_reg_desc *r)
 {
+	if (is_pvm_mode())
+		return undef_access(vcpu, params, r);
+
 	return bad_trap(vcpu, params, r,
 			"sys_reg write to read-only register");
 }
@@ -4868,6 +4874,28 @@ static void perform_access(struct kvm_vcpu *vcpu,
 	/* Check for regs disabled by runtime config */
 	if (sysreg_hidden(vcpu, r)) {
 		kvm_inject_undefined(vcpu);
+		return;
+	}
+
+	/*
+	 * Only system registers with Op1 == 3 are architecturally accessible
+	 * from EL0.  Refuse any other access from a PVM guest's userspace, as
+	 * the hardware would, rather than emulate it with kernel privilege.
+	 */
+	if (pvm_vcpu_in_user_ctxt(vcpu) && params->Op1 != 3) {
+		kvm_inject_undefined(vcpu);
+		return;
+	}
+
+	if (is_pvm_mode()) {
+		if (!r->pvm_access) {
+			print_sys_reg_msg(params, "%s", "Unsupported PVM sys_reg access");
+			kvm_inject_undefined(vcpu);
+			return;
+		}
+
+		if (likely(r->pvm_access(vcpu, params, r)))
+			kvm_incr_pc(vcpu);
 		return;
 	}
 

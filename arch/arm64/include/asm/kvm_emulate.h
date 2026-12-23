@@ -443,6 +443,12 @@ static inline bool vcpu_mode_priv(const struct kvm_vcpu *vcpu)
 	return mode != PSR_MODE_EL0t;
 }
 
+/* Both guest modes run at physical EL0. Use the virtual PSTATE. */
+static __always_inline bool pvm_vcpu_in_user_ctxt(const struct kvm_vcpu *vcpu)
+{
+	return is_pvm_mode() && !vcpu_mode_priv(vcpu);
+}
+
 /* Resolve the guest's FP/SIMD permission for its current virtual EL. */
 static __always_inline bool pvm_vcpu_fp_enabled(const struct kvm_vcpu *vcpu)
 {

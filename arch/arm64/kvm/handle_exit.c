@@ -273,6 +273,10 @@ static int kvm_handle_unknown(struct kvm_vcpu *vcpu)
 		return 1;
 	}
 
+	if (aarch64_insn_is_mrs(insn) || aarch64_insn_is_msr_reg(insn) ||
+	    aarch64_insn_is_msr_imm(insn) || aarch64_insn_is_sys(insn))
+		return kvm_pvm_emulate_sysreg(vcpu, insn);
+
 	return kvm_handle_unknown_ec(vcpu);
 }
 

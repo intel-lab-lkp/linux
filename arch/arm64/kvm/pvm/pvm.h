@@ -8,6 +8,8 @@
 
 #include <linux/kvm_host.h>
 
+int kvm_pvm_emulate_sysreg(struct kvm_vcpu *vcpu, u32 insn);
+
 void kvm_pvm_emulate_eret(struct kvm_vcpu *vcpu);
 void kvm_pvm_inject_serror(struct kvm_vcpu *vcpu);
 
