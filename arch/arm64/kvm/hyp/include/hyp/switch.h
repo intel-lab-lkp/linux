@@ -967,9 +967,10 @@ guest:
 static __always_inline void __kvm_unexpected_el2_exception(void)
 {
 	extern char __guest_exit_restore_elr_and_panic[];
+	struct kvm_cpu_context *ctxt;
 	unsigned long addr, fixup;
 	struct kvm_exception_table_entry *entry, *end;
-	unsigned long elr_el2 = read_sysreg(elr_el2);
+	unsigned long elr = read_sysreg_el2(SYS_ELR);
 
 	entry = &__start___kvm_ex_table;
 	end = &__stop___kvm_ex_table;
@@ -978,18 +979,31 @@ static __always_inline void __kvm_unexpected_el2_exception(void)
 		addr = (unsigned long)&entry->insn + entry->insn;
 		fixup = (unsigned long)&entry->fixup + entry->fixup;
 
-		if (addr != elr_el2) {
+		if (addr != elr) {
 			entry++;
 			continue;
 		}
 
-		write_sysreg(fixup, elr_el2);
+		write_sysreg_el2(fixup, SYS_ELR);
 		return;
 	}
 
 	/* Trigger a panic after restoring the hyp context. */
-	this_cpu_ptr(&kvm_hyp_ctxt)->sys_regs[ELR_EL2] = elr_el2;
-	write_sysreg(__guest_exit_restore_elr_and_panic, elr_el2);
+	ctxt = this_cpu_ptr(&kvm_hyp_ctxt);
+	ctxt->sys_regs[ELR_EL2] = elr;
+
+	if (is_pvm_mode()) {
+		extern char __pvm_guest_exit_restore_elr_and_panic[];
+
+		/* ERET to the panic path makes the EL1 exception state UNKNOWN. */
+		ctxt->sys_regs[SPSR_EL2] = read_sysreg_el2(SYS_SPSR);
+		ctxt->sys_regs[ESR_EL2] = read_sysreg_el2(SYS_ESR);
+		ctxt->sys_regs[FAR_EL2] = read_sysreg_el2(SYS_FAR);
+		write_sysreg_el2(__pvm_guest_exit_restore_elr_and_panic, SYS_ELR);
+		return;
+	}
+
+	write_sysreg_el2(__guest_exit_restore_elr_and_panic, SYS_ELR);
 }
 
 #endif /* __ARM64_KVM_HYP_SWITCH_H__ */

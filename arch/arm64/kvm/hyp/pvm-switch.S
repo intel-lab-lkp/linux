@@ -53,6 +53,17 @@ alternative_else_nop_endif
 	eret
 	sb
 
+SYM_INNER_LABEL(__pvm_guest_exit_restore_elr_and_panic, SYM_L_GLOBAL)
+	adr_this_cpu x0, kvm_hyp_ctxt, x1
+	ldr	x1, [x0, #CPU_ELR_EL2]
+	msr	elr_el1, x1
+	ldr	x1, [x0, #CPU_SPSR_EL2]
+	msr	spsr_el1, x1
+	ldr	x1, [x0, #CPU_ESR_EL2]
+	msr	esr_el1, x1
+	ldr	x1, [x0, #CPU_FAR_EL2]
+	msr	far_el1, x1
+
 SYM_INNER_LABEL(__pvm_guest_exit_panic, SYM_L_GLOBAL)
 	/*
 	 * The vector has already unwound its frame. The normal guest exit
@@ -134,5 +145,6 @@ alternative_endif
 	ret
 SYM_FUNC_END(__pvm_guest_enter)
 NOKPROBE(__pvm_guest_enter)
+NOKPROBE(__pvm_guest_exit_restore_elr_and_panic)
 NOKPROBE(__pvm_guest_exit_panic)
 NOKPROBE(__pvm_guest_exit)
