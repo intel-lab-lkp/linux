@@ -114,6 +114,8 @@ struct mpam_msc {
 
 	/* mpam_msc_ris of this component */
 	struct list_head	ris;
+	/* A narrowing RIS used to select the shared request mapping table. */
+	struct mpam_msc_ris	*partid_ris;
 
 	/*
 	 * part_sel_lock protects access to the MSC hardware registers that are
@@ -391,6 +393,7 @@ struct mpam_component {
 	/* Serializes entry ownership and binding changes in this scope. */
 	struct mutex		policy_lock;
 	struct xarray		policies;
+	struct xarray		policy_bindings;
 	bool			policy_mapping_failed;
 
 	cpumask_t		affinity;
@@ -536,6 +539,8 @@ int mpam_apply_config(struct mpam_component *comp, u16 partid,
 		      struct mpam_config *cfg);
 struct mpam_policy *mpam_alloc_policy(struct mpam_component *comp);
 int mpam_free_policy(struct mpam_policy *policy);
+int mpam_bind_policy(struct mpam_component *comp, u16 reqpartid,
+		     struct mpam_policy *policy);
 
 int mpam_msmon_read(struct mpam_component *comp, struct mon_cfg *ctx,
 		    enum mpam_device_features, u64 *val);
