@@ -1130,6 +1130,7 @@ static int __maybe_unused brcmuart_suspend(struct device *dev)
 	struct uart_8250_port *up = priv->uport;
 	struct uart_port *port = &up->port;
 	unsigned long flags;
+	int ret;
 
 	/*
 	 * This will prevent resume from enabling RTS before the
@@ -1140,7 +1141,12 @@ static int __maybe_unused brcmuart_suspend(struct device *dev)
 	port->mctrl &= ~TIOCM_RTS;
 	uart_port_unlock_irqrestore(port, flags);
 
-	serial8250_suspend_port(up);
+	ret = serial8250_suspend_port(up);
+	if (ret) {
+		guard(uart_port_lock_irqsave)(port);
+		port->mctrl |= priv->saved_mctrl & TIOCM_RTS;
+		return ret;
+	}
 	clk_disable_unprepare(priv->baud_mux_clk);
 
 	return 0;

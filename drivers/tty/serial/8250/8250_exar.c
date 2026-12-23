@@ -1520,7 +1520,7 @@ static void exar_pci_remove(struct pci_dev *pcidev)
 	unsigned int i;
 
 	for (i = 0; i < priv->nr; i++)
-		serial8250_unregister_port(priv->uport[i]);
+		serial8250_unregister_owned_port(priv->uport[i], &pcidev->dev);
 
 	/* Ensure that every init quirk is properly torn down */
 	if (priv->board->exit)
@@ -1531,9 +1531,16 @@ static int exar_suspend(struct device *dev)
 {
 	struct exar8250 *priv = dev_get_drvdata(dev);
 	unsigned int i;
+	int ret;
 
-	for (i = 0; i < priv->nr; i++)
-		serial8250_suspend_port(priv->uport[i]);
+	for (i = 0; i < priv->nr; i++) {
+		ret = serial8250_suspend_owned_port(priv->uport[i], dev);
+		if (ret) {
+			while (i)
+				serial8250_resume_owned_port(priv->uport[--i], dev);
+			return ret;
+		}
+	}
 
 	return 0;
 }
@@ -1546,7 +1553,7 @@ static int exar_resume(struct device *dev)
 	exar_misc_clear(priv);
 
 	for (i = 0; i < priv->nr; i++)
-		serial8250_resume_port(priv->uport[i]);
+		serial8250_resume_owned_port(priv->uport[i], dev);
 
 	return 0;
 }

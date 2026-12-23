@@ -4099,7 +4099,7 @@ static void pciserial_detach_ports(struct serial_private *priv)
 	int i;
 
 	for (i = 0; i < priv->nr; i++)
-		serial8250_unregister_port(priv->uport[i]);
+		serial8250_unregister_owned_port(priv->uport[i], &priv->dev->dev);
 
 	/*
 	 * Find the exit quirks.
@@ -4116,18 +4116,25 @@ void pciserial_remove_ports(struct serial_private *priv)
 }
 EXPORT_SYMBOL_GPL(pciserial_remove_ports);
 
-void pciserial_suspend_ports(struct serial_private *priv)
+int pciserial_suspend_ports(struct serial_private *priv)
 {
-	int i;
+	int i, ret;
 
-	for (i = 0; i < priv->nr; i++)
-		serial8250_suspend_port(priv->uport[i]);
+	for (i = 0; i < priv->nr; i++) {
+		ret = serial8250_suspend_owned_port(priv->uport[i], &priv->dev->dev);
+		if (ret)
+			goto resume;
+	}
 
-	/*
-	 * Ensure that every init quirk is properly torn down
-	 */
 	if (priv->quirk->exit)
 		priv->quirk->exit(priv->dev);
+	return 0;
+
+resume:
+	/* A failed device suspend has no matching resume callback. */
+	while (i--)
+		serial8250_resume_owned_port(priv->uport[i], &priv->dev->dev);
+	return ret;
 }
 EXPORT_SYMBOL_GPL(pciserial_suspend_ports);
 
@@ -4142,7 +4149,7 @@ void pciserial_resume_ports(struct serial_private *priv)
 		priv->quirk->init(priv->dev);
 
 	for (i = 0; i < priv->nr; i++)
-		serial8250_resume_port(priv->uport[i]);
+		serial8250_resume_owned_port(priv->uport[i], &priv->dev->dev);
 }
 EXPORT_SYMBOL_GPL(pciserial_resume_ports);
 
@@ -4236,10 +4243,7 @@ static int pciserial_suspend_one(struct device *dev)
 {
 	struct serial_private *priv = dev_get_drvdata(dev);
 
-	if (priv)
-		pciserial_suspend_ports(priv);
-
-	return 0;
+	return priv ? pciserial_suspend_ports(priv) : 0;
 }
 
 static int pciserial_resume_one(struct device *dev)

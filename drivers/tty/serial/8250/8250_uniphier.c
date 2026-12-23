@@ -233,8 +233,11 @@ static int __maybe_unused uniphier_uart_suspend(struct device *dev)
 {
 	struct uniphier8250_priv *priv = dev_get_drvdata(dev);
 	struct uart_8250_port *up = priv->uport;
+	int ret;
 
-	serial8250_suspend_port(up);
+	ret = serial8250_suspend_port(up);
+	if (ret)
+		return ret;
 
 	if (!uart_console(&up->port) || console_suspend_enabled)
 		clk_disable_unprepare(priv->clk);

@@ -137,8 +137,11 @@ static int tegra_uart_suspend(struct device *dev)
 	struct tegra_uart *uart = dev_get_drvdata(dev);
 	struct uart_8250_port *port8250 = uart->uport;
 	struct uart_port *port = &port8250->port;
+	int ret;
 
-	serial8250_suspend_port(port8250);
+	ret = serial8250_suspend_port(port8250);
+	if (ret)
+		return ret;
 
 	if (!uart_console(port) || console_suspend_enabled)
 		clk_disable_unprepare(uart->clk);

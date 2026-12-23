@@ -697,6 +697,15 @@ int __init early_serial_setup(struct uart_port *port)
 	return 0;
 }
 
+static void serial8250_resume_msr_work(struct uart_8250_port *up)
+{
+	guard(uart_port_lock_irq)(&up->port);
+
+	up->console_msr_work_allow = true;
+	if (up->msr_saved_flags)
+		serial8250_modem_status(up);
+}
+
 static void serial8250_retry_idle_console(struct uart_8250_port *up)
 {
 	struct uart_port *port = &up->port;
@@ -715,8 +724,10 @@ static void serial8250_retry_idle_console(struct uart_8250_port *up)
  *	@up: serial port
  *
  *	Suspend one serial port.
+ *
+ *	Return: 0 on success or a negative error code on failure.
  */
-void serial8250_suspend_port(struct uart_8250_port *up)
+int serial8250_suspend_port(struct uart_8250_port *up)
 {
 	struct uart_port *port = &up->port;
 	bool console;
@@ -748,8 +759,15 @@ void serial8250_suspend_port(struct uart_8250_port *up)
 	serial8250_console_list_lock();
 	up->console_suspending = false;
 	serial8250_console_list_unlock();
-	if (ret && !console)
-		serial8250_retry_idle_console(up);
+	if (ret) {
+		if (console) {
+			up->canary = 0;
+			serial8250_resume_msr_work(up);
+		} else {
+			serial8250_retry_idle_console(up);
+		}
+	}
+	return ret;
 }
 EXPORT_SYMBOL(serial8250_suspend_port);
 
@@ -778,19 +796,26 @@ void serial8250_resume_port(struct uart_8250_port *up)
 
 	serial8250_retry_idle_console(up);
 
-	if (uart_console_registered(port)) {
-
-		guard(uart_port_lock_irq)(port);
-
-		/* irq_work allowed again */
-		up->console_msr_work_allow = true;
-
-		/* Handle any pending MSR changes */
-		if (up->msr_saved_flags)
-			serial8250_modem_status(up);
-	}
+	if (uart_console_registered(port))
+		serial8250_resume_msr_work(up);
 }
 EXPORT_SYMBOL(serial8250_resume_port);
+
+/* TIOCSSERIAL can make a slot reusable while its original bus is still bound. */
+int serial8250_suspend_owned_port(struct uart_8250_port *up, struct device *dev)
+{
+	guard(mutex)(&serial8250_slot_mutex[up->port.line]);
+	return up->port.dev == dev ? serial8250_suspend_port(up) : 0;
+}
+EXPORT_SYMBOL_NS_GPL(serial8250_suspend_owned_port, "SERIAL_8250_PCI");
+
+void serial8250_resume_owned_port(struct uart_8250_port *up, struct device *dev)
+{
+	guard(mutex)(&serial8250_slot_mutex[up->port.line]);
+	if (up->port.dev == dev)
+		serial8250_resume_port(up);
+}
+EXPORT_SYMBOL_NS_GPL(serial8250_resume_owned_port, "SERIAL_8250_PCI");
 
 /**
  * serial8250_match_port - are the two ports equivalent?
@@ -1220,6 +1245,16 @@ static void __serial8250_unregister_port(struct uart_8250_port *uart)
 	}
 }
 
+void serial8250_unregister_owned_port(struct uart_8250_port *up, struct device *dev)
+{
+	guard(mutex)(&serial_mutex);
+	guard(mutex)(&serial8250_slot_mutex[up->port.line]);
+	if (dev && up->port.dev != dev)
+		return;
+	__serial8250_unregister_port(up);
+}
+EXPORT_SYMBOL_NS_GPL(serial8250_unregister_owned_port, "SERIAL_8250_PCI");
+
 /**
  *	serial8250_unregister_port - remove a 16x50 serial port at runtime
  *	@uart: port
@@ -1229,9 +1264,7 @@ static void __serial8250_unregister_port(struct uart_8250_port *uart)
  */
 void serial8250_unregister_port(struct uart_8250_port *uart)
 {
-	guard(mutex)(&serial_mutex);
-	guard(mutex)(&serial8250_slot_mutex[uart->port.line]);
-	__serial8250_unregister_port(uart);
+	serial8250_unregister_owned_port(uart, NULL);
 }
 EXPORT_SYMBOL(serial8250_unregister_port);
 

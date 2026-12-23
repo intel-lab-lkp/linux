@@ -548,7 +548,7 @@ static int pci1xxxx_handle_irq(struct uart_port *port)
 	return 1;
 }
 
-static bool pci1xxxx_port_suspend(struct uart_8250_port *up)
+static bool pci1xxxx_port_suspend(struct uart_8250_port *up, struct device *dev)
 {
 	struct uart_port *port = &up->port;
 	struct tty_port *tport = &port->state->port;
@@ -557,7 +557,10 @@ static bool pci1xxxx_port_suspend(struct uart_8250_port *up)
 
 	guard(mutex)(&tport->mutex);
 
-	if (port->suspended == 0 && port->dev) {
+	if (port->state->uart_port != port || port->dev != dev)
+		return false;
+
+	if (port->suspended == 0) {
 		wakeup_mask = readb(up->port.membase + UART_WAKE_MASK_REG);
 
 		scoped_guard(uart_port_lock_irqsave, port) {
@@ -573,12 +576,15 @@ static bool pci1xxxx_port_suspend(struct uart_8250_port *up)
 	return ret;
 }
 
-static void pci1xxxx_port_resume(struct uart_8250_port *up)
+static void pci1xxxx_port_resume(struct uart_8250_port *up, struct device *dev)
 {
 	struct uart_port *port = &up->port;
 	struct tty_port *tport = &port->state->port;
 
 	guard(mutex)(&tport->mutex);
+
+	if (port->state->uart_port != port || port->dev != dev)
+		return;
 
 	writeb(UART_BLOCK_SET_ACTIVE, port->membase + UART_ACTV_REG);
 	writeb(UART_WAKE_SRCS, port->membase + UART_WAKE_REG);
@@ -597,20 +603,30 @@ static int pci1xxxx_suspend(struct device *dev)
 	bool wakeup = false;
 	unsigned int data;
 	void __iomem *p;
-	int i;
-
-	for (i = 0; i < priv->nr; i++) {
-		if (priv->uport[i]) {
-			serial8250_suspend_port(priv->uport[i]);
-			wakeup |= pci1xxxx_port_suspend(priv->uport[i]);
-		}
-	}
+	int i, ret;
 
 	p = pci_ioremap_bar(pcidev, 0);
 	if (!p) {
 		dev_err(dev, "remapping of bar 0 memory failed");
 		return -ENOMEM;
 	}
+
+	/* Change wake registers only after every port accepts suspend. */
+	for (i = 0; i < priv->nr; i++) {
+		if (!priv->uport[i])
+			continue;
+		ret = serial8250_suspend_owned_port(priv->uport[i], dev);
+		if (ret) {
+			while (i--)
+				if (priv->uport[i])
+					serial8250_resume_owned_port(priv->uport[i], dev);
+			iounmap(p);
+			return ret;
+		}
+	}
+	for (i = 0; i < priv->nr; i++)
+		if (priv->uport[i])
+			wakeup |= pci1xxxx_port_suspend(priv->uport[i], dev);
 
 	data = readl(p + UART_RESET_REG);
 
@@ -654,8 +670,8 @@ static int pci1xxxx_resume(struct device *dev)
 
 	for (i = 0; i < priv->nr; i++) {
 		if (priv->uport[i]) {
-			pci1xxxx_port_resume(priv->uport[i]);
-			serial8250_resume_port(priv->uport[i]);
+			pci1xxxx_port_resume(priv->uport[i], dev);
+			serial8250_resume_owned_port(priv->uport[i], dev);
 		}
 	}
 
@@ -840,7 +856,7 @@ static void pci1xxxx_serial_remove(struct pci_dev *dev)
 
 	for (i = 0; i < priv->nr; i++) {
 		if (priv->uport[i])
-			serial8250_unregister_port(priv->uport[i]);
+			serial8250_unregister_owned_port(priv->uport[i], &dev->dev);
 	}
 
 	pci_free_irq_vectors(dev);

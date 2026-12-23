@@ -267,7 +267,7 @@ static void serial_remove(struct pcmcia_device *link)
 	 * Recheck to see if the device is still configured.
 	 */
 	for (i = 0; i < info->ndev; i++)
-		serial8250_unregister_port(info->uport[i]);
+		serial8250_unregister_owned_port(info->uport[i], &link->dev);
 
 	if (!info->slave)
 		pcmcia_disable_device(link);
@@ -276,10 +276,16 @@ static void serial_remove(struct pcmcia_device *link)
 static int serial_suspend(struct pcmcia_device *link)
 {
 	struct serial_info *info = link->priv;
-	int i;
+	int i, ret;
 
-	for (i = 0; i < info->ndev; i++)
-		serial8250_suspend_port(info->uport[i]);
+	for (i = 0; i < info->ndev; i++) {
+		ret = serial8250_suspend_owned_port(info->uport[i], &link->dev);
+		if (ret) {
+			while (i--)
+				serial8250_resume_owned_port(info->uport[i], &link->dev);
+			return ret;
+		}
+	}
 
 	return 0;
 }
@@ -290,7 +296,7 @@ static int serial_resume(struct pcmcia_device *link)
 	int i;
 
 	for (i = 0; i < info->ndev; i++)
-		serial8250_resume_port(info->uport[i]);
+		serial8250_resume_owned_port(info->uport[i], &link->dev);
 
 	if (info->quirk && info->quirk->wakeup)
 		info->quirk->wakeup(link);
@@ -865,3 +871,4 @@ module_pcmcia_driver(serial_cs_driver);
 
 MODULE_DESCRIPTION("driver for PCMCIA serial devices");
 MODULE_LICENSE("GPL");
+MODULE_IMPORT_NS("SERIAL_8250_PCI");

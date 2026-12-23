@@ -392,8 +392,11 @@ static bool bcm2835aux_can_disable_clock(struct device *dev)
 static int bcm2835aux_suspend(struct device *dev)
 {
 	struct bcm2835aux_data *data = dev_get_drvdata(dev);
+	int ret;
 
-	serial8250_suspend_port(data->uport);
+	ret = serial8250_suspend_port(data->uport);
+	if (ret)
+		return ret;
 
 	if (!bcm2835aux_can_disable_clock(dev))
 		return 0;

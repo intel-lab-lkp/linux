@@ -1262,9 +1262,7 @@ static int dw8250_suspend(struct device *dev)
 {
 	struct dw8250_data *data = dev_get_drvdata(dev);
 
-	serial8250_suspend_port(data->data.uport);
-
-	return 0;
+	return serial8250_suspend_port(data->data.uport);
 }
 
 static int dw8250_resume(struct device *dev)

@@ -1998,7 +1998,11 @@ static int omap8250_suspend(struct device *dev)
 		goto put;
 	}
 
-	serial8250_suspend_port(up);
+	err = serial8250_suspend_port(up);
+	if (err) {
+		pinctrl_select_default_state(dev);
+		goto put;
+	}
 
 	wer = priv->wer;
 	if (!device_may_wakeup(dev))

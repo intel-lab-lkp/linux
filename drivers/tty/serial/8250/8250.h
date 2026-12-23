@@ -368,6 +368,9 @@ static inline bool serial8250_clear_THRI(struct uart_8250_port *up)
 
 struct uart_8250_port *serial8250_setup_port(int index);
 struct uart_8250_port *serial8250_get_port(int line);
+int serial8250_suspend_owned_port(struct uart_8250_port *up, struct device *dev);
+void serial8250_resume_owned_port(struct uart_8250_port *up, struct device *dev);
+void serial8250_unregister_owned_port(struct uart_8250_port *up, struct device *dev);
 
 int serial8250_em485_config(struct uart_port *port, struct ktermios *termios,
 			    struct serial_rs485 *rs485);

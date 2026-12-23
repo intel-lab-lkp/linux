@@ -367,8 +367,11 @@ static int of_serial_suspend(struct device *dev)
 	struct of_serial_info *info = dev_get_drvdata(dev);
 	struct uart_8250_port *port8250 = info->uport;
 	struct uart_port *port = &port8250->port;
+	int ret;
 
-	serial8250_suspend_port(port8250);
+	ret = serial8250_suspend_port(port8250);
+	if (ret)
+		return ret;
 
 	if (!uart_console(port) || console_suspend_enabled) {
 		pm_runtime_put_sync(dev);

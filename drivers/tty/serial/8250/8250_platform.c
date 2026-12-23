@@ -227,23 +227,23 @@ static void serial8250_remove(struct platform_device *dev)
 	/* Pair with smp_store_release(&nr_uarts, ...) in slot expansion. */
 	unsigned int i, count = smp_load_acquire(&nr_uarts);
 
-	for (i = 0; i < count; i++) {
-		struct uart_8250_port *up = serial8250_get_port(i);
-
-		if (up->port.dev == &dev->dev)
-			serial8250_unregister_port(up);
-	}
+	for (i = 0; i < count; i++)
+		serial8250_unregister_owned_port(serial8250_get_port(i), &dev->dev);
 }
 
 static int serial8250_suspend(struct platform_device *dev, pm_message_t state)
 {
-	int i;
+	/* Pair with smp_store_release(&nr_uarts, ...) in slot expansion. */
+	unsigned int i, count = smp_load_acquire(&nr_uarts);
+	int ret;
 
-	for (i = 0; i < UART_NR; i++) {
-		struct uart_8250_port *up = serial8250_get_port(i);
-
-		if (up->port.type != PORT_UNKNOWN && up->port.dev == &dev->dev)
-			uart_suspend_port(&serial8250_reg, &up->port);
+	for (i = 0; i < count; i++) {
+		ret = serial8250_suspend_owned_port(serial8250_get_port(i), &dev->dev);
+		if (ret) {
+			while (i--)
+				serial8250_resume_owned_port(serial8250_get_port(i), &dev->dev);
+			return ret;
+		}
 	}
 
 	return 0;
@@ -251,14 +251,11 @@ static int serial8250_suspend(struct platform_device *dev, pm_message_t state)
 
 static int serial8250_resume(struct platform_device *dev)
 {
-	int i;
+	/* Pair with smp_store_release(&nr_uarts, ...) in slot expansion. */
+	unsigned int i, count = smp_load_acquire(&nr_uarts);
 
-	for (i = 0; i < UART_NR; i++) {
-		struct uart_8250_port *up = serial8250_get_port(i);
-
-		if (up->port.type != PORT_UNKNOWN && up->port.dev == &dev->dev)
-			serial8250_resume_port(up);
-	}
+	for (i = 0; i < count; i++)
+		serial8250_resume_owned_port(serial8250_get_port(i), &dev->dev);
 
 	return 0;
 }

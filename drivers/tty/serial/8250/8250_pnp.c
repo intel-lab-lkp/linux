@@ -493,22 +493,21 @@ static void serial_pnp_remove(struct pnp_dev *dev)
 	struct uart_8250_port *uport = pnp_get_drvdata(dev);
 
 	dev->capabilities &= ~PNP_CONSOLE;
-	serial8250_unregister_port(uport);
+	serial8250_unregister_owned_port(uport, &dev->dev);
 }
 
 static int serial_pnp_suspend(struct device *dev)
 {
 	struct uart_8250_port *uport = dev_get_drvdata(dev);
 
-	serial8250_suspend_port(uport);
-	return 0;
+	return serial8250_suspend_owned_port(uport, dev);
 }
 
 static int serial_pnp_resume(struct device *dev)
 {
 	struct uart_8250_port *uport = dev_get_drvdata(dev);
 
-	serial8250_resume_port(uport);
+	serial8250_resume_owned_port(uport, dev);
 	return 0;
 }
 

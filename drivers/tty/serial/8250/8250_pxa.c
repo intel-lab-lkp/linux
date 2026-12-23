@@ -35,9 +35,7 @@ static int __maybe_unused serial_pxa_suspend(struct device *dev)
 {
 	struct pxa8250_data *data = dev_get_drvdata(dev);
 
-	serial8250_suspend_port(data->uport);
-
-	return 0;
+	return serial8250_suspend_port(data->uport);
 }
 
 static int __maybe_unused serial_pxa_resume(struct device *dev)
