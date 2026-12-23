@@ -17,6 +17,37 @@
 
 	.text
 
+/*
+ * Both guest modes use physical SP_EL0. The virtual mode in the vCPU
+ * context selects the guest's SP_EL1 for EL1h and SP_EL0 for EL0t.
+ */
+.macro pvm_restore_guest_sp ctxt, tmp
+	ldr	\tmp, [\ctxt, #(CPU_USER_PT_REGS + S_PSTATE)]
+	and	\tmp, \tmp, #(PSR_MODE_MASK | PSR_MODE32_BIT)
+	cmp	\tmp, #PSR_MODE_EL1h
+	b.ne	1f
+	ldr	\tmp, [\ctxt, #CPU_SP_EL1]
+	msr	sp_el0, \tmp
+	b	2f
+1:
+	restore_sp_el0 \ctxt, \tmp
+2:
+.endm
+
+/* Save the stack pointer before the exit handler changes the virtual mode. */
+.macro pvm_save_guest_sp ctxt, tmp
+	ldr	\tmp, [\ctxt, #(CPU_USER_PT_REGS + S_PSTATE)]
+	and	\tmp, \tmp, #(PSR_MODE_MASK | PSR_MODE32_BIT)
+	cmp	\tmp, #PSR_MODE_EL1h
+	b.ne	1f
+	mrs	\tmp, sp_el0
+	str	\tmp, [\ctxt, #CPU_SP_EL1]
+	b	2f
+1:
+	save_sp_el0 \ctxt, \tmp
+2:
+.endm
+
 /* x0: vcpu, x1-x17: scratch, x29: guest context. */
 SYM_FUNC_START(__pvm_guest_enter)
 	adr_this_cpu x1, kvm_hyp_ctxt, x2
@@ -37,7 +68,8 @@ alternative_else_nop_endif
 	set_loaded_vcpu x0, x1, x2
 	add	x29, x0, #VCPU_CONTEXT
 
-	restore_sp_el0 x29, x0
+	pvm_restore_guest_sp x29, x0
+
 	ldp	x0, x1,   [x29, #CPU_XREG_OFFSET(0)]
 	ldp	x2, x3,   [x29, #CPU_XREG_OFFSET(2)]
 	ldp	x4, x5,   [x29, #CPU_XREG_OFFSET(4)]
@@ -93,7 +125,8 @@ SYM_INNER_LABEL(__pvm_guest_exit, SYM_L_GLOBAL)
 	stp	x16, x17, [x1, #CPU_XREG_OFFSET(16)]
 	save_callee_saved_regs x1
 
-	save_sp_el0	x1, x2
+	pvm_save_guest_sp x1, x2
+
 	adr_this_cpu x2, kvm_hyp_ctxt, x3
 	restore_sp_el0 x2, x3
 	restore_callee_saved_regs x2
