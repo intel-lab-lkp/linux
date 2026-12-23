@@ -6043,10 +6043,39 @@ int kvm_handle_sys_reg(struct kvm_vcpu *vcpu)
 		return 1;
 	}
 
+	params = esr_sys64_to_params(esr);
+	/*
+	 * Reflect EL0 traps caused by the guest's SCTLR before the
+	 * instruction lookup, which can reject an unhandled encoding.
+	 */
+	if (pvm_vcpu_in_user_ctxt(vcpu) && params.is_write) {
+		u64 sctlr = vcpu_read_sys_reg(vcpu, SCTLR_EL1);
+
+		switch (sys_reg(params.Op0, params.Op1, params.CRn,
+				params.CRm, params.Op2)) {
+		case SYS_DC_CVAC:
+		case SYS_DC_CVAU:
+		case SYS_DC_CIVAC:
+		case SYS_DC_CVAP:
+		case SYS_DC_CVADP:
+		case SYS_IC_IVAU:
+			if (!(sctlr & SCTLR_EL1_UCI)) {
+				kvm_inject_sync(vcpu, esr);
+				return 1;
+			}
+			break;
+		case SYS_DC_ZVA:
+			if (!(sctlr & SCTLR_EL1_DZE)) {
+				kvm_inject_sync(vcpu, esr);
+				return 1;
+			}
+			break;
+		}
+	}
+
 	if (triage_sysreg_trap(vcpu, &sr_idx))
 		return 1;
 
-	params = esr_sys64_to_params(esr);
 	params.regval = vcpu_get_reg(vcpu, Rt);
 
 	/* System registers have Op0=={2,3}, as per DDI487 J.a C5.1.2 */
