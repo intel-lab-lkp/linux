@@ -1028,6 +1028,11 @@ struct kvm_vcpu_arch {
 
 	/* Hyp-readable copy of kvm_vcpu::pid */
 	pid_t pid;
+
+	/* PVM state */
+	/* Opcode handed from hyp to host for the current UNKNOWN exit. */
+	u32 trapped_insn;
+	bool trapped_insn_valid;
 };
 
 #if ARM64_S390_COMMON == 1
