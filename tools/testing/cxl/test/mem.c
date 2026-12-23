@@ -700,12 +700,15 @@ static int mock_sanitize(struct cxl_mockmem_data *mdata,
 	}
 
 	mutex_lock(&cxl_mbox->mbox_mutex);
-	if (schedule_delayed_work(&mds->security.poll_dwork,
-				  msecs_to_jiffies(mdata->sanitize_timeout))) {
+	if (!mds->security.sanitize_node) {
+		rc = -ENXIO;
+	} else if (schedule_delayed_work(&mds->security.poll_dwork,
+					 msecs_to_jiffies(mdata->sanitize_timeout))) {
 		mds->security.sanitize_active = true;
 		dev_dbg(mds->cxlds.dev, "sanitize issued\n");
-	} else
+	} else {
 		rc = -EBUSY;
+	}
 	mutex_unlock(&cxl_mbox->mbox_mutex);
 
 	return rc;
