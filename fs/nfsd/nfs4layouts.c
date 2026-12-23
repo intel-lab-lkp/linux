@@ -960,13 +960,28 @@ static bool nfsd4_layout_fenced(struct nfs4_layout_stateid *ls)
 	return fenced;
 }
 
+/*
+ * Client gets 2 lease periods to return the layout, counted from its first
+ * answer. task->tk_start is reset each time the RPC task is restarted, so it
+ * cannot anchor the limit.
+ */
+static bool nfsd4_layout_recall_expired(struct nfs4_layout_stateid *ls)
+{
+	struct nfsd_net *nn = net_generic(ls->ls_stid.sc_client->net,
+					  nfsd_net_id);
+	ktime_t now = ktime_get_boottime();
+
+	if (!ls->ls_recall_start)
+		ls->ls_recall_start = now;
+	return !ktime_before(now, ktime_add_ns(ls->ls_recall_start,
+				(u64)nn->nfsd4_lease * NSEC_PER_SEC * 2));
+}
+
 static int
 nfsd4_cb_layout_done(struct nfsd4_callback *cb, struct rpc_task *task)
 {
 	struct nfs4_layout_stateid *ls =
 		container_of(cb, struct nfs4_layout_stateid, ls_recall);
-	struct nfsd_net *nn;
-	ktime_t now, cutoff;
 	const struct nfsd4_layout_ops *ops;
 	struct nfsd_file *fl;
 
@@ -1009,20 +1024,7 @@ nfsd4_cb_layout_done(struct nfsd4_callback *cb, struct rpc_task *task)
 		}
 
 		/* Poll the client until it's done with the layout */
-		now = ktime_get_boottime();
-		nn = net_generic(ls->ls_stid.sc_client->net, nfsd_net_id);
-
-		/*
-		 * Client gets 2 lease periods to return it, counted from its
-		 * first answer. task->tk_start is reset each time the RPC task
-		 * is restarted, so it cannot anchor the limit.
-		 */
-		if (!ls->ls_recall_start)
-			ls->ls_recall_start = now;
-		cutoff = ktime_add_ns(ls->ls_recall_start,
-				      (u64)nn->nfsd4_lease * NSEC_PER_SEC * 2);
-
-		if (ktime_before(now, cutoff)) {
+		if (!nfsd4_layout_recall_expired(ls)) {
 			rpc_delay(task, HZ/100); /* 10 mili-seconds */
 			return 0;
 		}
@@ -1273,34 +1275,13 @@ dispose:
 	spin_unlock(&ls->ls_lock);
 }
 
-/**
- * nfsd4_layout_lm_breaker_timedout - The layout recall has timed out.
- * @fl: file to check
- *
- * Schedule a worker to fence the client from accessing the block device.
- * If the layout type has no fence operation, the worker runs the fence
- * script instead.
- *
- * This function runs under the protection of the spin_lock flc_lock.
- * At this time, the file_lease associated with the layout stateid is
- * on the flc_list. A reference count is incremented on the layout
- * stateid to prevent it from being freed while the fence worker is
- * executing. Once the fence worker finishes its operation, it releases
- * this reference.
- *
- * The fence worker continues to run until either the client has been
- * fenced or the layout becomes invalid. The layout can become invalid
- * as a result of a LAYOUTRETURN or when the CB_LAYOUT recall callback
- * has completed.
- *
- * Return true if the file_lease should be disposed of by the caller;
- * otherwise, return false.
+/*
+ * Have the fence worker cut the client off. Returns true if there is nothing
+ * to fence, the fence is done, or the fence worker was stopped because the
+ * layout is being revoked or torn down.
  */
-static bool
-nfsd4_layout_lm_breaker_timedout(struct file_lease *fl)
+static bool nfsd4_layout_start_fence(struct nfs4_layout_stateid *ls)
 {
-	struct nfs4_layout_stateid *ls = fl->c.flc_owner;
-
 	/*
 	 * Make sure layout has not been returned yet before
 	 * taking a reference count on the layout stateid. The
@@ -1328,6 +1309,35 @@ nfsd4_layout_lm_breaker_timedout(struct file_lease *fl)
 	mod_delayed_work(system_dfl_wq, &ls->ls_fence_work, 0);
 	spin_unlock(&ls->ls_lock);
 	return false;
+}
+
+/**
+ * nfsd4_layout_lm_breaker_timedout - The layout recall has timed out.
+ * @fl: file to check
+ *
+ * Schedule a worker to fence the client from accessing the block device.
+ * If the layout type has no fence operation, the worker runs the fence
+ * script instead.
+ *
+ * This function runs under the protection of the spin_lock flc_lock.
+ * At this time, the file_lease associated with the layout stateid is
+ * on the flc_list. A reference count is incremented on the layout
+ * stateid to prevent it from being freed while the fence worker is
+ * executing. Once the fence worker finishes its operation, it releases
+ * this reference.
+ *
+ * The fence worker continues to run until either the client has been
+ * fenced or the layout becomes invalid. The layout can become invalid
+ * as a result of a LAYOUTRETURN or when the CB_LAYOUT recall callback
+ * has completed.
+ *
+ * Return true if the file_lease should be disposed of by the caller;
+ * otherwise, return false.
+ */
+static bool
+nfsd4_layout_lm_breaker_timedout(struct file_lease *fl)
+{
+	return nfsd4_layout_start_fence(fl->c.flc_owner);
 }
 
 static const struct lease_manager_operations nfsd4_layouts_lm_ops = {
