@@ -122,6 +122,7 @@ intel_find_initial_plane_obj(struct intel_crtc *crtc,
 	struct intel_initial_plane_config *plane_config = &all_plane_configs->config[crtc->pipe];
 	struct intel_plane *plane = to_intel_plane(crtc->base.primary);
 	struct intel_plane_state *plane_state = to_intel_plane_state(plane->base.state);
+	const struct intel_plane_state *other_plane_state;
 	struct drm_framebuffer *fb;
 	struct i915_vma *vma;
 	int ret;
@@ -133,18 +134,15 @@ intel_find_initial_plane_obj(struct intel_crtc *crtc,
 	if (!plane_config->fb)
 		goto nofb;
 
-	if (intel_alloc_initial_plane_obj(display, plane_config)) {
+	other_plane_state = intel_reuse_initial_plane_obj(crtc, all_plane_configs);
+	if (other_plane_state) {
+		fb = other_plane_state->hw.fb;
+		vma = other_plane_state->ggtt_vma;
+	} else if (intel_alloc_initial_plane_obj(display, plane_config)) {
 		fb = plane_config->fb;
 		vma = plane_config->vma;
 	} else {
-		const struct intel_plane_state *other_plane_state;
-
-		other_plane_state = intel_reuse_initial_plane_obj(crtc, all_plane_configs);
-		if (!other_plane_state)
-			goto nofb;
-
-		fb = other_plane_state->hw.fb;
-		vma = other_plane_state->ggtt_vma;
+		goto nofb;
 	}
 
 	plane_state->uapi.rotation = plane_config->rotation;
