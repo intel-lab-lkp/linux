@@ -44,9 +44,6 @@
 static int w1_strong_pullup = 1;
 module_param_named(strong_pullup, w1_strong_pullup, int, 0);
 
-/* Counter for devices supporting bulk reading */
-static u16 bulk_read_device_counter; /* =0 as per C standard */
-
 /* This command should be in public header w1.h but is not */
 #define W1_RECALL_EEPROM	0xB8
 
@@ -920,6 +917,29 @@ static bool bulk_read_slave(struct w1_slave *sl)
 }
 
 /**
+ * bulk_read_other() - check if another slave of the bus supports bulk read
+ * @sl: a slave which is not on the list of the master
+ *
+ * Return: true if therm_bulk_read is needed on the master without @sl
+ */
+static bool bulk_read_other(struct w1_slave *sl)
+{
+	struct w1_slave *other;
+	bool found = false;
+
+	mutex_lock(&sl->master->list_mutex);
+	list_for_each_entry(other, &sl->master->slist, w1_slave_entry) {
+		if (bulk_read_slave(other)) {
+			found = true;
+			break;
+		}
+	}
+	mutex_unlock(&sl->master->list_mutex);
+
+	return found;
+}
+
+/**
  * conversion_time() - get the Tconv for the slave
  * @sl: device to get the conversion time
  *
@@ -1002,11 +1022,8 @@ static int w1_therm_add_slave(struct w1_slave *sl)
 	SLAVE_SPECIFIC_FUNC(sl) = sl_family_conv;
 
 	if (bulk_read_support(sl)) {
-		/*
-		 * add the sys entry to trigger bulk_read
-		 * at master level only the 1st time
-		 */
-		if (!bulk_read_device_counter) {
+		/* add the sys entry to trigger bulk_read on the master once */
+		if (!bulk_read_other(sl)) {
 			int err = device_create_file(&sl->master->dev,
 				&dev_attr_therm_bulk_read);
 
@@ -1015,8 +1032,6 @@ static int w1_therm_add_slave(struct w1_slave *sl)
 				"%s: Device has been added, but bulk read is unavailable. err=%d\n",
 				__func__, err);
 		}
-		/* Increment the counter */
-		bulk_read_device_counter++;
 	}
 
 	/* Getting the power mode of the device {external, parasite} */
@@ -1051,13 +1066,10 @@ static void w1_therm_remove_slave(struct w1_slave *sl)
 {
 	int refcnt = atomic_sub_return(1, THERM_REFCNT(sl->family_data));
 
-	if (bulk_read_support(sl)) {
-		bulk_read_device_counter--;
-		/* Delete the entry if no more device support the feature */
-		if (!bulk_read_device_counter)
-			device_remove_file(&sl->master->dev,
-				&dev_attr_therm_bulk_read);
-	}
+	/* Delete the entry if no more device on the bus supports the feature */
+	if (bulk_read_support(sl) && !bulk_read_other(sl))
+		device_remove_file(&sl->master->dev,
+				   &dev_attr_therm_bulk_read);
 
 	while (refcnt) {
 		msleep(1000);
