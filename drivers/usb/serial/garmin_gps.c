@@ -52,6 +52,9 @@ static int initial_mode = 1;
 /*  max. possible size of a packet with worst case stuffing */
 #define MAX_SERIAL_PKT_SIZ_STUFFED (MAX_SERIAL_PKT_SIZ + 256)
 
+/* Bound packets queued when the tty side cannot drain incoming data. */
+#define GARMIN_MAX_QUEUED_PACKETS 64
+
 /* size of a buffer able to hold a complete (no stuffing) packet
  * (the document protocol does not contain packets with a larger
  *  size, but in theory a packet may be 64k+12 bytes - if in
@@ -115,6 +118,7 @@ struct garmin_data {
 	struct timer_list timer;
 	struct usb_serial_port *port;
 	int    seq_counter;
+	unsigned int pkt_count;
 	int    insize;
 	int    outsize;
 	__u8   inbuffer [GPS_IN_BUFSIZ];  /* tty -> usb */
@@ -272,10 +276,18 @@ static int pkt_add(struct garmin_data *garmin_data_p,
 		memcpy(pkt->data, data, data_length);
 
 		spin_lock_irqsave(&garmin_data_p->lock, flags);
+		if (garmin_data_p->pkt_count >= GARMIN_MAX_QUEUED_PACKETS) {
+			spin_unlock_irqrestore(&garmin_data_p->lock, flags);
+			kfree(pkt);
+			dev_dbg(&garmin_data_p->port->dev,
+				"packet queue full, dropping packet\n");
+			return 0;
+		}
 		garmin_data_p->flags |= FLAGS_QUEUING;
 		result = list_empty(&garmin_data_p->pktlist);
 		pkt->seq = garmin_data_p->seq_counter++;
 		list_add_tail(&pkt->list, &garmin_data_p->pktlist);
+		garmin_data_p->pkt_count++;
 		state = garmin_data_p->state;
 		spin_unlock_irqrestore(&garmin_data_p->lock, flags);
 
@@ -302,6 +314,7 @@ static struct garmin_packet *pkt_pop(struct garmin_data *garmin_data_p)
 	if (!list_empty(&garmin_data_p->pktlist)) {
 		result = (struct garmin_packet *)garmin_data_p->pktlist.next;
 		list_del(&result->list);
+		garmin_data_p->pkt_count--;
 	}
 	spin_unlock_irqrestore(&garmin_data_p->lock, flags);
 	return result;
@@ -320,6 +333,7 @@ static void pkt_clear(struct garmin_data *garmin_data_p)
 		list_del(&result->list);
 		kfree(result);
 	}
+	garmin_data_p->pkt_count = 0;
 	spin_unlock_irqrestore(&garmin_data_p->lock, flags);
 }
 
