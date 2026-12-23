@@ -217,9 +217,10 @@ static u8 get_rp_completer_type(struct pci_dev *pdev)
 }
 
 /* Write tag to ST table - Return 0 if OK, otherwise -errno */
-static int write_tag_to_st_table(struct pci_dev *pdev, int index, u16 tag)
+static int write_tag_to_st_table(struct pci_dev *pdev, unsigned int index,
+				 u16 tag)
 {
-	int st_table_size;
+	u16 st_table_size;
 	int offset;
 
 	/* Check if index is out of bound */
