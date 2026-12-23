@@ -391,26 +391,19 @@ void *kho_block_set_it_read_entry(struct kho_block_set_it *it)
 }
 
 /**
- * kho_block_set_it_prev - Return the previous entry slot in the block set.
- * @it: The block iterator.
+ * kho_block_set_it_truncate - Discard entries appended since a saved position.
+ * @it: Iterator saved before appending to the block set.
  *
- * If the current index is at the start of a block, it automatically moves to
- * the end of the previous block.
- *
- * Return: A pointer to the previous entry slot, or NULL if at the very
- * beginning of the block set.
+ * Restore the block counts without freeing storage or clearing the slots.
  */
-void *kho_block_set_it_prev(struct kho_block_set_it *it)
+void kho_block_set_it_truncate(const struct kho_block_set_it *it)
 {
-	if (!it->block)
-		return NULL;
+	struct kho_block *block = it->block;
 
-	if (it->i == 0) {
-		if (list_is_first(&it->block->list, &it->bs->blocks))
-			return NULL;
-		it->block = list_prev_entry(it->block, list);
-		it->i = it->bs->count_per_block;
-	}
+	if (!block)
+		return;
 
-	return kho_block_entry(it, --it->i);
+	block->ser->count = it->i;
+	list_for_each_entry_continue(block, &it->bs->blocks, list)
+		block->ser->count = 0;
 }

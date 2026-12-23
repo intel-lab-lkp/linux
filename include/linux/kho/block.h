@@ -101,6 +101,6 @@ static inline bool kho_block_set_is_empty(struct kho_block_set *bs)
 void kho_block_set_it_init(struct kho_block_set_it *it, struct kho_block_set *bs);
 void *kho_block_set_it_reserve_entry(struct kho_block_set_it *it);
 void *kho_block_set_it_read_entry(struct kho_block_set_it *it);
-void *kho_block_set_it_prev(struct kho_block_set_it *it);
+void kho_block_set_it_truncate(const struct kho_block_set_it *it);
 
 #endif /* _LINUX_KHO_BLOCK_H */
