@@ -5484,6 +5484,7 @@ void lpfc_vmid_vport_cleanup(struct lpfc_vport *vport)
 	kfree(vport->qfpa_res);
 	kfree(vport->vmid_priority.vmid_range);
 	kfree(vport->vmid);
+	bitmap_free(vport->vmid_priority_range);
 
 	if (!hash_empty(vport->hash_table))
 		hash_for_each(vport->hash_table, bucket, cur, hnode)
@@ -5492,6 +5493,7 @@ void lpfc_vmid_vport_cleanup(struct lpfc_vport *vport)
 	vport->qfpa_res = NULL;
 	vport->vmid_priority.vmid_range = NULL;
 	vport->vmid = NULL;
+	vport->vmid_priority_range = NULL;
 	vport->cur_vmid_cnt = 0;
 }
 
