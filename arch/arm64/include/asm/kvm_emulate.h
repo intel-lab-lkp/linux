@@ -172,6 +172,20 @@ static __always_inline __u32 *vcpu_fpcr(struct kvm_vcpu *vcpu)
 }
 
 /*
+ * Whether the guest may have an interrupt to take, for the hypervisor, which
+ * does not query the vGIC itself.  Every pending and enabled interrupt is
+ * queued on the AP list, so an empty list rules one out.  The list may also
+ * hold interrupts the guest cannot take yet, such as active or masked ones;
+ * these only cost an exit to the host, which makes the exact decision.  As in
+ * kvm_vgic_flush_hwstate(), the check is lockless: an interrupt queued after
+ * it kicks the vCPU out of the guest.
+ */
+static __always_inline bool pvm_vcpu_irq_queued(const struct kvm_vcpu *vcpu)
+{
+	return !list_empty(&vcpu->arch.vgic_cpu.ap_list_head);
+}
+
+/*
  * The physical ERET always targets EL0t. Check the virtual return mode
  * before projecting it onto EL0t. EL1t is valid but unsupported by PVM.
  * SPSR.IL can be set even on a legal return.
@@ -230,6 +244,12 @@ static __always_inline unsigned long pvm_restore_virtual_pstate(unsigned long ph
 static __always_inline unsigned long pvm_to_phys_pstate(unsigned long virt)
 {
 	return (pvm_sanitize_pstate(virt) & ~PVM_PSTATE_VIRT_MASK) | PSR_MODE_EL0t;
+}
+
+static __always_inline unsigned long pvm_set_daif(unsigned long pstate,
+						  unsigned long daif)
+{
+	return (pstate & ~DAIF_MASK) | (daif & DAIF_MASK);
 }
 
 static __always_inline u64 kvm_read_guest_pstate(struct kvm_vcpu *vcpu)
@@ -452,6 +472,20 @@ static inline bool vcpu_mode_priv(const struct kvm_vcpu *vcpu)
 static __always_inline bool pvm_vcpu_in_user_ctxt(const struct kvm_vcpu *vcpu)
 {
 	return is_pvm_mode() && !vcpu_mode_priv(vcpu);
+}
+
+static __always_inline bool pvm_vcpu_traps_daif(const struct kvm_vcpu *vcpu)
+{
+	return pvm_vcpu_in_user_ctxt(vcpu) &&
+	       !(ctxt_sys_reg(&vcpu->arch.ctxt, SCTLR_EL1) & SCTLR_EL1_UMA);
+}
+
+static inline bool pvm_sysreg_is_daif(u32 sysreg)
+{
+	u32 imm = sys_reg_CRm(sysreg);
+
+	return sysreg == SYS_DAIF || sysreg == SYS_DAIFSET(imm) ||
+	       sysreg == SYS_DAIFCLR(imm);
 }
 
 /* Resolve the guest's FP/SIMD permission for its current virtual EL. */

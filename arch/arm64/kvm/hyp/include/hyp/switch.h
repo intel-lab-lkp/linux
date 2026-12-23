@@ -812,8 +812,64 @@ static bool handle_ampere1_tcr(struct kvm_vcpu *vcpu)
 	return true;
 }
 
+/*
+ * With SCTLR_EL1.UMA clear, DAIF accesses at physical EL0 trap to EL1.
+ * DAIFSet and DAIFClr encode their immediate in CRm. Update the virtual
+ * masks before __kvm_skip_instr() so it preserves them while clearing
+ * DAIF in the physical return state.
+ */
+static bool kvm_hyp_handle_daif(struct kvm_vcpu *vcpu, u64 *exit_code)
+{
+	u64 esr = kvm_vcpu_get_esr(vcpu);
+	u32 sysreg = esr_sys64_to_sysreg(esr);
+	u32 imm = sys_reg_CRm(sysreg);
+	u64 old = *vcpu_cpsr(vcpu);
+	u64 daif;
+
+	/* Let the host reflect traps caused by the guest's SCTLR_EL1.UMA. */
+	if (pvm_vcpu_traps_daif(vcpu))
+		return false;
+
+	if (sysreg == SYS_DAIF) {
+		int rt = kvm_vcpu_sys_get_rt(vcpu);
+
+		if (esr & ESR_ELx_SYS64_ISS_DIR_READ) {
+			vcpu_set_reg(vcpu, rt, old & DAIF_MASK);
+			__kvm_skip_instr(vcpu);
+			return true;
+		}
+		daif = vcpu_get_reg(vcpu, rt);
+	} else if (sysreg == SYS_DAIFSET(imm)) {
+		daif = old | FIELD_PREP(DAIF_MASK, imm);
+	} else if (sysreg == SYS_DAIFCLR(imm)) {
+		daif = old & ~FIELD_PREP(DAIF_MASK, imm);
+	} else {
+		return false;
+	}
+
+	*vcpu_cpsr(vcpu) = pvm_set_daif(old, daif);
+	__kvm_skip_instr(vcpu);
+
+	if (((old & PSR_I_BIT) && !(daif & PSR_I_BIT) &&
+	     pvm_vcpu_irq_queued(vcpu)) ||
+	    ((old & PSR_A_BIT) && !(daif & PSR_A_BIT) &&
+	     (*vcpu_hcr(vcpu) & HCR_EL2_VSE))) {
+		/*
+		 * The write has retired. Return to the host to deliver the
+		 * newly unmasked exception before the next instruction.
+		 */
+		*exit_code = ARM_EXCEPTION_IRQ;
+		return false;
+	}
+
+	return true;
+}
+
 static inline bool kvm_hyp_handle_sysreg(struct kvm_vcpu *vcpu, u64 *exit_code)
 {
+	if (is_pvm_mode() && kvm_hyp_handle_daif(vcpu, exit_code))
+		return true;
+
 	if (cpus_have_final_cap(ARM64_WORKAROUND_CAVIUM_TX2_219_TVM) &&
 	    handle_tx2_tvm(vcpu))
 		return true;

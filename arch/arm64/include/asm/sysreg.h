@@ -182,6 +182,9 @@
 
 #define SYS_SPSel_EL0			sys_reg(0, 0, 4, 0, 5)
 #define SYS_SPSel_EL1			sys_reg(0, 0, 4, 1, 5)
+#define SYS_DAIFSET(imm)		sys_reg(0, 3, 4, (imm), 6)
+#define SYS_DAIFCLR(imm)		sys_reg(0, 3, 4, (imm), 7)
+#define SYS_DAIF			sys_reg(3, 3, 4, 2, 1)
 #define SYS_SP_EL0			sys_reg(3, 0, 4, 1, 0)
 #define SYS_SPSel			sys_reg(3, 0, 4, 2, 0)
 #define SYS_CurrentEL			sys_reg(3, 0, 4, 2, 2)

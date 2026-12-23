@@ -5538,6 +5538,12 @@ int kvm_handle_sys_reg(struct kvm_vcpu *vcpu)
 
 	trace_kvm_handle_sys_reg(esr);
 
+	if (pvm_vcpu_traps_daif(vcpu) &&
+	    pvm_sysreg_is_daif(esr_sys64_to_sysreg(esr))) {
+		kvm_inject_sync(vcpu, esr);
+		return 1;
+	}
+
 	if (triage_sysreg_trap(vcpu, &sr_idx))
 		return 1;
 
