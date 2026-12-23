@@ -458,8 +458,8 @@ static bool xe_pt_hugepte_possible(u64 addr, u64 next, unsigned int level,
 	if (!xe_pt_covers(addr, next, level, &xe_walk->base))
 		return false;
 
-	/* null VMA's and purged BO's do not have dma addresses */
-	if (xe_vma_is_null(xe_walk->vma) || (bo && xe_bo_is_purged(bo)))
+	/* null VMA's and BO's without pages do not have dma addresses */
+	if (xe_vma_is_null(xe_walk->vma) || xe_bo_is_no_dma(bo))
 		return true;
 
 	/* if we are clearing page table, no dma addresses*/
@@ -493,8 +493,8 @@ xe_pt_scan_64K(u64 addr, u64 next, struct xe_pt_stage_bind_walk *xe_walk)
 	if (next > xe_walk->l0_end_addr)
 		return false;
 
-	/* null VMA's and purged BO's do not have dma addresses */
-	if (xe_vma_is_null(xe_walk->vma) || (bo && xe_bo_is_purged(bo)))
+	/* null VMA's and BO's without pages do not have dma addresses */
+	if (xe_vma_is_null(xe_walk->vma) || xe_bo_is_no_dma(bo))
 		return true;
 
 	xe_res_next(&curs, addr - xe_walk->va_curs_start);
@@ -594,7 +594,7 @@ xe_pt_stage_bind_entry(struct xe_ptw *parent, pgoff_t offset,
 		struct xe_res_cursor *curs = xe_walk->curs;
 		struct xe_bo *bo = xe_vma_bo(xe_walk->vma);
 		bool is_null_or_purged = xe_vma_is_null(xe_walk->vma) ||
-					 (bo && xe_bo_is_purged(bo));
+					 xe_bo_is_no_dma(bo);
 		bool is_vram = is_null_or_purged ? false : xe_res_is_vram(curs);
 
 		XE_WARN_ON(xe_walk->va_curs_start != addr);
@@ -603,7 +603,7 @@ xe_pt_stage_bind_entry(struct xe_ptw *parent, pgoff_t offset,
 			pte = 0;
 		} else {
 			/*
-			 * For purged BOs, treat like null VMAs - pass address 0.
+			 * For BOs without pages, treat like null VMAs - pass address 0.
 			 * The pte_encode_vma will set XE_PTE_NULL flag for scratch mapping.
 			 */
 			pte = vm->pt_ops->pte_encode_vma(is_null_or_purged ? 0 :
@@ -811,14 +811,14 @@ xe_pt_stage_bind(struct xe_tile *tile, struct xe_vma *vma,
 	bool is_purged = false;
 
 	/*
-	 * Check if BO is purged:
+	 * Check if BO is purged or has no pages (xe_bo_is_no_dma()):
 	 * - Scratch VMs: Use scratch PTEs (XE_PTE_NULL) for safe zero reads
 	 * - Non-scratch VMs: Clear PTEs to zero (non-present) to avoid mapping to phys addr 0
 	 *
 	 * For non-scratch VMs, we force clear_pt=true so leaf PTEs become completely
 	 * zero instead of creating a PRESENT mapping to physical address 0.
 	 */
-	if (bo && xe_bo_is_purged(bo)) {
+	if (xe_bo_is_no_dma(bo)) {
 		is_purged = true;
 
 		/*

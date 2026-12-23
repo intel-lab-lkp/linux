@@ -1607,11 +1607,12 @@ static u64 xelp_pte_encode_vma(u64 pte, struct xe_vma *vma,
 
 	/*
 	 * NULL PTEs redirect to scratch page (return zeros on read).
-	 * Set for: 1) explicit null VMAs, 2) purged BOs on scratch VMs.
+	 * Set for: 1) explicit null VMAs, 2) BOs without pages (purged, or
+	 * in system memory, see xe_bo_is_no_dma()) on scratch VMs.
 	 * Never set NULL flag without scratch page - causes undefined behavior.
 	 */
 	if (unlikely(xe_vma_is_null(vma) ||
-		     (bo && xe_bo_is_purged(bo) && xe_vm_has_scratch(vm))))
+		     (xe_bo_is_no_dma(bo) && xe_vm_has_scratch(vm))))
 		pte |= XE_PTE_NULL;
 
 	return pte;

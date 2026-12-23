@@ -660,4 +660,21 @@ static inline bool xe_bo_is_mem_type(struct xe_bo *bo, u32 mem_type)
 	xe_bo_assert_held(bo);
 	return bo->ttm.resource->mem_type == mem_type;
 }
+
+/**
+ * xe_bo_is_no_dma() - Whether the bo has no pages to map into a VM
+ * @bo: The bo to check, may be NULL.
+ *
+ * A purged bo has no backing store. A bo in XE_PL_SYSTEM has no sg table:
+ * binding a VMA that isn't WILLNEED, such as a remap remnant of a DONTNEED
+ * VMA, or faulting it in on a scratch VM doesn't validate the bo, so it may
+ * still be where the shrinker or an eviction left it.
+ *
+ * Context: Caller must hold the bo's dma-resv lock
+ * Return: true if @bo is non-NULL and has no pages to map, false otherwise.
+ */
+static inline bool xe_bo_is_no_dma(struct xe_bo *bo)
+{
+	return bo && (xe_bo_is_purged(bo) || xe_bo_is_mem_type(bo, XE_PL_SYSTEM));
+}
 #endif
