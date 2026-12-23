@@ -82,6 +82,12 @@ static netdev_tx_t vxcan_xmit(struct sk_buff *oskb, struct net_device *dev)
 	/* start with new CAN skb UID in the other namespace */
 	csx->can_skb_uid = 0;
 
+	/* an ifindex is only valid in its own namespace: in another
+	 * namespace the peer becomes the incoming interface
+	 */
+	if (!net_eq(dev_net(dev), dev_net(peer)))
+		csx->can_iif = peer->ifindex;
+
 	skb->pkt_type   = PACKET_BROADCAST;
 	skb->dev        = peer;
 	skb->ip_summed  = CHECKSUM_UNNECESSARY;
