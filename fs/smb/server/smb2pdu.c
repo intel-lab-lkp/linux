@@ -11449,7 +11449,9 @@ int smb2_lock(struct ksmbd_work *work)
 			if (cmp_lock->start <= lock_start &&
 			    cmp_lock->end >= lock_end) {
 				if (cmp_lock->fl->c.flc_type != F_UNLCK &&
-				    flock->c.flc_type != F_UNLCK) {
+				    flock->c.flc_type != F_UNLCK &&
+				    (cmp_lock->fl->c.flc_type == F_WRLCK ||
+				     flock->c.flc_type == F_WRLCK)) {
 					pr_err("conflict two locks in one request\n");
 					err = -EINVAL;
 					locks_free_lock(flock);
