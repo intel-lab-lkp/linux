@@ -55,6 +55,10 @@ static void kvm_ptp_get_time(struct kvm_vcpu *vcpu, u64 *val)
 		return;
 	}
 
+	if (is_pvm_mode())
+		cycles = systime_snapshot.cycles -
+			 READ_ONCE(vcpu->kvm->arch.pvm_timer_offset);
+
 	/*
 	 * This relies on the top bit of val[0] never being set for
 	 * valid values of system time, because that is *really* far
