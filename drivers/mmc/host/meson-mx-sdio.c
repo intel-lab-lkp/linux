@@ -119,6 +119,7 @@ struct meson_mx_mmc_host {
 
 	struct mmc_request		*mrq;
 	struct mmc_command		*cmd;
+	struct mmc_command		*irq_cmd;
 	int				error;
 };
 
@@ -147,8 +148,6 @@ static void meson_mx_mmc_start_cmd(struct mmc_host *mmc,
 	unsigned int pack_size;
 	unsigned long irqflags, timeout;
 	u32 send = 0, ext = 0;
-
-	host->cmd = cmd;
 
 	if (cmd->busy_timeout)
 		timeout = msecs_to_jiffies(cmd->busy_timeout);
@@ -202,6 +201,7 @@ static void meson_mx_mmc_start_cmd(struct mmc_host *mmc,
 			   (0x40 | cmd->opcode));
 
 	spin_lock_irqsave(&host->irq_lock, irqflags);
+	host->cmd = cmd;
 
 	regmap_update_bits(host->regmap, MESON_MX_SDIO_MULT,
 			   MESON_MX_SDIO_MULT_PORT_SEL_MASK | BIT(31),
@@ -219,23 +219,22 @@ static void meson_mx_mmc_start_cmd(struct mmc_host *mmc,
 	regmap_write(host->regmap, MESON_MX_SDIO_ARGU, cmd->arg);
 	regmap_write(host->regmap, MESON_MX_SDIO_EXT, ext);
 	regmap_write(host->regmap, MESON_MX_SDIO_SEND, send);
+	mod_timer(&host->cmd_timeout, jiffies + timeout);
 
 	spin_unlock_irqrestore(&host->irq_lock, irqflags);
-
-	mod_timer(&host->cmd_timeout, jiffies + timeout);
 }
 
-static void meson_mx_mmc_request_done(struct meson_mx_mmc_host *host)
+static void meson_mx_mmc_request_done(struct meson_mx_mmc_host *host,
+				      struct mmc_command *cmd)
 {
 	struct mmc_request *mrq;
 
 	mrq = host->mrq;
 
-	if (host->cmd->error)
+	if (cmd->error)
 		meson_mx_mmc_soft_reset(host);
 
 	host->mrq = NULL;
-	host->cmd = NULL;
 
 	mmc_request_done(host->mmc, mrq);
 }
@@ -371,19 +370,20 @@ static void meson_mx_mmc_read_response(struct mmc_host *mmc,
 	}
 }
 
-static irqreturn_t meson_mx_mmc_process_cmd_irq(struct meson_mx_mmc_host *host,
-						u32 irqs, u32 send)
+/* Claim the command for either IRQ processing or timeout handling. */
+static struct mmc_command *meson_mx_mmc_take_cmd(struct meson_mx_mmc_host *host)
 {
 	struct mmc_command *cmd = host->cmd;
 
-	/*
-	 * NOTE: even though it shouldn't happen we sometimes get command
-	 * interrupts twice (at least this is what it looks like). Ideally
-	 * we find out why this happens and warn here as soon as it occurs.
-	 */
-	if (!cmd)
-		return IRQ_HANDLED;
+	lockdep_assert_held(&host->irq_lock);
+	host->cmd = NULL;
 
+	return cmd;
+}
+
+static void meson_mx_mmc_process_cmd_irq(struct meson_mx_mmc_host *host,
+					 struct mmc_command *cmd, u32 irqs, u32 send)
+{
 	cmd->error = 0;
 	meson_mx_mmc_read_response(host->mmc, cmd);
 
@@ -396,40 +396,46 @@ static irqreturn_t meson_mx_mmc_process_cmd_irq(struct meson_mx_mmc_host *host,
 		      (send & MESON_MX_SDIO_SEND_RESP_WITHOUT_CRC7)))
 			cmd->error = -EILSEQ;
 	}
-
-	return IRQ_WAKE_THREAD;
 }
 
 static irqreturn_t meson_mx_mmc_irq(int irq, void *data)
 {
-	struct meson_mx_mmc_host *host = (void *) data;
+	struct meson_mx_mmc_host *host = data;
+	struct mmc_command *cmd = NULL;
 	u32 irqs, send;
-	irqreturn_t ret;
 
 	spin_lock(&host->irq_lock);
 
 	regmap_read(host->regmap, MESON_MX_SDIO_IRQS, &irqs);
 	regmap_read(host->regmap, MESON_MX_SDIO_SEND, &send);
 
-	if (irqs & MESON_MX_SDIO_IRQS_CMD_INT)
-		ret = meson_mx_mmc_process_cmd_irq(host, irqs, send);
-	else
-		ret = IRQ_HANDLED;
+	if (irqs & MESON_MX_SDIO_IRQS_CMD_INT) {
+		cmd = meson_mx_mmc_take_cmd(host);
+		if (cmd) {
+			meson_mx_mmc_process_cmd_irq(host, cmd, irqs, send);
+			host->irq_cmd = cmd;
+		}
+	}
 
-	/* finally ACK all pending interrupts */
+	/* ACK pending interrupts even for a duplicate command interrupt. */
 	regmap_write(host->regmap, MESON_MX_SDIO_IRQS, irqs);
-
 	spin_unlock(&host->irq_lock);
 
-	return ret;
+	return cmd ? IRQ_WAKE_THREAD : IRQ_HANDLED;
 }
 
-static irqreturn_t meson_mx_mmc_irq_thread(int irq, void *irq_data)
+static irqreturn_t meson_mx_mmc_irq_thread(int irq, void *data)
 {
-	struct meson_mx_mmc_host *host = (void *) irq_data;
-	struct mmc_command *cmd = host->cmd, *next_cmd;
+	struct meson_mx_mmc_host *host = data;
+	struct mmc_command *cmd, *next_cmd;
+	unsigned long flags;
 
-	if (WARN_ON(!cmd))
+	spin_lock_irqsave(&host->irq_lock, flags);
+	cmd = host->irq_cmd;
+	host->irq_cmd = NULL;
+	spin_unlock_irqrestore(&host->irq_lock, flags);
+
+	if (!cmd)
 		return IRQ_HANDLED;
 
 	timer_delete_sync(&host->cmd_timeout);
@@ -445,7 +451,7 @@ static irqreturn_t meson_mx_mmc_irq_thread(int irq, void *irq_data)
 	if (next_cmd)
 		meson_mx_mmc_start_cmd(host->mmc, next_cmd);
 	else
-		meson_mx_mmc_request_done(host);
+		meson_mx_mmc_request_done(host, cmd);
 
 	return IRQ_HANDLED;
 }
@@ -454,34 +460,30 @@ static void meson_mx_mmc_timeout(struct timer_list *t)
 {
 	struct meson_mx_mmc_host *host = timer_container_of(host, t,
 							    cmd_timeout);
+	struct mmc_command *cmd;
 	unsigned long irqflags;
 	u32 irqs, argu;
 
 	spin_lock_irqsave(&host->irq_lock, irqflags);
+	cmd = meson_mx_mmc_take_cmd(host);
+	if (!cmd) {
+		spin_unlock_irqrestore(&host->irq_lock, irqflags);
+		return;
+	}
 
-	/* disable the CMD interrupt */
 	regmap_clear_bits(host->regmap, MESON_MX_SDIO_IRQC,
 			  MESON_MX_SDIO_IRQC_ARC_CMD_INT_EN);
-
-	spin_unlock_irqrestore(&host->irq_lock, irqflags);
-
-	/*
-	 * skip the timeout handling if the interrupt handler already processed
-	 * the command.
-	 */
-	if (!host->cmd)
-		return;
-
 	regmap_read(host->regmap, MESON_MX_SDIO_IRQS, &irqs);
 	regmap_read(host->regmap, MESON_MX_SDIO_ARGU, &argu);
+	spin_unlock_irqrestore(&host->irq_lock, irqflags);
 
 	dev_dbg(mmc_dev(host->mmc),
 		"Timeout on CMD%u (IRQS = 0x%08x, ARGU = 0x%08x)\n",
-		host->cmd->opcode, irqs, argu);
+		cmd->opcode, irqs, argu);
 
-	host->cmd->error = -ETIMEDOUT;
+	cmd->error = -ETIMEDOUT;
 
-	meson_mx_mmc_request_done(host);
+	meson_mx_mmc_request_done(host, cmd);
 }
 
 static struct mmc_host_ops meson_mx_mmc_ops = {
