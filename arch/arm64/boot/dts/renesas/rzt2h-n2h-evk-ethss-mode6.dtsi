@@ -11,6 +11,10 @@
 #include <dt-bindings/net/renesas,r9a09g077-pcs-miic.h>
 #include <dt-bindings/pinctrl/renesas,r9a09g077-pinctrl.h>
 
+#define ETHSS_MODE	6
+#include "rzt2h-n2h-evk-ethsw.dtsi"
+#undef ETHSS_MODE
+
 / {
 	aliases {
 		ethernet3 = &gmac1;

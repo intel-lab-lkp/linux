@@ -1,0 +1,260 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+/*
+ * RZ/T2H and RZ/N2H EVK Ethernet switch configuration.
+ *
+ * Port | Pins (function)             | RZ/T2H          | RZ/N2H
+ * -----|-----------------------------|-----------------|-----------------
+ * ETH0 | P20_0-P21_3, P22_1-P22_4    | -               | -
+ *      | (MII data/control)          |                 |
+ *      | P21_4/P21_5 (ETHSW MDC/MDIO)| -               | -
+ *      | P21_6 (ETHSW_PHYLINK0),     | -               | -
+ *      | P21_7 (REFCLK), P22_0 (IRQ) |                 |
+ *      | P11_0 (PHY0/1 reset)        | SW6[4,5]:       | DSW12[3,4]:
+ *      |                             | OFF/ON (1)      | OFF/ON
+ *      | VCC1833_0 3.3 V (MII)       | CN37: 2-3       | JP6: 2-3
+ * -----|-----------------------------|-----------------|-----------------
+ * ETH1 | P24_5-P26_0 (MII data/ctrl) | -               | -
+ *      | P26_6 (ETH1_TXER)           | -               | DSW21[1,2,3]:
+ *      |                             |                 | ON/OFF/ON (2)
+ *      | P26_7 (ETH1_RXER)           | -               | DSW13[1,2]:
+ *      |                             |                 | ON/OFF
+ *      | P27_0 (ETH1_CRS)            | SW4[1,2]:       | DSW13[3,4]:
+ *      |                             | ON/OFF          | ON/OFF
+ *      | P27_1 (ETH1_COL)            | SW4[3,4]:       | DSW13[5,6]:
+ *      |                             | ON/OFF          | ON/OFF
+ *      | P21_4/P21_5 (ETHSW MDC/MDIO)| -               | -
+ *      | P26_3 (ETHSW_PHYLINK1),     | -               | -
+ *      | P26_4 (REFCLK), P26_5 (IRQ) |                 |
+ *      | P11_0 (PHY0/1 reset)        | SW6[4,5]:       | DSW12[3,4]:
+ *      |                             | OFF/ON (1)      | OFF/ON
+ *      | VCC1833_1 3.3 V (MII)       | CN38: 2-3       | JP7: 2-3
+ * -----|-----------------------------|-----------------|-----------------
+ * ETH2 | P29_1-P30_4 (RGMII data)    | SW2[7]: ON      | DSW5[7]: ON
+ *      | P31_0 (REFCLK)              | -               | -
+ *      | P31_1 (IRQ13, T2H)          | -               |
+ *      | P13_7 (IRQ14, N2H)          |                 | DSW13[7,8]:
+ *      |                             |                 | OFF/ON
+ *      | VCC1833_2 1.8 V (RGMII)     | CN39: 1-2       | JP8: 1-2
+ *      |                             |                 |
+ *      | ETH2 on switch port 2 (modes 0, 2 and 5):
+ *      | P21_4/P21_5 (ETHSW MDC/MDIO)| SW2[6]: ON      | DSW5[6]: ON
+ *      | VCC_ETH2_MDIO = VCC1833_0   | CN9: 1-2        | JP35: 1-2
+ *      | P30_7 (ETHSW_PHYLINK2)      | -               | DSW5[7]: ON
+ *      | P11_0 (PHY2 reset)          | SW6[1,2,3]:     | DSW8[1,2]:
+ *      |                             | OFF/OFF/ON,     | OFF/ON,
+ *      |                             | SW6[4,5]:       | DSW12[3,4]:
+ *      |                             | OFF/ON          | OFF/ON
+ *      |                             |                 |
+ *      | ETH2 on GMAC2 (modes 1, 6 and 7):
+ *      | P30_5/P30_6 (GMAC2 MDC/MDIO)| SW2[6]: OFF     | DSW5[6]: OFF
+ *      | VCC_ETH2_MDIO = VCC1833_2   | CN9: 2-3        | JP35: 2-3
+ *      | P17_5 (PHY2 reset, T2H)     | SW6[1,2,3]:     |
+ *      |                             | OFF/ON/OFF      |
+ *      | P03_1 (PHY2 reset, N2H)     |                 | DSW8[1,2]:
+ *      |                             |                 | ON/OFF,
+ *      |                             |                 | DSW12[7,8]:
+ *      |                             |                 | OFF/ON
+ * -----|-----------------------------|-----------------|-----------------
+ * ETH3 | P33_2-P33_7, P34_0-P34_5    | SW2[8]: ON      | DSW5[8]: ON
+ * GMAC1| (RGMII data)                |                 |
+ *      | P34_6 (REFCLK)              | -               | DSW5[8]: ON
+ *      | P26_1/P26_2 (GMAC1 MDC/MDIO)| -               | -
+ *      | P27_2 (IRQ3, T2H)           | -               |
+ *      | P17_3 (IRQ15, N2H)          |                 | -
+ *      | P32_3 (PHY3 reset, T2H)     | -               |
+ *      | P03_2 (PHY3 reset, N2H)     |                 | DSW12[5,6]:
+ *      |                             |                 | OFF/ON
+ *      | VCC1833_3 1.8 V (RGMII)     | CN40: 1-2       | JP9: 1-2
+ *
+ * (1) Tables 7-25/7-26 also list SW6[2,3]: OFF/ON, which joins the PHY2
+ *     reset to P11_0. That is only needed when ETH2 is a switch port;
+ *     otherwise PHY2 uses its own reset (P17_5, SW6[1,2,3]: OFF/ON/OFF).
+ * (2) This also routes P34_4 (ETH3_RXD3) to the BSC1 header (CN42),
+ *     which must be left unused.
+ *
+ * ETH3 is not a switch port; GMAC1 drives it in all switch modes.
+ *
+ * Copyright (C) 2026 Renesas Electronics Corp.
+ */
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/net/mscc-phy-vsc8531.h>
+#include <dt-bindings/pinctrl/renesas,r9a09g077-pinctrl.h>
+
+#define ETHSS_SW_PORT0	(ETHSS_MODE == 0 || ETHSS_MODE == 4 || \
+			 ETHSS_MODE == 5 || ETHSS_MODE == 6)
+#define ETHSS_SW_PORT1	(ETHSS_MODE == 0 || ETHSS_MODE == 6)
+#define ETHSS_SW_PORT2	(ETHSS_MODE == 0 || ETHSS_MODE == 2 || ETHSS_MODE == 5)
+
+&{/} {
+	aliases {
+#if ETHSS_SW_PORT0
+		ethernet0 = "/soc/switch@80120000/ethernet-ports/port@0";
+#endif
+#if ETHSS_SW_PORT1
+		ethernet1 = "/soc/switch@80120000/ethernet-ports/port@1";
+#endif
+#if ETHSS_SW_PORT2
+		ethernet2 = "/soc/switch@80120000/ethernet-ports/port@2";
+#endif
+	};
+};
+
+&ethsw {
+	pinctrl-0 = <&ethsw_mdio_pins
+#if ETHSS_SW_PORT0
+		     &gmac0_pins &ethsw0_pins
+#endif
+#if ETHSS_SW_PORT1
+		     &gmac1_eth1_pins &ethsw1_pins
+#endif
+#if ETHSS_SW_PORT2
+		     &gmac2_pins &ethsw2_pins
+#endif
+		     >;
+	pinctrl-names = "default";
+	dsa,member = <0 0>;
+	status = "okay";
+
+	mdio {
+		clock-frequency = <2500000>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		reset-gpios = <&pinctrl RZT2H_GPIO(11, 0) GPIO_ACTIVE_LOW>;
+		reset-delay-us = <2000>;
+		reset-post-delay-us = <15000>;
+
+#if ETHSS_SW_PORT0
+		ethsw0phy0: ethernet-phy@0 {
+			compatible = "ethernet-phy-id0007.0772", "ethernet-phy-ieee802.3-c22";
+			reg = <0>;
+			interrupts-extended = <&icu 27 IRQ_TYPE_EDGE_FALLING>; /* IRQ11 */
+			vsc8531,led-0-mode = <VSC8531_LINK_100_ACTIVITY>;
+			/*
+			 * LED1 also drives ETHSW_PHYLINK0. Keep it on so
+			 * activity does not appear as a link drop.
+			 */
+			vsc8531,led-1-mode = <VSC8531_FORCE_LED_ON>;
+		};
+#endif
+
+#if ETHSS_SW_PORT1
+		ethsw0phy1: ethernet-phy@1 {
+			compatible = "ethernet-phy-id0007.0772", "ethernet-phy-ieee802.3-c22";
+			reg = <1>;
+			interrupts-extended = <&icu 28 IRQ_TYPE_EDGE_FALLING>; /* IRQ12 */
+			vsc8531,led-0-mode = <VSC8531_LINK_100_ACTIVITY>;
+			/* LED1 also drives ETHSW_PHYLINK1. */
+			vsc8531,led-1-mode = <VSC8531_FORCE_LED_ON>;
+		};
+#endif
+
+#if ETHSS_SW_PORT2
+		ethsw0phy2: ethernet-phy@2 {
+			compatible = "ethernet-phy-id0007.0772", "ethernet-phy-ieee802.3-c22";
+			reg = <2>;
+			interrupts-extended = <&icu ETHSS_PHY2_IRQ IRQ_TYPE_EDGE_FALLING>;
+			vsc8531,led-0-mode = <VSC8531_ACTIVITY>;
+			/* LED1 also drives ETHSW_PHYLINK2. */
+			vsc8531,led-1-mode = <VSC8531_FORCE_LED_ON>;
+		};
+#endif
+	};
+};
+
+&gmac0 {
+	phy-mode = "gmii";
+	status = "okay";
+
+	fixed-link {
+		speed = <1000>;
+		full-duplex;
+	};
+};
+
+&mdio0 {
+	status = "disabled";
+};
+
+&pinctrl {
+	ethsw_mdio_pins: ethsw-mdio-pins {
+		pinmux = <RZT2H_PORT_PINMUX(21, 4, 0x11)>, /* ETHSW_MDC */
+			 <RZT2H_PORT_PINMUX(21, 5, 0x11)>; /* ETHSW_MDIO */
+		drive-strength-microamp = <5000>;
+		slew-rate = <0>;
+		input-schmitt-disable;
+	};
+
+#if ETHSS_SW_PORT0
+	ethsw0_pins: ethsw0-group {
+		phylink-pins {
+			pinmux = <RZT2H_PORT_PINMUX(21, 6, 0x11)>; /* ETHSW_PHYLINK0 */
+		};
+	};
+#endif
+
+#if ETHSS_SW_PORT1
+	ethsw1_pins: ethsw1-group {
+		phylink-pins {
+			pinmux = <RZT2H_PORT_PINMUX(26, 3, 0x11)>; /* ETHSW_PHYLINK1 */
+		};
+	};
+#endif
+
+#if ETHSS_SW_PORT2
+	ethsw2_pins: ethsw2-group {
+		phylink-pins {
+			pinmux = <RZT2H_PORT_PINMUX(30, 7, 0x11)>; /* ETHSW_PHYLINK2 */
+		};
+	};
+#endif
+};
+
+#if ETHSS_SW_PORT0
+&mii_conv0 {
+	renesas,miic-phy-link-active-low;
+};
+
+&switch_port0 {
+	label = "lan0";
+	phy-mode = "mii";
+	phy-handle = <&ethsw0phy0>;
+	status = "okay";
+};
+#endif
+
+#if ETHSS_SW_PORT1
+&mii_conv1 {
+	renesas,miic-phy-link-active-low;
+};
+
+&switch_port1 {
+	label = "lan1";
+	phy-mode = "mii";
+	phy-handle = <&ethsw0phy1>;
+	status = "okay";
+};
+#endif
+
+#if ETHSS_SW_PORT2
+&mii_conv2 {
+	renesas,miic-phy-link-active-low;
+};
+
+&switch_port2 {
+	label = "lan2";
+	phy-mode = "rgmii-id";
+	phy-handle = <&ethsw0phy2>;
+	status = "okay";
+};
+#endif
+
+&switch_port3 {
+	phy-mode = "gmii";
+	status = "okay";
+};
+
+#undef ETHSS_SW_PORT0
+#undef ETHSS_SW_PORT1
+#undef ETHSS_SW_PORT2
