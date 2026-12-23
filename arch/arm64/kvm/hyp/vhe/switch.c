@@ -719,6 +719,7 @@ void __noreturn hyp_panic(void)
 
 	__hyp_call_panic(spsr, elr, par);
 }
+NOKPROBE_SYMBOL(hyp_panic);
 
 asmlinkage void kvm_unexpected_el2_exception(void)
 {
