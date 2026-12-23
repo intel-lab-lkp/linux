@@ -2168,6 +2168,10 @@ static int snd_pcm_pre_drain_init(struct snd_pcm_substream *substream,
 	case SNDRV_PCM_STATE_DISCONNECTED:
 	case SNDRV_PCM_STATE_SUSPENDED:
 		return -EBADFD;
+	case SNDRV_PCM_STATE_PREPARED:
+		if (atomic_read(&runtime->buffer_accessing) < 0)
+			return -EBADFD; /* during hw_params, hw_free or prepare */
+		break;
 	}
 	runtime->trigger_master = substream;
 	return 0;
