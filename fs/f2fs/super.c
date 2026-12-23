@@ -3598,27 +3598,39 @@ static int f2fs_quota_on(struct super_block *sb, int type, int format_id,
 
 	inode = d_inode(path->dentry);
 
+	/*
+	 * Deny write access before flushing dirty pages and toggling
+	 * S_NOQUOTA so concurrent writers cannot dirty the quota file
+	 * across the transition and corrupt F2FS_DIRTY_QDATA.
+	 */
+	if (!atomic_dec_unless_positive(&inode->i_writecount)) {
+		err = -ETXTBSY;
+		goto out;
+	}
+
 	err = f2fs_quota_convert_inline(inode);
 	if (err)
-		goto out;
+		goto out_allow;
 
 	err = filemap_fdatawrite(inode->i_mapping);
 	if (err)
-		goto out;
+		goto out_allow;
 
 	err = filemap_fdatawait(inode->i_mapping);
 	if (err)
-		goto out;
+		goto out_allow;
 
 	err = dquot_quota_on(sb, type, format_id, path);
 	if (err)
-		goto out;
+		goto out_allow;
 
 	inode_lock(inode);
 	F2FS_I(inode)->i_flags |= F2FS_QUOTA_DEFAULT_FL;
 	f2fs_set_inode_flags(inode);
 	inode_unlock(inode);
 	f2fs_mark_inode_dirty_sync(inode, false);
+out_allow:
+	atomic_inc(&inode->i_writecount);
 out:
 	F2FS_SB(sb)->umount_lock_holder = NULL;
 	return err;
