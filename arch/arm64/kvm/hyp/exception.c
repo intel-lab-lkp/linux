@@ -320,6 +320,10 @@ static void kvm_inject_exception(struct kvm_vcpu *vcpu)
 			enter_exception64(vcpu, PSR_MODE_EL1h, except_type_sync);
 			break;
 
+		case unpack_vcpu_flag(EXCEPT_AA64_EL1_IRQ):
+			enter_exception64(vcpu, PSR_MODE_EL1h, except_type_irq);
+			break;
+
 		case unpack_vcpu_flag(EXCEPT_AA64_EL1_SERR):
 			enter_exception64(vcpu, PSR_MODE_EL1h, except_type_serror);
 			break;
@@ -338,7 +342,7 @@ static void kvm_inject_exception(struct kvm_vcpu *vcpu)
 
 		default:
 			/*
-			 * Only EL1_{SYNC,SERR} and EL2_{SYNC,IRQ,SERR} makes
+			 * Only EL1_{SYNC,IRQ,SERR} and EL2_{SYNC,IRQ,SERR} make
 			 * sense so far. Everything else gets silently
 			 * ignored.
 			 */
