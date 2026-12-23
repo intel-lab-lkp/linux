@@ -1225,8 +1225,15 @@ int ath11k_dp_tx_htt_monitor_mode_ring_config(struct ath11k *ar, bool reset)
 						       HAL_RXDMA_MONITOR_BUF,
 						       DP_RXDMA_REFILL_RING_SIZE,
 						       &tlv_filter);
-	} else if (!reset) {
-		/* set in monitor mode only */
+	} else {
+		if (reset) {
+			/* Back to what a station or an AP receives */
+			tlv_filter.rx_filter = HTT_RX_FILTER_TLV_FLAGS_DATA_BUF_RING;
+			tlv_filter.pkt_filter_flags2 =
+				HTT_RX_FP_CTRL_PKT_FILTER_TLV_FLAGS2_BAR;
+			tlv_filter.pkt_filter_flags3 = HTT_RX_FP_DATA_FILTER_FLASG3;
+		}
+
 		for (i = 0; i < ab->hw_params.num_rxdma_per_pdev; i++) {
 			ring_id = dp->rx_mac_buf_ring[i].ring_id;
 			ret = ath11k_dp_tx_htt_rx_filter_setup(ar->ab, ring_id,
