@@ -112,9 +112,12 @@ void j1939_ecu_unmap_all(struct j1939_priv *priv)
 	int i;
 
 	write_lock_bh(&priv->lock);
-	for (i = 0; i < ARRAY_SIZE(priv->ents); i++)
-		if (priv->ents[i].ecu)
+	for (i = 0; i < ARRAY_SIZE(priv->ents); i++) {
+		if (priv->ents[i].ecu) {
+			j1939_ecu_timer_cancel(priv->ents[i].ecu);
 			j1939_ecu_unmap_locked(priv->ents[i].ecu);
+		}
+	}
 	write_unlock_bh(&priv->lock);
 }
 
