@@ -19,7 +19,7 @@
 #include <linux/slab.h>
 #include <linux/clk.h>
 #include <linux/fb.h>
-#include <linux/io.h>
+#include <linux/regmap.h>
 
 #include <linux/platform_data/video-ep93xx.h>
 
@@ -109,8 +109,7 @@
 struct ep93xx_fbi {
 	struct ep93xxfb_mach_info	*mach_info;
 	struct clk			*clk;
-	struct resource			*res;
-	void __iomem			*mmio_base;
+	struct regmap			*regmap;
 	unsigned int			pseudo_palette[256];
 };
 
@@ -122,13 +121,16 @@ MODULE_PARM_DESC(check_screenpage_bug,
 static inline unsigned int ep93xxfb_readl(struct ep93xx_fbi *fbi,
 					  unsigned int off)
 {
-	return __raw_readl(fbi->mmio_base + off);
+	unsigned int val = 0;
+
+	regmap_read(fbi->regmap, off, &val);
+	return val;
 }
 
 static inline void ep93xxfb_writel(struct ep93xx_fbi *fbi,
 				   unsigned int val, unsigned int off)
 {
-	__raw_writel(val, fbi->mmio_base + off);
+	regmap_write(fbi->regmap, off, val);
 }
 
 /*
@@ -464,12 +466,19 @@ static int ep93xxfb_probe(struct platform_device *pdev)
 	struct ep93xxfb_mach_info *mach_info = dev_get_platdata(&pdev->dev);
 	struct fb_info *info;
 	struct ep93xx_fbi *fbi;
-	struct resource *res;
+	struct regmap *regmap;
 	char *video_mode;
 	int err;
 
+	if (!mach_info && pdev->dev.parent)
+		mach_info = dev_get_platdata(pdev->dev.parent);
+
 	if (!mach_info)
 		return -EINVAL;
+
+	regmap = dev_get_regmap(pdev->dev.parent, NULL);
+	if (!regmap)
+		return -ENODEV;
 
 	info = framebuffer_alloc(sizeof(struct ep93xx_fbi), &pdev->dev);
 	if (!info)
@@ -478,6 +487,7 @@ static int ep93xxfb_probe(struct platform_device *pdev)
 	platform_set_drvdata(pdev, info);
 	fbi = info->par;
 	fbi->mach_info = mach_info;
+	fbi->regmap = regmap;
 
 	err = fb_alloc_cmap(&info->cmap, 256, 0);
 	if (err)
@@ -486,29 +496,6 @@ static int ep93xxfb_probe(struct platform_device *pdev)
 	err = ep93xxfb_alloc_videomem(info);
 	if (err)
 		goto failed_videomem;
-
-	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
-	if (!res) {
-		err = -ENXIO;
-		goto failed_resource;
-	}
-
-	/*
-	 * FIXME - We don't do a request_mem_region here because we are
-	 * sharing the register space with the backlight driver (see
-	 * drivers/video/backlight/ep93xx_bl.c) and doing so will cause
-	 * the second loaded driver to return -EBUSY.
-	 *
-	 * NOTE: No locking is required; the backlight does not touch
-	 * any of the framebuffer registers.
-	 */
-	fbi->res = res;
-	fbi->mmio_base = devm_ioremap(&pdev->dev, res->start,
-				      resource_size(res));
-	if (!fbi->mmio_base) {
-		err = -ENXIO;
-		goto failed_resource;
-	}
 
 	strcpy(info->fix.id, pdev->name);
 	info->fbops		= &ep93xxfb_ops;
@@ -569,7 +556,7 @@ failed_resource:
 failed_videomem:
 	fb_dealloc_cmap(&info->cmap);
 failed_cmap:
-	kfree(info);
+	framebuffer_release(info);
 
 	return err;
 }

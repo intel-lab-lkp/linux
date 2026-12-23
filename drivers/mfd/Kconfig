@@ -6,6 +6,17 @@
 if HAS_IOMEM
 menu "Multifunction device drivers"
 
+config MFD_EP93XX
+	tristate "Cirrus Logic EP93xx Display MFD support"
+	depends on ARCH_EP93XX || COMPILE_TEST
+	select MFD_CORE
+	select REGMAP_MMIO
+	help
+	  Say yes here to enable support for the Cirrus Logic EP93xx
+	  shared display and backlight Multi-Function Device core.
+	  This driver claims the shared MMIO register space and registers
+	  the ep93xx-fb and ep93xx-bl child platform devices.
+
 config MFD_CORE
 	tristate
 	select IRQ_DOMAIN
