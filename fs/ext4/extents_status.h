@@ -75,13 +75,16 @@ struct ext4_es_tree {
 };
 
 struct ext4_es_stats {
-	unsigned long es_stats_shrunk;
 	struct percpu_counter es_stats_cache_hits;
 	struct percpu_counter es_stats_cache_misses;
-	u64 es_stats_scan_time;
-	u64 es_stats_max_scan_time;
 	struct percpu_counter es_stats_all_cnt;
 	struct percpu_counter es_stats_shk_cnt;
+
+	/* Shrinker runtime stats isolated from counter cachelines */
+	spinlock_t es_stats_lock ____cacheline_aligned_in_smp;
+	u64 es_stats_scan_time;
+	u64 es_stats_max_scan_time;
+	unsigned long es_stats_shrunk;
 };
 
 /*

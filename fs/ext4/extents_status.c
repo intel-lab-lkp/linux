@@ -1765,18 +1765,25 @@ out:
 	*nr_scanned = orig_nr_to_scan - nr_to_scan;
 
 	scan_time = ktime_to_ns(ktime_sub(ktime_get(), start_time));
-	if (likely(es_stats->es_stats_scan_time))
-		es_stats->es_stats_scan_time = (scan_time +
-				es_stats->es_stats_scan_time*3) / 4;
-	else
-		es_stats->es_stats_scan_time = scan_time;
-	if (scan_time > es_stats->es_stats_max_scan_time)
-		es_stats->es_stats_max_scan_time = scan_time;
-	if (likely(es_stats->es_stats_shrunk))
-		es_stats->es_stats_shrunk = (nr_shrunk +
-				es_stats->es_stats_shrunk*3) / 4;
-	else
-		es_stats->es_stats_shrunk = nr_shrunk;
+	if ((*nr_scanned > 0 ||
+	     scan_time > READ_ONCE(es_stats->es_stats_max_scan_time)) &&
+	    spin_trylock(&es_stats->es_stats_lock)) {
+		if (*nr_scanned > 0) {
+			if (likely(es_stats->es_stats_scan_time))
+				es_stats->es_stats_scan_time = (scan_time +
+					es_stats->es_stats_scan_time * 3) / 4;
+			else
+				es_stats->es_stats_scan_time = scan_time;
+			if (likely(es_stats->es_stats_shrunk))
+				es_stats->es_stats_shrunk = (nr_shrunk +
+					es_stats->es_stats_shrunk * 3) / 4;
+			else
+				es_stats->es_stats_shrunk = nr_shrunk;
+		}
+		if (scan_time > es_stats->es_stats_max_scan_time)
+			WRITE_ONCE(es_stats->es_stats_max_scan_time, scan_time);
+		spin_unlock(&es_stats->es_stats_lock);
+	}
 
 	trace_ext4_es_shrink(sbi->s_sb, nr_shrunk, scan_time,
 			     nr_skipped, retried);
@@ -1840,7 +1847,8 @@ int ext4_seq_es_shrinker_info_show(struct seq_file *seq, void *v)
 	struct ext4_inode_info *ei;
 	unsigned int inode_cnt = 0;
 	unsigned int max_all_nr = 0, max_shk_nr = 0;
-	u64 max_ino = 0;
+	unsigned long shrunk;
+	u64 max_ino = 0, scan_time, max_scan_time;
 
 	if (v != SEQ_START_TOKEN)
 		return 0;
@@ -1861,6 +1869,12 @@ int ext4_seq_es_shrinker_info_show(struct seq_file *seq, void *v)
 	}
 	spin_unlock(&sbi->s_es_lock);
 
+	spin_lock(&es_stats->es_stats_lock);
+	scan_time = es_stats->es_stats_scan_time;
+	max_scan_time = es_stats->es_stats_max_scan_time;
+	shrunk = es_stats->es_stats_shrunk;
+	spin_unlock(&es_stats->es_stats_lock);
+
 	seq_printf(seq, "stats:\n  %lld objects\n  %lld reclaimable objects\n",
 		   percpu_counter_sum_positive(&es_stats->es_stats_all_cnt),
 		   percpu_counter_sum_positive(&es_stats->es_stats_shk_cnt));
@@ -1871,14 +1885,14 @@ int ext4_seq_es_shrinker_info_show(struct seq_file *seq, void *v)
 		seq_printf(seq, "  %d inodes on list\n", inode_cnt);
 
 	seq_printf(seq, "average:\n  %llu us scan time\n",
-	    div_u64(es_stats->es_stats_scan_time, 1000));
-	seq_printf(seq, "  %lu shrunk objects\n", es_stats->es_stats_shrunk);
+		   div_u64(scan_time, 1000));
+	seq_printf(seq, "  %lu shrunk objects\n", shrunk);
 	if (inode_cnt)
 		seq_printf(seq,
 		    "maximum:\n  %llu inode (%u objects, %u reclaimable)\n"
 		    "  %llu us max scan time\n",
 		    max_ino, max_all_nr, max_shk_nr,
-		    div_u64(es_stats->es_stats_max_scan_time, 1000));
+		    div_u64(max_scan_time, 1000));
 
 	return 0;
 }
@@ -1892,6 +1906,7 @@ int ext4_es_register_shrinker(struct ext4_sb_info *sbi)
 	INIT_LIST_HEAD(&sbi->s_es_list);
 	sbi->s_es_nr_inode = 0;
 	spin_lock_init(&sbi->s_es_lock);
+	spin_lock_init(&sbi->s_es_stats.es_stats_lock);
 	sbi->s_es_stats.es_stats_shrunk = 0;
 	err = percpu_counter_init(&sbi->s_es_stats.es_stats_cache_hits, 0,
 				  GFP_KERNEL);
