@@ -1590,16 +1590,24 @@ static int raid10_handle_discard(struct mddev *mddev, struct bio *bio)
 	unsigned int end_disk_index;
 	unsigned int remainder;
 
-	if (test_bit(MD_RECOVERY_RESHAPE, &mddev->recovery))
+	/*
+	 * Discard is mapped with the new geometry and does not set
+	 * R10BIO_Previous, so it is unsafe while a reshape is incomplete.
+	 * Check conf->reshape_progress instead of MD_RECOVERY_RESHAPE,
+	 * since the latter is cleared once the sync thread is stopped,
+	 * for example by writing 'frozen' to sync_action, while the
+	 * reshape is not finished yet.
+	 */
+	if (conf->reshape_progress != MaxSector)
 		return -EAGAIN;
 
 	wait_barrier(conf);
 
 	/*
-	 * Check reshape again to avoid reshape happens after checking
-	 * MD_RECOVERY_RESHAPE and before wait_barrier
+	 * Check reshape again to avoid reshape starting after the first
+	 * check and before wait_barrier.
 	 */
-	if (test_bit(MD_RECOVERY_RESHAPE, &mddev->recovery))
+	if (conf->reshape_progress != MaxSector)
 		goto out;
 
 	if (geo->near_copies)
