@@ -564,7 +564,8 @@ static inline void __es_free_extent(struct extent_status *es)
 	kmem_cache_free(ext4_es_cachep, es);
 }
 
-static void ext4_es_free_extent(struct inode *inode, struct extent_status *es)
+static void __ext4_es_free_extent(struct inode *inode,
+				  struct extent_status *es, bool isolated)
 {
 	EXT4_I(inode)->i_es_all_nr--;
 	percpu_counter_dec(&EXT4_SB(inode->i_sb)->s_es_stats.es_stats_all_cnt);
@@ -572,13 +573,18 @@ static void ext4_es_free_extent(struct inode *inode, struct extent_status *es)
 	/* Decrease the shrink counter when we can reclaim the extent. */
 	if (!ext4_es_must_keep(es)) {
 		BUG_ON(EXT4_I(inode)->i_es_shk_nr == 0);
-		if (!--EXT4_I(inode)->i_es_shk_nr)
+		if (!--EXT4_I(inode)->i_es_shk_nr && !isolated)
 			ext4_es_list_del(inode);
 		percpu_counter_dec(&EXT4_SB(inode->i_sb)->
 					s_es_stats.es_stats_shk_cnt);
 	}
 
 	__es_free_extent(es);
+}
+
+static void ext4_es_free_extent(struct inode *inode, struct extent_status *es)
+{
+	__ext4_es_free_extent(inode, es, false);
 }
 
 /*
@@ -1688,17 +1694,14 @@ static int __es_shrink(struct ext4_sb_info *sbi, int nr_to_scan,
 	start_time = ktime_get();
 
 retry:
+	if (list_empty(&sbi->s_es_list))
+		goto out;
+
 	spin_lock(&sbi->s_es_lock);
 	nr_to_walk = sbi->s_es_nr_inode;
-	while (nr_to_walk-- > 0) {
-		if (list_empty(&sbi->s_es_list)) {
-			spin_unlock(&sbi->s_es_lock);
-			goto out;
-		}
+	while (nr_to_walk-- > 0 && !list_empty(&sbi->s_es_list)) {
 		ei = list_first_entry(&sbi->s_es_list, struct ext4_inode_info,
 				      i_es_list);
-		/* Move the inode to the tail */
-		list_move_tail(&ei->i_es_list, &sbi->s_es_list);
 
 		/*
 		 * Normally we try hard to avoid shrinking precached inodes,
@@ -1706,34 +1709,54 @@ retry:
 		 */
 		if (!retried && ext4_test_inode_state(&ei->vfs_inode,
 						EXT4_STATE_EXT_PRECACHED)) {
+			list_move_tail(&ei->i_es_list, &sbi->s_es_list);
 			nr_skipped++;
 			continue;
 		}
 
 		if (!write_trylock(&ei->i_es_lock)) {
+			list_move_tail(&ei->i_es_list, &sbi->s_es_list);
 			nr_skipped++;
 			continue;
 		}
 		/*
 		 * Now we hold i_es_lock which protects us from inode reclaim
-		 * freeing inode under us
+		 * freeing inode under us. Take the inode off the list so that
+		 * other shrinkers don't run into it and freeing its last
+		 * extent doesn't need s_es_lock again.
 		 */
+		list_del_init(&ei->i_es_list);
+		sbi->s_es_nr_inode--;
 		spin_unlock(&sbi->s_es_lock);
 
 		nr_shrunk += es_reclaim_extents(ei, &nr_to_scan);
-		write_unlock(&ei->i_es_lock);
-
-		if (nr_to_scan <= 0)
-			goto out;
-		spin_lock(&sbi->s_es_lock);
+		if (ei->i_es_shk_nr) {
+			/* Re-enlist under the lock needed for the next inode */
+			spin_lock(&sbi->s_es_lock);
+			list_add_tail(&ei->i_es_list, &sbi->s_es_list);
+			sbi->s_es_nr_inode++;
+			write_unlock(&ei->i_es_lock);
+			if (nr_to_scan <= 0) {
+				spin_unlock(&sbi->s_es_lock);
+				goto out;
+			}
+		} else {
+			write_unlock(&ei->i_es_lock);
+			if (nr_to_scan <= 0)
+				goto out;
+			if (nr_to_walk <= 0 || list_empty(&sbi->s_es_list))
+				goto check_retry;
+			spin_lock(&sbi->s_es_lock);
+		}
 	}
 	spin_unlock(&sbi->s_es_lock);
 
+check_retry:
 	/*
 	 * If we skipped any inodes, and we weren't able to make any
 	 * forward progress, try again to scan precached inodes.
 	 */
-	if ((nr_shrunk == 0) && nr_skipped && !retried) {
+	if (nr_shrunk == 0 && nr_to_scan > 0 && nr_skipped && !retried) {
 		retried++;
 		goto retry;
 	}
@@ -1962,7 +1985,7 @@ static int es_do_reclaim_extents(struct ext4_inode_info *ei, ext4_lblk_t end,
 		}
 
 		rb_erase(&es->rb_node, &tree->root);
-		ext4_es_free_extent(inode, es);
+		__ext4_es_free_extent(inode, es, true);
 		(*nr_shrunk)++;
 next:
 		if (!node)
