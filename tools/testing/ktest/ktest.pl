@@ -1573,7 +1573,7 @@ sub reboot {
 	# Still need to wait for the reboot to finish
 	wait_for_monitor($time, $reboot_success_line);
     }
-    if ($powercycle || $time) {
+    if ($powercycle || defined($time)) {
 	end_monitor;
     }
 }
