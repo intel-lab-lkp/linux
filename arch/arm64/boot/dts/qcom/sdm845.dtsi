@@ -2390,6 +2390,13 @@
 				    <0xe00 &apps_smmu 0x1c1e 0x0 0x1>,
 				    <0xf00 &apps_smmu 0x1c1f 0x0 0x1>;
 
+			interconnects = <&aggre1_noc MASTER_PCIE_0 QCOM_ICC_TAG_ALWAYS
+					 &mem_noc SLAVE_EBI1 QCOM_ICC_TAG_ALWAYS>,
+					<&gladiator_noc MASTER_APPSS_PROC QCOM_ICC_TAG_ALWAYS
+					 &system_noc SLAVE_PCIE_0 QCOM_ICC_TAG_ALWAYS>;
+			interconnect-names = "pcie-mem",
+					     "cpu-pcie";
+
 			resets = <&gcc GCC_PCIE_0_BCR>;
 			reset-names = "pci";
 
@@ -2518,6 +2525,13 @@
 				    <0xd00 &apps_smmu 0x1c0d 0x0 0x1>,
 				    <0xe00 &apps_smmu 0x1c0e 0x0 0x1>,
 				    <0xf00 &apps_smmu 0x1c0f 0x0 0x1>;
+
+			interconnects = <&aggre2_noc MASTER_PCIE_1 QCOM_ICC_TAG_ALWAYS
+					 &mem_noc SLAVE_EBI1 QCOM_ICC_TAG_ALWAYS>,
+					<&gladiator_noc MASTER_APPSS_PROC QCOM_ICC_TAG_ALWAYS
+					 &system_noc SLAVE_PCIE_1 QCOM_ICC_TAG_ALWAYS>;
+			interconnect-names = "pcie-mem",
+					     "cpu-pcie";
 
 			resets = <&gcc GCC_PCIE_1_BCR>;
 			reset-names = "pci";
