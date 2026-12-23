@@ -6570,35 +6570,6 @@ void ath11k_mac_drain_tx(struct ath11k *ar)
 	ath11k_mgmt_over_wmi_tx_purge(ar);
 }
 
-static int ath11k_mac_config_mon_status_default(struct ath11k *ar, bool enable)
-{
-	struct htt_rx_ring_tlv_filter tlv_filter = {};
-	struct ath11k_base *ab = ar->ab;
-	int i, ret = 0;
-	u32 ring_id;
-
-	if (enable) {
-		tlv_filter = ath11k_mac_mon_status_filter_default;
-		if (ath11k_debugfs_rx_filter(ar))
-			tlv_filter.rx_filter = ath11k_debugfs_rx_filter(ar);
-	}
-
-	for (i = 0; i < ab->hw_params.num_rxdma_per_pdev; i++) {
-		ring_id = ar->dp.rx_mon_status_refill_ring[i].refill_buf_ring.ring_id;
-		ret = ath11k_dp_tx_htt_rx_filter_setup(ar->ab, ring_id,
-						       ar->dp.mac_id + i,
-						       HAL_RXDMA_MONITOR_STATUS,
-						       DP_RX_BUFFER_SIZE,
-						       &tlv_filter);
-	}
-
-	if (enable && !ar->ab->hw_params.rxdma1_enable)
-		mod_timer(&ar->ab->mon_reap_timer, jiffies +
-			  msecs_to_jiffies(ATH11K_MON_TIMER_INTERVAL));
-
-	return ret;
-}
-
 static void ath11k_mac_wait_reconfigure(struct ath11k_base *ab)
 {
 	int recovery_start_count;
@@ -6720,7 +6691,7 @@ static int ath11k_mac_op_start(struct ieee80211_hw *hw)
 	/* Configure monitor status ring with default rx_filter to get rx status
 	 * such as rssi, rx_duration.
 	 */
-	ret = ath11k_mac_config_mon_status_default(ar, true);
+	ret = ath11k_dp_tx_htt_mon_status_ring_config(ar, true);
 	if (ret) {
 		ath11k_err(ab, "failed to configure monitor status ring with default rx_filter: (%d)\n",
 			   ret);
@@ -6764,7 +6735,7 @@ static void ath11k_mac_op_stop(struct ieee80211_hw *hw, bool suspend)
 	ath11k_mac_drain_tx(ar);
 
 	mutex_lock(&ar->conf_mutex);
-	ret = ath11k_mac_config_mon_status_default(ar, false);
+	ret = ath11k_dp_tx_htt_mon_status_ring_config(ar, false);
 	if (ret)
 		ath11k_err(ar->ab, "failed to clear rx_filter for monitor status ring: (%d)\n",
 			   ret);

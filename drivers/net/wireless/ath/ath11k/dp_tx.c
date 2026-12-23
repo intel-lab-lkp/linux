@@ -1184,6 +1184,74 @@ ath11k_dp_tx_htt_h2t_ext_stats_req(struct ath11k *ar, u8 type,
 	return 0;
 }
 
+static void ath11k_dp_tx_monitor_pkt_filter(struct htt_rx_ring_tlv_filter *filter)
+{
+	filter->pkt_filter_flags0 = HTT_RX_MON_FP_MGMT_FILTER_FLAGS0 |
+				    HTT_RX_MON_MO_MGMT_FILTER_FLAGS0;
+	filter->pkt_filter_flags1 = HTT_RX_MON_FP_MGMT_FILTER_FLAGS1 |
+				    HTT_RX_MON_MO_MGMT_FILTER_FLAGS1;
+	filter->pkt_filter_flags2 = HTT_RX_MON_FP_CTRL_FILTER_FLASG2 |
+				    HTT_RX_MON_MO_CTRL_FILTER_FLASG2;
+	filter->pkt_filter_flags3 = HTT_RX_MON_FP_CTRL_FILTER_FLASG3 |
+				    HTT_RX_MON_MO_CTRL_FILTER_FLASG3 |
+				    HTT_RX_MON_FP_DATA_FILTER_FLASG3 |
+				    HTT_RX_MON_MO_DATA_FILTER_FLASG3;
+}
+
+/* The status ring serves the statistics of the stations, the packet log and
+ * a monitor. Ask for what those in use need together.
+ */
+int ath11k_dp_tx_htt_mon_status_ring_config(struct ath11k *ar, bool enable)
+{
+	bool monitor = test_bit(ATH11K_FLAG_MONITOR_STARTED, &ar->monitor_flags);
+	bool lite = ath11k_debugfs_is_pktlog_lite_mode_enabled(ar);
+	bool full = ath11k_debugfs_is_pktlog_full_mode_enabled(ar);
+	struct htt_rx_ring_tlv_filter tlv_filter = {};
+	struct ath11k_pdev_dp *dp = &ar->dp;
+	struct ath11k_base *ab = ar->ab;
+	u32 ring_id;
+	int i, ret;
+
+	lockdep_assert_held(&ar->conf_mutex);
+
+	if (enable) {
+		tlv_filter = ath11k_mac_mon_status_filter_default;
+
+		if (monitor || lite || full ||
+		    ath11k_debugfs_is_extd_rx_stats_enabled(ar))
+			tlv_filter.rx_filter |=
+				HTT_RX_MON_FILTER_TLV_FLAGS_MON_STATUS_RING;
+
+		if (full)
+			tlv_filter.rx_filter |=
+				HTT_RX_FILTER_TLV_FLAGS_MSDU_START |
+				HTT_RX_FILTER_TLV_FLAGS_MSDU_END |
+				HTT_RX_FILTER_TLV_FLAGS_MPDU_END |
+				HTT_RX_FILTER_TLV_FLAGS_PACKET_HEADER |
+				HTT_RX_FILTER_TLV_FLAGS_ATTENTION;
+
+		if (monitor)
+			ath11k_dp_tx_monitor_pkt_filter(&tlv_filter);
+	}
+
+	for (i = 0; i < ab->hw_params.num_rxdma_per_pdev; i++) {
+		ring_id = dp->rx_mon_status_refill_ring[i].refill_buf_ring.ring_id;
+		ret = ath11k_dp_tx_htt_rx_filter_setup(ab, ring_id, dp->mac_id + i,
+						       HAL_RXDMA_MONITOR_STATUS,
+						       lite ? DP_RX_BUFFER_SIZE_LITE :
+							      DP_RX_BUFFER_SIZE,
+						       &tlv_filter);
+		if (ret)
+			return ret;
+	}
+
+	if (enable && !ab->hw_params.rxdma1_enable)
+		mod_timer(&ab->mon_reap_timer, jiffies +
+			  msecs_to_jiffies(ATH11K_MON_TIMER_INTERVAL));
+
+	return 0;
+}
+
 int ath11k_dp_tx_htt_monitor_mode_ring_config(struct ath11k *ar, bool reset)
 {
 	struct ath11k_pdev_dp *dp = &ar->dp;
@@ -1204,20 +1272,7 @@ int ath11k_dp_tx_htt_monitor_mode_ring_config(struct ath11k *ar, bool reset)
 
 	if (!reset) {
 		tlv_filter.rx_filter = HTT_RX_MON_FILTER_TLV_FLAGS_MON_BUF_RING;
-		tlv_filter.pkt_filter_flags0 =
-					HTT_RX_MON_FP_MGMT_FILTER_FLAGS0 |
-					HTT_RX_MON_MO_MGMT_FILTER_FLAGS0;
-		tlv_filter.pkt_filter_flags1 =
-					HTT_RX_MON_FP_MGMT_FILTER_FLAGS1 |
-					HTT_RX_MON_MO_MGMT_FILTER_FLAGS1;
-		tlv_filter.pkt_filter_flags2 =
-					HTT_RX_MON_FP_CTRL_FILTER_FLASG2 |
-					HTT_RX_MON_MO_CTRL_FILTER_FLASG2;
-		tlv_filter.pkt_filter_flags3 =
-					HTT_RX_MON_FP_CTRL_FILTER_FLASG3 |
-					HTT_RX_MON_MO_CTRL_FILTER_FLASG3 |
-					HTT_RX_MON_FP_DATA_FILTER_FLASG3 |
-					HTT_RX_MON_MO_DATA_FILTER_FLASG3;
+		ath11k_dp_tx_monitor_pkt_filter(&tlv_filter);
 	}
 
 	if (ab->hw_params.rxdma1_enable) {
@@ -1247,30 +1302,7 @@ int ath11k_dp_tx_htt_monitor_mode_ring_config(struct ath11k *ar, bool reset)
 	if (ret)
 		return ret;
 
-	for (i = 0; i < ab->hw_params.num_rxdma_per_pdev; i++) {
-		ring_id = dp->rx_mon_status_refill_ring[i].refill_buf_ring.ring_id;
-		if (!reset) {
-			tlv_filter.rx_filter =
-					HTT_RX_MON_FILTER_TLV_FLAGS_MON_STATUS_RING;
-		} else {
-			tlv_filter = ath11k_mac_mon_status_filter_default;
-
-			if (ath11k_debugfs_is_extd_rx_stats_enabled(ar))
-				tlv_filter.rx_filter = ath11k_debugfs_rx_filter(ar);
-		}
-
-		ret = ath11k_dp_tx_htt_rx_filter_setup(ab, ring_id,
-						       dp->mac_id + i,
-						       HAL_RXDMA_MONITOR_STATUS,
-						       DP_RXDMA_REFILL_RING_SIZE,
-						       &tlv_filter);
-	}
-
-	if (!ar->ab->hw_params.rxdma1_enable)
-		mod_timer(&ar->ab->mon_reap_timer, jiffies +
-			  msecs_to_jiffies(ATH11K_MON_TIMER_INTERVAL));
-
-	return ret;
+	return ath11k_dp_tx_htt_mon_status_ring_config(ar, true);
 }
 
 int ath11k_dp_tx_htt_rx_full_mon_setup(struct ath11k_base *ab, int mac_id,

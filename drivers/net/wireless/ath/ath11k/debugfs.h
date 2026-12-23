@@ -279,6 +279,11 @@ static inline bool ath11k_debugfs_is_pktlog_lite_mode_enabled(struct ath11k *ar)
 	return (ar->debug.pktlog_mode == ATH11K_PKTLOG_MODE_LITE);
 }
 
+static inline bool ath11k_debugfs_is_pktlog_full_mode_enabled(struct ath11k *ar)
+{
+	return (ar->debug.pktlog_mode == ATH11K_PKTLOG_MODE_FULL);
+}
+
 static inline bool ath11k_debugfs_is_pktlog_rx_stats_enabled(struct ath11k *ar)
 {
 	return (!ar->debug.pktlog_peer_valid && ar->debug.pktlog_mode);
@@ -298,11 +303,6 @@ static inline int ath11k_debugfs_is_extd_tx_stats_enabled(struct ath11k *ar)
 static inline int ath11k_debugfs_is_extd_rx_stats_enabled(struct ath11k *ar)
 {
 	return ar->debug.extd_rx_stats;
-}
-
-static inline int ath11k_debugfs_rx_filter(struct ath11k *ar)
-{
-	return ar->debug.rx_filter;
 }
 
 void ath11k_debugfs_op_vif_add(struct ieee80211_hw *hw,
@@ -364,6 +364,11 @@ static inline bool ath11k_debugfs_is_pktlog_lite_mode_enabled(struct ath11k *ar)
 	return false;
 }
 
+static inline bool ath11k_debugfs_is_pktlog_full_mode_enabled(struct ath11k *ar)
+{
+	return false;
+}
+
 static inline bool ath11k_debugfs_is_pktlog_rx_stats_enabled(struct ath11k *ar)
 {
 	return false;
@@ -372,11 +377,6 @@ static inline bool ath11k_debugfs_is_pktlog_rx_stats_enabled(struct ath11k *ar)
 static inline bool ath11k_debugfs_is_pktlog_peer_valid(struct ath11k *ar, u8 *addr)
 {
 	return false;
-}
-
-static inline int ath11k_debugfs_rx_filter(struct ath11k *ar)
-{
-	return 0;
 }
 
 static inline void
