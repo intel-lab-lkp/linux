@@ -1782,8 +1782,8 @@ struct ext4_sb_info {
 
 	/* Reclaim extents from extent status tree */
 	struct shrinker *s_es_shrinker;
-	struct list_head s_es_list;	/* List of inodes with reclaimable extents */
-	long s_es_nr_inode;
+	struct ext4_es_shard *s_es_shards;
+	unsigned int s_es_nr_shards;
 	struct ext4_es_stats s_es_stats;
 	/* ext4_get_link() reads the sbi in rcu pathwalk */
 	struct rcu_head s_rcu;
@@ -1793,8 +1793,6 @@ struct ext4_sb_info {
 	/* Deferred iput for EA inodes to avoid lock ordering issues */
 	struct llist_head s_ea_inode_to_free;
 	struct delayed_work s_ea_inode_work;
-
-	spinlock_t s_es_lock ____cacheline_aligned_in_smp;
 
 	/* Journal triggers for checksum computation */
 	struct ext4_journal_trigger s_journal_triggers[EXT4_JOURNAL_TRIGGER_COUNT];

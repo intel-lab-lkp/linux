@@ -525,8 +525,6 @@ static int ind_test_init(struct kunit *test)
 	spin_lock_init(&sbi->s_error_lock);
 	spin_lock_init(&sbi->s_md_lock);
 	spin_lock_init(&sbi->s_bdev_wb_lock);
-	spin_lock_init(&sbi->s_es_lock);
-	INIT_LIST_HEAD(&sbi->s_es_list);
 	mutex_init(&sbi->s_fc_lock);
 	INIT_LIST_HEAD(&sbi->s_fc_q[FC_Q_MAIN]);
 	INIT_LIST_HEAD(&sbi->s_fc_q[FC_Q_STAGING]);

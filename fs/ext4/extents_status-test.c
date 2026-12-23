@@ -1507,7 +1507,7 @@ test_es_shrinker_ages_referenced_and_keeps_delayed(struct kunit *test)
 	/*
 	 * Second scan (nr_to_scan = 5):
 	 * - [10, 2) and [30, 2) are now unreferenced and reclaimed (shrunk = 2)
-	 * - Only [50, 2) DELAYED remains; inode is removed from s_es_list
+	 * - Only [50, 2) DELAYED remains; inode is removed from shrinker list
 	 */
 	sc.nr_to_scan = 5;
 	shrunk = es_shrinker_scan(ctx, &sc);
@@ -1566,13 +1566,161 @@ test_es_shrinker_skips_precached_inode_until_last_resort(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, EXT4_I(inode2)->i_es_shk_nr, 0U);
 
 	/*
-	 * Now only precached inode1 remains on s_es_list; shrinker retries
-	 * and reclaims from inode1 as a last resort.
+	 * Now only precached inode1 remains on the shrinker list; shrinker
+	 * retries and reclaims from inode1 as a last resort.
 	 */
 	sc.nr_to_scan = 1;
 	shrunk = es_shrinker_scan(ctx, &sc);
 	KUNIT_EXPECT_EQ(test, shrunk, 1UL);
 	KUNIT_EXPECT_EQ(test, ctx->ei->i_es_shk_nr, 0U);
+}
+
+static void
+test_es_shrinker_multi_shard_reclaim_and_precached_fallback(struct kunit *test)
+{
+	struct es_test_ctx *ctx = test->priv;
+	struct inode *normal[32];
+	struct inode *precached[4];
+	struct shrink_control sc = {};
+	unsigned long total_shrunk = 0;
+	unsigned int populated_shards = 0;
+	int i;
+
+	KUNIT_ASSERT_EQ(test, ext4_es_test_set_nr_shards(ctx->sbi, 4), 0);
+
+	for (i = 0; i < ARRAY_SIZE(precached); i++) {
+		precached[i] = es_alloc_test_inode(test, ctx->sb, 200 + i);
+		es_insert_extent(precached[i], 10, 2, 500 + i * 10,
+				 EXTENT_STATUS_WRITTEN, false);
+		ext4_set_inode_state(precached[i], EXT4_STATE_EXT_PRECACHED);
+	}
+
+	for (i = 0; i < ARRAY_SIZE(normal); i++) {
+		normal[i] = es_alloc_test_inode(test, ctx->sb, 100 + i);
+		es_insert_extent(normal[i], 10, 2, 100 + i * 10,
+				 EXTENT_STATUS_WRITTEN, false);
+		es_insert_extent(normal[i], 20, 2, 300 + i * 10,
+				 EXTENT_STATUS_WRITTEN, false);
+	}
+
+	KUNIT_EXPECT_EQ(test, ext4_es_test_set_nr_shards(ctx->sbi, 2), -EBUSY);
+
+	for (i = 0; i < 4; i++) {
+		if (ctx->sbi->s_es_shards[i].nr_inodes > 0)
+			populated_shards++;
+	}
+	KUNIT_EXPECT_GT(test, populated_shards, 1U);
+
+	/* Reclaim all 64 normal extents in small batches across all 4 shards */
+	for (i = 0; i < 32; i++) {
+		unsigned long shrunk;
+
+		sc.nr_to_scan = 2;
+		shrunk = es_shrinker_scan(ctx, &sc);
+		KUNIT_ASSERT_NE(test, shrunk, SHRINK_STOP);
+		total_shrunk += shrunk;
+	}
+
+	KUNIT_EXPECT_EQ(test, total_shrunk, 64UL);
+	for (i = 0; i < ARRAY_SIZE(normal); i++) {
+		KUNIT_EXPECT_EQ(test, EXT4_I(normal[i])->i_es_shk_nr, 0U);
+		KUNIT_EXPECT_TRUE(test, list_empty(&EXT4_I(normal[i])->i_es_list));
+	}
+	/* Precached inodes must still be untouched while normal extents exist */
+	for (i = 0; i < ARRAY_SIZE(precached); i++)
+		KUNIT_EXPECT_EQ(test, EXT4_I(precached[i])->i_es_shk_nr, 1U);
+
+	/* With normal extents gone, fallback pass reclaims precached inodes */
+	sc.nr_to_scan = 8;
+	KUNIT_EXPECT_EQ(test, es_shrinker_scan(ctx, &sc), 4UL);
+	for (i = 0; i < ARRAY_SIZE(precached); i++)
+		KUNIT_EXPECT_EQ(test, EXT4_I(precached[i])->i_es_shk_nr, 0U);
+	for (i = 0; i < 4; i++)
+		KUNIT_EXPECT_EQ(test, ctx->sbi->s_es_shards[i].nr_inodes, 0L);
+}
+
+static void
+test_es_shrinker_referenced_normal_falls_back_to_precached(struct kunit *test)
+{
+	struct es_test_ctx *ctx = test->priv;
+	struct inode *inode1 = &ctx->ei->vfs_inode;
+	struct inode *inode2;
+	struct extent_status es;
+	struct shrink_control sc = {};
+
+	/* Force 1 shard so normal and precached inodes deterministically share it */
+	KUNIT_ASSERT_EQ(test, ext4_es_test_set_nr_shards(ctx->sbi, 1), 0);
+
+	inode2 = es_alloc_test_inode(test, ctx->sb, 250);
+	es_insert_extent(inode1, 10, 2, 100, EXTENT_STATUS_WRITTEN, false);
+	ext4_set_inode_state(inode1, EXT4_STATE_EXT_PRECACHED);
+	es_insert_extent(inode2, 10, 2, 200, EXTENT_STATUS_WRITTEN, false);
+	KUNIT_ASSERT_EQ(test,
+			ext4_es_lookup_extent(inode2, 10, NULL, &es, NULL), 1);
+
+	/* Exhausting nr_to_scan while aging normal inode2 does not fall back */
+	sc.nr_to_scan = 1;
+	KUNIT_EXPECT_EQ(test, es_shrinker_scan(ctx, &sc), 0UL);
+	KUNIT_EXPECT_EQ(test, sc.nr_scanned, 1UL);
+	KUNIT_EXPECT_EQ(test, ctx->ei->i_es_shk_nr, 1U);
+	KUNIT_EXPECT_EQ(test, EXT4_I(inode2)->i_es_shk_nr, 1U);
+
+	/*
+	 * Re-mark inode2 referenced; when aging normal inodes frees nothing
+	 * (nr_shrunk == 0) with budget left (nr_to_scan > 0), fall back to
+	 * precached inode1.
+	 */
+	KUNIT_ASSERT_EQ(test,
+			ext4_es_lookup_extent(inode2, 10, NULL, &es, NULL), 1);
+	sc.nr_to_scan = 2;
+	KUNIT_EXPECT_EQ(test, es_shrinker_scan(ctx, &sc), 1UL);
+	KUNIT_EXPECT_EQ(test, ctx->ei->i_es_shk_nr, 0U);
+	KUNIT_EXPECT_EQ(test, EXT4_I(inode2)->i_es_shk_nr, 1U);
+}
+
+static void
+test_es_shrinker_multi_shard_partial_reclaim_reenlists(struct kunit *test)
+{
+	struct es_test_ctx *ctx = test->priv;
+	struct inode *inodes[8];
+	struct shrink_control sc = {};
+	unsigned long total_shrunk = 0;
+	long total_on_list;
+	int i, e;
+
+	KUNIT_ASSERT_EQ(test, ext4_es_test_set_nr_shards(ctx->sbi, 4), 0);
+
+	for (i = 0; i < ARRAY_SIZE(inodes); i++) {
+		inodes[i] = es_alloc_test_inode(test, ctx->sb, 300 + i);
+		for (e = 0; e < 4; e++)
+			es_insert_extent(inodes[i], 10 + e * 10, 2,
+					 1000 + i * 100 + e * 10,
+					 EXTENT_STATUS_WRITTEN, false);
+	}
+
+	/*
+	 * Scan 2 extents at a time so each 4-extent inode is partially shrunk,
+	 * re-enlisted onto its shard tail, and completely drained in a later
+	 * scan.
+	 */
+	for (i = 0; i < 16; i++) {
+		unsigned long shrunk;
+
+		sc.nr_to_scan = 2;
+		shrunk = es_shrinker_scan(ctx, &sc);
+		KUNIT_ASSERT_NE(test, shrunk, SHRINK_STOP);
+		total_shrunk += shrunk;
+	}
+
+	KUNIT_EXPECT_EQ(test, total_shrunk, 32UL);
+	total_on_list = 0;
+	for (i = 0; i < 4; i++)
+		total_on_list += ctx->sbi->s_es_shards[i].nr_inodes;
+	KUNIT_EXPECT_EQ(test, total_on_list, 0L);
+	for (i = 0; i < ARRAY_SIZE(inodes); i++) {
+		KUNIT_EXPECT_EQ(test, EXT4_I(inodes[i])->i_es_shk_nr, 0U);
+		KUNIT_EXPECT_TRUE(test, list_empty(&EXT4_I(inodes[i])->i_es_list));
+	}
 }
 
 static void test_es_seq_shrinker_info_show_formats_stats(struct kunit *test)
@@ -1630,6 +1778,9 @@ static struct kunit_case extents_status_test_cases[] = {
 	KUNIT_CASE(test_es_shrinker_ages_referenced_and_keeps_delayed),
 	KUNIT_CASE(test_es_shrinker_cursor_advances_and_wraps_around),
 	KUNIT_CASE(test_es_shrinker_skips_precached_inode_until_last_resort),
+	KUNIT_CASE(test_es_shrinker_multi_shard_reclaim_and_precached_fallback),
+	KUNIT_CASE(test_es_shrinker_referenced_normal_falls_back_to_precached),
+	KUNIT_CASE(test_es_shrinker_multi_shard_partial_reclaim_reenlists),
 	KUNIT_CASE(test_es_seq_shrinker_info_show_formats_stats),
 	{}
 };

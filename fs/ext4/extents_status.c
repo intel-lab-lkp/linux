@@ -10,8 +10,10 @@
  *
  * Ext4 extents status tree core functions.
  */
+#include <linux/hash.h>
 #include <linux/list_sort.h>
 #include <linux/proc_fs.h>
+#include <linux/random.h>
 #include <linux/seq_file.h>
 #include "ext4.h"
 
@@ -476,34 +478,42 @@ bool ext4_es_scan_clu(struct inode *inode,
 	return ret;
 }
 
+static struct ext4_es_shard *ext4_es_inode_shard(struct inode *inode)
+{
+	struct ext4_sb_info *sbi = EXT4_SB(inode->i_sb);
+
+	return &sbi->s_es_shards[hash_ptr(inode, EXT4_ES_MAX_SHARD_BITS) &
+				 (sbi->s_es_nr_shards - 1)];
+}
+
 static void ext4_es_list_add(struct inode *inode)
 {
 	struct ext4_inode_info *ei = EXT4_I(inode);
-	struct ext4_sb_info *sbi = EXT4_SB(inode->i_sb);
+	struct ext4_es_shard *shard = ext4_es_inode_shard(inode);
 
 	if (!list_empty(&ei->i_es_list))
 		return;
 
-	spin_lock(&sbi->s_es_lock);
+	spin_lock(&shard->lock);
 	if (list_empty(&ei->i_es_list)) {
-		list_add_tail(&ei->i_es_list, &sbi->s_es_list);
-		sbi->s_es_nr_inode++;
+		list_add_tail(&ei->i_es_list, &shard->list);
+		shard->nr_inodes++;
 	}
-	spin_unlock(&sbi->s_es_lock);
+	spin_unlock(&shard->lock);
 }
 
 static void ext4_es_list_del(struct inode *inode)
 {
 	struct ext4_inode_info *ei = EXT4_I(inode);
-	struct ext4_sb_info *sbi = EXT4_SB(inode->i_sb);
+	struct ext4_es_shard *shard = ext4_es_inode_shard(inode);
 
-	spin_lock(&sbi->s_es_lock);
+	spin_lock(&shard->lock);
 	if (!list_empty(&ei->i_es_list)) {
 		list_del_init(&ei->i_es_list);
-		sbi->s_es_nr_inode--;
-		WARN_ON_ONCE(sbi->s_es_nr_inode < 0);
+		shard->nr_inodes--;
+		WARN_ON_ONCE(shard->nr_inodes < 0);
 	}
-	spin_unlock(&sbi->s_es_lock);
+	spin_unlock(&shard->lock);
 }
 
 static inline struct pending_reservation *__alloc_pending(bool nofail)
@@ -1678,29 +1688,19 @@ error:
 	ext4_da_release_space(inode, reserved);
 }
 
-static int __es_shrink(struct ext4_sb_info *sbi, int nr_to_scan,
-		       int *nr_scanned)
+/* Walk one shard once, reclaiming until *nr_to_scan is exhausted */
+static int __es_shrink_shard(struct ext4_es_shard *shard, bool retried,
+			     int *nr_to_scan, int *nr_skipped,
+			     bool *saw_precached)
 {
 	struct ext4_inode_info *ei;
-	struct ext4_es_stats *es_stats;
-	ktime_t start_time;
-	u64 scan_time;
 	int nr_to_walk;
 	int nr_shrunk = 0;
-	int retried = 0, nr_skipped = 0;
-	int orig_nr_to_scan = nr_to_scan;
 
-	es_stats = &sbi->s_es_stats;
-	start_time = ktime_get();
-
-retry:
-	if (list_empty(&sbi->s_es_list))
-		goto out;
-
-	spin_lock(&sbi->s_es_lock);
-	nr_to_walk = sbi->s_es_nr_inode;
-	while (nr_to_walk-- > 0 && !list_empty(&sbi->s_es_list)) {
-		ei = list_first_entry(&sbi->s_es_list, struct ext4_inode_info,
+	spin_lock(&shard->lock);
+	nr_to_walk = shard->nr_inodes;
+	while (nr_to_walk-- > 0 && !list_empty(&shard->list)) {
+		ei = list_first_entry(&shard->list, struct ext4_inode_info,
 				      i_es_list);
 
 		/*
@@ -1709,59 +1709,99 @@ retry:
 		 */
 		if (!retried && ext4_test_inode_state(&ei->vfs_inode,
 						EXT4_STATE_EXT_PRECACHED)) {
-			list_move_tail(&ei->i_es_list, &sbi->s_es_list);
-			nr_skipped++;
+			list_move_tail(&ei->i_es_list, &shard->list);
+			(*nr_skipped)++;
+			if (saw_precached)
+				*saw_precached = true;
 			continue;
 		}
 
 		if (!write_trylock(&ei->i_es_lock)) {
-			list_move_tail(&ei->i_es_list, &sbi->s_es_list);
-			nr_skipped++;
+			list_move_tail(&ei->i_es_list, &shard->list);
+			(*nr_skipped)++;
 			continue;
 		}
 		/*
 		 * Now we hold i_es_lock which protects us from inode reclaim
 		 * freeing inode under us. Take the inode off the list so that
 		 * other shrinkers don't run into it and freeing its last
-		 * extent doesn't need s_es_lock again.
+		 * extent doesn't need shard->lock again.
 		 */
 		list_del_init(&ei->i_es_list);
-		sbi->s_es_nr_inode--;
-		spin_unlock(&sbi->s_es_lock);
+		shard->nr_inodes--;
+		spin_unlock(&shard->lock);
 
-		nr_shrunk += es_reclaim_extents(ei, &nr_to_scan);
+		nr_shrunk += es_reclaim_extents(ei, nr_to_scan);
 		if (ei->i_es_shk_nr) {
 			/* Re-enlist under the lock needed for the next inode */
-			spin_lock(&sbi->s_es_lock);
-			list_add_tail(&ei->i_es_list, &sbi->s_es_list);
-			sbi->s_es_nr_inode++;
+			spin_lock(&shard->lock);
+			list_add_tail(&ei->i_es_list, &shard->list);
+			shard->nr_inodes++;
 			write_unlock(&ei->i_es_lock);
-			if (nr_to_scan <= 0) {
-				spin_unlock(&sbi->s_es_lock);
-				goto out;
+			if (*nr_to_scan <= 0) {
+				spin_unlock(&shard->lock);
+				return nr_shrunk;
 			}
 		} else {
 			write_unlock(&ei->i_es_lock);
-			if (nr_to_scan <= 0)
-				goto out;
-			if (nr_to_walk <= 0 || list_empty(&sbi->s_es_list))
-				goto check_retry;
-			spin_lock(&sbi->s_es_lock);
+			if (*nr_to_scan <= 0 || nr_to_walk <= 0 ||
+			    list_empty(&shard->list))
+				return nr_shrunk;
+			spin_lock(&shard->lock);
 		}
 	}
-	spin_unlock(&sbi->s_es_lock);
+	spin_unlock(&shard->lock);
 
-check_retry:
+	return nr_shrunk;
+}
+
+static int __es_shrink(struct ext4_sb_info *sbi, int nr_to_scan,
+		       int *nr_scanned)
+{
+	struct ext4_es_stats *es_stats = &sbi->s_es_stats;
+	unsigned int nr_shards = sbi->s_es_nr_shards;
+	unsigned int start = get_random_u32_below(nr_shards);
+	u32 precached_mask = 0;
+	ktime_t start_time;
+	u64 scan_time;
+	int nr_shrunk = 0;
+	int retried = 0, nr_skipped = 0;
+	int orig_nr_to_scan = nr_to_scan;
+	unsigned int i;
+
+	BUILD_BUG_ON(sizeof(precached_mask) * BITS_PER_BYTE <
+		     EXT4_ES_MAX_SHARDS);
+
+	start_time = ktime_get();
+
+retry:
+	for (i = 0; i < nr_shards && nr_to_scan > 0; i++) {
+		unsigned int idx = (start + i) & (nr_shards - 1);
+		struct ext4_es_shard *shard = &sbi->s_es_shards[idx];
+		bool saw_precached = false;
+
+		if (retried && !(precached_mask & BIT(idx)))
+			continue;
+		if (list_empty(&shard->list))
+			continue;
+
+		nr_shrunk += __es_shrink_shard(shard, retried, &nr_to_scan,
+					       &nr_skipped,
+					       retried ? NULL : &saw_precached);
+		if (saw_precached)
+			precached_mask |= BIT(idx);
+	}
+
 	/*
-	 * If we skipped any inodes, and we weren't able to make any
-	 * forward progress, try again to scan precached inodes.
+	 * If we skipped precached inodes and weren't able to make any
+	 * forward progress, try again to scan only the shards where we
+	 * saw precached inodes.
 	 */
-	if (nr_shrunk == 0 && nr_to_scan > 0 && nr_skipped && !retried) {
+	if (nr_shrunk == 0 && nr_to_scan > 0 && precached_mask && !retried) {
 		retried++;
 		goto retry;
 	}
 
-out:
 	*nr_scanned = orig_nr_to_scan - nr_to_scan;
 
 	scan_time = ktime_to_ns(ktime_sub(ktime_get(), start_time));
@@ -1824,8 +1864,8 @@ static unsigned long ext4_es_scan(struct shrinker *shrink,
 	 * extent still referenced correctly ages them without freeing
 	 * any, and that is real progress nr_shrunk would miss.
 	 *
-	 * nr_scanned can come back 0 for more than a genuinely empty
-	 * sbi->s_es_list: es_stats_shk_cnt is a stale percpu count, an
+	 * nr_scanned can come back 0 for more than genuinely empty
+	 * shard lists: es_stats_shk_cnt is a stale percpu count, an
 	 * inode can be momentarily skipped (precached, lock contended),
 	 * or durably have nothing shrinkable (i_es_shk_nr == 0) without
 	 * es_reclaim_extents() ever touching nr_to_scan. Treat all of
@@ -1845,7 +1885,7 @@ int ext4_seq_es_shrinker_info_show(struct seq_file *seq, void *v)
 	struct ext4_sb_info *sbi = EXT4_SB((struct super_block *) seq->private);
 	struct ext4_es_stats *es_stats = &sbi->s_es_stats;
 	struct ext4_inode_info *ei;
-	unsigned int inode_cnt = 0;
+	unsigned int inode_cnt = 0, i;
 	unsigned int max_all_nr = 0, max_shk_nr = 0;
 	unsigned long shrunk;
 	u64 max_ino = 0, scan_time, max_scan_time;
@@ -1854,20 +1894,24 @@ int ext4_seq_es_shrinker_info_show(struct seq_file *seq, void *v)
 		return 0;
 
 	/* here we just find an inode that has the max nr. of objects */
-	spin_lock(&sbi->s_es_lock);
-	list_for_each_entry(ei, &sbi->s_es_list, i_es_list) {
-		/* Diagnostic snapshot without taking i_es_lock */
-		unsigned int all_nr = data_race(ei->i_es_all_nr);
+	for (i = 0; i < sbi->s_es_nr_shards; i++) {
+		struct ext4_es_shard *shard = &sbi->s_es_shards[i];
 
-		inode_cnt++;
-		if (inode_cnt == 1 || all_nr > max_all_nr) {
-			max_ino = ei->vfs_inode.i_ino;
-			max_all_nr = all_nr;
+		spin_lock(&shard->lock);
+		list_for_each_entry(ei, &shard->list, i_es_list) {
 			/* Diagnostic snapshot without taking i_es_lock */
-			max_shk_nr = data_race(ei->i_es_shk_nr);
+			unsigned int all_nr = data_race(ei->i_es_all_nr);
+
+			inode_cnt++;
+			if (inode_cnt == 1 || all_nr > max_all_nr) {
+				max_ino = ei->vfs_inode.i_ino;
+				max_all_nr = all_nr;
+				/* Diagnostic snapshot without taking i_es_lock */
+				max_shk_nr = data_race(ei->i_es_shk_nr);
+			}
 		}
+		spin_unlock(&shard->lock);
 	}
-	spin_unlock(&sbi->s_es_lock);
 
 	spin_lock(&es_stats->es_stats_lock);
 	scan_time = es_stats->es_stats_scan_time;
@@ -1897,21 +1941,74 @@ int ext4_seq_es_shrinker_info_show(struct seq_file *seq, void *v)
 	return 0;
 }
 
+static struct ext4_es_shard *ext4_es_alloc_shards(unsigned int nr_shards)
+{
+	struct ext4_es_shard *shards;
+	unsigned int i;
+
+	shards = kzalloc_objs(struct ext4_es_shard, nr_shards);
+	if (!shards)
+		return NULL;
+
+	for (i = 0; i < nr_shards; i++) {
+		spin_lock_init(&shards[i].lock);
+		INIT_LIST_HEAD(&shards[i].list);
+	}
+	return shards;
+}
+
+#if IS_ENABLED(CONFIG_EXT4_KUNIT_TESTS)
+/* Only valid while no inode is on any shard */
+int ext4_es_test_set_nr_shards(struct ext4_sb_info *sbi,
+			       unsigned int nr_shards)
+{
+	struct ext4_es_shard *shards;
+	unsigned int i;
+
+	if (!nr_shards || nr_shards > EXT4_ES_MAX_SHARDS ||
+	    !is_power_of_2(nr_shards))
+		return -EINVAL;
+
+	for (i = 0; i < sbi->s_es_nr_shards; i++) {
+		if (!list_empty(&sbi->s_es_shards[i].list))
+			return -EBUSY;
+	}
+
+	shards = ext4_es_alloc_shards(nr_shards);
+	if (!shards)
+		return -ENOMEM;
+
+	kfree(sbi->s_es_shards);
+	sbi->s_es_shards = shards;
+	sbi->s_es_nr_shards = nr_shards;
+	return 0;
+}
+EXPORT_SYMBOL_FOR_EXT4_TEST(ext4_es_test_set_nr_shards);
+#endif
+
 int ext4_es_register_shrinker(struct ext4_sb_info *sbi)
 {
+	unsigned int nr_shards;
 	int err;
 
 	/* Make sure we have enough bits for physical block number */
 	BUILD_BUG_ON(ES_SHIFT < 48);
-	INIT_LIST_HEAD(&sbi->s_es_list);
-	sbi->s_es_nr_inode = 0;
-	spin_lock_init(&sbi->s_es_lock);
+	BUILD_BUG_ON(!is_power_of_2(EXT4_ES_MAX_SHARDS));
+
+	nr_shards = roundup_pow_of_two(clamp_t(unsigned int,
+					       num_possible_cpus() / 2,
+					       1, EXT4_ES_MAX_SHARDS));
+	sbi->s_es_shards = ext4_es_alloc_shards(nr_shards);
+	if (!sbi->s_es_shards)
+		return -ENOMEM;
+	sbi->s_es_nr_shards = nr_shards;
+
 	spin_lock_init(&sbi->s_es_stats.es_stats_lock);
 	sbi->s_es_stats.es_stats_shrunk = 0;
 	err = percpu_counter_init(&sbi->s_es_stats.es_stats_cache_hits, 0,
 				  GFP_KERNEL);
 	if (err)
-		return err;
+		goto err0;
 	err = percpu_counter_init(&sbi->s_es_stats.es_stats_cache_misses, 0,
 				  GFP_KERNEL);
 	if (err)
@@ -1946,6 +2043,10 @@ err2:
 	percpu_counter_destroy(&sbi->s_es_stats.es_stats_cache_misses);
 err1:
 	percpu_counter_destroy(&sbi->s_es_stats.es_stats_cache_hits);
+err0:
+	kfree(sbi->s_es_shards);
+	sbi->s_es_shards = NULL;
+	sbi->s_es_nr_shards = 0;
 	return err;
 }
 
@@ -1961,6 +2062,9 @@ void ext4_es_destroy_stats(struct ext4_sb_info *sbi)
 	percpu_counter_destroy(&sbi->s_es_stats.es_stats_cache_misses);
 	percpu_counter_destroy(&sbi->s_es_stats.es_stats_all_cnt);
 	percpu_counter_destroy(&sbi->s_es_stats.es_stats_shk_cnt);
+	kfree(sbi->s_es_shards);
+	sbi->s_es_shards = NULL;
+	sbi->s_es_nr_shards = 0;
 }
 
 /*

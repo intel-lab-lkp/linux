@@ -74,6 +74,15 @@ struct ext4_es_tree {
 	struct extent_status *cache_es;	/* recently accessed extent */
 };
 
+#define EXT4_ES_MAX_SHARD_BITS	5
+#define EXT4_ES_MAX_SHARDS	BIT(EXT4_ES_MAX_SHARD_BITS)
+
+struct ext4_es_shard {
+	spinlock_t lock;	/* protects the fields below */
+	struct list_head list;	/* inodes with reclaimable extents */
+	long nr_inodes;		/* length of list */
+} ____cacheline_aligned_in_smp;
+
 struct ext4_es_stats {
 	struct percpu_counter es_stats_cache_hits;
 	struct percpu_counter es_stats_cache_misses;
@@ -242,6 +251,10 @@ static inline void ext4_es_store_pblock_status(struct extent_status *es,
 extern int ext4_es_register_shrinker(struct ext4_sb_info *sbi);
 extern void ext4_es_unregister_shrinker(struct ext4_sb_info *sbi);
 extern void ext4_es_destroy_stats(struct ext4_sb_info *sbi);
+#if IS_ENABLED(CONFIG_EXT4_KUNIT_TESTS)
+int ext4_es_test_set_nr_shards(struct ext4_sb_info *sbi,
+			       unsigned int nr_shards);
+#endif
 
 extern int ext4_seq_es_shrinker_info_show(struct seq_file *seq, void *v);
 
