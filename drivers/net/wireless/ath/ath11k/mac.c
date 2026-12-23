@@ -7372,6 +7372,7 @@ static void ath11k_mac_op_remove_interface(struct ieee80211_hw *hw,
 
 	cancel_delayed_work_sync(&arvif->connection_loss_work);
 	cancel_work_sync(&arvif->bcn_tx_work);
+	flush_work(&ar->wmi_mgmt_tx_work);
 
 	mutex_lock(&ar->conf_mutex);
 
