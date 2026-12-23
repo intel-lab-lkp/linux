@@ -3160,6 +3160,17 @@ static int mpam_access_policy_map(struct mpam_msc *msc, u16 reqpartid,
 	return ret;
 }
 
+static u16 mpam_legacy_partid_max(void)
+{
+	return READ_ONCE(mpam_partid_max);
+}
+
+static u16 mpam_retired_intpartid(u16 reqpartid)
+{
+	/* Only the legacy range is safe for an identity mapping on every MSC. */
+	return reqpartid <= mpam_legacy_partid_max() ? reqpartid : 0;
+}
+
 struct mpam_map_change {
 	struct list_head	list;
 	struct mpam_msc		*msc;
@@ -3230,14 +3241,15 @@ restore:
 	return scope->policy_mapping_failed ? -EIO : ret;
 }
 
-static int mpam_bind_policy_scope(struct mpam_component *comp, u16 reqpartid,
-				  struct mpam_policy *policy,
-				  struct list_head *mscs)
+static int mpam_change_policy_scope(struct mpam_component *comp, u16 reqpartid,
+				    struct mpam_policy *policy, bool unbind,
+				    struct list_head *mscs)
 {
 	struct mpam_component *scope = comp->partid_scope;
-	void *target = policy ? (void *)policy : xa_mk_value(0);
 	struct mpam_map_change *change, *tmp;
-	void *old;
+	struct mpam_policy *previous;
+	void *old, *target;
+	u16 intpartid;
 	int ret;
 	LIST_HEAD(changes);
 
@@ -3252,27 +3264,54 @@ static int mpam_bind_policy_scope(struct mpam_component *comp, u16 reqpartid,
 	if (policy && list_empty(&policy->configs))
 		return -EINVAL;
 
+	/*
+	 * A live group selecting the default is tracked for replay. A
+	 * retired group restores its unused mapping without a replay record.
+	 */
+	target = policy;
+	if (!policy && !unbind)
+		target = xa_mk_value(0);
+
 	old = xa_load(&scope->policy_bindings, reqpartid);
 	if (old == target)
 		return 0;
+	previous = xa_is_value(old) ? NULL : old;
 
 	/* Reserve metadata before touching registers. */
-	ret = xa_reserve(&scope->policy_bindings, reqpartid, GFP_KERNEL);
-	if (ret)
-		return ret;
+	if (target) {
+		ret = xa_reserve(&scope->policy_bindings, reqpartid, GFP_KERNEL);
+		if (ret)
+			return ret;
+	}
 
 	ret = mpam_snapshot_policy_maps(scope, mscs, reqpartid, &changes);
 	if (ret)
 		goto release;
 
-	ret = mpam_commit_policy_maps(scope, reqpartid,
-				      policy ? policy->intpartid : 0, &changes);
+	if (old) {
+		u16 expected = previous ? previous->intpartid : 0;
+
+		list_for_each_entry(change, &changes, list) {
+			if (change->old_intpartid != expected) {
+				scope->policy_mapping_failed = true;
+				ret = -EIO;
+				goto release;
+			}
+		}
+	}
+
+	if (unbind)
+		intpartid = mpam_retired_intpartid(reqpartid);
+	else
+		intpartid = policy ? policy->intpartid : 0;
+
+	ret = mpam_commit_policy_maps(scope, reqpartid, intpartid, &changes);
 	if (ret)
 		goto release;
 
 	xa_store(&scope->policy_bindings, reqpartid, target, GFP_NOWAIT);
-	if (old && !xa_is_value(old))
-		((struct mpam_policy *)old)->nr_bindings--;
+	if (previous)
+		previous->nr_bindings--;
 	if (policy)
 		policy->nr_bindings++;
 	goto free;
@@ -3287,15 +3326,29 @@ free:
 	return ret;
 }
 
-int mpam_bind_policy(struct mpam_component *comp, u16 reqpartid,
-		     struct mpam_policy *policy)
+static int mpam_change_policy_binding(struct mpam_component *comp,
+				      u16 reqpartid, struct mpam_policy *policy,
+				      bool unbind)
 {
 	lockdep_assert_cpus_held();
 	if (!mpam_is_enabled())
 		return -EIO;
 
 	guard(srcu)(&mpam_srcu);
-	return mpam_bind_policy_scope(comp, reqpartid, policy, &mpam_all_msc);
+	return mpam_change_policy_scope(comp, reqpartid, policy, unbind,
+					&mpam_all_msc);
+}
+
+int mpam_bind_policy(struct mpam_component *comp, u16 reqpartid,
+		     struct mpam_policy *policy)
+{
+	return mpam_change_policy_binding(comp, reqpartid, policy, false);
+}
+
+/* The caller has moved the CPUs and tasks off this request PARTID. */
+int mpam_unbind_policy(struct mpam_component *comp, u16 reqpartid)
+{
+	return mpam_change_policy_binding(comp, reqpartid, NULL, true);
 }
 
 static char *mpam_errcode_names[16] = {
