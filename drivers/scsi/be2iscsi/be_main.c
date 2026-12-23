@@ -5360,6 +5360,7 @@ cleanup_port:
 		irq_poll_disable(&pbe_eq->iopoll);
 	}
 	hwi_cleanup_port(phba);
+	beiscsi_cleanup_port(phba);
 
 disable_msix:
 	pci_free_irq_vectors(phba->pcidev);
