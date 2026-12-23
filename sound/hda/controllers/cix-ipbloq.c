@@ -46,15 +46,19 @@ static int cix_ipbloq_hda_dev_disconnect(struct snd_device *device)
 static int cix_ipbloq_hda_dev_free(struct snd_device *device)
 {
 	struct azx *chip = device->device_data;
+	struct hdac_bus *bus = azx_bus(chip);
 
-	if (azx_bus(chip)->chip_init) {
+	if (bus->chip_init) {
 		azx_stop_all_streams(chip);
 		azx_stop_chip(chip);
 	}
 
+	if (bus->irq >= 0)
+		devm_free_irq(chip->card->dev, bus->irq, chip);
+
 	azx_free_stream_pages(chip);
 	azx_free_streams(chip);
-	snd_hdac_bus_exit(azx_bus(chip));
+	snd_hdac_bus_exit(bus);
 
 	return 0;
 }
@@ -231,6 +235,22 @@ static int cix_ipbloq_hda_create(struct cix_ipbloq_hda *hda,
 	return 0;
 }
 
+/* The caller holds a runtime PM usage reference. */
+static void cix_ipbloq_hda_free_card(struct cix_ipbloq_hda *hda)
+{
+	struct device *dev = hda->dev;
+
+	pm_runtime_disable(dev);
+	snd_card_free(hda->chip.card);
+
+	if (IS_ENABLED(CONFIG_PM) && !pm_runtime_status_suspended(dev)) {
+		clk_bulk_disable_unprepare(hda->nclocks, hda->clocks);
+		pm_runtime_set_suspended(dev);
+	}
+
+	pm_runtime_put_noidle(dev);
+}
+
 static int cix_ipbloq_hda_probe(struct platform_device *pdev)
 {
 	const unsigned int driver_flags = AZX_DCAPS_PM_RUNTIME;
@@ -281,23 +301,27 @@ static int cix_ipbloq_hda_probe(struct platform_device *pdev)
 	if (!azx_has_pm_runtime(chip))
 		pm_runtime_forbid(hda->dev);
 
-	err = pm_runtime_resume_and_get(hda->dev);
+	err = pm_runtime_get_sync(hda->dev);
 	if (err < 0) {
-		dev_err(hda->dev, "runtime resume and get failed, err = %d\n", err);
-		goto out_free_card;
+		dev_err(hda->dev, "runtime resume failed, err = %d\n", err);
+		goto out_disable_pm;
 	}
 
 	err = cix_ipbloq_hda_init(hda, chip, pdev);
 	if (err < 0)
-		goto out_free_card;
+		goto out_disable_pm;
 
 	err = cix_ipbloq_hda_probe_codec(hda);
 	if (err < 0)
-		goto out_free_card;
+		goto out_disable_pm;
 
 	pm_runtime_put(hda->dev);
 
 	return 0;
+
+out_disable_pm:
+	cix_ipbloq_hda_free_card(hda);
+	return err;
 
 out_free_card:
 	snd_card_free(card);
@@ -308,10 +332,20 @@ out_free_card:
 static void cix_ipbloq_hda_remove(struct platform_device *pdev)
 {
 	struct snd_card *card = dev_get_drvdata(&pdev->dev);
+	struct azx *chip = card->private_data;
+	struct cix_ipbloq_hda *hda;
 
-	snd_card_free(card);
+	hda = container_of(chip, struct cix_ipbloq_hda, chip);
+	if (pm_runtime_get_sync(hda->dev) < 0) {
+		struct hdac_bus *bus = azx_bus(chip);
 
-	pm_runtime_disable(&pdev->dev);
+		/* Leave the registers alone if the controller could not resume. */
+		guard(mutex)(&bus->cmd_mutex);
+		guard(spinlock_irq)(&bus->reg_lock);
+		chip->disabled = 1;
+	}
+
+	cix_ipbloq_hda_free_card(hda);
 }
 
 static void cix_ipbloq_hda_shutdown(struct platform_device *pdev)
