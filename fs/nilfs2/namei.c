@@ -349,7 +349,7 @@ static int nilfs_rmdir(struct inode *dir, struct dentry *dentry)
 
 		err = nilfs_do_unlink(dir, dentry);
 		if (!err) {
-			inode->i_size = 0;
+			i_size_write(inode, 0);
 			clear_nlink(inode);
 			nilfs_mark_inode_dirty(inode);
 			drop_nlink(dir);

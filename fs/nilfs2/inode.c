@@ -395,6 +395,9 @@ int nilfs_read_inode_common(struct inode *inode,
 	i_gid_write(inode, le32_to_cpu(raw_inode->i_gid));
 	set_nlink(inode, le16_to_cpu(raw_inode->i_links_count));
 	inode->i_size = le64_to_cpu(raw_inode->i_size);
+	if (S_ISDIR(inode->i_mode) &&
+	    (inode->i_size < 0 || inode->i_size > inode->i_sb->s_maxbytes))
+		return -EIO;
 	if (nilfs->ns_feature_compat_ro & NILFS_FEATURE_COMPAT_RO_ATIME)
 		inode_set_atime(inode, le64_to_cpu(raw_inode->i_atime),
 				le32_to_cpu(raw_inode->i_atime_nsec));
