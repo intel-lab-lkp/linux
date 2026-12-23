@@ -2152,7 +2152,7 @@ static void intel_psr_enable_source(struct intel_dp *intel_dp,
 
 	intel_alpm_configure(intel_dp, crtc_state);
 
-	if (HAS_PSR_TRANS_PUSH_FRAME_CHANGE(display))
+	if (intel_psr_use_trans_push(crtc_state))
 		intel_vrr_psr_frame_change_enable(crtc_state);
 }
 
@@ -4827,6 +4827,10 @@ int intel_psr_min_guardband(struct intel_crtc_state *crtc_state)
 bool intel_psr_use_trans_push(const struct intel_crtc_state *crtc_state)
 {
 	struct intel_display *display = to_intel_display(crtc_state);
+
+	/* FIXME the DSBs of the joined pipes are not synchronized for the trans push */
+	if (crtc_state->joiner_pipes)
+		return false;
 
 	return HAS_PSR_TRANS_PUSH_FRAME_CHANGE(display) && crtc_state->has_psr;
 }
