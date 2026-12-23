@@ -161,6 +161,10 @@ int udf_relocate_blocks(struct super_block *sb, long old_block, long *new_block)
 		struct udf_part_map *map = &sbi->s_partmaps[i];
 		if (old_block > map->s_partition_root &&
 		    old_block < map->s_partition_root + map->s_partition_len) {
+			if (map->s_partition_type != UDF_SPARABLE_MAP15) {
+				ret = 1;
+				goto out;
+			}
 			sdata = &map->s_type_specific.s_sparing;
 			packet = (old_block - map->s_partition_root) &
 						~(sdata->s_packet_len - 1);
