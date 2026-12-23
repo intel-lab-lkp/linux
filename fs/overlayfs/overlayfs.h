@@ -547,6 +547,11 @@ static inline struct file *ovl_path_open(const struct path *path, int flags)
 
 int ovl_copy_up_start(struct dentry *dentry, int flags);
 void ovl_copy_up_end(struct dentry *dentry);
+static inline bool ovl_is_unlinked(struct dentry *dentry)
+{
+	return d_is_reg(dentry) && !READ_ONCE(d_inode(dentry)->i_nlink);
+}
+
 bool ovl_already_copied_up(struct dentry *dentry, int flags);
 char ovl_get_dir_xattr_val(struct ovl_fs *ofs, const struct path *path,
 			   enum ovl_xattr ox);

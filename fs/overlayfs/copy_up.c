@@ -589,6 +589,7 @@ struct ovl_copy_up_ctx {
 	const struct ovl_fh *origin_fh;
 	bool origin;
 	bool indexed;
+	bool unlinked;
 	bool metacopy;
 	bool metacopy_digest;
 	bool metadata_fsync;
@@ -806,24 +807,41 @@ static int ovl_copy_up_workdir(struct ovl_copy_up_ctx *c)
 	 * ovl_copy_up_data(), so lock workdir and destdir and make sure that
 	 * temp wasn't moved before copy up completion or cleanup.
 	 */
-	rd.mnt_idmap = ovl_upper_mnt_idmap(ofs);
-	rd.old_parent = c->workdir;
-	rd.new_parent = c->destdir;
-	rd.flags = 0;
-	/* The name may have been taken since lookup, never replace it */
-	err = start_renaming_dentry(&rd, LOOKUP_EXCL, temp,
-				    &QSTR_LEN(c->destname.name, c->destname.len));
-	if (err && err != -EEXIST) {
-		/* temp or workdir moved underneath us? map to -EIO */
-		err = -EIO;
-	}
-	if (err)
-		goto cleanup_unlocked;
+	if (c->unlinked) {
+		inode_lock_nested(d_inode(c->workdir), I_MUTEX_PARENT);
+		if (temp->d_parent == c->workdir) {
+			err = ovl_copy_up_metadata(c, temp);
+			if (!err) {
+				/* Keep the dentry positive across vfs_unlink(). */
+				dget(temp);
+				err = ovl_do_unlink(ofs, d_inode(c->workdir), temp);
+				dput(temp);
+			}
+		} else {
+			err = -EIO;
+		}
+		inode_unlock(d_inode(c->workdir));
+	} else {
+		rd.mnt_idmap = ovl_upper_mnt_idmap(ofs);
+		rd.old_parent = c->workdir;
+		rd.new_parent = c->destdir;
+		rd.flags = 0;
+		/* The name may have been taken since lookup, never replace it */
+		err = start_renaming_dentry(&rd, LOOKUP_EXCL, temp,
+					    &QSTR_LEN(c->destname.name,
+						      c->destname.len));
+		if (err && err != -EEXIST) {
+			/* temp or workdir moved underneath us? map to -EIO */
+			err = -EIO;
+		}
+		if (err)
+			goto cleanup_unlocked;
 
-	err = ovl_copy_up_metadata(c, temp);
-	if (!err)
-		err = ovl_do_rename_rd(&rd);
-	end_renaming(&rd);
+		err = ovl_copy_up_metadata(c, temp);
+		if (!err)
+			err = ovl_do_rename_rd(&rd);
+		end_renaming(&rd);
+	}
 
 	if (err)
 		goto cleanup_unlocked;
@@ -885,6 +903,10 @@ static int ovl_copy_up_tmpfile(struct ovl_copy_up_ctx *c)
 	err = ovl_copy_up_metadata(c, temp);
 	if (err)
 		goto out;
+	if (c->unlinked) {
+		newdentry = dget(temp);
+		goto install;
+	}
 
 	upper = ovl_start_creating_upper(ofs, c->destdir,
 					 &QSTR_LEN(c->destname.name,
@@ -906,6 +928,7 @@ static int ovl_copy_up_tmpfile(struct ovl_copy_up_ctx *c)
 	if (err)
 		goto out;
 
+install:
 	if (c->metacopy_digest)
 		ovl_set_flag(OVL_HAS_DIGEST, d_inode(c->dentry));
 	else
@@ -940,6 +963,12 @@ static int ovl_do_copy_up(struct ovl_copy_up_ctx *c)
 	struct ovl_fh *fh = NULL;
 	struct name_snapshot name;
 	bool to_index = false;
+
+	/* An unlinked file has no upper name or index entry to install. */
+	if (c->unlinked) {
+		c->destdir = c->workdir;
+		goto copy_up;
+	}
 
 	/*
 	 * Indexed non-dir is copied up directly to the index entry and then
@@ -996,11 +1025,18 @@ static int ovl_do_copy_up(struct ovl_copy_up_ctx *c)
 			goto out;
 	}
 
+copy_up:
 	/* Should we copyup with O_TMPFILE or with workdir? */
 	if (S_ISREG(c->stat.mode) && ofs->tmpfile)
 		err = ovl_copy_up_tmpfile(c);
 	else
 		err = ovl_copy_up_workdir(c);
+	if (c->unlinked) {
+		if (!err)
+			ovl_dentry_update_reval(c->dentry,
+						ovl_dentry_upper(c->dentry));
+		return err;
+	}
 	if (err)
 		goto out;
 
@@ -1217,9 +1253,12 @@ static int ovl_copy_up_one(struct dentry *parent, struct dentry *dentry,
 		if (err > 0)
 			err = 0;
 	} else {
+		/* Unlink serializes with copy-up on the overlay inode lock. */
+		ctx.unlinked = ovl_is_unlinked(dentry);
 		if (!ovl_dentry_upper(dentry))
 			err = ovl_do_copy_up(&ctx);
-		if (!err && parent && !ovl_dentry_has_upper_alias(dentry))
+		if (!err && parent && !ctx.unlinked &&
+		    !ovl_dentry_has_upper_alias(dentry))
 			err = ovl_link_up(&ctx);
 		if (!err && ovl_dentry_needs_data_copy_up_locked(dentry, flags))
 			err = ovl_copy_up_meta_inode_data(&ctx);

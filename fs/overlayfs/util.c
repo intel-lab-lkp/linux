@@ -697,10 +697,11 @@ struct file *ovl_path_open_realfile(const struct file *user_file,
 /* Caller should hold ovl_inode->lock */
 static bool ovl_already_copied_up_locked(struct dentry *dentry, int flags)
 {
-	bool disconnected = dentry->d_flags & DCACHE_DISCONNECTED;
+	bool no_alias = (dentry->d_flags & DCACHE_DISCONNECTED) ||
+			ovl_is_unlinked(dentry);
 
 	if (ovl_dentry_upper(dentry) &&
-	    (ovl_dentry_has_upper_alias(dentry) || disconnected) &&
+	    (ovl_dentry_has_upper_alias(dentry) || no_alias) &&
 	    !ovl_dentry_needs_data_copy_up_locked(dentry, flags))
 		return true;
 
@@ -709,7 +710,8 @@ static bool ovl_already_copied_up_locked(struct dentry *dentry, int flags)
 
 bool ovl_already_copied_up(struct dentry *dentry, int flags)
 {
-	bool disconnected = dentry->d_flags & DCACHE_DISCONNECTED;
+	bool no_alias = (dentry->d_flags & DCACHE_DISCONNECTED) ||
+			ovl_is_unlinked(dentry);
 
 	/*
 	 * Check if copy-up has happened as well as for upper alias (in
@@ -725,7 +727,7 @@ bool ovl_already_copied_up(struct dentry *dentry, int flags)
 	 *      with rename.
 	 */
 	if (ovl_dentry_upper(dentry) &&
-	    (ovl_dentry_has_upper_alias(dentry) || disconnected) &&
+	    (ovl_dentry_has_upper_alias(dentry) || no_alias) &&
 	    !ovl_dentry_needs_data_copy_up(dentry, flags))
 		return true;
 
