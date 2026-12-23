@@ -1603,7 +1603,7 @@ void ucsi_connector_change(struct ucsi *ucsi, u8 num)
 	con = &ucsi->connector[num - 1];
 
 	if (!test_and_set_bit(EVENT_PENDING, &ucsi->flags))
-		schedule_work(&con->work);
+		queue_work(system_freezable_wq, &con->work);
 }
 EXPORT_SYMBOL_GPL(ucsi_connector_change);
 
@@ -1865,7 +1865,7 @@ static int ucsi_register_port(struct ucsi *ucsi, struct ucsi_connector *con)
 	if (!name)
 		return -ENOMEM;
 
-	con->wq = create_singlethread_workqueue(name);
+	con->wq = alloc_ordered_workqueue("%s", WQ_FREEZABLE | WQ_MEM_RECLAIM, name);
 	kfree(name);
 	if (!con->wq)
 		return -ENOMEM;
@@ -2278,20 +2278,13 @@ static void ucsi_resume_work(struct work_struct *work)
 
 int ucsi_suspend(struct ucsi *ucsi)
 {
-	int i;
-
 	/*
 	 * Cancel pending work so it cannot access the firmware after the ACPI
-	 * EC is stopped for suspend; state is re-read on resume.
+	 * EC is stopped for suspend; state is re-read on resume. The connector
+	 * work is on a freezable workqueue.
 	 */
 	cancel_delayed_work_sync(&ucsi->work);
 	cancel_delayed_work_sync(&ucsi->resume_work);
-
-	if (!ucsi->connector)
-		return 0;
-
-	for (i = 0; i < ucsi->cap.num_connectors; i++)
-		cancel_work_sync(&ucsi->connector[i].work);
 
 	return 0;
 }
