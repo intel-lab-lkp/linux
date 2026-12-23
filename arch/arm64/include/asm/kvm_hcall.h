@@ -108,7 +108,7 @@ struct vgic_v5_cpu_if;
  */
 #define kvm_call_hyp(f, ...)						\
 	do {								\
-		if (has_vhe()) {					\
+		if (has_vhe() || is_pvm_mode()) {					\
 			f(__VA_ARGS__);					\
 			isb();						\
 		} else {						\
@@ -120,7 +120,7 @@ struct vgic_v5_cpu_if;
 	({								\
 		typeof(f(__VA_ARGS__)) ret;				\
 									\
-		if (has_vhe()) {					\
+		if (has_vhe() || is_pvm_mode()) {					\
 			ret = f(__VA_ARGS__);				\
 		} else {						\
 			ret = kvm_call_hyp_nvhe(f, ##__VA_ARGS__);	\

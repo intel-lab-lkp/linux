@@ -122,6 +122,9 @@ void kvm_apply_hyp_relocations(void);
  */
 static __always_inline unsigned long __kern_hyp_va(unsigned long v)
 {
+	if (is_pvm_mode())
+		return v;
+
 /*
  * This #ifndef is an optimisation for when this is called from VHE hyp
  * context.  When called from a VHE non-hyp context, kvm_update_va_mask() will
