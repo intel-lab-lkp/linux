@@ -269,10 +269,14 @@ static int cec_receive_msg(struct cec_fh *fh, struct cec_msg *msg, bool block)
 		if (!block)
 			return -EAGAIN;
 
+		/* No new messages will arrive once the adapter is gone */
+		if (!cec_is_registered(fh->adap))
+			return -ENODEV;
+
 		if (msg->timeout) {
 			/* The user specified a timeout */
 			res = wait_event_interruptible_timeout(fh->wait,
-							       fh->queued_msgs,
+				fh->queued_msgs || !cec_is_registered(fh->adap),
 				msecs_to_jiffies(msg->timeout));
 			if (res == 0)
 				res = -ETIMEDOUT;
@@ -281,7 +285,7 @@ static int cec_receive_msg(struct cec_fh *fh, struct cec_msg *msg, bool block)
 		} else {
 			/* Wait indefinitely */
 			res = wait_event_interruptible(fh->wait,
-						       fh->queued_msgs);
+				fh->queued_msgs || !cec_is_registered(fh->adap));
 		}
 		/* Exit on error, otherwise loop to get the new message */
 	} while (!res);
@@ -318,8 +322,10 @@ static long cec_dqevent(struct cec_adapter *adap, struct cec_fh *fh,
 	mutex_lock(&fh->lock);
 	while (!fh->total_queued_events && block) {
 		mutex_unlock(&fh->lock);
+		if (!cec_is_registered(adap))
+			return -ENODEV;
 		err = wait_event_interruptible(fh->wait,
-					       fh->total_queued_events);
+				fh->total_queued_events || !cec_is_registered(adap));
 		if (err)
 			return err;
 		mutex_lock(&fh->lock);
