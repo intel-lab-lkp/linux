@@ -11,6 +11,7 @@
 #include <linux/sched.h>
 #include <linux/file.h>
 #include <linux/fs.h>
+#include <linux/pagemap.h>
 
 /*
  * Return true if need to wait for new opens in caching mode.
@@ -134,7 +135,21 @@ void fuse_inode_uncached_io_end(struct fuse_inode *fi)
 	fi->iocachectr++;
 	if (!fi->iocachectr) {
 		wake_up(&fi->direct_io_waitq);
-		oldfb = fuse_inode_backing_set(fi, NULL);
+		oldfb = fuse_inode_backing(fi);
+		/*
+		 * Keep a DAX backing pinned after the last passthrough
+		 * open only while the inode still has cached pages/DAX
+		 * entries.  Eviction needs to check whether the backing
+		 * device was torn down before cleaning them; if the
+		 * mapping is empty there is nothing to clean and the
+		 * backing can be released now.
+		 */
+		if (oldfb && (!IS_ENABLED(CONFIG_FUSE_PASSTHROUGH) ||
+			      !fuse_backing_is_dax(oldfb) ||
+			      mapping_empty(&fi->inode.i_data)))
+			oldfb = fuse_inode_backing_set(fi, NULL);
+		else
+			oldfb = NULL;
 	}
 	spin_unlock(&fi->lock);
 	if (oldfb)

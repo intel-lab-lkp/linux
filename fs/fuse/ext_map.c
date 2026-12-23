@@ -327,6 +327,74 @@ bool fuse_ext_map_is_dax(struct fuse_backing *fb)
 	return fb->extents[0].backing->type == FUSE_BACKING_DAXDEV;
 }
 
+#if IS_ENABLED(CONFIG_FS_DAX)
+static bool fuse_daxdev_dead(struct fuse_backing *fb)
+{
+	return fb->dax_error || !dax_alive(fb->dax_dev);
+}
+#endif
+
+void fuse_ext_map_evict_dax(struct inode *inode, struct fuse_backing *fb)
+{
+#if IS_ENABLED(CONFIG_FS_DAX)
+	unsigned int i;
+	bool dead = false;
+	int id;
+
+	if (mapping_empty(inode->i_mapping))
+		return;
+
+	if (!fb) {
+		dax_break_layout_final(inode);
+		return;
+	}
+
+	id = dax_read_lock();
+	if (fb->type == FUSE_BACKING_DAXDEV) {
+		if (fuse_daxdev_dead(fb)) {
+			dax_read_unlock(id);
+			dax_zap_mapping_range(inode->i_mapping, 0, LLONG_MAX);
+		} else {
+			dax_break_layout_final(inode);
+			dax_read_unlock(id);
+		}
+		return;
+	}
+
+	if (WARN_ON(fb->type != FUSE_BACKING_EXTMAP)) {
+		dax_break_layout_final(inode);
+		dax_read_unlock(id);
+		return;
+	}
+
+	for (i = 0; i < fb->nr_extents; i++) {
+		struct fuse_backing *ext_fb = fb->extents[i].backing;
+
+		if (fuse_daxdev_dead(ext_fb)) {
+			dead = true;
+			if (!fb->cycle_length)
+				dax_zap_mapping_range(inode->i_mapping,
+						(fb->extents[i].start),
+						(fb->extents[i].end - 1));
+		}
+	}
+
+	if (dead && fb->cycle_length) {
+		dax_read_unlock(id);
+		dax_zap_mapping_range(inode->i_mapping, 0, LLONG_MAX);
+		return;
+	}
+
+	/*
+	 * For a non-cyclic map, dead ranges were zapped above and all
+	 * remaining entries still belong to live devices.  dax_srcu
+	 * prevents a concurrent kill_dax() from tearing them down.
+	 */
+	dax_break_layout_final(inode);
+	dax_read_unlock(id);
+#endif
+}
+
 int fuse_ext_map_populate(struct fuse_conn *fc, struct fuse_notify_backing_map_out *arg,
 			  struct fuse_extent *ext)
 {

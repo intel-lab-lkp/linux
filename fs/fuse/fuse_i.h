@@ -1339,9 +1339,15 @@ void fuse_file_release(struct inode *inode, struct fuse_file *ff,
 /* backing.c */
 #ifdef CONFIG_FUSE_PASSTHROUGH
 void fuse_backing_put(struct fuse_backing *fb);
+void fuse_ext_map_evict_dax(struct inode *inode, struct fuse_backing *fb);
 #else
 
 static inline void fuse_backing_put(struct fuse_backing *fb)
+{
+}
+
+static inline void fuse_ext_map_evict_dax(struct inode *inode,
+					  struct fuse_backing *fb)
 {
 }
 #endif

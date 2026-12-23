@@ -145,8 +145,13 @@ static void fuse_evict_inode(struct inode *inode)
 	/* Will write inode on close/munmap and in all other dirtiers */
 	WARN_ON(inode_is_dirty(inode, false));
 
-	if (IS_DAX(inode))
-		dax_break_layout_final(inode);
+	if (IS_DAX(inode)) {
+		if (IS_ENABLED(CONFIG_FUSE_PASSTHROUGH) &&
+		    FUSE_IS_EXTMAP_DAX(inode))
+			fuse_ext_map_evict_dax(inode, fuse_inode_backing(fi));
+		else
+			dax_break_layout_final(inode);
+	}
 
 	truncate_inode_pages_final(&inode->i_data);
 	clear_inode(inode);
