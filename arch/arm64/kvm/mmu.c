@@ -3213,6 +3213,11 @@ int kvm_arch_prepare_memory_region(struct kvm *kvm,
 	 * Prevent userspace from creating a memory region outside of the IPA
 	 * space addressable by the KVM guest IPA space.
 	 */
+	if (is_pvm_mode() &&
+	    (new->base_gfn + new->npages > (PVM_SHADOW_S1_KERNEL_BASE >> PAGE_SHIFT) ||
+	     kvm_slot_has_gmem(new)))
+		return -EINVAL;
+
 	if ((new->base_gfn + new->npages) > (kvm_phys_size(&kvm->arch.mmu) >> PAGE_SHIFT))
 		return -EFAULT;
 
@@ -3463,7 +3468,7 @@ pre_fault_bytes_consumed(gpa_t gpa, unsigned long granule_size,
 
 int kvm_arch_pre_fault_allowed(struct kvm_vcpu *vcpu)
 {
-	if (is_protected_kvm_enabled())
+	if (is_pvm_mode() || is_protected_kvm_enabled())
 		return -EOPNOTSUPP;
 	if (!kvm_vcpu_initialized(vcpu))
 		return -ENOEXEC;

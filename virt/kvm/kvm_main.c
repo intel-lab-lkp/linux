@@ -5041,11 +5041,13 @@ static int kvm_vm_ioctl_check_extension_generic(struct kvm *kvm, long arg)
 #endif
 #ifdef CONFIG_KVM_GUEST_MEMFD
 	case KVM_CAP_GUEST_MEMFD:
-		return 1;
+		return kvm_arch_guest_memfd_supported();
 	case KVM_CAP_GUEST_MEMFD_FLAGS:
-		return kvm_gmem_get_supported_flags(kvm);
+		return kvm_arch_guest_memfd_supported() ?
+		       kvm_gmem_get_supported_flags(kvm) : 0;
 	case KVM_CAP_GUEST_MEMFD_MEMORY_ATTRIBUTES:
-		if (!gmem_in_place_conversion || !kvm_supports_private_mem(kvm))
+		if (!kvm_arch_guest_memfd_supported() || !gmem_in_place_conversion ||
+		    !kvm_supports_private_mem(kvm))
 			return 0;
 
 		return KVM_MEMORY_ATTRIBUTE_PRIVATE;
@@ -5490,6 +5492,11 @@ static long kvm_vm_ioctl(struct file *filp,
 #ifdef CONFIG_KVM_GUEST_MEMFD
 	case KVM_CREATE_GUEST_MEMFD: {
 		struct kvm_create_guest_memfd guest_memfd;
+
+		if (!kvm_arch_guest_memfd_supported()) {
+			r = -EOPNOTSUPP;
+			goto out;
+		}
 
 		r = -EFAULT;
 		if (copy_from_user(&guest_memfd, argp, sizeof(guest_memfd)))

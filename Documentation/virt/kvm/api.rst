@@ -209,6 +209,13 @@ ioctl() at run-time.
 Creation of the VM will fail if the requested IPA size (whether it is
 implicit or explicit) is unsupported on the host.
 
+On arm64 PVM hosts, KVM_CAP_ARM_VM_IPA_SIZE reports the IPA width.
+With a 48-bit IPA, the top 512 GiB of the shadow address space is
+reserved for the guest kernel. A memory slot must end at or below
+0xff8000000000 (exclusive end address). KVM rejects slots overlapping
+this range with -EINVAL. The reservation does not overlap smaller
+IPA spaces.
+
 Please note that configuring the IPA size does not affect the capability
 exposed by the guest CPUs in ID_AA64MMFR0_EL1[PARange]. It only affects
 size of the address translated by the stage2 level (guest physical to

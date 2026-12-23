@@ -1607,6 +1607,7 @@ struct kvm *kvm_arch_alloc_vm(void);
 #define __KVM_HAVE_ARCH_FINISH_DIRTY_LOG
 #define kvm_arch_dirty_ring_supported() (!is_pvm_mode())
 #define kvm_arch_manual_dirty_log_supported() (!is_pvm_mode())
+#define kvm_arch_guest_memfd_supported() (!is_pvm_mode())
 struct kvm_memory_slot;
 void kvm_arch_finish_dirty_log(struct kvm *kvm,
 			       struct kvm_memory_slot *memslot);

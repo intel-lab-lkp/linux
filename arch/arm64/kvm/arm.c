@@ -135,6 +135,20 @@ int kvm_arch_vcpu_should_kick(struct kvm_vcpu *vcpu)
 	return kvm_vcpu_exiting_guest_mode(vcpu) == IN_GUEST_MODE;
 }
 
+static u32 kvm_supported_block_sizes(void)
+{
+	s8 level = KVM_PGTABLE_MIN_BLOCK_LEVEL;
+	u32 r = 0;
+
+	if (is_pvm_mode())
+		return BIT(PAGE_SHIFT);
+
+	for (; level <= KVM_PGTABLE_LAST_LEVEL; level++)
+		r |= BIT(kvm_granule_shift(level));
+
+	return r;
+}
+
 int kvm_vm_ioctl_enable_cap(struct kvm *kvm,
 			    struct kvm_enable_cap *cap)
 {
@@ -186,7 +200,8 @@ int kvm_vm_ioctl_enable_cap(struct kvm *kvm,
 		if (kvm_are_all_memslots_empty(kvm)) {
 			u64 new_cap = cap->args[0];
 
-			if (!new_cap || kvm_is_block_size_supported(new_cap)) {
+			if (!new_cap || (is_power_of_2(new_cap) &&
+					 (new_cap & kvm_supported_block_sizes()))) {
 				r = 0;
 				kvm->arch.mmu.split_page_chunk_size = new_cap;
 			}
@@ -447,8 +462,10 @@ int kvm_vm_ioctl_check_extension(struct kvm *kvm, long ext)
 	case KVM_CAP_IRQFD_RESAMPLE:
 	case KVM_CAP_ARM_WRITABLE_IMP_ID_REGS:
 	case KVM_CAP_ARM_SEA_TO_USER:
-	case KVM_CAP_PRE_FAULT_MEMORY:
 		r = 1;
+		break;
+	case KVM_CAP_PRE_FAULT_MEMORY:
+		r = !is_pvm_mode();
 		break;
 	case KVM_CAP_SET_GUEST_DEBUG2:
 		return KVM_GUESTDBG_VALID_MASK;
