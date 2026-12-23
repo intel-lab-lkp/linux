@@ -10248,6 +10248,9 @@ static void ath12k_mac_stop(struct ath12k *ar)
 
 	synchronize_rcu();
 
+	wiphy_work_cancel(ath12k_ar_to_hw(ar)->wiphy, &ar->radar_work);
+	ar->radar_pending = false;
+
 	atomic_set(&ar->num_pending_mgmt_tx, 0);
 
 	spin_lock_bh(&ar->data_lock);
@@ -12691,6 +12694,87 @@ ath12k_mac_op_unassign_vif_chanctx(struct ieee80211_hw *hw,
 }
 EXPORT_SYMBOL(ath12k_mac_op_unassign_vif_chanctx);
 
+static bool ath12k_mac_chandef_has_freq(const struct cfg80211_chan_def *def,
+					u32 freq)
+{
+	int half_width = cfg80211_chandef_get_width(def) / 2;
+
+	if (def->width == NL80211_CHAN_WIDTH_80P80)
+		half_width = 40;
+
+	return abs((int)freq - (int)def->center_freq1) < half_width ||
+	       (def->center_freq2 &&
+		abs((int)freq - (int)def->center_freq2) < half_width);
+}
+
+struct ath12k_mac_radar_arg {
+	struct ath12k *ar;
+	/* 0 for each channel of the radio */
+	u32 freq;
+	bool reported;
+};
+
+static void ath12k_mac_radar_iter(struct ieee80211_hw *hw,
+				  struct ieee80211_chanctx_conf *ctx,
+				  void *data)
+{
+	struct ath12k_mac_radar_arg *arg = data;
+
+	if (ath12k_get_ar_by_ctx(hw, ctx) != arg->ar ||
+	    (arg->freq && !ath12k_mac_chandef_has_freq(&ctx->def, arg->freq)))
+		return;
+
+	ieee80211_radar_detected(hw, ctx);
+	arg->reported = true;
+}
+
+static void ath12k_mac_radar_work(struct wiphy *wiphy, struct wiphy_work *work)
+{
+	struct ath12k *ar = container_of(work, struct ath12k, radar_work);
+	struct ieee80211_hw *hw = ath12k_ar_to_hw(ar);
+	struct ath12k_mac_radar_arg arg = { .ar = ar };
+	struct cfg80211_chan_def prev;
+
+	spin_lock_bh(&ar->data_lock);
+	arg.freq = ar->radar_freq;
+	ar->radar_pending = false;
+	spin_unlock_bh(&ar->data_lock);
+
+	prev = ar->prev_chandef;
+	ar->prev_chandef.chan = NULL;
+
+	if (arg.freq) {
+		ieee80211_iter_chan_contexts_mtx(hw, ath12k_mac_radar_iter, &arg);
+		if (arg.reported)
+			return;
+	}
+
+	if (prev.chan &&
+	    (!arg.freq || ath12k_mac_chandef_has_freq(&prev, arg.freq))) {
+		cfg80211_radar_event(wiphy, &prev, GFP_KERNEL);
+		if (arg.freq)
+			return;
+	}
+
+	arg.freq = 0;
+	ieee80211_iter_chan_contexts_mtx(hw, ath12k_mac_radar_iter, &arg);
+	if (!arg.reported)
+		ath12k_warn(ar->ab, "failed to find valid chanctx_conf in radar detected event\n");
+}
+
+void ath12k_mac_radar_detected(struct ath12k *ar, u32 freq)
+{
+	spin_lock_bh(&ar->data_lock);
+	/* The work reports one channel. After hits on two, report all. */
+	if (ar->radar_pending && ar->radar_freq != freq)
+		freq = 0;
+	ar->radar_freq = freq;
+	ar->radar_pending = true;
+	spin_unlock_bh(&ar->data_lock);
+
+	wiphy_work_queue(ath12k_ar_to_hw(ar)->wiphy, &ar->radar_work);
+}
+
 int
 ath12k_mac_op_switch_vif_chanctx(struct ieee80211_hw *hw,
 				 struct ieee80211_vif_chanctx_switch *vifs,
@@ -12774,7 +12858,18 @@ ath12k_mac_op_switch_vif_chanctx(struct ieee80211_hw *hw,
 		ath12k_dbg(group_ar->ab, ATH12K_DBG_MAC,
 			   "mac chanctx switch n_vifs %d mode %d\n",
 			   count, mode);
+
+		group_ar->prev_chandef = group_vifs[0].old_ctx->def;
+
 		ath12k_mac_update_vif_chan(group_ar, group_vifs, count);
+
+		/* A hit on the old channel is reported before the answer to
+		 * the restart, so none can follow.
+		 */
+		spin_lock_bh(&group_ar->data_lock);
+		if (!group_ar->radar_pending)
+			group_ar->prev_chandef.chan = NULL;
+		spin_unlock_bh(&group_ar->data_lock);
 	}
 	return 0;
 }
@@ -15471,6 +15566,7 @@ static int ath12k_mac_setup(struct ath12k *ar)
 
 	INIT_DELAYED_WORK(&ar->scan.timeout, ath12k_scan_timeout_work);
 	wiphy_work_init(&ar->scan.vdev_clean_wk, ath12k_scan_vdev_clean_work);
+	wiphy_work_init(&ar->radar_work, ath12k_mac_radar_work);
 	INIT_WORK(&ar->regd_channel_update_work, ath12k_regd_update_chan_list_work);
 	INIT_LIST_HEAD(&ar->regd_channel_update_queue);
 	INIT_WORK(&ar->regd_update_work, ath12k_regd_update_work);
