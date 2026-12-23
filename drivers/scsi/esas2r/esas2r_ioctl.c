@@ -1525,7 +1525,7 @@ int esas2r_ioctl(struct scsi_device *sd, unsigned int cmd, void __user *arg)
 	return esas2r_ioctl_handler(sd->host->hostdata, cmd, arg);
 }
 
-static void free_fw_buffers(struct esas2r_adapter *a)
+void esas2r_free_fw_buffers(struct esas2r_adapter *a)
 {
 	if (a->firmware.data) {
 		dma_free_coherent(&a->pcid->dev,
@@ -1539,7 +1539,7 @@ static void free_fw_buffers(struct esas2r_adapter *a)
 
 static int allocate_fw_buffers(struct esas2r_adapter *a, u32 length)
 {
-	free_fw_buffers(a);
+	esas2r_free_fw_buffers(a);
 
 	a->firmware.orig_len = length;
 
@@ -1634,7 +1634,7 @@ int esas2r_read_fw(struct esas2r_adapter *a, char *buf, long off, int count)
 		if (length <= off + count) {
 			esas2r_debug("esas2r_read_fw: freeing buffer!");
 
-			free_fw_buffers(a);
+			esas2r_free_fw_buffers(a);
 		}
 
 		return count;
@@ -1790,7 +1790,7 @@ int esas2r_write_fw(struct esas2r_adapter *a, const char *buf, long off,
 			 * that writes a shorter buffer than it claims, and the
 			 * copyin fails.
 			 */
-			free_fw_buffers(a);
+			esas2r_free_fw_buffers(a);
 		}
 	}
 

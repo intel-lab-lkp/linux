@@ -637,6 +637,9 @@ void esas2r_kill_adapter(int i)
 
 			scsi_remove_host(a->host);
 
+			/* The sysfs files and SCSI devices are gone by now */
+			esas2r_free_fw_buffers(a);
+
 			esas2r_log_dev(ESAS2R_LOG_INFO,
 				       &(a->host->shost_gendev),
 				       "scsi_host_put() called");

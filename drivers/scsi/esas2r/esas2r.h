@@ -986,6 +986,7 @@ int esas2r_init_adapter(struct Scsi_Host *host, struct pci_dev *pcid,
 int esas2r_read_fw(struct esas2r_adapter *a, char *buf, long off, int count);
 int esas2r_write_fw(struct esas2r_adapter *a, const char *buf, long off,
 		    int count);
+void esas2r_free_fw_buffers(struct esas2r_adapter *a);
 int esas2r_read_vda(struct esas2r_adapter *a, char *buf, long off, int count);
 int esas2r_write_vda(struct esas2r_adapter *a, const char *buf, long off,
 		     int count);
