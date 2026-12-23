@@ -350,7 +350,8 @@ voltage inputs can measure voltages between 0 and 4.08 volts, with a resolution
 of 0.016 volt.  IT8603E, IT8721F/IT8758E and IT8728F can measure between 0 and
 3.06 volts, with a resolution of 0.012 volt.  IT8732F can measure between 0 and
 2.8 volts with a resolution of 0.0109 volt.  The battery voltage in8 does not
-have limit registers.
+have limit registers.  On the IT8696E, the maximum limits of in5 and in6 cannot
+be set higher than 1.524 volts, and these inputs have no minimum limits.
 
 On the IT8603E, IT8620E, IT8628E, IT8686E, IT8689E, IT8696E, IT8721F/IT8758E,
 IT8732F, IT8781F, IT8782F, and IT8783E/F, some voltage inputs are internal and

@@ -787,6 +787,27 @@ static u8 in_to_reg(const struct it87_data *data, int nr, unsigned long val)
 	return DIV_ROUND_CLOSEST(val * 10, lsb);
 }
 
+/*
+ * Highest usable value of the high limit register. On IT8696E, values of 0x80
+ * and above always trigger an alarm for in5 and in6, even if the voltage is
+ * below the limit.
+ */
+static u8 in_high_limit_max(const struct it87_data *data, int nr)
+{
+	if (data->type == it8696 && (nr == 5 || nr == 6))
+		return 0x7f;
+	return 0xff;
+}
+
+/*
+ * On IT8696E, the low limits of in5 and in6 have no effect, and it is not known
+ * what the registers are used for.
+ */
+static bool in_has_low_limit(const struct it87_data *data, int nr)
+{
+	return !(data->type == it8696 && (nr == 5 || nr == 6));
+}
+
 static int in_from_reg(const struct it87_data *data, int nr, int val)
 {
 	return DIV_ROUND_CLOSEST(val * adc_lsb(data, nr), 10);
@@ -1233,6 +1254,7 @@ static ssize_t set_in(struct device *dev, struct device_attribute *attr,
 	int nr = sattr->nr;
 	unsigned long val;
 	int err;
+	u8 reg;
 
 	if (kstrtoul(buf, 10, &val) < 0)
 		return -EINVAL;
@@ -1241,7 +1263,11 @@ static ssize_t set_in(struct device *dev, struct device_attribute *attr,
 	if (err)
 		return err;
 
-	data->in[nr][index] = in_to_reg(data, nr, val);
+	reg = in_to_reg(data, nr, val);
+	/* Clamp the high limit (index 2) to what the chip supports */
+	if (index == 2)
+		reg = min(reg, in_high_limit_max(data, nr));
+	data->in[nr][index] = reg;
 	it87_write_value(data,
 			 index == 1 ? IT87_REG_VIN_MIN(nr)
 				    : IT87_REG_VIN_MAX(nr),
@@ -2519,6 +2545,9 @@ static umode_t it87_in_is_visible(struct kobject *kobj,
 	if (!(data->has_in & BIT(i)))
 		return 0;
 
+	if (a == 1 && !in_has_low_limit(data, i))
+		return 0;
+
 	if (a == 4 && !data->has_beep)
 		return 0;
 
@@ -3548,18 +3577,27 @@ exit:
 /*
  * Some chips seem to have default value 0xff for all limit
  * registers. For low voltage limits it makes no sense and triggers
- * alarms, so change to 0 instead. For high temperature limits, it
- * means -1 degree C, which surprisingly doesn't trigger an alarm,
- * but is still confusing, so change to 127 degrees C.
+ * alarms, so change to 0 instead. High voltage limits above the usable
+ * range trigger alarms as well, so change to the highest usable value.
+ * For high temperature limits, it means -1 degree C, which surprisingly
+ * doesn't trigger an alarm, but is still confusing, so change to 127
+ * degrees C.
  */
 static void it87_check_limit_regs(struct it87_data *data)
 {
-	int i, reg;
+	int i, reg, high_max;
 
 	for (i = 0; i < NUM_VIN_LIMIT; i++) {
-		reg = it87_read_value(data, IT87_REG_VIN_MIN(i));
-		if (reg == 0xff)
-			it87_write_value(data, IT87_REG_VIN_MIN(i), 0);
+		if (in_has_low_limit(data, i)) {
+			reg = it87_read_value(data, IT87_REG_VIN_MIN(i));
+			if (reg == 0xff)
+				it87_write_value(data, IT87_REG_VIN_MIN(i), 0);
+		}
+
+		high_max = in_high_limit_max(data, i);
+		reg = it87_read_value(data, IT87_REG_VIN_MAX(i));
+		if (reg > high_max)
+			it87_write_value(data, IT87_REG_VIN_MAX(i), high_max);
 	}
 	for (i = 0; i < NUM_TEMP_LIMIT; i++) {
 		reg = it87_read_value(data, IT87_REG_TEMP_HIGH(i));
