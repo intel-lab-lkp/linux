@@ -7,6 +7,7 @@
 #include <linux/delay.h>
 #include <linux/dmi.h>
 #include <linux/pci.h>
+#include <linux/property.h>
 #include <linux/suspend.h>
 #include <linux/vgaarb.h>
 #include <asm/amd/node.h>
@@ -1180,3 +1181,29 @@ static void quirk_tuxeo_rp_d3(struct pci_dev *pdev)
 }
 DECLARE_PCI_FIXUP_FINAL(PCI_VENDOR_ID_AMD, 0x1502, quirk_tuxeo_rp_d3);
 #endif /* CONFIG_SUSPEND */
+
+/*
+ * On AMD platforms with integrated USB4 routers, generating a PME MSI while
+ * the tunneled PCIe Root Port is in D3hot can trigger UR/DPC errors. Keep
+ * native PCIe PME enabled while in D0 so in-band PM_PME from downstream
+ * tunneled devices works, disable the PME interrupt while suspended in D3,
+ * and clear pme_poll since ACPI handles runtime wakeup from D3hot.
+ */
+static void quirk_amd_usb4_rp_no_d3_pme_irq(struct pci_dev *pdev)
+{
+	if (!pci_is_pcie(pdev) || pci_pcie_type(pdev) != PCI_EXP_TYPE_ROOT_PORT)
+		return;
+
+	struct fwnode_handle *fwnode __free(fwnode_handle) =
+		fwnode_find_reference(dev_fwnode(&pdev->dev),
+				      "usb4-host-interface", 0);
+	if (IS_ERR(fwnode))
+		return;
+
+	pdev->no_d3_pme_irq = 1;
+	pdev->pme_poll = false;
+	pci_info(pdev, "Disabling PME IRQ in D3 for USB4 tunneled root port\n");
+}
+DECLARE_PCI_FIXUP_CLASS_FINAL(PCI_VENDOR_ID_AMD, PCI_ANY_ID,
+			      PCI_CLASS_BRIDGE_PCI, 8,
+			      quirk_amd_usb4_rp_no_d3_pme_irq);
