@@ -45,6 +45,7 @@ int dquot_initialize(struct inode *inode);
 bool dquot_initialize_needed(struct inode *inode);
 void dquot_drop(struct inode *inode);
 struct dquot *dqget(struct super_block *sb, struct kqid qid);
+struct dquot *dqget_readonly(struct super_block *sb, struct kqid qid);
 struct dquot *dqgrab(struct dquot *dquot);
 
 static inline bool dquot_is_busy(struct dquot *dquot)
@@ -81,7 +82,7 @@ static inline int dquot_suspend(struct super_block *sb, int type)
 int dquot_resume(struct super_block *sb, int type);
 
 int dquot_commit(struct dquot *dquot);
-int dquot_acquire(struct dquot *dquot);
+int dquot_acquire(struct dquot *dquot, bool readonly);
 int dquot_release(struct dquot *dquot);
 int dquot_commit_info(struct super_block *sb, int type);
 int dquot_get_next_id(struct super_block *sb, struct kqid *qid);

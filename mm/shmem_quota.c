@@ -166,7 +166,7 @@ out_unlock:
  * Load dquot with limits from existing entry, or create the new entry if
  * it does not exist.
  */
-static int shmem_acquire_dquot(struct dquot *dquot)
+static int shmem_acquire_dquot(struct dquot *dquot, bool readonly)
 {
 	struct mem_dqinfo *info = sb_dqinfo(dquot->dq_sb, dquot->dq_id.type);
 	struct rb_node **n;

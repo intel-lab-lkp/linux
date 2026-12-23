@@ -3703,13 +3703,13 @@ static int f2fs_dquot_commit(struct dquot *dquot)
 	return ret;
 }
 
-static int f2fs_dquot_acquire(struct dquot *dquot)
+static int f2fs_dquot_acquire(struct dquot *dquot, bool readonly)
 {
 	struct f2fs_sb_info *sbi = F2FS_SB(dquot->dq_sb);
 	int ret;
 
 	f2fs_down_read(&sbi->quota_sem);
-	ret = dquot_acquire(dquot);
+	ret = dquot_acquire(dquot, readonly);
 	if (ret < 0)
 		set_sbi_flag(sbi, SBI_QUOTA_NEED_REPAIR);
 	f2fs_up_read(&sbi->quota_sem);

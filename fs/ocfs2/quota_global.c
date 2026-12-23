@@ -820,7 +820,7 @@ out:
  * not exist. Also update use count of the global structure and
  * create structure in node-local quota file.
  */
-static int ocfs2_acquire_dquot(struct dquot *dquot)
+static int ocfs2_acquire_dquot(struct dquot *dquot, bool readonly)
 {
 	int status = 0, err;
 	int ex = 0;
@@ -834,6 +834,8 @@ static int ocfs2_acquire_dquot(struct dquot *dquot)
 
 	trace_ocfs2_acquire_dquot(from_kqid(&init_user_ns, dquot->dq_id),
 				  type);
+	if (readonly)
+		return -EOPNOTSUPP;
 	mutex_lock(&dquot->dq_lock);
 	/*
 	 * We need an exclusive lock, because we're going to update use count

@@ -474,10 +474,14 @@ void mark_info_dirty(struct super_block *sb, int type)
 EXPORT_SYMBOL(mark_info_dirty);
 
 /*
- *	Read dquot from disk and alloc space for it
+ *	Read dquot from disk and alloc space for it.  When @readonly is true,
+ *	only read the dquot into memory without instantiating it on disk (never
+ *	call ->commit_dqblk() or ->write_file_info() and do not set
+ *	DQ_ACTIVE_B), so it can be used from contexts that must not write to the
+ *	filesystem.
  */
 
-int dquot_acquire(struct dquot *dquot)
+int dquot_acquire(struct dquot *dquot, bool readonly)
 {
 	int ret = 0, ret2 = 0;
 	unsigned int memalloc;
@@ -493,6 +497,8 @@ int dquot_acquire(struct dquot *dquot)
 	/* Make sure flags update is visible after dquot has been filled */
 	smp_mb__before_atomic();
 	set_bit(DQ_READ_B, &dquot->dq_flags);
+	if (readonly)
+		goto out_iolock;
 	/* Instantiate dquot if needed */
 	if (!dquot_active(dquot) && !dquot->dq_off) {
 		/* An error made the filesystem read-only. */
@@ -975,7 +981,8 @@ static struct dquot *get_empty_dquot(struct super_block *sb, int type)
  *   a) checking for quota flags under dq_list_lock and
  *   b) getting a reference to dquot before we release dq_list_lock
  */
-struct dquot *dqget(struct super_block *sb, struct kqid qid)
+static struct dquot *__dqget(struct super_block *sb, struct kqid qid,
+			     bool readonly)
 {
 	unsigned int hashent = hashfn(sb, qid);
 	struct dquot *dquot, *empty = NULL;
@@ -1023,11 +1030,16 @@ we_slept:
 	/* Wait for dq_lock - after this we know that either dquot_release() is
 	 * already finished or it will be canceled due to dq_count > 0 test */
 	wait_on_dquot(dquot);
-	/* Read the dquot / allocate space in quota file */
 	if (!dquot_active(dquot)) {
-		int err;
+		/*
+		 * Read the dquot / allocate space in quota file.  With @readonly
+		 * the filesystem only loads the dquot without instantiating it
+		 * on disk.  Filesystems where an inactive cached dquot can be
+		 * changed on disk by another node (e.g. clustered filesystems)
+		 * are responsible for re-reading it in ->acquire_dquot().
+		 */
+		int err = sb->dq_op->acquire_dquot(dquot, readonly);
 
-		err = sb->dq_op->acquire_dquot(dquot);
 		if (err < 0) {
 			dqput(dquot);
 			dquot = ERR_PTR(err);
@@ -1047,7 +1059,31 @@ out:
 
 	return dquot;
 }
+
+struct dquot *dqget(struct super_block *sb, struct kqid qid)
+{
+	return __dqget(sb, qid, false);
+}
 EXPORT_SYMBOL(dqget);
+
+/*
+ * Get reference to a dquot, loading it from the quota file if needed, but never
+ * writing to the filesystem.  Unlike dqget() this passes @readonly to
+ * ->acquire_dquot() so it does not instantiate the dquot on disk, and is thus
+ * safe to call from contexts that hold s_umount for reading or that otherwise
+ * must not write, e.g. statfs() on a frozen filesystem, or quota queries on a
+ * frozen/read-only filesystem.
+ *
+ * The returned dquot is either fully active or merely loaded into memory; in
+ * both cases its usage and limits are valid for reading.  A
+ * caller that needs the dquot to be instantiated on disk still has to go
+ * through dqget().
+ */
+struct dquot *dqget_readonly(struct super_block *sb, struct kqid qid)
+{
+	return __dqget(sb, qid, true);
+}
+EXPORT_SYMBOL(dqget_readonly);
 
 static inline struct dquot __rcu **i_dquot(struct inode *inode)
 {

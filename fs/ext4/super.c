@@ -1702,7 +1702,7 @@ static const char * const quotatypes[] = INITQFNAMES;
 #define QTYPE2NAME(t) (quotatypes[t])
 
 static int ext4_write_dquot(struct dquot *dquot);
-static int ext4_acquire_dquot(struct dquot *dquot);
+static int ext4_acquire_dquot(struct dquot *dquot, bool readonly);
 static int ext4_release_dquot(struct dquot *dquot);
 static int ext4_mark_dquot_dirty(struct dquot *dquot);
 static int ext4_write_info(struct super_block *sb, int type);
@@ -7171,16 +7171,19 @@ static int ext4_write_dquot(struct dquot *dquot)
 	return ret;
 }
 
-static int ext4_acquire_dquot(struct dquot *dquot)
+static int ext4_acquire_dquot(struct dquot *dquot, bool readonly)
 {
 	int ret, err;
 	handle_t *handle;
+
+	if (readonly)
+		return dquot_acquire(dquot, true);
 
 	handle = ext4_journal_start(dquot_to_inode(dquot), EXT4_HT_QUOTA,
 				    EXT4_QUOTA_INIT_BLOCKS(dquot->dq_sb));
 	if (IS_ERR(handle))
 		return PTR_ERR(handle);
-	ret = dquot_acquire(dquot);
+	ret = dquot_acquire(dquot, false);
 	if (ret < 0)
 		ext4_error_err(dquot->dq_sb, -ret,
 			      "Failed to acquire dquot type %d",
