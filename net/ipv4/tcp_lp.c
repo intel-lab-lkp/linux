@@ -11,14 +11,10 @@
  * the original TCP-LP implementation:
  *   o We use newReno in most core CA handling. Only add some checking
  *     within cong_avoid.
- *   o Error correcting in remote HZ, therefore remote HZ will be keeped
- *     on checking and updating.
- *   o Handling calculation of One-Way-Delay (OWD) within rtt_sample, since
- *     OWD have a similar meaning as RTT. Also correct the buggy formular.
+ *   o Use the round trip time (RTT) in place of the One-Way-Delay (OWD),
+ *     which can't be measured reliably without knowing the remote clock.
  *   o Handle reaction for Early Congestion Indication (ECI) within
  *     pkts_acked, as mentioned within pseudo code.
- *   o OWD is handled in relative format, where local time stamp will in
- *     tcp_time_stamp format.
  *
  * Original Author:
  *   Aleksandar Kuzmanovic <akuzma@northwestern.edu>
@@ -37,13 +33,8 @@
 #include <linux/module.h>
 #include <net/tcp.h>
 
-/* resolution of owd */
-#define LP_RESOL       TCP_TS_HZ
-
 /**
  * enum tcp_lp_state
- * @LP_VALID_RHZ: is remote HZ valid?
- * @LP_VALID_OWD: is OWD valid?
  * @LP_WITHIN_THR: are we within threshold?
  * @LP_WITHIN_INF: are we within inference?
  *
@@ -51,8 +42,6 @@
  * We create this set of state flag mainly for debugging.
  */
 enum tcp_lp_state {
-	LP_VALID_RHZ = (1 << 0),
-	LP_VALID_OWD = (1 << 1),
 	LP_WITHIN_THR = (1 << 3),
 	LP_WITHIN_INF = (1 << 4),
 };
@@ -60,15 +49,12 @@ enum tcp_lp_state {
 /**
  * struct lp
  * @flag: TCP-LP state flag
- * @sowd: smoothed OWD << 3
- * @owd_min: min OWD
- * @owd_max: max OWD
- * @owd_max_rsv: reserved max owd
- * @remote_hz: estimated remote HZ
- * @remote_ref_time: remote reference time
- * @local_ref_time: local reference time
- * @last_drop: time for last active drop
- * @inference: current inference
+ * @sowd: smoothed RTT in usec << 3
+ * @owd_min: min RTT in usec
+ * @owd_max: max RTT in usec
+ * @owd_max_rsv: reserved max RTT in usec
+ * @last_drop: time for last active drop in usec
+ * @inference: current inference in usec
  *
  * TCP-LP's private struct.
  * We get the idea from original TCP-LP implementation where only left those we
@@ -80,9 +66,6 @@ struct lp {
 	u32 owd_min;
 	u32 owd_max;
 	u32 owd_max_rsv;
-	u32 remote_hz;
-	u32 remote_ref_time;
-	u32 local_ref_time;
 	u32 last_drop;
 	u32 inference;
 };
@@ -103,9 +86,6 @@ static void tcp_lp_init(struct sock *sk)
 	lp->owd_min = 0xffffffff;
 	lp->owd_max = 0;
 	lp->owd_max_rsv = 0;
-	lp->remote_hz = 0;
-	lp->remote_ref_time = 0;
-	lp->local_ref_time = 0;
 	lp->last_drop = 0;
 	lp->inference = 0;
 }
@@ -129,113 +109,22 @@ static void tcp_lp_cong_avoid(struct sock *sk, u32 ack, u32 acked)
 }
 
 /**
- * tcp_lp_remote_hz_estimator
- * @sk: socket which needs an estimate for the remote HZs
- *
- * Estimate remote HZ.
- * We keep on updating the estimated value, where original TCP-LP
- * implementation only guest it for once and use forever.
- */
-static u32 tcp_lp_remote_hz_estimator(struct sock *sk)
-{
-	struct tcp_sock *tp = tcp_sk(sk);
-	struct lp *lp = inet_csk_ca(sk);
-	s64 rhz = lp->remote_hz << 6;	/* remote HZ << 6 */
-	s64 m = 0;
-
-	/* not yet record reference time
-	 * go away!! record it before come back!! */
-	if (lp->remote_ref_time == 0 || lp->local_ref_time == 0)
-		goto out;
-
-	/* we can't calc remote HZ with no different!! */
-	if (tp->rx_opt.rcv_tsval == lp->remote_ref_time ||
-	    tp->rx_opt.rcv_tsecr == lp->local_ref_time)
-		goto out;
-
-	m = TCP_TS_HZ *
-	    (tp->rx_opt.rcv_tsval - lp->remote_ref_time) /
-	    (tp->rx_opt.rcv_tsecr - lp->local_ref_time);
-	if (m < 0)
-		m = -m;
-
-	if (rhz > 0) {
-		m -= rhz >> 6;	/* m is now error in remote HZ est */
-		rhz += m;	/* 63/64 old + 1/64 new */
-	} else
-		rhz = m << 6;
-
- out:
-	/* record time for successful remote HZ calc */
-	if ((rhz >> 6) > 0)
-		lp->flag |= LP_VALID_RHZ;
-	else
-		lp->flag &= ~LP_VALID_RHZ;
-
-	/* record reference time stamp */
-	lp->remote_ref_time = tp->rx_opt.rcv_tsval;
-	lp->local_ref_time = tp->rx_opt.rcv_tsecr;
-
-	return rhz >> 6;
-}
-
-/**
- * tcp_lp_owd_calculator
- * @sk: socket to calculate one way delay for
- *
- * Calculate one way delay (in relative format).
- * Original implement OWD as minus of remote time difference to local time
- * difference directly. As this time difference just simply equal to RTT, when
- * the network status is stable, remote RTT will equal to local RTT, and result
- * OWD into zero.
- * It seems to be a bug and so we fixed it.
- */
-static u32 tcp_lp_owd_calculator(struct sock *sk)
-{
-	struct tcp_sock *tp = tcp_sk(sk);
-	struct lp *lp = inet_csk_ca(sk);
-	s64 owd = 0;
-
-	lp->remote_hz = tcp_lp_remote_hz_estimator(sk);
-
-	if (lp->flag & LP_VALID_RHZ) {
-		owd =
-		    tp->rx_opt.rcv_tsval * (LP_RESOL / lp->remote_hz) -
-		    tp->rx_opt.rcv_tsecr * (LP_RESOL / TCP_TS_HZ);
-		if (owd < 0)
-			owd = -owd;
-	}
-
-	if (owd > 0)
-		lp->flag |= LP_VALID_OWD;
-	else
-		lp->flag &= ~LP_VALID_OWD;
-
-	return owd;
-}
-
-/**
  * tcp_lp_rtt_sample
  * @sk: socket to add a rtt sample to
- * @rtt: round trip time, which is ignored!
+ * @rtt: round trip time in usec
  *
- * Implementation or rtt_sample.
+ * Implementation of rtt_sample.
  * Will take the following action,
- *   1. calc OWD,
- *   2. record the min/max OWD,
- *   3. calc smoothed OWD (SOWD).
+ *   1. record the min/max RTT,
+ *   2. calc smoothed RTT.
  * Most ideas come from the original TCP-LP implementation.
  */
 static void tcp_lp_rtt_sample(struct sock *sk, u32 rtt)
 {
+	s64 mowd = min(rtt, U32_MAX >> 3);	/* sowd is << 3 */
 	struct lp *lp = inet_csk_ca(sk);
-	s64 mowd = tcp_lp_owd_calculator(sk);
 
-	/* sorry that we don't have valid data */
-	if (!(lp->flag & LP_VALID_RHZ) || !(lp->flag & LP_VALID_OWD))
-		return;
-
-	/* record the next min owd */
+	/* record the next min rtt */
 	if (mowd < lp->owd_min)
 		lp->owd_min = mowd;
 
@@ -252,12 +141,12 @@ static void tcp_lp_rtt_sample(struct sock *sk, u32 rtt)
 			lp->owd_max = mowd;
 	}
 
-	/* calc for smoothed owd */
+	/* calc for smoothed rtt */
 	if (lp->sowd != 0) {
-		mowd -= lp->sowd >> 3;	/* m is now error in owd est */
-		lp->sowd += mowd;	/* owd = 7/8 owd + 1/8 new */
+		mowd -= lp->sowd >> 3;	/* m is now error in rtt est */
+		lp->sowd += mowd;	/* rtt = 7/8 rtt + 1/8 new */
 	} else
-		lp->sowd = mowd << 3;	/* take the measured time be owd */
+		lp->sowd = mowd << 3;	/* take the measured time be rtt */
 }
 
 /**
@@ -275,22 +164,22 @@ static void tcp_lp_pkts_acked(struct sock *sk, const struct ack_sample *sample)
 {
 	struct tcp_sock *tp = tcp_sk(sk);
 	struct lp *lp = inet_csk_ca(sk);
-	u32 now = tcp_time_stamp_ts(tp);
-	u32 delta;
+	u32 now = tp->tcp_mstamp;
 
-	if (sample->rtt_us > 0)
+	if (sample->rtt_us > 0) {
 		tcp_lp_rtt_sample(sk, sample->rtt_us);
 
-	/* calc inference */
-	delta = now - tp->rx_opt.rcv_tsecr;
-	if ((s32)delta > 0)
-		lp->inference = 3 * delta;
+		/* calc inference */
+		lp->inference = 3 * min_t(u32, sample->rtt_us, U32_MAX >> 3);
+	}
 
 	/* test if within inference */
-	if (lp->last_drop && (now - lp->last_drop < lp->inference))
+	if (lp->last_drop && (now - lp->last_drop < lp->inference)) {
 		lp->flag |= LP_WITHIN_INF;
-	else
+	} else {
 		lp->flag &= ~LP_WITHIN_INF;
+		lp->last_drop = 0;	/* the u32 usec clock wraps */
+	}
 
 	/* test if within threshold */
 	if (lp->sowd >> 3 <
@@ -299,8 +188,8 @@ static void tcp_lp_pkts_acked(struct sock *sk, const struct ack_sample *sample)
 	else
 		lp->flag &= ~LP_WITHIN_THR;
 
-	pr_debug("TCP-LP: %05o|%5u|%5u|%15u|%15u|%15u\n", lp->flag,
-		 tcp_snd_cwnd(tp), lp->remote_hz, lp->owd_min, lp->owd_max,
+	pr_debug("TCP-LP: %05o|%5u|%15u|%15u|%15u\n", lp->flag,
+		 tcp_snd_cwnd(tp), lp->owd_min, lp->owd_max,
 		 lp->sowd >> 3);
 
 	if (lp->flag & LP_WITHIN_THR)
@@ -312,6 +201,13 @@ static void tcp_lp_pkts_acked(struct sock *sk, const struct ack_sample *sample)
 	lp->owd_min = lp->sowd >> 3;
 	lp->owd_max = lp->sowd >> 2;
 	lp->owd_max_rsv = lp->sowd >> 2;
+
+	/* restart the average, it lags behind as the queue drains */
+	lp->sowd = 0;
+
+	/* do not slow start back into the queue */
+	if (inet_csk(sk)->icsk_ca_state < TCP_CA_CWR)
+		WRITE_ONCE(tp->snd_ssthresh, tcp_reno_ssthresh(sk));
 
 	/* happened within inference
 	 * drop snd_cwnd into 1 */
