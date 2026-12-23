@@ -20,8 +20,12 @@
 #include <kvm/arm_vgic.h>
 #include <kvm/arm_arch_timer.h>
 
+#include "../trace.h"
 #include "../vgic/vgic.h"
 #include "rv_timer.h"
+
+#define CREATE_TRACE_POINTS
+#include "trace_rv.h"
 
 #define vcpu_rv_timer(v)	((v)->arch.rv_timer_cpu)
 #define vcpu_rv_vtimer(v)	(&vcpu_rv_timer(v)->vtimer)
@@ -185,6 +189,7 @@ static enum hrtimer_restart kvm_hrtimer_expire(struct hrtimer *hrt)
 		return HRTIMER_RESTART;
 	}
 
+	trace_kvm_rv_timer_hrtimer_expire(vcpu->vcpu_id, false);
 	kvm_rv_timer_update_irq(vcpu, true, ctx);
 	return HRTIMER_NORESTART;
 }
@@ -217,6 +222,8 @@ void kvm_rv_timer_vcpu_load(struct kvm_vcpu *vcpu)
 				ctx);
 
 	rv_timer_emulate(ctx);
+
+	trace_kvm_rv_timer_load_state(ctx);
 }
 
 static enum hrtimer_restart kvm_bg_timer_expire(struct hrtimer *hrt)
@@ -239,6 +246,7 @@ static enum hrtimer_restart kvm_bg_timer_expire(struct hrtimer *hrt)
 		return HRTIMER_RESTART;
 	}
 
+	trace_kvm_rv_timer_hrtimer_expire(vcpu->vcpu_id, true);
 	kvm_vcpu_wake_up(vcpu);
 	return HRTIMER_NORESTART;
 }
@@ -267,6 +275,8 @@ void kvm_rv_timer_vcpu_put(struct kvm_vcpu *vcpu)
 
 	if (unlikely(!timer->enabled))
 		return;
+
+	trace_kvm_rv_timer_put_state(ctx);
 
 	/*
 	 * Cancel soft timer emulation, because the only case where we
@@ -356,6 +366,8 @@ static void kvm_rv_timer_update_irq(struct kvm_vcpu *vcpu, bool new_level,
 
 	timer_ctx->irq.level = new_level;
 
+	trace_kvm_timer_update_irq(vcpu->vcpu_id, irq, new_level);
+
 	if (!userspace_irqchip(vcpu->kvm)) {
 		ret = kvm_vgic_inject_irq(vcpu->kvm, vcpu, irq, new_level,
 					  timer_ctx);
@@ -391,6 +403,8 @@ static bool kvm_rv_timer_should_fire(struct rv_timer_context *timer_ctx)
 static void rv_timer_emulate(struct rv_timer_context *ctx)
 {
 	bool should_fire = kvm_rv_timer_should_fire(ctx);
+
+	trace_kvm_rv_timer_emulate(ctx, should_fire);
 
 	if (should_fire != ctx->irq.level)
 		kvm_rv_timer_update_irq(ctx->vcpu, should_fire, ctx);
