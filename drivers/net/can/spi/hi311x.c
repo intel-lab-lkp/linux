@@ -388,12 +388,14 @@ static int hi3110_do_set_mode(struct net_device *net, enum can_mode mode)
 
 	switch (mode) {
 	case CAN_MODE_START:
+		mutex_lock(&priv->hi3110_lock);
 		hi3110_clean(net);
 		/* We have to delay work since SPI I/O may sleep */
 		priv->can.state = CAN_STATE_ERROR_ACTIVE;
 		priv->restart_tx = 1;
 		if (priv->can.restart_ms == 0)
 			priv->after_suspend = HI3110_AFTER_SUSPEND_RESTART;
+		mutex_unlock(&priv->hi3110_lock);
 		queue_work(priv->wq, &priv->restart_work);
 		break;
 	default:
@@ -540,10 +542,9 @@ static int hi3110_stop(struct net_device *net)
 	struct hi3110_priv *priv = netdev_priv(net);
 	struct spi_device *spi = priv->spi;
 
-	close_candev(net);
-
 	priv->force_quit = 1;
 	free_irq(spi->irq, priv);
+	close_candev(net);
 
 	mutex_lock(&priv->hi3110_lock);
 
@@ -792,8 +793,8 @@ static int hi3110_open(struct net_device *net)
  out_close:
 	hi3110_power_enable(priv->transceiver, 0);
  out_close_candev:
-	close_candev(net);
 	mutex_unlock(&priv->hi3110_lock);
+	close_candev(net);
 	return ret;
 }
 
