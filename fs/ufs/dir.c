@@ -116,9 +116,13 @@ static bool ufs_check_folio(struct folio *folio, char *kaddr)
 	const unsigned chunk_mask = UFS_SB(sb)->s_uspi->s_dirblksize - 1;
 	struct ufs_dir_entry *p;
 	char *error;
+	loff_t i_size = i_size_read(dir);
 
-	if (dir->i_size < folio_pos(folio) + limit) {
-		limit = offset_in_folio(folio, dir->i_size);
+	if (i_size < folio_pos(folio) + limit) {
+		if (i_size <= folio_pos(folio))
+			limit = 0;
+		else
+			limit = offset_in_folio(folio, i_size);
 		if (limit & chunk_mask)
 			goto Ebadsize;
 		if (!limit)
@@ -175,7 +179,6 @@ bad_entry:
 		   rec_len, ufs_get_de_namlen(sb, p));
 	goto fail;
 Eend:
-	p = (struct ufs_dir_entry *)(kaddr + offs);
 	ufs_error(sb, __func__,
 		   "entry in directory #%llu spans the page boundary"
 		   "offset=%llu",
@@ -213,9 +216,13 @@ fail:
 static unsigned
 ufs_last_byte(struct inode *inode, unsigned long page_nr)
 {
-	u64 last_byte = inode->i_size;
+	loff_t size = i_size_read(inode);
+	u64 last_byte;
 
-	last_byte -= page_nr << PAGE_SHIFT;
+	if (size <= 0 ||
+	    page_nr >= ((u64)size + PAGE_SIZE - 1) >> PAGE_SHIFT)
+		return 0;
+	last_byte = (u64)size - ((u64)page_nr << PAGE_SHIFT);
 	if (last_byte > PAGE_SIZE)
 		last_byte = PAGE_SIZE;
 	return last_byte;
@@ -272,12 +279,18 @@ struct ufs_dir_entry *ufs_find_entry(struct inode *dir, const struct qstr *qstr,
 		char *kaddr = ufs_get_folio(dir, n, foliop);
 
 		if (!IS_ERR(kaddr)) {
+			char *limit;
+			unsigned int last_byte;
+
 			de = (struct ufs_dir_entry *)kaddr;
-			kaddr += ufs_last_byte(dir, n) - reclen;
-			while ((char *) de <= kaddr) {
-				if (ufs_match(sb, namelen, name, de))
-					goto found;
-				de = ufs_next_entry(sb, de);
+			last_byte = ufs_last_byte(dir, n);
+			if (last_byte >= reclen) {
+				limit = kaddr + last_byte - reclen;
+				while ((char *)de <= limit) {
+					if (ufs_match(sb, namelen, name, de))
+						goto found;
+					de = ufs_next_entry(sb, de);
+				}
 			}
 			folio_release_kmap(*foliop, kaddr);
 		}
@@ -414,6 +427,7 @@ ufs_readdir(struct file *file, struct dir_context *ctx)
 	loff_t pos = ctx->pos;
 	struct inode *inode = file_inode(file);
 	struct super_block *sb = inode->i_sb;
+	loff_t i_size = i_size_read(inode);
 	unsigned int offset = pos & ~PAGE_MASK;
 	unsigned long n = pos >> PAGE_SHIFT;
 	unsigned long npages = dir_pages(inode);
@@ -423,7 +437,7 @@ ufs_readdir(struct file *file, struct dir_context *ctx)
 
 	UFSD("BEGIN\n");
 
-	if (pos > inode->i_size - UFS_DIR_REC_LEN(1))
+	if (pos > i_size - UFS_DIR_REC_LEN(1))
 		return 0;
 
 	for ( ; n < npages; n++, offset = 0) {
@@ -431,6 +445,7 @@ ufs_readdir(struct file *file, struct dir_context *ctx)
 		struct folio *folio;
 		char *kaddr = ufs_get_folio(inode, n, &folio);
 		char *limit;
+		unsigned int last_byte;
 
 		if (IS_ERR(kaddr)) {
 			ufs_error(sb, __func__,
@@ -442,19 +457,25 @@ ufs_readdir(struct file *file, struct dir_context *ctx)
 		if (unlikely(need_revalidate)) {
 			if (offset) {
 				offset = ufs_validate_entry(sb, kaddr, offset, chunk_mask);
-				ctx->pos = (n<<PAGE_SHIFT) + offset;
+				ctx->pos = ((loff_t)n << PAGE_SHIFT) + offset;
 			}
 			*(u64 *)file->private_data = inode_query_iversion(inode);
 			need_revalidate = false;
 		}
 		de = (struct ufs_dir_entry *)(kaddr+offset);
-		limit = kaddr + ufs_last_byte(inode, n) - UFS_DIR_REC_LEN(1);
+		last_byte = ufs_last_byte(inode, n);
+		if (last_byte < UFS_DIR_REC_LEN(1)) {
+			folio_release_kmap(folio, kaddr);
+			continue;
+		}
+		limit = kaddr + last_byte - UFS_DIR_REC_LEN(1);
 		for ( ;(char*)de <= limit; de = ufs_next_entry(sb, de)) {
 			if (de->d_ino) {
 				unsigned char d_type = DT_UNKNOWN;
 
-				UFSD("filldir(%s,%u)\n", de->d_name,
-				      fs32_to_cpu(sb, de->d_ino));
+				UFSD("filldir(%.*s,%u)\n",
+				     (int)ufs_get_de_namlen(sb, de), de->d_name,
+				     fs32_to_cpu(sb, de->d_ino));
 				UFSD("namlen %u\n", ufs_get_de_namlen(sb, de));
 
 				if ((flags & UFS_DE_MASK) == UFS_DE_44BSD)
@@ -464,7 +485,7 @@ ufs_readdir(struct file *file, struct dir_context *ctx)
 					       ufs_get_de_namlen(sb, de),
 					       fs32_to_cpu(sb, de->d_ino),
 					       d_type)) {
-					folio_release_kmap(folio, de);
+					folio_release_kmap(folio, kaddr);
 					return 0;
 				}
 			}
@@ -498,10 +519,11 @@ int ufs_delete_entry(struct inode *inode, struct ufs_dir_entry *dir,
 	from &= ~(UFS_SB(sb)->s_uspi->s_dirblksize - 1);
 	de = (struct ufs_dir_entry *) (kaddr + from);
 
-	UFSD("ino %u, reclen %u, namlen %u, name %s\n",
-	      fs32_to_cpu(sb, de->d_ino),
-	      fs16_to_cpu(sb, de->d_reclen),
-	      ufs_get_de_namlen(sb, de), de->d_name);
+	UFSD("ino %u, reclen %u, namlen %u, name %.*s\n",
+	     fs32_to_cpu(sb, de->d_ino),
+	     fs16_to_cpu(sb, de->d_reclen),
+	     ufs_get_de_namlen(sb, de), (int)ufs_get_de_namlen(sb, de),
+	     de->d_name);
 
 	while ((char*)de < (char*)dir) {
 		if (de->d_reclen == 0) {
@@ -587,15 +609,22 @@ int ufs_empty_dir(struct inode * inode)
 
 	for (i = 0; i < npages; i++) {
 		struct ufs_dir_entry *de;
+		char *limit;
+		unsigned int last_byte;
 
 		kaddr = ufs_get_folio(inode, i, &folio);
 		if (IS_ERR(kaddr))
 			return 0;
 
 		de = (struct ufs_dir_entry *)kaddr;
-		kaddr += ufs_last_byte(inode, i) - UFS_DIR_REC_LEN(1);
+		last_byte = ufs_last_byte(inode, i);
+		if (last_byte < UFS_DIR_REC_LEN(1)) {
+			folio_release_kmap(folio, kaddr);
+			continue;
+		}
+		limit = kaddr + last_byte - UFS_DIR_REC_LEN(1);
 
-		while ((char *)de <= kaddr) {
+		while ((char *)de <= limit) {
 			if (de->d_reclen == 0) {
 				ufs_error(inode->i_sb, __func__,
 					"zero-length directory entry: "
