@@ -3822,6 +3822,15 @@ probe_failed:
 		kthread_stop(t);
 	}
 
+	/*
+	 * The firmware may be running and using these buffers. Reset the
+	 * chip before qla2x00_mem_free() frees them.
+	 */
+	if (ha->exlogin_buf || ha->exchoffld_buf) {
+		ha->isp_ops->reset_chip(base_vha);
+		QLA_FW_STOPPED(ha);
+	}
+
 	qla2x00_free_device(base_vha);
 	scsi_host_put(base_vha->host);
 	/*
@@ -5105,6 +5114,8 @@ static void
 qla2x00_mem_free(struct qla_hw_data *ha)
 {
 	qla2x00_free_fw_dump(ha);
+	qla2x00_free_exlogin_buffer(ha);
+	qla2x00_free_exchoffld_buffer(ha);
 
 	if (ha->mctp_dump)
 		dma_free_coherent(&ha->pdev->dev, MCTP_DUMP_SIZE, ha->mctp_dump,
