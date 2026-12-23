@@ -33,6 +33,7 @@
 
 #include <acpi/pcc.h>
 #include <acpi/acpi_io.h>
+#include <kunit/static_stub.h>
 
 #include "mpam_internal.h"
 
@@ -3238,6 +3239,9 @@ static int mpam_access_policy_map(struct mpam_msc *msc, u16 reqpartid,
 	};
 	int ret;
 
+	KUNIT_STATIC_STUB_REDIRECT(mpam_access_policy_map, msc, reqpartid,
+				   intpartid, write);
+
 	guard(mutex)(&msc->cfg_lock);
 	ret = mpam_touch_msc(msc, __mpam_access_policy_map, &access);
 	if (!ret && write && msc->partid_ris)
@@ -3258,6 +3262,7 @@ struct mpam_map_update {
 
 static u16 mpam_legacy_partid_max(void)
 {
+	KUNIT_STATIC_STUB_REDIRECT(mpam_legacy_partid_max);
 	return READ_ONCE(mpam_partid_max);
 }
 
@@ -4159,6 +4164,7 @@ static int mpam_write_ris_policy(struct mpam_msc_ris *ris, u16 intpartid,
 	int ret;
 
 	lockdep_assert_held(&msc->cfg_lock);
+	KUNIT_STATIC_STUB_REDIRECT(mpam_write_ris_policy, ris, intpartid, cfg);
 	ret = mpam_touch_msc(msc, __mpam_write_policy_config, &write);
 	if (!ret)
 		ris->in_reset_state = false;
@@ -4172,6 +4178,9 @@ static int mpam_write_policy_config(struct mpam_component *comp, u16 intpartid,
 	struct mpam_msc_ris *ris;
 	struct mpam_vmsc *vmsc;
 	int ret;
+
+	KUNIT_STATIC_STUB_REDIRECT(mpam_write_policy_config, comp, intpartid,
+				   cfg);
 
 	list_for_each_entry_srcu(vmsc, &comp->vmsc, comp_list,
 				 srcu_read_lock_held(&mpam_srcu)) {
