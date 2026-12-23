@@ -23,8 +23,10 @@
 /* Only considers pending TX for now. Caller must take care of locking */
 static int __serial_port_busy(struct uart_port *port)
 {
+	if (!uart_xmit_can_start(port))
+		return 0;
 	return port->x_char || (!uart_tx_stopped(port) &&
-		!kfifo_is_empty(&port->state->port.xmit_fifo));
+		(port->port_dev->tx_restart || !kfifo_is_empty(&port->state->port.xmit_fifo)));
 }
 
 static int serial_port_runtime_resume(struct device *dev)
@@ -40,10 +42,14 @@ static int serial_port_runtime_resume(struct device *dev)
 
 	/* Flush any pending TX for the port */
 	uart_port_lock_irqsave(port, &flags);
+	/* Cover the interval before the PM core publishes RPM_ACTIVE. */
+	port_dev->tx_pm_ready = true;
 	if (!port_dev->tx_enabled)
 		goto unlock;
-	if (__serial_port_busy(port))
+	if (__serial_port_busy(port)) {
+		port_dev->tx_restart = false;
 		port->ops->start_tx(port);
+	}
 
 unlock:
 	uart_port_unlock_irqrestore(port, flags);
@@ -64,22 +70,14 @@ static int serial_port_runtime_suspend(struct device *dev)
 	if (port->flags & UPF_DEAD)
 		return 0;
 
-	/*
-	 * Nothing to do on pm_runtime_force_suspend(), see
-	 * DEFINE_RUNTIME_DEV_PM_OPS.
-	 */
-	if (!pm_runtime_enabled(dev))
-		return 0;
-
 	uart_port_lock_irqsave(port, &flags);
-	if (!port_dev->tx_enabled) {
-		uart_port_unlock_irqrestore(port, flags);
-		return 0;
-	}
-
-	busy = __serial_port_busy(port);
-	if (busy)
+	/* Do not restart TX during pm_runtime_force_suspend(). */
+	busy = pm_runtime_enabled(dev) && port_dev->tx_enabled && __serial_port_busy(port);
+	port_dev->tx_pm_ready = busy;
+	if (busy) {
+		port_dev->tx_restart = false;
 		port->ops->start_tx(port);
+	}
 	uart_port_unlock_irqrestore(port, flags);
 
 	if (busy)
@@ -96,6 +94,8 @@ static void serial_base_port_set_tx(struct uart_port *port,
 
 	uart_port_lock_irqsave(port, &flags);
 	port_dev->tx_enabled = enabled;
+	if (!enabled)
+		port_dev->tx_restart = false;
 	uart_port_unlock_irqrestore(port, flags);
 }
 
@@ -113,9 +113,46 @@ void serial_base_port_shutdown(struct uart_port *port)
 	serial_base_port_set_tx(port, port_dev, false);
 }
 
-static DEFINE_RUNTIME_DEV_PM_OPS(serial_port_pm,
-				 serial_port_runtime_suspend,
-				 serial_port_runtime_resume, NULL);
+static int serial_port_system_resume(struct device *dev)
+{
+	struct serial_port_device *port_dev = to_serial_base_port_device(dev);
+	struct uart_port *port = port_dev->port;
+	unsigned long flags;
+	bool restart;
+	int ret;
+
+	ret = pm_runtime_force_resume(dev);
+	if (ret)
+		return ret;
+
+	/* force_resume() may leave a previously idle child runtime-suspended. */
+	uart_port_lock_irqsave(port, &flags);
+	restart = !(port->flags & UPF_DEAD) && port_dev->tx_enabled &&
+		  port_dev->tx_restart;
+	uart_port_unlock_irqrestore(port, flags);
+	if (!restart)
+		return 0;
+
+	ret = pm_runtime_resume_and_get(dev);
+	if (ret < 0)
+		return ret;
+	/* A request after the force-resume callback can find PM still disabled. */
+	scoped_guard(uart_port_lock_irqsave, port) {
+		if (port_dev->tx_restart && port_dev->tx_enabled &&
+		    !(port->flags & UPF_DEAD) && __serial_port_busy(port)) {
+			port_dev->tx_restart = false;
+			port->ops->start_tx(port);
+		}
+	}
+	pm_runtime_put_autosuspend(dev);
+
+	return 0;
+}
+
+static _DEFINE_DEV_PM_OPS(serial_port_pm, pm_runtime_force_suspend,
+			  serial_port_system_resume,
+			  serial_port_runtime_suspend,
+			  serial_port_runtime_resume, NULL);
 
 static int serial_port_probe(struct device *dev)
 {

@@ -109,6 +109,11 @@ struct gpio_desc;
  *	Interrupts: locally disabled.
  *	This call must not sleep
  *
+ * @tx_restart_needed: Optional test for output held by the driver when
+ *	the core transmit FIFO and priority character are empty. Called with
+ *	the port lock held and interrupts disabled, before runtime resume.
+ *	Use cached state only. If omitted, assume a restart is needed.
+ *
  * @throttle: ``void ()(struct uart_port *port)``
  *
  *	Notify the serial driver that input buffers for the line discipline are
@@ -208,8 +213,10 @@ struct gpio_desc;
  *	Flush any write buffers, reset any DMA state and stop any ongoing DMA
  *	transfers.
  *
- *	This will be called whenever the @port->state->xmit circular buffer is
- *	cleared.
+ *	This is called after the transmit FIFO has been cleared, with @port->lock
+ *	still held. Drivers cancelling a transfer asynchronously must provide
+ *	writable storage before returning, without overwriting data that DMA
+ *	can still access.
  *
  *	Locking: @port->lock taken.
  *	Interrupts: locally disabled.
@@ -378,6 +385,7 @@ struct uart_ops {
 	unsigned int	(*get_mctrl)(struct uart_port *);
 	void		(*stop_tx)(struct uart_port *);
 	void		(*start_tx)(struct uart_port *);
+	bool		(*tx_restart_needed)(struct uart_port *port);
 	void		(*throttle)(struct uart_port *);
 	void		(*unthrottle)(struct uart_port *);
 	void		(*send_xchar)(struct uart_port *, char ch);
@@ -844,6 +852,10 @@ enum uart_pm_state {
  */
 struct uart_state {
 	struct tty_port		port;
+	/* TX readiness; protected by the UART port lock. */
+	bool			xmit_starting;
+	bool			xmit_ready;
+	bool			xmit_draining;
 
 	enum uart_pm_state	pm_state;
 
@@ -919,6 +931,24 @@ struct uart_driver {
 };
 
 void uart_write_wakeup(struct uart_port *port);
+
+/**
+ * uart_write_wakeup_if_needed - notify writers when queued output is low
+ * @port: port to be processed
+ *
+ * Keep one-shot write-wakeup notifications pending until fewer than
+ * %WAKEUP_CHARS remain in the transmit FIFO. This also applies to output
+ * retained across suspend and resume.
+ *
+ * Context: @port->lock held.
+ */
+static inline void uart_write_wakeup_if_needed(struct uart_port *port)
+{
+	lockdep_assert_held_once(&port->lock);
+	if (kfifo_len(&port->state->port.xmit_fifo) < WAKEUP_CHARS)
+		uart_write_wakeup(port);
+}
+
 
 /**
  * enum UART_TX_FLAGS -- flags for uart_port_tx_flags()

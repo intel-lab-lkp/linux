@@ -1498,22 +1498,29 @@ static void serial8250_stop_tx(struct uart_port *port)
 	}
 }
 
+static bool serial8250_tx_restart_needed(struct uart_port *port)
+{
+	struct uart_8250_port *up = up_to_u8250p(port);
+
+	/* An idle TCOOFF also sets TXDIS. Don't switch a receiver to TX. */
+	return port->type == PORT_16C950 && (up->acr & UART_ACR_TXDIS) &&
+	       (!up->em485 || !up->em485->tx_stopped);
+}
+
 static inline void __start_tx(struct uart_port *port)
 {
 	struct uart_8250_port *up = up_to_u8250p(port);
+
+	/* A CTS stop can leave data in the 16C950 hardware FIFO. */
+	if (port->type == PORT_16C950 && (up->acr & UART_ACR_TXDIS)) {
+		up->acr &= ~UART_ACR_TXDIS;
+		serial_icr_write(up, UART_ACR, up->acr);
+	}
 
 	if (up->dma && !up->dma->tx_dma(up))
 		return;
 
 	serial8250_set_THRI(up);
-
-	/*
-	 * Re-enable the transmitter if we disabled it.
-	 */
-	if (port->type == PORT_16C950 && up->acr & UART_ACR_TXDIS) {
-		up->acr &= ~UART_ACR_TXDIS;
-		serial_icr_write(up, UART_ACR, up->acr);
-	}
 }
 
 /**
@@ -1595,7 +1602,8 @@ static void serial8250_start_tx(struct uart_port *port)
 	lockdep_assert_held_once(&port->lock);
 
 	if (up->tx_shutdown ||
-	    (!port->x_char && kfifo_is_empty(&port->state->port.xmit_fifo)))
+	    (!port->x_char && kfifo_is_empty(&port->state->port.xmit_fifo) &&
+	     !serial8250_tx_restart_needed(port)))
 		return;
 
 	if (up->rpm_suspended) {
@@ -3420,6 +3428,7 @@ static const struct uart_ops serial8250_pops = {
 	.get_mctrl	= serial8250_get_mctrl,
 	.stop_tx	= serial8250_stop_tx,
 	.start_tx	= serial8250_start_tx,
+	.tx_restart_needed = serial8250_tx_restart_needed,
 	.throttle	= serial8250_throttle,
 	.unthrottle	= serial8250_unthrottle,
 	.stop_rx	= serial8250_stop_rx,

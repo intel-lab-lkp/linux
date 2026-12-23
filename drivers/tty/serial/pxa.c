@@ -181,6 +181,12 @@ static void transmit_chars(struct uart_pxa_port *up)
 		({}));
 }
 
+static bool serial_pxa_tx_restart_needed(struct uart_port *port)
+{
+	/* stop_tx() masks THRI but leaves the hardware FIFO running. */
+	return false;
+}
+
 static void serial_pxa_start_tx(struct uart_port *port)
 {
 	struct uart_pxa_port *up = (struct uart_pxa_port *)port;
@@ -716,6 +722,7 @@ static const struct uart_ops serial_pxa_pops = {
 	.get_mctrl	= serial_pxa_get_mctrl,
 	.stop_tx	= serial_pxa_stop_tx,
 	.start_tx	= serial_pxa_start_tx,
+	.tx_restart_needed = serial_pxa_tx_restart_needed,
 	.stop_rx	= serial_pxa_stop_rx,
 	.enable_ms	= serial_pxa_enable_ms,
 	.break_ctl	= serial_pxa_break_ctl,

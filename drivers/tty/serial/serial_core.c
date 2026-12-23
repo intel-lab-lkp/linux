@@ -104,6 +104,12 @@ static inline struct uart_port *uart_port_check(struct uart_state *state)
 	return state->uart_port;
 }
 
+static bool uart_xmit_writable(const struct uart_state *state)
+{
+	/* RX can already echo into the allocated FIFO during ->startup(). */
+	return state->xmit_ready || state->xmit_starting || tty_port_suspended(&state->port);
+}
+
 /**
  * uart_write_wakeup - schedule write processing
  * @port: port to be processed
@@ -118,14 +124,29 @@ static inline struct uart_port *uart_port_check(struct uart_state *state)
 void uart_write_wakeup(struct uart_port *port)
 {
 	struct uart_state *state = port->state;
+
 	/*
 	 * This means you called this function _after_ the port was
 	 * closed.  No cookie for you.
 	 */
 	BUG_ON(!state);
+	/* Some drivers notify unlocked. Writers recheck under the port lock. */
+	if (!READ_ONCE(state->xmit_ready))
+		return;
 	tty_port_tty_wakeup(&state->port);
 }
 EXPORT_SYMBOL(uart_write_wakeup);
+
+static void uart_xmit_enable(struct uart_port *port)
+{
+	struct uart_state *state = port->state;
+
+	lockdep_assert_held_once(&port->lock);
+	if (state->xmit_ready)
+		return;
+	WRITE_ONCE(state->xmit_ready, true);
+	uart_write_wakeup_if_needed(port);
+}
 
 static void uart_stop(struct tty_struct *tty)
 {
@@ -144,9 +165,15 @@ static void uart_port_start_tx(struct uart_port *port)
 	struct serial_port_device *port_dev = port->port_dev;
 	int err;
 
+	if (!uart_xmit_can_start(port))
+		return;
+
 	/* Increment the runtime PM usage count for the active check below */
 	err = pm_runtime_get(&port_dev->dev);
 	if (err < 0 && err != -EINPROGRESS) {
+		/* A wake-capable UART can receive XON during system sleep. */
+		if (err == -EACCES)
+			port_dev->tx_restart = true;
 		pm_runtime_put_noidle(&port_dev->dev);
 		return;
 	}
@@ -156,9 +183,15 @@ static void uart_port_start_tx(struct uart_port *port)
 	 * enabled, serial_port_runtime_resume() calls start_tx() again
 	 * after enabling the device.
 	 */
-	if (!pm_runtime_enabled(port->dev) || pm_runtime_active(&port_dev->dev))
+	if (!pm_runtime_enabled(port->dev) || pm_runtime_active(&port_dev->dev) ||
+	    port_dev->tx_pm_ready) {
+		if (port_dev->tx_restart)
+			port_dev->tx_restart = false;
 		port->ops->start_tx(port);
-	pm_runtime_mark_last_busy(&port_dev->dev);
+	} else {
+		/* Flow control can stop bytes already owned by the driver. */
+		port_dev->tx_restart = true;
+	}
 	pm_runtime_put_autosuspend(&port_dev->dev);
 }
 
@@ -172,6 +205,23 @@ static void __uart_start(struct uart_state *state)
 	uart_port_start_tx(port);
 }
 
+static void uart_restart_tx(struct uart_state *state, bool cts)
+{
+	struct uart_port *port = state->uart_port;
+
+	if (!port || port->flags & UPF_DEAD || !uart_xmit_can_start(port))
+		return;
+
+	if (!port->x_char && uart_tx_stopped(port))
+		return;
+
+	/* A driver may have dequeued the whole FIFO before CTS dropped. */
+	if (!port->x_char && kfifo_is_empty(&state->port.xmit_fifo) &&
+	    (!cts || (port->ops->tx_restart_needed && !port->ops->tx_restart_needed(port))))
+		return;
+	uart_port_start_tx(port);
+}
+
 static void uart_start(struct tty_struct *tty)
 {
 	struct uart_state *state = tty->driver_data;
@@ -179,7 +229,8 @@ static void uart_start(struct tty_struct *tty)
 	unsigned long flags;
 
 	port = uart_port_ref_lock(state, &flags);
-	__uart_start(state);
+	if (port)
+		__uart_start(state);
 	uart_port_unlock_deref(port, flags);
 }
 
@@ -286,7 +337,7 @@ static bool uart_change_line_settings(struct tty_struct *tty, struct uart_state 
 		if (!old_hw_stopped)
 			uport->ops->stop_tx(uport);
 		else
-			__uart_start(state);
+			uart_restart_tx(state, true);
 	}
 	return true;
 }
@@ -338,6 +389,8 @@ static void uart_free_xmit_buf(struct tty_port *port)
 	 * can end up in printk() recursion.
 	 */
 	uport = uart_port_ref_lock(state, &flags);
+	if (uport)
+		uport->x_char = 0;
 	xmit_buf = port->xmit_buf;
 	port->xmit_buf = NULL;
 	INIT_KFIFO(port->xmit_fifo);
@@ -346,23 +399,15 @@ static void uart_free_xmit_buf(struct tty_port *port)
 	kfree(xmit_buf);
 }
 
-/*
- * Startup the port.  This will be called once per open.  All calls
- * will be serialised by the per-port mutex.
- */
-static int uart_port_startup(struct tty_struct *tty, struct uart_state *state,
-			     bool init_hw)
+static int __uart_port_startup(struct tty_struct *tty, struct uart_state *state,
+			       struct uart_port *uport, bool init_hw)
 {
-	struct uart_port *uport = uart_port_check(state);
 	int retval;
 
-	if (uport->type == PORT_UNKNOWN)
-		return 1;
-
-	/*
-	 * Make sure the device is in D0 state.
-	 */
-	uart_change_pm(state, UART_PM_STATE_ON);
+	/* Keep the device active from startup through the initial line setup. */
+	CLASS(uart_mctrl_pm, dev)(uport);
+	if (IS_ERR(dev))
+		return PTR_ERR(dev);
 
 	retval = uart_alloc_xmit_buf(&state->port);
 	if (retval)
@@ -389,16 +434,44 @@ static int uart_port_startup(struct tty_struct *tty, struct uart_state *state,
 		 */
 		if (init_hw && C_BAUD(tty))
 			uart_port_dtr_rts(uport, true);
+		return 0;
 	}
+
+	/* A failed activation never reaches the normal shutdown callback. */
+	uart_free_xmit_buf(&state->port);
 
 	/*
 	 * This is to allow setserial on this port. People may want to set
 	 * port/irq/type and then reconfigure the port properly if it failed
 	 * now.
 	 */
-	if (retval && capable(CAP_SYS_ADMIN))
+	if (capable(CAP_SYS_ADMIN))
 		return 1;
 
+	return retval;
+}
+
+/*
+ * Startup the port.  This will be called once per open.  All calls
+ * will be serialised by the per-port mutex.
+ */
+static int uart_port_startup(struct tty_struct *tty, struct uart_state *state,
+			     bool init_hw)
+{
+	struct uart_port *uport = uart_port_check(state);
+	int retval;
+
+	if (uport->type == PORT_UNKNOWN)
+		return 1;
+
+	/*
+	 * Make sure the device is in D0 state.
+	 */
+	uart_change_pm(state, UART_PM_STATE_ON);
+
+	retval = __uart_port_startup(tty, state, uport, init_hw);
+	if (retval && !uart_console_registered(uport))
+		uart_change_pm(state, UART_PM_STATE_OFF);
 	return retval;
 }
 
@@ -412,9 +485,18 @@ static int uart_startup(struct tty_struct *tty, struct uart_state *state,
 	if (tty_port_initialized(port))
 		goto out_base_port_startup;
 
+	/* RX can request XOFF before ->startup() returns. */
+	uport = uart_port_check(state);
+	if (!uport)
+		return -EIO;
+	scoped_guard(uart_port_lock_irqsave, uport)
+		state->xmit_starting = true;
 	retval = uart_port_startup(tty, state, init_hw);
 	if (retval) {
 		set_bit(TTY_IO_ERROR, &tty->flags);
+		guard(uart_port_lock_irqsave)(uport);
+		state->xmit_starting = false;
+		uport->x_char = 0;
 		return retval;
 	}
 
@@ -424,6 +506,12 @@ out_base_port_startup:
 		return -EIO;
 
 	serial_base_port_startup(uport);
+	scoped_guard(uart_port_lock_irq, uport) {
+		state->xmit_starting = false;
+		clear_bit(TTY_IO_ERROR, &tty->flags);
+		uart_xmit_enable(uport);
+		uart_restart_tx(state, false);
+	}
 
 	return 0;
 }
@@ -446,8 +534,13 @@ static void uart_shutdown(struct tty_struct *tty, struct uart_state *state)
 	if (tty)
 		set_bit(TTY_IO_ERROR, &tty->flags);
 
-	if (uport)
+	if (uport) {
+		scoped_guard(uart_port_lock_irq, uport) {
+			state->xmit_draining = state->xmit_ready;
+			WRITE_ONCE(state->xmit_ready, false);
+		}
 		serial_base_port_shutdown(uport);
+	}
 
 	if (tty_port_initialized(port)) {
 		tty_port_set_initialized(port, false);
@@ -467,6 +560,11 @@ static void uart_shutdown(struct tty_struct *tty, struct uart_state *state)
 		}
 
 		uart_port_shutdown(port);
+	}
+
+	if (uport) {
+		guard(uart_port_lock_irq)(uport);
+		state->xmit_draining = false;
 	}
 
 	/*
@@ -654,12 +752,7 @@ static int uart_put_char(struct tty_struct *tty, u8 c)
 	int ret = 0;
 
 	port = uart_port_ref_lock(state, &flags);
-	if (!state->port.xmit_buf) {
-		uart_port_unlock_deref(port, flags);
-		return 0;
-	}
-
-	if (port)
+	if (port && state->port.xmit_buf && uart_xmit_writable(state))
 		ret = kfifo_put(&state->port.xmit_fifo, c);
 	uart_port_unlock_deref(port, flags);
 	return ret;
@@ -685,12 +778,12 @@ static ssize_t uart_write(struct tty_struct *tty, const u8 *buf, size_t count)
 		return -EL3HLT;
 
 	port = uart_port_ref_lock(state, &flags);
-	if (!state->port.xmit_buf) {
+	if (!port || !state->port.xmit_buf) {
 		uart_port_unlock_deref(port, flags);
 		return 0;
 	}
 
-	if (port)
+	if (uart_xmit_writable(state))
 		ret = kfifo_in(&state->port.xmit_fifo, buf, count);
 
 	__uart_start(state);
@@ -706,7 +799,7 @@ static unsigned int uart_write_room(struct tty_struct *tty)
 	unsigned int ret;
 
 	port = uart_port_ref_lock(state, &flags);
-	if (!state->port.xmit_buf)
+	if (!port || !state->port.xmit_buf || !uart_xmit_writable(state))
 		ret = 0;
 	else
 		ret = kfifo_avail(&state->port.xmit_fifo);
@@ -746,7 +839,8 @@ static void uart_flush_buffer(struct tty_struct *tty)
 	if (!port)
 		return;
 	kfifo_reset(&state->port.xmit_fifo);
-	if (port->ops->flush_buffer)
+	/* Stop new TX before shutdown, but still invalidate outstanding DMA. */
+	if ((state->xmit_ready || state->xmit_draining) && port->ops->flush_buffer)
 		port->ops->flush_buffer(port);
 	uart_port_unlock_deref(port, flags);
 	tty_port_tty_wakeup(&state->port);
@@ -783,10 +877,14 @@ static void uart_send_xchar(struct tty_struct *tty, u8 ch)
 		port->ops->send_xchar(port, ch);
 	else {
 		guard(uart_port_lock_irqsave)(port);
-		port->x_char = ch;
-		/* It goes out even if the transmission is stopped */
-		if (ch && !(port->flags & UPF_DEAD))
-			uart_port_start_tx(port);
+		/* A failed restart must not leave a character for the next open. */
+		if ((state->xmit_starting || (uart_xmit_writable(state) && !tty_io_error(tty))) &&
+		    !test_bit(TTY_HUPPING, &tty->flags)) {
+			port->x_char = ch;
+			/* It goes out even if the transmission is stopped */
+			if (ch && !(port->flags & UPF_DEAD))
+				uart_port_start_tx(port);
+		}
 	}
 	uart_port_deref(port);
 }
@@ -1931,11 +2029,16 @@ static void uart_tty_port_shutdown(struct tty_port *port)
 	if (WARN(!uport, "detached port still initialized!\n"))
 		return;
 
-	scoped_guard(uart_port_lock_irq, uport)
+	scoped_guard(uart_port_lock_irq, uport) {
+		state->xmit_draining = state->xmit_ready;
+		WRITE_ONCE(state->xmit_ready, false);
 		uport->ops->stop_rx(uport);
+	}
 
 	serial_base_port_shutdown(uport);
 	uart_port_shutdown(port);
+	scoped_guard(uart_port_lock_irq, uport)
+		state->xmit_draining = false;
 
 	/*
 	 * It's possible for shutdown to be called after suspend if we get
@@ -2659,9 +2762,11 @@ int uart_suspend_port(struct uart_driver *drv, struct uart_port *uport)
 		unsigned int mctrl;
 
 		tty_port_set_suspended(port, true);
-		tty_port_set_initialized(port, false);
 
 		scoped_guard(uart_port_lock_irq, uport) {
+			state->xmit_draining = state->xmit_ready;
+			WRITE_ONCE(state->xmit_ready, false);
+			tty_port_set_initialized(port, false);
 			ops->stop_tx(uport);
 			if (!(uport->rs485.flags & SER_RS485_ENABLED))
 				ops->set_mctrl(uport, 0);
@@ -2681,6 +2786,8 @@ int uart_suspend_port(struct uart_driver *drv, struct uart_port *uport)
 				uport->name);
 
 		ops->shutdown(uport);
+		scoped_guard(uart_port_lock_irq, uport)
+			state->xmit_draining = false;
 		uport->mctrl = mctrl;
 	}
 
@@ -2768,8 +2875,9 @@ int uart_resume_port(struct uart_driver *drv, struct uart_port *uport)
 					if (!(uport->rs485.flags & SER_RS485_ENABLED))
 						ops->set_mctrl(uport, uport->mctrl);
 					ops->start_tx(uport);
+					tty_port_set_initialized(port, true);
+					uart_xmit_enable(uport);
 				}
-				tty_port_set_initialized(port, true);
 			} else {
 				/*
 				 * Failed to resume - maybe hardware went away?
@@ -3867,7 +3975,7 @@ void uart_handle_cts_change(struct uart_port *uport, bool active)
 		if (uport->hw_stopped) {
 			if (active) {
 				uport->hw_stopped = false;
-				uport->ops->start_tx(uport);
+				uart_restart_tx(uport->state, true);
 				uart_write_wakeup(uport);
 			}
 		} else {

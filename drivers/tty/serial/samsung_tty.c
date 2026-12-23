@@ -1225,6 +1225,8 @@ static int s3c64xx_serial_startup(struct uart_port *port)
 			  s3c24xx_serial_portname(port), ourport);
 	if (ret) {
 		dev_err(port->dev, "cannot get irq %d\n", port->irq);
+		if (ourport->dma)
+			s3c24xx_serial_release_dma(ourport);
 		return ret;
 	}
 

@@ -67,6 +67,12 @@ static void pl010_stop_tx(struct uart_port *port)
 	writel(cr, uap->port.membase + UART010_CR);
 }
 
+static bool pl010_tx_restart_needed(struct uart_port *port)
+{
+	/* stop_tx() masks only the FIFO refill interrupt. */
+	return false;
+}
+
 static void pl010_start_tx(struct uart_port *port)
 {
 	struct uart_amba_port *uap =
@@ -512,6 +518,7 @@ static const struct uart_ops amba_pl010_pops = {
 	.get_mctrl	= pl010_get_mctrl,
 	.stop_tx	= pl010_stop_tx,
 	.start_tx	= pl010_start_tx,
+	.tx_restart_needed = pl010_tx_restart_needed,
 	.stop_rx	= pl010_stop_rx,
 	.enable_ms	= pl010_enable_ms,
 	.break_ctl	= pl010_break_ctl,
