@@ -332,8 +332,7 @@ static int idpf_probe(struct pci_dev *pdev, const struct pci_device_id *ent)
 		goto err_stats_wq_alloc;
 	}
 
-	adapter->vc_event_wq = alloc_workqueue("%s-%s-vc_event",
-					       WQ_UNBOUND | WQ_MEM_RECLAIM, 0,
+	adapter->vc_event_wq = alloc_workqueue("%s-%s-vc_event", WQ_UNBOUND, 0,
 					       dev_driver_string(dev),
 					       dev_name(dev));
 	if (!adapter->vc_event_wq) {
