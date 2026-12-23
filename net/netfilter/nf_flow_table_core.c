@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
+#include <linux/atomic.h>
+#include <linux/etherdevice.h>
 #include <linux/kernel.h>
 #include <linux/init.h>
 #include <linux/module.h>
@@ -134,6 +136,8 @@ static int flow_offload_fill_route(struct flow_offload *flow,
 		} else {
 			dst_release(dst);
 		}
+		flow->src_ifindex[dir] = route->tuple[dir].out.src_ifindex;
+		flow->src_genid[dir] = route->tuple[dir].out.src_genid;
 		memcpy(flow_tuple->out.h_dest, route->tuple[dir].out.h_dest,
 		       ETH_ALEN);
 		memcpy(flow_tuple->out.h_source, route->tuple[dir].out.h_source,
@@ -466,9 +470,50 @@ nf_flow_table_iterate(struct nf_flowtable *flow_table,
 	return err;
 }
 
-static bool nf_flow_custom_gc(struct nf_flowtable *flow_table,
-			      const struct flow_offload *flow)
+static bool nf_flow_src_mac_changed(struct flow_offload *flow)
 {
+	const struct flow_offload_tuple *tuple;
+	const struct net_device *dev;
+	struct net *net;
+	u32 genid;
+	int dir;
+
+	/* A bridge or VLAN can supply the address of a lower port.
+	 * The rhashtable walk keeps the devices alive under RCU.
+	 */
+	for (dir = 0; dir < FLOW_OFFLOAD_DIR_MAX; dir++) {
+		u32 ifindex = flow->src_ifindex[dir];
+
+		if (!ifindex)
+			continue;
+
+		net = nf_ct_net(flow->ct);
+		genid = atomic_read(nf_flow_src_genid(&net->ft, ifindex));
+		if (genid == flow->src_genid[dir])
+			continue;
+
+		/* Pair with the notifier's release only on a change. */
+		smp_acquire__after_ctrl_dep();
+		tuple = &flow->tuplehash[dir].tuple;
+		dev = dev_get_by_index_rcu(net, ifindex);
+		if (!dev || !ether_addr_equal(tuple->out.h_source, dev->dev_addr))
+			return true;
+
+		/* Leave any event during the check for the next pass. */
+		flow->src_genid[dir] = genid;
+	}
+
+	return false;
+}
+
+static bool nf_flow_custom_gc(struct nf_flowtable *flow_table,
+			      struct flow_offload *flow)
+{
+	if (flow->type == NF_FLOW_OFFLOAD_ROUTE &&
+	    !test_bit(NF_FLOW_TEARDOWN, &flow->flags) &&
+	    nf_flow_src_mac_changed(flow))
+		return true;
+
 	return flow_table->type->gc && flow_table->type->gc(flow);
 }
 
