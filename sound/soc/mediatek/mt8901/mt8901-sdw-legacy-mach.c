@@ -197,6 +197,9 @@ static int create_FE_dailinks(struct snd_soc_card *card,
 		link->num_platforms = 1;
 
 		link->dynamic   = 1; /* DPCM front end */
+		/* only offer the formats and rates that the codecs on the back end accept */
+		link->dpcm_merged_format = 1;
+		link->dpcm_merged_rate = 1;
 		link->nonatomic = 1; /* same as BE */
 		link->trigger[0] = SND_SOC_DPCM_TRIGGER_POST;
 		link->trigger[1] = SND_SOC_DPCM_TRIGGER_POST;
