@@ -4604,6 +4604,7 @@ void ath12k_mac_op_vif_cfg_changed(struct ieee80211_hw *hw,
 	struct ieee80211_sta *sta;
 	struct ath12k_sta *ahsta;
 	struct ath12k *ar;
+	u8 assoc_link_id;
 	u8 link_id;
 
 	lockdep_assert_wiphy(hw->wiphy);
@@ -4629,15 +4630,36 @@ void ath12k_mac_op_vif_cfg_changed(struct ieee80211_hw *hw,
 			}
 
 			ahsta = ath12k_sta_to_ahsta(sta);
+			assoc_link_id = ahsta->assoc_link_id;
+			if (assoc_link_id >= IEEE80211_MLD_MAX_NUM_LINKS) {
+				rcu_read_unlock();
+				ath12k_hw_warn(ahvif->ah,
+					       "invalid assoc link id %u\n",
+					       assoc_link_id);
+				return;
+			}
 			arvif = wiphy_dereference(hw->wiphy,
-						  ahvif->link[ahsta->assoc_link_id]);
+						  ahvif->link[assoc_link_id]);
 			rcu_read_unlock();
+
+			if (!arvif || !arvif->ar) {
+				ath12k_hw_warn(ahvif->ah,
+					       "failed to find assoc link vif for link %u\n",
+					       assoc_link_id);
+				return;
+			}
 
 			ar = arvif->ar;
 			/* there is no reason for which an assoc link's
 			 * bss info does not exist
 			 */
 			info = ath12k_mac_get_link_bss_conf(arvif);
+			if (!info) {
+				ath12k_hw_warn(ahvif->ah,
+					       "failed to get bss info for assoc link %u\n",
+					       assoc_link_id);
+				return;
+			}
 			if (ath12k_dp_arch_peer_assoc(ar->ab->dp, &ar->ah->dp_hw,
 						      &ahvif->dp_vif,
 						      vif->cfg.ap_addr)) {
@@ -4648,7 +4670,7 @@ void ath12k_mac_op_vif_cfg_changed(struct ieee80211_hw *hw,
 			ath12k_bss_assoc(ar, arvif, info);
 
 			/* exclude assoc link as it is done above */
-			links &= ~BIT(ahsta->assoc_link_id);
+			links &= ~BIT(assoc_link_id);
 		}
 
 		for_each_set_bit(link_id, &links, IEEE80211_MLD_MAX_NUM_LINKS) {
