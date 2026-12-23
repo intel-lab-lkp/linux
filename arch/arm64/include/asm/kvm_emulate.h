@@ -405,6 +405,15 @@ static inline bool vcpu_mode_priv(const struct kvm_vcpu *vcpu)
 	return mode != PSR_MODE_EL0t;
 }
 
+/* Resolve the guest's FP/SIMD permission for its current virtual EL. */
+static __always_inline bool pvm_vcpu_fp_enabled(const struct kvm_vcpu *vcpu)
+{
+	u64 fpen = ctxt_sys_reg(&vcpu->arch.ctxt, CPACR_EL1) & CPACR_EL1_FPEN;
+
+	return fpen == CPACR_EL1_FPEN ||
+	       (fpen == CPACR_EL1_FPEN_EL1EN && vcpu_mode_priv(vcpu));
+}
+
 static __always_inline u64 kvm_vcpu_get_esr(const struct kvm_vcpu *vcpu)
 {
 	return vcpu->arch.fault.esr_el2;

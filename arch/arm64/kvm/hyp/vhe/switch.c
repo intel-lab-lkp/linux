@@ -34,6 +34,9 @@ DEFINE_PER_CPU(struct kvm_host_data, kvm_host_data);
 DEFINE_PER_CPU(struct kvm_cpu_context, kvm_hyp_ctxt);
 DEFINE_PER_CPU(unsigned long, kvm_hyp_vector);
 
+/* PVM does not switch SVE or SME state. */
+#define PVM_CPACR_FLAGS		(CPACR_EL1_ZEN_EL0EN | CPACR_EL1_SMEN_EL0EN)
+
 /*
  * HCR_EL2 bits that the NV guest can freely change (no RES0/RES1
  * semantics, irrespective of the configuration), but that cannot be
@@ -642,6 +645,33 @@ static bool fixup_guest_exit(struct kvm_vcpu *vcpu, u64 *exit_code)
 	return __fixup_guest_exit(vcpu, exit_code, hyp_exit_handlers);
 }
 
+static void __sysreg_save_host_state_pvm(struct kvm_cpu_context *ctxt)
+{
+	if (!is_pvm_mode())
+		return;
+
+	ctxt_sys_reg(ctxt, CPACR_EL1) = read_sysreg_el2(SYS_CPACR);
+}
+
+static void __sysreg_restore_host_state_pvm(struct kvm_cpu_context *ctxt)
+{
+	if (!is_pvm_mode())
+		return;
+
+	write_sysreg_el2(ctxt_sys_reg(ctxt, CPACR_EL1), SYS_CPACR);
+}
+
+static void __pvm_load_cpacr(struct kvm_vcpu *vcpu, u64 cpacr)
+{
+	/* Keep the host's EL1 controls and trap trace register accesses. */
+	cpacr &= ~(PVM_CPACR_FLAGS | CPACR_EL1_FPEN_EL0EN);
+	cpacr |= CPACR_EL1_TTA;
+	if (pvm_vcpu_fp_enabled(vcpu))
+		cpacr |= CPACR_EL1_FPEN_EL0EN;
+
+	write_sysreg(cpacr, cpacr_el1);
+}
+
 /* Switch to the guest from EL2 with VHE or from EL1 in PVM mode. */
 static int __kvm_vcpu_run_vhe(struct kvm_vcpu *vcpu)
 {
@@ -656,6 +686,7 @@ static int __kvm_vcpu_run_vhe(struct kvm_vcpu *vcpu)
 		fpsimd_lazy_switch_to_guest(vcpu);
 
 	sysreg_save_host_state_vhe(host_ctxt);
+	__sysreg_save_host_state_pvm(host_ctxt);
 
 	/*
 	 * Note that ARM erratum 1165522 requires us to configure both stage 1
@@ -669,6 +700,10 @@ static int __kvm_vcpu_run_vhe(struct kvm_vcpu *vcpu)
 
 	sysreg_restore_guest_state_vhe(guest_ctxt);
 	__debug_switch_to_guest(vcpu);
+
+	/* A pending exception may have changed the virtual mode. */
+	if (is_pvm_mode())
+		__pvm_load_cpacr(vcpu, ctxt_sys_reg(host_ctxt, CPACR_EL1));
 
 	do {
 		/* Jump in the fire! */
@@ -684,6 +719,7 @@ static int __kvm_vcpu_run_vhe(struct kvm_vcpu *vcpu)
 
 	__deactivate_traps(vcpu);
 
+	__sysreg_restore_host_state_pvm(host_ctxt);
 	sysreg_restore_host_state_vhe(host_ctxt);
 
 	__debug_switch_to_host(vcpu);
@@ -744,6 +780,7 @@ static void __noreturn __hyp_call_panic(u64 spsr, u64 elr, u64 par)
 
 	if (vcpu)
 		__deactivate_traps(vcpu);
+	__sysreg_restore_host_state_pvm(host_ctxt);
 	sysreg_restore_host_state_vhe(host_ctxt);
 
 	if (is_pvm_mode())
