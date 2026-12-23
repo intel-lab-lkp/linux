@@ -27,6 +27,7 @@
 
 #include "trace.h"
 #include "pvm/mmu.h"
+#include "pvm/tlbi.h"
 
 static struct kvm_pgtable *hyp_pgtable;
 static DEFINE_MUTEX(kvm_hyp_pgd_mutex);
@@ -2504,12 +2505,21 @@ static int pvm_vm_mem_abort(const struct kvm_s2_fault_desc *s2fd)
 		kvm_pvm_rmap_check(s2fd->mmu, addr, gfn);
 	kvm_pvm_rmap_end(s2fd->mmu);
 
-	if (s2fd->s1 && kvm_pvm_is_kernel_va(addr) && !ret)
-		kvm_pvm_set_kern_pgd(vcpu->arch.skern_mmu,
-				     READ_ONCE(pgt->pgd[PTRS_PER_PGD - 1]));
-	if ((!ret || ret == -EAGAIN) &&
-	    (!tlb_flushed || (s2fd->s1 && kvm_pvm_is_kernel_va(addr))))
-		kvm_call_hyp(__kvm_tlb_flush_vmid, s2fd->mmu);
+	if (!ret || ret == -EAGAIN) {
+		bool root_changed = false;
+
+		if (s2fd->s1 && kvm_pvm_is_kernel_va(addr) && !ret) {
+			struct kvm_pvm_mmu *mmu = vcpu->arch.skern_mmu;
+			kvm_pte_t entry = READ_ONCE(pgt->pgd[PTRS_PER_PGD - 1]);
+
+			root_changed = pgd_val(READ_ONCE(mmu->kern_pgd[PTRS_PER_PGD - 1])) != entry;
+			kvm_pvm_set_kern_pgd(mmu, entry);
+		}
+		if (root_changed || ret == -EAGAIN)
+			kvm_call_hyp(__kvm_tlb_flush_vmid, s2fd->mmu);
+		else if (!tlb_flushed)
+			kvm_pvm_flush_shadow_tlb_ipa(s2fd->mmu, addr, 3);
+	}
 out_unlock:
 	kvm_release_faultin_page(kvm, s2vi.page, !!ret, prot & KVM_PGTABLE_PROT_W);
 	read_unlock(&kvm->mmu_lock);
