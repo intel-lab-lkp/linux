@@ -5239,12 +5239,12 @@ static int shmem_show_options(struct seq_file *seq, struct dentry *root)
 	shmem_show_mpol(seq, mpol);
 	mpol_put(mpol);
 	if (sbinfo->noswap)
-		seq_printf(seq, ",noswap");
+		seq_puts(seq, ",noswap");
 #ifdef CONFIG_TMPFS_QUOTA
 	if (sb_has_quota_active(root->d_sb, USRQUOTA))
-		seq_printf(seq, ",usrquota");
+		seq_puts(seq, ",usrquota");
 	if (sb_has_quota_active(root->d_sb, GRPQUOTA))
-		seq_printf(seq, ",grpquota");
+		seq_puts(seq, ",grpquota");
 	if (sbinfo->qlimits.usrquota_bhardlimit)
 		seq_printf(seq, ",usrquota_block_hardlimit=%lld",
 			   sbinfo->qlimits.usrquota_bhardlimit);
