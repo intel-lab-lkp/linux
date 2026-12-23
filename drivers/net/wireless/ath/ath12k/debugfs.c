@@ -862,6 +862,10 @@ static ssize_t ath12k_write_extd_rx_stats(struct file *file,
 
 	ar->debug.rx_filter = tlv_filter.rx_filter;
 
+	/* A monitor asks for these TLVs too, and its stop sets rx_filter */
+	if (ar->monitor_started)
+		goto out;
+
 	for (i = 0; i < ar->ab->hw_params->num_rxdma_per_pdev; i++) {
 		ring_id = ar->dp.rxdma_mon_dst_ring[i].ring_id;
 		ret = ath12k_dp_tx_htt_rx_filter_setup(ar->ab, ring_id, ar->dp.mac_id + i,
@@ -874,6 +878,7 @@ static ssize_t ath12k_write_extd_rx_stats(struct file *file,
 		}
 	}
 
+out:
 	ar->debug.extd_rx_stats = !!enable;
 	ret = count;
 exit:
