@@ -2243,7 +2243,8 @@ static void ath11k_dp_rx_h_undecap(struct ath11k *ar, struct sk_buff *msdu,
 		/* PN for mcast packets will be validated in mac80211;
 		 * remove eth header and add 802.11 header.
 		 */
-		if (ATH11K_SKB_RXCB(msdu)->is_mcbc && decrypted)
+		if ((ATH11K_SKB_RXCB(msdu)->is_mcbc && decrypted) ||
+		    ATH11K_SKB_RXCB(msdu)->eth_native)
 			ath11k_dp_rx_h_undecap_eth(ar, msdu, first_hdr,
 						   enctype, status);
 		break;
@@ -2275,24 +2276,73 @@ ath11k_dp_rx_h_find_peer(struct ath11k_base *ab, struct sk_buff *msdu)
 	return peer;
 }
 
-static void ath11k_dp_rx_h_mpdu(struct ath11k *ar,
-				struct sk_buff *msdu,
-				struct hal_rx_desc *rx_desc,
-				struct ieee80211_rx_status *rx_status)
+/*
+ * The hardware takes the source of an Ethernet-decapped frame from address 4
+ * of a four-address frame, which a station can send although the access point
+ * did not set it up for four addresses.
+ */
+static bool ath11k_dp_rx_h_peer_is_3addr_sta(struct ath11k_base *ab,
+					     struct ath11k_peer *peer)
+{
+	struct ath11k_sta *arsta;
+
+	lockdep_assert_held(&ab->base_lock);
+
+	if (!peer->sta)
+		return false;
+
+	arsta = ath11k_sta_to_arsta(peer->sta);
+
+	return arsta->arvif->vdev_type == WMI_VDEV_TYPE_AP &&
+	       !READ_ONCE(arsta->use_4addr_set);
+}
+
+static bool ath11k_dp_rx_h_eth_sa_valid(struct sk_buff *msdu, const u8 *addr)
+{
+	struct ethhdr *eth = (struct ethhdr *)msdu->data;
+
+	return msdu->len >= ETH_HLEN && ether_addr_equal(eth->h_source, addr);
+}
+
+/*
+ * Only the descriptor of the first MSDU of an MPDU holds the 802.11 header. In
+ * the others the sender decides what is in its place.
+ */
+static bool ath11k_dp_rx_h_has_a4(struct ath11k_base *ab, struct sk_buff *msdu,
+				  struct hal_rx_desc *rx_desc)
+{
+	struct ieee80211_hdr *hdr;
+
+	if (!ATH11K_SKB_RXCB(msdu)->is_first_msdu)
+		return false;
+
+	hdr = (struct ieee80211_hdr *)ath11k_dp_rx_h_80211_hdr(ab, rx_desc);
+
+	return ieee80211_has_a4(hdr->frame_control);
+}
+
+static int ath11k_dp_rx_h_mpdu(struct ath11k *ar,
+			       struct sk_buff *msdu,
+			       struct hal_rx_desc *rx_desc,
+			       struct ieee80211_rx_status *rx_status)
 {
 	bool  fill_crypto_hdr;
 	enum hal_encrypt_type enctype;
+	bool check_sa = false;
 	bool is_decrypted = false;
 	struct ath11k_skb_rxcb *rxcb;
 	struct ieee80211_hdr *hdr;
 	struct ath11k_peer *peer;
 	struct rx_attention *rx_attention;
+	u8 peer_addr[ETH_ALEN] __aligned(2);
 	u32 err_bitmap;
+	u8 decap;
 
 	/* PN for multicast packets will be checked in mac80211 */
 	rxcb = ATH11K_SKB_RXCB(msdu);
 	fill_crypto_hdr = ath11k_dp_rx_h_attn_is_mcbc(ar->ab, rx_desc);
 	rxcb->is_mcbc = fill_crypto_hdr;
+	decap = ath11k_dp_rx_h_msdu_start_decap_type(ar->ab, rx_desc);
 
 	if (rxcb->is_mcbc) {
 		rxcb->peer_id = ath11k_dp_rx_h_mpdu_start_peer_id(ar->ab, rx_desc);
@@ -2306,10 +2356,23 @@ static void ath11k_dp_rx_h_mpdu(struct ath11k *ar,
 			enctype = peer->sec_type_grp;
 		else
 			enctype = peer->sec_type;
+		if (decap == DP_RX_DECAP_TYPE_ETHERNET2_DIX &&
+		    ath11k_dp_rx_h_peer_is_3addr_sta(ar->ab, peer)) {
+			ether_addr_copy(peer_addr, peer->addr);
+			check_sa = true;
+		}
 	} else {
 		enctype = ath11k_dp_rx_h_mpdu_start_enctype(ar->ab, rx_desc);
 	}
 	spin_unlock_bh(&ar->ab->base_lock);
+
+	/* The payload is not in the cache yet: read it without base_lock */
+	if (check_sa && !ath11k_dp_rx_h_eth_sa_valid(msdu, peer_addr)) {
+		if (!ath11k_dp_rx_h_has_a4(ar->ab, msdu, rx_desc))
+			return -EINVAL;
+		/* mac80211 reports it to hostapd before it drops it */
+		rxcb->eth_native = true;
+	}
 
 	rx_attention = ath11k_dp_rx_get_attention(ar->ab, rx_desc);
 	err_bitmap = ath11k_dp_rx_h_attn_mpdu_err(rx_attention);
@@ -2344,13 +2407,14 @@ static void ath11k_dp_rx_h_mpdu(struct ath11k *ar,
 			       enctype, rx_status, is_decrypted);
 
 	if (!is_decrypted || fill_crypto_hdr)
-		return;
+		return 0;
 
-	if (ath11k_dp_rx_h_msdu_start_decap_type(ar->ab, rx_desc) !=
-	    DP_RX_DECAP_TYPE_ETHERNET2_DIX) {
+	if (decap != DP_RX_DECAP_TYPE_ETHERNET2_DIX) {
 		hdr = (void *)msdu->data;
 		hdr->frame_control &= ~__cpu_to_le16(IEEE80211_FCTL_PROTECTED);
 	}
+
+	return 0;
 }
 
 static void ath11k_dp_rx_h_rate(struct ath11k *ar, struct hal_rx_desc *rx_desc,
@@ -2487,6 +2551,7 @@ static void ath11k_dp_rx_deliver_msdu(struct ath11k *ar, struct napi_struct *nap
 	u8 decap = DP_RX_DECAP_TYPE_RAW;
 	bool is_mcbc = rxcb->is_mcbc;
 	bool is_eapol = rxcb->is_eapol;
+	bool eth_native = rxcb->eth_native;
 
 	if (status->encoding == RX_ENC_HE &&
 	    !(status->flag & RX_FLAG_RADIOTAP_HE) &&
@@ -2543,7 +2608,7 @@ static void ath11k_dp_rx_deliver_msdu(struct ath11k *ar, struct napi_struct *nap
 	 * eapol packets are sent in slow path.
 	 */
 	if (decap == DP_RX_DECAP_TYPE_ETHERNET2_DIX && !is_eapol &&
-	    !(is_mcbc && rx_status->flag & RX_FLAG_DECRYPTED))
+	    !eth_native && !(is_mcbc && rx_status->flag & RX_FLAG_DECRYPTED))
 		rx_status->flag |= RX_FLAG_8023;
 
 	ieee80211_rx_napi(ar->hw, pubsta ? &pubsta->deflink : NULL, msdu, napi);
@@ -2648,7 +2713,9 @@ static int ath11k_dp_rx_process_msdu(struct ath11k *ar,
 	}
 
 	ath11k_dp_rx_h_ppdu(ar, rx_desc, rx_status);
-	ath11k_dp_rx_h_mpdu(ar, msdu, rx_desc, rx_status);
+	ret = ath11k_dp_rx_h_mpdu(ar, msdu, rx_desc, rx_status);
+	if (ret)
+		goto free_out;
 
 	rx_status->flag |= RX_FLAG_SKIP_MONITOR | RX_FLAG_DUP_VALIDATED;
 
@@ -4040,7 +4107,8 @@ static int ath11k_dp_rx_h_null_q_desc(struct ath11k *ar, struct sk_buff *msdu,
 
 	ath11k_dp_rx_h_ppdu(ar, desc, status);
 
-	ath11k_dp_rx_h_mpdu(ar, msdu, desc, status);
+	if (ath11k_dp_rx_h_mpdu(ar, msdu, desc, status))
+		return -EINVAL;
 
 	rxcb->tid = ath11k_dp_rx_h_mpdu_start_tid(ar->ab, desc);
 

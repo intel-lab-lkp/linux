@@ -5319,7 +5319,7 @@ static void ath11k_mac_op_sta_set_4addr(struct ieee80211_hw *hw,
 
 	if (enabled && !arsta->use_4addr_set) {
 		ieee80211_queue_work(ar->hw, &arsta->set_4addr_wk);
-		arsta->use_4addr_set = true;
+		WRITE_ONCE(arsta->use_4addr_set, true);
 	}
 }
 
