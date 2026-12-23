@@ -25,6 +25,7 @@
 #include <linux/idr.h>
 #include <linux/iommu.h>
 #include <linux/kernel.h>
+#include <linux/log2.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of_platform.h>
@@ -385,12 +386,13 @@ rproc_parse_vring(struct rproc_vdev *rvdev, struct fw_rsc_vdev *rsc, int i)
 	struct fw_rsc_vdev_vring *vring = &rsc->vring[i];
 	struct rproc_vring *rvring = &rvdev->vring[i];
 
-	dev_dbg(dev, "vdev rsc: vring%d: da 0x%x, qsz %d, align %d\n",
+	dev_dbg(dev, "vdev rsc: vring%d: da 0x%x, qsz %u, align %u\n",
 		i, vring->da, vring->num, vring->align);
 
 	/* verify queue size and vring alignment are sane */
-	if (!vring->num || !vring->align) {
-		dev_err(dev, "invalid qsz (%d) or alignment (%d)\n",
+	if (!vring->num || vring->align < VRING_USED_ALIGN_SIZE ||
+	    !is_power_of_2(vring->align)) {
+		dev_err(dev, "invalid qsz (%u) or alignment (%u)\n",
 			vring->num, vring->align);
 		return -EINVAL;
 	}
