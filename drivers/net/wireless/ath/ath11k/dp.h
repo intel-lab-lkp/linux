@@ -1351,6 +1351,14 @@ struct htt_ppdu_stats_usr_cmpltn_cmn {
 
 #define HTT_PPDU_STATS_NON_QOS_TID	16
 
+#define HTT_PPDU_STATS_TX_MGMTCTRL_PAYLOAD_INFO_FRAME_LEN	GENMASK(15, 0)
+
+struct htt_ppdu_stats_tx_mgmtctrl_payload {
+	__le32 info; /* %HTT_PPDU_STATS_TX_MGMTCTRL_PAYLOAD_INFO_ */
+	__le32 reserved[2];
+	u8 frame[];
+} __packed;
+
 struct htt_ppdu_stats_usr_cmpltn_ack_ba_status {
 	u32 ppdu_id;
 	u16 sw_peer_id;

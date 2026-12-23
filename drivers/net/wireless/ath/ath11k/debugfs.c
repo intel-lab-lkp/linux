@@ -956,25 +956,15 @@ static ssize_t ath11k_write_pktlog_filter(struct file *file,
 		}
 	}
 
-	if (mode == ATH11K_PKTLOG_MODE_LITE) {
-		ret = ath11k_dp_tx_htt_h2t_ppdu_stats_req(ar,
-							  HTT_PPDU_STATS_TAG_PKTLOG);
-		if (ret) {
-			ath11k_err(ar->ab, "failed to enable pktlog lite: %d\n", ret);
-			goto out;
-		}
-	} else if (mode != ATH11K_PKTLOG_MODE_FULL) {
-		ret = ath11k_dp_tx_htt_h2t_ppdu_stats_req(ar,
-							  HTT_PPDU_STATS_TAG_DEFAULT);
-		if (ret) {
-			ath11k_err(ar->ab, "failed to send htt ppdu stats req: %d\n",
-				   ret);
-			goto out;
-		}
-	}
-
 	old_mode = ar->debug.pktlog_mode;
 	ar->debug.pktlog_mode = mode;
+
+	ret = ath11k_dp_tx_htt_ppdu_stats_update(ar);
+	if (ret) {
+		ath11k_err(ab, "failed to send htt ppdu stats req: %d\n", ret);
+		ar->debug.pktlog_mode = old_mode;
+		goto out;
+	}
 
 	ret = ath11k_dp_tx_htt_mon_status_ring_config(ar, true);
 	if (ret) {

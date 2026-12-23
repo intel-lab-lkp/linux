@@ -1033,7 +1033,7 @@ int ath11k_dp_tx_htt_h2t_ver_req_msg(struct ath11k_base *ab)
 	return 0;
 }
 
-int ath11k_dp_tx_htt_h2t_ppdu_stats_req(struct ath11k *ar, u32 mask)
+static int ath11k_dp_tx_htt_h2t_ppdu_stats_req(struct ath11k *ar, u32 mask)
 {
 	struct ath11k_base *ab = ar->ab;
 	struct ath11k_dp *dp = &ab->dp;
@@ -1066,6 +1066,20 @@ int ath11k_dp_tx_htt_h2t_ppdu_stats_req(struct ath11k *ar, u32 mask)
 	}
 
 	return 0;
+}
+
+int ath11k_dp_tx_htt_ppdu_stats_update(struct ath11k *ar)
+{
+	u32 mask = HTT_PPDU_STATS_TAG_DEFAULT;
+
+	lockdep_assert_held(&ar->conf_mutex);
+
+	if (ath11k_debugfs_is_pktlog_lite_mode_enabled(ar))
+		mask = HTT_PPDU_STATS_TAG_PKTLOG;
+	else if (test_bit(ATH11K_FLAG_MONITOR_STARTED, &ar->monitor_flags))
+		mask |= BIT(HTT_PPDU_STATS_TAG_TX_MGMTCTRL_PAYLOAD);
+
+	return ath11k_dp_tx_htt_h2t_ppdu_stats_req(ar, mask);
 }
 
 int ath11k_dp_tx_htt_rx_filter_setup(struct ath11k_base *ab, u32 ring_id,

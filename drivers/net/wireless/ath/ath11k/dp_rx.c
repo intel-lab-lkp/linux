@@ -1556,6 +1556,72 @@ struct htt_ppdu_stats_info *ath11k_dp_htt_get_ppdu_desc(struct ath11k *ar,
 	return ppdu_info;
 }
 
+static bool ath11k_dp_mon_tx_wanted(struct ath11k *ar, __le16 fc)
+{
+	unsigned int flags = READ_ONCE(ar->filter_flags);
+
+	if (ieee80211_is_ctl(fc))
+		return flags & FIF_CONTROL;
+
+	if (ieee80211_is_beacon(fc) || ieee80211_is_probe_resp(fc))
+		return flags & FIF_BCN_PRBRESP_PROMISC;
+
+	return ieee80211_is_mgmt(fc);
+}
+
+/* Give a monitor a frame that the firmware built and sent by itself. */
+static int ath11k_dp_mon_tx_deliver(struct ath11k_base *ab, u16 tag, u16 len,
+				    const void *ptr, void *data)
+{
+	const struct htt_ppdu_stats_tx_mgmtctrl_payload *payload = ptr;
+	const struct ieee80211_hdr *hdr;
+	struct ieee80211_tx_status status = {};
+	struct ath11k *ar = data;
+	struct sk_buff *skb;
+	u32 frame_len;
+
+	if (tag != HTT_PPDU_STATS_TAG_TX_MGMTCTRL_PAYLOAD)
+		return 0;
+
+	if (len < sizeof(*payload))
+		goto err_len;
+
+	frame_len = le32_get_bits(payload->info,
+				  HTT_PPDU_STATS_TX_MGMTCTRL_PAYLOAD_INFO_FRAME_LEN);
+	hdr = (const struct ieee80211_hdr *)payload->frame;
+	if (frame_len > len - sizeof(*payload) ||
+	    frame_len < sizeof(hdr->frame_control) ||
+	    frame_len < ieee80211_hdrlen(hdr->frame_control))
+		goto err_len;
+
+	if (!ath11k_dp_mon_tx_wanted(ar, hdr->frame_control))
+		return 0;
+
+	skb = dev_alloc_skb(IEEE80211_TX_STATUS_HEADROOM + frame_len);
+	if (!skb)
+		return -ENOMEM;
+
+	skb_reserve(skb, IEEE80211_TX_STATUS_HEADROOM);
+	skb_put_data(skb, payload->frame, frame_len);
+
+	status.skb = skb;
+	status.info = IEEE80211_SKB_CB(skb);
+	status.info->status.rates[0].idx = -1;
+
+	/* The outcome is not known. Without the flag mac80211 would report a
+	 * failure.
+	 */
+	status.info->flags = IEEE80211_TX_STAT_ACK;
+
+	ieee80211_tx_status_ext(ar->hw, &status);
+
+	return 0;
+
+err_len:
+	ath11k_warn(ab, "invalid len %u for the tag 0x%x\n", len, tag);
+	return -EINVAL;
+}
+
 static int ath11k_htt_pull_ppdu_stats(struct ath11k_base *ab,
 				      struct sk_buff *skb)
 {
@@ -1580,6 +1646,10 @@ static int ath11k_htt_pull_ppdu_stats(struct ath11k_base *ab,
 
 	if (ath11k_debugfs_is_pktlog_lite_mode_enabled(ar))
 		trace_ath11k_htt_ppdu_stats(ar, skb->data, len);
+
+	if (test_bit(ATH11K_FLAG_MONITOR_STARTED, &ar->monitor_flags))
+		ath11k_dp_htt_tlv_iter(ab, msg->data, len,
+				       ath11k_dp_mon_tx_deliver, ar);
 
 	spin_lock_bh(&ar->data_lock);
 	ppdu_info = ath11k_dp_htt_get_ppdu_desc(ar, ppdu_id);
