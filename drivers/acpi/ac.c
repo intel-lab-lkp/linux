@@ -44,6 +44,7 @@ struct acpi_ac {
 	struct power_supply *charger;
 	struct power_supply_desc charger_desc;
 	struct acpi_device *device;
+	struct device *phys_dev;
 	unsigned long long state;
 	struct notifier_block battery_nb;
 };
@@ -135,6 +136,7 @@ static void acpi_ac_notify(acpi_handle handle, u32 event, void *data)
 		acpi_notifier_call_chain(ACPI_AC_CLASS, acpi_device_bid(adev),
 					 event, ac->state);
 		power_supply_changed(ac->charger);
+		acpi_pm_wakeup_event(ac->phys_dev);
 	}
 }
 
@@ -218,6 +220,7 @@ static int acpi_ac_probe(struct platform_device *pdev)
 	if (!ac)
 		return -ENOMEM;
 
+	ac->phys_dev = dev;
 	ac->device = adev;
 
 	platform_set_drvdata(pdev, ac);
@@ -239,6 +242,8 @@ static int acpi_ac_probe(struct platform_device *pdev)
 
 	pr_info("AC Adapter [%s] (%s-line)\n", acpi_device_bid(adev),
 		str_on_off(ac->state));
+
+	device_set_wakeup_capable(ac->phys_dev, true);
 
 	result = devm_acpi_install_notify_handler(dev, ACPI_ALL_NOTIFY,
 						  acpi_ac_notify, ac);
@@ -274,6 +279,8 @@ static void acpi_ac_remove(struct platform_device *pdev)
 	struct acpi_ac *ac = platform_get_drvdata(pdev);
 
 	unregister_acpi_notifier(&ac->battery_nb);
+
+	device_init_wakeup(ac->phys_dev, false);
 }
 
 static struct platform_driver acpi_ac_driver = {
