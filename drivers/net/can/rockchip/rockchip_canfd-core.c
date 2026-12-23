@@ -264,6 +264,7 @@ static void rkcanfd_chip_start(struct rkcanfd_priv *priv)
 {
 	u32 reg;
 
+	rkcanfd_timestamp_stop_sync(priv);
 	rkcanfd_chip_set_reset_mode(priv);
 
 	/* Receiving Filter: accept all */
@@ -928,6 +929,8 @@ static int rkcanfd_probe(struct platform_device *pdev)
 		if (!(priv->devtype_data.quirks & RKCANFD_QUIRK_CANFD_BROKEN))
 			priv->can.ctrlmode_supported |= CAN_CTRLMODE_FD;
 	}
+
+	rkcanfd_timestamp_setup(priv);
 
 	err = can_rx_offload_add_manual(ndev, &priv->offload,
 					RKCANFD_NAPI_WEIGHT);
