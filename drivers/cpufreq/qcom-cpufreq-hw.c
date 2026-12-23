@@ -43,6 +43,7 @@ struct qcom_cpufreq_soc_data {
 	u32 reg_perf_state;
 	u32 lut_max_entries;
 	u8 lut_row_size;
+	u8 domain_state_lval_shift;
 };
 
 struct qcom_cpufreq_data {
@@ -132,16 +133,27 @@ static int qcom_cpufreq_hw_target_index(struct cpufreq_policy *policy,
 	return 0;
 }
 
+static unsigned long qcom_cpufreq_get_domain_state_freq(struct qcom_cpufreq_data *data)
+{
+	const struct qcom_cpufreq_soc_data *soc_data = qcom_cpufreq.soc_data;
+	unsigned int lval;
+
+	lval = readl_relaxed(data->base + soc_data->reg_domain_state);
+	lval = (lval >> soc_data->domain_state_lval_shift) & LUT_L_VAL;
+
+	return lval * xo_rate;
+}
+
 static unsigned long qcom_lmh_get_throttle_freq(struct qcom_cpufreq_data *data)
 {
 	unsigned int lval;
 
-	if (qcom_cpufreq.soc_data->reg_current_vote)
+	if (qcom_cpufreq.soc_data->reg_current_vote) {
 		lval = readl_relaxed(data->base + qcom_cpufreq.soc_data->reg_current_vote) & 0x3ff;
-	else
-		lval = readl_relaxed(data->base + qcom_cpufreq.soc_data->reg_domain_state) & 0xff;
+		return lval * xo_rate;
+	}
 
-	return lval * xo_rate;
+	return qcom_cpufreq_get_domain_state_freq(data);
 }
 
 /* Get the frequency requested by the cpufreq core for the CPU */
@@ -173,7 +185,7 @@ static unsigned int __qcom_cpufreq_hw_get(struct cpufreq_policy *policy)
 	data = policy->driver_data;
 
 	if (data->throttle_irq >= 0)
-		return qcom_lmh_get_throttle_freq(data) / HZ_PER_KHZ;
+		return qcom_cpufreq_get_domain_state_freq(data) / HZ_PER_KHZ;
 
 	return qcom_cpufreq_get_freq(policy);
 }
@@ -405,6 +417,7 @@ static irqreturn_t qcom_lmh_dcvs_handle_irq(int irq, void *data)
 
 static const struct qcom_cpufreq_soc_data qcom_soc_data = {
 	.reg_enable = 0x0,
+	.reg_domain_state = 0x700,
 	.reg_dcvs_ctrl = 0xbc,
 	.reg_freq_lut = 0x110,
 	.reg_volt_lut = 0x114,
@@ -412,6 +425,7 @@ static const struct qcom_cpufreq_soc_data qcom_soc_data = {
 	.reg_perf_state = 0x920,
 	.lut_row_size = 32,
 	.lut_max_entries = LUT_MAX_ENTRIES,
+	.domain_state_lval_shift = 16,
 };
 
 static const struct qcom_cpufreq_soc_data epss_soc_data = {
@@ -424,6 +438,7 @@ static const struct qcom_cpufreq_soc_data epss_soc_data = {
 	.reg_perf_state = 0x320,
 	.lut_row_size = 4,
 	.lut_max_entries = LUT_MAX_ENTRIES,
+	.domain_state_lval_shift = 0,
 };
 
 static const struct qcom_cpufreq_soc_data shikra_epss_soc_data = {
@@ -436,6 +451,7 @@ static const struct qcom_cpufreq_soc_data shikra_epss_soc_data = {
 	.reg_perf_state = 0x320,
 	.lut_row_size = 4,
 	.lut_max_entries = 12,
+	.domain_state_lval_shift = 0,
 };
 
 static const struct of_device_id qcom_cpufreq_hw_match[] = {
