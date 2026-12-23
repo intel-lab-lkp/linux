@@ -288,17 +288,21 @@ struct tee_shm *tee_shm_alloc_dma_mem(struct tee_context *ctx,
 	struct tee_shm_dma_mem *dma_mem;
 	dma_addr_t dma_addr;
 	struct page *page;
+	size_t size;
+
+	if (!page_count || check_mul_overflow(page_count, PAGE_SIZE, &size))
+		return ERR_PTR(-EINVAL);
 
 	if (!tee_device_get(teedev))
 		return ERR_PTR(-EINVAL);
 
-	page = dma_alloc_pages(&teedev->dev, page_count * PAGE_SIZE,
+	page = dma_alloc_pages(&teedev->dev, size,
 			       &dma_addr, DMA_BIDIRECTIONAL, GFP_KERNEL);
 	if (!page)
 		goto err_put_teedev;
 
 	dma_sync_single_for_device(&teedev->dev, dma_addr,
-				   page_count * PAGE_SIZE, DMA_BIDIRECTIONAL);
+				   size, DMA_BIDIRECTIONAL);
 
 	dma_mem = kzalloc_obj(*dma_mem);
 	if (!dma_mem)
@@ -309,7 +313,7 @@ struct tee_shm *tee_shm_alloc_dma_mem(struct tee_context *ctx,
 	dma_mem->shm.paddr = page_to_phys(page);
 	dma_mem->dma_addr = dma_addr;
 	dma_mem->page = page;
-	dma_mem->shm.size = page_count * PAGE_SIZE;
+	dma_mem->shm.size = size;
 	dma_mem->shm.flags = TEE_SHM_DMA_MEM;
 
 	teedev_ctx_get(ctx);
@@ -317,8 +321,7 @@ struct tee_shm *tee_shm_alloc_dma_mem(struct tee_context *ctx,
 	return &dma_mem->shm;
 
 err_free_pages:
-	dma_free_pages(&teedev->dev, page_count * PAGE_SIZE, page, dma_addr,
-		       DMA_BIDIRECTIONAL);
+	dma_free_pages(&teedev->dev, size, page, dma_addr, DMA_BIDIRECTIONAL);
 err_put_teedev:
 	tee_device_put(teedev);
 

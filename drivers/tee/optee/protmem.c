@@ -203,7 +203,7 @@ static struct tee_protmem_pool_ops protmem_pool_ops_dyn = {
 };
 
 static int get_protmem_config(struct optee *optee, u32 use_case,
-			      size_t *min_size, u_int *pa_width,
+			      u64 *min_size, u_int *pa_width,
 			      u32 *mem_attrs, u_int *ma_count)
 {
 	struct tee_param params[2] = {
@@ -288,7 +288,7 @@ struct tee_protmem_pool *optee_protmem_alloc_dyn_pool(struct optee *optee,
 						      enum tee_dma_heap_id id)
 {
 	struct optee_protmem_dyn_pool *rp;
-	size_t min_size;
+	u64 min_size;
 	u_int pa_width;
 	int rc;
 
@@ -313,13 +313,18 @@ struct tee_protmem_pool *optee_protmem_alloc_dyn_pool(struct optee *optee,
 			goto err_kfree_eps;
 	}
 
+	if (!min_size || min_size > SIZE_MAX - (PAGE_SIZE - 1)) {
+		rc = -EINVAL;
+		goto err_kfree_eps;
+	}
+
 	rc = optee_set_dma_mask(optee, pa_width);
 	if (rc)
 		goto err_kfree_eps;
 
 	rp->pool.ops = &protmem_pool_ops_dyn;
 	rp->optee = optee;
-	rp->page_count = min_size / PAGE_SIZE;
+	rp->page_count = DIV_ROUND_UP((size_t)min_size, PAGE_SIZE);
 	mutex_init(&rp->mutex);
 
 	return &rp->pool;
