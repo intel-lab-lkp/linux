@@ -23,21 +23,18 @@
  * - Userspace Interface: Session management is driven from userspace via
  *   ioctls on /dev/liveupdate.
  *
- * - Serialization: Session metadata is preserved using the KHO framework. When
- *   a live update is triggered via kexec, session metadata is serialized into
- *   a chain of linked-blocks and placed in a preserved memory region. The
- *   physical address of the first block header is stored in the centralized
- *   `struct luo_ser` structure.
+ * - Serialization: KHO preserves session metadata in a chain of blocks.
+ *   `struct luo_ser` stores the physical address of the first block.
  *
  * Session Lifecycle:
  *
  * 1.  Creation: A userspace agent calls `luo_session_create()` to create a
  *     new, empty session and receives a file descriptor for it.
  *
- * 2.  Serialization: When the `reboot(LINUX_REBOOT_CMD_KEXEC)` syscall is
- *     made, `luo_session_serialize()` is called. It iterates through all
- *     active sessions and writes their metadata into a memory area preserved
- *     by KHO.
+ * 2.  Serialization: Userspace can freeze a session before reboot with
+ *     `LIVEUPDATE_SESSION_FREEZE`. Committing the session serializes its
+ *     metadata immediately. At kexec, `luo_session_serialize()` freezes
+ *     sessions not already frozen and serializes all uncommitted sessions.
  *
  * 3.  Deserialization (in new kernel): After kexec, `luo_session_deserialize()`
  *     runs, reading the serialized data and creating a list of `struct
@@ -68,7 +65,7 @@
  *    Synchronizes list-level operations for the incoming and outgoing session headers.
  *
  *    - Writer: Taken during list mutation operations (inserting or removing a
- *      session from the list).
+ *      session from the list) and outgoing session serialization.
  *    - Reader: Taken when traversing the list (e.g., retrieving a session by name).
  *
  * 3. `luo_session->mutex` (per-session mutex):
@@ -232,9 +229,11 @@ static int luo_session_prepare_one(struct luo_session *session)
 	if (WARN_ON_ONCE(!ser))
 		return -ENOSPC;
 
-	err = luo_file_freeze(&session->file_set);
-	if (err)
-		return err;
+	if (!session->user_frozen) {
+		err = luo_file_freeze(&session->file_set);
+		if (err)
+			return err;
+	}
 
 	strscpy_pad(ser->name, session->name, sizeof(ser->name));
 	ser->file_set_ser.count = session->file_set.count;
@@ -279,7 +278,9 @@ static int luo_session_finish_one(struct luo_session *session)
 static void luo_session_unfreeze_one(struct luo_session *session)
 {
 	guard(mutex)(&session->mutex);
-	luo_file_unfreeze(&session->file_set);
+	/* Only undo freezes performed during this reboot attempt. */
+	if (!session->user_frozen)
+		luo_file_unfreeze(&session->file_set);
 }
 
 static int luo_session_release(struct inode *inodep, struct file *filep)
@@ -299,8 +300,13 @@ static int luo_session_release(struct inode *inodep, struct file *filep)
 		}
 		sh = &luo_session_global.incoming;
 	} else {
-		scoped_guard(mutex, &session->mutex)
+		scoped_guard(mutex, &session->mutex) {
+			if (session->serialized)
+				return 0;
+			if (session->user_frozen)
+				luo_file_unfreeze(&session->file_set);
 			luo_file_unpreserve_files(&session->file_set);
+		}
 		sh = &luo_session_global.outgoing;
 	}
 
@@ -317,6 +323,9 @@ static int luo_session_preserve_fd(struct luo_session *session,
 	int err;
 
 	guard(mutex)(&session->mutex);
+	if (session->serialized || session->user_frozen)
+		return -EBUSY;
+
 	err = luo_preserve_file(&session->file_set, argp->token, argp->fd);
 	if (err)
 		return err;
@@ -390,11 +399,68 @@ static int luo_session_get_name(struct luo_session *session,
 	return luo_ucmd_respond(ucmd, sizeof(*argp));
 }
 
+static int luo_session_freeze(struct luo_session *session,
+			      struct luo_ucmd *ucmd)
+{
+	struct luo_session_header *sh = &luo_session_global.outgoing;
+	const struct liveupdate_session_freeze *argp = ucmd->cmd;
+	bool commit = argp->flags & LIVEUPDATE_SESSION_FREEZE_COMMIT;
+	bool froze = false;
+	int err;
+
+	if (argp->flags & ~LIVEUPDATE_SESSION_FREEZE_COMMIT)
+		return -EOPNOTSUPP;
+
+	scoped_guard(mutex, &session->mutex) {
+		if (session->serialized || (session->user_frozen && !commit))
+			return -EBUSY;
+
+		if (!session->user_frozen) {
+			err = luo_file_freeze(&session->file_set);
+			if (err)
+				return err;
+
+			session->user_frozen = true;
+			froze = true;
+		}
+	}
+
+	if (!commit)
+		return 0;
+
+	guard(rwsem_write)(&sh->rwsem);
+	guard(mutex)(&session->mutex);
+
+	if (session->serialized)
+		return -EBUSY;
+
+	/*
+	 * A concurrent one-step commit may have failed and undone its freeze.
+	 * For a frozen session, preparation can only fail to reserve a slot
+	 * (-ENOSPC), leaving the iterator and block counts unchanged.
+	 */
+	if (!session->user_frozen)
+		return -ENOSPC;
+
+	if (!*sh->sessions_pa)
+		kho_block_set_it_init(&sh->it, &sh->block_set);
+	err = luo_session_prepare_one(session);
+	if (!err) {
+		luo_session_commit_one(session);
+	} else if (froze) {
+		luo_file_unfreeze(&session->file_set);
+		session->user_frozen = false;
+	}
+
+	return err;
+}
+
 union ucmd_buffer {
 	struct liveupdate_session_finish finish;
 	struct liveupdate_session_preserve_fd preserve;
 	struct liveupdate_session_retrieve_fd retrieve;
 	struct liveupdate_session_get_name get_name;
+	struct liveupdate_session_freeze freeze;
 };
 
 /* Type of sessions the ioctl applies to. */
@@ -432,6 +498,8 @@ static const struct luo_ioctl_op luo_session_ioctl_ops[] = {
 		 struct liveupdate_session_retrieve_fd, token, LUO_IOCTL_INCOMING),
 	IOCTL_OP(LIVEUPDATE_SESSION_GET_NAME, luo_session_get_name,
 		 struct liveupdate_session_get_name, name, LUO_IOCTL_ALL),
+	IOCTL_OP(LIVEUPDATE_SESSION_FREEZE, luo_session_freeze,
+		 struct liveupdate_session_freeze, flags, LUO_IOCTL_OUTGOING),
 };
 
 static bool luo_ioctl_type_valid(struct luo_session *session,

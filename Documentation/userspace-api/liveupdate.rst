@@ -22,6 +22,15 @@ change, so compatibility is not guaranteed when kexec rebooting between
 different kernel versions. This is expected to change and stabilize in a future
 version.
 
+Session Freeze
+==============
+
+By default, LUO freezes sessions serially during kexec. To freeze them in
+parallel before reboot, call ``LIVEUPDATE_SESSION_FREEZE`` on each session
+with ``flags`` set to zero. If preparation fails, close the session FDs to
+roll back. If the owners need to exit before kexec, repeat the ioctl with
+``LIVEUPDATE_SESSION_FREEZE_COMMIT`` once rollback is no longer needed.
+
 Userspace Integration
 =====================
 

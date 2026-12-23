@@ -60,6 +60,7 @@ enum {
 	LIVEUPDATE_CMD_SESSION_RETRIEVE_FD = 0x41,
 	LIVEUPDATE_CMD_SESSION_FINISH = 0x42,
 	LIVEUPDATE_CMD_SESSION_GET_NAME = 0x43,
+	LIVEUPDATE_CMD_SESSION_FREEZE = 0x44,
 };
 
 /**
@@ -133,9 +134,8 @@ struct liveupdate_ioctl_retrieve_session {
  * (e.g., memfd, kvm, iommufd, VFIO). The kernel validates if this FD type
  * and its dependencies are supported for preservation. If validation passes,
  * the kernel marks the FD internally and *initiates the process* of preparing
- * its state for saving. The actual snapshotting of the state typically occurs
- * during the subsequent %LIVEUPDATE_IOCTL_PREPARE execution phase, though
- * some finalization might occur during freeze.
+ * its state for saving. The handler may save additional state when the
+ * session is frozen.
  * On successful validation and initiation, the kernel uses the @token
  * field with an opaque identifier representing the resource being preserved.
  * This token confirms the FD is targeted for preservation and is required for
@@ -235,5 +235,46 @@ struct liveupdate_session_get_name {
 
 #define LIVEUPDATE_SESSION_GET_NAME					\
 	_IO(LIVEUPDATE_IOCTL_TYPE, LIVEUPDATE_CMD_SESSION_GET_NAME)
+
+/**
+ * enum liveupdate_session_freeze_flags - Flags for LIVEUPDATE_SESSION_FREEZE
+ * @LIVEUPDATE_SESSION_FREEZE_COMMIT: Transfer ownership of the session to LUO.
+ */
+enum liveupdate_session_freeze_flags {
+	LIVEUPDATE_SESSION_FREEZE_COMMIT = 1 << 0,
+};
+
+/**
+ * struct liveupdate_session_freeze - ioctl(LIVEUPDATE_SESSION_FREEZE)
+ * @size:  Input; sizeof(struct liveupdate_session_freeze)
+ * @flags: Input; Bitmask of enum liveupdate_session_freeze_flags.
+ *
+ * Freeze an outgoing session before kexec. Finish modifying preserved files
+ * first: LUO does not refresh state captured at freeze time, such as a
+ * memfd's file position. Preserving more files after freeze returns -EBUSY.
+ *
+ * With @flags set to 0, closing the last session FD before reboot unfreezes
+ * and unpreserves the files. If kexec is aborted, the session stays frozen
+ * while the FD remains open.
+ *
+ * Set %LIVEUPDATE_SESSION_FREEZE_COMMIT to freeze and commit in one call
+ * or to commit an already frozen session without freezing it again.
+ * Commit is irreversible: LUO serializes the session immediately and keeps
+ * its memory and name reserved even after the last FD is closed. Reusing
+ * the name returns -EEXIST. If the update is aborted, the session cannot
+ * be discarded in the running kernel and is handed over on the next
+ * KHO-enabled kexec.
+ *
+ * Return: 0 on success, -EINVAL for an incoming session, -EOPNOTSUPP for
+ * unknown flags, -EBUSY for a repeated freeze without commit or a freeze
+ * of a committed session, or another negative errno on failure.
+ */
+struct liveupdate_session_freeze {
+	__u32		size;
+	__u32		flags;
+};
+
+#define LIVEUPDATE_SESSION_FREEZE					\
+	_IO(LIVEUPDATE_IOCTL_TYPE, LIVEUPDATE_CMD_SESSION_FREEZE)
 
 #endif /* _UAPI_LIVEUPDATE_H */

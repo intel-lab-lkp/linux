@@ -28,14 +28,11 @@
  *     returns an opaque u64 handle. This is typically performed while the
  *     workload is still active to minimize the downtime during the
  *     actual reboot transition.
- *   - unpreserve(): Cleans up any resources allocated by .preserve(), called
- *     if the preservation process is aborted before the reboot (i.e. session is
- *     closed).
- *   - freeze(): A final pre-reboot opportunity to prepare the state for kexec.
- *     We are already in reboot syscall, and therefore userspace cannot mutate
- *     the file anymore.
- *   - unfreeze(): Undoes the actions of .freeze(), called if the live update
- *     is aborted after the freeze phase.
+ *   - unpreserve(): Releases resources allocated by .preserve() when an
+ *     uncommitted session is closed.
+ *   - freeze(): Prepares the file for kexec on explicit freeze or reboot.
+ *     Userspace may access the file during or after .freeze().
+ *   - unfreeze(): Undoes the actions of .freeze() on rollback.
  *   - retrieve(): Reconstructs the file in the new kernel from the preserved
  *     handle.
  *   - finish(): Performs final check and cleanup in the new kernel. After
@@ -71,17 +68,13 @@
  *
  * File Preservation Lifecycle unhappy paths:
  *
- * 1. Abort Before Reboot: If the userspace agent aborts the live update
- *    process before calling reboot (e.g., by closing the session file
- *    descriptor), the session's release handler calls
- *    luo_file_unpreserve_files(). This invokes the .unpreserve() callback on
- *    all preserved files, ensuring all allocated resources are cleaned up and
- *    returning the system to a clean state.
+ * 1. Abort Before Reboot: Closing the last FD of an uncommitted session
+ *    unfreezes its files if needed, then unpreserves them. Committed sessions
+ *    survive closing the FD.
  *
- * 2. Freeze Failure: During the reboot() syscall, if any handler's .freeze()
- *    op fails, the .unfreeze() op is invoked on all previously *successful*
- *    freezes to roll back their state. The reboot() syscall then returns an
- *    error to userspace, canceling the live update.
+ * 2. Freeze Failure: LUO undoes successful freezes in the failing session.
+ *    At reboot, it also unfreezes earlier sessions frozen during that reboot
+ *    attempt. Sessions explicitly frozen by userspace stay frozen.
  *
  * 3. Finish Failure: In the new kernel, if a handler's .finish() op fails,
  *    the luo_file_finish() operation is aborted. LUO retains ownership of
@@ -518,7 +511,8 @@ err_unfreeze:
  * @file_set: The file set to unfreeze.
  *
  * Call each handler's optional .unfreeze() callback and clear the serialized
- * entries.
+ * entries. LUO does this on reboot rollback, if a one-step commit fails,
+ * or before unpreserving files when a frozen, uncommitted session is closed.
  *
  * Context: Caller holds the session mutex.
  */

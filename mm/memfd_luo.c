@@ -43,8 +43,9 @@
  *   allocating pages for them during preservation.
  *
  * File Position
- *   The current file position is preserved, allowing applications to continue
- *   reading/writing from their last position.
+ *   LUO samples the file position when the session is frozen, either via
+ *   ``LIVEUPDATE_SESSION_FREEZE`` or during reboot. If the position changes
+ *   concurrently with freeze, the restored position is unspecified.
  *
  * File Status Flags
  *   memfds are always opened with ``O_RDWR`` and ``O_LARGEFILE``. This property
