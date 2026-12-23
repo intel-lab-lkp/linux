@@ -2142,6 +2142,17 @@ static int vma_reserve_fences(struct xe_device *xe, struct xe_vma *vma)
 	return 0;
 }
 
+/*
+ * A remap remnant whose BO has no pages to map gets no valid PTEs. On a
+ * fault-mode VM, bind it cleared and leave it invalidated, as a MAP that
+ * isn't bound immediately: else the page fault handler takes the remnant for
+ * mapped and never faults the BO back in.
+ */
+static bool remap_invalidate_on_bind(struct xe_vm *vm, struct xe_vma *vma)
+{
+	return xe_vm_in_fault_mode(vm) && xe_bo_is_no_dma(xe_vma_bo(vma));
+}
+
 static int bind_op_prepare(struct xe_vm *vm, struct xe_tile *tile,
 			   struct xe_vm_pgtable_update_ops *pt_update_ops,
 			   struct xe_vma *vma, bool invalidate_on_bind)
@@ -2409,12 +2420,14 @@ static int op_prepare(struct xe_vm *vm,
 
 		if (!err && op->remap.prev && !op->remap.skip_prev) {
 			err = bind_op_prepare(vm, tile, pt_update_ops,
-					      op->remap.prev, false);
+					      op->remap.prev,
+					      remap_invalidate_on_bind(vm, op->remap.prev));
 			vops->flags |= XE_VMA_OPS_FLAG_WAIT_VM_BOOKKEEP;
 		}
 		if (!err && op->remap.next && !op->remap.skip_next) {
 			err = bind_op_prepare(vm, tile, pt_update_ops,
-					      op->remap.next, false);
+					      op->remap.next,
+					      remap_invalidate_on_bind(vm, op->remap.next));
 			vops->flags |= XE_VMA_OPS_FLAG_WAIT_VM_BOOKKEEP;
 		}
 		break;
@@ -2694,10 +2707,12 @@ static void op_commit(struct xe_vm *vm, struct xe_vma_op *op,
 
 		if (op->remap.prev && !op->remap.skip_prev)
 			bind_op_commit(vm, op->remap.prev, fences, fence_count,
-				       usage, tile_mask, false);
+				       usage, tile_mask,
+				       remap_invalidate_on_bind(vm, op->remap.prev));
 		if (op->remap.next && !op->remap.skip_next)
 			bind_op_commit(vm, op->remap.next, fences, fence_count,
-				       usage, tile_mask, false);
+				       usage, tile_mask,
+				       remap_invalidate_on_bind(vm, op->remap.next));
 		break;
 	}
 	case DRM_GPUVA_OP_UNMAP:
