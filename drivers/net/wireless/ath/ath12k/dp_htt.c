@@ -1286,6 +1286,13 @@ int ath12k_dp_tx_htt_rx_monitor_mode_ring_config(struct ath12k *ar, bool reset)
 				return ret;
 			}
 		}
+	} else {
+		ret = ab->hw_params->hw_ops->rxdma_ring_sel_config(ab);
+		if (ret) {
+			ath12k_err(ab, "failed to restore filter of the rx buf ring %d\n",
+				   ret);
+			return ret;
+		}
 	}
 
 	for (i = 0; i < ab->hw_params->num_rxdma_per_pdev; i++) {
