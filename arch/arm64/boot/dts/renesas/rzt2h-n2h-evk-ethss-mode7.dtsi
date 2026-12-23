@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * RZ/T2H and RZ/N2H EVK ETHSS mode 7 configuration.
+ *
+ * Copyright (C) 2026 Renesas Electronics Corp.
+ */
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/net/mscc-phy-vsc8531.h>
+#include <dt-bindings/net/renesas,r9a09g077-pcs-miic.h>
+#include <dt-bindings/pinctrl/renesas,r9a09g077-pinctrl.h>
+
+#include "rzt2h-n2h-evk-ethss-phy2.dtsi"
+
+&{/aliases} {
+	ethernet0 = "/soc/ethernet@80100000";
+	ethernet1 = "/soc/ethernet@92000000";
+	ethernet2 = "/soc/ethernet@92010000";
+};
+
+&ethss {
+	status = "okay";
+};
+
+&gmac0 {
+	pinctrl-0 = <&gmac0_pins &gmac0_mdio_pins>;
+	pinctrl-names = "default";
+	phy-handle = <&eth0_phy>;
+	phy-mode = "mii";
+	pcs-handle = <&mii_conv0>;
+	status = "okay";
+};
+
+&gmac1 {
+	pinctrl-0 = <&gmac1_eth1_pins>;
+	pinctrl-names = "default";
+	phy-handle = <&eth1_phy>;
+	phy-mode = "mii";
+	pcs-handle = <&mii_conv1>;
+	status = "okay";
+};
+
+&mdio0 {
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	reset-gpios = <&pinctrl RZT2H_GPIO(11, 0) GPIO_ACTIVE_LOW>;
+	reset-delay-us = <2000>;
+	reset-post-delay-us = <15000>;
+
+	eth0_phy: ethernet-phy@0 {
+		compatible = "ethernet-phy-id0007.0772", "ethernet-phy-ieee802.3-c22";
+		reg = <0>;
+		interrupts-extended = <&icu 27 IRQ_TYPE_EDGE_FALLING>; /* IRQ11 */
+		vsc8531,led-0-mode = <VSC8531_LINK_100_ACTIVITY>;
+		vsc8531,led-1-mode = <VSC8531_LINK_ACTIVITY>;
+	};
+
+	eth1_phy: ethernet-phy@1 {
+		compatible = "ethernet-phy-id0007.0772", "ethernet-phy-ieee802.3-c22";
+		reg = <1>;
+		interrupts-extended = <&icu 28 IRQ_TYPE_EDGE_FALLING>; /* IRQ12 */
+		vsc8531,led-0-mode = <VSC8531_LINK_100_ACTIVITY>;
+		vsc8531,led-1-mode = <VSC8531_LINK_ACTIVITY>;
+	};
+};
+
+/* PHY1 is on GMAC0's MDIO bus, not GMAC1's MDIO bus. */
+&mdio1 {
+	status = "disabled";
+};
+
+#include "rzt2h-n2h-evk-ethss-gmac2.dtsi"
+
+&mii_conv0 {
+	renesas,miic-input = <ETHSS_GMAC0_PORT>;
+	status = "okay";
+};
+
+&mii_conv1 {
+	renesas,miic-input = <ETHSS_GMAC1_PORT>;
+	status = "okay";
+};
+
+&mii_conv2 {
+	renesas,miic-input = <ETHSS_GMAC2_PORT>;
+	status = "okay";
+};

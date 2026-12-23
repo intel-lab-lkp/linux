@@ -63,7 +63,13 @@
 #define GMAC1_PHY_IRQ_PIN	RZT2H_PORT_PINMUX(27, 2, 0x0)	/* IRQ3 */
 #define GMAC2_PHY_IRQ_PIN	RZT2H_PORT_PINMUX(31, 1, 0x0)	/* IRQ13 */
 
+#ifndef ETHSS_MODE6
+#define ETHSS_MODE6		1
+#endif
+
+#if ETHSS_MODE6
 #include "rzt2h-n2h-evk-ethss-mode6.dtsi"
+#endif
 
 #include "rzt2h-n2h-evk-common.dtsi"
 
@@ -232,6 +238,7 @@
 	status = "okay";
 };
 
+#if ETHSS_MODE6
 &mdio1_phy {
 	interrupts-extended = <&icu RZT2H_IRQ3 IRQ_TYPE_EDGE_FALLING>;
 	reset-gpios = <&pinctrl RZT2H_GPIO(32, 3) GPIO_ACTIVE_LOW>;
@@ -246,6 +253,7 @@
 	 */
 	reset-gpios = <&pinctrl RZT2H_GPIO(17, 5) GPIO_ACTIVE_LOW>;
 };
+#endif
 
 &pinctrl {
 	/*

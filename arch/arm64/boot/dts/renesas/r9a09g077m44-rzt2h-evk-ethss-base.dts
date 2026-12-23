@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * RZ/T2H EVK without an ETHSS mode configuration, for use as a base
+ * for ETHSS mode overlays.
+ *
+ * Copyright (C) 2026 Renesas Electronics Corp.
+ */
+
+#define ETHSS_MODE6		0
+
+#include "r9a09g077m44-rzt2h-evk.dts"
