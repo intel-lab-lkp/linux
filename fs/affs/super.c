@@ -281,8 +281,11 @@ static int affs_show_options(struct seq_file *m, struct dentry *root)
 		seq_puts(m, ",mufs");
 	if (affs_test_opt(sbi->s_flags, SF_NO_TRUNCATE))
 		seq_puts(m, ",nofilenametruncate");
-	if (affs_test_opt(sbi->s_flags, SF_PREFIX))
+	if (affs_test_opt(sbi->s_flags, SF_PREFIX)) {
+		spin_lock(&sbi->symlink_lock);
 		seq_printf(m, ",prefix=%s", sbi->s_prefix);
+		spin_unlock(&sbi->symlink_lock);
+	}
 	if (affs_test_opt(sbi->s_flags, SF_IMMUTABLE))
 		seq_puts(m, ",protect");
 	if (sbi->s_reserved != 2)
@@ -297,8 +300,10 @@ static int affs_show_options(struct seq_file *m, struct dentry *root)
 			   from_kuid_munged(&init_user_ns, sbi->s_uid));
 	if (affs_test_opt(sbi->s_flags, SF_VERBOSE))
 		seq_puts(m, ",verbose");
+	spin_lock(&sbi->symlink_lock);
 	if (sbi->s_volume[0])
 		seq_printf(m, ",volume=%s", sbi->s_volume);
+	spin_unlock(&sbi->symlink_lock);
 	return 0;
 }
 
