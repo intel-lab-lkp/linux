@@ -7,10 +7,11 @@ Introduction
 The main purpose of the Industrial I/O subsystem (IIO) is to provide support
 for devices that in some sense perform either
 analog-to-digital conversion (ADC) or digital-to-analog conversion (DAC)
-or both. The aim is to fill the gap between the somewhat similar hwmon and
-:doc:`input <../input>` subsystems. Hwmon is directed at low sample rate
-sensors used to monitor and control the system itself, like fan speed control
-or temperature measurement. :doc:`Input <../input>` is, as its name suggests,
+or both. The aim is to fill the gap between the somewhat similar
+:doc:`hwmon <../../hwmon/index>` and :doc:`input <../input>` subsystems.
+:doc:`Hwmon <../../hwmon/index>` is directed at low sample rate sensors used to
+monitor and control the system itself, like fan speed control or temperature
+measurement. :doc:`Input <../input>` is, as its name suggests,
 focused on human interaction input devices (keyboard, mouse, touchscreen).
 In some cases there is considerable overlap between these and IIO.
 
