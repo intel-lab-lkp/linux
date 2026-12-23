@@ -471,8 +471,14 @@ static int acl_permission_check(const struct mnt_idmap *idmap,
 		return (mask & ~mode) ? -EACCES : 0;
 	}
 
-	/* Do we have ACL's? */
-	if (IS_POSIXACL(inode) && (mode & S_IRWXG)) {
+	/*
+	 * Do we have ACL's?
+	 *
+	 * The group bits are the mask of the ACL.  If they are all clear,
+	 * nobody it names has any access, but only the ACL can tell who that
+	 * is, and keep them from what others are allowed.
+	 */
+	if (IS_POSIXACL(inode) && (mode & (S_IRWXG | S_IRWXO))) {
 		int error = check_acl(idmap, inode, mask);
 		if (error != -EAGAIN)
 			return error;
