@@ -1344,7 +1344,15 @@ static bool raid10_write_request(struct mddev *mddev, struct bio *bio,
 	sectors = r10_bio->sectors;
 	regular_request_wait(mddev, conf, bio, sectors);
 
-	if (test_bit(MD_RECOVERY_RESHAPE, &mddev->recovery) &&
+	/*
+	 * A write between reshape_safe and reshape_progress lands on the
+	 * new layout. Checkpoint reshape_position first, otherwise a crash
+	 * can restart reshape from the old position and overwrite this
+	 * write. Check conf->reshape_progress instead of
+	 * MD_RECOVERY_RESHAPE, since the latter is cleared once the sync
+	 * thread is stopped, while the reshape is not finished yet.
+	 */
+	if (conf->reshape_progress != MaxSector &&
 	    (mddev->reshape_backwards
 	     ? (bio->bi_iter.bi_sector < conf->reshape_safe &&
 		bio->bi_iter.bi_sector + sectors > conf->reshape_progress)
