@@ -450,6 +450,12 @@ no_iso:
 	return 0;
 }
 
+static void sourcesink_unbind(struct usb_configuration *c,
+			      struct usb_function *f)
+{
+	usb_free_all_descriptors(f);
+}
+
 static void
 sourcesink_free_func(struct usb_function *f)
 {
@@ -461,7 +467,6 @@ sourcesink_free_func(struct usb_function *f)
 	opts->refcnt--;
 	mutex_unlock(&opts->lock);
 
-	usb_free_all_descriptors(f);
 	kfree(func_to_ss(f));
 }
 
@@ -866,6 +871,7 @@ static struct usb_function *source_sink_alloc_func(
 
 	ss->function.name = "source/sink";
 	ss->function.bind = sourcesink_bind;
+	ss->function.unbind = sourcesink_unbind;
 	ss->function.set_alt = sourcesink_set_alt;
 	ss->function.get_alt = sourcesink_get_alt;
 	ss->function.disable = sourcesink_disable;
