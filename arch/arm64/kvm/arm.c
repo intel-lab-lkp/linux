@@ -54,6 +54,7 @@
 
 #include "vgic/vgic.h"
 #include "sys_regs.h"
+#include "pvm/pvm.h"
 
 static enum kvm_mode kvm_mode = KVM_MODE_DEFAULT;
 
@@ -1498,6 +1499,9 @@ int kvm_arch_vcpu_ioctl_run(struct kvm_vcpu *vcpu)
 		}
 
 		/* From here onwards, we are commited to entering the guest */
+		if (is_pvm_mode() && unlikely(*vcpu_hcr(vcpu) & HCR_EL2_VSE))
+			kvm_pvm_inject_serror(vcpu);
+
 		kvm_vgic_flush_hwstate(vcpu);
 
 		kvm_pmu_update_vcpu_events(vcpu);

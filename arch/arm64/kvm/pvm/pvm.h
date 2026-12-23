@@ -9,5 +9,6 @@
 #include <linux/kvm_host.h>
 
 void kvm_pvm_emulate_eret(struct kvm_vcpu *vcpu);
+void kvm_pvm_inject_serror(struct kvm_vcpu *vcpu);
 
 #endif /* __ARM64_KVM_PVM_H */

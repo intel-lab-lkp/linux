@@ -357,6 +357,14 @@ static bool kvm_serror_undeliverable_at_el2(struct kvm_vcpu *vcpu)
 	return !(vcpu_el2_tge_is_set(vcpu) || vcpu_el2_amo_is_set(vcpu));
 }
 
+/* Software injection must supply the exception class and instruction length. */
+void kvm_inject_serror_sw(struct kvm_vcpu *vcpu, u64 esr)
+{
+	pend_serror_exception(vcpu);
+	esr |= FIELD_PREP(ESR_ELx_EC_MASK, ESR_ELx_EC_SERROR) | ESR_ELx_IL;
+	vcpu_write_sys_reg(vcpu, esr, exception_esr_elx(vcpu));
+}
+
 int kvm_inject_serror_esr(struct kvm_vcpu *vcpu, u64 esr)
 {
 	lockdep_assert_held(&vcpu->mutex);
@@ -375,14 +383,9 @@ int kvm_inject_serror_esr(struct kvm_vcpu *vcpu, u64 esr)
 	 * nested context with vSErrors enabled, the hardware vSError context
 	 * (i.e. HCR_EL2.VSE, VSESR_EL2, VDISR_EL2) is delegated to the guest
 	 * hypervisor. Otherwise, HCR_EL2.VSE delivers it once it is unmasked.
-	 *
-	 * As we're emulating the SError injection we need to explicitly populate
-	 * ESR_ELx.EC because hardware will not do it on our behalf.
 	 */
 	if (vcpu_has_nv(vcpu) && !serror_is_masked(vcpu)) {
-		pend_serror_exception(vcpu);
-		esr |= FIELD_PREP(ESR_ELx_EC_MASK, ESR_ELx_EC_SERROR) | ESR_ELx_IL;
-		vcpu_write_sys_reg(vcpu, esr, exception_esr_elx(vcpu));
+		kvm_inject_serror_sw(vcpu, esr);
 		return 1;
 	}
 
