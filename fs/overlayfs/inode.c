@@ -303,8 +303,9 @@ int ovl_getattr(const struct mnt_idmap *idmap, const struct path *path,
 	 * and non-covered lower hardlinks. It does not include the upper
 	 * index hardlink.
 	 */
-	if (!is_dir && ovl_test_flag(OVL_INDEX, d_inode(dentry)))
-		stat->nlink = dentry->d_inode->i_nlink;
+	if (!is_dir && (ovl_test_flag(OVL_INDEX, inode) ||
+			(!inode->i_nlink && stat->nlink == 1)))
+		stat->nlink = inode->i_nlink;
 
 	/* Map ownership of the real inode through the overlay mount idmap. */
 	vfsuid = make_vfsuid(idmap, i_user_ns(inode), stat->uid);
