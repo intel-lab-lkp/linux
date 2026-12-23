@@ -997,8 +997,7 @@ static __poll_t qcom_smd_poll(struct rpmsg_endpoint *ept,
 	struct qcom_smd_channel *channel = qsept->qsch;
 	__poll_t mask = 0;
 
-	poll_wait(filp, &channel->fblockread_event, wait);
-
+	/* No poll_wait(): the polling file can outlive the channel */
 	if (qcom_smd_get_tx_avail(channel) > 20)
 		mask |= EPOLLOUT | EPOLLWRNORM;
 
