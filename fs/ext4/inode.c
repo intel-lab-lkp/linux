@@ -128,12 +128,7 @@ void ext4_inode_csum_set(struct inode *inode, struct ext4_inode *raw,
 }
 EXPORT_SYMBOL_FOR_EXT4_TEST(ext4_inode_csum_set);
 
-/*
- * Clear the disksize-grow-pending state and wake up all waiters.
- * Called when the pending zeroed EOF block which straddles i_disksize
- * has completed writeback or its folio is discarded.
- */
-void ext4_iomap_clear_disksize_pending(struct inode *inode)
+static void __ext4_iomap_clear_disksize_pending(struct inode *inode)
 {
 	if (!test_and_clear_wake_up_bit(
 		ext4_inode_state_wait_bit(EXT4_STATE_DISKSIZE_GROW_PENDING),
@@ -141,6 +136,28 @@ void ext4_iomap_clear_disksize_pending(struct inode *inode)
 		return;
 
 	trace_ext4_iomap_clear_disksize_pending(inode);
+}
+
+/*
+ * Clear the disksize-grow-pending state and wake up all waiters.
+ * Called when the pending zeroed EOF block which straddles i_disksize
+ * has completed writeback successfully or its range is discarded.
+ */
+void ext4_iomap_clear_disksize_pending(struct inode *inode)
+{
+	ext4_clear_inode_state(inode, EXT4_STATE_DISKSIZE_GROW_FAILED);
+	__ext4_iomap_clear_disksize_pending(inode);
+}
+
+/*
+ * Record that the pending zeroed EOF block failed to persist and wake
+ * up waiters.  Keep the failed state until the block is zeroed and
+ * written again or the pending range is truncated/evicted.
+ */
+void ext4_iomap_fail_disksize_pending(struct inode *inode)
+{
+	ext4_set_inode_state(inode, EXT4_STATE_DISKSIZE_GROW_FAILED);
+	__ext4_iomap_clear_disksize_pending(inode);
 }
 
 /*
@@ -4454,12 +4471,13 @@ static void ext4_iomap_discard_folio(struct folio *folio, loff_t pos)
 	ext4_iomap_punch_delalloc(inode, pos, length, NULL);
 
 	/*
-	 * Clear the disksize-grow-pending state if the zeroed EOF block
-	 * fails to write back and is discarded.
+	 * The zeroed EOF block failed to write back and was discarded:
+	 * keep disksize growth blocked until it is zeroed and written
+	 * again.
 	 */
 	plen = ext4_iomap_get_disksize_pending_range(inode, &pstart);
 	if (plen && pos <= pstart && folio_next_pos(folio) >= pstart + plen)
-		ext4_iomap_clear_disksize_pending(inode);
+		ext4_iomap_fail_disksize_pending(inode);
 }
 
 static ssize_t ext4_iomap_writeback_range(struct iomap_writepage_ctx *wpc,
@@ -5053,6 +5071,9 @@ int ext4_iomap_sync_zeroed_eof(struct inode *inode, loff_t offset, loff_t end)
 
 	if (!ext4_inode_buffered_iomap(inode))
 		return 0;
+
+	if (ext4_test_inode_state(inode, EXT4_STATE_DISKSIZE_GROW_FAILED))
+		return -EIO;
 
 	plen = ext4_iomap_get_disksize_pending_range(inode, &pstart);
 	if (!plen || offset > pstart || end < pstart + plen)
