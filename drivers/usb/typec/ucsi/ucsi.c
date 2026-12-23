@@ -2037,19 +2037,18 @@ out_unlock:
 
 static void ucsi_unregister_port(struct ucsi_connector *con)
 {
-	struct ucsi_work *uwork;
+	struct ucsi_work *uwork, *tmp;
 
 	if (con->wq) {
 		mutex_lock(&con->lock);
 		clear_bit(UCSI_CONSTAT_CONNECTED.offset, con->status);
 		ucsi_unregister_partner(con);
-		/*
-		 * queue delayed items immediately so they can execute
-		 * and free themselves before the wq is destroyed
-		 */
-		list_for_each_entry(uwork, &con->partner_tasks, node) {
-			if (cancel_delayed_work(&uwork->work))
-				queue_delayed_work(con->wq, &uwork->work, 0);
+		/* Tasks that are already running free themselves */
+		list_for_each_entry_safe(uwork, tmp, &con->partner_tasks, node) {
+			if (cancel_delayed_work(&uwork->work)) {
+				list_del(&uwork->node);
+				kfree(uwork);
+			}
 		}
 		mutex_unlock(&con->lock);
 
