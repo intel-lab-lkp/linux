@@ -4373,7 +4373,9 @@ sub find_mailer {
 sub do_send_mail {
     my ($subject, $message, $file) = @_;
 
-    if (!defined($mail_path)) {
+    # A MAIL_COMMAND that does not use $MAIL_PATH needs no mailer found
+    if (!defined($mail_path) &&
+	(!defined($mail_command) || $mail_command =~ /\$MAIL_PATH/)) {
 	# find the mailer
 	$mail_path = find_mailer $mailer;
 	if (!defined($mail_path)) {
