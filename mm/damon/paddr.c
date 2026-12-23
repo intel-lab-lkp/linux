@@ -296,10 +296,23 @@ static unsigned long damon_pa_pageout(struct damon_region *r,
 		else
 			*sz_filter_passed += folio_size(folio) / addr_unit;
 
-		/* The region is cold, better drop the hotness info. */
-		folio_clear_lru_refs(folio);
+		/*
+		 * The region is cold, better drop the hotness info, but keep
+		 * the workingset classification like MADV_PAGEOUT does.
+		 */
+		if (lru_gen_enabled())
+			folio_test_clear_young(folio);
+		else
+			folio_clear_lru_refs(folio);
 		if (!folio_isolate_lru(folio))
 			goto put_folio;
+		if (lru_gen_enabled()) {
+			unsigned int refs = folio_lru_refs(folio);
+
+			__folio_set_lru_refs(folio,
+					     refs >= LRU_REFS_WORKINGSET ?
+					     LRU_REFS_WORKINGSET : 0);
+		}
 		if (folio_test_unevictable(folio))
 			folio_putback_lru(folio);
 		else
