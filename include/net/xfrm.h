@@ -1133,6 +1133,28 @@ static inline void xfrm_dst_destroy(struct xfrm_dst *xdst)
 	if (likely(xdst->u.dst.xfrm))
 		xfrm_state_put(xdst->u.dst.xfrm);
 }
+
+/* Replace the route of another netns in a new, unshared bundle by its path. */
+static inline void xfrm_dst_drop_foreign_route(struct dst_entry *dst,
+					       struct dst_entry *orig)
+{
+	struct xfrm_dst *first = (struct xfrm_dst *)dst;
+
+	if (!orig || first->path == orig)
+		return;
+
+	for (; dst && dst->xfrm; dst = ((struct xfrm_dst *)dst)->child) {
+		struct xfrm_dst *xdst = (struct xfrm_dst *)dst;
+
+		if (xdst->route != orig)
+			continue;
+
+		dst_hold(first->path);
+		xdst->route = first->path;
+		xdst->route_cookie = first->path_cookie;
+		dst_release(orig);
+	}
+}
 #endif
 
 void xfrm_dst_ifdown(struct dst_entry *dst, struct net_device *dev);

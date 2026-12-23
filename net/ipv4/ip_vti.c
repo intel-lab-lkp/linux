@@ -257,6 +257,8 @@ static netdev_tx_t vti_xmit(struct sk_buff *skb, struct net_device *dev,
 	}
 
 xmit:
+	if (!net_eq(tunnel->net, dev_net(dev)))
+		xfrm_dst_drop_foreign_route(dst, skb_dst(skb));
 	skb_scrub_packet(skb, !net_eq(tunnel->net, dev_net(dev)));
 	skb_dst_set(skb, dst);
 	skb->dev = skb_dst_dev(skb);
