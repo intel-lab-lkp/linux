@@ -385,19 +385,23 @@ static int cix_ipbloq_hda_runtime_resume(struct device *dev)
 	rc = reset_control_assert(hda->reset);
 	if (rc) {
 		dev_err(dev, "failed to assert reset, rc: %d\n", rc);
-		return rc;
+		goto out_disable_clocks;
 	}
 
 	rc = reset_control_deassert(hda->reset);
 	if (rc) {
 		dev_err(dev, "failed to deassert reset, rc: %d\n", rc);
-		return rc;
+		goto out_disable_clocks;
 	}
 
 	if (chip && chip->running)
 		azx_init_chip(chip, 1);
 
 	return 0;
+
+out_disable_clocks:
+	clk_bulk_disable_unprepare(hda->nclocks, hda->clocks);
+	return rc;
 }
 
 static const struct dev_pm_ops cix_ipbloq_hda_pm = {
