@@ -87,6 +87,7 @@ void __hyp_reset_vectors(void);
 bool is_kvm_arm_initialised(void);
 
 DECLARE_STATIC_KEY_FALSE(kvm_protected_mode_initialized);
+DECLARE_STATIC_KEY_FALSE(kvm_pvm_is_available);
 
 static inline bool is_pkvm_initialized(void)
 {
@@ -173,6 +174,14 @@ static __always_inline bool has_hvhe(void)
 static inline bool is_hyp_nvhe(void)
 {
 	return is_hyp_mode_available() && !is_kernel_in_hyp_mode();
+}
+
+static __always_inline bool is_pvm_mode(void)
+{
+	if (is_nvhe_hyp_code())
+		return false;
+
+	return static_branch_likely(&kvm_pvm_is_available);
 }
 
 #endif /* __ASSEMBLER__ */
