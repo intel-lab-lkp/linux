@@ -89,6 +89,17 @@ enum qcom_battmgr_variant {
 #define USB_MOISTURE_DET_STS		9
 #define USB_TEMP			10
 
+/*
+ * OnePlus/OPLUS SM8550 charger firmware expects these vendor USB properties
+ * before OTG host mode (VBUS output) can work.
+ */
+#define USB_OTG_AP_ENABLE		17
+#define USB_OTG_VBUS_REGULATOR_ENABLE	24
+
+/* OPLUS charger notifications (values from oplus_battery_sm8550.h). */
+#define NOTIF_OTG_ENABLE		0x50
+#define NOTIF_OTG_DISABLE		0x51
+
 #define BATTMGR_WLS_PROPERTY_GET	0x34
 #define BATTMGR_WLS_PROPERTY_SET	0x35
 #define WLS_ONLINE			0
@@ -335,6 +346,13 @@ struct qcom_battmgr {
 	struct qcom_battmgr_wireless wireless;
 
 	struct work_struct enable_work;
+
+	/* OPLUS OTG VBUS state requested by the charger firmware (NOTIF_OTG_*). */
+	struct work_struct otg_work;
+	bool otg_enable;
+	bool otg_pending;
+	bool oplus_otg;
+	bool oplus_otg_ready;
 
 	/*
 	 * @lock is used to prevent concurrent power supply requests to the
@@ -1333,6 +1351,18 @@ static void qcom_battmgr_notification(struct qcom_battmgr *battmgr,
 	case NOTIF_WLS_PROPERTY:
 		power_supply_changed(battmgr->wls_psy);
 		break;
+	case NOTIF_OTG_ENABLE:
+	case NOTIF_OTG_DISABLE:
+		if (!battmgr->oplus_otg) {
+			dev_err(battmgr->dev, "unknown notification: %#x\n",
+				notification);
+			break;
+		}
+		WRITE_ONCE(battmgr->otg_enable,
+			   notification == NOTIF_OTG_ENABLE);
+		WRITE_ONCE(battmgr->otg_pending, true);
+		schedule_work(&battmgr->otg_work);
+		break;
 	default:
 		dev_err(battmgr->dev, "unknown notification: %#x\n", notification);
 		break;
@@ -1739,6 +1769,28 @@ static void qcom_battmgr_callback(const void *data, size_t len, void *priv)
 		qcom_battmgr_sm8350_callback(battmgr, data, len);
 }
 
+static void qcom_battmgr_otg_worker(struct work_struct *work)
+{
+	struct qcom_battmgr *battmgr = container_of(work, struct qcom_battmgr, otg_work);
+	bool enable;
+	int ret;
+
+	mutex_lock(&battmgr->lock);
+	if (!READ_ONCE(battmgr->service_up) ||
+	    !READ_ONCE(battmgr->oplus_otg_ready))
+		goto out;
+
+	enable = READ_ONCE(battmgr->otg_enable);
+	ret = qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_SET,
+					    USB_OTG_VBUS_REGULATOR_ENABLE,
+					    enable ? 1 : 0);
+	if (ret)
+		dev_warn(battmgr->dev, "failed to %s OTG VBUS: %d\n",
+			 enable ? "enable" : "disable", ret);
+out:
+	mutex_unlock(&battmgr->lock);
+}
+
 static void qcom_battmgr_enable_worker(struct work_struct *work)
 {
 	struct qcom_battmgr *battmgr = container_of(work, struct qcom_battmgr, enable_work);
@@ -1750,19 +1802,69 @@ static void qcom_battmgr_enable_worker(struct work_struct *work)
 	int ret;
 
 	mutex_lock(&battmgr->lock);
+	if (!READ_ONCE(battmgr->service_up))
+		goto out;
+
 	ret = qcom_battmgr_request(battmgr, &req, sizeof(req));
-	mutex_unlock(&battmgr->lock);
-	if (ret)
+	if (ret) {
 		dev_err(battmgr->dev, "failed to request power notifications\n");
+		goto out;
+	}
+
+	if (battmgr->oplus_otg) {
+		/*
+		 * OPLUS firmware requires the AP-side OTG enable property before
+		 * it reports an attached OTG adapter through UCSI. Keep @lock
+		 * held so otg_work cannot run before that prerequisite is sent.
+		 */
+		ret = qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_SET,
+						    USB_OTG_AP_ENABLE, 1);
+		if (ret) {
+			dev_warn(battmgr->dev, "failed to enable OTG AP: %d\n", ret);
+			goto out;
+		}
+
+		WRITE_ONCE(battmgr->oplus_otg_ready, true);
+
+		/*
+		 * A NOTIF_OTG_ENABLE/DISABLE notification may have arrived before
+		 * the service was up; replay the last requested VBUS state once.
+		 */
+		if (READ_ONCE(battmgr->otg_pending)) {
+			ret = qcom_battmgr_request_property(battmgr,
+							    BATTMGR_USB_PROPERTY_SET,
+							    USB_OTG_VBUS_REGULATOR_ENABLE,
+							    READ_ONCE(battmgr->otg_enable) ? 1 : 0);
+			if (ret)
+				dev_warn(battmgr->dev, "failed to replay OTG VBUS: %d\n",
+					 ret);
+			else
+				WRITE_ONCE(battmgr->otg_pending, false);
+		}
+	}
+out:
+	mutex_unlock(&battmgr->lock);
 }
 
 static void qcom_battmgr_release_client(void *data)
 {
 	struct qcom_battmgr *battmgr = data;
+	int ret;
 
 	disable_work_sync(&battmgr->enable_work);
+	disable_work_sync(&battmgr->otg_work);
 
 	mutex_lock(&battmgr->lock);
+	if (battmgr->oplus_otg && READ_ONCE(battmgr->service_up)) {
+		ret = qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_SET,
+						    USB_OTG_VBUS_REGULATOR_ENABLE, 0);
+		if (ret)
+			dev_warn(battmgr->dev, "failed to disable OTG VBUS: %d\n", ret);
+		ret = qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_SET,
+						    USB_OTG_AP_ENABLE, 0);
+		if (ret)
+			dev_warn(battmgr->dev, "failed to disable OTG AP: %d\n", ret);
+	}
 	battmgr->client_gone = true;
 	mutex_unlock(&battmgr->lock);
 }
@@ -1772,10 +1874,13 @@ static void qcom_battmgr_pdr_notify(void *priv, int state)
 	struct qcom_battmgr *battmgr = priv;
 
 	if (state == SERVREG_SERVICE_STATE_UP) {
-		battmgr->service_up = true;
+		WRITE_ONCE(battmgr->service_up, true);
 		schedule_work(&battmgr->enable_work);
 	} else {
-		battmgr->service_up = false;
+		WRITE_ONCE(battmgr->service_up, false);
+		WRITE_ONCE(battmgr->oplus_otg_ready, false);
+		WRITE_ONCE(battmgr->otg_pending, false);
+		WRITE_ONCE(battmgr->otg_enable, false);
 	}
 }
 
@@ -1809,6 +1914,12 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 		return -ENOMEM;
 
 	battmgr->dev = dev;
+	/*
+	 * OPLUS quirk (board-specific compatible): the charger firmware requires
+	 * USB properties 17/24 for OTG host mode to work.
+	 */
+	battmgr->oplus_otg = device_is_compatible(dev->parent,
+						  "oneplus,salami-pmic-glink");
 
 	psy_cfg.drv_data = battmgr;
 	psy_cfg.fwnode = dev_fwnode(&adev->dev);
@@ -1819,6 +1930,7 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 	psy_cfg_supply.num_supplicants = 1;
 
 	INIT_WORK(&battmgr->enable_work, qcom_battmgr_enable_worker);
+	INIT_WORK(&battmgr->otg_work, qcom_battmgr_otg_worker);
 	mutex_init(&battmgr->lock);
 	init_completion(&battmgr->ack);
 
