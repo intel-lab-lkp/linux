@@ -273,7 +273,8 @@ static int fuse_open(struct inode *inode, struct file *file)
 	if (err)
 		return err;
 
-	if (is_wb_truncate || vdax_truncate)
+	/* Exclude cached reads and writes until atomic O_TRUNC sets i_size */
+	if (is_truncate)
 		inode_lock(inode);
 
 	if (vdax_truncate) {
@@ -307,7 +308,7 @@ static int fuse_open(struct inode *inode, struct file *file)
 out_unlock:
 	if (vdax_truncate)
 		filemap_invalidate_unlock(inode->i_mapping);
-	if (is_wb_truncate || vdax_truncate)
+	if (is_truncate)
 		inode_unlock(inode);
 
 	return err;
@@ -1181,6 +1182,15 @@ static ssize_t fuse_cache_read_iter(struct kiocb *iocb, struct iov_iter *to)
 {
 	struct inode *inode = iocb->ki_filp->f_mapping->host;
 	struct fuse_conn *fc = get_fuse_conn(inode);
+	ssize_t res;
+
+	/* Exclude truncate while the cached read uses i_size */
+	if (iocb->ki_flags & IOCB_NOWAIT) {
+		if (!inode_trylock_shared(inode))
+			return -EAGAIN;
+	} else if (inode_lock_shared_killable(inode)) {
+		return -EINTR;
+	}
 
 	/*
 	 * In auto invalidate mode, always update attributes on read.
@@ -1189,13 +1199,15 @@ static ssize_t fuse_cache_read_iter(struct kiocb *iocb, struct iov_iter *to)
 	 */
 	if (fc->auto_inval_data ||
 	    (iocb->ki_pos + iov_iter_count(to) > i_size_read(inode))) {
-		int err;
-		err = fuse_update_attributes(inode, iocb->ki_filp, STATX_SIZE);
-		if (err)
-			return err;
+		res = fuse_update_attributes(inode, iocb->ki_filp, STATX_SIZE);
+		if (res)
+			goto out;
 	}
 
-	return generic_file_read_iter(iocb, to);
+	res = generic_file_read_iter(iocb, to);
+out:
+	inode_unlock_shared(inode);
+	return res;
 }
 
 static void fuse_write_args_fill(struct fuse_io_args *ia, struct fuse_file *ff,
@@ -1756,11 +1768,15 @@ ssize_t fuse_do_direct_io(struct fuse_io_priv *io, struct iov_iter *iter,
 		}
 	}
 	if (!cuse && filemap_range_has_writeback(mapping, pos, (pos + count - 1))) {
-		if (!write)
-			inode_lock(inode);
-		fuse_sync_writes(inode);
-		if (!write)
-			inode_unlock(inode);
+		/*
+		 * A read may hold i_rwsem shared: wait for the range only,
+		 * errors stay for fsync
+		 */
+		if (write)
+			fuse_sync_writes(inode);
+		else
+			filemap_fdatawait_range_keep_errors(mapping, pos,
+							    pos + count - 1);
 	}
 
 	if (fopen_direct_io && write) {
@@ -1943,6 +1959,8 @@ static ssize_t fuse_splice_read(struct file *in, loff_t *ppos,
 				unsigned int flags)
 {
 	struct fuse_file *ff = in->private_data;
+	struct inode *inode = file_inode(in);
+	ssize_t res;
 
 	/* FOPEN_DIRECT_IO overrides FOPEN_PASSTHROUGH */
 
@@ -1950,8 +1968,14 @@ static ssize_t fuse_splice_read(struct file *in, loff_t *ppos,
 		return copy_splice_read(in, ppos, pipe, len, flags);
 	else if (fuse_is_passthrough(ff))
 		return fuse_passthrough_splice_read(in, ppos, pipe, len, flags);
-	else
-		return filemap_splice_read(in, ppos, pipe, len, flags);
+
+	/* Exclude truncate while filemap_splice_read() uses i_size */
+	if (inode_lock_shared_killable(inode))
+		return -EINTR;
+	res = filemap_splice_read(in, ppos, pipe, len, flags);
+	inode_unlock_shared(inode);
+
+	return res;
 }
 
 static ssize_t fuse_splice_write(struct pipe_inode_info *pipe, struct file *out,
@@ -2919,9 +2943,10 @@ __fuse_direct_IO(struct kiocb *iocb, struct iov_iter *iter, bool exclusive)
 
 /*
  * Writes only get here through generic_file_direct_write(), which is always
- * invoked with the inode lock held exclusively.  Reads also get here from
- * generic_file_read_iter() without any inode lock, but @exclusive is not
- * looked at in that case.
+ * invoked with the inode lock held exclusively.  O_DIRECT reads get here
+ * from generic_file_read_iter() while its caller holds the lock shared; an
+ * asynchronous read may complete after the lock is dropped.  @exclusive is
+ * ignored for reads.
  */
 static ssize_t fuse_direct_IO(struct kiocb *iocb, struct iov_iter *iter)
 {
