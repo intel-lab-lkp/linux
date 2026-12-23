@@ -312,7 +312,8 @@ again:
 		if (!refcount_inc_not_zero_acquire(&sk->sk_refcnt))
 			goto not_found;
 
-		if (READ_ONCE(msk->token) != token ||
+		if (hlist_nulls_unhashed_lockless(&sk->sk_nulls_node) ||
+		    READ_ONCE(msk->token) != token ||
 		    !net_eq(sock_net(sk), net)) {
 			sock_put(sk);
 			goto again;
@@ -373,7 +374,8 @@ struct mptcp_sock *mptcp_token_iter_next(const struct net *net, long *s_slot,
 			if (!refcount_inc_not_zero_acquire(&sk->sk_refcnt))
 				continue;
 
-			if (!net_eq(sock_net(sk), net)) {
+			if (hlist_nulls_unhashed_lockless(&sk->sk_nulls_node) ||
+			    !net_eq(sock_net(sk), net)) {
 				sock_put(sk);
 				continue;
 			}
