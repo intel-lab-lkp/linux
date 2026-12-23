@@ -8,15 +8,15 @@
 #include "peer.h"
 #include "debug.h"
 
-static struct ath11k_peer *ath11k_peer_find_list_by_id(struct ath11k_base *ab,
-						       int peer_id)
+static struct ath11k_peer *ath11k_peer_find_unused_by_id(struct ath11k_base *ab,
+							 int peer_id)
 {
 	struct ath11k_peer *peer;
 
 	lockdep_assert_held(&ab->base_lock);
 
 	list_for_each_entry(peer, &ab->peers, list) {
-		if (peer->peer_id != peer_id)
+		if (peer->peer_id != peer_id || peer->in_use)
 			continue;
 
 		return peer;
@@ -99,9 +99,9 @@ void ath11k_peer_unmap_event(struct ath11k_base *ab, u16 peer_id)
 
 	spin_lock_bh(&ab->base_lock);
 
-	peer = ath11k_peer_find_list_by_id(ab, peer_id);
+	peer = ath11k_peer_find_unused_by_id(ab, peer_id);
 	if (!peer) {
-		ath11k_warn(ab, "peer-unmap-event: unknown peer id %d\n",
+		ath11k_warn(ab, "peer-unmap-event: unknown or in use peer id %d\n",
 			    peer_id);
 		goto exit;
 	}
@@ -307,15 +307,15 @@ static int __ath11k_peer_delete(struct ath11k *ar, u32 vdev_id, const u8 *addr)
 	 * have 2 peer with the same addr assigned to different
 	 * vdev_id. Make sure we are deleting the correct peer.
 	 */
-	if (peer && peer->vdev_id == vdev_id)
+	if (peer && peer->vdev_id == vdev_id) {
 		ath11k_peer_rhash_delete(ab, peer);
-
-	/* Fallback to peer list search if the correct peer can't be found.
-	 * Skip the deletion of the peer from the rhash since it has already
-	 * been deleted in peer add.
-	 */
-	if (!peer)
+	} else {
+		/* Fallback to peer list search if the correct peer can't be
+		 * found. Skip the deletion of the peer from the rhash since
+		 * it has already been deleted in peer add.
+		 */
 		peer = ath11k_peer_find(ab, vdev_id, addr);
+	}
 
 	if (!peer) {
 		spin_unlock_bh(&ab->base_lock);
@@ -326,6 +326,8 @@ static int __ath11k_peer_delete(struct ath11k *ar, u32 vdev_id, const u8 *addr)
 			    vdev_id, addr);
 		return -EINVAL;
 	}
+
+	peer->in_use = false;
 
 	spin_unlock_bh(&ab->base_lock);
 	mutex_unlock(&ab->tbl_mtx_lock);
@@ -434,6 +436,7 @@ int ath11k_peer_create(struct ath11k *ar, struct ath11k_vif *arvif,
 		goto cleanup;
 	}
 
+	peer->in_use = true;
 	peer->pdev_idx = ar->pdev_idx;
 	peer->sta = sta;
 

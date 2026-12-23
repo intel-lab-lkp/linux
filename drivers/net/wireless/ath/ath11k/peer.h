@@ -35,6 +35,11 @@ struct ath11k_peer {
 	u16 sec_type_grp;
 	bool is_authorized;
 	bool dp_setup_done;
+
+	/* The host created this peer and has not started to delete it.
+	 * Protected by ab->base_lock.
+	 */
+	bool in_use;
 };
 
 void ath11k_peer_unmap_event(struct ath11k_base *ab, u16 peer_id);
