@@ -1004,19 +1004,16 @@ static int backend_disconnect(struct xenbus_device *dev)
 {
 	struct pvcalls_fedata *fedata;
 	struct sock_mapping *map, *n;
-	struct sockpass_mapping *mappass;
+	struct sockpass_mapping *mappass, *npass;
 	struct radix_tree_iter iter;
+	LIST_HEAD(pass_list);
 	void **slot;
-
 
 	fedata = dev_get_drvdata(&dev->dev);
 
-	down(&fedata->socket_lock);
-	list_for_each_entry_safe(map, n, &fedata->socket_mappings, list) {
-		list_del(&map->list);
-		pvcalls_back_release_active(dev, fedata, map);
-	}
+	disable_irq(fedata->irq);
 
+	down(&fedata->socket_lock);
 	radix_tree_for_each_slot(slot, &fedata->socketpass_mappings, &iter, 0) {
 		mappass = radix_tree_deref_slot(slot);
 		if (!mappass)
@@ -1027,8 +1024,20 @@ static int backend_disconnect(struct xenbus_device *dev)
 		} else {
 			radix_tree_delete(&fedata->socketpass_mappings,
 					  mappass->id);
-			pvcalls_back_release_passive(dev, fedata, mappass);
+			list_add(&mappass->list, &pass_list);
 		}
+	}
+	up(&fedata->socket_lock);
+
+	list_for_each_entry_safe(mappass, npass, &pass_list, list) {
+		list_del(&mappass->list);
+		pvcalls_back_release_passive(dev, fedata, mappass);
+	}
+
+	down(&fedata->socket_lock);
+	list_for_each_entry_safe(map, n, &fedata->socket_mappings, list) {
+		list_del(&map->list);
+		pvcalls_back_release_active(dev, fedata, map);
 	}
 	up(&fedata->socket_lock);
 
