@@ -26,7 +26,6 @@
 #define LUT_CORE_COUNT			GENMASK(18, 16)
 #define LUT_VOLT			GENMASK(11, 0)
 #define CLK_HW_DIV			2
-#define LUT_TURBO_IND			1
 
 #define GT_IRQ_STATUS			BIT(2)
 
@@ -224,7 +223,7 @@ static int qcom_cpufreq_hw_read_lut(struct device *cpu_dev,
 				    struct cpufreq_policy *policy)
 {
 	u32 data, src, lval, i, core_count, prev_freq = 0, freq;
-	u32 volt;
+	u32 volt, max_cc = 0;
 	struct cpufreq_frequency_table	*table, *pos;
 	struct dev_pm_opp *opp;
 	unsigned long rate;
@@ -264,6 +263,9 @@ static int qcom_cpufreq_hw_read_lut(struct device *cpu_dev,
 		lval = FIELD_GET(LUT_L_VAL, data);
 		core_count = FIELD_GET(LUT_CORE_COUNT, data);
 
+		if (i == 0)
+			max_cc = core_count;
+
 		data = readl_relaxed(drv_data->base + soc_data->reg_volt_lut +
 				      i * soc_data->lut_row_size);
 		volt = FIELD_GET(LUT_VOLT, data) * 1000;
@@ -275,10 +277,12 @@ static int qcom_cpufreq_hw_read_lut(struct device *cpu_dev,
 			drv_data->alt_lval = lval;
 		}
 
-		if (freq != prev_freq && core_count != LUT_TURBO_IND) {
+		if (freq != prev_freq) {
 			ret = qcom_cpufreq_update_opp(cpu_dev, freq, volt);
 			if (!ret) {
 				table[i].frequency = freq;
+				if (core_count < max_cc)
+					table[i].flags = CPUFREQ_BOOST_FREQ;
 				dev_dbg(cpu_dev, "index=%d freq=%d, core_count %d\n", i,
 				freq, core_count);
 			} else {
@@ -289,34 +293,14 @@ static int qcom_cpufreq_hw_read_lut(struct device *cpu_dev,
 						 freq);
 				table[i].frequency = CPUFREQ_ENTRY_INVALID;
 			}
-
-		} else if (core_count == LUT_TURBO_IND) {
-			table[i].frequency = CPUFREQ_ENTRY_INVALID;
 		}
 
 		/*
 		 * Two of the same frequencies with the same core counts means
 		 * end of table
 		 */
-		if (i > 0 && prev_freq == freq) {
-			struct cpufreq_frequency_table *prev = &table[i - 1];
-
-			/*
-			 * Only treat the last frequency that might be a boost
-			 * as the boost frequency
-			 */
-			if (prev->frequency == CPUFREQ_ENTRY_INVALID) {
-				if (!qcom_cpufreq_update_opp(cpu_dev, prev_freq, volt)) {
-					prev->frequency = prev_freq;
-					prev->flags = CPUFREQ_BOOST_FREQ;
-				} else {
-					dev_warn(cpu_dev, "failed to update OPP for freq=%d\n",
-						 freq);
-				}
-			}
-
+		if (i > 0 && prev_freq == freq)
 			break;
-		}
 
 		prev_freq = freq;
 	}
