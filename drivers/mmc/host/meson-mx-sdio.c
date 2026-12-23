@@ -119,7 +119,6 @@ struct meson_mx_mmc_host {
 
 	struct mmc_request		*mrq;
 	struct mmc_command		*cmd;
-	struct mmc_command		*irq_cmd;
 	int				error;
 };
 
@@ -401,38 +400,23 @@ static void meson_mx_mmc_process_cmd_irq(struct meson_mx_mmc_host *host,
 static irqreturn_t meson_mx_mmc_irq(int irq, void *data)
 {
 	struct meson_mx_mmc_host *host = data;
-	struct mmc_command *cmd = NULL;
+	struct mmc_command *cmd = NULL, *next_cmd;
+	unsigned long flags;
 	u32 irqs, send;
 
-	spin_lock(&host->irq_lock);
+	spin_lock_irqsave(&host->irq_lock, flags);
 
 	regmap_read(host->regmap, MESON_MX_SDIO_IRQS, &irqs);
 	regmap_read(host->regmap, MESON_MX_SDIO_SEND, &send);
 
 	if (irqs & MESON_MX_SDIO_IRQS_CMD_INT) {
 		cmd = meson_mx_mmc_take_cmd(host);
-		if (cmd) {
+		if (cmd)
 			meson_mx_mmc_process_cmd_irq(host, cmd, irqs, send);
-			host->irq_cmd = cmd;
-		}
 	}
 
 	/* ACK pending interrupts even for a duplicate command interrupt. */
 	regmap_write(host->regmap, MESON_MX_SDIO_IRQS, irqs);
-	spin_unlock(&host->irq_lock);
-
-	return cmd ? IRQ_WAKE_THREAD : IRQ_HANDLED;
-}
-
-static irqreturn_t meson_mx_mmc_irq_thread(int irq, void *data)
-{
-	struct meson_mx_mmc_host *host = data;
-	struct mmc_command *cmd, *next_cmd;
-	unsigned long flags;
-
-	spin_lock_irqsave(&host->irq_lock, flags);
-	cmd = host->irq_cmd;
-	host->irq_cmd = NULL;
 	spin_unlock_irqrestore(&host->irq_lock, flags);
 
 	if (!cmd)
@@ -681,9 +665,8 @@ static int meson_mx_mmc_probe(struct platform_device *pdev)
 		goto error_unregister_slot_pdev;
 	}
 
-	ret = devm_request_threaded_irq(host->controller_dev, irq,
-					meson_mx_mmc_irq,
-					meson_mx_mmc_irq_thread, IRQF_ONESHOT,
+	ret = devm_request_threaded_irq(host->controller_dev, irq, NULL,
+					meson_mx_mmc_irq, IRQF_ONESHOT,
 					NULL, host);
 	if (ret)
 		goto error_unregister_slot_pdev;
