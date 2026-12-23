@@ -743,6 +743,19 @@ static void ath12k_wifi7_dp_tx_update_txcompl(struct ath12k_pdev_dp *dp_pdev,
 	spin_unlock_bh(&dp->dp_lock);
 }
 
+static void ath12k_wifi7_dp_tx_count_failed(struct ath12k_pdev_dp *dp_pdev,
+					    u16 peer_id)
+{
+	struct ath12k_dp *dp = dp_pdev->dp;
+	struct ath12k_dp_link_peer *peer;
+
+	spin_lock_bh(&dp->dp_lock);
+	peer = ath12k_dp_link_peer_find_by_peerid(dp_pdev, peer_id);
+	if (peer)
+		peer->tx_failed++;
+	spin_unlock_bh(&dp->dp_lock);
+}
+
 static void ath12k_wifi7_dp_tx_complete_msdu(struct ath12k_pdev_dp *dp_pdev,
 					     struct ath12k_tx_desc_params *desc_params,
 					     struct hal_tx_status *ts,
@@ -806,6 +819,10 @@ static void ath12k_wifi7_dp_tx_complete_msdu(struct ath12k_pdev_dp *dp_pdev,
 
 	/* skip tx rate update from ieee80211_status*/
 	info->status.rates[0].idx = -1;
+
+	if (ts->status != HAL_WBM_TQM_REL_REASON_FRAME_ACKED &&
+	    !(info->flags & IEEE80211_TX_CTL_NO_ACK))
+		ath12k_wifi7_dp_tx_count_failed(dp_pdev, ts->peer_id);
 
 	switch (ts->status) {
 	case HAL_WBM_TQM_REL_REASON_FRAME_ACKED:

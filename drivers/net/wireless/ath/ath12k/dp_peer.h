@@ -115,6 +115,7 @@ struct ath12k_dp_link_peer {
 	struct ewma_avg_rssi avg_rssi;
 	struct ath12k_dp_peer_stats peer_stats;
 	u32 tx_retries;
+	u32 tx_failed;
 };
 
 void ath12k_dp_link_peer_unmap_event(struct ath12k_base *ab, u16 peer_id);
