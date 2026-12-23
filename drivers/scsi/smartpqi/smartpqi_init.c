@@ -9098,6 +9098,7 @@ static void pqi_free_interrupts(struct pqi_ctrl_info *ctrl_info)
 static void pqi_free_ctrl_resources(struct pqi_ctrl_info *ctrl_info)
 {
 	pqi_free_interrupts(ctrl_info);
+	pqi_host_free_buffer(ctrl_info, &ctrl_info->ofa_memory);
 	if (ctrl_info->queue_memory_base)
 		dma_free_coherent(&ctrl_info->pci_dev->dev,
 			ctrl_info->queue_memory_length,
