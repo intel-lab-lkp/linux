@@ -203,6 +203,11 @@ static int kvm_handle_guest_debug(struct kvm_vcpu *vcpu)
 	struct kvm_run *run = vcpu->run;
 	u64 esr = kvm_vcpu_get_esr(vcpu);
 
+	if (is_pvm_mode() && ESR_ELx_EC(esr) == ESR_ELx_EC_BRK64) {
+		kvm_inject_sync(vcpu, esr);
+		return 1;
+	}
+
 	if (!vcpu->guest_debug && forward_debug_exception(vcpu))
 		return 1;
 
@@ -305,6 +310,11 @@ static int kvm_handle_eret(struct kvm_vcpu *vcpu)
 
 static int handle_svc(struct kvm_vcpu *vcpu)
 {
+	if (is_pvm_mode()) {
+		kvm_inject_sync(vcpu, kvm_vcpu_get_esr(vcpu));
+		return 1;
+	}
+
 	/*
 	 * So far, SVC traps only for NV via HFGITR_EL2. A SVC from a
 	 * 32bit guest would be caught by vpcu_mode_is_bad_32bit(), so
@@ -383,6 +393,23 @@ static int handle_other(struct kvm_vcpu *vcpu)
 	return 1;
 }
 
+/*
+ * A PVM guest runs at physical EL0, so its alignment faults trap to the host
+ * instead of reaching the guest kernel's vector.  Reflect them, along with the
+ * faulting PC that the hypervisor recorded for a PC alignment fault.
+ */
+static int handle_align_fault(struct kvm_vcpu *vcpu)
+{
+	if (!is_pvm_mode())
+		return kvm_handle_unknown_ec(vcpu);
+
+	if (kvm_vcpu_trap_get_class(vcpu) == ESR_ELx_EC_PC_ALIGN)
+		__vcpu_assign_sys_reg(vcpu, FAR_EL1, kvm_vcpu_get_hfar(vcpu));
+
+	kvm_inject_sync(vcpu, kvm_vcpu_get_esr(vcpu));
+	return 1;
+}
+
 static exit_handle_fn arm_exit_handlers[] = {
 	[0 ... ESR_ELx_EC_MAX]	= kvm_handle_unknown_ec,
 	[ESR_ELx_EC_WFx]	= kvm_handle_wfx,
@@ -402,7 +429,9 @@ static exit_handle_fn arm_exit_handlers[] = {
 	[ESR_ELx_EC_SVE]	= handle_sve,
 	[ESR_ELx_EC_ERET]	= kvm_handle_eret,
 	[ESR_ELx_EC_IABT_LOW]	= kvm_handle_guest_abort,
+	[ESR_ELx_EC_PC_ALIGN]	= handle_align_fault,
 	[ESR_ELx_EC_DABT_LOW]	= kvm_handle_guest_abort,
+	[ESR_ELx_EC_SP_ALIGN]	= handle_align_fault,
 	[ESR_ELx_EC_DABT_CUR]	= kvm_handle_vncr_abort,
 	[ESR_ELx_EC_SOFTSTP_LOW]= kvm_handle_guest_debug,
 	[ESR_ELx_EC_WATCHPT_LOW]= kvm_handle_guest_debug,

@@ -851,6 +851,20 @@ static inline bool kvm_hyp_handle_memory_fault(struct kvm_vcpu *vcpu,
 #define kvm_hyp_handle_iabt_low		kvm_hyp_handle_memory_fault
 #define kvm_hyp_handle_watchpt_low	kvm_hyp_handle_memory_fault
 
+/*
+ * A PC alignment fault of a PVM guest reports the faulting PC in FAR, which
+ * the host may overwrite with faults of its own before handle_exit() reflects
+ * the exception, so record it here.
+ */
+static inline bool kvm_hyp_handle_pc_align(struct kvm_vcpu *vcpu,
+					   u64 *exit_code)
+{
+	if (is_pvm_mode())
+		vcpu->arch.fault.far_el2 = read_sysreg_el2(SYS_FAR);
+
+	return false;
+}
+
 static inline bool kvm_hyp_handle_dabt_low(struct kvm_vcpu *vcpu, u64 *exit_code)
 {
 	if (kvm_hyp_handle_memory_fault(vcpu, exit_code))
@@ -931,14 +945,13 @@ static inline bool __fixup_guest_exit(struct kvm_vcpu *vcpu, u64 *exit_code,
 		u8 esr_ec = kvm_vcpu_trap_get_class(vcpu);
 
 		/*
-		 * HVC already have an adjusted PC, which we need to
-		 * correct in order to return to after having injected
-		 * the SError.
-		 *
-		 * SMC, on the other hand, is *trapped*, meaning its
-		 * preferred return address is the SMC itself.
+		 * HVC and a guest SVC taken at EL1 in PVM leave the PC
+		 * past the instruction. Rewind it for replay after SError.
+		 * A trapped SMC already points at the instruction itself.
 		 */
-		if (esr_ec == ESR_ELx_EC_HVC32 || esr_ec == ESR_ELx_EC_HVC64)
+		if (esr_ec == ESR_ELx_EC_HVC32 || esr_ec == ESR_ELx_EC_HVC64 ||
+		    (is_pvm_mode() && esr_ec == ESR_ELx_EC_SVC64 &&
+		     ARM_EXCEPTION_IS_TRAP(*exit_code)))
 			write_sysreg_el2(read_sysreg_el2(SYS_ELR) - 4, SYS_ELR);
 	}
 
