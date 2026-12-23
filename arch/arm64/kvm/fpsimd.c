@@ -9,6 +9,7 @@
 #include <linux/sched.h>
 #include <linux/kvm_host.h>
 #include <asm/fpsimd.h>
+#include <asm/virt.h>
 #include <asm/kvm_asm.h>
 #include <asm/kvm_hyp.h>
 #include <asm/kvm_mmu.h>
@@ -16,7 +17,8 @@
 
 /*
  * Prepare vcpu for saving the host's FPSIMD state and loading the guest's.
- * The actual loading is done by the FPSIMD access trap taken to hyp.
+ * The actual loading is done by the FPSIMD access trap taken to hyp,
+ * or before guest entry in PVM mode.
  *
  * Here, we just set the correct metadata to indicate that the FPSIMD
  * state in the cpu regs (if any) belongs to current on the host.
@@ -62,11 +64,22 @@ void kvm_arch_vcpu_load_fp(struct kvm_vcpu *vcpu)
  * FP while we were preemptible (such as off the back of an interrupt),
  * then neither the host nor the guest own the FP hardware (and it was the
  * responsibility of the code that used FP to save the existing state).
+ *
+ * PVM cannot trap the first FP access at EL2. Reload the guest state
+ * only if the registers have been invalidated. Otherwise they still
+ * hold the live guest state, which may be newer than the memory copy.
  */
 void kvm_arch_vcpu_ctxflush_fp(struct kvm_vcpu *vcpu)
 {
-	if (test_thread_flag(TIF_FOREIGN_FPSTATE))
+	if (test_thread_flag(TIF_FOREIGN_FPSTATE)) {
 		*host_data_ptr(fp_owner) = FP_STATE_FREE;
+		if (is_pvm_mode()) {
+			fpsimd_load_state(&vcpu->arch.ctxt.fp_regs);
+			if (system_supports_fpmr())
+				write_sysreg_s(__vcpu_sys_reg(vcpu, FPMR), SYS_FPMR);
+			*host_data_ptr(fp_owner) = FP_STATE_GUEST_OWNED;
+		}
+	}
 }
 
 /*

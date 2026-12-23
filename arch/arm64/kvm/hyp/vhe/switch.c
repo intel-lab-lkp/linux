@@ -652,7 +652,8 @@ static int __kvm_vcpu_run_vhe(struct kvm_vcpu *vcpu)
 	host_ctxt = host_data_ptr(host_ctxt);
 	guest_ctxt = &vcpu->arch.ctxt;
 
-	fpsimd_lazy_switch_to_guest(vcpu);
+	if (!is_pvm_mode())
+		fpsimd_lazy_switch_to_guest(vcpu);
 
 	sysreg_save_host_state_vhe(host_ctxt);
 
@@ -695,7 +696,8 @@ static int __kvm_vcpu_run_vhe(struct kvm_vcpu *vcpu)
 	 */
 	isb();
 
-	fpsimd_lazy_switch_to_host(vcpu);
+	if (!is_pvm_mode())
+		fpsimd_lazy_switch_to_host(vcpu);
 
 	if (guest_owns_fp_regs())
 		__fpsimd_save_fpexc32(vcpu);

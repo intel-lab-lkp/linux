@@ -99,13 +99,23 @@ static int handle_smc(struct kvm_vcpu *vcpu)
  * we are running nested virtualization and the guest hypervisor is trapping
  * FP/ASIMD accesses by its guest guest.
  *
- * All other handling of guest vs. host FP/ASIMD register state is handled in
- * fixup_guest_exit().
+ * In PVM mode, this also handles traps caused by the guest's CPACR_EL1.
+ * On VHE and nVHE, fixup_guest_exit() handles the first-use trap to load
+ * the guest's FP/ASIMD state.
  */
 static int kvm_handle_fpasimd(struct kvm_vcpu *vcpu)
 {
 	if (guest_hyp_fpsimd_traps_enabled(vcpu))
 		return kvm_inject_nested_sync(vcpu, kvm_vcpu_get_esr(vcpu));
+
+	/*
+	 * PVM has already loaded the guest FP state. Reflect the access
+	 * trap to the guest at the faulting instruction.
+	 */
+	if (is_pvm_mode() && system_supports_fpsimd()) {
+		kvm_inject_sync(vcpu, kvm_vcpu_get_esr(vcpu));
+		return 1;
+	}
 
 	/* This is the case when the system doesn't support FP/ASIMD. */
 	kvm_inject_undefined(vcpu);
