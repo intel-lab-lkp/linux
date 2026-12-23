@@ -639,7 +639,7 @@ EXPORT_SYMBOL_GPL(tee_shm_free);
  */
 void *tee_shm_get_va(struct tee_shm *shm, size_t offs)
 {
-	if (!shm->kaddr)
+	if (!shm || !shm->kaddr)
 		return ERR_PTR(-EINVAL);
 	if (offs >= shm->size)
 		return ERR_PTR(-EINVAL);
