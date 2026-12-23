@@ -3,6 +3,7 @@
 
 #include <linux/cpumask.h>
 #include <linux/sched/cputime.h>
+#include <linux/seqlock.h>
 
 #include <linux/bpf.h>
 #include <linux/btf.h>
@@ -10,8 +11,13 @@
 
 #include <trace/events/cgroup.h>
 
+struct rstat_backlog {
+	struct llist_head lhead;	/* lockless update list head */
+	seqcount_spinlock_t seq;	/* odd while this cpu is being flushed */
+};
+
 static DEFINE_SPINLOCK(rstat_base_lock);
-static DEFINE_PER_CPU(struct llist_head, rstat_backlog_list);
+static DEFINE_PER_CPU(struct rstat_backlog, rstat_base_backlog);
 
 static void cgroup_base_stat_flush(struct cgroup *cgrp, int cpu);
 
@@ -46,11 +52,17 @@ static spinlock_t *ss_rstat_lock(struct cgroup_subsys *ss)
 	return &rstat_base_lock;
 }
 
-static inline struct llist_head *ss_lhead_cpu(struct cgroup_subsys *ss, int cpu)
+static struct rstat_backlog *ss_backlog_cpu(struct cgroup_subsys *ss, int cpu)
 {
 	if (ss)
-		return per_cpu_ptr(ss->lhead, cpu);
-	return per_cpu_ptr(&rstat_backlog_list, cpu);
+		return per_cpu_ptr(ss->rstat_backlog, cpu);
+
+	return per_cpu_ptr(&rstat_base_backlog, cpu);
+}
+
+static inline struct llist_head *ss_lhead_cpu(struct cgroup_subsys *ss, int cpu)
+{
+	return &ss_backlog_cpu(ss, cpu)->lhead;
 }
 
 /**
@@ -391,17 +403,39 @@ static inline void __css_rstat_unlock(struct cgroup_subsys_state *css,
 	spin_unlock_irq(lock);
 }
 
-static void __css_rstat_flush(struct cgroup_subsys_state *css)
+/*
+ * Skip this CPU if it has nothing to flush. Use the sequence counter
+ * to detect a concurrent flush even when the backlog is empty and
+ * the target css is off the update tree.
+ */
+static bool css_rstat_can_skip_cpu(struct rstat_backlog *backlog,
+				   struct css_rstat_cpu *rstatc)
+{
+	unsigned int seq;
+
+	return raw_seqcount_try_begin(&backlog->seq, seq) &&
+	       llist_empty(&backlog->lhead) &&
+	       !READ_ONCE(rstatc->updated_next) &&
+	       !read_seqcount_retry(&backlog->seq, seq);
+}
+
+static void __css_rstat_flush(struct cgroup_subsys_state *css, bool force_lock)
 {
 	int cpu;
 	bool is_self = css_is_self(css);
 
 	might_sleep();
 	for_each_possible_cpu(cpu) {
+		struct rstat_backlog *backlog = ss_backlog_cpu(css->ss, cpu);
 		struct cgroup_subsys_state *pos;
+
+		if (!force_lock &&
+		    css_rstat_can_skip_cpu(backlog, css_rstat_cpu(css, cpu)))
+			continue;
 
 		/* Reacquire for each CPU to avoid disabling IRQs too long */
 		__css_rstat_lock(css, cpu);
+		write_seqcount_begin(&backlog->seq);
 		pos = css_rstat_updated_list(css, cpu);
 		for (; pos; pos = pos->rstat_flush_next) {
 			if (is_self) {
@@ -411,6 +445,7 @@ static void __css_rstat_flush(struct cgroup_subsys_state *css)
 			} else
 				pos->ss->css_rstat_flush(pos, cpu);
 		}
+		write_seqcount_end(&backlog->seq);
 		__css_rstat_unlock(css, cpu);
 		if (!cond_resched())
 			cpu_relax();
@@ -439,7 +474,7 @@ __bpf_kfunc void css_rstat_flush(struct cgroup_subsys_state *css)
 	if (!css_uses_rstat(css))
 		return;
 
-	__css_rstat_flush(css);
+	__css_rstat_flush(css, false);
 }
 
 int css_rstat_init(struct cgroup_subsys_state *css)
@@ -497,7 +532,15 @@ void css_rstat_exit(struct cgroup_subsys_state *css)
 	if (!css->rstat_cpu)
 		return;
 
-	__css_rstat_flush(css);
+	/*
+	 * A flusher may still read the per-CPU state after unlinking
+	 * this css from the update tree. The smp_wmb() in
+	 * write_seqcount_end() orders only stores, so the sequence
+	 * count may appear even before those reads complete.
+	 * Skipping the lock could therefore let us free the per-CPU
+	 * state while the flusher is still using it.
+	 */
+	__css_rstat_flush(css, true);
 
 	/* sanity check */
 	for_each_possible_cpu(cpu) {
@@ -532,14 +575,18 @@ int __init ss_rstat_init(struct cgroup_subsys *ss)
 	int cpu;
 
 	if (ss) {
-		ss->lhead = alloc_percpu(struct llist_head);
-		if (!ss->lhead)
+		ss->rstat_backlog = alloc_percpu(struct rstat_backlog);
+		if (!ss->rstat_backlog)
 			return -ENOMEM;
 	}
 
 	spin_lock_init(ss_rstat_lock(ss));
-	for_each_possible_cpu(cpu)
-		init_llist_head(ss_lhead_cpu(ss, cpu));
+	for_each_possible_cpu(cpu) {
+		struct rstat_backlog *backlog = ss_backlog_cpu(ss, cpu);
+
+		init_llist_head(&backlog->lhead);
+		seqcount_spinlock_init(&backlog->seq, ss_rstat_lock(ss));
+	}
 
 	return 0;
 }
