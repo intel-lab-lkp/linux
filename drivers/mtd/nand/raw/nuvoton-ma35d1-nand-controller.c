@@ -400,7 +400,13 @@ static int ma35_nfi_ecc_check(struct nand_chip *chip, u8 *addr)
 		if (!status)
 			continue;
 
-		for (i = 0; i < 4; i++) {
+		for (i = 0; i < 4; i++, status >>= 8) {
+			if (j * 4 + i >= chip->ecc.steps)
+				break;
+
+			if ((status & ECC_STATUS_MASK) == 0x00)
+				continue;
+
 			if ((status & ECC_STATUS_MASK) == 0x01) {
 				/* Correctable error */
 				cnt = (status >> 2) & ECC_ERR_CNT_MASK;
@@ -413,7 +419,6 @@ static int ma35_nfi_ecc_check(struct nand_chip *chip, u8 *addr)
 				dev_err(nand->dev, "uncorrectable error! 0x%4x\n", status);
 				return -EBADMSG;
 			}
-			status >>= 8;
 		}
 	}
 	return maxbitflips;
