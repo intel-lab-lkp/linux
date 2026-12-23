@@ -1010,6 +1010,12 @@ nfsd4_cb_layout_done(struct nfsd4_callback *cb, struct rpc_task *task)
 			trace_nfsd_layout_recall_new_seqid(&ls->ls_recall_sid);
 		}
 		fallthrough;
+	case -NFS4ERR_RETRY_UNCACHED_REP:
+		/*
+		 * The client has seen this slot sequence ID before. That may
+		 * have been this recall, whose reply was lost, or another
+		 * callback. Ask again with the next slot sequence ID.
+		 */
 	case -NFS4ERR_DELAY:
 	case 0:
 		if (!task->tk_status)
