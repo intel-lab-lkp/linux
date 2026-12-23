@@ -391,30 +391,10 @@ static inline void __css_rstat_unlock(struct cgroup_subsys_state *css,
 	spin_unlock_irq(lock);
 }
 
-/**
- * css_rstat_flush - flush stats in @css's rstat subtree
- * @css: target cgroup subsystem state
- *
- * Collect all per-cpu stats in @css's subtree into the global counters
- * and propagate them upwards. After this function returns, all rstat
- * nodes in the subtree have up-to-date ->stat.
- *
- * This also gets all rstat nodes in the subtree including @css off the
- * ->updated_children lists.
- *
- * This function may block.
- */
-__bpf_kfunc void css_rstat_flush(struct cgroup_subsys_state *css)
+static void __css_rstat_flush(struct cgroup_subsys_state *css)
 {
 	int cpu;
 	bool is_self = css_is_self(css);
-
-	/*
-	 * Since bpf programs can call this function, prevent access to
-	 * uninitialized rstat pointers.
-	 */
-	if (!css_uses_rstat(css))
-		return;
 
 	might_sleep();
 	for_each_possible_cpu(cpu) {
@@ -435,6 +415,31 @@ __bpf_kfunc void css_rstat_flush(struct cgroup_subsys_state *css)
 		if (!cond_resched())
 			cpu_relax();
 	}
+}
+
+/**
+ * css_rstat_flush - flush stats in @css's rstat subtree
+ * @css: target cgroup subsystem state
+ *
+ * Collect all per-cpu stats in @css's subtree into the global counters
+ * and propagate them upwards. After this function returns, all rstat
+ * nodes in the subtree have up-to-date ->stat.
+ *
+ * This also gets all rstat nodes in the subtree including @css off the
+ * ->updated_children lists.
+ *
+ * This function may block.
+ */
+__bpf_kfunc void css_rstat_flush(struct cgroup_subsys_state *css)
+{
+	/*
+	 * Since bpf programs can call this function, prevent access to
+	 * uninitialized rstat pointers.
+	 */
+	if (!css_uses_rstat(css))
+		return;
+
+	__css_rstat_flush(css);
 }
 
 int css_rstat_init(struct cgroup_subsys_state *css)
@@ -492,7 +497,7 @@ void css_rstat_exit(struct cgroup_subsys_state *css)
 	if (!css->rstat_cpu)
 		return;
 
-	css_rstat_flush(css);
+	__css_rstat_flush(css);
 
 	/* sanity check */
 	for_each_possible_cpu(cpu) {
