@@ -5,6 +5,8 @@
  */
 
 #include <linux/export.h>
+#include <linux/mm.h>
+#include <linux/sizes.h>
 #include "core.h"
 #include "dp_tx.h"
 #include "hal_tx.h"
@@ -12,6 +14,28 @@
 #include "debug.h"
 #include "dp_rx.h"
 #include "peer.h"
+
+static const struct ath11k_dp_profile ath11k_dp_profile_default = {
+	.tx_comp_ring_size = DP_TX_COMP_RING_SIZE,
+	.reo_dst_ring_size = DP_REO_DST_RING_SIZE,
+	.rxdma_buf_ring_size = DP_RXDMA_BUF_RING_SIZE,
+	.rxdma_mon_status_ring_size = DP_RXDMA_MON_STATUS_RING_SIZE,
+};
+
+static const struct ath11k_dp_profile ath11k_dp_profile_low_mem = {
+	.tx_comp_ring_size = DP_TX_COMP_RING_SIZE_LOW_MEM,
+	.reo_dst_ring_size = DP_REO_DST_RING_SIZE_LOW_MEM,
+	.rxdma_buf_ring_size = DP_RXDMA_BUF_RING_SIZE_LOW_MEM,
+	.rxdma_mon_status_ring_size = DP_RXDMA_MON_STATUS_RING_SIZE_LOW_MEM,
+};
+
+static const struct ath11k_dp_profile *ath11k_dp_get_profile(void)
+{
+	if (totalram_pages() <= (SZ_512M >> PAGE_SHIFT))
+		return &ath11k_dp_profile_low_mem;
+
+	return &ath11k_dp_profile_default;
+}
 
 static void ath11k_dp_htt_htc_tx_complete(struct ath11k_base *ab,
 					  struct sk_buff *skb)
@@ -414,7 +438,7 @@ static int ath11k_dp_srng_common_setup(struct ath11k_base *ab)
 
 		ret = ath11k_dp_srng_setup(ab, &dp->tx_ring[i].tcl_comp_ring,
 					   HAL_WBM2SW_RELEASE, wbm_num, 0,
-					   DP_TX_COMP_RING_SIZE);
+					   dp->profile->tx_comp_ring_size);
 		if (ret) {
 			ath11k_warn(ab, "failed to set up tcl_comp ring (%d) :%d\n",
 				    i, ret);
@@ -1057,6 +1081,9 @@ int ath11k_dp_alloc(struct ath11k_base *ab)
 	int i;
 
 	dp->ab = ab;
+	dp->profile = ath11k_dp_get_profile();
+	BUILD_BUG_ON(!is_power_of_2(DP_TX_COMP_RING_SIZE));
+	BUILD_BUG_ON(!is_power_of_2(DP_TX_COMP_RING_SIZE_LOW_MEM));
 
 	INIT_LIST_HEAD(&dp->reo_cmd_list);
 	INIT_LIST_HEAD(&dp->reo_cmd_cache_flush_list);
@@ -1084,7 +1111,7 @@ int ath11k_dp_alloc(struct ath11k_base *ab)
 	if (ret)
 		goto fail_link_desc_cleanup;
 
-	size = sizeof(struct hal_wbm_release_ring) * DP_TX_COMP_RING_SIZE;
+	size = sizeof(struct hal_wbm_release_ring) * dp->profile->tx_comp_ring_size;
 
 	for (i = 0; i < ab->hw_params.hal_params->num_tx_rings; i++) {
 		idr_init(&dp->tx_ring[i].txbuf_idr);
@@ -1092,7 +1119,7 @@ int ath11k_dp_alloc(struct ath11k_base *ab)
 		dp->tx_ring[i].tcl_data_ring_id = i;
 
 		dp->tx_ring[i].tx_status_head = 0;
-		dp->tx_ring[i].tx_status_tail = DP_TX_COMP_RING_SIZE - 1;
+		dp->tx_ring[i].tx_status_tail = dp->profile->tx_comp_ring_size - 1;
 		dp->tx_ring[i].tx_status = kmalloc(size, GFP_KERNEL);
 		if (!dp->tx_ring[i].tx_status) {
 			ret = -ENOMEM;

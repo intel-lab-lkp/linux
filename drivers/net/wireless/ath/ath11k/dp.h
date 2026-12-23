@@ -78,7 +78,8 @@ struct dp_rxdma_ring {
 	int bufs_max;
 };
 
-#define ATH11K_TX_COMPL_NEXT(x)	(((x) + 1) % DP_TX_COMP_RING_SIZE)
+#define ATH11K_TX_COMPL_NEXT(ab, x)	\
+	(((x) + 1) & ((ab)->dp.profile->tx_comp_ring_size - 1))
 
 struct dp_tx_ring {
 	u8 tcl_data_ring_id;
@@ -206,20 +207,23 @@ struct ath11k_pdev_dp {
 #define DP_TCL_DATA_RING_SIZE		512
 #define DP_TCL_DATA_RING_SIZE_WCN6750	2048
 #define DP_TX_COMP_RING_SIZE		32768
-#define DP_TX_IDR_SIZE			DP_TX_COMP_RING_SIZE
+#define DP_TX_COMP_RING_SIZE_LOW_MEM	8192
 #define DP_TCL_CMD_RING_SIZE		32
 #define DP_TCL_STATUS_RING_SIZE		32
 #define DP_REO_DST_RING_MAX		4
 #define DP_REO_DST_RING_SIZE		2048
+#define DP_REO_DST_RING_SIZE_LOW_MEM	1024
 #define DP_REO_REINJECT_RING_SIZE	32
 #define DP_RX_RELEASE_RING_SIZE		1024
 #define DP_REO_EXCEPTION_RING_SIZE	128
 #define DP_REO_CMD_RING_SIZE		256
 #define DP_REO_STATUS_RING_SIZE		2048
 #define DP_RXDMA_BUF_RING_SIZE		4096
+#define DP_RXDMA_BUF_RING_SIZE_LOW_MEM	2048
 #define DP_RXDMA_REFILL_RING_SIZE	2048
 #define DP_RXDMA_ERR_DST_RING_SIZE	1024
 #define DP_RXDMA_MON_STATUS_RING_SIZE	1024
+#define DP_RXDMA_MON_STATUS_RING_SIZE_LOW_MEM 256
 #define DP_RXDMA_MONITOR_BUF_RING_SIZE	4096
 #define DP_RXDMA_MONITOR_DST_RING_SIZE	2048
 #define DP_RXDMA_MONITOR_DESC_RING_SIZE	4096
@@ -254,8 +258,16 @@ struct ath11k_hp_update_timer {
 	struct ath11k_base *ab;
 };
 
+struct ath11k_dp_profile {
+	u32 tx_comp_ring_size;
+	u32 reo_dst_ring_size;
+	u32 rxdma_buf_ring_size;
+	u32 rxdma_mon_status_ring_size;
+};
+
 struct ath11k_dp {
 	struct ath11k_base *ab;
+	const struct ath11k_dp_profile *profile;
 	enum ath11k_htc_ep_id eid;
 	struct completion htt_tgt_version_received;
 	u8 htt_tgt_ver_major;
