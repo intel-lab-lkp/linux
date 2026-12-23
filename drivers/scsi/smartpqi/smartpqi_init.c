@@ -9131,6 +9131,7 @@ static void pqi_remove_ctrl(struct pqi_ctrl_info *ctrl_info)
 		ctrl_info->pqi_mode_enabled = false;
 	}
 	pqi_host_free_buffer(ctrl_info, &ctrl_info->ctrl_log_memory);
+	pqi_host_free_buffer(ctrl_info, &ctrl_info->ofa_memory);
 	pqi_unregister_scsi(ctrl_info);
 	if (ctrl_info->pqi_mode_enabled)
 		pqi_revert_to_sis_mode(ctrl_info);
