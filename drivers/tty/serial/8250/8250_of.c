@@ -21,6 +21,7 @@
 #include <linux/clk.h>
 #include <linux/reset.h>
 #include <linux/notifier.h>
+#include <linux/workqueue.h>
 
 #include "8250.h"
 
@@ -31,6 +32,7 @@ struct of_serial_info {
 	int type;
 	struct uart_8250_port *uport;
 	struct notifier_block clk_notifier;
+	struct work_struct clk_work;
 };
 
 /* Nuvoton NPCM timeout register */
@@ -68,14 +70,21 @@ static inline struct of_serial_info *clk_nb_to_info(struct notifier_block *nb)
 	return container_of(nb, struct of_serial_info, clk_notifier);
 }
 
+static void of_serial_clk_work(struct work_struct *work)
+{
+	struct of_serial_info *info = container_of(work, struct of_serial_info, clk_work);
+
+	serial8250_update_uartclk(&info->uport->port, clk_get_rate(info->clk));
+}
+
 static int of_platform_serial_clk_notifier_cb(struct notifier_block *nb, unsigned long event,
 					      void *data)
 {
 	struct of_serial_info *info = clk_nb_to_info(nb);
-	struct clk_notifier_data *ndata = data;
 
 	if (event == POST_RATE_CHANGE) {
-		serial8250_update_uartclk(&info->uport->port, ndata->new_rate);
+		/* Console setup can change clocks while a tty mutex is held. */
+		queue_work(system_freezable_wq, &info->clk_work);
 		return NOTIFY_OK;
 	}
 
@@ -312,6 +321,7 @@ static int of_platform_serial_probe(struct platform_device *ofdev)
 	platform_set_drvdata(ofdev, info);
 
 	if (info->clk) {
+		INIT_WORK(&info->clk_work, of_serial_clk_work);
 		info->clk_notifier.notifier_call = of_platform_serial_clk_notifier_cb;
 		ret = clk_notifier_register(info->clk, &info->clk_notifier);
 		if (ret) {
@@ -338,8 +348,10 @@ static void of_platform_serial_remove(struct platform_device *ofdev)
 {
 	struct of_serial_info *info = platform_get_drvdata(ofdev);
 
-	if (info->clk)
+	if (info->clk) {
 		clk_notifier_unregister(info->clk, &info->clk_notifier);
+		cancel_work_sync(&info->clk_work);
+	}
 
 	serial8250_unregister_port(info->uport);
 
@@ -377,6 +389,10 @@ static int of_serial_resume(struct device *dev)
 		clk_prepare_enable(info->bus_clk);
 		clk_prepare_enable(info->clk);
 	}
+
+	/* Notifier work is frozen and a wakeup port may still be live. */
+	if (info->clk)
+		serial8250_update_uartclk(port, clk_get_rate(info->clk));
 
 	serial8250_resume_port(port8250);
 
