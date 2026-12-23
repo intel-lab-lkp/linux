@@ -284,23 +284,21 @@ static int cix_ipbloq_hda_probe(struct platform_device *pdev)
 	err = pm_runtime_resume_and_get(hda->dev);
 	if (err < 0) {
 		dev_err(hda->dev, "runtime resume and get failed, err = %d\n", err);
-		goto out_free_device;
+		goto out_free_card;
 	}
 
 	err = cix_ipbloq_hda_init(hda, chip, pdev);
 	if (err < 0)
-		goto out_free_device;
+		goto out_free_card;
 
 	err = cix_ipbloq_hda_probe_codec(hda);
 	if (err < 0)
-		goto out_free_device;
+		goto out_free_card;
 
 	pm_runtime_put(hda->dev);
 
 	return 0;
 
-out_free_device:
-	snd_device_free(card, chip);
 out_free_card:
 	snd_card_free(card);
 
@@ -310,9 +308,7 @@ out_free_card:
 static void cix_ipbloq_hda_remove(struct platform_device *pdev)
 {
 	struct snd_card *card = dev_get_drvdata(&pdev->dev);
-	struct azx *chip = card->private_data;
 
-	snd_device_free(card, chip);
 	snd_card_free(card);
 
 	pm_runtime_disable(&pdev->dev);
