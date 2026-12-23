@@ -1724,6 +1724,13 @@ out_complete:
 	complete(&battmgr->ack);
 }
 
+static bool qcom_battmgr_is_response(const void *data, size_t len, void *priv)
+{
+	const struct pmic_glink_hdr *hdr = data;
+
+	return le32_to_cpu(hdr->opcode) == BATTMGR_REQUEST_NOTIFICATION;
+}
+
 static void qcom_battmgr_callback(const void *data, size_t len, void *priv)
 {
 	const struct pmic_glink_hdr *hdr = data;
@@ -1899,6 +1906,7 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 	if (ret)
 		return ret;
 
+	pmic_glink_client_set_response_filter(battmgr->client, qcom_battmgr_is_response);
 	pmic_glink_client_register(battmgr->client);
 
 	return 0;

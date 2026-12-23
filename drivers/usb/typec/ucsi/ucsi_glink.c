@@ -3,6 +3,7 @@
  * Copyright (c) 2019-2020, The Linux Foundation. All rights reserved.
  * Copyright (c) 2023, Linaro Ltd
  */
+#include <linux/atomic.h>
 #include <linux/auxiliary_bus.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
@@ -78,6 +79,7 @@ struct pmic_glink_ucsi {
 	bool ucsi_registered;
 	bool pd_running;
 	bool pd_restarted;
+	atomic_t sync_pending;
 
 	u8 read_buf[UCSI_BUF_V2_SIZE];
 };
@@ -182,6 +184,21 @@ static int pmic_glink_ucsi_locked_write(struct pmic_glink_ucsi *ucsi, unsigned i
 	return 0;
 }
 
+static int pmic_glink_ucsi_sync_control(struct ucsi *__ucsi, u64 command,
+					u32 *cci, void *data, size_t size,
+					void *msg_out, size_t msg_out_size)
+{
+	struct pmic_glink_ucsi *ucsi = ucsi_get_drvdata(__ucsi);
+	int ret;
+
+	atomic_inc(&ucsi->sync_pending);
+	ret = ucsi_sync_control_common(__ucsi, command, cci, data, size,
+				       msg_out, msg_out_size);
+	atomic_dec(&ucsi->sync_pending);
+
+	return ret;
+}
+
 static int pmic_glink_ucsi_async_control(struct ucsi *__ucsi, u64 command)
 {
 	struct pmic_glink_ucsi *ucsi = ucsi_get_drvdata(__ucsi);
@@ -233,7 +250,7 @@ static const struct ucsi_operations pmic_glink_ucsi_ops = {
 	.read_cci = pmic_glink_ucsi_read_cci,
 	.poll_cci = pmic_glink_ucsi_read_cci,
 	.read_message_in = pmic_glink_ucsi_read_message_in,
-	.sync_control = ucsi_sync_control_common,
+	.sync_control = pmic_glink_ucsi_sync_control,
 	.async_control = pmic_glink_ucsi_async_control,
 	.update_connector = pmic_glink_ucsi_update_connector,
 	.connector_status = pmic_glink_ucsi_connector_status,
@@ -342,6 +359,15 @@ static void pmic_glink_ucsi_register(struct work_struct *work)
 		else
 			ucsi->ucsi_registered = true;
 	}
+}
+
+static bool pmic_glink_ucsi_is_response(const void *data, size_t len, void *priv)
+{
+	struct pmic_glink_ucsi *ucsi = priv;
+	const struct pmic_glink_hdr *hdr = data;
+
+	return le32_to_cpu(hdr->opcode) == UC_UCSI_USBC_NOTIFY_IND &&
+	       atomic_read(&ucsi->sync_pending) > 0;
 }
 
 static void pmic_glink_ucsi_callback(const void *data, size_t len, void *priv)
@@ -479,6 +505,7 @@ static int pmic_glink_ucsi_probe(struct auxiliary_device *adev,
 	if (IS_ERR(ucsi->client))
 		return PTR_ERR(ucsi->client);
 
+	pmic_glink_client_set_response_filter(ucsi->client, pmic_glink_ucsi_is_response);
 	pmic_glink_client_register(ucsi->client);
 
 	return 0;
