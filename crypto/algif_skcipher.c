@@ -86,6 +86,9 @@ static int algif_skcipher_export(struct sock *sk, struct skcipher_request *req)
 	tfm = pask->private;
 
 	statesize = crypto_skcipher_statesize(tfm);
+	if (!statesize)
+		return -EOPNOTSUPP;
+
 	ctx->state = sock_kmalloc(sk, statesize, GFP_ATOMIC);
 	if (!ctx->state)
 		return -ENOMEM;
@@ -147,6 +150,12 @@ static int _skcipher_recvmsg(struct socket *sock, struct msghdr *msg,
 		}
 
 		cflags |= CRYPTO_SKCIPHER_REQ_NOTFINAL;
+	}
+
+	if ((cflags & CRYPTO_SKCIPHER_REQ_NOTFINAL) &&
+	    !crypto_skcipher_statesize(tfm)) {
+		err = -EOPNOTSUPP;
+		goto free;
 	}
 
 	/*
