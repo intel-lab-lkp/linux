@@ -290,6 +290,9 @@ static inline int ntfs_ffs(int x)
 /* From fs/ntfs/aops.c */
 struct folio *ntfs_read_metadata_folio(struct address_space *mapping,
 				       pgoff_t index);
+struct folio *ntfs_read_device_folio(struct super_block *sb,
+				     struct address_space *mapping,
+				     pgoff_t index);
 
 /* From fs/ntfs/bdev-io.c */
 int ntfs_bdev_read(struct block_device *bdev, char *data, loff_t start, size_t size);

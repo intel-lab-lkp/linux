@@ -305,21 +305,13 @@ static int ntfs_swap_activate(struct swap_info_struct *sis,
 			ntfs_read_iomap_next);
 }
 
-/**
- * ntfs_read_metadata_folio - read a metadata folio, ignoring fatal signals
- * @mapping:	address space of the metadata inode or block device
- * @index:	page cache index to read
- *
- * Like read_mapping_folio(), but the wait for the read cannot be interrupted,
- * so a fatal signal cannot fail a metadata read in the middle of an update.
- * The caller must not hold the lock of the folio at @index.
- *
- * Return: the uptodate folio with a reference held, or an ERR_PTR().
- */
-struct folio *ntfs_read_metadata_folio(struct address_space *mapping,
-				       pgoff_t index)
+static struct folio *__ntfs_read_metadata_folio(struct address_space *mapping,
+						pgoff_t index,
+						struct ntfs_volume *vol)
 {
 	struct folio *folio;
+	int retry = 0;
+	u64 seq;
 	int err;
 
 	folio = filemap_get_folio(mapping, index);
@@ -329,13 +321,14 @@ struct folio *ntfs_read_metadata_folio(struct address_space *mapping,
 		folio_put(folio);
 	}
 repeat:
+	seq = atomic64_read(&vol->cluster_release_seq);
 	folio = __filemap_get_folio(mapping, index, FGP_LOCK | FGP_CREAT,
 				    mapping_gfp_mask(mapping));
 	if (IS_ERR(folio))
 		return folio;
 	/* $MFT updates clear uptodate under the folio lock, so check it locked. */
 	if (folio_test_uptodate(folio))
-		goto unlock;
+		goto stale_check;
 
 	/* ->read_folio() unlocks the folio when the read completes. */
 	err = mapping->a_ops->read_folio(NULL, folio);
@@ -357,11 +350,59 @@ repeat:
 		folio_put(folio);
 		return ERR_PTR(-EIO);
 	}
-unlock:
+stale_check:
+	/* The clusters behind this read may have been released meanwhile. */
+	if (atomic64_read(&vol->cluster_release_seq) != seq) {
+		folio_unlock(folio);
+		folio_put(folio);
+		if (++retry > 8)
+			return ERR_PTR(-EAGAIN);
+		invalidate_mapping_pages(mapping, index, index);
+		cond_resched();
+		goto repeat;
+	}
 	folio_unlock(folio);
 out:
 	folio_mark_accessed(folio);
 	return folio;
+}
+
+/**
+ * ntfs_read_metadata_folio - read a metadata folio, ignoring fatal signals
+ * @mapping:	address space of the metadata inode
+ * @index:	page cache index to read
+ *
+ * Like read_mapping_folio(), but the wait for the read cannot be interrupted,
+ * so a fatal signal cannot fail a metadata read in the middle of an update.
+ * The caller must not hold the lock of the folio at @index.  A folio whose
+ * read crossed a cluster release is dropped and read again, because the
+ * clusters it came from may belong to someone else by then.
+ *
+ * Return: the uptodate folio with a reference held, or an ERR_PTR().
+ */
+struct folio *ntfs_read_metadata_folio(struct address_space *mapping,
+				       pgoff_t index)
+{
+	return __ntfs_read_metadata_folio(mapping, index,
+					  NTFS_I(mapping->host)->vol);
+}
+
+/**
+ * ntfs_read_device_folio - read a metadata folio of the block device
+ * @sb:		pointer to the ntfs super block
+ * @mapping:	address space of the block device
+ * @index:	page cache index to read
+ *
+ * The block device mapping has no ntfs_inode of its own, so it takes the
+ * release count from @sb instead of from the owner of @mapping.
+ *
+ * Return: the uptodate folio with a reference held, or an ERR_PTR().
+ */
+struct folio *ntfs_read_device_folio(struct super_block *sb,
+				     struct address_space *mapping,
+				     pgoff_t index)
+{
+	return __ntfs_read_metadata_folio(mapping, index, NTFS_SB(sb));
 }
 
 const struct address_space_operations ntfs_aops = {
