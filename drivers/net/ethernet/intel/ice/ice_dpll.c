@@ -4627,8 +4627,11 @@ ice_dpll_init_dpll(struct ice_pf *pf, struct ice_dpll *d, bool cgu,
 
 		if (type == DPLL_TYPE_PPS && ice_dpll_is_pps_phase_monitor(pf))
 			ops =  &ice_dpll_pom_ops;
-		if (cgu)
+		if (cgu) {
+			/* keep a valid status if the first read from FW fails */
+			d->dpll_state = DPLL_LOCK_STATUS_UNLOCKED;
 			ice_dpll_update_state(pf, d, true);
+		}
 		ret = dpll_device_register(d->dpll, type, ops, d);
 		if (ret) {
 			dpll_device_put(d->dpll, &d->tracker);
