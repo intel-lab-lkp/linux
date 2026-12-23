@@ -353,6 +353,9 @@ currently implemented by the driver.
 Temperatures are measured in degrees Celsius. An alarm is triggered once
 when the Overtemperature Shutdown limit is crossed. On the IT8696E, negative
 values do not work for temp5_max, and temp5 and temp6 have no minimum limits.
+On this chip, an alarm is also triggered if temp1, temp2, temp3, or temp4 is
+below its minimum limit. The driver changes the default of these limits to
+-128 C, which effectively disables them.
 
 Fan rotation speeds are reported in RPM (rotations per minute). An alarm is
 triggered if the rotation speed has dropped below a programmable limit. When
