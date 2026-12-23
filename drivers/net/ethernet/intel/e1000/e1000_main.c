@@ -2832,7 +2832,7 @@ static int e1000_tx_map(struct e1000_adapter *adapter,
 			struct e1000_tx_ring *tx_ring,
 			struct sk_buff *skb, unsigned int first,
 			unsigned int max_per_txd, unsigned int nr_frags,
-			unsigned int mss)
+			unsigned int mss, u8 hdr_len)
 {
 	struct e1000_hw *hw = &adapter->hw;
 	struct pci_dev *pdev = adapter->pdev;
@@ -2948,8 +2948,8 @@ static int e1000_tx_map(struct e1000_adapter *adapter,
 	}
 
 	segs = skb_shinfo(skb)->gso_segs ?: 1;
-	/* multiply data chunks by size of headers */
-	bytecount = ((segs - 1) * skb_headlen(skb)) + skb->len;
+	/* TSO repeats only the headers. The linear head can include data. */
+	bytecount = skb->len + (segs - 1) * hdr_len;
 
 	tx_ring->buffer_info[i].skb = skb;
 	tx_ring->buffer_info[i].segs = segs;
@@ -3115,6 +3115,7 @@ static netdev_tx_t e1000_xmit_frame(struct sk_buff *skb,
 	unsigned int len = skb_headlen(skb);
 	unsigned int nr_frags;
 	unsigned int mss;
+	u8 hdr_len = 0;
 	int count = 0;
 	int tso;
 	unsigned int f;
@@ -3143,7 +3144,6 @@ static netdev_tx_t e1000_xmit_frame(struct sk_buff *skb,
 	 * drops.
 	 */
 	if (mss) {
-		u8 hdr_len;
 		max_per_txd = min(mss << 2, max_per_txd);
 		max_txd_pwr = fls(max_per_txd) - 1;
 
@@ -3250,7 +3250,7 @@ static netdev_tx_t e1000_xmit_frame(struct sk_buff *skb,
 		tx_flags |= E1000_TX_FLAGS_NO_FCS;
 
 	count = e1000_tx_map(adapter, tx_ring, skb, first, max_per_txd,
-			     nr_frags, mss);
+			     nr_frags, mss, hdr_len);
 
 	if (count) {
 		/* The descriptors needed is higher than other Intel drivers
