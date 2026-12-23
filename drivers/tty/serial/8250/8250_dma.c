@@ -11,17 +11,16 @@
 
 #include "8250.h"
 
-static void __dma_tx_complete(void *param)
+static void serial8250_tx_dma_callback(void *param)
 {
 	struct uart_8250_port	*p = param;
 	struct uart_8250_dma	*dma = p->dma;
 	struct tty_port		*tport = &p->port.state->port;
-	unsigned long	flags;
 
 	dma_sync_single_for_cpu(dmaengine_get_dma_device(dma->txchan), dma->tx_addr,
 				UART_XMIT_SIZE, DMA_TO_DEVICE);
 
-	uart_port_lock_irqsave(&p->port, &flags);
+	guard(uart_port_lock_irqsave)(&p->port);
 
 	dma->tx_running = 0;
 
@@ -30,10 +29,53 @@ static void __dma_tx_complete(void *param)
 	if (kfifo_len(&tport->xmit_fifo) < WAKEUP_CHARS)
 		uart_write_wakeup(&p->port);
 
-	serial8250_tx_dma_restart(p, true);
-
-	uart_port_unlock_irqrestore(&p->port, flags);
+	serial8250_tx_dma_restart(p, dma->tx_dma == serial8250_tx_dma);
 }
+
+int serial8250_tx_dma_submit(struct uart_8250_port *p, struct scatterlist *sgl,
+			      unsigned int nents, unsigned int count)
+{
+	struct tty_port *tport = &p->port.state->port;
+	struct uart_8250_dma *dma = p->dma;
+	struct device *dev = dmaengine_get_dma_device(dma->txchan);
+	struct dma_async_tx_descriptor *desc;
+	struct scatterlist *sg;
+	unsigned int i;
+	int ret;
+
+	lockdep_assert_held_once(&p->port.lock);
+	sg_init_table(sgl, nents);
+	nents = kfifo_dma_out_prepare_mapped(&tport->xmit_fifo, sgl, nents, count, dma->tx_addr);
+	if (!nents)
+		return -EINVAL;
+
+	desc = dmaengine_prep_slave_sg(dma->txchan, sgl, nents, DMA_MEM_TO_DEV,
+				       DMA_PREP_INTERRUPT | DMA_CTRL_ACK);
+	if (!desc)
+		return -EBUSY;
+
+	dma->tx_size = 0;
+	for_each_sg(sgl, sg, nents, i)
+		dma->tx_size += sg_dma_len(sg);
+
+	/* A provider can start reading the FIFO as soon as we submit. */
+	dma_sync_single_for_device(dev, dma->tx_addr, UART_XMIT_SIZE, DMA_TO_DEVICE);
+	serial8250_do_prepare_tx_dma(p);
+
+	dma->tx_running = 1;
+	dmaengine_desc_set_callback(desc, serial8250_tx_dma_callback, NULL, p);
+	dma->tx_cookie = dmaengine_submit(desc);
+	ret = dma_submit_error(dma->tx_cookie);
+	if (ret) {
+		dma_sync_single_for_cpu(dev, dma->tx_addr, UART_XMIT_SIZE, DMA_TO_DEVICE);
+		dma->tx_running = 0;
+		return ret;
+	}
+
+	dma_async_issue_pending(dma->txchan);
+	return 0;
+}
+EXPORT_SYMBOL_GPL(serial8250_tx_dma_submit);
 
 /*
  * Some controllers (notably classic DW DMA) can invoke the callback
@@ -109,12 +151,9 @@ int serial8250_tx_dma(struct uart_8250_port *p)
 {
 	struct uart_8250_dma		*dma = p->dma;
 	struct tty_port			*tport = &p->port.state->port;
-	struct dma_async_tx_descriptor	*desc;
 	struct uart_port		*up = &p->port;
-	struct scatterlist		*sg;
 	struct scatterlist		sgl[2];
 	unsigned int			nents;
-	int i;
 	int ret;
 
 	if (dma->shutting_down)
@@ -137,32 +176,9 @@ int serial8250_tx_dma(struct uart_8250_port *p)
 
 	/* The RZ/N1 UART signals the end of one DMA block at a time. */
 	nents = dma->txconf.device_fc ? 1 : ARRAY_SIZE(sgl);
-	sg_init_table(sgl, nents);
-	ret = kfifo_dma_out_prepare_mapped(&tport->xmit_fifo, sgl, nents,
-					   UART_XMIT_SIZE, dma->tx_addr);
-
-	dma->tx_size = 0;
-
-	for_each_sg(sgl, sg, ret, i)
-		dma->tx_size += sg_dma_len(sg);
-
-	desc = dmaengine_prep_slave_sg(dma->txchan, sgl, ret,
-				       DMA_MEM_TO_DEV,
-				       DMA_PREP_INTERRUPT | DMA_CTRL_ACK);
-	if (!desc) {
-		ret = -EBUSY;
+	ret = serial8250_tx_dma_submit(p, sgl, nents, UART_XMIT_SIZE);
+	if (ret)
 		goto err;
-	}
-
-	dma->tx_running = 1;
-	dmaengine_desc_set_callback(desc, __dma_tx_complete, NULL, p);
-
-	dma_sync_single_for_device(dmaengine_get_dma_device(dma->txchan), dma->tx_addr,
-				   UART_XMIT_SIZE, DMA_TO_DEVICE);
-	serial8250_do_prepare_tx_dma(p);
-
-	dma->tx_cookie = dmaengine_submit(desc);
-	dma_async_issue_pending(dma->txchan);
 	serial8250_clear_THRI(p);
 	dma->tx_err = 0;
 
@@ -181,7 +197,7 @@ void serial8250_tx_dma_flush(struct uart_8250_port *p)
 
 	/*
 	 * kfifo_reset() has been called by the serial core, avoid
-	 * advancing and underflowing in __dma_tx_complete().
+	 * advancing and underflowing in serial8250_tx_dma_callback().
 	 */
 	dma->tx_size = 0;
 
