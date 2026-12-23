@@ -1374,7 +1374,9 @@ static int __rproc_attach(struct rproc *rproc)
 	if (ret) {
 		dev_err(dev, "failed to probe subdevices for %s: %d\n",
 			rproc->name, ret);
-		goto stop_rproc;
+		if (rproc->ops->stop)
+			goto stop_rproc;
+		goto unprepare_subdevices;
 	}
 
 	rproc->state = RPROC_ATTACHED;
