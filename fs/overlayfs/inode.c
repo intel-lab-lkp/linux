@@ -295,7 +295,7 @@ int ovl_getattr(const struct mnt_idmap *idmap, const struct path *path,
 	 * other utilities.
 	 */
 	if (is_dir && OVL_TYPE_MERGE(type))
-		stat->nlink = 1;
+		stat->nlink = inode->i_nlink ? 1 : 0;
 
 	/*
 	 * Return the overlay inode nlinks for indexed upper inodes.
