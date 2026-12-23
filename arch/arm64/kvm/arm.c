@@ -2522,10 +2522,29 @@ static void cpu_set_hyp_vector(void)
 		kvm_call_hyp_nvhe(__pkvm_cpu_set_vector, data->slot);
 }
 
+/* PACGA remains executable even when the address-key enables are clear. */
+static bool pvm_has_generic_auth(void)
+{
+	u64 isar1 = read_cpuid(ID_AA64ISAR1_EL1);
+	u64 isar2 = read_cpuid(ID_AA64ISAR2_EL1);
+
+	/* Check hardware even when the host kernel has PAuth disabled. */
+	return SYS_FIELD_GET(ID_AA64ISAR1_EL1, GPA, isar1) ||
+	       SYS_FIELD_GET(ID_AA64ISAR1_EL1, GPI, isar1) ||
+	       SYS_FIELD_GET(ID_AA64ISAR2_EL1, GPA3, isar2);
+}
+
 static void cpu_hyp_init_context(void)
 {
 	kvm_init_host_cpu_context(host_data_ptr(host_ctxt));
 	kvm_init_host_debug_data();
+
+	if (is_pvm_mode()) {
+		if (pvm_has_generic_auth())
+			host_data_set_flag(PVM_GENERIC_AUTH);
+		else
+			host_data_clear_flag(PVM_GENERIC_AUTH);
+	}
 
 	if (!is_kernel_in_hyp_mode() && !is_pvm_mode())
 		cpu_init_hyp_mode();
