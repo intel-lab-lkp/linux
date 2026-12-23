@@ -9,10 +9,20 @@
 
 #include <linux/types.h>
 
+#include <asm/pgtable-hwdef.h>
+
 struct kvm_vcpu;
 u64 kvm_rv_timer_get_reg(struct kvm_vcpu *vcpu, u64 regid);
 bool kvm_pvm_vgic_cpuif_access(struct kvm_vcpu *vcpu, u32 sysreg,
 			       bool is_write, u64 *val);
+
+#define PVM_SHADOW_S1_VA_BITS 48
+#define PVM_GKERNEL_VA_BITS 39
+#define PVM_SHADOW_S1_T0SZ (64 - PVM_GKERNEL_VA_BITS)
+#define PVM_PGTABLE_LEVELS(va) ARM64_HW_PGTABLE_LEVELS(va)
+#define PVM_SHADOW_S1_ADDR_MASK (BIT_ULL(PVM_SHADOW_S1_VA_BITS) - 1)
+#define PVM_SHADOW_S1_KERNEL_BASE \
+	(BIT_ULL(PVM_SHADOW_S1_VA_BITS) - BIT_ULL(PVM_GKERNEL_VA_BITS))
 
 bool kvm_pvm_vgic_vcpu_pending_irq(struct kvm_vcpu *vcpu);
 void kvm_pvm_vgic_flush_hwstate(struct kvm_vcpu *vcpu);
