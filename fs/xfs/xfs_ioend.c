@@ -288,7 +288,7 @@ xfs_end_io(
 			io_list))) {
 		list_del_init(&ioend->io_list);
 		iomap_ioend_try_merge(ioend, &tmp);
-		if (xfs_is_zoned_inode(ip))
+		if (ioend->io_private)
 			xfs_end_ioend_write_zoned(ioend);
 		else
 			xfs_end_ioend_write(ioend);

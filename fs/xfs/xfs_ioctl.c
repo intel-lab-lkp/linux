@@ -563,6 +563,16 @@ xfs_ioctl_setattr_xflags(
 			return -EINVAL;
 
 		/*
+		 * Zoned writes drop their delalloc extents on submission,
+		 * before the written extent is recorded on completion, so
+		 * xfs_inode_has_filedata() can be false while the write is
+		 * in flight.  The cached open zone keeps the inode tied to
+		 * the zoned device while I/O is outstanding.
+		 */
+		if (xfs_has_zoned(mp) && READ_ONCE(VFS_I(ip)->i_private))
+			return -EINVAL;
+
+		/*
 		 * If S_DAX is enabled on this file, we can only switch the
 		 * device if both support fsdax, and the zoned code does not.
 		 * We can't update S_DAX because there might be other threads
