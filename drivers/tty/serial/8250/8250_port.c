@@ -624,6 +624,9 @@ int serial8250_em485_config(struct uart_port *port, struct ktermios *termios,
 {
 	struct uart_8250_port *up = up_to_u8250p(port);
 
+	if (up->rpm_suspended)
+		return -EIO;
+
 	/*
 	 * Both serial8250_em485_init() and serial8250_em485_destroy()
 	 * are idempotent.
@@ -654,8 +657,9 @@ static void serial8250_rpm_get_tx(struct uart_8250_port *p)
 	if (!(p->capabilities & UART_CAP_RPM) || p->rpm_tx_active)
 		return;
 
+	/* OMAP publishes register availability under this same lock. */
+	pm_runtime_get_noresume(p->port.dev);
 	p->rpm_tx_active = 1;
-	pm_runtime_get_sync(p->port.dev);
 }
 
 static void serial8250_rpm_put_tx(struct uart_8250_port *p)
@@ -1282,9 +1286,6 @@ static void serial8250_stop_rx(struct uart_port *port)
 
 	/* Port locked to synchronize UART_IER access against the console. */
 	lockdep_assert_held_once(&port->lock);
-
-	guard(serial8250_rpm)(up);
-
 	up->rx_stopped = true;
 	serial8250_mask_rx(up);
 }
@@ -1462,6 +1463,7 @@ static void serial8250_quiesce_tx(struct uart_8250_port *up)
 	lockdep_assert_held_once(&up->port.lock);
 
 	up->tx_shutdown = true;
+	up->rpm_tx_pending = false;
 	/* Mask level-triggered THRE interrupts while TX is blocked. */
 	serial8250_clear_THRI(up);
 	if (up->dma)
@@ -1472,7 +1474,15 @@ static void serial8250_stop_tx(struct uart_port *port)
 {
 	struct uart_8250_port *up = up_to_u8250p(port);
 
-	guard(serial8250_rpm)(up);
+	/* Runtime resume takes the port lock. Never wait for it here. */
+	if (up->rpm_suspended) {
+		up->ier &= ~UART_IER_THRI;
+		if (READ_ONCE(port->suspended))
+			serial8250_quiesce_tx(up);
+		else if (!port->x_char)
+			up->rpm_tx_pending = false;
+		return;
+	}
 	/* Suspend drops the port lock to drain TX before calling shutdown. */
 	if (READ_ONCE(port->suspended))
 		serial8250_quiesce_tx(up);
@@ -1588,6 +1598,11 @@ static void serial8250_start_tx(struct uart_port *port)
 	    (!port->x_char && kfifo_is_empty(&port->state->port.xmit_fifo)))
 		return;
 
+	if (up->rpm_suspended) {
+		up->rpm_tx_pending = true;
+		pm_request_resume(port->dev);
+		return;
+	}
 	serial8250_rpm_get_tx(up);
 
 	if (em485) {
@@ -1622,7 +1637,8 @@ static void serial8250_disable_ms(struct uart_port *port)
 	mctrl_gpio_disable_ms_no_sync(up->gpios);
 
 	up->ier &= ~UART_IER_MSI;
-	serial_port_out(port, UART_IER, up->ier);
+	if (!up->rpm_suspended)
+		serial_port_out(port, UART_IER, up->ier);
 }
 
 static void serial8250_enable_ms(struct uart_port *port)
@@ -1640,8 +1656,10 @@ static void serial8250_enable_ms(struct uart_port *port)
 
 	up->ier |= UART_IER_MSI;
 
-	guard(serial8250_rpm)(up);
-	serial_port_out(port, UART_IER, up->ier);
+	if (up->rpm_suspended)
+		pm_request_resume(port->dev);
+	else
+		serial_port_out(port, UART_IER, up->ier);
 }
 
 void serial8250_read_char(struct uart_8250_port *up, u16 lsr)
@@ -1976,6 +1994,8 @@ static unsigned int serial8250_tx_empty(struct uart_port *port)
 	guard(serial8250_rpm)(up);
 	guard(uart_port_lock_irqsave)(port);
 
+	if (up->rpm_suspended)
+		return TIOCSER_TEMT;
 	if (!serial8250_tx_dma_running(up) && uart_lsr_tx_empty(serial_lsr_in(up)))
 		return TIOCSER_TEMT;
 
@@ -1988,8 +2008,14 @@ unsigned int serial8250_do_get_mctrl(struct uart_port *port)
 	unsigned int status;
 	unsigned int val;
 
-	scoped_guard(serial8250_rpm, up)
+	if (up->rpm_suspended) {
+		status = up->msr_saved_flags;
+	} else if (port->flags & UPF_RPM_MCTRL) {
 		status = serial8250_modem_status(up);
+	} else {
+		guard(serial8250_rpm)(up);
+		status = serial8250_modem_status(up);
+	}
 
 	val = serial8250_MSR_to_TIOCM(status);
 	if (up->gpios)
@@ -2041,7 +2067,8 @@ void serial8250_do_break_ctl(struct uart_port *port, int break_state)
 		up->lcr |= UART_LCR_SBC;
 	else
 		up->lcr &= ~UART_LCR_SBC;
-	serial_port_out(port, UART_LCR, up->lcr);
+	if (!up->rpm_suspended)
+		serial_port_out(port, UART_LCR, up->lcr);
 }
 EXPORT_SYMBOL_GPL(serial8250_do_break_ctl);
 

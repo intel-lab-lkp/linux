@@ -856,8 +856,9 @@ static void serial_8250_overrun_backoff_work(struct work_struct *work)
 	if ((up->port.flags & UPF_DEAD) || !up->port.state || serial8250_rx_blocked(up))
 		return;
 	up->ier |= UART_IER_RLSI | UART_IER_RDI;
+	/* OMAP also replays the shadow on a subsequent successful resume. */
 	err = PM_RUNTIME_ACQUIRE_ERR(&pm);
-	if (err == -EAGAIN || err == -EBUSY || err == -EACCES) {
+	if (!up->rpm_suspended && (err == -EAGAIN || err == -EBUSY || err == -EACCES)) {
 		/* A failed parent resume can keep returning -EBUSY. */
 		unsigned int delay = up->overrun_retry_ms ?: 100;
 
@@ -866,7 +867,7 @@ static void serial_8250_overrun_backoff_work(struct work_struct *work)
 		return;
 	}
 	up->overrun_retry_ms = 0;
-	if (err)
+	if (err || up->rpm_suspended)
 		return;
 	serial_out(up, UART_IER, up->ier);
 }
@@ -894,6 +895,8 @@ static void serial8250_reset_slot(struct uart_8250_port *uart)
 	uart->tx_shutdown = false;
 	uart->rx_throttled = false;
 	uart->rx_stopped = true;
+	uart->rpm_suspended = false;
+	uart->rpm_tx_pending = false;
 	uart->port.console_pm_off = false;
 	uart->port.serial_in = NULL;
 	uart->port.serial_out = NULL;
@@ -963,6 +966,8 @@ static int __serial8250_register_8250_port(struct uart_8250_port *uart,
 	uart->tx_shutdown	= false;
 	uart->console_suspending = false;
 	uart->port.throttle	= up->port.throttle;
+	uart->rpm_suspended	= false;
+	uart->rpm_tx_pending	= false;
 	uart->rx_throttled	= false;
 	uart->rx_stopped	= true;
 	uart->port.unthrottle	= up->port.unthrottle;

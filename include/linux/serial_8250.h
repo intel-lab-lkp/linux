@@ -133,6 +133,8 @@ struct uart_8250_port {
 	unsigned char		mcr;
 	unsigned char		cur_iotype;	/* Running I/O type */
 	unsigned int		rpm_tx_active;
+	bool			rpm_tx_pending;
+	bool			rpm_suspended;	/* register access fenced under port lock */
 	bool			tx_shutdown;	/* TX stopped across shutdown */
 	bool			rx_throttled;	/* Keep RX off on RS-485 turnaround */
 	bool			rx_stopped;	/* Preserve an explicit stop_rx() request */

@@ -239,7 +239,9 @@ static inline void serial8250_mask_rx(struct uart_8250_port *up)
 	lockdep_assert_held_once(&up->port.lock);
 
 	up->ier &= ~(UART_IER_RLSI | UART_IER_RDI);
-	serial_out(up, UART_IER, up->ier);
+	/* OMAP restores the shadow under this lock before allowing access. */
+	if (!up->rpm_suspended)
+		serial_out(up, UART_IER, up->ier);
 }
 
 static inline u32 serial_dl_read(struct uart_8250_port *up)
