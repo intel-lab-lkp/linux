@@ -992,8 +992,10 @@ static netdev_tx_t f81604_start_xmit(struct sk_buff *skb,
 
 	can_put_echo_skb(skb, netdev, 0, 0);
 
+	usb_anchor_urb(write_urb, &priv->urbs_anchor);
 	ret = usb_submit_urb(write_urb, GFP_ATOMIC);
 	if (ret) {
+		usb_unanchor_urb(write_urb);
 		netdev_err(netdev, "%s: failed to resubmit tx bulk urb: %pe\n",
 			   __func__, ERR_PTR(ret));
 
