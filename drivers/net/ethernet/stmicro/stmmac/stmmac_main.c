@@ -3372,18 +3372,24 @@ static int stmmac_init_dma_engine(struct stmmac_priv *priv)
 	return ret;
 }
 
+static struct napi_struct *stmmac_tx_napi(struct stmmac_priv *priv,
+					  struct stmmac_tx_queue *tx_q)
+{
+	struct stmmac_channel *ch = &priv->channel[tx_q->queue_index];
+
+	return tx_q->xsk_pool ? &ch->rxtx_napi : &ch->tx_napi;
+}
+
 static void stmmac_tx_timer_arm(struct stmmac_priv *priv, u32 queue)
 {
 	struct stmmac_tx_queue *tx_q = &priv->dma_conf.tx_queue[queue];
 	u32 tx_coal_timer = priv->tx_coal_timer[queue];
-	struct stmmac_channel *ch;
 	struct napi_struct *napi;
 
 	if (!tx_coal_timer)
 		return;
 
-	ch = &priv->channel[queue];
-	napi = tx_q->xsk_pool ? &ch->rxtx_napi : &ch->tx_napi;
+	napi = stmmac_tx_napi(priv, tx_q);
 
 	/* Arm timer only if napi is not already scheduled.
 	 * Try to cancel any timer if napi is scheduled, timer will be armed
@@ -4707,7 +4713,9 @@ static netdev_tx_t stmmac_tso_xmit(struct sk_buff *skb, struct net_device *dev)
 		set_ic = true;
 	else if (!tx_coal)
 		set_ic = false;
-	else if (!netdev_xmit_more())
+	else if (!netdev_xmit_more() &&
+		 (!hrtimer_active(&tx_q->txtimer) ||
+		  napi_is_scheduled(stmmac_tx_napi(priv, tx_q))))
 		set_ic = true;
 	else if (tx_packets > tx_coal)
 		set_ic = true;
@@ -5014,7 +5022,9 @@ static netdev_tx_t stmmac_xmit(struct sk_buff *skb, struct net_device *dev)
 		set_ic = true;
 	else if (!tx_coal)
 		set_ic = false;
-	else if (!netdev_xmit_more())
+	else if (!netdev_xmit_more() &&
+		 (!hrtimer_active(&tx_q->txtimer) ||
+		  napi_is_scheduled(stmmac_tx_napi(priv, tx_q))))
 		set_ic = true;
 	else if (tx_packets > tx_coal)
 		set_ic = true;
