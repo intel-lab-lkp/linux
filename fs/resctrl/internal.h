@@ -353,6 +353,10 @@ extern enum resctrl_event_id mba_mbps_default_event;
 
 void rdt_last_cmd_clear(void);
 
+#ifdef CONFIG_RESCTRL_FS_KUNIT_TEST
+void rdt_last_cmd_init(void);
+#endif
+
 void rdt_last_cmd_puts(const char *s);
 
 __printf(1, 2)

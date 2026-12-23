@@ -37,3 +37,15 @@ config RESCTRL_RMID_DEPENDS_ON_CLOSID
 	  Enabled by the architecture when the RMID values depend on the CLOSID.
 	  This causes the CLOSID allocator to search for CLOSID with clean
 	  RMID.
+
+config RESCTRL_FS_KUNIT_TEST
+	bool "KUnit tests for resctrl named policies" if !KUNIT_ALL_TESTS
+	depends on KUNIT=y
+	depends on RESCTRL_FS
+	default KUNIT_ALL_TESTS
+	help
+	  Tests generic named allocation policies, composition, parser
+	  validation, group bindings and backend error propagation using
+	  a mock policy backend. This does not add a filesystem ABI.
+
+	  If unsure, say N.

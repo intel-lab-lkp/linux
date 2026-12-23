@@ -970,3 +970,7 @@ void resctrl_policy_teardown(void)
 	WRITE_ONCE(policies_dir, NULL);
 	WRITE_ONCE(policy_ops, NULL);
 }
+
+#ifdef CONFIG_RESCTRL_FS_KUNIT_TEST
+#include "policy_test.c"
+#endif

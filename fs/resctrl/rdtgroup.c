@@ -109,6 +109,15 @@ void rdt_last_cmd_printf(const char *fmt, ...)
 	va_end(ap);
 }
 
+#ifdef CONFIG_RESCTRL_FS_KUNIT_TEST
+void rdt_last_cmd_init(void)
+{
+	lockdep_assert_held(&rdtgroup_mutex);
+	seq_buf_init(&last_cmd_status, last_cmd_status_buf,
+		     sizeof(last_cmd_status_buf));
+}
+#endif
+
 void rdt_staged_configs_clear(void)
 {
 	struct rdt_ctrl_domain *dom;
