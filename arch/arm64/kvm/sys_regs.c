@@ -37,6 +37,7 @@
 
 #include <trace/events/kvm.h>
 
+#include "pvm/rv_timer.h"
 #include "sys_regs.h"
 #include "vgic/vgic.h"
 
@@ -1990,6 +1991,26 @@ static int arch_timer_set_user(struct kvm_vcpu *vcpu,
 			       const struct sys_reg_desc *rd,
 			       u64 val)
 {
+	if (is_pvm_mode()) {
+		u64 regid;
+
+		switch (reg_to_encoding(rd)) {
+		case SYS_CNTV_CTL_EL0:
+			regid = KVM_REG_ARM_TIMER_CTL;
+			break;
+		case SYS_CNTV_CVAL_EL0:
+			regid = KVM_REG_ARM_TIMER_CVAL;
+			break;
+		case SYS_CNTVCT_EL0:
+			regid = KVM_REG_ARM_TIMER_CNT;
+			break;
+		default:
+			return -EINVAL;
+		}
+
+		return kvm_rv_timer_set_reg(vcpu, regid, val);
+	}
+
 	switch (reg_to_encoding(rd)) {
 	case SYS_CNTV_CTL_EL0:
 	case SYS_CNTP_CTL_EL0:
@@ -2015,6 +2036,27 @@ static int arch_timer_get_user(struct kvm_vcpu *vcpu,
 			       const struct sys_reg_desc *rd,
 			       u64 *val)
 {
+	if (is_pvm_mode()) {
+		u64 regid;
+
+		switch (reg_to_encoding(rd)) {
+		case SYS_CNTV_CTL_EL0:
+			regid = KVM_REG_ARM_TIMER_CTL;
+			break;
+		case SYS_CNTV_CVAL_EL0:
+			regid = KVM_REG_ARM_TIMER_CVAL;
+			break;
+		case SYS_CNTVCT_EL0:
+			regid = KVM_REG_ARM_TIMER_CNT;
+			break;
+		default:
+			return -EINVAL;
+		}
+
+		*val = kvm_rv_timer_get_reg(vcpu, regid);
+		return 0;
+	}
+
 	switch (reg_to_encoding(rd)) {
 	case SYS_CNTVCT_EL0:
 		*val = kvm_phys_timer_read() - timer_get_offset(vcpu_vtimer(vcpu));
@@ -6067,6 +6109,25 @@ const struct sys_reg_desc *get_reg_by_id(u64 id,
 	return find_reg(&params, table, num);
 }
 
+static bool sysreg_user_accessible(const struct kvm_vcpu *vcpu,
+				   const struct sys_reg_desc *rd)
+{
+	/*
+	 * Ignore registers we trap but don't save,
+	 * and for which no custom user accessor is provided.
+	 */
+	if (!(rd->reg || rd->get_user))
+		return false;
+
+	/* PVM saves the guest's timer once, through the virtual registers. */
+	if (is_pvm_mode() && (reg_to_encoding(rd) == SYS_CNTPCT_EL0 ||
+			      reg_to_encoding(rd) == SYS_CNTP_CTL_EL0 ||
+			      reg_to_encoding(rd) == SYS_CNTP_CVAL_EL0))
+		return false;
+
+	return !sysreg_hidden(vcpu, rd);
+}
+
 /* Decode an index value, and find the sys_reg_desc entry. */
 static const struct sys_reg_desc *
 id_to_sys_reg_desc(struct kvm_vcpu *vcpu, u64 id,
@@ -6081,8 +6142,7 @@ id_to_sys_reg_desc(struct kvm_vcpu *vcpu, u64 id,
 
 	r = get_reg_by_id(id, table, num);
 
-	/* Not saved in the sys_reg array and not otherwise accessible? */
-	if (r && (!(r->reg || r->get_user) || sysreg_hidden(vcpu, r)))
+	if (r && !sysreg_user_accessible(vcpu, r))
 		r = NULL;
 
 	return r;
@@ -6294,14 +6354,7 @@ static int walk_one_sys_reg(const struct kvm_vcpu *vcpu,
 			    u64 __user **uind,
 			    unsigned int *total)
 {
-	/*
-	 * Ignore registers we trap but don't save,
-	 * and for which no custom user accessor is provided.
-	 */
-	if (!(rd->reg || rd->get_user))
-		return 0;
-
-	if (sysreg_hidden(vcpu, rd))
+	if (!sysreg_user_accessible(vcpu, rd))
 		return 0;
 
 	if (!copy_reg_to_user(rd, uind))

@@ -208,6 +208,16 @@ configured values on other VCPUs.  Userspace should configure the interrupt
 numbers on at least one VCPU after creating all VCPUs and before running any
 VCPUs.
 
+On an arm64 PVM host, the guest's physical and virtual timer registers
+refer to one timer per vCPU. Only KVM_ARM_VCPU_TIMER_IRQ_VTIMER is
+available. Use KVM_HAS_DEVICE_ATTR to probe for it. The other timer IRQ
+attributes return -ENXIO.
+
+Save and restore the timer once, using the virtual timer registers in
+KVM_GET_REG_LIST. The physical timer aliases are absent from the list
+and accessing them with KVM_GET_ONE_REG or KVM_SET_ONE_REG returns
+-ENOENT.
+
 .. _kvm_arm_vcpu_pvtime_ctrl:
 
 3. GROUP: KVM_ARM_VCPU_PVTIME_CTRL

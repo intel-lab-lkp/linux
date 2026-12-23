@@ -1713,6 +1713,9 @@ int kvm_arm_timer_set_attr(struct kvm_vcpu *vcpu, struct kvm_device_attr *attr)
 	int __user *uaddr = (int __user *)(long)attr->addr;
 	int irq, idx, ret = 0;
 
+	if (is_pvm_mode() && attr->attr != KVM_ARM_VCPU_TIMER_IRQ_VTIMER)
+		return -ENXIO;
+
 	if (!irqchip_in_kernel(vcpu->kvm))
 		return -EINVAL;
 
@@ -1762,6 +1765,16 @@ int kvm_arm_timer_get_attr(struct kvm_vcpu *vcpu, struct kvm_device_attr *attr)
 	struct arch_timer_context *timer;
 	int irq;
 
+	if (is_pvm_mode()) {
+		if (attr->attr != KVM_ARM_VCPU_TIMER_IRQ_VTIMER)
+			return -ENXIO;
+
+		scoped_guard(mutex, &vcpu->kvm->arch.config_lock)
+			irq = vcpu->kvm->arch.timer_data.ppi[TIMER_VTIMER];
+
+		return put_user(irq, uaddr);
+	}
+
 	switch (attr->attr) {
 	case KVM_ARM_VCPU_TIMER_IRQ_VTIMER:
 		timer = vcpu_vtimer(vcpu);
@@ -1785,6 +1798,9 @@ int kvm_arm_timer_get_attr(struct kvm_vcpu *vcpu, struct kvm_device_attr *attr)
 
 int kvm_arm_timer_has_attr(struct kvm_vcpu *vcpu, struct kvm_device_attr *attr)
 {
+	if (is_pvm_mode())
+		return attr->attr == KVM_ARM_VCPU_TIMER_IRQ_VTIMER ? 0 : -ENXIO;
+
 	switch (attr->attr) {
 	case KVM_ARM_VCPU_TIMER_IRQ_VTIMER:
 	case KVM_ARM_VCPU_TIMER_IRQ_PTIMER:
@@ -1818,8 +1834,12 @@ int kvm_vm_ioctl_set_counter_offset(struct kvm *kvm,
 		 * values, the offset applies to both the virtual and
 		 * physical views.
 		 */
-		kvm->arch.timer_data.voffset = offset->counter_offset;
-		kvm->arch.timer_data.poffset = offset->counter_offset;
+		if (is_pvm_mode()) {
+			WRITE_ONCE(kvm->arch.pvm_timer_offset, offset->counter_offset);
+		} else {
+			kvm->arch.timer_data.voffset = offset->counter_offset;
+			kvm->arch.timer_data.poffset = offset->counter_offset;
+		}
 
 		kvm_unlock_all_vcpus(kvm);
 	} else {

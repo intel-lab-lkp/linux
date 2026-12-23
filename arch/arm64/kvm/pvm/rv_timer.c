@@ -15,6 +15,7 @@
 #include <clocksource/arm_arch_timer.h>
 #include <asm/kvm_emulate.h>
 #include <asm/kvm_hyp.h>
+#include <asm/kvm_pvm.h>
 
 #include <kvm/arm_vgic.h>
 #include <kvm/arm_arch_timer.h>
@@ -30,6 +31,13 @@ static void kvm_rv_timer_update_irq(struct kvm_vcpu *vcpu, bool new_level,
 static bool kvm_rv_timer_should_fire(struct rv_timer_context *timer_ctx);
 static void rv_timer_emulate(struct rv_timer_context *ctx);
 static bool kvm_rv_timer_irq_can_fire(struct rv_timer_context *timer_ctx);
+static void kvm_rv_timer_write(struct kvm_vcpu *vcpu,
+			       struct rv_timer_context *timer,
+			       enum kvm_arch_timer_regs treg,
+			       u64 val);
+static u64 kvm_rv_timer_read(struct kvm_vcpu *vcpu,
+			     struct rv_timer_context *timer,
+			     enum kvm_arch_timer_regs treg);
 
 static struct timecounter *timecounter;
 
@@ -46,6 +54,46 @@ static u64 rv_counter_read(void)
 	 * ordering and any architected counter workarounds applied.
 	 */
 	return timecounter->cc->read(timecounter->cc);
+}
+
+static int rv_timer_restore_counter(struct kvm_vcpu *vcpu, u64 count)
+{
+	struct kvm *kvm = vcpu->kvm;
+	struct kvm_vcpu *other;
+	unsigned long i, j;
+	int ret = -EBUSY;
+
+	lockdep_assert_held(&vcpu->mutex);
+
+	if (test_bit(KVM_ARCH_FLAG_VM_COUNTER_OFFSET, &kvm->arch.flags))
+		return 0;
+
+	/*
+	 * The vCPU ioctl already holds its own mutex. Use trylocks
+	 * to exclude vCPU creation and concurrent vCPU ioctls.
+	 */
+	if (!mutex_trylock(&kvm->lock))
+		return -EBUSY;
+
+	kvm_for_each_vcpu(i, other, kvm)
+		if (other != vcpu &&
+		    !mutex_trylock_nest_lock(&other->mutex, &kvm->lock))
+			goto out_unlock;
+
+	/* Each vCPU recomputes its timer on its next load. */
+	WRITE_ONCE(kvm->arch.pvm_timer_offset, rv_counter_read() - count);
+	ret = 0;
+
+out_unlock:
+	kvm_for_each_vcpu(j, other, kvm) {
+		if (ret && j == i)
+			break;
+		if (other != vcpu)
+			mutex_unlock(&other->mutex);
+	}
+	mutex_unlock(&kvm->lock);
+
+	return ret;
 }
 
 static u64 rv_timer_get_offset(struct rv_timer_context *ctxt)
@@ -233,6 +281,43 @@ void kvm_rv_timer_vcpu_put(struct kvm_vcpu *vcpu)
 
 	if (kvm_vcpu_is_blocking(vcpu))
 		kvm_rv_timer_blocking(vcpu);
+}
+
+int kvm_rv_timer_set_reg(struct kvm_vcpu *vcpu, u64 regid, u64 value)
+{
+	struct rv_timer_context *timer = vcpu_rv_vtimer(vcpu);
+
+	switch (regid) {
+	case KVM_REG_ARM_TIMER_CTL:
+		kvm_rv_timer_write(vcpu, timer, TIMER_REG_CTL, value);
+		break;
+	case KVM_REG_ARM_TIMER_CNT:
+		return rv_timer_restore_counter(vcpu, value);
+	case KVM_REG_ARM_TIMER_CVAL:
+		kvm_rv_timer_write(vcpu, timer, TIMER_REG_CVAL, value);
+		break;
+
+	default:
+		return -1;
+	}
+
+	return 0;
+}
+
+u64 kvm_rv_timer_get_reg(struct kvm_vcpu *vcpu, u64 regid)
+{
+	switch (regid) {
+	case KVM_REG_ARM_TIMER_CTL:
+		return kvm_rv_timer_read(vcpu,
+					 vcpu_rv_vtimer(vcpu), TIMER_REG_CTL);
+	case KVM_REG_ARM_TIMER_CNT:
+		return kvm_rv_timer_read(vcpu,
+					 vcpu_rv_vtimer(vcpu), TIMER_REG_CNT);
+	case KVM_REG_ARM_TIMER_CVAL:
+		return kvm_rv_timer_read(vcpu,
+					 vcpu_rv_vtimer(vcpu), TIMER_REG_CVAL);
+	}
+	return (u64)-1;
 }
 
 static inline bool userspace_irqchip(struct kvm *kvm)

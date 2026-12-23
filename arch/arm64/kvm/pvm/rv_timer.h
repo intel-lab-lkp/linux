@@ -66,6 +66,8 @@ void kvm_rv_timer_write_sysreg(struct kvm_vcpu *vcpu,
 			       enum kvm_arch_timer_regs treg,
 			       u64 val);
 
+int kvm_rv_timer_set_reg(struct kvm_vcpu *vcpu, u64 regid, u64 value);
+
 void kvm_rv_timer_vcpu_load(struct kvm_vcpu *vcpu);
 void kvm_rv_timer_vcpu_put(struct kvm_vcpu *vcpu);
 
