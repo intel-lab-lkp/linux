@@ -11,12 +11,15 @@
 #include <linux/efi.h>
 #include <linux/memblock.h>
 #include <linux/random.h>
+#include <linux/of.h>
 #include <asm/dmi.h>
 #include <linux/unaligned.h>
 
 #ifndef SMBIOS_ENTRY_POINT_SCAN_START
 #define SMBIOS_ENTRY_POINT_SCAN_START 0xF0000
 #endif
+
+#define SMBIOS3_ENTRY_POINT_SIZE 32
 
 struct kobject *dmi_kobj;
 EXPORT_SYMBOL_GPL(dmi_kobj);
@@ -674,6 +677,48 @@ static int __init dmi_smbios3_present(const u8 *buf)
 	return 1;
 }
 
+/**
+ * dmi_scan_from_dt - Find the SMBIOS3 entry point via the device tree
+ *
+ * Non-EFI bootloaders can pass the physical address of the SMBIOS3 entry
+ * point structure in the "smbios3-entrypoint" property of the /chosen node.
+ * The property is encoded as one or two cells.
+ *
+ * Return: true if a valid SMBIOS3 entry point was found, false otherwise.
+ */
+static bool __init dmi_scan_from_dt(void)
+{
+	char buf[SMBIOS3_ENTRY_POINT_SIZE];
+	const void *prop;
+	void __iomem *p;
+	u64 addr;
+	int len;
+
+	if (!IS_ENABLED(CONFIG_OF) || !of_chosen)
+		return false;
+
+	prop = of_get_property(of_chosen, "smbios3-entrypoint", &len);
+	if (!prop || (len != sizeof(u32) && len != sizeof(u64)))
+		return false;
+
+	if (len == sizeof(u64))
+		addr = get_unaligned_be64(prop);
+	else
+		addr = get_unaligned_be32(prop);
+
+	if (addr > PHYS_ADDR_MAX - SMBIOS3_ENTRY_POINT_SIZE)
+		return false;
+
+	p = dmi_early_remap(addr, SMBIOS3_ENTRY_POINT_SIZE);
+	if (!p)
+		return false;
+
+	memcpy_fromio(buf, p, sizeof(buf));
+	dmi_early_unmap(p, SMBIOS3_ENTRY_POINT_SIZE);
+
+	return !dmi_smbios3_present(buf);
+}
+
 static void __init dmi_scan_machine(void)
 {
 	char __iomem *p, *q;
@@ -722,6 +767,13 @@ static void __init dmi_scan_machine(void)
 			dmi_available = 1;
 			return;
 		}
+	} else if (dmi_scan_from_dt()) {
+		/*
+		 * Not booted via EFI: the bootloader may have passed the
+		 * SMBIOS3 entry point in the device tree.
+		 */
+		dmi_available = 1;
+		return;
 	} else if (IS_ENABLED(CONFIG_DMI_SCAN_MACHINE_NON_EFI_FALLBACK)) {
 		p = dmi_early_remap(SMBIOS_ENTRY_POINT_SCAN_START, 0x10000);
 		if (p == NULL)
