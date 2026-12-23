@@ -244,15 +244,13 @@ noinstr bool __kvm_handle_async_pf(struct pt_regs *regs, u32 token)
 	/*
 	 * The guest does not enable KVM_ASYNC_PF_SEND_ALWAYS, so the host
 	 * delivers async #PF only to user mode (or as a #PF VM-exit, which KVM
-	 * reads itself). A #PF from kernel mode can still arrive between that
-	 * delivery and the read of the reason flags, inside an NMI that
-	 * interrupted it, for instance perf reading user memory for a call
-	 * chain. Such a fault is not async, so leave the async PF flags
-	 * untouched for the outer handler.  Outside NMI context, on the other
-	 * hand, async PF flags on a kernel-mode fault mean the host is broken.
+	 * reads itself). Both paths keep interrupts disabled until they read
+	 * the reason flags. In the meantime, perf can fault while reading a
+	 * user call chain, either in an NMI or at the kvm_exit tracepoint.
+	 * Leave the flags intact for the interrupted handler in either case.
 	 */
 	if (!user_mode(regs)) {
-		if (likely(in_nmi()))
+		if (likely(in_nmi() || regs_irqs_disabled(regs)))
 			return false;
 		state = irqentry_enter(regs);
 		instrumentation_begin();
