@@ -703,6 +703,7 @@ struct it87_data {
 	u8 has_fan;		/* Bitfield, fans enabled */
 	u16 fan[NUM_FAN][2];	/* Register values, [nr][0]=fan, [1]=min */
 	u8 has_temp;		/* Bitfield, temp sensors enabled */
+	u8 has_temp_type;	/* Bitfield, temp sensor type is known */
 	s8 temp[NUM_TEMP][4];	/* [nr][0]=temp, [1]=min, [2]=max, [3]=offset */
 	u8 sensor;		/* Register value (IT87_REG_TEMP_ENABLE) */
 	u8 extra;		/* Register value (IT87_REG_TEMP_EXTRA) */
@@ -2584,11 +2585,8 @@ static umode_t it87_temp_is_visible(struct kobject *kobj,
 	if (!(data->has_temp & BIT(i)))
 		return 0;
 
-	if (a == 3) {
-		if (get_temp_type(data, i) == 0)
-			return 0;
-		return attr->mode;
-	}
+	if (a == 3)
+		return (data->has_temp_type & BIT(i)) ? attr->mode : 0;
 
 	if (a == 5 && !has_temp_offset(data))
 		return 0;
@@ -3740,7 +3738,7 @@ static int it87_probe(struct platform_device *pdev)
 	const struct it87_devices *chip;
 	int enable_pwm_interface;
 	struct device *hwmon_dev;
-	int err;
+	int err, i;
 
 	res = platform_get_resource(pdev, IORESOURCE_IO, 0);
 	if (!devm_request_region(&pdev->dev, res->start, IT87_EC_EXTENT,
@@ -3872,6 +3870,12 @@ static int it87_probe(struct platform_device *pdev)
 
 	/* Initialize the IT87 chip */
 	it87_init_device(pdev);
+
+	/* Read the sensor types here, while the chip can be accessed */
+	for (i = 0; i < NUM_TEMP; i++) {
+		if (get_temp_type(data, i))
+			data->has_temp_type |= BIT(i);
+	}
 
 	smbus_enable(data);
 
