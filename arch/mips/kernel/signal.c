@@ -37,6 +37,7 @@
 #include <asm/cpu-features.h>
 #include <asm/dsp.h>
 #include <asm/inst.h>
+#include <asm/mips-r2-to-r6-emul.h>
 #include <asm/msa.h>
 #include <asm/syscalls.h>
 
@@ -341,10 +342,12 @@ int protected_save_fp_context(void __user *sc)
 		used |= USED_HYBRID_FPRS;
 
 	/*
-	 * EVA does not have userland equivalents of ldc1 or sdc1, so
-	 * save to the kernel FP context & copy that to userland below.
+	 * EVA does not have userland equivalents of ldc1 or sdc1, and the
+	 * R6 FCSR lacks the condition codes emulated for pre-R6 code, so save
+	 * to the kernel FP context & copy that to userland below.
 	 */
-	if (IS_ENABLED(CONFIG_EVA))
+	if (IS_ENABLED(CONFIG_EVA) ||
+	    (IS_ENABLED(CONFIG_MIPSR2_TO_R6_EMULATOR) && mipsr2_emulation))
 		lose_fpu(1);
 
 	while (1) {
@@ -403,11 +406,13 @@ int protected_restore_fp_context(void __user *sc)
 		return err;
 
 	/*
-	 * EVA does not have userland equivalents of ldc1 or sdc1, so we
-	 * disable the FPU here such that the code below simply copies to
-	 * the kernel FP context.
+	 * EVA does not have userland equivalents of ldc1 or sdc1, and the
+	 * R6 FCSR cannot hold the condition codes emulated for pre-R6 code,
+	 * so we disable the FPU here such that the code below simply copies
+	 * to the kernel FP context.
 	 */
-	if (IS_ENABLED(CONFIG_EVA))
+	if (IS_ENABLED(CONFIG_EVA) ||
+	    (IS_ENABLED(CONFIG_MIPSR2_TO_R6_EMULATOR) && mipsr2_emulation))
 		lose_fpu(0);
 
 	while (1) {
