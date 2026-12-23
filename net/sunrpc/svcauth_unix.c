@@ -11,6 +11,8 @@
 #include <linux/err.h>
 #include <linux/seq_file.h>
 #include <linux/hash.h>
+#include <linux/net.h>
+#include <linux/siphash.h>
 #include <linux/string.h>
 #include <linux/slab.h>
 #include <net/sock.h>
@@ -117,9 +119,17 @@ static void ip_map_put(struct kref *kref)
 	kfree_rcu(im, m_rcu);
 }
 
+static siphash_key_t ip_map_hash_key __read_mostly;
+
+/*
+ * The address comes from whoever connects, so hash all of it with a secret
+ * key: ipv6_addr_hash() XOR-folds the address and hash_32() has no key, which
+ * let a client that owns a /64 put all of its addresses in one bucket.
+ */
 static inline int hash_ip6(const struct in6_addr *ip)
 {
-	return hash_32(ipv6_addr_hash(ip), IP_HASHBITS);
+	net_get_random_once(&ip_map_hash_key, sizeof(ip_map_hash_key));
+	return siphash(ip, sizeof(*ip), &ip_map_hash_key) & (IP_HASHMAX - 1);
 }
 static int ip_map_match(struct cache_head *corig, struct cache_head *cnew)
 {
