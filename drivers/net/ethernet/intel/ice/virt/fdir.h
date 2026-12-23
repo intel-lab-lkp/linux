@@ -38,6 +38,7 @@ struct ice_vf_fdir {
 	spinlock_t ctx_lock; /* protects FDIR context info */
 	struct ice_vf_fdir_ctx ctx_irq;
 	struct ice_vf_fdir_ctx ctx_done;
+	bool ctx_initialized; /* ctx_lock and rx_tmr set up once */
 };
 
 #ifdef CONFIG_PCI_IOV

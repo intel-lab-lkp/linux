@@ -1507,7 +1507,8 @@ ice_vc_fdir_irq_handler(struct ice_vsi *ctrl_vsi,
 	spin_lock_irqsave(&fdir->ctx_lock, flags);
 	if (!(ctx_irq->flags & ICE_VF_FDIR_CTX_VALID)) {
 		spin_unlock_irqrestore(&fdir->ctx_lock, flags);
-		WARN_ON_ONCE(1);
+		dev_dbg(dev, "VF %d: stale FDIR interrupt dropped\n",
+			vf->vf_id);
 		return;
 	}
 
@@ -1897,7 +1898,6 @@ ice_vc_fdir_set_irq_ctx(struct ice_vf *vf, struct virtchnl_fdir_fltr_conf *conf,
 	ctx->conf = conf;
 	ctx->v_opcode = v_opcode;
 	ctx->stat = ICE_FDIR_CTX_READY;
-	timer_setup(&ctx->rx_tmr, ice_vf_fdir_timer, 0);
 
 	mod_timer(&ctx->rx_tmr, round_jiffies(msecs_to_jiffies(10) + jiffies));
 
@@ -2413,7 +2413,12 @@ void ice_vf_fdir_init(struct ice_vf *vf)
 	idr_init(&fdir->fdir_rule_idr);
 	INIT_LIST_HEAD(&fdir->fdir_rule_list);
 
-	spin_lock_init(&fdir->ctx_lock);
+	if (!fdir->ctx_initialized) {
+		spin_lock_init(&fdir->ctx_lock);
+		timer_setup(&fdir->ctx_irq.rx_tmr, ice_vf_fdir_timer, 0);
+		fdir->ctx_initialized = true;
+	}
+
 	fdir->ctx_irq.flags = 0;
 	fdir->ctx_done.flags = 0;
 	ice_vc_fdir_reset_cnt_all(fdir);
@@ -2425,6 +2430,14 @@ void ice_vf_fdir_init(struct ice_vf *vf)
  */
 void ice_vf_fdir_exit(struct ice_vf *vf)
 {
+	unsigned long flags;
+
+	timer_delete_sync(&vf->fdir.ctx_irq.rx_tmr);
+
+	spin_lock_irqsave(&vf->fdir.ctx_lock, flags);
+	vf->fdir.ctx_irq.flags &= ~ICE_VF_FDIR_CTX_VALID;
+	spin_unlock_irqrestore(&vf->fdir.ctx_lock, flags);
+
 	ice_vc_fdir_flush_entry(vf);
 	idr_destroy(&vf->fdir.fdir_rule_idr);
 	ice_vc_fdir_rem_prof_all(vf);
