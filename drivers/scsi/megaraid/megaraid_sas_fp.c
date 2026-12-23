@@ -195,34 +195,60 @@ static int MR_PopulateDrvRaidMap(struct megasas_instance *instance, u64 map_id)
 			le32_to_cpu(fw_map_dyn->desc_table_size);
 
 		for (i = 0; i < le32_to_cpu(fw_map_dyn->desc_table_num_elements); ++i) {
+			u32 desc_elems = le32_to_cpu(desc_table->raid_map_desc_elements);
+
 			switch (le32_to_cpu(desc_table->raid_map_desc_type)) {
 			case RAID_MAP_DESC_TYPE_DEVHDL_INFO:
+				if (desc_elems > MAX_RAIDMAP_PHYSICAL_DEVICES_DYN) {
+					dev_warn_ratelimited(&instance->pdev->dev,
+							     "RAID map descriptor has too many elements (%u)\n",
+							     desc_elems);
+					return 1;
+				}
 				fw_map_dyn->dev_hndl_info =
 				(struct MR_DEV_HANDLE_INFO *)(raid_map_data + le32_to_cpu(desc_table->raid_map_desc_offset));
 				memcpy(pDrvRaidMap->devHndlInfo,
 					fw_map_dyn->dev_hndl_info,
 					sizeof(struct MR_DEV_HANDLE_INFO) *
-					le32_to_cpu(desc_table->raid_map_desc_elements));
+					desc_elems);
 			break;
 			case RAID_MAP_DESC_TYPE_TGTID_INFO:
+				if (desc_elems > MAX_LOGICAL_DRIVES_DYN) {
+					dev_warn_ratelimited(&instance->pdev->dev,
+							     "RAID map descriptor has too many elements (%u)\n",
+							     desc_elems);
+					return 1;
+				}
 				fw_map_dyn->ld_tgt_id_to_ld =
 					(u16 *)(raid_map_data +
 					le32_to_cpu(desc_table->raid_map_desc_offset));
-				for (j = 0; j < le32_to_cpu(desc_table->raid_map_desc_elements); j++) {
+				for (j = 0; j < desc_elems; j++) {
 					pDrvRaidMap->ldTgtIdToLd[j] =
 						le16_to_cpu(fw_map_dyn->ld_tgt_id_to_ld[j]);
 				}
 			break;
 			case RAID_MAP_DESC_TYPE_ARRAY_INFO:
+				if (desc_elems > MAX_API_ARRAYS_DYN) {
+					dev_warn_ratelimited(&instance->pdev->dev,
+							     "RAID map descriptor has too many elements (%u)\n",
+							     desc_elems);
+					return 1;
+				}
 				fw_map_dyn->ar_map_info =
 					(struct MR_ARRAY_INFO *)
 					(raid_map_data + le32_to_cpu(desc_table->raid_map_desc_offset));
 				memcpy(pDrvRaidMap->arMapInfo,
 				       fw_map_dyn->ar_map_info,
 				       sizeof(struct MR_ARRAY_INFO) *
-				       le32_to_cpu(desc_table->raid_map_desc_elements));
+				       desc_elems);
 			break;
 			case RAID_MAP_DESC_TYPE_SPAN_INFO:
+				if (desc_elems > MAX_LOGICAL_DRIVES_DYN) {
+					dev_warn_ratelimited(&instance->pdev->dev,
+							     "RAID map descriptor has too many elements (%u)\n",
+							     desc_elems);
+					return 1;
+				}
 				fw_map_dyn->ld_span_map =
 					(struct MR_LD_SPAN_MAP *)
 					(raid_map_data +
@@ -230,7 +256,7 @@ static int MR_PopulateDrvRaidMap(struct megasas_instance *instance, u64 map_id)
 				memcpy(pDrvRaidMap->ldSpanMap,
 				       fw_map_dyn->ld_span_map,
 				       sizeof(struct MR_LD_SPAN_MAP) *
-				       le32_to_cpu(desc_table->raid_map_desc_elements));
+				       desc_elems);
 			break;
 			default:
 				dev_dbg(&instance->pdev->dev, "wrong number of desctableElements %d\n",
