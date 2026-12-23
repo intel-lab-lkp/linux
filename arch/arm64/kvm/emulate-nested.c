@@ -2735,6 +2735,36 @@ bool forward_debug_exception(struct kvm_vcpu *vcpu)
 	return forward_mdcr_traps(vcpu, MDCR_EL2_TDE);
 }
 
+/*
+ * An illegal exception return restores the flags and masks from the SPSR
+ * but preserves PSTATE.{EL,SP,nRW} and, with FEAT_GCS, EXLOCK (R_VWJHB).
+ * Set IL so execution at the return address faults.
+ */
+u64 kvm_illegal_eret_pstate(struct kvm_vcpu *vcpu, u64 spsr)
+{
+	u64 mask;
+
+	mask = PSR_D_BIT | PSR_A_BIT | PSR_I_BIT | PSR_F_BIT |
+	       PSR_N_BIT | PSR_Z_BIT | PSR_C_BIT | PSR_V_BIT;
+
+	if (kvm_has_feat(vcpu->kvm, ID_AA64MMFR1_EL1, PAN, IMP))
+		mask |= PSR_PAN_BIT;
+	if (kvm_has_feat(vcpu->kvm, ID_AA64PFR1_EL1, NMI, IMP))
+		mask |= ALLINT_ALLINT;
+	/* FEAT_SPE_EXC and FEAT_TRBE_EXC also gate PSTATE.PM one day... */
+	if (kvm_has_feat(vcpu->kvm, ID_AA64DFR1_EL1, EBEP, IMP))
+		mask |= BIT_ULL(32);	/* SPSR_ELx.PM */
+
+	spsr &= mask;
+
+	mask = PSR_MODE_MASK | PSR_MODE32_BIT;
+	if (kvm_has_feat(vcpu->kvm, ID_AA64PFR1_EL1, GCS, IMP))
+		mask |= BIT_ULL(34);	/* PSTATE.EXLOCK */
+
+	spsr |= *vcpu_cpsr(vcpu) & mask;
+	return spsr | PSR_IL_BIT;
+}
+
 static u64 kvm_check_illegal_exception_return(struct kvm_vcpu *vcpu, u64 spsr)
 {
 	u64 mode = spsr & PSR_MODE_MASK;
@@ -2750,36 +2780,8 @@ static u64 kvm_check_illegal_exception_return(struct kvm_vcpu *vcpu, u64 spsr)
 	    mode == 0b00001         || (mode & BIT(1))       ||
 	    (spsr & PSR_MODE32_BIT) ||
 	    (vcpu_el2_tge_is_set(vcpu) && (mode == PSR_MODE_EL1t ||
-					   mode == PSR_MODE_EL1h))) {
-		u64 mask;
-
-		/*
-		 * On an illegal exception return, the flags and masks are
-		 * taken from the SPSR while PSTATE.{EL,SP,nRW} and, if
-		 * FEAT_GCS, PSTATE.EXLOCK are unchanged (R_VWJHB). Set IL
-		 * so the HW generates an Illegal State Exception right
-		 * after ERET.
-		 */
-		mask = PSR_D_BIT | PSR_A_BIT | PSR_I_BIT | PSR_F_BIT |
-		       PSR_N_BIT | PSR_Z_BIT | PSR_C_BIT | PSR_V_BIT;
-
-		if (kvm_has_feat(vcpu->kvm, ID_AA64MMFR1_EL1, PAN, IMP))
-			mask |= PSR_PAN_BIT;
-		if (kvm_has_feat(vcpu->kvm, ID_AA64PFR1_EL1, NMI, IMP))
-			mask |= ALLINT_ALLINT;
-		/* FEAT_SPE_EXC and FEAT_TRBE_EXC also gate PSTATE.PM one day... */
-		if (kvm_has_feat(vcpu->kvm, ID_AA64DFR1_EL1, EBEP, IMP))
-			mask |= BIT_ULL(32);	/* SPSR_ELx.PM */
-
-		spsr &= mask;
-
-		mask = PSR_MODE_MASK | PSR_MODE32_BIT;
-		if (kvm_has_feat(vcpu->kvm, ID_AA64PFR1_EL1, GCS, IMP))
-			mask |= BIT_ULL(34);	/* PSTATE.EXLOCK */
-
-		spsr |= *vcpu_cpsr(vcpu) & mask;
-		spsr |= PSR_IL_BIT;
-	}
+					   mode == PSR_MODE_EL1h)))
+		return kvm_illegal_eret_pstate(vcpu, spsr);
 
 	return spsr;
 }

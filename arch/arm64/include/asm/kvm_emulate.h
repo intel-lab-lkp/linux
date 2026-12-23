@@ -78,6 +78,7 @@ void kvm_vcpu_wfi(struct kvm_vcpu *vcpu);
 
 #endif /* ARM64_S390_COMMON == 1 */
 
+u64 kvm_illegal_eret_pstate(struct kvm_vcpu *vcpu, u64 spsr);
 void kvm_emulate_nested_eret(struct kvm_vcpu *vcpu);
 int kvm_inject_nested_sync(struct kvm_vcpu *vcpu, u64 esr_el2);
 int kvm_inject_nested_irq(struct kvm_vcpu *vcpu);
@@ -167,6 +168,42 @@ static __always_inline __u32 *vcpu_fpsr(struct kvm_vcpu *vcpu)
 static __always_inline __u32 *vcpu_fpcr(struct kvm_vcpu *vcpu)
 {
 	return &vcpu->arch.ctxt.fp_regs.fpcr;
+}
+
+/*
+ * The physical ERET always targets EL0t. Check the virtual return mode
+ * before projecting it onto EL0t. EL1t is valid but unsupported by PVM.
+ * SPSR.IL can be set even on a legal return.
+ */
+enum pvm_eret_target {
+	PVM_ERET_LEGAL,
+	PVM_ERET_ILLEGAL,
+	PVM_ERET_EL1T,
+};
+
+static __always_inline enum pvm_eret_target pvm_eret_target(u64 spsr)
+{
+	switch (spsr & (PSR_MODE_MASK | PSR_MODE32_BIT)) {
+	case PSR_MODE_EL0t:
+	case PSR_MODE_EL1h:
+		return PVM_ERET_LEGAL;
+	case PSR_MODE_EL1t:
+		return PVM_ERET_EL1T;
+	default:
+		return PVM_ERET_ILLEGAL;
+	}
+}
+
+/* ERET applies instruction TBI to the new PC even with the MMU off. */
+static __always_inline u64 pvm_eret_pc(struct kvm_cpu_context *ctxt)
+{
+	u64 elr = ctxt_sys_reg(ctxt, ELR_EL1);
+	u64 tbi = (elr & BIT(55)) ? TCR_TBI1 : TCR_TBI0;
+
+	if (ctxt_sys_reg(ctxt, TCR_EL1) & tbi)
+		return sign_extend64(elr, 55);
+
+	return elr;
 }
 
 /*

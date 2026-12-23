@@ -24,6 +24,7 @@
 #include <asm/traps.h>
 
 #include <kvm/arm_hypercalls.h>
+#include <pvm/pvm.h>
 
 #define CREATE_TRACE_POINTS
 #include "trace_handle_exit.h"
@@ -267,6 +268,11 @@ static int kvm_handle_unknown(struct kvm_vcpu *vcpu)
 		return handle_hvc(vcpu);
 	}
 
+	if (aarch64_insn_is_eret(insn)) {
+		kvm_pvm_emulate_eret(vcpu);
+		return 1;
+	}
+
 	return kvm_handle_unknown_ec(vcpu);
 }
 
@@ -425,11 +431,10 @@ static int handle_other(struct kvm_vcpu *vcpu)
 }
 
 /*
- * A PVM guest runs at physical EL0, so its alignment faults trap to the host
- * instead of reaching the guest kernel's vector.  Reflect them, along with the
- * faulting PC that the hypervisor recorded for a PC alignment fault.
+ * PVM takes PC and SP alignment faults and illegal execution state
+ * exceptions from physical EL0. Only the PC alignment fault sets FAR.
  */
-static int handle_align_fault(struct kvm_vcpu *vcpu)
+static int handle_pvm_sync(struct kvm_vcpu *vcpu)
 {
 	if (!is_pvm_mode())
 		return kvm_handle_unknown_ec(vcpu);
@@ -459,11 +464,12 @@ static exit_handle_fn arm_exit_handlers[] = {
 	[ESR_ELx_EC_SVC64]	= handle_svc,
 	[ESR_ELx_EC_SYS64]	= kvm_handle_sys_reg,
 	[ESR_ELx_EC_SVE]	= handle_sve,
+	[ESR_ELx_EC_ILL]		= handle_pvm_sync,
 	[ESR_ELx_EC_ERET]	= kvm_handle_eret,
 	[ESR_ELx_EC_IABT_LOW]	= kvm_handle_guest_abort,
-	[ESR_ELx_EC_PC_ALIGN]	= handle_align_fault,
+	[ESR_ELx_EC_PC_ALIGN]	= handle_pvm_sync,
 	[ESR_ELx_EC_DABT_LOW]	= kvm_handle_guest_abort,
-	[ESR_ELx_EC_SP_ALIGN]	= handle_align_fault,
+	[ESR_ELx_EC_SP_ALIGN]	= handle_pvm_sync,
 	[ESR_ELx_EC_DABT_CUR]	= kvm_handle_vncr_abort,
 	[ESR_ELx_EC_SOFTSTP_LOW]= kvm_handle_guest_debug,
 	[ESR_ELx_EC_WATCHPT_LOW]= kvm_handle_guest_debug,
