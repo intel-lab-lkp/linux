@@ -11,7 +11,9 @@
 #include <linux/kvm_host.h>
 #include <asm/kvm_pgtable.h>
 #include <asm/kvm_pvm.h>
+#include <asm/memory.h>
 #include <asm/stage2_pgtable.h>
+
 
 struct kvm_pgtable_walk_data {
 	struct kvm_pgtable_walker	*walker;
@@ -747,6 +749,65 @@ static int stage2_set_prot_attr(struct kvm_pgtable *pgt, enum kvm_pgtable_prot p
 	return 0;
 }
 
+static int pvm_s1_set_prot_attr(enum kvm_pgtable_prot prot,
+				kvm_pte_t *ptep)
+{
+	bool device = prot & KVM_PGTABLE_PROT_DEVICE;
+	bool write = prot & KVM_PGTABLE_PROT_W;
+	bool read = prot & KVM_PGTABLE_PROT_R;
+	u32 mtype;
+	u32 ap;
+	kvm_pte_t attr;
+
+	if (prot & KVM_PGTABLE_PROT_NORMAL_NC)
+		mtype = MT_NORMAL_NC;
+	else if (device)
+		mtype = MT_DEVICE_nGnRnE;
+	else
+		mtype = MT_NORMAL;
+
+	if (device && (prot & KVM_PGTABLE_PROT_X))
+		return -EINVAL;
+
+	if (write && !read)
+		return -EINVAL;
+
+	/*
+	 * The caller supplies the union of the virtual EL0/EL1 permissions.
+	 * Project data access onto physical EL0, retaining no-data-access
+	 * leaves for execute-only mappings. E0PD1 isolates the kernel window.
+	 */
+	if (!read)
+		ap = KVM_PTE_LEAF_ATTR_LO_S1_AP_EL0_NONE;
+	else
+		ap = write ? KVM_PTE_LEAF_ATTR_LO_S1_AP_EL0_RW :
+			     KVM_PTE_LEAF_ATTR_LO_S1_AP_EL0_RO;
+
+	attr = FIELD_PREP(KVM_PTE_LEAF_ATTR_LO_S1_ATTRIDX, mtype);
+	attr |= FIELD_PREP(KVM_PTE_LEAF_ATTR_LO_S1_AP, ap);
+	attr |= FIELD_PREP(KVM_PTE_LEAF_ATTR_LO_S1_SH,
+			   KVM_PTE_LEAF_ATTR_LO_S1_SH_IS);
+	/*
+	 * A leaf executable by either guest privilege stays executable
+	 * at EL0: the virtual EL1 consumes the UXN bit too.
+	 */
+	if (!(prot & KVM_PGTABLE_PROT_X)) {
+		attr |= KVM_PTE_LEAF_ATTR_HI_S1_PXN;
+		attr |= KVM_PTE_LEAF_ATTR_HI_S1_UXN;
+	}
+	if (prot & KVM_PGTABLE_PROT_AF)
+		attr |= KVM_PTE_LEAF_ATTR_LO_S1_AF;
+	attr |= prot & KVM_PTE_LEAF_ATTR_HI_SW;
+
+	*ptep = attr;
+	return 0;
+}
+
+/*
+ * PVM installs only 4 KiB leaves and does not reach the block-split
+ * path that uses this decoder and creates unlinked child tables.
+ * Both helpers therefore handle stage-2 attributes only.
+ */
 enum kvm_pgtable_prot kvm_pgtable_stage2_pte_prot(kvm_pte_t pte)
 {
 	enum kvm_pgtable_prot prot = pte & KVM_PTE_LEAF_ATTR_HI_SW;
@@ -928,7 +989,11 @@ static bool stage2_pte_cacheable(struct kvm_pgtable *pgt, kvm_pte_t pte)
 
 static bool stage2_pte_executable(kvm_pte_t pte)
 {
-	enum kvm_pgtable_prot prot = kvm_pgtable_stage2_pte_prot(pte);
+	enum kvm_pgtable_prot prot;
+
+	if (is_pvm_mode())
+		return !(pte & KVM_PTE_LEAF_ATTR_HI_S1_UXN);
+	prot = kvm_pgtable_stage2_pte_prot(pte);
 
 	return prot & (KVM_PGTABLE_PROT_UX | KVM_PGTABLE_PROT_PX);
 }
@@ -1119,7 +1184,10 @@ int kvm_pgtable_stage2_map(struct kvm_pgtable *pgt, u64 addr, u64 size,
 	if (WARN_ON((pgt->flags & KVM_PGTABLE_S2_IDMAP) && (addr != phys)))
 		return -EINVAL;
 
-	ret = stage2_set_prot_attr(pgt, prot, &map_data.attr);
+	if (is_pvm_mode())
+		ret = pvm_s1_set_prot_attr(prot, &map_data.attr);
+	else
+		ret = stage2_set_prot_attr(pgt, prot, &map_data.attr);
 	if (ret)
 		return ret;
 
@@ -1370,19 +1438,34 @@ int kvm_pgtable_stage2_relax_perms(struct kvm_pgtable *pgt, u64 addr,
 	if (prot & KVM_PTE_LEAF_ATTR_HI_SW)
 		return -EINVAL;
 
-	if (prot & KVM_PGTABLE_PROT_R)
-		set |= KVM_PTE_LEAF_ATTR_LO_S2_S2AP_R;
+	if (is_pvm_mode()) {
+		kvm_pte_t attr;
 
-	if (prot & KVM_PGTABLE_PROT_W)
-		set |= KVM_PTE_LEAF_ATTR_LO_S2_S2AP_W;
-
-	if (prot & KVM_PGTABLE_PROT_X) {
-		ret = stage2_set_xn_attr(prot, &xn);
+		ret = pvm_s1_set_prot_attr(prot, &attr);
 		if (ret)
 			return ret;
+		/* Grants must not revoke an existing write permission. */
+		if (prot & KVM_PGTABLE_PROT_R)
+			set |= FIELD_PREP(KVM_PTE_LEAF_ATTR_LO_S1_AP, 1);
+		if (prot & KVM_PGTABLE_PROT_W)
+			clr |= KVM_PTE_LEAF_ATTR_LO_S1_AP2;
+		clr |= ~attr & (KVM_PTE_LEAF_ATTR_HI_S1_UXN |
+				KVM_PTE_LEAF_ATTR_HI_S1_PXN);
+	} else {
+		if (prot & KVM_PGTABLE_PROT_R)
+			set |= KVM_PTE_LEAF_ATTR_LO_S2_S2AP_R;
 
-		set |= xn & KVM_PTE_LEAF_ATTR_HI_S2_XN;
-		clr |= ~xn & KVM_PTE_LEAF_ATTR_HI_S2_XN;
+		if (prot & KVM_PGTABLE_PROT_W)
+			set |= KVM_PTE_LEAF_ATTR_LO_S2_S2AP_W;
+
+		if (prot & KVM_PGTABLE_PROT_X) {
+			ret = stage2_set_xn_attr(prot, &xn);
+			if (ret)
+				return ret;
+
+			set |= xn & KVM_PTE_LEAF_ATTR_HI_S2_XN;
+			clr |= ~xn & KVM_PTE_LEAF_ATTR_HI_S2_XN;
+		}
 	}
 
 	ret = stage2_update_leaf_attrs(pgt, addr, 1, set, clr, NULL, &level, flags);

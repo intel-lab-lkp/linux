@@ -83,6 +83,11 @@ typedef u64 kvm_pte_t;
 #define KVM_PTE_LEAF_ATTR_LO_S1_SH	GENMASK(9, 8)
 #define KVM_PTE_LEAF_ATTR_LO_S1_SH_IS	3
 #define KVM_PTE_LEAF_ATTR_LO_S1_AF	BIT(10)
+#define KVM_PTE_LEAF_ATTR_LO_S1_NG	BIT(11)
+#define KVM_PTE_LEAF_ATTR_LO_S1_AP_EL0_RW	1
+#define KVM_PTE_LEAF_ATTR_LO_S1_AP_EL0_RO	3
+#define KVM_PTE_LEAF_ATTR_LO_S1_AP_EL0_NONE	2
+#define KVM_PTE_LEAF_ATTR_LO_S1_AP2	BIT(7)
 
 #define KVM_PTE_LEAF_ATTR_LO_S2_MEMATTR	GENMASK(5, 2)
 #define KVM_PTE_LEAF_ATTR_LO_S2_S2AP_R	BIT(6)
@@ -293,6 +298,9 @@ enum kvm_pgtable_prot {
 	KVM_PGTABLE_PROT_SW2			= BIT(57),
 	KVM_PGTABLE_PROT_SW3			= BIT(58),
 };
+
+/* Access flag for PVM stage-1 shadow leaves. */
+#define KVM_PGTABLE_PROT_AF	BIT(8)
 
 #define KVM_PGTABLE_PROT_RW	(KVM_PGTABLE_PROT_R | KVM_PGTABLE_PROT_W)
 #define KVM_PGTABLE_PROT_RWX	(KVM_PGTABLE_PROT_RW | KVM_PGTABLE_PROT_X)
@@ -793,7 +801,7 @@ bool kvm_pgtable_stage2_test_clear_young(struct kvm_pgtable *pgt, u64 addr,
  * relax the permissions in that entry according to the read, write and
  * execute permissions specified by @prot. No permissions are removed, and
  * TLB invalidation is performed after updating the entry. Software bits cannot
- * be set or cleared using kvm_pgtable_stage2_relax_perms().
+ * be changed.
  *
  * Return: 0 on success, negative error code on failure.
  */
