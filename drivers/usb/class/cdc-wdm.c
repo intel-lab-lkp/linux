@@ -416,8 +416,9 @@ static ssize_t wdm_write
 	}
 
 	if (!(file->f_flags & O_NONBLOCK))
-		r = wait_event_interruptible(desc->wait, !test_bit(WDM_IN_USE,
-								&desc->flags));
+		r = wait_event_interruptible(desc->wait,
+				!test_bit(WDM_IN_USE, &desc->flags) ||
+				test_bit(WDM_DISCONNECTING, &desc->flags));
 	else
 		if (test_bit(WDM_IN_USE, &desc->flags))
 			r = -EAGAIN;
