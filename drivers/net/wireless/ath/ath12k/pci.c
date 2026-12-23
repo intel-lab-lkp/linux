@@ -354,8 +354,12 @@ void ath12k_pci_free_ext_irq(struct ath12k_base *ab, int num_ext_irq_grp)
 		if (!irq_grp->napi_ndev)
 			continue;
 
-		for (j = 0; j < irq_grp->num_irq; j++)
-			free_irq(ab->irq_num[irq_grp->irqs[j]], irq_grp);
+		for (j = 0; j < irq_grp->num_irq; j++) {
+			int irq = ab->irq_num[irq_grp->irqs[j]];
+
+			irq_update_affinity_hint(irq, NULL);
+			free_irq(irq, irq_grp);
+		}
 
 		netif_napi_del(&irq_grp->napi);
 		free_netdev(irq_grp->napi_ndev);
@@ -562,6 +566,27 @@ irqreturn_t ath12k_pci_ext_interrupt_handler(int irq, void *arg)
 	return IRQ_HANDLED;
 }
 
+static void ath12k_pci_ext_irq_set_affinity(struct ath12k_base *ab,
+					    int grp_id, int irq)
+{
+	const struct ath12k_hw_ring_mask *ring_mask = ab->hw_params->ring_mask;
+	unsigned int cpu;
+
+	/* Put each REO destination ring, over which the hardware hashes
+	 * the received frames, on its own CPU, and each TX completion ring
+	 * on the CPU after its number.
+	 */
+	if (ring_mask->rx[grp_id])
+		cpu = __ffs(ring_mask->rx[grp_id]);
+	else if (ring_mask->tx[grp_id])
+		cpu = __ffs(ring_mask->tx[grp_id]) + 1;
+	else
+		return;
+
+	cpu = cpumask_local_spread(cpu, dev_to_node(ab->dev));
+	irq_set_affinity_and_hint(irq, cpumask_of(cpu));
+}
+
 static int ath12k_pci_ext_irq_config(struct ath12k_base *ab)
 {
 	struct ath12k_pci *ab_pci = ath12k_pci_priv(ab);
@@ -640,6 +665,10 @@ static int ath12k_pci_ext_irq_config(struct ath12k_base *ab)
 			}
 
 			ab->irq_num[irq_idx] = irq;
+
+			if (test_bit(ATH12K_FLAG_MULTI_MSI_VECTORS,
+				     &ab->dev_flags) && i < num_vectors)
+				ath12k_pci_ext_irq_set_affinity(ab, i, irq);
 		}
 		ath12k_pci_ext_grp_disable(irq_grp);
 	}
