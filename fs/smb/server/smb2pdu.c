@@ -5253,7 +5253,7 @@ resolve_path:
 		goto err_out;
 	}
 
-	if (file_present && !(req->CreateOptions & FILE_DELETE_ON_CLOSE_LE)) {
+	if (file_present) {
 		rc = smb_check_perm_dacl(conn, &path, &daccess,
 					 req->DesiredAccess,
 					 sess->user->uid,
@@ -5267,6 +5267,15 @@ resolve_path:
 						 0, sess->user->uid,
 						 ksmbd_user_authenticated(sess->user),
 						 false);
+			if (rc == -EACCES) {
+				/*
+				 * The parent or a group ACE may have granted
+				 * this open's rights, which the query does not
+				 * count. Report them, do not fail the open.
+				 */
+				maximal_access = daccess;
+				rc = 0;
+			}
 			if (rc)
 				goto err_out;
 
