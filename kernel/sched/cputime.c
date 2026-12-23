@@ -1036,6 +1036,29 @@ void vtime_task_switch_generic(struct task_struct *prev)
 	write_seqcount_end(&vtime->seqcount);
 }
 
+/*
+ * Flush the pending user and guest time of the exiting current task. It does
+ * not return to userspace, so only system time can become pending after this.
+ */
+void vtime_exit_task(struct task_struct *tsk)
+{
+	struct vtime *vtime = &tsk->vtime;
+	unsigned long flags;
+
+	local_irq_save(flags);
+	write_seqcount_begin(&vtime->seqcount);
+	if (vtime->utime) {
+		account_user_time(tsk, vtime->utime);
+		vtime->utime = 0;
+	}
+	if (vtime->gtime) {
+		account_guest_time(tsk, vtime->gtime);
+		vtime->gtime = 0;
+	}
+	write_seqcount_end(&vtime->seqcount);
+	local_irq_restore(flags);
+}
+
 void vtime_init_idle(struct task_struct *t, int cpu)
 {
 	struct vtime *vtime = &t->vtime;

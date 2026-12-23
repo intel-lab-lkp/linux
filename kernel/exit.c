@@ -71,6 +71,7 @@
 #include <linux/unwind_deferred.h>
 #include <linux/uaccess.h>
 #include <linux/pidfs.h>
+#include <linux/vtime.h>
 
 #include <uapi/linux/wait.h>
 
@@ -923,6 +924,7 @@ void __noreturn do_exit(long code)
 
 	seccomp_filter_release(tsk);
 
+	vtime_exit_task(tsk);
 	acct_update_integrals(tsk);
 	group_dead = atomic_dec_and_test(&tsk->signal->live);
 	if (group_dead) {
