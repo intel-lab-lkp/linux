@@ -4,6 +4,7 @@
  * Copyright (C) 2023 Ji-Ze Hong (Peter Hong) <peter_hong@fintek.com.tw>
  */
 #include <linux/bitfield.h>
+#include <linux/mutex.h>
 #include <linux/netdevice.h>
 #include <linux/units.h>
 #include <linux/usb.h>
@@ -146,6 +147,10 @@ struct f81604_port_priv {
 	struct usb_interface *intf;
 
 	struct usb_anchor urbs_anchor;
+
+	/* Serialises f81604_set_mode() against open/close */
+	struct mutex state_lock;
+	bool closing;
 };
 
 /* Interrupt endpoint data format:
@@ -874,13 +879,24 @@ static int f81604_set_bittiming(struct net_device *dev)
 
 static int f81604_set_mode(struct net_device *netdev, enum can_mode mode)
 {
+	struct f81604_port_priv *priv = netdev_priv(netdev);
 	int ret;
 
 	switch (mode) {
 	case CAN_MODE_START:
-		ret = f81604_start(netdev, false);
-		if (!ret && netif_queue_stopped(netdev))
-			netif_wake_queue(netdev);
+		mutex_lock(&priv->state_lock);
+		if (priv->closing || !netif_running(netdev)) {
+			ret = -ENETDOWN;
+		} else {
+			ret = f81604_start(netdev, false);
+			if (!ret) {
+				if (!netif_running(netdev))
+					ret = -ENETDOWN;
+				else if (netif_queue_stopped(netdev))
+					netif_wake_queue(netdev);
+			}
+		}
+		mutex_unlock(&priv->state_lock);
 		break;
 
 	default:
@@ -950,6 +966,12 @@ static netdev_tx_t f81604_start_xmit(struct sk_buff *skb,
 	struct f81604_can_frame *frame;
 	struct urb *write_urb;
 	int ret;
+
+	if (!netif_running(netdev)) {
+		kfree_skb(skb);
+		stats->tx_dropped++;
+		return NETDEV_TX_OK;
+	}
 
 	if (can_dev_dropped_skb(netdev, skb))
 		return NETDEV_TX_OK;
@@ -1056,20 +1078,26 @@ static int f81604_get_berr_counter(const struct net_device *netdev,
 /* Open USB device */
 static int f81604_open(struct net_device *netdev)
 {
+	struct f81604_port_priv *priv = netdev_priv(netdev);
 	int ret;
 
 	ret = open_candev(netdev);
 	if (ret)
 		return ret;
 
+	mutex_lock(&priv->state_lock);
 	ret = f81604_start(netdev, true);
 	if (ret) {
+		mutex_unlock(&priv->state_lock);
 		if (ret == -ENODEV)
 			netif_device_detach(netdev);
 
 		close_candev(netdev);
 		return ret;
 	}
+
+	priv->closing = false;
+	mutex_unlock(&priv->state_lock);
 
 	netif_start_queue(netdev);
 	return 0;
@@ -1080,13 +1108,17 @@ static int f81604_close(struct net_device *netdev)
 {
 	struct f81604_port_priv *priv = netdev_priv(netdev);
 
-	f81604_set_reset_mode(priv);
+	mutex_lock(&priv->state_lock);
+	priv->closing = true;
+	mutex_unlock(&priv->state_lock);
 
-	netif_stop_queue(netdev);
-	cancel_work_sync(&priv->clear_reg_work);
-	close_candev(netdev);
-
+	netif_tx_disable(netdev);
 	f81604_unregister_urbs(priv);
+	close_candev(netdev);
+	cancel_work_sync(&priv->clear_reg_work);
+	priv->clear_flags = 0;
+	netif_tx_disable(netdev);
+	f81604_set_reset_mode(priv);
 
 	return 0;
 }
@@ -1188,6 +1220,8 @@ static int f81604_probe(struct usb_interface *intf,
 
 		INIT_WORK(&port_priv->clear_reg_work, f81604_clear_reg_work);
 		init_usb_anchor(&port_priv->urbs_anchor);
+		mutex_init(&port_priv->state_lock);
+		port_priv->closing = true;
 
 		port_priv->intf = intf;
 		port_priv->dev = dev;
