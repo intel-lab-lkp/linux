@@ -1138,6 +1138,18 @@ static int usb_audio_probe(struct usb_interface *intf,
  * we need to take care of counter, since disconnection can be called also
  * many times as well as usb_audio_probe().
  */
+static void usb_audio_shutdown_chip(struct snd_usb_audio *chip)
+{
+	if (atomic_inc_return(&chip->shutdown) == 1) {
+		/* wait until all pending tasks done;
+		 * they are protected by snd_usb_lock_shutdown()
+		 */
+		snd_refcount_sync(&chip->usage_count);
+		snd_card_disconnect(chip->card);
+		usb_audio_disconnect_components(chip);
+	}
+}
+
 static bool __usb_audio_disconnect(struct usb_interface *intf,
 				   struct snd_usb_audio *chip,
 				   struct snd_card *card)
@@ -1147,14 +1159,7 @@ static bool __usb_audio_disconnect(struct usb_interface *intf,
 	if (platform_ops && platform_ops->disconnect_cb)
 		platform_ops->disconnect_cb(chip);
 
-	if (atomic_inc_return(&chip->shutdown) == 1) {
-		/* wait until all pending tasks done;
-		 * they are protected by snd_usb_lock_shutdown()
-		 */
-		snd_refcount_sync(&chip->usage_count);
-		snd_card_disconnect(card);
-		usb_audio_disconnect_components(chip);
-	}
+	usb_audio_shutdown_chip(chip);
 
 	if (chip->quirk_flags & QUIRK_FLAG_DISABLE_AUTOSUSPEND)
 		usb_enable_autosuspend(interface_to_usbdev(intf));
@@ -1167,13 +1172,29 @@ static bool __usb_audio_disconnect(struct usb_interface *intf,
 	return true;
 }
 
+static void usb_audio_disconnect_unused(struct usb_interface *intf)
+{
+	struct usb_device *dev = interface_to_usbdev(intf);
+	int i;
+
+	guard(mutex)(&register_mutex);
+	for (i = 0; i < SNDRV_CARDS; i++) {
+		struct snd_usb_audio *chip = usb_chip[i];
+
+		if (chip && chip->dev == dev)
+			usb_audio_shutdown_chip(chip);
+	}
+}
+
 static void usb_audio_disconnect(struct usb_interface *intf)
 {
 	struct snd_usb_audio *chip = usb_get_intfdata(intf);
 	struct snd_card *card;
 
-	if (chip == USB_AUDIO_IFACE_UNUSED)
+	if (chip == USB_AUDIO_IFACE_UNUSED) {
+		usb_audio_disconnect_unused(intf);
 		return;
+	}
 
 	card = chip->card;
 	if (__usb_audio_disconnect(intf, chip, card))
