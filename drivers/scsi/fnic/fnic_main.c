@@ -656,6 +656,7 @@ static int fnic_scsi_drv_init(struct fnic *fnic)
 	err = scsi_add_host(fnic->host, &pdev->dev);
 	if (err) {
 		dev_err(&fnic->pdev->dev, "fnic: scsi add host failed: aborting\n");
+		fnic_free_ioreq_tables_mq(fnic);
 		return err;
 	}
 	fc_host_maxframe_size(fnic->host) = iport->max_payload_size;
@@ -688,6 +689,7 @@ static int fnic_scsi_drv_init(struct fnic *fnic)
 	fnic->io_req_pool = mempool_create_slab_pool(2, fnic_io_req_cache);
 	if (!fnic->io_req_pool) {
 		scsi_remove_host(fnic->host);
+		fnic_free_ioreq_tables_mq(fnic);
 		return -ENOMEM;
 	}
 
