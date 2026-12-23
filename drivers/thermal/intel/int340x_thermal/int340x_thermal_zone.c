@@ -207,6 +207,10 @@ static int int340x_update_one_trip(struct thermal_trip *trip, void *arg)
 	struct acpi_device *zone_adev = int34x_zone->adev;
 	int temp, err;
 
+	/* Auxiliary trips are set by user space, not by _PSV. */
+	if (trip->flags & THERMAL_TRIP_FLAG_RW_TEMP)
+		return 0;
+
 	switch (trip->type) {
 	case THERMAL_TRIP_CRITICAL:
 		err = thermal_acpi_critical_trip_temp(zone_adev, &temp);
