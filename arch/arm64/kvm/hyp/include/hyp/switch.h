@@ -1246,6 +1246,22 @@ static inline void kvm_pvm_hyp_set_pc_pstate(struct kvm_vcpu *vcpu,
 	kvm_pvm_sync_fpen(vcpu);
 }
 
+static inline bool kvm_pvm_try_fast_eret(struct kvm_vcpu *vcpu)
+{
+	u64 spsr = ctxt_sys_reg(&vcpu->arch.ctxt, SPSR_EL1);
+
+	/* Leave exception delivery to kvm_pvm_emulate_eret(). */
+	if ((spsr & PSR_IL_BIT) || pvm_eret_target(spsr) != PVM_ERET_LEGAL)
+		return false;
+
+	/* The host must check pending interrupts before resuming the guest. */
+	if (pvm_vcpu_irq_queued(vcpu) || (*vcpu_hcr(vcpu) & HCR_EL2_VSE))
+		return false;
+
+	kvm_pvm_hyp_set_pc_pstate(vcpu, pvm_eret_pc(&vcpu->arch.ctxt), spsr);
+	return true;
+}
+
 static inline bool kvm_hyp_handle_unknown(struct kvm_vcpu *vcpu,
 					  u64 *exit_code)
 {
@@ -1269,6 +1285,9 @@ static inline bool kvm_hyp_handle_unknown(struct kvm_vcpu *vcpu,
 
 	/* Absorb the hot exception entry and exit system registers. */
 	if (kvm_pvm_try_fast_sysreg(vcpu, insn))
+		return true;
+
+	if (aarch64_insn_is_eret(insn) && kvm_pvm_try_fast_eret(vcpu))
 		return true;
 
 	/* Hand the opcode to the host without reading guest memory again. */
