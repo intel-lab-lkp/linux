@@ -1944,26 +1944,25 @@ static int acpi_nfit_add_dimm(struct acpi_nfit_desc *acpi_desc,
 
 static void shutdown_dimm_notify(void *data)
 {
-	struct acpi_nfit_desc *acpi_desc = data;
-	struct nfit_mem *nfit_mem;
+	struct nfit_mem *nfit_mem = data;
+	struct acpi_nfit_desc *acpi_desc = nfit_mem->acpi_desc;
+	struct acpi_device *adev_dimm;
 
 	mutex_lock(&acpi_desc->init_mutex);
 	/*
 	 * Clear out the nfit_mem->flags_attr and shut down dimm event
 	 * notifications.
 	 */
-	list_for_each_entry(nfit_mem, &acpi_desc->dimms, list) {
-		struct acpi_device *adev_dimm = nfit_mem->adev;
-
-		if (nfit_mem->flags_attr) {
-			sysfs_put(nfit_mem->flags_attr);
-			nfit_mem->flags_attr = NULL;
-		}
-		if (adev_dimm) {
-			acpi_remove_notify_handler(adev_dimm->handle,
-					ACPI_DEVICE_NOTIFY, acpi_nvdimm_notify);
-			dev_set_drvdata(&adev_dimm->dev, NULL);
-		}
+	if (nfit_mem->flags_attr) {
+		sysfs_put(nfit_mem->flags_attr);
+		nfit_mem->flags_attr = NULL;
+	}
+	adev_dimm = nfit_mem->adev;
+	if (adev_dimm) {
+		acpi_remove_notify_handler(adev_dimm->handle,
+					   ACPI_DEVICE_NOTIFY,
+					   acpi_nvdimm_notify);
+		dev_set_drvdata(&adev_dimm->dev, NULL);
 	}
 	mutex_unlock(&acpi_desc->init_mutex);
 }
@@ -2033,9 +2032,17 @@ static int acpi_nfit_register_dimms(struct acpi_nfit_desc *acpi_desc)
 		if (mem_flags & ACPI_NFIT_MEM_NOT_ARMED)
 			set_bit(NDD_UNARMED, &flags);
 
-		rc = acpi_nfit_add_dimm(acpi_desc, nfit_mem, device_handle);
+		rc = devm_add_action(acpi_desc->dev, shutdown_dimm_notify,
+				     nfit_mem);
 		if (rc)
+			return rc;
+
+		rc = acpi_nfit_add_dimm(acpi_desc, nfit_mem, device_handle);
+		if (rc) {
+			devm_remove_action(acpi_desc->dev,
+					   shutdown_dimm_notify, nfit_mem);
 			continue;
+		}
 
 		/*
 		 * TODO: provide translation for non-NVDIMM_FAMILY_INTEL
@@ -2111,8 +2118,7 @@ static int acpi_nfit_register_dimms(struct acpi_nfit_desc *acpi_desc)
 					nvdimm_name(nvdimm));
 	}
 
-	return devm_add_action_or_reset(acpi_desc->dev, shutdown_dimm_notify,
-			acpi_desc);
+	return 0;
 }
 
 /*
