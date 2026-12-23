@@ -9,6 +9,7 @@
 #include <asm/kvm_hyp.h>
 #include <asm/kvm_mmu.h>
 #include <asm/tlbflush.h>
+#include <asm/virt.h>
 
 struct tlb_inv_context {
 	struct kvm_s2_mmu	*mmu;
@@ -89,10 +90,23 @@ static void exit_vmid_context(struct tlb_inv_context *cxt)
 	local_irq_restore(cxt->flags);
 }
 
+static void pvm_tlb_flush_all(void)
+{
+	dsb(ishst);
+	__tlbi(vmalle1is);
+	__tlbi_sync_s1ish_kernel();
+	isb();
+}
+
 void __kvm_tlb_flush_vmid_ipa(struct kvm_s2_mmu *mmu,
 			      phys_addr_t ipa, int level)
 {
 	struct tlb_inv_context cxt;
+
+	if (is_pvm_mode()) {
+		pvm_tlb_flush_all();
+		return;
+	}
 
 	dsb(ishst);
 
@@ -124,6 +138,14 @@ void __kvm_tlb_flush_vmid_ipa_nsh(struct kvm_s2_mmu *mmu,
 				  phys_addr_t ipa, int level)
 {
 	struct tlb_inv_context cxt;
+
+	if (is_pvm_mode()) {
+		dsb(nshst);
+		__tlbi(vmalle1);
+		dsb(nsh);
+		isb();
+		return;
+	}
 
 	dsb(nshst);
 
@@ -157,6 +179,11 @@ void __kvm_tlb_flush_vmid_range(struct kvm_s2_mmu *mmu,
 	struct tlb_inv_context cxt;
 	unsigned long stride;
 
+	if (is_pvm_mode()) {
+		pvm_tlb_flush_all();
+		return;
+	}
+
 	/*
 	 * Since the range of addresses may not be mapped at
 	 * the same level, assume the worst case as PAGE_SIZE
@@ -183,6 +210,11 @@ void __kvm_tlb_flush_vmid_range(struct kvm_s2_mmu *mmu,
 void __kvm_tlb_flush_vmid(struct kvm_s2_mmu *mmu)
 {
 	struct tlb_inv_context cxt;
+
+	if (is_pvm_mode()) {
+		pvm_tlb_flush_all();
+		return;
+	}
 
 	dsb(ishst);
 
@@ -213,6 +245,11 @@ void __kvm_flush_cpu_context(struct kvm_s2_mmu *mmu)
 
 void __kvm_flush_vm_context(void)
 {
+	if (is_pvm_mode()) {
+		pvm_tlb_flush_all();
+		return;
+	}
+
 	dsb(ishst);
 	__tlbi(alle1is);
 	__tlbi_sync_s1ish_hyp();
