@@ -101,6 +101,8 @@ patternProperties:
             - arm,juno-scp-shmem
             - arm,scmi-shmem
             - arm,scp-shmem
+            - qcom,dump-table-48
+            - qcom,dump-table-56
             - qcom,pil-reloc-info
             - renesas,smp-sram
             - rockchip,rk3066-smp-sram
@@ -112,7 +114,8 @@ patternProperties:
       reg:
         description:
           IO mem address range, relative to the SRAM range.
-        maxItems: 1
+        minItems: 1
+        maxItems: 2
 
       reg-io-width:
         description:
@@ -148,6 +151,23 @@ patternProperties:
 
     required:
       - reg
+
+    allOf:
+      - if:
+          properties:
+            compatible:
+              contains:
+                enum:
+                  - qcom,dump-table-48
+                  - qcom,dump-table-56
+          required:
+            - compatible
+        then:
+          $ref: /schemas/soc/qcom/qcom,dump-table.yaml#
+        else:
+          properties:
+            reg:
+              maxItems: 1
 
     additionalProperties: false
 
