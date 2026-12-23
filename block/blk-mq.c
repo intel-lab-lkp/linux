@@ -5227,7 +5227,7 @@ static int blk_mq_elv_switch_none(struct request_queue *q,
 		 * taken above later.
 		 */
 		ctx->type = q->elevator->type;
-		elevator_set_none(q);
+		ctx->async_depth = elevator_set_none(q);
 	}
 	return 0;
 }
