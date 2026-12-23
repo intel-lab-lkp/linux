@@ -55,6 +55,13 @@ static void quota_sync_one(struct super_block *sb, void *arg)
 {
 	int type = *(int *)arg;
 
+	/*
+	 * A frozen filesystem was already synced before freezing and must not
+	 * be written to.  There is no way to wait for thaw while iterating
+	 * superblocks with s_umount held for reading.
+	 */
+	if (sb->s_writers.frozen != SB_UNFROZEN)
+		return;
 	if (sb->s_qcop && sb->s_qcop->quota_sync &&
 	    (sb->s_quota_types & (1 << type)))
 		sb->s_qcop->quota_sync(sb, type);
@@ -776,7 +783,6 @@ static int quotactl_cmd_write(int cmd)
 	case Q_GETINFO:
 	case Q_GETQUOTA:
 	case Q_GETNEXTQUOTA:
-	case Q_SYNC:
 	case Q_XGETQSTAT:
 	case Q_XGETQSTATV:
 	case Q_XGETQUOTA:
