@@ -392,6 +392,13 @@ struct mpam_policy_control {
 	struct mpam_config	cfg;
 };
 
+struct mpam_policy_binding {
+	const struct mpam_policy_selection	*selection;
+	unsigned int				count;
+	u16					reqpartid;
+	bool					retire;
+};
+
 struct mpam_component {
 	u32			comp_id;
 
@@ -559,6 +566,8 @@ int mpam_bind_policy(struct mpam_component *comp, u16 reqpartid,
 		     struct mpam_policy *policy);
 int mpam_unbind_policy(struct mpam_component *comp, u16 reqpartid);
 void mpam_policy_disable(void);
+int mpam_change_policy_batch(const struct mpam_policy_binding *bindings,
+			     unsigned int count);
 struct mpam_policy *mpam_get_shared_policy(struct mpam_component *scope,
 					   const struct mpam_policy_control *controls,
 					   unsigned int count);

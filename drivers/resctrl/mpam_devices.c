@@ -4,6 +4,7 @@
 #define pr_fmt(fmt) "%s:%s: " fmt, KBUILD_MODNAME, __func__
 
 #include <linux/acpi.h>
+#include <linux/overflow.h>
 #include <linux/atomic.h>
 #include <linux/arm_mpam.h>
 #include <linux/bitfield.h>
@@ -3251,6 +3252,7 @@ struct mpam_map_update {
 	struct mpam_component	*scope;
 	void			*old;
 	void			*target;
+	u16			reqpartid;
 	bool			prepared;
 };
 
@@ -3269,6 +3271,7 @@ struct mpam_map_change {
 	struct list_head	list;
 	struct mpam_msc		*msc;
 	struct mpam_component	*scope;
+	u16			reqpartid;
 	u16			old_intpartid;
 	u16			target_intpartid;
 	bool			attempted;
@@ -3365,6 +3368,7 @@ static int mpam_snapshot_policy_maps(struct mpam_map_update *update,
 
 		change->msc = msc;
 		change->scope = scope;
+		change->reqpartid = reqpartid;
 		change->target_intpartid = target;
 		list_add_tail(&change->list, changes);
 		ret = mpam_access_policy_map(msc, reqpartid, &change->old_intpartid,
@@ -3380,7 +3384,7 @@ static int mpam_snapshot_policy_maps(struct mpam_map_update *update,
 	return 0;
 }
 
-static int mpam_commit_policy_maps(u16 reqpartid, struct list_head *changes)
+static int mpam_commit_policy_maps(struct list_head *changes)
 {
 	struct mpam_map_change *change;
 	int ret;
@@ -3390,7 +3394,7 @@ static int mpam_commit_policy_maps(u16 reqpartid, struct list_head *changes)
 			continue;
 
 		change->attempted = true;
-		ret = mpam_access_policy_map(change->msc, reqpartid,
+		ret = mpam_access_policy_map(change->msc, change->reqpartid,
 					     &change->target_intpartid, true);
 		if (ret)
 			goto restore;
@@ -3403,7 +3407,7 @@ restore:
 	list_for_each_entry_reverse(change, changes, list) {
 		if (!change->attempted)
 			continue;
-		if (mpam_access_policy_map(change->msc, reqpartid,
+		if (mpam_access_policy_map(change->msc, change->reqpartid,
 					   &change->old_intpartid, true)) {
 			change->scope->policy_mapping_failed = true;
 			ret = -EIO;
@@ -3437,6 +3441,7 @@ static int mpam_prepare_policy_maps(u16 reqpartid,
 			return -EINVAL;
 
 		update->scope = scope;
+		update->reqpartid = reqpartid;
 		update->target = policy;
 		if (!policy && !unbind)
 			update->target = xa_mk_value(0);
@@ -3485,42 +3490,53 @@ static void mpam_publish_policy_binding(struct mpam_map_update *update,
 		new->nr_bindings++;
 }
 
-static int mpam_change_policy_scopes(u16 reqpartid,
-				     const struct mpam_policy_selection *selection,
-				     unsigned int count, bool unbind,
-				     struct list_head *mscs)
+/* Each binding set owns a distinct request PARTID. */
+static int mpam_change_policy_sets(const struct mpam_policy_binding *bindings,
+				   unsigned int count, struct list_head *mscs)
 {
 	struct mpam_map_change *change, *tmp;
 	struct mpam_map_update *updates;
+	unsigned int total = 0, prepared = 0, i;
 	LIST_HEAD(changes);
-	unsigned int i;
 	int ret;
 
-	if (!reqpartid)
-		return -EINVAL;
-	if (!count)
+	for (i = 0; i < count; i++) {
+		if (!bindings[i].reqpartid)
+			return -EINVAL;
+		if (check_add_overflow(total, bindings[i].count, &total))
+			return -EOVERFLOW;
+	}
+	if (!total)
 		return 0;
 
-	updates = kcalloc(count, sizeof(*updates), GFP_KERNEL);
+	updates = kcalloc(total, sizeof(*updates), GFP_KERNEL);
 	if (!updates)
 		return -ENOMEM;
 
 	guard(mutex)(&mpam_policy_lock);
-	ret = mpam_prepare_policy_maps(reqpartid, selection, count, unbind, mscs,
-				       updates, &changes);
-	if (!ret)
-		ret = mpam_commit_policy_maps(reqpartid, &changes);
-
+	ret = 0;
 	for (i = 0; i < count; i++) {
+		const struct mpam_policy_binding *binding = &bindings[i];
+
+		ret = mpam_prepare_policy_maps(binding->reqpartid, binding->selection,
+					       binding->count, binding->retire, mscs,
+					       &updates[prepared], &changes);
+		prepared += binding->count;
+		if (ret)
+			break;
+	}
+	if (!ret)
+		ret = mpam_commit_policy_maps(&changes);
+
+	for (i = 0; i < prepared; i++) {
 		struct mpam_map_update *update = &updates[i];
 
 		if (!update->prepared)
 			continue;
-
 		if (ret)
-			xa_release(&update->scope->policy_bindings, reqpartid);
+			xa_release(&update->scope->policy_bindings, update->reqpartid);
 		else
-			mpam_publish_policy_binding(update, reqpartid);
+			mpam_publish_policy_binding(update, update->reqpartid);
 	}
 	list_for_each_entry_safe(change, tmp, &changes, list) {
 		list_del(&change->list);
@@ -3528,6 +3544,30 @@ static int mpam_change_policy_scopes(u16 reqpartid,
 	}
 	kfree(updates);
 	return ret;
+}
+
+static int mpam_change_policy_scopes(u16 reqpartid,
+				     const struct mpam_policy_selection *selection,
+				     unsigned int count, bool retire,
+				     struct list_head *mscs)
+{
+	const struct mpam_policy_binding binding = {
+		.selection = selection, .count = count,
+		.reqpartid = reqpartid, .retire = retire,
+	};
+
+	return mpam_change_policy_sets(&binding, 1, mscs);
+}
+
+int mpam_change_policy_batch(const struct mpam_policy_binding *bindings,
+			     unsigned int count)
+{
+	lockdep_assert_cpus_held();
+	if (!mpam_is_enabled())
+		return -EIO;
+
+	guard(srcu)(&mpam_srcu);
+	return mpam_change_policy_sets(bindings, count, &mpam_all_msc);
 }
 
 int mpam_change_policy_bindings(u16 reqpartid,
