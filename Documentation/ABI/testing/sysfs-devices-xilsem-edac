@@ -1,0 +1,181 @@
+What:		/sys/devices/system/edac/xilsem/xsem_scan_control_ops
+Date:		December 2026
+Contact:	rama.devi.veggalam@amd.com
+Description:
+		It is a read/write file.
+		Writing to this file causes the software to initiate a
+		request to the firmware for doing requested scan operation in
+		Configuration RAM (CRAM) or NPI of Versal and Versal NET monolithic devices.
+		User needs to provide the scan operation id (init, start,
+		stop).
+		Write format: <scan operation id>, in decimal or 0x-prefixed
+		hex. Extra values are rejected with -EINVAL.
+		The scan operation id values are as given below:
+		1 - Initialize the scan
+		2 - Start CRAM scan
+		3 - Stop CRAM scan
+		5 - Start NPI scan
+		6 - Stop NPI scan
+		7 - Inject NPI error in first descriptor
+		Id 4 (CRAM error injection) is reserved for the separate
+		xsem_cram_injecterr attribute below; writing 4, or any other value not
+		listed above, returns -EINVAL.
+
+		When read, it shows the last operation id written and the result.
+		The format is
+		xsem_scan_control_ops: [<operation id>] =
+		[header][error code][status word 1][status word 2][status word 3]
+		where header is (0x10300 | operation Id) and the three trailing
+		status words are additional firmware status data. Before the first
+		write the request shows "none".
+		Example: xsem_scan_control_ops: [3] = [0x10303][0x0][0x0][0x0][0x0]
+		The different error codes are as given below:
+
+		==========  =====
+		Error Code  Cause
+		==========  =====
+		0x0         Scan operation success
+		0x1         Failure in NPI scan
+		0x80        Calibration timeout
+		0x2000      Internal error
+		0x500000    CRAM initialization not yet done
+		0x600000    Start scan failed
+		0x700000    Stop scan failed
+		0xF00000    Active CRC/UE error
+		0x1000000   ECC/CRC error detected during calibration
+		==========  =====
+
+		Note: Reading returns the last request and its result, shared by all
+		users of this file. Input rejected by the driver leaves them unchanged.
+		If the firmware call fails, the result is cleared to zeros (a valid
+		result has a non-zero header). If the firmware reports an error, the
+		write returns -EIO and the error code can be read back.
+
+What:		/sys/devices/system/edac/xilsem/xsem_cram_injecterr
+Date:		December 2026
+Contact:	rama.devi.veggalam@amd.com
+Description:
+		It is a read/write file.
+		Writing to this file causes the software to initiate a
+		request to the firmware for doing error injection in
+		Configuration RAM (CRAM) of Versal and Versal NET monolithic devices.
+		User needs to provide the location details of CRAM
+		(frame, qword, bit number, row number) to inject the error.
+		Write format: <frame> <qword> <bit number> <row number>,
+		space-separated, each value in decimal or 0x-prefixed hex.
+		Extra values are rejected with -EINVAL.
+		The row number must be in the range 0 to 4; a larger value returns
+		-EINVAL.
+		When read, it shows the last location written and the result. The
+		format is
+		xsem_cram_injecterr: [<frame> <qword> <bit> <row>] = [header][error code]
+		with the location values in hex.
+		Example: xsem_cram_injecterr: [0x1234 0x2 0x5 0x1] = [0x10304][0x0]
+		The different error codes are as given below:
+
+		==========  =====
+		Error Code  Cause
+		==========  =====
+		0x0         Error injection success
+		0x2000      Internal NULL pointer error
+		0x500000    CRAM initialization not yet done
+		0x800000    Invalid row
+		0x900000    Invalid qword
+		0xA00000    Invalid bit
+		0xB00000    Invalid frame address
+		0xC00000    Unexpected bits flipped
+		0xD00000    Masked bit
+		0xE00000    Invalid block type
+		0xF00000    Active CRC/UE error in CRAM
+		==========  =====
+
+		Note: Reading returns the last request and its result, shared by all
+		users of this file. Input rejected by the driver leaves them unchanged.
+		If the firmware call fails, the result is cleared to zeros (a valid
+		result has a non-zero header). If the firmware reports an error, the
+		write returns -EIO and the error code can be read back.
+
+What:		/sys/devices/system/edac/xilsem/xsem_cram_framecc_read
+Date:		December 2026
+Contact:	rama.devi.veggalam@amd.com
+Description:
+		It is a read/write file.
+		Writing to this file causes the software to initiate a
+		request to the firmware for reading frame ECC values in
+		Configuration RAM (CRAM) of Versal and Versal NET monolithic devices.
+		User needs to provide the location details of CRAM
+		(frame, row number) to read the ECC values.
+		Write format: <frame> <row number>, space-separated, each
+		value in decimal or 0x-prefixed hex. Extra values are rejected with
+		-EINVAL.
+		The row number must be in the range 0 to 4; a larger value returns
+		-EINVAL.
+		When read, it shows the last location written and the ECC values
+		of the requested frame, on the lines after the request line.
+		The format is
+		xsem_cram_framecc_read: [<frame> <row>] =
+		followed by the header, the two ECC words and the status, with
+		the location values in hex.
+		Example:
+		xsem_cram_framecc_read: [0x1234 0x1] =
+		Read Frame ECC Cmd: [0x3030b]
+		Frame ECC Word_0: [0x52f245]
+		Frame ECC Word_1: [0x7c5a6b]
+		Cmd Status: [0x0]
+
+		Note: Reading returns the last request and its result, shared by all
+		users of this file. Input rejected by the driver leaves them unchanged.
+		If the firmware call fails, the result is cleared to zeros (a valid
+		result has a non-zero header). If the firmware reports an error, the
+		write returns -EIO and the error code can be read back.
+
+What:		/sys/devices/system/edac/xilsem/xsem_read_config
+Date:		December 2026
+Contact:	rama.devi.veggalam@amd.com
+Description:
+		It is a read/write file.
+		Writing to this file causes the software to initiate a
+		request to the firmware for reading Xilsem configuration.
+		Any value written triggers the read; the value is ignored.
+		When read, it shows the CRAM and NPI scan configuration, on the
+		lines after the request line "xsem_read_config: [read] =" ("none"
+		before the first write), as the header, the two configuration
+		words and the status.
+		Example:
+		xsem_read_config: [read] =
+		Read Config Cmd: [0x30309]
+		CRAM Scan Config: [0x2e]
+		NPI Scan Config: [0x5016]
+		Cmd Status: [0x0]
+
+		Note: Reading returns the last request and its result, shared by all
+		users of this file. Input rejected by the driver leaves them unchanged.
+		If the firmware call fails, the result is cleared to zeros (a valid
+		result has a non-zero header). If the firmware reports an error, the
+		write returns -EIO and the error code can be read back.
+
+What:		/sys/devices/system/edac/xilsem/xsem_read_status
+Date:		December 2026
+Contact:	rama.devi.veggalam@amd.com
+Description:
+		It is a read/write file.
+		Writing to this file reads the Xilsem status registers of the
+		requested module (no firmware call is made). User needs to
+		provide the module id for status. The module id values are as
+		given below:
+		1 - CRAM scan
+		2 - NPI scan
+		Write format: <module id>, in decimal or 0x-prefixed hex. Any other
+		value returns -EINVAL.
+		When read, it shows the last module id written and the status of
+		that module. The format is always
+		xsem_read_status: [<module id>] = [value 0][value 1][value 2]
+		For CRAM: value 0 is status, value 1 is CE count, value 2 is
+		always 0 (unused for this module).
+		Example: xsem_read_status: [1] = [0x10005][0x0][0x0]
+		For NPI: value 0 is status, value 1 is scan count, value 2 is
+		heartbeat count.
+		Example: xsem_read_status: [2] = [0xA01][0x10][0x1]
+
+		Note: Reading returns the last request and its result, shared by all
+		users of this file. Input rejected by the driver leaves them unchanged.

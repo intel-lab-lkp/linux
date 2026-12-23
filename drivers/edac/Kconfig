@@ -568,6 +568,22 @@ config EDAC_VERSAL
 	  Support injecting both correctable and uncorrectable errors
 	  for debugging purposes.
 
+config EDAC_XILSEM
+	tristate "Xilinx XilSEM (Soft Error Mitigation)"
+	depends on (ZYNQMP_FIRMWARE && XLNX_EVENT_MANAGER) || COMPILE_TEST
+	help
+	  Support for monitoring the XilSEM (Soft Error Mitigation) soft-error
+	  detection and correction block on Xilinx Versal and Versal NET, which covers
+	  configuration memory in the programmable logic (PL) fabric and the
+	  NoC Programming Interface (NPI) interconnect.
+
+	  Report correctable and uncorrectable CRAM and NPI errors, and
+	  support injecting both error types, which user applications can use
+	  to run on-demand CRAM scan tests and which also help with debugging.
+
+	  Only monolithic Versal and Versal NET devices are supported;
+	  multi-SLR (SSIT) devices are not.
+
 config EDAC_LOONGSON
 	tristate "Loongson Memory Controller"
 	depends on LOONGARCH && ACPI
