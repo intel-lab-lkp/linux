@@ -933,10 +933,22 @@ static ssize_t store_auto_select(struct cpufreq_policy *policy,
 
 		ret = cppc_set_perf(policy->cpu, &cpu_data->perf_ctrls);
 		if (ret) {
+			bool actual_auto_sel;
+			int restore_ret;
+
 			cpu_data->perf_ctrls.min_perf = old_min_perf;
 			cpu_data->perf_ctrls.max_perf = old_max_perf;
-			cppc_set_auto_sel(policy->cpu, old_auto_sel);
-			cpu_data->perf_ctrls.auto_sel = old_auto_sel;
+			restore_ret = cppc_set_auto_sel(policy->cpu, old_auto_sel);
+			if (restore_ret) {
+				pr_warn_ratelimited("Failed to restore autonomous selection on CPU%u: %d\n",
+						    policy->cpu, restore_ret);
+				if (!cppc_get_auto_sel(policy->cpu, &actual_auto_sel))
+					cpu_data->perf_ctrls.auto_sel = actual_auto_sel;
+				else
+					cpu_data->perf_ctrls.auto_sel = val;
+			} else {
+				cpu_data->perf_ctrls.auto_sel = old_auto_sel;
+			}
 			return ret;
 		}
 	}
