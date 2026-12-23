@@ -584,7 +584,9 @@ int kvm_arch_vcpu_create(struct kvm_vcpu *vcpu)
 	vcpu->arch.mmu_page_cache.gfp_zero = __GFP_ZERO;
 
 	/* Set up the timer */
-	kvm_timer_vcpu_init(vcpu);
+	err = kvm_timer_vcpu_init(vcpu);
+	if (err)
+		return err;
 
 	kvm_pmu_vcpu_init(vcpu);
 
@@ -601,15 +603,16 @@ int kvm_arch_vcpu_create(struct kvm_vcpu *vcpu)
 	kvm_destroy_mpidr_data(vcpu->kvm);
 
 	err = kvm_vgic_vcpu_init(vcpu);
-	if (err) {
-		kvm_vgic_vcpu_destroy(vcpu);
-		return err;
-	}
+	if (err)
+		goto err_destroy_vgic;
 
 	err = kvm_share_hyp(vcpu, vcpu + 1);
-	if (err)
-		kvm_vgic_vcpu_destroy(vcpu);
+	if (!err)
+		return 0;
 
+err_destroy_vgic:
+	kvm_timer_vcpu_terminate(vcpu);
+	kvm_vgic_vcpu_destroy(vcpu);
 	return err;
 }
 

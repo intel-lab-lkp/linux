@@ -21,6 +21,7 @@
 #include <kvm/arm_vgic.h>
 #include <kvm/arm_arch_timer.h>
 
+#include "pvm/rv_timer.h"
 #include "trace.h"
 
 static struct timecounter *timecounter;
@@ -212,6 +213,9 @@ static irqreturn_t kvm_arch_timer_handler(int irq, void *dev_id)
 	struct kvm_vcpu *vcpu = *(struct kvm_vcpu **)dev_id;
 	struct arch_timer_context *ctx;
 	struct timer_map map;
+
+	if (is_pvm_mode())
+		return IRQ_HANDLED;
 
 	/*
 	 * We may see a timer interrupt after vcpu_put() has been called which
@@ -413,6 +417,9 @@ int kvm_cpu_has_pending_timer(struct kvm_vcpu *vcpu)
 static u64 kvm_timer_needs_notify(struct kvm_vcpu *vcpu)
 {
 	u64 v = vcpu->run->s.regs.device_irq_level;
+
+	if (is_pvm_mode())
+		return 0;
 
 	v ^= kvm_timer_pending(vcpu_vtimer(vcpu)) ? KVM_ARM_DEV_EL1_VTIMER : 0;
 	v ^= kvm_timer_pending(vcpu_ptimer(vcpu)) ? KVM_ARM_DEV_EL1_PTIMER : 0;
@@ -888,6 +895,11 @@ void kvm_timer_vcpu_load(struct kvm_vcpu *vcpu)
 	struct arch_timer_cpu *timer = vcpu_timer(vcpu);
 	struct timer_map map;
 
+	if (is_pvm_mode()) {
+		kvm_rv_timer_vcpu_load(vcpu);
+		return;
+	}
+
 	if (unlikely(!timer->enabled))
 		return;
 
@@ -922,6 +934,11 @@ void kvm_timer_vcpu_put(struct kvm_vcpu *vcpu)
 {
 	struct arch_timer_cpu *timer = vcpu_timer(vcpu);
 	struct timer_map map;
+
+	if (is_pvm_mode()) {
+		kvm_rv_timer_vcpu_put(vcpu);
+		return;
+	}
 
 	if (unlikely(!timer->enabled))
 		return;
@@ -1016,6 +1033,9 @@ void kvm_timer_sync_user(struct kvm_vcpu *vcpu)
 {
 	struct arch_timer_cpu *timer = vcpu_timer(vcpu);
 
+	if (is_pvm_mode())
+		return;
+
 	if (unlikely(!timer->enabled))
 		return;
 
@@ -1027,6 +1047,11 @@ void kvm_timer_vcpu_reset(struct kvm_vcpu *vcpu)
 {
 	struct arch_timer_cpu *timer = vcpu_timer(vcpu);
 	struct timer_map map;
+
+	if (is_pvm_mode()) {
+		kvm_rv_timer_vcpu_reset(vcpu);
+		return;
+	}
 
 	get_timer_map(vcpu, &map);
 
@@ -1099,9 +1124,12 @@ static void timer_context_init(struct kvm_vcpu *vcpu, int timerid)
 	}
 }
 
-void kvm_timer_vcpu_init(struct kvm_vcpu *vcpu)
+int kvm_timer_vcpu_init(struct kvm_vcpu *vcpu)
 {
 	struct arch_timer_cpu *timer = vcpu_timer(vcpu);
+
+	if (is_pvm_mode())
+		return kvm_rv_timer_vcpu_init(vcpu);
 
 	for (int i = 0; i < NR_KVM_TIMERS; i++)
 		timer_context_init(vcpu, i);
@@ -1114,6 +1142,8 @@ void kvm_timer_vcpu_init(struct kvm_vcpu *vcpu)
 
 	hrtimer_setup(&timer->bg_timer, kvm_bg_timer_expire, CLOCK_MONOTONIC,
 		      HRTIMER_MODE_ABS_HARD);
+
+	return 0;
 }
 
 /*
@@ -1130,6 +1160,11 @@ void kvm_timer_init_vm(struct kvm *kvm)
 	for (int i = 0; i < NR_KVM_TIMERS; i++)
 		kvm->arch.timer_data.ppi[i] = get_vgic_ppi(kvm, default_ppi[i]);
 
+	if (is_pvm_mode()) {
+		kvm_rv_timer_init_vm(kvm);
+		return;
+	}
+
 	/*
 	 * Protected VMs don't allow the userspace to set counter offsets,
 	 * either set via counter register writes or the dedicated ioctls.
@@ -1142,6 +1177,9 @@ void kvm_timer_init_vm(struct kvm *kvm)
 
 void kvm_timer_cpu_up(void)
 {
+	if (is_pvm_mode())
+		return;
+
 	enable_percpu_irq(host_vtimer_irq, host_vtimer_irq_flags);
 	if (host_ptimer_irq)
 		enable_percpu_irq(host_ptimer_irq, host_ptimer_irq_flags);
@@ -1149,6 +1187,9 @@ void kvm_timer_cpu_up(void)
 
 void kvm_timer_cpu_down(void)
 {
+	if (is_pvm_mode())
+		return;
+
 	disable_percpu_irq(host_vtimer_irq);
 	if (host_ptimer_irq)
 		disable_percpu_irq(host_ptimer_irq);
@@ -1213,6 +1254,9 @@ u64 kvm_arm_timer_read_sysreg(struct kvm_vcpu *vcpu,
 	struct timer_map map;
 	u64 val;
 
+	if (is_pvm_mode())
+		return kvm_rv_timer_read_sysreg(vcpu, tmr, treg);
+
 	get_timer_map(vcpu, &map);
 	timer = vcpu_get_timer(vcpu, tmr);
 
@@ -1264,6 +1308,11 @@ void kvm_arm_timer_write_sysreg(struct kvm_vcpu *vcpu,
 {
 	struct arch_timer_context *timer;
 	struct timer_map map;
+
+	if (is_pvm_mode()) {
+		kvm_rv_timer_write_sysreg(vcpu, tmr, treg, val);
+		return;
+	}
 
 	get_timer_map(vcpu, &map);
 	timer = vcpu_get_timer(vcpu, tmr);
@@ -1446,6 +1495,9 @@ int __init kvm_timer_hyp_init(bool has_gic)
 	struct arch_timer_kvm_info *info;
 	int err;
 
+	if (is_pvm_mode())
+		return 0;
+
 	info = arch_timer_get_kvm_info();
 	timecounter = &info->timecounter;
 
@@ -1524,6 +1576,11 @@ void kvm_timer_vcpu_terminate(struct kvm_vcpu *vcpu)
 {
 	struct arch_timer_cpu *timer = vcpu_timer(vcpu);
 
+	if (is_pvm_mode()) {
+		kvm_rv_timer_vcpu_terminate(vcpu);
+		return;
+	}
+
 	soft_timer_cancel(&timer->bg_timer);
 }
 
@@ -1595,6 +1652,9 @@ int kvm_timer_enable(struct kvm_vcpu *vcpu)
 	const struct irq_ops *ops;
 	struct timer_map map;
 	int ret;
+
+	if (is_pvm_mode())
+		return kvm_rv_timer_enable(vcpu);
 
 	if (timer->enabled)
 		return 0;

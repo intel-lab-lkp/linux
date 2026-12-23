@@ -512,6 +512,9 @@ struct kvm_arch {
 	/* Nested virtualization info */
 	struct dentry *debugfs_nv_dentry;
 #endif
+
+	/* PVM state */
+	u64 pvm_timer_offset;
 };
 
 struct kvm_vcpu_fault_info {
@@ -923,6 +926,8 @@ extern u64 kvm_nvhe_sym(hyp_cpu_logical_map)[NR_CPUS];
 
 struct vncr_tlb;
 
+struct rv_timer_cpu;
+
 struct kvm_vcpu_arch {
 	struct kvm_cpu_context ctxt;
 	const struct kvm_vcpu_ops *vcpu_ops;
@@ -1030,6 +1035,7 @@ struct kvm_vcpu_arch {
 	pid_t pid;
 
 	/* PVM state */
+	struct rv_timer_cpu *rv_timer_cpu;
 	/* Opcode handed from hyp to host for the current UNKNOWN exit. */
 	u32 trapped_insn;
 	bool trapped_insn_valid;
