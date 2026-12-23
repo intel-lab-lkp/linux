@@ -270,16 +270,6 @@ struct cgroup_subsys_state {
 
 	/* deferred kill_css_finish() queued by css_update_populated() */
 	struct work_struct kill_finish_work;
-
-	/*
-	 * A singly-linked list of css structures to be rstat flushed.
-	 * This is a scratch field to be used exclusively by
-	 * css_rstat_flush().
-	 *
-	 * Protected by rstat_base_lock when css is cgroup::self.
-	 * Protected by css->ss->rstat_ss_lock otherwise.
-	 */
-	struct cgroup_subsys_state *rstat_flush_next;
 };
 
 /*
@@ -423,7 +413,21 @@ struct css_rstat_cpu {
 	 */
 	struct cgroup_subsys_state *updated_children;
 	struct cgroup_subsys_state *updated_next;	/* NULL if not on the list */
-	struct cgroup_subsys_state **updated_pprev;	/* back link for O(1) unlink */
+
+	/*
+	 * Only forward links are needed to walk a detached subtree, so
+	 * __css_rstat_flush() can reuse ->updated_pprev as ->flush_next
+	 * to build a temporary singly linked flush list for this CPU.
+	 *
+	 * The subsystem rstat lock is held from list construction until
+	 * the last flush callback returns. This prevents another flusher
+	 * from linking a requeued css back into the tree and overwriting
+	 * ->flush_next.
+	 */
+	union {
+		struct cgroup_subsys_state **updated_pprev;	/* back link for O(1) unlink */
+		struct cgroup_subsys_state *flush_next;
+	};
 
 	struct llist_node lnode;		/* lockless list for update */
 	struct cgroup_subsys_state *owner;	/* back pointer */
