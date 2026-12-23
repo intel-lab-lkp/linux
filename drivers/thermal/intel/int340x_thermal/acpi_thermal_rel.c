@@ -339,8 +339,6 @@ static int acpi_parse_psvt(acpi_handle handle, int *psvt_count, struct psvt **ps
 
 	*psvtp = psvts;
 
-	return 0;
-
 end:
 	kfree(buffer.pointer);
 	return result;
