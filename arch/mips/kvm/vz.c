@@ -3252,6 +3252,18 @@ static int kvm_vz_vcpu_run(struct kvm_vcpu *vcpu)
 	int cpu = smp_processor_id();
 	int r;
 
+	/*
+	 * Some cores, such as the Octeon III CN7020, keep guest Config1.FP set
+	 * when root clears it, so the guest sees an FPU. Without
+	 * KVM_CAP_MIPS_FPU, Status.CU1 writes are dropped and the guest hangs
+	 * on its first FPU access.
+	 */
+	if (cpu_guest_has_conf1 && !vcpu->arch.fpu_enabled &&
+	    (read_gc0_config1() & MIPS_CONF1_FP)) {
+		pr_err_ratelimited("kvm: guest FPU cannot be hidden, enable KVM_CAP_MIPS_FPU\n");
+		return -EINVAL;
+	}
+
 	kvm_vz_acquire_htimer(vcpu);
 	/* Check if we have any exceptions/interrupts pending */
 	kvm_mips_deliver_interrupts(vcpu, read_gc0_cause());
