@@ -434,10 +434,13 @@ static void css_rstat_flush_list(struct cgroup_subsys_state *head, int cpu)
 
 static void __css_rstat_flush(struct cgroup_subsys_state *css, bool force_lock)
 {
-	int cpu;
+	int cpu, start;
 
 	might_sleep();
-	for_each_possible_cpu(cpu) {
+
+	/* Stagger scans to reduce contention on per-CPU backlog locks. */
+	start = raw_smp_processor_id();
+	for_each_possible_cpu_wrap(cpu, start) {
 		struct rstat_backlog *backlog = ss_backlog_cpu(css->ss, cpu);
 		struct cgroup_subsys_state *head;
 
