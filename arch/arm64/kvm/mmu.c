@@ -318,6 +318,8 @@ static void clean_dcache_guest_page(void *va, size_t size)
 
 static void invalidate_icache_guest_page(void *va, size_t size)
 {
+	if (is_pvm_mode() && !cpus_have_final_cap(ARM64_HAS_CACHE_IDC))
+		dcache_clean_pou((unsigned long)va, (unsigned long)va + size);
 	__invalidate_icache_guest_page(va, size);
 }
 
@@ -441,9 +443,13 @@ static void stage2_flush_vm(struct kvm *kvm)
 	idx = srcu_read_lock(&kvm->srcu);
 	write_lock(&kvm->mmu_lock);
 
-	slots = kvm_memslots(kvm);
-	kvm_for_each_memslot(memslot, bkt, slots)
-		stage2_flush_memslot(kvm, memslot);
+	if (is_pvm_mode()) {
+		kvm_pvm_unmap_all(kvm, true);
+	} else {
+		slots = kvm_memslots(kvm);
+		kvm_for_each_memslot(memslot, bkt, slots)
+			stage2_flush_memslot(kvm, memslot);
+	}
 
 	kvm_nested_s2_flush(kvm);
 
