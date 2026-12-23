@@ -1232,7 +1232,7 @@ int ath11k_dp_tx_htt_monitor_mode_ring_config(struct ath11k *ar, bool reset)
 			ret = ath11k_dp_tx_htt_rx_filter_setup(ar->ab, ring_id,
 							       dp->mac_id + i,
 							       HAL_RXDMA_BUF,
-							       1024,
+							       DP_RX_BUFFER_SIZE,
 							       &tlv_filter);
 		}
 	}
