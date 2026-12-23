@@ -4238,6 +4238,18 @@ static int sanity_check_raw_super(struct f2fs_sb_info *sbi,
 		return -EFSCORRUPTED;
 	}
 
+	if (!RDEV(0).path[0]) {
+		u64 dev_blocks = bdev_nr_bytes(sbi->sb->s_bdev) >>
+				le32_to_cpu(raw_super->log_blocksize);
+
+		if (le64_to_cpu(raw_super->block_count) > dev_blocks) {
+			f2fs_info(sbi, "block_count (%llu) exceeds device size (%llu blocks)",
+				  le64_to_cpu(raw_super->block_count),
+				  dev_blocks);
+			return -EFSCORRUPTED;
+		}
+	}
+
 	if (__F2FS_HAS_FEATURE(raw_super, F2FS_FEATURE_DEVICE_ALIAS) &&
 	    (!RDEV(0).path[0] || !RDEV(1).path[0])) {
 		f2fs_info(sbi, "Device aliasing requires a multi-device configuration");
@@ -5085,6 +5097,7 @@ static int f2fs_scan_devices(struct f2fs_sb_info *sbi)
 	unsigned int max_devices = MAX_DEVICES;
 	unsigned int logical_blksize;
 	blk_mode_t mode = sb_open_mode(sbi->sb->s_flags);
+	u64 total_dev_blocks = 0;
 	int i;
 
 	/* Initialize single device information */
@@ -5157,6 +5170,24 @@ static int f2fs_scan_devices(struct f2fs_sb_info *sbi)
 		/* to release errored devices */
 		sbi->s_ndevs = i + 1;
 
+		if (max_devices > 1) {
+			u64 bdev_blocks = bdev_nr_bytes(FDEV(i).bdev) >>
+					sbi->log_blocksize;
+			u64 expected_blocks =
+				((u64)FDEV(i).total_segments <<
+					sbi->log_blocks_per_seg) +
+				(i == 0 ?
+				 le32_to_cpu(raw_super->segment0_blkaddr) : 0);
+
+			if (expected_blocks > bdev_blocks) {
+				f2fs_info(sbi, "Device [%2d] (%s) expected blocks (%llu) exceeds device size (%llu blocks)",
+					  i, FDEV(i).path, expected_blocks,
+					  bdev_blocks);
+				return -EFSCORRUPTED;
+			}
+			total_dev_blocks += bdev_blocks;
+		}
+
 		if (logical_blksize != bdev_logical_block_size(FDEV(i).bdev))
 			sbi->aligned_blksize = false;
 
@@ -5183,6 +5214,13 @@ static int f2fs_scan_devices(struct f2fs_sb_info *sbi)
 			  i, FDEV(i).path,
 			  FDEV(i).total_segments,
 			  FDEV(i).start_blk, FDEV(i).end_blk);
+	}
+	if (max_devices > 1 &&
+	    le64_to_cpu(raw_super->block_count) > total_dev_blocks) {
+		f2fs_info(sbi, "block_count (%llu) exceeds total device size (%llu blocks)",
+			  le64_to_cpu(raw_super->block_count),
+			  total_dev_blocks);
+		return -EFSCORRUPTED;
 	}
 	return 0;
 }
