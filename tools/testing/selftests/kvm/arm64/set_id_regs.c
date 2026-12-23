@@ -425,6 +425,26 @@ static void test_reg_set_fail(struct kvm_vcpu *vcpu, u64 reg,
 	val |= ftr;
 
 	r = __vcpu_set_reg(vcpu, reg, val);
+
+	/*
+	 * KVM accepts the incorrect DoubleLock=IMP value exposed by older NV
+	 * implementations for migration compatibility, but keeps the field NI.
+	 * Verify that compatibility write, then test a truly invalid value.
+	 */
+	if (vcpu_has_el2(vcpu) &&
+	    reg == KVM_ARM64_SYS_REG(SYS_ID_AA64DFR0_EL1) &&
+	    mask == ID_AA64DFR0_EL1_DoubleLock_MASK &&
+	    FIELD_GET(ID_AA64DFR0_EL1_DoubleLock, old_val) ==
+		ID_AA64DFR0_EL1_DoubleLock_NI &&
+	    FIELD_GET(ID_AA64DFR0_EL1_DoubleLock, val) ==
+		ID_AA64DFR0_EL1_DoubleLock_IMP) {
+		TEST_ASSERT_EQ(r, 0);
+		TEST_ASSERT_EQ(vcpu_get_reg(vcpu, reg), old_val);
+
+		val = (old_val & ~mask) | (1ULL << shift);
+		r = __vcpu_set_reg(vcpu, reg, val);
+	}
+
 	TEST_ASSERT(r < 0 && errno == EINVAL,
 		    "Unexpected KVM_SET_ONE_REG error: r=%d, errno=%d", r, errno);
 
