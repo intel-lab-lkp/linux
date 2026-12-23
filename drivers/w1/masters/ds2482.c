@@ -238,17 +238,35 @@ static int ds2482_wait_1wire_idle(struct ds2482_data *pdev)
  */
 static int ds2482_set_channel(struct ds2482_data *pdev, u8 channel)
 {
+	/* unknown until the chip confirms it */
+	pdev->channel = -1;
+
 	if (i2c_smbus_write_byte_data(pdev->client, DS2482_CMD_CHANNEL_SELECT,
 				      ds2482_chan_wr[channel]) < 0)
 		return -1;
 
 	pdev->read_prt = DS2482_PTR_CODE_CHANNEL;
-	pdev->channel = -1;
 	if (i2c_smbus_read_byte(pdev->client) == ds2482_chan_rd[channel]) {
 		pdev->channel = channel;
 		return 0;
 	}
 	return -1;
+}
+
+/**
+ * ds2482_select_channel - Selects a w1 channel, unless it is selected already.
+ * The selection costs about as much time on a 100 kHz I2C bus as the
+ * transfer of a byte on the 1-wire bus.
+ * The 1-wire interface must be idle before calling this function.
+ *
+ * @pchan:	The ds2482 channel pointer
+ */
+static void ds2482_select_channel(struct ds2482_w1_chan *pchan)
+{
+	struct ds2482_data *pdev = pchan->pdev;
+
+	if (pdev->w1_count > 1 && pdev->channel != pchan->channel)
+		ds2482_set_channel(pdev, pchan->channel);
 }
 
 
@@ -269,8 +287,7 @@ static u8 ds2482_w1_touch_bit(void *data, u8 bit)
 
 	/* Select the channel */
 	ds2482_wait_1wire_idle(pdev);
-	if (pdev->w1_count > 1)
-		ds2482_set_channel(pdev, pchan->channel);
+	ds2482_select_channel(pchan);
 
 	/* Send the touch command, wait until 1WB == 0, return the status */
 	if (!ds2482_send_cmd_data(pdev, DS2482_CMD_1WIRE_SINGLE_BIT,
@@ -301,8 +318,7 @@ static u8 ds2482_w1_triplet(void *data, u8 dbit)
 
 	/* Select the channel */
 	ds2482_wait_1wire_idle(pdev);
-	if (pdev->w1_count > 1)
-		ds2482_set_channel(pdev, pchan->channel);
+	ds2482_select_channel(pchan);
 
 	/* Send the triplet command, wait until 1WB == 0, return the status */
 	if (!ds2482_send_cmd_data(pdev, DS2482_CMD_1WIRE_TRIPLET,
@@ -334,8 +350,7 @@ static void ds2482_w1_write_byte(void *data, u8 byte)
 
 	/* Select the channel */
 	ds2482_wait_1wire_idle(pdev);
-	if (pdev->w1_count > 1)
-		ds2482_set_channel(pdev, pchan->channel);
+	ds2482_select_channel(pchan);
 
 	if (pchan->spu) {
 		pchan->spu = false;
@@ -372,8 +387,7 @@ static u8 ds2482_w1_read_byte(void *data)
 
 	/* Select the channel */
 	ds2482_wait_1wire_idle(pdev);
-	if (pdev->w1_count > 1)
-		ds2482_set_channel(pdev, pchan->channel);
+	ds2482_select_channel(pchan);
 
 	/* Send the read byte command */
 	ds2482_send_cmd(pdev, DS2482_CMD_1WIRE_READ_BYTE);
@@ -408,7 +422,10 @@ static u8 ds2482_w1_reset_bus(void *data)
 
 	mutex_lock(&pdev->access_lock);
 
-	/* Select the channel */
+	/*
+	 * Always select the channel here: every transaction starts with a
+	 * reset, so a chip which lost its channel does not stay on a wrong one.
+	 */
 	ds2482_wait_1wire_idle(pdev);
 	if (pdev->w1_count > 1)
 		ds2482_set_channel(pdev, pchan->channel);
@@ -421,9 +438,12 @@ static u8 ds2482_w1_reset_bus(void *data)
 		retval = !(err & DS2482_REG_STS_PPD);
 
 		/* If the chip did reset since detect, re-config it */
-		if (err & DS2482_REG_STS_RST)
+		if (err & DS2482_REG_STS_RST) {
 			ds2482_send_cmd_data(pdev, DS2482_CMD_WRITE_CONFIG,
 					     ds2482_calculate_config(0x00));
+			/* it may be back on channel 0 */
+			pdev->channel = -1;
+		}
 	}
 
 	mutex_unlock(&pdev->access_lock);
