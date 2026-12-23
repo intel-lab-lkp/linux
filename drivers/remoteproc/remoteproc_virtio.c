@@ -9,10 +9,12 @@
  * Brian Swetland <swetland@google.com>
  */
 
+#include <linux/align.h>
 #include <linux/dma-direct.h>
 #include <linux/dma-map-ops.h>
 #include <linux/dma-mapping.h>
 #include <linux/export.h>
+#include <linux/minmax.h>
 #include <linux/of_reserved_mem.h>
 #include <linux/platform_device.h>
 #include <linux/remoteproc.h>
@@ -128,8 +130,10 @@ static struct virtqueue *rp_find_vq(struct virtio_device *vdev,
 	struct rproc_mem_entry *mem;
 	struct rproc_vring *rvring;
 	struct virtqueue *vq;
+	unsigned int align;
 	void *addr;
 	int num, size;
+	u32 da;
 
 	/*
 	 * We're temporarily limited to two virtqueues per rvdev.
@@ -149,8 +153,21 @@ static struct virtqueue *rp_find_vq(struct virtio_device *vdev,
 		return ERR_PTR(-ENOMEM);
 
 	rvring = &rvdev->vring[id];
+	da = mem->da;
 	addr = mem->va;
 	num = rvring->num;
+
+	/*
+	 * vring_size() rounds up the used ring offset, while vring_init()
+	 * rounds up its address. The two agree only if the vring base is
+	 * aligned to rvring->align.
+	 */
+	align = max(rvring->align, VRING_DESC_ALIGN_SIZE);
+	if (!IS_ALIGNED((unsigned long)addr, align) || !IS_ALIGNED(da, align)) {
+		dev_err(rvdev->dev, "vring%u: VA or DA not aligned to %u bytes\n",
+			id, align);
+		return ERR_PTR(-EINVAL);
+	}
 
 	/* zero vring */
 	size = vring_size(num, rvring->align);
@@ -177,7 +194,7 @@ static struct virtqueue *rp_find_vq(struct virtio_device *vdev,
 	vq->priv = rvring;
 
 	/* Update vring in resource table */
-	rsc->vring[id].da = mem->da;
+	rsc->vring[id].da = da;
 
 	return vq;
 }
