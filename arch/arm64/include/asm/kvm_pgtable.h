@@ -281,8 +281,12 @@ enum kvm_pgtable_prot {
 	KVM_PGTABLE_PROT_SW3			= BIT(58),
 };
 
-/* Access flag for PVM stage-1 shadow leaves. */
+/* Access flag and guest provenance for PVM stage-1 shadow leaves. */
 #define KVM_PGTABLE_PROT_AF	BIT(8)
+#define KVM_PGTABLE_PROT_PVM_GLOBAL KVM_PGTABLE_PROT_SW2
+#define KVM_PGTABLE_PROT_PVM_NONGLOBAL KVM_PGTABLE_PROT_SW3
+#define KVM_PGTABLE_PROT_PVM_GLOBAL_MASK (KVM_PGTABLE_PROT_PVM_GLOBAL | \
+				   KVM_PGTABLE_PROT_PVM_NONGLOBAL)
 
 #define KVM_PGTABLE_PROT_RW	(KVM_PGTABLE_PROT_R | KVM_PGTABLE_PROT_W)
 #define KVM_PGTABLE_PROT_RWX	(KVM_PGTABLE_PROT_RW | KVM_PGTABLE_PROT_X)
@@ -716,6 +720,24 @@ int kvm_pgtable_stage2_annotate(struct kvm_pgtable *pgt, u64 addr, u64 size,
 int kvm_pgtable_stage2_unmap(struct kvm_pgtable *pgt, u64 addr, u64 size);
 
 /**
+ * kvm_pvm_unmap_shadow_selected() - Unmap PVM leaves lacking a kept proof.
+ * @pgt:	Page-table structure initialised by kvm_pgtable_stage2_init*().
+ * @addr:	Folded shadow virtual address at which to start unmapping.
+ * @size:	Size of the range, with the same rounding as stage2_unmap().
+ * @keep_mask:	PVM_GLOBAL and/or PVM_NONGLOBAL proof bits to preserve.
+ *
+ * Only valid 4KiB shadow leaves carrying a bit in @keep_mask are preserved.
+ * Unknown leaves are removed; a zero mask removes all leaves. Cleared entries
+ * use the ordinary unmap path, including TLB maintenance and page references.
+ * The caller must serialize against page-table updates, as for stage2_unmap().
+ *
+ * Return: 0 on success, negative error code on failure. Non-PVM mode, a host
+ * granule other than 4KiB, or unsupported @keep_mask bits return -EINVAL.
+ */
+int kvm_pvm_unmap_shadow_selected(struct kvm_pgtable *pgt, u64 addr,
+				  u64 size, kvm_pte_t keep_mask);
+
+/**
  * kvm_pgtable_stage2_wrprotect() - Write-protect guest stage-2 address range
  *                                  without TLB invalidation.
  * @pgt:	Page-table structure initialised by kvm_pgtable_stage2_init*().
@@ -783,7 +805,8 @@ bool kvm_pgtable_stage2_test_clear_young(struct kvm_pgtable *pgt, u64 addr,
  * relax the permissions in that entry according to the read, write and
  * execute permissions specified by @prot. No permissions are removed, and
  * TLB invalidation is performed after updating the entry. Software bits cannot
- * be changed.
+ * be changed, except that PVM_GLOBAL/PVM_NONGLOBAL proofs may be downgraded in
+ * PVM mode. An existing unknown source is never upgraded to a proven mapping.
  *
  * Return: 0 on success, negative error code on failure.
  */

@@ -2411,6 +2411,10 @@ static int adjust_shadow_s1_prots(struct kvm_vcpu *vcpu,
 	}
 	if (result->af)
 		adjusted |= KVM_PGTABLE_PROT_AF;
+	if (pvm_s1_global(result))
+		adjusted |= KVM_PGTABLE_PROT_PVM_GLOBAL;
+	else if (result->level == 3 && !(result->desc & PTE_CONT))
+		adjusted |= KVM_PGTABLE_PROT_PVM_NONGLOBAL;
 
 	*prot = adjusted;
 	return 0;
@@ -2472,6 +2476,9 @@ static int pvm_vm_mem_abort(const struct kvm_s2_fault_desc *s2fd)
 		ret = adjust_shadow_s1_prots(vcpu, s2fd->s1, &prot);
 		if (ret)
 			goto out_unlock;
+		if (s2fd->s1->level != 3 || (s2fd->s1->desc & PTE_CONT))
+			WRITE_ONCE(container_of(s2fd->mmu, struct kvm_pvm_mmu, mmu)->tlbi_broad,
+				   true);
 	}
 
 	ret = kvm_pvm_rmap_begin(s2fd->mmu, &ctx, s2fd->s1);

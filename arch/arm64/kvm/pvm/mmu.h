@@ -83,6 +83,11 @@ struct kvm_pvm_mmu {
 	bool used;
 	/* A kernel root shared by guest ASIDs may only hold global leaves. */
 	bool global_only;
+	/*
+	 * Complex guest mappings require broader invalidation. Sticky for this
+	 * object lifetime; neither unmapping nor context reuse clears the flag.
+	 */
+	bool tlbi_broad;
 	unsigned int active;
 	u64 ttbr0;
 	u64 ttbr1;
@@ -112,6 +117,8 @@ int kvm_pvm_init_vcpu_mmu(struct kvm_vcpu *vcpu);
 void kvm_pvm_destroy_mmu(struct kvm *kvm);
 void kvm_pvm_unmap_all(struct kvm *kvm, bool may_block);
 void kvm_pvm_unmap_shadows(struct kvm *kvm, bool may_block);
+void kvm_pvm_unmap_shadow_range(struct kvm *kvm, u64 addr, u64 size);
+void kvm_pvm_unmap_shadow_va(struct kvm *kvm, u64 addr, u16 asid);
 int kvm_pvm_vcpu_select_mmu(struct kvm_vcpu *vcpu, bool may_block);
 int kvm_pvm_select_private_kernel(struct kvm_vcpu *vcpu, unsigned long shadow_seq,
 				  unsigned long walk_seq);

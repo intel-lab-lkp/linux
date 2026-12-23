@@ -1075,6 +1075,25 @@ static int stage2_map_walker_try_leaf(const struct kvm_pgtable_visit_ctx *ctx,
 	 * the vCPU will exit one more time from guest if still needed
 	 * and then go through the path of relaxing permissions.
 	 */
+	if (is_pvm_mode() && kvm_pte_valid(new)) {
+		kvm_pte_t meta = KVM_PGTABLE_PROT_PVM_GLOBAL_MASK;
+		kvm_pte_t perms = KVM_PTE_LEAF_ATTR_LO_S1_AP |
+				  KVM_PTE_LEAF_ATTR_HI_S1_UXN |
+				  KVM_PTE_LEAF_ATTR_HI_S1_PXN;
+
+		/* Proofs apply only to the 4KiB leaves used by PVM shadows. */
+		if (PAGE_SHIFT != 12 || ctx->level != KVM_PGTABLE_LAST_LEVEL)
+			new &= ~meta;
+		if (kvm_pte_valid(ctx->old))
+			new &= ~(meta & ~ctx->old);
+		if (kvm_pte_valid(ctx->old) && ((ctx->old ^ new) & meta) &&
+		    !((ctx->old ^ new) & ~(meta | perms))) {
+			/* Drop proof without changing permissions or translation. */
+			stage2_try_set_pte(ctx, (ctx->old & ~meta) | (new & meta));
+			return -EAGAIN;
+		}
+	}
+
 	if (!stage2_pte_needs_update(ctx->old, new))
 		return -EAGAIN;
 
@@ -1412,6 +1431,50 @@ int kvm_pvm_unmap_shadow_pages(struct kvm_pvm_unmap_page *pages,
 	return ret;
 }
 
+struct stage2_unmap_selected_data {
+	struct kvm_pgtable *pgt;
+	kvm_pte_t keep_mask;
+};
+
+static int stage2_unmap_selected_walker(const struct kvm_pgtable_visit_ctx *ctx,
+					enum kvm_pgtable_walk_flags visit)
+{
+	struct stage2_unmap_selected_data *data = ctx->arg;
+	struct kvm_pgtable_visit_ctx unmap_ctx = *ctx;
+
+	if (kvm_pte_valid(ctx->old) &&
+	    ctx->level == KVM_PGTABLE_LAST_LEVEL &&
+	    (ctx->old & data->keep_mask))
+		return 0;
+
+	/* Preserve the ordinary walker and its rmap/borrowed-parent hooks. */
+	unmap_ctx.arg = data->pgt;
+	return stage2_unmap_walker(&unmap_ctx, visit);
+}
+
+int kvm_pvm_unmap_shadow_selected(struct kvm_pgtable *pgt, u64 addr,
+				  u64 size, kvm_pte_t keep_mask)
+{
+	struct stage2_unmap_selected_data data = {
+		.pgt = pgt,
+		.keep_mask = keep_mask,
+	};
+	struct kvm_pgtable_walker walker = {
+		.cb = stage2_unmap_selected_walker,
+		.arg = &data,
+		.flags = KVM_PGTABLE_WALK_LEAF | KVM_PGTABLE_WALK_TABLE_POST,
+	};
+	int ret;
+
+	if (!is_pvm_mode() || PAGE_SHIFT != 12 ||
+	    (keep_mask & ~KVM_PGTABLE_PROT_PVM_GLOBAL_MASK))
+		return -EINVAL;
+
+	ret = kvm_pgtable_walk(pgt, addr, size, &walker);
+
+	return ret;
+}
+
 struct stage2_attr_data {
 	kvm_pte_t			attr_set;
 	kvm_pte_t			attr_clr;
@@ -1566,7 +1629,8 @@ int kvm_pgtable_stage2_relax_perms(struct kvm_pgtable *pgt, u64 addr,
 	s8 level;
 	int ret;
 
-	if (prot & KVM_PTE_LEAF_ATTR_HI_SW)
+	if (prot & KVM_PTE_LEAF_ATTR_HI_SW &
+	    ~(is_pvm_mode() ? KVM_PGTABLE_PROT_PVM_GLOBAL_MASK : 0))
 		return -EINVAL;
 
 	if (is_pvm_mode()) {
@@ -1582,6 +1646,7 @@ int kvm_pgtable_stage2_relax_perms(struct kvm_pgtable *pgt, u64 addr,
 			clr |= KVM_PTE_LEAF_ATTR_LO_S1_AP2;
 		clr |= ~attr & (KVM_PTE_LEAF_ATTR_HI_S1_UXN |
 				KVM_PTE_LEAF_ATTR_HI_S1_PXN);
+		clr |= KVM_PGTABLE_PROT_PVM_GLOBAL_MASK & ~prot;
 	} else {
 		if (prot & KVM_PGTABLE_PROT_R)
 			set |= KVM_PTE_LEAF_ATTR_LO_S2_S2AP_R;
