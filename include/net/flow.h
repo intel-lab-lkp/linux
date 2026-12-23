@@ -41,6 +41,7 @@ struct flowi_common {
 #define FLOWI_FLAG_KNOWN_NH		0x02
 #define FLOWI_FLAG_L3MDEV_OIF		0x04
 #define FLOWI_FLAG_ANY_SPORT		0x08
+#define FLOWI_FLAG_MP_HASH_VALID	0x10
 	__u32	flowic_secid;
 	kuid_t  flowic_uid;
 	__u32		flowic_multipath_hash;

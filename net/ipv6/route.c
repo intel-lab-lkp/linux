@@ -490,10 +490,12 @@ void fib6_select_path(const struct net *net, struct fib6_result *res,
 	if (skb)
 		IP6CB(skb)->flags |= IP6SKB_MULTIPATH;
 
-	/* We might have already computed the hash for ICMPv6 errors. In such
-	 * case it will always be non-zero. Otherwise now is the time to do it.
+	/* We might have already computed the hash for ICMPv6 errors. In that
+	 * case FLOWI_FLAG_MP_HASH_VALID is set, even if the hash is zero.
+	 * Otherwise now is the time to do it.
 	 */
-	if (!fl6->mp_hash &&
+	if (!(fl6->flowi6_flags & FLOWI_FLAG_MP_HASH_VALID) &&
+	    !fl6->mp_hash &&
 	    (!match->nh || nexthop_is_multipath(match->nh)))
 		fl6->mp_hash = rt6_multipath_hash(net, fl6, skb, NULL);
 

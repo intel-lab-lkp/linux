@@ -755,6 +755,24 @@ void icmp6_send(struct sk_buff *skb, u8 type, u8 code, __u32 info,
 	memset(&fl6, 0, sizeof(fl6));
 	fl6.flowi6_proto = IPPROTO_ICMPV6;
 	fl6.daddr = hdr->saddr;
+	/* Set routing selectors before looking up a preferred source. */
+	np = inet6_sk(sk);
+	fl6.flowlabel = ip6_make_flowinfo(np->tclass, fl6.flowlabel);
+	fl6.flowi6_mark = mark;
+	fl6.flowi6_oif = iif;
+	fl6.flowi6_uid = sock_net_uid(net, NULL);
+	fl6.fl6_icmp_type = type;
+	fl6.fl6_icmp_code = code;
+
+	if (!fl6.flowi6_oif && ipv6_addr_is_multicast(&fl6.daddr))
+		fl6.flowi6_oif = READ_ONCE(np->mcast_oif);
+	else if (!fl6.flowi6_oif)
+		fl6.flowi6_oif = READ_ONCE(np->ucast_oif);
+	/* Keep the preferred-source probe on the same ECMP path
+	 * as the final lookup.
+	 */
+	fl6.mp_hash = rt6_multipath_hash(net, &fl6, skb, NULL);
+	fl6.flowi6_flags |= FLOWI_FLAG_MP_HASH_VALID;
 	if (force_saddr)
 		saddr = force_saddr;
 	if (saddr) {
@@ -771,15 +789,7 @@ void icmp6_send(struct sk_buff *skb, u8 type, u8 code, __u32 info,
 			dev_put(in_netdev);
 		}
 	}
-	fl6.flowi6_mark = mark;
-	fl6.flowi6_oif = iif;
-	fl6.fl6_icmp_type = type;
-	fl6.fl6_icmp_code = code;
-	fl6.flowi6_uid = sock_net_uid(net, NULL);
-	fl6.mp_hash = rt6_multipath_hash(net, &fl6, skb, NULL);
 	security_skb_classify_flow(skb, flowi6_to_flowi_common(&fl6));
-
-	np = inet6_sk(sk);
 
 	/* Don't send parts of a decrypted skb onto the network, see
 	 * __icmp_send(): no error about a received skb. Before the rate
@@ -800,15 +810,8 @@ void icmp6_send(struct sk_buff *skb, u8 type, u8 code, __u32 info,
 	tmp_hdr.icmp6_code = code;
 	tmp_hdr.icmp6_cksum = 0;
 	tmp_hdr.icmp6_pointer = htonl(info);
-
-	if (!fl6.flowi6_oif && ipv6_addr_is_multicast(&fl6.daddr))
-		fl6.flowi6_oif = READ_ONCE(np->mcast_oif);
-	else if (!fl6.flowi6_oif)
-		fl6.flowi6_oif = READ_ONCE(np->ucast_oif);
-
 	ipcm6_init_sk(&ipc6, sk);
 	ipc6.sockc.mark = mark;
-	fl6.flowlabel = ip6_make_flowinfo(ipc6.tclass, fl6.flowlabel);
 
 	dst = icmpv6_route_lookup(net, skb, sk, &fl6);
 	if (IS_ERR(dst))
