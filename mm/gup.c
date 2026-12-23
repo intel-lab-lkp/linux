@@ -3598,6 +3598,28 @@ bool file_is_memfd_compatible(struct file *file)
 }
 EXPORT_SYMBOL_GPL(file_is_memfd_compatible);
 
+/*
+ * Applies the access and seal checks of a new shared mapping of @memfd. For a
+ * writable one, i_mmap_writable is raised, so F_SEAL_WRITE cannot be added
+ * until the caller lowers it with mapping_unmap_writable(). After that,
+ * memfd_add_seals() fails with -EBUSY while the folios stay pinned.
+ */
+static int memfd_pin_access(struct file *memfd, bool writable)
+{
+	int seals;
+
+	if (!(memfd->f_mode & FMODE_READ))
+		return -EACCES;
+	if (!writable)
+		return 0;
+	if (!(memfd->f_mode & FMODE_WRITE) || IS_APPEND(file_inode(memfd)))
+		return -EACCES;
+	seals = memfd_get_seals(memfd);
+	if (seals > 0 && (seals & F_SEAL_FUTURE_WRITE))
+		return -EPERM;
+	return mapping_map_writable(memfd->f_mapping);
+}
+
 /**
  * memfd_pin_folios() - pin folios associated with a memfd
  * @memfd:      the memfd whose folios are to be pinned
@@ -3606,6 +3628,7 @@ EXPORT_SYMBOL_GPL(file_is_memfd_compatible);
  * @folios:     array that receives pointers to the folios pinned
  * @max_folios: maximum number of entries in @folios
  * @offset:     the offset into the first folio
+ * @pin_flags:  MEMFD_PIN_READONLY if the folios are only read, or 0
  *
  * Attempt to pin folios associated with a memfd in the contiguous range
  * [start, end]. Given that a memfd is either backed by shmem or hugetlb,
@@ -3620,14 +3643,21 @@ EXPORT_SYMBOL_GPL(file_is_memfd_compatible);
  * would be controlled by the userspace. This behavior is effectively the
  * same as using FOLL_LONGTERM with other GUP APIs.
  *
+ * The rules of a new shared mapping apply, and the folios are pinned for
+ * writing unless @pin_flags has MEMFD_PIN_READONLY. The call fails with
+ * -EACCES if @memfd is not open for reading or, for writing, is not open for
+ * writing or is append-only, and with -EPERM if it is to be written and is
+ * sealed against writing.
+ *
  * Returns number of folios pinned, which could be less than @max_folios
  * as it depends on the folio sizes that cover the range [start, end].
  * If no folios were pinned, it returns -errno.
  */
 long memfd_pin_folios(struct file *memfd, loff_t start, loff_t end,
 		      struct folio **folios, unsigned int max_folios,
-		      pgoff_t *offset)
+		      pgoff_t *offset, memfd_pin_flags_t pin_flags)
 {
+	bool writable = !(pin_flags & MEMFD_PIN_READONLY);
 	unsigned int flags, nr_folios, nr_found;
 	unsigned int i, pgshift = PAGE_SHIFT;
 	pgoff_t start_idx, end_idx, retry_idx;
@@ -3647,6 +3677,10 @@ long memfd_pin_folios(struct file *memfd, loff_t start, loff_t end,
 
 	if (end >= i_size_read(file_inode(memfd)))
 		return -EINVAL;
+
+	ret = memfd_pin_access(memfd, writable);
+	if (ret)
+		return ret;
 
 	if (is_file_hugepages(memfd)) {
 		h = hstate_file(memfd);
@@ -3746,10 +3780,14 @@ long memfd_pin_folios(struct file *memfd, loff_t start, loff_t end,
 	} while (ret == -EAGAIN);
 
 	memalloc_pin_restore(flags);
+	if (writable)
+		mapping_unmap_writable(memfd->f_mapping);
 	return ret ? ret : nr_folios;
 err:
 	memalloc_pin_restore(flags);
 	unpin_folios(folios, nr_folios);
+	if (writable)
+		mapping_unmap_writable(memfd->f_mapping);
 
 	return ret;
 }
