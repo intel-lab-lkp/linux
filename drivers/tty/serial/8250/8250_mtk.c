@@ -295,6 +295,12 @@ static void mtk8250_dma_enable(struct uart_8250_port *up)
 	data->retry_armed = false;
 	data->retry_ms = 0;
 }
+
+static void mtk8250_reverse(u8 *buf, unsigned int start, unsigned int end)
+{
+	for (; start < end; start++, end--)
+		swap(buf[start], buf[end]);
+}
 #endif
 
 static int mtk8250_startup(struct uart_port *port)
@@ -308,10 +314,35 @@ static int mtk8250_startup(struct uart_port *port)
 		up->dma = NULL;
 
 	if (up->dma) {
-		up->dma->rx_ring = false;
-		up->dma->rx_ier_mask = 0;
-		data->rx_status = DMA_RX_START;
-		kfifo_reset(&port->state->port.xmit_fifo);
+		struct tty_port *tport = &port->state->port;
+
+		scoped_guard(uart_port_lock_irqsave, port) {
+			unsigned int count = kfifo_len(&tport->xmit_fifo);
+			unsigned int off = 0;
+			unsigned int linear = count ?
+				kfifo_out_linear(&tport->xmit_fifo, &off, count) : 0;
+
+			up->dma->rx_ring = false;
+			up->dma->rx_ier_mask = 0;
+			data->rx_status = DMA_RX_START;
+			/* APDMA anchors VFF_ADDR at the first TX address; start at offset 0. */
+			if (!count) {
+				kfifo_reset(&tport->xmit_fifo);
+			} else if (off) {
+				unsigned int size = kfifo_size(&tport->xmit_fifo);
+				u8 *buf = tport->xmit_buf;
+
+				if (linear == count) {
+					memmove(buf, buf + off, count);
+				} else {
+					mtk8250_reverse(buf, 0, off - 1);
+					mtk8250_reverse(buf, off, size - 1);
+					mtk8250_reverse(buf, 0, size - 1);
+				}
+				kfifo_reset(&tport->xmit_fifo);
+				kfifo_dma_in_finish(&tport->xmit_fifo, count);
+			}
+		}
 	}
 #endif
 	memset(&port->icount, 0, sizeof(port->icount));
