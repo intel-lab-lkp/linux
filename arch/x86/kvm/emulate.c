@@ -1086,7 +1086,6 @@ static void __decode_register_operand(struct x86_emulate_ctxt *ctxt,
 		op->type = OP_YMM;
 		op->bytes = 32;
 		op->addr.xmm = reg;
-		kvm_read_avx_reg(reg, &op->vec_val2);
 		return;
 	}
 	if (ctxt->d & (Avx|Sse)) {
@@ -5271,6 +5270,12 @@ static void fetch_possible_mmx_operand(struct operand *op)
 		kvm_read_mmx_reg(op->addr.mm, &op->mm_val);
 }
 
+static void fetch_possible_avx_operand(struct operand *op)
+{
+	if (op->type == OP_YMM)
+		kvm_read_avx_reg(op->addr.xmm, &op->vec_val2);
+}
+
 void init_decode_cache(struct x86_emulate_ctxt *ctxt)
 {
 	/* Clear fields that are set conditionally but read without a guard. */
@@ -5338,6 +5343,17 @@ int x86_emulate_insn(struct x86_emulate_ctxt *ctxt, bool check_intercepts)
 		if ((ctxt->d & (Avx|Sse|Mmx)) && (ops->get_cr(ctxt, 0) & X86_CR0_TS)) {
 			rc = emulate_nm(ctxt);
 			goto done;
+		}
+
+		if (ctxt->d & Avx) {
+			/*
+			 * The host has AVX enabled if the guest does, i.e. it is
+			 * safe to access YMM registers only after checking XCR0.
+			 */
+			fetch_possible_avx_operand(&ctxt->src);
+			fetch_possible_avx_operand(&ctxt->src2);
+			if (!(ctxt->d & Mov))
+				fetch_possible_avx_operand(&ctxt->dst);
 		}
 
 		if (ctxt->d & Mmx) {
