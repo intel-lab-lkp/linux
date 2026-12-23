@@ -66,6 +66,12 @@ properties:
     $ref: /schemas/power/reset/syscon-reboot-mode.yaml#
 
 patternProperties:
+  "^dump-table-sram@[0-9a-f]+$":
+    $ref: /schemas/soc/qcom/qcom,dump-table.yaml#
+    description:
+      Region used to expose the Qualcomm dump table location
+      and total dump table size to firmware after a crash.
+
   "^minidump-sram@[0-9a-f]+$":
     type: object
     description:
@@ -139,6 +145,13 @@ examples:
 
             #address-cells = <1>;
             #size-cells = <1>;
+
+            dump-table-sram@10 {
+                compatible = "qcom,lemans-dump-table",
+                             "qcom,dump-table-48";
+                reg = <0x10 0x8>,
+                      <0x734 0x8>;
+            };
 
             pil-reloc@94c {
                 compatible = "qcom,pil-reloc-info";

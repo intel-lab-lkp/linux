@@ -1,0 +1,66 @@
+# SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/soc/qcom/qcom,dump-table.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Qualcomm dump table IMEM region
+
+maintainers:
+  - Jie Gan <jie.gan@oss.qualcomm.com>
+  - Yushan Li <yushan.li@oss.qualcomm.com>
+
+description:
+  Region in Qualcomm IMEM used to expose the location of the dump table and
+  its total size to firmware after a crash. The fallback compatible tells
+  which entry layout the firmware parses, 48 or 56 bytes per entry.
+
+properties:
+  compatible:
+    oneOf:
+      - items:
+          - enum:
+              - qcom,eliza-dump-table
+              - qcom,hamoa-dump-table
+              - qcom,kaanapali-dump-table
+              - qcom,kodiak-dump-table
+              - qcom,lemans-dump-table
+              - qcom,monaco-dump-table
+              - qcom,shikra-dump-table
+              - qcom,sm8750-dump-table
+              - qcom,talos-dump-table
+          - const: qcom,dump-table-48
+      - items:
+          - enum:
+              - qcom,glymur-dump-table
+              - qcom,nord-dump-table
+          - const: qcom,dump-table-56
+
+  reg:
+    items:
+      - description: IMEM location used to publish the dump table base address.
+      - description: IMEM location used to publish the total dump table size.
+
+required:
+  - compatible
+  - reg
+
+additionalProperties: false
+
+examples:
+  - |
+    sram@146d8000 {
+        compatible = "qcom,sa8775p-imem", "syscon", "simple-mfd";
+        reg = <0x146d8000 0x1000>;
+        ranges = <0 0x146d8000 0x1000>;
+
+        #address-cells = <1>;
+        #size-cells = <1>;
+
+        dump-table-sram@10 {
+            compatible = "qcom,lemans-dump-table",
+                         "qcom,dump-table-48";
+            reg = <0x10 0x8>,
+                  <0x734 0x8>;
+        };
+    };
