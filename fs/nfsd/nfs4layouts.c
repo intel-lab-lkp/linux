@@ -47,6 +47,8 @@ static const struct nfsd4_callback_ops nfsd4_cb_layout_ops;
 static const struct lease_manager_operations nfsd4_layouts_lm_ops;
 
 static void nfsd4_layout_fence_worker(struct work_struct *work);
+static void nfsd4_layout_recall_retry(struct work_struct *work);
+static bool nfsd4_layout_start_fence(struct nfs4_layout_stateid *ls);
 
 const struct nfsd4_layout_ops *nfsd4_layout_ops[LAYOUT_TYPE_MAX] =  {
 #ifdef CONFIG_NFSD_FLEXFILELAYOUT
@@ -392,11 +394,13 @@ nfsd4_alloc_layout_stateid(struct nfsd4_compound_state *cstate,
 	}
 
 	ls->ls_recall_start = 0;
+	ls->ls_unsent_start = 0;
 	ls->ls_fenced = false;
 	ls->ls_fence_inflight = false;
 	ls->ls_fence_stopped = false;
 	ls->ls_fence_delay = 0;
 	INIT_DELAYED_WORK(&ls->ls_fence_work, nfsd4_layout_fence_worker);
+	INIT_DELAYED_WORK(&ls->ls_recall_retry, nfsd4_layout_recall_retry);
 
 	if (nfsd4_layout_setlease(ls)) {
 		nfs4_put_stid(stp);
@@ -827,6 +831,8 @@ nfsd4_return_all_client_layouts(struct nfs4_client *clp)
 
 		nfsd4_stop_layout_fence(ls);
 		nfsd4_return_all_layouts(ls, &reaplist);
+		/* Do not wait for the timer of a recall with nothing left */
+		flush_delayed_work(&ls->ls_recall_retry);
 		nfs4_put_stid(&ls->ls_stid);
 	}
 
@@ -961,19 +967,21 @@ static bool nfsd4_layout_fenced(struct nfs4_layout_stateid *ls)
 }
 
 /*
- * Client gets 2 lease periods to return the layout, counted from its first
- * answer. task->tk_start is reset each time the RPC task is restarted, so it
- * cannot anchor the limit.
+ * Client gets 2 lease periods to return the layout, counted from @start: its
+ * first answer, or the first time that a recall could not be sent to it.
+ * task->tk_start is reset each time the RPC task is restarted, so it cannot
+ * anchor the limit.
  */
-static bool nfsd4_layout_recall_expired(struct nfs4_layout_stateid *ls)
+static bool nfsd4_layout_recall_expired(struct nfs4_layout_stateid *ls,
+					ktime_t *start)
 {
 	struct nfsd_net *nn = net_generic(ls->ls_stid.sc_client->net,
 					  nfsd_net_id);
 	ktime_t now = ktime_get_boottime();
 
-	if (!ls->ls_recall_start)
-		ls->ls_recall_start = now;
-	return !ktime_before(now, ktime_add_ns(ls->ls_recall_start,
+	if (!*start)
+		*start = now;
+	return !ktime_before(now, ktime_add_ns(*start,
 				(u64)nn->nfsd4_lease * NSEC_PER_SEC * 2));
 }
 
@@ -1014,9 +1022,9 @@ nfsd4_cb_layout_done(struct nfsd4_callback *cb, struct rpc_task *task)
 		if (list_empty(&ls->ls_layouts))
 			return 1;
 		/*
-		 * The fence worker of a lease break is done: revoke the
-		 * layouts (RFC 8881 section 12.5.6), before one lease period
-		 * (section 12.5.5) when fs.lease-break-time is shorter.
+		 * The fence worker is done: revoke the layouts (RFC 8881
+		 * section 12.5.6), before one lease period (section 12.5.5)
+		 * when fs.lease-break-time is shorter.
 		 */
 		if (nfsd4_layout_fenced(ls)) {
 			trace_nfsd_layout_recall_fail(&ls->ls_stid.sc_stateid);
@@ -1024,7 +1032,7 @@ nfsd4_cb_layout_done(struct nfsd4_callback *cb, struct rpc_task *task)
 		}
 
 		/* Poll the client until it's done with the layout */
-		if (!nfsd4_layout_recall_expired(ls)) {
+		if (!nfsd4_layout_recall_expired(ls, &ls->ls_recall_start)) {
 			rpc_delay(task, HZ/100); /* 10 mili-seconds */
 			return 0;
 		}
@@ -1078,10 +1086,59 @@ nfsd4_cb_layout_release(struct nfsd4_callback *cb)
 	nfs4_put_stid(&ls->ls_stid);
 }
 
+static void nfsd4_layout_recall_retry(struct work_struct *work)
+{
+	struct nfs4_layout_stateid *ls =
+		container_of(to_delayed_work(work), struct nfs4_layout_stateid,
+			     ls_recall_retry);
+
+	nfsd4_queue_cb(&ls->ls_recall);
+}
+
+/*
+ * The client can still write through its layouts while it has no
+ * backchannel, so do not drop them. Try again until the client is back,
+ * once a second like the first retry of the fence worker, and have it
+ * fenced if that takes too long, or if its lease has expired.
+ */
+static bool
+nfsd4_cb_layout_undelivered(struct nfsd4_callback *cb)
+{
+	struct nfs4_layout_stateid *ls =
+		container_of(cb, struct nfs4_layout_stateid, ls_recall);
+	struct nfs4_client *clp = ls->ls_stid.sc_client;
+	ktime_t *start;
+	bool finished;
+
+	/* Such a layout type takes no lease and has no blocks to protect */
+	if (nfsd4_layout_ops[ls->ls_layout_type]->disable_recalls)
+		return false;
+	/* Returned or fenced, or the layout is being revoked or torn down */
+	spin_lock(&ls->ls_lock);
+	finished = list_empty(&ls->ls_layouts) || ls->ls_fenced ||
+		   ls->ls_fence_stopped;
+	spin_unlock(&ls->ls_lock);
+	if (finished)
+		return false;
+	/*
+	 * The first answer starts the client's time, as in ->done, however
+	 * long it took to reach the client (RFC 8881 section 12.5.5).
+	 */
+	start = ls->ls_recall_start ? &ls->ls_recall_start :
+				      &ls->ls_unsent_start;
+	if ((clp->cl_state == NFSD4_COURTESY ||
+	     nfsd4_layout_recall_expired(ls, start)) &&
+	    nfsd4_layout_start_fence(ls))
+		return false;
+	queue_delayed_work(clp->cl_callback_wq, &ls->ls_recall_retry, HZ);
+	return true;
+}
+
 static const struct nfsd4_callback_ops nfsd4_cb_layout_ops = {
 	.prepare	= nfsd4_cb_layout_prepare,
 	.done		= nfsd4_cb_layout_done,
 	.release	= nfsd4_cb_layout_release,
+	.undelivered	= nfsd4_cb_layout_undelivered,
 	.opcode		= OP_CB_LAYOUTRECALL,
 };
 
