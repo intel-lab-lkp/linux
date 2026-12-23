@@ -419,7 +419,7 @@ struct css_rstat_cpu {
 	 * __css_rstat_flush() can reuse ->updated_pprev as ->flush_next
 	 * to build a temporary singly linked flush list for this CPU.
 	 *
-	 * The subsystem rstat lock is held from list construction until
+	 * This CPU's backlog lock is held from list construction until
 	 * the last flush callback returns. This prevents another flusher
 	 * from linking a requeued css back into the tree and overwriting
 	 * ->flush_next.
