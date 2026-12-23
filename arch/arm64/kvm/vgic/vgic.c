@@ -11,6 +11,7 @@
 #include <linux/nospec.h>
 
 #include <asm/kvm_hyp.h>
+#include <asm/kvm_pvm.h>
 #include <asm/virt.h>
 
 #include "vgic.h"
@@ -1093,6 +1094,11 @@ static inline void vgic_save_state(struct kvm_vcpu *vcpu)
 /* Sync back the hardware VGIC state into our emulation after a guest's run. */
 void kvm_vgic_sync_hwstate(struct kvm_vcpu *vcpu)
 {
+	if (is_pvm_mode()) {
+		vgic_prune_ap_list(vcpu);
+		return;
+	}
+
 	if (vgic_is_v3(vcpu->kvm)) {
 		/* If nesting, emulate the HW effect from L0 to L1 */
 		if (vgic_state_is_nested(vcpu)) {
@@ -1157,6 +1163,11 @@ static void vgic_flush_state(struct kvm_vcpu *vcpu)
 /* Flush our emulation state into the GIC hardware before entering the guest. */
 void kvm_vgic_flush_hwstate(struct kvm_vcpu *vcpu)
 {
+	if (is_pvm_mode()) {
+		kvm_pvm_vgic_flush_hwstate(vcpu);
+		return;
+	}
+
 	/*
 	 * If in a nested state, we must return early. Two possibilities:
 	 *
@@ -1262,6 +1273,9 @@ int kvm_vgic_vcpu_pending_irq(struct kvm_vcpu *vcpu)
 	bool pending = false;
 	unsigned long flags;
 	struct vgic_vmcr vmcr;
+
+	if (is_pvm_mode())
+		return kvm_pvm_vgic_vcpu_pending_irq(vcpu);
 
 	if (vgic_is_v5(vcpu->kvm)) {
 		if (READ_ONCE(vcpu->arch.vgic_cpu.vgic_v5.gicv5_vpe.db_fired))
