@@ -2946,10 +2946,16 @@ int scrub_enumerate_chunks(struct scrub_ctx *sctx,
 						      cache, found_key.offset))
 			ro_set = 0;
 
-		down_write(&dev_replace->rwsem);
-		dev_replace->cursor_left = dev_replace->cursor_right;
-		dev_replace->item_needs_writeback = true;
-		up_write(&dev_replace->rwsem);
+		/*
+		 * If the copy got interrupted, keep the cursor at the start of
+		 * this chunk, so that a resumed replace copies all of it.
+		 */
+		if (!ret) {
+			down_write(&dev_replace->rwsem);
+			dev_replace->cursor_left = dev_replace->cursor_right;
+			dev_replace->item_needs_writeback = true;
+			up_write(&dev_replace->rwsem);
+		}
 
 		if (ro_set)
 			btrfs_dec_block_group_ro(cache);
