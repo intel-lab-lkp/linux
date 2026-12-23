@@ -1696,6 +1696,7 @@ static int device_flush_dte(struct iommu_dev_data *dev_data)
 static int domain_flush_pages_v2(struct protection_domain *pdom,
 				 u64 address, u64 last, u32 flags)
 {
+	struct pdom_dev_data *pdom_dev_data;
 	struct iommu_dev_data *dev_data;
 	struct iommu_cmd cmd;
 	int ret = 0;
@@ -1707,6 +1708,18 @@ static int domain_flush_pages_v2(struct protection_domain *pdom,
 
 		build_inv_iommu_pages(&cmd, address, last, domid,
 				      IOMMU_NO_PASID,
+				      flags | CMD_INV_IOMMU_PAGES_GN_MASK);
+
+		ret |= iommu_queue_command(iommu, &cmd);
+	}
+
+	for_each_pdom_dev_data(pdom_dev_data, pdom) {
+		struct amd_iommu *iommu =
+			get_amd_iommu_from_dev_data(pdom_dev_data->dev_data);
+		u16 domid = pdom_dev_data->dev_data->gcr3_info.domid;
+
+		build_inv_iommu_pages(&cmd, address, last, domid,
+				      pdom_dev_data->pasid,
 				      flags | CMD_INV_IOMMU_PAGES_GN_MASK);
 
 		ret |= iommu_queue_command(iommu, &cmd);
@@ -1757,6 +1770,7 @@ static int domain_flush_pages_v1(struct protection_domain *pdom,
 static void __domain_flush_pages(struct protection_domain *domain,
 				 u64 address, u64 last, u32 flags)
 {
+	struct pdom_dev_data *pdom_dev_data;
 	struct iommu_dev_data *dev_data;
 	int ret = 0;
 	ioasid_t pasid = IOMMU_NO_PASID;
@@ -1777,6 +1791,15 @@ static void __domain_flush_pages(struct protection_domain *domain,
 			continue;
 
 		ret |= device_flush_iotlb(dev_data, address, last, pasid, gn);
+	}
+
+	for_each_pdom_dev_data(pdom_dev_data, domain) {
+		dev_data = pdom_dev_data->dev_data;
+		if (!dev_data->ats_enabled)
+			continue;
+
+		ret |= device_flush_iotlb(dev_data, address, last,
+					  pdom_dev_data->pasid, gn);
 	}
 
 	WARN_ON(ret);
@@ -2280,8 +2303,8 @@ static void clear_default_gcr3_entry(struct iommu_dev_data *dev_data)
 	update_gcr3(dev_data, 0, 0, false);
 }
 
-static int pdom_attach_iommu(struct amd_iommu *iommu,
-			     struct protection_domain *pdom)
+int amd_iommu_pdom_attach_iommu(struct amd_iommu *iommu,
+				struct protection_domain *pdom)
 {
 	struct pdom_iommu_info *pdom_iommu_info, *curr;
 	unsigned long flags;
@@ -2317,8 +2340,8 @@ out_unlock:
 	return ret;
 }
 
-static void pdom_detach_iommu(struct amd_iommu *iommu,
-			      struct protection_domain *pdom)
+void amd_iommu_pdom_detach_iommu(struct amd_iommu *iommu,
+				 struct protection_domain *pdom)
 {
 	struct pdom_iommu_info *pdom_iommu_info;
 	unsigned long flags;
@@ -2361,7 +2384,7 @@ static int attach_device(struct device *dev,
 	}
 
 	/* Do reference counting */
-	ret = pdom_attach_iommu(iommu, domain);
+	ret = amd_iommu_pdom_attach_iommu(iommu, domain);
 	if (ret)
 		goto out;
 
@@ -2375,13 +2398,13 @@ static int attach_device(struct device *dev,
 	if (pdom_is_v2_pgtbl_mode(domain)) {
 		ret = alloc_gcr3_table(dev_data, iommu);
 		if (ret) {
-			pdom_detach_iommu(iommu, domain);
+			amd_iommu_pdom_detach_iommu(iommu, domain);
 			goto out;
 		}
 
 		ret = set_default_gcr3_entry(dev_data, domain);
 		if (ret) {
-			pdom_detach_iommu(iommu, domain);
+			amd_iommu_pdom_detach_iommu(iommu, domain);
 			goto out;
 		}
 	}
@@ -2475,7 +2498,7 @@ static void detach_device(struct device *dev)
 	dev_data->domain = NULL;
 
 	/* decrease reference counters - needs to happen after the flushes */
-	pdom_detach_iommu(iommu, domain);
+	amd_iommu_pdom_detach_iommu(iommu, domain);
 
 out:
 	mutex_unlock(&dev_data->mutex);
@@ -2817,6 +2840,7 @@ static const struct iommu_domain_ops amdv2_ops = {
 	.flush_iotlb_all = amd_iommu_flush_iotlb_all,
 	.iotlb_sync = amd_iommu_iotlb_sync,
 	.attach_dev = amd_iommu_attach_device,
+	.set_dev_pasid = amd_iommu_v2_set_dev_pasid,
 	.free = amd_iommu_domain_free,
 	/*
 	 * Note the AMDv2 page table format does not support a Force Coherency
@@ -2964,6 +2988,8 @@ void amd_iommu_domain_free(struct iommu_domain *dom)
 	struct protection_domain *domain = to_pdomain(dom);
 
 	WARN_ON(!list_empty(&domain->dev_list));
+	WARN_ON(!list_empty(&domain->dev_data_list));
+	WARN_ON(!xa_empty(&domain->iommu_array));
 	pt_iommu_deinit(&domain->iommu);
 	amd_iommu_pdom_id_free(domain->id);
 	kfree(domain);

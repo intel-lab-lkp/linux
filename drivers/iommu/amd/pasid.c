@@ -39,7 +39,7 @@ static void remove_dev_pasid(struct pdom_dev_data *pdom_dev_data)
 }
 
 /* Clear PASID from device GCR3 table and remove pdom_dev_data from list */
-static void remove_pdom_dev_pasid(struct protection_domain *pdom,
+static bool remove_pdom_dev_pasid(struct protection_domain *pdom,
 				  struct device *dev, ioasid_t pasid)
 {
 	struct pdom_dev_data *pdom_dev_data;
@@ -51,9 +51,11 @@ static void remove_pdom_dev_pasid(struct protection_domain *pdom,
 		if (pdom_dev_data->dev_data == dev_data &&
 		    pdom_dev_data->pasid == pasid) {
 			remove_dev_pasid(pdom_dev_data);
-			break;
+			return true;
 		}
 	}
+
+	return false;
 }
 
 static void sva_arch_invalidate_secondary_tlbs(struct mmu_notifier *mn,
@@ -104,13 +106,13 @@ static const struct mmu_notifier_ops sva_mn = {
 	.release = sva_mn_release,
 };
 
-static int iommu_sva_set_dev_pasid(struct iommu_domain *domain,
-				   struct device *dev, ioasid_t pasid,
-				   struct iommu_domain *old)
+static int set_dev_pasid(struct protection_domain *pdom, struct device *dev,
+			 ioasid_t pasid, struct iommu_domain *old, u64 gcr3)
 {
 	struct pdom_dev_data *pdom_dev_data;
-	struct protection_domain *sva_pdom = to_pdomain(domain);
 	struct iommu_dev_data *dev_data = dev_iommu_priv_get(dev);
+	struct amd_iommu *iommu = get_amd_iommu_from_dev_data(dev_data);
+	bool v2_paging = pdom->pd_mode == PD_MODE_V2;
 	unsigned long flags;
 	int ret = -EINVAL;
 
@@ -138,41 +140,74 @@ static int iommu_sva_set_dev_pasid(struct iommu_domain *domain,
 	pdom_dev_data->pasid = pasid;
 	pdom_dev_data->dev_data = dev_data;
 
-	spin_lock_irqsave(&sva_pdom->lock, flags);
-
-	/* Setup GCR3 table */
-	ret = amd_iommu_set_gcr3(dev_data, pasid,
-				 iommu_virt_to_phys(domain->mm->pgd));
-	if (ret) {
-		kfree(pdom_dev_data);
-		goto out_unlock;
+	if (v2_paging) {
+		ret = amd_iommu_pdom_attach_iommu(iommu, pdom);
+		if (ret) {
+			kfree(pdom_dev_data);
+			return ret;
+		}
 	}
 
-	list_add(&pdom_dev_data->list, &sva_pdom->dev_data_list);
+	spin_lock_irqsave(&pdom->lock, flags);
 
-out_unlock:
-	spin_unlock_irqrestore(&sva_pdom->lock, flags);
-	return ret;
+	/* Setup GCR3 table */
+	ret = amd_iommu_set_gcr3(dev_data, pasid, gcr3);
+	if (ret) {
+		spin_unlock_irqrestore(&pdom->lock, flags);
+		if (v2_paging)
+			amd_iommu_pdom_detach_iommu(iommu, pdom);
+		kfree(pdom_dev_data);
+		return ret;
+	}
+
+	list_add(&pdom_dev_data->list, &pdom->dev_data_list);
+	spin_unlock_irqrestore(&pdom->lock, flags);
+	return 0;
+}
+
+static int iommu_sva_set_dev_pasid(struct iommu_domain *domain,
+				   struct device *dev, ioasid_t pasid,
+				   struct iommu_domain *old)
+{
+	return set_dev_pasid(to_pdomain(domain), dev, pasid, old,
+			     iommu_virt_to_phys(domain->mm->pgd));
+}
+
+int amd_iommu_v2_set_dev_pasid(struct iommu_domain *domain,
+			       struct device *dev, ioasid_t pasid,
+			       struct iommu_domain *old)
+{
+	struct protection_domain *pdom = to_pdomain(domain);
+	struct pt_iommu_x86_64_hw_info pt_info;
+
+	pt_iommu_x86_64_hw_info(&pdom->amdv2, &pt_info);
+	return set_dev_pasid(pdom, dev, pasid, old,
+			     __sme_set(pt_info.gcr3_pt));
 }
 
 void amd_iommu_remove_dev_pasid(struct device *dev, ioasid_t pasid,
 				struct iommu_domain *domain)
 {
-	struct protection_domain *sva_pdom;
+	struct protection_domain *pdom;
 	struct iommu_dev_data *dev_data = dev_iommu_priv_get(dev);
 	unsigned long flags;
+	bool removed;
 
 	if (!is_pasid_valid(dev_data, pasid))
 		return;
 
-	sva_pdom = to_pdomain(domain);
+	pdom = to_pdomain(domain);
 
-	spin_lock_irqsave(&sva_pdom->lock, flags);
+	spin_lock_irqsave(&pdom->lock, flags);
 
 	/* Remove PASID from dev_data_list */
-	remove_pdom_dev_pasid(sva_pdom, dev, pasid);
+	removed = remove_pdom_dev_pasid(pdom, dev, pasid);
 
-	spin_unlock_irqrestore(&sva_pdom->lock, flags);
+	spin_unlock_irqrestore(&pdom->lock, flags);
+
+	if (removed && pdom->pd_mode == PD_MODE_V2)
+		amd_iommu_pdom_detach_iommu(get_amd_iommu_from_dev_data(dev_data),
+					    pdom);
 
 	/*
 	 * Queued faults reference the attach handle, which the caller
