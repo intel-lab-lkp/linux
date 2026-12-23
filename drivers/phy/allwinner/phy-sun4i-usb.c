@@ -791,19 +791,16 @@ static int sun4i_usb_phy_probe(struct platform_device *pdev)
 		if (IS_ERR(phy->reset)) {
 			if (PTR_ERR(phy->reset) == -ENOENT)
 				break;
-			dev_err(dev, "failed to get reset %s\n", name);
-			return PTR_ERR(phy->reset);
+			return dev_err_probe(dev, PTR_ERR(phy->reset),
+					     "failed to get reset %s\n", name);
 		}
 
 		snprintf(name, sizeof(name), "usb%d_vbus", i);
 		phy->vbus = devm_regulator_get_optional(dev, name);
 		if (IS_ERR(phy->vbus)) {
-			if (PTR_ERR(phy->vbus) == -EPROBE_DEFER) {
-				dev_err(dev,
-					"Couldn't get regulator %s... Deferring probe\n",
-					name);
-				return -EPROBE_DEFER;
-			}
+			if (PTR_ERR(phy->vbus) == -EPROBE_DEFER)
+				return dev_err_probe(dev, -EPROBE_DEFER,
+					"Couldn't get regulator %s\n", name);
 
 			phy->vbus = NULL;
 		}
