@@ -101,6 +101,18 @@
 	sdc1	$f26, THREAD_FPR26(\thread)
 	sdc1	$f28, THREAD_FPR28(\thread)
 	sdc1	$f30, THREAD_FPR30(\thread)
+#ifdef CONFIG_MIPSR2_TO_R6_EMULATOR
+	/* Keep the emulated condition codes, see fpu_emu_cond_mask() */
+	.set	noat
+	lw	$1, mipsr2_emulation
+	beqz	$1, 8f
+	lw	$1, THREAD_FCR31(\thread)
+	srl	$1, $1, FPU_CSR_COND_S
+	ins	\tmp, $1, FPU_CSR_COND_S, 1
+	srl	$1, $1, FPU_CSR_CONDX_S - FPU_CSR_COND_S
+	ins	\tmp, $1, FPU_CSR_CONDX_S, 7
+8:
+#endif
 	sw	\tmp, THREAD_FCR31(\thread)
 	.set	pop
 	.endm
@@ -144,6 +156,11 @@
 	.set	push
 	.set	hardfloat
 	lw	\tmp, THREAD_FCR31(\thread)
+#ifdef CONFIG_MIPSR2_TO_R6_EMULATOR
+	/* Leave out the emulated condition codes, see fpu_emu_cond_mask() */
+	ins	\tmp, zero, FPU_CSR_COND_S, 1
+	ins	\tmp, zero, FPU_CSR_CONDX_S, 7
+#endif
 	ldc1	$f0,  THREAD_FPR0(\thread)
 	ldc1	$f2,  THREAD_FPR2(\thread)
 	ldc1	$f4,  THREAD_FPR4(\thread)

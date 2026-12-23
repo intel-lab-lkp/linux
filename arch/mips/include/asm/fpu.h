@@ -16,6 +16,7 @@
 #include <asm/cpu.h>
 #include <asm/cpu-features.h>
 #include <asm/fpu_emulator.h>
+#include <asm/mips-r2-to-r6-emul.h>
 #include <asm/hazards.h>
 #include <asm/ptrace.h>
 #include <asm/processor.h>
@@ -176,13 +177,28 @@ static inline int own_fpu(int restore)
 	return ret;
 }
 
+/*
+ * The R6 FCSR has no condition codes, so the R2-to-R6 emulator keeps those of
+ * emulated FP compares in thread.fpu.fcr31 alone. With the emulator enabled,
+ * a save of the FCSR must preserve them there and a write to the FCSR must
+ * leave them out.
+ */
+static inline u32 fpu_emu_cond_mask(void)
+{
+	return IS_ENABLED(CONFIG_MIPSR2_TO_R6_EMULATOR) && mipsr2_emulation ?
+		FPU_CSR_COND | FPU_CSR_CONDX : 0;
+}
+
 static inline void lose_fpu_inatomic(int save, struct task_struct *tsk)
 {
 	if (is_msa_enabled()) {
 		if (save) {
+			u32 cond = fpu_emu_cond_mask();
+
 			save_msa(tsk);
 			tsk->thread.fpu.fcr31 =
-					read_32bit_cp1_register(CP1_STATUS);
+				(read_32bit_cp1_register(CP1_STATUS) & ~cond) |
+				(tsk->thread.fpu.fcr31 & cond);
 		}
 		disable_msa();
 		clear_tsk_thread_flag(tsk, TIF_USEDMSA);

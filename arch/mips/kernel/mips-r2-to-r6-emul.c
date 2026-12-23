@@ -13,6 +13,7 @@
 #include <linux/bug.h>
 #include <linux/compiler.h>
 #include <linux/debugfs.h>
+#include <linux/export.h>
 #include <linux/init.h>
 #include <linux/kernel.h>
 #include <linux/ptrace.h>
@@ -57,6 +58,7 @@ extern const unsigned int fpucondbit[8];
 #define MIPS_R2_EMUL_TOTAL_PASS	10
 
 int mipsr2_emulation = 0;
+EXPORT_SYMBOL_GPL(mipsr2_emulation);
 
 static int __init mipsr2emu_enable(char *s)
 {

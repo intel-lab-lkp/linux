@@ -1383,7 +1383,8 @@ static int enable_restore_fp_context(int msa)
 		/* Restore the scalar FP control & status register */
 		if (!was_fpu_owner)
 			write_32bit_cp1_register(CP1_STATUS,
-						 current->thread.fpu.fcr31);
+						 current->thread.fpu.fcr31 &
+						 ~fpu_emu_cond_mask());
 	}
 
 out:
