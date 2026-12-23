@@ -185,12 +185,6 @@ static int ehl_serial_setup(struct lpss8250 *lpss, struct uart_port *port)
 	return 0;
 }
 
-static void ehl_serial_exit(struct lpss8250 *lpss)
-{
-	if (lpss->data.uport)
-		lpss->data.uport->dma = NULL;
-}
-
 #ifdef CONFIG_SERIAL_8250_DMA
 static const struct dw_dma_platform_data qrk_serial_dma_pdata = {
 	.nr_channels = 2,
@@ -372,7 +366,8 @@ static int lpss8250_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	return 0;
 
 err_exit:
-	lpss->board->exit(lpss);
+	if (lpss->board->exit)
+		lpss->board->exit(lpss);
 	pci_free_irq_vectors(pdev);
 	return ret;
 }
@@ -383,7 +378,8 @@ static void lpss8250_remove(struct pci_dev *pdev)
 
 	serial8250_unregister_port(lpss->data.uport);
 
-	lpss->board->exit(lpss);
+	if (lpss->board->exit)
+		lpss->board->exit(lpss);
 	pci_free_irq_vectors(pdev);
 }
 
@@ -398,7 +394,6 @@ static const struct lpss8250_board ehl_board = {
 	.freq = 200000000,
 	.base_baud = 12500000,
 	.setup = ehl_serial_setup,
-	.exit = ehl_serial_exit,
 };
 
 static const struct lpss8250_board qrk_board = {

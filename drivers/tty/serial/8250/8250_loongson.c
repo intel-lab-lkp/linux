@@ -52,7 +52,6 @@ static const struct loongson_uart_ddata ls2k3000_uart_data = {
 struct loongson_uart_priv {
 	struct uart_8250_port *uport;
 	struct clk *clk;
-	struct resource *res;
 	struct reset_control *rst;
 	const struct loongson_uart_ddata *ddata;
 };
@@ -116,6 +115,7 @@ static int loongson_uart_probe(struct platform_device *pdev)
 	struct uart_8250_port uart = {};
 	struct loongson_uart_priv *priv;
 	struct uart_port *port;
+	struct resource *res;
 	int ret;
 
 	priv = devm_kzalloc_obj(dev, *priv);
@@ -133,12 +133,12 @@ static int loongson_uart_probe(struct platform_device *pdev)
 	port->type = PORT_16550A;
 	port->private_data = priv;
 
-	port->membase = devm_platform_get_and_ioremap_resource(pdev, 0, &priv->res);
-	if (IS_ERR(port->membase))
-		return PTR_ERR(port->membase);
-
-	port->mapbase = priv->res->start;
-	port->mapsize = resource_size(priv->res);
+	/* Let the 8250 core claim and map the UART register window. */
+	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
+	if (!res)
+		return -EINVAL;
+	port->mapbase = res->start;
+	port->mapsize = resource_size(res);
 	port->serial_in = loongson_serial_in;
 	port->serial_out = loongson_serial_out;
 

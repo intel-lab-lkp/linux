@@ -8,6 +8,7 @@
  */
 
 #include <linux/bits.h>
+#include <linux/overflow.h>
 #include <linux/serial_8250.h>
 #include <linux/serial_core.h>
 #include <linux/dmaengine.h>
@@ -470,11 +471,11 @@ static inline int fintek_8250_probe(struct uart_8250_port *uart) { return 0; }
 
 #ifdef CONFIG_ARCH_OMAP1
 #include <linux/soc/ti/omap1-soc.h>
-static inline int is_omap1_8250(struct uart_8250_port *pt)
+static inline int is_omap1_8250(const struct uart_port *port)
 {
 	int res;
 
-	switch (pt->port.mapbase) {
+	switch (port->mapbase) {
 	case OMAP1_UART1_BASE:
 	case OMAP1_UART2_BASE:
 	case OMAP1_UART3_BASE:
@@ -493,10 +494,10 @@ static inline int is_omap1510_8250(struct uart_8250_port *pt)
 	if (!cpu_is_omap1510())
 		return 0;
 
-	return is_omap1_8250(pt);
+	return is_omap1_8250(&pt->port);
 }
 #else
-static inline int is_omap1_8250(struct uart_8250_port *pt)
+static inline int is_omap1_8250(const struct uart_port *port)
 {
 	return 0;
 }
@@ -505,6 +506,17 @@ static inline int is_omap1510_8250(struct uart_8250_port *pt)
 	return 0;
 }
 #endif
+
+static inline unsigned int serial8250_port_size(const struct uart_port *port)
+{
+	unsigned int size;
+
+	if (port->mapsize)
+		return port->mapsize;
+	if (check_shl_overflow(is_omap1_8250(port) ? 0x16U : 8U, port->regshift, &size))
+		return 0;
+	return size;
+}
 
 static inline bool serial8250_tx_dma_active(const struct uart_8250_dma *dma)
 {

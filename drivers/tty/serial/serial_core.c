@@ -1178,9 +1178,9 @@ static int uart_set_info(struct tty_struct *tty, struct tty_port *port,
 
 	/*
 	 * TTY_IO_ERROR is also set on a port that could not be started, and
-	 * this is how such a port is configured. Only refuse a hung up port.
+	 * this is how such a port is configured. Exclude hangup and removal.
 	 */
-	if (!uport || !tty_port_active(port))
+	if (!uport || (uport->flags & UPF_DEAD) || !tty_port_active(port))
 		return -EIO;
 
 	new_port = new_info->port;
@@ -1460,8 +1460,8 @@ static int uart_do_autoconfig(struct tty_struct *tty, struct uart_state *state)
 	 */
 	scoped_cond_guard(mutex_intr, return -ERESTARTSYS, &port->mutex) {
 		uport = uart_port_check(state);
-		/* As in uart_set_info(), only refuse a hung up port. */
-		if (!uport || !tty_port_active(port))
+		/* As in uart_set_info(), exclude hangup and removal. */
+		if (!uport || (uport->flags & UPF_DEAD) || !tty_port_active(port))
 			return -EIO;
 
 		if (tty_port_users(port) != 1)
@@ -2788,6 +2788,11 @@ int uart_suspend_port(struct uart_driver *drv, struct uart_port *uport)
 
 	guard(mutex)(&port->mutex);
 
+	/* An unconfigured line can alias another UART without owning its resources. */
+	if (uport->type == PORT_UNKNOWN && !uart_console_registered(uport) &&
+	    !tty_port_initialized(port))
+		return 0;
+
 	tty_dev = device_find_child(&uport->port_dev->dev, &match, serial_match_port);
 	if (tty_dev && device_may_wakeup(tty_dev)) {
 		enable_irq_wake(uport->irq);
@@ -2870,6 +2875,11 @@ int uart_resume_port(struct uart_driver *drv, struct uart_port *uport)
 	bool console;
 
 	guard(mutex)(&port->mutex);
+	if (uport->flags & UPF_DEAD)
+		return -ENODEV;
+	if (uport->type == PORT_UNKNOWN && !uart_console_registered(uport) &&
+	    !tty_port_suspended(port))
+		return 0;
 
 	tty_dev = device_find_child(&uport->port_dev->dev, &match, serial_match_port);
 	if (!uport->suspended && device_may_wakeup(tty_dev)) {
@@ -3595,6 +3605,14 @@ static const struct attribute_group tty_dev_attr_group = {
 	.attrs = tty_dev_attrs,
 };
 
+static void uart_unlink_port(struct uart_state *state)
+{
+	lockdep_assert_held(&state->port.mutex);
+	WARN_ON(atomic_dec_return(&state->refcount) < 0);
+	wait_event(state->remove_wait, !atomic_read(&state->refcount));
+	state->uart_port = NULL;
+}
+
 /**
  * serial_core_add_one_port - attach a driver-defined port structure
  * @drv: pointer to the uart low level driver structure for this port
@@ -3674,6 +3692,12 @@ static int serial_core_add_one_port(struct uart_driver *drv, struct uart_port *u
 	 */
 	tty_port_link_device(port, drv->tty_driver, uport->line);
 	uart_configure_port(drv, state, uport);
+	if (uport->require_config && uport->type == PORT_UNKNOWN) {
+		uart_unlink_port(state);
+		kfree(uport->tty_groups);
+		kfree(uport->name);
+		return -EBUSY;
+	}
 	/* A placeholder can be configured later by setserial. */
 	if (uport->type == PORT_UNKNOWN && uport->console_gate == UART_CONSOLE_REPLACING) {
 		console_list_lock();
@@ -3767,9 +3791,7 @@ static void serial_core_remove_one_port(struct uart_driver *drv,
 	uport->port_dev = NULL;
 
 	guard(mutex)(&port->mutex);
-	WARN_ON(atomic_dec_return(&state->refcount) < 0);
-	wait_event(state->remove_wait, !atomic_read(&state->refcount));
-	state->uart_port = NULL;
+	uart_unlink_port(state);
 }
 
 static struct serial_ctrl_device *

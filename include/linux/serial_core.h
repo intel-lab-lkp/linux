@@ -585,6 +585,7 @@ struct uart_port {
 	bool			console_attach_explicit; /* sysfs request, console_list_lock */
 	bool			console_retry;		/* retry attach, console_list_lock */
 	bool			console_pm_off;		/* port powered off, console_list_lock */
+	bool			require_config;		/* reject failed initial probe */
 	/* Console selection under console_list_lock(). */
 	enum {
 		UART_CONSOLE_READY,

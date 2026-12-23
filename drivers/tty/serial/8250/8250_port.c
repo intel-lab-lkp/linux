@@ -3304,23 +3304,16 @@ serial8250_pm(struct uart_port *port, unsigned int state,
 		serial8250_do_pm(port, state, oldstate);
 }
 
-static unsigned int serial8250_port_size(struct uart_8250_port *pt)
-{
-	if (pt->port.mapsize)
-		return pt->port.mapsize;
-	if (is_omap1_8250(pt))
-		return 0x16 << pt->port.regshift;
-
-	return 8 << pt->port.regshift;
-}
-
 /*
  * Resource handling.
  */
 static int serial8250_request_std_resource(struct uart_8250_port *up)
 {
-	unsigned int size = serial8250_port_size(up);
 	struct uart_port *port = &up->port;
+	unsigned int size = serial8250_port_size(port);
+
+	if (!size)
+		return -EINVAL;
 
 	if (uart_iotype_mmio(port->iotype)) {
 		if (!port->mapbase)
@@ -3346,8 +3339,8 @@ static int serial8250_request_std_resource(struct uart_8250_port *up)
 
 static void serial8250_release_std_resource(struct uart_8250_port *up)
 {
-	unsigned int size = serial8250_port_size(up);
 	struct uart_port *port = &up->port;
+	unsigned int size = serial8250_port_size(port);
 
 	if (uart_iotype_mmio(port->iotype)) {
 		if (!port->mapbase)
@@ -3522,9 +3515,12 @@ static void serial8250_config_port(struct uart_port *port, int flags)
 	 * Find the region that we can probe for.  This in turn
 	 * tells us whether we can probe for the type of port.
 	 */
-	ret = serial8250_request_std_resource(up);
-	if (ret < 0)
+	ret = serial8250_request_port(port);
+	if (ret < 0) {
+		/* A fixed type cannot authorize access without owning the registers. */
+		port->type = PORT_UNKNOWN;
 		return;
+	}
 
 	if (port->iotype != up->cur_iotype)
 		set_io_from_upio(port);
