@@ -162,9 +162,25 @@ out_unlock:
 	return ret;
 }
 
+static void shmem_default_limits(struct shmem_sb_info *sbinfo, int type,
+				 qsize_t *bhardlimit, qsize_t *ihardlimit)
+{
+	if (type == USRQUOTA) {
+		*bhardlimit = sbinfo->qlimits.usrquota_bhardlimit;
+		*ihardlimit = sbinfo->qlimits.usrquota_ihardlimit;
+	} else if (type == GRPQUOTA) {
+		*bhardlimit = sbinfo->qlimits.grpquota_bhardlimit;
+		*ihardlimit = sbinfo->qlimits.grpquota_ihardlimit;
+	} else {
+		*bhardlimit = 0;
+		*ihardlimit = 0;
+	}
+}
+
 /*
  * Load dquot with limits from existing entry, or create the new entry if
- * it does not exist.
+ * it does not exist.  For a read-only lookup never create an entry; report
+ * the mount default limits instead.
  */
 static int shmem_acquire_dquot(struct dquot *dquot, bool readonly)
 {
@@ -172,7 +188,7 @@ static int shmem_acquire_dquot(struct dquot *dquot, bool readonly)
 	struct rb_node **n;
 	struct shmem_sb_info *sbinfo = dquot->dq_sb->s_fs_info;
 	struct rb_node *parent = NULL, *new_node = NULL;
-	struct quota_id *new_entry, *entry;
+	struct quota_id *new_entry, *entry, default_entry;
 	qid_t id = from_kqid(&init_user_ns, dquot->dq_id);
 	struct quota_info *dqopt = sb_dqopt(dquot->dq_sb);
 	int ret = 0;
@@ -194,6 +210,16 @@ static int shmem_acquire_dquot(struct dquot *dquot, bool readonly)
 			goto found;
 	}
 
+	if (readonly) {
+		memset(&default_entry, 0, sizeof(default_entry));
+		default_entry.id = id;
+		shmem_default_limits(sbinfo, dquot->dq_id.type,
+				     &default_entry.bhardlimit,
+				     &default_entry.ihardlimit);
+		entry = &default_entry;
+		goto found;
+	}
+
 	/* We don't have entry for this id yet, create it */
 	new_entry = kzalloc_obj(struct quota_id, GFP_NOFS);
 	if (!new_entry) {
@@ -202,13 +228,9 @@ static int shmem_acquire_dquot(struct dquot *dquot, bool readonly)
 	}
 
 	new_entry->id = id;
-	if (dquot->dq_id.type == USRQUOTA) {
-		new_entry->bhardlimit = sbinfo->qlimits.usrquota_bhardlimit;
-		new_entry->ihardlimit = sbinfo->qlimits.usrquota_ihardlimit;
-	} else if (dquot->dq_id.type == GRPQUOTA) {
-		new_entry->bhardlimit = sbinfo->qlimits.grpquota_bhardlimit;
-		new_entry->ihardlimit = sbinfo->qlimits.grpquota_ihardlimit;
-	}
+	shmem_default_limits(sbinfo, dquot->dq_id.type,
+			     &new_entry->bhardlimit,
+			     &new_entry->ihardlimit);
 
 	new_node = &new_entry->node;
 	rb_link_node(new_node, parent, n);
@@ -230,9 +252,11 @@ found:
 		set_bit(DQ_FAKE_B, &dquot->dq_flags);
 	spin_unlock(&dquot->dq_dqb_lock);
 
-	/* Make sure flags update is visible after dquot has been filled */
-	smp_mb__before_atomic();
-	set_bit(DQ_ACTIVE_B, &dquot->dq_flags);
+	if (!readonly) {
+		/* Make sure flags update is visible after dquot has been filled */
+		smp_mb__before_atomic();
+		set_bit(DQ_ACTIVE_B, &dquot->dq_flags);
+	}
 out_unlock:
 	up_write(&dqopt->dqio_sem);
 	mutex_unlock(&dquot->dq_lock);
@@ -242,16 +266,10 @@ out_unlock:
 static bool shmem_is_default_dquot(struct dquot *dquot)
 {
 	struct shmem_sb_info *sbinfo = dquot->dq_sb->s_fs_info;
-	qsize_t bhardlimit;
-	qsize_t ihardlimit;
+	qsize_t bhardlimit, ihardlimit;
 
-	if (dquot->dq_id.type == USRQUOTA) {
-		bhardlimit = sbinfo->qlimits.usrquota_bhardlimit;
-		ihardlimit = sbinfo->qlimits.usrquota_ihardlimit;
-	} else if (dquot->dq_id.type == GRPQUOTA) {
-		bhardlimit = sbinfo->qlimits.grpquota_bhardlimit;
-		ihardlimit = sbinfo->qlimits.grpquota_ihardlimit;
-	}
+	shmem_default_limits(sbinfo, dquot->dq_id.type,
+			     &bhardlimit, &ihardlimit);
 
 	/*
 	 * Defaults are zero usage and soft limits, and the mount's hard limits.
