@@ -166,6 +166,16 @@ xe_vma_userptr_do_inval(struct xe_vm *vm, struct xe_userptr_vma *uvma, bool is_d
 			XE_WARN_ON(err);
 			return &userptr->finish;
 		}
+		/*
+		 * A concurrent invalidation owns userptr->finish. If it
+		 * deferred its TLB wait, its PTE zap already marked the
+		 * tiles invalidated, so xe_vm_invalidate_vma() below zaps
+		 * nothing and submits no TLB invalidation. Wait for the
+		 * deferred one here, or the pages would be unmapped while
+		 * the GPU may still reach them through stale TLB entries.
+		 */
+		if (userptr->tlb_inval_submitted)
+			xe_tlb_inval_batch_wait(&userptr->inval_batch);
 		err = xe_vm_invalidate_vma(vma);
 		XE_WARN_ON(err);
 	}
