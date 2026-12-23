@@ -195,7 +195,7 @@ int sm750_hw_fillrect(struct lynx_accel *accel,
 		      u32 color, u32 rop);
 
 /**
- * sm750_hw_copyarea
+ * sm750_hw_copyarea() - Copy a rectangle within the framebuffer
  * @accel: Acceleration device data
  * @source_base: Address of source: offset in frame buffer
  * @source_pitch: Pitch value of source surface in BYTE
@@ -209,6 +209,8 @@ int sm750_hw_fillrect(struct lynx_accel *accel,
  * @width: width of rectangle in pixel value
  * @height: height of rectangle in pixel value
  * @rop2: ROP value
+ *
+ * Return: 0 on success or -ETIMEDOUT if the drawing engine stays busy.
  */
 int sm750_hw_copyarea(struct lynx_accel *accel,
 		      unsigned int source_base, unsigned int source_pitch,
@@ -219,7 +221,7 @@ int sm750_hw_copyarea(struct lynx_accel *accel,
 		      unsigned int rop2);
 
 /**
- * sm750_hw_imageblit
+ * sm750_hw_imageblit() - Draw a monochrome bitmap in the framebuffer
  * @accel: Acceleration device data
  * @src_buf: pointer to start of source buffer in system memory
  * @start_bit: Mono data can start at any bit in a byte, this value should be
@@ -234,6 +236,8 @@ int sm750_hw_copyarea(struct lynx_accel *accel,
  * @fg_color: Foreground color (corresponding to a 1 in the monochrome data)
  * @bg_color: Background color (corresponding to a 0 in the monochrome data)
  * @rop2: ROP value
+ *
+ * Return: 0 on success or -ETIMEDOUT if the drawing engine stays busy.
  */
 int sm750_hw_imageblit(struct lynx_accel *accel, const char *src_buf,
 		       u32 start_bit, u32 dest_base, u32 dest_pitch,
