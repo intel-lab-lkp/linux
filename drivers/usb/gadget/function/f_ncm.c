@@ -1782,6 +1782,12 @@ static void ncm_unbind(struct usb_configuration *c, struct usb_function *f)
 
 	hrtimer_cancel(&ncm->task_timer);
 
+	/* drop an NTB that was still being aggregated at disconnect */
+	dev_kfree_skb_any(ncm->skb_tx_data);
+	ncm->skb_tx_data = NULL;
+	dev_kfree_skb_any(ncm->skb_tx_ndp);
+	ncm->skb_tx_ndp = NULL;
+
 	kfree(f->os_desc_table);
 	f->os_desc_table = NULL;
 	f->os_desc_n = 0;
