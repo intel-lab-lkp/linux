@@ -336,6 +336,11 @@ static inline void vgic_get_irq_ref(struct vgic_irq *irq)
 	WARN_ON_ONCE(!vgic_try_get_irq_ref(irq));
 }
 
+/* AP1R0 represents the 32 priority levels implemented by PVM. */
+static_assert(VGIC_PRI_BITS == 5);
+#define PVM_VGIC_BPR_MIN	(8U - VGIC_PRI_BITS)
+#define PVM_VGIC_CTLR		FIELD_PREP(ICC_CTLR_EL1_PRI_BITS_MASK, VGIC_PRI_BITS - 1)
+
 void vgic_v3_fold_lr_state(struct kvm_vcpu *vcpu);
 void vgic_v3_populate_lr(struct kvm_vcpu *vcpu, struct vgic_irq *irq, int lr);
 void vgic_v3_clear_lr(struct kvm_vcpu *vcpu, int lr);

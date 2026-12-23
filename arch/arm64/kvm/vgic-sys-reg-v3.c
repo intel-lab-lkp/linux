@@ -17,6 +17,10 @@ static int set_gic_ctlr(struct kvm_vcpu *vcpu, const struct sys_reg_desc *r,
 	struct vgic_cpu *vgic_v3_cpu = &vcpu->arch.vgic_cpu;
 	struct vgic_vmcr vmcr;
 
+	/* The software CPU interface has no writable CTLR fields. */
+	if (is_pvm_mode())
+		return val == PVM_VGIC_CTLR ? 0 : -EINVAL;
+
 	vgic_get_vmcr(vcpu, &vmcr);
 
 	/*
@@ -62,6 +66,11 @@ static int get_gic_ctlr(struct kvm_vcpu *vcpu, const struct sys_reg_desc *r,
 	struct vgic_cpu *vgic_v3_cpu = &vcpu->arch.vgic_cpu;
 	struct vgic_vmcr vmcr;
 	u64 val;
+
+	if (is_pvm_mode()) {
+		*valp = PVM_VGIC_CTLR;
+		return 0;
+	}
 
 	vgic_get_vmcr(vcpu, &vmcr);
 	val = 0;

@@ -410,6 +410,16 @@ void vgic_v3_clear_lr(struct kvm_vcpu *vcpu, int lr)
 	vcpu->arch.vgic_cpu.vgic_v3.vgic_lr[lr] = 0;
 }
 
+static u32 pvm_vgic_sanitise_vmcr(u32 vmcr)
+{
+	u32 bpr = FIELD_GET(ICH_VMCR_EL2_VBPR1, vmcr);
+	u32 pmr = FIELD_GET(ICH_VMCR_EL2_VPMR, vmcr);
+
+	FIELD_MODIFY(ICH_VMCR_EL2_VBPR1, &vmcr, max(bpr, PVM_VGIC_BPR_MIN));
+	FIELD_MODIFY(ICH_VMCR_EL2_VPMR, &vmcr, pmr & (0xffU << PVM_VGIC_BPR_MIN));
+	return vmcr;
+}
+
 void vgic_v3_set_vmcr(struct kvm_vcpu *vcpu, struct vgic_vmcr *vmcrp)
 {
 	struct vgic_v3_cpu_if *cpu_if = &vcpu->arch.vgic_cpu.vgic_v3;
@@ -435,6 +445,8 @@ void vgic_v3_set_vmcr(struct kvm_vcpu *vcpu, struct vgic_vmcr *vmcrp)
 	vmcr |= FIELD_PREP(ICH_VMCR_EL2_VENG0, vmcrp->grpen0);
 	vmcr |= FIELD_PREP(ICH_VMCR_EL2_VENG1, vmcrp->grpen1);
 
+	if (is_pvm_mode())
+		vmcr = pvm_vgic_sanitise_vmcr(vmcr);
 	cpu_if->vgic_vmcr = vmcr;
 }
 
@@ -445,6 +457,9 @@ void vgic_v3_get_vmcr(struct kvm_vcpu *vcpu, struct vgic_vmcr *vmcrp)
 	u32 vmcr;
 
 	vmcr = cpu_if->vgic_vmcr;
+	/* The zeroed reset state also has to expose the implemented BPR1. */
+	if (is_pvm_mode())
+		vmcr = pvm_vgic_sanitise_vmcr(vmcr);
 
 	if (model == KVM_DEV_TYPE_ARM_VGIC_V2) {
 		vmcrp->ackctl = FIELD_GET(ICH_VMCR_EL2_VAckCtl, vmcr);

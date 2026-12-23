@@ -14,6 +14,7 @@
 #include <asm/kvm_emulate.h>
 #include <asm/kvm_arm.h>
 #include <asm/kvm_mmu.h>
+#include <asm/virt.h>
 
 #include "vgic.h"
 #include "vgic-mmio.h"
@@ -130,7 +131,7 @@ static void vgic_mmio_write_v3_misc(struct kvm_vcpu *vcpu,
 		was_enabled = dist->enabled;
 		is_hwsgi = dist->nassgireq;
 
-		dist->enabled = val & GICD_CTLR_ENABLE_SS_G1;
+		WRITE_ONCE(dist->enabled, val & GICD_CTLR_ENABLE_SS_G1);
 
 		/* Not a GICv4.1? No HW SGIs */
 		if (!vgic_supports_direct_sgis(vcpu->kvm))
@@ -205,7 +206,7 @@ static int vgic_mmio_uaccess_write_v3_misc(struct kvm_vcpu *vcpu,
 		if (!vgic_supports_direct_sgis(vcpu->kvm))
 			val &= ~GICD_CTLR_nASSGIreq;
 
-		dist->enabled = val & GICD_CTLR_ENABLE_SS_G1;
+		WRITE_ONCE(dist->enabled, val & GICD_CTLR_ENABLE_SS_G1);
 		dist->nassgireq = val & GICD_CTLR_nASSGIreq;
 		return 0;
 	}
@@ -232,6 +233,35 @@ static unsigned long vgic_mmio_read_irouter(struct kvm_vcpu *vcpu,
 	return ret;
 }
 
+/*
+ * An SPI can already be queued on a vCPU that will not run again.
+ * Update its AP list here so the new target can acknowledge it.
+ */
+static void pvm_requeue_spi(struct kvm *kvm, struct vgic_irq *irq,
+			   unsigned long flags) __releases(&irq->irq_lock)
+{
+	while (irq->vcpu) {
+		struct kvm_vcpu *owner = irq->vcpu;
+
+		if (owner == vgic_target_oracle(irq)) {
+			raw_spin_unlock_irqrestore(&irq->irq_lock, flags);
+			return;
+		}
+
+		/* Take the AP list lock first, then recheck ownership and routing. */
+		raw_spin_unlock(&irq->irq_lock);
+		raw_spin_lock(&owner->arch.vgic_cpu.ap_list_lock);
+		raw_spin_lock(&irq->irq_lock);
+		if (irq->vcpu == owner && owner != vgic_target_oracle(irq)) {
+			list_del(&irq->ap_list);
+			irq->vcpu = NULL;
+		}
+		raw_spin_unlock(&owner->arch.vgic_cpu.ap_list_lock);
+	}
+
+	vgic_queue_irq_unlock(kvm, irq, flags);
+}
+
 static void vgic_mmio_write_irouter(struct kvm_vcpu *vcpu,
 				    gpa_t addr, unsigned int len,
 				    unsigned long val)
@@ -255,7 +285,10 @@ static void vgic_mmio_write_irouter(struct kvm_vcpu *vcpu,
 	irq->mpidr = val & GENMASK(23, 0);
 	irq->target_vcpu = kvm_mpidr_to_vcpu(vcpu->kvm, irq->mpidr);
 
-	raw_spin_unlock_irqrestore(&irq->irq_lock, flags);
+	if (is_pvm_mode())
+		pvm_requeue_spi(vcpu->kvm, irq, flags);
+	else
+		raw_spin_unlock_irqrestore(&irq->irq_lock, flags);
 	vgic_put_irq(vcpu->kvm, irq);
 }
 

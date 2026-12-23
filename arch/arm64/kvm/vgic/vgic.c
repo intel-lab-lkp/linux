@@ -270,7 +270,7 @@ void vgic_irq_set_phys_active(struct vgic_irq *irq, bool active)
  *
  * Based on the current state of the interrupt (enabled, pending,
  * active, vcpu and target_vcpu), compute the next vcpu this should be
- * given to. Return NULL if this shouldn't be injected at all.
+ * queued on. Return NULL if the interrupt should be off the AP lists.
  *
  * Requires the IRQ lock to be held.
  */
@@ -285,12 +285,13 @@ struct kvm_vcpu *vgic_target_oracle(struct vgic_irq *irq)
 	/*
 	 * If the IRQ is not active but enabled and pending, we should direct
 	 * it to its configured target VCPU.
-	 * If the distributor is disabled, pending interrupts shouldn't be
-	 * forwarded.
+	 * PVM keeps the IRQ on its target's AP list while the Distributor
+	 * is disabled. Its software CPU interface checks the group enable
+	 * before signalling or acknowledging the IRQ.
 	 */
 	if (irq->enabled && irq_is_pending(irq)) {
-		if (unlikely(irq->target_vcpu &&
-			     !irq->target_vcpu->kvm->arch.vgic.enabled))
+		if (!is_pvm_mode() && irq->target_vcpu &&
+		    unlikely(!READ_ONCE(irq->target_vcpu->kvm->arch.vgic.enabled)))
 			return NULL;
 
 		return irq->target_vcpu;
