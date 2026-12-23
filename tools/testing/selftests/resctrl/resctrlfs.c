@@ -54,24 +54,27 @@ static int find_resctrl_mount(char *buffer)
 
 /*
  * mount_resctrlfs - Mount resctrl FS at /sys/fs/resctrl
+ * @options: mount options, or NULL for a default mount
  *
  * Mounts resctrl FS. Fails if resctrl FS is already mounted to avoid
  * pre-existing settings interfering with the test results.
  *
  * Return: 0 on success, < 0 on error.
  */
-int mount_resctrlfs(void)
+int mount_resctrlfs(const char *options)
 {
 	int ret;
 
 	ret = find_resctrl_mount(NULL);
 	if (ret != -ENOENT)
-		return -1;
+		return ret ?: -EBUSY;
 
 	ksft_print_msg("Mounting resctrl to \"%s\"\n", RESCTRL_PATH);
-	ret = mount("resctrl", RESCTRL_PATH, "resctrl", 0, NULL);
-	if (ret)
+	ret = mount("resctrl", RESCTRL_PATH, "resctrl", 0, options);
+	if (ret) {
+		ret = -errno;
 		ksft_perror("mount");
+	}
 
 	return ret;
 }
@@ -689,6 +692,21 @@ out:
 	return ret;
 }
 
+int resctrl_write_file(const char *path, const char *text)
+{
+	size_t len = strlen(text);
+	int fd, ret;
+	ssize_t written;
+
+	fd = open(path, O_WRONLY);
+	if (fd < 0)
+		return -errno;
+	written = write(fd, text, len);
+	ret = written < 0 ? -errno : written == len ? 0 : -EIO;
+	close(fd);
+	return ret;
+}
+
 /*
  * write_schemata - Update schemata of a con_mon grp
  * @ctrlgrp:		Name of the con_mon grp
@@ -705,7 +723,7 @@ int write_schemata(const char *ctrlgrp, char *schemata, int cpu_no,
 		   const char *resource)
 {
 	char controlgroup[1024], reason[128], schema[1024] = {};
-	int domain_id, fd, schema_len, ret = 0;
+	int domain_id, schema_len, ret = 0;
 
 	if (!schemata) {
 		ksft_print_msg("Skipping empty schemata update\n");
@@ -734,25 +752,10 @@ int write_schemata(const char *ctrlgrp, char *schemata, int cpu_no,
 		goto out;
 	}
 
-	fd = open(controlgroup, O_WRONLY);
-	if (fd < 0) {
+	ret = resctrl_write_file(controlgroup, schema);
+	if (ret)
 		snprintf(reason, sizeof(reason),
-			 "open() failed : %s", strerror(errno));
-		ret = -1;
-
-		goto err_schema_not_empty;
-	}
-	if (write(fd, schema, schema_len) < 0) {
-		snprintf(reason, sizeof(reason),
-			 "write() failed : %s", strerror(errno));
-		close(fd);
-		ret = -1;
-
-		goto err_schema_not_empty;
-	}
-	close(fd);
-
-err_schema_not_empty:
+			 "write failed: %s", strerror(-ret));
 	schema[schema_len - 1] = 0;
 out:
 	ksft_print_msg("Write schema \"%s\" to resctrl FS%s%s\n",

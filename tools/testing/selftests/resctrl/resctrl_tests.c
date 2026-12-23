@@ -21,6 +21,7 @@ static struct resctrl_test *resctrl_tests[] = {
 	&l3_cat_test,
 	&l3_noncont_cat_test,
 	&l2_noncont_cat_test,
+	&policy_test,
 };
 
 static bool detect_aarch64(void)
@@ -124,7 +125,7 @@ static int test_prepare(const struct resctrl_test *test)
 		return res;
 	}
 
-	res = mount_resctrlfs();
+	res = mount_resctrlfs(test->mount_options);
 	if (res) {
 		signal_handler_unregister();
 		ksft_print_msg("Failed to mount resctrl FS\n");
@@ -170,7 +171,13 @@ static void run_single_test(const struct resctrl_test *test, const struct user_p
 		return;
 	}
 
-	if (test_prepare(test)) {
+	ret = test_prepare(test);
+	if (test->mount_options && (ret == -EOPNOTSUPP || ret == -ENODEV ||
+				    ret == -EINVAL)) {
+		ksft_test_result_skip("Mount options unavailable for %s\n", test->name);
+		return;
+	}
+	if (ret) {
 		ksft_exit_fail_msg("Abnormal failure when preparing for the test\n");
 		return;
 	}
@@ -182,7 +189,10 @@ static void run_single_test(const struct resctrl_test *test, const struct user_p
 	}
 
 	ret = test->run_test(test, uparams);
-	ksft_test_result(!ret, "%s: test\n", test->name);
+	if (ret == KSFT_SKIP)
+		ksft_test_result_skip("%s: required controls unavailable\n", test->name);
+	else
+		ksft_test_result(!ret, "%s: test\n", test->name);
 
 cleanup:
 	test_cleanup(test);

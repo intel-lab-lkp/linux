@@ -97,6 +97,7 @@ struct user_params {
  * @group:		Test group - a common name for tests that share some characteristic
  *			(e.g., L3 CAT test belongs to the CAT group). Can be NULL
  * @resource:		Resource to test (e.g., MB, L3, L2, etc.)
+ * @mount_options:	Options to pass when mounting resctrl
  * @vendor_specific:	Bitmask for vendor-specific tests (can be 0 for universal tests)
  * @disabled:		Test is disabled
  * @feature_check:	Callback to check required resctrl features
@@ -107,6 +108,7 @@ struct resctrl_test {
 	const char	*name;
 	const char	*group;
 	const char	*resource;
+	const char	*mount_options;
 	unsigned int	vendor_specific;
 	bool		disabled;
 	bool		(*feature_check)(const struct resctrl_test *test);
@@ -166,8 +168,9 @@ unsigned int get_vendor(void);
 bool check_resctrlfs_support(void);
 int filter_dmesg(void);
 int get_domain_id(const char *resource, int cpu_no, int *domain_id);
-int mount_resctrlfs(void);
+int mount_resctrlfs(const char *options);
 int umount_resctrlfs(void);
+int resctrl_write_file(const char *path, const char *text);
 bool resctrl_resource_exists(const char *resource);
 bool resctrl_mon_feature_exists(const char *resource, const char *feature);
 bool resource_info_file_exists(const char *resource, const char *file);
@@ -245,5 +248,6 @@ extern struct resctrl_test cmt_test;
 extern struct resctrl_test l3_cat_test;
 extern struct resctrl_test l3_noncont_cat_test;
 extern struct resctrl_test l2_noncont_cat_test;
+extern struct resctrl_test policy_test;
 
 #endif /* RESCTRL_H */
