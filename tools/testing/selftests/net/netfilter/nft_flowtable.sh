@@ -29,6 +29,158 @@ log_netns=$(sysctl -n net.netfilter.nf_log_all_netns)
 checktool "nft --version" "run test without nft tool"
 checktool "socat -h" "run test without socat"
 
+# Both paths must use direct transmit. A cached dst in the opposite
+# direction could otherwise invalidate the flow on a route change.
+test_bridge_source_mac()
+(
+	set -e
+	local client_dev=eth0 router_dev=br1
+	local vlan=$1
+	local old=02:00:00:10:00:01
+	local new=02:00:00:10:00:02
+
+	if [ "$vlan" = vlan ]; then
+		client_dev=vlan10
+		router_dev=br1.10
+	fi
+
+	local client="" server="" router=""
+	setup_ns client server router || exit $?
+	trap cleanup_all_ns EXIT
+
+	skip()
+	{
+		echo "SKIP: $*"
+		exit "$ksft_skip"
+	}
+
+	setup_link()
+	{
+		local ns=$1 i=$2 mac=$3
+		local upper=br$i bridge_mac=$3
+
+		ip link add "port$i" netns "$router" type veth peer name eth0 \
+			netns "$ns" || skip "cannot create veth pair"
+		ip -n "$ns" link set eth0 up
+		if [ "$vlan" = vlan ]; then
+			ip -n "$ns" link add link eth0 name vlan10 type vlan id 10 ||
+				skip "cannot create VLAN"
+			ip -n "$ns" link set vlan10 up
+			bridge_mac=02:00:00:30:00:0$i
+			upper=br$i.10
+		fi
+		ip -n "$ns" addr add "10.0.$i.2/24" dev "$client_dev"
+		ip -n "$ns" route add default via "10.0.$i.1"
+		ip -n "$router" link add "br$i" address "$bridge_mac" type bridge ||
+			skip "cannot create bridge"
+		ip -n "$router" link set "port$i" master "br$i"
+		ip -n "$router" link set "port$i" up
+		ip -n "$router" link set "br$i" up
+		if [ "$vlan" = vlan ]; then
+			ip -n "$router" link add link "br$i" name "$upper" \
+				address "$mac" type vlan id 10
+			ip -n "$router" link set "$upper" up
+		fi
+		ip -n "$router" addr add "10.0.$i.1/24" dev "$upper"
+	}
+
+	packets()
+	{
+		ip netns exec "$client" nft list counter ip test "$1" |
+			awk '/packets/ { print $2 }'
+	}
+
+	setup_link "$client" 1 "$old"
+	setup_link "$server" 2 02:00:00:20:00:01
+	ip netns exec "$router" sysctl -qw net.ipv4.ip_forward=1
+	ip netns exec "$client" ping -c 1 -W 2 10.0.2.2 >/dev/null
+
+	ip netns exec "$router" nft -f - <<-RULES || skip "cannot set up flowtable"
+	table ip test {
+		counter slow {}
+		flowtable ft {
+			hook ingress priority 0
+			devices = { port1, port2 }
+		}
+		chain transit {
+			type filter hook forward priority 0
+			meta l4proto tcp counter name slow flow add @ft
+		}
+	}
+	RULES
+
+	ip netns exec "$client" nft -f - <<-RULES || skip "cannot set up MAC counters"
+	table ip test {
+		counter before {}
+		counter after {}
+		chain input {
+			type filter hook input priority 0
+			tcp dport 12345 ether saddr $old counter name before
+			tcp dport 12345 ether saddr $new counter name after
+		}
+	}
+	RULES
+
+	ip netns exec "$client" socat -u TCP4-LISTEN:12345 OPEN:/dev/null &
+	wait_local_port_listen "$client" 12345 tcp
+	ip netns exec "$server" sh -c '
+		while printf "%4096s" x; do sleep 0.05; done
+	' | ip netns exec "$server" socat -u STDIN TCP4:10.0.1.2:12345 &
+
+	# shellcheck disable=SC2329 # called by the wait helper
+	slow_packets()
+	{
+		ip netns exec "$router" nft list counter ip test slow |
+			awk '/packets/ { print $2 }'
+	}
+
+	# A growing receiver counter with no new forwarded packets in the
+	# slow path demonstrates offload without relying on conntrack-tools.
+	# shellcheck disable=SC2329 # called by the wait helper
+	offloaded()
+	{
+		local start
+
+		start=$(slow_packets) || return 1
+		[ -n "$start" ] &&
+			slowwait_for_counter 2 5 packets "$1" >/dev/null &&
+			[ "$(slow_packets)" = "$start" ]
+	}
+
+	if ! slowwait 10 offloaded before; then
+		echo "FAIL: no offloaded traffic with the initial source MAC"
+		exit 1
+	fi
+
+	ip -n "$router" link set "$router_dev" address "$new"
+	ip -n "$client" neigh replace 10.0.1.1 lladdr "$new" nud permanent dev "$client_dev"
+
+	if ! slowwait 10 offloaded after; then
+		echo "FAIL: no offloaded traffic with the new source MAC"
+		exit 1
+	fi
+
+	last=$(packets before)
+	if ! slowwait_for_counter 5 5 packets after >/dev/null ||
+	   [ "$(packets before)" != "$last" ]; then
+		echo "FAIL: stale source MAC after flow replacement"
+		exit 1
+	fi
+	echo "PASS: offloaded TCP flow uses the new $router_dev source MAC"
+)
+
+if [ "$#" -eq 0 ]; then
+	for mode in bridge vlan; do
+		test_bridge_source_mac "$mode"
+		rc=$?
+		if [ "$rc" -eq "$ksft_skip" ]; then
+			[ "$ret" -eq 0 ] && ret=$rc
+		elif [ "$rc" -ne 0 ]; then
+			ret=$rc
+		fi
+	done
+fi
+
 setup_ns ns1 ns2 nsr1 nsr2
 
 cleanup() {
