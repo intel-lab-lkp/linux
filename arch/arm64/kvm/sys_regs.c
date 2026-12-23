@@ -3238,6 +3238,25 @@ static bool access_spsr(struct kvm_vcpu *vcpu,
 	return true;
 }
 
+static bool pvm_access_isr(struct kvm_vcpu *vcpu,
+			   struct sys_reg_params *p,
+			   const struct sys_reg_desc *r)
+{
+	u64 isr = 0;
+
+	if (p->is_write)
+		return write_to_read_only(vcpu, p, r);
+
+	if (*vcpu_hcr(vcpu) & HCR_EL2_VSE)
+		isr |= ISR_EL1_A;
+
+	if (kvm_vgic_vcpu_pending_irq(vcpu))
+		isr |= ISR_EL1_I;
+
+	p->regval = isr;
+	return true;
+}
+
 static bool access_cntkctl_el12(struct kvm_vcpu *vcpu,
 				struct sys_reg_params *p,
 				const struct sys_reg_desc *r)
@@ -3988,6 +4007,8 @@ static const struct sys_reg_desc sys_reg_descs[] = {
 
 	{ SYS_DESC(SYS_VBAR_EL1), access_rw, reset_val, VBAR_EL1, 0,
 	  .set_user = set_vbar, .pvm_access = pvm_access_vbar },
+	{ SYS_DESC(SYS_ISR_EL1), undef_access,
+	  .pvm_access = pvm_access_isr },
 	{ SYS_DESC(SYS_DISR_EL1), NULL, reset_val, DISR_EL1, 0 },
 
 	{ SYS_DESC(SYS_ICC_IAR0_EL1), undef_access,
