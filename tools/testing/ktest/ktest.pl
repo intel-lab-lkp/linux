@@ -4423,7 +4423,7 @@ sub do_send_mail {
     if (!$ret && defined($file)) {
 	# try again without the file
 	$message .= "\n\n*** FAILED TO SEND LOG ***\n\n";
-	do_send_email($subject, $message);
+	do_send_mail($subject, $message);
     }
 }
 
