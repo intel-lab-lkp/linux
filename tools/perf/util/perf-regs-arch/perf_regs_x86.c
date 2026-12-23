@@ -185,7 +185,7 @@ int __perf_sdt_arg_parse_op_x86(char *old_op, char **new_op)
 	 */
 	if (strchr(old_op, ',') || strchr(old_op, '$') ||
 	    regexec(&sdt_op_regex, old_op, 6, rm, 0)   ||
-	    rm[4].rm_eo - rm[4].rm_so > SDT_REG_NAME_SIZE) {
+	    rm[4].rm_eo - rm[4].rm_so >= SDT_REG_NAME_SIZE) {
 		pr_debug4("Skipping unsupported SDT argument: %s\n", old_op);
 		return SDT_ARG_SKIP;
 	}
