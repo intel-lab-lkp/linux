@@ -4887,6 +4887,7 @@ destroy_port(struct lpfc_vport *vport)
 	spin_unlock_irq(&phba->port_list_lock);
 
 	lpfc_cleanup(vport);
+	bitmap_free(vport->vmid_priority_range);
 	return;
 }
 
@@ -14112,6 +14113,7 @@ lpfc_pci_remove_one_s3(struct pci_dev *pdev)
 	/* Disable interrupt */
 	lpfc_sli_disable_intr(phba);
 
+	bitmap_free(vport->vmid_priority_range);
 	scsi_host_put(shost);
 
 	/*
@@ -14970,6 +14972,9 @@ lpfc_pci_remove_one_s4(struct pci_dev *pdev)
 
 	/* Unmap adapter Control and Doorbell registers */
 	lpfc_sli4_pci_mem_unset(phba);
+
+	/* The worker thread and the ELS completions are stopped by now */
+	bitmap_free(vport->vmid_priority_range);
 
 	/* Release PCI resources and disable device's PCI function */
 	scsi_host_put(shost);

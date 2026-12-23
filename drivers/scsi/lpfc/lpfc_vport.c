@@ -777,6 +777,7 @@ skip_logo:
 	spin_unlock_irq(&phba->port_list_lock);
 	lpfc_printf_vlog(vport, KERN_ERR, LOG_VPORT,
 			 "1828 Vport Deleted.\n");
+	bitmap_free(vport->vmid_priority_range);
 	scsi_host_put(shost);
 	return VPORT_OK;
 }
