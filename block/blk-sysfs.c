@@ -145,6 +145,7 @@ static ssize_t
 queue_async_depth_store(struct gendisk *disk, const char *page, size_t count)
 {
 	struct request_queue *q = disk->queue;
+	struct blk_mq_tag_set *set;
 	unsigned int memflags;
 	unsigned long nr;
 	int ret;
@@ -159,6 +160,10 @@ queue_async_depth_store(struct gendisk *disk, const char *page, size_t count)
 	if (nr == 0)
 		return -EINVAL;
 
+	set = q->tag_set;
+	if (!down_read_trylock(&set->update_nr_hwq_lock))
+		return -EBUSY;
+
 	memflags = blk_mq_freeze_queue(q);
 	scoped_guard(mutex, &q->elevator_lock) {
 		if (q->elevator) {
@@ -170,6 +175,7 @@ queue_async_depth_store(struct gendisk *disk, const char *page, size_t count)
 		}
 	}
 	blk_mq_unfreeze_queue(q, memflags);
+	up_read(&set->update_nr_hwq_lock);
 
 	return ret;
 }
