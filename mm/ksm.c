@@ -3966,6 +3966,13 @@ static ssize_t advisor_min_pages_to_scan_store(struct kobject *kobj,
 	err = kstrtoul(buf, 10, &value);
 	if (err)
 		return -EINVAL;
+	/*
+	 * set_advisor_defaults() copies this bound into the unsigned int
+	 * pages_to_scan, so a value that does not fit truncates; zero
+	 * leaves ksmd unable to finish a scan and run the advisor again.
+	 */
+	if (!value || value != (unsigned int)value)
+		return -EINVAL;
 
 	ksm_advisor_min_pages_to_scan = value;
 	return count;
@@ -3987,6 +3994,12 @@ static ssize_t advisor_max_pages_to_scan_store(struct kobject *kobj,
 
 	err = kstrtoul(buf, 10, &value);
 	if (err)
+		return -EINVAL;
+	/*
+	 * Zero stops ksmd at the end of the next full scan; a larger
+	 * bound than pages_to_scan can hold truncates when it caps pages.
+	 */
+	if (!value || value != (unsigned int)value)
 		return -EINVAL;
 
 	ksm_advisor_max_pages_to_scan = value;
