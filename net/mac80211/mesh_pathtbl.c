@@ -177,7 +177,7 @@ static void prepare_for_gate(struct sk_buff *skb, char *dst_addr,
  * @gate_mpath: An active mpath the frames will be sent to (i.e. the gate)
  * @from_mpath: The failed mpath
  * @copy: When true, copy all the frames to the new mpath queue.  When false,
- * move them.
+ * move them.  Frames that could not be moved stay on @from_mpath.
  *
  * This function is used to transfer or copy frames from an unresolved mpath to
  * a gate mpath.  The function also adds the Address Extension field and
@@ -230,9 +230,6 @@ static void mesh_path_move_to_queue(struct mesh_path *gate_mpath,
 
 	mpath_dbg(gate_mpath->sdata, "Mpath queue for gate %pM has %d frames\n",
 		  gate_mpath->dst, skb_queue_len(&gate_mpath->frame_queue));
-
-	if (!copy)
-		return;
 
 	spin_lock_irqsave(&from_mpath->frame_queue.lock, flags);
 	skb_queue_splice(&failq, &from_mpath->frame_queue);
@@ -978,12 +975,13 @@ void mesh_path_tx_pending(struct mesh_path *mpath)
 /**
  * mesh_path_send_to_gates - sends pending frames to all known mesh gates
  *
- * @mpath: mesh path whose queue will be emptied
+ * @mpath: mesh path whose pending frames are sent to the gates
  *
  * If there is only one gate, the frames are transferred from the failed mpath
  * queue to that gate's queue.  If there are more than one gates, the frames
  * are copied from each gate to the next.  After frames are copied, the
- * mpath queues are emptied onto the transmission queue.
+ * mpath queues are emptied onto the transmission queue.  Frames that could
+ * not be transferred stay on @mpath.
  *
  * Returns: 0 on success, -EHOSTUNREACH
  */
