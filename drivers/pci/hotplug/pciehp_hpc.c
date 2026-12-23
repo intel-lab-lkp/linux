@@ -936,7 +936,8 @@ int pciehp_slot_reset(struct pcie_device *dev)
  * momentarily, if we see that they could interfere. Also, clear any spurious
  * events after.
  */
-int pciehp_reset_slot(struct hotplug_slot *hotplug_slot, bool probe)
+int pciehp_reset_slot(struct hotplug_slot *hotplug_slot, bool probe,
+		      bool bus_locked)
 {
 	struct controller *ctrl = to_ctrl(hotplug_slot);
 	struct pci_dev *pdev = ctrl_dev(ctrl);
@@ -949,7 +950,10 @@ int pciehp_reset_slot(struct hotplug_slot *hotplug_slot, bool probe)
 
 	pci_hp_ignore_link_change(pdev);
 
-	rc = pci_bridge_secondary_bus_reset(ctrl->pcie->port);
+	if (bus_locked)
+		rc = pci_bridge_secondary_bus_reset_locked(ctrl->pcie->port);
+	else
+		rc = pci_bridge_secondary_bus_reset(ctrl->pcie->port);
 
 	pci_hp_unignore_link_change(pdev);
 

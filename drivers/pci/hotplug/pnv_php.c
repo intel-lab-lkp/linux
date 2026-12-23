@@ -15,6 +15,8 @@
 #include <linux/pci_hotplug.h>
 #include <linux/of_fdt.h>
 
+#include "../pci.h"
+
 #include <asm/opal.h>
 #include <asm/pnv-pci.h>
 #include <asm/ppc-pci.h>
@@ -619,7 +621,8 @@ scan:
 	return 0;
 }
 
-static int pnv_php_reset_slot(struct hotplug_slot *slot, bool probe)
+static int pnv_php_reset_slot(struct hotplug_slot *slot, bool probe,
+			      bool bus_locked)
 {
 	struct pnv_php_slot *php_slot = to_pnv_php_slot(slot);
 	struct pci_dev *bridge = php_slot->pdev;
@@ -637,7 +640,10 @@ static int pnv_php_reset_slot(struct hotplug_slot *slot, bool probe)
 	if (php_slot->irq > 0)
 		disable_irq(php_slot->irq);
 
-	pci_bridge_secondary_bus_reset(bridge);
+	if (bus_locked)
+		pci_bridge_secondary_bus_reset_locked(bridge);
+	else
+		pci_bridge_secondary_bus_reset(bridge);
 
 	/* clear any state changes that happened due to the reset */
 	pcie_capability_read_word(php_slot->pdev, PCI_EXP_SLTSTA, &sts);

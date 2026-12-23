@@ -393,6 +393,7 @@ int __pci_hp_initialize(struct hotplug_slot *slot, struct pci_bus *bus,
 	if (slot->ops == NULL)
 		return -EINVAL;
 
+	mutex_init(&slot->reset_lock);
 	slot->owner = owner;
 	slot->mod_name = mod_name;
 
@@ -480,10 +481,15 @@ EXPORT_SYMBOL_GPL(pci_hp_del);
  */
 void pci_hp_destroy(struct hotplug_slot *slot)
 {
-	struct pci_slot *pci_slot = slot->pci_slot;
+	struct pci_slot *pci_slot;
 
+	mutex_lock(&pci_slot_mutex);
+	mutex_lock(&slot->reset_lock);
+	pci_slot = slot->pci_slot;
 	slot->pci_slot = NULL;
 	pci_slot->hotplug = NULL;
+	mutex_unlock(&slot->reset_lock);
+	mutex_unlock(&pci_slot_mutex);
 	pci_destroy_slot(pci_slot);
 }
 EXPORT_SYMBOL_GPL(pci_hp_destroy);

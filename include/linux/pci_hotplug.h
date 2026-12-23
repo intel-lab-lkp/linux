@@ -29,6 +29,7 @@
  * @reset_slot: Optional interface to allow override of a bus reset for the
  *	slot for cases where a secondary bus reset can result in spurious
  *	hotplug events or where a slot can be reset independent of the bus.
+ *	If @bus_locked is true, the caller holds pci_bus_sem for reading.
  *
  * The table of function pointers that is passed to the hotplug pci core by a
  * hotplug pci driver.  These functions are called by the hotplug pci core when
@@ -44,7 +45,8 @@ struct hotplug_slot_ops {
 	int (*get_attention_status)	(struct hotplug_slot *slot, u8 *value);
 	int (*get_latch_status)		(struct hotplug_slot *slot, u8 *value);
 	int (*get_adapter_status)	(struct hotplug_slot *slot, u8 *value);
-	int (*reset_slot)		(struct hotplug_slot *slot, bool probe);
+	int (*reset_slot)(struct hotplug_slot *slot, bool probe,
+			  bool bus_locked);
 };
 
 /**
@@ -56,6 +58,7 @@ struct hotplug_slot_ops {
  */
 struct hotplug_slot {
 	const struct hotplug_slot_ops	*ops;
+	struct mutex reset_lock;
 
 	/* Variables below this are for use only by the hotplug pci core. */
 	struct pci_slot			*pci_slot;
