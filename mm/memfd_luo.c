@@ -84,6 +84,7 @@
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
 #include <linux/bits.h>
+#include <linux/compiler.h>
 #include <linux/err.h>
 #include <linux/file.h>
 #include <linux/io.h>
@@ -387,7 +388,6 @@ static int memfd_luo_preserve(struct liveupdate_file_op_args *args)
 		goto err_free_ser;
 	}
 
-	ser->pos = args->file->f_pos;
 	inode_size = i_size_read(inode);
 
 	ser->size = inode_size;
@@ -423,11 +423,8 @@ static int memfd_luo_freeze(struct liveupdate_file_op_args *args)
 
 	ser = phys_to_virt(args->serialized_data);
 
-	/*
-	 * The pos might have changed since prepare. Everything else stays the
-	 * same.
-	 */
-	ser->pos = args->file->f_pos;
+	/* Userspace must quiesce f_pos updates for an exact snapshot. */
+	ser->pos = data_race(READ_ONCE(args->file->f_pos));
 
 	return 0;
 }
