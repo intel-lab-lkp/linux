@@ -681,6 +681,7 @@ static bool kvm_hyp_handle_impdef(struct kvm_vcpu *vcpu, u64 *exit_code)
 static const exit_handler_fn hyp_exit_handlers[] = {
 	[0 ... ESR_ELx_EC_MAX]		= NULL,
 	[ESR_ELx_EC_UNKNOWN]		= kvm_hyp_handle_unknown,
+	[ESR_ELx_EC_SVC64]		= kvm_hyp_handle_svc,
 	[ESR_ELx_EC_PC_ALIGN]		= kvm_hyp_handle_pc_align,
 	[ESR_ELx_EC_CP15_32]		= kvm_hyp_handle_cp15_32,
 	[ESR_ELx_EC_SYS64]		= kvm_hyp_handle_sysreg_vhe,
@@ -784,34 +785,52 @@ static __always_inline void __pvm_load_stage1(struct kvm_vcpu *vcpu,
 	isb();
 }
 
-/*
- * Both guest modes run at EL0, so use SA0 to enforce the SP alignment
- * check for the current virtual EL without changing the host's SA.
- */
-static __always_inline void __pvm_load_sctlr(struct kvm_vcpu *vcpu,
-					     struct kvm_cpu_context *host_ctxt)
+static u64 __pvm_prepare_sctlr(struct kvm_vcpu *vcpu,
+			       struct kvm_cpu_context *host_ctxt)
 {
 	u64 host = ctxt_sys_reg(host_ctxt, SCTLR_EL1);
 	u64 guest = ctxt_sys_reg(&vcpu->arch.ctxt, SCTLR_EL1);
-	u64 mask = SCTLR_EL1_SA0 | SCTLR_EL1_UCI | SCTLR_EL1_DZE;
 	u64 sctlr;
 
 	if (!kvm_has_feat(vcpu->kvm, ID_AA64MMFR2_EL1, AT, IMP))
 		guest &= ~SCTLR_EL1_nAA;
 
 	sctlr = (host & ~PVM_SCTLR_GUEST_MASK) | (guest & PVM_SCTLR_GUEST_MASK);
-	sctlr = (sctlr | PVM_SCTLR_SET) & ~PVM_SCTLR_CLEAR;
+	return (sctlr | PVM_SCTLR_SET) & ~PVM_SCTLR_CLEAR;
+}
+
+/*
+ * Hyp fixups can change the virtual EL without leaving the run loop.
+ * Both guest modes run at EL0, so use SA0 to enforce the SP alignment
+ * check for the current virtual EL without changing the host's SA.
+ * E0PD only affects EL0 accesses and needs no TLB maintenance. The
+ * guest-entry ERET synchronizes the update.
+ */
+static __always_inline void __pvm_load_el0_controls(struct kvm_vcpu *vcpu,
+						    u64 sctlr)
+{
+	u64 guest_tcr = kvm_pvm_vcpu_mmu_enabled(vcpu) ?
+		ctxt_sys_reg(&vcpu->arch.ctxt, TCR_EL1) : 0;
+	u64 tcr = read_sysreg_el2(SYS_TCR);
+	u64 val = tcr & ~(TCR_E0PD0 | TCR_E0PD1);
+	u64 guest_sctlr = ctxt_sys_reg(&vcpu->arch.ctxt, SCTLR_EL1);
+	u64 mask = SCTLR_EL1_SA0 | SCTLR_EL1_UCI | SCTLR_EL1_DZE;
 
 	sctlr &= ~mask;
 	if (vcpu_mode_priv(vcpu)) {
-		if (guest & SCTLR_ELx_SA)
+		if (guest_sctlr & SCTLR_ELx_SA)
 			sctlr |= SCTLR_EL1_SA0;
 
 		/* Allow guest EL1 to maintain caches by VA and issue DC ZVA. */
 		sctlr |= SCTLR_EL1_UCI | SCTLR_EL1_DZE;
 	} else {
-		sctlr |= guest & mask;
+		sctlr |= guest_sctlr & mask;
+		val |= guest_tcr & TCR_E0PD0;
+		val |= TCR_E0PD1;
 	}
+
+	if (val != tcr)
+		write_sysreg_el2(val, SYS_TCR);
 
 	write_sysreg_el2(sctlr, SYS_SCTLR);
 	isb();
@@ -880,7 +899,7 @@ static int __kvm_vcpu_run_vhe(struct kvm_vcpu *vcpu)
 {
 	struct kvm_cpu_context *host_ctxt;
 	struct kvm_cpu_context *guest_ctxt;
-	u64 exit_code;
+	u64 exit_code, run_sctlr = 0;
 
 	host_ctxt = host_data_ptr(host_ctxt);
 	guest_ctxt = &vcpu->arch.ctxt;
@@ -908,15 +927,17 @@ static int __kvm_vcpu_run_vhe(struct kvm_vcpu *vcpu)
 		/* A pending exception may have changed the virtual mode. */
 		__pvm_load_cpacr(vcpu, ctxt_sys_reg(host_ctxt, CPACR_EL1));
 		__pvm_load_stage1(vcpu, host_ctxt);
-		__pvm_load_sctlr(vcpu, host_ctxt);
+		run_sctlr = __pvm_prepare_sctlr(vcpu, host_ctxt);
 	}
 
 	do {
 		/* Jump in the fire! */
-		if (is_pvm_mode())
+		if (is_pvm_mode()) {
+			__pvm_load_el0_controls(vcpu, run_sctlr);
 			exit_code = __pvm_guest_enter(vcpu);
-		else
+		} else {
 			exit_code = __guest_enter(vcpu);
+		}
 
 		/* And we're baaack! */
 	} while (fixup_guest_exit(vcpu, &exit_code));

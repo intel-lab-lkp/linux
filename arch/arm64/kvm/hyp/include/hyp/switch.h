@@ -1223,6 +1223,29 @@ static bool kvm_pvm_try_fast_sysreg(struct kvm_vcpu *vcpu, u32 insn)
 	return true;
 }
 
+/* A fast return changes only the EL0 FP/SIMD enable in CPACR_EL1. */
+static inline void kvm_pvm_sync_fpen(struct kvm_vcpu *vcpu)
+{
+	sysreg_clear_set(cpacr_el1, CPACR_EL1_FPEN_EL0EN,
+			 pvm_vcpu_fp_enabled(vcpu) ? CPACR_EL1_FPEN_EL0EN : 0);
+}
+
+/*
+ * The fixup loop resumes the guest without restoring its system registers.
+ * Update the live return state as well as the virtual PC and PSTATE, then
+ * adjust FP/SIMD access for the new virtual mode.
+ */
+static inline void kvm_pvm_hyp_set_pc_pstate(struct kvm_vcpu *vcpu,
+					     u64 pc, u64 pstate)
+{
+	*vcpu_pc(vcpu) = pc;
+	*vcpu_cpsr(vcpu) = pstate;
+
+	write_sysreg_el2(pc, SYS_ELR);
+	kvm_write_guest_pstate(pstate);
+	kvm_pvm_sync_fpen(vcpu);
+}
+
 static inline bool kvm_hyp_handle_unknown(struct kvm_vcpu *vcpu,
 					  u64 *exit_code)
 {
@@ -1253,6 +1276,40 @@ static inline bool kvm_hyp_handle_unknown(struct kvm_vcpu *vcpu,
 	vcpu->arch.trapped_insn_valid = true;
 
 	return false;
+}
+
+/*
+ * An SVC from a PVM guest, typically from its userspace, is the inverse of the
+ * emulated ERET: it moves the guest to virtual EL1 and delivers a synchronous
+ * exception to the guest kernel.  Together with ERET it accounts for most
+ * guest exits under load, so deliver it in the hypervisor as well.
+ *
+ * Deliver the exception here because __kvm_adjust_pc() runs outside the
+ * fixup_guest_exit() loop. Use the hardware return address, which already
+ * points past the SVC, because the vCPU context PC has not been updated.
+ * synchronize_vcpu_pstate() has already saved the trapped PSTATE.
+ */
+static inline bool kvm_hyp_handle_svc(struct kvm_vcpu *vcpu, u64 *exit_code)
+{
+	struct kvm_cpu_context *ctxt = &vcpu->arch.ctxt;
+	u64 old, mode;
+
+	if (!is_pvm_mode())
+		return false;
+
+	old = *vcpu_cpsr(vcpu);
+	mode = old & (PSR_MODE_MASK | PSR_MODE32_BIT);
+
+	ctxt_sys_reg(ctxt, ELR_EL1) = read_sysreg_el2(SYS_ELR);
+	ctxt_sys_reg(ctxt, SPSR_EL1) = old;
+	ctxt_sys_reg(ctxt, ESR_EL1) = kvm_vcpu_get_esr(vcpu);
+
+	kvm_pvm_hyp_set_pc_pstate(vcpu,
+		ctxt_sys_reg(ctxt, VBAR_EL1) + except_type_sync +
+		kvm_exception64_offset(mode, PSR_MODE_EL1h),
+		kvm_exception64_pstate(vcpu, old, ctxt_sys_reg(ctxt, SCTLR_EL1),
+				       PSR_MODE_EL1h));
+	return true;
 }
 
 #endif /* __ARM64_KVM_HYP_SWITCH_H__ */
