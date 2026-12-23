@@ -964,7 +964,7 @@ guest:
 	return true;
 }
 
-static inline void __kvm_unexpected_el2_exception(void)
+static __always_inline void __kvm_unexpected_el2_exception(void)
 {
 	extern char __guest_exit_restore_elr_and_panic[];
 	unsigned long addr, fixup;

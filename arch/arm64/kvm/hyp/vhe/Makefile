@@ -12,4 +12,4 @@ obj-y := timer-sr.o sysreg-sr.o debug-sr.o switch.o tlb.o
 obj-y += ../vgic-v3-sr.o ../aarch32.o ../vgic-v2-cpuif-proxy.o ../entry.o \
 	 ../hyp-entry.o ../exception.o ../vgic-v5-sr.o
 
-obj-y += ../pvm-switch.o
+obj-y += ../pvm-entry.o ../pvm-switch.o
