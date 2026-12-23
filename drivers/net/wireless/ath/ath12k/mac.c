@@ -14058,10 +14058,8 @@ void ath12k_mac_op_sta_statistics(struct ieee80211_hw *hw,
 		return;
 	}
 
-	sinfo->tx_retries = peer->tx_retry_count;
-	sinfo->tx_failed = peer->tx_retry_failed;
+	sinfo->tx_retries = peer->tx_retries;
 	sinfo->filled |= BIT_ULL(NL80211_STA_INFO_TX_RETRIES);
-	sinfo->filled |= BIT_ULL(NL80211_STA_INFO_TX_FAILED);
 
 	spin_unlock_bh(&dp->dp_lock);
 }
@@ -14133,10 +14131,8 @@ void ath12k_mac_op_link_sta_statistics(struct ieee80211_hw *hw,
 
 	link_sinfo->filled |= BIT_ULL(NL80211_STA_INFO_SIGNAL_AVG);
 
-	link_sinfo->tx_retries = peer->tx_retry_count;
-	link_sinfo->tx_failed = peer->tx_retry_failed;
+	link_sinfo->tx_retries = peer->tx_retries;
 	link_sinfo->filled |= BIT_ULL(NL80211_STA_INFO_TX_RETRIES);
-	link_sinfo->filled |= BIT_ULL(NL80211_STA_INFO_TX_FAILED);
 
 	/* TODO: Use real NF instead of default one. */
 	signal = peer->rssi_comb;

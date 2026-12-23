@@ -183,6 +183,32 @@ int ath12k_dp_htt_tlv_iter(struct ath12k_base *ab, const void *ptr, size_t len,
 	return 0;
 }
 
+/* Number of MPDUs in this PPDU that the station did not acknowledge */
+static u16
+ath12k_htt_ppdu_get_unacked_mpdus(const struct htt_ppdu_user_stats *usr_stats)
+{
+	const struct htt_ppdu_stats_usr_cmpltn_cmn *cmn = &usr_stats->cmpltn_cmn;
+	u16 tried, success;
+
+	if (!(usr_stats->tlv_flags & BIT(HTT_PPDU_STATS_TAG_USR_COMPLTN_COMMON)))
+		return 0;
+
+	/* The firmware can report a PPDU before its ACK or BA is known and
+	 * report it again with the result. Count it once: when the ACK or BA
+	 * status is present, or when the station did not respond.
+	 */
+	if (!(usr_stats->tlv_flags &
+	      BIT(HTT_PPDU_STATS_TAG_USR_COMPLTN_ACK_BA_STATUS)) &&
+	    cmn->status != HTT_PPDU_STATS_USER_STATUS_RESP_TIMEOUT &&
+	    cmn->status != HTT_PPDU_STATS_USER_STATUS_RESP_MISMATCH)
+		return 0;
+
+	tried = le16_to_cpu(cmn->mpdu_tried);
+	success = le16_to_cpu(cmn->mpdu_success);
+
+	return tried > success ? tried - success : 0;
+}
+
 static void
 ath12k_update_per_peer_tx_stats(struct ath12k_pdev_dp *dp_pdev,
 				struct htt_ppdu_stats *ppdu_stats, u8 user)
@@ -200,7 +226,6 @@ ath12k_update_per_peer_tx_stats(struct ath12k_pdev_dp *dp_pdev,
 	u16 tones, rate = 0, succ_pkts = 0;
 	u32 tx_duration = 0;
 	u8 tid = HTT_PPDU_STATS_NON_QOS_TID;
-	u16 tx_retry_failed = 0, tx_retry_count = 0;
 	bool is_ampdu = false, is_ofdma;
 
 	if (!(usr_stats->tlv_flags & BIT(HTT_PPDU_STATS_TAG_USR_RATE)))
@@ -217,15 +242,6 @@ ath12k_update_per_peer_tx_stats(struct ath12k_pdev_dp *dp_pdev,
 					  HTT_PPDU_STATS_ACK_BA_INFO_NUM_MSDU_M);
 		tid = le32_get_bits(usr_stats->ack_ba.info,
 				    HTT_PPDU_STATS_ACK_BA_INFO_TID_NUM);
-
-		if (usr_stats->tlv_flags & BIT(HTT_PPDU_STATS_TAG_USR_COMPLTN_COMMON)) {
-			tx_retry_failed =
-				__le16_to_cpu(usr_stats->cmpltn_cmn.mpdu_tried) -
-				__le16_to_cpu(usr_stats->cmpltn_cmn.mpdu_success);
-			tx_retry_count =
-				HTT_USR_CMPLTN_LONG_RETRY(usr_stats->cmpltn_cmn.flags) +
-				HTT_USR_CMPLTN_SHORT_RETRY(usr_stats->cmpltn_cmn.flags);
-		}
 
 		if (common->fes_duration_us)
 			tx_duration = le32_to_cpu(common->fes_duration_us);
@@ -332,8 +348,7 @@ ath12k_update_per_peer_tx_stats(struct ath12k_pdev_dp *dp_pdev,
 		break;
 	}
 
-	peer->tx_retry_failed += tx_retry_failed;
-	peer->tx_retry_count += tx_retry_count;
+	peer->tx_retries += ath12k_htt_ppdu_get_unacked_mpdus(usr_stats);
 	peer->txrate.nss = nss;
 	peer->tx_duration += tx_duration;
 	memcpy(&peer->last_txrate, &peer->txrate, sizeof(struct rate_info));
