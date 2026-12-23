@@ -563,7 +563,9 @@ static int qcomtee_supp_send(struct tee_context *ctx, u32 errno, u32 num_params,
 
 static int qcomtee_open(struct tee_context *ctx)
 {
+	struct qcomtee *qcomtee = tee_get_drvdata(ctx->teedev);
 	struct qcomtee_context_data *ctxdata __free(kfree) = kzalloc_obj(*ctxdata);
+
 	if (!ctxdata)
 		return -ENOMEM;
 
@@ -582,6 +584,18 @@ static int qcomtee_open(struct tee_context *ctx)
 	 */
 	if (!tee_device_get(ctx->teedev))
 		return -EINVAL;
+
+	spin_lock(&qcomtee->ctx_lock);
+	if (qcomtee->closing) {
+		spin_unlock(&qcomtee->ctx_lock);
+		tee_device_put(ctx->teedev);
+		return -ENODEV;
+	}
+	if (qcomtee->ctx) {
+		teedev_ctx_get(qcomtee->ctx);
+		ctxdata->async_ctx = qcomtee->ctx;
+	}
+	spin_unlock(&qcomtee->ctx_lock);
 
 	idr_init(&ctxdata->qtee_objects_idr);
 	mutex_init(&ctxdata->qtee_lock);
@@ -613,10 +627,14 @@ static void qcomtee_close_context(struct tee_context *ctx)
 static void qcomtee_release(struct tee_context *ctx)
 {
 	struct qcomtee_context_data *ctxdata = ctx->data;
+	struct tee_context *async_ctx = ctxdata->async_ctx;
 
 	idr_destroy(&ctxdata->qtee_objects_idr);
 	idr_destroy(&ctxdata->reqs_idr);
 	kfree(ctxdata);
+
+	if (async_ctx)
+		teedev_ctx_put(async_ctx);
 
 	/* There is nothing shared in this context with QTEE. */
 	tee_device_put(ctx->teedev);
@@ -724,12 +742,9 @@ static int qcomtee_probe(struct platform_device *pdev)
 		goto err_pool_destroy;
 	}
 
+	spin_lock_init(&qcomtee->ctx_lock);
 	qcomtee->teedev = teedev;
 	qcomtee->pool = pool;
-	err = tee_device_register(qcomtee->teedev);
-	if (err)
-		goto err_unreg_teedev;
-
 	platform_set_drvdata(pdev, qcomtee);
 	/* Start async wq. */
 	async_wq = alloc_ordered_workqueue("qcomtee_wq", 0);
@@ -745,10 +760,12 @@ static int qcomtee_probe(struct platform_device *pdev)
 	if (IS_ERR(ctx)) {
 		err = PTR_ERR(ctx);
 
-		goto err_dest_wq;
+		goto err_unreg_teedev;
 	}
 
+	spin_lock(&qcomtee->ctx_lock);
 	qcomtee->ctx = ctx;
+	spin_unlock(&qcomtee->ctx_lock);
 	/* Init Object table. */
 	qcomtee->xa_last_id = 0;
 	xa_init_flags(&qcomtee->xa_local_objects, XA_FLAGS_ALLOC);
@@ -757,6 +774,10 @@ static int qcomtee_probe(struct platform_device *pdev)
 				      QCOMTEE_FEATURE_VER_OP_GET_QTEE_ID,
 				      &qcomtee->qtee_version);
 
+	err = tee_device_register(qcomtee->teedev);
+	if (err)
+		goto err_close_ctx;
+
 	pr_info("QTEE version %u.%u.%u\n",
 		QTEE_VERSION_GET_MAJOR(qcomtee->qtee_version),
 		QTEE_VERSION_GET_MINOR(qcomtee->qtee_version),
@@ -764,10 +785,15 @@ static int qcomtee_probe(struct platform_device *pdev)
 
 	return 0;
 
-err_dest_wq:
-	destroy_workqueue(qcomtee->wq);
+err_close_ctx:
+	spin_lock(&qcomtee->ctx_lock);
+	qcomtee->closing = true;
+	spin_unlock(&qcomtee->ctx_lock);
+	teedev_close_context(qcomtee->ctx);
 err_unreg_teedev:
 	tee_device_unregister(qcomtee->teedev);
+	if (qcomtee->wq)
+		destroy_workqueue(qcomtee->wq);
 err_pool_destroy:
 	tee_shm_pool_free(pool);
 err_free_qcomtee:
@@ -791,6 +817,9 @@ static void qcomtee_remove(struct platform_device *pdev)
 {
 	struct qcomtee *qcomtee = platform_get_drvdata(pdev);
 
+	spin_lock(&qcomtee->ctx_lock);
+	qcomtee->closing = true;
+	spin_unlock(&qcomtee->ctx_lock);
 	teedev_close_context(qcomtee->ctx);
 	/* Wait for RELEASE operations to be processed for QTEE objects. */
 	tee_device_unregister(qcomtee->teedev);

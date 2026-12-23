@@ -7,6 +7,7 @@
 #define QCOMTEE_H
 
 #include <linux/kobject.h>
+#include <linux/spinlock.h>
 #include <linux/tee_core.h>
 
 #include "qcomtee_msg.h"
@@ -21,6 +22,8 @@
  * struct qcomtee - Main service struct.
  * @teedev: client device.
  * @pool: shared memory pool.
+ * @ctx_lock: spinlock protecting @ctx acquisition against teardown.
+ * @closing: true once driver teardown has started.
  * @ctx: driver private context.
  * @oic: context to use for the current driver invocation.
  * @wq: workqueue for QTEE async operations.
@@ -31,6 +34,9 @@
 struct qcomtee {
 	struct tee_device *teedev;
 	struct tee_shm_pool *pool;
+	/* Protects @ctx acquisition against teardown. */
+	spinlock_t ctx_lock;
+	bool closing;
 	struct tee_context *ctx;
 	struct qcomtee_object_invoke_ctx oic;
 	struct workqueue_struct *wq;
@@ -68,6 +74,7 @@ int qcomtee_object_do_invoke_internal(struct qcomtee_object_invoke_ctx *oic,
 
 /**
  * struct qcomtee_context_data - Clients' or supplicants' context.
+ * @async_ctx: reference to the driver private context for async operations.
  * @qtee_objects_idr: QTEE objects in this context.
  * @qtee_lock: mutex for @qtee_objects_idr.
  * @reqs_idr: requests in this context that hold ID.
@@ -77,6 +84,7 @@ int qcomtee_object_do_invoke_internal(struct qcomtee_object_invoke_ctx *oic,
  * @released: state of this context.
  */
 struct qcomtee_context_data {
+	struct tee_context *async_ctx;
 	struct idr qtee_objects_idr;
 	/* Synchronize access to @qtee_objects_idr. */
 	struct mutex qtee_lock;
