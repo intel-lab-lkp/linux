@@ -955,6 +955,9 @@ static bool trap_oslar_el1(struct kvm_vcpu *vcpu,
 	if (!p->is_write)
 		return read_from_write_only(vcpu, p, r);
 
+	if (is_pvm_mode())
+		return ignore_write(vcpu, p);
+
 	kvm_debug_handle_oslar(vcpu, p->regval);
 	return true;
 }
@@ -965,6 +968,9 @@ static bool trap_oslsr_el1(struct kvm_vcpu *vcpu,
 {
 	if (p->is_write)
 		return write_to_read_only(vcpu, p, r);
+
+	if (is_pvm_mode())
+		return read_zero(vcpu, p);
 
 	p->regval = __vcpu_sys_reg(vcpu, r->reg);
 	return true;
@@ -1668,20 +1674,35 @@ static int set_pmcr(struct kvm_vcpu *vcpu, const struct sys_reg_desc *r,
 	return 0;
 }
 
+static bool pvm_access_dbg_wb(struct kvm_vcpu *vcpu,
+			      struct sys_reg_params *p,
+			      const struct sys_reg_desc *r)
+{
+	/* Linux resets the first slot even when DebugVer is hidden. */
+	if (r->CRm)
+		return undef_access(vcpu, p, r);
+
+	return trap_raz_wi(vcpu, p, r);
+}
+
 /* Silly macro to expand the DBG{BCR,BVR,WVR,WCR}n_EL1 registers in one go */
 #define DBG_BCR_BVR_WCR_WVR_EL1(n)					\
 	{ SYS_DESC(SYS_DBGBVRn_EL1(n)),					\
 	  trap_dbg_wb_reg, reset_dbg_wb_reg, 0, 0,			\
-	  get_dbg_wb_reg, set_dbg_wb_reg },				\
+	  get_dbg_wb_reg, set_dbg_wb_reg,				\
+	  .pvm_access = pvm_access_dbg_wb },				\
 	{ SYS_DESC(SYS_DBGBCRn_EL1(n)),					\
 	  trap_dbg_wb_reg, reset_dbg_wb_reg, 0, 0,			\
-	  get_dbg_wb_reg, set_dbg_wb_reg },				\
+	  get_dbg_wb_reg, set_dbg_wb_reg,				\
+	  .pvm_access = pvm_access_dbg_wb },				\
 	{ SYS_DESC(SYS_DBGWVRn_EL1(n)),					\
 	  trap_dbg_wb_reg, reset_dbg_wb_reg, 0, 0,			\
-	  get_dbg_wb_reg, set_dbg_wb_reg },				\
+	  get_dbg_wb_reg, set_dbg_wb_reg,				\
+	  .pvm_access = pvm_access_dbg_wb },				\
 	{ SYS_DESC(SYS_DBGWCRn_EL1(n)),					\
 	  trap_dbg_wb_reg, reset_dbg_wb_reg, 0, 0,			\
-	  get_dbg_wb_reg, set_dbg_wb_reg }
+	  get_dbg_wb_reg, set_dbg_wb_reg,				\
+	  .pvm_access = pvm_access_dbg_wb }
 
 #define PMU_SYS_REG(name)						\
 	SYS_DESC(SYS_##name), .reset = reset_pmu_reg,			\
@@ -3490,7 +3511,8 @@ static const struct sys_reg_desc sys_reg_descs[] = {
 	DBG_BCR_BVR_WCR_WVR_EL1(0),
 	DBG_BCR_BVR_WCR_WVR_EL1(1),
 	{ SYS_DESC(SYS_MDCCINT_EL1), trap_debug_regs, reset_val, MDCCINT_EL1, 0 },
-	{ SYS_DESC(SYS_MDSCR_EL1), trap_debug_regs, reset_val, MDSCR_EL1, 0 },
+	{ SYS_DESC(SYS_MDSCR_EL1), trap_debug_regs, reset_val, MDSCR_EL1, 0,
+	  .pvm_access = trap_raz_wi },
 	DBG_BCR_BVR_WCR_WVR_EL1(2),
 	DBG_BCR_BVR_WCR_WVR_EL1(3),
 	DBG_BCR_BVR_WCR_WVR_EL1(4),
@@ -3507,13 +3529,19 @@ static const struct sys_reg_desc sys_reg_descs[] = {
 	DBG_BCR_BVR_WCR_WVR_EL1(15),
 
 	{ SYS_DESC(SYS_MDRAR_EL1), trap_raz_wi },
-	{ SYS_DESC(SYS_OSLAR_EL1), trap_oslar_el1 },
+	{ SYS_DESC(SYS_OSLAR_EL1), trap_oslar_el1,
+	  .pvm_access = trap_oslar_el1 },
 	{ SYS_DESC(SYS_OSLSR_EL1), trap_oslsr_el1, reset_val, OSLSR_EL1,
-		OSLSR_EL1_OSLM_IMPLEMENTED, .set_user = set_oslsr_el1, },
-	{ SYS_DESC(SYS_OSDLR_EL1), trap_raz_wi },
-	{ SYS_DESC(SYS_DBGPRCR_EL1), trap_raz_wi },
-	{ SYS_DESC(SYS_DBGCLAIMSET_EL1), trap_raz_wi },
-	{ SYS_DESC(SYS_DBGCLAIMCLR_EL1), trap_raz_wi },
+		OSLSR_EL1_OSLM_IMPLEMENTED, .set_user = set_oslsr_el1,
+	  .pvm_access = trap_oslsr_el1 },
+	{ SYS_DESC(SYS_OSDLR_EL1), trap_raz_wi,
+	  .pvm_access = trap_raz_wi },
+	{ SYS_DESC(SYS_DBGPRCR_EL1), trap_raz_wi,
+	  .pvm_access = trap_raz_wi },
+	{ SYS_DESC(SYS_DBGCLAIMSET_EL1), trap_raz_wi,
+	  .pvm_access = trap_raz_wi },
+	{ SYS_DESC(SYS_DBGCLAIMCLR_EL1), trap_raz_wi,
+	  .pvm_access = trap_raz_wi },
 	{ SYS_DESC(SYS_DBGAUTHSTATUS_EL1), trap_dbgauthstatus_el1 },
 
 	{ SYS_DESC(SYS_MDCCSR_EL0), trap_raz_wi },
