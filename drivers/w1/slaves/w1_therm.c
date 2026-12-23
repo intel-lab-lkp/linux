@@ -18,6 +18,8 @@
 #include <linux/hwmon.h>
 #include <linux/string.h>
 #include <linux/jiffies.h>
+#include <linux/list.h>
+#include <linux/mutex.h>
 
 #include <linux/w1.h>
 
@@ -44,8 +46,24 @@
 static int w1_strong_pullup = 1;
 module_param_named(strong_pullup, w1_strong_pullup, int, 0);
 
-/* Counter for devices supporting bulk reading */
-static u16 bulk_read_device_counter; /* =0 as per C standard */
+/**
+ * struct bulk_read_master - a bus master with the file therm_bulk_read
+ * @node: entry of bulk_read_masters
+ * @master: the bus master
+ * @sensors: number of sensors supporting bulk read on this bus, never 0
+ */
+struct bulk_read_master {
+	struct list_head	node;
+	struct w1_master	*master;
+	unsigned int		sensors;
+};
+
+static LIST_HEAD(bulk_read_masters);
+/*
+ * Protects bulk_read_masters. The callbacks of therm_bulk_read must not take
+ * it: the file is removed, which waits for them, with this mutex held.
+ */
+static DEFINE_MUTEX(bulk_read_mutex);
 
 /* This command should be in public header w1.h but is not */
 #define W1_RECALL_EEPROM	0xB8
@@ -179,6 +197,7 @@ struct w1_therm_family_converter {
  * @convert_triggered: conversion state of the device
  * @conv_time_override: user selected conversion time or CONV_TIME_DEFAULT
  * @features: bit mask - enable temperature validity check, poll for completion
+ * @bulk_read_counted: the device is counted in struct bulk_read_master
  * @specific_functions: pointer to struct of device specific function
  */
 struct w1_therm_family_data {
@@ -189,6 +208,7 @@ struct w1_therm_family_data {
 	int convert_triggered;
 	int conv_time_override;
 	unsigned int features;
+	bool bulk_read_counted;
 	struct w1_therm_family_converter *specific_functions;
 };
 
@@ -979,6 +999,88 @@ static inline s8 int_to_short(int i)
 	return (s8) i;
 }
 
+/* must be called with bulk_read_mutex held */
+static struct bulk_read_master *bulk_read_find(struct w1_master *dev_master)
+{
+	struct bulk_read_master *bm;
+
+	list_for_each_entry(bm, &bulk_read_masters, node)
+		if (bm->master == dev_master)
+			return bm;
+
+	return NULL;
+}
+
+/**
+ * bulk_read_add() - count a sensor supporting bulk read on its bus master
+ * @sl: the new sensor
+ *
+ * The first one on a bus creates the file therm_bulk_read of the master.
+ *
+ * Return: 0 - OK, negative value - error, the sensor has not been counted
+ */
+static int bulk_read_add(struct w1_slave *sl)
+{
+	struct w1_therm_family_data *data = sl->family_data;
+	struct bulk_read_master *bm;
+	int err = 0;
+
+	mutex_lock(&bulk_read_mutex);
+
+	bm = bulk_read_find(sl->master);
+	if (!bm) {
+		bm = kzalloc_obj(*bm);
+		if (!bm) {
+			err = -ENOMEM;
+			goto unlock;
+		}
+
+		err = device_create_file(&sl->master->dev,
+					 &dev_attr_therm_bulk_read);
+		if (err) {
+			kfree(bm);
+			goto unlock;
+		}
+
+		bm->master = sl->master;
+		list_add_tail(&bm->node, &bulk_read_masters);
+	}
+	bm->sensors++;
+	data->bulk_read_counted = true;
+
+unlock:
+	mutex_unlock(&bulk_read_mutex);
+	return err;
+}
+
+/**
+ * bulk_read_del() - stop counting a sensor on its bus master
+ * @sl: the sensor which is going away
+ *
+ * The last one on a bus removes the file therm_bulk_read of the master.
+ */
+static void bulk_read_del(struct w1_slave *sl)
+{
+	struct w1_therm_family_data *data = sl->family_data;
+	struct bulk_read_master *bm;
+
+	if (!data->bulk_read_counted)
+		return;
+
+	mutex_lock(&bulk_read_mutex);
+
+	data->bulk_read_counted = false;
+	bm = bulk_read_find(sl->master);
+	if (bm && !--bm->sensors) {
+		device_remove_file(&sl->master->dev,
+				   &dev_attr_therm_bulk_read);
+		list_del(&bm->node);
+		kfree(bm);
+	}
+
+	mutex_unlock(&bulk_read_mutex);
+}
+
 /* Interface Functions */
 
 static int w1_therm_add_slave(struct w1_slave *sl)
@@ -1002,21 +1104,12 @@ static int w1_therm_add_slave(struct w1_slave *sl)
 	SLAVE_SPECIFIC_FUNC(sl) = sl_family_conv;
 
 	if (bulk_read_support(sl)) {
-		/*
-		 * add the sys entry to trigger bulk_read
-		 * at master level only the 1st time
-		 */
-		if (!bulk_read_device_counter) {
-			int err = device_create_file(&sl->master->dev,
-				&dev_attr_therm_bulk_read);
+		int err = bulk_read_add(sl);
 
-			if (err)
-				dev_warn(&sl->dev,
+		if (err)
+			dev_warn(&sl->dev,
 				"%s: Device has been added, but bulk read is unavailable. err=%d\n",
 				__func__, err);
-		}
-		/* Increment the counter */
-		bulk_read_device_counter++;
 	}
 
 	/* Getting the power mode of the device {external, parasite} */
@@ -1051,13 +1144,7 @@ static void w1_therm_remove_slave(struct w1_slave *sl)
 {
 	int refcnt = atomic_sub_return(1, THERM_REFCNT(sl->family_data));
 
-	if (bulk_read_support(sl)) {
-		bulk_read_device_counter--;
-		/* Delete the entry if no more device support the feature */
-		if (!bulk_read_device_counter)
-			device_remove_file(&sl->master->dev,
-				&dev_attr_therm_bulk_read);
-	}
+	bulk_read_del(sl);
 
 	while (refcnt) {
 		msleep(1000);
