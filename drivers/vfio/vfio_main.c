@@ -1114,7 +1114,8 @@ vfio_ioctl_device_feature_logging_start(struct vfio_device *device,
 			ret = -EFAULT;
 			goto end;
 		}
-		if (!IS_ALIGNED(range.iova, control.page_size) ||
+		if (!range.length ||
+		    !IS_ALIGNED(range.iova, control.page_size) ||
 		    !IS_ALIGNED(range.length, control.page_size)) {
 			ret = -EINVAL;
 			goto end;
