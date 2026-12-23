@@ -3457,6 +3457,8 @@ int ceph_pool_perm_check(struct inode *inode, int need)
 	pool = ci->i_layout.pool_id;
 	spin_unlock(&ci->i_ceph_lock);
 check:
+	if (pool < 0)
+		return -EIO;
 	if (flags & CEPH_I_POOL_PERM) {
 		if ((need & CEPH_CAP_FILE_RD) && !(flags & CEPH_I_POOL_RD)) {
 			doutc(cl, "pool %lld no read perm\n", pool);

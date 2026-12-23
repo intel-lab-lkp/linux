@@ -4021,19 +4021,39 @@ static void handle_cap_grant(struct inode *inode,
 
 	if (newcaps & (CEPH_CAP_ANY_FILE_RD | CEPH_CAP_ANY_FILE_WR)) {
 		/* file layout may have changed */
-		s64 old_pool = ci->i_layout.pool_id;
-		struct ceph_string *old_ns;
+		struct ceph_file_layout layout;
 
-		ceph_file_layout_from_legacy(&ci->i_layout, &grant->layout);
-		old_ns = rcu_dereference_protected(ci->i_layout.pool_ns,
-					lockdep_is_held(&ci->i_ceph_lock));
-		rcu_assign_pointer(ci->i_layout.pool_ns, extra_info->pool_ns);
+		ceph_file_layout_from_legacy(&layout, &grant->layout);
+		if (S_ISREG(inode->i_mode) &&
+		    (!ceph_file_layout_is_valid(&layout) ||
+		     layout.pool_id < 0)) {
+			pr_warn_ratelimited_client(cl,
+						   "ignoring invalid file layout on %llx.%llx (su=%u sc=%u os=%u pool=%lld)\n",
+						   ceph_vinop(inode),
+						   layout.stripe_unit,
+						   layout.stripe_count,
+						   layout.object_size,
+						   layout.pool_id);
+		} else {
+			s64 old_pool = ci->i_layout.pool_id;
+			struct ceph_string *old_ns;
 
-		if (ci->i_layout.pool_id != old_pool ||
-		    extra_info->pool_ns != old_ns)
-			clear_bit(CEPH_I_POOL_PERM_BIT, &ci->i_ceph_flags);
+			ci->i_layout.stripe_unit = layout.stripe_unit;
+			ci->i_layout.stripe_count = layout.stripe_count;
+			ci->i_layout.object_size = layout.object_size;
+			ci->i_layout.pool_id = layout.pool_id;
+			old_ns = rcu_dereference_protected(ci->i_layout.pool_ns,
+							   lockdep_is_held(&ci->i_ceph_lock));
+			rcu_assign_pointer(ci->i_layout.pool_ns,
+					   extra_info->pool_ns);
 
-		extra_info->pool_ns = old_ns;
+			if (ci->i_layout.pool_id != old_pool ||
+			    extra_info->pool_ns != old_ns)
+				clear_bit(CEPH_I_POOL_PERM_BIT,
+					  &ci->i_ceph_flags);
+
+			extra_info->pool_ns = old_ns;
+		}
 
 		/* size/truncate_seq? */
 		queue_trunc = ceph_fill_file_size(inode, extra_info->issued,
