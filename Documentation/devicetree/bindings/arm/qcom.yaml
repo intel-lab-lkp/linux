@@ -989,6 +989,7 @@ properties:
           - enum:
               - lenovo,tbx605f
               - motorola,ali
+              - samsung,a20s
           - const: qcom,sdm450
 
       - items:
