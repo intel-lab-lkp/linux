@@ -4726,16 +4726,24 @@ megasas_get_pd_list(struct megasas_instance *instance)
 				MEGASAS_MAX_PD * sizeof(struct megasas_pd_list));
 
 		for (pd_index = 0; pd_index < le32_to_cpu(ci->count); pd_index++) {
-			instance->local_pd_list[le16_to_cpu(pd_addr->deviceId)].tid	=
-					le16_to_cpu(pd_addr->deviceId);
-			instance->local_pd_list[le16_to_cpu(pd_addr->deviceId)].driveType	=
+			u16 dev_id = le16_to_cpu(pd_addr->deviceId);
+
+			if (dev_id >= MEGASAS_MAX_PD) {
+				dev_warn_ratelimited(&instance->pdev->dev,
+						     "Skipping PD entry %d with out of range deviceId 0x%x\n",
+						     pd_index, dev_id);
+				pd_addr++;
+				continue;
+			}
+			instance->local_pd_list[dev_id].tid	= dev_id;
+			instance->local_pd_list[dev_id].driveType	=
 					pd_addr->scsiDevType;
-			instance->local_pd_list[le16_to_cpu(pd_addr->deviceId)].driveState	=
+			instance->local_pd_list[dev_id].driveState	=
 					MR_PD_STATE_SYSTEM;
 			if (megasas_dbg_lvl & LD_PD_DEBUG)
 				dev_info(&instance->pdev->dev,
 					 "PD%d: targetID: 0x%03x deviceType:0x%x\n",
-					 pd_index, le16_to_cpu(pd_addr->deviceId),
+					 pd_index, dev_id,
 					 pd_addr->scsiDevType);
 			pd_addr++;
 		}
@@ -5067,6 +5075,12 @@ megasas_host_device_list_query(struct megasas_instance *instance,
 		for (i = 0; i < count; i++) {
 			target_id = le16_to_cpu(ci->host_device_list[i].target_id);
 			if (ci->host_device_list[i].flags.u.bits.is_sys_pd) {
+				if (target_id >= MEGASAS_MAX_PD) {
+					dev_warn_ratelimited(&instance->pdev->dev,
+							     "Skipping PD entry %d with out of range targetID 0x%x\n",
+							     i, target_id);
+					continue;
+				}
 				instance->local_pd_list[target_id].tid = target_id;
 				instance->local_pd_list[target_id].driveType =
 						ci->host_device_list[i].scsi_type;
@@ -5077,6 +5091,12 @@ megasas_host_device_list_query(struct megasas_instance *instance,
 						 "Device %d: PD targetID: 0x%03x deviceType:0x%x\n",
 						 i, target_id, ci->host_device_list[i].scsi_type);
 			} else {
+				if (target_id >= MEGASAS_MAX_LD_IDS) {
+					dev_warn_ratelimited(&instance->pdev->dev,
+							     "Skipping LD entry %d with out of range targetID 0x%x\n",
+							     i, target_id);
+					continue;
+				}
 				instance->ld_ids[target_id] = target_id;
 				if (megasas_dbg_lvl & LD_PD_DEBUG)
 					dev_info(&instance->pdev->dev,
