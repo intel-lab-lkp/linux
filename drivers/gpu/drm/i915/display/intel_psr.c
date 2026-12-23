@@ -3495,6 +3495,10 @@ void intel_psr_wait_for_idle_locked(const struct intel_crtc_state *new_crtc_stat
 	if (!new_crtc_state->has_psr)
 		return;
 
+	/* The joined pipes drive one transcoder, so wait once from the primary. */
+	if (intel_crtc_is_joiner_secondary(new_crtc_state))
+		return;
+
 	for_each_intel_encoder_mask_with_psr(display->drm, encoder,
 					     psr_encoder_mask(new_crtc_state)) {
 		struct intel_dp *intel_dp = enc_to_intel_dp(encoder);
@@ -3522,6 +3526,10 @@ void intel_psr_wait_for_idle_dsb(struct intel_dsb *dsb,
 				 const struct intel_crtc_state *new_crtc_state)
 {
 	if (!new_crtc_state->has_psr || new_crtc_state->has_panel_replay)
+		return;
+
+	/* The joined pipes drive one transcoder, so wait once from the primary. */
+	if (intel_crtc_is_joiner_secondary(new_crtc_state))
 		return;
 
 	if (new_crtc_state->has_sel_update)
