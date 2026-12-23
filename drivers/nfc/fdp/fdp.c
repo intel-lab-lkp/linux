@@ -619,6 +619,7 @@ static int fdp_nci_core_get_config_rsp_packet(struct nci_dev *ndev,
 	struct fdp_nci_info *info = nci_get_drvdata(ndev);
 	struct device *dev = &info->phy->i2c_dev->dev;
 	const struct nci_core_get_config_rsp *rsp = (void *) skb->data;
+	const u8 *end = skb_tail_pointer(skb);
 	unsigned int i;
 	const u8 *p;
 
@@ -626,20 +627,29 @@ static int fdp_nci_core_get_config_rsp_packet(struct nci_dev *ndev,
 
 		p = rsp->data;
 		for (i = 0; i < 4; i++) {
+			/* id, length and at least one value byte */
+			if (end - p < 3)
+				break;
 
 			switch (*p++) {
 			case NCI_PARAM_ID_FW_RAM_VERSION:
 				p++;
+				if (end - p < 4)
+					goto out;
 				info->ram_version = le32_to_cpup((__le32 *) p);
 				p += 4;
 				break;
 			case NCI_PARAM_ID_FW_OTP_VERSION:
 				p++;
+				if (end - p < 4)
+					goto out;
 				info->otp_version = le32_to_cpup((__le32 *) p);
 				p += 4;
 				break;
 			case NCI_PARAM_ID_OTP_LIMITED_VERSION:
 				p++;
+				if (end - p < 4)
+					goto out;
 				info->otp_version = le32_to_cpup((__le32 *) p);
 				p += 4;
 				break;
@@ -650,6 +660,7 @@ static int fdp_nci_core_get_config_rsp_packet(struct nci_dev *ndev,
 		}
 	}
 
+out:
 	dev_dbg(dev, "OTP version %d\n", info->otp_version);
 	dev_dbg(dev, "RAM version %d\n", info->ram_version);
 	dev_dbg(dev, "key index %d\n", info->key_index);
