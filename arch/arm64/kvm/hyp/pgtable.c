@@ -788,6 +788,8 @@ static int pvm_s1_set_prot_attr(enum kvm_pgtable_prot prot,
 	attr |= FIELD_PREP(KVM_PTE_LEAF_ATTR_LO_S1_AP, ap);
 	attr |= FIELD_PREP(KVM_PTE_LEAF_ATTR_LO_S1_SH,
 			   KVM_PTE_LEAF_ATTR_LO_S1_SH_IS);
+	/* Private hardware tags isolate guest translations from host and peers. */
+	attr |= KVM_PTE_LEAF_ATTR_LO_S1_NG;
 	/*
 	 * A leaf executable by either guest privilege stays executable
 	 * at EL0: the virtual EL1 consumes the UXN bit too.

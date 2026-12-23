@@ -33,8 +33,8 @@ uses its ordinary hardware backend instead. The virtual address
 reservation described in Documentation/arch/arm64/memory.rst applies
 even when the boot parameter is absent.
 
-The host needs FEAT_E0PD and hierarchical permissions for TTBR1.
-PVM does not support hosts with FEAT_S1PIE or FEAT_S1POE.
+The host needs 16-bit ASIDs, FEAT_E0PD and hierarchical permissions
+for TTBR1. PVM does not support hosts with FEAT_S1PIE or FEAT_S1POE.
 Hardware stage-2 translation is not required.
 
 Use a little-endian AArch64 Linux guest with 4 KiB pages, a 39-bit

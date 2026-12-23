@@ -52,7 +52,7 @@ config KVM_PVM
 	  This reserves the highest 512 GiB of kernel virtual address space
 	  for guest kernel mappings and moves vmemmap, PCI I/O and fixmap
 	  below that window. Enable the mode with kvm-arm.mode=pvm. Hosts
-	  also need FEAT_E0PD.
+	  also need 16-bit ASIDs and FEAT_E0PD.
 
 	  PVM does not provide complete privilege isolation between the
 	  userspace and kernel of one guest. Say N if unsure.

@@ -8,10 +8,25 @@
 
 #include <asm/insn.h>
 #include <asm/kvm_emulate.h>
+#include <asm/kvm_mmu.h>
+#include <asm/kvm_pvm.h>
+#include <asm/tlbflush.h>
 #include <asm/virt.h>
 
 #include "mmu.h"
 #include "tlbi.h"
+
+static u64 pvm_tlbi_operand(u64 addr, u16 asid)
+{
+	return ((addr >> 12) & GENMASK_ULL(43, 0)) | ((u64)asid << 48);
+}
+
+void kvm_pvm_flush_tlb_asid(u16 asid)
+{
+	dsb(ishst);
+	__tlbi(aside1is, pvm_tlbi_operand(0, asid));
+	__tlbi_sync_s1ish_kernel();
+}
 
 int kvm_pvm_emulate_tlbi(struct kvm_vcpu *vcpu, u32 insn)
 {

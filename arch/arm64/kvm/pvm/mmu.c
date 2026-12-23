@@ -6,6 +6,7 @@
 
 #include <linux/kvm_host.h>
 #include <linux/kobject.h>
+#include <linux/bitmap.h>
 #include <linux/mm.h>
 #include <linux/memory_hotplug.h>
 #include <linux/module.h>
@@ -18,6 +19,45 @@
 #include <asm/pgtable.h>
 
 #include "mmu.h"
+#include "tlbi.h"
+
+#define PVM_SHADOW_ASID_FIRST 0x8000U
+#define PVM_SHADOW_ASID_NR 0x8000U
+static DEFINE_SPINLOCK(pvm_asid_lock);
+static DECLARE_BITMAP(pvm_asid_map, PVM_SHADOW_ASID_NR);
+static unsigned int pvm_asid_next;
+
+static u16 pvm_asid_alloc(void)
+{
+	unsigned long index, flags;
+
+	spin_lock_irqsave(&pvm_asid_lock, flags);
+	index = find_next_zero_bit(pvm_asid_map, PVM_SHADOW_ASID_NR,
+				   pvm_asid_next);
+	if (index == PVM_SHADOW_ASID_NR)
+		index = find_first_zero_bit(pvm_asid_map, PVM_SHADOW_ASID_NR);
+	if (index < PVM_SHADOW_ASID_NR) {
+		__set_bit(index, pvm_asid_map);
+		pvm_asid_next = (index + 1) % PVM_SHADOW_ASID_NR;
+	}
+	spin_unlock_irqrestore(&pvm_asid_lock, flags);
+	return index < PVM_SHADOW_ASID_NR ? PVM_SHADOW_ASID_FIRST + index : 0;
+}
+
+static void pvm_asid_free(u16 asid)
+{
+	unsigned long flags;
+
+	if (!asid)
+		return;
+	if (WARN_ON_ONCE(asid < PVM_SHADOW_ASID_FIRST))
+		return;
+	/* Complete invalidation before another owner can obtain this tag. */
+	kvm_pvm_flush_tlb_asid(asid);
+	spin_lock_irqsave(&pvm_asid_lock, flags);
+	__clear_bit(asid - PVM_SHADOW_ASID_FIRST, pvm_asid_map);
+	spin_unlock_irqrestore(&pvm_asid_lock, flags);
+}
 
 /*
  * Context replacement acquires the new kernel pin before releasing the
@@ -134,6 +174,7 @@ static int pvm_copy_host_pgd(pgd_t *pgd)
 
 int kvm_pvm_init_mmu(struct kvm *kvm)
 {
+	struct kvm_arch *arch = &kvm->arch;
 	struct page *page;
 	pgd_t *pgd;
 	int ret;
@@ -155,9 +196,16 @@ int kvm_pvm_init_mmu(struct kvm *kvm)
 		__free_page(page);
 		return ret;
 	}
-	kvm->arch.kern_pgd_phys = page_to_phys(page);
-	kvm->arch.kern_pgd_page = page;
-	kvm->arch.mmus_per_vcpu = READ_ONCE(pvm_mmus_per_vcpu);
+	arch->kern_pgd_phys = page_to_phys(page);
+	arch->kern_pgd_page = page;
+	arch->mmus_per_vcpu = READ_ONCE(pvm_mmus_per_vcpu);
+	arch->identity_shadow_asid = pvm_asid_alloc();
+	if (!arch->identity_shadow_asid) {
+		__free_page(page);
+		arch->kern_pgd_page = NULL;
+		arch->kern_pgd_phys = 0;
+		return -ENOSPC;
+	}
 	return 0;
 }
 
@@ -189,6 +237,7 @@ static void pvm_free_mmu(struct kvm_pvm_mmu *mmu)
 	if (!mmu)
 		return;
 	WARN_ON_ONCE(mmu->active);
+	pvm_asid_free(mmu->shadow_asid);
 	if (mmu->kern_pgd_page)
 		__free_page(mmu->kern_pgd_page);
 	kvm_free_stage2_pgd(&mmu->mmu);
@@ -207,6 +256,13 @@ static struct kvm_pvm_mmu *pvm_alloc_mmu(struct kvm *kvm, bool kernel)
 	if (ret) {
 		kfree(mmu);
 		return ERR_PTR(ret);
+	}
+	if (!kernel) {
+		mmu->shadow_asid = pvm_asid_alloc();
+		if (!mmu->shadow_asid) {
+			pvm_free_mmu(mmu);
+			return ERR_PTR(-ENOSPC);
+		}
 	}
 	if (kernel) {
 		mmu->kern_pgd_page = alloc_page(GFP_KERNEL_ACCOUNT | __GFP_ZERO);
@@ -309,6 +365,9 @@ void kvm_pvm_destroy_mmu(struct kvm *kvm)
 	struct kvm_arch *arch = &kvm->arch;
 	size_t i;
 
+	write_lock(&kvm->mmu_lock);
+	kvm_pvm_unmap_all(kvm, false);
+	write_unlock(&kvm->mmu_lock);
 	for (i = 0; i < arch->suser_mmus_size; i++)
 		pvm_free_mmu(arch->suser_mmus[i]);
 	for (i = 0; i < arch->skern_mmus_size; i++)
@@ -322,6 +381,9 @@ void kvm_pvm_destroy_mmu(struct kvm *kvm)
 	arch->skern_mmus_size = 0;
 	arch->suser_mmus_next = 0;
 	arch->skern_mmus_next = 0;
+
+	pvm_asid_free(arch->identity_shadow_asid);
+	arch->identity_shadow_asid = 0;
 	if (arch->kern_pgd_page) {
 		__free_page(arch->kern_pgd_page);
 		arch->kern_pgd_phys = 0;
@@ -367,14 +429,14 @@ static void pvm_unmap_mmu(struct kvm_pvm_mmu *mmu, bool may_block)
 static bool pvm_key_matches(struct kvm_pvm_mmu *mmu, bool kernel, u64 tcr,
 			    u64 sctlr, u64 mair, u64 ttbr0, u64 ttbr1, u16 asid)
 {
-	if (mmu->tcr != tcr || mmu->sctlr != sctlr || mmu->mair != mair)
+	if (mmu->tcr != tcr || mmu->sctlr != sctlr || mmu->mair != mair ||
+	    mmu->ttbr1 != ttbr1)
 		return false;
 
-	if (kernel)
-		return mmu->ttbr1 == ttbr1 &&
-		       (mmu->global_only || mmu->asid == asid);
+	if (kernel && mmu->global_only)
+		return true;
 
-	return mmu->ttbr0 == ttbr0 && mmu->asid == asid;
+	return mmu->asid == asid && (kernel || mmu->ttbr0 == ttbr0);
 }
 
 enum pvm_mmu_request {

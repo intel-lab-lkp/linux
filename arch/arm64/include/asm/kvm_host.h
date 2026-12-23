@@ -516,6 +516,7 @@ struct kvm_arch {
 
 	/* PVM state */
 	u64 pvm_timer_offset;
+	u16 identity_shadow_asid;
 	struct kvm_pvm_mmu **suser_mmus;
 	size_t suser_mmus_size;
 	size_t suser_mmus_next;
