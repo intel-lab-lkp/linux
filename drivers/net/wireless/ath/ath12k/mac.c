@@ -11288,13 +11288,26 @@ void ath12k_mac_op_configure_filter(struct ieee80211_hw *hw,
 {
 	struct ath12k_hw *ah = ath12k_hw_to_ah(hw);
 	struct ath12k *ar;
+	int i, ret;
 
 	lockdep_assert_wiphy(hw->wiphy);
 
-	ar = ath12k_ah_to_ar(ah, 0);
-
 	*total_flags &= SUPPORTED_FILTERS;
-	ar->filter_flags = *total_flags;
+
+	for_each_ar(ah, ar, i) {
+		if (ar->filter_flags == *total_flags)
+			continue;
+
+		WRITE_ONCE(ar->filter_flags, *total_flags);
+
+		if (!ar->monitor_started)
+			continue;
+
+		ret = ath12k_dp_tx_htt_monitor_mode_ring_config(ar, false);
+		if (ret)
+			ath12k_warn(ar->ab, "failed to set monitor filter: %d\n",
+				    ret);
+	}
 }
 EXPORT_SYMBOL(ath12k_mac_op_configure_filter);
 
