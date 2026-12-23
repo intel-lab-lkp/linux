@@ -153,8 +153,8 @@ static struct virtqueue *rp_find_vq(struct virtio_device *vdev,
 		return ERR_PTR(-ENOMEM);
 
 	rvring = &rvdev->vring[id];
-	da = mem->da;
-	addr = mem->va;
+	da = rvring->da == FW_RSC_ADDR_ANY ? mem->da : rvring->da;
+	addr = mem->va + (da - mem->da);
 	num = rvring->num;
 
 	/*

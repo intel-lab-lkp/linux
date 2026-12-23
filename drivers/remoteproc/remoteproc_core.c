@@ -397,6 +397,7 @@ rproc_parse_vring(struct rproc_vdev *rvdev, struct fw_rsc_vdev *rsc, int i)
 		return -EINVAL;
 	}
 
+	rvring->da = vring->da;
 	rvring->num = vring->num;
 	rvring->align = vring->align;
 	rvring->rvdev = rvdev;

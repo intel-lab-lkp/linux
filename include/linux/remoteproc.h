@@ -335,7 +335,7 @@ struct rproc_subdev {
  * struct rproc_vring - remoteproc vring state
  * @va:	virtual address
  * @num: vring size
- * @da: device address
+ * @da: device address requested by the firmware or FW_RSC_ADDR_ANY
  * @align: vring alignment
  * @notifyid: rproc-specific unique vring index
  * @rvdev: remote vdev
