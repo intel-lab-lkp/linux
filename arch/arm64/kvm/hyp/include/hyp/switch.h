@@ -23,6 +23,7 @@
 #include <asm/cpufeature.h>
 #include <asm/extable.h>
 #include <asm/kprobes.h>
+#include <asm/insn.h>
 #include <asm/kvm_asm.h>
 #include <asm/kvm_emulate.h>
 #include <asm/kvm_hyp.h>
@@ -1132,6 +1133,96 @@ static __always_inline int kvm_pvm_guest_insn_read(u32 *insnp)
 	return 0;
 }
 
+/*
+ * A PVM guest kernel runs at physical EL0, so the privileged system-register
+ * accesses it performs on every exception entry and exit trap as EC=UNKNOWN.
+ * They are plain reads and writes with no side effects, yet each one would
+ * otherwise exit to the host for a full system-register table walk.  Under a
+ * timer-tick workload these are the hottest trapped instructions, and the
+ * exits alone can keep a vCPU from making progress, to the point where the
+ * guest never reports a quiescent state and RCU stalls.  Emulate them in the
+ * hypervisor and resume the guest instead.
+ *
+ * Advance the PC here because fixup_guest_exit() resumes the guest
+ * without processing the pending PC increment from kvm_incr_pc().
+ */
+static bool kvm_pvm_try_fast_sysreg(struct kvm_vcpu *vcpu, u32 insn)
+{
+	bool is_read = aarch64_insn_is_mrs(insn);
+	enum vcpu_sysreg reg;
+	u32 sysreg, rt;
+
+	if (!is_read && !aarch64_insn_is_msr_reg(insn))
+		return false;
+
+	/* Decode the accessed system register from the instruction. */
+	sysreg = (u32)aarch64_insn_decode_immediate(AARCH64_INSN_IMM_16,
+						    insn) << 5;
+	rt = aarch64_insn_decode_register(AARCH64_INSN_REGTYPE_RT, insn);
+
+	switch (sysreg) {
+	case SYS_CurrentEL:
+		if (!is_read)
+			return false;
+		vcpu_set_reg(vcpu, rt, CurrentEL_EL1);
+		__kvm_skip_instr(vcpu);
+		return true;
+	case SYS_SP_EL0:
+		/* Backed by gp_regs.sp, which the guest exit path has saved. */
+		if (is_read)
+			vcpu_set_reg(vcpu, rt, *vcpu_sp(vcpu));
+		else
+			*vcpu_sp(vcpu) = vcpu_get_reg(vcpu, rt);
+		__kvm_skip_instr(vcpu);
+		return true;
+	case SYS_TPIDRRO_EL0:
+		/*
+		 * Backed by hardware, since guest userspace reads it directly
+		 * at EL0.  Those reads do not trap, so only a guest kernel
+		 * write lands here; leave any other access to the host path.
+		 */
+		if (is_read)
+			return false;
+		write_sysreg_s(vcpu_get_reg(vcpu, rt), SYS_TPIDRRO_EL0);
+		__kvm_skip_instr(vcpu);
+		return true;
+	case SYS_TPIDR_EL1:
+		reg = TPIDR_EL1;
+		break;
+	case SYS_ELR_EL1:
+		reg = ELR_EL1;
+		break;
+	case SYS_SPSR_EL1:
+		reg = SPSR_EL1;
+		break;
+	case SYS_ESR_EL1:
+		reg = ESR_EL1;
+		break;
+	case SYS_FAR_EL1:
+		reg = FAR_EL1;
+		break;
+	default:
+		return false;
+	}
+
+	/*
+	 * These only ever live in the context, as PVM does not restore the EL1
+	 * state to hardware for the guest.
+	 */
+	if (is_read) {
+		vcpu_set_reg(vcpu, rt, ctxt_sys_reg(&vcpu->arch.ctxt, reg));
+	} else {
+		u64 val = vcpu_get_reg(vcpu, rt);
+
+		if (reg == SPSR_EL1)
+			val = pvm_sanitize_pstate(val);
+		ctxt_sys_reg(&vcpu->arch.ctxt, reg) = val;
+	}
+
+	__kvm_skip_instr(vcpu);
+	return true;
+}
+
 static inline bool kvm_hyp_handle_unknown(struct kvm_vcpu *vcpu,
 					  u64 *exit_code)
 {
@@ -1152,6 +1243,10 @@ static inline bool kvm_hyp_handle_unknown(struct kvm_vcpu *vcpu,
 	/* A failed read leaves EC=UNKNOWN. */
 	if (kvm_pvm_guest_insn_read(&insn))
 		return false;
+
+	/* Absorb the hot exception entry and exit system registers. */
+	if (kvm_pvm_try_fast_sysreg(vcpu, insn))
+		return true;
 
 	/* Hand the opcode to the host without reading guest memory again. */
 	vcpu->arch.trapped_insn = insn;
