@@ -128,13 +128,11 @@ int ath12k_wifi7_dp_tx(struct ath12k_pdev_dp *dp_pdev, struct ath12k_link_vif *a
 	u8 hal_ring_id;
 	int ret;
 	u8 ring_selector, ring_map = 0;
-	bool tcl_ring_retry;
 	bool msdu_ext_desc = false;
 	bool add_htt_metadata = false;
 	u32 iova_mask = dp->hw_params->iova_mask;
 	bool is_diff_encap = false;
 	bool is_null_frame = false;
-	bool eapol_encap_done = false;
 
 	if (test_bit(ATH12K_FLAG_CRASH_FLUSH, &ab->dev_flags))
 		return -ESHUTDOWN;
@@ -156,15 +154,6 @@ int ath12k_wifi7_dp_tx(struct ath12k_pdev_dp *dp_pdev, struct ath12k_link_vif *a
 	 * TODO: Add throttling logic when all rings are full
 	 */
 	ring_selector = dp->hw_params->hw_ops->get_ring_selector(skb);
-
-tcl_ring_sel:
-	tcl_ring_retry = false;
-	ti.ring_id = ring_selector % dp->hw_params->max_tx_ring;
-
-	ring_map |= BIT(ti.ring_id);
-	ti.rbm_id = hal->tcl_to_wbm_rbm_map[ti.ring_id].rbm_id;
-
-	tx_ring = &dp->tx_ring[ti.ring_id];
 
 	tx_desc = ath12k_dp_tx_assign_buffer(dp, pool_id);
 	if (!tx_desc) {
@@ -263,20 +252,11 @@ tcl_ring_sel:
 
 			if (skb->protocol == cpu_to_be16(ETH_P_PAE) &&
 			    (skb_cb->flags & ATH12K_SKB_CIPHER_SET)) {
-				if (!eapol_encap_done) {
-					ret = ath12k_wifi7_dp_tx_encap_eapol(skb, &ti,
-									     skb_cb);
-					if (ret)
-						goto fail_remove_tx_buf;
-					hdr = (void *)skb->data;
-					eapol_encap_done = true;
-				} else {
-					ti.flags0 |= u32_encode_bits(1,
-							HAL_TCL_DATA_CMD_INFO2_TO_FW);
-					ti.encap_type = HAL_TCL_ENCAP_TYPE_RAW;
-					ti.encrypt_type =
-						ath12k_dp_tx_get_encrypt_type(skb_cb->cipher);
-				}
+				ret = ath12k_wifi7_dp_tx_encap_eapol(skb, &ti,
+								     skb_cb);
+				if (ret)
+					goto fail_remove_tx_buf;
+				hdr = (void *)skb->data;
 			}
 			/* Firmware expects msdu ext descriptor for nwifi/raw packets
 			 * received in ETH mode. Without this, observed tx fail for
@@ -398,6 +378,14 @@ skip_htt_meta:
 		tx_desc->skb_ext_desc = skb_ext_desc;
 	}
 
+tcl_ring_sel:
+	ti.ring_id = ring_selector % dp->hw_params->max_tx_ring;
+
+	ring_map |= BIT(ti.ring_id);
+	ti.rbm_id = hal->tcl_to_wbm_rbm_map[ti.ring_id].rbm_id;
+
+	tx_ring = &dp->tx_ring[ti.ring_id];
+
 	hal_ring_id = tx_ring->tcl_data_ring.ring_id;
 	tcl_ring = &hal->srng_list[hal_ring_id];
 
@@ -422,8 +410,8 @@ skip_htt_meta:
 		 */
 		if (ring_map != (BIT(dp->hw_params->max_tx_ring) - 1) &&
 		    dp->hw_params->tcl_ring_retry) {
-			tcl_ring_retry = true;
 			ring_selector++;
+			goto tcl_ring_sel;
 		}
 
 		goto fail_unmap_dma_ext;
@@ -474,9 +462,6 @@ fail_remove_tx_buf:
 	spin_lock_bh(&arvif->link_stats_lock);
 	arvif->link_stats.tx_dropped++;
 	spin_unlock_bh(&arvif->link_stats_lock);
-
-	if (tcl_ring_retry)
-		goto tcl_ring_sel;
 
 	return ret;
 }
