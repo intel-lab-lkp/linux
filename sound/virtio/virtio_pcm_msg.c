@@ -133,22 +133,24 @@ int virtsnd_pcm_msg_alloc(struct virtio_pcm_substream *vss,
 			  unsigned int periods, unsigned int period_bytes)
 {
 	struct snd_pcm_runtime *runtime = vss->substream->runtime;
-	unsigned int i;
+	struct virtio_pcm_msg **msgs;
 
-	vss->msgs = kzalloc_objs(*vss->msgs, periods);
-	if (!vss->msgs)
+	msgs = kzalloc_objs(*msgs, periods);
+	if (!msgs)
 		return -ENOMEM;
 
-	vss->nmsgs = periods;
-
-	for (i = 0; i < periods; ++i) {
+	for (unsigned int i = 0; i < periods; ++i) {
 		u8 *data = runtime->dma_area + period_bytes * i;
 		int sg_num = virtsnd_pcm_sg_num(data, period_bytes);
 		struct virtio_pcm_msg *msg;
 
 		msg = kzalloc_flex(*msg, sgs, sg_num + 2);
-		if (!msg)
+		if (!msg) {
+			for (unsigned int j = 0; j < i; ++j)
+				kfree(msgs[j]);
+			kfree(msgs);
 			return -ENOMEM;
+		}
 
 		msg->substream = vss;
 		sg_init_one(&msg->sgs[PCM_MSG_SG_XFER], &msg->xfer,
@@ -158,7 +160,12 @@ int virtsnd_pcm_msg_alloc(struct virtio_pcm_substream *vss,
 		virtsnd_pcm_sg_from(&msg->sgs[PCM_MSG_SG_DATA], sg_num, data,
 				    period_bytes);
 
-		vss->msgs[i] = msg;
+		msgs[i] = msg;
+	}
+
+	scoped_guard(spinlock_irqsave, &vss->lock) {
+		vss->msgs = msgs;
+		vss->nmsgs = periods;
 	}
 
 	return 0;
@@ -172,14 +179,22 @@ int virtsnd_pcm_msg_alloc(struct virtio_pcm_substream *vss,
  */
 void virtsnd_pcm_msg_free(struct virtio_pcm_substream *vss)
 {
-	unsigned int i;
+	struct virtio_pcm_msg **msgs;
+	unsigned int nmsgs;
 
-	for (i = 0; vss->msgs && i < vss->nmsgs; ++i)
-		kfree(vss->msgs[i]);
-	kfree(vss->msgs);
+	scoped_guard(spinlock_irqsave, &vss->lock) {
+		msgs = vss->msgs;
+		nmsgs = vss->nmsgs;
+		vss->msgs = NULL;
+		vss->nmsgs = 0;
+		memset(&vss->pcm_indirect, 0, sizeof(vss->pcm_indirect));
+	}
 
-	vss->msgs = NULL;
-	vss->nmsgs = 0;
+	if (msgs) {
+		for (unsigned int i = 0; i < nmsgs; ++i)
+			kfree(msgs[i]);
+		kfree(msgs);
+	}
 }
 
 /**
@@ -190,13 +205,13 @@ void virtsnd_pcm_msg_free(struct virtio_pcm_substream *vss)
  * substream was stopped are never sent to the device, so their length must be
  * cleared before the substream is started again.
  *
- * Context: Any context. Takes and releases the VirtIO substream spinlock.
+ * Context: Any context. Caller must hold the VirtIO substream spinlock.
  */
 void virtsnd_pcm_msg_reset(struct virtio_pcm_substream *vss)
 {
 	unsigned int i;
 
-	guard(spinlock_irqsave)(&vss->lock);
+	lockdep_assert_held(&vss->lock);
 	for (i = 0; vss->msgs && i < vss->nmsgs; ++i)
 		vss->msgs[i]->length = 0;
 }

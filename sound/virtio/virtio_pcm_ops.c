@@ -298,13 +298,15 @@ static int virtsnd_pcm_prepare(struct snd_pcm_substream *substream)
 
 	vss->xfer_xrun = false;
 	vss->suspended = false;
-	vss->msg_count = 0;
-	virtsnd_pcm_msg_reset(vss);
+	scoped_guard(spinlock_irqsave, &vss->lock) {
+		vss->msg_count = 0;
+		virtsnd_pcm_msg_reset(vss);
 
-	memset(&vss->pcm_indirect, 0, sizeof(vss->pcm_indirect));
-	vss->pcm_indirect.sw_buffer_size =
-		vss->pcm_indirect.hw_buffer_size =
-		snd_pcm_lib_buffer_bytes(substream);
+		memset(&vss->pcm_indirect, 0, sizeof(vss->pcm_indirect));
+		vss->pcm_indirect.sw_buffer_size =
+			vss->pcm_indirect.hw_buffer_size =
+			snd_pcm_lib_buffer_bytes(substream);
+	}
 
 	msg = virtsnd_pcm_ctl_msg_alloc(vss, VIRTIO_SND_R_PCM_PREPARE,
 					GFP_KERNEL);
@@ -500,6 +502,13 @@ static int virtsnd_pcm_pb_ack(struct snd_pcm_substream *substream)
 	guard(spinlock_irqsave)(&queue->lock);
 	guard(spinlock)(&vss->lock);
 
+	if (!vss->msgs ||
+	    (substream->runtime->state != SNDRV_PCM_STATE_PREPARED &&
+	     substream->runtime->state != SNDRV_PCM_STATE_RUNNING &&
+	     substream->runtime->state != SNDRV_PCM_STATE_PAUSED &&
+	     substream->runtime->state != SNDRV_PCM_STATE_DRAINING))
+		return 0;
+
 	return snd_pcm_indirect_playback_transfer(substream, &vss->pcm_indirect,
 						  virtsnd_pcm_trans_copy);
 }
@@ -511,6 +520,12 @@ static int virtsnd_pcm_cp_ack(struct snd_pcm_substream *substream)
 
 	guard(spinlock_irqsave)(&queue->lock);
 	guard(spinlock)(&vss->lock);
+
+	if (!vss->msgs ||
+	    (substream->runtime->state != SNDRV_PCM_STATE_PREPARED &&
+	     substream->runtime->state != SNDRV_PCM_STATE_RUNNING &&
+	     substream->runtime->state != SNDRV_PCM_STATE_PAUSED))
+		return 0;
 
 	return snd_pcm_indirect_capture_transfer(substream, &vss->pcm_indirect,
 						 virtsnd_pcm_trans_copy);
