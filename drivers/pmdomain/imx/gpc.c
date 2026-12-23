@@ -417,6 +417,11 @@ clk_err:
 	return ret;
 }
 
+static void imx_gpc_unregister_domain(void *pd_pdev)
+{
+	platform_device_unregister(pd_pdev);
+}
+
 static int imx_gpc_probe(struct platform_device *pdev)
 {
 	const struct imx_gpc_dt_data *of_id_data = device_get_match_data(&pdev->dev);
@@ -512,6 +517,12 @@ static int imx_gpc_probe(struct platform_device *pdev)
 				platform_device_put(pd_pdev);
 				return ret;
 			}
+
+			ret = devm_add_action_or_reset(&pdev->dev,
+						       imx_gpc_unregister_domain,
+						       pd_pdev);
+			if (ret)
+				return ret;
 		}
 	}
 
