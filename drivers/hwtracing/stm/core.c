@@ -14,6 +14,7 @@
 #include <linux/device.h>
 #include <linux/compat.h>
 #include <linux/kdev_t.h>
+#include <linux/rcupdate.h>
 #include <linux/srcu.h>
 #include <linux/slab.h>
 #include <linux/stm.h>
@@ -278,10 +279,13 @@ stm_find_master_chan(struct stm_device *stm, unsigned int width,
 	return -ENOSPC;
 }
 
+static bool stm_get_protocol(const struct stm_protocol_driver *pdrv);
+
 static int stm_output_assign(struct stm_device *stm, unsigned int width,
 			     struct stp_policy_node *policy_node,
 			     struct stm_output *output)
 {
+	const struct stm_protocol_driver *pdrv;
 	unsigned int midx, cidx, mend, cend;
 	int ret = -EINVAL;
 
@@ -298,6 +302,19 @@ static int stm_output_assign(struct stm_device *stm, unsigned int width,
 	 */
 	stp_policy_node_get_ranges(policy_node, &midx, &mend, &cidx, &cend);
 
+	mutex_lock(&stm->policy_mutex);
+	if (!stp_policy_node_belongs_to(policy_node, stm)) {
+		ret = -ENODEV;
+		goto unlock_policy;
+	}
+
+	pdrv = rcu_dereference_protected(stm->pdrv,
+					 lockdep_is_held(&stm->policy_mutex));
+	if (!pdrv || !stm_get_protocol(pdrv)) {
+		ret = -ENODEV;
+		goto unlock_policy;
+	}
+
 	spin_lock(&stm->mc_lock);
 	spin_lock(&output->lock);
 	/* output is already assigned -- shouldn't happen */
@@ -311,42 +328,61 @@ static int stm_output_assign(struct stm_device *stm, unsigned int width,
 	output->master = midx;
 	output->channel = cidx;
 	output->nr_chans = width;
-	if (stm->pdrv->output_open) {
+	if (pdrv->output_open) {
 		void *priv = stp_policy_node_priv(policy_node);
 
-		if (WARN_ON_ONCE(!priv))
+		if (WARN_ON_ONCE(!priv)) {
+			ret = -EINVAL;
 			goto unlock;
+		}
 
 		/* configfs subsys mutex is held by the caller */
-		ret = stm->pdrv->output_open(priv, output);
+		ret = pdrv->output_open(priv, output);
 		if (ret)
 			goto unlock;
 	}
 
+	WRITE_ONCE(output->pdrv, pdrv);
 	stm_output_claim(stm, output);
 	dev_dbg(&stm->dev, "assigned %u:%u (+%u)\n", midx, cidx, width);
 
 	ret = 0;
 unlock:
-	if (ret)
+	if (ret) {
 		output->nr_chans = 0;
+		WRITE_ONCE(output->pdrv, NULL);
+		output->pdrv_private = NULL;
+	}
 
 	spin_unlock(&output->lock);
 	spin_unlock(&stm->mc_lock);
+
+	if (ret)
+		stm_put_protocol(pdrv);
+unlock_policy:
+	mutex_unlock(&stm->policy_mutex);
 
 	return ret;
 }
 
 static void stm_output_free(struct stm_device *stm, struct stm_output *output)
 {
+	const struct stm_protocol_driver *pdrv;
+
 	spin_lock(&stm->mc_lock);
 	spin_lock(&output->lock);
 	if (output->nr_chans)
 		stm_output_disclaim(stm, output);
-	if (stm->pdrv && stm->pdrv->output_close)
-		stm->pdrv->output_close(output);
+	pdrv = output->pdrv;
+	WRITE_ONCE(output->pdrv, NULL);
+	if (pdrv && pdrv->output_close)
+		pdrv->output_close(output);
+	output->pdrv_private = NULL;
 	spin_unlock(&output->lock);
 	spin_unlock(&stm->mc_lock);
+
+	if (pdrv)
+		stm_put_protocol(pdrv);
 }
 
 static void stm_output_init(struct stm_output *output)
@@ -498,6 +534,7 @@ static int stm_char_open(struct inode *inode, struct file *file)
 		goto err_put_device;
 
 	err = -ENODEV;
+	mutex_init(&stmf->mutex);
 	stm_output_init(&stmf->output);
 	stmf->stm = to_stm_device(dev);
 
@@ -602,15 +639,16 @@ static ssize_t notrace
 stm_write(struct stm_device *stm, struct stm_output *output,
 	  unsigned int chan, const char *buf, size_t count, struct stm_source_data *source)
 {
-	int err;
+	const struct stm_protocol_driver *pdrv;
+	ssize_t err;
 
-	/* stm->pdrv is serialized against policy_mutex */
-	if (!stm->pdrv)
-		return -ENODEV;
-
-	err = stm->pdrv->write(stm->data, output, chan, buf, count, source);
-	if (err < 0)
-		return err;
+	rcu_read_lock();
+	pdrv = rcu_dereference(stm->pdrv);
+	if (!pdrv || pdrv != READ_ONCE(output->pdrv))
+		err = -ENODEV;
+	else
+		err = pdrv->write(stm->data, output, chan, buf, count, source);
+	rcu_read_unlock();
 
 	return err;
 }
@@ -621,10 +659,22 @@ static ssize_t stm_char_write(struct file *file, const char __user *buf,
 	struct stm_file *stmf = file->private_data;
 	struct stm_device *stm = stmf->stm;
 	char *kbuf;
+	ssize_t ret;
 	int err;
 
 	if (count + 1 > PAGE_SIZE)
 		count = PAGE_SIZE - 1;
+
+	kbuf = kmalloc(count + 1, GFP_KERNEL);
+	if (!kbuf)
+		return -ENOMEM;
+
+	if (copy_from_user(kbuf, buf, count)) {
+		kfree(kbuf);
+		return -EFAULT;
+	}
+
+	mutex_lock(&stmf->mutex);
 
 	/*
 	 * If no m/c have been assigned to this writer up to this
@@ -637,33 +687,24 @@ static ssize_t stm_char_write(struct file *file, const char __user *buf,
 		get_task_comm(comm, current);
 
 		err = stm_assign_first_policy(stmf->stm, &stmf->output, ids, 1);
-		/*
-		 * EBUSY means that somebody else just assigned this
-		 * output, which is just fine for write()
-		 */
-		if (err)
-			return err;
-	}
-
-	kbuf = kmalloc(count + 1, GFP_KERNEL);
-	if (!kbuf)
-		return -ENOMEM;
-
-	err = copy_from_user(kbuf, buf, count);
-	if (err) {
-		kfree(kbuf);
-		return -EFAULT;
+		if (err) {
+			ret = err;
+			goto unlock;
+		}
 	}
 
 	pm_runtime_get_sync(&stm->dev);
 
-	count = stm_write(stm, &stmf->output, 0, kbuf, count, NULL);
+	ret = stm_write(stm, &stmf->output, 0, kbuf, count, NULL);
 
 	pm_runtime_mark_last_busy(&stm->dev);
 	pm_runtime_put_autosuspend(&stm->dev);
+
+unlock:
+	mutex_unlock(&stmf->mutex);
 	kfree(kbuf);
 
-	return count;
+	return ret;
 }
 
 static int stm_mmap_mapped(unsigned long start, unsigned long end, pgoff_t pgoff,
@@ -705,6 +746,7 @@ static int stm_char_mmap_prepare(struct vm_area_desc *desc)
 	struct stm_file *stmf = file->private_data;
 	struct stm_device *stm = stmf->stm;
 	unsigned long size, phys;
+	int ret = 0;
 
 	if (!stm->data->mmio_addr)
 		return -EOPNOTSUPP;
@@ -714,15 +756,25 @@ static int stm_char_mmap_prepare(struct vm_area_desc *desc)
 
 	size = vma_desc_size(desc);
 
-	if (stmf->output.nr_chans * stm->data->sw_mmiosz != size)
-		return -EINVAL;
+	mutex_lock(&stmf->mutex);
+	if (!stmf->output.nr_chans ||
+	    stmf->output.nr_chans * stm->data->sw_mmiosz != size) {
+		ret = -EINVAL;
+		goto unlock;
+	}
 
 	phys = stm->data->mmio_addr(stm->data, stmf->output.master,
 				    stmf->output.channel,
 				    stmf->output.nr_chans);
+	if (!phys) {
+		ret = -EINVAL;
+		goto unlock;
+	}
 
-	if (!phys)
-		return -EINVAL;
+unlock:
+	mutex_unlock(&stmf->mutex);
+	if (ret)
+		return ret;
 
 	desc->page_prot = pgprot_noncached(desc->page_prot);
 	vma_desc_set_flags(desc, VMA_IO_BIT, VMA_DONTEXPAND_BIT,
@@ -740,9 +792,6 @@ static int stm_char_policy_set_ioctl(struct stm_file *stmf, void __user *arg)
 	char *ids[] = { NULL, NULL };
 	int ret = -EINVAL, wlimit = 1;
 	u32 size;
-
-	if (stmf->output.nr_chans)
-		return -EBUSY;
 
 	if (copy_from_user(&size, arg, sizeof(size)))
 		return -EFAULT;
@@ -773,10 +822,17 @@ static int stm_char_policy_set_ioctl(struct stm_file *stmf, void __user *arg)
 		goto err_free;
 
 	ids[0] = id->id;
+
+	mutex_lock(&stmf->mutex);
+	if (stmf->output.nr_chans) {
+		ret = -EBUSY;
+		goto unlock;
+	}
+
 	ret = stm_assign_first_policy(stmf->stm, &stmf->output, ids,
 				      id->width);
 	if (ret)
-		goto err_free;
+		goto unlock;
 
 	if (stm->data->link)
 		ret = stm->data->link(stm->data, stmf->output.master,
@@ -785,6 +841,8 @@ static int stm_char_policy_set_ioctl(struct stm_file *stmf, void __user *arg)
 	if (ret)
 		stm_output_free(stmf->stm, &stmf->output);
 
+unlock:
+	mutex_unlock(&stmf->mutex);
 err_free:
 	kfree(id);
 
@@ -795,12 +853,15 @@ static int stm_char_policy_get_ioctl(struct stm_file *stmf, void __user *arg)
 {
 	struct stp_policy_id id = {
 		.size		= sizeof(id),
-		.master		= stmf->output.master,
-		.channel	= stmf->output.channel,
-		.width		= stmf->output.nr_chans,
 		.__reserved_0	= 0,
 		.__reserved_1	= 0,
 	};
+
+	mutex_lock(&stmf->mutex);
+	id.master = stmf->output.master;
+	id.channel = stmf->output.channel;
+	id.width = stmf->output.nr_chans;
+	mutex_unlock(&stmf->mutex);
 
 	return copy_to_user(arg, &id, id.size) ? -EFAULT : 0;
 }
@@ -828,12 +889,14 @@ stm_char_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		if (copy_from_user(&options, (u64 __user *)arg, sizeof(u64)))
 			return -EFAULT;
 
+		mutex_lock(&stmf->mutex);
 		if (stm_data->set_options)
 			err = stm_data->set_options(stm_data,
 						    stmf->output.master,
 						    stmf->output.channel,
 						    stmf->output.nr_chans,
 						    options);
+		mutex_unlock(&stmf->mutex);
 
 		break;
 	default:

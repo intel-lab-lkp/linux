@@ -38,7 +38,7 @@ struct stm_device {
 	spinlock_t		link_lock;
 	struct list_head	link_list;
 	/* framing protocol in use */
-	const struct stm_protocol_driver	*pdrv;
+	const struct stm_protocol_driver __rcu	*pdrv;
 	const struct config_item_type		*pdrv_node_type;
 	/* master allocation */
 	spinlock_t		mc_lock;
@@ -50,6 +50,8 @@ struct stm_device {
 
 struct stp_policy_node *
 stp_policy_node_lookup(struct stm_device *stm, char *s);
+bool stp_policy_node_belongs_to(struct stp_policy_node *policy_node,
+				struct stm_device *stm);
 void stp_policy_node_put(struct stp_policy_node *policy_node);
 void stp_policy_unbind(struct stp_policy *policy);
 
@@ -65,11 +67,14 @@ struct stm_output {
 	unsigned int		master;
 	unsigned int		channel;
 	unsigned int		nr_chans;
+	const struct stm_protocol_driver	*pdrv;
 	void			*pdrv_private;
 };
 
 struct stm_file {
 	struct stm_device	*stm;
+	/* serializes access to output */
+	struct mutex		mutex;
 	struct stm_output	output;
 };
 

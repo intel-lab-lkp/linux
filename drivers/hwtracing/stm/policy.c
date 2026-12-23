@@ -13,6 +13,7 @@
 #include <linux/module.h>
 #include <linux/device.h>
 #include <linux/configfs.h>
+#include <linux/rcupdate.h>
 #include <linux/slab.h>
 #include <linux/stm.h>
 #include "stm.h"
@@ -226,6 +227,7 @@ stp_policy_node_make(struct config_group *group, const char *name)
 	struct stp_policy_node *policy_node, *parent_node;
 	const struct stm_protocol_driver *pdrv;
 	struct stp_policy *policy;
+	struct stm_device *stm;
 
 	if (group->cg_item.ci_type == &stp_policy_type) {
 		policy = container_of(group, struct stp_policy, group);
@@ -235,31 +237,48 @@ stp_policy_node_make(struct config_group *group, const char *name)
 		policy = parent_node->policy;
 	}
 
-	if (!policy->stm)
+	stm = READ_ONCE(policy->stm);
+	if (!stm)
 		return ERR_PTR(-ENODEV);
 
-	pdrv = policy->stm->pdrv;
+	mutex_lock(&stm->policy_mutex);
+	if (policy->stm != stm) {
+		mutex_unlock(&stm->policy_mutex);
+		return ERR_PTR(-ENODEV);
+	}
+
+	pdrv = rcu_dereference_protected(stm->pdrv,
+					 lockdep_is_held(&stm->policy_mutex));
+	if (!pdrv) {
+		mutex_unlock(&stm->policy_mutex);
+		return ERR_PTR(-ENODEV);
+	}
+
 	policy_node =
 		kzalloc(offsetof(struct stp_policy_node, priv[pdrv->priv_sz]),
 			GFP_KERNEL);
-	if (!policy_node)
+	if (!policy_node) {
+		mutex_unlock(&stm->policy_mutex);
 		return ERR_PTR(-ENOMEM);
+	}
 
 	if (pdrv->policy_node_init)
 		pdrv->policy_node_init((void *)policy_node->priv);
 
-	if (policy->stm->pdrv_node_type)
-		type = policy->stm->pdrv_node_type;
+	if (stm->pdrv_node_type)
+		type = stm->pdrv_node_type;
 
 	config_group_init_type_name(&policy_node->group, name, type);
 
 	policy_node->policy = policy;
 
 	/* default values for the attributes */
-	policy_node->first_master = policy->stm->data->sw_start;
-	policy_node->last_master = policy->stm->data->sw_end;
+	policy_node->first_master = stm->data->sw_start;
+	policy_node->last_master = stm->data->sw_end;
 	policy_node->first_channel = 0;
-	policy_node->last_channel = policy->stm->data->sw_nchannels - 1;
+	policy_node->last_channel = stm->data->sw_nchannels - 1;
+
+	mutex_unlock(&stm->policy_mutex);
 
 	return &policy_node->group;
 }
@@ -305,12 +324,16 @@ static ssize_t stp_policy_protocol_show(struct config_item *item,
 					char *page)
 {
 	struct stp_policy *policy = to_stp_policy(item);
+	const struct stm_protocol_driver *pdrv = NULL;
+	struct stm_device *stm;
 	ssize_t count;
 
-	count = sprintf(page, "%s\n",
-			(policy && policy->stm) ?
-			policy->stm->pdrv->name :
-			"<none>");
+	rcu_read_lock();
+	stm = policy ? READ_ONCE(policy->stm) : NULL;
+	if (stm)
+		pdrv = rcu_dereference(stm->pdrv);
+	count = sprintf(page, "%s\n", pdrv ? pdrv->name : "<none>");
+	rcu_read_unlock();
 
 	return count;
 }
@@ -326,6 +349,7 @@ static struct configfs_attribute *stp_policy_attrs[] = {
 void stp_policy_unbind(struct stp_policy *policy)
 {
 	struct stm_device *stm = policy->stm;
+	const struct stm_protocol_driver *pdrv;
 
 	/*
 	 * stp_policy_release() will not call here if the policy is already
@@ -337,14 +361,21 @@ void stp_policy_unbind(struct stp_policy *policy)
 
 	lockdep_assert_held(&stm->policy_mutex);
 
+	pdrv = rcu_dereference_protected(stm->pdrv,
+					 lockdep_is_held(&stm->policy_mutex));
 	stm->policy = NULL;
-	policy->stm = NULL;
+	WRITE_ONCE(policy->stm, NULL);
 
 	/*
-	 * Drop the reference on the protocol driver and lose the link.
+	 * Clear stm->pdrv before dropping the protocol driver reference and
+	 * wait for in-flight RCU readers to finish.
 	 */
-	stm_put_protocol(stm->pdrv);
-	stm->pdrv = NULL;
+	RCU_INIT_POINTER(stm->pdrv, NULL);
+	stm->pdrv_node_type = NULL;
+	synchronize_rcu();
+
+	if (pdrv)
+		stm_put_protocol(pdrv);
 	stm_put_device(stm);
 }
 
@@ -446,9 +477,9 @@ stp_policy_make(struct config_group *group, const char *name)
 	config_group_init_type_name(&stm->policy->group, name,
 				    &stp_policy_type);
 
-	stm->pdrv = pdrv;
+	rcu_assign_pointer(stm->pdrv, pdrv);
 	stm->pdrv_node_type = pdrv_node_type;
-	stm->policy->stm = stm;
+	WRITE_ONCE(stm->policy->stm, stm);
 	ret = &stm->policy->group;
 
 unlock_policy:
@@ -547,6 +578,14 @@ stp_policy_node_lookup(struct stm_device *stm, char *s)
 		mutex_unlock(&stp_policy_subsys.su_mutex);
 
 	return policy_node;
+}
+
+bool stp_policy_node_belongs_to(struct stp_policy_node *policy_node,
+				struct stm_device *stm)
+{
+	lockdep_assert_held(&stm->policy_mutex);
+
+	return stm->policy && policy_node->policy == stm->policy;
 }
 
 void stp_policy_node_put(struct stp_policy_node *policy_node)
