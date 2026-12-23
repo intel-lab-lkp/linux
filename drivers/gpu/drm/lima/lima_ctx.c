@@ -45,7 +45,12 @@ static void lima_ctx_do_release(struct kref *ref)
 	struct lima_ctx *ctx = container_of(ref, struct lima_ctx, refcnt);
 	int i;
 
-	for (i = 0; i < lima_pipe_num; i++)
+	/*
+	 * Tear down PP before GP: killing the GP entity signals the fences
+	 * of jobs that never ran, and a PP job waiting for one of them would
+	 * then run without its tile lists.
+	 */
+	for (i = lima_pipe_num - 1; i >= 0; i--)
 		lima_sched_context_fini(ctx->dev->pipe + i, ctx->context + i);
 	kfree(ctx);
 }
