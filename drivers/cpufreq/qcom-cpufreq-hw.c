@@ -107,6 +107,8 @@ static int qcom_cpufreq_update_opp(struct device *cpu_dev,
 		return dev_pm_opp_add(cpu_dev, freq_hz, volt);
 
 	ret = dev_pm_opp_adjust_voltage(cpu_dev, freq_hz, volt, volt, volt);
+	if (ret == -ENODEV)
+		return ret;
 	if (ret) {
 		dev_err(cpu_dev, "Voltage update failed freq=%ld\n", freq_khz);
 		return ret;
@@ -274,12 +276,17 @@ static int qcom_cpufreq_hw_read_lut(struct device *cpu_dev,
 		}
 
 		if (freq != prev_freq && core_count != LUT_TURBO_IND) {
-			if (!qcom_cpufreq_update_opp(cpu_dev, freq, volt)) {
+			ret = qcom_cpufreq_update_opp(cpu_dev, freq, volt);
+			if (!ret) {
 				table[i].frequency = freq;
 				dev_dbg(cpu_dev, "index=%d freq=%d, core_count %d\n", i,
 				freq, core_count);
 			} else {
-				dev_warn(cpu_dev, "failed to update OPP for freq=%d\n", freq);
+				if (ret == -ENODEV)
+					dev_dbg(cpu_dev, "no OPP for freq=%d\n", freq);
+				else
+					dev_warn(cpu_dev, "failed to update OPP for freq=%d\n",
+						 freq);
 				table[i].frequency = CPUFREQ_ENTRY_INVALID;
 			}
 
