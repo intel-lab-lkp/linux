@@ -1125,7 +1125,7 @@ int ksmbd_vfs_zero_holes(struct ksmbd_file *fp)
 {
 	struct file *f = fp->filp;
 	const struct cred *saved_cred;
-	loff_t size, pos = 0;
+	loff_t size, pos = 0, saved_pos;
 	char *zero_buf;
 	int err;
 
@@ -1136,6 +1136,9 @@ int ksmbd_vfs_zero_holes(struct ksmbd_file *fp)
 	size = i_size_read(file_inode(f));
 	if (!size)
 		return 0;
+
+	/* f_pos is the CurrentByteOffset that clients query and set. */
+	saved_pos = f->f_pos;
 
 	/*
 	 * FALLOC_FL_ZERO_RANGE may leave unwritten extents, which SEEK_DATA
@@ -1190,6 +1193,7 @@ int ksmbd_vfs_zero_holes(struct ksmbd_file *fp)
 	err = file_write_and_wait(f);
 out:
 	revert_creds(saved_cred);
+	f->f_pos = saved_pos;
 	kvfree(zero_buf);
 	return err;
 }
