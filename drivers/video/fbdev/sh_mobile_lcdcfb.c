@@ -2300,9 +2300,12 @@ static void sh_mobile_lcdc_remove(struct platform_device *pdev)
 		clk_put(priv->dot_clk);
 	}
 
-	if (priv->base)
+	if (priv->base) {
+		struct resource *res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
 		iounmap(priv->base);
-
+		if (res)
+			release_mem_region(res->start, resource_size(res));
+	}
 	if (priv->irq)
 		free_irq(priv->irq, priv);
 	kfree(priv);
@@ -2586,7 +2589,11 @@ static int sh_mobile_lcdc_probe(struct platform_device *pdev)
 	/* for dual channel LCDC (MAIN + SUB) force shared format setting */
 	if (num_channels == 2)
 		priv->forced_fourcc = pdata->ch[0].fourcc;
-
+	if (!request_mem_region(res->start, resource_size(res), dev_name(&pdev->dev))) {
+		dev_err(&pdev->dev, "unable to request mem region\n");
+		error = -EBUSY;
+		goto err1;
+	}
 	priv->base = ioremap(res->start, resource_size(res));
 	if (!priv->base) {
 		error = -ENOMEM;
