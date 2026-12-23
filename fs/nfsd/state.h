@@ -122,6 +122,12 @@ struct nfsd4_callback_ops {
 	bool (*prepare)(struct nfsd4_callback *cb);
 	int (*done)(struct nfsd4_callback *cb, struct rpc_task *task);
 	void (*release)(struct nfsd4_callback *cb);
+	/*
+	 * Called when @cb cannot be sent because the client has no backchannel
+	 * or is in courtesy state. Return true to keep @cb, then requeue it
+	 * with nfsd4_queue_cb().
+	 */
+	bool (*undelivered)(struct nfsd4_callback *cb);
 	uint32_t opcode;
 };
 
@@ -867,8 +873,11 @@ struct nfs4_layout_stateid {
 	u32				ls_layout_type;
 	struct nfsd_file		*ls_file;
 	struct nfsd4_callback		ls_recall;
+	struct delayed_work		ls_recall_retry;
 	stateid_t			ls_recall_sid;
 	ktime_t				ls_recall_start;
+	/* The first time that the recall could not be sent */
+	ktime_t				ls_unsent_start;
 	/* The client has answered NFS4_OK to the recall */
 	bool				ls_recall_accepted;
 	bool				ls_recalled;
@@ -877,7 +886,7 @@ struct nfs4_layout_stateid {
 	struct delayed_work		ls_fence_work;
 	struct mutex			ls_fence_mutex; /* serializes fence shutdown */
 	unsigned int			ls_fence_delay;
-	/* Set once a lease break's fence worker is done */
+	/* Set once the fence worker is done */
 	bool				ls_fenced;
 	bool				ls_fence_inflight;
 	bool				ls_fence_stopped;
@@ -966,6 +975,7 @@ extern void nfsd41_cb_destroy_referring_call_list(struct nfsd4_callback *cb);
 extern void nfsd4_init_cb(struct nfsd4_callback *cb, struct nfs4_client *clp,
 		const struct nfsd4_callback_ops *ops, enum nfsd4_cb_op op);
 extern bool nfsd4_run_cb(struct nfsd4_callback *cb);
+extern bool nfsd4_queue_cb(struct nfsd4_callback *cb);
 
 static inline void nfsd4_try_run_cb(struct nfsd4_callback *cb)
 {
