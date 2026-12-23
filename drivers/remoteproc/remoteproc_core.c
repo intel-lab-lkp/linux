@@ -1775,15 +1775,9 @@ static int __rproc_detach(struct rproc *rproc)
 	return 0;
 }
 
-static int rproc_attach_recovery(struct rproc *rproc)
+/* Release the resources acquired at boot or attach time */
+static void rproc_release_resources(struct rproc *rproc)
 {
-	int ret;
-
-	ret = __rproc_detach(rproc);
-	if (ret)
-		return ret;
-
-	/* clean up all acquired resources */
 	rproc_resource_cleanup(rproc);
 
 	/* release HW resources if needed */
@@ -1795,6 +1789,17 @@ static int rproc_attach_recovery(struct rproc *rproc)
 	kfree(rproc->cached_table);
 	rproc->cached_table = NULL;
 	rproc->table_ptr = NULL;
+}
+
+static int rproc_attach_recovery(struct rproc *rproc)
+{
+	int ret;
+
+	ret = __rproc_detach(rproc);
+	if (ret)
+		return ret;
+
+	rproc_release_resources(rproc);
 
 	return rproc_attach(rproc);
 }
@@ -1816,7 +1821,7 @@ static int rproc_boot_recovery(struct rproc *rproc)
 	ret = request_firmware(&firmware_p, rproc->firmware, dev);
 	if (ret < 0) {
 		dev_err(dev, "request_firmware failed: %d\n", ret);
-		goto clean_up_resources;
+		goto release_resources;
 	}
 
 	/* boot the remote processor up again */
@@ -1825,22 +1830,13 @@ static int rproc_boot_recovery(struct rproc *rproc)
 	release_firmware(firmware_p);
 
 	if (ret < 0)
-		goto clean_up_resources;
+		goto release_resources;
 
 	return 0;
 
-clean_up_resources:
-	/*
-	 * The remote processor is already stopped, so clean up
-	 * all acquired resources.
-	 */
-	rproc_resource_cleanup(rproc);
-	/* release HW resources if needed */
-	rproc_unprepare_device(rproc);
-	rproc_disable_iommu(rproc);
-	kfree(rproc->cached_table);
-	rproc->cached_table = NULL;
-	rproc->table_ptr = NULL;
+release_resources:
+	/* rproc_stop() has already switched the remote processor off */
+	rproc_release_resources(rproc);
 	return ret;
 }
 
@@ -2048,18 +2044,7 @@ static int __rproc_shutdown(struct rproc *rproc, bool force)
 		goto out;
 	}
 
-	/* clean up all acquired resources */
-	rproc_resource_cleanup(rproc);
-
-	/* release HW resources if needed */
-	rproc_unprepare_device(rproc);
-
-	rproc_disable_iommu(rproc);
-
-	/* Free the copy of the resource table */
-	kfree(rproc->cached_table);
-	rproc->cached_table = NULL;
-	rproc->table_ptr = NULL;
+	rproc_release_resources(rproc);
 out:
 	mutex_unlock(&rproc->lock);
 	return ret;
@@ -2140,18 +2125,7 @@ int rproc_detach(struct rproc *rproc)
 		goto out;
 	}
 
-	/* clean up all acquired resources */
-	rproc_resource_cleanup(rproc);
-
-	/* release HW resources if needed */
-	rproc_unprepare_device(rproc);
-
-	rproc_disable_iommu(rproc);
-
-	/* Free the copy of the resource table */
-	kfree(rproc->cached_table);
-	rproc->cached_table = NULL;
-	rproc->table_ptr = NULL;
+	rproc_release_resources(rproc);
 out:
 	mutex_unlock(&rproc->lock);
 	return ret;
