@@ -4224,6 +4224,9 @@ static void qla4xxx_mem_free(struct scsi_qla_host *ha)
 
 	vfree(ha->reset_tmplt.buff);
 
+	kfree(ha->saved_acb);
+	ha->saved_acb = NULL;
+
 	pci_release_regions(ha->pdev);
 }
 
