@@ -1168,14 +1168,18 @@ static int convert_t(struct w1_slave *sl, struct therm_info *info)
 					goto mt_unlock;
 				}
 				mutex_unlock(&dev_master->bus_mutex);
-			} else if (!strong_pullup) { /*no device need pullup */
+			} else if (!strong_pullup && SLAVE_POWERMODE(sl) != 1) {
+				/*
+				 * The sensor may be powered by the idle bus
+				 * alone: keep the others off it.
+				 */
 				sleep_rem = msleep_interruptible(t_conv);
 				if (sleep_rem != 0) {
 					ret = -EINTR;
 					goto mt_unlock;
 				}
 				mutex_unlock(&dev_master->bus_mutex);
-			} else { /*some device need pullup */
+			} else { /* externally powered or strong pullup */
 				mutex_unlock(&dev_master->bus_mutex);
 				sleep_rem = msleep_interruptible(t_conv);
 				if (sleep_rem != 0) {
