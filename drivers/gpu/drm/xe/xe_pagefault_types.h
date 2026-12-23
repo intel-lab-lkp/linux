@@ -290,6 +290,13 @@ struct xe_pagefault_work {
 	/** @id: Identifier for this work item */
 	int id;
 	/**
+	 * @awake: Worker has been woken and has not found the queue empty since,
+	 * so it is going to look at the queue again.
+	 *
+	 * Protected by the page fault queue lock.
+	 */
+	bool awake;
+	/**
 	 * @cache: Page fault cache for the currently processed fault
 	 *
 	 * Protected by the page fault queue lock.
