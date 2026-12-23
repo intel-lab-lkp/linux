@@ -1337,6 +1337,14 @@ static inline bool ath10k_peer_stats_enabled(struct ath10k *ar)
 	return false;
 }
 
+/* The USB target cannot be reset without leaving the bus, so the firmware
+ * is kept running from the registration to the unregistration.
+ */
+static inline bool ath10k_is_usb_bus(struct ath10k *ar)
+{
+	return ar->hif.bus == ATH10K_BUS_USB;
+}
+
 extern unsigned int ath10k_frame_mode;
 extern unsigned long ath10k_coredump_mask;
 
