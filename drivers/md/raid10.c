@@ -1067,7 +1067,16 @@ static void unfreeze_array(struct r10conf *conf)
 static sector_t choose_data_offset(struct r10bio *r10_bio,
 				   struct md_rdev *rdev)
 {
-	if (!test_bit(MD_RECOVERY_RESHAPE, &rdev->mddev->recovery) ||
+	struct r10conf *conf = rdev->mddev->private;
+
+	/*
+	 * R10BIO_Previous is set by raid10_find_phys() if the data of the
+	 * bio is not moved by reshape yet. Check conf->reshape_progress
+	 * instead of MD_RECOVERY_RESHAPE, since the latter is cleared once
+	 * the sync thread is stopped, while the reshape is not finished yet,
+	 * for example by writing 'frozen' to sync_action.
+	 */
+	if (conf->reshape_progress == MaxSector ||
 	    test_bit(R10BIO_Previous, &r10_bio->state))
 		return rdev->data_offset;
 	else
