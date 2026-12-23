@@ -31,7 +31,7 @@
 #include <linux/types.h>
 #include <linux/ctype.h>
 #include <linux/cdev.h>
-#include <linux/kref.h>
+#include <linux/kobject.h>
 
 #include <asm/byteorder.h>
 #include <linux/io.h>
@@ -70,7 +70,7 @@ struct printer_dev {
 	struct usb_gadget	*gadget;
 	s8			interface;
 	struct usb_ep		*in_ep, *out_ep;
-	struct kref             kref;
+	struct kobject		kobj;
 	struct list_head	rx_reqs;	/* List of free RX structs */
 	struct list_head	rx_reqs_active;	/* List of Active RX xfers */
 	struct list_head	rx_buffers;	/* List of completed xfers */
@@ -88,7 +88,7 @@ struct printer_dev {
 	u8			printer_status;
 	u8			reset_printer;
 	int			minor;
-	struct cdev		printer_cdev;
+	struct cdev		*printer_cdev;
 	u8			printer_cdev_open;
 	wait_queue_head_t	wait;
 	unsigned		q_len;
@@ -225,12 +225,16 @@ static inline struct usb_endpoint_descriptor *ep_desc(struct usb_gadget *gadget,
 
 /*-------------------------------------------------------------------------*/
 
-static void printer_dev_free(struct kref *kref)
+static void printer_dev_release(struct kobject *kobj)
 {
-	struct printer_dev *dev = container_of(kref, struct printer_dev, kref);
+	struct printer_dev *dev = container_of(kobj, struct printer_dev, kobj);
 
 	kfree(dev);
 }
+
+static const struct kobj_type printer_dev_ktype = {
+	.release = printer_dev_release,
+};
 
 static struct usb_request *
 printer_req_alloc(struct usb_ep *ep, unsigned len, gfp_t gfp_flags)
@@ -348,7 +352,7 @@ printer_open(struct inode *inode, struct file *fd)
 	unsigned long		flags;
 	int			ret = -EBUSY;
 
-	dev = container_of(inode->i_cdev, struct printer_dev, printer_cdev);
+	dev = container_of(inode->i_cdev->kobj.parent, struct printer_dev, kobj);
 
 	spin_lock_irqsave(&dev->lock, flags);
 
@@ -363,7 +367,6 @@ printer_open(struct inode *inode, struct file *fd)
 		ret = 0;
 		/* Change the printer status to show that it's on-line. */
 		dev->printer_status |= PRINTER_SELECTED;
-		kref_get(&dev->kref);
 	}
 
 	spin_unlock_irqrestore(&dev->lock, flags);
@@ -383,8 +386,6 @@ printer_close(struct inode *inode, struct file *fd)
 	/* Change printer status to show that the printer is off-line. */
 	dev->printer_status &= ~PRINTER_SELECTED;
 	spin_unlock_irqrestore(&dev->lock, flags);
-
-	kref_put(&dev->kref, printer_dev_free);
 
 	return 0;
 }
@@ -1169,9 +1170,16 @@ autoconf_fail:
 	 * Register a character device as an interface to a user mode
 	 * program that handles the printer specific functionality.
 	 */
-	cdev_init(&dev->printer_cdev, &printer_io_operations);
-	dev->printer_cdev.owner = THIS_MODULE;
-	ret = cdev_add(&dev->printer_cdev, devt, 1);
+	dev->printer_cdev = cdev_alloc();
+	if (!dev->printer_cdev) {
+		ERROR(dev, "Failed to allocate char device\n");
+		ret = -ENOMEM;
+		goto fail_cdev_alloc;
+	}
+	dev->printer_cdev->ops = &printer_io_operations;
+	dev->printer_cdev->owner = THIS_MODULE;
+	cdev_set_parent(dev->printer_cdev, &dev->kobj);
+	ret = cdev_add(dev->printer_cdev, devt, 1);
 	if (ret) {
 		ERROR(dev, "Failed to open char device\n");
 		goto fail_cdev_add;
@@ -1180,6 +1188,10 @@ autoconf_fail:
 	return 0;
 
 fail_cdev_add:
+	dev->printer_cdev->kobj.parent = NULL;
+	kobject_put(&dev->printer_cdev->kobj);
+	dev->printer_cdev = NULL;
+fail_cdev_alloc:
 	device_destroy(&usb_gadget_class, devt);
 
 fail_rx_reqs:
@@ -1438,7 +1450,7 @@ static void gprinter_free(struct usb_function *f)
 
 	opts = container_of(f->fi, struct f_printer_opts, func_inst);
 
-	kref_put(&dev->kref, printer_dev_free);
+	kobject_put(&dev->kobj);
 	mutex_lock(&opts->lock);
 	--opts->refcnt;
 	mutex_unlock(&opts->lock);
@@ -1449,13 +1461,15 @@ static void printer_func_unbind(struct usb_configuration *c,
 {
 	struct printer_dev	*dev;
 	struct usb_request	*req;
+	unsigned long		flags;
 
 	dev = func_to_printer(f);
 
 	device_destroy(&usb_gadget_class, MKDEV(major, dev->minor));
 
 	/* Remove Character Device */
-	cdev_del(&dev->printer_cdev);
+	cdev_del(dev->printer_cdev);
+	dev->printer_cdev = NULL;
 
 	/* we must already have been disconnected ... no i/o may be active */
 	WARN_ON(!list_empty(&dev->tx_reqs_active));
@@ -1469,8 +1483,14 @@ static void printer_func_unbind(struct usb_configuration *c,
 		printer_req_free(dev->in_ep, req);
 	}
 
-	if (dev->current_rx_req != NULL)
-		printer_req_free(dev->out_ep, dev->current_rx_req);
+	spin_lock_irqsave(&dev->lock, flags);
+	req = dev->current_rx_req;
+	dev->current_rx_req = NULL;
+	dev->current_rx_bytes = 0;
+	dev->current_rx_buf = NULL;
+	spin_unlock_irqrestore(&dev->lock, flags);
+	if (req)
+		printer_req_free(dev->out_ep, req);
 
 	while (!list_empty(&dev->rx_reqs)) {
 		req = container_of(dev->rx_reqs.next,
@@ -1507,7 +1527,7 @@ static struct usb_function *gprinter_alloc(struct usb_function_instance *fi)
 		return ERR_PTR(-ENOMEM);
 	}
 
-	kref_init(&dev->kref);
+	kobject_init(&dev->kobj, &printer_dev_ktype);
 	++opts->refcnt;
 	dev->minor = opts->minor;
 	dev->pnp_string = &opts->pnp_string;
