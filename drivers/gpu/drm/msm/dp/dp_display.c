@@ -645,6 +645,14 @@ static int msm_dp_display_set_mode(struct msm_dp *msm_dp_display,
 	return 0;
 }
 
+static bool msm_dp_display_downstream_hpd_needs_d0(struct msm_dp_display_private *dp)
+{
+	/* DPCD 1.1 branch devices may miss downstream HPD while in D3 */
+	return dp->panel->dpcd[DP_DPCD_REV] == 0x11 &&
+		drm_dp_is_branch(dp->panel->dpcd) &&
+		dp->panel->downstream_ports[0] & DP_DS_PORT_HPD;
+}
+
 int msm_dp_display_prepare_link(struct msm_dp *msm_dp_display)
 {
 	struct msm_dp_display_private *dp;
@@ -671,6 +679,8 @@ int msm_dp_display_prepare_link(struct msm_dp *msm_dp_display)
 	if (!msm_dp_display->active_stream_mask) {
 		msm_dp_display_host_phy_init(dp);
 		force_link_train = true;
+
+		msm_dp_link_psm_config(dp->link, &dp->panel->link_info, false);
 
 		rc = msm_dp_ctrl_on_link(dp->ctrl, dp->panel);
 		if (rc) {
@@ -1656,8 +1666,8 @@ void msm_dp_display_unprepare(struct msm_dp *msm_dp_display)
 		return;
 	}
 
-	/* dongle is still connected but sinks are disconnected */
-	if (dp->link->sink_count == 0)
+	/* Power down the sink first, otherwise it reports link loss via IRQ_HPD */
+	if (dp->plugged && !msm_dp_display_downstream_hpd_needs_d0(dp))
 		msm_dp_link_psm_config(dp->link, &dp->panel->link_info, true);
 
 	msm_dp_ctrl_off_link(dp->ctrl, dp->panel);
