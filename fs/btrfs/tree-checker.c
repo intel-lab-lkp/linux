@@ -970,6 +970,14 @@ static bool valid_stripes(const struct extent_buffer *leaf,
 			  const struct btrfs_chunk *chunk,
 			  u64 type, u16 num_stripes)
 {
+	/* Make sure no devid 0 is in the chunk map. */
+	for (int i = 0; i < num_stripes; i++) {
+		u64 devid = get_stripe_devid(leaf, chunk, i);
+
+		if (unlikely(devid == BTRFS_DEV_REPLACE_DEVID))
+			return false;
+	}
+
 	/* Dup stripes should be on the same device. */
 	if (type & BTRFS_BLOCK_GROUP_DUP)
 		return get_stripe_devid(leaf, chunk, 0) ==
@@ -1287,6 +1295,14 @@ static int check_dev_item(struct extent_buffer *leaf,
 		dev_item_err(leaf, slot,
 			     "devid mismatch: key has=%llu item has=%llu",
 			     key->offset, btrfs_device_id(leaf, ditem));
+		return -EUCLEAN;
+	}
+
+	/* Replace target device should never exist in chunk tree. */
+	if (unlikely(key->offset == BTRFS_DEV_REPLACE_DEVID)) {
+		dev_item_err(leaf, slot,
+			     "devid %llu should not exist in any tree",
+			     BTRFS_DEV_REPLACE_DEVID);
 		return -EUCLEAN;
 	}
 
