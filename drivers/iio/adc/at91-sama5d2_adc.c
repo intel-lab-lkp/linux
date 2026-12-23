@@ -463,6 +463,7 @@ static const struct at91_adc_reg_layout sama7g5_layout = {
  * @chan_realbits:	realbits for registered channels
  * @temp_chan:		temperature channel index
  * @temp_sensor:	temperature sensor supported
+ * @touch_supported:	the ADC has a resistive touchscreen interface
  */
 struct at91_adc_platform {
 	const struct at91_adc_reg_layout	*layout;
@@ -480,6 +481,7 @@ struct at91_adc_platform {
 	unsigned int				chan_realbits;
 	unsigned int				temp_chan;
 	bool					temp_sensor;
+	bool					touch_supported;
 };
 
 /**
@@ -711,6 +713,7 @@ static const struct at91_adc_platform sama5d2_platform = {
 	.touch_chan_y = AT91_SAMA5D2_TOUCH_Y_CHAN_IDX,
 #define AT91_SAMA5D2_TOUCH_P_CHAN_IDX	(AT91_SAMA5D2_TOUCH_Y_CHAN_IDX + 1)
 	.touch_chan_p = AT91_SAMA5D2_TOUCH_P_CHAN_IDX,
+	.touch_supported = true,
 #define AT91_SAMA5D2_MAX_CHAN_IDX	AT91_SAMA5D2_TOUCH_P_CHAN_IDX
 	.max_channels = ARRAY_SIZE(at91_sama5d2_adc_channels),
 	.max_index = AT91_SAMA5D2_MAX_CHAN_IDX,
@@ -1279,6 +1282,9 @@ static bool at91_adc_buffer_check_use_irq(struct iio_dev *indio,
 static bool at91_adc_current_chan_is_touch(struct iio_dev *indio_dev)
 {
 	struct at91_adc_state *st = iio_priv(indio_dev);
+
+	if (!st->soc_info.platform->touch_supported)
+		return false;
 
 	return !!bitmap_subset(indio_dev->active_scan_mask,
 			       &st->touch_st.channels_bitmask,
@@ -2327,12 +2333,14 @@ static int at91_adc_probe(struct platform_device *pdev)
 	indio_dev->channels = *st->soc_info.platform->adc_channels;
 	indio_dev->num_channels = num_channels;
 
-	bitmap_set(&st->touch_st.channels_bitmask,
-		   st->soc_info.platform->touch_chan_x, 1);
-	bitmap_set(&st->touch_st.channels_bitmask,
-		   st->soc_info.platform->touch_chan_y, 1);
-	bitmap_set(&st->touch_st.channels_bitmask,
-		   st->soc_info.platform->touch_chan_p, 1);
+	if (st->soc_info.platform->touch_supported) {
+		bitmap_set(&st->touch_st.channels_bitmask,
+			   st->soc_info.platform->touch_chan_x, 1);
+		bitmap_set(&st->touch_st.channels_bitmask,
+			   st->soc_info.platform->touch_chan_y, 1);
+		bitmap_set(&st->touch_st.channels_bitmask,
+			   st->soc_info.platform->touch_chan_p, 1);
+	}
 
 	st->oversampling_ratio = 1;
 
