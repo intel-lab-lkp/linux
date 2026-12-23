@@ -1134,27 +1134,31 @@ static int usb_audio_probe(struct usb_interface *intf,
 	return err;
 }
 
+static void usb_audio_shutdown_chip(struct snd_usb_audio *chip)
+{
+	if (atomic_inc_return(&chip->shutdown) == 1) {
+		/* wait until all pending tasks done;
+		 * they are protected by snd_usb_lock_shutdown()
+		 */
+		snd_refcount_sync(&chip->usage_count);
+		snd_card_disconnect(chip->card);
+		usb_audio_disconnect_components(chip);
+	}
+}
+
 /*
  * we need to take care of counter, since disconnection can be called also
  * many times as well as usb_audio_probe().
  */
 static bool __usb_audio_disconnect(struct usb_interface *intf,
-				   struct snd_usb_audio *chip,
-				   struct snd_card *card)
+				   struct snd_usb_audio *chip)
 {
 	guard(mutex)(&register_mutex);
 
 	if (platform_ops && platform_ops->disconnect_cb)
 		platform_ops->disconnect_cb(chip);
 
-	if (atomic_inc_return(&chip->shutdown) == 1) {
-		/* wait until all pending tasks done;
-		 * they are protected by snd_usb_lock_shutdown()
-		 */
-		snd_refcount_sync(&chip->usage_count);
-		snd_card_disconnect(card);
-		usb_audio_disconnect_components(chip);
-	}
+	usb_audio_shutdown_chip(chip);
 
 	if (chip->quirk_flags & QUIRK_FLAG_DISABLE_AUTOSUSPEND)
 		usb_enable_autosuspend(interface_to_usbdev(intf));
@@ -1167,16 +1171,42 @@ static bool __usb_audio_disconnect(struct usb_interface *intf,
 	return true;
 }
 
+static void usb_audio_disconnect_unused(struct usb_interface *intf)
+{
+	struct usb_device *dev = interface_to_usbdev(intf);
+	int i, j;
+
+	guard(mutex)(&register_mutex);
+	for (i = 0; i < SNDRV_CARDS; i++) {
+		struct snd_usb_audio *chip = usb_chip[i];
+
+		if (!chip || chip->dev != dev)
+			continue;
+		if (!atomic_read(&chip->shutdown)) {
+			if (platform_ops && platform_ops->disconnect_cb)
+				platform_ops->disconnect_cb(chip);
+			usb_audio_shutdown_chip(chip);
+		}
+		if (atomic_xchg(&chip->autopm_active, 0)) {
+			for (j = 0; j < chip->num_interfaces; j++)
+				usb_autopm_put_interface_async(chip->intf[j]);
+		}
+		break;
+	}
+}
+
 static void usb_audio_disconnect(struct usb_interface *intf)
 {
 	struct snd_usb_audio *chip = usb_get_intfdata(intf);
 	struct snd_card *card;
 
-	if (chip == USB_AUDIO_IFACE_UNUSED)
+	if (chip == USB_AUDIO_IFACE_UNUSED) {
+		usb_audio_disconnect_unused(intf);
 		return;
+	}
 
 	card = chip->card;
-	if (__usb_audio_disconnect(intf, chip, card))
+	if (__usb_audio_disconnect(intf, chip))
 		snd_card_free_when_closed(card);
 }
 
@@ -1234,6 +1264,7 @@ int snd_usb_autoresume(struct snd_usb_audio *chip)
 			return err;
 		}
 	}
+	atomic_set(&chip->autopm_active, 1);
 	return 0;
 }
 EXPORT_SYMBOL_GPL(snd_usb_autoresume);
@@ -1245,6 +1276,8 @@ void snd_usb_autosuspend(struct snd_usb_audio *chip)
 	if (atomic_read(&chip->shutdown))
 		return;
 	if (!atomic_dec_and_test(&chip->active))
+		return;
+	if (!atomic_xchg(&chip->autopm_active, 0))
 		return;
 
 	for (i = 0; i < chip->num_interfaces; i++)
@@ -1260,7 +1293,7 @@ static int usb_audio_suspend(struct usb_interface *intf, pm_message_t message)
 	struct usb_mixer_interface *mixer;
 	struct list_head *p;
 
-	if (chip == USB_AUDIO_IFACE_UNUSED)
+	if (chip == USB_AUDIO_IFACE_UNUSED || atomic_read(&chip->shutdown))
 		return 0;
 
 	if (!chip->num_suspended_intf++) {
@@ -1294,7 +1327,7 @@ static int usb_audio_resume(struct usb_interface *intf)
 	struct list_head *p;
 	int err = 0;
 
-	if (chip == USB_AUDIO_IFACE_UNUSED)
+	if (chip == USB_AUDIO_IFACE_UNUSED || atomic_read(&chip->shutdown))
 		return 0;
 
 	atomic_inc(&chip->active); /* avoid autopm */

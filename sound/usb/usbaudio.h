@@ -42,6 +42,7 @@ struct snd_usb_audio {
 	struct mutex mutex;
 	unsigned int system_suspend;
 	atomic_t active;
+	atomic_t autopm_active;
 	atomic_t shutdown;
 	struct snd_refcount usage_count;
 	u64 quirk_flags;
