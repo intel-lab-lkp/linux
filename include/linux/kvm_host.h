@@ -1615,6 +1615,14 @@ void kvm_arch_mmu_enable_log_dirty_pt_masked(struct kvm *kvm,
 					unsigned long mask);
 void kvm_arch_sync_dirty_log(struct kvm *kvm, struct kvm_memory_slot *memslot);
 
+#ifndef kvm_arch_dirty_ring_supported
+#define kvm_arch_dirty_ring_supported() true
+#endif
+
+#ifndef kvm_arch_manual_dirty_log_supported
+#define kvm_arch_manual_dirty_log_supported() true
+#endif
+
 /*
  * Finish deferred write protection after clearing a dirty-log batch. Called
  * with mmu_lock held, before the final TLB flush.

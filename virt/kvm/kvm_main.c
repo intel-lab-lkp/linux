@@ -4998,7 +4998,8 @@ static int kvm_vm_ioctl_check_extension_generic(struct kvm *kvm, long arg)
 #endif
 #ifdef CONFIG_KVM_GENERIC_DIRTYLOG_READ_PROTECT
 	case KVM_CAP_MANUAL_DIRTY_LOG_PROTECT2:
-		return KVM_DIRTY_LOG_MANUAL_CAPS;
+		return kvm_arch_manual_dirty_log_supported() ?
+			KVM_DIRTY_LOG_MANUAL_CAPS : 0;
 #endif
 #ifdef CONFIG_HAVE_KVM_IRQ_ROUTING
 	case KVM_CAP_IRQ_ROUTING:
@@ -5014,18 +5015,21 @@ static int kvm_vm_ioctl_check_extension_generic(struct kvm *kvm, long arg)
 		return KVM_USER_MEM_SLOTS;
 	case KVM_CAP_DIRTY_LOG_RING:
 #ifdef CONFIG_HAVE_KVM_DIRTY_RING_TSO
-		return KVM_DIRTY_RING_MAX_ENTRIES * sizeof(struct kvm_dirty_gfn);
+		return kvm_arch_dirty_ring_supported() ?
+			KVM_DIRTY_RING_MAX_ENTRIES * sizeof(struct kvm_dirty_gfn) : 0;
 #else
 		return 0;
 #endif
 	case KVM_CAP_DIRTY_LOG_RING_ACQ_REL:
 #ifdef CONFIG_HAVE_KVM_DIRTY_RING_ACQ_REL
-		return KVM_DIRTY_RING_MAX_ENTRIES * sizeof(struct kvm_dirty_gfn);
+		return kvm_arch_dirty_ring_supported() ?
+			KVM_DIRTY_RING_MAX_ENTRIES * sizeof(struct kvm_dirty_gfn) : 0;
 #else
 		return 0;
 #endif
 #ifdef CONFIG_NEED_KVM_DIRTY_RING_WITH_BITMAP
 	case KVM_CAP_DIRTY_LOG_RING_WITH_BITMAP:
+		return kvm_arch_dirty_ring_supported();
 #endif
 	case KVM_CAP_BINARY_STATS_FD:
 	case KVM_CAP_SYSTEM_EVENT_DATA:
@@ -5144,6 +5148,9 @@ static int kvm_vm_ioctl_enable_cap_generic(struct kvm *kvm,
 	case KVM_CAP_MANUAL_DIRTY_LOG_PROTECT2: {
 		u64 allowed_options = KVM_DIRTY_LOG_MANUAL_PROTECT_ENABLE;
 
+		if (!kvm_arch_manual_dirty_log_supported())
+			return -EINVAL;
+
 		if (cap->args[0] & KVM_DIRTY_LOG_MANUAL_PROTECT_ENABLE)
 			allowed_options = KVM_DIRTY_LOG_MANUAL_CAPS;
 
@@ -5179,7 +5186,8 @@ static int kvm_vm_ioctl_enable_cap_generic(struct kvm *kvm,
 	case KVM_CAP_DIRTY_LOG_RING_WITH_BITMAP: {
 		int r = -EINVAL;
 
-		if (!IS_ENABLED(CONFIG_NEED_KVM_DIRTY_RING_WITH_BITMAP) ||
+		if (!kvm_arch_dirty_ring_supported() ||
+		    !IS_ENABLED(CONFIG_NEED_KVM_DIRTY_RING_WITH_BITMAP) ||
 		    !kvm->dirty_ring_size || cap->flags)
 			return r;
 
