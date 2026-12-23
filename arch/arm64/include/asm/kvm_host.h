@@ -1642,7 +1642,7 @@ void kvm_arch_finish_dirty_log(struct kvm *kvm,
 	 test_bit(KVM_ARCH_FLAG_MTE_ENABLED, &(kvm)->arch.flags))
 
 #define kvm_supports_32bit_el0()				\
-	(system_supports_32bit_el0() &&				\
+	(!is_pvm_mode() && system_supports_32bit_el0() &&		\
 	 !static_branch_unlikely(&arm64_mismatched_32bit_el0))
 
 #define kvm_vm_has_ran_once(kvm)					\

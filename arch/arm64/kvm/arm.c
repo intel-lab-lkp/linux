@@ -171,7 +171,7 @@ int kvm_vm_ioctl_enable_cap(struct kvm *kvm,
 		int bkt;
 
 		guard(mutex)(&kvm->lock);
-		if (!system_supports_mte() || kvm->created_vcpus)
+		if (!system_supports_mte() || is_pvm_mode() || kvm->created_vcpus)
 			break;
 
 		r = 0;
@@ -455,7 +455,6 @@ int kvm_vm_ioctl_check_extension(struct kvm *kvm, long ext)
 	case KVM_CAP_ARM_IRQ_LINE_LAYOUT_2:
 	case KVM_CAP_ARM_NISV_TO_USER:
 	case KVM_CAP_ARM_INJECT_EXT_DABT:
-	case KVM_CAP_SET_GUEST_DEBUG:
 	case KVM_CAP_VCPU_ATTRIBUTES:
 	case KVM_CAP_PTP_KVM:
 	case KVM_CAP_ARM_SYSTEM_SUSPEND:
@@ -465,10 +464,11 @@ int kvm_vm_ioctl_check_extension(struct kvm *kvm, long ext)
 		r = 1;
 		break;
 	case KVM_CAP_PRE_FAULT_MEMORY:
+	case KVM_CAP_SET_GUEST_DEBUG:
 		r = !is_pvm_mode();
 		break;
 	case KVM_CAP_SET_GUEST_DEBUG2:
-		return KVM_GUESTDBG_VALID_MASK;
+		return is_pvm_mode() ? 0 : KVM_GUESTDBG_VALID_MASK;
 	case KVM_CAP_COUNTER_OFFSET:
 	case KVM_CAP_ARM_SET_DEVICE_ADDR:
 		r = 1;
@@ -501,16 +501,16 @@ int kvm_vm_ioctl_check_extension(struct kvm *kvm, long ext)
 		 * 1: EL1_VTIMER, EL1_PTIMER, and PMU.
 		 * (bump this number if adding more devices)
 		 */
-		r = 1;
+		r = !is_pvm_mode();
 		break;
 	case KVM_CAP_ARM_MTE:
-		r = system_supports_mte();
+		r = system_supports_mte() && !is_pvm_mode();
 		break;
 	case KVM_CAP_STEAL_TIME:
 		r = kvm_arm_pvtime_supported(kvm);
 		break;
 	case KVM_CAP_ARM_EL1_32BIT:
-		r = cpus_have_final_cap(ARM64_HAS_32BIT_EL1);
+		r = cpus_have_final_cap(ARM64_HAS_32BIT_EL1) && !is_pvm_mode();
 		break;
 	case KVM_CAP_ARM_EL2:
 		r = cpus_have_final_cap(ARM64_HAS_NESTED_VIRT);
@@ -519,14 +519,14 @@ int kvm_vm_ioctl_check_extension(struct kvm *kvm, long ext)
 		r = cpus_have_final_cap(ARM64_HAS_HCR_NV1);
 		break;
 	case KVM_CAP_GUEST_DEBUG_HW_BPS:
-		r = get_num_brps();
+		r = is_pvm_mode() ? 0 : get_num_brps();
 		break;
 	case KVM_CAP_GUEST_DEBUG_HW_WPS:
-		r = get_num_wrps();
+		r = is_pvm_mode() ? 0 : get_num_wrps();
 		break;
 	case KVM_CAP_ARM_PMU_V3:
 	case KVM_CAP_ARM_PMU_V3_STRICT:
-		r = kvm_supports_guest_pmuv3();
+		r = !is_pvm_mode() && kvm_supports_guest_pmuv3();
 		break;
 	case KVM_CAP_ARM_INJECT_SERROR_ESR:
 		r = cpus_have_final_cap(ARM64_HAS_RAS_EXTN);
@@ -535,11 +535,11 @@ int kvm_vm_ioctl_check_extension(struct kvm *kvm, long ext)
 		r = get_kvm_ipa_limit();
 		break;
 	case KVM_CAP_ARM_SVE:
-		r = system_supports_sve();
+		r = system_supports_sve() && !is_pvm_mode();
 		break;
 	case KVM_CAP_ARM_PTRAUTH_ADDRESS:
 	case KVM_CAP_ARM_PTRAUTH_GENERIC:
-		r = kvm_has_full_ptr_auth();
+		r = kvm_has_full_ptr_auth() && !is_pvm_mode();
 		break;
 	case KVM_CAP_ARM_EAGER_SPLIT_CHUNK_SIZE:
 		if (kvm)
@@ -1801,23 +1801,23 @@ static unsigned long system_supported_vcpu_features(struct kvm_vcpu *vcpu)
 	if (vcpu->kvm->arch.vm_flavor == VM_PROTECTED_PKVM)
 		kvm_pkvm_vcpu_allowed_features(vcpu->kvm, &features);
 
-	if (!cpus_have_final_cap(ARM64_HAS_32BIT_EL1))
+	if (!cpus_have_final_cap(ARM64_HAS_32BIT_EL1) || is_pvm_mode())
 		clear_bit(KVM_ARM_VCPU_EL1_32BIT, &features);
 
-	if (!kvm_supports_guest_pmuv3()) {
+	if (!kvm_supports_guest_pmuv3() || is_pvm_mode()) {
 		clear_bit(KVM_ARM_VCPU_PMU_V3, &features);
 		clear_bit(KVM_ARM_VCPU_PMU_V3_STRICT, &features);
 	}
 
-	if (!system_supports_sve())
+	if (!system_supports_sve() || is_pvm_mode())
 		clear_bit(KVM_ARM_VCPU_SVE, &features);
 
-	if (!kvm_has_full_ptr_auth()) {
+	if (!kvm_has_full_ptr_auth() || is_pvm_mode()) {
 		clear_bit(KVM_ARM_VCPU_PTRAUTH_ADDRESS, &features);
 		clear_bit(KVM_ARM_VCPU_PTRAUTH_GENERIC, &features);
 	}
 
-	if (!cpus_have_final_cap(ARM64_HAS_NESTED_VIRT))
+	if (!cpus_have_final_cap(ARM64_HAS_NESTED_VIRT) || is_pvm_mode())
 		clear_bit(KVM_ARM_VCPU_HAS_EL2, &features);
 
 	return features;

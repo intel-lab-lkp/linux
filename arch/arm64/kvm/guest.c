@@ -244,7 +244,8 @@ static int set_core_reg(struct kvm_vcpu *vcpu, const struct kvm_one_reg *reg)
 		u64 mode = (*(u64 *)valp) & PSR_AA32_MODE_MASK;
 		switch (mode) {
 		case PSR_AA32_MODE_USR:
-			if (!kvm_supports_32bit_el0())
+			/* PVM does not support AArch32, not even at EL0 */
+			if (!kvm_supports_32bit_el0() || is_pvm_mode())
 				return -EINVAL;
 			break;
 		case PSR_AA32_MODE_FIQ:
@@ -261,8 +262,11 @@ static int set_core_reg(struct kvm_vcpu *vcpu, const struct kvm_one_reg *reg)
 			if (!vcpu_has_nv(vcpu))
 				return -EINVAL;
 			fallthrough;
-		case PSR_MODE_EL0t:
 		case PSR_MODE_EL1t:
+			if (is_pvm_mode())
+				return -EINVAL;
+			fallthrough;
+		case PSR_MODE_EL0t:
 		case PSR_MODE_EL1h:
 			if (vcpu_el1_is_32bit(vcpu))
 				return -EINVAL;
@@ -272,6 +276,10 @@ static int set_core_reg(struct kvm_vcpu *vcpu, const struct kvm_one_reg *reg)
 			goto out;
 		}
 	}
+
+	if (is_pvm_mode() && (off == KVM_REG_ARM_CORE_REG(regs.pstate) ||
+			      off == KVM_REG_ARM_CORE_REG(spsr[KVM_SPSR_EL1])))
+		*(u64 *)valp = pvm_sanitize_pstate(*(u64 *)valp);
 
 	memcpy(addr, valp, KVM_REG_SIZE(reg->id));
 
@@ -894,6 +902,9 @@ int kvm_arch_vcpu_ioctl_translate(struct kvm_vcpu *vcpu,
 int kvm_arch_vcpu_ioctl_set_guest_debug(struct kvm_vcpu *vcpu,
 					struct kvm_guest_debug *dbg)
 {
+	if (is_pvm_mode())
+		return -EOPNOTSUPP;
+
 	trace_kvm_set_guest_debug(vcpu, dbg->control);
 
 	/* A protected guest's debug state is not exposed to the host. */
