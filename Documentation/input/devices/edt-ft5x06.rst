@@ -25,7 +25,11 @@ The driver allows configuration of the touch screen via a set of sysfs files:
     allows setting the edge compensation in the range from 0 to 31.
 
 /sys/class/input/eventX/device/device/report_rate:
-    allows setting the report rate in the range from 3 to 14.
+    allows setting the report rate. On M06 the value is in units of 10 Hz,
+    in the range from 3 to 14. On M12 the value is in Hz, in the range from
+    1 to 255. Unlike the report-rate-hz device tree property, which is
+    always in Hz, the value is written to the controller as is. The file
+    is only available on controllers supporting it.
 
 
 For debugging purposes the driver provides a few files in the debug
