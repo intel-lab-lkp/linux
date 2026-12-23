@@ -1259,6 +1259,8 @@ void kvm_free_stage2_pgd(struct kvm_s2_mmu *mmu)
 	write_lock(&kvm->mmu_lock);
 	pgt = mmu->pgt;
 	if (pgt) {
+		if (is_pvm_mode())
+			kvm_pvm_rmap_purge(mmu);
 		mmu->pgd_phys = 0;
 		mmu->pgt = NULL;
 		free_percpu(mmu->last_vcpu_ran);
@@ -2421,6 +2423,8 @@ static int pvm_vm_mem_abort(const struct kvm_s2_fault_desc *s2fd)
 	struct kvm *kvm = vcpu->kvm;
 	struct kvm_s2_fault_vma_info s2vi = {};
 	struct kvm_pgtable *pgt = s2fd->mmu->pgt;
+	struct kvm_pvm_rmap_ctx ctx = {};
+	struct kvm_s2_mmu *reclaim = NULL;
 	void *memcache = get_mmu_memcache(vcpu);
 	enum kvm_pgtable_prot prot;
 	u64 addr = s2fd->fault_ipa & PAGE_MASK;
@@ -2431,6 +2435,9 @@ static int pvm_vm_mem_abort(const struct kvm_s2_fault_desc *s2fd)
 
 	/* A permission fault may also need an entry after conservative recovery. */
 	ret = topup_mmu_memcache(s2fd->mmu, memcache);
+	if (ret)
+		return ret;
+	ret = kvm_pvm_rmap_topup(&vcpu->arch.rmap_cache, 1);
 	if (ret)
 		return ret;
 
@@ -2448,6 +2455,9 @@ static int pvm_vm_mem_abort(const struct kvm_s2_fault_desc *s2fd)
 		return ret;
 	}
 	gfn = get_canonical_gfn(s2fd, &s2vi);
+	ctx.addr = addr;
+	ctx.gfn = gfn;
+	ctx.cache = vcpu->arch.rmap_cache;
 
 	read_lock(&kvm->mmu_lock);
 	ret = -EAGAIN;
@@ -2464,6 +2474,13 @@ static int pvm_vm_mem_abort(const struct kvm_s2_fault_desc *s2fd)
 			goto out_unlock;
 	}
 
+	ret = kvm_pvm_rmap_begin(s2fd->mmu, &ctx, s2fd->s1);
+	if (ret) {
+		if (ret == -E2BIG)
+			reclaim = s2fd->mmu;
+		goto out_unlock;
+	}
+
 	if (perm_fault) {
 		ret = kvm_pgtable_stage2_relax_perms(pgt, addr, prot,
 						   KVM_PGTABLE_WALK_SHARED);
@@ -2473,6 +2490,9 @@ static int pvm_vm_mem_abort(const struct kvm_s2_fault_desc *s2fd)
 					   __pfn_to_phys(s2vi.pfn), prot,
 					   memcache, KVM_PGTABLE_WALK_SHARED);
 	}
+	if (!ret || ret == -EAGAIN)
+		kvm_pvm_rmap_check(s2fd->mmu, addr, gfn);
+	kvm_pvm_rmap_end(s2fd->mmu);
 
 	if (s2fd->s1 && kvm_pvm_is_kernel_va(addr) && !ret)
 		kvm_pvm_set_kern_pgd(vcpu->arch.skern_mmu,
@@ -2486,6 +2506,15 @@ out_unlock:
 	if (!ret && (prot & KVM_PGTABLE_PROT_W))
 		mark_page_dirty_in_slot(kvm, s2fd->memslot, gfn);
 
+	if (reclaim || READ_ONCE(kvm->arch.rmap.state) != PVM_RMAP_COMPLETE) {
+		write_lock(&kvm->mmu_lock);
+		if (kvm->arch.rmap.state != PVM_RMAP_COMPLETE)
+			kvm_pvm_rmap_recover(kvm, true);
+		else if (ret == -E2BIG)
+			kvm_pvm_rmap_reclaim_leaf(reclaim, addr);
+		write_unlock(&kvm->mmu_lock);
+		return 0;
+	}
 	return ret == -EAGAIN ? 0 : ret;
 }
 

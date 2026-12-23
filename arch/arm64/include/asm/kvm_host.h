@@ -20,6 +20,7 @@
 #include <linux/maple_tree.h>
 #include <linux/percpu.h>
 #include <linux/psci.h>
+#include <linux/rbtree_types.h>
 #include <asm/arch_gicv3.h>
 #include <asm/barrier.h>
 #include <asm/cpufeature.h>
@@ -413,6 +414,33 @@ enum kvm_arm_vm_flavor {
 	VM_FLAVOR_MAX
 };
 
+enum kvm_pvm_rmap_state {
+	PVM_RMAP_COMPLETE,
+	PVM_RMAP_UNTRUSTED,
+	PVM_RMAP_RECOVERING,
+};
+
+/* mmu_lock -> map_lock -> VM rmap lock. */
+struct kvm_pvm_mmu_rmap {
+	/* Serialize a root's leaf publication and its ctx/trans pointers. */
+	spinlock_t map_lock;
+	struct rb_root vas;
+	struct kvm_pvm_rmap_ctx *ctx;
+	const struct kvm_s1_trans *trans;
+};
+
+/* Shared by the identity root and both shadow MMU pools of one PVM VM. */
+struct kvm_pvm_rmap {
+	/* Protect both VM indices and their counts under mmu_lock. */
+	spinlock_t lock;
+	struct rb_root gfns;
+	struct rb_root deps;
+	unsigned long entries;
+	unsigned long edges;
+	unsigned int blocked;
+	enum kvm_pvm_rmap_state state;
+};
+
 struct kvm_arch {
 	struct kvm_s2_mmu mmu;
 	const struct kvm_vm_s2_ops *vm_s2_ops;
@@ -516,6 +544,8 @@ struct kvm_arch {
 
 	/* PVM state */
 	u64 pvm_timer_offset;
+	struct kvm_pvm_rmap rmap;
+	struct kvm_pvm_mmu_rmap identity_rmap;
 	u16 identity_shadow_asid;
 	struct kvm_pvm_mmu **suser_mmus;
 	size_t suser_mmus_size;
@@ -1053,6 +1083,7 @@ struct kvm_vcpu_arch {
 	pid_t pid;
 
 	/* PVM state */
+	struct kvm_pvm_rmap_cache *rmap_cache;
 	struct kvm_pvm_mmu *suser_mmu;
 	struct rv_timer_cpu *rv_timer_cpu;
 	struct kvm_pvm_mmu *skern_mmu;
