@@ -92,6 +92,12 @@ DEFINE_PER_CPU(unsigned long, kvm_hyp_vector);
 #define PVM_CPACR_FLAGS		(CPACR_EL1_ZEN_EL0EN | CPACR_EL1_SMEN_EL0EN)
 
 /*
+ * Only EVNTI, EVNTDIR and EVNTEN drive the guest event stream. Keep
+ * all EL0 timer and counter accesses trapped for software emulation.
+ */
+#define PVM_CNTKCTL_EVT_MASK	GENMASK_ULL(7, 2)
+
+/*
  * HCR_EL2 bits that the NV guest can freely change (no RES0/RES1
  * semantics, irrespective of the configuration), but that cannot be
  * applied to the actual HW as things would otherwise break badly.
@@ -179,6 +185,11 @@ static void __activate_traps(struct kvm_vcpu *vcpu)
 	u64 val;
 
 	if (is_pvm_mode()) {
+		u64 cntkctl;
+
+		cntkctl = __vcpu_sys_reg(vcpu, CNTKCTL_EL1);
+		write_sysreg_el2(cntkctl & PVM_CNTKCTL_EVT_MASK, SYS_CNTKCTL);
+
 		write_sysreg(__this_cpu_read(kvm_hyp_vector), vbar_el1);
 		return;
 	}
@@ -741,6 +752,7 @@ static void __sysreg_save_host_state_pvm(struct kvm_cpu_context *ctxt)
 
 	ctxt_sys_reg(ctxt, SCTLR_EL1) = read_sysreg_el2(SYS_SCTLR);
 	ctxt_sys_reg(ctxt, CPACR_EL1) = read_sysreg_el2(SYS_CPACR);
+	ctxt_sys_reg(ctxt, CNTKCTL_EL1) = read_sysreg_el2(SYS_CNTKCTL);
 
 	if (host_data_test_flag(PVM_GENERIC_AUTH)) {
 		__ptrauth_save_key(ctxt, APGA);
@@ -756,6 +768,7 @@ static void __sysreg_restore_host_state_pvm(struct kvm_cpu_context *ctxt)
 		return;
 
 	write_sysreg_el2(ctxt_sys_reg(ctxt, CPACR_EL1), SYS_CPACR);
+	write_sysreg_el2(ctxt_sys_reg(ctxt, CNTKCTL_EL1), SYS_CNTKCTL);
 	if (host_data_test_flag(PVM_GENERIC_AUTH)) {
 		write_sysreg_s(ctxt_sys_reg(ctxt, APGAKEYLO_EL1), SYS_APGAKEYLO_EL1);
 		write_sysreg_s(ctxt_sys_reg(ctxt, APGAKEYHI_EL1), SYS_APGAKEYHI_EL1);

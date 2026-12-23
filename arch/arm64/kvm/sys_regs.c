@@ -1774,6 +1774,28 @@ static unsigned int ptrauth_visibility(const struct kvm_vcpu *vcpu,
 	__PTRAUTH_KEY(k ## KEYLO_EL1),					\
 	__PTRAUTH_KEY(k ## KEYHI_EL1)
 
+static int set_cntkctl(struct kvm_vcpu *vcpu, const struct sys_reg_desc *r,
+		       u64 val)
+{
+	/* EVNTIS is RES0 without FEAT_ECV. */
+	if (is_pvm_mode())
+		val &= CNTKCTL_VALID_BITS & ~ARCH_TIMER_EVT_INTERVAL_SCALE;
+
+	__vcpu_assign_sys_reg(vcpu, r->reg, val);
+	return 0;
+}
+
+static bool pvm_access_cntkctl(struct kvm_vcpu *vcpu,
+			       struct sys_reg_params *p,
+			       const struct sys_reg_desc *r)
+{
+	if (!p->is_write)
+		return access_rw(vcpu, p, r);
+
+	set_cntkctl(vcpu, r, p->regval);
+	return true;
+}
+
 static bool access_arch_timer(struct kvm_vcpu *vcpu,
 			      struct sys_reg_params *p,
 			      const struct sys_reg_desc *r)
@@ -1927,6 +1949,33 @@ static bool access_arch_timer(struct kvm_vcpu *vcpu,
 	default:
 		print_sys_reg_msg(p, "%s", "Unhandled trapped timer register");
 		return undef_access(vcpu, p, r);
+	}
+
+	/* Architectural counters are read-only, including in the guest kernel. */
+	if (is_pvm_mode() && treg == TIMER_REG_CNT && p->is_write) {
+		kvm_inject_undefined(vcpu);
+		return false;
+	}
+
+	/*
+	 * A PVM guest's userspace traps at the same physical EL0 as its kernel,
+	 * so apply the guest's own CNTKCTL_EL1 EL0 access controls, as the
+	 * hardware would for a native EL0 access.
+	 */
+	if (pvm_vcpu_in_user_ctxt(vcpu)) {
+		u64 en;
+
+		if (treg == TIMER_REG_CNT)
+			en = tmr == TIMER_VTIMER ? ARCH_TIMER_USR_VCT_ACCESS_EN :
+						     ARCH_TIMER_USR_PCT_ACCESS_EN;
+		else
+			en = tmr == TIMER_VTIMER ? ARCH_TIMER_USR_VT_ACCESS_EN :
+						     ARCH_TIMER_USR_PT_ACCESS_EN;
+
+		if (!(__vcpu_sys_reg(vcpu, CNTKCTL_EL1) & en)) {
+			kvm_inject_sync(vcpu, kvm_vcpu_get_esr(vcpu));
+			return false;
+		}
 	}
 
 	if (p->is_write)
@@ -3069,9 +3118,19 @@ static bool bad_redir_trap(struct kvm_vcpu *vcpu,
 	EL2_REG_VNCR_FILT(name, hidden_visibility)
 #define EL2_REG_REDIR(name, rst, v)	EL2_REG(name, bad_redir_trap, rst, v)
 
-#define TIMER_REG(name, vis)					   \
-	SYS_REG_USER_FILTER(name, access_arch_timer, reset_val, 0, \
-			    arch_timer_get_user, arch_timer_set_user, vis)
+#define __TIMER_REG(name, vis, pvm) { \
+	SYS_DESC(SYS_##name), \
+	.access = access_arch_timer, \
+	.reset = reset_val, \
+	.reg = name, \
+	.get_user = arch_timer_get_user, \
+	.set_user = arch_timer_set_user, \
+	.visibility = vis, \
+	.pvm_access = pvm, \
+}
+
+#define TIMER_REG(name, vis)	__TIMER_REG(name, vis, NULL)
+#define PVM_TIMER_REG(name)	__TIMER_REG(name, NULL, access_arch_timer)
 
 /*
  * Since reset() callback and field val are not used for idregs, they will be
@@ -3563,6 +3622,25 @@ static bool access_tpidrro(struct kvm_vcpu *vcpu,
 		p->regval = read_sysreg_s(SYS_TPIDRRO_EL0);
 	}
 
+	return true;
+}
+
+
+static bool access_pvm_counter_freq(struct kvm_vcpu *vcpu,
+				    struct sys_reg_params *p,
+				    const struct sys_reg_desc *r)
+{
+	if (p->is_write)
+		return undef_access(vcpu, p, r);
+
+	if (pvm_vcpu_in_user_ctxt(vcpu) &&
+	    !(__vcpu_sys_reg(vcpu, CNTKCTL_EL1) &
+	      (ARCH_TIMER_USR_PCT_ACCESS_EN | ARCH_TIMER_USR_VCT_ACCESS_EN))) {
+		kvm_inject_sync(vcpu, kvm_vcpu_get_esr(vcpu));
+		return false;
+	}
+
+	p->regval = read_sysreg(cntfrq_el0);
 	return true;
 }
 
@@ -4069,7 +4147,8 @@ static const struct sys_reg_desc sys_reg_descs[] = {
 
 	{ SYS_DESC(SYS_SCXTNUM_EL1), undef_access },
 
-	{ SYS_DESC(SYS_CNTKCTL_EL1), NULL, reset_val, CNTKCTL_EL1, 0},
+	{ SYS_DESC(SYS_CNTKCTL_EL1), NULL, reset_val, CNTKCTL_EL1, 0,
+	  .set_user = set_cntkctl, .pvm_access = pvm_access_cntkctl },
 
 	{ SYS_DESC(SYS_CCSIDR_EL1), access_ccsidr,
 	  .pvm_access = access_ccsidr },
@@ -4212,19 +4291,25 @@ static const struct sys_reg_desc sys_reg_descs[] = {
 	AMU_AMEVTYPER1_EL0(14),
 	AMU_AMEVTYPER1_EL0(15),
 
+	{ SYS_DESC(SYS_CNTFRQ_EL0), undef_access,
+	  .pvm_access = access_pvm_counter_freq },
 	{ SYS_DESC(SYS_CNTPCT_EL0), .access = access_arch_timer,
-	  .get_user = arch_timer_get_user, .set_user = arch_timer_set_user },
+	  .get_user = arch_timer_get_user, .set_user = arch_timer_set_user,
+	  .pvm_access = access_arch_timer },
 	{ SYS_DESC(SYS_CNTVCT_EL0), .access = access_arch_timer,
-	  .get_user = arch_timer_get_user, .set_user = arch_timer_set_user },
+	  .get_user = arch_timer_get_user, .set_user = arch_timer_set_user,
+	  .pvm_access = access_arch_timer },
 	{ SYS_DESC(SYS_CNTPCTSS_EL0), access_arch_timer },
 	{ SYS_DESC(SYS_CNTVCTSS_EL0), access_arch_timer },
-	{ SYS_DESC(SYS_CNTP_TVAL_EL0), access_arch_timer },
-	TIMER_REG(CNTP_CTL_EL0, NULL),
-	TIMER_REG(CNTP_CVAL_EL0, NULL),
+	{ SYS_DESC(SYS_CNTP_TVAL_EL0), access_arch_timer,
+	  .pvm_access = access_arch_timer },
+	PVM_TIMER_REG(CNTP_CTL_EL0),
+	PVM_TIMER_REG(CNTP_CVAL_EL0),
 
-	{ SYS_DESC(SYS_CNTV_TVAL_EL0), access_arch_timer },
-	TIMER_REG(CNTV_CTL_EL0, NULL),
-	TIMER_REG(CNTV_CVAL_EL0, NULL),
+	{ SYS_DESC(SYS_CNTV_TVAL_EL0), access_arch_timer,
+	  .pvm_access = access_arch_timer },
+	PVM_TIMER_REG(CNTV_CTL_EL0),
+	PVM_TIMER_REG(CNTV_CVAL_EL0),
 
 	/* PMEVCNTRn_EL0 */
 	PMU_PMEVCNTR_EL0(0),
