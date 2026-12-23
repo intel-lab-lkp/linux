@@ -201,7 +201,7 @@ impl<'a, const SIZE: usize> ExclusiveIoMem<'a, SIZE> {
                 start,
                 size,
                 name.to_cstring()?,
-                io::resource::Flags::IORESOURCE_MEM,
+                io::resource::RequestFlags::empty(),
             )
             .ok_or(EBUSY)?;
 
