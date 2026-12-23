@@ -21,11 +21,112 @@ static u64 pvm_tlbi_operand(u64 addr, u16 asid)
 	return ((addr >> 12) & GENMASK_ULL(43, 0)) | ((u64)asid << 48);
 }
 
+/* Private ASIDs do not use the host KPTI user-ASID pairing. */
+static void pvm_vae1is(u64 arg)
+{
+	__tlbi(vae1is, arg);
+}
+
+static void pvm_rvae1is(u64 arg)
+{
+	__tlbi(rvae1is, arg);
+}
+
 void kvm_pvm_flush_tlb_asid(u16 asid)
 {
 	dsb(ishst);
 	__tlbi(aside1is, pvm_tlbi_operand(0, asid));
 	__tlbi_sync_s1ish_kernel();
+}
+
+static u16 pvm_mmu_asid(struct kvm_s2_mmu *mmu)
+{
+	struct kvm *kvm = kvm_s2_mmu_to_kvm(mmu);
+
+	if (mmu == &kvm->arch.mmu)
+		return kvm->arch.identity_shadow_asid;
+	return container_of(mmu, struct kvm_pvm_mmu, mmu)->shadow_asid;
+}
+
+static bool pvm_mmu_is_kernel(struct kvm_s2_mmu *mmu)
+{
+	struct kvm *kvm = kvm_s2_mmu_to_kvm(mmu);
+
+	return mmu != &kvm->arch.mmu &&
+	       container_of(mmu, struct kvm_pvm_mmu, mmu)->kern_pgd;
+}
+
+void kvm_pvm_flush_shadow_tlb(struct kvm_s2_mmu *mmu)
+{
+	if (pvm_mmu_is_kernel(mmu)) {
+		dsb(ishst);
+		__tlbi(vmalle1is);
+		__tlbi_sync_s1ish_kernel();
+		isb();
+	} else {
+		kvm_pvm_flush_tlb_asid(pvm_mmu_asid(mmu));
+	}
+}
+
+/**
+ * kvm_pvm_flush_shadow_tlb_ipa() - Invalidate a shadow mapping or subtree
+ * @mmu: Shadow translation context owning the mapping.
+ * @addr: Address within the shadow mapping being invalidated.
+ * @level: Level of the removed shadow page-table descriptor.
+ *
+ * For a table descriptor, use @level to determine the subtree's address
+ * range, not as a hardware TTL hint. Range invalidation must cover all
+ * translation levels, including cached intermediate walks. Fall back to
+ * context invalidation when range maintenance is unavailable or unsuitable.
+ * Complete the broadcast invalidation before returning so the caller can
+ * release the affected page-table references.
+ */
+void kvm_pvm_flush_shadow_tlb_ipa(struct kvm_s2_mmu *mmu, u64 addr, int level)
+{
+	if (level != KVM_PGTABLE_LAST_LEVEL) {
+		if (!pvm_mmu_is_kernel(mmu) && (level == 1 || level == 2) &&
+		    system_supports_tlb_range()) {
+			u64 size = kvm_granule_size(level);
+			u64 start = ALIGN_DOWN(addr, size);
+
+			dsb(ishst);
+			/* Invalidate intermediate walks as well as the retired leaves. */
+			__flush_tlb_range_op(pvm_vae1is, pvm_rvae1is, start, size >> PAGE_SHIFT,
+					     PAGE_SIZE, pvm_mmu_asid(mmu), TLBI_TTL_UNKNOWN, false);
+			__tlbi_sync_s1ish_kernel();
+			return;
+		}
+		kvm_pvm_flush_shadow_tlb(mmu);
+		return;
+	}
+	dsb(ishst);
+	if (pvm_mmu_is_kernel(mmu)) {
+		/* The software walker uses a folded TTBR1 address. */
+		addr = sign_extend64(addr, PVM_SHADOW_S1_VA_BITS - 1);
+		__tlbi(vaae1is, pvm_tlbi_operand(addr, 0));
+	} else {
+		__tlbi(vae1is, pvm_tlbi_operand(addr, pvm_mmu_asid(mmu)));
+	}
+	__tlbi_sync_s1ish_kernel();
+}
+
+void kvm_pvm_flush_shadow_tlb_ipa_nsh(struct kvm_s2_mmu *mmu, u64 addr, int level)
+{
+	/* Permission grants may leave other CPUs to fault on their old permissions. */
+	if (level != KVM_PGTABLE_LAST_LEVEL) {
+		kvm_pvm_flush_shadow_tlb_ipa(mmu, addr, level);
+		return;
+	}
+
+	dsb(nshst);
+	if (pvm_mmu_is_kernel(mmu)) {
+		addr = sign_extend64(addr, PVM_SHADOW_S1_VA_BITS - 1);
+		__tlbi(vaae1, pvm_tlbi_operand(addr, 0));
+	} else {
+		__tlbi(vae1, pvm_tlbi_operand(addr, pvm_mmu_asid(mmu)));
+	}
+	dsb(nsh);
+	isb();
 }
 
 int kvm_pvm_emulate_tlbi(struct kvm_vcpu *vcpu, u32 insn)

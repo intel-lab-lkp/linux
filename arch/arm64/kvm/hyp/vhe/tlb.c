@@ -11,6 +11,8 @@
 #include <asm/tlbflush.h>
 #include <asm/virt.h>
 
+#include "../../pvm/tlbi.h"
+
 struct tlb_inv_context {
 	struct kvm_s2_mmu	*mmu;
 	unsigned long		flags;
@@ -104,7 +106,7 @@ void __kvm_tlb_flush_vmid_ipa(struct kvm_s2_mmu *mmu,
 	struct tlb_inv_context cxt;
 
 	if (is_pvm_mode()) {
-		pvm_tlb_flush_all();
+		kvm_pvm_flush_shadow_tlb_ipa(mmu, ipa, level);
 		return;
 	}
 
@@ -140,10 +142,7 @@ void __kvm_tlb_flush_vmid_ipa_nsh(struct kvm_s2_mmu *mmu,
 	struct tlb_inv_context cxt;
 
 	if (is_pvm_mode()) {
-		dsb(nshst);
-		__tlbi(vmalle1);
-		dsb(nsh);
-		isb();
+		kvm_pvm_flush_shadow_tlb_ipa_nsh(mmu, ipa, level);
 		return;
 	}
 
@@ -180,7 +179,11 @@ void __kvm_tlb_flush_vmid_range(struct kvm_s2_mmu *mmu,
 	unsigned long stride;
 
 	if (is_pvm_mode()) {
-		pvm_tlb_flush_all();
+		/* A main-MMU range is a GFN request, not a single shadow VA. */
+		if (mmu == &mmu->arch->mmu)
+			pvm_tlb_flush_all();
+		else
+			kvm_pvm_flush_shadow_tlb(mmu);
 		return;
 	}
 
@@ -212,7 +215,10 @@ void __kvm_tlb_flush_vmid(struct kvm_s2_mmu *mmu)
 	struct tlb_inv_context cxt;
 
 	if (is_pvm_mode()) {
-		pvm_tlb_flush_all();
+		if (mmu == &mmu->arch->mmu)
+			pvm_tlb_flush_all();
+		else
+			kvm_pvm_flush_shadow_tlb(mmu);
 		return;
 	}
 
