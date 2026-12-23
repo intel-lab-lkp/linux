@@ -243,7 +243,22 @@ static void srcu_leak_callback(struct rcu_head *rhp) { }
 static void srcu_do_enqueue(struct srcu_struct *ssp, struct rcu_head *rhp,
 			    rcu_callback_t func)
 {
+	static DEFINE_RATELIMIT_STATE(rcu_srcutiny_dup_rs,
+				      DEFAULT_RATELIMIT_INTERVAL,
+				      DEFAULT_RATELIMIT_BURST);
 	unsigned long flags;
+
+	/* Takes debugobjects locks, so must come after the deferral. */
+	if (debug_rcu_head_queue(rhp)) {
+		if (__ratelimit(&rcu_srcutiny_dup_rs)) {
+			pr_err("%s(): Duplicate call_srcu() CB %p->%pS()\n",
+			       __func__, rhp, rhp->func);
+			mem_dump_obj(rhp);
+			dump_stack();
+		}
+		WRITE_ONCE(rhp->func, srcu_leak_callback);
+		return;
+	}
 
 	rhp->func = func;
 	rhp->next = NULL;
@@ -295,10 +310,6 @@ void srcu_defer_drain(struct irq_work *iw)
 }
 EXPORT_SYMBOL_GPL(srcu_defer_drain);
 
-static DEFINE_RATELIMIT_STATE(rcu_srcutiny_dup_rs,
-			      DEFAULT_RATELIMIT_INTERVAL,
-			      DEFAULT_RATELIMIT_BURST);
-
 void call_srcu(struct srcu_struct *ssp, struct rcu_head *rhp,
 	       rcu_callback_t func)
 {
@@ -309,17 +320,6 @@ void call_srcu(struct srcu_struct *ssp, struct rcu_head *rhp,
 	if (WARN_ON_ONCE(!func))
 		return;
 
-	if (debug_rcu_head_queue(rhp)) {
-		if (__ratelimit(&rcu_srcutiny_dup_rs)) {
-			pr_err("%s(): Duplicate call_srcu() CB %p->%pS()\n",
-			       __func__, rhp, rhp->func);
-			mem_dump_obj(rhp);
-			dump_stack();
-		}
-		WRITE_ONCE(rhp->func, srcu_leak_callback);
-		return;
-	}
-
 	/* Record the caller: the irq_work's stack says nothing about it. */
 	kasan_record_aux_stack(rhp);
 
@@ -328,7 +328,6 @@ void call_srcu(struct srcu_struct *ssp, struct rcu_head *rhp,
 		if (READ_ONCE(srcu_defer_draining) && !in_nmi()) {
 			WARN_ONCE(IS_ENABLED(CONFIG_PROVE_RCU),
 				  "call_srcu() re-entered during callback drain; leaking callback\n");
-			debug_rcu_head_unqueue(rhp);
 			return;
 		}
 		rhp->func = func;
