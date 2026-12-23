@@ -401,22 +401,31 @@ int irdma_sc_del_hmc_obj(struct irdma_sc_dev *dev,
 		return -EINVAL;
 	}
 
+	irdma_find_sd_index_limit(info->hmc_info, info->rsrc_type,
+				  info->start_idx, info->count, &sd_idx,
+				  &sd_lmt);
+	if (sd_idx >= info->hmc_info->sd_table.sd_cnt ||
+	    sd_lmt > info->hmc_info->sd_table.sd_cnt) {
+		ibdev_dbg(to_ibdev(dev), "HMC: invalid sd_idx\n");
+		return -EINVAL;
+	}
+
 	irdma_find_pd_index_limit(info->hmc_info, info->rsrc_type,
 				  info->start_idx, info->count, &pd_idx,
 				  &pd_lmt);
 
 	for (j = pd_idx; j < pd_lmt; j++) {
-		sd_idx = j / IRDMA_HMC_PD_CNT_IN_SD;
+		i = j / IRDMA_HMC_PD_CNT_IN_SD;
 
-		if (!info->hmc_info->sd_table.sd_entry[sd_idx].valid)
+		if (!info->hmc_info->sd_table.sd_entry[i].valid)
 			continue;
 
-		if (info->hmc_info->sd_table.sd_entry[sd_idx].entry_type !=
+		if (info->hmc_info->sd_table.sd_entry[i].entry_type !=
 		    IRDMA_SD_TYPE_PAGED)
 			continue;
 
 		rel_pd_idx = j % IRDMA_HMC_PD_CNT_IN_SD;
-		pd_table = &info->hmc_info->sd_table.sd_entry[sd_idx].u.pd_table;
+		pd_table = &info->hmc_info->sd_table.sd_entry[i].u.pd_table;
 		if (pd_table->pd_entry &&
 		    pd_table->pd_entry[rel_pd_idx].valid) {
 			ret_code = irdma_remove_pd_bp(dev, info->hmc_info, j);
@@ -426,15 +435,6 @@ int irdma_sc_del_hmc_obj(struct irdma_sc_dev *dev,
 				return ret_code;
 			}
 		}
-	}
-
-	irdma_find_sd_index_limit(info->hmc_info, info->rsrc_type,
-				  info->start_idx, info->count, &sd_idx,
-				  &sd_lmt);
-	if (sd_idx >= info->hmc_info->sd_table.sd_cnt ||
-	    sd_lmt > info->hmc_info->sd_table.sd_cnt) {
-		ibdev_dbg(to_ibdev(dev), "HMC: invalid sd_idx\n");
-		return -EINVAL;
 	}
 
 	for (i = sd_idx; i < sd_lmt; i++) {
