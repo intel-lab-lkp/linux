@@ -35,6 +35,7 @@
 #include <linux/msi.h>
 #include <uapi/linux/iommufd.h>
 #include <linux/generic_pt/iommu.h>
+#include <kunit/static_stub.h>
 
 #include "dma-iommu.h"
 #include "iommu-priv.h"
@@ -4125,6 +4126,27 @@ err_unlock:
 }
 EXPORT_SYMBOL_NS_GPL(iommu_replace_group_handle, "IOMMUFD_INTERNAL");
 
+#ifdef CONFIG_PCI_KUNIT_TEST
+int pci_reset_test_setup_default_domain(struct iommu_group *group)
+{
+	guard(mutex)(&group->mutex);
+	return iommu_setup_default_domain(group, IOMMU_DOMAIN_IDENTITY);
+}
+
+void pci_reset_test_group_cleanup(struct iommu_group *group)
+{
+	guard(mutex)(&group->mutex);
+	if (group->default_domain) {
+		iommu_domain_free(group->default_domain);
+		group->default_domain = NULL;
+	}
+	if (group->blocking_domain) {
+		iommu_domain_free(group->blocking_domain);
+		group->blocking_domain = NULL;
+	}
+	group->domain = NULL;
+}
+#endif
 
 static struct iommu_group *pci_reset_group_lock(struct pci_dev *pdev);
 
@@ -4160,6 +4182,7 @@ int pci_dev_reset_iommu_prepare(struct pci_dev *pdev)
 	void *entry;
 	int ret;
 
+	KUNIT_STATIC_STUB_REDIRECT(pci_dev_reset_iommu_prepare, pdev);
 
 	if (!pci_dev_reset_iommu_required(pdev))
 		return 0;
@@ -4361,6 +4384,7 @@ void pci_dev_reset_iommu_done(struct pci_dev *pdev)
 	unsigned long pasid;
 	void *entry;
 
+	KUNIT_STATIC_STUB_REDIRECT(pci_dev_reset_iommu_done, pdev);
 
 	if (!pci_dev_reset_iommu_required(pdev))
 		return;

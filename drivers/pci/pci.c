@@ -35,6 +35,7 @@
 #include <linux/aer.h>
 #include <linux/bitfield.h>
 #include <linux/suspend.h>
+#include <kunit/static_stub.h>
 #include "pci.h"
 
 DEFINE_MUTEX(pci_slot_mutex);
@@ -1884,6 +1885,7 @@ static void pci_restore_config_space(struct pci_dev *pdev)
  */
 void pci_restore_state(struct pci_dev *dev)
 {
+	KUNIT_STATIC_STUB_REDIRECT(pci_restore_state, dev);
 
 	pci_restore_pcie_state(dev);
 	pci_restore_pasid_state(dev);
@@ -4813,6 +4815,8 @@ static int __pci_bridge_wait_for_secondary_bus(struct pci_dev *dev,
 	struct pci_dev *child __free(pci_dev_put) = NULL;
 	int delay;
 
+	KUNIT_STATIC_STUB_REDIRECT(pci_bridge_wait_for_secondary_bus, dev,
+				   reset_type);
 
 	if (pci_dev_is_disconnected(dev))
 		return 0;
@@ -4970,6 +4974,7 @@ void __weak pcibios_reset_secondary_bus(struct pci_dev *dev)
  */
 int pci_bridge_secondary_bus_reset(struct pci_dev *dev)
 {
+	KUNIT_STATIC_STUB_REDIRECT(pci_bridge_secondary_bus_reset, dev);
 
 	if (!dev->block_cfg_access)
 		pci_warn_once(dev, "unlocked secondary bus reset via: %pS\n",
@@ -4982,6 +4987,7 @@ EXPORT_SYMBOL_GPL(pci_bridge_secondary_bus_reset);
 
 int pci_bridge_secondary_bus_reset_locked(struct pci_dev *dev)
 {
+	KUNIT_STATIC_STUB_REDIRECT(pci_bridge_secondary_bus_reset_locked, dev);
 
 	lockdep_assert_held(&pci_bus_sem);
 	if (!dev->block_cfg_access)
@@ -5231,6 +5237,7 @@ static void pci_dev_reset_prepare(struct pci_dev *dev)
 
 static void pci_dev_save_and_disable_config(struct pci_dev *dev)
 {
+	KUNIT_STATIC_STUB_REDIRECT(pci_dev_save_and_disable_config, dev);
 
 	device_lock_assert(&dev->dev);
 
@@ -5257,6 +5264,7 @@ static void pci_dev_save_and_disable_config(struct pci_dev *dev)
 
 static void pci_dev_save_and_disable(struct pci_dev *dev)
 {
+	KUNIT_STATIC_STUB_REDIRECT(pci_dev_save_and_disable, dev);
 
 	pci_dev_reset_prepare(dev);
 	pci_dev_save_and_disable_config(dev);
@@ -5707,6 +5715,18 @@ static void pci_bus_restore_locked(struct pci_bus *bus, struct pci_dev *last,
 	}
 }
 
+#ifdef CONFIG_PCI_KUNIT_TEST
+static void pci_bus_restore_done_locked(struct pci_bus *bus)
+{
+	struct pci_dev *dev;
+
+	list_for_each_entry(dev, &bus->devices, bus_list) {
+		pci_dev_reset_done(dev);
+		if (dev->subordinate)
+			pci_bus_restore_done_locked(dev->subordinate);
+	}
+}
+#endif /* CONFIG_PCI_KUNIT_TEST */
 
 /*
  * Save and disable devices from the top of the tree down while holding
@@ -5748,6 +5768,20 @@ static void pci_slot_restore_locked(struct pci_slot *slot,
 	}
 }
 
+#ifdef CONFIG_PCI_KUNIT_TEST
+static void pci_slot_restore_done_locked(struct pci_slot *slot)
+{
+	struct pci_dev *dev;
+
+	list_for_each_entry(dev, &slot->bus->devices, bus_list) {
+		if (!pci_dev_in_reset_slot(dev, slot))
+			continue;
+		pci_dev_reset_done(dev);
+		if (dev->subordinate)
+			pci_bus_restore_done_locked(dev->subordinate);
+	}
+}
+#endif /* CONFIG_PCI_KUNIT_TEST */
 
 static bool pci_bus_reset_iommu_supported(struct pci_bus *bus,
 					  struct pci_slot *slot)
@@ -7551,3 +7585,7 @@ static int __init pci_realloc_setup_params(void)
 	return 0;
 }
 pure_initcall(pci_realloc_setup_params);
+
+#ifdef CONFIG_PCI_KUNIT_TEST
+#include "pci_kunit_test.c"
+#endif
