@@ -263,6 +263,7 @@ struct intel_pinctrl {
 	struct intel_community *communities;
 	size_t ncommunities;
 	struct intel_pinctrl_context context;
+	unsigned long *direct_irq_cleared;
 	int irq;
 };
 

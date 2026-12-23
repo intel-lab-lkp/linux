@@ -8,6 +8,7 @@
  */
 
 #include <linux/acpi.h>
+#include <linux/bitmap.h>
 #include <linux/cleanup.h>
 #include <linux/export.h>
 #include <linux/gpio/driver.h>
@@ -513,6 +514,13 @@ static u32 __intel_gpio_set_direction(u32 value, bool input, bool output)
 static int __intel_gpio_get_gpio_mode(u32 value)
 {
 	return (value & PADCFG0_PMODE_MASK) >> PADCFG0_PMODE_SHIFT;
+}
+
+static bool __intel_gpio_is_direct_irq(u32 value)
+{
+	return (value & PADCFG0_GPIROUTIOXAPIC) &&
+	       (__intel_gpio_get_direction(value) == PAD_CONNECT_INPUT) &&
+	       (__intel_gpio_get_gpio_mode(value) == PADCFG0_PMODE_GPIO);
 }
 
 static int intel_gpio_get_gpio_mode(void __iomem *padcfg0)
@@ -1544,6 +1552,107 @@ static int intel_pinctrl_pm_init(struct intel_pinctrl *pctrl)
 	return 0;
 }
 
+#ifdef CONFIG_ACPI
+static bool intel_pinctrl_clear_direct_irq_mode(struct intel_pinctrl *pctrl, unsigned int pin)
+{
+	void __iomem *padcfg0;
+	bool direct;
+	u32 value;
+
+	if (!intel_pad_usable(pctrl, pin))
+		return false;
+
+	scoped_guard(raw_spinlock_irqsave, &pctrl->lock) {
+		padcfg0 = intel_get_padcfg(pctrl, pin, PADCFG0);
+		value = readl(padcfg0);
+		direct = __intel_gpio_is_direct_irq(value);
+		if (direct)
+			writel(value & ~PADCFG0_GPIROUTIOXAPIC, padcfg0);
+	}
+
+	return direct;
+}
+
+static int intel_pinctrl_gpioint_collect(struct acpi_resource *ares, void *data)
+{
+	struct intel_pinctrl *pctrl = data;
+	struct acpi_resource_gpio *agpio;
+	acpi_handle handle;
+	unsigned int i;
+	int pin;
+
+	if (!acpi_gpio_get_irq_resource(ares, &agpio))
+		return 1;
+
+	if (!agpio->resource_source.string_length)
+		return 1;
+
+	if (ACPI_FAILURE(acpi_get_handle(NULL, agpio->resource_source.string_ptr, &handle)))
+		return 1;
+
+	if (handle != ACPI_HANDLE(pctrl->dev))
+		return 1;
+
+	for (i = 0; i < agpio->pin_table_length; i++) {
+		pin = intel_gpio_to_pin(pctrl, agpio->pin_table[i], NULL, NULL);
+		if (pin < 0 || pin >= pctrl->soc->npins)
+			continue;
+
+		if (intel_pinctrl_clear_direct_irq_mode(pctrl, pin)) {
+			__set_bit(pin, pctrl->direct_irq_cleared);
+			dev_info(pctrl->dev, FW_BUG "pin %u: GpioInt() in Direct IRQ mode, disabling\n",
+				 pin);
+		}
+	}
+
+	/* Don't add to the resource list */
+	return 1;
+}
+
+static acpi_status intel_pinctrl_gpioint_lookup(acpi_handle handle, u32 level,
+						void *data, void **retval)
+{
+	struct acpi_device *adev = acpi_fetch_acpi_dev(handle);
+	LIST_HEAD(res_list);
+
+	if (!adev || !adev->status.present)
+		return AE_OK;
+
+	if (acpi_dev_get_resources(adev, &res_list, intel_pinctrl_gpioint_collect, data) >= 0)
+		acpi_dev_free_resource_list(&res_list);
+
+	return AE_OK;
+}
+
+/*
+ * Some firmware leaves pads used as GpioInt() in Direct IRQ mode, routing
+ * them also to an IOxAPIC line that may be shared with other devices, such
+ * as the LPSS I2C host controller. The idle level of such a pad then causes
+ * an interrupt storm on that line until the GpioInt() consumer requests the
+ * pin, which clears the routing. Clear it up front.
+ */
+static int intel_pinctrl_acpi_init(struct intel_pinctrl *pctrl)
+{
+	if (!ACPI_HANDLE(pctrl->dev))
+		return 0;
+
+	pctrl->direct_irq_cleared = devm_bitmap_zalloc(pctrl->dev, pctrl->soc->npins, GFP_KERNEL);
+	if (!pctrl->direct_irq_cleared)
+		return -ENOMEM;
+
+	/* Find the GpioInt() pins and clear their Direct IRQ routing */
+	acpi_walk_namespace(ACPI_TYPE_DEVICE, ACPI_ROOT_OBJECT, ACPI_UINT32_MAX,
+			    intel_pinctrl_gpioint_lookup, NULL, pctrl, NULL);
+
+	return 0;
+}
+#else
+static int intel_pinctrl_acpi_init(struct intel_pinctrl *pctrl)
+{
+	return 0;
+}
+#endif /* CONFIG_ACPI */
+
 static int intel_pinctrl_probe_pwm(struct intel_pinctrl *pctrl,
 				   struct intel_community *community,
 				   unsigned short capability_offset)
@@ -1684,6 +1793,10 @@ int intel_pinctrl_probe(struct platform_device *pdev,
 	if (IS_ERR(pctrl->pctldev))
 		return PTR_ERR(pctrl->pctldev);
 
+	ret = intel_pinctrl_acpi_init(pctrl);
+	if (ret)
+		return ret;
+
 	ret = intel_gpio_probe(pctrl, irq);
 	if (ret)
 		return ret;
@@ -1768,13 +1881,6 @@ int intel_pinctrl_probe_by_uid(struct platform_device *pdev)
 }
 EXPORT_SYMBOL_NS_GPL(intel_pinctrl_probe_by_uid, "PINCTRL_INTEL");
 
-static bool __intel_gpio_is_direct_irq(u32 value)
-{
-	return (value & PADCFG0_GPIROUTIOXAPIC) &&
-	       (__intel_gpio_get_direction(value) == PAD_CONNECT_INPUT) &&
-	       (__intel_gpio_get_gpio_mode(value) == PADCFG0_PMODE_GPIO);
-}
-
 static bool intel_pinctrl_should_save(struct intel_pinctrl *pctrl, unsigned int pin)
 {
 	const struct pin_desc *pd = pin_desc_get(pctrl->pctldev, pin);
@@ -1791,6 +1897,16 @@ static bool intel_pinctrl_should_save(struct intel_pinctrl *pctrl, unsigned int 
 	 */
 	if (pd->mux_owner || pd->gpio_owner ||
 	    gpiochip_line_is_irq(&pctrl->chip, intel_pin_to_gpio(pctrl, pin)))
+		return true;
+
+	/*
+	 * The pins referenced by ACPI GpioInt() resources had the Direct IRQ
+	 * routing disabled during probe. Save and restore them regardless of
+	 * the ownership so that firmware can't re-enable the routing during
+	 * resume.
+	 */
+	if (pctrl->direct_irq_cleared && pin < pctrl->soc->npins &&
+	    test_bit(pin, pctrl->direct_irq_cleared))
 		return true;
 
 	/*
