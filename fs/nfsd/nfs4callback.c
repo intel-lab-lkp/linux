@@ -1165,7 +1165,13 @@ static int max_cb_time(struct net *net)
 	return max(((u32)nn->nfsd4_lease)/10, 1u) * HZ;
 }
 
-static bool nfsd4_queue_cb(struct nfsd4_callback *cb)
+/**
+ * nfsd4_queue_cb - requeue a callback that nfsd4_run_cb() has started
+ * @cb: callback that nfsd4_run_cb() has already counted as in flight
+ *
+ * Return: false if @cb was already queued.
+ */
+bool nfsd4_queue_cb(struct nfsd4_callback *cb)
 {
 	struct nfs4_client *clp = cb->cb_clp;
 
@@ -1870,8 +1876,13 @@ nfsd4_run_cb_work(struct work_struct *work)
 	if (!clnt || clp->cl_state == NFSD4_COURTESY) {
 		/*
 		 * Callback channel broken, client killed or
-		 * nfs4_client in courtesy state; give up.
+		 * nfs4_client in courtesy state; give up, unless
+		 * ->undelivered keeps the callback.
 		 */
+		if (!test_bit(NFSD4_CLIENT_CB_KILL, &clp->cl_flags) &&
+		    cb->cb_ops && cb->cb_ops->undelivered &&
+		    cb->cb_ops->undelivered(cb))
+			return;
 		nfsd41_destroy_cb(cb);
 		return;
 	}
