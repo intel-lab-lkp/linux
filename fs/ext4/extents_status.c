@@ -1814,8 +1814,10 @@ int ext4_seq_es_shrinker_info_show(struct seq_file *seq, void *v)
 {
 	struct ext4_sb_info *sbi = EXT4_SB((struct super_block *) seq->private);
 	struct ext4_es_stats *es_stats = &sbi->s_es_stats;
-	struct ext4_inode_info *ei, *max = NULL;
+	struct ext4_inode_info *ei;
 	unsigned int inode_cnt = 0;
+	unsigned int max_all_nr = 0, max_shk_nr = 0;
+	u64 max_ino = 0;
 
 	if (v != SEQ_START_TOKEN)
 		return 0;
@@ -1823,11 +1825,16 @@ int ext4_seq_es_shrinker_info_show(struct seq_file *seq, void *v)
 	/* here we just find an inode that has the max nr. of objects */
 	spin_lock(&sbi->s_es_lock);
 	list_for_each_entry(ei, &sbi->s_es_list, i_es_list) {
+		/* Diagnostic snapshot without taking i_es_lock */
+		unsigned int all_nr = data_race(ei->i_es_all_nr);
+
 		inode_cnt++;
-		if (max && max->i_es_all_nr < ei->i_es_all_nr)
-			max = ei;
-		else if (!max)
-			max = ei;
+		if (inode_cnt == 1 || all_nr > max_all_nr) {
+			max_ino = ei->vfs_inode.i_ino;
+			max_all_nr = all_nr;
+			/* Diagnostic snapshot without taking i_es_lock */
+			max_shk_nr = data_race(ei->i_es_shk_nr);
+		}
 	}
 	spin_unlock(&sbi->s_es_lock);
 
@@ -1847,7 +1854,7 @@ int ext4_seq_es_shrinker_info_show(struct seq_file *seq, void *v)
 		seq_printf(seq,
 		    "maximum:\n  %llu inode (%u objects, %u reclaimable)\n"
 		    "  %llu us max scan time\n",
-		    max->vfs_inode.i_ino, max->i_es_all_nr, max->i_es_shk_nr,
+		    max_ino, max_all_nr, max_shk_nr,
 		    div_u64(es_stats->es_stats_max_scan_time, 1000));
 
 	return 0;
