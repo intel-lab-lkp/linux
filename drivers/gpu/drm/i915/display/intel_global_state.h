@@ -60,6 +60,5 @@ int intel_atomic_global_state_setup_commit(struct intel_atomic_state *state);
 void intel_atomic_global_state_commit_done(struct intel_atomic_state *state);
 int intel_atomic_global_state_wait_for_dependencies(struct intel_atomic_state *state);
 
-bool intel_atomic_global_state_is_serialized(struct intel_atomic_state *state);
 
 #endif

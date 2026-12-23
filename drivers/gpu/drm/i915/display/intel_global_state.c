@@ -328,18 +328,6 @@ int intel_atomic_serialize_global_state(struct intel_global_state *obj_state)
 	return 0;
 }
 
-bool
-intel_atomic_global_state_is_serialized(struct intel_atomic_state *state)
-{
-	struct intel_display *display = to_intel_display(state);
-	struct intel_crtc *crtc;
-
-	for_each_intel_crtc(display, crtc)
-		if (!intel_atomic_get_new_crtc_state(state, crtc))
-			return false;
-	return true;
-}
-
 int
 intel_atomic_global_state_setup_commit(struct intel_atomic_state *state)
 {

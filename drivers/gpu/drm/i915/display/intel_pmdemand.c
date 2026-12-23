@@ -640,7 +640,11 @@ void intel_pmdemand_pre_plane_update(struct intel_atomic_state *state)
 	if (!HAS_PMDEMAND(display))
 		return;
 
-	if (!new_pmdemand_state ||
+	if (!new_pmdemand_state)
+		return;
+
+	/* The hardware may still hold higher values, e.g. from firmware */
+	if (!new_pmdemand_state->base.serialized &&
 	    !intel_pmdemand_state_changed(new_pmdemand_state,
 					  old_pmdemand_state))
 		return;
@@ -649,7 +653,7 @@ void intel_pmdemand_pre_plane_update(struct intel_atomic_state *state)
 
 	intel_pmdemand_program_params(display, new_pmdemand_state,
 				      old_pmdemand_state,
-				      intel_atomic_global_state_is_serialized(state));
+				      new_pmdemand_state->base.serialized);
 }
 
 void intel_pmdemand_post_plane_update(struct intel_atomic_state *state)
@@ -663,7 +667,10 @@ void intel_pmdemand_post_plane_update(struct intel_atomic_state *state)
 	if (!HAS_PMDEMAND(display))
 		return;
 
-	if (!new_pmdemand_state ||
+	if (!new_pmdemand_state)
+		return;
+
+	if (!new_pmdemand_state->base.serialized &&
 	    !intel_pmdemand_state_changed(new_pmdemand_state,
 					  old_pmdemand_state))
 		return;
@@ -671,5 +678,5 @@ void intel_pmdemand_post_plane_update(struct intel_atomic_state *state)
 	WARN_ON(!new_pmdemand_state->base.changed);
 
 	intel_pmdemand_program_params(display, new_pmdemand_state, NULL,
-				      intel_atomic_global_state_is_serialized(state));
+				      new_pmdemand_state->base.serialized);
 }
