@@ -2483,6 +2483,12 @@ out_unlock:
 	return ret == -EAGAIN ? 0 : ret;
 }
 
+/* Shadow indices are guest VAs; notifier aging by GFN cannot cover aliases. */
+static bool pvm_age_gfn(struct kvm *kvm, struct kvm_gfn_range *range)
+{
+	return true;
+}
+
 static int user_mem_abort(const struct kvm_s2_fault_desc *s2fd,
 			  struct kvm_s2_fault_result *result)
 {
@@ -3530,8 +3536,8 @@ static const struct kvm_vm_s2_ops kvm_default_vm_s2_ops = {
 static const struct kvm_vm_s2_ops pvm_vm_s2_ops = {
 	.vm_flush_remote_tlbs		= kvm_vm_flush_remote_tlbs,
 	.vm_flush_remote_tlbs_range	= kvm_vm_flush_remote_tlbs_range,
-	.vm_age_gfn			= kvm_vm_age_gfn,
-	.vm_test_age_gfn		= kvm_vm_test_age_gfn,
+	.vm_age_gfn			= pvm_age_gfn,
+	.vm_test_age_gfn		= pvm_age_gfn,
 	.vm_stage2_unmap_range		= kvm_vm_stage2_unmap_range,
 	.vm_mem_abort			= pvm_vm_mem_abort,
 };
