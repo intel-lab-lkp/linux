@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-only
+#include <errno.h>
 #include <fcntl.h>
 #include <stdlib.h>
 
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 
+#include <linux/io.h>
 #include <linux/limits.h>
 #include <linux/pci_regs.h>
 #include <linux/sizes.h>
@@ -102,6 +104,67 @@ TEST_F(vfio_pci_device_test, validate_bars)
 		ASSERT_NE(0, bar->info.size);
 		printf("BAR %d mapped at %p (size 0x%llx)\n", i, bar->vaddr, bar->info.size);
 	}
+}
+
+static void zap_bar_mappings(struct vfio_pci_device *device)
+{
+	vfio_pci_cmd_clear(device, PCI_COMMAND_MEMORY);
+	vfio_pci_cmd_set(device, PCI_COMMAND_MEMORY);
+}
+
+TEST_F(vfio_pci_device_test, bar_write_fault_after_clear_refs)
+{
+	struct procfs_smaps_info smaps;
+	struct vfio_pci_ram_bar ram_bar;
+	u64 pmd_size;
+	u32 orig;
+	int ret;
+
+	ret = sysfs_hpage_pmd_size_get(&pmd_size);
+	if (ret == -ENOENT)
+		SKIP(return, "Transparent huge pages unsupported\n");
+	ASSERT_EQ(0, ret);
+
+	ret = vfio_pci_find_ram_bar(self->device, pmd_size, &ram_bar);
+	if (ret == -ENOENT)
+		SKIP(return, "No RAM-backed BAR >= 0x%llx on %s\n",
+		     (unsigned long long)pmd_size, device_bdf);
+	ASSERT_EQ(0, ret);
+
+	ret = procfs_smaps_info_get(ram_bar.vaddr, &smaps);
+	if (ret == -ENOENT)
+		SKIP(return, "/proc/self/smaps unsupported\n");
+	ASSERT_EQ(0, ret);
+
+	if (!smaps.thp_eligible)
+		SKIP(return, "BAR mapping not eligible for huge faults\n");
+	if (!smaps.soft_dirty)
+		SKIP(return, "soft-dirty tracking unsupported\n");
+
+	zap_bar_mappings(self->device);
+
+	procfs_clear_soft_dirty();
+	ASSERT_EQ(0, procfs_smaps_info_get(ram_bar.vaddr, &smaps));
+	ASSERT_FALSE(smaps.soft_dirty);
+
+	/*
+	 * Clearing soft-dirty write-protects the BAR mapping. Read from the
+	 * BAR first to fault in a read-only huge mapping, then write to it to
+	 * exercise upgrading that mapping to writable.
+	 */
+	orig = readl(ram_bar.vaddr);
+	writel(~orig, ram_bar.vaddr);
+	ASSERT_EQ(~orig, readl(ram_bar.vaddr));
+
+	/*
+	 * Zap the BAR mappings while soft-dirty remains cleared and issue an
+	 * immediate write to exercise faulting in a writable huge mapping on
+	 * an initial store.
+	 */
+	zap_bar_mappings(self->device);
+
+	writel(orig, ram_bar.vaddr);
+	ASSERT_EQ(orig, readl(ram_bar.vaddr));
 }
 
 FIXTURE(vfio_pci_irq_test) {
