@@ -4070,7 +4070,10 @@ static void ath12k_bss_assoc(struct ath12k *ar,
 	struct ath12k_link_sta *arsta;
 	struct ieee80211_sta *ap_sta;
 	struct ath12k_sta *ahsta;
+	struct ieee80211_sta_ht_cap ht_cap;
+	struct ieee80211_he_6ghz_capa he_6ghz_capa;
 	u32 hemode = 0;
+	bool is_authorized;
 	int ret;
 
 	lockdep_assert_wiphy(ath12k_ar_to_hw(ar)->wiphy);
@@ -4111,6 +4114,10 @@ static void ath12k_bss_assoc(struct ath12k *ar,
 		rcu_read_unlock();
 		return;
 	}
+
+	ht_cap = link_sta->ht_cap;
+	he_6ghz_capa = link_sta->he_6ghz_capa;
+	is_authorized = ahsta->is_authorized;
 
 	ret = ath12k_peer_assoc_prepare(ar, arvif, arsta, peer_arg, false);
 	if (ret) {
@@ -4155,7 +4162,7 @@ static void ath12k_bss_assoc(struct ath12k *ar,
 	}
 
 	ret = ath12k_setup_peer_smps(ar, arvif, bss_conf->bssid,
-				     &link_sta->ht_cap, &link_sta->he_6ghz_capa);
+				     &ht_cap, &he_6ghz_capa);
 	if (ret) {
 		ath12k_warn(ar->ab, "failed to setup peer SMPS for vdev %d: %d\n",
 			    arvif->vdev_id, ret);
@@ -4190,7 +4197,7 @@ static void ath12k_bss_assoc(struct ath12k *ar,
 		   arvif->vdev_id, bss_conf->bssid, vif->cfg.aid);
 
 	/* Authorize BSS Peer */
-	if (ahsta->is_authorized) {
+	if (is_authorized) {
 		ret = ath12k_wmi_set_peer_param(ar, arvif->bssid,
 						arvif->vdev_id,
 						WMI_PEER_AUTHORIZE,
