@@ -1022,6 +1022,7 @@ static int pnv_eeh_reset_vf_pe(struct eeh_pe *pe, int option)
  * pnv_eeh_reset - Reset the specified PE
  * @pe: EEH PE
  * @option: reset option
+ * @rescan_locked: caller holds pci_rescan_remove_lock
  *
  * Do reset on the indicated PE. For PCI bus sensitive PE,
  * we need to reset the parent p2p bridge. The PHB has to
@@ -1030,7 +1031,7 @@ static int pnv_eeh_reset_vf_pe(struct eeh_pe *pe, int option)
  * through FLR. For now, we don't have OPAL APIs to do HARD
  * reset yet, so all reset would be SOFT (HOT) reset.
  */
-static int pnv_eeh_reset(struct eeh_pe *pe, int option)
+static int pnv_eeh_reset(struct eeh_pe *pe, int option, bool rescan_locked)
 {
 	struct pci_controller *hose = pe->phb;
 	struct pnv_phb *phb;
@@ -1078,7 +1079,10 @@ static int pnv_eeh_reset(struct eeh_pe *pe, int option)
 	if (pe->type & EEH_PE_VF)
 		return pnv_eeh_reset_vf_pe(pe, option);
 
-	bus = eeh_pe_bus_get(pe);
+	if (rescan_locked)
+		bus = eeh_pe_bus_get_nolock(pe);
+	else
+		bus = eeh_pe_bus_get(pe);
 	if (!bus) {
 		pr_err("%s: Cannot find PCI bus for PHB#%x-PE#%x\n",
 			__func__, pe->phb->global_number, pe->addr);
@@ -1108,7 +1112,10 @@ static int pnv_eeh_reset(struct eeh_pe *pe, int option)
 		if (option == EEH_RESET_DEACTIVATE)
 			return 0;
 
-		rc = pci_bus_error_reset(bus->self);
+		if (rescan_locked)
+			rc = pci_bus_error_reset_locked(bus->self);
+		else
+			rc = pci_bus_error_reset(bus->self);
 		if (!rc)
 			return 0;
 	}
