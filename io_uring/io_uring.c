@@ -1249,16 +1249,20 @@ void __io_submit_flush_completions(struct io_ring_ctx *ctx)
 	bool drain_done = false;
 
 	/*
-	 * Drop the files before the CQEs are posted, so they're released by
-	 * the time the completions are visible. Not for requests that are
-	 * requeued or still referenced, those aren't freed below.
+	 * Drop the request file references before posting CQEs, but use
+	 * deferred fput here: this runs with uring_lock held and a
+	 * synchronous __fput_sync can block in ->release (e.g. FUSE
+	 * writeback) while the FUSE daemon needs uring_lock to make
+	 * progress.  fput() task work runs before returning to userspace.
+	 * Not for requests that are requeued or still referenced, those
+	 * aren't freed below.
 	 */
 	__wq_list_for_each(node, &state->compl_reqs) {
 		struct io_kiocb *req = container_of(node, struct io_kiocb,
 					    comp_list);
 
 		if (!io_req_shared(req))
-			io_req_put_file(req, true);
+			io_req_put_file(req, false);
 	}
 
 	__io_cq_lock(ctx);
