@@ -2073,7 +2073,7 @@ err_out:
 static bool smb_break_all_write_oplock(struct ksmbd_work *work,
 				       struct ksmbd_file *fp, int is_trunc)
 {
-	struct oplock_info *brk_opinfo;
+	struct oplock_info *brk_opinfo, *op;
 	bool sent_break = false;
 
 	brk_opinfo = opinfo_get_list(fp->f_ci, NULL, NULL);
@@ -2083,6 +2083,25 @@ static bool smb_break_all_write_oplock(struct ksmbd_work *work,
 	    brk_opinfo->level != SMB2_OPLOCK_LEVEL_EXCLUSIVE) {
 		opinfo_put(brk_opinfo);
 		return false;
+	}
+
+	op = opinfo_get(fp);
+	if (op) {
+		bool same_owner;
+
+		/* compare_guid_key() needs ci->m_lock to read brk_opinfo->conn */
+		down_read(&fp->f_ci->m_lock);
+		same_owner = brk_opinfo == op ||
+			(op->is_lease && brk_opinfo->is_lease &&
+			 compare_guid_key(brk_opinfo, work->conn->ClientGUID,
+					  op->o_lease->lease_key));
+		up_read(&fp->f_ci->m_lock);
+
+		opinfo_put(op);
+		if (same_owner) {
+			opinfo_put(brk_opinfo);
+			return false;
+		}
 	}
 
 	brk_opinfo->open_trunc = is_trunc;
