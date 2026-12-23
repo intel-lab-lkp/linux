@@ -7,6 +7,7 @@ LIBVFIO_C := iommu.c
 LIBVFIO_C += iova_allocator.c
 LIBVFIO_C += kmsg.c
 LIBVFIO_C += libvfio.c
+LIBVFIO_C += procfs.c
 LIBVFIO_C += sysfs.c
 LIBVFIO_C += uuid.c
 LIBVFIO_C += vfio_pci_device.c
