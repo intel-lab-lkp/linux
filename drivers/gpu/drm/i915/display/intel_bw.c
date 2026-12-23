@@ -1455,6 +1455,13 @@ void intel_bw_update_hw_state(struct intel_display *display)
 
 	bw_state->pipe_sagv_reject = 0;
 
+	/*
+	 * SAGV is initially forced off, match that in the PM Demand
+	 * request until the QGV points get computed.
+	 */
+	if (DISPLAY_VER(display) >= 14)
+		bw_state->qgv_point_peakbw = U16_MAX;
+
 	for_each_intel_crtc(display, crtc) {
 		const struct intel_crtc_state *crtc_state =
 			to_intel_crtc_state(crtc->base.state);
