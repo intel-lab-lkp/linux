@@ -2544,6 +2544,7 @@ static umode_t it87_temp_is_visible(struct kobject *kobj,
 	struct it87_data *data = dev_get_drvdata(dev);
 	int i = index / 7;	/* temperature index */
 	int a = index % 7;	/* attribute index */
+	int type;
 
 	if (index >= 21) {
 		i = index - 21 + 3;
@@ -2554,9 +2555,12 @@ static umode_t it87_temp_is_visible(struct kobject *kobj,
 		return 0;
 
 	if (a == 3) {
-		if (get_temp_type(data, i) == 0)
+		if (it87_lock(data))
 			return 0;
-		return attr->mode;
+		type = get_temp_type(data, i);
+		it87_unlock(data);
+
+		return type ? attr->mode : 0;
 	}
 
 	if (a == 5 && !has_temp_offset(data))
