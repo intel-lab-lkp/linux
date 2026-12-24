@@ -106,7 +106,7 @@ static u16 nvmet_passthru_override_id_ctrl(struct nvmet_req *req)
 		goto out_free;
 
 	id->cntlid = cpu_to_le16(ctrl->cntlid);
-	id->cirn = id->ciu = id->ccrl = 0;
+	id->cirn = id->ciu = id->ccrl = id->cqt = 0;
 	id->ver = cpu_to_le32(ctrl->subsys->ver);
 
 	/*
