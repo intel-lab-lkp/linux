@@ -1405,6 +1405,13 @@ static int ext4_mb_init_cache(struct folio *folio, char *incore, gfp_t gfp)
 	} else
 		bh = &bhs;
 
+	/*
+	 * Groups with a faulty bitmap are skipped below, but the folio still
+	 * becomes uptodate. Start with all blocks used.
+	 */
+	if (!folio_test_uptodate(folio))
+		memset(folio_address(folio), 0xff, folio_size(folio));
+
 	/* read all groups the folio covers into the cache */
 	first_group = EXT4_PG_TO_LBLK(inode, folio->index) / 2;
 	for (i = 0, group = first_group; i < groups_per_folio; i++, group++) {
@@ -1416,7 +1423,8 @@ static int ext4_mb_init_cache(struct folio *folio, char *incore, gfp_t gfp)
 			continue;
 		/*
 		 * If folio is uptodate then we came here after online resize
-		 * which added some new uninitialized group info structs, so
+		 * which added some new uninitialized group info structs, or
+		 * after a group with a faulty bitmap was skipped, so
 		 * we must skip all initialized uptodate buddies on the folio,
 		 * which may be currently in use by an allocating task.
 		 */
@@ -1703,6 +1711,9 @@ ext4_mb_load_buddy_gfp(struct super_block *sb, ext4_group_t group,
 		ret = ext4_mb_init_group(sb, group, gfp);
 		if (ret)
 			return ret;
+		/* The folio is uptodate for others, but not for this group. */
+		if (EXT4_MB_GRP_NEED_INIT(grp))
+			return -EFSCORRUPTED;
 	}
 
 	/*
