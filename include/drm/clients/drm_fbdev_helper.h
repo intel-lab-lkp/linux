@@ -188,6 +188,19 @@ struct drm_fb_helper {
 	bool deferred_setup;
 
 	/**
+	 * @dpms_mode:
+	 *
+	 * DPMS mode of the last blank request, or %DRM_MODE_DPMS_ON after a
+	 * forced restore that committed. On atomic drivers, restores that
+	 * aren't forced keep the outputs in this mode, as nothing tells fbcon
+	 * that they turned them on.
+	 *
+	 * Protected by @lock, but written without it during an oops, so read
+	 * with READ_ONCE() and written with WRITE_ONCE().
+	 */
+	int dpms_mode;
+
+	/**
 	 * @preferred_bpp:
 	 *
 	 * Temporary storage for the driver's preferred BPP setting passed to
