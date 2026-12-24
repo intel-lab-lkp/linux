@@ -1542,6 +1542,9 @@ static void optee_shutdown(struct platform_device *pdev)
 {
 	struct optee *optee = platform_get_drvdata(pdev);
 
+	tee_device_set_shutdown(optee->teedev);
+	tee_device_set_shutdown(optee->supp_teedev);
+
 	/*
 	 * Force complete all pending, every already queued and in-flight
 	 * requests with TEEC_ERROR_COMMUNICATION. Secure threads stuck in RPC

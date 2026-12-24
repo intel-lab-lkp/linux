@@ -104,13 +104,14 @@ u32 optee_supp_thrd_req(struct tee_context *ctx, u32 func, size_t num_params,
 	mutex_lock(&supp->mutex);
 	/*
 	 * Return in case there is no supplicant available and non-blocking
-	 * request.
+	 * request or shutdown.
 	 * Protect w.r.t. teardown paths (i.e. optee_supp_release() invocation)
 	 * when all requests from request list are completed by this point.
 	 * So prevent the addition of new one, otherwise leading to infinite
 	 * wait during teardown.
 	 */
-	if (!supp->ctx && ctx->supp_nowait) {
+	if ((!supp->ctx && ctx->supp_nowait) ||
+	    READ_ONCE(ctx->teedev->shutdown)) {
 		mutex_unlock(&supp->mutex);
 		kfree(req);
 		return TEEC_ERROR_COMMUNICATION;
