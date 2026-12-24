@@ -5183,6 +5183,15 @@ Kernel parameters
 				any pair of devices, possibly at the cost of
 				reduced performance.  This also guarantees
 				that hot-added devices will work.
+		pcie_tag_bits=N	Tag size the kernel sets on PCIe
+				Requesters (8 or 10; default 8).  Explicitly
+				setting 8 clears 10-Bit Tag Requester Enable
+				on all devices, so peer-to-peer DMA works
+				between any pair of devices.  10 sets it on
+				Endpoints that support it, below a Root Port
+				that supports 10-Bit Tag Completer.  Without
+				this option, the kernel does not enable 10-Bit
+				Tags and leaves firmware settings as they are.
 		cbiosize=nn[KMG]	The fixed amount of bus space which is
 				reserved for the CardBus bridge's IO window.
 				The default value is 256 bytes.

@@ -354,7 +354,7 @@ void pci_bus_add_device(struct pci_dev *dev)
 	pcibios_bus_add_device(dev);
 	/* Refresh cached Tag widths if arch code linked a VF (e.g. s390) */
 	if (!was_virtfn && dev->is_virtfn)
-		pci_cache_tag_bits(dev);
+		pci_configure_tags(dev, NULL);
 	of_pci_verify_node(dev);
 	pci_fixup_device(pci_fixup_final, dev);
 	if (pci_is_bridge(dev))

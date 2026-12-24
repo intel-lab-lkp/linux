@@ -2472,63 +2472,170 @@ int pcie_req_tag_enabled(struct pci_dev *dev)
 	return bits ? bits : 5;
 }
 
-void pci_cache_tag_bits(struct pci_dev *dev)
+static int pcie_req_tag_cap(struct pci_dev *dev)
 {
+	if (dev->is_virtfn) {
+		dev = pci_physfn(dev);
+#ifdef CONFIG_PCI_IOV
+		if (dev->is_physfn && dev->sriov &&
+		    (dev->sriov->cap & PCI_SRIOV_CAP_VF_10BIT_TAG_REQ))
+			return 10;
+#endif
+	} else if (dev->devcap2 & PCI_EXP_DEVCAP2_10BIT_TAG_REQ) {
+		return 10;
+	}
+
+	if (dev->devcap & PCI_EXP_DEVCAP_EXT_TAG)
+		return 8;
+
+	return 5;
+}
+
+static void pcie_req_tag_enable(struct pci_dev *dev, int bits)
+{
+	if (!pci_is_pcie(dev) || dev->is_virtfn)
+		return;
+
+	if (bits > pcie_req_tag_cap(dev))
+		return;
+
+	switch (bits) {
+	case 5:
+		if (dev->devcap2 & PCI_EXP_DEVCAP2_10BIT_TAG_REQ)
+			pcie_capability_clear_word(dev, PCI_EXP_DEVCTL2,
+						   PCI_EXP_DEVCTL2_10BIT_TAG_REQ_EN);
+		if (dev->devcap & PCI_EXP_DEVCAP_EXT_TAG)
+			pcie_capability_clear_word(dev, PCI_EXP_DEVCTL,
+						   PCI_EXP_DEVCTL_EXT_TAG);
+		break;
+	case 8:
+		if (dev->devcap2 & PCI_EXP_DEVCAP2_10BIT_TAG_REQ)
+			pcie_capability_clear_word(dev, PCI_EXP_DEVCTL2,
+						   PCI_EXP_DEVCTL2_10BIT_TAG_REQ_EN);
+		if (dev->devcap & PCI_EXP_DEVCAP_EXT_TAG)
+			pcie_capability_set_word(dev, PCI_EXP_DEVCTL,
+						 PCI_EXP_DEVCTL_EXT_TAG);
+		break;
+	case 10:
+		if (dev->devcap & PCI_EXP_DEVCAP_EXT_TAG)
+			pcie_capability_set_word(dev, PCI_EXP_DEVCTL,
+						 PCI_EXP_DEVCTL_EXT_TAG);
+		pcie_capability_set_word(dev, PCI_EXP_DEVCTL2,
+					 PCI_EXP_DEVCTL2_10BIT_TAG_REQ_EN);
+		break;
+	}
+}
+
+bool pcie_10bit_tag_path_supported(struct pci_dev *dev)
+{
+	struct pci_dev *bridge;
+
+	for (bridge = pci_upstream_bridge(dev); bridge;
+	     bridge = pci_upstream_bridge(bridge)) {
+		if (!pci_is_pcie(bridge))
+			return false;
+
+		switch (pci_pcie_type(bridge)) {
+		case PCI_EXP_TYPE_ROOT_PORT:
+			return pcie_cmpl_tag_cap(bridge) >= 10;
+		case PCI_EXP_TYPE_UPSTREAM:
+		case PCI_EXP_TYPE_DOWNSTREAM:
+			/*
+			 * PCIe r7.0, sec 2.2.6.2.1: switches forward 10-bit
+			 * Tags regardless of their own Completer capability.
+			 */
+			break;
+		default:
+			return false;
+		}
+	}
+
+	return false;
+}
+
+int pci_configure_tags(struct pci_dev *dev, void *ign)
+{
+	struct pci_host_bridge *host;
 	struct pci_dev *pf = pci_physfn(dev);
-	int req;
+	int cur, bits;
 
 	if (!pci_is_pcie(pf)) {
 		WRITE_ONCE(dev->cmpl_tag_bits, 8);
 		WRITE_ONCE(dev->req_tag_bits, 5);
-		return;
+		return 0;
 	}
 
 	WRITE_ONCE(dev->cmpl_tag_bits,
 		   (pf->devcap2 & PCI_EXP_DEVCAP2_10BIT_TAG_COMP) ? 10 : 8);
-	req = pcie_read_req_tag_bits(dev);
-	WRITE_ONCE(dev->req_tag_bits, req > 0 ? req : -EIO);
-}
 
-int pci_configure_extended_tags(struct pci_dev *dev, void *ign)
-{
-	struct pci_host_bridge *host;
-	u16 ctl;
-	int ret;
-
-	/* PCI_EXP_DEVCTL_EXT_TAG is RsvdP in VFs */
-	if (!pci_is_pcie(dev) || dev->is_virtfn)
+	if (pcie_req_tag_cap(dev) <= 5) {
+		WRITE_ONCE(dev->req_tag_bits, 5);
 		return 0;
+	}
 
-	if (!(dev->devcap & PCI_EXP_DEVCAP_EXT_TAG))
+	cur = pcie_read_req_tag_bits(dev);
+	if (cur < 0) {
+		WRITE_ONCE(dev->req_tag_bits, -EIO);
 		return 0;
+	}
+	WRITE_ONCE(dev->req_tag_bits, cur);
 
-	ret = pcie_capability_read_word(dev, PCI_EXP_DEVCTL, &ctl);
-	if (ret)
+	/*
+	 * VF Requester tag usage is completely determined by the PF:
+	 *   PF DevCtl Extended Tag Enable applies to all VFs
+	 *   PF SR-IOV Ctl VF 10-Bit Tag Requester Enable applies to all VFs
+	 */
+	if (dev->is_virtfn) {
+		pci_info(dev, "%d-bit tags\n", cur);
 		return 0;
+	}
 
 	host = pci_find_host_bridge(dev->bus);
 	if (!host)
 		return 0;
 
-	/*
-	 * If some device in the hierarchy doesn't handle Extended Tags
-	 * correctly, make sure they're disabled.
-	 */
 	if (host->no_ext_tags) {
-		if (ctl & PCI_EXP_DEVCTL_EXT_TAG) {
-			pci_info(dev, "disabling Extended Tags\n");
-			pcie_capability_clear_word(dev, PCI_EXP_DEVCTL,
-						   PCI_EXP_DEVCTL_EXT_TAG);
-		}
-		pci_cache_tag_bits(dev);
-		return 0;
+		bits = 5;
+	} else if (pcie_tag_bits_override && pcie_tag_bits == 8) {
+		bits = (dev->devcap & PCI_EXP_DEVCAP_EXT_TAG) ? 8 : 5;
+	} else {
+		/*
+		 * PCIe r7.0, sec 2.2.6.2 says Receivers/Completers must
+		 * handle 8-bit Tag values correctly regardless of their
+		 * Extended Tag Field Enable bit (sec 7.5.3.4), so it is
+		 * safe to enable 8-bit Tags.  Preserve firmware 10-bit
+		 * settings unless overridden.
+		 */
+		bits = (dev->devcap & PCI_EXP_DEVCAP_EXT_TAG) ?
+		       max(cur, 8) : cur;
+		if (pcie_tag_bits == 10 &&
+		    pci_pcie_type(dev) == PCI_EXP_TYPE_ENDPOINT &&
+		    pcie_req_tag_cap(dev) >= 10 &&
+		    pcie_10bit_tag_path_supported(dev))
+			bits = 10;
 	}
 
-	if (!(ctl & PCI_EXP_DEVCTL_EXT_TAG)) {
-		pci_info(dev, "enabling Extended Tags\n");
-		pcie_capability_set_word(dev, PCI_EXP_DEVCTL,
-					 PCI_EXP_DEVCTL_EXT_TAG);
+	if (bits != cur) {
+		pcie_req_tag_enable(dev, bits);
+		bits = pcie_read_req_tag_bits(dev);
+		WRITE_ONCE(dev->req_tag_bits, bits > 0 ? bits : -EIO);
+	} else if (bits == 10 && (dev->devcap & PCI_EXP_DEVCAP_EXT_TAG)) {
+		u16 ctl;
+
+		/*
+		 * Firmware may have enabled 10-Bit Tag Requester without
+		 * Extended Tag Field Enable.  Set EXT_TAG as well so 8-bit
+		 * tags (32..255) and SR-IOV VFs are not restricted to 5-bit.
+		 */
+		if (!pcie_capability_read_word(dev, PCI_EXP_DEVCTL, &ctl) &&
+		    !PCI_POSSIBLE_ERROR(ctl) &&
+		    !(ctl & PCI_EXP_DEVCTL_EXT_TAG))
+			pcie_capability_set_word(dev, PCI_EXP_DEVCTL,
+						 PCI_EXP_DEVCTL_EXT_TAG);
 	}
+	if (bits > 0)
+		pci_info(dev, "%d-bit tags\n", bits);
+
 	return 0;
 }
 
@@ -2666,7 +2773,6 @@ static void pci_configure_device(struct pci_dev *dev)
 {
 	pci_configure_mps(dev);
 	pci_configure_mrrs(dev);
-	pci_configure_extended_tags(dev, NULL);
 	pci_configure_relaxed_ordering(dev);
 	pci_configure_ltr(dev);
 	pci_configure_aspm_l1ss(dev);
@@ -2675,7 +2781,7 @@ static void pci_configure_device(struct pci_dev *dev)
 	pci_configure_rcb(dev);
 
 	pci_acpi_program_hp_params(dev);
-	pci_cache_tag_bits(dev);
+	pci_configure_tags(dev, NULL);
 }
 
 static void pci_release_capabilities(struct pci_dev *dev)
