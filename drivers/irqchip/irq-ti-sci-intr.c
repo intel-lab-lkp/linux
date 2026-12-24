@@ -16,12 +16,15 @@
 #include <linux/of_irq.h>
 #include <linux/platform_device.h>
 #include <linux/soc/ti/ti_sci_protocol.h>
+#include <linux/xarray.h>
 
 /**
  * struct ti_sci_intr_irq_domain - Structure representing a TISCI based
  *				   Interrupt Router IRQ domain.
  * @sci:	Pointer to TISCI handle
  * @out_irqs:	TISCI resource pointer representing INTR irqs.
+ * @domain:	Pointer to Interrupt Router IRQ domain
+ * @virqs:	XArray tracking active virtual IRQs mapped in @domain
  * @dev:	Struct device pointer.
  * @ti_sci_id:	TI-SCI device identifier
  * @type:	Specifies the trigger type supported by this Interrupt Router
@@ -29,6 +32,8 @@
 struct ti_sci_intr_irq_domain {
 	const struct ti_sci_handle *sci;
 	struct ti_sci_resource *out_irqs;
+	struct irq_domain *domain;
+	struct xarray virqs;
 	struct device *dev;
 	u32 ti_sci_id;
 	u32 type;
@@ -124,6 +129,7 @@ static void ti_sci_intr_irq_domain_free(struct irq_domain *domain,
 	data = irq_domain_get_irq_data(domain, virq);
 	out_irq = (uintptr_t)data->chip_data;
 
+	xa_erase(&intr->virqs, virq);
 	intr->sci->ops.rm_irq_ops.free_irq(intr->sci,
 					   intr->ti_sci_id, data->hwirq,
 					   intr->ti_sci_id, out_irq);
@@ -216,6 +222,7 @@ static int ti_sci_intr_irq_domain_alloc(struct irq_domain *domain,
 					unsigned int virq, unsigned int nr_irqs,
 					void *data)
 {
+	struct ti_sci_intr_irq_domain *intr = domain->host_data;
 	struct irq_fwspec *fwspec = data;
 	unsigned int hwirq_type;
 	unsigned long hwirq;
@@ -228,6 +235,16 @@ static int ti_sci_intr_irq_domain_alloc(struct irq_domain *domain,
 	out_irq = ti_sci_intr_alloc_parent_irq(domain, virq, hwirq, hwirq_type);
 	if (out_irq < 0)
 		return out_irq;
+
+	err = xa_err(xa_store(&intr->virqs, virq, xa_mk_value(virq), GFP_KERNEL));
+	if (err) {
+		intr->sci->ops.rm_irq_ops.free_irq(intr->sci,
+						   intr->ti_sci_id, hwirq,
+						   intr->ti_sci_id, out_irq);
+		ti_sci_release_resource(intr->out_irqs, out_irq);
+		irq_domain_free_irqs_parent(domain, virq, 1);
+		return err;
+	}
 
 	irq_domain_set_hwirq_and_chip(domain, virq, hwirq,
 				      &ti_sci_intr_irq_chip,
@@ -244,7 +261,7 @@ static const struct irq_domain_ops ti_sci_intr_irq_domain_ops = {
 
 static int ti_sci_intr_irq_domain_probe(struct platform_device *pdev)
 {
-	struct irq_domain *parent_domain, *domain;
+	struct irq_domain *parent_domain;
 	struct ti_sci_intr_irq_domain *intr;
 	struct device_node *parent_node;
 	struct device *dev = &pdev->dev;
@@ -292,16 +309,34 @@ static int ti_sci_intr_irq_domain_probe(struct platform_device *pdev)
 		return PTR_ERR(intr->out_irqs);
 	}
 
-	domain = irq_domain_create_hierarchy(parent_domain, 0, 0, dev_fwnode(dev),
-					     &ti_sci_intr_irq_domain_ops, intr);
-	if (!domain) {
+	xa_init(&intr->virqs);
+
+	intr->domain = irq_domain_create_hierarchy(parent_domain, 0, 0,
+						   dev_fwnode(dev),
+						   &ti_sci_intr_irq_domain_ops,
+						   intr);
+	if (!intr->domain) {
 		dev_err(dev, "Failed to allocate IRQ domain\n");
 		return -ENOMEM;
 	}
 
+	platform_set_drvdata(pdev, intr);
 	dev_info(dev, "Interrupt Router %d domain created\n", intr->ti_sci_id);
 
 	return 0;
+}
+
+static void ti_sci_intr_irq_domain_remove(struct platform_device *pdev)
+{
+	struct ti_sci_intr_irq_domain *intr = platform_get_drvdata(pdev);
+	unsigned long virq;
+	void *entry;
+
+	xa_for_each(&intr->virqs, virq, entry)
+		irq_dispose_mapping(virq);
+
+	xa_destroy(&intr->virqs);
+	irq_domain_remove(intr->domain);
 }
 
 static const struct of_device_id ti_sci_intr_irq_domain_of_match[] = {
@@ -312,6 +347,7 @@ MODULE_DEVICE_TABLE(of, ti_sci_intr_irq_domain_of_match);
 
 static struct platform_driver ti_sci_intr_irq_domain_driver = {
 	.probe = ti_sci_intr_irq_domain_probe,
+	.remove = ti_sci_intr_irq_domain_remove,
 	.driver = {
 		.name = "ti-sci-intr",
 		.of_match_table = ti_sci_intr_irq_domain_of_match,
