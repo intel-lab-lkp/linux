@@ -4684,6 +4684,11 @@ static int ext4_alloc_file_blocks(struct file *file, loff_t offset, loff_t len,
 		if (ret)
 			return ret;
 	}
+	if (new_size && ext4_state_disksize_grow_blocked(inode)) {
+		ret = ext4_iomap_sync_zeroed_eof(inode, 0, LLONG_MAX);
+		if (ret)
+			return ret;
+	}
 
 retry:
 	while (len_lblk) {

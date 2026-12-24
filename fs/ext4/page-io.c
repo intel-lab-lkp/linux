@@ -605,6 +605,10 @@ static int ext4_iomap_wb_update_disksize(handle_t *handle, struct inode *inode,
 	 * i_data_sem.
 	 */
 	down_write(&ei->i_data_sem);
+	if (ext4_state_disksize_grow_blocked(inode)) {
+		up_write(&ei->i_data_sem);
+		return 0;
+	}
 	i_size = i_size_read(inode);
 
 	/*
@@ -655,11 +659,14 @@ static void ext4_iomap_finish_ioend(struct iomap_ioend *ioend)
 	loff_t end = pos + size;
 	unsigned long io_mode = (unsigned long)ioend->io_private;
 	bool is_disksize_grow = (io_mode == EXT4_IOMAP_IOEND_DISKSIZE_GROW_IO);
+	bool redirty_pending = false;
 	handle_t *handle;
 	int credits;
 	int ret, err;
 
 	ret = blk_status_to_errno(ioend->io_bio.bi_status);
+	if (unlikely(ret) && is_disksize_grow)
+		redirty_pending = true;
 	if (is_disksize_grow)
 		trace_ext4_iomap_wb_disksize_pending_complete(ioend->io_inode,
 				ioend->io_offset, ioend->io_size, ret);
@@ -696,7 +703,9 @@ static void ext4_iomap_finish_ioend(struct iomap_ioend *ioend)
 			goto out_journal;
 	}
 
-	if (ioend->io_flags & IOMAP_IOEND_UNWRITTEN)
+	if ((ioend->io_flags & IOMAP_IOEND_UNWRITTEN) &&
+	    !(ext4_state_disksize_grow_blocked(inode) &&
+	      end > READ_ONCE(EXT4_I(inode)->i_disksize)))
 		ret = ext4_convert_unwritten_extents(handle, inode, pos,
 						     size, NULL);
 
@@ -712,6 +721,8 @@ out_err:
 	}
 out:
 	iomap_finish_ioends(ioend, ret);
+	if (redirty_pending)
+		ext4_iomap_redirty_disksize_pending(inode);
 }
 
 /*
@@ -751,8 +762,12 @@ void ext4_iomap_end_bio(struct bio *bio)
 	 * state set in ext4_block_zero_eof() and wake up all waiters
 	 * that will update the inode i_disksize.
 	 */
-	if (io_mode == EXT4_IOMAP_IOEND_DISKSIZE_GROW_IO)
-		ext4_iomap_clear_disksize_pending(ioend->io_inode);
+	if (io_mode == EXT4_IOMAP_IOEND_DISKSIZE_GROW_IO) {
+		if (ioend->io_bio.bi_status)
+			ext4_iomap_fail_disksize_pending(ioend->io_inode);
+		else
+			ext4_iomap_clear_disksize_pending(ioend->io_inode);
+	}
 
 	spin_lock_irqsave(&ei->i_completed_io_lock, flags);
 	if (list_empty(&ei->i_rsv_conversion_list))
