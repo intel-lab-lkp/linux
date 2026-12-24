@@ -706,8 +706,12 @@ static int stm32f4_i2c_xfer_msg(struct stm32f4_i2c_dev *i2c_dev,
 						i2c_dev->adap.timeout);
 	ret = f4_msg->result;
 
-	if (!time_left)
+	if (!time_left) {
+		/* Stop the interrupt-driven transfer and release the bus */
+		stm32f4_i2c_disable_irq(i2c_dev);
+		stm32f4_i2c_set_bits(reg, STM32F4_I2C_CR1_STOP);
 		ret = -ETIMEDOUT;
+	}
 
 	return ret;
 }
