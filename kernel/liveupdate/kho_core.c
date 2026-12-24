@@ -15,6 +15,7 @@
 #include <linux/crash_dump.h>
 #include <linux/kmemleak.h>
 #include <linux/count_zeros.h>
+#include <linux/gfp.h>
 #include <linux/kasan.h>
 #include <linux/kexec.h>
 #include <linux/kexec_handover.h>
@@ -1575,6 +1576,7 @@ void *kho_restore_vmalloc(const struct kho_vmalloc *preservation)
 err_free_vm_area:
 	free_vm_area(area);
 err_free_pages_array:
+	free_pages_bulk(pages, idx);
 	kvfree(pages);
 	return NULL;
 }
