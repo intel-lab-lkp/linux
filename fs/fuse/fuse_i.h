@@ -96,6 +96,30 @@ enum fuse_backing_type {
 };
 
 struct fuse_iext;
+struct fuse_conn;
+struct fuse_backing;
+
+/*
+ * Auxiliary tracking state allocated only for FUSE_BACKING_DAXDEV backings,
+ * keeping struct fuse_backing compact (kmalloc-96) for all other backing types.
+ */
+struct fuse_dax_backing {
+	struct fuse_backing *fb;
+	struct fuse_conn *fc;
+	struct fuse_conn *revoke_fc;
+	struct dax_device *dax_dev;
+	u64 free_id;
+	u64 conn_id;
+	struct work_struct free_work;
+	struct list_head free_entry;
+	struct list_head inodes;
+	struct list_head revoking_inodes;
+	struct list_head evicting_inodes;
+	struct list_head shared_refs;
+	struct list_head shared_revoking;
+	struct list_head shared_evicting;
+	bool dead;
+};
 
 /* Container for data related to mapping to backing file */
 struct fuse_backing {
@@ -108,13 +132,16 @@ struct fuse_backing {
 		};
 		struct {
 			struct dax_device *dax_dev;
+			struct fuse_dax_backing *dax;
 			bool dax_error;
 		};
 		struct {
 			struct fuse_iext *extents;
 			unsigned int nr_extents;
+			unsigned int nr_dax_devs;
 			u64 ext_len;
 			u64 cycle_length;
+			struct fuse_dax_backing **dax_devs;
 		};
 	};
 	u64 backing_id;
@@ -257,6 +284,19 @@ struct fuse_inode {
 #ifdef CONFIG_FUSE_PASSTHROUGH
 	/** @fb: Reference to backing file in passthrough mode */
 	struct fuse_backing *fb;
+#if IS_ENABLED(CONFIG_FS_DAX)
+	/**
+	 * @dax_entry: Entry on owning fuse_dax_backing inode list, or head of
+	 * fuse_dax_inode_ref list when dax_owner == FUSE_DAX_OWNER_SHARED
+	 */
+	struct list_head dax_entry;
+
+	/**
+	 * @dax_owner: Owning fuse_dax_backing, NULL if untracked, or
+	 * FUSE_DAX_OWNER_SHARED when associated with multiple DAX backings
+	 */
+	struct fuse_dax_backing *dax_owner;
+#endif
 #endif
 
 	/**
@@ -285,6 +325,11 @@ enum {
 	 * or the fuse server has an exclusive "lease" on distributed fs
 	 */
 	FUSE_I_EXCLUSIVE,
+	/*
+	 * Shared extmap-DAX inode may contain cached entries from an earlier
+	 * extent map after close/reopen or backing switch
+	 */
+	FUSE_I_DAX_STALE_MAP,
 };
 
 struct fuse_conn;
@@ -827,6 +872,16 @@ struct fuse_conn {
 		/** @backing_64_ht: 64 bit ID lookup hash table */
 		struct rhashtable backing_64_ht;
 	};
+#if IS_ENABLED(CONFIG_FS_DAX)
+	/** @dax_conn_id: Monotonic connection ID for flushing DAX frees */
+	u64 dax_conn_id;
+
+	/** @dax_inodes_lock: Protects extmap-DAX inode tracking lists */
+	spinlock_t dax_inodes_lock ____cacheline_aligned_in_smp;
+
+	/** @dax_evict_waitq: Waitq for draining evicting/revoking DAX inodes */
+	wait_queue_head_t dax_evict_waitq ____cacheline_aligned_in_smp;
+#endif
 #endif
 };
 
@@ -850,6 +905,12 @@ struct fuse_mount {
 	/* Entry on fc->mounts */
 	struct list_head fc_entry;
 	struct rcu_head rcu;
+#if IS_ENABLED(CONFIG_FUSE_PASSTHROUGH) && IS_ENABLED(CONFIG_FS_DAX)
+	/* Active fuse_ext_map_dax_revoke() references on inodes of this mount */
+	atomic_t dax_revoke_active;
+	/* Superblock is about to enter kill_anon_super() / kill_block_super() */
+	bool dax_unmounting;
+#endif
 };
 
 /*
@@ -1347,10 +1408,22 @@ void fuse_file_release(struct inode *inode, struct fuse_file *ff,
 
 /* backing.c */
 #ifdef CONFIG_FUSE_PASSTHROUGH
+struct fuse_backing *fuse_backing_get(struct fuse_backing *fb);
 void fuse_backing_put(struct fuse_backing *fb);
+#if IS_ENABLED(CONFIG_FS_DAX)
+void fuse_dax_flush_conn(u64 conn_id);
+#else
+static inline void fuse_dax_flush_conn(u64 conn_id)
+{
+}
+#endif
 #else
 
 static inline void fuse_backing_put(struct fuse_backing *fb)
+{
+}
+
+static inline void fuse_dax_flush_conn(u64 conn_id)
 {
 }
 #endif
@@ -1428,4 +1501,96 @@ int fuse_ext_map_mmap(struct file *file, struct vm_area_struct *vma);
 bool fuse_ext_map_is_dax(struct fuse_backing *fb);
 int fuse_ext_map_populate(struct fuse_conn *fc, struct fuse_notify_backing_map_out *arg,
 			  struct fuse_extent *ext);
+#if IS_ENABLED(CONFIG_FUSE_PASSTHROUGH) && IS_ENABLED(CONFIG_FS_DAX)
+struct fuse_dax_attach_ctx {
+	struct list_head pool;
+};
+
+int fuse_ext_map_dax_init(void);
+void fuse_ext_map_dax_exit(void);
+void fuse_ext_map_dax_queue_work(struct work_struct *work);
+void fuse_ext_map_dax_conn_init(struct fuse_conn *fc);
+void fuse_ext_map_dax_inode_init(struct fuse_inode *fi);
+bool fuse_ext_map_dax_need_attach(struct fuse_inode *fi,
+				  struct fuse_backing *fb);
+int fuse_ext_map_dax_prepare_attach(struct fuse_inode *fi,
+				    struct fuse_backing *fb,
+				    struct fuse_dax_attach_ctx *ctx,
+				    bool force_pool);
+int fuse_ext_map_dax_commit_attach(struct fuse_conn *fc, struct fuse_inode *fi,
+				   struct fuse_backing *fb,
+				   struct fuse_dax_attach_ctx *ctx,
+				   bool *wake);
+void fuse_ext_map_dax_free_attach(struct fuse_dax_attach_ctx *ctx);
+void fuse_ext_map_dax_wake_waiters(struct fuse_conn *fc);
+void fuse_ext_map_dax_inode_detach_map(struct fuse_inode *fi);
+void fuse_ext_map_dax_inode_remove(struct fuse_conn *fc, struct fuse_inode *fi);
+void fuse_ext_map_dax_revoke(struct fuse_dax_backing *dax,
+			     struct fuse_conn *fc);
+void fuse_ext_map_dax_wait_revoke(struct fuse_mount *fm);
+#else
+struct fuse_dax_attach_ctx {
+};
+
+static inline int fuse_ext_map_dax_init(void)
+{
+	return 0;
+}
+
+static inline void fuse_ext_map_dax_exit(void)
+{
+}
+
+static inline void fuse_ext_map_dax_conn_init(struct fuse_conn *fc)
+{
+}
+
+static inline void fuse_ext_map_dax_inode_init(struct fuse_inode *fi)
+{
+}
+
+static inline bool fuse_ext_map_dax_need_attach(struct fuse_inode *fi,
+						struct fuse_backing *fb)
+{
+	return false;
+}
+
+static inline int fuse_ext_map_dax_prepare_attach(struct fuse_inode *fi,
+						  struct fuse_backing *fb,
+						  struct fuse_dax_attach_ctx *ctx,
+						  bool force_pool)
+{
+	return 0;
+}
+
+static inline int fuse_ext_map_dax_commit_attach(struct fuse_conn *fc,
+						 struct fuse_inode *fi,
+						 struct fuse_backing *fb,
+						 struct fuse_dax_attach_ctx *ctx,
+						 bool *wake)
+{
+	return 0;
+}
+
+static inline void fuse_ext_map_dax_free_attach(struct fuse_dax_attach_ctx *ctx)
+{
+}
+
+static inline void fuse_ext_map_dax_wake_waiters(struct fuse_conn *fc)
+{
+}
+
+static inline void fuse_ext_map_dax_inode_detach_map(struct fuse_inode *fi)
+{
+}
+
+static inline void fuse_ext_map_dax_inode_remove(struct fuse_conn *fc,
+						 struct fuse_inode *fi)
+{
+}
+
+static inline void fuse_ext_map_dax_wait_revoke(struct fuse_mount *fm)
+{
+}
+#endif
 #endif /* _FS_FUSE_I_H */

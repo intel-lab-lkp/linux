@@ -106,6 +106,8 @@ static struct inode *fuse_alloc_inode(struct super_block *sb)
 	if (IS_ENABLED(CONFIG_FUSE_PASSTHROUGH))
 		fuse_inode_backing_set(fi, NULL);
 
+	fuse_ext_map_dax_inode_init(fi);
+
 	return &fi->inode;
 
 out_free_forget:
@@ -148,6 +150,7 @@ static void fuse_evict_inode(struct inode *inode)
 
 	if (IS_DAX(inode))
 		dax_break_layout_final(inode);
+	fuse_ext_map_dax_inode_remove(fc, fi);
 
 	truncate_inode_pages_final(&inode->i_data);
 	clear_inode(inode);
@@ -1064,6 +1067,7 @@ void fuse_conn_init(struct fuse_conn *fc, struct fuse_mount *fm,
 
 	if (IS_ENABLED(CONFIG_FUSE_PASSTHROUGH))
 		fuse_backing_files_init(fc);
+	fuse_ext_map_dax_conn_init(fc);
 
 	INIT_LIST_HEAD(&fc->mounts);
 	list_add(&fm->fc_entry, &fc->mounts);
@@ -2112,16 +2116,24 @@ void fuse_conn_destroy(struct fuse_mount *fm)
 }
 EXPORT_SYMBOL_GPL(fuse_conn_destroy);
 
-static void fuse_sb_destroy(struct super_block *sb)
+static bool fuse_sb_destroy(struct super_block *sb)
 {
 	struct fuse_mount *fm = get_fuse_mount_super(sb);
-	bool last;
+	bool last = false;
 
 	if (sb->s_root) {
 		last = fuse_mount_remove(fm);
 		if (last)
 			fuse_conn_destroy(fm);
 	}
+
+#if IS_ENABLED(CONFIG_FUSE_PASSTHROUGH) && IS_ENABLED(CONFIG_FS_DAX)
+	down_write(&fm->fc->killsb);
+	fm->dax_unmounting = true;
+	up_write(&fm->fc->killsb);
+	fuse_ext_map_dax_wait_revoke(fm);
+#endif
+	return last;
 }
 
 void fuse_mount_destroy(struct fuse_mount *fm)
@@ -2133,9 +2145,19 @@ EXPORT_SYMBOL(fuse_mount_destroy);
 
 static void fuse_kill_sb_anon(struct super_block *sb)
 {
-	fuse_sb_destroy(sb);
+	struct fuse_mount *fm = get_fuse_mount_super(sb);
+#if IS_ENABLED(CONFIG_FUSE_PASSTHROUGH) && IS_ENABLED(CONFIG_FS_DAX)
+	u64 conn_id = fm->fc->dax_conn_id;
+#else
+	u64 conn_id = 0;
+#endif
+	bool last;
+
+	last = fuse_sb_destroy(sb);
 	kill_anon_super(sb);
-	fuse_mount_destroy(get_fuse_mount_super(sb));
+	fuse_mount_destroy(fm);
+	if (last)
+		fuse_dax_flush_conn(conn_id);
 }
 
 static struct file_system_type fuse_fs_type = {
@@ -2151,9 +2173,19 @@ MODULE_ALIAS_FS("fuse");
 #ifdef CONFIG_BLOCK
 static void fuse_kill_sb_blk(struct super_block *sb)
 {
-	fuse_sb_destroy(sb);
+	struct fuse_mount *fm = get_fuse_mount_super(sb);
+#if IS_ENABLED(CONFIG_FUSE_PASSTHROUGH) && IS_ENABLED(CONFIG_FS_DAX)
+	u64 conn_id = fm->fc->dax_conn_id;
+#else
+	u64 conn_id = 0;
+#endif
+	bool last;
+
+	last = fuse_sb_destroy(sb);
 	kill_block_super(sb);
-	fuse_mount_destroy(get_fuse_mount_super(sb));
+	fuse_mount_destroy(fm);
+	if (last)
+		fuse_dax_flush_conn(conn_id);
 }
 
 static struct file_system_type fuseblk_fs_type = {
@@ -2205,24 +2237,30 @@ static int __init fuse_fs_init(void)
 	if (!fuse_inode_cachep)
 		goto out;
 
-	err = register_fuseblk();
+	err = fuse_ext_map_dax_init();
 	if (err)
 		goto out2;
 
-	err = register_filesystem(&fuse_fs_type);
+	err = register_fuseblk();
 	if (err)
 		goto out3;
 
-	err = fuse_sysctl_register();
+	err = register_filesystem(&fuse_fs_type);
 	if (err)
 		goto out4;
 
+	err = fuse_sysctl_register();
+	if (err)
+		goto out5;
+
 	return 0;
 
- out4:
+ out5:
 	unregister_filesystem(&fuse_fs_type);
- out3:
+ out4:
 	unregister_fuseblk();
+ out3:
+	fuse_ext_map_dax_exit();
  out2:
 	kmem_cache_destroy(fuse_inode_cachep);
  out:
@@ -2234,6 +2272,7 @@ static void fuse_fs_cleanup(void)
 	fuse_sysctl_unregister();
 	unregister_filesystem(&fuse_fs_type);
 	unregister_fuseblk();
+	fuse_ext_map_dax_exit();
 
 	/*
 	 * Make sure all delayed rcu free inodes are flushed before we

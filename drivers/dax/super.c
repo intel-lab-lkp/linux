@@ -13,6 +13,7 @@
 #include <linux/dax.h>
 #include <linux/fs.h>
 #include <linux/cacheinfo.h>
+#include <linux/wait_bit.h>
 #include "dax-private.h"
 #include "bus.h"
 
@@ -23,6 +24,8 @@
  * @private: dax driver private data
  * @flags: state and boolean properties
  * @ops: operations for this device
+ * @holder_lock: protects holder_data, holder_ops, and holder state transitions
+ * @holder_notify_active: count of in-flight ->notify_failure() callbacks
  * @holder_data: holder of a dax_device: could be filesystem or mapped device
  * @holder_ops: operations for the inner holder
  */
@@ -32,8 +35,25 @@ struct dax_device {
 	void *private;
 	unsigned long flags;
 	const struct dax_operations *ops;
+	spinlock_t holder_lock; /* protects holder_data/ops & DAXDEV_REMOVING */
+	atomic_t holder_notify_active;
 	void *holder_data;
 	const struct dax_holder_operations *holder_ops;
+};
+
+enum dax_device_flags {
+	/* !alive + rcu grace period == no new operations / mappings */
+	DAXDEV_ALIVE,
+	/* kill_dax() is tearing down the device; deny new holders */
+	DAXDEV_REMOVING,
+	/* gate whether dax_flush() calls the low level flush routine */
+	DAXDEV_WRITE_CACHE,
+	/* flag to check if device supports synchronous flush */
+	DAXDEV_SYNC,
+	/* do not leave the caches dirty after writes */
+	DAXDEV_NOCACHE,
+	/* handle CPU fetch exceptions during reads */
+	DAXDEV_NOMC,
 };
 
 static dev_t dax_devt;
@@ -100,13 +120,21 @@ struct dax_device *fs_dax_get_by_bdev(struct block_device *bdev, u64 *start_off,
 	dax_dev = xa_load(&dax_hosts, (unsigned long)bdev->bd_disk);
 	if (!dax_dev || !dax_alive(dax_dev) || !igrab(&dax_dev->inode))
 		dax_dev = NULL;
-	else if (holder) {
-		if (!cmpxchg(&dax_dev->holder_data, NULL, holder))
-			dax_dev->holder_ops = ops;
-		else
-			dax_dev = NULL;
-	}
 	dax_read_unlock(id);
+
+	if (dax_dev && holder) {
+		spin_lock(&dax_dev->holder_lock);
+		if (!test_bit(DAXDEV_ALIVE, &dax_dev->flags) ||
+		    test_bit(DAXDEV_REMOVING, &dax_dev->flags) ||
+		    dax_dev->holder_data) {
+			spin_unlock(&dax_dev->holder_lock);
+			put_dax(dax_dev);
+			return NULL;
+		}
+		WRITE_ONCE(dax_dev->holder_data, holder);
+		WRITE_ONCE(dax_dev->holder_ops, ops);
+		spin_unlock(&dax_dev->holder_lock);
+	}
 
 	return dax_dev;
 }
@@ -120,42 +148,38 @@ EXPORT_SYMBOL_GPL(fs_dax_get_by_bdev);
  * fs_put_dax() - release holder ownership of a dax_device
  * @dax_dev: dax device to release (may be NULL)
  * @holder: the holder pointer previously passed to fs_dax_get() or
- *          fs_dax_get_by_bdev(); must match exactly, as it is used
- *          in a cmpxchg to atomically release ownership
+ *          fs_dax_get_by_bdev(); must match the current holder to clear
+ *          ownership
  *
- * Must only be called by the current holder. Clears holder_ops before
- * holder_data to avoid a race where a concurrent fs_dax_get() could have
- * its newly installed holder_ops overwritten.
+ * Clears holder_ops while keeping holder_data intact until any in-flight
+ * dax_holder_notify_failure() callbacks drain via @holder_notify_active,
+ * avoiding holding any lock across ->notify_failure() (which in XFS acquires
+ * sb->s_umount).  Only clears holder state if @holder is still the active
+ * owner so a late put after kill_dax() + run_dax() leaves a new holder
+ * untouched.
  */
 void fs_put_dax(struct dax_device *dax_dev, void *holder)
 {
 	if (dax_dev && holder) {
-		void *prev;
+		bool owned = false;
 
-		/*
-		 * Clear holder_ops before releasing holder_data. A concurrent
-		 * dax_holder_notify_failure() that sees NULL ops returns
-		 * -EOPNOTSUPP cleanly. A concurrent fs_dax_get() that acquires
-		 * holder_data after the cmpxchg below is guaranteed to observe
-		 * holder_ops=NULL first (cmpxchg provides release ordering), so
-		 * its subsequent store of new ops will not be overwritten.
-		 */
-		WRITE_ONCE(dax_dev->holder_ops, NULL);
-		prev = cmpxchg(&dax_dev->holder_data, holder, NULL);
+		spin_lock(&dax_dev->holder_lock);
+		if (dax_dev->holder_data == holder) {
+			WRITE_ONCE(dax_dev->holder_ops, NULL);
+			owned = true;
+		}
+		spin_unlock(&dax_dev->holder_lock);
 
-		/*
-		 * prev == holder: normal release.
-		 * prev == NULL:   already released by kill_dax() when the
-		 *                 device was removed under a live holder;
-		 *                 not a bug.
-		 * prev != holder (non-NULL): fs_put_dax() called by something
-		 *                 that is not the current holder; an API
-		 *                 contract violation. A lock would be needed
-		 *                 to guard against this, but we WARN_ON()
-		 *                 instead since violating the contract is
-		 *                 a bug.
-		 */
-		WARN_ON(prev && prev != holder);
+		if (owned) {
+			wait_var_event(&dax_dev->holder_notify_active,
+				       !atomic_read(&dax_dev->holder_notify_active) ||
+				       READ_ONCE(dax_dev->holder_data) != holder);
+
+			spin_lock(&dax_dev->holder_lock);
+			if (dax_dev->holder_data == holder)
+				WRITE_ONCE(dax_dev->holder_data, NULL);
+			spin_unlock(&dax_dev->holder_lock);
+		}
 	}
 	put_dax(dax_dev);
 }
@@ -209,30 +233,26 @@ int fs_dax_get(struct dax_device *dax_dev, void *holder,
 	}
 	device_unlock(&dev_dax->dev);
 
-	if (cmpxchg(&dax_dev->holder_data, NULL, holder)) {
+	spin_lock(&dax_dev->holder_lock);
+	if (!test_bit(DAXDEV_ALIVE, &dax_dev->flags) ||
+	    test_bit(DAXDEV_REMOVING, &dax_dev->flags)) {
+		spin_unlock(&dax_dev->holder_lock);
+		iput(&dax_dev->inode);
+		return -ENODEV;
+	}
+	if (dax_dev->holder_data) {
+		spin_unlock(&dax_dev->holder_lock);
 		iput(&dax_dev->inode);
 		return -EBUSY;
 	}
-
-	dax_dev->holder_ops = hops;
+	WRITE_ONCE(dax_dev->holder_data, holder);
+	WRITE_ONCE(dax_dev->holder_ops, hops);
+	spin_unlock(&dax_dev->holder_lock);
 
 	return 0;
 }
 EXPORT_SYMBOL_GPL(fs_dax_get);
 #endif /* CONFIG_FS_DAX */
-
-enum dax_device_flags {
-	/* !alive + rcu grace period == no new operations / mappings */
-	DAXDEV_ALIVE,
-	/* gate whether dax_flush() calls the low level flush routine */
-	DAXDEV_WRITE_CACHE,
-	/* flag to check if device supports synchronous flush */
-	DAXDEV_SYNC,
-	/* do not leave the caches dirty after writes */
-	DAXDEV_NOCACHE,
-	/* handle CPU fetch exceptions during reads */
-	DAXDEV_NOMC,
-};
 
 /**
  * dax_direct_access() - translate a device pgoff to an absolute pfn
@@ -340,29 +360,36 @@ int dax_holder_notify_failure(struct dax_device *dax_dev, u64 off,
 			      u64 len, int mf_flags)
 {
 	const struct dax_holder_operations *ops;
-	int rc, id;
-
-	id = dax_read_lock();
-	if (!dax_alive(dax_dev)) {
-		rc = -ENXIO;
-		goto out;
-	}
+	int rc;
 
 	/*
-	 * Read holder_ops once: a concurrent fs_put_dax() can clear it without
-	 * synchronizing against readers. Without the single fetch the compiler
-	 * could reload between the NULL check and the call and dereference a
-	 * NULL ops.
+	 * Track active notifications per device via holder_notify_active with
+	 * no lock or global dax_srcu held across ->notify_failure(): a slow
+	 * holder revocation does not stall synchronize_srcu(&dax_srcu) for
+	 * unrelated DAX devices and callbacks (e.g. XFS freeze_super()) cannot
+	 * invert against mount-time locks, while fs_put_dax()/kill_dax() drain
+	 * all active callbacks before clearing holder_data.
 	 */
-	ops = READ_ONCE(dax_dev->holder_ops);
-	if (!ops) {
-		rc = -EOPNOTSUPP;
-		goto out;
+	spin_lock(&dax_dev->holder_lock);
+	if (!test_bit(DAXDEV_ALIVE, &dax_dev->flags)) {
+		spin_unlock(&dax_dev->holder_lock);
+		return -ENXIO;
 	}
 
+	ops = dax_dev->holder_ops;
+	if (!ops) {
+		spin_unlock(&dax_dev->holder_lock);
+		return -EOPNOTSUPP;
+	}
+
+	atomic_inc(&dax_dev->holder_notify_active);
+	spin_unlock(&dax_dev->holder_lock);
+
 	rc = ops->notify_failure(dax_dev, off, len, mf_flags);
-out:
-	dax_read_unlock(id);
+
+	if (atomic_dec_and_test(&dax_dev->holder_notify_active))
+		wake_up_var(&dax_dev->holder_notify_active);
+
 	return rc;
 }
 EXPORT_SYMBOL_GPL(dax_holder_notify_failure);
@@ -474,22 +501,44 @@ void kill_dax(struct dax_device *dax_dev)
 	if (!dax_dev)
 		return;
 
-	if (dax_dev->holder_data != NULL)
-		dax_holder_notify_failure(dax_dev, 0, U64_MAX,
-				MF_MEM_PRE_REMOVE);
+	spin_lock(&dax_dev->holder_lock);
+	set_bit(DAXDEV_REMOVING, &dax_dev->flags);
+	spin_unlock(&dax_dev->holder_lock);
+
+	dax_holder_notify_failure(dax_dev, 0, U64_MAX, MF_MEM_PRE_REMOVE);
 
 	clear_bit(DAXDEV_ALIVE, &dax_dev->flags);
 	synchronize_srcu(&dax_srcu);
 
-	/* clear holder data */
-	dax_dev->holder_ops = NULL;
-	dax_dev->holder_data = NULL;
+	/*
+	 * Clear holder_ops and drain any parallel ->notify_failure()
+	 * callbacks before clearing holder_data so holder_data stays valid
+	 * for active callbacks and a late fs_put_dax() observing NULL
+	 * holder_data knows all callbacks for its holder have finished.
+	 */
+	spin_lock(&dax_dev->holder_lock);
+	WRITE_ONCE(dax_dev->holder_ops, NULL);
+	spin_unlock(&dax_dev->holder_lock);
+
+	wait_var_event(&dax_dev->holder_notify_active,
+		       !atomic_read(&dax_dev->holder_notify_active));
+
+	spin_lock(&dax_dev->holder_lock);
+	WRITE_ONCE(dax_dev->holder_data, NULL);
+	clear_bit(DAXDEV_REMOVING, &dax_dev->flags);
+	spin_unlock(&dax_dev->holder_lock);
+	/* Order holder_data clear before waking fs_put_dax() wait_var_event(). */
+	smp_mb();
+	wake_up_var(&dax_dev->holder_notify_active);
 }
 EXPORT_SYMBOL_GPL(kill_dax);
 
 void run_dax(struct dax_device *dax_dev)
 {
+	spin_lock(&dax_dev->holder_lock);
+	clear_bit(DAXDEV_REMOVING, &dax_dev->flags);
 	set_bit(DAXDEV_ALIVE, &dax_dev->flags);
+	spin_unlock(&dax_dev->holder_lock);
 }
 EXPORT_SYMBOL_GPL(run_dax);
 
@@ -578,6 +627,7 @@ static struct dax_device *dax_dev_get(dev_t devt)
 
 	dax_dev = to_dax_dev(inode);
 	if (inode_state_read_once(inode) & I_NEW) {
+		clear_bit(DAXDEV_REMOVING, &dax_dev->flags);
 		set_bit(DAXDEV_ALIVE, &dax_dev->flags);
 		inode->i_cdev = &dax_dev->cdev;
 		inode->i_mode = S_IFCHR;
@@ -682,6 +732,8 @@ static void init_once(void *_dax_dev)
 
 	memset(dax_dev, 0, sizeof(*dax_dev));
 	inode_init_once(inode);
+	spin_lock_init(&dax_dev->holder_lock);
+	atomic_set(&dax_dev->holder_notify_active, 0);
 }
 
 static int dax_fs_init(void)

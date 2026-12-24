@@ -82,26 +82,78 @@ static void fuse_file_cached_io_release(struct fuse_file *ff,
 /* Start strictly uncached io mode where cache access is not allowed */
 int fuse_inode_uncached_io_start(struct fuse_inode *fi, struct fuse_backing *fb)
 {
+	struct fuse_conn *fc = get_fuse_conn(&fi->inode);
 	struct fuse_backing *oldfb;
+	struct fuse_backing *put_fb = NULL;
+	struct fuse_dax_attach_ctx dax_ctx;
+	bool attached = false;
+	bool force_pool = false;
+	bool wake = false;
+	int err;
 
-	guard(spinlock)(&fi->lock);
-	/* deny conflicting backing files on same fuse inode */
-	oldfb = fuse_inode_backing(fi);
-	if (fb && oldfb && oldfb != fb)
-		return -EBUSY;
+	/* Fast path: non-DAX or already attached with matching backing. */
+	scoped_guard(spinlock, &fi->lock) {
+		oldfb = fuse_inode_backing(fi);
+		if (fb && oldfb && oldfb != fb)
+			return -EBUSY;
 
-	if (fi->iocachectr > 0)
-		return -ETXTBSY;
+		if (fi->iocachectr > 0)
+			return -ETXTBSY;
 
-	fi->iocachectr--;
-
-	/* fuse inode holds a single refcount of backing file */
-	if (fb && !oldfb) {
-		oldfb = fuse_inode_backing_set(fi, fb);
-		WARN_ON_ONCE(oldfb != NULL);
-	} else {
-		fuse_backing_put(fb);
+		if (!fb || oldfb || !fuse_ext_map_dax_need_attach(fi, fb)) {
+			fi->iocachectr--;
+			if (fb && !oldfb) {
+				oldfb = fuse_inode_backing_set(fi, fb);
+				WARN_ON_ONCE(oldfb);
+			} else {
+				put_fb = fb;
+			}
+			attached = true;
+		}
 	}
+	if (attached) {
+		fuse_backing_put(put_fb);
+		return 0;
+	}
+
+retry:
+	err = fuse_ext_map_dax_prepare_attach(fi, fb, &dax_ctx, force_pool);
+	if (err)
+		return err;
+
+	err = 0;
+	scoped_guard(spinlock, &fi->lock) {
+		oldfb = fuse_inode_backing(fi);
+		if (fb && oldfb && oldfb != fb) {
+			err = -EBUSY;
+		} else if (fi->iocachectr > 0) {
+			err = -ETXTBSY;
+		} else if (!oldfb) {
+			err = fuse_ext_map_dax_commit_attach(fc, fi, fb,
+							     &dax_ctx, &wake);
+			if (!err) {
+				fi->iocachectr--;
+				oldfb = fuse_inode_backing_set(fi, fb);
+				WARN_ON_ONCE(oldfb);
+			}
+		} else {
+			fi->iocachectr--;
+			put_fb = fb;
+		}
+	}
+
+	fuse_ext_map_dax_free_attach(&dax_ctx);
+	if (wake)
+		fuse_ext_map_dax_wake_waiters(fc);
+
+	if (err == -EAGAIN) {
+		force_pool = true;
+		goto retry;
+	}
+	if (err)
+		return err;
+
+	fuse_backing_put(put_fb);
 	return 0;
 }
 
@@ -115,6 +167,8 @@ static int fuse_file_uncached_io_open(struct inode *inode,
 
 	err = fuse_inode_uncached_io_start(fi, fb);
 	if (err) {
+		if (err == -ENOMEM)
+			return err;
 		if (err == -EBUSY)
 			return fuse_EIO("mismatched backing");
 		return fuse_EIO("conflicting caching mode");
@@ -135,6 +189,7 @@ void fuse_inode_uncached_io_end(struct fuse_inode *fi)
 	if (!fi->iocachectr) {
 		wake_up(&fi->direct_io_waitq);
 		oldfb = fuse_inode_backing_set(fi, NULL);
+		fuse_ext_map_dax_inode_detach_map(fi);
 	}
 	spin_unlock(&fi->lock);
 	if (oldfb)
