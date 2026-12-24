@@ -135,10 +135,14 @@ parse_memmap(char *p, u64 *start, u64 *size)
 		return -EINVAL;
 
 	switch (*p) {
+	/* A type conversion can remove RAM. Avoid the whole range. */
+	case '%':
 	case '#':
 	case '$':
 	case '!':
 		*start = memparse(p + 1, &p);
+		/* Keep the exclusive end and its subsequent alignment in range. */
+		*size = *start < mem_limit ? min(*size, mem_limit - *start) : 0;
 		return 0;
 	case '@':
 		/*
