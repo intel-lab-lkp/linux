@@ -2368,6 +2368,15 @@ free_session_slots(struct nfsd4_session *ses, int from)
 }
 
 /*
+ * Keep at least this many target slots per session: a single slot can
+ * deadlock state-recovery RPCs (e.g. the client's eviction-time
+ * DELEGRETURN) against an OPEN that holds the last slot while waiting
+ * on an inode being reclaimed.  This is a mitigation, not a root-cause
+ * fix -- the client-side fix belongs in the eviction path.
+ */
+#define NFSD_SLOT_SHRINK_FLOOR	2
+
+/*
  * This interface can be used by a shrinker to reduce the target max-slots
  * for a session so that some slots can eventually be freed.
  * It uses spin_trylock() as it may be called in a context where another
@@ -2382,11 +2391,13 @@ reduce_session_slots(struct nfsd4_session *ses, int dec)
 					  nfsd_net_id);
 	int ret = 0;
 
-	if (ses->se_target_maxslots <= 1)
+	if (ses->se_target_maxslots <= NFSD_SLOT_SHRINK_FLOOR)
 		return ret;
 	if (!spin_trylock(&nn->client_lock))
 		return ret;
-	ret = min(dec, ses->se_target_maxslots-1);
+	if (ses->se_target_maxslots <= NFSD_SLOT_SHRINK_FLOOR)
+		goto out_unlock;
+	ret = min(dec, ses->se_target_maxslots - NFSD_SLOT_SHRINK_FLOOR);
 	ses->se_target_maxslots -= ret;
 	atomic_sub(ret, &nfsd_total_target_slots);
 	ses->se_slot_gen += 1;
@@ -2398,6 +2409,7 @@ reduce_session_slots(struct nfsd4_session *ses, int dec)
 			slot->sl_generation = 0;
 		}
 	}
+out_unlock:
 	spin_unlock(&nn->client_lock);
 	return ret;
 }
@@ -2591,12 +2603,13 @@ nfsd_slot_shrinker_count(struct shrinker *s, struct shrink_control *sc)
 	int count;
 
 	/*
-	 * To prevent session deadlock, one slot of each session (slot 0)
-	 * is not reclaimable while the session is active. Thus the number
-	 * of sessions is subtracted from the total number of target slots.
+	 * To prevent session deadlock, NFSD_SLOT_SHRINK_FLOOR slots of
+	 * each session are not reclaimable while the session is active.
+	 * Thus NFSD_SLOT_SHRINK_FLOOR times the number of sessions is
+	 * subtracted from the total number of target slots.
 	 */
 	count = atomic_read(&nfsd_total_target_slots) -
-		atomic_read(&nfsd_total_sessions);
+		NFSD_SLOT_SHRINK_FLOOR * atomic_read(&nfsd_total_sessions);
 
 	return count > 0 ? count : SHRINK_EMPTY;
 }
