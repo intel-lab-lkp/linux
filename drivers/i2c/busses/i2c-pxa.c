@@ -1186,6 +1186,7 @@ static int i2c_pxa_pio_set_master(struct pxa_i2c *i2c)
 		show_state(i2c);
 		dev_err(&i2c->adap.dev,
 			"i2c_pxa: timeout waiting for bus free (set_master)\n");
+		i2c_recover_bus(&i2c->adap);
 		return I2C_RETRY;
 	}
 
@@ -1230,6 +1231,7 @@ static int i2c_pxa_do_pio_xfer(struct pxa_i2c *i2c,
 out:
 	if (timeout == 0) {
 		i2c_pxa_scream_blue_murder(i2c, "timeout (do_pio_xfer)");
+		i2c_recover_bus(&i2c->adap);
 		ret = I2C_RETRY;
 	}
 
