@@ -225,6 +225,7 @@ static struct platform_driver ls_extirq_driver = {
 	.driver = {
 		.name = "ls-extirq",
 		.of_match_table = ls_extirq_dt_ids,
+		.suppress_bind_attrs = true,
 	}
 };
 
