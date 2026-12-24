@@ -1727,8 +1727,8 @@ static void udf_load_logicalvolint(struct super_block *sb, struct kernel_extent_
 
 	while (++indirections <= UDF_MAX_LVID_NESTING) {
 		final_bh = NULL;
-		while (loc.extLength > 0 &&
-			(bh = udf_read_tagged(sb, loc.extLocation,
+		while (loc.extLength >= sb->s_blocksize &&
+		       (bh = udf_read_tagged(sb, loc.extLocation,
 					loc.extLocation, &ident))) {
 			if (ident != TAG_IDENT_LVID) {
 				brelse(bh);
