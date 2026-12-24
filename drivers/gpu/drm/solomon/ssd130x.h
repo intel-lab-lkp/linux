@@ -48,12 +48,16 @@ enum ssd130x_variants {
 	NR_SSD130X_VARIANTS
 };
 
+struct ssd130x_device;
+
 struct ssd130x_deviceinfo {
 	u32 default_vcomh;
 	u32 default_dclk_div;
 	u32 default_dclk_frq;
 	u32 default_width;
 	u32 default_height;
+	/* Number of horizontal pixels per column address (ssd132x family) */
+	u32 segment_width;
 	bool need_pwm;
 	bool need_chargepump;
 	bool page_mode_only;
@@ -62,8 +66,18 @@ struct ssd130x_deviceinfo {
 	 * instead of as further command bytes.
 	 */
 	bool cmd_params_are_data;
+	/* Whether a Write RAM command precedes pixel data (ssd132x family) */
+	bool needs_write_ram;
+	/*
+	 * Whether 4-bit grayscale bytes pack the leftmost pixel in the high
+	 * nibble instead of the low nibble (ssd132x family).
+	 */
+	bool nibble_hi_first;
 
 	enum ssd130x_family_ids family_id;
+
+	int (*init)(struct ssd130x_device *ssd130x);
+	int (*set_contrast)(struct ssd130x_device *ssd130x, u32 brightness);
 };
 
 struct ssd130x_device {
