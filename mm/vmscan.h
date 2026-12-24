@@ -1,12 +1,20 @@
 /* SPDX-License-Identifier: GPL-2.0 */
+/*
+ * Shared declarations between the core vmscan machinery in mm/vmscan.c and
+ * the multi-gen LRU implementation in mm/lru_gen.c.
+ */
 #ifndef _MM_VMSCAN_H
 #define _MM_VMSCAN_H
 
 #include <linux/gfp_types.h>
 #include <linux/mm_inline.h>
+#include <linux/mm_types.h>
+#include <linux/mmzone.h>
 #include <linux/nodemask.h>
+#include <linux/prefetch.h>
 #include <linux/swap.h>
 #include <linux/types.h>
+#include <linux/vmstat.h>
 
 struct scan_control {
 	/* How many pages shrink_list() should reclaim */
@@ -119,6 +127,71 @@ struct scan_control {
 	struct reclaim_state reclaim_state;
 };
 
+int sc_swappiness(struct scan_control *sc, struct mem_cgroup *memcg);
+bool root_reclaim(struct scan_control *sc);
+void set_task_reclaim_state(struct task_struct *task,
+			    struct reclaim_state *rs);
+void flush_reclaim_state(struct scan_control *sc);
+bool can_demote(int nid, struct scan_control *sc, struct mem_cgroup *memcg);
+bool can_reclaim_anon_pages(struct mem_cgroup *memcg, int nid,
+			    struct scan_control *sc);
+int reclaimer_offset(struct scan_control *sc);
+unsigned long apply_proportional_protection(struct mem_cgroup *memcg,
+					    struct scan_control *sc,
+					    unsigned long scan);
+unsigned int shrink_folio_list(struct list_head *folio_list,
+				struct pglist_data *pgdat,
+				struct scan_control *sc,
+				struct reclaim_stat *stat,
+				bool ignore_references,
+				struct mem_cgroup *memcg);
+unsigned int move_folios_to_lru(struct list_head *list, unsigned long seq,
+				bool do_rotate);
+void handle_reclaim_writeback(unsigned long nr_taken,
+			      struct pglist_data *pgdat,
+			      struct scan_control *sc,
+			      struct reclaim_stat *stat);
+
+static inline bool is_exec_file_folio(const struct folio *folio,
+		const vma_flags_t *vma_flags)
+{
+	return vma_flags_test(vma_flags, VMA_EXEC_BIT) && folio_is_file_lru(folio);
+}
+
+#ifdef ARCH_HAS_PREFETCHW
+static inline void prefetchw_prev_lru_folio(struct folio *folio,
+		struct list_head *base)
+{
+	if (folio->lru.prev != base) {
+		struct folio *prev;
+
+		prev = lru_to_folio(&folio->lru);
+		prefetchw(&prev->flags);
+	}
+}
+
+static inline void prefetchw_next_lru_folio(struct folio *folio,
+		struct list_head *base)
+{
+	if (folio->lru.next != base) {
+		struct folio *next;
+
+		next = list_entry(folio->lru.next, struct folio, lru);
+		prefetchw(&next->flags);
+	}
+}
+#else
+static inline void prefetchw_prev_lru_folio(struct folio *folio,
+		struct list_head *base)
+{
+}
+
+static inline void prefetchw_next_lru_folio(struct folio *folio,
+		struct list_head *base)
+{
+}
+#endif
+
 #ifdef CONFIG_LRU_GEN
 /* Number of pages of @type in generation @seq below @max_zone */
 static inline unsigned long lruvec_gen_size(struct lru_gen_folio *lrugen,
@@ -132,6 +205,33 @@ static inline unsigned long lruvec_gen_size(struct lru_gen_folio *lrugen,
 		size += max(atomic_long_read(&lrugen->nr_pages[gen][type][zone]), 0L);
 
 	return size;
+}
+
+void lru_gen_age_node(struct pglist_data *pgdat, struct scan_control *sc);
+void lru_gen_shrink_lruvec(struct lruvec *lruvec, struct scan_control *sc);
+void lru_gen_shrink_node(struct pglist_data *pgdat, struct scan_control *sc);
+bool folio_inc_lru_refs_isolated(struct folio *folio,
+				 const vma_flags_t *vma_flags);
+#else
+static inline void lru_gen_age_node(struct pglist_data *pgdat, struct scan_control *sc)
+{
+	BUILD_BUG();
+}
+
+static inline void lru_gen_shrink_lruvec(struct lruvec *lruvec, struct scan_control *sc)
+{
+	BUILD_BUG();
+}
+
+static inline void lru_gen_shrink_node(struct pglist_data *pgdat, struct scan_control *sc)
+{
+	BUILD_BUG();
+}
+
+static inline bool folio_inc_lru_refs_isolated(struct folio *folio,
+					       const vma_flags_t *vma_flags)
+{
+	return false;
 }
 #endif /* CONFIG_LRU_GEN */
 

@@ -70,50 +70,17 @@
 #include "memory-failure.h"
 #include "page_alloc.h"
 #include "swap.h"
+#include "vmscan.h"
 
 #define CREATE_TRACE_POINTS
 #include "trace_vmscan.h"
-
-#ifdef ARCH_HAS_PREFETCHW
-static inline void prefetchw_prev_lru_folio(struct folio *folio,
-		struct list_head *base)
-{
-	if (folio->lru.prev != base) {
-		struct folio *prev;
-
-		prev = lru_to_folio(&folio->lru);
-		prefetchw(&prev->flags);
-	}
-}
-
-static inline void prefetchw_next_lru_folio(struct folio *folio,
-		struct list_head *base)
-{
-	if (folio->lru.next != base) {
-		struct folio *next;
-
-		next = list_entry(folio->lru.next, struct folio, lru);
-		prefetchw(&next->flags);
-	}
-}
-#else
-static inline void prefetchw_prev_lru_folio(struct folio *folio,
-		struct list_head *base)
-{
-}
-
-static inline void prefetchw_next_lru_folio(struct folio *folio,
-		struct list_head *base)
-{
-}
-#endif
 
 /*
  * From 0 .. MAX_SWAPPINESS.  Higher means more swappy.
  */
 int vm_swappiness = 60;
 
-static int sc_swappiness(struct scan_control *sc, struct mem_cgroup *memcg)
+int sc_swappiness(struct scan_control *sc, struct mem_cgroup *memcg)
 {
 	if (sc->proactive && sc->proactive_swappiness)
 		return *sc->proactive_swappiness;
@@ -132,7 +99,7 @@ static bool cgroup_reclaim(struct scan_control *sc)
  * Returns true for reclaim on the root cgroup. This is true for direct
  * allocator reclaim and reclaim through cgroup interfaces on the root cgroup.
  */
-static bool root_reclaim(struct scan_control *sc)
+bool root_reclaim(struct scan_control *sc)
 {
 	return !sc->target_mem_cgroup || mem_cgroup_is_root(sc->target_mem_cgroup);
 }
@@ -166,7 +133,7 @@ static bool cgroup_reclaim(struct scan_control *sc)
 	return false;
 }
 
-static bool root_reclaim(struct scan_control *sc)
+bool root_reclaim(struct scan_control *sc)
 {
 	return true;
 }
@@ -177,14 +144,8 @@ static bool writeback_throttling_sane(struct scan_control *sc)
 }
 #endif
 
-static inline bool is_exec_file_folio(const struct folio *folio,
-		const vma_flags_t *vma_flags)
-{
-	return vma_flags_test(vma_flags, VMA_EXEC_BIT) && folio_is_file_lru(folio);
-}
-
-static void set_task_reclaim_state(struct task_struct *task,
-				   struct reclaim_state *rs)
+void set_task_reclaim_state(struct task_struct *task,
+			    struct reclaim_state *rs)
 {
 	/* Check for an overwrite */
 	WARN_ON_ONCE(rs && task->reclaim_state);
@@ -199,7 +160,7 @@ static void set_task_reclaim_state(struct task_struct *task,
  * flush_reclaim_state(): add pages reclaimed outside of LRU-based reclaim to
  * scan_control->nr_reclaimed.
  */
-static void flush_reclaim_state(struct scan_control *sc)
+void flush_reclaim_state(struct scan_control *sc)
 {
 	/*
 	 * Currently, reclaim_state->reclaimed includes three types of pages
@@ -235,8 +196,8 @@ static void flush_reclaim_state(struct scan_control *sc)
 	}
 }
 
-static bool can_demote(int nid, struct scan_control *sc,
-		       struct mem_cgroup *memcg)
+bool can_demote(int nid, struct scan_control *sc,
+		struct mem_cgroup *memcg)
 {
 	struct pglist_data *pgdat = NODE_DATA(nid);
 	nodemask_t allowed_mask;
@@ -294,9 +255,8 @@ static inline bool reclaimable_anon_is_low(struct mem_cgroup *memcg,
 }
 #endif /* CONFIG_SWAP */
 
-static inline bool can_reclaim_anon_pages(struct mem_cgroup *memcg,
-					  int nid,
-					  struct scan_control *sc)
+bool can_reclaim_anon_pages(struct mem_cgroup *memcg, int nid,
+			     struct scan_control *sc)
 {
 	if (memcg == NULL) {
 		/*
@@ -402,7 +362,7 @@ void drop_slab(void)
 			     PGSCAN_##type - PGSCAN_KSWAPD);		\
 	} while (0)
 
-static int reclaimer_offset(struct scan_control *sc)
+int reclaimer_offset(struct scan_control *sc)
 {
 	CHECK_RECLAIMER_OFFSET(DIRECT);
 	CHECK_RECLAIMER_OFFSET(KHUGEPAGED);
@@ -1092,7 +1052,7 @@ static int folio_inc_lru_refs_walk(struct folio *folio, struct lruvec *lruvec,
  * Return: true if the caller should activate the folio, false to put it
  * back in an older gen and wait for a second chance.
  */
-static bool folio_inc_lru_refs_isolated(struct folio *folio, const vma_flags_t *vma_flags)
+bool folio_inc_lru_refs_isolated(struct folio *folio, const vma_flags_t *vma_flags)
 {
 	unsigned long new_flags, old_flags = READ_ONCE(*folio_flags(folio, 0));
 	unsigned int refs;
@@ -1104,11 +1064,6 @@ static bool folio_inc_lru_refs_isolated(struct folio *folio, const vma_flags_t *
 	} while (!try_cmpxchg(folio_flags(folio, 0), &old_flags, new_flags));
 	/* Promote second page table access or executable */
 	return lru_refs_is_workingset(refs) || is_exec_file_folio(folio, vma_flags);
-}
-#else
-static bool folio_inc_lru_refs_isolated(struct folio *folio, const vma_flags_t *vma_flags)
-{
-	return false;
 }
 #endif /* CONFIG_LRU_GEN */
 
@@ -1451,7 +1406,7 @@ static void memcg_wait_writeback(struct folio *folio)
 /*
  * shrink_folio_list() returns the number of reclaimed pages
  */
-static unsigned int shrink_folio_list(struct list_head *folio_list,
+unsigned int shrink_folio_list(struct list_head *folio_list,
 		struct pglist_data *pgdat, struct scan_control *sc,
 		struct reclaim_stat *stat, bool ignore_references,
 		struct mem_cgroup *memcg)
@@ -2323,8 +2278,8 @@ static bool too_many_isolated(struct pglist_data *pgdat, int file,
  *
  * Note: The caller must not hold any lruvec lock.
  */
-static unsigned int move_folios_to_lru(struct list_head *list, unsigned long seq,
-		bool do_rotate)
+unsigned int move_folios_to_lru(struct list_head *list, unsigned long seq,
+				bool do_rotate)
 {
 	int nr_pages, nr_moved = 0;
 	struct lruvec *lruvec = NULL;
@@ -2413,10 +2368,10 @@ static int current_may_throttle(void)
 	return !(current->flags & PF_LOCAL_THROTTLE);
 }
 
-static void handle_reclaim_writeback(unsigned long nr_taken,
-				     struct pglist_data *pgdat,
-				     struct scan_control *sc,
-				     struct reclaim_stat *stat)
+void handle_reclaim_writeback(unsigned long nr_taken,
+			      struct pglist_data *pgdat,
+			      struct scan_control *sc,
+			      struct reclaim_stat *stat)
 {
 	/*
 	 * If dirty folios are scanned that are not queued for IO, it
@@ -2953,8 +2908,9 @@ static inline void calculate_pressure_balance(struct scan_control *sc,
 	*denominator = ap + fp;
 }
 
-static unsigned long apply_proportional_protection(struct mem_cgroup *memcg,
-		struct scan_control *sc, unsigned long scan)
+unsigned long apply_proportional_protection(struct mem_cgroup *memcg,
+					     struct scan_control *sc,
+					     unsigned long scan)
 {
 	unsigned long min, low, usage;
 
@@ -4700,7 +4656,7 @@ static bool lruvec_is_reclaimable(struct lruvec *lruvec, struct scan_control *sc
 /* to protect the working set of the last N jiffies */
 static unsigned long lru_gen_min_ttl __read_mostly;
 
-static void lru_gen_age_node(struct pglist_data *pgdat, struct scan_control *sc)
+void lru_gen_age_node(struct pglist_data *pgdat, struct scan_control *sc)
 {
 	struct mem_cgroup *memcg;
 	unsigned long min_ttl = READ_ONCE(lru_gen_min_ttl);
@@ -5849,7 +5805,7 @@ restart:
 		goto restart;
 }
 
-static void lru_gen_shrink_lruvec(struct lruvec *lruvec, struct scan_control *sc)
+void lru_gen_shrink_lruvec(struct lruvec *lruvec, struct scan_control *sc)
 {
 	struct blk_plug plug;
 
@@ -5870,7 +5826,7 @@ static void lru_gen_shrink_lruvec(struct lruvec *lruvec, struct scan_control *sc
 	blk_finish_plug(&plug);
 }
 
-static void lru_gen_shrink_node(struct pglist_data *pgdat, struct scan_control *sc)
+void lru_gen_shrink_node(struct pglist_data *pgdat, struct scan_control *sc)
 {
 	struct blk_plug plug;
 	unsigned long scanned = sc->nr_scanned;
@@ -6617,23 +6573,6 @@ static int __init init_lru_gen(void)
 	return 0;
 };
 late_initcall(init_lru_gen);
-
-#else /* !CONFIG_LRU_GEN */
-
-static void lru_gen_age_node(struct pglist_data *pgdat, struct scan_control *sc)
-{
-	BUILD_BUG();
-}
-
-static void lru_gen_shrink_lruvec(struct lruvec *lruvec, struct scan_control *sc)
-{
-	BUILD_BUG();
-}
-
-static void lru_gen_shrink_node(struct pglist_data *pgdat, struct scan_control *sc)
-{
-	BUILD_BUG();
-}
 
 #endif /* CONFIG_LRU_GEN */
 
