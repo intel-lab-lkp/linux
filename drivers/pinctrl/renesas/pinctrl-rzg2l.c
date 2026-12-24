@@ -376,12 +376,10 @@ struct rzg2l_pinctrl_data {
 
 /**
  * struct rzg2l_pinctrl_pin_settings - pin data
- * @power_source: power source
- * @drive_strength_ua: drive strength (in micro amps)
+ * @power_source: power source, only for pins without a power source register
  */
 struct rzg2l_pinctrl_pin_settings {
 	u16 power_source;
-	u16 drive_strength_ua;
 };
 
 /**
@@ -1295,8 +1293,6 @@ static int rzg2l_set_power_source(struct rzg2l_pinctrl *pctrl, u32 pin, u32 caps
 		writeb(tmp, pctrl->base + offset);
 	}
 
-	pctrl->settings[pin].power_source = ps;
-
 	return 0;
 }
 
@@ -1755,7 +1751,7 @@ static int rzg2l_pinctrl_pinconf_set(struct pinctrl_dev *pctldev,
 	struct rzg2l_pinctrl *pctrl = pinctrl_dev_get_drvdata(pctldev);
 	const struct pinctrl_pin_desc *pin = &pctrl->desc.pins[_pin];
 	const struct rzg2l_hwcfg *hwcfg = pctrl->data->hwcfg;
-	struct rzg2l_pinctrl_pin_settings settings = pctrl->settings[_pin];
+	int power_source = -1, drive_strength_ua = -1;
 	u64 *pin_data = pin->drv_data;
 	unsigned int i, arg, index;
 	u32 off, param;
@@ -1797,7 +1793,7 @@ static int rzg2l_pinctrl_pinconf_set(struct pinctrl_dev *pctldev,
 			break;
 
 		case PIN_CONFIG_POWER_SOURCE:
-			settings.power_source = arg;
+			power_source = arg;
 			break;
 
 		case PIN_CONFIG_SLEW_RATE:
@@ -1840,7 +1836,7 @@ static int rzg2l_pinctrl_pinconf_set(struct pinctrl_dev *pctldev,
 			    !hwcfg->drive_strength_ua)
 				return -EINVAL;
 
-			settings.drive_strength_ua = arg;
+			drive_strength_ua = arg;
 			break;
 
 		case PIN_CONFIG_OUTPUT_IMPEDANCE_OHMS:
@@ -1888,38 +1884,42 @@ static int rzg2l_pinctrl_pinconf_set(struct pinctrl_dev *pctldev,
 	}
 
 	/* Apply power source. */
-	if (settings.power_source != pctrl->settings[_pin].power_source) {
-		if (!rzg2l_ps_to_desc(settings.power_source, cfg))
+	if (power_source >= 0) {
+		if (!rzg2l_ps_to_desc(power_source, cfg))
 			return -EINVAL;
 
-		/* Apply power source. */
-		ret = rzg2l_set_power_source(pctrl, _pin, cfg, settings.power_source);
+		ret = rzg2l_set_power_source(pctrl, _pin, cfg, power_source);
 		if (ret)
 			return ret;
 	}
 
 	/* Apply drive strength. */
-	if (settings.drive_strength_ua != pctrl->settings[_pin].drive_strength_ua) {
+	if (drive_strength_ua >= 0) {
 		enum rzg2l_iolh_index iolh_idx;
 		int val;
 
-		iolh_idx = rzg2l_ps_to_iolh_idx(settings.power_source, cfg);
+		/* Another pin may have changed a shared power source. */
+		ret = rzg2l_get_power_source(pctrl, _pin, cfg);
+		if (ret < 0)
+			return ret;
+
+		iolh_idx = rzg2l_ps_to_iolh_idx(ret, cfg);
 		if (iolh_idx == RZG2L_IOLH_IDX_NA)
 			return -EINVAL;
 
 		ret = rzg2l_ds_is_supported(pctrl, cfg, iolh_idx,
-					    settings.drive_strength_ua);
+					    drive_strength_ua);
 		if (!ret)
 			return -EINVAL;
 
 		/* Get register value for this PS/DS tuple. */
-		val = rzg2l_iolh_ua_to_val(hwcfg, cfg, iolh_idx, settings.drive_strength_ua);
+		val = rzg2l_iolh_ua_to_val(hwcfg, cfg, iolh_idx,
+					   drive_strength_ua);
 		if (val < 0)
 			return val;
 
 		/* Apply drive strength. */
 		rzg2l_rmw_pin_config(pctrl, IOLH(off), bit, IOLH_MASK, val);
-		pctrl->settings[_pin].drive_strength_ua = settings.drive_strength_ua;
 	}
 
 	return 0;
@@ -3438,14 +3438,8 @@ static int rzg2l_pinctrl_register(struct rzg2l_pinctrl *pctrl)
 		return -ENOMEM;
 
 	for (i = 0; hwcfg->drive_strength_ua && i < pctrl->desc.npins; i++) {
-		if (pin_data[i] & PIN_CFG_SOFT_PS) {
+		if (pin_data[i] & PIN_CFG_SOFT_PS)
 			pctrl->settings[i].power_source = 3300;
-		} else {
-			ret = rzg2l_get_power_source(pctrl, i, pin_data[i]);
-			if (ret < 0)
-				continue;
-			pctrl->settings[i].power_source = ret;
-		}
 	}
 
 	ret = rzg2l_pinctrl_reg_cache_alloc(pctrl);
