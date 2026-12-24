@@ -65,6 +65,15 @@ static int udf_update_extents(struct inode *, struct kernel_long_ad *, int,
 static int udf_get_block_wb(struct inode *inode, sector_t block,
 			    struct buffer_head *bh_result, int create);
 
+static unsigned int udf_ad_size(const struct udf_inode_info *iinfo)
+{
+	if (iinfo->i_alloc_type == ICBTAG_FLAG_AD_SHORT)
+		return sizeof(struct short_ad);
+	if (iinfo->i_alloc_type == ICBTAG_FLAG_AD_LONG)
+		return sizeof(struct long_ad);
+	return 0;
+}
+
 static void __udf_clear_extent_cache(struct inode *inode)
 {
 	struct udf_inode_info *iinfo = UDF_I(inode);
@@ -1491,12 +1500,15 @@ reread:
 		       bh->b_data + sizeof(struct fileEntry),
 		       bs - sizeof(struct fileEntry));
 	} else if (fe->descTag.tagIdent == cpu_to_le16(TAG_IDENT_USE)) {
+		unsigned int adsize = udf_ad_size(iinfo);
+
 		iinfo->i_efe = 0;
 		iinfo->i_use = 1;
 		iinfo->i_lenAlloc = le32_to_cpu(
 				((struct unallocSpaceEntry *)bh->b_data)->
 				 lengthAllocDescs);
-		if (iinfo->i_lenAlloc > bs - sizeof(struct unallocSpaceEntry)) {
+		if (!adsize || iinfo->i_lenAlloc % adsize ||
+		    iinfo->i_lenAlloc > bs - sizeof(struct unallocSpaceEntry)) {
 			ret = -EFSCORRUPTED;
 			goto out;
 		}
@@ -1624,6 +1636,13 @@ reread:
 		/* File in ICB has to fit in there... */
 		if (inode->i_size > bs - udf_file_entry_alloc_offset(inode))
 			goto out;
+	} else {
+		unsigned int adsize = udf_ad_size(iinfo);
+
+		if (!adsize || iinfo->i_lenAlloc % adsize) {
+			ret = -EFSCORRUPTED;
+			goto out;
+		}
 	}
 
 	switch (fe->icbTag.fileType) {
@@ -2099,12 +2118,17 @@ int udf_setup_indirect_aext(struct inode *inode, udf_pblk_t block,
 			goto err_out;
 		cp_len |= ((uint32_t)cp_type) << 30;
 
-		__udf_add_aext(inode, &nepos, &cp_loc, cp_len, 1);
+		err = __udf_add_aext(inode, &nepos, &cp_loc, cp_len, 1);
+		if (err)
+			goto err_out;
 		udf_write_aext(inode, epos, &nepos.block,
 			       sb->s_blocksize | EXT_NEXT_EXTENT_ALLOCDESCS, 0);
 	} else {
-		__udf_add_aext(inode, epos, &nepos.block,
-			       sb->s_blocksize | EXT_NEXT_EXTENT_ALLOCDESCS, 0);
+		err = __udf_add_aext(inode, epos, &nepos.block,
+				     sb->s_blocksize | EXT_NEXT_EXTENT_ALLOCDESCS,
+				     0);
+		if (err)
+			goto err_out;
 	}
 
 	brelse(epos->bh);
@@ -2126,23 +2150,25 @@ int __udf_add_aext(struct inode *inode, struct extent_position *epos,
 {
 	struct udf_inode_info *iinfo = UDF_I(inode);
 	struct allocExtDesc *aed;
-	int adsize;
+	unsigned int adsize = udf_ad_size(iinfo);
 
-	if (iinfo->i_alloc_type == ICBTAG_FLAG_AD_SHORT)
-		adsize = sizeof(struct short_ad);
-	else if (iinfo->i_alloc_type == ICBTAG_FLAG_AD_LONG)
-		adsize = sizeof(struct long_ad);
-	else
+	if (!adsize)
 		return -EIO;
 
 	if (!epos->bh) {
-		WARN_ON(iinfo->i_lenAlloc !=
-			epos->offset - udf_file_entry_alloc_offset(inode));
+		size_t base = udf_file_entry_alloc_offset(inode);
+
+		if (WARN_ON_ONCE(epos->offset < base) ||
+		    WARN_ON_ONCE(iinfo->i_lenAlloc != epos->offset - base) ||
+		    WARN_ON_ONCE(epos->offset + adsize > inode->i_sb->s_blocksize))
+			return -EFSCORRUPTED;
 	} else {
 		aed = (struct allocExtDesc *)epos->bh->b_data;
-		WARN_ON(le32_to_cpu(aed->lengthAllocDescs) !=
-			epos->offset - sizeof(struct allocExtDesc));
-		WARN_ON(epos->offset + adsize > inode->i_sb->s_blocksize);
+		if (WARN_ON_ONCE(epos->offset < sizeof(struct allocExtDesc)) ||
+		    WARN_ON_ONCE(le32_to_cpu(aed->lengthAllocDescs) !=
+				 epos->offset - sizeof(struct allocExtDesc)) ||
+		    WARN_ON_ONCE(epos->offset + adsize > inode->i_sb->s_blocksize))
+			return -EFSCORRUPTED;
 	}
 
 	udf_write_aext(inode, epos, eloc, elen, inc);
@@ -2309,35 +2335,50 @@ int udf_current_aext(struct inode *inode, struct extent_position *epos,
 	struct short_ad *sad;
 	struct long_ad *lad;
 	struct udf_inode_info *iinfo = UDF_I(inode);
+	unsigned int adsize = udf_ad_size(iinfo);
+
+	if (!adsize) {
+		udf_debug("alloc_type = %u unsupported\n", iinfo->i_alloc_type);
+		return -EINVAL;
+	}
 
 	if (!epos->bh) {
+		size_t base = udf_file_entry_alloc_offset(inode);
+
 		if (!epos->offset)
-			epos->offset = udf_file_entry_alloc_offset(inode);
-		ptr = iinfo->i_data + epos->offset -
-			udf_file_entry_alloc_offset(inode) +
-			iinfo->i_lenEAttr;
-		alen = udf_file_entry_alloc_offset(inode) +
-							iinfo->i_lenAlloc;
+			epos->offset = base;
+		if (iinfo->i_lenAlloc % adsize)
+			return -EFSCORRUPTED;
+		alen = base + iinfo->i_lenAlloc;
+		if (epos->offset < base || epos->offset > alen)
+			return -EFSCORRUPTED;
+		ptr = iinfo->i_data + epos->offset - base + iinfo->i_lenEAttr;
 	} else {
 		struct allocExtDesc *header =
 			(struct allocExtDesc *)epos->bh->b_data;
+		u32 len_alloc = le32_to_cpu(header->lengthAllocDescs);
 
 		if (!epos->offset)
 			epos->offset = sizeof(struct allocExtDesc);
-		ptr = epos->bh->b_data + epos->offset;
+		if (len_alloc % adsize)
+			return -EFSCORRUPTED;
 		if (check_add_overflow(sizeof(struct allocExtDesc),
-				le32_to_cpu(header->lengthAllocDescs), &alen))
+				       len_alloc, &alen))
 			return -EFSCORRUPTED;
 
 		if (alen > epos->bh->b_size)
 			return -EFSCORRUPTED;
+		if (epos->offset < sizeof(struct allocExtDesc) ||
+		    epos->offset > alen)
+			return -EFSCORRUPTED;
+		ptr = epos->bh->b_data + epos->offset;
 	}
 
 	switch (iinfo->i_alloc_type) {
 	case ICBTAG_FLAG_AD_SHORT:
 		sad = udf_get_fileshortad(ptr, alen, &epos->offset, inc);
 		if (!sad)
-			return 0;
+			return epos->offset == alen ? 0 : -EFSCORRUPTED;
 		*etype = le32_to_cpu(sad->extLength) >> 30;
 		eloc->logicalBlockNum = le32_to_cpu(sad->extPosition);
 		eloc->partitionReferenceNum =
@@ -2347,7 +2388,7 @@ int udf_current_aext(struct inode *inode, struct extent_position *epos,
 	case ICBTAG_FLAG_AD_LONG:
 		lad = udf_get_filelongad(ptr, alen, &epos->offset, inc);
 		if (!lad)
-			return 0;
+			return epos->offset == alen ? 0 : -EFSCORRUPTED;
 		*etype = le32_to_cpu(lad->extLength) >> 30;
 		*eloc = lelb_to_cpu(lad->extLocation);
 		*elen = le32_to_cpu(lad->extLength) & UDF_EXTENT_LENGTH_MASK;
