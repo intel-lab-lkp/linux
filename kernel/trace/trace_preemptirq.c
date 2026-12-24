@@ -47,8 +47,32 @@
 #endif
 
 #ifdef CONFIG_TRACE_IRQFLAGS
+enum {
+	TRACING_IRQS_ON,
+	TRACING_IRQS_OFF,
+	TRACING_IRQS_OFF_NMI,
+};
+
 /* Per-cpu variable to prevent redundant calls when IRQs already off */
 static DEFINE_PER_CPU(int, tracing_irq_cpu);
+
+static __always_inline void tracing_irqs_off(unsigned long a0, unsigned long a1)
+{
+	int state = this_cpu_read(tracing_irq_cpu);
+
+	if (state == TRACING_IRQS_OFF)
+		return;
+
+	/*
+	 * NMI exit may leave the state set. The irqsoff tracer ignores NMIs,
+	 * so call it again the next time IRQs go off.
+	 */
+	this_cpu_write(tracing_irq_cpu,
+		       in_nmi() ? TRACING_IRQS_OFF_NMI : TRACING_IRQS_OFF);
+	tracer_hardirqs_off(a0, a1);
+	if (state == TRACING_IRQS_ON)
+		trace(irq_disable, TP_ARGS(a0, a1));
+}
 
 /*
  * Like trace_hardirqs_on() but without the lockdep invocation. This is
@@ -61,7 +85,7 @@ void trace_hardirqs_on_prepare(void)
 	if (this_cpu_read(tracing_irq_cpu)) {
 		trace(irq_enable, TP_ARGS(CALLER_ADDR0, CALLER_ADDR1));
 		tracer_hardirqs_on(CALLER_ADDR0, CALLER_ADDR1);
-		this_cpu_write(tracing_irq_cpu, 0);
+		this_cpu_write(tracing_irq_cpu, TRACING_IRQS_ON);
 	}
 }
 EXPORT_SYMBOL(trace_hardirqs_on_prepare);
@@ -72,7 +96,7 @@ void trace_hardirqs_on(void)
 	if (this_cpu_read(tracing_irq_cpu)) {
 		trace(irq_enable, TP_ARGS(CALLER_ADDR0, CALLER_ADDR1));
 		tracer_hardirqs_on(CALLER_ADDR0, CALLER_ADDR1);
-		this_cpu_write(tracing_irq_cpu, 0);
+		this_cpu_write(tracing_irq_cpu, TRACING_IRQS_ON);
 	}
 
 	lockdep_hardirqs_on_prepare();
@@ -89,12 +113,7 @@ NOKPROBE_SYMBOL(trace_hardirqs_on);
  */
 void trace_hardirqs_off_finish(void)
 {
-	if (!this_cpu_read(tracing_irq_cpu)) {
-		this_cpu_write(tracing_irq_cpu, 1);
-		tracer_hardirqs_off(CALLER_ADDR0, CALLER_ADDR1);
-		trace(irq_disable, TP_ARGS(CALLER_ADDR0, CALLER_ADDR1));
-	}
-
+	tracing_irqs_off(CALLER_ADDR0, CALLER_ADDR1);
 }
 EXPORT_SYMBOL(trace_hardirqs_off_finish);
 NOKPROBE_SYMBOL(trace_hardirqs_off_finish);
@@ -102,12 +121,7 @@ NOKPROBE_SYMBOL(trace_hardirqs_off_finish);
 void trace_hardirqs_off(void)
 {
 	lockdep_hardirqs_off(CALLER_ADDR0);
-
-	if (!this_cpu_read(tracing_irq_cpu)) {
-		this_cpu_write(tracing_irq_cpu, 1);
-		tracer_hardirqs_off(CALLER_ADDR0, CALLER_ADDR1);
-		trace(irq_disable, TP_ARGS(CALLER_ADDR0, CALLER_ADDR1));
-	}
+	tracing_irqs_off(CALLER_ADDR0, CALLER_ADDR1);
 }
 EXPORT_SYMBOL(trace_hardirqs_off);
 NOKPROBE_SYMBOL(trace_hardirqs_off);

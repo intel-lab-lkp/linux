@@ -631,18 +631,20 @@ static void irqsoff_tracer_stop(struct trace_array *tr)
 
 #ifdef CONFIG_IRQSOFF_TRACER
 /*
- * We are only interested in hardirq on/off events:
+ * We are only interested in hardirq on/off events. Skip those from NMI
+ * entry and exit: they are not always paired, and max_trace_lock must not
+ * be taken in NMI context.
  */
 void tracer_hardirqs_on(unsigned long a0, unsigned long a1)
 {
-	if (!preempt_trace(preempt_count()) && irq_trace())
+	if (!preempt_trace(preempt_count()) && irq_trace() && !in_nmi())
 		stop_critical_timing(a0, a1);
 }
 NOKPROBE_SYMBOL(tracer_hardirqs_on);
 
 void tracer_hardirqs_off(unsigned long a0, unsigned long a1)
 {
-	if (!preempt_trace(preempt_count()) && irq_trace())
+	if (!preempt_trace(preempt_count()) && irq_trace() && !in_nmi())
 		start_critical_timing(a0, a1);
 }
 NOKPROBE_SYMBOL(tracer_hardirqs_off);
