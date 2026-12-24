@@ -42,6 +42,8 @@ static __poll_t pps_gen_cdev_poll(struct file *file, poll_table *wait)
 	struct pps_gen_device *pps_gen = file->private_data;
 
 	poll_wait(file, &pps_gen->queue, wait);
+	if (!READ_ONCE(pps_gen->info))
+		return EPOLLHUP | EPOLLERR;
 	return EPOLLIN | EPOLLRDNORM;
 }
 
@@ -134,10 +136,18 @@ static int pps_gen_cdev_open(struct inode *inode, struct file *file)
 {
 	struct pps_gen_device *pps_gen = container_of(inode->i_cdev,
 				struct pps_gen_device, cdev);
+	int ret = 0;
 
 	get_device(&pps_gen->dev);
-	file->private_data = pps_gen;
-	return 0;
+	mutex_lock(&pps_gen->info_lock);
+	if (pps_gen->info)
+		file->private_data = pps_gen;
+	else
+		ret = -ENODEV;
+	mutex_unlock(&pps_gen->info_lock);
+	if (ret)
+		put_device(&pps_gen->dev);
+	return ret;
 }
 
 static int pps_gen_cdev_release(struct inode *inode, struct file *file)
