@@ -145,6 +145,17 @@ int ext4_sync_file(struct file *file, loff_t start, loff_t end, int datasync)
 	ret = file_write_and_wait_range(file, start, end);
 	if (ret)
 		goto out;
+	if (ext4_inode_buffered_iomap(inode) &&
+	    ext4_state_disksize_failed(inode)) {
+		inode_lock(inode);
+		ret = ext4_iomap_recover_zeroed_eof(inode);
+		inode_unlock(inode);
+		if (ret)
+			goto out;
+		ret = file_write_and_wait_range(file, start, end);
+		if (ret)
+			goto out;
+	}
 
 	if (!EXT4_SB(inode->i_sb)->s_journal) {
 		ret = ext4_fsync_nojournal(file, start, end, datasync,

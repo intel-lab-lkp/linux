@@ -78,6 +78,12 @@ static ssize_t ext4_dio_read_iter(struct kiocb *iocb, struct iov_iter *to)
 		inode_lock_shared(inode);
 	}
 
+	if (ext4_iomap_blocked_range_overlap(inode, iocb->ki_pos,
+					     iov_iter_count(to))) {
+		inode_unlock_shared(inode);
+		return -EIO;
+	}
+
 	if (!ext4_should_use_dio(iocb, to)) {
 		inode_unlock_shared(inode);
 		/*
@@ -309,6 +315,14 @@ static ssize_t ext4_write_checks(struct kiocb *iocb, struct iov_iter *from)
 	if (count <= 0)
 		return count;
 
+	if (ext4_state_disksize_failed(inode) &&
+	    (iocb->ki_pos + count > READ_ONCE(EXT4_I(inode)->i_disksize) ||
+	     ext4_iomap_blocked_range_overlap(inode, iocb->ki_pos, count))) {
+		ret = ext4_iomap_recover_zeroed_eof(inode);
+		if (ret)
+			return ret;
+	}
+
 	ret = kiocb_modified(iocb);
 	if (ret)
 		return ret;
@@ -526,6 +540,7 @@ static ssize_t ext4_dio_write_checks(struct kiocb *iocb, struct iov_iter *from,
 	size_t count;
 	ssize_t ret;
 	bool needs_zeroing = false;
+	bool blocked;
 
 restart:
 	ret = ext4_generic_write_checks(iocb, from);
@@ -536,6 +551,9 @@ restart:
 	count = ret;
 
 	*extend = ext4_extending_io(inode, offset, count);
+	blocked = ext4_state_disksize_failed(inode) &&
+		  (*extend ||
+		   ext4_iomap_blocked_range_overlap(inode, offset, count));
 
 	/*
 	 * For unaligned writes, check whether partial block zeroing will be
@@ -550,7 +568,7 @@ restart:
 
 	/* Determine whether we need to upgrade to an exclusive lock. */
 	if (*ilock_shared &&
-	    (!IS_NOSEC(inode) || *extend || needs_zeroing)) {
+	    (!IS_NOSEC(inode) || *extend || needs_zeroing || blocked)) {
 		if (iocb->ki_flags & IOCB_NOWAIT) {
 			ret = -EAGAIN;
 			goto out;
@@ -583,6 +601,12 @@ restart:
 		if (needs_zeroing)
 			inode_dio_wait(inode);
 		*dio_flags = IOMAP_DIO_FORCE_WAIT;
+	}
+
+	if (blocked) {
+		ret = ext4_iomap_recover_zeroed_eof(inode);
+		if (ret)
+			goto out;
 	}
 
 	ret = kiocb_modified(iocb);

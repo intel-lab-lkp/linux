@@ -4684,6 +4684,13 @@ static int ext4_alloc_file_blocks(struct file *file, loff_t offset, loff_t len,
 		if (ret)
 			return ret;
 	}
+	if (ext4_state_disksize_failed(inode) &&
+	    (new_size ||
+	     ext4_iomap_blocked_range_overlap(inode, offset, len))) {
+		ret = ext4_iomap_recover_zeroed_eof(inode);
+		if (ret)
+			return ret;
+	}
 
 retry:
 	while (len_lblk) {
