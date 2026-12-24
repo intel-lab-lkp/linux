@@ -381,8 +381,13 @@ static int loongson2_i2c_xfer_msg(struct loongson2_i2c_priv *priv, struct i2c_ms
 			   LOONGSON2_I2C_CR2_ITEVTEN | LOONGSON2_I2C_CR2_ITERREN);
 
 	timeout = wait_for_completion_timeout(&priv->complete, priv->adapter.timeout);
-	if (!timeout)
+	if (!timeout) {
+		/* Stop the transfer so that the controller releases the bus */
+		loongson2_i2c_disable_irq(priv);
+		regmap_update_bits(priv->regmap, LOONGSON2_I2C_CR1, LOONGSON2_I2C_CR1_STOP,
+				   LOONGSON2_I2C_CR1_STOP);
 		return -ETIMEDOUT;
+	}
 
 	return l_msg->result;
 }
