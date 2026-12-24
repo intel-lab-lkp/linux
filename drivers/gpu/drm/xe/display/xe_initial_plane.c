@@ -120,14 +120,18 @@ initial_plane_bo(struct xe_device *xe,
 			    dma_addr, &phys_base);
 	}
 
-	bo = xe_bo_create_pin_map_at_novm(xe, tile0, size, phys_base,
-					  ttm_bo_type_kernel, flags, 0, false);
+	bo = xe_bo_create_pin_map_at_novm_avoid_ggtt(xe, tile0, size, phys_base,
+						     base, ttm_bo_type_kernel,
+						     flags, 0, false);
 	if (IS_ERR(bo)) {
 		drm_dbg_kms(&xe->drm,
 			    "Failed to create bo phys_base=%pa size %u with flags %x: %li\n",
 			    &phys_base, size, flags, PTR_ERR(bo));
 		return NULL;
 	}
+
+	drm_dbg_kms(&xe->drm, "Initial plane bound at GGTT 0x%x (firmware 0x%x)\n",
+		    xe_bo_ggtt_addr(bo), base);
 
 	return bo;
 }
