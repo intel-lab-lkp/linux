@@ -260,7 +260,7 @@ void fbcon_delete_modelist(struct list_head *head);
 void fbcon_new_modelist(struct fb_info *info);
 void fbcon_get_requirement(struct fb_info *info,
 			   struct fb_blit_caps *caps);
-void fbcon_fb_blanked(struct fb_info *info, int blank);
+void fbcon_fb_blanked(struct fb_info *info, int blank, int ret);
 int  fbcon_modechange_possible(struct fb_info *info,
 			       struct fb_var_screeninfo *var);
 void fbcon_update_vcs(struct fb_info *info, bool all);
@@ -281,7 +281,8 @@ static inline void fbcon_delete_modelist(struct list_head *head) {}
 static inline void fbcon_new_modelist(struct fb_info *info) {}
 static inline void fbcon_get_requirement(struct fb_info *info,
 					 struct fb_blit_caps *caps) {}
-static inline void fbcon_fb_blanked(struct fb_info *info, int blank) {}
+static inline void fbcon_fb_blanked(struct fb_info *info, int blank,
+				    int ret) {}
 static inline int  fbcon_modechange_possible(struct fb_info *info,
 				struct fb_var_screeninfo *var) { return 0; }
 static inline void fbcon_update_vcs(struct fb_info *info, bool all) {}

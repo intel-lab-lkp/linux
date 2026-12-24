@@ -430,7 +430,7 @@ int fb_blank_from_user(struct fb_info *info, int blank)
 	int ret = fb_blank(info, blank);
 
 	/* might again call into fb_blank */
-	fbcon_fb_blanked(info, blank);
+	fbcon_fb_blanked(info, blank, ret);
 
 	return ret;
 }
