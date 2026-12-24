@@ -289,9 +289,10 @@ COMPAT_SYSCALL_DEFINE4(kexec_load, compat_ulong_t, entry,
 		return -ENOMEM;
 
 	for (i = 0; i < nr_segments; i++) {
-		result = copy_from_user(&in, &segments[i], sizeof(in));
-		if (result)
+		if (copy_from_user(&in, &segments[i], sizeof(in))) {
+			result = -EFAULT;
 			goto fail;
+		}
 
 		ksegments[i].buf   = compat_ptr(in.buf);
 		ksegments[i].bufsz = in.bufsz;
