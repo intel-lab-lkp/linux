@@ -191,27 +191,61 @@ union reg_data {
 int unaligned_enabled __read_mostly = 1;	/* Enabled by default */
 
 #ifdef CONFIG_RISCV_VECTOR_MISALIGNED
-static int handle_vector_misaligned_load(struct pt_regs *regs)
+/*
+ * check_vector_unaligned_access_emulated() deliberately issues a misaligned
+ * vector load from the kernel while the state of this CPU is still UNKNOWN.
+ * Record that the access trapped and skip the instruction.
+ */
+static bool handle_vector_misaligned_probe(struct pt_regs *regs, unsigned long insn)
 {
-	unsigned long epc = regs->epc;
-	unsigned long insn;
+	long *mas_ptr = this_cpu_ptr(&vector_misaligned_access);
 
-	if (get_insn(regs, epc, &insn))
+	if (*mas_ptr != RISCV_HWPROBE_MISALIGNED_VECTOR_UNKNOWN)
+		return false;
+
+	*mas_ptr = RISCV_HWPROBE_MISALIGNED_VECTOR_UNSUPPORTED;
+	regs->epc += INSN_LEN(insn);
+
+	return true;
+}
+
+/* Only misaligned vector accesses from userspace are emulated. */
+static bool vector_misaligned_can_emulate(struct pt_regs *regs)
+{
+	return IS_ENABLED(CONFIG_RISCV_EMULATED_VECTOR_UNALIGNED_ACCESS) &&
+	       has_vector() && user_mode(regs) && unaligned_enabled &&
+	       !(current->thread.align_ctl & PR_UNALIGN_SIGBUS);
+}
+
+static int handle_vector_misaligned_load(struct pt_regs *regs, unsigned long insn)
+{
+	if (!user_mode(regs) && handle_vector_misaligned_probe(regs, insn))
+		return 0;
+
+	perf_sw_event(PERF_COUNT_SW_ALIGNMENT_FAULTS, 1, regs, regs->badaddr);
+
+	if (!vector_misaligned_can_emulate(regs))
 		return -1;
 
-	/* Only return 0 when in check_vector_unaligned_access_emulated */
-	if (*this_cpu_ptr(&vector_misaligned_access) == RISCV_HWPROBE_MISALIGNED_VECTOR_UNKNOWN) {
-		*this_cpu_ptr(&vector_misaligned_access) = RISCV_HWPROBE_MISALIGNED_VECTOR_UNSUPPORTED;
-		regs->epc = epc + INSN_LEN(insn);
-		return 0;
-	}
+	return misaligned_v_ld_emulator(regs, insn);
+}
 
-	/* If vector instruction we don't emulate it yet */
-	regs->epc = epc;
-	return -1;
+static int handle_vector_misaligned_store(struct pt_regs *regs, unsigned long insn)
+{
+	perf_sw_event(PERF_COUNT_SW_ALIGNMENT_FAULTS, 1, regs, regs->badaddr);
+
+	if (!vector_misaligned_can_emulate(regs))
+		return -1;
+
+	return misaligned_v_st_emulator(regs, insn);
 }
 #else
-static int handle_vector_misaligned_load(struct pt_regs *regs)
+static int handle_vector_misaligned_load(struct pt_regs *regs, unsigned long insn)
+{
+	return -1;
+}
+
+static int handle_vector_misaligned_store(struct pt_regs *regs, unsigned long insn)
 {
 	return -1;
 }
@@ -434,7 +468,7 @@ int handle_misaligned_load(struct pt_regs *regs)
 			return -1;
 
 		if (insn_is_vector(insn))
-			return handle_vector_misaligned_load(regs);
+			return handle_vector_misaligned_load(regs, insn);
 	}
 
 	if (IS_ENABLED(CONFIG_RISCV_SCALAR_MISALIGNED))
@@ -445,6 +479,17 @@ int handle_misaligned_load(struct pt_regs *regs)
 
 int handle_misaligned_store(struct pt_regs *regs)
 {
+	unsigned long epc = regs->epc;
+	unsigned long insn;
+
+	if (IS_ENABLED(CONFIG_RISCV_VECTOR_MISALIGNED)) {
+		if (get_insn(regs, epc, &insn))
+			return -1;
+
+		if (insn_is_vector(insn))
+			return handle_vector_misaligned_store(regs, insn);
+	}
+
 	if (IS_ENABLED(CONFIG_RISCV_SCALAR_MISALIGNED))
 		return handle_scalar_misaligned_store(regs);
 

@@ -968,11 +968,13 @@ config RISCV_SBI_FWFT_DELEGATE_MISALIGNED
 	  kernel emulation of these accesses to firmware emulation.
 
 	  Unfortunately, Linux's emulation is still incomplete. Namely, it
-	  currently does not handle vector instructions and KVM guest accesses.
-	  On platforms where these accesses would have been handled by firmware,
-	  enabling this causes unexpected kernel oopses, userspaces crashes and
-	  KVM guest crashes. If you are sure that these are not a problem for
-	  your platform, you can say Y here, which may improve performance.
+	  currently does not handle KVM guest accesses, and handles vector
+	  instructions only when they are issued by userspace and
+	  RISCV_EMULATED_VECTOR_UNALIGNED_ACCESS is enabled. On platforms
+	  where these accesses would have been handled by firmware, enabling
+	  this causes unexpected kernel oopses, userspaces crashes and KVM
+	  guest crashes. If you are sure that these are not a problem for your
+	  platform, you can say Y here, which may improve performance.
 
 	  Saying N here will not worsen emulation support for unaligned accesses
 	  even in the case where the firmware also has incomplete support. It
@@ -1069,6 +1071,21 @@ config RISCV_EFFICIENT_VECTOR_UNALIGNED_ACCESS
 	  support efficient unaligned memory accesses.
 
 endchoice
+
+config RISCV_EMULATED_VECTOR_UNALIGNED_ACCESS
+	bool "Emulate vector unaligned access where system support is missing"
+	depends on RISCV_ISA_V
+	select RISCV_VECTOR_MISALIGNED
+	help
+	  If misaligned vector loads and stores issued by userspace trap into
+	  the kernel because neither the hardware nor the firmware handles
+	  them, emulate them in software instead of sending SIGBUS to the
+	  task. Only accesses from userspace are emulated; misaligned vector
+	  accesses made by the kernel itself are never fixed up.
+
+	  Emulation is extremely slow, userspace should not rely on it.
+
+	  If you don't know what to do here, say N.
 
 source "arch/riscv/Kconfig.vendor"
 

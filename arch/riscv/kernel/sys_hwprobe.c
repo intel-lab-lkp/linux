@@ -259,6 +259,18 @@ static u64 hwprobe_misaligned(const struct cpumask *cpus)
 }
 #endif
 
+/* Speed selected at build time, for CPUs whose speed was not measured. */
+static u64 hwprobe_vec_misaligned_default(void)
+{
+	if (IS_ENABLED(CONFIG_RISCV_EFFICIENT_VECTOR_UNALIGNED_ACCESS))
+		return RISCV_HWPROBE_MISALIGNED_VECTOR_FAST;
+
+	if (IS_ENABLED(CONFIG_RISCV_SLOW_VECTOR_UNALIGNED_ACCESS))
+		return RISCV_HWPROBE_MISALIGNED_VECTOR_SLOW;
+
+	return RISCV_HWPROBE_MISALIGNED_VECTOR_UNKNOWN;
+}
+
 #ifdef CONFIG_RISCV_VECTOR_MISALIGNED
 static u64 hwprobe_vec_misaligned(const struct cpumask *cpus)
 {
@@ -267,7 +279,10 @@ static u64 hwprobe_vec_misaligned(const struct cpumask *cpus)
 
 	/* Return if supported or not even if speed wasn't probed */
 	for_each_cpu(cpu, cpus) {
-		int this_perf = per_cpu(vector_misaligned_access, cpu);
+		u64 this_perf = per_cpu(vector_misaligned_access, cpu);
+
+		if (this_perf == RISCV_HWPROBE_MISALIGNED_VECTOR_UNKNOWN)
+			this_perf = hwprobe_vec_misaligned_default();
 
 		if (perf == -1ULL)
 			perf = this_perf;
@@ -286,13 +301,7 @@ static u64 hwprobe_vec_misaligned(const struct cpumask *cpus)
 #else
 static u64 hwprobe_vec_misaligned(const struct cpumask *cpus)
 {
-	if (IS_ENABLED(CONFIG_RISCV_EFFICIENT_VECTOR_UNALIGNED_ACCESS))
-		return RISCV_HWPROBE_MISALIGNED_VECTOR_FAST;
-
-	if (IS_ENABLED(CONFIG_RISCV_SLOW_VECTOR_UNALIGNED_ACCESS))
-		return RISCV_HWPROBE_MISALIGNED_VECTOR_SLOW;
-
-	return RISCV_HWPROBE_MISALIGNED_VECTOR_UNKNOWN;
+	return hwprobe_vec_misaligned_default();
 }
 #endif
 
