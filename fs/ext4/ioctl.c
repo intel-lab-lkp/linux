@@ -418,6 +418,17 @@ static long swap_inode_boot_loader(struct super_block *sb,
 		goto journal_err_out;
 	}
 
+	/* Wait for all existing dio workers before syncing/recovering EOF */
+	inode_dio_wait(inode);
+	inode_dio_wait(inode_bl);
+
+	err = ext4_iomap_sync_zeroed_eof(inode, 0, LLONG_MAX);
+	if (err)
+		goto journal_err_out;
+	err = ext4_iomap_sync_zeroed_eof(inode_bl, 0, LLONG_MAX);
+	if (err)
+		goto journal_err_out;
+
 	filemap_invalidate_lock(inode->i_mapping);
 	err = filemap_write_and_wait(inode->i_mapping);
 	if (err)
@@ -427,9 +438,11 @@ static long swap_inode_boot_loader(struct super_block *sb,
 	if (err)
 		goto err_out;
 
-	/* Wait for all existing dio workers */
-	inode_dio_wait(inode);
-	inode_dio_wait(inode_bl);
+	if (ext4_state_disksize_grow_active(inode) ||
+	    ext4_state_disksize_grow_active(inode_bl)) {
+		err = -EIO;
+		goto err_out;
+	}
 
 	truncate_inode_pages(&inode->i_data, 0);
 	truncate_inode_pages(&inode_bl->i_data, 0);
@@ -646,17 +659,28 @@ static int ext4_ioctl_setflags(struct inode *inode,
 	}
 
 	/*
-	 * Wait for all pending directio and then flush all the dirty pages
-	 * for this file.  The flush marks all the pages readonly, so any
-	 * subsequent attempt to write to the file (particularly mmap pages)
-	 * will come through the filesystem and fail.
+	 * Wait for all pending directio and synchronize/recover any blocked
+	 * zeroed EOF block before marking the file immutable or enabling
+	 * EXT4_DAX_FL (which switches off buffered_iomap on reload).  For
+	 * immutable files, also flush all dirty pages so subsequent writes
+	 * come through the filesystem and fail.
 	 */
-	if (S_ISREG(inode->i_mode) && !IS_IMMUTABLE(inode) &&
-	    (flags & EXT4_IMMUTABLE_FL)) {
+	if (S_ISREG(inode->i_mode) &&
+	    ((!IS_IMMUTABLE(inode) && (flags & EXT4_IMMUTABLE_FL)) ||
+	     (!(oldflags & EXT4_DAX_FL) && (flags & EXT4_DAX_FL)))) {
 		inode_dio_wait(inode);
-		err = filemap_write_and_wait(inode->i_mapping);
+		err = ext4_iomap_sync_zeroed_eof(inode, 0, LLONG_MAX);
 		if (err)
 			goto flags_out;
+		if (!IS_IMMUTABLE(inode) && (flags & EXT4_IMMUTABLE_FL)) {
+			err = filemap_write_and_wait(inode->i_mapping);
+			if (err)
+				goto flags_out;
+		}
+		if (ext4_state_disksize_grow_active(inode)) {
+			err = -EIO;
+			goto flags_out;
+		}
 	}
 
 	handle = ext4_journal_start(inode, EXT4_HT_INODE, 1);
