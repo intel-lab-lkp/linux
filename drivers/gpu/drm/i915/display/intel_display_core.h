@@ -41,6 +41,7 @@ struct intel_cdclk_vals;
 struct intel_color_funcs;
 struct intel_crtc;
 struct intel_crtc_state;
+struct intel_ddi_mgr;
 struct intel_display_parent_interface;
 struct intel_dmc;
 struct intel_dpll_global_funcs;
@@ -167,6 +168,11 @@ struct intel_hotplug {
 	struct delayed_work hotplug_work;
 
 	const u32 *hpd, *pch_hpd;
+	/* Mutable hardware sources for stable logical pins on NVL+. */
+	u32 hpd_map[HPD_NUM_PINS];
+	u32 pch_hpd_map[HPD_NUM_PINS];
+	/* Logical to physical PCH pin; HPD_NONE means no south source. */
+	enum hpd_pin pch_pin_map[HPD_NUM_PINS];
 
 	struct {
 		unsigned long last_jiffies;
@@ -306,6 +312,8 @@ struct intel_wm {
 struct intel_display {
 	/* drm device backpointer */
 	struct drm_device *drm;
+
+	struct intel_ddi_mgr *ddi_mgr;
 
 	/* Platform (and subplatform, if any) identification */
 	struct intel_display_platforms platform;
@@ -539,7 +547,7 @@ struct intel_display {
 		 * using intel_de_{read,write}(), but not those
 		 * done using intel_de_{read,write}_fw().
 		 */
-		spinlock_t lock;
+		raw_spinlock_t lock;
 
 		void __iomem *regs;
 		const struct intel_mmio_funcs *funcs;

@@ -58,6 +58,7 @@ void intel_dp_connector_sync_state(struct intel_connector *connector,
 				   const struct intel_crtc_state *crtc_state);
 void intel_dp_set_link_params(struct intel_dp *intel_dp,
 			      int link_rate, int lane_count);
+void intel_dp_set_source_rates(struct intel_dp *intel_dp);
 int intel_dp_get_active_pipes(struct intel_dp *intel_dp,
 			      struct drm_modeset_acquire_ctx *ctx,
 			      u8 *pipe_mask);
@@ -81,7 +82,8 @@ int intel_dp_compute_config(struct intel_atomic_state *state,
 bool intel_dp_needs_8b10b_fec(const struct intel_crtc_state *crtc_state,
 			      bool dsc_enabled_on_crtc);
 void intel_dp_dsc_reset_config(struct intel_crtc_state *crtc_state);
-int intel_dp_dsc_compute_config(struct intel_dp *intel_dp,
+int intel_dp_dsc_compute_config(struct intel_atomic_state *state,
+				struct intel_dp *intel_dp,
 				struct intel_crtc_state *pipe_config,
 				struct drm_connector_state *conn_state,
 				const struct link_config_limits *limits,
@@ -196,7 +198,8 @@ void intel_dp_wait_source_oui(struct intel_dp *intel_dp);
 int intel_dp_output_format_link_bpp_x16(enum intel_output_format output_format,
 					int pipe_bpp);
 
-bool intel_dp_compute_config_limits(struct intel_dp *intel_dp,
+bool intel_dp_compute_config_limits(struct intel_atomic_state *state,
+				    struct intel_dp *intel_dp,
 				    struct drm_connector_state *conn_state,
 				    struct intel_crtc_state *crtc_state,
 				    bool respect_downstream_limits,

@@ -30,6 +30,7 @@
 #include "intel_crtc.h"
 #include "intel_cursor.h"
 #include "intel_dbuf_bw.h"
+#include "intel_ddi_mgr.h"
 #include "intel_de.h"
 #include "intel_display_clock_gating.h"
 #include "intel_display_core.h"
@@ -501,6 +502,7 @@ int intel_display_driver_probe_nogem(struct intel_display *display)
 
 	intel_hti_init(display);
 
+	intel_ddi_mgr_init(display);
 	intel_setup_outputs(display);
 
 	ret = intel_dp_tunnel_mgr_init(display);
@@ -767,7 +769,7 @@ static int __intel_display_driver_pm_suspend(struct intel_display *display, bool
 			display->restore.modeset_state = state;
 	}
 
-	/* ensure all DPT VMAs have been unpinned for intel_dpt_suspend() */
+	/* ensure all DPT VMAs have been unpinned for i915_dpt_suspend() */
 	flush_workqueue(display->wq.cleanup);
 
 	intel_dp_mst_suspend(display);
@@ -779,6 +781,9 @@ static int __intel_display_driver_pm_suspend(struct intel_display *display, bool
 	intel_display_driver_suspend_access(display);
 
 	intel_encoder_suspend_all(display);
+
+	if (!shutdown)
+		intel_ddi_mgr_suspend(display);
 
 	intel_dmc_suspend(display);
 
@@ -962,6 +967,8 @@ void intel_display_driver_pm_runtime_resume_early(struct intel_display *display)
 /* after irq resume */
 void intel_display_driver_pm_runtime_resume(struct intel_display *display)
 {
+	intel_ddi_mgr_verify_state(display);
+
 	/*
 	 * On VLV/CHV display interrupts are part of the display
 	 * power well, so hpd is reinitialized from there. For
