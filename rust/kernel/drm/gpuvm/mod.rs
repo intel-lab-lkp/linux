@@ -244,10 +244,11 @@ impl<T: DriverGpuVm> GpuVm<T> {
         drop(unsafe { KBox::from_raw(me) })
     }
 
+    /// Returns the GEM object that provides this GPUVM's common `dma_resv`.
     #[inline]
-    fn raw_resv(&self) -> *mut bindings::dma_resv {
-        // SAFETY: `r_obj` is immutable and valid for duration of GPUVM.
-        unsafe { (*(*self.as_raw()).r_obj).resv }
+    pub(crate) fn resv_obj(&self) -> &T::Object {
+        // SAFETY: `r_obj` is immutable, refcounted, and valid for the duration of the GPUVM.
+        unsafe { <T::Object as IntoGEMObject>::from_raw((*self.as_raw()).r_obj) }
     }
 }
 
