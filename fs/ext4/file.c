@@ -309,6 +309,15 @@ static ssize_t ext4_write_checks(struct kiocb *iocb, struct iov_iter *from)
 	if (count <= 0)
 		return count;
 
+	if (ext4_inode_iomap_disksize_tracking(inode) &&
+	    ext4_state_disksize_failed(inode)) {
+		if (iocb->ki_flags & IOCB_NOWAIT)
+			return -EAGAIN;
+		ret = ext4_iomap_recover_zeroed_eof(inode);
+		if (ret)
+			return ret;
+	}
+
 	ret = kiocb_modified(iocb);
 	if (ret)
 		return ret;
@@ -526,6 +535,8 @@ static ssize_t ext4_dio_write_checks(struct kiocb *iocb, struct iov_iter *from,
 	size_t count;
 	ssize_t ret;
 	bool needs_zeroing = false;
+	bool blocked_eof = false;
+	bool sync_eof = false;
 
 restart:
 	ret = ext4_generic_write_checks(iocb, from);
@@ -536,6 +547,10 @@ restart:
 	count = ret;
 
 	*extend = ext4_extending_io(inode, offset, count);
+	blocked_eof = ext4_inode_iomap_disksize_tracking(inode) &&
+		      ext4_state_disksize_failed(inode);
+	sync_eof = *extend && ext4_inode_iomap_disksize_tracking(inode) &&
+		   ext4_state_disksize_grow_active(inode);
 
 	/*
 	 * For unaligned writes, check whether partial block zeroing will be
@@ -550,7 +565,7 @@ restart:
 
 	/* Determine whether we need to upgrade to an exclusive lock. */
 	if (*ilock_shared &&
-	    (!IS_NOSEC(inode) || *extend || needs_zeroing)) {
+	    (!IS_NOSEC(inode) || *extend || needs_zeroing || blocked_eof)) {
 		if (iocb->ki_flags & IOCB_NOWAIT) {
 			ret = -EAGAIN;
 			goto out;
@@ -583,6 +598,24 @@ restart:
 		if (needs_zeroing)
 			inode_dio_wait(inode);
 		*dio_flags = IOMAP_DIO_FORCE_WAIT;
+	}
+
+	if (blocked_eof || sync_eof) {
+		if (iocb->ki_flags & IOCB_NOWAIT) {
+			ret = -EAGAIN;
+			goto out;
+		}
+		if (!needs_zeroing)
+			inode_dio_wait(inode);
+		if (sync_eof) {
+			ret = ext4_iomap_sync_zeroed_eof(inode, 0, LLONG_MAX);
+			if (ret)
+				goto out;
+		} else if (blocked_eof) {
+			ret = ext4_iomap_recover_zeroed_eof(inode);
+			if (ret)
+				goto out;
+		}
 	}
 
 	ret = kiocb_modified(iocb);
