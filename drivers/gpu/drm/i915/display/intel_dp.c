@@ -643,6 +643,15 @@ bool intel_dp_vbt_rate_allowed(struct intel_dp *intel_dp, int rate)
 	return !intel_bios_encoder_reject_dp_rate(encoder->devdata, rate);
 }
 
+static bool intel_dp_source_rate_allowed(struct intel_dp *intel_dp, int rate)
+{
+	if (rate != 1350000)
+		return true;
+
+	/* UHBR13.5 depends on the TypeC mode and on the cable */
+	return intel_tc_port_uhbr13_5_allowed(dp_to_dig_port(intel_dp));
+}
+
 static int intersect_rates(struct intel_dp *intel_dp,
 			   const int *source_rates, int source_len,
 			   const int *sink_rates, int sink_len,
@@ -652,8 +661,9 @@ static int intersect_rates(struct intel_dp *intel_dp,
 
 	while (i < source_len && j < sink_len) {
 		if (source_rates[i] == sink_rates[j]) {
-			if (!apply_vbt_override ||
-			    intel_dp_vbt_rate_allowed(intel_dp, source_rates[i])) {
+			if (intel_dp_source_rate_allowed(intel_dp, source_rates[i]) &&
+			    (!apply_vbt_override ||
+			     intel_dp_vbt_rate_allowed(intel_dp, source_rates[i]))) {
 				if (WARN_ON(k >= DP_MAX_SUPPORTED_RATES))
 					return k;
 				common_rates[k] = source_rates[i];
