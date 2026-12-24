@@ -747,6 +747,7 @@ void iscsit_time2retain_work(struct work_struct *work)
 						   time2retain_work);
 	struct iscsi_portal_group *tpg = sess->tpg;
 	struct se_portal_group *se_tpg = &tpg->tpg_se_tpg;
+	bool in_use;
 
 	spin_lock_bh(&se_tpg->session_lock);
 	/* A stop after the timer fired takes ->time2retain_fired back. */
@@ -758,6 +759,18 @@ void iscsit_time2retain_work(struct work_struct *work)
 	if (atomic_read(&sess->session_reinstatement)) {
 		pr_err("Exiting Time2Retain handler because"
 				" session_reinstatement=1\n");
+		spin_unlock_bh(&se_tpg->session_lock);
+		return;
+	}
+	/*
+	 * A pending login holds a usage count. It stops the timer if it
+	 * succeeds and restarts it if it fails, so leave the session to it.
+	 */
+	spin_lock(&sess->session_usage_lock);
+	in_use = sess->session_usage_count != 0;
+	spin_unlock(&sess->session_usage_lock);
+	if (in_use) {
+		sess->time2retain_timer_flags &= ~ISCSI_TF_RUNNING;
 		spin_unlock_bh(&se_tpg->session_lock);
 		return;
 	}

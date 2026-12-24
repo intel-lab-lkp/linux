@@ -710,6 +710,16 @@ void iscsi_post_login_handler(
 			sess->sess_ops->InitiatorName);
 		spin_unlock_bh(&sess->conn_lock);
 
+		/*
+		 * Stop the old timer before @conn can go away and start a new
+		 * one.
+		 */
+		if (stop_timer) {
+			spin_lock_bh(&se_tpg->session_lock);
+			iscsit_stop_time2retain_timer(sess);
+			spin_unlock_bh(&se_tpg->session_lock);
+		}
+
 		iscsi_post_login_start_timers(conn);
 		/*
 		 * Determine CPU mask to ensure connection's RX and TX kthreads
@@ -724,12 +734,6 @@ void iscsi_post_login_handler(
 		 */
 		complete(&conn->rx_login_comp);
 		iscsit_dec_conn_usage_count(conn);
-
-		if (stop_timer) {
-			spin_lock_bh(&se_tpg->session_lock);
-			iscsit_stop_time2retain_timer(sess);
-			spin_unlock_bh(&se_tpg->session_lock);
-		}
 		iscsit_dec_session_usage_count(sess);
 		return;
 	}
@@ -1127,19 +1131,22 @@ old_sess_out:
 	 * needs to be restarted.
 	 */
 	if (!zero_tsih && conn->sess) {
-		spin_lock_bh(&conn->sess->conn_lock);
-		if (conn->sess->session_state == TARG_SESS_STATE_FAILED) {
-			struct se_portal_group *se_tpg =
-					&conn->tpg->tpg_se_tpg;
+		struct iscsit_session *sess = conn->sess;
+		struct se_portal_group *se_tpg = &sess->tpg->tpg_se_tpg;
 
-			atomic_set(&conn->sess->session_continuation, 0);
-			spin_unlock_bh(&conn->sess->conn_lock);
-			spin_lock_bh(&se_tpg->session_lock);
-			iscsit_start_time2retain_handler(conn->sess);
-			spin_unlock_bh(&se_tpg->session_lock);
-		} else
-			spin_unlock_bh(&conn->sess->conn_lock);
-		iscsit_dec_session_usage_count(conn->sess);
+		/*
+		 * iscsit_time2retain_work() skips a session with a usage count,
+		 * so it must not run between the restart and dropping ours.
+		 */
+		spin_lock_bh(&se_tpg->session_lock);
+		spin_lock(&sess->conn_lock);
+		if (sess->session_state == TARG_SESS_STATE_FAILED) {
+			atomic_set(&sess->session_continuation, 0);
+			iscsit_start_time2retain_handler(sess);
+		}
+		spin_unlock(&sess->conn_lock);
+		iscsit_dec_session_usage_count(sess);
+		spin_unlock_bh(&se_tpg->session_lock);
 	}
 
 	if (conn->param_list) {
