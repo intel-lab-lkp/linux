@@ -688,15 +688,9 @@ static void sis190_tx_interrupt(struct net_device *dev,
 {
 	struct net_device_stats *stats = &dev->stats;
 	u32 pending, dirty_tx = tp->dirty_tx;
-	/*
-	 * It would not be needed if queueing was allowed to be enabled
-	 * again too early (hint: think preempt and unclocked smp systems).
-	 */
-	unsigned int queue_stopped;
 
 	smp_rmb();
 	pending = tp->cur_tx - dirty_tx;
-	queue_stopped = (pending == NUM_TX_DESC);
 
 	for (; pending; pending--, dirty_tx++) {
 		unsigned int entry = dirty_tx % NUM_TX_DESC;
@@ -722,8 +716,10 @@ static void sis190_tx_interrupt(struct net_device *dev,
 
 	if (tp->dirty_tx != dirty_tx) {
 		tp->dirty_tx = dirty_tx;
-		smp_wmb();
-		if (queue_stopped)
+		/* Pairs with smp_mb__after_atomic() in sis190_start_xmit(). */
+		smp_mb();
+		if (netif_queue_stopped(dev) &&
+		    (READ_ONCE(tp->cur_tx) - dirty_tx) < NUM_TX_DESC)
 			netif_wake_queue(dev);
 	}
 }
@@ -1242,7 +1238,8 @@ static netdev_tx_t sis190_start_xmit(struct sk_buff *skb,
 	dirty_tx = tp->dirty_tx;
 	if ((tp->cur_tx - NUM_TX_DESC) == dirty_tx) {
 		netif_stop_queue(dev);
-		smp_rmb();
+		/* Pairs with smp_mb() in sis190_tx_interrupt(). */
+		smp_mb__after_atomic();
 		if (dirty_tx != tp->dirty_tx)
 			netif_wake_queue(dev);
 	}
