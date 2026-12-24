@@ -1542,6 +1542,13 @@ static void optee_shutdown(struct platform_device *pdev)
 {
 	struct optee *optee = platform_get_drvdata(pdev);
 
+	/*
+	 * Force complete all pending, every already queued and in-flight
+	 * requests with TEEC_ERROR_COMMUNICATION. Secure threads stuck in RPC
+	 * return and become idle. Safe to call even w/o supplicant registered
+	 */
+	optee_supp_release(&optee->supp);
+
 	if (!optee->rpc_param_count)
 		optee_disable_shm_cache(optee);
 }
