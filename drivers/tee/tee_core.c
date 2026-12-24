@@ -121,9 +121,12 @@ static int tee_open(struct inode *inode, struct file *filp)
 
 	/*
 	 * Default user-space behaviour is to wait for tee-supplicant
-	 * if not present for any requests in this context.
+	 * if not present for any requests in this context. A client
+	 * opening the device with O_NONBLOCK requests non-blocking
+	 * behaviour instead (as required by GlobalPlatform specification),
+	 * its later modification via F_SETFL is not intended.
 	 */
-	ctx->supp_nowait = false;
+	ctx->supp_nowait = !!(filp->f_flags & O_NONBLOCK);
 	filp->private_data = ctx;
 	return 0;
 }

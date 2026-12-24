@@ -32,7 +32,8 @@ struct tee_device;
  *              wait for tee-supplicant daemon to be started if not present
  *              and just return with an error code. It is needed for requests
  *              that arises from TEE based kernel drivers that should be
- *              non-blocking in nature.
+ *              non-blocking in nature. For userspace clients it is set when
+ *              the device is opened with O_NONBLOCK.
  * @cap_memref_null: flag indicating if the TEE Client support shared
  *                   memory buffer with a NULL pointer.
  */
