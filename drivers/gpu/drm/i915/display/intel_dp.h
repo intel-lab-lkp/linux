@@ -114,6 +114,7 @@ int intel_dp_rate_index(const int *rates, int len, int rate);
 bool intel_dp_vbt_rate_allowed(struct intel_dp *intel_dp, int rate);
 void intel_dp_update_sink_caps(struct intel_dp *intel_dp);
 void intel_dp_reset_link_params(struct intel_dp *intel_dp);
+void intel_dp_update_common_link_params(struct intel_dp *intel_dp);
 
 void intel_dp_compute_rate(struct intel_dp *intel_dp, int port_clock,
 			   u8 *link_bw, u8 *rate_select);

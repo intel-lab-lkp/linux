@@ -58,6 +58,7 @@ struct intel_tc_port {
 	struct delayed_work disconnect_phy_work;
 	struct delayed_work link_reset_work;
 	int link_refcount;
+	bool link_reset_pending;
 	bool legacy_port:1;
 	const char *port_name;
 	enum tc_port_mode mode;
@@ -430,7 +431,8 @@ int intel_tc_port_max_lane_count(struct intel_digital_port *dig_port)
  * UHBR13.5 can be used in DP-alt mode only if the cable supports it, and there
  * is no TBT clock for it. Check the mode and the cable together, reading the
  * cable capability on demand as it can change without a mode change, failing
- * closed unless the port is connected in a mode supporting it.
+ * closed unless the port is connected in a mode supporting it. A pending link
+ * reset reconnects the port in TBT-alt mode, while it's still in DP-alt mode.
  */
 bool intel_tc_port_uhbr13_5_allowed(struct intel_digital_port *dig_port)
 {
@@ -439,6 +441,9 @@ bool intel_tc_port_uhbr13_5_allowed(struct intel_digital_port *dig_port)
 
 	if (!intel_encoder_is_tc(&dig_port->base))
 		return true;
+
+	if (READ_ONCE(tc->link_reset_pending))
+		return false;
 
 	mutex_lock(&tc->lock);
 	allowed = tc->mode == TC_PORT_LEGACY ||
@@ -1879,6 +1884,12 @@ static int reset_link_commit(struct intel_tc_port *tc,
 	if (!__intel_tc_port_link_needs_reset(tc))
 		return 0;
 
+	/*
+	 * Update the link params for the mode the port is going to be in, so
+	 * that the atomic check can't pick a rate the new mode doesn't support.
+	 */
+	intel_dp_update_common_link_params(intel_dp);
+
 	return drm_atomic_commit(&state->base);
 }
 
@@ -1897,8 +1908,12 @@ static int reset_link(struct intel_tc_port *tc)
 	state = to_intel_atomic_state(_state);
 	state->internal = true;
 
+	WRITE_ONCE(tc->link_reset_pending, true);
+
 	intel_modeset_lock_ctx_retry(&ctx, state, 0, ret)
 		ret = reset_link_commit(tc, state, &ctx);
+
+	WRITE_ONCE(tc->link_reset_pending, false);
 
 	drm_atomic_commit_put(&state->base);
 

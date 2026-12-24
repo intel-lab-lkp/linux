@@ -5182,6 +5182,16 @@ intel_dp_has_sink_count(struct intel_dp *intel_dp)
 					  &intel_dp->desc);
 }
 
+/*
+ * Recompute the common link params, to be called with the connection mutex
+ * held after a change which affects the allowed rates, without a sink
+ * (re)connect, e.g. a TypeC port link reset.
+ */
+void intel_dp_update_common_link_params(struct intel_dp *intel_dp)
+{
+	intel_dp_set_common_link_params(intel_dp);
+}
+
 void intel_dp_update_sink_caps(struct intel_dp *intel_dp)
 {
 	struct intel_display *display = to_intel_display(intel_dp);
