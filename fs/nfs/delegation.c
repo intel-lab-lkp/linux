@@ -802,7 +802,14 @@ void nfs_inode_evict_delegation(struct inode *inode)
 		return;
 
 	set_bit(NFS_DELEGATION_RETURNING, &delegation->flags);
-	nfs_do_return_delegation(inode, delegation, 1);
+	/*
+	 * Return asynchronously: waiting synchronously for a session slot
+	 * under I_FREEING can deadlock against an OPEN holding the last
+	 * slot while blocked in __wait_on_freeing_inode().
+	 * _nfs4_proc_delegreturn() pins the superblock (or falls back to
+	 * the synchronous return during umount).
+	 */
+	nfs_do_return_delegation(inode, delegation, 0);
 	nfs_mark_delegation_revoked(server, delegation);
 	nfs_put_delegation(delegation);
 }

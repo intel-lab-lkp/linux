@@ -6734,6 +6734,9 @@ struct nfs4_delegreturndata {
 	struct nfs_fattr fattr;
 	int rpc_status;
 	struct inode *inode;
+	struct super_block *sb;	/* pinned via nfs_sb_active() for the
+				 * async eviction path
+				 */
 };
 
 static void nfs4_delegreturn_done(struct rpc_task *task, void *calldata)
@@ -6797,6 +6800,18 @@ static void nfs4_delegreturn_done(struct rpc_task *task, void *calldata)
 		task->tk_status = 0;
 		break;
 	case -NFS4ERR_OLD_STATEID:
+		if (!data->inode) {
+			/*
+			 * Eviction-time asynchronous return: the server has
+			 * already advanced this stateid to a newer seqid,
+			 * owned by the new OPEN/inode.  Retrying with an
+			 * incremented seqid would revoke the new inode's
+			 * valid delegation, so give up on this stale
+			 * return.
+			 */
+			task->tk_status = 0;
+			break;
+		}
 		if (!nfs4_refresh_delegation_stateid(&data->stateid, data->inode))
 			nfs4_stateid_seqid_inc(&data->stateid);
 		if (data->args.bitmask) {
@@ -6840,6 +6855,8 @@ static void nfs4_delegreturn_release(void *calldata)
 					 inode_peek_iversion_raw(inode));
 		nfs_refresh_inode(inode, &data->fattr);
 		nfs_iput_and_deactive(inode);
+	} else if (data->sb) {
+		nfs_sb_deactive(data->sb);
 	}
 	kfree(calldata);
 }
@@ -6851,7 +6868,8 @@ static void nfs4_delegreturn_prepare(struct rpc_task *task, void *data)
 
 	d_data = data;
 
-	if (!d_data->lr.roc && nfs4_wait_on_layoutreturn(d_data->inode, task)) {
+	if (!d_data->lr.roc && d_data->inode &&
+	    nfs4_wait_on_layoutreturn(d_data->inode, task)) {
 		nfs4_sequence_done(task, &d_data->res.seq_res);
 		return;
 	}
@@ -6920,6 +6938,12 @@ static int _nfs4_proc_delegreturn(struct inode *inode, const struct cred *cred,
 	data->timestamp = jiffies;
 	data->rpc_status = 0;
 	data->inode = nfs_igrab_and_active(inode);
+	if (!data->inode && !issync) {
+		if (nfs_sb_active(inode->i_sb))
+			data->sb = inode->i_sb;
+		else
+			issync = 1;
+	}
 	if (data->inode || issync) {
 		data->lr.roc = pnfs_roc(inode, &data->lr.arg, &data->lr.res,
 					cred, issync);
