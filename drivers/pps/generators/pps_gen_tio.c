@@ -44,6 +44,7 @@ struct pps_tio {
 	struct hrtimer timer;
 	void __iomem *base;
 	u32 prev_count;
+	bool hw_enabled;
 	spinlock_t lock;
 	struct device *dev;
 };
@@ -81,7 +82,7 @@ static u32 pps_tio_disable(struct pps_tio *tio)
 
 	ctrl &= ~TIOCTL_EN;
 	pps_ctl_write(ctrl, tio);
-	tio->pps_gen->enabled = false;
+	tio->hw_enabled = false;
 	tio->prev_count = 0;
 	return ctrl;
 }
@@ -93,7 +94,7 @@ static void pps_tio_enable(struct pps_tio *tio)
 	ctrl = pps_tio_read(TIOCTL, tio);
 	ctrl |= TIOCTL_EN;
 	pps_ctl_write(ctrl, tio);
-	tio->pps_gen->enabled = true;
+	tio->hw_enabled = true;
 }
 
 static void pps_tio_direction_output(struct pps_tio *tio)
@@ -150,8 +151,7 @@ static enum hrtimer_restart hrtimer_callback(struct hrtimer *timer)
 	if (now - expires >= SAFE_TIME_NS)
 		goto err;
 
-	tio->pps_gen->enabled = pps_generate_next_pulse(expires + SAFE_TIME_NS, tio);
-	if (!tio->pps_gen->enabled)
+	if (!pps_generate_next_pulse(expires + SAFE_TIME_NS, tio))
 		return HRTIMER_NORESTART;
 
 	hrtimer_forward(timer, now, NSEC_PER_SEC / 2);
@@ -178,10 +178,10 @@ static int pps_tio_gen_enable(struct pps_gen_device *pps_gen, bool enable)
 		hrtimer_cancel(&tio->timer);
 
 	spin_lock_irqsave(&tio->lock, flags);
-	if (enable && !pps_gen->enabled) {
+	if (enable && !tio->hw_enabled) {
 		pps_tio_direction_output(tio);
 		hrtimer_start(&tio->timer, first_event(tio), HRTIMER_MODE_ABS);
-	} else if (!enable && pps_gen->enabled) {
+	} else if (!enable && tio->hw_enabled) {
 		pps_tio_disable(tio);
 	}
 	spin_unlock_irqrestore(&tio->lock, flags);
