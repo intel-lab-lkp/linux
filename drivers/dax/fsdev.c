@@ -10,6 +10,7 @@
 #include <linux/uio.h>
 #include <linux/fs.h>
 #include <linux/mm.h>
+#include <linux/sched.h>
 #include "dax-private.h"
 #include "bus.h"
 
@@ -125,21 +126,32 @@ static void fsdev_clear_ops(void *data)
 	dax_set_ops(dev_dax->dax_dev, NULL);
 }
 
-static void fsdev_clear_pgmap_ops(void *data)
+static void fsdev_clear_pgmap_state(void *data)
 {
 	struct dev_pagemap *pgmap = data;
+	bool was_published = pgmap->flags & PGMAP_FSDEV_DAX;
 
 	/*
-	 * fsdev installs pgmap->ops and ->owner at probe. For a static device
-	 * the pgmap is shared and long-lived (owned by the dax bus), so
-	 * leaving fsdev's ops behind on unbind would let a later
-	 * memory_failure -- after rebind to another driver, or after this
-	 * module is unloaded -- dispatch through a stale or freed
-	 * ->memory_failure handler. Clear them so the pgmap carries no fsdev
-	 * state once we are unbound.
+	 * fsdev installs pgmap->ops, ->owner, and PGMAP_FSDEV_DAX at probe.
+	 * For a static device the pgmap is shared and long-lived (owned by
+	 * the dax bus), so leaving fsdev state behind on probe error or
+	 * unbind would let a later memory_failure -- after rebind to another
+	 * driver, or after this module is unloaded -- dispatch through a
+	 * stale or freed ->memory_failure handler.  Registered before
+	 * devm_memremap_pages() so devres LIFO clears these only after
+	 * memunmap_pages() drains pgmap->ref and unmaps the ranges.
 	 */
 	pgmap->ops = NULL;
 	pgmap->owner = NULL;
+	WRITE_ONCE(pgmap->flags,
+		   pgmap->flags & ~(PGMAP_FSDEV_DAX | PGMAP_FSDEV_REBOUND));
+	if (was_published)
+		dax_fsdev_note_unbind();
+}
+
+static void fsdev_clear_dax_fsdev(void *data)
+{
+	set_dax_fsdev(data, false, false);
 }
 
 /*
@@ -191,25 +203,34 @@ static const struct dev_pagemap_ops fsdev_pagemap_ops = {
  * At probe time, no filesystem should be mounted yet, so all mappings
  * are stale and must be cleared along with compound state.
  */
-static void fsdev_clear_folio_state(struct dev_dax *dev_dax)
+static void fsdev_clear_folio_state(struct dev_dax *dev_dax,
+				    struct dev_pagemap *pgmap)
 {
+	struct vmem_altmap *altmap = pgmap_altmap(pgmap);
+	unsigned int scanned = 0;
+
 	for (int i = 0; i < dev_dax->nr_range; i++) {
 		struct range *range = &dev_dax->ranges[i].range;
 		unsigned long pfn = PHYS_PFN(range->start);
 		unsigned long end_pfn = PHYS_PFN(range->end) + 1;
 
+		if (!i && altmap)
+			pfn = max(pfn, PHYS_PFN(pgmap->range.start) +
+				       vmem_altmap_offset(altmap));
+
 		while (pfn < end_pfn) {
 			struct folio *folio = pfn_folio(pfn);
-			int order = dax_folio_reset_order(folio);
+			int order = 0;
+
+			if (folio_order(folio) || folio->mapping ||
+			    folio->share)
+				order = dax_folio_reset_order(folio);
 
 			pfn += 1UL << order;
+			if (!(++scanned & 255))
+				cond_resched();
 		}
 	}
-}
-
-static void fsdev_clear_folio_state_action(void *data)
-{
-	fsdev_clear_folio_state(data);
 }
 
 static int fsdev_open(struct inode *inode, struct file *filp)
@@ -307,6 +328,8 @@ static int fsdev_dax_probe(struct dev_dax *dev_dax)
 	struct inode *inode;
 	u64 data_offset = 0;
 	struct cdev *cdev;
+	unsigned int flags;
+	bool rebound;
 	void *addr;
 	int rc, i;
 
@@ -331,6 +354,20 @@ static int fsdev_dax_probe(struct dev_dax *dev_dax)
 		dev_dax->cached_size += range_len(&dev_dax->ranges[i].range);
 
 	/*
+	 * Sample whether any prior fsdev_dax unbind occurred AFTER reserving
+	 * the physical memory regions above: devm_release_mem_region() on
+	 * unbind runs strictly after fsdev_clear_pgmap_state() calls
+	 * dax_fsdev_note_unbind(), so any device reusing previously unbound
+	 * PFNs is guaranteed to see rebound == true, while unrelated devices
+	 * bound before an unbind remain lock-free.
+	 */
+	rebound = dax_fsdev_has_unbound();
+	set_dax_fsdev(dax_dev, true, rebound);
+	rc = devm_add_action_or_reset(dev, fsdev_clear_dax_fsdev, dax_dev);
+	if (rc)
+		return rc;
+
+	/*
 	 * Use MEMORY_DEVICE_FS_DAX without setting vmemmap_shift, leaving
 	 * folios at order-0. Unlike device.c (MEMORY_DEVICE_GENERIC), this
 	 * lets fs-dax dynamically build compound folios as needed, similar
@@ -340,26 +377,36 @@ static int fsdev_dax_probe(struct dev_dax *dev_dax)
 	pgmap->ops = &fsdev_pagemap_ops;
 	pgmap->owner = dev_dax;
 
+	rc = devm_add_action_or_reset(dev, fsdev_clear_pgmap_state, pgmap);
+	if (rc)
+		return rc;
+
 	addr = devm_memremap_pages(dev, pgmap);
 	if (IS_ERR(addr))
 		return PTR_ERR(addr);
 
-	/* Drop fsdev's pgmap->ops/owner on unbind so no stale ops survive. */
-	rc = devm_add_action_or_reset(dev, fsdev_clear_pgmap_ops, pgmap);
-	if (rc)
-		return rc;
-
 	/*
 	 * Clear any stale compound folio state left over from a previous
-	 * driver (e.g., device_dax with vmemmap_shift). Also register this
-	 * as a devm action so folio state is cleared on unbind, ensuring
-	 * clean pages for subsequent drivers (e.g., kmem for system-ram).
+	 * driver (e.g., device_dax with vmemmap_shift).  This runs only at
+	 * probe before publishing PGMAP_FSDEV_DAX or exposing the device;
+	 * running it on unbind before memunmap_pages() would race with
+	 * eviction waiting on pinned folios, whereas memunmap_pages() already
+	 * poisons and unmaps the vmemmap after all pgmap refs drain.
 	 */
-	fsdev_clear_folio_state(dev_dax);
-	rc = devm_add_action_or_reset(dev, fsdev_clear_folio_state_action,
-				      dev_dax);
-	if (rc)
-		return rc;
+	fsdev_clear_folio_state(dev_dax, pgmap);
+
+	flags = PGMAP_FSDEV_DAX;
+	if (rebound) {
+		dax_fsdev_note_rebind();
+		flags |= PGMAP_FSDEV_REBOUND;
+	}
+	/*
+	 * Publish PGMAP_FSDEV_DAX (and PGMAP_FSDEV_REBOUND if probing after a
+	 * prior unbind) after memremap_pages(), the probe sweep, and enabling
+	 * the rebound static key.  Pairs with smp_load_acquire() in
+	 * dax_evict_fsdev_entry().
+	 */
+	smp_store_release(&pgmap->flags, pgmap->flags | flags);
 
 	/* Detect whether the data is at a non-zero offset into the memory */
 	if (pgmap->range.start != dev_dax->ranges[0].range.start) {

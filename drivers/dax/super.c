@@ -232,6 +232,10 @@ enum dax_device_flags {
 	DAXDEV_NOCACHE,
 	/* handle CPU fetch exceptions during reads */
 	DAXDEV_NOMC,
+	/* device is bound to the fsdev_dax driver */
+	DAXDEV_FSDEV,
+	/* fsdev_dax device probed after an earlier fsdev_dax unbind */
+	DAXDEV_FSDEV_REBOUND,
 };
 
 /**
@@ -421,6 +425,32 @@ void set_dax_nomc(struct dax_device *dax_dev)
 	set_bit(DAXDEV_NOMC, &dax_dev->flags);
 }
 EXPORT_SYMBOL_GPL(set_dax_nomc);
+
+void set_dax_fsdev(struct dax_device *dax_dev, bool fsdev, bool rebound)
+{
+	if (fsdev)
+		set_bit(DAXDEV_FSDEV, &dax_dev->flags);
+	else
+		clear_bit(DAXDEV_FSDEV, &dax_dev->flags);
+
+	if (fsdev && rebound)
+		set_bit(DAXDEV_FSDEV_REBOUND, &dax_dev->flags);
+	else
+		clear_bit(DAXDEV_FSDEV_REBOUND, &dax_dev->flags);
+}
+EXPORT_SYMBOL_GPL(set_dax_fsdev);
+
+bool dax_is_fsdev(struct dax_device *dax_dev)
+{
+	return dax_dev && test_bit(DAXDEV_FSDEV, &dax_dev->flags);
+}
+EXPORT_SYMBOL_GPL(dax_is_fsdev);
+
+bool dax_is_fsdev_rebound(struct dax_device *dax_dev)
+{
+	return dax_dev && test_bit(DAXDEV_FSDEV_REBOUND, &dax_dev->flags);
+}
+EXPORT_SYMBOL_GPL(dax_is_fsdev_rebound);
 
 /**
  * dax_set_ops - set the dax_operations for a dax_device
