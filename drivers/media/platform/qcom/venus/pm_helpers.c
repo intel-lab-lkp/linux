@@ -500,6 +500,9 @@ static int vdec_power_v3(struct device *dev, int on)
 	struct venus_core *core = dev_get_drvdata(dev);
 	int ret = 0;
 
+	if (!core->res->vcodec_clks_num || !core->res->vcodec0_clks[0])
+		return 0;
+
 	vcodec_control_v3(core, VIDC_SESSION_TYPE_DEC, true);
 
 	if (on == POWER_ON)
@@ -524,6 +527,9 @@ static int venc_power_v3(struct device *dev, int on)
 {
 	struct venus_core *core = dev_get_drvdata(dev);
 	int ret = 0;
+
+	if (!core->res->vcodec_clks_num || !core->res->vcodec1_clks[0])
+		return 0;
 
 	vcodec_control_v3(core, VIDC_SESSION_TYPE_ENC, true);
 
