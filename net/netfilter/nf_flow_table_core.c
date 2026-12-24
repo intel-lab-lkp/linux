@@ -741,6 +741,75 @@ int nf_flow_table_init(struct nf_flowtable *flowtable)
 }
 EXPORT_SYMBOL_GPL(nf_flow_table_init);
 
+static void nf_flow_table_do_offload_flush(struct nf_flowtable *flowtable,
+					   struct flow_offload *flow,
+					   const struct net_device *dev)
+{
+	if (dev &&
+	    flow->tuplehash[0].tuple.iifidx != dev->ifindex &&
+	    flow->tuplehash[1].tuple.iifidx != dev->ifindex)
+		return;
+
+	if (test_bit(NF_FLOW_HW_DEAD, &flow->flags))
+		return;
+
+	flow_offload_teardown(flow);
+
+	nf_flow_offload_flush(flowtable, flow);
+}
+
+#define NF_FLOW_FLUSH_BATCH	64
+
+void nf_flow_table_gc_offload_flush(struct nf_flowtable *flow_table,
+				    struct net_device *dev)
+{
+	struct flow_offload *flows[NF_FLOW_FLUSH_BATCH];
+	struct flow_offload_tuple_rhash *tuplehash;
+	unsigned int num_flows = 0, i;
+	struct rhashtable_iter hti;
+	struct flow_offload *flow;
+	int err = 0;
+
+	lockdep_assert_held(&flow_table->flow_block_lock);
+
+	cancel_delayed_work_sync(&flow_table->gc_work);
+
+	rhashtable_walk_enter(&flow_table->rhashtable, &hti);
+	rhashtable_walk_start(&hti);
+
+	while ((tuplehash = rhashtable_walk_next(&hti))) {
+		if (IS_ERR(tuplehash)) {
+			if (PTR_ERR(tuplehash) != -EAGAIN) {
+				err = PTR_ERR(tuplehash);
+				break;
+			}
+			continue;
+		}
+		if (tuplehash->tuple.dir)
+			continue;
+
+		flow = container_of(tuplehash, struct flow_offload, tuplehash[0]);
+
+		if (num_flows < NF_FLOW_FLUSH_BATCH) {
+			flows[num_flows++] = flow;
+		} else {
+			rhashtable_walk_stop(&hti);
+			for (i = 0; i < num_flows; i++)
+				nf_flow_table_do_offload_flush(flow_table, flows[i], dev);
+
+			rhashtable_walk_start(&hti);
+			num_flows = 0;
+		}
+	}
+	rhashtable_walk_stop(&hti);
+	rhashtable_walk_exit(&hti);
+
+	for (i = 0; i < num_flows; i++)
+		nf_flow_table_do_offload_flush(flow_table, flows[i], dev);
+
+	queue_delayed_work(system_power_efficient_wq, &flow_table->gc_work, 0);
+}
+
 static void nf_flow_table_do_cleanup(struct nf_flowtable *flow_table,
 				     struct flow_offload *flow, void *data)
 {
