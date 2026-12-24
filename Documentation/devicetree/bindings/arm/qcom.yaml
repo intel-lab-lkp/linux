@@ -1300,6 +1300,12 @@ properties:
           - const: qcom,x1e80100
 
       - items:
+          - enum:
+              - dell,inspiron-14-plus-5441
+          - const: qcom,x1p64100
+          - const: qcom,x1e80100
+
+      - items:
           - const: microsoft,denali-lcd
           - const: microsoft,denali
           - const: qcom,x1p64100
