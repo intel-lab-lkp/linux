@@ -1831,12 +1831,48 @@ enum scsi_timeout_action ata_scsi_requeue_deferred_qc(struct ata_port *ap,
 	return action;
 }
 
+static void ata_scsi_run_link_queue(struct ata_link *link)
+{
+	/* Cleared under ap->lock before the sdev is freed. */
+	struct scsi_device *sdev = link->device[0].sdev;
+
+	if (sdev)
+		scsi_device_run_queue(sdev);
+}
+
+/*
+ * If the port is idle and a command was refused with ATA_DEFER_PORT, run the
+ * queues of all links other than @link, which just completed a command. Start
+ * with the links after it: a fixed order could starve the last links.
+ */
+static void ata_scsi_run_deferred_links(struct ata_link *link)
+{
+	struct ata_port *ap = link->ap;
+	struct ata_link *other;
+
+	if (!(ap->pflags & ATA_PFLAG_PORT_DEFERRED) || ap->nr_active_links)
+		return;
+
+	ap->pflags &= ~ATA_PFLAG_PORT_DEFERRED;
+
+	ata_for_each_link(other, ap, EDGE) {
+		if (other->pmp > link->pmp)
+			ata_scsi_run_link_queue(other);
+	}
+	ata_for_each_link(other, ap, EDGE) {
+		if (other->pmp < link->pmp)
+			ata_scsi_run_link_queue(other);
+	}
+}
+
 static void ata_scsi_schedule_deferred_qc(struct ata_link *link)
 {
 	struct ata_queued_cmd *qc = link->deferred_qc;
 	struct ata_port *ap = link->ap;
 
 	lockdep_assert_held(ap->lock);
+
+	ata_scsi_run_deferred_links(link);
 
 	/*
 	 * If we have a deferred qc, then qc_defer() is defined and we can use
@@ -1958,7 +1994,9 @@ static int ata_scsi_qc_issue(struct ata_port *ap, struct ata_queued_cmd *qc)
 		ret = SCSI_MLQUEUE_DEVICE_BUSY;
 		goto free_qc;
 	case ATA_DEFER_PORT:
-		ret = SCSI_MLQUEUE_HOST_BUSY;
+		/* Block only this device, not the one using the port. */
+		ap->pflags |= ATA_PFLAG_PORT_DEFERRED;
+		ret = SCSI_MLQUEUE_DEVICE_BUSY;
 		goto free_qc;
 	default:
 		WARN_ON_ONCE(1);
@@ -2014,8 +2052,8 @@ free_qc:
  *	spin_lock_irqsave(host lock)
  *
  *	RETURNS:
- *	0 on success, SCSI_ML_QUEUE_DEVICE_BUSY or SCSI_MLQUEUE_HOST_BUSY if the
- *	command needs to be deferred.
+ *	0 on success, SCSI_MLQUEUE_DEVICE_BUSY if the command needs to be
+ *	deferred.
  */
 static int ata_scsi_translate(struct ata_device *dev, struct scsi_cmnd *cmd,
 			      ata_xlat_func_t xlat_func, struct ata_port *ap)
