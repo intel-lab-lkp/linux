@@ -19,6 +19,7 @@
 #include <linux/sort.h>
 #include <linux/of_platform.h>
 #include <linux/rpmsg.h>
+#include <linux/rwsem.h>
 #include <linux/scatterlist.h>
 #include <linux/slab.h>
 #include <linux/firmware/qcom/qcom_scm.h>
@@ -336,6 +337,13 @@ struct fastrpc_channel_ctx {
 	u32 dsp_attributes[FASTRPC_MAX_DSP_ATTRIBUTES];
 	struct fastrpc_device *secure_fdevice;
 	struct fastrpc_device *fdevice;
+	/*
+	 * Read side: DMA API calls on the session devices and on the rpmsg
+	 * device. Write side: fastrpc_dma_kill(), which sets dma_dead before
+	 * those devices go away.
+	 */
+	struct rw_semaphore dma_sem;
+	bool dma_dead;
 	bool secure;
 	bool unsigned_support;
 	bool poll_mode_supported;
@@ -393,6 +401,47 @@ static inline u64 fastrpc_sid_offset(struct fastrpc_channel_ctx *cctx,
 	return (u64)sctx->sid << cctx->soc_data->sid_pos;
 }
 
+/*
+ * A fastrpc_user, and with it its maps and buffers, can outlive the channel:
+ * the file stays open after fastrpc_rpmsg_remove() has removed the session
+ * devices. The DMA API must not be used on them from then on, so buffers
+ * that are still around at that point are leaked.
+ */
+static bool fastrpc_dma_get(struct fastrpc_channel_ctx *cctx)
+{
+	down_read(&cctx->dma_sem);
+	if (cctx->dma_dead) {
+		up_read(&cctx->dma_sem);
+		return false;
+	}
+	return true;
+}
+
+/* For callers that may hold a dma-buf reservation lock */
+static bool fastrpc_dma_tryget(struct fastrpc_channel_ctx *cctx)
+{
+	if (!down_read_trylock(&cctx->dma_sem))
+		return false;
+	if (cctx->dma_dead) {
+		up_read(&cctx->dma_sem);
+		return false;
+	}
+	return true;
+}
+
+static void fastrpc_dma_put(struct fastrpc_channel_ctx *cctx)
+{
+	up_read(&cctx->dma_sem);
+}
+
+/* Wait for DMA API calls in flight and refuse new ones */
+static void fastrpc_dma_kill(struct fastrpc_channel_ctx *cctx)
+{
+	down_write(&cctx->dma_sem);
+	cctx->dma_dead = true;
+	up_write(&cctx->dma_sem);
+}
+
 static void fastrpc_free_map(struct kref *ref)
 {
 	struct fastrpc_map *map;
@@ -417,8 +466,11 @@ static void fastrpc_free_map(struct kref *ref)
 				return;
 			}
 		}
-		dma_buf_unmap_sgt_unlocked(map->attach, map->table,
-					   DMA_BIDIRECTIONAL);
+		if (fastrpc_dma_get(map->fl->cctx)) {
+			dma_buf_unmap_sgt_unlocked(map->attach, map->table,
+						   DMA_BIDIRECTIONAL);
+			fastrpc_dma_put(map->fl->cctx);
+		}
 		dma_buf_detach(map->buf, map->attach);
 		dma_buf_put(map->buf);
 	}
@@ -486,8 +538,15 @@ static void fastrpc_buf_free(struct fastrpc_buf *buf)
 	if (!buf)
 		return;
 
-	dma_free_coherent(buf->dev, buf->size, buf->virt,
-			  fastrpc_ipa_to_dma_addr(buf->fl->cctx, buf->dma_addr));
+	if (fastrpc_dma_get(buf->fl->cctx)) {
+		dma_free_coherent(buf->dev, buf->size, buf->virt,
+				  fastrpc_ipa_to_dma_addr(buf->fl->cctx,
+							  buf->dma_addr));
+		fastrpc_dma_put(buf->fl->cctx);
+	} else {
+		pr_warn_ratelimited("fastrpc: channel removed, leaking a %llu byte buffer\n",
+				    buf->size);
+	}
 	kfree(buf);
 }
 
@@ -511,8 +570,11 @@ static int __fastrpc_buf_alloc(struct fastrpc_user *fl, struct device *dev,
 	buf->dev = dev;
 	buf->raddr = 0;
 
-	buf->virt = dma_alloc_coherent(dev, buf->size, &buf->dma_addr,
-				       GFP_KERNEL);
+	if (fastrpc_dma_get(fl->cctx)) {
+		buf->virt = dma_alloc_coherent(dev, buf->size, &buf->dma_addr,
+					       GFP_KERNEL);
+		fastrpc_dma_put(fl->cctx);
+	}
 	if (!buf->virt) {
 		mutex_destroy(&buf->lock);
 		kfree(buf);
@@ -889,9 +951,14 @@ static int fastrpc_dma_buf_attach(struct dma_buf *dmabuf,
 	if (!a)
 		return -ENOMEM;
 
+	if (!fastrpc_dma_tryget(buffer->fl->cctx)) {
+		kfree(a);
+		return -ENODEV;
+	}
 	ret = dma_get_sgtable(buffer->dev, &a->sgt, buffer->virt,
 			      fastrpc_ipa_to_dma_addr(buffer->fl->cctx, buffer->dma_addr),
 			      buffer->size);
+	fastrpc_dma_put(buffer->fl->cctx);
 	if (ret < 0) {
 		dev_err(buffer->dev, "failed to get scatterlist from DMA API\n");
 		kfree(a);
@@ -936,11 +1003,17 @@ static int fastrpc_mmap(struct dma_buf *dmabuf,
 {
 	struct fastrpc_buf *buf = dmabuf->priv;
 	size_t size = vma->vm_end - vma->vm_start;
+	int ret;
 
 	dma_resv_assert_held(dmabuf->resv);
 
-	return dma_mmap_coherent(buf->dev, vma, buf->virt,
-				 fastrpc_ipa_to_dma_addr(buf->fl->cctx, buf->dma_addr), size);
+	if (!fastrpc_dma_tryget(buf->fl->cctx))
+		return -ENODEV;
+	ret = dma_mmap_coherent(buf->dev, vma, buf->virt,
+				fastrpc_ipa_to_dma_addr(buf->fl->cctx, buf->dma_addr), size);
+	fastrpc_dma_put(buf->fl->cctx);
+
+	return ret;
 }
 
 static const struct dma_buf_ops fastrpc_dma_buf_ops = {
@@ -983,14 +1056,21 @@ static int fastrpc_map_attach(struct fastrpc_user *fl, int fd,
 		goto get_err;
 	}
 
+	if (!fastrpc_dma_get(fl->cctx)) {
+		err = -EPIPE;
+		goto attach_err;
+	}
+
 	map->attach = dma_buf_attach(map->buf, sess->dev);
 	if (IS_ERR(map->attach)) {
 		dev_err(sess->dev, "Failed to attach dmabuf\n");
 		err = PTR_ERR(map->attach);
+		fastrpc_dma_put(fl->cctx);
 		goto attach_err;
 	}
 
 	table = dma_buf_map_sgt_unlocked(map->attach, DMA_BIDIRECTIONAL);
+	fastrpc_dma_put(fl->cctx);
 	if (IS_ERR(table)) {
 		err = PTR_ERR(table);
 		goto map_err;
@@ -2909,6 +2989,7 @@ static int fastrpc_rpmsg_probe(struct rpmsg_device *rpdev)
 	rdev->dma_mask = &data->dma_mask;
 	dma_set_mask_and_coherent(rdev, DMA_BIT_MASK(32));
 	INIT_LIST_HEAD(&data->users);
+	init_rwsem(&data->dma_sem);
 	spin_lock_init(&data->lock);
 	idr_init(&data->ctx_idr);
 	data->domain_id = domain_id;
@@ -2982,6 +3063,7 @@ err_depopulate:
 		fastrpc_notify_users(user);
 	spin_unlock_irqrestore(&data->lock, flags);
 
+	fastrpc_dma_kill(data);
 	of_platform_depopulate(rdev);
 	fastrpc_remote_heap_release(data, rpdev);
 	fastrpc_channel_ctx_put(data);
@@ -3014,6 +3096,7 @@ static void fastrpc_rpmsg_remove(struct rpmsg_device *rpdev)
 
 	fastrpc_remote_heap_release(cctx, rpdev);
 
+	fastrpc_dma_kill(cctx);
 	fastrpc_cb_devices_destroy(rpdev);
 
 	fastrpc_channel_ctx_put(cctx);
