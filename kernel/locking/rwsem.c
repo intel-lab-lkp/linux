@@ -24,6 +24,7 @@
 #include <linux/sched/wake_q.h>
 #include <linux/sched/signal.h>
 #include <linux/sched/clock.h>
+#include <linux/sched/stat.h>
 #include <linux/export.h>
 #include <linux/rwsem.h>
 #include <linux/atomic.h>
@@ -803,7 +804,7 @@ rwsem_spin_on_owner(struct rw_semaphore *sem)
 		 */
 		barrier();
 
-		if (need_resched() || !owner_on_cpu(owner)) {
+		if (need_resched() || !owner_on_cpu(owner) || !single_task_running()) {
 			state = OWNER_NONSPINNABLE;
 			break;
 		}
@@ -942,6 +943,10 @@ static bool rwsem_optimistic_spin(struct rw_semaphore *sem)
 				break;
 		}
 		prev_owner_state = owner_state;
+
+		if (!single_task_running()) {
+			break;
+		}
 
 		/*
 		 * The cpu_relax() call is a compiler barrier which forces
