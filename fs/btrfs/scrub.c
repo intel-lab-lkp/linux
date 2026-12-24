@@ -2686,12 +2686,23 @@ out:
 	return ret;
 }
 
-static int finish_extent_writes_for_zoned(struct btrfs_root *root,
-					  struct btrfs_block_group *cache)
+/*
+ * Make sure everything allocated from the read-only block group is written and
+ * committed before dev-replace copies it.
+ *
+ * For zoned the target has to be written sequentially.
+ *
+ * For RAID56 we also copy sectors which have no extent in the commit root.  They
+ * must not be allocated by the running transaction, or we would overwrite the
+ * new content on the target device with the old one.
+ */
+static int finish_extent_writes(struct btrfs_root *root,
+				struct btrfs_block_group *cache)
 {
 	struct btrfs_fs_info *fs_info = cache->fs_info;
 
-	if (!btrfs_is_zoned(fs_info))
+	if (!btrfs_is_zoned(fs_info) &&
+	    !(cache->flags & BTRFS_BLOCK_GROUP_RAID56_MASK))
 		return 0;
 
 	btrfs_wait_block_group_reservations(cache);
@@ -2879,9 +2890,10 @@ int scrub_enumerate_chunks(struct scrub_ctx *sctx,
 		 */
 		ret = btrfs_inc_block_group_ro(cache, sctx->is_dev_replace);
 		if (!ret && sctx->is_dev_replace) {
-			ret = finish_extent_writes_for_zoned(root, cache);
+			ret = finish_extent_writes(root, cache);
 			if (ret) {
 				btrfs_dec_block_group_ro(cache);
+				btrfs_unfreeze_block_group(cache);
 				scrub_pause_off(fs_info);
 				btrfs_put_block_group(cache);
 				break;
