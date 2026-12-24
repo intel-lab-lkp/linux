@@ -351,8 +351,7 @@ int cx231xx_send_vendor_cmd(struct cx231xx *dev,
 
 		unsend_size = ven_req->wLength;
 
-		/* the first package */
-		ven_req->wValue = ven_req->wValue & 0xFFFB;
+		/* the first package, the only one that sends the sub address */
 		ven_req->wValue = (ven_req->wValue & 0xFFBD) | 0x2;
 		ret = __usb_control_msg(dev, pipe, ven_req->bRequest,
 			ven_req->direction | USB_TYPE_VENDOR | USB_RECIP_DEVICE,
@@ -361,6 +360,7 @@ int cx231xx_send_vendor_cmd(struct cx231xx *dev,
 		unsend_size = unsend_size - 4;
 
 		/* the middle package */
+		ven_req->wValue = ven_req->wValue & 0xFFF3;
 		ven_req->wValue = (ven_req->wValue & 0xFFBD) | 0x42;
 		while (unsend_size - 4 > 0) {
 			pdata = pdata + 4;
