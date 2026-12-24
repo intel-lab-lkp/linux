@@ -467,7 +467,7 @@ static void remove_rbio_from_cache(struct btrfs_raid_bio *rbio)
 /*
  * remove everything in the cache
  */
-static void btrfs_clear_rbio_cache(struct btrfs_fs_info *info)
+void btrfs_clear_rbio_cache(struct btrfs_fs_info *info)
 {
 	struct btrfs_stripe_hash_table *table;
 	struct btrfs_raid_bio *rbio;
@@ -479,6 +479,7 @@ static void btrfs_clear_rbio_cache(struct btrfs_fs_info *info)
 		rbio = list_first_entry(&table->stripe_cache,
 					struct btrfs_raid_bio, stripe_cache);
 		__remove_rbio_from_cache(rbio);
+		cond_resched_lock(&table->cache_lock);
 	}
 	spin_unlock(&table->cache_lock);
 }
