@@ -261,6 +261,8 @@ static void __handle_ksmbd_work(struct ksmbd_work *work,
 
 	if (conn->ops->is_transform_hdr &&
 	    conn->ops->is_transform_hdr(work->request_buf)) {
+		/* Decryption keeps the buffer, decompression replaces it. */
+		unsigned int buf_size = get_rfc1002_len(work->request_buf) + 5;
 		u64 tr_sess_id;
 
 		if (get_rfc1002_len(work->request_buf) <
@@ -290,7 +292,9 @@ static void __handle_ksmbd_work(struct ksmbd_work *work,
 				ksmbd_conn_abort(conn);
 				return;
 			}
+			buf_size = get_rfc1002_len(work->request_buf) + 5;
 		}
+		ksmbd_conn_charge_request(work, buf_size);
 
 		/* The decrypted payload must now be a complete SMB2 request. */
 		if (((struct smb2_hdr *)smb_get_msg(work->request_buf))->ProtocolId !=
@@ -517,6 +521,22 @@ static void handle_ksmbd_work(struct work_struct *wk)
 	ksmbd_conn_r_count_dec(conn);
 }
 
+/*
+ * Bytes to charge for the request buffer of a new work.  An encrypted
+ * request can turn out to be compressed once its work has decrypted it, so
+ * until then charge it as the largest request it can be decompressed to.
+ */
+static unsigned int ksmbd_request_charge(struct ksmbd_conn *conn, void *buf)
+{
+	/* 4 for rfc1002 length field, 1 for implied bcc[0] */
+	unsigned int size = get_rfc1002_len(buf) + 5;
+
+	if (conn->compress_algorithm != SMB3_COMPRESS_NONE &&
+	    conn->ops->is_transform_hdr && conn->ops->is_transform_hdr(buf))
+		size = max(size, ksmbd_max_allowed_pdu_size(conn) + 5);
+	return size;
+}
+
 /**
  * queue_ksmbd_work() - queue a smb request to worker thread queue
  *		for processing smb command and sending response
@@ -543,6 +563,8 @@ static int queue_ksmbd_work(struct ksmbd_conn *conn)
 	work->conn = conn;
 	work->request_buf = conn->request_buf;
 	conn->request_buf = NULL;
+	ksmbd_conn_charge_request(work,
+				  ksmbd_request_charge(conn, work->request_buf));
 
 	ksmbd_conn_enqueue_request(work);
 	ksmbd_conn_r_count_inc(conn);

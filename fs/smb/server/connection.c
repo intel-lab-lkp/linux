@@ -304,6 +304,7 @@ struct ksmbd_conn *ksmbd_conn_alloc(void)
 		conn->um = NULL;
 	INIT_WORK(&conn->release_work, __ksmbd_conn_release_work);
 	atomic_set(&conn->req_running, 0);
+	atomic_long_set(&conn->req_bytes, 0);
 	atomic_set(&conn->r_count, 0);
 	atomic_set(&conn->refcnt, 1);
 	atomic64_set(&conn->session_count, 0);
@@ -419,6 +420,41 @@ void ksmbd_conn_try_dequeue_request(struct ksmbd_work *work)
 		release_async_work(work);
 
 	wake_up_all(&conn->req_running_q);
+}
+
+/*
+ * Charge the request buffer of @work to its connection as @size bytes, in
+ * place of what was charged for it before.  The charge stays until the work
+ * frees the buffer, also while the work waits for a lock or a change
+ * notification.
+ */
+void ksmbd_conn_charge_request(struct ksmbd_work *work, unsigned int size)
+{
+	struct ksmbd_conn *conn;
+	long delta = (long)size - (long)work->req_charge;
+
+	if (!delta)
+		return;
+
+	conn = work->conn;
+	work->req_charge = size;
+	atomic_long_add(delta, &conn->req_bytes);
+	if (delta < 0)
+		wake_up(&conn->req_running_q);
+}
+
+/* The requests of @conn hold a maximum-size request worth of buffers */
+static bool ksmbd_conn_req_bytes_full(struct ksmbd_conn *conn)
+{
+	return atomic_long_read(&conn->req_bytes) >=
+		ksmbd_max_allowed_pdu_size(conn);
+}
+
+static bool ksmbd_conn_peer_closed(struct ksmbd_conn *conn)
+{
+	struct ksmbd_transport *t = conn->transport;
+
+	return t->ops->peer_closed && t->ops->peer_closed(t);
 }
 
 static void ksmbd_conn_cancel_async_requests(struct ksmbd_conn *conn)
@@ -786,6 +822,27 @@ recheck:
 			goto recheck;
 		}
 
+		/*
+		 * Likewise stop reading from this connection while its requests,
+		 * including those that wait in a worker, hold a maximum-size
+		 * request worth of buffers.  The client then waits in TCP flow
+		 * control, and the other connections are not affected.
+		 *
+		 * Waiting requests are only cancelled when the connection ends,
+		 * so check every second whether the client has closed it, and
+		 * then end it without reading the rest: a compressed request
+		 * can take far more memory than it takes on the wire.
+		 */
+		if (ksmbd_conn_req_bytes_full(conn)) {
+			if (ksmbd_conn_peer_closed(conn))
+				break;
+			wait_event_interruptible_timeout(conn->req_running_q,
+							 !ksmbd_conn_req_bytes_full(conn) ||
+							 !ksmbd_conn_alive(conn),
+							 HZ);
+			continue;
+		}
+
 		size = t->ops->read(t, hdr_buf, sizeof(hdr_buf), -1);
 		if (size != sizeof(hdr_buf))
 			break;
@@ -996,6 +1053,8 @@ again:
 		t = target->transport;
 		if (t->ops->shutdown)
 			t->ops->shutdown(t);
+		/* The handler can wait for buffers instead of reading. */
+		wake_up_all(&target->req_running_q);
 		if (atomic_dec_and_test(&target->refcnt)) {
 			ida_destroy(&target->async_ida);
 			t->ops->free_transport(t);

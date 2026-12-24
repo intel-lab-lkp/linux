@@ -289,6 +289,11 @@ static void smb_direct_disconnect(struct ksmbd_transport *t)
 	free_transport(st);
 }
 
+static bool smb_direct_peer_closed(struct ksmbd_transport *t)
+{
+	return !smbdirect_connection_is_connected(SMBD_TRANS(t)->socket);
+}
+
 static void smb_direct_shutdown(struct ksmbd_transport *t)
 {
 	struct smb_direct_transport *st = SMBD_TRANS(t);
@@ -554,6 +559,7 @@ static const struct ksmbd_transport_ops ksmbd_smb_direct_transport_ops = {
 	.shutdown	= smb_direct_shutdown,
 	.writev		= smb_direct_writev,
 	.read		= smb_direct_read,
+	.peer_closed	= smb_direct_peer_closed,
 	.rdma_read	= smb_direct_rdma_read,
 	.rdma_write	= smb_direct_rdma_write,
 	.free_transport = smb_direct_free_transport,

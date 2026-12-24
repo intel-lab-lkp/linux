@@ -86,6 +86,8 @@ struct ksmbd_conn {
 	unsigned long			last_active;
 	/* How many request are running currently */
 	atomic_t			req_running;
+	/* Bytes of request buffers held by the works of this connection */
+	atomic_long_t			req_bytes;
 	/* References which are made for this Server object*/
 	atomic_t			r_count;
 	unsigned int			total_credits;
@@ -187,6 +189,8 @@ struct ksmbd_transport_ops {
 	void (*shutdown)(struct ksmbd_transport *t);
 	int (*read)(struct ksmbd_transport *t, char *buf,
 		    unsigned int size, int max_retries);
+	/* The peer has closed the connection or it has failed. */
+	bool (*peer_closed)(struct ksmbd_transport *t);
 	/* Retained bytes must be privately owned before a full result is returned. */
 	int (*writev)(struct ksmbd_transport *t,
 		      const struct ksmbd_transport_write *tx);
@@ -246,6 +250,7 @@ int ksmbd_conn_rdma_write(struct ksmbd_conn *conn,
 void ksmbd_conn_set_request_id(struct ksmbd_work *work);
 void ksmbd_conn_enqueue_request(struct ksmbd_work *work);
 void ksmbd_conn_try_dequeue_request(struct ksmbd_work *work);
+void ksmbd_conn_charge_request(struct ksmbd_work *work, unsigned int size);
 void ksmbd_conn_init_server_callbacks(struct ksmbd_conn_ops *ops);
 int ksmbd_conn_handler_loop(void *p);
 int ksmbd_conn_transport_init(void);

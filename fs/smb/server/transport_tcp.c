@@ -496,6 +496,12 @@ static int ksmbd_tcp_read(struct ksmbd_transport *t, char *buf,
 	return ksmbd_tcp_readv(TCP_TRANS(t), &iov, 1, to_read, max_retries);
 }
 
+/* Set once a FIN or a reset has been received */
+static bool ksmbd_tcp_peer_closed(struct ksmbd_transport *t)
+{
+	return READ_ONCE(TCP_TRANS(t)->sock->sk->sk_shutdown) & RCV_SHUTDOWN;
+}
+
 static bool ksmbd_tcp_tx_has_space(struct tcp_transport *t, size_t pdu_size,
 				   size_t charge)
 {
@@ -1190,6 +1196,7 @@ int ksmbd_tcp_set_interfaces(char *ifc_list, int ifc_list_sz)
 
 static const struct ksmbd_transport_ops ksmbd_tcp_transport_ops = {
 	.read		= ksmbd_tcp_read,
+	.peer_closed	= ksmbd_tcp_peer_closed,
 	.writev		= ksmbd_tcp_writev,
 	.is_acked	= ksmbd_tcp_is_acked,
 	.disconnect	= ksmbd_tcp_disconnect,

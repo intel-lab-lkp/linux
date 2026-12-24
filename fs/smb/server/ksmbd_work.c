@@ -93,6 +93,7 @@ void ksmbd_free_work_struct(struct ksmbd_work *work)
 	kfree(work->tr_buf);
 	kvfree(work->compress_buf);
 	kvfree(work->request_buf);
+	ksmbd_conn_charge_request(work, 0);
 	if (work->iov != work->iov_inline)
 		kfree(work->iov);
 
