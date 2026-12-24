@@ -6220,10 +6220,14 @@ ext4_mb_new_blocks_simple(struct ext4_allocation_request *ar, int *errp)
 	}
 
 	block = ext4_group_first_block_no(sb, group) + EXT4_C2B(sbi, i);
+	/* Replay can clear this bit again. Keep the cluster excluded. */
+	*errp = ext4_fc_record_regions(sb, ar->inode->i_ino, EXT_MAX_BLOCKS,
+				       block, 1, 1);
+	if (*errp)
+		return 0;
 	ext4_mb_mark_bb(sb, block, 1, true);
 	ar->len = 1;
 
-	*errp = 0;
 	return block;
 }
 
@@ -6759,6 +6763,10 @@ void ext4_free_blocks(handle_t *handle, struct inode *inode,
 	}
 
 	if (sbi->s_mount_state & EXT4_FC_REPLAY) {
+		/* A worker frees EA inodes. The region list has no lock. */
+		if ((flags & EXT4_FREE_BLOCKS_METADATA) &&
+		    !ext4_test_inode_flag(inode, EXT4_INODE_EA_INODE))
+			ext4_fc_replay_forget_alloc(sb, block, count);
 		ext4_mb_mark_bb(sb, block, count, false);
 		return;
 	}

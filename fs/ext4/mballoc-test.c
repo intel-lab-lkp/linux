@@ -204,6 +204,7 @@ static void mbt_ext4_free_super_block(struct super_block *sb)
 	struct ext4_sb_info *sbi = EXT4_SB(sb);
 
 	kfree(sbi->s_blockgroup_lock);
+	kfree(sbi->s_fc_replay_state.fc_regions);
 	deactivate_super(sb);
 	kfree(fsb);
 }

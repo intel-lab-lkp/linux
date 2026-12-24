@@ -130,11 +130,11 @@ struct ext4_fc_stats {
 #define EXT4_FC_REPLAY_REALLOC_INCREMENT	4
 
 /*
- * Physical block regions added to different inodes due to fast commit
- * recovery. These are set during the SCAN phase. During the replay phase,
- * our allocator excludes these from its allocation. This ensures that
- * we don't accidentally allocating a block that is going to be used by
- * another inode.
+ * Physical block regions that the replay allocator must not return, because
+ * an inode uses them or is going to use them. The SCAN phase records the
+ * regions of the ADD_RANGE tags. The replay phase adds the old blocks of an
+ * inode when it replays an INODE tag, and each block that the allocator
+ * returns. The regions of the allocator have the lblk EXT_MAX_BLOCKS.
  */
 struct ext4_fc_alloc_region {
 	ext4_lblk_t lblk;

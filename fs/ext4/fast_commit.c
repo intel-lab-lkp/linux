@@ -2131,7 +2131,7 @@ int ext4_fc_record_regions(struct super_block *sb, int ino,
 				      sizeof(struct ext4_fc_alloc_region) *
 				      (state->fc_regions_size +
 				       EXT4_FC_REPLAY_REALLOC_INCREMENT),
-				      GFP_KERNEL);
+				      GFP_NOFS);
 		if (!fc_regions)
 			return -ENOMEM;
 		state->fc_regions_size +=
@@ -2436,6 +2436,27 @@ bool ext4_fc_replay_check_excluded(struct super_block *sb, ext4_fsblk_t blk)
 			return true;
 	}
 	return false;
+}
+
+/*
+ * Let the simple allocator return blocks again that it allocated and that the
+ * replay then freed as metadata. Keep the regions that tags recorded. Without
+ * them, a second replay after a crash can give a tree block in use to another
+ * file.
+ */
+void ext4_fc_replay_forget_alloc(struct super_block *sb, ext4_fsblk_t block,
+				 unsigned long count)
+{
+	struct ext4_fc_replay_state *state = &EXT4_SB(sb)->s_fc_replay_state;
+	struct ext4_fc_alloc_region *region;
+	int i;
+
+	for (i = 0; i < state->fc_regions_valid; i++) {
+		region = &state->fc_regions[i];
+		if (region->lblk == EXT_MAX_BLOCKS &&
+		    in_range(region->pblk, block, count))
+			region->len = 0;
+	}
 }
 
 /* Cleanup function called after replay */
