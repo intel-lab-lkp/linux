@@ -103,6 +103,8 @@ int nft_flow_rule_offload_commit(struct net *net);
 	memset(&(__reg)->mask, 0xff, (__reg)->len);
 
 bool nft_chain_offload_support(const struct nft_base_chain *basechain);
+int nft_flow_offload_chain(struct nft_chain *chain, u8 *ppolicy,
+			   enum flow_block_command cmd);
 
 int nft_offload_init(void);
 void nft_offload_exit(void);

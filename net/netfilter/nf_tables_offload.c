@@ -497,8 +497,8 @@ err_flow_block:
 	return err;
 }
 
-static int nft_flow_offload_chain(struct nft_chain *chain, u8 *ppolicy,
-				  enum flow_block_command cmd)
+int nft_flow_offload_chain(struct nft_chain *chain, u8 *ppolicy,
+			   enum flow_block_command cmd)
 {
 	struct nft_base_chain *basechain;
 	u8 policy;
