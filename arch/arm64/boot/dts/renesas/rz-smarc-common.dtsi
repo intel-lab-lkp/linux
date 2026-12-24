@@ -32,6 +32,23 @@
 		stdout-path = "serial0:115200n8";
 	};
 
+	can_transceiver: can-phy {
+		compatible = "ti,tcan1046", "nxp,tja1048";
+		#phy-cells = <1>;
+		max-bitrate = <8000000>;
+		standby-gpios =
+#if GPIO8_CAN0_STB == 0
+				<&pinctrl RZG2L_GPIO(42, 2) GPIO_ACTIVE_HIGH>,
+#else
+				<0>,
+#endif
+#if GPIO9_CAN1_STB == 0
+				<&pinctrl RZG2L_GPIO(42, 3) GPIO_ACTIVE_HIGH>;
+#else
+				<0>;
+#endif
+	};
+
 	snd_rzg2l: sound {
 		compatible = "simple-audio-card";
 		simple-audio-card,format = "i2s";
@@ -84,10 +101,12 @@
 	status = "okay";
 
 	channel0 {
+		phys = <&can_transceiver 0>;
 		status = "okay";
 	};
 
 	channel1 {
+		phys = <&can_transceiver 1>;
 		status = "okay";
 	};
 };

@@ -10,10 +10,28 @@
 #include "rz-smarc-common.dtsi"
 
 #if (!SW_ET0_EN_N)
+&can_transceiver {
+	status = "disabled";
+};
+
 &canfd {
 	/delete-property/ pinctrl-0;
 	/delete-property/ pinctrl-names;
 	status = "disabled";
+};
+#else
+&can_transceiver {
+	standby-gpios =
+#if GPIO8_CAN0_STB == 0
+			<&pinctrl RZG2L_GPIO(2, 2) GPIO_ACTIVE_HIGH>,
+#else
+			<0>,
+#endif
+#if GPIO9_CAN1_STB == 0
+			<&pinctrl RZG2L_GPIO(2, 3) GPIO_ACTIVE_HIGH>;
+#else
+			<0>;
+#endif
 };
 #endif
 
