@@ -337,7 +337,5 @@ extern int ext4_mb_load_buddy_test(struct super_block *sb,
 extern void ext4_mb_unload_buddy_test(struct ext4_buddy *e4b);
 extern void mb_free_blocks_test(struct inode *inode,
 		struct ext4_buddy *e4b, int first, int count);
-extern void ext4_free_blocks_simple_test(struct inode *inode,
-		ext4_fsblk_t block, unsigned long count);
 #endif
 #endif

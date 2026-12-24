@@ -6512,20 +6512,6 @@ insert:
 	spin_unlock(&sbi->s_md_lock);
 }
 
-static void ext4_free_blocks_simple(struct inode *inode, ext4_fsblk_t block,
-					unsigned long count)
-{
-	struct super_block *sb = inode->i_sb;
-	ext4_group_t group;
-	ext4_grpblk_t blkoff;
-
-	ext4_get_group_no_and_offset(sb, block, &group, &blkoff);
-	ext4_mb_mark_context(NULL, sb, false, group, blkoff, count,
-			     EXT4_MB_BITMAP_MARKED_CHECK |
-			     EXT4_MB_SYNC_UPDATE,
-			     NULL);
-}
-
 /**
  * ext4_mb_clear_bb() -- helper function for freeing blocks.
  *			Used by ext4_free_blocks()
@@ -6716,11 +6702,6 @@ void ext4_free_blocks(handle_t *handle, struct inode *inode,
 			block = bh->b_blocknr;
 	}
 
-	if (sbi->s_mount_state & EXT4_FC_REPLAY) {
-		ext4_free_blocks_simple(inode, block, EXT4_NUM_B2C(sbi, count));
-		return;
-	}
-
 	might_sleep();
 
 	if (!(flags & EXT4_FREE_BLOCKS_VALIDATED) &&
@@ -6775,6 +6756,11 @@ void ext4_free_blocks(handle_t *handle, struct inode *inode,
 			count += sbi->s_cluster_ratio - overflow;
 		/* The range changed so it's no longer validated */
 		flags &= ~EXT4_FREE_BLOCKS_VALIDATED;
+	}
+
+	if (sbi->s_mount_state & EXT4_FC_REPLAY) {
+		ext4_mb_mark_bb(sb, block, count, false);
+		return;
 	}
 
 	if (!bh && (flags & EXT4_FREE_BLOCKS_FORGET)) {
@@ -7275,13 +7261,6 @@ void mb_free_blocks_test(struct inode *inode, struct ext4_buddy *e4b,
 	mb_free_blocks(inode, e4b, first, count);
 }
 EXPORT_SYMBOL_FOR_EXT4_TEST(mb_free_blocks_test);
-
-void ext4_free_blocks_simple_test(struct inode *inode, ext4_fsblk_t block,
-				  unsigned long count)
-{
-	return ext4_free_blocks_simple(inode, block, count);
-}
-EXPORT_SYMBOL_FOR_EXT4_TEST(ext4_free_blocks_simple_test);
 
 void mb_set_bit_test(int bit, void *addr)
 {

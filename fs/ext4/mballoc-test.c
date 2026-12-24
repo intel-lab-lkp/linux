@@ -575,7 +575,7 @@ mbt_generate_test_ranges(struct super_block *sb, struct test_range *ranges,
 }
 
 static void
-validate_free_blocks_simple(struct kunit *test, struct super_block *sb,
+validate_free_blocks_replay(struct kunit *test, struct super_block *sb,
 			    ext4_group_t goal_group, ext4_grpblk_t start,
 			    ext4_grpblk_t len)
 {
@@ -602,7 +602,7 @@ validate_free_blocks_simple(struct kunit *test, struct super_block *sb,
 }
 
 static void
-test_free_blocks_simple_range(struct kunit *test, ext4_group_t goal_group,
+test_free_blocks_replay_range(struct kunit *test, ext4_group_t goal_group,
 			      ext4_grpblk_t start, ext4_grpblk_t len)
 {
 	struct super_block *sb = (struct super_block *)test->priv;
@@ -617,12 +617,14 @@ test_free_blocks_simple_range(struct kunit *test, ext4_group_t goal_group,
 
 	block = ext4_group_first_block_no(sb, goal_group) +
 		EXT4_C2B(sbi, start);
-	ext4_free_blocks_simple_test(inode, block, len);
-	validate_free_blocks_simple(test, sb, goal_group, start, len);
+	sbi->s_mount_state |= EXT4_FC_REPLAY;
+	ext4_free_blocks(NULL, inode, NULL, block, EXT4_C2B(sbi, len), 0);
+	sbi->s_mount_state &= ~EXT4_FC_REPLAY;
+	validate_free_blocks_replay(test, sb, goal_group, start, len);
 	mbt_ctx_mark_used(sb, goal_group, 0, EXT4_CLUSTERS_PER_GROUP(sb));
 }
 
-static void test_free_blocks_simple(struct kunit *test)
+static void test_free_blocks_replay(struct kunit *test)
 {
 	struct super_block *sb = (struct super_block *)test->priv;
 	ext4_grpblk_t max = EXT4_CLUSTERS_PER_GROUP(sb);
@@ -634,8 +636,8 @@ static void test_free_blocks_simple(struct kunit *test)
 
 	mbt_generate_test_ranges(sb, ranges, TEST_RANGE_COUNT);
 	for (i = 0; i < TEST_RANGE_COUNT; i++)
-		test_free_blocks_simple_range(test, TEST_GOAL_GROUP,
-			ranges[i].start, ranges[i].len);
+		test_free_blocks_replay_range(test, TEST_GOAL_GROUP,
+					      ranges[i].start, ranges[i].len);
 }
 
 static void
@@ -2871,7 +2873,7 @@ KUNIT_ARRAY_PARAM(mbt_layouts, mbt_test_layouts, mbt_show_layout);
 
 static struct kunit_case mbt_test_cases[] = {
 	KUNIT_CASE_PARAM(test_new_blocks_simple, mbt_layouts_gen_params),
-	KUNIT_CASE_PARAM(test_free_blocks_simple, mbt_layouts_gen_params),
+	KUNIT_CASE_PARAM(test_free_blocks_replay, mbt_layouts_gen_params),
 	KUNIT_CASE_PARAM(test_mb_generate_buddy, mbt_layouts_gen_params),
 	KUNIT_CASE_PARAM(test_mb_mark_used, mbt_layouts_gen_params),
 	KUNIT_CASE_PARAM(test_mb_free_blocks, mbt_layouts_gen_params),
