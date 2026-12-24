@@ -1437,7 +1437,7 @@ static int ext4_mb_init_cache(struct folio *folio, char *incore, gfp_t gfp)
 		if (IS_ERR(bh[i])) {
 			err = PTR_ERR(bh[i]);
 			bh[i] = NULL;
-			goto out;
+			continue;
 		}
 		mb_debug(sb, "read bitmap for group %u\n", group);
 	}
@@ -1460,7 +1460,7 @@ static int ext4_mb_init_cache(struct folio *folio, char *incore, gfp_t gfp)
 			break;
 
 		if (!bh[group - first_group])
-			/* skip initialized uptodate buddy */
+			/* skip initialized uptodate buddy or faulty bitmap */
 			continue;
 
 		if (!buffer_verified(bh[group - first_group]))
