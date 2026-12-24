@@ -58,6 +58,8 @@ bool dax_synchronous(struct dax_device *dax_dev);
 void set_dax_nocache(struct dax_device *dax_dev);
 void set_dax_nomc(struct dax_device *dax_dev);
 void set_dax_synchronous(struct dax_device *dax_dev);
+void set_dax_fsdev(struct dax_device *dax_dev, bool fsdev);
+bool dax_is_fsdev(struct dax_device *dax_dev);
 size_t dax_recovery_write(struct dax_device *dax_dev, pgoff_t pgoff,
 		void *addr, size_t bytes, struct iov_iter *i);
 /*
@@ -109,6 +111,15 @@ static inline void set_dax_nomc(struct dax_device *dax_dev)
 static inline void set_dax_synchronous(struct dax_device *dax_dev)
 {
 }
+
+static inline void set_dax_fsdev(struct dax_device *dax_dev, bool fsdev)
+{
+}
+
+static inline bool dax_is_fsdev(struct dax_device *dax_dev)
+{
+	return false;
+}
 static inline bool daxdev_mapping_supported(const struct vm_area_desc *desc,
 					    const struct inode *inode,
 					    struct dax_device *dax_dev)
@@ -151,6 +162,7 @@ int fs_dax_get(struct dax_device *dax_dev, void *holder,
 int dax_writeback_mapping_range(struct address_space *mapping,
 		struct dax_device *dax_dev, struct writeback_control *wbc);
 int dax_folio_reset_order(struct folio *folio);
+void dax_break_layout_final_fsdev(struct inode *inode);
 
 dax_entry_t dax_lock_folio(struct folio *folio);
 void dax_unlock_folio(struct folio *folio, dax_entry_t cookie);
@@ -172,6 +184,10 @@ static inline int dax_writeback_mapping_range(struct address_space *mapping,
 		struct dax_device *dax_dev, struct writeback_control *wbc)
 {
 	return -EOPNOTSUPP;
+}
+
+static inline void dax_break_layout_final_fsdev(struct inode *inode)
+{
 }
 
 static inline dax_entry_t dax_lock_folio(struct folio *folio)
