@@ -149,8 +149,7 @@ static ssize_t mdev_link_destroy_link_store(struct config_item *item,
 			       mdev_link->comp);
 	if (ret)
 		return ret;
-	if (!list_empty(&mdev_link_list))
-		list_del(&mdev_link->list);
+	list_del_init(&mdev_link->list);
 
 	mdev_link->destroy_link = tmp;
 
@@ -380,23 +379,18 @@ static struct configfs_attribute *mdev_link_attrs[] = {
 static void mdev_link_release(struct config_item *item)
 {
 	struct mdev_link *mdev_link = to_mdev_link(item);
-	int ret;
 
-	if (mdev_link->destroy_link)
-		goto free_item;
-
-	ret = most_remove_link(mdev_link->device, mdev_link->channel,
-			       mdev_link->comp);
-	if (ret) {
+	/*
+	 * Only links on the list are connected. Take them off it even if this
+	 * fails, which it does when the device is gone.
+	 */
+	if (!list_empty(&mdev_link->list) &&
+	    most_remove_link(mdev_link->device, mdev_link->channel,
+			     mdev_link->comp))
 		pr_err("Removing link failed.\n");
-		goto free_item;
-	}
 
-	if (!list_empty(&mdev_link_list))
-		list_del(&mdev_link->list);
-
-free_item:
-	kfree(to_mdev_link(item));
+	list_del_init(&mdev_link->list);
+	kfree(mdev_link);
 }
 
 static struct configfs_item_operations mdev_link_item_ops = {
@@ -434,6 +428,7 @@ static struct config_item *most_common_make_item(struct config_group *group,
 		kfree(mdev_link);
 		return ERR_PTR(-ENOLCK);
 	}
+	INIT_LIST_HEAD(&mdev_link->list);
 	config_item_init_type_name(&mdev_link->item, name,
 				   &mdev_link_type);
 
@@ -530,6 +525,7 @@ static struct config_item *most_snd_grp_make_item(struct config_group *group,
 	if (!mdev_link)
 		return ERR_PTR(-ENOMEM);
 
+	INIT_LIST_HEAD(&mdev_link->list);
 	config_item_init_type_name(&mdev_link->item, name, &mdev_link_type);
 	mdev_link->create_link = false;
 	strcpy(mdev_link->name, name);
