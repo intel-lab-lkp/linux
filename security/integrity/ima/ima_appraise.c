@@ -439,6 +439,17 @@ int ima_check_blacklist(struct ima_iint_cache *iint,
 	if (iint->flags & IMA_MODSIG_ALLOWED && modsig) {
 		ima_get_modsig_digest(modsig, &hash_algo, &digest, &digestsize);
 
+		/*
+		 * ML-DSA modsigns carry no intermediate digest for IMA to
+		 * use when signedAttrs are absent, so fall back to the file
+		 * digest IMA collected itself in that case.
+		 */
+		if (!digest && iint->ima_hash) {
+			hash_algo = iint->ima_hash->hdr.algo;
+			digest = iint->ima_hash->digest;
+			digestsize = iint->ima_hash->hdr.length;
+		}
+
 		rc = is_binary_blacklisted(digest, digestsize);
 	} else if (iint->flags & IMA_DIGSIG_REQUIRED && iint->ima_hash)
 		rc = is_binary_blacklisted(iint->ima_hash->digest, iint->ima_hash->length);
