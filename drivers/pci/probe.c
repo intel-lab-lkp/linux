@@ -1637,7 +1637,9 @@ void set_pcie_port_type(struct pci_dev *pdev)
 	if (type == PCI_EXP_TYPE_ROOT_PORT)
 		pci_enable_rrs_sv(pdev);
 
-	pci_read_config_dword(pdev, pos + PCI_EXP_DEVCAP, &pdev->devcap);
+	pcie_capability_read_dword(pdev, PCI_EXP_DEVCAP, &pdev->devcap);
+	if (PCI_POSSIBLE_ERROR(pdev->devcap))
+		pdev->devcap = 0;
 	pdev->pcie_mpss = FIELD_GET(PCI_EXP_DEVCAP_PAYLOAD, pdev->devcap);
 
 	pcie_capability_read_dword(pdev, PCI_EXP_LNKCAP, &reg32);
@@ -2383,7 +2385,6 @@ static void pci_configure_mrrs(struct pci_dev *dev)
 int pci_configure_extended_tags(struct pci_dev *dev, void *ign)
 {
 	struct pci_host_bridge *host;
-	u32 cap;
 	u16 ctl;
 	int ret;
 
@@ -2391,11 +2392,7 @@ int pci_configure_extended_tags(struct pci_dev *dev, void *ign)
 	if (!pci_is_pcie(dev) || dev->is_virtfn)
 		return 0;
 
-	ret = pcie_capability_read_dword(dev, PCI_EXP_DEVCAP, &cap);
-	if (ret)
-		return 0;
-
-	if (!(cap & PCI_EXP_DEVCAP_EXT_TAG))
+	if (!(dev->devcap & PCI_EXP_DEVCAP_EXT_TAG))
 		return 0;
 
 	ret = pcie_capability_read_word(dev, PCI_EXP_DEVCTL, &ctl);
