@@ -20,6 +20,8 @@
 #include "index.h"
 #include "ntfs.h"
 #include "attrlist.h"
+#include "object_id.h"
+#include "reparse.h"
 
 /*
  * ntfs_index_entry_inconsistent - Check the consistency of an index entry
@@ -909,6 +911,7 @@ int ntfs_index_lookup(const void *key, const u32 key_len, struct ntfs_index_cont
 	struct index_root *ir;
 	struct index_entry *ie;
 	struct index_block *ib = NULL;
+	struct attr_record *a;
 	int err = 0;
 
 	ntfs_debug("Entering\n");
@@ -922,12 +925,57 @@ int ntfs_index_lookup(const void *key, const u32 key_len, struct ntfs_index_cont
 	if (!ir)
 		return -EIO;
 
+	a = icx->actx->attr;
+	if (ntfs_index_root_inconsistent(ni->vol, a, ir, ni->mft_no)) {
+		err = -EIO;
+		ntfs_error(sb, "Index root in inode %llu is corrupt.",
+			   (unsigned long long)ni->mft_no);
+		goto err_out;
+	}
+
 	icx->block_size = le32_to_cpu(ir->index_block_size);
+	if (!is_power_of_2(icx->block_size) ||
+	    icx->block_size > PAGE_SIZE) {
+		err = -EOPNOTSUPP;
+		ntfs_error(sb, "Invalid index block size (%u) in inode %llu.",
+			   icx->block_size,
+			   (unsigned long long)ni->mft_no);
+		goto err_out;
+	}
 	if (icx->block_size < NTFS_BLOCK_SIZE) {
 		err = -EINVAL;
 		ntfs_error(sb,
 			"Index block size (%d) is smaller than the sector size (%d)",
 			icx->block_size, NTFS_BLOCK_SIZE);
+		goto err_out;
+	}
+
+	if (icx->name_len == 4 &&
+	    !memcmp(icx->name, I30, 4 * sizeof(__le16)) &&
+	    (ir->type != AT_FILE_NAME ||
+	     ir->collation_rule != COLLATION_FILE_NAME)) {
+		err = -EIO;
+		ntfs_error(sb, "Invalid $I30 index root in inode %llu.",
+			   (unsigned long long)ni->mft_no);
+		goto err_out;
+	}
+	if (icx->name_len == 2 &&
+	    (!memcmp(icx->name, reparse_index_name, 2 * sizeof(__le16)) ||
+	     !memcmp(icx->name, objid_index_name, 2 * sizeof(__le16))) &&
+	    (ir->type || ir->collation_rule != COLLATION_NTOFS_ULONGS)) {
+		err = -EIO;
+		ntfs_error(sb, "Invalid view index root in inode %llu.",
+			   (unsigned long long)ni->mft_no);
+		goto err_out;
+	}
+
+	if (ntfs_index_entries_inconsistent(ni->vol, &ir->index,
+					    icx->block_size,
+					    ir->collation_rule,
+					    ni->mft_no)) {
+		err = -EIO;
+		ntfs_error(sb, "Index entries in inode %llu are corrupt.",
+			   (unsigned long long)ni->mft_no);
 		goto err_out;
 	}
 
