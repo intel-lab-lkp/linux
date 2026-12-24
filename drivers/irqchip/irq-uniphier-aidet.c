@@ -246,6 +246,7 @@ static struct platform_driver uniphier_aidet_driver = {
 		.name = "uniphier-aidet",
 		.of_match_table = uniphier_aidet_match,
 		.pm = &uniphier_aidet_pm_ops,
+		.suppress_bind_attrs = true,
 	},
 };
 builtin_platform_driver(uniphier_aidet_driver);
