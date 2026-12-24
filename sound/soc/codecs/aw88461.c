@@ -204,7 +204,7 @@ static int aw88461_recover(struct aw88461 *amp, unsigned int status)
 	aw88461_hw_reset(amp);
 	amp->powered = false;
 	if (aw88461_apply_seq(amp))
-		return -EIO;
+		return aw88461_down(amp, -EIO);
 	if (amp->i2sctrl1)
 		regmap_update_bits(amp->aw_dev.regmap, AW88461_I2SCTRL1_REG,
 				   AW88461_I2SCTRL1_MASK, amp->i2sctrl1);
