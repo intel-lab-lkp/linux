@@ -715,6 +715,9 @@ union efi_simple_file_system_protocol {
 #define EFI_FILE_MODE_WRITE	0x0000000000000002
 #define EFI_FILE_MODE_CREATE	0x8000000000000000
 
+#define EFI_FILE_DIRECTORY	0x0000000000000010
+#define EFI_MAX_FILENAME_SIZE	256
+
 typedef enum {
 	EfiPciIoWidthUint8,
 	EfiPciIoWidthUint16,
@@ -1108,6 +1111,11 @@ efi_status_t efi_low_alloc_above(unsigned long size, unsigned long align,
 				 unsigned long *addr, unsigned long min);
 
 efi_status_t efi_parse_options(char const *cmdline);
+
+#ifdef CONFIG_TCG_VTPM_PROXY_EFI
+extern char efi_vtpm_proxy_path[EFI_MAX_FILENAME_SIZE];
+efi_status_t efi_vtpm_proxy_load(efi_loaded_image_t *image);
+#endif
 
 void efi_parse_option_graphics(char *option);
 

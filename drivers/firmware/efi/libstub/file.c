@@ -12,8 +12,6 @@
 
 #include "efistub.h"
 
-#define MAX_FILENAME_SIZE	256
-
 /*
  * Some firmware implementations have problems reading files in one go.
  * A read chunk size of 1MB seems to work for most platforms.
@@ -33,7 +31,7 @@ static efi_guid_t fs_proto = EFI_FILE_SYSTEM_GUID;
 
 struct finfo {
 	efi_file_info_t info;
-	efi_char16_t	filename[MAX_FILENAME_SIZE];
+	efi_char16_t	filename[EFI_MAX_FILENAME_SIZE];
 };
 
 static efi_status_t efi_open_file(efi_file_protocol_t *volume,
@@ -92,6 +90,80 @@ static efi_status_t efi_open_volume(efi_loaded_image_t *image,
 
 	return status;
 }
+
+#ifdef CONFIG_TCG_VTPM_PROXY_EFI
+efi_status_t efi_vtpm_proxy_load(efi_loaded_image_t *image)
+{
+	static efi_guid_t guid = LINUX_EFI_VTPM_GUID;
+	unsigned long max_chunk = efi_nochunk ? ULONG_MAX : EFI_READ_CHUNK_SIZE;
+	unsigned long size, addr, alloc_size;
+	efi_file_protocol_t *volume, *file;
+	struct linux_efi_vtpm *table;
+	struct finfo fi;
+	efi_status_t status;
+	u8 secure_boot;
+	u8 *data;
+
+	/* efi_get_secureboot() also honors shim's insecure mode. */
+	size = sizeof(secure_boot);
+	status = get_efi_var(L"SecureBoot", &EFI_GLOBAL_VARIABLE_GUID, NULL,
+			     &size, &secure_boot);
+	if (status != EFI_SUCCESS || size != sizeof(secure_boot) || secure_boot)
+		return EFI_SECURITY_VIOLATION;
+
+	for (size_t i = 0; i < ARRAY_SIZE(fi.filename); i++) {
+		if (!isascii(efi_vtpm_proxy_path[i]))
+			return EFI_INVALID_PARAMETER;
+		fi.filename[i] = efi_vtpm_proxy_path[i];
+		if (!fi.filename[i])
+			break;
+	}
+
+	status = efi_open_volume(image, &volume);
+	if (status != EFI_SUCCESS)
+		return status;
+	status = efi_open_file(volume, &fi, &file, &size);
+	efi_call_proto(volume, close);
+	if (status != EFI_SUCCESS)
+		return status;
+	if (fi.info.attribute & EFI_FILE_DIRECTORY) {
+		status = EFI_INVALID_PARAMETER;
+		goto close;
+	}
+	if (!size || size > EFI_VTPM_MAX_SIZE) {
+		status = EFI_BAD_BUFFER_SIZE;
+		goto close;
+	}
+
+	alloc_size = struct_size(table, data, size);
+	status = efi_allocate_pages(alloc_size, &addr, ULONG_MAX);
+	if (status != EFI_SUCCESS)
+		goto close;
+	table = (void *)addr;
+	table->size = size;
+	data = table->data;
+	while (size) {
+		unsigned long chunk = min(size, max_chunk);
+
+		status = efi_call_proto(file, read, &chunk, data);
+		if (status != EFI_SUCCESS)
+			goto free;
+		if (!chunk || chunk > size || chunk > max_chunk) {
+			status = EFI_LOAD_ERROR;
+			goto free;
+		}
+		data += chunk;
+		size -= chunk;
+	}
+	status = efi_bs_call(install_configuration_table, &guid, table);
+free:
+	if (status != EFI_SUCCESS)
+		efi_free(alloc_size, addr);
+close:
+	efi_call_proto(file, close);
+	return status;
+}
+#endif
 
 static int find_file_option(const efi_char16_t *cmdline, int cmdline_len,
 			    const efi_char16_t *prefix, int prefix_size,

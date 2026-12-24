@@ -1013,6 +1013,21 @@ void __noreturn efi_stub_entry(efi_handle_t handle,
 	if (boot_params->secure_boot == efi_secureboot_mode_unset)
 		boot_params->secure_boot = efi_get_secureboot();
 
+#ifdef CONFIG_TCG_VTPM_PROXY_EFI
+	if (*efi_vtpm_proxy_path) {
+		if (!image)
+			status = EFI_UNSUPPORTED;
+		else if (boot_params->secure_boot != efi_secureboot_mode_disabled)
+			status = EFI_SECURITY_VIOLATION;
+		else
+			status = efi_vtpm_proxy_load(image);
+		if (status != EFI_SUCCESS) {
+			efi_err("Failed to load vTPM emulator: 0x%lx\n", status);
+			goto fail;
+		}
+	}
+#endif
+
 	/* Ask the firmware to clear memory on unclean shutdown */
 	efi_enable_reset_attack_mitigation();
 

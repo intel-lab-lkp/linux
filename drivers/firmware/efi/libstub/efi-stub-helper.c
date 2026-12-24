@@ -23,6 +23,9 @@ bool efi_nokaslr = !IS_ENABLED(CONFIG_RANDOMIZE_BASE);
 bool efi_novamap;
 
 static bool efi_noinitrd;
+#ifdef CONFIG_TCG_VTPM_PROXY_EFI
+char efi_vtpm_proxy_path[EFI_MAX_FILENAME_SIZE];
+#endif
 static bool efi_nosoftreserve;
 static bool efi_disable_pci_dma = IS_ENABLED(CONFIG_EFI_DISABLE_PCI_DMA);
 
@@ -71,6 +74,19 @@ efi_status_t efi_parse_options(char const *cmdline)
 		str = next_arg(str, &param, &val);
 		if (!val && !strcmp(param, "--"))
 			break;
+
+#ifdef CONFIG_TCG_VTPM_PROXY_EFI
+		if (!strcmp(param, "vtpm_proxy_elf")) {
+			if (*efi_vtpm_proxy_path || !val ||
+			    (*val != '/' && *val != '\\'))
+				return EFI_INVALID_PARAMETER;
+			len = strnlen(val, sizeof(efi_vtpm_proxy_path));
+			if (len == sizeof(efi_vtpm_proxy_path))
+				return EFI_INVALID_PARAMETER;
+			memcpy(efi_vtpm_proxy_path, val, len + 1);
+			continue;
+		}
+#endif
 
 		if (!strcmp(param, "nokaslr")) {
 			efi_nokaslr = true;
