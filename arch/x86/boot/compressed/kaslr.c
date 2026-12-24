@@ -145,19 +145,15 @@ parse_memmap(char *p, u64 *start, u64 *size)
 		 * memmap=nn@ss specifies usable region, should
 		 * be skipped
 		 */
-		*size = 0;
-		fallthrough;
+		break;
 	default:
-		/*
-		 * If w/o offset, only size specified, memmap=nn[KMG] has the
-		 * same behaviour as mem=nn[KMG]. It limits the max address
-		 * system can use. Region above the limit should be avoided.
-		 */
-		*start = 0;
-		return 0;
+		/* Unlike mem=0, memmap=0 removes all RAM. */
+		mem_limit = min(mem_limit, *size);
+		break;
 	}
 
-	return -EINVAL;
+	*size = 0;
+	return 0;
 }
 
 static void mem_avoid_memmap(char *str)
@@ -176,14 +172,6 @@ static void mem_avoid_memmap(char *str)
 		str = k;
 		if (rc < 0 || !size)
 			continue;
-
-		if (start == 0) {
-			/* Store the specified memory limit if size > 0 */
-			if (size < mem_limit)
-				mem_limit = size;
-
-			continue;
-		}
 
 		if (i >= MAX_MEMMAP_REGIONS) {
 			memmap_too_large = true;
