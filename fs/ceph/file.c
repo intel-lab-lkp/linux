@@ -12,6 +12,7 @@
 #include <linux/falloc.h>
 #include <linux/iversion.h>
 #include <linux/ktime.h>
+#include <linux/math64.h>
 #include <linux/splice.h>
 
 #include "super.h"
@@ -3057,76 +3058,428 @@ out:
 	return ERR_PTR(ret);
 }
 
+/*
+ * Default maximum number of in-flight COPY_FROM2 requests.  Can be
+ * overridden at module load time or at runtime via sysfs through the
+ * copyfrom_max_inflight parameter.  The value is snapshotted per
+ * copy_file_range call, so a runtime change only affects new copies.
+ *
+ * Higher values improve throughput over high-latency links, but too many
+ * concurrent requests can saturate OSD disk queues, especially in small
+ * clusters.  Tune this to match the number of OSDs and their concurrency
+ * capability.  For most clusters 16--64 is a reasonable range.  Values
+ * above COPYFROM_MAX_INFLIGHT_LIMIT are clamped to it.
+ */
+#define COPYFROM_MAX_INFLIGHT_LIMIT	256
+static unsigned int copyfrom_max_inflight = 16;
+module_param(copyfrom_max_inflight, uint, 0644);
+MODULE_PARM_DESC(copyfrom_max_inflight,
+		 "Maximum in-flight COPY_FROM2 requests per copy_file_range call (max 256)");
+
+/*
+ * Whether the size of the destination is authoritative and stays so for
+ * the whole copy: with FILE_SHARED or FILE_EXCL issued no other client
+ * can hold FILE_WR, so nobody else can be extending the file past the
+ * i_size returned in *size.  Those bits carry no reference, though; the
+ * FILE_BUFFER reference in @got is what keeps the MDS from moving the
+ * filelock to MIX (and other writers in) until it is put.
+ */
+static bool ceph_copyfrom_size_stable(struct ceph_inode_info *ci, int got,
+				      u64 *size)
+{
+	bool ret;
+
+	if (!(got & CEPH_CAP_FILE_BUFFER))
+		return false;
+
+	spin_lock(&ci->i_ceph_lock);
+	ret = __ceph_caps_issued(ci, NULL) &
+	      (CEPH_CAP_FILE_SHARED | CEPH_CAP_FILE_EXCL);
+	*size = i_size_read(&ci->netfs.inode);
+	spin_unlock(&ci->i_ceph_lock);
+	return ret;
+}
+
+/*
+ * Build a request deleting a destination object written past the first
+ * failure of a parallel copy.  With a non-zero 'ver' (the user_version
+ * COPY_FROM2 gave the object, i.e. that of the source object) the delete
+ * is guarded by ASSERT_VER, so an object written since then is left
+ * alone; only a copy from a source object with the same user_version
+ * would match.  Without it the outcome of the copy is unknown and the
+ * object is deleted unconditionally; it lies past the EOF the copy
+ * publishes.  Object 0 of the file is zeroed instead, so that its
+ * xattrs stay: unless the copy ran, they hold the backtrace the MDS
+ * wrote.
+ *
+ * Each request holds its own FILE_WR and FILE_BUFFER references and an
+ * OSD stopping blocker, dropped by its completion callback, so the caps
+ * stay with this client until the object is gone even if the copying
+ * task dies without waiting, and umount waits for the request (and
+ * aborts it once mount_timeout has passed).  FULL_TRY lets the OSD run
+ * the delete when the pool or the cluster is full, which is when a copy
+ * fails most often.
+ */
+#define COPYFROM_CLEANUP_CAPS	(CEPH_CAP_FILE_WR | CEPH_CAP_FILE_BUFFER)
+
+static void ceph_copyfrom_cleanup_finish(struct ceph_osd_request *req)
+{
+	struct inode *inode = req->r_inode;
+	struct ceph_mds_client *mdsc = ceph_inode_to_fs_client(inode)->mdsc;
+
+	/* the inode may go away once its references are put */
+	ceph_put_cap_refs_async(ceph_inode(inode), COPYFROM_CLEANUP_CAPS);
+	ceph_dec_osd_stopping_blocker(mdsc);
+}
+
+static struct ceph_osd_request *
+ceph_alloc_copyfrom_cleanup_request(struct ceph_osd_client *osdc,
+				    struct ceph_inode_info *ci,
+				    struct ceph_object_id *dst_oid,
+				    struct ceph_object_locator *dst_oloc,
+				    u64 dst_objnum, u32 object_size,
+				    u64 ver)
+{
+	struct ceph_fs_client *fsc = ceph_inode_to_fs_client(&ci->netfs.inode);
+	struct ceph_osd_request *req;
+	unsigned int which = 0;
+	int ret;
+
+	req = ceph_osdc_alloc_request(osdc, NULL, ver ? 2 : 1, false,
+				      GFP_KERNEL);
+	if (!req)
+		return ERR_PTR(-ENOMEM);
+
+	req->r_flags = CEPH_OSD_FLAG_WRITE | CEPH_OSD_FLAG_FULL_TRY;
+	ceph_oloc_copy(&req->r_t.base_oloc, dst_oloc);
+	ceph_oid_copy(&req->r_t.base_oid, dst_oid);
+
+	if (ver) {
+		osd_req_op_init(req, which, CEPH_OSD_OP_ASSERT_VER, 0);
+		req->r_ops[which].assert_ver.ver = ver;
+		which++;
+	}
+	if (dst_objnum)
+		osd_req_op_init(req, which, CEPH_OSD_OP_DELETE, 0);
+	else
+		osd_req_op_extent_init(req, which, CEPH_OSD_OP_ZERO, 0,
+				       object_size, 0, 0);
+
+	ret = ceph_osdc_alloc_messages(req, GFP_KERNEL);
+	if (!ret && !ceph_inc_osd_stopping_blocker(fsc->mdsc))
+		ret = -EIO;
+	if (ret) {
+		ceph_osdc_put_request(req);
+		return ERR_PTR(ret);
+	}
+
+	/* the caller holds both, so taking more refs is safe */
+	ceph_get_cap_refs(ci, COPYFROM_CLEANUP_CAPS);
+	req->r_inode = &ci->netfs.inode;
+	req->r_callback = ceph_copyfrom_cleanup_finish;
+	return req;
+}
+
 static ssize_t ceph_do_objects_copy(struct ceph_inode_info *src_ci, u64 *src_off,
 				    struct ceph_inode_info *dst_ci, u64 *dst_off,
-				    struct ceph_fs_client *fsc,
+				    int dst_got, struct ceph_fs_client *fsc,
 				    size_t len, unsigned int flags)
 {
 	struct ceph_object_locator src_oloc, dst_oloc;
 	struct ceph_object_id src_oid, dst_oid;
-	struct ceph_osd_client *osdc;
+	struct ceph_osd_client *osdc, *dst_osdc;
+	struct ceph_osd_request **reqs = NULL;
 	struct ceph_osd_request *req;
 	ssize_t bytes = 0;
 	u64 src_objnum, src_objoff, dst_objnum, dst_objoff;
 	u32 src_objlen, dst_objlen;
 	u32 object_size = src_ci->i_layout.object_size;
 	struct ceph_client *cl = fsc->client;
+	u64 orig_src_off = *src_off;
+	u64 orig_dst_off = *dst_off;
+	u64 orig_dst_size;
+	u64 num_objects, head = 0, tail = 0, i;
+	u64 first_fail_obj = U64_MAX, alloc_fail_obj = U64_MAX;
+	unsigned int max_inflight;
+	int first_fail_err = 0, alloc_fail_err = 0;
+	unsigned int inflight = 0, cleanup_failed = 0, cleanup_kept = 0;
+	u64 ver;
+	u32 slot, rem;
 	int ret;
+	bool have_eopnotsupp = false;
 
 	src_oloc.pool = src_ci->i_layout.pool_id;
 	src_oloc.pool_ns = ceph_try_get_string(src_ci->i_layout.pool_ns);
 	dst_oloc.pool = dst_ci->i_layout.pool_id;
 	dst_oloc.pool_ns = ceph_try_get_string(dst_ci->i_layout.pool_ns);
 	osdc = &fsc->client->osdc;
+	/* the source and the destination may be on different mounts */
+	dst_osdc = &ceph_inode_to_fs_client(&dst_ci->netfs.inode)->client->osdc;
 
-	while (len >= object_size) {
-		ceph_calc_file_object_mapping(&src_ci->i_layout, *src_off,
-					      object_size, &src_objnum,
-					      &src_objoff, &src_objlen);
-		ceph_calc_file_object_mapping(&dst_ci->i_layout, *dst_off,
-					      object_size, &dst_objnum,
-					      &dst_objoff, &dst_objlen);
-		ceph_oid_init(&src_oid);
-		ceph_oid_printf(&src_oid, "%llx.%08llx",
-				ceph_ino(&src_ci->netfs.inode), src_objnum);
-		ceph_oid_init(&dst_oid);
-		ceph_oid_printf(&dst_oid, "%llx.%08llx",
-				ceph_ino(&dst_ci->netfs.inode), dst_objnum);
-		/* Do an object remote copy */
-		req = ceph_alloc_copyfrom_request(osdc, ceph_snap(&src_ci->netfs.inode),
-						  &src_oid, &src_oloc,
-						  &dst_oid, &dst_oloc,
-						  dst_ci->i_truncate_seq,
-						  dst_ci->i_truncate_size);
-		if (IS_ERR(req))
-			ret = PTR_ERR(req);
-		else {
-			ceph_osdc_start_request(osdc, req);
-			ret = ceph_osdc_wait_request(osdc, req);
-			ceph_update_copyfrom_metrics(&fsc->mdsc->metric,
-						     req->r_start_latency,
-						     req->r_end_latency,
-						     object_size, ret);
-			ceph_osdc_put_request(req);
-		}
-		if (ret) {
-			if (ret == -EOPNOTSUPP) {
-				fsc->have_copy_from2 = false;
-				pr_notice_client(cl,
-					"OSDs don't support copy-from2; disabling copy offload\n");
-			}
-			doutc(cl, "returned %d\n", ret);
-			if (bytes <= 0)
-				bytes = ret;
-			goto out;
-		}
-		len -= object_size;
-		bytes += object_size;
-		*src_off += object_size;
-		*dst_off += object_size;
+	num_objects = len / object_size;
+	if (!num_objects)
+		goto out;
+
+	/*
+	 * Snapshot the window size once.  A concurrent sysfs write to
+	 * copyfrom_max_inflight must not be able to shift the window bounds
+	 * mid-copy: that would corrupt the ring-buffer bookkeeping and could
+	 * index past reqs[].
+	 *
+	 * Parallel requests can write destination objects beyond the first
+	 * failure before the failure is detected.  Those objects lie past
+	 * the result that will be published, but they would become visible
+	 * if the file later grows past them, so they are deleted again
+	 * before the caps are released (see the cleanup below).  That is
+	 * only safe when every object of the copy lies past EOF, so the
+	 * copy must start at or beyond the destination EOF, and that EOF
+	 * must be authoritative for the whole copy (FILE_SHARED or
+	 * FILE_EXCL issued, FILE_BUFFER held): in the MIX state another
+	 * client may have written past the i_size seen here.  Other
+	 * copies are submitted serially (window of 1), so a failed copy
+	 * never writes past the failing object.
+	 */
+	max_inflight = clamp_t(u64, READ_ONCE(copyfrom_max_inflight), 1,
+			       min_t(u64, num_objects,
+				     COPYFROM_MAX_INFLIGHT_LIMIT));
+	if (!ceph_copyfrom_size_stable(dst_ci, dst_got, &orig_dst_size) ||
+	    orig_dst_off < orig_dst_size)
+		max_inflight = 1;
+
+	reqs = kvmalloc_array(max_inflight, sizeof(*reqs), GFP_KERNEL);
+	if (!reqs) {
+		bytes = -ENOMEM;
+		goto out;
 	}
 
+	/*
+	 * Sliding window: submit requests up to max_inflight, then wait for
+	 * the oldest in-flight request to complete before submitting more.
+	 * The reqs[] ring buffer is indexed by (slot % max_inflight), so
+	 * memory is bounded to max_inflight regardless of num_objects.
+	 * tail is one past the last submitted object and head the oldest
+	 * object not yet drained, so every object in [head, tail) has a
+	 * live request in its slot: the loop simply stops at head == tail
+	 * once submission can no longer continue.  Requests already in
+	 * the window are drained before returning.
+	 */
+	while (head < tail ||
+	       (tail < num_objects &&
+		first_fail_obj == U64_MAX && alloc_fail_obj == U64_MAX)) {
+		/* Submit new requests while the window has room */
+		while (tail < num_objects &&
+		       first_fail_obj == U64_MAX && alloc_fail_obj == U64_MAX &&
+		       inflight < max_inflight) {
+			u64 object_src_off = orig_src_off +
+					     (u64)tail * object_size;
+			u64 object_dst_off = orig_dst_off +
+					     (u64)tail * object_size;
+
+			ceph_calc_file_object_mapping(&src_ci->i_layout,
+						      object_src_off,
+						      object_size,
+						      &src_objnum,
+						      &src_objoff,
+						      &src_objlen);
+			ceph_calc_file_object_mapping(&dst_ci->i_layout,
+						      object_dst_off,
+						      object_size,
+						      &dst_objnum,
+						      &dst_objoff,
+						      &dst_objlen);
+			ceph_oid_init(&src_oid);
+			ceph_oid_printf(&src_oid, "%llx.%08llx",
+					ceph_ino(&src_ci->netfs.inode),
+					src_objnum);
+			ceph_oid_init(&dst_oid);
+			ceph_oid_printf(&dst_oid, "%llx.%08llx",
+					ceph_ino(&dst_ci->netfs.inode),
+					dst_objnum);
+
+			/* Do an object remote copy */
+			div_u64_rem(tail, max_inflight, &rem);
+			slot = rem;
+			req = ceph_alloc_copyfrom_request(osdc,
+						ceph_snap(&src_ci->netfs.inode),
+						&src_oid, &src_oloc,
+						&dst_oid, &dst_oloc,
+						dst_ci->i_truncate_seq,
+						dst_ci->i_truncate_size);
+			if (IS_ERR(req)) {
+				/*
+				 * Remember the allocation failure and stop
+				 * submitting.  The failed object does not
+				 * enter the ring: tail stays one past the
+				 * last submitted object.  In-flight
+				 * requests may still carry a real I/O
+				 * error for an earlier object; the drain
+				 * loop records it and it takes precedence
+				 * over this failure when the result is
+				 * reported.
+				 */
+				alloc_fail_obj = tail;
+				alloc_fail_err = PTR_ERR(req);
+				break;
+			}
+			ceph_osdc_start_request(osdc, req);
+			reqs[slot] = req;
+			tail++;
+			inflight++;
+		}
+
+		/*
+		 * Nothing in flight: submission stopped on an allocation
+		 * failure with every earlier request already drained.
+		 */
+		if (head == tail)
+			break;
+
+		/*
+		 * Wait for the oldest in-flight request (FIFO order).
+		 * This is required for correctness: we must determine the
+		 * first failure in object-offset order to know how many
+		 * bytes were successfully copied.  It does not hurt
+		 * performance because all requests in the window are
+		 * submitted concurrently -- later requests complete in
+		 * the background while we wait, so the wall-clock time
+		 * is dominated by the slowest request, not the sum.
+		 */
+		div_u64_rem(head, max_inflight, &rem);
+		slot = rem;
+		ret = ceph_osdc_wait_request(osdc, reqs[slot]);
+		ver = reqs[slot]->r_version;
+		ceph_update_copyfrom_metrics(&fsc->mdsc->metric,
+					     reqs[slot]->r_start_latency,
+					     reqs[slot]->r_end_latency,
+					     object_size, ret);
+		ceph_osdc_put_request(reqs[slot]);
+		reqs[slot] = NULL;
+		inflight--;
+
+		if (ret == -EOPNOTSUPP)
+			have_eopnotsupp = true;
+
+		if (ret < 0 && first_fail_obj == U64_MAX) {
+			first_fail_obj = head;
+			first_fail_err = ret;
+		}
+		if (ret)
+			doutc(cl, "object %llu returned %d\n", head, ret);
+
+		/*
+		 * Past the first failure of a parallel copy, queue the
+		 * deletion of the object, unless the OSD reported that the
+		 * copy did not run (a missing source object, or no
+		 * COPY_FROM2 support).  No copy request is submitted after
+		 * a failure and [first_fail_obj, tail) spans at most one
+		 * window, so the cleanup request can take the slot of the
+		 * copy request just drained.
+		 */
+		if (max_inflight > 1 && first_fail_obj <= head &&
+		    ret != -ENOENT && ret != -EOPNOTSUPP) {
+			ceph_calc_file_object_mapping(&dst_ci->i_layout,
+						      orig_dst_off +
+						      head * object_size,
+						      object_size,
+						      &dst_objnum,
+						      &dst_objoff,
+						      &dst_objlen);
+			ceph_oid_init(&dst_oid);
+			ceph_oid_printf(&dst_oid, "%llx.%08llx",
+					ceph_ino(&dst_ci->netfs.inode),
+					dst_objnum);
+			req = ceph_alloc_copyfrom_cleanup_request(dst_osdc,
+						dst_ci, &dst_oid, &dst_oloc,
+						dst_objnum, object_size,
+						ret ? 0 : ver);
+			if (IS_ERR(req)) {
+				cleanup_failed++;
+			} else {
+				ceph_osdc_start_request(dst_osdc, req);
+				reqs[slot] = req;
+			}
+		}
+		head++;
+	}
+
+	/*
+	 * Wait for the cleanup.  A dying task does not wait, and the wait
+	 * never cancels a request: each one keeps its own cap references
+	 * until it completes, so no other client can extend the file over
+	 * these objects before they are gone.
+	 */
+	if (max_inflight > 1 && first_fail_obj < tail) {
+		for (i = first_fail_obj; i < tail; i++) {
+			div_u64_rem(i, max_inflight, &rem);
+			slot = rem;
+			req = reqs[slot];
+			if (!req)
+				continue;
+			reqs[slot] = NULL;
+			if (fatal_signal_pending(current) ||
+			    wait_for_completion_killable(&req->r_completion)) {
+				ceph_osdc_put_request(req);
+				continue;
+			}
+			ret = req->r_result;
+			ceph_osdc_put_request(req);
+			/* -ERANGE/-EOVERFLOW: modified by another writer */
+			if (ret == -ERANGE || ret == -EOVERFLOW)
+				cleanup_kept++;
+			else if (ret && ret != -ENOENT)
+				cleanup_failed++;
+			doutc(cl, "cleanup of object %llu returned %d\n",
+			      i, ret);
+		}
+		if (cleanup_failed)
+			pr_warn_client(cl,
+				"%llx.%llx: failed to remove %u object(s) past EOF after a failed copy\n",
+				ceph_vinop(&dst_ci->netfs.inode),
+				cleanup_failed);
+		if (cleanup_kept)
+			pr_warn_client(cl,
+				"%llx.%llx: kept %u object(s) written during a failed copy, they may hold copied data\n",
+				ceph_vinop(&dst_ci->netfs.inode),
+				cleanup_kept);
+	}
+
+	/*
+	 * Determine bytes copied: all objects before the first failure
+	 * succeeded.  An allocation failure is only reported if no earlier
+	 * in-flight request failed, so a real I/O error is never masked by
+	 * -ENOMEM.
+	 */
+	if (first_fail_obj == U64_MAX && alloc_fail_obj != U64_MAX) {
+		first_fail_obj = alloc_fail_obj;
+		first_fail_err = alloc_fail_err;
+	}
+
+	if (first_fail_obj == U64_MAX)
+		bytes = (ssize_t)num_objects * object_size;
+	else if (first_fail_obj == 0)
+		bytes = first_fail_err;
+	else
+		bytes = (ssize_t)first_fail_obj * object_size;
+
+	/*
+	 * Deferred until after the drain loop, but safe: once EOPNOTSUPP
+	 * is observed no further requests are submitted, and requests
+	 * already in the window are drained before this function returns.
+	 * The flag is cleared here, so no COPY_FROM2 request can be sent
+	 * against it afterwards.
+	 */
+	if (have_eopnotsupp) {
+		fsc->have_copy_from2 = false;
+		pr_notice_client(cl,
+			"OSDs don't support copy-from2; disabling copy offload\n");
+	}
+
+	if (bytes > 0) {
+		*src_off = orig_src_off + bytes;
+		*dst_off = orig_dst_off + bytes;
+	}
 out:
+	kvfree(reqs);
 	ceph_oloc_destroy(&src_oloc);
 	ceph_oloc_destroy(&dst_oloc);
 	return bytes;
@@ -3284,7 +3637,7 @@ static ssize_t __ceph_copy_file_range(struct file *src_file, loff_t src_off,
 
 	size = i_size_read(dst_inode);
 	bytes = ceph_do_objects_copy(src_ci, &src_off, dst_ci, &dst_off,
-				     src_fsc, len, flags);
+				     dst_got, src_fsc, len, flags);
 	if (bytes <= 0) {
 		if (!ret)
 			ret = bytes;

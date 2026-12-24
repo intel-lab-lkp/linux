@@ -1692,6 +1692,21 @@ static void ceph_kill_sb(struct super_block *s)
 			pr_warn_client(cl, "umount was killed, %ld\n", timeleft);
 	}
 
+	/*
+	 * An OSD request still holding a blocker, e.g. a copy cleanup whose
+	 * OSDs did not come back in time, would complete after the client
+	 * is gone: abort it, so that its callback runs now.  No new blocker
+	 * can be taken any more, and an aborted request is completed from
+	 * the OSD client's completion workqueue right away.
+	 */
+	if (atomic_read(&mdsc->stopping_blockers)) {
+		ceph_osdc_abort_requests(&fsc->client->osdc, -EIO);
+		wait_for_completion(&mdsc->stopping_waiter);
+	}
+
+	/* the callbacks may have queued inode work that holds the inodes */
+	flush_workqueue(fsc->inode_wq);
+
 	mdsc->stopping = CEPH_MDSC_STOPPING_FLUSHED;
 	kill_anon_super(s);
 
