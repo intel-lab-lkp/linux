@@ -144,7 +144,7 @@ impl<T: DriverObject> Object<T> {
         get_sg_table: Some(bindings::drm_gem_shmem_object_get_sg_table),
         vmap: Some(bindings::drm_gem_shmem_object_vmap),
         vunmap: Some(bindings::drm_gem_shmem_object_vunmap),
-        mmap: Some(bindings::drm_gem_shmem_object_mmap),
+        mmap: Some(Self::mmap_callback),
         vm_ops: &raw const bindings::drm_gem_shmem_vm_ops,
         ..pin_init::zeroed()
     };
@@ -158,6 +158,28 @@ impl<T: DriverObject> Object<T> {
     pub fn dev(&self) -> &Device<T::Driver> {
         // SAFETY: `dev` will have been initialized in `Self::new()` by `drm_gem_shmem_init()`.
         unsafe { Device::from_raw((*self.as_raw()).dev) }
+    }
+
+    extern "C" fn mmap_callback(
+        obj: *mut bindings::drm_gem_object,
+        vma: *mut bindings::vm_area_struct,
+    ) -> core::ffi::c_int {
+        // SAFETY:
+        // - This callback is installed only in the vtable of Self.
+        //   GEM handle creation and PRIME import ensure that objects exposed
+        //   to userspace are of the driver's associated Object type (aka DriverAllocImpl<T>).
+        // - The caller holds a GEM reference for the duration of the callback.
+        // - GEM objects support concurrent shared references.
+        let shmem_obj: &gem::DriverAllocImpl<T> = unsafe { IntoGEMObject::from_raw(obj) };
+
+        if let Err(e) = T::mmap(shmem_obj) {
+            return e.to_errno();
+        }
+
+        // SAFETY: As established above, `obj` points to the base field of a
+        // valid drm_gem_shmem_object. `vma` is the VMA supplied by the DRM
+        // core for this mmap operation.
+        unsafe { bindings::drm_gem_shmem_object_mmap(obj, vma) }
     }
 
     extern "C" fn free_callback(obj: *mut bindings::drm_gem_object) {
