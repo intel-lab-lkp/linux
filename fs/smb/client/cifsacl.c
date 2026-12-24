@@ -985,6 +985,8 @@ static void parse_dacl(struct smb_acl *pdacl, char *end_of_acl,
 		umode_t denied_mode = 0;
 		umode_t mount_sticky = fattr->cf_mode & 01000;
 		bool exact_mode = false;
+		bool same_sid = pownersid->num_subauth == pgrpsid->num_subauth &&
+				compare_sids(pownersid, pgrpsid) == 0;
 
 		ppace = kmalloc_objs(struct smb_ace *, num_aces);
 		if (!ppace)
@@ -1018,6 +1020,18 @@ static void parse_dacl(struct smb_acl *pdacl, char *end_of_acl,
 							&fattr->cf_mode,
 							&denied_mode,
 							ACL_OWNER_MASK);
+					/*
+					 * The SID can stand for the group as
+					 * well. FILE_DELETE_CHILD is that of
+					 * the owner then.
+					 */
+					if (same_sid)
+						access_flags_to_mode(ppace[i]->access_req &
+								~cpu_to_le32(FILE_DELETE_CHILD),
+								ppace[i]->type,
+								&fattr->cf_mode,
+								&denied_mode,
+								ACL_GROUP_MASK);
 				} else if (compare_sids(&(ppace[i]->sid), pgrpsid) == 0) {
 					access_flags_to_mode(ppace[i]->access_req,
 							ppace[i]->type,
@@ -1050,7 +1064,7 @@ static void parse_dacl(struct smb_acl *pdacl, char *end_of_acl,
 		 * write. That does not make a sticky bit. Keep one that comes
 		 * from file_mode or dir_mode.
 		 */
-		if (!exact_mode && !(fattr->cf_mode & 0022))
+		if (!exact_mode && !(fattr->cf_mode & (same_sid ? 0002 : 0022)))
 			fattr->cf_mode &= ~01000 | mount_sticky;
 	}
 
@@ -1149,6 +1163,7 @@ static void populate_new_aces(char *nacl_base,
 	__u32 user_access, group_access, other_access;
 	__u32 deny_user_access, deny_group_access;
 	bool sticky_set = false;
+	umode_t others_write = 0022;
 	struct smb_ace *pnntace = NULL;
 
 	nmode = *pnmode;
@@ -1184,6 +1199,7 @@ static void populate_new_aces(char *nacl_base,
 		 */
 		user_mode = nmode & (nmode << 3) & 0700;
 		group_mode = nmode & (nmode >> 3) & 0070;
+		others_write = 0002;
 	} else {
 		user_mode = nmode & 0700;
 		group_mode = nmode & 0070;
@@ -1201,7 +1217,7 @@ static void populate_new_aces(char *nacl_base,
 	 * If only the owner can write, a sticky bit changes nothing, and the
 	 * ACL is the same with and without it.
 	 */
-	if (!((group_mode | other_mode) & 0022))
+	if (!((group_mode | other_mode) & others_write))
 		*pnmode &= ~01000;
 
 	/* This tells if we should allow delete child for group and everyone. */
