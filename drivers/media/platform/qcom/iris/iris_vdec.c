@@ -448,7 +448,7 @@ int iris_vdec_qbuf(struct iris_inst *inst, struct vb2_v4l2_buffer *vbuf)
 		iris_set_ts_metadata(inst, vbuf);
 
 	q = v4l2_m2m_get_vq(inst->m2m_ctx, vb2->type);
-	if (!vb2_is_streaming(q)) {
+	if (!vb2_is_streaming(q) || (buf->type == BUF_INPUT && inst->hold_input)) {
 		buf->attr |= BUF_ATTR_DEFERRED;
 		return 0;
 	}
@@ -472,6 +472,17 @@ int iris_vdec_qbuf(struct iris_inst *inst, struct vb2_v4l2_buffer *vbuf)
 	iris_scale_power(inst);
 
 	return iris_queue_buffer(inst, buf);
+}
+
+/* queue the input held back since V4L2_DEC_CMD_STOP, once the drain is over */
+int iris_vdec_release_input(struct iris_inst *inst)
+{
+	if (!inst->hold_input || inst->sub_state & IRIS_INST_SUB_DRAIN)
+		return 0;
+
+	inst->hold_input = false;
+
+	return iris_queue_deferred_buffers(inst, BUF_INPUT);
 }
 
 int iris_vdec_start_cmd(struct iris_inst *inst)
@@ -549,7 +560,11 @@ int iris_vdec_start_cmd(struct iris_inst *inst)
 
 	inst->last_buffer_dequeued = false;
 
-	return iris_inst_change_sub_state(inst, clear_sub_state, 0);
+	ret = iris_inst_change_sub_state(inst, clear_sub_state, 0);
+	if (ret)
+		return ret;
+
+	return iris_vdec_release_input(inst);
 }
 
 int iris_vdec_stop_cmd(struct iris_inst *inst)
@@ -560,6 +575,9 @@ int iris_vdec_stop_cmd(struct iris_inst *inst)
 	ret = hfi_ops->session_drain(inst, V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE);
 	if (ret)
 		return ret;
+
+	/* Gen1 firmware doesn't pause after a drain, it would decode new input right away */
+	inst->hold_input = !hfi_ops->session_resume_drain;
 
 	return iris_inst_change_sub_state(inst, 0, IRIS_INST_SUB_DRAIN);
 }
