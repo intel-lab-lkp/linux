@@ -117,14 +117,14 @@ static void afs_dir_unuse_cookie(struct afs_vnode *dvnode, int ret)
 static size_t afs_dir_dump_step(void *iter_base, size_t progress, size_t len,
 				void *priv, void *priv2)
 {
-	do {
+	while (len >= AFS_DIR_BLOCK_SIZE) {
 		union afs_xdr_dir_block *block = iter_base;
 
 		pr_warn("[%05zx] %32phN\n", progress, block);
 		iter_base += AFS_DIR_BLOCK_SIZE;
 		progress += AFS_DIR_BLOCK_SIZE;
 		len -= AFS_DIR_BLOCK_SIZE;
-	} while (len > 0);
+	}
 
 	return len;
 }
