@@ -34,9 +34,11 @@ static int ntfs_index_entry_inconsistent(const struct ntfs_volume *vol,
 					 const struct index_entry *ie,
 					 __le32 collation_rule, u64 inum)
 {
+	size_t vcn_size = (ie->flags & INDEX_ENTRY_NODE) ? sizeof(s64) : 0;
+
 	if (ie->key_length &&
-	    ((le16_to_cpu(ie->key_length) + offsetof(struct index_entry, key)) >
-	     le16_to_cpu(ie->length))) {
+	    le16_to_cpu(ie->key_length) + offsetof(struct index_entry, key) +
+	    vcn_size > le16_to_cpu(ie->length)) {
 		ntfs_error(vol->sb, "Overflow from index entry in inode %lld\n",
 				(long long)inum);
 		return -EIO;
@@ -55,9 +57,9 @@ static int ntfs_index_entry_inconsistent(const struct ntfs_volume *vol,
 			}
 		} else {
 			if (ie->data.vi.data_length &&
-			    ((le16_to_cpu(ie->data.vi.data_offset) +
-			      le16_to_cpu(ie->data.vi.data_length)) >
-			     le16_to_cpu(ie->length))) {
+			    le16_to_cpu(ie->data.vi.data_offset) +
+			    le16_to_cpu(ie->data.vi.data_length) +
+			    vcn_size > le16_to_cpu(ie->length)) {
 				ntfs_error(vol->sb,
 					"Data overflow from index entry in inode %lld\n",
 					(long long)inum);
@@ -396,6 +398,14 @@ int ntfs_index_entries_inconsistent(const struct ntfs_volume *vol,
 			ntfs_error(vol->sb,
 				   "Index entry too small in inode %llu.",
 				   inum);
+			return -EIO;
+		}
+
+		if (!!(ie->flags & INDEX_ENTRY_NODE) !=
+		    ((ih->flags & NODE_MASK) == INDEX_NODE)) {
+			ntfs_error(vol->sb,
+				   "Index entry node flag does not match the index header in inode %llu.",
+				   (unsigned long long)inum);
 			return -EIO;
 		}
 
