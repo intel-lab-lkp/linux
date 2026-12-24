@@ -90,6 +90,11 @@ static int efi_pstore_read_func(struct pstore_record *record,
 	unsigned int part;
 	u64 time;
 
+	/* Skip names that do not fit in name[] with their NUL */
+	if (ucs2_strnlen(varname, DUMP_NAME_LEN) == DUMP_NAME_LEN ||
+	    ucs2_utf8size(varname) >= DUMP_NAME_LEN)
+		return -ENAMETOOLONG;
+
 	ucs2_as_utf8(name, varname, DUMP_NAME_LEN);
 
 	if (sscanf(name, "dump-type%u-%u-%d-%llu-%c",
@@ -162,6 +167,7 @@ static ssize_t efi_pstore_read(struct pstore_record *record)
 	efi_guid_t guid = LINUX_EFI_CRASH_GUID;
 	unsigned long varname_size;
 	efi_status_t status;
+	int ret;
 
 	for (;;) {
 		/*
@@ -197,7 +203,9 @@ static ssize_t efi_pstore_read(struct pstore_record *record)
 		if (efi_guidcmp(guid, LINUX_EFI_CRASH_GUID))
 			continue;
 
-		return efi_pstore_read_func(record, varname);
+		ret = efi_pstore_read_func(record, varname);
+		if (ret != -ENAMETOOLONG)
+			return ret;
 	}
 }
 
