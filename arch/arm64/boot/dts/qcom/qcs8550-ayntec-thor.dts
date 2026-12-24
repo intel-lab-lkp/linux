@@ -234,10 +234,16 @@
 
 &spk_amp_l {
 	firmware-name = "qcom/sm8550/ayntec/thor/aw883xx_acf.bin";
+	sound-name-prefix = "Amplifier R";
+
+	awinic,audio-channel = <1>;
 };
 
 &spk_amp_r {
 	firmware-name = "qcom/sm8550/ayntec/thor/aw883xx_acf.bin";
+	sound-name-prefix = "Amplifier L";
+
+	awinic,audio-channel = <0>;
 };
 
 &tlmm {
