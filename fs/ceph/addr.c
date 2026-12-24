@@ -1712,6 +1712,16 @@ static inline int move_dirty_folio_in_page_array(struct address_space *mapping,
 	return 0;
 }
 
+static bool ceph_has_pending_truncate(struct ceph_inode_info *ci)
+{
+	bool pending;
+
+	spin_lock(&ci->i_ceph_lock);
+	pending = ci->i_truncate_pending != 0;
+	spin_unlock(&ci->i_ceph_lock);
+	return pending;
+}
+
 static
 void ceph_process_folio_batch(struct address_space *mapping,
 			      struct writeback_control *wbc,
@@ -1731,6 +1741,7 @@ void ceph_process_folio_batch(struct address_space *mapping,
 		if (!folio)
 			continue;
 
+retry_folio:
 		doutc(cl, "? %p idx %lu, folio_test_writeback %#x, "
 			"folio_test_dirty %#x, folio_test_locked %#x\n",
 			folio, folio->index, folio_test_writeback(folio),
@@ -1749,6 +1760,61 @@ void ceph_process_folio_batch(struct address_space *mapping,
 			folio_lock(folio);
 		else if (!folio_trylock(folio))
 			break;
+
+		if (ceph_wbc->head_snapc) {
+			struct ceph_inode_info *ci = ceph_inode(inode);
+			bool seq_changed = false;
+			bool pending_trunc = false;
+
+			spin_lock(&ci->i_ceph_lock);
+			if (ceph_wbc->truncate_seq != ci->i_truncate_seq) {
+				seq_changed = true;
+				pending_trunc = ci->i_truncate_pending != 0;
+				if (!pending_trunc &&
+				    ceph_wbc->locked_pages == 0) {
+					ceph_wbc->truncate_seq =
+						ci->i_truncate_seq;
+					ceph_wbc->truncate_size =
+						ci->i_truncate_size;
+					if (!ceph_wbc->size_stable)
+						ceph_wbc->i_size =
+							i_size_read(inode);
+				}
+			}
+			spin_unlock(&ci->i_ceph_lock);
+
+			if (seq_changed) {
+				if (ceph_wbc->locked_pages > 0) {
+					/*
+					 * Flush already-locked folios under the
+					 * previous truncate_seq first.
+					 */
+					folio_unlock(folio);
+					break;
+				}
+				if (pending_trunc) {
+					/*
+					 * Let __ceph_do_pending_vmtruncate()
+					 * finish truncate_pagecache() before
+					 * adopting the new truncate_seq.
+					 */
+					folio_unlock(folio);
+					if (wbc->sync_mode == WB_SYNC_NONE) {
+						ceph_wbc->index = folio->index;
+						ceph_wbc->done = true;
+						break;
+					}
+					wait_event(ci->i_cap_wq,
+						   !ceph_has_pending_truncate(ci) ||
+						   is_forced_umount(mapping));
+					if (is_forced_umount(mapping)) {
+						ceph_wbc->done = true;
+						break;
+					}
+					goto retry_folio;
+				}
+			}
+		}
 
 		rc = ceph_check_folio_before_write(mapping, wbc,
 						   ceph_wbc, folio);
