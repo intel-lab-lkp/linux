@@ -743,7 +743,7 @@ static void intel_modeset_readout_hw_state(struct intel_display *display)
 
 	for_each_intel_encoder(display->drm, encoder) {
 		struct intel_crtc_state *crtc_state = NULL;
-		enum pipe pipe = 0;
+		enum pipe pipe;
 
 		if (encoder->get_hw_state(encoder, &pipe)) {
 			crtc = intel_crtc_for_pipe(display, pipe);
@@ -777,6 +777,7 @@ static void intel_modeset_readout_hw_state(struct intel_display *display)
 							false);
 
 			encoder->base.crtc = NULL;
+			pipe = INVALID_PIPE;
 		}
 
 		if (encoder->sync_state)
@@ -786,7 +787,7 @@ static void intel_modeset_readout_hw_state(struct intel_display *display)
 			    "[ENCODER:%d:%s] hw state readout: %s, pipe %c\n",
 			    encoder->base.base.id, encoder->base.name,
 			    str_enabled_disabled(encoder->base.crtc),
-			    pipe_name(pipe));
+			    pipe != INVALID_PIPE ? pipe_name(pipe) : '*');
 	}
 
 	intel_dpll_readout_hw_state(display);
