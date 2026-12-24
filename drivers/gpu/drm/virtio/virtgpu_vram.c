@@ -245,11 +245,16 @@ err_release_obj:
 
 void virtio_gpu_vram_map_deferred(struct virtio_gpu_object_vram *vram)
 {
+	int ret;
+
 	if (!(vram->base.blob_flags & VIRTGPU_BLOB_FLAG_USE_MAPPABLE))
 		return;
 
 	mutex_lock(&map_lock);
-	if (!drm_mm_node_allocated(&vram->vram_node))
-		virtio_gpu_vram_map(&vram->base);
+	if (!drm_mm_node_allocated(&vram->vram_node)) {
+		ret = virtio_gpu_vram_map(&vram->base);
+		if (ret)
+			vram->map_state = STATE_ERR;
+	}
 	mutex_unlock(&map_lock);
 }
