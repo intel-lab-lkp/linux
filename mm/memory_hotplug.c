@@ -1874,13 +1874,14 @@ found:
 	return 0;
 }
 
-static void do_migrate_range(unsigned long start_pfn, unsigned long end_pfn)
+static int do_migrate_range(unsigned long start_pfn, unsigned long end_pfn)
 {
 	struct folio *folio;
 	unsigned long pfn;
 	LIST_HEAD(source);
 	static DEFINE_RATELIMIT_STATE(migrate_rs, DEFAULT_RATELIMIT_INTERVAL,
 				      DEFAULT_RATELIMIT_BURST);
+	int ret = 0;
 
 	for (pfn = start_pfn; pfn < end_pfn; pfn++) {
 		struct page *page;
@@ -1898,12 +1899,46 @@ static void do_migrate_range(unsigned long start_pfn, unsigned long end_pfn)
 			pfn = folio_pfn(folio) + folio_nr_pages(folio) - 1;
 
 		if (folio_contain_hwpoisoned_page(folio)) {
-			/*
-			 * unmap_poisoned_folio() cannot handle large folios
-			 * in all cases yet.
-			 */
-			if (folio_test_large(folio) && !folio_test_hugetlb(folio))
+			if (folio_test_large(folio) && !folio_test_hugetlb(folio)) {
+				int split_ret = 0;
+
+				/*
+				 * unmap_poisoned_folio() cannot handle large
+				 * non-hugetlb folios. Split pure anonymous LRU
+				 * folios to order-0 so the next pass can
+				 * migrate healthy subpages and unmap the
+				 * poisoned one; abort with -EBUSY for
+				 * file-backed or swapcache folios to avoid
+				 * leaving poisoned pages cached across offline.
+				 */
+				if (!folio_test_lru(folio) ||
+				    !folio_trylock(folio))
+					goto put_folio;
+
+				if (folio_test_large(folio) &&
+				    folio_test_lru(folio)) {
+					if (!folio_test_anon(folio) ||
+					    folio_test_swapcache(folio))
+						ret = -EBUSY;
+					else if (folio_ref_count(folio) ==
+						 folio_expected_ref_count(folio) + 1)
+						split_ret = split_folio(folio);
+				}
+				folio_unlock(folio);
+
+				if (ret && __ratelimit(&migrate_rs)) {
+					pr_warn("cannot offline hwpoisoned large folio pfn %lx\n",
+						folio_pfn(folio));
+					dump_page(&folio->page,
+						  "hwpoison large folio");
+				} else if (split_ret && __ratelimit(&migrate_rs)) {
+					pr_warn("failed to split hwpoisoned pfn %lx ret:%d\n",
+						folio_pfn(folio), split_ret);
+					dump_page(&folio->page,
+						  "hwpoison split failed");
+				}
 				goto put_folio;
+			}
 			if (folio_test_lru(folio) && !folio_isolate_lru(folio))
 				goto put_folio;
 			if (folio_mapped(folio)) {
@@ -1924,6 +1959,10 @@ static void do_migrate_range(unsigned long start_pfn, unsigned long end_pfn)
 		}
 put_folio:
 		folio_put(folio);
+		if (unlikely(ret)) {
+			putback_movable_pages(&source);
+			return ret;
+		}
 	}
 	if (!list_empty(&source)) {
 		nodemask_t nmask = node_states[N_MEMORY];
@@ -1932,7 +1971,7 @@ put_folio:
 			.gfp_mask = GFP_KERNEL | __GFP_MOVABLE | __GFP_RETRY_MAYFAIL,
 			.reason = MR_MEMORY_HOTPLUG,
 		};
-		int ret;
+		int mig_ret;
 
 		/*
 		 * We have checked that migration range is on a single zone so
@@ -1948,13 +1987,14 @@ put_folio:
 		node_clear(mtc.nid, nmask);
 		if (nodes_empty(nmask))
 			node_set(mtc.nid, nmask);
-		ret = migrate_pages(&source, alloc_migration_target, NULL,
-			(unsigned long)&mtc, MIGRATE_SYNC, MR_MEMORY_HOTPLUG, NULL);
-		if (ret) {
+		mig_ret = migrate_pages(&source, alloc_migration_target, NULL,
+					(unsigned long)&mtc, MIGRATE_SYNC,
+					MR_MEMORY_HOTPLUG, NULL);
+		if (mig_ret) {
 			list_for_each_entry(folio, &source, lru) {
 				if (__ratelimit(&migrate_rs)) {
 					pr_warn("migrating pfn %lx failed ret:%d\n",
-						folio_pfn(folio), ret);
+						folio_pfn(folio), mig_ret);
 					dump_page(&folio->page,
 						  "migration failure");
 				}
@@ -1962,6 +2002,7 @@ put_folio:
 			putback_movable_pages(&source);
 		}
 	}
+	return 0;
 }
 
 static int __init cmdline_parse_movable_node(char *p)
@@ -2098,10 +2139,10 @@ int offline_pages(unsigned long start_pfn, unsigned long nr_pages,
 			ret = scan_movable_pages(pfn, end_pfn, &pfn);
 			if (!ret) {
 				/*
-				 * TODO: fatal migration failures should bail
-				 * out
+				 * TODO: other fatal migration failures should
+				 * bail out as well
 				 */
-				do_migrate_range(pfn, end_pfn);
+				ret = do_migrate_range(pfn, end_pfn);
 			}
 		} while (!ret);
 
