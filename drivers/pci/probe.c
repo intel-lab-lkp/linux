@@ -1641,6 +1641,9 @@ void set_pcie_port_type(struct pci_dev *pdev)
 	if (PCI_POSSIBLE_ERROR(pdev->devcap))
 		pdev->devcap = 0;
 	pdev->pcie_mpss = FIELD_GET(PCI_EXP_DEVCAP_PAYLOAD, pdev->devcap);
+	pcie_capability_read_dword(pdev, PCI_EXP_DEVCAP2, &pdev->devcap2);
+	if (PCI_POSSIBLE_ERROR(pdev->devcap2))
+		pdev->devcap2 = 0;
 
 	pcie_capability_read_dword(pdev, PCI_EXP_LNKCAP, &reg32);
 	if (reg32 & PCI_EXP_LNKCAP_DLLLARC)
@@ -2482,18 +2485,16 @@ static void pci_configure_eetlp_prefix(struct pci_dev *dev)
 	struct pci_dev *bridge;
 	unsigned int eetlp_max;
 	int pcie_type;
-	u32 cap;
 
 	if (!pci_is_pcie(dev))
 		return;
 
-	pcie_capability_read_dword(dev, PCI_EXP_DEVCAP2, &cap);
-	if (!(cap & PCI_EXP_DEVCAP2_EE_PREFIX))
+	if (!(dev->devcap2 & PCI_EXP_DEVCAP2_EE_PREFIX))
 		return;
 
 	pcie_type = pci_pcie_type(dev);
 
-	eetlp_max = FIELD_GET(PCI_EXP_DEVCAP2_EE_PREFIX_MAX, cap);
+	eetlp_max = FIELD_GET(PCI_EXP_DEVCAP2_EE_PREFIX_MAX, dev->devcap2);
 	/* 00b means 4 */
 	eetlp_max = eetlp_max ?: 4;
 

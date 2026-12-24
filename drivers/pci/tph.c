@@ -202,18 +202,12 @@ EXPORT_SYMBOL(pcie_tph_get_st_table_size);
 static u8 get_rp_completer_type(struct pci_dev *pdev)
 {
 	struct pci_dev *rp;
-	u32 reg;
-	int ret;
 
 	rp = pcie_find_root_port(pdev);
 	if (!rp)
 		return 0;
 
-	ret = pcie_capability_read_dword(rp, PCI_EXP_DEVCAP2, &reg);
-	if (ret)
-		return 0;
-
-	return FIELD_GET(PCI_EXP_DEVCAP2_TPH_COMP_MASK, reg);
+	return FIELD_GET(PCI_EXP_DEVCAP2_TPH_COMP_MASK, rp->devcap2);
 }
 
 /* Write tag to ST table - Return 0 if OK, otherwise -errno */

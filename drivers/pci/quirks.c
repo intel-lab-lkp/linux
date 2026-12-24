@@ -5748,6 +5748,9 @@ static void quirk_intel_qat_vf_cap(struct pci_dev *pdev)
 		if (PCI_POSSIBLE_ERROR(pdev->devcap))
 			pdev->devcap = 0;
 		pdev->pcie_mpss = pdev->devcap & PCI_EXP_DEVCAP_PAYLOAD;
+		pcie_capability_read_dword(pdev, PCI_EXP_DEVCAP2, &pdev->devcap2);
+		if (PCI_POSSIBLE_ERROR(pdev->devcap2))
+			pdev->devcap2 = 0;
 
 		pdev->cfg_size = PCI_CFG_SPACE_EXP_SIZE;
 		ret = pci_read_config_dword(pdev, PCI_CFG_SPACE_SIZE, &status);
