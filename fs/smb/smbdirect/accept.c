@@ -231,6 +231,20 @@ static int smbdirect_accept_init_params(struct smbdirect_socket *sc)
 		sc->rw_io.credits.max = rdma_rw_mr_factor(sc->ib.dev,
 							  sc->rdma.cm_id->port_num,
 							  maxpages);
+		/*
+		 * rdma_rw_mr_factor() assumes the MR based rdma_rw path,
+		 * which is always the case for iWarp, but only for RDMA
+		 * READs: RDMA WRITEs never use MRs. If the IOVA based bvec
+		 * path isn't available either (e.g. siw, which uses
+		 * virtual DMA), rdma_rw_ctx_init_bvec() falls back to
+		 * rdma_rw_init_map_wrs_bvec(), which needs one WR per
+		 * qp->max_write_sge pages. That gets cap.max_send_sge
+		 * (SMBDIRECT_SEND_IO_MAX_SGE) from ib_create_qp(), see
+		 * smbdirect_connection_create_qp().
+		 */
+		sc->rw_io.credits.max = max(sc->rw_io.credits.max,
+					    DIV_ROUND_UP(maxpages,
+							 SMBDIRECT_SEND_IO_MAX_SGE));
 		sc->rw_io.credits.num_pages = DIV_ROUND_UP(maxpages, sc->rw_io.credits.max);
 		/* add one extra in order to handle unaligned pages */
 		sc->rw_io.credits.max += 1;
