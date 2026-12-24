@@ -43,13 +43,30 @@ static DEFINE_SPINLOCK(driver_lock);
 static const struct class tee_class;
 static dev_t tee_devt;
 
+/* Must be called with teedev->mutex held. */
+static bool __tee_device_get(struct tee_device *teedev)
+{
+	if (!teedev->desc)
+		return false;
+	teedev->num_users++;
+	return true;
+}
+
 struct tee_context *teedev_open(struct tee_device *teedev)
 {
 	int rc;
 	struct tee_context *ctx;
 
-	if (!tee_device_get(teedev))
+	mutex_lock(&teedev->mutex);
+	if (READ_ONCE(teedev->shutdown)) {
+		mutex_unlock(&teedev->mutex);
+		return ERR_PTR(-ENODEV);
+	}
+	if (!__tee_device_get(teedev)) {
+		mutex_unlock(&teedev->mutex);
 		return ERR_PTR(-EINVAL);
+	}
+	mutex_unlock(&teedev->mutex);
 
 	ctx = kzalloc_obj(*ctx);
 	if (!ctx) {
@@ -971,6 +988,15 @@ static long tee_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	struct tee_context *ctx = filp->private_data;
 	void __user *uarg = (void __user *)arg;
 
+	if (cmd != TEE_IOC_CLOSE_SESSION && cmd != TEE_IOC_CANCEL) {
+		mutex_lock(&ctx->teedev->mutex);
+		if (READ_ONCE(ctx->teedev->shutdown)) {
+			mutex_unlock(&ctx->teedev->mutex);
+			return -ENODEV;
+		}
+		mutex_unlock(&ctx->teedev->mutex);
+	}
+
 	switch (cmd) {
 	case TEE_IOC_VERSION:
 		return tee_ioctl_version(ctx, uarg);
@@ -1245,14 +1271,12 @@ EXPORT_SYMBOL_GPL(tee_device_put);
 
 bool tee_device_get(struct tee_device *teedev)
 {
+	bool ret;
+
 	mutex_lock(&teedev->mutex);
-	if (!teedev->desc) {
-		mutex_unlock(&teedev->mutex);
-		return false;
-	}
-	teedev->num_users++;
+	ret = __tee_device_get(teedev);
 	mutex_unlock(&teedev->mutex);
-	return true;
+	return ret;
 }
 EXPORT_SYMBOL_GPL(tee_device_get);
 
@@ -1287,6 +1311,14 @@ void tee_device_unregister(struct tee_device *teedev)
 	put_device(&teedev->dev);
 }
 EXPORT_SYMBOL_GPL(tee_device_unregister);
+
+void tee_device_set_shutdown(struct tee_device *teedev)
+{
+	mutex_lock(&teedev->mutex);
+	WRITE_ONCE(teedev->shutdown, true);
+	mutex_unlock(&teedev->mutex);
+}
+EXPORT_SYMBOL_GPL(tee_device_set_shutdown);
 
 /**
  * tee_get_drvdata() - Return driver_data pointer
@@ -1340,7 +1372,9 @@ tee_client_open_context(struct tee_context *start,
 		put_dev = dev;
 
 		ctx = teedev_open(container_of(dev, struct tee_device, dev));
-	} while (IS_ERR(ctx) && PTR_ERR(ctx) != -ENOMEM);
+	} while (IS_ERR(ctx) &&
+			PTR_ERR(ctx) != -ENOMEM &&
+			PTR_ERR(ctx) != -ENODEV);
 
 	put_device(put_dev);
 	/*
@@ -1374,6 +1408,13 @@ int tee_client_open_session(struct tee_context *ctx,
 			    struct tee_ioctl_open_session_arg *arg,
 			    struct tee_param *param)
 {
+	mutex_lock(&ctx->teedev->mutex);
+	if (READ_ONCE(ctx->teedev->shutdown)) {
+		mutex_unlock(&ctx->teedev->mutex);
+		return -ENODEV;
+	}
+	mutex_unlock(&ctx->teedev->mutex);
+
 	if (!ctx->teedev->desc->ops->open_session)
 		return -EINVAL;
 	return ctx->teedev->desc->ops->open_session(ctx, arg, param);
@@ -1400,6 +1441,13 @@ int tee_client_invoke_func(struct tee_context *ctx,
 			   struct tee_ioctl_invoke_arg *arg,
 			   struct tee_param *param)
 {
+	mutex_lock(&ctx->teedev->mutex);
+	if (READ_ONCE(ctx->teedev->shutdown)) {
+		mutex_unlock(&ctx->teedev->mutex);
+		return -ENODEV;
+	}
+	mutex_unlock(&ctx->teedev->mutex);
+
 	if (!ctx->teedev->desc->ops->invoke_func)
 		return -EINVAL;
 	return ctx->teedev->desc->ops->invoke_func(ctx, arg, param);

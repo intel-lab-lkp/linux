@@ -51,10 +51,11 @@ enum tee_dma_heap_id {
  * @cdev:	embedded cdev
  * @num_users:	number of active users of this device
  * @c_no_users:	completion used when unregistering the device
- * @mutex:	mutex protecting @num_users and @idr
+ * @mutex:	mutex protecting @num_users, @idr, @shutdown
  * @idr:	register of user space shared memory objects allocated or
  *		registered on this device
  * @pool:	shared memory pool
+ * @shutdown:	signal that shutdown is in progress
  */
 struct tee_device {
 	char name[TEE_MAX_DEV_NAME_LEN];
@@ -67,10 +68,11 @@ struct tee_device {
 
 	size_t num_users;
 	struct completion c_no_users;
-	struct mutex mutex;	/* protects num_users and idr */
+	struct mutex mutex;	/* protects num_users, idr, shutdown */
 
 	struct idr idr;
 	struct tee_shm_pool *pool;
+	bool shutdown;
 };
 
 /**
@@ -214,6 +216,18 @@ int tee_device_register(struct tee_device *teedev);
  * @teedev is NULL.
  */
 void tee_device_unregister(struct tee_device *teedev);
+
+/**
+ * tee_device_set_shutdown() - mark a TEE device as shutting down
+ * @teedev:	the TEE device to mark
+ *
+ * Sets the @shutdown flag of @teedev to signal a shutdown is in progress and
+ * block the opening of new TEE contexts and future TEE API/tee_ioctl calls;
+ * existing cleanup paths intentionally remain allowed.
+ *
+ * Context: This function may sleep.
+ */
+void tee_device_set_shutdown(struct tee_device *teedev);
 
 int tee_device_register_dma_heap(struct tee_device *teedev,
 				 enum tee_dma_heap_id id,
