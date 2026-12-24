@@ -2276,6 +2276,11 @@ out:
 	return ret;
 }
 
+static bool ext4_fc_del_range_is_valid(ext4_lblk_t start, u32 len)
+{
+	return len && (u64)start + len <= EXT_MAX_BLOCKS;
+}
+
 /* Replay DEL_RANGE tag */
 static int
 ext4_fc_replay_del_range(struct super_block *sb, u8 *val)
@@ -2289,6 +2294,8 @@ ext4_fc_replay_del_range(struct super_block *sb, u8 *val)
 	memcpy(&lrange, val, sizeof(lrange));
 	cur = le32_to_cpu(lrange.fc_lblk);
 	remaining = le32_to_cpu(lrange.fc_len);
+	if (!ext4_fc_del_range_is_valid(cur, remaining))
+		return -EFSCORRUPTED;
 
 	trace_ext4_fc_replay(sb, EXT4_FC_TAG_DEL_RANGE,
 		le32_to_cpu(lrange.fc_ino), cur, remaining);
@@ -2548,6 +2555,25 @@ static int ext4_fc_replay_scan(journal_t *journal,
 			ret = JBD2_FC_REPLAY_CONTINUE;
 			fallthrough;
 		case EXT4_FC_TAG_DEL_RANGE:
+			if (tl.fc_tag == EXT4_FC_TAG_DEL_RANGE) {
+				struct ext4_fc_del_range lrange;
+				ext4_lblk_t start;
+				u32 len;
+
+				memcpy(&lrange, val, sizeof(lrange));
+				start = le32_to_cpu(lrange.fc_lblk);
+				len = le32_to_cpu(lrange.fc_len);
+				if (!ext4_fc_del_range_is_valid(start, len)) {
+					ext4_debug("Scan phase, invalid DEL_RANGE, blk %lld\n",
+						   bh->b_blocknr);
+					ret = JBD2_FC_REPLAY_STOP;
+					break;
+				}
+			}
+			state->fc_cur_tag++;
+			state->fc_crc = ext4_chksum(state->fc_crc, cur,
+						    EXT4_FC_TAG_BASE_LEN + tl.fc_len);
+			break;
 		case EXT4_FC_TAG_LINK:
 		case EXT4_FC_TAG_UNLINK:
 		case EXT4_FC_TAG_CREAT:

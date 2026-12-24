@@ -2688,6 +2688,84 @@ static void test_fc_replay_ranges_and_end_to_end(struct kunit *test)
 	KUNIT_EXPECT_FALSE(test, (sbi->s_mount_state & EXT4_FC_REPLAY) != 0);
 }
 
+static void test_fc_replay_empty_del_range(struct kunit *test)
+{
+	struct fc_test_ctx *ctx = test->priv;
+	struct super_block *sb = ctx->sb;
+	struct ext4_sb_info *sbi = ctx->sbi;
+	struct inode *file = get_mock_inode(ctx, TEST_FILE1_INO);
+	struct ext4_extent ex = {};
+	struct ext4_ext_path *path;
+	struct ext4_fc_head head = {
+		.fc_tid = cpu_to_le32(10),
+	};
+	struct ext4_fc_add_range add = {
+		.fc_ino = cpu_to_le32(TEST_FILE1_INO),
+	};
+	struct ext4_fc_del_range del = {
+		.fc_ino = cpu_to_le32(TEST_FILE1_INO),
+		.fc_lblk = cpu_to_le32(0),
+		.fc_len = cpu_to_le32(0),
+	};
+	struct ext4_map_blocks map = {
+		.m_lblk = 0,
+		.m_len = 4,
+	};
+	struct ext4_extent *add_ex = (struct ext4_extent *)add.fc_ex;
+	u32 crc = 0;
+
+	ctx->es.s_blocks_count_lo = cpu_to_le32(1024);
+	i_size_write(file, 4 * TEST_BLK_SIZE);
+	ext4_ext_tree_init(NULL, file);
+	ex.ee_block = cpu_to_le32(0);
+	ex.ee_len = cpu_to_le16(4);
+	ext4_ext_store_pblock(&ex, 250);
+	path = ext4_find_extent(file, 0, NULL, 0);
+	KUNIT_ASSERT_FALSE(test, IS_ERR(path));
+	down_write(&EXT4_I(file)->i_data_sem);
+	path = ext4_ext_insert_extent(NULL, file, path, &ex, 0);
+	up_write(&EXT4_I(file)->i_data_sem);
+	KUNIT_ASSERT_FALSE(test, IS_ERR(path));
+	ext4_free_ext_path(path);
+	KUNIT_ASSERT_EQ(test, ext4_ext_check_inode(file), 0);
+
+	memset(ctx->fc_buf_data[0], 0, TEST_BLK_SIZE);
+	sbi->s_fc_bytes = 0;
+	ctx->journal.j_fc_off = 0;
+	KUNIT_ASSERT_TRUE(test,
+			  ext4_fc_add_tlv_test(sb, EXT4_FC_TAG_HEAD,
+					       sizeof(head), (u8 *)&head, &crc));
+	add_ex->ee_block = cpu_to_le32(EXT_MAX_BLOCKS - 1);
+	add_ex->ee_len = cpu_to_le16(1);
+	ext4_ext_store_pblock(add_ex, 250);
+	KUNIT_ASSERT_TRUE(test,
+			  ext4_fc_add_tlv_test(sb, EXT4_FC_TAG_ADD_RANGE,
+					       sizeof(add), (u8 *)&add, &crc));
+	KUNIT_ASSERT_TRUE(test,
+			  ext4_fc_add_tlv_test(sb, EXT4_FC_TAG_DEL_RANGE,
+					       sizeof(del), (u8 *)&del, &crc));
+	KUNIT_ASSERT_EQ(test, ext4_fc_write_tail_test(sb, crc), 0);
+
+	memset(&sbi->s_fc_replay_state, 0,
+	       sizeof(sbi->s_fc_replay_state));
+	KUNIT_ASSERT_EQ(test,
+			ext4_fc_replay_test(&ctx->journal, &ctx->fc_bhs[0],
+					    PASS_SCAN, 0, 10),
+			JBD2_FC_REPLAY_STOP);
+	KUNIT_EXPECT_EQ(test, sbi->s_fc_replay_state.fc_cur_tag, 2);
+	KUNIT_EXPECT_EQ(test, sbi->s_fc_replay_state.fc_replay_num_tags, 0);
+	KUNIT_EXPECT_EQ(test,
+			ext4_fc_replay_test(&ctx->journal, &ctx->fc_bhs[0],
+					    PASS_REPLAY, 0, 10),
+			0);
+
+	KUNIT_EXPECT_EQ(test, ext4_ext_map_blocks(NULL, file, &map, 0), 4);
+	KUNIT_EXPECT_TRUE(test, map.m_flags & EXT4_MAP_MAPPED);
+	KUNIT_EXPECT_EQ(test, map.m_pblk, (ext4_fsblk_t)250);
+
+	ext4_fc_replay_cleanup(sb);
+}
+
 static struct kunit_case fast_commit_test_cases[] = {
 	KUNIT_CASE(test_fc_init_and_eligibility),
 	KUNIT_CASE(test_fc_mark_ineligible),
@@ -2700,6 +2778,7 @@ static struct kunit_case fast_commit_test_cases[] = {
 	KUNIT_CASE(test_fc_replay_regions_and_scan),
 	KUNIT_CASE(test_fc_replay_inode_and_dentries),
 	KUNIT_CASE(test_fc_replay_ranges_and_end_to_end),
+	KUNIT_CASE(test_fc_replay_empty_del_range),
 	{}
 };
 
