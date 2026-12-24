@@ -41,6 +41,9 @@
 #include "../pci.h"
 #include "acpiphp.h"
 
+/* ACPI 6.6, Table 6.2, PCI _ADR Function Number */
+#define ACPIPHP_ADR_ALL_FUNCTIONS 0xffff
+
 static LIST_HEAD(bridge_list);
 static DEFINE_MUTEX(bridge_mutex);
 
@@ -329,8 +332,14 @@ static acpi_status acpiphp_add_context(acpi_handle handle, u32 lvl, void *data,
 	newfunc->slot = slot;
 	list_add_tail(&newfunc->sibling, &slot->funcs);
 
-	if (pci_bus_read_dev_vendor_id(pbus, PCI_DEVFN(device, function),
-				       &val, 60*1000))
+	/*
+	 * PCI_DEVFN() would turn a wildcard into function 7.  Let PCI
+	 * enumeration identify the functions in this slot instead.
+	 */
+	if (function == ACPIPHP_ADR_ALL_FUNCTIONS)
+		slot->flags |= SLOT_ENABLED_PENDING;
+	else if (pci_bus_read_dev_vendor_id(pbus, PCI_DEVFN(device, function),
+					    &val, 60 * 1000))
 		slot->flags |= SLOT_ENABLED;
 
 	return AE_OK;
@@ -471,6 +480,39 @@ static void acpiphp_native_scan_bridge(struct pci_dev *bridge)
 	}
 }
 
+/*
+ * A wildcard may cover a slot with only a nonzero function.  For power
+ * status, use the devices added by PCI enumeration.  For presence, a
+ * device may have gone away since enumeration, so check that it responds.
+ */
+static bool acpiphp_slot_has_device(struct acpiphp_slot *slot, bool check_presence)
+{
+	struct pci_dev *dev;
+
+	guard(rwsem_read)(&pci_bus_sem);
+	list_for_each_entry(dev, &slot->bus->devices, bus_list) {
+		if (PCI_SLOT(dev->devfn) != slot->device)
+			continue;
+
+		if (check_presence) {
+			if (pci_device_is_present(dev))
+				return true;
+		} else if (pci_dev_is_added(dev) && !pci_dev_is_disconnected(dev)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool acpiphp_slot_enabled(struct acpiphp_slot *slot)
+{
+	u32 flags = READ_ONCE(slot->flags);
+
+	return (flags & SLOT_ENABLED) ||
+	       ((flags & SLOT_ENABLED_PENDING) &&
+		acpiphp_slot_has_device(slot, false));
+}
+
 /**
  * enable_slot - enable, configure a slot
  * @slot: slot to be enabled
@@ -484,6 +526,7 @@ static void enable_slot(struct acpiphp_slot *slot, bool bridge)
 	struct pci_dev *dev;
 	struct pci_bus *bus = slot->bus;
 	struct acpiphp_func *func;
+	u32 enabled = SLOT_ENABLED;
 
 	if (bridge && bus->self && hotplug_is_native(bus->self)) {
 		/*
@@ -532,18 +575,25 @@ static void enable_slot(struct acpiphp_slot *slot, bool bridge)
 
 	pci_bus_add_devices(bus);
 
-	slot->flags |= SLOT_ENABLED;
 	list_for_each_entry(func, &slot->funcs, sibling) {
-		dev = pci_get_slot(bus, PCI_DEVFN(slot->device,
-						  func->function));
-		if (!dev) {
-			/* Do not set SLOT_ENABLED flag if some funcs
-			   are not added. */
-			slot->flags &= ~SLOT_ENABLED;
-			continue;
+		if (func->function == ACPIPHP_ADR_ALL_FUNCTIONS) {
+			if (acpiphp_slot_has_device(slot, false))
+				continue;
+		} else {
+			dev = pci_get_slot(bus, PCI_DEVFN(slot->device,
+							  func->function));
+			if (dev) {
+				pci_dev_put(dev);
+				continue;
+			}
 		}
-		pci_dev_put(dev);
+
+		/* Leave the slot disabled if any described function is missing. */
+		enabled = 0;
+		break;
 	}
+	slot->flags = (slot->flags & ~(SLOT_ENABLED | SLOT_ENABLED_PENDING)) |
+		      enabled;
 }
 
 /**
@@ -569,7 +619,7 @@ static void disable_slot(struct acpiphp_slot *slot)
 	list_for_each_entry(func, &slot->funcs, sibling)
 		acpi_bus_trim(func_to_acpi_device(func));
 
-	slot->flags &= ~SLOT_ENABLED;
+	slot->flags &= ~(SLOT_ENABLED | SLOT_ENABLED_PENDING);
 }
 
 static bool slot_no_hotplug(struct acpiphp_slot *slot)
@@ -610,6 +660,10 @@ static unsigned int get_slot_status(struct acpiphp_slot *slot)
 						       "_STA", NULL, &sta);
 			if (ACPI_SUCCESS(status) && sta)
 				break;
+		} else if (func->function == ACPIPHP_ADR_ALL_FUNCTIONS) {
+			/* Unscanned slots use the function 0 fallback below. */
+			if (acpiphp_slot_has_device(slot, true))
+				return ACPI_STA_ALL;
 		} else {
 			if (pci_bus_read_dev_vendor_id(slot->bus,
 					PCI_DEVFN(slot->device, func->function),
@@ -990,7 +1044,7 @@ int acpiphp_enable_slot(struct acpiphp_slot *slot)
 	}
 
 	/* configure all functions */
-	if (!(slot->flags & SLOT_ENABLED))
+	if (!acpiphp_slot_enabled(slot))
 		enable_slot(slot, false);
 
 	pci_unlock_rescan_remove();
@@ -1046,7 +1100,7 @@ int acpiphp_disable_slot(struct acpiphp_slot *slot)
  */
 u8 acpiphp_get_power_status(struct acpiphp_slot *slot)
 {
-	return (slot->flags & SLOT_ENABLED);
+	return acpiphp_slot_enabled(slot);
 }
 
 /*

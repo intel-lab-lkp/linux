@@ -101,7 +101,7 @@ struct acpiphp_func {
 
 	struct list_head sibling;
 
-	u8		function;	/* pci function# */
+	u16		function;	/* low 16 bits of _ADR */
 	u32		flags;		/* see below */
 };
 
@@ -161,6 +161,7 @@ struct acpiphp_attention_info {
 
 #define SLOT_ENABLED		(0x00000001)
 #define SLOT_IS_GOING_AWAY	(0x00000002)
+#define SLOT_ENABLED_PENDING	(0x00000004)
 
 /* function flags */
 
