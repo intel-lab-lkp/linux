@@ -5317,6 +5317,22 @@ static void put_pmu_ctx(struct perf_event_pmu_context *epc)
 	call_rcu(&epc->rcu_head, free_epc_rcu);
 }
 
+/*
+ * Move @event over to @new. The old context may only be dropped once it can no
+ * longer be reached through event->pmu_ctx: inherit_event() looks at the
+ * original parent event without holding that event's ctx::mutex.
+ */
+static void replace_pmu_ctx(struct perf_event *event,
+			    struct perf_event_pmu_context *new)
+{
+	struct perf_event_pmu_context *old = event->pmu_ctx;
+
+	get_pmu_ctx(new);
+	/* Pairs with the READ_ONCE() in inherit_event(). */
+	smp_store_release(&event->pmu_ctx, new);
+	put_pmu_ctx(old);
+}
+
 static void perf_event_free_filter(struct perf_event *event);
 
 static void free_event_rcu(struct rcu_head *head)
@@ -14348,12 +14364,9 @@ SYSCALL_DEFINE5(perf_event_open,
 
 	if (move_group) {
 		perf_remove_from_context(group_leader, 0);
-		put_pmu_ctx(group_leader->pmu_ctx);
 
-		for_each_sibling_event(sibling, group_leader) {
+		for_each_sibling_event(sibling, group_leader)
 			perf_remove_from_context(sibling, 0);
-			put_pmu_ctx(sibling->pmu_ctx);
-		}
 
 		/*
 		 * Install the group siblings before the group leader.
@@ -14366,8 +14379,7 @@ SYSCALL_DEFINE5(perf_event_open,
 		 * reachable through the group lists.
 		 */
 		for_each_sibling_event(sibling, group_leader) {
-			sibling->pmu_ctx = pmu_ctx;
-			get_pmu_ctx(pmu_ctx);
+			replace_pmu_ctx(sibling, pmu_ctx);
 			perf_event__state_init(sibling);
 			perf_install_in_context(ctx, sibling, sibling->cpu);
 		}
@@ -14377,8 +14389,7 @@ SYSCALL_DEFINE5(perf_event_open,
 		 * event. What we want here is event in the initial
 		 * startup state, ready to be add into new context.
 		 */
-		group_leader->pmu_ctx = pmu_ctx;
-		get_pmu_ctx(pmu_ctx);
+		replace_pmu_ctx(group_leader, pmu_ctx);
 		perf_event__state_init(group_leader);
 		perf_install_in_context(ctx, group_leader, group_leader->cpu);
 	}
@@ -14959,6 +14970,7 @@ inherit_event(struct perf_event *parent_event,
 	struct perf_event_pmu_context *pmu_ctx;
 	struct perf_event *child_event;
 	unsigned long flags;
+	struct pmu *pmu;
 
 	/*
 	 * Instead of creating recursive hierarchies of events,
@@ -14988,7 +15000,14 @@ inherit_event(struct perf_event *parent_event,
 	get_ctx(child_ctx);
 	child_event->ctx = child_ctx;
 
-	pmu_ctx = find_get_pmu_context(parent_event->pmu_ctx->pmu, child_ctx, child_event);
+	/*
+	 * The original parent can live in another task's context, which can be
+	 * going through move_group; see replace_pmu_ctx().
+	 */
+	scoped_guard(rcu)
+		pmu = READ_ONCE(parent_event->pmu_ctx)->pmu;
+
+	pmu_ctx = find_get_pmu_context(pmu, child_ctx, child_event);
 	if (IS_ERR(pmu_ctx)) {
 		free_event(child_event);
 		return ERR_CAST(pmu_ctx);
