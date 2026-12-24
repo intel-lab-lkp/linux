@@ -82,6 +82,10 @@ The supported features are:
   have a corresponding L3 cache. 'mbm_local_bytes' is not exposed as MPAM
   cannot distinguish local traffic from global traffic.
 
+  If the MBWU monitors support the read/write bandwidth filter (HAS_RWBW),
+  the 'event_filter' file for 'mbm_total_bytes' allows selecting whether
+  read bandwidth, write bandwidth, or both are counted.
+
   All these restrictions based on L3 cache are due to resctrl, currently, only
   supporting monitoring at the L3 scope. It is expected that going forward more
   MBWU monitors can be exposed to the user after support for more monitoring

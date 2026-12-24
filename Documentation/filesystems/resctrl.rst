@@ -430,7 +430,7 @@ with the following files:
 	is configured with. The file is accessible only when "mbm_event" counter
 	assignment mode is enabled.
 
-	List of memory transaction types supported:
+	List of memory transaction types supported on x86:
 
 	==========================  ========================================================
 	Name			    Description
@@ -443,6 +443,20 @@ with the following files:
 	remote_reads                Reads to memory in the non-local NUMA domain
 	local_reads                 Reads to memory in the local NUMA domain
 	==========================  ========================================================
+
+	On Arm MPAM systems that support the read/write bandwidth filter the
+	supported transaction types are:
+
+	==========================  ========================================================
+	Name			    Description
+	==========================  ========================================================
+	reads                       Reads only
+	writes                      Writes only
+	==========================  ========================================================
+
+	Selecting both "reads" and "writes" counts all bandwidth. On such
+	systems the default is to count both, and an empty configuration is
+	rejected.
 
 	For example::
 
