@@ -6605,9 +6605,6 @@ unsigned long btrfs_full_stripe_len(struct btrfs_fs_info *fs_info,
 	struct btrfs_chunk_map *map;
 	unsigned long len = fs_info->sectorsize;
 
-	if (!btrfs_fs_incompat(fs_info, RAID56))
-		return len;
-
 	map = btrfs_get_chunk_map(fs_info, logical, len);
 
 	if (!WARN_ON(IS_ERR(map))) {
