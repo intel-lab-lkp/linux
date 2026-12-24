@@ -1020,6 +1020,9 @@ cifs_get_file_info(struct file *filp)
 		if (data.symlink_target) {
 			data.reparse_point = true;
 			data.reparse.tag = IO_REPARSE_TAG_SYMLINK;
+		} else {
+			/* Unknown tag, 0 would mean SMB1 symlink */
+			data.reparse.tag = IO_REPARSE_TAG_INTERNAL;
 		}
 		path = build_path_from_dentry(dentry, page);
 		if (IS_ERR(path)) {
@@ -1052,6 +1055,7 @@ cifs_get_file_info(struct file *filp)
 	 * revalidation.
 	 */
 	fattr.cf_uniqueid = CIFS_I(inode)->uniqueid;
+	fattr.cf_cifstag = CIFS_I(inode)->reparse_tag;
 	fattr.cf_flags |= CIFS_FATTR_NEED_REVAL;
 	/* if filetype is different, return error */
 	rc = cifs_fattr_to_inode(inode, &fattr, false);
