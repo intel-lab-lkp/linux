@@ -18,6 +18,7 @@
 #include <linux/of.h>
 #include <linux/of_device.h>
 #include <linux/regmap.h>
+#include <linux/unaligned.h>
 
 #define M24LR_WRITE_TIMEOUT	  25u
 #define M24LR_READ_TIMEOUT	  (M24LR_WRITE_TIMEOUT)
@@ -340,13 +341,13 @@ static ssize_t m24lr_read_reg_le(struct m24lr *m24lr, u64 *val,
 		*val = *(u8 *)&input;
 		break;
 	case 2:
-		*val = le16_to_cpu((__le16)input);
+		*val = get_unaligned_le16(&input);
 		break;
 	case 4:
-		*val = le32_to_cpu((__le32)input);
+		*val = get_unaligned_le32(&input);
 		break;
 	case 8:
-		*val = le64_to_cpu((__le64)input);
+		*val = get_unaligned_le64(&input);
 		break;
 	default:
 		return -EINVAL;
