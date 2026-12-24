@@ -1592,9 +1592,13 @@ static int xgene_phy_hw_init(struct phy *phy)
 	/* Setup clock properly after PHY configuration */
 	if (!IS_ERR(ctx->clk)) {
 		/* HW requires an toggle of the clock */
-		clk_prepare_enable(ctx->clk);
+		rc = clk_prepare_enable(ctx->clk);
+		if (rc)
+			return rc;
 		clk_disable_unprepare(ctx->clk);
-		clk_prepare_enable(ctx->clk);
+		rc = clk_prepare_enable(ctx->clk);
+		if (rc)
+			return rc;
 	}
 
 	/* Compute average value */
@@ -1605,8 +1609,19 @@ static int xgene_phy_hw_init(struct phy *phy)
 	return 0;
 }
 
+static int xgene_phy_hw_exit(struct phy *phy)
+{
+	struct xgene_phy_ctx *ctx = phy_get_drvdata(phy);
+
+	if (!IS_ERR(ctx->clk))
+		clk_disable_unprepare(ctx->clk);
+
+	return 0;
+}
+
 static const struct phy_ops xgene_phy_ops = {
 	.init		= xgene_phy_hw_init,
+	.exit		= xgene_phy_hw_exit,
 	.owner		= THIS_MODULE,
 };
 
@@ -1667,7 +1682,7 @@ static int xgene_phy_probe(struct platform_device *pdev)
 		return PTR_ERR(ctx->sds_base);
 
 	/* Retrieve optional clock */
-	ctx->clk = clk_get(&pdev->dev, NULL);
+	ctx->clk = devm_clk_get(&pdev->dev, NULL);
 
 	/* Load override parameters */
 	xgene_phy_get_param(pdev, "apm,tx-eye-tuning",
