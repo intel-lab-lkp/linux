@@ -128,8 +128,8 @@ static void rtw8822c_dac_backup_reg(struct rtw_dev *rtwdev,
 		for (i = 0; i < DACK_RF_8822C; i++) {
 			reg = rf_addr[i];
 			val = rtw_read_rf(rtwdev, path, reg, RFREG_MASK);
-			backup_rf[path * i + i].reg = reg;
-			backup_rf[path * i + i].val = val;
+			backup_rf[path * DACK_RF_8822C + i].reg = reg;
+			backup_rf[path * DACK_RF_8822C + i].val = val;
 		}
 	}
 }
@@ -146,8 +146,8 @@ static void rtw8822c_dac_restore_reg(struct rtw_dev *rtwdev,
 
 	for (path = 0; path < DACK_PATH_8822C; path++) {
 		for (i = 0; i < DACK_RF_8822C; i++) {
-			val = backup_rf[path * i + i].val;
-			reg = backup_rf[path * i + i].reg;
+			val = backup_rf[path * DACK_RF_8822C + i].val;
+			reg = backup_rf[path * DACK_RF_8822C + i].reg;
 			rtw_write_rf(rtwdev, path, reg, RFREG_MASK, val);
 		}
 	}
