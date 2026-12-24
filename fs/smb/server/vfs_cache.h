@@ -140,6 +140,11 @@ struct ksmbd_file {
 	char				app_instance_id[16];
 
 	struct stream			stream;
+	/*
+	 * CurrentByteOffset of a handle that is not a stream. It is kept
+	 * apart from filp->f_pos, which vfs_llseek() moves.
+	 */
+	atomic64_t			pos;
 	struct list_head		node;
 	struct list_head		blocked_works;
 	struct list_head		lock_list;

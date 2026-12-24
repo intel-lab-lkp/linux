@@ -396,7 +396,7 @@ int ksmbd_vfs_read(struct ksmbd_work *work, struct ksmbd_file *fp, size_t count,
 		return nbytes;
 	}
 
-	filp->f_pos = *pos;
+	atomic64_set(&fp->pos, *pos);
 	ksmbd_counter_add(KSMBD_COUNTER_READ_BYTES, (s64)nbytes);
 	return nbytes;
 }
@@ -592,7 +592,7 @@ int ksmbd_vfs_write(struct ksmbd_work *work, struct ksmbd_file *fp,
 		goto out;
 	}
 
-	filp->f_pos = *pos;
+	atomic64_set(&fp->pos, *pos);
 	*written = err;
 	err = 0;
 	if (sync) {
