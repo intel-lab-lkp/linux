@@ -106,8 +106,11 @@ int kvm_arch_init_vm(struct kvm *kvm, unsigned long type)
 void kvm_arch_destroy_vm(struct kvm *kvm)
 {
 	kvm_destroy_vcpus(kvm);
-	free_page((unsigned long)kvm->arch.pgd);
-	kvm->arch.pgd = NULL;
+	if (kvm->arch.pgd) {
+		free_page((unsigned long)kvm->arch.pgd);
+		kvm->arch.pgd = NULL;
+	}
+
 	kvfree(kvm->arch.phyid_map);
 	kvm->arch.phyid_map = NULL;
 }

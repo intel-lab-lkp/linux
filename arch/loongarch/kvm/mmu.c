@@ -491,17 +491,25 @@ void kvm_arch_commit_memory_region(struct kvm *kvm,
 
 void kvm_arch_flush_shadow_all(struct kvm *kvm)
 {
+	kvm_pte_t *pgd;
 	kvm_ptw_ctx ctx;
 	struct list_head *pos, *temp;
 
-	ctx.ops = kvm_flush_pte;
-	ctx.flag = _KVM_FLUSH_PGTABLE;
-	kvm_ptw_prepare(kvm, &ctx);
-	INIT_LIST_HEAD(&ctx.list);
-
 	spin_lock(&kvm->mmu_lock);
-	kvm_ptw_top(kvm->arch.pgd, 0, kvm->arch.gpa_size, &ctx);
+	pgd = kvm->arch.pgd;
+	if (pgd)
+		kvm->arch.pgd = NULL;
 	spin_unlock(&kvm->mmu_lock);
+
+	if (pgd) {
+		ctx.ops = kvm_flush_pte;
+		ctx.flag = _KVM_FLUSH_PGTABLE;
+		kvm_ptw_prepare(kvm, &ctx);
+		INIT_LIST_HEAD(&ctx.list);
+		kvm_ptw_top(pgd, 0, kvm->arch.gpa_size, &ctx);
+
+		free_page((unsigned long)pgd);
+	}
 
 	/*
 	 * free pte table page after mmu_lock
