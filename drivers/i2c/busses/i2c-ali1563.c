@@ -167,8 +167,11 @@ static int ali1563_block_start(struct i2c_adapter *a)
 	if (timeout && !(data & HST_STS_BAD))
 		return 0;
 
-	if (timeout == 0)
+	if (timeout == 0) {
+		/* Issue 'kill' to host controller, as ali1563_transaction() */
+		outb_p(HST_CNTL2_KILL, SMB_HST_CNTL2);
 		status = -ETIMEDOUT;
+	}
 
 	if (data & HST_STS_DEVERR)
 		status = -ENXIO;
