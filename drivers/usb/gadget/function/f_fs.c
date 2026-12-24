@@ -2315,15 +2315,32 @@ static struct ffs_data *ffs_data_new(const char *dev_name)
 static void ffs_data_clear(struct ffs_data *ffs)
 {
 	struct ffs_epfile *epfiles;
+	const void *raw_descs_data, *raw_strings;
+	struct usb_gadget_strings **stringtabs;
 	unsigned long flags;
 
 	ffs_closed(ffs);
 
 	BUG_ON(ffs->gadget);
 
+	/*
+	 * Detach every resource under eps_lock and free the local copies only
+	 * after dropping it. ffs_data_clear() can run concurrently from the
+	 * reset work and from filesystem teardown, so a resource that is freed
+	 * without being detached first can be freed a second time by the other
+	 * caller.
+	 */
 	spin_lock_irqsave(&ffs->eps_lock, flags);
 	epfiles = ffs->epfiles;
 	ffs->epfiles = NULL;
+	raw_descs_data = ffs->raw_descs_data;
+	ffs->raw_descs_data = NULL;
+	/* raw_descs points inside raw_descs_data: drop it with its owner */
+	ffs->raw_descs = NULL;
+	raw_strings = ffs->raw_strings;
+	ffs->raw_strings = NULL;
+	stringtabs = ffs->stringtabs;
+	ffs->stringtabs = NULL;
 	spin_unlock_irqrestore(&ffs->eps_lock, flags);
 
 	/*
@@ -2341,9 +2358,9 @@ static void ffs_data_clear(struct ffs_data *ffs)
 		ffs->ffs_eventfd = NULL;
 	}
 
-	kfree(ffs->raw_descs_data);
-	kfree(ffs->raw_strings);
-	kfree(ffs->stringtabs);
+	kfree(raw_descs_data);
+	kfree(raw_strings);
+	kfree(stringtabs);
 }
 
 static void ffs_data_reset(struct ffs_data *ffs)
