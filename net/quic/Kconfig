@@ -35,3 +35,7 @@ menuconfig IP_QUIC
 	  kernel's dynamic debugging framework.
 
 	  If in doubt, say N.
+
+config INET_QUIC_DIAG
+	depends on INET_DIAG && IP_QUIC
+	def_tristate INET_DIAG

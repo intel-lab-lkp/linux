@@ -36,6 +36,7 @@ u32 quic_sock_hash_size(void)
 {
 	return quic_hashinfo.chash.size;
 }
+EXPORT_SYMBOL_GPL(quic_sock_hash_size);
 
 u32 quic_sock_hash(struct net *net, union quic_addr *s, union quic_addr *d)
 {
@@ -51,16 +52,19 @@ u32 quic_sock_hash(struct net *net, union quic_addr *s, union quic_addr *d)
 
 	return hash & (quic_sock_hash_size() - 1);
 }
+EXPORT_SYMBOL_GPL(quic_sock_hash);
 
 struct quic_shash_head *quic_sock_head(u32 hash)
 {
 	return &quic_hashinfo.chash.hash[hash];
 }
+EXPORT_SYMBOL_GPL(quic_sock_head);
 
 u32 quic_listen_sock_hash_size(void)
 {
 	return quic_hashinfo.lhash.size;
 }
+EXPORT_SYMBOL_GPL(quic_listen_sock_hash_size);
 
 u32 quic_listen_sock_hash(struct net *net, u16 port)
 {
@@ -68,11 +72,13 @@ u32 quic_listen_sock_hash(struct net *net, u16 port)
 
 	return hash & (quic_listen_sock_hash_size() - 1);
 }
+EXPORT_SYMBOL_GPL(quic_listen_sock_hash);
 
 struct quic_shash_head *quic_listen_sock_head(u32 hash)
 {
 	return &quic_hashinfo.lhash.hash[hash];
 }
+EXPORT_SYMBOL_GPL(quic_listen_sock_head);
 
 struct quic_shash_head *quic_source_conn_id_head(struct net *net, u8 *scid,
 						 u32 len)
