@@ -833,26 +833,36 @@ static void nfs_write_sync_pgio_error(struct list_head *head, int error)
 	}
 }
 
-static void nfs_direct_write_reschedule_io(struct nfs_pgio_header *hdr)
+/*
+ * Move the requests on @head to the commit list and set
+ * NFS_ODIRECT_RESCHED_WRITES, so that nfs_direct_write_reschedule()
+ * sends them again.
+ */
+static void nfs_direct_write_reschedule_reqs(struct nfs_direct_req *dreq,
+					     struct list_head *head)
 {
-	struct nfs_direct_req *dreq = hdr->dreq;
 	struct nfs_page *req;
 	struct nfs_commit_info cinfo;
-
-	trace_nfs_direct_write_reschedule_io(dreq);
 
 	nfs_init_cinfo_from_dreq(&cinfo, dreq);
 	spin_lock(&dreq->lock);
 	if (dreq->error == 0)
 		dreq->flags = NFS_ODIRECT_RESCHED_WRITES;
-	set_bit(NFS_IOHDR_REDO, &hdr->flags);
 	spin_unlock(&dreq->lock);
-	while (!list_empty(&hdr->pages)) {
-		req = nfs_list_entry(hdr->pages.next);
+	while (!list_empty(head)) {
+		req = nfs_list_entry(head->next);
 		nfs_list_remove_request(req);
 		nfs_unlock_request(req);
 		nfs_mark_request_commit(req, NULL, &cinfo, 0);
 	}
+}
+
+static void nfs_direct_write_reschedule_io(struct nfs_pgio_header *hdr)
+{
+	trace_nfs_direct_write_reschedule_io(hdr->dreq);
+
+	set_bit(NFS_IOHDR_REDO, &hdr->flags);
+	nfs_direct_write_reschedule_reqs(hdr->dreq, &hdr->pages);
 }
 
 static const struct nfs_pgio_completion_ops nfs_direct_write_completion_ops = {
