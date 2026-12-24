@@ -78,6 +78,7 @@
 #include <net/netns/generic.h>
 #include <net/sock.h>
 #include <net/gro.h>
+#include <net/gso.h>
 
 #include <linux/uaccess.h>
 
@@ -373,8 +374,13 @@ static int pppoe_rcv(struct sk_buff *skb, struct net_device *dev,
 	if (ppp_skb_is_compressed_proto(skb))
 		goto drop;
 
-	if (!skb_is_gso(skb) && pskb_trim_rcsum(skb, len))
+	if (skb_is_gso(skb)) {
+		if (skb_unclone(skb, GFP_ATOMIC))
+			goto drop;
+		skb_shinfo(skb)->gso_type &= ~SKB_GSO_PPPOE;
+	} else if (pskb_trim_rcsum(skb, len)) {
 		goto drop;
+	}
 
 	ph = pppoe_hdr(skb);
 	pn = pppoe_pernet(dev_net(dev));
@@ -818,6 +824,7 @@ static int pppoe_xmit(struct ppp_channel *chan, struct sk_buff *skb)
 	struct pppox_sock *po = pppox_sk(sk);
 	struct net_device *dev = po->pppoe_dev;
 	struct pppoe_hdr *ph;
+	unsigned int headroom;
 	int data_len = skb->len;
 
 	/* The higher-level PPP code (ppp_unregister_channel()) ensures the PPP
@@ -834,11 +841,15 @@ static int pppoe_xmit(struct ppp_channel *chan, struct sk_buff *skb)
 	if (!dev)
 		goto abort;
 
-	/* Copy the data if there is no space for the header or if it's
-	 * read-only.
-	 */
-	if (skb_cow_head(skb, LL_RESERVED_SPACE(dev) + sizeof(*ph)))
+	headroom = LL_RESERVED_SPACE(dev) + sizeof(*ph);
+	if (skb_is_gso(skb)) {
+		/* Even payload-only clones share gso_type. */
+		if (skb_cow(skb, headroom))
+			goto abort;
+		skb_shinfo(skb)->gso_type |= SKB_GSO_PPPOE;
+	} else if (skb_cow_head(skb, headroom)) {
 		goto abort;
+	}
 
 	__skb_push(skb, sizeof(*ph));
 	skb_reset_network_header(skb);
@@ -1152,6 +1163,7 @@ static int pppoe_gro_complete(struct sk_buff *skb, int nhoff)
 	__be16 type = pppoe_hdr_proto(phdr);
 	struct packet_offload *ptype;
 	unsigned int len;
+	int err;
 
 	ptype = gro_find_complete_by_type(type);
 	if (!ptype)
@@ -1161,9 +1173,14 @@ static int pppoe_gro_complete(struct sk_buff *skb, int nhoff)
 	len = min(len, 0xFFFFU);
 	phdr->length = cpu_to_be16(len);
 
-	return INDIRECT_CALL_INET(ptype->callbacks.gro_complete,
-				  ipv6_gro_complete, inet_gro_complete,
-				  skb, nhoff + PPPOE_SES_HLEN);
+	/* Inner GRO callbacks can overwrite gso_type. */
+	err = INDIRECT_CALL_INET(ptype->callbacks.gro_complete,
+				 ipv6_gro_complete, inet_gro_complete,
+				 skb, nhoff + PPPOE_SES_HLEN);
+	if (!err)
+		skb_shinfo(skb)->gso_type |= SKB_GSO_PPPOE;
+
+	return err;
 }
 
 static struct sk_buff *pppoe_gso_segment(struct sk_buff *skb,
@@ -1189,15 +1206,30 @@ static struct sk_buff *pppoe_gso_segment(struct sk_buff *skb,
 
 	orig_type = skb->protocol;
 	__skb_pull(skb, PPPOE_SES_HLEN);
-	features &= ~NETIF_F_GSO_SOFTWARE;
+
+	/* Injected packets without SKB_GSO_PPPOE were checked for inner
+	 * offloads only. Force full segmentation even for device limits.
+	 */
+	if (unlikely(!(skb_shinfo(skb)->gso_type & SKB_GSO_PPPOE))) {
+		features &= ~NETIF_F_GSO_MASK;
+		SKB_GSO_CB(skb)->max_segs = 0;
+	}
+
 	segs = ptype->callbacks.gso_segment(skb, features);
-	if (IS_ERR_OR_NULL(segs))
+	if (IS_ERR_OR_NULL(segs)) {
+		skb->network_header = skb->mac_header + nhoff;
 		goto out;
+	}
 
 	skb = segs;
 	do {
 		phdr = (struct pppoe_hdr *)(skb_mac_header(skb) + nhoff);
-		len = skb->len - (nhoff + sizeof(*phdr));
+		/* Hardware replicates this header for each full-sized segment. */
+		if (skb_shinfo(skb)->gso_type & SKB_GSO_PARTIAL)
+			len = skb->head + SKB_GSO_CB(skb)->data_offset -
+			      (u8 *)(phdr + 1) + skb_shinfo(skb)->gso_size;
+		else
+			len = skb->len - (nhoff + sizeof(*phdr));
 		phdr->length = cpu_to_be16(len);
 		skb->network_header = (u8 *)phdr - skb->head;
 		skb->protocol = orig_type;

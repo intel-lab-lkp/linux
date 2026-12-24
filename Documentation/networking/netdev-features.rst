@@ -150,6 +150,17 @@ gso_size. On segmentation, it segments the payload on gso_size boundaries and
 replicates the network and UDP headers (fixing up the last one if less than
 gso_size).
 
+ * Transmit PPPoE segmentation offload
+
+NETIF_F_GSO_PPPOE allows a device to segment PPPoE session packets marked
+with SKB_GSO_PPPOE. The device must also support segmentation of the
+encapsulated protocol. The IP header follows the PPPoE session header
+and the two-byte PPP protocol field.
+
+Devices that copy the PPPoE header unchanged must include NETIF_F_GSO_PPPOE
+in gso_partial_features. The stack sets the PPPoE payload length for a
+full-sized segment and splits off any shorter final segment.
+
  * Transmit DMA from high memory
 
 On platforms where this is relevant, NETIF_F_HIGHDMA signals that

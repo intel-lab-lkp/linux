@@ -451,6 +451,8 @@ static void nf_flow_encap_pop(struct nf_flowtable_ctx *ctx,
 			skb->protocol = __nf_flow_pppoe_proto(skb);
 			skb_pull_rcsum(skb, PPPOE_SES_HLEN);
 			skb_reset_network_header(skb);
+			if (skb_is_gso(skb))
+				skb_shinfo(skb)->gso_type &= ~SKB_GSO_PPPOE;
 			break;
 		}
 	}

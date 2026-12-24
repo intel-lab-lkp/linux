@@ -125,6 +125,7 @@
 #include <linux/err.h>
 #include <linux/ctype.h>
 #include <linux/if_arp.h>
+#include <linux/if_pppox.h>
 #include <linux/if_vlan.h>
 #include <linux/ip.h>
 #include <net/ip.h>
@@ -3962,11 +3963,14 @@ static netdev_features_t gso_features_check(const struct sk_buff *skb,
 	 * segmentation-offloads.rst).
 	 */
 	if (skb_shinfo(skb)->gso_type & SKB_GSO_TCPV4) {
+		int nhoff = skb_network_offset(skb);
 		const struct iphdr *iph;
 		struct iphdr _iph;
-		int nhoff = skb->encapsulation ?
-			    skb_inner_network_offset(skb) :
-			    skb_network_offset(skb);
+
+		if (skb->encapsulation)
+			nhoff = skb_inner_network_offset(skb);
+		else if (skb_shinfo(skb)->gso_type & SKB_GSO_PPPOE)
+			nhoff += PPPOE_SES_HLEN;
 
 		iph = skb_header_pointer(skb, nhoff, sizeof(_iph), &_iph);
 
