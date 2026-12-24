@@ -23,16 +23,13 @@
 struct fw_mgmt {
 	struct device		*parent;
 	struct gb_connection	*connection;
-	struct kref		kref;
-	struct list_head	node;
 
 	/* Common id-map for interface and backend firmware requests */
 	struct ida		id_map;
 	struct mutex		mutex;
 	struct completion	completion;
 	struct cdev		cdev;
-	struct device		*class_device;
-	dev_t			dev_num;
+	struct device		dev;
 	unsigned int		timeout_jiffies;
 	bool			disabled; /* connection getting disabled */
 
@@ -61,47 +58,13 @@ static const struct class fw_mgmt_class = {
 
 static dev_t fw_mgmt_dev_num;
 static DEFINE_IDA(fw_mgmt_minors_map);
-static LIST_HEAD(fw_mgmt_list);
-static DEFINE_MUTEX(list_mutex);
 
-static void fw_mgmt_kref_release(struct kref *kref)
+static void fw_mgmt_dev_release(struct device *dev)
 {
-	struct fw_mgmt *fw_mgmt = container_of(kref, struct fw_mgmt, kref);
+	struct fw_mgmt *fw_mgmt = container_of(dev, struct fw_mgmt, dev);
 
 	ida_destroy(&fw_mgmt->id_map);
 	kfree(fw_mgmt);
-}
-
-/*
- * All users of fw_mgmt take a reference (from within list_mutex lock), before
- * they get a pointer to play with. And the structure will be freed only after
- * the last user has put the reference to it.
- */
-static void put_fw_mgmt(struct fw_mgmt *fw_mgmt)
-{
-	kref_put(&fw_mgmt->kref, fw_mgmt_kref_release);
-}
-
-/* Caller must call put_fw_mgmt() after using struct fw_mgmt */
-static struct fw_mgmt *get_fw_mgmt(struct cdev *cdev)
-{
-	struct fw_mgmt *fw_mgmt;
-
-	mutex_lock(&list_mutex);
-
-	list_for_each_entry(fw_mgmt, &fw_mgmt_list, node) {
-		if (&fw_mgmt->cdev == cdev) {
-			kref_get(&fw_mgmt->kref);
-			goto unlock;
-		}
-	}
-
-	fw_mgmt = NULL;
-
-unlock:
-	mutex_unlock(&list_mutex);
-
-	return fw_mgmt;
 }
 
 static int fw_mgmt_interface_fw_version_operation(struct fw_mgmt *fw_mgmt,
@@ -370,22 +333,8 @@ static int fw_mgmt_backend_fw_updated_operation(struct gb_operation *op)
 
 static int fw_mgmt_open(struct inode *inode, struct file *file)
 {
-	struct fw_mgmt *fw_mgmt = get_fw_mgmt(inode->i_cdev);
+	file->private_data = container_of(inode->i_cdev, struct fw_mgmt, cdev);
 
-	/* fw_mgmt structure can't get freed until file descriptor is closed */
-	if (fw_mgmt) {
-		file->private_data = fw_mgmt;
-		return 0;
-	}
-
-	return -ENODEV;
-}
-
-static int fw_mgmt_release(struct inode *inode, struct file *file)
-{
-	struct fw_mgmt *fw_mgmt = file->private_data;
-
-	put_fw_mgmt(fw_mgmt);
 	return 0;
 }
 
@@ -549,7 +498,6 @@ static long fw_mgmt_ioctl_unlocked(struct file *file, unsigned int cmd,
 static const struct file_operations fw_mgmt_fops = {
 	.owner		= THIS_MODULE,
 	.open		= fw_mgmt_open,
-	.release	= fw_mgmt_release,
 	.unlocked_ioctl	= fw_mgmt_ioctl_unlocked,
 };
 
@@ -589,15 +537,15 @@ int gb_fw_mgmt_connection_init(struct gb_connection *connection)
 	init_completion(&fw_mgmt->completion);
 	ida_init(&fw_mgmt->id_map);
 	mutex_init(&fw_mgmt->mutex);
-	kref_init(&fw_mgmt->kref);
 
-	mutex_lock(&list_mutex);
-	list_add(&fw_mgmt->node, &fw_mgmt_list);
-	mutex_unlock(&list_mutex);
+	device_initialize(&fw_mgmt->dev);
+	fw_mgmt->dev.parent = fw_mgmt->parent;
+	fw_mgmt->dev.class = &fw_mgmt_class;
+	fw_mgmt->dev.release = fw_mgmt_dev_release;
 
 	ret = gb_connection_enable(connection);
 	if (ret)
-		goto err_list_del;
+		goto err_put_device;
 
 	minor = ida_alloc_max(&fw_mgmt_minors_map, NUM_MINORS - 1, GFP_KERNEL);
 	if (minor < 0) {
@@ -606,36 +554,24 @@ int gb_fw_mgmt_connection_init(struct gb_connection *connection)
 	}
 
 	/* Add a char device to allow userspace to interact with fw-mgmt */
-	fw_mgmt->dev_num = MKDEV(MAJOR(fw_mgmt_dev_num), minor);
-	cdev_init(&fw_mgmt->cdev, &fw_mgmt_fops);
-
-	ret = cdev_add(&fw_mgmt->cdev, fw_mgmt->dev_num, 1);
+	fw_mgmt->dev.devt = MKDEV(MAJOR(fw_mgmt_dev_num), minor);
+	ret = dev_set_name(&fw_mgmt->dev, "gb-fw-mgmt-%d", minor);
 	if (ret)
 		goto err_remove_ida;
 
-	/* Add a soft link to the previously added char-dev within the bundle */
-	fw_mgmt->class_device = device_create(&fw_mgmt_class, fw_mgmt->parent,
-					      fw_mgmt->dev_num, NULL,
-					      "gb-fw-mgmt-%d", minor);
-	if (IS_ERR(fw_mgmt->class_device)) {
-		ret = PTR_ERR(fw_mgmt->class_device);
-		goto err_del_cdev;
-	}
+	cdev_init(&fw_mgmt->cdev, &fw_mgmt_fops);
+	ret = cdev_device_add(&fw_mgmt->cdev, &fw_mgmt->dev);
+	if (ret)
+		goto err_remove_ida;
 
 	return 0;
 
-err_del_cdev:
-	cdev_del(&fw_mgmt->cdev);
 err_remove_ida:
 	ida_free(&fw_mgmt_minors_map, minor);
 err_connection_disable:
 	gb_connection_disable(connection);
-err_list_del:
-	mutex_lock(&list_mutex);
-	list_del(&fw_mgmt->node);
-	mutex_unlock(&list_mutex);
-
-	put_fw_mgmt(fw_mgmt);
+err_put_device:
+	put_device(&fw_mgmt->dev);
 
 	return ret;
 }
@@ -649,9 +585,8 @@ void gb_fw_mgmt_connection_exit(struct gb_connection *connection)
 
 	fw_mgmt = gb_connection_get_data(connection);
 
-	device_destroy(&fw_mgmt_class, fw_mgmt->dev_num);
-	cdev_del(&fw_mgmt->cdev);
-	ida_free(&fw_mgmt_minors_map, MINOR(fw_mgmt->dev_num));
+	cdev_device_del(&fw_mgmt->cdev, &fw_mgmt->dev);
+	ida_free(&fw_mgmt_minors_map, MINOR(fw_mgmt->dev.devt));
 
 	/*
 	 * Disallow any new ioctl operations on the char device and wait for
@@ -664,17 +599,7 @@ void gb_fw_mgmt_connection_exit(struct gb_connection *connection)
 	/* All pending greybus operations should have finished by now */
 	gb_connection_disable(fw_mgmt->connection);
 
-	/* Disallow new users to get access to the fw_mgmt structure */
-	mutex_lock(&list_mutex);
-	list_del(&fw_mgmt->node);
-	mutex_unlock(&list_mutex);
-
-	/*
-	 * All current users of fw_mgmt would have taken a reference to it by
-	 * now, we can drop our reference and wait the last user will get
-	 * fw_mgmt freed.
-	 */
-	put_fw_mgmt(fw_mgmt);
+	put_device(&fw_mgmt->dev);
 }
 
 int fw_mgmt_init(void)
