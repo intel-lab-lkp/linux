@@ -564,6 +564,10 @@ static void __process_mem_region(struct mem_vector *entry,
 
 	/* Give up if slot area array is full. */
 	while (slot_area_index < MAX_SLOT_AREA) {
+		/* ALIGN() can wrap an out-of-range start to zero. */
+		if (region.start >= region_end)
+			return;
+
 		/* Potentially raise address to meet alignment needs. */
 		region.start = ALIGN(region.start, CONFIG_PHYSICAL_ALIGN);
 
