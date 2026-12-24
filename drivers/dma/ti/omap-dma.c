@@ -610,10 +610,21 @@ static void omap_dma_start_desc(struct omap_chan *c)
 static void omap_dma_callback(int ch, u16 status, void *data)
 {
 	struct omap_chan *c = data;
+	struct omap_dmadev *od = to_omap_dma_dev(c->vc.chan.device);
 	struct omap_desc *d;
 	unsigned long flags;
 
 	spin_lock_irqsave(&c->vc.lock, flags);
+
+	/* Erratum i378: disable the channel after a transaction error. */
+	if (unlikely(status & OMAP2_DMA_TRANS_ERR_IRQ) &&
+	    (od->plat->errata & DMA_ERRATA_i378)) {
+		u32 ccr = omap_dma_chan_read(c, CCR);
+
+		omap_dma_chan_write(c, CCR, ccr & ~CCR_ENABLE);
+		c->running = false;
+	}
+
 	d = c->desc;
 	if (d) {
 		if (c->cyclic) {
