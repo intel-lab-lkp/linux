@@ -1041,47 +1041,61 @@ static int smc_write_space(struct smc_connection *conn)
 	int buffer_len = conn->peer_rmbe_size;
 	union smc_host_cursor prod;
 	union smc_host_cursor cons;
-	int space;
+	s64 used;
 
 	smc_curs_copy(&prod, &conn->local_tx_ctrl.prod, conn);
 	smc_curs_copy(&cons, &conn->local_rx_ctrl.cons, conn);
-	/* determine rx_buf space */
-	space = buffer_len - smc_curs_diff(buffer_len, &cons, &prod);
-	return space;
+	/* determine rx_buf space; the signed distance handles the
+	 * 0xffff -> 0x0000 wrap rollover
+	 */
+	used = smc_curs_signed_diff(buffer_len, &cons, &prod);
+	if (used < 0)
+		used = 0;
+	else if (used > buffer_len)
+		used = buffer_len;
+	return (int)(buffer_len - used);
 }
 
 static int smc_switch_cursor(struct smc_sock *smc, struct smc_cdc_tx_pend *pend,
 			     struct smc_wr_buf *wr_buf)
 {
 	struct smc_connection *conn = &smc->conn;
-	union smc_host_cursor cons, fin;
+	union smc_host_cursor cons, fin, prep, prod, sent;
+	s64 diff;
 	int rc = 0;
-	int diff;
 
-	smc_curs_copy(&conn->tx_curs_sent, &conn->tx_curs_fin, conn);
+	smc_curs_copy(&sent, &conn->tx_curs_fin, conn);
 	smc_curs_copy(&fin, &conn->local_tx_ctrl_fin, conn);
-	/* set prod cursor to old state, enforce tx_rdma_writes() */
-	smc_curs_copy(&conn->local_tx_ctrl.prod, &fin, conn);
+	smc_curs_copy(&prod, &fin, conn);
 	smc_curs_copy(&cons, &conn->local_rx_ctrl.cons, conn);
+	smc_curs_copy(&prep, &conn->tx_curs_prep, conn);
 
-	if (smc_curs_comp(conn->peer_rmbe_size, &cons, &fin) < 0) {
-		/* cons cursor advanced more than fin, and prod was set
-		 * fin above, so now prod is smaller than cons. Fix that.
-		 */
-		diff = smc_curs_diff(conn->peer_rmbe_size, &fin, &cons);
-		smc_curs_add(conn->sndbuf_desc->len,
-			     &conn->tx_curs_sent, diff);
-		smc_curs_add(conn->sndbuf_desc->len,
-			     &conn->tx_curs_fin, diff);
-
-		smp_mb__before_atomic();
-		atomic_add(diff, &conn->sndbuf_space);
-		smp_mb__after_atomic();
-
-		smc_curs_add(conn->peer_rmbe_size,
-			     &conn->local_tx_ctrl.prod, diff);
-		smc_curs_add(conn->peer_rmbe_size,
-			     &conn->local_tx_ctrl_fin, diff);
+	/* cons comes off the wire. Catch up no further than tx_curs_prep,
+	 * which a conforming peer has not read past and no failover
+	 * rewinds. The signed distance handles the wrap rollover.
+	 */
+	diff = smc_curs_signed_diff(conn->peer_rmbe_size, &fin, &cons);
+	if (diff > 0) {
+		diff = min(diff,
+			   smc_curs_signed_diff(conn->sndbuf_desc->len,
+						&sent, &prep));
+		if (diff > 0) {
+			smc_curs_advance(conn->sndbuf_desc->len, &sent, (u32)diff);
+			smc_curs_advance(conn->peer_rmbe_size, &prod, (u32)diff);
+			smc_curs_copy(&conn->tx_curs_sent, &sent, conn);
+			smc_curs_copy(&conn->tx_curs_fin, &sent, conn);
+			smc_curs_copy(&conn->local_tx_ctrl.prod, &prod, conn);
+			smc_curs_copy(&conn->local_tx_ctrl_fin, &prod, conn);
+			smp_mb__before_atomic();
+			smc_atomic_add_bounded(&conn->sndbuf_space, (int)diff,
+					       conn->sndbuf_desc->len);
+			smp_mb__after_atomic();
+		}
+	}
+	if (diff <= 0) {
+		/* set prod cursor to old state, enforce tx_rdma_writes() */
+		smc_curs_copy(&conn->tx_curs_sent, &sent, conn);
+		smc_curs_copy(&conn->local_tx_ctrl.prod, &prod, conn);
 	}
 	/* recalculate, value is used by tx_rdma_writes() */
 	atomic_set(&smc->conn.peer_rmbe_space, smc_write_space(conn));

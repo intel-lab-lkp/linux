@@ -36,13 +36,24 @@ static void smc_cdc_tx_handler(struct smc_wr_tx_pend_priv *pnd_snd,
 	sndbuf_desc = conn->sndbuf_desc;
 	smc = container_of(conn, struct smc_sock, conn);
 	bh_lock_sock(&smc->sk);
-	if (!wc_status && sndbuf_desc) {
+	spin_lock_bh(&conn->send_lock);
+	if (!wc_status && sndbuf_desc &&
+	    smc_curs_valid_advance(sndbuf_desc->len, &conn->tx_curs_fin,
+				   &cdcpend->cursor) &&
+	    smc_curs_valid_advance(sndbuf_desc->len, &cdcpend->cursor,
+				   &conn->tx_curs_sent) &&
+	    smc_curs_valid_advance(conn->peer_rmbe_size,
+				   &conn->local_tx_ctrl_fin,
+				   &cdcpend->p_cursor) &&
+	    smc_curs_valid_advance(conn->peer_rmbe_size, &cdcpend->p_cursor,
+				   &conn->local_tx_ctrl.prod)) {
 		diff = smc_curs_diff(sndbuf_desc->len,
 				     &cdcpend->conn->tx_curs_fin,
 				     &cdcpend->cursor);
 		/* sndbuf_space is decreased in smc_sendmsg */
 		smp_mb__before_atomic();
-		atomic_add(diff, &cdcpend->conn->sndbuf_space);
+		smc_atomic_add_bounded(&cdcpend->conn->sndbuf_space, diff,
+				       sndbuf_desc->len);
 		/* guarantee 0 <= sndbuf_space <= sndbuf_desc->len */
 		smp_mb__after_atomic();
 		smc_curs_copy(&conn->tx_curs_fin, &cdcpend->cursor, conn);
@@ -50,6 +61,7 @@ static void smc_cdc_tx_handler(struct smc_wr_tx_pend_priv *pnd_snd,
 			      conn);
 		conn->tx_cdc_seq_fin = cdcpend->ctrl_seq;
 	}
+	spin_unlock_bh(&conn->send_lock);
 
 	if (atomic_dec_and_test(&conn->cdc_pend_tx_wr)) {
 		/* If user owns the sock_lock, mark the connection need sending.
@@ -438,7 +450,7 @@ static void smc_cdc_msg_recv_action(struct smc_sock *smc,
 						smc_curs_valid_advance(conn->peer_rmbe_size,
 								       &local_fin, &prod_now);
 					if (can_catch_up) {
-							cons_diff = smc_curs_diff(conn->peer_rmbe_size,
+						cons_diff = smc_curs_diff(conn->peer_rmbe_size,
 									 &prod_now,
 									 &rx_ctrl.cons);
 						catch_up = min(cons_diff,
