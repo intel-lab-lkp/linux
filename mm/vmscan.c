@@ -4586,6 +4586,40 @@ static void lru_gen_age_node(struct pglist_data *pgdat, struct scan_control *sc)
  ******************************************************************************/
 
 /*
+ * Record the PMD entry in the Bloom filter of the memcg owning @mm, since only
+ * page table walkers of @mm's memcg will walk @mm and query that filter.
+ */
+static void update_mm_bloom_filter(struct mm_struct *mm,
+				   struct pglist_data *pgdat, pmd_t *pmd)
+{
+	struct mem_cgroup *memcg = NULL;
+	struct lru_gen_mm_state *mm_state;
+	struct lruvec *lruvec;
+
+	if (!IS_ENABLED(CONFIG_LRU_GEN_WALKS_MMU))
+		return;
+
+	rcu_read_lock();
+#ifdef CONFIG_MEMCG
+	if (!mem_cgroup_disabled()) {
+		memcg = mem_cgroup_from_task(rcu_dereference(mm->owner));
+		/*
+		 * mm_update_next_owner() clears mm->owner when the mm is
+		 * exiting, skip updating to avoid polluting root_mem_cgroup.
+		 */
+		if (unlikely(!memcg)) {
+			rcu_read_unlock();
+			return;
+		}
+	}
+#endif
+	lruvec = mem_cgroup_lruvec(memcg, pgdat);
+	mm_state = get_mm_state(lruvec);
+	update_bloom_filter(mm_state, READ_ONCE(lruvec->lrugen.max_seq), pmd);
+	rcu_read_unlock();
+}
+
+/*
  * This function exploits spatial locality when shrink_folio_list() walks the
  * rmap. It scans the adjacent PTEs of a young PTE and promotes hot pages. If
  * the scan was done cacheline efficiently, it adds the PMD entry pointing to
@@ -4608,7 +4642,6 @@ bool lru_gen_look_around(struct page_vma_mapped_walk *pvmw, unsigned int nr)
 	struct mem_cgroup *memcg;
 	struct pglist_data *pgdat = folio_pgdat(folio);
 	struct lruvec *lruvec;
-	struct lru_gen_mm_state *mm_state;
 
 	lockdep_assert_held(pvmw->ptl);
 	VM_WARN_ON_ONCE_FOLIO(folio_test_lru(folio), folio);
@@ -4645,7 +4678,6 @@ bool lru_gen_look_around(struct page_vma_mapped_walk *pvmw, unsigned int nr)
 
 	memcg = get_mem_cgroup_from_folio(folio);
 	lruvec = mem_cgroup_lruvec(memcg, pgdat);
-	mm_state = get_mm_state(lruvec);
 
 	lazy_mmu_mode_enable();
 
@@ -4693,9 +4725,8 @@ bool lru_gen_look_around(struct page_vma_mapped_walk *pvmw, unsigned int nr)
 	lazy_mmu_mode_disable();
 
 	/* feedback from rmap walkers to page table walkers */
-	if (mm_state && suitable_to_scan(i, young))
-		update_bloom_filter(mm_state, READ_ONCE(lruvec->lrugen.max_seq),
-				    pvmw->pmd);
+	if (suitable_to_scan(i, young))
+		update_mm_bloom_filter(vma->vm_mm, pgdat, pvmw->pmd);
 
 	mem_cgroup_put(memcg);
 
