@@ -49,6 +49,7 @@ static int igc_ptp_adjfine_i225(struct ptp_clock_info *ptp, long scaled_ppm)
 	struct igc_adapter *igc = container_of(ptp, struct igc_adapter,
 					       ptp_caps);
 	struct igc_hw *hw = &igc->hw;
+	unsigned long flags;
 	int neg_adj = 0;
 	u64 rate;
 	u32 inca;
@@ -65,7 +66,10 @@ static int igc_ptp_adjfine_i225(struct ptp_clock_info *ptp, long scaled_ppm)
 	if (neg_adj)
 		inca |= ISGN;
 
+	spin_lock_irqsave(&igc->tmreg_lock, flags);
+	igc->ptp_timinca = inca;
 	wr32(IGC_TIMINCA, inca);
+	spin_unlock_irqrestore(&igc->tmreg_lock, flags);
 
 	return 0;
 }
@@ -1329,6 +1333,8 @@ void igc_ptp_reset(struct igc_adapter *adapter)
 
 	switch (adapter->hw.mac.type) {
 	case igc_i225:
+		wr32(IGC_TIMINCA, adapter->ptp_timinca);
+
 		timadj = rd32(IGC_TIMADJ);
 		timadj |= IGC_TIMADJ_ADJUST_METH;
 		wr32(IGC_TIMADJ, timadj);
