@@ -338,7 +338,12 @@ void *memremap_pages(struct dev_pagemap *pgmap, int nid)
 		error = pagemap_range(pgmap, &params, i, nid);
 		if (error)
 			break;
-		pgmap->nr_range++;
+		/*
+		 * Publish the initialized range after its struct pages so
+		 * dax_break_layout_final_fsdev() can acquire nr_range and
+		 * safely inspect them.
+		 */
+		smp_store_release(&pgmap->nr_range, pgmap->nr_range + 1);
 	}
 
 	if (i < nr_range) {

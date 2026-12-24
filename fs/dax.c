@@ -12,6 +12,7 @@
 #include <linux/dax.h>
 #include <linux/fs.h>
 #include <linux/highmem.h>
+#include <linux/hash.h>
 #include <linux/memcontrol.h>
 #include <linux/mm.h>
 #include <linux/mutex.h>
@@ -21,6 +22,7 @@
 #include <linux/vmstat.h>
 #include <linux/sizes.h>
 #include <linux/mmu_notifier.h>
+#include <linux/memremap.h>
 #include <linux/iomap.h>
 #include <linux/rmap.h>
 #include <linux/pgalloc.h>
@@ -377,16 +379,26 @@ static void dax_folio_make_shared(struct folio *folio)
 	folio->share = 1;
 }
 
-/**
- * dax_folio_reset_order - Reset a compound DAX folio to order-0 pages
- * @folio: The folio to reset
- *
- * Splits a compound folio back into individual order-0 pages,
- * clearing compound state and restoring pgmap pointers.
- *
- * Returns: the original folio order (0 if already order-0)
- */
-int dax_folio_reset_order(struct folio *folio)
+#define DAX_FOLIO_LOCK_BITS	10
+#define DAX_FOLIO_LOCKS		(1UL << DAX_FOLIO_LOCK_BITS)
+static spinlock_t dax_folio_state_locks[DAX_FOLIO_LOCKS];
+
+static int __init init_dax_folio_locks(void)
+{
+	int i;
+
+	for (i = 0; i < DAX_FOLIO_LOCKS; i++)
+		spin_lock_init(&dax_folio_state_locks[i]);
+	return 0;
+}
+fs_initcall(init_dax_folio_locks);
+
+static spinlock_t *dax_folio_lock_for_pfn(unsigned long pfn)
+{
+	return &dax_folio_state_locks[hash_long(pfn, DAX_FOLIO_LOCK_BITS)];
+}
+
+static int __dax_folio_reset_order(struct folio *folio)
 {
 	struct dev_pagemap *pgmap = page_pgmap(&folio->page);
 	int order = folio_order(folio);
@@ -428,9 +440,31 @@ int dax_folio_reset_order(struct folio *folio)
 
 	return order;
 }
+
+/**
+ * dax_folio_reset_order - Reset a compound DAX folio to order-0 pages
+ * @folio: The folio to reset
+ *
+ * Splits a compound folio back into individual order-0 pages,
+ * clearing compound state and restoring pgmap pointers.
+ *
+ * Returns: the original folio order (0 if already order-0)
+ */
+int dax_folio_reset_order(struct folio *folio)
+{
+	unsigned long flags;
+	spinlock_t *lock;
+	int order;
+
+	lock = dax_folio_lock_for_pfn(folio_pfn(folio));
+	spin_lock_irqsave(lock, flags);
+	order = __dax_folio_reset_order(folio);
+	spin_unlock_irqrestore(lock, flags);
+	return order;
+}
 EXPORT_SYMBOL_GPL(dax_folio_reset_order);
 
-static inline unsigned long dax_folio_put(struct folio *folio)
+static unsigned long __dax_folio_put(struct folio *folio)
 {
 	unsigned long ref;
 	int order, i;
@@ -443,7 +477,7 @@ static inline unsigned long dax_folio_put(struct folio *folio)
 	if (ref)
 		return ref;
 
-	order = dax_folio_reset_order(folio);
+	order = __dax_folio_reset_order(folio);
 
 	/* Debug check: verify refcounts are zero for all sub-folios */
 	for (i = 0; i < (1UL << order); i++) {
@@ -452,6 +486,18 @@ static inline unsigned long dax_folio_put(struct folio *folio)
 		WARN_ON_ONCE(folio_ref_count((struct folio *)page));
 	}
 
+	return ref;
+}
+
+static inline unsigned long dax_folio_put(struct folio *folio)
+{
+	unsigned long flags, ref;
+	spinlock_t *lock;
+
+	lock = dax_folio_lock_for_pfn(folio_pfn(folio));
+	spin_lock_irqsave(lock, flags);
+	ref = __dax_folio_put(folio);
+	spin_unlock_irqrestore(lock, flags);
 	return ref;
 }
 
@@ -477,14 +523,17 @@ static void dax_associate_entry(void *entry, struct address_space *mapping,
 				struct vm_area_struct *vma,
 				unsigned long address, bool shared)
 {
-	unsigned long size = dax_entry_size(entry), index;
+	unsigned long size = dax_entry_size(entry), index, flags;
 	struct folio *folio;
+	spinlock_t *lock;
 
 	if (dax_is_zero_entry(entry) || dax_is_empty_entry(entry))
 		return;
 
 	folio = dax_to_folio(entry);
 	index = linear_page_index(vma, address & ~(size - 1));
+	lock = dax_folio_lock_for_pfn(dax_to_pfn(entry));
+	spin_lock_irqsave(lock, flags);
 	if (shared && (folio->mapping || dax_folio_is_shared(folio))) {
 		if (folio->mapping)
 			dax_folio_make_shared(folio);
@@ -499,6 +548,7 @@ static void dax_associate_entry(void *entry, struct address_space *mapping,
 		folio->mapping = mapping;
 		folio->index = index;
 	}
+	spin_unlock_irqrestore(lock, flags);
 }
 
 static void dax_disassociate_entry(void *entry, struct address_space *mapping,
@@ -953,12 +1003,6 @@ static int wait_page_idle(struct page *page,
 				TASK_INTERRUPTIBLE, 0, 0, cb(inode));
 }
 
-static void wait_page_idle_uninterruptible(struct page *page,
-					struct inode *inode)
-{
-	___wait_var_event(page, dax_page_is_idle(page),
-			TASK_UNINTERRUPTIBLE, 0, 0, schedule());
-}
 
 /*
  * Unmaps the inode and waits for any DMA to complete prior to deleting the
@@ -995,6 +1039,14 @@ int dax_break_layout(struct inode *inode, loff_t start, loff_t end,
 }
 EXPORT_SYMBOL_GPL(dax_break_layout);
 
+static void wait_page_idle_uninterruptible(struct page *page,
+					struct inode *inode)
+{
+	___wait_var_event(page, dax_page_is_idle(page),
+			TASK_UNINTERRUPTIBLE, 0, 0, schedule());
+}
+
+
 void dax_break_layout_final(struct inode *inode)
 {
 	struct page *page;
@@ -1015,6 +1067,215 @@ void dax_break_layout_final(struct inode *inode)
 		dax_delete_mapping_range(inode->i_mapping, 0, LLONG_MAX);
 }
 EXPORT_SYMBOL_GPL(dax_break_layout_final);
+
+#define DAX_PGMAP_CACHE_SIZE	4
+
+static bool dax_pgmap_contains_pfn(struct dev_pagemap *pgmap,
+				   unsigned long pfn)
+{
+	struct vmem_altmap *altmap = pgmap_altmap(pgmap);
+	int i, nr_range;
+
+	/*
+	 * Pairs with smp_store_release() in memremap_pages() so struct page
+	 * initialization is visible before the range is published.
+	 */
+	nr_range = smp_load_acquire(&pgmap->nr_range);
+
+	for (i = 0; i < nr_range; i++) {
+		unsigned long start = PHYS_PFN(pgmap->ranges[i].start);
+		unsigned long end = PHYS_PFN(pgmap->ranges[i].end);
+
+		if (pfn < start || pfn > end)
+			continue;
+		if (!i && altmap &&
+		    pfn < start + vmem_altmap_offset(altmap))
+			return false;
+		return true;
+	}
+	return false;
+}
+
+struct dax_pgmap_cache {
+	struct dev_pagemap *entries[DAX_PGMAP_CACHE_SIZE];
+};
+
+static void dax_pgmap_cache_release(struct dax_pgmap_cache *cache)
+{
+	int i;
+
+	for (i = 0; i < DAX_PGMAP_CACHE_SIZE; i++) {
+		if (cache->entries[i]) {
+			put_dev_pagemap(cache->entries[i]);
+			cache->entries[i] = NULL;
+		}
+	}
+}
+
+static struct dev_pagemap *dax_pgmap_cache_take(struct dax_pgmap_cache *cache,
+						struct dev_pagemap *pgmap)
+{
+	int i;
+
+	for (i = 0; i < DAX_PGMAP_CACHE_SIZE; i++) {
+		if (cache->entries[i] == pgmap) {
+			cache->entries[i] = NULL;
+			return pgmap;
+		}
+	}
+	return NULL;
+}
+
+static struct dev_pagemap *dax_pgmap_cache_get(struct dax_pgmap_cache *cache,
+					       unsigned long pfn)
+{
+	struct dev_pagemap *pgmap;
+	int i, slot;
+
+	for (i = 0; i < DAX_PGMAP_CACHE_SIZE; i++) {
+		pgmap = cache->entries[i];
+		if (pgmap && dax_pgmap_contains_pfn(pgmap, pfn))
+			return pgmap;
+	}
+
+	pgmap = get_dev_pagemap(pfn);
+	if (!pgmap)
+		return NULL;
+	if (READ_ONCE(pgmap->type) != MEMORY_DEVICE_FS_DAX ||
+	    !dax_pgmap_contains_pfn(pgmap, pfn)) {
+		put_dev_pagemap(pgmap);
+		return NULL;
+	}
+
+	for (i = 0; i < DAX_PGMAP_CACHE_SIZE; i++) {
+		if (!cache->entries[i]) {
+			cache->entries[i] = pgmap;
+			return pgmap;
+		}
+	}
+	slot = hash_long(pfn, 2) & (DAX_PGMAP_CACHE_SIZE - 1);
+	put_dev_pagemap(cache->entries[slot]);
+	cache->entries[slot] = pgmap;
+	return pgmap;
+}
+
+/*
+ * Remove all DAX entries from a FUSE extent-map inode, waiting for pinned
+ * pages to become idle.
+ *
+ * An fsdev DAX device may have been torn down before the inode is evicted,
+ * in which case its vmemmap is gone and the pages must not be dereferenced.
+ * Take a live dev_pagemap reference before looking at a folio: that keeps
+ * the vmemmap alive, and entries whose pagemap is dead, dying, still being
+ * initialized, or belongs to another owner after a rebind are removed
+ * without touching the page.
+ */
+void dax_break_layout_final_fsdev(struct inode *inode)
+{
+	struct address_space *mapping = inode->i_mapping;
+	pgoff_t index = 0;
+
+	if (!dax_mapping(mapping))
+		return;
+
+	unmap_mapping_pages(mapping, 0, 0, 0);
+
+	for (;;) {
+		XA_STATE(xas, &mapping->i_pages, index);
+		struct dax_pgmap_cache cache = {};
+		struct page *busy_page = NULL;
+		struct dev_pagemap *busy_pgmap = NULL;
+		pgoff_t busy_index = 0;
+		unsigned int scanned = 0;
+		void *entry;
+
+		xas_lock_irq(&xas);
+		xas_for_each(&xas, entry, ULONG_MAX) {
+			struct dev_pagemap *pgmap;
+			unsigned int order;
+			unsigned long pfn, flags;
+			spinlock_t *lock;
+
+			if (WARN_ON_ONCE(!xa_is_value(entry)))
+				continue;
+			if (dax_is_locked(entry))
+				dax_pgmap_cache_release(&cache);
+			entry = wait_entry_unlocked_exclusive(&xas, entry);
+			if (!entry)
+				continue;
+			order = dax_entry_order(entry);
+
+			if (!dax_is_zero_entry(entry) &&
+			    !dax_is_empty_entry(entry)) {
+				pfn = dax_to_pfn(entry);
+				pgmap = dax_pgmap_cache_get(&cache, pfn);
+				if (pgmap) {
+					struct folio *folio;
+
+					lock = dax_folio_lock_for_pfn(pfn);
+					spin_lock_irqsave(lock, flags);
+					folio = dax_to_folio(entry);
+					if (page_pgmap(&folio->page) == pgmap &&
+					    folio->mapping == mapping) {
+						if (folio_ref_count(folio) -
+						    folio_mapcount(folio)) {
+							busy_page = &folio->page;
+							busy_pgmap =
+							    dax_pgmap_cache_take(
+								    &cache, pgmap);
+							busy_index = xas.xa_index;
+						} else {
+							__dax_folio_put(folio);
+						}
+					}
+					spin_unlock_irqrestore(lock, flags);
+					if (busy_page) {
+						put_unlocked_entry(&xas, entry,
+								   WAKE_NEXT);
+						break;
+					}
+				}
+				/*
+				 * If the pagemap is gone or dying, not an
+				 * FS-DAX pagemap, has not finished
+				 * initializing its range, or does not own
+				 * this folio, drop the stale entry without
+				 * touching the page.  FUSE extent maps are
+				 * not shared, so a folio whose mapping is
+				 * not ours belongs to another owner.
+				 */
+			}
+
+			xas_store(&xas, NULL);
+			mapping->nrpages -= 1UL << order;
+			put_unlocked_entry(&xas, entry, WAKE_ALL);
+
+			if (++scanned % XA_CHECK_SCHED)
+				continue;
+			dax_pgmap_cache_release(&cache);
+			xas_pause(&xas);
+			xas_unlock_irq(&xas);
+			cond_resched();
+			xas_lock_irq(&xas);
+		}
+		dax_pgmap_cache_release(&cache);
+		xas_unlock_irq(&xas);
+
+		if (!busy_page)
+			break;
+
+		/*
+		 * Keep the pagemap reference while sleeping so memunmap_pages()
+		 * cannot free the vmemmap while a GUP or DMA pin still holds
+		 * the page.  Do not hold dax_srcu, so kill_dax() is not blocked
+		 * on the pin.  Releasing the page wakes the variable wait.
+		 */
+		wait_var_event(busy_page, dax_page_is_idle(busy_page));
+		put_dev_pagemap(busy_pgmap);
+		index = busy_index;
+	}
+}
+EXPORT_SYMBOL_GPL(dax_break_layout_final_fsdev);
 
 /*
  * Invalidate DAX entry if it is clean.
