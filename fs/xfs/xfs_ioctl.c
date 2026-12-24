@@ -563,6 +563,18 @@ xfs_ioctl_setattr_xflags(
 			return -EINVAL;
 
 		/*
+		 * Zoned direct I/O submits writes before recording the real
+		 * extent, and zoned buffered writeback drops the delalloc
+		 * extent before submitting the bio.  Refuse the realtime flag
+		 * change while either kind of zoned write is still in flight.
+		 */
+		if (xfs_is_zoned_inode(ip) &&
+		    (!inode_dio_finished(VFS_I(ip)) ||
+		     mapping_tagged(VFS_I(ip)->i_mapping,
+				    PAGECACHE_TAG_WRITEBACK)))
+			return -EINVAL;
+
+		/*
 		 * If S_DAX is enabled on this file, we can only switch the
 		 * device if both support fsdax, and the zoned code does not.
 		 * We can't update S_DAX because there might be other threads
