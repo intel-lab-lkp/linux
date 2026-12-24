@@ -338,6 +338,10 @@ The following keys are defined:
   * :c:macro:`RISCV_HWPROBE_MISALIGNED_VECTOR_UNKNOWN`: The performance of misaligned
     vector accesses is unknown.
 
+  * :c:macro:`RISCV_HWPROBE_MISALIGNED_VECTOR_EMULATED`: Misaligned vector
+    accesses from userspace trap and are emulated by the kernel. These accesses
+    are always extremely slow.
+
   * :c:macro:`RISCV_HWPROBE_MISALIGNED_VECTOR_SLOW`: 32-bit misaligned accesses using vector
     registers are slower than the equivalent quantity of byte accesses via vector registers.
     Misaligned accesses may be supported directly in hardware, or trapped and emulated by software.

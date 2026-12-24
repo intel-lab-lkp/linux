@@ -296,6 +296,11 @@ static u64 hwprobe_vec_misaligned(const struct cpumask *cpus)
 	if (perf == -1ULL)
 		return RISCV_HWPROBE_MISALIGNED_VECTOR_UNKNOWN;
 
+	/* The accesses trap, but the kernel emulates them for userspace. */
+	if (IS_ENABLED(CONFIG_RISCV_EMULATED_VECTOR_UNALIGNED_ACCESS) &&
+	    has_vector() && perf == RISCV_HWPROBE_MISALIGNED_VECTOR_UNSUPPORTED)
+		return RISCV_HWPROBE_MISALIGNED_VECTOR_EMULATED;
+
 	return perf;
 }
 #else

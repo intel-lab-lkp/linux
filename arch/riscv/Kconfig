@@ -1083,7 +1083,9 @@ config RISCV_EMULATED_VECTOR_UNALIGNED_ACCESS
 	  task. Only accesses from userspace are emulated; misaligned vector
 	  accesses made by the kernel itself are never fixed up.
 
-	  Emulation is extremely slow, userspace should not rely on it.
+	  Emulation is extremely slow. Userspace should not rely on it and
+	  can use the hwprobe vector misaligned performance key to detect it
+	  and avoid misaligned vector accesses.
 
 	  If you don't know what to do here, say N.
 
