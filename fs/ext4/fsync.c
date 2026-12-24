@@ -25,6 +25,7 @@
 
 #include <linux/time.h>
 #include <linux/fs.h>
+#include <linux/mount.h>
 #include <linux/sched.h>
 #include <linux/writeback.h>
 #include <linux/blkdev.h>
@@ -145,6 +146,40 @@ int ext4_sync_file(struct file *file, loff_t start, loff_t end, int datasync)
 	ret = file_write_and_wait_range(file, start, end);
 	if (ret)
 		goto out;
+	if (ext4_inode_buffered_iomap(inode) &&
+	    ext4_state_disksize_failed(inode)) {
+		if (!file->f_path.mnt ||
+		    !sb_start_write_trylock(inode->i_sb)) {
+			ret = -EIO;
+			goto out;
+		}
+		if (mnt_get_write_access(file->f_path.mnt)) {
+			sb_end_write(inode->i_sb);
+			ret = -EIO;
+			goto out;
+		}
+		if (ext4_emergency_state(inode->i_sb) ||
+		    sb_rdonly(inode->i_sb) || !inode_trylock(inode)) {
+			mnt_put_write_access(file->f_path.mnt);
+			sb_end_write(inode->i_sb);
+			ret = -EIO;
+			goto out;
+		}
+		inode_dio_wait(inode);
+		ret = ext4_iomap_recover_zeroed_eof(inode);
+		inode_unlock(inode);
+		mnt_put_write_access(file->f_path.mnt);
+		sb_end_write(inode->i_sb);
+		if (ret)
+			goto out;
+		ret = file_write_and_wait_range(file, start, end);
+		if (ret)
+			goto out;
+		if (ext4_state_disksize_failed(inode)) {
+			ret = -EIO;
+			goto out;
+		}
+	}
 
 	if (!EXT4_SB(inode->i_sb)->s_journal) {
 		ret = ext4_fsync_nojournal(file, start, end, datasync,
