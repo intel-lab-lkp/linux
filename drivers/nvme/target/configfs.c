@@ -2475,7 +2475,7 @@ static ssize_t nvmet_root_discovery_nqn_store(struct config_item *item,
 	size_t len;
 
 	len = strcspn(page, "\n");
-	if (!len || len > NVMF_NQN_FIELD_LEN - 1)
+	if (!len || len >= NVMF_NQN_SIZE)
 		return -EINVAL;
 
 	new_nqn = kstrndup(page, len, GFP_KERNEL);
@@ -2486,9 +2486,10 @@ static ssize_t nvmet_root_discovery_nqn_store(struct config_item *item,
 	list_for_each(entry, &nvmet_subsystems_group.cg_children) {
 		struct config_item *item =
 			container_of(entry, struct config_item, ci_entry);
+		struct nvmet_subsys *subsys = to_subsys(item);
 
-		if (!strncmp(config_item_name(item), page, len)) {
-			pr_err("duplicate NQN %s\n", config_item_name(item));
+		if (!strcmp(subsys->subsysnqn, new_nqn)) {
+			pr_err("duplicate NQN %s\n", subsys->subsysnqn);
 			up_write(&nvmet_config_sem);
 			kfree(new_nqn);
 			return -EINVAL;
