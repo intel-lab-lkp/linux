@@ -304,6 +304,8 @@ static void nfs_direct_read_completion(struct nfs_pgio_header *hdr)
 
 	spin_lock(&dreq->lock);
 	if (test_bit(NFS_IOHDR_REDO, &hdr->flags)) {
+		if (test_bit(NFS_IOHDR_ERROR, &hdr->flags))
+			nfs_direct_count_bytes(dreq, hdr);
 		spin_unlock(&dreq->lock);
 		goto out_put;
 	}
@@ -776,6 +778,8 @@ static void nfs_direct_write_completion(struct nfs_pgio_header *hdr)
 
 	spin_lock(&dreq->lock);
 	if (test_bit(NFS_IOHDR_REDO, &hdr->flags)) {
+		if (test_bit(NFS_IOHDR_ERROR, &hdr->flags))
+			nfs_direct_count_bytes(dreq, hdr);
 		spin_unlock(&dreq->lock);
 		goto out_put;
 	}
