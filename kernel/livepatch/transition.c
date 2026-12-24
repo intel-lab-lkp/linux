@@ -323,10 +323,21 @@ static bool klp_try_switch_task(struct task_struct *task)
 	 * functions.  If all goes well, switch the task to the target patch
 	 * state.
 	 */
-	if (task == current)
+	if (task == current) {
+		/*
+		 * When called from klp_try_complete_transition(), only
+		 * read_lock(&tasklist_lock) is held. On PREEMPT_RT, it is a
+		 * sleeping lock and does not disable preemption. Explicitly
+		 * disable preemption as required by klp_check_stack() to
+		 * prevent another task scheduled onto this CPU from calling
+		 * __klp_sched_try_switch() and corrupting klp_stack_entries[].
+		 */
+		preempt_disable();
 		ret = klp_check_and_switch_task(current, &old_name);
-	else
+		preempt_enable();
+	} else {
 		ret = task_call_func(task, klp_check_and_switch_task, &old_name);
+	}
 
 	switch (ret) {
 	case 0:		/* success */
