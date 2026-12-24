@@ -1040,8 +1040,12 @@ static int ppl_write_empty_header(struct ppl_log *log)
 
 	pplhdr = page_address(page);
 	/* zero out PPL space to avoid collision with old PPLs */
-	blkdev_issue_zeroout(rdev->bdev, rdev->ppl.sector,
-			    log->rdev->ppl.size, GFP_NOIO, 0);
+	ret = blkdev_issue_zeroout(rdev->bdev, rdev->ppl.sector,
+				   log->rdev->ppl.size, GFP_NOIO, 0);
+	if (ret) {
+		md_error(rdev->mddev, rdev);
+		goto out;
+	}
 	memset(pplhdr->reserved, 0xff, PPL_HDR_RESERVED);
 	pplhdr->signature = cpu_to_le32(log->ppl_conf->signature);
 	pplhdr->checksum = cpu_to_le32(~crc32c(~0, pplhdr, PAGE_SIZE));
@@ -1053,6 +1057,7 @@ static int ppl_write_empty_header(struct ppl_log *log)
 		ret = -EIO;
 	}
 
+out:
 	__free_page(page);
 	return ret;
 }
