@@ -727,6 +727,7 @@ int hfi1_ipoib_txreq_init(struct hfi1_ipoib_dev_priv *priv)
 
 		netdev_queue_numa_node_write(netdev_get_tx_queue(dev, i),
 					     priv->dd->node);
+		netif_napi_add_tx(dev, &txq->napi, hfi1_ipoib_poll_tx_ring);
 
 		txq->tx_ring.items =
 			kvzalloc_node(array_size(tx_ring_size, tx_item_size),
@@ -745,18 +746,18 @@ int hfi1_ipoib_txreq_init(struct hfi1_ipoib_dev_priv *priv)
 			if (!hfi1_txreq_from_idx(tx_ring, j)->sdma_hdr)
 				goto free_txqs;
 		}
-
-		netif_napi_add_tx(dev, &txq->napi, hfi1_ipoib_poll_tx_ring);
 	}
 
 	return 0;
 
 free_txqs:
-	for (i--; i >= 0; i--) {
+	for (; i >= 0; i--) {
 		struct hfi1_ipoib_txq *txq = &priv->txqs[i];
 
 		netif_napi_del(&txq->napi);
 		tx_ring = &txq->tx_ring;
+		if (!tx_ring->items)
+			continue;
 		for (j = 0; j < tx_ring_size; j++)
 			kfree(hfi1_txreq_from_idx(tx_ring, j)->sdma_hdr);
 		kvfree(tx_ring->items);
