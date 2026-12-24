@@ -308,6 +308,13 @@ int amdgpu_vce_suspend(struct amdgpu_device *adev)
 	if (adev->vce.vcpu_bo == NULL)
 		return 0;
 
+	/*
+	 * Active VCE encoding sessions cannot survive a GPU reset, so do not
+	 * block IP suspend during recovery.
+	 */
+	if (amdgpu_in_reset(adev))
+		return 0;
+
 	for (i = 0; i < AMDGPU_MAX_VCE_HANDLES; ++i)
 		if (atomic_read(&adev->vce.handles[i]))
 			break;
