@@ -137,9 +137,6 @@ static int power_supply_create_status_triggers(struct power_supply *psy)
 {
 	int err = 0;
 
-	if (!power_supply_has_property(psy, POWER_SUPPLY_PROP_STATUS))
-		return 0;
-
 	power_supply_register_led_trigger(psy, "%s-charging-or-full",
 					  &psy->charging_or_full_trig, &err);
 	power_supply_register_led_trigger(psy, "%s-charging",
@@ -170,9 +167,6 @@ static int power_supply_create_online_trigger(struct power_supply *psy)
 {
 	int err = 0;
 
-	if (!power_supply_has_property(psy, POWER_SUPPLY_PROP_ONLINE))
-		return 0;
-
 	power_supply_register_led_trigger(psy, "%s-online", &psy->online_trig,
 					  &err);
 
@@ -187,15 +181,30 @@ void power_supply_update_leds(struct power_supply *psy)
 
 int power_supply_create_triggers(struct power_supply *psy)
 {
+	bool has_online, has_status;
 	int err;
 
-	err = power_supply_create_online_trigger(psy);
-	if (err)
-		goto err_remove;
+	/*
+	 * Check the properties under extensions_sem, but register the
+	 * triggers without it: led_trigger_register() takes LED subsystem
+	 * locks, and activating a trigger takes extensions_sem under them.
+	 */
+	scoped_guard(rwsem_read, &psy->extensions_sem) {
+		has_online = power_supply_has_property(psy, POWER_SUPPLY_PROP_ONLINE);
+		has_status = power_supply_has_property(psy, POWER_SUPPLY_PROP_STATUS);
+	}
 
-	err = power_supply_create_status_triggers(psy);
-	if (err)
-		goto err_remove;
+	if (has_online) {
+		err = power_supply_create_online_trigger(psy);
+		if (err)
+			goto err_remove;
+	}
+
+	if (has_status) {
+		err = power_supply_create_status_triggers(psy);
+		if (err)
+			goto err_remove;
+	}
 
 	return 0;
 
