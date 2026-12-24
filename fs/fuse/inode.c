@@ -106,6 +106,8 @@ static struct inode *fuse_alloc_inode(struct super_block *sb)
 	if (IS_ENABLED(CONFIG_FUSE_PASSTHROUGH))
 		fuse_inode_backing_set(fi, NULL);
 
+	fuse_ext_map_dax_inode_init(fi);
+
 	return &fi->inode;
 
 out_free_forget:
@@ -148,6 +150,7 @@ static void fuse_evict_inode(struct inode *inode)
 
 	if (IS_DAX(inode))
 		dax_break_layout_final(inode);
+	fuse_ext_map_dax_inode_remove(fc, fi);
 
 	truncate_inode_pages_final(&inode->i_data);
 	clear_inode(inode);
@@ -481,6 +484,7 @@ static void fuse_init_inode(struct inode *inode, struct fuse_attr *attr,
 		    (attr->flags & FUSE_ATTR_DAX)) {
 			inode->i_flags |= S_DAX;
 			inode->i_data.a_ops = &fuse_dax_aops;
+			fuse_ext_map_dax_inode_add(fc, get_fuse_inode(inode));
 		}
 	} else if (S_ISDIR(inode->i_mode))
 		fuse_init_dir(inode);
@@ -1064,6 +1068,7 @@ void fuse_conn_init(struct fuse_conn *fc, struct fuse_mount *fm,
 
 	if (IS_ENABLED(CONFIG_FUSE_PASSTHROUGH))
 		fuse_backing_files_init(fc);
+	fuse_ext_map_dax_conn_init(fc);
 
 	INIT_LIST_HEAD(&fc->mounts);
 	list_add(&fm->fc_entry, &fc->mounts);
@@ -2115,6 +2120,7 @@ EXPORT_SYMBOL_GPL(fuse_conn_destroy);
 static void fuse_sb_destroy(struct super_block *sb)
 {
 	struct fuse_mount *fm = get_fuse_mount_super(sb);
+	struct fuse_conn *fc = fm->fc;
 	bool last;
 
 	if (sb->s_root) {
@@ -2122,6 +2128,10 @@ static void fuse_sb_destroy(struct super_block *sb)
 		if (last)
 			fuse_conn_destroy(fm);
 	}
+
+	down_write(&fc->killsb);
+	fm->dax_unmounting = true;
+	up_write(&fc->killsb);
 }
 
 void fuse_mount_destroy(struct fuse_mount *fm)
@@ -2205,24 +2215,30 @@ static int __init fuse_fs_init(void)
 	if (!fuse_inode_cachep)
 		goto out;
 
-	err = register_fuseblk();
+	err = fuse_ext_map_dax_init();
 	if (err)
 		goto out2;
 
-	err = register_filesystem(&fuse_fs_type);
+	err = register_fuseblk();
 	if (err)
 		goto out3;
 
-	err = fuse_sysctl_register();
+	err = register_filesystem(&fuse_fs_type);
 	if (err)
 		goto out4;
 
+	err = fuse_sysctl_register();
+	if (err)
+		goto out5;
+
 	return 0;
 
- out4:
+ out5:
 	unregister_filesystem(&fuse_fs_type);
- out3:
+ out4:
 	unregister_fuseblk();
+ out3:
+	fuse_ext_map_dax_exit();
  out2:
 	kmem_cache_destroy(fuse_inode_cachep);
  out:
@@ -2234,6 +2250,7 @@ static void fuse_fs_cleanup(void)
 	fuse_sysctl_unregister();
 	unregister_filesystem(&fuse_fs_type);
 	unregister_fuseblk();
+	fuse_ext_map_dax_exit();
 
 	/*
 	 * Make sure all delayed rcu free inodes are flushed before we

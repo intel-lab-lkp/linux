@@ -10,7 +10,13 @@
 
 #include <linux/file.h>
 #include <linux/dax.h>
+#include <linux/mm.h>
 #include <linux/rhashtable.h>
+#include <linux/wait.h>
+
+static DEFINE_SPINLOCK(fuse_dax_free_lock);
+static LIST_HEAD(fuse_dax_free_list);
+static DECLARE_WAIT_QUEUE_HEAD(fuse_dax_free_waitq);
 
 static struct fuse_backing *fuse_backing_get(struct fuse_backing *fb)
 {
@@ -19,7 +25,42 @@ static struct fuse_backing *fuse_backing_get(struct fuse_backing *fb)
 	return NULL;
 }
 
-static void fuse_backing_free(struct fuse_backing *fb)
+static bool fuse_dax_free_pending(struct dax_device *daxdev)
+{
+	struct fuse_backing *fb;
+
+	guard(spinlock)(&fuse_dax_free_lock);
+	list_for_each_entry(fb, &fuse_dax_free_list, dax_free_entry) {
+		if (fb->dax_dev == daxdev)
+			return true;
+	}
+	return false;
+}
+
+static void fuse_backing_dax_free_work(struct work_struct *work)
+{
+	struct fuse_backing *fb = container_of(work, struct fuse_backing,
+					       dax_free_work);
+	struct fuse_conn *fc = fb->fc;
+
+	/*
+	 * Revoke any remaining DAX entries left in closed-but-cached inodes
+	 * before detaching as holder of @dax_dev so a later device unbind
+	 * cannot free vmemmap under stale entries.
+	 */
+	fuse_ext_map_dax_revoke(fc);
+	fs_put_dax(fb->dax_dev, fb);
+
+	spin_lock(&fuse_dax_free_lock);
+	list_del_init(&fb->dax_free_entry);
+	spin_unlock(&fuse_dax_free_lock);
+	wake_up_all(&fuse_dax_free_waitq);
+
+	fuse_conn_put(fc);
+	kfree_rcu(fb, rcu);
+}
+
+static void __fuse_backing_free(struct fuse_backing *fb, bool revoke_dax)
 {
 	pr_debug("%s: fb=0x%p\n", __func__, fb);
 
@@ -30,6 +71,22 @@ static void fuse_backing_free(struct fuse_backing *fb)
 		break;
 
 	case FUSE_BACKING_DAXDEV:
+		WRITE_ONCE(fb->dax_error, true);
+		/*
+		 * Defer DAX revocation and fs_put_dax() off the caller's
+		 * context so fuse_backing_put() from fuse_evict_inode(),
+		 * dispose_list(), or close() cannot deadlock on fc->killsb,
+		 * evicting sibling inodes, or caller-held GUP pins.
+		 */
+		if (revoke_dax && refcount_inc_not_zero(&fb->fc->count)) {
+			INIT_WORK(&fb->dax_free_work,
+				  fuse_backing_dax_free_work);
+			spin_lock(&fuse_dax_free_lock);
+			list_add_tail(&fb->dax_free_entry, &fuse_dax_free_list);
+			spin_unlock(&fuse_dax_free_lock);
+			fuse_ext_map_dax_queue_work(&fb->dax_free_work);
+			return;
+		}
 		fs_put_dax(fb->dax_dev, fb);
 		break;
 
@@ -38,6 +95,11 @@ static void fuse_backing_free(struct fuse_backing *fb)
 		break;
 	}
 	kfree_rcu(fb, rcu);
+}
+
+static void fuse_backing_free(struct fuse_backing *fb)
+{
+	__fuse_backing_free(fb, true);
 }
 
 void fuse_backing_put(struct fuse_backing *fb)
@@ -114,13 +176,23 @@ int fuse_backing_close_64(struct fuse_conn *fc, u64 backing_id)
 
 static int fuse_dax_notify_failure(struct dax_device *daxdev, u64 offset, u64 len, int mf_flags)
 {
+	struct fuse_conn *fc = NULL;
 	struct fuse_backing *fb;
 
-	guard(rcu)();
+	scoped_guard(rcu) {
+		fb = dax_holder(daxdev);
+		if (fb) {
+			WRITE_ONCE(fb->dax_error, true);
+			if ((mf_flags & MF_MEM_PRE_REMOVE) &&
+			    refcount_inc_not_zero(&fb->fc->count))
+				fc = fb->fc;
+		}
+	}
 
-	fb = dax_holder(daxdev);
-	if (fb)
-		fb->dax_error = true;
+	if (fc) {
+		fuse_ext_map_dax_revoke(fc);
+		fuse_conn_put(fc);
+	}
 
 	return 0;
 }
@@ -166,10 +238,21 @@ static int fuse_backing_open_file(struct fuse_conn *fc, struct fuse_backing *fb,
 
 		err = -EPERM;
 		if (capable(CAP_SYS_RAWIO)) {
+			/*
+			 * Initialize fb fields before fs_dax_get() publishes
+			 * @fb as the dax_device holder so a concurrent
+			 * fuse_dax_notify_failure() observes a valid fb->fc.
+			 */
+			fb->type = FUSE_BACKING_DAXDEV;
+			fb->dax_dev = daxdev;
+			fb->fc = fc;
 			err = fs_dax_get(daxdev, fb, &fuse_dax_holder_ops);
-			if (!err) {
-				fb->type = FUSE_BACKING_DAXDEV;
-				fb->dax_dev = daxdev;
+			if (err == -EBUSY) {
+				err = wait_event_interruptible(fuse_dax_free_waitq,
+							       !fuse_dax_free_pending(daxdev));
+				if (!err)
+					err = fs_dax_get(daxdev, fb,
+							 &fuse_dax_holder_ops);
 			}
 		}
 		put_dax(daxdev);
@@ -222,7 +305,7 @@ int fuse_backing_open_64(struct fuse_conn *fc, struct fuse_backing_create_in *ma
 	fb->backing_id = map->backing_id;
 	res = fuse_backing_add_64(fc, fb);
 	if (res < 0)
-		fuse_backing_free(fb);
+		__fuse_backing_free(fb, false);
 
 	return res;
 }
@@ -246,7 +329,7 @@ int fuse_backing_open(struct fuse_conn *fc, struct fuse_backing_map *map)
 	if (!IS_ERR(fb)) {
 		res = fuse_backing_id_alloc(fc, fb);
 		if (res < 0) {
-			fuse_backing_free(fb);
+			__fuse_backing_free(fb, false);
 			fb = NULL;
 		}
 	}

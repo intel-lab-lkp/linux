@@ -7,6 +7,31 @@
 #include <linux/sort.h>
 #include <linux/log2.h>
 #include <linux/math64.h>
+#include <linux/sched.h>
+#include <linux/sched/signal.h>
+#include <linux/wait.h>
+
+static struct workqueue_struct *fuse_dax_wq;
+
+int fuse_ext_map_dax_init(void)
+{
+	fuse_dax_wq = alloc_workqueue("fuse_dax", WQ_UNBOUND, 0);
+	if (!fuse_dax_wq)
+		return -ENOMEM;
+
+	return 0;
+}
+
+void fuse_ext_map_dax_exit(void)
+{
+	destroy_workqueue(fuse_dax_wq);
+	fuse_dax_wq = NULL;
+}
+
+void fuse_ext_map_dax_queue_work(struct work_struct *work)
+{
+	queue_work(fuse_dax_wq, work);
+}
 
 struct fuse_iext {
 	u64 start;
@@ -186,7 +211,7 @@ static int fuse_ext_map_iomap_begin(struct inode *inode, loff_t offset, loff_t l
 	if (WARN_ON(fie->backing->type != FUSE_BACKING_DAXDEV))
 		return fuse_EIO("wrong type backing for extent");
 
-	if (fie->backing->dax_error) {
+	if (READ_ONCE(fie->backing->dax_error)) {
 		fuse_make_bad(inode);
 		return fuse_EIO("dax error");
 	}
@@ -375,4 +400,160 @@ int fuse_ext_map_populate(struct fuse_conn *fc, struct fuse_notify_backing_map_o
 err_put:
 	fuse_backing_put(fb);
 	return err;
+}
+
+void fuse_ext_map_dax_conn_init(struct fuse_conn *fc)
+{
+	spin_lock_init(&fc->dax_inodes_lock);
+	INIT_LIST_HEAD(&fc->dax_inodes);
+	INIT_LIST_HEAD(&fc->dax_evicting_inodes);
+	init_waitqueue_head(&fc->dax_evict_waitq);
+}
+
+void fuse_ext_map_dax_inode_init(struct fuse_inode *fi)
+{
+	INIT_LIST_HEAD(&fi->dax_entry);
+}
+
+void fuse_ext_map_dax_inode_add(struct fuse_conn *fc, struct fuse_inode *fi)
+{
+	spin_lock(&fc->dax_inodes_lock);
+	fi->dax_revoke_gen = fc->dax_revoke_gen;
+	list_add_tail(&fi->dax_entry, &fc->dax_inodes);
+	set_bit(FUSE_I_DAX_LIST, &fi->state);
+	spin_unlock(&fc->dax_inodes_lock);
+}
+
+void fuse_ext_map_dax_inode_remove(struct fuse_conn *fc, struct fuse_inode *fi)
+{
+	if (!test_bit(FUSE_I_DAX_LIST, &fi->state))
+		return;
+
+	spin_lock(&fc->dax_inodes_lock);
+	list_del_init(&fi->dax_entry);
+	clear_bit(FUSE_I_DAX_LIST, &fi->state);
+	spin_unlock(&fc->dax_inodes_lock);
+	wake_up_all(&fc->dax_evict_waitq);
+}
+
+static void fuse_wait_dax_page(struct inode *inode)
+{
+	filemap_invalidate_unlock(inode->i_mapping);
+	schedule();
+	filemap_invalidate_lock(inode->i_mapping);
+}
+
+static void fuse_ext_map_dax_break_layout(struct inode *inode)
+{
+	filemap_invalidate_lock(inode->i_mapping);
+	while (!mapping_empty(inode->i_mapping)) {
+		if (!dax_break_layout_inode(inode,
+					    signal_pending(current) ?
+					    NULL : fuse_wait_dax_page))
+			break;
+
+		/*
+		 * dax_break_layout_inode() only fails with -ERESTARTSYS when
+		 * signal_pending(current) is set while a page is still pinned.
+		 * Device removal cannot abort with live DAX entries, so drop
+		 * invalidate_lock to let multi-page GUP holders make progress
+		 * and sleep uninterruptibly before rechecking.
+		 */
+		filemap_invalidate_unlock(inode->i_mapping);
+		schedule_timeout_uninterruptible(1);
+		filemap_invalidate_lock(inode->i_mapping);
+	}
+	filemap_invalidate_unlock(inode->i_mapping);
+}
+
+/*
+ * Unmap user VMAs, drain in-flight faults and GUP/DMA pins, and clear DAX
+ * XArray entries on all extmap-DAX inodes of @fc while the backing device's
+ * vmemmap is still alive.  Wait for any inodes already undergoing eviction or
+ * superblock teardown to finish dax_break_layout_final() before returning.
+ */
+void fuse_ext_map_dax_revoke(struct fuse_conn *fc)
+{
+	u64 target_gen;
+
+	spin_lock(&fc->dax_inodes_lock);
+	target_gen = ++fc->dax_revoke_gen;
+	spin_unlock(&fc->dax_inodes_lock);
+
+	for (;;) {
+		struct fuse_inode *fi, *tmp;
+		struct inode *inode = NULL;
+		bool wait_will_free = false;
+
+		down_read(&fc->killsb);
+		spin_lock(&fc->dax_inodes_lock);
+		list_for_each_entry_safe(fi, tmp, &fc->dax_inodes, dax_entry) {
+			struct fuse_mount *fm;
+
+			if (fi->dax_revoke_gen >= target_gen)
+				continue;
+
+			/*
+			 * Once fuse_sb_destroy() has finished
+			 * fuse_conn_destroy() and is about to enter
+			 * kill_anon_super() / kill_block_super(), evict_inodes()
+			 * is tearing down all inodes on this mount.  Avoid
+			 * igrab() (which would cause busy inodes after unmount)
+			 * and wait for fuse_evict_inode() to finish instead.
+			 */
+			fm = get_fuse_mount(&fi->inode);
+			if (fm->dax_unmounting) {
+				list_move_tail(&fi->dax_entry,
+					       &fc->dax_evicting_inodes);
+				continue;
+			}
+
+			inode = igrab(&fi->inode);
+			if (inode) {
+				list_move_tail(&fi->dax_entry, &fc->dax_inodes);
+				break;
+			}
+
+			if (inode_state_read_once(&fi->inode) & I_FREEING)
+				list_move_tail(&fi->dax_entry,
+					       &fc->dax_evicting_inodes);
+			else
+				wait_will_free = true;
+		}
+
+		if (!inode) {
+			bool wait_evict = !list_empty(&fc->dax_evicting_inodes);
+			DEFINE_WAIT(wait);
+
+			if (!wait_evict && !wait_will_free) {
+				spin_unlock(&fc->dax_inodes_lock);
+				up_read(&fc->killsb);
+				break;
+			}
+
+			prepare_to_wait(&fc->dax_evict_waitq, &wait,
+					TASK_UNINTERRUPTIBLE);
+			spin_unlock(&fc->dax_inodes_lock);
+			up_read(&fc->killsb);
+			if (wait_will_free)
+				schedule_timeout(1);
+			else
+				schedule();
+			finish_wait(&fc->dax_evict_waitq, &wait);
+			continue;
+		}
+		spin_unlock(&fc->dax_inodes_lock);
+
+		fuse_ext_map_dax_break_layout(inode);
+
+		spin_lock(&fc->dax_inodes_lock);
+		fi = get_fuse_inode(inode);
+		if (fi->dax_revoke_gen < target_gen)
+			fi->dax_revoke_gen = target_gen;
+		spin_unlock(&fc->dax_inodes_lock);
+
+		iput(inode);
+		up_read(&fc->killsb);
+		cond_resched();
+	}
 }

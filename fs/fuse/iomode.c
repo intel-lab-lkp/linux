@@ -83,25 +83,28 @@ static void fuse_file_cached_io_release(struct fuse_file *ff,
 int fuse_inode_uncached_io_start(struct fuse_inode *fi, struct fuse_backing *fb)
 {
 	struct fuse_backing *oldfb;
+	struct fuse_backing *put_fb = NULL;
 
-	guard(spinlock)(&fi->lock);
-	/* deny conflicting backing files on same fuse inode */
-	oldfb = fuse_inode_backing(fi);
-	if (fb && oldfb && oldfb != fb)
-		return -EBUSY;
+	scoped_guard(spinlock, &fi->lock) {
+		/* deny conflicting backing files on same fuse inode */
+		oldfb = fuse_inode_backing(fi);
+		if (fb && oldfb && oldfb != fb)
+			return -EBUSY;
 
-	if (fi->iocachectr > 0)
-		return -ETXTBSY;
+		if (fi->iocachectr > 0)
+			return -ETXTBSY;
 
-	fi->iocachectr--;
+		fi->iocachectr--;
 
-	/* fuse inode holds a single refcount of backing file */
-	if (fb && !oldfb) {
-		oldfb = fuse_inode_backing_set(fi, fb);
-		WARN_ON_ONCE(oldfb != NULL);
-	} else {
-		fuse_backing_put(fb);
+		/* fuse inode holds a single refcount of backing file */
+		if (fb && !oldfb) {
+			oldfb = fuse_inode_backing_set(fi, fb);
+			WARN_ON_ONCE(oldfb);
+		} else {
+			put_fb = fb;
+		}
 	}
+	fuse_backing_put(put_fb);
 	return 0;
 }
 
