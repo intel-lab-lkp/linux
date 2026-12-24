@@ -1558,10 +1558,13 @@ static bool futex_exit_required(struct task_struct *tsk)
 		return false;
 	case FUTEX_STATE_OK:
 		return !WARN_ON_ONCE(!tsk->mm);
-	case FUTEX_STATE_EXITING:
 	case FUTEX_STATE_DEAD:
-		WARN_ON_ONCE(1);
+		/*
+		 * exec_mmap() failed after the cleanup because the task was
+		 * killed. It does not return to user space, nothing to do.
+		 */
 		return false;
+	case FUTEX_STATE_EXITING:
 	default:
 		WARN_ON_ONCE(1);
 		return false;
