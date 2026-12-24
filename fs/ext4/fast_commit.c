@@ -2283,7 +2283,7 @@ ext4_fc_replay_del_range(struct super_block *sb, u8 *val)
 	struct inode *inode;
 	struct ext4_fc_del_range lrange;
 	struct ext4_map_blocks map;
-	ext4_lblk_t cur, remaining;
+	ext4_lblk_t cur, remaining, skip;
 	int ret;
 
 	memcpy(&lrange, val, sizeof(lrange));
@@ -2306,6 +2306,21 @@ ext4_fc_replay_del_range(struct super_block *sb, u8 *val)
 	ext4_debug("DEL_RANGE, inode %llu, lblk %d, len %d\n",
 			inode->i_ino, le32_to_cpu(lrange.fc_lblk),
 			le32_to_cpu(lrange.fc_len));
+
+	/* The logical block must not wrap around below. */
+	if (remaining > EXT_MAX_BLOCKS - cur) {
+		ret = -EFSCORRUPTED;
+		goto out;
+	}
+
+	/*
+	 * Free the whole clusters of the range first, so that a split in
+	 * ext4_ext_remove_space() can use them. Blocks next to the range can
+	 * still use the other clusters.
+	 */
+	skip = min(remaining, EXT4_LBLK_COFF(EXT4_SB(sb), -cur));
+	cur += skip;
+	remaining = EXT4_LBLK_CMASK(EXT4_SB(sb), remaining - skip);
 	while (remaining > 0) {
 		map.m_lblk = cur;
 		map.m_len = remaining;
