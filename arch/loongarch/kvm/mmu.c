@@ -491,7 +491,6 @@ void kvm_arch_commit_memory_region(struct kvm *kvm,
 
 void kvm_arch_flush_shadow_all(struct kvm *kvm)
 {
-	int ret;
 	kvm_ptw_ctx ctx;
 	struct list_head *pos, *temp;
 
@@ -501,11 +500,7 @@ void kvm_arch_flush_shadow_all(struct kvm *kvm)
 	INIT_LIST_HEAD(&ctx.list);
 
 	spin_lock(&kvm->mmu_lock);
-	ret = kvm_ptw_top(kvm->arch.pgd, 0, kvm->arch.gpa_size, &ctx);
-
-	/* Flush vpid for each vCPU individually */
-	if (ret)
-		kvm_flush_remote_tlbs(kvm);
+	kvm_ptw_top(kvm->arch.pgd, 0, kvm->arch.gpa_size, &ctx);
 	spin_unlock(&kvm->mmu_lock);
 
 	/*
