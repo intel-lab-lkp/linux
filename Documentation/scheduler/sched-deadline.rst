@@ -722,6 +722,14 @@ Deadline Task Scheduling
    echo $$ > deadline_group/cgroup.procs
    chrt --sched-runtime 100000 --sched-period 200000 --deadline 0 yes > /dev/null
 
+ To pin a deadline task to a CPU, use a "root" partition as shown above. Since
+ all the CPUs in "isolated" partitions, CPUs isolated with ``isolcpus=``, and
+ offline CPUs belong to the same default root domain (def_root_domain), the
+ affinity of a deadline task in an "isolated" partition needs to include all of
+ them when admission control is enabled. For example, if two isolated partitions
+ are created, no deadline task can be created in them, because the affinity of a
+ task in a partition cannot include the CPUs of the other partition.
+
 6. Future plans
 ===============
 

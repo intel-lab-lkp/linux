@@ -2767,11 +2767,13 @@ Cpuset Interface Files
 	determined by the value of its "cpuset.cpus.exclusive.effective".
 
 	When set to "isolated", the CPUs in that partition will be in
-	an isolated state without any load balancing from the scheduler
-	and excluded from the unbound workqueues.  Tasks placed in such
-	a partition with multiple CPUs should be carefully distributed
-	and bound to each of the individual CPUs for optimal performance.
-	The boot CPU (CPU 0) cannot be used in an isolated partition.
+	an isolated state without load balancing of fair tasks from the
+	scheduler and excluded from the unbound workqueues. Fair tasks placed in
+	such a partition with multiple CPUs should be carefully distributed and
+	bound to each of the individual CPUs for optimal performance.  Realtime
+	and deadline tasks can still migrate among the CPUs of the partition if
+	their affinity allows it. The boot CPU (CPU 0) cannot be used in an
+	isolated partition.
 
 	A partition root ("root" or "isolated") can be in one of the
 	two possible states - valid or invalid.  An invalid partition
