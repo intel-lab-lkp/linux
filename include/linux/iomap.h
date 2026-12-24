@@ -662,6 +662,7 @@ struct iomap_dio_ops {
 		      unsigned flags);
 	void (*submit_io)(const struct iomap_iter *iter, struct bio *bio,
 		          loff_t file_offset);
+	ssize_t (*write_sync)(struct kiocb *iocb, ssize_t ret);
 
 	/*
 	 * Filesystems wishing to attach private information to a direct io bio
@@ -711,6 +712,12 @@ struct iomap_dio_ops {
  * completions to user context for reads when this is set.
  */
 #define IOMAP_DIO_BOUNCE		(1 << 4)
+
+/*
+ * Do not invoke generic_write_sync() from iomap_dio_complete(); the caller
+ * handles O_SYNC/O_DSYNC synchronization after dropping its own locks.
+ */
+#define IOMAP_DIO_NOSYNC		BIT(5)
 
 ssize_t iomap_dio_rw(struct kiocb *iocb, struct iov_iter *iter,
 		iomap_iter_next_fn next, const struct iomap_dio_ops *dops,

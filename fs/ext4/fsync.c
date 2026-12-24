@@ -25,6 +25,7 @@
 
 #include <linux/time.h>
 #include <linux/fs.h>
+#include <linux/mount.h>
 #include <linux/sched.h>
 #include <linux/writeback.h>
 #include <linux/blkdev.h>
@@ -114,18 +115,35 @@ static int ext4_fsync_journal(struct inode *inode, bool datasync,
 	return ext4_fc_commit(journal, commit_tid);
 }
 
-/*
- * akpm: A new design for ext4_sync_file().
- *
- * This is only called from sys_fsync(), sys_fdatasync() and sys_msync().
- * There cannot be a transaction open by this task.
- * Another task could have dirtied this inode.  Its data can be in any
- * state in the journalling system.
- *
- * What we do is just kick off a commit and wait on it.  This will snapshot the
- * inode to disk.
- */
-int ext4_sync_file(struct file *file, loff_t start, loff_t end, int datasync)
+static int ext4_sync_recover_zeroed_eof(struct file *file, struct inode *inode,
+					bool sb_write_held)
+{
+	int ret;
+
+	if (!sb_write_held) {
+		if (!file->f_path.mnt || mnt_want_write_file(file))
+			return -EIO;
+	}
+
+	inode_lock(inode);
+	if (!ext4_state_disksize_failed(inode)) {
+		ret = 0;
+	} else if (ext4_emergency_state(inode->i_sb) ||
+		   sb_rdonly(inode->i_sb)) {
+		ret = -EIO;
+	} else {
+		inode_dio_wait(inode);
+		ret = ext4_iomap_recover_zeroed_eof(inode);
+	}
+	inode_unlock(inode);
+
+	if (!sb_write_held)
+		mnt_drop_write_file(file);
+	return ret;
+}
+
+static int __ext4_sync_file(struct file *file, loff_t start, loff_t end,
+			    int datasync, bool sb_write_held)
 {
 	int ret = 0, err;
 	bool needs_barrier = false;
@@ -142,9 +160,21 @@ int ext4_sync_file(struct file *file, loff_t start, loff_t end, int datasync)
 	if (sb_rdonly(inode->i_sb))
 		goto out;
 
+	if (ext4_inode_buffered_iomap(inode) &&
+	    ext4_state_disksize_failed(inode)) {
+		ret = ext4_sync_recover_zeroed_eof(file, inode, sb_write_held);
+		if (ret)
+			goto out;
+	}
+
 	ret = file_write_and_wait_range(file, start, end);
 	if (ret)
 		goto out;
+	if (unlikely(ext4_inode_buffered_iomap(inode) &&
+		     ext4_state_disksize_failed(inode))) {
+		ret = -EIO;
+		goto out;
+	}
 
 	if (!EXT4_SB(inode->i_sb)->s_journal) {
 		ret = ext4_fsync_nojournal(file, start, end, datasync,
@@ -173,4 +203,46 @@ out:
 		ret = err;
 	trace_ext4_sync_file_exit(inode, ret);
 	return ret;
+}
+
+/*
+ * akpm: A new design for ext4_sync_file().
+ *
+ * This is only called from sys_fsync(), sys_fdatasync() and sys_msync().
+ * There cannot be a transaction open by this task.
+ * Another task could have dirtied this inode.  Its data can be in any
+ * state in the journalling system.
+ *
+ * What we do is just kick off a commit and wait on it.  This will snapshot the
+ * inode to disk.
+ */
+int ext4_sync_file(struct file *file, loff_t start, loff_t end, int datasync)
+{
+	return __ext4_sync_file(file, start, end, datasync, false);
+}
+
+/*
+ * Write-path O_SYNC/O_DSYNC synchronization helper used when VFS or async I/O
+ * already holds SB_FREEZE_WRITE (file_start_write() / kiocb_start_write()),
+ * avoiding recursive SB_FREEZE_WRITE acquisition on recovery.
+ */
+ssize_t ext4_write_sync(struct kiocb *iocb, ssize_t count)
+{
+	if (iocb_is_dsync(iocb)) {
+		struct file *file = iocb->ki_filp;
+		struct inode *inode = file->f_mapping->host;
+		int datasync = (iocb->ki_flags & IOCB_SYNC) ? 0 : 1;
+		int ret;
+
+		if (!datasync && (inode_state_read_once(inode) & I_DIRTY_TIME))
+			mark_inode_dirty_sync(inode);
+		ret = __ext4_sync_file(file, iocb->ki_pos - count,
+				       iocb->ki_pos - 1, datasync, true);
+		if (ret)
+			return ret;
+	} else if (iocb->ki_flags & IOCB_DONTCACHE) {
+		filemap_dontcache_kick_writeback(iocb->ki_filp->f_mapping);
+	}
+
+	return count;
 }

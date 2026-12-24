@@ -309,6 +309,21 @@ static ssize_t ext4_write_checks(struct kiocb *iocb, struct iov_iter *from)
 	if (count <= 0)
 		return count;
 
+	if (ext4_state_disksize_failed(inode)) {
+		ret = ext4_iomap_failed_affects_range(inode, iocb->ki_pos,
+						      count,
+						      iocb->ki_flags & IOCB_NOWAIT);
+		if (ret < 0)
+			return ret;
+		if (ret > 0) {
+			if (iocb->ki_flags & IOCB_NOWAIT)
+				return -EAGAIN;
+			ret = ext4_iomap_recover_zeroed_eof(inode);
+			if (ret)
+				return ret;
+		}
+	}
+
 	ret = kiocb_modified(iocb);
 	if (ret)
 		return ret;
@@ -383,7 +398,7 @@ out:
 	inode_unlock(inode);
 	if (unlikely(ret <= 0))
 		return ret;
-	return generic_write_sync(iocb, ret);
+	return ext4_write_sync(iocb, ret);
 }
 
 static ssize_t ext4_handle_inode_extension(struct inode *inode, loff_t offset,
@@ -486,6 +501,7 @@ static int ext4_dio_write_end_io(struct kiocb *iocb, ssize_t size,
 
 static const struct iomap_dio_ops ext4_dio_write_ops = {
 	.end_io = ext4_dio_write_end_io,
+	.write_sync = ext4_write_sync,
 };
 
 /*
@@ -522,10 +538,13 @@ static ssize_t ext4_dio_write_checks(struct kiocb *iocb, struct iov_iter *from,
 {
 	struct file *file = iocb->ki_filp;
 	struct inode *inode = file_inode(file);
-	loff_t offset;
+	loff_t offset, old_size;
 	size_t count;
 	ssize_t ret;
 	bool needs_zeroing = false;
+	bool blocked_eof = false;
+	bool sync_eof = false;
+	bool zero_eof = false;
 
 restart:
 	ret = ext4_generic_write_checks(iocb, from);
@@ -534,8 +553,27 @@ restart:
 
 	offset = iocb->ki_pos;
 	count = ret;
+	old_size = i_size_read(inode);
 
 	*extend = ext4_extending_io(inode, offset, count);
+	if (ext4_state_disksize_failed(inode)) {
+		if (*extend || iocb_is_dsync(iocb)) {
+			blocked_eof = true;
+		} else {
+			ret = ext4_iomap_failed_affects_range(inode, offset,
+							      count,
+							      iocb->ki_flags & IOCB_NOWAIT);
+			if (ret < 0)
+				goto out;
+			blocked_eof = ret > 0;
+		}
+	} else {
+		blocked_eof = false;
+	}
+	sync_eof = *extend && ext4_state_disksize_grow_blocked(inode);
+	zero_eof = *extend && ext4_inode_buffered_iomap(inode) &&
+		   !ext4_verity_in_progress(inode) && offset > old_size &&
+		   !IS_ALIGNED(old_size, i_blocksize(inode));
 
 	/*
 	 * For unaligned writes, check whether partial block zeroing will be
@@ -550,7 +588,7 @@ restart:
 
 	/* Determine whether we need to upgrade to an exclusive lock. */
 	if (*ilock_shared &&
-	    (!IS_NOSEC(inode) || *extend || needs_zeroing)) {
+	    (!IS_NOSEC(inode) || *extend || needs_zeroing || blocked_eof)) {
 		if (iocb->ki_flags & IOCB_NOWAIT) {
 			ret = -EAGAIN;
 			goto out;
@@ -585,6 +623,44 @@ restart:
 		*dio_flags = IOMAP_DIO_FORCE_WAIT;
 	}
 
+	if (blocked_eof || sync_eof || zero_eof) {
+		if (iocb->ki_flags & IOCB_NOWAIT) {
+			ret = -EAGAIN;
+			goto out;
+		}
+		if (!needs_zeroing)
+			inode_dio_wait(inode);
+		if (sync_eof) {
+			ret = ext4_iomap_sync_zeroed_eof(inode, 0, LLONG_MAX);
+			if (ret)
+				goto out;
+		} else if (blocked_eof) {
+			ret = ext4_iomap_recover_zeroed_eof(inode);
+			if (ret)
+				goto out;
+		}
+		if (zero_eof) {
+			unsigned int blocksize = i_blocksize(inode);
+
+			ret = ext4_block_zero_eof(inode, old_size, offset);
+			if (ret)
+				goto out;
+			if (ext4_state_disksize_grow_blocked(inode)) {
+				ret = ext4_iomap_sync_zeroed_eof(inode, 0,
+								 LLONG_MAX);
+			} else {
+				loff_t bstart = round_down(old_size, blocksize);
+				loff_t bend = bstart + blocksize - 1;
+
+				ret = filemap_write_and_wait_range(inode->i_mapping,
+								   bstart,
+								   bend);
+			}
+			if (ret)
+				goto out;
+		}
+	}
+
 	ret = kiocb_modified(iocb);
 	if (ret < 0)
 		goto out;
@@ -600,6 +676,7 @@ out:
 
 static ssize_t ext4_dio_write_iter(struct kiocb *iocb, struct iov_iter *from)
 {
+	struct iomap_dio *dio = NULL;
 	ssize_t ret;
 	handle_t *handle;
 	struct inode *inode = file_inode(iocb->ki_filp);
@@ -671,8 +748,26 @@ static ssize_t ext4_dio_write_iter(struct kiocb *iocb, struct iov_iter *from)
 			goto out;
 	}
 
-	ret = iomap_dio_rw(iocb, from, ext4_iomap_next, &ext4_dio_write_ops,
-			   dio_flags, NULL, 0);
+	if (extend) {
+		/*
+		 * Defer O_SYNC/O_DSYNC/IS_SYNC synchronization until after
+		 * i_rwsem is dropped so ext4_sync_file() can take i_rwsem
+		 * without self-deadlocking.
+		 */
+		dio_flags |= IOMAP_DIO_NOSYNC;
+	}
+
+	dio = __iomap_dio_rw(iocb, from, ext4_iomap_next, &ext4_dio_write_ops,
+			     dio_flags, NULL, 0);
+	if (IS_ERR_OR_NULL(dio)) {
+		ret = PTR_ERR_OR_ZERO(dio);
+		dio = NULL;
+	} else if (extend) {
+		ret = iomap_dio_complete(dio);
+		dio = NULL;
+	} else {
+		ret = 0;
+	}
 	if (ret == -ENOTBLK)
 		ret = 0;
 	if (extend) {
@@ -691,6 +786,14 @@ out:
 		inode_unlock_shared(inode);
 	else
 		inode_unlock(inode);
+	if (extend) {
+		if (ret > 0)
+			ret = ext4_write_sync(iocb, ret);
+	} else if (dio) {
+		ret = iomap_dio_complete(dio);
+		if (ret == -ENOTBLK)
+			ret = 0;
+	}
 
 	if (ret >= 0 && iov_iter_count(from)) {
 		ssize_t err;
@@ -785,7 +888,7 @@ ext4_dax_write_iter(struct kiocb *iocb, struct iov_iter *from)
 out:
 	inode_unlock(inode);
 	if (ret > 0)
-		ret = generic_write_sync(iocb, ret);
+		ret = ext4_write_sync(iocb, ret);
 	return ret;
 }
 #endif
