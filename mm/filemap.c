@@ -3181,7 +3181,17 @@ ssize_t filemap_splice_read(struct file *in, loff_t *ppos,
 
 			if (folio_pos(folio) >= end_offset)
 				goto out;
-			folio_mark_accessed(folio);
+
+			/*
+			 * As in filemap_read(), avoid marking the first folio
+			 * again if the previous read ended in the same folio.
+			 */
+			if (i > 0 ||
+			    !pos_same_folio(*ppos,
+					    /* prev_pos is a lockless hint. */
+					    data_race(in->f_ra.prev_pos) - 1,
+					    folio))
+				folio_mark_accessed(folio);
 
 			/*
 			 * If users can be writing to this folio using arbitrary
