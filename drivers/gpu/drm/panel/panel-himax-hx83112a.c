@@ -12,6 +12,7 @@
 
 #include <drm/drm_mipi_dsi.h>
 #include <drm/drm_modes.h>
+#include <drm/drm_of.h>
 #include <drm/drm_panel.h>
 #include <drm/drm_probe_helper.h>
 
@@ -39,6 +40,7 @@ struct hx83112a_panel {
 	struct mipi_dsi_device *dsi;
 	struct regulator_bulk_data supplies[3];
 	struct gpio_desc *reset_gpio;
+	enum drm_panel_orientation orientation;
 };
 
 static inline struct hx83112a_panel *to_hx83112a_panel(struct drm_panel *panel)
@@ -256,11 +258,19 @@ static int hx83112a_get_modes(struct drm_panel *panel,
 	return drm_connector_helper_get_modes_fixed(connector, &hx83112a_mode);
 }
 
+static enum drm_panel_orientation hx83112a_get_orientation(struct drm_panel *panel)
+{
+	struct hx83112a_panel *ctx = to_hx83112a_panel(panel);
+
+	return ctx->orientation;
+}
+
 static const struct drm_panel_funcs hx83112a_panel_funcs = {
 	.prepare = hx83112a_prepare,
 	.unprepare = hx83112a_unprepare,
 	.disable = hx83112a_disable,
 	.get_modes = hx83112a_get_modes,
+	.get_orientation = hx83112a_get_orientation,
 };
 
 static int hx83112a_probe(struct mipi_dsi_device *dsi)
@@ -298,6 +308,12 @@ static int hx83112a_probe(struct mipi_dsi_device *dsi)
 			  MIPI_DSI_CLOCK_NON_CONTINUOUS;
 
 	ctx->panel.prepare_prev_first = true;
+
+	ret = drm_of_get_panel_orientation(dev->of_node, &ctx->orientation);
+	if (ret < 0) {
+		dev_err(dev, "Failed to get orientation %d\n", ret);
+		return ret;
+	}
 
 	ret = drm_panel_of_backlight(&ctx->panel);
 	if (ret)
