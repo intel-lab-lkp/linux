@@ -1603,8 +1603,7 @@ int mm_init_sched(struct mm_struct *mm,
 		  struct sched_cache_time __percpu *_pcpu_sched)
 {
 	struct sched_cache_group *grp;
-	unsigned long epoch = 0;
-	int i;
+	int cpu;
 
 	grp = kzalloc_obj(*grp);
 	if (!grp) {
@@ -1613,18 +1612,16 @@ int mm_init_sched(struct mm_struct *mm,
 		return -ENOMEM;
 	}
 
-	for_each_possible_cpu(i) {
-		struct sched_cache_time *pcpu_sched = per_cpu_ptr(_pcpu_sched, i);
-		struct rq *rq = cpu_rq(i);
-
-		pcpu_sched->runtime = 0;
-		/* a slightly stale cpu epoch is acceptible */
-		pcpu_sched->epoch = rq->cpu_epoch;
-		epoch = rq->cpu_epoch;
-	}
-
+	/*
+	 * No need to initialize _pcpu_sched here. The per-CPU allocator
+	 * zeroes runtime, and __update_mm_sched() synchronizes the epoch
+	 * before use. Decaying a zero runtime still yields zero.
+	 *
+	 * Keep using the last possible CPU's epoch for grp->epoch.
+	 */
+	cpu = cpumask_last(cpu_possible_mask);
 	raw_spin_lock_init(&grp->lock);
-	grp->epoch = epoch;
+	grp->epoch = READ_ONCE(cpu_rq(cpu)->cpu_epoch);
 	grp->cpu = -1;
 	grp->next_scan = jiffies;
 	grp->nr_running_avg = 0;
