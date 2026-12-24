@@ -409,6 +409,7 @@ static int f2fs_do_sync_file(struct file *file, loff_t start, loff_t end,
 	enum cp_reason_type cp_reason = 0;
 	unsigned int seq_id = 0;
 	bool has_append;
+	bool flush_all = false;
 
 	if (unlikely(f2fs_readonly(inode->i_sb)))
 		return 0;
@@ -441,8 +442,11 @@ static int f2fs_do_sync_file(struct file *file, loff_t start, loff_t end,
 	 * avoid potential data corruption.
 	 */
 	if (!atomic && has_append &&
-	    F2FS_OPTION(sbi).fsync_mode == FSYNC_MODE_STRICT)
+	    F2FS_OPTION(sbi).fsync_mode == FSYNC_MODE_STRICT) {
 		atomic = true;
+		/* PREFLUSH on the last node block only reaches its device */
+		flush_all = f2fs_is_multi_device(sbi);
+	}
 
 	/* if the inode is dirty, let's recover all the time */
 	if (!f2fs_skip_inode_update(inode, datasync)) {
@@ -488,6 +492,13 @@ go_write:
 		clear_inode_flag(inode, FI_UPDATE_WRITE);
 		goto out;
 	}
+
+	/* the data has to be on all devices before the node blocks */
+	if (flush_all) {
+		ret = f2fs_issue_flush(sbi, 0);
+		if (ret)
+			goto out;
+	}
 sync_nodes:
 	atomic_inc(&sbi->wb_sync_req[NODE]);
 	ret = f2fs_fsync_node_caches(sbi, inode, atomic, &seq_id);
@@ -522,8 +533,10 @@ sync_nodes:
 	 * reordered, we can see simply broken chain, resulting in stopping
 	 * roll-forward recovery. It means we'll recover all or none node blocks
 	 * given fsync mark.
+	 * A strict fsync() on several devices waits, as the flush below has to
+	 * cover the node blocks on the other devices.
 	 */
-	if (!atomic) {
+	if (!atomic || flush_all) {
 		ret = f2fs_wait_on_node_caches_writeback(sbi, seq_id);
 		if (ret)
 			goto out;
@@ -533,7 +546,9 @@ sync_nodes:
 	f2fs_remove_ino_entry(sbi, ino, APPEND_INO);
 	clear_inode_flag(inode, FI_APPEND_WRITE);
 flush_out:
-	if (!atomic && F2FS_OPTION(sbi).fsync_mode != FSYNC_MODE_NOBARRIER)
+	if (flush_all)
+		ret = f2fs_issue_flush(sbi, 0);
+	else if (!atomic && F2FS_OPTION(sbi).fsync_mode != FSYNC_MODE_NOBARRIER)
 		ret = f2fs_issue_flush(sbi, inode->i_ino);
 	if (!ret) {
 		f2fs_remove_ino_entry(sbi, ino, UPDATE_INO);
