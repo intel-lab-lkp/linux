@@ -140,6 +140,12 @@ static void mmc_mq_recovery_handler(struct work_struct *work)
 	struct request_queue *q = mq->queue;
 	struct mmc_host *host = mq->card->host;
 
+	/* Let an in-progress mmc_mq_queue_rq() finish */
+	if (host->cqe_enabled && !host->hsq_enabled) {
+		/* Pairs with smp_store_release() in mmc_mq_queue_rq() */
+		wait_event(mq->wait, !smp_load_acquire(&mq->busy));
+	}
+
 	mmc_get_card(mq->card, &mq->ctx);
 
 	mq->in_recovery = true;
@@ -335,12 +341,22 @@ static blk_status_t mmc_mq_queue_rq(struct blk_mq_hw_ctx *hctx,
 		mq->in_flight[issue_type] -= 1;
 		if (mmc_tot_in_flight(mq) == 0)
 			put_card = true;
-		mq->busy = false;
+		/* Pairs with smp_load_acquire() in mmc_mq_recovery_handler() */
+		smp_store_release(&mq->busy, false);
 		spin_unlock_irq(&mq->lock);
 		if (put_card)
 			mmc_put_card(card, &mq->ctx);
 	} else {
-		WRITE_ONCE(mq->busy, false);
+		/* Pairs with smp_load_acquire() in mmc_mq_recovery_handler() */
+		smp_store_release(&mq->busy, false);
+	}
+
+	if (host->cqe_enabled && !host->hsq_enabled) {
+		/* Pairs with wait_event() in mmc_mq_recovery_handler() */
+		smp_mb();
+		/* Recovery may be waiting for mq->busy to clear */
+		if (unlikely(READ_ONCE(mq->recovery_needed)))
+			wake_up(&mq->wait);
 	}
 
 	return ret;
