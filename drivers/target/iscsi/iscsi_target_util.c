@@ -354,6 +354,45 @@ struct iscsit_cmd *iscsit_find_cmd_from_itt(
 }
 EXPORT_SYMBOL(iscsit_find_cmd_from_itt);
 
+/*
+ * A Text Request with a TTT other than 0xFFFFFFFF asks for the next part of
+ * a SendTargets response that the target split across PDUs. Return the Text
+ * command that is waiting for exactly that continuation: same ITT, and the
+ * TTT the target put in its last response. The caller reuses that command,
+ * which is still linked on conn_cmd_list, so any other command with the same
+ * ITT must not be returned, and the continuation must be an empty, final
+ * PDU: a payload would start a new request on the linked command.
+ */
+struct iscsit_cmd *iscsit_find_text_cmd(struct iscsit_conn *conn,
+					struct iscsi_text *hdr)
+{
+	struct iscsit_cmd *cmd;
+	u32 ttt = be32_to_cpu(hdr->ttt);
+
+	if (ntoh24(hdr->dlength) || !(hdr->flags & ISCSI_FLAG_CMD_FINAL) ||
+	    (hdr->flags & ISCSI_FLAG_TEXT_CONTINUE)) {
+		pr_err("Text continuation with data or without the F bit, ITT: 0x%08x TTT: 0x%08x\n",
+		       hdr->itt, ttt);
+		return NULL;
+	}
+
+	spin_lock_bh(&conn->cmd_lock);
+	list_for_each_entry(cmd, &conn->conn_cmd_list, i_conn_node) {
+		if (cmd->init_task_tag == hdr->itt &&
+		    cmd->iscsi_opcode == ISCSI_OP_TEXT &&
+		    cmd->targ_xfer_tag == ttt) {
+			spin_unlock_bh(&conn->cmd_lock);
+			return cmd;
+		}
+	}
+	spin_unlock_bh(&conn->cmd_lock);
+
+	pr_err("No Text command waiting for ITT: 0x%08x TTT: 0x%08x on CID: %u\n",
+	       hdr->itt, ttt, conn->cid);
+	return NULL;
+}
+EXPORT_SYMBOL(iscsit_find_text_cmd);
+
 struct iscsit_cmd *iscsit_find_cmd_from_itt_or_dump(
 	struct iscsit_conn *conn,
 	itt_t init_task_tag,

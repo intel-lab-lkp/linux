@@ -133,6 +133,8 @@ extern void iscsit_add_cmd_to_immediate_queue(struct iscsit_cmd *,
 extern struct iscsit_cmd *
 iscsit_find_cmd_from_itt_or_dump(struct iscsit_conn *conn,
 				 itt_t init_task_tag, u32 length);
+struct iscsit_cmd *iscsit_find_text_cmd(struct iscsit_conn *conn,
+					struct iscsi_text *hdr);
 
 /*
  * From iscsi_target_nego.c
