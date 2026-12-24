@@ -219,6 +219,12 @@ static int pps_gen_register_cdev(struct pps_gen_device *pps_gen)
 	if (err) {
 		pr_err("failed to add char device %d:%d\n",
 				MAJOR(pps_gen_devt), pps_gen->id);
+		mutex_lock(&pps_gen->info_lock);
+		if (pps_gen->enabled)
+			pps_gen->info->enable(pps_gen, false);
+		WRITE_ONCE(pps_gen->info, NULL);
+		mutex_unlock(&pps_gen->info_lock);
+		wake_up_interruptible_all(&pps_gen->queue);
 		goto put_dev;
 	}
 
