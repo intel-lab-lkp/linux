@@ -1677,6 +1677,8 @@ static int indx_insert_into_root(struct ntfs_index *indx, struct ntfs_inode *ni,
 		hdr->total = cpu_to_le32(hdr_total + ds_root);
 		e = hdr_insert_de(indx, hdr, new_de, root_de, ctx, cmp);
 		WARN_ON(!e);
+		/* mi_resize_attr() does nothing if the size is the same. */
+		mi->dirty = true;
 		fnd_clear(fnd);
 		fnd->root_de = e;
 
