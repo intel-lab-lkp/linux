@@ -101,6 +101,9 @@ static struct io_tlb_mem io_tlb_default_mem;
 
 static unsigned long default_nslabs = IO_TLB_DEFAULT_SIZE >> IO_TLB_SHIFT;
 static unsigned long default_nareas;
+static bool cc_mem_encrypt __ro_after_init;
+static bool cc_guest_mem_encrypt __ro_after_init;
+static bool cc_host_mem_encrypt __ro_after_init;
 static bool swiotlb_cmdline_size_set __initdata;
 
 /**
@@ -463,6 +466,13 @@ static void __init *swiotlb_memblock_alloc(unsigned long nslabs,
 	return tlb;
 }
 
+static void __init swiotlb_init_cc_flags(void)
+{
+	cc_mem_encrypt = cc_platform_has(CC_ATTR_MEM_ENCRYPT);
+	cc_guest_mem_encrypt = cc_platform_has(CC_ATTR_GUEST_MEM_ENCRYPT);
+	cc_host_mem_encrypt = cc_platform_has(CC_ATTR_HOST_MEM_ENCRYPT);
+}
+
 /*
  * Statically reserve bounce buffer space and initialize bounce buffer data
  * structures for the software IO TLB used to implement the DMA API.
@@ -475,6 +485,8 @@ void __init swiotlb_init_remap(bool addressing_limit, unsigned int flags,
 	unsigned int nareas;
 	size_t alloc_size;
 	void *tlb;
+
+	swiotlb_init_cc_flags();
 
 	if (!addressing_limit && !swiotlb_force_bounce)
 		return;
@@ -1556,16 +1568,16 @@ phys_addr_t swiotlb_tbl_map_single(struct device *dev, phys_addr_t orig_addr,
 		return (phys_addr_t)DMA_MAPPING_ERROR;
 	}
 
-	if (cc_platform_has(CC_ATTR_MEM_ENCRYPT))
+	if (cc_mem_encrypt)
 		pr_warn_once("Memory encryption is active and system is using DMA bounce buffers\n");
 
-	if (cc_platform_has(CC_ATTR_GUEST_MEM_ENCRYPT)) {
+	if (cc_guest_mem_encrypt) {
 
 		/* swiotlb pool is incorrect for this device */
 		if (unlikely(mem->cc_shared != force_dma_unencrypted(dev)))
 			return (phys_addr_t)DMA_MAPPING_ERROR;
 
-	} else if (cc_platform_has(CC_ATTR_HOST_MEM_ENCRYPT)) {
+	} else if (cc_host_mem_encrypt) {
 		/*
 		 * On hosts with memory encryption, SWIOTLB-backed memory is
 		 * unencrypted. DMA addresses returned for bounce buffers must
