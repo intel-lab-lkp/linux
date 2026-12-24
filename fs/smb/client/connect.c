@@ -989,6 +989,7 @@ dequeue_mid(struct TCP_Server_Info *server, struct mid_q_entry *mid, bool malfor
 		mid->mid_state = MID_RESPONSE_RECEIVED;
 	else
 		mid->mid_state = MID_RESPONSE_MALFORMED;
+	mid->claimed = false;
 	/*
 	 * Trying to handle/dequeue a mid after the send_recv()
 	 * function has finished processing it is a bug.
@@ -1394,9 +1395,14 @@ next_pdu:
 		}
 
 		if (length < 0) {
-			for (i = 0; i < num_mids; i++)
-				if (mids[i])
+			for (i = 0; i < num_mids; i++) {
+				if (mids[i]) {
+					spin_lock(&server->mid_queue_lock);
+					mids[i]->claimed = false;
+					spin_unlock(&server->mid_queue_lock);
 					release_mid(server, mids[i]);
+				}
+			}
 			continue;
 		}
 

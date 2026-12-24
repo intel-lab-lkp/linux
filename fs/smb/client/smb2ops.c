@@ -421,11 +421,14 @@ __smb2_find_mid(struct TCP_Server_Info *server, char *buf, bool dequeue)
 	list_for_each_entry(mid, &server->pending_mid_q, qhead) {
 		if ((mid->mid == wire_mid) &&
 		    (mid->mid_state == MID_REQUEST_SUBMITTED) &&
-		    (mid->command == shdr->Command)) {
+		    (mid->command == shdr->Command) &&
+		    !mid->claimed) {
 			smb_get_mid(mid);
 			if (dequeue) {
 				list_del_init(&mid->qhead);
 				mid->deleted_from_q = true;
+			} else {
+				mid->claimed = true;
 			}
 			spin_unlock(&server->mid_queue_lock);
 			return mid;
@@ -5368,6 +5371,38 @@ struct smb2_decrypt_work {
 };
 
 
+static bool
+smb2_is_sync_read_mid(const struct mid_q_entry *mid)
+{
+	return !mid->receive && mid->command == SMB2_READ;
+}
+
+static void
+smb2_reject_sync_read(struct TCP_Server_Info *server,
+		      struct mid_q_entry *mid, const char *buf)
+{
+	const struct smb2_hdr *shdr = (const struct smb2_hdr *)buf;
+
+	cifs_server_dbg(VFS,
+			"Unexpected large encrypted read for sync mid %llu\n",
+			mid->mid);
+	mid->credits_received = le16_to_cpu(shdr->CreditRequest);
+#ifdef CONFIG_CIFS_STATS2
+	mid->when_received = jiffies;
+#endif
+	spin_lock(&server->mid_queue_lock);
+	if (!mid->deleted_from_q) {
+		list_del_init(&mid->qhead);
+		mid->deleted_from_q = true;
+	}
+	mid->claimed = false;
+	mid->mid_state = MID_RESPONSE_MALFORMED;
+	spin_unlock(&server->mid_queue_lock);
+	mid_execute_callback(server, mid);
+	wake_up_all(&server->response_q);
+	release_mid(server, mid);
+}
+
 static void smb2_decrypt_offload(struct work_struct *work)
 {
 	struct smb2_decrypt_work *dw = container_of(work,
@@ -5389,6 +5424,8 @@ static void smb2_decrypt_offload(struct work_struct *work)
 	if (mid == NULL) {
 		cifs_dbg(FYI, "mid not found\n");
 		smb2_add_credits_from_hdr(dw->buf, dw->server);
+	} else if (smb2_is_sync_read_mid(mid)) {
+		smb2_reject_sync_read(dw->server, mid, dw->buf);
 	} else {
 		mid->decrypted = true;
 		rc = handle_read_data(dw->server, mid, dw->buf,
@@ -5522,6 +5559,11 @@ receive_encrypted_read(struct TCP_Server_Info *server, struct mid_q_entry **mid,
 		cifs_dbg(FYI, "mid not found\n");
 		smb2_add_credits_from_hdr(buf, server);
 		rc = -1;
+	} else if (smb2_is_sync_read_mid(*mid)) {
+		smb2_reject_sync_read(server, *mid, buf);
+		*mid = NULL;
+		*num_mids = 0;
+		rc = 0;
 	} else {
 		cifs_dbg(FYI, "mid found\n");
 		(*mid)->decrypted = true;
