@@ -717,6 +717,8 @@ int rxe_requester(struct rxe_qp *qp)
 	struct rxe_ah *ah;
 	struct rxe_av *av;
 	unsigned long flags;
+	u64 length_sum;
+	unsigned int i;
 
 	spin_lock_irqsave(&qp->state_lock, flags);
 	if (unlikely(!qp->valid)) {
@@ -785,6 +787,35 @@ int rxe_requester(struct rxe_qp *qp)
 	if (rxe_wqe_is_fenced(qp, wqe)) {
 		qp->req.wait_fence = 1;
 		goto exit;
+	}
+
+	/* C10-93: an RC/UC message whose data segment lengths
+	 * sum past the port maximum is a Local Length Error
+	 * (11.6.2). UD is exempt (C10-93.1.1). Sum the SGE
+	 * lengths in 64 bits instead of trusting the derived,
+	 * 32-bit dma.length. Inline WQEs carry no SGEs, so
+	 * dma.length is the only total recorded; finish_packet()
+	 * bounds their payload by max_inline regardless.
+	 */
+	length_sum = 0;
+	if (wqe->wr.send_flags & IB_SEND_INLINE)
+		length_sum = wqe->dma.length;
+	else
+		for (i = 0; i < wqe->dma.num_sge; i++)
+			length_sum += wqe->dma.sge[i].length;
+
+	if (unlikely(wqe->dma.resid > length_sum)) {
+		rxe_dbg_qp(qp, "invalid dma.resid in send wqe\n");
+		wqe->status = IB_WC_LOC_QP_OP_ERR;
+		goto err;
+	}
+
+	if ((qp_type(qp) == IB_QPT_RC || qp_type(qp) == IB_QPT_UC) &&
+	    unlikely(length_sum > RXE_PORT_MAX_MSG_SZ)) {
+		rxe_dbg_qp(qp,
+			   "message length exceeds the port maximum (local length error)\n");
+		wqe->status = IB_WC_LOC_LEN_ERR;
+		goto err;
 	}
 
 	if (wqe->mask & WR_LOCAL_OP_MASK) {
