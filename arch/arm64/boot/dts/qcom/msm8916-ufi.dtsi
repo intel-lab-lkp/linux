@@ -83,6 +83,10 @@
 	clocks = <&xo_board>, <&sleep_clk>, <0>, <0>, <0>, <0>, <0>;
 };
 
+&gpu {
+	status = "okay";
+};
+
 &mba_mem {
 	status = "okay";
 };
