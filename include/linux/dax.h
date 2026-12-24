@@ -151,6 +151,9 @@ int fs_dax_get(struct dax_device *dax_dev, void *holder,
 int dax_writeback_mapping_range(struct address_space *mapping,
 		struct dax_device *dax_dev, struct writeback_control *wbc);
 int dax_folio_reset_order(struct folio *folio);
+void dax_fsdev_active_get(void);
+void dax_fsdev_active_put(void);
+void dax_break_layout_final_fsdev(struct inode *inode);
 
 dax_entry_t dax_lock_folio(struct folio *folio);
 void dax_unlock_folio(struct folio *folio, dax_entry_t cookie);
@@ -172,6 +175,18 @@ static inline int dax_writeback_mapping_range(struct address_space *mapping,
 		struct dax_device *dax_dev, struct writeback_control *wbc)
 {
 	return -EOPNOTSUPP;
+}
+
+static inline void dax_fsdev_active_get(void)
+{
+}
+
+static inline void dax_fsdev_active_put(void)
+{
+}
+
+static inline void dax_break_layout_final_fsdev(struct inode *inode)
+{
 }
 
 static inline dax_entry_t dax_lock_folio(struct folio *folio)
