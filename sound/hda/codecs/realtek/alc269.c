@@ -5440,6 +5440,8 @@ static const struct hda_fixup alc269_fixups[] = {
 	[ALC282_FIXUP_HP_250G6_EQ] = {
 		.type = HDA_FIXUP_FUNC,
 		.v.func = alc282_fixup_hp_250g6,
+		.chained = true,
+		.chain_id = ALC269_FIXUP_HP_MUTE_LED_MIC1,
 	},
 	[ALC282_FIXUP_ASUS_TX300] = {
 		.type = HDA_FIXUP_FUNC,
