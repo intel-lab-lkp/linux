@@ -800,6 +800,30 @@ xlog_cil_ail_insert_batch(
 }
 
 /*
+ * Return the log tail to use if the AIL gets empty after @ctx was inserted.
+ * Checkpoints overlap, so a later one can start before the commit record of
+ * @ctx. One without a start_lsn cannot, as it has not released its first iclog
+ * yet.
+ */
+static xfs_lsn_t
+xlog_cil_empty_ail_tail(
+	struct xfs_cil_ctx	*ctx)
+{
+	struct xfs_cil		*cil = ctx->cil;
+	struct xfs_cil_ctx	*next;
+	xfs_lsn_t		tail_lsn = ctx->commit_lsn;
+
+	spin_lock(&cil->xc_push_lock);
+	list_for_each_entry(next, &cil->xc_committing, committing) {
+		if (next->sequence > ctx->sequence && next->start_lsn &&
+		    XFS_LSN_CMP(next->start_lsn, tail_lsn) < 0)
+			tail_lsn = next->start_lsn;
+	}
+	spin_unlock(&cil->xc_push_lock);
+	return tail_lsn;
+}
+
+/*
  * Take the checkpoint's log vector chain of items and insert the attached log
  * items into the AIL. This uses bulk insertion techniques to minimise AIL lock
  * traffic.
@@ -848,6 +872,7 @@ xlog_cil_ail_insert(
 	struct xfs_log_vec	*lv;
 	struct xfs_ail_cursor	cur;
 	xfs_lsn_t		old_head;
+	xfs_lsn_t		tail_lsn;
 	int			i = 0;
 
 	/*
@@ -949,9 +974,10 @@ xlog_cil_ail_insert(
 		xlog_cil_ail_insert_batch(ailp, &cur, log_items, i,
 				ctx->start_lsn);
 
+	tail_lsn = xlog_cil_empty_ail_tail(ctx);
 	spin_lock(&ailp->ail_lock);
 	xfs_trans_ail_cursor_done(&cur);
-	ailp->ail_tail_lsn = ctx->commit_lsn;
+	ailp->ail_tail_lsn = tail_lsn;
 	/* xfs_ail_update_finish() drops the ail_lock */
 	xfs_ail_update_finish(ailp, NULLCOMMITLSN);
 }
