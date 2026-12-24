@@ -167,9 +167,9 @@ static int zxi2c_xfer(struct i2c_adapter *adap, struct i2c_msg *msgs, int num)
 		viai2c_fifo_xfer(i2c);
 
 		if (!wait_for_completion_timeout(&i2c->complete, VIAI2C_TIMEOUT))
-			return -ETIMEDOUT;
-
-		ret = i2c->ret;
+			ret = -ETIMEDOUT;
+		else
+			ret = i2c->ret;
 	} else {
 		/* enable byte mode */
 		iowrite16(tmp, base + VIAI2C_REG_CR);
@@ -179,9 +179,11 @@ static int zxi2c_xfer(struct i2c_adapter *adap, struct i2c_msg *msgs, int num)
 		iowrite8(VIAI2C_ISR_NACK_ADDR | VIAI2C_IMR_BYTE, base + VIAI2C_REG_IMR);
 
 		ret = viai2c_xfer(adap, msgs, num);
-		if (ret == -ETIMEDOUT)
-			iowrite16(tmp | VIAI2C_CR_END_MASK, base + VIAI2C_REG_CR);
 	}
+
+	if (ret == -ETIMEDOUT)
+		iowrite16(tmp | VIAI2C_CR_END_MASK, base + VIAI2C_REG_CR);
+
 	/* dis interrupt */
 	iowrite8(0, base + VIAI2C_REG_IMR);
 
