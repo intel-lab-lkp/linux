@@ -112,9 +112,15 @@ static void test_rtc_alarm_handler(struct timer_list *t)
 	rtc_update_irq(rtd->rtc, 1, RTC_AF | RTC_IRQF);
 }
 
+static void test_rtc_timer_shutdown(void *data)
+{
+	timer_shutdown_sync(data);
+}
+
 static int test_probe(struct platform_device *plat_dev)
 {
 	struct rtc_test_data *rtd;
+	int ret;
 
 	rtd = devm_kzalloc(&plat_dev->dev, sizeof(*rtd), GFP_KERNEL);
 	if (!rtd)
@@ -137,6 +143,11 @@ static int test_probe(struct platform_device *plat_dev)
 
 	timer_setup(&rtd->alarm, test_rtc_alarm_handler, 0);
 	rtd->alarm.expires = 0;
+
+	ret = devm_add_action_or_reset(&plat_dev->dev, test_rtc_timer_shutdown,
+				       &rtd->alarm);
+	if (ret)
+		return ret;
 
 	return devm_rtc_register_device(rtd->rtc);
 }
