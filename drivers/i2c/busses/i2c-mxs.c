@@ -532,7 +532,7 @@ static int mxs_i2c_pio_setup_xfer(struct i2c_adapter *adap,
 			if (ret) {
 				dev_dbg(i2c->dev,
 					"PIO: Failed to finish WRITE cmd!\n");
-				break;
+				goto cleanup;
 			}
 
 			/* Check NAK here. */
