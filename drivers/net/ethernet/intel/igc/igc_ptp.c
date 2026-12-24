@@ -68,7 +68,9 @@ static int igc_ptp_adjfine_i225(struct ptp_clock_info *ptp, long scaled_ppm)
 
 	spin_lock_irqsave(&igc->tmreg_lock, flags);
 	igc->ptp_timinca = inca;
-	wr32(IGC_TIMINCA, inca);
+	/* Otherwise igc_ptp_reset() applies it once the PHC is usable */
+	if (!igc->ptp_blocked)
+		wr32(IGC_TIMINCA, inca);
 	spin_unlock_irqrestore(&igc->tmreg_lock, flags);
 
 	return 0;
@@ -82,6 +84,11 @@ static int igc_ptp_adjtime_i225(struct ptp_clock_info *ptp, s64 delta)
 	unsigned long flags;
 
 	spin_lock_irqsave(&igc->tmreg_lock, flags);
+
+	if (igc->ptp_blocked) {
+		spin_unlock_irqrestore(&igc->tmreg_lock, flags);
+		return -EBUSY;
+	}
 
 	igc_ptp_read(igc, &now);
 	now = timespec64_add(now, then);
@@ -103,6 +110,11 @@ static int igc_ptp_gettimex64_i225(struct ptp_clock_info *ptp,
 
 	spin_lock_irqsave(&igc->tmreg_lock, flags);
 
+	if (igc->ptp_blocked) {
+		spin_unlock_irqrestore(&igc->tmreg_lock, flags);
+		return -EBUSY;
+	}
+
 	ptp_read_system_prets(sts);
 	ts->tv_nsec = rd32(IGC_SYSTIML);
 	ts->tv_sec = rd32(IGC_SYSTIMH);
@@ -121,6 +133,11 @@ static int igc_ptp_settime_i225(struct ptp_clock_info *ptp,
 	unsigned long flags;
 
 	spin_lock_irqsave(&igc->tmreg_lock, flags);
+
+	if (igc->ptp_blocked) {
+		spin_unlock_irqrestore(&igc->tmreg_lock, flags);
+		return -EBUSY;
+	}
 
 	igc_ptp_write_i225(igc, ts);
 
@@ -281,6 +298,10 @@ static int igc_ptp_feature_enable_i225(struct ptp_clock_info *ptp,
 			tsim_mask = IGC_TSICR_AUTT0;
 		}
 		spin_lock_irqsave(&igc->tmreg_lock, flags);
+		if (igc->ptp_blocked) {
+			spin_unlock_irqrestore(&igc->tmreg_lock, flags);
+			return -EBUSY;
+		}
 		tsauxc = rd32(IGC_TSAUXC);
 		tsim = rd32(IGC_TSIM);
 		if (on) {
@@ -338,6 +359,10 @@ static int igc_ptp_feature_enable_i225(struct ptp_clock_info *ptp,
 			freqout = IGC_FREQOUT0;
 		}
 		spin_lock_irqsave(&igc->tmreg_lock, flags);
+		if (igc->ptp_blocked) {
+			spin_unlock_irqrestore(&igc->tmreg_lock, flags);
+			return -EBUSY;
+		}
 		tsauxc = rd32(IGC_TSAUXC);
 		tsim = rd32(IGC_TSIM);
 		if (rq->perout.index == 1) {
@@ -391,6 +416,10 @@ static int igc_ptp_feature_enable_i225(struct ptp_clock_info *ptp,
 
 	case PTP_CLK_REQ_PPS:
 		spin_lock_irqsave(&igc->tmreg_lock, flags);
+		if (igc->ptp_blocked) {
+			spin_unlock_irqrestore(&igc->tmreg_lock, flags);
+			return -EBUSY;
+		}
 		tsim = rd32(IGC_TSIM);
 		if (on)
 			tsim |= IGC_TSICR_SYS_WRAP;
@@ -1131,14 +1160,22 @@ static int igc_ptp_getcyclesx64(struct ptp_clock_info *ptp,
 	struct igc_hw *hw = &igc->hw;
 	unsigned long flags;
 
-	spin_lock_irqsave(&igc->free_timer_lock, flags);
+	spin_lock_irqsave(&igc->tmreg_lock, flags);
+
+	if (igc->ptp_blocked) {
+		spin_unlock_irqrestore(&igc->tmreg_lock, flags);
+		return -EBUSY;
+	}
+
+	spin_lock(&igc->free_timer_lock);
 
 	ptp_read_system_prets(sts);
 	ts->tv_nsec = rd32(IGC_SYSTIML_1);
 	ts->tv_sec = rd32(IGC_SYSTIMH_1);
 	ptp_read_system_postts(sts);
 
-	spin_unlock_irqrestore(&igc->free_timer_lock, flags);
+	spin_unlock(&igc->free_timer_lock);
+	spin_unlock_irqrestore(&igc->tmreg_lock, flags);
 
 	return 0;
 }
