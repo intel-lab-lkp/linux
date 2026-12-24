@@ -266,9 +266,8 @@ int apply_relocate_add(Elf32_Shdr *sechdrs,
 
 			pr_debug("Location after: %08X.\n",
 			       *(uint32_t *)location);
-			pr_debug("ie. jump to %08X+%08X = %08X\n",
-				 *(uint32_t *)PPC_LI((uint32_t)location), (uint32_t)location,
-				 (*(uint32_t *)PPC_LI((uint32_t)location)) + (uint32_t)location);
+			pr_debug("ie. jump to %08lX\n",
+				 branch_target(location));
 			break;
 
 		case R_PPC_REL32:
