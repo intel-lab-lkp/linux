@@ -22,6 +22,7 @@
 struct mi_state {
 	u16	eisr;
 	u16	elrsr;
+	u16	invlr;
 	bool	pend;
 };
 
@@ -140,9 +141,14 @@ static bool lr_triggers_eoi(u64 lr)
 	return !(lr & (ICH_LR_STATE | ICH_LR_HW)) && (lr & ICH_LR_EOI);
 }
 
+static bool lr_is_empty(u64 lr)
+{
+	return !(lr & ICH_LR_STATE) && ((lr & ICH_LR_HW) || !(lr & ICH_LR_EOI));
+}
+
 static void vgic_compute_mi_state(struct kvm_vcpu *vcpu, struct mi_state *mi_state)
 {
-	u16 eisr = 0, elrsr = 0;
+	u16 eisr = 0, elrsr = 0, invlr = 0;
 	bool pend = false;
 
 	for (int i = 0; i < kvm_vgic_global_state.nr_lr; i++) {
@@ -150,13 +156,16 @@ static void vgic_compute_mi_state(struct kvm_vcpu *vcpu, struct mi_state *mi_sta
 
 		if (lr_triggers_eoi(lr))
 			eisr |= BIT(i);
-		if (!(lr & ICH_LR_STATE))
+		else if (lr_is_empty(lr))
 			elrsr |= BIT(i);
+		if (!(lr & ICH_LR_STATE))
+			invlr |= BIT(i);
 		pend |= (lr & ICH_LR_STATE) == ICH_LR_PENDING_BIT;
 	}
 
 	mi_state->eisr	= eisr;
 	mi_state->elrsr	= elrsr;
+	mi_state->invlr	= invlr;
 	mi_state->pend	= pend;
 }
 
@@ -192,7 +201,7 @@ u64 vgic_v3_get_misr(struct kvm_vcpu *vcpu)
 	if (__vcpu_sys_reg(vcpu, ICH_HCR_EL2) & ICH_HCR_EL2_UIE) {
 		int used_lrs = kvm_vgic_global_state.nr_lr;
 
-		used_lrs -= hweight16(mi_state.elrsr);
+		used_lrs -= hweight16(mi_state.invlr);
 		reg |= (used_lrs <= 1) ? ICH_MISR_EL2_U : 0;
 	}
 
