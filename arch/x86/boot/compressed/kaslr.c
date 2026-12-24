@@ -173,10 +173,8 @@ static void mem_avoid_memmap(char *str)
 			*k++ = 0;
 
 		rc = parse_memmap(str, &start, &size);
-		if (rc < 0)
-			break;
 		str = k;
-		if (!size)
+		if (rc < 0 || !size)
 			continue;
 
 		if (start == 0) {
