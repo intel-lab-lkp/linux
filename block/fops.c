@@ -321,6 +321,9 @@ static void blkdev_bio_end_io_async(struct bio *bio)
 
 	WRITE_ONCE(iocb->private, NULL);
 
+	if (bio_integrity(bio))
+		bio_integrity_unmap_user(bio);
+
 	if (likely(!bio->bi_status)) {
 		ret = dio->size;
 		iocb->ki_pos += ret;
@@ -380,6 +383,15 @@ static ssize_t __blkdev_direct_IO_async(struct kiocb *iocb,
 	}
 	dio->size = bio->bi_iter.bi_size;
 
+	if (iocb->ki_flags & IOCB_HAS_METADATA) {
+		ret = bio_integrity_map_iter(bio, iocb->private);
+		WRITE_ONCE(iocb->private, NULL);
+		if (unlikely(ret)) {
+			bio_release_pages(bio, false);
+			goto out_bio_put;
+		}
+	}
+
 	if (is_read) {
 		if (user_backed_iter(iter)) {
 			dio->flags |= DIO_SHOULD_DIRTY;
@@ -414,11 +426,6 @@ static ssize_t blkdev_direct_IO(struct kiocb *iocb, struct iov_iter *iter)
 	if (blkdev_dio_invalid(bdev, iocb, iter))
 		return -EINVAL;
 
-	/* HIPRI needs private as bio; HAS_METADATA keeps it as uio_meta */
-	if ((iocb->ki_flags & IOCB_HIPRI) &&
-	    (iocb->ki_flags & IOCB_HAS_METADATA))
-		return -EOPNOTSUPP;
-
 	if (iov_iter_rw(iter) == WRITE) {
 		u16 max_write_streams = bdev_max_write_streams(bdev);
 
@@ -440,11 +447,26 @@ static ssize_t blkdev_direct_IO(struct kiocb *iocb, struct iov_iter *iter)
 	}
 
 	nr_pages = bio_iov_vecs_to_alloc(iter, BIO_MAX_VECS + 1);
+
+	/*
+	 * Polling needs the bio in iocb->private. Only async I/O that fits
+	 * in a single bio publishes that after mapping user PI.
+	 */
+	if ((iocb->ki_flags & IOCB_HIPRI) &&
+	    (iocb->ki_flags & IOCB_HAS_METADATA) &&
+	    (is_sync_kiocb(iocb) || nr_pages > BIO_MAX_VECS ||
+	     (iocb->ki_flags & IOCB_ATOMIC)))
+		return -EOPNOTSUPP;
+
 	if (likely(nr_pages <= BIO_MAX_VECS &&
 		   !(iocb->ki_flags & IOCB_HAS_METADATA))) {
 		if (is_sync_kiocb(iocb))
 			return __blkdev_direct_IO_simple(iocb, iter, bdev,
 							nr_pages);
+		return __blkdev_direct_IO_async(iocb, iter, bdev, nr_pages);
+	} else if (!is_sync_kiocb(iocb) && nr_pages <= BIO_MAX_VECS &&
+		   (iocb->ki_flags & IOCB_HAS_METADATA) &&
+		   !(iocb->ki_flags & IOCB_ATOMIC)) {
 		return __blkdev_direct_IO_async(iocb, iter, bdev, nr_pages);
 	} else if (iocb->ki_flags & IOCB_ATOMIC) {
 		return -EINVAL;
