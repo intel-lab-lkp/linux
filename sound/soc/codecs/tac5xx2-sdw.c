@@ -1863,8 +1863,6 @@ static int tac_io_init(struct device *dev, struct sdw_slave *slave, bool first)
 		dev_dbg(dev, "hid init done\n");
 	}
 
-	tac_dev->hw_init = true;
-
 	return 0;
 
 io_init_err:
@@ -1894,7 +1892,6 @@ static int tac_update_status(struct sdw_slave *slave,
 
 	if (!tac_dev->first_hw_init_done) {
 		pm_runtime_set_active(tac_dev->dev);
-		tac_dev->first_hw_init_done = true;
 		first = true;
 	}
 
@@ -1912,6 +1909,9 @@ static int tac_update_status(struct sdw_slave *slave,
 	if (ret)
 		dev_warn(dev, "Failed to sync regcache after init: %d\n", ret);
 
+	tac_dev->hw_init = true;
+	if (first)
+		tac_dev->first_hw_init_done = true;
 err_out:
 	pm_runtime_mark_last_busy(tac_dev->dev);
 	pm_runtime_put_autosuspend(tac_dev->dev);
