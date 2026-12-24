@@ -50,6 +50,35 @@ config AD525X_DPOT_SPI
 	  To compile this driver as a module, choose M here: the
 	  module will be called ad525x_dpot-spi.
 
+config AMD_PCIE_FPGA_OVERLAY
+	tristate "AMD PCIe FPGA Device Tree Overlay Support"
+	depends on PCI
+	depends on OF
+	depends on OF_OVERLAY
+	depends on PCI_DYNAMIC_OF_NODES
+	depends on ARCH_HAS_DMA_OPS
+	depends on COMMON_CLK
+	select XZ_DEC
+	help
+	  This enables support for AMD (Xilinx) Versal based PCIe FPGA
+	  endpoints whose peripherals are not discoverable and depend on the
+	  loaded programmable logic bitstream.
+
+	  The driver applies a device tree overlay to the endpoint's
+	  dynamically created OF node and populates the child platform
+	  devices. The overlay is taken from the endpoint's config BRAM
+	  (xz-compressed or plain) or, if none is found, from a reference
+	  overlay embedded in the module.
+
+	  Even if this driver does not depend on them, the drivers for the
+	  peripherals described by the overlay (for example CAN FD, I2C,
+	  GPIO and Ethernet) are needed to have a fully functional board.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called amd-pcie-fpga-overlay.
+
+	  If unsure, say N.
+
 config DUMMY_IRQ
 	tristate "Dummy IRQ handler"
 	help

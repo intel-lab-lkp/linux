@@ -1,0 +1,433 @@
+// SPDX-License-Identifier: GPL-2.0
+/* Copyright (C) 2026 Advanced Micro Devices, Inc. */
+/dts-v1/;
+/plugin/;
+
+#include <dt-bindings/gpio/gpio.h>
+
+/*
+ * DEMONSTRATION OVERLAY: This file is embedded in amd-pcie-fpga-overlay.ko
+ * as a reference example for a Xilinx QDMA + Versal configuration.
+ *
+ * IMPORTANT FOR PRODUCTION: This overlay is specific to ONE firmware image
+ * variant and will not work correctly for other board configurations or
+ * PL bitstream versions. Production deployments MUST replace this with
+ * board-specific device tree overlays:
+ *
+ *   - Load from firmware (fw_loader, FW_UPLOAD)
+ *   - Load from embedded config_info_bram (see config_info_bram node)
+ *   - Supply via device tree (fallback)
+ *
+ * This demo overlay describes:
+ *   - QDMA endpoint MMIO aperture (PF0 BAR1, 128 MiB)
+ *   - Xilinx peripheral set (UART, I2C, CAN, Ethernet MAC+DMA)
+ *   - Fixed clock trees (100 MHz AXI, 40 MHz CAN)
+ *   - MSI-X interrupt routing (32 vectors, QDMA usr_irq path)
+ *
+ * The overlay target is the endpoint's OF node (created at PCI enumeration).
+ * Child devices inherit interrupt and address translation from their parent.
+ *
+ * Address translation:
+ *   - AXI MMIO addresses from the PL bitstream are used directly as the
+ *     child-bus address; parent `ranges` maps the 0x4000_0000 AXI window
+ *     to the PF0 BAR1 aperture (BAR1 offset = AXI address - 0x4000_0000)
+ *
+ * Interrupt mapping (32 MSI-X vectors, delivered via linear irq_domain):
+ *   Vector  0: canfd_0                     Vector  1: canfd_1
+ *   Vector  2: rs485                       Vector  3: a2b_i2c
+ *   Vector  7: fpga_i2c
+ *   Vector  8: axi_ethernet_0 (interrupt)  Vector  9: axi_ethernet_0 (mac_irq)
+ *   Vector 10: axi_mcdma_0 MM2S (TX)       Vector 11: axi_mcdma_0 S2MM (RX)
+ *   Vector 12: axi_ethernet_1 (interrupt)  Vector 13: axi_ethernet_1 (mac_irq)
+ *   Vector 14: axi_mcdma_1 MM2S (TX)       Vector 15: axi_mcdma_1 S2MM (RX)
+ *   Vector 16: axi_mcdma_10g MM2S (TX)     Vector 17: axi_mcdma_10g S2MM (RX)
+ *   Vector 26: gmsl_i2c                    Vector 30: qsfp_i2c
+ */
+
+/ {
+	fragment@0 {
+		target-path = "";
+
+		__overlay__ {
+
+			#interrupt-cells = <1>;
+			interrupt-controller;
+
+			#address-cells = <3>;
+			#size-cells = <2>;
+
+			/*
+			 * Fixed-rate clock providers. They deliberately have
+			 * no "compatible" so the platform bus does not bind
+			 * them; the driver registers them with the clk core
+			 * and unregisters them only after all consumer devices
+			 * are removed, enforcing provider-after-consumer
+			 * teardown ordering.
+			 */
+			pl_axi_clk: clock-100000000 {
+				#clock-cells = <0>;
+				clock-frequency = <100000000>;
+			};
+
+			pl_can_clk: clock-40000000 {
+				#clock-cells = <0>;
+				clock-frequency = <40000000>;
+			};
+
+			pl_eth_clk: clock-250000000 {
+				#clock-cells = <0>;
+				clock-frequency = <250000000>;
+			};
+
+			pl_eth_ref_clk: clock-200000000 {
+				#clock-cells = <0>;
+				clock-frequency = <200000000>;
+			};
+
+			pl_eth_mgt_clk: clock-125000000 {
+				#clock-cells = <0>;
+				clock-frequency = <125000000>;
+			};
+
+			pl_xxv_clk: clock-156250000 {
+				#clock-cells = <0>;
+				clock-frequency = <156250000>;
+			};
+
+			pci-ep-bus@0 {
+				compatible = "simple-bus";
+				#address-cells = <2>;
+				#size-cells = <2>;
+
+				/*
+				 * PL peripheral window is exposed through PF0 BAR1:
+				 *   AXI base   = 0x4000_0000       (child-bus base)
+				 *   size       = 0x0800_0000       (128 MiB)
+				 * Child-bus address = AXI address; ranges maps the
+				 * 0x4000_0000 window to BAR1 offset 0.
+				 */
+				ranges = <0x00000000 0x40000000
+					  0x00000001 0x00000000 0x0
+					  0x00000000 0x08000000>;
+
+
+				/* config_info_bram: DTBO / base-config store @ AXI 0x4000_0000, 32K */
+				config_info_bram_ctrl: sram@40000000 {
+					compatible = "mmio-sram";
+					reg = <0x0 0x40000000 0x0 0x8000>;
+					clocks = <&pl_axi_clk>;
+					ranges = <0 0 0x40000000 0x8000>;
+					#address-cells = <1>;
+					#size-cells = <1>;
+					/* Reserve whole BRAM; keep contents unmanaged (can contain random data) */
+					bram-sram@0 {
+						reg = <0x0 0x8000>;
+					};
+				};
+
+				/* canfd_0: CAN FD @ AXI 0x4418_0000 -> MSI-X vec 0 */
+				canfd_0: can@44180000 {
+					compatible = "xlnx,canfd-2.0";
+					reg = <0x0 0x44180000 0x0 0x10000>;
+					interrupts = <0>;
+					clocks = <&pl_can_clk>, <&pl_axi_clk>;
+					clock-names = "can_clk", "s_axi_aclk";
+					tx-mailbox-count = <32>;
+					rx-fifo-depth = <64>;
+				};
+
+				/* canfd_1: CAN FD @ AXI 0x4419_0000 -> MSI-X vec 1 */
+				canfd_1: can@44190000 {
+					compatible = "xlnx,canfd-2.0";
+					reg = <0x0 0x44190000 0x0 0x10000>;
+					interrupts = <1>;
+					clocks = <&pl_can_clk>, <&pl_axi_clk>;
+					clock-names = "can_clk", "s_axi_aclk";
+					tx-mailbox-count = <32>;
+					rx-fifo-depth = <64>;
+				};
+
+				/* rs485: UARTLITE @ AXI 0x441A_0000 -> MSI-X vec 2 */
+				rs485: serial@441a0000 {
+					compatible = "xlnx,axi-uartlite-rs485";
+					reg = <0x0 0x441a0000 0x0 0x10000>;
+					interrupts = <2>;
+					clocks = <&pl_axi_clk>;
+					current-speed = <0x1c200>;
+					xlnx,data-bits = <8>;
+					xlnx,use-parity = <0>;
+				};
+
+				/* a2b_i2c: AXI-IIC @ AXI 0x441B_0000 -> MSI-X vec 3 */
+				a2b_i2c: i2c@441b0000 {
+					compatible = "xlnx,axi-iic-2.1";
+					reg = <0x0 0x441b0000 0x0 0x10000>;
+					interrupts = <3>;
+					clocks = <&pl_axi_clk>;
+					#address-cells = <1>;
+					#size-cells = <0>;
+				};
+
+				fpga_i2c: i2c@441f0000 {
+					compatible = "xlnx,axi-iic-2.1";
+					reg = <0x0 0x441f0000 0x0 0x8000>;
+					interrupts = <7>;
+					clocks = <&pl_axi_clk>;
+					#address-cells = <1>;
+					#size-cells = <0>;
+				};
+
+				board_mgmt_gpio: gpio@441f8000 {
+					compatible = "xlnx,xps-gpio-1.00.a";
+					xlnx,all-inputs = <0x0>;
+					xlnx,tri-default = <0x0>;
+					gpio-line-names = "IMU_SYNC", "IMU_DR", "COM_HPC_GPIO0",
+							  "COM_HPC_GPIO1", "COM_HPC_GPIO2", "COM_HPC_GPIO3";
+					xlnx,gpio2-width = <0x5>;
+					xlnx,dout-default-2 = <0x0>;
+					xlnx,interrupt-present = <0x0>;
+					gpio-controller;
+					xlnx,all-outputs-2 = <0x0>;
+					clocks = <&pl_axi_clk>;
+					xlnx,all-inputs-2 = <0x0>;
+					reg = <0x0 0x441f8000 0x0 0x8000>;
+					xlnx,tri-default-2 = <0x1f>;
+					xlnx,is-dual = <0x1>;
+					xlnx,dout-default = <0x0>;
+					xlnx,gpio-width = <0x1>;
+					#gpio-cells = <0x2>;
+					xlnx,all-outputs = <0x1>;
+				};
+
+				gmsl_i2c: i2c@44200000 {
+					compatible = "xlnx,axi-iic-2.1";
+					reg = <0x0 0x44200000 0x0 0x8000>;
+					interrupts = <26>;
+					clocks = <&pl_axi_clk>;
+					#address-cells = <1>;
+					#size-cells = <0>;
+				};
+
+				qsfp_i2c: i2c@44210000 {
+					compatible = "xlnx,axi-iic-2.1";
+					reg = <0x0 0x44210000 0x0 0x10000>;
+					interrupts = <30>;
+					clocks = <&pl_axi_clk>;
+					#address-cells = <1>;
+					#size-cells = <0>;
+				};
+
+				/*
+				 * Ethernet cluster: nodes are otherwise ordered by base
+				 * address, but each MAC's producers (its MCDMA engine and,
+				 * for eth0, the pl_gpio0 MDIO reset / for xxv, eth_10g_gpio)
+				 * are declared BEFORE the MAC that consumes them.
+				 * of_platform_depopulate() tears nodes down in reverse DT
+				 * order, so this guarantees each MAC is removed before its
+				 * DMA/GPIO providers, preventing dmaengine/clk teardown WARNs
+				 * and MMIO use-after-unmap on rmmod/unbind.
+				 */
+
+				/*
+				 * pl_gpio0: AXI-GPIO @ 0x4454_0000. Channel 1: LED [7:0],
+				 * PHY reset [8]. Channel 2: DIP switches [7:0]; in designs
+				 * with the TPG pipeline resets, also the frame buffer writer
+				 * reset [8] and the TPG reset [9] (Linux GPIO lines 18, 19).
+				 */
+				pl_gpio0: gpio@44540000 {
+					compatible = "xlnx,xps-gpio-1.00.a";
+					reg = <0x0 0x44540000 0x0 0x10000>;
+					#gpio-cells = <2>;
+					gpio-controller;
+					clocks = <&pl_axi_clk>;
+					xlnx,all-inputs = <0>;
+					xlnx,gpio-width = <10>;
+					xlnx,is-dual = <1>;
+					xlnx,gpio2-width = <10>;
+					xlnx,dout-default-2 = <0x0>;
+					xlnx,tri-default-2 = <0xffffffff>;
+				};
+
+				axi_mcdma_0: dma-controller@442c0000 {
+					compatible = "xlnx,axi-mcdma-1.00.a";
+					reg = <0x0 0x442c0000 0 0x10000>;
+					#dma-cells = <1>;
+					xlnx,addrwidth = <0x40>;
+					xlnx,sg-length-width = <0x10>;
+					/* Driver clock names; all three data clocks share s_axi_aclk. */
+					clocks = <&pl_axi_clk>, <&pl_eth_clk>, <&pl_eth_clk>, <&pl_eth_clk>;
+					clock-names = "s_axi_lite_aclk", "m_axi_mm2s_aclk",
+						      "m_axi_s2mm_aclk", "m_axi_sg_aclk";
+
+					dma-channel-mm2s {
+						compatible = "xlnx,axi-dma-mm2s-channel";
+						dma-channels = <1>;
+						interrupts = <10>;
+						xlnx,datawidth = <32>;
+						xlnx,include-dre;
+					};
+
+					dma-channel-s2mm {
+						compatible = "xlnx,axi-dma-s2mm-channel";
+						dma-channels = <1>;
+						interrupts = <11>;
+						xlnx,datawidth = <32>;
+						xlnx,include-dre;
+					};
+				};
+
+				axi_ethernet_0: ethernet@44280000 {
+					compatible = "xlnx,axi-ethernet-1.00.a";
+					reg = <0x0 0x44280000 0 0x40000>;
+					interrupts = <8>, <9>;
+					clocks = <&pl_axi_clk>, <&pl_eth_clk>, <&pl_eth_ref_clk>, <&pl_eth_mgt_clk>;
+					clock-names = "s_axi_lite_clk", "axis_clk", "ref_clk", "mgt_clk";
+					phy-mode = "rgmii-id";
+					phy-handle = <&eth0_phy>;
+					dmas = <&axi_mcdma_0 0>, <&axi_mcdma_0 16>;
+					dma-names = "tx_chan0", "rx_chan0";
+					xlnx,rxmem = <0x1000>;
+					xlnx,rxcsum = <0>;
+					xlnx,txcsum = <0>;
+					label = "FPGA_ETH0";
+
+					axi_ethernet_0_mdio: mdio {
+						#size-cells = <0>;
+						#address-cells = <1>;
+						/* Reset belongs to the whole bus: both PHYs share it.
+						 * Do not request this GPIO separately on each PHY.
+						 */
+						reset-gpios = <&pl_gpio0 8 1>;
+						reset-delay-us = <10000>;
+						reset-post-delay-us = <30000>;
+
+						eth0_phy: ethernet-phy@8 {
+							compatible = "ethernet-phy-ieee802.3-c22";
+							reg = <0x08>;
+							adi,rx-internal-delay-ps = <1600>;
+							adi,tx-internal-delay-ps = <2000>;
+						};
+
+						eth1_phy: ethernet-phy@a {
+							compatible = "ethernet-phy-ieee802.3-c22";
+							reg = <0x0a>;
+							adi,rx-internal-delay-ps = <1600>;
+							adi,tx-internal-delay-ps = <2000>;
+						};
+					};
+				};
+
+				axi_mcdma_1: dma-controller@44340000 {
+					compatible = "xlnx,axi-mcdma-1.00.a";
+					reg = <0x0 0x44340000 0 0x10000>;
+					#dma-cells = <1>;
+					xlnx,addrwidth = <0x40>;
+					xlnx,sg-length-width = <0x10>;
+					clocks = <&pl_axi_clk>, <&pl_eth_clk>, <&pl_eth_clk>, <&pl_eth_clk>;
+					clock-names = "s_axi_lite_aclk", "m_axi_mm2s_aclk",
+						      "m_axi_s2mm_aclk", "m_axi_sg_aclk";
+
+					dma-channel-mm2s {
+						compatible = "xlnx,axi-dma-mm2s-channel";
+						dma-channels = <1>;
+						interrupts = <14>;
+						xlnx,datawidth = <32>;
+						xlnx,include-dre;
+					};
+
+					dma-channel-s2mm {
+						compatible = "xlnx,axi-dma-s2mm-channel";
+						dma-channels = <1>;
+						interrupts = <15>;
+						xlnx,datawidth = <32>;
+						xlnx,include-dre;
+					};
+				};
+
+				axi_ethernet_1: ethernet@44300000 {
+					compatible = "xlnx,axi-ethernet-1.00.a";
+					reg = <0x0 0x44300000 0 0x40000>;
+					interrupts = <12>, <13>;
+					clocks = <&pl_axi_clk>, <&pl_eth_clk>, <&pl_eth_ref_clk>, <&pl_eth_mgt_clk>;
+					clock-names = "s_axi_lite_clk", "axis_clk", "ref_clk", "mgt_clk";
+					phy-mode = "rgmii-id";
+					phy-handle = <&eth1_phy>;
+					dmas = <&axi_mcdma_1 0>, <&axi_mcdma_1 16>;
+					dma-names = "tx_chan0", "rx_chan0";
+					xlnx,rxmem = <0x1000>;
+					xlnx,rxcsum = <0>;
+					xlnx,txcsum = <0>;
+					label = "FPGA_ETH1";
+					/* Both PHY handles resolve through eth0's physical MDIO bus. */
+
+					axi_ethernet_1_mdio: mdio {
+						phandle = <0x42>;
+						#size-cells = <0x0>;
+						#address-cells = <0x1>;
+					};
+				};
+
+				axi_mcdma_10g: dma-controller@44400000 {
+					compatible = "xlnx,axi-mcdma-1.00.a";
+					reg = <0x0 0x44400000 0x0 0x10000>;
+					#dma-cells = <1>;
+					xlnx,addrwidth = <64>;
+					xlnx,sg-length-width = <16>;
+					clocks = <&pl_axi_clk>, <&pl_eth_clk>,
+						 <&pl_eth_clk>, <&pl_eth_clk>;
+					clock-names = "s_axi_lite_aclk", "m_axi_mm2s_aclk",
+						      "m_axi_s2mm_aclk", "m_axi_sg_aclk";
+
+					dma-channel-mm2s {
+						compatible = "xlnx,axi-dma-mm2s-channel";
+						dma-channels = <1>;
+						interrupts = <16>;
+						xlnx,datawidth = <64>;
+						xlnx,include-dre;
+					};
+
+					dma-channel-s2mm {
+						compatible = "xlnx,axi-dma-s2mm-channel";
+						dma-channels = <1>;
+						interrupts = <17>;
+						xlnx,datawidth = <64>;
+						xlnx,include-dre;
+					};
+				};
+
+				eth_10g_gpio: gpio@44440000 {
+					compatible = "xlnx,xps-gpio-1.00.a";
+					reg = <0x0 0x44440000 0x0 0x10000>;
+					clocks = <&pl_axi_clk>;
+					gpio-controller;
+					#gpio-cells = <2>;
+					xlnx,is-dual = <1>;
+					xlnx,gpio-width = <1>;
+					xlnx,gpio2-width = <2>;
+					xlnx,all-outputs-2 = <1>;
+					xlnx,tri-default = <1>;
+					xlnx,tri-default-2 = <0>;
+					xlnx,dout-default = <0>;
+					/* Preserve the carrier's TX polarity correction on probe. */
+					xlnx,dout-default-2 = <2>;
+					gpio-line-names = "RX_STATUS_QPLL_RESET", "RX_POLARITY", "TX_POLARITY";
+				};
+
+				xxv_ethernet_0: ethernet@443c0000 {
+					compatible = "xlnx,xxv-ethernet-1.0";
+					reg = <0x0 0x443c0000 0x0 0x10000>;
+					clocks = <&pl_xxv_clk>, <&pl_axi_clk>, <&pl_axi_clk>;
+					clock-names = "rx_core", "drp", "s_axi";
+					/* clock_stability-gpios = <&eth_10g_gpio 0 0>; */
+					dmas = <&axi_mcdma_10g 0>, <&axi_mcdma_10g 16>;
+					dma-names = "tx_chan0", "rx_chan0";
+					xlnx,rxmem = <0x10000>;
+					phy-mode = "10gbase-r";
+					managed = "in-band-status";
+					local-mac-address = [02 0a 23 00 00 02];
+					label = "FPGA_QSFP0";
+				};
+			};
+		};
+	};
+};
