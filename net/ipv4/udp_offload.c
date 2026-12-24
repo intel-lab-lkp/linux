@@ -488,8 +488,10 @@ struct sk_buff *__udp_gso_segment(struct sk_buff *gso_skb,
 	unsigned int mss;
 	bool copy_dtor;
 	__sum16 check;
+	__be16 oldlen;
 	int ret = 0;
 	u16 newlen;
+	u16 len;
 
 	mss = skb_shinfo(gso_skb)->gso_size;
 	if (gso_skb->len <= sizeof(*uh) + mss)
@@ -545,6 +547,14 @@ struct sk_buff *__udp_gso_segment(struct sk_buff *gso_skb,
 						  ip_hdr(gso_skb)->daddr, 0);
 	}
 
+	/* With GSO_PARTIAL, uh->len is the length of one segment, but the
+	 * checksum covers the whole skb.
+	 */
+	if (skb_shinfo(gso_skb)->gso_type & SKB_GSO_PARTIAL)
+		oldlen = htons(gso_skb->len);
+	else
+		oldlen = udp_hdr(gso_skb)->len;
+
 	skb_pull(gso_skb, sizeof(*uh));
 
 	/* clear destructor to avoid skb_segment assigning it to tail */
@@ -573,7 +583,10 @@ struct sk_buff *__udp_gso_segment(struct sk_buff *gso_skb,
 
 	/* compute checksum adjustment based on old length versus new */
 	newlen = sizeof(*uh) + mss;
-	check = csum16_add(csum16_sub(uh->check, uh->len), htons(newlen));
+	if (skb_is_gso(segs))
+		mss *= skb_shinfo(segs)->gso_segs;
+	check = csum16_add(csum16_sub(uh->check, oldlen),
+			   htons(sizeof(*uh) + mss));
 
 	for (;;) {
 		if (copy_dtor) {
@@ -601,9 +614,10 @@ struct sk_buff *__udp_gso_segment(struct sk_buff *gso_skb,
 	/* Unless skb fits perfectly as GSO_PARTIAL, the trailing
 	 * segment may not be full MSS, account for that in the checksum
 	 */
+	len = skb_tail_pointer(seg) - skb_transport_header(seg) + seg->data_len;
 	if (!skb_is_gso(seg))
-		newlen = skb_tail_pointer(seg) - skb_transport_header(seg) + seg->data_len;
-	check = csum16_add(csum16_sub(uh->check, uh->len), htons(newlen));
+		newlen = len;
+	check = csum16_add(csum16_sub(uh->check, oldlen), htons(len));
 
 	udp_set_len_short(uh, newlen);
 	uh->check = check;
