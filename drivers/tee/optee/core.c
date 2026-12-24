@@ -133,6 +133,11 @@ int optee_open(struct tee_context *ctx, bool cap_memref_null)
 		bool busy = true;
 
 		mutex_lock(&optee->supp.mutex);
+		if (READ_ONCE(teedev->shutdown)) {
+			mutex_unlock(&optee->supp.mutex);
+			kfree(ctxdata);
+			return -ENODEV;
+		}
 		if (!optee->supp.ctx) {
 			busy = false;
 			optee->supp.ctx = ctx;
