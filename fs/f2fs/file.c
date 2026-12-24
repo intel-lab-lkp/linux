@@ -43,6 +43,7 @@ static int do_zero_post_eof_page(struct inode *inode, loff_t new_size)
 {
 	struct f2fs_sb_info *sbi = F2FS_I_SB(inode);
 	loff_t old_size = i_size_read(inode);
+	struct dnode_of_data dn;
 	unsigned int offset, len;
 	pgoff_t bidx;
 	int err;
@@ -67,6 +68,23 @@ static int do_zero_post_eof_page(struct inode *inode, loff_t new_size)
 	err = fill_zero(inode, bidx, offset, len);
 	if (err)
 		return err;
+
+	/*
+	 * A block that is still only reserved has no old data on disk, so
+	 * normal writeback can take care of it. A compressed cluster can have
+	 * data on disk behind a reserved block, and fallocate() on a pinned
+	 * file gives a reserved block an address without writing it.
+	 */
+	if (!f2fs_compressed_file(inode) && !f2fs_is_pinned_file(inode)) {
+		set_new_dnode(&dn, inode, NULL, NULL, 0);
+		err = f2fs_get_dnode_of_data(&dn, bidx, LOOKUP_NODE);
+		if (err)
+			return err;
+		f2fs_put_dnode(&dn);
+		if (dn.data_blkaddr == NEW_ADDR)
+			return 0;
+	}
+
 	return filemap_write_and_wait_range(inode->i_mapping,
 				old_size, old_size + len - 1);
 }
