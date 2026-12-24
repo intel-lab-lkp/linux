@@ -429,7 +429,8 @@ static void check_hotplug_bridge(struct acpiphp_slot *slot, struct pci_dev *dev)
 		return;
 
 	list_for_each_entry(func, &slot->funcs, sibling) {
-		if (PCI_FUNC(dev->devfn) == func->function) {
+		if (func->function == ACPIPHP_ADR_ALL_FUNCTIONS ||
+		    PCI_FUNC(dev->devfn) == func->function) {
 			dev->is_hotplug_bridge = 1;
 			break;
 		}
