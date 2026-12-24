@@ -1354,11 +1354,14 @@ static int rtw89_ops_hw_scan(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 
 	ret = rtw89_hw_scan_offload(rtwdev, rtwvif_link, true);
 	if (ret) {
-		rtw89_hw_scan_abort(rtwdev, rtwvif_link);
 		rtw89_err(rtwdev, "HW scan failed with status: %d\n", ret);
+		/* This reports ieee80211_scan_completed(), so don't return
+		 * an error for the same scan request.
+		 */
+		rtw89_hw_scan_abort(rtwdev, rtwvif_link);
 	}
 
-	return ret;
+	return 0;
 }
 
 static void rtw89_ops_cancel_hw_scan(struct ieee80211_hw *hw,
