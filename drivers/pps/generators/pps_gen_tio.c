@@ -167,20 +167,24 @@ err:
 static int pps_tio_gen_enable(struct pps_gen_device *pps_gen, bool enable)
 {
 	struct pps_tio *tio = container_of(pps_gen->info, struct pps_tio, gen_info);
+	unsigned long flags;
 
 	if (!timekeeping_clocksource_has_base(CSID_X86_ART)) {
 		dev_err_once(tio->dev, "PPS cannot be used as clock is not related to ART");
 		return -ENODEV;
 	}
 
-	guard(spinlock_irqsave)(&tio->lock);
+	if (!enable)
+		hrtimer_cancel(&tio->timer);
+
+	spin_lock_irqsave(&tio->lock, flags);
 	if (enable && !pps_gen->enabled) {
 		pps_tio_direction_output(tio);
 		hrtimer_start(&tio->timer, first_event(tio), HRTIMER_MODE_ABS);
 	} else if (!enable && pps_gen->enabled) {
-		hrtimer_cancel(&tio->timer);
 		pps_tio_disable(tio);
 	}
+	spin_unlock_irqrestore(&tio->lock, flags);
 
 	return 0;
 }
@@ -233,9 +237,12 @@ static int pps_gen_tio_probe(struct platform_device *pdev)
 static void pps_gen_tio_remove(struct platform_device *pdev)
 {
 	struct pps_tio *tio = platform_get_drvdata(pdev);
+	unsigned long flags;
 
 	hrtimer_cancel(&tio->timer);
+	spin_lock_irqsave(&tio->lock, flags);
 	pps_tio_disable(tio);
+	spin_unlock_irqrestore(&tio->lock, flags);
 	pps_gen_unregister_source(tio->pps_gen);
 }
 
