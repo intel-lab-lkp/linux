@@ -80,7 +80,6 @@
 
 			codec_dai: codec {
 				sound-dai = <&da7212>;
-				clocks = <&versa3 1>;
 			};
 		};
 	};

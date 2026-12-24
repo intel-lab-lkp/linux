@@ -81,7 +81,6 @@
 
 		codec_dai: simple-audio-card,codec {
 			sound-dai = <&da7212>;
-			clocks = <&versa3 1>;
 		};
 	};
 
