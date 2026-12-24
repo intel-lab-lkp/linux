@@ -574,7 +574,7 @@ bool pciehp_device_replaced(struct controller *ctrl)
 
 	pdev = pci_get_slot(ctrl->pcie->port->subordinate, PCI_DEVFN(0, 0));
 	if (!pdev)
-		return true;
+		return ctrl->device_enumerated;
 
 	if (pci_read_config_dword(pdev, PCI_VENDOR_ID, &reg) ||
 	    reg != (pdev->vendor | (pdev->device << 16)) ||
@@ -1086,8 +1086,10 @@ struct controller *pcie_init(struct pcie_device *dev)
 	}
 
 	pdev = pci_get_slot(subordinate, PCI_DEVFN(0, 0));
-	if (pdev)
+	if (pdev) {
 		ctrl->dsn = pci_get_dsn(pdev);
+		ctrl->device_enumerated = 1;
+	}
 	pci_dev_put(pdev);
 
 	return ctrl;

@@ -49,6 +49,8 @@ extern int pciehp_poll_time;
  * @dsn: cached copy of Device Serial Number of Function 0 in the hotplug slot
  *	(PCIe r6.2 sec 7.9.3); used to determine whether a hotplugged device
  *	was replaced with a different one during system sleep
+ * @device_enumerated: whether Function 0 was enumerated below the hotplug
+ *	bridge
  * @slot_cap: cached copy of the Slot Capabilities register
  * @inband_presence_disabled: In-Band Presence Detect Disable supported by
  *	controller and disabled per spec recommendation (PCIe r5.0, appendix I
@@ -94,6 +96,7 @@ struct controller {
 
 	u32 slot_cap;				/* capabilities and quirks */
 	unsigned int inband_presence_disabled:1;
+	unsigned int device_enumerated:1;
 
 	u16 slot_ctrl;				/* control register access */
 	struct mutex ctrl_lock;

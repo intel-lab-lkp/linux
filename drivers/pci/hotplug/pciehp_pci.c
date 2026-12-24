@@ -40,6 +40,7 @@ int pciehp_configure_device(struct controller *ctrl)
 
 	dev = pci_get_slot(parent, PCI_DEVFN(0, 0));
 	if (dev) {
+		ctrl->device_enumerated = 1;
 		/*
 		 * The device is already there. Either configured by the
 		 * boot firmware or a previous hotplug event.
@@ -73,7 +74,9 @@ int pciehp_configure_device(struct controller *ctrl)
 	down_read_nested(&ctrl->reset_lock, ctrl->depth);
 
 	dev = pci_get_slot(parent, PCI_DEVFN(0, 0));
-	ctrl->dsn = pci_get_dsn(dev);
+	ctrl->device_enumerated = !!dev;
+	if (dev)
+		ctrl->dsn = pci_get_dsn(dev);
 	pci_dev_put(dev);
 
  out:
@@ -137,5 +140,6 @@ void pciehp_unconfigure_device(struct controller *ctrl, bool presence)
 		pci_dev_put(dev);
 	}
 
+	ctrl->device_enumerated = 0;
 	pci_unlock_rescan_remove();
 }
