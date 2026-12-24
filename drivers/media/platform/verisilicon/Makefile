@@ -43,3 +43,5 @@ hantro-vpu-$(CONFIG_VIDEO_HANTRO_SUNXI) += \
 
 hantro-vpu-$(CONFIG_VIDEO_HANTRO_STM32MP25) += \
 		stm32mp25_vpu_hw.o
+
+obj-$(CONFIG_VIDEO_HANTRO_AV1_KUNIT_TEST) += hantro_av1_test.o

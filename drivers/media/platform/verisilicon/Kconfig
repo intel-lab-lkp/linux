@@ -68,3 +68,14 @@ config VIDEO_HANTRO_STM32MP25
 	default y
 	help
 	  Enable support for STM32MP25 SoCs.
+
+config VIDEO_HANTRO_AV1_KUNIT_TEST
+	bool "KUnit tests for Hantro AV1 input validation" if !KUNIT_ALL_TESTS
+	depends on KUNIT
+	depends on VIDEO_HANTRO=y
+	default KUNIT_ALL_TESTS
+	help
+	  Verify validation of userspace-provided AV1 tile offsets and sizes.
+	  Reject tile ranges that extend beyond the compressed input payload.
+	  Check the input DMA window derived from a valid tile group.
+	  These tests run without a Rockchip VPU.

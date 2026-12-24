@@ -428,6 +428,37 @@ int hantro_av1_prepare_run(struct hantro_ctx *ctx)
 	return hantro_av1_tiles_reallocate(ctx);
 }
 
+int hantro_av1_input(const struct v4l2_ctrl_av1_tile_group_entry *entries,
+		     unsigned int num_tiles, u32 src_len, u32 src_buf_len,
+		     struct hantro_av1_input_buffer *params)
+{
+	u32 first_offset, offset;
+	unsigned int i;
+
+	if (!entries || !num_tiles || !params || src_len > src_buf_len)
+		return -EINVAL;
+
+	first_offset = entries[0].tile_offset;
+	if (first_offset >= src_len)
+		return -EINVAL;
+
+	for (i = 0; i < num_tiles; i++) {
+		u32 tile_offset = entries[i].tile_offset;
+
+		if (tile_offset < first_offset || tile_offset > src_len ||
+		    entries[i].tile_size > src_len - tile_offset)
+			return -EINVAL;
+	}
+
+	offset = first_offset & ~0xf;
+	params->offset = offset;
+	params->start_bit = (first_offset & 0xf) * 8;
+	params->stream_len = src_len - offset;
+	params->buffer_len = src_buf_len - offset;
+
+	return 0;
+}
+
 static int hantro_av1_get_msb(u32 n)
 {
 	if (n == 0)

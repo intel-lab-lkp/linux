@@ -8,6 +8,13 @@
 #define MAX_FRAME_DISTANCE	31
 #define AV1DEC_MAX_PIC_BUFFERS	24
 
+struct hantro_av1_input_buffer {
+	u32 offset;
+	u32 start_bit;
+	u32 stream_len;
+	u32 buffer_len;
+};
+
 #define SCALE_NUMERATOR 8
 #define SUPERRES_SCALE_DENOMINATOR_MIN (SCALE_NUMERATOR + 1)
 
@@ -47,6 +54,9 @@ size_t hantro_av1_chroma_size(struct hantro_ctx *ctx);
 void hantro_av1_exit(struct hantro_ctx *ctx);
 int hantro_av1_init(struct hantro_ctx *ctx);
 int hantro_av1_prepare_run(struct hantro_ctx *ctx);
+int hantro_av1_input(const struct v4l2_ctrl_av1_tile_group_entry *entries,
+		     unsigned int num_tiles, u32 src_len, u32 src_buf_len,
+		     struct hantro_av1_input_buffer *params);
 void hantro_av1_set_global_model(struct hantro_ctx *ctx);
 int hantro_av1_tile_log2(int target);
 int hantro_av1_get_dist(struct hantro_ctx *ctx, int a, int b);

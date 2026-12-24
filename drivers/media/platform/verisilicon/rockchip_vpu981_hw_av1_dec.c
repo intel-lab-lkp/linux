@@ -1323,29 +1323,19 @@ static void rockchip_vpu981_av1_dec_set_parameters(struct hantro_ctx *ctx)
 
 static void
 rockchip_vpu981_av1_dec_set_input_buffer(struct hantro_ctx *ctx,
-					 struct vb2_v4l2_buffer *vb2_src)
+						 struct vb2_v4l2_buffer *vb2_src,
+						 const struct hantro_av1_input_buffer *input)
 {
-	struct hantro_av1_dec_hw_ctx *av1_dec = &ctx->av1_dec;
-	struct hantro_av1_dec_ctrls *ctrls = &av1_dec->ctrls;
-	const struct v4l2_ctrl_av1_tile_group_entry *group_entry =
-	    ctrls->tile_group_entry;
 	struct hantro_dev *vpu = ctx->dev;
 	dma_addr_t src_dma;
-	u32 src_len, src_buf_len;
-	int start_bit, offset;
 
 	src_dma = vb2_dma_contig_plane_dma_addr(&vb2_src->vb2_buf, 0);
-	src_len = vb2_get_plane_payload(&vb2_src->vb2_buf, 0);
-	src_buf_len = vb2_plane_size(&vb2_src->vb2_buf, 0);
 
-	start_bit = (group_entry[0].tile_offset & 0xf) * 8;
-	offset = group_entry[0].tile_offset & ~0xf;
-
-	hantro_reg_write(vpu, &av1_strm_buffer_len, src_buf_len);
-	hantro_reg_write(vpu, &av1_strm_start_bit, start_bit);
-	hantro_reg_write(vpu, &av1_stream_len, src_len);
+	hantro_reg_write(vpu, &av1_strm_buffer_len, input->buffer_len);
+	hantro_reg_write(vpu, &av1_strm_start_bit, input->start_bit);
+	hantro_reg_write(vpu, &av1_stream_len, input->stream_len);
 	hantro_reg_write(vpu, &av1_strm_start_offset, 0);
-	hantro_write_addr(vpu, AV1_INPUT_STREAM, src_dma + offset);
+	hantro_write_addr(vpu, AV1_INPUT_STREAM, src_dma + input->offset);
 }
 
 static void
@@ -1377,6 +1367,10 @@ int rockchip_vpu981_av1_dec_run(struct hantro_ctx *ctx)
 {
 	struct hantro_dev *vpu = ctx->dev;
 	struct vb2_v4l2_buffer *vb2_src;
+	struct hantro_av1_dec_ctrls *ctrls = &ctx->av1_dec.ctrls;
+	struct hantro_av1_input_buffer input;
+	size_t src_len, src_buf_len;
+	u32 num_tiles;
 	int ret;
 
 	hantro_start_prepare_run(ctx);
@@ -1390,6 +1384,15 @@ int rockchip_vpu981_av1_dec_run(struct hantro_ctx *ctx)
 		ret = -EINVAL;
 		goto prepare_error;
 	}
+
+	num_tiles = (u32)ctrls->frame->tile_info.tile_cols *
+		ctrls->frame->tile_info.tile_rows;
+	src_len = vb2_get_plane_payload(&vb2_src->vb2_buf, 0);
+	src_buf_len = vb2_plane_size(&vb2_src->vb2_buf, 0);
+	ret = hantro_av1_input(ctrls->tile_group_entry, num_tiles,
+			       src_len, src_buf_len, &input);
+	if (ret)
+		goto prepare_error;
 
 	hantro_av1_clean_refs(ctx);
 	hantro_av1_frame_ref(ctx, vb2_src->vb2_buf.timestamp);
@@ -1430,7 +1433,7 @@ int rockchip_vpu981_av1_dec_run(struct hantro_ctx *ctx)
 	hantro_reg_write(vpu, &av1_timeout_override_e, 1);
 
 	rockchip_vpu981_av1_dec_set_output_buffer(ctx);
-	rockchip_vpu981_av1_dec_set_input_buffer(ctx, vb2_src);
+	rockchip_vpu981_av1_dec_set_input_buffer(ctx, vb2_src, &input);
 
 	hantro_end_prepare_run(ctx);
 
