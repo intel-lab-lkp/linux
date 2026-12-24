@@ -84,6 +84,45 @@ void set_default_vmx_state(struct kvm_nested_state *state, int size)
 	set_revision_id_for_vmcs12(state, VMCS12_REVISION);
 }
 
+/*
+ * Verify that KVM restores VMX operation in SMM, i.e. the SMM flags, when the
+ * state has no vmcs12 because no VMCS is loaded.
+ */
+static void test_vmx_nested_state_smm(struct kvm_vcpu *vcpu,
+				      struct kvm_nested_state *state,
+				      int state_sz)
+{
+	struct kvm_vcpu_events events;
+
+	vcpu_events_get(vcpu, &events);
+	events.flags |= KVM_VCPUEVENT_VALID_SMM;
+	events.smi.smm = 1;
+	vcpu_events_set(vcpu, &events);
+
+	set_default_vmx_state(state, state_sz);
+	state->size = sizeof(*state);
+	state->flags = 0;
+	state->hdr.vmx.vmcs12_pa = -1ull;
+	state->hdr.vmx.smm.flags = KVM_STATE_NESTED_SMM_VMXON;
+	test_nested_state(vcpu, state);
+
+	vcpu_nested_state_get(vcpu, state);
+	TEST_ASSERT_EQ(state->size, sizeof(*state));
+	TEST_ASSERT_EQ(state->flags, 0);
+	TEST_ASSERT_EQ(state->hdr.vmx.vmxon_pa, 0x1000);
+	TEST_ASSERT_EQ(state->hdr.vmx.vmcs12_pa, -1ull);
+	TEST_ASSERT_EQ(state->hdr.vmx.smm.flags, KVM_STATE_NESTED_SMM_VMXON);
+
+	/* SMM guest mode is invalid without a vmcs12. */
+	set_default_vmx_state(state, state_sz);
+	state->size = sizeof(*state);
+	state->flags = 0;
+	state->hdr.vmx.vmcs12_pa = -1ull;
+	state->hdr.vmx.smm.flags = KVM_STATE_NESTED_SMM_VMXON |
+				   KVM_STATE_NESTED_SMM_GUEST_MODE;
+	test_nested_state_expect_einval(vcpu, state);
+}
+
 void test_vmx_nested_state(struct kvm_vcpu *vcpu)
 {
 	/* Add a page for VMCS12. */
@@ -244,6 +283,11 @@ void test_vmx_nested_state(struct kvm_vcpu *vcpu)
 	TEST_ASSERT_EQ(state->hdr.vmx.vmxon_pa, -1ull);
 	TEST_ASSERT_EQ(state->hdr.vmx.vmcs12_pa, -1ull);
 	TEST_ASSERT_EQ(state->flags, 0);
+
+	if (kvm_has_cap(KVM_CAP_X86_SMM))
+		test_vmx_nested_state_smm(vcpu, state, state_sz);
+	else
+		pr_info("SMM not supported, skipping SMM nested state tests\n");
 
 	free(state);
 }
