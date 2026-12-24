@@ -281,6 +281,17 @@ static inline int smb2_read_req_len(struct smb2_read_req *h)
 
 static inline int smb2_write_req_len(struct smb2_write_req *h)
 {
+	/*
+	 * An RDMA write has Length == 0 and the size of the data that the
+	 * server reads from the client in RemainingBytes. A write with data
+	 * inline is charged for Length, whatever Channel says.
+	 */
+	if (!h->Length &&
+	    (h->Channel == SMB2_CHANNEL_RDMA_V1 ||
+	     h->Channel == SMB2_CHANNEL_RDMA_V1_INVALIDATE ||
+	     h->Channel == SMB2_CHANNEL_RDMA_TRANSFORM))
+		return le32_to_cpu(h->RemainingBytes);
+
 	return le32_to_cpu(h->Length);
 }
 
