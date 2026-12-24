@@ -2400,22 +2400,24 @@ out:
 }
 
 /*
- * Check if block is in excluded regions for block allocation. The simple
- * allocator that runs during replay phase is calls this function to see
- * if it is okay to use a block.
+ * Check if the cluster of a block overlaps a region that is excluded from block
+ * allocation. The simple allocator, which runs during the replay phase, calls
+ * this function to see if it is okay to use a cluster.
  */
 bool ext4_fc_replay_check_excluded(struct super_block *sb, ext4_fsblk_t blk)
 {
+	struct ext4_sb_info *sbi = EXT4_SB(sb);
+	struct ext4_fc_replay_state *state = &sbi->s_fc_replay_state;
+	ext4_fsblk_t cluster = EXT4_B2C(sbi, blk);
+	struct ext4_fc_alloc_region *region;
 	int i;
-	struct ext4_fc_replay_state *state;
 
-	state = &EXT4_SB(sb)->s_fc_replay_state;
 	for (i = 0; i < state->fc_regions_valid; i++) {
-		if (state->fc_regions[i].ino == 0 ||
-			state->fc_regions[i].len == 0)
+		region = &state->fc_regions[i];
+		if (region->ino == 0 || region->len == 0)
 			continue;
-		if (in_range(blk, state->fc_regions[i].pblk,
-					state->fc_regions[i].len))
+		if (cluster >= EXT4_B2C(sbi, region->pblk) &&
+		    cluster <= EXT4_B2C(sbi, region->pblk + region->len - 1))
 			return true;
 	}
 	return false;
