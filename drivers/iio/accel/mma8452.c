@@ -1777,16 +1777,18 @@ static void mma8452_remove(struct i2c_client *client)
 	iio_device_unregister(indio_dev);
 
 	pm_runtime_disable(dev);
-	pm_runtime_set_suspended(dev);
 
 	if (client->irq)
 		free_irq(client->irq, indio_dev);
 
 	iio_triggered_buffer_cleanup(indio_dev);
 	mma8452_trigger_cleanup(indio_dev);
-	mma8452_standby(iio_priv(indio_dev));
 
-	regulator_bulk_disable(ARRAY_SIZE(data->regs), data->regs);
+	if (!pm_runtime_status_suspended(dev)) {
+		mma8452_standby(iio_priv(indio_dev));
+		regulator_bulk_disable(ARRAY_SIZE(data->regs), data->regs);
+		pm_runtime_set_suspended(dev);
+	}
 }
 
 #ifdef CONFIG_PM
