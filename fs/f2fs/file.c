@@ -2765,9 +2765,18 @@ static int f2fs_ioc_commit_atomic_write(struct file *filp)
 	inode_lock(inode);
 
 	if (f2fs_is_atomic_file(inode)) {
-		ret = f2fs_commit_atomic_write(inode);
-		if (!ret)
-			ret = f2fs_do_sync_file(filp, 0, LLONG_MAX, 0, true);
+		/* this can need GC to free space, so do it without the lock */
+		ret = filemap_write_and_wait_range(inode->i_mapping, 0,
+						   LLONG_MAX);
+		if (!ret) {
+			/* GC must not move blocks until nodes are written */
+			f2fs_down_write(&F2FS_I(inode)->i_gc_rwsem[WRITE]);
+			ret = f2fs_commit_atomic_write(inode);
+			if (!ret)
+				ret = f2fs_do_sync_file(filp, 0, LLONG_MAX, 0,
+							true);
+			f2fs_up_write(&F2FS_I(inode)->i_gc_rwsem[WRITE]);
+		}
 
 		f2fs_abort_atomic_write_locked(inode, ret);
 	} else {

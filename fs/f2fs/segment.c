@@ -408,21 +408,34 @@ out:
 int f2fs_commit_atomic_write(struct inode *inode)
 {
 	struct f2fs_sb_info *sbi = F2FS_I_SB(inode);
-	struct f2fs_inode_info *fi = F2FS_I(inode);
+	struct f2fs_inode_info *cow_fi = F2FS_I(F2FS_I(inode)->cow_inode);
 	struct f2fs_lock_context lc;
 	int err;
 
-	err = filemap_write_and_wait_range(inode->i_mapping, 0, LLONG_MAX);
-	if (err)
-		return err;
+	/*
+	 * GC must not move the COW blocks after the flush. The caller holds
+	 * i_gc_rwsem of the atomic inode.
+	 */
+	f2fs_down_write_nested(&cow_fi->i_gc_rwsem[WRITE],
+			       SINGLE_DEPTH_NESTING);
 
-	f2fs_down_write(&fi->i_gc_rwsem[WRITE]);
+	/*
+	 * PREFLUSH on the last node block only reaches its device. Flush all
+	 * devices before the blocks are replaced, so a failure can abort.
+	 */
+	if (f2fs_is_multi_device(sbi)) {
+		err = f2fs_issue_flush(sbi, 0);
+		if (err)
+			goto out;
+	}
+
 	f2fs_lock_op(sbi, &lc);
 
 	err = __f2fs_commit_atomic_write(inode);
 
 	f2fs_unlock_op(sbi, &lc);
-	f2fs_up_write(&fi->i_gc_rwsem[WRITE]);
+out:
+	f2fs_up_write(&cow_fi->i_gc_rwsem[WRITE]);
 
 	return err;
 }
@@ -605,7 +618,7 @@ static int submit_flush_wait(struct f2fs_sb_info *sbi, nid_t ino)
 				GFP_NOFS | __GFP_NOFAIL);
 
 	for (i = 0; i < sbi->s_ndevs; i++) {
-		if (!f2fs_is_dirty_device(sbi, ino, i, FLUSH_INO))
+		if (ino && !f2fs_is_dirty_device(sbi, ino, i, FLUSH_INO))
 			continue;
 
 		bio_init(&flush_bio[i].bio, FDEV(i).bdev, NULL, 0,
@@ -671,6 +684,7 @@ repeat:
 	goto repeat;
 }
 
+/* flush the devices that have dirty data of @ino, or all if @ino is 0 */
 int f2fs_issue_flush(struct f2fs_sb_info *sbi, nid_t ino)
 {
 	struct flush_cmd_control *fcc = SM_I(sbi)->fcc_info;
