@@ -58,7 +58,58 @@ static unsigned long efi_runtime, efi_nr_tables;
 
 unsigned long efi_fw_vendor, efi_config_table;
 
+#ifdef CONFIG_TCG_VTPM_PROXY_EFI
+static unsigned long vtpm_phys __initdata = EFI_INVALID_TABLE_ADDR;
+static bool vtpm_requested __initdata;
+struct efi_vtpm_image efi_vtpm __initdata;
+
+static int __init parse_vtpm(char *arg)
+{
+	vtpm_requested = arg && *arg;
+	return 0;
+}
+early_param("vtpm_proxy_elf", parse_vtpm);
+
+static int __init reserve_vtpm(void)
+{
+	struct linux_efi_vtpm *table;
+	efi_memory_desc_t md;
+	size_t size, len;
+	int rc;
+
+	if (boot_params.secure_boot != efi_secureboot_mode_disabled ||
+	    !PAGE_ALIGNED(vtpm_phys) || efi_mem_desc_lookup(vtpm_phys, &md) ||
+	    md.type != EFI_LOADER_DATA)
+		return -EINVAL;
+
+	table = early_memremap(vtpm_phys, sizeof(*table));
+	if (!table)
+		return -ENOMEM;
+	size = table->size;
+	early_memunmap(table, sizeof(*table));
+	if (!size || size > EFI_VTPM_MAX_SIZE)
+		return -EINVAL;
+
+	len = PAGE_ALIGN(struct_size_t(struct linux_efi_vtpm, data, size));
+	if (len > efi_mem_desc_end(&md) - vtpm_phys ||
+	    !e820__mapped_all(vtpm_phys, vtpm_phys + len, E820_TYPE_RAM) ||
+	    memblock_is_region_reserved(vtpm_phys, len))
+		return -EINVAL;
+
+	rc = memblock_reserve_kern(vtpm_phys, len);
+	if (rc)
+		return rc;
+
+	efi_vtpm.base = vtpm_phys;
+	efi_vtpm.size = size;
+	return 0;
+}
+#endif
+
 static const efi_config_table_type_t arch_tables[] __initconst = {
+#ifdef CONFIG_TCG_VTPM_PROXY_EFI
+	{LINUX_EFI_VTPM_GUID,		&vtpm_phys,		"vTPM"		},
+#endif
 #ifdef CONFIG_X86_UV
 	{UV_SYSTEM_TABLE_GUID,		&uv_systab_phys,	"UVsystab"	},
 #endif
@@ -448,6 +499,9 @@ static int __init efi_systab_init(unsigned long phys)
  *   data, which is released to the page allocator once the kernel is up and
  *   running, and so the table is stale by the time kexec boots the next kernel.
  *
+ * - The vTPM table holds the executable itself. The proxy driver frees
+ *   the pages after copying it to ramfs.
+ *
  * - The TPM event log table is installed by the EFI stub too. It is allocated
  *   from EFI loader data rather than ACPI reclaim memory, as the latter would
  *   create an E820 entry that may move around between boots, which breaks
@@ -469,6 +523,7 @@ bool __init x86_efi_config_table_is_usable(const efi_guid_t *guid,
 
 	return efi_guidcmp(*guid, LINUX_EFI_INITRD_MEDIA_GUID) &&
 	       efi_guidcmp(*guid, LINUX_EFI_TPM_EVENT_LOG_GUID) &&
+	       efi_guidcmp(*guid, LINUX_EFI_VTPM_GUID) &&
 	       efi_guidcmp(*guid, EFI_MEMORY_ATTRIBUTES_TABLE_GUID);
 }
 
@@ -521,6 +576,15 @@ void __init efi_init(void)
 
 	if (efi_config_init(arch_tables))
 		return;
+
+#ifdef CONFIG_TCG_VTPM_PROXY_EFI
+	if (vtpm_requested) {
+		int rc = reserve_vtpm();
+
+		if (rc)
+			pr_err("Cannot reserve vTPM emulator: %d\n", rc);
+	}
+#endif
 
 	/*
 	 * Note: We currently don't support runtime services on an EFI

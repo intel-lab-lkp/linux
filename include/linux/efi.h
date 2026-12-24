@@ -1368,6 +1368,13 @@ struct linux_efi_vtpm {
 	u64 size;
 	u8 data[] __counted_by(size);
 };
+
+struct efi_vtpm_image {
+	phys_addr_t base;
+	size_t size;
+};
+
+extern struct efi_vtpm_image efi_vtpm;
 #endif
 
 /* Header of a populated EFI secret area */
