@@ -840,6 +840,67 @@ int kvm_lapic_find_highest_irr(struct kvm_vcpu *vcpu)
 }
 EXPORT_SYMBOL_FOR_KVM_INTERNAL(kvm_lapic_find_highest_irr);
 
+static void kvm_wake_vcpus_with_pending_irr(struct kvm *kvm)
+{
+	struct kvm_vcpu *vcpu;
+	unsigned long i;
+
+	/*
+	 * Reuse kvm_lapic_find_highest_irr(): with APICv active irr_pending
+	 * is pinned true (kvm_apic_update_apicv() sets it unconditionally,
+	 * and the APICv path of apic_clear_irr() never clears it), so the
+	 * helper searches the backing page and sees interrupts posted by
+	 * hardware.
+	 *
+	 * Do not filter on blocking state or APICv activation: both checks
+	 * are racy.  A vCPU can block right after the check and hardware can
+	 * set IRR right after the read.  IsRunning is already 0 (vcpu_put)
+	 * before the vCPU thread publishes its wait entry in
+	 * kvm_vcpu_block(), and errata #1235 leaves no ordering barrier
+	 * between the atomic IRR update and the IsRunning read that
+	 * discards the GA log entry, so a hard filter could skip exactly
+	 * the wakeup this scan exists to recover.  Waking a non-blocking
+	 * vCPU is a harmless no-op, so scan broadly.
+	 */
+	kvm_for_each_vcpu(i, vcpu, kvm) {
+		if (lapic_in_kernel(vcpu) &&
+		    kvm_lapic_find_highest_irr(vcpu) >= 0)
+			kvm_vcpu_wake_up(vcpu);
+	}
+}
+
+bool kvm_lapic_wake_vcpus_with_pending_irr(ktime_t *next_scan,
+					   unsigned int min_interval_ms)
+{
+	struct kvm *kvm;
+	ktime_t now;
+
+	/*
+	 * Lockless pre-filter: the deadline is owned by the non-reentrant
+	 * work item that calls this helper, so reading it before taking
+	 * kvm_lock is an exact check, not a hint.  Early retries skip the
+	 * lock entirely instead of contending on it.
+	 */
+	if (ktime_before(ktime_get(), *next_scan))
+		return false;
+
+	guard(mutex)(&kvm_lock);
+
+	/* Time scan admissions under the lock, not the worker starts. */
+	now = ktime_get();
+	if (ktime_before(now, *next_scan))
+		return false;
+
+	*next_scan = ktime_add_ms(now, min_interval_ms);
+	list_for_each_entry(kvm, &vm_list, vm_list) {
+		kvm_wake_vcpus_with_pending_irr(kvm);
+		cond_resched();	/* yields the CPU, not kvm_lock */
+	}
+
+	return true;
+}
+EXPORT_SYMBOL_FOR_KVM_INTERNAL(kvm_lapic_wake_vcpus_with_pending_irr);
+
 static int __apic_accept_irq(struct kvm_lapic *apic, int delivery_mode,
 			     int vector, int level, int trig_mode,
 			     struct rtc_status *rtc_status);
