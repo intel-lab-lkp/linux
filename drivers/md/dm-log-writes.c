@@ -481,6 +481,8 @@ next:
 				ret = log_one_block(lc, block, sector);
 				if (!ret && super)
 					ret = log_super(lc);
+				else if (ret && super)
+					put_io_block(lc);
 				if (ret) {
 					spin_lock_irq(&lc->blocks_lock);
 					lc->logging_enabled = false;
