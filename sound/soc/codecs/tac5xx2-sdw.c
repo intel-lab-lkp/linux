@@ -58,6 +58,8 @@
 #define TAC_VOLUME_REG(func, fu, ch) \
 	SDW_SDCA_CTL(TAC_FUNCTION_ID_##func, TAC_SDCA_ENT_##fu, \
 		     TAC_SDCA_CHANNEL_VOLUME, TAC_CHANNEL_##ch)
+/* Power-on volume, -100 dBFS in Q7.8. It is below the mixer range. */
+#define TAC_VOLUME_PWR_ON	0x9c00
 
 /* mute registers */
 #define FU21_L_MUTE_REG  TAC_MUTE_REG(SA, FU21, LEFT)
@@ -203,6 +205,18 @@ static const struct reg_sequence tac_spk_seq[] = {
 			      TAC_SDCA_CHANNEL_VOLUME, TAC_CHANNEL_LEFT), 0),
 	REG_SEQ0(SDW_SDCA_CTL(TAC_FUNCTION_ID_SA, TAC_SDCA_ENT_FU21,
 			      TAC_SDCA_CHANNEL_VOLUME, TAC_CHANNEL_RIGHT), 0),
+};
+
+static const struct reg_sequence tac_dmic_seq[] = {
+	REG_SEQ0(TAC_VOLUME_REG(SM, FU113, LEFT), 0),
+	REG_SEQ0(TAC_VOLUME_REG(SM, FU113, RIGHT), 0),
+};
+
+static const struct reg_sequence tac_uaj_seq[] = {
+	REG_SEQ0(TAC_VOLUME_REG(UAJ, FU41, LEFT), 0),
+	REG_SEQ0(TAC_VOLUME_REG(UAJ, FU41, RIGHT), 0),
+	REG_SEQ0(SDW_SDCA_CTL(TAC_FUNCTION_ID_UAJ, TAC_SDCA_ENT_FU36,
+			      TAC_SDCA_CHANNEL_VOLUME, TAC_JACK_MONO_CS), 0),
 };
 
 static bool tac_volatile_reg(struct device *dev, unsigned int reg)
@@ -1570,6 +1584,26 @@ static void tac_sync_cache_from_raw_cache(struct tac5xx2_prv *tac_dev, unsigned 
 	regmap_write(tac_dev->regmap, reg, lo | (hi << 8));
 }
 
+/* initialize volume to 0dB if user has not set */
+static int tac_init_volume(struct tac5xx2_prv *tac_dev,
+			   const struct reg_sequence *seq, int num_regs)
+{
+	unsigned int val;
+	int i, ret;
+
+	for (i = 0; i < num_regs; i++) {
+		if (!regmap_read(tac_dev->regmap, seq[i].reg, &val) &&
+		    val != TAC_VOLUME_PWR_ON)
+			continue;
+
+		ret = regmap_write(tac_dev->regmap, seq[i].reg, seq[i].def);
+		if (ret)
+			return ret;
+	}
+
+	return 0;
+}
+
 static int tac_io_init(struct device *dev, struct sdw_slave *slave, bool first)
 {
 	struct tac5xx2_prv *tac_dev = dev_get_drvdata(dev);
@@ -1623,8 +1657,8 @@ static int tac_io_init(struct device *dev, struct sdw_slave *slave, bool first)
 			tac_sync_cache_from_raw_cache(tac_dev, TAC_AMP_LVL_CFG0);
 			tac_sync_cache_from_raw_cache(tac_dev, TAC_AMP_LVL_CFG1);
 
-			ret = regmap_multi_reg_write(tac_dev->regmap, tac_spk_seq,
-						     ARRAY_SIZE(tac_spk_seq));
+			ret = tac_init_volume(tac_dev, tac_spk_seq,
+					      ARRAY_SIZE(tac_spk_seq));
 			if (ret) {
 				dev_err(dev, "init writes failed, err=%d", ret);
 				goto io_init_err;
@@ -1640,6 +1674,15 @@ static int tac_io_init(struct device *dev, struct sdw_slave *slave, bool first)
 			goto io_init_err;
 		}
 		dev_dbg(dev, "smartmic init done\n");
+
+		if (first) {
+			ret = tac_init_volume(tac_dev, tac_dmic_seq,
+					      ARRAY_SIZE(tac_dmic_seq));
+			if (ret) {
+				dev_err(dev, "dmic vol init failed, err=%d\n", ret);
+				goto io_init_err;
+			}
+		}
 	}
 
 	if (tac_dev->uaj_func_data) {
@@ -1652,6 +1695,13 @@ static int tac_io_init(struct device *dev, struct sdw_slave *slave, bool first)
 		dev_dbg(dev, "uaj init done\n");
 
 		if (first) {
+			ret = tac_init_volume(tac_dev, tac_uaj_seq,
+					      ARRAY_SIZE(tac_uaj_seq));
+			if (ret) {
+				dev_err(dev, "uaj vol init failed, err=%d\n", ret);
+				goto io_init_err;
+			}
+
 			if (tac_dev->hs_jack) {
 				ret = tac5xx2_jack_init(tac_dev);
 				if (ret) {
