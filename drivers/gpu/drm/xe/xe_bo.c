@@ -2777,10 +2777,29 @@ static int __xe_bo_fixed_placement(struct xe_device *xe,
 	return 0;
 }
 
+static int xe_bo_ggtt_insert_avoid(struct xe_ggtt *ggtt, struct xe_bo *bo,
+				   u64 ggtt_avoid, struct drm_exec *exec)
+{
+	struct xe_device *xe = xe_bo_device(bo);
+	u64 avoid_end = ggtt_avoid + xe_bo_size(bo);
+	u64 limit = U64_MAX;
+	int err;
+
+	if (bo->flags & XE_BO_FLAG_STOLEN &&
+	    xe_ttm_stolen_cpu_access_needs_ggtt(xe))
+		limit = pci_resource_len(to_pci_dev(xe->drm.dev), 2);
+
+	err = xe_ggtt_insert_bo_at(ggtt, bo, 0, min(ggtt_avoid, limit), exec);
+	if (err == -ENOSPC)
+		err = xe_ggtt_insert_bo_at(ggtt, bo, avoid_end, limit, exec);
+
+	return err;
+}
+
 static struct xe_bo *
 __xe_bo_create_locked(struct xe_device *xe,
 		      struct xe_tile *tile, struct xe_vm *vm,
-		      size_t size, u64 start, u64 end,
+		      size_t size, u64 start, u64 end, u64 ggtt_avoid,
 		      u16 cpu_caching, enum ttm_bo_type type, u32 flags,
 		      u64 alignment, struct drm_exec *exec)
 {
@@ -2839,7 +2858,10 @@ __xe_bo_create_locked(struct xe_device *xe,
 			if (t != tile && !(bo->flags & XE_BO_FLAG_GGTTx(t)))
 				continue;
 
-			if (flags & XE_BO_FLAG_FIXED_PLACEMENT) {
+			if (ggtt_avoid != ~0ull) {
+				err = xe_bo_ggtt_insert_avoid(t->mem.ggtt, bo,
+							      ggtt_avoid, exec);
+			} else if (flags & XE_BO_FLAG_FIXED_PLACEMENT) {
 				err = xe_ggtt_insert_bo_at(t->mem.ggtt, bo,
 							   start + xe_bo_size(bo), U64_MAX,
 							   exec);
@@ -2881,7 +2903,7 @@ struct xe_bo *xe_bo_create_locked(struct xe_device *xe, struct xe_tile *tile,
 				  enum ttm_bo_type type, u32 flags,
 				  struct drm_exec *exec)
 {
-	return __xe_bo_create_locked(xe, tile, vm, size, 0, ~0ULL, 0, type,
+	return __xe_bo_create_locked(xe, tile, vm, size, 0, ~0ULL, ~0ULL, 0, type,
 				     flags, 0, exec);
 }
 
@@ -2897,7 +2919,7 @@ static struct xe_bo *xe_bo_create_novm(struct xe_device *xe, struct xe_tile *til
 
 	xe_validation_guard(&ctx, &xe->val, &exec, (struct xe_val_flags) {.interruptible = intr},
 			    ret) {
-		bo = __xe_bo_create_locked(xe, tile, NULL, size, 0, ~0ULL,
+		bo = __xe_bo_create_locked(xe, tile, NULL, size, 0, ~0ULL, ~0ULL,
 					   cpu_caching, type, flags, alignment, &exec);
 		drm_exec_retry_on_contention(&exec);
 		if (IS_ERR(bo)) {
@@ -3082,7 +3104,7 @@ struct xe_bo *xe_bo_create_user(struct xe_device *xe,
 
 	if (vm || exec) {
 		xe_assert(xe, exec);
-		bo = __xe_bo_create_locked(xe, NULL, vm, size, 0, ~0ULL,
+		bo = __xe_bo_create_locked(xe, NULL, vm, size, 0, ~0ULL, ~0ULL,
 					   cpu_caching, ttm_bo_type_device,
 					   flags, 0, exec);
 		if (!IS_ERR(bo))
@@ -3122,7 +3144,7 @@ struct xe_bo *xe_bo_create_pin_range_novm(struct xe_device *xe, struct xe_tile *
 	int err = 0;
 
 	xe_validation_guard(&ctx, &xe->val, &exec, (struct xe_val_flags) {}, err) {
-		bo = __xe_bo_create_locked(xe, tile, NULL, size, start, end,
+		bo = __xe_bo_create_locked(xe, tile, NULL, size, start, end, ~0ULL,
 					   0, type, flags, 0, &exec);
 		if (IS_ERR(bo)) {
 			drm_exec_retry_on_contention(&exec);
@@ -3148,6 +3170,7 @@ static struct xe_bo *xe_bo_create_pin_map_at_aligned(struct xe_device *xe,
 						     struct xe_tile *tile,
 						     struct xe_vm *vm,
 						     size_t size, u64 offset,
+						     u64 ggtt_avoid,
 						     enum ttm_bo_type type, u32 flags,
 						     u64 alignment, struct drm_exec *exec)
 {
@@ -3160,7 +3183,7 @@ static struct xe_bo *xe_bo_create_pin_map_at_aligned(struct xe_device *xe,
 	    xe_ttm_stolen_cpu_access_needs_ggtt(xe))
 		flags |= XE_BO_FLAG_GGTT;
 
-	bo = __xe_bo_create_locked(xe, tile, vm, size, start, end, 0, type,
+	bo = __xe_bo_create_locked(xe, tile, vm, size, start, end, ggtt_avoid, 0, type,
 				   flags | XE_BO_FLAG_NEEDS_CPU_ACCESS | XE_BO_FLAG_PINNED,
 				   alignment, exec);
 	if (IS_ERR(bo))
@@ -3210,6 +3233,38 @@ xe_bo_create_pin_map_at_novm(struct xe_device *xe, struct xe_tile *tile,
 			     size_t size, u64 offset, enum ttm_bo_type type, u32 flags,
 			     u64 alignment, bool intr)
 {
+	return xe_bo_create_pin_map_at_novm_avoid_ggtt(xe, tile, size, offset,
+						       ~0ull, type, flags,
+						       alignment, intr);
+}
+
+/**
+ * xe_bo_create_pin_map_at_novm_avoid_ggtt() - Create pinned and mapped bo at
+ * optional VRAM offset, clear of a GGTT range
+ * @xe: The xe device.
+ * @tile: The tile to select for migration of this bo, and the tile used for
+ * GGTT binding if any. Only to be non-NULL for ttm_bo_type_kernel bos.
+ * @size: The storage size to use for the bo.
+ * @offset: Optional VRAM offset or %~0ull for don't care.
+ * @ggtt_avoid: Optional GGTT address of a range of @size that the bo must not
+ * be bound over, or %~0ull for don't care.
+ * @type: The TTM buffer object type.
+ * @flags: XE_BO_FLAG_ flags.
+ * @alignment: GGTT alignment.
+ * @intr: Whether to execute any waits for backing store interruptible.
+ *
+ * Like xe_bo_create_pin_map_at_novm(), but if @flags includes
+ * %XE_BO_FLAG_GGTT and @ggtt_avoid is given, bind the bo in the GGTT below
+ * that range if it fits there, and above it otherwise.
+ *
+ * Return: The buffer object on success. Negative error pointer on failure.
+ */
+struct xe_bo *
+xe_bo_create_pin_map_at_novm_avoid_ggtt(struct xe_device *xe, struct xe_tile *tile,
+					size_t size, u64 offset, u64 ggtt_avoid,
+					enum ttm_bo_type type, u32 flags,
+					u64 alignment, bool intr)
+{
 	struct xe_validation_ctx ctx;
 	struct drm_exec exec;
 	struct xe_bo *bo;
@@ -3218,7 +3273,8 @@ xe_bo_create_pin_map_at_novm(struct xe_device *xe, struct xe_tile *tile,
 	xe_validation_guard(&ctx, &xe->val, &exec, (struct xe_val_flags) {.interruptible = intr},
 			    ret) {
 		bo = xe_bo_create_pin_map_at_aligned(xe, tile, NULL, size, offset,
-						     type, flags, alignment, &exec);
+						     ggtt_avoid, type, flags,
+						     alignment, &exec);
 		if (IS_ERR(bo)) {
 			drm_exec_retry_on_contention(&exec);
 			ret = PTR_ERR(bo);
@@ -3254,8 +3310,8 @@ struct xe_bo *xe_bo_create_pin_map(struct xe_device *xe, struct xe_tile *tile,
 				   enum ttm_bo_type type, u32 flags,
 				   struct drm_exec *exec)
 {
-	return xe_bo_create_pin_map_at_aligned(xe, tile, vm, size, ~0ull, type, flags,
-					       0, exec);
+	return xe_bo_create_pin_map_at_aligned(xe, tile, vm, size, ~0ull, ~0ull, type,
+					       flags, 0, exec);
 }
 
 /**
