@@ -24,6 +24,10 @@
 #include "tda18271.h"
 
 
+static unsigned int card[] = {[0 ... (CX231XX_MAXBOARDS - 1)] = -1U };
+module_param_array(card, int, NULL, 0444);
+MODULE_PARM_DESC(card, "card type");
+
 static int tuner = -1;
 module_param(tuner, int, 0444);
 MODULE_PARM_DESC(tuner, "tuner type");
@@ -1739,6 +1743,8 @@ static int cx231xx_usb_probe(struct usb_interface *interface,
 	snprintf(dev->name, 29, "cx231xx #%d", nr);
 	dev->devno = nr;
 	dev->model = id->driver_info;
+	if (card[nr] < ARRAY_SIZE(cx231xx_boards))
+		dev->model = card[nr];
 	dev->video_mode.alt = -1;
 	dev->dev = d;
 
