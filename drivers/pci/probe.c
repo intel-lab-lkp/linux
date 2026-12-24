@@ -2406,7 +2406,7 @@ int pcie_cmpl_tag_cap(struct pci_dev *dev)
  *
  * Return: 10, 8, 5, or a negative errno on config read error.
  */
-static int pcie_read_req_tag_bits(struct pci_dev *dev)
+int pcie_read_req_tag_bits(struct pci_dev *dev)
 {
 	struct pci_dev *pf = pci_physfn(dev);
 	u16 ctl, ctl2;

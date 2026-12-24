@@ -270,6 +270,7 @@ int pci_add_ext_cap_save_buffer(struct pci_dev *dev,
 struct pci_cap_saved_state *pci_find_saved_cap(struct pci_dev *dev, char cap);
 struct pci_cap_saved_state *pci_find_saved_ext_cap(struct pci_dev *dev,
 						   u16 cap);
+int pcie_clear_devctl2_and_saved(struct pci_dev *dev, u16 clear);
 
 /*
  * Tag size for PCIe Requesters from "pci=pcie_tag_bits=": 8 or 10.
@@ -548,6 +549,7 @@ int __must_check pci_reassign_resource(struct pci_dev *dev, int i, resource_size
 int pci_configure_tags(struct pci_dev *dev, void *ign);
 bool pcie_10bit_tag_path_supported(struct pci_dev *dev);
 int pcie_cmpl_tag_cap(struct pci_dev *dev);
+int pcie_read_req_tag_bits(struct pci_dev *dev);
 int pcie_req_tag_enabled(struct pci_dev *dev);
 bool pci_bus_read_dev_vendor_id(struct pci_bus *bus, int devfn, u32 *pl,
 				int rrs_timeout);

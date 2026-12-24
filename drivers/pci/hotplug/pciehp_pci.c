@@ -94,7 +94,7 @@ int pciehp_configure_device(struct controller *ctrl)
  */
 void pciehp_unconfigure_device(struct controller *ctrl, bool presence)
 {
-	struct pci_dev *dev, *temp;
+	struct pci_dev *dev, *temp, *rp;
 	struct pci_bus *parent = ctrl->pcie->port->subordinate;
 	u16 command;
 
@@ -135,6 +135,29 @@ void pciehp_unconfigure_device(struct controller *ctrl, bool presence)
 			pci_write_config_word(dev, PCI_COMMAND, command);
 		}
 		pci_dev_put(dev);
+	}
+
+	/*
+	 * Firmware may have enabled 10-Bit Tag Requester on the Root Port for
+	 * the removed device.  Clear it in hardware and in saved state so a
+	 * subsequently hot-added device that only supports 8-bit Completer
+	 * Tags will not receive 10-bit-tagged Config Requests during
+	 * enumeration, even after a Root Port reset and pci_restore_state().
+	 */
+	rp = pcie_find_root_port(ctrl->pcie->port);
+	if (rp && (rp->devcap2 & PCI_EXP_DEVCAP2_10BIT_TAG_REQ)) {
+		int ret;
+
+		ret = pcie_clear_devctl2_and_saved(rp,
+						   PCI_EXP_DEVCTL2_10BIT_TAG_REQ_EN);
+		if (ret > 0)
+			pci_info(rp, "disabling 10-Bit Tag Requester on hot-remove\n");
+		if (ret < 0) {
+			WRITE_ONCE(rp->req_tag_bits, -EIO);
+		} else {
+			ret = pcie_read_req_tag_bits(rp);
+			WRITE_ONCE(rp->req_tag_bits, ret > 0 ? ret : -EIO);
+		}
 	}
 
 	pci_unlock_rescan_remove();

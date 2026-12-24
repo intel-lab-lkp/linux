@@ -1638,16 +1638,31 @@ EXPORT_SYMBOL(pci_set_power_state_locked);
 
 #define PCI_EXP_SAVE_REGS	7
 
-static struct pci_cap_saved_state *_pci_find_saved_cap(struct pci_dev *pci_dev,
-						       u16 cap, bool extended)
+static struct pci_cap_saved_state *
+__pci_find_saved_cap_locked(struct pci_dev *pci_dev, u16 cap, bool extended)
 {
 	struct pci_cap_saved_state *tmp;
+
+	lockdep_assert_held(&pci_dev->pcie_cap_lock);
 
 	hlist_for_each_entry(tmp, &pci_dev->saved_cap_space, next) {
 		if (tmp->cap.cap_extended == extended && tmp->cap.cap_nr == cap)
 			return tmp;
 	}
 	return NULL;
+}
+
+static struct pci_cap_saved_state *_pci_find_saved_cap(struct pci_dev *pci_dev,
+						       u16 cap, bool extended)
+{
+	struct pci_cap_saved_state *tmp;
+	unsigned long flags;
+
+	spin_lock_irqsave(&pci_dev->pcie_cap_lock, flags);
+	tmp = __pci_find_saved_cap_locked(pci_dev, cap, extended);
+	spin_unlock_irqrestore(&pci_dev->pcie_cap_lock, flags);
+
+	return tmp;
 }
 
 struct pci_cap_saved_state *pci_find_saved_cap(struct pci_dev *dev, char cap)
@@ -1664,6 +1679,7 @@ static int pci_save_pcie_state(struct pci_dev *dev)
 {
 	int i = 0;
 	struct pci_cap_saved_state *save_state;
+	unsigned long flags;
 	u16 *cap;
 
 	if (!pci_is_pcie(dev))
@@ -1680,7 +1696,9 @@ static int pci_save_pcie_state(struct pci_dev *dev)
 	pcie_capability_read_word(dev, PCI_EXP_LNKCTL, &cap[i++]);
 	pcie_capability_read_word(dev, PCI_EXP_SLTCTL, &cap[i++]);
 	pcie_capability_read_word(dev, PCI_EXP_RTCTL,  &cap[i++]);
+	spin_lock_irqsave(&dev->pcie_cap_lock, flags);
 	pcie_capability_read_word(dev, PCI_EXP_DEVCTL2, &cap[i++]);
+	spin_unlock_irqrestore(&dev->pcie_cap_lock, flags);
 	pcie_capability_read_word(dev, PCI_EXP_LNKCTL2, &cap[i++]);
 	pcie_capability_read_word(dev, PCI_EXP_SLTCTL2, &cap[i++]);
 
@@ -1694,6 +1712,7 @@ static void pci_restore_pcie_state(struct pci_dev *dev)
 {
 	int i = 0;
 	struct pci_cap_saved_state *save_state;
+	unsigned long flags;
 	u16 *cap;
 
 	/*
@@ -1719,7 +1738,9 @@ static void pci_restore_pcie_state(struct pci_dev *dev)
 	pcie_capability_write_word(dev, PCI_EXP_LNKCTL, cap[i++]);
 	pcie_capability_write_word(dev, PCI_EXP_SLTCTL, cap[i++]);
 	pcie_capability_write_word(dev, PCI_EXP_RTCTL, cap[i++]);
+	spin_lock_irqsave(&dev->pcie_cap_lock, flags);
 	pcie_capability_write_word(dev, PCI_EXP_DEVCTL2, cap[i++]);
+	spin_unlock_irqrestore(&dev->pcie_cap_lock, flags);
 	pcie_capability_write_word(dev, PCI_EXP_LNKCTL2, cap[i++]);
 	pcie_capability_write_word(dev, PCI_EXP_SLTCTL2, cap[i++]);
 }
@@ -1740,6 +1761,48 @@ static void pcie_update_saved_devctl(struct pci_dev *dev, u16 clear, u16 set)
 
 	devctl = (u16 *)&save_state->cap.data[0];
 	*devctl = (*devctl & ~clear) | set;
+}
+
+/*
+ * Clear bits in PCI_EXP_DEVCTL2 in both hardware and the saved PCIe
+ * capability state under dev->pcie_cap_lock, serializing against
+ * pci_save_pcie_state(), pci_restore_pcie_state(), and concurrent RMW
+ * writers.  Device Control 2 is the fifth register saved by
+ * pci_save_pcie_state().
+ *
+ * Return: 1 if any bit in @clear was set in hardware and cleared,
+ * 0 if all bits in @clear were already clear, or a negative errno on
+ * config space read/write failure.
+ */
+int pcie_clear_devctl2_and_saved(struct pci_dev *dev, u16 clear)
+{
+	struct pci_cap_saved_state *save_state;
+	unsigned long flags;
+	int ret;
+	u16 ctl2;
+
+	spin_lock_irqsave(&dev->pcie_cap_lock, flags);
+	save_state = __pci_find_saved_cap_locked(dev, PCI_CAP_ID_EXP, false);
+	if (save_state && save_state->cap.size >= 5 * sizeof(u16)) {
+		u16 *cap = (u16 *)&save_state->cap.data[0];
+
+		cap[4] &= ~clear;
+	}
+	ret = pcie_capability_read_word(dev, PCI_EXP_DEVCTL2, &ctl2);
+	if (ret) {
+		ret = pcibios_err_to_errno(ret);
+	} else if (PCI_POSSIBLE_ERROR(ctl2)) {
+		ret = -EIO;
+	} else if (ctl2 & clear) {
+		ret = pcie_capability_write_word(dev, PCI_EXP_DEVCTL2,
+						 ctl2 & ~clear);
+		ret = ret ? pcibios_err_to_errno(ret) : 1;
+	} else {
+		ret = 0;
+	}
+	spin_unlock_irqrestore(&dev->pcie_cap_lock, flags);
+
+	return ret;
 }
 
 static int pci_save_pcix_state(struct pci_dev *dev)
@@ -1907,15 +1970,19 @@ struct pci_saved_state *pci_store_saved_state(struct pci_dev *dev)
 	struct pci_saved_state *state;
 	struct pci_cap_saved_state *tmp;
 	struct pci_cap_saved_data *cap;
-	size_t size;
+	unsigned long flags;
+	size_t size, cur_size;
 
 	if (!dev->state_saved)
 		return NULL;
 
+retry:
 	size = sizeof(*state) + sizeof(struct pci_cap_saved_data);
 
+	spin_lock_irqsave(&dev->pcie_cap_lock, flags);
 	hlist_for_each_entry(tmp, &dev->saved_cap_space, next)
 		size += sizeof(struct pci_cap_saved_data) + tmp->cap.size;
+	spin_unlock_irqrestore(&dev->pcie_cap_lock, flags);
 
 	state = kzalloc(size, GFP_KERNEL);
 	if (!state)
@@ -1924,12 +1991,22 @@ struct pci_saved_state *pci_store_saved_state(struct pci_dev *dev)
 	memcpy(state->config_space, dev->saved_config_space,
 	       sizeof(state->config_space));
 
+	cur_size = sizeof(*state) + sizeof(struct pci_cap_saved_data);
 	cap = state->cap;
+	spin_lock_irqsave(&dev->pcie_cap_lock, flags);
 	hlist_for_each_entry(tmp, &dev->saved_cap_space, next) {
 		size_t len = sizeof(struct pci_cap_saved_data) + tmp->cap.size;
+
+		cur_size += len;
+		if (cur_size > size) {
+			spin_unlock_irqrestore(&dev->pcie_cap_lock, flags);
+			kfree(state);
+			goto retry;
+		}
 		memcpy(cap, &tmp->cap, len);
 		cap = (struct pci_cap_saved_data *)((u8 *)cap + len);
 	}
+	spin_unlock_irqrestore(&dev->pcie_cap_lock, flags);
 	/* Empty cap_save terminates list */
 
 	return state;
@@ -1945,6 +2022,8 @@ int pci_load_saved_state(struct pci_dev *dev,
 			 struct pci_saved_state *state)
 {
 	struct pci_cap_saved_data *cap;
+	unsigned long flags;
+	int ret = 0;
 
 	dev->state_saved = false;
 
@@ -1954,21 +2033,27 @@ int pci_load_saved_state(struct pci_dev *dev,
 	memcpy(dev->saved_config_space, state->config_space,
 	       sizeof(state->config_space));
 
+	spin_lock_irqsave(&dev->pcie_cap_lock, flags);
 	cap = state->cap;
 	while (cap->size) {
 		struct pci_cap_saved_state *tmp;
 
-		tmp = _pci_find_saved_cap(dev, cap->cap_nr, cap->cap_extended);
-		if (!tmp || tmp->cap.size != cap->size)
-			return -EINVAL;
+		tmp = __pci_find_saved_cap_locked(dev, cap->cap_nr,
+						  cap->cap_extended);
+		if (!tmp || tmp->cap.size != cap->size) {
+			ret = -EINVAL;
+			break;
+		}
 
 		memcpy(tmp->cap.data, cap->data, tmp->cap.size);
 		cap = (struct pci_cap_saved_data *)((u8 *)cap +
 		       sizeof(struct pci_cap_saved_data) + cap->size);
 	}
+	spin_unlock_irqrestore(&dev->pcie_cap_lock, flags);
 
-	dev->state_saved = true;
-	return 0;
+	if (!ret)
+		dev->state_saved = true;
+	return ret;
 }
 EXPORT_SYMBOL_GPL(pci_load_saved_state);
 
@@ -3480,7 +3565,11 @@ void pci_ea_init(struct pci_dev *dev)
 static void pci_add_saved_cap(struct pci_dev *pci_dev,
 	struct pci_cap_saved_state *new_cap)
 {
+	unsigned long flags;
+
+	spin_lock_irqsave(&pci_dev->pcie_cap_lock, flags);
 	hlist_add_head(&new_cap->next, &pci_dev->saved_cap_space);
+	spin_unlock_irqrestore(&pci_dev->pcie_cap_lock, flags);
 }
 
 /**
