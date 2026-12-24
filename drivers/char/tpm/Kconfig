@@ -237,6 +237,20 @@ config TCG_VTPM_PROXY
 	  /dev/vtpmX and a server-side file descriptor on which the vTPM
 	  can receive commands.
 
+config TCG_VTPM_PROXY_EFI
+	bool "Start a vTPM emulator from the EFI System Partition for testing"
+	depends on TCG_VTPM_PROXY=y && X86_64 && EFI_STUB && DEBUG_KERNEL
+	depends on BINFMT_ELF && !STATIC_USERMODEHELPER
+	help
+	  Use vtpm_proxy_elf= to specify the path to a TPM 2.0 emulator on
+	  the kernel's EFI volume. Supply a statically linked 64-bit ELF
+	  executable for x86-64. The emulator inherits the server file
+	  descriptor as fd 0 and starts before IMA initializes.
+
+	  Use only on test systems with a trusted boot volume and Secure
+	  Boot disabled. The emulator controls the TPM responses and is
+	  not measured by IMA. If unsure, say N.
+
 config TCG_FTPM_TEE
 	tristate "TEE based fTPM Interface"
 	depends on TEE && OPTEE

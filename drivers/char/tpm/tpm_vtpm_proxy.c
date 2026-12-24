@@ -21,6 +21,12 @@
 #include <linux/anon_inodes.h>
 #include <linux/poll.h>
 #include <linux/compat.h>
+#include <linux/efi.h>
+#include <linux/fs_struct.h>
+#include <linux/init_syscalls.h>
+#include <linux/major.h>
+#include <linux/mount.h>
+#include <linux/umh.h>
 
 #include "tpm.h"
 
@@ -612,6 +618,132 @@ static struct miscdevice vtpmx_miscdev = {
 	.fops = &vtpmx_fops,
 };
 
+#ifdef CONFIG_TCG_VTPM_PROXY_EFI
+struct vtpm_proxy_helper {
+	struct file *server;
+	struct pid *pid;
+	struct delayed_work timeout;
+};
+
+static int __init vtpm_proxy_prepare_root(const char *path)
+{
+	const struct linux_efi_vtpm *table = __va(efi_vtpm.base);
+	struct file_system_type *type;
+	struct path root;
+	struct file *file;
+	loff_t pos = 0;
+	ssize_t len;
+	int rc;
+
+	type = get_fs_type("ramfs");
+	if (!type)
+		return -ENODEV;
+	root.mnt = vfs_kern_mount(type, SB_KERNMOUNT, "ramfs", NULL);
+	put_filesystem(type);
+	if (IS_ERR(root.mnt))
+		return PTR_ERR(root.mnt);
+	root.dentry = root.mnt->mnt_root;
+	set_fs_root(current->fs, &root);
+	set_fs_pwd(current->fs, &root);
+	mntput(root.mnt);
+
+	rc = init_mkdir("/dev", 0755);
+	if (rc)
+		return rc;
+	rc = init_mknod("/dev/null", S_IFCHR | 0666,
+			new_encode_dev(MKDEV(MEM_MAJOR, 3)));
+	if (rc)
+		return rc;
+
+	file = filp_open(path, O_WRONLY | O_CREAT | O_EXCL, 0500);
+	if (IS_ERR(file))
+		return PTR_ERR(file);
+	len = kernel_write(file, table->data, efi_vtpm.size, &pos);
+	/* Drop write access before kernel_execve() opens the executable. */
+	__fput_sync(file);
+	if (len < 0)
+		return len;
+	return len == efi_vtpm.size ? 0 : -EIO;
+}
+
+static int __init vtpm_proxy_init_helper(struct subprocess_info *info,
+					 struct cred *cred)
+{
+	struct vtpm_proxy_new_dev dev = { .flags = VTPM_PROXY_FLAG_TPM2 };
+	struct vtpm_proxy_helper *helper = info->data;
+	struct file *file;
+	int rc;
+
+	rc = vtpm_proxy_prepare_root(info->path);
+	if (rc)
+		return rc;
+
+	file = vtpm_proxy_create_device(&dev);
+	if (IS_ERR(file))
+		return PTR_ERR(file);
+	if (dev.fd || dev.tpm_num) {
+		put_unused_fd(dev.fd);
+		fput(file);
+		return -EBUSY;
+	}
+
+	/* Pin the proxy until registration finishes even if the helper exits. */
+	helper->server = get_file(file);
+	fd_install(dev.fd, file);
+	cred->cap_bset = CAP_EMPTY_SET;
+	cred->cap_inheritable = CAP_EMPTY_SET;
+	helper->pid = get_task_pid(current, PIDTYPE_PID);
+	return 0;
+}
+
+static void __init vtpm_proxy_timeout(struct work_struct *work)
+{
+	struct vtpm_proxy_helper *helper = container_of(to_delayed_work(work),
+						       struct vtpm_proxy_helper, timeout);
+
+	vtpm_proxy_fops_undo_open(helper->server->private_data);
+}
+
+static int __init vtpm_proxy_register_efi_chip(struct vtpm_proxy_helper *helper)
+{
+	struct proxy_dev *proxy_dev = helper->server->private_data;
+	struct tpm_chip *chip = proxy_dev->chip;
+	bool timed_out;
+	int rc;
+
+	INIT_DELAYED_WORK_ONSTACK(&helper->timeout, vtpm_proxy_timeout);
+	schedule_delayed_work(&helper->timeout, 10 * HZ);
+	rc = tpm_chip_register(chip);
+	timed_out = !cancel_delayed_work_sync(&helper->timeout);
+	destroy_delayed_work_on_stack(&helper->timeout);
+	if (!rc && !timed_out && chip->nr_allocated_banks) {
+		set_bit(STATE_REGISTERED_FLAG, &proxy_dev->state);
+		dev_info(&chip->dev, "Registered EFI vTPM emulator\n");
+		return 0;
+	}
+
+	vtpm_proxy_fops_undo_open(proxy_dev);
+	if (!rc)
+		tpm_chip_unregister(chip);
+	kill_pid(helper->pid, SIGKILL, 1);
+	if (timed_out)
+		return -ETIMEDOUT;
+	return rc ?: -ENODEV;
+}
+
+static int __init vtpm_proxy_start_helper(struct vtpm_proxy_helper *helper)
+{
+	static char *argv[] __initdata = { "/vtpm", NULL };
+	struct subprocess_info *info;
+
+	info = call_usermodehelper_setup(argv[0], argv, NULL, GFP_KERNEL,
+					 vtpm_proxy_init_helper, NULL, helper);
+	if (!info)
+		return -ENOMEM;
+	return call_usermodehelper_exec(info, UMH_WAIT_EXEC);
+}
+#endif
+
 static int __init vtpm_module_init(void)
 {
 	int rc;
@@ -619,7 +751,8 @@ static int __init vtpm_module_init(void)
 	workqueue = create_workqueue("tpm-vtpm");
 	if (!workqueue) {
 		pr_err("couldn't create workqueue\n");
-		return -ENOMEM;
+		rc = -ENOMEM;
+		goto out;
 	}
 
 	rc = misc_register(&vtpmx_miscdev);
@@ -627,6 +760,25 @@ static int __init vtpm_module_init(void)
 		pr_err("couldn't create vtpmx device\n");
 		destroy_workqueue(workqueue);
 	}
+out:
+#ifdef CONFIG_TCG_VTPM_PROXY_EFI
+	if (efi_vtpm.size) {
+		struct linux_efi_vtpm *table = __va(efi_vtpm.base);
+		size_t len = PAGE_ALIGN(struct_size(table, data, efi_vtpm.size));
+		struct vtpm_proxy_helper helper = {};
+		int err = rc ?: vtpm_proxy_start_helper(&helper);
+
+		/* UMH_WAIT_EXEC has finished copying the executable to ramfs. */
+		free_reserved_area(table, (void *)table + len, -1, "vTPM");
+		if (!err)
+			err = vtpm_proxy_register_efi_chip(&helper);
+		if (err)
+			pr_err("Cannot start EFI vTPM emulator: %d\n", err);
+		if (helper.server)
+			fput(helper.server);
+		put_pid(helper.pid);
+	}
+#endif
 
 	return rc;
 }

@@ -51,9 +51,7 @@ The "initrd=" option
 --------------------
 
 Like most boot loaders, the EFI stub allows the user to specify
-multiple initrd files using the "initrd=" option. This is the only EFI
-stub-specific command line parameter, everything else is passed to the
-kernel when it boots.
+multiple initrd files using the "initrd=" option.
 
 The path to the initrd file must be an absolute path from the
 beginning of the ESP, relative path names do not work. Also, the path
@@ -82,6 +80,31 @@ is passed to bzImage.efi.
 .. hint::
    It is also possible to provide an initrd using a Linux-specific UEFI
    protocol at boot time. See :ref:`pe-coff-entry-point` for details.
+
+The "vtpm_proxy_elf=" option
+----------------------------
+
+On x86-64, a test kernel built with ``CONFIG_TCG_VTPM_PROXY_EFI=y`` can
+start a TPM 2.0 emulator before IMA looks up the default TPM. Boot the
+kernel through its EFI PE entry point with Secure Boot disabled and no
+other TPM. For example::
+
+    fs0:\> bzImage.efi vtpm_proxy_elf=\EFI\Linux\vtpm
+
+Supply one absolute ASCII path on the same volume as the kernel. The
+emulator must be a statically linked 64-bit ELF executable for x86-64
+no larger than 16 MiB. It runs with a private ramfs root and receives
+the read/write vTPM proxy server file descriptor as fd 0. It must handle
+SetLocality and TPM 2.0 commands without opening ``/dev/vtpmx``. No
+initramfs is required.
+
+Use a trusted emulator and boot volume. IMA cannot measure the emulator
+before it starts. Its PCRs do not reflect firmware measurements. Check
+that the emulator registered as ``tpm0`` before using the IMA results.
+
+The EFI stub stops the boot if it cannot load the file. If the kernel
+cannot execute the emulator or register the TPM within ten seconds,
+boot continues without the emulator.
 
 The "dtb=" option
 -----------------
