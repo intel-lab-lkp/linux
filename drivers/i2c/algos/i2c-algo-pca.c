@@ -342,8 +342,10 @@ static int pca_xfer(struct i2c_adapter *i2c_adap,
 			break;
 		}
 
-		if (!completed)
+		if (!completed) {
+			pca_reset(adap);
 			goto out;
+		}
 	}
 
 	ret = curmsg;
