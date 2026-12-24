@@ -2665,7 +2665,8 @@ static __cold void io_ring_exit_work(struct work_struct *work)
 					ctx_node);
 		/* don't spin on a single task if cancellation failed */
 		list_rotate_left(&ctx->tctx_list);
-		ret = task_work_add(node->task, &exit.task_work, TWA_SIGNAL);
+		ret = task_work_add(node->tctx->task, &exit.task_work,
+				    TWA_SIGNAL);
 		if (WARN_ON_ONCE(ret))
 			continue;
 
