@@ -613,8 +613,19 @@ int ntfs_look_free_mft(struct ntfs_sb_info *sbi, CLST *rno, bool mft,
 			zbit = wnd_zone_bit(wnd);
 			*rno = zbit;
 			wnd_zone_set(wnd, zbit + 1, zlen - 1);
+			goto found;
 		}
-		goto found;
+		if (zlen > 1)
+			goto found;
+		/*
+		 * A single-record zone (e.g. after ntfs_mark_rec_free() or a
+		 * previous ntfs_extend_mft()) cannot satisfy a multi-subrecord
+		 * MFT expansion.  Try to replenish to 4 contiguous records
+		 * without relocating larger low-numbered zones.
+		 */
+		if (!wnd_find(wnd, 4, MFT_REC_FREE, BITMAP_FIND_FULL, &zbit))
+			goto found;
+		goto reserve_mft;
 	}
 
 	/* No MFT zone. Find the nearest to '0' free MFT. */
@@ -753,9 +764,19 @@ found:
 				break;
 			}
 
+			mft_total = wnd->nbits;
 			err = ntfs_extend_mft(sbi);
 			if (err)
 				goto out;
+
+			if (wnd_zone_len(wnd) <= 1 &&
+			    wnd->nbits > mft_total + 1) {
+				size_t n = min_t(size_t, 4,
+						 wnd->nbits - mft_total - 1);
+
+				if (n > wnd_zone_len(wnd))
+					wnd_zone_set(wnd, mft_total, n);
+			}
 		}
 	}
 
