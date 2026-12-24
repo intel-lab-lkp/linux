@@ -972,12 +972,16 @@ static int i915_dp_force_link_rate_show(struct seq_file *m, void *data)
 		   force_rate == 0 ? "[" : "",
 		   force_rate == 0 ? "]" : "");
 
-	for (i = 0; i < intel_dp->num_source_rates; i++)
+	for (i = 0; i < intel_dp->num_source_rates; i++) {
+		if (!intel_dp_vbt_rate_allowed(intel_dp, intel_dp->source_rates[i]))
+			continue;
+
 		seq_printf(m, " %s%d%s%s",
 			   intel_dp->source_rates[i] == force_rate ? "[" : "",
 			   intel_dp->source_rates[i],
 			   intel_dp->source_rates[i] == current_rate ? "*" : "",
 			   intel_dp->source_rates[i] == force_rate ? "]" : "");
+	}
 
 	seq_putc(m, '\n');
 
@@ -1007,7 +1011,8 @@ static int parse_link_rate(struct intel_dp_link_caps *link_caps, const char __us
 
 		if (intel_dp_rate_index(intel_dp->source_rates,
 					intel_dp->num_source_rates,
-					rate) < 0)
+					rate) < 0 ||
+		    !intel_dp_vbt_rate_allowed(intel_dp, rate))
 			ret = -EINVAL;
 	}
 

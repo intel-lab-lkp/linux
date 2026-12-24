@@ -630,18 +630,35 @@ void intel_dp_set_source_rates(struct intel_dp *intel_dp)
 	intel_dp->num_source_rates = size;
 }
 
-static int intersect_rates(const int *source_rates, int source_len,
+/*
+ * The VBT data rate override masks the link rates the source may use on
+ * this port, e.g. because of a retimer that can't do the rate. Don't
+ * filter the sink rates instead, as the eDP rate select method indexes
+ * into the sink rate table.
+ */
+bool intel_dp_vbt_rate_allowed(struct intel_dp *intel_dp, int rate)
+{
+	struct intel_encoder *encoder = &dp_to_dig_port(intel_dp)->base;
+
+	return !intel_bios_encoder_reject_dp_rate(encoder->devdata, rate);
+}
+
+static int intersect_rates(struct intel_dp *intel_dp,
+			   const int *source_rates, int source_len,
 			   const int *sink_rates, int sink_len,
-			   int *common_rates)
+			   int *common_rates, bool apply_vbt_override)
 {
 	int i = 0, j = 0, k = 0;
 
 	while (i < source_len && j < sink_len) {
 		if (source_rates[i] == sink_rates[j]) {
-			if (WARN_ON(k >= DP_MAX_SUPPORTED_RATES))
-				return k;
-			common_rates[k] = source_rates[i];
-			++k;
+			if (!apply_vbt_override ||
+			    intel_dp_vbt_rate_allowed(intel_dp, source_rates[i])) {
+				if (WARN_ON(k >= DP_MAX_SUPPORTED_RATES))
+					return k;
+				common_rates[k] = source_rates[i];
+				++k;
+			}
 			++i;
 			++j;
 		} else if (source_rates[i] < sink_rates[j]) {
@@ -674,11 +691,20 @@ static void intel_dp_get_common_rates(struct intel_dp *intel_dp,
 	drm_WARN_ON(display->drm,
 		    !intel_dp->num_source_rates || !intel_dp->num_sink_rates);
 
-	*num_common_rates = intersect_rates(intel_dp->source_rates,
+	*num_common_rates = intersect_rates(intel_dp, intel_dp->source_rates,
 					    intel_dp->num_source_rates,
 					    intel_dp->sink_rates,
 					    intel_dp->num_sink_rates,
-					    common_rates);
+					    common_rates, true);
+	if (!*num_common_rates) {
+		drm_dbg_kms(display->drm,
+			    "VBT data rate override masks all common rates, ignoring it\n");
+		*num_common_rates = intersect_rates(intel_dp, intel_dp->source_rates,
+						    intel_dp->num_source_rates,
+						    intel_dp->sink_rates,
+						    intel_dp->num_sink_rates,
+						    common_rates, false);
+	}
 
 	/* Paranoia, there should always be something in common. */
 	if (drm_WARN_ON(display->drm, *num_common_rates == 0)) {
@@ -4287,7 +4313,8 @@ bool intel_dp_initial_fastset_check(struct intel_encoder *encoder,
 	 * reason force an encoder recompute and full modeset.
 	 */
 	if (intel_dp_rate_index(intel_dp->source_rates, intel_dp->num_source_rates,
-				crtc_state->port_clock) < 0) {
+				crtc_state->port_clock) < 0 ||
+	    !intel_dp_vbt_rate_allowed(intel_dp, crtc_state->port_clock)) {
 		drm_dbg_kms(display->drm,
 			    "[ENCODER:%d:%s] Forcing full modeset due to unsupported link rate\n",
 			    encoder->base.base.id, encoder->base.name);
@@ -4955,23 +4982,6 @@ static void intel_edp_mso_init(struct intel_dp *intel_dp)
 }
 
 static void
-intel_edp_set_data_override_rates(struct intel_dp *intel_dp)
-{
-	struct intel_encoder *encoder = &dp_to_dig_port(intel_dp)->base;
-	int *sink_rates = intel_dp->sink_rates;
-	int i, count = 0;
-
-	for (i = 0; i < intel_dp->num_sink_rates; i++) {
-		if (intel_bios_encoder_reject_edp_rate(encoder->devdata,
-						       intel_dp->sink_rates[i]))
-			continue;
-
-		sink_rates[count++] = intel_dp->sink_rates[i];
-	}
-	intel_dp->num_sink_rates = count;
-}
-
-static void
 intel_edp_set_sink_rates(struct intel_dp *intel_dp)
 {
 	struct intel_display *display = to_intel_display(intel_dp);
@@ -5028,8 +5038,6 @@ intel_edp_set_sink_rates(struct intel_dp *intel_dp)
 		intel_dp->use_rate_select = true;
 	else
 		intel_dp_set_sink_rates(intel_dp);
-
-	intel_edp_set_data_override_rates(intel_dp);
 }
 
 static void intel_edp_wake_sink(struct intel_dp *intel_dp)
