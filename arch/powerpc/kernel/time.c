@@ -560,6 +560,32 @@ EXPORT_SYMBOL_GPL(timer_rearm_host_dec);
 #endif
 
 /*
+ * Ensure a positive value is written to the decrementer, or else some CPUs
+ * will continue to take decrementer exceptions. When the PPC_WATCHDOG
+ * (decrementer based) is configured, keep this at most 31 bits, which is
+ * about 4 seconds on most systems, which gives the watchdog a chance of
+ * catching timer interrupt hard lockups.
+ */
+static inline u64 dec_positive_val(void)
+{
+	if (IS_ENABLED(CONFIG_PPC_WATCHDOG))
+		return 0x7fffffff;
+	return decrementer_max;
+}
+
+#ifdef CONFIG_HRTIMER_REARM_DEFERRED
+static inline bool hrtimer_rearm_pending(void)
+{
+	return test_thread_flag(TIF_HRTIMER_REARM);
+}
+#else
+static inline bool hrtimer_rearm_pending(void)
+{
+	return false;
+}
+#endif
+
+/*
  * timer_interrupt - gets called when the decrementer overflows,
  * with interrupts disabled.
  */
@@ -568,6 +594,7 @@ DEFINE_INTERRUPT_HANDLER_ASYNC(timer_interrupt)
 	struct clock_event_device *evt = this_cpu_ptr(&decrementers);
 	u64 *next_tb = this_cpu_ptr(&decrementers_next_tb);
 	struct pt_regs *old_regs;
+	bool hard_enabled;
 	u64 now;
 
 	/*
@@ -580,20 +607,9 @@ DEFINE_INTERRUPT_HANDLER_ASYNC(timer_interrupt)
 	}
 
 	/* Conditionally hard-enable interrupts. */
-	if (should_hard_irq_enable(regs)) {
-		/*
-		 * Ensure a positive value is written to the decrementer, or
-		 * else some CPUs will continue to take decrementer exceptions.
-		 * When the PPC_WATCHDOG (decrementer based) is configured,
-		 * keep this at most 31 bits, which is about 4 seconds on most
-		 * systems, which gives the watchdog a chance of catching timer
-		 * interrupt hard lockups.
-		 */
-		if (IS_ENABLED(CONFIG_PPC_WATCHDOG))
-			set_dec(0x7fffffff);
-		else
-			set_dec(decrementer_max);
-
+	hard_enabled = should_hard_irq_enable(regs);
+	if (hard_enabled) {
+		set_dec(dec_positive_val());
 		do_hard_irq_enable();
 	}
 
@@ -614,7 +630,26 @@ DEFINE_INTERRUPT_HANDLER_ASYNC(timer_interrupt)
 
 	now = get_tb();
 	if (now >= *next_tb) {
-		evt->event_handler(evt);
+		/*
+		 * SPRN_DEC is level-triggered while negative on Book3S and
+		 * MPC8xx, but not on BookE. With deferred hrtimer rearming, the
+		 * event handler no longer programs the decrementer, so it could
+		 * stay negative until interrupts are re-enabled on the exit path
+		 * and cause a spurious nested decrementer interrupt. Make sure it
+		 * is positive before running the handler, unless it was already
+		 * written above. Use set_dec_or_work() so that irq_work raised
+		 * since it was drained is not lost.
+		 */
+		if (IS_ENABLED(CONFIG_HRTIMER_REARM_DEFERRED) &&
+		    !IS_ENABLED(CONFIG_BOOKE) && !hard_enabled)
+			set_dec_or_work(dec_positive_val());
+		/*
+		 * If a deferred rearm is already pending, *next_tb is stale
+		 * and the rearm will reprogram the decrementer. Don't run the
+		 * event handler a second time.
+		 */
+		if (!hrtimer_rearm_pending())
+			evt->event_handler(evt);
 		inc_irq_stat(LOC_TIMER);
 	} else {
 		now = *next_tb - now;

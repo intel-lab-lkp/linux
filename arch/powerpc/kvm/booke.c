@@ -17,6 +17,7 @@
 #include <linux/module.h>
 #include <linux/vmalloc.h>
 #include <linux/fs.h>
+#include <linux/hrtimer_rearm.h>
 
 #include <asm/cputable.h>
 #include <linux/uaccess.h>
@@ -976,6 +977,13 @@ static void kvmppc_restart_interrupt(struct kvm_vcpu *vcpu,
 		kvmppc_clear_dbsr();
 		break;
 	}
+
+	/*
+	 * The handlers above run with MSR[EE] clear, so irqentry_exit() sees
+	 * interrupts disabled and skips the deferred hrtimer rearm. Do it here
+	 * before re-entering the guest.
+	 */
+	hrtimer_rearm_deferred();
 }
 
 static int kvmppc_resume_inst_load(struct kvm_vcpu *vcpu,
