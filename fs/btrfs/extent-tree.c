@@ -1921,7 +1921,7 @@ u64 btrfs_cleanup_ref_head_accounting(struct btrfs_fs_info *fs_info,
 		spin_unlock(&delayed_refs->lock);
 		nr_csums = btrfs_csum_bytes_to_leaves(fs_info, head->num_bytes);
 
-		btrfs_delayed_refs_rsv_release(fs_info, 0, nr_csums);
+		btrfs_delayed_refs_rsv_release(fs_info, delayed_refs, 0, nr_csums);
 
 		ret = btrfs_calc_delayed_ref_csum_bytes(fs_info, nr_csums);
 	}
@@ -2057,8 +2057,10 @@ static int btrfs_run_delayed_refs_for_head(struct btrfs_trans_handle *trans,
 
 		ret = run_one_delayed_ref(trans, locked_ref, ref, extent_op,
 					  must_insert_reserved);
-		btrfs_delayed_refs_rsv_release(fs_info, 1, 0);
-		*bytes_released += btrfs_calc_delayed_ref_bytes(fs_info, 1);
+		btrfs_delayed_refs_rsv_release(fs_info, delayed_refs, 1, 0);
+		*bytes_released +=
+			__btrfs_calc_delayed_ref_bytes(fs_info, 1,
+						       delayed_refs->free_space_tree_sizing);
 
 		btrfs_free_delayed_extent_op(extent_op);
 		if (ret) {

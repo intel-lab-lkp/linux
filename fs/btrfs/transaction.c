@@ -381,6 +381,8 @@ loop:
 	cur_trans->start_time = ktime_get_seconds();
 
 	memset(&cur_trans->delayed_refs, 0, sizeof(cur_trans->delayed_refs));
+	cur_trans->delayed_refs.free_space_tree_sizing =
+		btrfs_test_opt(fs_info, FREE_SPACE_TREE);
 
 	xa_init(&cur_trans->delayed_refs.head_refs);
 	xa_init(&cur_trans->delayed_refs.dirty_extents);

@@ -256,6 +256,15 @@ struct btrfs_delayed_ref_root {
 	 * the snapshot in new_root/old_roots or it will get calculated twice
 	 */
 	u64 qgroup_to_skip;
+
+	/*
+	 * Whether delayed ref reservations for this transaction use the
+	 * FREE_SPACE_TREE multiplier. Set once when the transaction is created
+	 * and never modified, so reservation and release accounting stay
+	 * symmetric even if the mount option changes before delayed refs are
+	 * dropped.
+	 */
+	bool free_space_tree_sizing;
 };
 
 enum btrfs_ref_type {
@@ -306,25 +315,34 @@ extern struct kmem_cache *btrfs_delayed_extent_op_cachep;
 int __init btrfs_delayed_ref_init(void);
 void __cold btrfs_delayed_ref_exit(void);
 
-static inline u64 btrfs_calc_delayed_ref_bytes(const struct btrfs_fs_info *fs_info,
-					       int num_delayed_refs)
+static inline u64 __btrfs_calc_delayed_ref_bytes(const struct btrfs_fs_info *fs_info,
+						 int num_delayed_refs,
+						 bool free_space_tree)
 {
 	u64 num_bytes;
 
 	num_bytes = btrfs_calc_insert_metadata_size(fs_info, num_delayed_refs);
 
 	/*
-	 * We have to check the mount option here because we could be enabling
-	 * the free space tree for the first time and don't have the compat_ro
-	 * option set yet.
-	 *
 	 * We need extra reservations if we have the free space tree because
 	 * we'll have to modify that tree as well.
 	 */
-	if (btrfs_test_opt(fs_info, FREE_SPACE_TREE))
+	if (free_space_tree)
 		num_bytes *= 2;
 
 	return num_bytes;
+}
+
+static inline u64 btrfs_calc_delayed_ref_bytes(const struct btrfs_fs_info *fs_info,
+					       int num_delayed_refs)
+{
+	/*
+	 * We have to check the mount option here because we could be enabling
+	 * the free space tree for the first time and don't have the compat_ro
+	 * option set yet.
+	 */
+	return __btrfs_calc_delayed_ref_bytes(fs_info, num_delayed_refs,
+					      btrfs_test_opt(fs_info, FREE_SPACE_TREE));
 }
 
 static inline u64 btrfs_calc_delayed_ref_csum_bytes(const struct btrfs_fs_info *fs_info,
@@ -408,7 +426,9 @@ struct btrfs_delayed_ref_node *btrfs_select_delayed_ref(struct btrfs_delayed_ref
 
 int btrfs_check_delayed_seq(struct btrfs_fs_info *fs_info, u64 seq);
 
-void btrfs_delayed_refs_rsv_release(struct btrfs_fs_info *fs_info, int nr_refs, int nr_csums);
+void btrfs_delayed_refs_rsv_release(struct btrfs_fs_info *fs_info,
+				    struct btrfs_delayed_ref_root *delayed_refs,
+				    int nr_refs, int nr_csums);
 void btrfs_update_delayed_refs_rsv(struct btrfs_trans_handle *trans);
 void btrfs_inc_delayed_refs_rsv_bg_inserts(struct btrfs_fs_info *fs_info);
 void btrfs_dec_delayed_refs_rsv_bg_inserts(struct btrfs_fs_info *fs_info);
