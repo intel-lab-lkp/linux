@@ -268,8 +268,12 @@ void __swiotlb_sync_single_for_device(struct device *dev, phys_addr_t tlb_addr,
 static inline void swiotlb_sync_single_for_device(struct device *dev,
 		phys_addr_t addr, size_t size, enum dma_data_direction dir)
 {
-	struct io_tlb_pool *pool = swiotlb_find_pool(dev, addr);
+	struct io_tlb_pool *pool;
 
+	if (dir == DMA_FROM_DEVICE)
+		return;
+
+	pool = swiotlb_find_pool(dev, addr);
 	if (unlikely(pool))
 		__swiotlb_sync_single_for_device(dev, addr, size, dir, pool);
 }
@@ -280,8 +284,12 @@ void __swiotlb_sync_single_for_cpu(struct device *dev, phys_addr_t tlb_addr,
 static inline void swiotlb_sync_single_for_cpu(struct device *dev,
 		phys_addr_t addr, size_t size, enum dma_data_direction dir)
 {
-	struct io_tlb_pool *pool = swiotlb_find_pool(dev, addr);
+	struct io_tlb_pool *pool;
 
+	if (dir == DMA_TO_DEVICE)
+		return;
+
+	pool = swiotlb_find_pool(dev, addr);
 	if (unlikely(pool))
 		__swiotlb_sync_single_for_cpu(dev, addr, size, dir, pool);
 }
