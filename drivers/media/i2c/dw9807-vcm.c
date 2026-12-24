@@ -39,12 +39,30 @@
 #define DW9807_MODE_ADDR	0x06
 #define DW9807_RESONANCE_ADDR	0x07
 
+/*
+ * DW9808 ringing control, set up after every power-up as Samsung's actuator
+ * driver does: MODE and RESONANCE, then CTL with PD clear and RING_EN set.
+ */
+#define DW9807_CTL_PD		0x01
+#define DW9808_CTL_RING_EN	0x02
+#define DW9808_MODE_VAL		0x61
+#define DW9808_RESONANCE_VAL	0x1f
+
 #define MAX_RETRY		10
+
+struct dw9807_chip_info {
+	bool ring_mode;
+};
+
+static const struct dw9807_chip_info dw9808_info = {
+	.ring_mode = true,
+};
 
 struct dw9807_device {
 	struct v4l2_ctrl_handler ctrls_vcm;
 	struct v4l2_subdev sd;
 	u16 current_val;
+	bool ring_mode;
 	struct regulator *vdd;
 	struct regulator *vio;
 };
@@ -76,6 +94,30 @@ static int dw9807_i2c_check(struct i2c_client *client)
 	}
 
 	return status_result;
+}
+
+static int dw9808_setup_ring(struct i2c_client *client)
+{
+	int ret;
+
+	ret = i2c_smbus_write_byte_data(client, DW9807_MODE_ADDR,
+					DW9808_MODE_VAL);
+	if (ret)
+		return ret;
+
+	ret = i2c_smbus_write_byte_data(client, DW9807_RESONANCE_ADDR,
+					DW9808_RESONANCE_VAL);
+	if (ret)
+		return ret;
+	usleep_range(1000, 1100);
+
+	ret = i2c_smbus_write_byte_data(client, DW9807_CTL_ADDR,
+					DW9808_CTL_RING_EN);
+	if (ret)
+		return ret;
+	usleep_range(1000, 1100);
+
+	return 0;
 }
 
 static int dw9807_set_dac(struct i2c_client *client, u16 data)
@@ -251,11 +293,28 @@ static int dw9807_vcm_resume(struct device *dev)
 
 	usleep_range(DW9807_POWER_SETTLE_US, DW9807_POWER_SETTLE_US + 1000);
 
+	/* DW9808: a power-down first, as Samsung's sequence does */
+	if (dw9807_dev->ring_mode) {
+		ret = i2c_smbus_write_byte_data(client, DW9807_CTL_ADDR,
+						DW9807_CTL_PD);
+		if (ret)
+			goto err_vio_off;
+	}
+
 	/* Power on */
 	ret = i2c_master_send(client, tx_data, sizeof(tx_data));
 	if (ret < 0) {
 		dev_err(&client->dev, "I2C write CTL fail ret = %d\n", ret);
 		goto err_vio_off;
+	}
+
+	if (dw9807_dev->ring_mode) {
+		usleep_range(5000, 5500);
+		ret = dw9808_setup_ring(client);
+		if (ret) {
+			dev_err(dev, "ring mode setup failed: %d\n", ret);
+			goto err_power_down;
+		}
 	}
 
 	for (val = dw9807_dev->current_val % DW9807_CTRL_STEPS;
@@ -270,6 +329,9 @@ static int dw9807_vcm_resume(struct device *dev)
 
 	return 0;
 
+err_power_down:
+	/* Best effort: the supplies may be always on */
+	i2c_smbus_write_byte_data(client, DW9807_CTL_ADDR, DW9807_CTL_PD);
 err_vio_off:
 	regulator_disable(dw9807_dev->vio);
 err_vdd_off:
@@ -292,6 +354,7 @@ static bool dw9807_full_power(struct device *dev)
 
 static int dw9807_probe(struct i2c_client *client)
 {
+	const struct dw9807_chip_info *info;
 	struct dw9807_device *dw9807_dev;
 	bool full_power;
 	int rval;
@@ -299,6 +362,9 @@ static int dw9807_probe(struct i2c_client *client)
 	dw9807_dev = devm_kzalloc_obj(&client->dev, *dw9807_dev);
 	if (!dw9807_dev)
 		return -ENOMEM;
+
+	info = i2c_get_match_data(client);
+	dw9807_dev->ring_mode = info && info->ring_mode;
 
 	dw9807_dev->vdd = devm_regulator_get(&client->dev, "vdd");
 	if (IS_ERR(dw9807_dev->vdd))
@@ -378,6 +444,7 @@ static const struct of_device_id dw9807_of_table[] = {
 	{ .compatible = "dongwoon,dw9807-vcm" },
 	/* Compatibility for older firmware, NEVER USE THIS IN FIRMWARE! */
 	{ .compatible = "dongwoon,dw9807" },
+	{ .compatible = "dongwoon,dw9808", .data = &dw9808_info },
 	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, dw9807_of_table);
