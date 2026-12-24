@@ -491,6 +491,9 @@ xlog_lowest_logged_tail(
 }
 
 /*
+ * Recovery starts at the tail of the last iclog it finds. Only log a tail if
+ * this iclog, or one that has completed, flushed the metadata behind it.
+ *
  * Flush early enough that recovery finds a newer tail before the oldest one is
  * overwritten. If the log is too full for that, xlog_verify_tail() skips the
  * overwritten log buffers, and needs the metadata behind the new tail to be
@@ -503,6 +506,8 @@ xlog_iclog_check_tail(
 {
 	struct xfs_mount	*mp = log->l_mp;
 	xfs_lsn_t		head_lsn = be64_to_cpu(iclog->ic_header->h_lsn);
+	xfs_lsn_t		tail_lsn =
+				be64_to_cpu(iclog->ic_header->h_tail_lsn);
 	unsigned int		flush = XLOG_ICL_NEED_FLUSH;
 
 	/*
@@ -519,6 +524,9 @@ xlog_iclog_check_tail(
 	iclog->ic_stable_tail_lsn = NULLCOMMITLSN;
 	if (iclog->ic_flags & (flush | XLOG_ICL_NEED_FLUSH))
 		iclog->ic_stable_tail_lsn = xlog_lowest_logged_tail(log);
+	else if (XFS_LSN_CMP(log->l_flushed_tail_lsn, tail_lsn) < 0)
+		iclog->ic_header->h_tail_lsn =
+				cpu_to_be64(log->l_flushed_tail_lsn);
 }
 
 /*
@@ -535,9 +543,9 @@ xlog_iclog_check_tail(
  *
  * Hence if NEED_FUA is set and the current iclog tail lsn is empty, write the
  * current tail into iclog. Once the iclog tail is set, future operations must
- * not modify it, otherwise they potentially violate ordering constraints for
- * the checkpoint commit that wrote the initial tail lsn value. The tail lsn in
- * the iclog will get zeroed on activation of the iclog after sync, so we
+ * not move it forward, otherwise they potentially violate ordering constraints
+ * for the checkpoint commit that wrote the initial tail lsn value. The tail lsn
+ * in the iclog will get zeroed on activation of the iclog after sync, so we
  * always capture the tail lsn on the iclog on the first NEED_FUA release
  * regardless of the number of active reference counts on this iclog.
  */
@@ -2645,8 +2653,14 @@ xlog_state_done_syncing(
 	if (!xlog_is_shutdown(log)) {
 		ASSERT(iclog->ic_state == XLOG_STATE_SYNCING);
 		iclog->ic_state = XLOG_STATE_DONE_SYNC;
-		if (iclog->ic_stable_tail_lsn != NULLCOMMITLSN)
+		if (iclog->ic_stable_tail_lsn != NULLCOMMITLSN) {
+			xfs_lsn_t	lsn;
+
+			lsn = be64_to_cpu(iclog->ic_header->h_tail_lsn);
 			log->l_stable_tail_lsn = iclog->ic_stable_tail_lsn;
+			if (XFS_LSN_CMP(lsn, log->l_flushed_tail_lsn) > 0)
+				log->l_flushed_tail_lsn = lsn;
+		}
 	}
 
 	/*

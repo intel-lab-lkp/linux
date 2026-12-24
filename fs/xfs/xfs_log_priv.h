@@ -449,7 +449,9 @@ struct xlog {
 	int			l_prev_block;   /* previous logical log block */
 
 	xfs_lsn_t		l_done_tail_lsn; /* tail in last done iclog */
-	xfs_lsn_t		l_stable_tail_lsn; /* oldest recoverable tail */
+	xfs_lsn_t		l_flushed_tail_lsn; /* newest flushed tail */
+	/* oldest recoverable tail, never newer than l_flushed_tail_lsn */
+	xfs_lsn_t		l_stable_tail_lsn;
 
 	/*
 	 * l_tail_lsn is atomic so it can be set and read without needing to
