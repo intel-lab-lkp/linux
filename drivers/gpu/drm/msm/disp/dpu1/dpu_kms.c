@@ -11,6 +11,7 @@
 
 #include <linux/debugfs.h>
 #include <linux/dma-buf.h>
+#include <linux/iopoll.h>
 #include <linux/of_irq.h>
 #include <linux/pm_domain.h>
 #include <linux/pm_opp.h>
@@ -1168,6 +1169,39 @@ static void dpu_kms_setup_dp_phy_intf_sel(struct dpu_kms *dpu_kms)
 						     (unsigned int[]){ 1, 2, });
 }
 
+static bool dpu_kms_intf_is_running(struct dpu_hw_intf *intf)
+{
+	struct dpu_hw_intf_status status = {};
+
+	intf->ops.get_status(intf, &status);
+
+	return status.is_en;
+}
+
+static void dpu_kms_stop_running_intfs(struct dpu_kms *dpu_kms)
+{
+	for (int i = INTF_0; i < INTF_MAX; i++) {
+		struct dpu_hw_intf *intf = dpu_rm_get_intf(&dpu_kms->rm, i);
+		bool running;
+
+		if (!intf || !intf->ops.get_status || !intf->ops.enable_timing)
+			continue;
+
+		if (!dpu_kms_intf_is_running(intf))
+			continue;
+
+		drm_dbg_kms(dpu_kms->dev, "stopping INTF_%d left running by the bootloader\n",
+			    i - INTF_0);
+		intf->ops.enable_timing(intf, 0);
+
+		/* the engine stops at the end of the frame it is sending */
+		if (read_poll_timeout(dpu_kms_intf_is_running, running, !running,
+				      1000, 100 * USEC_PER_MSEC, false, intf))
+			drm_warn(dpu_kms->dev, "INTF_%d did not stop\n",
+				 i - INTF_0);
+	}
+}
+
 static int dpu_kms_hw_init(struct dpu_kms *dpu_kms)
 {
 	struct drm_device *dev = dpu_kms->dev;
@@ -1278,6 +1312,8 @@ static int dpu_kms_hw_init(struct dpu_kms *dpu_kms)
 		DPU_ERROR("hw_intr init failed: %d\n", rc);
 		goto err_mmu_destroy;
 	}
+
+	dpu_kms_stop_running_intfs(dpu_kms);
 
 	dev->mode_config.min_width = 0;
 	dev->mode_config.min_height = 0;
