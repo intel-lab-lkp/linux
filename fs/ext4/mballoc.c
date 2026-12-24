@@ -4271,6 +4271,10 @@ void ext4_mb_mark_bb(struct super_block *sb, ext4_fsblk_t block,
 
 	KUNIT_STATIC_STUB_REDIRECT(ext4_mb_mark_bb, sb, block, len, state);
 
+	/* Start at a cluster boundary, so that the last cluster is counted. */
+	len += EXT4_PBLK_COFF(sbi, block);
+	block = EXT4_PBLK_CMASK(sbi, block);
+
 	while (len > 0) {
 		ext4_get_group_no_and_offset(sb, block, &group, &blkoff);
 
