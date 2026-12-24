@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 #include "virtgpu_drv.h"
 
+#include <linux/cgroup_dmem.h>
 #include <linux/dma-mapping.h>
 
 static DEFINE_MUTEX(map_lock);
@@ -19,6 +20,11 @@ static void virtio_gpu_vram_free(struct drm_gem_object *obj)
 
 		if (unmap)
 			virtio_gpu_cmd_unmap(vgdev, bo);
+
+		if (vram->cgroup_pool) {
+			dmem_cgroup_uncharge(vram->cgroup_pool, obj->size);
+			vram->cgroup_pool = NULL;
+		}
 
 		virtio_gpu_remove_from_restore_list(bo);
 		virtio_gpu_cmd_unref_resource(vgdev, bo, false);
@@ -161,6 +167,67 @@ bool virtio_gpu_is_vram(struct virtio_gpu_object *bo)
 	return bo->base.base.funcs == &virtio_gpu_vram_funcs;
 }
 
+static bool virtio_gpu_vram_evict(struct drm_gem_object *obj)
+{
+	struct virtio_gpu_object *bo = gem_to_virtio_gpu_obj(obj);
+	struct virtio_gpu_object_vram *vram = to_virtio_gpu_vram(bo);
+	struct virtio_gpu_device *vgdev = obj->dev->dev_private;
+
+	if (dma_resv_wait_timeout(obj->resv, DMA_RESV_USAGE_BOOKKEEP,
+				   false, 10) <= 0)
+		return false;
+
+	spin_lock(&vgdev->host_visible_lock);
+	if (!drm_mm_node_allocated(&vram->vram_node)) {
+		spin_unlock(&vgdev->host_visible_lock);
+		return false;
+	}
+	spin_unlock(&vgdev->host_visible_lock);
+
+	drm_vma_node_unmap(&obj->vma_node, obj->dev->anon_inode->i_mapping);
+	virtio_gpu_cmd_unmap(vgdev, bo);
+
+	spin_lock(&vgdev->host_visible_lock);
+	drm_mm_remove_node(&vram->vram_node);
+	vram->map_state = STATE_INITIALIZING;
+	spin_unlock(&vgdev->host_visible_lock);
+
+	if (vram->cgroup_pool) {
+		dmem_cgroup_uncharge(vram->cgroup_pool, obj->size);
+		vram->cgroup_pool = NULL;
+	}
+
+	drm_gem_lru_remove(obj);
+
+	return true;
+}
+
+static int virtio_gpu_dmem_reclaim(struct dmem_cgroup_pool_state *pool,
+				   u64 target_bytes, void *priv)
+{
+	struct virtio_gpu_device *vgdev = priv;
+	unsigned long nr_pages = DIV_ROUND_UP(target_bytes, PAGE_SIZE);
+	unsigned int nr_to_scan = min_t(unsigned long, nr_pages, UINT_MAX);
+	unsigned long remaining = 0;
+	unsigned long freed;
+	int idx;
+
+	if (!drm_dev_enter(vgdev->ddev, &idx))
+		return -ENODEV;
+
+	freed = drm_gem_lru_scan(vgdev->ddev, &vgdev->vram_lru,
+				 nr_to_scan, &remaining,
+				 virtio_gpu_vram_evict);
+
+	drm_dev_exit(idx);
+
+	return freed ? 0 : -ENOSPC;
+}
+
+const struct dmem_cgroup_ops virtio_gpu_dmem_ops = {
+	.reclaim = virtio_gpu_dmem_reclaim,
+};
+
 static int virtio_gpu_vram_map(struct virtio_gpu_object *bo)
 {
 	int ret;
@@ -168,9 +235,35 @@ static int virtio_gpu_vram_map(struct virtio_gpu_object *bo)
 	struct virtio_gpu_object_array *objs;
 	struct virtio_gpu_device *vgdev = bo->base.base.dev->dev_private;
 	struct virtio_gpu_object_vram *vram = to_virtio_gpu_vram(bo);
+	struct dmem_cgroup_pool_state *pool = NULL;
 
 	if (!vgdev->has_host_visible)
 		return -EINVAL;
+
+	if (vgdev->cg_region) {
+		struct dmem_cgroup_pool_state *limit = NULL;
+		unsigned int retries = 16;
+
+		do {
+			ret = dmem_cgroup_try_charge(vgdev->cg_region,
+						     bo->base.base.size,
+						     &pool, &limit);
+			if (ret != -EAGAIN || !retries--)
+				break;
+
+			ret = virtio_gpu_dmem_reclaim(limit,
+						     bo->base.base.size,
+						     vgdev);
+			dmem_cgroup_pool_state_put(limit);
+			limit = NULL;
+		} while (!ret);
+
+		if (limit)
+			dmem_cgroup_pool_state_put(limit);
+		if (ret)
+			return ret == -EAGAIN ? -ENOSPC : ret;
+		vram->cgroup_pool = pool;
+	}
 
 	spin_lock(&vgdev->host_visible_lock);
 	ret = drm_mm_insert_node(&vgdev->host_visible_mm, &vram->vram_node,
@@ -178,7 +271,7 @@ static int virtio_gpu_vram_map(struct virtio_gpu_object *bo)
 	spin_unlock(&vgdev->host_visible_lock);
 
 	if (ret)
-		return ret;
+		goto err_uncharge;
 
 	objs = virtio_gpu_array_alloc(1);
 	if (!objs) {
@@ -196,12 +289,19 @@ static int virtio_gpu_vram_map(struct virtio_gpu_object *bo)
 		goto err_remove_node;
 	}
 
+	drm_gem_lru_move_tail(&vgdev->vram_lru, &bo->base.base);
+
 	return 0;
 
 err_remove_node:
 	spin_lock(&vgdev->host_visible_lock);
 	drm_mm_remove_node(&vram->vram_node);
 	spin_unlock(&vgdev->host_visible_lock);
+err_uncharge:
+	if (pool) {
+		dmem_cgroup_uncharge(pool, bo->base.base.size);
+		vram->cgroup_pool = NULL;
+	}
 	return ret;
 }
 
