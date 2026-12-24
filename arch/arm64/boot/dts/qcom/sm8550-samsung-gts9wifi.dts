@@ -874,7 +874,8 @@
 
 &tlmm {
 	/* GPIO36..39 (QUP1 SE2) are owned by TrustZone, likely for the fingerprint sensor. */
-	gpio-reserved-ranges = <36 4>;
+	/* GPIO64..65 (QUP2 SE2) are the I2C bus of the secure element. */
+	gpio-reserved-ranges = <36 4>, <64 2>;
 
 	bt_default: bt-default-state {
 		bt-en-pins {
