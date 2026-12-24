@@ -117,14 +117,14 @@ static void afs_dir_unuse_cookie(struct afs_vnode *dvnode, int ret)
 static size_t afs_dir_dump_step(void *iter_base, size_t progress, size_t len,
 				void *priv, void *priv2)
 {
-	do {
+	while (len >= AFS_DIR_BLOCK_SIZE) {
 		union afs_xdr_dir_block *block = iter_base;
 
 		pr_warn("[%05zx] %32phN\n", progress, block);
 		iter_base += AFS_DIR_BLOCK_SIZE;
 		progress += AFS_DIR_BLOCK_SIZE;
 		len -= AFS_DIR_BLOCK_SIZE;
-	} while (len > 0);
+	}
 
 	return len;
 }
@@ -202,6 +202,8 @@ static int afs_dir_check(struct afs_vnode *dvnode)
 
 	if (unlikely(!i_size))
 		return 0;
+	if (i_size & (AFS_DIR_BLOCK_SIZE - 1))
+		return -EIO;
 
 	iov_iter_bvec_queue(&iter, ITER_SOURCE, dvnode->directory, 0, 0, i_size);
 	checked = iterate_bvecq(&iter, iov_iter_count(&iter), dvnode, NULL,
@@ -245,6 +247,8 @@ static ssize_t afs_do_read_single(struct afs_vnode *dvnode, struct file *file)
 		trace_afs_file_error(dvnode, -EFBIG, afs_file_error_dir_big);
 		return -EFBIG;
 	}
+	if (i_size & (AFS_DIR_BLOCK_SIZE - 1))
+		return -EIO;
 
 	/* Expand the storage.  TODO: Shrink the storage too. */
 	if (dvnode->directory_size < i_size) {
@@ -499,6 +503,9 @@ static int afs_dir_iterate_contents(struct inode *dir, struct dir_context *dir_c
 	struct afs_vnode *dvnode = AFS_FS_I(dir);
 	struct iov_iter iter;
 	unsigned long long i_size = i_size_read(dir);
+
+	if (i_size & (AFS_DIR_BLOCK_SIZE - 1))
+		return -EIO;
 
 	/* Round the file position up to the next entry boundary */
 	dir_ctx->pos = round_up(dir_ctx->pos, sizeof(union afs_xdr_dirent));
