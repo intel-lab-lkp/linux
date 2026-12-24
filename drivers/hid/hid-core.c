@@ -2888,6 +2888,15 @@ static void hid_device_remove(struct device *dev)
 {
 	struct hid_device *hdev = to_hid_device(dev);
 	struct hid_driver *hdrv;
+	int ret;
+
+	/*
+	 * Keep the device from suspending, since the PM callbacks of the
+	 * transport driver can use what is freed below. Do this before taking
+	 * the lock, since input reports are dropped while it is held, and
+	 * resuming the device can call a driver callback that waits for one.
+	 */
+	ret = hid_hw_power(hdev, PM_HINT_FULLON);
 
 	down(&hdev->driver_input_lock);
 	hdev->io_started = false;
@@ -2908,6 +2917,9 @@ static void hid_device_remove(struct device *dev)
 
 	if (!hdev->io_started)
 		up(&hdev->driver_input_lock);
+
+	if (ret >= 0)
+		hid_hw_power(hdev, PM_HINT_NORMAL);
 }
 
 static ssize_t modalias_show(struct device *dev, struct device_attribute *a,
