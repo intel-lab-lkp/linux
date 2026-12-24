@@ -1596,6 +1596,11 @@
 				      "vsync",
 				      "core";
 
+			interconnects = <&mnoc MASTER_MDP_P0 &bimc SLAVE_EBI>,
+					<&gnoc MASTER_APSS_PROC &mnoc SLAVE_DISPLAY_CFG>;
+			interconnect-names = "mdp0-mem",
+					     "cpu-cfg";
+
 			interrupts = <GIC_SPI 83 IRQ_TYPE_LEVEL_HIGH>;
 
 			interrupt-controller;
