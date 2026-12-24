@@ -382,6 +382,7 @@ int btrfs_init_space_info(struct btrfs_fs_info *fs_info)
 void btrfs_add_bg_to_space_info(struct btrfs_block_group *block_group)
 {
 	struct btrfs_space_info *space_info = block_group->space_info;
+	bool first;
 	int factor, index;
 
 	factor = btrfs_bg_type_to_factor(block_group->flags);
@@ -405,8 +406,17 @@ void btrfs_add_bg_to_space_info(struct btrfs_block_group *block_group)
 
 	index = btrfs_bg_flags_to_raid_index(block_group->flags);
 	down_write(&space_info->groups_sem);
+	first = list_empty(&space_info->block_groups[index]);
 	list_add_tail(&block_group->list, &space_info->block_groups[index]);
 	up_write(&space_info->groups_sem);
+
+	if (first && (block_group->flags & BTRFS_BLOCK_GROUP_RAID56_MASK) &&
+	    (block_group->flags & (BTRFS_BLOCK_GROUP_METADATA |
+				   BTRFS_BLOCK_GROUP_SYSTEM)))
+		btrfs_warn(block_group->fs_info,
+"%s profile for %s is strongly discouraged, please use raid1/raid1c34 instead",
+			   btrfs_bg_type_to_raid_name(block_group->flags),
+			   btrfs_space_info_type_str(space_info));
 }
 
 struct btrfs_space_info *btrfs_find_space_info(const struct btrfs_fs_info *info,
