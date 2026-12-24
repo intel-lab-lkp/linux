@@ -847,6 +847,7 @@ static int qdisc_alloc_handle(struct net_device *dev, u32 *handlep)
 void qdisc_tree_reduce_backlog(struct Qdisc *sch, int n, int len)
 {
 	const struct Qdisc_class_ops *cops;
+	struct Qdisc *child;
 	unsigned long cl;
 	u32 parentid;
 	bool notify;
@@ -863,17 +864,21 @@ void qdisc_tree_reduce_backlog(struct Qdisc *sch, int n, int len)
 		/* Notify parent qdisc only if child qdisc becomes empty. */
 		notify = !sch->q.qlen;
 		/* TODO: perform the search on a per txq basis */
+		child = sch;
 		sch = qdisc_lookup_rcu(qdisc_dev(sch), TC_H_MAJ(parentid));
-		if (sch == NULL) {
-			WARN_ON_ONCE(parentid != TC_H_ROOT);
+		/* Stop if child was detached from its parent, e.g. its tree
+		 * was deleted or replaced but not yet destroyed.
+		 */
+		if (!sch || !sch->ops->cl_ops)
 			break;
-		}
 		cops = sch->ops->cl_ops;
+		cl = cops->find(sch, parentid);
+		if (!cl || cops->leaf(sch, cl) != child)
+			break;
 		if (notify && cops->qlen_notify) {
 			/* Note that qlen_notify must be idempotent as it may get called
 			 * multiple times.
 			 */
-			cl = cops->find(sch, parentid);
 			cops->qlen_notify(sch, cl);
 		}
 		WRITE_ONCE(sch->q.qlen, sch->q.qlen - n);

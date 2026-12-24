@@ -191,16 +191,16 @@ static int multiq_tune(struct Qdisc *sch, struct nlattr *opt,
 		return -ENOMEM;
 
 	sch_tree_lock(sch);
-	q->bands = qopt->bands;
-	for (i = q->bands; i < q->max_bands; i++) {
+	for (i = qopt->bands; i < q->max_bands; i++) {
 		if (q->queues[i] != &noop_qdisc) {
 			struct Qdisc *child = q->queues[i];
 
-			q->queues[i] = &noop_qdisc;
 			qdisc_purge_queue(child);
+			q->queues[i] = &noop_qdisc;
 			removed[n_removed++] = child;
 		}
 	}
+	q->bands = qopt->bands;
 
 	sch_tree_unlock(sch);
 
@@ -218,12 +218,11 @@ static int multiq_tune(struct Qdisc *sch, struct nlattr *opt,
 			if (child) {
 				sch_tree_lock(sch);
 				old = q->queues[i];
+				if (old != &noop_qdisc)
+					qdisc_purge_queue(old);
 				q->queues[i] = child;
 				if (child != &noop_qdisc)
 					qdisc_hash_add(child, true);
-
-				if (old != &noop_qdisc)
-					qdisc_purge_queue(old);
 				sch_tree_unlock(sch);
 				qdisc_put(old);
 			}

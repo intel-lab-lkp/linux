@@ -1392,9 +1392,9 @@ static inline struct Qdisc *qdisc_replace(struct Qdisc *sch, struct Qdisc *new,
 
 	sch_tree_lock(sch);
 	old = *pold;
-	*pold = new;
 	if (old != NULL)
 		qdisc_purge_queue(old);
+	*pold = new;
 	sch_tree_unlock(sch);
 
 	return old;
