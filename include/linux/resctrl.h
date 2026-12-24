@@ -426,6 +426,27 @@ bool resctrl_is_mon_event_enabled(enum resctrl_event_id eventid);
 
 bool resctrl_arch_is_evt_configurable(enum resctrl_event_id evt);
 
+/**
+ * struct resctrl_mbm_transaction - Memory transaction an MBM event can be
+ *				    configured with.
+ * @name:	Name of the memory transaction.
+ * @val:	Bit representing the memory transaction in an event's
+ *		configuration.
+ */
+struct resctrl_mbm_transaction {
+	const char *name;
+	u32 val;
+};
+
+/**
+ * resctrl_arch_mbm_transactions() - Get the supported MBM transactions.
+ * @num:	Set to the number of supported MBM transactions.
+ *
+ * Return: Array of the memory transactions supported by the architecture.
+ */
+const struct resctrl_mbm_transaction *
+resctrl_arch_mbm_transactions(unsigned int *num);
+
 static inline bool resctrl_is_mbm_event(enum resctrl_event_id eventid)
 {
 	return (eventid >= QOS_L3_MBM_TOTAL_EVENT_ID &&

@@ -48,6 +48,13 @@ static struct mpam_resctrl_res mpam_resctrl_controls[RDT_NUM_RESOURCES];
 #define MPAM_MAX_EVENT QOS_L3_MBM_TOTAL_EVENT_ID
 static struct mpam_resctrl_mon mpam_resctrl_counters[MPAM_MAX_EVENT + 1];
 
+const struct resctrl_mbm_transaction *
+resctrl_arch_mbm_transactions(unsigned int *num)
+{
+	*num = 0;
+	return NULL;
+}
+
 #define for_each_mpam_resctrl_mon(mon, eventid)					\
 	for (eventid = QOS_FIRST_EVENT, mon = &mpam_resctrl_counters[eventid];	\
 	     eventid <= MPAM_MAX_EVENT;						\

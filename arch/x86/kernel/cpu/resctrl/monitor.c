@@ -580,3 +580,21 @@ void resctrl_arch_mbm_cntr_assign_set_one(struct rdt_resource *r)
 
 	resctrl_abmc_set_one_amd(&hw_res->mbm_cntr_assign_enabled);
 }
+
+/* Decoded values for each type of memory transaction. */
+static const struct resctrl_mbm_transaction mbm_transactions[] = {
+	{"local_reads", READS_TO_LOCAL_MEM},
+	{"remote_reads", READS_TO_REMOTE_MEM},
+	{"local_non_temporal_writes", NON_TEMP_WRITE_TO_LOCAL_MEM},
+	{"remote_non_temporal_writes", NON_TEMP_WRITE_TO_REMOTE_MEM},
+	{"local_reads_slow_memory", READS_TO_LOCAL_S_MEM},
+	{"remote_reads_slow_memory", READS_TO_REMOTE_S_MEM},
+	{"dirty_victim_writes_all", DIRTY_VICTIMS_TO_ALL_MEM},
+};
+
+const struct resctrl_mbm_transaction *
+resctrl_arch_mbm_transactions(unsigned int *num)
+{
+	*num = ARRAY_SIZE(mbm_transactions);
+	return mbm_transactions;
+}
