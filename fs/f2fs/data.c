@@ -1530,6 +1530,9 @@ alloc_new:
 	f2fs_bio_add_cache(fio, io->bio);
 	F2FS_BIO(io->bio)->entry_cnt++;
 
+	/* io_type_is_mergeable() lets a flush/FUA block join a plain bio */
+	io->bio->bi_opf |= fio->op_flags & (REQ_PREFLUSH | REQ_FUA);
+
 	io->last_block_in_bio = fio->new_blkaddr;
 
 #ifdef CONFIG_BLK_DEV_ZONED
