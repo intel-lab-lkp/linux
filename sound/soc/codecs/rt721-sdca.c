@@ -1054,6 +1054,46 @@ static int rt721_sdca_fu0f_capture_put(struct snd_kcontrol *kcontrol,
 	return changed;
 }
 
+static int rt721_imp_onoff_get(struct snd_kcontrol *kcontrol,
+			       struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
+	struct rt721_sdca_priv *rt721 = snd_soc_component_get_drvdata(component);
+
+	ucontrol->value.integer.value[0] = rt721->imp_off;
+
+	return 0;
+}
+
+static int rt721_imp_onoff_put(struct snd_kcontrol *kcontrol,
+			       struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
+	struct rt721_sdca_priv *rt721 = snd_soc_component_get_drvdata(component);
+	bool off = !!ucontrol->value.integer.value[0];
+	int ret;
+
+	if (rt721->imp_off == off)
+		return 0;
+
+	rt721->imp_off = off;
+
+	if (!rt721->hw_init)
+		return 1;
+
+	ret = pm_runtime_resume_and_get(component->dev);
+	if (ret < 0)
+		return ret;
+
+	ret = rt_sdca_index_update_bits(rt721->mbq_regmap, RT721_CAP_PORT_CTRL,
+					RT721_HP_AMP_2CH_CAL1, BIT(10),
+					off ? 0 : BIT(10));
+
+	pm_runtime_put_autosuspend(component->dev);
+
+	return ret < 0 ? ret : 1;
+}
+
 static int rt721_sdca_fu_info(struct snd_kcontrol *kcontrol,
 	struct snd_ctl_elem_info *uinfo)
 {
@@ -1171,6 +1211,8 @@ static const struct snd_kcontrol_new rt721s_sdca_controls[] = {
 		SDW_SDCA_CTL(FUNC_NUM_AMP, RT721_SDCA_ENT_USER_FU06,
 			RT721_SDCA_CTL_FU_VOLUME, CH_R), 0, 0x57, 0,
 		rt721_sdca_set_gain_get, rt721_sdca_set_gain_put, out_vol_tlv_s),
+	SOC_SINGLE_EXT("Impedance Sensing Disable Switch", SND_SOC_NOPM, 0, 1, 0,
+		       rt721_imp_onoff_get, rt721_imp_onoff_put),
 };
 
 static const struct snd_kcontrol_new rt721u_sdca_controls[] = {
@@ -2075,10 +2117,15 @@ int rt721_sdca_io_init(struct device *dev, struct sdw_slave *slave)
 
 	rt721_sdca_dmic_preset(rt721);
 	rt721_sdca_amp_preset(rt721);
-	if (rt721->wf_id == RT721_S)
+	if (rt721->wf_id == RT721_S) {
 		rt721_sdca_jack_preset(rt721);
-	else
+
+		rt_sdca_index_update_bits(rt721->mbq_regmap, RT721_CAP_PORT_CTRL,
+					  RT721_HP_AMP_2CH_CAL1, BIT(10),
+					  rt721->imp_off ? 0 : BIT(10));
+	} else {
 		rt721u_sdca_jack_preset(rt721);
+	}
 
 	if (rt721->hs_jack && (!rt721->first_hw_init))
 		rt721_sdca_jack_init(rt721);
