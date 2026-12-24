@@ -146,7 +146,8 @@ static void mt7663_usb_sdio_rate_work(struct work_struct *work)
 		list_del(&wrd->node);
 
 		mt7615_mutex_acquire(dev);
-		mt7663_usb_sdio_set_rates(dev, wrd);
+		if (!test_bit(MT76_STATE_SUSPEND, &dev->mphy.state))
+			mt7663_usb_sdio_set_rates(dev, wrd);
 		mt7615_mutex_release(dev);
 
 		kfree(wrd);
@@ -158,7 +159,8 @@ bool mt7663_usb_sdio_tx_status_data(struct mt76_dev *mdev, u8 *update)
 	struct mt7615_dev *dev = container_of(mdev, struct mt7615_dev, mt76);
 
 	mt7615_mutex_acquire(dev);
-	mt7615_mac_sta_poll(dev);
+	if (!test_bit(MT76_STATE_SUSPEND, &dev->mphy.state))
+		mt7615_mac_sta_poll(dev);
 	mt7615_mutex_release(dev);
 
 	return false;

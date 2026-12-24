@@ -201,6 +201,8 @@ static int mt7663s_suspend(struct device *dev)
 	struct mt7615_dev *mdev = sdio_get_drvdata(func);
 	int err;
 
+	mdev->pm.suspended = true;
+
 	/* The TX worker would take the chip back from the firmware. */
 	mt76_worker_disable(&mdev->mt76.tx_worker);
 
@@ -230,6 +232,7 @@ static int mt7663s_suspend(struct device *dev)
 
 restore_tx_worker:
 	mt76_worker_enable(&mdev->mt76.tx_worker);
+	mdev->pm.suspended = false;
 
 	return err;
 }
@@ -246,6 +249,7 @@ static int mt7663s_resume(struct device *dev)
 	mt76_worker_enable(&mdev->mt76.sdio.net_worker);
 
 	err = mt7615_mcu_set_drv_ctrl(mdev);
+	mdev->pm.suspended = false;
 	if (err)
 		return err;
 
