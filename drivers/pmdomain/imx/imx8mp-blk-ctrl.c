@@ -76,6 +76,7 @@ struct imx8mp_blk_ctrl_domain {
 
 struct imx8mp_blk_ctrl_data {
 	int max_reg;
+	const struct regmap_access_table *rd_table;
 	int (*probe) (struct imx8mp_blk_ctrl *bc);
 	notifier_fn_t power_notifier_fn;
 	void (*power_off) (struct imx8mp_blk_ctrl *bc, struct imx8mp_blk_ctrl_domain *domain);
@@ -512,8 +513,25 @@ static const struct imx8mp_blk_ctrl_domain_data imx8mp_hdmi_domain_data[] = {
 	},
 };
 
+/* Reading an offset without a register behind it aborts */
+static const struct regmap_range imx8mp_hdmi_rd_ranges[] = {
+	regmap_reg_range(HDMI_RTX_RESET_CTL0, HDMI_RTX_RESET_CTL0),
+	regmap_reg_range(HDMI_RTX_CLK_CTL0, HDMI_RTX_CLK_CTL0),
+	regmap_reg_range(HDMI_RTX_CLK_CTL1, HDMI_RTX_CLK_CTL1),
+	regmap_reg_range(HDMI_RTX_CLK_CTL2, HDMI_RTX_CLK_CTL2),
+	regmap_reg_range(HDMI_RTX_CLK_CTL3, HDMI_RTX_CLK_CTL3),
+	regmap_reg_range(HDMI_RTX_CLK_CTL4, HDMI_RTX_CLK_CTL4),
+	regmap_reg_range(HDMI_TX_CONTROL0, HDMI_TX_CONTROL0),
+};
+
+static const struct regmap_access_table imx8mp_hdmi_rd_table = {
+	.yes_ranges = imx8mp_hdmi_rd_ranges,
+	.n_yes_ranges = ARRAY_SIZE(imx8mp_hdmi_rd_ranges),
+};
+
 static const struct imx8mp_blk_ctrl_data imx8mp_hdmi_blk_ctl_dev_data = {
 	.max_reg = 0x23c,
+	.rd_table = &imx8mp_hdmi_rd_table,
 	.power_on = imx8mp_hdmi_blk_ctrl_power_on,
 	.power_off = imx8mp_hdmi_blk_ctrl_power_off,
 	.power_notifier_fn = imx8mp_hdmi_power_notifier,
@@ -829,6 +847,7 @@ static int imx8mp_blk_ctrl_probe(struct platform_device *pdev)
 
 	/* The debugfs registers file appears here, so the bus must be on */
 	regmap_config.max_register = bc_data->max_reg;
+	regmap_config.rd_table = bc_data->rd_table;
 	regmap = devm_regmap_init_mmio(dev, base, &regmap_config);
 	if (IS_ERR(regmap)) {
 		ret = dev_err_probe(dev, PTR_ERR(regmap),
