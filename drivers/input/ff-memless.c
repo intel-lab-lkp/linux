@@ -29,9 +29,9 @@ MODULE_DESCRIPTION("Force feedback support for memoryless devices");
 /* Envelope update interval in ms */
 #define FF_ENVELOPE_INTERVAL	50
 
-#define FF_EFFECT_STARTED	0
-#define FF_EFFECT_PLAYING	1
-#define FF_EFFECT_ABORTING	2
+#define FF_EFFECT_STARTED	0	/* scheduled to play (may be delayed) */
+#define FF_EFFECT_PLAYING	1	/* hardware is playing the effect */
+#define FF_EFFECT_ABORTING	2	/* stopping, needs zero-force update */
 
 struct ml_effect_state {
 	struct ff_effect *effect;
@@ -342,7 +342,8 @@ static int ml_get_combo_effect(struct ml_device *ml,
 		if (!test_bit(FF_EFFECT_STARTED, &state->flags))
 			continue;
 
-		if (time_before(jiffies, state->play_at))
+		if (time_before(jiffies, state->play_at) &&
+		    !test_bit(FF_EFFECT_PLAYING, &state->flags))
 			continue;
 
 		/*
@@ -362,6 +363,8 @@ static int ml_get_combo_effect(struct ml_device *ml,
 		if (__test_and_clear_bit(FF_EFFECT_ABORTING, &state->flags)) {
 			__clear_bit(FF_EFFECT_PLAYING, &state->flags);
 			__clear_bit(FF_EFFECT_STARTED, &state->flags);
+		} else if (time_before(jiffies, state->play_at)) {
+			__clear_bit(FF_EFFECT_PLAYING, &state->flags);
 		} else if (effect->replay.length &&
 			   time_after_eq(jiffies, state->stop_at)) {
 
@@ -419,10 +422,12 @@ static void ml_ff_set_gain(struct input_dev *dev, u16 gain)
 
 	ml->gain = gain;
 
-	for (i = 0; i < FF_MEMLESS_EFFECTS; i++)
-		__clear_bit(FF_EFFECT_PLAYING, &ml->states[i].flags);
-
-	ml_play_effects(ml);
+	for (i = 0; i < FF_MEMLESS_EFFECTS; i++) {
+		if (test_bit(FF_EFFECT_STARTED, &ml->states[i].flags)) {
+			ml_play_effects(ml);
+			break;
+		}
+	}
 }
 
 /*
@@ -436,6 +441,7 @@ static int ml_ff_playback(struct input_dev *dev, int effect_id, int value)
 	if (value > 0) {
 		pr_debug("initiated play\n");
 
+		__clear_bit(FF_EFFECT_ABORTING, &state->flags);
 		__set_bit(FF_EFFECT_STARTED, &state->flags);
 		state->count = value;
 		state->play_at = jiffies +
@@ -468,7 +474,6 @@ static int ml_ff_upload(struct input_dev *dev,
 
 	if (test_bit(FF_EFFECT_STARTED, &state->flags)) {
 		*state->effect = *effect;
-		__clear_bit(FF_EFFECT_PLAYING, &state->flags);
 		state->play_at = jiffies +
 				 msecs_to_jiffies(effect->replay.delay);
 		state->stop_at = state->play_at +
