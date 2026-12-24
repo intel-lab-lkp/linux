@@ -91,6 +91,8 @@ struct arm_spe_pmu {
 #define SPE_PMU_FEAT_DEV_PROBED			(1UL << 63)
 	u64					features;
 
+#define SPE_PMU_PMSEVFR_RESERVED		GENMASK(15, 13)
+
 	u64					pmsevfr_res0;
 	u16					max_record_sz;
 	u16					align;
@@ -140,7 +142,7 @@ static u64 arm_spe_pmu_cap_get(struct arm_spe_pmu *spe_pmu, int cap)
 	case SPE_PMU_CAP_MIN_IVAL:
 		return spe_pmu->min_period;
 	case SPE_PMU_CAP_EVENT_FILTER:
-		return ~spe_pmu->pmsevfr_res0;
+		return ~READ_ONCE(spe_pmu->pmsevfr_res0);
 	default:
 		WARN(1, "unknown cap %d\n", cap);
 	}
@@ -815,10 +817,11 @@ static int arm_spe_pmu_event_init(struct perf_event *event)
 	    !cpumask_test_cpu(event->cpu, &spe_pmu->supported_cpus))
 		return -ENOENT;
 
-	if (arm_spe_event_to_pmsevfr(event) & spe_pmu->pmsevfr_res0)
+	reg = READ_ONCE(spe_pmu->pmsevfr_res0);
+	if (arm_spe_event_to_pmsevfr(event) & reg)
 		return -EOPNOTSUPP;
 
-	if (arm_spe_event_to_pmsnevfr(event) & spe_pmu->pmsevfr_res0)
+	if (arm_spe_event_to_pmsnevfr(event) & reg)
 		return -EOPNOTSUPP;
 
 	if (arm_spe_event_to_pmsdsfr(event) != U64_MAX &&
@@ -879,7 +882,7 @@ static int arm_spe_pmu_event_init(struct perf_event *event)
 
 static void arm_spe_pmu_start(struct perf_event *event, int flags)
 {
-	u64 reg;
+	u64 reg, pmsevfr, pmsevfr_res0;
 	struct arm_spe_pmu *spe_pmu = to_spe_pmu(event->pmu);
 	struct hw_perf_event *hwc = &event->hw;
 	struct perf_output_handle *handle = this_cpu_ptr(spe_pmu->handle);
@@ -893,13 +896,27 @@ static void arm_spe_pmu_start(struct perf_event *event, int flags)
 	perf_event_itrace_started(event);
 
 	reg = arm_spe_event_to_pmsfcr(event);
-	write_sysreg_s(reg, SYS_PMSFCR_EL1);
 
-	reg = arm_spe_event_to_pmsevfr(event);
-	write_sysreg_s(reg, SYS_PMSEVFR_EL1);
+	/* Perf comes online before the dynamic SPE hotplug callback. */
+	pmsevfr_res0 = READ_ONCE(spe_pmu->pmsevfr_res0);
+	if (IS_ENABLED(CONFIG_ARM64_ERRATUM_4679312) &&
+	    (pmsevfr_res0 & SPE_PMU_PMSEVFR_RESERVED) !=
+	    SPE_PMU_PMSEVFR_RESERVED &&
+	    this_cpu_has_cap(ARM64_WORKAROUND_4679312))
+		pmsevfr_res0 |= SPE_PMU_PMSEVFR_RESERVED;
+	pmsevfr = arm_spe_event_to_pmsevfr(event) & ~pmsevfr_res0;
+
+	/* Empty filter registers require their enables to be clear. */
+	if (!pmsevfr)
+		reg &= ~PMSFCR_EL1_FE;
+	if (!(arm_spe_event_to_pmsnevfr(event) & ~pmsevfr_res0))
+		reg &= ~PMSFCR_EL1_FnE;
+	write_sysreg_s(reg, SYS_PMSFCR_EL1);
+	write_sysreg_s(pmsevfr, SYS_PMSEVFR_EL1);
 
 	if (spe_pmu->features & SPE_PMU_FEAT_INV_FILT_EVT) {
 		reg = arm_spe_event_to_pmsnevfr(event);
+		reg &= ~pmsevfr_res0;
 		write_sysreg_s(reg, SYS_PMSNEVFR_EL1);
 	}
 
@@ -1108,6 +1125,7 @@ static void __arm_spe_pmu_dev_probe(void *info)
 {
 	int fld;
 	u64 reg;
+	u64 pmsevfr_res0 = 0;
 	struct arm_spe_pmu *spe_pmu = info;
 	struct device *dev = &spe_pmu->pdev->dev;
 
@@ -1225,7 +1243,10 @@ static void __arm_spe_pmu_dev_probe(void *info)
 	}
 
 	/* Write all 1s and then read back. Unsupported filter bits are RAZ/WI. */
-	write_sysreg_s(U64_MAX, SYS_PMSEVFR_EL1);
+	if (IS_ENABLED(CONFIG_ARM64_ERRATUM_4679312) &&
+	    this_cpu_has_cap(ARM64_WORKAROUND_4679312))
+		pmsevfr_res0 = SPE_PMU_PMSEVFR_RESERVED;
+	write_sysreg_s(U64_MAX & ~pmsevfr_res0, SYS_PMSEVFR_EL1);
 	spe_pmu->pmsevfr_res0 = ~read_sysreg_s(SYS_PMSEVFR_EL1);
 
 	dev_info(dev,
@@ -1276,6 +1297,15 @@ static int arm_spe_pmu_cpu_startup(unsigned int cpu, struct hlist_node *node)
 	spe_pmu = hlist_entry_safe(node, struct arm_spe_pmu, hotplug_node);
 	if (!cpumask_test_cpu(cpu, &spe_pmu->supported_cpus))
 		return 0;
+
+	if (IS_ENABLED(CONFIG_ARM64_ERRATUM_4679312)) {
+		preempt_disable();
+		if (this_cpu_has_cap(ARM64_WORKAROUND_4679312))
+			set_mask_bits(&spe_pmu->pmsevfr_res0,
+				      SPE_PMU_PMSEVFR_RESERVED,
+				      SPE_PMU_PMSEVFR_RESERVED);
+		preempt_enable();
+	}
 
 	__arm_spe_pmu_setup_one(spe_pmu);
 	return 0;
