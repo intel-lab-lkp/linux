@@ -343,6 +343,23 @@ static int core_get_v1(struct venus_core *core)
 	if (ret)
 		return ret;
 
+	if (res->opp_pmdomain) {
+		const struct dev_pm_domain_attach_data opp_pd_data = {
+			.pd_names = res->opp_pmdomain,
+			.num_pd_names = res->opp_pmdomain_num,
+			.pd_flags = PD_FLAG_DEV_LINK_ON | PD_FLAG_REQUIRED_OPP,
+		};
+
+		ret = devm_pm_domain_attach_list(dev, &opp_pd_data,
+						 &core->opp_pmdomain);
+		if (ret < 0)
+			return ret;
+
+		ret = devm_pm_opp_of_add_table(dev);
+		if (ret)
+			return ret;
+	}
+
 	if (!res->vcodec_pmdomains)
 		return 0;
 
@@ -425,9 +442,23 @@ static int core_power_v1(struct venus_core *core, int on)
 	int ret = 0;
 
 	if (on == POWER_ON) {
+		if (core->opp_pmdomain) {
+			unsigned long freq = 0;
+			struct dev_pm_opp *opp;
+
+			opp = dev_pm_opp_find_freq_ceil(core->dev, &freq);
+			if (IS_ERR(opp))
+				return PTR_ERR(opp);
+			dev_pm_opp_put(opp);
+
+			ret = dev_pm_opp_set_rate(core->dev, freq);
+			if (ret)
+				return ret;
+		}
+
 		ret = vcodec_domains_enable(core);
 		if (ret)
-			return ret;
+			goto fail_opp;
 
 		ret = core_clks_enable(core);
 		if (ret)
@@ -451,6 +482,10 @@ static int core_power_v1(struct venus_core *core, int on)
 		}
 		core_clks_disable(core);
 		vcodec_domains_disable(core);
+
+		/* Drop the performance state vote */
+		if (core->opp_pmdomain)
+			dev_pm_opp_set_rate(core->dev, 0);
 	}
 
 	return 0;
@@ -461,6 +496,9 @@ fail_core_clks:
 	core_clks_disable(core);
 fail_pmdomains:
 	vcodec_domains_disable(core);
+fail_opp:
+	if (core->opp_pmdomain)
+		dev_pm_opp_set_rate(core->dev, 0);
 	return ret;
 }
 
