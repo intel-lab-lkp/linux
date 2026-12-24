@@ -133,6 +133,7 @@
 	FN(PSP_OUTPUT)			\
 	FN(RECURSION_LIMIT)		\
 	FN(SKB_RX_HEADROOM)		\
+	FN(LINK_LOCAL_MAC)		\
 	FNe(MAX)
 
 /**
@@ -651,6 +652,11 @@ enum skb_drop_reason {
 	 * exceeds the header-offset budget.
 	 */
 	SKB_DROP_REASON_SKB_RX_HEADROOM,
+	/**
+	 * @SKB_DROP_REASON_LINK_LOCAL_MAC: the destination MAC address is
+	 * link-local.
+	 */
+	SKB_DROP_REASON_LINK_LOCAL_MAC,
 	/**
 	 * @SKB_DROP_REASON_MAX: the maximum of core drop reasons, which
 	 * shouldn't be used as a real 'reason' - only for tracing code gen

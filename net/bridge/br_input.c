@@ -257,7 +257,7 @@ static void __br_handle_local_finish(struct sk_buff *skb)
 		br_fdb_update(p->br, p, vlan, eth_hdr(skb)->h_source, 0);
 }
 
-/* okfn of the link-local NF_BR_LOCAL_IN hook in br_handle_frame(). It is
+/* okfn of the link-local Netfilter hooks in br_handle_frame(). It is
  * only called when a queued frame is reinjected, after br_handle_frame()
  * returned RX_HANDLER_CONSUMED for it, so the frame can no longer be
  * passed up on the port and has to be freed here.
@@ -432,7 +432,10 @@ static rx_handler_result_t br_handle_frame(struct sk_buff **pskb)
 		 * On 1 the frame is passed on here. The okfn() only runs if a
 		 * queued frame is reinjected later, and must consume it then.
 		 */
-		if (nf_hook(NFPROTO_BRIDGE, NF_BR_LOCAL_IN,
+		if (nf_hook(NFPROTO_BRIDGE, NF_BR_PRE_ROUTING,
+			    dev_net(skb->dev), NULL, skb, skb->dev, NULL,
+			    br_handle_local_finish) == 1 &&
+		    nf_hook(NFPROTO_BRIDGE, NF_BR_LOCAL_IN,
 			    dev_net(skb->dev), NULL, skb, skb->dev, NULL,
 			    br_handle_local_finish) == 1) {
 			*pskb = skb;

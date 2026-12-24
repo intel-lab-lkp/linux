@@ -510,6 +510,9 @@ static unsigned int br_nf_pre_routing(void *priv,
 			return NF_DROP_REASON(skb, SKB_DROP_REASON_IPV6DISABLED, 0);
 		}
 
+		if (is_link_local_ether_addr(eth_hdr(skb)->h_dest))
+			return NF_DROP_REASON(skb, SKB_DROP_REASON_LINK_LOCAL_MAC, 0);
+
 		nf_bridge_pull_encap_header_rcsum(skb);
 		return br_nf_pre_routing_ipv6(priv, skb, state);
 	}
@@ -520,6 +523,9 @@ static unsigned int br_nf_pre_routing(void *priv,
 	if (!IS_IP(skb) && !is_vlan_ip(skb, state->net) &&
 	    !is_pppoe_ip(skb, state->net))
 		return NF_ACCEPT;
+
+	if (is_link_local_ether_addr(eth_hdr(skb)->h_dest))
+		return NF_DROP_REASON(skb, SKB_DROP_REASON_LINK_LOCAL_MAC, 0);
 
 	nf_bridge_pull_encap_header_rcsum(skb);
 
