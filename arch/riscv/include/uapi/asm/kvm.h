@@ -12,6 +12,7 @@
 #ifndef __ASSEMBLER__
 
 #include <linux/types.h>
+#include <linux/stddef.h>
 #include <asm/bitsperlong.h>
 #include <asm/ptrace.h>
 
@@ -412,6 +413,21 @@ struct kvm_riscv_sbi_fwft {
 
 /* One single KVM irqchip, ie. the AIA */
 #define KVM_NR_IRQCHIPS			1
+
+struct kvm_pmu_event {
+	__u32 pad;
+	__u32 event_idx;
+	__u64 event_data;
+};
+
+struct kvm_pmu_event_filter {
+#define KVM_PMU_EVENT_ACTION_ALLOW	0
+#define KVM_PMU_EVENT_ACTION_DENY	1
+	__u32 action;
+	__u32 nevents;
+	__u32 pad[2];
+	__DECLARE_FLEX_ARRAY(struct kvm_pmu_event, events);
+};
 
 #endif
 

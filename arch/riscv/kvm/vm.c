@@ -12,6 +12,7 @@
 #include <linux/uaccess.h>
 #include <linux/kvm_host.h>
 #include <asm/kvm_mmu.h>
+#include <asm/sbi.h>
 
 const struct kvm_stats_desc kvm_vm_stats_desc[] = {
 	KVM_GENERIC_VM_STATS()
@@ -52,6 +53,9 @@ int kvm_arch_init_vm(struct kvm *kvm, unsigned long type)
 void kvm_arch_destroy_vm(struct kvm *kvm)
 {
 	kvm_destroy_vcpus(kvm);
+
+	synchronize_srcu_expedited(&kvm->srcu);
+	kfree(srcu_dereference_check(kvm->arch.pmu_event_filter, &kvm->srcu, 1));
 
 	kvm_riscv_aia_destroy_vm(kvm);
 
@@ -189,6 +193,7 @@ int kvm_vm_ioctl_check_extension(struct kvm *kvm, long ext)
 	case KVM_CAP_MP_STATE:
 	case KVM_CAP_IMMEDIATE_EXIT:
 	case KVM_CAP_SET_GUEST_DEBUG:
+	case KVM_CAP_PMU_EVENT_FILTER:
 	case KVM_CAP_PRE_FAULT_MEMORY:
 		r = 1;
 		break;
@@ -269,7 +274,114 @@ int kvm_vm_ioctl_enable_cap(struct kvm *kvm, struct kvm_enable_cap *cap)
 	}
 }
 
+static int kvm_riscv_pmu_event_validate(const struct kvm_pmu_event *event)
+{
+	u32 idx = event->event_idx;
+	u32 code = idx & SBI_PMU_EVENT_IDX_CODE_MASK;
+
+	if (event->pad || !idx || (idx & ~SBI_PMU_EVENT_IDX_MASK))
+		return -EINVAL;
+
+	switch ((idx & SBI_PMU_EVENT_IDX_TYPE_MASK) >> 16) {
+	case SBI_PMU_EVENT_TYPE_HW:
+		if (!code || code >= SBI_PMU_HW_GENERAL_MAX || event->event_data)
+			return -EINVAL;
+		break;
+	case SBI_PMU_EVENT_TYPE_CACHE:
+		if (event->event_data ||
+		    ((code & SBI_PMU_EVENT_CACHE_ID_CODE_MASK) >> SBI_PMU_EVENT_CACHE_ID_SHIFT) >=
+				PERF_COUNT_HW_CACHE_MAX ||
+		    ((code & SBI_PMU_EVENT_CACHE_OP_ID_CODE_MASK) >>
+			 SBI_PMU_EVENT_CACHE_OP_SHIFT) >=
+				PERF_COUNT_HW_CACHE_OP_MAX ||
+		    (code & SBI_PMU_EVENT_CACHE_RESULT_ID_CODE_MASK) >=
+				PERF_COUNT_HW_CACHE_RESULT_MAX)
+			return -EINVAL;
+		break;
+	case SBI_PMU_EVENT_TYPE_RAW:
+		if (code || (event->event_data & ~RISCV_PMU_RAW_EVENT_MASK))
+			return -EINVAL;
+		break;
+	case SBI_PMU_EVENT_TYPE_RAW_V2:
+		if (code || (event->event_data & ~RISCV_PMU_RAW_EVENT_V2_MASK))
+			return -EINVAL;
+		break;
+	case SBI_PMU_EVENT_TYPE_FW:
+		if (code < SBI_PMU_FW_MAX) {
+			if (event->event_data)
+				return -EINVAL;
+		} else if (code < 256) {
+			return -EINVAL;
+		} else if (code < RISCV_PLAT_FW_EVENT) {
+			if (event->event_data)
+				return -EINVAL;
+		} else if (code == RISCV_PLAT_FW_EVENT) {
+			if (event->event_data & ~RISCV_PMU_PLAT_FW_EVENT_MASK)
+				return -EINVAL;
+		} else {
+			return -EINVAL;
+		}
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	return 0;
+}
+
+#define KVM_PMU_EVENT_FILTER_MAX_EVENTS	256
+
+static int kvm_riscv_vm_ioctl_set_pmu_event_filter(struct kvm *kvm,
+						   void __user *argp)
+{
+	struct kvm_pmu_event_filter __user *user_filter = argp;
+	struct kvm_pmu_event_filter *filter, tmp;
+	size_t size;
+	unsigned int i;
+	int ret;
+
+	if (copy_from_user(&tmp, user_filter, sizeof(tmp)))
+		return -EFAULT;
+	if (tmp.action != KVM_PMU_EVENT_ACTION_ALLOW &&
+	    tmp.action != KVM_PMU_EVENT_ACTION_DENY)
+		return -EINVAL;
+	if (tmp.pad[0] || tmp.pad[1])
+		return -EINVAL;
+	if (tmp.nevents > KVM_PMU_EVENT_FILTER_MAX_EVENTS)
+		return -E2BIG;
+
+	size = struct_size(filter, events, tmp.nevents);
+	filter = kzalloc(size, GFP_KERNEL_ACCOUNT);
+	if (!filter)
+		return -ENOMEM;
+	filter->action = tmp.action;
+	filter->nevents = tmp.nevents;
+	if (copy_from_user(filter->events, user_filter->events,
+			   flex_array_size(filter, events, filter->nevents))) {
+		ret = -EFAULT;
+		goto out_free;
+	}
+	for (i = 0; i < filter->nevents; i++) {
+		ret = kvm_riscv_pmu_event_validate(&filter->events[i]);
+		if (ret)
+			goto out_free;
+	}
+
+	mutex_lock(&kvm->lock);
+	filter = rcu_replace_pointer(kvm->arch.pmu_event_filter, filter,
+				     mutex_is_locked(&kvm->lock));
+	mutex_unlock(&kvm->lock);
+	synchronize_srcu_expedited(&kvm->srcu);
+	ret = 0;
+out_free:
+	kfree(filter);
+	return ret;
+}
+
 int kvm_arch_vm_ioctl(struct file *filp, unsigned int ioctl, unsigned long arg)
 {
+	if (ioctl == KVM_SET_PMU_EVENT_FILTER)
+		return kvm_riscv_vm_ioctl_set_pmu_event_filter(filp->private_data,
+							(void __user *)arg);
 	return -EINVAL;
 }

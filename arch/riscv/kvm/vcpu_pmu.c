@@ -80,6 +80,94 @@ static bool kvm_pmu_is_fw_event(unsigned long eidx)
 	return get_event_type(eidx) == SBI_PMU_EVENT_TYPE_FW;
 }
 
+static u64 kvm_riscv_pmu_filter_event_data(unsigned long eidx, u64 data)
+{
+	switch (get_event_type(eidx)) {
+	case SBI_PMU_EVENT_TYPE_RAW:
+		return data & RISCV_PMU_RAW_EVENT_MASK;
+	case SBI_PMU_EVENT_TYPE_RAW_V2:
+		return data & RISCV_PMU_RAW_EVENT_V2_MASK;
+	case SBI_PMU_EVENT_TYPE_FW:
+		if (get_event_code(eidx) == RISCV_PLAT_FW_EVENT)
+			return data & RISCV_PMU_PLAT_FW_EVENT_MASK;
+		return 0;
+	default:
+		return 0;
+	}
+}
+
+static u64 kvm_pmu_get_perf_event_cache_config(u32 sbi_event_code);
+
+static bool kvm_riscv_pmu_event_valid(unsigned long eidx, u64 evtdata)
+{
+	u32 type, code;
+
+	if (eidx & ~SBI_PMU_EVENT_IDX_MASK || !eidx)
+		return false;
+
+	type = get_event_type(eidx);
+	code = get_event_code(eidx);
+	switch (type) {
+	case SBI_PMU_EVENT_TYPE_HW:
+		return code > SBI_PMU_HW_NO_EVENT &&
+		       code < SBI_PMU_HW_GENERAL_MAX && !evtdata;
+	case SBI_PMU_EVENT_TYPE_CACHE:
+		return !evtdata &&
+		       kvm_pmu_get_perf_event_cache_config(code) != U64_MAX;
+	case SBI_PMU_EVENT_TYPE_RAW:
+		return !code && !(evtdata & ~RISCV_PMU_RAW_EVENT_MASK);
+	case SBI_PMU_EVENT_TYPE_RAW_V2:
+		return !code && !(evtdata & ~RISCV_PMU_RAW_EVENT_V2_MASK);
+	case SBI_PMU_EVENT_TYPE_FW:
+		if (code < SBI_PMU_FW_MAX)
+			return !evtdata;
+		if (code < 256)
+			return false;
+		if (code < RISCV_PLAT_FW_EVENT)
+			return !evtdata;
+		if (code == RISCV_PLAT_FW_EVENT)
+			return !(evtdata & ~RISCV_PMU_PLAT_FW_EVENT_MASK);
+		return false;
+	default:
+		return false;
+	}
+}
+
+static bool kvm_riscv_pmu_event_allowed(struct kvm *kvm,
+					unsigned long eidx, u64 evtdata)
+{
+	struct kvm_pmu_event_filter *filter;
+	u32 normalized_idx = eidx;
+	u64 normalized_data = kvm_riscv_pmu_filter_event_data(eidx, evtdata);
+	bool in_list = false;
+	bool allow;
+	unsigned int i;
+	int idx;
+
+	idx = srcu_read_lock(&kvm->srcu);
+	filter = srcu_dereference(kvm->arch.pmu_event_filter, &kvm->srcu);
+	if (!filter) {
+		srcu_read_unlock(&kvm->srcu, idx);
+		return true;
+	}
+
+	for (i = 0; i < filter->nevents; i++) {
+		const struct kvm_pmu_event *event = &filter->events[i];
+
+		if (event->event_idx == normalized_idx &&
+		    event->event_data == normalized_data) {
+			in_list = true;
+			break;
+		}
+	}
+
+	allow = filter->action == KVM_PMU_EVENT_ACTION_ALLOW;
+	srcu_read_unlock(&kvm->srcu, idx);
+	if (allow)
+		return in_list;
+	return !in_list;
+}
+
 static void kvm_pmu_release_perf_event(struct kvm_pmc *pmc)
 {
 	if (pmc->perf_event) {
@@ -774,6 +862,11 @@ int kvm_riscv_vcpu_pmu_ctr_cfg_match(struct kvm_vcpu *vcpu, unsigned long ctr_ba
 		.config1 = RISCV_PMU_CONFIG1_GUEST_EVENTS,
 	};
 
+	if (!kvm_riscv_pmu_event_valid(eidx, evtdata)) {
+		sbiret = SBI_ERR_INVALID_PARAM;
+		goto out;
+	}
+
 	if (kvm_pmu_validate_counter_mask(kvpmu, ctr_base, ctr_mask) < 0) {
 		sbiret = SBI_ERR_INVALID_PARAM;
 		goto out;
@@ -782,6 +875,11 @@ int kvm_riscv_vcpu_pmu_ctr_cfg_match(struct kvm_vcpu *vcpu, unsigned long ctr_ba
 	event_code = get_event_code(eidx);
 	is_fevent = kvm_pmu_is_fw_event(eidx);
 	if (is_fevent && event_code >= SBI_PMU_FW_MAX) {
+		sbiret = SBI_ERR_NOT_SUPPORTED;
+		goto out;
+	}
+
+	if (!kvm_riscv_pmu_event_allowed(vcpu->kvm, eidx, evtdata)) {
 		sbiret = SBI_ERR_NOT_SUPPORTED;
 		goto out;
 	}

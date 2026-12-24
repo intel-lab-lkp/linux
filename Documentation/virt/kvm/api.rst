@@ -5227,7 +5227,7 @@ using this ioctl.
 ------------------------------
 
 :Capability: KVM_CAP_PMU_EVENT_FILTER
-:Architectures: x86
+:Architectures: x86, RISC-V
 :Type: vm ioctl
 :Parameters: struct kvm_pmu_event_filter (in)
 :Returns: 0 on success, -1 on error
@@ -5299,9 +5299,11 @@ determining if the guest should have access:
  2. If a match is found, match the guest's unit mask to the mask and match
     values of the included filter events.
     I.e. (unit mask & mask) == match && !exclude.
+
  3. If a match is found, match the guest's unit mask to the mask and match
     values of the excluded filter events.
     I.e. (unit mask & mask) == match && exclude.
+
  4.
    a. If an included match is found and an excluded match is not found, filter
       the event.
@@ -5338,6 +5340,64 @@ a filter that only affects general purpose counters.
 Note, the "events" field also applies to fixed counters' hardcoded event_select
 and unit_mask values.  "fixed_counter_bitmap" has higher priority than "events"
 if there is a contradiction between the two.
+
+RISC-V uses the architecture-specific definition below.  It filters events
+requested through the SBI PMU COUNTER_CFG_MATCH call.  ``event_idx`` contains
+the SBI event index and ``event_data`` contains the event-specific data.
+
+::
+
+  struct kvm_pmu_event {
+	__u32 pad;
+	__u32 event_idx;
+	__u64 event_data;
+  };
+
+  struct kvm_pmu_event_filter {
+	__u32 action;
+	__u32 nevents;
+	__u32 pad[2];
+	struct kvm_pmu_event events[];
+  };
+
+``KVM_PMU_EVENT_ACTION_ALLOW`` permits an event only when both fields match
+an entry.  ``KVM_PMU_EVENT_ACTION_DENY`` rejects an event when both fields
+match an entry.  An empty allow list rejects every event.  An empty deny list
+permits every event and can be used to remove a restriction.
+
+For hardware and cache events the event index is matched and event data must
+be zero.  RAW event data uses the SBI RAW 48-bit encoding and RAWv2 data uses
+the SBI RAWv2 56-bit encoding.  Both require an event code of zero.  Reserved
+bits in event indexes and event data are rejected by the ioctl and by the
+guest SBI request path.  For all non-platform firmware events, including
+standard and implementation-specific events, event_data must be zero.
+Platform firmware events use the SBI-defined 62-bit event_data encoding.
+
+Implementation-specific and platform firmware event encodings are valid SBI
+event encodings and may be stored in the filter.  However, the current
+RISC-V KVM firmware counter implementation does not support executing these
+events.  Guest requests for these events return
+``SBI_ERR_NOT_SUPPORTED`` before PMU event-filter matching.
+
+Firmware event codes 0 through 21 are standard events.  Codes 22 through 255
+are reserved and invalid.  Codes 256 through 65534 are legal
+implementation-specific firmware event encodings, although this KVM may
+return ``SBI_ERR_NOT_SUPPORTED`` when a guest tries to execute them.  Code
+65535 is the platform firmware event encoding.  Legal events that the current
+host cannot execute may still be stored in a filter.
+
+The filter applies when a new PMU counter is configured.  It does not revoke
+an already configured counter.  Saving a valid event in a filter does not
+require the host to support that event.  Event execution can still fail when
+the underlying host PMU cannot create the requested perf event.
+
+The ``pad`` member of each ``struct kvm_pmu_event`` and both members of the
+filter's ``pad[2]`` array must be zero.  RISC-V accepts at most 256 events and
+returns ``E2BIG`` for a larger list.  Invalid event encodings return ``EINVAL``
+and an inaccessible userspace argument returns ``EFAULT``.  An ALLOW filter
+with an empty list rejects all events.  A DENY filter with an empty list
+allows all events.  Updating the filter affects newly configured counters and
+does not revoke counters that were already configured.
 
 4.121 KVM_PPC_SVM_OFF
 ---------------------
