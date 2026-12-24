@@ -161,6 +161,16 @@ struct drm_client_dev {
 	struct list_head *lower_modes;
 
 	/**
+	 * @may_degrade:
+	 *
+	 * Set by drm_client_modeset_probe() for atomic drivers. Until a commit
+	 * after the probe gets a definite answer, i.e. the driver accepts an
+	 * active configuration or rejects every step down, a rejected commit
+	 * steps outputs down. Protected by @modeset_mutex.
+	 */
+	bool may_degrade;
+
+	/**
 	 * @suspended:
 	 *
 	 * The client has been suspended.

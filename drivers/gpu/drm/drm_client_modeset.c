@@ -898,7 +898,8 @@ static void drm_client_pick_lower_modes(struct drm_device *dev,
  * This function sets up display pipelines for enabled connectors and stores the
  * config in the client's modeset array. For atomic drivers it also stores, for
  * each output driven by a single connector, the modes of the same size at lower
- * refresh rates.
+ * refresh rates to step down to if the driver rejects the configuration, see
+ * drm_client_modeset_commit_locked().
  *
  * Returns:
  * Zero on success or negative error code on failure.
@@ -1032,6 +1033,8 @@ int drm_client_modeset_probe(struct drm_client_dev *client, unsigned int width, 
 		}
 	}
 
+	client->may_degrade = drm_drv_uses_atomic_modeset(dev);
+
 	mutex_unlock(&client->modeset_mutex);
 out:
 	kfree(crtcs);
@@ -1141,6 +1144,11 @@ bool drm_client_rotation(struct drm_mode_set *modeset, unsigned int *rotation)
 }
 EXPORT_SYMBOL(drm_client_rotation);
 
+struct drm_client_degrade {
+	bool exhausted;
+	int ret;
+};
+
 static int drm_client_modeset_build_state(struct drm_client_dev *client,
 					  struct drm_atomic_commit *state,
 					  bool active)
@@ -1199,8 +1207,89 @@ static int drm_client_modeset_build_state(struct drm_client_dev *client,
 	return 0;
 }
 
+static struct drm_display_mode *
+drm_client_modeset_next_lower(struct drm_client_dev *client,
+			      const struct drm_mode_set *mode_set)
+{
+	struct list_head *lower_modes = &client->lower_modes[mode_set - client->modesets];
+	struct drm_display_mode *lower;
+
+	list_for_each_entry(lower, lower_modes, head) {
+		if (drm_mode_vrefresh(lower) < drm_mode_vrefresh(mode_set->mode))
+			return lower;
+	}
+
+	return NULL;
+}
+
+static bool drm_client_modeset_degrade(struct drm_client_dev *client,
+				       struct drm_client_degrade *degrade)
+{
+	struct drm_display_mode *lower, *step_lower = NULL;
+	struct drm_mode_set *mode_set, *step = NULL;
+
+	drm_client_for_each_modeset(mode_set, client) {
+		if (!mode_set->mode)
+			continue;
+
+		if (!mode_set->fb)
+			return false;
+
+		lower = drm_client_modeset_next_lower(client, mode_set);
+		if (!lower)
+			continue;
+
+		if (!step || mode_set->mode->clock > step->mode->clock) {
+			step = mode_set;
+			step_lower = lower;
+		}
+	}
+
+	if (!step) {
+		degrade->exhausted = true;
+		return false;
+	}
+
+	list_replace(&step_lower->head, &step->mode->head);
+	step->mode = step_lower;
+
+	drm_dbg_kms(client->dev,
+		    "[CONNECTOR:%d:%s] configuration rejected, trying " DRM_MODE_FMT "\n",
+		    step->connectors[0]->base.id, step->connectors[0]->name,
+		    DRM_MODE_ARG(step->mode));
+	return true;
+}
+
+static void drm_client_modeset_degrade_done(struct drm_client_dev *client,
+					    const struct drm_client_degrade *degrade,
+					    bool active, int ret)
+{
+	struct drm_mode_set *mode_set;
+
+	drm_client_for_each_modeset(mode_set, client) {
+		struct list_head *lower_modes =
+			&client->lower_modes[mode_set - client->modesets];
+		struct drm_display_mode *picked;
+
+		if (!ret || !mode_set->mode || list_empty(lower_modes))
+			continue;
+
+		picked = list_first_entry(lower_modes, struct drm_display_mode, head);
+		if (drm_mode_vrefresh(picked) <= drm_mode_vrefresh(mode_set->mode))
+			continue;
+
+		list_replace(&picked->head, &mode_set->mode->head);
+		mode_set->mode = picked;
+		list_sort(NULL, lower_modes, drm_client_lower_mode_cmp);
+	}
+
+	if ((!ret && active) || degrade->exhausted)
+		client->may_degrade = false;
+}
+
 static int drm_client_modeset_commit_atomic(struct drm_client_dev *client, bool active, bool check)
 {
+	struct drm_client_degrade degrade = {};
 	struct drm_device *dev = client->dev;
 	struct drm_atomic_commit *state;
 	struct drm_modeset_acquire_ctx ctx;
@@ -1225,9 +1314,23 @@ retry:
 	else
 		ret = drm_atomic_commit(state);
 
+	if ((ret == -EINVAL || ret == -ENOSPC) && !check && client->may_degrade &&
+	    drm_client_modeset_degrade(client, &degrade)) {
+		if (!degrade.ret)
+			degrade.ret = ret;
+		drm_atomic_commit_clear(state);
+		goto retry;
+	}
+
 out_state:
 	if (ret == -EDEADLK)
 		goto backoff;
+
+	if (!check && client->may_degrade) {
+		drm_client_modeset_degrade_done(client, &degrade, active, ret);
+		if (degrade.ret && (ret == -EINVAL || ret == -ENOSPC))
+			ret = degrade.ret;
+	}
 
 	drm_atomic_commit_put(state);
 out_ctx:
@@ -1288,7 +1391,8 @@ out:
  * drm_client_modeset_check() - Check modeset configuration
  * @client: DRM client
  *
- * Check modeset configuration.
+ * Check modeset configuration. Unlike drm_client_modeset_commit_locked(), this
+ * doesn't step outputs down if the driver rejects the configuration.
  *
  * Returns:
  * Zero on success or negative error code on failure.
@@ -1315,6 +1419,13 @@ EXPORT_SYMBOL(drm_client_modeset_check);
  * Commit modeset configuration to crtcs without checking if there is a DRM
  * master. The assumption is that the caller already holds an internal DRM
  * master reference acquired with drm_master_internal_acquire().
+ *
+ * For atomic drivers, if the driver rejects the configuration with -EINVAL or
+ * -ENOSPC after drm_client_modeset_probe(), the most demanding output is stepped
+ * down to its next lower refresh rate of the same size until the driver accepts
+ * the configuration or there is nothing left to try. This stops once a commit
+ * after the probe got a definite answer, and whatever the driver accepts is kept
+ * until the next probe.
  *
  * Returns:
  * Zero on success or negative error code on failure.
@@ -1390,7 +1501,9 @@ static void drm_client_modeset_dpms_legacy(struct drm_client_dev *client, int dp
  * @client: DRM client
  * @mode: DPMS mode
  *
- * Note: For atomic drivers @mode is reduced to on/off.
+ * Note: For atomic drivers @mode is reduced to on/off. Like
+ * drm_client_modeset_commit_locked(), it may step outputs down if the driver
+ * rejects the configuration.
  *
  * Returns:
  * Zero on success or negative error code on failure.
