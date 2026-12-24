@@ -3573,4 +3573,37 @@ TEST(epoll66)
 	close(efd);
 }
 
+/* Rearming a still-readable one-shot watch must notify the outer epoll. */
+TEST(epoll67)
+{
+	struct epoll_event watch = { .events = EPOLLIN | EPOLLONESHOT };
+	struct epoll_event event = { .events = EPOLLIN | EPOLLET };
+	int inner, outer, pfd[2];
+
+	ASSERT_EQ(pipe(pfd), 0);
+	inner = epoll_create1(0);
+	ASSERT_GE(inner, 0);
+	outer = epoll_create1(0);
+	ASSERT_GE(outer, 0);
+	ASSERT_EQ(epoll_ctl(inner, EPOLL_CTL_ADD, pfd[0], &watch), 0);
+	ASSERT_EQ(epoll_ctl(outer, EPOLL_CTL_ADD, inner, &event), 0);
+
+	ASSERT_EQ(write(pfd[1], "x", 1), 1);
+	ASSERT_EQ(epoll_wait(outer, &event, 1, 0), 1);
+	ASSERT_EQ(epoll_wait(inner, &event, 1, 0), 1);
+	ASSERT_EQ(epoll_wait(inner, &event, 1, 0), 0);
+	ASSERT_EQ(epoll_wait(outer, &event, 1, 0), 0);
+
+	/* Leave the byte in the pipe: only EPOLL_CTL_MOD can wake outer. */
+	ASSERT_EQ(epoll_ctl(inner, EPOLL_CTL_MOD, pfd[0], &watch), 0);
+	EXPECT_EQ(epoll_wait(outer, &event, 1, 0), 1);
+	EXPECT_EQ(epoll_wait(inner, &event, 1, 0), 1);
+	EXPECT_EQ(epoll_wait(inner, &event, 1, 0), 0);
+
+	close(outer);
+	close(inner);
+	close(pfd[0]);
+	close(pfd[1]);
+}
+
 TEST_HARNESS_MAIN
