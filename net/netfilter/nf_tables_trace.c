@@ -145,8 +145,10 @@ static int nf_trace_fill_pkt_info(struct sk_buff *nlskb,
 	unsigned int len, nh_end;
 
 	nh_end = pkt->flags & NFT_PKTINFO_L4PROTO ? nft_thoff(pkt) : skb->len;
-	len = min_t(unsigned int, nh_end - skb_network_offset(skb),
-		    NFT_TRACETYPE_NETWORK_HSIZE);
+	if (off < 0 || nh_end < (unsigned int)off)
+		return 0;
+
+	len = min_t(unsigned int, nh_end - off, NFT_TRACETYPE_NETWORK_HSIZE);
 	if (trace_fill_header(nlskb, NFTA_TRACE_NETWORK_HEADER, skb, off, len))
 		return -1;
 
