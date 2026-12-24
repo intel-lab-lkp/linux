@@ -330,7 +330,8 @@ static void reschedule_retry(struct r10bio *r10_bio)
 static void raid_end_bio_io(struct r10bio *r10_bio)
 {
 	struct bio *bio = r10_bio->master_bio;
-	struct r10conf *conf = r10_bio->mddev->private;
+	struct mddev *mddev = r10_bio->mddev;
+	struct r10conf *conf = mddev->private;
 	bool returned = true;
 
 	if (!test_and_set_bit(R10BIO_Returned, &r10_bio->state)) {
@@ -341,14 +342,19 @@ static void raid_end_bio_io(struct r10bio *r10_bio)
 
 	free_r10bio(r10_bio);
 
-	if (!returned)
+	if (!returned) {
+		percpu_ref_get(&mddev->active_io);
 		bio_endio(bio);
+	}
 
 	/*
 	 * Wake up any possible resync thread that waits for the device
 	 * to go idle.
 	 */
 	allow_barrier(conf);
+
+	if (!returned)
+		percpu_ref_put(&mddev->active_io);
 }
 
 /*
@@ -428,8 +434,8 @@ static void raid10_end_read_request(struct bio *bio)
 			uptodate = 1;
 	}
 	if (uptodate) {
-		raid_end_bio_io(r10_bio);
 		rdev_dec_pending(rdev, conf->mddev);
+		raid_end_bio_io(r10_bio);
 	} else {
 		/*
 		 * oops, read error - keep the refcount on the rdev
@@ -552,14 +558,15 @@ static void raid10_end_write_request(struct bio *bio)
 		}
 	}
 
+	if (dec_rdev)
+		rdev_dec_pending(rdev, conf->mddev);
+
 	/*
 	 *
 	 * Let's see if all mirrored write operations have finished
 	 * already.
 	 */
 	one_write_done(r10_bio);
-	if (dec_rdev)
-		rdev_dec_pending(rdev, conf->mddev);
 	if (to_put)
 		bio_put(to_put);
 }
@@ -1551,8 +1558,8 @@ static void raid10_end_discard_request(struct bio *bio)
 	rdev = repl ? conf->mirrors[dev].replacement :
 		      conf->mirrors[dev].rdev;
 
-	raid_end_discard_bio(r10_bio);
 	rdev_dec_pending(rdev, conf->mddev);
+	raid_end_discard_bio(r10_bio);
 }
 
 /*
