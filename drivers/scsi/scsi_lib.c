@@ -660,6 +660,32 @@ static void scsi_run_queue_async(struct scsi_device *sdev)
 	}
 }
 
+/**
+ * scsi_device_run_queue - run the queue of a device
+ * @sdev: device to run the queue of
+ *
+ * For LLDs that refused a command in ->queuecommand() with
+ * SCSI_MLQUEUE_DEVICE_BUSY because of another device, and can accept it now.
+ * The caller must prevent @sdev from being freed. Does not sleep.
+ */
+void scsi_device_run_queue(struct scsi_device *sdev)
+{
+	struct request_queue *q = sdev->request_queue;
+
+	/* scsi_restart_operations() runs all queues after the recovery. */
+	if (scsi_host_in_recovery(sdev->host))
+		return;
+
+	/* The reference makes blk_mq_destroy_queue() wait. */
+	if (!percpu_ref_tryget(&q->q_usage_counter))
+		return;
+	/* Otherwise, scsi_dev_queue_ready() could refuse the command. */
+	atomic_set(&sdev->device_blocked, 0);
+	blk_mq_run_hw_queues(q, true);
+	percpu_ref_put(&q->q_usage_counter);
+}
+EXPORT_SYMBOL_GPL(scsi_device_run_queue);
+
 /* Returns false when no more bytes to process, true if there are more */
 static bool scsi_end_request(struct request *req, blk_status_t error,
 		unsigned int bytes)
