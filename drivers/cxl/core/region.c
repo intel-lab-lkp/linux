@@ -4142,6 +4142,7 @@ int cxl_add_to_region(struct cxl_endpoint_decoder *cxled)
 {
 	struct cxl_region_context ctx;
 	struct cxl_region_params *p;
+	struct resource res = {};
 	bool attach = false;
 	int rc;
 
@@ -4178,6 +4179,8 @@ int cxl_add_to_region(struct cxl_endpoint_decoder *cxled)
 	scoped_guard(rwsem_read, &cxl_rwsem.region) {
 		p = &cxlr->params;
 		attach = p->state == CXL_CONFIG_COMMIT;
+		if (attach)
+			res = *p->res;
 	}
 
 	if (attach) {
@@ -4188,7 +4191,7 @@ int cxl_add_to_region(struct cxl_endpoint_decoder *cxled)
 		 */
 		if (device_attach(&cxlr->dev) < 0)
 			dev_err(&cxlr->dev, "failed to enable, range: %pr\n",
-				p->res);
+				&res);
 	}
 
 	return rc;
