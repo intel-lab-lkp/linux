@@ -29,14 +29,20 @@ properties:
           - qcom,x1e80100-cpucp-mbox
 
   reg:
+    minItems: 2
+    maxItems: 8
+    additionalItems: true
     items:
       - description: CPUCP rx register region
-      - description: CPUCP tx register region
+      - description: 1 or more CPUCP tx register region(s)
 
   interrupts:
     maxItems: 1
 
   "#mbox-cells":
+    description: |
+      One cell encodes the channel in bits [7:0] and the TX region in
+      bits [31:8].
     const: 1
 
 required:
