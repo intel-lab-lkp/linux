@@ -12,6 +12,8 @@
 #include <linux/module.h>
 #include <linux/platform_device.h>
 
+#include <dt-bindings/mailbox/qcom-cpucp.h>
+
 #define APSS_CPUCP_MBOX_CMD_OFF			0x4
 
 /* Tx Registers */
@@ -25,6 +27,8 @@
 #define APSS_CPUCP_RX_MBOX_EN			0x4c00
 #define APSS_CPUCP_RX_MBOX_CMD_MASK		GENMASK_ULL(63, 0)
 
+#define MAX_SUPPORTED_CHANNELS 64
+
 /**
  * struct qcom_cpucp_mbox_data - Per-hardware mailbox configuration data
  * @num_chans:			Number of IPC channels supported by this hardware
@@ -33,90 +37,122 @@ struct qcom_cpucp_mbox_data {
 	int num_chans;
 };
 
+struct qcom_cpucp_mbox;
+
 /**
- * struct qcom_cpucp_mbox - Holder for the mailbox driver
- * @chans:			The mailbox channel
- * @mbox:			The mailbox controller
- * @tx_base:			Base address of the CPUCP tx registers
- * @rx_base:			Base address of the CPUCP rx registers
+ * struct qcom_cpucp_mbox_controller - Per controller data
+ * @parent: Parent mailbox driver
+ * @chans: Mailbox channels
+ * @mbox: Mailbox controller
+ * @chan_mask: Mask of active channels
+ * @tx_base: CPUCP TX register base
+ * @rx_base: Shared CPUCP RX register base
  */
-struct qcom_cpucp_mbox {
+struct qcom_cpucp_mbox_controller {
+	struct qcom_cpucp_mbox *parent;
 	struct mbox_chan *chans;
 	struct mbox_controller mbox;
+	u64 chan_mask;
 	void __iomem *tx_base;
 	void __iomem *rx_base;
 };
+
+/**
+ * struct qcom_cpucp_mbox - Main mailbox driver
+ * @num_controllers: Number of TX-region controllers
+ * @controllers: Per-TX-region controller data
+ * @chan_users: Users of each shared RX channel
+ * @rx_base: Shared CPUCP RX register base
+ * @lock: Protects shared RX channel state
+ */
+struct qcom_cpucp_mbox {
+	u64 num_controllers;
+	struct qcom_cpucp_mbox_controller *controllers;
+	u64 chan_users[MAX_SUPPORTED_CHANNELS];
+	void __iomem *rx_base;
+	// lock for shared RX
+	spinlock_t lock;
+};
+
+static irqreturn_t qcom_cpucp_mbox_irq_fn(int irq, void *data)
+{
+	struct qcom_cpucp_mbox *cpucp = data;
+	u64 status;
+	u64 val;
+	int i, j;
+	bool is_owning = false, is_handled = false, is_channel_handled = false;
+	struct qcom_cpucp_mbox_controller *controller;
+	struct mbox_chan *chan;
+
+	status = readq(cpucp->rx_base + APSS_CPUCP_RX_MBOX_STAT);
+
+	for_each_set_bit(i, (unsigned long *)&status, MAX_SUPPORTED_CHANNELS) {
+		is_channel_handled = false;
+		for (j = 0; j < cpucp->num_controllers; j++) {
+			unsigned long flags;
+			struct mbox_client *cl;
+
+			controller = &cpucp->controllers[j];
+			spin_lock_irqsave(&cpucp->lock, flags);
+			is_owning = controller->chan_mask & BIT_ULL(i);
+			spin_unlock_irqrestore(&cpucp->lock, flags);
+			if (!is_owning)
+				continue;
+
+			if (!is_channel_handled) {
+				val = readq(cpucp->rx_base + APSS_CPUCP_RX_MBOX_CMD(i));
+				writeq(BIT_ULL(i),
+				       cpucp->rx_base + APSS_CPUCP_RX_MBOX_CLEAR);
+				is_channel_handled = true;
+				is_handled = true;
+			}
+
+			chan = &controller->chans[i];
+
+			spin_lock_irqsave(&chan->lock, flags);
+			cl = chan->cl;
+			spin_unlock_irqrestore(&chan->lock, flags);
+
+			if (cl)
+				mbox_chan_received_data(chan, &val);
+		}
+	}
+	return is_handled ? IRQ_HANDLED : IRQ_NONE;
+}
 
 static inline int channel_number(struct mbox_chan *chan)
 {
 	return chan - chan->mbox->chans;
 }
 
-static irqreturn_t qcom_cpucp_mbox_irq_fn(int irq, void *data)
-{
-	struct qcom_cpucp_mbox *cpucp = data;
-	u64 status;
-	int i;
-
-	status = readq(cpucp->rx_base + APSS_CPUCP_RX_MBOX_STAT);
-
-	for_each_set_bit(i, (unsigned long *)&status, cpucp->mbox.num_chans) {
-		u64 val = readq(cpucp->rx_base + APSS_CPUCP_RX_MBOX_CMD(i));
-		struct mbox_chan *chan = &cpucp->chans[i];
-		struct mbox_client *cl;
-		unsigned long flags;
-
-		/*
-		 * Provide mutual exclusion with changes to chan->cl.
-		 * Save cl locally and clear the HW interrupt inside the lock,
-		 * then invoke mbox_chan_received_data() outside the lock to
-		 * avoid a PREEMPT_RT self-deadlock: mbox_chan_received_data()
-		 * can call back into mbox_send_message() via scmi_rx_callback()
-		 * -> mailbox_clear_channel(), which re-acquires chan->lock
-		 * (converted to an rt_spinlock under PREEMPT_RT).
-		 */
-		spin_lock_irqsave(&chan->lock, flags);
-		cl = chan->cl;
-		writeq(BIT(i), cpucp->rx_base + APSS_CPUCP_RX_MBOX_CLEAR);
-		spin_unlock_irqrestore(&chan->lock, flags);
-
-		if (cl)
-			mbox_chan_received_data(chan, &val);
-	}
-
-	return IRQ_HANDLED;
-}
-
 static int qcom_cpucp_mbox_startup(struct mbox_chan *chan)
 {
-	struct qcom_cpucp_mbox *cpucp = container_of(chan->mbox, struct qcom_cpucp_mbox, mbox);
-	unsigned long chan_id = channel_number(chan);
-	u64 val;
+	struct qcom_cpucp_mbox_controller *controller =
+		container_of(chan->mbox, struct qcom_cpucp_mbox_controller, mbox);
+	u64 val, chan_num;
+	unsigned long flags;
 
-	val = readq(cpucp->rx_base + APSS_CPUCP_RX_MBOX_EN);
-	val |= BIT(chan_id);
-	writeq(val, cpucp->rx_base + APSS_CPUCP_RX_MBOX_EN);
+	chan_num = channel_number(chan);
+	spin_lock_irqsave(&controller->parent->lock, flags);
+	val = readq(controller->rx_base + APSS_CPUCP_RX_MBOX_EN);
+	val |= BIT_ULL(chan_num);
+	writeq(val, controller->rx_base + APSS_CPUCP_RX_MBOX_EN);
+	controller->parent->chan_users[chan_num]++;
+	controller->chan_mask |= BIT_ULL(chan_num);
+	spin_unlock_irqrestore(&controller->parent->lock, flags);
 
 	return 0;
 }
 
-static void qcom_cpucp_mbox_shutdown(struct mbox_chan *chan)
-{
-	struct qcom_cpucp_mbox *cpucp = container_of(chan->mbox, struct qcom_cpucp_mbox, mbox);
-	unsigned long chan_id = channel_number(chan);
-	u64 val;
-
-	val = readq(cpucp->rx_base + APSS_CPUCP_RX_MBOX_EN);
-	val &= ~BIT(chan_id);
-	writeq(val, cpucp->rx_base + APSS_CPUCP_RX_MBOX_EN);
-}
-
 static int qcom_cpucp_mbox_send_data(struct mbox_chan *chan, void *data)
 {
-	struct qcom_cpucp_mbox *cpucp = container_of(chan->mbox, struct qcom_cpucp_mbox, mbox);
-	unsigned long chan_id = channel_number(chan);
-	u32 *val = data;
+	struct qcom_cpucp_mbox_controller *controller =
+		container_of(chan->mbox, struct qcom_cpucp_mbox_controller, mbox);
+	u64 chan_num;
+	u32 *val;
 
+	chan_num = channel_number(chan);
+	val = data;
 	/*
 	 * mailbox_clear_channel() calls mbox_send_message() with NULL data to
 	 * signal the remote side that the channel has been cleared.  Nothing
@@ -125,9 +161,56 @@ static int qcom_cpucp_mbox_send_data(struct mbox_chan *chan, void *data)
 	if (!val)
 		return 0;
 
-	writel(*val, cpucp->tx_base + APSS_CPUCP_TX_MBOX_CMD(chan_id) + APSS_CPUCP_MBOX_CMD_OFF);
+	writel(*val,
+	       controller->tx_base + APSS_CPUCP_TX_MBOX_CMD(chan_num) +
+	       APSS_CPUCP_MBOX_CMD_OFF);
 
 	return 0;
+}
+
+static void qcom_cpucp_mbox_shutdown(struct mbox_chan *chan)
+{
+	struct qcom_cpucp_mbox_controller *controller =
+		container_of(chan->mbox, struct qcom_cpucp_mbox_controller, mbox);
+	u64 val, chan_num;
+	unsigned long flags;
+
+	chan_num = channel_number(chan);
+	spin_lock_irqsave(&controller->parent->lock, flags);
+	val = readq(controller->rx_base + APSS_CPUCP_RX_MBOX_EN);
+	if (WARN_ON_ONCE(!controller->parent->chan_users[chan_num])) {
+		spin_unlock_irqrestore(&controller->parent->lock, flags);
+		return;
+	}
+	controller->parent->chan_users[chan_num]--;
+	controller->chan_mask &= ~BIT_ULL(chan_num);
+	if (val & BIT_ULL(chan_num) &&
+	    controller->parent->chan_users[chan_num] == 0) {
+		val &= ~BIT_ULL(chan_num);
+		writeq(val, controller->rx_base + APSS_CPUCP_RX_MBOX_EN);
+	}
+	spin_unlock_irqrestore(&controller->parent->lock, flags);
+}
+
+static struct mbox_chan *
+qcom_cpucp_mbox_of_xlate(struct mbox_controller *mbox,
+			 const struct of_phandle_args *sp)
+{
+	struct qcom_cpucp_mbox_controller *controller =
+		container_of(mbox, struct qcom_cpucp_mbox_controller, mbox);
+	u32 region_num, chan_num;
+
+	if (sp->args_count != 1)
+		return ERR_PTR(-EINVAL);
+
+	region_num = sp->args[0] >> QCOM_CPUCP_MBOX_REGION_SHIFT;
+	chan_num = sp->args[0] & QCOM_CPUCP_MBOX_CHAN_MASK;
+	if (region_num >= controller->parent->num_controllers ||
+	    region_num != controller - controller->parent->controllers ||
+	    chan_num >= mbox->num_chans)
+		return ERR_PTR(-EINVAL);
+
+	return &controller->chans[chan_num];
 }
 
 static const struct mbox_chan_ops qcom_cpucp_mbox_chan_ops = {
@@ -141,7 +224,8 @@ static int qcom_cpucp_mbox_probe(struct platform_device *pdev)
 	const struct qcom_cpucp_mbox_data *data;
 	struct device *dev = &pdev->dev;
 	struct qcom_cpucp_mbox *cpucp;
-	struct mbox_controller *mbox;
+	struct resource *res;
+	struct qcom_cpucp_mbox_controller *controller;
 	int irq, ret;
 
 	data = of_device_get_match_data(dev);
@@ -151,18 +235,37 @@ static int qcom_cpucp_mbox_probe(struct platform_device *pdev)
 	cpucp = devm_kzalloc(dev, sizeof(*cpucp), GFP_KERNEL);
 	if (!cpucp)
 		return -ENOMEM;
+	spin_lock_init(&cpucp->lock);
 
-	cpucp->chans = devm_kcalloc(dev, data->num_chans, sizeof(*cpucp->chans), GFP_KERNEL);
-	if (!cpucp->chans)
+	if (pdev->num_resources < 2)
+		return dev_err_probe(dev, -EINVAL,
+				     "need at least 2 regs, %u given",
+				     pdev->num_resources);
+
+	cpucp->num_controllers = pdev->num_resources - 1;
+
+	cpucp->controllers =
+		devm_kcalloc(dev, cpucp->num_controllers,
+			     sizeof(struct qcom_cpucp_mbox_controller),
+			     GFP_KERNEL);
+
+	if (!cpucp->controllers)
 		return -ENOMEM;
 
-	cpucp->rx_base = devm_of_iomap(dev, dev->of_node, 0, NULL);
-	if (IS_ERR(cpucp->rx_base))
-		return PTR_ERR(cpucp->rx_base);
-
-	cpucp->tx_base = devm_of_iomap(dev, dev->of_node, 1, NULL);
-	if (IS_ERR(cpucp->tx_base))
-		return PTR_ERR(cpucp->tx_base);
+	for (u64 i = 0; i < pdev->num_resources; i++) {
+		res = platform_get_resource(pdev, IORESOURCE_MEM, i);
+		if (!res)
+			return -EINVAL;
+		if (i == 0) {
+			cpucp->rx_base = devm_ioremap_resource(dev, res);
+			if (IS_ERR(cpucp->rx_base))
+				return PTR_ERR(cpucp->rx_base);
+		} else {
+			cpucp->controllers[i - 1].tx_base = devm_ioremap_resource(dev, res);
+			if (IS_ERR(cpucp->controllers[i - 1].tx_base))
+				return PTR_ERR(cpucp->controllers[i - 1].tx_base);
+		}
+	}
 
 	writeq(0, cpucp->rx_base + APSS_CPUCP_RX_MBOX_EN);
 	writeq(0, cpucp->rx_base + APSS_CPUCP_RX_MBOX_CLEAR);
@@ -173,21 +276,35 @@ static int qcom_cpucp_mbox_probe(struct platform_device *pdev)
 		return irq;
 
 	ret = devm_request_irq(dev, irq, qcom_cpucp_mbox_irq_fn,
-			       IRQF_TRIGGER_HIGH | IRQF_NO_SUSPEND, "apss_cpucp_mbox", cpucp);
+			       IRQF_TRIGGER_HIGH | IRQF_NO_SUSPEND,
+			       "apss_cpucp_mbox", cpucp);
 	if (ret < 0)
-		return ret;
+		return dev_err_probe(dev, ret, "Failed to register irq: %d\n",
+				     irq);
 
-	writeq(APSS_CPUCP_RX_MBOX_CMD_MASK, cpucp->rx_base + APSS_CPUCP_RX_MBOX_MAP);
+	writeq(APSS_CPUCP_RX_MBOX_CMD_MASK,
+	       cpucp->rx_base + APSS_CPUCP_RX_MBOX_MAP);
 
-	mbox = &cpucp->mbox;
-	mbox->dev = dev;
-	mbox->num_chans = data->num_chans;
-	mbox->chans = cpucp->chans;
-	mbox->ops = &qcom_cpucp_mbox_chan_ops;
+	for (u64 i = 0; i < cpucp->num_controllers; i++) {
+		controller = &cpucp->controllers[i];
+		controller->parent = cpucp;
+		controller->chans = devm_kcalloc(dev, data->num_chans,
+						 sizeof(*controller->chans),
+						 GFP_KERNEL);
+		if (!controller->chans)
+			return -ENOMEM;
+		controller->rx_base = cpucp->rx_base;
+		controller->mbox.dev = dev;
+		controller->mbox.num_chans = data->num_chans;
+		controller->mbox.chans = controller->chans;
+		controller->mbox.ops = &qcom_cpucp_mbox_chan_ops;
+		controller->mbox.of_xlate = qcom_cpucp_mbox_of_xlate;
 
-	ret = devm_mbox_controller_register(dev, mbox);
-	if (ret)
-		return dev_err_probe(dev, ret, "Failed to create mailbox\n");
+		ret = devm_mbox_controller_register(dev, &controller->mbox);
+		if (ret)
+			return dev_err_probe(dev, ret,
+					     "Failed to create mailbox\n");
+	}
 
 	return 0;
 }
