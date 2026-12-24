@@ -17,12 +17,15 @@
 #include <linux/irq.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/of_irq.h>
 #include <linux/platform_device.h>
 #include <linux/pm_domain.h>
 #include <linux/pm_runtime.h>
 #include <linux/sh_timer.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
+
+#include "timer-of.h"
 
 #ifdef CONFIG_SUPERH
 #include <asm/platform_early.h>
@@ -51,6 +54,7 @@ struct sh_tmu_channel {
 
 struct sh_tmu_device {
 	struct platform_device *pdev;
+	struct device_node *np;
 
 	void __iomem *mapbase;
 	struct clk *clk;
@@ -164,7 +168,8 @@ static int sh_tmu_enable(struct sh_tmu_channel *ch)
 	if (ch->enable_count++ > 0)
 		return 0;
 
-	dev_pm_syscore_device(&ch->tmu->pdev->dev, true);
+	if (ch->tmu->pdev)
+		dev_pm_syscore_device(&ch->tmu->pdev->dev, true);
 
 	return __sh_tmu_enable(ch);
 }
@@ -188,7 +193,8 @@ static void sh_tmu_disable(struct sh_tmu_channel *ch)
 
 	__sh_tmu_disable(ch);
 
-	dev_pm_syscore_device(&ch->tmu->pdev->dev, false);
+	if (ch->tmu->pdev)
+		dev_pm_syscore_device(&ch->tmu->pdev->dev, false);
 }
 
 static void sh_tmu_set_next(struct sh_tmu_channel *ch, unsigned long delta,
@@ -349,8 +355,8 @@ static int sh_tmu_clock_event_set_state(struct clock_event_device *ced,
 	if (clockevent_state_oneshot(ced) || clockevent_state_periodic(ced))
 		sh_tmu_disable(ch);
 
-	dev_info(&ch->tmu->pdev->dev, "ch%u: used for %s clock events\n",
-		 ch->index, periodic ? "periodic" : "oneshot");
+	pr_info("%s: ch%u: used for %s clock events\n", ced->name,
+		ch->index, periodic ? "periodic" : "oneshot");
 	sh_tmu_clock_event_start(ch, periodic);
 	return 0;
 }
@@ -379,16 +385,22 @@ static int sh_tmu_clock_event_next(unsigned long delta,
 
 static void sh_tmu_clock_event_suspend(struct clock_event_device *ced)
 {
-	dev_pm_genpd_suspend(&ced_to_sh_tmu(ced)->tmu->pdev->dev);
+	struct platform_device *pdev = ced_to_sh_tmu(ced)->tmu->pdev;
+
+	if (pdev)
+		dev_pm_genpd_suspend(&pdev->dev);
 }
 
 static void sh_tmu_clock_event_resume(struct clock_event_device *ced)
 {
-	dev_pm_genpd_resume(&ced_to_sh_tmu(ced)->tmu->pdev->dev);
+	struct platform_device *pdev = ced_to_sh_tmu(ced)->tmu->pdev;
+
+	if (pdev)
+		dev_pm_genpd_resume(&pdev->dev);
 }
 
-static void sh_tmu_register_clockevent(struct sh_tmu_channel *ch,
-				       const char *name)
+static int sh_tmu_register_clockevent(struct sh_tmu_channel *ch,
+				      const char *name)
 {
 	struct clock_event_device *ced = &ch->ced;
 	int ret;
@@ -405,19 +417,15 @@ static void sh_tmu_register_clockevent(struct sh_tmu_channel *ch,
 	ced->suspend = sh_tmu_clock_event_suspend;
 	ced->resume = sh_tmu_clock_event_resume;
 
-	dev_info(&ch->tmu->pdev->dev, "ch%u: used for clock events\n",
-		 ch->index);
+	ret = request_irq(ch->irq, sh_tmu_interrupt,
+			  IRQF_TIMER | IRQF_IRQPOLL | IRQF_NOBALANCING |
+			  IRQF_NO_AUTOEN, name, ch);
+	if (ret)
+		return ret;
 
 	clockevents_config_and_register(ced, ch->tmu->rate, 0x300, 0xffffffff);
-
-	ret = request_irq(ch->irq, sh_tmu_interrupt,
-			  IRQF_TIMER | IRQF_IRQPOLL | IRQF_NOBALANCING,
-			  dev_name(&ch->tmu->pdev->dev), ch);
-	if (ret) {
-		dev_err(&ch->tmu->pdev->dev, "ch%u: failed to request irq %d\n",
-			ch->index, ch->irq);
-		return;
-	}
+	enable_irq(ch->irq);
+	return 0;
 }
 
 static int sh_tmu_register(struct sh_tmu_channel *ch, const char *name,
@@ -425,7 +433,7 @@ static int sh_tmu_register(struct sh_tmu_channel *ch, const char *name,
 {
 	if (clockevent) {
 		ch->tmu->has_clockevent = true;
-		sh_tmu_register_clockevent(ch, name);
+		return sh_tmu_register_clockevent(ch, name);
 	} else if (clocksource) {
 		ch->tmu->has_clocksource = true;
 		sh_tmu_register_clocksource(ch, name);
@@ -450,15 +458,17 @@ static int sh_tmu_channel_setup(struct sh_tmu_channel *ch, unsigned int index,
 	else
 		ch->base = tmu->mapbase + 8 + ch->index * 12;
 
-	ch->irq = platform_get_irq(tmu->pdev, index);
-	if (ch->irq < 0)
-		return ch->irq;
+	if (clockevent) {
+		if (tmu->pdev)
+			ch->irq = platform_get_irq(tmu->pdev, index);
+		else
+			ch->irq = of_irq_get(tmu->np, index);
+		if (ch->irq <= 0)
+			return ch->irq ?: -ENXIO;
+	}
 
-	ch->cs_enabled = false;
-	ch->enable_count = 0;
-
-	return sh_tmu_register(ch, dev_name(&tmu->pdev->dev),
-			       clockevent, clocksource);
+	return sh_tmu_register(ch, tmu->pdev ? dev_name(&tmu->pdev->dev) :
+			       of_node_full_name(tmu->np), clockevent, clocksource);
 }
 
 static int sh_tmu_map_memory(struct sh_tmu_device *tmu)
@@ -480,7 +490,7 @@ static int sh_tmu_map_memory(struct sh_tmu_device *tmu)
 
 static int sh_tmu_parse_dt(struct sh_tmu_device *tmu)
 {
-	struct device_node *np = tmu->pdev->dev.of_node;
+	struct device_node *np = tmu->np;
 
 	tmu->model = SH_TMU;
 	tmu->num_channels = 3;
@@ -488,8 +498,7 @@ static int sh_tmu_parse_dt(struct sh_tmu_device *tmu)
 	of_property_read_u32(np, "#renesas,channels", &tmu->num_channels);
 
 	if (tmu->num_channels != 2 && tmu->num_channels != 3) {
-		dev_err(&tmu->pdev->dev, "invalid number of channels %u\n",
-			tmu->num_channels);
+		pr_err("%pOF: invalid number of channels %u\n", np, tmu->num_channels);
 		return -EINVAL;
 	}
 
@@ -506,6 +515,7 @@ static int sh_tmu_setup(struct sh_tmu_device *tmu, struct platform_device *pdev)
 	raw_spin_lock_init(&tmu->lock);
 
 	if (IS_ENABLED(CONFIG_OF) && pdev->dev.of_node) {
+		tmu->np = pdev->dev.of_node;
 		ret = sh_tmu_parse_dt(tmu);
 		if (ret < 0)
 			return ret;
@@ -542,7 +552,7 @@ static int sh_tmu_setup(struct sh_tmu_device *tmu, struct platform_device *pdev)
 	ret = sh_tmu_map_memory(tmu);
 	if (ret < 0) {
 		dev_err(&tmu->pdev->dev, "failed to remap I/O memory\n");
-		goto err_clk_unprepare;
+		goto err_clk_disable;
 	}
 
 	/* Allocate and setup the channels. */
@@ -570,12 +580,78 @@ static int sh_tmu_setup(struct sh_tmu_device *tmu, struct platform_device *pdev)
 err_unmap:
 	kfree(tmu->channels);
 	iounmap(tmu->mapbase);
+err_clk_disable:
+	clk_disable(tmu->clk);
 err_clk_unprepare:
 	clk_unprepare(tmu->clk);
 err_clk_put:
 	clk_put(tmu->clk);
 	return ret;
 }
+
+static struct sh_tmu_device *early_tmu __ro_after_init;
+
+#ifdef CONFIG_ARCH_R8A7778
+/* On R-Car M1A the TMU provides the only clock event. */
+static int __init sh_tmu_early_init(struct device_node *np)
+{
+	struct timer_of to = {
+		.flags = TIMER_OF_BASE | TIMER_OF_CLOCK,
+		.of_clk.name = "fck",
+	};
+	struct sh_tmu_device *tmu;
+	int ret;
+
+	if (early_tmu)
+		return -EBUSY;
+
+	tmu = kzalloc_obj(*tmu);
+	if (!tmu)
+		return -ENOMEM;
+
+	tmu->np = np;
+	ret = sh_tmu_parse_dt(tmu);
+	if (ret)
+		goto err_free;
+
+	tmu->channels = kzalloc_objs(*tmu->channels, tmu->num_channels);
+	if (!tmu->channels) {
+		ret = -ENOMEM;
+		goto err_free;
+	}
+
+	ret = timer_of_init(np, &to);
+	if (ret)
+		goto err_free;
+
+	raw_spin_lock_init(&tmu->lock);
+	tmu->mapbase = timer_of_base(&to);
+	tmu->clk = to.of_clk.clk;
+	tmu->rate = timer_of_rate(&to) / 4;
+
+	if (!tmu->rate) {
+		ret = -EINVAL;
+		goto err_cleanup;
+	}
+
+	ret = sh_tmu_channel_setup(&tmu->channels[0], 0, true, false, tmu);
+	if (ret)
+		goto err_cleanup;
+
+	of_node_get(np);
+	early_tmu = tmu;
+	return 0;
+
+err_cleanup:
+	timer_of_cleanup(&to);
+err_free:
+	kfree(tmu->channels);
+	kfree(tmu);
+	return ret;
+}
+
+TIMER_OF_DECLARE(sh_tmu, "renesas,tmu-r8a7778", sh_tmu_early_init);
+#endif
 
 static int sh_tmu_probe(struct platform_device *pdev)
 {
@@ -585,6 +661,17 @@ static int sh_tmu_probe(struct platform_device *pdev)
 	if (!is_sh_early_platform_device(pdev)) {
 		pm_runtime_set_active(&pdev->dev);
 		pm_runtime_enable(&pdev->dev);
+	}
+
+	/* Keep channel 0 running while attaching the TMU to its PM domain. */
+	if (early_tmu && early_tmu->np == pdev->dev.of_node) {
+		tmu = early_tmu;
+		platform_set_drvdata(pdev, tmu);
+		scoped_guard(irqsave) {
+			tmu->pdev = pdev;
+			dev_pm_syscore_device(&pdev->dev, tmu->channels[0].enable_count);
+		}
+		sh_tmu_channel_setup(&tmu->channels[1], 1, false, true, tmu);
 	}
 
 	if (tmu) {
