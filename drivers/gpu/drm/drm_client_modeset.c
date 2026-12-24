@@ -1031,33 +1031,21 @@ bool drm_client_rotation(struct drm_mode_set *modeset, unsigned int *rotation)
 }
 EXPORT_SYMBOL(drm_client_rotation);
 
-static int drm_client_modeset_commit_atomic(struct drm_client_dev *client, bool active, bool check)
+static int drm_client_modeset_build_state(struct drm_client_dev *client,
+					  struct drm_atomic_commit *state,
+					  bool active)
 {
 	struct drm_device *dev = client->dev;
-	struct drm_plane *plane;
-	struct drm_atomic_commit *state;
-	struct drm_modeset_acquire_ctx ctx;
 	struct drm_mode_set *mode_set;
+	struct drm_plane *plane;
 	int ret;
 
-	drm_modeset_acquire_init(&ctx, 0);
-
-	state = drm_atomic_commit_alloc(dev);
-	if (!state) {
-		ret = -ENOMEM;
-		goto out_ctx;
-	}
-
-	state->acquire_ctx = &ctx;
-retry:
 	drm_for_each_plane(plane, dev) {
 		struct drm_plane_state *plane_state;
 
 		plane_state = drm_atomic_get_plane_state(state, plane);
-		if (IS_ERR(plane_state)) {
-			ret = PTR_ERR(plane_state);
-			goto out_state;
-		}
+		if (IS_ERR(plane_state))
+			return PTR_ERR(plane_state);
 
 		plane_state->rotation = DRM_MODE_ROTATE_0;
 
@@ -1067,7 +1055,7 @@ retry:
 
 		ret = __drm_atomic_helper_disable_plane(plane, plane_state);
 		if (ret != 0)
-			goto out_state;
+			return ret;
 	}
 
 	drm_client_for_each_modeset(mode_set, client) {
@@ -1084,7 +1072,7 @@ retry:
 
 		ret = __drm_atomic_helper_set_config(mode_set, state);
 		if (ret != 0)
-			goto out_state;
+			return ret;
 
 		/*
 		 * __drm_atomic_helper_set_config() sets active when a
@@ -1097,6 +1085,30 @@ retry:
 			crtc_state->active = false;
 		}
 	}
+
+	return 0;
+}
+
+static int drm_client_modeset_commit_atomic(struct drm_client_dev *client, bool active, bool check)
+{
+	struct drm_device *dev = client->dev;
+	struct drm_atomic_commit *state;
+	struct drm_modeset_acquire_ctx ctx;
+	int ret;
+
+	drm_modeset_acquire_init(&ctx, 0);
+
+	state = drm_atomic_commit_alloc(dev);
+	if (!state) {
+		ret = -ENOMEM;
+		goto out_ctx;
+	}
+
+	state->acquire_ctx = &ctx;
+retry:
+	ret = drm_client_modeset_build_state(client, state, active);
+	if (ret)
+		goto out_state;
 
 	if (check)
 		ret = drm_atomic_check_only(state);
