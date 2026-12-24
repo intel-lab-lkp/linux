@@ -2046,6 +2046,14 @@ static void test_fc_replay_regions_and_scan(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, state->fc_regions_valid, 7);
 	KUNIT_EXPECT_TRUE(test, ext4_fc_replay_check_excluded(sb, 601));
 
+	/* With bigalloc the whole cluster [592, 608) is excluded */
+	KUNIT_EXPECT_FALSE(test, ext4_fc_replay_check_excluded(sb, 592));
+	sbi->s_cluster_bits = 4;
+	KUNIT_EXPECT_TRUE(test, ext4_fc_replay_check_excluded(sb, 592));
+	KUNIT_EXPECT_FALSE(test, ext4_fc_replay_check_excluded(sb, 576));
+	KUNIT_EXPECT_FALSE(test, ext4_fc_replay_check_excluded(sb, 608));
+	sbi->s_cluster_bits = 0;
+
 	/* 2) ext4_fc_record_modified_inode deduplication and krealloc growth */
 	for (i = 0; i < 6; i++) {
 		KUNIT_EXPECT_EQ(test,
@@ -2616,6 +2624,7 @@ static void test_fc_replay_ranges_and_end_to_end(struct kunit *test)
 		struct ext4_fc_add_range add_arg;
 		struct ext4_extent *ex = (struct ext4_extent *)add_arg.fc_ex;
 		u32 crc = 0;
+		int i;
 
 		/* DEL_RANGE: ext4_iget failure returns 0; ext4_map_blocks failure returns -EIO */
 		sbi->s_fc_bh = NULL;
@@ -2644,6 +2653,71 @@ static void test_fc_replay_ranges_and_end_to_end(struct kunit *test)
 						    PASS_REPLAY, 0, 10),
 				-EIO);
 		ctx->fail_map_blocks = 0;
+
+		/*
+		 * DEL_RANGE with 2 blocks per cluster: only the whole cluster
+		 * in [1, 3] and in [6, 8] is freed before the extents are
+		 * removed.
+		 */
+		sbi->s_cluster_bits = 1;
+		sbi->s_cluster_ratio = 2;
+		for (i = 0; i < 2; i++) {
+			sbi->s_fc_bh = NULL;
+			sbi->s_fc_bytes = 0;
+			ctx->journal.j_fc_off = 0;
+			del_arg.fc_lblk = cpu_to_le32(i ? 6 : 1);
+			del_arg.fc_len = cpu_to_le32(3);
+			KUNIT_ASSERT_TRUE(test,
+					  ext4_fc_add_tlv_test(sb, EXT4_FC_TAG_DEL_RANGE,
+							       sizeof(del_arg),
+							       (u8 *)&del_arg, &crc));
+
+			sbi->s_fc_replay_state.fc_replay_num_tags = 1;
+			ctx->nr_bb_marks = 0;
+			KUNIT_EXPECT_EQ(test,
+					ext4_fc_replay_test(&ctx->journal,
+							    &ctx->fc_bhs[0],
+							    PASS_REPLAY, 0, 10),
+					0);
+			KUNIT_ASSERT_GT(test, ctx->nr_bb_marks, 0U);
+			KUNIT_EXPECT_FALSE(test, ctx->bb_marks[0].state);
+			KUNIT_EXPECT_EQ(test, ctx->bb_marks[0].block, i ? 310 : 302);
+			KUNIT_EXPECT_EQ(test, ctx->bb_marks[0].len, 2);
+		}
+
+		/*
+		 * With 4 blocks per cluster, a range that is too long is
+		 * refused before it is mapped, and a range inside of one
+		 * cluster frees nothing.
+		 */
+		sbi->s_cluster_bits = 2;
+		sbi->s_cluster_ratio = 4;
+		for (i = 0; i < 2; i++) {
+			unsigned int j;
+
+			sbi->s_fc_bh = NULL;
+			sbi->s_fc_bytes = 0;
+			ctx->journal.j_fc_off = 0;
+			del_arg.fc_lblk = cpu_to_le32(i ? 1 : EXT_MAX_BLOCKS);
+			del_arg.fc_len = cpu_to_le32(i ? 2 : 3);
+			KUNIT_ASSERT_TRUE(test,
+					  ext4_fc_add_tlv_test(sb, EXT4_FC_TAG_DEL_RANGE,
+							       sizeof(del_arg),
+							       (u8 *)&del_arg, &crc));
+
+			sbi->s_fc_replay_state.fc_replay_num_tags = 1;
+			ctx->nr_bb_marks = 0;
+			ctx->fail_map_blocks = i ? 0 : -EIO;
+			KUNIT_EXPECT_EQ(test,
+					ext4_fc_replay_test(&ctx->journal,
+							    &ctx->fc_bhs[0],
+							    PASS_REPLAY, 0, 10),
+					i ? 0 : -EFSCORRUPTED);
+			for (j = 0; j < min(ctx->nr_bb_marks, ARRAY_SIZE(ctx->bb_marks)); j++)
+				KUNIT_EXPECT_TRUE(test, ctx->bb_marks[j].state);
+		}
+		sbi->s_cluster_bits = 0;
+		sbi->s_cluster_ratio = 1;
 
 		/* ADD_RANGE on unmapped range [20, 21]: test map_blocks, find_extent, insert_extent failures */
 		sbi->s_fc_bh = NULL;

@@ -522,6 +522,38 @@ static void test_new_blocks_simple(struct kunit *test)
 		"failed to alloc block after goal in goal group, expected %llu found %llu",
 		ar.goal + 1, found);
 
+	/* skip blocks that were allocated before, even if they are free again */
+	sbi->s_mount_state |= EXT4_FC_REPLAY;
+	ext4_free_blocks(NULL, inode, NULL, ar.goal, EXT4_C2B(sbi, 2), 0);
+	sbi->s_mount_state &= ~EXT4_FC_REPLAY;
+	found = ext4_mb_new_blocks_simple_test(&ar, &err);
+	KUNIT_ASSERT_EQ(test, found, ar.goal + EXT4_C2B(sbi, 2));
+
+	/* get the same block again after replay freed it as metadata */
+	sbi->s_mount_state |= EXT4_FC_REPLAY;
+	ext4_free_blocks(NULL, inode, NULL, found, 1, EXT4_FREE_BLOCKS_METADATA);
+	sbi->s_mount_state &= ~EXT4_FC_REPLAY;
+	found = ext4_mb_new_blocks_simple_test(&ar, &err);
+	KUNIT_ASSERT_EQ(test, found, ar.goal + EXT4_C2B(sbi, 2));
+
+	/* skip it if the inode was an EA inode, which a worker frees */
+	ext4_set_inode_flag(inode, EXT4_INODE_EA_INODE);
+	sbi->s_mount_state |= EXT4_FC_REPLAY;
+	ext4_free_blocks(NULL, inode, NULL, found, 1, EXT4_FREE_BLOCKS_METADATA);
+	sbi->s_mount_state &= ~EXT4_FC_REPLAY;
+	ext4_clear_inode_flag(inode, EXT4_INODE_EA_INODE);
+	found = ext4_mb_new_blocks_simple_test(&ar, &err);
+	KUNIT_ASSERT_EQ(test, found, ar.goal + EXT4_C2B(sbi, 3));
+
+	/* skip it if an INODE tag recorded it too */
+	err = ext4_fc_record_regions(sb, inode->i_ino, 0, found, 1, 1);
+	KUNIT_ASSERT_EQ(test, err, 0);
+	sbi->s_mount_state |= EXT4_FC_REPLAY;
+	ext4_free_blocks(NULL, inode, NULL, found, 1, EXT4_FREE_BLOCKS_METADATA);
+	sbi->s_mount_state &= ~EXT4_FC_REPLAY;
+	found = ext4_mb_new_blocks_simple_test(&ar, &err);
+	KUNIT_ASSERT_EQ(test, found, ar.goal + EXT4_C2B(sbi, 4));
+
 	/* get block after goal group */
 	mbt_ctx_mark_used(sb, goal_group, 0, EXT4_CLUSTERS_PER_GROUP(sb));
 	ar.goal = ext4_group_first_block_no(sb, goal_group);
@@ -540,6 +572,14 @@ static void test_new_blocks_simple(struct kunit *test)
 		ext4_group_first_block_no(sb, 0) + EXT4_C2B(sbi, 1), found,
 		"failed to alloc block before goal group, expected %llu found %llu",
 		ext4_group_first_block_no(sb, 0 + EXT4_C2B(sbi, 1)), found);
+
+	/* get block before goal in goal group */
+	for (i = 0; i < ext4_get_groups_count(sb); i++)
+		mbt_ctx_mark_used(sb, i, 0, EXT4_CLUSTERS_PER_GROUP(sb));
+	mb_clear_bits_test(mbt_ctx_bitmap(sb, goal_group), 7, 1);
+	ar.goal = ext4_group_first_block_no(sb, goal_group) + EXT4_C2B(sbi, 8);
+	found = ext4_mb_new_blocks_simple_test(&ar, &err);
+	KUNIT_ASSERT_EQ(test, found, ar.goal - EXT4_C2B(sbi, 1));
 
 	/* no block available, fail to allocate block */
 	for (i = 0; i < ext4_get_groups_count(sb); i++)
@@ -2437,7 +2477,8 @@ static void test_mb_mark_context_and_mark_bb(struct kunit *test)
 	struct ext4_group_desc *gdp1, *gdp2;
 	ext4_grpblk_t max = EXT4_CLUSTERS_PER_GROUP(sb);
 	ext4_grpblk_t changed = 0;
-	ext4_fsblk_t boundary_blk;
+	ext4_group_t last = ext4_get_groups_count(sb) - 1;
+	ext4_fsblk_t boundary_blk, blk;
 	__u32 free_before;
 	int ret;
 
@@ -2488,6 +2529,42 @@ static void test_mb_mark_context_and_mark_bb(struct kunit *test)
 	ext4_mb_mark_bb(sb, boundary_blk, EXT4_C2B(sbi, 5), false);
 	KUNIT_EXPECT_EQ(test, mb_test_bit_test(max - 2, mbt_ctx_bitmap(sb, 1)), 0);
 	KUNIT_EXPECT_EQ(test, mb_test_bit_test(0, mbt_ctx_bitmap(sb, 2)), 0);
+
+	/*
+	 * 5. A range that starts at the last block of a cluster: 2 blocks are
+	 * in 2 clusters.
+	 */
+	blk = ext4_group_first_block_no(sb, 1) + EXT4_C2B(sbi, 31) - 1;
+	ext4_mb_mark_bb(sb, blk, 2, true);
+	KUNIT_EXPECT_EQ(test, mb_test_bit_test(29, mbt_ctx_bitmap(sb, 1)), 0);
+	KUNIT_EXPECT_NE(test, mb_test_bit_test(30, mbt_ctx_bitmap(sb, 1)), 0);
+	KUNIT_EXPECT_NE(test, mb_test_bit_test(31, mbt_ctx_bitmap(sb, 1)), 0);
+	KUNIT_EXPECT_EQ(test, mb_test_bit_test(32, mbt_ctx_bitmap(sb, 1)), 0);
+
+	ext4_mb_mark_bb(sb, blk, 2, false);
+	KUNIT_EXPECT_EQ(test, mb_test_bit_test(30, mbt_ctx_bitmap(sb, 1)), 0);
+	KUNIT_EXPECT_EQ(test, mb_test_bit_test(31, mbt_ctx_bitmap(sb, 1)), 0);
+
+	/*
+	 * 6. The same at the end of group 1: a length of one cluster ends in
+	 * the first cluster of group 2.
+	 */
+	blk = ext4_group_first_block_no(sb, 2) - 1;
+	ext4_mb_mark_bb(sb, blk, EXT4_C2B(sbi, 1), true);
+	KUNIT_EXPECT_EQ(test, mb_test_bit_test(max - 2, mbt_ctx_bitmap(sb, 1)), 0);
+	KUNIT_EXPECT_NE(test, mb_test_bit_test(max - 1, mbt_ctx_bitmap(sb, 1)), 0);
+	KUNIT_EXPECT_NE(test, mb_test_bit_test(0, mbt_ctx_bitmap(sb, 2)), 0);
+	KUNIT_EXPECT_EQ(test, mb_test_bit_test(1, mbt_ctx_bitmap(sb, 2)), 0);
+
+	ext4_mb_mark_bb(sb, blk, EXT4_C2B(sbi, 1), false);
+	KUNIT_EXPECT_EQ(test, mb_test_bit_test(max - 1, mbt_ctx_bitmap(sb, 1)), 0);
+	KUNIT_EXPECT_EQ(test, mb_test_bit_test(0, mbt_ctx_bitmap(sb, 2)), 0);
+
+	/* 7. An unaligned range up to the last block of the file system. */
+	blk = ext4_blocks_count(sbi->s_es) - EXT4_C2B(sbi, 1) - 1;
+	ext4_mb_mark_bb(sb, blk, EXT4_C2B(sbi, 1) + 1, true);
+	KUNIT_EXPECT_NE(test, mb_test_bit_test(max - 2, mbt_ctx_bitmap(sb, last)), 0);
+	KUNIT_EXPECT_NE(test, mb_test_bit_test(max - 1, mbt_ctx_bitmap(sb, last)), 0);
 }
 
 static void test_ext4_free_blocks_flags_and_cross_group(struct kunit *test)
@@ -2563,6 +2640,30 @@ static void test_ext4_free_blocks_flags_and_cross_group(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, mb_test_bit_test(max - 1, mbt_ctx_bitmap(sb, 1)), 0);
 	KUNIT_EXPECT_EQ(test, mb_test_bit_test(0, mbt_ctx_bitmap(sb, 2)), 0);
 	KUNIT_EXPECT_EQ(test, mb_test_bit_test(2, mbt_ctx_bitmap(sb, 2)), 0);
+
+	/* 4. Fast commit replay: the same ranges as in 1 and 3 */
+	mbt_ctx_mark_used(sb, 1, 10, 3);
+	mbt_ctx_mark_used(sb, 1, max - 2, 2);
+	mbt_ctx_mark_used(sb, 2, 0, 4);
+	sbi->s_mount_state |= EXT4_FC_REPLAY;
+	ext4_free_blocks(NULL, inode, NULL,
+			 grp1_first + EXT4_C2B(sbi, 10) + 2,
+			 EXT4_C2B(sbi, 2) - 2 + 3,
+			 EXT4_FREE_BLOCKS_NOFREE_FIRST_CLUSTER |
+			 EXT4_FREE_BLOCKS_NOFREE_LAST_CLUSTER);
+	ext4_free_blocks(NULL, inode, NULL,
+			 grp2_first - EXT4_C2B(sbi, 2),
+			 EXT4_C2B(sbi, 5), 0);
+	sbi->s_mount_state &= ~EXT4_FC_REPLAY;
+
+	KUNIT_EXPECT_NE(test, mb_test_bit_test(10, mbt_ctx_bitmap(sb, 1)), 0);
+	KUNIT_EXPECT_EQ(test, mb_test_bit_test(11, mbt_ctx_bitmap(sb, 1)), 0);
+	KUNIT_EXPECT_NE(test, mb_test_bit_test(12, mbt_ctx_bitmap(sb, 1)), 0);
+	KUNIT_EXPECT_EQ(test, mb_test_bit_test(max - 2, mbt_ctx_bitmap(sb, 1)), 0);
+	KUNIT_EXPECT_EQ(test, mb_test_bit_test(max - 1, mbt_ctx_bitmap(sb, 1)), 0);
+	KUNIT_EXPECT_EQ(test, mb_test_bit_test(0, mbt_ctx_bitmap(sb, 2)), 0);
+	KUNIT_EXPECT_EQ(test, mb_test_bit_test(2, mbt_ctx_bitmap(sb, 2)), 0);
+	KUNIT_EXPECT_NE(test, mb_test_bit_test(3, mbt_ctx_bitmap(sb, 2)), 0);
 }
 
 static void test_mb_free_metadata_and_process_freed_data(struct kunit *test)
