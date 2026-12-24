@@ -4,6 +4,7 @@
 #include <linux/vfio.h>
 #include <linux/iommufd.h>
 
+#include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <sys/ioctl.h>
@@ -99,6 +100,25 @@ TEST_F(vfio_cdev, repeated_bind_fails)
 {
 	ASSERT_EQ(0, vfio_device_bind_iommufd_ioctl(self->cdev_fd, self->iommufd));
 	ASSERT_NE(0, vfio_device_bind_iommufd_ioctl(self->cdev_fd, self->iommufd));
+}
+
+TEST_F(vfio_cdev, second_open_bind_ebusy)
+{
+	int cdev_fd2;
+
+	ASSERT_EQ(0, vfio_device_bind_iommufd_ioctl(self->cdev_fd, self->iommufd));
+
+	ASSERT_LE(0, (cdev_fd2 = open(cdev_path, O_RDWR, 0)));
+	EXPECT_EQ(-1, vfio_device_bind_iommufd_ioctl(cdev_fd2, self->iommufd));
+	EXPECT_EQ(EBUSY, errno);
+	ASSERT_NE(0, vfio_device_get_info_ioctl(cdev_fd2));
+	ASSERT_EQ(0, vfio_device_get_info_ioctl(self->cdev_fd));
+
+	ASSERT_EQ(0, close(self->cdev_fd));
+	self->cdev_fd = cdev_fd2;
+
+	ASSERT_EQ(0, vfio_device_bind_iommufd_ioctl(self->cdev_fd, self->iommufd));
+	ASSERT_EQ(0, vfio_device_get_info_ioctl(self->cdev_fd));
 }
 
 TEST_F(vfio_cdev, attach_detatch_pt)
