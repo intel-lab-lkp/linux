@@ -28,6 +28,7 @@ ALL_TESTS="
 	kci_test_bridge_promisc_sysfs
 	kci_test_ipsec
 	kci_test_ipsec_offload
+	kci_test_ipsec_offload_udp6
 	kci_test_fdb_get
 	kci_test_fdb_del
 	kci_test_neigh_get
@@ -962,6 +963,186 @@ EOF
 		return 1
 	fi
 	end_test "PASS: ipsec_offload"
+}
+
+kci_ipsec_offload_udp6_capture()
+{
+	local dev=$1
+	local src=$2
+	local dst=$3
+	local spi=$4
+	local capfile=$(mktemp)
+	local errfile=$(mktemp)
+	local tpid
+	local out
+	local i
+
+	tcpdump -i "$dev" -nn -e -vv -c 1 -w "$capfile" \
+		'ip6 proto 17 or ip6 proto 50' 2>"$errfile" &
+	tpid=$!
+
+	for i in $(seq 1 50); do
+		grep -q "listening on" "$errfile" && break
+		sleep 0.1
+	done
+
+	ping -6 -I "$dev" -c 1 -W 1 "$dst" >/dev/null 2>&1 || true
+
+	for i in $(seq 1 20); do
+		kill -0 "$tpid" 2>/dev/null || break
+		sleep 0.1
+	done
+	kill "$tpid" 2>/dev/null || true
+	wait "$tpid" 2>/dev/null || true
+
+	if [ ! -s "$capfile" ]; then
+		rm -f "$capfile" "$errfile"
+		return 1
+	fi
+
+	out=$(tcpdump -nn -e -vv -r "$capfile" 2>/dev/null)
+	rm -f "$capfile" "$errfile"
+
+	echo "$out" | grep -Fq "next-header UDP (17)" || return 1
+	echo "$out" | grep -Fq "$src.4500 > $dst.4500" || return 1
+	echo "$out" | grep -Fq "UDP-encap: ESP(spi=$spi,seq=0x1)" || return 1
+	return 0
+}
+
+kci_test_ipsec_offload_udp6()
+{
+	local ret=0
+	algo="aead rfc4106(gcm(aes)) 0x3132333435363738393031323334353664636261 128"
+	srcip=2001:db8:123::3
+	dstip=2001:db8:123::4
+	sysfsd=/sys/kernel/debug/netdevsim/netdevsim0/ports/0/
+	sysfsf=$sysfsd/ipsec
+	sysfsnet=/sys/bus/netdevsim/devices/netdevsim0/net/
+	probed=false
+	esp6_offload_probed_default=false
+
+	if ! command -v tcpdump >/dev/null || ! command -v ethtool >/dev/null; then
+		end_test "SKIP: ipsec_offload_udp6 requires ethtool and tcpdump"
+		return $ksft_skip
+	fi
+
+	if lsmod | grep -q esp6_offload; then
+		esp6_offload_probed_default=true
+	fi
+
+	if ! mount | grep -q debugfs; then
+		mount -t debugfs none /sys/kernel/debug/ &> /dev/null
+	fi
+
+	if [ ! -w /sys/bus/netdevsim/new_device ] ; then
+		run_cmd modprobe -q netdevsim
+		if [ $ret -ne 0 ]; then
+			end_test "SKIP: ipsec_offload_udp6 can't load netdevsim"
+			return $ksft_skip
+		fi
+		probed=true
+	fi
+
+	echo "0" > /sys/bus/netdevsim/new_device
+	while [ ! -d $sysfsnet ] ; do :; done
+	udevadm settle
+	dev=`ls $sysfsnet`
+
+	ip -6 addr add $srcip/64 dev $dev nodad
+	ip link set $dev up
+	run_cmd ethtool -K "$dev" loopback on >/dev/null 2>&1
+	if [ $ret -ne 0 ]; then
+		end_test "FAIL: ipsec_offload_udp6 can't enable loopback"
+		return 1
+	fi
+	if [ ! -d $sysfsd ] ; then
+		end_test "FAIL: ipsec_offload_udp6 can't create device $dev"
+		return 1
+	fi
+	if [ ! -f $sysfsf ] ; then
+		end_test "FAIL: ipsec_offload_udp6 netdevsim doesn't support IPsec offload"
+		return 1
+	fi
+
+	ip -6 x s flush ; ip -6 x p flush
+
+	run_cmd ip -6 x p add dir out src $srcip/128 dst $dstip/128 \
+	    tmpl proto esp src $srcip dst $dstip spi 9 \
+	    mode transport reqid 42
+
+	run_cmd ip -6 x s add proto esp src $srcip dst $dstip spi 9 \
+	    mode transport reqid 42 $algo sel src $srcip/128 dst $dstip/128 \
+	    encap espinudp 4500 4500 0.0.0.0 offload dev $dev dir out
+
+	if [ $ret -ne 0 ]; then
+		end_test "FAIL: ipsec_offload_udp6 can't create SA"
+		return 1
+	fi
+
+	lines=`ip -6 x s list | grep -c "crypto offload parameters: dev $dev dir"`
+	if [ $lines -ne 1 ] ; then
+		check_err 1
+		end_test "FAIL: ipsec_offload_udp6 SA offload missing from list output"
+	fi
+
+	ip -6 neigh add $dstip dev $dev lladdr 00:11:22:33:44:55 nud permanent
+	if ! kci_ipsec_offload_udp6_capture "$dev" "$srcip" "$dstip" \
+	     "0x00000009"; then
+		check_err 1
+		end_test "FAIL: ipsec_offload_udp6 bad UDP/ESP packet"
+	fi
+
+	lines=`grep -c "SA count=1 tx=1" $sysfsf`
+	if [ $lines -ne 1 ] ; then
+		check_err 1
+		end_test "FAIL: ipsec_offload_udp6 packet not transmitted"
+	fi
+
+	ip -6 x s flush
+	ip -6 x p flush
+	lines=`grep -c "SA count=0" $sysfsf`
+	if [ $lines -ne 1 ] ; then
+		check_err 1
+		end_test "FAIL: ipsec_offload_udp6 SA not removed from driver"
+	fi
+
+	run_cmd ethtool -K "$dev" esp-hw-offload off >/dev/null 2>&1
+	if [ $ret -ne 0 ]; then
+		end_test "FAIL: ipsec_offload_udp6 can't disable hw offload"
+		return 1
+	fi
+
+	run_cmd ip -6 x p add dir out src $srcip/128 dst $dstip/128 \
+	    tmpl proto esp src $srcip dst $dstip spi 10 \
+	    mode transport reqid 43
+
+	run_cmd ip -6 x s add proto esp src $srcip dst $dstip spi 10 \
+	    mode transport reqid 43 $algo sel src $srcip/128 dst $dstip/128 \
+	    encap espinudp 4500 4500 0.0.0.0 offload dev $dev dir out
+
+	if [ $ret -ne 0 ]; then
+		end_test "FAIL: ipsec_offload_udp6 can't create fallback SA"
+		return 1
+	fi
+
+	if ! kci_ipsec_offload_udp6_capture "$dev" "$srcip" "$dstip" \
+	     "0x0000000a"; then
+		check_err 1
+		end_test "FAIL: ipsec_offload_udp6 bad fallback UDP/ESP packet"
+	fi
+
+	ip -6 x s flush
+	ip -6 x p flush
+
+	! "$esp6_offload_probed_default" && lsmod | grep -q esp6_offload && rmmod esp6_offload
+	echo 0 > /sys/bus/netdevsim/del_device
+	$probed && rmmod netdevsim
+
+	if [ $ret -ne 0 ]; then
+		end_test "FAIL: ipsec_offload_udp6"
+		return 1
+	fi
+	end_test "PASS: ipsec_offload_udp6"
 }
 
 kci_test_gretap()
