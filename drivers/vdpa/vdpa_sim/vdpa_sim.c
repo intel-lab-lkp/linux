@@ -349,8 +349,10 @@ static void vdpasim_set_vq_cb(struct vdpa_device *vdpa, u16 idx,
 	struct vdpasim *vdpasim = vdpa_to_sim(vdpa);
 	struct vdpasim_virtqueue *vq = &vdpasim->vqs[idx];
 
+	mutex_lock(&vdpasim->mutex);
 	vq->cb = cb->callback;
 	vq->private = cb->private;
+	mutex_unlock(&vdpasim->mutex);
 }
 
 static void vdpasim_set_vq_ready(struct vdpa_device *vdpa, u16 idx, bool ready)
