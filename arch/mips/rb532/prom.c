@@ -113,8 +113,8 @@ void __init prom_init(void)
 		return;
 	}
 
-	ddrbase = (phys_addr_t)&ddr->ddrbase;
-	memsize = (phys_addr_t)&ddr->ddrmask;
+	ddrbase = readl(&ddr->ddrbase);
+	memsize = readl(&ddr->ddrmask);
 	memsize = 0 - memsize;
 
 	prom_setup_cmdline();
