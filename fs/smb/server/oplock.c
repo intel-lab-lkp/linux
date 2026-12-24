@@ -2755,9 +2755,27 @@ int smb2_check_durable_oplock(struct ksmbd_conn *conn,
 			      struct ksmbd_user *user,
 			      char *name)
 {
-	struct oplock_info *opinfo = opinfo_get(fp);
+	struct oplock_info *opinfo;
+	bool same_share;
 	int ret = 0;
 
+	/*
+	 * The preserved open keeps the access it was granted under the
+	 * policy of its own share.  Do not let it be reattached to a tree
+	 * connect of another share, whose policy (e.g. read only) differs,
+	 * nor to a share of the same name that a configuration reload has
+	 * pointed at another directory.
+	 */
+	spin_lock(&fp->f_lock);
+	same_share = !strcmp(fp->share_conf->name, share->name) &&
+		     path_equal(&fp->share_conf->vfs_path, &share->vfs_path);
+	spin_unlock(&fp->f_lock);
+	if (!same_share) {
+		ksmbd_debug(SMB, "Durable handle reconnect failed: share mismatch\n");
+		return -EBADF;
+	}
+
+	opinfo = opinfo_get(fp);
 	if (!opinfo)
 		return 0;
 
