@@ -116,9 +116,21 @@ static int dw9807_set_ctrl(struct v4l2_ctrl *ctrl)
 
 	if (ctrl->id == V4L2_CID_FOCUS_ABSOLUTE) {
 		struct i2c_client *client = v4l2_get_subdevdata(&dev_vcm->sd);
+		int pm, ret;
 
 		dev_vcm->current_val = ctrl->val;
-		return dw9807_set_dac(client, ctrl->val);
+
+		/* Powered down: resume moves the lens to current_val */
+		pm = pm_runtime_get_if_in_use(&client->dev);
+		if (!pm)
+			return 0;
+
+		ret = dw9807_set_dac(client, ctrl->val);
+
+		if (pm > 0)
+			pm_runtime_put(&client->dev);
+
+		return ret;
 	}
 
 	return -EINVAL;
@@ -175,62 +187,12 @@ static int dw9807_init_controls(struct dw9807_device *dev_vcm)
 	return 0;
 }
 
-static int dw9807_probe(struct i2c_client *client)
-{
-	struct dw9807_device *dw9807_dev;
-	int rval;
-
-	dw9807_dev = devm_kzalloc_obj(&client->dev, *dw9807_dev);
-	if (dw9807_dev == NULL)
-		return -ENOMEM;
-
-	v4l2_i2c_subdev_init(&dw9807_dev->sd, client, &dw9807_ops);
-	dw9807_dev->sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
-	dw9807_dev->sd.internal_ops = &dw9807_int_ops;
-
-	rval = dw9807_init_controls(dw9807_dev);
-	if (rval)
-		goto err_cleanup;
-
-	rval = media_entity_pads_init(&dw9807_dev->sd.entity, 0, NULL);
-	if (rval < 0)
-		goto err_cleanup;
-
-	dw9807_dev->sd.entity.function = MEDIA_ENT_F_LENS;
-
-	rval = v4l2_async_register_subdev(&dw9807_dev->sd);
-	if (rval < 0)
-		goto err_cleanup;
-
-	pm_runtime_set_active(&client->dev);
-	pm_runtime_enable(&client->dev);
-	pm_runtime_idle(&client->dev);
-
-	return 0;
-
-err_cleanup:
-	v4l2_ctrl_handler_free(&dw9807_dev->ctrls_vcm);
-	media_entity_cleanup(&dw9807_dev->sd.entity);
-
-	return rval;
-}
-
-static void dw9807_remove(struct i2c_client *client)
-{
-	struct v4l2_subdev *sd = i2c_get_clientdata(client);
-	struct dw9807_device *dw9807_dev = sd_to_dw9807_vcm(sd);
-
-	pm_runtime_disable(&client->dev);
-
-	dw9807_subdev_cleanup(dw9807_dev);
-}
-
 /*
  * This function sets the vcm position, so it consumes least current
  * The lens position is gradually moved in units of DW9807_CTRL_STEPS,
  * to make the movements smoothly.
  */
-static int __maybe_unused dw9807_vcm_suspend(struct device *dev)
+static int dw9807_vcm_suspend(struct device *dev)
 {
 	struct i2c_client *client = to_i2c_client(dev);
 	struct v4l2_subdev *sd = i2c_get_clientdata(client);
@@ -262,7 +224,7 @@ static int __maybe_unused dw9807_vcm_suspend(struct device *dev)
  * The lens position is gradually moved in units of DW9807_CTRL_STEPS,
  * to make the movements smoothly.
  */
-static int  __maybe_unused dw9807_vcm_resume(struct device *dev)
+static int dw9807_vcm_resume(struct device *dev)
 {
 	struct i2c_client *client = to_i2c_client(dev);
 	struct v4l2_subdev *sd = i2c_get_clientdata(client);
@@ -290,6 +252,92 @@ static int  __maybe_unused dw9807_vcm_resume(struct device *dev)
 	return 0;
 }
 
+/*
+ * Whether probe powers the device up and remove powers it down: an ACPI
+ * device that firmware left in D0, or a DT system without runtime PM.
+ * Otherwise the device starts suspended and runtime PM powers it while the
+ * subdev is open.
+ */
+static bool dw9807_full_power(struct device *dev)
+{
+	return (is_acpi_node(dev_fwnode(dev)) && acpi_dev_state_d0(dev)) ||
+	       (is_of_node(dev_fwnode(dev)) && !IS_ENABLED(CONFIG_PM));
+}
+
+static int dw9807_probe(struct i2c_client *client)
+{
+	struct dw9807_device *dw9807_dev;
+	bool full_power;
+	int rval;
+
+	dw9807_dev = devm_kzalloc_obj(&client->dev, *dw9807_dev);
+	if (!dw9807_dev)
+		return -ENOMEM;
+
+	v4l2_i2c_subdev_init(&dw9807_dev->sd, client, &dw9807_ops);
+	dw9807_dev->sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
+	dw9807_dev->sd.internal_ops = &dw9807_int_ops;
+
+	rval = dw9807_init_controls(dw9807_dev);
+	if (rval)
+		goto err_cleanup;
+
+	rval = media_entity_pads_init(&dw9807_dev->sd.entity, 0, NULL);
+	if (rval < 0)
+		goto err_cleanup;
+
+	dw9807_dev->sd.entity.function = MEDIA_ENT_F_LENS;
+
+	full_power = dw9807_full_power(&client->dev);
+	if (full_power) {
+		rval = dw9807_vcm_resume(&client->dev);
+		if (rval < 0)
+			goto err_cleanup;
+		pm_runtime_set_active(&client->dev);
+	}
+
+	pm_runtime_enable(&client->dev);
+
+	rval = v4l2_async_register_subdev(&dw9807_dev->sd);
+	if (rval < 0)
+		goto err_power_off;
+
+	pm_runtime_idle(&client->dev);
+
+	return 0;
+
+err_power_off:
+	pm_runtime_disable(&client->dev);
+	if (full_power) {
+		dw9807_vcm_suspend(&client->dev);
+		pm_runtime_set_suspended(&client->dev);
+	}
+err_cleanup:
+	v4l2_ctrl_handler_free(&dw9807_dev->ctrls_vcm);
+	media_entity_cleanup(&dw9807_dev->sd.entity);
+
+	return rval;
+}
+
+static void dw9807_remove(struct i2c_client *client)
+{
+	struct v4l2_subdev *sd = i2c_get_clientdata(client);
+	struct dw9807_device *dw9807_dev = sd_to_dw9807_vcm(sd);
+
+	dw9807_subdev_cleanup(dw9807_dev);
+
+	/*
+	 * Power down a device left on: by an open subdev under runtime PM, or
+	 * by probe without it.
+	 */
+	pm_runtime_disable(&client->dev);
+	if (IS_ENABLED(CONFIG_PM) ? !pm_runtime_status_suspended(&client->dev) :
+				    dw9807_full_power(&client->dev)) {
+		dw9807_vcm_suspend(&client->dev);
+		pm_runtime_set_suspended(&client->dev);
+	}
+}
+
 static const struct of_device_id dw9807_of_table[] = {
 	{ .compatible = "dongwoon,dw9807-vcm" },
 	/* Compatibility for older firmware, NEVER USE THIS IN FIRMWARE! */
@@ -298,15 +346,13 @@ static const struct of_device_id dw9807_of_table[] = {
 };
 MODULE_DEVICE_TABLE(of, dw9807_of_table);
 
-static const struct dev_pm_ops dw9807_pm_ops = {
-	SET_SYSTEM_SLEEP_PM_OPS(dw9807_vcm_suspend, dw9807_vcm_resume)
-	SET_RUNTIME_PM_OPS(dw9807_vcm_suspend, dw9807_vcm_resume, NULL)
-};
+static DEFINE_RUNTIME_DEV_PM_OPS(dw9807_pm_ops, dw9807_vcm_suspend,
+				 dw9807_vcm_resume, NULL);
 
 static struct i2c_driver dw9807_i2c_driver = {
 	.driver = {
 		.name = "dw9807",
-		.pm = &dw9807_pm_ops,
+		.pm = pm_ptr(&dw9807_pm_ops),
 		.of_match_table = dw9807_of_table,
 	},
 	.probe = dw9807_probe,
