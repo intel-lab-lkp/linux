@@ -47,6 +47,7 @@
 static void allow_barrier(struct r1conf *conf, sector_t sector_nr);
 static void lower_barrier(struct r1conf *conf, sector_t sector_nr);
 static void raid1_free(struct mddev *mddev, void *priv);
+static void r1conf_put(struct r1conf *conf);
 
 #define RAID_1_10_NAME "raid1"
 #include "raid1-10.c"
@@ -271,10 +272,8 @@ static void put_all_bios(struct r1conf *conf, struct r1bio *r1_bio)
 	}
 }
 
-static void free_r1bio(struct r1bio *r1_bio)
+static void free_r1bio(struct r1conf *conf, struct r1bio *r1_bio)
 {
-	struct r1conf *conf = r1_bio->mddev->private;
-
 	put_all_bios(conf, r1_bio);
 	mempool_free(r1_bio, conf->r1bio_pool);
 }
@@ -318,38 +317,55 @@ static void reschedule_retry(struct r1bio *r1_bio)
  * operation and are ready to return a success/failure code to the buffer
  * cache layer.
  */
-static void call_bio_endio(struct r1bio *r1_bio)
+static void call_bio_endio(struct bio *bio, bool uptodate)
 {
-	struct bio *bio = r1_bio->master_bio;
-
-	if (!test_bit(R1BIO_Uptodate, &r1_bio->state))
+	if (!uptodate)
 		bio->bi_status = BLK_STS_IOERR;
 
 	bio_endio(bio);
 }
 
-static void raid_end_bio_io(struct r1bio *r1_bio)
+static void raid_end_bio_io(struct r1bio *r1_bio, struct md_rdev *rdev)
 {
+	struct mddev *mddev = r1_bio->mddev;
 	struct bio *bio = r1_bio->master_bio;
-	struct r1conf *conf = r1_bio->mddev->private;
+	struct r1conf *conf = mddev->private;
 	sector_t sector = r1_bio->sector;
+	bool behind = test_bit(R1BIO_BehindIO, &r1_bio->state);
+	bool uptodate = test_bit(R1BIO_Uptodate, &r1_bio->state);
+	bool returned;
+
+	/* Keep conf alive if completing the master bio lets the array stop. */
+	refcount_inc(&conf->ref);
 
 	/* if nobody has done the final endio yet, do it now */
-	if (!test_and_set_bit(R1BIO_Returned, &r1_bio->state)) {
+	returned = test_and_set_bit(R1BIO_Returned, &r1_bio->state);
+	if (!returned)
 		pr_debug("raid1: sync end %s on sectors %llu-%llu\n",
 			 (bio_data_dir(bio) == WRITE) ? "write" : "read",
 			 (unsigned long long) bio->bi_iter.bi_sector,
 			 (unsigned long long) bio_end_sector(bio) - 1);
 
-		call_bio_endio(r1_bio);
-	}
+	if (rdev)
+		rdev_dec_pending(rdev, mddev);
 
-	free_r1bio(r1_bio);
+	/*
+	 * End the bitmap accounting before allow_barrier() wakes quiesce
+	 * callers. The conf reference above protects the cleanup below if
+	 * completing the master bio lets a suspend path free mddev->private.
+	 */
+	if (!returned)
+		call_bio_endio(bio, uptodate);
+
+	free_r1bio(conf, r1_bio);
+	if (behind)
+		percpu_ref_put(&mddev->active_io);
 	/*
 	 * Wake up any possible resync thread that waits for the device
 	 * to go idle.  All I/Os, even write-behind writes, are done.
 	 */
 	allow_barrier(conf, sector);
+	r1conf_put(conf);
 }
 
 /*
@@ -418,8 +434,7 @@ static void raid1_end_read_request(struct bio *bio)
 	}
 
 	if (uptodate) {
-		raid_end_bio_io(r1_bio);
-		rdev_dec_pending(rdev, conf->mddev);
+		raid_end_bio_io(r1_bio, rdev);
 	} else {
 		/*
 		 * oops, read error:
@@ -462,7 +477,7 @@ static void r1_bio_write_done(struct r1bio *r1_bio)
 		if (test_bit(R1BIO_MadeGood, &r1_bio->state))
 			reschedule_retry(r1_bio);
 		else
-			raid_end_bio_io(r1_bio);
+			raid_end_bio_io(r1_bio, NULL);
 	}
 }
 
@@ -558,7 +573,7 @@ static void raid1_end_write_request(struct bio *bio)
 					 " %llu-%llu\n",
 					 (unsigned long long) mbio->bi_iter.bi_sector,
 					 (unsigned long long) bio_end_sector(mbio) - 1);
-				call_bio_endio(r1_bio);
+				call_bio_endio(r1_bio->master_bio, true);
 			}
 		}
 	} else if (test_bit(MD_SERIALIZE_POLICY, &rdev->mddev->flags))
@@ -566,14 +581,14 @@ static void raid1_end_write_request(struct bio *bio)
 	if (r1_bio->bios[mirror] == NULL)
 		rdev_dec_pending(rdev, conf->mddev);
 
+	if (to_put)
+		bio_put(to_put);
+
 	/*
 	 * Let's see if all mirrored write operations have finished
 	 * already.
 	 */
 	r1_bio_write_done(r1_bio);
-
-	if (to_put)
-		bio_put(to_put);
 }
 
 static sector_t align_to_barrier_unit_end(sector_t start_sector,
@@ -1243,6 +1258,8 @@ static void alloc_behind_master_bio(struct r1bio *r1_bio,
 	bio_copy_data(behind_bio, bio);
 skip_copy:
 	r1_bio->behind_master_bio = behind_bio;
+	/* Keep mddev active until raid_end_bio_io() cleans up the r1bio. */
+	percpu_ref_get(&r1_bio->mddev->active_io);
 	set_bit(R1BIO_BehindIO, &r1_bio->state);
 
 	return;
@@ -1347,7 +1364,7 @@ static void raid1_read_request(struct mddev *mddev, struct bio *bio,
 					    mdname(mddev),
 					    conf->mirrors[r1_bio->read_disk].rdev->bdev,
 					    r1_bio->sector);
-		raid_end_bio_io(r1_bio);
+		raid_end_bio_io(r1_bio, NULL);
 		return;
 	}
 	mirror = conf->mirrors + rdisk;
@@ -1402,7 +1419,7 @@ static void raid1_read_request(struct mddev *mddev, struct bio *bio,
 
 err_handle:
 	atomic_dec(&mirror->rdev->nr_pending);
-	raid_end_bio_io(r1_bio);
+	raid_end_bio_io(r1_bio, NULL);
 }
 
 static void wait_blocked_rdev(struct mddev *mddev, struct bio *bio)
@@ -1647,7 +1664,7 @@ err_dec_pending:
 		}
 	}
 
-	free_r1bio(r1_bio);
+	free_r1bio(conf, r1_bio);
 	allow_barrier(conf, sector);
 
 	return false;
@@ -2556,7 +2573,7 @@ static void handle_write_finished(struct r1conf *conf, struct r1bio *r1_bio)
 	} else {
 		if (test_bit(R1BIO_WriteError, &r1_bio->state))
 			close_write(r1_bio);
-		raid_end_bio_io(r1_bio);
+		raid_end_bio_io(r1_bio, NULL);
 	}
 }
 
@@ -2631,7 +2648,7 @@ static void raid1d(struct md_thread *thread)
 			atomic_dec(&conf->nr_queued[idx]);
 			if (test_bit(R1BIO_WriteError, &r1_bio->state))
 				close_write(r1_bio);
-			raid_end_bio_io(r1_bio);
+			raid_end_bio_io(r1_bio, NULL);
 		}
 	}
 
@@ -3024,6 +3041,8 @@ static struct r1conf *setup_conf(struct mddev *mddev)
 	conf = kzalloc_obj(struct r1conf);
 	if (!conf)
 		goto abort;
+	refcount_set(&conf->ref, 1);
+	init_completion(&conf->ref_done);
 
 	conf->nr_pending = kzalloc_objs(atomic_t, BARRIER_BUCKETS_NR);
 	if (!conf->nr_pending)
@@ -3253,6 +3272,9 @@ static void raid1_free(struct mddev *mddev, void *priv)
 {
 	struct r1conf *conf = priv;
 
+	if (!refcount_dec_and_test(&conf->ref))
+		wait_for_completion(&conf->ref_done);
+
 	mempool_destroy(conf->r1bio_pool);
 	kfree(conf->mirrors);
 	safe_put_page(conf->tmppage);
@@ -3262,6 +3284,12 @@ static void raid1_free(struct mddev *mddev, void *priv)
 	kfree(conf->barrier);
 	bioset_exit(&conf->bio_split);
 	kfree(conf);
+}
+
+static void r1conf_put(struct r1conf *conf)
+{
+	if (refcount_dec_and_test(&conf->ref))
+		complete(&conf->ref_done);
 }
 
 static int raid1_resize(struct mddev *mddev, sector_t sectors)

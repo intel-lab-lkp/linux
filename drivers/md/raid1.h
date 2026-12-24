@@ -2,6 +2,9 @@
 #ifndef _RAID1_H
 #define _RAID1_H
 
+#include <linux/completion.h>
+#include <linux/refcount.h>
+
 /*
  * each barrier unit size is 64MB fow now
  * note: it must be larger than RESYNC_DEPTH
@@ -50,6 +53,8 @@ struct raid1_info {
 };
 
 struct r1conf {
+	refcount_t		ref;
+	struct completion	ref_done;
 	struct mddev		*mddev;
 	struct raid1_info	*mirrors;	/* twice 'raid_disks' to
 						 * allow for replacements.
