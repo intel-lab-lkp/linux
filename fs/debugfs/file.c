@@ -1286,9 +1286,13 @@ EXPORT_SYMBOL_GPL(debugfs_print_regs32);
 static int debugfs_regset32_show(struct seq_file *s, void *data)
 {
 	struct debugfs_regset32 *regset = s->private;
+	int ret;
 
-	if (regset->dev)
-		pm_runtime_get_sync(regset->dev);
+	if (regset->dev) {
+		ret = pm_runtime_get_active(regset->dev, RPM_TRANSPARENT);
+		if (ret < 0)
+			return ret;
+	}
 
 	debugfs_print_regs32(s, regset->regs, regset->nregs, regset->base, "");
 
