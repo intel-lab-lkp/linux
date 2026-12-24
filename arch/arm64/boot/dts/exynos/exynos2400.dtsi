@@ -1,0 +1,329 @@
+// SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause
+/*
+ * Samsung's Exynos 2400 SoC device tree source
+ *
+ * Copyright (c) 2026, Nitescu Ion Laurentiu <me@nyl.ro>
+ */
+
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+
+/ {
+	compatible = "samsung,exynos2400";
+	/*
+	 * 2 address cells and 1 size cell, matching the stock tree layout
+	 * expected by sboot when adding /memory and fixing up reserved-memory.
+	 */
+	#address-cells = <2>;
+	#size-cells = <1>;
+
+	interrupt-parent = <&gic>;
+
+	aliases {
+		pinctrl0 = &pinctrl_alive;
+		pinctrl1 = &pinctrl_cmgp;
+		pinctrl2 = &pinctrl_hsi1;
+		pinctrl3 = &pinctrl_ufs;
+		pinctrl4 = &pinctrl_hsi1ufs;
+		pinctrl5 = &pinctrl_peric0;
+		pinctrl6 = &pinctrl_peric1;
+		pinctrl7 = &pinctrl_peric2;
+		pinctrl8 = &pinctrl_vts;
+		pinctrl9 = &pinctrl_chubvts;
+	};
+
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		cpu-map {
+			cluster0 {
+				core0 {
+					cpu = <&cpu0>;
+				};
+
+				core1 {
+					cpu = <&cpu1>;
+				};
+
+				core2 {
+					cpu = <&cpu2>;
+				};
+
+				core3 {
+					cpu = <&cpu3>;
+				};
+			};
+
+			cluster1 {
+				core0 {
+					cpu = <&cpu4>;
+				};
+
+				core1 {
+					cpu = <&cpu5>;
+				};
+
+				core2 {
+					cpu = <&cpu6>;
+				};
+			};
+
+			cluster2 {
+				core0 {
+					cpu = <&cpu7>;
+				};
+
+				core1 {
+					cpu = <&cpu8>;
+				};
+			};
+
+			cluster3 {
+				core0 {
+					cpu = <&cpu9>;
+				};
+			};
+		};
+
+		cpu0: cpu@0 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a520";
+			reg = <0x0>;
+			capacity-dmips-mhz = <781>;
+			dynamic-power-coefficient = <170>;
+			enable-method = "psci";
+		};
+
+		cpu1: cpu@100 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a520";
+			reg = <0x100>;
+			capacity-dmips-mhz = <781>;
+			dynamic-power-coefficient = <170>;
+			enable-method = "psci";
+		};
+
+		cpu2: cpu@200 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a520";
+			reg = <0x200>;
+			capacity-dmips-mhz = <781>;
+			dynamic-power-coefficient = <170>;
+			enable-method = "psci";
+		};
+
+		cpu3: cpu@300 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a520";
+			reg = <0x300>;
+			capacity-dmips-mhz = <781>;
+			dynamic-power-coefficient = <170>;
+			enable-method = "psci";
+		};
+
+		cpu4: cpu@400 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a720";
+			reg = <0x400>;
+			capacity-dmips-mhz = <1378>;
+			dynamic-power-coefficient = <444>;
+			enable-method = "psci";
+		};
+
+		cpu5: cpu@500 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a720";
+			reg = <0x500>;
+			capacity-dmips-mhz = <1378>;
+			dynamic-power-coefficient = <444>;
+			enable-method = "psci";
+		};
+
+		cpu6: cpu@600 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a720";
+			reg = <0x600>;
+			capacity-dmips-mhz = <1378>;
+			dynamic-power-coefficient = <444>;
+			enable-method = "psci";
+		};
+
+		cpu7: cpu@700 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a720";
+			reg = <0x700>;
+			capacity-dmips-mhz = <1378>;
+			dynamic-power-coefficient = <499>;
+			enable-method = "psci";
+		};
+
+		cpu8: cpu@800 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a720";
+			reg = <0x800>;
+			capacity-dmips-mhz = <1378>;
+			dynamic-power-coefficient = <499>;
+			enable-method = "psci";
+		};
+
+		cpu9: cpu@900 {
+			device_type = "cpu";
+			compatible = "arm,cortex-x4";
+			reg = <0x900>;
+			capacity-dmips-mhz = <1631>;
+			dynamic-power-coefficient = <991>;
+			enable-method = "psci";
+		};
+	};
+
+	psci {
+		compatible = "arm,psci-1.0";
+		method = "smc";
+	};
+
+	soc: soc@0 {
+		compatible = "simple-bus";
+		ranges = <0x0 0x0 0x0 0x30000000>;
+		#address-cells = <1>;
+		#size-cells = <1>;
+
+		gic: interrupt-controller@10200000 {
+			compatible = "arm,gic-v3";
+			reg = <0x10200000 0x10000>,
+			      <0x10240000 0x140000>;
+			#address-cells = <0>;
+			#interrupt-cells = <3>;
+			interrupt-controller;
+			interrupts = <GIC_PPI 9 IRQ_TYPE_LEVEL_HIGH>;
+		};
+
+		pinctrl_peric0: pinctrl@10830000 {
+			compatible = "samsung,exynos2400-pinctrl";
+			reg = <0x10830000 0x1000>;
+			interrupts = <GIC_SPI 558 IRQ_TYPE_LEVEL_HIGH>;
+
+			status = "disabled";
+		};
+
+		pinctrl_peric1: pinctrl@11030000 {
+			compatible = "samsung,exynos2400-pinctrl";
+			reg = <0x11030000 0x1000>;
+			interrupts = <GIC_SPI 571 IRQ_TYPE_LEVEL_HIGH>;
+
+			status = "disabled";
+		};
+
+		pinctrl_peric2: pinctrl@11830000 {
+			compatible = "samsung,exynos2400-pinctrl";
+			reg = <0x11830000 0x1000>;
+			interrupts = <GIC_SPI 587 IRQ_TYPE_LEVEL_HIGH>;
+
+			status = "disabled";
+		};
+
+		pinctrl_alive: pinctrl@12850000 {
+			compatible = "samsung,exynos2400-pinctrl";
+			reg = <0x12850000 0x1000>;
+
+			wakeup-interrupt-controller {
+				compatible = "samsung,exynos2400-wakeup-eint",
+					     "samsung,exynos850-wakeup-eint",
+					     "samsung,exynos7-wakeup-eint";
+			};
+		};
+
+		pmu_system_controller: system-controller@12860000 {
+			compatible = "samsung,exynos2400-pmu",
+				     "samsung,exynos7-pmu", "syscon";
+			reg = <0x12860000 0x10000>;
+
+			poweroff: syscon-poweroff {
+				compatible = "syscon-poweroff";
+				offset = <0x3f90>; /* PS_HOLD_CONTROL */
+				mask = <0x100>;
+				value = <0x0>;
+			};
+
+			reboot: syscon-reboot {
+				compatible = "syscon-reboot";
+				offset = <0x3c00>; /* SYSTEM_CONFIGURATION */
+				mask = <0x2>;
+				value = <0x2>; /* SWRESET */
+				priority = <255>;
+			};
+		};
+
+		pinctrl_vts: pinctrl@13020000 {
+			compatible = "samsung,exynos2400-pinctrl";
+			reg = <0x13020000 0x1000>;
+
+			status = "disabled";
+		};
+
+		pinctrl_chubvts: pinctrl@13ea0000 {
+			compatible = "samsung,exynos2400-pinctrl";
+			reg = <0x13ea0000 0x1000>;
+
+			status = "disabled";
+
+			wakeup-interrupt-controller {
+				compatible = "samsung,exynos2400-wakeup-eint",
+					     "samsung,exynos850-wakeup-eint",
+					     "samsung,exynos7-wakeup-eint";
+			};
+		};
+
+		pinctrl_cmgp: pinctrl@14030000 {
+			compatible = "samsung,exynos2400-pinctrl";
+			reg = <0x14030000 0x1000>;
+
+			status = "disabled";
+
+			wakeup-interrupt-controller {
+				compatible = "samsung,exynos2400-wakeup-eint",
+					     "samsung,exynos850-wakeup-eint",
+					     "samsung,exynos7-wakeup-eint";
+			};
+		};
+
+		pinctrl_ufs: pinctrl@17040000 {
+			compatible = "samsung,exynos2400-pinctrl";
+			reg = <0x17040000 0x1000>;
+			interrupts = <GIC_SPI 656 IRQ_TYPE_LEVEL_HIGH>;
+
+			status = "disabled";
+		};
+
+		pinctrl_hsi1ufs: pinctrl@17060000 {
+			compatible = "samsung,exynos2400-pinctrl";
+			reg = <0x17060000 0x1000>;
+			interrupts = <GIC_SPI 655 IRQ_TYPE_LEVEL_HIGH>;
+
+			status = "disabled";
+		};
+
+		pinctrl_hsi1: pinctrl@18030000 {
+			compatible = "samsung,exynos2400-pinctrl";
+			reg = <0x18030000 0x1000>;
+			interrupts = <GIC_SPI 409 IRQ_TYPE_LEVEL_HIGH>;
+
+			status = "disabled";
+		};
+	};
+
+	timer {
+		compatible = "arm,armv8-timer";
+		interrupts = <GIC_PPI 13 IRQ_TYPE_LEVEL_LOW>,
+			     <GIC_PPI 14 IRQ_TYPE_LEVEL_LOW>,
+			     <GIC_PPI 11 IRQ_TYPE_LEVEL_LOW>,
+			     <GIC_PPI 10 IRQ_TYPE_LEVEL_LOW>,
+			     <GIC_PPI 12 IRQ_TYPE_LEVEL_LOW>;
+		/*
+		 * Stock Samsung bootloader does not configure CNTFRQ_EL0.
+		 */
+		clock-frequency = <25600000>;
+	};
+};
+
+#include "exynos2400-pinctrl.dtsi"
