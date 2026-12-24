@@ -377,6 +377,7 @@ struct rxrpc_local {
 	bool			dead;
 	bool			service_closed;	/* Service socket closed */
 	struct idr		conn_ids;	/* List of connection IDs */
+	spinlock_t		conn_ids_lock;	/* Lock for changes to ->conn_ids */
 	struct list_head	new_client_calls; /* Newly created client calls need connection */
 	spinlock_t		client_call_lock; /* Lock for ->new_client_calls */
 	struct sockaddr_rxrpc	srx;		/* local address */
@@ -479,6 +480,7 @@ enum rxrpc_conn_flag {
 	RXRPC_CONN_FINAL_ACK_1,		/* Need final ACK for channel 1 */
 	RXRPC_CONN_FINAL_ACK_2,		/* Need final ACK for channel 2 */
 	RXRPC_CONN_FINAL_ACK_3,		/* Need final ACK for channel 3 */
+	RXRPC_CONN_HAS_CLIENT_ID,	/* Conn is in local->conn_ids */
 };
 
 #define RXRPC_CONN_FINAL_ACK_MASK ((1UL << RXRPC_CONN_FINAL_ACK_0) |	\
