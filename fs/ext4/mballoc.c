@@ -6188,7 +6188,8 @@ ext4_mb_new_blocks_simple(struct ext4_allocation_request *ar, int *errp)
 
 	ar->len = 0;
 	ext4_get_group_no_and_offset(sb, goal, &group, &blkoff);
-	for (nr = ext4_get_groups_count(sb); nr > 0; nr--) {
+	/* The last round searches the clusters before the goal in its group. */
+	for (nr = ext4_get_groups_count(sb) + 1; nr > 0; nr--) {
 		bitmap_bh = ext4_read_block_bitmap(sb, group);
 		if (IS_ERR(bitmap_bh)) {
 			*errp = PTR_ERR(bitmap_bh);
