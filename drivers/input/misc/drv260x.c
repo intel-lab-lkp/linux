@@ -10,7 +10,10 @@
 #include <linux/acpi.h>
 #include <linux/delay.h>
 #include <linux/device/devres.h>
+#include <linux/dmi.h>
 #include <linux/gpio/consumer.h>
+#include <linux/gpio/machine.h>
+#include <linux/gpio/property.h>
 #include <linux/i2c.h>
 #include <linux/input.h>
 #include <linux/module.h>
@@ -441,9 +444,60 @@ static void drv260x_power_off(void *data)
 	regulator_disable(haptics->regulator);
 }
 
+#ifdef CONFIG_ACPI
+static struct fwnode_handle *drv260x_create_node(struct fwnode_handle *gpio, unsigned int pin)
+{
+	const struct property_entry props[] = {
+		PROPERTY_ENTRY_U32("mode", DRV260X_LRA_MODE),
+		PROPERTY_ENTRY_U32("library-sel", DRV260X_LIB_EMPTY),
+		PROPERTY_ENTRY_GPIO("enable-gpios", gpio, pin, GPIO_ACTIVE_HIGH),
+		{ }
+	};
+
+	return fwnode_create_software_node(props, NULL);
+}
+
+/* ACPI enumerates the two actuators but omits their configuration. */
+static struct fwnode_handle *drv260x_yoga_book_node(struct device *dev)
+{
+	struct device *provider __free(put_device) = NULL;
+	struct fwnode_handle *gpio;
+	unsigned int pin;
+
+	if (!ACPI_COMPANION(dev) ||
+	    (!dmi_match(DMI_PRODUCT_NAME, "Lenovo YB1-X91L") &&
+	     !dmi_match(DMI_PRODUCT_NAME, "Lenovo YB1-X91F")))
+		return NULL;
+
+	if (!strcmp(dev_name(dev), "i2c-DRV2604:00")) {
+		provider = acpi_bus_find_device_by_name("INT33FF:00");
+		pin = 79;
+	} else if (!strcmp(dev_name(dev), "i2c-DRV2604:01")) {
+		provider = acpi_bus_find_device_by_name("INT33FF:01");
+		pin = 47;
+	} else {
+		return NULL;
+	}
+
+	if (!provider)
+		return ERR_PTR(-ENODEV);
+
+	gpio = acpi_fwnode_handle(to_acpi_device(provider));
+
+	return drv260x_create_node(gpio, pin);
+}
+#else
+static struct fwnode_handle *drv260x_yoga_book_node(struct device *dev)
+{
+	return NULL;
+}
+#endif
+
 static int drv260x_probe(struct i2c_client *client)
 {
 	struct device *dev = &client->dev;
+	struct fwnode_handle *node __free(fwnode_handle) = NULL;
+	struct fwnode_handle *config = dev_fwnode(dev);
 	struct drv260x_data *haptics;
 	u32 voltage;
 	int error;
@@ -452,7 +506,16 @@ static int drv260x_probe(struct i2c_client *client)
 	if (!haptics)
 		return -ENOMEM;
 
-	error = device_property_read_u32(dev, "mode", &haptics->mode);
+	if (!device_property_present(dev, "mode")) {
+		node = drv260x_yoga_book_node(dev);
+		if (IS_ERR(node))
+			return dev_err_probe(dev, PTR_ERR(node),
+					     "getting haptic properties failed\n");
+		if (node)
+			config = node;
+	}
+
+	error = fwnode_property_read_u32(config, "mode", &haptics->mode);
 	if (error) {
 		dev_err(dev, "Can't fetch 'mode' property: %d\n", error);
 		return error;
@@ -464,7 +527,7 @@ static int drv260x_probe(struct i2c_client *client)
 		return -EINVAL;
 	}
 
-	error = device_property_read_u32(dev, "library-sel", &haptics->library);
+	error = fwnode_property_read_u32(config, "library-sel", &haptics->library);
 	if (error) {
 		dev_err(dev, "Can't fetch 'library-sel' property: %d\n", error);
 		return error;
@@ -516,8 +579,12 @@ static int drv260x_probe(struct i2c_client *client)
 	if (error)
 		return error;
 
-	haptics->enable_gpio = devm_gpiod_get_optional(dev, "enable",
-						       GPIOD_OUT_HIGH);
+	if (node)
+		haptics->enable_gpio = devm_fwnode_gpiod_get(dev, node, "enable",
+							     GPIOD_OUT_HIGH, "enable");
+	else
+		haptics->enable_gpio = devm_gpiod_get_optional(dev, "enable",
+							       GPIOD_OUT_HIGH);
 	if (IS_ERR(haptics->enable_gpio))
 		return PTR_ERR(haptics->enable_gpio);
 
