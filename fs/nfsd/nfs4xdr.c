@@ -4651,6 +4651,7 @@ nfsd4_encode_entry4_fattr(struct nfsd4_readdir *cd, const char *name,
 			  int namlen)
 {
 	struct svc_export *exp = cd->rd_fhp->fh_export;
+	const struct cred *saved = NULL;
 	struct dentry *dentry;
 	__be32 nfserr;
 	int ignore_crossmnt = 0;
@@ -4686,6 +4687,17 @@ nfsd4_encode_entry4_fattr(struct nfsd4_readdir *cd, const char *name,
 			goto out_put;
 		crossed = true;
 
+		/*
+		 * Squash options are per export, and fh_verify() applied only
+		 * those of the directory's export.
+		 */
+		if (exp != cd->rd_fhp->fh_export) {
+			saved = get_current_cred();
+			nfserr = nfserrno(nfsd_setuser(&cd->rd_rqstp->rq_cred,
+						       exp));
+			if (nfserr)
+				goto out_put;
+		}
 	}
 out_encode:
 	/*
@@ -4697,6 +4709,8 @@ out_encode:
 				     cd->rd_bmval, ignore_crossmnt,
 				     crossed ? NULL : &cd->rd_case_cache);
 out_put:
+	if (saved)
+		put_cred(revert_creds(saved));
 	dput(dentry);
 	exp_put(exp);
 	return nfserr;
