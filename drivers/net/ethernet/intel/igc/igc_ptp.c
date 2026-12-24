@@ -1107,10 +1107,17 @@ static int igc_ptp_getcrosststamp(struct ptp_clock_info *ptp,
 	/* This blocks until any in progress PTM transactions complete */
 	mutex_lock(&adapter->ptm_lock);
 
+	/* Let the caller retry until igc_ptp_reset() has restored the PHC */
+	if (adapter->ptp_blocked) {
+		ret = -EBUSY;
+		goto unlock;
+	}
+
 	adapter->snapshot_clock_id = cts->clock_id;
 
 	ret = get_device_system_crosststamp(igc_phc_get_syncdevicetime,
 					    adapter, &adapter->snapshot, cts);
+unlock:
 	mutex_unlock(&adapter->ptm_lock);
 
 	return ret;
@@ -1256,6 +1263,7 @@ static void igc_ptp_time_restore(struct igc_adapter *adapter)
 static void igc_ptm_stop(struct igc_adapter *adapter)
 {
 	struct igc_hw *hw = &adapter->hw;
+	unsigned long flags;
 	u32 ctrl;
 
 	mutex_lock(&adapter->ptm_lock);
@@ -1263,6 +1271,10 @@ static void igc_ptm_stop(struct igc_adapter *adapter)
 	ctrl &= ~IGC_PTM_CTRL_EN;
 
 	wr32(IGC_PTM_CTRL, ctrl);
+	/* PTM stays off until igc_ptp_reset() re-enables it */
+	spin_lock_irqsave(&adapter->tmreg_lock, flags);
+	adapter->ptp_blocked = true;
+	spin_unlock_irqrestore(&adapter->tmreg_lock, flags);
 	mutex_unlock(&adapter->ptm_lock);
 }
 
@@ -1306,6 +1318,27 @@ void igc_ptp_stop(struct igc_adapter *adapter)
 		adapter->ptp_flags &= ~IGC_PTP_ENABLED;
 	}
 	mutex_destroy(&adapter->ptm_lock);
+}
+
+/**
+ * igc_ptp_prepare_reset - Mark the PHC unusable before a device reset
+ * @adapter: Board private structure
+ *
+ * reset_hw() clears SYSTIM and stops PTM, so mark the PHC unusable until
+ * igc_ptp_reset() has restored them.
+ */
+void igc_ptp_prepare_reset(struct igc_adapter *adapter)
+{
+	unsigned long flags;
+
+	if (!(adapter->ptp_flags & IGC_PTP_ENABLED))
+		return;
+
+	mutex_lock(&adapter->ptm_lock);
+	spin_lock_irqsave(&adapter->tmreg_lock, flags);
+	adapter->ptp_blocked = true;
+	spin_unlock_irqrestore(&adapter->tmreg_lock, flags);
+	mutex_unlock(&adapter->ptm_lock);
 }
 
 /**
@@ -1386,6 +1419,7 @@ void igc_ptp_reset(struct igc_adapter *adapter)
 				 ktime_to_ns(ktime_get_real()));
 	}
 out:
+	adapter->ptp_blocked = false;
 	spin_unlock_irqrestore(&adapter->tmreg_lock, flags);
 
 	mutex_unlock(&adapter->ptm_lock);

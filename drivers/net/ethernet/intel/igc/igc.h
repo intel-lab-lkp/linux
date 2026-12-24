@@ -331,6 +331,10 @@ struct igc_adapter {
 	struct system_time_snapshot snapshot;
 	clockid_t snapshot_clock_id;
 	struct mutex ptm_lock; /* Only allow one PTM transaction at a time */
+	/* PHC unusable; written under ptm_lock and tmreg_lock,
+	 * read under either
+	 */
+	bool ptp_blocked;
 
 	char fw_version[32];
 
@@ -776,6 +780,7 @@ int igc_enable_empty_addr_recv(struct igc_adapter *adapter);
 struct igc_ring *igc_get_tx_ring(struct igc_adapter *adapter, int cpu);
 void igc_flush_tx_descriptors(struct igc_ring *ring);
 void igc_ptp_init(struct igc_adapter *adapter);
+void igc_ptp_prepare_reset(struct igc_adapter *adapter);
 void igc_ptp_reset(struct igc_adapter *adapter);
 void igc_ptp_suspend(struct igc_adapter *adapter);
 void igc_ptp_stop(struct igc_adapter *adapter);

@@ -102,6 +102,7 @@ void igc_reset(struct igc_adapter *adapter)
 	fc->send_xon = 1;
 	fc->current_mode = fc->requested_mode;
 
+	igc_ptp_prepare_reset(adapter);
 	hw->mac.ops.reset_hw(hw);
 
 	if (hw->mac.ops.init_hw(hw))
