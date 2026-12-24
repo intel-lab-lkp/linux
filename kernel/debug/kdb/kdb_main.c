@@ -18,12 +18,14 @@
 #include <linux/sched/loadavg.h>
 #include <linux/sched/stat.h>
 #include <linux/sched/debug.h>
+#include <linux/fs.h>
 #include <linux/sysrq.h>
 #include <linux/smp.h>
 #include <linux/utsname.h>
 #include <linux/vmalloc.h>
 #include <linux/moduleparam.h>
 #include <linux/mm.h>
+#include <linux/vmstat.h>
 #include <linux/init.h>
 #include <linux/kallsyms.h>
 #include <linux/kgdb.h>
@@ -2371,9 +2373,16 @@ static void kdb_sysinfo(struct sysinfo *val)
 	val->loads[1] = avenrun[1];
 	val->loads[2] = avenrun[2];
 	val->procs = nr_threads-1;
-	si_meminfo(val);
 
-	return;
+	/*
+	 * si_meminfo() reaches nr_blockdev_pages(), which takes
+	 * blockdev_superblock->s_inode_list_lock. That lock may be held by
+	 * a stopped CPU or by the context we interrupted, and the
+	 * superblock is not created until bdev_cache_init(). Read the
+	 * lockless counters that kdb_summary() needs instead.
+	 */
+	val->totalram = totalram_pages();
+	val->freeram = global_zone_page_state(NR_FREE_PAGES);
 }
 
 /*
@@ -2412,9 +2421,19 @@ static int kdb_summary(int argc, const char **argv)
 
 	/* Display in kilobytes */
 #define K(x) ((x) << (PAGE_SHIFT - 10))
-	kdb_printf("\nMemTotal:       %8lu kB\nMemFree:        %8lu kB\n"
-		   "Buffers:        %8lu kB\n",
-		   K(val.totalram), K(val.freeram), K(val.bufferram));
+	kdb_printf("\nMemTotal:       %8lu kB\nMemFree:        %8lu kB\n",
+		   K(val.totalram), K(val.freeram));
+
+	/*
+	 * nr_blockdev_pages() takes s_inode_list_lock, which a stopped CPU
+	 * or the interrupted context may hold. Before bdev_cache_init()
+	 * there are no block device pages; afterwards the count cannot be
+	 * sampled without that lock.
+	 */
+	if (IS_ENABLED(CONFIG_BLOCK) && blockdev_superblock)
+		kdb_printf("Buffers:        unavailable\n");
+	else
+		kdb_printf("Buffers:        %8lu kB\n", 0UL);
 	return 0;
 }
 
