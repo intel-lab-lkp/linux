@@ -109,9 +109,40 @@ void j1939_ecu_unmap(struct j1939_ecu *ecu)
 
 void j1939_ecu_unmap_all(struct j1939_priv *priv)
 {
+	struct j1939_ecu *ecu, *tmp;
 	int i;
 
+	/*
+	 * Pin each ECU and reset its address under the lock.  The extra
+	 * kref prevents j1939_ecu_timer_cancel() -> j1939_ecu_put() from
+	 * freeing or unlinking the ECU while we iterate locklessly below.
+	 */
 	write_lock_bh(&priv->lock);
+	list_for_each_entry(ecu, &priv->ecus, list) {
+		ecu->addr = J1939_IDLE_ADDR;
+		j1939_ecu_get(ecu);
+	}
+	write_unlock_bh(&priv->lock);
+
+	/*
+	 * Cancel address-claim timers without holding priv->lock.
+	 * hrtimer_cancel() may wait for a running callback, and on
+	 * PREEMPT_RT that blocks on softirq_expiry_lock.  If another
+	 * soft hrtimer callback (e.g. j1939_tp_txtimer) tries to
+	 * acquire priv->lock from under the same softirq_expiry_lock,
+	 * holding priv->lock here would cause an ABBA deadlock.
+	 *
+	 * The list is stable during this traversal: rx_kref is zero,
+	 * so no new ECUs can be mapped, and the extra kref above
+	 * prevents any ECU from being freed and unlinked.
+	 */
+	list_for_each_entry(ecu, &priv->ecus, list)
+		j1939_ecu_timer_cancel(ecu);
+
+	write_lock_bh(&priv->lock);
+	list_for_each_entry_safe(ecu, tmp, &priv->ecus, list)
+		j1939_ecu_put(ecu);
+
 	for (i = 0; i < ARRAY_SIZE(priv->ents); i++)
 		if (priv->ents[i].ecu)
 			j1939_ecu_unmap_locked(priv->ents[i].ecu);
