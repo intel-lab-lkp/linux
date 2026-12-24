@@ -35,10 +35,18 @@
 #define HX83112A_SETTP1		0xe7
 #define HX83112A_UNKNOWN1	0xe9
 
+#define HX83112A_VREG_MAX	3
+
+struct hx83112a_supply_desc {
+	const char *name;
+	unsigned int post_enable_us;
+	unsigned int post_disable_us;
+};
+
 struct hx83112a_panel {
 	struct drm_panel panel;
 	struct mipi_dsi_device *dsi;
-	struct regulator_bulk_data supplies[3];
+	struct regulator_bulk_data supplies[HX83112A_VREG_MAX];
 	struct gpio_desc *reset_gpio;
 	enum drm_panel_orientation orientation;
 	struct hx83112a_desc *desc;
@@ -48,6 +56,8 @@ struct hx83112a_desc {
 	unsigned long mode_flags;
 
 	const struct drm_display_mode *mode;
+	const struct hx83112a_supply_desc *supplies_desc;
+	unsigned int num_supplies;
 	int (*init_sequence)(struct mipi_dsi_device *dsi);
 };
 
@@ -218,18 +228,30 @@ static int hx83112a_disable(struct drm_panel *panel)
 static int hx83112a_prepare(struct drm_panel *panel)
 {
 	struct hx83112a_panel *ctx = to_hx83112a_panel(panel);
-	int ret;
+	int ret, i;
 
-	ret = regulator_bulk_enable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
-	if (ret < 0)
-		return ret;
+	for (i = 0; i < ctx->desc->num_supplies; i++) {
+		ret = regulator_enable(ctx->supplies[i].consumer);
+		if (ret < 0)
+			goto fail;
+
+		fsleep(ctx->desc->supplies_desc[i].post_enable_us);
+	}
 
 	hx83112a_reset(ctx);
 
 	ret = ctx->desc->init_sequence(ctx->dsi);
 	if (ret < 0) {
 		gpiod_set_value_cansleep(ctx->reset_gpio, 1);
-		regulator_bulk_disable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
+		goto fail;
+	}
+
+	return ret;
+
+fail:
+	while (--i >= 0) {
+		regulator_disable(ctx->supplies[i].consumer);
+		fsleep(ctx->desc->supplies_desc[i].post_disable_us);
 	}
 
 	return ret;
@@ -238,9 +260,14 @@ static int hx83112a_prepare(struct drm_panel *panel)
 static int hx83112a_unprepare(struct drm_panel *panel)
 {
 	struct hx83112a_panel *ctx = to_hx83112a_panel(panel);
+	int i;
 
 	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
-	regulator_bulk_disable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
+
+	for (i = ctx->desc->num_supplies - 1; i >= 0; i--) {
+		regulator_disable(ctx->supplies[i].consumer);
+		fsleep(ctx->desc->supplies_desc[i].post_disable_us);
+	}
 
 	return 0;
 }
@@ -260,11 +287,19 @@ static const struct drm_display_mode hx83112a_mode = {
 	.type = DRM_MODE_TYPE_DRIVER,
 };
 
+static const struct hx83112a_supply_desc hx83112a_supply_descs[] = {
+	{ .name = "vdd1",	.post_enable_us = 0,	.post_disable_us = 0	},
+	{ .name = "vsn",	.post_enable_us = 0,	.post_disable_us = 0	},
+	{ .name = "vsp",	.post_enable_us = 0,	.post_disable_us = 0	},
+};
+
 static struct hx83112a_desc hx83112a_panel_desc = {
 	.mode = &hx83112a_mode,
 	.mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_VIDEO_BURST |
 		      MIPI_DSI_MODE_VIDEO_HSE |
 		      MIPI_DSI_CLOCK_NON_CONTINUOUS,
+	.supplies_desc = hx83112a_supply_descs,
+	.num_supplies = ARRAY_SIZE(hx83112a_supply_descs),
 	.init_sequence = hx83112a_on,
 };
 
@@ -295,7 +330,7 @@ static int hx83112a_probe(struct mipi_dsi_device *dsi)
 {
 	struct device *dev = &dsi->dev;
 	struct hx83112a_panel *ctx;
-	int ret;
+	int ret, i;
 
 	ctx = devm_drm_panel_alloc(dev, struct hx83112a_panel, panel,
 				   &hx83112a_panel_funcs,
@@ -303,10 +338,13 @@ static int hx83112a_probe(struct mipi_dsi_device *dsi)
 	if (IS_ERR(ctx))
 		return PTR_ERR(ctx);
 
-	ctx->supplies[0].supply = "vdd1";
-	ctx->supplies[1].supply = "vsn";
-	ctx->supplies[2].supply = "vsp";
-	ret = devm_regulator_bulk_get(dev, ARRAY_SIZE(ctx->supplies),
+	ctx->desc = (struct hx83112a_desc *)of_device_get_match_data(dev);
+	if (!ctx->desc)
+		return -ENODEV;
+
+	for (i = 0; i < ctx->desc->num_supplies; i++)
+		ctx->supplies[i].supply = ctx->desc->supplies_desc[i].name;
+	ret = devm_regulator_bulk_get(dev, ctx->desc->num_supplies,
 				      ctx->supplies);
 	if (ret < 0)
 		return dev_err_probe(dev, ret, "Failed to get regulators\n");
@@ -315,10 +353,6 @@ static int hx83112a_probe(struct mipi_dsi_device *dsi)
 	if (IS_ERR(ctx->reset_gpio))
 		return dev_err_probe(dev, PTR_ERR(ctx->reset_gpio),
 				     "Failed to get reset-gpios\n");
-
-	ctx->desc = (struct hx83112a_desc *)of_device_get_match_data(dev);
-	if (!ctx->desc)
-		return -ENODEV;
 
 	ctx->dsi = dsi;
 	mipi_dsi_set_drvdata(dsi, ctx);
