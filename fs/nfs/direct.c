@@ -71,6 +71,8 @@ static const struct nfs_pgio_completion_ops nfs_direct_write_completion_ops;
 static const struct nfs_commit_completion_ops nfs_direct_commit_completion_ops;
 static void nfs_direct_write_complete(struct nfs_direct_req *dreq);
 static void nfs_direct_write_schedule_work(struct work_struct *work);
+static void nfs_direct_write_reschedule_reqs(struct nfs_direct_req *dreq,
+					     struct list_head *head);
 
 static inline void get_dreq(struct nfs_direct_req *dreq)
 {
@@ -332,8 +334,31 @@ out_put:
 	hdr->release(hdr);
 }
 
-static void nfs_read_sync_pgio_error(struct list_head *head, int error)
+/*
+ * The requests on @head were counted as started when they were added to
+ * the descriptor, but will now never be sent.  End the dreq at the
+ * lowest offset among them and report @error.
+ */
+static void nfs_direct_pgio_error(struct nfs_direct_req *dreq,
+				  struct list_head *head, int error)
 {
+	struct nfs_page *req;
+
+	if (list_empty(head))
+		return;
+
+	spin_lock(&dreq->lock);
+	list_for_each_entry(req, head, wb_list)
+		nfs_direct_truncate_request(dreq, req);
+	if (!dreq->error)
+		dreq->error = error;
+	spin_unlock(&dreq->lock);
+}
+
+static void nfs_read_sync_pgio_error(struct nfs_pageio_descriptor *desc,
+				     struct list_head *head, int error)
+{
+	nfs_direct_pgio_error(desc->pg_dreq, head, error);
 	nfs_release_request_list(head);
 }
 
@@ -822,10 +847,22 @@ out_put:
 	hdr->release(hdr);
 }
 
-static void nfs_write_sync_pgio_error(struct list_head *head, int error)
+static void nfs_write_sync_pgio_error(struct nfs_pageio_descriptor *desc,
+				      struct list_head *head, int error)
 {
+	struct nfs_direct_req *dreq = desc->pg_dreq;
 	struct nfs_page *req;
 
+	/*
+	 * -EAGAIN asks for the requests to be sent again.  Reschedule them
+	 * instead of dropping WRITEs that were already counted as started.
+	 */
+	if (error == -EAGAIN) {
+		nfs_direct_write_reschedule_reqs(dreq, head);
+		return;
+	}
+
+	nfs_direct_pgio_error(dreq, head, error);
 	while (!list_empty(head)) {
 		req = nfs_list_entry(head->next);
 		nfs_list_remove_request(req);
