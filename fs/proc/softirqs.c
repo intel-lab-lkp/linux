@@ -18,6 +18,9 @@ static int show_softirqs(struct seq_file *p, void *v)
 	seq_putc(p, '\n');
 
 	for (i = 0; i < NR_SOFTIRQS; i++) {
+		if (seq_has_overflowed(p))
+			break;
+
 		seq_printf(p, "%12s:", softirq_to_name[i]);
 		for_each_possible_cpu(j)
 			seq_put_decimal_ull_width(p, " ", kstat_softirqs_cpu(i, j), 10);
