@@ -277,8 +277,7 @@ static int ps883x_set(struct ps883x_retimer *retimer, struct typec_retimer_state
 				cfg0 |= CONN_STATUS_0_USB_3_1_CONNECTED;
 				fallthrough;
 			case TYPEC_DP_STATE_C:
-				cfg1 |= CONN_STATUS_1_DP_SINK_REQUESTED |
-					CONN_STATUS_1_DP_PIN_ASSIGNMENT_C_D;
+				cfg1 |= CONN_STATUS_1_DP_PIN_ASSIGNMENT_C_D;
 				break;
 			default: /* MODE_E */
 				break;
