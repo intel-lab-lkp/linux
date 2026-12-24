@@ -431,6 +431,14 @@ static long swap_inode_boot_loader(struct super_block *sb,
 	inode_dio_wait(inode);
 	inode_dio_wait(inode_bl);
 
+	if (ext4_test_inode_state(inode, EXT4_STATE_DISKSIZE_GROW_PENDING) ||
+	    ext4_test_inode_state(inode, EXT4_STATE_DISKSIZE_GROW_FAILED) ||
+	    ext4_test_inode_state(inode_bl, EXT4_STATE_DISKSIZE_GROW_PENDING) ||
+	    ext4_test_inode_state(inode_bl, EXT4_STATE_DISKSIZE_GROW_FAILED)) {
+		err = -EIO;
+		goto err_out;
+	}
+
 	truncate_inode_pages(&inode->i_data, 0);
 	truncate_inode_pages(&inode_bl->i_data, 0);
 

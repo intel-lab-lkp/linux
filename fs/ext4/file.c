@@ -313,6 +313,13 @@ static ssize_t ext4_write_checks(struct kiocb *iocb, struct iov_iter *from)
 	if (ret)
 		return ret;
 
+	if (unlikely(ext4_test_inode_state(inode,
+					   EXT4_STATE_DISKSIZE_GROW_FAILED))) {
+		ret = ext4_iomap_sync_zeroed_eof(inode, 0, LLONG_MAX);
+		if (ret)
+			return ret;
+	}
+
 	/*
 	 * If the position is beyond the EOF, it is necessary to zero out the
 	 * partial block that beyond the existing EOF, as it may contains
@@ -526,6 +533,7 @@ static ssize_t ext4_dio_write_checks(struct kiocb *iocb, struct iov_iter *from,
 	size_t count;
 	ssize_t ret;
 	bool needs_zeroing = false;
+	bool failed;
 
 restart:
 	ret = ext4_generic_write_checks(iocb, from);
@@ -535,6 +543,7 @@ restart:
 	offset = iocb->ki_pos;
 	count = ret;
 
+	failed = ext4_test_inode_state(inode, EXT4_STATE_DISKSIZE_GROW_FAILED);
 	*extend = ext4_extending_io(inode, offset, count);
 
 	/*
@@ -550,7 +559,7 @@ restart:
 
 	/* Determine whether we need to upgrade to an exclusive lock. */
 	if (*ilock_shared &&
-	    (!IS_NOSEC(inode) || *extend || needs_zeroing)) {
+	    (!IS_NOSEC(inode) || *extend || needs_zeroing || failed)) {
 		if (iocb->ki_flags & IOCB_NOWAIT) {
 			ret = -EAGAIN;
 			goto out;
@@ -583,6 +592,12 @@ restart:
 		if (needs_zeroing)
 			inode_dio_wait(inode);
 		*dio_flags = IOMAP_DIO_FORCE_WAIT;
+	}
+
+	if (unlikely(failed)) {
+		ret = ext4_iomap_sync_zeroed_eof(inode, 0, LLONG_MAX);
+		if (ret)
+			goto out;
 	}
 
 	ret = kiocb_modified(iocb);

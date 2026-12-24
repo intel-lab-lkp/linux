@@ -605,6 +605,10 @@ static int ext4_iomap_wb_update_disksize(handle_t *handle, struct inode *inode,
 	 * i_data_sem.
 	 */
 	down_write(&ei->i_data_sem);
+	if (ext4_test_inode_state(inode, EXT4_STATE_DISKSIZE_GROW_FAILED)) {
+		up_write(&ei->i_data_sem);
+		return 0;
+	}
 	i_size = i_size_read(inode);
 
 	/*
@@ -747,12 +751,18 @@ void ext4_iomap_end_bio(struct bio *bio)
 	unsigned long flags;
 
 	/*
-	 * This is a disksize-pending I/O: clear the disksize-pending
-	 * state set in ext4_block_zero_eof() and wake up all waiters
-	 * that will update the inode i_disksize.
+	 * This is a disksize-pending I/O.  On success, clear the
+	 * disksize-pending state and wake up all waiters; on failure,
+	 * remember the failure and keep i_disksize growth blocked until
+	 * the zeroed EOF block is written again.
 	 */
-	if (io_mode == EXT4_IOMAP_IOEND_DISKSIZE_GROW_IO)
-		ext4_iomap_clear_disksize_pending(ioend->io_inode);
+	if (io_mode == EXT4_IOMAP_IOEND_DISKSIZE_GROW_IO) {
+		if (ioend->io_bio.bi_status)
+			ext4_iomap_fail_disksize_pending(ioend->io_inode);
+		else if (!ext4_test_inode_state(ioend->io_inode,
+						EXT4_STATE_DISKSIZE_GROW_FAILED))
+			ext4_iomap_clear_disksize_pending(ioend->io_inode);
+	}
 
 	spin_lock_irqsave(&ei->i_completed_io_lock, flags);
 	if (list_empty(&ei->i_rsv_conversion_list))

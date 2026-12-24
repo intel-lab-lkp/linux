@@ -4644,6 +4644,12 @@ static int ext4_alloc_file_blocks(struct file *file, loff_t offset, loff_t len,
 	bool orphan = false;
 
 	BUG_ON(!ext4_test_inode_flag(inode, EXT4_INODE_EXTENTS));
+	if (unlikely(ext4_test_inode_state(inode,
+					   EXT4_STATE_DISKSIZE_GROW_FAILED))) {
+		ret = ext4_iomap_sync_zeroed_eof(inode, 0, LLONG_MAX);
+		if (ret)
+			return ret;
+	}
 	map.m_lblk = offset >> blkbits;
 	map.m_len = len_lblk = EXT4_MAX_BLOCKS(len, offset, blkbits);
 	/*
