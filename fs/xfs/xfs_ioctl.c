@@ -815,6 +815,25 @@ xfs_fileattr_set(
 	if (isreg)
 		xfs_ilock(ip, XFS_MMAPLOCK_EXCL);
 
+	/*
+	 * Zoned writes drop their delalloc extents when submitted and only
+	 * record the real extent on completion, so xfs_inode_has_filedata()
+	 * can be false while zoned I/O is still in flight.  When clearing
+	 * the realtime flag, wait for in-flight direct I/O and already
+	 * submitted writeback to complete without starting new writeback
+	 * while holding the inode lock and MMAPLOCK.  Starting new zoned
+	 * writeback here could deadlock with zoned GC, which needs the same
+	 * locks to free zones.
+	 */
+	if (isreg && fa->fsx_valid && xfs_is_zoned_inode(ip) &&
+	    !(fa->fsx_xflags & FS_XFLAG_REALTIME) &&
+	    !xfs_inode_has_filedata(ip)) {
+		inode_dio_wait(VFS_I(ip));
+		error = filemap_fdatawait(VFS_I(ip)->i_mapping);
+		if (error)
+			goto error_unlock;
+	}
+
 	tp = xfs_ioctl_setattr_get_trans(ip, pdqp);
 	if (IS_ERR(tp)) {
 		error = PTR_ERR(tp);
