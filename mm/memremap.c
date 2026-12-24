@@ -57,9 +57,9 @@ static unsigned long pfn_first(struct dev_pagemap *pgmap, int range_id)
 
 bool pgmap_pfn_valid(struct dev_pagemap *pgmap, unsigned long pfn)
 {
-	int i;
+	int i, nr_range = READ_ONCE(pgmap->nr_range);
 
-	for (i = 0; i < pgmap->nr_range; i++) {
+	for (i = 0; i < nr_range; i++) {
 		struct range *range = &pgmap->ranges[i];
 
 		if (pfn >= PHYS_PFN(range->start) &&
@@ -332,18 +332,18 @@ void *memremap_pages(struct dev_pagemap *pgmap, int nid)
 	 * successfully processed range. This communicates how many
 	 * regions to unwind in the abort case.
 	 */
-	pgmap->nr_range = 0;
+	WRITE_ONCE(pgmap->nr_range, 0);
 	error = 0;
 	for (i = 0; i < nr_range; i++) {
 		error = pagemap_range(pgmap, &params, i, nid);
 		if (error)
 			break;
-		pgmap->nr_range++;
+		WRITE_ONCE(pgmap->nr_range, pgmap->nr_range + 1);
 	}
 
 	if (i < nr_range) {
 		memunmap_pages(pgmap);
-		pgmap->nr_range = nr_range;
+		WRITE_ONCE(pgmap->nr_range, nr_range);
 		return ERR_PTR(error);
 	}
 
@@ -412,6 +412,32 @@ struct dev_pagemap *get_dev_pagemap(unsigned long pfn)
 	return pgmap;
 }
 EXPORT_SYMBOL_GPL(get_dev_pagemap);
+
+/**
+ * get_dev_pagemap_dying() - take a reference on the dev_pagemap for @pfn,
+ *                           even if teardown has started
+ * @pfn: page frame number to lookup page_map
+ *
+ * Unlike get_dev_pagemap(), this uses percpu_ref_tryget() so it succeeds
+ * while memunmap_pages() is still waiting for existing references (such as
+ * memory_failure_dev_pagemap() or another evicting inode) to drain, and
+ * returns NULL only once pgmap->ref has actually reached zero and all
+ * holders are gone.
+ */
+struct dev_pagemap *get_dev_pagemap_dying(unsigned long pfn)
+{
+	struct dev_pagemap *pgmap;
+	resource_size_t phys = PFN_PHYS(pfn);
+
+	rcu_read_lock();
+	pgmap = xa_load(&pgmap_array, PHYS_PFN(phys));
+	if (pgmap && !percpu_ref_tryget(&pgmap->ref))
+		pgmap = NULL;
+	rcu_read_unlock();
+
+	return pgmap;
+}
+EXPORT_SYMBOL_GPL(get_dev_pagemap_dying);
 
 void free_zone_device_folio(struct folio *folio)
 {

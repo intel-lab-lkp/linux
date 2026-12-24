@@ -2,6 +2,8 @@
 #ifndef _LINUX_MEMREMAP_H_
 #define _LINUX_MEMREMAP_H_
 
+#include <linux/bits.h>
+#include <linux/compiler.h>
 #include <linux/mmzone.h>
 #include <linux/range.h>
 #include <linux/ioport.h>
@@ -109,6 +111,7 @@ struct dev_pagemap_ops {
 };
 
 #define PGMAP_ALTMAP_VALID	(1 << 0)
+#define PGMAP_FSDEV_DAX		BIT(1)
 
 /**
  * struct dev_pagemap - metadata for ZONE_DEVICE mappings
@@ -153,7 +156,7 @@ static inline bool pgmap_has_memory_failure(struct dev_pagemap *pgmap)
 
 static inline struct vmem_altmap *pgmap_altmap(struct dev_pagemap *pgmap)
 {
-	if (pgmap->flags & PGMAP_ALTMAP_VALID)
+	if (READ_ONCE(pgmap->flags) & PGMAP_ALTMAP_VALID)
 		return &pgmap->altmap;
 	return NULL;
 }
@@ -231,6 +234,7 @@ void memunmap_pages(struct dev_pagemap *pgmap);
 void *devm_memremap_pages(struct device *dev, struct dev_pagemap *pgmap);
 void devm_memunmap_pages(struct device *dev, struct dev_pagemap *pgmap);
 struct dev_pagemap *get_dev_pagemap(unsigned long pfn);
+struct dev_pagemap *get_dev_pagemap_dying(unsigned long pfn);
 bool pgmap_pfn_valid(struct dev_pagemap *pgmap, unsigned long pfn);
 
 unsigned long memremap_compat_align(void);
@@ -280,6 +284,11 @@ static inline void devm_memunmap_pages(struct device *dev,
 }
 
 static inline struct dev_pagemap *get_dev_pagemap(unsigned long pfn)
+{
+	return NULL;
+}
+
+static inline struct dev_pagemap *get_dev_pagemap_dying(unsigned long pfn)
 {
 	return NULL;
 }
