@@ -776,27 +776,51 @@ static __u16 cifs_copy_ace(struct smb_ace *dst, struct smb_ace *src, struct smb_
 	return size;
 }
 
+/*
+ * What a mode allows the group or everyone. SET_FILE_*_RIGHTS are for the
+ * owner: each of them also has the rights to delete the file and to change its
+ * DACL and owner, and to read and write its attributes. Some servers take
+ * the right to read EAs for r, so do not give it without r.
+ */
+static __u32 class_access_flags(umode_t mode, umode_t bits_to_use,
+				bool allow_delete_child)
+{
+	__u32 access_req;
+
+	mode &= bits_to_use;
+	mode_to_access_flags(mode, bits_to_use, &access_req);
+	access_req &= ~(DELETE | WRITE_DAC | WRITE_OWNER);
+	if (!(mode & 0444))
+		access_req &= ~FILE_READ_EA;
+	if (!(mode & 0222))
+		access_req &= ~(FILE_WRITE_EA | FILE_WRITE_ATTRIBUTES);
+	/* parse_dacl() takes a DACL without this one for a sticky bit */
+	if (allow_delete_child)
+		access_req |= FILE_DELETE_CHILD;
+
+	return access_req ? access_req : READ_CONTROL | SYNCHRONIZE;
+}
+
+/*
+ * What to deny a class so that it does not get the bits in deny_mode from a
+ * later ACE. This must not take away what the class itself is allowed.
+ */
+static __u32 denied_access_flags(umode_t deny_mode, umode_t bits_to_use,
+				 __u32 allowed)
+{
+	return class_access_flags(deny_mode, bits_to_use, false) &
+	       ~(allowed | FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE);
+}
+
 static __u16 fill_ace_for_sid(struct smb_ace *pntace,
-			const struct smb_sid *psid, __u64 nmode,
-			umode_t bits, __u8 access_type,
-			bool allow_delete_child)
+			const struct smb_sid *psid, __u32 access_req,
+			__u8 access_type)
 {
 	int i;
 	__u16 size = 0;
-	__u32 access_req = 0;
 
 	pntace->type = access_type;
 	pntace->flags = 0x0;
-	mode_to_access_flags(nmode, bits, &access_req);
-
-	if (access_type == ACCESS_ALLOWED && allow_delete_child)
-		access_req |= FILE_DELETE_CHILD;
-
-	if (access_type == ACCESS_ALLOWED && !access_req)
-		access_req = SET_MINIMUM_RIGHTS;
-	else if (access_type == ACCESS_DENIED)
-		access_req &= ~SET_MINIMUM_RIGHTS;
-
 	pntace->access_req = cpu_to_le32(access_req);
 
 	pntace->sid.revision = psid->revision;
@@ -1109,6 +1133,8 @@ static void populate_new_aces(char *nacl_base,
 	__u64 other_mode;
 	__u64 deny_user_mode = 0;
 	__u64 deny_group_mode = 0;
+	__u32 user_access, group_access, other_access;
+	__u32 deny_user_access, deny_group_access;
 	bool sticky_set = false;
 	struct smb_ace *pnntace = NULL;
 
@@ -1162,42 +1188,51 @@ static void populate_new_aces(char *nacl_base,
 	if (nmode & 01000)
 		sticky_set = true;
 
+	mode_to_access_flags(user_mode, 0700, &user_access);
+	user_access |= FILE_DELETE_CHILD;
+	group_access = class_access_flags(group_mode, 0070, !sticky_set);
+	other_access = class_access_flags(other_mode, 0007, !sticky_set);
+	deny_user_access = denied_access_flags(deny_user_mode, 0700,
+					       user_access);
+	deny_group_access = denied_access_flags(deny_group_mode, 0070,
+						group_access);
+
 	if (deny_user_mode) {
 		pnntace = (struct smb_ace *) (nacl_base + nsize);
-		nsize += fill_ace_for_sid(pnntace, pownersid, deny_user_mode,
-				0700, ACCESS_DENIED, false);
+		nsize += fill_ace_for_sid(pnntace, pownersid, deny_user_access,
+				ACCESS_DENIED);
 		num_aces++;
 	}
 
 	/* Group DENY ACE does not conflict with owner ALLOW ACE. Keep in preferred order*/
-	if (deny_group_mode && !(deny_group_mode & (user_mode >> 3))) {
+	if (deny_group_mode && !(deny_group_access & user_access)) {
 		pnntace = (struct smb_ace *) (nacl_base + nsize);
-		nsize += fill_ace_for_sid(pnntace, pgrpsid, deny_group_mode,
-				0070, ACCESS_DENIED, false);
+		nsize += fill_ace_for_sid(pnntace, pgrpsid, deny_group_access,
+				ACCESS_DENIED);
 		num_aces++;
 	}
 
 	pnntace = (struct smb_ace *) (nacl_base + nsize);
-	nsize += fill_ace_for_sid(pnntace, pownersid, user_mode,
-			0700, ACCESS_ALLOWED, true);
+	nsize += fill_ace_for_sid(pnntace, pownersid, user_access,
+			ACCESS_ALLOWED);
 	num_aces++;
 
 	/* Group DENY ACE conflicts with owner ALLOW ACE. So keep it after. */
-	if (deny_group_mode && (deny_group_mode & (user_mode >> 3))) {
+	if (deny_group_mode && (deny_group_access & user_access)) {
 		pnntace = (struct smb_ace *) (nacl_base + nsize);
-		nsize += fill_ace_for_sid(pnntace, pgrpsid, deny_group_mode,
-				0070, ACCESS_DENIED, false);
+		nsize += fill_ace_for_sid(pnntace, pgrpsid, deny_group_access,
+				ACCESS_DENIED);
 		num_aces++;
 	}
 
 	pnntace = (struct smb_ace *) (nacl_base + nsize);
-	nsize += fill_ace_for_sid(pnntace, pgrpsid, group_mode,
-			0070, ACCESS_ALLOWED, !sticky_set);
+	nsize += fill_ace_for_sid(pnntace, pgrpsid, group_access,
+			ACCESS_ALLOWED);
 	num_aces++;
 
 	pnntace = (struct smb_ace *) (nacl_base + nsize);
-	nsize += fill_ace_for_sid(pnntace, &sid_everyone, other_mode,
-			0007, ACCESS_ALLOWED, !sticky_set);
+	nsize += fill_ace_for_sid(pnntace, &sid_everyone, other_access,
+			ACCESS_ALLOWED);
 	num_aces++;
 
 set_size:
