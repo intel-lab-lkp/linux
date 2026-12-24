@@ -345,12 +345,16 @@ void __weak pcibios_bus_add_device(struct pci_dev *pdev) { }
 void pci_bus_add_device(struct pci_dev *dev)
 {
 	struct device_node *dn = dev->dev.of_node;
+	bool was_virtfn = dev->is_virtfn;
 
 	/*
 	 * Can not put in pci_device_add yet because resources
 	 * are not assigned yet for some devices.
 	 */
 	pcibios_bus_add_device(dev);
+	/* Refresh cached Tag widths if arch code linked a VF (e.g. s390) */
+	if (!was_virtfn && dev->is_virtfn)
+		pci_cache_tag_bits(dev);
 	of_pci_verify_node(dev);
 	pci_fixup_device(pci_fixup_final, dev);
 	if (pci_is_bridge(dev))

@@ -391,6 +391,8 @@ struct pci_dev {
 	u8		rom_base_reg;	/* Config register controlling ROM */
 	u8		pin;		/* Interrupt pin this device uses */
 	u16		pcie_flags_reg;	/* Cached PCIe Capabilities Register */
+	u8		cmpl_tag_bits;	/* Cached Completer Tag width (8, 10) */
+	s8		req_tag_bits;	/* Cached Requester Tag width (5, 8, 10; <0=err) */
 	unsigned long	*dma_alias_mask;/* Mask of enabled devfn aliases */
 
 	struct pci_driver *driver;	/* Driver bound to this device */
