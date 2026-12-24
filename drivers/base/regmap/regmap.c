@@ -1873,7 +1873,7 @@ static int _regmap_raw_write_impl(struct regmap *map, unsigned int reg,
 	/* If that didn't work fall back on linearising by hand. */
 	if (ret == -ENOTSUPP) {
 		len = map->format.reg_bytes + map->format.pad_bytes + val_len;
-		buf = kzalloc(len, GFP_KERNEL);
+		buf = kzalloc(len, map->alloc_flags);
 		if (!buf)
 			return -ENOMEM;
 
@@ -2478,7 +2478,7 @@ static int _regmap_raw_multi_reg_write(struct regmap *map,
 	if (!len)
 		return -EINVAL;
 
-	buf = kzalloc(len, GFP_KERNEL);
+	buf = kzalloc(len, map->alloc_flags);
 	if (!buf)
 		return -ENOMEM;
 
@@ -2669,7 +2669,8 @@ static int _regmap_multi_reg_write(struct regmap *map,
 		if (range || regs[i].delay_us) {
 			struct reg_sequence *base;
 
-			base = kmemdup_array(regs, num_regs, sizeof(*regs), GFP_KERNEL);
+			base = kmemdup_array(regs, num_regs, sizeof(*regs),
+					     map->alloc_flags);
 			if (!base)
 				return -ENOMEM;
 			ret = _regmap_range_multi_paged_reg_write(map, base,
