@@ -379,11 +379,10 @@ xfs_xmi_item_recover_intent(
 	int				error;
 
 	/*
-	 * Grab both inodes and set IRECOVERY to prevent trimming of post-eof
-	 * mappings and freeing of unlinked inodes until we're totally done
-	 * processing files.  The ondisk format of this new log item contains
-	 * file handle information, which is why recovery for other items do
-	 * not check the inode generation number.
+	 * Grab both inodes and set IRECOVERY to prevent freeing of unlinked
+	 * inodes until we're totally done processing files. The ondisk format
+	 * of this new log item contains file handle information, which is why
+	 * recovery for other items do not check the inode generation number.
 	 */
 	error = xlog_recover_iget_handle(mp, xlf->xmi_inode1, xlf->xmi_igen1,
 			&ip1);
@@ -418,10 +417,17 @@ xfs_xmi_item_recover_intent(
 	*ipp2 = ip2;
 	xmi = xfs_exchmaps_init_intent(req);
 
-	/* Restore intended file sizes from recovered logged item */
+	/*
+	 * Restore intended file sizes from recovered logged item. The exchange
+	 * only updates the ondisk sizes. Set the incore sizes here, or
+	 * inactivation after recovery will free the mappings beyond the old
+	 * EOF.
+	 */
 	if (req->flags & XFS_EXCHMAPS_SET_SIZES) {
 		xmi->xmi_isize1 = xlf->xmi_isize1;
 		xmi->xmi_isize2 = xlf->xmi_isize2;
+		i_size_write(VFS_I(ip1), xmi->xmi_isize1);
+		i_size_write(VFS_I(ip2), xmi->xmi_isize2);
 	}
 
 	xfs_defer_add_item(dfp, &xmi->xmi_list);
