@@ -347,13 +347,30 @@ static void smc_cdc_msg_recv_action(struct smc_sock *smc,
 	smc_curs_copy(&prod_old, &conn->local_rx_ctrl.prod, conn);
 	smc_curs_copy(&cons_old, &conn->local_rx_ctrl.cons, conn);
 
-	/* Decode into a temporary message and validate the consumer cursor
-	 * before committing anything to the connection.
+	/* Decode into a temporary message and validate both cursors before
+	 * committing anything to the connection.
 	 */
 	rx_ctrl = conn->local_rx_ctrl;
 	smc_curs_copy(&rx_ctrl.prod, &prod_old, conn);
 	smc_curs_copy(&rx_ctrl.cons, &cons_old, conn);
 	smc_cdc_msg_to_host(&rx_ctrl, cdc, conn);
+
+	/* The producer cursor indexes our RMB.  On SMC-R a peer may
+	 * rewind its producer cursor to the confirmed cursor when it
+	 * switches links. Such a rewind is not new data: keep the current
+	 * cursor and wait for the retransmission to catch up.
+	 */
+	if (!smc_curs_valid_advance(conn->rmb_desc->len, &prod_old,
+				    &rx_ctrl.prod)) {
+		if (conn->lgr->is_smcd ||
+		    !smc_curs_valid_advance(conn->rmb_desc->len,
+					    &rx_ctrl.prod, &prod_old))
+			goto out_abort;
+		smc_curs_copy(&rx_ctrl.prod, &prod_old, conn);
+	}
+	if (!smc_curs_valid_advance(conn->rmb_desc->len,
+				    &conn->local_tx_ctrl.cons, &rx_ctrl.prod))
+		goto out_abort;
 
 	/* The consumer cursor indexes the peer's RMB. peer_rmbe_size is
 	 * zero until the handshake has saved the peer information.
@@ -519,8 +536,8 @@ static void smc_cdc_msg_recv_action(struct smc_sock *smc,
 			smc_cdc_handle_urg_data_arrival(smc, &diff_prod);
 		/* bytes_to_rcv is decreased in smc_recvmsg */
 		smp_mb__before_atomic();
-		atomic_add(diff_prod, &conn->bytes_to_rcv);
-		/* guarantee 0 <= bytes_to_rcv <= rmb_desc->len */
+		smc_atomic_add_bounded(&conn->bytes_to_rcv, diff_prod,
+				       conn->rmb_desc->len);
 		smp_mb__after_atomic();
 		smc->sk.sk_data_ready(&smc->sk);
 	} else {
