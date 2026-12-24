@@ -1586,6 +1586,9 @@ static void rtw8822b_led_set(struct led_classdev *led,
 	u32 ledcfg;
 
 	ledcfg = rtw_read32(rtwdev, REG_LED_CFG);
+	if (ledcfg == RTW_READ_FAILED)
+		return;
+
 	u32p_replace_bits(&ledcfg, BIT_LED_MODE_SW_CTRL, BIT_LED2_CM);
 	ledcfg &= ~BIT_GPIO13_14_WL_CTRL_EN;
 

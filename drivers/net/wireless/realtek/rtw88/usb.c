@@ -91,11 +91,16 @@ static u32 rtw_usb_read(struct rtw_dev *rtwdev, u32 addr, u16 len)
 	ret = usb_control_msg(udev, usb_rcvctrlpipe(udev, 0),
 			      RTW_USB_CMD_REQ, RTW_USB_CMD_READ, addr,
 			      RTW_USB_VENQT_CMD_IDX, data, len, 1000);
-	if (ret < 0 && ret != -ENODEV &&
-	    !test_bit(RTW_FLAG_SWITCHING_USB_MODE, rtwdev->flags) &&
-	    count++ < 4)
-		rtw_err(rtwdev, "read register 0x%x failed with %d\n",
-			addr, ret);
+	if (ret != len) {
+		/* Don't return what the slot held before or a partial value */
+		*data = cpu_to_le32(RTW_READ_FAILED);
+
+		if (ret != -ENODEV &&
+		    !test_bit(RTW_FLAG_SWITCHING_USB_MODE, rtwdev->flags) &&
+		    count++ < 4)
+			rtw_err(rtwdev, "read register 0x%x failed with %d\n",
+				addr, ret);
+	}
 
 	if (rtwdev->chip->id == RTW_CHIP_TYPE_8822C ||
 	    rtwdev->chip->id == RTW_CHIP_TYPE_8822B ||

@@ -5,6 +5,9 @@
 #ifndef	__RTW_HCI_H__
 #define __RTW_HCI_H__
 
+/* Returned by the USB read ops, cut to the read size, if a read fails */
+#define RTW_READ_FAILED	0xdeaddead
+
 /* ops for PCI, USB and SDIO */
 struct rtw_hci_ops {
 	int (*tx_write)(struct rtw_dev *rtwdev,
