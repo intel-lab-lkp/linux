@@ -14,6 +14,7 @@
 #include <linux/module.h>
 #include <linux/slab.h>
 #include <linux/i2c.h>
+#include <linux/iio/consumer.h>
 #include <linux/delay.h>
 #include <linux/interrupt.h>
 #include <linux/math.h>
@@ -95,6 +96,7 @@ struct max17042_chip {
 	int    vmax;	/* in millivolts */
 	int    temp_min;	/* in tenths of degree Celsius */
 	int    temp_max;	/* in tenths of degree Celsius */
+	struct iio_channel *temp_chan;	/* battery thermistor on an external ADC */
 };
 
 static enum power_supply_property max17042_battery_props[] = {
@@ -134,6 +136,16 @@ static int max17042_get_temperature(struct max17042_chip *chip, int *temp)
 	int ret;
 	u32 data;
 	struct regmap *map = chip->regmap;
+
+	if (IS_ENABLED(CONFIG_IIO) && chip->temp_chan) {
+		ret = iio_read_channel_processed(chip->temp_chan, temp);
+		if (ret < 0)
+			return ret;
+
+		/* millidegree Celsius to tenths of a degree */
+		*temp /= 100;
+		return 0;
+	}
 
 	ret = regmap_read(map, MAX17042_TEMP, &data);
 	if (ret < 0)
@@ -1497,6 +1509,18 @@ static int max17042_probe(struct i2c_client *client, struct device *dev, int irq
 		use_default_config = true;
 	}
 
+	/* The IIO consumer API has no stubs */
+	if (IS_ENABLED(CONFIG_IIO)) {
+		chip->temp_chan = devm_iio_channel_get(dev, "temp");
+		if (IS_ERR(chip->temp_chan)) {
+			ret = PTR_ERR(chip->temp_chan);
+			if (ret != -ENODEV)
+				return dev_err_probe(dev, ret,
+						     "failed to get the temp io-channel\n");
+			chip->temp_chan = NULL;
+		}
+	}
+
 	dev_set_drvdata(dev, chip);
 	psy_cfg.drv_data = chip;
 	psy_cfg.fwnode = dev_fwnode(dev);
@@ -1770,3 +1794,4 @@ module_exit(max17042_exit);
 MODULE_AUTHOR("MyungJoo Ham <myungjoo.ham@samsung.com>");
 MODULE_DESCRIPTION("MAX17042 Fuel Gauge");
 MODULE_LICENSE("GPL");
+MODULE_IMPORT_NS("IIO_CONSUMER");
