@@ -1433,7 +1433,7 @@ int iommu_dma_map_sg(struct device *dev, struct scatterlist *sg, int nents,
 	size_t iova_len = 0;
 	unsigned long mask = dma_get_seg_boundary(dev);
 	ssize_t ret;
-	int i;
+	int i, prepared = nents;
 
 	if (static_branch_unlikely(&iommu_deferred_attach_enabled)) {
 		ret = iommu_deferred_attach(dev, domain);
@@ -1481,6 +1481,7 @@ int iommu_dma_map_sg(struct device *dev, struct scatterlist *sg, int nents,
 			continue;
 		default:
 			ret = -EREMOTEIO;
+			prepared = i;
 			goto out_restore_sg;
 		}
 
@@ -1490,7 +1491,7 @@ int iommu_dma_map_sg(struct device *dev, struct scatterlist *sg, int nents,
 		s_length = iova_align(iovad, s_length + s_iova_off);
 		if (overflows_type(s_length, s->length)) {
 			ret = -EOVERFLOW;
-
+			prepared = i + 1;
 			goto out_restore_sg;
 		}
 		s->length = s_length;
@@ -1518,7 +1519,7 @@ int iommu_dma_map_sg(struct device *dev, struct scatterlist *sg, int nents,
 			 */
 			if (check_add_overflow(prev->length, pad_len, &new_prev_len)) {
 				ret = -EOVERFLOW;
-
+				prepared = i + 1;
 				goto out_restore_sg;
 			}
 
@@ -1552,7 +1553,7 @@ int iommu_dma_map_sg(struct device *dev, struct scatterlist *sg, int nents,
 out_free_iova:
 	iommu_dma_free_iova(domain, iova, iova_len, NULL);
 out_restore_sg:
-	__invalidate_sg(sg, nents);
+	__invalidate_sg(sg, prepared);
 out:
 	if (ret != -ENOMEM && ret != -EREMOTEIO)
 		return -EINVAL;
