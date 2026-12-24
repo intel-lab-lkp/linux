@@ -42,6 +42,9 @@ struct imx8mp_blk_ctrl {
 	struct regmap *regmap;
 	struct imx8mp_blk_ctrl_domain *domains;
 	struct genpd_onecell_data onecell_data;
+	notifier_fn_t power_notifier_fn;
+	bool missed_on;	/* bus powered on before the regmap existed */
+	bool removing;	/* the bus notifier is going away */
 	void (*power_off) (struct imx8mp_blk_ctrl *bc, struct imx8mp_blk_ctrl_domain *domain);
 	void (*power_on) (struct imx8mp_blk_ctrl *bc, struct imx8mp_blk_ctrl_domain *domain);
 };
@@ -608,11 +611,53 @@ static int imx8mp_blk_ctrl_gpc_notifier(struct notifier_block *nb,
 
 static struct lock_class_key blk_ctrl_genpd_lock_class;
 
+/*
+ * The blk-ctrl registers are only accessible while the bus power domain is
+ * on. Keep the regmap in cache-only mode while the bus domain is off, so
+ * that stray accesses fail with -EBUSY instead of hanging the SoC.
+ */
+static int imx8mp_blk_ctrl_bus_notifier(struct notifier_block *nb,
+					unsigned long action, void *data)
+{
+	struct imx8mp_blk_ctrl *bc = container_of(nb, struct imx8mp_blk_ctrl,
+						 power_nb);
+	int ret;
+
+	/* The regmap is created with the bus on, probe() catches up then */
+	if (!bc->regmap) {
+		if (action == GENPD_NOTIFY_ON)
+			bc->missed_on = true;
+		return NOTIFY_OK;
+	}
+
+	if (action == GENPD_NOTIFY_ON || action == GENPD_NOTIFY_PRE_OFF)
+		regcache_cache_only(bc->regmap, false);
+
+	ret = bc->power_notifier_fn(nb, action, data);
+
+	if ((action == GENPD_NOTIFY_PRE_OFF && ret != NOTIFY_BAD) ||
+	    READ_ONCE(bc->removing))
+		regcache_cache_only(bc->regmap, true);
+
+	return ret;
+}
+
+static void imx8mp_blk_ctrl_remove_bus_notifier(struct imx8mp_blk_ctrl *bc)
+{
+	/* A concurrent GENPD_NOTIFY_ON must not leave cache-only mode for good */
+	WRITE_ONCE(bc->removing, true);
+	if (bc->regmap)
+		regcache_cache_only(bc->regmap, true);
+
+	dev_pm_genpd_remove_notifier(bc->bus_power_dev);
+}
+
 static int imx8mp_blk_ctrl_probe(struct platform_device *pdev)
 {
 	const struct imx8mp_blk_ctrl_data *bc_data;
 	struct device *dev = &pdev->dev;
 	struct imx8mp_blk_ctrl *bc;
+	struct regmap *regmap;
 	void __iomem *base;
 	int num_domains, i, ret;
 
@@ -634,12 +679,6 @@ static int imx8mp_blk_ctrl_probe(struct platform_device *pdev)
 	base = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(base))
 		return PTR_ERR(base);
-
-	regmap_config.max_register = bc_data->max_reg;
-	bc->regmap = devm_regmap_init_mmio(dev, base, &regmap_config);
-	if (IS_ERR(bc->regmap))
-		return dev_err_probe(dev, PTR_ERR(bc->regmap),
-				     "failed to init regmap\n");
 
 	bc->domains = devm_kzalloc_objs(dev, struct imx8mp_blk_ctrl_domain,
 					num_domains);
@@ -670,6 +709,7 @@ static int imx8mp_blk_ctrl_probe(struct platform_device *pdev)
 
 	bc->power_off = bc_data->power_off;
 	bc->power_on = bc_data->power_on;
+	bc->power_notifier_fn = bc_data->power_notifier_fn;
 
 	for (i = 0; i < num_domains; i++) {
 		const struct imx8mp_blk_ctrl_domain_data *data = &bc_data->domains[i];
@@ -768,17 +808,42 @@ static int imx8mp_blk_ctrl_probe(struct platform_device *pdev)
 		bc->onecell_data.domains[i] = &domain->genpd;
 	}
 
-	ret = of_genpd_add_provider_onecell(dev->of_node, &bc->onecell_data);
-	if (ret) {
-		dev_err_probe(dev, ret, "failed to add power domain provider\n");
-		goto cleanup_pds;
-	}
-
-	bc->power_nb.notifier_call = bc_data->power_notifier_fn;
+	/*
+	 * Register the bus notifier before the domains become reachable by
+	 * consumers, so that the regmap cache-only state always tracks the
+	 * bus domain state when a blk-ctrl domain is powered on.
+	 */
+	bc->power_nb.notifier_call = imx8mp_blk_ctrl_bus_notifier;
 	ret = dev_pm_genpd_add_notifier(bc->bus_power_dev, &bc->power_nb);
 	if (ret) {
 		dev_err_probe(dev, ret, "failed to add power notifier\n");
-		goto cleanup_provider;
+		goto cleanup_pds;
+	}
+
+	/* Keep the bus domain on for the rest of the probe */
+	ret = pm_runtime_resume_and_get(bc->bus_power_dev);
+	if (ret < 0) {
+		dev_err_probe(dev, ret, "failed to power up bus domain\n");
+		goto cleanup_bus_notifier;
+	}
+
+	/* The debugfs registers file appears here, so the bus must be on */
+	regmap_config.max_register = bc_data->max_reg;
+	regmap = devm_regmap_init_mmio(dev, base, &regmap_config);
+	if (IS_ERR(regmap)) {
+		ret = dev_err_probe(dev, PTR_ERR(regmap),
+				    "failed to init regmap\n");
+		goto cleanup_bus_pm;
+	}
+	bc->regmap = regmap;
+
+	if (bc->missed_on)
+		bc->power_notifier_fn(&bc->power_nb, GENPD_NOTIFY_ON, NULL);
+
+	ret = of_genpd_add_provider_onecell(dev->of_node, &bc->onecell_data);
+	if (ret) {
+		dev_err_probe(dev, ret, "failed to add power domain provider\n");
+		goto cleanup_bus_pm;
 	}
 
 	if (bc_data->probe) {
@@ -789,10 +854,17 @@ static int imx8mp_blk_ctrl_probe(struct platform_device *pdev)
 
 	dev_set_drvdata(dev, bc);
 
+	pm_runtime_put(bc->bus_power_dev);
+
 	return 0;
 
 cleanup_provider:
 	of_genpd_del_provider(dev->of_node);
+cleanup_bus_pm:
+	/* Sync, to power down the bus domain before its notifier is removed */
+	pm_runtime_put_sync(bc->bus_power_dev);
+cleanup_bus_notifier:
+	imx8mp_blk_ctrl_remove_bus_notifier(bc);
 cleanup_pds:
 	for (i--; i >= 0; i--) {
 		pm_genpd_remove(&bc->domains[i].genpd);
@@ -823,7 +895,9 @@ static void imx8mp_blk_ctrl_remove(struct platform_device *pdev)
 		dev_pm_domain_detach(domain->power_dev, true);
 	}
 
-	dev_pm_genpd_remove_notifier(bc->bus_power_dev);
+	/* Power down with the notifier in place, a put may still be pending */
+	pm_runtime_suspend(bc->bus_power_dev);
+	imx8mp_blk_ctrl_remove_bus_notifier(bc);
 
 	device_link_remove(&pdev->dev, bc->bus_power_dev);
 	dev_pm_domain_detach(bc->bus_power_dev, true);
