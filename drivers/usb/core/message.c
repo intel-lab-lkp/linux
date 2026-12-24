@@ -1229,6 +1229,20 @@ int usb_get_status(struct usb_device *dev, int recip, int type, int target,
 		*(u16 *) data = le16_to_cpu(*(__le16 *) status);
 		ret = 0;
 		break;
+	case 1:
+		/*
+		 * Some broken devices send only the first byte of the Device
+		 * Status. The second byte is reserved and always 0.
+		 */
+		if (type != USB_STATUS_TYPE_STANDARD ||
+		    recip != USB_RECIP_DEVICE) {
+			ret = -EIO;
+			break;
+		}
+
+		*(u16 *) data = *(u8 *) status;
+		ret = 0;
+		break;
 	default:
 		ret = -EIO;
 	}
