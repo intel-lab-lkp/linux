@@ -142,6 +142,10 @@ int ntfs_fileattr_set(const struct mnt_idmap *idmap, struct dentry *dentry,
 	if (unlikely(is_bad_ni(ni)))
 		return -EINVAL;
 
+	/* Base NTFS system files are managed by the driver and immutable. */
+	if (inode->i_ino < MFT_REC_FREE && !S_ISDIR(inode->i_mode))
+		return -EPERM;
+
 	if (fileattr_has_fsx(fa))
 		return -EOPNOTSUPP;
 

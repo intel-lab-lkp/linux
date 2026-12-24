@@ -67,7 +67,9 @@ this table marked with no it means default is without **no**.
 
    * - sys_immutable
      - Files with the Windows-specific SYSTEM (FILE_ATTRIBUTE_SYSTEM) attribute
-       will be marked as system immutable files.
+       will be marked as system immutable files.  Non-directory base NTFS
+       system files (MFT records 0..15) are always marked immutable regardless
+       of this option.
 
    * - hide_dot_files
      - Updates the Windows-specific HIDDEN (FILE_ATTRIBUTE_HIDDEN) attribute

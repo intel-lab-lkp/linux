@@ -502,6 +502,14 @@ end_enum:
 		inode->i_flags &= ~S_IMMUTABLE;
 	}
 
+	/*
+	 * Base NTFS system files (MFT records 0..15) are maintained by the
+	 * driver itself; always mark non-directory ones immutable regardless
+	 * of sys_immutable so userspace cannot corrupt them.
+	 */
+	if (ino < MFT_REC_FREE && !S_ISDIR(mode))
+		inode->i_flags |= S_IMMUTABLE;
+
 	inode->i_mode = mode;
 	if (!(ni->ni_flags & NI_FLAG_EA)) {
 		/* If no xattr then no security (stored in xattr). */
@@ -564,6 +572,9 @@ static int ntfs_init_ads_node(struct inode *inode, const __le16 *ads_name,
 			/* Do not create ADS. */
 			return -ENOENT;
 		}
+
+		if (IS_IMMUTABLE(&nb->vfs_inode))
+			return -EPERM;
 
 		/* Create new ADS. */
 		err = ni_insert_resident(nb, 0, ATTR_DATA, ads_name, ads_len,
