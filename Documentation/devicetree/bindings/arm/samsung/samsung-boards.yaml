@@ -45,6 +45,12 @@ properties:
               - samsung,g0s                     # Samsung Galaxy S22+ (SM-S906B)
           - const: samsung,exynos2200
 
+      - description: Exynos2400 based boards
+        items:
+          - enum:
+              - samsung,e1s                     # Samsung Galaxy S24 (SM-S921B)
+          - const: samsung,exynos2400
+
       - description: Exynos3250 based boards
         items:
           - enum:
