@@ -29,11 +29,16 @@
  * This is compiled as normal 64-bit code, however, SMI handler is executed
  * in real-address mode. To stay simple we're limiting ourselves to a mode
  * independent subset of asm here.
- * SMI handler always report back fixed stage SMRAM_STAGE.
+ * SMI handler always report back fixed stage SMRAM_STAGE.  The host saves
+ * and restores the vCPU at that point, i.e. while it is in SMM.  The handler
+ * then writes CR4, which KVM intercepts and which faults if KVM wrongly put
+ * the vCPU in VMX operation, as CR4.VMXE is clear in SMM.
  */
 u8 smi_handler[] = {
 	0xb0, SMRAM_STAGE,    /* mov $SMRAM_STAGE, %al */
 	0xe4, SYNC_PORT,      /* in $SYNC_PORT, %al */
+	0x66, 0xb8, 0x20, 0x00, 0x00, 0x00, /* mov $X86_CR4_PAE, %eax */
+	0x0f, 0x22, 0xe0,     /* mov %eax, %cr4 */
 	0x0f, 0xaa,           /* rsm */
 };
 
@@ -51,9 +56,9 @@ static void self_smi(void)
 
 static void l2_guest_code(void)
 {
-	sync_with_host(8);
+	sync_with_host(11);
 
-	sync_with_host(10);
+	sync_with_host(13);
 
 	vmcall();
 }
@@ -75,19 +80,28 @@ static void guest_code(void *arg)
 	sync_with_host(4);
 
 	if (arg) {
-		if (this_cpu_has(X86_FEATURE_SVM)) {
+		if (this_cpu_has(X86_FEATURE_SVM))
 			generic_svm_setup(svm, l2_guest_code);
-		} else {
+		else
 			prepare_for_vmx_operation(vmx_pages);
-			load_vmcs(vmx_pages);
-			prepare_vmcs(vmx_pages, l2_guest_code);
-		}
 
+		/* On VMX, enter SMM in VMX operation, with no current VMCS. */
 		sync_with_host(5);
 
 		self_smi();
 
 		sync_with_host(7);
+
+		if (!this_cpu_has(X86_FEATURE_SVM)) {
+			load_vmcs(vmx_pages);
+			prepare_vmcs(vmx_pages, l2_guest_code);
+		}
+
+		sync_with_host(8);
+
+		self_smi();
+
+		sync_with_host(10);
 
 		if (this_cpu_has(X86_FEATURE_SVM)) {
 			run_guest(svm->vmcb, svm->vmcb_gpa);
@@ -97,8 +111,8 @@ static void guest_code(void *arg)
 			vmresume();
 		}
 
-		/* Stages 8-11 are eaten by SMM (SMRAM_STAGE reported instead) */
-		sync_with_host(12);
+		/* Stages 11-14 are eaten by SMM (SMRAM_STAGE reported instead) */
+		sync_with_host(15);
 	}
 
 	sync_with_host(DONE);
@@ -154,7 +168,7 @@ int main(int argc, char *argv[])
 		 * Enter SMM during L2 execution and check that we correctly
 		 * return from it. Do not perform save/restore while in SMM yet.
 		 */
-		if (stage == 8) {
+		if (stage == 11) {
 			inject_smi(vcpu);
 			continue;
 		}
@@ -163,7 +177,7 @@ int main(int argc, char *argv[])
 		 * Perform save/restore while the guest is in SMM triggered
 		 * during L2 execution.
 		 */
-		if (stage == 10)
+		if (stage == 13)
 			inject_smi(vcpu);
 
 		state = vcpu_save_state(vcpu);
