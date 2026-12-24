@@ -318,9 +318,9 @@ static struct clk * __init ingenic_ost_get_clock(struct device_node *np, int id)
 static int __init ingenic_ost_percpu_timer_init(struct device_node *np,
 					 struct ingenic_ost *ost)
 {
-	unsigned int timer_virq, channel = OST_CLK_PERCPU_TIMER;
+	unsigned int channel = OST_CLK_PERCPU_TIMER;
 	unsigned long rate;
-	int err;
+	int timer_virq, err;
 
 	ost->percpu_timer_clk = ingenic_ost_get_clock(np, channel);
 	if (IS_ERR(ost->percpu_timer_clk))
@@ -337,8 +337,8 @@ static int __init ingenic_ost_percpu_timer_init(struct device_node *np,
 	}
 
 	timer_virq = of_irq_get(np, 0);
-	if (!timer_virq) {
-		err = -EINVAL;
+	if (timer_virq <= 0) {
+		err = timer_virq ?: -EINVAL;
 		goto err_clk_disable;
 	}
 
