@@ -24,6 +24,7 @@
 #include <drm/drm_fourcc.h>
 #include <drm/drm_gem_dma_helper.h>
 #include <drm/drm_gem_framebuffer_helper.h>
+#include <drm/drm_modeset_helper.h>
 #include <drm/drm_module.h>
 #include <drm/drm_print.h>
 #include <drm/drm_probe_helper.h>
@@ -985,13 +986,11 @@ static int atmel_hlcdc_dc_drm_suspend(struct device *dev)
 	struct drm_device *drm_dev = dev_get_drvdata(dev);
 	struct atmel_hlcdc_dc *dc = drm_dev->dev_private;
 	struct regmap *regmap = dc->hlcdc->regmap;
-	struct drm_atomic_commit *state;
+	int ret;
 
-	state = drm_atomic_helper_suspend(drm_dev);
-	if (IS_ERR(state))
-		return PTR_ERR(state);
-
-	dc->suspend.state = state;
+	ret = drm_mode_config_helper_suspend(drm_dev);
+	if (ret)
+		return ret;
 
 	regmap_read(regmap, ATMEL_HLCDC_IMR, &dc->suspend.imr);
 	regmap_write(regmap, ATMEL_HLCDC_IDR, dc->suspend.imr);
@@ -1008,7 +1007,7 @@ static int atmel_hlcdc_dc_drm_resume(struct device *dev)
 	clk_prepare_enable(dc->hlcdc->periph_clk);
 	regmap_write(dc->hlcdc->regmap, ATMEL_HLCDC_IER, dc->suspend.imr);
 
-	return drm_atomic_helper_resume(drm_dev, dc->suspend.state);
+	return drm_mode_config_helper_resume(drm_dev);
 }
 
 static DEFINE_SIMPLE_DEV_PM_OPS(atmel_hlcdc_dc_drm_pm_ops,

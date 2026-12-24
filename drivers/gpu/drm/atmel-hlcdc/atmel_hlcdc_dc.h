@@ -343,7 +343,6 @@ atmel_hlcdc_layer_to_plane(struct atmel_hlcdc_layer *layer)
  * @layers: active HLCDC layers
  * @suspend: used to store the HLCDC state when entering suspend
  * @suspend.imr: used to read/write LCDC Interrupt Mask Register
- * @suspend.state: Atomic commit structure
  */
 struct atmel_hlcdc_dc {
 	const struct atmel_hlcdc_dc_desc *desc;
@@ -354,7 +353,6 @@ struct atmel_hlcdc_dc {
 	struct atmel_hlcdc_layer *layers[ATMEL_HLCDC_MAX_LAYERS];
 	struct {
 		u32 imr;
-		struct drm_atomic_commit *state;
 	} suspend;
 };
 
