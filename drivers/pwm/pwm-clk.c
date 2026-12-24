@@ -69,12 +69,24 @@ static int pwm_clk_apply(struct pwm_chip *chip, struct pwm_device *pwm,
 	rate = DIV64_U64_ROUND_UP(NSEC_PER_SEC, period);
 	ret = clk_set_rate(pcchip->clk, rate);
 	if (ret)
-		return ret;
+		goto err_disable;
 
 	if (state->polarity == PWM_POLARITY_INVERSED)
 		duty_cycle = period - duty_cycle;
 
-	return clk_set_duty_cycle(pcchip->clk, duty_cycle, period);
+	ret = clk_set_duty_cycle(pcchip->clk, duty_cycle, period);
+	if (ret)
+		goto err_disable;
+
+	return 0;
+
+err_disable:
+	if (!pwm->state.enabled) {
+		clk_disable(pcchip->clk);
+		pcchip->clk_enabled = false;
+	}
+
+	return ret;
 }
 
 static const struct pwm_ops pwm_clk_ops = {
