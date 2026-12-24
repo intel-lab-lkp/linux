@@ -66,7 +66,8 @@ static int xfs_icwalk_ag(struct xfs_perag *pag,
 
 #define XFS_ICWALK_PRIVATE_FLAGS	(XFS_ICWALK_FLAG_SCAN_LIMIT | \
 					 XFS_ICWALK_FLAG_RECLAIM_SICK | \
-					 XFS_ICWALK_FLAG_UNION)
+					 XFS_ICWALK_FLAG_UNION | \
+					 XFS_ICWALK_FLAG_WRITE_BOUNDED)
 
 /* Marks for the perag xarray */
 #define XFS_PERAG_RECLAIM_MARK	XA_MARK_0
@@ -1752,12 +1753,14 @@ xfs_icwalk_ag(
 	uint32_t		first_index;
 	int			last_error = 0;
 	int			skipped;
+	int			processed;
 	bool			done;
 	int			nr_found;
 
 restart:
 	done = false;
 	skipped = 0;
+	processed = 0;
 	if (goal == XFS_ICWALK_RECLAIM)
 		first_index = READ_ONCE(pag->pag_ici_reclaim_cursor);
 	else
@@ -1820,6 +1823,7 @@ restart:
 				skipped++;
 				continue;
 			}
+			processed++;
 			if (error && last_error != -EFSCORRUPTED)
 				last_error = error;
 		}
@@ -1844,6 +1848,17 @@ restart:
 	}
 
 	if (skipped) {
+		/*
+		 * Bounded callers must never spin here: an inode whose iolock
+		 * is held by a long-lived reader would otherwise keep us in
+		 * this loop forever.  If a whole pass made no progress at all,
+		 * give up and leave the tags in place so that the background
+		 * blockgc worker retries later.  The write(2) then fails with
+		 * ENOSPC or EDQUOT instead of blocking.
+		 */
+		if (icw && (icw->icw_flags & XFS_ICWALK_FLAG_WRITE_BOUNDED) &&
+		    !processed)
+			return -EAGAIN;
 		delay(1);
 		goto restart;
 	}

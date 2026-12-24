@@ -32,6 +32,15 @@ struct xfs_icwalk {
 					 XFS_ICWALK_FLAG_MINFILESIZE)
 
 /*
+ * Internal flag for callers that already hold a lock which must not be held
+ * across an unbounded wait (e.g. the file's f_pos_lock in the buffered write
+ * ENOSPC/EDQUOT paths).  When set, xfs_icwalk_ag() stops restarting the scan
+ * as soon as a whole pass failed to process any inode, leaving the tags set
+ * for the background blockgc worker.  Never set from userspace.
+ */
+#define XFS_ICWALK_FLAG_WRITE_BOUNDED	(1U << 25)
+
+/*
  * Flags for xfs_iget()
  */
 #define XFS_IGET_CREATE		(1U << 0)
