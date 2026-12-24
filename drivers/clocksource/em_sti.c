@@ -6,30 +6,25 @@
  */
 
 #include <linux/init.h>
-#include <linux/platform_device.h>
+#include <linux/of.h>
 #include <linux/spinlock.h>
 #include <linux/interrupt.h>
-#include <linux/ioport.h>
 #include <linux/io.h>
 #include <linux/clk.h>
-#include <linux/irq.h>
 #include <linux/err.h>
-#include <linux/delay.h>
 #include <linux/clocksource.h>
 #include <linux/clockchips.h>
 #include <linux/slab.h>
 #include <linux/module.h>
 
+#include "timer-of.h"
+
 enum { USER_CLOCKSOURCE, USER_CLOCKEVENT, USER_NR };
 
 struct em_sti_priv {
-	void __iomem *base;
-	struct clk *clk;
-	struct platform_device *pdev;
+	struct timer_of to;
 	unsigned int active[USER_NR];
-	unsigned long rate;
 	raw_spinlock_t lock;
-	struct clock_event_device ced;
 	struct clocksource cs;
 };
 
@@ -52,13 +47,13 @@ struct em_sti_priv {
 
 static inline unsigned long em_sti_read(struct em_sti_priv *p, int offs)
 {
-	return ioread32(p->base + offs);
+	return ioread32(timer_of_base(&p->to) + offs);
 }
 
 static inline void em_sti_write(struct em_sti_priv *p, int offs,
 				unsigned long value)
 {
-	iowrite32(value, p->base + offs);
+	iowrite32(value, timer_of_base(&p->to) + offs);
 }
 
 static int em_sti_enable(struct em_sti_priv *p)
@@ -66,9 +61,9 @@ static int em_sti_enable(struct em_sti_priv *p)
 	int ret;
 
 	/* enable clock */
-	ret = clk_enable(p->clk);
+	ret = clk_enable(p->to.of_clk.clk);
 	if (ret) {
-		dev_err(&p->pdev->dev, "cannot enable clock\n");
+		pr_err("%pOF: cannot enable clock\n", p->to.np);
 		return ret;
 	}
 
@@ -92,7 +87,7 @@ static void em_sti_disable(struct em_sti_priv *p)
 	em_sti_write(p, STI_INTENCLR, 3);
 
 	/* stop clock */
-	clk_disable(p->clk);
+	clk_disable(p->to.of_clk.clk);
 }
 
 static u64 em_sti_count(struct em_sti_priv *p)
@@ -139,9 +134,9 @@ static u64 em_sti_set_next(struct em_sti_priv *p, u64 next)
 
 static irqreturn_t em_sti_interrupt(int irq, void *dev_id)
 {
-	struct em_sti_priv *p = dev_id;
+	struct clock_event_device *ced = dev_id;
 
-	p->ced.event_handler(&p->ced);
+	ced->event_handler(ced);
 	return IRQ_HANDLED;
 }
 
@@ -205,11 +200,11 @@ static void em_sti_clocksource_resume(struct clocksource *cs)
 	em_sti_clocksource_enable(cs);
 }
 
-static int em_sti_register_clocksource(struct em_sti_priv *p)
+static int __init em_sti_register_clocksource(struct em_sti_priv *p)
 {
 	struct clocksource *cs = &p->cs;
 
-	cs->name = dev_name(&p->pdev->dev);
+	cs->name = p->to.clkevt.name;
 	cs->rating = 200;
 	cs->read = em_sti_clocksource_read;
 	cs->enable = em_sti_clocksource_enable;
@@ -219,15 +214,12 @@ static int em_sti_register_clocksource(struct em_sti_priv *p)
 	cs->mask = CLOCKSOURCE_MASK(48);
 	cs->flags = CLOCK_SOURCE_IS_CONTINUOUS;
 
-	dev_info(&p->pdev->dev, "used as clock source\n");
-
-	clocksource_register_hz(cs, p->rate);
-	return 0;
+	return clocksource_register_hz(cs, timer_of_rate(&p->to));
 }
 
 static struct em_sti_priv *ced_to_em_sti(struct clock_event_device *ced)
 {
-	return container_of(ced, struct em_sti_priv, ced);
+	return container_of(to_timer_of(ced), struct em_sti_priv, to);
 }
 
 static int em_sti_clock_event_shutdown(struct clock_event_device *ced)
@@ -241,9 +233,7 @@ static int em_sti_clock_event_set_oneshot(struct clock_event_device *ced)
 {
 	struct em_sti_priv *p = ced_to_em_sti(ced);
 
-	dev_info(&p->pdev->dev, "used for oneshot clock events\n");
-	em_sti_start(p, USER_CLOCKEVENT);
-	return 0;
+	return em_sti_start(p, USER_CLOCKEVENT);
 }
 
 static int em_sti_clock_event_next(unsigned long delta,
@@ -259,11 +249,10 @@ static int em_sti_clock_event_next(unsigned long delta,
 	return !safe;
 }
 
-static void em_sti_register_clockevent(struct em_sti_priv *p)
+static void __init em_sti_register_clockevent(struct em_sti_priv *p)
 {
-	struct clock_event_device *ced = &p->ced;
+	struct clock_event_device *ced = &p->to.clkevt;
 
-	ced->name = dev_name(&p->pdev->dev);
 	ced->features = CLOCK_EVT_FEAT_ONESHOT;
 	ced->rating = 200;
 	ced->cpumask = cpu_possible_mask;
@@ -271,82 +260,51 @@ static void em_sti_register_clockevent(struct em_sti_priv *p)
 	ced->set_state_shutdown = em_sti_clock_event_shutdown;
 	ced->set_state_oneshot = em_sti_clock_event_set_oneshot;
 
-	dev_info(&p->pdev->dev, "used for clock events\n");
-
-	clockevents_config_and_register(ced, p->rate, 2, 0xffffffff);
+	clockevents_config_and_register(ced, timer_of_rate(&p->to), 2, 0xffffffff);
 }
 
-static int em_sti_probe(struct platform_device *pdev)
+static int __init em_sti_init(struct device_node *np)
 {
 	struct em_sti_priv *p;
-	int irq, ret;
+	struct timer_of *to;
+	int ret;
 
-	p = devm_kzalloc_obj(&pdev->dev, *p);
-	if (p == NULL)
+	p = kzalloc_obj(*p);
+	if (!p)
 		return -ENOMEM;
 
-	p->pdev = pdev;
-	platform_set_drvdata(pdev, p);
-
-	irq = platform_get_irq(pdev, 0);
-	if (irq < 0)
-		return irq;
-
-	/* map memory, let base point to the STI instance */
-	p->base = devm_platform_ioremap_resource(pdev, 0);
-	if (IS_ERR(p->base))
-		return PTR_ERR(p->base);
-
-	ret = devm_request_irq(&pdev->dev, irq, em_sti_interrupt,
-			       IRQF_TIMER | IRQF_IRQPOLL | IRQF_NOBALANCING,
-			       dev_name(&pdev->dev), p);
-	if (ret)
-		return ret;
-
-	/* get hold of clock */
-	p->clk = devm_clk_get(&pdev->dev, "sclk");
-	if (IS_ERR(p->clk)) {
-		dev_err(&pdev->dev, "cannot get clock\n");
-		return PTR_ERR(p->clk);
-	}
-
-	ret = clk_prepare(p->clk);
-	if (ret < 0) {
-		dev_err(&pdev->dev, "cannot prepare clock\n");
-		return ret;
-	}
-
-	ret = clk_enable(p->clk);
-	if (ret < 0) {
-		dev_err(&p->pdev->dev, "cannot enable clock\n");
-		clk_unprepare(p->clk);
-		return ret;
-	}
-	p->rate = clk_get_rate(p->clk);
-	clk_disable(p->clk);
-
 	raw_spin_lock_init(&p->lock);
+	to = &p->to;
+	to->flags = TIMER_OF_BASE | TIMER_OF_CLOCK | TIMER_OF_IRQ;
+	to->of_clk.name = "sclk";
+	to->of_irq.handler = em_sti_interrupt;
+	to->of_irq.flags = IRQF_TIMER | IRQF_IRQPOLL | IRQF_NOBALANCING |
+			   IRQF_NO_AUTOEN;
+
+	ret = timer_of_init(np, to);
+	if (ret)
+		goto err_free;
+
+	ret = em_sti_register_clocksource(p);
+	if (ret)
+		goto err_cleanup;
+
 	em_sti_register_clockevent(p);
-	em_sti_register_clocksource(p);
+	enable_irq(timer_of_irq(to));
+
+	/* The clocksource and clock event now gate the prepared clock. */
+	clk_disable(to->of_clk.clk);
+	of_node_set_flag(np, OF_POPULATED);
 	return 0;
+
+err_cleanup:
+	timer_of_cleanup(to);
+err_free:
+	kfree(p);
+	return ret;
 }
 
-static const struct of_device_id em_sti_dt_ids[] = {
-	{ .compatible = "renesas,em-sti", },
-	{},
-};
-MODULE_DEVICE_TABLE(of, em_sti_dt_ids);
-
-static struct platform_driver em_sti_device_driver = {
-	.probe		= em_sti_probe,
-	.driver		= {
-		.name	= "em_sti",
-		.of_match_table = em_sti_dt_ids,
-		.suppress_bind_attrs = true,
-	}
-};
-
-subsys_platform_driver(em_sti_device_driver);
+TIMER_OF_DECLARE(em_sti, "renesas,em-sti", em_sti_init);
 
 MODULE_AUTHOR("Magnus Damm");
 MODULE_DESCRIPTION("Renesas Emma Mobile STI Timer Driver");
