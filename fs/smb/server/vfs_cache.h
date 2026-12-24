@@ -52,12 +52,29 @@ struct ksmbd_lock {
 	unsigned long long end;
 };
 
-int ksmbd_file_lock_check(struct ksmbd_lock *lock);
+/*
+ * Byte range a VFS-backed lock holds in the VFS.  vfs_lock_file() may widen
+ * lock->fl to the extent of a POSIX lock it merged with, so derive the range
+ * from the request instead of reading lock->fl back.
+ */
+static inline loff_t ksmbd_lock_vfs_start(const struct ksmbd_lock *lock)
+{
+	return lock->start;
+}
+
+static inline loff_t ksmbd_lock_vfs_end(const struct ksmbd_lock *lock)
+{
+	return min_t(u64, lock->end, OFFSET_MAX);
+}
+
+int ksmbd_file_lock_check(struct ksmbd_lock *lock, bool *was_excl);
 void ksmbd_file_lock_add(struct ksmbd_file *fp, struct list_head *locks);
 bool ksmbd_file_lock_conflict(struct ksmbd_lock *lock);
 int ksmbd_file_lock_reserve(struct ksmbd_file *fp, struct ksmbd_lock *lock);
 void ksmbd_file_lock_remove(struct ksmbd_lock *lock);
-int ksmbd_file_lock_unlock(struct ksmbd_lock *lock);
+int ksmbd_file_lock_release_range(struct ksmbd_file *fp, struct file_lock *fl,
+				  bool downgrade);
+int ksmbd_file_lock_unlock(struct ksmbd_file *fp, struct ksmbd_lock *lock);
 extern wait_queue_head_t ksmbd_lock_wait;
 
 struct stream {

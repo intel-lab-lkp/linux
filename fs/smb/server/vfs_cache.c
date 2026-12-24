@@ -771,6 +771,21 @@ bool ksmbd_file_lock_conflict(struct ksmbd_lock *lock)
 	return conflict;
 }
 
+/* Caller must hold file_locks_lock.  Keep fp->lock_list sorted by start. */
+static void ksmbd_file_lock_list_add(struct ksmbd_file *fp,
+				     struct ksmbd_lock *lock)
+{
+	struct ksmbd_lock *cmp;
+
+	list_for_each_entry_reverse(cmp, &fp->lock_list, flist) {
+		if (cmp->start <= lock->start) {
+			list_add(&lock->flist, &cmp->flist);
+			return;
+		}
+	}
+	list_add(&lock->flist, &fp->lock_list);
+}
+
 int ksmbd_file_lock_reserve(struct ksmbd_file *fp, struct ksmbd_lock *lock)
 {
 	int ret = 0;
@@ -783,7 +798,7 @@ int ksmbd_file_lock_reserve(struct ksmbd_file *fp, struct ksmbd_lock *lock)
 		lock->pending = true;
 		hash_add(file_locks, &lock->hlist,
 			 (unsigned long)file_inode(fp->filp));
-		list_add_tail(&lock->flist, &fp->lock_list);
+		ksmbd_file_lock_list_add(fp, lock);
 	}
 	spin_unlock(&file_locks_lock);
 	return ret;
@@ -800,8 +815,126 @@ void ksmbd_file_lock_remove(struct ksmbd_lock *lock)
 	wake_up_all(&ksmbd_lock_wait);
 }
 
+/*
+ * Serialize VFS range updates across concurrent unlocks so an F_RDLCK
+ * downgrade cannot run after another unlock has already released the range.
+ */
+static DEFINE_MUTEX(file_locks_unlock_mutex);
+
+/*
+ * Find the next sub-range inside [cur, end] that needs a VFS update after a
+ * lock has been removed from @fp.  Because fp->lock_list is sorted by start,
+ * this is a single forward pass under file_locks_lock.  Uncovered gaps return
+ * F_UNLCK; when @downgrade is true, ranges covered only by remaining shared
+ * locks return F_RDLCK so a released exclusive lock is downgraded in the VFS.
+ */
+static bool ksmbd_file_lock_next_segment(struct ksmbd_file *fp, loff_t cur,
+					 loff_t end, bool downgrade,
+					 loff_t *seg_start, loff_t *seg_end,
+					 unsigned char *seg_type)
+{
+	struct ksmbd_lock *cmp;
+	loff_t gap_hi = end;
+	loff_t shared_end = 0;
+	bool has_shared = false;
+
+	spin_lock(&file_locks_lock);
+	list_for_each_entry(cmp, &fp->lock_list, flist) {
+		loff_t start, fl_end;
+		bool is_excl;
+
+		if (cmp->pending || !cmp->vfs_locked)
+			continue;
+		start = ksmbd_lock_vfs_start(cmp);
+		if (start > end)
+			break;
+		fl_end = ksmbd_lock_vfs_end(cmp);
+		is_excl = !downgrade || (cmp->flags & SMB2_LOCKFLAG_EXCLUSIVE);
+
+		if (start > cur) {
+			if (!has_shared) {
+				if (start <= gap_hi)
+					gap_hi = start - 1;
+				break;
+			}
+			if (is_excl) {
+				if (start - 1 < shared_end)
+					shared_end = start - 1;
+				break;
+			}
+			if (start - 1 > shared_end)
+				break;
+			if (fl_end > shared_end)
+				shared_end = fl_end;
+			continue;
+		}
+
+		if (fl_end < cur)
+			continue;
+		if (is_excl) {
+			if (fl_end >= end) {
+				spin_unlock(&file_locks_lock);
+				return false;
+			}
+			cur = fl_end + 1;
+			if (has_shared && shared_end < cur)
+				has_shared = false;
+		} else if (!has_shared || fl_end > shared_end) {
+			shared_end = fl_end;
+			has_shared = true;
+		}
+	}
+	spin_unlock(&file_locks_lock);
+
+	*seg_start = cur;
+	if (has_shared) {
+		*seg_end = min(end, shared_end);
+		*seg_type = F_RDLCK;
+	} else {
+		*seg_end = gap_hi;
+		*seg_type = F_UNLCK;
+	}
+	return true;
+}
+
+/**
+ * ksmbd_file_lock_release_range() - release VFS ranges not covered by remaining locks
+ * @fp: open whose VFS lock range is being released
+ * @fl: POSIX file_lock describing the range to release
+ * @downgrade: true when an exclusive lock was removed and remaining shared
+ *             ranges should be downgraded to F_RDLCK
+ *
+ * Context: May sleep.
+ * Return: 0 on success or negative errno from vfs_lock_file().
+ */
+int ksmbd_file_lock_release_range(struct ksmbd_file *fp, struct file_lock *fl,
+				  bool downgrade)
+{
+	loff_t cur = fl->fl_start;
+	loff_t end = fl->fl_end;
+	loff_t seg_start, seg_end;
+	unsigned char seg_type;
+	int ret = 0;
+
+	mutex_lock(&file_locks_unlock_mutex);
+	while (ksmbd_file_lock_next_segment(fp, cur, end, downgrade,
+					    &seg_start, &seg_end, &seg_type)) {
+		fl->c.flc_type = seg_type;
+		fl->fl_start = seg_start;
+		fl->fl_end = seg_end;
+		ret = vfs_lock_file(fp->filp, F_SETLK, fl, NULL);
+		if (ret)
+			break;
+		if (seg_end >= end)
+			break;
+		cur = seg_end + 1;
+	}
+	mutex_unlock(&file_locks_unlock_mutex);
+	return ret;
+}
+
 /* Unlock a large range, including any portion represented by a VFS lock. */
-int ksmbd_file_lock_unlock(struct ksmbd_lock *lock)
+int ksmbd_file_lock_unlock(struct ksmbd_file *fp, struct ksmbd_lock *lock)
 {
 	struct inode *inode = file_inode(lock->fl->c.flc_file);
 	struct ksmbd_lock *cmp, *match = NULL;
@@ -825,8 +958,11 @@ int ksmbd_file_lock_unlock(struct ksmbd_lock *lock)
 	if (!match)
 		return -ENOENT;
 
-	if (match->vfs_locked)
-		ret = vfs_lock_file(lock->fl->c.flc_file, F_SETLK, lock->fl, NULL);
+	if (match->vfs_locked) {
+		bool is_excl = match->flags & SMB2_LOCKFLAG_EXCLUSIVE;
+
+		ret = ksmbd_file_lock_release_range(fp, lock->fl, is_excl);
+	}
 	if (ret) {
 		spin_lock(&file_locks_lock);
 		match->pending = false;
@@ -844,10 +980,11 @@ int ksmbd_file_lock_unlock(struct ksmbd_lock *lock)
 /**
  * ksmbd_file_lock_check() - check conflicts or remove an exact unlock match
  * @lock: unregistered lock from the current request
+ * @was_excl: optional output set to true if an exclusive lock was removed
  *
  * Return: 0 on success, -ENOENT for an unmatched unlock, or -EAGAIN on conflict.
  */
-int ksmbd_file_lock_check(struct ksmbd_lock *lock)
+int ksmbd_file_lock_check(struct ksmbd_lock *lock, bool *was_excl)
 {
 	struct inode *inode = file_inode(lock->fl->c.flc_file);
 	struct ksmbd_lock *cmp, *lock_to_remove = NULL;
@@ -891,6 +1028,9 @@ int ksmbd_file_lock_check(struct ksmbd_lock *lock)
 		}
 	}
 	if (lock_to_remove) {
+		if (was_excl)
+			*was_excl = lock_to_remove->flags &
+				    SMB2_LOCKFLAG_EXCLUSIVE;
 		hash_del(&lock_to_remove->hlist);
 		list_del_init(&lock_to_remove->flist);
 		ret = 0;
@@ -924,7 +1064,7 @@ void ksmbd_file_lock_add(struct ksmbd_file *fp, struct list_head *locks)
 		}
 		hash_add(file_locks, &lock->hlist,
 			 (unsigned long)file_inode(fp->filp));
-		list_add_tail(&lock->flist, &fp->lock_list);
+		ksmbd_file_lock_list_add(fp, lock);
 	}
 	spin_unlock(&file_locks_lock);
 }

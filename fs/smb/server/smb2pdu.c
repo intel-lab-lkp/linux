@@ -11456,7 +11456,9 @@ int smb2_lock(struct ksmbd_work *work)
 			if (cmp_lock->start <= lock_start &&
 			    cmp_lock->end >= lock_end) {
 				if (cmp_lock->fl->c.flc_type != F_UNLCK &&
-				    flock->c.flc_type != F_UNLCK) {
+				    flock->c.flc_type != F_UNLCK &&
+				    (cmp_lock->fl->c.flc_type == F_WRLCK ||
+				     flock->c.flc_type == F_WRLCK)) {
 					pr_err("conflict two locks in one request\n");
 					err = -EINVAL;
 					locks_free_lock(flock);
@@ -11476,6 +11478,8 @@ int smb2_lock(struct ksmbd_work *work)
 	}
 
 	list_for_each_entry_safe(smb_lock, tmp, &lock_list, llist) {
+		bool was_excl = false;
+
 		if (lock_count > 1 &&
 		    !(le32_to_cpu(lock_ele[0].Flags) & SMB2_LOCKFLAG_UNLOCK) &&
 		    !(smb_lock->flags & SMB2_LOCKFLAG_FAIL_IMMEDIATELY)) {
@@ -11509,7 +11513,7 @@ int smb2_lock(struct ksmbd_work *work)
 			goto no_check_cl;
 		if (smb_lock->virtual_lock &&
 		    (smb_lock->flags & SMB2_LOCKFLAG_UNLOCK)) {
-			err = ksmbd_file_lock_unlock(smb_lock);
+			err = ksmbd_file_lock_unlock(fp, smb_lock);
 			if (err) {
 				rsp->hdr.Status = STATUS_RANGE_NOT_LOCKED;
 				goto out;
@@ -11523,7 +11527,7 @@ int smb2_lock(struct ksmbd_work *work)
 		    !(smb_lock->flags & SMB2_LOCKFLAG_FAIL_IMMEDIATELY))
 			goto no_check_cl;
 
-		err = ksmbd_file_lock_check(smb_lock);
+		err = ksmbd_file_lock_check(smb_lock, &was_excl);
 		if (err) {
 			if (err == -ENOENT)
 				rsp->hdr.Status = STATUS_RANGE_NOT_LOCKED;
@@ -11550,6 +11554,10 @@ no_check_cl:
 		if (smb_lock->zero_len) {
 			rc = 0;
 			err = 0;
+			goto skip;
+		}
+		if (smb_lock->flags & SMB2_LOCKFLAG_UNLOCK) {
+			rc = ksmbd_file_lock_release_range(fp, flock, was_excl);
 			goto skip;
 		}
 retry:
@@ -11704,11 +11712,15 @@ out:
 		if (smb_lock->vfs_locked) {
 			rlock = smb_flock_init(filp);
 			if (rlock) {
-				rlock->c.flc_type = F_UNLCK;
-				rlock->fl_start = smb_lock->fl->fl_start;
-				rlock->fl_end = smb_lock->fl->fl_end;
+				bool is_excl = smb_lock->flags &
+					       SMB2_LOCKFLAG_EXCLUSIVE;
 
-				rc = vfs_lock_file(filp, F_SETLK, rlock, NULL);
+				rlock->c.flc_type = F_UNLCK;
+				rlock->fl_start = ksmbd_lock_vfs_start(smb_lock);
+				rlock->fl_end = ksmbd_lock_vfs_end(smb_lock);
+
+				rc = ksmbd_file_lock_release_range(fp, rlock,
+								   is_excl);
 				if (rc)
 					pr_err("rollback unlock fail : %d\n", rc);
 			} else {
