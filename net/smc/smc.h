@@ -221,6 +221,9 @@ struct smc_connection {
 	union smc_host_cursor	local_tx_ctrl_fin;
 						/* prod crsr - confirmed by peer
 						 */
+	union smc_host_cursor	tx_prod_max;	/* highest prod cursor sent in
+						 * peer RMB space
+						 */
 	union smc_host_cursor	tx_curs_prep;	/* tx - prepared data
 						 * snd_max..wmem_alloc
 						 */

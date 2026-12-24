@@ -305,6 +305,23 @@ static void smc_cdc_handle_urg_data_arrival(struct smc_sock *smc,
 	sk_send_sigurg(&smc->sk);
 }
 
+static void smc_cdc_protocol_violation(struct smc_sock *smc,
+				       struct smc_link *link)
+{
+	struct smc_connection *conn = &smc->conn;
+
+	/* Prevent any further receives and tear the connection down. */
+	conn->out_of_sync = 1;
+	spin_lock_bh(&conn->send_lock);
+	conn->local_tx_ctrl.conn_state_flags.peer_conn_abort = 1;
+	if (link)
+		conn->lnk = link;
+	spin_unlock_bh(&conn->send_lock);
+	sock_hold(&smc->sk); /* sock_put in abort_work */
+	if (!queue_work(smc_close_wq, &conn->abort_work))
+		sock_put(&smc->sk);
+}
+
 static void smc_cdc_msg_validate(struct smc_sock *smc, struct smc_cdc_msg *cdc,
 				 struct smc_link *link)
 {
@@ -314,67 +331,189 @@ static void smc_cdc_msg_validate(struct smc_sock *smc, struct smc_cdc_msg *cdc,
 
 	/* check that seqnum was seen before */
 	diff = conn->local_rx_ctrl.seqno - recv_seq;
-	if (diff < 0) { /* diff larger than 0x7fff */
-		/* drop connection */
-		conn->out_of_sync = 1;	/* prevent any further receives */
-		spin_lock_bh(&conn->send_lock);
-		conn->local_tx_ctrl.conn_state_flags.peer_conn_abort = 1;
-		conn->lnk = link;
-		spin_unlock_bh(&conn->send_lock);
-		sock_hold(&smc->sk); /* sock_put in abort_work */
-		if (!queue_work(smc_close_wq, &conn->abort_work))
-			sock_put(&smc->sk);
-	}
+	if (diff < 0) /* diff larger than 0x7fff */
+		smc_cdc_protocol_violation(smc, link);
 }
 
 static void smc_cdc_msg_recv_action(struct smc_sock *smc,
 				    struct smc_cdc_msg *cdc)
 {
-	union smc_host_cursor cons_old, prod_old;
+	union smc_host_cursor cons_old, prod_old, prod_max;
 	struct smc_connection *conn = &smc->conn;
-	int diff_cons, diff_prod, diff_tx;
+	struct smc_host_cdc_msg rx_ctrl;
+	int diff_cons = 0, diff_prod, diff_tx = 0;
+	bool caught_up = false;
 
 	smc_curs_copy(&prod_old, &conn->local_rx_ctrl.prod, conn);
 	smc_curs_copy(&cons_old, &conn->local_rx_ctrl.cons, conn);
-	smc_cdc_msg_to_host(&conn->local_rx_ctrl, cdc, conn);
 
-	diff_cons = smc_curs_diff(conn->peer_rmbe_size, &cons_old,
-				  &conn->local_rx_ctrl.cons);
+	/* Decode into a temporary message and validate the consumer cursor
+	 * before committing anything to the connection.
+	 */
+	rx_ctrl = conn->local_rx_ctrl;
+	smc_curs_copy(&rx_ctrl.prod, &prod_old, conn);
+	smc_curs_copy(&rx_ctrl.cons, &cons_old, conn);
+	smc_cdc_msg_to_host(&rx_ctrl, cdc, conn);
+
+	/* The consumer cursor indexes the peer's RMB. peer_rmbe_size is
+	 * zero until the handshake has saved the peer information.
+	 */
+	if (conn->peer_rmbe_size) {
+		smc_curs_copy(&prod_max, &conn->tx_prod_max, conn);
+		if (!smc_curs_valid_advance(conn->peer_rmbe_size, &cons_old,
+					    &rx_ctrl.cons) ||
+		    !smc_curs_valid_advance(conn->peer_rmbe_size,
+					    &rx_ctrl.cons, &prod_max))
+			goto out_abort;
+		diff_cons = smc_curs_diff(conn->peer_rmbe_size, &cons_old,
+					  &rx_ctrl.cons);
+	}
+
+	smc_curs_copy(&conn->local_rx_ctrl.prod, &rx_ctrl.prod, conn);
+	if (conn->peer_rmbe_size)
+		smc_curs_copy(&conn->local_rx_ctrl.cons, &rx_ctrl.cons, conn);
+	conn->local_rx_ctrl.common = rx_ctrl.common;
+	conn->local_rx_ctrl.len = rx_ctrl.len;
+	conn->local_rx_ctrl.seqno = rx_ctrl.seqno;
+	conn->local_rx_ctrl.token = rx_ctrl.token;
+	conn->local_rx_ctrl.prod_flags = rx_ctrl.prod_flags;
+	conn->local_rx_ctrl.conn_state_flags = rx_ctrl.conn_state_flags;
+
 	if (diff_cons) {
-		/* peer_rmbe_space is decreased during data transfer with RDMA
-		 * write
+		/* After a failover prod can be rewound below the peer's
+		 * consumer cursor. Catch the send cursors up to cons instead
+		 * of crediting peer_rmbe_space past its size.
 		 */
-		smp_mb__before_atomic();
-		atomic_add(diff_cons, &conn->peer_rmbe_space);
-		/* guarantee 0 <= peer_rmbe_space <= peer_rmbe_size */
-		smp_mb__after_atomic();
+		if (conn->sndbuf_desc) {
+			union smc_host_cursor prod_now;
+
+			smc_curs_copy(&prod_now, &conn->local_tx_ctrl.prod, conn);
+			if (smc_curs_valid_advance(conn->peer_rmbe_size,
+						   &prod_now, &rx_ctrl.cons) &&
+			    smc_curs_diff(conn->peer_rmbe_size, &prod_now,
+					  &rx_ctrl.cons)) {
+				spin_lock_bh(&conn->send_lock);
+				smc_curs_copy(&prod_now,
+					      &conn->local_tx_ctrl.prod, conn);
+				if (smc_curs_valid_advance(conn->peer_rmbe_size,
+							   &prod_now,
+							   &rx_ctrl.cons)) {
+					union smc_host_cursor fin, local_fin;
+					union smc_host_cursor sent, prep;
+					int catch_up, cons_diff, credit;
+					bool can_catch_up;
+
+					smc_curs_copy(&sent,
+						      &conn->tx_curs_sent, conn);
+					smc_curs_copy(&prep,
+						      &conn->tx_curs_prep, conn);
+					smc_curs_copy(&fin,
+						      &conn->tx_curs_fin, conn);
+					smc_curs_copy(&local_fin,
+						      &conn->local_tx_ctrl_fin, conn);
+					/* A late completion can leave a fin cursor
+					 * ahead of its data cursor. Do not move it
+					 * backward or credit the same bytes twice.
+					 */
+					can_catch_up =
+						smc_curs_valid_advance(conn->sndbuf_desc->len,
+								       &fin, &sent) &&
+						smc_curs_valid_advance(conn->peer_rmbe_size,
+								       &local_fin, &prod_now);
+					if (can_catch_up) {
+							cons_diff = smc_curs_diff(conn->peer_rmbe_size,
+									 &prod_now,
+									 &rx_ctrl.cons);
+						catch_up = min(cons_diff,
+							smc_curs_diff(conn->sndbuf_desc->len,
+								      &sent, &prep));
+						catch_up = min(catch_up,
+							       conn->sndbuf_desc->len);
+						catch_up = min(catch_up,
+							       conn->peer_rmbe_size);
+						if (catch_up > 0 &&
+						    catch_up == cons_diff) {
+							credit = smc_curs_diff(conn->sndbuf_desc->len,
+								&fin, &sent) + catch_up;
+							smc_curs_add(conn->sndbuf_desc->len,
+								     &sent, catch_up);
+							smc_curs_copy(&conn->tx_curs_sent,
+								      &sent, conn);
+							smc_curs_copy(&conn->tx_curs_fin,
+								      &sent, conn);
+							smc_curs_add(conn->peer_rmbe_size,
+								     &prod_now,
+								     catch_up);
+							smc_curs_copy(&conn->local_tx_ctrl.prod,
+								      &prod_now, conn);
+							smc_curs_copy(&conn->local_tx_ctrl_fin,
+								      &prod_now, conn);
+							smp_mb__before_atomic();
+							smc_atomic_add_bounded(&conn->sndbuf_space,
+									       credit,
+									       conn->sndbuf_desc->len);
+							atomic_set(&conn->peer_rmbe_space,
+								   conn->peer_rmbe_size);
+							smp_mb__after_atomic();
+							caught_up = true;
+							smc_tx_sndbuf_nonfull(smc);
+						}
+					}
+				}
+				spin_unlock_bh(&conn->send_lock);
+			}
+		}
+
+		if (!caught_up) {
+			/* peer_rmbe_space is decreased during data transfer
+			 * with RDMA write
+			 */
+			smp_mb__before_atomic();
+			smc_atomic_add_bounded(&conn->peer_rmbe_space,
+					       diff_cons,
+					       conn->peer_rmbe_size);
+			smp_mb__after_atomic();
+		}
 
 		/* if local sndbuf shares the same memory region with
 		 * peer RMB, then update tx_curs_fin and sndbuf_space
 		 * here since peer has already consumed the data.
 		 */
-		if (conn->lgr->is_smcd &&
+		if (conn->lgr->is_smcd && conn->sndbuf_desc &&
 		    smc_ism_support_dmb_nocopy(conn->lgr->smcd)) {
-			/* Calculate consumed data and
-			 * increment free send buffer space.
-			 */
-			diff_tx = smc_curs_diff(conn->sndbuf_desc->len,
-						&conn->tx_curs_fin,
-						&conn->local_rx_ctrl.cons);
-			/* increase local sndbuf space and fin_curs */
-			smp_mb__before_atomic();
-			atomic_add(diff_tx, &conn->sndbuf_space);
-			/* guarantee 0 <= sndbuf_space <= sndbuf_desc->len */
-			smp_mb__after_atomic();
-			smc_curs_copy(&conn->tx_curs_fin,
-				      &conn->local_rx_ctrl.cons, conn);
+			union smc_host_cursor fin, sent, target;
 
-			smc_tx_sndbuf_nonfull(smc);
+			smc_curs_copy(&fin, &conn->tx_curs_fin, conn);
+			smc_curs_copy(&sent, &conn->tx_curs_sent, conn);
+			/* never move tx_curs_fin backward and never credit
+			 * beyond what was sent
+			 */
+			if (smc_curs_valid_advance(conn->sndbuf_desc->len,
+						   &fin, &rx_ctrl.cons)) {
+				if (smc_curs_valid_advance(conn->sndbuf_desc->len,
+							   &sent, &rx_ctrl.cons))
+					smc_curs_copy(&target, &sent, conn);
+				else
+					smc_curs_copy(&target, &rx_ctrl.cons,
+						      conn);
+				diff_tx = smc_curs_diff(conn->sndbuf_desc->len,
+							&fin, &target);
+				if (diff_tx) {
+					smp_mb__before_atomic();
+					smc_atomic_add_bounded(&conn->sndbuf_space,
+							       diff_tx,
+							       conn->sndbuf_desc->len);
+					smp_mb__after_atomic();
+					smc_curs_copy(&conn->tx_curs_fin,
+						      &target, conn);
+					smc_tx_sndbuf_nonfull(smc);
+				}
+			}
 		}
 	}
 
 	diff_prod = smc_curs_diff(conn->rmb_desc->len, &prod_old,
-				  &conn->local_rx_ctrl.prod);
+				  &rx_ctrl.prod);
 	if (diff_prod) {
 		if (conn->local_rx_ctrl.prod_flags.urg_data_present)
 			smc_cdc_handle_urg_data_arrival(smc, &diff_prod);
@@ -421,6 +560,10 @@ static void smc_cdc_msg_recv_action(struct smc_sock *smc,
 		if (!queue_work(smc_close_wq, &conn->close_work))
 			sock_put(&smc->sk);
 	}
+	return;
+
+out_abort:
+	smc_cdc_protocol_violation(smc, NULL);
 }
 
 /* called under tasklet context */
@@ -446,7 +589,7 @@ static void smcd_cdc_rx_tsklet(struct tasklet_struct *t)
 	struct smcd_cdc_msg cdc;
 	struct smc_sock *smc;
 
-	if (!conn || conn->killed)
+	if (!conn || conn->killed || conn->out_of_sync)
 		return;
 
 	data_cdc = (struct smcd_cdc_msg *)conn->rmb_desc->cpu_addr;

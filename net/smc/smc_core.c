@@ -2107,6 +2107,8 @@ create:
 #ifndef KERNEL_HAS_ATOMIC64
 	spin_lock_init(&conn->acurs_lock);
 #endif
+	conn->tx_prod_max.wrap = 0;
+	conn->tx_prod_max.count = 0;
 
 out:
 	return rc;

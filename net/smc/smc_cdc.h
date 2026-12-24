@@ -16,6 +16,7 @@
 #include <linux/atomic.h>
 #include <linux/in.h>
 #include <linux/compiler.h>
+#include <linux/math64.h>
 
 #include "smc.h"
 #include "smc_core.h"
@@ -95,6 +96,32 @@ static inline void smc_curs_add(int size, union smc_host_cursor *curs,
 		curs->wrap++;
 		curs->count -= size;
 	}
+}
+
+/* smc_curs_add() for a value that may exceed size */
+static inline void smc_curs_advance(unsigned int size,
+				    union smc_host_cursor *curs, u32 value)
+{
+	u64 count = (u64)curs->count + value;
+	u32 rem;
+
+	curs->wrap += div_u64_rem(count, size, &rem);
+	curs->count = rem;
+}
+
+/* add delta to an atomic counter and clamp the result to [0, max] */
+static inline void smc_atomic_add_bounded(atomic_t *val, int delta, int max)
+{
+	int old, new;
+
+	old = atomic_read(val);
+	do {
+		new = old + delta;
+		if (new > max)
+			new = max;
+		else if (new < 0)
+			new = 0;
+	} while (!atomic_try_cmpxchg(val, &old, new));
 }
 
 /* Copy cursor src into tgt */
@@ -190,6 +217,46 @@ static inline int smc_curs_diff_large(unsigned int size,
 			     size);
 
 	return max_t(int, 0, (new->count - old->count));
+}
+
+/* Return true if @new is in [@old, @old + size]. The wrap delta is
+ * evaluated modulo 2^16, so the 0xffff -> 0x0000 rollover is handled.
+ */
+static inline bool smc_curs_valid_advance(unsigned int size,
+					  const union smc_host_cursor *old,
+					  const union smc_host_cursor *new)
+{
+	u16 wrap_delta = new->wrap - old->wrap;
+
+	if (!size || old->count >= size || new->count >= size)
+		return false;
+	if (!wrap_delta)
+		return old->count <= new->count;
+	if (wrap_delta == 1)
+		return new->count <= old->count;
+	return false;
+}
+
+/* signed distance from @old to @new; valid while the wraps are less than
+ * 32768 apart
+ */
+static inline s64 smc_curs_signed_diff(unsigned int size,
+				       const union smc_host_cursor *old,
+				       const union smc_host_cursor *new)
+{
+	return (s64)(s16)(new->wrap - old->wrap) * size +
+	       (s64)new->count - old->count;
+}
+
+/* remember the furthest producer cursor sent in the peer's RMB */
+static inline void smc_tx_prod_max_advance(struct smc_connection *conn,
+					   union smc_host_cursor *prod)
+{
+	union smc_host_cursor max;
+
+	smc_curs_copy(&max, &conn->tx_prod_max, conn);
+	if (smc_curs_valid_advance(conn->peer_rmbe_size, &max, prod))
+		smc_curs_copy(&conn->tx_prod_max, prod, conn);
 }
 
 static inline void smc_host_cursor_to_cdc(union smc_cdc_cursor *peer,
