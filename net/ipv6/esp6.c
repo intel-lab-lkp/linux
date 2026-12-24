@@ -351,6 +351,7 @@ static struct ip_esp_hdr *esp6_output_udp_encap(struct sk_buff *skb,
 {
 	struct udphdr *uh;
 	unsigned int len;
+	struct xfrm_offload *xo = xfrm_offload(skb);
 
 	len = skb->len + esp->tailen - skb_transport_offset(skb);
 	if (len > U16_MAX)
@@ -362,7 +363,8 @@ static struct ip_esp_hdr *esp6_output_udp_encap(struct sk_buff *skb,
 	udp_set_len_short(uh, len);
 	uh->check = 0;
 
-	*skb_mac_header(skb) = IPPROTO_UDP;
+	if (!xo || encap_type != UDP_ENCAP_ESPINUDP)
+		*skb_mac_header(skb) = IPPROTO_UDP;
 
 	return (struct ip_esp_hdr *)(uh + 1);
 }
