@@ -261,17 +261,9 @@ struct ntfs_sb_info {
 		u64 lbo, lbo2;
 		struct ntfs_inode *ni;
 		struct wnd_bitmap bitmap; // $MFT::Bitmap
-		/*
-		 * MFT records [11-24) used to expand MFT itself.
-		 * They always marked as used in $MFT::Bitmap
-		 * 'reserved_bitmap' contains real bitmap of these records.
-		 */
-		ulong reserved_bitmap; // Bitmap of used records [11 - 24)
 		size_t next_free; // The next record to allocate from
 		size_t used; // MFT valid size in records.
 		u32 recs_mirr; // Number of records in MFTMirr
-		u8 next_reserved;
-		u8 reserved_bitmap_inited;
 	} mft;
 
 	struct {

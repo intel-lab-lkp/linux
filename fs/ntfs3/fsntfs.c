@@ -515,18 +515,19 @@ static int __ntfs_clear_mft_tail(struct ntfs_sb_info *sbi, size_t from,
  *
  * sbi->mft.bitmap is locked for write.
  *
- * NOTE: recursive:
- *	ntfs_look_free_mft ->
+ * NOTE: nested $MFT::$DATA allocation path:
+ *	ntfs_look_free_mft(mft=false) ->
  *	ntfs_extend_mft ->
- *	attr_set_size ->
+ *	attr_set_size_ex ->
  *	ni_insert_nonresident ->
  *	ni_insert_attr ->
  *	ni_ins_attr_ext ->
- *	ntfs_look_free_mft ->
- *	ntfs_extend_mft
+ *	ntfs_look_free_mft(mft=true)
  *
- * To avoid recursive always allocate space for two new MFT records
- * see attrib.c: "at least two MFT to avoid recursive loop".
+ * Nested mft=true calls allocate from the MFT reservation zone (or an
+ * existing free record) and return -ENOSPC rather than recursing into
+ * ntfs_extend_mft().  See also attrib.c: "at least two MFT to avoid
+ * recursive loop".
  */
 static int ntfs_extend_mft(struct ntfs_sb_info *sbi)
 {
@@ -592,13 +593,7 @@ int ntfs_look_free_mft(struct ntfs_sb_info *sbi, CLST *rno, bool mft,
 	int err = 0;
 	size_t zbit, zlen, from, to, fr;
 	size_t mft_total;
-	struct MFT_REF ref;
-	struct super_block *sb = sbi->sb;
 	struct wnd_bitmap *wnd = &sbi->mft.bitmap;
-	u32 ir;
-
-	static_assert(sizeof(sbi->mft.reserved_bitmap) * 8 >=
-		      MFT_REC_FREE - MFT_REC_RESERVED);
 
 	if (!mft)
 		down_write_nested(&wnd->rw_lock, BITMAP_MUTEX_MFT);
@@ -645,99 +640,29 @@ int ntfs_look_free_mft(struct ntfs_sb_info *sbi, CLST *rno, bool mft,
 		mft_total = wnd->nbits;
 
 		err = ntfs_extend_mft(sbi);
-		if (!err) {
-			zbit = mft_total;
-			goto reserve_mft;
-		}
-
-		if (!mft || MFT_REC_FREE == sbi->mft.next_reserved)
+		if (err)
 			goto out;
 
-		err = 0;
+		zbit = mft_total;
+	}
 
-		/*
-		 * Look for free record reserved area [11-16) ==
-		 * [MFT_REC_RESERVED, MFT_REC_FREE ) MFT bitmap always
-		 * marks it as used.
-		 */
-		if (!sbi->mft.reserved_bitmap) {
-			/* Once per session create internal bitmap for 5 bits. */
-			sbi->mft.reserved_bitmap = 0xFF;
-
-			ref.high = 0;
-			for (ir = MFT_REC_RESERVED; ir < MFT_REC_FREE; ir++) {
-				struct inode *i;
-				struct ntfs_inode *ni;
-				struct MFT_REC *mrec;
-
-				ref.low = cpu_to_le32(ir);
-				ref.seq = cpu_to_le16(ir);
-
-				i = ntfs_iget5(sb, &ref, NULL);
-				if (IS_ERR(i)) {
-next:
-					ntfs_notice(
-						sb,
-						"Invalid reserved record %x",
-						ref.low);
-					continue;
-				}
-				if (is_bad_inode(i)) {
-					iput(i);
-					goto next;
-				}
-
-				ni = ntfs_i(i);
-
-				mrec = ni->mi.mrec;
-
-				if (!is_rec_base(mrec))
-					goto next;
-
-				if (mrec->hard_links)
-					goto next;
-
-				if (!ni_std(ni))
-					goto next;
-
-				if (ni_find_attr(ni, NULL, NULL, ATTR_NAME,
-						 NULL, 0, NULL, NULL))
-					goto next;
-
-				__clear_bit(ir - MFT_REC_RESERVED,
-					    &sbi->mft.reserved_bitmap);
-			}
-		}
-
-		/* Scan 5 bits for zero. Bit 0 == MFT_REC_RESERVED */
-		zbit = find_next_zero_bit(&sbi->mft.reserved_bitmap,
-					  MFT_REC_FREE, MFT_REC_RESERVED);
-		if (zbit >= MFT_REC_FREE) {
-			sbi->mft.next_reserved = MFT_REC_FREE;
-			goto out;
-		}
-
-		zlen = 1;
-		sbi->mft.next_reserved = zbit;
-	} else {
 reserve_mft:
-		zlen = zbit == MFT_REC_FREE ? (MFT_REC_USER - MFT_REC_FREE) : 4;
-		if (zbit + zlen > wnd->nbits)
-			zlen = wnd->nbits - zbit;
+	zlen = zbit == MFT_REC_FREE ? (MFT_REC_USER - MFT_REC_FREE) : 4;
+	if (zbit + zlen > wnd->nbits)
+		zlen = wnd->nbits - zbit;
 
-		while (zlen > 1 && !wnd_is_free(wnd, zbit, zlen))
-			zlen -= 1;
+	while (zlen > 1 && !wnd_is_free(wnd, zbit, zlen))
+		zlen -= 1;
 
-		/* [zbit, zbit + zlen) will be used for MFT itself. */
-		from = sbi->mft.used;
-		if (from < zbit)
-			from = zbit;
-		to = zbit + zlen;
-		if (from < to) {
-			err = __ntfs_clear_mft_tail(sbi, from, to, !mft);
-			if (err)
-				goto out;
-		}
+	/* [zbit, zbit + zlen) will be used for MFT itself. */
+	from = sbi->mft.used;
+	if (from < zbit)
+		from = zbit;
+	to = zbit + zlen;
+	if (from < to) {
+		err = __ntfs_clear_mft_tail(sbi, from, to, !mft);
+		if (err)
+			goto out;
 	}
 
 	if (mft) {
@@ -796,8 +721,6 @@ found:
 			}
 			goto out;
 		}
-	} else if (*rno >= MFT_REC_RESERVED && sbi->mft.reserved_bitmap_inited) {
-		__set_bit(*rno - MFT_REC_RESERVED, &sbi->mft.reserved_bitmap);
 	}
 
 out:
@@ -825,8 +748,6 @@ void ntfs_mark_rec_free(struct ntfs_sb_info *sbi, CLST rno, bool is_mft)
 			ntfs_set_state(sbi, NTFS_DIRTY_ERROR);
 		else
 			wnd_set_free(wnd, rno, 1);
-	} else if (rno >= MFT_REC_RESERVED && sbi->mft.reserved_bitmap_inited) {
-		__clear_bit(rno - MFT_REC_RESERVED, &sbi->mft.reserved_bitmap);
 	}
 
 	if (rno < wnd_zone_bit(wnd))
