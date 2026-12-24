@@ -24,14 +24,11 @@
 struct gb_cap {
 	struct device		*parent;
 	struct gb_connection	*connection;
-	struct kref		kref;
-	struct list_head	node;
 	bool			disabled; /* connection getting disabled */
 
 	struct mutex		mutex;
 	struct cdev		cdev;
-	struct device		*class_device;
-	dev_t			dev_num;
+	struct device		dev;
 };
 
 static const struct class cap_class = {
@@ -40,46 +37,12 @@ static const struct class cap_class = {
 
 static dev_t cap_dev_num;
 static DEFINE_IDA(cap_minors_map);
-static LIST_HEAD(cap_list);
-static DEFINE_MUTEX(list_mutex);
 
-static void cap_kref_release(struct kref *kref)
+static void cap_dev_release(struct device *dev)
 {
-	struct gb_cap *cap = container_of(kref, struct gb_cap, kref);
+	struct gb_cap *cap = container_of(dev, struct gb_cap, dev);
 
 	kfree(cap);
-}
-
-/*
- * All users of cap take a reference (from within list_mutex lock), before
- * they get a pointer to play with. And the structure will be freed only after
- * the last user has put the reference to it.
- */
-static void put_cap(struct gb_cap *cap)
-{
-	kref_put(&cap->kref, cap_kref_release);
-}
-
-/* Caller must call put_cap() after using struct gb_cap */
-static struct gb_cap *get_cap(struct cdev *cdev)
-{
-	struct gb_cap *cap;
-
-	mutex_lock(&list_mutex);
-
-	list_for_each_entry(cap, &cap_list, node) {
-		if (&cap->cdev == cdev) {
-			kref_get(&cap->kref);
-			goto unlock;
-		}
-	}
-
-	cap = NULL;
-
-unlock:
-	mutex_unlock(&list_mutex);
-
-	return cap;
 }
 
 static int cap_get_endpoint_uid(struct gb_cap *cap, u8 *euid)
@@ -182,22 +145,8 @@ done:
 
 static int cap_open(struct inode *inode, struct file *file)
 {
-	struct gb_cap *cap = get_cap(inode->i_cdev);
+	file->private_data = container_of(inode->i_cdev, struct gb_cap, cdev);
 
-	/* cap structure can't get freed until file descriptor is closed */
-	if (cap) {
-		file->private_data = cap;
-		return 0;
-	}
-
-	return -ENODEV;
-}
-
-static int cap_release(struct inode *inode, struct file *file)
-{
-	struct gb_cap *cap = file->private_data;
-
-	put_cap(cap);
 	return 0;
 }
 
@@ -292,7 +241,6 @@ static long cap_ioctl_unlocked(struct file *file, unsigned int cmd,
 static const struct file_operations cap_fops = {
 	.owner		= THIS_MODULE,
 	.open		= cap_open,
-	.release	= cap_release,
 	.unlocked_ioctl	= cap_ioctl_unlocked,
 };
 
@@ -312,15 +260,15 @@ int gb_cap_connection_init(struct gb_connection *connection)
 	cap->connection = connection;
 	mutex_init(&cap->mutex);
 	gb_connection_set_data(connection, cap);
-	kref_init(&cap->kref);
 
-	mutex_lock(&list_mutex);
-	list_add(&cap->node, &cap_list);
-	mutex_unlock(&list_mutex);
+	device_initialize(&cap->dev);
+	cap->dev.parent = cap->parent;
+	cap->dev.class = &cap_class;
+	cap->dev.release = cap_dev_release;
 
 	ret = gb_connection_enable(connection);
 	if (ret)
-		goto err_list_del;
+		goto err_put_device;
 
 	minor = ida_alloc_max(&cap_minors_map, NUM_MINORS - 1, GFP_KERNEL);
 	if (minor < 0) {
@@ -329,35 +277,24 @@ int gb_cap_connection_init(struct gb_connection *connection)
 	}
 
 	/* Add a char device to allow userspace to interact with cap */
-	cap->dev_num = MKDEV(MAJOR(cap_dev_num), minor);
-	cdev_init(&cap->cdev, &cap_fops);
-
-	ret = cdev_add(&cap->cdev, cap->dev_num, 1);
+	cap->dev.devt = MKDEV(MAJOR(cap_dev_num), minor);
+	ret = dev_set_name(&cap->dev, "gb-authenticate-%d", minor);
 	if (ret)
 		goto err_remove_ida;
 
-	/* Add a soft link to the previously added char-dev within the bundle */
-	cap->class_device = device_create(&cap_class, cap->parent, cap->dev_num,
-					  NULL, "gb-authenticate-%d", minor);
-	if (IS_ERR(cap->class_device)) {
-		ret = PTR_ERR(cap->class_device);
-		goto err_del_cdev;
-	}
+	cdev_init(&cap->cdev, &cap_fops);
+	ret = cdev_device_add(&cap->cdev, &cap->dev);
+	if (ret)
+		goto err_remove_ida;
 
 	return 0;
 
-err_del_cdev:
-	cdev_del(&cap->cdev);
 err_remove_ida:
 	ida_free(&cap_minors_map, minor);
 err_connection_disable:
 	gb_connection_disable(connection);
-err_list_del:
-	mutex_lock(&list_mutex);
-	list_del(&cap->node);
-	mutex_unlock(&list_mutex);
-
-	put_cap(cap);
+err_put_device:
+	put_device(&cap->dev);
 
 	return ret;
 }
@@ -371,9 +308,8 @@ void gb_cap_connection_exit(struct gb_connection *connection)
 
 	cap = gb_connection_get_data(connection);
 
-	device_destroy(&cap_class, cap->dev_num);
-	cdev_del(&cap->cdev);
-	ida_free(&cap_minors_map, MINOR(cap->dev_num));
+	cdev_device_del(&cap->cdev, &cap->dev);
+	ida_free(&cap_minors_map, MINOR(cap->dev.devt));
 
 	/*
 	 * Disallow any new ioctl operations on the char device and wait for
@@ -386,17 +322,7 @@ void gb_cap_connection_exit(struct gb_connection *connection)
 	/* All pending greybus operations should have finished by now */
 	gb_connection_disable(cap->connection);
 
-	/* Disallow new users to get access to the cap structure */
-	mutex_lock(&list_mutex);
-	list_del(&cap->node);
-	mutex_unlock(&list_mutex);
-
-	/*
-	 * All current users of cap would have taken a reference to it by
-	 * now, we can drop our reference and wait the last user will get
-	 * cap freed.
-	 */
-	put_cap(cap);
+	put_device(&cap->dev);
 }
 
 int cap_init(void)
