@@ -362,14 +362,26 @@ static int amdgpu_dma_buf_vmap(struct dma_buf *dma_buf, struct iosys_map *map)
 {
 	struct drm_gem_object *obj = dma_buf->priv;
 	struct amdgpu_bo *bo = gem_to_amdgpu_bo(obj);
+	struct dma_buf_attachment *attach;
+	u32 domains = bo->allowed_domains;
 	int ret;
 
 	/*
-	 * Pin to keep buffer in place while it's vmap'ed. The actual
-	 * domain is not that important as long as it's mapable. Using
-	 * GTT and VRAM should be compatible with most use cases.
+	 * The buffer has to stay in place until vunmap() completes, so pin
+	 * it. Pick the domain the same way amdgpu_dma_buf_pin() does: an
+	 * attachment that cannot do P2P only ever reads the buffer through
+	 * the CPU, and a VRAM-resident buffer is reachable through the PCIe
+	 * BAR alone. That is slow and, on some bridges, does not even
+	 * return the current contents of the buffer.
 	 */
-	ret = amdgpu_bo_pin(bo, AMDGPU_GEM_DOMAIN_GTT | AMDGPU_GEM_DOMAIN_VRAM);
+	list_for_each_entry(attach, &dma_buf->attachments, node)
+		if (!attach->peer2peer)
+			domains &= ~AMDGPU_GEM_DOMAIN_VRAM;
+
+	if (!domains)
+		domains = AMDGPU_GEM_DOMAIN_GTT;
+
+	ret = amdgpu_bo_pin(bo, domains);
 	if (ret)
 		return ret;
 	ret = drm_gem_dmabuf_vmap(dma_buf, map);
