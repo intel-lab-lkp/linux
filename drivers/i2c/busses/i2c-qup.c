@@ -2000,6 +2000,9 @@ static int qup_i2c_resume(struct device *device)
 {
 	int ret;
 
+	if (pm_runtime_suspended(device))
+		return 0;
+
 	ret = qup_i2c_pm_resume_runtime(device);
 	if (ret)
 		return ret;
