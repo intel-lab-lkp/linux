@@ -10,7 +10,8 @@
 #include <dt-bindings/phy/phy.h>
 #include <dt-bindings/usb/pd.h>
 #include "sm8650.dtsi"
-#include "pm8010.dtsi"
+#include "pm8010_m.dtsi"
+#include "pm8010_n.dtsi"
 #include "pm8550.dtsi"
 #include "pm8550b.dtsi"
 #define PMK8550VE_SID 8

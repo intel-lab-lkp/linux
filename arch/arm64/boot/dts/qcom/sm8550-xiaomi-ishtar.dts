@@ -9,7 +9,7 @@
 #include <dt-bindings/input/input.h>
 #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
 #include "sm8550.dtsi"
-#include "pm8010.dtsi"
+#include "pm8010_m.dtsi"
 #include "pm8550.dtsi"
 #include "pm8550b.dtsi"
 #define PMK8550VE_SID 5
@@ -130,10 +130,6 @@
 			reg = <0x0 0xff800000 0x0 0x600000>;
 			no-map;
 		};
-	};
-
-	thermal-zones {
-		/delete-node/ pm8010-n-thermal;
 	};
 
 	vph_pwr: vph-pwr-regulator {
@@ -662,11 +658,6 @@
 		vddpcie0p9-supply = <&vreg_pmu_pcie_0p9>;
 		vddpcie1p8-supply = <&vreg_pmu_pcie_1p8>;
 	};
-};
-
-/* The second PM8010 is not populated on this board */
-&pm8010_n {
-	status = "disabled";
 };
 
 &pm8550_gpios {
