@@ -1124,6 +1124,7 @@ out:
 int ksmbd_vfs_zero_holes(struct ksmbd_file *fp)
 {
 	struct file *f = fp->filp;
+	struct file *seek_filp;
 	const struct cred *saved_cred;
 	loff_t size, pos = 0;
 	char *zero_buf;
@@ -1138,19 +1139,33 @@ int ksmbd_vfs_zero_holes(struct ksmbd_file *fp)
 		return 0;
 
 	/*
+	 * vfs_llseek() moves f_pos, which is the CurrentByteOffset that
+	 * clients query and set, so look up the holes through a file of
+	 * our own. Without FMODE_LSEEK, vfs_llseek() would fail anyway.
+	 */
+	if (!(f->f_mode & FMODE_LSEEK))
+		return -ESPIPE;
+	seek_filp = dentry_open(&f->f_path, O_RDONLY | O_LARGEFILE,
+				f->f_cred);
+	if (IS_ERR(seek_filp))
+		return PTR_ERR(seek_filp);
+
+	/*
 	 * FALLOC_FL_ZERO_RANGE may leave unwritten extents, which SEEK_DATA
 	 * reports as holes. Write zeroes into each hole so that clearing the
 	 * sparse attribute leaves the file fully allocated.
 	 */
 	zero_buf = kvzalloc(SZ_64K, GFP_KERNEL);
-	if (!zero_buf)
+	if (!zero_buf) {
+		fput(seek_filp);
 		return -ENOMEM;
+	}
 
 	saved_cred = override_creds(f->f_cred);
 	while (pos < size) {
 		loff_t data, hole;
 
-		hole = vfs_llseek(f, pos, SEEK_HOLE);
+		hole = vfs_llseek(seek_filp, pos, SEEK_HOLE);
 		if (hole == -ENXIO || hole >= size)
 			break;
 		if (hole < 0) {
@@ -1158,7 +1173,7 @@ int ksmbd_vfs_zero_holes(struct ksmbd_file *fp)
 			goto out;
 		}
 
-		data = vfs_llseek(f, hole, SEEK_DATA);
+		data = vfs_llseek(seek_filp, hole, SEEK_DATA);
 		if (data == -ENXIO) {
 			data = size;
 		} else if (data < 0) {
@@ -1190,6 +1205,7 @@ int ksmbd_vfs_zero_holes(struct ksmbd_file *fp)
 	err = file_write_and_wait(f);
 out:
 	revert_creds(saved_cred);
+	fput(seek_filp);
 	kvfree(zero_buf);
 	return err;
 }
