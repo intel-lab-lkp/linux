@@ -26,8 +26,9 @@ static int boot_config_proc_show(struct seq_file *m, void *v)
 static int __init copy_xbc_key_value_list(char *dst, size_t size)
 {
 	struct xbc_node *leaf, *vnode;
-	char *key, *end = dst + size;
+	char *key;
 	const char *val;
+	size_t len = 0;
 	char q;
 	int ret = 0;
 
@@ -39,10 +40,11 @@ static int __init copy_xbc_key_value_list(char *dst, size_t size)
 		ret = xbc_node_compose_key(leaf, key, XBC_KEYLEN_MAX);
 		if (ret < 0)
 			break;
-		ret = snprintf(dst, rest(dst, end), "%s = ", key);
+		ret = snprintf(dst && len < size ? dst + len : NULL,
+			       rest(len, size), "%s = ", key);
 		if (ret < 0)
 			break;
-		dst += ret;
+		len += ret;
 		vnode = xbc_node_get_child(leaf);
 		if (vnode) {
 			xbc_array_for_each_value(vnode, val) {
@@ -50,29 +52,32 @@ static int __init copy_xbc_key_value_list(char *dst, size_t size)
 					q = '\'';
 				else
 					q = '"';
-				ret = snprintf(dst, rest(dst, end), "%c%s%c%s",
-					q, val, q, xbc_node_is_array(vnode) ? ", " : "\n");
+				ret = snprintf(dst && len < size ? dst + len : NULL,
+					       rest(len, size), "%c%s%c%s", q, val, q,
+					       xbc_node_is_array(vnode) ? ", " : "\n");
 				if (ret < 0)
 					goto out;
-				dst += ret;
+				len += ret;
 			}
 		} else {
-			ret = snprintf(dst, rest(dst, end), "\"\"\n");
+			ret = snprintf(dst && len < size ? dst + len : NULL,
+				       rest(len, size), "\"\"\n");
 			if (ret < 0)
 				break;
-			dst += ret;
+			len += ret;
 		}
 	}
 	if (cmdline_has_extra_options() && ret >= 0 && boot_command_line[0]) {
-		ret = snprintf(dst, rest(dst, end), "# Parameters from bootloader:\n# %s\n",
+		ret = snprintf(dst && len < size ? dst + len : NULL,
+			       rest(len, size), "# Parameters from bootloader:\n# %s\n",
 			       boot_command_line);
 		if (ret > 0)
-			dst += ret;
+			len += ret;
 	}
 out:
 	kfree(key);
 
-	return ret < 0 ? ret : dst - (end - size);
+	return ret < 0 ? ret : (int)len;
 }
 
 static int __init proc_boot_config_init(void)
