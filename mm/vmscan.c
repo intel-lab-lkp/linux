@@ -298,24 +298,14 @@ static inline bool can_reclaim_anon_pages(struct mem_cgroup *memcg,
 					  int nid,
 					  struct scan_control *sc)
 {
-	if (memcg == NULL) {
-		/*
-		 * For non-memcg reclaim, is there space in any swap device?
-		 * And under GFP_NOIO, is there enough swapcached anon to make
-		 * scanning anon worthwhile?
-		 */
-		if (get_nr_swap_pages() > 0 &&
-		    !reclaimable_anon_is_low(memcg, nid, sc))
-			return true;
-	} else {
-		/*
-		 * Is the memcg below its swap limit, and under GFP_NOIO does
-		 * it have enough swapcached anon to make scanning worthwhile?
-		 */
-		if (mem_cgroup_get_nr_swap_pages(memcg) > 0 &&
-		    !reclaimable_anon_is_low(memcg, nid, sc))
-			return true;
-	}
+	/*
+	 * Is there space in any swap device (or, for memcg reclaim, below the
+	 * memcg's swap limit), and under GFP_NOIO does it have enough
+	 * swapcached anon to make scanning worthwhile?
+	 */
+	if (mem_cgroup_get_nr_swap_pages(memcg) > 0 &&
+	    !reclaimable_anon_is_low(memcg, nid, sc))
+		return true;
 
 	/*
 	 * The page can not be swapped.
