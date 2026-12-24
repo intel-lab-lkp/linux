@@ -336,6 +336,20 @@ static int mdp5_plane_atomic_check(struct drm_plane *plane,
 	if (WARN_ON(!crtc_state))
 		return -EINVAL;
 
+	/*
+	 * A duplicated state holds the pipes the plane had when it was saved.
+	 * Suspend has released those since, so go by the current plane state.
+	 */
+	if (state->duplicated) {
+		struct mdp5_plane_state *old_state =
+					to_mdp5_plane_state(old_plane_state);
+		struct mdp5_plane_state *new_state =
+					to_mdp5_plane_state(new_plane_state);
+
+		new_state->hwpipe = old_state->hwpipe;
+		new_state->r_hwpipe = old_state->r_hwpipe;
+	}
+
 	return mdp5_plane_atomic_check_with_state(crtc_state, new_plane_state);
 }
 
