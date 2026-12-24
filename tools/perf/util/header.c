@@ -732,11 +732,11 @@ static int write_cpu_topology(struct feat_fd *ff,
 		ret = do_write(ff, &env->cpu[j].core_id,
 			       sizeof(env->cpu[j].core_id));
 		if (ret < 0)
-			return ret;
+			goto done;
 		ret = do_write(ff, &env->cpu[j].socket_id,
 			       sizeof(env->cpu[j].socket_id));
 		if (ret < 0)
-			return ret;
+			goto done;
 	}
 
 	if (!tp->die_cpus_lists)
@@ -756,7 +756,7 @@ static int write_cpu_topology(struct feat_fd *ff,
 		ret = do_write(ff, &env->cpu[j].die_id,
 			       sizeof(env->cpu[j].die_id));
 		if (ret < 0)
-			return ret;
+			goto done;
 	}
 
 done:
