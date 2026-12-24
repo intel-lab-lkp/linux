@@ -409,6 +409,22 @@ static int mvebu_gpio_to_irq(struct gpio_chip *chip, unsigned int pin)
 /*
  * Functions implementing the irq_chip methods
  */
+static int mvebu_gpio_irq_reqres(struct irq_data *d)
+{
+	struct irq_chip_generic *gc = irq_data_get_irq_chip_data(d);
+	struct mvebu_gpio_chip *mvchip = gc->private;
+
+	return gpiochip_reqres_irq(&mvchip->chip, irqd_to_hwirq(d));
+}
+
+static void mvebu_gpio_irq_relres(struct irq_data *d)
+{
+	struct irq_chip_generic *gc = irq_data_get_irq_chip_data(d);
+	struct mvebu_gpio_chip *mvchip = gc->private;
+
+	gpiochip_relres_irq(&mvchip->chip, irqd_to_hwirq(d));
+}
+
 static void mvebu_gpio_irq_ack(struct irq_data *d)
 {
 	struct irq_chip_generic *gc = irq_data_get_irq_chip_data(d);
@@ -1459,6 +1475,8 @@ static int mvebu_gpio_probe(struct platform_device *pdev)
 	ct->chip.irq_unmask = mvebu_gpio_level_irq_unmask;
 	ct->chip.irq_set_type = mvebu_gpio_irq_set_type;
 	ct->chip.irq_set_wake = mvebu_gpio_set_wake_irq;
+	ct->chip.irq_request_resources = mvebu_gpio_irq_reqres;
+	ct->chip.irq_release_resources = mvebu_gpio_irq_relres;
 	ct->chip.flags = IRQCHIP_SET_TYPE_MASKED | IRQCHIP_MASK_ON_SUSPEND;
 	ct->chip.name = mvchip->chip.label;
 
@@ -1469,6 +1487,8 @@ static int mvebu_gpio_probe(struct platform_device *pdev)
 	ct->chip.irq_unmask = mvebu_gpio_edge_irq_unmask;
 	ct->chip.irq_set_type = mvebu_gpio_irq_set_type;
 	ct->chip.irq_set_wake = mvebu_gpio_set_wake_irq;
+	ct->chip.irq_request_resources = mvebu_gpio_irq_reqres;
+	ct->chip.irq_release_resources = mvebu_gpio_irq_relres;
 	ct->chip.flags = IRQCHIP_SET_TYPE_MASKED | IRQCHIP_MASK_ON_SUSPEND;
 	ct->handler = handle_edge_irq;
 	ct->chip.name = mvchip->chip.label;
