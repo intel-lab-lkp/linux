@@ -565,59 +565,107 @@ void ext4_bio_write_folio(struct ext4_io_submit *io, struct folio *folio,
 }
 
 /*
- * If the current writeback range starts beyond the zeroed EOF pending
- * range that straddles i_disksize, wait for the zeroed data from
- * ext4_block_zero_eof() to be written out first. Otherwise, extending
- * i_disksize may expose stale data in the old EOF block.
+ * If the current writeback range extends beyond a pending or failed zeroed
+ * EOF block straddling i_disksize, wait for any pending writeback to finish
+ * and reject further metadata updates if the inode remains failed.
  */
-static void ext4_iomap_wb_disksize_pending_wait(struct inode *inode,
+static int ext4_iomap_wb_check_disksize_blocked(struct inode *inode,
 						loff_t pos, size_t size)
 {
-	loff_t disksize = READ_ONCE(EXT4_I(inode)->i_disksize);
-	loff_t pstart, plen;
+	unsigned int blocksize = i_blocksize(inode);
+	struct ext4_inode_info *ei = EXT4_I(inode);
+	int pbit = ext4_inode_state_wait_bit(EXT4_STATE_DISKSIZE_GROW_PENDING);
+	int fbit = ext4_inode_state_wait_bit(EXT4_STATE_DISKSIZE_GROW_FAILED);
+	loff_t end = pos + size;
+	unsigned long state;
+	loff_t disksize;
 
-	/*
-	 * Overwrite I/Os and I/Os covering the EOF block do not need to
-	 * wait: the former do not advance i_disksize past the pending
-	 * boundary, and the latter are the pending I/O itself (cleared in
-	 * the bio completion path).
-	 */
-	if (pos < round_up(disksize, i_blocksize(inode)))
-		return;
+	for (;;) {
+		if (!ext4_state_disksize_grow_blocked(inode))
+			return 0;
 
-	plen = ext4_iomap_get_disksize_pending_range(inode, &pstart);
-	if (!plen || pos < pstart + plen)
-		return;
+		down_read(&ei->i_data_sem);
+		state = READ_ONCE(*ext4_inode_state_wait_word(inode));
+		disksize = ei->i_disksize;
+		up_read(&ei->i_data_sem);
 
-	trace_ext4_iomap_wb_disksize_pending_wait(inode, pos, size);
-	ext4_iomap_wait_disksize_pending(inode);
+		if (!(state & ((1UL << pbit) | (1UL << fbit))))
+			return 0;
+		if (end <= disksize)
+			return 0;
+		if (!(state & (1UL << pbit)))
+			return -EIO;
+		if (pos < round_up(disksize, blocksize))
+			return (state & (1UL << fbit)) ? -EIO : 0;
+
+		trace_ext4_iomap_wb_disksize_pending_wait(inode, pos, size);
+		ext4_iomap_wait_disksize_pending(inode);
+	}
 }
 
 static int ext4_iomap_wb_update_disksize(handle_t *handle, struct inode *inode,
-					 loff_t end, bool is_disksize_grow)
+					 loff_t pos, loff_t end,
+					 bool is_disksize_grow)
 {
-	loff_t new_disksize, i_size;
+	unsigned int blocksize = i_blocksize(inode);
+	int pbit = ext4_inode_state_wait_bit(EXT4_STATE_DISKSIZE_GROW_PENDING);
+	int fbit = ext4_inode_state_wait_bit(EXT4_STATE_DISKSIZE_GROW_FAILED);
+	loff_t target_disksize, i_size;
 	struct ext4_inode_info *ei = EXT4_I(inode);
+	struct ext4_iloc iloc;
+	unsigned long state;
+	bool updated = false;
 	int ret;
+
+	ret = ext4_reserve_inode_write(handle, inode, &iloc);
+	if (ret) {
+		EXT4_ERROR_INODE_ERR(inode, -ret, "Failed to mark inode dirty");
+		return ret;
+	}
 
 	/*
 	 * Races with truncate are avoided by checking i_size under
 	 * i_data_sem.
 	 */
 	down_write(&ei->i_data_sem);
-	i_size = i_size_read(inode);
+	state = READ_ONCE(*ext4_inode_state_wait_word(inode));
+	if (state & (1UL << fbit)) {
+		bool beyond_disksize = end > ei->i_disksize;
 
-	/*
-	 * EXT4_STATE_DISKSIZE_GROW_PENDING is cleared when the pending
-	 * I/O completes. However, another thread may have re-set the bit
-	 * between that point and here, meaning i_disksize has already
-	 * been advanced and a new EOF zeroing has been initiated. In that
-	 * case, do not advance i_disksize to i_size; leave it to the
-	 * next pending grow ioend.
-	 */
-	if (is_disksize_grow &&
-	    ext4_test_inode_state(inode, EXT4_STATE_DISKSIZE_GROW_PENDING))
-		is_disksize_grow = false;
+		up_write(&ei->i_data_sem);
+		brelse(iloc.bh);
+		/*
+		 * Do not advance i_disksize or allow unwritten extent
+		 * conversion past a failed/recovering i_disksize boundary.
+		 */
+		return beyond_disksize ? -EIO : 0;
+	}
+	if (state & (1UL << pbit)) {
+		if (end <= ei->i_disksize) {
+			up_write(&ei->i_data_sem);
+			brelse(iloc.bh);
+			return 0;
+		}
+		if (pos >= round_up(ei->i_disksize, blocksize)) {
+			/*
+			 * A healthy PENDING started after our pre-handle wait;
+			 * stop the handle, wait for it to finish, and retry.
+			 */
+			up_write(&ei->i_data_sem);
+			brelse(iloc.bh);
+			return -EAGAIN;
+		}
+		/*
+		 * Another thread already advanced i_disksize and started a
+		 * newer healthy PENDING on the block covering pos: leave
+		 * i_disksize to that pending grow ioend without failing this
+		 * ioend spuriously.
+		 */
+		up_write(&ei->i_data_sem);
+		brelse(iloc.bh);
+		return 0;
+	}
+	i_size = i_size_read(inode);
 
 	/*
 	 * Update i_disksize to i_size when EXT4_IOMAP_IOEND_DISKSIZE_GROW_IO
@@ -632,16 +680,24 @@ static int ext4_iomap_wb_update_disksize(handle_t *handle, struct inode *inode,
 	 * This is because the extent is only converted to written state
 	 * after the data has been persisted.
 	 */
-	new_disksize = is_disksize_grow ? i_size : min(end, i_size);
-	if (new_disksize > ei->i_disksize) {
+	target_disksize = is_disksize_grow ? i_size : min(end, i_size);
+	if (target_disksize > ei->i_disksize) {
 		trace_ext4_iomap_wb_update_disksize(inode, end, i_size,
-				ei->i_disksize, new_disksize, is_disksize_grow);
-		WRITE_ONCE(ei->i_disksize, new_disksize);
+				ei->i_disksize, target_disksize,
+				is_disksize_grow);
+		WRITE_ONCE(ei->i_disksize, target_disksize);
+		updated = true;
 	}
 	up_write(&ei->i_data_sem);
-	ret = ext4_mark_inode_dirty(handle, inode);
-	if (ret)
-		EXT4_ERROR_INODE_ERR(inode, -ret, "Failed to mark inode dirty");
+
+	if (updated) {
+		ret = ext4_mark_iloc_dirty(handle, inode, &iloc);
+		if (ret)
+			EXT4_ERROR_INODE_ERR(inode, -ret,
+					     "Failed to mark inode dirty");
+	} else {
+		brelse(iloc.bh);
+	}
 
 	return ret;
 }
@@ -673,8 +729,11 @@ static void ext4_iomap_finish_ioend(struct iomap_ioend *ioend)
 	    end <= READ_ONCE(EXT4_I(inode)->i_disksize) && !is_disksize_grow)
 		goto out;
 
+retry:
 	/* Wait for disksize-pending zeroed data to be written out. */
-	ext4_iomap_wb_disksize_pending_wait(inode, pos, size);
+	ret = ext4_iomap_wb_check_disksize_blocked(inode, pos, size);
+	if (unlikely(ret))
+		goto out;
 
 	/*
 	 * We may need to convert one extent, update the i_disksize and
@@ -690,8 +749,16 @@ static void ext4_iomap_finish_ioend(struct iomap_ioend *ioend)
 
 	/* Update on-disk size after I/O is completed. */
 	if (end > READ_ONCE(EXT4_I(inode)->i_disksize) || is_disksize_grow) {
-		ret = ext4_iomap_wb_update_disksize(handle, inode, end,
+		ret = ext4_iomap_wb_update_disksize(handle, inode, pos, end,
 						    is_disksize_grow);
+		if (ret == -EAGAIN) {
+			err = ext4_journal_stop(handle);
+			if (err) {
+				ret = err;
+				goto out_err;
+			}
+			goto retry;
+		}
 		if (ret)
 			goto out_journal;
 	}
@@ -711,6 +778,27 @@ out_err:
 			 inode->i_ino, ret);
 	}
 out:
+	/*
+	 * ext4_iomap_end_bio() cleared PENDING/FAILED on a successful data
+	 * bio to avoid workqueue deadlocks.  If metadata completion failed
+	 * before i_disksize could be advanced (e.g. ext4_journal_start() or
+	 * ext4_reserve_inode_write() error), re-arm FAILED before ending folio
+	 * writeback.  Never shrink an already-published i_disksize here, since
+	 * this worker does not hold i_rwsem or drain concurrent DIO.
+	 */
+	if (unlikely(!ioend->io_bio.bi_status && is_disksize_grow &&
+		     ret < 0)) {
+		struct ext4_inode_info *ei = EXT4_I(inode);
+		unsigned int blocksize = i_blocksize(inode);
+
+		down_read(&ei->i_data_sem);
+		if (!IS_ALIGNED(ei->i_disksize, blocksize) &&
+		    round_down(pos, blocksize) <= ei->i_disksize &&
+		    ei->i_disksize < round_up(end, blocksize) &&
+		    ei->i_disksize < i_size_read(inode))
+			ext4_iomap_mark_disksize_failed(inode);
+		up_read(&ei->i_data_sem);
+	}
 	iomap_finish_ioends(ioend, ret);
 }
 
@@ -751,8 +839,12 @@ void ext4_iomap_end_bio(struct bio *bio)
 	 * state set in ext4_block_zero_eof() and wake up all waiters
 	 * that will update the inode i_disksize.
 	 */
-	if (io_mode == EXT4_IOMAP_IOEND_DISKSIZE_GROW_IO)
-		ext4_iomap_clear_disksize_pending(ioend->io_inode);
+	if (io_mode == EXT4_IOMAP_IOEND_DISKSIZE_GROW_IO) {
+		if (ioend->io_bio.bi_status)
+			ext4_iomap_fail_disksize_pending(ioend->io_inode);
+		else
+			ext4_iomap_clear_disksize_pending(ioend->io_inode);
+	}
 
 	spin_lock_irqsave(&ei->i_completed_io_lock, flags);
 	if (list_empty(&ei->i_rsv_conversion_list))
