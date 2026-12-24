@@ -719,8 +719,8 @@ struct lpfc_vport {
 #define LPFC_VMID_PRIO_TAG_DISABLE	0 /* Disable */
 #define LPFC_VMID_PRIO_TAG_SUP_TARGETS	1 /* Allow supported targets only */
 #define LPFC_VMID_PRIO_TAG_ALL_TARGETS	2 /* Allow all targets */
-	unsigned long *vmid_priority_range;
 #define LPFC_VMID_MAX_PRIORITY_RANGE    256
+	DECLARE_BITMAP(vmid_priority_range, LPFC_VMID_MAX_PRIORITY_RANGE);
 #define LPFC_VMID_PRIORITY_BITMAP_SIZE  32
 	u8 vmid_flag;
 #define LPFC_VMID_IN_USE		0x1

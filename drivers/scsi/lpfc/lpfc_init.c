@@ -4656,14 +4656,6 @@ lpfc_vmid_res_alloc(struct lpfc_hba *phba, struct lpfc_vport *vport)
 		vport->max_vmid = phba->cfg_max_vmid;
 		vport->cur_vmid_cnt = 0;
 
-		vport->vmid_priority_range = bitmap_zalloc
-			(LPFC_VMID_MAX_PRIORITY_RANGE, GFP_KERNEL);
-
-		if (!vport->vmid_priority_range) {
-			kfree(vport->vmid);
-			return -ENOMEM;
-		}
-
 		hash_init(vport->hash_table);
 	}
 	return 0;
@@ -4858,7 +4850,6 @@ lpfc_create_port(struct lpfc_hba *phba, int instance, struct device *dev)
 
 out_free_vmid:
 	kfree(vport->vmid);
-	bitmap_free(vport->vmid_priority_range);
 out_put_shost:
 	scsi_host_put(shost);
 out:
