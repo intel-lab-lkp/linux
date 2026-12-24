@@ -4684,6 +4684,12 @@ static int nvme_scan_ns_list(struct nvme_ctrl *ctrl)
 
 			if (!nsid)	/* end of the list? */
 				goto out;
+			if (nsid == NVME_NSID_ALL || nsid <= prev) {
+				dev_err(ctrl->device,
+					"invalid NSID %#x in NS list\n", nsid);
+				ret = -EINVAL;
+				goto free;
+			}
 			async_schedule_domain(nvme_scan_ns_async, &scan_info,
 						&domain);
 			if (prev + 1 < nsid)
