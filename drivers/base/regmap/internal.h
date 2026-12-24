@@ -340,6 +340,11 @@ struct regmap_ram_data {
 	bool *written;
 	enum regmap_endian reg_endian;
 	bool (*noinc_reg)(struct regmap_ram_data *data, unsigned int reg);
+
+	/* Raw access only */
+	bool no_gather;			/* Refuse gather writes */
+	int write_err;			/* Fail writes that start at... */
+	unsigned int write_err_reg;	/* ...this register */
 };
 
 /*

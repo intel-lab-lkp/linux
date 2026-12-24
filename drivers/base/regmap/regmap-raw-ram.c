@@ -29,11 +29,10 @@ static unsigned int decode_reg(struct regmap_ram_data *data, const void *reg)
 	return decode - data->base_reg;
 }
 
-static int regmap_raw_ram_gather_write(void *context,
-				       const void *reg, size_t reg_len,
-				       const void *val, size_t val_len)
+static int regmap_raw_ram_do_write(struct regmap_ram_data *data,
+				   const void *reg, size_t reg_len,
+				   const void *val, size_t val_len)
 {
-	struct regmap_ram_data *data = context;
 	unsigned int r;
 	u16 *our_buf = (u16 *)data->vals;
 	int i;
@@ -44,6 +43,9 @@ static int regmap_raw_ram_gather_write(void *context,
 		return -EINVAL;
 
 	r = decode_reg(data, reg);
+	if (data->write_err && r == data->write_err_reg)
+		return data->write_err;
+
 	if (data->noinc_reg && data->noinc_reg(data, r)) {
 		memcpy(&our_buf[r], val + val_len - 2, 2);
 		data->written[r] = true;
@@ -57,10 +59,21 @@ static int regmap_raw_ram_gather_write(void *context,
 	return 0;
 }
 
+static int regmap_raw_ram_gather_write(void *context,
+				       const void *reg, size_t reg_len,
+				       const void *val, size_t val_len)
+{
+	struct regmap_ram_data *data = context;
+
+	if (data->no_gather)
+		return -ENOTSUPP;
+
+	return regmap_raw_ram_do_write(data, reg, reg_len, val, val_len);
+}
+
 static int regmap_raw_ram_write(void *context, const void *data, size_t count)
 {
-	return regmap_raw_ram_gather_write(context, data, 2,
-					   data + 2, count - 2);
+	return regmap_raw_ram_do_write(context, data, 2, data + 2, count - 2);
 }
 
 static int regmap_raw_ram_read(void *context,
