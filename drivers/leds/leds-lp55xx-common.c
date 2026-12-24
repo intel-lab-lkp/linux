@@ -1029,7 +1029,7 @@ static int lp55xx_init_device(struct lp55xx_chip *chip)
 	ret = lp55xx_detect_device(chip);
 	if (ret) {
 		dev_err(dev, "device detection err: %d\n", ret);
-		goto err;
+		goto err_post_init;
 	}
 
 	/* chip specific initialization */
@@ -1043,7 +1043,6 @@ static int lp55xx_init_device(struct lp55xx_chip *chip)
 
 err_post_init:
 	lp55xx_deinit_device(chip);
-err:
 	return ret;
 }
 
