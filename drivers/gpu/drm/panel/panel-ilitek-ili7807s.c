@@ -31,6 +31,8 @@ struct ili7807s {
 	const struct panel_desc *desc;
 
 	struct regulator_bulk_data *supplies;
+	struct regulator *wled;
+	bool wled_enabled;
 	struct gpio_desc *reset_gpio;
 };
 
@@ -156,15 +158,33 @@ static const struct drm_panel_funcs ili7807s_panel_funcs = {
 
 static int ili7807s_bl_update_status(struct backlight_device *bl)
 {
-	struct mipi_dsi_device *dsi = bl_get_data(bl);
+	struct ili7807s *ctx = bl_get_data(bl);
+	struct mipi_dsi_device *dsi = ctx->dsi;
 	u16 brightness = backlight_get_brightness(bl);
 	int ret;
+
+	if (brightness && ctx->wled && !ctx->wled_enabled) {
+		ret = regulator_enable(ctx->wled);
+		if (ret)
+			return ret;
+
+		ctx->wled_enabled = true;
+	}
 
 	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
 
 	ret = mipi_dsi_dcs_set_display_brightness_large(dsi, brightness);
 
 	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
+
+	if (!brightness && ctx->wled_enabled) {
+		int err = regulator_disable(ctx->wled);
+
+		if (err)
+			return err;
+
+		ctx->wled_enabled = false;
+	}
 
 	return ret;
 }
@@ -173,16 +193,17 @@ static const struct backlight_ops ili7807s_bl_ops = {
 	.update_status = ili7807s_bl_update_status,
 };
 
-static struct backlight_device *ili7807s_create_backlight(struct mipi_dsi_device *dsi)
+static struct backlight_device *ili7807s_create_backlight(struct ili7807s *ctx)
 {
-	struct device *dev = &dsi->dev;
+	struct device *dev = &ctx->dsi->dev;
 	const struct backlight_properties props = {
 		.type           = BACKLIGHT_RAW,
 		.brightness     = 0x3fff,
 		.max_brightness = 0x3fff,
+		.power          = BACKLIGHT_POWER_OFF,
 	};
 
-	return devm_backlight_device_register(dev, dev_name(dev), dev, dsi,
+	return devm_backlight_device_register(dev, dev_name(dev), dev, ctx,
 					      &ili7807s_bl_ops, &props);
 }
 
@@ -252,7 +273,15 @@ static int ili7807s_probe(struct mipi_dsi_device *dsi)
 		return ret;
 
 	if (!ctx->panel.backlight) {
-		ctx->panel.backlight = ili7807s_create_backlight(dsi);
+		ctx->wled = devm_regulator_get_optional(dev, "wled");
+		if (IS_ERR(ctx->wled)) {
+			if (PTR_ERR(ctx->wled) != -ENODEV)
+				return dev_err_probe(dev, PTR_ERR(ctx->wled),
+						     "failed to get wled supply\n");
+			ctx->wled = NULL;
+		}
+
+		ctx->panel.backlight = ili7807s_create_backlight(ctx);
 		if (IS_ERR(ctx->panel.backlight))
 			return dev_err_probe(dev, PTR_ERR(ctx->panel.backlight),
 					     "failed to create backlight\n");
