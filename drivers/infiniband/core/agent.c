@@ -223,6 +223,11 @@ int ib_agent_port_close(struct ib_device *device, int port_num)
 	spin_unlock_irqrestore(&ib_agent_port_list_lock, flags);
 
 	if (port_priv->agent[1])
+		flush_work(&port_priv->agent[1]->qp->recv_cq->work);
+	if (port_priv->agent[0])
+		flush_work(&port_priv->agent[0]->qp->recv_cq->work);
+
+	if (port_priv->agent[1])
 		ib_unregister_mad_agent(port_priv->agent[1]);
 	if (port_priv->agent[0])
 		ib_unregister_mad_agent(port_priv->agent[0]);
