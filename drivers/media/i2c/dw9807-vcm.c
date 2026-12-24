@@ -7,6 +7,7 @@
 #include <linux/iopoll.h>
 #include <linux/module.h>
 #include <linux/pm_runtime.h>
+#include <linux/regulator/consumer.h>
 #include <media/v4l2-ctrls.h>
 #include <media/v4l2-device.h>
 
@@ -24,6 +25,8 @@
  */
 #define DW9807_CTRL_STEPS	16
 #define DW9807_CTRL_DELAY_US	1000
+/* Supplies on to the first I2C transfer */
+#define DW9807_POWER_SETTLE_US	5000
 
 #define DW9807_CTL_ADDR		0x02
 /*
@@ -42,6 +45,8 @@ struct dw9807_device {
 	struct v4l2_ctrl_handler ctrls_vcm;
 	struct v4l2_subdev sd;
 	u16 current_val;
+	struct regulator *vdd;
+	struct regulator *vio;
 };
 
 static inline struct dw9807_device *sd_to_dw9807_vcm(
@@ -208,12 +213,16 @@ static int dw9807_vcm_suspend(struct device *dev)
 		usleep_range(DW9807_CTRL_DELAY_US, DW9807_CTRL_DELAY_US + 10);
 	}
 
-	/* Power down */
+	/*
+	 * Power down. A failure is not fatal: the supplies are cut below, and
+	 * an error here would leave the device marked active for good.
+	 */
 	ret = i2c_master_send(client, tx_data, sizeof(tx_data));
-	if (ret < 0) {
+	if (ret < 0)
 		dev_err(&client->dev, "I2C write CTL fail ret = %d\n", ret);
-		return ret;
-	}
+
+	regulator_disable(dw9807_dev->vio);
+	regulator_disable(dw9807_dev->vdd);
 
 	return 0;
 }
@@ -232,11 +241,21 @@ static int dw9807_vcm_resume(struct device *dev)
 	const char tx_data[2] = { DW9807_CTL_ADDR, 0x00 };
 	int ret, val;
 
+	ret = regulator_enable(dw9807_dev->vdd);
+	if (ret)
+		return ret;
+
+	ret = regulator_enable(dw9807_dev->vio);
+	if (ret)
+		goto err_vdd_off;
+
+	usleep_range(DW9807_POWER_SETTLE_US, DW9807_POWER_SETTLE_US + 1000);
+
 	/* Power on */
 	ret = i2c_master_send(client, tx_data, sizeof(tx_data));
 	if (ret < 0) {
 		dev_err(&client->dev, "I2C write CTL fail ret = %d\n", ret);
-		return ret;
+		goto err_vio_off;
 	}
 
 	for (val = dw9807_dev->current_val % DW9807_CTRL_STEPS;
@@ -250,6 +269,13 @@ static int dw9807_vcm_resume(struct device *dev)
 	}
 
 	return 0;
+
+err_vio_off:
+	regulator_disable(dw9807_dev->vio);
+err_vdd_off:
+	regulator_disable(dw9807_dev->vdd);
+
+	return ret;
 }
 
 /*
@@ -273,6 +299,16 @@ static int dw9807_probe(struct i2c_client *client)
 	dw9807_dev = devm_kzalloc_obj(&client->dev, *dw9807_dev);
 	if (!dw9807_dev)
 		return -ENOMEM;
+
+	dw9807_dev->vdd = devm_regulator_get(&client->dev, "vdd");
+	if (IS_ERR(dw9807_dev->vdd))
+		return dev_err_probe(&client->dev, PTR_ERR(dw9807_dev->vdd),
+				     "failed to get vdd regulator\n");
+
+	dw9807_dev->vio = devm_regulator_get(&client->dev, "vio");
+	if (IS_ERR(dw9807_dev->vio))
+		return dev_err_probe(&client->dev, PTR_ERR(dw9807_dev->vio),
+				     "failed to get vio regulator\n");
 
 	v4l2_i2c_subdev_init(&dw9807_dev->sd, client, &dw9807_ops);
 	dw9807_dev->sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
