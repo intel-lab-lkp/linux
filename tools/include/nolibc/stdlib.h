@@ -441,6 +441,7 @@ char *u64toa(uint64_t in)
 static __attribute__((unused))
 uintmax_t __strtox(const char *nptr, char **endptr, int base, intmax_t lower_limit, uintmax_t upper_limit)
 {
+	const char *start = nptr, *digits = nptr;
 	const char signed_ = lower_limit != 0;
 	unsigned char neg = 0, overflow = 0;
 	uintmax_t val = 0, limit, old_val;
@@ -467,16 +468,17 @@ uintmax_t __strtox(const char *nptr, char **endptr, int base, intmax_t lower_lim
 		limit = upper_limit;
 
 	if ((base == 0 || base == 16) &&
-	    (strncmp(nptr, "0x", 2) == 0 || strncmp(nptr, "0X", 2) == 0)) {
+	    (strncmp(nptr, "0x", 2) == 0 || strncmp(nptr, "0X", 2) == 0) &&
+	    isxdigit(nptr[2])) {
 		base = 16;
 		nptr += 2;
 	} else if (base == 0 && strncmp(nptr, "0", 1) == 0) {
 		base = 8;
-		nptr += 1;
 	} else if (base == 0) {
 		base = 10;
 	}
 
+	digits = nptr;
 	while (*nptr) {
 		c = *nptr;
 
@@ -506,6 +508,8 @@ out:
 		SET_ERRNO(ERANGE);
 		val = limit;
 	}
+	if (nptr == digits)
+		nptr = start;
 	if (endptr)
 		*endptr = (char *)nptr;
 	return neg ? -val : val;
