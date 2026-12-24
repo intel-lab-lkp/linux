@@ -1282,7 +1282,7 @@ static void writepages_finish(struct ceph_osd_request *req)
 	 * page truncation thread, possibly losing some data that
 	 * raced its way in
 	 */
-	remove_page = !(ceph_caps_issued(ci) &
+	remove_page = rc < 0 || !(ceph_caps_issued(ci) &
 			(CEPH_CAP_FILE_CACHE|CEPH_CAP_FILE_LAZYIO));
 
 	if (num_ops > 1 &&

@@ -1020,6 +1020,14 @@ out_ctx:
 	return err;
 }
 
+static int ceph_flush(struct file *file, fl_owner_t id)
+{
+	if ((file->f_mode & FMODE_WRITE) == 0)
+		return 0;
+
+	return filemap_check_wb_err(file->f_mapping, file->f_wb_err);
+}
+
 int ceph_release(struct inode *inode, struct file *file)
 {
 	struct ceph_client *cl = ceph_inode_to_client(inode);
@@ -3350,6 +3358,7 @@ static ssize_t ceph_copy_file_range(struct file *src_file, loff_t src_off,
 
 const struct file_operations ceph_file_fops = {
 	.open = ceph_open,
+	.flush = ceph_flush,
 	.release = ceph_release,
 	.llseek = ceph_llseek,
 	.read_iter = ceph_read_iter,
