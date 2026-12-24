@@ -344,6 +344,8 @@ int hfsplus_get_block(struct inode *inode, sector_t iblock,
 			return 0;
 		if (iblock > hip->fs_blocks)
 			return -EIO;
+		if (inode->i_ino == HFSPLUS_ALLOC_CNID)
+			return -EIO;
 		if (ablock >= hip->alloc_blocks) {
 			res = hfsplus_file_extend(inode, false);
 			if (res)

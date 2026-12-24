@@ -152,6 +152,11 @@ again:
 		err = -EIO;
 		goto fail;
 	}
+	if (cnid < HFSPLUS_FIRSTUSER_CNID) {
+		pr_err("invalid catalog entry id %u in lookup\n", cnid);
+		err = -EIO;
+		goto fail;
+	}
 	hfs_find_exit(&fd);
 	inode = hfsplus_iget(dir->i_sb, cnid);
 	if (IS_ERR(inode))
