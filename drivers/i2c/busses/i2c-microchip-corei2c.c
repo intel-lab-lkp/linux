@@ -412,8 +412,15 @@ static int mchp_corei2c_xfer(struct i2c_adapter *adap, struct i2c_msg *msgs,
 
 	time_left = wait_for_completion_timeout(&idev->msg_complete,
 						idev->adapter.timeout);
-	if (!time_left)
+	if (!time_left) {
+		/*
+		 * The transfer is stuck, e.g. after a bus error or an SCL low
+		 * timeout. Reset the controller so that it releases the bus
+		 * and the next transfer starts from a clean state.
+		 */
+		mchp_corei2c_reset(idev);
 		return -ETIMEDOUT;
+	}
 
 	if (idev->msg_err)
 		return idev->msg_err;
