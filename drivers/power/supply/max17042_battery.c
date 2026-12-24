@@ -73,6 +73,10 @@
 #define MAX17055_DNR_POLL_US		10000
 #define MAX17055_DNR_TIMEOUT_US		2000000
 #define MAX17055_INIT_RETRY_DELAY_MS	10000
+/* CONFIG.TEX: the gauge takes its temperature from the host */
+#define MAX17042_CONFIG_TEX		BIT(8)
+/* How often the io-channel temperature is written to the gauge */
+#define MAX17042_TEMP_WRITE_MS		20000
 #define MAX17055_REFRESH_POLL_US		10000
 #define MAX17055_REFRESH_TIMEOUT_US	1000000
 
@@ -97,6 +101,7 @@ struct max17042_chip {
 	int    temp_min;	/* in tenths of degree Celsius */
 	int    temp_max;	/* in tenths of degree Celsius */
 	struct iio_channel *temp_chan;	/* battery thermistor on an external ADC */
+	struct delayed_work temp_work;	/* writes temp_chan's reading to the gauge */
 };
 
 static enum power_supply_property max17042_battery_props[] = {
@@ -144,6 +149,15 @@ static int max17042_get_temperature(struct max17042_chip *chip, int *temp)
 
 		/* millidegree Celsius to tenths of a degree */
 		*temp /= 100;
+
+		/*
+		 * With CONFIG.TEX set, the gauge uses its Temp register, which
+		 * only the host writes, for the TALRT_Th alerts and for its
+		 * temperature compensation. 1/256 degree Celsius per LSB.
+		 */
+		if (regmap_test_bits(map, MAX17042_CONFIG, MAX17042_CONFIG_TEX) > 0)
+			regmap_write(map, MAX17042_TEMP,
+				     (u16)DIV_ROUND_CLOSEST(*temp * 256, 10));
 		return 0;
 	}
 
@@ -155,6 +169,25 @@ static int max17042_get_temperature(struct max17042_chip *chip, int *temp)
 	/* The value is converted into deci-centigrade scale */
 	*temp = MAX17042_TEMPERATURE_LSB(*temp * 10);
 	return 0;
+}
+
+static void max17042_temp_worker(struct work_struct *work)
+{
+	struct max17042_chip *chip = container_of(to_delayed_work(work),
+						  struct max17042_chip, temp_work);
+	int temp;
+
+	/* The read writes the temperature to the gauge */
+	max17042_get_temperature(chip, &temp);
+	queue_delayed_work(system_freezable_wq, &chip->temp_work,
+			   msecs_to_jiffies(MAX17042_TEMP_WRITE_MS));
+}
+
+static void max17042_cancel_temp_work(void *data)
+{
+	struct max17042_chip *chip = data;
+
+	cancel_delayed_work_sync(&chip->temp_work);
 }
 
 static int max17042_get_status(struct max17042_chip *chip, int *status)
@@ -1591,6 +1624,15 @@ static int max17042_probe(struct i2c_client *client, struct device *dev, int irq
 
 	chip->irq = irq;
 
+	if (chip->temp_chan) {
+		INIT_DEFERRABLE_WORK(&chip->temp_work, max17042_temp_worker);
+		ret = devm_add_action_or_reset(dev, max17042_cancel_temp_work,
+					       chip);
+		if (ret)
+			return ret;
+		queue_delayed_work(system_freezable_wq, &chip->temp_work, 0);
+	}
+
 	ret = regmap_read(chip->regmap, MAX17042_STATUS, &val);
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to read status\n");
@@ -1678,6 +1720,9 @@ static int max17042_resume(struct device *dev)
 		/* re-arm runtime SOC alerts */
 		max17042_enable_soc_alerts(chip);
 	}
+
+	if (chip->temp_chan)
+		mod_delayed_work(system_freezable_wq, &chip->temp_work, 0);
 
 	return 0;
 }
