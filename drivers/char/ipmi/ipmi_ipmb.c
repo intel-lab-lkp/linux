@@ -443,14 +443,13 @@ static void ipmi_ipmb_request_events(void *send_info)
 
 static void ipmi_ipmb_cleanup(struct ipmi_ipmb_dev *iidev)
 {
-	if (iidev->slave) {
+	if (iidev->slave)
 		i2c_slave_unregister(iidev->slave);
-		if (iidev->slave != iidev->client)
-			i2c_unregister_device(iidev->slave);
-	}
+	ipmi_ipmb_stop_thread(iidev);
+	if (iidev->slave && iidev->slave != iidev->client)
+		i2c_unregister_device(iidev->slave);
 	iidev->slave = NULL;
 	iidev->client = NULL;
-	ipmi_ipmb_stop_thread(iidev);
 }
 
 static void ipmi_ipmb_remove(struct i2c_client *client)
