@@ -74,10 +74,7 @@ void sm750_set_power_mode(unsigned int mode)
 
 void sm750_set_current_gate(unsigned int gate)
 {
-	if (get_power_mode() == POWER_MODE_CTRL_MODE_MODE1)
-		poke32(MODE1_GATE, gate);
-	else
-		poke32(MODE0_GATE, gate);
+	poke32(get_power_mode() == POWER_MODE_CTRL_MODE_MODE1 ? MODE1_GATE : MODE0_GATE, gate);
 }
 
 /*
