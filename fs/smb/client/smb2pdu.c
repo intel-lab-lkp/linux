@@ -1149,7 +1149,7 @@ SMB2_negotiate(const unsigned int xid,
 {
 	struct smb_rqst rqst;
 	struct smb2_negotiate_req *req;
-	struct smb2_negotiate_rsp *rsp;
+	struct smb2_negotiate_rsp *rsp = NULL;
 	struct kvec iov[1];
 	struct kvec rsp_iov;
 	int rc;
@@ -1232,7 +1232,6 @@ SMB2_negotiate(const unsigned int xid,
 	rc = cifs_send_recv(xid, ses, server,
 			    &rqst, &resp_buftype, flags, &rsp_iov);
 	cifs_small_buf_release(req);
-	rsp = (struct smb2_negotiate_rsp *)rsp_iov.iov_base;
 	/*
 	 * No tcon so can't do
 	 * cifs_stats_inc(&tcon->stats.smb2_stats.smb2_com_fail[SMB2...]);
@@ -1243,6 +1242,7 @@ SMB2_negotiate(const unsigned int xid,
 	} else if (rc != 0)
 		goto neg_exit;
 
+	rsp = (struct smb2_negotiate_rsp *)rsp_iov.iov_base;
 	u16 dialect = le16_to_cpu(rsp->DialectRevision);
 	if (strcmp(server->vals->version_string,
 		   SMB3ANY_VERSION_STRING) == 0) {
@@ -1391,7 +1391,8 @@ SMB2_negotiate(const unsigned int xid,
 	if (server->cipher_type && !rc)
 		rc = smb3_crypto_aead_allocate(server);
 neg_exit:
-	free_rsp_buf(resp_buftype, rsp);
+	if (rsp)
+		free_rsp_buf(resp_buftype, rsp);
 	return rc;
 }
 
