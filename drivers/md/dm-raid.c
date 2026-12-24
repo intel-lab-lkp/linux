@@ -2420,9 +2420,12 @@ static int super_init_validation(struct raid_set *rs, struct md_rdev *rdev)
 		 */
 		if (!test_bit(FirstUse, &r->flags) && (r->raid_disk >= 0)) {
 			role = le32_to_cpu(sb2->array_position);
-			/* Bound @role before it indexes the failed_devices stack bitmap. */
-			if (role < 0 || role >= rs->raid_disks)
+			if (role < 0)
 				continue;
+			if (role >= MAX_RAID_DEVICES) {
+				rs->ti->error = "Invalid array_position in superblock";
+				return -EINVAL;
+			}
 
 			if (role != r->raid_disk) {
 				if (rs_is_raid10(rs) && __is_raid10_near(mddev->layout)) {
