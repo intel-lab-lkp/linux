@@ -418,6 +418,17 @@ static long swap_inode_boot_loader(struct super_block *sb,
 		goto journal_err_out;
 	}
 
+	/* Wait for all existing dio workers before syncing/recovering EOF */
+	inode_dio_wait(inode);
+	inode_dio_wait(inode_bl);
+
+	err = ext4_iomap_sync_zeroed_eof(inode, 0, LLONG_MAX);
+	if (err)
+		goto journal_err_out;
+	err = ext4_iomap_sync_zeroed_eof(inode_bl, 0, LLONG_MAX);
+	if (err)
+		goto journal_err_out;
+
 	filemap_invalidate_lock(inode->i_mapping);
 	err = filemap_write_and_wait(inode->i_mapping);
 	if (err)
@@ -427,9 +438,11 @@ static long swap_inode_boot_loader(struct super_block *sb,
 	if (err)
 		goto err_out;
 
-	/* Wait for all existing dio workers */
-	inode_dio_wait(inode);
-	inode_dio_wait(inode_bl);
+	if (ext4_state_disksize_grow_active(inode) ||
+	    ext4_state_disksize_grow_active(inode_bl)) {
+		err = -EIO;
+		goto err_out;
+	}
 
 	truncate_inode_pages(&inode->i_data, 0);
 	truncate_inode_pages(&inode_bl->i_data, 0);
@@ -654,9 +667,16 @@ static int ext4_ioctl_setflags(struct inode *inode,
 	if (S_ISREG(inode->i_mode) && !IS_IMMUTABLE(inode) &&
 	    (flags & EXT4_IMMUTABLE_FL)) {
 		inode_dio_wait(inode);
+		err = ext4_iomap_sync_zeroed_eof(inode, 0, LLONG_MAX);
+		if (err)
+			goto flags_out;
 		err = filemap_write_and_wait(inode->i_mapping);
 		if (err)
 			goto flags_out;
+		if (ext4_state_disksize_grow_active(inode)) {
+			err = -EIO;
+			goto flags_out;
+		}
 	}
 
 	handle = ext4_journal_start(inode, EXT4_HT_INODE, 1);

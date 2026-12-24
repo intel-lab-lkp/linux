@@ -1432,6 +1432,7 @@ static void ext4_put_super(struct super_block *sb)
 
 	ext4_xattr_destroy_cache(sbi->s_ea_block_cache);
 	sbi->s_ea_block_cache = NULL;
+	xa_destroy(&sbi->s_disksize_failed_inodes);
 
 	ext4_stop_mmpd(sbi);
 
@@ -1496,6 +1497,7 @@ static struct inode *ext4_alloc_inode(struct super_block *sb)
 	init_rwsem(&ei->xattr_sem);
 	INIT_LIST_HEAD(&ei->i_rsv_conversion_list);
 	spin_lock_init(&ei->i_completed_io_lock);
+	atomic_set(&ei->i_disksize_grow_io, 0);
 	ei->i_sync_tid = 0;
 	ei->i_datasync_tid = 0;
 	INIT_WORK(&ei->i_rsv_conversion_work, ext4_end_io_rsv_work);
@@ -1551,10 +1553,9 @@ static void ext4_destroy_inode(struct inode *inode)
 
 	if (!(EXT4_SB(inode->i_sb)->s_mount_state & EXT4_ERROR_FS) &&
 	    !ext4_emergency_state(inode->i_sb) &&
-	    WARN_ON_ONCE(ext4_test_inode_state(inode,
-				EXT4_STATE_DISKSIZE_GROW_PENDING)))
+	    WARN_ON_ONCE(ext4_state_disksize_grow_active(inode)))
 		ext4_msg(inode->i_sb, KERN_ERR,
-			 "Inode %llu (%p): EXT4_STATE_DISKSIZE_GROW_PENDING not cleared!",
+			 "Inode %llu (%p): disksize grow state not cleared!",
 			 inode->i_ino, EXT4_I(inode));
 }
 
@@ -4463,6 +4464,7 @@ static void ext4_free_sbi(struct ext4_sb_info *sbi)
 	if (!sbi)
 		return;
 
+	xa_destroy(&sbi->s_disksize_failed_inodes);
 	kfree(sbi->s_blockgroup_lock);
 	fs_put_dax(sbi->s_daxdev, NULL);
 	kfree(sbi);
@@ -4475,6 +4477,9 @@ static struct ext4_sb_info *ext4_alloc_sbi(struct super_block *sb)
 	sbi = kzalloc_obj(*sbi);
 	if (!sbi)
 		return NULL;
+
+	xa_init(&sbi->s_disksize_failed_inodes);
+	atomic_set(&sbi->s_disksize_failed_count, 0);
 
 	sbi->s_daxdev = fs_dax_get_by_bdev(sb->s_bdev, &sbi->s_dax_part_off,
 					   NULL, NULL);
