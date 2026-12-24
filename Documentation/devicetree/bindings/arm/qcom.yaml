@@ -1160,6 +1160,7 @@ properties:
       - items:
           - enum:
               - fairphone,fp4
+              - oneplus,ebba
               - samsung,gts7xllite
           - const: qcom,sm7225
 
