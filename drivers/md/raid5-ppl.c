@@ -1146,6 +1146,9 @@ static int ppl_load_distributed(struct ppl_log *log)
 		pplhdr_offset += PPL_HEADER_SIZE >> 9;
 	}
 
+	if (pplhdr && pplhdr == prev_pplhdr)
+		pplhdr_offset = prev_pplhdr_offset;
+
 	/* no valid ppl found */
 	if (!pplhdr)
 		ppl_conf->mismatch_count++;
