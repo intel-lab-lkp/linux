@@ -786,6 +786,33 @@ static void acpi_thermal_zone_free(void *data)
 	kfree(tz);
 }
 
+/*
+ * NVIDIA N1x (NVDA8810, PLID == 2) firmware reports system and SoC power
+ * in milliwatts via \_TZ.PSYS and \_TZ.PSOC with _CRT == 0x7fffffff.
+ */
+static bool acpi_thermal_is_n1x_power_zone(struct acpi_device *device)
+{
+	const char *bid = acpi_device_bid(device);
+	unsigned long long plid, crt;
+	struct acpi_device *mtel;
+	acpi_status status;
+
+	if (strcmp(bid, "PSYS") && strcmp(bid, "PSOC"))
+		return false;
+
+	mtel = acpi_dev_get_first_match_dev("NVDA8810", NULL, -1);
+	if (!mtel)
+		return false;
+
+	status = acpi_evaluate_integer(mtel->handle, "PLID", NULL, &plid);
+	acpi_dev_put(mtel);
+	if (ACPI_FAILURE(status) || plid != 2)
+		return false;
+
+	status = acpi_evaluate_integer(device->handle, "_CRT", NULL, &crt);
+	return ACPI_SUCCESS(status) && crt == 0x7fffffff;
+}
+
 static int acpi_thermal_probe(struct platform_device *pdev)
 {
 	struct thermal_trip trip_table[ACPI_THERMAL_MAX_NR_TRIPS] = { 0 };
@@ -800,6 +827,9 @@ static int acpi_thermal_probe(struct platform_device *pdev)
 	int i;
 
 	if (!device)
+		return -ENODEV;
+
+	if (acpi_thermal_is_n1x_power_zone(device))
 		return -ENODEV;
 
 	tz = kzalloc_obj(struct acpi_thermal);
