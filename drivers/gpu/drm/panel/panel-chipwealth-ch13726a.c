@@ -127,18 +127,6 @@ static int ch13726a_unprepare(struct drm_panel *panel)
 
 static const struct drm_display_mode thor_bottom_modes[] = {
 	{
-		/* 120Hz */
-		.clock = (1080 + 28 + 4 + 36) * (1240 + 16 + 4 + 8) * 120 / 1000,
-		.hdisplay = 1080,
-		.hsync_start = 1080 + 28,
-		.hsync_end = 1080 + 28 + 4,
-		.htotal = 1080 + 28 + 4 + 36,
-		.vdisplay = 1240,
-		.vsync_start = 1240 + 16,
-		.vsync_end = 1240 + 16 + 4,
-		.vtotal = 1240 + 16 + 4 + 8,
-	},
-	{
 		/* 60Hz */
 		.clock = (1080 + 28 + 4 + 36) * (1240 + 16 + 4 + 8) * 60 / 1000,
 		.hdisplay = 1080,
