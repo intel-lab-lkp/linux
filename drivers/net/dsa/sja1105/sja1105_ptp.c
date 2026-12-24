@@ -881,6 +881,7 @@ int sja1105_ptp_clock_register(struct dsa_switch *ds)
 {
 	struct sja1105_private *priv = ds->priv;
 	struct sja1105_ptp_data *ptp_data = &priv->ptp_data;
+	int rc;
 
 	ptp_data->caps = (struct ptp_clock_info) {
 		.owner		= THIS_MODULE,
@@ -907,16 +908,18 @@ int sja1105_ptp_clock_register(struct dsa_switch *ds)
 	/* Only used on SJA1110 */
 	skb_queue_head_init(&ptp_data->skb_txtstamp_queue);
 
-	ptp_data->clock = ptp_clock_register(&ptp_data->caps, ds->dev);
-	if (IS_ERR_OR_NULL(ptp_data->clock))
-		return PTR_ERR(ptp_data->clock);
-
 	ptp_data->cmd.corrclk4ts = true;
 	ptp_data->cmd.ptpclkadd = PTP_SET_MODE;
 
 	timer_setup(&ptp_data->extts_timer, sja1105_ptp_extts_timer, 0);
 
-	return sja1105_ptp_reset(ds);
+	rc = sja1105_ptp_reset(ds);
+	if (rc)
+		return rc;
+
+	ptp_data->clock = ptp_clock_register(&ptp_data->caps, ds->dev);
+
+	return PTR_ERR_OR_ZERO(ptp_data->clock);
 }
 
 void sja1105_ptp_clock_unregister(struct dsa_switch *ds)
