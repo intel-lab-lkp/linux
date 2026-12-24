@@ -12537,20 +12537,22 @@ static void perf_swevent_cancel_hrtimer(struct perf_event *event)
 	struct hw_perf_event *hwc = &event->hw;
 
 	/*
-	 * Careful: this function can be triggered in the hrtimer handler,
-	 * for cpu-clock events, so hrtimer_cancel() would cause a
-	 * deadlock.
+	 * Careful: this function can be triggered in the hrtimer handler
+	 * itself (for cpu-clock/task-clock events), where hrtimer_cancel()
+	 * would deadlock, or from an NMI when a hardware sibling throttles
+	 * the group, where acquiring hrtimer_cpu_base::lock would deadlock.
 	 *
-	 * So use hrtimer_try_to_cancel() to try to stop the hrtimer,
-	 * and the cpu-clock handler also sets the PERF_HES_STOPPED flag,
-	 * which guarantees that perf_swevent_hrtimer() will stop the
-	 * hrtimer once it sees the PERF_HES_STOPPED flag.
+	 * Skip hrtimer cancellation in NMI context and use
+	 * hrtimer_try_to_cancel() otherwise. Callers set PERF_HES_STOPPED
+	 * beforehand so perf_swevent_hrtimer() stops on its own if it fires
+	 * or is already running, and event_sched_out() will cancel any
+	 * remaining timer outside NMI before the event can migrate CPUs.
 	 */
-	if (is_sampling_event(event) && (hwc->interrupts != MAX_INTERRUPTS)) {
+	if (is_sampling_event(event) && !in_nmi()) {
 		ktime_t remaining = hrtimer_get_remaining(&hwc->hrtimer);
-		local64_set(&hwc->period_left, ktime_to_ns(remaining));
 
-		hrtimer_try_to_cancel(&hwc->hrtimer);
+		if (hrtimer_try_to_cancel(&hwc->hrtimer) > 0)
+			local64_set(&hwc->period_left, ktime_to_ns(remaining));
 	}
 }
 
