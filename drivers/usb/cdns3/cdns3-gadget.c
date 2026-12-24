@@ -2103,11 +2103,16 @@ int cdns3_ep_config(struct cdns3_endpoint *priv_ep, bool enable)
 	u32 bEndpointAddress = priv_ep->num | priv_ep->dir;
 	u32 max_packet_size = priv_ep->wMaxPacketSize;
 	u8 maxburst = priv_ep->bMaxBurst;
+	u8 mult = priv_ep->mult;
 	u32 ep_cfg = 0;
 	u8 buffering;
 	int ret;
 
 	buffering = priv_dev->ep_buf_size - 1;
+
+	/* There are no high-bandwidth endpoints at full speed */
+	if (priv_dev->gadget.speed == USB_SPEED_FULL)
+		mult = 0;
 
 	cdns3_configure_dmult(priv_dev, priv_ep);
 
@@ -2126,7 +2131,7 @@ int cdns3_ep_config(struct cdns3_endpoint *priv_ep, bool enable)
 		break;
 	default:
 		ep_cfg = EP_CFG_EPTYPE(USB_ENDPOINT_XFER_ISOC);
-		buffering = (priv_ep->bMaxBurst + 1) * (priv_ep->mult + 1) - 1;
+		buffering = (priv_ep->bMaxBurst + 1) * (mult + 1) - 1;
 	}
 
 	switch (priv_dev->gadget.speed) {
@@ -2200,7 +2205,7 @@ int cdns3_ep_config(struct cdns3_endpoint *priv_ep, bool enable)
 	}
 
 	ep_cfg |= EP_CFG_MAXPKTSIZE(max_packet_size) |
-		  EP_CFG_MULT(priv_ep->mult) |			/* must match EP setting */
+		  EP_CFG_MULT(mult) |			/* must match EP setting */
 		  EP_CFG_BUFFERING(buffering) |
 		  EP_CFG_MAXBURST(maxburst);
 
@@ -2291,7 +2296,10 @@ usb_ep *cdns3_gadget_match_ep(struct usb_gadget *gadget,
 	priv_ep->flags |= EP_CLAIMED;
 	priv_ep->interval = desc->bInterval ? BIT(desc->bInterval - 1) : 0;
 	priv_ep->wMaxPacketSize =  usb_endpoint_maxp(desc);
-	priv_ep->mult = USB_EP_MAXP_MULT(priv_ep->wMaxPacketSize);
+	priv_ep->mult = 0;
+	if (priv_ep->type == USB_ENDPOINT_XFER_ISOC)
+		priv_ep->mult = min(usb_endpoint_maxp_mult(desc) - 1,
+				    EP_CFG_MULT_MAX);
 	priv_ep->wMaxPacketSize &= USB_ENDPOINT_MAXP_MASK;
 	if (priv_ep->type == USB_ENDPOINT_XFER_ISOC && comp_desc) {
 		priv_ep->mult =  USB_SS_MULT(comp_desc->bmAttributes) - 1;
