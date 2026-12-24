@@ -10,6 +10,7 @@
 #include "drm/drm_modeset_lock.h"
 
 #include <linux/export.h>
+#include <linux/list_sort.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/slab.h>
@@ -48,10 +49,18 @@ int drm_client_modeset_create(struct drm_client_dev *client)
 	if (!client->modesets)
 		return -ENOMEM;
 
+	client->lower_modes = kzalloc_objs(*client->lower_modes, num_crtc);
+	if (!client->lower_modes) {
+		kfree(client->modesets);
+		return -ENOMEM;
+	}
+
 	mutex_init(&client->modeset_mutex);
 
-	drm_for_each_crtc(crtc, dev)
+	drm_for_each_crtc(crtc, dev) {
+		INIT_LIST_HEAD(&client->lower_modes[i]);
 		client->modesets[i++].crtc = crtc;
+	}
 
 	/* Cloning is only supported in the single crtc case. */
 	if (num_crtc == 1)
@@ -72,6 +81,16 @@ err_free:
 	return -ENOMEM;
 }
 
+static void mode_list_destroy(struct drm_device *dev, struct list_head *modes)
+{
+	struct drm_display_mode *mode, *tmp;
+
+	list_for_each_entry_safe(mode, tmp, modes, head) {
+		list_del(&mode->head);
+		drm_mode_destroy(dev, mode);
+	}
+}
+
 static void drm_client_modeset_release(struct drm_client_dev *client)
 {
 	struct drm_mode_set *modeset;
@@ -82,6 +101,9 @@ static void drm_client_modeset_release(struct drm_client_dev *client)
 		drm_mode_destroy(client->dev, modeset->mode);
 		modeset->mode = NULL;
 		modeset->fb = NULL;
+
+		mode_list_destroy(client->dev,
+				  &client->lower_modes[modeset - client->modesets]);
 
 		for (i = 0; i < modeset->num_connectors; i++) {
 			drm_connector_put(modeset->connectors[i]);
@@ -105,6 +127,7 @@ void drm_client_modeset_free(struct drm_client_dev *client)
 	mutex_unlock(&client->modeset_mutex);
 
 	mutex_destroy(&client->modeset_mutex);
+	kfree(client->lower_modes);
 	kfree(client->modesets);
 }
 
@@ -802,6 +825,70 @@ bail:
 	return ret;
 }
 
+static int drm_client_lower_mode_cmp(void *priv, const struct list_head *lh_a,
+				     const struct list_head *lh_b)
+{
+	const struct drm_display_mode *a = list_entry(lh_a, struct drm_display_mode, head);
+	const struct drm_display_mode *b = list_entry(lh_b, struct drm_display_mode, head);
+
+	if (drm_mode_vrefresh(a) != drm_mode_vrefresh(b))
+		return drm_mode_vrefresh(b) - drm_mode_vrefresh(a);
+
+	return a->clock - b->clock;
+}
+
+static void drm_client_pick_lower_modes(struct drm_device *dev,
+					struct drm_connector *connectors[],
+					unsigned int connector_count,
+					const struct drm_display_mode *modes[],
+					struct list_head lower_modes[])
+{
+	unsigned int i;
+
+	for (i = 0; i < connector_count; i++) {
+		struct drm_connector *connector = connectors[i];
+		const struct drm_display_mode *mode = modes[i];
+		const struct drm_display_mode *probed;
+		struct drm_display_mode *lower, *tmp;
+		int clock;
+
+		if (!mode || connector->has_tile ||
+		    (connector->cmdline_mode.specified &&
+		     connector->cmdline_mode.refresh_specified))
+			continue;
+
+		list_for_each_entry(probed, &connector->modes, head) {
+			if (probed->hdisplay != mode->hdisplay ||
+			    probed->vdisplay != mode->vdisplay ||
+			    (probed->flags ^ mode->flags) &
+			    (DRM_MODE_FLAG_INTERLACE | DRM_MODE_FLAG_3D_MASK) ||
+			    (probed->picture_aspect_ratio != mode->picture_aspect_ratio &&
+			     probed->picture_aspect_ratio != HDMI_PICTURE_ASPECT_NONE &&
+			     mode->picture_aspect_ratio != HDMI_PICTURE_ASPECT_NONE) ||
+			    drm_mode_vrefresh(probed) + 1 >= drm_mode_vrefresh(mode) ||
+			    probed->clock >= mode->clock)
+				continue;
+
+			lower = drm_mode_duplicate(dev, probed);
+			if (lower)
+				list_add_tail(&lower->head, &lower_modes[i]);
+		}
+
+		list_sort(NULL, &lower_modes[i], drm_client_lower_mode_cmp);
+
+		clock = mode->clock;
+		list_for_each_entry_safe(lower, tmp, &lower_modes[i], head) {
+			if (lower->clock < clock) {
+				clock = lower->clock;
+				continue;
+			}
+
+			list_del(&lower->head);
+			drm_mode_destroy(dev, lower);
+		}
+	}
+}
+
 /**
  * drm_client_modeset_probe() - Probe for displays
  * @client: DRM client
@@ -809,7 +896,9 @@ bail:
  * @height: Maximum display mode height (optional)
  *
  * This function sets up display pipelines for enabled connectors and stores the
- * config in the client's modeset array.
+ * config in the client's modeset array. For atomic drivers it also stores, for
+ * each output driven by a single connector, the modes of the same size at lower
+ * refresh rates.
  *
  * Returns:
  * Zero on success or negative error code on failure.
@@ -823,6 +912,7 @@ int drm_client_modeset_probe(struct drm_client_dev *client, unsigned int width, 
 	struct drm_client_offset *offsets;
 	unsigned int connector_count = 0;
 	const struct drm_display_mode **modes;
+	struct list_head *lower_modes;
 	struct drm_crtc **crtcs;
 	int i, ret = 0;
 	bool *enabled;
@@ -855,9 +945,14 @@ int drm_client_modeset_probe(struct drm_client_dev *client, unsigned int width, 
 
 	crtcs = kzalloc_objs(*crtcs, connector_count);
 	modes = kzalloc_objs(*modes, connector_count);
+	lower_modes = kzalloc_objs(*lower_modes, connector_count);
+	if (lower_modes) {
+		for (i = 0; i < connector_count; i++)
+			INIT_LIST_HEAD(&lower_modes[i]);
+	}
 	offsets = kzalloc_objs(*offsets, connector_count);
 	enabled = kzalloc_objs(bool, connector_count);
-	if (!crtcs || !modes || !enabled || !offsets) {
+	if (!crtcs || !modes || !lower_modes || !enabled || !offsets) {
 		ret = -ENOMEM;
 		goto out;
 	}
@@ -890,6 +985,10 @@ int drm_client_modeset_probe(struct drm_client_dev *client, unsigned int width, 
 				      crtcs, modes, 0, width, height);
 	}
 
+	if (drm_drv_uses_atomic_modeset(dev))
+		drm_client_pick_lower_modes(dev, connectors, connector_count,
+					    modes, lower_modes);
+
 	mutex_unlock(&dev->mode_config.mutex);
 
 	drm_client_modeset_release(client);
@@ -902,6 +1001,7 @@ int drm_client_modeset_probe(struct drm_client_dev *client, unsigned int width, 
 		if (mode && crtc) {
 			struct drm_mode_set *modeset = drm_client_find_modeset(client, crtc);
 			struct drm_connector *connector = connectors[i];
+			struct list_head *lower;
 
 			drm_dbg_kms(dev, "[CRTC:%d:%s] desired mode %s set (%d,%d)\n",
 				    crtc->base.id, crtc->name,
@@ -924,6 +1024,11 @@ int drm_client_modeset_probe(struct drm_client_dev *client, unsigned int width, 
 			modeset->connectors[modeset->num_connectors++] = connector;
 			modeset->x = offset->x;
 			modeset->y = offset->y;
+
+			lower = &client->lower_modes[modeset - client->modesets];
+			mode_list_destroy(dev, lower);
+			if (modeset->num_connectors == 1)
+				list_splice_init(&lower_modes[i], lower);
 		}
 	}
 
@@ -933,6 +1038,11 @@ out:
 	if (modes)
 		modes_destroy(dev, modes, connector_count);
 	kfree(modes);
+	if (lower_modes) {
+		for (i = 0; i < connector_count; i++)
+			mode_list_destroy(dev, &lower_modes[i]);
+	}
+	kfree(lower_modes);
 	kfree(offsets);
 	kfree(enabled);
 free_connectors:

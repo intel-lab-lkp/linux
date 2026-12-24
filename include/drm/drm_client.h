@@ -152,6 +152,15 @@ struct drm_client_dev {
 	struct drm_mode_set *modesets;
 
 	/**
+	 * @lower_modes:
+	 *
+	 * For each of @modesets, the modes of the same size at lower refresh
+	 * rates, highest refresh rate first, to step down to if the driver
+	 * rejects the configuration. Protected by @modeset_mutex.
+	 */
+	struct list_head *lower_modes;
+
+	/**
 	 * @suspended:
 	 *
 	 * The client has been suspended.
