@@ -2434,13 +2434,29 @@ static int ars_get_status(struct acpi_nfit_desc *acpi_desc)
 	return cmd_rc;
 }
 
+static void ars_finish(struct acpi_nfit_desc *acpi_desc,
+		       struct nfit_spa *nfit_spa)
+{
+	struct nd_region *nd_region = nfit_spa->nd_region;
+	struct device *dev;
+
+	lockdep_assert_held(&acpi_desc->init_mutex);
+
+	acpi_desc->scrub_spa = NULL;
+	if (nd_region) {
+		dev = nd_region_dev(nd_region);
+		nvdimm_region_notify(nd_region, NVDIMM_REVALIDATE_POISON);
+	} else {
+		dev = acpi_desc->dev;
+	}
+	dev_dbg(dev, "ARS: range %d complete\n", nfit_spa->spa->range_index);
+}
+
 static void ars_complete(struct acpi_nfit_desc *acpi_desc,
 		struct nfit_spa *nfit_spa)
 {
 	struct nd_cmd_ars_status *ars_status = acpi_desc->ars_status;
 	struct acpi_nfit_system_address *spa = nfit_spa->spa;
-	struct nd_region *nd_region = nfit_spa->nd_region;
-	struct device *dev;
 
 	lockdep_assert_held(&acpi_desc->init_mutex);
 	/*
@@ -2470,13 +2486,7 @@ static void ars_complete(struct acpi_nfit_desc *acpi_desc,
 	} else
 		return;
 
-	acpi_desc->scrub_spa = NULL;
-	if (nd_region) {
-		dev = nd_region_dev(nd_region);
-		nvdimm_region_notify(nd_region, NVDIMM_REVALIDATE_POISON);
-	} else
-		dev = acpi_desc->dev;
-	dev_dbg(dev, "ARS: range %d complete\n", spa->range_index);
+	ars_finish(acpi_desc, nfit_spa);
 }
 
 static int ars_status_process_records(struct acpi_nfit_desc *acpi_desc)
@@ -2810,17 +2820,6 @@ static int ars_register(struct acpi_nfit_desc *acpi_desc,
 	return acpi_nfit_register_region(acpi_desc, nfit_spa);
 }
 
-static void ars_complete_all(struct acpi_nfit_desc *acpi_desc)
-{
-	struct nfit_spa *nfit_spa;
-
-	list_for_each_entry(nfit_spa, &acpi_desc->spas, list) {
-		if (test_bit(ARS_FAILED, &nfit_spa->ars_state))
-			continue;
-		ars_complete(acpi_desc, nfit_spa);
-	}
-}
-
 static unsigned int __acpi_nfit_scrub(struct acpi_nfit_desc *acpi_desc,
 		int query_rc)
 {
@@ -2851,7 +2850,16 @@ static unsigned int __acpi_nfit_scrub(struct acpi_nfit_desc *acpi_desc,
 				query_rc);
 	}
 
-	ars_complete_all(acpi_desc);
+	/*
+	 * ARS is idle (-EBUSY and -ENOSPC returned above), so a scrub started
+	 * by the kernel is over even if its results could not be matched to
+	 * ->scrub_spa: a short scrub (ND_ARS_RETURN_PREV_DATA) may return the
+	 * results of an earlier scrub of a different range. Do not do this
+	 * if the status query itself failed, as then nothing is known about
+	 * the state of ARS.
+	 */
+	if (acpi_desc->scrub_spa && (!query_rc || query_rc == -EAGAIN))
+		ars_finish(acpi_desc, acpi_desc->scrub_spa);
 	list_for_each_entry(nfit_spa, &acpi_desc->spas, list) {
 		enum nfit_ars_state req_type;
 		int rc;
