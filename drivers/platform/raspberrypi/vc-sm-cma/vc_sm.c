@@ -404,7 +404,6 @@ static const struct dma_buf_ops dma_buf_import_ops = {
 /* Import a dma_buf to be shared with VC. */
 static int
 vc_sm_cma_import_dmabuf_internal(struct dma_buf *dma_buf,
-				 int fd,
 				 struct dma_buf **imported_buf)
 {
 	DEFINE_DMA_BUF_EXPORT_INFO(exp_info);
@@ -420,13 +419,7 @@ vc_sm_cma_import_dmabuf_internal(struct dma_buf *dma_buf,
 	int status;
 
 	/* Setup our allocation parameters */
-	if (fd < 0)
-		get_dma_buf(dma_buf);
-	else
-		dma_buf = dma_buf_get(fd);
-
-	if (!dma_buf)
-		return -EINVAL;
+	get_dma_buf(dma_buf);
 
 	attach = dma_buf_attach(dma_buf, &sm_state->device->dev);
 	if (IS_ERR(attach)) {
@@ -770,7 +763,7 @@ int vc_sm_cma_import_dmabuf(struct dma_buf *src_dmabuf, void **handle)
 		return -EPERM;
 	}
 
-	ret = vc_sm_cma_import_dmabuf_internal(src_dmabuf, -1, &new_dma_buf);
+	ret = vc_sm_cma_import_dmabuf_internal(src_dmabuf, &new_dma_buf);
 
 	if (!ret) {
 		/* Assign valid handle at this time.*/
