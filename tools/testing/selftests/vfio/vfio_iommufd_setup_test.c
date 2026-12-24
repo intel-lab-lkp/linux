@@ -42,6 +42,16 @@ static int vfio_device_ioas_alloc_ioctl(int iommufd, struct iommu_ioas_alloc *al
 	return ioctl(iommufd, IOMMU_IOAS_ALLOC, alloc_args);
 }
 
+static int iommufd_destroy_ioctl(int iommufd, u32 id)
+{
+	struct iommu_destroy destroy_args = {
+		.size = sizeof(destroy_args),
+		.id = id,
+	};
+
+	return ioctl(iommufd, IOMMU_DESTROY, &destroy_args);
+}
+
 static int vfio_device_attach_iommufd_pt_ioctl(int cdev_fd, u32 pt_id)
 {
 	struct vfio_device_attach_iommufd_pt attach_args = {
@@ -129,6 +139,31 @@ TEST_F(vfio_cdev, attach_detatch_pt)
 	ASSERT_EQ(0, vfio_device_ioas_alloc_ioctl(self->iommufd, &alloc_args));
 	ASSERT_EQ(0, vfio_device_attach_iommufd_pt_ioctl(self->cdev_fd, alloc_args.out_ioas_id));
 	ASSERT_EQ(0, vfio_device_detach_iommufd_pt_ioctl(self->cdev_fd));
+}
+
+TEST_F(vfio_cdev, replace_pt)
+{
+	struct iommu_ioas_alloc ioas1, ioas2;
+
+	ASSERT_EQ(0, vfio_device_bind_iommufd_ioctl(self->cdev_fd, self->iommufd));
+	ASSERT_EQ(0, vfio_device_ioas_alloc_ioctl(self->iommufd, &ioas1));
+	ASSERT_EQ(0, vfio_device_ioas_alloc_ioctl(self->iommufd, &ioas2));
+
+	ASSERT_EQ(0, vfio_device_attach_iommufd_pt_ioctl(self->cdev_fd, ioas1.out_ioas_id));
+	ASSERT_EQ(-1, iommufd_destroy_ioctl(self->iommufd, ioas1.out_ioas_id));
+	ASSERT_EQ(EBUSY, errno);
+
+	ASSERT_NE(0, vfio_device_attach_iommufd_pt_ioctl(self->cdev_fd, UINT32_MAX));
+	ASSERT_EQ(-1, iommufd_destroy_ioctl(self->iommufd, ioas1.out_ioas_id));
+	ASSERT_EQ(EBUSY, errno);
+
+	ASSERT_EQ(0, vfio_device_attach_iommufd_pt_ioctl(self->cdev_fd, ioas2.out_ioas_id));
+	ASSERT_EQ(0, iommufd_destroy_ioctl(self->iommufd, ioas1.out_ioas_id));
+	ASSERT_EQ(-1, iommufd_destroy_ioctl(self->iommufd, ioas2.out_ioas_id));
+	ASSERT_EQ(EBUSY, errno);
+
+	ASSERT_EQ(0, vfio_device_detach_iommufd_pt_ioctl(self->cdev_fd));
+	ASSERT_EQ(0, iommufd_destroy_ioctl(self->iommufd, ioas2.out_ioas_id));
 }
 
 TEST_F(vfio_cdev, attach_invalid_pt_fails)
