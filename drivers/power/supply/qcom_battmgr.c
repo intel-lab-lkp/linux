@@ -13,7 +13,9 @@
 #include <linux/property.h>
 #include <linux/soc/qcom/pdr.h>
 #include <linux/soc/qcom/pmic_glink.h>
+#include <linux/limits.h>
 #include <linux/math.h>
+#include <linux/math64.h>
 #include <linux/units.h>
 
 #define BATTMGR_CHEMISTRY_LEN	4
@@ -1395,6 +1397,8 @@ static void qcom_battmgr_sc8280xp_callback(struct qcom_battmgr *battmgr,
 	unsigned int power_state;
 	unsigned int source;
 	unsigned int state;
+	u32 last_full_capacity;
+	u64 capacity_percent;
 	size_t payload_len = len - sizeof(struct pmic_glink_hdr);
 
 	if (payload_len < sizeof(__le32)) {
@@ -1419,11 +1423,19 @@ static void qcom_battmgr_sc8280xp_callback(struct qcom_battmgr *battmgr,
 			goto out_complete;
 		}
 
+		last_full_capacity = le32_to_cpu(resp->info.last_full_capacity);
+		if (last_full_capacity > U32_MAX / 1000) {
+			dev_warn(battmgr->dev,
+				 "ignoring battery information with out-of-range capacity\n");
+			battmgr->error = -ERANGE;
+			goto out_complete;
+		}
+
 		battmgr->unit = le32_to_cpu(resp->info.power_unit);
 
 		battmgr->info.present = true;
 		battmgr->info.design_capacity = le32_to_cpu(resp->info.design_capacity) * 1000;
-		battmgr->info.last_full_capacity = le32_to_cpu(resp->info.last_full_capacity) * 1000;
+		battmgr->info.last_full_capacity = last_full_capacity * 1000;
 		battmgr->info.voltage_max_design = le32_to_cpu(resp->info.design_voltage) * 1000;
 		battmgr->info.capacity_low = le32_to_cpu(resp->info.capacity_low) * 1000;
 		battmgr->info.cycle_count = le32_to_cpu(resp->info.cycle_count);
@@ -1479,9 +1491,10 @@ static void qcom_battmgr_sc8280xp_callback(struct qcom_battmgr *battmgr,
 			 * and convert the divider back to m{W/A}h, which can be
 			 * done without any loss of precision.
 			 */
-			battmgr->status.percent =
-				(100 * le32_to_cpu(resp->status.capacity)) /
-				(battmgr->info.last_full_capacity / 1000);
+			capacity_percent =
+				div_u64(100ULL * le32_to_cpu(resp->status.capacity),
+					battmgr->info.last_full_capacity / 1000);
+			battmgr->status.percent = min_t(u64, capacity_percent, 100);
 		} else {
 			/*
 			 * Let the sysfs handler know no data is available at
