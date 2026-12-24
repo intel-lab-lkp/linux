@@ -806,6 +806,13 @@ int kvm_riscv_vcpu_pmu_ctr_cfg_match(struct kvm_vcpu *vcpu, unsigned long ctr_ba
 
 	ctr_idx = array_index_nospec(ctr_idx, RISCV_KVM_MAX_COUNTERS);
 	pmc = &kvpmu->pmc[ctr_idx];
+
+	/* Firmware counters can only count firmware events */
+	if (is_fevent != (pmc->cinfo.type == SBI_PMU_CTR_TYPE_FW)) {
+		sbiret = SBI_ERR_NOT_SUPPORTED;
+		goto out;
+	}
+
 	pmc->idx = ctr_idx;
 
 	if (is_fevent) {
