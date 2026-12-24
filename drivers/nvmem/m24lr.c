@@ -13,6 +13,7 @@
 
 #include <linux/device.h>
 #include <linux/i2c.h>
+#include <linux/log2.h>
 #include <linux/module.h>
 #include <linux/nvmem-provider.h>
 #include <linux/of.h>
@@ -328,6 +329,9 @@ static ssize_t m24lr_read_reg_le(struct m24lr *m24lr, u64 *val,
 	ssize_t ret;
 	__le64 input = 0;
 
+	if (!is_power_of_2(reg_size) || reg_size > 8)
+		return -EINVAL;
+
 	ret = m24lr_read(m24lr, (u8 *)&input, reg_size, reg_addr, false);
 	if (IS_ERR_VALUE(ret))
 		return ret;
@@ -335,22 +339,7 @@ static ssize_t m24lr_read_reg_le(struct m24lr *m24lr, u64 *val,
 	if (ret != reg_size)
 		return -EINVAL;
 
-	switch (reg_size) {
-	case 1:
-		*val = *(u8 *)&input;
-		break;
-	case 2:
-		*val = le16_to_cpu((__le16)input);
-		break;
-	case 4:
-		*val = le32_to_cpu((__le32)input);
-		break;
-	case 8:
-		*val = le64_to_cpu((__le64)input);
-		break;
-	default:
-		return -EINVAL;
-	}
+	*val = le64_to_cpu(input);
 
 	return 0;
 }
