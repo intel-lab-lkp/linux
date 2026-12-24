@@ -448,6 +448,80 @@ xlog_state_shutdown_callbacks(
 }
 
 /*
+ * Can the iclog at @head_lsn or the next l_iclog_bufs ones reach @tail_lsn? The
+ * last of them reuses the buffer of the first, which has completed by then.
+ * Recovery fails if the head is right at the tail, so that counts. @tail_lsn
+ * can be 0 or more than a cycle back, which xlog_lsn_sub() does not allow.
+ */
+static bool
+xlog_iclog_reaches_tail(
+	struct xlog		*log,
+	xfs_lsn_t		head_lsn,
+	xfs_lsn_t		tail_lsn)
+{
+	int64_t			blocks;
+
+	blocks = (int64_t)(CYCLE_LSN(head_lsn) - CYCLE_LSN(tail_lsn)) *
+			log->l_logBBsize;
+	blocks += (int64_t)BLOCK_LSN(head_lsn) - BLOCK_LSN(tail_lsn);
+	return blocks + (log->l_iclog_bufs + 1) * BTOBB(log->l_iclog_size) >=
+			log->l_logBBsize;
+}
+
+/*
+ * Return the oldest tail that recovery can find once a flush that is issued now
+ * completes. It covers the iclogs that have completed, the others can still be
+ * lost.
+ */
+static xfs_lsn_t
+xlog_lowest_logged_tail(
+	struct xlog		*log)
+{
+	struct xlog_in_core	*iclog = log->l_iclog;
+	xfs_lsn_t		lowest_lsn = log->l_done_tail_lsn;
+
+	do {
+		xfs_lsn_t	lsn = be64_to_cpu(iclog->ic_header->h_tail_lsn);
+
+		if (lsn && XFS_LSN_CMP(lsn, lowest_lsn) < 0)
+			lowest_lsn = lsn;
+	} while ((iclog = iclog->ic_next) != log->l_iclog);
+
+	return lowest_lsn;
+}
+
+/*
+ * Flush early enough that recovery finds a newer tail before the oldest one is
+ * overwritten. If the log is too full for that, xlog_verify_tail() skips the
+ * overwritten log buffers, and needs the metadata behind the new tail to be
+ * stable.
+ */
+static void
+xlog_iclog_check_tail(
+	struct xlog		*log,
+	struct xlog_in_core	*iclog)
+{
+	struct xfs_mount	*mp = log->l_mp;
+	xfs_lsn_t		head_lsn = be64_to_cpu(iclog->ic_header->h_lsn);
+	unsigned int		flush = XLOG_ICL_NEED_FLUSH;
+
+	/*
+	 * An internal log is on the data device, as is all metadata but the
+	 * RT superblock. Mount checks that one before recovery, so the log
+	 * tail does not matter for it.
+	 */
+	if (mp->m_logdev_targp == mp->m_ddev_targp)
+		flush = XLOG_ICL_NEED_FLUSH_LOG;
+
+	if (xlog_iclog_reaches_tail(log, head_lsn, log->l_stable_tail_lsn))
+		iclog->ic_flags |= flush;
+
+	iclog->ic_stable_tail_lsn = NULLCOMMITLSN;
+	if (iclog->ic_flags & (flush | XLOG_ICL_NEED_FLUSH))
+		iclog->ic_stable_tail_lsn = xlog_lowest_logged_tail(log);
+}
+
+/*
  * Flush iclog to disk if this is the last reference to the given iclog and the
  * it is in the WANT_SYNC state.
  *
@@ -516,6 +590,7 @@ xlog_state_release_iclog(
 
 	iclog->ic_state = XLOG_STATE_SYNCING;
 	xlog_verify_tail_lsn(log, iclog);
+	xlog_iclog_check_tail(log, iclog);
 	trace_xlog_iclog_syncing(iclog, _RET_IP_);
 
 	spin_unlock(&log->l_icloglock);
@@ -2447,6 +2522,8 @@ xlog_state_iodone_process_iclog(
 		lowest_lsn = xlog_get_lowest_lsn(log);
 		if (lowest_lsn && XFS_LSN_CMP(lowest_lsn, header_lsn) < 0)
 			return false;
+		log->l_done_tail_lsn =
+			be64_to_cpu(iclog->ic_header->h_tail_lsn);
 		/*
 		 * If there are no callbacks on this iclog, we can mark it clean
 		 * immediately and return. Otherwise we need to run the
@@ -2568,6 +2645,8 @@ xlog_state_done_syncing(
 	if (!xlog_is_shutdown(log)) {
 		ASSERT(iclog->ic_state == XLOG_STATE_SYNCING);
 		iclog->ic_state = XLOG_STATE_DONE_SYNC;
+		if (iclog->ic_stable_tail_lsn != NULLCOMMITLSN)
+			log->l_stable_tail_lsn = iclog->ic_stable_tail_lsn;
 	}
 
 	/*

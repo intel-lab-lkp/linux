@@ -211,6 +211,8 @@ struct xlog_in_core {
 	u32			ic_offset;
 	enum xlog_iclog_state	ic_state;
 	unsigned int		ic_flags;
+	/* stable tail after the flush (0: unknown), or NULLCOMMITLSN: none */
+	xfs_lsn_t		ic_stable_tail_lsn;
 	void			*ic_datap;	/* pointer to iclog data */
 	struct list_head	ic_callbacks;
 
@@ -445,6 +447,9 @@ struct xlog {
 						 * block increment */
 	int			l_curr_block;   /* current logical log block */
 	int			l_prev_block;   /* previous logical log block */
+
+	xfs_lsn_t		l_done_tail_lsn; /* tail in last done iclog */
+	xfs_lsn_t		l_stable_tail_lsn; /* oldest recoverable tail */
 
 	/*
 	 * l_tail_lsn is atomic so it can be set and read without needing to
