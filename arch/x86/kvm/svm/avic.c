@@ -17,9 +17,12 @@
 #include <linux/kvm_types.h>
 #include <linux/hashtable.h>
 #include <linux/amd-iommu.h>
+#include <linux/jiffies.h>
+#include <linux/ktime.h>
 #include <linux/kvm_host.h>
 #include <linux/kvm_irqfd.h>
 #include <linux/sysfs.h>
+#include <linux/workqueue.h>
 
 #include <asm/irq_remapping.h>
 #include <asm/msr.h>
@@ -277,6 +280,41 @@ static int avic_ga_log_notifier(u32 ga_tag)
 		kvm_vcpu_wake_up(vcpu);
 
 	return 0;
+}
+
+/*
+ * Minimum interval between scan admissions under kvm_lock. GA log overflows
+ * can burst, and each scan walks every VM while holding the lock.
+ */
+#define AVIC_GA_LOG_SCAN_INTERVAL_MS 100
+
+static void avic_ga_log_overflow_scan(struct work_struct *work)
+{
+	/* Only this non-reentrant work item accesses the deadline. */
+	static ktime_t next_scan;
+	unsigned long delay = 0;
+	s64 remaining_ns;
+
+	if (kvm_lapic_wake_vcpus_with_pending_irr(&next_scan,
+						  AVIC_GA_LOG_SCAN_INTERVAL_MS))
+		return;
+
+	/*
+	 * Retry at the existing deadline, even if the notifier already
+	 * queued another run while this one was in progress.
+	 */
+	remaining_ns = ktime_to_ns(ktime_sub(next_scan, ktime_get()));
+	if (remaining_ns > 0)
+		delay = max(1UL, nsecs_to_jiffies(remaining_ns));
+	mod_delayed_work(system_dfl_long_wq, to_delayed_work(work), delay);
+}
+
+static DECLARE_DELAYED_WORK(avic_ga_log_overflow_work,
+			    avic_ga_log_overflow_scan);
+
+static void avic_ga_log_overflow_notifier(void)
+{
+	queue_delayed_work(system_dfl_long_wq, &avic_ga_log_overflow_work, 0);
 }
 
 static int avic_get_physical_id_table_order(struct kvm *kvm)
@@ -1342,12 +1380,18 @@ bool __init avic_hardware_setup(void)
 		enable_ipiv = false;
 
 	amd_iommu_register_ga_log_notifier(&avic_ga_log_notifier);
+	amd_iommu_register_ga_log_overflow_notifier(avic_ga_log_overflow_notifier);
 
 	return true;
 }
 
 void avic_hardware_unsetup(void)
 {
-	if (avic)
-		amd_iommu_register_ga_log_notifier(NULL);
+	if (!avic)
+		return;
+
+	/* Stop the IRQ thread from queuing any more work before cancelling it. */
+	amd_iommu_register_ga_log_overflow_notifier(NULL);
+	cancel_delayed_work_sync(&avic_ga_log_overflow_work);
+	amd_iommu_register_ga_log_notifier(NULL);
 }
