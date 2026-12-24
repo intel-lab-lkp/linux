@@ -84,9 +84,9 @@ static int test_rtc_alarm_irq_enable(struct device *dev, unsigned int enable)
 
 	rtd->alarm_en = enable;
 	if (enable)
-		add_timer(&rtd->alarm);
+		mod_timer(&rtd->alarm, rtd->alarm.expires);
 	else
-		timer_delete(&rtd->alarm);
+		timer_delete_sync(&rtd->alarm);
 
 	return 0;
 }
