@@ -486,9 +486,14 @@ void __init swiotlb_init_remap(bool addressing_limit, unsigned int flags,
 #ifdef CONFIG_SWIOTLB_DYNAMIC
 	if (!remap)
 		io_tlb_default_mem.can_grow = true;
-	if (flags & SWIOTLB_ANY)
-		io_tlb_default_mem.phys_limit = virt_to_phys(high_memory - 1);
-	else
+	if (flags & SWIOTLB_ANY) {
+		if (high_memory)
+			io_tlb_default_mem.phys_limit =
+				virt_to_phys(high_memory - 1);
+		else
+			io_tlb_default_mem.phys_limit =
+				memblock_end_of_DRAM() - 1;
+	} else
 		io_tlb_default_mem.phys_limit = ARCH_LOW_ADDRESS_LIMIT;
 #endif
 
