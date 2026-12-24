@@ -162,19 +162,16 @@ void nfs_fattr_map_and_free_names(struct nfs_server *server, struct nfs_fattr *f
 		nfs_fattr_free_group_name(fattr);
 }
 
+/* Returns -EINVAL if @name is not a number, -ERANGE if it is too large. */
 int nfs_map_string_to_numeric(const char *name, size_t namelen, __u32 *res)
 {
-	unsigned long val;
 	char buf[16];
 
 	if (memchr(name, '@', namelen) != NULL || namelen >= sizeof(buf))
-		return 0;
+		return -EINVAL;
 	memcpy(buf, name, namelen);
 	buf[namelen] = '\0';
-	if (kstrtoul(buf, 0, &val) != 0)
-		return 0;
-	*res = val;
-	return 1;
+	return kstrtou32(buf, 0, res);
 }
 EXPORT_SYMBOL_GPL(nfs_map_string_to_numeric);
 
@@ -733,9 +730,10 @@ int nfs_map_name_to_uid(const struct nfs_server *server, const char *name, size_
 {
 	struct idmap *idmap = server->nfs_client->cl_idmap;
 	__u32 id = -1;
-	int ret = 0;
+	int ret;
 
-	if (!nfs_map_string_to_numeric(name, namelen, &id))
+	ret = nfs_map_string_to_numeric(name, namelen, &id);
+	if (ret == -EINVAL)
 		ret = nfs_idmap_lookup_id(name, namelen, "uid", &id, idmap);
 	if (ret == 0) {
 		*uid = make_kuid(idmap_userns(idmap), id);
@@ -750,9 +748,10 @@ int nfs_map_group_to_gid(const struct nfs_server *server, const char *name, size
 {
 	struct idmap *idmap = server->nfs_client->cl_idmap;
 	__u32 id = -1;
-	int ret = 0;
+	int ret;
 
-	if (!nfs_map_string_to_numeric(name, namelen, &id))
+	ret = nfs_map_string_to_numeric(name, namelen, &id);
+	if (ret == -EINVAL)
 		ret = nfs_idmap_lookup_id(name, namelen, "gid", &id, idmap);
 	if (ret == 0) {
 		*gid = make_kgid(idmap_userns(idmap), id);
