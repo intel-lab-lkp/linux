@@ -34,12 +34,12 @@ struct comp_channel {
 	wait_queue_head_t wq;
 	spinlock_t unlink;	/* synchronization lock to unlink channels */
 	struct cdev cdev;
-	struct device *dev;
+	struct device class_dev;	/* parent of cdev, its release frees us */
+	struct device *dev;		/* &class_dev, NULL once disconnected */
 	struct mutex io_mutex;
 	struct most_interface *iface;
 	struct most_channel_config *cfg;
 	unsigned int channel_id;
-	dev_t devno;
 	size_t mbo_offs;
 	DECLARE_KFIFO_PTR(fifo, typeof(struct mbo *));
 	int access_ref;
@@ -94,16 +94,18 @@ static void destroy_cdev(struct comp_channel *c)
 {
 	unsigned long flags;
 
-	device_destroy(&most_cdev_class, c->devno);
-	cdev_del(&c->cdev);
+	cdev_device_del(&c->cdev, &c->class_dev);
+	ida_free(&comp.minor_id, MINOR(c->class_dev.devt));
 	spin_lock_irqsave(&ch_list_lock, flags);
 	list_del(&c->list);
 	spin_unlock_irqrestore(&ch_list_lock, flags);
 }
 
-static void destroy_channel(struct comp_channel *c)
+static void comp_channel_release(struct device *dev)
 {
-	ida_free(&comp.minor_id, MINOR(c->devno));
+	struct comp_channel *c = container_of(dev, struct comp_channel,
+					      class_dev);
+
 	kfifo_free(&c->fifo);
 	kfree(c);
 }
@@ -165,13 +167,9 @@ static int comp_close(struct inode *inode, struct file *filp)
 	spin_lock(&c->unlink);
 	c->access_ref = 0;
 	spin_unlock(&c->unlink);
-	if (c->dev) {
+	if (c->dev)
 		stop_channel(c);
-		mutex_unlock(&c->io_mutex);
-	} else {
-		mutex_unlock(&c->io_mutex);
-		destroy_channel(c);
-	}
+	mutex_unlock(&c->io_mutex);
 	return 0;
 }
 
@@ -317,8 +315,8 @@ static const struct file_operations channel_fops = {
  * @iface: pointer to interface instance
  * @channel_id: channel index
  *
- * This frees allocated memory and removes the cdev that represents this
- * channel in user space.
+ * This removes the cdev that represents this channel in user space. The channel
+ * object is freed once the last file is closed.
  */
 static int comp_disconnect_channel(struct most_interface *iface, int channel_id)
 {
@@ -336,11 +334,9 @@ static int comp_disconnect_channel(struct most_interface *iface, int channel_id)
 	if (c->access_ref) {
 		stop_channel(c);
 		wake_up_interruptible(&c->wq);
-		mutex_unlock(&c->io_mutex);
-	} else {
-		mutex_unlock(&c->io_mutex);
-		destroy_channel(c);
 	}
+	mutex_unlock(&c->io_mutex);
+	put_device(&c->class_dev);
 	return 0;
 }
 
@@ -438,40 +434,48 @@ static int comp_probe(struct most_interface *iface, int channel_id,
 		goto err_remove_ida;
 	}
 
-	c->devno = MKDEV(comp.major, current_minor);
-	cdev_init(&c->cdev, &channel_fops);
-	c->cdev.owner = THIS_MODULE;
-	retval = cdev_add(&c->cdev, c->devno, 1);
-	if (retval < 0)
-		goto err_free_c;
 	c->iface = iface;
 	c->cfg = cfg;
 	c->channel_id = channel_id;
 	c->access_ref = 0;
 	spin_lock_init(&c->unlink);
+	init_waitqueue_head(&c->wq);
+	mutex_init(&c->io_mutex);
 	INIT_KFIFO(c->fifo);
 	retval = kfifo_alloc(&c->fifo, cfg->num_buffers, GFP_KERNEL);
 	if (retval)
-		goto err_del_cdev_and_free_channel;
-	init_waitqueue_head(&c->wq);
-	mutex_init(&c->io_mutex);
+		goto err_free_c;
+
+	/* From here on, comp_channel_release() frees the channel */
+	device_initialize(&c->class_dev);
+	c->class_dev.class = &most_cdev_class;
+	c->class_dev.devt = MKDEV(comp.major, current_minor);
+	c->class_dev.release = comp_channel_release;
+	cdev_init(&c->cdev, &channel_fops);
+	c->cdev.owner = THIS_MODULE;
+	retval = dev_set_name(&c->class_dev, "%s", name);
+	if (retval)
+		goto err_put_device;
+
+	c->dev = &c->class_dev;
 	spin_lock_irqsave(&ch_list_lock, cl_flags);
 	list_add_tail(&c->list, &channel_list);
 	spin_unlock_irqrestore(&ch_list_lock, cl_flags);
-	c->dev = device_create(&most_cdev_class, NULL, c->devno, NULL, "%s", name);
 
-	if (IS_ERR(c->dev)) {
-		retval = PTR_ERR(c->dev);
-		goto err_free_kfifo_and_del_list;
-	}
-	kobject_uevent(&c->dev->kobj, KOBJ_ADD);
+	/* The cdev holds a device reference until the last file is closed */
+	retval = cdev_device_add(&c->cdev, &c->class_dev);
+	if (retval)
+		goto err_del_list;
+	kobject_uevent(&c->class_dev.kobj, KOBJ_ADD);
 	return 0;
 
-err_free_kfifo_and_del_list:
-	kfifo_free(&c->fifo);
+err_del_list:
+	spin_lock_irqsave(&ch_list_lock, cl_flags);
 	list_del(&c->list);
-err_del_cdev_and_free_channel:
-	cdev_del(&c->cdev);
+	spin_unlock_irqrestore(&ch_list_lock, cl_flags);
+err_put_device:
+	put_device(&c->class_dev);
+	goto err_remove_ida;
 err_free_c:
 	kfree(c);
 err_remove_ida:
@@ -532,7 +536,7 @@ static void __exit most_cdev_exit(void)
 
 	list_for_each_entry_safe(c, tmp, &channel_list, list) {
 		destroy_cdev(c);
-		destroy_channel(c);
+		put_device(&c->class_dev);
 	}
 	unregister_chrdev_region(comp.devno, CHRDEV_REGION_SIZE);
 	ida_destroy(&comp.minor_id);
