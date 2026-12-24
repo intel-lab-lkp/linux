@@ -228,6 +228,38 @@ void idpf_xdpsqs_put(const struct idpf_vport *vport)
 	}
 }
 
+/**
+ * idpf_xdpsq_deinit_timer - cancel the cleanup timer of an XDPSQ
+ * @txq: Tx queue, ignored if it is not an XDPSQ
+ */
+void idpf_xdpsq_deinit_timer(const struct idpf_tx_queue *txq)
+{
+	if (idpf_queue_has(XDP, txq))
+		libeth_xdpsq_deinit_timer(txq->timer);
+}
+
+/**
+ * idpf_xdpsqs_deinit_timers - cancel the cleanup timers of the XDPSQs
+ * @vport: vport whose XDPSQs are about to be disabled
+ *
+ * Must be called after idpf_vport_intr_dis(), with IDPF_VPORT_UP already
+ * clear: its grace period then waits for the ndo_xdp_xmit() calls that saw
+ * the vport up, so that neither ndo_xdp_xmit() nor XDP_TX can queue the
+ * cleanup timers again.
+ */
+void idpf_xdpsqs_deinit_timers(const struct idpf_vport *vport)
+{
+	u32 sqs;
+
+	/* A detach during remove clears xdp_prog but keeps the XDPSQs */
+	if (!vport->num_xdp_txq)
+		return;
+
+	sqs = vport->dflt_qv_rsrc.xdp_txq_offset;
+	for (u32 i = sqs; i < vport->num_txq; i++)
+		idpf_xdpsq_deinit_timer(vport->txqs[i]);
+}
+
 static int idpf_xdp_parse_cqe(const struct idpf_splitq_4b_tx_compl_desc *desc,
 			      bool gen)
 {
@@ -369,7 +401,8 @@ int idpf_xdp_xmit(struct net_device *dev, int n, struct xdp_frame **frames,
 	const struct idpf_vport *vport = np->vport;
 	u32 xdp_txq_offset;
 
-	if (unlikely(!netif_carrier_ok(dev) || !vport->link_up))
+	if (unlikely(!netif_carrier_ok(dev) || !vport->link_up ||
+		     !test_bit(IDPF_VPORT_UP, np->state)))
 		return -ENETDOWN;
 
 	xdp_txq_offset = vport->dflt_qv_rsrc.xdp_txq_offset;

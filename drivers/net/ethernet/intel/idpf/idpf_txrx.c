@@ -1099,6 +1099,23 @@ static void idpf_qvec_ena_irq(struct idpf_q_vector *qv)
 }
 
 /**
+ * idpf_qvecs_dis - Disable NAPI, then the interrupts of the vectors
+ * @q_vectors: vectors to disable
+ * @num_q_vectors: number of vectors
+ */
+static void idpf_qvecs_dis(struct idpf_q_vector *q_vectors, u16 num_q_vectors)
+{
+	for (u16 i = 0; i < num_q_vectors; i++)
+		napi_disable(&q_vectors[i].napi);
+
+	/* A poll past napi_complete_done() can still re-arm its vector */
+	synchronize_net();
+
+	for (u16 i = 0; i < num_q_vectors; i++)
+		writel(0, q_vectors[i].intr_reg.dyn_ctl);
+}
+
+/**
  * idpf_vector_to_queue_set - create a queue set associated with the given
  *			      queue vector
  * @qv: queue vector corresponding to the queue pair
@@ -1254,8 +1271,15 @@ static int idpf_qp_disable(const struct idpf_vport *vport,
 	q_vector = idpf_find_rxq_vec(vport, qid);
 	netif_stop_subqueue(vport->netdev, qid);
 
-	writel(0, q_vector->intr_reg.dyn_ctl);
-	napi_disable(&q_vector->napi);
+	idpf_qvecs_dis(q_vector, 1);
+
+	/* The SW marker poll must not race the XDP/XSK SQ cleanup timers */
+	for (u32 i = 0; i < qs->num; i++) {
+		const struct idpf_queue_ptr *q = &qs->qs[i];
+
+		if (q->type == VIRTCHNL2_QUEUE_TYPE_TX)
+			idpf_xdpsq_deinit_timer(q->txq);
+	}
 
 	err = idpf_send_disable_queue_set_msg(qs);
 	if (err) {
@@ -3900,16 +3924,6 @@ static void idpf_vport_intr_napi_del_all(struct idpf_q_vec_rsrc *rsrc)
 }
 
 /**
- * idpf_vport_intr_napi_dis_all - Disable NAPI for all q_vectors in the vport
- * @rsrc: pointer to queue and vector resources
- */
-static void idpf_vport_intr_napi_dis_all(struct idpf_q_vec_rsrc *rsrc)
-{
-	for (u16 v_idx = 0; v_idx < rsrc->num_q_vectors; v_idx++)
-		napi_disable(&rsrc->q_vectors[v_idx].napi);
-}
-
-/**
  * idpf_vport_intr_rel - Free memory allocated for interrupt vectors
  * @rsrc: pointer to queue and vector resources
  *
@@ -4272,16 +4286,26 @@ static void idpf_vport_intr_dis_dim_all(struct idpf_q_vec_rsrc *rsrc)
 }
 
 /**
+ * idpf_vport_intr_dis - Disable NAPI, the interrupts and DIM of the vport
+ * @rsrc: pointer to queue and vector resources
+ */
+void idpf_vport_intr_dis(struct idpf_q_vec_rsrc *rsrc)
+{
+	idpf_qvecs_dis(rsrc->q_vectors, rsrc->num_q_vectors);
+	idpf_vport_intr_dis_dim_all(rsrc);
+}
+
+/**
  * idpf_vport_intr_deinit - Release all vector associations for the vport
  * @vport: main vport structure
  * @rsrc: pointer to queue and vector resources
+ *
+ * Vectors that were enabled must be disabled with idpf_vport_intr_dis() first.
  */
 void idpf_vport_intr_deinit(struct idpf_vport *vport,
 			    struct idpf_q_vec_rsrc *rsrc)
 {
 	idpf_vport_intr_dis_irq_all(rsrc);
-	idpf_vport_intr_napi_dis_all(rsrc);
-	idpf_vport_intr_dis_dim_all(rsrc);
 	idpf_vport_intr_napi_del_all(rsrc);
 	idpf_vport_intr_rel_irq(vport, rsrc);
 }
