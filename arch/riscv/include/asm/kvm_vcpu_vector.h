@@ -26,6 +26,7 @@ static __always_inline void __kvm_riscv_vector_restore(struct kvm_cpu_context *c
 	__riscv_v_vstate_restore(&context->vector, context->vector.datap);
 }
 
+void kvm_riscv_vcpu_vector_update_vs(struct kvm_vcpu *vcpu);
 void kvm_riscv_vcpu_vector_reset(struct kvm_vcpu *vcpu);
 void kvm_riscv_vcpu_guest_vector_save(struct kvm_cpu_context *cntx,
 				      unsigned long *isa);
@@ -56,6 +57,10 @@ static inline void kvm_riscv_v_exit(void)
 struct kvm_cpu_context;
 
 static __always_inline void __kvm_riscv_vector_restore(struct kvm_cpu_context *context)
+{
+}
+
+static inline void kvm_riscv_vcpu_vector_update_vs(struct kvm_vcpu *vcpu)
 {
 }
 

@@ -18,22 +18,31 @@
 #include <asm/vector.h>
 
 #ifdef CONFIG_RISCV_ISA_V
+/* Enable or disable the vector unit of the guest according to its ISA */
+void kvm_riscv_vcpu_vector_update_vs(struct kvm_vcpu *vcpu)
+{
+	struct kvm_cpu_context *cntx = &vcpu->arch.guest_context;
+
+	cntx->sstatus &= ~SR_VS;
+	if (riscv_isa_extension_available(vcpu->arch.isa, V))
+		cntx->sstatus |= SR_VS_INITIAL;
+	else
+		cntx->sstatus |= SR_VS_OFF;
+}
+
 void kvm_riscv_vcpu_vector_reset(struct kvm_vcpu *vcpu)
 {
 	unsigned long *isa = vcpu->arch.isa;
 	struct kvm_cpu_context *cntx = &vcpu->arch.guest_context;
 
-	cntx->sstatus &= ~SR_VS;
-
 	cntx->vector.vlenb = riscv_v_vsize / 32;
 
 	if (riscv_isa_extension_available(isa, V)) {
-		cntx->sstatus |= SR_VS_INITIAL;
 		WARN_ON(!cntx->vector.datap);
 		memset(cntx->vector.datap, 0, riscv_v_vsize);
-	} else {
-		cntx->sstatus |= SR_VS_OFF;
 	}
+
+	kvm_riscv_vcpu_vector_update_vs(vcpu);
 }
 
 static void kvm_riscv_vcpu_vector_clean(struct kvm_cpu_context *cntx)

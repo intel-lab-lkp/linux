@@ -133,6 +133,7 @@ static int kvm_riscv_vcpu_set_reg_config(struct kvm_vcpu *vcpu,
 				  (reg_val & KVM_RISCV_BASE_ISA_MASK);
 			vcpu->arch.isa[0] = reg_val;
 			kvm_riscv_vcpu_fp_reset(vcpu);
+			kvm_riscv_vcpu_vector_update_vs(vcpu);
 		} else {
 			return -EBUSY;
 		}
@@ -515,6 +516,7 @@ static int riscv_vcpu_set_isa_ext_single(struct kvm_vcpu *vcpu,
 		else
 			return -EINVAL;
 		kvm_riscv_vcpu_fp_reset(vcpu);
+		kvm_riscv_vcpu_vector_update_vs(vcpu);
 	} else {
 		return -EBUSY;
 	}
