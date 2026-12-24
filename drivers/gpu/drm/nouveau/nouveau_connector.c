@@ -49,6 +49,8 @@
 #include <nvif/class.h>
 #include <nvif/if0011.h>
 
+#include <subdev/gsp.h>
+
 struct drm_display_mode *
 nouveau_conn_native_mode(struct drm_connector *connector)
 {
@@ -1534,7 +1536,11 @@ nouveau_connector_create(struct drm_device *dev, int index)
 		nv_connector->aux.drm_dev = dev;
 		nv_connector->aux.transfer = nouveau_connector_aux_xfer;
 		nv_connector->aux.name = connector->name;
-		if (disp->disp.object.oclass >= GB202_DISP)
+		/* r535_dp_aux_xfer() turns every address-only transaction into
+		 * an I2C stop, which resets the E-DDC segment pointer before
+		 * EDID blocks 2 and up are read.
+		 */
+		if (nvkm_gsp_rm(nvxx_device(drm)->gsp))
 			nv_connector->aux.no_zero_sized = true;
 		drm_dp_aux_init(&nv_connector->aux);
 		break;
