@@ -483,6 +483,15 @@ int iris_vdec_start_cmd(struct iris_inst *inst)
 
 	dst_vq = v4l2_m2m_get_dst_vq(inst->m2m_ctx);
 
+	/* the DPBs come back with the flush at the end of a Gen1 drain */
+	if (iris_drain_pending(inst) && inst->flush_responses_pending) {
+		ret = iris_wait_for_session_response(inst, true);
+		if (ret)
+			return ret;
+		if (inst->state == IRIS_INST_ERROR)
+			return -EBUSY;
+	}
+
 	if (inst->sub_state & IRIS_INST_SUB_DRC &&
 	    inst->sub_state & IRIS_INST_SUB_DRC_LAST) {
 		vb2_clear_last_buffer_dequeued(dst_vq);
@@ -504,6 +513,10 @@ int iris_vdec_start_cmd(struct iris_inst *inst)
 		}
 	} else if (inst->sub_state & IRIS_INST_SUB_DRAIN &&
 		   inst->sub_state & IRIS_INST_SUB_DRAIN_LAST) {
+		ret = iris_queue_internal_buffers(inst, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
+		if (ret)
+			return ret;
+
 		vb2_clear_last_buffer_dequeued(dst_vq);
 		clear_sub_state = IRIS_INST_SUB_DRAIN | IRIS_INST_SUB_DRAIN_LAST;
 		if (inst->sub_state & IRIS_INST_SUB_INPUT_PAUSE) {
