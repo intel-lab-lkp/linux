@@ -9,6 +9,7 @@
 #include <linux/buffer_head.h>
 #include <linux/fs.h>
 #include <linux/kernel.h>
+#include <linux/lockdep.h>
 #include <linux/nls.h>
 
 #include "debug.h"
@@ -506,6 +507,9 @@ bool ntfs_check_free_space(struct ntfs_sb_info *sbi, CLST clen, CLST mlen,
 	return true;
 }
 
+static int __ntfs_clear_mft_tail(struct ntfs_sb_info *sbi, size_t from,
+				 size_t to, bool take_lock);
+
 /*
  * ntfs_extend_mft - Allocate additional MFT records.
  *
@@ -598,6 +602,8 @@ int ntfs_look_free_mft(struct ntfs_sb_info *sbi, CLST *rno, bool mft,
 
 	if (!mft)
 		down_write_nested(&wnd->rw_lock, BITMAP_MUTEX_MFT);
+	else
+		lockdep_assert_held_write(&wnd->rw_lock);
 
 	zlen = wnd_zone_len(wnd);
 
@@ -613,6 +619,17 @@ int ntfs_look_free_mft(struct ntfs_sb_info *sbi, CLST *rno, bool mft,
 
 	/* No MFT zone. Find the nearest to '0' free MFT. */
 	if (!wnd_find(wnd, 1, MFT_REC_FREE, 0, &zbit)) {
+		if (mft) {
+			/*
+			 * Already inside ntfs_extend_mft() with
+			 * sbi->mft.ni->file.run_lock held for write;
+			 * cannot recursively extend $MFT or scan reserved
+			 * records via ntfs_iget5().
+			 */
+			err = -ENOSPC;
+			goto out;
+		}
+
 		/* Resize MFT */
 		mft_total = wnd->nbits;
 
@@ -706,8 +723,9 @@ reserve_mft:
 			from = zbit;
 		to = zbit + zlen;
 		if (from < to) {
-			ntfs_clear_mft_tail(sbi, from, to);
-			sbi->mft.used = to;
+			err = __ntfs_clear_mft_tail(sbi, from, to, !mft);
+			if (err)
+				goto out;
 		}
 	}
 
@@ -801,13 +819,17 @@ out:
 }
 
 /*
- * ntfs_clear_mft_tail - Format empty records [from, to).
+ * __ntfs_clear_mft_tail - Format empty records [from, to).
  *
  * sbi->mft.bitmap is locked for write.
+ * If @take_lock is true, acquire sbi->mft.ni->file.run_lock for read;
+ * otherwise the caller must already hold it for write (nested inside
+ * ntfs_extend_mft()).
  */
-int ntfs_clear_mft_tail(struct ntfs_sb_info *sbi, size_t from, size_t to)
+static int __ntfs_clear_mft_tail(struct ntfs_sb_info *sbi, size_t from,
+				 size_t to, bool take_lock)
 {
-	int err;
+	int err = 0;
 	u32 rs;
 	u64 vbo;
 	struct runs_tree *run;
@@ -820,7 +842,10 @@ int ntfs_clear_mft_tail(struct ntfs_sb_info *sbi, size_t from, size_t to)
 	ni = sbi->mft.ni;
 	run = &ni->file.run;
 
-	down_read(&ni->file.run_lock);
+	if (take_lock)
+		down_read(&ni->file.run_lock);
+	else
+		lockdep_assert_held_write(&ni->file.run_lock);
 	vbo = (u64)from * rs;
 	for (; from < to; from++, vbo += rs) {
 		struct ntfs_buffers nb;
@@ -837,8 +862,14 @@ int ntfs_clear_mft_tail(struct ntfs_sb_info *sbi, size_t from, size_t to)
 
 out:
 	sbi->mft.used = from;
-	up_read(&ni->file.run_lock);
+	if (take_lock)
+		up_read(&ni->file.run_lock);
 	return err;
+}
+
+int ntfs_clear_mft_tail(struct ntfs_sb_info *sbi, size_t from, size_t to)
+{
+	return __ntfs_clear_mft_tail(sbi, from, to, true);
 }
 
 /*
