@@ -2243,8 +2243,34 @@ static int test_scanf(void)
 	if (sscanf("", "foo") != EOF)
 		return __LINE__;
 
+	if (sscanf(" ", "%d", &i) != EOF)
+		return __LINE__;
+
 	/* test simple literal without placeholder */
 	if (sscanf("foo", "foo") != 0)
+		return __LINE__;
+
+	/* test mismatches */
+	if (sscanf("foo", "bar") != 0)
+		return __LINE__;
+
+	i = 1;
+	if (sscanf("foo", "%d", &i) != 0)
+		return __LINE__;
+
+	if (i != 1)
+		return __LINE__;
+
+	if (sscanf("foo", "%u", &u) != 0)
+		return __LINE__;
+
+	if (sscanf("xyz", "%p", &p) != 0)
+		return __LINE__;
+
+	if (sscanf("123 foo", "%d %d", &i, &i) != 1)
+		return __LINE__;
+
+	if (i != 123)
 		return __LINE__;
 
 	/* test single placeholder */

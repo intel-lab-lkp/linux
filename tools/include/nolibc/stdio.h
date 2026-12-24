@@ -866,6 +866,9 @@ int vsscanf(const char *str, const char *format, va_list args)
 			lpref = 0;
 			format++;
 
+			while (isspace(*str))
+				str++;
+
 			if (*format == 'l') {
 				/* same as in printf() */
 				lpref = 1;
@@ -879,12 +882,14 @@ int vsscanf(const char *str, const char *format, va_list args)
 			if (*format == '%') {
 				/* literal % */
 				if ('%' != *str)
-					goto done;
+					break;
 				str++;
 				format++;
 				continue;
 			} else if (*format == 'd') {
 				ival = strtoll(str, &endptr, 10);
+				if (endptr == str)
+					break;
 				if (lpref == 0)
 					*va_arg(args, int *) = ival;
 				else if (lpref == 1)
@@ -894,6 +899,8 @@ int vsscanf(const char *str, const char *format, va_list args)
 			} else if (*format == 'u' || *format == 'x' || *format == 'X') {
 				base = *format == 'u' ? 10 : 16;
 				uval = strtoull(str, &endptr, base);
+				if (endptr == str)
+					break;
 				if (lpref == 0)
 					*va_arg(args, unsigned int *) = uval;
 				else if (lpref == 1)
@@ -901,7 +908,10 @@ int vsscanf(const char *str, const char *format, va_list args)
 				else if (lpref == 2)
 					*va_arg(args, unsigned long long *) = uval;
 			} else if (*format == 'p') {
-				*va_arg(args, void **) = (void *)strtoul(str, &endptr, 16);
+				uval = strtoul(str, &endptr, 16);
+				if (endptr == str)
+					break;
+				*va_arg(args, void **) = (void *)(uintptr_t)uval;
 			} else {
 				SET_ERRNO(EILSEQ);
 				goto done;
@@ -924,12 +934,12 @@ int vsscanf(const char *str, const char *format, va_list args)
 			format++;
 			str++;
 		} else {
-			if (!matches)
-				matches = EOF;
-			goto done;
+			break;
 		}
 	}
 
+	if (!matches && !*str)
+		matches = EOF;
 done:
 	return matches;
 }
