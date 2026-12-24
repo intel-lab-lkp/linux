@@ -49,7 +49,12 @@ struct hfs_btree {
 	int node_hash_cnt;
 };
 
-/* A HFS BTree node in memory */
+/*
+ * A HFS BTree node in memory
+ *
+ * @max_cnid: catalog tree: largest CNID in the records in and below the node,
+ *	HFS_INVALID_CNID if it has not been computed yet
+ */
 struct hfs_bnode {
 	struct hfs_btree *tree;
 
@@ -61,6 +66,7 @@ struct hfs_bnode {
 	u16 num_recs;
 	u8 type;
 	u8 height;
+	u32 max_cnid;
 
 	struct hfs_bnode *next_hash;
 	unsigned long flags;
@@ -74,6 +80,29 @@ struct hfs_bnode {
 #define HFS_BNODE_NEW		1
 #define HFS_BNODE_DELETED	2
 
+/* The largest depth of a b-tree that the levels of hfs_find_data can hold */
+#define HFS_BTREE_MAX_DEPTH	16
+
+/*
+ * One level of a walk through a b-tree
+ *
+ * @node_id: node of this level
+ * @max_cnid: largest max_cnid found in the child nodes of the node so far
+ * @height: height of the node (1 for a leaf node)
+ * @rec: next record of the node to look at
+ */
+struct hfs_btree_level {
+	u32 node_id;
+	u32 max_cnid;
+	u16 height;
+	u16 rec;
+};
+
+/*
+ * @levels: nodes of the path from the root node to @bnode, set up by
+ *	hfs_brec_find(). The level of a node is levels[height - 1].
+ *	hfs_btree_max_cnid() keeps the state of its walk here instead.
+ */
 struct hfs_find_data {
 	btree_key *key;
 	btree_key *search_key;
@@ -83,7 +112,25 @@ struct hfs_find_data {
 	int record;
 	int keyoffset, keylength;
 	int entryoffset, entrylength;
+	struct hfs_btree_level levels[HFS_BTREE_MAX_DEPTH];
 };
+
+static inline bool is_hfs_btree_depth_valid(struct hfs_btree *tree)
+{
+	if (!tree)
+		return false;
+
+	return tree->depth > 0 && tree->depth <= HFS_BTREE_MAX_DEPTH;
+}
+
+static inline void hfs_btree_level_init(struct hfs_btree_level *level,
+					u32 node_id, u16 height)
+{
+	level->node_id = node_id;
+	level->max_cnid = HFS_FIRSTUSER_CNID - 1;
+	level->height = height;
+	level->rec = 0;
+}
 
 static inline bool is_hfs_bnode_range_valid(struct hfs_find_data *fd,
 					    size_t expected_len)
@@ -142,6 +189,7 @@ extern u16 hfs_brec_lenoff(struct hfs_bnode *node, u16 rec, u16 *off);
 extern u16 hfs_brec_keylen(struct hfs_bnode *node, u16 rec);
 extern int hfs_brec_insert(struct hfs_find_data *fd, void *entry, u32 entry_len);
 extern int hfs_brec_remove(struct hfs_find_data *fd);
+extern u32 hfs_btree_max_cnid(struct hfs_find_data *fd);
 
 /* bfind.c */
 extern int hfs_find_init(struct hfs_btree *tree, struct hfs_find_data *fd);

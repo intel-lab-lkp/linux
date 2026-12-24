@@ -135,6 +135,10 @@ int hfs_brec_find(struct hfs_find_data *fd)
 	nidx = tree->root;
 	if (!nidx)
 		return -ENOENT;
+	if (!is_hfs_btree_depth_valid(tree)) {
+		pr_err("unexpected depth of B*Tree: %u\n", tree->depth);
+		return -EIO;
+	}
 	height = tree->depth;
 	res = 0;
 	parent = 0;
@@ -150,6 +154,8 @@ int hfs_brec_find(struct hfs_find_data *fd)
 		if (bnode->type != (--height ? HFS_NODE_INDEX : HFS_NODE_LEAF))
 			goto invalid;
 		bnode->parent = parent;
+		hfs_btree_level_init(&fd->levels[bnode->height - 1], nidx,
+				     bnode->height);
 
 		res = __hfs_brec_find(bnode, fd);
 		if (!height)

@@ -62,6 +62,308 @@ u16 hfs_brec_keylen(struct hfs_bnode *node, u16 rec)
 	return retval;
 }
 
+static inline bool hfs_bnode_is_catalog_leaf(struct hfs_bnode *node)
+{
+	if (!node || !node->tree)
+		return false;
+
+	return node->tree->cnid == HFS_CAT_CNID && node->type == HFS_NODE_LEAF;
+}
+
+/*
+ * Compute max_cnid of a catalog leaf node: the largest CNID of its file and
+ * folder records, starting from HFS_FIRSTUSER_CNID - 1.
+ */
+static int hfs_brec_leaf_max_cnid(struct hfs_bnode *node)
+{
+	u32 max_cnid = HFS_FIRSTUSER_CNID - 1;
+	hfs_cat_rec rec;
+	u16 off, len, keylen;
+	int entryoffset;
+	int entrylength;
+	u32 found_cnid;
+	int i;
+
+	for (i = 0; i < node->num_recs; i++) {
+		len = hfs_brec_lenoff(node, i, &off);
+		keylen = hfs_brec_keylen(node, i);
+		if (keylen == 0) {
+			pr_err("fail to get the keylen: node_id %u, record index %d\n",
+			       node->this, i);
+			return -EFSCORRUPTED;
+		}
+
+		entryoffset = off + keylen;
+		entrylength = len - keylen;
+
+		if (entrylength <= 0 || (size_t)entrylength > sizeof(rec)) {
+			pr_err("unexpected record length: entrylength %d\n",
+			       entrylength);
+			return -EFSCORRUPTED;
+		}
+
+		hfs_bnode_read(node, &rec, entryoffset, entrylength);
+
+		switch (rec.type) {
+		case HFS_CDR_DIR:
+			if ((size_t)entrylength != sizeof(struct hfs_cat_dir))
+				return -EFSCORRUPTED;
+			found_cnid = be32_to_cpu(rec.dir.DirID);
+			break;
+		case HFS_CDR_FIL:
+			if ((size_t)entrylength != sizeof(struct hfs_cat_file))
+				return -EFSCORRUPTED;
+			found_cnid = be32_to_cpu(rec.file.FlNum);
+			break;
+		case HFS_CDR_THD:
+		case HFS_CDR_FTH:
+			/* a thread record has no CNID of its own */
+			continue;
+		default:
+			return -EFSCORRUPTED;
+		}
+
+		max_cnid = max(max_cnid, found_cnid);
+	}
+
+	node->max_cnid = max_cnid;
+	return 0;
+}
+
+/*
+ * An index record holds the node number of a child node, not a CNID, so
+ * max_cnid of a catalog index node is the largest max_cnid of its child
+ * nodes. The level of @node in @fd keeps the next record to look at and the
+ * largest max_cnid of the child nodes before it.
+ *
+ * If a record is left, set up the level below for its child node. The caller
+ * computes max_cnid of this child node first. If no record is left, max_cnid
+ * of @node is known.
+ */
+static int hfs_brec_index_max_cnid(struct hfs_find_data *fd,
+				   struct hfs_bnode *node)
+{
+	struct hfs_btree_level *level;
+	u16 off, len, keylen;
+	__be32 node_id;
+
+	if (node->height < 2)
+		return -EFSCORRUPTED;
+
+	level = &fd->levels[node->height - 1];
+
+	if (level->rec >= node->num_recs) {
+		node->max_cnid = level->max_cnid;
+		return 0;
+	}
+
+	len = hfs_brec_lenoff(node, level->rec, &off);
+	keylen = hfs_brec_keylen(node, level->rec);
+	if (keylen == 0 || keylen + sizeof(node_id) > len)
+		return -EFSCORRUPTED;
+
+	hfs_bnode_read(node, &node_id, off + keylen, sizeof(node_id));
+
+	hfs_btree_level_init(&fd->levels[node->height - 2],
+			     be32_to_cpu(node_id), node->height - 1);
+	return 0;
+}
+
+static int hfs_brec_calc_max_cnid(struct hfs_find_data *fd,
+				  struct hfs_bnode *node)
+{
+	switch (node->type) {
+	case HFS_NODE_LEAF:
+		return hfs_brec_leaf_max_cnid(node);
+
+	case HFS_NODE_INDEX:
+		return hfs_brec_index_max_cnid(fd, node);
+
+	default:
+		return -EFSCORRUPTED;
+	}
+}
+
+/*
+ * A record has been added to or removed from the node of @fd. If it is a
+ * catalog leaf node, compute its max_cnid again and update max_cnid of the
+ * nodes above it. hfs_brec_find() has saved these nodes in the levels of @fd.
+ */
+static int hfs_brec_update_max_cnid(struct hfs_find_data *fd)
+{
+	struct hfs_btree *tree = fd->tree;
+	struct hfs_bnode *node = fd->bnode;
+	struct hfs_bnode *parent;
+	u32 old_max, new_max;
+	unsigned int height;
+	bool more;
+	int res;
+
+	if (!hfs_bnode_is_catalog_leaf(node))
+		return 0;
+
+	old_max = node->max_cnid;
+
+	res = hfs_brec_leaf_max_cnid(node);
+	if (res) {
+		/* max_cnid of this path is not known anymore */
+		node->max_cnid = HFS_INVALID_CNID;
+		old_max = HFS_INVALID_CNID;
+	}
+
+	new_max = node->max_cnid;
+	if (!res && new_max == old_max)
+		return 0;
+
+	for (height = node->height + 1; height <= tree->depth; height++) {
+		parent = hfs_bnode_find(tree, fd->levels[height - 1].node_id);
+		if (IS_ERR(parent)) {
+			/*
+			 * This node is not in memory, so it has no max_cnid.
+			 * The nodes above it still have to be updated.
+			 */
+			res = PTR_ERR(parent);
+			continue;
+		}
+
+		more = true;
+		if (parent->max_cnid == HFS_INVALID_CNID) {
+			/* computed when it is needed */
+		} else if (new_max > parent->max_cnid) {
+			parent->max_cnid = new_max;
+		} else if (old_max == HFS_INVALID_CNID ||
+			   (new_max < old_max && parent->max_cnid <= old_max)) {
+			/*
+			 * The largest CNID of the parent may have been in
+			 * the leaf node. The right value is the largest
+			 * max_cnid of all child nodes of the parent; it is
+			 * computed when it is needed.
+			 */
+			parent->max_cnid = HFS_INVALID_CNID;
+		} else {
+			/* the parents do not change */
+			more = false;
+		}
+
+		hfs_bnode_put(parent);
+
+		if (!more)
+			break;
+	}
+
+	return res;
+}
+
+/*
+ * Find the largest CNID of the file and folder records of the catalog tree.
+ * It is max_cnid of the root node. max_cnid is not stored on disk, so walk
+ * down to the nodes that do not have it and compute it from the bottom up.
+ * The levels of @fd keep the state of this walk; the path that
+ * hfs_brec_find() has saved there is overwritten.
+ *
+ * Return HFS_INVALID_CNID if the largest CNID cannot be found.
+ */
+u32 hfs_btree_max_cnid(struct hfs_find_data *fd)
+{
+	struct hfs_btree *tree = fd->tree;
+	struct hfs_btree_level *level;
+	struct hfs_bnode *node;
+	u32 max_cnid = HFS_FIRSTUSER_CNID - 1;
+	unsigned int height = tree->depth;
+	int res;
+
+	if (!tree->root)
+		return max_cnid;
+
+	if (!is_hfs_btree_depth_valid(tree))
+		return HFS_INVALID_CNID;
+
+	hfs_btree_level_init(&fd->levels[height - 1], tree->root, height);
+
+	while (height <= tree->depth) {
+		level = &fd->levels[height - 1];
+
+		node = hfs_bnode_find(tree, level->node_id);
+		if (IS_ERR(node))
+			return HFS_INVALID_CNID;
+
+		res = 0;
+		if (node->height != level->height)
+			res = -EFSCORRUPTED;
+		else if (node->max_cnid == HFS_INVALID_CNID)
+			res = hfs_brec_calc_max_cnid(fd, node);
+
+		max_cnid = node->max_cnid;
+		hfs_bnode_put(node);
+
+		if (res)
+			return HFS_INVALID_CNID;
+
+		if (max_cnid == HFS_INVALID_CNID) {
+			/* a child node has to be computed first */
+			height--;
+			continue;
+		}
+
+		/* this node is done: its parent takes the value */
+		height++;
+		if (height <= tree->depth) {
+			level = &fd->levels[height - 1];
+			level->max_cnid = max(level->max_cnid, max_cnid);
+			level->rec++;
+		}
+	}
+
+	return max_cnid;
+}
+
+/*
+ * hfs_brec_find() has stopped at an index node, because the key is smaller
+ * than the first key of the tree. The record goes to the first leaf node:
+ * save the path from the root node to this leaf node in the levels of @fd.
+ */
+static int hfs_brec_first_leaf_path(struct hfs_find_data *fd)
+{
+	struct hfs_btree *tree = fd->tree;
+	struct hfs_bnode *node;
+	u32 nidx = tree->root;
+	unsigned int height;
+	u16 off, len, keylen;
+	__be32 node_id;
+
+	if (!is_hfs_btree_depth_valid(tree))
+		return -EIO;
+
+	for (height = tree->depth; height > 0; height--) {
+		hfs_btree_level_init(&fd->levels[height - 1], nidx, height);
+		if (height == 1)
+			break;
+
+		node = hfs_bnode_find(tree, nidx);
+		if (IS_ERR(node))
+			return PTR_ERR(node);
+
+		if (node->type != HFS_NODE_INDEX || node->height != height ||
+		    node->num_recs == 0) {
+			hfs_bnode_put(node);
+			return -EFSCORRUPTED;
+		}
+
+		len = hfs_brec_lenoff(node, 0, &off);
+		keylen = hfs_brec_keylen(node, 0);
+		if (keylen == 0 || keylen + sizeof(node_id) > len) {
+			hfs_bnode_put(node);
+			return -EFSCORRUPTED;
+		}
+
+		hfs_bnode_read(node, &node_id, off + keylen, sizeof(node_id));
+		nidx = be32_to_cpu(node_id);
+		hfs_bnode_put(node);
+	}
+
+	return 0;
+}
+
 int hfs_brec_insert(struct hfs_find_data *fd, void *entry, u32 entry_len)
 {
 	struct hfs_btree *tree;
@@ -70,7 +372,7 @@ int hfs_brec_insert(struct hfs_find_data *fd, void *entry, u32 entry_len)
 	int data_off, end_off;
 	int idx_rec_off, data_rec_off, end_rec_off;
 	__be32 cnid;
-	int res;
+	int res, err = 0;
 
 	tree = fd->tree;
 	if (!fd->bnode) {
@@ -81,6 +383,10 @@ int hfs_brec_insert(struct hfs_find_data *fd, void *entry, u32 entry_len)
 			return PTR_ERR(node);
 		fd->bnode = node;
 		fd->record = -1;
+
+		res = hfs_brec_first_leaf_path(fd);
+		if (res)
+			return res;
 	}
 	new_node = NULL;
 	key_len = (fd->search_key->key_len | 1) + 1;
@@ -132,6 +438,12 @@ again:
 skip:
 	hfs_bnode_write(node, fd->search_key, data_off, key_len);
 	hfs_bnode_write(node, entry, data_off + key_len, entry_len);
+
+	/* finish the change of the tree before returning this error */
+	res = hfs_brec_update_max_cnid(fd);
+	if (res)
+		err = res;
+
 	hfs_bnode_dump(node);
 
 	/*
@@ -185,7 +497,7 @@ skip:
 		goto again;
 	}
 
-	return 0;
+	return err;
 }
 
 int hfs_brec_remove(struct hfs_find_data *fd)
@@ -209,6 +521,14 @@ again:
 	hfs_dbg("rec %d, len %d\n",
 		fd->record, fd->keylength + fd->entrylength);
 	if (!--node->num_recs) {
+		/*
+		 * The record is already removed, so an error here must not
+		 * make the callers skip the rest of their work. A max_cnid
+		 * that cannot be updated is not known anymore; it is
+		 * computed again when it is needed.
+		 */
+		hfs_brec_update_max_cnid(fd);
+
 		hfs_bnode_unlink(node);
 		if (!node->parent)
 			return 0;
@@ -254,6 +574,9 @@ skip:
 	 * Remove the obsolete offset to free space.
 	 */
 	hfs_bnode_write_u16(node, end_off, 0);
+
+	/* the record is removed: ignore an error, as above */
+	hfs_brec_update_max_cnid(fd);
 
 	hfs_bnode_dump(node);
 	if (!fd->record)
@@ -335,6 +658,8 @@ static struct hfs_bnode *hfs_bnode_split(struct hfs_find_data *fd)
 	}
 	new_node->num_recs = node->num_recs - num_recs;
 	node->num_recs = num_recs;
+	/* the records that move to the new node may hold the largest CNID */
+	node->max_cnid = HFS_INVALID_CNID;
 
 	new_rec_off = tree->node_size - rec_size;
 	new_off = HFS_BNODE_FIRST_REC_OFF;
