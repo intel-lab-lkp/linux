@@ -625,11 +625,11 @@ static struct device_node *of_get_regulator(struct device *dev, struct device_no
 	if (regnode)
 		return regnode;
 
-	regnode = of_get_child_regulator(dev->of_node, prop_name);
+	regnode = of_get_child_regulator(node, prop_name);
 	if (regnode)
 		return regnode;
 
-	dev_dbg(dev, "Looking up %s property in node %pOF failed\n", prop_name, dev->of_node);
+	dev_dbg(dev, "Looking up %s property in node %pOF failed\n", prop_name, node);
 	return NULL;
 }
 
