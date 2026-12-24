@@ -175,12 +175,19 @@ int smb2_get_ksmbd_tcon(struct ksmbd_work *work)
 	 * Just validate tree id in header with work->tcon->id.
 	 */
 	if (work->next_smb2_rcv_hdr_off) {
+		struct ksmbd_tree_connect *tcon;
+
 		if (!work->tcon) {
 			pr_err("The first operation in the compound does not have tcon\n");
 			return -EINVAL;
 		}
-		if (work->tcon->t_state != TREE_CONNECTED)
+		down_read(&work->sess->tree_conns_lock);
+		tcon = xa_load(&work->sess->tree_conns, work->tcon->id);
+		if (tcon != work->tcon || tcon->t_state != TREE_CONNECTED) {
+			up_read(&work->sess->tree_conns_lock);
 			return -ENOENT;
+		}
+		up_read(&work->sess->tree_conns_lock);
 		if (tree_id != UINT_MAX && work->tcon->id != tree_id) {
 			pr_err("tree id(%u) is different with id(%u) in first operation\n",
 					tree_id, work->tcon->id);
@@ -3218,12 +3225,18 @@ out_err:
 	ksmbd_conn_unlock(conn);
 
 	/*
-	 * Later in a compound, work->sess holds the reference that an
-	 * earlier command took. Drop it once this request has installed
-	 * its own session there or cleared it.
+	 * Later in a compound, work->sess and work->tcon hold references
+	 * taken by an earlier command. Drop prev_sess once this request
+	 * installs its own session or clears work->sess, and drop any
+	 * inherited tree connection when the active session changes.
 	 */
-	if (prev_sess && (installed || !work->sess))
+	if (prev_sess && (installed || !work->sess)) {
+		if (work->tcon && work->sess != prev_sess) {
+			ksmbd_tree_connect_put(work->tcon);
+			work->tcon = NULL;
+		}
 		ksmbd_user_session_put(prev_sess);
+	}
 	return rc;
 }
 
