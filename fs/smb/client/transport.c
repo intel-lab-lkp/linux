@@ -1347,6 +1347,13 @@ cifs_readv_receive(struct TCP_Server_Info *server, struct mid_q_entry *mid)
 	use_rdma_mr = rdata->mr;
 #endif
 	data_len = server->ops->read_data_length(buf, use_rdma_mr);
+	if (use_rdma_mr &&
+	    data_len > rdata->subreq.len - rdata->subreq.transferred) {
+		/* more than we asked the server to write */
+		rdata->result = smb_EIO2(smb_eio_trace_read_rsp_malformed,
+					 data_len, rdata->subreq.len);
+		return cifs_readv_discard(server, mid);
+	}
 	if (!use_rdma_mr) {
 		if (check_add_overflow(data_offset, data_len, &end_off) ||
 		    end_off > buflen) {
