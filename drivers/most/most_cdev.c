@@ -55,6 +55,20 @@ static inline bool ch_has_mbo(struct comp_channel *c)
 	return channel_has_mbo(c->iface, c->channel_id, &comp.cc) > 0;
 }
 
+/*
+ * Condition for a writer to stop waiting. c->iface may only be used while the
+ * channel is connected, and holding c->unlink keeps it that way.
+ */
+static bool ch_tx_ready(struct comp_channel *c)
+{
+	bool ready;
+
+	spin_lock_irq(&c->unlink);
+	ready = !c->dev || ch_has_mbo(c);
+	spin_unlock_irq(&c->unlink);
+	return ready;
+}
+
 static inline struct mbo *ch_get_mbo(struct comp_channel *c, struct mbo **mbo)
 {
 	if (!kfifo_peek(&c->fifo, mbo)) {
@@ -126,17 +140,18 @@ static int comp_open(struct inode *inode, struct file *filp)
 	c = to_channel(inode->i_cdev);
 	filp->private_data = c;
 
-	if (((c->cfg->direction == MOST_CH_RX) &&
-	     ((filp->f_flags & O_ACCMODE) != O_RDONLY)) ||
-	     ((c->cfg->direction == MOST_CH_TX) &&
-		((filp->f_flags & O_ACCMODE) != O_WRONLY))) {
-		return -EACCES;
-	}
-
 	mutex_lock(&c->io_mutex);
 	if (!c->dev) {
 		mutex_unlock(&c->io_mutex);
 		return -ENODEV;
+	}
+
+	if (((c->cfg->direction == MOST_CH_RX) &&
+	     ((filp->f_flags & O_ACCMODE) != O_RDONLY)) ||
+	     ((c->cfg->direction == MOST_CH_TX) &&
+		((filp->f_flags & O_ACCMODE) != O_WRONLY))) {
+		mutex_unlock(&c->io_mutex);
+		return -EACCES;
 	}
 
 	if (c->access_ref) {
@@ -194,7 +209,7 @@ static ssize_t comp_write(struct file *filp, const char __user *buf,
 
 		if ((filp->f_flags & O_NONBLOCK))
 			return -EAGAIN;
-		if (wait_event_interruptible(c->wq, ch_has_mbo(c) || !c->dev))
+		if (wait_event_interruptible(c->wq, ch_tx_ready(c)))
 			return -ERESTARTSYS;
 		mutex_lock(&c->io_mutex);
 	}
@@ -287,7 +302,8 @@ static __poll_t comp_poll(struct file *filp, poll_table *wait)
 	poll_wait(filp, &c->wq, wait);
 
 	mutex_lock(&c->io_mutex);
-	if (c->cfg->direction == MOST_CH_RX) {
+	/* c->cfg is gone after a disconnect, but open() matched it to f_mode */
+	if (filp->f_mode & FMODE_READ) {
 		if (!c->dev || !kfifo_is_empty(&c->fifo))
 			mask |= EPOLLIN | EPOLLRDNORM;
 	} else {
