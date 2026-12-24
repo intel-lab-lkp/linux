@@ -563,6 +563,17 @@ xfs_ioctl_setattr_xflags(
 			return -EINVAL;
 
 		/*
+		 * Zoned writeback drops the delalloc extent before submitting
+		 * the bio and records the real extent only on completion.
+		 * Refuse the realtime flag change while buffered writeback
+		 * for this inode is still in flight.
+		 */
+		if (xfs_is_zoned_inode(ip) &&
+		    mapping_tagged(VFS_I(ip)->i_mapping,
+				   PAGECACHE_TAG_WRITEBACK))
+			return -EINVAL;
+
+		/*
 		 * If S_DAX is enabled on this file, we can only switch the
 		 * device if both support fsdax, and the zoned code does not.
 		 * We can't update S_DAX because there might be other threads
@@ -814,6 +825,25 @@ xfs_fileattr_set(
 	 */
 	if (isreg)
 		xfs_ilock(ip, XFS_MMAPLOCK_EXCL);
+
+	/*
+	 * Zoned direct I/O submits writes during submission and records the
+	 * real extent only on completion, so xfs_inode_has_filedata() can be
+	 * false while direct I/O is still in flight.  When clearing the
+	 * realtime flag on a zoned inode, wait for in-flight direct I/O
+	 * before checking the flag below.  Buffered writeback is checked
+	 * under XFS_ILOCK_EXCL in xfs_ioctl_setattr_xflags().
+	 */
+	if (isreg && fa->fsx_valid && xfs_is_zoned_inode(ip) &&
+	    !(fa->fsx_xflags & FS_XFLAG_REALTIME)) {
+		bool wait_dio;
+
+		xfs_ilock(ip, XFS_ILOCK_SHARED);
+		wait_dio = !ip->i_df.if_nextents;
+		xfs_iunlock(ip, XFS_ILOCK_SHARED);
+		if (wait_dio)
+			inode_dio_wait(VFS_I(ip));
+	}
 
 	tp = xfs_ioctl_setattr_get_trans(ip, pdqp);
 	if (IS_ERR(tp)) {
