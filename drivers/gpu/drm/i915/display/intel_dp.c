@@ -524,6 +524,10 @@ static int mtl_max_source_rate(struct intel_dp *intel_dp)
 	    display->platform.pantherlake_wildcatlake)
 		return 810000;
 
+	/* The max rate of eDP 1.4 is 8.1 Gbps (HBR3) */
+	if (HAS_LT_PHY(display) && intel_dp_is_edp(intel_dp))
+		return 810000;
+
 	if (DISPLAY_VERx100(display) == 1401)
 		return 1350000;
 
