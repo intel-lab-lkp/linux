@@ -123,7 +123,8 @@ static enum power_supply_property max17042_battery_props[] = {
 	POWER_SUPPLY_PROP_SCOPE,
 	POWER_SUPPLY_PROP_TIME_TO_EMPTY_NOW,
 	POWER_SUPPLY_PROP_TIME_TO_FULL_NOW,
-	// these two have to be at the end on the list
+	// these three need current sensing and have to be at the end on the list
+	POWER_SUPPLY_PROP_STATE_OF_HEALTH,
 	POWER_SUPPLY_PROP_CURRENT_NOW,
 	POWER_SUPPLY_PROP_CURRENT_AVG,
 };
@@ -391,6 +392,14 @@ static int max17042_get_property(struct power_supply *psy,
 		do_div(data64, MAX17042_DEFAULT_TASK_PERIOD);
 		do_div(data64, chip->r_sns);
 		val->intval = data64;
+		break;
+	case POWER_SUPPLY_PROP_STATE_OF_HEALTH:
+		/* Age is a percentage, 1/256 % per LSB. */
+		ret = regmap_read(map, MAX17042_Age, &data);
+		if (ret < 0)
+			return ret;
+
+		val->intval = min(data >> 8, 100U);
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_NOW:
 		ret = regmap_read(map, MAX17042_RepCap, &data);
@@ -1440,7 +1449,7 @@ static const struct power_supply_desc max17042_no_current_sense_psy_desc = {
 	.property_is_writeable	= max17042_property_is_writeable,
 	.init		= max17042_init_battery,
 	.properties	= max17042_battery_props,
-	.num_properties	= ARRAY_SIZE(max17042_battery_props) - 2,
+	.num_properties	= ARRAY_SIZE(max17042_battery_props) - 3,
 };
 
 static int max17042_probe(struct i2c_client *client, struct device *dev, int irq,
