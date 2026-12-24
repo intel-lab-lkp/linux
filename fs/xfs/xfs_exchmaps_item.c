@@ -352,13 +352,39 @@ xfs_xmi_validate(
 			return false;
 		if ((int64_t)xlf->xmi_isize2 < 0)
 			return false;
-		if (xlf->xmi_startoff1 > XFS_B_TO_FSBT(mp, xlf->xmi_isize1))
-			return false;
-		if (xlf->xmi_startoff2 > XFS_B_TO_FSBT(mp, xlf->xmi_isize2))
-			return false;
 	}
 
 	return true;
+}
+
+/*
+ * The file that shrinks keeps its size until the last step. So its size is at
+ * most the sum of the new sizes. The file that grows is extended at most to the
+ * end of the last exchanged mapping, so it then ends at or before the start
+ * offset in the intent.
+ */
+static inline bool
+xfs_xmi_validate_sizes(
+	struct xfs_mount		*mp,
+	const struct xfs_xmi_log_format	*xlf,
+	const struct xfs_inode		*ip1,
+	const struct xfs_inode		*ip2)
+{
+	uint64_t			size1 = ip1->i_disk_size;
+	uint64_t			size2 = ip2->i_disk_size;
+	uint64_t			sizes = size1 + size2;
+	uint64_t			isizes;
+
+	isizes = xlf->xmi_isize1 + xlf->xmi_isize2;
+
+	/* The sums are equal if nothing was extended yet. */
+	if (sizes <= isizes)
+		return sizes == isizes;
+
+	return (size1 <= xlf->xmi_isize1 && size2 <= isizes &&
+		XFS_B_TO_FSB(mp, size1) <= xlf->xmi_startoff1) ||
+	       (size2 <= xlf->xmi_isize2 && size1 <= isizes &&
+		XFS_B_TO_FSB(mp, size2) <= xlf->xmi_startoff2);
 }
 
 /*
@@ -398,6 +424,14 @@ xfs_xmi_item_recover_intent(
 		XFS_CORRUPTION_ERROR(__func__, XFS_ERRLEVEL_LOW, mp, xlf,
 				sizeof(*xlf));
 		goto err_rele1;
+	}
+
+	if ((xlf->xmi_flags & XFS_EXCHMAPS_SET_SIZES) &&
+	    !xfs_xmi_validate_sizes(mp, xlf, ip1, ip2)) {
+		XFS_CORRUPTION_ERROR(__func__, XFS_ERRLEVEL_LOW, mp, xlf,
+				sizeof(*xlf));
+		error = -EFSCORRUPTED;
+		goto err_rele2;
 	}
 
 	req->ip1 = ip1;
