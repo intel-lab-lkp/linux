@@ -12537,20 +12537,18 @@ static void perf_swevent_cancel_hrtimer(struct perf_event *event)
 	struct hw_perf_event *hwc = &event->hw;
 
 	/*
-	 * Careful: this function can be triggered in the hrtimer handler,
-	 * for cpu-clock events, so hrtimer_cancel() would cause a
-	 * deadlock.
-	 *
-	 * So use hrtimer_try_to_cancel() to try to stop the hrtimer,
-	 * and the cpu-clock handler also sets the PERF_HES_STOPPED flag,
-	 * which guarantees that perf_swevent_hrtimer() will stop the
-	 * hrtimer once it sees the PERF_HES_STOPPED flag.
+	 * Use hrtimer_try_to_cancel() and only read the remaining time when
+	 * a queued timer was actually removed. Callers only invoke this on
+	 * PERF_EF_UPDATE paths (outside overflow/NMI/hrtimer-lock contexts),
+	 * while overflow stops rely on PERF_HES_STOPPED so the callback
+	 * stops on its own until event_sched_out() cancels any armed timer
+	 * before CPU migration.
 	 */
-	if (is_sampling_event(event) && (hwc->interrupts != MAX_INTERRUPTS)) {
+	if (is_sampling_event(event) &&
+	    hrtimer_try_to_cancel(&hwc->hrtimer) > 0) {
 		ktime_t remaining = hrtimer_get_remaining(&hwc->hrtimer);
-		local64_set(&hwc->period_left, ktime_to_ns(remaining));
 
-		hrtimer_try_to_cancel(&hwc->hrtimer);
+		local64_set(&hwc->period_left, ktime_to_ns(remaining));
 	}
 }
 
@@ -12608,9 +12606,10 @@ static void cpu_clock_event_start(struct perf_event *event, int flags)
 static void cpu_clock_event_stop(struct perf_event *event, int flags)
 {
 	event->hw.state = PERF_HES_STOPPED;
-	perf_swevent_cancel_hrtimer(event);
-	if (flags & PERF_EF_UPDATE)
+	if (flags & PERF_EF_UPDATE) {
+		perf_swevent_cancel_hrtimer(event);
 		cpu_clock_event_update(event);
+	}
 }
 
 static int cpu_clock_event_add(struct perf_event *event, int flags)
@@ -12689,9 +12688,10 @@ static void task_clock_event_start(struct perf_event *event, int flags)
 static void task_clock_event_stop(struct perf_event *event, int flags)
 {
 	event->hw.state = PERF_HES_STOPPED;
-	perf_swevent_cancel_hrtimer(event);
-	if (flags & PERF_EF_UPDATE)
+	if (flags & PERF_EF_UPDATE) {
+		perf_swevent_cancel_hrtimer(event);
 		task_clock_event_update(event, event->ctx->time.time);
+	}
 }
 
 static int task_clock_event_add(struct perf_event *event, int flags)
