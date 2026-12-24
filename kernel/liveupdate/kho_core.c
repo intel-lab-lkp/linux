@@ -27,9 +27,11 @@
 #include <linux/list.h>
 #include <linux/memblock.h>
 #include <linux/page-isolation.h>
+#include <linux/sched.h>
 #include <linux/sort.h>
 #include <linux/unaligned.h>
 #include <linux/vmalloc.h>
+#include <linux/vmstat.h>
 
 #include <asm/early_ioremap.h>
 
@@ -1560,6 +1562,12 @@ void *kho_restore_vmalloc(const struct kho_vmalloc *preservation)
 	err = vmap_pages_range(addr, addr + size, PAGE_KERNEL, pages, shift);
 	if (err)
 		goto err_free_vm_area;
+
+	/* Balance vm_area_free_pages() when the restored mapping is freed. */
+	for (unsigned long i = 0; i < total_pages; i++) {
+		mod_lruvec_page_state(pages[i], NR_VMALLOC, 1);
+		cond_resched();
+	}
 
 	area->nr_pages = total_pages;
 	area->pages = pages;
