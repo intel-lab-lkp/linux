@@ -581,8 +581,8 @@ int mt7601u_register_device(struct mt7601u_dev *dev)
 	 */
 	dev->wcid_mask[0] |= 1;
 
-	/* init fake wcid for monitor interfaces */
-	dev->mon_wcid = devm_kmalloc_obj(dev->dev, *dev->mon_wcid);
+	/* init fake wcid for monitor and sw-encrypted frames */
+	dev->mon_wcid = devm_kzalloc_obj(dev->dev, *dev->mon_wcid);
 	if (!dev->mon_wcid)
 		return -ENOMEM;
 	dev->mon_wcid->idx = 0xff;
@@ -607,7 +607,12 @@ int mt7601u_register_device(struct mt7601u_dev *dev)
 	SET_IEEE80211_PERM_ADDR(hw, dev->macaddr);
 
 	wiphy->features |= NL80211_FEATURE_ACTIVE_MONITOR;
-	wiphy->interface_modes = BIT(NL80211_IFTYPE_STATION);
+	/* Do not set IEEE80211_HW_HOST_BROADCAST_PS_BUFFERING: USB has no
+	 * hardware TBTT/beacondone interrupt to release buffered bc/mc frames
+	 * deterministically after a DTIM beacon.
+	 */
+	wiphy->interface_modes = BIT(NL80211_IFTYPE_STATION) |
+				 BIT(NL80211_IFTYPE_AP);
 	wiphy->flags |= WIPHY_FLAG_SUPPORTS_TDLS;
 
 	wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_CQM_RSSI_LIST);
@@ -618,6 +623,7 @@ int mt7601u_register_device(struct mt7601u_dev *dev)
 
 	INIT_DELAYED_WORK(&dev->mac_work, mt7601u_mac_work);
 	INIT_DELAYED_WORK(&dev->stat_work, mt7601u_tx_stat);
+	INIT_WORK(&dev->ap_beacon_work, mt7601u_ap_beacon_work);
 
 	ret = ieee80211_register_hw(hw);
 	if (ret)

@@ -967,12 +967,20 @@ void mt7601u_agc_restore(struct mt7601u_dev *dev)
 	mt7601u_bbp_wr(dev, 66, dev->agc_save);
 }
 
+void mt7601u_agc_reset_ap(struct mt7601u_dev *dev)
+{
+	u8 val = max_t(int, 0x14, (int)mt7601u_agc_default(dev) - 0x20);
+
+	mt7601u_bbp_wr(dev, 66, val);
+}
+
 static void mt7601u_agc_tune(struct mt7601u_dev *dev)
 {
 	u8 val = mt7601u_agc_default(dev);
 	long avg_rssi;
 
-	if (test_bit(MT7601U_STATE_SCANNING, &dev->state))
+	if (test_bit(MT7601U_STATE_SCANNING, &dev->state) ||
+	    READ_ONCE(dev->ap_mode))
 		return;
 
 	/* Note: only in STA mode and not dozing; perhaps do this only if
