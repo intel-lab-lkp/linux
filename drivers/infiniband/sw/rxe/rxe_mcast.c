@@ -110,6 +110,7 @@ static void __rxe_insert_mcg(struct rxe_mcg *mcg)
 static void __rxe_remove_mcg(struct rxe_mcg *mcg)
 {
 	rb_erase(&mcg->node, &mcg->rxe->mcg_tree);
+	RB_CLEAR_NODE(&mcg->node);
 }
 
 /**
@@ -296,6 +297,10 @@ void rxe_cleanup_mcg(struct kref *kref)
 static void __rxe_destroy_mcg(struct rxe_mcg *mcg)
 {
 	struct rxe_dev *rxe = mcg->rxe;
+
+	/* check if someone else has removed this mcg */
+	if (RB_EMPTY_NODE(&mcg->node))
+		return;
 
 	/* remove mcg from red-black tree then drop ref */
 	__rxe_remove_mcg(mcg);
