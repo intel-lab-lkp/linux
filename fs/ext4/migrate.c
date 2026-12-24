@@ -680,7 +680,12 @@ int ext4_ind_migrate(struct inode *inode)
 	if (eh->eh_entries == 0)
 		blk = len = start = end = 0;
 	else {
-		len = le16_to_cpu(ex->ee_len);
+		/* An indirect map cannot describe unwritten blocks */
+		if (ext4_ext_is_unwritten(ex)) {
+			ret = -EOPNOTSUPP;
+			goto errout;
+		}
+		len = ext4_ext_get_actual_len(ex);
 		blk = ext4_ext_pblock(ex);
 		start = le32_to_cpu(ex->ee_block);
 		end = start + len - 1;
