@@ -18,8 +18,11 @@ allOf:
 
 properties:
   compatible:
-    contains:
-      const: djn,9a-3r063-1102b
+    oneOf:
+      - const: djn,9a-3r063-1102b
+      - items:
+          - const: retroidpocket,duolite-panel-top
+          - const: himax,hx83112a
 
   reg:
     maxItems: 1
@@ -32,6 +35,10 @@ properties:
 
   vsp-supply:
     description: Negative source voltage rail
+
+  vci-supply: true
+  vdd-supply: true
+  vddio-supply: true
 
 required:
   - compatible
