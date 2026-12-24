@@ -1,0 +1,35 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0
+# description: Kprobe dynamic event - probing module init function
+# requires: kprobe_events
+
+rmmod trace-events-sample ||:
+if ! modprobe trace-events-sample ; then
+  echo "No trace-events sample module - please make CONFIG_SAMPLE_TRACE_EVENTS=m"
+  exit_unresolved;
+fi
+if ! rmmod trace-events-sample ; then
+  echo "Failed to unload module - please enable CONFIG_MODULE_UNLOAD"
+  exit_unresolved;
+fi
+
+MOD=trace_events_sample
+FUNC=trace_event_init
+
+:;: "Add an event on a module init function while the module is not loaded" ;:
+
+echo "p:event0 $MOD:$FUNC" > kprobe_events
+test -d events/kprobes/event0 || exit_failure
+echo 1 > events/kprobes/event0/enable
+clear_trace
+
+:;: "Load the module, which means the init function should be recorded" ;:
+
+modprobe trace-events-sample
+grep "event0:" trace || exit_failure
+
+:;: "Remove the module and check the event is not locked" ;:
+
+rmmod trace-events-sample
+echo 0 > events/kprobes/event0/enable
+echo "-:kprobes/event0" >> kprobe_events
