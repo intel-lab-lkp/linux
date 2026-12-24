@@ -7860,7 +7860,8 @@ sub process {
 			# Strip field assignments.
 			$stripped =~ s/\.$Ident=//g;
 
-			if (!(substr($stripped, -4) eq "{}};" ||
+			if ($stripped =~ /};$/ &&
+			    !(substr($stripped, -4) eq "{}};" ||
 			      substr($stripped, -6) eq "{{}}};" ||
 			      $stripped =~ /ISAPNP_DEVICE_SINGLE_END}};$/ ||
 			      $stripped =~ /ISAPNP_CARD_END}};$/ ||
