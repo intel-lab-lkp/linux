@@ -12,7 +12,8 @@ use kernel::{
         shmem, //
     },
     prelude::*,
-    sync::aref::ARef, //
+    sync::aref::ARef,
+    uapi, //
 };
 
 use crate::{
@@ -48,6 +49,14 @@ impl gem::DriverObject for BoData {
 
     fn create_imported(_dev: &TyrDrmDevice, _size: usize) -> impl PinInit<Self, Error> {
         try_pin_init!(Self { flags: 0 })
+    }
+
+    fn mmap(obj: &Bo) -> Result {
+        if obj.flags & uapi::drm_panthor_bo_flags_DRM_PANTHOR_BO_NO_MMAP != 0 {
+            return Err(EINVAL);
+        }
+
+        Ok(())
     }
 }
 
