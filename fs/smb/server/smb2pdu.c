@@ -7718,7 +7718,8 @@ static int get_file_all_info(struct ksmbd_work *work,
 	file_info->EASize = 0;
 	file_info->AccessFlags = fp->daccess;
 	if (ksmbd_stream_fd(fp) == false)
-		file_info->CurrentByteOffset = cpu_to_le64(fp->filp->f_pos);
+		file_info->CurrentByteOffset =
+			cpu_to_le64(atomic64_read(&fp->pos));
 	else
 		file_info->CurrentByteOffset = cpu_to_le64(fp->stream.pos);
 	file_info->Mode = fp->coption;
@@ -8070,7 +8071,8 @@ static void get_file_position_info(struct smb2_query_info_rsp *rsp,
 
 	file_info = (struct smb2_file_pos_info *)rsp->Buffer;
 	if (ksmbd_stream_fd(fp) == false)
-		file_info->CurrentByteOffset = cpu_to_le64(fp->filp->f_pos);
+		file_info->CurrentByteOffset =
+			cpu_to_le64(atomic64_read(&fp->pos));
 	else
 		file_info->CurrentByteOffset = cpu_to_le64(fp->stream.pos);
 
@@ -9581,7 +9583,7 @@ static int set_file_position_info(struct ksmbd_file *fp,
 	}
 
 	if (ksmbd_stream_fd(fp) == false)
-		fp->filp->f_pos = current_byte_offset;
+		atomic64_set(&fp->pos, current_byte_offset);
 	else {
 		if (current_byte_offset > XATTR_SIZE_MAX)
 			current_byte_offset = XATTR_SIZE_MAX;
