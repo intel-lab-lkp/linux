@@ -7,9 +7,11 @@
 #include <linux/pagemap.h>
 #include <linux/writeback.h>
 #include <linux/blkdev.h>
+#include <linux/completion.h>
 #include <linux/rbtree.h>
 #include <linux/slab.h>
 #include <linux/error-injection.h>
+#include <linux/spinlock.h>
 #include "ctree.h"
 #include "disk-io.h"
 #include "transaction.h"
@@ -180,6 +182,10 @@ struct reloc_control {
 	bool found_file_extent;
 
 	refcount_t refs;
+	/* Serializes ref drops with the users_done notification. */
+	spinlock_t refs_lock;
+	struct completion users_done;
+	bool wait_for_users;
 };
 
 static struct reloc_control *get_reloc_control(struct btrfs_fs_info *fs_info)
@@ -211,23 +217,53 @@ static noinline_for_stack void free_reloc_roots(struct list_head *list)
 
 static void put_reloc_control(struct reloc_control *rc)
 {
-	if (refcount_dec_and_test(&rc->refs)) {
-		struct mapping_node *node, *tmp;
+	struct mapping_node *node, *tmp;
+	unsigned long flags;
+	bool free_rc;
 
-		if (rc->extent_root)
-			ASSERT(rc->extent_root->fs_info->reloc_ctl != rc);
+	spin_lock_irqsave(&rc->refs_lock, flags);
+	free_rc = refcount_dec_and_test(&rc->refs);
+	if (!free_rc && rc->wait_for_users &&
+	    refcount_read(&rc->refs) == 1)
+		complete(&rc->users_done);
+	spin_unlock_irqrestore(&rc->refs_lock, flags);
 
-		free_reloc_roots(&rc->reloc_roots);
-		rbtree_postorder_for_each_entry_safe(node, tmp,
-						     &rc->reloc_root_tree.rb_root,
-						     rb_node)
-			kfree(node);
+	if (!free_rc)
+		return;
 
-		if (rc->block_group)
-			btrfs_put_block_group(rc->block_group);
+	if (rc->extent_root)
+		ASSERT(rc->extent_root->fs_info->reloc_ctl != rc);
 
-		kfree(rc);
-	}
+	free_reloc_roots(&rc->reloc_roots);
+	rbtree_postorder_for_each_entry_safe(node, tmp,
+					     &rc->reloc_root_tree.rb_root,
+					     rb_node)
+		kfree(node);
+
+	if (rc->block_group)
+		btrfs_put_block_group(rc->block_group);
+
+	kfree(rc);
+}
+
+static void wait_reloc_control_users(struct reloc_control *rc)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&rc->refs_lock, flags);
+	rc->wait_for_users = true;
+	if (refcount_read(&rc->refs) == 1)
+		complete(&rc->users_done);
+	spin_unlock_irqrestore(&rc->refs_lock, flags);
+
+	wait_for_completion(&rc->users_done);
+
+	/*
+	 * The final user completes users_done while holding refs_lock. Reacquire
+	 * it to ensure that user has finished accessing @rc.
+	 */
+	spin_lock_irqsave(&rc->refs_lock, flags);
+	spin_unlock_irqrestore(&rc->refs_lock, flags);
 }
 
 /* Helper to delete the 'address of tree root -> reloc tree' mapping. */
@@ -399,20 +435,24 @@ bool btrfs_should_ignore_reloc_root(const struct btrfs_root *root)
  */
 struct btrfs_root *find_reloc_root(struct btrfs_fs_info *fs_info, u64 bytenr)
 {
-	struct reloc_control *rc = fs_info->reloc_ctl;
+	struct reloc_control *rc = get_reloc_control(fs_info);
 	struct rb_node *rb_node;
 	struct mapping_node *node;
 	struct btrfs_root *root = NULL;
 
-	ASSERT(rc);
+	if (!rc)
+		return NULL;
+
 	spin_lock(&rc->reloc_root_tree.lock);
 	rb_node = rb_simple_search(&rc->reloc_root_tree.rb_root, bytenr);
 	if (rb_node) {
 		node = rb_entry(rb_node, struct mapping_node, rb_node);
-		root = node->data;
+		root = btrfs_grab_root(node->data);
 	}
 	spin_unlock(&rc->reloc_root_tree.lock);
-	return btrfs_grab_root(root);
+	put_reloc_control(rc);
+
+	return root;
 }
 
 /*
@@ -601,12 +641,12 @@ static int __add_reloc_root(struct btrfs_root *root, struct reloc_control *rc)
  * helper to update the 'address of tree root -> reloc tree'
  * mapping
  */
-static int __update_reloc_root(struct btrfs_root *root)
+static int __update_reloc_root(struct reloc_control *rc,
+			       struct btrfs_root *root)
 {
 	struct btrfs_fs_info *fs_info = root->fs_info;
 	struct rb_node *rb_node;
 	struct mapping_node *node = NULL;
-	struct reloc_control *rc = fs_info->reloc_ctl;
 
 	spin_lock(&rc->reloc_root_tree.lock);
 	rb_node = rb_simple_search(&rc->reloc_root_tree.rb_root,
@@ -849,7 +889,8 @@ int btrfs_update_reloc_root(struct btrfs_trans_handle *trans,
 	}
 
 	if (reloc_root->commit_root != reloc_root->node) {
-		__update_reloc_root(reloc_root);
+		if (rc)
+			__update_reloc_root(rc, reloc_root);
 		btrfs_set_root_node(root_item, reloc_root->node);
 		free_extent_buffer(reloc_root->commit_root);
 		reloc_root->commit_root = btrfs_root_node(reloc_root);
@@ -3944,6 +3985,8 @@ static struct reloc_control *alloc_reloc_control(struct btrfs_fs_info *fs_info)
 	btrfs_backref_init_cache(fs_info, &rc->backref_cache, true);
 	rc->reloc_root_tree.rb_root = RB_ROOT;
 	spin_lock_init(&rc->reloc_root_tree.lock);
+	spin_lock_init(&rc->refs_lock);
+	init_completion(&rc->users_done);
 	btrfs_extent_io_tree_init(fs_info, &rc->processed_blocks, IO_TREE_RELOC_BLOCKS);
 	refcount_set(&rc->refs, 1);
 
@@ -5560,8 +5603,15 @@ int btrfs_relocate_block_group(struct btrfs_fs_info *fs_info, u64 group_start,
 out:
 	if (ret && bg_is_ro)
 		btrfs_dec_block_group_ro(rc->block_group);
-	if (!btrfs_fs_incompat(fs_info, REMAP_TREE))
+	if (rc->data_inode) {
+		/*
+		 * The reloc_control is no longer published. Wait for existing
+		 * users to finish before dropping the inode used by COW paths.
+		 */
+		wait_reloc_control_users(rc);
 		iput(rc->data_inode);
+		rc->data_inode = NULL;
+	}
 	btrfs_free_path(path);
 	reloc_chunk_end(fs_info);
 out_put_rc:
@@ -5926,13 +5976,16 @@ void btrfs_reloc_pre_snapshot(struct btrfs_pending_snapshot *pending,
 			      u64 *bytes_to_reserve)
 {
 	struct btrfs_root *root = pending->root;
-	struct reloc_control *rc = root->fs_info->reloc_ctl;
+	struct reloc_control *rc = get_reloc_control(root->fs_info);
 
-	if (!rc || !have_reloc_root(root))
+	if (!rc)
 		return;
+
+	if (!have_reloc_root(root))
+		goto out;
 
 	if (!rc->merge_reloc_tree)
-		return;
+		goto out;
 
 	root = root->reloc_root;
 	BUG_ON(btrfs_root_refs(&root->root_item) == 0);
@@ -5947,6 +6000,8 @@ void btrfs_reloc_pre_snapshot(struct btrfs_pending_snapshot *pending,
 	 * reserve extra space.
 	 */
 	*bytes_to_reserve += rc->nodes_relocated;
+out:
+	put_reloc_control(rc);
 }
 
 /*

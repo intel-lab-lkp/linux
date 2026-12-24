@@ -594,7 +594,8 @@ static inline bool need_reserve_reloc_root(struct btrfs_root *root)
 {
 	struct btrfs_fs_info *fs_info = root->fs_info;
 
-	if (!fs_info->reloc_ctl ||
+	/* This only tests whether relocation is active; it does not dereference it. */
+	if (!data_race(READ_ONCE(fs_info->reloc_ctl)) ||
 	    !test_bit(BTRFS_ROOT_SHAREABLE, &root->state) ||
 	    btrfs_root_id(root) == BTRFS_TREE_RELOC_OBJECTID ||
 	    root->reloc_root)
