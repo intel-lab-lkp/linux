@@ -15,6 +15,7 @@
 #include <dt-bindings/interconnect/qcom,hawi-rpmh.h>
 #include <dt-bindings/interconnect/qcom,icc.h>
 #include <dt-bindings/interrupt-controller/arm-gic.h>
+#include <dt-bindings/mailbox/qcom-cpucp.h>
 #include <dt-bindings/mailbox/qcom-ipcc.h>
 #include <dt-bindings/phy/phy-qcom-qmp.h>
 #include <dt-bindings/power/qcom,rpmhpd.h>
@@ -219,7 +220,8 @@
 
 		scmi {
 			compatible = "arm,scmi";
-			mboxes = <&pdp0_mbox 0>, <&pdp0_mbox 1>;
+			mboxes = <&pdp0_mbox QCOM_CPUCP_MBOX_CHAN(0, 0)>,
+				 <&pdp0_mbox QCOM_CPUCP_MBOX_CHAN(0, 1)>;
 			mbox-names = "tx", "rx";
 			shmem = <&pdp_tx>, <&pdp_rx>;
 			#address-cells = <1>;
