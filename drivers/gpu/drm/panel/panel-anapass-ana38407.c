@@ -23,13 +23,8 @@ struct ana38407 {
 	struct drm_panel panel;
 	struct mipi_dsi_device *dsi;
 	struct drm_dsc_config dsc;
-	struct regulator_bulk_data *supplies;
+	struct regulator *vci;
 	struct gpio_desc *reset_gpio;
-};
-
-static const struct regulator_bulk_data ana38407_supplies[] = {
-	{ .supply = "vddio" },
-	{ .supply = "vci" },
 };
 
 static inline struct ana38407 *to_ana38407(struct drm_panel *panel)
@@ -142,9 +137,11 @@ static int ana38407_prepare(struct drm_panel *panel)
 	struct ana38407 *ctx = to_ana38407(panel);
 	int ret;
 
-	ret = regulator_bulk_enable(ARRAY_SIZE(ana38407_supplies), ctx->supplies);
-	if (ret < 0)
+	ret = regulator_enable(ctx->vci);
+	if (ret < 0) {
+		dev_err(panel->dev, "Failed to enable vci: %d\n", ret);
 		return ret;
+	}
 
 	usleep_range(11000, 12000);
 	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
@@ -157,7 +154,7 @@ static int ana38407_prepare(struct drm_panel *panel)
 	if (ret < 0) {
 		gpiod_set_value_cansleep(ctx->reset_gpio, 1);
 		usleep_range(15000, 16000);
-		regulator_bulk_disable(ARRAY_SIZE(ana38407_supplies), ctx->supplies);
+		regulator_disable(ctx->vci);
 	}
 
 	return ret;
@@ -186,7 +183,7 @@ static int ana38407_unprepare(struct drm_panel *panel)
 
 	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
 	usleep_range(15000, 16000);
-	regulator_bulk_disable(ARRAY_SIZE(ana38407_supplies), ctx->supplies);
+	regulator_disable(ctx->vci);
 
 	return 0;
 }
@@ -257,10 +254,10 @@ static int ana38407_probe(struct mipi_dsi_device *dsi)
 	if (IS_ERR(ctx))
 		return PTR_ERR(ctx);
 
-	ret = devm_regulator_bulk_get_const(dev, ARRAY_SIZE(ana38407_supplies),
-					    ana38407_supplies, &ctx->supplies);
-	if (ret < 0)
-		return ret;
+	ctx->vci = devm_regulator_get(dev, "vci");
+	if (IS_ERR(ctx->vci))
+		return dev_err_probe(dev, PTR_ERR(ctx->vci),
+				     "Failed to get vci-supply\n");
 
 	ctx->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_OUT_LOW);
 	if (IS_ERR(ctx->reset_gpio))
