@@ -133,6 +133,7 @@ xlog_do_io(
 		return -EFSCORRUPTED;
 	}
 
+	nbblks += blk_no & (log->l_sectBBsize - 1);
 	blk_no = round_down(blk_no, log->l_sectBBsize);
 	nbblks = round_up(nbblks, log->l_sectBBsize);
 	ASSERT(nbblks > 0);
