@@ -9,3 +9,4 @@ fuse_acl_cache_test
 fuse_symlink_cache_test
 fuse_readdir_cache_test
 fuse_readdir_long_name_test
+fuse_ofd_lock_test
