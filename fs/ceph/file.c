@@ -1546,6 +1546,7 @@ ceph_direct_read_write(struct kiocb *iocb, struct iov_iter *iter,
 	struct timespec64 mtime = current_time(inode);
 	size_t count = iov_iter_count(iter);
 	loff_t pos = iocb->ki_pos;
+	loff_t eof = i_size_read(inode);
 	bool write = iov_iter_rw(iter) == WRITE;
 	bool pinned = iov_iter_extract_will_pin(iter);
 	bool should_dirty = !write && pinned;
@@ -1630,9 +1631,12 @@ ceph_direct_read_write(struct kiocb *iocb, struct iov_iter *iter,
 
 		/*
 		 * To simplify error handling, allow AIO when IO within i_size
-		 * or IO can be satisfied by single OSD request.
+		 * or IO can be satisfied by single OSD request.  But when a
+		 * write leaves a gap after the EOF, the page there has to be
+		 * cleaned up, and the completion can't wait for its lock.
 		 */
 		if (pos == iocb->ki_pos && !is_sync_kiocb(iocb) &&
+		    !(write && pos > eof && offset_in_page(eof)) &&
 		    (len == count || pos + count <= i_size_read(inode))) {
 			aio_req = kzalloc_obj(*aio_req);
 			if (aio_req) {
@@ -2463,7 +2467,7 @@ static ssize_t ceph_write_iter(struct kiocb *iocb, struct iov_iter *from)
 	bool direct_lock = false;
 	u32 map_flags;
 	u64 pool_flags;
-	loff_t pos;
+	loff_t pos, old_size;
 	loff_t limit = max(i_size_read(inode), fsc->max_file_size);
 
 	if (ceph_inode_is_shutdown(inode))
@@ -2589,6 +2593,9 @@ retry_snap:
 
 	inode_inc_iversion_raw(inode);
 
+	old_size = i_size_read(inode);
+	ceph_clean_eof_folio(inode, pos);
+
 	doutc(cl, "%p %llx.%llx %llu~%zd got cap refs on %s\n",
 	      inode, ceph_vinop(inode), pos, count, ceph_cap_string(got));
 
@@ -2618,6 +2625,8 @@ retry_snap:
 							 &prealloc_cf);
 		else
 			written = ceph_sync_write(iocb, &data, pos, snapc);
+		if (i_size_read(inode) > old_size)
+			ceph_wrprotect_eof_folio(inode, old_size, pos);
 		if (direct_lock)
 			ceph_end_io_direct(inode);
 		else
@@ -2634,6 +2643,8 @@ retry_snap:
 		 * can not run at the same time
 		 */
 		written = generic_perform_write(iocb, from);
+		if (i_size_read(inode) > old_size)
+			ceph_wrprotect_eof_folio(inode, old_size, pos);
 		ceph_end_io_write(inode);
 	}
 
@@ -3143,7 +3154,7 @@ static ssize_t __ceph_copy_file_range(struct file *src_file, loff_t src_off,
 	struct ceph_cap_flush *prealloc_cf;
 	struct ceph_fs_client *src_fsc = ceph_inode_to_fs_client(src_inode);
 	struct ceph_client *cl = src_fsc->client;
-	loff_t size;
+	loff_t size, copy_off;
 	ssize_t ret = -EIO, bytes;
 	u64 src_objnum, dst_objnum, src_objoff, dst_objoff;
 	u32 src_objlen, dst_objlen;
@@ -3282,7 +3293,7 @@ static ssize_t __ceph_copy_file_range(struct file *src_file, loff_t src_off,
 			goto out_caps;
 	}
 
-	size = i_size_read(dst_inode);
+	copy_off = dst_off;
 	bytes = ceph_do_objects_copy(src_ci, &src_off, dst_ci, &dst_off,
 				     src_fsc, len, flags);
 	if (bytes <= 0) {
@@ -3297,9 +3308,15 @@ static ssize_t __ceph_copy_file_range(struct file *src_file, loff_t src_off,
 	file_update_time(dst_file);
 	inode_inc_iversion_raw(dst_inode);
 
+	/* Others may write to the file meanwhile, the inode isn't locked. */
+	ceph_clean_eof_folio(dst_inode, copy_off);
+	size = i_size_read(dst_inode);
 	if (dst_off > size) {
+		bool check_caps = ceph_inode_set_size(dst_inode, dst_off);
+
+		ceph_wrprotect_eof_folio(dst_inode, size, copy_off);
 		/* Let the MDS know about dst file size change */
-		if (ceph_inode_set_size(dst_inode, dst_off) ||
+		if (check_caps ||
 		    ceph_quota_is_max_bytes_approaching(dst_inode, dst_off))
 			ceph_check_caps(dst_ci, CHECK_CAPS_AUTHONLY | CHECK_CAPS_FLUSH);
 	}

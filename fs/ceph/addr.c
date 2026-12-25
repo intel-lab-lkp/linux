@@ -4,6 +4,7 @@
 #include <linux/backing-dev.h>
 #include <linux/fs.h>
 #include <linux/mm.h>
+#include <linux/rmap.h>
 #include <linux/swap.h>
 #include <linux/pagemap.h>
 #include <linux/slab.h>
@@ -1046,6 +1047,82 @@ static u64 get_writepages_data_length(struct inode *inode,
 	if (ret && fscrypt_is_bounce_folio(folio))
 		ret = round_up(ret, CEPH_FSCRYPT_BLOCK_SIZE);
 	return ret;
+}
+
+/* Write-protect a locked folio, so that the next store to it causes a fault. */
+static void ceph_folio_mkclean(struct folio *folio)
+{
+	/* see folio_clear_dirty_for_io() */
+	if (folio_mkclean(folio))
+		folio_mark_dirty(folio);
+}
+
+/**
+ * ceph_clean_eof_folio - clean up the page at the EOF before a file grows
+ * @inode: the inode
+ * @to: the new size, or where the data starts that a write puts beyond the EOF
+ *
+ * What was stored after the EOF through a shared mapping must not become part
+ * of the file.  Call this before the size is changed: from then on, a store to
+ * the same place is valid.
+ *
+ * pagecache_isize_extended() does nothing for block sizes from PAGE_SIZE on.
+ */
+void ceph_clean_eof_folio(struct inode *inode, loff_t to)
+{
+	loff_t size = i_size_read(inode);
+	struct folio *folio;
+	loff_t pos, end;
+
+	if (size >= to || !offset_in_page(size))
+		return;
+
+	folio = filemap_lock_folio(inode->i_mapping, size >> PAGE_SHIFT);
+	if (IS_ERR(folio))
+		return;
+
+	ceph_folio_mkclean(folio);
+
+	/*
+	 * Another writer may have made the file grow.  Now that nobody can
+	 * store to the page, what is after the size isn't part of the file.
+	 */
+	size = i_size_read(inode);
+	pos = folio_pos(folio);
+	end = min_t(loff_t, to, pos + folio_size(folio));
+	if (folio_test_dirty(folio) && size >= pos && size < end)
+		folio_zero_segment(folio, size - pos, end - pos);
+
+	folio_unlock(folio);
+	folio_put(folio);
+}
+
+/**
+ * ceph_wrprotect_eof_folio - write-protect the page at the old EOF
+ * @inode: the inode
+ * @from: the old size
+ * @to: the new size, or where the data starts that a write puts beyond @from
+ *
+ * Call this when a file has grown.  If a snapshot was taken, the page may still
+ * belong to it, and what is stored from now on doesn't.  It is up to
+ * ceph_page_mkwrite() to write back the data of the snapshot first.
+ *
+ * Don't clear anything here, it may have been stored after the file grew.
+ */
+void ceph_wrprotect_eof_folio(struct inode *inode, loff_t from, loff_t to)
+{
+	struct folio *folio;
+
+	if (from >= to || !offset_in_page(from))
+		return;
+
+	folio = filemap_lock_folio(inode->i_mapping, from >> PAGE_SHIFT);
+	if (IS_ERR(folio))
+		return;
+
+	ceph_folio_mkclean(folio);
+	folio_unlock(folio);
+	folio_put(folio);
 }
 
 /*

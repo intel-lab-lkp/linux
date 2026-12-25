@@ -2711,6 +2711,9 @@ int __ceph_setattr(const struct mnt_idmap *idmap, struct inode *inode,
 	char *path;
 	bool do_sync = false;
 
+	if (ia_valid & ATTR_SIZE)
+		ceph_clean_eof_folio(inode, attr->ia_size);
+
 	dentry = d_find_alias(inode);
 	if (!dentry) {
 		do_sync = true;
@@ -3035,6 +3038,9 @@ out:
 
 	if (err >= 0 && (mask & CEPH_SETATTR_SIZE))
 		__ceph_do_pending_vmtruncate(inode);
+
+	if (err >= 0 && (ia_valid & ATTR_SIZE))
+		ceph_wrprotect_eof_folio(inode, isize, attr->ia_size);
 
 	return err;
 }
