@@ -534,7 +534,13 @@ static int sd_zbc_check_capacity(struct scsi_disk *sdkp, unsigned char *buf,
 static void sd_zbc_check_depop_supported(struct scsi_disk *sdkp,
 					 unsigned char *buf)
 {
-	/* Mandate support for reporting storage elements health. */
+	/*
+	 * Reporting storage elements without the ability to remove any element
+	 * is not useful. So mandate support for both reporting and removing
+	 * storage elements. A user can still access a disk storage elements
+	 * health using a passthrough command if remove and modify zones is not
+	 * supported.
+	 */
 	sdkp->depop_report_supported =
 		scsi_report_opcode(sdkp->device, buf, SD_BUF_SIZE,
 				   SERVICE_ACTION_IN_16,
@@ -549,6 +555,17 @@ static void sd_zbc_check_depop_supported(struct scsi_disk *sdkp,
 		scsi_report_opcode(sdkp->device, buf, SD_BUF_SIZE,
 				   SERVICE_ACTION_IN_16,
 				   SAI_REMOVE_ELEMENT_AND_MODIFY_ZONES) == 1;
+
+	if (!sdkp->depop_modify_zones_supported) {
+		sd_first_printk(KERN_NOTICE, sdkp,
+			"Remove and modify zones not supported\n");
+		sd_first_printk(KERN_NOTICE, sdkp,
+			"Ignoring storage element management feature\n");
+		sdkp->depop_report_supported = false;
+		sdkp->depop_modify_zones_supported = false;
+		sdkp->depop_restore_supported = false;
+		return;
+	}
 
 	sdkp->depop_restore_supported =
 		scsi_report_opcode(sdkp->device, buf, SD_BUF_SIZE,
