@@ -537,6 +537,8 @@ void iwl_deactivate_station(struct iwl_priv *priv, const u8 sta_id,
 
 	priv->stations[sta_id].used &= ~IWL_STA_DRIVER_ACTIVE;
 	priv->stations[sta_id].used &= ~IWL_STA_UCODE_INPROGRESS;
+	/* points into the mac80211 station, which is about to be freed */
+	priv->stations[sta_id].lq = NULL;
 
 	priv->num_stations--;
 
