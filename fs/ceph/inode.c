@@ -908,7 +908,7 @@ int ceph_fill_file_size(struct inode *inode, int issued,
 		if (truncate_seq != ci->i_truncate_seq) {
 			doutc(cl, "truncate_seq %u -> %u\n",
 			      ci->i_truncate_seq, truncate_seq);
-			ci->i_truncate_seq = truncate_seq;
+			WRITE_ONCE(ci->i_truncate_seq, truncate_seq);
 
 			/* the MDS should have revoked these caps */
 			WARN_ON_ONCE(issued & (CEPH_CAP_FILE_RD |

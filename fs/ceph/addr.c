@@ -1526,6 +1526,7 @@ int ceph_check_folio_before_write(struct address_space *mapping,
 				  struct folio *folio)
 {
 	struct inode *inode = mapping->host;
+	struct ceph_inode_info *ci = ceph_inode(inode);
 	struct ceph_fs_client *fsc = ceph_inode_to_fs_client(inode);
 	struct ceph_client *cl = fsc->client;
 	struct ceph_snap_context *pgsnapc;
@@ -1548,6 +1549,19 @@ int ceph_check_folio_before_write(struct address_space *mapping,
 			ceph_wbc->should_loop = true;
 
 		return -ENODATA;
+	}
+
+	if (ceph_wbc->head_snapc &&
+	    unlikely(READ_ONCE(ci->i_truncate_seq) != ceph_wbc->truncate_seq)) {
+		if (ceph_wbc->locked_pages)
+			return -EAGAIN;
+
+		spin_lock(&ci->i_ceph_lock);
+		ceph_wbc->truncate_seq = ci->i_truncate_seq;
+		ceph_wbc->truncate_size = ci->i_truncate_size;
+		if (!ceph_wbc->size_stable)
+			ceph_wbc->i_size = i_size_read(inode);
+		spin_unlock(&ci->i_ceph_lock);
 	}
 
 	if (folio_pos(folio) >= ceph_wbc->i_size) {
@@ -1757,7 +1771,7 @@ void ceph_process_folio_batch(struct address_space *mapping,
 			folio_put(folio);
 			ceph_wbc->fbatch.folios[i] = NULL;
 			continue;
-		} else if (rc == -E2BIG) {
+		} else if (rc == -E2BIG || rc == -EAGAIN) {
 			folio_unlock(folio);
 			break;
 		}
