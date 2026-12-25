@@ -1395,6 +1395,10 @@ static int resctrl_parse_mem_transactions(char *tok, u32 *val)
 
 next_config:
 	if (!tok || tok[0] == '\0') {
+		if (!temp_val) {
+			rdt_last_cmd_puts("No memory transaction configured\n");
+			return -EINVAL;
+		}
 		*val = temp_val;
 		return 0;
 	}
