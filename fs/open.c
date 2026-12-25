@@ -1379,7 +1379,7 @@ inline int build_open_flags(const struct open_how *how, struct open_flags *op)
 
 	/* Allow the LSM permission hook to distinguish append
 	   access from general write access. */
-	if (flags & O_APPEND)
+	if ((acc_mode & MAY_WRITE) && !(flags & O_TRUNC) && (flags & O_APPEND))
 		acc_mode |= MAY_APPEND;
 
 	op->acc_mode = acc_mode;
