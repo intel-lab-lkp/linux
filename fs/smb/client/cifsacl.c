@@ -985,6 +985,8 @@ static void parse_dacl(struct smb_acl *pdacl, char *end_of_acl,
 		umode_t denied_mode = 0;
 		umode_t mount_sticky = fattr->cf_mode & 01000;
 		bool exact_mode = false;
+		bool same_sid = pownersid->num_subauth == pgrpsid->num_subauth &&
+				compare_sids(pownersid, pgrpsid) == 0;
 
 		ppace = kmalloc_objs(struct smb_ace *, num_aces);
 		if (!ppace)
@@ -1044,6 +1046,16 @@ static void parse_dacl(struct smb_acl *pdacl, char *end_of_acl,
 		}
 
 		kfree(ppace);
+
+		/*
+		 * The ACEs of a SID that is both the owner and the group count
+		 * for the owner above. Show the group only the bits that others
+		 * have too: the gid can be one that has nothing to do with the
+		 * SID, such as that of the mount.
+		 */
+		if (!exact_mode && same_sid)
+			fattr->cf_mode |= (fattr->cf_mode >> 3) &
+					  (fattr->cf_mode << 3) & 0070;
 
 		/*
 		 * The group and others have no FILE_DELETE_CHILD if they cannot
@@ -1143,6 +1155,7 @@ static void populate_new_aces(char *nacl_base,
 	u32 nsize = 0;
 	__u64 user_mode;
 	__u64 group_mode;
+	__u64 shown_group_mode;
 	__u64 other_mode;
 	__u64 deny_user_mode = 0;
 	__u64 deny_group_mode = 0;
@@ -1181,12 +1194,18 @@ static void populate_new_aces(char *nacl_base,
 		/*
 		 * Case when owner and group SIDs are the same.
 		 * Set the more restrictive of the two modes.
+		 * parse_dacl() shows the group only what others have too.
+		 * A sticky bit is for others only.
 		 */
 		user_mode = nmode & (nmode << 3) & 0700;
 		group_mode = nmode & (nmode >> 3) & 0070;
+		shown_group_mode = group_mode & (nmode << 3);
+		if (!(nmode & 0002))
+			nmode &= ~01000;
 	} else {
 		user_mode = nmode & 0700;
 		group_mode = nmode & 0070;
+		shown_group_mode = group_mode;
 	}
 
 	other_mode = nmode & 0007;
@@ -1195,7 +1214,7 @@ static void populate_new_aces(char *nacl_base,
 	deny_user_mode = ~(user_mode) & ((group_mode << 3) | (other_mode << 6)) & 0700;
 	deny_group_mode = ~(group_mode) & (other_mode << 3) & 0070;
 
-	*pnmode = user_mode | group_mode | other_mode | (nmode & ~0777);
+	*pnmode = user_mode | shown_group_mode | other_mode | (nmode & ~0777);
 
 	/* This tells if we should allow delete child for group and everyone. */
 	if (nmode & 01000)
