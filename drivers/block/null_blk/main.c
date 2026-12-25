@@ -1945,6 +1945,11 @@ static int null_validate_conf(struct nullb_device *dev)
 		return -EINVAL;
 	}
 
+	if (blk_validate_block_size(dev->blocksize)) {
+		pr_err("invalid block size value\n");
+		return -EINVAL;
+	}
+
 	return 0;
 }
 
@@ -2151,7 +2156,11 @@ static int __init null_init(void)
 	unsigned int i;
 	struct nullb *nullb;
 
-	if (g_bs > PAGE_SIZE) {
+	if (blk_validate_block_size(g_bs)) {
+		pr_warn("invalid block size\n");
+		pr_warn("defaults block size to %u\n", SECTOR_SIZE);
+		g_bs = SECTOR_SIZE;
+	} else if (g_bs > PAGE_SIZE) {
 		pr_warn("invalid block size\n");
 		pr_warn("defaults block size to %lu\n", PAGE_SIZE);
 		g_bs = PAGE_SIZE;
