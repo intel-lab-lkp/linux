@@ -478,6 +478,18 @@
 	status = "disabled";
 };
 
+&dmic01_default {
+	clk-pins {
+		drive-strength = <2>;
+	};
+};
+
+&dmic23_default {
+	clk-pins {
+		drive-strength = <2>;
+	};
+};
+
 &gpi_dma1 {
 	status = "okay";
 };
@@ -639,7 +651,7 @@
 		clk-pins {
 			pins = "gpio12";
 			function = "dmic3_clk";
-			drive-strength = <8>;
+			drive-strength = <2>;
 			output-high;
 		};
 
@@ -650,29 +662,12 @@
 			input-enable;
 		};
 	};
-
-	dmic67_default: dmic67-default-state {
-		clk-pins {
-			pins = "gpio17";
-			function = "dmic4_clk";
-			drive-strength = <8>;
-			output-high;
-		};
-
-		data-pins {
-			pins = "gpio18";
-			function = "dmic4_data";
-			drive-strength = <8>;
-			input-enable;
-		};
-	};
 };
 
 &lpass_vamacro {
-	pinctrl-0 = <&dmic01_default>, <&dmic23_default>,
-		    <&dmic45_default>, <&dmic67_default>;
+	pinctrl-0 = <&dmic01_default>, <&dmic23_default>, <&dmic45_default>;
 	pinctrl-names = "default";
-	qcom,dmic-sample-rate = <4800000>;
+	qcom,dmic-sample-rate = <2400000>;
 	vdd-micb-supply = <&vreg_l10b_1p8>;
 
 	status = "okay";
