@@ -26,6 +26,40 @@
 
 #include <nvif/class.h>
 
+/*
+ * Audio clock reference values (AVAL), one per sample rate, in the order
+ * 32k, 44.1k, 88.2k, 176.4k, 48k, 96k, 192k and default.  Their reset
+ * values assume a 54MHz clock, but the HDA audio clock is 24MHz, so each
+ * value here is 24000000 * N / (128 * fs).  With the reset values the
+ * ACR packets are wrong and the sink mutes the audio.
+ */
+static const u32
+mcp89_sor_hdmi_aval[] = {
+	24000, 26667, 26667, 26667, 24000, 24000, 24000, 24000,
+};
+
+static void
+mcp89_sor_hdmi_ctrl(struct nvkm_ior *ior, int head, bool enable, u8 max_ac_packet, u8 rekey)
+{
+	struct nvkm_device *device = ior->disp->engine.subdev.device;
+	const u32 soff = nv50_ior_base(ior);
+	int i;
+
+	if (enable) {
+		for (i = 0; i < ARRAY_SIZE(mcp89_sor_hdmi_aval); i++)
+			nvkm_wr32(device, 0x61c470 + soff + i * 4, mcp89_sor_hdmi_aval[i]);
+	}
+
+	gt215_sor_hdmi_ctrl(ior, head, enable, max_ac_packet, rekey);
+}
+
+static const struct nvkm_ior_func_hdmi
+mcp89_sor_hdmi = {
+	.ctrl = mcp89_sor_hdmi_ctrl,
+	.infoframe_avi = gt215_sor_hdmi_infoframe_avi,
+	.infoframe_vsi = gt215_sor_hdmi_infoframe_vsi,
+};
+
 static const struct nvkm_ior_func_dp
 mcp89_sor_dp = {
 	.lanes = { 3, 2, 1, 0 },
@@ -45,7 +79,7 @@ mcp89_sor = {
 	.power = nv50_sor_power,
 	.clock = nv50_sor_clock,
 	.bl = &gt215_sor_bl,
-	.hdmi = &gt215_sor_hdmi,
+	.hdmi = &mcp89_sor_hdmi,
 	.dp = &mcp89_sor_dp,
 	.hda = &gt215_sor_hda,
 };

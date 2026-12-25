@@ -150,6 +150,9 @@ void g94_sor_dp_watermark(struct nvkm_ior *, int, u8);
 
 extern const struct nvkm_ior_func_bl gt215_sor_bl;
 extern const struct nvkm_ior_func_hdmi gt215_sor_hdmi;
+void gt215_sor_hdmi_ctrl(struct nvkm_ior *, int, bool, u8, u8);
+void gt215_sor_hdmi_infoframe_avi(struct nvkm_ior *, int, void *, u32);
+void gt215_sor_hdmi_infoframe_vsi(struct nvkm_ior *, int, void *, u32);
 void gt215_sor_dp_audio(struct nvkm_ior *, int, bool);
 extern const struct nvkm_ior_func_hda gt215_sor_hda;
 
