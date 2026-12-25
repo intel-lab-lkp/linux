@@ -975,6 +975,13 @@ static int lvds_attach(struct drm_bridge *bridge, struct drm_encoder *encoder,
 
 	drm_connector_helper_add(connector, &lvds_conn_helper_funcs);
 
+	ret = drm_connector_set_orientation_from_panel(connector, lvds->panel);
+	if (ret < 0) {
+		drm_err(bridge->dev, "Failed to set panel orientation: %d\n", ret);
+		drm_connector_cleanup(connector);
+		return ret;
+	}
+
 	ret = drm_connector_attach_encoder(connector, encoder);
 
 	return ret;
