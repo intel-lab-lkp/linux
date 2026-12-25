@@ -1412,10 +1412,10 @@ xfs_growfs_rt(
 	struct xfs_mount	*mp,
 	struct xfs_growfs_rt	*in)
 {
-	xfs_rgnumber_t		old_rgcount = mp->m_sb.sb_rgcount;
+	xfs_rgnumber_t		old_rgcount;
 	xfs_rgnumber_t		new_rgcount = 1;
 	xfs_rgnumber_t		rgno;
-	xfs_agblock_t		old_rextsize = mp->m_sb.sb_rextsize;
+	xfs_agblock_t		old_rextsize;
 	int			error;
 
 	if (!capable(CAP_SYS_ADMIN))
@@ -1427,6 +1427,9 @@ xfs_growfs_rt(
 
 	if (!mutex_trylock(&mp->m_growlock))
 		return -EWOULDBLOCK;
+
+	old_rgcount = mp->m_sb.sb_rgcount;
+	old_rextsize = mp->m_sb.sb_rextsize;
 
 	/* Shrink not supported. */
 	error = -EINVAL;
