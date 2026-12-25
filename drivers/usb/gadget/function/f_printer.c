@@ -492,7 +492,8 @@ printer_read(struct file *fd, char __user *buf, size_t len, loff_t *ptr)
 
 		/* Sleep until data is available */
 		wait_event_interruptible(dev->rx_wait,
-				(likely(!list_empty(&dev->rx_buffers))));
+				(likely(!list_empty(&dev->rx_buffers)) ||
+				 unlikely(dev->interface < 0)));
 		spin_lock_irqsave(&dev->lock, flags);
 		if (dev->interface < 0)
 			goto out_disabled;
@@ -631,7 +632,8 @@ printer_write(struct file *fd, const char __user *buf, size_t len, loff_t *ptr)
 
 		/* Sleep until a write buffer is available */
 		wait_event_interruptible(dev->tx_wait,
-				(likely(!list_empty(&dev->tx_reqs))));
+				(likely(!list_empty(&dev->tx_reqs)) ||
+				 unlikely(dev->interface < 0)));
 		spin_lock_irqsave(&dev->lock, flags);
 		if (dev->interface < 0)
 			goto out_disabled;
@@ -685,8 +687,17 @@ printer_write(struct file *fd, const char __user *buf, size_t len, loff_t *ptr)
 			return -EAGAIN;
 		}
 
-		if (dev->interface < 0)
+		/*
+		 * The interface went away while the lock was dropped for the
+		 * copy.  Hand the request back so that unbind, which holds
+		 * lock_printer_io while it drains the list, frees it, and
+		 * wake a poller that saw the free list empty.
+		 */
+		if (dev->interface < 0) {
+			list_add(&req->list, &dev->tx_reqs);
+			wake_up_interruptible(&dev->tx_wait);
 			goto out_disabled;
+		}
 
 		list_add(&req->list, &dev->tx_reqs_active);
 
@@ -894,6 +905,10 @@ static void printer_reset_interface(struct printer_dev *dev)
 	dev->out_ep->desc = NULL;
 	dev->interface = -1;
 	spin_unlock_irqrestore(&dev->lock, flags);
+
+	/* release a reader or a writer that is waiting on the interface */
+	wake_up_interruptible(&dev->rx_wait);
+	wake_up_interruptible(&dev->tx_wait);
 }
 
 /* Change our operational Interface. */
@@ -1452,6 +1467,15 @@ static void printer_func_unbind(struct usb_configuration *c,
 
 	dev = func_to_printer(f);
 
+	/*
+	 * printer_write() can hold one of these requests off the free
+	 * list, with dev->lock dropped, for as long as copy_from_user()
+	 * takes.  It puts the request back before it drops
+	 * lock_printer_io, so wait for that here and keep new writers
+	 * out until the requests are gone.
+	 */
+	mutex_lock(&dev->lock_printer_io);
+
 	device_destroy(&usb_gadget_class, MKDEV(major, dev->minor));
 
 	/* Remove Character Device */
@@ -1486,6 +1510,8 @@ static void printer_func_unbind(struct usb_configuration *c,
 		printer_req_free(dev->out_ep, req);
 	}
 	usb_free_all_descriptors(f);
+
+	mutex_unlock(&dev->lock_printer_io);
 }
 
 static struct usb_function *gprinter_alloc(struct usb_function_instance *fi)
