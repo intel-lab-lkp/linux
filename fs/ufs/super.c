@@ -657,6 +657,15 @@ static int ufs_sync_fs(struct super_block *sb, int wait)
 
 	mutex_lock(&UFS_SB(sb)->s_lock);
 
+	/*
+	 * The work can still be queued after a remount to read-only, which
+	 * has written the totals and set SB_RDONLY under s_lock.
+	 */
+	if (sb_rdonly(sb)) {
+		mutex_unlock(&UFS_SB(sb)->s_lock);
+		return 0;
+	}
+
 	UFSD("ENTER\n");
 
 	flags = UFS_SB(sb)->s_flags;
@@ -711,10 +720,15 @@ static void ufs_put_super(struct super_block *sb)
 
 	UFSD("ENTER\n");
 
+	/*
+	 * The work can still be queued, by evict_inodes() among others.  It
+	 * takes s_lock, which is not held here, and would write the
+	 * superblock under ufs_put_super_internal().
+	 */
+	cancel_delayed_work_sync(&sbi->sync_work);
 	/* NULL if a remount to read-only freed the cylinder groups */
 	if (sbi->s_ucg)
 		ufs_put_super_internal(sb);
-	cancel_delayed_work_sync(&sbi->sync_work);
 
 	ubh_brelse_uspi (sbi->s_uspi);
 	kfree (sbi->s_uspi);
