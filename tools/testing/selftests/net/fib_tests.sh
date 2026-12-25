@@ -772,6 +772,7 @@ reset_dummy_10()
 	$IP -6 address add 2001:10::1/64 dev dummy_10
 }
 
+# RET accumulates failures within a group. Callers reset it before each group.
 check_rt_num()
 {
     local expected=$1
@@ -780,8 +781,6 @@ check_rt_num()
     if [ $num -ne $expected ]; then
 	echo "FAIL: Expected $expected routes, got $num"
 	RET=1
-    else
-	RET=0
     fi
 }
 
@@ -827,6 +826,7 @@ fib6_gc_test()
 	done
 	sleep $GC_WAIT_TIME
 	$NS_EXEC sysctl -wq net.ipv6.route.flush=1
+	RET=0
 	check_rt_num 0 $($IP -6 route list |grep expires|wc -l)
 	log_test "$RET" 0 "ipv6 route garbage collection"
 
@@ -845,6 +845,7 @@ fib6_gc_test()
 	done
 	# Wait for GC
 	sleep $GC_WAIT_TIME
+	RET=0
 	check_rt_num 0 $($IP -6 route list |grep expires|wc -l)
 	log_test "$RET" 0 "ipv6 route garbage collection (with permanent routes)"
 
@@ -863,6 +864,7 @@ fib6_gc_test()
 	done
 	# Wait for GC
 	sleep $GC_WAIT_TIME
+	RET=0
 	check_rt_num 0 $($IP -6 route list |grep expires|wc -l)
 	log_test "$RET" 0 "ipv6 route garbage collection (replace with expires)"
 
@@ -883,6 +885,7 @@ fib6_gc_test()
 
 	# Wait for GC
 	sleep $GC_WAIT_TIME
+	RET=0
 	check_rt_num 5 $($IP -6 route list |grep -v expires|grep 2001:20::|wc -l)
 	log_test "$RET" 0 "ipv6 route garbage collection (replace with permanent)"
 
@@ -923,6 +926,7 @@ fib6_gc_test()
 		-r 2001:10::$i -t fe80:dead::3 -p ICMP6
 	done
 
+	RET=0
 	check_rt_num 5 $($IP -6 route list | grep expires | grep 2001:10:: | wc -l)
 
 	# Promote to permanent routes by "prepend" (w/o NLM_F_EXCL and NLM_F_REPLACE)
@@ -975,6 +979,7 @@ fib6_gc_test()
 
 	# Wait for GC
 	sleep $GC_WAIT_TIME
+	RET=0
 	check_rt_num 0 $($IP -6 route list |grep expires|wc -l)
 	log_test "$RET" 0 "ipv6 route garbage collection (RA message)"
 
@@ -1591,6 +1596,7 @@ fib6_ra_to_static()
 	$IP -6 address add 2001:12::dead/64 dev veth1 nodad
 
 	# On-link route won't expire anymore, default route still owned by RA
+	RET=0
 	check_rt_num 1 $($IP -6 route list |grep expires|wc -l)
 
 	# Send a second RA message with a prefix from veth2.
@@ -1616,6 +1622,7 @@ fib6_ra_to_static()
 	$NS_EXEC ra6 -i veth2 -d 2001:10::1 -R 2001:12::/64#1#120
 
 	# Routes are not merged as RA routes are not elegible for ECMP
+	RET=0
 	check_rt_num 2 "$($IP -6 route list | grep -c "2001:12::/64 via")"
 
 	$IP -6 route append 2001:12::/64 via fe80::dead:feeb dev veth1
