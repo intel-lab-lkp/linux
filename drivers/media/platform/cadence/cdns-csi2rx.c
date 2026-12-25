@@ -1020,19 +1020,6 @@ err_free_priv:
 	return ret;
 }
 
-static void csi2rx_remove(struct platform_device *pdev)
-{
-	struct csi2rx_priv *csi2rx = platform_get_drvdata(pdev);
-
-	v4l2_async_nf_unregister(&csi2rx->notifier);
-	v4l2_async_nf_cleanup(&csi2rx->notifier);
-	v4l2_async_unregister_subdev(&csi2rx->subdev);
-	v4l2_subdev_cleanup(&csi2rx->subdev);
-	media_entity_cleanup(&csi2rx->subdev.entity);
-	pm_runtime_disable(csi2rx->dev);
-	kfree(csi2rx);
-}
-
 static int csi2rx_runtime_suspend(struct device *dev)
 {
 	struct csi2rx_priv *csi2rx = dev_get_drvdata(dev);
@@ -1094,6 +1081,19 @@ err_disable_pixclk:
 static const struct dev_pm_ops csi2rx_pm_ops = {
 	RUNTIME_PM_OPS(csi2rx_runtime_suspend, csi2rx_runtime_resume, NULL)
 };
+
+static void csi2rx_remove(struct platform_device *pdev)
+{
+	struct csi2rx_priv *csi2rx = platform_get_drvdata(pdev);
+
+	v4l2_async_nf_unregister(&csi2rx->notifier);
+	v4l2_async_nf_cleanup(&csi2rx->notifier);
+	v4l2_async_unregister_subdev(&csi2rx->subdev);
+	v4l2_subdev_cleanup(&csi2rx->subdev);
+	media_entity_cleanup(&csi2rx->subdev.entity);
+	pm_runtime_disable(csi2rx->dev);
+	kfree(csi2rx);
+}
 
 static const struct of_device_id csi2rx_of_table[] = {
 	{ .compatible = "starfive,jh7110-csi2rx" },
