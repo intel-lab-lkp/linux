@@ -577,11 +577,11 @@ static int vidtv_bridge_probe(struct platform_device *pdev)
 	media_device_init(&dvb->mdev);
 #endif
 
+	mutex_init(&dvb->feed_lock);
+
 	ret = vidtv_bridge_dvb_init(dvb);
 	if (ret < 0)
 		goto err_dvb;
-
-	mutex_init(&dvb->feed_lock);
 
 	platform_set_drvdata(pdev, dvb);
 
@@ -602,6 +602,7 @@ err_media_device_register:
 	media_device_cleanup(&dvb->mdev);
 #endif /* CONFIG_MEDIA_CONTROLLER_DVB */
 err_dvb:
+	mutex_destroy(&dvb->feed_lock);
 	kfree(dvb);
 	return ret;
 }
@@ -613,14 +614,14 @@ static void vidtv_bridge_remove(struct platform_device *pdev)
 
 	dvb = platform_get_drvdata(pdev);
 
-#ifdef CONFIG_MEDIA_CONTROLLER_DVB
-	media_device_unregister(&dvb->mdev);
-	media_device_cleanup(&dvb->mdev);
-#endif /* CONFIG_MEDIA_CONTROLLER_DVB */
+	dvb_dmxdev_release(&dvb->dmx_dev);
 
-	mutex_destroy(&dvb->feed_lock);
+	mutex_lock(&dvb->feed_lock);
+	if (dvb->streaming)
+		vidtv_stop_streaming(dvb);
+	mutex_unlock(&dvb->feed_lock);
 
-	vidtv_stop_streaming(dvb);
+	dvb_dmx_release(&dvb->demux);
 
 	for (i = 0; i < NUM_FE; ++i) {
 		dvb_unregister_frontend(dvb->fe[i]);
@@ -629,9 +630,14 @@ static void vidtv_bridge_remove(struct platform_device *pdev)
 		dvb_module_release(dvb->i2c_client_demod[i]);
 	}
 
-	dvb_dmxdev_release(&dvb->dmx_dev);
-	dvb_dmx_release(&dvb->demux);
+#ifdef CONFIG_MEDIA_CONTROLLER_DVB
+	media_device_unregister(&dvb->mdev);
+	media_device_cleanup(&dvb->mdev);
+#endif /* CONFIG_MEDIA_CONTROLLER_DVB */
+
 	dvb_unregister_adapter(&dvb->adapter);
+	i2c_del_adapter(&dvb->i2c_adapter);
+	mutex_destroy(&dvb->feed_lock);
 	dev_info(&pdev->dev, "Successfully removed vidtv\n");
 }
 
