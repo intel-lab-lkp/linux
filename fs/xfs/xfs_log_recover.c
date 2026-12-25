@@ -1048,12 +1048,15 @@ xlog_verify_head(
 	tmp_buffer = xlog_alloc_buffer(log, 1);
 	if (!tmp_buffer)
 		return -ENOMEM;
-	error = xlog_rseek_logrec_hdr(log, *head_blk, *tail_blk,
+	found = xlog_rseek_logrec_hdr(log, *head_blk, *tail_blk,
 				      XLOG_MAX_ICLOGS, tmp_buffer,
 				      &tmp_rhead_blk, &tmp_rhead, &tmp_wrapped);
 	kvfree(tmp_buffer);
-	if (error < 0)
-		return error;
+	if (found < 0)
+		return found;
+	/* No header from tail to head: the last record contains its tail. */
+	if (XFS_IS_CORRUPT(log->l_mp, !found))
+		return -EFSCORRUPTED;
 
 	/*
 	 * Now run a CRC verification pass over the records starting at the
