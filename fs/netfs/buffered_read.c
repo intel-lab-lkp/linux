@@ -319,9 +319,15 @@ static void netfs_read_to_pagecache(struct netfs_io_request *rreq)
 				continue;
 
 			/* Get new extents */
-			ret = netfs_read_query_cache(rreq, occ);
-			if (ret < 0)
-				break;
+			if (netfs_read_query_cache(rreq, occ) < 0) {
+				/* The cache isn't usable (any more), so read
+				 * the rest from the server.
+				 */
+				for (i = 0; i < ARRAY_SIZE(occ->cached_from); i++) {
+					occ->cached_from[i] = ULLONG_MAX;
+					occ->cached_to[i]   = ULLONG_MAX;
+				}
+			}
 			continue;
 		}
 
