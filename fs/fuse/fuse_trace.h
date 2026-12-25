@@ -77,6 +77,25 @@ OPCODES
 #define EM(a, b)	{a, b},
 #define EMe(a, b)	{a, b}
 
+TRACE_EVENT(fuse_unique_refill,
+	TP_PROTO(const struct fuse_chan *fch, uint64_t base),
+
+	TP_ARGS(fch, base),
+
+	TP_STRUCT__entry(
+		__field(dev_t,			connection)
+		__field(uint64_t,		base)
+	),
+
+	TP_fast_assign(
+		__entry->connection	=	fch->conn->dev;
+		__entry->base		=	base;
+	),
+
+	TP_printk("connection %u base %llu",
+		  __entry->connection, __entry->base)
+);
+
 TRACE_EVENT(fuse_request_send,
 	TP_PROTO(const struct fuse_req *req),
 

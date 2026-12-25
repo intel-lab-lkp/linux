@@ -200,8 +200,11 @@ EXPORT_SYMBOL_GPL(fuse_len_args);
 static void fuse_refill_unique_cache(struct fuse_iqueue *fiq,
 				     struct fuse_unique_cache *cache)
 {
+	struct fuse_chan *fch = container_of(fiq, struct fuse_chan, iq);
+
 	cache->next = atomic64_fetch_add(FUSE_UNIQUE_RANGE, &fiq->reqctr);
 	cache->end = cache->next + FUSE_UNIQUE_RANGE;
+	trace_fuse_unique_refill(fch, cache->next);
 }
 
 /*
