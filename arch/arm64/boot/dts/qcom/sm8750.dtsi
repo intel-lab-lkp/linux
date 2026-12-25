@@ -4007,6 +4007,22 @@
 			#power-domain-cells = <1>;
 		};
 
+		disp_crm: resource-manager@af21000 {
+			compatible = "qcom,sm8750-disp-crm", "qcom,crm";
+			reg = <0x0 0x0af21000 0x0 0x6000>,
+			      <0x0 0x0af27800 0x0 0x2000>,
+			      <0x0 0x0af29f00 0x0 0x100>;
+			reg-names = "drv", "crmc", "cfg";
+			interrupts = <GIC_SPI 703 IRQ_TYPE_EDGE_RISING>,
+				     <GIC_SPI 708 IRQ_TYPE_EDGE_RISING>,
+				     <GIC_SPI 714 IRQ_TYPE_EDGE_RISING>,
+				     <GIC_SPI 68 IRQ_TYPE_EDGE_RISING>,
+				     <GIC_SPI 96 IRQ_TYPE_EDGE_RISING>,
+				     <GIC_SPI 249 IRQ_TYPE_EDGE_RISING>;
+			interrupt-names = "drv-0", "drv-1", "drv-2", "drv-3", "drv-4", "drv-5";
+			power-domains = <&rpmhpd RPMHPD_MMCX>;
+		};
+
 		pdc: interrupt-controller@b220000 {
 			compatible = "qcom,sm8750-pdc", "qcom,pdc";
 			reg = <0x0 0x0b220000 0x0 0x10000>, <0x0 0x164400f0 0x0 0x64>;
