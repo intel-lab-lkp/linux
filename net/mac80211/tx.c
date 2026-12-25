@@ -3607,6 +3607,13 @@ static bool ieee80211_amsdu_aggregate(struct ieee80211_sub_if_data *sdata,
 	if (!head || skb_is_gso(head))
 		goto out;
 
+	/* A frame queued by the slow path (e.g. while the station slept) has
+	 * no room for the IV yet, so fast_tx->hdr_len doesn't fit it.
+	 */
+	if (!(IEEE80211_SKB_CB(head)->control.flags &
+	      IEEE80211_TX_CTRL_FAST_XMIT))
+		goto out;
+
 	orig_truesize = head->truesize;
 	orig_len = head->len;
 
