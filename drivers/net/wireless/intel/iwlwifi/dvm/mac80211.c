@@ -931,6 +931,7 @@ static void iwlagn_mac_channel_switch(struct ieee80211_hw *hw,
 	 * This needs a lot of work.
 	 */
 	struct iwl_rxon_context *ctx = &priv->contexts[IWL_RXON_CTX_BSS];
+	bool started = false;
 	u16 ch;
 
 	IWL_DEBUG_MAC80211(priv, "enter\n");
@@ -990,10 +991,15 @@ static void iwlagn_mac_channel_switch(struct ieee80211_hw *hw,
 	if (priv->lib->set_channel_switch(priv, ch_switch)) {
 		clear_bit(STATUS_CHANNEL_SWITCH_PENDING, &priv->status);
 		priv->switch_channel = 0;
-		ieee80211_chswitch_done(ctx->vif, false, 0);
+	} else {
+		started = true;
 	}
 
 out:
+	/* mac80211 has no timeout and waits until the switch is completed */
+	if (!started)
+		ieee80211_chswitch_done(vif, false, 0);
+
 	mutex_unlock(&priv->mutex);
 	IWL_DEBUG_MAC80211(priv, "leave\n");
 }
