@@ -468,9 +468,18 @@ err_runtime:
 static void hix5hd2_i2c_remove(struct platform_device *pdev)
 {
 	struct hix5hd2_i2c_priv *priv = platform_get_drvdata(pdev);
+	int ret;
+
+	ret = pm_runtime_get_sync(priv->dev);
+	if (ret < 0)
+		dev_err(priv->dev, "Failed to resume device (%pe)\n", ERR_PTR(ret));
+
+	pm_runtime_dont_use_autosuspend(priv->dev);
 
 	i2c_del_adapter(&priv->adap);
+
 	pm_runtime_disable(priv->dev);
+	pm_runtime_put_noidle(priv->dev);
 	pm_runtime_set_suspended(priv->dev);
 }
 
