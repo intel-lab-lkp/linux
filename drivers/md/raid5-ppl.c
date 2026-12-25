@@ -1109,6 +1109,15 @@ static int ppl_load_distributed(struct ppl_log *log)
 			break;
 		}
 
+		if (le32_to_cpu(pplhdr->entries_count) > PPL_HDR_MAX_ENTRIES) {
+			pr_debug("%s: invalid ppl entries_count: %u (offset: %llu)\n",
+				 __func__, le32_to_cpu(pplhdr->entries_count),
+				 (unsigned long long)pplhdr_offset);
+			pplhdr = prev_pplhdr;
+			pplhdr_offset = prev_pplhdr_offset;
+			break;
+		}
+
 		signature = le32_to_cpu(pplhdr->signature);
 
 		if (mddev->external) {
