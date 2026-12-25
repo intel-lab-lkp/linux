@@ -1079,31 +1079,11 @@ u32 resctrl_get_mon_evt_cfg(enum resctrl_event_id evtid)
 	return mon_event_all[evtid].evt_cfg;
 }
 
-/**
- * struct mbm_transaction - Memory transaction an MBM event can be configured with.
- * @name:	Name of memory transaction (read, write ...).
- * @val:	The bit (eg. READS_TO_LOCAL_MEM or READS_TO_REMOTE_MEM) used to
- *		represent the memory transaction within an event's configuration.
- */
-struct mbm_transaction {
-	char	name[32];
-	u32	val;
-};
-
-/* Decoded values for each type of memory transaction. */
-static struct mbm_transaction mbm_transactions[NUM_MBM_TRANSACTIONS] = {
-	{"local_reads", READS_TO_LOCAL_MEM},
-	{"remote_reads", READS_TO_REMOTE_MEM},
-	{"local_non_temporal_writes", NON_TEMP_WRITE_TO_LOCAL_MEM},
-	{"remote_non_temporal_writes", NON_TEMP_WRITE_TO_REMOTE_MEM},
-	{"local_reads_slow_memory", READS_TO_LOCAL_S_MEM},
-	{"remote_reads_slow_memory", READS_TO_REMOTE_S_MEM},
-	{"dirty_victim_writes_all", DIRTY_VICTIMS_TO_ALL_MEM},
-};
-
 int event_filter_show(struct kernfs_open_file *of, struct seq_file *seq, void *v)
 {
+	const struct resctrl_mbm_transaction *mbm_transactions;
 	struct mon_evt *mevt = rdt_kn_parent_priv(of->kn);
+	unsigned int num_mbm_transactions;
 	struct rdt_resource *r;
 	bool sep = false;
 	int ret = 0, i;
@@ -1119,7 +1099,8 @@ int event_filter_show(struct kernfs_open_file *of, struct seq_file *seq, void *v
 		goto out_unlock;
 	}
 
-	for (i = 0; i < NUM_MBM_TRANSACTIONS; i++) {
+	mbm_transactions = resctrl_arch_mbm_transactions(&num_mbm_transactions);
+	for (i = 0; i < num_mbm_transactions; i++) {
 		if (mevt->evt_cfg & mbm_transactions[i].val) {
 			if (sep)
 				seq_putc(seq, ',');
@@ -1388,10 +1369,14 @@ void rdtgroup_unassign_cntrs(struct rdtgroup *rdtgrp)
 
 static int resctrl_parse_mem_transactions(char *tok, u32 *val)
 {
+	const struct resctrl_mbm_transaction *mbm_transactions;
+	unsigned int num_mbm_transactions;
 	u32 temp_val = 0;
 	char *evt_str;
 	bool found;
 	int i;
+
+	mbm_transactions = resctrl_arch_mbm_transactions(&num_mbm_transactions);
 
 next_config:
 	if (!tok || tok[0] == '\0') {
@@ -1406,7 +1391,7 @@ next_config:
 	/* Start processing the strings for each memory transaction type */
 	evt_str = strim(strsep(&tok, ","));
 	found = false;
-	for (i = 0; i < NUM_MBM_TRANSACTIONS; i++) {
+	for (i = 0; i < num_mbm_transactions; i++) {
 		if (!strcmp(mbm_transactions[i].name, evt_str)) {
 			temp_val |= mbm_transactions[i].val;
 			found = true;
