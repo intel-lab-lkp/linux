@@ -1176,10 +1176,15 @@ STATIC_IFN_KUNIT void dm_handle_hpd_rx_offload_work(struct work_struct *work)
 		dc_link_dp_handle_automated_test(dc_link);
 
 		if (aconnector->timing_changed) {
-			/* force connector disconnect and reconnect */
+			/*
+			 * force connector disconnect and reconnect; drop dc_lock as
+			 * the HPD handlers take hpd_lock before dc_lock
+			 */
+			mutex_unlock(&adev->dm.dc_lock);
 			force_connector_state(aconnector, DRM_FORCE_OFF);
 			msleep(100);
 			force_connector_state(aconnector, DRM_FORCE_UNSPECIFIED);
+			mutex_lock(&adev->dm.dc_lock);
 		}
 
 		test_response.bits.ACK = 1;
