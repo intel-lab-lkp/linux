@@ -890,22 +890,33 @@ static const struct smb_init_register smb_init_seq[] = {
 	  .val = 1000000 / CURRENT_SCALE_FACTOR },
 };
 
-static int smb_init_hw(struct smb_chip *chip)
+static int smb_init_regs(struct smb_chip *chip,
+			 const struct smb_init_register *regs, size_t count)
 {
-	int rc, i;
+	int rc;
 
-	for (i = 0; i < ARRAY_SIZE(smb_init_seq); i++) {
-		dev_dbg(chip->dev, "%d: Writing 0x%02x to 0x%02x\n", i,
-			smb_init_seq[i].val, smb_init_seq[i].addr);
+	for (size_t i = 0; i < count; i++) {
+		dev_dbg(chip->dev, "%zu: Writing 0x%02x to 0x%02x\n", i,
+			regs[i].val, regs[i].addr);
 		rc = regmap_update_bits(chip->regmap,
-					chip->base + smb_init_seq[i].addr,
-					smb_init_seq[i].mask,
-					smb_init_seq[i].val);
+					chip->base + regs[i].addr,
+					regs[i].mask, regs[i].val);
 		if (rc < 0)
 			return dev_err_probe(chip->dev, rc,
-					     "%s: init command %d failed\n",
-					     __func__, i);
+					     "init command %zu (0x%03x) failed\n",
+					     i, regs[i].addr);
 	}
+
+	return 0;
+}
+
+static int smb_init_hw(struct smb_chip *chip)
+{
+	int rc;
+
+	rc = smb_init_regs(chip, smb_init_seq, ARRAY_SIZE(smb_init_seq));
+	if (rc < 0)
+		return rc;
 
 	return 0;
 }
