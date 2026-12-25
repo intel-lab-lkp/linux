@@ -7,6 +7,7 @@
 
 #include <linux/slab.h>
 #include <linux/mount.h>
+#include <linux/sched/mm.h>
 #include <linux/xattr.h>
 #include <linux/file.h>
 #include <linux/namei.h>
@@ -35,6 +36,7 @@ struct cachefiles_object *cachefiles_alloc_object(struct fscache_cookie *cookie)
 	refcount_set(&object->ref, 1);
 
 	spin_lock_init(&object->lock);
+	mutex_init(&object->size_lock);
 	INIT_LIST_HEAD(&object->cache_link);
 	object->volume = volume;
 	object->debug_id = atomic_inc_return(&cachefiles_object_debug_id);
@@ -211,9 +213,18 @@ static void cachefiles_resize_cookie(struct netfs_cache_resources *cres,
 	struct fscache_cookie *cookie = object->cookie;
 	const struct cred *saved_cred;
 	struct file *file = cachefiles_cres_file(cres);
-	uoff_t i_size = i_size_read(file_inode(file));
+	unsigned int nofs_flags;
+	uoff_t i_size;
 
 	_enter("%llu->%llu", object->object_size, new_size);
+
+	/* Writeback takes the mutex with folios under writeback, so reclaim must
+	 * not wait for these.
+	 */
+	nofs_flags = memalloc_nofs_save();
+	mutex_lock(&object->size_lock);
+
+	i_size = i_size_read(file_inode(file));
 
 	/* If the file shrank, we need to downsize the backing file and clear
 	 * the end of the final block.
@@ -227,7 +238,7 @@ static void cachefiles_resize_cookie(struct netfs_cache_resources *cres,
 		object->cookie->object_size = new_size;
 		if (new_size == 0)
 			object->content_info = CACHEFILES_CONTENT_NO_DATA;
-		return;
+		goto out_unlock;
 	}
 
 	/* The file is being expanded.  We don't need to do anything
@@ -237,6 +248,9 @@ static void cachefiles_resize_cookie(struct netfs_cache_resources *cres,
 out:
 	object->object_size = new_size;
 	cookie->object_size = new_size;
+out_unlock:
+	mutex_unlock(&object->size_lock);
+	memalloc_nofs_restore(nofs_flags);
 }
 
 /*

@@ -51,6 +51,7 @@ struct cachefiles_object {
 	char				*d_name;	/* Backing file name */
 	unsigned long			flags;
 #define CACHEFILES_OBJECT_USING_TMPFILE	0		/* Have an unlinked tmpfile */
+#define CACHEFILES_OBJECT_UNCOLLECTED	1		/* Written by fscache_write_to_cache() */
 	uoff_t				object_size;	/* Size of the object stored
 							 * (independent of cookie->object_size for
 							 * coherency reasons)
@@ -58,6 +59,7 @@ struct cachefiles_object {
 	atomic64_t			read_limit;	/* Point beyond which uncommitted writes */
 	int				debug_id;
 	spinlock_t			lock;
+	struct mutex			size_lock;	/* Serialises updates of object_size */
 	refcount_t			ref;
 	enum cachefiles_content		content_info;	/* Info about content presence */
 };

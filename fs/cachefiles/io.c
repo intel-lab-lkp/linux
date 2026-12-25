@@ -491,6 +491,30 @@ check_space:
 	return ret;
 }
 
+/*
+ * Note that fscache_write_to_cache() is about to write to the backing file.
+ *
+ * These writes don't go through cachefiles_collect_write(), so do the accounting
+ * here, before the write is issued: move object_size past the new data so that
+ * it isn't taken for padding and cleared, and stop assuming that the backing
+ * file has no holes, as the write may be discontiguous.
+ *
+ * Padding that gets jumped over isn't cleared: the netfs has to pass zeros
+ * after the EOF.
+ */
+static void cachefiles_note_uncollected_write(struct cachefiles_object *object,
+					      uoff_t end, uoff_t i_size)
+{
+	mutex_lock(&object->size_lock);
+	set_bit(CACHEFILES_OBJECT_UNCOLLECTED, &object->flags);
+	object->content_info = CACHEFILES_CONTENT_BACKFS_MAP;
+	object->object_size = umax(object->object_size, umin(end, i_size));
+	mutex_unlock(&object->size_lock);
+}
+
+/*
+ * Prepare for a write by fscache_write_to_cache().
+ */
 static int cachefiles_prepare_write(struct netfs_cache_resources *cres,
 				    uoff_t *_start, size_t *_len, size_t upper_len,
 				    uoff_t i_size, bool no_space_allocated_yet)
@@ -512,6 +536,8 @@ static int cachefiles_prepare_write(struct netfs_cache_resources *cres,
 					 _start, _len, upper_len,
 					 no_space_allocated_yet);
 	cachefiles_end_secure(cache, saved_cred);
+	if (ret == 0)
+		cachefiles_note_uncollected_write(object, *_start + *_len, i_size);
 	return ret;
 }
 
@@ -633,7 +659,8 @@ static void cachefiles_issue_write(struct netfs_io_subrequest *subreq)
  * Concurrent updates should be protected against by the caller.  Netfslib
  * holds NETFS_ICTX_WB_LOCK as a lock on writeback requests.  DIO writes
  * invalidate the cookie and caching is kept disabled until all users have
- * unused the cookie.
+ * unused the cookie.  Writes by fscache_write_to_cache() aren't covered by
+ * that; object->size_lock serialises us with those and with resizing.
  */
 static void cachefiles_collect_write(struct netfs_io_request *wreq,
 				     uoff_t start, size_t len,
@@ -647,14 +674,24 @@ static void cachefiles_collect_write(struct netfs_io_request *wreq,
 	uoff_t read_limit;
 	uoff_t old_size = cres->cache_i_size;
 	uoff_t new_size;
-	uoff_t data_to = object->object_size;
+	uoff_t data_to;
+	bool uncollected;
 	uoff_t end = start + len;
 	uoff_t pad_end;
+	unsigned int nofs_flags;
 	int ret;
 
 	if (!file)
 		return;
 
+	/* The folios that were copied may not be unlocked yet, so reclaim must
+	 * not wait for these.
+	 */
+	nofs_flags = memalloc_nofs_save();
+	mutex_lock(&object->size_lock);
+
+	data_to = object->object_size;
+	uncollected = test_bit(CACHEFILES_OBJECT_UNCOLLECTED, &object->flags);
 	inode = file_inode(file);
 	new_size = i_size_read(inode);
 
@@ -667,7 +704,7 @@ static void cachefiles_collect_write(struct netfs_io_request *wreq,
 		trace_cachefiles_io_error(object, inode, -EIO,
 					  cachefiles_trace_alignment_error);
 		cachefiles_remove_object_xattr(cache, object, file->f_path.dentry);
-		return;
+		goto out_unlock;
 	}
 
 	/* If this is recording a gap, due to discontiguous writes or lack of
@@ -695,7 +732,7 @@ static void cachefiles_collect_write(struct netfs_io_request *wreq,
 							  cachefiles_trace_trunc_error);
 				cachefiles_io_error_obj(object, "truncate failed %d", ret);
 				cachefiles_remove_object_xattr(cache, object, file->f_path.dentry);
-				return;
+				goto out_unlock;
 			}
 
 			object->content_info = CACHEFILES_CONTENT_NO_DATA;
@@ -709,7 +746,7 @@ static void cachefiles_collect_write(struct netfs_io_request *wreq,
 
 	/* First case: The backing file was empty. */
 	if (old_size == 0) {
-		if (start == 0)
+		if (start == 0 && !uncollected)
 			object->content_info = CACHEFILES_CONTENT_ALL;
 		else
 			object->content_info = CACHEFILES_CONTENT_BACKFS_MAP;
@@ -788,7 +825,7 @@ clear_gap:
 						  cachefiles_trace_fallocate_error);
 			cachefiles_io_error_obj(object, "fallocate zero pad failed %d", ret);
 			cachefiles_remove_object_xattr(cache, object, file->f_path.dentry);
-			return;
+			goto out_unlock;
 		}
 	}
 
@@ -804,9 +841,16 @@ update_sizes_2:
 	 */
 	object->object_size = umin(read_limit, wreq->i_size);
 
+	/* wreq->i_size and old_size may predate an uncollected write. */
+	if (uncollected)
+		object->object_size = umax(object->object_size, data_to);
+
 	/* Raise the limit at which reads can access the file. */
 	/* Update read_limit after content_info */
 	atomic64_set_release(&object->read_limit, read_limit);
+out_unlock:
+	mutex_unlock(&object->size_lock);
+	memalloc_nofs_restore(nofs_flags);
 }
 
 /*
